@@ -101,11 +101,16 @@ func RunIfHC() {
 		return
 	}
 	if err := runHC(os.Getenv(EnvDir), os.Args[1:], os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		if !errors.Is(err, errReported) {
+			fmt.Fprintln(os.Stderr, err)
+		}
 		os.Exit(1)
 	}
 	os.Exit(0)
 }
+
+// errReported は、誤りを本物の hc と同じく標準出力の JSON（{"error":{"kind":…}}）に出し終えて、1 で終わることを表す。
+var errReported = errors.New("fake hc: reported on stdout")
 
 // Call は、偽の hc の 1 回の呼び出しの引数である。
 type Call []string
@@ -157,17 +162,22 @@ type Request struct {
 	Op        string   `json:"op"`
 	Direction string   `json:"direction,omitempty"`
 	Argv      []string `json:"argv,omitempty"`
+	Cwd       string   `json:"cwd,omitempty"`
+	Width     int      `json:"width,omitempty"`
+	Height    int      `json:"height,omitempty"`
 	Focus     bool     `json:"focus"`
 	Terminal  string   `json:"terminal,omitempty"`
 }
 
 // Reply は、mod が書き返す結果である（internal/mux の herdrAppReply と同じ形）。
 type Reply struct {
-	ID         string `json:"id"`
-	Error      string `json:"error,omitempty"`
-	Terminal   string `json:"terminal,omitempty"`
-	FocusError string `json:"focus_error,omitempty"`
-	Focused    bool   `json:"focused,omitempty"`
+	ID         string   `json:"id"`
+	Error      string   `json:"error,omitempty"`
+	Terminal   string   `json:"terminal,omitempty"`
+	FocusError string   `json:"focus_error,omitempty"`
+	Focused    bool     `json:"focused,omitempty"`
+	Busy       bool     `json:"busy,omitempty"`
+	Ops        []string `json:"ops,omitempty"`
 }
 
 // ServeMod は、mod の依頼の処理を真似た偽の係を、テストが終わるまで別の goroutine で動かす。
@@ -293,6 +303,20 @@ type store struct {
 	Calls []Call `json:"calls"`
 	// Killed は、kill で終わらせた端末の番地である。
 	Killed []string `json:"killed"`
+	// Finished は、終わった端末の番地である（kill）。get はこの端末の state を finished にする。
+	Finished []string `json:"finished"`
+	// Removed は、終わって消えた端末の番地である（Finish）。get は本物の hc と同じく、標準出力の JSON に not_found を出して 1 で終わる。
+	Removed []string `json:"removed"`
+}
+
+// Finish は、端末 terminal が終わって消えたことにする（hc run --rm で起動した端末が終わったときに当たる）。
+// hc get は、本物の hc と同じく、標準出力の JSON に not_found の誤りを出して 1 で終わる。
+// herdr app の窓の端末のコマンドが終わったことを真似る（#452）。偽の係の goroutine からも呼べるように、*testing.T を取らずに誤りを返す。
+func (h *HC) Finish(terminal string) error {
+	return withStore(h.Dir, func(s *store) error {
+		s.Removed = append(s.Removed, terminal)
+		return nil
+	})
 }
 
 func (s *store) terminal(t string) map[string]string {
@@ -344,6 +368,7 @@ func runHC(dir string, args []string, out io.Writer) error {
 		return errors.New("fake hc: no command")
 	}
 	var res any
+	failed := false
 	err := withStore(dir, func(s *store) error {
 		s.Calls = append(s.Calls, slices.Clone(args))
 		switch args[0] {
@@ -368,7 +393,19 @@ func runHC(dir string, args []string, out io.Writer) error {
 			if len(args) < 2 {
 				return errors.New("fake hc get: want <terminal>")
 			}
-			res = map[string]any{"address": args[1], "labels": s.terminal(args[1])}
+			if slices.Contains(s.Removed, args[1]) {
+				// 本物の hc（0.1.22）は、無い端末の誤りを標準出力の JSON に出して 1 で終わる（PR #453 の再レビューの推奨 1 で確かめた形）。
+				res = map[string]any{"error": map[string]any{
+					"hint": "see `hc ls --all`", "kind": "not_found", "message": fmt.Sprintf("no terminal %q", args[1]),
+				}}
+				failed = true
+				return nil
+			}
+			state := "live"
+			if slices.Contains(s.Finished, args[1]) {
+				state = "finished"
+			}
+			res = map[string]any{"address": args[1], "labels": s.terminal(args[1]), "state": state}
 			return nil
 		case "ls":
 			var want []string
@@ -392,6 +429,7 @@ func runHC(dir string, args []string, out io.Writer) error {
 			}
 			// ラベルは消さずに残す（終わった端末のラベルを、テストが後から読めるように）。
 			s.Killed = append(s.Killed, args[1])
+			s.Finished = append(s.Finished, args[1])
 			return nil
 		}
 		return fmt.Errorf("fake hc: unknown command %q", args[0])
@@ -399,7 +437,13 @@ func runHC(dir string, args []string, out io.Writer) error {
 	if err != nil || res == nil {
 		return err
 	}
-	return json.NewEncoder(out).Encode(res)
+	if err := json.NewEncoder(out).Encode(res); err != nil {
+		return err
+	}
+	if failed {
+		return errReported
+	}
+	return nil
 }
 
 // hasAll は、labels が want の k=v をすべて持つかを返す。
