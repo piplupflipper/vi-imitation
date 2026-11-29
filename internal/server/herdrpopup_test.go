@@ -204,9 +204,12 @@ func TestTerminalPopupHerdrApp(t *testing.T) {
 
 	// 窓が開いている間（窓のコマンドが終わるまで）は、元の client のキーを編集に使わず、窓を押すよう案内する（PR #453 の再レビューの必須 2）。
 	// 窓のコマンドが終わったら、元の client のキーを使う。
-	sendKeys(t, c, ":terminal.popup sleep 1<CR>")
+	sendKeys(t, c, ":terminal.popup sleep 2<CR>")
 	w.waitPopups(t, 2)
-	waitScreenText(t, ch, "窓を押すとキーボードが窓に移ります")
+	// 本体が mod の結果を読んで窓が開いたと分かり（ラベルを片付けて PopupOptions.Opened を閉じ）、editor がキーを捨て始めるまで待つ。
+	// 画面の列には 1 つ目の窓のときの案内が残っているので、案内の画面では待たない。
+	waitNoLabels(t, hc, "t7")
+	time.Sleep(300 * time.Millisecond)
 	sendKeys(t, c, "dd")
 	w.waitClosed(t, 2)
 	time.Sleep(time.Second)
