@@ -767,6 +767,24 @@ func (a *HerdrApp) runOut(ctx context.Context, args ...string) (string, error) {
 	return stdout.String(), nil
 }
 
+// herdrAppErrorText は、hc が標準出力に出した誤りの JSON（{"error":{"kind":…,"message":…}}）を「kind: message」の文言にする。
+// 誤りの JSON でなければ空を返す。
+func herdrAppErrorText(out string) string {
+	var t struct {
+		Error *struct {
+			Kind    string `json:"kind"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(out), &t) != nil || t.Error == nil {
+		return ""
+	}
+	if t.Error.Kind == "" {
+		return t.Error.Message
+	}
+	return strings.TrimSuffix(t.Error.Kind+": "+t.Error.Message, ": ")
+}
+
 // run は、hc を args で起動し、標準出力を返す。
 func (a *HerdrApp) run(ctx context.Context, args ...string) (string, error) {
 	if !filepath.IsAbs(a.Bin) {
@@ -778,7 +796,8 @@ func (a *HerdrApp) run(ctx context.Context, args ...string) (string, error) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
+		// hc（0.1.22）は --json のときに誤りを標準出力の JSON に出し、標準エラー出力は空にする（PR #462 のレビューの推奨 2）。
+		msg := cmp.Or(strings.TrimSpace(stderr.String()), herdrAppErrorText(stdout.String()))
 		if msg == "" {
 			return "", fmt.Errorf("hc %s: %w", args[0], err)
 		}

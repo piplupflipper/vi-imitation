@@ -50,6 +50,10 @@ var herdrAppPopupBusyTimeout = func() *atomic.Int64 {
 	return v
 }()
 
+// popupStartedKeep は、Server.popupStarted に開き始めた時刻を覚えておく長さである。部品の client が繋ぐのを editor が待つ上限
+// （editor.DefaultPopupAwaitTimeout）の 2 倍を過ぎたものは、繋がなかったとみなして消す。
+const popupStartedKeep = 2 * editor.DefaultPopupAwaitTimeout
+
 // popupBusyWait は、端末多重化ソフトの層 m で、ポップアップが既に開いていて開けないときに開き直すのを待つ上限である。
 func popupBusyWait(m mux.Mux) time.Duration {
 	if m.Kind() == mux.KindHerdrApp {
@@ -90,6 +94,10 @@ func (s *Server) componentCommand(flag string, view uint64, dir string) (mux.Mux
 //
 // req: FR-66, FR-67, FR-149, FR-332, FR-333
 func (s *Server) openPopup(from string, view uint64, dir string, opts editor.PopupOptions) error {
+	if !s.muxEnter() {
+		return errServerClosed
+	}
+	defer s.muxLeave()
 	m, cmd, err := s.componentCommand(ComponentFlagPopup, view, dir)
 	if s.herdrStandby != nil && (err != nil || m.Kind() != mux.KindHerdrApp) && mux.Detect(os.Getenv).Kind() != mux.KindHerdrApp {
 		// server の環境が herdr app の外になった。待たせた部品の client と端末を片付ける（#459。FR-333）。
@@ -101,7 +109,15 @@ func (s *Server) openPopup(from string, view uint64, dir string, opts editor.Pop
 	po := popupOptions(from, opts)
 	po.Command = cmd
 	if s.herdrPopups != nil {
-		s.popupStarted.Store(view, time.Now())
+		now := time.Now()
+		// 部品の client が繋がなかった（窓や部品が先に閉じた）ものは消えないので、古いものを消す（PR #462 のレビューの推奨 1）。
+		s.popupStarted.Range(func(k, v any) bool {
+			if now.Sub(v.(time.Time)) > popupStartedKeep {
+				s.popupStarted.Delete(k)
+			}
+			return true
+		})
+		s.popupStarted.Store(view, now)
 	}
 	if a, ok := m.(*mux.HerdrApp); ok && s.herdrStandby != nil {
 		if done, werr := s.openWarmPopup(a, po, view); done {
@@ -164,6 +180,10 @@ func (s *Server) openPopupRetry(m mux.Mux, po mux.PopupOptions, open ...func(con
 //
 // req: FR-168
 func (s *Server) runPopup(from string, argv []string, dir string, opts editor.PopupOptions) error {
+	if !s.muxEnter() {
+		return errServerClosed
+	}
+	defer s.muxLeave()
 	m := mux.Detect(os.Getenv)
 	if m.Kind() == mux.KindNone {
 		return mux.ErrUnsupported
@@ -203,6 +223,10 @@ func (s *Server) runPopup(from string, argv []string, dir string, opts editor.Po
 //
 // req: FR-149
 func (s *Server) popupScreenWidth(from string) (int, error) {
+	if !s.muxEnter() {
+		return 0, errServerClosed
+	}
+	defer s.muxLeave()
 	m := mux.Detect(os.Getenv)
 	sw, ok := m.(mux.ScreenWidther)
 	if m.Kind() == mux.KindNone || !ok {
@@ -229,6 +253,10 @@ func popupOptions(from string, opts editor.PopupOptions) mux.PopupOptions {
 //
 // req: FR-66, FR-115
 func (s *Server) openPane(from string, view uint64, dir string, opts editor.PaneOptions) error {
+	if !s.muxEnter() {
+		return errServerClosed
+	}
+	defer s.muxLeave()
 	m, cmd, err := s.componentCommand(ComponentFlagPane, view, dir)
 	if err != nil {
 		return err

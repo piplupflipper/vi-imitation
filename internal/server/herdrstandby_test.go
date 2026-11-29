@@ -275,6 +275,8 @@ func TestWarmPopupHerdrApp(t *testing.T) {
 		t.Errorf("hc run の argv = %q, want 待ちの番号 %s", runs[0].Argv, want)
 	}
 
+	// 部品の client が繋がなかった古い開き始めの時刻は、次に開くときに消す（PR #462 のレビューの推奨 1）。
+	srv.popupStarted.Store(uint64(999), time.Now().Add(-time.Hour))
 	for n, term := range []string{"t100", "t101"} {
 		drain(w.screens)
 		sendKeys(t, c, ":h K<CR>")
@@ -291,6 +293,74 @@ func TestWarmPopupHerdrApp(t *testing.T) {
 	}
 	if got := servedOps(hc, "popup"); len(got) != 0 {
 		t.Errorf("popup の依頼を書いた: %+v", got)
+	}
+	if _, ok := srv.popupStarted.Load(uint64(999)); ok {
+		t.Error("古い開き始めの時刻が残った")
+	}
+}
+
+// server の Close は、mod への問いと、端末多重化ソフトの層の操作（ポップアップを開く、ペインを割る）の途中のものが終わるのを待ち、
+// Close が戻った後は hc を呼ばない（PR #462 のレビューの必須 1。テストの偽の hc のディレクトリの片付けと重なって揺れていた）。
+// mod の無い herdr app で、問いと :h のポップアップが mod の結果を待っている間に閉じる。
+//
+// req: FR-333
+func TestHerdrAppCloseWaitsMux(t *testing.T) {
+	hc := inHerdrApp(t)
+	srv := newServer(t)
+	sock := privateDir(t) + "/s/" + SocketName
+	ln, err := Listen(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = srv.Serve(ctx, ln, nil)
+	}()
+	c, err := protocol.Dial(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if err := c.Send(protocol.Hello{Kind: protocol.KindEdit, Width: 80, Height: 10, Pane: "t7"}); err != nil {
+		t.Fatal(err)
+	}
+	// 問い（hello）の依頼が書かれるまで待つ。
+	deadline := time.Now().Add(10 * time.Second)
+	for len(hc.Calls(t)) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("mod に問わない")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// 層の操作の途中で閉じる（:diffsplit が mod の結果を待つ）。
+	split := make(chan error, 1)
+	go func() { split <- srv.splitPane("t7", "", "", "x", false) }()
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+	<-done
+	cctx, ccancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer ccancel()
+	if err := srv.Close(cctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	select {
+	case err := <-split:
+		// mod が無いので、ペインは割れない（打ち切りか mod が無い誤り）。
+		if err == nil {
+			t.Error("mod が無いのに splitPane = nil")
+		}
+	default:
+		t.Error("Close が層の操作の終わりを待たずに戻った")
+	}
+	before := len(hc.Calls(t))
+	time.Sleep(300 * time.Millisecond)
+	if after := len(hc.Calls(t)); after != before {
+		t.Errorf("Close の後に hc を %d 回呼んだ: %q", after-before, hc.Calls(t)[before:])
+	}
+	if err := srv.splitPane("t7", "", "", "x", false); err == nil {
+		t.Error("Close の後の splitPane = nil, want 誤り")
 	}
 }
 

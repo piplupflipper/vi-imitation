@@ -132,6 +132,18 @@ type herdrPopups struct {
 	failed time.Time
 	// done は、問いを終えるたびに閉じて作り直すチャネルである（テストが問いの終わりを待つ）。
 	done chan struct{}
+	// closed は、server が終わったことを表す。以後は問わない。
+	closed bool
+	// wg は、問いの goroutine である。close で待つ（server の Close が戻った後に hc を呼ばない。PR #462 のレビューの必須 1）。
+	wg sync.WaitGroup
+}
+
+// close は、以後は問わないようにし、問いの途中の goroutine が終わるのを待つ。問いの ctx（Server.muxContext）は先に取り消しておく。
+func (p *herdrPopups) close() {
+	p.mu.Lock()
+	p.closed = true
+	p.mu.Unlock()
+	p.wg.Wait()
 }
 
 // newHerdrPopups は、probe で問う herdrPopups を作る。
@@ -177,11 +189,13 @@ func (p *herdrPopups) prime(from string) {
 
 // askLocked は、問いの途中でなく、問い直してよければ、別の goroutine で問い始める。p.mu を持って呼ぶ。
 func (p *herdrPopups) askLocked(from string) {
-	if p.asking || from == "" || (!p.failed.IsZero() && time.Since(p.failed) < herdrPopupRetry) {
+	if p.closed || p.asking || from == "" || (!p.failed.IsZero() && time.Since(p.failed) < herdrPopupRetry) {
 		return
 	}
 	p.asking = true
+	p.wg.Add(1)
 	go func() {
+		defer p.wg.Done()
 		ctx, cancel := context.WithTimeout(p.ctx(), mux.HerdrAppSplitWait)
 		ops, err := p.probe(ctx, from)
 		cancel()

@@ -111,7 +111,30 @@ type Server struct {
 	popupStarted sync.Map
 	// tracer は、herdr app の調べるための記録の書き手である（herdrpopup.go）。Close の後は書かない。
 	tracer herdrTracer
+	// muxMu は muxClosed を守る。muxOps は、端末多重化ソフトの層の操作（muxEnter から muxLeave まで）の途中のものである。
+	// Close は muxClosed を立ててから muxOps を待ち、Close が戻った後に hc などを呼ばない（PR #462 のレビューの必須 1）。
+	muxMu     sync.Mutex
+	muxClosed bool
+	muxOps    sync.WaitGroup
 }
+
+// errServerClosed は、server が終わった後に端末多重化ソフトの層の操作を頼まれたことを表す。
+var errServerClosed = errors.New("server が終わった")
+
+// muxEnter は、端末多重化ソフトの層の操作を始めてよければ数えて true を返す。Close の後は false を返す。true なら終わりに muxLeave を呼ぶ。
+// 層の操作は editor の goroutine（requestPopup など）から呼ばれ、server の終わりと並んで動くので、Close がその終わりを待てるように数える。
+func (s *Server) muxEnter() bool {
+	s.muxMu.Lock()
+	defer s.muxMu.Unlock()
+	if s.muxClosed {
+		return false
+	}
+	s.muxOps.Add(1)
+	return true
+}
+
+// muxLeave は、muxEnter で数えた操作の終わりである。
+func (s *Server) muxLeave() { s.muxOps.Done() }
 
 // trace は、herdr app の調べるための記録を書く（目印のファイルがあるときだけ。Close の後は書かない）。
 func (s *Server) trace(event string, kv ...any) { s.tracer.trace(event, kv...) }
@@ -609,6 +632,15 @@ func (s *Server) Close(ctx context.Context) error {
 	if s.muxStop != nil {
 		s.muxStop()
 	}
+	// 以後は層の操作を始めず、途中の操作（打ち切った待ちの取り下げを含む）と mod への問いの終わりを待つ。
+	// 待たないと、Close が戻った後に hc を呼び、テストの偽の hc のディレクトリの片付けと重なる（PR #462 のレビューの必須 1）。
+	s.muxMu.Lock()
+	s.muxClosed = true
+	s.muxMu.Unlock()
+	if s.herdrPopups != nil {
+		s.herdrPopups.close()
+	}
+	s.muxOps.Wait()
 	if s.herdrStandby != nil {
 		// 待たせた部品の client と端末を片付け、起動の途中の hc run（muxStop で打ち切った）の後始末を待つ（#459。FR-333）。
 		s.herdrStandby.close()

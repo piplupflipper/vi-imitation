@@ -653,8 +653,9 @@ func TestHerdrAppStartTerminal(t *testing.T) {
 		t.Errorf("mod に頼んだ: %+v", hc.Served())
 	}
 	hc.FailRun(t, true)
-	if _, err := a.StartTerminal(ctx, cmd, nil); err == nil {
-		t.Error("hc run が失敗したのに誤りを返さない")
+	// 誤りは、本物の hc と同じく標準出力の JSON に出る。その理由を誤りの文言に入れる（PR #462 のレビューの推奨 2）。
+	if _, err := a.StartTerminal(ctx, cmd, nil); err == nil || !strings.Contains(err.Error(), "failed: fake hc run: failed") {
+		t.Errorf("hc run が失敗したときの誤り = %v, want 標準出力の JSON の理由を含む", err)
 	}
 	if _, err := a.StartTerminal(ctx, Command{}, nil); err == nil {
 		t.Error("空のコマンドで誤りを返さない")

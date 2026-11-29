@@ -25,6 +25,10 @@ const splitTimeout = 2 * time.Second
 // ソケットのパスの規則（基本設計 1.2）に頼らずに -connect で繋ぐので、from の client が別の window へ動いた後（FR-112）も、
 // herdr のペインに HERDR_PANE_ID が入らないときも、この server に繋ぐ。
 func (s *Server) splitPane(from, file, dir, token string, left bool) error {
+	if !s.muxEnter() {
+		return errServerClosed
+	}
+	defer s.muxLeave()
 	sock, _ := s.sock.Load().(string)
 	if sock == "" {
 		return errors.New("server のソケットで待ち受けていない")
