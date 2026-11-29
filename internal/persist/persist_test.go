@@ -265,6 +265,80 @@ func TestCursorConcurrent(t *testing.T) {
 	}
 }
 
+// shortLockTimeout は、テストの間だけ lockTimeout を d にする。
+func shortLockTimeout(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := lockTimeout
+	lockTimeout = d
+	t.Cleanup(func() { lockTimeout = old })
+}
+
+// 待ちの合計が lockTimeout を超えても、持ち主が順に書き換えて進んでいる間は、待ちを諦めない（#463）。
+// 負荷の下で fsync が遅いと、1 回の書き換えでロックを持つ時間が延び、同時に書く数だけ待ちが延びる。それを、ロックの中で眠ることで作る。
+//
+// req: FR-166
+func TestUpdateStateSlowHolders(t *testing.T) {
+	// 1 回の書き換えの間（hold と fsync）は lockTimeout より十分に短く、待ちの合計（約 1.5 秒）は lockTimeout を超える。
+	// 間の余裕は、負荷の下で fsync が遅れても足りるよう、hold の数倍にする（200 ms と 80 ms では、-count=200 の 1 回で足りなかった）。
+	shortLockTimeout(t, time.Second)
+	dir := t.TempDir()
+	const n, hold = 10, 150 * time.Millisecond
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := range n {
+		wg.Go(func() {
+			errs <- UpdateState(dir, func(st *State) error {
+				time.Sleep(hold)
+				return st.SetItem(fmt.Sprintf("k%d", i), 1, i)
+			})
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := ReadState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range n {
+		var v int
+		if ok, err := st.Item(fmt.Sprintf("k%d", i), 1, &v); !ok || err != nil || v != i {
+			t.Errorf("k%d: %v, %v, %v", i, v, ok, err)
+		}
+	}
+}
+
+// ロックの持ち主が state.json を書き換えないまま lockTimeout が過ぎたら、持ち主が止まっているとみなし、書かずに誤りを返す。
+//
+// req: FR-166
+func TestUpdateStateStuckHolder(t *testing.T) {
+	shortLockTimeout(t, 150*time.Millisecond)
+	dir := t.TempDir()
+	if err := SaveCursor(dir, "/a", Position{}, time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lockState(filepath.Join(dir, StateFileName+lockSuffix), filepath.Join(dir, StateFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	start := time.Now()
+	err = SaveCursor(dir, "/b", Position{}, time.Unix(2, 0))
+	if err == nil {
+		t.Fatal("SaveCursor succeeded while the lock was held")
+	}
+	if d := time.Since(start); d < lockTimeout || d > 10*lockTimeout {
+		t.Errorf("gave up after %v, want about %v", d, lockTimeout)
+	}
+	if _, ok, _ := LoadCursor(dir, "/b"); ok {
+		t.Error("/b was written without the lock")
+	}
+}
+
 // 知らない名前の項目と、記録の知らない項目は、書き換えた後も残る。壊れた状態のファイルと、古い版や壊れた項目は、捨てて書き直す。
 //
 // req: FR-166

@@ -16,9 +16,12 @@ import (
 // 新しい本体の server が書いた項目を、古い本体の server が壊さないためである。利用者には直せないので、呼び出し側は警告にしない。
 var ErrNewerItem = errors.New("persist: state item was written by a newer version")
 
-// lockTimeout は、状態のファイルのロックを待つ時間の上限である。
-// ロックは読み直して書き換える間（ミリ秒の単位）しか持たないので、超えたら持ち主が止まっているとみなし、書かずに誤りにする。
-const lockTimeout = 2 * time.Second
+// lockTimeout は、状態のファイルのロックを待つ間に、state.json が書き換わらないまま待つ時間の上限である（lockState）。
+// ロックは読み直して書き換える間（ミリ秒の単位。負荷の下で fsync が遅いと数十ミリ秒）しか持たないので、
+// その間にどの持ち主も書き換えなければ、持ち主が止まっているとみなし、書かずに誤りにする。
+// 待ち始めからの時間で切らないのは、同時に書く server が多いと、止まった持ち主がいなくても待ちが持ち主の数だけ延びるためである（#463）。
+// テストが短くするので変数にしている。
+var lockTimeout = 2 * time.Second
 
 // State は、state.json の中身である。項目の名前から、項目の JSON（{"version": 版, "data": 中身}）への対応を持つ。
 // 読んだ項目のうち、State.SetItem で書き換えなかったものは、書くときにそのまま書き戻す（知らない名前と新しい版の項目を消さない）。
@@ -99,7 +102,7 @@ func ReadState(dir string) (*State, error) {
 // UpdateState は、置き場 dir の state.json を、fn で書き換える（項目に依らない、読み直して合わせて書く手順）。
 //
 // 同じ state.json を、複数の server（tmux の window ごとに 1 つ。FR-59）が書く。
-// このため、ロックのファイル（state.json.lock）に排他の flock を掛け（lockTimeout まで待つ）、その中で state.json を読み直し、
+// このため、ロックのファイル（state.json.lock）に排他の flock を掛け（state.json が lockTimeout の間書き換わらなければ諦める）、その中で state.json を読み直し、
 // 読み直した中身を fn に渡して合わせさせ、一時ファイルと rename で書き換える。ほかの server が書いた項目と記録は、fn が消さない限り残る。
 // state.json が無いか、中身が壊れている（ErrStateCorrupt）ときだけ、空の中身を fn に渡す（壊れた中身は捨てて書き直す）。
 // 許可が無い、入出力の誤りなどで読めないときは、前の中身を消さないよう、書かずにその誤りを返す（呼び出し側が警告を出す）。
@@ -108,7 +111,7 @@ func UpdateState(dir string, fn func(*State) error) error {
 	if err := ensureDir(dir); err != nil {
 		return err
 	}
-	unlock, err := lockState(filepath.Join(dir, StateFileName+lockSuffix))
+	unlock, err := lockState(filepath.Join(dir, StateFileName+lockSuffix), filepath.Join(dir, StateFileName))
 	if err != nil {
 		return err
 	}
@@ -132,17 +135,24 @@ func UpdateState(dir string, fn func(*State) error) error {
 }
 
 // lockState は、ロックのファイル path を、無ければ 0600 で作り、排他の flock を掛ける。掛けたら外す関数を返す。
-// 他のプロセスが持っていれば、lockTimeout の間だけ待つ。
-func lockState(path string) (func(), error) {
+// 他のプロセスか goroutine が持っていれば待つ。待つ間に、ロックで守るファイル guarded（state.json）が書き換わったら、持ち主は
+// 進んでいるので、待つ期限を延ばす。guarded が lockTimeout の間書き換わらなければ、持ち主が止まっているとみなして誤りを返す。
+func lockState(path, guarded string) (func(), error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_CLOEXEC, filePerm)
 	if err != nil {
 		return nil, fmt.Errorf("persist: lock: %w", err)
 	}
+	seen := statFile(guarded)
 	deadline := time.Now().Add(lockTimeout)
 	for {
 		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
 			return func() { _ = f.Close() }, nil // 閉じるとロックも外れる。閉じる誤りは扱えない
+		}
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			if now := statFile(guarded); now != seen {
+				seen, deadline = now, time.Now().Add(lockTimeout)
+			}
 		}
 		if !errors.Is(err, unix.EWOULDBLOCK) || time.Now().After(deadline) {
 			_ = f.Close() // ロックを掛けられなかったファイルを閉じる。誤りは扱えない
@@ -150,4 +160,23 @@ func lockState(path string) (func(), error) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// fileStamp は、ファイルを書き換えたかを見分けるための、i ノードの番号と更新の時刻と大きさである（lockState）。
+// 書き換えは同じディレクトリの一時ファイルの rename なので、i ノードの番号が変わる（デバイスは変わらないので比べない）。
+// 消えた前の i ノードの番号が次の一時ファイルに使い回されても、更新の時刻と大きさで見分ける。
+// ファイルが無いか stat できなければ、ゼロの値である。
+type fileStamp struct {
+	ino   uint64
+	mtime unix.Timespec
+	size  int64
+}
+
+// statFile は、path の fileStamp を返す。
+func statFile(path string) fileStamp {
+	var st unix.Stat_t
+	if unix.Stat(path, &st) != nil {
+		return fileStamp{}
+	}
+	return fileStamp{ino: st.Ino, mtime: st.Mtim, size: st.Size}
 }
