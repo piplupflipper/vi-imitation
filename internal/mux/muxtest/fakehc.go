@@ -309,6 +309,10 @@ type store struct {
 	Removed []string `json:"removed"`
 	// NoEvents は、events を使えない（すぐ誤りで終わる）ことを表す（NoEvents。#465）。
 	NoEvents bool `json:"no_events"`
+	// Runs は、run で起動したことにした端末である（#459）。
+	Runs []Run `json:"runs"`
+	// FailRun は、run を誤りにすることを表す（FailRun）。
+	FailRun bool `json:"fail_run"`
 }
 
 // NoEvents は、以後の events を使えなくするか（off が true）、戻すかを決める（#465。hc events の無い hc を真似る）。
@@ -426,6 +430,40 @@ func readStore(dir string, f func(*store)) error {
 	return nil
 }
 
+// Run は、偽の hc の run の 1 回の呼び出しである（#459）。偽の hc はコマンドを動かさず、端末の番地を振ってラベルを付けるだけにする。
+// テストは、Argv を、その端末の中で動いたものとして動かす（待たせる部品の client なら、server のソケットに繋ぐ）。
+type Run struct {
+	// Address は、振った端末の番地である（t100、t101、…）。
+	Address string `json:"address"`
+	// Options は、-- より前のオプションである。
+	Options []string `json:"options"`
+	// Argv は、-- より後のコマンドである。
+	Argv []string `json:"argv"`
+}
+
+// Runs は、偽の hc が run で起動したことにした端末を、受けた順に返す（#459）。
+// テストの goroutine の外（run の端末の中身を真似る goroutine）からも呼べるように、*testing.T を取らずに誤りを返す。
+func (h *HC) Runs() ([]Run, error) {
+	var runs []Run
+	err := withStore(h.Dir, func(s *store) error {
+		runs = slices.Clone(s.Runs)
+		return nil
+	})
+	return runs, err
+}
+
+// FailRun は、以後の run を誤りにするか（fail が true）、戻すかを決める（#459。hc run が使えないときの扱いを試す）。
+func (h *HC) FailRun(t *testing.T, fail bool) {
+	t.Helper()
+	err := withStore(h.Dir, func(s *store) error {
+		s.FailRun = fail
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Finish は、端末 terminal が終わって消えたことにする（hc run --rm で起動した端末が終わったときに当たる）。
 // hc get は、本物の hc と同じく、標準出力の JSON に not_found の誤りを出して 1 で終わる。
 // herdr app の窓の端末のコマンドが終わったことを真似る（#452）。偽の係の goroutine からも呼べるように、*testing.T を取らずに誤りを返す。
@@ -479,7 +517,7 @@ func withStore(dir string, f func(*store) error) error {
 	return os.WriteFile(path, b, 0o600) //nolint:gosec // テストの一時ディレクトリのファイル
 }
 
-// runHC は、偽の hc の 1 回の呼び出しである。label、get、ls、kill を受ける。
+// runHC は、偽の hc の 1 回の呼び出しである。label、get、ls、kill、run を受ける。
 func runHC(dir string, args []string, out io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("fake hc: no command")
@@ -550,6 +588,30 @@ func runHC(dir string, args []string, out io.Writer) error {
 			// ラベルは消さずに残す（終わった端末のラベルを、テストが後から読めるように）。
 			s.Killed = append(s.Killed, args[1])
 			s.Finished = append(s.Finished, args[1])
+			return nil
+		case "run":
+			// コマンドは動かさず、端末の番地を振ってラベルを付ける（#459）。
+			if s.FailRun {
+				// 呼び出しを記録に残すため、誤りは本物の hc と同じく標準出力の JSON に出して 1 で終わる。
+				res = map[string]any{"error": map[string]any{"kind": "failed", "message": "fake hc run: failed"}}
+				failed = true
+				return nil
+			}
+			i := slices.Index(args, "--")
+			if i < 0 || i+1 >= len(args) {
+				return errors.New("fake hc run: want -- <argv>")
+			}
+			r := Run{Address: fmt.Sprintf("t%d", 100+len(s.Runs)), Options: slices.Clone(args[1:i]), Argv: slices.Clone(args[i+1:])}
+			labels := s.terminal(r.Address)
+			for j := 1; j < i; j++ {
+				if args[j] == "--label" && j+1 < i {
+					k, v, _ := strings.Cut(args[j+1], "=")
+					labels[k] = v
+					j++
+				}
+			}
+			s.Runs = append(s.Runs, r)
+			res = map[string]any{"address": r.Address}
 			return nil
 		}
 		return fmt.Errorf("fake hc: unknown command %q", args[0])

@@ -37,6 +37,12 @@ type fakeWindows struct {
 	open   bool
 	popups []muxtest.Request
 	closed int
+	// warm は、hello で popup_show を答えることを表す（#459。前もって起動した部品の client を窓に出す mod）。
+	warm bool
+	// shown は、popup_show で窓に出している端末の番地である。その端末の client が終わったら窓を閉じる（standbyClients.gone）。
+	shown string
+	// showErr は、空でなければ、popup_show にこの誤りを返す。
+	showErr string
 	// screens は、部品の client が受けた画面を送る。
 	screens chan string
 	// comp は、開いている部品の client の接続である。
@@ -57,7 +63,25 @@ func newFakeWindows(t *testing.T, hc *muxtest.HC) *fakeWindows {
 func (w *fakeWindows) handle(_ string, req muxtest.Request) muxtest.Reply {
 	switch req.Op {
 	case "hello":
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.warm {
+			return muxtest.Reply{Ops: []string{"split", "focus", "focused", "popup", mux.HerdrAppShowOp, "popup_close"}}
+		}
 		return muxtest.Reply{Ops: []string{"split", "focus", "focused", "popup", "popup_close"}}
+	case mux.HerdrAppShowOp:
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.popups = append(w.popups, req)
+		switch {
+		case w.showErr != "":
+			return muxtest.Reply{Error: w.showErr}
+		case w.open:
+			return muxtest.Reply{Busy: true, Error: "a vi-imitation popup is already open"}
+		}
+		w.open = true
+		w.shown = req.Terminal
+		return muxtest.Reply{}
 	case "popup":
 		w.mu.Lock()
 		if w.open {
@@ -470,11 +494,14 @@ func TestComponentPopupHerdrAppFallback(t *testing.T) {
 func TestHerdrPopupsReady(t *testing.T) {
 	var mu sync.Mutex
 	answer, asked := false, 0
-	probe := func(context.Context, string) (bool, error) {
+	probe := func(context.Context, string) ([]string, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		asked++
-		return answer, nil
+		if answer {
+			return []string{"popup"}, nil
+		}
+		return []string{"split"}, nil
 	}
 	p := newHerdrPopups(nil, context.Background, probe)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

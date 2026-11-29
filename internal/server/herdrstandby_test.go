@@ -1,0 +1,567 @@
+package server
+
+import (
+	"context"
+	"log/slog"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/piplupflipper/vi-imitation/internal/editor"
+	"github.com/piplupflipper/vi-imitation/internal/mux"
+	"github.com/piplupflipper/vi-imitation/internal/mux/muxtest"
+	"github.com/piplupflipper/vi-imitation/internal/protocol"
+)
+
+// standbyClients は、偽の hc の run（server が前もって起動する部品の client の端末。#459）の中身を真似る。
+// run を見つけたら、argv の -popup の待ちの番号と -connect のソケットで、ポップアップの部品の client として server に繋ぐ。
+// 受けた画面は偽の窓（fakeWindows）の screens に送る。client が終わったら（終わりの知らせ、接続が切れた）、その端末を終わったことにし
+// （hc run --rm の端末が消えるのに当たる）、窓に出していた端末なら窓を閉じる。
+type standbyClients struct {
+	t  *testing.T
+	hc *muxtest.HC
+	w  *fakeWindows
+
+	stop chan struct{}
+	wg   sync.WaitGroup
+
+	mu sync.Mutex
+	// seen は、中身を動かし始めた run の数である。
+	seen int
+	// conns は、端末の番地ごとの、繋いだ client の接続である。
+	conns map[string]protocol.ClientConn
+	// exited は、client が終わった端末の番地である。
+	exited []string
+	// silent なら、run の中身を動かさない（繋がない client）。
+	silent bool
+}
+
+// startStandbyClients は、偽の hc の run の中身を真似る goroutine を始める。server を起動する前に呼ぶ。
+// テストの終わり（server を閉じた後）に、繋いだ接続を閉じ、goroutine が終わるのを待つ。
+func startStandbyClients(t *testing.T, hc *muxtest.HC, w *fakeWindows) *standbyClients {
+	t.Helper()
+	s := &standbyClients{t: t, hc: hc, w: w, stop: make(chan struct{}), conns: map[string]protocol.ClientConn{}}
+	t.Cleanup(func() {
+		close(s.stop)
+		s.mu.Lock()
+		for _, c := range s.conns {
+			_ = c.Close()
+		}
+		s.mu.Unlock()
+		s.wg.Wait()
+	})
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-s.stop:
+				return
+			case <-tick.C:
+			}
+			runs, err := hc.Runs()
+			if err != nil {
+				continue
+			}
+			s.mu.Lock()
+			fresh := runs[s.seen:]
+			s.seen = len(runs)
+			silent := s.silent
+			s.mu.Unlock()
+			if silent {
+				continue
+			}
+			for _, r := range fresh {
+				s.wg.Add(1)
+				go func() {
+					defer s.wg.Done()
+					s.run(r)
+				}()
+			}
+		}
+	}()
+	return s
+}
+
+// run は、run の 1 つの中身を動かし、client が終わるまで待つ。
+func (s *standbyClients) run(r muxtest.Run) {
+	i, j := slices.Index(r.Argv, ComponentFlagPopup), slices.Index(r.Argv, "-connect")
+	if i < 0 || j < 0 || i+1 >= len(r.Argv) || j+1 >= len(r.Argv) {
+		s.t.Errorf("待たせる部品の client の argv = %q", r.Argv)
+		return
+	}
+	token, err := strconv.ParseUint(r.Argv[i+1], 10, 64)
+	if err != nil {
+		s.t.Errorf("待ちの番号 %q: %v", r.Argv[i+1], err)
+		return
+	}
+	c, err := protocol.Dial(r.Argv[j+1])
+	if err != nil {
+		s.gone(r.Address)
+		return
+	}
+	s.mu.Lock()
+	s.conns[r.Address] = c
+	s.mu.Unlock()
+	defer s.gone(r.Address)
+	defer func() { _ = c.Close() }()
+	if err := c.Send(protocol.Hello{Kind: protocol.KindPopup, Width: 80, Height: 24, View: token}); err != nil {
+		return
+	}
+	for {
+		m, err := c.Recv()
+		if err != nil {
+			return
+		}
+		switch m := m.(type) {
+		case protocol.Draw:
+			select {
+			case s.w.screens <- m.Screen.Grid.String():
+			default:
+			}
+		case protocol.Exit:
+			return
+		}
+	}
+}
+
+// gone は、端末 term の client が終わったことにする。窓に出していた端末なら窓を閉じる。
+func (s *standbyClients) gone(term string) {
+	_ = s.hc.Finish(term)
+	s.mu.Lock()
+	s.exited = append(s.exited, term)
+	s.mu.Unlock()
+	s.w.mu.Lock()
+	if s.w.shown == term {
+		s.w.shown = ""
+		s.w.open = false
+		s.w.closed++
+	}
+	s.w.mu.Unlock()
+}
+
+// conn は、端末 term の client の接続を返す。
+func (s *standbyClients) conn(term string) protocol.ClientConn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conns[term]
+}
+
+// waitExited は、端末 term の client が終わるまで待つ。
+func (s *standbyClients) waitExited(t *testing.T, term string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		s.mu.Lock()
+		done := slices.Contains(s.exited, term)
+		s.mu.Unlock()
+		if done {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("端末 %s の client が終わらない", term)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// waitStandby は、server が端末 term の client を待たせる（繋いだ）まで待つ。
+func waitStandby(t *testing.T, srv *Server, term string) {
+	t.Helper()
+	if srv.herdrStandby == nil {
+		t.Fatal("herdr app の中で、待たせる client を持たない")
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		h := srv.herdrStandby
+		h.mu.Lock()
+		ok := h.cur != nil && h.cur.conn != nil && h.cur.term == term
+		var cur string
+		if h.cur != nil {
+			cur = h.cur.term
+		}
+		h.mu.Unlock()
+		if ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("端末 %s の client を待たせない（今は %q）", term, cur)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// standbyNone は、server が待たせる client を持たない（起動中も無い）かを返す。
+func standbyNone(srv *Server) bool {
+	h := srv.herdrStandby
+	if h == nil {
+		return true
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.cur == nil
+}
+
+// waitFirstKilled は、最初に待たせた client の端末（偽の hc の最初の run の端末 t100）が hc kill されるまで待つ。
+func waitFirstKilled(t *testing.T, hc *muxtest.HC) {
+	t.Helper()
+	const term = "t100"
+	deadline := time.Now().Add(10 * time.Second)
+	for !slices.Contains(hc.Killed(t), term) {
+		if time.Now().After(deadline) {
+			t.Fatalf("端末 %s を hc kill しない（%q）", term, hc.Killed(t))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// drain は、ch に溜まった画面を捨てる。
+func drain(ch <-chan string) {
+	for {
+		select {
+		case <-ch:
+		default:
+			return
+		}
+	}
+}
+
+// runCount は、偽の hc が受けた run の呼び出しの数を返す（失敗した呼び出しを含む）。
+func runCount(t *testing.T, hc *muxtest.HC) int {
+	t.Helper()
+	n := 0
+	for _, c := range hc.Calls(t) {
+		if len(c) > 0 && c[0] == "run" {
+			n++
+		}
+	}
+	return n
+}
+
+// herdr app の中で、mod が popup_show を知っていれば、server は中央のポップアップの部品の client を、herdr.* のラベルの無い端末で
+// 前もって起動して待たせる。中央のポップアップ（:h のヘルプ）を開くと、待たせた client に部品を描き、mod に popup_show でその端末を
+// 窓に出させる（popup の依頼は書かない）。使ったら次の 1 つを起動し、次に開くときはそれを使う。
+//
+// req: FR-332
+func TestWarmPopupHerdrApp(t *testing.T) {
+	hc := inHerdrApp(t)
+	w := newFakeWindows(t, hc)
+	w.warm = true
+	hc.ServeMod(t, w.handle)
+	startStandbyClients(t, hc, w)
+	c, _, srv, _ := startHerdrAppServerAt(t)
+	waitPopupReady(t, srv)
+	waitStandby(t, srv, "t100")
+
+	runs, err := hc.Runs()
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("hc run = %+v, %v; want 1 回", runs, err)
+	}
+	if !slices.Contains(runs[0].Options, "--rm") || !slices.Contains(runs[0].Options, mux.HerdrAppStandbyLabel+"="+strconv.Itoa(os.Getpid())) {
+		t.Errorf("hc run のオプション = %q, want --rm とラベル %s", runs[0].Options, mux.HerdrAppStandbyLabel)
+	}
+	for _, o := range runs[0].Options {
+		if strings.HasPrefix(o, "herdr.") {
+			t.Errorf("hc run に %s を付けた（タブに取り込まれる）", o)
+		}
+	}
+	if want := strconv.FormatUint(standbyViewBase+1, 10); !slices.Contains(runs[0].Argv, want) {
+		t.Errorf("hc run の argv = %q, want 待ちの番号 %s", runs[0].Argv, want)
+	}
+
+	for n, term := range []string{"t100", "t101"} {
+		drain(w.screens)
+		sendKeys(t, c, ":h K<CR>")
+		req := w.waitPopups(t, n+1)[n]
+		if req.Op != mux.HerdrAppShowOp || req.Terminal != term || req.Width != popupWidth || req.Height != popupHeight {
+			t.Errorf("%d 回目の依頼 = %+v, want 端末 %s の popup_show", n+1, req, term)
+		}
+		waitScreenText(t, w.screens, "K")
+		// 使ったら、次の 1 つを起動して待たせる。
+		waitStandby(t, srv, "t10"+strconv.Itoa(n+1))
+		sendKeys(t, c, "<Esc>")
+		w.waitClosed(t, n+1)
+		waitNoLabels(t, hc, "t7")
+	}
+	if got := servedOps(hc, "popup"); len(got) != 0 {
+		t.Errorf("popup の依頼を書いた: %+v", got)
+	}
+}
+
+// 待たせた client が無い、使えないときは、#452 の手順（mod に popup を頼み、mod が hc run する）で開く。
+//   - runfails: hc run が失敗する。standbyRetry の間は起動し直さない
+//   - gone: 待たせた client が繋いですぐ終わった。その端末を hc kill し、standbyRetry の間は起動し直さない
+//   - showfails: mod が popup_show に誤りを返した。client を部品から外して終わらせ、端末を hc kill し、次の 1 つを起動する
+//   - silent: 起動した client が繋がない
+//
+// req: FR-332
+func TestWarmPopupHerdrAppFallback(t *testing.T) {
+	for _, name := range []string{"runfails", "gone", "showfails", "silent"} {
+		t.Run(name, func(t *testing.T) {
+			hc := inHerdrApp(t)
+			w := newFakeWindows(t, hc)
+			w.warm = true
+			hc.ServeMod(t, w.handle)
+			sc := startStandbyClients(t, hc, w)
+			switch name {
+			case "runfails":
+				hc.FailRun(t, true)
+			case "showfails":
+				w.showErr = "hc label: no terminal"
+			case "silent":
+				sc.mu.Lock()
+				sc.silent = true
+				sc.mu.Unlock()
+			}
+			c, _, srv, _ := startHerdrAppServerAt(t)
+			waitPopupReady(t, srv)
+			switch name {
+			case "runfails":
+				deadline := time.Now().Add(10 * time.Second)
+				for runCount(t, hc) == 0 || !standbyNone(srv) {
+					if time.Now().After(deadline) {
+						t.Fatal("hc run を呼ばない")
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			case "gone":
+				waitStandby(t, srv, "t100")
+				_ = sc.conn("t100").Close()
+				waitFirstKilled(t, hc)
+			case "showfails":
+				waitStandby(t, srv, "t100")
+			case "silent":
+				deadline := time.Now().Add(10 * time.Second)
+				for runCount(t, hc) == 0 {
+					if time.Now().After(deadline) {
+						t.Fatal("hc run を呼ばない")
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			sendKeys(t, c, ":h K<CR>")
+			if name == "showfails" {
+				if req := w.waitPopups(t, 1)[0]; req.Op != mux.HerdrAppShowOp {
+					t.Errorf("1 つ目の依頼 = %+v, want popup_show", req)
+				}
+				w.mu.Lock()
+				w.showErr = ""
+				w.mu.Unlock()
+			}
+			want := 1
+			if name == "showfails" {
+				want = 2
+			}
+			reqs := w.waitPopups(t, want)
+			if last := reqs[want-1]; last.Op != "popup" || !slices.Contains(last.Argv, ComponentFlagPopup) {
+				t.Errorf("依頼 = %+v, want #452 の手順の popup", reqs)
+			}
+			waitScreenText(t, w.screens, "K")
+			sendKeys(t, c, "<Esc>")
+			w.waitClosed(t, 1)
+			switch name {
+			case "runfails", "gone":
+				// standbyRetry の間は起動し直さない。
+				time.Sleep(200 * time.Millisecond)
+				if n := runCount(t, hc); n != 1 {
+					t.Errorf("hc run = %d 回, want 1 回（standbyRetry の間は起動し直さない）", n)
+				}
+			case "showfails":
+				waitFirstKilled(t, hc)
+				waitStandby(t, srv, "t101")
+			}
+		})
+	}
+}
+
+// 待たせた client と端末は、server が終わるとき（最後の編集の client が終わった）に、client に終わりの知らせを送り、端末を hc kill で片付ける。
+// 片付けた後は起動し直さない。待ちの番号でない番号や、手放した番号で繋いだ部品の client は断る。
+//
+// req: FR-333
+func TestWarmPopupHerdrAppCleanup(t *testing.T) {
+	hc := inHerdrApp(t)
+	w := newFakeWindows(t, hc)
+	w.warm = true
+	hc.ServeMod(t, w.handle)
+	sc := startStandbyClients(t, hc, w)
+	c, _, srv, _ := startHerdrAppServerAt(t)
+	waitPopupReady(t, srv)
+	waitStandby(t, srv, "t100")
+
+	// 起動していない待ちの番号で繋いだ client は、待たせずに断る。
+	sock, _ := srv.sock.Load().(string)
+	other, err := protocol.Dial(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	if err := other.Send(protocol.Hello{Kind: protocol.KindPopup, Width: 80, Height: 24, View: standbyViewBase + 99}); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := other.Recv(); err == nil {
+		if _, ok := m.(protocol.Exit); !ok {
+			t.Errorf("知らない待ちの番号の client に %#v を送った, want 終わりの知らせ", m)
+		}
+	}
+	waitStandby(t, srv, "t100")
+
+	_ = c.Close()
+	sc.waitExited(t, "t100")
+	waitFirstKilled(t, hc)
+	time.Sleep(200 * time.Millisecond)
+	if n := runCount(t, hc); n != 1 {
+		t.Errorf("hc run = %d 回, want 1 回（server の終わりの後に起動し直さない）", n)
+	}
+	if !standbyNone(srv) {
+		t.Error("server の終わりの後も待たせている")
+	}
+}
+
+// server の環境が herdr app の外になったら、ポップアップを開こうとしたときに、待たせた client と端末を片付ける。
+//
+// req: FR-333
+func TestWarmPopupHerdrAppLeft(t *testing.T) {
+	hc := inHerdrApp(t)
+	w := newFakeWindows(t, hc)
+	w.warm = true
+	hc.ServeMod(t, w.handle)
+	sc := startStandbyClients(t, hc, w)
+	_, _, srv, _ := startHerdrAppServerAt(t)
+	waitPopupReady(t, srv)
+	waitStandby(t, srv, "t100")
+
+	t.Setenv("HC_TERMINAL_ID", "")
+	if err := srv.openPopup("t7", 1, "", editor.PopupOptions{}); err == nil {
+		t.Error("herdr app の外で openPopup = nil, want 誤り")
+	}
+	sc.waitExited(t, "t100")
+	waitFirstKilled(t, hc)
+	if !standbyNone(srv) {
+		t.Error("herdr app の外になった後も待たせている")
+	}
+}
+
+// tmux と CLI の herdr の中では、herdr app の環境変数が残っていても、待たせる client を作らず、hc run を呼ばない。
+// herdr app の中でも、mod が popup_show を知らなければ（#452 の mod）、待たせる client を起動しない。
+//
+// req: FR-332
+func TestWarmPopupOnlyHerdrApp(t *testing.T) {
+	for _, name := range []string{"tmux", "herdr"} {
+		t.Run(name, func(t *testing.T) {
+			hc := inHerdrApp(t)
+			if name == "tmux" {
+				t.Setenv("TMUX", "/tmp/tmux-test/default,1,0")
+				t.Setenv("TMUX_PANE", "%1")
+			} else {
+				t.Setenv("HERDR_ENV", "1")
+				t.Setenv("HERDR_PANE_ID", "p1")
+				t.Setenv("HERDR_SOCKET_PATH", "/tmp/herdr-test.sock")
+			}
+			srv := newServer(t)
+			if srv.herdrStandby != nil || srv.herdrPopups != nil {
+				t.Errorf("%s の中で herdr app の待たせる client を作った", name)
+			}
+			if n := runCount(t, hc); n != 0 {
+				t.Errorf("hc run = %d 回, want 0", n)
+			}
+		})
+	}
+	t.Run("oldmod", func(t *testing.T) {
+		hc := inHerdrApp(t)
+		w := newFakeWindows(t, hc)
+		hc.ServeMod(t, w.handle)
+		_, _, srv, _ := startHerdrAppServerAt(t)
+		waitPopupReady(t, srv)
+		time.Sleep(200 * time.Millisecond)
+		if n := runCount(t, hc); n != 0 || !standbyNone(srv) {
+			t.Errorf("popup_show を知らない mod で hc run = %d 回", n)
+		}
+	})
+}
+
+// herdrStandby の take は、繋いでいない client と、待つ間に終わった client を返さない。put は、手放した client をまた待たせる。
+// close の後は起動しない。
+//
+// req: FR-332, FR-333
+func TestHerdrStandbyTake(t *testing.T) {
+	var mu sync.Mutex
+	var launched, killed []string
+	h := &herdrStandby{
+		launch: func(_ context.Context, token uint64) (string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			term := "t" + strconv.FormatUint(token-standbyViewBase, 10)
+			launched = append(launched, term)
+			return term, nil
+		},
+		kill: func(_ context.Context, term string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			killed = append(killed, term)
+			return nil
+		},
+		ctx:  context.Background,
+		log:  slog.New(slog.DiscardHandler),
+		quit: make(chan struct{}),
+	}
+	h.setEnabled(true)
+	if sb := h.take(); sb != nil {
+		t.Error("繋ぐ前に take が返した")
+	}
+	// 繋いだことにする（偽の接続）。
+	cliConn, srvConn := protocol.Pipe()
+	defer func() { _ = cliConn.Close() }()
+	term := &clientTerm{events: make(chan editor.TermEvent), log: slog.New(slog.DiscardHandler)}
+	term.attach(1, srvConn, protocol.Hello{Kind: protocol.KindPopup, Width: 80, Height: 24, View: standbyViewBase + 1})
+	if !h.offer(standbyViewBase+1, term) {
+		t.Fatal("待ちの番号の client を待たせない")
+	}
+	if h.offer(5, term) {
+		t.Error("部品の ID の client を待たせた")
+	}
+	// 待つ間の大きさの変化を覚える。
+	if err := cliConn.Send(protocol.Event{Resize: true, Width: 100, Height: 30}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		// 端末の番地は launch が戻ってから入る。
+		h.mu.Lock()
+		ready := h.cur != nil && h.cur.term != ""
+		h.mu.Unlock()
+		if ready {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("端末の番地が入らない")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	sb := h.take()
+	if sb == nil || sb.term != "t1" {
+		t.Fatalf("take = %+v, want 端末 t1", sb)
+	}
+	if w, hh := sb.conn.Size(); w != 100 || hh != 30 {
+		t.Errorf("大きさ = %dx%d, want 100x30", w, hh)
+	}
+	h.put(sb)
+	if got := h.take(); got != sb {
+		t.Errorf("put の後の take = %+v, want 同じ client", got)
+	}
+	h.close()
+	h.discard(sb)
+	h.used()
+	h.wait()
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(launched, []string{"t1"}) || !slices.Contains(killed, "t1") {
+		t.Errorf("起動 = %q, 終わらせた = %q; want t1 だけを起動して終わらせる", launched, killed)
+	}
+}

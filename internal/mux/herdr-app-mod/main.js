@@ -11,7 +11,8 @@
 //   vi-imitation.claim.<番号>     この mod の写しが依頼を引き受けた印（同じ依頼を 2 つの写しが処理しないため）
 //   vi-imitation.split=<番号>     split で開いた新しい端末に、その中で動く本体の包んだスクリプトが付ける印。
 //                                 run("pane.split") が番地を返さないときに、新しい端末を探すのに使う（#444）
-//   vi-imitation.popup=<番号>     popup で起動した窓の端末に付ける印。この印の端末が無くなったら（中のコマンドが終わった）窓を閉じる（#452）
+//   vi-imitation.popup=<番号>     popup で起動した窓の端末と、popup_show で窓に出した端末に付ける印。
+//                                 この印の端末が無くなったら（中のコマンドが終わった）窓を閉じる（#452）
 //
 // 依頼の op:
 //   split        元の端末のペインを direction（right、down、left）に割り、新しいペインで argv を起動する。
@@ -22,6 +23,8 @@
 //                キーボードをその端末へ移す。窓の大きさは、width と height の百分率を画面の大きさ（window()）から決める。
 //                この herdr app に窓が既に開いていれば、開かずに busy を返す（#452）。窓の上には、この mod の写し（props の popup）を
 //                帯として置く。帯はドラッグの取っ手と閉じるボタンで、窓が mod の外で消えたら（レイアウトを替えたなど）close で端末を終わらせる
+//   popup_show   本体が前もって hc run で起動した、画面に出していない端末 terminal（中で部品の client が待っている）を、popup と同じ窓に出す。
+//                hc run を待たないので、popup より早く中身が出る（#459）。窓が既に開いていれば busy を返す
 //   popup_close  依頼を書いた端末から開いた窓の端末を終わらせ、窓を閉じる
 //   hello        この mod の知っている op を ops で答える。本体は、popup を知っているかをこれで確かめ、知らなければ（古い mod）
 //                ポップアップを vi-imitation の画面の中に描く
@@ -99,7 +102,7 @@ const WAKE_QUICK_MAX = 20;
 // POPUP は、popup で起動した窓の端末に付けるラベルの名前である（値は依頼の番号。internal/mux の HerdrAppPopupLabel）。
 const POPUP = "vi-imitation.popup";
 // OPS は、hello で答える、この mod の知っている op である。
-const OPS = ["split", "focus", "focused", "popup", "popup_close", "hello"];
+const OPS = ["split", "focus", "focused", "popup", "popup_show", "popup_close", "hello"];
 // 窓の大きさの百分率の既定（依頼に無いとき。本体の既定と同じ 80%）と、画面の大きさを読めないときの窓の大きさ（論理ピクセル。仮）。
 const POPUP_PERCENT = 80;
 const POPUP_FALLBACK = { width: 960, height: 600 };
@@ -392,7 +395,7 @@ export default class ViImitation extends View {
           req = null;
         }
         const reply = await withTrace({ on, id, op: req?.op ?? null, from: address }, async () => {
-          // 引き受けてから結果を書き終えるまでの長さを記録に残す（#465。前と後を比べる）。
+          // 引き受けてから結果を書き終えるまでの長さを記録に残す（#465、#459。popup と popup_show の前と後を比べる）。
           const t0 = Date.now();
           let r;
           try {
@@ -480,6 +483,8 @@ export default class ViImitation extends View {
       }
       case "popup":
         return await openPopup(on, address, req);
+      case "popup_show":
+        return await showPopup(on, address, req);
       case "popup_close":
         await closePopups((p) => p.on === on && p.from === address, true);
         return {};
@@ -580,44 +585,80 @@ async function openPopup(on, address, req) {
     if (!term) throw new Error("hc run: no terminal address");
     if (on && term.startsWith(`${on}/`)) term = term.slice(on.length + 1);
     seat.terminal = term;
-    const qualTerm = on ? `${on}/${term}` : term;
-    // 上に帯（この mod の写し。ドラッグの取っ手と閉じるボタン。窓が消えたら close で端末を終わらせる）、下に端末を置く（AGENTS.md の Windows の例）。
-    const spec = {
-      kind: "window",
-      ...popupSize(req.width, req.height),
-      layout: {
-        type: "column",
-        children: [
-          { type: "block", size: { px: TITLE_PX }, content: { mod: MOD, props: { popup: req.id, title: "vi-imitation" } } },
-          { type: "block", content: { terminal: qualTerm } },
-        ],
-      },
-    };
-    try {
-      seat.overlay = await openOverlay(spec);
-    } catch (e) {
-      record(on, "overlay", "openOverlay", spec, undefined, errorText(e));
-      throw e;
-    }
-    record(on, "overlay", "openOverlay", spec, seat.overlay, undefined);
-    if (!popups.has(seat)) {
-      // openOverlay が戻る前に、帯の × か帯の close（窓が消えた）で席が空いた。端末は終わっているので、開いた窓も閉じる
-      // （席の無い窓は、watchPopups も × も閉じない。PR #453 の再レビューの推奨 3）。
-      closeOverlayQuietly(seat.overlay);
-      return { error: "popup closed while opening" };
-    }
-    // キーボードを窓の端末へ移す命令は呼ばない。AGENTS.md の pane.focus {terminal} は「レイアウトの端末のブロック、無ければモデルのペイン」を
-    // 選ぶとあり、窓（openOverlay）の中のブロックは対象に書かれていない。2026-11-27 のオーナーの記録では、窓の端末へ pane.focus を呼ぶと、
-    // run は null を返し、herdr app は「pane.focus failed」をトーストに出し、focused() は元の端末のままだった。
-    // 窓の端末へは、利用者が窓を押せばキーボードが移る（AGENTS.md の「Clicking a terminal block focuses it too」）。
-    // キーボードが元の端末に残っていても、中央のポップアップの部品は元の client のフォーカスのあるポップアップなので、元の端末で打ったキーで動く。
-    return { terminal: term };
+    return await openWindow(seat, req);
   } catch (e) {
     popups.delete(seat);
     if (seat.terminal) await hcRun(["kill", seat.terminal], on).catch(() => {});
     if (seat.overlay != null) closeOverlayQuietly(seat.overlay);
     return { error: errorText(e) };
   }
+}
+
+// showPopup は、マシン on の端末 address からの popup_show の依頼 req を処理する（#459）。
+// req.terminal は、本体が前もって hc run で起動した、画面に出していない端末（中で部品の client が待っている）である。
+// openPopup と同じく、窓が既に開いていれば busy を返し、そうでなければ先に席を取ってから、その端末にラベル POPUP=<依頼の番号> を付けて
+// （watchPopups が端末の終わりに気づくため。無い端末なら誤りになる）、窓に出す。hc run を待たないので、openPopup より早く窓に中身が出る。
+// 窓を出せなかったときは端末を終わらせない（本体が片付けて、openPopup の手順で開き直す）。
+async function showPopup(on, address, req) {
+  if (popups.size > 0) return { busy: true, error: "a vi-imitation popup is already open" };
+  const term = on && typeof req.terminal === "string" && req.terminal.startsWith(`${on}/`) ? req.terminal.slice(on.length + 1) : req.terminal;
+  if (typeof term !== "string" || term === "") return { error: "popup_show: no terminal" };
+  let tab = null;
+  try {
+    tab = focused()?.tab ?? null;
+  } catch {
+    tab = null;
+  }
+  const seat = { on, from: address, id: req.id, terminal: null, overlay: null, tab };
+  popups.add(seat);
+  try {
+    await hcRun(["label", term, `${POPUP}=${req.id}`], on);
+    seat.terminal = term;
+    return await openWindow(seat, req);
+  } catch (e) {
+    popups.delete(seat);
+    if (seat.overlay != null) closeOverlayQuietly(seat.overlay);
+    return { error: errorText(e) };
+  }
+}
+
+// openWindow は、席 seat の端末（seat.terminal）を画面の中央の窓に出し、結果 { terminal } を返す。出せなければ投げる（席の片付けは呼び出し側）。
+// 席が窓を開いている途中に空いたら（帯の × か帯の close）、開いた窓を閉じて誤りを返す。
+async function openWindow(seat, req) {
+  const on = seat.on;
+  const term = seat.terminal;
+  const qualTerm = on ? `${on}/${term}` : term;
+  // 上に帯（この mod の写し。ドラッグの取っ手と閉じるボタン。窓が消えたら close で端末を終わらせる）、下に端末を置く（AGENTS.md の Windows の例）。
+  const spec = {
+    kind: "window",
+    ...popupSize(req.width, req.height),
+    layout: {
+      type: "column",
+      children: [
+        { type: "block", size: { px: TITLE_PX }, content: { mod: MOD, props: { popup: req.id, title: "vi-imitation" } } },
+        { type: "block", content: { terminal: qualTerm } },
+      ],
+    },
+  };
+  try {
+    seat.overlay = await openOverlay(spec);
+  } catch (e) {
+    record(on, "overlay", "openOverlay", spec, undefined, errorText(e));
+    throw e;
+  }
+  record(on, "overlay", "openOverlay", spec, seat.overlay, undefined);
+  if (!popups.has(seat)) {
+    // openOverlay が戻る前に、帯の × か帯の close（窓が消えた）で席が空いた。端末は終わっているので、開いた窓も閉じる
+    // （席の無い窓は、watchPopups も × も閉じない。PR #453 の再レビューの推奨 3）。
+    closeOverlayQuietly(seat.overlay);
+    return { error: "popup closed while opening" };
+  }
+  // キーボードを窓の端末へ移す命令は呼ばない。AGENTS.md の pane.focus {terminal} は「レイアウトの端末のブロック、無ければモデルのペイン」を
+  // 選ぶとあり、窓（openOverlay）の中のブロックは対象に書かれていない。2026-11-27 のオーナーの記録では、窓の端末へ pane.focus を呼ぶと、
+  // run は null を返し、herdr app は「pane.focus failed」をトーストに出し、focused() は元の端末のままだった。
+  // 窓の端末へは、利用者が窓を押せばキーボードが移る（AGENTS.md の「Clicking a terminal block focuses it too」）。
+  // キーボードが元の端末に残っていても、中央のポップアップの部品は元の client のフォーカスのあるポップアップなので、元の端末で打ったキーで動く。
+  return { terminal: term };
 }
 
 // popupSize は、窓の幅と高さ（論理ピクセル）を、百分率 wp と hp（0 なら POPUP_PERCENT）と画面の大きさ（window()）から決める。
