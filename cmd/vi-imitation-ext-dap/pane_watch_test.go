@@ -164,6 +164,24 @@ func TestPaneWatchesRunning(t *testing.T) {
 	h.stopAndWait()
 }
 
+// TestPaneWatchesFirstWhileRunning は、式の無いまま動き出したセッションで、動いている間に初めて式を足すと、
+// 式だけの木を出すこと（項目の変数の覚えを作らずに書き込んで panic しないこと。#460）を確かめる。
+//
+// req: FR-292
+func TestPaneWatchesFirstWhileRunning(t *testing.T) {
+	h := paneHost(t, nil, map[string]any{"idle": true}, nil)
+	h.toggleUI()
+	p := h.waitPane()
+	h.mustExec(cmdStart, 0)
+	h.outputsUntil("hello from debuggee")
+	h.addWatch(p.id, keyWatchesAppend, "none", "x")
+	c := h.waitLabel(secWatches, "x  （止まったら評価する）")
+	if c.Items[0].ID != runningID {
+		t.Errorf("watches while running = %q", labels(c.Items))
+	}
+	h.stopAndWait()
+}
+
 // TestPaneWatchesHidden は、ウォッチ式の区画が見えていない間は、止まっても evaluate を送らず（スレッドの区画も読まない）、
 // 区画に切り替えた時点で最新の停止に対して評価することと、動いている間に切り替えたときは、前の停止の値を出さずに式だけを出し、
 // 止まったら最新の停止で評価することを確かめる（#424 の裁定）。

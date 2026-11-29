@@ -298,12 +298,16 @@ func (w *watchesView) plainItem(e watchExpr, note string) ext.ViewItem {
 
 // running は、動いている間の木を作る。最後に止まっている間に作った木の式の項目（子を含む）を、今の式の並びで並べ直し、
 // その後に足した式は式だけを出し、先頭に動いていることを示す 1 行を足す。同じ項目の ID なので、本体はカーソルと開閉を保つ。
+// 項目の変数の覚え（info）は、前の木を使い回すときはその木を作ったときのものに、式だけの項目を足す。前の木を使わないとき
+// （このセッションでまだ止まっていない、式の無いまま動き出して初めて木を作るときを含む）は作り直す（#460）。
 func (w *watchesView) running() ext.ViewComponent {
 	prev := map[string]ext.ViewItem{}
-	if w.lastFor == w.snap.s {
+	if w.lastFor == w.snap.s && w.info != nil {
 		for _, it := range w.lastReal.Items {
 			prev[it.ID] = it
 		}
+	} else {
+		w.info = map[string]varInfo{}
 	}
 	items := []ext.ViewItem{runningItem()}
 	for _, e := range w.exprs {
