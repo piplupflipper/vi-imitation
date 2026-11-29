@@ -23,6 +23,15 @@ var ErrNewerItem = errors.New("persist: state item was written by a newer versio
 // テストが短くするので変数にしている。
 var lockTimeout = 2 * time.Second
 
+// lockMaxWait は、state.json が書き換わり続けていても、ロックを待ち始めてから待つ時間の上限である（lockState）。
+// ロックは LOCK_NB の flock を間を置いて試すので、待つ順は守られない。書き続ける持ち主がいると、lockTimeout の期限は延び続け、
+// 待つ側がいつまでも取れないことがある（PR #464 のレビューの推奨 1）。UpdateState を呼ぶカーソルの位置の保存は、エディタのループの上で
+// 同期に待つので、上限を置く。
+// 値は、正当に混み合ったときの待ちより十分に長く、エディタが止まって見える時間としては短くなるよう 10 秒にした（仮）。
+// 正当な混み合いの目安は、40 の書き手が同時に書く TestCursorConcurrent の最後の待ちで、同期書き込みの負荷の下で約 2 秒だった（#463 の測り）。
+// テストが短くするので変数にしている。
+var lockMaxWait = 10 * time.Second
+
 // State は、state.json の中身である。項目の名前から、項目の JSON（{"version": 版, "data": 中身}）への対応を持つ。
 // 読んだ項目のうち、State.SetItem で書き換えなかったものは、書くときにそのまま書き戻す（知らない名前と新しい版の項目を消さない）。
 type State struct {
@@ -102,7 +111,8 @@ func ReadState(dir string) (*State, error) {
 // UpdateState は、置き場 dir の state.json を、fn で書き換える（項目に依らない、読み直して合わせて書く手順）。
 //
 // 同じ state.json を、複数の server（tmux の window ごとに 1 つ。FR-59）が書く。
-// このため、ロックのファイル（state.json.lock）に排他の flock を掛け（state.json が lockTimeout の間書き換わらなければ諦める）、その中で state.json を読み直し、
+// このため、ロックのファイル（state.json.lock）に排他の flock を掛け（state.json が lockTimeout の間書き換わらないか、待ち始めから
+// lockMaxWait が過ぎたら、書かずに誤りを返す）、その中で state.json を読み直し、
 // 読み直した中身を fn に渡して合わせさせ、一時ファイルと rename で書き換える。ほかの server が書いた項目と記録は、fn が消さない限り残る。
 // state.json が無いか、中身が壊れている（ErrStateCorrupt）ときだけ、空の中身を fn に渡す（壊れた中身は捨てて書き直す）。
 // 許可が無い、入出力の誤りなどで読めないときは、前の中身を消さないよう、書かずにその誤りを返す（呼び出し側が警告を出す）。
@@ -137,13 +147,15 @@ func UpdateState(dir string, fn func(*State) error) error {
 // lockState は、ロックのファイル path を、無ければ 0600 で作り、排他の flock を掛ける。掛けたら外す関数を返す。
 // 他のプロセスか goroutine が持っていれば待つ。待つ間に、ロックで守るファイル guarded（state.json）が書き換わったら、持ち主は
 // 進んでいるので、待つ期限を延ばす。guarded が lockTimeout の間書き換わらなければ、持ち主が止まっているとみなして誤りを返す。
+// 書き換わり続けていても、待ち始めから lockMaxWait が過ぎたら誤りを返す。
 func lockState(path, guarded string) (func(), error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_CLOEXEC, filePerm)
 	if err != nil {
 		return nil, fmt.Errorf("persist: lock: %w", err)
 	}
 	seen := statFile(guarded)
-	deadline := time.Now().Add(lockTimeout)
+	start := time.Now()
+	deadline, limit := start.Add(lockTimeout), start.Add(lockMaxWait)
 	for {
 		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
@@ -154,7 +166,7 @@ func lockState(path, guarded string) (func(), error) {
 				seen, deadline = now, time.Now().Add(lockTimeout)
 			}
 		}
-		if !errors.Is(err, unix.EWOULDBLOCK) || time.Now().After(deadline) {
+		if now := time.Now(); !errors.Is(err, unix.EWOULDBLOCK) || now.After(deadline) || now.After(limit) {
 			_ = f.Close() // ロックを掛けられなかったファイルを閉じる。誤りは扱えない
 			return nil, fmt.Errorf("persist: lock: %w", err)
 		}
