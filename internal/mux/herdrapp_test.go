@@ -371,6 +371,47 @@ func TestHerdrAppOpenPopup(t *testing.T) {
 	}
 }
 
+// OpenPopupTerminal は、mod が書き返した窓の端末の番地を返す。WaitTerminal は、その端末が終わる（hc get の state が live でない）まで待ち、
+// ctx が終わったら ctx.Err() を返す。
+//
+// req: FR-325
+func TestHerdrAppWaitTerminal(t *testing.T) {
+	a, hc := newHerdrApp(t)
+	hc.ServeMod(t, func(string, muxtest.Request) muxtest.Reply { return muxtest.Reply{Terminal: "t20"} })
+	old := herdrAppWaitPoll
+	herdrAppWaitPoll = 20 * time.Millisecond
+	t.Cleanup(func() { herdrAppWaitPoll = old })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	term, err := a.OpenPopupTerminal(ctx, PopupOptions{Target: "t8", Command: Command{Args: []string{"true"}}})
+	if err != nil || term != "t20" {
+		t.Fatalf("OpenPopupTerminal = %q, %v; want t20", term, err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- a.WaitTerminal(ctx, term) }()
+	select {
+	case err := <-done:
+		t.Fatalf("端末が動いている間に WaitTerminal が戻った: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := hc.Finish("t20"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("WaitTerminal = %v, want nil", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("端末が終わっても WaitTerminal が戻らない")
+	}
+	short, scancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer scancel()
+	if err := a.WaitTerminal(short, "t21"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("WaitTerminal（期限）= %v, want DeadlineExceeded", err)
+	}
+}
+
 // mod が窓を既に開いていれば（Busy）、OpenPopup は ErrPopupBusy を返す。mod が popup を知らなければ（古い mod。unknown op）、
 // OpenPopup と ClosePopup は ErrHerdrAppModOutdated を返す。mod が入っていなければ ErrHerdrAppNoReply を返す。
 //

@@ -147,6 +147,11 @@ func (e *Editor) handleKeys() {
 	if !ok || in.c.detached {
 		return
 	}
+	if in.comp == nil && in.c.popupHold != 0 {
+		// :terminal.popup の窓（herdr app）が開いている間は、このペインのキーを編集に使わない（terminalpopup.go）。
+		e.popupHeldKey(in)
+		return
+	}
 	// 利用者がどれかの client でキーを打ったら、ペインで選んだ後のフォーカスを戻す印を下ろす（focusAfterPane。PR #248 の再レビューの必須）。
 	// ペインの部品の client のキーで選んだときは、このキーの処理の中で立て直す。
 	clear(e.extFromPane)

@@ -247,6 +247,11 @@ type Config struct {
 	// PopupAwaitTimeout は、PopupAwaitRemote のときに、OpenPopup が成功してから部品の client が繋ぐのを待つ上限である。
 	// 0 なら DefaultPopupAwaitTimeout である。
 	PopupAwaitTimeout time.Duration
+	// RunPopupWaits は、RunPopup が、ポップアップの中のコマンドが終わるまで戻らないことを表す（herdr app。PR #453 の再レビューの必須 2）。
+	// herdr app には窓の端末へキーボードを移す命令が無く、キーボードは元のペインに残る。このとき editor は、RunPopup が戻るまで、
+	// :terminal.popup を打った client のキーを編集に使わずに捨て、窓を押すようにメッセージで案内する（<C-c> で捨てるのをやめる）。
+	// false なら（tmux、herdr）、キーボードは端末多重化ソフトのポップアップに移るので、RunPopup は起動を頼んだら戻る。
+	RunPopupWaits bool
 	// Problems は、呼び出し側が設定ファイルと宣言ファイルを読んだときの誤り（位置と内容）である（基本設計 8 章）。
 	// New は、すべてをログに記録し、New 自身が見つけた設定の誤りより先に並べて、最初の 1 件を起動後のメッセージで知らせる。
 	Problems []error
@@ -314,6 +319,8 @@ type Editor struct {
 	popupKeys map[string][]popupKeyBinding
 	// floatSeq は、最後に開いたポップアップの番号である（floatState.id）。
 	floatSeq uint64
+	// popupHoldSeq は、最後に付けた :terminal.popup の窓の印の番号である（clientView.popupHold。terminalpopup.go）。
+	popupHoldSeq uint64
 	// previewSeq は、最後に付けたプレビューの中身の番号である（previewState.id。preview.go）。
 	previewSeq uint64
 	// paneActive と paneSaved は、ペインの部品の client のキーを処理している間（paneInput）の、そのペインの部品と、

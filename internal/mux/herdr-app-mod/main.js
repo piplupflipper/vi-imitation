@@ -70,12 +70,18 @@ const TICK_MS = 50;
 // hc events は最初に今の様子を 1 行で出し、変化のたびに 1 行を足す（2026-11-27 にこのホストの hc で、ラベルを付けてから 5 ms で 2 行目が出た）。
 // 2 行目が出たら 1、WAKE_WAIT_S 秒経っても出なければ 0、hc events が終わったら（使えない）2 を出して終わる。
 // パイプの先で head を使うと、hc events が次に書くまで sh が終わらないので、一時ファイルの行数を見る。
+// sh が外から終わらされても（herdr app を閉じた、SSH が切れた、exec の取り消し。HUP、TERM、INT）、hc events と一時ファイルを残さない
+// （PR #453 の再レビューの必須 1）。trap の EXIT で片付け、シグナルでは exit して EXIT の片付けを走らせる。
+// sh が KILL で終わったときに備えて、timeout があれば hc events を WAKE_WAIT_S 秒と少しで終わらせる。
 const WAKE_WAIT_S = 25;
 const WAKE_SCRIPT =
-  `f=$(mktemp) || exit 1; hc events --json --label "$1" > "$f" 2>/dev/null & p=$!; r=0; i=0; ` +
+  `umask 077; p=; f=$(mktemp) || exit 1; ` +
+  `trap 'if [ -n "$p" ]; then kill "$p" 2>/dev/null; fi; rm -f "$f"' EXIT; trap 'exit 1' HUP TERM INT; ` +
+  `t=; if command -v timeout >/dev/null 2>&1; then t="timeout ${WAKE_WAIT_S + 5}"; fi; ` +
+  `$t hc events --json --label "$1" > "$f" 2>/dev/null & p=$!; r=0; i=0; ` +
   `while [ "$i" -lt ${WAKE_WAIT_S * 20} ]; do ` +
   `[ "$(wc -l < "$f")" -ge 2 ] && { r=1; break; }; kill -0 "$p" 2>/dev/null || { r=2; break; }; sleep 0.05; i=$((i+1)); done; ` +
-  `kill "$p" 2>/dev/null; rm -f "$f"; echo "$r"`;
+  `echo "$r"`;
 const WAKE_TIMEOUT_MS = (WAKE_WAIT_S + 15) * 1000;
 // WAKE_QUICK_MS より短い待ちが WAKE_QUICK_MAX 回を超えて続いたら、待つのをやめて退く。
 const WAKE_QUICK_MS = 200;
@@ -358,12 +364,12 @@ export default class ViImitation extends View {
         }
         return reply;
       }
-      case "focus": {
-        // ペインが panes() にあればペインを指す。無ければ（レイアウトのブロックなど）端末の番地で頼む。
-        const pane = paneShowing(on, req.terminal);
-        await command("pane.focus", pane ? { pane } : { terminal: qual(req.terminal) });
+      case "focus":
+        // AGENTS.md の pane.focus {terminal}（レイアウトの端末のブロック、無ければモデルのペイン）で移す。
+        // その端末を出すペインが無いと分かるときは呼ばない（無い対象への pane.focus は herdr app がトーストに出す）。
+        if (paneGone(on, req.terminal)) return { error: `no pane shows terminal ${qual(req.terminal)}` };
+        await command("pane.focus", { terminal: qual(req.terminal) });
         return {};
-      }
       case "focused": {
         const f = focused();
         const t = f?.terminal;
@@ -491,6 +497,12 @@ async function openPopup(on, address, req) {
       throw e;
     }
     record(on, "overlay", "openOverlay", spec, seat.overlay, undefined);
+    if (!popups.has(seat)) {
+      // openOverlay が戻る前に、帯の × か帯の close（窓が消えた）で席が空いた。端末は終わっているので、開いた窓も閉じる
+      // （席の無い窓は、watchPopups も × も閉じない。PR #453 の再レビューの推奨 3）。
+      closeOverlayQuietly(seat.overlay);
+      return { error: "popup closed while opening" };
+    }
     // キーボードを窓の端末へ移す命令は呼ばない。AGENTS.md の pane.focus {terminal} は「レイアウトの端末のブロック、無ければモデルのペイン」を
     // 選ぶとあり、窓（openOverlay）の中のブロックは対象に書かれていない。2026-11-27 のオーナーの記録では、窓の端末へ pane.focus を呼ぶと、
     // run は null を返し、herdr app は「pane.focus failed」をトーストに出し、focused() は元の端末のままだった。
@@ -544,9 +556,10 @@ async function watchPopups() {
         // 窓の外を押して別のペインやタブへ移った利用者を、元の端末へ引き戻さない（#248 の部品のペインと同じ考え方）。
         const back = stillInPopup(p);
         await closePopups((x) => x === p, false);
-        // 元の端末を出すペインがまだあるときだけ、そのペインを指して戻す（無いペインへの pane.focus は失敗してトーストになる）。
-        const pane = back ? paneShowing(p.on, p.from) : null;
-        if (pane) await command("pane.focus", { pane }).catch(() => {});
+        // 元の端末へ pane.focus {terminal} で戻す。その端末を出すペインが無いと分かるときは呼ばない（トーストを出さない）。
+        if (back && !paneGone(p.on, p.from)) {
+          await command("pane.focus", { terminal: p.on ? `${p.on}/${p.from}` : p.from }).catch(() => {});
+        }
       });
     }
   } finally {
@@ -555,14 +568,19 @@ async function watchPopups() {
 }
 
 
-// paneShowing は、マシン on の端末 address を出しているペインの ID を panes() から返す。無ければ null を返す。
-function paneShowing(on, address) {
+// paneGone は、マシン on の端末 address を出すペインが無いと分かるときだけ true を返す。
+// panes() の項目の terminal は AGENTS.md に書かれていないが、2026-11-27 のオーナーの記録では入っていた（id は無かった）。
+// terminal を持つ項目が 1 つも無ければ（分からない）false を返し、呼び出し側は pane.focus {terminal} を呼ぶ（PR #453 の再レビューの推奨 2）。
+function paneGone(on, address) {
   const names = on ? [`${on}/${address}`, address] : [address];
+  let list = [];
   try {
-    return (panes() ?? []).find((x) => x && x.id && names.includes(x.terminal))?.id ?? null;
+    list = panes() ?? [];
   } catch {
-    return null;
+    return false;
   }
+  const known = list.filter((x) => x && typeof x.terminal === "string");
+  return known.length > 0 && !known.some((x) => names.includes(x.terminal));
 }
 
 // stillInPopup は、今のフォーカスが窓 p の端末か、ペインの無いところ（窓の中のブロックなど）で、窓を開いたときと同じタブにあるかを返す。
@@ -860,7 +878,8 @@ async function flushTrace() {
   for (const { on, lines } of all) {
     if (lines.length === 0) continue;
     const script =
-      `d=${TRACE_DIR}; [ -e "$d/herdr-app-mod.debug" ] || exit 0; f="$d/herdr-app-mod.log"; ` +
+      // 記録にはパスやコマンドの引数が入るので、本人だけが読める権限で作る（umask 077。PR #453 の再レビューの推奨 1）。
+      `umask 077; d=${TRACE_DIR}; [ -e "$d/herdr-app-mod.debug" ] || exit 0; f="$d/herdr-app-mod.log"; ` +
       `printf '%s\\n' "$@" >> "$f" || exit 0; ` +
       `s=$(wc -c < "$f"); if [ "$s" -gt ${TRACE_MAX_BYTES} ]; then ` +
       `tail -c ${TRACE_MAX_BYTES / 2} "$f" | sed 1d > "$f.tmp" && mv "$f.tmp" "$f"; fi`;

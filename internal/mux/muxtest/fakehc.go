@@ -298,6 +298,17 @@ type store struct {
 	Calls []Call `json:"calls"`
 	// Killed は、kill で終わらせた端末の番地である。
 	Killed []string `json:"killed"`
+	// Finished は、終わった端末の番地である（Finish と kill）。get はこの端末の state を finished にする。
+	Finished []string `json:"finished"`
+}
+
+// Finish は、端末 terminal が終わったことにする（hc get の state が finished になる）。
+// herdr app の窓の端末のコマンドが終わったことを真似る（#452）。偽の係の goroutine からも呼べるように、*testing.T を取らずに誤りを返す。
+func (h *HC) Finish(terminal string) error {
+	return withStore(h.Dir, func(s *store) error {
+		s.Finished = append(s.Finished, terminal)
+		return nil
+	})
 }
 
 func (s *store) terminal(t string) map[string]string {
@@ -373,7 +384,11 @@ func runHC(dir string, args []string, out io.Writer) error {
 			if len(args) < 2 {
 				return errors.New("fake hc get: want <terminal>")
 			}
-			res = map[string]any{"address": args[1], "labels": s.terminal(args[1])}
+			state := "live"
+			if slices.Contains(s.Finished, args[1]) {
+				state = "finished"
+			}
+			res = map[string]any{"address": args[1], "labels": s.terminal(args[1]), "state": state}
 			return nil
 		case "ls":
 			var want []string
@@ -397,6 +412,7 @@ func runHC(dir string, args []string, out io.Writer) error {
 			}
 			// ラベルは消さずに残す（終わった端末のラベルを、テストが後から読めるように）。
 			s.Killed = append(s.Killed, args[1])
+			s.Finished = append(s.Finished, args[1])
 			return nil
 		}
 		return fmt.Errorf("fake hc: unknown command %q", args[0])

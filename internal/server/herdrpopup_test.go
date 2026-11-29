@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/piplupflipper/vi-imitation/internal/editor"
 	"github.com/piplupflipper/vi-imitation/internal/mux"
 	"github.com/piplupflipper/vi-imitation/internal/mux/muxtest"
 	"github.com/piplupflipper/vi-imitation/internal/protocol"
@@ -24,8 +25,10 @@ import (
 // 中身が終わったら（コマンドが終わった、部品の client が終わりの知らせを受けた）窓を閉じる。
 // 中身は、argv が部品の client（-popup <部品の ID> -connect <ソケット>）ならソケットに繋ぐポップアップの部品の client として、
 // そうでなければ argv をそのまま Cwd で動かす（hc run の代わり。env の環境変数で HC_TERMINAL_ID を入れ直すのも、そのまま効く）。
+// 窓の端末は窓ごとに t20、t21、… とし、中身が終わったら偽の hc でその端末を終わったことにする（hc run --rm の端末が消えるのに当たる）。
 type fakeWindows struct {
-	t *testing.T
+	t  *testing.T
+	hc *muxtest.HC
 
 	mu     sync.Mutex
 	open   bool
@@ -37,8 +40,8 @@ type fakeWindows struct {
 	comp protocol.ClientConn
 }
 
-func newFakeWindows(t *testing.T) *fakeWindows {
-	return &fakeWindows{t: t, screens: make(chan string, 64)}
+func newFakeWindows(t *testing.T, hc *muxtest.HC) *fakeWindows {
+	return &fakeWindows{t: t, hc: hc, screens: make(chan string, 64)}
 }
 
 // handle は、偽の係（muxtest.HC.ServeMod）の handle である。
@@ -54,15 +57,17 @@ func (w *fakeWindows) handle(_ string, req muxtest.Request) muxtest.Reply {
 		}
 		w.open = true
 		w.popups = append(w.popups, req)
+		term := "t" + strconv.Itoa(19+len(w.popups))
 		w.mu.Unlock()
 		go func() {
 			w.run(req)
+			_ = w.hc.Finish(term) // テストが終わった後なら、一時ディレクトリが無く書けないが、待つ本体ももういない
 			w.mu.Lock()
 			w.open = false
 			w.closed++
 			w.mu.Unlock()
 		}()
-		return muxtest.Reply{Terminal: "t20"}
+		return muxtest.Reply{Terminal: term}
 	}
 	return muxtest.Reply{Error: "unknown op " + req.Op}
 }
@@ -173,7 +178,7 @@ func waitPopupReady(t *testing.T, srv *Server) {
 func TestTerminalPopupHerdrApp(t *testing.T) {
 	hc := inHerdrApp(t)
 	t.Setenv("SHELL", "/bin/sh")
-	w := newFakeWindows(t)
+	w := newFakeWindows(t, hc)
 	hc.ServeMod(t, w.handle)
 	c, ch, srv, dir := startHerdrAppServerAt(t)
 	waitPopupReady(t, srv)
@@ -194,27 +199,51 @@ func TestTerminalPopupHerdrApp(t *testing.T) {
 		t.Errorf("popup の依頼 = %+v, want 端末 t7 に 1 つ", got)
 	}
 	waitNoLabels(t, hc, "t7")
+	// 本体は窓の端末の終わりを 300 ms ごとに確かめる（mux.HerdrApp.WaitTerminal）。終わりに気づいて元の client のキーを使うようになるまで待つ。
+	time.Sleep(time.Second)
 
-	// 窓が開いている間は、mod が Busy を返す。前の窓が popupBusyTimeout（1.5 秒）より後に閉じても、herdr app では
-	// herdrAppPopupBusyTimeout まで開き直すので、閉じた後に開く（PR #453 のレビューの推奨 2）。
-	sendKeys(t, c, ":terminal.popup sleep 2<CR>")
+	// 窓が開いている間（窓のコマンドが終わるまで）は、元の client のキーを編集に使わず、窓を押すよう案内する（PR #453 の再レビューの必須 2）。
+	// 窓のコマンドが終わったら、元の client のキーを使う。
+	sendKeys(t, c, ":terminal.popup sleep 1<CR>")
 	w.waitPopups(t, 2)
-	sendKeys(t, c, ":terminal.popup true<CR>")
-	w.waitPopups(t, 3)
-	w.waitClosed(t, 3)
+	waitScreenText(t, ch, "窓を押すとキーボードが窓に移ります")
+	sendKeys(t, c, "dd")
+	w.waitClosed(t, 2)
+	time.Sleep(time.Second)
+	// 窓が開いている間の dd は捨て、閉じた後の x だけが効く。
+	sendKeys(t, c, "x:w<CR>")
+	waitScreenText(t, ch, "書き込みました")
+	if b, err := os.ReadFile(filepath.Join(dir, "a.txt")); err != nil || string(b) != "ne\ntwo\n" {
+		t.Errorf("a.txt = %q, %v, want 窓が開いている間の dd を捨てた ne\\ntwo\\n", b, err)
+	}
 
-	// 開き直しても開けなければ、誤りをメッセージの行に出す。
+	// 窓が開いている間は、mod が Busy を返す（同じ client のキーは使わないので、server の runPopup を直に呼ぶ）。
+	// 前の窓が popupBusyTimeout（1.5 秒）より後に閉じても、herdr app では herdrAppPopupBusyTimeout まで開き直すので、閉じた後に開く
+	// （PR #453 のレビューの推奨 2）。runPopup は窓のコマンドが終わってから戻る。
+	sendKeys(t, c, ":terminal.popup sleep 2<CR>")
+	w.waitPopups(t, 3)
+	if err := srv.runPopup("t7", []string{"/bin/sh", "-c", "true"}, dir, editor.PopupOptions{}); err != nil {
+		t.Errorf("前の窓が閉じた後の runPopup = %v", err)
+	}
+	if got := w.waitPopups(t, 4); len(got) != 4 {
+		t.Errorf("窓の数 = %d, want 4", len(got))
+	}
+	w.waitClosed(t, 4)
+	time.Sleep(time.Second)
+
+	// 開き直しても開けなければ、mux.ErrPopupBusy を返す。
 	old := herdrAppPopupBusyTimeout.Load()
 	herdrAppPopupBusyTimeout.Store(int64(500 * time.Millisecond))
 	t.Cleanup(func() { herdrAppPopupBusyTimeout.Store(old) })
 	sendKeys(t, c, ":terminal.popup sleep 3<CR>")
-	w.waitPopups(t, 4)
-	sendKeys(t, c, ":terminal.popup true<CR>")
-	waitScreenText(t, ch, "端末多重化ソフトのポップアップを開けません")
-	if got := w.waitPopups(t, 4); len(got) != 4 {
+	w.waitPopups(t, 5)
+	if err := srv.runPopup("t7", []string{"/bin/sh", "-c", "true"}, dir, editor.PopupOptions{}); !errors.Is(err, mux.ErrPopupBusy) {
+		t.Errorf("窓が開いている間の runPopup = %v, want mux.ErrPopupBusy", err)
+	}
+	if got := w.waitPopups(t, 5); len(got) != 5 {
 		t.Errorf("窓が開いている間に開いた: %+v", got)
 	}
-	w.waitClosed(t, 4)
+	w.waitClosed(t, 5)
 }
 
 // herdr app の中で、mod がポップアップを知っていれば、中央のポップアップの部品（:h のヘルプ）は、mod の窓の中の部品の client に描く。
@@ -223,7 +252,7 @@ func TestTerminalPopupHerdrApp(t *testing.T) {
 // req: FR-325
 func TestComponentPopupHerdrApp(t *testing.T) {
 	hc := inHerdrApp(t)
-	w := newFakeWindows(t)
+	w := newFakeWindows(t, hc)
 	hc.ServeMod(t, w.handle)
 	c, _, srv, _ := startHerdrAppServerAt(t)
 	waitPopupReady(t, srv)
@@ -277,7 +306,7 @@ func TestHerdrTrace(t *testing.T) {
 	}
 
 	hc := inHerdrApp(t)
-	w := newFakeWindows(t)
+	w := newFakeWindows(t, hc)
 	hc.ServeMod(t, w.handle)
 	c, _, srv, _ := startHerdrAppServerAt(t)
 	waitPopupReady(t, srv)
@@ -320,7 +349,7 @@ func TestHerdrTrace(t *testing.T) {
 // req: FR-325
 func TestComponentPopupHerdrAppAfterDiffSplit(t *testing.T) {
 	hc := inHerdrApp(t)
-	w := newFakeWindows(t)
+	w := newFakeWindows(t, hc)
 	clients := &modClients{}
 	t.Cleanup(clients.close)
 	var mu sync.Mutex

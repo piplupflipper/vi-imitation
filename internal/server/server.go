@@ -156,6 +156,8 @@ func (s *Server) withMux(cfg editor.Config) editor.Config {
 			cfg.PopupReady = s.herdrPopups.Ready
 			// 窓の中の部品の client が繋ぐまで、client の画面の中に描かない（画面の中に描いてから窓へ移るちらつきを出さない。#452）。
 			cfg.PopupAwaitRemote = true
+			// :terminal.popup の窓のコマンドが終わるまで RunPopup が戻らず、その間は元の client のキーを編集に使わない（PR #453 の再レビューの必須 2）。
+			cfg.RunPopupWaits = true
 		}
 		return cfg
 	}

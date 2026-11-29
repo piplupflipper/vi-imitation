@@ -97,13 +97,17 @@ func (s *Server) openPopup(from string, view uint64, dir string, opts editor.Pop
 	return s.openPopupRetry(m, po)
 }
 
-// openPopupRetry は、m で中央のポップアップ po を開く。ポップアップが既に開いていれば（mux.ErrPopupBusy）、popupBusyWait まで
+// openPopupRetry は、m で中央のポップアップ po を開く（open を渡したら、m.OpenPopup の代わりにそれで開く）。ポップアップが既に開いていれば（mux.ErrPopupBusy）、popupBusyWait まで
 // popupBusyRetry ごとに開き直す。部品の client（openPopup）と :terminal.popup（runPopup）が同じ扱いにするためにまとめた。
 // 1 回に待つ上限は、ペインの分割と同じ（splitWait。herdr app では mod の結果を待つ。#452）で、server の終わりで打ち切る。
 // herdr app の mod が無いか古くて開けなければ、次からは client の画面の中に描くように覚え直す（herdrPopups.fail）。
 //
 // req: FR-326
-func (s *Server) openPopupRetry(m mux.Mux, po mux.PopupOptions) error {
+func (s *Server) openPopupRetry(m mux.Mux, po mux.PopupOptions, open ...func(context.Context, mux.PopupOptions) error) error {
+	openFn := m.OpenPopup
+	if len(open) > 0 && open[0] != nil {
+		openFn = open[0]
+	}
 	deadline := time.Now().Add(popupBusyWait(m))
 	herdrApp := m.Kind() == mux.KindHerdrApp
 	for {
@@ -111,7 +115,7 @@ func (s *Server) openPopupRetry(m mux.Mux, po mux.PopupOptions) error {
 			herdrTrace("open", "target", po.Target, "argv", po.Command.Args)
 		}
 		ctx, cancel := context.WithTimeout(s.muxContext(), splitWait(m))
-		err := m.OpenPopup(ctx, po)
+		err := openFn(ctx, po)
 		cancel()
 		if herdrApp {
 			herdrTrace("opened", "target", po.Target, "err", err)
@@ -144,7 +148,25 @@ func (s *Server) runPopup(from string, argv []string, dir string, opts editor.Po
 	// 同じ window（タブ）の server に繋ぐように、from のペインを知らせる（mux.InPane。FR-59）。
 	po.Command = mux.InPane(m, from, mux.Command{Args: argv, Dir: dir})
 	po.KeepOnFailure = true
-	return s.openPopupRetry(m, po)
+	a, ok := m.(*mux.HerdrApp)
+	if !ok {
+		return s.openPopupRetry(m, po)
+	}
+	// herdr app では、窓を開いた後も、窓のコマンドが終わるまで戻らない（editor.Config.RunPopupWaits）。
+	// herdr app には窓の端末へキーボードを移す命令が無く、キーボードは元のペインに残るので、その間 editor は元の client のキーを編集に使わない
+	// （PR #453 の再レビューの必須 2）。待てなくなったら（hc get が続けて失敗、server の終わり）、待つのをやめて戻る。
+	var term string
+	err := s.openPopupRetry(m, po, func(ctx context.Context, po mux.PopupOptions) error {
+		t, err := a.OpenPopupTerminal(ctx, po)
+		term = t
+		return err
+	})
+	if err != nil || term == "" {
+		return err
+	}
+	werr := a.WaitTerminal(s.muxContext(), term)
+	herdrTrace("popup_done", "terminal", term, "err", werr)
+	return nil
 }
 
 // popupScreenWidth は、editor.Config.PopupScreenWidth である（FR-149）。元のペイン from の上にポップアップを出す端末の列数を返す。

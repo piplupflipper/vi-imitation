@@ -220,6 +220,65 @@ func TestTerminalPopupNotReady(t *testing.T) {
 	}
 }
 
+// Config.RunPopupWaits（herdr app）なら、RunPopup が戻る（窓のコマンドが終わる）まで、:terminal.popup を打った client の端末のキーを
+// 編集に使わずに捨て、窓を押すよう案内する。ほかの client のキーは使う。戻ったら、その client のキーを使う。
+// <C-c> は、捨てるのをやめて、このペインのキーを使うように戻す。
+//
+// req: FR-325
+func TestTerminalPopupHoldsKeys(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "abc\n", "b.txt": "x\ny\nz\n"})
+	release := make(chan struct{}, 4)
+	var mu sync.Mutex
+	runs := 0
+	run := func(string, []string, string, PopupOptions) error {
+		mu.Lock()
+		runs++
+		mu.Unlock()
+		<-release
+		return nil
+	}
+	h := start(t, Config{WorkDir: dir, RunPopup: run, RunPopupWaits: true}, "a.txt")
+	b := h.attachPaneHandover(dir, "t7", filepath.Join(dir, "b.txt"))
+	message := func() string {
+		var msg string
+		h.e.do(func() { msg = h.e.viewOf(h.e.findClient(2)).message.Text })
+		return msg
+	}
+	text := func() string { return h.e.findPath(filepath.Join(dir, "b.txt")).buf.Text() }
+
+	b.keys(":terminal.popup lazygit<CR>")
+	h.eventually("RunPopup", func() bool { mu.Lock(); defer mu.Unlock(); return runs == 1 })
+	b.keys("jddq")
+	h.settle()
+	if got := text(); got != "x\ny\nz" {
+		t.Errorf("窓が開いている間にバッファが変わった: %q", got)
+	}
+	if msg := message(); msg != popupHoldMessage {
+		t.Errorf("メッセージ = %q, want 窓を押す案内", msg)
+	}
+	// ほかの client のキーは使う。
+	h.keys("x")
+	h.eventually("ほかの client の編集", func() bool { return h.e.findPath(filepath.Join(dir, "a.txt")).buf.Text() == "bc" })
+
+	// 窓のコマンドが終わったら、このペインのキーを使う。
+	release <- struct{}{}
+	h.eventually("案内が消える", func() bool { return h.e.viewOf(h.e.findClient(2)).message.Text == "" })
+	b.keys("dd")
+	h.eventually("終わった後の編集", func() bool { return text() == "y\nz" })
+
+	// <C-c> は、捨てるのをやめる。
+	b.keys(":terminal.popup lazygit<CR>")
+	h.eventually("2 回目の RunPopup", func() bool { mu.Lock(); defer mu.Unlock(); return runs == 2 })
+	b.keys("dd")
+	h.settle()
+	if got := text(); got != "y\nz" {
+		t.Errorf("窓が開いている間にバッファが変わった: %q", got)
+	}
+	b.keys("<C-c>dd")
+	h.eventually("<C-c> の後の編集", func() bool { return text() == "z" })
+	release <- struct{}{}
+}
+
 // キーに { "command": "terminal.popup", "args": ... } で割り当てると、コマンドラインを出さずに同じくポップアップで動かす（FR-154）。
 // マクロに記録した :terminal.popup は、再生でもポップアップを開き、ポップアップの終わりを待たずに再生の残りを続ける。
 //

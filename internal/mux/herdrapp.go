@@ -224,14 +224,23 @@ const HerdrAppPopupLabel = "vi-imitation.popup"
 //
 // req: FR-325
 func (a *HerdrApp) OpenPopup(ctx context.Context, opts PopupOptions) error {
+	_, err := a.OpenPopupTerminal(ctx, opts)
+	return err
+}
+
+// OpenPopupTerminal は、OpenPopup と同じく窓を開き、窓の端末の番地（このホストの番地）を返す。
+// 窓のコマンドの終わりを WaitTerminal で待つのに使う（:terminal.popup の間、元のペインのキーを編集に使わない。PR #453 の再レビューの必須 2）。
+//
+// req: FR-325
+func (a *HerdrApp) OpenPopupTerminal(ctx context.Context, opts PopupOptions) (string, error) {
 	if err := checkCommand(opts.Target, opts.Command); err != nil {
-		return err
+		return "", err
 	}
 	if err := checkPercent("width", opts.Width); err != nil {
-		return err
+		return "", err
 	}
 	if err := checkPercent("height", opts.Height); err != nil {
-		return err
+		return "", err
 	}
 	c := opts.Command
 	if opts.KeepOnFailure {
@@ -241,13 +250,54 @@ func (a *HerdrApp) OpenPopup(ctx context.Context, opts PopupOptions) error {
 	rep, err := a.ask(ctx, opts.Target, req)
 	switch {
 	case err == nil:
-		return nil
+		return rep.Terminal, nil
 	case rep.Busy:
-		return fmt.Errorf("%w: %w", ErrPopupBusy, err)
+		return "", fmt.Errorf("%w: %w", ErrPopupBusy, err)
 	case strings.HasPrefix(rep.Error, herdrAppUnknownOp):
-		return fmt.Errorf("%w: %w", ErrHerdrAppModOutdated, err)
+		return "", fmt.Errorf("%w: %w", ErrHerdrAppModOutdated, err)
 	}
-	return err
+	return "", err
+}
+
+// herdrAppWaitPoll は、WaitTerminal が端末を確かめる間隔である。テストは短くする。
+var herdrAppWaitPoll = 300 * time.Millisecond
+
+// herdrAppWaitFails は、WaitTerminal が hc get の誤りを続けて受けたら待つのをやめる回数である。
+const herdrAppWaitFails = 3
+
+// WaitTerminal は、端末 term が終わる（hc get で状態が live でなくなるか、端末が無くなる）まで待つ。
+// hc run --rm で起動した窓の端末は、終わると hc get で見つからなくなる。ctx が終わったら ctx.Err() を返す。
+// hc get が端末の無いこと以外の誤りを herdrAppWaitFails 回続けて返したら、その誤りを返す（待ち続けない）。
+//
+// req: FR-325
+func (a *HerdrApp) WaitTerminal(ctx context.Context, term string) error {
+	fails := 0
+	for {
+		out, err := a.run(ctx, "get", term, "--json")
+		switch {
+		case err == nil:
+			fails = 0
+			var t struct {
+				State string `json:"state"`
+			}
+			if json.Unmarshal([]byte(out), &t) == nil && t.State != "" && t.State != "live" {
+				return nil
+			}
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case strings.Contains(err.Error(), "not_found") || strings.Contains(err.Error(), "no terminal"):
+			return nil
+		default:
+			if fails++; fails >= herdrAppWaitFails {
+				return err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(herdrAppWaitPoll):
+		}
+	}
 }
 
 // ClosePopup は、mod に popup_close を頼み、target の端末から開いた窓を閉じさせる（#452）。依頼は target の端末に書く。
