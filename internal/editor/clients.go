@@ -132,6 +132,8 @@ type clientView struct {
 	// popupHold は、この client で打った :terminal.popup の窓（herdr app。Config.RunPopupWaits）が開いている間の印である（0 なら無い）。
 	// その間、この client の端末のキーは編集に使わずに捨てる（popupHeldKey）。イベントループだけが触る。
 	popupHold uint64
+	// popupHoldEnded は、窓のコマンドが終わった :terminal.popup の印のうち、最も新しいものである（startPopupHold が終わった後に始めない）。
+	popupHoldEnded uint64
 	// inputClosed は、端末の入力が閉じたことを表す。残ったキーを処理し終えたら、reapClients が外す。
 	inputClosed bool
 	// detached は、Editor から外したことを表す。

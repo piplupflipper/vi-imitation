@@ -394,6 +394,7 @@ func TestHerdrAppWaitTerminal(t *testing.T) {
 		t.Fatalf("端末が動いている間に WaitTerminal が戻った: %v", err)
 	case <-time.After(200 * time.Millisecond):
 	}
+	before := len(hc.Calls(t))
 	if err := hc.Finish("t20"); err != nil {
 		t.Fatal(err)
 	}
@@ -404,6 +405,17 @@ func TestHerdrAppWaitTerminal(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("端末が終わっても WaitTerminal が戻らない")
+	}
+	// 消えた端末の hc get は、標準出力の JSON に not_found を出して 1 で終わる（本物の hc と同じ）。WaitTerminal はそれを読んで、
+	// 誤りが続く（herdrAppWaitFails 回）のを待たずに戻る（PR #453 の再レビューの推奨 1）。
+	gets := 0
+	for _, c := range hc.Calls(t)[before:] {
+		if len(c) > 1 && c[0] == "get" && c[1] == "t20" {
+			gets++
+		}
+	}
+	if gets > 2 {
+		t.Errorf("消えた後の hc get = %d 回, want 1 回（途中の 1 回を含めて 2 回まで）", gets)
 	}
 	short, scancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer scancel()

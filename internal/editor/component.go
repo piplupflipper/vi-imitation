@@ -80,6 +80,10 @@ type PopupOptions struct {
 	// Width は、ポップアップの幅の、端末の幅に対する百分率である。0 なら server の既定（80%）である。
 	// プレビュー（FR-149）を出す部品では、設定 preview.windowWidthPercent の値にする（requestPopup）。
 	Width int
+	// Opened は、Config.RunPopupWaits のときに、RunPopup が窓を開けたら閉じるチャネルである（開けなければ閉じずに戻る）。
+	// editor は、閉じられてから、打った client のキーを捨て始める（窓が開く前に、ほかの窓を待つ間からキーを捨てない。
+	// PR #453 の再レビューの推奨 2）。nil なら使わない。
+	Opened chan struct{}
 }
 
 // component は、部品を描く部品の client の端末と、その画面を描く描画の部品である。

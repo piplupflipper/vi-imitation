@@ -164,6 +164,10 @@ func (s *Server) runPopup(from string, argv []string, dir string, opts editor.Po
 	if err != nil || term == "" {
 		return err
 	}
+	if opts.Opened != nil {
+		// 窓が開いた。editor はここから、打った client のキーを捨て始める（PR #453 の再レビューの推奨 2）。
+		close(opts.Opened)
+	}
 	werr := a.WaitTerminal(s.muxContext(), term)
 	herdrTrace("popup_done", "terminal", term, "err", werr)
 	return nil

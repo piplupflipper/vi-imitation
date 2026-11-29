@@ -220,20 +220,25 @@ func TestTerminalPopupNotReady(t *testing.T) {
 	}
 }
 
-// Config.RunPopupWaits（herdr app）なら、RunPopup が戻る（窓のコマンドが終わる）まで、:terminal.popup を打った client の端末のキーを
-// 編集に使わずに捨て、窓を押すよう案内する。ほかの client のキーは使う。戻ったら、その client のキーを使う。
-// <C-c> は、捨てるのをやめて、このペインのキーを使うように戻す。
+// Config.RunPopupWaits（herdr app）なら、窓が開いてから（PopupOptions.Opened が閉じてから）RunPopup が戻る（窓のコマンドが終わる）まで、
+// :terminal.popup を打った client の端末のキーを編集に使わずに捨て、窓を押すよう案内する。窓が開く前（ほかの窓を待つ間）は捨てない。
+// ほかの client のキーは使う。戻ったら、その client のキーを使う。<C-c> は、捨てるのをやめて、このペインのキーを使うように戻す。
 //
 // req: FR-325
 func TestTerminalPopupHoldsKeys(t *testing.T) {
-	dir := writeFiles(t, map[string]string{"a.txt": "abc\n", "b.txt": "x\ny\nz\n"})
+	dir := writeFiles(t, map[string]string{"a.txt": "abc\n", "b.txt": "w\nx\ny\nz\n"})
 	release := make(chan struct{}, 4)
+	open := make(chan struct{}, 4)
 	var mu sync.Mutex
 	runs := 0
-	run := func(string, []string, string, PopupOptions) error {
+	run := func(_ string, _ []string, _ string, opts PopupOptions) error {
 		mu.Lock()
 		runs++
 		mu.Unlock()
+		<-open
+		if opts.Opened != nil {
+			close(opts.Opened)
+		}
 		<-release
 		return nil
 	}
@@ -248,6 +253,14 @@ func TestTerminalPopupHoldsKeys(t *testing.T) {
 
 	b.keys(":terminal.popup lazygit<CR>")
 	h.eventually("RunPopup", func() bool { mu.Lock(); defer mu.Unlock(); return runs == 1 })
+	// 窓が開く前のキーは使う。
+	b.keys("dd")
+	h.eventually("窓が開く前の編集", func() bool { return text() == "x\ny\nz" })
+	if msg := message(); msg == popupHoldMessage {
+		t.Errorf("窓が開く前に、窓を押す案内を出した")
+	}
+	open <- struct{}{}
+	h.eventually("窓が開いた後の案内", func() bool { return h.e.viewOf(h.e.findClient(2)).message.Text == popupHoldMessage })
 	b.keys("jddq")
 	h.settle()
 	if got := text(); got != "x\ny\nz" {
@@ -269,6 +282,8 @@ func TestTerminalPopupHoldsKeys(t *testing.T) {
 	// <C-c> は、捨てるのをやめる。
 	b.keys(":terminal.popup lazygit<CR>")
 	h.eventually("2 回目の RunPopup", func() bool { mu.Lock(); defer mu.Unlock(); return runs == 2 })
+	open <- struct{}{}
+	h.eventually("2 回目の窓の案内", func() bool { return h.e.viewOf(h.e.findClient(2)).message.Text == popupHoldMessage })
 	b.keys("dd")
 	h.settle()
 	if got := text(); got != "y\nz" {

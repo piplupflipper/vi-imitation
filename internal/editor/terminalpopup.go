@@ -46,11 +46,26 @@ func (e *Editor) startPopupShell(bs *bufferState, req *ex.ShellRequest, replay [
 	opts := PopupOptions{Width: e.options.Get(option.PreviewWindowWidthPercent).Int()}
 	var hold uint64
 	if e.cfg.RunPopupWaits {
-		// herdr app: 窓のコマンドが終わる（RunPopup が戻る）まで、この client のキーを編集に使わない（popupHeldKey）。
+		// herdr app: 窓が開いてから（opts.Opened が閉じてから）窓のコマンドが終わる（RunPopup が戻る）まで、この client のキーを
+		// 編集に使わない（popupHeldKey）。窓が開く前（ほかの窓が閉じるのを待つ間）は捨てない。
 		e.popupHoldSeq++
 		hold = e.popupHoldSeq
-		c.popupHold = hold
-		e.message = ui.Message{Text: popupHoldMessage, Level: ui.MessageWarning}
+		opts.Opened = make(chan struct{})
+		opened, finished := opts.Opened, make(chan struct{})
+		go func() {
+			defer e.recoverPanic()
+			select {
+			case <-opened:
+				e.later(func() { e.startPopupHold(c, hold) })
+			case <-finished:
+			}
+		}()
+		// RunPopup が戻ったら finished を閉じ、上の待ちを終わらせる。
+		runFn := run
+		run = func(pane string, argv []string, dir string, opts PopupOptions) error {
+			defer close(finished)
+			return runFn(pane, argv, dir, opts)
+		}
 	}
 	go func() {
 		defer e.recoverPanic()
@@ -100,8 +115,21 @@ func (e *Editor) popupHeldKey(in keyInput) {
 	e.message = ui.Message{Text: popupHoldMessage, Level: ui.MessageWarning}
 }
 
+// startPopupHold は、:terminal.popup の窓が開いたときに、client c のキーを捨て始める（印 hold）。
+// 窓のコマンドがもう終わっていれば（releasePopupHold が先に来た）始めない。
+func (e *Editor) startPopupHold(c *clientView, hold uint64) {
+	if hold <= c.popupHoldEnded || !c.attached() {
+		return
+	}
+	c.popupHold = hold
+	e.withView(c, func() {
+		e.message = ui.Message{Text: popupHoldMessage, Level: ui.MessageWarning}
+	})
+}
+
 // releasePopupHold は、:terminal.popup の窓のコマンドが終わった（RunPopup が戻った）ときに、client c の印が hold のままなら下ろす。
 func (e *Editor) releasePopupHold(c *clientView, hold uint64) {
+	c.popupHoldEnded = max(c.popupHoldEnded, hold)
 	if c.popupHold != hold {
 		return
 	}

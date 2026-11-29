@@ -75,7 +75,8 @@ const TICK_MS = 50;
 // sh が KILL で終わったときに備えて、timeout があれば hc events を WAKE_WAIT_S 秒と少しで終わらせる。
 const WAKE_WAIT_S = 25;
 const WAKE_SCRIPT =
-  `umask 077; p=; f=$(mktemp) || exit 1; ` +
+  // 一時ファイルの名前は、KILL で残ったときに何が作ったかが分かるように vi-imitation- で始める（PR #453 の再レビューの推奨 3）。
+  `umask 077; p=; f=$(mktemp "\${TMPDIR:-/tmp}/vi-imitation-herdr-app-wake.XXXXXX") || exit 1; ` +
   `trap 'if [ -n "$p" ]; then kill "$p" 2>/dev/null; fi; rm -f "$f"' EXIT; trap 'exit 1' HUP TERM INT; ` +
   `t=; if command -v timeout >/dev/null 2>&1; then t="timeout ${WAKE_WAIT_S + 5}"; fi; ` +
   `$t hc events --json --label "$1" > "$f" 2>/dev/null & p=$!; r=0; i=0; ` +

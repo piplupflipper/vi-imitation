@@ -2,6 +2,7 @@ package mux
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -273,14 +274,22 @@ const herdrAppWaitFails = 3
 func (a *HerdrApp) WaitTerminal(ctx context.Context, term string) error {
 	fails := 0
 	for {
-		out, err := a.run(ctx, "get", term, "--json")
+		out, err := a.runOut(ctx, "get", term, "--json")
+		// 本物の hc（0.1.22）は、無い端末の誤りを標準出力の JSON（{"error":{"kind":"not_found",…}}）に出して 1 で終わる
+		// （PR #453 の再レビューの推奨 1）。標準出力は、成功でも誤りでも読む。
+		var t struct {
+			State string `json:"state"`
+			Error *struct {
+				Kind string `json:"kind"`
+			} `json:"error"`
+		}
+		parsed := json.Unmarshal([]byte(out), &t) == nil
 		switch {
+		case parsed && t.Error != nil && t.Error.Kind == "not_found":
+			return nil
 		case err == nil:
 			fails = 0
-			var t struct {
-				State string `json:"state"`
-			}
-			if json.Unmarshal([]byte(out), &t) == nil && t.State != "" && t.State != "live" {
+			if parsed && t.State != "" && t.State != "live" {
 				return nil
 			}
 		case ctx.Err() != nil:
@@ -474,6 +483,26 @@ func (a *HerdrApp) labels(ctx context.Context, terminal string) (map[string]stri
 		return nil, fmt.Errorf("hc get: invalid output: %w", err)
 	}
 	return t.Labels, nil
+}
+
+// runOut は、run と同じく hc を起動し、誤りで終わったときも標準出力を返す（hc は誤りを標準出力の JSON にも出す）。
+func (a *HerdrApp) runOut(ctx context.Context, args ...string) (string, error) {
+	if !filepath.IsAbs(a.Bin) {
+		return "", fmt.Errorf("hc %s: hc not found in PATH", args[0])
+	}
+	cmd := exec.CommandContext(ctx, a.Bin, args...) //nolint:gosec // 実行するのは hc で、引数は本体が組み立てたもの
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err != nil {
+		msg := strings.TrimSpace(cmp.Or(stderr.String(), stdout.String()))
+		if msg == "" {
+			return stdout.String(), fmt.Errorf("hc %s: %w", args[0], err)
+		}
+		return stdout.String(), fmt.Errorf("hc %s: %s: %w", args[0], msg, err)
+	}
+	return stdout.String(), nil
 }
 
 // run は、hc を args で起動し、標準出力を返す。
