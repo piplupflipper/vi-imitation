@@ -265,6 +265,133 @@ func TestCursorConcurrent(t *testing.T) {
 	}
 }
 
+// shortLockTimeout は、テストの間だけ lockTimeout を d にする。
+func shortLockTimeout(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := lockTimeout
+	lockTimeout = d
+	t.Cleanup(func() { lockTimeout = old })
+}
+
+// 待ちの合計が lockTimeout を超えても、持ち主が順に書き換えて進んでいる間は、待ちを諦めない（#463）。
+// 負荷の下で fsync が遅いと、1 回の書き換えでロックを持つ時間が延び、同時に書く数だけ待ちが延びる。それを、ロックの中で眠ることで作る。
+//
+// req: FR-166
+func TestUpdateStateSlowHolders(t *testing.T) {
+	// 1 回の書き換えの間（hold と fsync）は lockTimeout より十分に短く、待ちの合計（約 1.5 秒）は lockTimeout を超える。
+	// 間の余裕は、負荷の下で fsync が遅れても足りるよう、hold の数倍にする（200 ms と 80 ms では、-count=200 の 1 回で足りなかった）。
+	shortLockTimeout(t, time.Second)
+	dir := t.TempDir()
+	const n, hold = 10, 150 * time.Millisecond
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := range n {
+		wg.Go(func() {
+			errs <- UpdateState(dir, func(st *State) error {
+				time.Sleep(hold)
+				return st.SetItem(fmt.Sprintf("k%d", i), 1, i)
+			})
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := ReadState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range n {
+		var v int
+		if ok, err := st.Item(fmt.Sprintf("k%d", i), 1, &v); !ok || err != nil || v != i {
+			t.Errorf("k%d: %v, %v, %v", i, v, ok, err)
+		}
+	}
+}
+
+// ロックの持ち主が state.json を書き換え続けていても、待ち始めから lockMaxWait が過ぎたら、書かずに誤りを返す
+// （PR #464 のレビューの推奨 1）。持ち主は、ロックを持ったまま 30 ms おきに state.json を書き換え、3 秒で止まって外す。
+//
+// req: FR-166
+func TestUpdateStateMaxWait(t *testing.T) {
+	shortLockTimeout(t, 300*time.Millisecond)
+	oldMax := lockMaxWait
+	lockMaxWait = 600 * time.Millisecond
+	t.Cleanup(func() { lockMaxWait = oldMax })
+	dir := t.TempDir()
+	unlock, err := lockState(filepath.Join(dir, StateFileName+lockSuffix), filepath.Join(dir, StateFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		defer unlock()
+		limit := time.After(3 * time.Second)
+		for i := 0; ; i++ {
+			if werr := writeFileAtomic(filepath.Join(dir, StateFileName), fmt.Appendf(nil, "{\"k\": %d}\n", i)); werr != nil {
+				done <- werr
+				return
+			}
+			select {
+			case <-stop:
+				done <- nil
+				return
+			case <-limit:
+				done <- nil
+				return
+			case <-time.After(30 * time.Millisecond):
+			}
+		}
+	}()
+	start := time.Now()
+	err = SaveCursor(dir, "/a", Position{}, time.Unix(1, 0))
+	d := time.Since(start)
+	close(stop)
+	if werr := <-done; werr != nil {
+		t.Fatal(werr)
+	}
+	if err == nil {
+		t.Fatalf("SaveCursor succeeded after %v while the holder kept writing", d)
+	}
+	if d < lockMaxWait || d > 2*time.Second {
+		t.Errorf("gave up after %v, want about %v", d, lockMaxWait)
+	}
+	if _, ok, _ := LoadCursor(dir, "/a"); ok {
+		t.Error("/a was written without the lock")
+	}
+}
+
+// ロックの持ち主が state.json を書き換えないまま lockTimeout が過ぎたら、持ち主が止まっているとみなし、書かずに誤りを返す。
+//
+// req: FR-166
+func TestUpdateStateStuckHolder(t *testing.T) {
+	shortLockTimeout(t, 150*time.Millisecond)
+	dir := t.TempDir()
+	if err := SaveCursor(dir, "/a", Position{}, time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lockState(filepath.Join(dir, StateFileName+lockSuffix), filepath.Join(dir, StateFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	start := time.Now()
+	err = SaveCursor(dir, "/b", Position{}, time.Unix(2, 0))
+	if err == nil {
+		t.Fatal("SaveCursor succeeded while the lock was held")
+	}
+	if d := time.Since(start); d < lockTimeout || d > 10*lockTimeout {
+		t.Errorf("gave up after %v, want about %v", d, lockTimeout)
+	}
+	if _, ok, _ := LoadCursor(dir, "/b"); ok {
+		t.Error("/b was written without the lock")
+	}
+}
+
 // 知らない名前の項目と、記録の知らない項目は、書き換えた後も残る。壊れた状態のファイルと、古い版や壊れた項目は、捨てて書き直す。
 //
 // req: FR-166
