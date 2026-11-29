@@ -98,6 +98,13 @@ type herdrStandby struct {
 	retryAt time.Time
 }
 
+// termOf は、sb の端末の番地を返す。番地は start が h.mu を持って書くので、h.mu を持たずに読む箇所はこれで読む。
+func (h *herdrStandby) termOf(sb *standby) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return sb.term
+}
+
 // tracef は、h.trace があれば記録を書く。
 func (h *herdrStandby) tracef(event string, kv ...any) {
 	if h.trace != nil {
@@ -120,7 +127,7 @@ func (h *herdrStandby) setEnabled(on bool) {
 	}
 	h.mu.Unlock()
 	if drop != nil {
-		h.tracef("standby_drop", "token", drop.token, "terminal", drop.term, "reason", "disabled")
+		h.tracef("standby_drop", "token", drop.token, "terminal", h.termOf(drop), "reason", "disabled")
 		h.discard(drop)
 	}
 }
@@ -221,8 +228,9 @@ func (h *herdrStandby) offer(view uint64, t *clientTerm) bool {
 	sb.connected = time.Now()
 	close(sb.connectedCh)
 	h.watchLocked(sb)
+	term := sb.term
 	h.mu.Unlock()
-	h.tracef("standby_ready", "token", sb.token, "terminal", sb.term, "ms", msSince(sb.launched))
+	h.tracef("standby_ready", "token", sb.token, "terminal", term, "ms", msSince(sb.launched))
 	return true
 }
 
@@ -266,9 +274,11 @@ func (h *herdrStandby) gone(sb *standby) {
 		h.retryAt = time.Now().Add(standbyRetry)
 	}
 	h.ensureLocked()
+	term := sb.term
 	h.mu.Unlock()
-	h.tracef("standby_drop", "token", sb.token, "terminal", sb.term, "reason", "client gone")
-	h.killTerm(sb.term)
+	h.tracef("standby_drop", "token", sb.token, "terminal", term, "reason", "client gone")
+	// 番地がまだ分からない（hc run が戻る前に終わった）なら、start が、手放した sb の端末として終わらせる。
+	h.killTerm(term)
 }
 
 // take は、待たせている client を手放して返す。繋いでいない、端末の番地が分からない、client が終わった、herdr app の外になったときは nil を返す
@@ -322,8 +332,9 @@ func (h *herdrStandby) discard(sb *standby) {
 	if sb.conn != nil {
 		sb.conn.end("")
 	}
-	if sb.term != "" {
-		h.killTerm(sb.term)
+	// 番地がまだ分からない（hc run が戻る前）なら、start が、手放した sb の端末として終わらせる。
+	if term := h.termOf(sb); term != "" {
+		h.killTerm(term)
 	}
 }
 
@@ -356,7 +367,7 @@ func (h *herdrStandby) close() {
 		}
 	})
 	if sb != nil {
-		h.tracef("standby_drop", "token", sb.token, "terminal", sb.term, "reason", "server closed")
+		h.tracef("standby_drop", "token", sb.token, "terminal", h.termOf(sb), "reason", "server closed")
 		h.discard(sb)
 	}
 }
