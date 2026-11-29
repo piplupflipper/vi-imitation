@@ -103,7 +103,12 @@ type Server struct {
 	// herdrPopups は、herdr app の mod がポップアップを知っているかの覚えた答えである（#452）。
 	// herdr app の中で withMux がポップアップの関数を入れたときだけ作る。ほかは nil である。
 	herdrPopups *herdrPopups
+	// tracer は、herdr app の調べるための記録の書き手である（herdrpopup.go）。Close の後は書かない。
+	tracer herdrTracer
 }
+
+// trace は、herdr app の調べるための記録を書く（目印のファイルがあるときだけ。Close の後は書かない）。
+func (s *Server) trace(event string, kv ...any) { s.tracer.trace(event, kv...) }
 
 // muxContext は、端末多重化ソフトの層の操作に渡す ctx の元を返す。New で作っていなければ（テスト）、取り消さない ctx を返す。
 func (s *Server) muxContext() context.Context {
@@ -151,6 +156,7 @@ func (s *Server) withMux(cfg editor.Config) editor.Config {
 	if mux.Detect(os.Getenv).Kind() == mux.KindHerdrApp {
 		if cfg.OpenPopup == nil && cfg.RunPopup == nil && cfg.PopupReady == nil {
 			s.herdrPopups = newHerdrPopups(s.log, s.muxContext, herdrPopupProbe)
+			s.herdrPopups.trace = s.trace
 			cfg.OpenPopup = s.openPopup
 			cfg.RunPopup = s.runPopup
 			cfg.PopupReady = s.herdrPopups.Ready
@@ -260,7 +266,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, first protocol.Serv
 		return err
 	}
 	if s.herdrPopups != nil {
-		herdrTrace("client", "pane", hello.Pane, "files", hello.Files, "first", true)
+		s.trace("client", "pane", hello.Pane, "files", hello.Files, "first", true)
 		if hello.Pane != "" {
 			// 1 つのプロセスの構成の最初の client は admit を通らないので、ここでも問い始める（問いの途中なら重ねない）。
 			s.herdrPopups.prime(hello.Pane)
@@ -491,7 +497,7 @@ func (s *Server) admit(a *acceptor, conn protocol.ServerConn, pc *progressConn) 
 	}
 	if s.herdrPopups != nil {
 		// ペインを知らせない client は、中央のポップアップを mod に頼まない（editor の requestPopup）ので、調べる記録に残す。
-		herdrTrace("client", "pane", h.Pane, "files", h.Files)
+		s.trace("client", "pane", h.Pane, "files", h.Files)
 		if h.Pane != "" {
 			// 最初のポップアップの前に、herdr app の mod がポップアップを知っているかを問うておく（#452）。
 			s.herdrPopups.prime(h.Pane)
@@ -587,6 +593,8 @@ func (s *Server) Close(ctx context.Context) error {
 	if s.muxStop != nil {
 		s.muxStop()
 	}
+	// 書いている途中の記録を待ってから、以後は書かない（Close が戻った後に記録のファイルを作らない）。
+	s.tracer.close()
 	return s.ed.Close(ctx)
 }
 

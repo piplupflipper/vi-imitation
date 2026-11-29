@@ -38,7 +38,8 @@ const herdrTraceMax = 1 << 20
 // server が herdr app のポップアップを開くかを決めた箇所の記録を、同じディレクトリの herdr-app-server.log に 1 行の JSON で追記する
 // （2026-11-27 にオーナーの herdr app で、2 回目からポップアップの依頼が mod に届かなかった原因を、実物で調べるため。#452）。
 // kv は名前と値の組で、誤りは文言にする。書けなくても何もしない。
-func herdrTrace(event string, kv ...any) {
+// server の中からは herdrTracer（Server.trace）を通して呼ぶ。server の Close の後に書かないためである。
+func herdrTraceWrite(event string, kv ...any) {
 	dir := ""
 	if p := herdrTraceDir.Load(); p != nil {
 		dir = *p
@@ -77,6 +78,32 @@ func herdrTrace(event string, kv ...any) {
 	_ = f.Close()
 }
 
+// herdrTracer は、server ごとの調べるための記録の書き手である。close の後は書かない。
+// close は書いている途中の記録を待ってから戻るので、Server.Close が戻った後に記録のファイルを作ることは無い
+// （Close の後に繋いだ部品の client の記録や、取り消された問いの記録が、server の終わりの後に書かれていた。PR #453 の CI の TestHerdrTrace）。
+// ゼロ値で使える。
+type herdrTracer struct {
+	mu     sync.RWMutex
+	closed bool
+}
+
+// trace は、close の前なら herdrTraceWrite で記録を書く。
+func (t *herdrTracer) trace(event string, kv ...any) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.closed {
+		return
+	}
+	herdrTraceWrite(event, kv...)
+}
+
+// close は、書いている途中の記録を待ち、以後の記録を書かないようにする。
+func (t *herdrTracer) close() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.closed = true
+}
+
 // herdrPopupRetry は、herdr app の mod がポップアップを知らないと分かった後に、問い直さない間である（仮）。
 // 利用者が mod を入れ直したら、この間の後に開こうとしたときに問い直して、窓に出すようになる。
 const herdrPopupRetry = time.Minute
@@ -88,6 +115,8 @@ type herdrPopups struct {
 	// ctx は、問いに渡す ctx の元を返す（Server.muxContext。server の終わりで待ちを打ち切る）。
 	ctx func() context.Context
 	log *slog.Logger
+	// trace は、調べるための記録を書く関数である（Server.trace）。nil なら書かない。
+	trace func(event string, kv ...any)
 
 	mu sync.Mutex
 	// ready は、mod がポップアップを知っていると答えたことを表す。
@@ -108,6 +137,13 @@ func newHerdrPopups(log *slog.Logger, ctx func() context.Context, probe func(con
 	return &herdrPopups{probe: probe, ctx: ctx, log: log, done: make(chan struct{})}
 }
 
+// tracef は、p.trace があれば記録を書く。
+func (p *herdrPopups) tracef(event string, kv ...any) {
+	if p.trace != nil {
+		p.trace(event, kv...)
+	}
+}
+
 // Ready は、editor.Config.PopupReady である。mod がポップアップを知っていると覚えていれば true を返す。
 // そうでなければ、問いの途中でなく、「開けない」と分かってから herdrPopupRetry が経っていれば、端末 from に書いた依頼で問い直し始めて、false を返す。
 // イベントループから呼ぶので待たない。
@@ -116,7 +152,7 @@ func newHerdrPopups(log *slog.Logger, ctx func() context.Context, probe func(con
 func (p *herdrPopups) Ready(from string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	herdrTrace("ready", "from", from, "ready", p.ready, "asking", p.asking, "failed", p.failed.UTC().Format(time.RFC3339Nano))
+	p.tracef("ready", "from", from, "ready", p.ready, "asking", p.asking, "failed", p.failed.UTC().Format(time.RFC3339Nano))
 	if p.ready {
 		return true
 	}
@@ -146,7 +182,7 @@ func (p *herdrPopups) askLocked(from string) {
 		cancel()
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		herdrTrace("probe", "from", from, "ok", ok, "err", err)
+		p.tracef("probe", "from", from, "ok", ok, "err", err)
 		p.asking = false
 		p.ready = ok
 		if !ok {
@@ -165,7 +201,7 @@ func (p *herdrPopups) fail(err error) {
 	if !errors.Is(err, mux.ErrHerdrAppNoReply) && !errors.Is(err, mux.ErrHerdrAppModOutdated) {
 		return
 	}
-	herdrTrace("fail", "err", err)
+	p.tracef("fail", "err", err)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.ready = false

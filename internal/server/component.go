@@ -112,13 +112,13 @@ func (s *Server) openPopupRetry(m mux.Mux, po mux.PopupOptions, open ...func(con
 	herdrApp := m.Kind() == mux.KindHerdrApp
 	for {
 		if herdrApp {
-			herdrTrace("open", "target", po.Target, "argv", po.Command.Args)
+			s.trace("open", "target", po.Target, "argv", po.Command.Args)
 		}
 		ctx, cancel := context.WithTimeout(s.muxContext(), splitWait(m))
 		err := openFn(ctx, po)
 		cancel()
 		if herdrApp {
-			herdrTrace("opened", "target", po.Target, "err", err)
+			s.trace("opened", "target", po.Target, "err", err)
 		}
 		if !errors.Is(err, mux.ErrPopupBusy) || time.Now().After(deadline) {
 			if err != nil && s.herdrPopups != nil {
@@ -169,7 +169,7 @@ func (s *Server) runPopup(from string, argv []string, dir string, opts editor.Po
 		close(opts.Opened)
 	}
 	werr := a.WaitTerminal(s.muxContext(), term)
-	herdrTrace("popup_done", "terminal", term, "err", werr)
+	s.trace("popup_done", "terminal", term, "err", werr)
 	return nil
 }
 
@@ -259,7 +259,7 @@ func (s *Server) serveComponent(a *acceptor, conn protocol.ServerConn, h protoco
 	s.track(t)
 	err := s.ed.AttachComponent(t, editor.ComponentInfo{View: h.View, Pane: h.Kind == protocol.KindPane, MuxPane: h.Pane})
 	if s.herdrPopups != nil {
-		herdrTrace("component", "view", h.View, "pane", h.Pane, "err", err)
+		s.trace("component", "view", h.View, "pane", h.Pane, "err", err)
 	}
 	if err != nil {
 		s.log.Info("部品の client を断った", "kind", h.Kind, "view", h.View, "err", err)

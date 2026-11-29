@@ -30,6 +30,9 @@ type fakeWindows struct {
 	t  *testing.T
 	hc *muxtest.HC
 
+	// wg は、窓の中身を動かす goroutine である。テストの終わりに待つ（newFakeWindows）。
+	wg sync.WaitGroup
+
 	mu     sync.Mutex
 	open   bool
 	popups []muxtest.Request
@@ -40,8 +43,14 @@ type fakeWindows struct {
 	comp protocol.ClientConn
 }
 
+// newFakeWindows は、偽の係を作る。hc（muxtest.Install）の後、server を起動する前に呼ぶ。
+// テストの終わりに、窓の中身を動かす goroutine が終わるのを待つ。後片付けは登録の逆の順で動くので、server を閉じた（部品の client が終わった）後、
+// 偽の hc の一時ディレクトリを消す前に待つことになる。待たないと、終わった窓の端末を偽の hc に書く（Finish）のと、一時ディレクトリを
+// 消すのが重なり、「directory not empty」で落ちる（PR #453 の CI の TestHerdrTrace）。
 func newFakeWindows(t *testing.T, hc *muxtest.HC) *fakeWindows {
-	return &fakeWindows{t: t, hc: hc, screens: make(chan string, 64)}
+	w := &fakeWindows{t: t, hc: hc, screens: make(chan string, 64)}
+	t.Cleanup(w.wg.Wait)
+	return w
 }
 
 // handle は、偽の係（muxtest.HC.ServeMod）の handle である。
@@ -59,7 +68,9 @@ func (w *fakeWindows) handle(_ string, req muxtest.Request) muxtest.Reply {
 		w.popups = append(w.popups, req)
 		term := "t" + strconv.Itoa(19+len(w.popups))
 		w.mu.Unlock()
+		w.wg.Add(1)
 		go func() {
+			defer w.wg.Done()
 			w.run(req)
 			_ = w.hc.Finish(term) // テストが終わった後なら、一時ディレクトリが無く書けないが、待つ本体ももういない
 			w.mu.Lock()
@@ -300,7 +311,7 @@ func TestHerdrTrace(t *testing.T) {
 	herdrTraceDir.Store(&dir)
 	t.Cleanup(func() { herdrTraceDir.Store(old) })
 	log := filepath.Join(dir, "herdr-app-server.log")
-	herdrTrace("x", "a", 1)
+	herdrTraceWrite("x", "a", 1)
 	if _, err := os.Stat(log); err == nil {
 		t.Fatal("目印が無いのに書いた")
 	}
@@ -343,6 +354,19 @@ func TestHerdrTrace(t *testing.T) {
 		if !slices.Contains(events, want) {
 			t.Errorf("記録 = %v, want %s を含む", events, want)
 		}
+	}
+
+	// server の Close が戻った後は書かない（Close の後に繋いだ部品の client や、取り消された問いの記録で、テストの一時ディレクトリを
+	// 消せなくなっていた。PR #453 の CI）。
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := srv.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	before, _ := os.ReadFile(log)
+	srv.trace("after-close")
+	if after, _ := os.ReadFile(log); len(after) != len(before) {
+		t.Errorf("Close の後に記録を書いた: %s", after[len(before):])
 	}
 }
 
