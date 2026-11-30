@@ -11,6 +11,8 @@ import (
 // herdr app の mod（herdr-app-mod/main.js）を、偽の herdr の上で node で動かして確かめる（herdr-app-mod/testdata/mod_test.mjs。#465）。
 // 知らせのラベルで依頼を処理する間に探索の hc ls と hc get を打たないこと、処理の間に同じ端末へ書かれた次の依頼を見落とさないこと、
 // 調べるための記録の行の文脈が並んだ処理で入れ替わらないこと、知らせを使えなければ探索で拾うことを見る。
+// #469 で、探索の hc ls の途中に届いた知らせの依頼を探索の終わりを待たずに引き受けること、知らせで待てる間は探索の間隔を縮めないこと、
+// 記録の書き出しを待たずに次の依頼に知らせで気づくこと、並んで動く探索が開いている途中の窓を閉じないことを足した。
 // node が無ければ飛ばす。CI（環境変数 CI がある）では、飛ばさずに失敗にする（GitHub Actions の ubuntu-latest には node がある）。
 //
 // req: FR-334
@@ -22,7 +24,8 @@ func TestHerdrAppModNode(t *testing.T) {
 		}
 		t.Skipf("node が無い: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	// 確かめは 2026-11-30 の時点で約 41 秒かかる（探索の 2 秒の間隔を待つ確かめが多い）。並べて流しても切れないように 120 秒にする。
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, node, "herdr-app-mod/testdata/mod_test.mjs", "herdr-app-mod/main.js", t.TempDir()) //nolint:gosec // テストの道具を動かす
 	out, err := cmd.CombinedOutput()

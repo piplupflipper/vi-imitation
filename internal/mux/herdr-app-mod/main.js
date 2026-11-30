@@ -2,7 +2,8 @@
 //
 // herdr app の中で動く vi-imitation は、herdr app の命令（pane.split など）を直接呼べない。
 // vi-imitation は、ペインを割る依頼を、元の端末の hc のラベルとして書く（internal/mux の HerdrApp）。
-// この mod は、依頼のある端末を探し（依頼のあった後の 30 秒は 0.5 秒ごと、ほかは 2 秒ごと）、herdr app の命令でペインを割り、結果を同じ端末のラベルに書き返す。
+// この mod は、依頼のある端末を、別のマシンでは hc events の知らせで、ほかに 2 秒ごとの探索で見つけ（知らせで待てないマシンに依頼のあった後の 30 秒と、
+// 窓が開いている間は 0.5 秒ごと）、herdr app の命令でペインを割り、結果を同じ端末のラベルに書き返す。
 //
 // ラベル（値は JSON。internal/mux/herdrapp.go と合わせる）:
 //   vi-imitation.pending=1        依頼のある端末の印。hc ls --label で探す（hc ls はラベルを返さない）
@@ -58,7 +59,9 @@ const SPLIT = "vi-imitation.split";
 // 現れたら hc kill で閉じる。
 const FIND_MS = 5000;
 const ORPHAN_MS = 60000;
-// 探す間隔。依頼があってから IDLE_AFTER_MS の間は POLL_MS ごとに、それより後は IDLE_POLL_MS ごとに探す。
+// 探す間隔。hc events の知らせで待てないマシン（待ちが失敗した、退いている、このコンピューター）に依頼があってから IDLE_AFTER_MS の間と、
+// 窓が開いている間は POLL_MS ごとに、それ以外は IDLE_POLL_MS ごとに探す（shortPoll）。知らせで待てるマシンの探索は取りこぼしの拾い直しなので、
+// 依頼の後も間隔を縮めない（#469。2026-11-30 のオーナーの記録で、500 ms ごとの探索が時間の多くを占め、知らせの依頼と重なっていた）。
 // 本体は依頼を書いてから 10 秒（internal/mux の HerdrAppWait）待つので、静かな間の 2 秒は待ちに収まる。
 // 別のマシンへの exec は SSH を通るので、依頼の無い間は探す回数を減らす（AGENTS.md の「poll gently」）。
 const POLL_MS = 500;
@@ -117,29 +120,24 @@ const popups = new Set();
 // watching は、ある写しが窓の端末の終わりを確かめている途中であることを表す（写しが重ねて閉じない）。
 let watching = false;
 
-// inFlight は、この herdr app の中で処理中の依頼である。mod の写しが複数あっても、同じ herdr app の中では 1 つの写しだけが処理する。
+// inFlight は、この herdr app の中で処理中の依頼（`<マシン>/<端末>/<番号>`）である。探索（poll）と知らせの処理（wakeLoop）は並んで動くので、
+// 同じ依頼を両方が処理しない守りはこの集合で行う（#469）。mod の写しが複数あっても、同じ herdr app の中では 1 つの写しだけが処理する。
 // モジュールのコードは写しの間で 1 つなので、写しの間で共有する（JavaScript は 1 本のスレッドで動くので、調べて足す間に割り込まれない）。
 const inFlight = new Set();
 
 // SERVE_ROUNDS は、1 つの端末の依頼を処理している間に書かれた次の依頼を、読み直さずに続けて処理する回数の上限である（serveTerminal）。
+// 使い切ったら探索を起こし、残りは探索に任せる（頼み続ける端末が 1 つの処理を持ち続けない）。
 const SERVE_ROUNDS = 4;
 
-// turn と turns は、依頼を探して処理する番である（exclusive）。探索（poll）と知らせの処理（wakeLoop）を
-// 1 つずつ動かす。並ぶと、知らせで処理している依頼の引き受けと結果の間に探索の hc ls と hc get が挟まり（PR #467 のレビューの必須 1）、
-// 調べるための記録の文脈（trace.cur）も入れ替わって、行に別の依頼の番号が付く（同じく推奨 3）。写しの間で共有する。
-// turns は、番を持っているか待っている数である。
-let turn = Promise.resolve();
-let turns = 0;
-
-// exclusive は、番が回ってきてから f を動かし、その結果を返す。f の中で exclusive を呼ばない（番が回ってこない）。
-function exclusive(f) {
-  turns++;
-  const run = turn.then(() => f()).finally(() => {
-    turns--;
-  });
-  turn = run.catch(() => {});
-  return run;
-}
+// serving は、知らせの処理（wakeLoop）が依頼を処理している数である。写しの間で共有する。
+// 0 でない間、poll は探索を始めず、動いている探索も次の hc ls と hc get を打たずに切り上げる（知らせで処理する 1 回の往復に探索の hc ls と
+// hc get を挟まない。PR #467 のレビューの必須 1）。切り上げた探索は、知らせの処理が終わった後すぐやり直す。
+// #467 では探索と知らせの処理を 1 つの番（exclusive）で 1 つずつ動かしたが、探索が番を持つ間に届いた知らせの依頼が探索の終わりを待ち、
+// 引き受けが遅れた（#469。2026-11-30 のオーナーの記録で、引き受けまでが 72〜100 ms から 156〜481 ms になった）。
+let serving = 0;
+// servingTerms は、依頼を処理している途中の端末（`<マシン>/<端末>`）と、処理している数である。探索はこの端末を飛ばす（hc get を打たない。
+// 処理している側が、結果の hc label が返すラベルで続けて処理し、最後に印を付け直すか消す）。
+const servingTerms = new Map();
 
 export default class ViImitation extends View {
   init(_props, cx) {
@@ -156,7 +154,10 @@ export default class ViImitation extends View {
     this.status = "待機中";
     this.handled = new Set();
     this.lastPoll = 0;
-    this.lastActive = 0;
+    // lastFull は、最後に切り上げずに終えた探索を始めた時刻である。
+    this.lastFull = 0;
+    // activeAt は、マシンごとの、最後に依頼を見た時刻である（shortPoll）。
+    this.activeAt = new Map();
     this.retryAt = new Map();
     this.orphans = [];
     this.nonce = Math.random().toString(36).slice(2);
@@ -194,12 +195,15 @@ export default class ViImitation extends View {
   // 変化の知らせが、依頼の印の付いた端末のラベル（type が labels）なら、探索（hc ls）とラベルの読み直し（hc get）を待たずに、
   // 知らせのラベルでその端末の依頼をすぐ処理する（serveTerminal。#465。FR-334）。2026-11-30 のオーナーの記録で、Windows から SSH 越しの
   // hc の 1 回が 70〜80 ms かかり、探索と読み直しの 2 回が依頼ごとの遅れになっていた。
-  // 知らせのラベルで処理するときは、探索（poll）を起こさず、処理は探索と同じ番（exclusive）で動かす。探索が並んで hc ls と hc get を
-  // 打つと、引き受けと結果の間に 2 往復が挟まる（PR #467 のレビューの必須 1）。定期の探索の時刻はずらさない。知らせで処理している間は
-  // poll が探索を始めず（turns）、間隔の過ぎた探索は処理の後すぐ動く。ずらすと、同じ端末から間隔より短く依頼が続く間、取りこぼした
-  // 別の端末の依頼と窓のコマンドの終わりを誰も拾わない（PR #467 の再レビューの必須）。処理できない知らせ（依頼の無いラベル、処理の誤り）の
-  // ときだけ、間隔を待たずに探索を起こす。
+  // 知らせのラベルで処理するときは、動いている探索の終わりを待たない（#469）。同じ依頼を探索と二重に処理しない守りは、処理中の依頼の
+  // 集合（inFlight）で行う。処理している間（serving）は、poll は探索を始めず、動いている探索は次の hc ls と hc get を打たずに切り上げる
+  // （引き受けと結果の間に探索の 2 往復を挟まない。PR #467 のレビューの必須 1）。定期の探索の時刻はずらさない（ずらすと、同じ端末から
+  // 間隔より短く依頼が続く間、取りこぼした別の端末の依頼と窓のコマンドの終わりを誰も拾わない。PR #467 の再レビューの必須）。
+  // 処理している間は待っていないので、その間に別の端末へ書かれた依頼は知らせに出ない。処理の後に探索を 1 回起こして拾う
+  // （#469 で、知らせで待てる間は探索の間隔を縮めなくしたため）。処理できない知らせ（依頼の無いラベル、処理の誤り）のときも探索を起こす。
+  // 記録の書き出し（flushTrace）は待たずに、すぐ次の待ちを始める（書き出しの往復を次の依頼の前に挟まない。#469）。
   // 待つたびに、結果と長さを調べるための記録に残す（kind が wake。オーナーの記録で、待ちが効いているかを見るため）。
+  // 知らせで処理したら、待った長さ（waited_ms。知らせを受けてから処理を始めるまで）と処理の長さ（ms）の行（name が served）も書く。
   async wakeLoop(on) {
     let quick = 0;
     for (;;) {
@@ -215,56 +219,60 @@ export default class ViImitation extends View {
         r = "";
         line = errorText(e);
       }
+      const got = Date.now();
       const ev = r === "1" ? labelsEvent(line) : null;
-      // 記録の行に、並んで動く探索の依頼の番号が付かないように、待ちの文脈で書く（PR #467 のレビューの推奨 3）。
-      traceAs({ on, id: null, op: "wake", from: null }, () =>
-        record(on, "wake", r || "fail", undefined, { ms: Date.now() - started, terminal: ev?.terminal ?? null }, r === "0" || r === "1" ? undefined : line),
-      );
+      const wcur = { on, id: null, op: "wake", from: null };
+      record(wcur, on, "wake", r || "fail", undefined, { ms: got - started, terminal: ev?.terminal ?? null }, r === "0" || r === "1" ? undefined : line, {
+        start: new Date(started).toISOString(),
+      });
       if (r !== "0" && r !== "1") {
-        await flushTrace();
+        flushSoon();
         return false;
       }
-      quick = Date.now() - started < WAKE_QUICK_MS ? quick + 1 : 0;
+      quick = got - started < WAKE_QUICK_MS ? quick + 1 : 0;
       if (quick > WAKE_QUICK_MAX) return false;
       if (r === "1") {
-        this.lastActive = Date.now();
+        this.activeAt.set(on, got);
         if (ev && ev.labels[PENDING] === "1" && Object.keys(ev.labels).some((k) => k.startsWith(REQ))) {
           const address = machineOf(on, ev.terminal)[1];
+          const cur = { on, id: null, op: "wake", from: address };
+          const t0 = Date.now();
+          serving++;
           try {
-            await exclusive(async () => {
-              try {
-                await withTrace({ on, id: null, op: "wake", from: address }, () => this.serveTerminal(on, address, ev.labels));
-              } finally {
-                await flushTrace();
-              }
-            });
+            await this.serveTerminal(on, address, ev.labels, cur);
           } catch (e) {
             // 探索で読み直す。
             this.status = `${ev.terminal}: ${errorText(e)}`;
-            this.woken = Date.now();
+          } finally {
+            serving--;
           }
-        } else {
-          this.woken = Date.now();
+          record(cur, on, "wake", "served", undefined, { waited_ms: t0 - got, ms: Date.now() - t0, terminal: ev.terminal }, undefined);
+          flushSoon();
         }
+        this.woken = Date.now();
       }
       if (!machineNames().includes(on)) return true;
     }
   }
 
   // poll は、前の探索が終わっていて、次に探す時刻を過ぎていれば、すべてのマシンの依頼を探して処理する。表示が変わったときだけ描き直す。
-  // 知らせの処理（wakeLoop）が番（exclusive）を持っているか待っている間は探さない（その処理の間に hc ls と hc get を打たない）。
+  // 知らせの処理（wakeLoop）が依頼を処理している間（serving）は探さない（その処理の間に hc ls と hc get を打たない）。
+  // ただし、最後に終えた探索から IDLE_POLL_MS を超えたら、知らせの処理の間でも、切り上げない探索を始める（知らせの処理が途切れなく続いても、
+  // 取りこぼした依頼と窓のコマンドの終わりを拾う。PR #467 の 3 回目のレビューの推奨 1）。
   poll(cx) {
     const now = Date.now();
-    const interval = now - this.lastActive < IDLE_AFTER_MS ? POLL_MS : IDLE_POLL_MS;
-    // 起こされた（hc events で、処理できない依頼の印の変化を見た）なら、間隔を待たずに探す。
+    const interval = this.shortPoll(now) ? POLL_MS : IDLE_POLL_MS;
+    // 起こされた（知らせの処理の後、処理できない知らせ、切り上げた探索）なら、間隔を待たずに探す。
     const woken = this.woken > this.lastPoll;
-    if (this.busy || turns > 0 || (!woken && now - this.lastPoll < interval - 50)) return;
+    if (this.busy || (!woken && now - this.lastPoll < interval - 50)) return;
+    const forced = now - this.lastFull >= IDLE_POLL_MS;
+    if (serving > 0 && !forced) return;
     this.busy = true;
     this.lastPoll = now;
     cx.spawn(async (cx) => {
       const before = this.status;
       try {
-        await exclusive(() => this.scan(cx));
+        await this.scan(cx, forced);
       } finally {
         this.busy = false;
       }
@@ -272,28 +280,56 @@ export default class ViImitation extends View {
     });
   }
 
+  // shortPoll は、短い間隔（POLL_MS）で探すかを返す。窓が開いている間（中のコマンドの終わりにすぐ気づくため）と、
+  // hc events で待てていないマシン（このコンピューターを含む）で IDLE_AFTER_MS の内に依頼を見たときである。
+  shortPoll(now) {
+    if (popups.size > 0) return true;
+    for (const [on, t] of this.activeAt) {
+      if (now - t < IDLE_AFTER_MS && !this.wakers.has(on)) return true;
+    }
+    return false;
+  }
+
   // scan は、すべてのマシンの依頼を探して処理する（poll の 1 回の探索）。
-  async scan(cx) {
+  // forced でなければ、知らせの処理が始まったら（serving）、次の hc ls と hc get を打つ前に切り上げ、探索を起こし直す（woken）。
+  // 調べるための記録に、探索の長さとマシンごとの依頼の hc ls の長さ（ls_ms。キーはマシンの名前で、このコンピューターは ""）の行
+  // （kind が scan、name が done か cut）を、記録を取るマシンごとに書く（#469）。
+  async scan(cx, forced = false) {
+    const started = Date.now();
     const names = machineNames().filter((on) => (this.retryAt.get(on) ?? 0) <= Date.now());
     this.startWakers(cx, names);
     // 調べるための記録の目印を確かめる（マシンごとに TRACE_CHECK_MS に 1 回）。
     for (const on of names) await refreshTrace(on);
-    // 窓が開いている間は、中のコマンドの終わりにすぐ気づけるように、短い間隔で探す。
-    if (popups.size > 0) this.lastActive = Date.now();
-    await watchPopups();
-    await this.reapOrphans();
-    for (const on of names) {
-      try {
-        await this.serveMachine(on, names);
-        this.retryAt.delete(on);
-      } catch (e) {
-        // このマシンで hc を動かせない（hc が無い、PATH に無い、繋がらない）。しばらく探さず、ほかのマシンは続ける。
-        // このコンピューター（null）は、vi-imitation の動かないことが多い（Windows など）ので、帯に出さない。
-        this.retryAt.set(on, Date.now() + FAIL_BACKOFF_MS);
-        if (on !== null) this.status = `${on}: ${errorText(e)}`;
+    const cut = () => !forced && serving > 0;
+    const ls = {};
+    let done = false;
+    try {
+      if (cut()) return;
+      await watchPopups();
+      await this.reapOrphans();
+      for (const on of names) {
+        if (cut()) return;
+        try {
+          if (!(await this.serveMachine(on, names, { cut, ls }))) return;
+          this.retryAt.delete(on);
+        } catch (e) {
+          // このマシンで hc を動かせない（hc が無い、PATH に無い、繋がらない）。しばらく探さず、ほかのマシンは続ける。
+          // このコンピューター（null）は、vi-imitation の動かないことが多い（Windows など）ので、帯に出さない。
+          this.retryAt.set(on, Date.now() + FAIL_BACKOFF_MS);
+          if (on !== null) this.status = `${on}: ${errorText(e)}`;
+        }
       }
+      done = true;
+    } finally {
+      if (done) this.lastFull = started;
+      else this.woken = Date.now();
+      for (const on of names) {
+        record({ on, id: null, op: "scan", from: null }, on, "scan", done ? "done" : "cut", undefined, { ms: Date.now() - started, ls_ms: ls, forced }, undefined, {
+          start: new Date(started).toISOString(),
+        });
+      }
+      flushSoon();
     }
-    await flushTrace();
   }
 
   // reapOrphans は、新しい端末を見つけられずに誤りを返した依頼の端末が後から現れていたら、hc kill で閉じる。
@@ -302,10 +338,11 @@ export default class ViImitation extends View {
     const now = Date.now();
     this.orphans = this.orphans.filter((o) => o.until > now);
     for (const o of [...this.orphans]) {
+      const cur = { on: o.on, id: o.id, op: "orphan", from: null };
       try {
-        const out = await hcRun(["ls", "--json", "--label", `${SPLIT}=${o.id}`], o.on);
+        const out = await hcRun(["ls", "--json", "--label", `${SPLIT}=${o.id}`], o.on, cur);
         const terms = JSON.parse(out).terminals ?? [];
-        for (const t of terms) await hcRun(["kill", t.address], o.on);
+        for (const t of terms) await hcRun(["kill", t.address], o.on, cur);
         if (terms.length > 0) this.orphans = this.orphans.filter((x) => x !== o);
       } catch {
         // 次の探索で読み直す。
@@ -320,15 +357,25 @@ export default class ViImitation extends View {
   // （2026-11-27 にオーナーの Windows の herdr app で、dev-minipc の依頼をこのコンピューターの依頼として処理し、
   // Windows の hc で hc run を動かして env が無く失敗した。#452）。前置きの付いた番地（machineOf）は、そのマシンの依頼として扱う。
   // そのマシンをこの探索で探すなら、ここでは処理しない（同じ依頼を 2 回処理しない）。探さないマシンなら、そのマシンとして処理する。
-  async serveMachine(on, scanned = []) {
-    const out = await hcRun(["ls", "--json", "--label", `${PENDING}=1`], on);
+  // 依頼を処理している途中の端末（servingTerms。知らせの処理など）は飛ばす。
+  // opts.cut が true を返したら、次の端末の hc get を打たずに false を返す（scan が切り上げる）。opts.ls に、hc ls の長さをマシンの名前で書く。
+  async serveMachine(on, scanned = [], opts = {}) {
+    const t0 = Date.now();
+    let out;
+    try {
+      out = await hcRun(["ls", "--json", "--label", `${PENDING}=1`], on, { on, id: null, op: "scan", from: null });
+    } finally {
+      if (opts.ls) opts.ls[on ?? ""] = Date.now() - t0;
+    }
     const terminals = JSON.parse(out).terminals ?? [];
-    if (terminals.length > 0) this.lastActive = Date.now();
     for (const t of terminals) {
       const [where, address] = machineOf(on, t.address);
       if (where !== on && scanned.includes(where)) continue;
+      this.activeAt.set(where, Date.now());
+      if (servingTerms.has(`${where ?? ""}/${address}`)) continue;
+      if (opts.cut?.()) return false;
       try {
-        await withTrace({ on: where, id: null, op: "scan", from: address }, () => this.serveTerminal(where, address));
+        await this.serveTerminal(where, address, null, { on: where, id: null, op: "scan", from: address });
       } catch (e) {
         // 1 つの端末の誤り（hc ls の後に終わった端末の hc get など）で、このマシンのほかの端末の依頼を止めない。
         // 投げ上げると poll がマシンごと FAIL_BACKOFF_MS の間探さなくなり、その間の依頼を誰も引き受けない
@@ -336,6 +383,7 @@ export default class ViImitation extends View {
         this.status = `${t.address}: ${errorText(e)}`;
       }
     }
+    return true;
   }
 
   // serveTerminal は、端末 address の依頼をすべて処理し、残りが無ければ印を消す。
@@ -345,25 +393,41 @@ export default class ViImitation extends View {
   // 引き受けたときのラベル（again）にほかの依頼が無ければ依頼の印も消すので、その依頼は印の無いまま残り、探索にも知らせにも
   // 見つからない（PR #467 のレビューの必須 2）。このため、rest に新しい依頼があれば、読み直さずに続けて処理する（SERVE_ROUNDS 回まで）。
   // 最後に、依頼が残っているのに印が無ければ付け直す（ほかの mod が引き受けた依頼、回数を使い切った依頼）。重ならなければ往復は増えない。
-  async serveTerminal(on, address, preloaded = null) {
-    let labels = preloaded ?? (await hcLabels(address, on));
-    // rest は、依頼を処理した後の端末のラベルである（結果を書いた hc label の戻り値。処理しなければ最初に読んだもの）。
-    let rest = labels;
-    for (let round = 0; round < SERVE_ROUNDS; round++) {
-      if (!(await this.serveRequests(on, address, labels, (l) => (rest = l)))) break;
-      labels = rest;
-    }
-    const left = Object.keys(rest).some((k) => k.startsWith(REQ));
-    if (!left && rest[PENDING] !== undefined) {
-      await hcRun(["label", address, `${PENDING}=`], on);
-    } else if (left && rest[PENDING] === undefined) {
-      await hcRun(["label", address, `${PENDING}=1`], on);
+  // 残った依頼のうちに、並んで動く別の処理（探索か知らせ）が処理している依頼があれば、印はその処理に任せて触らない（その処理が最後に決める）。
+  // 回数を使い切ったら、探索を起こして残りを任せる。
+  // cur は、調べるための記録の行に付ける文脈（{ on, id, op, from }）である。探索と知らせの処理は並んで動くので、文脈は呼び出しごとに渡す（#469）。
+  async serveTerminal(on, address, preloaded, cur) {
+    const term = `${on ?? ""}/${address}`;
+    servingTerms.set(term, (servingTerms.get(term) ?? 0) + 1);
+    try {
+      let labels = preloaded ?? (await hcLabels(address, on, cur));
+      // rest は、依頼を処理した後の端末のラベルである（結果を書いた hc label の戻り値。処理しなければ最初に読んだもの）。
+      let rest = labels;
+      let round = 0;
+      for (; round < SERVE_ROUNDS; round++) {
+        if (!(await this.serveRequests(on, address, labels, (l) => (rest = l), cur))) break;
+        labels = rest;
+      }
+      const reqs = Object.keys(rest).filter((k) => k.startsWith(REQ));
+      if (reqs.some((k) => inFlight.has(`${term}/${k.slice(REQ.length)}`))) return;
+      const left = reqs.length > 0;
+      if (left && round === SERVE_ROUNDS) this.woken = Date.now();
+      if (!left && rest[PENDING] !== undefined) {
+        await hcRun(["label", address, `${PENDING}=`], on, cur);
+      } else if (left && rest[PENDING] === undefined) {
+        await hcRun(["label", address, `${PENDING}=1`], on, cur);
+      }
+    } finally {
+      const n = (servingTerms.get(term) ?? 1) - 1;
+      if (n > 0) servingTerms.set(term, n);
+      else servingTerms.delete(term);
     }
   }
 
   // serveRequests は、端末 address のラベル labels にある依頼のうち、まだ処理していないものを処理する。
   // 結果を書くたびに、書いた後のラベルを setRest に渡す。結果を 1 つでも書いたら true を返す。
-  async serveRequests(on, address, labels, setRest) {
+  // 引き受けの hc label の行は文脈 cur で、引き受けた後の行は依頼の文脈（依頼の番号と op）で記録する。
+  async serveRequests(on, address, labels, setRest, cur) {
     let wrote = false;
     for (const key of Object.keys(labels)) {
       if (!key.startsWith(REQ)) continue;
@@ -379,7 +443,7 @@ export default class ViImitation extends View {
         // hc label は比べてから書く操作を持たないので、2 つの mod がほぼ同時に書いて読むと両方が処理しうる（使い方に、mod は 1 つの画面に入れると書いた）。
         // 読み直しで依頼のラベルが消えていれば（本体が待ちを打ち切った）、ペインを割らない。
         // hc label は、書いた後の端末（ラベルを含む）を返すので、読み直しの hc get を省く（窓を出すまでの往復を 1 回減らす。#452）。
-        const again = await hcLabelSet(address, on, [`${CLAIM}${id}=${this.nonce}`]);
+        const again = await hcLabelSet(address, on, [`${CLAIM}${id}=${this.nonce}`], cur);
         if (again[CLAIM + id] !== this.nonce || !(key in again)) {
           // 引き受けに負けた（ほかの mod の印に書き替わった）か、本体が取り下げた。この依頼は二度と引き受けない。
           this.handled.add(mark);
@@ -394,25 +458,23 @@ export default class ViImitation extends View {
         } catch {
           req = null;
         }
-        const reply = await withTrace({ on, id, op: req?.op ?? null, from: address }, async () => {
-          // 引き受けてから結果を書き終えるまでの長さを記録に残す（#465、#459。popup と popup_show の前と後を比べる）。
-          const t0 = Date.now();
-          let r;
-          try {
-            if (!req) throw new Error("invalid request");
-            r = await this.handle(on, address, req);
-          } catch (e) {
-            r = { error: errorText(e) };
-          }
-          r.id = id;
-          // 引き受けたときにほかの依頼が無ければ、依頼の印も同じ hc label で消す（印を消すだけの往復を省く。#465）。
-          // 処理の間に本体が次の依頼を書いていれば、書いた後のラベルに現れるので、serveTerminal が続けて処理する。
-          const kvs = [`${RES}${id}=${JSON.stringify(r)}`, `${key}=`, `${CLAIM}${id}=`];
-          if (!Object.keys(again).some((k) => k.startsWith(REQ) && k !== key)) kvs.push(`${PENDING}=`);
-          setRest(await hcLabelSet(address, on, kvs));
-          record(on, "req", "done", undefined, { ms: Date.now() - t0 }, r.error);
-          return r;
-        });
+        const rcur = { on, id, op: req?.op ?? null, from: address };
+        // 引き受けてから結果を書き終えるまでの長さを記録に残す（#465、#459。popup と popup_show の前と後を比べる）。
+        const t0 = Date.now();
+        let reply;
+        try {
+          if (!req) throw new Error("invalid request");
+          reply = await this.handle(on, address, req, rcur);
+        } catch (e) {
+          reply = { error: errorText(e) };
+        }
+        reply.id = id;
+        // 引き受けたときにほかの依頼が無ければ、依頼の印も同じ hc label で消す（印を消すだけの往復を省く。#465）。
+        // 処理の間に本体が次の依頼を書いていれば、書いた後のラベルに現れるので、serveTerminal が続けて処理する。
+        const kvs = [`${RES}${id}=${JSON.stringify(reply)}`, `${key}=`, `${CLAIM}${id}=`];
+        if (!Object.keys(again).some((k) => k.startsWith(REQ) && k !== key)) kvs.push(`${PENDING}=`);
+        setRest(await hcLabelSet(address, on, kvs, rcur));
+        record(rcur, on, "req", "done", undefined, { ms: Date.now() - t0 }, reply.error, { start: new Date(t0).toISOString() });
         wrote = true;
         this.served++;
         this.status = reply.error ? `${this.served} 件目 ${address}: ${reply.error}` : `${this.served} 件処理`;
@@ -423,24 +485,24 @@ export default class ViImitation extends View {
     return wrote;
   }
 
-  // handle は、端末 address からの依頼 req を、herdr app の命令で行い、結果を返す。
-  async handle(on, address, req) {
+  // handle は、端末 address からの依頼 req を、herdr app の命令で行い、結果を返す。cur は記録の行の文脈である。
+  async handle(on, address, req, cur) {
     const qual = (a) => (on ? `${on}/${a}` : a);
     const local = (a) => (on && typeof a === "string" && a.startsWith(`${on}/`) ? a.slice(on.length + 1) : a);
     switch (req.op) {
       case "split": {
         // 元の端末のペインを引き、割る、入れ替える、フォーカスを戻す先に明示する。
         // 見つからなければ割らない（利用者の別のペインを割らない。PR #441 のレビューの推奨 1）。
-        const from = await paneOf(on, address);
+        const from = await paneOf(on, address, cur);
         if (!from) return { error: `no pane shows terminal ${qual(address)}` };
         const direction = req.direction === "down" ? "down" : "right";
-        const made = await command("pane.split", { direction, pane: from, argv: req.argv });
+        const made = await command("pane.split", { direction, pane: from, argv: req.argv }, cur);
         // run("pane.split") は、作ったペインと端末を返さないことがある（2026-11-26 にオーナーの herdr app で確かめた。#444）。
         // 返さなければ、新しい端末で動く本体の包んだスクリプトが自分に付けるラベル（SPLIT=<依頼の番号>）で端末を探し、そのペインを引く。
         let newPane = made && typeof made === "object" ? made.pane : null;
         let newTerm = made && typeof made === "object" && made.terminal ? local(made.terminal) : null;
         if (!newPane || !newTerm) {
-          const found = await findSplit(on, req.id);
+          const found = await findSplit(on, req.id, cur);
           if (!found.terminal) {
             // 後から端末が現れたら閉じる（待つ人のいないペインを残さない）。
             this.orphans.push({ on, id: req.id, until: Date.now() + ORPHAN_MS });
@@ -449,22 +511,22 @@ export default class ViImitation extends View {
           newTerm = found.terminal;
           newPane = found.pane;
           if (!newPane) {
-            await hcRun(["kill", newTerm], on).catch(() => {});
+            await hcRun(["kill", newTerm], on, cur).catch(() => {});
             return { error: `no pane shows the new terminal ${qual(newTerm)}` };
           }
         }
         const reply = { terminal: newTerm };
         if (req.direction === "left") {
           try {
-            await command("pane.swap", { pane: newPane, target: from });
+            await command("pane.swap", { pane: newPane, target: from }, cur);
           } catch (e) {
             // 向きの違うペインを残さない。
-            await command("pane.close", { pane: newPane }).catch(() => {});
+            await command("pane.close", { pane: newPane }, cur).catch(() => {});
             return { error: errorText(e) };
           }
         }
         try {
-          await command("pane.focus", { pane: req.focus ? newPane : from });
+          await command("pane.focus", { pane: req.focus ? newPane : from }, cur);
         } catch (e) {
           reply.focus_error = errorText(e);
         }
@@ -474,7 +536,7 @@ export default class ViImitation extends View {
         // AGENTS.md の pane.focus {terminal}（レイアウトの端末のブロック、無ければモデルのペイン）で移す。
         // その端末を出すペインが無いと分かるときは呼ばない（無い対象への pane.focus は herdr app がトーストに出す）。
         if (paneGone(on, req.terminal)) return { error: `no pane shows terminal ${qual(req.terminal)}` };
-        await command("pane.focus", { terminal: qual(req.terminal) });
+        await command("pane.focus", { terminal: qual(req.terminal) }, cur);
         return {};
       case "focused": {
         const f = focused();
@@ -482,11 +544,11 @@ export default class ViImitation extends View {
         return { focused: !!f?.pane && (t === qual(req.terminal) || t === req.terminal) };
       }
       case "popup":
-        return await openPopup(on, address, req);
+        return await openPopup(on, address, req, cur);
       case "popup_show":
-        return await showPopup(on, address, req);
+        return await showPopup(on, address, req, cur);
       case "popup_close":
-        await closePopups((p) => p.on === on && p.from === address, true);
+        await closePopups((p) => p.on === on && p.from === address, true, cur);
         return {};
       case "hello":
         return { ops: OPS };
@@ -544,7 +606,7 @@ export default class ViImitation extends View {
 // まず panes() から端末の番地で引く。引けなければ、pane.focus {terminal} でその端末へフォーカスを移し、
 // focused() の端末がその番地と合うときだけ、そのペインを返す（AGENTS.md の pane.focus は、レイアウトの端末のブロックを先に選ぶことがある。
 // そのときは focused().pane が null で、割らない）。
-async function paneOf(on, address) {
+async function paneOf(on, address, cur) {
   const names = on ? [`${on}/${address}`, address] : [address];
   let list = [];
   try {
@@ -554,7 +616,7 @@ async function paneOf(on, address) {
   }
   const p = list.find((x) => x && x.id && names.includes(x.terminal));
   if (p) return p.id;
-  await command("pane.focus", { terminal: names[0] });
+  await command("pane.focus", { terminal: names[0] }, cur);
   const f = focused();
   return f?.pane && names.includes(f.terminal) ? f.pane : null;
 }
@@ -565,7 +627,8 @@ async function paneOf(on, address) {
 // プログラムが終わっても道連れにしないため、--no-notify は元の端末へ知らせの文字を打ち込ませないため、--rm は終わった端末を
 // hc ls から消して終わりに気づくためである。herdr.* のラベルを付けないので、端末はタブに取り込まれない。
 // 起動した端末を窓の中のブロックに出す。キーボードを窓へ移す命令は呼ばない（下の注）。
-async function openPopup(on, address, req) {
+// 端末は起動したときからラベルを持つので、席は窓を出したらすぐ見張れる（ready）。
+async function openPopup(on, address, req, cur) {
   if (popups.size > 0) return { busy: true, error: "a vi-imitation popup is already open" };
   if (!Array.isArray(req.argv) || req.argv.length === 0) return { error: "popup: empty argv" };
   let tab = null;
@@ -574,22 +637,23 @@ async function openPopup(on, address, req) {
   } catch {
     tab = null;
   }
-  const seat = { on, from: address, id: req.id, terminal: null, overlay: null, tab };
+  const seat = { on, from: address, id: req.id, terminal: null, overlay: null, tab, ready: false };
   popups.add(seat);
   try {
     const args = ["run", "--bg", "--json", "--no-parent", "--no-notify", "--rm", "--label", `${POPUP}=${req.id}`];
     if (req.cwd) args.push("--cwd", req.cwd);
     args.push("--", ...req.argv);
-    const started = JSON.parse(await hcRun(args, on));
+    const started = JSON.parse(await hcRun(args, on, cur));
     let term = started?.address;
     if (!term) throw new Error("hc run: no terminal address");
     if (on && term.startsWith(`${on}/`)) term = term.slice(on.length + 1);
     seat.terminal = term;
-    return await openWindow(seat, req);
+    seat.ready = true;
+    return await openWindow(seat, req, cur);
   } catch (e) {
     popups.delete(seat);
-    if (seat.terminal) await hcRun(["kill", seat.terminal], on).catch(() => {});
-    if (seat.overlay != null) closeOverlayQuietly(seat.overlay);
+    if (seat.terminal) await hcRun(["kill", seat.terminal], on, cur).catch(() => {});
+    if (seat.overlay != null) closeOverlayQuietly(seat.overlay, cur);
     return { error: errorText(e) };
   }
 }
@@ -599,9 +663,10 @@ async function openPopup(on, address, req) {
 // openPopup と同じく、窓が既に開いていれば busy を返し、そうでなければ先に席を取ってから窓に出し、その後でその端末にラベル POPUP=<依頼の番号> を
 // 付ける（watchPopups が端末の終わりに気づくため。無い端末なら誤りになり、開いた窓を閉じる）。hc run を待たないので、openPopup より早く窓に中身が出る。
 // 窓を先に出すのは、依頼から窓が出るまでの hc の呼び出しを引き受けの印の 1 回だけにするためである（Windows から SSH 越しの hc の 1 回は 70〜80 ms。#459）。
-// 窓を出してからラベルを付け終えるまでは、番（exclusive）を持ったままなので、探索の watchPopups はこの席を見ない（ラベルの無い間に窓を閉じ直さない）。
+// 窓を出してからラベルを付け終えるまでは、席の ready を立てないので、並んで動く探索の watchPopups はこの席を見ない（ラベルの無い間に窓を閉じ直さない。
+// #467 までは番（exclusive）を持ったままにして守っていた）。
 // 窓を出せなかったときは端末を終わらせない（本体が片付けて、openPopup の手順で開き直す）。
-async function showPopup(on, address, req) {
+async function showPopup(on, address, req, cur) {
   if (popups.size > 0) return { busy: true, error: "a vi-imitation popup is already open" };
   const term = on && typeof req.terminal === "string" && req.terminal.startsWith(`${on}/`) ? req.terminal.slice(on.length + 1) : req.terminal;
   if (typeof term !== "string" || term === "") return { error: "popup_show: no terminal" };
@@ -611,27 +676,28 @@ async function showPopup(on, address, req) {
   } catch {
     tab = null;
   }
-  const seat = { on, from: address, id: req.id, terminal: null, overlay: null, tab };
+  const seat = { on, from: address, id: req.id, terminal: null, overlay: null, tab, ready: false };
   popups.add(seat);
   seat.terminal = term;
   try {
-    const shown = await openWindow(seat, req);
+    const shown = await openWindow(seat, req, cur);
     if (shown.error) return shown;
-    await hcRun(["label", term, `${POPUP}=${req.id}`], on);
+    await hcRun(["label", term, `${POPUP}=${req.id}`], on, cur);
     // ラベルを付ける間に帯の × か帯の close で席が空いた（端末は終わらせた）。窓は閉じているので、誤りだけ返す。
     if (!popups.has(seat)) return { error: "popup closed while opening" };
+    seat.ready = true;
     return shown;
   } catch (e) {
     const closed = !popups.has(seat);
     popups.delete(seat);
-    if (seat.overlay != null) closeOverlayQuietly(seat.overlay);
+    if (seat.overlay != null) closeOverlayQuietly(seat.overlay, cur);
     return { error: closed ? "popup closed while opening" : errorText(e) };
   }
 }
 
 // openWindow は、席 seat の端末（seat.terminal）を画面の中央の窓に出し、結果 { terminal } を返す。出せなければ投げる（席の片付けは呼び出し側）。
 // 席が窓を開いている途中に空いたら（帯の × か帯の close）、開いた窓を閉じて誤りを返す。
-async function openWindow(seat, req) {
+async function openWindow(seat, req, cur) {
   const on = seat.on;
   const term = seat.terminal;
   const qualTerm = on ? `${on}/${term}` : term;
@@ -650,14 +716,14 @@ async function openWindow(seat, req) {
   try {
     seat.overlay = await openOverlay(spec);
   } catch (e) {
-    record(on, "overlay", "openOverlay", spec, undefined, errorText(e));
+    record(cur, on, "overlay", "openOverlay", spec, undefined, errorText(e));
     throw e;
   }
-  record(on, "overlay", "openOverlay", spec, seat.overlay, undefined);
+  record(cur, on, "overlay", "openOverlay", spec, seat.overlay, undefined);
   if (!popups.has(seat)) {
     // openOverlay が戻る前に、帯の × か帯の close（窓が消えた）で席が空いた。端末は終わっているので、開いた窓も閉じる
     // （席の無い窓は、watchPopups も × も閉じない。PR #453 の再レビューの推奨 3）。
-    closeOverlayQuietly(seat.overlay);
+    closeOverlayQuietly(seat.overlay, cur);
     return { error: "popup closed while opening" };
   }
   // キーボードを窓の端末へ移す命令は呼ばない。AGENTS.md の pane.focus {terminal} は「レイアウトの端末のブロック、無ければモデルのペイン」を
@@ -688,36 +754,35 @@ function popupSize(wp, hp) {
 
 // watchPopups は、開いている窓の端末（ラベル POPUP=<番号>）が hc ls から消えていれば（中のコマンドが終わった）、窓を閉じて、
 // 窓を開いた元の端末へキーボードを戻す。端末を読めなければ、次の探索で読み直す。
+// 開いている途中の席（窓が無いか、窓の端末にまだラベルが無い。ready が false）は見ない。
 async function watchPopups() {
   if (watching || popups.size === 0) return;
   watching = true;
   try {
     for (const p of [...popups]) {
-      if (p.overlay == null) continue; // 開いている途中
-      await withTrace({ on: p.on, id: p.id, op: "watch", from: p.from }, async () => {
-        let alive = true;
-        try {
-          const out = await hcRun(["ls", "--json", "--label", `${POPUP}=${p.id}`], p.on);
-          alive = (JSON.parse(out).terminals ?? []).length > 0;
-        } catch {
-          return;
-        }
-        if (alive) return;
-        // 窓を閉じる前に、利用者がまだ窓（かペインの無いところ）にいて、開いたときと同じタブにいるかを見る。
-        // 窓の外を押して別のペインやタブへ移った利用者を、元の端末へ引き戻さない（#248 の部品のペインと同じ考え方）。
-        const back = stillInPopup(p);
-        await closePopups((x) => x === p, false);
-        // 元の端末へ pane.focus {terminal} で戻す。その端末を出すペインが無いと分かるときは呼ばない（トーストを出さない）。
-        if (back && !paneGone(p.on, p.from)) {
-          await command("pane.focus", { terminal: p.on ? `${p.on}/${p.from}` : p.from }).catch(() => {});
-        }
-      });
+      if (p.overlay == null || !p.ready) continue; // 開いている途中
+      const cur = { on: p.on, id: p.id, op: "watch", from: p.from };
+      let alive = true;
+      try {
+        const out = await hcRun(["ls", "--json", "--label", `${POPUP}=${p.id}`], p.on, cur);
+        alive = (JSON.parse(out).terminals ?? []).length > 0;
+      } catch {
+        continue;
+      }
+      if (alive) continue;
+      // 窓を閉じる前に、利用者がまだ窓（かペインの無いところ）にいて、開いたときと同じタブにいるかを見る。
+      // 窓の外を押して別のペインやタブへ移った利用者を、元の端末へ引き戻さない（#248 の部品のペインと同じ考え方）。
+      const back = stillInPopup(p);
+      await closePopups((x) => x === p, false, cur);
+      // 元の端末へ pane.focus {terminal} で戻す。その端末を出すペインが無いと分かるときは呼ばない（トーストを出さない）。
+      if (back && !paneGone(p.on, p.from)) {
+        await command("pane.focus", { terminal: p.on ? `${p.on}/${p.from}` : p.from }, cur).catch(() => {});
+      }
     }
   } finally {
     watching = false;
   }
 }
-
 
 // paneGone は、マシン on の端末 address を出すペインが無いと分かるときだけ true を返す。
 // panes() の項目の terminal は AGENTS.md に書かれていないが、2026-11-27 のオーナーの記録では入っていた（id は無かった）。
@@ -751,15 +816,15 @@ function stillInPopup(p) {
 
 // endPopup は、依頼の番号 id の窓の席を空け、窓の端末を hc kill で終わらせる。close なら窓も閉じる（閉じるボタン）。
 // 席が無ければ（mod が既に閉じた）何もしない。
-// 席を空けて窓を閉じ、端末を hc kill で終わらせる。番（exclusive）は待たない（処理中の split などの終わりまで窓の後始末を遅らせない。
-// PR #467 の再レビューの推奨 1）。記録の行の文脈は、番の外でも入れ替わらないように hcRun に渡す。
+// 席を空けて窓を閉じ、端末を hc kill で終わらせる。処理中の依頼（split など）の終わりを待たない（窓の後始末を遅らせない。
+// PR #467 の再レビューの推奨 1）。記録の行の文脈は hcRun に渡す。
 // 席は既に空いているので、並んで動く探索の watchPopups と openPopup は、この窓を閉じ直さない。
 async function endPopup(id, close = false) {
   for (const p of [...popups]) {
     if (p.id !== id) continue;
     popups.delete(p);
     const cur = { on: p.on, id: p.id, op: close ? "close_button" : "window_gone", from: p.from };
-    if (close && p.overlay != null) traceAs(cur, () => closeOverlayQuietly(p.overlay));
+    if (close && p.overlay != null) closeOverlayQuietly(p.overlay, cur);
     if (p.terminal) await hcRun(["kill", p.terminal], p.on, cur).catch(() => {});
   }
 }
@@ -775,24 +840,24 @@ function popupProps() {
 }
 
 // closePopups は、match に合う開いた窓を閉じる。kill なら、先に窓の端末を hc kill で終わらせる。
-async function closePopups(match, kill) {
+async function closePopups(match, kill, cur) {
   for (const p of [...popups]) {
     if (!match(p) || p.overlay == null) continue;
     popups.delete(p);
-    if (kill && p.terminal) await hcRun(["kill", p.terminal], p.on).catch(() => {});
-    closeOverlayQuietly(p.overlay);
+    if (kill && p.terminal) await hcRun(["kill", p.terminal], p.on, cur).catch(() => {});
+    closeOverlayQuietly(p.overlay, cur);
   }
 }
 
-// closeOverlayQuietly は、窓 id を閉じる。既に閉じていて誤りになっても無視する。
-function closeOverlayQuietly(id) {
+// closeOverlayQuietly は、窓 id を閉じる。既に閉じていて誤りになっても無視する。cur は記録の行の文脈である。
+function closeOverlayQuietly(id, cur = NO_TRACE) {
   try {
     const r = closeOverlay(id);
-    record(trace.cur.on, "overlay", "closeOverlay", { id }, r, undefined);
+    record(cur, cur.on, "overlay", "closeOverlay", { id }, r, undefined);
     if (r && typeof r.catch === "function") r.catch(() => {});
   } catch (e) {
     // 既に閉じている。
-    record(trace.cur.on, "overlay", "closeOverlay", { id }, undefined, errorText(e));
+    record(cur, cur.on, "overlay", "closeOverlay", { id }, undefined, errorText(e));
   }
 }
 
@@ -800,12 +865,12 @@ function closeOverlayQuietly(id) {
 // 新しい端末の中のスクリプトがラベルを付けるまでと、herdr app の panes() に新しいペインが出るまでを待つ。
 // 返すのは { terminal, pane } で、見つからなければそれぞれ null である。
 // mod は setTimeout を使えないので、別のマシンでは sleep を挟み、このコンピューターでは読み直す回数を限る。
-async function findSplit(on, id) {
+async function findSplit(on, id, cur) {
   const deadline = Date.now() + FIND_MS;
   let terminal = null;
   for (let i = 0; i < 50 && Date.now() < deadline; i++) {
     if (!terminal) {
-      const out = await hcRun(["ls", "--json", "--label", `${SPLIT}=${id}`], on).catch(() => "{}");
+      const out = await hcRun(["ls", "--json", "--label", `${SPLIT}=${id}`], on, cur).catch(() => "{}");
       let terms = [];
       try {
         terms = JSON.parse(out).terminals ?? [];
@@ -815,9 +880,9 @@ async function findSplit(on, id) {
       terminal = terms[0]?.address ?? null;
     }
     if (terminal) {
-      const pane = await paneOf(on, terminal).catch(() => null);
+      const pane = await paneOf(on, terminal, cur).catch(() => null);
       if (pane) {
-        await hcRun(["label", terminal, `${SPLIT}=`], on).catch(() => {});
+        await hcRun(["label", terminal, `${SPLIT}=`], on, cur).catch(() => {});
         return { terminal, pane };
       }
     }
@@ -868,14 +933,12 @@ function machineNames() {
 }
 
 // hcRun は、マシン on で hc を args で動かし、標準出力を返す。0 でない終了コードなら誤りにする。
-// cur を渡したら（番の外から呼ぶとき）、記録の行をその文脈で書く。渡さなければ、そのときの文脈（trace.cur）で書く。
-async function hcRun(args, on, cur = null) {
+// cur は記録の行の文脈である。行の time は呼び出しの終わりの時刻で、start に始めの時刻、ms に長さを書く（呼び出しの長さと、その前の待ちを分けるため。#469）。
+async function hcRun(args, on, cur = NO_TRACE) {
   const opts = { timeout: HC_TIMEOUT_MS };
   if (on) opts.on = on;
-  const rec = (result, error) => {
-    if (cur) traceAs(cur, () => record(on, "hc", args[0], args, result, error));
-    else record(on, "hc", args[0], args, result, error);
-  };
+  const t0 = Date.now();
+  const rec = (result, error) => record(cur, on, "hc", args[0], args, result, error, { start: new Date(t0).toISOString(), ms: Date.now() - t0 });
   let r;
   try {
     r = await exec("hc", args, opts);
@@ -897,36 +960,38 @@ async function hcRun(args, on, cur = null) {
 
 // hcLabelSet は、マシン on の端末 address に hc label で kvs を書き、書いた後のラベルを返す。
 // hc label は書いた後の端末を JSON で返す（2026-11-27 のオーナーの記録で、labels を含んでいた）。読めなければ hc get で読み直す。
-async function hcLabelSet(address, on, kvs) {
-  const out = await hcRun(["label", address, ...kvs], on);
+async function hcLabelSet(address, on, kvs, cur) {
+  const out = await hcRun(["label", address, ...kvs], on, cur);
   try {
     const labels = JSON.parse(out)?.labels;
     if (labels && typeof labels === "object") return labels;
   } catch {
     // 読み直す。
   }
-  return hcLabels(address, on);
+  return hcLabels(address, on, cur);
 }
 
 // hcLabels は、マシン on の端末 address のラベルを返す。
-async function hcLabels(address, on) {
-  const info = JSON.parse(await hcRun(["get", address, "--json"], on));
+async function hcLabels(address, on, cur) {
+  const info = JSON.parse(await hcRun(["get", address, "--json"], on, cur));
   return info.labels ?? {};
 }
 
-// command は、herdr app の命令を動かす。{ error } が返れば誤りにする。
-async function command(name, args) {
-  const on = trace.cur.on;
+// command は、herdr app の命令を動かす。{ error } が返れば誤りにする。cur は記録の行の文脈で、cur.on のマシンの記録に書く。
+async function command(name, args, cur = NO_TRACE) {
+  const on = cur.on;
   // 命令が効いたかを見られるように、呼ぶ前の focused() も記録に残す（record は呼んだ後の値を focused に書く）。
   const before = traceFocused(on);
+  const t0 = Date.now();
+  const extra = () => ({ focused_before: before, start: new Date(t0).toISOString(), ms: Date.now() - t0 });
   let r;
   try {
     r = await run(name, args);
   } catch (e) {
-    record(on, "run", name, args, undefined, errorText(e), before);
+    record(cur, on, "run", name, args, undefined, errorText(e), extra());
     throw e;
   }
-  record(on, "run", name, args, r, undefined, before);
+  record(cur, on, "run", name, args, r, undefined, extra());
   if (r && typeof r === "object" && r.error) throw new Error(`${name}: ${r.error}`);
   return r;
 }
@@ -937,42 +1002,30 @@ async function command(name, args) {
 // 関係するペイン（引数と依頼の端末に出てくるペインと、フォーカスのあるペイン）の panes() の項目を、1 行の JSON にする。
 // 依頼を処理したマシン（exec の on）の ~/.local/state/vi-imitation/herdr-app-mod.log に追記する。
 // 同じディレクトリに目印のファイル herdr-app-mod.debug があるときだけ書く。目印の有無は、マシンごとに TRACE_CHECK_MS ごとに確かめる。
-// 記録は探索の間はメモリに溜め、探索の終わりにマシンごとに 1 回の exec で書く（SSH の往復を増やさない）。
+// 記録はメモリに溜め、探索の終わりと知らせの処理の終わりに、マシンごとに 1 回の exec で書く（SSH の往復を増やさない）。
+// 書き出し（flushSoon）は待たずに次へ進む（書き出しの往復を、依頼の引き受けから窓を出すまでの間と、次の依頼の引き受けの前に挟まない。#469）。
 // ファイルが TRACE_MAX_BYTES を超えたら、後ろの半分だけを残す。書けなくても（sh が無い Windows など）、依頼の処理は止めない。
+// 行に付ける文脈（依頼の番号、op、依頼の端末）は、呼び出しごとに cur（{ on, id, op, from }）で渡す。探索と知らせの処理は並んで動くので、
+// 1 つの「今の文脈」を入れ替える形では、行に別の依頼の番号が付く（PR #467 のレビューの推奨 3）。
 const TRACE_DIR = '"$HOME/.local/state/vi-imitation"';
 const TRACE_CHECK_MS = 30000;
 const TRACE_MAX_BYTES = 1048576;
 const TRACE_MAX_FIELD = 2000;
+// NO_TRACE は、依頼に結び付かない行の文脈である。
+const NO_TRACE = Object.freeze({ on: null, id: null, op: null, from: null });
 const trace = {
-  // cur は、今処理している依頼（{ on, id, op, from }）である。命令の記録に付ける。
-  cur: { on: null, id: null, op: null, from: null },
   // marks は、マシンごとの目印の有無と、次に確かめる時刻である。
   marks: new Map(),
   // lines は、マシンごとの、まだ書いていない記録である。
   lines: new Map(),
+  // flushing は、書き出しを 1 つずつ動かす鎖である（行の順を保ち、ファイルの切り詰めを重ねない）。写しの間で共有する。
+  flushing: Promise.resolve(),
 };
 
-// withTrace は、依頼の文脈 cur で f を動かす。f が await する間に別の withTrace が動くと文脈が入れ替わるので、
-// await を挟む処理は番（exclusive）の中で呼ぶ。番の外から hc を呼ぶときは、hcRun に文脈を渡す。
-async function withTrace(cur, f) {
-  const prev = trace.cur;
-  trace.cur = cur;
-  try {
-    return await f();
-  } finally {
-    trace.cur = prev;
-  }
-}
-
-// traceAs は、依頼の文脈 cur で、await を挟まない f を動かす（番の外から記録を書くとき）。
-function traceAs(cur, f) {
-  const prev = trace.cur;
-  trace.cur = cur;
-  try {
-    return f();
-  } finally {
-    trace.cur = prev;
-  }
+// flushSoon は、溜めた記録の書き出しを、前の書き出しの後ろに積む。待たなくてよい（誤りは投げない）。
+function flushSoon() {
+  trace.flushing = trace.flushing.then(flushTrace, flushTrace);
+  return trace.flushing;
 }
 
 // refreshTrace は、マシン on の目印のファイルの有無を、前に確かめてから TRACE_CHECK_MS が経っていれば確かめ直す。
@@ -1003,9 +1056,10 @@ function traceFocused(on) {
   }
 }
 
-// record は、マシン on で目印があれば、命令 1 回の記録を溜める。記録を作れなくても投げない。
-// focused には記録するとき（命令の後）の focused() を書く。before を渡したら（run）、呼ぶ前の値を focused_before に書く。
-function record(on, kind, name, args, result, error, before) {
+// record は、マシン on で目印があれば、命令 1 回の記録を、文脈 cur（依頼の番号、op、依頼の端末）を付けて溜める。記録を作れなくても投げない。
+// focused には記録するとき（命令の後）の focused() を書く。extra の項目（run の呼ぶ前の focused_before、呼び出しの始めの時刻 start、
+// 長さ ms）があれば、行に足す。
+function record(cur, on, kind, name, args, result, error, extra = {}) {
   const key = on ?? "";
   if (!trace.marks.get(key)?.on) return;
   try {
@@ -1022,7 +1076,7 @@ function record(on, kind, name, args, result, error, before) {
       list = [];
     }
     const words = new Set(
-      [trace.cur.from, args?.pane, args?.terminal, args?.target, f?.pane, f?.terminal, ...(Array.isArray(args) ? args : [])]
+      [cur.from, args?.pane, args?.terminal, args?.target, f?.pane, f?.terminal, ...(Array.isArray(args) ? args : [])]
         .filter((x) => typeof x === "string")
         .flatMap((x) => [x, x.includes("/") ? x.slice(x.indexOf("/") + 1) : x]),
     );
@@ -1035,16 +1089,18 @@ function record(on, kind, name, args, result, error, before) {
     };
     const line = JSON.stringify({
       time: new Date().toISOString(),
-      id: trace.cur.id,
-      op: trace.cur.op,
-      from: trace.cur.from,
+      start: extra.start,
+      ms: extra.ms,
+      id: cur.id,
+      op: cur.op,
+      from: cur.from,
       on,
       kind,
       name,
       args: cut(args),
       result: cut(result),
       error,
-      focused_before: before,
+      focused_before: extra.focused_before,
       focused: f,
       panes: related,
     });
