@@ -305,6 +305,9 @@ func TestComponentPopupHerdrApp(t *testing.T) {
 
 // 調べるための記録は、目印のファイル herdr-app-mod.debug があるときだけ、herdr-app-server.log に 1 行の JSON で追記する。
 // herdr app の中で client が繋ぐと、そのペインを記録し、ポップアップを開くと、問いの答えと開いた結果を記録する。
+// 開いた結果には、mod への依頼の各段の長さを書く（#465）。
+//
+// req: FR-335
 func TestHerdrTrace(t *testing.T) {
 	old := herdrTraceDir.Load()
 	dir := t.TempDir()
@@ -348,6 +351,14 @@ func TestHerdrTrace(t *testing.T) {
 		events = append(events, m["event"].(string))
 		if m["event"] == "client" && m["pane"] != "t7" {
 			t.Errorf("client の記録 = %v, want pane t7", m)
+		}
+		// 開いた結果には、mod への依頼の各段の長さを書く（#465）。偽の hc は hc events を持つので、結果を知らせで読む。
+		if m["event"] == "opened" {
+			replied, _ := m["replied_ms"].(float64)
+			written, _ := m["written_ms"].(float64)
+			if m["op"] != "popup" || m["events"] != true || written <= 0 || replied < written {
+				t.Errorf("opened の記録 = %v, want popup の依頼の、書くまでと結果を読むまでの長さ", m)
+			}
 		}
 	}
 	for _, want := range []string{"client", "probe", "ready", "open", "opened"} {

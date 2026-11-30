@@ -1,12 +1,14 @@
 package mux
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -385,6 +387,10 @@ func (a *HerdrApp) PaneFocused(ctx context.Context, pane string) (bool, error) {
 // ask は、端末 target に依頼 req を書き、mod の結果を待って返す。
 // ctx が終わるまでに結果が無ければ、依頼のラベルを消して ErrHerdrAppNoReply を包んだ誤りを返す。
 // 結果の Error が空でなければ、それを誤りにして返す。
+// 結果は、target のラベルの変化を hc events で待って読む（watchLabels。#465）。待てなければ herdrAppPoll ごとに hc get で読む。
+// ctx に HerdrAppTiming があれば（WithHerdrAppTiming）、各段の長さを書く。
+//
+// req: FR-334, FR-335
 func (a *HerdrApp) ask(ctx context.Context, target string, req herdrAppRequest) (herdrAppReply, error) {
 	if req.ID == "" {
 		req.ID = newHerdrAppID()
@@ -394,16 +400,35 @@ func (a *HerdrApp) ask(ctx context.Context, target string, req herdrAppRequest) 
 		return herdrAppReply{}, err
 	}
 	reqKey, repKey := HerdrAppRequestPrefix+req.ID, HerdrAppReplyPrefix+req.ID
+	tm := herdrAppTimingOf(ctx)
+	begun := time.Now()
+	// 依頼を書く前に、target のラベルの変化を hc events で待ち始める（結果を書かれたらすぐ読む。#465）。
+	// 待てなければ（hc events が無い、起動が遅い）、herdrAppPoll ごとに hc get で読む今までの形にする。
+	w := a.watchLabels(ctx, target)
+	var events <-chan map[string]string
+	interval := herdrAppPoll
+	if w != nil {
+		defer w.stop()
+		events = w.labels
+		interval = herdrAppWatchPoll
+	}
+	if tm != nil {
+		tm.Op, tm.Events, tm.Watch = req.Op, w != nil, time.Since(begun)
+	}
 	if _, err := a.run(ctx, "label", target, reqKey+"="+string(b), HerdrAppPendingLabel+"=1"); err != nil {
 		return herdrAppReply{}, err
 	}
 	claimKey := herdrAppClaimPrefix + req.ID
 	started := time.Now()
+	if tm != nil {
+		tm.Written = started.Sub(begun)
+	}
 	marked := started
 	claimed := false
-	tick := time.NewTicker(herdrAppPoll)
+	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {
+		var labels map[string]string
 		select {
 		case <-ctx.Done():
 			a.withdraw(ctx, target, reqKey, repKey)
@@ -411,18 +436,34 @@ func (a *HerdrApp) ask(ctx context.Context, target string, req herdrAppRequest) 
 				return herdrAppReply{}, fmt.Errorf("%w (%s %s): %w", ErrHerdrAppSlow, req.Op, target, ctx.Err())
 			}
 			return herdrAppReply{}, fmt.Errorf("%w (%s %s): %w", ErrHerdrAppNoReply, req.Op, target, ctx.Err())
-		case <-tick.C:
-		}
-		labels, err := a.labels(ctx, target)
-		if err != nil {
-			if ctx.Err() != nil {
+		case l, ok := <-events:
+			if !ok {
+				// hc events が終わった。読みに行く形に戻す。
+				events = nil
+				tick.Reset(herdrAppPoll)
 				continue
 			}
-			return herdrAppReply{}, err
+			labels = l
+		case <-tick.C:
+		}
+		if labels == nil {
+			var err error
+			if labels, err = a.labels(ctx, target); err != nil {
+				if ctx.Err() != nil {
+					continue
+				}
+				return herdrAppReply{}, err
+			}
 		}
 		v, ok := labels[repKey]
+		if !claimed && (ok || labels[claimKey] != "") && tm != nil {
+			tm.Claimed = time.Since(begun)
+		}
 		if !ok && labels[claimKey] != "" {
 			claimed = true
+		}
+		if ok && tm != nil {
+			tm.Replied = time.Since(begun)
 		}
 		if !ok && !claimed && time.Since(started) >= herdrAppClaimWait {
 			// HerdrAppWait の間、どの mod も引き受けない。mod が入っていないとみなす。
@@ -447,6 +488,140 @@ func (a *HerdrApp) ask(ctx context.Context, target string, req herdrAppRequest) 
 		}
 		return rep, nil
 	}
+}
+
+// herdrAppWatchPoll は、hc events でラベルの変化を待てているときに、念のため hc get で読みに行く間隔である（#465）。
+// hc events の知らせを取りこぼしても、この間隔で結果に気づく。
+// テストは長くする（hc events だけで結果に気づくことを確かめる）。
+var herdrAppWatchPoll = 500 * time.Millisecond
+
+// herdrAppWatchStart は、hc events が最初の 1 行（今の様子）を出すのを待つ上限である（#465）。
+// これまでに出なければ、hc events を止めて読みに行く形にする（依頼を書くのを長く待たせない）。
+const herdrAppWatchStart = 300 * time.Millisecond
+
+// HerdrAppTiming は、mod への 1 回の依頼の各段の長さである（#465）。WithHerdrAppTiming で ctx に入れると、依頼（ask）が書き込む。
+// 長さはどれも依頼を始めた時刻からで、server の時計で測る（mod の時計とずれない）。
+type HerdrAppTiming struct {
+	// Op は、依頼の操作である。
+	Op string
+	// Events は、結果を hc events で待てたことを表す。false なら herdrAppPoll ごとに hc get で読んだ。
+	Events bool
+	// Watch は hc events を待ち始めるまで、Written は依頼を書き終えるまで、Claimed は mod の引き受けの印か結果を見るまで、
+	// Replied は結果を読むまでの長さである。見なかった段は 0 である。
+	Watch, Written, Claimed, Replied time.Duration
+}
+
+type herdrAppTimingKey struct{}
+
+// WithHerdrAppTiming は、t に依頼の各段の長さを書かせる ctx を返す（#465。server が調べるための記録に書く）。
+func WithHerdrAppTiming(ctx context.Context, t *HerdrAppTiming) context.Context {
+	return context.WithValue(ctx, herdrAppTimingKey{}, t)
+}
+
+// herdrAppTimingOf は、ctx の HerdrAppTiming を返す。無ければ nil を返す。
+func herdrAppTimingOf(ctx context.Context) *HerdrAppTiming {
+	t, _ := ctx.Value(herdrAppTimingKey{}).(*HerdrAppTiming)
+	return t
+}
+
+// herdrAppWatch は、1 つの端末のラベルの変化を hc events で待つものである（watchLabels）。
+type herdrAppWatch struct {
+	// labels は、変化の後のラベルを送る。hc events が終わったら閉じる。
+	labels chan map[string]string
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// stop は、hc events を止め、読む goroutine が終わるのを待つ。
+func (w *herdrAppWatch) stop() {
+	w.cancel()
+	<-w.done
+}
+
+// watchLabels は、端末 target のラベルの変化を hc events --json --terminal で待ち始める（#465。FR-334）。
+// hc events は最初に今の様子を 1 行出し、ラベルが変わるたびに type が labels の行（data.labels に変わった後のラベル）を出す
+// （2026-11-30 にこのホストの hc 0.1.22 で、自分で起動したラベルの無い端末で確かめた）。最初の 1 行が herdrAppWatchStart の間に
+// 出なければ（hc events が無い、遅い）、止めて nil を返す。呼び出し側は、使い終えたら stop を呼ぶ。
+func (a *HerdrApp) watchLabels(ctx context.Context, target string) *herdrAppWatch {
+	if !filepath.IsAbs(a.Bin) {
+		return nil
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	cmd := exec.CommandContext(cctx, a.Bin, "events", "--json", "--terminal", target) //nolint:gosec // 実行するのは hc で、引数は本体が組み立てたもの
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		cancel()
+		return nil
+	}
+	if err := cmd.Start(); err != nil {
+		cancel()
+		return nil
+	}
+	w := &herdrAppWatch{labels: make(chan map[string]string, 1), cancel: cancel, done: make(chan struct{})}
+	ready := make(chan struct{})
+	go func() {
+		defer close(w.done)
+		defer close(w.labels)
+		defer func() { _ = cmd.Wait() }()
+		sc := bufio.NewScanner(out)
+		sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
+		first := true
+		for sc.Scan() {
+			if first {
+				// 無い端末なら、最初の行が誤りの JSON（{"error":{"kind":"not_found",…}}）になる。待てないので終える。
+				if hcErrorLine(sc.Bytes()) {
+					break
+				}
+				first = false
+				close(ready)
+				continue
+			}
+			var ev struct {
+				Params struct {
+					Type     string `json:"type"`
+					Terminal string `json:"terminal"`
+					Data     struct {
+						Labels map[string]string `json:"labels"`
+					} `json:"data"`
+				} `json:"params"`
+			}
+			if json.Unmarshal(sc.Bytes(), &ev) != nil || ev.Params.Type != "labels" || ev.Params.Terminal != target ||
+				ev.Params.Data.Labels == nil {
+				continue
+			}
+			// 読む側が遅れたら、古いラベルを捨てて新しいラベルだけを残す（読む側が欲しいのは今のラベル）。
+			select {
+			case <-w.labels:
+			default:
+			}
+			select {
+			case w.labels <- ev.Params.Data.Labels:
+			case <-cctx.Done():
+				return
+			}
+		}
+		cancel()
+		// 読み終えた（hc events が終わった）後の行は無い。標準出力の残りは捨てる。
+		_, _ = io.Copy(io.Discard, out)
+	}()
+	timer := time.NewTimer(herdrAppWatchStart)
+	defer timer.Stop()
+	select {
+	case <-ready:
+		return w
+	case <-w.done:
+	case <-timer.C:
+	}
+	w.stop()
+	return nil
+}
+
+// hcErrorLine は、hc が出した 1 行 line が誤りの JSON（{"error":{…}}）かを返す。
+func hcErrorLine(line []byte) bool {
+	var t struct {
+		Error json.RawMessage `json:"error"`
+	}
+	return json.Unmarshal(line, &t) == nil && len(t.Error) > 0 && string(t.Error) != "null"
 }
 
 // withdraw は、待ちを打ち切った依頼を取り下げる。期限を過ぎた ctx では hc を呼べないので、短い期限で呼ぶ。

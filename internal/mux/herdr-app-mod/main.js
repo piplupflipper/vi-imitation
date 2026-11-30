@@ -68,21 +68,29 @@ const HC_TIMEOUT_MS = 10000;
 const TICK_MS = 50;
 // WAKE_SCRIPT は、別のマシンで、ラベル $1 の付いた端末の変化を hc events で待つ sh のスクリプトである。
 // hc events は最初に今の様子を 1 行で出し、変化のたびに 1 行を足す（2026-11-27 にこのホストの hc で、ラベルを付けてから 5 ms で 2 行目が出た）。
-// 2 行目が出たら 1、WAKE_WAIT_S 秒経っても出なければ 0、hc events が終わったら（使えない）2 を出して終わる。
-// パイプの先で head を使うと、hc events が次に書くまで sh が終わらないので、一時ファイルの行数を見る。
+// 2 行目が出たら 1 とその 2 行目（変化の知らせ。type が labels なら、data.labels に変わった後のラベル）、WAKE_WAIT_S 秒経っても出なければ 0、
+// hc events が終わったら（使えない）2 を出して終わる。
+// timeout と mkfifo があれば、hc events の出力を名前付きパイプから read で読み、2 行目が出たらすぐ終わる（#465。今までは一時ファイルの行数を
+// 50 ms ごとに数えていた）。パイプの先で head を使うと、hc events が次に書くまで sh が終わらないので、名前付きパイプにして、読み終えたら
+// trap で hc events を止める。どちらかが無ければ、今までどおり一時ファイルの行数を数える。
 // sh が外から終わらされても（herdr app を閉じた、SSH が切れた、exec の取り消し。HUP、TERM、INT）、hc events と一時ファイルを残さない
 // （PR #453 の再レビューの必須 1）。trap の EXIT で片付け、シグナルでは exit して EXIT の片付けを走らせる。
 // sh が KILL で終わったときに備えて、timeout があれば hc events を WAKE_WAIT_S 秒と少しで終わらせる。
 const WAKE_WAIT_S = 25;
 const WAKE_SCRIPT =
-  // 一時ファイルの名前は、KILL で残ったときに何が作ったかが分かるように vi-imitation- で始める（PR #453 の再レビューの推奨 3）。
-  `umask 077; p=; f=$(mktemp "\${TMPDIR:-/tmp}/vi-imitation-herdr-app-wake.XXXXXX") || exit 1; ` +
-  `trap 'if [ -n "$p" ]; then kill "$p" 2>/dev/null; fi; rm -f "$f"' EXIT; trap 'exit 1' HUP TERM INT; ` +
+  // 一時ディレクトリの名前は、KILL で残ったときに何が作ったかが分かるように vi-imitation- で始める（PR #453 の再レビューの推奨 3）。
+  `umask 077; p=; d=$(mktemp -d "\${TMPDIR:-/tmp}/vi-imitation-herdr-app-wake.XXXXXX") || exit 1; f="$d/e"; ` +
+  `trap 'if [ -n "$p" ]; then kill "$p" 2>/dev/null; fi; rm -rf "$d"' EXIT; trap 'exit 1' HUP TERM INT; ` +
+  `if command -v timeout >/dev/null 2>&1 && mkfifo "$f" 2>/dev/null; then ` +
+  `timeout ${WAKE_WAIT_S} hc events --json --label "$1" > "$f" 2>/dev/null & p=$!; exec 3< "$f"; ` +
+  `IFS= read -r a <&3 || { echo 2; exit 0; }; ` +
+  `if IFS= read -r b <&3; then echo 1; printf '%s\\n' "$b"; exit 0; fi; ` +
+  `wait "$p"; s=$?; p=; if [ "$s" = 124 ]; then echo 0; else echo 2; fi; exit 0; fi; ` +
   `t=; if command -v timeout >/dev/null 2>&1; then t="timeout ${WAKE_WAIT_S + 5}"; fi; ` +
   `$t hc events --json --label "$1" > "$f" 2>/dev/null & p=$!; r=0; i=0; ` +
   `while [ "$i" -lt ${WAKE_WAIT_S * 20} ]; do ` +
   `[ "$(wc -l < "$f")" -ge 2 ] && { r=1; break; }; kill -0 "$p" 2>/dev/null || { r=2; break; }; sleep 0.05; i=$((i+1)); done; ` +
-  `echo "$r"`;
+  `echo "$r"; if [ "$r" = 1 ]; then sed -n 2p "$f"; fi`;
 const WAKE_TIMEOUT_MS = (WAKE_WAIT_S + 15) * 1000;
 // WAKE_QUICK_MS より短い待ちが WAKE_QUICK_MAX 回を超えて続いたら、待つのをやめて退く。
 const WAKE_QUICK_MS = 200;
@@ -159,23 +167,47 @@ export default class ViImitation extends View {
   // wakeLoop は、マシン on で、依頼の印のラベル（PENDING=1）の付いた端末に変化があるまで待ち（WAKE_SCRIPT）、あれば次の探索をすぐ始めさせる。
   // 待てなければ false を返して終わる（startWakers が退いてから始め直す）。
   // 変化の知らせが短い間に続きすぎる（hc events が思った形で動かない）ときも、SSH の往復を重ねないように false で終わる。
+  //
+  // 変化の知らせが、依頼の印の付いた端末のラベル（type が labels）なら、探索（hc ls）とラベルの読み直し（hc get）を待たずに、
+  // 知らせのラベルでその端末の依頼をすぐ処理する（serveTerminal。#465。FR-334）。2026-11-30 のオーナーの記録で、Windows から SSH 越しの
+  // hc の 1 回が 70〜80 ms かかり、探索と読み直しの 2 回が依頼ごとの遅れになっていた。
+  // 待つたびに、結果と長さを調べるための記録に残す（kind が wake。オーナーの記録で、待ちが効いているかを見るため）。
   async wakeLoop(on) {
     let quick = 0;
     for (;;) {
       const started = Date.now();
       let r = "";
+      let line = "";
       try {
         const out = await exec("sh", ["-c", WAKE_SCRIPT, "sh", `${PENDING}=1`], { on, timeout: WAKE_TIMEOUT_MS });
-        r = String(out.stdout ?? "").trim();
-      } catch {
+        const lines = String(out.stdout ?? "").split("\n");
+        r = (lines[0] ?? "").trim();
+        line = (lines[1] ?? "").trim();
+      } catch (e) {
         r = "";
+        line = errorText(e);
       }
-      if (r !== "0" && r !== "1") return false;
+      const ev = r === "1" ? labelsEvent(line) : null;
+      record(on, "wake", r || "fail", undefined, { ms: Date.now() - started, terminal: ev?.terminal ?? null }, r === "0" || r === "1" ? undefined : line);
+      if (r !== "0" && r !== "1") {
+        await flushTrace();
+        return false;
+      }
       quick = Date.now() - started < WAKE_QUICK_MS ? quick + 1 : 0;
       if (quick > WAKE_QUICK_MAX) return false;
       if (r === "1") {
         this.woken = Date.now();
         this.lastActive = this.woken;
+        if (ev && ev.labels[PENDING] === "1" && Object.keys(ev.labels).some((k) => k.startsWith(REQ))) {
+          const address = machineOf(on, ev.terminal)[1];
+          try {
+            await withTrace({ on, id: null, op: "wake", from: address }, () => this.serveTerminal(on, address, ev.labels));
+          } catch (e) {
+            // 次の探索で読み直す。
+            this.status = `${ev.terminal}: ${errorText(e)}`;
+          }
+          await flushTrace();
+        }
       }
       if (!machineNames().includes(on)) return true;
     }
@@ -263,8 +295,9 @@ export default class ViImitation extends View {
   }
 
   // serveTerminal は、端末 address の依頼をすべて処理し、残りが無ければ印を消す。
-  async serveTerminal(on, address) {
-    const labels = await hcLabels(address, on);
+  // preloaded は、既に分かっているその端末のラベル（hc events の変化の知らせ）で、あれば hc get で読まない（#465）。
+  async serveTerminal(on, address, preloaded = null) {
+    const labels = preloaded ?? (await hcLabels(address, on));
     // rest は、依頼を処理した後の端末のラベルである（結果を書いた hc label の戻り値。処理しなければ最初に読んだもの）。
     let rest = labels;
     for (const key of Object.keys(labels)) {
@@ -296,6 +329,8 @@ export default class ViImitation extends View {
           req = null;
         }
         const reply = await withTrace({ on, id, op: req?.op ?? null, from: address }, async () => {
+          // 引き受けてから結果を書き終えるまでの長さを記録に残す（#465。前と後を比べる）。
+          const t0 = Date.now();
           let r;
           try {
             if (!req) throw new Error("invalid request");
@@ -304,7 +339,12 @@ export default class ViImitation extends View {
             r = { error: errorText(e) };
           }
           r.id = id;
-          rest = await hcLabelSet(address, on, [`${RES}${id}=${JSON.stringify(r)}`, `${key}=`, `${CLAIM}${id}=`]);
+          // ほかに依頼が残っていなければ、依頼の印も同じ hc label で消す（印を消すだけの往復を省く。#465）。
+          // 消した直後に本体が次の依頼を書いても、本体は印が無ければ 1 秒ごとに付け直す（internal/mux の herdrAppMark）。
+          const kvs = [`${RES}${id}=${JSON.stringify(r)}`, `${key}=`, `${CLAIM}${id}=`];
+          if (!Object.keys(again).some((k) => k.startsWith(REQ) && k !== key)) kvs.push(`${PENDING}=`);
+          rest = await hcLabelSet(address, on, kvs);
+          record(on, "req", "done", undefined, { ms: Date.now() - t0 }, r.error);
           return r;
         });
         this.served++;
@@ -313,7 +353,7 @@ export default class ViImitation extends View {
         inFlight.delete(mark);
       }
     }
-    if (!Object.keys(rest).some((k) => k.startsWith(REQ))) {
+    if (!Object.keys(rest).some((k) => k.startsWith(REQ)) && rest[PENDING] !== undefined) {
       await hcRun(["label", address, `${PENDING}=`], on);
     }
   }
@@ -673,6 +713,21 @@ async function findSplit(on, id) {
     if (on) await exec("sleep", ["0.1"], { on, timeout: HC_TIMEOUT_MS }).catch(() => {});
   }
   return { terminal, pane: null };
+}
+
+// labelsEvent は、hc events の 1 行 line が端末のラベルの変化（params.type が labels）なら、{ terminal, labels } を返す。
+// そうでなければ null を返す。番地はそのマシンの番地である（hc events はそのマシンの hc で動かす）。
+function labelsEvent(line) {
+  try {
+    const p = JSON.parse(line)?.params;
+    const labels = p?.data?.labels;
+    if (p?.type === "labels" && typeof p.terminal === "string" && labels && typeof labels === "object") {
+      return { terminal: p.terminal, labels };
+    }
+  } catch {
+    // 変化の知らせでない。
+  }
+  return null;
 }
 
 // machineOf は、マシン on の hc ls が返した番地 address を、[その端末のあるマシン, そのマシンでの番地] にする。
