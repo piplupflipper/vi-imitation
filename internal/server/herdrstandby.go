@@ -227,10 +227,12 @@ func (h *herdrStandby) offer(view uint64, t *clientTerm) bool {
 	sb.conn = t
 	sb.connected = time.Now()
 	close(sb.connectedCh)
+	// 繋いだときの桁と行は、待つ間の入力を読む goroutine が書き替える前に読む。
+	cols, rows := t.width, t.height
 	h.watchLocked(sb)
 	term := sb.term
 	h.mu.Unlock()
-	h.tracef("standby_ready", "token", sb.token, "terminal", term, "ms", msSince(sb.launched))
+	h.tracef("standby_ready", "token", sb.token, "terminal", term, "cols", cols, "rows", rows, "ms", msSince(sb.launched))
 	return true
 }
 
@@ -436,7 +438,8 @@ func (s *Server) openWarmPopup(a *mux.HerdrApp, po mux.PopupOptions, view uint64
 		s.herdrStandby.discard(sb)
 		return true, aerr
 	}
-	s.trace("warm_attached", "view", view, "terminal", sb.term, "ms", msSince(start))
+	// 繋いだときの桁と行は、窓に出る前の（待つ間に知らされた最後の）大きさである。窓に出た後の大きさは component_size の行に出る（#473）。
+	s.trace("warm_attached", "view", view, "terminal", sb.term, "cols", sb.conn.width, "rows", sb.conn.height, "ms", msSince(start))
 	outdated := false
 	err = s.openPopupRetry(a, po, func(ctx context.Context, po mux.PopupOptions) error {
 		serr := a.ShowPopupTerminal(ctx, po, sb.term)

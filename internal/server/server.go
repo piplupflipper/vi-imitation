@@ -172,7 +172,8 @@ func New(cfg editor.Config) (*Server, error) {
 // 部品のポップアップを client の画面の中に描き（FR-67）、:terminal.popup を :! と同じく動かすように、ポップアップを今開けるかを
 // editor.Config.PopupReady で知らせる（herdrPopups）。OpenPopup と RunPopup と PopupReady は組で入れ、どれかを呼び出し側が入れていれば
 // どれも入れない（テストの偽物の OpenPopup に、mod への問いを混ぜない）。PopupScreenWidth は入れない（herdr app の窓の大きさは画面の
-// 論理ピクセルで決まり、端末の列数を前もって知る口が無い。editor は元の client の画面の幅で代える）。
+// 論理ピクセルで決まり、端末の列数を前もって知る口が無い）。代わりに PopupLayoutInWindow を入れ、プレビューを出すかを窓の中の部品の client の
+// 列数で決めさせる（#473）。
 //
 // req: FR-316, FR-326
 func (s *Server) withMux(cfg editor.Config) editor.Config {
@@ -197,6 +198,8 @@ func (s *Server) withMux(cfg editor.Config) editor.Config {
 			cfg.PopupReady = s.herdrPopups.Ready
 			// 窓の中の部品の client が繋ぐまで、client の画面の中に描かない（画面の中に描いてから窓へ移るちらつきを出さない。#452）。
 			cfg.PopupAwaitRemote = true
+			// 中央のポップアップのプレビューを出すかを、元のペインの幅でなく窓の中の部品の client の列数で決める（#473）。
+			cfg.PopupLayoutInWindow = true
 			// :terminal.popup の窓のコマンドが終わるまで RunPopup が戻らず、その間は元の client のキーを編集に使わない（PR #453 の再レビューの必須 2）。
 			cfg.RunPopupWaits = true
 		}
@@ -670,6 +673,9 @@ type clientTerm struct {
 	ended sync.Once
 	// onEnd は、end の後に呼ぶ関数である（Server の一覧から外す）。newTerm で決め、後から変えない。
 	onEnd func()
+	// onResize は、client が端末の大きさの変化を知らせたときに、読み取りの goroutine から呼ぶ関数である（調べるための記録。#473）。
+	// nil なら呼ばない。attach の前に決め、後から変えない。
+	onResize func(width, height int)
 }
 
 // end は、まだ送っていないクリップボードへの書き込みと、終わりの知らせ（理由 reason）を送り（finish）、接続を閉じる。
@@ -793,6 +799,9 @@ func (t *clientTerm) read() {
 			}
 			// 上限を超える大きさは、断らずに上限へ切り詰める（protocol.ClampSize）
 			ev.Width, ev.Height = protocol.ClampSize(ev.Width, ev.Height)
+			if t.onResize != nil {
+				t.onResize(ev.Width, ev.Height)
+			}
 		}
 		t.events <- t.termEvent(ev)
 	}

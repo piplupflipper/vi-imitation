@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -296,6 +298,78 @@ func TestWarmPopupHerdrApp(t *testing.T) {
 	}
 	if _, ok := srv.popupStarted.Load(uint64(999)); ok {
 		t.Error("古い開き始めの時刻が残った")
+	}
+}
+
+// 待たせた部品の client は、窓に出る前の大きさ（偽の client では 80 × 24）で繋いでいる。窓に出た後に端末の大きさが変わったら（herdr app が
+// 窓の大きさに端末を合わせる）、部品をその大きさで描き直す。調べるための記録には、繋いだときの桁と行（warm_attached）と、
+// 変わった後の桁と行（component_size）を書く（#473）。
+//
+// req: FR-332
+func TestWarmPopupHerdrAppResize(t *testing.T) {
+	old := herdrTraceDir.Load()
+	dir := t.TempDir()
+	herdrTraceDir.Store(&dir)
+	t.Cleanup(func() { herdrTraceDir.Store(old) })
+	if err := os.WriteFile(filepath.Join(dir, "herdr-app-mod.debug"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hc := inHerdrApp(t)
+	w := newFakeWindows(t, hc)
+	w.warm = true
+	hc.ServeMod(t, w.handle)
+	sc := startStandbyClients(t, hc, w)
+	c, _, srv, _ := startHerdrAppServerAt(t)
+	waitPopupReady(t, srv)
+	waitStandby(t, srv, "t100")
+
+	drain(w.screens)
+	sendKeys(t, c, ":h K<CR>")
+	w.waitPopups(t, 1)
+	waitScreenText(t, w.screens, "K")
+	conn := sc.conn("t100")
+	if conn == nil {
+		t.Fatal("待たせた client の接続が無い")
+	}
+	if err := conn.Send(protocol.Event{Resize: true, Width: 116, Height: 30}); err != nil {
+		t.Fatal(err)
+	}
+	rows := func(s string) int { return len(strings.Split(strings.TrimRight(s, "\n"), "\n")) }
+	deadline := time.After(10 * time.Second)
+	for last, done := "", false; !done; {
+		select {
+		case s := <-w.screens:
+			last = s
+			done = rows(s) == 30 && strings.Contains(s, "K")
+		case <-deadline:
+			t.Fatalf("窓の大きさの変化の後に 30 行で描き直さない。最後の画面（%d 行）:\n%s", rows(last), last)
+		}
+	}
+	log := filepath.Join(dir, "herdr-app-server.log")
+	var attached, sized map[string]any
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end) && (attached == nil || sized == nil); time.Sleep(20 * time.Millisecond) {
+		b, err := os.ReadFile(log)
+		if err != nil {
+			continue
+		}
+		for line := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
+			var m map[string]any
+			if json.Unmarshal([]byte(line), &m) != nil {
+				continue
+			}
+			switch m["event"] {
+			case "warm_attached":
+				attached = m
+			case "component_size":
+				sized = m
+			}
+		}
+	}
+	if attached == nil || attached["cols"] != float64(80) || attached["rows"] != float64(24) {
+		t.Errorf("warm_attached の記録 = %v, want cols 80、rows 24", attached)
+	}
+	if sized == nil || sized["cols"] != float64(116) || sized["rows"] != float64(30) {
+		t.Errorf("component_size の記録 = %v, want cols 116、rows 30", sized)
 	}
 }
 

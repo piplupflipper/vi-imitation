@@ -433,6 +433,9 @@ func (e *Editor) focusAfterPane(extID string, move bool) {
 // Config.PopupAwaitRemote（herdr app）なら、部品の client が繋ぐまで画面の中に描かず、開けなかったときと、開けたのに繋がないまま
 // Config.PopupAwaitTimeout が過ぎたときだけ画面の中に描く（FR-325）。
 //
+// Config.PopupLayoutInWindow（herdr app。#473）なら、端末の列数を問い合わせず、プレビューの欄を持つ部品は常に preview.windowWidthPercent の幅で
+// 開かせる。出すかは、部品の client が繋いだ後に、その画面（窓）の列数で決める（previewShown）。
+//
 // req: FR-67, FR-149, FR-325, FR-326
 func (e *Editor) requestPopup(f *floatState) {
 	pane := e.view.info.Pane
@@ -440,6 +443,10 @@ func (e *Editor) requestPopup(f *floatState) {
 		return
 	}
 	capable := e.previewCapable(f)
+	inWindow := capable && e.cfg.PopupLayoutInWindow
+	if inWindow {
+		capable = false
+	}
 	if capable {
 		f.screenPending = true
 	}
@@ -451,6 +458,9 @@ func (e *Editor) requestPopup(f *floatState) {
 	go func() {
 		defer e.recoverPanic()
 		var opts PopupOptions
+		if inWindow {
+			opts.Width = rule.WindowWidthPercent
+		}
 		if capable {
 			width := fallback
 			if screenWidth != nil {

@@ -472,6 +472,9 @@ func TestWithMuxHerdrApp(t *testing.T) {
 	if got.PopupScreenWidth != nil {
 		t.Error("herdr app の中で、PopupScreenWidth が入った")
 	}
+	if !got.PopupLayoutInWindow {
+		t.Error("herdr app の中で、PopupLayoutInWindow が入らない（#473）")
+	}
 	if got.OpenPane == nil || got.SplitPane == nil {
 		t.Error("herdr app の中で、ペインの関数が入らない")
 	}
@@ -485,7 +488,7 @@ func TestWithMuxHerdrApp(t *testing.T) {
 	t.Setenv("TMUX", "/tmp/t/default,1,0")
 	t.Setenv("TMUX_PANE", "%1")
 	s = &Server{log: slog.New(slog.DiscardHandler)}
-	if got = s.withMux(editor.Config{}); got.PopupReady != nil || got.OpenPopup == nil || got.PopupScreenWidth == nil {
+	if got = s.withMux(editor.Config{}); got.PopupReady != nil || got.OpenPopup == nil || got.PopupScreenWidth == nil || got.PopupLayoutInWindow {
 		t.Error("tmux の中のポップアップの関数が違う")
 	}
 }
