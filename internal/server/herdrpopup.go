@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -110,8 +111,12 @@ const herdrPopupRetry = time.Minute
 
 // herdrPopups は、herdr app の mod がポップアップの依頼を知っているかの、覚えた答えである。メソッドは並行に呼んでよい。
 type herdrPopups struct {
-	// probe は、端末 target に書いた依頼で mod に問う関数である（mux.HerdrApp.PopupSupported）。テストでは偽物にする。
-	probe func(ctx context.Context, target string) (bool, error)
+	// probe は、端末 target に書いた依頼で mod に、知っている操作を問う関数である（mux.HerdrApp.ModOps）。テストでは偽物にする。
+	// 答えに popup があれば、ポップアップを開ける。
+	probe func(ctx context.Context, target string) ([]string, error)
+	// answered は、問いの答え（mod の知っている操作。問えなかったときと、fail で覚え直したときは nil）を知らせる関数である。nil なら知らせない。
+	// server は、待たせる部品の client（herdrStandby）を起動するかを決める（#459）。p.mu を持たずに呼ぶ。
+	answered func(ops []string)
 	// ctx は、問いに渡す ctx の元を返す（Server.muxContext。server の終わりで待ちを打ち切る）。
 	ctx func() context.Context
 	log *slog.Logger
@@ -127,10 +132,22 @@ type herdrPopups struct {
 	failed time.Time
 	// done は、問いを終えるたびに閉じて作り直すチャネルである（テストが問いの終わりを待つ）。
 	done chan struct{}
+	// closed は、server が終わったことを表す。以後は問わない。
+	closed bool
+	// wg は、問いの goroutine である。close で待つ（server の Close が戻った後に hc を呼ばない。PR #462 のレビューの必須 1）。
+	wg sync.WaitGroup
+}
+
+// close は、以後は問わないようにし、問いの途中の goroutine が終わるのを待つ。問いの ctx（Server.muxContext）は先に取り消しておく。
+func (p *herdrPopups) close() {
+	p.mu.Lock()
+	p.closed = true
+	p.mu.Unlock()
+	p.wg.Wait()
 }
 
 // newHerdrPopups は、probe で問う herdrPopups を作る。
-func newHerdrPopups(log *slog.Logger, ctx func() context.Context, probe func(context.Context, string) (bool, error)) *herdrPopups {
+func newHerdrPopups(log *slog.Logger, ctx func() context.Context, probe func(context.Context, string) ([]string, error)) *herdrPopups {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
@@ -172,17 +189,27 @@ func (p *herdrPopups) prime(from string) {
 
 // askLocked は、問いの途中でなく、問い直してよければ、別の goroutine で問い始める。p.mu を持って呼ぶ。
 func (p *herdrPopups) askLocked(from string) {
-	if p.asking || from == "" || (!p.failed.IsZero() && time.Since(p.failed) < herdrPopupRetry) {
+	if p.closed || p.asking || from == "" || (!p.failed.IsZero() && time.Since(p.failed) < herdrPopupRetry) {
 		return
 	}
 	p.asking = true
+	p.wg.Add(1)
 	go func() {
+		defer p.wg.Done()
 		ctx, cancel := context.WithTimeout(p.ctx(), mux.HerdrAppSplitWait)
-		ok, err := p.probe(ctx, from)
+		ops, err := p.probe(ctx, from)
 		cancel()
+		ok := err == nil && slices.Contains(ops, "popup")
+		if !ok {
+			ops = nil
+		}
+		// 待たせる部品の client を起動するかを先に決める（問いの終わりを待つテストが、起動の始まりも待てるように）。
+		if p.answered != nil {
+			p.answered(ops)
+		}
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		p.tracef("probe", "from", from, "ok", ok, "err", err)
+		p.tracef("probe", "from", from, "ok", ok, "ops", ops, "err", err)
 		p.asking = false
 		p.ready = ok
 		if !ok {
@@ -202,6 +229,9 @@ func (p *herdrPopups) fail(err error) {
 		return
 	}
 	p.tracef("fail", "err", err)
+	if p.answered != nil {
+		p.answered(nil)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.ready = false

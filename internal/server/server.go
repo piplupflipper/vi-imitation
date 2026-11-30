@@ -103,9 +103,38 @@ type Server struct {
 	// herdrPopups は、herdr app の mod がポップアップを知っているかの覚えた答えである（#452）。
 	// herdr app の中で withMux がポップアップの関数を入れたときだけ作る。ほかは nil である。
 	herdrPopups *herdrPopups
+	// herdrStandby は、herdr app の中で前もって起動して待たせる中央のポップアップの部品の client である（#459。herdrstandby.go）。
+	// herdrPopups と同じく、herdr app の中で withMux がポップアップの関数を入れたときだけ作る。ほかは nil である。
+	herdrStandby *herdrStandby
+	// popupStarted は、部品の ID（uint64）ごとの、中央のポップアップを開き始めた時刻（time.Time）である（herdr app の中だけ）。
+	// 部品の client が繋いだときに、開き始めてからの長さを調べるための記録に書く（#459）。
+	popupStarted sync.Map
 	// tracer は、herdr app の調べるための記録の書き手である（herdrpopup.go）。Close の後は書かない。
 	tracer herdrTracer
+	// muxMu は muxClosed を守る。muxOps は、端末多重化ソフトの層の操作（muxEnter から muxLeave まで）の途中のものである。
+	// Close は muxClosed を立ててから muxOps を待ち、Close が戻った後に hc などを呼ばない（PR #462 のレビューの必須 1）。
+	muxMu     sync.Mutex
+	muxClosed bool
+	muxOps    sync.WaitGroup
 }
+
+// errServerClosed は、server が終わった後に端末多重化ソフトの層の操作を頼まれたことを表す。
+var errServerClosed = errors.New("server が終わった")
+
+// muxEnter は、端末多重化ソフトの層の操作を始めてよければ数えて true を返す。Close の後は false を返す。true なら終わりに muxLeave を呼ぶ。
+// 層の操作は editor の goroutine（requestPopup など）から呼ばれ、server の終わりと並んで動くので、Close がその終わりを待てるように数える。
+func (s *Server) muxEnter() bool {
+	s.muxMu.Lock()
+	defer s.muxMu.Unlock()
+	if s.muxClosed {
+		return false
+	}
+	s.muxOps.Add(1)
+	return true
+}
+
+// muxLeave は、muxEnter で数えた操作の終わりである。
+func (s *Server) muxLeave() { s.muxOps.Done() }
 
 // trace は、herdr app の調べるための記録を書く（目印のファイルがあるときだけ。Close の後は書かない）。
 func (s *Server) trace(event string, kv ...any) { s.tracer.trace(event, kv...) }
@@ -153,10 +182,16 @@ func (s *Server) withMux(cfg editor.Config) editor.Config {
 	if cfg.OpenPane == nil {
 		cfg.OpenPane = s.openPane
 	}
-	if mux.Detect(os.Getenv).Kind() == mux.KindHerdrApp {
+	if a, ok := mux.Detect(os.Getenv).(*mux.HerdrApp); ok {
 		if cfg.OpenPopup == nil && cfg.RunPopup == nil && cfg.PopupReady == nil {
 			s.herdrPopups = newHerdrPopups(s.log, s.muxContext, herdrPopupProbe)
 			s.herdrPopups.trace = s.trace
+			// mod が popup_show を知っていれば、中央のポップアップの部品の client を前もって起動して待たせる（#459。FR-332）。
+			// tmux と CLI の herdr の中では作らない。
+			s.herdrStandby = s.newHerdrStandby(a)
+			s.herdrPopups.answered = func(ops []string) {
+				s.herdrStandby.setEnabled(slices.Contains(ops, mux.HerdrAppShowOp))
+			}
 			cfg.OpenPopup = s.openPopup
 			cfg.RunPopup = s.runPopup
 			cfg.PopupReady = s.herdrPopups.Ready
@@ -179,13 +214,13 @@ func (s *Server) withMux(cfg editor.Config) editor.Config {
 	return cfg
 }
 
-// herdrPopupProbe は、herdrPopups の問いである。server を起動した環境の herdr app の層で、mod がポップアップを知っているかを問う。
-func herdrPopupProbe(ctx context.Context, target string) (bool, error) {
+// herdrPopupProbe は、herdrPopups の問いである。server を起動した環境の herdr app の層で、mod の知っている操作を問う。
+func herdrPopupProbe(ctx context.Context, target string) ([]string, error) {
 	a, ok := mux.Detect(os.Getenv).(*mux.HerdrApp)
 	if !ok {
-		return false, mux.ErrUnsupported
+		return nil, mux.ErrUnsupported
 	}
-	return a.PopupSupported(ctx, target)
+	return a.ModOps(ctx, target)
 }
 
 // newTerm は、1 つの client との接続を editor.Terminal の口にするものを作る。
@@ -289,6 +324,10 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, first protocol.Serv
 		go s.attachLoop(a)
 	}
 	err = s.ed.Run(ctx)
+	if s.herdrStandby != nil {
+		// 待たせた部品の client と端末を片付け、以後は起動しない（下で client を終わらせたのを見て、起動し直さないため。#459）。
+		s.herdrStandby.close()
+	}
 	reason := exitReason(ctx, err)
 	s.mu.Lock()
 	terms := slices.Clone(s.terms)
@@ -592,6 +631,20 @@ func (a *acceptor) stop() {
 func (s *Server) Close(ctx context.Context) error {
 	if s.muxStop != nil {
 		s.muxStop()
+	}
+	// 以後は層の操作を始めず、途中の操作（打ち切った待ちの取り下げを含む）と mod への問いの終わりを待つ。
+	// 待たないと、Close が戻った後に hc を呼び、テストの偽の hc のディレクトリの片付けと重なる（PR #462 のレビューの必須 1）。
+	s.muxMu.Lock()
+	s.muxClosed = true
+	s.muxMu.Unlock()
+	if s.herdrPopups != nil {
+		s.herdrPopups.close()
+	}
+	s.muxOps.Wait()
+	if s.herdrStandby != nil {
+		// 待たせた部品の client と端末を片付け、起動の途中の hc run（muxStop で打ち切った）の後始末を待つ（#459。FR-333）。
+		s.herdrStandby.close()
+		s.herdrStandby.wait()
 	}
 	// 書いている途中の記録を待ってから、以後は書かない（Close が戻った後に記録のファイルを作らない）。
 	s.tracer.close()

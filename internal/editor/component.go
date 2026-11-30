@@ -177,6 +177,45 @@ func (e *Editor) attachComponent(term Terminal, info ComponentInfo) error {
 	return ErrUnknownView
 }
 
+// DetachComponent は、AttachComponent で繋いだ部品の client の端末 term を、部品から外す（#459）。部品は閉じない。
+// Run を動かしている間に、他の goroutine から呼ぶ。
+// herdr app の中で、前もって起動して待たせた部品の client（画面に出ていない端末の中で動く）を部品に繋いでから窓に出すよう頼み、
+// 窓を出せなかったときに、その client を終わらせても部品を閉じない（componentGone で閉じない）ために使う。
+// 外した後は、部品は部品の client が繋ぐ前と同じ扱いになる（Config.PopupAwaitRemote の間は画面の中に描かない）。
+// term の入力はこの後も読み、閉じるまで捨てる。term を繋いだ部品が無ければ何もしない。Run が終わっていれば ErrStopped を返す。
+//
+// req: FR-332
+func (e *Editor) DetachComponent(term Terminal) error {
+	done := make(chan struct{})
+	f := func() {
+		defer close(done)
+		for _, c := range e.clients {
+			v := e.viewOf(c)
+			fs := slices.Clone(v.panes)
+			if v.float != nil {
+				fs = append(fs, v.float)
+			}
+			for _, f := range fs {
+				if f.remote != nil && f.remote.term == term {
+					f.remote = nil
+					e.log.Info("部品の client を部品から外した", "view", f.id)
+				}
+			}
+		}
+	}
+	select {
+	case e.inspect <- f:
+	case <-e.finished:
+		return ErrStopped
+	}
+	select {
+	case <-done:
+		return nil
+	case <-e.finished:
+		return ErrStopped
+	}
+}
+
 // componentGone は、部品の client comp の入力が閉じたときに、イベントループで呼ぶ。
 // 部品がまだその client で描いていれば（利用者が端末多重化ソフトでペインかポップアップを閉じた）、部品を閉じ、
 // 拡張機能の部品なら view/closed を送る（基本設計 1.2）。部品を先に閉じていれば（閉じたので部品の client が終わった）何もしない。

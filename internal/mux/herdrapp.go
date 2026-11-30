@@ -104,6 +104,7 @@ type herdrAppRequest struct {
 	ID string `json:"id"`
 	// Op は、操作である。split（ペインを割る）、focus（Terminal の端末のペインへフォーカスを移す）、
 	// focused（Terminal の端末のペインにフォーカスがあるかを問う）、popup（中央の窓でコマンドを動かす。#452）、
+	// popup_show（既に動いている Terminal の端末を中央の窓に出す。#459）、
 	// popup_close（依頼を書いた端末から開いた窓を閉じる）、hello（mod の知っている操作を問う）のどれかである。
 	Op string `json:"op"`
 	// Direction は、split の向き（right、down、left）である。left は、mod が右に割ってから元のペインと入れ替える。
@@ -117,7 +118,7 @@ type herdrAppRequest struct {
 	Height int `json:"height,omitempty"`
 	// Focus は、split で新しいペインへフォーカスを移すかである。false なら mod は元のペインへフォーカスを戻す。
 	Focus bool `json:"focus"`
-	// Terminal は、focus と focused の相手の端末の番地である。
+	// Terminal は、focus と focused の相手の端末の番地と、popup_show で窓に出す端末の番地である。
 	Terminal string `json:"terminal,omitempty"`
 }
 
@@ -333,17 +334,103 @@ func (a *HerdrApp) ClosePopup(ctx context.Context, target string) error {
 //
 // req: FR-326
 func (a *HerdrApp) PopupSupported(ctx context.Context, target string) (bool, error) {
+	ops, err := a.ModOps(ctx, target)
+	return slices.Contains(ops, "popup"), err
+}
+
+// ModOps は、mod に hello を頼み、mod の知っている操作（popup、popup_show など）を返す。依頼は target の端末に書く。
+// hello を知らない mod（#452 より前の mod）なら、nil と nil を返す。
+// mod から結果が届かない（mod が入っていない。ErrHerdrAppNoReply）など、問えなかったときは nil と誤りを返す。
+func (a *HerdrApp) ModOps(ctx context.Context, target string) ([]string, error) {
 	if target == "" {
-		return false, ErrNoTarget
+		return nil, ErrNoTarget
 	}
 	rep, err := a.ask(ctx, target, herdrAppRequest{Op: "hello"})
 	if err != nil {
 		if strings.HasPrefix(rep.Error, herdrAppUnknownOp) {
-			return false, nil
+			return nil, nil
 		}
-		return false, err
+		return nil, err
 	}
-	return slices.Contains(rep.Ops, "popup"), nil
+	return rep.Ops, nil
+}
+
+// HerdrAppShowOp は、既に動いている端末を中央の窓に出す依頼の操作の名前である（#459）。
+// mod が hello でこの操作を答えたときだけ、server は中央のポップアップの部品の client を前もって起動して待たせる（FR-332）。
+const HerdrAppShowOp = "popup_show"
+
+// HerdrAppStandbyLabel は、前もって起動して待たせる部品の client の端末（StartTerminal）に付けるラベルの名前である（#459）。
+// 値は起動した server のプロセスの ID である。herdr.* のラベルではないので、端末はタブに取り込まれず画面に出ない。
+const HerdrAppStandbyLabel = "vi-imitation.standby"
+
+// StartTerminal は、c を、画面に出さない端末（herdr.* のラベルを付けない端末）として hc run で起動し、端末の番地を返す（#459）。
+// mod に頼まずに、このホストの hc で起動する（hc run は herdr-core の命令で、herdr app の命令ではない）。
+// 中央の窓の hc run（mod の openPopup）と同じく、--no-parent で元の端末の子として扱わせず、--no-notify で元の端末へ知らせを打ち込ませず、
+// --rm で終わったら端末を消す。labels は端末に付けるラベルである。環境変数は env で足し、作業ディレクトリは c.Dir を --cwd で渡す。
+// 起動した端末は、ShowPopupTerminal で窓に出すまで画面に出ない。
+//
+// req: FR-332
+func (a *HerdrApp) StartTerminal(ctx context.Context, c Command, labels map[string]string) (string, error) {
+	if len(c.Args) == 0 {
+		return "", errors.New("mux: empty command")
+	}
+	args := []string{"run", "--bg", "--json", "--no-parent", "--no-notify", "--rm"}
+	for _, k := range slices.Sorted(maps.Keys(labels)) {
+		args = append(args, "--label", k+"="+labels[k])
+	}
+	if c.Dir != "" {
+		args = append(args, "--cwd", c.Dir)
+	}
+	args = append(args, "--")
+	args = append(args, herdrAppEnvArgv(c)...)
+	out, err := a.run(ctx, args...)
+	if err != nil {
+		return "", err
+	}
+	var t struct {
+		Address string `json:"address"`
+	}
+	if err := json.Unmarshal([]byte(out), &t); err != nil {
+		return "", fmt.Errorf("hc run: invalid output: %w", err)
+	}
+	if t.Address == "" {
+		return "", errors.New("hc run: no terminal address")
+	}
+	return t.Address, nil
+}
+
+// ShowPopupTerminal は、mod に popup_show を頼み、既に動いている端末 term（StartTerminal で起動したもの）を、
+// OpenPopup と同じく herdr app の画面の中央の窓に出す（#459）。依頼は opts.Target の端末に書き、窓の大きさは opts.Width と opts.Height である。
+// opts.Command と opts.KeepOnFailure は使わない（コマンドは既に動いている）。
+// mod は、窓が既に開いていれば Busy を書き返し、ShowPopupTerminal は ErrPopupBusy を包んだ誤りを返す。
+// 窓を出したら、OpenPopup の窓の端末と同じく、端末が無くなった（中のコマンドが終わった）ときに mod が窓を閉じる。
+// mod が popup_show を知らなければ（古い mod）、ErrHerdrAppModOutdated を包んだ誤りを返す。
+//
+// req: FR-332
+func (a *HerdrApp) ShowPopupTerminal(ctx context.Context, opts PopupOptions, term string) error {
+	if opts.Target == "" {
+		return ErrNoTarget
+	}
+	if term == "" {
+		return errors.New("mux: no terminal to show")
+	}
+	if err := checkPercent("width", opts.Width); err != nil {
+		return err
+	}
+	if err := checkPercent("height", opts.Height); err != nil {
+		return err
+	}
+	req := herdrAppRequest{Op: HerdrAppShowOp, Terminal: term, Width: opts.Width, Height: opts.Height}
+	rep, err := a.ask(ctx, opts.Target, req)
+	switch {
+	case err == nil:
+		return nil
+	case rep.Busy:
+		return fmt.Errorf("%w: %w", ErrPopupBusy, err)
+	case strings.HasPrefix(rep.Error, herdrAppUnknownOp):
+		return fmt.Errorf("%w: %w", ErrHerdrAppModOutdated, err)
+	}
+	return err
 }
 
 // herdrAppEnvArgv は、c を、環境変数を env で足してから c.Args を起動する argv にする（hc run に渡す。作業ディレクトリは渡さない）。
@@ -680,6 +767,24 @@ func (a *HerdrApp) runOut(ctx context.Context, args ...string) (string, error) {
 	return stdout.String(), nil
 }
 
+// herdrAppErrorText は、hc が標準出力に出した誤りの JSON（{"error":{"kind":…,"message":…}}）を「kind: message」の文言にする。
+// 誤りの JSON でなければ空を返す。
+func herdrAppErrorText(out string) string {
+	var t struct {
+		Error *struct {
+			Kind    string `json:"kind"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(out), &t) != nil || t.Error == nil {
+		return ""
+	}
+	if t.Error.Kind == "" {
+		return t.Error.Message
+	}
+	return strings.TrimSuffix(t.Error.Kind+": "+t.Error.Message, ": ")
+}
+
 // run は、hc を args で起動し、標準出力を返す。
 func (a *HerdrApp) run(ctx context.Context, args ...string) (string, error) {
 	if !filepath.IsAbs(a.Bin) {
@@ -691,7 +796,8 @@ func (a *HerdrApp) run(ctx context.Context, args ...string) (string, error) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
+		// hc（0.1.22）は --json のときに誤りを標準出力の JSON に出し、標準エラー出力は空にする（PR #462 のレビューの推奨 2）。
+		msg := cmp.Or(strings.TrimSpace(stderr.String()), herdrAppErrorText(stdout.String()))
 		if msg == "" {
 			return "", fmt.Errorf("hc %s: %w", args[0], err)
 		}

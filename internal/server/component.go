@@ -50,6 +50,10 @@ var herdrAppPopupBusyTimeout = func() *atomic.Int64 {
 	return v
 }()
 
+// popupStartedKeep は、Server.popupStarted に開き始めた時刻を覚えておく長さである。部品の client が繋ぐのを editor が待つ上限
+// （editor.DefaultPopupAwaitTimeout）の 2 倍を過ぎたものは、繋がなかったとみなして消す。
+const popupStartedKeep = 2 * editor.DefaultPopupAwaitTimeout
+
 // popupBusyWait は、端末多重化ソフトの層 m で、ポップアップが既に開いていて開けないときに開き直すのを待つ上限である。
 func popupBusyWait(m mux.Mux) time.Duration {
 	if m.Kind() == mux.KindHerdrApp {
@@ -85,16 +89,47 @@ func (s *Server) componentCommand(flag string, view uint64, dir string) (mux.Mux
 // その中で部品 view を描くポップアップの部品の client を起動する。
 // ポップアップが既に開いていれば（mux.ErrPopupBusy）、popupBusyTimeout まで開き直す。
 // 幅は opts.Width（プレビューを出す部品。FR-149）で、0 なら popupWidth である（popupOptions）。
+// herdr app の中で、前もって起動して待たせた部品の client があれば、それを使う（openWarmPopup。#459）。
+// 待たせた client があるのに server の環境が herdr app の外になっていたら、待たせた client を片付ける。
 //
-// req: FR-66, FR-67, FR-149
+// req: FR-66, FR-67, FR-149, FR-332, FR-333
 func (s *Server) openPopup(from string, view uint64, dir string, opts editor.PopupOptions) error {
+	if !s.muxEnter() {
+		return errServerClosed
+	}
+	defer s.muxLeave()
 	m, cmd, err := s.componentCommand(ComponentFlagPopup, view, dir)
+	if s.herdrStandby != nil && (err != nil || m.Kind() != mux.KindHerdrApp) && mux.Detect(os.Getenv).Kind() != mux.KindHerdrApp {
+		// server の環境が herdr app の外になった。待たせた部品の client と端末を片付ける（#459。FR-333）。
+		s.herdrStandby.setEnabled(false)
+	}
 	if err != nil {
 		return err
 	}
 	po := popupOptions(from, opts)
 	po.Command = cmd
-	return s.openPopupRetry(m, po)
+	if s.herdrPopups != nil {
+		now := time.Now()
+		// 部品の client が繋がなかった（窓や部品が先に閉じた）ものは消えないので、古いものを消す（PR #462 のレビューの推奨 1）。
+		s.popupStarted.Range(func(k, v any) bool {
+			if now.Sub(v.(time.Time)) > popupStartedKeep {
+				s.popupStarted.Delete(k)
+			}
+			return true
+		})
+		s.popupStarted.Store(view, now)
+	}
+	if a, ok := m.(*mux.HerdrApp); ok && s.herdrStandby != nil {
+		if done, werr := s.openWarmPopup(a, po, view); done {
+			s.popupStarted.Delete(view)
+			return werr
+		}
+	}
+	err = s.openPopupRetry(m, po)
+	if err != nil {
+		s.popupStarted.Delete(view)
+	}
+	return err
 }
 
 // openPopupRetry は、m で中央のポップアップ po を開く（open を渡したら、m.OpenPopup の代わりにそれで開く）。ポップアップが既に開いていれば（mux.ErrPopupBusy）、popupBusyWait まで
@@ -114,16 +149,16 @@ func (s *Server) openPopupRetry(m mux.Mux, po mux.PopupOptions, open ...func(con
 		if herdrApp {
 			s.trace("open", "target", po.Target, "argv", po.Command.Args)
 		}
+		started := time.Now()
 		ctx, cancel := context.WithTimeout(s.muxContext(), splitWait(m))
 		var tm mux.HerdrAppTiming
 		if herdrApp {
 			ctx = mux.WithHerdrAppTiming(ctx, &tm)
 		}
-		started := time.Now()
 		err := openFn(ctx, po)
 		cancel()
 		if herdrApp {
-			// 各段の長さ（#465）。ms は頼んでから戻るまで、ほかは mux.HerdrAppTiming の段である。
+			// 各段の長さ（#465）。ms は頼んでから戻るまで、ほかは mux.HerdrAppTiming の段である（#459 の前と後で比べる）。
 			s.trace("opened", append([]any{"target", po.Target, "err", err, "ms", time.Since(started).Milliseconds()}, timingKV(tm)...)...)
 		}
 		if !errors.Is(err, mux.ErrPopupBusy) || time.Now().After(deadline) {
@@ -145,6 +180,10 @@ func (s *Server) openPopupRetry(m mux.Mux, po mux.PopupOptions, open ...func(con
 //
 // req: FR-168
 func (s *Server) runPopup(from string, argv []string, dir string, opts editor.PopupOptions) error {
+	if !s.muxEnter() {
+		return errServerClosed
+	}
+	defer s.muxLeave()
 	m := mux.Detect(os.Getenv)
 	if m.Kind() == mux.KindNone {
 		return mux.ErrUnsupported
@@ -184,6 +223,10 @@ func (s *Server) runPopup(from string, argv []string, dir string, opts editor.Po
 //
 // req: FR-149
 func (s *Server) popupScreenWidth(from string) (int, error) {
+	if !s.muxEnter() {
+		return 0, errServerClosed
+	}
+	defer s.muxLeave()
 	m := mux.Detect(os.Getenv)
 	sw, ok := m.(mux.ScreenWidther)
 	if m.Kind() == mux.KindNone || !ok {
@@ -210,6 +253,10 @@ func popupOptions(from string, opts editor.PopupOptions) mux.PopupOptions {
 //
 // req: FR-66, FR-115
 func (s *Server) openPane(from string, view uint64, dir string, opts editor.PaneOptions) error {
+	if !s.muxEnter() {
+		return errServerClosed
+	}
+	defer s.muxLeave()
 	m, cmd, err := s.componentCommand(ComponentFlagPane, view, dir)
 	if err != nil {
 		return err
@@ -293,9 +340,18 @@ func (s *Server) serveComponent(a *acceptor, conn protocol.ServerConn, h protoco
 	t := s.newTerm()
 	t.attach(editor.ClientID(s.nextID.Add(1)), conn, h)
 	s.track(t)
+	if s.herdrStandby != nil && h.Kind == protocol.KindPopup && s.herdrStandby.offer(h.View, t) {
+		// herdr app の中で前もって起動した部品の client（#459）。部品に繋がずに待たせる。
+		return
+	}
 	err := s.ed.AttachComponent(t, editor.ComponentInfo{View: h.View, Pane: h.Kind == protocol.KindPane, MuxPane: h.Pane})
 	if s.herdrPopups != nil {
-		s.trace("component", "view", h.View, "pane", h.Pane, "err", err)
+		// 中央のポップアップを開き始めてから繋ぐまでの長さを、#459 の前と後で比べられるように書く。
+		var ms any
+		if v, ok := s.popupStarted.LoadAndDelete(h.View); ok {
+			ms = msSince(v.(time.Time))
+		}
+		s.trace("component", "view", h.View, "pane", h.Pane, "err", err, "ms", ms)
 	}
 	if err != nil {
 		s.log.Info("部品の client を断った", "kind", h.Kind, "view", h.View, "err", err)

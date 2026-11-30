@@ -620,3 +620,106 @@ func TestHerdrAppAskEventsFaster(t *testing.T) {
 		t.Errorf("hc events で待っても早くならない（%v >= %v）", withEvents, polling)
 	}
 }
+
+// StartTerminal は、mod に頼まずに、このホストの hc run で、herdr.* のラベルの無い（画面に出さない）端末としてコマンドを起動し、
+// 端末の番地を返す。--bg、--json、--no-parent、--no-notify、--rm と、渡したラベル、作業ディレクトリを付け、環境変数は env で足す。
+// hc run が失敗したら誤りを返す。
+//
+// req: FR-332
+func TestHerdrAppStartTerminal(t *testing.T) {
+	a, hc := newHerdrApp(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := Command{Args: []string{"/bin/vi-imitation", "-popup", "4611686018427387905", "-connect", "/run/s"}, Env: map[string]string{"A": "1"}, Dir: "/work"}
+	term, err := a.StartTerminal(ctx, cmd, map[string]string{HerdrAppStandbyLabel: "42"})
+	if err != nil || term != "t100" {
+		t.Fatalf("StartTerminal = %q, %v; want t100", term, err)
+	}
+	runs, err := hc.Runs()
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("hc run = %+v, want 1 回", runs)
+	}
+	wantOpts := []string{"--bg", "--json", "--no-parent", "--no-notify", "--rm", "--label", HerdrAppStandbyLabel + "=42", "--cwd", "/work"}
+	wantArgv := []string{"env", "A=1", "/bin/vi-imitation", "-popup", "4611686018427387905", "-connect", "/run/s"}
+	if !reflect.DeepEqual(runs[0].Options, wantOpts) || !reflect.DeepEqual(runs[0].Argv, wantArgv) {
+		t.Errorf("hc run = %+v, want オプション %q と argv %q", runs[0], wantOpts, wantArgv)
+	}
+	for k := range hc.Labels(t, "t100") {
+		if strings.HasPrefix(k, "herdr.") {
+			t.Errorf("端末にラベル %s を付けた（タブに取り込まれる）", k)
+		}
+	}
+	if len(hc.Served()) != 0 {
+		t.Errorf("mod に頼んだ: %+v", hc.Served())
+	}
+	hc.FailRun(t, true)
+	// 誤りは、本物の hc と同じく標準出力の JSON に出る。その理由を誤りの文言に入れる（PR #462 のレビューの推奨 2）。
+	if _, err := a.StartTerminal(ctx, cmd, nil); err == nil || !strings.Contains(err.Error(), "failed: fake hc run: failed") {
+		t.Errorf("hc run が失敗したときの誤り = %v, want 標準出力の JSON の理由を含む", err)
+	}
+	if _, err := a.StartTerminal(ctx, Command{}, nil); err == nil {
+		t.Error("空のコマンドで誤りを返さない")
+	}
+}
+
+// ShowPopupTerminal は、mod に popup_show を頼み、既に動いている端末を窓に出させる。依頼には端末の番地と大きさの百分率が入る。
+// mod が Busy を返せば ErrPopupBusy、popup_show を知らなければ ErrHerdrAppModOutdated、mod が無ければ ErrHerdrAppNoReply を包んだ誤りを返す。
+// ModOps は、mod の知っている操作を返す。
+//
+// req: FR-332
+func TestHerdrAppShowPopupTerminal(t *testing.T) {
+	a, hc := newHerdrApp(t)
+	var mu sync.Mutex
+	reply := muxtest.Reply{}
+	hc.ServeMod(t, func(_ string, req muxtest.Request) muxtest.Reply {
+		if req.Op == "hello" {
+			return muxtest.Reply{Ops: []string{"popup", HerdrAppShowOp}}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return reply
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if ops, err := a.ModOps(ctx, "t8"); err != nil || !slices.Contains(ops, HerdrAppShowOp) {
+		t.Errorf("ModOps = %q, %v; want popup_show を含む", ops, err)
+	}
+	if err := a.ShowPopupTerminal(ctx, PopupOptions{Target: "t8", Width: 90, Height: 80}, "t100"); err != nil {
+		t.Fatalf("ShowPopupTerminal = %v", err)
+	}
+	got := hc.Served()
+	if len(got) != 2 {
+		t.Fatalf("依頼 = %+v, want 2 つ", got)
+	}
+	want := muxtest.Request{ID: got[1].Request.ID, Op: HerdrAppShowOp, Terminal: "t100", Width: 90, Height: 80}
+	if got[1].Terminal != "t8" || !reflect.DeepEqual(got[1].Request, want) {
+		t.Errorf("依頼 = %+v, want 端末 t8 の %+v", got[1], want)
+	}
+	for _, c := range []struct {
+		reply muxtest.Reply
+		want  error
+	}{
+		{muxtest.Reply{Busy: true, Error: "a vi-imitation popup is already open"}, ErrPopupBusy},
+		{muxtest.Reply{Error: "unknown op popup_show"}, ErrHerdrAppModOutdated},
+	} {
+		mu.Lock()
+		reply = c.reply
+		mu.Unlock()
+		if err := a.ShowPopupTerminal(ctx, PopupOptions{Target: "t8"}, "t100"); !errors.Is(err, c.want) {
+			t.Errorf("ShowPopupTerminal（%+v）= %v, want %v", c.reply, err, c.want)
+		}
+	}
+	if err := a.ShowPopupTerminal(ctx, PopupOptions{Target: "t8"}, ""); err == nil {
+		t.Error("端末が空で誤りを返さない")
+	}
+	if err := a.ShowPopupTerminal(ctx, PopupOptions{}, "t100"); !errors.Is(err, ErrNoTarget) {
+		t.Errorf("ShowPopupTerminal(Target が空) = %v, want ErrNoTarget", err)
+	}
+
+	b, _ := newHerdrApp(t)
+	nctx, ncancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer ncancel()
+	if err := b.ShowPopupTerminal(nctx, PopupOptions{Target: "t8"}, "t100"); !errors.Is(err, ErrHerdrAppNoReply) {
+		t.Errorf("ShowPopupTerminal（mod なし）= %v, want ErrHerdrAppNoReply", err)
+	}
+}
