@@ -59,6 +59,9 @@ function reset(opts = {}) {
     traceMs: opts.traceMs ?? 0,
     // labelMs は、端末ごとの、hc label に余計にかかる長さである。
     labelMs: opts.labelMs ?? {},
+    // eventDelay は、ラベルの変化から、待つ係（hc events の sh）がその変化の行を受け取るまでの長さである。
+    // 受け取るラベルは、変化したときのものである（PR #470 のレビューの推奨 2）。
+    eventDelay: opts.eventDelay ?? 0,
     // replies は、依頼の番号ごとの、結果が初めて書かれた時刻である。bodies は、waitReply が読んだ結果（JSON を解いたもの）である。
     replies: new Map(),
     bodies: new Map(),
@@ -105,7 +108,8 @@ function setLabels(term, kvs) {
     });
     const ws = H.watchers;
     H.watchers = [];
-    for (const w of ws) w(`1\n${line}\n`);
+    if (H.eventDelay > 0) setTimeout(() => ws.forEach((w) => w(`1\n${line}\n`)), H.eventDelay);
+    else for (const w of ws) w(`1\n${line}\n`);
   }
   return after;
 }
@@ -636,11 +640,43 @@ async function caseClaimNotBehindScan() {
   await sleep(400); // 探索の残りと、処理の後の探索を終える
   const claims = claimsOf("a1");
   check("claim: 探索と知らせが同じ依頼を二重に引き受けない（引き受けの hc label は 1 回）", claims.length === 1, `${claims.length} 回`);
+  // 探索の hc ls は依頼の端末を返すが、知らせが処理している途中の端末なので、探索は hc get を打たない（servingTerms。PR #470 のレビューの推奨 2）。
+  const gets = hcCalls(t0, t1, (a) => a[0] === "get");
+  check("claim: 知らせが処理している端末に、探索が hc get を打たない", gets.length === 0, JSON.stringify(gets));
   if (claims.length === 0) return;
   const rtt = 2 * ONE_WAY_MS + hcMs;
   const d = claims[0].start - t0;
   console.log(`info claim: 知らせから引き受けの hc label の始まりまで ${d} ms（1 往復は ${rtt} ms）`);
   check("claim: 引き受けの始まりは知らせから 1 往復より前", d < rtt, `${d} ms`);
+}
+
+// 17. 切り上げない探索（最後に終えた探索から 2 秒を超えた。forced）の hc ls が、知らせの処理している途中の端末を返しても、
+//     探索はその端末に hc get を打たない（servingTerms。PR #470 のレビューの推奨 2）。切り上げる探索では cut が先に止めるので、
+//     飛ばしが効くのはこの場面である。最後に終えた探索を古くして、次の探索を切り上げないものにする。
+async function caseForcedScanSkipsServing() {
+  const hcMs = 80;
+  reset({ hcMs });
+  const m = await start();
+  await sleep(600);
+  m.lastFull = 0;
+  const from = now();
+  const deadline = Date.now() + 4000;
+  let ls = null;
+  while (Date.now() < deadline) {
+    ls = H.calls.find((c) => c.on === "m1" && c.args[0] === "ls" && c.args[3] === `${PENDING}=1` && c.t >= from);
+    if (ls) break;
+    await sleep(1);
+  }
+  check("forced: 探索の hc ls が始まる", ls, "4 秒待っても探索が無い");
+  if (!ls) return;
+  const t0 = ask("t1", "f1", { op: "hello" });
+  const t1 = await waitReply("t1", "f1", 3000);
+  check("forced: 結果が返る", t1 !== null, "3 秒待っても結果が無い");
+  if (t1 === null) return;
+  const gets = hcCalls(t0, t1, (a) => a[0] === "get");
+  check("forced: 知らせが処理している端末に、切り上げない探索も hc get を打たない", gets.length === 0, JSON.stringify(gets));
+  await sleep(300);
+  check("forced: 引き受けの hc label は 1 回", claimsOf("f1").length === 1, `${claimsOf("f1").length} 回`);
 }
 
 // 13. hc events で待てる間は、依頼の後も探索の間隔を 2 秒のままにする（処理の後の 1 回の探索を除く）。待てなければ 500 ms ごとに探す（#469）。
@@ -725,6 +761,43 @@ async function casePopupShowScanRace() {
   check("race: 窓を閉じない", H.overlays.size === 1 && !H.calls.some((c) => c.args[0] === "closeOverlay"), JSON.stringify(modCalls(t0, now()).map(callName)));
 }
 
+// 16. 探索が依頼の端末を hc get で読み、引き受けの hc label を送っている間に、遅れた知らせが同じ依頼のラベルで届いても、
+//     知らせの処理はその依頼を引き受けない（処理中の依頼の集合 inFlight。PR #470 のレビューの推奨 2）。
+//     hc の処理に 80 ms かけ、探索の hc ls が始まった直後に依頼を書く。探索は hc ls（残り約 100 ms）、hc get（120 ms）、
+//     引き受け（120 ms）と進むので、依頼から約 220〜340 ms の間は探索が引き受けの途中にいる。知らせの遅れを 220、260、300 ms にずらして流す。
+async function caseLateWakeWhileScanClaims() {
+  const hcMs = 80;
+  reset({ hcMs, eventDelay: 0 });
+  await start();
+  await sleep(600);
+  for (const [i, delay] of [220, 260, 300].entries()) {
+    H.eventDelay = delay;
+    const from = now();
+    const deadline = Date.now() + 4000;
+    let ls = null;
+    while (Date.now() < deadline) {
+      ls = H.calls.find((c) => c.on === "m1" && c.args[0] === "ls" && c.args[3] === `${PENDING}=1` && c.t >= from);
+      if (ls) break;
+      await sleep(1);
+    }
+    check(`late ${delay}: 探索の hc ls が始まる`, ls, "4 秒待っても探索が無い");
+    if (!ls) return;
+    const id = `l${i}`;
+    ask("t1", id, { op: "hello" });
+    const r = await waitReply("t1", id, 3000);
+    check(`late ${delay}: 結果が返る`, r !== null, "3 秒待っても結果が無い");
+    await sleep(delay + 300); // 遅れた知らせの処理を終える
+    const claims = claimsOf(id);
+    const results = H.calls.filter((c) => c.on === "m1" && c.args[0] === "label" && c.args.slice(2).some((kv) => kv.startsWith(`${RES}${id}=`)));
+    check(
+      `late ${delay}: 引き受けと結果の hc label は 1 回ずつ`,
+      claims.length === 1 && results.length === 1,
+      `引き受け ${claims.length} 回、結果 ${results.length} 回`,
+    );
+  }
+  H.eventDelay = 0;
+}
+
 await setup();
 for (const c of [
   caseNoScanWhileWoken,
@@ -742,6 +815,8 @@ for (const c of [
   caseIdleWhileEvents,
   caseTraceFlushNotWaited,
   casePopupShowScanRace,
+  caseLateWakeWhileScanClaims,
+  caseForcedScanSkipsServing,
 ]) {
   try {
     await c();

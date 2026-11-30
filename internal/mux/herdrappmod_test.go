@@ -24,7 +24,8 @@ func TestHerdrAppModNode(t *testing.T) {
 		}
 		t.Skipf("node が無い: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	// 確かめは 2026-11-30 の時点で約 41 秒かかる（探索の 2 秒の間隔を待つ確かめが多い）。並べて流しても切れないように 120 秒にする。
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, node, "herdr-app-mod/testdata/mod_test.mjs", "herdr-app-mod/main.js", t.TempDir()) //nolint:gosec // テストの道具を動かす
 	out, err := cmd.CombinedOutput()
