@@ -21,7 +21,8 @@
 //   focus        terminal の端末のペインへフォーカスを移す
 //   focused      terminal の端末のペインにフォーカスがあるかを答える
 //   popup        argv を、herdr.* のラベルの無い端末として hc run で cwd に起動し、その端末を画面の中央の窓（openOverlay の kind window）に出して、
-//                キーボードをその端末へ移す。窓の大きさは、width と height の百分率を画面の大きさ（window()）から決める。
+//                キーボードをその端末へ移す。窓の大きさは、width と height の百分率を画面の大きさに当てて決める（popupSize。#473）。
+//                画面の大きさは window() から読み、読めなければペインの端末の桁と行と、前に出した窓の 1 桁と 1 行の画素から見積もる。
 //                この herdr app に窓が既に開いていれば、開かずに busy を返す（#452）。窓の上には、この mod の写し（props の popup）を
 //                帯として置く。帯はドラッグの取っ手と閉じるボタンで、窓が mod の外で消えたら（レイアウトを替えたなど）close で端末を終わらせる
 //   popup_show   本体が前もって hc run で起動した、画面に出していない端末 terminal（中で部品の client が待っている）を、popup と同じ窓に出す。
@@ -106,9 +107,12 @@ const WAKE_QUICK_MAX = 20;
 const POPUP = "vi-imitation.popup";
 // OPS は、hello で答える、この mod の知っている op である。
 const OPS = ["split", "focus", "focused", "popup", "popup_show", "popup_close", "hello"];
-// 窓の大きさの百分率の既定（依頼に無いとき。本体の既定と同じ 80%）と、画面の大きさを読めないときの窓の大きさ（論理ピクセル。仮）。
+// 窓の大きさの百分率の既定（依頼に無いとき。本体の既定と同じ 80%）と、画面の大きさを読めず見積もれもしないときの窓の大きさ（論理ピクセル。仮）。
 const POPUP_PERCENT = 80;
 const POPUP_FALLBACK = { width: 960, height: 600 };
+// PANE_TTL_MS は、画面の大きさの見積もり（estimateScreen）に使うペインの端末の桁と行を、最後に見てから使い続ける長さである（仮）。
+// herdr app の画面を小さくした後に、古い大きな値で窓を大きくしすぎ続けないためである。
+const PANE_TTL_MS = 30 * 60 * 1000;
 // MOD は、この mod のフォルダーの名前である（使い方の mods/vi-imitation/）。窓の上の帯に、この mod の写しを props で置く。
 const MOD = "vi-imitation";
 // TITLE_PX は、窓の上の帯（ドラッグと閉じるボタン）の高さ（論理ピクセル）である。
@@ -138,6 +142,19 @@ let serving = 0;
 // servingTerms は、依頼を処理している途中の端末（`<マシン>/<端末>`）と、処理している数である。探索はこの端末を飛ばす（hc get を打たない。
 // 処理している側が、結果の hc label が返すラベルで続けて処理し、最後に印を付け直すか消す）。
 const servingTerms = new Map();
+
+// geom は、画面の大きさを window() から読めないときの見積もり（estimateScreen。#473）の材料である。写しの間で共有する。
+// 材料は、依頼の往復で既に打っている hc の結果からだけ集め、見積もりのために hc を打たない（依頼から窓が出るまでの往復を増やさない）。
+const geom = {
+  // panes は、依頼を書いた端末（ペインの中の本体の編集の client）の桁と行である。キーは `<マシン>/<番地>`、値は { cols, rows, at }。
+  // 引き受けと結果の hc label と、探索の hc get が返す端末の cols と rows から書く（notePane）。
+  panes: new Map(),
+  // sample は、最後に窓に出した端末の大きさの見本 { width, height, cols, rows } である。width と height は openOverlay に渡した論理ピクセル、
+  // cols と rows は、窓を出した後の hc label（窓の端末に印を付ける）が返した端末の桁と行である（noteWindow）。
+  sample: null,
+  // stale は、窓の端末の桁と行が窓の大きさに追従していない（窓に出す前の大きさを返している）と分かったことを表す。以後は見積もらない。
+  stale: false,
+};
 
 export default class ViImitation extends View {
   init(_props, cx) {
@@ -682,7 +699,8 @@ async function showPopup(on, address, req, cur) {
   try {
     const shown = await openWindow(seat, req, cur);
     if (shown.error) return shown;
-    await hcRun(["label", term, `${POPUP}=${req.id}`], on, cur);
+    // 窓の端末に印を付ける hc label は、書いた後の端末（桁と行を含む）を返す。窓の 1 桁と 1 行の画素の見本にする（noteWindow。#473）。
+    noteWindow(seat.size, await hcRun(["label", term, `${POPUP}=${req.id}`], on, cur), cur);
     // ラベルを付ける間に帯の × か帯の close で席が空いた（端末は終わらせた）。窓は閉じているので、誤りだけ返す。
     if (!popups.has(seat)) return { error: "popup closed while opening" };
     seat.ready = true;
@@ -702,9 +720,11 @@ async function openWindow(seat, req, cur) {
   const term = seat.terminal;
   const qualTerm = on ? `${on}/${term}` : term;
   // 上に帯（この mod の写し。ドラッグの取っ手と閉じるボタン。窓が消えたら close で端末を終わらせる）、下に端末を置く（AGENTS.md の Windows の例）。
+  const { size, detail } = popupSize(req.width, req.height);
+  seat.size = size;
   const spec = {
     kind: "window",
-    ...popupSize(req.width, req.height),
+    ...size,
     layout: {
       type: "column",
       children: [
@@ -713,13 +733,16 @@ async function openWindow(seat, req, cur) {
       ],
     },
   };
+  // 記録の行には、窓の大きさを決めた材料（window() の返した値、依頼の百分率、決めた画素と出どころ、見積もりに使った値。#473）を足す。
+  // 材料は記録するときだけ作る（traceDetail）。
+  const extra = () => ({ detail: traceDetail(on, () => ({ ...detail, size, panes_raw: rawPanes() })) });
   try {
     seat.overlay = await openOverlay(spec);
   } catch (e) {
-    record(cur, on, "overlay", "openOverlay", spec, undefined, errorText(e));
+    record(cur, on, "overlay", "openOverlay", spec, undefined, errorText(e), extra());
     throw e;
   }
-  record(cur, on, "overlay", "openOverlay", spec, seat.overlay, undefined);
+  record(cur, on, "overlay", "openOverlay", spec, seat.overlay, undefined, extra());
   if (!popups.has(seat)) {
     // openOverlay が戻る前に、帯の × か帯の close（窓が消えた）で席が空いた。端末は終わっているので、開いた窓も閉じる
     // （席の無い窓は、watchPopups も × も閉じない。PR #453 の再レビューの推奨 3）。
@@ -734,22 +757,131 @@ async function openWindow(seat, req, cur) {
   return { terminal: term };
 }
 
-// popupSize は、窓の幅と高さ（論理ピクセル）を、百分率 wp と hp（0 なら POPUP_PERCENT）と画面の大きさ（window()）から決める。
-// 画面の大きさを読めなければ POPUP_FALLBACK にする。
+// popupSize は、窓の幅と高さ（論理ピクセル）を、百分率 wp と hp（0 なら POPUP_PERCENT）と画面の大きさから決め、
+// { size: { width, height }, detail } を返す。detail は記録に書く材料（window() の返した値、百分率、画面の大きさの出どころ、見積もり）である。
+// 画面の大きさは、window() から読めれば（windowSize）それを使い（source が window）、読めなければ見積もり（estimateScreen。source が estimate）、
+// 見積もれもしなければ POPUP_FALLBACK にする（source が fallback）。hc を打たず、待たない（依頼から窓が出るまでの往復を増やさない）。
+//
+// window() の返す値の形は、AGENTS.md には buttons と visible しか書かれておらず、大きさの項目は herdr.d.ts にあるか分からない（#473 の時点で
+// 手元に herdr.d.ts が無い）。2026-11-30 のオーナーの記録では、全画面でも割ったときでも窓は 960 × 600（POPUP_FALLBACK）だったので、
+// 実物の window() からは大きさを読めていない見込みである。
 function popupSize(wp, hp) {
-  let win = null;
+  let raw = null;
+  let rawError;
   try {
-    win = appWindow();
-  } catch {
-    win = null;
+    raw = appWindow() ?? null;
+  } catch (e) {
+    rawError = errorText(e);
   }
-  const w = Number(win?.width ?? win?.size?.width);
-  const h = Number(win?.height ?? win?.size?.height);
   const pct = (p) => (p > 0 && p <= 100 ? p : POPUP_PERCENT) / 100;
-  return {
-    width: w > 0 ? Math.round(w * pct(wp)) : POPUP_FALLBACK.width,
-    height: h > 0 ? Math.round(h * pct(hp)) : POPUP_FALLBACK.height,
+  let screen = windowSize(raw);
+  let source = screen ? "window" : "fallback";
+  let estimate = null;
+  if (!screen) {
+    estimate = estimateScreen();
+    if (estimate) {
+      screen = { width: estimate.width, height: estimate.height };
+      source = "estimate";
+    }
+  }
+  const size = screen
+    ? { width: Math.round(screen.width * pct(wp)), height: Math.round(screen.height * pct(hp)) }
+    : { width: POPUP_FALLBACK.width, height: POPUP_FALLBACK.height };
+  const detail = {
+    window: raw,
+    window_error: rawError,
+    percent: { width: wp ?? null, height: hp ?? null },
+    source,
+    screen,
+    estimate,
+    sample: geom.sample,
+    stale: geom.stale,
   };
+  return { size, detail };
+}
+
+// windowSize は、window() の返した値 raw から画面の大きさ { width, height } を読む。読めなければ null を返す。
+// 形が分からないので、width と height を、raw とその下の size、inner_size、innerSize、bounds、content_size、contentSize の順に探す。
+function windowSize(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  for (const o of [raw, raw.size, raw.inner_size, raw.innerSize, raw.bounds, raw.content_size, raw.contentSize]) {
+    const w = Number(o?.width);
+    const h = Number(o?.height);
+    if (w > 0 && h > 0 && Number.isFinite(w) && Number.isFinite(h)) return { width: w, height: h };
+  }
+  return null;
+}
+
+// estimateScreen は、画面の大きさ（論理ピクセル）を、ペインの端末の桁と行（geom.panes）と、前に出した窓の 1 桁と 1 行の画素（geom.sample）から
+// 見積もり、{ width, height, cols, rows, cell } を返す。材料が無いか、窓の端末の桁と行が窓に追従しないと分かっていれば（geom.stale）、null を返す。
+//
+// 画面の桁と行は、PANE_TTL_MS の内に見たペインの端末の桁と行の、それぞれの最大にする。ペインはタブの領域より大きくならないので最大は下からの
+// 見積もりで、割っていないタブのペインを 1 度でも見れば、タブの領域の桁と行になる（2026-11-30 のオーナーの記録で、全画面は 238 × 68、
+// 見比べで割ったペインは 116 × 68 だった）。panes() の項目にタブと位置と大きさがあるかは分からないので、割ったペインを足し合わせない。
+// 1 桁の画素は、前の窓の幅を窓の端末の桁で、1 行の画素は、前の窓の高さから帯（TITLE_PX）を引いたものを窓の端末の行で割る。
+// 見積もる画面は、タブの領域（左の帯や上のタブの行を除く）なので、herdr app の窓の全体より小さい。
+function estimateScreen() {
+  const s = geom.sample;
+  if (geom.stale || !s) return null;
+  const cw = s.width / s.cols;
+  const ch = (s.height - TITLE_PX) / s.rows;
+  if (!(cw > 0 && ch > 0 && Number.isFinite(cw) && Number.isFinite(ch))) return null;
+  const now = Date.now();
+  let cols = 0;
+  let rows = 0;
+  for (const [k, p] of geom.panes) {
+    if (now - p.at > PANE_TTL_MS) {
+      geom.panes.delete(k);
+      continue;
+    }
+    cols = Math.max(cols, p.cols);
+    rows = Math.max(rows, p.rows);
+  }
+  if (cols === 0 || rows === 0) return null;
+  const round2 = (x) => Math.round(x * 100) / 100;
+  return { width: Math.round(cols * cw), height: Math.round(rows * ch), cols, rows, cell: { width: round2(cw), height: round2(ch) } };
+}
+
+// terminalSize は、hc label と hc get の出力 out（端末の JSON）から { cols, rows } を読む。読めなければ null を返す。
+// hc label と hc get は、端末の cols と rows を返す（2026-11-30 のオーナーの記録の hc label の結果に入っていた）。
+function terminalSize(out) {
+  try {
+    const t = JSON.parse(out);
+    const cols = Number(t?.cols);
+    const rows = Number(t?.rows);
+    if (Number.isInteger(cols) && Number.isInteger(rows) && cols > 0 && rows > 0) return { cols, rows };
+  } catch {
+    // 読めない。
+  }
+  return null;
+}
+
+// notePane は、依頼を書いた端末（マシン on の address）の hc label か hc get の出力 out から、端末の桁と行を覚える（estimateScreen の材料）。
+function notePane(on, address, out) {
+  const t = terminalSize(out);
+  if (t) geom.panes.set(`${on ?? ""}/${address}`, { ...t, at: Date.now() });
+}
+
+// noteWindow は、窓の大きさ size（openOverlay に渡した論理ピクセル）と、窓を出した後の窓の端末の hc label の出力 out から、
+// 窓の 1 桁と 1 行の画素の見本（geom.sample）を覚える。cur は記録の行の文脈である。
+// 前の見本と窓の大きさが違うのに、窓の端末の桁と行が前の見本と同じなら、hc label が窓に出す前の大きさを返している（窓の大きさに追従しない）と
+// 見て、以後は見積もらない（geom.stale）。見本を窓に出す前の大きさで覚えたまま見積もると、窓の大きさが見積もりのたびにずれていくためである。
+function noteWindow(size, out, cur) {
+  const t = terminalSize(out);
+  if (!t || !size) return;
+  const s = geom.sample;
+  if (s && (s.width !== size.width || s.height !== size.height) && s.cols === t.cols && s.rows === t.rows) geom.stale = true;
+  geom.sample = { width: size.width, height: size.height, cols: t.cols, rows: t.rows };
+  record(cur, cur.on, "size", "window_terminal", undefined, { sample: geom.sample, stale: geom.stale }, undefined);
+}
+
+// rawPanes は、記録に書く panes() の値そのものである（項目にどんな値があるかを、オーナーの記録で確かめるため。#473）。
+function rawPanes() {
+  try {
+    return panes() ?? null;
+  } catch (e) {
+    return { error: errorText(e) };
+  }
 }
 
 // watchPopups は、開いている窓の端末（ラベル POPUP=<番号>）が hc ls から消えていれば（中のコマンドが終わった）、窓を閉じて、
@@ -960,8 +1092,10 @@ async function hcRun(args, on, cur = NO_TRACE) {
 
 // hcLabelSet は、マシン on の端末 address に hc label で kvs を書き、書いた後のラベルを返す。
 // hc label は書いた後の端末を JSON で返す（2026-11-27 のオーナーの記録で、labels を含んでいた）。読めなければ hc get で読み直す。
+// address は依頼を書いた端末なので、返った端末の桁と行を画面の大きさの見積もりの材料にする（notePane。#473）。
 async function hcLabelSet(address, on, kvs, cur) {
   const out = await hcRun(["label", address, ...kvs], on, cur);
+  notePane(on, address, out);
   try {
     const labels = JSON.parse(out)?.labels;
     if (labels && typeof labels === "object") return labels;
@@ -971,9 +1105,11 @@ async function hcLabelSet(address, on, kvs, cur) {
   return hcLabels(address, on, cur);
 }
 
-// hcLabels は、マシン on の端末 address のラベルを返す。
+// hcLabels は、マシン on の端末 address のラベルを返す。address は依頼を書いた端末なので、桁と行も覚える（notePane）。
 async function hcLabels(address, on, cur) {
-  const info = JSON.parse(await hcRun(["get", address, "--json"], on, cur));
+  const out = await hcRun(["get", address, "--json"], on, cur);
+  notePane(on, address, out);
+  const info = JSON.parse(out);
   return info.labels ?? {};
 }
 
@@ -1056,9 +1192,19 @@ function traceFocused(on) {
   }
 }
 
+// traceDetail は、マシン on で目印があれば make() の値を返す。無ければ make を呼ばずに undefined を返す（記録しないときは材料を作らない）。
+function traceDetail(on, make) {
+  if (!trace.marks.get(on ?? "")?.on) return undefined;
+  try {
+    return make();
+  } catch (e) {
+    return { error: errorText(e) };
+  }
+}
+
 // record は、マシン on で目印があれば、命令 1 回の記録を、文脈 cur（依頼の番号、op、依頼の端末）を付けて溜める。記録を作れなくても投げない。
 // focused には記録するとき（命令の後）の focused() を書く。extra の項目（run の呼ぶ前の focused_before、呼び出しの始めの時刻 start、
-// 長さ ms）があれば、行に足す。
+// 長さ ms、そのほかの材料 detail）があれば、行に足す。
 function record(cur, on, kind, name, args, result, error, extra = {}) {
   const key = on ?? "";
   if (!trace.marks.get(key)?.on) return;
@@ -1101,6 +1247,7 @@ function record(cur, on, kind, name, args, result, error, extra = {}) {
       result: cut(result),
       error,
       focused_before: extra.focused_before,
+      detail: cut(extra.detail),
       focused: f,
       panes: related,
     });

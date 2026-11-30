@@ -67,6 +67,10 @@ function reset(opts = {}) {
     bodies: new Map(),
     // gone は、無い端末の番地である（hc label が誤りになる）。overlays は、開いている窓の番号である。
     gone: new Set(opts.gone ?? []),
+    // window は、window() の偽物である（#473。大きさを返す、返さない、投げる）。sizes は、端末ごとの桁と行 { cols, rows } で、
+    // hc label と hc get が端末の JSON に入れて返す（本物の hc と同じ。無ければ入れない）。
+    window: opts.window ?? (() => ({ width: 1000, height: 800 })),
+    sizes: new Map(Object.entries(opts.sizes ?? {})),
     overlays: new Set(),
     nextOverlay: 1,
     chain: null,
@@ -123,7 +127,7 @@ function fakeHC(args) {
       return JSON.stringify({ terminals });
     }
     case "get":
-      return JSON.stringify({ address: args[1], labels: { ...labelsOf(args[1]) } });
+      return JSON.stringify({ address: args[1], ...H.sizes.get(args[1]), labels: { ...labelsOf(args[1]) } });
     case "label": {
       let after = setLabels(args[1], args.slice(2));
       for (const k of Object.keys(after)) {
@@ -135,7 +139,7 @@ function fakeHC(args) {
         const id = `${c.prefix}${c.next++}`;
         after = setLabels(args[1], [`${REQ}${id}=${JSON.stringify({ id, op: "hello" })}`, `${PENDING}=1`]);
       }
-      return JSON.stringify({ address: args[1], labels: after });
+      return JSON.stringify({ address: args[1], ...H.sizes.get(args[1]), labels: after });
     }
     case "kill":
       return "";
@@ -254,7 +258,7 @@ async function setup() {
     props: () => ({}),
     run,
     theme: () => ({}),
-    window: () => ({ width: 1000, height: 800 }),
+    window: () => H.window(),
   };
 }
 
@@ -798,6 +802,118 @@ async function caseLateWakeWhileScanClaims() {
   H.eventDelay = 0;
 }
 
+// endWindow は、窓の端末 term の中のコマンドが終わったものとして（印のラベルを消す）、mod が窓を閉じるまで待つ。
+async function endWindow(term) {
+  setLabels(term, ["vi-imitation.popup="]);
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline && H.overlays.size > 0) await sleep(10);
+  // 窓を閉じた探索の残り（hc ls）と記録の書き出しを終えてから、次の依頼を書く（次の依頼の呼び出しの列に混ぜない）。
+  await sleep(400);
+  return H.overlays.size === 0;
+}
+
+// showOnce は、t1 から窓の端末 term を popup_show で出し（幅 90%、高さ 80%）、openOverlay の引数と、依頼から結果までの呼び出しの名前を返す。
+async function showOnce(id, term) {
+  const t0 = ask("t1", id, { op: "popup_show", terminal: `m1/${term}`, width: 90, height: 80 });
+  const t1 = await waitReply("t1", id, 3000);
+  if (t1 === null) return null;
+  const calls = modCalls(t0, H.replies.get(id) ?? t1);
+  const open = calls.find((c) => c.args[0] === "openOverlay");
+  return { spec: open?.args[1], names: calls.map(callName), body: H.bodies.get(id) };
+}
+
+const SHOW_ORDER = ["hc label t1 vi-imitation.claim.", "openOverlay", "hc label ", "hc label t1 vi-imitation.res."];
+const inOrder = (names) => names.length === SHOW_ORDER.length && names.every((n, i) => n.startsWith(SHOW_ORDER[i]));
+
+// overlayDetails は、記録の openOverlay の行の detail（窓の大きさを決めた材料）を、書かれた順に返す。
+function overlayDetails() {
+  return H.traceLines.map((s) => JSON.parse(s)).filter((l) => l.kind === "overlay" && l.name === "openOverlay").map((l) => l.detail);
+}
+
+// 18. window() から画面の大きさを読めないとき（#473）。最初の窓は固定の 960 × 600 で開き、窓を出した後の窓の端末の hc label の桁と行から
+//     1 桁と 1 行の画素を覚える。次の窓は、ペインの端末（引き受けの hc label が返す t1 の 238 × 68）とその画素から見積もった画面の百分率で開く。
+//     見積もりのために hc を打たない（依頼から結果までの呼び出しは、window() が大きさを返すときと同じ 4 つ）。
+//     window() が大きさを返さない（空のもの）、null を返す、投げる、の 3 つで同じに動く。
+async function caseSizeEstimate() {
+  const cw = 960 / 116;
+  const ch = (600 - 26) / 30;
+  const screen = { width: Math.round(238 * cw), height: Math.round(68 * ch) };
+  const want = { width: Math.round(screen.width * 0.9), height: Math.round(screen.height * 0.8) };
+  for (const [what, window] of [
+    ["空", () => ({ buttons: false, visible: true })],
+    ["null", () => null],
+    ["投げる", () => {
+      throw new Error("no window");
+    }],
+  ]) {
+    reset({ traceOn: true, window, sizes: { t1: { cols: 238, rows: 68 }, t9: { cols: 116, rows: 30 }, t8: { cols: 214, rows: 53 } } });
+    await start();
+    await sleep(300);
+    const first = await showOnce("p1", "t9");
+    check(`estimate ${what}: 最初の窓は固定の大きさ`, first && first.spec?.width === 960 && first.spec?.height === 600, JSON.stringify(first?.spec));
+    check(`estimate ${what}: 最初の窓の呼び出しの順`, first && inOrder(first.names), JSON.stringify(first?.names));
+    check(`estimate ${what}: 窓を閉じる`, await endWindow("t9"), "3 秒待っても閉じない");
+    const second = await showOnce("p2", "t8");
+    check(
+      `estimate ${what}: 次の窓は見積もった画面の百分率`,
+      second && second.spec?.width === want.width && second.spec?.height === want.height,
+      `${JSON.stringify(second?.spec && { width: second.spec.width, height: second.spec.height })}、want ${JSON.stringify(want)}`,
+    );
+    check(`estimate ${what}: 見積もっても hc を足さない`, second && inOrder(second.names), JSON.stringify(second?.names));
+    await sleep(200);
+    const ds = overlayDetails();
+    const d1 = ds[0];
+    const d2 = ds[1];
+    check(
+      `estimate ${what}: 記録に百分率と出どころがある`,
+      d1?.source === "fallback" && d1?.percent?.width === 90 && d1?.percent?.height === 80 && d2?.source === "estimate",
+      JSON.stringify(ds),
+    );
+    check(
+      `estimate ${what}: 記録に見積もりの材料がある`,
+      d2?.estimate?.cols === 238 && d2?.estimate?.rows === 68 && d2?.sample?.cols === 116 && d2?.size?.width === want.width,
+      JSON.stringify(d2),
+    );
+    check(
+      `estimate ${what}: 記録に window() の返した値か誤りがある`,
+      what === "投げる" ? d1?.window_error === "no window" : JSON.stringify(d1?.window) === JSON.stringify(window()),
+      JSON.stringify(d1),
+    );
+  }
+}
+
+// 19. window() が大きさを返すときは、見積もらずにその百分率で開く。width と height が size の下にある形でも読む（#473）。
+async function caseSizeFromWindow() {
+  reset({ traceOn: true, window: () => ({ size: { width: 1200, height: 900 } }), sizes: { t1: { cols: 238, rows: 68 }, t9: { cols: 116, rows: 30 } } });
+  await start();
+  await sleep(300);
+  const first = await showOnce("p1", "t9");
+  check("window: size の下の大きさの百分率", first && first.spec?.width === 1080 && first.spec?.height === 720, JSON.stringify(first?.spec));
+  check("window: 窓を閉じる", await endWindow("t9"), "3 秒待っても閉じない");
+  const second = await showOnce("p2", "t9");
+  check("window: 見本があっても window() の大きさを使う", second && second.spec?.width === 1080 && second.spec?.height === 720, JSON.stringify(second?.spec));
+  await sleep(200);
+  check("window: 記録の出どころは window", overlayDetails().every((d) => d?.source === "window"), JSON.stringify(overlayDetails()));
+}
+
+// 20. 窓の大きさを変えたのに、窓を出した後の窓の端末の桁と行が前の窓と同じ（hc label が窓に出す前の大きさを返す）なら、
+//     見積もりをやめて固定の大きさに戻る（見積もりのたびに窓の大きさがずれていかない。#473）。
+async function caseSizeStale() {
+  reset({ traceOn: true, window: () => null, sizes: { t1: { cols: 238, rows: 68 }, t9: { cols: 116, rows: 30 } } });
+  await start();
+  await sleep(300);
+  await showOnce("p1", "t9");
+  await endWindow("t9");
+  const second = await showOnce("p2", "t9");
+  check("stale: 2 つ目は見積もり", second && second.spec?.width !== 960, JSON.stringify(second?.spec));
+  await endWindow("t9");
+  const third = await showOnce("p3", "t9");
+  check("stale: 端末が窓に追従しないと分かったら固定の大きさ", third && third.spec?.width === 960 && third.spec?.height === 600, JSON.stringify(third?.spec));
+  await sleep(200);
+  const ds = overlayDetails();
+  check("stale: 記録に追従しない印がある", ds[2]?.stale === true && ds[2]?.source === "fallback", JSON.stringify(ds[2]));
+}
+
 await setup();
 for (const c of [
   caseNoScanWhileWoken,
@@ -817,6 +933,9 @@ for (const c of [
   casePopupShowScanRace,
   caseLateWakeWhileScanClaims,
   caseForcedScanSkipsServing,
+  caseSizeEstimate,
+  caseSizeFromWindow,
+  caseSizeStale,
 ]) {
   try {
     await c();
