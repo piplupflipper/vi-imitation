@@ -114,6 +114,9 @@ const OPS = ["split", "focus", "focused", "popup", "popup_show", "popup_close", 
 const POPUP_SIZE = { width: 960, height: 600 };
 // DIAG_MAX は、窓の大きさの材料（popupDiag）の 1 つの値を、JSON で何文字までにするかである（結果のラベルを長くしすぎない）。
 const DIAG_MAX = 400;
+// DIAG_TOTAL は、材料の全体を JSON で何文字までにするかである（仮。超えたら主な項目だけにする。finishDiag）。
+// 1 つの値を DIAG_MAX で切っても、切った文字列が結果の JSON で "\"" などに広がるので、全体にも上限を置く（PR #474 の再レビューの推奨 1）。
+const DIAG_TOTAL = 1500;
 // SIZES_MAX は、覚える端末の桁と行（termSizes）の数の上限である。超えたら忘れてやり直す。
 const SIZES_MAX = 200;
 // MOD は、この mod のフォルダーの名前である（使い方の mods/vi-imitation/）。窓の上の帯に、この mod の写しを props で置く。
@@ -485,7 +488,15 @@ export default class ViImitation extends View {
         // 処理の間に本体が次の依頼を書いていれば、書いた後のラベルに現れるので、serveTerminal が続けて処理する。
         const kvs = [`${RES}${id}=${JSON.stringify(reply)}`, `${key}=`, `${CLAIM}${id}=`];
         if (!Object.keys(again).some((k) => k.startsWith(REQ) && k !== key)) kvs.push(`${PENDING}=`);
-        setRest(await hcLabelSet(address, on, kvs, rcur));
+        try {
+          setRest(await hcLabelSet(address, on, kvs, rcur));
+        } catch (e) {
+          // 窓の大きさの材料（diag）でラベルが長くなって書けなかったときは、材料を外して 1 回だけ書き直す（結果は必ず返す。#473）。
+          if (reply.diag === undefined) throw e;
+          reply.diag = { error: `result label failed: ${errorText(e).slice(0, 100)}` };
+          kvs[0] = `${RES}${id}=${JSON.stringify(reply)}`;
+          setRest(await hcLabelSet(address, on, kvs, rcur));
+        }
         record(rcur, on, "req", "done", undefined, { ms: Date.now() - t0 }, reply.error, { start: new Date(t0).toISOString() });
         wrote = true;
         this.served++;
@@ -665,7 +676,7 @@ async function openPopup(on, address, req, cur) {
     const shown = await openWindow(seat, req, cur);
     // 窓に出す前の、起動したときの端末の桁と行（hc run の結果。#473）。
     if (shown.diag) {
-      shown.diag.run0 = terminalSize(out);
+      shown.diag = finishDiag(shown.diag, "run0", out);
       recordDiag(cur, shown.diag);
     }
     return shown;
@@ -708,7 +719,7 @@ async function showPopup(on, address, req, cur) {
     // 窓の端末に印を付ける hc label は、書いた後の端末（桁と行を含む）を返す。窓を出した直後の窓の端末の桁と行として材料に足す（#473）。
     // 窓の大きさに合わせた後の値かは分からないので、落ち着いた後の値（server の記録の component_size）と比べて決める。
     if (shown.diag) {
-      shown.diag.win0 = terminalSize(out);
+      shown.diag = finishDiag(shown.diag, "win0", out);
       recordDiag(cur, shown.diag);
     }
     return shown;
@@ -728,7 +739,7 @@ async function openWindow(seat, req, cur) {
   const qualTerm = on ? `${on}/${term}` : term;
   // 上に帯（この mod の写し。ドラッグの取っ手と閉じるボタン。窓が消えたら close で端末を終わらせる）、下に端末を置く（AGENTS.md の Windows の例）。
   // 窓の大きさの材料は、窓を出す前に、hc を打たずに読めるものだけで集める（依頼から窓が出るまでの往復を増やさない）。
-  const diag = popupDiag(seat, req);
+  const diag = safeDiag(() => popupDiag(seat, req));
   const spec = {
     kind: "window",
     ...POPUP_SIZE,
@@ -808,6 +819,33 @@ function popupDiag(seat, req) {
     src: termSizes.get(sizeKey(on, seat.from)) ?? null,
     tab,
   };
+}
+
+// safeDiag は、材料を集める make() を呼び、どこで投げても（herdr app の値の getter や Proxy が投げるなど）、{ error } を返す。
+// 材料のせいで窓を開く処理と結果を止めないためである（PR #474 の再レビューの必須 1）。
+function safeDiag(make) {
+  try {
+    return make();
+  } catch (e) {
+    let msg = "diag failed";
+    try {
+      msg = String(errorText(e)).slice(0, 200);
+    } catch {
+      // 誤りの文言も読めない。
+    }
+    return { error: msg };
+  }
+}
+
+// finishDiag は、材料 diag に、端末の JSON out から読んだ桁と行を key で足し、JSON で DIAG_TOTAL 文字を超えたら、
+// 主な項目（px、pct、src と key）と長さだけにして返す。どこで投げても { error } を返す（safeDiag）。
+function finishDiag(diag, key, out) {
+  return safeDiag(() => {
+    const d = { ...diag, [key]: terminalSize(out) };
+    const n = JSON.stringify(d).length;
+    if (n <= DIAG_TOTAL) return d;
+    return { px: d.px, pct: d.pct, src: d.src, [key]: d[key], error: `diag too long (${n})` };
+  });
 }
 
 // shapeOf は、v の形を、短い JSON にできる値で返す。数と真偽と null はそのまま、文字列は長さ 40 までに切り、配列は長さと最初の 1 つの形、

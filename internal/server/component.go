@@ -300,6 +300,10 @@ func timingKV(tm mux.HerdrAppTiming) []any {
 		"op", tm.Op, "events", tm.Events, "watch_ms", ms(tm.Watch), "written_ms", ms(tm.Written),
 		"claimed_ms", ms(tm.Claimed), "replied_ms", ms(tm.Replied),
 	}
+	if tm.Terminal != "" {
+		// popup_show で窓に出した端末の番地（component_size の行の terminal と突き合わせる。#473）。
+		kv = append(kv, "terminal", tm.Terminal)
+	}
 	if len(tm.Diag) > 0 {
 		// mod が窓を出したときに集めた、窓の大きさを決めるための材料（#473）。mod の記録はすぐ前半が消えるので、こちらにも残す。
 		kv = append(kv, "diag", tm.Diag)
@@ -348,7 +352,18 @@ func (s *Server) serveComponent(a *acceptor, conn protocol.ServerConn, h protoco
 	if s.herdrPopups != nil && h.Kind == protocol.KindPopup {
 		// herdr app の窓の中の部品の client の桁と行を、調べるための記録に書く（#473。窓の大きさと、中で描く桁と行を突き合わせるため）。
 		// 待たせた client（#459）は、窓に出る前の大きさで繋ぎ、窓に出た後に大きさの変化を知らせる。view は Hello の View（待たせた client では待ちの番号）である。
-		t.onResize = func(w, ht int) { s.trace("component_size", "view", h.View, "client", id, "cols", w, "rows", ht) }
+		// terminal は、待たせた client の端末の番地で、opened の行の terminal と突き合わせられる（PR #474 の再レビューの推奨 2）。
+		t.onResize = func(w, ht int) {
+			term, _ := s.standbyTerms.Load(h.View)
+			s.trace("component_size", "view", h.View, "client", id, "terminal", term, "cols", w, "rows", ht)
+		}
+		if h.View >= standbyViewBase {
+			end := t.onEnd
+			t.onEnd = func() {
+				end()
+				s.standbyTerms.Delete(h.View)
+			}
+		}
 	}
 	t.attach(id, conn, h)
 	s.track(t)

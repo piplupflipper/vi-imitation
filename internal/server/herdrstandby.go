@@ -407,7 +407,11 @@ func (s *Server) launchStandby(ctx context.Context, a *mux.HerdrApp, token uint6
 	if err != nil {
 		return "", err
 	}
-	return a.StartTerminal(ctx, cmd, map[string]string{mux.HerdrAppStandbyLabel: strconv.Itoa(os.Getpid())})
+	term, err := a.StartTerminal(ctx, cmd, map[string]string{mux.HerdrAppStandbyLabel: strconv.Itoa(os.Getpid())})
+	if err == nil {
+		s.standbyTerms.Store(token, term)
+	}
+	return term, err
 }
 
 // openWarmPopup は、herdr app の中で、待たせている部品の client で、部品 view の中央のポップアップ po を開く（FR-332）。

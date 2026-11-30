@@ -71,6 +71,8 @@ function reset(opts = {}) {
     // hc label と hc get が端末の JSON に入れて返す（本物の hc と同じ。無ければ入れない）。
     window: opts.window ?? (() => ({ width: 1000, height: 800 })),
     sizes: new Map(Object.entries(opts.sizes ?? {})),
+    // labelMax は、0 でなければ、hc label の引数の 1 つがこの長さを超えると誤りにする（#473）。
+    labelMax: opts.labelMax ?? 0,
     overlays: new Set(),
     nextOverlay: 1,
     chain: null,
@@ -162,6 +164,11 @@ async function exec(cmd, args, opts = {}) {
     const ms = gen.hcMs + (args[0] === "label" ? (gen.labelMs[args[1]] ?? 0) : 0);
     if (ms > 0) await sleep(ms);
     if (!gen.alive) return new Promise(() => {});
+    if (args[0] === "label" && gen.labelMax > 0 && args.some((a) => a.length > gen.labelMax)) {
+      // ラベルの値が長すぎて書けない hc を真似る（#473。本物の上限は分からない）。
+      await sleep(ONE_WAY_MS);
+      return { code: 1, stdout: "", stderr: "label too long" };
+    }
     if (args[0] === "label" && gen.gone.has(args[1])) {
       await sleep(ONE_WAY_MS);
       return { code: 1, stdout: "", stderr: `no terminal "${args[1]}"` };
@@ -877,6 +884,55 @@ async function caseDiag() {
 }
 
 
+// 19. 材料を集める処理がどこで投げても、窓は開き、結果も返る（PR #474 の再レビューの必須 1）。
+//     panes() の最初の項目を、terminal の getter が投げるものと、キーの列挙（ownKeys）が投げる Proxy にする。材料は { error } になる。
+async function caseDiagThrows() {
+  const getter = {
+    id: "p1",
+    get terminal() {
+      throw new Error("getter");
+    },
+  };
+  const proxy = new Proxy(
+    { id: "p1", terminal: "m1/t1" },
+    {
+      ownKeys() {
+        throw new Error("ownKeys");
+      },
+    },
+  );
+  for (const [what, item] of [
+    ["getter", getter],
+    ["Proxy", proxy],
+  ]) {
+    reset({ sizes: { t1: { cols: 238, rows: 68 }, t9: { cols: 116, rows: 30 } } });
+    await start();
+    await sleep(300);
+    const normal = H.panes;
+    H.panes = [item, ...normal.slice(1)];
+    const r = await showOnce("p1", "t9");
+    H.panes = normal;
+    check(`throws ${what}: 窓を開く`, r && r.spec?.width === 960 && r.spec?.height === 600, JSON.stringify(r?.names));
+    check(`throws ${what}: 結果は誤りの無い窓の端末`, r && !r.body?.error && r.body?.terminal === "t9", JSON.stringify(r?.body));
+    check(`throws ${what}: 材料は誤りの文言`, r && r.body?.diag?.error === what.replace("Proxy", "ownKeys"), JSON.stringify(r?.body?.diag));
+  }
+}
+
+// 20. 材料で結果のラベルが長くなって hc label が失敗したら、材料を外して 1 回だけ書き直し、結果を返す（PR #474 の再レビューの推奨 1）。
+async function caseDiagLabelTooLong() {
+  reset({ labelMax: 200, sizes: { t1: { cols: 238, rows: 68 }, t9: { cols: 116, rows: 30 } } });
+  await start();
+  await sleep(300);
+  const t0 = ask("t1", "p1", { op: "popup_show", terminal: "m1/t9", width: 90, height: 80 });
+  const t1 = await waitReply("t1", "p1", 3000);
+  const body = H.bodies.get("p1");
+  check("long: 結果が返る", t1 !== null && !body?.error && body?.terminal === "t9", JSON.stringify(body));
+  check("long: 材料は書けなかった印", typeof body?.diag?.error === "string" && body.diag.error.startsWith("result label failed"), JSON.stringify(body?.diag));
+  if (t1 === null) return;
+  const results = hcCalls(t0, t1, (a) => a[0] === "label" && a.some((x) => x.startsWith(`${RES}p1=`)));
+  check("long: 結果の hc label は 2 回（失敗と書き直し）", results.length === 2, `${results.length} 回`);
+}
+
 await setup();
 for (const c of [
   caseNoScanWhileWoken,
@@ -897,6 +953,8 @@ for (const c of [
   caseLateWakeWhileScanClaims,
   caseForcedScanSkipsServing,
   caseDiag,
+  caseDiagThrows,
+  caseDiagLabelTooLong,
 ]) {
   try {
     await c();

@@ -2258,7 +2258,10 @@ mod が窓を出すたびに集めた材料を結果に書き、server がそれ
 `diag.px` が窓の大きさ（ピクセル）、`diag.pct` が頼まれた百分率、`diag.win` が herdr app の `window()` の返した値の形（キーと数の値。投げたら `error`）、`diag.focused` と `diag.panes` が `focused()` と `panes()` の値の形である。
 `diag.src` が元のペインの端末の桁と行（`c` と `r`）、`diag.tab` が桁と行の分かっているペインの端末、`diag.win0` が窓を出した直後の窓の中の端末の桁と行である。
 窓の中の端末の落ち着いた後の桁と行は、server の記録の `component_size` の行（部品のプロセスが大きさの変化を知らせるたびに書く）の `cols` と `rows` に入る。
+`opened` の行と `component_size` の行は、`terminal`（窓に出した端末の番地）が同じものが同じ窓である。
+窓に出た後に大きさの変化が届かなければ `component_size` の行は出ず、そのときは `warm_attached` の行の `cols` と `rows` がそのままの大きさである。
 `diag.win0` と比べると、窓を出した直後の値が窓に合わせた後のものかが分かる。
+材料を集めるところで誤りが起きたときと、材料が長すぎて結果を書けなかったときは、`diag` に `error` だけが入る（窓と結果は止めない）。
 server の記録の `open` の行の `width` と `height` が mod に頼んだ百分率、`component`、`standby_ready`、`warm_attached` の行の `cols` と `rows` が部品のプロセスが繋いだときの端末の桁と行である。
 調べ終えたら目印のファイルを消す（30 秒以内に書かなくなる）。
 記録は本人だけが読める権限で作るが、ファイルのパスやコマンドの引数が入るので、そのまま外へ貼らない。

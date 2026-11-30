@@ -109,6 +109,10 @@ type Server struct {
 	// popupStarted は、部品の ID（uint64）ごとの、中央のポップアップを開き始めた時刻（time.Time）である（herdr app の中だけ）。
 	// 部品の client が繋いだときに、開き始めてからの長さを調べるための記録に書く（#459）。
 	popupStarted sync.Map
+	// standbyTerms は、待たせる部品の client の待ちの番号（uint64）ごとの、その client の端末の番地（string）である（herdr app の中だけ）。
+	// 調べるための記録の component_size の行に端末の番地を入れ、opened の行（窓に出した端末の番地）と突き合わせるためである（#473）。
+	// 端末を起動したら入れ、その client の接続が終わったら消す。
+	standbyTerms sync.Map
 	// tracer は、herdr app の調べるための記録の書き手である（herdrpopup.go）。Close の後は書かない。
 	tracer herdrTracer
 	// muxMu は muxClosed を守る。muxOps は、端末多重化ソフトの層の操作（muxEnter から muxLeave まで）の途中のものである。
@@ -671,7 +675,8 @@ type clientTerm struct {
 	out outbox
 	// ended は、end を 1 回だけ行うためのものである。
 	ended sync.Once
-	// onEnd は、end の後に呼ぶ関数である（Server の一覧から外す）。newTerm で決め、後から変えない。
+	// onEnd は、end の後に呼ぶ関数である（Server の一覧から外す）。newTerm で決め、attach の後は変えない
+	// （serveComponent が attach の前に、記録のための片付けを足すことがある）。
 	onEnd func()
 	// onResize は、client が端末の大きさの変化を知らせたときに、読み取りの goroutine から呼ぶ関数である（調べるための記録。#473）。
 	// nil なら呼ばない。attach の前に決め、後から変えない。

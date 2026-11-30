@@ -371,8 +371,12 @@ func TestWarmPopupHerdrAppResize(t *testing.T) {
 	if attached == nil || attached["cols"] != float64(80) || attached["rows"] != float64(24) {
 		t.Errorf("warm_attached の記録 = %v, want cols 80、rows 24", attached)
 	}
-	if sized == nil || sized["cols"] != float64(116) || sized["rows"] != float64(30) {
-		t.Errorf("component_size の記録 = %v, want cols 116、rows 30", sized)
+	if sized == nil || sized["cols"] != float64(116) || sized["rows"] != float64(30) || sized["terminal"] != "t100" {
+		t.Errorf("component_size の記録 = %v, want 端末 t100 の cols 116、rows 30", sized)
+	}
+	// opened の行の terminal（窓に出した端末）で component_size の行と突き合わせられる（PR #474 の再レビューの推奨 2）。
+	if opened["terminal"] != "t100" {
+		t.Errorf("opened の記録 = %v, want terminal t100", opened)
 	}
 	// mod が結果に書いた窓の大きさの材料は、opened の行にそのまま入る（mod の記録はすぐ前半が消えるため。#473）。
 	diag, _ := opened["diag"].(map[string]any)
