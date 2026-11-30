@@ -171,6 +171,9 @@ let sizeChanged = 0;
 // cell は、この herdr app の 1 桁と 1 行の画素の見積もり { pw, c, ph, r } である（1 桁は pw / c、1 行は ph / r）。窓を出した後の窓の端末の
 // 桁と行から覚え（learnCell）、覚えるまでは null で、窓は POPUP_SIZE で開く。この mod が読み込まれている間だけ覚え、写しの間で共有する。
 let cell = null;
+// screenMem は、覚えた画面の桁と行 { c, r, mode } である（mode は覚えたときの window() の maximized と fullscreen）。タブをまたいで
+// これまでに見た端末の桁と行の最大で、捨てる場合は screenCells と learnCell に書いた。写しの間で共有する。
+let screenMem = null;
 
 export default class ViImitation extends View {
   init(_props, cx) {
@@ -801,21 +804,21 @@ async function openWindow(seat, req, cur) {
 // herdr app の mod は画面の大きさを読めない（window() に大きさの項目が無い）ので、端末の桁と行と、1 桁と 1 行の画素の見積もりから求める。
 //
 //   1 桁と 1 行の画素   cell（learnCell）。窓の画素 W × H の窓の端末が c 桁 × r 行なら、1 桁は W / c、1 行は (H − TITLE_PX) / r
-//   画面の桁と行         元の端末の桁と行と、元の端末と同じタブにあるペインのうち桁と行を覚えている端末の桁と行の、幅と高さそれぞれの最大
-//                        （screenCells）。ペインを左右に割ったか上下に割ったかは桁と行の一覧からは決められないので、和は取らずに最大を取る
-//                        （小さい側に倒す。左右に割った 116 × 68 が 2 つなら、画面は 116 × 68 と見る）
+//   画面の桁と行         元の端末と、タブをまたいで桁と行を覚えている端末と、覚えた画面の桁と行（screenMem）の、幅と高さそれぞれの最大
+//                        （screenCells。どのタブも同じ領域に描かれる前提）。ペインの並びは決められないので和は取らない。全画面のタブを
+//                        見る前に左右に割った 116 × 68 しか見ていなければ、画面は 116 × 68 と見る（小さい側に倒す）
 //   画面の画素           画面の桁 × 1 桁、画面の行 × 1 行
 //   窓の画素             画面の画素 × 依頼の百分率を、上限（画面の画素 × SCREEN_FIT）で抑え、下限（POPUP_SIZE）で支える（小数は切り捨て）
 //
 // 見積もりのずれ: 1 桁の見積もりは、窓の中の余白や枠を桁に割り振るので、本当の 1 桁より大きめになる（余白 p 画素なら p / c だけ）。
-// 大きめの 1 桁は画面の画素を大きめに見積もる。一方で、画面の桁と行は小さい側に倒し（割ったタブでは 1 つのペインの分しか数えない）、
-// タブの外（帯、ペインの境目、herdr app の脇の欄）も数えないので、そちらは小さめに見積もる。1 桁の見積もりが大きすぎる分は、
-// 依頼の百分率と上限で吸う。窓が元の端末のタブの領域に収まるのは、1 桁と 1 行の見積もりの大きすぎる割合が、幅 90% なら約 11%、
+// 大きめの 1 桁は画面の画素を大きめに見積もる。一方で、画面の桁と行はタブの外（帯、herdr app の脇の欄）を数えず、並びの分からない
+// ときは小さい側に倒すので、そちらは小さめに見積もる。1 桁の見積もりが大きすぎる分は、依頼の百分率と上限で吸う。
+// 窓がタブの領域に収まるのは、1 桁と 1 行の見積もりの大きすぎる割合が、幅 90% なら約 11%、
 // 高さ 80% なら約 25%、百分率が 100 でも上限 SCREEN_FIT の約 5% までのときである（オーナーの記録の窓 960 × 600 と 116 × 30 では、
 // 余白が 30 画素あっても約 3%）。
 // 下限は上限より優先する（見積もった画面が小さいときは、PR #474 までと同じ 960 × 600 で開き、それより小さくしない）。
-// 同じ画面の状態（元の端末と同じタブのペインの桁と行が同じ）なら、何回開いても同じ大きさになる。1 桁と 1 行の見積もりは、覚えた後は
-// 小さい側にだけ直し（learnCell）、窓を開いた後に窓の大きさを変え直さない。
+// 同じ画面の状態（見えている端末の桁と行が同じ）で、覚えた画面の桁と行が同じなら、何回開いても同じ大きさになる。1 桁と 1 行の見積もりは、
+// 覚えた後は小さい側にだけ直し（learnCell）、窓を開いた後に窓の大きさを変え直さない。
 //
 // why は、見積もりで決めたら "estimate"、POPUP_SIZE に落ちたら理由（"no-pct" 依頼の百分率が無い、"no-cell" 1 桁と 1 行をまだ覚えていない、
 // "no-src" 元の端末の桁と行を知らない、"error" 投げた）である。clamp は、上限か下限に当たった向き（{ w: "max" | "min", h: … }）である。
@@ -825,9 +828,10 @@ function popupSize(seat, req) {
     const pw = Number(req.width);
     const ph = Number(req.height);
     if (!(pw > 0 && pw <= 100 && ph > 0 && ph <= 100)) return fixed("no-pct");
-    if (!cell) return fixed("no-cell");
-    const cd = cellDiag();
+    // 1 桁と 1 行を覚える前も、画面の桁と行は見積もって覚えておく（次の窓から使う）。
     const scr = screenCells(seat);
+    if (!cell) return fixed("no-cell", scr ? { scr } : {});
+    const cd = cellDiag();
     if (!scr) return fixed("no-src", { cell: cd });
     // 割り算を後にして、窓の画素で覚えた見本と同じ桁と行なら、その画素に戻るようにする（116 × 960 / 116 は 960）。
     const sw = (scr.c * cell.pw) / cell.c;
@@ -855,45 +859,105 @@ function popupSize(seat, req) {
   }
 }
 
-// screenCells は、席 seat の元の端末のタブの大きさ（桁と行）を見積もって { c, r, n } を返す（n は数えた端末の数）。元の端末の桁と行を
-// 知らなければ null を返す。元の端末の桁と行（引き受けの hc label で見たばかりの値）と、panes() の項目のうち元の端末と同じ tab の項目の
-// 端末で、桁と行を覚えているものの、幅と高さそれぞれの最大を取る（popupSize の「画面の桁と行」）。ほかの端末の値は、いずれかの端末の
-// 桁と行が変わったと分かった後（sizeChanged）に見たものだけを使う。panes() が投げたり形が違ったりすれば、元の端末だけで見積もる。
+// screenCells は、席 seat の元の端末のある画面の大きさ（桁と行）を見積もって { c, r, n, from, drop } を返す（popupSize の「画面の桁と行」）。
+// 元の端末の桁と行を知らなければ null を返す。
+//
+// 前提: herdr app のどのタブも同じ領域に描かれる（タブを替えても、タブの領域の画素は同じ）。この前提は実物で確かめていない（#473）。
+// この前提に立ち、タブをまたいでこれまでに見た端末の桁と行の最大を、画面の桁と行として覚える（screenMem）。割ったタブから開いても、
+// 前に全画面のタブを見ていれば、全画面から開いたときと同じ大きさの窓になる（割ったタブの相手のペインの桁と行を mod が知らなくてもよい）。
+//
+// 求め方（上から順に）:
+//   1. window() の maximized と fullscreen が、覚えたときと違えば、覚えた値を捨てる（drop "mode"。herdr app の窓の大きさが変わった）
+//   2. 元の端末のタブに panes() の項目が元の端末の 1 つしか無ければ、元の端末の桁と行がそのまま画面の桁と行なので、それを覚えて返す
+//      （from "alone"。覚えた値より小さくても大きくても置き換える。画面が小さくなったと分かる材料）
+//   3. 元の端末のタブのペインが 2 つで、元の端末の桁と行が覚えた値より幅も高さも小さければ、覚えた値を捨てる（drop "shrunk"）。
+//      2 つに割ったタブでは、どちらのペインも幅か高さのどちらかが画面と同じ（境目の 1 桁か 1 行は見逃す）なので、両方が小さいのは画面が
+//      小さくなったときである。3 つ以上に割ったタブでは決められないので捨てない（窓を出した後の切り詰めで気づく。learnCell）
+//   4. 元の端末の桁と行と、panes() にある端末のうち桁と行を覚えているもの（タブをまたぐ。いずれかの端末の桁と行が変わったと分かった後
+//      （sizeChanged）に見たものだけ）と、覚えた値の、幅と高さそれぞれの最大を取り、覚えて返す。覚えた値が無ければ、見えている端末だけの
+//      最大になる（ペインの並びは決められないので和は取らない。小さい側に倒す。全画面を 1 回見た後は、その大きさに上がる）
+//
+// 覚えた値は、上の 1〜3 と、窓が herdr app に切り詰められたとき（learnCell の "truncated"）に捨てる。どの場合にも当たらない古い値
+// （3 つ以上に割ったタブだけを使っている間に、maximized と fullscreen を変えずに herdr app の窓を小さくした）は、次の窓を 1 回切り詰め
+// させてから捨てる。同じ画面の状態で、覚えた値が同じなら、何回開いても同じ桁と行を返す。panes() が投げたり形が違ったりすれば、
+// 2 と 3 を飛ばし、元の端末と覚えた値だけで見積もる。
 function screenCells(seat) {
   const on = seat.on;
   const src = termSizes.get(sizeKey(on, seat.from));
   if (!src) return null;
+  const mode = windowMode();
+  let drop = null;
+  if (screenMem && screenMem.mode !== mode) {
+    screenMem = null;
+    drop = "mode";
+  }
+  let list = [];
+  try {
+    list = panes();
+    if (!Array.isArray(list)) list = [];
+  } catch {
+    list = [];
+  }
+  const names = on ? [`${on}/${seat.from}`, seat.from] : [seat.from];
+  const item = (p) => {
+    try {
+      return p && typeof p.terminal === "string" ? { terminal: p.terminal, tab: p.tab } : null;
+    } catch {
+      return null;
+    }
+  };
+  const items = list.map(item).filter((p) => p);
+  const mine = items.find((p) => names.includes(p.terminal));
+  if (mine && mine.tab != null) {
+    const inTab = items.filter((p) => p.tab === mine.tab).length;
+    if (inTab === 1) {
+      screenMem = { c: src.c, r: src.r, mode };
+      return { c: src.c, r: src.r, n: 1, from: "alone", drop };
+    }
+    if (screenMem && inTab === 2 && src.c < screenMem.c - 1 && src.r < screenMem.r - 1) {
+      screenMem = null;
+      drop = "shrunk";
+    }
+  }
   let c = src.c;
   let r = src.r;
   let n = 1;
-  try {
-    const list = panes();
-    if (!Array.isArray(list)) return { c, r, n };
-    const names = on ? [`${on}/${seat.from}`, seat.from] : [seat.from];
-    const mine = list.find((p) => p && names.includes(p.terminal));
-    const tab = mine?.tab;
-    if (tab == null) return { c, r, n };
-    for (const p of list) {
-      if (!p || p === mine || p.tab !== tab || typeof p.terminal !== "string") continue;
-      const s = termSizes.get(sizeKey(on, p.terminal));
-      if (!s || s.seq < sizeChanged) continue;
-      c = Math.max(c, s.c);
-      r = Math.max(r, s.r);
-      n++;
-    }
-  } catch {
-    // panes() の項目が読めない。元の端末だけで見積もる。
-    return { c: src.c, r: src.r, n: 1 };
+  for (const p of items) {
+    if (p === mine) continue;
+    const s = termSizes.get(sizeKey(on, p.terminal));
+    if (!s || s.seq < sizeChanged) continue;
+    c = Math.max(c, s.c);
+    r = Math.max(r, s.r);
+    n++;
   }
-  return { c, r, n };
+  const from = screenMem && screenMem.c >= c && screenMem.r >= r ? "memory" : "seen";
+  if (screenMem) {
+    c = Math.max(c, screenMem.c);
+    r = Math.max(r, screenMem.r);
+  }
+  screenMem = { c, r, mode };
+  return { c, r, n, from, drop };
+}
+
+// windowMode は、window() の maximized と fullscreen を 1 つの文字列にして返す（screenCells が覚えた値を捨てるかを決める）。読めなければ "?" を返す。
+function windowMode() {
+  try {
+    const w = appWindow();
+    return `${w?.maximized === true}/${w?.fullscreen === true}`;
+  } catch {
+    return "?";
+  }
 }
 
 // learnCell は、窓の画素 px（{ width, height }）の窓の端末が、hc の出力 out（端末の JSON）の桁と行だったことから、1 桁と 1 行の画素を覚え、
-// どうしたかを返す（"learned" 初めて覚えた、"shrunk" 小さい側へ直した、"kept" 変えなかった、"implausible" ありえない値なので使わなかった、
-// "no-size" 桁と行が読めなかった、"error" 投げた）。投げない。
+// どうしたかを返す（"learned" 初めて覚えた、"shrunk" 小さい側へ直した、"kept" 変えなかった、"truncated" 切り詰められたと見て、覚えた画面の
+// 桁と行を捨てた、"implausible" ありえない値なので使わなかった、"no-size" 桁と行が読めなかった、"error" 投げた）。投げない。
 // 1 桁と 1 行の画素は、窓の端末の大きさだけで決まるので、窓の画素がどれでも同じ式（popupSize の 1 桁と 1 行）で求める。
 // 覚えた後は、見積もりより CELL_SHRINK 倍を超えて多くの桁か行が入ったときだけ、その向きを直す（大きい側へは直さない）。大きい側へ直さないので、
 // 同じ画面の状態で値が揺れても窓の大きさは揺れず、直すたびに窓は小さくなる（はみ出す向きには動かない）。
+// 見積もりより、桁か行が CELL_SHRINK 分の 1 より少なければ、窓が herdr app の画面に収まらずに切り詰められたと見て、1 桁と 1 行は変えずに、
+// 覚えた画面の桁と行（screenMem）と、それまでに見たほかの端末の桁と行を捨てる（次の窓は、元の端末と、その後に見た端末だけで見積もる）。
+// 文字を大きくしたときも同じに見えるが、捨てる向き（窓が小さくなる向き）なので、はみ出さない。
 function learnCell(px, out) {
   try {
     const t = terminalSize(out);
@@ -901,6 +965,11 @@ function learnCell(px, out) {
     const next = { pw: px.width, c: t.c, ph: px.height - TITLE_PX, r: t.r };
     const w = next.pw / next.c;
     const h = next.ph / next.r;
+    if (cell && (w > (cell.pw / cell.c) * CELL_SHRINK || h > (cell.ph / cell.r) * CELL_SHRINK)) {
+      screenMem = null;
+      sizeChanged = ++sizeSeq;
+      return "truncated";
+    }
     const within = (v, [lo, hi]) => v >= lo && v <= hi;
     if (!within(w, CELL_W) || !within(h, CELL_H) || !within(h / w, CELL_RATIO)) return "implausible";
     if (!cell) {

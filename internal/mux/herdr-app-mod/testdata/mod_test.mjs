@@ -73,8 +73,9 @@ function reset(opts = {}) {
     sizes: new Map(Object.entries(opts.sizes ?? {})),
     // labelMax は、0 でなければ、hc label の引数の 1 つがこの長さを超えると誤りにする（#473）。
     labelMax: opts.labelMax ?? 0,
-    // cellPx は、本当の 1 桁と 1 行の画素と、窓の中の余白 { w, h, padW, padH } である（#473）。与えると、openOverlay で窓に出した端末の
-    // 桁と行（sizes）を、窓の画素から帯（26 px）と余白を引いて 1 桁と 1 行で割った値（切り捨て）にする。
+    // cellPx は、本当の 1 桁と 1 行の画素と、窓の中の余白 { w, h, padW, padH }、herdr app が窓を切り詰める大きさ { maxW, maxH }（無ければ
+    // 切り詰めない）である（#473）。与えると、openOverlay で窓に出した端末の桁と行（sizes）を、窓の画素から帯（26 px）と余白を引いて
+    // 1 桁と 1 行で割った値（切り捨て）にする。
     cellPx: opts.cellPx ?? null,
     overlays: new Set(),
     nextOverlay: 1,
@@ -265,8 +266,11 @@ async function setup() {
       const term = spec?.layout?.children?.[1]?.content?.terminal;
       const cp = H.cellPx;
       if (cp && typeof term === "string") {
-        const cols = Math.floor((spec.width - cp.padW) / cp.w);
-        const rows = Math.floor((spec.height - 26 - cp.padH) / cp.h);
+        // maxW と maxH があれば、窓を herdr app の画面の大きさに切り詰める。
+        const width = Math.min(spec.width, cp.maxW ?? Infinity);
+        const height = Math.min(spec.height, cp.maxH ?? Infinity);
+        const cols = Math.floor((width - cp.padW) / cp.w);
+        const rows = Math.floor((height - 26 - cp.padH) / cp.h);
         H.sizes.set(term.replace(/^m1\//, ""), { cols, rows });
       }
       return id;
@@ -982,13 +986,14 @@ async function sizeScene(panes, sizes, before, times) {
   return out;
 }
 
-// 21. 窓の大きさを、見積もった画面の大きさに対する百分率にする（#473）。全画面（238 × 68）、左右に割った（116 × 68 が 2 つ）、
-//     上下に割った（238 × 33 と 238 × 34）の 3 つの場面で、t1 から 4 回開く。
+// 21. 窓の大きさを、見積もった画面の大きさに対する百分率にする（#473）。mod を読み込んだ直後から、全画面（238 × 68）、左右に割った
+//     （116 × 68 が 2 つ）、上下に割った（238 × 33 と 238 × 34）のどれか 1 つの場面だけで、t1 から 4 回開く（覚えた画面の値が無い間）。
 //     - 最初の 1 回は、1 桁と 1 行を覚える前なので 960 × 600（why が no-cell）。その窓の端末の桁と行（116 × 30）から 1 桁と 1 行を覚える
 //     - 2 回目からは見積もりで開き、画素は期待どおりで、繰り返しても変わらない
 //     - 窓は、見積もった画面（diag.size.scr の w と h）と、偽の herdr app の本当のタブの領域（桁 × 8、行 × 19）を超えない
 //     - 依頼から結果までの呼び出しは 4 つのままで、窓を出すまでの長さは、見積もりで開いても 960 × 600 で開いたときより伸びない
-//     ほかのタブ（tab2）の大きな端末（300 × 90）は数えない。
+//     全画面では、ほかのタブ（tab2）の古い大きな端末（300 × 90）より、ペインが 1 つのタブの元の端末を画面とする。
+//     割った場面は、全画面を見ていないので小さい側に倒す（全画面を見た後は caseSizeRemembered）。
 async function caseSizeEstimate() {
   const other = { pane: "p3", terminal: "m1/t3", tab: "tab2" };
   const scenes = [
@@ -1000,17 +1005,17 @@ async function caseSizeEstimate() {
       want: { width: 1772, height: 1040 },
     },
     {
-      name: "左右",
-      panes: [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }, { pane: "p2", terminal: "m1/t2", tab: "tab1" }, other],
-      sizes: { t1: { cols: 116, rows: 68 }, t2: { cols: 116, rows: 68 }, t3: { cols: 300, rows: 90 } },
+      name: "左右（全画面を見る前）",
+      panes: [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }, { pane: "p2", terminal: "m1/t2", tab: "tab1" }],
+      sizes: { t1: { cols: 116, rows: 68 }, t2: { cols: 116, rows: 68 } },
       area: { c: 233, r: 68 },
       // 並びを決められないので 116 × 68 と見て、幅は 960 × 90% が下限の 960 に当たる。
       want: { width: 960, height: 1040 },
     },
     {
-      name: "上下",
-      panes: [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }, { pane: "p2", terminal: "m1/t2", tab: "tab1" }, other],
-      sizes: { t1: { cols: 238, rows: 33 }, t2: { cols: 238, rows: 34 }, t3: { cols: 300, rows: 90 } },
+      name: "上下（全画面を見る前）",
+      panes: [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }, { pane: "p2", terminal: "m1/t2", tab: "tab1" }],
+      sizes: { t1: { cols: 238, rows: 33 }, t2: { cols: 238, rows: 34 } },
       area: { c: 238, r: 68 },
       // 238 × 34 と見て、高さは 650 × 80% が下限の 600 に当たる。
       want: { width: 1772, height: 600 },
@@ -1089,11 +1094,16 @@ async function caseSizeScreenShrunk() {
   ask("t2", "h2", { op: "hello" });
   await waitReply("t2", "h2", 3000);
   const before = await showFrom("t1", "a1", "t9");
-  check("shrunk: 変わる前は同じタブの t2 も数える", before?.body?.diag?.size?.scr?.c === 238 && before.body.diag.size.scr.n === 2, JSON.stringify(before?.body?.diag?.size));
+  check("shrunk: 変わる前は覚えた画面（t3 の 238 × 68）で開く", before?.body?.diag?.size?.scr?.c === 238 && before.body.diag.size.scr.r === 68, JSON.stringify(before?.body?.diag?.size));
+  // 2 つに割ったタブの t1 が、幅も高さも覚えた画面より小さくなった。画面が小さくなったと見て、覚えた値と、t2 と t3 の古い値を使わない。
   H.sizes.set("t1", { cols: 147, rows: 42 });
   const after = await showFrom("t1", "a2", "t9");
   const size = after?.body?.diag?.size;
-  check("shrunk: 変わった後は t2 の古い値を数えない", size?.scr?.c === 147 && size.scr.r === 42 && size.scr.n === 1, JSON.stringify(size));
+  check(
+    "shrunk: 変わった後は覚えた値と t2 の古い値を数えない",
+    size?.scr?.c === 147 && size.scr.r === 42 && size.scr.n === 1 && size.scr.drop === "shrunk",
+    JSON.stringify(size),
+  );
   // 147 × 960 / 116 × 90% と 42 × 574 / 30 × 80% を切り捨てる。本当の画面（147 × 8、42 × 19）を超えない。
   check(
     "shrunk: 小さくなった画面に収まる",
@@ -1111,10 +1121,11 @@ async function caseSizeCellShrinks() {
   await sleep(600);
   await showFrom("t1", "c0", "t9");
   const base = await showFrom("t1", "c1", "t9");
-  // 文字を大きくした（1 桁 10、1 行 23）。窓に入る桁と行は減るが、1 桁と 1 行の見積もりは直さない。
+  // 文字を大きくした（1 桁 10、1 行 23）。窓に入る桁と行が減るので、切り詰められたと見て覚えた画面を捨てるが、1 桁と 1 行の見積もりは直さない
+  // （t1 はペインが 1 つのタブなので、次の窓も t1 の 238 × 68 を画面とする）。
   H.cellPx = { ...CELL, w: 10, h: 23 };
   const grown = await showFrom("t1", "c2", "t9");
-  check("cell: 大きい側へは直さない", grown?.body?.diag?.learn === "kept", JSON.stringify(grown?.body?.diag));
+  check("cell: 大きい側へは直さない", grown?.body?.diag?.learn === "truncated", JSON.stringify(grown?.body?.diag));
   // 文字を小さくした（1 桁 6、1 行 14）。この窓は直す前の見積もりで開くので、大きい側へ直さなかったことが窓の大きさで分かる。
   // 窓に入る桁と行が見積もりの 1.1 倍を超えるので、小さい側へ直し、次の窓は小さくなる。
   H.cellPx = { ...CELL, w: 6, h: 14 };
@@ -1132,6 +1143,75 @@ async function caseSizeCellShrinks() {
     "cell: 直した後は画面（317 × 6、92 × 14）に収まり、繰り返しても変わらない",
     next?.spec && next.spec.width <= 317 * 6 && next.spec.height <= 92 * 14 && next2?.spec?.width === next.spec.width && next2.spec.height === next.spec.height,
     JSON.stringify([next?.spec?.width, next?.spec?.height, next2?.spec?.width, next2?.spec?.height, next?.body?.diag?.size]),
+  );
+}
+
+// px は、開いた結果 r の窓の画素を "幅x高さ" にする。
+const px = (r) => (r?.spec ? `${r.spec.width}x${r.spec.height}` : "なし");
+
+// 25. 全画面のタブを 1 回見た後は、覚えた画面の桁と行（238 × 68）で、左右と上下に割ったタブからも全画面と同じ 1772 × 1040 で開く（#473 の
+//     PR #475 の差し戻し）。割ったタブの相手のペイン（t4）は vi-imitation でなく、mod はその桁と行を知らない（diag.tab に入らない）。
+//     window() の maximized が変わったら覚えた値を捨て、割ったタブからは小さい側（960 × 1040）で開き、それを繰り返しても変わらない。
+async function caseSizeRemembered() {
+  reset({ cellPx: CELL, sizes: { t1: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS, window: () => ({ maximized: true, fullscreen: false }) });
+  const t1 = { pane: "p1", terminal: "m1/t1", tab: "tab1" };
+  const t4 = { pane: "p4", terminal: "m1/t4", tab: "tab1" };
+  H.panes = [t1];
+  await start();
+  await sleep(600);
+  await showFrom("t1", "r0", "t9"); // 1 桁と 1 行を覚える
+  const full = await showFrom("t1", "r1", "t9");
+  check("remember: 全画面は 1772 × 1040", px(full) === "1772x1040", JSON.stringify(full?.body?.diag?.size));
+  H.panes = [t1, t4];
+  const rs = [];
+  for (const [name, id, size] of [
+    ["左右", "lr", { cols: 116, rows: 68 }],
+    ["上下", "ud", { cols: 238, rows: 33 }],
+  ]) {
+    H.sizes.set("t1", size);
+    const a = await showFrom("t1", `${id}1`, "t9");
+    const b = await showFrom("t1", `${id}2`, "t9");
+    rs.push([name, a, b]);
+    check(`remember ${name}: 全画面と同じ 1772 × 1040 で、繰り返しても変わらない`, px(a) === "1772x1040" && px(b) === "1772x1040", JSON.stringify([px(a), px(b), a?.body?.diag?.size]));
+    check(`remember ${name}: 覚えた画面で決める`, a?.body?.diag?.size?.scr?.from === "memory" && a.body.diag.size.scr.c === 238 && a.body.diag.size.scr.r === 68, JSON.stringify(a?.body?.diag?.size));
+    check(`remember ${name}: 相手のペインの桁と行は知らない`, !(a?.body?.diag?.tab ?? []).some((x) => x.t === "m1/t4"), JSON.stringify(a?.body?.diag?.tab));
+    check(`remember ${name}: 本当のタブの領域を超えない`, a?.spec && a.spec.width <= 238 * CELL.w && a.spec.height <= 68 * CELL.h, px(a));
+  }
+  // herdr app の窓の最大化をやめた（maximized が変わった）。覚えた値を捨て、左右に割った t1 だけで見積もる。
+  H.window = () => ({ maximized: false, fullscreen: false });
+  H.sizes.set("t1", { cols: 116, rows: 68 });
+  const m1 = await showFrom("t1", "m1", "t9");
+  const m2 = await showFrom("t1", "m2", "t9");
+  check(
+    "remember: maximized が変わったら覚えた値を捨て、小さい側で開き、繰り返しても変わらない",
+    px(m1) === "960x1040" && px(m2) === "960x1040" && m1.body.diag?.size?.scr?.drop === "mode" && !m2.body.diag?.size?.scr?.drop,
+    JSON.stringify([px(m1), px(m2), m1?.body?.diag?.size, m2?.body?.diag?.size]),
+  );
+}
+
+// 26. 覚えた画面の値で開いた窓が herdr app に切り詰められたら（窓の端末の桁と行が見積もりより明らかに少ない）、覚えた値を捨て、
+//     次の窓からは元の端末だけで見積もる（3 つに割ったタブでは、画面が小さくなったことを桁と行から決められない場面）。
+async function caseSizeTruncated() {
+  reset({ cellPx: CELL, sizes: { t1: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS });
+  const t1 = { pane: "p1", terminal: "m1/t1", tab: "tab1" };
+  H.panes = [t1];
+  await start();
+  await sleep(600);
+  await showFrom("t1", "u0", "t9");
+  const full = await showFrom("t1", "u1", "t9");
+  check("truncated: 全画面は 1772 × 1040", px(full) === "1772x1040", JSON.stringify(full?.body?.diag?.size));
+  // herdr app の窓を、maximized を変えずに 1400 × 1100 に小さくした。t1 は 3 つに割ったタブの 116 × 68 である。
+  H.panes = [t1, { pane: "p4", terminal: "m1/t4", tab: "tab1" }, { pane: "p5", terminal: "m1/t5", tab: "tab1" }];
+  H.sizes.set("t1", { cols: 116, rows: 68 });
+  H.cellPx = { ...CELL, maxW: 1400, maxH: 1100 };
+  const cut = await showFrom("t1", "u2", "t9");
+  check("truncated: 覚えた値で開いた窓が切り詰められたと分かる", px(cut) === "1772x1040" && cut.body.diag?.learn === "truncated", JSON.stringify([px(cut), cut?.body?.diag]));
+  const a = await showFrom("t1", "u3", "t9");
+  const b = await showFrom("t1", "u4", "t9");
+  check(
+    "truncated: 次の窓は元の端末だけで見積もり、herdr app の窓に収まり、繰り返しても変わらない",
+    px(a) === "960x1040" && px(b) === "960x1040" && a.body.diag?.learn === "kept" && a.spec.width <= 1400 && a.spec.height <= 1100,
+    JSON.stringify([px(a), px(b), a?.body?.diag?.size, a?.body?.diag?.learn]),
   );
 }
 
@@ -1161,6 +1241,8 @@ for (const c of [
   caseSizeImplausible,
   caseSizeScreenShrunk,
   caseSizeCellShrinks,
+  caseSizeRemembered,
+  caseSizeTruncated,
 ]) {
   try {
     await c();
