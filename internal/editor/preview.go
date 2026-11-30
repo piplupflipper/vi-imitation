@@ -122,6 +122,9 @@ func (e *Editor) previewCapable(f *floatState) bool {
 //     画面は、編集の client の画面に描くときはその画面、端末多重化ソフトのポップアップに出すときは、ポップアップの幅の百分率を数える端末である
 //     （floatState.screen。requestPopup が問い合わせ、同じ列数からポップアップの幅も決める）。問い合わせている間は出さない。
 //     出す場所で分けず、同じ設定の項目と同じ規則で、実際の窓の幅と同じ値から決めるためである
+//     ただし Config.PopupLayoutInWindow（herdr app。#473）で、ポップアップの部品の client が繋いでいれば、分割したペインと同じく、
+//     その画面の全体を窓として決める（窓の大きさは mod が画面の大きさから決め、本体は前もって列数を知らない。元の client のペインの列数で
+//     決めると、同じ窓でも開いたペインの幅で見え方が変わる）。部品の client の画面の大きさが変われば、次の描画で決め直す
 //   - 分割したペイン: そのペインの部品の client の画面の全体が窓である
 //   - カーソルの近くの窓: 出さない
 //
@@ -134,7 +137,7 @@ func (e *Editor) previewShown(f *floatState) bool {
 		return false
 	}
 	switch {
-	case f.pane && f.remote != nil:
+	case f.pane && f.remote != nil, f.center && f.remote != nil && e.cfg.PopupLayoutInWindow:
 		_, _, ok := e.previewRule().Layout(f.remote.r.Width, true)
 		return ok
 	case f.center && !f.screenPending:

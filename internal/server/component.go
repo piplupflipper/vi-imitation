@@ -147,7 +147,8 @@ func (s *Server) openPopupRetry(m mux.Mux, po mux.PopupOptions, open ...func(con
 	herdrApp := m.Kind() == mux.KindHerdrApp
 	for {
 		if herdrApp {
-			s.trace("open", "target", po.Target, "argv", po.Command.Args)
+			// width と height は、mod に頼む窓の大きさの百分率である（#473）。
+			s.trace("open", "target", po.Target, "argv", po.Command.Args, "width", po.Width, "height", po.Height)
 		}
 		started := time.Now()
 		ctx, cancel := context.WithTimeout(s.muxContext(), splitWait(m))
@@ -295,10 +296,19 @@ func (s *Server) traceSplit(ctx context.Context, m mux.Mux, from string) (contex
 // req: FR-335
 func timingKV(tm mux.HerdrAppTiming) []any {
 	ms := func(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
-	return []any{
+	kv := []any{
 		"op", tm.Op, "events", tm.Events, "watch_ms", ms(tm.Watch), "written_ms", ms(tm.Written),
 		"claimed_ms", ms(tm.Claimed), "replied_ms", ms(tm.Replied),
 	}
+	if tm.Terminal != "" {
+		// popup_show で窓に出した端末の番地（component_size の行の terminal と突き合わせる。#473）。
+		kv = append(kv, "terminal", tm.Terminal)
+	}
+	if len(tm.Diag) > 0 {
+		// mod が窓を出したときに集めた、窓の大きさを決めるための材料（#473）。mod の記録はすぐ前半が消えるので、こちらにも残す。
+		kv = append(kv, "diag", tm.Diag)
+	}
+	return kv
 }
 
 // herdrHint は、herdr が同梱のプラグインを知らない（登録していない）ことを表す誤りに、登録の手順を書き足す（基本設計 1.3）。
@@ -338,7 +348,24 @@ func (s *Server) serveComponent(a *acceptor, conn protocol.ServerConn, h protoco
 	default:
 	}
 	t := s.newTerm()
-	t.attach(editor.ClientID(s.nextID.Add(1)), conn, h)
+	id := editor.ClientID(s.nextID.Add(1))
+	if s.herdrPopups != nil && h.Kind == protocol.KindPopup {
+		// herdr app の窓の中の部品の client の桁と行を、調べるための記録に書く（#473。窓の大きさと、中で描く桁と行を突き合わせるため）。
+		// 待たせた client（#459）は、窓に出る前の大きさで繋ぎ、窓に出た後に大きさの変化を知らせる。view は Hello の View（待たせた client では待ちの番号）である。
+		// terminal は、待たせた client の端末の番地で、opened の行の terminal と突き合わせられる（PR #474 の再レビューの推奨 2）。
+		t.onResize = func(w, ht int) {
+			term, _ := s.standbyTerms.Load(h.View)
+			s.trace("component_size", "view", h.View, "client", id, "terminal", term, "cols", w, "rows", ht)
+		}
+		if h.View >= standbyViewBase {
+			end := t.onEnd
+			t.onEnd = func() {
+				end()
+				s.standbyTerms.Delete(h.View)
+			}
+		}
+	}
+	t.attach(id, conn, h)
 	s.track(t)
 	if s.herdrStandby != nil && h.Kind == protocol.KindPopup && s.herdrStandby.offer(h.View, t) {
 		// herdr app の中で前もって起動した部品の client（#459）。部品に繋がずに待たせる。
@@ -351,7 +378,7 @@ func (s *Server) serveComponent(a *acceptor, conn protocol.ServerConn, h protoco
 		if v, ok := s.popupStarted.LoadAndDelete(h.View); ok {
 			ms = msSince(v.(time.Time))
 		}
-		s.trace("component", "view", h.View, "pane", h.Pane, "err", err, "ms", ms)
+		s.trace("component", "view", h.View, "pane", h.Pane, "client", id, "cols", t.width, "rows", t.height, "err", err, "ms", ms)
 	}
 	if err != nil {
 		s.log.Info("部品の client を断った", "kind", h.Kind, "view", h.View, "err", err)

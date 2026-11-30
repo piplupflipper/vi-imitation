@@ -67,6 +67,12 @@ function reset(opts = {}) {
     bodies: new Map(),
     // gone は、無い端末の番地である（hc label が誤りになる）。overlays は、開いている窓の番号である。
     gone: new Set(opts.gone ?? []),
+    // window は、window() の偽物である（#473。大きさを返す、返さない、投げる）。sizes は、端末ごとの桁と行 { cols, rows } で、
+    // hc label と hc get が端末の JSON に入れて返す（本物の hc と同じ。無ければ入れない）。
+    window: opts.window ?? (() => ({ width: 1000, height: 800 })),
+    sizes: new Map(Object.entries(opts.sizes ?? {})),
+    // labelMax は、0 でなければ、hc label の引数の 1 つがこの長さを超えると誤りにする（#473）。
+    labelMax: opts.labelMax ?? 0,
     overlays: new Set(),
     nextOverlay: 1,
     chain: null,
@@ -123,7 +129,7 @@ function fakeHC(args) {
       return JSON.stringify({ terminals });
     }
     case "get":
-      return JSON.stringify({ address: args[1], labels: { ...labelsOf(args[1]) } });
+      return JSON.stringify({ address: args[1], ...H.sizes.get(args[1]), labels: { ...labelsOf(args[1]) } });
     case "label": {
       let after = setLabels(args[1], args.slice(2));
       for (const k of Object.keys(after)) {
@@ -135,7 +141,7 @@ function fakeHC(args) {
         const id = `${c.prefix}${c.next++}`;
         after = setLabels(args[1], [`${REQ}${id}=${JSON.stringify({ id, op: "hello" })}`, `${PENDING}=1`]);
       }
-      return JSON.stringify({ address: args[1], labels: after });
+      return JSON.stringify({ address: args[1], ...H.sizes.get(args[1]), labels: after });
     }
     case "kill":
       return "";
@@ -158,6 +164,11 @@ async function exec(cmd, args, opts = {}) {
     const ms = gen.hcMs + (args[0] === "label" ? (gen.labelMs[args[1]] ?? 0) : 0);
     if (ms > 0) await sleep(ms);
     if (!gen.alive) return new Promise(() => {});
+    if (args[0] === "label" && gen.labelMax > 0 && args.some((a) => a.length > gen.labelMax)) {
+      // ラベルの値が長すぎて書けない hc を真似る（#473。本物の上限は分からない）。
+      await sleep(ONE_WAY_MS);
+      return { code: 1, stdout: "", stderr: "label too long" };
+    }
     if (args[0] === "label" && gen.gone.has(args[1])) {
       await sleep(ONE_WAY_MS);
       return { code: 1, stdout: "", stderr: `no terminal "${args[1]}"` };
@@ -254,7 +265,7 @@ async function setup() {
     props: () => ({}),
     run,
     theme: () => ({}),
-    window: () => ({ width: 1000, height: 800 }),
+    window: () => H.window(),
   };
 }
 
@@ -516,7 +527,8 @@ async function casePopupShow() {
   );
   const open = calls.find((c) => c.args[0] === "openOverlay");
   check("show: 窓に出すのは依頼の端末", open && overlayTerminal(open) === "m1/t9", JSON.stringify(open?.args[1]));
-  check("show: 窓の大きさは画面の百分率", open && open.args[1].width === 900 && open.args[1].height === 640, JSON.stringify(open?.args[1]));
+  // window() が大きさを返しても、実物の値を記録で確かめるまでは使わず、固定の大きさで開く（#473 の PR #474 のレビューの必須 1）。
+  check("show: 窓の大きさは固定の 960 × 600", open && open.args[1].width === 960 && open.args[1].height === 600, JSON.stringify(open?.args[1]));
   check("show: 窓の端末にラベルを付ける", labelsOf("t9")["vi-imitation.popup"] === "p1", JSON.stringify(labelsOf("t9")));
   // 窓が開いている間の次の popup_show は busy（窓は増やさない）。
   ask("t1", "p2", { op: "popup_show", terminal: "m1/t8" });
@@ -798,6 +810,129 @@ async function caseLateWakeWhileScanClaims() {
   H.eventDelay = 0;
 }
 
+// endWindow は、窓の端末 term の中のコマンドが終わったものとして（印のラベルを消す）、mod が窓を閉じるまで待つ。
+async function endWindow(term) {
+  setLabels(term, ["vi-imitation.popup="]);
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline && H.overlays.size > 0) await sleep(10);
+  // 窓を閉じた探索の残り（hc ls）と記録の書き出しを終えてから、次の依頼を書く（次の依頼の呼び出しの列に混ぜない）。
+  await sleep(400);
+  return H.overlays.size === 0;
+}
+
+// showOnce は、t1 から窓の端末 term を popup_show で出し（幅 90%、高さ 80%）、openOverlay の引数と、依頼から結果までの呼び出しの名前を返す。
+async function showOnce(id, term) {
+  const t0 = ask("t1", id, { op: "popup_show", terminal: `m1/${term}`, width: 90, height: 80 });
+  const t1 = await waitReply("t1", id, 3000);
+  if (t1 === null) return null;
+  const calls = modCalls(t0, H.replies.get(id) ?? t1);
+  const open = calls.find((c) => c.args[0] === "openOverlay");
+  return { spec: open?.args[1], names: calls.map(callName), body: H.bodies.get(id) };
+}
+
+const SHOW_ORDER = ["hc label t1 vi-imitation.claim.", "openOverlay", "hc label ", "hc label t1 vi-imitation.res."];
+const inOrder = (names) => names.length === SHOW_ORDER.length && names.every((n, i) => n.startsWith(SHOW_ORDER[i]));
+
+// 18. 窓の大きさの材料（#473）。window() が大きさを返す、返さない（空のもの）、null を返す、投げる、のどれでも、窓は固定の 960 × 600 で開き、
+//     依頼から結果までの呼び出しは 4 つのまま（材料のために hc を打たない）。結果の diag に、窓の画素、依頼の百分率、window() の値の形か誤り、
+//     元の端末の桁と行（引き受けの hc label）、桁と行の分かるペインの端末、窓を出した直後の窓の端末の桁と行（窓の端末の hc label）が入る。
+//     mod の記録にも、kind が diag の行で同じものを書く。2 つ目の窓では、前に依頼を書いた別のペイン（t2）の桁と行も入る。
+async function caseDiag() {
+  for (const [what, window] of [
+    ["大きさ", () => ({ size: { width: 1200, height: 900 }, visible: true })],
+    ["空", () => ({ buttons: false, visible: true })],
+    ["null", () => null],
+    [
+      "投げる",
+      () => {
+        throw new Error("no window");
+      },
+    ],
+  ]) {
+    reset({ traceOn: true, window, sizes: { t1: { cols: 238, rows: 68 }, t2: { cols: 116, rows: 68 }, t9: { cols: 116, rows: 30 } } });
+    await start();
+    await sleep(300);
+    const first = await showOnce("p1", "t9");
+    check(`diag ${what}: 窓は固定の大きさ`, first && first.spec?.width === 960 && first.spec?.height === 600, JSON.stringify(first?.spec));
+    check(`diag ${what}: 材料のために hc を足さない`, first && inOrder(first.names), JSON.stringify(first?.names));
+    const d = first?.body?.diag;
+    const winOk = what === "投げる" ? d?.win?.error === "no window" : JSON.stringify(d?.win) === JSON.stringify(window());
+    check(`diag ${what}: window() の値の形か誤り`, winOk, JSON.stringify(d?.win));
+    check(
+      `diag ${what}: 画素、百分率、元の端末と窓の端末の桁と行`,
+      d?.px?.w === 960 && d?.px?.h === 600 && d?.pct?.w === 90 && d?.pct?.h === 80 && d?.src?.c === 238 && d?.src?.r === 68 && d?.win0?.c === 116 && d?.win0?.r === 30,
+      JSON.stringify(d),
+    );
+    check(`diag ${what}: panes() の項目の数と形`, d?.panes?.n === 3 && d?.panes?.first?.terminal === "m1/t1", JSON.stringify(d?.panes));
+    await sleep(200);
+    const lines = H.traceLines.map((s) => JSON.parse(s)).filter((l) => l.kind === "diag");
+    check(`diag ${what}: mod の記録に diag の行がある`, lines.length === 1 && lines[0].result?.win0?.c === 116, JSON.stringify(lines));
+    if (what !== "大きさ") continue;
+    // 別のペイン t2 から依頼を書いた後の窓には、t2 の桁と行も入る。
+    check(`diag ${what}: 窓を閉じる`, await endWindow("t9"), "3 秒待っても閉じない");
+    ask("t2", "h2", { op: "hello" });
+    await waitReply("t2", "h2", 3000);
+    await sleep(300);
+    const second = await showOnce("p2", "t9");
+    const tab = second?.body?.diag?.tab ?? [];
+    check(
+      `diag ${what}: 桁と行の分かるペインの端末`,
+      tab.some((x) => x.t === "m1/t1" && x.c === 238) && tab.some((x) => x.t === "m1/t2" && x.c === 116 && x.r === 68),
+      JSON.stringify(tab),
+    );
+  }
+}
+
+
+// 19. 材料を集める処理がどこで投げても、窓は開き、結果も返る（PR #474 の再レビューの必須 1）。
+//     panes() の最初の項目を、terminal の getter が投げるものと、キーの列挙（ownKeys）が投げる Proxy にする。材料は { error } になる。
+async function caseDiagThrows() {
+  const getter = {
+    id: "p1",
+    get terminal() {
+      throw new Error("getter");
+    },
+  };
+  const proxy = new Proxy(
+    { id: "p1", terminal: "m1/t1" },
+    {
+      ownKeys() {
+        throw new Error("ownKeys");
+      },
+    },
+  );
+  for (const [what, item] of [
+    ["getter", getter],
+    ["Proxy", proxy],
+  ]) {
+    reset({ sizes: { t1: { cols: 238, rows: 68 }, t9: { cols: 116, rows: 30 } } });
+    await start();
+    await sleep(300);
+    const normal = H.panes;
+    H.panes = [item, ...normal.slice(1)];
+    const r = await showOnce("p1", "t9");
+    H.panes = normal;
+    check(`throws ${what}: 窓を開く`, r && r.spec?.width === 960 && r.spec?.height === 600, JSON.stringify(r?.names));
+    check(`throws ${what}: 結果は誤りの無い窓の端末`, r && !r.body?.error && r.body?.terminal === "t9", JSON.stringify(r?.body));
+    check(`throws ${what}: 材料は誤りの文言`, r && r.body?.diag?.error === what.replace("Proxy", "ownKeys"), JSON.stringify(r?.body?.diag));
+  }
+}
+
+// 20. 材料で結果のラベルが長くなって hc label が失敗したら、材料を外して 1 回だけ書き直し、結果を返す（PR #474 の再レビューの推奨 1）。
+async function caseDiagLabelTooLong() {
+  reset({ labelMax: 200, sizes: { t1: { cols: 238, rows: 68 }, t9: { cols: 116, rows: 30 } } });
+  await start();
+  await sleep(300);
+  const t0 = ask("t1", "p1", { op: "popup_show", terminal: "m1/t9", width: 90, height: 80 });
+  const t1 = await waitReply("t1", "p1", 3000);
+  const body = H.bodies.get("p1");
+  check("long: 結果が返る", t1 !== null && !body?.error && body?.terminal === "t9", JSON.stringify(body));
+  check("long: 材料は書けなかった印", typeof body?.diag?.error === "string" && body.diag.error.startsWith("result label failed"), JSON.stringify(body?.diag));
+  if (t1 === null) return;
+  const results = hcCalls(t0, t1, (a) => a[0] === "label" && a.some((x) => x.startsWith(`${RES}p1=`)));
+  check("long: 結果の hc label は 2 回（失敗と書き直し）", results.length === 2, `${results.length} 回`);
+}
+
 await setup();
 for (const c of [
   caseNoScanWhileWoken,
@@ -817,6 +952,9 @@ for (const c of [
   casePopupShowScanRace,
   caseLateWakeWhileScanClaims,
   caseForcedScanSkipsServing,
+  caseDiag,
+  caseDiagThrows,
+  caseDiagLabelTooLong,
 ]) {
   try {
     await c();

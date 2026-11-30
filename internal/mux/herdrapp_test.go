@@ -2,6 +2,7 @@ package mux
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -588,6 +589,39 @@ func TestHerdrAppAskEvents(t *testing.T) {
 	}
 	if labels := hc.Labels(t, "t7"); len(labels) != 0 {
 		t.Errorf("終わった後のラベル = %v, want なし", labels)
+	}
+}
+
+// mod が結果に書いた窓の大きさの材料（diag）を、HerdrAppTiming の Diag にそのまま写す。herdrAppDiagMax を超えれば写さず、超えたことを書く。
+// 依頼の terminal も Terminal に書く（#473）。
+func TestHerdrAppAskDiag(t *testing.T) {
+	a, hc := newHerdrApp(t)
+	var mu sync.Mutex
+	diag := json.RawMessage(`{"win0":{"c":116,"r":30}}`)
+	hc.ServeMod(t, func(string, muxtest.Request) muxtest.Reply {
+		mu.Lock()
+		defer mu.Unlock()
+		return muxtest.Reply{Diag: diag}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var tm HerdrAppTiming
+	if err := a.FocusPane(WithHerdrAppTiming(ctx, &tm), "t7", "t3"); err != nil {
+		t.Fatalf("FocusPane = %v", err)
+	}
+	if string(tm.Diag) != string(diag) || tm.Terminal != "t3" {
+		t.Errorf("Diag = %s、Terminal = %q, want %s と t3", tm.Diag, tm.Terminal, diag)
+	}
+
+	mu.Lock()
+	diag = json.RawMessage(`{"x":"` + strings.Repeat("a", herdrAppDiagMax) + `"}`)
+	mu.Unlock()
+	tm = HerdrAppTiming{}
+	if err := a.FocusPane(WithHerdrAppTiming(ctx, &tm), "t7", "t3"); err != nil {
+		t.Fatalf("FocusPane（長い diag）= %v", err)
+	}
+	if !strings.Contains(string(tm.Diag), "diag too long") {
+		t.Errorf("Diag（長い）= %.80s, want 超えたことを表す誤り", tm.Diag)
 	}
 }
 

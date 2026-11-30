@@ -138,7 +138,13 @@ type herdrAppReply struct {
 	Busy bool `json:"busy,omitempty"`
 	// Ops は、hello の答えで、mod の知っている操作である。
 	Ops []string `json:"ops,omitempty"`
+	// Diag は、popup と popup_show で、mod が窓を出したときに集めた、窓の大きさを決めるための材料（window() の値の形、元の端末と窓の端末の
+	// 桁と行など。#473）である。本体は読まずに、調べるための記録に写す（HerdrAppTiming.Diag）。
+	Diag json.RawMessage `json:"diag,omitempty"`
 }
+
+// herdrAppDiagMax は、HerdrAppTiming.Diag に写す材料の長さの上限（バイト）である。超えたら写さない（記録の 1 行を長くしすぎない）。
+const herdrAppDiagMax = 4096
 
 // herdrAppUnknownOp は、mod が知らない操作の依頼に書き返す誤りの前置きである（herdr-app-mod/main.js の handle）。
 const herdrAppUnknownOp = "unknown op "
@@ -500,7 +506,7 @@ func (a *HerdrApp) ask(ctx context.Context, target string, req herdrAppRequest) 
 		interval = herdrAppWatchPoll
 	}
 	if tm != nil {
-		tm.Op, tm.Events, tm.Watch = req.Op, w != nil, time.Since(begun)
+		tm.Op, tm.Events, tm.Watch, tm.Terminal = req.Op, w != nil, time.Since(begun), req.Terminal
 	}
 	if _, err := a.run(ctx, "label", target, reqKey+"="+string(b), HerdrAppPendingLabel+"=1"); err != nil {
 		return herdrAppReply{}, err
@@ -570,6 +576,13 @@ func (a *HerdrApp) ask(ctx context.Context, target string, req herdrAppRequest) 
 		if err := json.Unmarshal([]byte(v), &rep); err != nil {
 			return herdrAppReply{}, fmt.Errorf("mux: invalid reply from the herdr app mod: %w", err)
 		}
+		if tm != nil && len(rep.Diag) > 0 {
+			tm.Diag = rep.Diag
+			if len(rep.Diag) > herdrAppDiagMax {
+				// 写さなかったことを記録に残す（記録に材料が無い理由が分かるように。PR #474 の再レビューの推奨 1）。
+				tm.Diag = json.RawMessage(fmt.Sprintf(`{"error":"diag too long (%d bytes)"}`, len(rep.Diag)))
+			}
+		}
 		if rep.Error != "" {
 			return rep, fmt.Errorf("herdr app %s: %s", req.Op, rep.Error)
 		}
@@ -596,6 +609,11 @@ type HerdrAppTiming struct {
 	// Watch は hc events を待ち始めるまで、Written は依頼を書き終えるまで、Claimed は mod の引き受けの印か結果を見るまで、
 	// Replied は結果を読むまでの長さである。見なかった段は 0 である。
 	Watch, Written, Claimed, Replied time.Duration
+	// Diag は、結果に mod が書いた窓の大きさの材料（herdrAppReply.Diag。#473）である。無ければ nil で、herdrAppDiagMax を超えれば
+	// 写さずに、超えたことを表す { error } にする。
+	Diag json.RawMessage
+	// Terminal は、依頼の terminal（popup_show で窓に出す端末の番地）である。記録の opened の行と component_size の行を突き合わせるのに使う（#473）。
+	Terminal string
 }
 
 type herdrAppTimingKey struct{}

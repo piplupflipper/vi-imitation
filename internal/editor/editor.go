@@ -244,6 +244,13 @@ type Config struct {
 	// OpenPopup が誤りを返したとき、成功の後 PopupAwaitTimeout までに部品の client が繋がないときは、画面の中に描く。
 	// false なら（tmux、herdr）、繋ぐまでは画面の中に描く。
 	PopupAwaitRemote bool
+	// PopupLayoutInWindow は、中央のポップアップのプレビュー（FR-149）を出すかを、ポップアップの部品の client の端末（窓）の実際の列数で決めることを表す
+	// （herdr app。#473）。窓の大きさは mod が herdr app の画面の大きさから決め、本体は画面の列数を前もって知る口を持たないため、
+	// 元の client のペインの列数で決めると、同じ大きさの窓でも、割った狭いペインから開いたときだけプレビューが出なかった。
+	// true なら、プレビューの欄を持つ部品は常に PopupOptions.Width を preview.windowWidthPercent にして開かせ、部品の client が繋いだ後は、
+	// その画面の全体を窓として（分割したペインの部品と同じ規則で）出すかを決める。窓の大きさが変われば決め直す。
+	// false なら（tmux、herdr）、PopupScreenWidth の列数（得られなければ元の client の画面の幅）で決める。
+	PopupLayoutInWindow bool
 	// PopupAwaitTimeout は、PopupAwaitRemote のときに、OpenPopup が成功してから部品の client が繋ぐのを待つ上限である。
 	// 0 なら DefaultPopupAwaitTimeout である。
 	PopupAwaitTimeout time.Duration
