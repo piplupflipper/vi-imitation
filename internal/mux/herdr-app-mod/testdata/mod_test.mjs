@@ -6,7 +6,10 @@
 //
 // 偽の herdr:
 //   - 別のマシン m1 を 1 つ持つ（machines()）。このコンピューター（on が null）の exec は誤りにする（hc が無い Windows に当たる）
-//   - exec は、行きと戻りにそれぞれ ONE_WAY_MS かかる（SSH 越しの hc を真似る）。hc の呼び出しは、行きの後に記録して処理する
+//   - exec は、行きと戻りにそれぞれ ONE_WAY_MS かかる（SSH 越しの hc を真似る）。hc の呼び出しは、行きの後に記録して処理する。
+//     記録の t は行きの後の時刻、start は exec が呼ばれた時刻である。hcMs を与えると、hc は行きの後に hcMs かけて処理し、
+//     処理の終わりの様子で答える（ls は終わりのときのラベルで探し、label は終わりのときに書く。#469）。labelMs は、端末ごとに hc label に足す長さである
+//   - sh -c の記録の書き出し（herdr-app-mod.log への追記）は、traceMs だけ余計にかかり、calls に args が ["trace-write"] として記録される
 //   - hc は、m1 の端末のラベルを持つ（ls --label、get、label。label は書いた後の端末を返す。kill は何もしない）
 //   - sh -c の WAKE_SCRIPT（hc events を含む）は、依頼の印（vi-imitation.pending=1）を持つか持っていた端末のラベルが変わるまで待ち、
 //     1 と変化の行（本物の hc events と同じ形）を返す。events が false なら 2 を返す（hc events が無い）
@@ -52,6 +55,10 @@ function reset(opts = {}) {
     traceOn: opts.traceOn ?? false,
     traceLines: [],
     runDelay: opts.runDelay ?? {},
+    hcMs: opts.hcMs ?? 0,
+    traceMs: opts.traceMs ?? 0,
+    // labelMs は、端末ごとの、hc label に余計にかかる長さである。
+    labelMs: opts.labelMs ?? {},
     // replies は、依頼の番号ごとの、結果が初めて書かれた時刻である。bodies は、waitReply が読んだ結果（JSON を解いたもの）である。
     replies: new Map(),
     bodies: new Map(),
@@ -137,12 +144,16 @@ function fakeHC(args) {
 async function exec(cmd, args, opts = {}) {
   const gen = H;
   const on = opts.on ?? null;
+  const start = now();
   await sleep(ONE_WAY_MS);
   if (!gen.alive) return new Promise(() => {});
   if (on == null) throw new Error("no hc on this computer");
   let stdout = "";
   if (cmd === "hc") {
-    gen.calls.push({ t: now(), on, args });
+    gen.calls.push({ t: now(), start, on, args });
+    const ms = gen.hcMs + (args[0] === "label" ? (gen.labelMs[args[1]] ?? 0) : 0);
+    if (ms > 0) await sleep(ms);
+    if (!gen.alive) return new Promise(() => {});
     if (args[0] === "label" && gen.gone.has(args[1])) {
       await sleep(ONE_WAY_MS);
       return { code: 1, stdout: "", stderr: `no terminal "${args[1]}"` };
@@ -161,6 +172,8 @@ async function exec(cmd, args, opts = {}) {
     } else if (script.includes("herdr-app-mod.debug ] && echo 1")) {
       stdout = gen.traceOn ? "1\n" : "";
     } else if (script.includes("herdr-app-mod.log")) {
+      gen.calls.push({ t: now(), start, on, args: ["trace-write"] });
+      if (gen.traceMs > 0) await sleep(gen.traceMs);
       gen.traceLines.push(...args.slice(3));
     }
   } else if (cmd === "sleep") {
@@ -213,7 +226,7 @@ async function setup() {
   const src = await readFile(mainPath, "utf8");
   const old = src
     .replace(`"popup", "popup_show", "popup_close"`, `"popup", "popup_close"`)
-    .replace(/\n {6}case "popup_show":\n {8}return await showPopup\(on, address, req\);/, "");
+    .replace(/\n {6}case "popup_show":\n {8}return await showPopup\(on, address, req(, cur)?\);/, "");
   if (old === src || old.includes(`case "popup_show"`) || old.includes(`"popup_show", "popup_close"`)) {
     throw new Error("main.js から popup_show を外せない（形が変わった）");
   }
@@ -593,6 +606,125 @@ async function casePopupShowOldMod() {
   check("old: 古い mod は窓を開かない", H.calls.filter((c) => c.args[0] === "openOverlay").length === 0, "窓を開いた");
 }
 
+// claimsOf は、依頼 id の引き受けの印を書く hc label の呼び出しを返す（結果の hc label が印を消すものは除く）。
+function claimsOf(id) {
+  const k = `${CLAIM}${id}=`;
+  return H.calls.filter((c) => c.on === "m1" && c.args[0] === "label" && c.args.slice(2).some((kv) => kv.startsWith(k) && kv.length > k.length));
+}
+
+// 12. 探索の hc ls が動いている間に依頼の知らせが届いても、引き受けの hc label は探索の終わりを待たずに始まる（#469）。
+//     hc の処理に 80 ms かける。1 往復（行き、処理、戻り）は 120 ms で、引き受けの始まりが知らせ（依頼を書いた時刻）から 1 往復より前であることを見る。
+//     探索の hc ls は処理の終わりのラベルで答えるので、探索もこの依頼を見つける。引き受けは 1 回だけである。
+async function caseClaimNotBehindScan() {
+  const hcMs = 80;
+  reset({ hcMs });
+  await start();
+  await sleep(600); // 最初の探索を終え、待ちを始める。次の探索は 2 秒ごと
+  const from = now();
+  const deadline = Date.now() + 4000;
+  let ls = null;
+  while (Date.now() < deadline) {
+    ls = H.calls.find((c) => c.on === "m1" && c.args[0] === "ls" && c.args[3] === `${PENDING}=1` && c.t >= from);
+    if (ls) break;
+    await sleep(1);
+  }
+  check("claim: 探索の hc ls が始まる", ls, "4 秒待っても探索が無い");
+  if (!ls) return;
+  const t0 = ask("t1", "a1", { op: "hello" });
+  const t1 = await waitReply("t1", "a1", 3000);
+  check("claim: 結果が返る", t1 !== null && !H.bodies.get("a1")?.error, JSON.stringify(H.bodies.get("a1")));
+  await sleep(400); // 探索の残りと、処理の後の探索を終える
+  const claims = claimsOf("a1");
+  check("claim: 探索と知らせが同じ依頼を二重に引き受けない（引き受けの hc label は 1 回）", claims.length === 1, `${claims.length} 回`);
+  if (claims.length === 0) return;
+  const rtt = 2 * ONE_WAY_MS + hcMs;
+  const d = claims[0].start - t0;
+  console.log(`info claim: 知らせから引き受けの hc label の始まりまで ${d} ms（1 往復は ${rtt} ms）`);
+  check("claim: 引き受けの始まりは知らせから 1 往復より前", d < rtt, `${d} ms`);
+}
+
+// 13. hc events で待てる間は、依頼の後も探索の間隔を 2 秒のままにする（処理の後の 1 回の探索を除く）。待てなければ 500 ms ごとに探す（#469）。
+async function caseIdleWhileEvents() {
+  const pendingLs = (from, to) => hcCalls(from, to, (a) => a[0] === "ls" && a[3] === `${PENDING}=1`);
+  reset();
+  await start();
+  await sleep(300);
+  ask("t1", "a1", { op: "hello" });
+  const t1 = await waitReply("t1", "a1", 3000);
+  check("idle: 結果が返る", t1 !== null, "3 秒待っても結果が無い");
+  await sleep(300); // 処理の後の探索を終える
+  const from = now();
+  await sleep(1500);
+  const ls = pendingLs(from, now());
+  check("idle: 知らせで待てる間は、依頼の後も探索の間隔を縮めない", ls.length <= 1, `1.5 秒に ${ls.length} 回`);
+
+  reset({ events: false });
+  await start();
+  await sleep(300);
+  ask("t1", "a1", { op: "hello" });
+  const t2 = await waitReply("t1", "a1", 3500);
+  check("idle: 待てなくても探索で結果が返る", t2 !== null, "3.5 秒待っても結果が無い");
+  const from2 = now();
+  await sleep(1500);
+  const ls2 = pendingLs(from2, now());
+  check("idle: 知らせで待てなければ、依頼の後は短い間隔で探す", ls2.length >= 2, `1.5 秒に ${ls2.length} 回`);
+}
+
+// 14. 記録の書き出しを、知らせの処理の後に待たない。待つと、書き出しの間に書かれた次の依頼に知らせで気づけない（#469）。
+//     書き出しに 100 ms かける。前の結果を読んだ 60 ms 後に次の依頼を書き、引き受けの始まりが 1 往復より前であることを見る。
+async function caseTraceFlushNotWaited() {
+  const hcMs = 80;
+  reset({ traceOn: true, traceMs: 100, hcMs });
+  await start();
+  await sleep(600);
+  ask("t1", "a1", { op: "hello" });
+  const r1 = await waitReply("t1", "a1", 3000);
+  check("flush: 前の依頼の結果が返る", r1 !== null, "3 秒待っても結果が無い");
+  if (r1 === null) return;
+  await sleep(60);
+  const t0 = ask("t1", "a2", { op: "hello" });
+  const r2 = await waitReply("t1", "a2", 3000);
+  check("flush: 次の依頼の結果が返る", r2 !== null, "3 秒待っても結果が無い");
+  const claims = claimsOf("a2");
+  if (claims.length === 0) return;
+  const rtt = 2 * ONE_WAY_MS + hcMs;
+  const d = claims[0].start - t0;
+  console.log(`info flush: 次の依頼を書いてから引き受けの hc label の始まりまで ${d} ms（1 往復は ${rtt} ms）`);
+  check("flush: 書き出しを待たずに、次の依頼に知らせで気づく", d < rtt, `${d} ms`);
+  await sleep(300);
+  check("flush: 記録は書き出される", H.traceLines.some((s) => JSON.parse(s).kind === "req"), `${H.traceLines.length} 行`);
+  const lines = H.traceLines.map((s) => JSON.parse(s));
+  const hc = lines.find((l) => l.kind === "hc" && l.name === "label");
+  check("flush: hc の行に呼び出しの始めの時刻と長さがある", hc && typeof hc.start === "string" && hc.ms >= hcMs, JSON.stringify(hc));
+  const served = lines.find((l) => l.kind === "wake" && l.name === "served");
+  check(
+    "flush: 知らせの処理の行に待った長さと処理の長さがある",
+    served && typeof served.result?.waited_ms === "number" && typeof served.result?.ms === "number",
+    JSON.stringify(served),
+  );
+  const scan = lines.find((l) => l.kind === "scan");
+  check("flush: 探索の行に長さとマシンごとの hc ls の長さがある", scan && typeof scan.result?.ms === "number" && typeof scan.result?.ls_ms?.m1 === "number", JSON.stringify(scan));
+}
+
+// 15. popup_show の窓を出してから窓の端末にラベルを付け終えるまでに、並んで動く探索が窓を閉じない（#469 で番を外した後の守り）。
+//     窓の端末のラベルに 700 ms かけ、最後に終えた探索を古くして、知らせの処理の間にも探索を走らせる。
+async function casePopupShowScanRace() {
+  reset({ labelMs: { t9: 700 } });
+  const m = await start();
+  await sleep(300);
+  m.lastFull = 0;
+  const t0 = ask("t1", "p1", { op: "popup_show", terminal: "t9" });
+  const t1 = await waitReply("t1", "p1", 3000);
+  const body = H.bodies.get("p1");
+  check("race: 結果は誤りの無い窓の端末", t1 !== null && body && !body.error && body.terminal === "t9", JSON.stringify(body));
+  if (t1 === null) return;
+  const open = H.calls.find((c) => c.args[0] === "openOverlay");
+  const label = H.calls.find((c) => c.on === "m1" && c.args[0] === "label" && c.args[1] === "t9");
+  const raced = open && label ? hcCalls(open.t, label.t + 700, (a) => a[0] === "ls") : [];
+  check("race: 窓を開く途中に探索が並んで動く", raced.length > 0, JSON.stringify(modCalls(t0, t1).map(callName)));
+  check("race: 窓を閉じない", H.overlays.size === 1 && !H.calls.some((c) => c.args[0] === "closeOverlay"), JSON.stringify(modCalls(t0, now()).map(callName)));
+}
+
 await setup();
 for (const c of [
   caseNoScanWhileWoken,
@@ -606,6 +738,10 @@ for (const c of [
   casePopupShowGone,
   casePopupShowPaths,
   casePopupShowOldMod,
+  caseClaimNotBehindScan,
+  caseIdleWhileEvents,
+  caseTraceFlushNotWaited,
+  casePopupShowScanRace,
 ]) {
   try {
     await c();

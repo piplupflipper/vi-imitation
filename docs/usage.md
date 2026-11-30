@@ -2245,6 +2245,10 @@ mod は 30 秒以内に目印に気づき、それから後、herdr app の命�
 同じ目印があるときは、vi-imitation の server も、繋いだ client のペイン、mod への問いの答え、ポップアップを開くかの判断と結果を、同じディレクトリの `herdr-app-server.log` に追記する（1 MB を超えると `herdr-app-server.log.1` に移す）。
 mod に頼んだ操作の各段の長さ（ミリ秒）は、server の記録の `opened`（ポップアップ）と `split`（ペインの分割）の行の `written_ms`（依頼を書き終えるまで）、`claimed_ms`（mod が引き受けるまで）、`replied_ms`（結果を読むまで）に入る。
 mod の記録では、`kind` が `wake` の行が依頼の印の変化を待った結果（`name` が `1` なら変化に気づいた）、`kind` が `req` の行の `result.ms` が依頼を引き受けてから結果を書き終えるまでの長さである。
+`kind` が `wake` で `name` が `served` の行は、変化の知らせで依頼を処理したことを表し、`result.waited_ms` が知らせを受けてから処理を始めるまで、`result.ms` が処理の長さである。
+`kind` が `scan` の行は定期の探索 1 回で、`result.ms` がその長さ、`result.ls_ms` がマシンごとの依頼を探す `hc ls` の長さ（このコンピューターは `""`）である。
+`hc` と `run` の行の `time` は呼び出しが終わった時刻で、`start` が始めた時刻、`ms` が長さである。
+引き受けの印を書く行は、`kind` が `hc`、`name` が `label` で、引数に `vi-imitation.claim.<番号>=` と空でない値を持つ行である。その `op` が `wake` なら知らせで、`scan` なら探索で引き受けた。
 待たせたプロセスで開いたときの、開き始めてからの長さ（ミリ秒）は、server の記録の `warm_attached`（部品に繋いだ）と `warm_opened`（mod が窓に出したと答えた）の行の `ms` に入る。
 調べ終えたら目印のファイルを消す（30 秒以内に書かなくなる）。
 記録は本人だけが読める権限で作るが、ファイルのパスやコマンドの引数が入るので、そのまま外へ貼らない。
