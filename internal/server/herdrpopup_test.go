@@ -43,6 +43,8 @@ type fakeWindows struct {
 	shown string
 	// showErr は、空でなければ、popup_show にこの誤りを返す。
 	showErr string
+	// showDiag は、popup_show の結果に書く窓の大きさの材料である（#473）。
+	showDiag json.RawMessage
 	// screens は、部品の client が受けた画面を送る。
 	screens chan string
 	// comp は、開いている部品の client の接続である。
@@ -81,7 +83,7 @@ func (w *fakeWindows) handle(_ string, req muxtest.Request) muxtest.Reply {
 		}
 		w.open = true
 		w.shown = req.Terminal
-		return muxtest.Reply{}
+		return muxtest.Reply{Diag: w.showDiag}
 	case "popup":
 		w.mu.Lock()
 		if w.open {

@@ -178,6 +178,8 @@ type Reply struct {
 	Focused    bool     `json:"focused,omitempty"`
 	Busy       bool     `json:"busy,omitempty"`
 	Ops        []string `json:"ops,omitempty"`
+	// Diag は、mod が popup と popup_show の結果に書く窓の大きさの材料である（#473）。
+	Diag json.RawMessage `json:"diag,omitempty"`
 }
 
 // ServeMod は、mod の依頼の処理を真似た偽の係を、テストが終わるまで別の goroutine で動かす。

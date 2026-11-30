@@ -520,7 +520,8 @@ async function casePopupShow() {
   );
   const open = calls.find((c) => c.args[0] === "openOverlay");
   check("show: 窓に出すのは依頼の端末", open && overlayTerminal(open) === "m1/t9", JSON.stringify(open?.args[1]));
-  check("show: 窓の大きさは画面の百分率", open && open.args[1].width === 900 && open.args[1].height === 640, JSON.stringify(open?.args[1]));
+  // window() が大きさを返しても、実物の値を記録で確かめるまでは使わず、固定の大きさで開く（#473 の PR #474 のレビューの必須 1）。
+  check("show: 窓の大きさは固定の 960 × 600", open && open.args[1].width === 960 && open.args[1].height === 600, JSON.stringify(open?.args[1]));
   check("show: 窓の端末にラベルを付ける", labelsOf("t9")["vi-imitation.popup"] === "p1", JSON.stringify(labelsOf("t9")));
   // 窓が開いている間の次の popup_show は busy（窓は増やさない）。
   ask("t1", "p2", { op: "popup_show", terminal: "m1/t8" });
@@ -825,94 +826,56 @@ async function showOnce(id, term) {
 const SHOW_ORDER = ["hc label t1 vi-imitation.claim.", "openOverlay", "hc label ", "hc label t1 vi-imitation.res."];
 const inOrder = (names) => names.length === SHOW_ORDER.length && names.every((n, i) => n.startsWith(SHOW_ORDER[i]));
 
-// overlayDetails は、記録の openOverlay の行の detail（窓の大きさを決めた材料）を、書かれた順に返す。
-function overlayDetails() {
-  return H.traceLines.map((s) => JSON.parse(s)).filter((l) => l.kind === "overlay" && l.name === "openOverlay").map((l) => l.detail);
-}
-
-// 18. window() から画面の大きさを読めないとき（#473）。最初の窓は固定の 960 × 600 で開き、窓を出した後の窓の端末の hc label の桁と行から
-//     1 桁と 1 行の画素を覚える。次の窓は、ペインの端末（引き受けの hc label が返す t1 の 238 × 68）とその画素から見積もった画面の百分率で開く。
-//     見積もりのために hc を打たない（依頼から結果までの呼び出しは、window() が大きさを返すときと同じ 4 つ）。
-//     window() が大きさを返さない（空のもの）、null を返す、投げる、の 3 つで同じに動く。
-async function caseSizeEstimate() {
-  const cw = 960 / 116;
-  const ch = (600 - 26) / 30;
-  const screen = { width: Math.round(238 * cw), height: Math.round(68 * ch) };
-  const want = { width: Math.round(screen.width * 0.9), height: Math.round(screen.height * 0.8) };
+// 18. 窓の大きさの材料（#473）。window() が大きさを返す、返さない（空のもの）、null を返す、投げる、のどれでも、窓は固定の 960 × 600 で開き、
+//     依頼から結果までの呼び出しは 4 つのまま（材料のために hc を打たない）。結果の diag に、窓の画素、依頼の百分率、window() の値の形か誤り、
+//     元の端末の桁と行（引き受けの hc label）、桁と行の分かるペインの端末、窓を出した直後の窓の端末の桁と行（窓の端末の hc label）が入る。
+//     mod の記録にも、kind が diag の行で同じものを書く。2 つ目の窓では、前に依頼を書いた別のペイン（t2）の桁と行も入る。
+async function caseDiag() {
   for (const [what, window] of [
+    ["大きさ", () => ({ size: { width: 1200, height: 900 }, visible: true })],
     ["空", () => ({ buttons: false, visible: true })],
     ["null", () => null],
-    ["投げる", () => {
-      throw new Error("no window");
-    }],
+    [
+      "投げる",
+      () => {
+        throw new Error("no window");
+      },
+    ],
   ]) {
-    reset({ traceOn: true, window, sizes: { t1: { cols: 238, rows: 68 }, t9: { cols: 116, rows: 30 }, t8: { cols: 214, rows: 53 } } });
+    reset({ traceOn: true, window, sizes: { t1: { cols: 238, rows: 68 }, t2: { cols: 116, rows: 68 }, t9: { cols: 116, rows: 30 } } });
     await start();
     await sleep(300);
     const first = await showOnce("p1", "t9");
-    check(`estimate ${what}: 最初の窓は固定の大きさ`, first && first.spec?.width === 960 && first.spec?.height === 600, JSON.stringify(first?.spec));
-    check(`estimate ${what}: 最初の窓の呼び出しの順`, first && inOrder(first.names), JSON.stringify(first?.names));
-    check(`estimate ${what}: 窓を閉じる`, await endWindow("t9"), "3 秒待っても閉じない");
-    const second = await showOnce("p2", "t8");
+    check(`diag ${what}: 窓は固定の大きさ`, first && first.spec?.width === 960 && first.spec?.height === 600, JSON.stringify(first?.spec));
+    check(`diag ${what}: 材料のために hc を足さない`, first && inOrder(first.names), JSON.stringify(first?.names));
+    const d = first?.body?.diag;
+    const winOk = what === "投げる" ? d?.win?.error === "no window" : JSON.stringify(d?.win) === JSON.stringify(window());
+    check(`diag ${what}: window() の値の形か誤り`, winOk, JSON.stringify(d?.win));
     check(
-      `estimate ${what}: 次の窓は見積もった画面の百分率`,
-      second && second.spec?.width === want.width && second.spec?.height === want.height,
-      `${JSON.stringify(second?.spec && { width: second.spec.width, height: second.spec.height })}、want ${JSON.stringify(want)}`,
+      `diag ${what}: 画素、百分率、元の端末と窓の端末の桁と行`,
+      d?.px?.w === 960 && d?.px?.h === 600 && d?.pct?.w === 90 && d?.pct?.h === 80 && d?.src?.c === 238 && d?.src?.r === 68 && d?.win0?.c === 116 && d?.win0?.r === 30,
+      JSON.stringify(d),
     );
-    check(`estimate ${what}: 見積もっても hc を足さない`, second && inOrder(second.names), JSON.stringify(second?.names));
+    check(`diag ${what}: panes() の項目の数と形`, d?.panes?.n === 3 && d?.panes?.first?.terminal === "m1/t1", JSON.stringify(d?.panes));
     await sleep(200);
-    const ds = overlayDetails();
-    const d1 = ds[0];
-    const d2 = ds[1];
+    const lines = H.traceLines.map((s) => JSON.parse(s)).filter((l) => l.kind === "diag");
+    check(`diag ${what}: mod の記録に diag の行がある`, lines.length === 1 && lines[0].result?.win0?.c === 116, JSON.stringify(lines));
+    if (what !== "大きさ") continue;
+    // 別のペイン t2 から依頼を書いた後の窓には、t2 の桁と行も入る。
+    check(`diag ${what}: 窓を閉じる`, await endWindow("t9"), "3 秒待っても閉じない");
+    ask("t2", "h2", { op: "hello" });
+    await waitReply("t2", "h2", 3000);
+    await sleep(300);
+    const second = await showOnce("p2", "t9");
+    const tab = second?.body?.diag?.tab ?? [];
     check(
-      `estimate ${what}: 記録に百分率と出どころがある`,
-      d1?.source === "fallback" && d1?.percent?.width === 90 && d1?.percent?.height === 80 && d2?.source === "estimate",
-      JSON.stringify(ds),
-    );
-    check(
-      `estimate ${what}: 記録に見積もりの材料がある`,
-      d2?.estimate?.cols === 238 && d2?.estimate?.rows === 68 && d2?.sample?.cols === 116 && d2?.size?.width === want.width,
-      JSON.stringify(d2),
-    );
-    check(
-      `estimate ${what}: 記録に window() の返した値か誤りがある`,
-      what === "投げる" ? d1?.window_error === "no window" : JSON.stringify(d1?.window) === JSON.stringify(window()),
-      JSON.stringify(d1),
+      `diag ${what}: 桁と行の分かるペインの端末`,
+      tab.some((x) => x.t === "m1/t1" && x.c === 238) && tab.some((x) => x.t === "m1/t2" && x.c === 116 && x.r === 68),
+      JSON.stringify(tab),
     );
   }
 }
 
-// 19. window() が大きさを返すときは、見積もらずにその百分率で開く。width と height が size の下にある形でも読む（#473）。
-async function caseSizeFromWindow() {
-  reset({ traceOn: true, window: () => ({ size: { width: 1200, height: 900 } }), sizes: { t1: { cols: 238, rows: 68 }, t9: { cols: 116, rows: 30 } } });
-  await start();
-  await sleep(300);
-  const first = await showOnce("p1", "t9");
-  check("window: size の下の大きさの百分率", first && first.spec?.width === 1080 && first.spec?.height === 720, JSON.stringify(first?.spec));
-  check("window: 窓を閉じる", await endWindow("t9"), "3 秒待っても閉じない");
-  const second = await showOnce("p2", "t9");
-  check("window: 見本があっても window() の大きさを使う", second && second.spec?.width === 1080 && second.spec?.height === 720, JSON.stringify(second?.spec));
-  await sleep(200);
-  check("window: 記録の出どころは window", overlayDetails().every((d) => d?.source === "window"), JSON.stringify(overlayDetails()));
-}
-
-// 20. 窓の大きさを変えたのに、窓を出した後の窓の端末の桁と行が前の窓と同じ（hc label が窓に出す前の大きさを返す）なら、
-//     見積もりをやめて固定の大きさに戻る（見積もりのたびに窓の大きさがずれていかない。#473）。
-async function caseSizeStale() {
-  reset({ traceOn: true, window: () => null, sizes: { t1: { cols: 238, rows: 68 }, t9: { cols: 116, rows: 30 } } });
-  await start();
-  await sleep(300);
-  await showOnce("p1", "t9");
-  await endWindow("t9");
-  const second = await showOnce("p2", "t9");
-  check("stale: 2 つ目は見積もり", second && second.spec?.width !== 960, JSON.stringify(second?.spec));
-  await endWindow("t9");
-  const third = await showOnce("p3", "t9");
-  check("stale: 端末が窓に追従しないと分かったら固定の大きさ", third && third.spec?.width === 960 && third.spec?.height === 600, JSON.stringify(third?.spec));
-  await sleep(200);
-  const ds = overlayDetails();
-  check("stale: 記録に追従しない印がある", ds[2]?.stale === true && ds[2]?.source === "fallback", JSON.stringify(ds[2]));
-}
 
 await setup();
 for (const c of [
@@ -933,9 +896,7 @@ for (const c of [
   casePopupShowScanRace,
   caseLateWakeWhileScanClaims,
   caseForcedScanSkipsServing,
-  caseSizeEstimate,
-  caseSizeFromWindow,
-  caseSizeStale,
+  caseDiag,
 ]) {
   try {
     await c();

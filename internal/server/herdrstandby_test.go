@@ -303,7 +303,7 @@ func TestWarmPopupHerdrApp(t *testing.T) {
 
 // 待たせた部品の client は、窓に出る前の大きさ（偽の client では 80 × 24）で繋いでいる。窓に出た後に端末の大きさが変わったら（herdr app が
 // 窓の大きさに端末を合わせる）、部品をその大きさで描き直す。調べるための記録には、繋いだときの桁と行（warm_attached）と、
-// 変わった後の桁と行（component_size）を書く（#473）。
+// 変わった後の桁と行（component_size）を書き、mod が結果に書いた窓の大きさの材料（diag）を opened の行に写す（#473）。
 //
 // req: FR-332
 func TestWarmPopupHerdrAppResize(t *testing.T) {
@@ -317,6 +317,7 @@ func TestWarmPopupHerdrAppResize(t *testing.T) {
 	hc := inHerdrApp(t)
 	w := newFakeWindows(t, hc)
 	w.warm = true
+	w.showDiag = json.RawMessage(`{"px":{"w":960,"h":600},"win":null,"src":{"c":238,"r":68},"win0":{"c":116,"r":30}}`)
 	hc.ServeMod(t, w.handle)
 	sc := startStandbyClients(t, hc, w)
 	c, _, srv, _ := startHerdrAppServerAt(t)
@@ -346,8 +347,8 @@ func TestWarmPopupHerdrAppResize(t *testing.T) {
 		}
 	}
 	log := filepath.Join(dir, "herdr-app-server.log")
-	var attached, sized map[string]any
-	for end := time.Now().Add(10 * time.Second); time.Now().Before(end) && (attached == nil || sized == nil); time.Sleep(20 * time.Millisecond) {
+	var attached, sized, opened map[string]any
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end) && (attached == nil || sized == nil || opened == nil); time.Sleep(20 * time.Millisecond) {
 		b, err := os.ReadFile(log)
 		if err != nil {
 			continue
@@ -362,6 +363,8 @@ func TestWarmPopupHerdrAppResize(t *testing.T) {
 				attached = m
 			case "component_size":
 				sized = m
+			case "opened":
+				opened = m
 			}
 		}
 	}
@@ -370,6 +373,11 @@ func TestWarmPopupHerdrAppResize(t *testing.T) {
 	}
 	if sized == nil || sized["cols"] != float64(116) || sized["rows"] != float64(30) {
 		t.Errorf("component_size の記録 = %v, want cols 116、rows 30", sized)
+	}
+	// mod が結果に書いた窓の大きさの材料は、opened の行にそのまま入る（mod の記録はすぐ前半が消えるため。#473）。
+	diag, _ := opened["diag"].(map[string]any)
+	if win0, _ := diag["win0"].(map[string]any); win0["c"] != float64(116) || diag["src"] == nil {
+		t.Errorf("opened の記録 = %v, want mod の結果の diag", opened)
 	}
 }
 

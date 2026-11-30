@@ -296,10 +296,15 @@ func (s *Server) traceSplit(ctx context.Context, m mux.Mux, from string) (contex
 // req: FR-335
 func timingKV(tm mux.HerdrAppTiming) []any {
 	ms := func(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
-	return []any{
+	kv := []any{
 		"op", tm.Op, "events", tm.Events, "watch_ms", ms(tm.Watch), "written_ms", ms(tm.Written),
 		"claimed_ms", ms(tm.Claimed), "replied_ms", ms(tm.Replied),
 	}
+	if len(tm.Diag) > 0 {
+		// mod が窓を出したときに集めた、窓の大きさを決めるための材料（#473）。mod の記録はすぐ前半が消えるので、こちらにも残す。
+		kv = append(kv, "diag", tm.Diag)
+	}
+	return kv
 }
 
 // herdrHint は、herdr が同梱のプラグインを知らない（登録していない）ことを表す誤りに、登録の手順を書き足す（基本設計 1.3）。
