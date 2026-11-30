@@ -11,9 +11,11 @@
 //   - sh -c の WAKE_SCRIPT（hc events を含む）は、依頼の印（vi-imitation.pending=1）を持つか持っていた端末のラベルが変わるまで待ち、
 //     1 と変化の行（本物の hc events と同じ形）を返す。events が false なら 2 を返す（hc events が無い）
 //   - run（herdr app の命令）は、名前ごとに決めた長さ（runDelay）を待って {} を返す
+//   - openOverlay と closeOverlay は、呼ばれた時刻と引数を hc の呼び出しと同じ列（calls）に、on を "overlay" として記録する
+//   - gone の端末への hc label は、端末が無いものとして 1 で終わる
 // 本体の側（依頼を書いて結果を読む）は、テストがラベルを直接書いて読む（hc の往復の長さをかけない）。
 
-import { copyFile, mkdir, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -50,8 +52,13 @@ function reset(opts = {}) {
     traceOn: opts.traceOn ?? false,
     traceLines: [],
     runDelay: opts.runDelay ?? {},
-    // replies は、依頼の番号ごとの、結果が初めて書かれた時刻である。
+    // replies は、依頼の番号ごとの、結果が初めて書かれた時刻である。bodies は、waitReply が読んだ結果（JSON を解いたもの）である。
     replies: new Map(),
+    bodies: new Map(),
+    // gone は、無い端末の番地である（hc label が誤りになる）。overlays は、開いている窓の番号である。
+    gone: new Set(opts.gone ?? []),
+    overlays: new Set(),
+    nextOverlay: 1,
     chain: null,
     timers: [],
     panes: [
@@ -136,6 +143,10 @@ async function exec(cmd, args, opts = {}) {
   let stdout = "";
   if (cmd === "hc") {
     gen.calls.push({ t: now(), on, args });
+    if (args[0] === "label" && gen.gone.has(args[1])) {
+      await sleep(ONE_WAY_MS);
+      return { code: 1, stdout: "", stderr: `no terminal "${args[1]}"` };
+    }
     stdout = fakeHC(args);
   } else if (cmd === "sh") {
     const script = args[1];
@@ -198,13 +209,30 @@ async function setup() {
   await writeFile(join(tmp, "node_modules", "gpui-kit", "index.js"), `${chain}\nexport class View {}\nexport const div = chain;\n`);
   await writeFile(join(tmp, "node_modules", "gpui-base", "index.js"), `${chain}\nexport const h_flex = chain;\n`);
   await copyFile(mainPath, join(tmp, "main.js"));
+  // popup_show を知らない mod（#459 より前の mod）の写し。hello の ops と、依頼の処理の分岐から popup_show を外す。
+  const src = await readFile(mainPath, "utf8");
+  const old = src
+    .replace(`"popup", "popup_show", "popup_close"`, `"popup", "popup_close"`)
+    .replace(/\n {6}case "popup_show":\n {8}return await showPopup\(on, address, req\);/, "");
+  if (old === src || old.includes(`case "popup_show"`) || old.includes(`"popup_show", "popup_close"`)) {
+    throw new Error("main.js から popup_show を外せない（形が変わった）");
+  }
+  await writeFile(join(tmp, "main_old.js"), old);
   globalThis.__herdrFns = {
     checking: () => false,
-    closeOverlay: () => {},
+    closeOverlay: (id) => {
+      H.calls.push({ t: now(), on: "overlay", args: ["closeOverlay", id] });
+      H.overlays.delete(id);
+    },
     exec,
     focused: () => H.focused,
     machines: () => [{ name: "m1" }],
-    openOverlay: async () => 1,
+    openOverlay: async (spec) => {
+      const id = H.nextOverlay++;
+      H.calls.push({ t: now(), on: "overlay", args: ["openOverlay", spec, id] });
+      H.overlays.add(id);
+      return id;
+    },
     panes: () => H.panes,
     props: () => ({}),
     run,
@@ -215,10 +243,10 @@ async function setup() {
 
 let generation = 0;
 
-// start は、mod の新しい写し（モジュールも新しく読む）を、偽の cx で始める。
-async function start() {
+// start は、mod の新しい写し（モジュールも新しく読む）を、偽の cx で始める。file は、一時ディレクトリの中の mod のファイルの名前である。
+async function start(file = "main.js") {
   generation++;
-  const url = `${pathToFileURL(join(tmp, "main.js")).href}?g=${generation}`;
+  const url = `${pathToFileURL(join(tmp, file)).href}?g=${generation}`;
   const { default: Mod } = await import(url);
   const m = new Mod();
   const cx = {
@@ -251,6 +279,7 @@ async function waitReply(term, id, limit) {
     const l = labelsOf(term);
     if (l[RES + id] !== undefined) {
       const t = now();
+      H.bodies.set(id, JSON.parse(l[RES + id]));
       setLabels(term, [`${RES}${id}=`]);
       return t;
     }
@@ -431,6 +460,139 @@ async function caseServeRoundsLimit() {
   }
 }
 
+// modCalls は、from から to までの、m1 の hc（hc events の待ちを除く）と窓の命令の呼び出しを、時刻の順に返す。
+function modCalls(from, to) {
+  return H.calls.filter((c) => c.t >= from && c.t <= to && (c.on === "overlay" || (c.on === "m1" && c.args[0] !== "events")));
+}
+
+// callName は、呼び出しを「hc label t1 vi-imitation.claim.p1」のような短い名前にする（失敗の理由に出す）。
+function callName(c) {
+  if (c.on === "overlay") return c.args[0];
+  const kvs = c.args[0] === "label" ? c.args.slice(2).map((kv) => kv.split("=")[0]) : [];
+  return ["hc", c.args[0], c.args[1] ?? "", ...kvs].join(" ").trim();
+}
+
+// overlayTerminal は、openOverlay の呼び出し c の窓の中の端末の番地を返す。
+function overlayTerminal(c) {
+  return c.args[1]?.layout?.children?.[1]?.content?.terminal ?? null;
+}
+
+// 8. popup_show（#459）は、依頼から窓が出るまでの hc の呼び出しが引き受けの印の 1 回だけで、hc run を打たない。
+//    窓を出してから窓の端末にラベル vi-imitation.popup=<依頼の番号> を付け、最後に結果を書く。窓は 1 回だけ開く。
+async function casePopupShow() {
+  reset();
+  await start();
+  await sleep(300);
+  const t0 = ask("t1", "p1", { op: "popup_show", terminal: "m1/t9", width: 90, height: 80 });
+  const t1 = await waitReply("t1", "p1", 3000);
+  check("show: 結果が返る", t1 !== null, "3 秒待っても結果が無い");
+  if (t1 === null) return;
+  const body = H.bodies.get("p1");
+  check("show: 結果は誤りの無い窓の端末", body && !body.error && body.terminal === "t9", JSON.stringify(body));
+  const calls = modCalls(t0, H.replies.get("p1") ?? t1);
+  const names = calls.map(callName);
+  const want = ["hc label t1 vi-imitation.claim.p1", "openOverlay", "hc label t9 vi-imitation.popup", "hc label t1 vi-imitation.res.p1"];
+  check(
+    "show: 引き受け、窓を出す、窓の端末のラベル、結果の順で、ほかの呼び出しを挟まない",
+    names.length === want.length && names.every((n, i) => n.startsWith(want[i])),
+    JSON.stringify(names),
+  );
+  const open = calls.find((c) => c.args[0] === "openOverlay");
+  check("show: 窓に出すのは依頼の端末", open && overlayTerminal(open) === "m1/t9", JSON.stringify(open?.args[1]));
+  check("show: 窓の大きさは画面の百分率", open && open.args[1].width === 900 && open.args[1].height === 640, JSON.stringify(open?.args[1]));
+  check("show: 窓の端末にラベルを付ける", labelsOf("t9")["vi-imitation.popup"] === "p1", JSON.stringify(labelsOf("t9")));
+  // 窓が開いている間の次の popup_show は busy（窓は増やさない）。
+  ask("t1", "p2", { op: "popup_show", terminal: "m1/t8" });
+  const t2 = await waitReply("t1", "p2", 3000);
+  const busy = H.bodies.get("p2");
+  check("show: 窓が開いていれば busy", t2 !== null && busy?.busy === true, JSON.stringify(busy));
+  const opens = H.calls.filter((c) => c.args[0] === "openOverlay");
+  check("show: 窓は 1 回だけ開く", opens.length === 1, `${opens.length} 回`);
+  check("show: hc run を打たない", H.calls.filter((c) => c.on === "m1" && c.args[0] === "run").length === 0, "hc run を打った");
+}
+
+// 9. popup_show の端末が無い（hc label が誤り）なら、開いた窓を閉じて誤りを返し、端末を hc kill しない。席も空く。
+async function casePopupShowGone() {
+  reset({ gone: ["t9"] });
+  await start();
+  await sleep(300);
+  const t0 = ask("t1", "p1", { op: "popup_show", terminal: "t9" });
+  const t1 = await waitReply("t1", "p1", 3000);
+  const body = H.bodies.get("p1");
+  check("gone: 誤りを返す", t1 !== null && typeof body?.error === "string" && !body.busy, JSON.stringify(body));
+  if (t1 === null) return;
+  const names = modCalls(t0, t1).map(callName);
+  check("gone: 開いた窓を閉じる", names.includes("openOverlay") && names.includes("closeOverlay") && H.overlays.size === 0, JSON.stringify(names));
+  check("gone: 端末を hc kill しない", !names.some((n) => n.startsWith("hc kill")), JSON.stringify(names));
+  // 席が空いているので、次の依頼は busy にならない。
+  H.gone.clear();
+  ask("t1", "p2", { op: "popup_show", terminal: "t9" });
+  await waitReply("t1", "p2", 3000);
+  const next = H.bodies.get("p2");
+  check("gone: 次の popup_show は窓に出る", next && !next.error && next.terminal === "t9", JSON.stringify(next));
+}
+
+// 10. popup_show を、探索の経路（hc events が無い）と、前の依頼の結果に続けて処理する経路でも、1 回だけ処理する。
+async function casePopupShowPaths() {
+  reset({ events: false });
+  await start();
+  await sleep(300);
+  ask("t1", "p1", { op: "popup_show", terminal: "t9" });
+  const t1 = await waitReply("t1", "p1", 3500);
+  check("paths: 探索で処理する", t1 !== null && !H.bodies.get("p1")?.error, JSON.stringify(H.bodies.get("p1")));
+  await sleep(600); // 次の探索も、同じ依頼を処理し直さない
+  check("paths: 探索で窓を 1 回だけ開く", H.calls.filter((c) => c.args[0] === "openOverlay").length === 1, JSON.stringify(H.calls.filter((c) => c.on === "overlay")));
+
+  reset({ runDelay: { "pane.focus": 400 } });
+  await start();
+  await sleep(300);
+  ask("t1", "a1", { op: "focus", terminal: "t3" });
+  await sleep(200); // a1 の pane.focus の途中に書く
+  ask("t1", "p1", { op: "popup_show", terminal: "t9" });
+  await waitReply("t1", "a1", 3000);
+  const rp = await waitReply("t1", "p1", 1500);
+  check("paths: 続けて処理する", rp !== null && !H.bodies.get("p1")?.error, JSON.stringify(H.bodies.get("p1")));
+  const ra = H.replies.get("a1");
+  const rr = H.replies.get("p1");
+  if (ra !== undefined && rr !== undefined) {
+    const names = modCalls(ra + 1, rr).map(callName);
+    const want = ["hc label t1 vi-imitation.claim.p1", "openOverlay", "hc label t9 vi-imitation.popup", "hc label t1 vi-imitation.res.p1"];
+    check(
+      "paths: 続けて処理するときも、引き受けの後すぐ窓を出す",
+      names.length === want.length && names.every((n, i) => n.startsWith(want[i])),
+      JSON.stringify(names),
+    );
+  }
+  await sleep(300);
+  check("paths: 続けて処理しても窓を 1 回だけ開く", H.calls.filter((c) => c.args[0] === "openOverlay").length === 1, "2 回以上開いた");
+}
+
+// 11. popup_show を知らない mod（#459 より前の mod）は、hello の ops に popup_show を含めず、popup_show の依頼に
+//     unknown op popup_show を返す（本体はこの前置きで古い mod と見分け、待たせる client を作らない。mux.ErrHerdrAppModOutdated）。
+//     この mod は hello の ops に popup_show を含める。
+async function casePopupShowOldMod() {
+  reset();
+  await start();
+  await sleep(300);
+  ask("t1", "h1", { op: "hello" });
+  await waitReply("t1", "h1", 3000);
+  const ops = H.bodies.get("h1")?.ops ?? [];
+  check("old: この mod は hello で popup_show を答える", ops.includes("popup_show") && ops.includes("popup"), JSON.stringify(ops));
+
+  reset();
+  await start("main_old.js");
+  await sleep(300);
+  ask("t1", "h1", { op: "hello" });
+  await waitReply("t1", "h1", 3000);
+  const oldOps = H.bodies.get("h1")?.ops ?? [];
+  check("old: 古い mod は hello で popup_show を答えない", oldOps.includes("popup") && !oldOps.includes("popup_show"), JSON.stringify(oldOps));
+  ask("t1", "p1", { op: "popup_show", terminal: "t9" });
+  await waitReply("t1", "p1", 3000);
+  const body = H.bodies.get("p1");
+  check("old: 古い mod は unknown op popup_show を返す", body?.error === "unknown op popup_show" && !body.busy, JSON.stringify(body));
+  check("old: 古い mod は窓を開かない", H.calls.filter((c) => c.args[0] === "openOverlay").length === 0, "窓を開いた");
+}
+
 await setup();
 for (const c of [
   caseNoScanWhileWoken,
@@ -440,6 +602,10 @@ for (const c of [
   caseScanFallback,
   caseScanNotStarved,
   caseServeRoundsLimit,
+  casePopupShow,
+  casePopupShowGone,
+  casePopupShowPaths,
+  casePopupShowOldMod,
 ]) {
   try {
     await c();

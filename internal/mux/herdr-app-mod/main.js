@@ -596,8 +596,10 @@ async function openPopup(on, address, req) {
 
 // showPopup は、マシン on の端末 address からの popup_show の依頼 req を処理する（#459）。
 // req.terminal は、本体が前もって hc run で起動した、画面に出していない端末（中で部品の client が待っている）である。
-// openPopup と同じく、窓が既に開いていれば busy を返し、そうでなければ先に席を取ってから、その端末にラベル POPUP=<依頼の番号> を付けて
-// （watchPopups が端末の終わりに気づくため。無い端末なら誤りになる）、窓に出す。hc run を待たないので、openPopup より早く窓に中身が出る。
+// openPopup と同じく、窓が既に開いていれば busy を返し、そうでなければ先に席を取ってから窓に出し、その後でその端末にラベル POPUP=<依頼の番号> を
+// 付ける（watchPopups が端末の終わりに気づくため。無い端末なら誤りになり、開いた窓を閉じる）。hc run を待たないので、openPopup より早く窓に中身が出る。
+// 窓を先に出すのは、依頼から窓が出るまでの hc の呼び出しを引き受けの印の 1 回だけにするためである（Windows から SSH 越しの hc の 1 回は 70〜80 ms。#459）。
+// 窓を出してからラベルを付け終えるまでは、番（exclusive）を持ったままなので、探索の watchPopups はこの席を見ない（ラベルの無い間に窓を閉じ直さない）。
 // 窓を出せなかったときは端末を終わらせない（本体が片付けて、openPopup の手順で開き直す）。
 async function showPopup(on, address, req) {
   if (popups.size > 0) return { busy: true, error: "a vi-imitation popup is already open" };
@@ -611,14 +613,19 @@ async function showPopup(on, address, req) {
   }
   const seat = { on, from: address, id: req.id, terminal: null, overlay: null, tab };
   popups.add(seat);
+  seat.terminal = term;
   try {
+    const shown = await openWindow(seat, req);
+    if (shown.error) return shown;
     await hcRun(["label", term, `${POPUP}=${req.id}`], on);
-    seat.terminal = term;
-    return await openWindow(seat, req);
+    // ラベルを付ける間に帯の × か帯の close で席が空いた（端末は終わらせた）。窓は閉じているので、誤りだけ返す。
+    if (!popups.has(seat)) return { error: "popup closed while opening" };
+    return shown;
   } catch (e) {
+    const closed = !popups.has(seat);
     popups.delete(seat);
     if (seat.overlay != null) closeOverlayQuietly(seat.overlay);
-    return { error: errorText(e) };
+    return { error: closed ? "popup closed while opening" : errorText(e) };
   }
 }
 
