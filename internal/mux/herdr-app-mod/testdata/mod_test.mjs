@@ -1290,6 +1290,76 @@ async function caseSizeNarrowed() {
   }
 }
 
+// 30. 窓の中の余りを変えても、開くたびに大きさが変わらない（PR #475 の再レビューの必須）。どの組も、960 × 600 の窓で実物の記録と同じ
+//     116 × 30 になる。全画面（238 × 68）から 5 回、左右に割ったタブ（116 × 68 と 121 × 68。どちらも vi-imitation）から 3 回開く。
+//     測りが 2 つそろって式を求め直す（fitted）のは 2 回目の窓なので、全画面の 3 回目から大きさが変わらないこと、左右の 3 回が同じこと、
+//     3 回目からの窓が偽のタブの領域（238 × 1 桁、68 × 1 行）を超えないこと、測り直し（probe）と unstable にならないことを見る。
+async function casePadVariants() {
+  for (const [name, cp] of [
+    ["余白 0", { w: 8.27, h: 19.1, padW: 0, padH: 0 }],
+    ["既定", { ...CELL }],
+    ["横 100", { w: 7.4, h: 19, padW: 100, padH: 4 }],
+    ["縦 60", { w: 8, h: 17, padW: 32, padH: 60 }],
+    ["横 148", { w: 7, h: 19, padW: 148, padH: 4 }],
+    ["縦 85", { w: 8, h: 16, padW: 32, padH: 85 }],
+  ]) {
+    reset({ cellPx: cp, sizes: { t1: { cols: 238, rows: 68 }, t2: { cols: 121, rows: 68 } }, hcMs: SIZE_HC_MS, window: NOMAX });
+    const t1 = { pane: "p1", terminal: "m1/t1", tab: "tab1" };
+    H.panes = [t1];
+    await start();
+    await sleep(600);
+    const rs = [];
+    for (let i = 0; i < 5; i++) rs.push(await showFrom("t1", `v${i}`, "t9"));
+    H.panes = [t1, { pane: "p2", terminal: "m1/t2", tab: "tab1" }];
+    H.sizes.set("t1", { cols: 116, rows: 68 });
+    ask("t2", "h2", { op: "hello" });
+    await waitReply("t2", "h2", 3000);
+    await sleep(600);
+    const ls = [];
+    for (let i = 0; i < 3; i++) ls.push(await showFrom("t1", `w${i}`, "t9"));
+    const area = { w: 238 * cp.w, h: 68 * cp.h };
+    const all = [...rs, ...ls];
+    const line = all.map((r) => `${px(r)} ${r?.body?.diag?.size?.why}/${r?.body?.diag?.learn}`).join(" / ");
+    console.log(`info pad ${name}: ${line}`);
+    check(`pad ${name}: 全画面の 3 回目から変わらない`, rs.slice(2).every((r) => px(r) === px(rs[2])), line);
+    check(`pad ${name}: 左右の 3 回が同じ`, ls.every((r) => px(r) === px(ls[0])), line);
+    // 2 回目の窓は、測りが 1 つ（仮の余り）の式で開くので、横の余りが大きい組（横 100、横 148）では領域を超える（1 回だけ。PR に書いた）。
+    const settled = [...rs.slice(2), ...ls];
+    check(`pad ${name}: 3 回目から偽のタブの領域を超えない`, settled.every((r) => r?.spec && r.spec.width <= area.w && r.spec.height <= area.h), `${line}、領域 ${area.w}x${area.h}`);
+    check(
+      `pad ${name}: 測り直しと unstable にならない`,
+      all.slice(1).every((r) => !["probe", "unstable"].includes(r?.body?.diag?.size?.why) && !["shrunk", "truncated", "unstable"].includes(r?.body?.diag?.learn)),
+      line,
+    );
+  }
+}
+
+// 31. 測り直しが続けて PROBE_MAX（2）回起きたら、それ以上は測り直さずに 960 × 600 で開き続け、diag に unstable を残す（最後の守り）。
+//     herdr app が窓を 1200 × 700 に切り詰め、3 つに割ったタブ（116 × 68）から開くと、測り直しの後の見積もり（960 × 1040）も切り詰められる。
+async function caseSizeUnstable() {
+  reset({ cellPx: CELL, sizes: { t1: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS, window: NOMAX });
+  const t1 = { pane: "p1", terminal: "m1/t1", tab: "tab1" };
+  H.panes = [t1];
+  await start();
+  await sleep(600);
+  await showFrom("t1", "x0", "t9");
+  await showFrom("t1", "x1", "t9");
+  H.panes = [t1, { pane: "p4", terminal: "m1/t4", tab: "tab1" }, { pane: "p5", terminal: "m1/t5", tab: "tab1" }];
+  H.sizes.set("t1", { cols: 116, rows: 68 });
+  H.cellPx = { ...CELL, maxW: 1200, maxH: 700 };
+  const rs = [];
+  for (let i = 2; i < 8; i++) rs.push(await showFrom("t1", `x${i}`, "t9"));
+  const line = rs.map((r) => `${px(r)} ${r?.body?.diag?.size?.why}/${r?.body?.diag?.learn}`).join(" / ");
+  console.log(`info unstable: ${line}`);
+  const k = rs.findIndex((r) => r?.body?.diag?.learn === "unstable");
+  check("unstable: 測り直しが 2 回続くと unstable になる", k >= 0 && k <= 3, line);
+  check(
+    "unstable: その後は 960 × 600 で開き続ける",
+    k >= 0 && rs.slice(k + 1).every((r) => px(r) === "960x600" && r.body.diag?.size?.why === "unstable"),
+    line,
+  );
+}
+
 // 28. 上限（見積もった画面の 0.95 倍）。幅と高さ 100% の依頼は、見積もった画面（1969 × 1301）でなく 1871 × 1236 で開く（PR #475 のレビューの推奨 1）。
 async function caseSizeFit() {
   reset({ cellPx: CELL, sizes: { t1: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS });
@@ -1365,6 +1435,8 @@ for (const c of [
   caseSizeNarrowed,
   caseSizeFit,
   caseRefreshNotBlocking,
+  casePadVariants,
+  caseSizeUnstable,
 ]) {
   try {
     await c();

@@ -115,9 +115,22 @@ const POPUP_SIZE = { width: 960, height: 600 };
 // SCREEN_FIT は、窓の大きさの上限を、見積もった画面の大きさの何倍にするかである（popupSize）。1 桁と 1 行の画素の見積もりが大きすぎる分
 // （窓の中の余白を桁に割り振った分など）を吸う。
 const SCREEN_FIT = 0.95;
-// CELL_TOL は、窓を出すたびに測った 1 桁か 1 行の画素を、覚えた値と違うと見る境目（比）である（learnCell）。差がこの比に収まる間は
-// 覚えた値を保つ（窓の中の余白を桁に割り振る分は、窓の大きさで少し変わる。偽の herdr の余白 32 px で、960 px と 1772 px の窓の差は約 1.3%）。
+// FIT_TOL と CELL_TOL は、窓を出した後の窓の端末の桁（行）を、覚えた式（learnCell の「画素 = 余り + 桁 × 1 桁」）で予想した桁（行）と
+// 比べる境目（比）である。FIT_TOL に収まれば覚えた式を保ち、外れれば 2 つの測りから式を求め直す。求め直せず、CELL_TOL も外れれば
+// 測り直す（probe）。偽の herdr の余白 32 px では、仮の余りの式で 960 px と 1772 px の窓の予想のずれは約 1.3%。
+const FIT_TOL = 1.03;
 const CELL_TOL = 1.08;
+// FIT_MAX は、2 つの測りから式を求めるのを、予想とのずれ（比）がこれ以下のときに限る境目である。余りが PAD_MAX までなら、横 2000 px、
+// 縦 1300 px ほどまでの窓で、仮の余りの式との比はこれに収まる。これを超えるずれ（文字を 8 px から 6 px にした、窓が大きく切り詰められた）は、
+// 式を求め直さずに測り直す（求め直すと、文字の大きさが変わる前の測りと後の測りを混ぜた式になる）。
+const FIT_MAX = 1.25;
+// FIT_MIN は、2 つの測りから式を求めるのに要る、桁（行）の差の下限である（差が小さいと、桁の切り捨ての分で 1 桁の画素がぶれる）。
+const FIT_MIN = 8;
+// PAD_MAX は、2 つの測りから求めた余り（窓の画素のうち端末の桁と行に使われない分。縦は帯を含む）として、ありうると見る上限（論理ピクセル）である。
+const PAD_MAX = 200;
+// PROBE_MAX は、見積もりで開いた窓で測り直しを決めた（shrunk か truncated）回数が、間に予想どおりの窓（kept）を挟まずに続いたときの上限である。
+// 達したら、それ以上は測り直さずに POPUP_SIZE で開き続ける（why "unstable"。どんな余りでも、大きい窓と小さい窓を交互に出し続けない最後の守り）。
+const PROBE_MAX = 2;
 // SPLIT_SLACK は、2 つに割ったタブの 2 つのペインの桁（行）の和を、覚えた画面の桁（行）と同じと見る差である（screenCells）。
 // 割ると、ペインの境目の分だけ和が画面より少し小さくなる（2026-11-30 の記録で、全画面 238 桁、左右に割ると 116 桁が 2 つ）。
 const SPLIT_SLACK = 8;
@@ -173,9 +186,13 @@ const termSizes = new Map();
 // それより前に見たほかの端末の値は、画面の大きさを見積もるのに使わない（画面や文字の大きさが変わった後に、古い大きな値で窓がはみ出さない）。
 let sizeSeq = 0;
 let sizeChanged = 0;
-// cell は、この herdr app の 1 桁と 1 行の画素の見積もり { pw, c, ph, r } である（1 桁は pw / c、1 行は ph / r）。窓を出した後の窓の端末の
-// 桁と行から覚え（learnCell）、覚えるまでは null で、窓は POPUP_SIZE で開く。この mod が読み込まれている間だけ覚え、写しの間で共有する。
+// cell は、この herdr app の窓の画素と窓の端末の桁と行の関係の見積もり { w, h } である（learnCell）。軸ごとに
+// { p0, n0, a, num, den, fit } で、「画素 = a + 桁 × 1 桁」の 1 桁は num / den、p0 と n0 は POPUP_SIZE の窓で測った画素と桁（行）である。
+// 窓を出した後の窓の端末の桁と行から覚え、覚えるまでは null で、窓は POPUP_SIZE で開く。この mod が読み込まれている間だけ覚え、写しの間で共有する。
 let cell = null;
+// probeRun は、見積もりで開いた窓で測り直しを決めた回数の、続いている数である。unstable は、それが PROBE_MAX に達したことを表す（learnCell）。
+let probeRun = 0;
+let unstable = false;
 // screenMem は、覚えた画面の桁と行 { c, r, mode } である（mode は覚えたときの window() の maximized と fullscreen）。タブをまたいで
 // これまでに見た端末の桁と行の最大で、捨てる場合は screenCells と learnCell に書いた。写しの間で共有する。
 let screenMem = null;
@@ -750,7 +767,7 @@ async function showPopup(on, address, req, cur) {
     seat.ready = true;
     // 窓の端末に印を付ける hc label は、書いた後の端末（桁と行を含む）を返す。窓を出した直後の窓の端末の桁と行として、1 桁と 1 行の画素を
     // 覚え（learnCell）、材料に足す（#473）。2026-11-30 のオーナーの記録では、この値は落ち着いた後の値（server の記録の component_size）と同じだった。
-    const learn = learnCell(seat.px, out);
+    const learn = learnCell(seat.px, out, seat.srcChanged);
     if (shown.diag) {
       shown.diag = finishDiag(shown.diag, "win0", out, { learn });
       recordDiag(cur, shown.diag);
@@ -774,6 +791,8 @@ async function openWindow(seat, req, cur) {
   // 窓の大きさとその材料は、窓を出す前に、hc を打たずに読めるものだけで決める（依頼から窓が出るまでの往復を増やさない）。
   const size = popupSize(seat, req);
   seat.px = { width: size.width, height: size.height };
+  // 元の端末の桁と行が、この窓の引き受けで前に見た値から変わったか（文字の大きさを変えたか、ペインを割ったか、herdr app の窓を変えた）。
+  seat.srcChanged = termSizes.get(sizeKey(seat.on, seat.from))?.changed === true;
   // 材料を集める処理が投げても、決めた画素と決め方（sizeDiag）は残す。
   const diag = { ...safeDiag(() => sizeDiag(size)), ...safeDiag(() => popupDiag(seat, req, size)) };
   const spec = {
@@ -814,14 +833,16 @@ async function openWindow(seat, req, cur) {
 //
 // herdr app の mod は画面の大きさを読めない（window() に大きさの項目が無い）ので、端末の桁と行と、1 桁と 1 行の画素の見積もりから求める。
 //
-//   1 桁と 1 行の画素   cell（learnCell）。窓の画素 W × H の窓の端末が c 桁 × r 行なら、1 桁は W / c、1 行は (H − TITLE_PX) / r
+//   1 桁と 1 行の画素   cell（learnCell）。軸ごとに「窓の画素 = 余り + 桁 × 1 桁」。測りが 1 つの間は余りを仮の値にし、窓の画素 W × H の
+//                        窓の端末が c 桁 × r 行なら 1 桁は W / c、1 行は (H − TITLE_PX) / r。測りが 2 つそろえば、余りと 1 桁を両方求める
 //   画面の桁と行         元の端末と、タブをまたいで桁と行を覚えている端末と、覚えた画面の桁と行（screenMem）の、幅と高さそれぞれの最大
 //                        （screenCells。どのタブも同じ領域に描かれる前提）。ペインの並びは決められないので和は取らない。全画面のタブを
 //                        見る前に左右に割った 116 × 68 しか見ていなければ、画面は 116 × 68 と見る（小さい側に倒す）
 //   画面の画素           画面の桁 × 1 桁、画面の行 × 1 行
 //   窓の画素             画面の画素 × 依頼の百分率を、上限（画面の画素 × SCREEN_FIT）で抑え、下限（POPUP_SIZE）で支える（小数は切り捨て）
 //
-// 見積もりのずれ: 1 桁の見積もりは、窓の中の余白や枠を桁に割り振るので、本当の 1 桁より大きめになる（余白 p 画素なら p / c だけ）。
+// 見積もりのずれ: 測りが 1 つの間の 1 桁の見積もりは、窓の中の余白や枠を桁に割り振るので、本当の 1 桁より大きめになる（余白 p 画素なら
+// p / c だけ。測りが 2 つそろって余りを求めれば、このずれは消える）。
 // 大きめの 1 桁は画面の画素を大きめに見積もる。一方で、画面の桁と行はタブの外（帯、herdr app の脇の欄）を数えず、並びの分からない
 // ときは小さい側に倒すので、そちらは小さめに見積もる。1 桁の見積もりが大きすぎる分は、依頼の百分率と上限で吸う。
 // 窓がタブの領域に収まるのは、1 桁と 1 行の見積もりの大きすぎる割合が、幅 90% なら約 11%、
@@ -829,12 +850,12 @@ async function openWindow(seat, req, cur) {
 // 余白が 30 画素あっても約 3%）。
 // 下限は上限より優先する（見積もった画面が小さいときは、PR #474 までと同じ 960 × 600 で開き、それより小さくしない）。
 // 同じ画面の状態（見えている端末の桁と行が同じ）で、覚えた画面の桁と行が同じなら、何回開いても同じ大きさになる。1 桁と 1 行の見積もりは、
-// 測った値が覚えた値と CELL_TOL の比に収まる間は保ち（learnCell）、窓を開いた後に窓の大きさを変え直さない。
+// 覚えた式の予想どおりの桁と行が入る間は保ち（learnCell）、窓を開いた後に窓の大きさを変え直さない。
 // 覚えた値が古くなることは防ぎきれないので、古い値で開くのを、変化に気づく窓の 1 回に抑え、次の窓で直す（learnCell の probe と、
 // 窓を出した後に同じタブの端末の桁と行を取り直す refreshTab）。
 //
 // why は、見積もりで決めたら "estimate"、POPUP_SIZE に落ちたら理由（"no-pct" 依頼の百分率が無い、"no-cell" 1 桁と 1 行をまだ覚えていない、
-// "probe" 1 桁と 1 行を測り直す（learnCell）、"no-src" 元の端末の桁と行を知らない、"error" 投げた）である。clamp は、上限か下限に当たった向き（{ w: "max" | "min", h: … }）である。
+// "probe" 1 桁と 1 行を測り直す（learnCell）、"unstable" 測り直しが続いたので以後は測り直さない（learnCell）、"no-src" 元の端末の桁と行を知らない、"error" 投げた）である。clamp は、上限か下限に当たった向き（{ w: "max" | "min", h: … }）である。
 function popupSize(seat, req) {
   const fixed = (why, more = {}) => ({ width: POPUP_SIZE.width, height: POPUP_SIZE.height, why, ...more });
   try {
@@ -845,11 +866,13 @@ function popupSize(seat, req) {
     const scr = screenCells(seat);
     if (!cell) return fixed("no-cell", scr ? { scr } : {});
     const cd = cellDiag();
+    if (unstable) return fixed("unstable", scr ? { cell: cd, scr } : { cell: cd });
     if (probe) return fixed("probe", scr ? { cell: cd, scr } : { cell: cd });
     if (!scr) return fixed("no-src", { cell: cd });
-    // 割り算を後にして、窓の画素で覚えた見本と同じ桁と行なら、その画素に戻るようにする（116 × 960 / 116 は 960）。
-    const sw = (scr.c * cell.pw) / cell.c;
-    const sh = (scr.r * cell.ph) / cell.r;
+    // 画面の画素は、画面の桁（行）× 1 桁（1 行）。窓の中の余りはタブの領域に無いので足さない。割り算を後にして、仮の余りの式で
+    // POPUP_SIZE の窓で測ったのと同じ桁と行なら、その画素に戻るようにする（116 × 960 / 116 は 960）。
+    const sw = (scr.c * cell.w.num) / cell.w.den;
+    const sh = (scr.r * cell.h.num) / cell.h.den;
     const clamp = {};
     const fit = (screen, pct, min, k) => {
       let v = Math.floor((screen * pct) / 100);
@@ -1054,70 +1077,129 @@ function windowMode() {
   }
 }
 
-// learnCell は、窓の画素 px（{ width, height }）の窓の端末が、hc の出力 out（端末の JSON）の桁と行だったことから、1 桁と 1 行の画素を測り、
-// 覚えた値をどうしたかを返す。投げない。1 桁と 1 行の画素は、窓の画素がどれでも同じ式（popupSize の 1 桁と 1 行）で測る。
+// learnCell は、窓の画素 px（{ width, height }）の窓の端末が、hc の出力 out（端末の JSON）の桁と行だったことから、窓の画素と桁と行の関係を
+// 覚え、どうしたかを返す。投げない。
 //
-//   "learned"     初めて覚えた
-//   "kept"        測った値が覚えた値と CELL_TOL の比に収まるので、覚えた値を保った（同じ状態で開き続けても窓の大きさが揺れない）
-//   "relearned"   POPUP_SIZE で開いた窓（probe か、見積もれなかった窓）で測った値が覚えた値と違うので、大きい側にも小さい側にも置き換えた
-//   "shrunk"      見積もりで開いた窓で測った値が小さいので、小さい側へ置き換え、次の窓を POPUP_SIZE で開いて測り直す（probe）。
-//                 文字を小さくしたとき。窓が切り詰められていれば測った値は本当の値より大きいので、測り直して決める
-//   "truncated"   見積もりで開いた窓で測った値が大きい。窓が herdr app に切り詰められたか、文字を大きくした。どちらか決められないので、
-//                 1 桁と 1 行は置き換えず（切り詰めで測った大きい値を採ると、次の窓がさらに大きくなって切り詰めが続く）、覚えた画面の桁と行と、
-//                 それまでに見たほかの端末の桁と行を捨て、次の窓を POPUP_SIZE で開いて測り直す
+// 式: 軸ごとに「窓の画素 = a + 桁（行）× 1 桁（1 行）」と置く。a は窓の中で端末に使われない余り（横は左右の余白、縦は帯と上下の余白）である。
+// 測りが POPUP_SIZE の窓の 1 つだけの間は、a を仮の値（横 0、縦は帯の TITLE_PX）にして 1 桁と 1 行を求める（defaultAxis）。
+// 見積もりで開いた窓（POPUP_SIZE より大きい）でも測れたら、2 つの測りから a と 1 桁（1 行）を求める（fitAxis。1 桁 =（画素の差）÷（桁の差））。
+// 仮の a のまま 1 回の測りで求めると、本当の余りが大きいとき、小さい窓と大きい窓で 1 桁の見積もりが違う割合でずれ、測り直しを繰り返す
+// （PR #475 の再レビューの必須。1 行 16 px で縦の余りが 85 px のとき、960 × 600 と大きい窓が交互に出た）。
+//
+//   "learned"     初めて覚えた（仮の a の式）
+//   "kept"        覚えた式で予想した桁と行と、測った桁と行の比が FIT_TOL に収まった（同じ状態で開き続ける間はこれになり、窓の大きさが揺れない）
+//   "fitted"      予想が FIT_TOL を外れたので、POPUP_SIZE の窓の測りとこの測りの 2 つから式を求め直した（a が 0〜PAD_MAX、1 桁と 1 行が
+//                 ありうる範囲のときだけ。外れる値は、切り詰められた測りや文字の大きさが変わった後の測りが混ざったもので、採らない）。
+//                 予想とのずれが FIT_MAX を超えるときと、元の端末の桁と行がこの窓の引き受けで変わったとき（noFit。文字の大きさを変えると、
+//                 元の端末の桁と行も変わる）は求め直さない（文字の大きさが変わる前の測りと後の測りを混ぜた式にしない）
+//   "relearned"   POPUP_SIZE の窓で測った桁と行が覚えた値と違う（文字の大きさを変えた）ので、仮の a の式で覚え直した
+//   "shrunk"      見積もりで開いた窓に、予想より CELL_TOL を超えて多くの桁か行が入り、式を求め直せない（文字を小さくした）。
+//                 次の窓を POPUP_SIZE で開いて測り直す（probe）
+//   "truncated"   見積もりで開いた窓に、予想より CELL_TOL を超えて少ない桁か行しか入らず、式を求め直せない（herdr app に切り詰められたか、
+//                 文字を大きくした）。覚えた画面の桁と行と、それまでに見たほかの端末の桁と行を捨て、式は POPUP_SIZE の測りの仮の a の式に戻し
+//                 （切り詰めた測りで求めた式を残さない）、次の窓を POPUP_SIZE で開いて測り直す
+//   "unstable"    shrunk か truncated が、間に kept を挟まずに PROBE_MAX 回続いた。以後は測り直さず、mod を読み込み直すまで POPUP_SIZE で開く
 //   "implausible" ありえない値（窓に合わせる前の 200 × 120 など）なので使わなかった。"no-size" 桁と行が読めなかった。"error" 投げた
 //
-// どの場合も、古い 1 桁と 1 行で開くのは、変化に気づいた窓の 1 回で、次の POPUP_SIZE の窓で測り直し、その次から測り直した値で開く。
-function learnCell(px, out) {
+// 古い式で開くのは、変化に気づいた窓の 1 回で、次の POPUP_SIZE の窓で測り直し、その次から測り直した式で開く。測りが 2 つそろって式を
+// 求め直した次の窓は大きさが変わる（mod を読み込んでから 3 回目の窓）が、その後は同じ状態なら変わらない。
+function learnCell(px, out, noFit = false) {
   try {
     const t = terminalSize(out);
     if (!px || !t) return "no-size";
-    const next = { pw: px.width, c: t.c, ph: px.height - TITLE_PX, r: t.r };
-    const w = next.pw / next.c;
-    const h = next.ph / next.r;
-    const atProbe = px.width === POPUP_SIZE.width && px.height === POPUP_SIZE.height;
-    const cw = cell ? cell.pw / cell.c : 0;
-    const ch = cell ? cell.ph / cell.r : 0;
-    const bigger = cell && (w > cw * CELL_TOL || h > ch * CELL_TOL);
-    if (bigger && !atProbe) {
-      screenMem = null;
-      sizeChanged = ++sizeSeq;
-      probe = true;
-      return "truncated";
-    }
+    const P = { w: px.width, h: px.height };
+    const N = { w: t.c, h: t.r };
     const within = (v, [lo, hi]) => v >= lo && v <= hi;
-    if (!within(w, CELL_W) || !within(h, CELL_H) || !within(h / w, CELL_RATIO)) return "implausible";
+    const rw = P.w / N.w;
+    const rh = (P.h - TITLE_PX) / N.h;
+    if (!within(rw, CELL_W) || !within(rh, CELL_H) || !within(rh / rw, CELL_RATIO)) return "implausible";
+    const fresh = () => ({ w: defaultAxis(P.w, N.w, 0), h: defaultAxis(P.h, N.h, TITLE_PX) });
     if (!cell) {
-      cell = next;
+      cell = fresh();
       probe = false;
       return "learned";
     }
-    const smaller = w * CELL_TOL < cw || h * CELL_TOL < ch;
+    const atProbe = P.w === POPUP_SIZE.width && P.h === POPUP_SIZE.height;
     if (atProbe) {
       probe = false;
-      if (bigger || smaller) {
-        cell = next;
-        return "relearned";
+      if (Math.abs(N.w - cell.w.n0) <= 1 && Math.abs(N.h - cell.h.n0) <= 1) return "kept";
+      cell = fresh();
+      return "relearned";
+    }
+    const next = { ...cell };
+    let how = "kept";
+    let off = null;
+    for (const k of ["w", "h"]) {
+      const ax = cell[k];
+      const pred = ((P[k] - ax.a) * ax.den) / ax.num;
+      if (Math.abs(N[k] - pred) <= pred * (FIT_TOL - 1)) continue;
+      const ratio = Math.max(N[k] / pred, pred / N[k]);
+      const f = ratio <= FIT_MAX && !noFit ? fitAxis(ax, P[k], N[k], k === "w" ? CELL_W : CELL_H) : null;
+      if (f) {
+        next[k] = f;
+        how = "fitted";
+        continue;
       }
-      return "kept";
+      if (N[k] * CELL_TOL < pred) off = "truncated";
+      else if (N[k] > pred * CELL_TOL && off !== "truncated") off = "shrunk";
     }
-    if (smaller) {
-      if (w * CELL_TOL < cw) cell = { ...cell, pw: next.pw, c: next.c };
-      if (h * CELL_TOL < ch) cell = { ...cell, ph: next.ph, r: next.r };
-      probe = true;
-      return "shrunk";
+    if (!off) {
+      // 求め直した 1 桁と 1 行の比も、ありうる範囲に収める。
+      const u = (ax) => ax.num / ax.den;
+      if (how === "fitted" && !within(u(next.h) / u(next.w), CELL_RATIO)) {
+        off = "truncated";
+      } else {
+        cell = next;
+        if (how === "kept") probeRun = 0;
+        return how;
+      }
     }
-    return "kept";
+    if (off === "truncated") {
+      screenMem = null;
+      sizeChanged = ++sizeSeq;
+      cell = { w: defaultAxis(cell.w.p0, cell.w.n0, 0), h: defaultAxis(cell.h.p0, cell.h.n0, TITLE_PX) };
+    }
+    probe = true;
+    if (++probeRun >= PROBE_MAX) {
+      unstable = true;
+      return "unstable";
+    }
+    return off;
   } catch {
     return "error";
   }
 }
 
-// cellDiag は、覚えている 1 桁と 1 行の画素を、材料に書く形（小数 2 桁）で返す。覚えていなければ null を返す。
+// defaultAxis は、POPUP_SIZE の窓の 1 つの測り（画素 p、桁か行 n）から、余りを仮の a0 にした式の軸を返す（learnCell）。
+function defaultAxis(p, n, a0) {
+  return { p0: p, n0: n, a: a0, num: p - a0, den: n, fit: false };
+}
+
+// fitAxis は、軸 ax の POPUP_SIZE の窓の測り（ax.p0、ax.n0）と、もう 1 つの測り（画素 p、桁か行 n）から、余り a と 1 桁（1 行）を求めた軸を返す。
+// 桁の差が FIT_MIN より小さい、1 桁が range の外、a が 0〜PAD_MAX の外なら、null を返す（learnCell）。
+function fitAxis(ax, p, n, range) {
+  const den = n - ax.n0;
+  const num = p - ax.p0;
+  if (Math.abs(den) < FIT_MIN || num <= 0 || den <= 0) return null;
+  const u = num / den;
+  const a = ax.p0 - ax.n0 * u;
+  if (u < range[0] || u > range[1] || a < 0 || a > PAD_MAX) return null;
+  return { p0: ax.p0, n0: ax.n0, a, num, den, fit: true };
+}
+
+// cellDiag は、覚えている式を、材料に書く形（小数 2 桁）で返す。覚えていなければ null を返す。
+// w と h が 1 桁と 1 行の画素、a が余り（横、縦）、fit が 2 つの測りから求めたか（横、縦）、n0 が POPUP_SIZE の窓の桁と行である。
 function cellDiag() {
   if (!cell) return null;
   const round = (v) => Math.round(v * 100) / 100;
-  return { w: round(cell.pw / cell.c), h: round(cell.ph / cell.r), from: { px: [cell.pw, cell.ph], c: cell.c, r: cell.r } };
+  return {
+    w: round(cell.w.num / cell.w.den),
+    h: round(cell.h.num / cell.h.den),
+    a: [round(cell.w.a), round(cell.h.a)],
+    fit: [cell.w.fit, cell.h.fit],
+    n0: [cell.w.n0, cell.h.n0],
+    run: probeRun,
+  };
 }
 
 // popupDiag は、席 seat に依頼 req の窓を出す前に、窓の大きさの材料を集めて返す（#473）。hc を打たず、待たない。size は popupSize の結果である。
@@ -1266,7 +1348,8 @@ function noteSize(on, address, out) {
   const seq = ++sizeSeq;
   if (prev && (prev.c !== t.c || prev.r !== t.r)) sizeChanged = seq;
   if (termSizes.size >= SIZES_MAX) termSizes.clear();
-  termSizes.set(key, { ...t, seq });
+  // changed は、この値が前に見た値から変わったかである（learnCell が、元の端末の桁と行が変わった窓で式を求め直さないため）。
+  termSizes.set(key, { ...t, seq, changed: !!prev && (prev.c !== t.c || prev.r !== t.r) });
 }
 
 // watchPopups は、開いている窓の端末（ラベル POPUP=<番号>）が hc ls から消えていれば（中のコマンドが終わった）、窓を閉じて、
