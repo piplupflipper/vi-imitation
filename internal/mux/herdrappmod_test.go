@@ -15,7 +15,8 @@ import (
 // 記録の書き出しを待たずに次の依頼に知らせで気づくこと、並んで動く探索が開いている途中の窓を閉じないことを足した。
 // #473 で、中央のポップアップの窓の大きさを、見積もった画面の大きさに対する依頼の百分率にすること（全画面、左右に割った、上下に割った
 // 場面で、画素が期待どおりで、繰り返し開いても変わらず、見積もった画面と偽の herdr app の本当のタブの領域を超えないこと、全画面を見た後は
-// 割ったタブからも同じ画素で開くこと、画面が小さくなった・最大化を変えた・窓が切り詰められた後に古い値を捨てること）を足した。
+// 割ったタブからも同じ画素で開くこと、画面が小さくなった・最大化を変えた・窓が切り詰められた・横か縦だけ狭めた・文字の大きさを変えた
+// 後に、古い値で開くのが 1 回で収まること、上限、窓を出した後の取り直しが次の依頼を遅らせないこと）を足した。
 // node が無ければ飛ばす。CI（環境変数 CI がある）では、飛ばさずに失敗にする（GitHub Actions の ubuntu-latest には node がある）。
 //
 // req: FR-334, FR-325
@@ -27,9 +28,9 @@ func TestHerdrAppModNode(t *testing.T) {
 		}
 		t.Skipf("node が無い: %v", err)
 	}
-	// 確かめは 2026-11-30 の時点で約 90 秒かかる（探索の 2 秒の間隔を待つ確かめと、窓を開いて閉じるのを繰り返す #473 の確かめが多い）。
-	// 並べて流しても切れないように 240 秒にする。
-	ctx, cancel := context.WithTimeout(context.Background(), 240*time.Second)
+	// 確かめは 2026-11-30 の時点で約 115 秒かかる（探索の 2 秒の間隔を待つ確かめと、窓を開いて閉じるのを繰り返す #473 の確かめが多い）。
+	// 並べて流しても切れないように 300 秒にする。
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, node, "herdr-app-mod/testdata/mod_test.mjs", "herdr-app-mod/main.js", t.TempDir()) //nolint:gosec // テストの道具を動かす
 	out, err := cmd.CombinedOutput()

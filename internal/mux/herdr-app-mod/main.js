@@ -115,9 +115,14 @@ const POPUP_SIZE = { width: 960, height: 600 };
 // SCREEN_FIT は、窓の大きさの上限を、見積もった画面の大きさの何倍にするかである（popupSize）。1 桁と 1 行の画素の見積もりが大きすぎる分
 // （窓の中の余白を桁に割り振った分など）を吸う。
 const SCREEN_FIT = 0.95;
-// CELL_SHRINK は、覚えた 1 桁か 1 行の画素の見積もりを直す境目である（learnCell）。窓に、見積もりで入るはずの桁か行の CELL_SHRINK 倍を超えて
-// 入ったら、見積もりが大きすぎた（文字を小さくしたなど）ので、小さい側へだけ直す。
-const CELL_SHRINK = 1.1;
+// CELL_TOL は、窓を出すたびに測った 1 桁か 1 行の画素を、覚えた値と違うと見る境目（比）である（learnCell）。差がこの比に収まる間は
+// 覚えた値を保つ（窓の中の余白を桁に割り振る分は、窓の大きさで少し変わる。偽の herdr の余白 32 px で、960 px と 1772 px の窓の差は約 1.3%）。
+const CELL_TOL = 1.08;
+// SPLIT_SLACK は、2 つに割ったタブの 2 つのペインの桁（行）の和を、覚えた画面の桁（行）と同じと見る差である（screenCells）。
+// 割ると、ペインの境目の分だけ和が画面より少し小さくなる（2026-11-30 の記録で、全画面 238 桁、左右に割ると 116 桁が 2 つ）。
+const SPLIT_SLACK = 8;
+// REFRESH_MAX は、窓を出した後に桁と行を取り直す、元の端末と同じタブの端末の数の上限である（refreshTab）。
+const REFRESH_MAX = 3;
 // CELL_W と CELL_H と CELL_RATIO は、1 桁の幅と 1 行の高さ（論理ピクセル）と、高さと幅の比として、ありうると見る範囲である（learnCell）。
 // 外れる見本（窓に合わせる前の端末の桁と行。待たせた端末は 200 × 120 で起動する）からは覚えない。
 const CELL_W = [4, 40];
@@ -174,6 +179,9 @@ let cell = null;
 // screenMem は、覚えた画面の桁と行 { c, r, mode } である（mode は覚えたときの window() の maximized と fullscreen）。タブをまたいで
 // これまでに見た端末の桁と行の最大で、捨てる場合は screenCells と learnCell に書いた。写しの間で共有する。
 let screenMem = null;
+// probe は、次の窓を、見積もりを使わずに POPUP_SIZE で開いて 1 桁と 1 行を測り直すことを表す（learnCell）。POPUP_SIZE の窓は herdr app の
+// 画面に収まる（PR #474 まで、いつもこの大きさで収まっていた）ので、切り詰めの無い値で測れる。写しの間で共有する。
+let probe = false;
 
 export default class ViImitation extends View {
   init(_props, cx) {
@@ -519,6 +527,9 @@ export default class ViImitation extends View {
           setRest(await hcLabelSet(address, on, kvs, rcur));
         }
         record(rcur, on, "req", "done", undefined, { ms: Date.now() - t0 }, reply.error, { start: new Date(t0).toISOString() });
+        // 窓を出して結果を書いた後に、元の端末と同じタブの端末の桁と行を取り直す（次の窓の見積もりのため。#473）。待たない
+        // （次の依頼の引き受けを遅らせない）。
+        if ((req?.op === "popup" || req?.op === "popup_show") && !reply.error) refreshTab(on, address);
         wrote = true;
         this.served++;
         this.status = reply.error ? `${this.served} 件目 ${address}: ${reply.error}` : `${this.served} 件処理`;
@@ -818,10 +829,12 @@ async function openWindow(seat, req, cur) {
 // 余白が 30 画素あっても約 3%）。
 // 下限は上限より優先する（見積もった画面が小さいときは、PR #474 までと同じ 960 × 600 で開き、それより小さくしない）。
 // 同じ画面の状態（見えている端末の桁と行が同じ）で、覚えた画面の桁と行が同じなら、何回開いても同じ大きさになる。1 桁と 1 行の見積もりは、
-// 覚えた後は小さい側にだけ直し（learnCell）、窓を開いた後に窓の大きさを変え直さない。
+// 測った値が覚えた値と CELL_TOL の比に収まる間は保ち（learnCell）、窓を開いた後に窓の大きさを変え直さない。
+// 覚えた値が古くなることは防ぎきれないので、古い値で開くのを、変化に気づく窓の 1 回に抑え、次の窓で直す（learnCell の probe と、
+// 窓を出した後に同じタブの端末の桁と行を取り直す refreshTab）。
 //
 // why は、見積もりで決めたら "estimate"、POPUP_SIZE に落ちたら理由（"no-pct" 依頼の百分率が無い、"no-cell" 1 桁と 1 行をまだ覚えていない、
-// "no-src" 元の端末の桁と行を知らない、"error" 投げた）である。clamp は、上限か下限に当たった向き（{ w: "max" | "min", h: … }）である。
+// "probe" 1 桁と 1 行を測り直す（learnCell）、"no-src" 元の端末の桁と行を知らない、"error" 投げた）である。clamp は、上限か下限に当たった向き（{ w: "max" | "min", h: … }）である。
 function popupSize(seat, req) {
   const fixed = (why, more = {}) => ({ width: POPUP_SIZE.width, height: POPUP_SIZE.height, why, ...more });
   try {
@@ -832,6 +845,7 @@ function popupSize(seat, req) {
     const scr = screenCells(seat);
     if (!cell) return fixed("no-cell", scr ? { scr } : {});
     const cd = cellDiag();
+    if (probe) return fixed("probe", scr ? { cell: cd, scr } : { cell: cd });
     if (!scr) return fixed("no-src", { cell: cd });
     // 割り算を後にして、窓の画素で覚えた見本と同じ桁と行なら、その画素に戻るようにする（116 × 960 / 116 は 960）。
     const sw = (scr.c * cell.pw) / cell.c;
@@ -870,9 +884,12 @@ function popupSize(seat, req) {
 //   1. window() の maximized と fullscreen が、覚えたときと違えば、覚えた値を捨てる（drop "mode"。herdr app の窓の大きさが変わった）
 //   2. 元の端末のタブに panes() の項目が元の端末の 1 つしか無ければ、元の端末の桁と行がそのまま画面の桁と行なので、それを覚えて返す
 //      （from "alone"。覚えた値より小さくても大きくても置き換える。画面が小さくなったと分かる材料）
-//   3. 元の端末のタブのペインが 2 つで、元の端末の桁と行が覚えた値より幅も高さも小さければ、覚えた値を捨てる（drop "shrunk"）。
-//      2 つに割ったタブでは、どちらのペインも幅か高さのどちらかが画面と同じ（境目の 1 桁か 1 行は見逃す）なので、両方が小さいのは画面が
-//      小さくなったときである。3 つ以上に割ったタブでは決められないので捨てない（窓を出した後の切り詰めで気づく。learnCell）
+//   3. 元の端末のタブのペインが 2 つで、もう 1 つのペインの桁と行も分かり、並び（左右か上下か）が決まれば（splitLayout）、タブの領域は
+//      2 つの和である。覚えた値と境目の分（SPLIT_SLACK）しか違わなければ覚えた値を保ち（from "memory"）、違えばいまの値で置き換える
+//      （from "split"。herdr app の窓を横だけか縦だけ小さくしたとき）。もう 1 つのペインの桁と行は、窓を出した後に取り直す（refreshTab）
+//      ので、herdr app の窓を変えた後に古い値で開くのは 1 回である。並びが決まらず、元の端末の桁と行が覚えた値より幅も高さも小さければ、
+//      覚えた値を捨てる（drop "shrunk"。2 つに割ったタブでは、どちらのペインも幅か高さのどちらかが画面と同じなので、両方が小さいのは画面が
+//      小さくなったときである）。3 つ以上に割ったタブでは決められないので捨てない（窓を出した後の切り詰めで気づく。learnCell）
 //   4. 元の端末の桁と行と、panes() にある端末のうち桁と行を覚えているもの（タブをまたぐ。いずれかの端末の桁と行が変わったと分かった後
 //      （sizeChanged）に見たものだけ）と、覚えた値の、幅と高さそれぞれの最大を取り、覚えて返す。覚えた値が無ければ、見えている端末だけの
 //      最大になる（ペインの並びは決められないので和は取らない。小さい側に倒す。全画面を 1 回見た後は、その大きさに上がる）
@@ -914,9 +931,21 @@ function screenCells(seat) {
       screenMem = { c: src.c, r: src.r, mode };
       return { c: src.c, r: src.r, n: 1, from: "alone", drop };
     }
-    if (screenMem && inTab === 2 && src.c < screenMem.c - 1 && src.r < screenMem.r - 1) {
-      screenMem = null;
-      drop = "shrunk";
+    if (inTab === 2) {
+      const lay = splitLayout(src, items.find((p) => p !== mine && p.tab === mine.tab), on);
+      if (lay) {
+        // 並びが決まった。覚えた値と境目の分しか違わなければ、覚えた値を保つ（全画面と同じ大きさで開く）。違えば、いまの値を優先する。
+        if (screenMem && Math.abs(screenMem.c - lay.c) <= SPLIT_SLACK && Math.abs(screenMem.r - lay.r) <= SPLIT_SLACK) {
+          screenMem = { ...screenMem, mode };
+          return { c: screenMem.c, r: screenMem.r, n: 2, from: "memory", drop };
+        }
+        screenMem = { c: lay.c, r: lay.r, mode };
+        return { c: lay.c, r: lay.r, n: 2, from: "split", drop };
+      }
+      if (screenMem && src.c < screenMem.c - 1 && src.r < screenMem.r - 1) {
+        screenMem = null;
+        drop = "shrunk";
+      }
     }
   }
   let c = src.c;
@@ -939,6 +968,82 @@ function screenCells(seat) {
   return { c, r, n, from, drop };
 }
 
+// refreshTab は、マシン on の端末 address（窓を頼んだ元の端末）と同じタブにある、ほかのペインの端末（同じマシンのもの、REFRESH_MAX まで）の
+// 桁と行を hc get で取り直して覚える（noteSize）。次の窓の見積もり（splitLayout）で、もう 1 つのペインの今の桁と行を使うためである。
+// 窓を出して結果を書いた後に呼び、待たない（窓が出るまでの経路に hc の往復を足さず、次の依頼の引き受けを遅らせない。呼び出しは並んで動き、
+// 番を持たない）。2 つに割ったタブなら hc get は 1 回である。端末が vi-imitation でなくても hc get は桁と行を返す見込みだが、実物では
+// 確かめていない（返さなければ覚えず、その端末の桁と行は分からないまま）。どこで失敗しても何も止めない。
+function refreshTab(on, address) {
+  (async () => {
+    let list = [];
+    try {
+      list = panes();
+      if (!Array.isArray(list)) return;
+    } catch {
+      return;
+    }
+    const names = on ? [`${on}/${address}`, address] : [address];
+    const items = [];
+    for (const p of list) {
+      try {
+        if (p && typeof p.terminal === "string") items.push({ terminal: p.terminal, tab: p.tab });
+      } catch {
+        // 読めない項目は飛ばす。
+      }
+    }
+    const mine = items.find((p) => names.includes(p.terminal));
+    if (!mine || mine.tab == null) return;
+    const local = (t) => {
+      if (on) return t.startsWith(`${on}/`) ? t.slice(on.length + 1) : null;
+      return t.includes("/") ? null : t;
+    };
+    const targets = items
+      .filter((p) => p !== mine && p.tab === mine.tab)
+      .map((p) => local(p.terminal))
+      .filter((t) => t)
+      .slice(0, REFRESH_MAX);
+    const cur = { on, id: null, op: "refresh", from: address };
+    await Promise.all(
+      targets.map(async (t) => {
+        try {
+          noteSize(on, t, await hcRun(["get", t, "--json"], on, cur));
+        } catch {
+          // 取り直せない。次の窓は覚えている値で見積もる。
+        }
+      }),
+    );
+  })().catch(() => {});
+}
+
+// splitLayout は、2 つに割ったタブの元の端末の桁と行 src と、もう 1 つのペインの項目 other から、タブの領域の桁と行 { c, r } を求める。
+// 決められなければ null を返す。other の桁と行は、mod が覚えていて（依頼を書いたか、窓を出した後の refreshTab で取り直した）、
+// いずれかの端末の桁と行が変わったと分かった後（sizeChanged）に見たものだけを使う。
+// 行が同じで桁が違えば左右（桁は和）、桁が同じで行が違えば上下（行は和）。2 つに割ったタブでは、左右なら行が、上下なら桁が
+// 両方のペインで同じになるためである。桁も行も同じ（半分ずつに割った）ときは、覚えた画面の桁と行で決める（行が覚えた値と同じで桁が
+// 覚えた値より小さければ左右、桁が同じで行が小さければ上下）。覚えた値が無ければ決めない（小さい側に倒す）。
+// 境目の 1 桁か 1 行は和に入らないので、和は画面より少し小さい（小さい側）。
+function splitLayout(src, other, on) {
+  if (!other) return null;
+  const s = termSizes.get(sizeKey(on, other.terminal));
+  if (!s || s.seq < sizeChanged) return null;
+  const near = (a, b) => Math.abs(a - b) <= 1;
+  const lr = { c: src.c + s.c, r: Math.max(src.r, s.r) };
+  const ud = { c: Math.max(src.c, s.c), r: src.r + s.r };
+  // 左右に割った 2 つのペインは、どちらもタブの高さいっぱいなので行がちょうど同じになる（上下も桁で同じ）。差 1 は、上下に割った
+  // 33 行と 34 行のように、割った向きの側で起きるので、同じと見ない。
+  const sameR = src.r === s.r;
+  const sameC = src.c === s.c;
+  if (sameR && !sameC) return lr;
+  if (sameC && !sameR) return ud;
+  // 半分ずつ: 覚えた値が、元の端末と同じ向きで同じ大きさ、もう一方の向きで大きいときだけ決める（覚えた値が、この 2 つのペインから
+  // 小さい側に倒して決めたものなら、決めない）。
+  if (sameR && sameC && screenMem) {
+    if (near(src.r, screenMem.r) && screenMem.c > src.c + 1) return lr;
+    if (near(src.c, screenMem.c) && screenMem.r > src.r + 1) return ud;
+  }
+  return null;
+}
+
 // windowMode は、window() の maximized と fullscreen を 1 つの文字列にして返す（screenCells が覚えた値を捨てるかを決める）。読めなければ "?" を返す。
 function windowMode() {
   try {
@@ -949,15 +1054,20 @@ function windowMode() {
   }
 }
 
-// learnCell は、窓の画素 px（{ width, height }）の窓の端末が、hc の出力 out（端末の JSON）の桁と行だったことから、1 桁と 1 行の画素を覚え、
-// どうしたかを返す（"learned" 初めて覚えた、"shrunk" 小さい側へ直した、"kept" 変えなかった、"truncated" 切り詰められたと見て、覚えた画面の
-// 桁と行を捨てた、"implausible" ありえない値なので使わなかった、"no-size" 桁と行が読めなかった、"error" 投げた）。投げない。
-// 1 桁と 1 行の画素は、窓の端末の大きさだけで決まるので、窓の画素がどれでも同じ式（popupSize の 1 桁と 1 行）で求める。
-// 覚えた後は、見積もりより CELL_SHRINK 倍を超えて多くの桁か行が入ったときだけ、その向きを直す（大きい側へは直さない）。大きい側へ直さないので、
-// 同じ画面の状態で値が揺れても窓の大きさは揺れず、直すたびに窓は小さくなる（はみ出す向きには動かない）。
-// 見積もりより、桁か行が CELL_SHRINK 分の 1 より少なければ、窓が herdr app の画面に収まらずに切り詰められたと見て、1 桁と 1 行は変えずに、
-// 覚えた画面の桁と行（screenMem）と、それまでに見たほかの端末の桁と行を捨てる（次の窓は、元の端末と、その後に見た端末だけで見積もる）。
-// 文字を大きくしたときも同じに見えるが、捨てる向き（窓が小さくなる向き）なので、はみ出さない。
+// learnCell は、窓の画素 px（{ width, height }）の窓の端末が、hc の出力 out（端末の JSON）の桁と行だったことから、1 桁と 1 行の画素を測り、
+// 覚えた値をどうしたかを返す。投げない。1 桁と 1 行の画素は、窓の画素がどれでも同じ式（popupSize の 1 桁と 1 行）で測る。
+//
+//   "learned"     初めて覚えた
+//   "kept"        測った値が覚えた値と CELL_TOL の比に収まるので、覚えた値を保った（同じ状態で開き続けても窓の大きさが揺れない）
+//   "relearned"   POPUP_SIZE で開いた窓（probe か、見積もれなかった窓）で測った値が覚えた値と違うので、大きい側にも小さい側にも置き換えた
+//   "shrunk"      見積もりで開いた窓で測った値が小さいので、小さい側へ置き換え、次の窓を POPUP_SIZE で開いて測り直す（probe）。
+//                 文字を小さくしたとき。窓が切り詰められていれば測った値は本当の値より大きいので、測り直して決める
+//   "truncated"   見積もりで開いた窓で測った値が大きい。窓が herdr app に切り詰められたか、文字を大きくした。どちらか決められないので、
+//                 1 桁と 1 行は置き換えず（切り詰めで測った大きい値を採ると、次の窓がさらに大きくなって切り詰めが続く）、覚えた画面の桁と行と、
+//                 それまでに見たほかの端末の桁と行を捨て、次の窓を POPUP_SIZE で開いて測り直す
+//   "implausible" ありえない値（窓に合わせる前の 200 × 120 など）なので使わなかった。"no-size" 桁と行が読めなかった。"error" 投げた
+//
+// どの場合も、古い 1 桁と 1 行で開くのは、変化に気づいた窓の 1 回で、次の POPUP_SIZE の窓で測り直し、その次から測り直した値で開く。
 function learnCell(px, out) {
   try {
     const t = terminalSize(out);
@@ -965,27 +1075,39 @@ function learnCell(px, out) {
     const next = { pw: px.width, c: t.c, ph: px.height - TITLE_PX, r: t.r };
     const w = next.pw / next.c;
     const h = next.ph / next.r;
-    if (cell && (w > (cell.pw / cell.c) * CELL_SHRINK || h > (cell.ph / cell.r) * CELL_SHRINK)) {
+    const atProbe = px.width === POPUP_SIZE.width && px.height === POPUP_SIZE.height;
+    const cw = cell ? cell.pw / cell.c : 0;
+    const ch = cell ? cell.ph / cell.r : 0;
+    const bigger = cell && (w > cw * CELL_TOL || h > ch * CELL_TOL);
+    if (bigger && !atProbe) {
       screenMem = null;
       sizeChanged = ++sizeSeq;
+      probe = true;
       return "truncated";
     }
     const within = (v, [lo, hi]) => v >= lo && v <= hi;
     if (!within(w, CELL_W) || !within(h, CELL_H) || !within(h / w, CELL_RATIO)) return "implausible";
     if (!cell) {
       cell = next;
+      probe = false;
       return "learned";
     }
-    let how = "kept";
-    if (cell.pw / cell.c > w * CELL_SHRINK) {
-      cell = { ...cell, pw: next.pw, c: next.c };
-      how = "shrunk";
+    const smaller = w * CELL_TOL < cw || h * CELL_TOL < ch;
+    if (atProbe) {
+      probe = false;
+      if (bigger || smaller) {
+        cell = next;
+        return "relearned";
+      }
+      return "kept";
     }
-    if (cell.ph / cell.r > h * CELL_SHRINK) {
-      cell = { ...cell, ph: next.ph, r: next.r };
-      how = "shrunk";
+    if (smaller) {
+      if (w * CELL_TOL < cw) cell = { ...cell, pw: next.pw, c: next.c };
+      if (h * CELL_TOL < ch) cell = { ...cell, ph: next.ph, r: next.r };
+      probe = true;
+      return "shrunk";
     }
-    return how;
+    return "kept";
   } catch {
     return "error";
   }
