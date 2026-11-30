@@ -21,8 +21,8 @@
 //   focus        terminal の端末のペインへフォーカスを移す
 //   focused      terminal の端末のペインにフォーカスがあるかを答える
 //   popup        argv を、herdr.* のラベルの無い端末として hc run で cwd に起動し、その端末を画面の中央の窓（openOverlay の kind window）に出して、
-//                キーボードをその端末へ移す。窓の大きさは、今は固定の POPUP_SIZE である。width と height の百分率を画面の大きさに当てる手段は、
-//                実物の値を記録で確かめてから作る（#473）。そのために、窓を出すたびに大きさの材料を集め（popupDiag）、結果の diag に書く
+//                キーボードをその端末へ移す。窓の大きさは、width と height の百分率を、見積もった画面の大きさに当てて決める（popupSize。#473）。
+//                見積もれないときは POPUP_SIZE にする。窓を出すたびに大きさの材料を集め（popupDiag）、結果の diag に書く
 //                この herdr app に窓が既に開いていれば、開かずに busy を返す（#452）。窓の上には、この mod の写し（props の popup）を
 //                帯として置く。帯はドラッグの取っ手と閉じるボタンで、窓が mod の外で消えたら（レイアウトを替えたなど）close で端末を終わらせる
 //   popup_show   本体が前もって hc run で起動した、画面に出していない端末 terminal（中で部品の client が待っている）を、popup と同じ窓に出す。
@@ -107,11 +107,22 @@ const WAKE_QUICK_MAX = 20;
 const POPUP = "vi-imitation.popup";
 // OPS は、hello で答える、この mod の知っている op である。
 const OPS = ["split", "focus", "focused", "popup", "popup_show", "popup_close", "hello"];
-// 窓の大きさ（論理ピクセル。仮）。
-// #452 から #473 の前までは、百分率を window() の width と height に当て、読めなければこの大きさにしていた。2026-11-30 のオーナーの記録では
-// 全画面でも割ったときでもこの大きさだったので、実物の window() からは読めていない見込みである。読めた場合に、window() が物理ピクセルを返すと
-// 窓が画面からはみ出しうるので、実物の値を記録で確かめるまでは window() を大きさに使わない（#473 の PR #474 のレビューの必須 1）。
+// POPUP_SIZE は、窓の大きさの下限で、画面の大きさを見積もれないときの大きさである（論理ピクセル。popupSize）。
+// #452 から PR #474 までは、いつもこの大きさだった（2026-11-30 のオーナーの記録で、全画面でも割ったときでも窓の端末は 116 × 30 で、
+// 中身が収まっていた）。window() は大きさを返さない（同じ記録で、項目は platform、titlebar、buttons、maximized、fullscreen、active、
+// visible だけだった）ので、大きさに使わない。
 const POPUP_SIZE = { width: 960, height: 600 };
+// SCREEN_FIT は、窓の大きさの上限を、見積もった画面の大きさの何倍にするかである（popupSize）。1 桁と 1 行の画素の見積もりが大きすぎる分
+// （窓の中の余白を桁に割り振った分など）を吸う。
+const SCREEN_FIT = 0.95;
+// CELL_SHRINK は、覚えた 1 桁か 1 行の画素の見積もりを直す境目である（learnCell）。窓に、見積もりで入るはずの桁か行の CELL_SHRINK 倍を超えて
+// 入ったら、見積もりが大きすぎた（文字を小さくしたなど）ので、小さい側へだけ直す。
+const CELL_SHRINK = 1.1;
+// CELL_W と CELL_H と CELL_RATIO は、1 桁の幅と 1 行の高さ（論理ピクセル）と、高さと幅の比として、ありうると見る範囲である（learnCell）。
+// 外れる見本（窓に合わせる前の端末の桁と行。待たせた端末は 200 × 120 で起動する）からは覚えない。
+const CELL_W = [4, 40];
+const CELL_H = [8, 80];
+const CELL_RATIO = [1.2, 4];
 // DIAG_MAX は、窓の大きさの材料（popupDiag）の 1 つの値を、JSON で何文字までにするかである（結果のラベルを長くしすぎない）。
 const DIAG_MAX = 400;
 // DIAG_TOTAL は、材料の全体を JSON で何文字までにするかである（仮。超えたら主な項目だけにする。finishDiag）。
@@ -149,10 +160,17 @@ let serving = 0;
 // 処理している側が、結果の hc label が返すラベルで続けて処理し、最後に印を付け直すか消す）。
 const servingTerms = new Map();
 
-// termSizes は、依頼を書いた端末（ペインの中の本体の編集の client）の、最後に見た桁と行である（窓の大きさの材料。popupDiag。#473）。
-// キーは `<マシン>/<番地>`（このコンピューターは `/<番地>`）、値は { c, r }。引き受けと結果の hc label と、探索の hc get が返す端末の
-// cols と rows から書く（noteSize）。材料のために hc を打たない（依頼から窓が出るまでの往復を増やさない）。写しの間で共有する。
+// termSizes は、依頼を書いた端末（ペインの中の本体の編集の client）の、最後に見た桁と行である（窓の大きさの材料。popupSize と popupDiag。#473）。
+// キーは `<マシン>/<番地>`（このコンピューターは `/<番地>`）、値は { c, r, seq }（seq は見た順の番号）。引き受けと結果の hc label と、
+// 探索の hc get が返す端末の cols と rows から書く（noteSize）。材料のために hc を打たない（依頼から窓が出るまでの往復を増やさない）。写しの間で共有する。
 const termSizes = new Map();
+// sizeSeq は、termSizes に書いた順の番号である。sizeChanged は、端末の桁と行が前に見た値から変わったと分かった番号で、
+// それより前に見たほかの端末の値は、画面の大きさを見積もるのに使わない（画面や文字の大きさが変わった後に、古い大きな値で窓がはみ出さない）。
+let sizeSeq = 0;
+let sizeChanged = 0;
+// cell は、この herdr app の 1 桁と 1 行の画素の見積もり { pw, c, ph, r } である（1 桁は pw / c、1 行は ph / r）。窓を出した後の窓の端末の
+// 桁と行から覚え（learnCell）、覚えるまでは null で、窓は POPUP_SIZE で開く。この mod が読み込まれている間だけ覚え、写しの間で共有する。
+let cell = null;
 
 export default class ViImitation extends View {
   init(_props, cx) {
@@ -716,10 +734,11 @@ async function showPopup(on, address, req, cur) {
     // ラベルを付ける間に帯の × か帯の close で席が空いた（端末は終わらせた）。窓は閉じているので、誤りだけ返す。
     if (!popups.has(seat)) return { error: "popup closed while opening" };
     seat.ready = true;
-    // 窓の端末に印を付ける hc label は、書いた後の端末（桁と行を含む）を返す。窓を出した直後の窓の端末の桁と行として材料に足す（#473）。
-    // 窓の大きさに合わせた後の値かは分からないので、落ち着いた後の値（server の記録の component_size）と比べて決める。
+    // 窓の端末に印を付ける hc label は、書いた後の端末（桁と行を含む）を返す。窓を出した直後の窓の端末の桁と行として、1 桁と 1 行の画素を
+    // 覚え（learnCell）、材料に足す（#473）。2026-11-30 のオーナーの記録では、この値は落ち着いた後の値（server の記録の component_size）と同じだった。
+    const learn = learnCell(seat.px, out);
     if (shown.diag) {
-      shown.diag = finishDiag(shown.diag, "win0", out);
+      shown.diag = finishDiag(shown.diag, "win0", out, { learn });
       recordDiag(cur, shown.diag);
     }
     return shown;
@@ -738,11 +757,15 @@ async function openWindow(seat, req, cur) {
   const term = seat.terminal;
   const qualTerm = on ? `${on}/${term}` : term;
   // 上に帯（この mod の写し。ドラッグの取っ手と閉じるボタン。窓が消えたら close で端末を終わらせる）、下に端末を置く（AGENTS.md の Windows の例）。
-  // 窓の大きさの材料は、窓を出す前に、hc を打たずに読めるものだけで集める（依頼から窓が出るまでの往復を増やさない）。
-  const diag = safeDiag(() => popupDiag(seat, req));
+  // 窓の大きさとその材料は、窓を出す前に、hc を打たずに読めるものだけで決める（依頼から窓が出るまでの往復を増やさない）。
+  const size = popupSize(seat, req);
+  seat.px = { width: size.width, height: size.height };
+  // 材料を集める処理が投げても、決めた画素と決め方（sizeDiag）は残す。
+  const diag = { ...safeDiag(() => sizeDiag(size)), ...safeDiag(() => popupDiag(seat, req, size)) };
   const spec = {
     kind: "window",
-    ...POPUP_SIZE,
+    width: size.width,
+    height: size.height,
     layout: {
       type: "column",
       children: [
@@ -772,11 +795,145 @@ async function openWindow(seat, req, cur) {
   return { terminal: term, diag };
 }
 
-// popupDiag は、席 seat に依頼 req の窓を出す前に、窓の大きさを決めるための材料を集めて返す（#473）。hc を打たず、待たない。
-// 窓の大きさは今は固定（POPUP_SIZE）で、この材料は使わない。実物の値を、結果の diag（本体が herdr-app-server.log の opened の行に写す）と
-// mod の記録の diag の行に残し、次に画面の大きさから窓を決める手段を作る材料にする。
+// popupSize は、席 seat に依頼 req の窓を出すときの窓の大きさ（論理ピクセル）を決めて、{ width, height, why, cell, scr, clamp } を返す（#473）。
+// hc を打たず、待たず、投げない（投げたら POPUP_SIZE にする）。
+//
+// herdr app の mod は画面の大きさを読めない（window() に大きさの項目が無い）ので、端末の桁と行と、1 桁と 1 行の画素の見積もりから求める。
+//
+//   1 桁と 1 行の画素   cell（learnCell）。窓の画素 W × H の窓の端末が c 桁 × r 行なら、1 桁は W / c、1 行は (H − TITLE_PX) / r
+//   画面の桁と行         元の端末の桁と行と、元の端末と同じタブにあるペインのうち桁と行を覚えている端末の桁と行の、幅と高さそれぞれの最大
+//                        （screenCells）。ペインを左右に割ったか上下に割ったかは桁と行の一覧からは決められないので、和は取らずに最大を取る
+//                        （小さい側に倒す。左右に割った 116 × 68 が 2 つなら、画面は 116 × 68 と見る）
+//   画面の画素           画面の桁 × 1 桁、画面の行 × 1 行
+//   窓の画素             画面の画素 × 依頼の百分率を、上限（画面の画素 × SCREEN_FIT）で抑え、下限（POPUP_SIZE）で支える（小数は切り捨て）
+//
+// 見積もりのずれ: 1 桁の見積もりは、窓の中の余白や枠を桁に割り振るので、本当の 1 桁より大きめになる（余白 p 画素なら p / c だけ）。
+// 大きめの 1 桁は画面の画素を大きめに見積もる。一方で、画面の桁と行は小さい側に倒し（割ったタブでは 1 つのペインの分しか数えない）、
+// タブの外（帯、ペインの境目、herdr app の脇の欄）も数えないので、そちらは小さめに見積もる。1 桁の見積もりが大きすぎる分は、
+// 依頼の百分率と上限で吸う。窓が元の端末のタブの領域に収まるのは、1 桁と 1 行の見積もりの大きすぎる割合が、幅 90% なら約 11%、
+// 高さ 80% なら約 25%、百分率が 100 でも上限 SCREEN_FIT の約 5% までのときである（オーナーの記録の窓 960 × 600 と 116 × 30 では、
+// 余白が 30 画素あっても約 3%）。
+// 下限は上限より優先する（見積もった画面が小さいときは、PR #474 までと同じ 960 × 600 で開き、それより小さくしない）。
+// 同じ画面の状態（元の端末と同じタブのペインの桁と行が同じ）なら、何回開いても同じ大きさになる。1 桁と 1 行の見積もりは、覚えた後は
+// 小さい側にだけ直し（learnCell）、窓を開いた後に窓の大きさを変え直さない。
+//
+// why は、見積もりで決めたら "estimate"、POPUP_SIZE に落ちたら理由（"no-pct" 依頼の百分率が無い、"no-cell" 1 桁と 1 行をまだ覚えていない、
+// "no-src" 元の端末の桁と行を知らない、"error" 投げた）である。clamp は、上限か下限に当たった向き（{ w: "max" | "min", h: … }）である。
+function popupSize(seat, req) {
+  const fixed = (why, more = {}) => ({ width: POPUP_SIZE.width, height: POPUP_SIZE.height, why, ...more });
+  try {
+    const pw = Number(req.width);
+    const ph = Number(req.height);
+    if (!(pw > 0 && pw <= 100 && ph > 0 && ph <= 100)) return fixed("no-pct");
+    if (!cell) return fixed("no-cell");
+    const cd = cellDiag();
+    const scr = screenCells(seat);
+    if (!scr) return fixed("no-src", { cell: cd });
+    // 割り算を後にして、窓の画素で覚えた見本と同じ桁と行なら、その画素に戻るようにする（116 × 960 / 116 は 960）。
+    const sw = (scr.c * cell.pw) / cell.c;
+    const sh = (scr.r * cell.ph) / cell.r;
+    const clamp = {};
+    const fit = (screen, pct, min, k) => {
+      let v = Math.floor((screen * pct) / 100);
+      const max = Math.floor(screen * SCREEN_FIT);
+      if (v > max) {
+        v = max;
+        clamp[k] = "max";
+      }
+      if (v < min) {
+        v = min;
+        clamp[k] = "min";
+      }
+      return v;
+    };
+    const width = fit(sw, pw, POPUP_SIZE.width, "w");
+    const height = fit(sh, ph, POPUP_SIZE.height, "h");
+    if (!Number.isFinite(width) || !Number.isFinite(height)) return fixed("error", { cell: cd });
+    return { width, height, why: "estimate", cell: cd, scr: { ...scr, w: Math.floor(sw), h: Math.floor(sh) }, clamp };
+  } catch {
+    return fixed("error");
+  }
+}
+
+// screenCells は、席 seat の元の端末のタブの大きさ（桁と行）を見積もって { c, r, n } を返す（n は数えた端末の数）。元の端末の桁と行を
+// 知らなければ null を返す。元の端末の桁と行（引き受けの hc label で見たばかりの値）と、panes() の項目のうち元の端末と同じ tab の項目の
+// 端末で、桁と行を覚えているものの、幅と高さそれぞれの最大を取る（popupSize の「画面の桁と行」）。ほかの端末の値は、いずれかの端末の
+// 桁と行が変わったと分かった後（sizeChanged）に見たものだけを使う。panes() が投げたり形が違ったりすれば、元の端末だけで見積もる。
+function screenCells(seat) {
+  const on = seat.on;
+  const src = termSizes.get(sizeKey(on, seat.from));
+  if (!src) return null;
+  let c = src.c;
+  let r = src.r;
+  let n = 1;
+  try {
+    const list = panes();
+    if (!Array.isArray(list)) return { c, r, n };
+    const names = on ? [`${on}/${seat.from}`, seat.from] : [seat.from];
+    const mine = list.find((p) => p && names.includes(p.terminal));
+    const tab = mine?.tab;
+    if (tab == null) return { c, r, n };
+    for (const p of list) {
+      if (!p || p === mine || p.tab !== tab || typeof p.terminal !== "string") continue;
+      const s = termSizes.get(sizeKey(on, p.terminal));
+      if (!s || s.seq < sizeChanged) continue;
+      c = Math.max(c, s.c);
+      r = Math.max(r, s.r);
+      n++;
+    }
+  } catch {
+    // panes() の項目が読めない。元の端末だけで見積もる。
+    return { c: src.c, r: src.r, n: 1 };
+  }
+  return { c, r, n };
+}
+
+// learnCell は、窓の画素 px（{ width, height }）の窓の端末が、hc の出力 out（端末の JSON）の桁と行だったことから、1 桁と 1 行の画素を覚え、
+// どうしたかを返す（"learned" 初めて覚えた、"shrunk" 小さい側へ直した、"kept" 変えなかった、"implausible" ありえない値なので使わなかった、
+// "no-size" 桁と行が読めなかった、"error" 投げた）。投げない。
+// 1 桁と 1 行の画素は、窓の端末の大きさだけで決まるので、窓の画素がどれでも同じ式（popupSize の 1 桁と 1 行）で求める。
+// 覚えた後は、見積もりより CELL_SHRINK 倍を超えて多くの桁か行が入ったときだけ、その向きを直す（大きい側へは直さない）。大きい側へ直さないので、
+// 同じ画面の状態で値が揺れても窓の大きさは揺れず、直すたびに窓は小さくなる（はみ出す向きには動かない）。
+function learnCell(px, out) {
+  try {
+    const t = terminalSize(out);
+    if (!px || !t) return "no-size";
+    const next = { pw: px.width, c: t.c, ph: px.height - TITLE_PX, r: t.r };
+    const w = next.pw / next.c;
+    const h = next.ph / next.r;
+    const within = (v, [lo, hi]) => v >= lo && v <= hi;
+    if (!within(w, CELL_W) || !within(h, CELL_H) || !within(h / w, CELL_RATIO)) return "implausible";
+    if (!cell) {
+      cell = next;
+      return "learned";
+    }
+    let how = "kept";
+    if (cell.pw / cell.c > w * CELL_SHRINK) {
+      cell = { ...cell, pw: next.pw, c: next.c };
+      how = "shrunk";
+    }
+    if (cell.ph / cell.r > h * CELL_SHRINK) {
+      cell = { ...cell, ph: next.ph, r: next.r };
+      how = "shrunk";
+    }
+    return how;
+  } catch {
+    return "error";
+  }
+}
+
+// cellDiag は、覚えている 1 桁と 1 行の画素を、材料に書く形（小数 2 桁）で返す。覚えていなければ null を返す。
+function cellDiag() {
+  if (!cell) return null;
+  const round = (v) => Math.round(v * 100) / 100;
+  return { w: round(cell.pw / cell.c), h: round(cell.ph / cell.r), from: { px: [cell.pw, cell.ph], c: cell.c, r: cell.r } };
+}
+
+// popupDiag は、席 seat に依頼 req の窓を出す前に、窓の大きさの材料を集めて返す（#473）。hc を打たず、待たない。size は popupSize の結果である。
+// 結果の diag（本体が herdr-app-server.log の opened の行に写す）と、mod の記録の diag の行に残す。
 //
 //   px     窓の大きさ（openOverlay に渡す論理ピクセル）
+//   size   窓の大きさの決め方（popupSize の why、cell、scr、clamp）
 //   pct    依頼の百分率（幅、高さ）
 //   win    window() の返した値の形（shapeOf）。投げたら { error }
 //   focused  focused() の値の形
@@ -788,7 +945,7 @@ async function openWindow(seat, req, cur) {
 //
 // window() の返す値の形は、AGENTS.md には buttons と visible しか書かれておらず、大きさの項目は herdr.d.ts にあるか分からない（#473 の時点で
 // 手元に herdr.d.ts が無い）。
-function popupDiag(seat, req) {
+function popupDiag(seat, req, size) {
   const on = seat.on;
   const read = (f) => {
     try {
@@ -808,17 +965,24 @@ function popupDiag(seat, req) {
   for (const p of list) {
     if (tab.length >= 6 || typeof p?.terminal !== "string") continue;
     const s = termSizes.get(sizeKey(on, p.terminal));
-    if (s) tab.push({ t: p.terminal, ...s });
+    if (s) tab.push({ t: p.terminal, c: s.c, r: s.r });
   }
+  const src = termSizes.get(sizeKey(on, seat.from));
   return {
-    px: { w: POPUP_SIZE.width, h: POPUP_SIZE.height },
+    ...sizeDiag(size),
     pct: { w: req.width ?? null, h: req.height ?? null },
     win: capDiag(read(() => appWindow())),
     focused: capDiag(read(() => focused())),
     panes: capDiag({ n: list.length, first: shapeOf(list[0]) }),
-    src: termSizes.get(sizeKey(on, seat.from)) ?? null,
+    src: src ? { c: src.c, r: src.r } : null,
     tab,
   };
+}
+
+// sizeDiag は、popupSize の結果 size を、材料の px と size の項目にして返す（材料を集める処理が投げても、窓の大きさの決め方は残す）。
+function sizeDiag(size) {
+  const { width, height, ...how } = size;
+  return { px: { w: width, h: height }, size: how };
 }
 
 // safeDiag は、材料を集める make() を呼び、どこで投げても（herdr app の値の getter や Proxy が投げるなど）、{ error } を返す。
@@ -837,14 +1001,14 @@ function safeDiag(make) {
   }
 }
 
-// finishDiag は、材料 diag に、端末の JSON out から読んだ桁と行を key で足し、JSON で DIAG_TOTAL 文字を超えたら、
-// 主な項目（px、pct、src と key）と長さだけにして返す。どこで投げても { error } を返す（safeDiag）。
-function finishDiag(diag, key, out) {
+// finishDiag は、材料 diag に、端末の JSON out から読んだ桁と行を key で足し、extra の項目も足して、JSON で DIAG_TOTAL 文字を超えたら、
+// 主な項目（px、size、pct、src、key と extra）と長さだけにして返す。どこで投げても { error } を返す（safeDiag）。
+function finishDiag(diag, key, out, extra = {}) {
   return safeDiag(() => {
-    const d = { ...diag, [key]: terminalSize(out) };
+    const d = { ...diag, [key]: terminalSize(out), ...extra };
     const n = JSON.stringify(d).length;
     if (n <= DIAG_TOTAL) return d;
-    return { px: d.px, pct: d.pct, src: d.src, [key]: d[key], error: `diag too long (${n})` };
+    return { px: d.px, size: d.size, pct: d.pct, src: d.src, [key]: d[key], ...extra, error: `diag too long (${n})` };
   });
 }
 
@@ -901,12 +1065,17 @@ function sizeKey(on, address) {
   return i > 0 ? `${address.slice(0, i)}/${address.slice(i + 1)}` : `${on ?? ""}/${address}`;
 }
 
-// noteSize は、依頼を書いた端末（マシン on の address）の hc label か hc get の出力 out から、端末の桁と行を覚える（popupDiag の材料）。
+// noteSize は、依頼を書いた端末（マシン on の address）の hc label か hc get の出力 out から、端末の桁と行を覚える（popupSize と popupDiag の材料）。
+// 前に見た値から変わっていれば、それより前に見たほかの端末の値を、画面の大きさの見積もりに使わないようにする（sizeChanged）。
 function noteSize(on, address, out) {
   const t = terminalSize(out);
   if (!t) return;
+  const key = sizeKey(on, address);
+  const prev = termSizes.get(key);
+  const seq = ++sizeSeq;
+  if (prev && (prev.c !== t.c || prev.r !== t.r)) sizeChanged = seq;
   if (termSizes.size >= SIZES_MAX) termSizes.clear();
-  termSizes.set(sizeKey(on, address), t);
+  termSizes.set(key, { ...t, seq });
 }
 
 // watchPopups は、開いている窓の端末（ラベル POPUP=<番号>）が hc ls から消えていれば（中のコマンドが終わった）、窓を閉じて、

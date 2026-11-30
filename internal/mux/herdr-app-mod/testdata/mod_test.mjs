@@ -73,6 +73,9 @@ function reset(opts = {}) {
     sizes: new Map(Object.entries(opts.sizes ?? {})),
     // labelMax は、0 でなければ、hc label の引数の 1 つがこの長さを超えると誤りにする（#473）。
     labelMax: opts.labelMax ?? 0,
+    // cellPx は、本当の 1 桁と 1 行の画素と、窓の中の余白 { w, h, padW, padH } である（#473）。与えると、openOverlay で窓に出した端末の
+    // 桁と行（sizes）を、窓の画素から帯（26 px）と余白を引いて 1 桁と 1 行で割った値（切り捨て）にする。
+    cellPx: opts.cellPx ?? null,
     overlays: new Set(),
     nextOverlay: 1,
     chain: null,
@@ -259,6 +262,13 @@ async function setup() {
       const id = H.nextOverlay++;
       H.calls.push({ t: now(), on: "overlay", args: ["openOverlay", spec, id] });
       H.overlays.add(id);
+      const term = spec?.layout?.children?.[1]?.content?.terminal;
+      const cp = H.cellPx;
+      if (cp && typeof term === "string") {
+        const cols = Math.floor((spec.width - cp.padW) / cp.w);
+        const rows = Math.floor((spec.height - 26 - cp.padH) / cp.h);
+        H.sizes.set(term.replace(/^m1\//, ""), { cols, rows });
+      }
       return id;
     },
     panes: () => H.panes,
@@ -527,8 +537,8 @@ async function casePopupShow() {
   );
   const open = calls.find((c) => c.args[0] === "openOverlay");
   check("show: 窓に出すのは依頼の端末", open && overlayTerminal(open) === "m1/t9", JSON.stringify(open?.args[1]));
-  // window() が大きさを返しても、実物の値を記録で確かめるまでは使わず、固定の大きさで開く（#473 の PR #474 のレビューの必須 1）。
-  check("show: 窓の大きさは固定の 960 × 600", open && open.args[1].width === 960 && open.args[1].height === 600, JSON.stringify(open?.args[1]));
+  // window() が大きさを返しても使わない（#473 の PR #474 のレビューの必須 1）。最初の窓は、1 桁と 1 行の画素を覚える前なので 960 × 600 で開く。
+  check("show: 最初の窓の大きさは 960 × 600", open && open.args[1].width === 960 && open.args[1].height === 600, JSON.stringify(open?.args[1]));
   check("show: 窓の端末にラベルを付ける", labelsOf("t9")["vi-imitation.popup"] === "p1", JSON.stringify(labelsOf("t9")));
   // 窓が開いている間の次の popup_show は busy（窓は増やさない）。
   ask("t1", "p2", { op: "popup_show", terminal: "m1/t8" });
@@ -833,7 +843,7 @@ async function showOnce(id, term) {
 const SHOW_ORDER = ["hc label t1 vi-imitation.claim.", "openOverlay", "hc label ", "hc label t1 vi-imitation.res."];
 const inOrder = (names) => names.length === SHOW_ORDER.length && names.every((n, i) => n.startsWith(SHOW_ORDER[i]));
 
-// 18. 窓の大きさの材料（#473）。window() が大きさを返す、返さない（空のもの）、null を返す、投げる、のどれでも、窓は固定の 960 × 600 で開き、
+// 18. 窓の大きさの材料（#473）。window() が大きさを返す、返さない（空のもの）、null を返す、投げる、のどれでも、最初の窓は 960 × 600 で開き、
 //     依頼から結果までの呼び出しは 4 つのまま（材料のために hc を打たない）。結果の diag に、窓の画素、依頼の百分率、window() の値の形か誤り、
 //     元の端末の桁と行（引き受けの hc label）、桁と行の分かるペインの端末、窓を出した直後の窓の端末の桁と行（窓の端末の hc label）が入る。
 //     mod の記録にも、kind が diag の行で同じものを書く。2 つ目の窓では、前に依頼を書いた別のペイン（t2）の桁と行も入る。
@@ -853,7 +863,7 @@ async function caseDiag() {
     await start();
     await sleep(300);
     const first = await showOnce("p1", "t9");
-    check(`diag ${what}: 窓は固定の大きさ`, first && first.spec?.width === 960 && first.spec?.height === 600, JSON.stringify(first?.spec));
+    check(`diag ${what}: 最初の窓は 960 × 600`, first && first.spec?.width === 960 && first.spec?.height === 600, JSON.stringify(first?.spec));
     check(`diag ${what}: 材料のために hc を足さない`, first && inOrder(first.names), JSON.stringify(first?.names));
     const d = first?.body?.diag;
     const winOk = what === "投げる" ? d?.win?.error === "no window" : JSON.stringify(d?.win) === JSON.stringify(window());
@@ -933,6 +943,198 @@ async function caseDiagLabelTooLong() {
   check("long: 結果の hc label は 2 回（失敗と書き直し）", results.length === 2, `${results.length} 回`);
 }
 
+// CELL は、窓の大きさの確かめ（#473）の偽の herdr app の本当の 1 桁と 1 行（論理ピクセル）と窓の中の余白である。
+// 窓 960 × 600 の端末が、2026-11-30 のオーナーの記録と同じ 116 × 30 になる（(960 − 32) / 8、(600 − 26 − 4) / 19）。
+// mod の見積もりの 1 桁（960 / 116 ≒ 8.28）は、余白の分だけ本当の 1 桁（8）より約 3% 大きい。
+const CELL = { w: 8, h: 19, padW: 32, padH: 4 };
+// hcMs は、偽の hc の 1 回の処理の長さである（1 往復は 2 × ONE_WAY_MS + hcMs = 120 ms。実物の 92〜165 ms に近い）。
+const SIZE_HC_MS = 80;
+
+// showFrom は、端末 from から窓の端末 term を popup_show で出し（幅 90%、高さ 80%）、窓を出した時刻（依頼から）と、openOverlay の引数と、
+// 依頼から結果までの呼び出しの名前と、結果を返す。窓が閉じるまで待つ（次に開けるように）。
+async function showFrom(from, id, term) {
+  const t0 = ask(from, id, { op: "popup_show", terminal: `m1/${term}`, width: 90, height: 80 });
+  const t1 = await waitReply(from, id, 3000);
+  if (t1 === null) return null;
+  const calls = modCalls(t0, H.replies.get(id) ?? t1);
+  const open = calls.find((c) => c.args[0] === "openOverlay");
+  const names = calls.map((c) => callName(c).replace(`hc label ${from} `, "hc label t1 "));
+  const closed = await endWindow(term);
+  return { spec: open?.args[1], openMs: open ? open.t - t0 : null, names, body: H.bodies.get(id), closed };
+}
+
+// sizeScene は、偽の herdr のペインの並び panes（tab を持つ）と端末の桁と行 sizes で、before の端末から hello を頼んで桁と行を覚えさせた後、
+// t1 から窓を times 回開き、開いた結果の一覧を返す。
+async function sizeScene(panes, sizes, before, times) {
+  reset({ cellPx: CELL, sizes, hcMs: SIZE_HC_MS });
+  H.panes = panes;
+  H.focused = { pane: panes[0].pane, terminal: panes[0].terminal, tab: panes[0].tab };
+  await start();
+  await sleep(600);
+  for (const [i, term] of before.entries()) {
+    ask(term, `h${i}`, { op: "hello" });
+    await waitReply(term, `h${i}`, 3000);
+  }
+  // 処理の後の 1 回の探索（hc ls と hc get）を終えてから開く（窓を出すまでの呼び出しの列に混ぜない）。
+  await sleep(600);
+  const out = [];
+  for (let i = 0; i < times; i++) out.push(await showFrom("t1", `s${i}`, "t9"));
+  return out;
+}
+
+// 21. 窓の大きさを、見積もった画面の大きさに対する百分率にする（#473）。全画面（238 × 68）、左右に割った（116 × 68 が 2 つ）、
+//     上下に割った（238 × 33 と 238 × 34）の 3 つの場面で、t1 から 4 回開く。
+//     - 最初の 1 回は、1 桁と 1 行を覚える前なので 960 × 600（why が no-cell）。その窓の端末の桁と行（116 × 30）から 1 桁と 1 行を覚える
+//     - 2 回目からは見積もりで開き、画素は期待どおりで、繰り返しても変わらない
+//     - 窓は、見積もった画面（diag.size.scr の w と h）と、偽の herdr app の本当のタブの領域（桁 × 8、行 × 19）を超えない
+//     - 依頼から結果までの呼び出しは 4 つのままで、窓を出すまでの長さは、見積もりで開いても 960 × 600 で開いたときより伸びない
+//     ほかのタブ（tab2）の大きな端末（300 × 90）は数えない。
+async function caseSizeEstimate() {
+  const other = { pane: "p3", terminal: "m1/t3", tab: "tab2" };
+  const scenes = [
+    {
+      name: "全画面",
+      panes: [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }, other],
+      sizes: { t1: { cols: 238, rows: 68 }, t3: { cols: 300, rows: 90 } },
+      area: { c: 238, r: 68 },
+      want: { width: 1772, height: 1040 },
+    },
+    {
+      name: "左右",
+      panes: [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }, { pane: "p2", terminal: "m1/t2", tab: "tab1" }, other],
+      sizes: { t1: { cols: 116, rows: 68 }, t2: { cols: 116, rows: 68 }, t3: { cols: 300, rows: 90 } },
+      area: { c: 233, r: 68 },
+      // 並びを決められないので 116 × 68 と見て、幅は 960 × 90% が下限の 960 に当たる。
+      want: { width: 960, height: 1040 },
+    },
+    {
+      name: "上下",
+      panes: [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }, { pane: "p2", terminal: "m1/t2", tab: "tab1" }, other],
+      sizes: { t1: { cols: 238, rows: 33 }, t2: { cols: 238, rows: 34 }, t3: { cols: 300, rows: 90 } },
+      area: { c: 238, r: 68 },
+      // 238 × 34 と見て、高さは 650 × 80% が下限の 600 に当たる。
+      want: { width: 1772, height: 600 },
+    },
+  ];
+  for (const s of scenes) {
+    const rs = await sizeScene(s.panes, s.sizes, ["t2", "t3"].filter((t) => s.sizes[t]), 4);
+    const n = s.name;
+    if (rs.some((r) => r === null || !r.spec || !r.closed)) {
+      check(`size ${n}: 4 回開いて閉じる`, false, JSON.stringify(rs.map((r) => r && { spec: r.spec, closed: r.closed })));
+      continue;
+    }
+    const [first, ...rest] = rs;
+    check(
+      `size ${n}: 最初は 960 × 600（1 桁と 1 行を覚える前）`,
+      first.spec.width === 960 && first.spec.height === 600 && first.body.diag?.size?.why === "no-cell" && first.body.diag?.learn === "learned",
+      JSON.stringify(first.body.diag),
+    );
+    const px = rest.map((r) => `${r.spec.width}x${r.spec.height}`);
+    check(`size ${n}: 2 回目からは期待どおりの画素で、繰り返しても変わらない`, px.every((p) => p === `${s.want.width}x${s.want.height}`), JSON.stringify(px));
+    check(
+      `size ${n}: 見積もりで決め、覚えた 1 桁と 1 行を変えない`,
+      rest.every((r) => r.body.diag?.size?.why === "estimate" && r.body.diag?.learn === "kept"),
+      JSON.stringify(rest.map((r) => [r.body.diag?.size, r.body.diag?.learn])),
+    );
+    const scr = rest[0].body.diag?.size?.scr;
+    check(
+      `size ${n}: 見積もった画面を超えない`,
+      rest.every((r) => scr && r.spec.width <= scr.w && r.spec.height <= scr.h),
+      JSON.stringify(scr),
+    );
+    check(
+      `size ${n}: 本当のタブの領域を超えない`,
+      rest.every((r) => r.spec.width <= s.area.c * CELL.w && r.spec.height <= s.area.r * CELL.h),
+      `${px[0]}、領域 ${s.area.c * CELL.w}x${s.area.r * CELL.h}`,
+    );
+    check(`size ${n}: 呼び出しは 4 つのまま`, rs.every((r) => inOrder(r.names)), JSON.stringify(rs.map((r) => r.names)));
+    // 窓を出すまでは、知らせの待ち（片道）と引き受けの 1 往復（120 ms）。見積もりは hc を打たないので、960 × 600 のときと同じ長さに収まる。
+    const ms = rs.map((r) => r.openMs);
+    const limit = 3 * ONE_WAY_MS + 2 * ONE_WAY_MS + SIZE_HC_MS;
+    check(`size ${n}: 窓を出すまでの長さが伸びない`, ms.every((m) => m < limit) && Math.max(...ms.slice(1)) - ms[0] < ONE_WAY_MS, `${JSON.stringify(ms)} ms（上限 ${limit} ms）`);
+    console.log(`info size ${n}: ${px[0]}、依頼から窓まで ${JSON.stringify(ms)} ms`);
+  }
+}
+
+// 22. 窓に合わせる前の桁と行（待たせた端末の 200 × 120）のような、ありえない値からは 1 桁と 1 行を覚えず、960 × 600 のままにする。
+async function caseSizeImplausible() {
+  reset({ sizes: { t1: { cols: 238, rows: 68 }, t9: { cols: 200, rows: 120 } } });
+  H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
+  await start();
+  await sleep(300);
+  const rs = [];
+  for (let i = 0; i < 2; i++) rs.push(await showFrom("t1", `i${i}`, "t9"));
+  check(
+    "implausible: 960 × 600 のまま",
+    rs.every((r) => r?.spec?.width === 960 && r.spec.height === 600 && r.body.diag?.size?.why === "no-cell" && r.body.diag?.learn === "implausible"),
+    JSON.stringify(rs.map((r) => r && [r.spec?.width, r.spec?.height, r.body.diag?.size, r.body.diag?.learn])),
+  );
+}
+
+// 23. 画面が小さくなった（元の端末の桁と行が前に見た値から変わった）後は、その前に見たほかの端末の大きな値を見積もりに使わない
+//     （PR #474 のレビューの必須 2）。t1 と t2 は同じタブ。t2 を 238 × 68 で見た後、t1 が 116 × 68 から 147 × 42 になってから開く。
+async function caseSizeScreenShrunk() {
+  reset({ cellPx: CELL, sizes: { t1: { cols: 116, rows: 68 }, t2: { cols: 238, rows: 68 }, t3: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS });
+  H.panes = [
+    { pane: "p1", terminal: "m1/t1", tab: "tab1" },
+    { pane: "p2", terminal: "m1/t2", tab: "tab1" },
+    { pane: "p3", terminal: "m1/t3", tab: "tab2" },
+  ];
+  await start();
+  await sleep(600);
+  const learn = await showFrom("t3", "a0", "t9"); // 1 桁と 1 行を覚える
+  check("shrunk: 1 桁と 1 行を覚える", learn?.body?.diag?.learn === "learned", JSON.stringify(learn?.body?.diag));
+  ask("t1", "h1", { op: "hello" });
+  await waitReply("t1", "h1", 3000);
+  ask("t2", "h2", { op: "hello" });
+  await waitReply("t2", "h2", 3000);
+  const before = await showFrom("t1", "a1", "t9");
+  check("shrunk: 変わる前は同じタブの t2 も数える", before?.body?.diag?.size?.scr?.c === 238 && before.body.diag.size.scr.n === 2, JSON.stringify(before?.body?.diag?.size));
+  H.sizes.set("t1", { cols: 147, rows: 42 });
+  const after = await showFrom("t1", "a2", "t9");
+  const size = after?.body?.diag?.size;
+  check("shrunk: 変わった後は t2 の古い値を数えない", size?.scr?.c === 147 && size.scr.r === 42 && size.scr.n === 1, JSON.stringify(size));
+  // 147 × 960 / 116 × 90% と 42 × 574 / 30 × 80% を切り捨てる。本当の画面（147 × 8、42 × 19）を超えない。
+  check(
+    "shrunk: 小さくなった画面に収まる",
+    after?.spec?.width === 1094 && after.spec.height === 642 && after.spec.width <= 147 * CELL.w && after.spec.height <= 42 * CELL.h,
+    JSON.stringify(after?.spec && [after.spec.width, after.spec.height]),
+  );
+}
+
+// 24. 覚えた 1 桁と 1 行より、窓に CELL_SHRINK（1.1）倍を超えて多くの桁が入ったら（文字を小さくした）、小さい側へ直す。
+//     大きい側へは直さない（窓の端末の桁と行が揺れても窓の大きさが揺れない）。
+async function caseSizeCellShrinks() {
+  reset({ cellPx: CELL, sizes: { t1: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS });
+  H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
+  await start();
+  await sleep(600);
+  await showFrom("t1", "c0", "t9");
+  const base = await showFrom("t1", "c1", "t9");
+  // 文字を大きくした（1 桁 10、1 行 23）。窓に入る桁と行は減るが、1 桁と 1 行の見積もりは直さない。
+  H.cellPx = { ...CELL, w: 10, h: 23 };
+  const grown = await showFrom("t1", "c2", "t9");
+  check("cell: 大きい側へは直さない", grown?.body?.diag?.learn === "kept", JSON.stringify(grown?.body?.diag));
+  // 文字を小さくした（1 桁 6、1 行 14）。この窓は直す前の見積もりで開くので、大きい側へ直さなかったことが窓の大きさで分かる。
+  // 窓に入る桁と行が見積もりの 1.1 倍を超えるので、小さい側へ直し、次の窓は小さくなる。
+  H.cellPx = { ...CELL, w: 6, h: 14 };
+  const small = await showFrom("t1", "c4", "t9");
+  check(
+    "cell: 大きい側へ直さないので窓の大きさは変わらない",
+    small?.spec?.width === base?.spec?.width && small?.spec?.height === base?.spec?.height,
+    JSON.stringify([base?.spec?.width, base?.spec?.height, small?.spec?.width, small?.spec?.height]),
+  );
+  check("cell: 小さい側へ直す", small?.body?.diag?.learn === "shrunk", JSON.stringify(small?.body?.diag));
+  H.sizes.set("t1", { cols: 317, rows: 92 }); // 同じ画面で文字を小さくしたので、元の端末の桁と行も増える
+  const next = await showFrom("t1", "c5", "t9");
+  const next2 = await showFrom("t1", "c6", "t9");
+  check(
+    "cell: 直した後は画面（317 × 6、92 × 14）に収まり、繰り返しても変わらない",
+    next?.spec && next.spec.width <= 317 * 6 && next.spec.height <= 92 * 14 && next2?.spec?.width === next.spec.width && next2.spec.height === next.spec.height,
+    JSON.stringify([next?.spec?.width, next?.spec?.height, next2?.spec?.width, next2?.spec?.height, next?.body?.diag?.size]),
+  );
+}
+
 await setup();
 for (const c of [
   caseNoScanWhileWoken,
@@ -955,6 +1157,10 @@ for (const c of [
   caseDiag,
   caseDiagThrows,
   caseDiagLabelTooLong,
+  caseSizeEstimate,
+  caseSizeImplausible,
+  caseSizeScreenShrunk,
+  caseSizeCellShrinks,
 ]) {
   try {
     await c();
