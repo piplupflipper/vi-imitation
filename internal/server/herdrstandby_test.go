@@ -317,7 +317,7 @@ func TestWarmPopupHerdrAppResize(t *testing.T) {
 	hc := inHerdrApp(t)
 	w := newFakeWindows(t, hc)
 	w.warm = true
-	w.showDiag = json.RawMessage(`{"px":{"w":960,"h":600},"win":null,"src":{"c":238,"r":68},"win0":{"c":116,"r":30}}`)
+	w.showDiag = json.RawMessage(`{"px":{"w":960,"h":600},"size":{"why":"no-cell"},"win":null,"src":{"c":238,"r":68},"win0":{"c":116,"r":30},"learn":"learned"}`)
 	hc.ServeMod(t, w.handle)
 	sc := startStandbyClients(t, hc, w)
 	c, _, srv, _ := startHerdrAppServerAt(t)
@@ -332,27 +332,33 @@ func TestWarmPopupHerdrAppResize(t *testing.T) {
 	if conn == nil {
 		t.Fatal("待たせた client の接続が無い")
 	}
-	if err := conn.Send(protocol.Event{Resize: true, Width: 116, Height: 30}); err != nil {
-		t.Fatal(err)
-	}
+	// 960 × 600 の窓（116 × 30）に出た後と、見積もりで開いた全画面の窓（1772 × 1040 の窓の 214 × 53 ほど。#473）の大きさへ追従する。
+	// 窓は開いた後に大きさを変えないが、部品の client が大きい窓の大きさへも追従することを、続けて変えて確かめる。
 	rows := func(s string) int { return len(strings.Split(strings.TrimRight(s, "\n"), "\n")) }
-	deadline := time.After(10 * time.Second)
-	for last, done := "", false; !done; {
-		select {
-		case s := <-w.screens:
-			last = s
-			done = rows(s) == 30 && strings.Contains(s, "K")
-		case <-deadline:
-			t.Fatalf("窓の大きさの変化の後に 30 行で描き直さない。最後の画面（%d 行）:\n%s", rows(last), last)
+	for _, size := range []struct{ cols, rows int }{{116, 30}, {214, 53}} {
+		if err := conn.Send(protocol.Event{Resize: true, Width: size.cols, Height: size.rows}); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.After(10 * time.Second)
+		for last, done := "", false; !done; {
+			select {
+			case s := <-w.screens:
+				last = s
+				done = rows(s) == size.rows && strings.Contains(s, "K")
+			case <-deadline:
+				t.Fatalf("窓の大きさの変化の後に %d 行で描き直さない。最後の画面（%d 行）:\n%s", size.rows, rows(last), last)
+			}
 		}
 	}
 	log := filepath.Join(dir, "herdr-app-server.log")
-	var attached, sized, opened map[string]any
-	for end := time.Now().Add(10 * time.Second); time.Now().Before(end) && (attached == nil || sized == nil || opened == nil); time.Sleep(20 * time.Millisecond) {
+	var attached, opened map[string]any
+	var sized []map[string]any
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end) && (attached == nil || len(sized) < 2 || opened == nil); time.Sleep(20 * time.Millisecond) {
 		b, err := os.ReadFile(log)
 		if err != nil {
 			continue
 		}
+		sized = nil
 		for line := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
 			var m map[string]any
 			if json.Unmarshal([]byte(line), &m) != nil {
@@ -362,7 +368,7 @@ func TestWarmPopupHerdrAppResize(t *testing.T) {
 			case "warm_attached":
 				attached = m
 			case "component_size":
-				sized = m
+				sized = append(sized, m)
 			case "opened":
 				opened = m
 			}
@@ -371,8 +377,9 @@ func TestWarmPopupHerdrAppResize(t *testing.T) {
 	if attached == nil || attached["cols"] != float64(80) || attached["rows"] != float64(24) {
 		t.Errorf("warm_attached の記録 = %v, want cols 80、rows 24", attached)
 	}
-	if sized == nil || sized["cols"] != float64(116) || sized["rows"] != float64(30) || sized["terminal"] != "t100" {
-		t.Errorf("component_size の記録 = %v, want 端末 t100 の cols 116、rows 30", sized)
+	if len(sized) != 2 || sized[0]["cols"] != float64(116) || sized[0]["rows"] != float64(30) || sized[0]["terminal"] != "t100" ||
+		sized[1]["cols"] != float64(214) || sized[1]["rows"] != float64(53) {
+		t.Errorf("component_size の記録 = %v, want 端末 t100 の 116 × 30 と 214 × 53", sized)
 	}
 	// opened の行の terminal（窓に出した端末）で component_size の行と突き合わせられる（PR #474 の再レビューの推奨 2）。
 	if opened["terminal"] != "t100" {
