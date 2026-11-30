@@ -121,7 +121,7 @@ const inFlight = new Set();
 // SERVE_ROUNDS は、1 つの端末の依頼を処理している間に書かれた次の依頼を、読み直さずに続けて処理する回数の上限である（serveTerminal）。
 const SERVE_ROUNDS = 4;
 
-// turn と turns は、依頼を探して処理する番である（exclusive）。探索（poll）と知らせの処理（wakeLoop）と窓の端末の後始末（endPopup）を
+// turn と turns は、依頼を探して処理する番である（exclusive）。探索（poll）と知らせの処理（wakeLoop）を
 // 1 つずつ動かす。並ぶと、知らせで処理している依頼の引き受けと結果の間に探索の hc ls と hc get が挟まり（PR #467 のレビューの必須 1）、
 // 調べるための記録の文脈（trace.cur）も入れ替わって、行に別の依頼の番号が付く（同じく推奨 3）。写しの間で共有する。
 // turns は、番を持っているか待っている数である。
@@ -192,8 +192,10 @@ export default class ViImitation extends View {
   // 知らせのラベルでその端末の依頼をすぐ処理する（serveTerminal。#465。FR-334）。2026-11-30 のオーナーの記録で、Windows から SSH 越しの
   // hc の 1 回が 70〜80 ms かかり、探索と読み直しの 2 回が依頼ごとの遅れになっていた。
   // 知らせのラベルで処理するときは、探索（poll）を起こさず、処理は探索と同じ番（exclusive）で動かす。探索が並んで hc ls と hc get を
-  // 打つと、引き受けと結果の間に 2 往復が挟まる（PR #467 のレビューの必須 1）。次の定期の探索は、処理を始めた時刻から間隔の分だけ後にする
-  // （知らせを取りこぼした依頼は、定期の探索で拾う）。処理できない知らせ（依頼の無いラベル、処理の誤り）のときだけ、探索を起こす。
+  // 打つと、引き受けと結果の間に 2 往復が挟まる（PR #467 のレビューの必須 1）。定期の探索の時刻はずらさない。知らせで処理している間は
+  // poll が探索を始めず（turns）、間隔の過ぎた探索は処理の後すぐ動く。ずらすと、同じ端末から間隔より短く依頼が続く間、取りこぼした
+  // 別の端末の依頼と窓のコマンドの終わりを誰も拾わない（PR #467 の再レビューの必須）。処理できない知らせ（依頼の無いラベル、処理の誤り）の
+  // ときだけ、間隔を待たずに探索を起こす。
   // 待つたびに、結果と長さを調べるための記録に残す（kind が wake。オーナーの記録で、待ちが効いているかを見るため）。
   async wakeLoop(on) {
     let quick = 0;
@@ -227,8 +229,6 @@ export default class ViImitation extends View {
           const address = machineOf(on, ev.terminal)[1];
           try {
             await exclusive(async () => {
-              // 起こした探索が残っていれば（前の処理できない知らせ）、それは遅らせない。
-              if (this.woken <= this.lastPoll) this.lastPoll = Date.now();
               try {
                 await withTrace({ on, id: null, op: "wake", from: address }, () => this.serveTerminal(on, address, ev.labels));
               } finally {
@@ -703,16 +703,16 @@ function stillInPopup(p) {
 
 // endPopup は、依頼の番号 id の窓の席を空け、窓の端末を hc kill で終わらせる。close なら窓も閉じる（閉じるボタン）。
 // 席が無ければ（mod が既に閉じた）何もしない。
-// 席を空けて窓を閉じるのはすぐ行い（窓を開いている途中の openPopup が気づく）、端末を終わらせる hc kill は番（exclusive）を待って行う。
+// 席を空けて窓を閉じ、端末を hc kill で終わらせる。番（exclusive）は待たない（処理中の split などの終わりまで窓の後始末を遅らせない。
+// PR #467 の再レビューの推奨 1）。記録の行の文脈は、番の外でも入れ替わらないように hcRun に渡す。
+// 席は既に空いているので、並んで動く探索の watchPopups と openPopup は、この窓を閉じ直さない。
 async function endPopup(id, close = false) {
   for (const p of [...popups]) {
     if (p.id !== id) continue;
     popups.delete(p);
     const cur = { on: p.on, id: p.id, op: close ? "close_button" : "window_gone", from: p.from };
     if (close && p.overlay != null) traceAs(cur, () => closeOverlayQuietly(p.overlay));
-    if (p.terminal) {
-      await exclusive(() => withTrace(cur, () => hcRun(["kill", p.terminal], p.on).catch(() => {})));
-    }
+    if (p.terminal) await hcRun(["kill", p.terminal], p.on, cur).catch(() => {});
   }
 }
 
@@ -820,25 +820,30 @@ function machineNames() {
 }
 
 // hcRun は、マシン on で hc を args で動かし、標準出力を返す。0 でない終了コードなら誤りにする。
-async function hcRun(args, on) {
+// cur を渡したら（番の外から呼ぶとき）、記録の行をその文脈で書く。渡さなければ、そのときの文脈（trace.cur）で書く。
+async function hcRun(args, on, cur = null) {
   const opts = { timeout: HC_TIMEOUT_MS };
   if (on) opts.on = on;
+  const rec = (result, error) => {
+    if (cur) traceAs(cur, () => record(on, "hc", args[0], args, result, error));
+    else record(on, "hc", args[0], args, result, error);
+  };
   let r;
   try {
     r = await exec("hc", args, opts);
   } catch (e) {
-    record(on, "hc", args[0], args, undefined, errorText(e));
+    rec(undefined, errorText(e));
     throw e;
   }
   const code = r.code ?? r.status ?? r.exit_code ?? 0;
   if (code !== 0) {
     const msg = String(r.stderr ?? "").trim();
     const err = `hc ${args[0]}: ${msg || `exit ${code}`}`;
-    record(on, "hc", args[0], args, undefined, err);
+    rec(undefined, err);
     throw new Error(err);
   }
   const out = String(r.stdout ?? "");
-  record(on, "hc", args[0], args, out, undefined);
+  rec(out, undefined);
   return out;
 }
 
@@ -900,7 +905,7 @@ const trace = {
 };
 
 // withTrace は、依頼の文脈 cur で f を動かす。f が await する間に別の withTrace が動くと文脈が入れ替わるので、
-// await を挟む処理は番（exclusive）の中で呼ぶ。
+// await を挟む処理は番（exclusive）の中で呼ぶ。番の外から hc を呼ぶときは、hcRun に文脈を渡す。
 async function withTrace(cur, f) {
   const prev = trace.cur;
   trace.cur = cur;

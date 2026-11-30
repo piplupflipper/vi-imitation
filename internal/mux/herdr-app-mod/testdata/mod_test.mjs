@@ -50,6 +50,9 @@ function reset(opts = {}) {
     traceOn: opts.traceOn ?? false,
     traceLines: [],
     runDelay: opts.runDelay ?? {},
+    // replies は、依頼の番号ごとの、結果が初めて書かれた時刻である。
+    replies: new Map(),
+    chain: null,
     timers: [],
     panes: [
       { id: "p1", terminal: "m1/t1" },
@@ -103,8 +106,19 @@ function fakeHC(args) {
     }
     case "get":
       return JSON.stringify({ address: args[1], labels: { ...labelsOf(args[1]) } });
-    case "label":
-      return JSON.stringify({ address: args[1], labels: setLabels(args[1], args.slice(2)) });
+    case "label": {
+      let after = setLabels(args[1], args.slice(2));
+      for (const k of Object.keys(after)) {
+        if (k.startsWith(RES) && !H.replies.has(k.slice(RES.length))) H.replies.set(k.slice(RES.length), now());
+      }
+      // chain は、結果が書かれたら同じ hc label の中で次の依頼を書く本体を真似る（結果を読んですぐ次を頼み続ける本体）。
+      const c = H.chain;
+      if (c && c.term === args[1] && c.next <= c.last && args.some((a) => a.startsWith(RES))) {
+        const id = `${c.prefix}${c.next++}`;
+        after = setLabels(args[1], [`${REQ}${id}=${JSON.stringify({ id, op: "hello" })}`, `${PENDING}=1`]);
+      }
+      return JSON.stringify({ address: args[1], labels: after });
+    }
     case "kill":
       return "";
     default:
@@ -297,6 +311,15 @@ async function caseNextRequestWhileServing() {
   check("next: 処理の間に書いた依頼の結果が返る", rb !== null, "1.5 秒待っても結果が無い（印が消えて見落とした）");
   // 前の依頼の残り（約 200 ms と結果の書き込み）と、次の依頼の引き受けと結果の 2 往復。本体の付け直しの 1 秒より短い。
   if (rb !== null) check("next: 処理の間に書いた依頼は前の結果の後すぐ返る", rb - tb < 900, `${rb - tb} ms`);
+  // 前の依頼の結果の hc label が返したラベルで、次の依頼を続けて処理する（探索の hc ls と hc get も、印の付け直しも挟まない。
+  // PR #467 の再レビューの推奨 3）。
+  const ra = H.replies.get("a1");
+  const rb2 = H.replies.get("b1");
+  if (ra !== undefined && rb2 !== undefined) {
+    const between = hcCalls(ra + 1, rb2, () => true);
+    const ok = between.length === 2 && between.every((c) => c.args[0] === "label" && c.args[1] === "t1" && c.args[2] !== `${PENDING}=1`);
+    check("next: 前の結果の後は、次の依頼の引き受けと結果の hc label だけ", ok, JSON.stringify(between));
+  }
   await sleep(100);
   const left = labelsOf("t1");
   check("next: 終わった後に印とラベルが残らない", Object.keys(left).length === 0, JSON.stringify(left));
@@ -361,8 +384,63 @@ async function caseScanFallback() {
   check("scan: hc ls で探す", hcCalls(t0, t1, (a) => a[0] === "ls").length > 0, "hc ls を打っていない");
 }
 
+// 6. 同じ端末から探す間隔（500 ms）より短い間隔で知らせの依頼が続いても、知らせの処理の間に別の端末へ書かれた（知らせを取りこぼした）
+//    依頼を、定期の探索で拾う（PR #467 の再レビューの必須）。t1 に 300 ms ごとに 12 回書き、1 つ目の 60 ms 後に t2 に書く。
+async function caseScanNotStarved() {
+  reset();
+  await start();
+  await sleep(300);
+  let tb = null;
+  const writer = (async () => {
+    for (let i = 0; i < 12; i++) {
+      ask("t1", `s${i}`, { op: "hello" });
+      if (i === 0) {
+        await sleep(60);
+        tb = ask("t2", "b2", { op: "hello" });
+        await sleep(240);
+      } else {
+        await sleep(300);
+      }
+    }
+  })();
+  await sleep(70);
+  const rb = await waitReply("t2", "b2", 5000);
+  await writer;
+  check("starve: 取りこぼした別の端末の依頼の結果が返る", rb !== null, "5 秒待っても結果が無い");
+  // main の mod は 568 ms、探索を後ろへずらした版は 4146 ms だった（再レビューの再現。片道 37 ms）。
+  if (rb !== null) check("starve: 依頼が続いている間に探索で拾う", rb - tb < 1500, `${rb - tb} ms`);
+}
+
+// 7. 結果を読んですぐ次を頼み続ける端末があっても、続けて処理するのは SERVE_ROUNDS 回までで、番を空けて別の端末の依頼を処理する。
+//    t1 は結果のたびに次の依頼を書く（13 回）。t1 の 1 つ目の処理中に t2 に書く。
+async function caseServeRoundsLimit() {
+  reset();
+  await start();
+  await sleep(300);
+  H.chain = { term: "t1", prefix: "c", next: 1, last: 12 };
+  ask("t1", "c0", { op: "hello" });
+  await sleep(30);
+  ask("t2", "b2", { op: "hello" });
+  const deadline = Date.now() + 6000;
+  while (Date.now() < deadline && !(H.replies.has("c12") && H.replies.has("b2"))) await sleep(10);
+  const rc = H.replies.get("c12");
+  const rb = H.replies.get("b2");
+  check("rounds: どちらの端末の依頼も返る", rc !== undefined && rb !== undefined, `c12 ${rc}、b2 ${rb}`);
+  if (rc !== undefined && rb !== undefined) {
+    check("rounds: 頼み続ける端末の依頼が尽きる前に、別の端末の依頼を処理する", rb < rc, `b2 ${rb} ms、c12 ${rc} ms`);
+  }
+}
+
 await setup();
-for (const c of [caseNoScanWhileWoken, caseNextRequestWhileServing, caseRemarkForOthers, caseTraceContext, caseScanFallback]) {
+for (const c of [
+  caseNoScanWhileWoken,
+  caseNextRequestWhileServing,
+  caseRemarkForOthers,
+  caseTraceContext,
+  caseScanFallback,
+  caseScanNotStarved,
+  caseServeRoundsLimit,
+]) {
   try {
     await c();
   } catch (e) {
