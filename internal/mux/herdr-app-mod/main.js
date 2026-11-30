@@ -68,21 +68,29 @@ const HC_TIMEOUT_MS = 10000;
 const TICK_MS = 50;
 // WAKE_SCRIPT は、別のマシンで、ラベル $1 の付いた端末の変化を hc events で待つ sh のスクリプトである。
 // hc events は最初に今の様子を 1 行で出し、変化のたびに 1 行を足す（2026-11-27 にこのホストの hc で、ラベルを付けてから 5 ms で 2 行目が出た）。
-// 2 行目が出たら 1、WAKE_WAIT_S 秒経っても出なければ 0、hc events が終わったら（使えない）2 を出して終わる。
-// パイプの先で head を使うと、hc events が次に書くまで sh が終わらないので、一時ファイルの行数を見る。
+// 2 行目が出たら 1 とその 2 行目（変化の知らせ。type が labels なら、data.labels に変わった後のラベル）、WAKE_WAIT_S 秒経っても出なければ 0、
+// hc events が終わったら（使えない）2 を出して終わる。
+// timeout と mkfifo があれば、hc events の出力を名前付きパイプから read で読み、2 行目が出たらすぐ終わる（#465。今までは一時ファイルの行数を
+// 50 ms ごとに数えていた）。パイプの先で head を使うと、hc events が次に書くまで sh が終わらないので、名前付きパイプにして、読み終えたら
+// trap で hc events を止める。どちらかが無ければ、今までどおり一時ファイルの行数を数える。
 // sh が外から終わらされても（herdr app を閉じた、SSH が切れた、exec の取り消し。HUP、TERM、INT）、hc events と一時ファイルを残さない
 // （PR #453 の再レビューの必須 1）。trap の EXIT で片付け、シグナルでは exit して EXIT の片付けを走らせる。
 // sh が KILL で終わったときに備えて、timeout があれば hc events を WAKE_WAIT_S 秒と少しで終わらせる。
 const WAKE_WAIT_S = 25;
 const WAKE_SCRIPT =
-  // 一時ファイルの名前は、KILL で残ったときに何が作ったかが分かるように vi-imitation- で始める（PR #453 の再レビューの推奨 3）。
-  `umask 077; p=; f=$(mktemp "\${TMPDIR:-/tmp}/vi-imitation-herdr-app-wake.XXXXXX") || exit 1; ` +
-  `trap 'if [ -n "$p" ]; then kill "$p" 2>/dev/null; fi; rm -f "$f"' EXIT; trap 'exit 1' HUP TERM INT; ` +
+  // 一時ディレクトリの名前は、KILL で残ったときに何が作ったかが分かるように vi-imitation- で始める（PR #453 の再レビューの推奨 3）。
+  `umask 077; p=; d=$(mktemp -d "\${TMPDIR:-/tmp}/vi-imitation-herdr-app-wake.XXXXXX") || exit 1; f="$d/e"; ` +
+  `trap 'if [ -n "$p" ]; then kill "$p" 2>/dev/null; fi; rm -rf "$d"' EXIT; trap 'exit 1' HUP TERM INT; ` +
+  `if command -v timeout >/dev/null 2>&1 && mkfifo "$f" 2>/dev/null; then ` +
+  `timeout ${WAKE_WAIT_S} hc events --json --label "$1" > "$f" 2>/dev/null & p=$!; exec 3< "$f"; ` +
+  `IFS= read -r a <&3 || { echo 2; exit 0; }; ` +
+  `if IFS= read -r b <&3; then echo 1; printf '%s\\n' "$b"; exit 0; fi; ` +
+  `wait "$p"; s=$?; p=; if [ "$s" = 124 ]; then echo 0; else echo 2; fi; exit 0; fi; ` +
   `t=; if command -v timeout >/dev/null 2>&1; then t="timeout ${WAKE_WAIT_S + 5}"; fi; ` +
   `$t hc events --json --label "$1" > "$f" 2>/dev/null & p=$!; r=0; i=0; ` +
   `while [ "$i" -lt ${WAKE_WAIT_S * 20} ]; do ` +
   `[ "$(wc -l < "$f")" -ge 2 ] && { r=1; break; }; kill -0 "$p" 2>/dev/null || { r=2; break; }; sleep 0.05; i=$((i+1)); done; ` +
-  `echo "$r"`;
+  `echo "$r"; if [ "$r" = 1 ]; then sed -n 2p "$f"; fi`;
 const WAKE_TIMEOUT_MS = (WAKE_WAIT_S + 15) * 1000;
 // WAKE_QUICK_MS より短い待ちが WAKE_QUICK_MAX 回を超えて続いたら、待つのをやめて退く。
 const WAKE_QUICK_MS = 200;
@@ -109,6 +117,26 @@ let watching = false;
 // inFlight は、この herdr app の中で処理中の依頼である。mod の写しが複数あっても、同じ herdr app の中では 1 つの写しだけが処理する。
 // モジュールのコードは写しの間で 1 つなので、写しの間で共有する（JavaScript は 1 本のスレッドで動くので、調べて足す間に割り込まれない）。
 const inFlight = new Set();
+
+// SERVE_ROUNDS は、1 つの端末の依頼を処理している間に書かれた次の依頼を、読み直さずに続けて処理する回数の上限である（serveTerminal）。
+const SERVE_ROUNDS = 4;
+
+// turn と turns は、依頼を探して処理する番である（exclusive）。探索（poll）と知らせの処理（wakeLoop）を
+// 1 つずつ動かす。並ぶと、知らせで処理している依頼の引き受けと結果の間に探索の hc ls と hc get が挟まり（PR #467 のレビューの必須 1）、
+// 調べるための記録の文脈（trace.cur）も入れ替わって、行に別の依頼の番号が付く（同じく推奨 3）。写しの間で共有する。
+// turns は、番を持っているか待っている数である。
+let turn = Promise.resolve();
+let turns = 0;
+
+// exclusive は、番が回ってきてから f を動かし、その結果を返す。f の中で exclusive を呼ばない（番が回ってこない）。
+function exclusive(f) {
+  turns++;
+  const run = turn.then(() => f()).finally(() => {
+    turns--;
+  });
+  turn = run.catch(() => {});
+  return run;
+}
 
 export default class ViImitation extends View {
   init(_props, cx) {
@@ -159,65 +187,110 @@ export default class ViImitation extends View {
   // wakeLoop は、マシン on で、依頼の印のラベル（PENDING=1）の付いた端末に変化があるまで待ち（WAKE_SCRIPT）、あれば次の探索をすぐ始めさせる。
   // 待てなければ false を返して終わる（startWakers が退いてから始め直す）。
   // 変化の知らせが短い間に続きすぎる（hc events が思った形で動かない）ときも、SSH の往復を重ねないように false で終わる。
+  //
+  // 変化の知らせが、依頼の印の付いた端末のラベル（type が labels）なら、探索（hc ls）とラベルの読み直し（hc get）を待たずに、
+  // 知らせのラベルでその端末の依頼をすぐ処理する（serveTerminal。#465。FR-334）。2026-11-30 のオーナーの記録で、Windows から SSH 越しの
+  // hc の 1 回が 70〜80 ms かかり、探索と読み直しの 2 回が依頼ごとの遅れになっていた。
+  // 知らせのラベルで処理するときは、探索（poll）を起こさず、処理は探索と同じ番（exclusive）で動かす。探索が並んで hc ls と hc get を
+  // 打つと、引き受けと結果の間に 2 往復が挟まる（PR #467 のレビューの必須 1）。定期の探索の時刻はずらさない。知らせで処理している間は
+  // poll が探索を始めず（turns）、間隔の過ぎた探索は処理の後すぐ動く。ずらすと、同じ端末から間隔より短く依頼が続く間、取りこぼした
+  // 別の端末の依頼と窓のコマンドの終わりを誰も拾わない（PR #467 の再レビューの必須）。処理できない知らせ（依頼の無いラベル、処理の誤り）の
+  // ときだけ、間隔を待たずに探索を起こす。
+  // 待つたびに、結果と長さを調べるための記録に残す（kind が wake。オーナーの記録で、待ちが効いているかを見るため）。
   async wakeLoop(on) {
     let quick = 0;
     for (;;) {
       const started = Date.now();
       let r = "";
+      let line = "";
       try {
         const out = await exec("sh", ["-c", WAKE_SCRIPT, "sh", `${PENDING}=1`], { on, timeout: WAKE_TIMEOUT_MS });
-        r = String(out.stdout ?? "").trim();
-      } catch {
+        const lines = String(out.stdout ?? "").split("\n");
+        r = (lines[0] ?? "").trim();
+        line = (lines[1] ?? "").trim();
+      } catch (e) {
         r = "";
+        line = errorText(e);
       }
-      if (r !== "0" && r !== "1") return false;
+      const ev = r === "1" ? labelsEvent(line) : null;
+      // 記録の行に、並んで動く探索の依頼の番号が付かないように、待ちの文脈で書く（PR #467 のレビューの推奨 3）。
+      traceAs({ on, id: null, op: "wake", from: null }, () =>
+        record(on, "wake", r || "fail", undefined, { ms: Date.now() - started, terminal: ev?.terminal ?? null }, r === "0" || r === "1" ? undefined : line),
+      );
+      if (r !== "0" && r !== "1") {
+        await flushTrace();
+        return false;
+      }
       quick = Date.now() - started < WAKE_QUICK_MS ? quick + 1 : 0;
       if (quick > WAKE_QUICK_MAX) return false;
       if (r === "1") {
-        this.woken = Date.now();
-        this.lastActive = this.woken;
+        this.lastActive = Date.now();
+        if (ev && ev.labels[PENDING] === "1" && Object.keys(ev.labels).some((k) => k.startsWith(REQ))) {
+          const address = machineOf(on, ev.terminal)[1];
+          try {
+            await exclusive(async () => {
+              try {
+                await withTrace({ on, id: null, op: "wake", from: address }, () => this.serveTerminal(on, address, ev.labels));
+              } finally {
+                await flushTrace();
+              }
+            });
+          } catch (e) {
+            // 探索で読み直す。
+            this.status = `${ev.terminal}: ${errorText(e)}`;
+            this.woken = Date.now();
+          }
+        } else {
+          this.woken = Date.now();
+        }
       }
       if (!machineNames().includes(on)) return true;
     }
   }
 
   // poll は、前の探索が終わっていて、次に探す時刻を過ぎていれば、すべてのマシンの依頼を探して処理する。表示が変わったときだけ描き直す。
+  // 知らせの処理（wakeLoop）が番（exclusive）を持っているか待っている間は探さない（その処理の間に hc ls と hc get を打たない）。
   poll(cx) {
     const now = Date.now();
     const interval = now - this.lastActive < IDLE_AFTER_MS ? POLL_MS : IDLE_POLL_MS;
-    // 起こされた（hc events で依頼の印の変化を見た）なら、間隔を待たずに探す。
+    // 起こされた（hc events で、処理できない依頼の印の変化を見た）なら、間隔を待たずに探す。
     const woken = this.woken > this.lastPoll;
-    if (this.busy || (!woken && now - this.lastPoll < interval - 50)) return;
+    if (this.busy || turns > 0 || (!woken && now - this.lastPoll < interval - 50)) return;
     this.busy = true;
     this.lastPoll = now;
     cx.spawn(async (cx) => {
       const before = this.status;
       try {
-        const names = machineNames().filter((on) => (this.retryAt.get(on) ?? 0) <= Date.now());
-        this.startWakers(cx, names);
-        // 調べるための記録の目印を確かめる（マシンごとに TRACE_CHECK_MS に 1 回）。
-        for (const on of names) await refreshTrace(on);
-        // 窓が開いている間は、中のコマンドの終わりにすぐ気づけるように、短い間隔で探す。
-        if (popups.size > 0) this.lastActive = Date.now();
-        await watchPopups();
-        await this.reapOrphans();
-        for (const on of names) {
-          try {
-            await this.serveMachine(on, names);
-            this.retryAt.delete(on);
-          } catch (e) {
-            // このマシンで hc を動かせない（hc が無い、PATH に無い、繋がらない）。しばらく探さず、ほかのマシンは続ける。
-            // このコンピューター（null）は、vi-imitation の動かないことが多い（Windows など）ので、帯に出さない。
-            this.retryAt.set(on, Date.now() + FAIL_BACKOFF_MS);
-            if (on !== null) this.status = `${on}: ${errorText(e)}`;
-          }
-        }
-        await flushTrace();
+        await exclusive(() => this.scan(cx));
       } finally {
         this.busy = false;
       }
       if (this.status !== before) cx.notify();
     });
+  }
+
+  // scan は、すべてのマシンの依頼を探して処理する（poll の 1 回の探索）。
+  async scan(cx) {
+    const names = machineNames().filter((on) => (this.retryAt.get(on) ?? 0) <= Date.now());
+    this.startWakers(cx, names);
+    // 調べるための記録の目印を確かめる（マシンごとに TRACE_CHECK_MS に 1 回）。
+    for (const on of names) await refreshTrace(on);
+    // 窓が開いている間は、中のコマンドの終わりにすぐ気づけるように、短い間隔で探す。
+    if (popups.size > 0) this.lastActive = Date.now();
+    await watchPopups();
+    await this.reapOrphans();
+    for (const on of names) {
+      try {
+        await this.serveMachine(on, names);
+        this.retryAt.delete(on);
+      } catch (e) {
+        // このマシンで hc を動かせない（hc が無い、PATH に無い、繋がらない）。しばらく探さず、ほかのマシンは続ける。
+        // このコンピューター（null）は、vi-imitation の動かないことが多い（Windows など）ので、帯に出さない。
+        this.retryAt.set(on, Date.now() + FAIL_BACKOFF_MS);
+        if (on !== null) this.status = `${on}: ${errorText(e)}`;
+      }
+    }
+    await flushTrace();
   }
 
   // reapOrphans は、新しい端末を見つけられずに誤りを返した依頼の端末が後から現れていたら、hc kill で閉じる。
@@ -252,7 +325,7 @@ export default class ViImitation extends View {
       const [where, address] = machineOf(on, t.address);
       if (where !== on && scanned.includes(where)) continue;
       try {
-        await this.serveTerminal(where, address);
+        await withTrace({ on: where, id: null, op: "scan", from: address }, () => this.serveTerminal(where, address));
       } catch (e) {
         // 1 つの端末の誤り（hc ls の後に終わった端末の hc get など）で、このマシンのほかの端末の依頼を止めない。
         // 投げ上げると poll がマシンごと FAIL_BACKOFF_MS の間探さなくなり、その間の依頼を誰も引き受けない
@@ -263,10 +336,32 @@ export default class ViImitation extends View {
   }
 
   // serveTerminal は、端末 address の依頼をすべて処理し、残りが無ければ印を消す。
-  async serveTerminal(on, address) {
-    const labels = await hcLabels(address, on);
+  // preloaded は、既に分かっているその端末のラベル（hc events の変化の知らせ）で、あれば hc get で読まない（#465）。
+  //
+  // 処理している間に本体が同じ端末へ次の依頼を書くと、結果を書いた hc label の戻り値（rest）に現れる。結果の hc label は、
+  // 引き受けたときのラベル（again）にほかの依頼が無ければ依頼の印も消すので、その依頼は印の無いまま残り、探索にも知らせにも
+  // 見つからない（PR #467 のレビューの必須 2）。このため、rest に新しい依頼があれば、読み直さずに続けて処理する（SERVE_ROUNDS 回まで）。
+  // 最後に、依頼が残っているのに印が無ければ付け直す（ほかの mod が引き受けた依頼、回数を使い切った依頼）。重ならなければ往復は増えない。
+  async serveTerminal(on, address, preloaded = null) {
+    let labels = preloaded ?? (await hcLabels(address, on));
     // rest は、依頼を処理した後の端末のラベルである（結果を書いた hc label の戻り値。処理しなければ最初に読んだもの）。
     let rest = labels;
+    for (let round = 0; round < SERVE_ROUNDS; round++) {
+      if (!(await this.serveRequests(on, address, labels, (l) => (rest = l)))) break;
+      labels = rest;
+    }
+    const left = Object.keys(rest).some((k) => k.startsWith(REQ));
+    if (!left && rest[PENDING] !== undefined) {
+      await hcRun(["label", address, `${PENDING}=`], on);
+    } else if (left && rest[PENDING] === undefined) {
+      await hcRun(["label", address, `${PENDING}=1`], on);
+    }
+  }
+
+  // serveRequests は、端末 address のラベル labels にある依頼のうち、まだ処理していないものを処理する。
+  // 結果を書くたびに、書いた後のラベルを setRest に渡す。結果を 1 つでも書いたら true を返す。
+  async serveRequests(on, address, labels, setRest) {
+    let wrote = false;
     for (const key of Object.keys(labels)) {
       if (!key.startsWith(REQ)) continue;
       const id = key.slice(REQ.length);
@@ -285,6 +380,7 @@ export default class ViImitation extends View {
         if (again[CLAIM + id] !== this.nonce || !(key in again)) {
           // 引き受けに負けた（ほかの mod の印に書き替わった）か、本体が取り下げた。この依頼は二度と引き受けない。
           this.handled.add(mark);
+          setRest(again);
           continue;
         }
         if (this.handled.size > 1000) this.handled.clear();
@@ -296,6 +392,8 @@ export default class ViImitation extends View {
           req = null;
         }
         const reply = await withTrace({ on, id, op: req?.op ?? null, from: address }, async () => {
+          // 引き受けてから結果を書き終えるまでの長さを記録に残す（#465。前と後を比べる）。
+          const t0 = Date.now();
           let r;
           try {
             if (!req) throw new Error("invalid request");
@@ -304,18 +402,22 @@ export default class ViImitation extends View {
             r = { error: errorText(e) };
           }
           r.id = id;
-          rest = await hcLabelSet(address, on, [`${RES}${id}=${JSON.stringify(r)}`, `${key}=`, `${CLAIM}${id}=`]);
+          // 引き受けたときにほかの依頼が無ければ、依頼の印も同じ hc label で消す（印を消すだけの往復を省く。#465）。
+          // 処理の間に本体が次の依頼を書いていれば、書いた後のラベルに現れるので、serveTerminal が続けて処理する。
+          const kvs = [`${RES}${id}=${JSON.stringify(r)}`, `${key}=`, `${CLAIM}${id}=`];
+          if (!Object.keys(again).some((k) => k.startsWith(REQ) && k !== key)) kvs.push(`${PENDING}=`);
+          setRest(await hcLabelSet(address, on, kvs));
+          record(on, "req", "done", undefined, { ms: Date.now() - t0 }, r.error);
           return r;
         });
+        wrote = true;
         this.served++;
         this.status = reply.error ? `${this.served} 件目 ${address}: ${reply.error}` : `${this.served} 件処理`;
       } finally {
         inFlight.delete(mark);
       }
     }
-    if (!Object.keys(rest).some((k) => k.startsWith(REQ))) {
-      await hcRun(["label", address, `${PENDING}=`], on);
-    }
+    return wrote;
   }
 
   // handle は、端末 address からの依頼 req を、herdr app の命令で行い、結果を返す。
@@ -601,15 +703,16 @@ function stillInPopup(p) {
 
 // endPopup は、依頼の番号 id の窓の席を空け、窓の端末を hc kill で終わらせる。close なら窓も閉じる（閉じるボタン）。
 // 席が無ければ（mod が既に閉じた）何もしない。
+// 席を空けて窓を閉じ、端末を hc kill で終わらせる。番（exclusive）は待たない（処理中の split などの終わりまで窓の後始末を遅らせない。
+// PR #467 の再レビューの推奨 1）。記録の行の文脈は、番の外でも入れ替わらないように hcRun に渡す。
+// 席は既に空いているので、並んで動く探索の watchPopups と openPopup は、この窓を閉じ直さない。
 async function endPopup(id, close = false) {
   for (const p of [...popups]) {
     if (p.id !== id) continue;
     popups.delete(p);
-    if (close && p.overlay != null) closeOverlayQuietly(p.overlay);
-    const op = close ? "close_button" : "window_gone";
-    if (p.terminal) {
-      await withTrace({ on: p.on, id: p.id, op, from: p.from }, () => hcRun(["kill", p.terminal], p.on).catch(() => {}));
-    }
+    const cur = { on: p.on, id: p.id, op: close ? "close_button" : "window_gone", from: p.from };
+    if (close && p.overlay != null) traceAs(cur, () => closeOverlayQuietly(p.overlay));
+    if (p.terminal) await hcRun(["kill", p.terminal], p.on, cur).catch(() => {});
   }
 }
 
@@ -675,6 +778,21 @@ async function findSplit(on, id) {
   return { terminal, pane: null };
 }
 
+// labelsEvent は、hc events の 1 行 line が端末のラベルの変化（params.type が labels）なら、{ terminal, labels } を返す。
+// そうでなければ null を返す。番地はそのマシンの番地である（hc events はそのマシンの hc で動かす）。
+function labelsEvent(line) {
+  try {
+    const p = JSON.parse(line)?.params;
+    const labels = p?.data?.labels;
+    if (p?.type === "labels" && typeof p.terminal === "string" && labels && typeof labels === "object") {
+      return { terminal: p.terminal, labels };
+    }
+  } catch {
+    // 変化の知らせでない。
+  }
+  return null;
+}
+
 // machineOf は、マシン on の hc ls が返した番地 address を、[その端末のあるマシン, そのマシンでの番地] にする。
 // このコンピューター（on が null）の hc が <マシン>/t72 の形で返したら、そのマシンの t72 にする。そうでなければそのまま返す。
 function machineOf(on, address) {
@@ -702,25 +820,30 @@ function machineNames() {
 }
 
 // hcRun は、マシン on で hc を args で動かし、標準出力を返す。0 でない終了コードなら誤りにする。
-async function hcRun(args, on) {
+// cur を渡したら（番の外から呼ぶとき）、記録の行をその文脈で書く。渡さなければ、そのときの文脈（trace.cur）で書く。
+async function hcRun(args, on, cur = null) {
   const opts = { timeout: HC_TIMEOUT_MS };
   if (on) opts.on = on;
+  const rec = (result, error) => {
+    if (cur) traceAs(cur, () => record(on, "hc", args[0], args, result, error));
+    else record(on, "hc", args[0], args, result, error);
+  };
   let r;
   try {
     r = await exec("hc", args, opts);
   } catch (e) {
-    record(on, "hc", args[0], args, undefined, errorText(e));
+    rec(undefined, errorText(e));
     throw e;
   }
   const code = r.code ?? r.status ?? r.exit_code ?? 0;
   if (code !== 0) {
     const msg = String(r.stderr ?? "").trim();
     const err = `hc ${args[0]}: ${msg || `exit ${code}`}`;
-    record(on, "hc", args[0], args, undefined, err);
+    rec(undefined, err);
     throw new Error(err);
   }
   const out = String(r.stdout ?? "");
-  record(on, "hc", args[0], args, out, undefined);
+  rec(out, undefined);
   return out;
 }
 
@@ -781,12 +904,24 @@ const trace = {
   lines: new Map(),
 };
 
-// withTrace は、依頼の文脈 cur で f を動かす。
+// withTrace は、依頼の文脈 cur で f を動かす。f が await する間に別の withTrace が動くと文脈が入れ替わるので、
+// await を挟む処理は番（exclusive）の中で呼ぶ。番の外から hc を呼ぶときは、hcRun に文脈を渡す。
 async function withTrace(cur, f) {
   const prev = trace.cur;
   trace.cur = cur;
   try {
     return await f();
+  } finally {
+    trace.cur = prev;
+  }
+}
+
+// traceAs は、依頼の文脈 cur で、await を挟まない f を動かす（番の外から記録を書くとき）。
+function traceAs(cur, f) {
+  const prev = trace.cur;
+  trace.cur = cur;
+  try {
+    return f();
   } finally {
     trace.cur = prev;
   }

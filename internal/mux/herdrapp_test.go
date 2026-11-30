@@ -533,3 +533,90 @@ func TestInPaneHerdrApp(t *testing.T) {
 		t.Errorf("Detect = %#v, want %#v", got, want)
 	}
 }
+
+// countCalls は、偽の hc が受けた呼び出しのうち、before 番目より後の、端末 term への cmd の数を返す。
+func countCalls(t *testing.T, hc *muxtest.HC, before int, cmd, term string) int {
+	t.Helper()
+	n := 0
+	for _, c := range hc.Calls(t)[before:] {
+		if len(c) > 1 && c[0] == cmd && c[1] == term {
+			n++
+		}
+	}
+	return n
+}
+
+// mod への依頼は、hc events --terminal で元の端末のラベルの変化を待ち、mod の引き受けの印と結果を、hc get で読みに行かずに知らせで読む。
+// 各段の長さを WithHerdrAppTiming の HerdrAppTiming に書く。hc events を使えなければ、今までどおり hc get で読みに行き、Events は false になる。
+//
+// req: FR-334, FR-335
+func TestHerdrAppAskEvents(t *testing.T) {
+	a, hc := newHerdrApp(t)
+	hc.ServeMod(t, func(string, muxtest.Request) muxtest.Reply { return muxtest.Reply{} })
+	old := herdrAppWatchPoll
+	herdrAppWatchPoll = time.Minute
+	t.Cleanup(func() { herdrAppWatchPoll = old })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	before := len(hc.Calls(t))
+	var tm HerdrAppTiming
+	if err := a.FocusPane(WithHerdrAppTiming(ctx, &tm), "t7", "t3"); err != nil {
+		t.Fatalf("FocusPane = %v", err)
+	}
+	if !tm.Events || tm.Op != "focus" || tm.Written <= 0 || tm.Replied < tm.Written || tm.Claimed <= 0 || tm.Claimed > tm.Replied {
+		t.Errorf("長さ = %+v, want hc events で待ち、書く、引き受け、結果の順", tm)
+	}
+	if n := countCalls(t, hc, before, "get", "t7"); n != 0 {
+		t.Errorf("hc get = %d 回, want 0（hc events の知らせで読む）", n)
+	}
+	if n := countCalls(t, hc, before, "events", "--json"); n != 1 {
+		t.Errorf("hc events = %d 回, want 1", n)
+	}
+
+	hc.NoEvents(t, true)
+	before = len(hc.Calls(t))
+	tm = HerdrAppTiming{}
+	if err := a.FocusPane(WithHerdrAppTiming(ctx, &tm), "t7", "t3"); err != nil {
+		t.Fatalf("FocusPane（hc events なし）= %v", err)
+	}
+	if tm.Events || tm.Replied <= 0 {
+		t.Errorf("長さ（hc events なし）= %+v, want Events が false で結果を読む", tm)
+	}
+	if n := countCalls(t, hc, before, "get", "t7"); n == 0 {
+		t.Error("hc events が無いのに hc get で読みに行かない")
+	}
+	if labels := hc.Labels(t, "t7"); len(labels) != 0 {
+		t.Errorf("終わった後のラベル = %v, want なし", labels)
+	}
+}
+
+// hc events で待つと、hc get で herdrAppPoll（100 ms）ごとに読みに行くより早く結果に気づく（#465）。
+// 偽の係は 20 ms ごとに依頼を探すので、依頼から結果までの中央値は、読みに行く形では herdrAppPoll の刻みに揃い、hc events では係の間隔に近くなる。
+//
+// req: FR-334
+func TestHerdrAppAskEventsFaster(t *testing.T) {
+	a, hc := newHerdrApp(t)
+	hc.ServeMod(t, func(string, muxtest.Request) muxtest.Reply { return muxtest.Reply{} })
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	median := func() time.Duration {
+		var ds []time.Duration
+		for range 7 {
+			var tm HerdrAppTiming
+			if err := a.FocusPane(WithHerdrAppTiming(ctx, &tm), "t7", "t3"); err != nil {
+				t.Fatalf("FocusPane = %v", err)
+			}
+			ds = append(ds, tm.Replied-tm.Written)
+		}
+		slices.Sort(ds)
+		return ds[len(ds)/2]
+	}
+	withEvents := median()
+	hc.NoEvents(t, true)
+	polling := median()
+	t.Logf("書いてから結果を読むまでの中央値: hc events %v、読みに行く形 %v", withEvents, polling)
+	if withEvents >= polling {
+		t.Errorf("hc events で待っても早くならない（%v >= %v）", withEvents, polling)
+	}
+}

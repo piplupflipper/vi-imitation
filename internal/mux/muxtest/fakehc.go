@@ -307,6 +307,123 @@ type store struct {
 	Finished []string `json:"finished"`
 	// Removed は、終わって消えた端末の番地である（Finish）。get は本物の hc と同じく、標準出力の JSON に not_found を出して 1 で終わる。
 	Removed []string `json:"removed"`
+	// NoEvents は、events を使えない（すぐ誤りで終わる）ことを表す（NoEvents。#465）。
+	NoEvents bool `json:"no_events"`
+}
+
+// NoEvents は、以後の events を使えなくするか（off が true）、戻すかを決める（#465。hc events の無い hc を真似る）。
+func (h *HC) NoEvents(t *testing.T, off bool) {
+	t.Helper()
+	err := withStore(h.Dir, func(s *store) error {
+		s.NoEvents = off
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// eventsPoll は、偽の hc の events がラベルの変化を確かめる間隔である。
+const eventsPoll = 5 * time.Millisecond
+
+// eventsMax は、偽の hc の events が動き続ける上限である（呼び出し側が止め忘れても、テストの後に残らないため）。
+const eventsMax = 2 * time.Minute
+
+// runEvents は、偽の hc の events である（#465）。本物の hc（0.1.22）と同じく、最初に今の様子を 1 行出し
+// （{"channel":null,"seq":…,"terminals":[…]}）、--terminal の端末か、--label をすべて持つ端末（持っていた端末を含む）のラベルが変わるたびに、
+// {"jsonrpc":"2.0","method":"event","params":{"data":{"labels":{…}},"seq":…,"terminal":…,"type":"labels"}} を 1 行出す。
+// 呼び出し側が止めるか、eventsMax が経つまで動く。呼び出しの記録には 1 回だけ残す。
+func runEvents(dir string, args []string, out io.Writer) error {
+	var term string
+	var want []string
+	for i := 1; i+1 < len(args); i++ {
+		switch args[i] {
+		case "--terminal":
+			term = args[i+1]
+			i++
+		case "--label":
+			want = append(want, args[i+1])
+			i++
+		}
+	}
+	match := func(t string, labels map[string]string) bool {
+		return (term == "" || t == term) && hasAll(labels, want)
+	}
+	var prev map[string]map[string]string
+	var off bool
+	err := withStore(dir, func(s *store) error {
+		s.Calls = append(s.Calls, slices.Clone(args))
+		off = s.NoEvents
+		prev = map[string]map[string]string{}
+		for t, l := range s.Labels {
+			prev[t] = maps.Clone(l)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if off {
+		return errors.New("fake hc events: unavailable")
+	}
+	seq := 0
+	terms := []map[string]any{}
+	for _, t := range slices.Sorted(maps.Keys(prev)) {
+		if match(t, prev[t]) {
+			terms = append(terms, map[string]any{"address": t, "labels": prev[t]})
+		}
+	}
+	enc := json.NewEncoder(out)
+	if err := enc.Encode(map[string]any{"channel": nil, "seq": seq, "terminals": terms}); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(eventsMax)
+	for time.Now().Before(deadline) {
+		time.Sleep(eventsPoll)
+		var cur map[string]map[string]string
+		if err := readStore(dir, func(s *store) { cur = s.Labels }); err != nil {
+			return err
+		}
+		for _, t := range slices.Sorted(maps.Keys(cur)) {
+			old, now := prev[t], cur[t]
+			if maps.Equal(old, now) || (!match(t, old) && !match(t, now)) {
+				continue
+			}
+			seq++
+			ev := map[string]any{"jsonrpc": "2.0", "method": "event", "params": map[string]any{
+				"data": map[string]any{"labels": now}, "seq": seq, "terminal": t, "type": "labels",
+			}}
+			if err := enc.Encode(ev); err != nil {
+				return err
+			}
+		}
+		prev = cur
+	}
+	return nil
+}
+
+// readStore は、dir の状態をファイルのロックの下で読み、f に渡す。書き戻さない。
+func readStore(dir string, f func(*store)) error {
+	lock, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // テストの一時ディレクトリのファイル
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_SH); err != nil {
+		return err
+	}
+	var s store
+	b, err := os.ReadFile(filepath.Join(dir, "store.json")) //nolint:gosec // テストの一時ディレクトリのファイル
+	switch {
+	case err == nil:
+		if err = json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return err
+	}
+	f(&s)
+	return nil
 }
 
 // Finish は、端末 terminal が終わって消えたことにする（hc run --rm で起動した端末が終わったときに当たる）。
@@ -366,6 +483,9 @@ func withStore(dir string, f func(*store) error) error {
 func runHC(dir string, args []string, out io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("fake hc: no command")
+	}
+	if args[0] == "events" {
+		return runEvents(dir, args, out)
 	}
 	var res any
 	failed := false

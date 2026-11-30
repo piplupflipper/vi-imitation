@@ -115,10 +115,16 @@ func (s *Server) openPopupRetry(m mux.Mux, po mux.PopupOptions, open ...func(con
 			s.trace("open", "target", po.Target, "argv", po.Command.Args)
 		}
 		ctx, cancel := context.WithTimeout(s.muxContext(), splitWait(m))
+		var tm mux.HerdrAppTiming
+		if herdrApp {
+			ctx = mux.WithHerdrAppTiming(ctx, &tm)
+		}
+		started := time.Now()
 		err := openFn(ctx, po)
 		cancel()
 		if herdrApp {
-			s.trace("opened", "target", po.Target, "err", err)
+			// 各段の長さ（#465）。ms は頼んでから戻るまで、ほかは mux.HerdrAppTiming の段である。
+			s.trace("opened", append([]any{"target", po.Target, "err", err, "ms", time.Since(started).Milliseconds()}, timingKV(tm)...)...)
 		}
 		if !errors.Is(err, mux.ErrPopupBusy) || time.Now().After(deadline) {
 			if err != nil && s.herdrPopups != nil {
@@ -214,8 +220,38 @@ func (s *Server) openPane(from string, view uint64, dir string, opts editor.Pane
 	}
 	ctx, cancel := context.WithTimeout(s.muxContext(), splitWait(m))
 	defer cancel()
+	ctx, done := s.traceSplit(ctx, m, from)
 	_, err = m.SplitPane(ctx, mux.SplitOptions{Target: from, Direction: dirn, Size: opts.Size, Command: cmd, Focus: opts.Focus})
+	done(err)
 	return herdrHint(err)
+}
+
+// traceSplit は、herdr app の中なら、mod への分割の依頼の各段の長さを ctx に書かせ（mux.WithHerdrAppTiming）、
+// 戻り値の done で調べるための記録（split）に書く（#465）。herdr app の外なら ctx をそのまま返し、done は何もしない。
+//
+// req: FR-335
+func (s *Server) traceSplit(ctx context.Context, m mux.Mux, from string) (context.Context, func(error)) {
+	if m.Kind() != mux.KindHerdrApp {
+		return ctx, func(error) {}
+	}
+	tm := new(mux.HerdrAppTiming)
+	started := time.Now()
+	return mux.WithHerdrAppTiming(ctx, tm), func(err error) {
+		s.trace("split", append([]any{"target", from, "err", err, "ms", time.Since(started).Milliseconds()}, timingKV(*tm)...)...)
+	}
+}
+
+// timingKV は、mod への依頼の各段の長さ tm を、調べるための記録の名前と値の組（ミリ秒）にする（#465）。
+// events は結果を hc events で待てたか、watch_ms は待ち始めるまで、written_ms は依頼を書き終えるまで、claimed_ms は mod の引き受けを見るまで、
+// replied_ms は結果を読むまでの長さで、どれも頼み始めてからである。
+//
+// req: FR-335
+func timingKV(tm mux.HerdrAppTiming) []any {
+	ms := func(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+	return []any{
+		"op", tm.Op, "events", tm.Events, "watch_ms", ms(tm.Watch), "written_ms", ms(tm.Written),
+		"claimed_ms", ms(tm.Claimed), "replied_ms", ms(tm.Replied),
+	}
 }
 
 // herdrHint は、herdr が同梱のプラグインを知らない（登録していない）ことを表す誤りに、登録の手順を書き足す（基本設計 1.3）。

@@ -1,0 +1,33 @@
+package mux
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"testing"
+	"time"
+)
+
+// herdr app の mod（herdr-app-mod/main.js）を、偽の herdr の上で node で動かして確かめる（herdr-app-mod/testdata/mod_test.mjs。#465）。
+// 知らせのラベルで依頼を処理する間に探索の hc ls と hc get を打たないこと、処理の間に同じ端末へ書かれた次の依頼を見落とさないこと、
+// 調べるための記録の行の文脈が並んだ処理で入れ替わらないこと、知らせを使えなければ探索で拾うことを見る。
+// node が無ければ飛ばす。CI（環境変数 CI がある）では、飛ばさずに失敗にする（GitHub Actions の ubuntu-latest には node がある）。
+//
+// req: FR-334
+func TestHerdrAppModNode(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("node が無い: %v", err)
+		}
+		t.Skipf("node が無い: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, node, "herdr-app-mod/testdata/mod_test.mjs", "herdr-app-mod/main.js", t.TempDir()) //nolint:gosec // テストの道具を動かす
+	out, err := cmd.CombinedOutput()
+	t.Logf("%s", out)
+	if err != nil {
+		t.Fatalf("node mod_test.mjs = %v", err)
+	}
+}
