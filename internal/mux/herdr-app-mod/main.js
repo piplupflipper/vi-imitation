@@ -162,6 +162,9 @@ const TITLE_PX = 26;
 // TREE_DEPTH と TREE_NODES は、layout() の木をたどる深さと節の数の上限である（popupPos。形の違う値や大きすぎる木で止まらないため）。
 const TREE_DEPTH = 16;
 const TREE_NODES = 400;
+// EST_SLACK は、見積もった画面（areaEstimate）が今の端末の領域より大きすぎうる割合である（仮。popupPos の "est-margin"）。
+// 2026-11-30 の記録の窓 960 × 600 と 116 × 30 では、1 桁の見積もりの大きすぎる分は約 3% だった（popupSize の注記）。
+const EST_SLACK = 1.05;
 // bandPx は、レイアウトに置かれたこの mod の帯（窓の上の帯でない写し）の根の要素の大きさ { w, h } である（on_size_change の値。
 // AGENTS.md では window px で、settings().zoom で割るとレイアウトの px になる）。帯が描かれる前は null である（popupPos。#477）。
 // 写しの間で共有し、最後に知らされた値を持つ。
@@ -934,14 +937,22 @@ function popupSize(seat, req) {
 //     "band"      この mod の帯の根の要素の on_size_change の大きさ（bandPx）から、layout() の木の中の帯の位置をたどって根の大きさに戻す
 //                 （outerOf）。帯が窓の全幅か端末の領域の幅かは実物で確かめていないが、木の中の位置から戻すので、どちらでも同じ値になる。
 //                 帯の縦は、普通は伸びる兄弟と並ぶので決まらない
-//     "estimate"  見積もった画面（popupSize の画面の桁と行 × 1 桁と 1 行。areaEstimate）を端末の領域の大きさと見て、ins を足す
-//   at                                    端末の領域の左上（ins の左と上）から、領域と窓の大きさの差の半分だけずらした位置を、窓全体に収める
+//     "estimate"  見積もった画面（popupSize の画面の桁と行 × 1 桁と 1 行。areaEstimate）を端末の領域の大きさと見て、ins を足す。
+//                 見積もった画面が今の画面と分かるとき（scr.from が alone か split）だけ使い、覚えた最大（memory など）なら "stale" として
+//                 その軸を決めない。帯の大きさが分かれば帯を優先する
+//   at                                    端末の領域の左上（ins の左と上）から、領域と窓の大きさの差の半分だけずらした位置を、窓全体に収める。
+//                                         見積もりで決めた軸は、窓の遠い側の端が「見積もった画面 ÷ EST_SLACK」に収まるときだけ渡す
+//   片方の軸だけ決まるときは at を渡さない。決まらない軸を herdr app の窓全体の中央にする値は、その軸の窓全体の大きさが要り、作れない。
+//
+// on_size_change の単位は、AGENTS.md の中で 2 通りに書かれている（Size の節は logical pixels、スクロールの節は window px で
+// settings().zoom で割る）。後者に従う（zoom が 1 なら同じ値）。diag の pos.band と pos.zoom で実物の値から見分ける。
 //
 // at を渡さない場合（why）: "layout-throws" layout() が投げた、"layout-promise" layout() が Promise を返した（待たない）、"layout-shape"
 // 根が節でない、"no-area" / "many-areas" 見えている端末の領域が 1 つでない、"flex-sibling" 経路の横に size.px の無い（伸びる）兄弟がある、
 // "fixed-area" 経路の上の節自身が size.px を持つ（余りがどちらに付くか決まらない）、"stack-header" 経路の上の stack が見出しを持つ
 // （高さが分からない）、"shape" 経路の上に row、column、stack 以外の入れ物がある、"no-size" 窓全体の幅か高さを決められない（1 桁と 1 行を
-// まだ覚えていない最初の窓で、帯からも高さが決まらないとき）、"bad-area" 端末の領域が 0 以下か数でない、"too-big" 窓が herdr app の窓より
+// まだ覚えていない最初の窓で、帯からも高さが決まらないとき）、"est-stale" 見積もった画面が覚えた最大などで今の画面と分からない、
+// "est-margin" 見積もりで決めた軸で、窓の遠い側の端が見積もりの小さいほうの見込みを超える、"bad-area" 端末の領域が 0 以下か数でない、"too-big" 窓が herdr app の窓より
 // 大きい、"bad-value" 位置が負か整数でない。投げたら（getter や Proxy、木が大きすぎる）safeDiag が { error } にする。
 // 同じ状態（layout() の値、帯の大きさ、zoom、見積もった画面、窓の大きさ）なら、何回開いても同じ位置になる。
 function popupPos(size) {
@@ -983,6 +994,9 @@ function popupPos(size) {
   pos.bands = bands.length;
   if (bands.length === 1 && bandPx) outer = outerOf(bands[0], bandPx.w / z, bandPx.h / z);
   const how = {};
+  // 見積もった画面を今の端末の領域と見てよいのは、元の端末のタブから今の画面が決まったとき（ペインが 1 つのタブ alone か、2 つに割ったタブの
+  // 並び split）だけである。覚えた最大（memory）などは今の領域より大きいことがあり、窓が herdr app の窓の外へ出る（PR #478 のレビューの必須 1）。
+  const fresh = size?.scr?.from === "alone" || size?.scr?.from === "split";
   const axis = (k, fixed, e) => {
     const o = outer[k];
     if (o != null && Number.isFinite(o)) {
@@ -990,6 +1004,10 @@ function popupPos(size) {
       return o * z;
     }
     if (e != null && Number.isFinite(e)) {
+      if (!fresh) {
+        how[k] = "stale";
+        return null;
+      }
       how[k] = "estimate";
       return fixed * z + e;
     }
@@ -1001,7 +1019,7 @@ function popupPos(size) {
   pos.how = how;
   const round = (v) => (v == null ? null : Math.round(v * 100) / 100);
   pos.win = { w: round(winW), h: round(winH) };
-  if (winW == null || winH == null) return fail("no-size");
+  if (winW == null || winH == null) return fail(how.w === "stale" || how.h === "stale" ? "est-stale" : "no-size");
   const areaW = winW - (ins.l + ins.r) * z;
   const areaH = winH - (ins.t + ins.b) * z;
   pos.area = { w: round(areaW), h: round(areaH) };
@@ -1009,6 +1027,13 @@ function popupPos(size) {
   if (!(size.width <= winW && size.height <= winH)) return fail("too-big");
   const x = Math.min(Math.max(Math.round(ins.l * z + (areaW - size.width) / 2), 0), Math.floor(winW - size.width));
   const y = Math.min(Math.max(Math.round(ins.t * z + (areaH - size.height) / 2), 0), Math.floor(winH - size.height));
+  // 見積もりで決めた軸は、窓の遠い側の端が、herdr app の窓の小さいほうの見込み（見積もった画面 ÷ EST_SLACK。layout() の固定の大きさが
+  // 実物に無くても、herdr app の窓は端末の領域より小さくない）に収まるときだけ渡す。見積もりの 1 桁と 1 行の大きすぎる分と、layout() が
+  // クリックで隠したサイドバーを映さない場合に、窓が外へ出ないためである（PR #478 のレビューの必須 1）。
+  const far = { w: x + size.width, h: y + size.height };
+  for (const k of ["w", "h"]) {
+    if (how[k] === "estimate" && !(far[k] <= est[k] / EST_SLACK)) return fail("est-margin");
+  }
   if (!validAt({ x, y })) return fail("bad-value");
   pos.at = { x, y };
   return pos;
