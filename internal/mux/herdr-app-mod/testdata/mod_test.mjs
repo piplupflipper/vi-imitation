@@ -20,6 +20,7 @@
 // 本体の側（依頼を書いて結果を読む）は、テストがラベルを直接書いて読む（hc の往復の長さをかけない）。
 
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -55,6 +56,8 @@ function reset(opts = {}) {
     events: opts.events ?? true,
     // firstLine は、hc events の最初の行（今の様子）の形である（#476。firstLineOf。本物の形は確かめていない）。
     firstLine: opts.firstLine ?? "labels",
+    // shWake は、先回りの待ちの行の判定を、WAKE_SCRIPT の sh の関数で決めることを表す（waitEvents）。
+    shWake: opts.shWake ?? false,
     traceOn: opts.traceOn ?? false,
     traceLines: [],
     runDelay: opts.runDelay ?? {},
@@ -144,19 +147,36 @@ function setLabels(term, kvs) {
   return after;
 }
 
-// countOf は、s の中の sub の数を返す。fresh は、WAKE_SCRIPT の fresh と同じく、行 line がラベル（"labels":）を持たないか、
-// 引き受けられていない依頼（依頼のラベルの数が引き受けの印の数より多い）を持つかを返す（#476）。
-// own は、処理している依頼の番号の列（WAKE_SCRIPT の $3）で、そのラベルと印は数えない。
-const countOf = (s, sub) => s.split(sub).length - 1;
-function fresh(line, own = []) {
+// jsFresh は、WAKE_SCRIPT の fresh と同じ規則（行がラベルを持たないか、同じ番号の引き受けの印の無い依頼を持つ。own の番号は数えない）を
+// JavaScript で写したものである（#476）。
+function jsFresh(line, own = []) {
   if (!line.includes('"labels":')) return true;
-  let m = countOf(line, `"${REQ}`);
-  let n = countOf(line, `"${CLAIM}`);
-  for (const id of own) {
-    if (line.includes(`"${REQ}${id}"`)) m--;
-    if (line.includes(`"${CLAIM}${id}"`)) n--;
+  return line
+    .split(`"${REQ}`)
+    .slice(1)
+    .map((s) => s.slice(0, s.indexOf('"')))
+    .some((id) => !own.includes(id) && !line.includes(`"${CLAIM}${id}"`));
+}
+
+// shFunctions は、WAKE_SCRIPT script から、先回りの待ちの sh の関数の定義（最初の関数から own="$3" の前まで）を取り出す（#476）。
+// 関数が無ければ（先回りの待ちの無い版）空を返す。
+function shFunctions(script) {
+  const s = String(script);
+  const starts = ["cnt() {", "fresh() {"].map((f) => s.indexOf(f)).filter((i) => i >= 0);
+  const end = s.indexOf(`own="$3";`);
+  if (starts.length === 0 || end < 0) return "";
+  return s.slice(Math.min(...starts), end);
+}
+
+// shCall は、関数の定義 fns の後で body を /bin/sh で動かし、0 で終わったかを返す。$1 は line、own は処理している依頼の番号の列である。
+function shCall(fns, body, line, own) {
+  if (!fns) return false;
+  try {
+    execFileSync("/bin/sh", ["-c", `${fns} own="$2"; ${body}`, "sh", line, own.join(" ")], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
   }
-  return m > n;
 }
 
 // firstLineOf は、hc events の最初の行（今の様子）を、偽の herdr の firstLine の形で返す（#476）。none なら null（最初の行を出さない）。
@@ -176,12 +196,30 @@ function firstLineOf(gen) {
 
 // waitEvents は、WAKE_SCRIPT の 1 回を真似る（#476）。mode は $2 である（"2" は先回りの待ち、"1" は PR #484 の 1 回目の版の今の様子の待ち、
 // ほかは今までの待ち）。返す値は WAKE_SCRIPT の標準出力である。
-function waitEvents(gen, mode, own) {
+// gen.shWake なら、先回りの待ちの行の判定（fresh と shape）を、渡された WAKE_SCRIPT の sh の関数を /bin/sh で動かして決める（script）。
+// 偽の herdr に判定を写すだけでは、main.js の判定を変えても確かめが変わらず、直す前の版で落ちる確かめにならない（PR #484 の再レビュー）。
+// /bin/sh を同期で動かすと偽の herdr の時計が止まるので、先回りの待ちを確かめる場面（claimAfterResult）でだけ使い、ほかは写した判定
+// （jsFresh。sh の fresh と同じ規則）で決める。
+function waitEvents(gen, mode, own, script) {
   let first = firstLineOf(gen);
-  const shape = (a) => (/"terminals": ?\[\]/.test(a) ? "e" : /"terminals":.*"labels":/.test(a) ? "l" : "u");
+  const shFns = gen.shWake ? shFunctions(script) : "";
+  const fresh = (line) => (gen.shWake ? shCall(shFns, `fresh "$1"`, line, own) : jsFresh(line, own));
+  // 関数の無い版（PR #484 の 1 回目の版の $2=1）は、その版の sh の case と同じく、"terminals":[] かどうかだけを見る。
+  const shape = (a) =>
+    !shFns
+      ? /"terminals": ?\[\]/.test(a)
+        ? "e"
+        : /"terminals":.*"labels":/.test(a) || mode !== "2"
+          ? "l"
+          : "u"
+      : shCall(shFns, `shape "$1"; [ "$k" = e ]`, a, own)
+        ? "e"
+        : shCall(shFns, `shape "$1"; [ "$k" = l ]`, a, own)
+          ? "l"
+          : "u";
   if (first !== null) {
     if (mode === "2" && shape(first) === "u") return Promise.resolve(`4\n\n${first}\n`);
-    if (mode === "2" && shape(first) === "l" && fresh(first, own)) return Promise.resolve(`3\n${first}\n${first}\n`);
+    if (mode === "2" && shape(first) === "l" && fresh(first)) return Promise.resolve(`3\n${first}\n${first}\n`);
     if (mode === "1" && shape(first) !== "e") return Promise.resolve(`1\n${first}\n`);
   }
   return new Promise((resolve) => {
@@ -200,7 +238,7 @@ function waitEvents(gen, mode, own) {
           }
           return false;
         }
-        if (mode === "2" && !fresh(line, own)) return false;
+        if (mode === "2" && !fresh(line)) return false;
         resolve(mode === "2" ? `1\n${line}\n${first}\n` : `1\n${line}\n`);
         return true;
       },
@@ -282,7 +320,7 @@ async function execOne(gen, cmd, args, opts) {
         // hc events も hc の 1 回なので、ほかの hc と同じく hcMs かけてから今の様子を出し、変化を待ち始める（PR #484 のレビューの推奨 1）。
         if (gen.hcMs > 0) await sleep(gen.hcMs);
         if (!gen.alive) return new Promise(() => {});
-        stdout = await waitEvents(gen, args[4], String(args[5] ?? "").split(" ").filter(Boolean));
+        stdout = await waitEvents(gen, args[4], String(args[5] ?? "").split(" ").filter(Boolean), args[1]);
         if (!gen.alive) return new Promise(() => {});
       }
     } else if (script.includes("herdr-app-mod.debug ] && echo 1")) {
@@ -1196,7 +1234,10 @@ async function caseSizeEstimate() {
     // 窓を出すまでは、知らせの待ち（片道）と引き受けの 1 往復（120 ms）。見積もりは hc を打たないので、960 × 600 のときと同じ長さに収まる。
     const ms = rs.map((r) => r.openMs);
     const limit = 3 * ONE_WAY_MS + 2 * ONE_WAY_MS + SIZE_HC_MS;
-    check(`size ${n}: 窓を出すまでの長さが伸びない`, ms.every((m) => m < limit) && Math.max(...ms.slice(1)) - ms[0] < ONE_WAY_MS, `${JSON.stringify(ms)} ms（上限 ${limit} ms）`);
+    // 見積もりで開く 2〜4 回目は、短い方から 2 つ目（中央）で比べる。見積もりのために hc を打てば、どの回も 1 往復伸びる。1 回ずつ比べると、
+    // 負荷で 1 回だけ遅れた回で落ちる（2026-12-01 に、手元の CPU の負荷の下で 10 回に 1 回、[141,140,140,164] ms。#476）。
+    const mid = [...ms.slice(1)].sort((a, b) => a - b)[1];
+    check(`size ${n}: 窓を出すまでの長さが伸びない`, ms[0] < limit && mid < limit && mid - ms[0] < ONE_WAY_MS, `${JSON.stringify(ms)} ms（上限 ${limit} ms）`);
     console.log(`info size ${n}: ${px[0]}、依頼から窓まで ${JSON.stringify(ms)} ms`);
   }
 }
@@ -1975,8 +2016,10 @@ async function casePosSplitMemory() {
 // 結果を読んだ時刻 r1 と、t0 から結果までに始めた探索の hc ls と hc get（scans）を返す（#476）。opts は reset に渡す。
 // opts.stale なら、始める前に t2 へほかの mod が引き受けた依頼を置く（PR #484 のレビューの必須 1 の (a)）。file は mod のファイルである。
 async function claimAfterResult(opts, gap, id, file = "main.js") {
-  reset(opts);
+  reset({ shWake: true, ...opts });
   if (opts.stale) setLabels("t2", [`${REQ}o1=${JSON.stringify({ id: "o1", op: "hello" })}`, `${CLAIM}o1=other`, `${PENDING}=1`]);
+  // opts.claimOnly なら、t1 に依頼の無いほかの mod の印だけを置く（PR #484 の再レビューの必須 1）。
+  if (opts.claimOnly) setLabels("t1", [`${CLAIM}zz=other`]);
   await start(file);
   ask("t1", `${id}a`, { op: "hello" });
   if ((await waitReply("t1", `${id}a`, 3000)) === null) return null;
@@ -2020,7 +2063,9 @@ async function claimAfterResultCase(hcMs) {
 //     間ごとに基準と交互に 2 回ずつ測って短い方を比べ、探索のタイマーの刻み（50 ms）と片道（20 ms）までの差は許す（探索を起こしてから
 //     始まるまでは刻みに合わせて揺れる。負荷の下で、同じ動きの基準との差が 30〜45 ms 出た）。PR #484 の 1 回目の版（今の様子で処理する形）では、
 //     nolabels-stale の 150 ms 後と unfiltered の 60 ms 後が、基準より 1 往復以上遅れた（レビューの再現）。
-//     想定の形では、記録の行に最初の行の形の要約（first）が入ることも見る。
+//     基準の既定は、この main.js から先回りの待ちだけを外した写しなので、共通の部分（serveTerminal、探索）の遅れはこの確かめでは見えない。
+//     main と比べるときは、環境変数 MOD_TEST_BASE に main の main.js を渡す（main の main.js には ahead が無く、渡さないと setup が投げる）。
+//     間が 0 ms の回では、記録の行に最初の行の形の要約（first）が入ることも見る。
 const SHAPES = [
   ["labels", { firstLine: "labels" }],
   ["nolabelsStale", { firstLine: "nolabels", stale: true }],
@@ -2046,9 +2091,14 @@ async function claimShapeCase(name, opts, gap) {
           // 記録の書き出しを待つ。
           await settle();
           const wakes = H.traceLines.map((s) => JSON.parse(s)).filter((l) => l.kind === "wake" && l.name !== "served" && l.result?.ahead);
+          // 要約は、決まった名前の数（n、labels、pending、len）と、決まった語の error だけから成る（番地、ラベルの値、パスを含まない）。
+          const summaryOk = (f) =>
+            f &&
+            typeof f === "object" &&
+            Object.entries(f).every(([key, v]) => (["n", "labels", "pending", "len"].includes(key) && Number.isInteger(v)) || (key === "error" && ["none", "no-terminals", "parse"].includes(v)));
           check(
-            `shape ${name}: 先回りの待ちの記録に、最初の行の形の要約（番地とラベルの値を含まない）がある`,
-            wakes.length > 0 && wakes.every((l) => typeof l.result.first === "object" && !JSON.stringify(l.result.first).includes("t1")),
+            `shape ${name}: 先回りの待ちの記録に、最初の行の形の要約（数と決まった語だけ）がある`,
+            wakes.length > 0 && wakes.every((l) => summaryOk(l.result.first)),
             JSON.stringify(wakes.map((l) => l.result)),
           );
         }
@@ -2058,6 +2108,44 @@ async function claimShapeCase(name, opts, gap) {
   }
   console.log(`info shape ${name} ${gap}: [間, この版, 基準] ${JSON.stringify(rows)} ms`);
   check(`shape ${name} ${gap} ms: 引き受けまでが基準より遅くならない`, rows.every(([, m, b]) => m <= b + 50 + ONE_WAY_MS), JSON.stringify(rows));
+}
+
+// 41. 依頼の無い引き受けの印だけが残った端末でも、先回りの待ちはその後の依頼を読み流さない（PR #484 の再レビューの必須 1）。
+//     先回りの待ちは、依頼ごとに同じ番号の印が無いかで判定する。依頼の数と印の数で比べていた版では、印が 1 つ残る端末の依頼を
+//     定期の探索が拾うまで待ち、引き受けまでが約 1.6〜1.8 秒になった。
+//     (1) t1 にほかの mod の印だけを置き、結果の 0、30、150 ms 後の依頼が、探索を挟まずに 1 往復より前に引き受けられること
+//     (2) 本体の取り下げ（依頼、結果、印を消す）が mod の引き受けより先に着いた後、mod が自分の印を消し、続けて頼む 6 回の依頼が、
+//         どれも 1 往復より前に引き受けられること
+async function caseClaimOnlyLeft() {
+  const rtt = 2 * ONE_WAY_MS + SIZE_HC_MS;
+  for (const gap of [0, 30, 150]) {
+    const rs = [];
+    for (let i = 0; i < 2; i++) rs.push(await claimAfterResult({ hcMs: SIZE_HC_MS, claimOnly: true }, gap, `co${gap}n${i}`));
+    const best = Math.min(...rs.map((r) => r?.d ?? Infinity));
+    check(
+      `claim only ${gap} ms: 印だけが残る端末でも、探索を挟まずに 1 往復より前に引き受ける`,
+      rs.every((r) => r?.claim && r.scans.length === 0) && best < rtt,
+      `${best} ms ${JSON.stringify(rs.map((r) => r?.scans.map(callName)))}`,
+    );
+  }
+
+  reset({ hcMs: SIZE_HC_MS, shWake: true });
+  await start();
+  ask("t1", "wa", { op: "hello" });
+  await sleep(70);
+  setLabels("t1", [`${REQ}wa=`, `${RES}wa=`, `${CLAIM}wa=`, `${PENDING}=`]);
+  await sleep(400);
+  await settle();
+  check("withdraw: 取り下げの後に、自分の引き受けの印を残さない", labelsOf("t1")[CLAIM + "wa"] === undefined, JSON.stringify(labelsOf("t1")));
+  const ds = [];
+  for (let i = 0; i < 6; i++) {
+    const t0 = ask("t1", `wb${i}`, { op: "hello" });
+    await waitReply("t1", `wb${i}`, 4000);
+    const c = claimsOf(`wb${i}`)[0];
+    ds.push(c ? c.start - t0 : Infinity);
+  }
+  console.log(`info withdraw: 取り下げの後に続けて頼む 6 回の引き受けまで ${JSON.stringify(ds)} ms（1 往復は ${rtt} ms）`);
+  check("withdraw: 取り下げの後に続けて頼む依頼を、どれも 1 往復より前に引き受ける", ds.every((d) => d < rtt), JSON.stringify(ds));
 }
 
 // 40. 結果を書いた後の待ちで今の様子を見ても、処理できない依頼の印（ほかの mod が引き受けた依頼）が残る端末で、待ちをすぐ戻り続けない（#476）。
@@ -2122,6 +2210,7 @@ const CASES = [
   named("caseClaimAfterResult160", () => claimAfterResultCase(160)),
   ...SHAPES.flatMap(([name, opts]) => [0, 30, 60, 150].map((gap) => named(`caseClaimShape-${name}-${gap}`, () => claimShapeCase(name, opts, gap)))),
   caseSnapshotStaleNoLoop,
+  caseClaimOnlyLeft,
 ];
 
 // named は、名前 name の確かめ fn を作る（場面を引数で渡す確かめを CASES に置くため。無名の関数は名前が空になる）。

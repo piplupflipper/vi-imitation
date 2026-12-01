@@ -91,8 +91,9 @@ const TICK_MS = 50;
 // $2 が 2 なら、先回りの待ち（#476。wakeLoop が、知らせで依頼を処理し始めるときに、次の待ちとして先に始めるもの）として動く。
 // 結果を書いてから待ちを掛け直すまでに書かれた依頼は変化の行に出ないので、処理の間に次の待ちを始めておき、結果の後の依頼を変化の行で
 // 受ける（偽の hc の 80〜160 ms で、結果の 0〜30 ms 後の依頼の引き受けが、処理の後の探索の hc ls と hc get を待って 270〜470 ms 遅れていた）。
-// 先回りの待ちは、自分の引き受けと結果の hc label の変化で戻らないように、引き受けられていない依頼を持つ変化の行（依頼のラベルの数が、
-// 引き受けの印の数より多い行）だけで戻る。変化の行がラベル（"labels":）を持たない形なら、どの行でも戻る（今までの待ちと同じ）。
+// 先回りの待ちは、自分の引き受けと結果の hc label の変化で戻らないように、引き受けられていない依頼を持つ変化の行（依頼のラベル
+// vi-imitation.req.<番号> があり、同じ番号の引き受けの印 vi-imitation.claim.<番号> が無い依頼を持つ行）だけで戻る。
+// 変化の行がラベル（"labels":）を持たない形なら、どの行でも戻る（今までの待ちと同じ）。
 // 最初の行（今の様子）は、次の 3 つに分ける（hc events --label の最初の行の形は確かめていないため。PR #484 のレビューの必須 1）。
 //   - "terminals":[]: 端末が無い。変化の行を待つ
 //   - "terminals": と "labels": を持つ: 引き受けられていない依頼を持てば 3 とその行を出して終わる（先回りの待ちが今の様子を出す前に結果が
@@ -101,14 +102,13 @@ const TICK_MS = 50;
 // 先回りの待ちでは、最後の行に最初の行を出す（mod の記録に形の要約を書くため）。
 const WAKE_WAIT_S = 25;
 // WAKE_FRESH は、行 $1 が、ラベルを持たないか、引き受けられていない依頼を持つかを返す sh の関数である（WAKE_SCRIPT の先回りの待ち）。
-// cnt は、$1 の中の $2 の数を n に入れる。
 const WAKE_FRESH =
-  `cnt() { n=0; x=$1; while :; do case "$x" in *"$2"*) x=\${x#*"$2"}; n=$((n+1));; *) break;; esac; done; }; ` +
-  // 処理している依頼（スクリプトの $3 の空白区切りの番号。own に写す）のラベルと印は数えない（結果を書く前の今の様子に、自分の依頼が
-  // 引き受けられていない依頼として出るため）。
-  `fresh() { case "$1" in *'"labels":'*) ;; *) return 0;; esac; cnt "$1" '"vi-imitation.req.'; m=$n; cnt "$1" '"vi-imitation.claim.'; ` +
-  `for y in $own; do case "$1" in *"\\"vi-imitation.req.$y\\""*) m=$((m-1));; esac; case "$1" in *"\\"vi-imitation.claim.$y\\""*) n=$((n-1));; esac; done; ` +
-  `[ "$m" -gt "$n" ]; }; ` +
+  // 依頼ごとに、その番号の引き受けの印が無いかを見る（依頼の数と印の数で比べると、依頼の無い印だけが残った端末で、その後の依頼を
+  // すべて読み流した。PR #484 の再レビューの必須 1）。処理している依頼（スクリプトの $3 の空白区切りの番号。own に写す）は数えない
+  // （結果を書く前の今の様子に、自分の依頼が引き受けられていない依頼として出るため）。
+  `fresh() { case "$1" in *'"labels":'*) ;; *) return 0;; esac; x=$1; q='"vi-imitation.req.'; ` +
+  `while :; do case "$x" in *"$q"*) ;; *) return 1;; esac; x=\${x#*"$q"}; id=\${x%%'"'*}; ` +
+  `case " $own " in *" $id "*) continue;; esac; case "$1" in *"\\"vi-imitation.claim.$id\\""*) ;; *) return 0;; esac; done; }; ` +
   `shape() { case "$1" in *'"terminals":[]'*|*'"terminals": []'*) k=e;; *'"terminals":'*'"labels":'*) k=l;; *) k=u;; esac; }; `;
 const WAKE_SCRIPT =
   // 一時ディレクトリの名前は、KILL で残ったときに何が作ったかが分かるように vi-imitation- で始める（PR #453 の再レビューの推奨 3）。
@@ -613,7 +613,14 @@ export default class ViImitation extends View {
         if (again[CLAIM + id] !== this.nonce || !(key in again)) {
           // 引き受けに負けた（ほかの mod の印に書き替わった）か、本体が取り下げた。この依頼は二度と引き受けない。
           this.handled.add(mark);
-          setRest(again);
+          // 本体の取り下げ（依頼、結果、印を消す）が引き受けより先に着くと、自分の印だけが残る。残すと、印だけを持つ端末になるので消す
+          // （#476。PR #484 の再レビュー）。依頼の番号は本体のプロセスの ID と連番で、同じ番号で頼み直されることは無い
+          // （internal/mux の newHerdrAppID）。ほかの mod の印は、自分の印に書き替わっていなければ触らない。
+          if (again[CLAIM + id] === this.nonce && !(key in again)) {
+            setRest(await hcLabelSet(address, on, [`${CLAIM}${id}=`], cur).catch(() => again));
+          } else {
+            setRest(again);
+          }
           continue;
         }
         if (this.handled.size > 1000) this.handled.clear();
