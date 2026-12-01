@@ -53,6 +53,8 @@ function reset(opts = {}) {
     labels: new Map(),
     watchers: [],
     events: opts.events ?? true,
+    // snapLabels は、hc events の最初の行（今の様子）が端末ごとのラベルを持つかである（#476。本物の形は確かめていない）。
+    snapLabels: opts.snapLabels ?? true,
     traceOn: opts.traceOn ?? false,
     traceLines: [],
     runDelay: opts.runDelay ?? {},
@@ -203,8 +205,13 @@ async function execOne(gen, cmd, args, opts) {
     const script = args[1];
     if (script.includes("hc events")) {
       gen.calls.push({ t: now(), on, args: ["events"] });
+      // 今の様子（hc events の最初の行）は、待ちを始めた時刻の、依頼の印の付いた端末である。$2 が 1 なら、端末があればすぐ返す（#476）。
+      const snapshot = [...gen.labels.entries()].filter(([, l]) => l[PENDING] === "1");
       if (!gen.events) {
         stdout = "2\n";
+      } else if (args[4] === "1" && snapshot.length > 0) {
+        const terminals = snapshot.map(([address, l]) => (gen.snapLabels ? { address, labels: { ...l } } : { address }));
+        stdout = `1\n${JSON.stringify({ channel: null, seq: 0, terminals })}\n`;
       } else {
         stdout = await new Promise((resolve) => gen.watchers.push(resolve));
         if (!gen.alive) return new Promise(() => {});
@@ -314,16 +321,19 @@ async function setup() {
 let generation = 0;
 
 // settle は、mod m が静かになるまで待つ。静かとは、探索が終わり、探索を起こす印（woken）が残っておらず、hc と sh の呼び出しが無く、
-// 知らせを使えるなら知らせの待ちを始めた状態である。limit ms で false を返す（確かめの側で、結果が無いことなどとして落ちる）。
+// 知らせを使えるなら知らせの待ちを始めた状態である。limit ms で静かにならなければ、その時の様子を書いた誤りを投げる（確かめの繰り返しが
+// 失敗として数え、その確かめを打ち切る。PR #482 のレビューの推奨 1。戻り値を見ずに進むと、落ちた文が原因を指さず、確かめごとに 5 秒延びた）。
 // 依頼を書く前に、固定の長さ（300 ms など）を待って静かになったとみなすと、CI の負荷で最初の探索が遅れたときに、探索の呼び出しが
 // 依頼の呼び出しの列に混ざる（#479。CI の caseNoScanWhileWoken が、遅れた最初の探索の hc ls を数えて落ちた）。
 async function settle(m = H.mod, limit = 5000) {
+  const quiet = () => m.lastPoll > 0 && !m.busy && m.woken <= m.lastPoll && H.inflight === 0 && (!H.events || H.watchers.length > 0);
   const deadline = Date.now() + limit;
   while (Date.now() < deadline) {
-    if (m.lastPoll > 0 && !m.busy && m.woken <= m.lastPoll && H.inflight === 0 && (!H.events || H.watchers.length > 0)) return true;
+    if (quiet()) return;
     await sleep(2);
   }
-  return false;
+  const state = { lastPoll: m.lastPoll, busy: m.busy, woken: m.woken, inflight: H.inflight, events: H.events, watchers: H.watchers.length };
+  throw new Error(`mod が ${limit} ms の間に静かにならない（settle）: ${JSON.stringify(state)}`);
 }
 
 // start は、mod の新しい写し（モジュールも新しく読む）を、偽の cx で始め、最初の探索を終えて静かになるまで待つ（settle）。
@@ -379,7 +389,10 @@ function hcCalls(from, to, pred) {
 }
 
 const failures = [];
+// checks は、見た確かめの数である（流した確かめが 1 つも見なかったら落とす）。
+let checks = 0;
 function check(name, ok, why) {
+  checks++;
   if (ok) {
     console.log(`ok   ${name}`);
   } else {
@@ -1880,6 +1893,73 @@ async function casePosSplitMemory() {
 // 並べて流す（#479。確かめはほぼ偽の herdr の待ちで、2026-12-01 の手元の計測では、全体の 277 秒のうち CPU を使ったのは約 2 秒だった）。
 // 確かめは、それぞれ reset から始め、ほかの確かめの状態に頼らない。場面を足すときは、関数を書いてここに足す。
 // 1 つの関数が場面を並べて長くなる（10 秒を超える）なら、場面ごとに分けて足す（casePadVariants のように、場面を引数で渡す）。
+// claimAfterResult は、端末 t1 の依頼の結果を読んだ gap ms 後に t1 へ次の依頼を書き、書いた時刻 t0、引き受けの hc label の呼び出し claim、
+// 結果を読んだ時刻 r1 と、t0 から結果までに始めた探索の hc ls と hc get（scans）を返す（#476）。opts は reset に渡す。
+async function claimAfterResult(opts, gap, id) {
+  reset(opts);
+  await start();
+  ask("t1", `${id}a`, { op: "hello" });
+  if ((await waitReply("t1", `${id}a`, 3000)) === null) return null;
+  if (gap > 0) await sleep(gap);
+  const t0 = ask("t1", `${id}b`, { op: "hello" });
+  const r1 = await waitReply("t1", `${id}b`, 5000);
+  const claim = claimsOf(`${id}b`)[0] ?? null;
+  const scans = H.calls.filter((c) => c.on === "m1" && (c.args[0] === "ls" || c.args[0] === "get") && c.start >= t0 && (r1 === null || c.start <= r1));
+  return { t0, claim, r1, d: claim ? claim.start - t0 : null, scans };
+}
+
+// 38. 前の依頼の結果を読んだ直後（0、30 ms 後）に同じ端末へ書いた次の依頼も、60、150 ms 後に書いた依頼と同じく、知らせの待ちで気づき、
+//     探索の hc ls と hc get を待たずに引き受ける（#476）。結果を書いてから次の知らせの待ちが今の様子を出すまでに書かれた依頼は変化の行に
+//     出ないので、mod は結果を書いた後の待ちで今の様子を見る。
+//     直す前の main.js では、0 と 30 ms 後の依頼は処理の後の探索（hc ls、hc get）に拾われ、引き受けまでが hc 80 ms で約 280〜310 ms、
+//     160 ms で約 400〜430 ms だった（60 と 150 ms 後は約 20 ms）。
+//     落ちる条件は呼び出しの並び（引き受けまでに hc ls と hc get を打たない）で決め、長さは負荷で揺れない幅（hc の 1 往復）で比べる。
+//     間ごとに 2 回測って短い方を使う（負荷で 1 回だけ遅れた回で落とさない。#479）。
+async function claimAfterResultCase(hcMs) {
+  const rtt = 2 * ONE_WAY_MS + hcMs;
+  const ds = [];
+  for (const gap of [0, 30, 60, 150]) {
+    const rs = [];
+    for (let i = 0; i < 2; i++) rs.push(await claimAfterResult({ hcMs }, gap, `h${hcMs}g${gap}n${i}`));
+    const tag = `after hc ${hcMs} ${gap} ms`;
+    check(`${tag}: 結果が返る`, rs.every((r) => r?.r1 != null && r.claim), JSON.stringify(rs.map((r) => r && [r.d, r.r1])));
+    check(
+      `${tag}: 依頼から結果まで、探索の hc ls と hc get を打たない`,
+      rs.every((r) => r && r.scans.length === 0),
+      JSON.stringify(rs.map((r) => r?.scans)),
+    );
+    ds.push(Math.min(...rs.map((r) => r?.d ?? Infinity)));
+  }
+  console.log(`info after hc ${hcMs}: 結果の 0、30、60、150 ms 後の依頼の引き受けまで ${JSON.stringify(ds)} ms（1 往復は ${rtt} ms）`);
+  check(`after hc ${hcMs}: どの間でも、引き受けまでの差は 1 往復より小さい`, Math.max(...ds) - Math.min(...ds) < rtt, `${JSON.stringify(ds)} ms`);
+}
+
+// 39. 今の様子が端末ごとのラベルを持たない hc events でも、結果の直後の依頼を、探索の hc ls を待たずに、その端末の hc get 1 回で引き受ける（#476）。
+async function caseClaimAfterResultNoLabels() {
+  const r = await claimAfterResult({ hcMs: SIZE_HC_MS, snapLabels: false }, 0, "nl");
+  check("after nolabels: 結果が返る", r?.r1 != null && r.claim, JSON.stringify(r && [r.d, r.r1]));
+  if (!r?.claim) return;
+  const names = r.scans.filter((c) => c.start < r.claim.start).map(callName);
+  check("after nolabels: 引き受けまでに打つのは、その端末の hc get 1 回", names.length === 1 && names[0] === "hc get t1", JSON.stringify(names));
+}
+
+// 40. 結果を書いた後の待ちで今の様子を見ても、処理できない依頼の印（ほかの mod が引き受けた依頼）が残る端末で、待ちをすぐ戻り続けない（#476）。
+//     t2 にほかの mod の依頼を置いたまま、t1 の依頼を 1 つ処理し、その後の 1.5 秒の知らせの待ちの数を見る。
+async function caseSnapshotStaleNoLoop() {
+  reset({ hcMs: SIZE_HC_MS });
+  await start();
+  setLabels("t2", [`${REQ}o1=${JSON.stringify({ id: "o1", op: "hello" })}`, `${CLAIM}o1=other`, `${PENDING}=1`]);
+  await settle();
+  ask("t1", "s1", { op: "hello" });
+  const r = await waitReply("t1", "s1", 3000);
+  check("stale: 結果が返る", r !== null, "3 秒待っても結果が無い");
+  const from = now();
+  await sleep(1500);
+  const waits = H.calls.filter((c) => c.on === "m1" && c.args[0] === "events" && c.t >= from);
+  check("stale: 処理できない依頼の印が残っても、待ちをすぐ戻り続けない", waits.length <= 2, `1.5 秒に ${waits.length} 回`);
+  check("stale: ほかの mod の依頼に手を出さない", labelsOf("t2")[RES + "o1"] === undefined, JSON.stringify(labelsOf("t2")));
+}
+
 const CASES = [
   caseNoScanWhileWoken,
   caseNoScanWhileWokenFirstScan,
@@ -1921,11 +2001,28 @@ const CASES = [
   casePosLayoutParts,
   casePosClampRight,
   casePosSplitMemory,
+  named("caseClaimAfterResult80", () => claimAfterResultCase(80)),
+  named("caseClaimAfterResult160", () => claimAfterResultCase(160)),
+  caseClaimAfterResultNoLabels,
+  caseSnapshotStaleNoLoop,
 ];
 
+// named は、名前 name の確かめ fn を作る（場面を引数で渡す確かめを CASES に置くため。無名の関数は名前が空になる）。
+function named(name, fn) {
+  return Object.defineProperty(fn, "name", { value: name });
+}
+
 // 3 つ目からの引数: --list なら確かめの名前を 1 行に 1 つ出して終わる。--case <名前> なら、その名前の確かめだけを流す。
-// どちらも無ければ、すべてを順に流す。環境変数 MOD_TEST_ONLY があれば、名前にその文字列を含む確かめだけを流す（手元で一部を流し直すため）。
+// どちらも無ければ、すべてを順に流す。環境変数 MOD_TEST_ONLY があれば、名前にその文字列を含む確かめだけを流す（手元で一部を流し直すため。
+// --case のときは見ない）。
+// 名前が空か、英数字と _ と - 以外を含むか、重なっていれば、確かめを流さずに 2 で終わる（PR #482 のレビューの推奨 2。
+// 無名の関数を CASES に置くと、その確かめが Go のサブテストにならずに抜ける）。
 const rest = process.argv.slice(4);
+const bad = CASES.map((c) => c.name).filter((n, i, all) => !/^[A-Za-z0-9_-]+$/.test(n) || all.indexOf(n) !== i);
+if (bad.length > 0) {
+  console.error(`invalid or duplicate case names: ${JSON.stringify(bad)}`);
+  process.exit(2);
+}
 if (rest[0] === "--list") {
   for (const c of CASES) console.log(c.name);
   process.exit(0);
@@ -1937,17 +2034,26 @@ if (only !== null && !CASES.some((c) => c.name === only)) {
 }
 
 await setup();
+let ran = 0;
 for (const c of CASES) {
   if (only !== null && c.name !== only) continue;
-  if (process.env.MOD_TEST_ONLY && !c.name.includes(process.env.MOD_TEST_ONLY)) continue;
+  if (only === null && process.env.MOD_TEST_ONLY && !c.name.includes(process.env.MOD_TEST_ONLY)) continue;
+  const before = checks;
   try {
     await c();
   } catch (e) {
     check(c.name, false, e?.stack ?? String(e));
   }
+  // 確かめを 1 つも見なかった確かめは、流れなかったものとして落とす。
+  if (checks === before) check(`${c.name}: 確かめを 1 つ以上見る`, false, "check を呼ばずに終わった");
+  ran++;
 }
 reset();
 H.alive = false;
+if (ran === 0) {
+  console.log("確かめを 1 つも流さなかった");
+  process.exit(1);
+}
 if (failures.length > 0) {
   console.log(`${failures.length} 件の確かめが失敗した`);
   process.exit(1);
