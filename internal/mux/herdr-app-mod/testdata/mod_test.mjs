@@ -6,7 +6,8 @@
 // 失敗した確かめがあれば、その名前と理由を出して 1 で終わる。
 //
 // 偽の herdr:
-//   - 別のマシン m1 を 1 つ持つ（machines()）。このコンピューター（on が null）の exec は誤りにする（hc が無い Windows に当たる）
+//   - 別のマシン m1 を 1 つ持つ（machines()）。このコンピューター（on が null）の exec は誤りにする（hc が無い Windows に当たる）。
+//     localMs を与えたときだけ、このコンピューターの hc は依頼の無い一覧を返す
 //   - exec は、行きと戻りにそれぞれ ONE_WAY_MS かかる（SSH 越しの hc を真似る）。hc の呼び出しは、行きの後に記録して処理する。
 //     記録の t は行きの後の時刻、start は exec が呼ばれた時刻である。hcMs を与えると、hc は行きの後に hcMs かけて処理し、
 //     処理の終わりの様子で答える（ls は終わりのときのラベルで探し、label は終わりのときに書く。#469）。labelMs は、端末ごとに hc label に足す長さである
@@ -62,6 +63,8 @@ function reset(opts = {}) {
     traceLines: [],
     runDelay: opts.runDelay ?? {},
     hcMs: opts.hcMs ?? 0,
+    // localMs は、0 でなければ、このコンピューター（on が null）の hc がかかる長さである（#468。0 なら hc が無いものとして誤りにする）。
+    localMs: opts.localMs ?? 0,
     traceMs: opts.traceMs ?? 0,
     // checkMs は、記録の目印を確かめる sh（探索の始めの refreshTrace）に余計にかかる長さである（#479。最初の探索を遅らせる）。
     checkMs: opts.checkMs ?? 0,
@@ -293,7 +296,17 @@ async function execOne(gen, cmd, args, opts) {
   const start = now();
   await sleep(ONE_WAY_MS);
   if (!gen.alive) return new Promise(() => {});
-  if (on == null) throw new Error("no hc on this computer");
+  if (on == null) {
+    // localMs を与えると、このコンピューターの hc も localMs かけて答える（依頼は無い。#468。このコンピューターの hc ls が探索に挟まる場面）。
+    if (cmd === "hc" && gen.localMs > 0) {
+      gen.calls.push({ t: now(), start, on: "local", args });
+      await sleep(gen.localMs);
+      await sleep(ONE_WAY_MS);
+      if (!gen.alive) return new Promise(() => {});
+      return { code: 0, stdout: args[0] === "ls" ? JSON.stringify({ terminals: [] }) : "{}", stderr: "" };
+    }
+    throw new Error("no hc on this computer");
+  }
   let stdout = "";
   if (cmd === "hc") {
     gen.calls.push({ t: now(), start, on, args });
@@ -674,6 +687,54 @@ async function caseScanNotStarved() {
   check("starve: 取りこぼした別の端末の依頼の結果が返る", rb !== null, "5 秒待っても結果が無い");
   // main の mod は 568 ms、探索を後ろへずらした版は 4146 ms だった（再レビューの再現。片道 37 ms）。
   if (rb !== null) check("starve: 依頼が続いている間に探索で拾う", rb - tb < 1500, `${rb - tb} ms`);
+}
+
+// 6b. 6 と同じく、同じ端末から依頼が処理の長さより短い間隔で続く間に、別の端末へ書かれた依頼を、続いている依頼が尽きる前に処理する（#468）。
+//     hc に 80 ms（往復は 120 ms）、このコンピューターの hc に 100 ms かけ、t1 に interval ms ごとに 12 回書き、1 つ目の 60 ms 後に t2 に書く。
+//     hc events の最初の行がラベル付きの形（先回りの待ちを使う）と、ラベルの無い形（先回りをやめ、探索で拾う）で流す。
+//     長さは負荷で揺れるので、t2 の結果より前に書かれた t1 の結果の数で比べる（12 回のうち limit 回まで）。
+//     直す前の main.js（7c34aff）では、知らせの処理が t1 を 4 回続けて処理し（ラベル付き）、探索が知らせの処理に切り上げられ続け
+//     （ラベル無し）、t2 は最後に終えた探索から 2 秒後の切り上げない探索まで待った（150 ms 間隔で 1.7〜2.9 秒）。
+async function starveFastCase(firstLine, interval, limit) {
+  reset({ hcMs: SIZE_HC_MS, localMs: 100, firstLine });
+  await start();
+  let tb = null;
+  const writer = (async () => {
+    for (let i = 0; i < 12; i++) {
+      ask("t1", `s${i}`, { op: "hello" });
+      if (i === 0) {
+        await sleep(60);
+        tb = ask("t2", "b2", { op: "hello" });
+        await sleep(interval - 60);
+      } else {
+        await sleep(interval);
+      }
+    }
+  })();
+  await sleep(70);
+  const rb = await waitReply("t2", "b2", 6000);
+  await writer;
+  const tag = `starve ${firstLine} ${interval} ms`;
+  check(`${tag}: 取りこぼした別の端末の依頼の結果が返る`, rb !== null, "6 秒待っても結果が無い");
+  if (rb === null) return;
+  const at = H.replies.get("b2");
+  const before = [...H.replies.entries()].filter(([id, t]) => id.startsWith("s") && t < at).length;
+  console.log(`info ${tag}: t2 の結果まで ${rb - tb} ms、その前の t1 の結果 ${before} 個`);
+  check(`${tag}: 続いている依頼が尽きる前に、別の端末の依頼を処理する`, before <= limit, `t1 の結果 ${before} 個の後（${rb - tb} ms）`);
+}
+
+// 6c. herdr app の命令（run）が戻らなくても、別の端末の依頼は処理する（#468）。run と openOverlay には期限を付ける手段が無いので、
+//     知らせの処理の中で戻らない場面で、その間の別の端末の依頼を、切り上げない探索（最後に終えた探索から 2 秒）が拾うことを見る。
+async function caseStuckRunOthersServed() {
+  reset({ hcMs: SIZE_HC_MS, runDelay: { "pane.focus": 1e9 } });
+  await start();
+  ask("t1", "f1", { op: "focus", terminal: "t1" });
+  const dl = Date.now() + 3000;
+  while (Date.now() < dl && !H.calls.some((c) => c.on === "run" && c.args[0] === "pane.focus")) await sleep(5);
+  check("stuck: 戻らない pane.focus を呼ぶ", H.calls.some((c) => c.on === "run" && c.args[0] === "pane.focus"), "呼んでいない");
+  const tb = ask("t2", "b1", { op: "hello" });
+  const rb = await waitReply("t2", "b1", 5000);
+  check("stuck: 戻らない命令があっても、別の端末の依頼の結果が返る", rb !== null, `5 秒待っても結果が無い（${tb} ms に書いた）`);
 }
 
 // 7. 結果を読んですぐ次を頼み続ける端末があっても、続けて処理するのは SERVE_ROUNDS 回までで、番を空けて別の端末の依頼を処理する。
@@ -2211,6 +2272,12 @@ const CASES = [
   ...SHAPES.flatMap(([name, opts]) => [0, 30, 60, 150].map((gap) => named(`caseClaimShape-${name}-${gap}`, () => claimShapeCase(name, opts, gap)))),
   caseSnapshotStaleNoLoop,
   caseClaimOnlyLeft,
+  caseStuckRunOthersServed,
+  // 上限は、手元で直した版が 1、3、1、1 個、直す前の main.js が 7、12、1、3 個だった（3 回とも同じ）。
+  named("caseStarveFast-labels-150", () => starveFastCase("labels", 150, 2)),
+  named("caseStarveFast-nolabels-150", () => starveFastCase("nolabels", 150, 5)),
+  named("caseStarveFast-labels-300", () => starveFastCase("labels", 300, 2)),
+  named("caseStarveFast-nolabels-300", () => starveFastCase("nolabels", 300, 2)),
 ];
 
 // named は、名前 name の確かめ fn を作る（場面を引数で渡す確かめを CASES に置くため。無名の関数は名前が空になる）。
