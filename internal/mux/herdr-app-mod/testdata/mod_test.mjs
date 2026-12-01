@@ -1729,9 +1729,14 @@ async function casePosStale() {
     H.sizes.set("t1", { cols: 79, rows: 68 });
     const a2 = [];
     for (let i = 2; i < 5; i++) a2.push(await showFrom("t1", `a${i}`, "t9"));
+    // 帯が無ければ at を渡さない（est-stale）。帯があれば横は実測、縦は覚えた値の見積もり（estimate-stale）で渡し、窓の外へ出ない。
+    const a2ok =
+      band === "none"
+        ? a2.every((r) => r?.spec && r.spec.at === undefined && r.body.diag?.pos?.why === "est-stale" && r.body.diag?.size?.scr?.from === "memory")
+        : a2.every((r) => r?.spec?.at && r.body.diag?.pos?.how?.h === "estimate-stale" && r.body.diag?.size?.scr?.from === "memory" && inWindow(r, { W: 2145, H: 30 + 1292 + bh }));
     check(
-      `pos stale A ${band}: サイドバーを出して 3 つに割ったタブからは at を渡さない（est-stale）`,
-      a2.every((r) => r?.spec && r.spec.at === undefined && r.body.diag?.pos?.why === "est-stale" && r.body.diag?.size?.scr?.from === "memory"),
+      `pos stale A ${band}: サイドバーを出して 3 つに割ったタブ（memory）から、${band === "none" ? "at を渡さない" : "窓の外へ出ない"}`,
+      a2ok,
       JSON.stringify(a2.map((r) => [r?.spec?.at, px(r), r?.body?.diag?.pos?.why, r?.body?.diag?.pos?.how, r?.body?.diag?.size?.scr?.from])),
     );
 
@@ -1808,6 +1813,48 @@ async function casePosClampRight() {
   );
 }
 
+// 37. 帯が木にあり、左右に割ったタブ（覚えた全画面の値で見積もる。scr.from が memory）から開くとき、横は帯の実測、縦は覚えた値の見積もり
+//     （estimate-stale）で at を渡し、窓の中心が端末の領域の中心になる（オーケストレータの裁定。オーナーのいちばん多い場面）。
+//     覚えた高さが古くて大きい（herdr app の窓を縦に縮めた。3 つに割ったタブ）ときも、窓の上の帯は herdr app の窓の中に残り、y は見積もった
+//     高さで中央に置いた y より下がらない。
+async function casePosSplitMemory() {
+  const o = { side: "left" };
+  const geo = appGeo(o);
+  reset({ cellPx: CELL, sizes: { t1: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS, window: NOMAX, layout: () => appLayout(o) });
+  const t1 = { pane: "p1", terminal: "m1/t1", tab: "tab1" };
+  H.panes = [t1];
+  const m = await start();
+  bandSize(m, geo.bandW, 22);
+  await sleep(600);
+  await showFrom("t1", "s0", "t9");
+  await showFrom("t1", "s1", "t9");
+  H.panes = [t1, { pane: "p4", terminal: "m1/t4", tab: "tab1" }];
+  H.sizes.set("t1", { cols: 116, rows: 68 });
+  const rs = [await showFrom("t1", "s2", "t9"), await showFrom("t1", "s3", "t9")];
+  const offs = rs.map((r) => centerOff(r, geo));
+  const tolY = Math.abs((rs[0]?.body?.diag?.pos?.est?.h ?? Infinity) - geo.areaH) / 2 + 2;
+  check(
+    "pos memory: 左右に割ったタブ（memory）から、横は帯、縦は覚えた値の見積もりで端末の領域の中央に置く",
+    rs.every((r, i) => r?.body?.diag?.size?.scr?.from === "memory" && r.body.diag?.pos?.how?.w === "band" && r.body.diag?.pos?.how?.h === "estimate-stale" && offs[i] && offs[i].dx <= 2 && offs[i].dy <= tolY && inWindow(r, geo)),
+    `${JSON.stringify(offs)}（縦の許し ${tolY}） ${JSON.stringify(rs.map((r) => [r?.spec?.at, px(r), r?.body?.diag?.pos?.how, r?.body?.diag?.size?.scr?.from]))}`,
+  );
+  console.log(`info pos memory: ${px(rs[0])} at ${JSON.stringify(rs[0]?.spec?.at)}、中心の差 ${JSON.stringify(offs[0])}`);
+
+  // herdr app の窓を縦に縮めた（端末の領域 40 行 = 760 px、herdr app の窓 812 px）。3 つに割ったタブなので覚えた 68 行のまま見積もる。
+  const realH = 30 + 40 * CELL.h + 22;
+  H.panes = [t1, { pane: "p4", terminal: "m1/t4", tab: "tab1" }, { pane: "p5", terminal: "m1/t5", tab: "tab1" }];
+  H.sizes.set("t1", { cols: 79, rows: 40 });
+  const r = await showFrom("t1", "s4", "t9");
+  const at = r?.spec?.at;
+  const est = r?.body?.diag?.pos?.est;
+  const centered = est && r?.spec ? Math.round(30 + (est.h - r.spec.height) / 2) : null;
+  check(
+    "pos memory: 覚えた高さが古くて大きくても、窓の上の帯は herdr app の窓の中に残り、中央より下げない",
+    at && r.body.diag?.pos?.how?.h === "estimate-stale" && at.y >= 30 && at.y + 26 <= realH && at.y <= Math.max(30, centered) && at.x >= 0 && at.x + r.spec.width <= geo.W,
+    `${JSON.stringify(at)} ${px(r)}、herdr app の窓の高さ ${realH}、中央の y ${centered} ${JSON.stringify(r?.body?.diag?.pos)}`,
+  );
+}
+
 await setup();
 for (const c of [
   caseNoScanWhileWoken,
@@ -1848,6 +1895,7 @@ for (const c of [
   casePosStale,
   casePosLayoutParts,
   casePosClampRight,
+  casePosSplitMemory,
 ]) {
   // 環境変数 MOD_TEST_ONLY があれば、名前にその文字列を含む確かめだけを流す（手元で一部を流し直すため）。
   if (process.env.MOD_TEST_ONLY && !c.name.includes(process.env.MOD_TEST_ONLY)) continue;

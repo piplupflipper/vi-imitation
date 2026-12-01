@@ -940,6 +940,8 @@ function popupSize(seat, req) {
 //     "estimate"  見積もった画面（popupSize の画面の桁と行 × 1 桁と 1 行。areaEstimate）を端末の領域の大きさと見て、ins を足す。
 //                 見積もった画面が今の画面と分かるとき（scr.from が alone か split）だけ使い、覚えた最大（memory など）なら "stale" として
 //                 その軸を決めない。帯の大きさが分かれば帯を優先する
+//     "estimate-stale"  横が "band" のときの縦だけは、覚えた最大からの見積もりでも決める。y は端末の領域の上の端より上へ出さず、
+//                 見積もった高さで中央に置いた y より下へ下げない（窓の上の帯を herdr app の窓の中に残す）
 //   at                                    端末の領域の左上（ins の左と上）から、領域と窓の大きさの差の半分だけずらした位置を、窓全体に収める。
 //                                         見積もりで決めた軸は、窓の遠い側の端が「見積もった画面 ÷ EST_SLACK」に収まるときだけ渡す
 //   片方の軸だけ決まるときは at を渡さない。決まらない軸を herdr app の窓全体の中央にする値は、その軸の窓全体の大きさが要り、作れない。
@@ -1005,6 +1007,12 @@ function popupPos(size) {
     }
     if (e != null && Number.isFinite(e)) {
       if (!fresh) {
+        // 横が帯の実測から決まったときは、縦は覚えた値の見積もりでも決める（"estimate-stale"。オーケストレータの裁定）。縦の固定の大きさは
+        // 上と下で数十 px で、レビューのはみ出しは横の見積もり（サイドバーの状態が古い）で起きたものである。y は下の守りで抑える。
+        if (k === "h" && how.w === "band") {
+          how[k] = "estimate-stale";
+          return fixed * z + e;
+        }
         how[k] = "stale";
         return null;
       }
@@ -1024,9 +1032,16 @@ function popupPos(size) {
   const areaH = winH - (ins.t + ins.b) * z;
   pos.area = { w: round(areaW), h: round(areaH) };
   if (!(Number.isFinite(areaW) && Number.isFinite(areaH) && areaW > 0 && areaH > 0)) return fail("bad-area");
-  if (!(size.width <= winW && size.height <= winH)) return fail("too-big");
+  const staleH = how.h === "estimate-stale";
+  if (!(size.width <= winW && (staleH || size.height <= winH))) return fail("too-big");
   const x = Math.min(Math.max(Math.round(ins.l * z + (areaW - size.width) / 2), 0), Math.floor(winW - size.width));
-  const y = Math.min(Math.max(Math.round(ins.t * z + (areaH - size.height) / 2), 0), Math.floor(winH - size.height));
+  // 縦が覚えた値の見積もりのときは、窓の上の帯（ドラッグの取っ手と閉じるボタン）が herdr app の窓の中に残るように、y を端末の領域の上の端
+  // （ins.t。0 以上）より上へ出さず、見積もった高さで中央に置いた y より下へ下げない（覚えた高さが今より大きくても、位置を渡さないときと
+  // 同じ程度までしか下へはみ出さない）。見積もった窓全体の高さは古いことがあるので、それに収める上限と est-margin は当てない。
+  const top = ins.t * z;
+  const y = staleH
+    ? Math.round(Math.max(top, top + (areaH - size.height) / 2))
+    : Math.min(Math.max(Math.round(ins.t * z + (areaH - size.height) / 2), 0), Math.floor(winH - size.height));
   // 見積もりで決めた軸は、窓の遠い側の端が、herdr app の窓の小さいほうの見込み（見積もった画面 ÷ EST_SLACK。layout() の固定の大きさが
   // 実物に無くても、herdr app の窓は端末の領域より小さくない）に収まるときだけ渡す。見積もりの 1 桁と 1 行の大きすぎる分と、layout() が
   // クリックで隠したサイドバーを映さない場合に、窓が外へ出ないためである（PR #478 のレビューの必須 1）。
