@@ -594,11 +594,12 @@ async function caseNextRequestWhileServing() {
   // 前の依頼の残り（約 200 ms と結果の書き込み）と、次の依頼の引き受けと結果の 2 往復。本体の付け直しの 1 秒より短い。
   if (rb !== null) check("next: 処理の間に書いた依頼は前の結果の後すぐ返る", rb - tb < 900, `${rb - tb} ms`);
   // 前の依頼の結果の hc label が返したラベルで、次の依頼を続けて処理する（探索の hc ls と hc get も、印の付け直しも挟まない。
-  // PR #467 の再レビューの推奨 3）。
+  // PR #467 の再レビューの推奨 3）。処理と並んで動く hc events の待ち（先回りの待ちと、#468 の続けての処理の間の見張り）は、
+  // 往復に入らないので数えない。
   const ra = H.replies.get("a1");
   const rb2 = H.replies.get("b1");
   if (ra !== undefined && rb2 !== undefined) {
-    const between = hcCalls(ra + 1, rb2, () => true);
+    const between = hcCalls(ra + 1, rb2, (a) => a[0] !== "events");
     const ok = between.length === 2 && between.every((c) => c.args[0] === "label" && c.args[1] === "t1" && c.args[2] !== `${PENDING}=1`);
     check("next: 前の結果の後は、次の依頼の引き受けと結果の hc label だけ", ok, JSON.stringify(between));
   }
@@ -690,37 +691,62 @@ async function caseScanNotStarved() {
 }
 
 // 6b. 6 と同じく、同じ端末から依頼が処理の長さより短い間隔で続く間に、別の端末へ書かれた依頼を、続いている依頼が尽きる前に処理する（#468）。
-//     hc に 80 ms（往復は 120 ms）、このコンピューターの hc に 100 ms かけ、t1 に interval ms ごとに 12 回書き、1 つ目の 60 ms 後に t2 に書く。
+//     hc に 80 ms（往復は 120 ms）、このコンピューターの hc に 100 ms かけ、t1 に interval ms ごとに 12 回書き、1 つ目の off ms 後に t2 に書く。
+//     off は、t1 の 2 つ目より前（60）、2 つ目の後（interval + 60）、もっと後（interval × 3 + 60）にする（PR #485 のレビューの必須。
+//     先回りの待ちが t1 の 2 つ目で戻った後の続けての処理の間に書いた t2 は、見張りの待ちが無いと続けての処理が終わるまで待った）。
 //     hc events の最初の行がラベル付きの形（先回りの待ちを使う）と、ラベルの無い形（先回りをやめ、探索で拾う）で流す。
-//     長さは負荷で揺れるので、t2 の結果より前に書かれた t1 の結果の数で比べる（12 回のうち limit 回まで）。
+//     長さは負荷で揺れるので、t2 を書いてから t2 の結果までに書かれた t1 の結果の数で比べる（limit 個まで）。
 //     直す前の main.js（7c34aff）では、知らせの処理が t1 を 4 回続けて処理し（ラベル付き）、探索が知らせの処理に切り上げられ続け
 //     （ラベル無し）、t2 は最後に終えた探索から 2 秒後の切り上げない探索まで待った（150 ms 間隔で 1.7〜2.9 秒）。
-async function starveFastCase(firstLine, interval, limit) {
+async function starveFastCase(firstLine, interval, off, limit) {
   reset({ hcMs: SIZE_HC_MS, localMs: 100, firstLine });
   await start();
   let tb = null;
+  const t2w = (async () => {
+    await sleep(off);
+    tb = ask("t2", "b2", { op: "hello" });
+  })();
   const writer = (async () => {
     for (let i = 0; i < 12; i++) {
       ask("t1", `s${i}`, { op: "hello" });
-      if (i === 0) {
-        await sleep(60);
-        tb = ask("t2", "b2", { op: "hello" });
-        await sleep(interval - 60);
-      } else {
-        await sleep(interval);
-      }
+      await sleep(interval);
     }
   })();
-  await sleep(70);
+  await t2w;
   const rb = await waitReply("t2", "b2", 6000);
   await writer;
-  const tag = `starve ${firstLine} ${interval} ms`;
+  const tag = `starve ${firstLine} ${interval} ms off ${off}`;
   check(`${tag}: 取りこぼした別の端末の依頼の結果が返る`, rb !== null, "6 秒待っても結果が無い");
   if (rb === null) return;
   const at = H.replies.get("b2");
-  const before = [...H.replies.entries()].filter(([id, t]) => id.startsWith("s") && t < at).length;
-  console.log(`info ${tag}: t2 の結果まで ${rb - tb} ms、その前の t1 の結果 ${before} 個`);
-  check(`${tag}: 続いている依頼が尽きる前に、別の端末の依頼を処理する`, before <= limit, `t1 の結果 ${before} 個の後（${rb - tb} ms）`);
+  const between = [...H.replies.entries()].filter(([id, t]) => id.startsWith("s") && t >= tb && t < at).length;
+  console.log(`info ${tag}: t2 の結果まで ${rb - tb} ms、その間の t1 の結果 ${between} 個`);
+  check(`${tag}: 続いている依頼が尽きる前に、別の端末の依頼を処理する`, between <= limit, `t1 の結果 ${between} 個の後（${rb - tb} ms）`);
+}
+
+// 6d. 依頼の印を消す hc label（serveTerminal の終わり）と、本体が次の依頼と印を書くのが重なっても、次の依頼を処理する
+//     （PR #485 のレビューの推奨 2）。印を消す hc label が、その間に付いた次の依頼の印まで消すと、本体の付け直し（偽では真似ない）まで
+//     探索にも知らせにも見つからない。知らせの無い形（探索だけ）で、引き受けた依頼 w1 を取り下げ（印は残す）、残った印を消す hc label が
+//     届いてから処理されるまでの間に b1 を書く。
+async function caseClearPendingRace() {
+  reset({ hcMs: SIZE_HC_MS, events: false });
+  await start();
+  const seen = (pred) => H.calls.some((c) => c.on === "m1" && c.args[0] === "label" && c.args[1] === "t1" && pred(c.args.slice(2)));
+  const until = async (pred, ms) => {
+    const dl = Date.now() + ms;
+    while (Date.now() < dl && !seen(pred)) await sleep(1);
+    return seen(pred);
+  };
+  ask("t1", "w1", { op: "hello" });
+  const claimed = await until((kvs) => kvs.some((kv) => kv.startsWith(`${CLAIM}w1=`) && kv.length > `${CLAIM}w1=`.length), 4000);
+  check("clear: w1 を引き受ける", claimed, "引き受けの hc label が無い");
+  // 引き受けの hc label が処理される前に取り下げる（印は残す）。
+  setLabels("t1", [`${REQ}w1=`]);
+  const clearing = await until((kvs) => kvs.length === 1 && kvs[0] === `${PENDING}=`, 3000);
+  check("clear: 残った印を消す hc label を打つ", clearing, JSON.stringify(H.calls.filter((c) => c.args[1] === "t1").map((c) => c.args)));
+  ask("t1", "b1", { op: "hello" });
+  const rb = await waitReply("t1", "b1", 4000);
+  check("clear: 印を消すのと重なって書いた依頼の結果が返る", rb !== null, `4 秒待っても結果が無い（ラベル ${JSON.stringify(labelsOf("t1"))}）`);
 }
 
 // 6c. herdr app の命令（run）が戻らなくても、別の端末の依頼は処理する（#468）。run と openOverlay には期限を付ける手段が無いので、
@@ -2273,11 +2299,19 @@ const CASES = [
   caseSnapshotStaleNoLoop,
   caseClaimOnlyLeft,
   caseStuckRunOthersServed,
+  caseClearPendingRace,
   // 上限は、手元で直した版が 1、3、1、1 個、直す前の main.js が 7、12、1、3 個だった（3 回とも同じ）。
-  named("caseStarveFast-labels-150", () => starveFastCase("labels", 150, 2)),
-  named("caseStarveFast-nolabels-150", () => starveFastCase("nolabels", 150, 5)),
-  named("caseStarveFast-labels-300", () => starveFastCase("labels", 300, 2)),
-  named("caseStarveFast-nolabels-300", () => starveFastCase("nolabels", 300, 2)),
+  // 上限（t2 を書いてから t2 の結果までの t1 の結果の数）は、手元で直した版の最大に 1 を足した値にした。off ごとに、直した版は
+  // ラベル付き 150 ms で 1、2、2 個、ラベル無し 150 ms で 3、3、2 個、ラベル付き 300 ms で 1、1、1 個、ラベル無し 300 ms で 1、0、0 個、
+  // 直す前の main.js（7c34aff）は 7、7、5 個、12、12、10 個、1、1、1 個、3、2、5 個だった（ラベル付き 300 ms は後退を見るだけ）。
+  ...[
+    ["labels", 150, 3],
+    ["nolabels", 150, 4],
+    ["labels", 300, 2],
+    ["nolabels", 300, 2],
+  ].flatMap(([shape, iv, limit]) =>
+    [60, iv + 60, iv * 3 + 60].map((off) => named(`caseStarveFast-${shape}-${iv}-${off}`, () => starveFastCase(shape, iv, off, limit))),
+  ),
 ];
 
 // named は、名前 name の確かめ fn を作る（場面を引数で渡す確かめを CASES に置くため。無名の関数は名前が空になる）。
