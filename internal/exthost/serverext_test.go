@@ -550,6 +550,8 @@ func TestRequestEventInvalidParams(t *testing.T) {
 	}{
 		{ext.MethodEditorOpen, `{"path":"relative"}`, rpc.CodeInvalidParams},
 		{ext.MethodEditorOpen, `{}`, rpc.CodeInvalidParams},
+		{ext.MethodEditorOpen, `null`, rpc.CodeInvalidParams},
+		{ext.MethodEditorOpen, "", rpc.CodeInvalidParams},
 		{ext.MethodBufferSave, `{"buffer":"x"}`, rpc.CodeInvalidParams},
 		{ext.MethodOptionSet, `{"buffer":1}`, rpc.CodeInvalidParams},
 		{ext.MethodOptionSet, `{"options":[]}`, rpc.CodeInvalidParams},
