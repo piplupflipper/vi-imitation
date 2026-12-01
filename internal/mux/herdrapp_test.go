@@ -697,7 +697,8 @@ func TestHerdrAppStartTerminal(t *testing.T) {
 }
 
 // ShowPopupTerminal は、mod に popup_show を頼み、既に動いている端末を窓に出させる。依頼には端末の番地と大きさの百分率が入る。
-// mod が Busy を返せば ErrPopupBusy、popup_show を知らなければ ErrHerdrAppModOutdated、mod が無ければ ErrHerdrAppNoReply を包んだ誤りを返す。
+// mod が Busy を返せば ErrPopupBusy、popup_show を知らなければ ErrHerdrAppModOutdated、窓を開いている途中に閉じられたら ErrPopupClosed、
+// mod が無ければ ErrHerdrAppNoReply を包んだ誤りを返す。
 // ModOps は、mod の知っている操作を返す。
 //
 // req: FR-332
@@ -735,6 +736,7 @@ func TestHerdrAppShowPopupTerminal(t *testing.T) {
 	}{
 		{muxtest.Reply{Busy: true, Error: "a vi-imitation popup is already open"}, ErrPopupBusy},
 		{muxtest.Reply{Error: "unknown op popup_show"}, ErrHerdrAppModOutdated},
+		{muxtest.Reply{Error: "popup closed while opening"}, ErrPopupClosed},
 	} {
 		mu.Lock()
 		reply = c.reply
@@ -742,6 +744,13 @@ func TestHerdrAppShowPopupTerminal(t *testing.T) {
 		if err := a.ShowPopupTerminal(ctx, PopupOptions{Target: "t8"}, "t100"); !errors.Is(err, c.want) {
 			t.Errorf("ShowPopupTerminal（%+v）= %v, want %v", c.reply, err, c.want)
 		}
+	}
+	// 窓を閉じた以外の誤り（端末が無い）は ErrPopupClosed にしない。
+	mu.Lock()
+	reply = muxtest.Reply{Error: "hc label: no terminal"}
+	mu.Unlock()
+	if err := a.ShowPopupTerminal(ctx, PopupOptions{Target: "t8"}, "t100"); err == nil || errors.Is(err, ErrPopupClosed) {
+		t.Errorf("ShowPopupTerminal（端末が無い）= %v, want ErrPopupClosed でない誤り", err)
 	}
 	if err := a.ShowPopupTerminal(ctx, PopupOptions{Target: "t8"}, ""); err == nil {
 		t.Error("端末が空で誤りを返さない")

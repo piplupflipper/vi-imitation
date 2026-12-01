@@ -420,7 +420,8 @@ func (s *Server) launchStandby(ctx context.Context, a *mux.HerdrApp, token uint6
 //
 // done が false なら、待たせた client が無いか使えなかったので、呼び出し側は #452 の手順（mod が hc run する）で開く。
 // true なら、err が開いた結果である。窓を出せなければ（窓が既に開いている、mod が無い）、client を部品から外して片付けてから誤りを返し、
-// 部品は窓が出なかったものとして editor が画面の中に描く。使ったら（使えなかったときも）次の 1 つを起動する。
+// 部品は窓が出なかったものとして editor が画面の中に描く。窓を開いている途中に利用者が閉じたら（mux.ErrPopupClosed。#468）、
+// client を外さずに片付けて部品を閉じさせ、誤りも返さない。使ったら（使えなかったときも）次の 1 つを起動する。
 //
 // req: FR-332
 func (s *Server) openWarmPopup(a *mux.HerdrApp, po mux.PopupOptions, view uint64) (done bool, err error) {
@@ -455,6 +456,14 @@ func (s *Server) openWarmPopup(a *mux.HerdrApp, po mux.PopupOptions, view uint64
 	})
 	s.trace("warm_opened", "view", view, "terminal", sb.term, "err", err, "ms", msSince(start))
 	if err == nil {
+		s.herdrStandby.used()
+		return true, nil
+	}
+	if errors.Is(err, mux.ErrPopupClosed) {
+		// 窓を出してから印を付け終えるまでに、利用者が窓を閉じた（#468）。開き直さない。client を部品から外さずに終わらせるので、
+		// 窓を開いた後に閉じたときと同じく、部品は client の終わりで閉じる（外すと、部品が残って #452 の手順の窓や画面の中に出る）。
+		// 誤りも返さない（返すと、editor が部品を画面の中に描く）。
+		s.herdrStandby.discard(sb)
 		s.herdrStandby.used()
 		return true, nil
 	}

@@ -217,7 +217,8 @@ const inFlight = new Set();
 // 使い切ったら探索を起こし、残りは探索に任せる（頼み続ける端末が 1 つの処理を持ち続けない）。
 const SERVE_ROUNDS = 4;
 
-// serving は、知らせの処理（wakeLoop）が依頼を処理している数である。写しの間で共有する。
+// serving は、知らせの処理（wakeLoop）が依頼を処理している数である（先回りの待ちを使えないときは、知らせで気づいた 1 つ目の依頼の処理の
+// 間だけ数える。#468）。写しの間で共有する。
 // 0 でない間、poll は探索を始めず、動いている探索も次の hc ls と hc get を打たずに切り上げる（知らせで処理する 1 回の往復に探索の hc ls と
 // hc get を挟まない。PR #467 のレビューの必須 1）。切り上げた探索は、知らせの処理が終わった後すぐやり直す。
 // #467 では探索と知らせの処理を 1 つの番（exclusive）で 1 つずつ動かしたが、探索が番を持つ間に届いた知らせの依頼が探索の終わりを待ち、
@@ -226,6 +227,12 @@ let serving = 0;
 // servingTerms は、依頼を処理している途中の端末（`<マシン>/<端末>`）と、処理している数である。探索はこの端末を飛ばす（hc get を打たない。
 // 処理している側が、結果の hc label が返すラベルで続けて処理し、最後に印を付け直すか消す）。
 const servingTerms = new Map();
+// servedAt は、端末（`<マシン>/<端末>`。termKey）ごとの、最後に結果を書いた時刻である。探索は古い端末から処理する（serveMachine。#468）。
+const servedAt = new Map();
+// termKey は、マシン on の端末 address の、servingTerms と servedAt のキーを返す。
+function termKey(on, address) {
+  return `${on ?? ""}/${address}`;
+}
 
 // termSizes は、依頼を書いた端末（ペインの中の本体の編集の client）の、最後に見た桁と行である（窓の大きさの材料。popupSize と popupDiag。#473）。
 // キーは `<マシン>/<番地>`（このコンピューターは `/<番地>`）、値は { c, r, seq }（seq は見た順の番号）。引き受けと結果の hc label と、
@@ -374,15 +381,76 @@ export default class ViImitation extends View {
           const address = machineOf(on, ev.terminal)[1];
           const cur = { on, id: null, op: "wake", from: address };
           const t0 = Date.now();
+          // eventOf は、待ちの結果 v が引き受けられる依頼を持つ端末の知らせなら、それを返す（r が 1 か 3）。
+          const eventOf = (v) => {
+            if (v?.r !== "1" && v?.r !== "3") return null;
+            const e = v.r === "1" ? labelsEvent(v.line) : firstLineEvent(v.line, ev.terminal, this, on);
+            return e && e.labels[PENDING] === "1" && Object.keys(e.labels).some((k) => k.startsWith(REQ)) ? e : null;
+          };
+          // watch は、続けての処理の間の見張りの待ちである（#468。PR #485 のレビューの必須）。先回りの待ちが同じ端末の次の依頼で戻ると、
+          // その後の続けての処理の間は誰も待っておらず、別の端末へ書かれた依頼に気づけなかった。続けて処理するとき（onNext）に、先回りの
+          // 待ち（か前の見張り）が同じ端末で戻っていれば、その端末の依頼の番号を own に足した見張りを始める。続けての処理が無ければ始めない
+          // （1 つの依頼だけの処理と、結果を読んですぐ書かれた次の依頼の処理では、待ちを増やさない）。
+          let watch = null;
+          let watched = null;
+          const sameTerm = (v) => eventOf(v)?.terminal === ev.terminal;
+          const startWatch = (labels) => {
+            const ids = new Set();
+            for (const src of [ev.labels, labels, eventOf(watched ?? early)?.labels ?? {}]) {
+              for (const k of Object.keys(src ?? {})) {
+                if (k.startsWith(REQ) && /^[A-Za-z0-9_-]+$/.test(k.slice(REQ.length))) ids.add(k.slice(REQ.length));
+              }
+            }
+            const w2 = this.wakeWait(on, true, [...ids]);
+            watch = w2;
+            watched = null;
+            w2.then((v) => {
+              if (watch === w2) watched = v;
+            });
+          };
+          // 先回りの待ちか見張りが、処理の間に別の端末の依頼で戻っていたら、この端末の続けての処理を切り上げてそちらへ移る（yieldNow。#468）。
+          const other = (v) => {
+            const e = eventOf(v);
+            return !!e && e.terminal !== ev.terminal;
+          };
+          const yieldNow = () => other(early) || other(watched);
+          // 先回りの待ちを使えない（使っていない、形の違う最初の行で戻った）ときは、探索を止める数（serving）に入れるのを、知らせで気づいた
+          // 1 つ目の依頼の処理の間だけにし、同じ端末の依頼を続けて処理する 2 回目からは外して探索を起こす（onNext。#468）。処理の間に別の端末へ
+          // 書かれた依頼は探索でしか拾えないので、止めたままだと、続けての処理が終わるまで誰も拾わない（偽の herdr で 150 ms 間隔のとき
+          // 2.0〜2.9 秒）。続けて処理している端末は、探索が飛ばす（servingTerms）。先回りの待ちを使えるときは外さない（別の端末の依頼は
+          // yieldNow で移り、処理の間に書かれた次の依頼の往復に探索の hc ls と hc get を挟まない）。
+          let held = true;
+          const release = () => {
+            if (!held) return;
+            held = false;
+            serving--;
+          };
+          const onNext = (labels) => {
+            if (next !== null && early?.r !== "4") {
+              // 先回りの待ちを使える。待ちが同じ端末で戻っていて、見張りが動いていない（か同じ端末で戻った）なら、見張りを始める。
+              // 見張りは先回りの待ちと同じく処理と並んで動く hc events で、処理の往復に hc を足さない（3 回目の処理から始めると、
+              // t1 の 2 つ目の後に書いた t2 が 1 回ぶん遅れた）。
+              if ((watch === null && sameTerm(early)) || (watch !== null && sameTerm(watched))) startWatch(labels);
+              return;
+            }
+            // 続けて処理する回ごとに探索を起こす（1 回目の探索の後に別の端末へ書かれた依頼も拾う）。
+            release();
+            this.woken = Date.now();
+          };
           serving++;
           try {
-            wrote = await this.serveTerminal(on, address, ev.labels, cur);
+            wrote = await this.serveTerminal(on, address, ev.labels, cur, { yieldNow, onNext });
           } catch (e) {
             // 探索で読み直す。
             this.status = `${ev.terminal}: ${errorText(e)}`;
           } finally {
-            serving--;
+            release();
           }
+          // 見張りが別の端末の依頼で戻っていたら、次はそれを処理する（先回りの待ちの結果は同じ端末の依頼で、続けての処理が片付けたか、
+          // 印を付け直した残りは次の先回りの待ちの最初の行で拾う）。戻っていない見張りは捨てる（次に引き受けられていない依頼が書かれたときに
+          // 戻って終わる）。
+          if (other(watched)) next = Promise.resolve(watched);
+          watch = null;
           record(cur, on, "wake", "served", undefined, { waited_ms: t0 - got, ms: Date.now() - t0, terminal: ev.terminal, ahead: next !== null || undefined }, undefined);
           flushSoon();
         }
@@ -458,7 +526,10 @@ export default class ViImitation extends View {
   // （kind が scan、name が done か cut）を、記録を取るマシンごとに書く（#469）。
   async scan(cx, forced = false) {
     const started = Date.now();
-    const names = machineNames().filter((on) => (this.retryAt.get(on) ?? 0) <= Date.now());
+    // このコンピューター（null）は最後に探す（#468。知らせで待てるのは別のマシンで、取りこぼしもそちらにある。このコンピューターの hc ls を
+    // 先に打つと、その間に知らせの処理が始まって、別のマシンの hc ls の前に切り上げることが多かった。PR #470 のレビューの推奨 1）。
+    const all = machineNames();
+    const names = [...all.filter((on) => on !== null), ...all.filter((on) => on === null)].filter((on) => (this.retryAt.get(on) ?? 0) <= Date.now());
     this.startWakers(cx, names);
     // 調べるための記録の目印を確かめる（マシンごとに TRACE_CHECK_MS に 1 回）。
     for (const on of names) await refreshTrace(on);
@@ -529,7 +600,11 @@ export default class ViImitation extends View {
     } finally {
       if (opts.ls) opts.ls[on ?? ""] = Date.now() - t0;
     }
-    const terminals = JSON.parse(out).terminals ?? [];
+    // 最後に結果を書いたのが古い端末から処理する（#468。頼み続ける端末の続けての処理が、取りこぼした別の端末の依頼を待たせない）。
+    const terminals = (JSON.parse(out).terminals ?? [])
+      .map((t, i) => ({ t, i, at: servedAt.get(termKey(...machineOf(on, t?.address))) ?? 0 }))
+      .sort((a, b) => a.at - b.at || a.i - b.i)
+      .map((x) => x.t);
     for (const t of terminals) {
       const [where, address] = machineOf(on, t.address);
       if (where !== on && scanned.includes(where)) continue;
@@ -558,7 +633,7 @@ export default class ViImitation extends View {
   // 残った依頼のうちに、並んで動く別の処理（探索か知らせ）が処理している依頼があれば、印はその処理に任せて触らない（その処理が最後に決める）。
   // 回数を使い切ったら、探索を起こして残りを任せる。
   // cur は、調べるための記録の行に付ける文脈（{ on, id, op, from }）である。探索と知らせの処理は並んで動くので、文脈は呼び出しごとに渡す（#469）。
-  async serveTerminal(on, address, preloaded, cur) {
+  async serveTerminal(on, address, preloaded, cur, opts = {}) {
     const term = `${on ?? ""}/${address}`;
     servingTerms.set(term, (servingTerms.get(term) ?? 0) + 1);
     // wrote は、結果を 1 つでも書いたことを表す（戻り値。#476 の先回りの待ちが、探索を起こすかを決める）。
@@ -569,6 +644,14 @@ export default class ViImitation extends View {
       let rest = labels;
       let round = 0;
       for (; round < SERVE_ROUNDS; round++) {
+        // 2 回目からは、別の端末の依頼が待っていれば（opts.yieldNow）続けずに切り上げる。残った依頼は印を付け直し、知らせの処理が
+        // 別の端末の後に拾う（#468。頼み続ける端末が SERVE_ROUNDS 回ぶん別の端末を待たせない）。
+        // 続けて処理するときは、opts.onNext に今のラベルを渡して呼ぶ（先回りの待ちを使えない知らせの処理は探索を止める数から外れ、
+        // 使える知らせの処理は見張りの待ちを始める）。
+        if (round > 0) {
+          if (opts.yieldNow?.()) break;
+          opts.onNext?.(labels);
+        }
         if (!(await this.serveRequests(on, address, labels, (l) => (rest = l), cur))) break;
         wrote = true;
         labels = rest;
@@ -578,7 +661,13 @@ export default class ViImitation extends View {
       const left = reqs.length > 0;
       if (left && round === SERVE_ROUNDS) this.woken = Date.now();
       if (!left && rest[PENDING] !== undefined) {
-        await hcRun(["label", address, `${PENDING}=`], on, cur);
+        // rest は結果を書いた hc label の戻り値で、その後に本体が書いた依頼を知らない。印を消した hc label が返すラベルに依頼があれば
+        // （消すのと本体が次の依頼と印を書くのが重なった）、印を付け直す（#468。PR #485 のレビューの推奨 2。付け直さないと、その依頼は
+        // 印の無いまま、本体の付け直しまで探索にも知らせにも見つからない）。
+        const after = await hcLabelSet(address, on, [`${PENDING}=`], cur);
+        if (Object.keys(after).some((k) => k.startsWith(REQ)) && after[PENDING] === undefined) {
+          await hcRun(["label", address, `${PENDING}=1`], on, cur);
+        }
       } else if (left && rest[PENDING] === undefined) {
         await hcRun(["label", address, `${PENDING}=1`], on, cur);
       }
@@ -660,6 +749,8 @@ export default class ViImitation extends View {
         // （次の依頼の引き受けを遅らせない）。
         if ((req?.op === "popup" || req?.op === "popup_show") && !reply.error) refreshTab(on, address);
         wrote = true;
+        if (servedAt.size > 1000) servedAt.clear();
+        servedAt.set(termKey(on, address), Date.now());
         this.served++;
         this.status = reply.error ? `${this.served} 件目 ${address}: ${reply.error}` : `${this.served} 件処理`;
       } finally {
