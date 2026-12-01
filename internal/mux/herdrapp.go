@@ -149,6 +149,14 @@ const herdrAppDiagMax = 4096
 // herdrAppUnknownOp は、mod が知らない操作の依頼に書き返す誤りの前置きである（herdr-app-mod/main.js の handle）。
 const herdrAppUnknownOp = "unknown op "
 
+// herdrAppPopupClosed は、mod が、窓を開いている途中に利用者が閉じた（帯の × を押した、窓が mod の外で消えた）ときに書き返す誤りである
+// （herdr-app-mod/main.js の showPopup と openWindow）。
+const herdrAppPopupClosed = "popup closed while opening"
+
+// ErrPopupClosed は、herdr app の mod が窓を開いている途中に、利用者が窓を閉じたことを表す（#468）。窓の端末は mod が終わらせている。
+// 開けなかったのではないので、呼び出し側は開き直さない。
+var ErrPopupClosed = errors.New("mux: the popup was closed while opening")
+
 // herdrAppSeq は、依頼の番号の連番である。番号はプロセスの ID と連番を - でつないだものにする。
 var herdrAppSeq atomic.Uint64
 
@@ -411,6 +419,7 @@ func (a *HerdrApp) StartTerminal(ctx context.Context, c Command, labels map[stri
 // mod は、窓が既に開いていれば Busy を書き返し、ShowPopupTerminal は ErrPopupBusy を包んだ誤りを返す。
 // 窓を出したら、OpenPopup の窓の端末と同じく、端末が無くなった（中のコマンドが終わった）ときに mod が窓を閉じる。
 // mod が popup_show を知らなければ（古い mod）、ErrHerdrAppModOutdated を包んだ誤りを返す。
+// 窓を開いている途中に利用者が閉じたら、ErrPopupClosed を包んだ誤りを返す（#468）。
 //
 // req: FR-332
 func (a *HerdrApp) ShowPopupTerminal(ctx context.Context, opts PopupOptions, term string) error {
@@ -435,6 +444,8 @@ func (a *HerdrApp) ShowPopupTerminal(ctx context.Context, opts PopupOptions, ter
 		return fmt.Errorf("%w: %w", ErrPopupBusy, err)
 	case strings.HasPrefix(rep.Error, herdrAppUnknownOp):
 		return fmt.Errorf("%w: %w", ErrHerdrAppModOutdated, err)
+	case rep.Error == herdrAppPopupClosed:
+		return fmt.Errorf("%w: %w", ErrPopupClosed, err)
 	}
 	return err
 }

@@ -543,6 +543,40 @@ func TestWarmPopupHerdrAppFallback(t *testing.T) {
 	}
 }
 
+// mod が popup_show に popup closed while opening（窓を出してから印を付け終えるまでに、利用者が帯の × で閉じた）を返したら、
+// #452 の手順で開き直さない（#468）。部品は client の終わりで閉じ、次の中央のポップアップは次に待たせた client で開く。
+//
+// req: FR-332
+func TestWarmPopupHerdrAppClosedWhileOpening(t *testing.T) {
+	hc := inHerdrApp(t)
+	w := newFakeWindows(t, hc)
+	w.warm = true
+	w.showErr = "popup closed while opening"
+	hc.ServeMod(t, w.handle)
+	startStandbyClients(t, hc, w)
+	c, _, srv, _ := startHerdrAppServerAt(t)
+	waitPopupReady(t, srv)
+	waitStandby(t, srv, "t100")
+	sendKeys(t, c, ":h K<CR>")
+	if req := w.waitPopups(t, 1)[0]; req.Op != mux.HerdrAppShowOp {
+		t.Fatalf("1 つ目の依頼 = %+v, want popup_show", req)
+	}
+	waitFirstKilled(t, hc)
+	waitStandby(t, srv, "t101")
+	w.mu.Lock()
+	w.showErr = ""
+	w.mu.Unlock()
+	sendKeys(t, c, ":h K<CR>")
+	reqs := w.waitPopups(t, 2)
+	if reqs[1].Op != mux.HerdrAppShowOp || reqs[1].Terminal != "t101" {
+		t.Errorf("依頼 = %+v, want 2 つ目は次に待たせた client（t101）の popup_show（閉じた窓を #452 の手順で開き直さない）", reqs)
+	}
+	sendKeys(t, c, "<Esc>")
+	if n := len(w.waitPopups(t, 2)); n != 2 {
+		t.Errorf("popup の依頼 = %d 個, want 2 個", n)
+	}
+}
+
 // 待たせた client と端末は、server が終わるとき（最後の編集の client が終わった）に、client に終わりの知らせを送り、端末を hc kill で片付ける。
 // 片付けた後は起動し直さない。待ちの番号でない番号や、手放した番号で繋いだ部品の client は断る。
 //
