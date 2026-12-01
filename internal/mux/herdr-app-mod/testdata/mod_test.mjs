@@ -77,6 +77,11 @@ function reset(opts = {}) {
     // 切り詰めない）である（#473）。与えると、openOverlay で窓に出した端末の桁と行（sizes）を、窓の画素から帯（26 px）と余白を引いて
     // 1 桁と 1 行で割った値（切り捨て）にする。
     cellPx: opts.cellPx ?? null,
+    // layout と settings は、layout() と settings() の偽物である（#477）。既定の layout() は null を返す（窓の置き場所を決めず、at を渡さない）。
+    layout: opts.layout ?? (() => null),
+    settings: opts.settings ?? (() => ({ zoom: 1 })),
+    // sizeCbs は、mod の帯の根の要素に付いた on_size_change の関数である（bandSize が呼ぶ）。
+    sizeCbs: [],
     overlays: new Set(),
     nextOverlay: 1,
     chain: null,
@@ -226,18 +231,22 @@ async function setup() {
       "closeOverlay",
       "exec",
       "focused",
+      "layout",
       "machines",
       "openOverlay",
       "panes",
       "props",
       "run",
+      "settings",
       "theme",
       "window",
     ]
       .map((n) => `export const ${n} = (...a) => ${g}.${n}(...a);`)
       .join("\n"),
   );
-  const chain = "const chain = () => new Proxy(() => {}, { get: () => chain, apply: () => chain() });";
+  // 要素の鎖。on_size_change に渡された関数は、偽の herdr の sizeCbs に積む（#477。bandSize が呼ぶ）。
+  const chain =
+    "const chain = () => new Proxy(() => {}, { get: (_t, k) => k === 'on_size_change' ? (f) => { globalThis.__herdr.sizeCbs.push(f); return chain(); } : chain, apply: () => chain() });";
   await writeFile(join(tmp, "node_modules", "gpui-kit", "index.js"), `${chain}\nexport class View {}\nexport const div = chain;\n`);
   await writeFile(join(tmp, "node_modules", "gpui-base", "index.js"), `${chain}\nexport const h_flex = chain;\n`);
   await copyFile(mainPath, join(tmp, "main.js"));
@@ -276,8 +285,10 @@ async function setup() {
       return id;
     },
     panes: () => H.panes,
+    layout: () => H.layout(),
     props: () => ({}),
     run,
+    settings: () => H.settings(),
     theme: () => ({}),
     window: () => H.window(),
   };
@@ -1404,6 +1415,446 @@ async function caseRefreshNotBlocking() {
   await endWindow("t9");
 }
 
+// BAND は、レイアウトに置かれたこの mod の帯の節である（mod.json の place が bottom、size が 22）。
+const BAND = { id: "vi-imitation", type: "block", size: { px: 22 }, content: { mod: "vi-imitation" } };
+
+// appLayout は、AGENTS.md の既定のレイアウトに似た偽の layout() の値を返す（#477）。side はサイドバーの側（"left" か "right"）、sidebar は
+// その幅（px。畳むと 44）、hidden はサイドバーを隠すか、band はこの mod の帯の置き場所（"root" 根の column の最後、"work" 端末の領域の
+// column の最後、"none" 置かない）、flex はサイドバーを size.weight にする（伸びる兄弟）かである。
+// gap と divider はサイドバーと端末の領域を並べる row の子の間の幅、pad は根の padding、stack は端末の領域の column を、端末の領域を
+// もう 1 つ持つ描かれない子と並べた stack（active が端末の領域の側）に入れるかである（PR #478 のレビューの推奨 3）。
+function appLayout({ side = "left", sidebar = 240, hidden = false, band = "root", flex = false, gap = 0, divider = 1, pad = 0, stack = false } = {}) {
+  const sb = {
+    id: "sidebar",
+    type: "column",
+    size: flex ? { weight: 1 } : { px: sidebar },
+    min: 40,
+    max: 480,
+    divider: { width: 1, color: "border" },
+    ...(hidden ? { hidden: true } : {}),
+    children: [
+      { id: "spaces", type: "block", content: { mod: "spaces" } },
+      { id: "agents", type: "block", content: { mod: "agents" } },
+    ],
+  };
+  const work = {
+    id: "work",
+    type: "column",
+    children: [
+      { id: "tabs", type: "block", size: { px: 30 }, content: { mod: "tabs" } },
+      { id: "main", type: "block", content: { tab: "active", pane: { gap: 6, radius: 6 } } },
+      ...(band === "work" ? [BAND] : []),
+    ],
+  };
+  const mid = stack
+    ? {
+        id: "deck",
+        type: "stack",
+        active: "work",
+        children: [{ id: "other", type: "column", children: [{ id: "main2", type: "block", content: { tab: "active" } }] }, work],
+      }
+    : work;
+  const row = { id: band === "root" ? "body" : "root", type: "row", gap, divider: { width: divider, color: "border" }, children: side === "left" ? [sb, mid] : [mid, sb] };
+  const root = band === "root" ? { id: "root", type: "column", children: [row, BAND] } : row;
+  if (pad) root.padding = pad;
+  return root;
+}
+
+// appGeo は、appLayout と同じ引数の偽の herdr app の窓全体の大きさ（W × H。window px）と、端末の領域の中心（cx、cy）と大きさ、帯の根の
+// 要素の幅を返す。端末の領域は、端末 cols × 68 が入る cols × 1 桁と 68 × 1 行の画素である（cell。既定は CELL で、全画面の 238 × 68）。
+// z は zoom で、レイアウトの px に掛ける。
+function appGeo({ side = "left", sidebar = 240, hidden = false, band = "root", gap = 0, divider = 1, pad = 0, cols = 238, cell = CELL, z = 1 } = {}) {
+  const areaW = cols * cell.w;
+  const areaH = 68 * cell.h;
+  const sideW = hidden ? 0 : (sidebar + gap + divider) * z;
+  const p = pad * z;
+  const W = 2 * p + areaW + sideW;
+  const Hh = 2 * p + 30 * z + areaH + (band === "none" ? 0 : 22 * z);
+  const l = p + (side === "left" ? sideW : 0);
+  return { W, H: Hh, cx: l + areaW / 2, cy: p + 30 * z + areaH / 2, areaW, areaH, bandW: band === "work" ? areaW : W - 2 * p };
+}
+
+// bandSize は、mod m の帯を描かせ（render）、根の要素の on_size_change に大きさ w × h を知らせる（herdr app が帯を置いた後と同じ）。
+function bandSize(m, w, h) {
+  H.sizeCbs = [];
+  m.render({});
+  for (const f of H.sizeCbs) f({ width: w, height: h }, {});
+  return H.sizeCbs.length;
+}
+
+// centerOff は、開いた結果 r の窓の中心と、geo の端末の領域の中心との差 { dx, dy } を返す。at が無ければ null を返す。
+function centerOff(r, geo) {
+  const at = r?.spec?.at;
+  if (!at) return null;
+  return { dx: Math.abs(at.x + r.spec.width / 2 - geo.cx), dy: Math.abs(at.y + r.spec.height / 2 - geo.cy) };
+}
+
+// inWindow は、開いた結果 r の窓が、geo の herdr app の窓の中に収まるかを返す。
+const inWindow = (r, geo) => r.spec.at.x >= 0 && r.spec.at.y >= 0 && r.spec.at.x + r.spec.width <= geo.W && r.spec.at.y + r.spec.height <= geo.H;
+
+// 30. 窓を端末の領域（content.tab が "active" のブロック）の中央に置く（#477）。サイドバーが左、右、隠れている、畳まれている（44 px）、
+//     帯が根の column にある場合と端末の領域の column にある場合で、全画面の t1 から 3 回開く。
+//     - 最初の窓（1 桁と 1 行を覚える前の 960 × 600）は、窓全体の高さを決められないので at を渡さない（why が no-size）
+//     - 2 回目からは at を渡し、窓の中心が端末の領域の中心になる。横は帯の大きさから決め（band。差 2 px まで）、縦は見積もった画面から
+//       決める（estimate。見積もりの 1 行の大きすぎる分の半分の 4.5 px を含め、差 6 px まで）
+//     - 窓は herdr app の窓の外へ出ない。同じ状態なら何回開いても同じ位置になる
+//     - 依頼から結果までの呼び出しは 4 つのままで、窓を出すまでの長さは、layout() が null の（at を決めない）ときと比べて伸びない
+//     - 材料に、決めた at、決め方、木の要約、帯の大きさ、zoom が入る
+async function casePosCentered() {
+  // 比べる基準: layout() が null（#477 より前と同じく at を渡さない）。
+  reset({ cellPx: CELL, sizes: { t1: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS });
+  H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
+  await start();
+  await sleep(600);
+  const base = [];
+  for (let i = 0; i < 3; i++) base.push(await showFrom("t1", `b${i}`, "t9"));
+  check("pos 基準: layout() が null なら at を渡さない", base.every((r) => r?.spec && r.spec.at === undefined && r.body.diag?.pos?.why === "layout-shape"), JSON.stringify(base.map((r) => r?.body?.diag?.pos)));
+  const baseMs = base.map((r) => r?.openMs ?? Infinity);
+  for (const [name, o] of [
+    ["左", { side: "left" }],
+    ["右", { side: "right" }],
+    ["隠す", { hidden: true }],
+    ["畳む", { sidebar: 44 }],
+    ["帯が端末の領域の下", { band: "work" }],
+    ["右で帯が端末の領域の下", { side: "right", band: "work" }],
+  ]) {
+    const geo = appGeo(o);
+    reset({ cellPx: CELL, sizes: { t1: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS, layout: () => appLayout(o) });
+    H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
+    const m = await start();
+    const n = bandSize(m, geo.bandW, 22);
+    await sleep(600);
+    const rs = [];
+    for (let i = 0; i < 3; i++) rs.push(await showFrom("t1", `c${i}`, "t9"));
+    const tag = `pos ${name}`;
+    if (rs.some((r) => !r?.spec || !r.closed)) {
+      check(`${tag}: 3 回開いて閉じる`, false, JSON.stringify(rs.map((r) => r && { spec: r.spec, closed: r.closed })));
+      continue;
+    }
+    check(`${tag}: 帯の根の要素に on_size_change を 1 つ付ける`, n === 1, `${n} 個`);
+    const [first, ...rest] = rs;
+    check(
+      `${tag}: 最初の窓は高さを決められず at を渡さない`,
+      first.spec.at === undefined && first.body.diag?.pos?.why === "no-size" && first.body.diag?.pos?.how?.w === "band",
+      JSON.stringify(first.body.diag?.pos),
+    );
+    const offs = rest.map((r) => centerOff(r, geo));
+    check(
+      `${tag}: 2 回目から窓の中心が端末の領域の中心（横 2 px、縦 6 px まで）`,
+      offs.every((d) => d && d.dx <= 2 && d.dy <= 6),
+      `${JSON.stringify(offs)} ${JSON.stringify(rest.map((r) => r.spec.at))} ${JSON.stringify(rest[0].body.diag?.pos)}`,
+    );
+    check(`${tag}: 横は帯、縦は見積もりから決める`, rest.every((r) => r.body.diag?.pos?.how?.w === "band" && r.body.diag?.pos?.how?.h === "estimate"), JSON.stringify(rest[0].body.diag?.pos));
+    check(`${tag}: herdr app の窓の外へ出ない`, rest.every((r) => inWindow(r, geo)), `${JSON.stringify(rest.map((r) => r.spec.at))}、窓 ${geo.W}x${geo.H}`);
+    check(`${tag}: 同じ状態なら同じ位置`, JSON.stringify(rest[0].spec.at) === JSON.stringify(rest[1].spec.at) && px(rest[0]) === px(rest[1]), JSON.stringify(rest.map((r) => r.spec.at)));
+    check(`${tag}: 呼び出しは 4 つのまま`, rs.every((r) => inOrder(r.names)), JSON.stringify(rs.map((r) => r.names)));
+    const ms = rs.map((r) => r.openMs);
+    check(`${tag}: 窓を出すまでの長さが、at を決めないときより伸びない`, ms.every((v, i) => v - baseMs[i] < ONE_WAY_MS), `${JSON.stringify(ms)} ms（基準 ${JSON.stringify(baseMs)} ms）`);
+    const d = rest[0].body.diag;
+    check(
+      `${tag}: 材料に at、木の要約、帯の大きさ、zoom が入る`,
+      JSON.stringify(d?.pos?.at) === JSON.stringify(rest[0].spec.at) &&
+        typeof d?.tree === "string" &&
+        d.tree.includes(`sidebar:column,${o.sidebar ?? 240}px`) &&
+        d.tree.includes("mod=vi-imitation") &&
+        d.tree.includes("main:block,tab") &&
+        d?.pos?.band?.w === geo.bandW &&
+        d?.pos?.zoom === 1,
+      JSON.stringify(d),
+    );
+    console.log(`info ${tag}: ${px(rest[0])} at ${JSON.stringify(rest[0].spec.at)}、中心の差 ${JSON.stringify(offs[0])}、依頼から窓まで ${JSON.stringify(ms)} ms`);
+  }
+}
+
+// 31. 帯の大きさが分からない（帯をレイアウトに置いていない）ときは、横も見積もった画面から決める。見積もりの 1 桁の大きすぎる分の半分
+//     （(1969 − 1904) / 2 ≒ 32 px）までずれるが、at を渡し、herdr app の窓の外へ出さない。
+//     文字を小さくした後の測り直しの窓（probe の 960 × 600）にも at を渡し、横は帯から決めて端末の領域の中央に置く。
+async function casePosEstimateAndProbe() {
+  // サイドバーが右なら、窓の右端は見積もった画面の 1 / 1.05 に収まり、横も見積もりで渡す。
+  const o = { band: "none", side: "right" };
+  const geo = appGeo(o);
+  reset({ cellPx: CELL, sizes: { t1: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS, layout: () => appLayout(o) });
+  H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
+  await start();
+  await sleep(600);
+  await showFrom("t1", "e0", "t9");
+  const r = await showFrom("t1", "e1", "t9");
+  const pos = r?.body?.diag?.pos;
+  const tol = Math.abs((pos?.est?.w ?? Infinity) - geo.areaW) / 2 + 2;
+  const off = centerOff(r, geo);
+  check("pos 見積もり: 帯が無ければ横も見積もりから決める", pos?.how?.w === "estimate" && pos?.how?.h === "estimate" && pos?.bands === 0, JSON.stringify(pos));
+  check("pos 見積もり: 見積もりのずれの半分までで中央に置き、窓の外へ出さない", off && off.dx <= tol && off.dy <= 6 && inWindow(r, geo), `${JSON.stringify(off)}（横の許し ${tol}）`);
+  console.log(`info pos 見積もり: at ${JSON.stringify(r?.spec?.at)}、中心の差 ${JSON.stringify(off)}`);
+
+  // サイドバーが左（240 px）なら、窓の右端（241 + 見積もりの中央）が見積もった画面の 1 / 1.05 を超えるので渡さない（est-margin）。
+  const oL = { band: "none", side: "left" };
+  reset({ cellPx: CELL, sizes: { t1: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS, layout: () => appLayout(oL) });
+  H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
+  await start();
+  await sleep(600);
+  await showFrom("t1", "l0", "t9");
+  const rl = await showFrom("t1", "l1", "t9");
+  check("pos 見積もり: 左のサイドバーで帯が無ければ渡さない（est-margin）", rl?.spec && rl.spec.at === undefined && rl.body.diag?.pos?.why === "est-margin", JSON.stringify(rl?.body?.diag?.pos));
+
+  // 帯をレイアウトに置いていても、知らされた大きさが数でなければ覚えず、横も見積もりから決める。
+  const o1 = { side: "right" };
+  reset({ cellPx: CELL, sizes: { t1: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS, layout: () => appLayout(o1) });
+  H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
+  const m1 = await start();
+  bandSize(m1, "wide", Number.NaN);
+  await sleep(600);
+  await showFrom("t1", "n0", "t9");
+  const nb = await showFrom("t1", "n1", "t9");
+  check(
+    "pos 見積もり: 帯の大きさが数でなければ覚えず、見積もりで at を渡す",
+    nb?.spec?.at && nb.body.diag?.pos?.band === null && nb.body.diag?.pos?.how?.w === "estimate" && inWindow(nb, appGeo(o1)),
+    JSON.stringify(nb?.body?.diag?.pos),
+  );
+
+  // 帯のある左のサイドバーで、文字を小さくした後の測り直しの窓（caseSizeCellChanges と同じ列）。
+  const o2 = { side: "left" };
+  const geo2 = appGeo(o2);
+  reset({ cellPx: CELL, sizes: { t1: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS, window: NOMAX, layout: () => appLayout(o2) });
+  H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
+  const m = await start();
+  bandSize(m, geo2.bandW, 22);
+  await sleep(600);
+  await showFrom("t1", "q0", "t9");
+  await showFrom("t1", "q1", "t9");
+  H.cellPx = { w: 6, h: 14, padW: CELL.padW, padH: CELL.padH };
+  H.sizes.set("t1", { cols: 317, rows: 92 });
+  await showFrom("t1", "q2", "t9");
+  const p = await showFrom("t1", "q3", "t9");
+  const poff = centerOff(p, geo2);
+  check(
+    "pos 測り直し: 960 × 600 の測り直しの窓にも at を渡し、横は端末の領域の中央",
+    px(p) === "960x600" && p.body.diag?.size?.why === "probe" && poff && poff.dx <= 2 && inWindow(p, geo2),
+    `${px(p)} ${JSON.stringify(p?.body?.diag?.size?.why)} ${JSON.stringify(poff)} ${JSON.stringify(p?.body?.diag?.pos)}`,
+  );
+}
+
+// 32. 位置を決める材料がそろわない、値がおかしいときは、at を渡さず窓を開き、結果も返す（#477）。
+//     layout() が投げる、Promise を返す、形が違う（type の無いオブジェクト、文字列）、端末の領域が無い、2 つある、経路の横に伸びる兄弟がある、
+//     木の節の getter が投げる、帯の大きさが数でない（覚えない）、窓が herdr app の窓より大きい、のどれでも。
+async function casePosFallback() {
+  const throwing = appLayout();
+  Object.defineProperty(throwing.children[0].children[1].children[1], "content", {
+    get() {
+      throw new Error("content getter");
+    },
+  });
+  const twoAreas = appLayout();
+  twoAreas.children[0].children[1].children.push({ id: "main2", type: "block", content: { tab: "active" } });
+  const noArea = appLayout();
+  noArea.children[0].children[1].children[1].content = { mod: "x" };
+  for (const [what, layout, want, opts] of [
+    [
+      "投げる",
+      () => {
+        throw new Error("no layout");
+      },
+      "layout-throws",
+    ],
+    ["Promise", () => Promise.resolve(appLayout()), "layout-promise"],
+    ["type の無いオブジェクト", () => ({ children: [] }), "layout-shape"],
+    ["文字列", () => "root", "layout-shape"],
+    ["端末の領域が無い", () => noArea, "no-area"],
+    ["端末の領域が 2 つ", () => twoAreas, "many-areas"],
+    ["伸びる兄弟", () => appLayout({ flex: true }), "flex-sibling"],
+    ["getter が投げる", () => throwing, null],
+    ["窓より大きい", () => appLayout(), "too-big", { band: { w: 900, h: 22 } }],
+  ]) {
+    reset({ cellPx: CELL, sizes: { t1: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS, layout });
+    H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
+    const m = await start();
+    const band = opts?.band ?? { w: appGeo().bandW, h: 22 };
+    bandSize(m, band.w, band.h);
+    await sleep(600);
+    // 2 回目（1 桁と 1 行を覚えた後）も見る。
+    const rs = [await showFrom("t1", "f0", "t9"), await showFrom("t1", "f1", "t9")];
+    const tag = `pos ${what}`;
+    check(`${tag}: 窓を開き、結果は誤りの無い窓の端末`, rs.every((r) => r?.spec && r.closed && !r.body?.error && r.body?.terminal === "t9"), JSON.stringify(rs.map((r) => r?.body)));
+    check(`${tag}: at を渡さない`, rs.every((r) => r?.spec && !("at" in r.spec)), JSON.stringify(rs.map((r) => r?.spec?.at)));
+    const p = rs[1]?.body?.diag?.pos;
+    const ok = want === null ? typeof p?.error === "string" && p.error.includes("content getter") : p?.why === want && p?.at === null;
+    check(`${tag}: 材料に理由がある`, ok, JSON.stringify(p));
+    check(`${tag}: 窓の大きさは変わらない`, px(rs[1]) === "1772x1040", px(rs[1]));
+  }
+}
+
+// 33. 材料の全体が DIAG_TOTAL（1500 字）を超えたら、panes と focused を先に外し、窓の置き場所の材料（pos）は残す（#477）。
+async function casePosDiagCut() {
+  const big = {};
+  for (let i = 0; i < 16; i++) big[`k${i}`] = "x".repeat(60);
+  reset({ cellPx: CELL, sizes: { t1: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS, layout: () => appLayout() });
+  H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1", ...big }];
+  H.focused = { pane: "p1", terminal: "m1/t1", tab: "tab1", ...big };
+  const m = await start();
+  bandSize(m, appGeo().bandW, 22);
+  await sleep(600);
+  await showFrom("t1", "d0", "t9");
+  const r = await showFrom("t1", "d1", "t9");
+  const d = r?.body?.diag;
+  check(
+    "pos cut: 長い材料は panes と focused から外し、pos と at を残す",
+    d && JSON.stringify(d).length <= 1500 && Array.isArray(d.cut) && d.cut.includes("panes") && d.panes === undefined && d.pos?.at && JSON.stringify(d.pos.at) === JSON.stringify(r.spec.at),
+    JSON.stringify(d),
+  );
+}
+
+// fits は、開いた結果 r の窓が、at を渡さないか、W × H の herdr app の窓の中に収まるかを返す。
+const fits = (r, W, Hh) => !!r?.spec && (r.spec.at === undefined || inWindow(r, { W, H: Hh }));
+
+// 34. 見積もった画面が今の端末の領域より大きいときに、窓を herdr app の窓の外へ出さない（PR #478 のレビューの必須 1 の 2 つの場面）。
+//     帯が木に無い場合と、根の column にある場合の両方で流す。
+//     A. サイドバーを隠して（木も hidden）全画面の 268 × 68 から 2 回開き、サイドバーを出して（木も出す。herdr app の窓 2145 px）、
+//        3 つに割ったタブ（79 × 68）から 3 回開く。見積もりは覚えた最大（memory）なので、at を渡さない（est-stale）
+//     B. 木は既定のまま（サイドバー 240 を出している）で、実物はサイドバーを隠した（268 × 68、herdr app の窓 2144 px）か畳んだ（44 px）。
+//        layout() がクリックを映さない場合で、窓は herdr app の窓の外へ出ない
+async function casePosStale() {
+  for (const band of ["none", "root"]) {
+    const bh = band === "none" ? 0 : 22;
+    let hidden = true;
+    reset({ cellPx: CELL, sizes: { t1: { cols: 268, rows: 68 } }, hcMs: SIZE_HC_MS, window: NOMAX, layout: () => appLayout({ band, hidden }) });
+    const t1 = { pane: "p1", terminal: "m1/t1", tab: "tab1" };
+    H.panes = [t1];
+    const m = await start();
+    bandSize(m, 2144, 22);
+    await sleep(600);
+    const a1 = [await showFrom("t1", "a0", "t9"), await showFrom("t1", "a1", "t9")];
+    check(`pos stale A ${band}: サイドバーを隠した全画面で窓の外へ出ない`, a1.every((r) => fits(r, 2144, 30 + 1292 + bh)), JSON.stringify(a1.map((r) => [r?.spec?.at, px(r)])));
+    hidden = false;
+    bandSize(m, 2145, 22);
+    H.panes = [t1, { pane: "p4", terminal: "m1/t4", tab: "tab1" }, { pane: "p5", terminal: "m1/t5", tab: "tab1" }];
+    H.sizes.set("t1", { cols: 79, rows: 68 });
+    const a2 = [];
+    for (let i = 2; i < 5; i++) a2.push(await showFrom("t1", `a${i}`, "t9"));
+    // 帯が無ければ at を渡さない（est-stale）。帯があれば横は実測、縦は覚えた値の見積もり（estimate-stale）で渡し、窓の外へ出ない。
+    const a2ok =
+      band === "none"
+        ? a2.every((r) => r?.spec && r.spec.at === undefined && r.body.diag?.pos?.why === "est-stale" && r.body.diag?.size?.scr?.from === "memory")
+        : a2.every((r) => r?.spec?.at && r.body.diag?.pos?.how?.h === "estimate-stale" && r.body.diag?.size?.scr?.from === "memory" && inWindow(r, { W: 2145, H: 30 + 1292 + bh }));
+    check(
+      `pos stale A ${band}: サイドバーを出して 3 つに割ったタブ（memory）から、${band === "none" ? "at を渡さない" : "窓の外へ出ない"}`,
+      a2ok,
+      JSON.stringify(a2.map((r) => [r?.spec?.at, px(r), r?.body?.diag?.pos?.why, r?.body?.diag?.pos?.how, r?.body?.diag?.size?.scr?.from])),
+    );
+
+    for (const [what, cols, sideW] of [
+      ["隠した", 268, 0],
+      ["畳んだ", 263, 45],
+    ]) {
+      reset({ cellPx: CELL, sizes: { t1: { cols, rows: 68 } }, hcMs: SIZE_HC_MS, window: NOMAX, layout: () => appLayout({ band }) });
+      H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
+      const W = cols * CELL.w + sideW;
+      const mb = await start();
+      bandSize(mb, W, 22);
+      await sleep(600);
+      const rs = [];
+      for (let i = 0; i < 3; i++) rs.push(await showFrom("t1", `b${i}`, "t9"));
+      check(
+        `pos stale B ${band}: 木に映らないサイドバーを${what}ときも窓の外へ出ない`,
+        rs.every((r) => fits(r, W, 30 + 68 * CELL.h + bh)),
+        `${JSON.stringify(rs.map((r) => [r?.spec?.at, px(r), r?.body?.diag?.pos?.why]))}、窓 ${W}`,
+      );
+    }
+  }
+}
+
+// 35. 経路の横の gap と divider、根の padding、stack の active、zoom を数える（PR #478 のレビューの推奨 3）。帯で横を決める場面で、
+//     窓の中心が端末の領域の中心（横 2 px まで、縦は見積もりのずれの半分 + 2 px まで）になる。
+//     - gap 10 と divider 4（数えないと横が 7 px ずれる）
+//     - 根の padding 8 と、帯が端末の領域の column にある（数えないと窓全体の幅が 16 px 小さく、横が 8 px ずれる）
+//     - stack の active でない子にも端末の領域がある（active を見ないと端末の領域が 2 つになり、at を渡さない）
+//     - zoom 1.5（1 桁と 1 行、帯の大きさは window px で 1.5 倍。zoom を掛けないと横が 60 px ずれる）
+async function casePosLayoutParts() {
+  const z15 = { w: CELL.w * 1.5, h: CELL.h * 1.5, padW: CELL.padW, padH: CELL.padH };
+  for (const [name, o, g, zoom, cp] of [
+    ["gap と divider", { gap: 10, divider: 4 }, { gap: 10, divider: 4 }, 1, CELL],
+    ["padding", { pad: 8, band: "work" }, { pad: 8, band: "work" }, 1, CELL],
+    ["stack", { stack: true }, {}, 1, CELL],
+    ["zoom 1.5", {}, { z: 1.5, cell: z15 }, 1.5, z15],
+  ]) {
+    const geo = appGeo(g);
+    reset({ cellPx: cp, sizes: { t1: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS, layout: () => appLayout(o), settings: () => ({ zoom }) });
+    H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
+    const m = await start();
+    bandSize(m, geo.bandW, 22 * zoom);
+    await sleep(600);
+    await showFrom("t1", "g0", "t9");
+    const r = await showFrom("t1", "g1", "t9");
+    const pos = r?.body?.diag?.pos;
+    const off = centerOff(r, geo);
+    const tolY = Math.abs((pos?.est?.h ?? Infinity) - geo.areaH) / 2 + 2;
+    check(
+      `pos parts ${name}: 窓の中心が端末の領域の中心で、窓の外へ出ない`,
+      off && off.dx <= 2 && off.dy <= tolY && pos?.how?.w === "band" && inWindow(r, geo),
+      `${JSON.stringify(off)}（縦の許し ${tolY}） ${JSON.stringify(pos)}`,
+    );
+  }
+}
+
+// 36. 窓が端末の領域より広いときは、herdr app の窓の右端に収める（PR #478 のレビューの推奨 3）。端末の領域 100 桁（800 px）に、下限の
+//     幅 960 の窓を開く。中央なら右へ 80 px はみ出すので、x は herdr app の窓の幅 − 960 になる。
+async function casePosClampRight() {
+  const o = { side: "left" };
+  const geo = appGeo({ ...o, cols: 100 });
+  reset({ cellPx: CELL, sizes: { t1: { cols: 100, rows: 68 } }, hcMs: SIZE_HC_MS, layout: () => appLayout(o) });
+  H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
+  const m = await start();
+  bandSize(m, geo.bandW, 22);
+  await sleep(600);
+  await showFrom("t1", "k0", "t9");
+  const r = await showFrom("t1", "k1", "t9");
+  check(
+    "pos clamp: 端末の領域より広い窓は herdr app の窓の右端に収める",
+    r?.spec?.at && r.spec.width === 960 && r.spec.at.x === geo.W - 960 && inWindow(r, geo),
+    `${JSON.stringify(r?.spec?.at)} ${px(r)}、窓 ${geo.W}x${geo.H} ${JSON.stringify(r?.body?.diag?.pos)}`,
+  );
+}
+
+// 37. 帯が木にあり、左右に割ったタブ（覚えた全画面の値で見積もる。scr.from が memory）から開くとき、横は帯の実測、縦は覚えた値の見積もり
+//     （estimate-stale）で at を渡し、窓の中心が端末の領域の中心になる（オーケストレータの裁定。オーナーのいちばん多い場面）。
+//     覚えた高さが古くて大きい（herdr app の窓を縦に縮めた。3 つに割ったタブ）ときも、窓の上の帯は herdr app の窓の中に残り、y は見積もった
+//     高さで中央に置いた y より下がらない。
+async function casePosSplitMemory() {
+  const o = { side: "left" };
+  const geo = appGeo(o);
+  reset({ cellPx: CELL, sizes: { t1: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS, window: NOMAX, layout: () => appLayout(o) });
+  const t1 = { pane: "p1", terminal: "m1/t1", tab: "tab1" };
+  H.panes = [t1];
+  const m = await start();
+  bandSize(m, geo.bandW, 22);
+  await sleep(600);
+  await showFrom("t1", "s0", "t9");
+  await showFrom("t1", "s1", "t9");
+  H.panes = [t1, { pane: "p4", terminal: "m1/t4", tab: "tab1" }];
+  H.sizes.set("t1", { cols: 116, rows: 68 });
+  const rs = [await showFrom("t1", "s2", "t9"), await showFrom("t1", "s3", "t9")];
+  const offs = rs.map((r) => centerOff(r, geo));
+  const tolY = Math.abs((rs[0]?.body?.diag?.pos?.est?.h ?? Infinity) - geo.areaH) / 2 + 2;
+  check(
+    "pos memory: 左右に割ったタブ（memory）から、横は帯、縦は覚えた値の見積もりで端末の領域の中央に置く",
+    rs.every((r, i) => r?.body?.diag?.size?.scr?.from === "memory" && r.body.diag?.pos?.how?.w === "band" && r.body.diag?.pos?.how?.h === "estimate-stale" && offs[i] && offs[i].dx <= 2 && offs[i].dy <= tolY && inWindow(r, geo)),
+    `${JSON.stringify(offs)}（縦の許し ${tolY}） ${JSON.stringify(rs.map((r) => [r?.spec?.at, px(r), r?.body?.diag?.pos?.how, r?.body?.diag?.size?.scr?.from]))}`,
+  );
+  console.log(`info pos memory: ${px(rs[0])} at ${JSON.stringify(rs[0]?.spec?.at)}、中心の差 ${JSON.stringify(offs[0])}`);
+
+  // herdr app の窓を縦に縮めた（端末の領域 40 行 = 760 px、herdr app の窓 812 px）。3 つに割ったタブなので覚えた 68 行のまま見積もる。
+  const realH = 30 + 40 * CELL.h + 22;
+  H.panes = [t1, { pane: "p4", terminal: "m1/t4", tab: "tab1" }, { pane: "p5", terminal: "m1/t5", tab: "tab1" }];
+  H.sizes.set("t1", { cols: 79, rows: 40 });
+  const r = await showFrom("t1", "s4", "t9");
+  const at = r?.spec?.at;
+  const est = r?.body?.diag?.pos?.est;
+  const centered = est && r?.spec ? Math.round(30 + (est.h - r.spec.height) / 2) : null;
+  check(
+    "pos memory: 覚えた高さが古くて大きくても、窓の上の帯は herdr app の窓の中に残り、中央より下げない",
+    at && r.body.diag?.pos?.how?.h === "estimate-stale" && at.y >= 30 && at.y + 26 <= realH && at.y <= Math.max(30, centered) && at.x >= 0 && at.x + r.spec.width <= geo.W,
+    `${JSON.stringify(at)} ${px(r)}、herdr app の窓の高さ ${realH}、中央の y ${centered} ${JSON.stringify(r?.body?.diag?.pos)}`,
+  );
+}
+
 await setup();
 for (const c of [
   caseNoScanWhileWoken,
@@ -1437,7 +1888,17 @@ for (const c of [
   caseRefreshNotBlocking,
   casePadVariants,
   caseSizeUnstable,
+  casePosCentered,
+  casePosEstimateAndProbe,
+  casePosFallback,
+  casePosDiagCut,
+  casePosStale,
+  casePosLayoutParts,
+  casePosClampRight,
+  casePosSplitMemory,
 ]) {
+  // 環境変数 MOD_TEST_ONLY があれば、名前にその文字列を含む確かめだけを流す（手元で一部を流し直すため）。
+  if (process.env.MOD_TEST_ONLY && !c.name.includes(process.env.MOD_TEST_ONLY)) continue;
   try {
     await c();
   } catch (e) {

@@ -23,6 +23,8 @@
 //   popup        argv を、herdr.* のラベルの無い端末として hc run で cwd に起動し、その端末を画面の中央の窓（openOverlay の kind window）に出して、
 //                キーボードをその端末へ移す。窓の大きさは、width と height の百分率を、見積もった画面の大きさに当てて決める（popupSize。#473）。
 //                見積もれないときは POPUP_SIZE にする。窓を出すたびに大きさの材料を集め（popupDiag）、結果の diag に書く
+//                窓は、レイアウトの端末の領域（アクティブなタブを描くブロック）の中央に置く（popupPos。#477）。置き場所を決められなければ、
+//                at を渡さず、herdr app の窓全体の中央に出す
 //                この herdr app に窓が既に開いていれば、開かずに busy を返す（#452）。窓の上には、この mod の写し（props の popup）を
 //                帯として置く。帯はドラッグの取っ手と閉じるボタンで、窓が mod の外で消えたら（レイアウトを替えたなど）close で端末を終わらせる
 //   popup_show   本体が前もって hc run で起動した、画面に出していない端末 terminal（中で部品の client が待っている）を、popup と同じ窓に出す。
@@ -41,11 +43,13 @@ import {
   closeOverlay,
   exec,
   focused,
+  layout,
   machines,
   openOverlay,
   panes,
   props,
   run,
+  settings,
   theme,
   window as appWindow,
 } from "herdr";
@@ -146,12 +150,25 @@ const DIAG_MAX = 400;
 // DIAG_TOTAL は、材料の全体を JSON で何文字までにするかである（仮。超えたら主な項目だけにする。finishDiag）。
 // 1 つの値を DIAG_MAX で切っても、切った文字列が結果の JSON で "\"" などに広がるので、全体にも上限を置く（PR #474 の再レビューの推奨 1）。
 const DIAG_TOTAL = 1500;
+// DIAG_CUT は、材料の全体が DIAG_TOTAL を超えたときに、先に外す項目である（finishDiag）。panes と focused の形は、2026-11-30 と
+// 2026-12-01 のオーナーの記録で分かったので、窓の置き場所の材料（pos と tree。#477）より先に外す。
+const DIAG_CUT = ["panes", "focused", "tree"];
 // SIZES_MAX は、覚える端末の桁と行（termSizes）の数の上限である。超えたら忘れてやり直す。
 const SIZES_MAX = 200;
 // MOD は、この mod のフォルダーの名前である（使い方の mods/vi-imitation/）。窓の上の帯に、この mod の写しを props で置く。
 const MOD = "vi-imitation";
 // TITLE_PX は、窓の上の帯（ドラッグと閉じるボタン）の高さ（論理ピクセル）である。
 const TITLE_PX = 26;
+// TREE_DEPTH と TREE_NODES は、layout() の木をたどる深さと節の数の上限である（popupPos。形の違う値や大きすぎる木で止まらないため）。
+const TREE_DEPTH = 16;
+const TREE_NODES = 400;
+// EST_SLACK は、見積もった画面（areaEstimate）が今の端末の領域より大きすぎうる割合である（仮。popupPos の "est-margin"）。
+// 2026-11-30 の記録の窓 960 × 600 と 116 × 30 では、1 桁の見積もりの大きすぎる分は約 3% だった（popupSize の注記）。
+const EST_SLACK = 1.05;
+// bandPx は、レイアウトに置かれたこの mod の帯（窓の上の帯でない写し）の根の要素の大きさ { w, h } である（on_size_change の値。
+// AGENTS.md では window px で、settings().zoom で割るとレイアウトの px になる）。帯が描かれる前は null である（popupPos。#477）。
+// 写しの間で共有し、最後に知らされた値を持つ。
+let bandPx = null;
 
 // popups は、この herdr app に開いている（開いている途中を含む）窓である。{ on, from, id, terminal, overlay, tab } を持つ。
 // 写しの間で共有し、1 つの herdr app に窓を 1 つだけ開く（どのタブの vi-imitation からの依頼でも同じ。使い方に書いた）。
@@ -663,7 +680,10 @@ export default class ViImitation extends View {
             .child("×"),
         );
     }
+    // 根の要素の大きさを on_size_change で受け取り、窓の置き場所の材料にする（noteBand。#477）。見え方は変えず、描き直しも頼まない。
     return h_flex()
+      .id("root")
+      .on_size_change((size) => noteBand(size))
       .size_full()
       .items_center()
       .px(8)
@@ -781,7 +801,8 @@ async function showPopup(on, address, req, cur) {
   }
 }
 
-// openWindow は、席 seat の端末（seat.terminal）を画面の中央の窓に出し、結果 { terminal } を返す。出せなければ投げる（席の片付けは呼び出し側）。
+// openWindow は、席 seat の端末（seat.terminal）を、端末の領域の中央の窓（決められなければ herdr app の窓全体の中央。popupPos）に出し、
+// 結果 { terminal } を返す。出せなければ投げる（席の片付けは呼び出し側）。
 // 席が窓を開いている途中に空いたら（帯の × か帯の close）、開いた窓を閉じて誤りを返す。
 async function openWindow(seat, req, cur) {
   const on = seat.on;
@@ -793,12 +814,16 @@ async function openWindow(seat, req, cur) {
   seat.px = { width: size.width, height: size.height };
   // 元の端末の桁と行が、この窓の引き受けで前に見た値から変わったか（文字の大きさを変えたか、ペインを割ったか、herdr app の窓を変えた）。
   seat.srcChanged = termSizes.get(sizeKey(seat.on, seat.from))?.changed === true;
-  // 材料を集める処理が投げても、決めた画素と決め方（sizeDiag）は残す。
-  const diag = { ...safeDiag(() => sizeDiag(size)), ...safeDiag(() => popupDiag(seat, req, size)) };
+  // 窓の置き場所（端末の領域の中央。#477）も、hc を打たず、待たずに読める値（layout()、settings()、前もって覚えた帯の大きさ）だけで決める。
+  // 決める処理が投げても、at を渡さずに窓を開く（safeDiag と同じ考え方）。
+  const pos = safeDiag(() => popupPos(size));
+  // 材料を集める処理が投げても、決めた画素と決め方（sizeDiag）は残す。置き場所の材料（pos と tree）も、ほかの材料と別に包む。
+  const diag = { ...safeDiag(() => sizeDiag(size)), ...safeDiag(() => popupDiag(seat, req, size)), ...safeDiag(() => posDiag(pos)) };
   const spec = {
     kind: "window",
     width: size.width,
     height: size.height,
+    ...(validAt(pos?.at) ? { at: { x: pos.at.x, y: pos.at.y } } : {}),
     layout: {
       type: "column",
       children: [
@@ -894,6 +919,346 @@ function popupSize(seat, req) {
   } catch {
     return fixed("error");
   }
+}
+
+// popupPos は、大きさ size（popupSize の結果）の窓を、レイアウトの端末の領域（content.tab が "active" のブロック）の中央に置く位置を決めて、
+// { at, why, how, zoom, band, bands, ins, est, win, area, tree } を返す（#477）。hc を打たず、待たない。決められなければ at を null にし、
+// why に理由を書く（窓は at を渡さずに開き、herdr app の窓全体の中央に出る。#477 より前と同じ）。
+//
+// 単位: AGENTS.md は、レイアウトの size.px を zoom 1 の大きさ（zoom を掛けて描く）、on_size_change の大きさとイベントの位置を window px
+// （settings().zoom で割るとレイアウトの px）と書く。openOverlay の at は、同じ文書の例でイベントの位置（s.position）をそのまま渡すので、
+// window px と読む。at を窓の左上の角と読むか中心と読むかは文書で決まらず、左上の角と読む（実物で確かめていない）。窓の width と height
+// も window px と見て、レイアウトの px には zoom を掛けて混ぜる（zoom が 1 なら同じ）。
+//
+//   端末の領域を囲む固定の大きさ（ins）  根から端末の領域までの経路で、row なら左右、column なら上下の、見えている兄弟の size.px（min と
+//                                          max で抑える）と、子の間の gap と divider の幅と、経路の上の節の padding を足す（insetsOf）。id の
+//                                          名前には頼らないので、サイドバーを右に置いても、隠しても（hidden の兄弟は数えない）、畳んでも働く
+//   herdr app の窓全体の大きさ（win）     軸ごとに、次の順で決める（how）
+//     "band"      この mod の帯の根の要素の on_size_change の大きさ（bandPx）から、layout() の木の中の帯の位置をたどって根の大きさに戻す
+//                 （outerOf）。帯が窓の全幅か端末の領域の幅かは実物で確かめていないが、木の中の位置から戻すので、どちらでも同じ値になる。
+//                 帯の縦は、普通は伸びる兄弟と並ぶので決まらない
+//     "estimate"  見積もった画面（popupSize の画面の桁と行 × 1 桁と 1 行。areaEstimate）を端末の領域の大きさと見て、ins を足す。
+//                 見積もった画面が今の画面と分かるとき（scr.from が alone か split）だけ使い、覚えた最大（memory など）なら "stale" として
+//                 その軸を決めない。帯の大きさが分かれば帯を優先する
+//     "estimate-stale"  横が "band" のときの縦だけは、覚えた最大からの見積もりでも決める。y は端末の領域の上の端より上へ出さず、
+//                 見積もった高さで中央に置いた y より下へ下げない（窓の上の帯を herdr app の窓の中に残す）
+//   at                                    端末の領域の左上（ins の左と上）から、領域と窓の大きさの差の半分だけずらした位置を、窓全体に収める。
+//                                         見積もりで決めた軸は、窓の遠い側の端が「見積もった画面 ÷ EST_SLACK」に収まるときだけ渡す
+//   片方の軸だけ決まるときは at を渡さない。決まらない軸を herdr app の窓全体の中央にする値は、その軸の窓全体の大きさが要り、作れない。
+//
+// on_size_change の単位は、AGENTS.md の中で 2 通りに書かれている（Size の節は logical pixels、スクロールの節は window px で
+// settings().zoom で割る）。後者に従う（zoom が 1 なら同じ値）。diag の pos.band と pos.zoom で実物の値から見分ける。
+//
+// at を渡さない場合（why）: "layout-throws" layout() が投げた、"layout-promise" layout() が Promise を返した（待たない）、"layout-shape"
+// 根が節でない、"no-area" / "many-areas" 見えている端末の領域が 1 つでない、"flex-sibling" 経路の横に size.px の無い（伸びる）兄弟がある、
+// "fixed-area" 経路の上の節自身が size.px を持つ（余りがどちらに付くか決まらない）、"stack-header" 経路の上の stack が見出しを持つ
+// （高さが分からない）、"shape" 経路の上に row、column、stack 以外の入れ物がある、"no-size" 窓全体の幅か高さを決められない（1 桁と 1 行を
+// まだ覚えていない最初の窓で、帯からも高さが決まらないとき）、"est-stale" 見積もった画面が覚えた最大などで今の画面と分からない、
+// "est-margin" 見積もりで決めた軸で、窓の遠い側の端が見積もりの小さいほうの見込みを超える、"bad-area" 端末の領域が 0 以下か数でない、"too-big" 窓が herdr app の窓より
+// 大きい、"bad-value" 位置が負か整数でない。投げたら（getter や Proxy、木が大きすぎる）safeDiag が { error } にする。
+// 同じ状態（layout() の値、帯の大きさ、zoom、見積もった画面、窓の大きさ）なら、何回開いても同じ位置になる。
+function popupPos(size) {
+  const pos = { at: null, why: null, how: null };
+  const fail = (why) => {
+    pos.why = why;
+    return pos;
+  };
+  try {
+    const zoom = settings()?.zoom;
+    pos.zoom = typeof zoom === "number" ? zoom : shapeOf(zoom);
+  } catch (e) {
+    pos.zoom = { error: errorText(e).slice(0, 100) };
+  }
+  const z = typeof pos.zoom === "number" && pos.zoom >= 0.5 && pos.zoom <= 3 ? pos.zoom : 1;
+  pos.band = bandPx;
+  let root;
+  try {
+    root = layout();
+  } catch (e) {
+    pos.error = errorText(e).slice(0, 200);
+    return fail("layout-throws");
+  }
+  if (root && typeof root.then === "function") return fail("layout-promise");
+  if (!isNode(root)) {
+    pos.tree = shapeOf(root);
+    return fail("layout-shape");
+  }
+  pos.tree = treeSummary(root);
+  const areas = findPaths(root, (n) => n.content?.tab === "active");
+  if (areas.length !== 1) return fail(areas.length === 0 ? "no-area" : "many-areas");
+  const ins = insetsOf(areas[0]);
+  if (typeof ins === "string") return fail(ins);
+  pos.ins = ins;
+  const est = areaEstimate(size);
+  pos.est = est;
+  let outer = { w: null, h: null };
+  const bands = findPaths(root, (n) => n.content?.mod === MOD);
+  pos.bands = bands.length;
+  if (bands.length === 1 && bandPx) outer = outerOf(bands[0], bandPx.w / z, bandPx.h / z);
+  const how = {};
+  // 見積もった画面を今の端末の領域と見てよいのは、元の端末のタブから今の画面が決まったとき（ペインが 1 つのタブ alone か、2 つに割ったタブの
+  // 並び split）だけである。覚えた最大（memory）などは今の領域より大きいことがあり、窓が herdr app の窓の外へ出る（PR #478 のレビューの必須 1）。
+  const fresh = size?.scr?.from === "alone" || size?.scr?.from === "split";
+  const axis = (k, fixed, e) => {
+    const o = outer[k];
+    if (o != null && Number.isFinite(o)) {
+      how[k] = "band";
+      return o * z;
+    }
+    if (e != null && Number.isFinite(e)) {
+      if (!fresh) {
+        // 横が帯の実測から決まったときは、縦は覚えた値の見積もりでも決める（"estimate-stale"。オーケストレータの裁定）。縦の固定の大きさは
+        // 上と下で数十 px で、レビューのはみ出しは横の見積もり（サイドバーの状態が古い）で起きたものである。y は下の守りで抑える。
+        if (k === "h" && how.w === "band") {
+          how[k] = "estimate-stale";
+          return fixed * z + e;
+        }
+        how[k] = "stale";
+        return null;
+      }
+      how[k] = "estimate";
+      return fixed * z + e;
+    }
+    how[k] = null;
+    return null;
+  };
+  const winW = axis("w", ins.l + ins.r, est?.w);
+  const winH = axis("h", ins.t + ins.b, est?.h);
+  pos.how = how;
+  const round = (v) => (v == null ? null : Math.round(v * 100) / 100);
+  pos.win = { w: round(winW), h: round(winH) };
+  if (winW == null || winH == null) return fail(how.w === "stale" || how.h === "stale" ? "est-stale" : "no-size");
+  const areaW = winW - (ins.l + ins.r) * z;
+  const areaH = winH - (ins.t + ins.b) * z;
+  pos.area = { w: round(areaW), h: round(areaH) };
+  if (!(Number.isFinite(areaW) && Number.isFinite(areaH) && areaW > 0 && areaH > 0)) return fail("bad-area");
+  const staleH = how.h === "estimate-stale";
+  if (!(size.width <= winW && (staleH || size.height <= winH))) return fail("too-big");
+  const x = Math.min(Math.max(Math.round(ins.l * z + (areaW - size.width) / 2), 0), Math.floor(winW - size.width));
+  // 縦が覚えた値の見積もりのときは、窓の上の帯（ドラッグの取っ手と閉じるボタン）が herdr app の窓の中に残るように、y を端末の領域の上の端
+  // （ins.t。0 以上）より上へ出さず、見積もった高さで中央に置いた y より下へ下げない（覚えた高さが今より大きくても、位置を渡さないときと
+  // 同じ程度までしか下へはみ出さない）。見積もった窓全体の高さは古いことがあるので、それに収める上限と est-margin は当てない。
+  const top = ins.t * z;
+  const y = staleH
+    ? Math.round(Math.max(top, top + (areaH - size.height) / 2))
+    : Math.min(Math.max(Math.round(ins.t * z + (areaH - size.height) / 2), 0), Math.floor(winH - size.height));
+  // 見積もりで決めた軸は、窓の遠い側の端が、herdr app の窓の小さいほうの見込み（見積もった画面 ÷ EST_SLACK。layout() の固定の大きさが
+  // 実物に無くても、herdr app の窓は端末の領域より小さくない）に収まるときだけ渡す。見積もりの 1 桁と 1 行の大きすぎる分と、layout() が
+  // クリックで隠したサイドバーを映さない場合に、窓が外へ出ないためである（PR #478 のレビューの必須 1）。
+  const far = { w: x + size.width, h: y + size.height };
+  for (const k of ["w", "h"]) {
+    if (how[k] === "estimate" && !(far[k] <= est[k] / EST_SLACK)) return fail("est-margin");
+  }
+  if (!validAt({ x, y })) return fail("bad-value");
+  pos.at = { x, y };
+  return pos;
+}
+
+// validAt は、at が openOverlay に渡せる位置（0 以上の整数の x と y）かを返す。投げない。
+function validAt(at) {
+  try {
+    return !!at && Number.isInteger(at.x) && Number.isInteger(at.y) && at.x >= 0 && at.y >= 0;
+  } catch {
+    return false;
+  }
+}
+
+// noteBand は、この mod の帯の根の要素の on_size_change の大きさ size（{ width, height }）を bandPx に覚える（popupPos）。投げない。
+// 数でない、0 以下の値は覚えない。
+function noteBand(size) {
+  try {
+    const w = Number(size?.width);
+    const h = Number(size?.height);
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) bandPx = { w, h };
+  } catch {
+    // 読めない。
+  }
+}
+
+// areaEstimate は、popupSize の結果 size の画面の桁と行（scr）と、覚えた 1 桁と 1 行（cell）から、端末の領域の画素の見積もり { w, h } を返す
+// （popupPos の "estimate"）。popupSize が 960 × 600 に落ちた窓（probe、unstable）でも、画面の桁と行と 1 桁と 1 行があれば見積もる。
+// 1 桁と 1 行をまだ覚えていなければ null を返す。
+function areaEstimate(size) {
+  const scr = size?.scr;
+  if (!cell || !scr) return null;
+  const c = Number(scr.c);
+  const r = Number(scr.r);
+  if (!(c > 0 && r > 0)) return null;
+  return { w: Math.floor((c * cell.w.num) / cell.w.den), h: Math.floor((r * cell.h.num) / cell.h.den) };
+}
+
+// isNode は、v が layout() の木の節（type を持つオブジェクト）かを返す。
+function isNode(v) {
+  return !!v && typeof v === "object" && typeof v.type === "string";
+}
+
+// visibleKids は、節 n の子のうち、見えている（hidden でない）節を返す。
+function visibleKids(n) {
+  return Array.isArray(n.children) ? n.children.filter((c) => isNode(c) && c.hidden !== true) : [];
+}
+
+// shownKids は、節 n の子のうち、描かれている節を返す。stack は active の子だけ（active が無ければ最初の子）である。
+function shownKids(n) {
+  const kids = visibleKids(n);
+  if (n.type !== "stack") return kids;
+  return typeof n.active === "string" ? kids.filter((c) => c.id === n.active) : kids.slice(0, 1);
+}
+
+// findPaths は、根 root から、pred に当たる描かれている節までの経路（根から節までの配列）の一覧を返す。
+// 深さが TREE_DEPTH か、たどった節が TREE_NODES を超えたら投げる。
+function findPaths(root, pred) {
+  const found = [];
+  let count = 0;
+  const walk = (node, path) => {
+    if (++count > TREE_NODES || path.length > TREE_DEPTH) throw new Error("layout too large");
+    if (!isNode(node) || node.hidden === true) return;
+    const p = [...path, node];
+    if (pred(node)) {
+      found.push(p);
+      return;
+    }
+    for (const c of shownKids(node)) walk(c, p);
+  };
+  walk(root, []);
+  return found;
+}
+
+// fixedPx は、節 n の固定の大きさ（size.px を min と max で抑えたもの）を返す。size.px が無ければ（伸びる節）null を返す。
+function fixedPx(n) {
+  const px = n?.size?.px;
+  if (typeof px !== "number" || !Number.isFinite(px) || px < 0) return null;
+  let v = px;
+  if (typeof n.min === "number" && v < n.min) v = n.min;
+  if (typeof n.max === "number" && v > n.max) v = n.max;
+  return v;
+}
+
+// padOf は、節 n の padding を { v, h }（縦と横の片側）で返す。無いか読めなければ 0 にする。
+function padOf(n) {
+  const ok = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
+  const p = n.padding;
+  if (Array.isArray(p)) return { v: ok(p[0]), h: ok(p[1]) };
+  return { v: ok(p), h: ok(p) };
+}
+
+// sepOf は、row か column の節 n の、子と子の間の幅（gap と divider の幅の和）を返す。
+function sepOf(n) {
+  const ok = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
+  return ok(n.gap) + (n.divider && typeof n.divider === "object" ? ok(n.divider.width) : 0);
+}
+
+// othersAlong は、row か column の節 p の、子 c の並ぶ向きの、c 以外の見えている子の固定の大きさと子の間の幅の和を、c の前と後ろに分けて
+// { before, after } で返す。c 以外に size.px の無い子があれば null を返す。
+function othersAlong(p, c) {
+  const kids = visibleKids(p);
+  const k = kids.indexOf(c);
+  if (k < 0) return null;
+  const sep = sepOf(p);
+  let before = k * sep;
+  let after = (kids.length - 1 - k) * sep;
+  for (const [j, x] of kids.entries()) {
+    if (j === k) continue;
+    const px = fixedPx(x);
+    if (px == null) return null;
+    if (j < k) before += px;
+    else after += px;
+  }
+  return { before, after };
+}
+
+// insetsOf は、根から端末の領域までの経路 path から、端末の領域を囲む固定の大きさ { l, r, t, b }（レイアウトの px）を返す（popupPos）。
+// 決められなければ理由の文字列を返す。
+function insetsOf(path) {
+  const ins = { l: 0, r: 0, t: 0, b: 0 };
+  for (let i = 0; i < path.length - 1; i++) {
+    const p = path[i];
+    const c = path[i + 1];
+    const pad = padOf(p);
+    ins.l += pad.h;
+    ins.r += pad.h;
+    ins.t += pad.v;
+    ins.b += pad.v;
+    if (p.type === "stack") {
+      if (p.header) return "stack-header";
+      continue;
+    }
+    if (p.type !== "row" && p.type !== "column") return "shape";
+    if (fixedPx(c) != null) return "fixed-area";
+    const o = othersAlong(p, c);
+    if (!o) return "flex-sibling";
+    if (p.type === "row") {
+      ins.l += o.before;
+      ins.r += o.after;
+    } else {
+      ins.t += o.before;
+      ins.b += o.after;
+    }
+  }
+  return ins;
+}
+
+// outerOf は、根から帯までの経路 path と、帯の大きさ w × h（レイアウトの px）から、根の大きさ { w, h } を返す（popupPos の "band"）。
+// 帯から根へ上りながら、並ぶ向きには兄弟の固定の大きさと子の間の幅を、両方の向きに padding を足す。並ぶ向きに伸びる兄弟があるか、
+// 見出しのある stack の高さは決まらないので、その軸を null にする。
+function outerOf(path, w, h) {
+  let ow = Number.isFinite(w) ? w : null;
+  let oh = Number.isFinite(h) ? h : null;
+  for (let i = path.length - 1; i > 0; i--) {
+    const c = path[i];
+    const p = path[i - 1];
+    if (p.type === "row" || p.type === "column") {
+      const o = othersAlong(p, c);
+      const along = o ? o.before + o.after : null;
+      if (p.type === "row") ow = ow == null || along == null ? null : ow + along;
+      else oh = oh == null || along == null ? null : oh + along;
+    } else if (p.type === "stack") {
+      if (p.header) oh = null;
+    } else {
+      return { w: null, h: null };
+    }
+    const pad = padOf(p);
+    if (ow != null) ow += 2 * pad.h;
+    if (oh != null) oh += 2 * pad.v;
+  }
+  return { w: ow, h: oh };
+}
+
+// treeSummary は、layout() の木 root を、材料に書く短い文字列にする（popupPos の tree）。節ごとに「id:type」と、size（px か weight）、
+// hidden、content の種類（tab、mod=<名前>、terminal、agent）を書き、子を [] で囲んで ; で区切る。深さと節の数は TREE_DEPTH と TREE_NODES
+// までにする（長さは材料に書くときに capDiag で抑える）。
+function treeSummary(root) {
+  let count = 0;
+  const short = (v, n) => (typeof v === "string" ? v.slice(0, n) : "");
+  const one = (n, depth) => {
+    if (++count > TREE_NODES) return "…";
+    if (!isNode(n)) return "?";
+    let s = `${short(n.id, 24)}:${short(n.type, 8)}`;
+    const size = n.size && typeof n.size === "object" ? n.size : null;
+    if (typeof size?.px === "number") s += `,${size.px}px`;
+    else if (typeof size?.weight === "number") s += `,w${size.weight}`;
+    if (n.hidden === true) s += ",hidden";
+    const c = n.content && typeof n.content === "object" ? n.content : null;
+    if (c) {
+      if (c.tab !== undefined) s += ",tab";
+      else if (typeof c.mod === "string") s += `,mod=${short(c.mod, 24)}`;
+      else if (c.terminal !== undefined) s += ",terminal";
+      else if (c.agent !== undefined) s += ",agent";
+      else s += ",content";
+    }
+    if (Array.isArray(n.children)) {
+      s += depth >= TREE_DEPTH ? `[${n.children.length}]` : `[${n.children.map((x) => one(x, depth + 1)).join(";")}]`;
+    }
+    return s;
+  };
+  return one(root, 0);
+}
+
+// posDiag は、popupPos の結果 pos を、材料の pos（木の要約を除いたもの）と tree の項目にして返す。
+function posDiag(pos) {
+  const { tree, ...rest } = pos ?? {};
+  const out = { pos: capDiag(rest) };
+  if (tree !== undefined) out.tree = capDiag(tree);
+  return out;
 }
 
 // screenCells は、席 seat の元の端末のある画面の大きさ（桁と行）を見積もって { c, r, n, from, drop } を返す（popupSize の「画面の桁と行」）。
@@ -1215,6 +1580,8 @@ function cellDiag() {
 //   tab    panes() の項目のうち、元の端末と同じタブにあるか分からない項目も含め、桁と行を覚えている端末の { t, c, r }（6 つまで）
 //   win0   窓を出した直後の、窓の端末の桁と行（popup_show の、窓の端末に印を付ける hc label の結果。showPopup が足す）
 //   run0   popup で起動したときの端末の桁と行（hc run の結果。openPopup が足す）
+//   pos    窓の置き場所の決め方（popupPos の結果から tree を除いたもの。openWindow が posDiag で足す。#477）
+//   tree   layout() の木の要約（popupPos の treeSummary。openWindow が posDiag で足す）
 //
 // window() の返す値の形は、AGENTS.md には buttons と visible しか書かれておらず、大きさの項目は herdr.d.ts にあるか分からない（#473 の時点で
 // 手元に herdr.d.ts が無い）。
@@ -1275,13 +1642,22 @@ function safeDiag(make) {
 }
 
 // finishDiag は、材料 diag に、端末の JSON out から読んだ桁と行を key で足し、extra の項目も足して、JSON で DIAG_TOTAL 文字を超えたら、
-// 主な項目（px、size、pct、src、key と extra）と長さだけにして返す。どこで投げても { error } を返す（safeDiag）。
+// DIAG_CUT の項目を順に外し（外した項目の名前を cut に書く）、それでも超えたら主な項目（px、size、pct、src、pos、key と extra）と長さだけに
+// して返す。どこで投げても { error } を返す（safeDiag）。
 function finishDiag(diag, key, out, extra = {}) {
   return safeDiag(() => {
     const d = { ...diag, [key]: terminalSize(out), ...extra };
     const n = JSON.stringify(d).length;
     if (n <= DIAG_TOTAL) return d;
-    return { px: d.px, size: d.size, pct: d.pct, src: d.src, [key]: d[key], ...extra, error: `diag too long (${n})` };
+    const cut = [];
+    for (const k of DIAG_CUT) {
+      if (!(k in d)) continue;
+      delete d[k];
+      cut.push(k);
+      const c = { ...d, cut };
+      if (JSON.stringify(c).length <= DIAG_TOTAL) return c;
+    }
+    return { px: d.px, size: d.size, pct: d.pct, src: d.src, pos: d.pos, [key]: d[key], ...extra, error: `diag too long (${n})` };
   });
 }
 
