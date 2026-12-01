@@ -85,7 +85,7 @@ func vertical(b *buffer.Buffer, req Request, line int) Result {
 // displayVertical は、gj（forward が true）と gk を返す（FR-157）。回数の見た目の行だけ下（上）へ動く。
 //
 // 行を折り返して描かないとき（req.Screen が nil か Wrap が false）は、j と k と同じく行単位で動く（Vim 9.1 の nv_down の 'nowrap' の扱い）。
-// 折り返して描くときは、Neovim 0.12.5 の nv_screengo（src/nvim/normal.c）をそのまま写した。列は req.Columns の列で、
+// 折り返して描くときは、Neovim 0.12.5 の nv_screengo（src/nvim/normal.c）に沿って移動する。列は req.Columns の列で、
 // 呼び出し側は折り返すとき、見た目の n 番目の行の左の端を n × Width とする数え方を渡す（ScreenLines の doc）。W は sl.Width() である。
 //
 //   - 望みの列が行末（WantEOL。$ の後）なら、望みの列をカーソルの見た目の行の右の端の列にする。そうでなければ、行の最後の見た目の行の
@@ -113,89 +113,73 @@ func displayVertical(forward bool) MotionFunc {
 			}
 			return up(b, req)
 		}
-		cols := req.columns()
-		w1 := max(sl.Width(), 1)
-		w2 := w1
-		line := req.Cursor.Line
-		s := b.Line(line)
-		// linelen は、行の最後の文字の次の列（Vim の linetabsize）で、行を移ったときだけ数え直す（数えるのは行の長さに比例する）。
-		linelen := cols.Column(line, s, len(s))
-		// limit は、行の最後の見た目の行の右の端の次の列である。
-		limit := func(linelen int) int {
-			if linelen > w1 {
-				return ((linelen-w1-1)/w2+1)*w2 + w1
-			}
-			return w1
-		}
-		atend := req.Want == WantEOL
-		want := req.Want
-		if atend {
-			want = w1 - 1
-			if vc := cols.Column(line, s, req.Cursor.Byte); vc > want {
-				want += ((vc-want-1)/w2 + 1) * w2
-			}
-		} else {
-			want = min(want, limit(linelen)-1)
-		}
-		moved := 0
-		for range req.count1() {
-			if forward {
-				if want+w2 < limit(linelen) {
-					want += w2
-				} else {
-					if line+1 >= b.LineCount() {
-						break
-					}
-					line++
-					s = b.Line(line)
-					want %= w2
-					if want >= w1 {
-						want -= w2
-					}
-					linelen = cols.Column(line, s, len(s))
-				}
-			} else {
-				if want >= w1 {
-					want -= w2
-				} else {
-					if line == 0 {
-						break
-					}
-					line--
-					s = b.Line(line)
-					linelen = cols.Column(line, s, len(s))
-					if linelen > w1 {
-						want += ((linelen-w1-1)/w2 + 1) * w2
-					}
-				}
-			}
-			moved++
-		}
-		if moved == 0 {
+		width := max(sl.Width(), 1)
+		line, want, moved := moveDisplayLines(b, req, width, forward)
+		if !moved {
 			return Result{}, ErrNoTarget
 		}
-		p := buffer.Position{Line: line, Byte: cols.ByteAt(line, s, max(want, 0))}
-		var right bool
-		if want < w1 {
-			right = want > w1/2
-		} else {
-			right = (want-w1)%w2 > w2/2
+		pos := displayPosition(req, line, b.Line(line), width, want)
+		if req.Want == WantEOL {
+			return Result{Pos: pos, Kind: Inclusive, Want: WantEOL}, nil
 		}
-		// 着いた文字の列は、望みの列が右半分のときだけ数える（数えるのは行の長さに比例する）。
-		if p.Byte > 0 && right {
-			vc := cols.Column(line, s, p.Byte)
-			if sbw := sl.BreakWidth(); vc > w1 && sbw > 0 {
-				vc -= sbw
-			}
-			if vc > want {
-				p.Byte = prevCell(s, p.Byte)
-			}
-		}
-		if atend {
-			return Result{Pos: p, Kind: Inclusive, Want: WantEOL}, nil
-		}
-		return Result{Pos: p, Kind: Exclusive, Want: want}, nil
+		return Result{Pos: pos, Kind: Exclusive, Want: want}, nil
 	}
+}
+
+// moveDisplayLines は、移動先の論理行と、その中の望みの表示列を返す。
+// 最後の折り返し行の左端は、論理行をまたぐたびに数え直す。
+func moveDisplayLines(b *buffer.Buffer, req Request, width int, forward bool) (line, want int, moved bool) {
+	cols := req.columns()
+	lastRowStart := func(line int) int {
+		text := b.Line(line)
+		length := cols.Column(line, text, len(text))
+		return max(length-1, 0) / width * width
+	}
+	line = req.Cursor.Line
+	last := lastRowStart(line)
+	want = min(req.Want, last+width-1)
+	if req.Want == WantEOL {
+		column := cols.Column(line, b.Line(line), req.Cursor.Byte)
+		want = column/width*width + width - 1
+	}
+	for range req.count1() {
+		switch {
+		case forward && want < last:
+			want += width
+		case !forward && want >= width:
+			want -= width
+		case forward && line+1 < b.LineCount():
+			line++
+			last = lastRowStart(line)
+			want %= width
+		case !forward && line > 0:
+			line--
+			last = lastRowStart(line)
+			want += last
+		default:
+			return line, want, moved
+		}
+		moved = true
+	}
+	return line, want, moved
+}
+
+// displayPosition は、望みの列をバイト位置に戻す。見た目の行の右半分では、
+// 折り返しで次の行へ送った文字に着いたら、その手前の文字に留まる。
+func displayPosition(req Request, line int, text string, width, want int) buffer.Position {
+	cols := req.columns()
+	p := buffer.Position{Line: line, Byte: cols.ByteAt(line, text, max(want, 0))}
+	if p.Byte == 0 || want%width <= width/2 {
+		return p
+	}
+	col := cols.Column(line, text, p.Byte)
+	if breakWidth := req.Screen.BreakWidth(); col > width && breakWidth > 0 {
+		col -= breakWidth
+	}
+	if col > want {
+		p.Byte = prevCell(text, p.Byte)
+	}
+	return p
 }
 
 // wordForward は、w（big が true なら W）を返す。
