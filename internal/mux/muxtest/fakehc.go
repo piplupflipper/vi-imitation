@@ -516,7 +516,41 @@ func withStore(dir string, f func(*store) error) error {
 	if b, err = json.Marshal(&s); err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0o600) //nolint:gosec // テストの一時ディレクトリのファイル
+	return writeStore(dir, path, b)
+}
+
+// EnvStall は、偽の hc の書き戻しの途中で止める印のファイルを渡す環境変数の名前である（#479。テストが書き戻しの途中で殺すため）。
+// 設定されていれば、偽の hc は、新しい状態を書き終える前にこのファイルを作り、stallMax の間止まる。
+const EnvStall = "FAKE_HC_STALL"
+
+// stallMax は、EnvStall で止まる長さの上限である（テストが殺し忘れても残らないため）。
+const stallMax = 10 * time.Second
+
+// writeStore は、状態 b を、一時ファイルに書いてから store.json（path）へ名前を替えて書き戻す。
+// 偽の hc は、呼び出し側の ctx の終わりで SIGKILL されることがある（mux.HerdrApp が、最初の 1 行を herdrAppWatchStart の間に出さない
+// hc events を止めるなど）。store.json を直に書き直すと、切り詰めた後、書き終える前に殺されたときに空か途中までのファイルが残り、
+// 次の呼び出しが「unexpected end of JSON input」で失敗していた（#479。CI の TestTerminalPopupHerdrApp の「hc label: unexpected end of JSON input」）。
+// 名前の替えは 1 回で済むので、殺されても store.json は前の状態か新しい状態のどちらかである。殺されて残った一時ファイルは読まない。
+func writeStore(dir, path string, b []byte) error {
+	f, err := os.CreateTemp(dir, "store-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err = f.Write(b); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp) //nolint:gosec // テストの一時ディレクトリに作ったファイル
+		return err
+	}
+	if err = f.Close(); err != nil {
+		_ = os.Remove(tmp) //nolint:gosec // テストの一時ディレクトリに作ったファイル
+		return err
+	}
+	if marker := os.Getenv(EnvStall); marker != "" {
+		_ = os.WriteFile(marker, nil, 0o600) //nolint:gosec // テストが渡した印のファイル
+		time.Sleep(stallMax)
+	}
+	return os.Rename(tmp, path) //nolint:gosec // テストの一時ディレクトリのファイル
 }
 
 // runHC は、偽の hc の 1 回の呼び出しである。label、get、ls、kill、run を受ける。

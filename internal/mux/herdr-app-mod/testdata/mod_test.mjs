@@ -1,8 +1,9 @@
 // herdr app の mod（../main.js）を、偽の herdr、gpui-kit、gpui-base の上で node で動かして確かめる（#465。PR #467 のレビューの推奨 1）。
 //
-// 使い方: node mod_test.mjs <main.js のパス> <一時ディレクトリ>
+// 使い方: node mod_test.mjs <main.js のパス> <一時ディレクトリ> [--list | --case <確かめの名前>]
 // 一時ディレクトリに main.js の写しと偽のモジュール（node_modules）を置いて読み込む。Go のテスト（internal/mux の
-// TestHerdrAppModNode）が、make check の go test から呼ぶ。失敗した確かめがあれば、その名前と理由を出して 1 で終わる。
+// TestHerdrAppModNode）が、make check の go test から、確かめごとに別の一時ディレクトリで並べて呼ぶ（CASES）。
+// 失敗した確かめがあれば、その名前と理由を出して 1 で終わる。
 //
 // 偽の herdr:
 //   - 別のマシン m1 を 1 つ持つ（machines()）。このコンピューター（on が null）の exec は誤りにする（hc が無い Windows に当たる）
@@ -57,6 +58,11 @@ function reset(opts = {}) {
     runDelay: opts.runDelay ?? {},
     hcMs: opts.hcMs ?? 0,
     traceMs: opts.traceMs ?? 0,
+    // checkMs は、記録の目印を確かめる sh（探索の始めの refreshTrace）に余計にかかる長さである（#479。最初の探索を遅らせる）。
+    checkMs: opts.checkMs ?? 0,
+    // inflight は、返っていない exec の数である（知らせを待つ sh を除く）。mod は、テストが静かになるのを待つ settle のために置く。
+    inflight: 0,
+    mod: null,
     // labelMs は、端末ごとの、hc label に余計にかかる長さである。
     labelMs: opts.labelMs ?? {},
     // eventDelay は、ラベルの変化から、待つ係（hc events の sh）がその変化の行を受け取るまでの長さである。
@@ -159,9 +165,19 @@ function fakeHC(args) {
   }
 }
 
-// exec は、偽の herdr の exec である。
+// exec は、偽の herdr の exec である。返っていない呼び出しを inflight に数える（知らせを待つ sh は数えない）。
 async function exec(cmd, args, opts = {}) {
   const gen = H;
+  if (cmd === "sh" && String(args[1]).includes("hc events")) return execOne(gen, cmd, args, opts);
+  gen.inflight++;
+  try {
+    return await execOne(gen, cmd, args, opts);
+  } finally {
+    gen.inflight--;
+  }
+}
+
+async function execOne(gen, cmd, args, opts) {
   const on = opts.on ?? null;
   const start = now();
   await sleep(ONE_WAY_MS);
@@ -194,6 +210,7 @@ async function exec(cmd, args, opts = {}) {
         if (!gen.alive) return new Promise(() => {});
       }
     } else if (script.includes("herdr-app-mod.debug ] && echo 1")) {
+      if (gen.checkMs > 0) await sleep(gen.checkMs);
       stdout = gen.traceOn ? "1\n" : "";
     } else if (script.includes("herdr-app-mod.log")) {
       gen.calls.push({ t: now(), start, on, args: ["trace-write"] });
@@ -296,8 +313,22 @@ async function setup() {
 
 let generation = 0;
 
-// start は、mod の新しい写し（モジュールも新しく読む）を、偽の cx で始める。file は、一時ディレクトリの中の mod のファイルの名前である。
-async function start(file = "main.js") {
+// settle は、mod m が静かになるまで待つ。静かとは、探索が終わり、探索を起こす印（woken）が残っておらず、hc と sh の呼び出しが無く、
+// 知らせを使えるなら知らせの待ちを始めた状態である。limit ms で false を返す（確かめの側で、結果が無いことなどとして落ちる）。
+// 依頼を書く前に、固定の長さ（300 ms など）を待って静かになったとみなすと、CI の負荷で最初の探索が遅れたときに、探索の呼び出しが
+// 依頼の呼び出しの列に混ざる（#479。CI の caseNoScanWhileWoken が、遅れた最初の探索の hc ls を数えて落ちた）。
+async function settle(m = H.mod, limit = 5000) {
+  const deadline = Date.now() + limit;
+  while (Date.now() < deadline) {
+    if (m.lastPoll > 0 && !m.busy && m.woken <= m.lastPoll && H.inflight === 0 && (!H.events || H.watchers.length > 0)) return true;
+    await sleep(2);
+  }
+  return false;
+}
+
+// start は、mod の新しい写し（モジュールも新しく読む）を、偽の cx で始め、最初の探索を終えて静かになるまで待つ（settle）。
+// file は、一時ディレクトリの中の mod のファイルの名前である。opts.settle が false なら待たない。
+async function start(file = "main.js", opts = {}) {
   generation++;
   const url = `${pathToFileURL(join(tmp, file)).href}?g=${generation}`;
   const { default: Mod } = await import(url);
@@ -316,6 +347,8 @@ async function start(file = "main.js") {
     notify() {},
   };
   m.init({}, cx);
+  H.mod = m;
+  if (opts.settle !== false) await settle(m);
   return m;
 }
 
@@ -357,15 +390,16 @@ function check(name, ok, why) {
 
 // 1. 知らせのラベルで依頼を処理する間に、探索の hc ls と hc get を打たない（PR #467 のレビューの必須 1）。
 //    依頼の処理（focus の pane.focus）を 200 ms にして、50 ms の刻みの探索が並べば必ず挟まるようにする。
+//    最初の探索を終えて静かになってから（start の settle）依頼を書く。静かな間の探索は 2 秒ごと。
+//    数えるのは、依頼を書いた後に始めた呼び出しである（書く前に始めた探索の hc ls は、依頼を知りえない）。
 async function caseNoScanWhileWoken() {
   reset({ runDelay: { "pane.focus": 200 } });
   await start();
-  await sleep(300); // 最初の探索を終え、待ちを始める。静かな間の探索は 2 秒ごと
   const t0 = ask("t1", "a1", { op: "focus", terminal: "t3" });
   const t1 = await waitReply("t1", "a1", 3000);
   check("wake: 結果が返る", t1 !== null, "3 秒待っても結果が無い");
   if (t1 === null) return;
-  const scans = hcCalls(t0, t1, (a) => a[0] === "ls" || a[0] === "get");
+  const scans = hcCalls(t0, t1, (a) => a[0] === "ls" || a[0] === "get").filter((c) => c.start >= t0);
   check(
     "wake: 引き受けから結果までに hc ls と hc get を打たない",
     scans.length === 0,
@@ -378,12 +412,36 @@ async function caseNoScanWhileWoken() {
   check("wake: 終わった後に印とラベルが残らない", Object.keys(left).length === 0, JSON.stringify(left));
 }
 
+// 1b. 読み込んだ直後の最初の探索の途中に知らせの依頼が届いても、引き受けから結果までに探索の hc ls と hc get を打たない（#479）。
+//     最初の探索を、記録の目印を確かめる sh（探索の始め）に 300 ms かけて遅らせ、その間に依頼を書く（CI の負荷で最初の探索が遅れた場面）。
+//     依頼の処理（pane.focus）を 600 ms にして、遅れた探索の続きが処理の間に来るようにする。
+//     main.js が最後に終えた探索の時刻を 0 から数えていたときは、最初の探索を切り上げない探索（forced）と扱い、処理の間に hc ls を打った。
+async function caseNoScanWhileWokenFirstScan() {
+  reset({ runDelay: { "pane.focus": 600 }, checkMs: 300 });
+  await start("main.js", { settle: false });
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline && H.watchers.length === 0) await sleep(2);
+  check("first: 最初の探索の途中に知らせの待ちを始める", H.watchers.length > 0 && H.mod.busy, `待ち ${H.watchers.length}、探索 ${H.mod.busy}`);
+  ask("t1", "a1", { op: "focus", terminal: "t3" });
+  const t1 = await waitReply("t1", "a1", 3000);
+  check("first: 結果が返る", t1 !== null, "3 秒待っても結果が無い");
+  if (t1 === null) return;
+  const claim = claimsOf("a1")[0];
+  const scans = claim ? hcCalls(claim.start, t1, (a) => a[0] === "ls" || a[0] === "get").filter((c) => c.start >= claim.start) : [];
+  check("first: 引き受けから結果までに、最初の探索の hc ls と hc get を打たない", claim && scans.length === 0, `引き受け ${JSON.stringify(claim)}、打った: ${JSON.stringify(scans)}`);
+  check("first: 引き受けは 1 回", claimsOf("a1").length === 1, `${claimsOf("a1").length} 回`);
+  // 切り上げた最初の探索は、処理の後にやり直す。
+  const from = now();
+  const until = Date.now() + 3000;
+  while (Date.now() < until && hcCalls(from, now(), (a) => a[0] === "ls").length === 0) await sleep(5);
+  check("first: 処理の後に探索をやり直す", hcCalls(from, now(), (a) => a[0] === "ls").length > 0, "3 秒待っても探索が無い");
+}
+
 // 2. 依頼を処理している間に同じ端末へ書かれた次の依頼を、印を消して見落とさない（PR #467 のレビューの必須 2）。
 //    本体の付け直し（1 秒ごと）は真似ないので、見落とせば結果は返らない。
 async function caseNextRequestWhileServing() {
   reset({ runDelay: { "pane.focus": 400 } });
   await start();
-  await sleep(300);
   ask("t1", "a1", { op: "focus", terminal: "t3" });
   await sleep(200); // a1 の pane.focus の途中
   const tb = ask("t1", "b1", { op: "hello" });
@@ -411,7 +469,6 @@ async function caseNextRequestWhileServing() {
 async function caseRemarkForOthers() {
   reset({ runDelay: { "pane.focus": 400 } });
   await start();
-  await sleep(300);
   ask("t1", "a1", { op: "focus", terminal: "t3" });
   await sleep(200);
   setLabels("t1", [`${REQ}b1=${JSON.stringify({ id: "b1", op: "hello" })}`, `${CLAIM}b1=other`]);
@@ -429,7 +486,6 @@ async function caseRemarkForOthers() {
 async function caseTraceContext() {
   reset({ traceOn: true, runDelay: { "pane.focus": 800 } });
   await start();
-  await sleep(300);
   ask("t2", "a2", { op: "focus", terminal: "t3" });
   await sleep(100);
   ask("t1", "b1", { op: "focus", terminal: "t3" });
@@ -458,7 +514,6 @@ async function caseTraceContext() {
 async function caseScanFallback() {
   reset({ events: false });
   await start();
-  await sleep(300);
   const t0 = ask("t1", "a1", { op: "hello" });
   const t1 = await waitReply("t1", "a1", 3500);
   check("scan: 知らせが無くても探索で結果が返る", t1 !== null, "3.5 秒待っても結果が無い");
@@ -471,7 +526,6 @@ async function caseScanFallback() {
 async function caseScanNotStarved() {
   reset();
   await start();
-  await sleep(300);
   let tb = null;
   const writer = (async () => {
     for (let i = 0; i < 12; i++) {
@@ -498,7 +552,6 @@ async function caseScanNotStarved() {
 async function caseServeRoundsLimit() {
   reset();
   await start();
-  await sleep(300);
   H.chain = { term: "t1", prefix: "c", next: 1, last: 12 };
   ask("t1", "c0", { op: "hello" });
   await sleep(30);
@@ -535,7 +588,6 @@ function overlayTerminal(c) {
 async function casePopupShow() {
   reset();
   await start();
-  await sleep(300);
   const t0 = ask("t1", "p1", { op: "popup_show", terminal: "m1/t9", width: 90, height: 80 });
   const t1 = await waitReply("t1", "p1", 3000);
   check("show: 結果が返る", t1 !== null, "3 秒待っても結果が無い");
@@ -569,7 +621,6 @@ async function casePopupShow() {
 async function casePopupShowGone() {
   reset({ gone: ["t9"] });
   await start();
-  await sleep(300);
   const t0 = ask("t1", "p1", { op: "popup_show", terminal: "t9" });
   const t1 = await waitReply("t1", "p1", 3000);
   const body = H.bodies.get("p1");
@@ -590,7 +641,6 @@ async function casePopupShowGone() {
 async function casePopupShowPaths() {
   reset({ events: false });
   await start();
-  await sleep(300);
   ask("t1", "p1", { op: "popup_show", terminal: "t9" });
   const t1 = await waitReply("t1", "p1", 3500);
   check("paths: 探索で処理する", t1 !== null && !H.bodies.get("p1")?.error, JSON.stringify(H.bodies.get("p1")));
@@ -599,7 +649,6 @@ async function casePopupShowPaths() {
 
   reset({ runDelay: { "pane.focus": 400 } });
   await start();
-  await sleep(300);
   ask("t1", "a1", { op: "focus", terminal: "t3" });
   await sleep(200); // a1 の pane.focus の途中に書く
   ask("t1", "p1", { op: "popup_show", terminal: "t9" });
@@ -627,7 +676,6 @@ async function casePopupShowPaths() {
 async function casePopupShowOldMod() {
   reset();
   await start();
-  await sleep(300);
   ask("t1", "h1", { op: "hello" });
   await waitReply("t1", "h1", 3000);
   const ops = H.bodies.get("h1")?.ops ?? [];
@@ -635,7 +683,6 @@ async function casePopupShowOldMod() {
 
   reset();
   await start("main_old.js");
-  await sleep(300);
   ask("t1", "h1", { op: "hello" });
   await waitReply("t1", "h1", 3000);
   const oldOps = H.bodies.get("h1")?.ops ?? [];
@@ -659,8 +706,7 @@ function claimsOf(id) {
 async function caseClaimNotBehindScan() {
   const hcMs = 80;
   reset({ hcMs });
-  await start();
-  await sleep(600); // 最初の探索を終え、待ちを始める。次の探索は 2 秒ごと
+  await start(); // 最初の探索を終え、待ちを始める。次の探索は 2 秒ごと
   const from = now();
   const deadline = Date.now() + 4000;
   let ls = null;
@@ -694,7 +740,6 @@ async function caseForcedScanSkipsServing() {
   const hcMs = 80;
   reset({ hcMs });
   const m = await start();
-  await sleep(600);
   m.lastFull = 0;
   const from = now();
   const deadline = Date.now() + 4000;
@@ -721,7 +766,6 @@ async function caseIdleWhileEvents() {
   const pendingLs = (from, to) => hcCalls(from, to, (a) => a[0] === "ls" && a[3] === `${PENDING}=1`);
   reset();
   await start();
-  await sleep(300);
   ask("t1", "a1", { op: "hello" });
   const t1 = await waitReply("t1", "a1", 3000);
   check("idle: 結果が返る", t1 !== null, "3 秒待っても結果が無い");
@@ -733,7 +777,6 @@ async function caseIdleWhileEvents() {
 
   reset({ events: false });
   await start();
-  await sleep(300);
   ask("t1", "a1", { op: "hello" });
   const t2 = await waitReply("t1", "a1", 3500);
   check("idle: 待てなくても探索で結果が返る", t2 !== null, "3.5 秒待っても結果が無い");
@@ -749,7 +792,6 @@ async function caseTraceFlushNotWaited() {
   const hcMs = 80;
   reset({ traceOn: true, traceMs: 100, hcMs });
   await start();
-  await sleep(600);
   ask("t1", "a1", { op: "hello" });
   const r1 = await waitReply("t1", "a1", 3000);
   check("flush: 前の依頼の結果が返る", r1 !== null, "3 秒待っても結果が無い");
@@ -784,7 +826,6 @@ async function caseTraceFlushNotWaited() {
 async function casePopupShowScanRace() {
   reset({ labelMs: { t9: 700 } });
   const m = await start();
-  await sleep(300);
   m.lastFull = 0;
   const t0 = ask("t1", "p1", { op: "popup_show", terminal: "t9" });
   const t1 = await waitReply("t1", "p1", 3000);
@@ -806,7 +847,6 @@ async function caseLateWakeWhileScanClaims() {
   const hcMs = 80;
   reset({ hcMs, eventDelay: 0 });
   await start();
-  await sleep(600);
   for (const [i, delay] of [220, 260, 300].entries()) {
     H.eventDelay = delay;
     const from = now();
@@ -841,7 +881,7 @@ async function endWindow(term) {
   const deadline = Date.now() + 3000;
   while (Date.now() < deadline && H.overlays.size > 0) await sleep(10);
   // 窓を閉じた探索の残り（hc ls）と記録の書き出しを終えてから、次の依頼を書く（次の依頼の呼び出しの列に混ぜない）。
-  await sleep(400);
+  await settle();
   return H.overlays.size === 0;
 }
 
@@ -876,7 +916,6 @@ async function caseDiag() {
   ]) {
     reset({ traceOn: true, window, sizes: { t1: { cols: 238, rows: 68 }, t2: { cols: 116, rows: 68 }, t9: { cols: 116, rows: 30 } } });
     await start();
-    await sleep(300);
     const first = await showOnce("p1", "t9");
     check(`diag ${what}: 最初の窓は 960 × 600`, first && first.spec?.width === 960 && first.spec?.height === 600, JSON.stringify(first?.spec));
     check(`diag ${what}: 材料のために hc を足さない`, first && inOrder(first.names), JSON.stringify(first?.names));
@@ -932,7 +971,6 @@ async function caseDiagThrows() {
   ]) {
     reset({ sizes: { t1: { cols: 238, rows: 68 }, t9: { cols: 116, rows: 30 } } });
     await start();
-    await sleep(300);
     const normal = H.panes;
     H.panes = [item, ...normal.slice(1)];
     const r = await showOnce("p1", "t9");
@@ -947,7 +985,6 @@ async function caseDiagThrows() {
 async function caseDiagLabelTooLong() {
   reset({ labelMax: 200, sizes: { t1: { cols: 238, rows: 68 }, t9: { cols: 116, rows: 30 } } });
   await start();
-  await sleep(300);
   const t0 = ask("t1", "p1", { op: "popup_show", terminal: "m1/t9", width: 90, height: 80 });
   const t1 = await waitReply("t1", "p1", 3000);
   const body = H.bodies.get("p1");
@@ -985,13 +1022,12 @@ async function sizeScene(panes, sizes, before, times) {
   H.panes = panes;
   H.focused = { pane: panes[0].pane, terminal: panes[0].terminal, tab: panes[0].tab };
   await start();
-  await sleep(600);
   for (const [i, term] of before.entries()) {
     ask(term, `h${i}`, { op: "hello" });
     await waitReply(term, `h${i}`, 3000);
   }
   // 処理の後の 1 回の探索（hc ls と hc get）を終えてから開く（窓を出すまでの呼び出しの列に混ぜない）。
-  await sleep(600);
+  await settle();
   const out = [];
   for (let i = 0; i < times; i++) out.push(await showFrom("t1", `s${i}`, "t9"));
   return out;
@@ -1079,7 +1115,6 @@ async function caseSizeImplausible() {
   reset({ sizes: { t1: { cols: 238, rows: 68 }, t9: { cols: 200, rows: 120 } } });
   H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
   await start();
-  await sleep(300);
   const rs = [];
   for (let i = 0; i < 2; i++) rs.push(await showFrom("t1", `i${i}`, "t9"));
   check(
@@ -1100,7 +1135,6 @@ async function caseSizeScreenShrunk() {
     { pane: "p3", terminal: "m1/t3", tab: "tab2" },
   ];
   await start();
-  await sleep(600);
   const learn = await showFrom("t3", "a0", "t9"); // 1 桁と 1 行を覚える
   check("shrunk: 1 桁と 1 行を覚える", learn?.body?.diag?.learn === "learned", JSON.stringify(learn?.body?.diag));
   ask("t1", "h1", { op: "hello" });
@@ -1141,7 +1175,6 @@ async function caseSizeCellChanges() {
   const t1 = { pane: "p1", terminal: "m1/t1", tab: "tab1" };
   H.panes = [t1];
   await start();
-  await sleep(600);
   const rows = [];
   const open = async (label, id) => {
     const r = await showFrom("t1", id, "t9");
@@ -1196,7 +1229,6 @@ async function caseSizeRemembered() {
   const t4 = { pane: "p4", terminal: "m1/t4", tab: "tab1" };
   H.panes = [t1];
   await start();
-  await sleep(600);
   await showFrom("t1", "r0", "t9"); // 1 桁と 1 行を覚える
   const full = await showFrom("t1", "r1", "t9");
   check("remember: 全画面は 1772 × 1040", px(full) === "1772x1040", JSON.stringify(full?.body?.diag?.size));
@@ -1235,7 +1267,6 @@ async function caseSizeTruncated() {
   const t1 = { pane: "p1", terminal: "m1/t1", tab: "tab1" };
   H.panes = [t1];
   await start();
-  await sleep(600);
   await showFrom("t1", "u0", "t9");
   const full = await showFrom("t1", "u1", "t9");
   check("truncated: 全画面は 1772 × 1040", px(full) === "1772x1040", JSON.stringify(full?.body?.diag?.size));
@@ -1271,7 +1302,6 @@ async function caseSizeNarrowed() {
     const t1 = { pane: "p1", terminal: "m1/t1", tab: "tab1" };
     H.panes = [t1];
     await start();
-    await sleep(600);
     const rows = [];
     const open = async (label, id) => {
       const r = await showFrom("t1", id, "t9");
@@ -1305,20 +1335,22 @@ async function caseSizeNarrowed() {
 //     116 × 30 になる。全画面（238 × 68）から 5 回、左右に割ったタブ（116 × 68 と 121 × 68。どちらも vi-imitation）から 3 回開く。
 //     測りが 2 つそろって式を求め直す（fitted）のは 2 回目の窓なので、全画面の 3 回目から大きさが変わらないこと、左右の 3 回が同じこと、
 //     3 回目からの窓が偽のタブの領域（238 × 1 桁、68 × 1 行）を超えないこと、測り直し（probe）と unstable にならないことを見る。
-async function casePadVariants() {
-  for (const [name, cp] of [
-    ["余白 0", { w: 8.27, h: 19.1, padW: 0, padH: 0 }],
-    ["既定", { ...CELL }],
-    ["横 100", { w: 7.4, h: 19, padW: 100, padH: 4 }],
-    ["縦 60", { w: 8, h: 17, padW: 32, padH: 60 }],
-    ["横 148", { w: 7, h: 19, padW: 148, padH: 4 }],
-    ["縦 85", { w: 8, h: 16, padW: 32, padH: 85 }],
-  ]) {
+//     組ごとに別の確かめ（casePadVariants/<組の番号>）にして、並べて流せるようにする（#479）。
+const PAD_VARIANTS = [
+  ["余白 0", { w: 8.27, h: 19.1, padW: 0, padH: 0 }],
+  ["既定", { ...CELL }],
+  ["横 100", { w: 7.4, h: 19, padW: 100, padH: 4 }],
+  ["縦 60", { w: 8, h: 17, padW: 32, padH: 60 }],
+  ["横 148", { w: 7, h: 19, padW: 148, padH: 4 }],
+  ["縦 85", { w: 8, h: 16, padW: 32, padH: 85 }],
+];
+
+async function casePadVariants(variants = PAD_VARIANTS) {
+  for (const [name, cp] of variants) {
     reset({ cellPx: cp, sizes: { t1: { cols: 238, rows: 68 }, t2: { cols: 121, rows: 68 } }, hcMs: SIZE_HC_MS, window: NOMAX });
     const t1 = { pane: "p1", terminal: "m1/t1", tab: "tab1" };
     H.panes = [t1];
     await start();
-    await sleep(600);
     const rs = [];
     for (let i = 0; i < 5; i++) rs.push(await showFrom("t1", `v${i}`, "t9"));
     H.panes = [t1, { pane: "p2", terminal: "m1/t2", tab: "tab1" }];
@@ -1352,7 +1384,6 @@ async function caseSizeUnstable() {
   const t1 = { pane: "p1", terminal: "m1/t1", tab: "tab1" };
   H.panes = [t1];
   await start();
-  await sleep(600);
   await showFrom("t1", "x0", "t9");
   await showFrom("t1", "x1", "t9");
   H.panes = [t1, { pane: "p4", terminal: "m1/t4", tab: "tab1" }, { pane: "p5", terminal: "m1/t5", tab: "tab1" }];
@@ -1376,7 +1407,6 @@ async function caseSizeFit() {
   reset({ cellPx: CELL, sizes: { t1: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS });
   H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
   await start();
-  await sleep(600);
   await showFrom("t1", "f0", "t9");
   const r = await showFrom("t1", "f1", "t9", { w: 100, h: 100 });
   const size = r?.body?.diag?.size;
@@ -1392,7 +1422,6 @@ async function caseRefreshNotBlocking() {
     { pane: "p2", terminal: "m1/t2", tab: "tab1" },
   ];
   await start();
-  await sleep(600);
   const t0 = ask("t1", "q1", { op: "popup_show", terminal: "m1/t9", width: 90, height: 80 });
   const r1 = await waitReply("t1", "q1", 3000);
   check("refresh: 結果が返る", r1 !== null, "3 秒待っても結果が無い");
@@ -1505,7 +1534,6 @@ async function casePosCentered() {
   reset({ cellPx: CELL, sizes: { t1: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS });
   H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
   await start();
-  await sleep(600);
   const base = [];
   for (let i = 0; i < 3; i++) base.push(await showFrom("t1", `b${i}`, "t9"));
   check("pos 基準: layout() が null なら at を渡さない", base.every((r) => r?.spec && r.spec.at === undefined && r.body.diag?.pos?.why === "layout-shape"), JSON.stringify(base.map((r) => r?.body?.diag?.pos)));
@@ -1523,7 +1551,6 @@ async function casePosCentered() {
     H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
     const m = await start();
     const n = bandSize(m, geo.bandW, 22);
-    await sleep(600);
     const rs = [];
     for (let i = 0; i < 3; i++) rs.push(await showFrom("t1", `c${i}`, "t9"));
     const tag = `pos ${name}`;
@@ -1548,8 +1575,12 @@ async function casePosCentered() {
     check(`${tag}: herdr app の窓の外へ出ない`, rest.every((r) => inWindow(r, geo)), `${JSON.stringify(rest.map((r) => r.spec.at))}、窓 ${geo.W}x${geo.H}`);
     check(`${tag}: 同じ状態なら同じ位置`, JSON.stringify(rest[0].spec.at) === JSON.stringify(rest[1].spec.at) && px(rest[0]) === px(rest[1]), JSON.stringify(rest.map((r) => r.spec.at)));
     check(`${tag}: 呼び出しは 4 つのまま`, rs.every((r) => inOrder(r.names)), JSON.stringify(rs.map((r) => r.names)));
+    // at を決める 2 回目と 3 回目の短い方を、基準の 2 回目と 3 回目の短い方と比べる。at を決めるために hc を打てば、どの回も 1 往復
+    // （120 ms）伸びる。1 回ずつ比べると、負荷で 1 回だけ遅れた回（2026-12-01 に、手元の CPU の負荷の下で 10 回に 1 回、171 ms と基準の
+    // 144 ms）で落ちる（#479）。
     const ms = rs.map((r) => r.openMs);
-    check(`${tag}: 窓を出すまでの長さが、at を決めないときより伸びない`, ms.every((v, i) => v - baseMs[i] < ONE_WAY_MS), `${JSON.stringify(ms)} ms（基準 ${JSON.stringify(baseMs)} ms）`);
+    const fast = (a) => Math.min(...a.slice(1));
+    check(`${tag}: 窓を出すまでの長さが、at を決めないときより伸びない`, fast(ms) - fast(baseMs) < ONE_WAY_MS, `${JSON.stringify(ms)} ms（基準 ${JSON.stringify(baseMs)} ms）`);
     const d = rest[0].body.diag;
     check(
       `${tag}: 材料に at、木の要約、帯の大きさ、zoom が入る`,
@@ -1576,7 +1607,6 @@ async function casePosEstimateAndProbe() {
   reset({ cellPx: CELL, sizes: { t1: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS, layout: () => appLayout(o) });
   H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
   await start();
-  await sleep(600);
   await showFrom("t1", "e0", "t9");
   const r = await showFrom("t1", "e1", "t9");
   const pos = r?.body?.diag?.pos;
@@ -1591,7 +1621,6 @@ async function casePosEstimateAndProbe() {
   reset({ cellPx: CELL, sizes: { t1: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS, layout: () => appLayout(oL) });
   H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
   await start();
-  await sleep(600);
   await showFrom("t1", "l0", "t9");
   const rl = await showFrom("t1", "l1", "t9");
   check("pos 見積もり: 左のサイドバーで帯が無ければ渡さない（est-margin）", rl?.spec && rl.spec.at === undefined && rl.body.diag?.pos?.why === "est-margin", JSON.stringify(rl?.body?.diag?.pos));
@@ -1602,7 +1631,6 @@ async function casePosEstimateAndProbe() {
   H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
   const m1 = await start();
   bandSize(m1, "wide", Number.NaN);
-  await sleep(600);
   await showFrom("t1", "n0", "t9");
   const nb = await showFrom("t1", "n1", "t9");
   check(
@@ -1618,7 +1646,6 @@ async function casePosEstimateAndProbe() {
   H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
   const m = await start();
   bandSize(m, geo2.bandW, 22);
-  await sleep(600);
   await showFrom("t1", "q0", "t9");
   await showFrom("t1", "q1", "t9");
   H.cellPx = { w: 6, h: 14, padW: CELL.padW, padH: CELL.padH };
@@ -1691,7 +1718,6 @@ async function casePosDiagCut() {
   H.focused = { pane: "p1", terminal: "m1/t1", tab: "tab1", ...big };
   const m = await start();
   bandSize(m, appGeo().bandW, 22);
-  await sleep(600);
   await showFrom("t1", "d0", "t9");
   const r = await showFrom("t1", "d1", "t9");
   const d = r?.body?.diag;
@@ -1720,7 +1746,6 @@ async function casePosStale() {
     H.panes = [t1];
     const m = await start();
     bandSize(m, 2144, 22);
-    await sleep(600);
     const a1 = [await showFrom("t1", "a0", "t9"), await showFrom("t1", "a1", "t9")];
     check(`pos stale A ${band}: サイドバーを隠した全画面で窓の外へ出ない`, a1.every((r) => fits(r, 2144, 30 + 1292 + bh)), JSON.stringify(a1.map((r) => [r?.spec?.at, px(r)])));
     hidden = false;
@@ -1749,7 +1774,6 @@ async function casePosStale() {
       const W = cols * CELL.w + sideW;
       const mb = await start();
       bandSize(mb, W, 22);
-      await sleep(600);
       const rs = [];
       for (let i = 0; i < 3; i++) rs.push(await showFrom("t1", `b${i}`, "t9"));
       check(
@@ -1780,7 +1804,6 @@ async function casePosLayoutParts() {
     H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
     const m = await start();
     bandSize(m, geo.bandW, 22 * zoom);
-    await sleep(600);
     await showFrom("t1", "g0", "t9");
     const r = await showFrom("t1", "g1", "t9");
     const pos = r?.body?.diag?.pos;
@@ -1803,7 +1826,6 @@ async function casePosClampRight() {
   H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
   const m = await start();
   bandSize(m, geo.bandW, 22);
-  await sleep(600);
   await showFrom("t1", "k0", "t9");
   const r = await showFrom("t1", "k1", "t9");
   check(
@@ -1825,7 +1847,6 @@ async function casePosSplitMemory() {
   H.panes = [t1];
   const m = await start();
   bandSize(m, geo.bandW, 22);
-  await sleep(600);
   await showFrom("t1", "s0", "t9");
   await showFrom("t1", "s1", "t9");
   H.panes = [t1, { pane: "p4", terminal: "m1/t4", tab: "tab1" }];
@@ -1855,9 +1876,13 @@ async function casePosSplitMemory() {
   );
 }
 
-await setup();
-for (const c of [
+// CASES は、確かめの名前と関数の一覧である。Go のテスト（TestHerdrAppModNode）は、--list で名前を読み、--case で 1 つずつ別の node で
+// 並べて流す（#479。確かめはほぼ偽の herdr の待ちで、2026-12-01 の手元の計測では、全体の 277 秒のうち CPU を使ったのは約 2 秒だった）。
+// 確かめは、それぞれ reset から始め、ほかの確かめの状態に頼らない。場面を足すときは、関数を書いてここに足す。
+// 1 つの関数が場面を並べて長くなる（10 秒を超える）なら、場面ごとに分けて足す（casePadVariants のように、場面を引数で渡す）。
+const CASES = [
   caseNoScanWhileWoken,
+  caseNoScanWhileWokenFirstScan,
   caseNextRequestWhileServing,
   caseRemarkForOthers,
   caseTraceContext,
@@ -1886,7 +1911,7 @@ for (const c of [
   caseSizeNarrowed,
   caseSizeFit,
   caseRefreshNotBlocking,
-  casePadVariants,
+  ...PAD_VARIANTS.map((v, i) => Object.defineProperty(() => casePadVariants([v]), "name", { value: `casePadVariants-${i}` })),
   caseSizeUnstable,
   casePosCentered,
   casePosEstimateAndProbe,
@@ -1896,8 +1921,24 @@ for (const c of [
   casePosLayoutParts,
   casePosClampRight,
   casePosSplitMemory,
-]) {
-  // 環境変数 MOD_TEST_ONLY があれば、名前にその文字列を含む確かめだけを流す（手元で一部を流し直すため）。
+];
+
+// 3 つ目からの引数: --list なら確かめの名前を 1 行に 1 つ出して終わる。--case <名前> なら、その名前の確かめだけを流す。
+// どちらも無ければ、すべてを順に流す。環境変数 MOD_TEST_ONLY があれば、名前にその文字列を含む確かめだけを流す（手元で一部を流し直すため）。
+const rest = process.argv.slice(4);
+if (rest[0] === "--list") {
+  for (const c of CASES) console.log(c.name);
+  process.exit(0);
+}
+const only = rest[0] === "--case" ? rest[1] : null;
+if (only !== null && !CASES.some((c) => c.name === only)) {
+  console.error(`no case ${only}`);
+  process.exit(2);
+}
+
+await setup();
+for (const c of CASES) {
+  if (only !== null && c.name !== only) continue;
   if (process.env.MOD_TEST_ONLY && !c.name.includes(process.env.MOD_TEST_ONLY)) continue;
   try {
     await c();
