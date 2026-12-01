@@ -40,6 +40,31 @@ func TestGoldenPopup(t *testing.T) {
 	}))
 }
 
+// 残りの行数は画面に描くが、その行へのクリックを本文にも背後のバッファにも渡さない。
+func TestPopupNoteHit(t *testing.T) {
+	r := &Renderer{Width: 24, Height: 6}
+	fl := textFloat("one\ntwo\nthree\nfour\nfive\nsix")
+	fl.Title, fl.Fill = "items", true
+	s := r.Render(&Frame{Text: buffer.New(strings.Repeat("background\n", 6)), Float: fl})
+	rows := strings.Split(s.Grid.String(), "\n")
+	for row, want := range []struct {
+		text string
+		area HitArea
+	}{
+		{"items", HitNone},
+		{"one", HitFloat},
+		{"two", HitFloat},
+		{"（残り 4 行）", HitNone},
+	} {
+		if got := strings.TrimSpace(rows[row]); got != want.text {
+			t.Errorf("row %d = %q, want %q", row, got, want.text)
+		}
+		if got := r.HitTest(row, 1, HitNone); got.Area != want.area {
+			t.Errorf("HitTest(%d, 1) = %+v, want area %v", row, got, want.area)
+		}
+	}
+}
+
 // Center なら、カーソルの位置に依らず、バッファの表示領域の縦と横の中央に置く（中央のポップアップ。FR-67 の client が無いとき）。
 //
 // req: FR-68
