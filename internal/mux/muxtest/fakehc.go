@@ -539,18 +539,18 @@ func writeStore(dir, path string, b []byte) error {
 	tmp := f.Name()
 	if _, err = f.Write(b); err != nil {
 		_ = f.Close()
-		_ = os.Remove(tmp)
+		_ = os.Remove(tmp) //nolint:gosec // テストの一時ディレクトリに作ったファイル
 		return err
 	}
 	if err = f.Close(); err != nil {
-		_ = os.Remove(tmp)
+		_ = os.Remove(tmp) //nolint:gosec // テストの一時ディレクトリに作ったファイル
 		return err
 	}
 	if marker := os.Getenv(EnvStall); marker != "" {
-		_ = os.WriteFile(marker, nil, 0o600)
+		_ = os.WriteFile(marker, nil, 0o600) //nolint:gosec // テストが渡した印のファイル
 		time.Sleep(stallMax)
 	}
-	return os.Rename(tmp, path)
+	return os.Rename(tmp, path) //nolint:gosec // テストの一時ディレクトリのファイル
 }
 
 // runHC は、偽の hc の 1 回の呼び出しである。label、get、ls、kill、run を受ける。
