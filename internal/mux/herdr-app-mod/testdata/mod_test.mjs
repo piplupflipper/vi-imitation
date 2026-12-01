@@ -1575,8 +1575,12 @@ async function casePosCentered() {
     check(`${tag}: herdr app の窓の外へ出ない`, rest.every((r) => inWindow(r, geo)), `${JSON.stringify(rest.map((r) => r.spec.at))}、窓 ${geo.W}x${geo.H}`);
     check(`${tag}: 同じ状態なら同じ位置`, JSON.stringify(rest[0].spec.at) === JSON.stringify(rest[1].spec.at) && px(rest[0]) === px(rest[1]), JSON.stringify(rest.map((r) => r.spec.at)));
     check(`${tag}: 呼び出しは 4 つのまま`, rs.every((r) => inOrder(r.names)), JSON.stringify(rs.map((r) => r.names)));
+    // at を決める 2 回目と 3 回目の短い方を、基準の 2 回目と 3 回目の短い方と比べる。at を決めるために hc を打てば、どの回も 1 往復
+    // （120 ms）伸びる。1 回ずつ比べると、負荷で 1 回だけ遅れた回（2026-12-01 に、手元の CPU の負荷の下で 10 回に 1 回、171 ms と基準の
+    // 144 ms）で落ちる（#479）。
     const ms = rs.map((r) => r.openMs);
-    check(`${tag}: 窓を出すまでの長さが、at を決めないときより伸びない`, ms.every((v, i) => v - baseMs[i] < ONE_WAY_MS), `${JSON.stringify(ms)} ms（基準 ${JSON.stringify(baseMs)} ms）`);
+    const fast = (a) => Math.min(...a.slice(1));
+    check(`${tag}: 窓を出すまでの長さが、at を決めないときより伸びない`, fast(ms) - fast(baseMs) < ONE_WAY_MS, `${JSON.stringify(ms)} ms（基準 ${JSON.stringify(baseMs)} ms）`);
     const d = rest[0].body.diag;
     check(
       `${tag}: 材料に at、木の要約、帯の大きさ、zoom が入る`,
