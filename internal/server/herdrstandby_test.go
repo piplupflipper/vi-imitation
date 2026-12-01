@@ -554,7 +554,7 @@ func TestWarmPopupHerdrAppClosedWhileOpening(t *testing.T) {
 	w.showErr = "popup closed while opening"
 	hc.ServeMod(t, w.handle)
 	startStandbyClients(t, hc, w)
-	c, _, srv, _ := startHerdrAppServerAt(t)
+	c, screens, srv, _ := startHerdrAppServerAt(t)
 	waitPopupReady(t, srv)
 	waitStandby(t, srv, "t100")
 	sendKeys(t, c, ":h K<CR>")
@@ -563,6 +563,21 @@ func TestWarmPopupHerdrAppClosedWhileOpening(t *testing.T) {
 	}
 	waitFirstKilled(t, hc)
 	waitStandby(t, srv, "t101")
+	// 部品は閉じ、編集の client の画面の中にも描かない（PR #485 のレビューの推奨 1。client を部品から外すと、部品が残って
+	// PopupAwaitTimeout の後に画面の中に描かれる）。
+	var last string
+	deadline := time.After(time.Second)
+	for done := false; !done; {
+		select {
+		case s := <-screens:
+			last = s
+		case <-deadline:
+			done = true
+		}
+	}
+	if strings.Contains(last, "[ヘルプ]") {
+		t.Errorf("閉じた窓の部品が、編集の client の画面の中に残った:\n%s", last)
+	}
 	w.mu.Lock()
 	w.showErr = ""
 	w.mu.Unlock()
