@@ -87,21 +87,53 @@ const TICK_MS = 50;
 // sh が外から終わらされても（herdr app を閉じた、SSH が切れた、exec の取り消し。HUP、TERM、INT）、hc events と一時ファイルを残さない
 // （PR #453 の再レビューの必須 1）。trap の EXIT で片付け、シグナルでは exit して EXIT の片付けを走らせる。
 // sh が KILL で終わったときに備えて、timeout があれば hc events を WAKE_WAIT_S 秒と少しで終わらせる。
+//
+// $2 が 2 なら、先回りの待ち（#476。wakeLoop が、知らせで依頼を処理し始めるときに、次の待ちとして先に始めるもの）として動く。
+// 結果を書いてから待ちを掛け直すまでに書かれた依頼は変化の行に出ないので、処理の間に次の待ちを始めておき、結果の後の依頼を変化の行で
+// 受ける（偽の hc の 80〜160 ms で、結果の 0〜30 ms 後の依頼の引き受けが、処理の後の探索の hc ls と hc get を待って 270〜470 ms 遅れていた）。
+// 先回りの待ちは、自分の引き受けと結果の hc label の変化で戻らないように、引き受けられていない依頼を持つ変化の行（依頼のラベル
+// vi-imitation.req.<番号> があり、同じ番号の引き受けの印 vi-imitation.claim.<番号> が無い依頼を持つ行）だけで戻る。
+// 変化の行がラベル（"labels":）を持たない形なら、どの行でも戻る（今までの待ちと同じ）。
+// 最初の行（今の様子）は、次の 3 つに分ける（hc events --label の最初の行の形は確かめていないため。PR #484 のレビューの必須 1）。
+//   - "terminals":[]: 端末が無い。変化の行を待つ
+//   - "terminals": と "labels": を持つ: 引き受けられていない依頼を持てば 3 とその行を出して終わる（先回りの待ちが今の様子を出す前に結果が
+//     書かれた場合）。持たなければ変化の行を待つ
+//   - それ以外（ラベルが無い、形が違う）: 4 を出してすぐ終わる。wakeLoop は今までどおり処理の後に探索を起こし、そのマシンでは先回りをやめる
+// 先回りの待ちでは、最後の行に最初の行を出す（mod の記録に形の要約を書くため）。
 const WAKE_WAIT_S = 25;
+// WAKE_FRESH は、行 $1 が、ラベルを持たないか、引き受けられていない依頼を持つかを返す sh の関数である（WAKE_SCRIPT の先回りの待ち）。
+const WAKE_FRESH =
+  // 依頼ごとに、その番号の引き受けの印が無いかを見る（依頼の数と印の数で比べると、依頼の無い印だけが残った端末で、その後の依頼を
+  // すべて読み流した。PR #484 の再レビューの必須 1）。処理している依頼（スクリプトの $3 の空白区切りの番号。own に写す）は数えない
+  // （結果を書く前の今の様子に、自分の依頼が引き受けられていない依頼として出るため）。
+  `fresh() { case "$1" in *'"labels":'*) ;; *) return 0;; esac; x=$1; q='"vi-imitation.req.'; ` +
+  `while :; do case "$x" in *"$q"*) ;; *) return 1;; esac; x=\${x#*"$q"}; id=\${x%%'"'*}; ` +
+  `case " $own " in *" $id "*) continue;; esac; case "$1" in *"\\"vi-imitation.claim.$id\\""*) ;; *) return 0;; esac; done; }; ` +
+  `shape() { case "$1" in *'"terminals":[]'*|*'"terminals": []'*) k=e;; *'"terminals":'*'"labels":'*) k=l;; *) k=u;; esac; }; `;
 const WAKE_SCRIPT =
   // 一時ディレクトリの名前は、KILL で残ったときに何が作ったかが分かるように vi-imitation- で始める（PR #453 の再レビューの推奨 3）。
   `umask 077; p=; d=$(mktemp -d "\${TMPDIR:-/tmp}/vi-imitation-herdr-app-wake.XXXXXX") || exit 1; f="$d/e"; ` +
   `trap 'if [ -n "$p" ]; then kill "$p" 2>/dev/null; fi; rm -rf "$d"' EXIT; trap 'exit 1' HUP TERM INT; ` +
+  WAKE_FRESH +
+  `own="$3"; ` +
   `if command -v timeout >/dev/null 2>&1 && mkfifo "$f" 2>/dev/null; then ` +
   `timeout ${WAKE_WAIT_S} hc events --json --label "$1" > "$f" 2>/dev/null & p=$!; exec 3< "$f"; ` +
   `IFS= read -r a <&3 || { echo 2; exit 0; }; ` +
-  `if IFS= read -r b <&3; then echo 1; printf '%s\\n' "$b"; exit 0; fi; ` +
+  `if [ "$2" = 2 ]; then shape "$a"; ` +
+  `if [ "$k" = u ]; then echo 4; echo; printf '%s\\n' "$a"; exit 0; fi; ` +
+  `if [ "$k" = l ] && fresh "$a"; then echo 3; printf '%s\\n' "$a" "$a"; exit 0; fi; ` +
+  `while IFS= read -r b <&3; do if fresh "$b"; then echo 1; printf '%s\\n' "$b" "$a"; exit 0; fi; done; ` +
+  `elif IFS= read -r b <&3; then echo 1; printf '%s\\n' "$b"; exit 0; fi; ` +
   `wait "$p"; s=$?; p=; if [ "$s" = 124 ]; then echo 0; else echo 2; fi; exit 0; fi; ` +
   `t=; if command -v timeout >/dev/null 2>&1; then t="timeout ${WAKE_WAIT_S + 5}"; fi; ` +
-  `$t hc events --json --label "$1" > "$f" 2>/dev/null & p=$!; r=0; i=0; ` +
-  `while [ "$i" -lt ${WAKE_WAIT_S * 20} ]; do ` +
-  `[ "$(wc -l < "$f")" -ge 2 ] && { r=1; break; }; kill -0 "$p" 2>/dev/null || { r=2; break; }; sleep 0.05; i=$((i+1)); done; ` +
-  `echo "$r"; if [ "$r" = 1 ]; then sed -n 2p "$f"; fi`;
+  `$t hc events --json --label "$1" > "$f" 2>/dev/null & p=$!; r=0; i=0; j=2; k=; a=; b=; ` +
+  `while [ "$i" -lt ${WAKE_WAIT_S * 20} ]; do l=$(wc -l < "$f"); ` +
+  `if [ "$2" != 2 ]; then [ "$l" -ge 2 ] && { r=1; b=$(sed -n 2p "$f"); break; }; ` +
+  `else if [ -z "$k" ] && [ "$l" -ge 1 ]; then a=$(sed -n 1p "$f"); shape "$a"; ` +
+  `if [ "$k" = u ]; then r=4; break; fi; if [ "$k" = l ] && fresh "$a"; then r=3; b=$a; break; fi; fi; ` +
+  `while [ -n "$k" ] && [ "$j" -le "$l" ]; do b=$(sed -n "\${j}p" "$f"); j=$((j+1)); if fresh "$b"; then r=1; break 2; fi; done; fi; ` +
+  `kill -0 "$p" 2>/dev/null || { r=2; break; }; sleep 0.05; i=$((i+1)); done; ` +
+  `echo "$r"; if [ "$r" = 1 ] || [ "$r" = 3 ] || [ "$r" = 4 ]; then printf '%s\\n' "$b"; if [ "$2" = 2 ]; then printf '%s\\n' "$a"; fi; fi`;
 const WAKE_TIMEOUT_MS = (WAKE_WAIT_S + 15) * 1000;
 // WAKE_QUICK_MS より短い待ちが WAKE_QUICK_MAX 回を超えて続いたら、待つのをやめて退く。
 const WAKE_QUICK_MS = 200;
@@ -279,59 +311,109 @@ export default class ViImitation extends View {
   // 集合（inFlight）で行う。処理している間（serving）は、poll は探索を始めず、動いている探索は次の hc ls と hc get を打たずに切り上げる
   // （引き受けと結果の間に探索の 2 往復を挟まない。PR #467 のレビューの必須 1）。定期の探索の時刻はずらさない（ずらすと、同じ端末から
   // 間隔より短く依頼が続く間、取りこぼした別の端末の依頼と窓のコマンドの終わりを誰も拾わない。PR #467 の再レビューの必須）。
-  // 処理している間は待っていないので、その間に別の端末へ書かれた依頼は知らせに出ない。処理の後に探索を 1 回起こして拾う
-  // （#469 で、知らせで待てる間は探索の間隔を縮めなくしたため）。処理できない知らせ（依頼の無いラベル、処理の誤り）のときも探索を起こす。
+  // 処理している間は待っていないので、その間に別の端末へ書かれた依頼は知らせに出ない。処理できない知らせ（依頼の無いラベル、処理の誤り）の
+  // ときと、知らせで処理した後は、探索を起こして拾う。ただし先回りの待ち（下）で結果を書いたときは起こさない。
   // 記録の書き出し（flushTrace）は待たずに、すぐ次の待ちを始める（書き出しの往復を次の依頼の前に挟まない。#469）。
   // 待つたびに、結果と長さを調べるための記録に残す（kind が wake。オーナーの記録で、待ちが効いているかを見るため）。
   // 知らせで処理したら、待った長さ（waited_ms。知らせを受けてから処理を始めるまで）と処理の長さ（ms）の行（name が served）も書く。
+  //
+  // 先回りの待ち（#476）: 知らせで依頼を処理し始めるときに、次の待ちを WAKE_SCRIPT の $2=2 で先に始めておき、処理の後はそれを待つ。
+  // 結果を書いてから待ちを掛け直すまでに書かれた依頼（結果を読んだ本体がすぐ書く次の依頼）は、掛け直した待ちの変化の行に出ず、処理の後の
+  // 探索の hc ls と hc get を待っていた。先回りの待ちは、処理の間とその後に書かれた依頼を変化の行で受ける（hc events の変化の行の形は、
+  // 2026-11-30 にこのホストの hc 0.1.22 で確かめたもの）。先回りの待ちで結果を書いたときは、処理の後の探索を起こさない（起こすと、
+  // 先回りの待ちで気づいた依頼の処理と探索の hc ls が並ぶ）。
+  // 最初の行（今の様子）の形は確かめていないので、形が想定と違えば（4）、今までどおり処理の後に探索を起こし、このマシンでは先回りをやめる
+  // （想定と違う形で今までより遅くしない。PR #484 のレビューの必須 1）。記録の行に、最初の行の形の要約（first）を書く。
   async wakeLoop(on) {
     let quick = 0;
+    // ahead は、先回りの待ちを使うことを表す。next は、先回りで始めた次の待ちである。
+    let ahead = true;
+    let next = null;
+    // lastTerm は、直前に知らせで処理した端末（知らせの番地）である。
+    let lastTerm = null;
     for (;;) {
-      const started = Date.now();
-      let r = "";
-      let line = "";
-      try {
-        const out = await exec("sh", ["-c", WAKE_SCRIPT, "sh", `${PENDING}=1`], { on, timeout: WAKE_TIMEOUT_MS });
-        const lines = String(out.stdout ?? "").split("\n");
-        r = (lines[0] ?? "").trim();
-        line = (lines[1] ?? "").trim();
-      } catch (e) {
-        r = "";
-        line = errorText(e);
-      }
+      const pre = next !== null;
+      const w = await (next ?? this.wakeWait(on, false));
+      next = null;
+      // early は、先回りの待ちが、処理の終わりより前に戻ったときの結果である。
+      let early = null;
+      const { r, line, first, started } = w;
       const got = Date.now();
-      const ev = r === "1" ? labelsEvent(line) : null;
+      // 1 は変化の行、3 は引き受けられていない依頼を持つ最初の行（先回りの待ちだけ）、4 は形の違う最初の行（先回りの待ちだけ）である。
+      const ev = r === "1" ? labelsEvent(line) : r === "3" ? firstLineEvent(line, lastTerm, this, on) : null;
       const wcur = { on, id: null, op: "wake", from: null };
-      record(wcur, on, "wake", r || "fail", undefined, { ms: got - started, terminal: ev?.terminal ?? null }, r === "0" || r === "1" ? undefined : line, {
-        start: new Date(started).toISOString(),
-      });
-      if (r !== "0" && r !== "1") {
+      record(
+        wcur,
+        on,
+        "wake",
+        r || "fail",
+        undefined,
+        { ms: got - started, terminal: ev?.terminal ?? null, ahead: pre || undefined, first: pre ? firstShape(first) : undefined },
+        ["0", "1", "3", "4"].includes(r) ? undefined : line,
+        { start: new Date(started).toISOString() },
+      );
+      if (!["0", "1", "3", "4"].includes(r)) {
         flushSoon();
         return false;
       }
-      quick = got - started < WAKE_QUICK_MS ? quick + 1 : 0;
-      if (quick > WAKE_QUICK_MAX) return false;
-      if (r === "1") {
+      if (r === "4") ahead = false;
+      let wrote = false;
+      if (r !== "0") {
         this.activeAt.set(on, got);
         if (ev && ev.labels[PENDING] === "1" && Object.keys(ev.labels).some((k) => k.startsWith(REQ))) {
+          lastTerm = ev.terminal;
+          if (ahead) {
+            // 処理する依頼の番号を渡す（先回りの待ちが、自分の依頼を引き受けられていない依頼と数えない）。番号は英数字に限る（sh に渡すため）。
+            const own = Object.keys(ev.labels)
+              .filter((k) => k.startsWith(REQ))
+              .map((k) => k.slice(REQ.length))
+              .filter((id) => /^[A-Za-z0-9_-]+$/.test(id));
+            next = this.wakeWait(on, true, own);
+            next.then((v) => (early = v));
+          }
           const address = machineOf(on, ev.terminal)[1];
           const cur = { on, id: null, op: "wake", from: address };
           const t0 = Date.now();
           serving++;
           try {
-            await this.serveTerminal(on, address, ev.labels, cur);
+            wrote = await this.serveTerminal(on, address, ev.labels, cur);
           } catch (e) {
             // 探索で読み直す。
             this.status = `${ev.terminal}: ${errorText(e)}`;
           } finally {
             serving--;
           }
-          record(cur, on, "wake", "served", undefined, { waited_ms: t0 - got, ms: Date.now() - t0, terminal: ev.terminal }, undefined);
+          record(cur, on, "wake", "served", undefined, { waited_ms: t0 - got, ms: Date.now() - t0, terminal: ev.terminal, ahead: next !== null || undefined }, undefined);
           flushSoon();
         }
-        this.woken = Date.now();
+        // 先回りの待ちで結果を書いたとき（この待ちが結果を書いたかで決める。ほかの処理が書いた数で決めない）のほかは、探索を起こす。
+        // 先回りの待ちが処理の間に形の違う最初の行（4）で戻っていたら、今までと同じく、すぐ探索を起こす（次の回まで遅らせない）。
+        if (!(next !== null && wrote && early?.r !== "4")) this.woken = Date.now();
       }
-      if (!machineNames().includes(on)) return true;
+      // 結果を書いた待ちは、短くても数えない（依頼が続くのは hc events の不具合でない）。
+      quick = !wrote && got - started < WAKE_QUICK_MS ? quick + 1 : 0;
+      if (quick > WAKE_QUICK_MAX) {
+        if (next) await next;
+        return false;
+      }
+      if (!machineNames().includes(on)) {
+        if (next) await next;
+        return true;
+      }
+    }
+  }
+
+  // wakeWait は、マシン on で WAKE_SCRIPT を 1 回動かし、{ r（1 行目）, line（2 行目）, first（先回りの待ちの最初の行）, started } を返す。
+  // ahead なら先回りの待ち（$2=2）にし、処理している依頼の番号 own を $3 に渡す。投げない（動かせなければ r が空で、line に誤り）。
+  async wakeWait(on, ahead, own = []) {
+    const started = Date.now();
+    try {
+      const args = ["-c", WAKE_SCRIPT, "sh", `${PENDING}=1`, ahead ? "2" : "0", own.join(" ")];
+      const out = await exec("sh", args, { on, timeout: WAKE_TIMEOUT_MS });
+      const lines = String(out.stdout ?? "").split("\n");
+      return { r: (lines[0] ?? "").trim(), line: (lines[1] ?? "").trim(), first: ahead ? (lines[2] ?? "").trim() : "", started };
+    } catch (e) {
+      return { r: "", line: errorText(e), first: "", started };
     }
   }
 
@@ -479,6 +561,8 @@ export default class ViImitation extends View {
   async serveTerminal(on, address, preloaded, cur) {
     const term = `${on ?? ""}/${address}`;
     servingTerms.set(term, (servingTerms.get(term) ?? 0) + 1);
+    // wrote は、結果を 1 つでも書いたことを表す（戻り値。#476 の先回りの待ちが、探索を起こすかを決める）。
+    let wrote = false;
     try {
       let labels = preloaded ?? (await hcLabels(address, on, cur));
       // rest は、依頼を処理した後の端末のラベルである（結果を書いた hc label の戻り値。処理しなければ最初に読んだもの）。
@@ -486,10 +570,11 @@ export default class ViImitation extends View {
       let round = 0;
       for (; round < SERVE_ROUNDS; round++) {
         if (!(await this.serveRequests(on, address, labels, (l) => (rest = l), cur))) break;
+        wrote = true;
         labels = rest;
       }
       const reqs = Object.keys(rest).filter((k) => k.startsWith(REQ));
-      if (reqs.some((k) => inFlight.has(`${term}/${k.slice(REQ.length)}`))) return;
+      if (reqs.some((k) => inFlight.has(`${term}/${k.slice(REQ.length)}`))) return wrote;
       const left = reqs.length > 0;
       if (left && round === SERVE_ROUNDS) this.woken = Date.now();
       if (!left && rest[PENDING] !== undefined) {
@@ -497,6 +582,7 @@ export default class ViImitation extends View {
       } else if (left && rest[PENDING] === undefined) {
         await hcRun(["label", address, `${PENDING}=1`], on, cur);
       }
+      return wrote;
     } finally {
       const n = (servingTerms.get(term) ?? 1) - 1;
       if (n > 0) servingTerms.set(term, n);
@@ -527,7 +613,14 @@ export default class ViImitation extends View {
         if (again[CLAIM + id] !== this.nonce || !(key in again)) {
           // 引き受けに負けた（ほかの mod の印に書き替わった）か、本体が取り下げた。この依頼は二度と引き受けない。
           this.handled.add(mark);
-          setRest(again);
+          // 本体の取り下げ（依頼、結果、印を消す）が引き受けより先に着くと、自分の印だけが残る。残すと、印だけを持つ端末になるので消す
+          // （#476。PR #484 の再レビュー）。依頼の番号は本体のプロセスの ID と連番で、同じ番号で頼み直されることは無い
+          // （internal/mux の newHerdrAppID）。ほかの mod の印は、自分の印に書き替わっていなければ触らない。
+          if (again[CLAIM + id] === this.nonce && !(key in again)) {
+            setRest(await hcLabelSet(address, on, [`${CLAIM}${id}=`], cur).catch(() => again));
+          } else {
+            setRest(again);
+          }
           continue;
         }
         if (this.handled.size > 1000) this.handled.clear();
@@ -1882,6 +1975,49 @@ function labelsEvent(line) {
     // 変化の知らせでない。
   }
   return null;
+}
+
+// firstLineEvent は、先回りの待ちが返した最初の行（今の様子。{"terminals":[{"address":…,"labels":{…}}, …]}）line から、
+// 引き受けられる依頼（ほかの mod の印が無く、mod が処理していない依頼）を持つ端末を 1 つ選び、{ terminal, labels } を返す（#476）。
+// 直前に処理した端末 lastTerm より、ほかの端末を先にする（頼み続ける端末がほかの端末を待たせ続けない）。
+// 選べなければ（形が違う、ラベルが無い、引き受けられる依頼が無い）null を返す。wakeLoop はそのとき探索を起こす。
+function firstLineEvent(line, lastTerm, mod, on) {
+  let terms;
+  try {
+    terms = JSON.parse(line)?.terminals;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(terms)) return null;
+  const ready = [];
+  for (const t of terms) {
+    const labels = t?.labels;
+    if (typeof t?.address !== "string" || !labels || typeof labels !== "object" || labels[PENDING] !== "1") continue;
+    const [where, address] = machineOf(on, t.address);
+    const open = Object.keys(labels).some((k) => {
+      if (!k.startsWith(REQ)) return false;
+      const id = k.slice(REQ.length);
+      const owner = labels[CLAIM + id];
+      const mark = `${where ?? ""}/${address}/${id}`;
+      return (!owner || owner === mod.nonce) && !mod.handled.has(mark) && !inFlight.has(mark);
+    });
+    if (open) ready.push({ terminal: t.address, labels });
+  }
+  return ready.find((e) => e.terminal !== lastTerm) ?? ready[0] ?? null;
+}
+
+// firstShape は、先回りの待ちの最初の行 line の形の要約を返す（#476。本物の hc events の最初の行の形を、mod の記録で確かめるため）。
+// 端末の数（n）と、ラベルを持つ端末の数（labels）と、pending の印を持つ端末の数（pending）だけを書き、番地とラベルの値は書かない。
+function firstShape(line) {
+  if (!line) return { error: "none" };
+  try {
+    const terms = JSON.parse(line)?.terminals;
+    if (!Array.isArray(terms)) return { error: "no-terminals" };
+    const withLabels = terms.filter((t) => t?.labels && typeof t.labels === "object");
+    return { n: terms.length, labels: withLabels.length, pending: withLabels.filter((t) => t.labels[PENDING] === "1").length };
+  } catch {
+    return { error: "parse", len: line.length };
+  }
 }
 
 // machineOf は、マシン on の hc ls が返した番地 address を、[その端末のあるマシン, そのマシンでの番地] にする。

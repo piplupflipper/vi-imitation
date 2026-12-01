@@ -2,8 +2,11 @@ package mux
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +34,8 @@ const modTestCaseTimeout = 120 * time.Second
 // herdr app の窓の外へ出ず、同じ状態なら同じ位置で、窓が出るまでの長さが伸びないこと、測り直しの窓にも位置を渡すこと、layout() が投げる、
 // 形が違う、Promise を返す、伸びる兄弟がある、窓が herdr app の窓より大きいときは位置を渡さずに窓を開くこと、長い材料から先に外す項目）を足した。
 // #479 で、読み込んだ直後の最初の探索の途中に届いた知らせの依頼の処理の間にも、探索の hc ls を打たないことを足した。
+// #476 で、結果の直後に書いた依頼も探索を待たずに引き受けること（先回りの待ち）、hc events の最初の行がどの形でも、先回りの待ちを
+// 使わない基準の mod より引き受けが遅くならないこと、処理できない依頼の印が残っても待ちがすぐ戻り続けないことを足した。
 //
 // 確かめ（mod_test.mjs の CASES）ごとに、別の node と一時ディレクトリで、modTestParallel 個ずつ並べて流す（#479。1 つの node で
 // 順に流すと、CI で約 280 秒かかっていた）。確かめごとのサブテストになるので、-run TestHerdrAppModNode/<確かめの名前> で 1 つだけ流せる。
@@ -50,9 +55,9 @@ func TestHerdrAppModNode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("node mod_test.mjs --list = %v", err)
 	}
-	names := strings.Fields(string(list))
-	if len(names) == 0 {
-		t.Fatal("確かめが無い")
+	names, err := modTestNames(string(list))
+	if err != nil {
+		t.Fatal(err)
 	}
 	sem := make(chan struct{}, modTestParallel)
 	var wg sync.WaitGroup
@@ -65,6 +70,8 @@ func TestHerdrAppModNode(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), modTestCaseTimeout)
 				defer cancel()
 				cmd := exec.CommandContext(ctx, node, script, mod, t.TempDir(), "--case", name) //nolint:gosec // テストの道具を動かす
+				// 手元で一部を流すための MOD_TEST_ONLY を渡さない（残っていると、名前の合わない確かめが流れずに通る。PR #482 のレビューの推奨 2）。
+				cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "MOD_TEST_ONLY=") })
 				out, err := cmd.CombinedOutput()
 				t.Logf("%s", out)
 				if err != nil {
@@ -74,4 +81,41 @@ func TestHerdrAppModNode(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+// modTestNames は、mod_test.mjs の --list の出力 out を、確かめの名前の列にする（PR #482 のレビューの推奨 2）。
+// 空の行（名前の無い確かめ）、英数字と _ と - 以外を含む名前、重なった名前があるか、名前が 1 つも無ければ誤りを返す。
+// 誤りにしないと、その確かめはサブテストにならないか、同じ名前の確かめがまとめて流れ、確かめが流れないまま通る。
+func modTestNames(out string) ([]string, error) {
+	var names []string
+	seen := map[string]bool{}
+	for i, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+		valid := line != "" && strings.IndexFunc(line, func(r rune) bool {
+			return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_' && r != '-'
+		}) < 0
+		if !valid {
+			return nil, fmt.Errorf("mod_test.mjs --list の %d 行目 %q は確かめの名前でない", i+1, line)
+		}
+		if seen[line] {
+			return nil, fmt.Errorf("mod_test.mjs --list の確かめの名前 %q が重なっている", line)
+		}
+		seen[line] = true
+		names = append(names, line)
+	}
+	if len(names) == 0 {
+		return nil, errors.New("mod_test.mjs --list に確かめが無い")
+	}
+	return names, nil
+}
+
+// --list の名前の確かめ（PR #482 のレビューの推奨 2）。
+func TestModTestNames(t *testing.T) {
+	if got, err := modTestNames("caseA\ncase-b_2\n"); err != nil || !slices.Equal(got, []string{"caseA", "case-b_2"}) {
+		t.Errorf("modTestNames = %q, %v", got, err)
+	}
+	for _, out := range []string{"", "\n", "caseA\n\ncaseB\n", "caseA\ncaseA\n", "case A\n", "caseA\n\n"} {
+		if got, err := modTestNames(out); err == nil {
+			t.Errorf("modTestNames(%q) = %q, want 誤り", out, got)
+		}
+	}
 }
