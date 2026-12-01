@@ -232,8 +232,10 @@ export default class ViImitation extends View {
     this.status = "待機中";
     this.handled = new Set();
     this.lastPoll = 0;
-    // lastFull は、最後に切り上げずに終えた探索を始めた時刻である。
-    this.lastFull = 0;
+    // lastFull は、最後に切り上げずに終えた探索を始めた時刻である。読み込んだ時刻から数える（#479）。0 にすると、読み込んだ直後の
+    // 最初の探索が「最後に終えた探索から IDLE_POLL_MS を超えた」（forced）と扱われて切り上げず、その途中に届いた知らせの依頼の
+    // 引き受けと結果の間に、探索の hc ls を打っていた。
+    this.lastFull = Date.now();
     // activeAt は、マシンごとの、最後に依頼を見た時刻である（shortPoll）。
     this.activeAt = new Map();
     this.retryAt = new Map();
