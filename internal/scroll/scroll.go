@@ -126,6 +126,23 @@ func (v *View) checkTopOffset(cursor int) bool {
 	return n < so
 }
 
+// checkBotOffset は、カーソルが表示領域の下へ出たか、カーソルの下に余白の行数だけの見た目の行が無いかを返す。
+// bot は最後まで見える行の次の行、empty はその手前まで描いた後に空いた行数である（Botline）。
+func (v *View) checkBotOffset(cursor, bot, empty int) bool {
+	if cursor >= bot {
+		return true
+	}
+	so := v.so()
+	if cursor < bot-so {
+		return false
+	}
+	rows := empty
+	for line := cursor + 1; line < bot && rows < so; line++ {
+		rows += v.plines(line, true)
+	}
+	return rows < so
+}
+
 // Follow は、カーソル（行 cursor の、折り返した row 番目の見た目の行の、左の端から x 列目）が、余白を残して表示領域に入るように
 // 最初の行と Skip を決める。描画が描くたびに呼ぶ。Neovim の update_topline と、curs_columns の w_skipcol を決める部分を写した。
 //
@@ -145,58 +162,20 @@ func (v *View) Follow(cursor, row, x int) {
 	}
 	so := v.so()
 	oldTop := v.Top
-	checkBot := false
-	checkTop := false
-	if v.Top > 0 || v.Skip > 0 {
-		switch {
-		case cursor < v.Top:
-			checkTop = true
-		case v.checkTopOffset(cursor):
-			checkTop = true
-		case v.Skip > 0 && cursor == v.Top && v.hidden(row, x):
-			checkTop = true
-		}
-	}
-	if checkTop {
-		half := max(v.Height/2-1, 2)
-		if v.Top+so-cursor >= half {
-			v.CursorHalfway(cursor, false, false)
-		} else {
-			v.CursorTop(cursor, row, x, 1, false)
-			checkBot = true
-		}
+	checkTop := (v.Top > 0 || v.Skip > 0) && (cursor < v.Top || v.checkTopOffset(cursor) ||
+		(v.Skip > 0 && cursor == v.Top && v.hidden(row, x)))
+	if checkTop && v.Top+so-cursor >= max(v.Height/2-1, 2) {
+		v.CursorHalfway(cursor, false, false)
 	} else {
-		checkBot = true
-	}
-	if checkBot {
+		if checkTop {
+			v.CursorTop(cursor, row, x, 1, false)
+		}
 		bot, empty := v.Botline()
-		if bot < n {
-			if cursor < bot {
-				if cursor >= bot-so {
-					// カーソルの下に、余白の行数だけの見た目の行があるかを数える。
-					c := empty
-					h := 0
-					for l := cursor; l < bot; {
-						c += h
-						if c >= so {
-							break
-						}
-						l++
-						h = v.plines(l, true)
-					}
-					if c >= so {
-						checkBot = false
-					}
-				} else {
-					checkBot = false
-				}
-			}
-			if checkBot {
-				if cursor-bot+1+so <= v.Height+1 {
-					v.CursorBot(cursor, 1, false)
-				} else {
-					v.CursorHalfway(cursor, false, false)
-				}
+		if bot < n && v.checkBotOffset(cursor, bot, empty) {
+			if cursor-bot+1+so <= v.Height+1 {
+				v.CursorBot(cursor, 1, false)
+			} else {
+				v.CursorHalfway(cursor, false, false)
 			}
 		}
 	}
