@@ -306,6 +306,7 @@ func TestPreviewDelayAndClose(t *testing.T) {
 	ft.mu.Lock()
 	stopped, d := ft.stopped[1], ft.ds[2]
 	ft.mu.Unlock()
+	// 短い間の移動が 1 回だけでは押し続けに入らないので、previewDelay である（#491）。
 	if !stopped || d != previewDelay {
 		t.Errorf("timer for x2 stopped %v, delay %v", stopped, d)
 	}
