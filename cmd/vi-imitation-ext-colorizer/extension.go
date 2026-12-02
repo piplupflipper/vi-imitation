@@ -18,6 +18,16 @@ import (
 // これより古い本体は、Attr のある decoration/set の通知の全体を誤りとして捨てるので、送らない。
 const minAPIVersion = "0.19.0"
 
+// colorPriority は、色コードの範囲を重ねる順（ext.Decoration.Priority。#398。FR-353）である。
+// 構文の色（tree-sitter の拡張機能の既定の値 ext.DefaultDecorationPriority）より上に重ね、色コードの文字の色と背景を構文の色に上書きさせない。
+// 値は、オーナーの nvim の nvim-colorizer.lua（コミット 72a05f62c52241bc7441c820eb53946f92b2e6a4）の既定の
+// display.priority.default（Neovim 0.12.5 の vim.hl.priorities.diagnostics の 150）と同じにした。
+// 0.29.0 までの本体は読まずに捨てる（前と同じく拡張機能の ID の順で、tree-sitter の色が上に重なる）ので、版によらず付けて送る。
+const colorPriority = 150
+
+// colorPriorityPtr は、範囲の Priority に入れる colorPriority である。どの範囲も同じ値を指す（本体は読むだけにする）。
+var colorPriorityPtr = ext.DecorationPriority(colorPriority)
+
 // maxDecorationSetBytes は、1 回の decoration/set の本文の大きさの上限（仮）である。
 // tree-sitter の拡張機能の上限（基本設計 6.1。maxDecorationSetBytes）と同じ値にした。
 // 超えたら空の一覧を送り、message/show で 1 回だけ知らせる。色コードは疎なので、ふつうのファイルでは当たらない。
@@ -465,13 +475,17 @@ func (x *extension) sendLocked(id ext.BufferID, st *bufState) {
 }
 
 // decorationsLocked は、st の範囲の一覧を作る。x.mu を持って呼ぶ。数える行が無い（どの行も数えた）ときに呼ぶ。
+// 範囲は構文の色より上に重ねる（colorPriority）。
+//
+// req: FR-353
 func (x *extension) decorationsLocked(st *bufState) []ext.Decoration {
 	decs := make([]ext.Decoration, 0, st.total)
 	for line, l := range st.lines {
 		for _, sp := range l.spans {
 			decs = append(decs, ext.Decoration{
-				Range: ext.Range{Start: ext.Position{Line: line, Byte: sp.start}, End: ext.Position{Line: line, Byte: sp.end}},
-				Attr:  x.attrLocked(sp.rgb),
+				Range:    ext.Range{Start: ext.Position{Line: line, Byte: sp.start}, End: ext.Position{Line: line, Byte: sp.end}},
+				Attr:     x.attrLocked(sp.rgb),
+				Priority: colorPriorityPtr,
 			})
 		}
 	}

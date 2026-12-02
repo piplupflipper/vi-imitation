@@ -12,7 +12,7 @@ import (
 func init() {
 	Symbols["github.com/piplupflipper/vi-imitation/ext/ext"] = map[string]reflect.Value{
 		// function, constant and variable definitions
-		"APIVersion":                 reflect.ValueOf(constant.MakeFromLiteral("\"0.29.0\"", token.STRING, 0)),
+		"APIVersion":                 reflect.ValueOf(constant.MakeFromLiteral("\"0.30.0\"", token.STRING, 0)),
 		"ActivationCommand":          reflect.ValueOf(ext.ActivationCommand),
 		"ActivationFileType":         reflect.ValueOf(ext.ActivationFileType),
 		"ActivationMotion":           reflect.ValueOf(ext.ActivationMotion),
@@ -24,6 +24,8 @@ func init() {
 		"AppendConsoleHistory":       reflect.ValueOf(ext.AppendConsoleHistory),
 		"AppendViewText":             reflect.ValueOf(ext.AppendViewText),
 		"ConsoleHistoryMax":          reflect.ValueOf(constant.MakeFromLiteral("1000", token.INT, 0)),
+		"DecorationPriority":         reflect.ValueOf(ext.DecorationPriority),
+		"DefaultDecorationPriority":  reflect.ValueOf(constant.MakeFromLiteral("100", token.INT, 0)),
 		"EnvExtensionDir":            reflect.ValueOf(constant.MakeFromLiteral("\"VI_IMITATION_EXTENSION_DIR\"", token.STRING, 0)),
 		"EnvMCPSocket":               reflect.ValueOf(constant.MakeFromLiteral("\"VI_IMITATION_MCP_SOCKET\"", token.STRING, 0)),
 		"EnvSocketFDs":               reflect.ValueOf(constant.MakeFromLiteral("\"VI_IMITATION_SOCKET_FDS\"", token.STRING, 0)),
@@ -42,6 +44,7 @@ func init() {
 		"ListRegisters":              reflect.ValueOf(ext.ListRegisters),
 		"ListTabs":                   reflect.ValueOf(ext.ListTabs),
 		"MaxBandLines":               reflect.ValueOf(constant.MakeFromLiteral("64", token.INT, 0)),
+		"MaxDecorationPriority":      reflect.ValueOf(constant.MakeFromLiteral("65535", token.INT, 0)),
 		"MessageError":               reflect.ValueOf(ext.MessageError),
 		"MessageInfo":                reflect.ValueOf(ext.MessageInfo),
 		"MessageWarning":             reflect.ValueOf(ext.MessageWarning),

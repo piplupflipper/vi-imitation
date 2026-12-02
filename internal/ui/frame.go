@@ -68,7 +68,15 @@ type Highlight struct {
 	// 値でなくポインターにしたのは、数十万の範囲を NewDecorationsSeq に流すときに、1 つの範囲の写しを大きくしないためである
 	// （値にすると 10 万行の JSON の一覧で表づくりが約 1.6 倍遅くなった）。同じ色の範囲は同じ値を指してよく、描画は読むだけにする。
 	Attr *Attr
+	// Priority は、構文の色の範囲（Decorations）どうしを重ねる順である（ext.Decoration.Priority。#398。FR-352）。
+	// 大きいものほど上に重ね、同じ値なら列の後のものほど上に重ねる。0 から MaxPriority までに詰める。
+	// どの値でも、構文の色の順（layers.go の表）の中に収まり、文字の表記の色、診断、検索の一致、範囲の色、選択より下に描く。
+	// Frame.Highlights の範囲では読まない。
+	Priority int
 }
+
+// MaxPriority は、Highlight.Priority の最大の値（ext.MaxDecorationPriority と同じ）である。
+const MaxPriority = 65535
 
 // Severity は、診断の重要度である。値は diagnostic/set の severity と同じ文字列である（基本設計 6.7）。
 type Severity string

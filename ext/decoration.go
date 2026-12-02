@@ -31,6 +31,11 @@ import (
 // 名前と色のオブジェクトである（名前は省いてよい）。0.18.0 までの本体は文字列でない項目を読めず、通知の全体を誤りとして捨てる。
 //
 //	{"buffer":1,"version":3,"styles":["keyword",{"style":"comment","attr":{"fg":"#8b80a8"}},{"attr":{"bg":"#ff0000"}}],"data":[...]}
+//
+// 範囲を重ねる順（Decoration.Priority。#398）も styles の項目に持ち、省いていなければ（0 を含めて）オブジェクトの priority に書く。
+// 0.19.0 から 0.29.0 までの本体は、オブジェクトの知らない項目 priority を読まずに捨てる。
+//
+//	{"buffer":1,"version":3,"styles":[{"attr":{"fg":"#000000","bg":"#ffffff"},"priority":150}],"data":[...]}
 const decorationFields = 5
 
 // decorationSetWire は、decoration/set の params の JSON の形である。
@@ -85,18 +90,24 @@ func IsHexColor(s string) bool {
 	return true
 }
 
-// styleEntry は、decoration/set の styles の 1 つの項目（色の種類の名前と、直に付ける色）である。
-// Attr が nil なら JSON では名前の文字列にし、そうでなければ名前と色のオブジェクトにする。
+// styleEntry は、decoration/set の styles の 1 つの項目（色の種類の名前と、直に付ける色と、重ねる順）である。
+// Attr と Priority が nil なら JSON では名前の文字列にし、そうでなければオブジェクトにする。
 type styleEntry struct {
-	Style string
-	Attr  *TextAttr
+	Style    string
+	Attr     *TextAttr
+	Priority *int
 }
+
+// plain は、e が名前だけの項目（JSON で文字列にする項目）かを返す。
+func (e styleEntry) plain() bool { return e.Attr == nil && e.Priority == nil }
 
 // styleKey は、styleEntry を表の添字に引くための、比べられる形である。
 type styleKey struct {
-	style   string
-	attr    TextAttr
-	hasAttr bool
+	style       string
+	attr        TextAttr
+	hasAttr     bool
+	priority    int
+	hasPriority bool
 }
 
 func (e styleEntry) key() styleKey {
@@ -104,24 +115,64 @@ func (e styleEntry) key() styleKey {
 	if e.Attr != nil {
 		k.attr, k.hasAttr = *e.Attr, true
 	}
+	if e.Priority != nil {
+		k.priority, k.hasPriority = *e.Priority, true
+	}
 	return k
 }
 
 // styleEntryObject は、styleEntry のオブジェクトの形である。
+// priority は、省いたとき（nil）だけ書かず、0 は書く。
 type styleEntryObject struct {
-	Style string    `json:"style,omitempty"`
-	Attr  *TextAttr `json:"attr,omitempty"`
+	Style    string    `json:"style,omitempty"`
+	Attr     *TextAttr `json:"attr,omitempty"`
+	Priority *int      `json:"priority,omitempty"`
 }
 
-// MarshalJSON は、e を名前の文字列か、名前と色のオブジェクトにする。
+// checkPriority は、重ねる順 p が省かれているか、0 から MaxDecorationPriority までかを確かめる。
+//
+// req: FR-352
+func checkPriority(p *int) error {
+	if p != nil && (*p < 0 || *p > MaxDecorationPriority) {
+		return fmt.Errorf("priority %d is out of range [0, %d]", *p, MaxDecorationPriority)
+	}
+	return nil
+}
+
+// Validate は、decoration/set の params を本体が受け付けるかを確かめる。
+// 範囲の直の色が "#rrggbb" か空で、重ねる順が省かれているか 0 から MaxDecorationPriority までなら nil を返す。
+// 本体は、受け付けない通知の全体をログに残して捨て、前の一覧を残す。ext/server の SetDecorations は、送る前にこれで確かめる。
+// 範囲の位置は確かめない（範囲の順序と値に制約は無い。decorationFields の doc）。
+func (p *DecorationSetParams) Validate() error {
+	var last *TextAttr
+	for i := range p.Decorations {
+		d := &p.Decorations[i]
+		if err := checkPriority(d.Priority); err != nil {
+			return fmt.Errorf("decoration/set: decorations[%d]: %w", i, err)
+		}
+		// 同じ色の範囲は同じポインターを指すことが多いので、続いた同じ色は確かめ直さない。
+		if d.Attr != nil && d.Attr != last {
+			if err := d.Attr.Validate(); err != nil {
+				return fmt.Errorf("decoration/set: decorations[%d]: %w", i, err)
+			}
+			last = d.Attr
+		}
+	}
+	return nil
+}
+
+// MarshalJSON は、e を名前の文字列か、名前と色と重ねる順のオブジェクトにする。
 func (e styleEntry) MarshalJSON() ([]byte, error) {
-	if e.Attr == nil {
+	if e.plain() {
 		return json.Marshal(e.Style)
 	}
 	return json.Marshal(styleEntryObject(e))
 }
 
-// UnmarshalJSON は、名前の文字列か、名前と色のオブジェクトを読む。色が "#rrggbb" でなければ誤りにする。
+// UnmarshalJSON は、名前の文字列か、名前と色と重ねる順のオブジェクトを読む。
+// 色が "#rrggbb" でないか、重ねる順が 0 から MaxDecorationPriority までの整数でなければ誤りにする。
+//
+// req: FR-352
 func (e *styleEntry) UnmarshalJSON(b []byte) error {
 	if i := skipSpace(b, 0); i < len(b) && b[i] == '"' {
 		*e = styleEntry{}
@@ -135,6 +186,9 @@ func (e *styleEntry) UnmarshalJSON(b []byte) error {
 		if err := o.Attr.Validate(); err != nil {
 			return err
 		}
+	}
+	if err := checkPriority(o.Priority); err != nil {
+		return err
 	}
 	*e = styleEntry(o)
 	return nil
@@ -159,11 +213,13 @@ func (p DecorationSetParams) JSONSize() int {
 	return n
 }
 
-// styleEntry は、d の色の種類の名前と直に付ける色の組を返す。
-func (d Decoration) styleEntry() styleEntry { return styleEntry{Style: d.Style, Attr: d.Attr} }
+// styleEntry は、d の色の種類の名前と直に付ける色と重ねる順の組を返す。
+func (d Decoration) styleEntry() styleEntry {
+	return styleEntry{Style: d.Style, Attr: d.Attr, Priority: d.Priority}
+}
 
-// styleIndex は、色の種類の名前と直に付ける色の組から、styles の表の添字を引く対応である（styleTable）。
-// 直に付ける色の無い範囲（構文の色の範囲のほとんど）は、名前の文字列だけで引く。数十万の範囲を符号化するときに、
+// styleIndex は、色の種類の名前と直に付ける色と重ねる順の組から、styles の表の添字を引く対応である（styleTable）。
+// 直に付ける色が無く重ねる順が既定の範囲（構文の色の範囲のほとんど）は、名前の文字列だけで引く。数十万の範囲を符号化するときに、
 // 色の項目まで含めた組で引くと遅くなるためである。
 type styleIndex struct {
 	names map[string]int
@@ -172,18 +228,18 @@ type styleIndex struct {
 
 // of は、d の組の添字を返す。
 func (x styleIndex) of(d Decoration) int {
-	if d.Attr == nil {
+	if d.Attr == nil && d.Priority == nil {
 		return x.names[d.Style]
 	}
 	return x.attrs[d.styleEntry().key()]
 }
 
-// styleTable は、decs に現れる色の種類の名前と直に付ける色の組を、初めて現れた順に並べた表と、組から添字への対応を返す。
+// styleTable は、decs に現れる色の種類の名前と直に付ける色と重ねる順の組を、初めて現れた順に並べた表と、組から添字への対応を返す。
 func styleTable(decs []Decoration) (styleIndex, []styleEntry) {
 	index := styleIndex{names: map[string]int{}, attrs: map[styleKey]int{}}
 	styles := []styleEntry{}
 	for _, d := range decs {
-		if d.Attr == nil {
+		if d.Attr == nil && d.Priority == nil {
 			if _, ok := index.names[d.Style]; !ok {
 				index.names[d.Style] = len(styles)
 				styles = append(styles, d.styleEntry())
@@ -295,7 +351,8 @@ func decodeDecoration(prev Position, v [decorationFields]int) Range {
 }
 
 // UnmarshalJSON は、decoration/set の JSON の形を読む。
-// data の長さが 5 の倍数でないか、style が styles の外を指すか、styles の色が "#rrggbb" でなければ誤りを返す。
+// data の長さが 5 の倍数でないか、style が styles の外を指すか、styles の色が "#rrggbb" でないか、
+// styles の重ねる順が 0 から MaxDecorationPriority までの整数でなければ誤りを返す。
 // data の項目が無いか null の通知と、前の形の項目 decorations を持つ通知も誤りにする。
 // 前の形の拡張機能の通知を空の一覧として受け取ると、本体はその拡張機能の色を黙って消すからである。空の一覧は "data":[] で送る。
 // 一覧が空なら、Decorations は nil ではなく長さ 0 のスライスにする。
@@ -326,7 +383,7 @@ func (p *DecorationSetParams) UnmarshalJSON(b []byte) error {
 		}
 		r := decodeDecoration(prev, v)
 		st := w.Styles[v[4]]
-		decs[i] = Decoration{Range: r, Style: st.Style, Attr: st.Attr}
+		decs[i] = Decoration{Range: r, Style: st.Style, Attr: st.Attr, Priority: st.Priority}
 		prev = r.Start
 	}
 	*p = DecorationSetParams{Buffer: w.Buffer, Version: w.Version, Decorations: decs}

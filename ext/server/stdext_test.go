@@ -238,6 +238,23 @@ func TestStdExtNotifications(t *testing.T) {
 	if err := s.SetGutter(ext.GutterSetParams{Buffer: 1, Highlights: []ext.GutterHighlight{{StartLine: 5, EndLine: 3}}}); err == nil {
 		t.Error("SetGutter with an invalid range succeeded")
 	}
+	// 範囲の外の重ねる順の decoration/set も送らずに誤りを返す（PR #511 のレビューの推奨 2）。0 と省いた値は区別して送る。
+	r := ext.Range{End: ext.Position{Byte: 1}}
+	for _, n := range []int{-1, ext.MaxDecorationPriority + 1, 70000} {
+		bad := ext.DecorationSetParams{Buffer: 1, Version: 2, Decorations: []ext.Decoration{{Range: r, Style: "a", Priority: ext.DecorationPriority(n)}}}
+		if err := s.SetDecorations(bad); err == nil {
+			t.Errorf("SetDecorations with priority %d succeeded", n)
+		}
+	}
+	decos := ext.DecorationSetParams{Buffer: 1, Version: 2, Decorations: []ext.Decoration{
+		{Range: r, Style: "a", Priority: ext.DecorationPriority(0)},
+		{Range: r, Style: "a"},
+		{Range: r, Style: "a", Priority: ext.DecorationPriority(ext.MaxDecorationPriority)},
+	}}
+	if err := s.SetDecorations(decos); err != nil {
+		t.Fatal(err)
+	}
+	checkNote(t, h.nextNote(t), ext.MethodDecorationSet, &ext.DecorationSetParams{}, &decos)
 	for _, f := range []func() error{
 		func() error { return s.SetDiagnostics(diag) },
 		func() error { return s.SetSigns(signs) },

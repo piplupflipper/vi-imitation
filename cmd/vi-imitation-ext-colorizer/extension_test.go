@@ -279,6 +279,27 @@ func TestModes(t *testing.T) {
 	}
 }
 
+// TestPriority は、色コードの範囲を、構文の色（既定の重ねる順）より上の重ねる順 150 で送ることを確かめる。
+// 重ねる順を読まない 0.29.0 の本体にも、同じ形で送る（本体は priority を読まずに捨てる）。
+//
+// req: FR-353
+func TestPriority(t *testing.T) {
+	for _, api := range []string{ext.APIVersion, "0.29.0"} {
+		x := newExtension()
+		h := connect(t, x, api, `{"fileTypes": ["css"]}`)
+		h.open(1, "css", "a { color: #ff0000; }\nb { color: yellow; }")
+		p := h.last()
+		if len(p.Decorations) != 2 {
+			t.Fatalf("%s: 一覧 = %s, want 2 つの範囲", api, rangesString(p))
+		}
+		for _, d := range p.Decorations {
+			if d.Priority == nil || *d.Priority != 150 || *d.Priority <= ext.DefaultDecorationPriority {
+				t.Errorf("%s: %+v の重ねる順 = %v, want 150", api, d.Range, d.Priority)
+			}
+		}
+	}
+}
+
 // TestOldHost は、範囲に直の色を付けられない古い本体には一覧を送らず、1 回だけ知らせることを確かめる。
 func TestOldHost(t *testing.T) {
 	x := newExtension()
