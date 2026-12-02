@@ -336,6 +336,25 @@ func TestRemoteClosesPopupHerdrApp(t *testing.T) {
 	}
 	waitScreenText(t, ch, "-remote で a.txt を開きました")
 	w.waitClosed(t, 1)
+
+	// 窓のコマンドが終わったら（runPopup が戻ったら）開いた層を忘れ、後の closeRunPopup は、開いていない窓に popup_close を送らない
+	// （PR #505 のレビューの推奨 2）。
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		if _, ok := srv.runPopups.Load("t7"); !ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("窓が閉じた後も、開いた層を覚えている")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err = srv.closeRunPopup("t7"); err != nil {
+		t.Fatal(err)
+	}
+	if got := servedOps(hc, "popup_close"); len(got) != 1 {
+		t.Errorf("窓が閉じた後の popup_close の依頼 = %+v, want 1 つのまま", got)
+	}
 }
 
 // herdr app の中で、mod がポップアップを知っていれば、中央のポップアップの部品（:h のヘルプ）は、mod の窓の中の部品の client に描く。

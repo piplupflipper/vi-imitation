@@ -244,9 +244,14 @@ func (e *Editor) attach(req attachRequest) {
 		req.done <- ErrSplitCanceled
 		return
 	}
-	if info.Remote && e.handOver(info) {
-		req.done <- ErrHandedOver
-		return
+	if info.Remote {
+		if handled, err := e.handOver(info); handled {
+			if err == nil {
+				err = ErrHandedOver
+			}
+			req.done <- err
+			return
+		}
 	}
 	c := e.newClientView(req.term, nil)
 	c.info = info
@@ -285,7 +290,7 @@ func (e *Editor) openClientFiles(stdin *string, files []string, readOnly bool, l
 	}
 	for _, f := range files {
 		abs := e.absPath(f)
-		if o := e.findPath(abs); o != nil && o.owner != nil && o.owner != e.view {
+		if o := e.findFile(abs); o != nil && o.owner != nil && o.owner != e.view {
 			e.message = infoMessage(fmt.Sprintf("%s は client %d のタブなので、このタブには開きません", e.bufferName(o), o.owner.info.ID))
 			continue
 		}
@@ -334,24 +339,32 @@ func startLine(bs *bufferState, line int) {
 // 呼び出し側は Remote でない client と同じく繋ぐ（Vim の --remote が、server が無いときに手元で編集するのと同じ。
 // ポップアップの中の git commit のメッセージのように、下の client が開いていないファイルは、ポップアップの中で編集し、終わるまで呼び出し側を待たせる）。
 //
-// 見せ方は FR-63（focusOwner）と同じで、その client が入力の途中でなければ、カーソルのあるタブをそのファイルにし（+{行番号} があればその行へ）、
-// 入力の途中ならタブを替えずにメッセージで知らせる。info のペインとその client のペインが違えば、そのペインへフォーカスを移す。
-// 同じなら、info は、その client のペインの上のポップアップ（:terminal.popup）の中で起動したので、そのポップアップを閉じ（Config.CloseRunPopup）、
-// 下の client を操作できるようにする。ポップアップの中のコマンド（lazygit など）も終わる。
+// ファイルの比べ方は FR-64 と同じく実体が同じファイルか（findFile。symlink のディレクトリから起動した client と、
+// symlink をたどったパスを渡す lazygit の組でも移る）である。
+//
+// 見せ方は、待つだけの client（FR-83）が開いたファイルと同じく、その client が入力の途中でも、カーソルのあるタブをそのファイルにし
+// （+{行番号} があればその行へ）、元のタブと開いたファイルのどちらもノーマルモードにする（enter。Vim 9.1 の --remote-wait-silent と同じ）。
+// ただし、問いを出している（server に 1 つの確認の問いと、その client の選択肢の問い）か、その client が端末を外部のコマンドへ渡している
+// （:! の実行中で、取り戻していない）なら、移れないので、その理由の誤りを返す（true と誤り）。このときはポップアップを閉じず、
+// 呼び出し側は理由を付けて -remote の client を終わらせる（ポップアップの中に理由が出る）。
+//
+// 移ったら、info のペインの上の :terminal.popup のポップアップを閉じ（Config.CloseRunPopup。開いていなければ何もしない）、
+// 見せた client を操作できるようにする。見せた client が info と別のペインなら、閉じた後にそのペインへフォーカスを移す（FR-63）。
+// tmux のポップアップは tmux の client の画面全体を覆うので、別のペインへ移るときも閉じる。ポップアップの中のコマンド（lazygit など）も終わる。
 //
 // req: FR-342
-func (e *Editor) handOver(info ClientInfo) bool {
+func (e *Editor) handOver(info ClientInfo) (bool, error) {
 	if len(info.Files) == 0 || info.Stdin != nil {
-		return false
+		return false, nil
 	}
 	var first *bufferState
 	for _, f := range info.Files {
 		if !filepath.IsAbs(f) {
 			f = filepath.Join(info.WorkDir, f) // client は絶対パスで送る。念のため client の作業ディレクトリで解く
 		}
-		bs := e.findPath(filepath.Clean(f))
+		bs := e.findFile(filepath.Clean(f))
 		if bs == nil || bs.owner == nil {
-			return false
+			return false, nil
 		}
 		if first == nil {
 			first = bs
@@ -359,42 +372,61 @@ func (e *Editor) handOver(info ClientInfo) bool {
 	}
 	o := first.owner
 	name := e.bufferName(first)
+	var blocked string
 	e.withView(o, func() {
-		if !e.viewIdle() {
-			// 入力の途中で、カーソルのタブも位置も替えない（FR-63 の focusOwner と同じ理由）。
-			e.message = infoMessage(fmt.Sprintf("-remote で %s を開こうとしました（入力の途中なのでタブは替えません）", name))
+		blocked = e.handOverBlocked(o)
+		if blocked != "" {
 			return
 		}
 		if e.cur != first {
 			e.enter(first)
+		} else {
+			first.state.SuspendMode() // 同じタブの入力の途中なら、ノーマルモードにしてから移る
 		}
 		startLine(first, info.Line)
 		e.message = infoMessage(fmt.Sprintf("-remote で %s を開きました", name))
 	})
+	if blocked != "" {
+		return true, fmt.Errorf("%s は client %d のタブですが、その client が%sなので移れません", name, o.info.ID, blocked)
+	}
 	e.focused = o
 	from, to := info.Pane, o.info.Pane
-	switch {
-	case from == "" || to == "":
-	case from == to:
-		if closeFn := e.cfg.CloseRunPopup; closeFn != nil {
-			log := e.log
-			go func() {
-				defer e.recoverPanic()
-				if err := closeFn(to); err != nil {
-					log.Warn("ポップアップを閉じられない", "pane", to, "err", err)
-				}
-			}()
-		}
-	case e.cfg.FocusPane != nil:
-		focus, log := e.cfg.FocusPane, e.log
+	closeFn, focus, log := e.cfg.CloseRunPopup, e.cfg.FocusPane, e.log
+	if from == to || to == "" {
+		focus = nil
+	}
+	if from == "" {
+		closeFn, focus = nil, nil
+	}
+	if closeFn != nil || focus != nil {
 		go func() {
 			defer e.recoverPanic()
-			if err := focus(from, to); err != nil {
-				log.Warn("ペインへフォーカスを移せない", "from", from, "pane", to, "err", err)
+			if closeFn != nil {
+				if err := closeFn(from); err != nil {
+					log.Warn("ポップアップを閉じられない", "pane", from, "err", err)
+				}
+			}
+			if focus != nil {
+				if err := focus(from, to); err != nil {
+					log.Warn("ペインへフォーカスを移せない", "from", from, "pane", to, "err", err)
+				}
 			}
 		}()
 	}
-	return true
+	return true, nil
+}
+
+// handOverBlocked は、読み込んでいる client o のカーソルのあるタブを、-remote（FR-342）のために替えられない理由を返す。替えられれば空を返す。
+func (e *Editor) handOverBlocked(o *clientView) string {
+	switch job := e.shell; {
+	case e.asking():
+		return "問いに答えている途中"
+	case e.activeChoice() != nil:
+		return "選択肢の問いに答えている途中"
+	case job != nil && job.client == o && job.terminal && !job.reclaimed:
+		return "端末を外部のコマンドに渡している途中"
+	}
+	return ""
 }
 
 // startClient は、client c の最初のタブ（無ければ名前の無い空のタブ）を用意し、端末の大きさを読み、入力を読み始める。

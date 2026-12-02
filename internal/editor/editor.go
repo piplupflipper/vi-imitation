@@ -1245,13 +1245,12 @@ func (e *Editor) absPath(path string) string {
 // 新しい番号を作らずにそのバッファを開いたファイルのものにする（Vim と同じく、:ls に [No Name] を残さない）。
 func (e *Editor) openFile(path string, focus bool) (*bufferState, error) {
 	abs := e.absPath(path)
-	for _, bs := range e.bufs {
-		if bs.path == abs {
-			if focus {
-				e.enter(bs)
-			}
-			return bs, nil
+	// 実体が同じファイル（symlink）のバッファも、同じバッファとして使う（FR-64。findFile）。
+	if bs := e.findFile(abs); bs != nil {
+		if focus {
+			e.enter(bs)
 		}
+		return bs, nil
 	}
 	// 状態は読む前に得る。読む間に書き換えられても、次の確認で変更として見つかる（読んだ後に得ると、その変更を見逃す）。
 	st, _ := statFile(abs)

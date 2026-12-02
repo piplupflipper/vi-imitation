@@ -1601,7 +1601,7 @@ func (e *Editor) peekOpen(p ext.EditorOpenParams) (*bufferState, error) {
 		}
 		path = src.path
 	} else {
-		src = e.findPath(e.absPath(p.Path))
+		src = e.findFile(e.absPath(p.Path))
 	}
 	var lines []string
 	if src != nil {

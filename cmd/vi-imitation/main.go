@@ -48,7 +48,8 @@ const closeTimeout = 5 * time.Second
 var wrapLogHandler func(slog.Handler) slog.Handler
 
 func main() {
-	if err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+	// 実行ファイルの名前が vi-imitation-remote（配布物の symlink）なら -remote を付けたものとして動く（FR-343）。
+	if err := run(remoteArgs(os.Args[0], os.Args[1:]), os.Stdin, os.Stdout, os.Stderr); err != nil {
 		// -h と --help は、使い方を表示したうえで正常終了とする。
 		if errors.Is(err, flag.ErrHelp) {
 			return
@@ -116,7 +117,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		}
 		return component(kind, view, in, out, *logPath, *connect)
 	}
-	line, files, err := parseStartLine(flags.Args())
+	line, files, err := parseStartLine(flags.Args(), afterDashDash(args, flags.NArg()))
 	if err != nil {
 		return err
 	}

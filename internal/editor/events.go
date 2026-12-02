@@ -352,7 +352,7 @@ func (e *Editor) editorState() ext.EditorStateResult {
 // req: FR-109
 func (e *Editor) editorOpenRequest(ev *exthost.EditorOpenRequest) {
 	p := ev.Params
-	fresh := p.Buffer == nil && !p.Focus && p.Path != "" && e.findPath(e.absPath(p.Path)) == nil
+	fresh := p.Buffer == nil && !p.Focus && p.Path != "" && e.findFile(e.absPath(p.Path)) == nil
 	bs, moved, err := e.editorOpen(p)
 	if err != nil {
 		_ = ev.ReplyError(err)

@@ -439,7 +439,7 @@ func (e *Editor) diffSplit(bs *bufferState, file string) error {
 	if abs == bs.path {
 		return fmt.Errorf("%s はこのタブのファイルです（別のファイルを指定してください）", file)
 	}
-	if o := e.findPath(abs); o != nil && o.owner != nil {
+	if o := e.findFile(abs); o != nil && o.owner != nil {
 		if o.owner == bs.owner {
 			// 同じ client の 2 つのタブは同時に画面に出ないので、見比べられない（基本設計 6.8）。
 			return fmt.Errorf("%s はこの client のタブです（見比べるには別の client のタブにしてください）", e.bufferName(o))

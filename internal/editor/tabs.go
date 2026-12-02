@@ -2,6 +2,7 @@ package editor
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -247,6 +248,32 @@ func (e *Editor) uiTabs() []ui.Tab {
 		tabs[i] = ui.Tab{Name: name, Modified: bs.buf.Modified(), ReadOnly: bs.buf.ReadOnly(), Current: bs == e.tab()}
 	}
 	return tabs
+}
+
+// findFile は、絶対パス abs のファイルのバッファを返す。パスの文字列が同じバッファが無ければ、実体が同じファイル（symlink の先、
+// symlink のディレクトリの下の同じファイル。os.SameFile）のバッファを返す。無ければ nil を返す。
+// 1 つのファイルを 1 つのバッファで開く（FR-64）ための比べ方で、Vim 9.1 と同じく、symlink を開いても既にあるバッファへ移る
+// （2026-12-02 に Vim 9.1 で、a.txt を開いた後の :e link.txt（a.txt への symlink）と、vim a.txt link.txt が、
+// どちらも a.txt のバッファ 1 つになることを確かめた）。abs が無いファイルなら、パスの文字列だけで比べる。
+//
+// req: FR-64
+func (e *Editor) findFile(abs string) *bufferState {
+	if bs := e.findPath(abs); bs != nil {
+		return bs
+	}
+	fi, err := os.Stat(abs)
+	if err != nil {
+		return nil
+	}
+	for _, bs := range e.bufs {
+		if bs.path == "" {
+			continue
+		}
+		if o, err := os.Stat(bs.path); err == nil && os.SameFile(fi, o) {
+			return bs
+		}
+	}
+	return nil
 }
 
 // findPath は、絶対パス abs のファイルのバッファを返す。無ければ nil を返す。
