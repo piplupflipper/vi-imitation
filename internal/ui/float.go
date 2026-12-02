@@ -109,9 +109,100 @@ func (r *Renderer) drawFloat(g *Grid, theme Theme, fl *Float, curRow, curCol int
 		return r.drawFinder(g, theme, fl)
 	}
 	chars, bordered := r.border()
-	if fl.Fill {
-		bordered = false
+	bordered = bordered && !fl.Fill
+	window, pw, preview := r.previewLayout(fl)
+	if !preview {
+		r.floatPreview = nil
 	}
+	n := fl.View.Text.LineCount()
+	layout, ok := r.layoutFloat(fl, n, curRow, curCol, bordered, window, pw)
+	if !ok {
+		return Cursor{}, false
+	}
+	box := layout.box
+	head := layout.text.top - box.top
+	r.useFloatSubs(fl)
+	sub := r.float
+	sub.Width, sub.Height = layout.text.w, box.h-head+2
+	sub.Theme, sub.Symbols = theme, r.Symbols
+	view := *fl.View
+	view.Tabs, view.Output, view.List, view.Choice, view.Float, view.Diff = nil, nil, nil, nil, nil, nil
+	view.Message, view.HitEnter, view.LineNumbers, view.Search, view.Highlights = Message{}, false, LineNumbers{}, nil, nil
+	view.Scrollbar, view.Intro, view.Band, view.Input = nil, nil, nil, nil
+	if view.Mode == ModeCommandLine {
+		// コマンドラインは画面の最後の行に描く（Render）。窓の中は、コマンドラインに入る前のノーマルモードとして描く。
+		view.Mode = ModeNormal
+	}
+	inner := sub.render(&view)
+	// マウスの出来事の位置を解くために、窓の場所と、中のテキストの場所を残す（mouse.go）。「残り N 行」の行はテキストに数えない。
+	r.hits.cover(layout.covered.top, layout.covered.left, layout.covered.h, layout.covered.w)
+	r.hits.float, r.hits.floatOK = layout.text, layout.text.h > 0
+	a := theme.attr(StylePopup)
+	sel := theme.attr(StylePopupSelected)
+	if bordered {
+		r.drawBorder(g, theme, chars, box.top, box.left, box.h, layout.covered.w-2)
+		if fl.Title != "" {
+			ba, ok := theme[StylePopupBorder]
+			if !ok {
+				ba = a
+			}
+			r.drawText(g, box.top-1, layout.text.left, box.left+box.w-1, fl.Title, ba.Over(Attr{Bold: true}))
+		}
+	}
+	for i := range box.h {
+		row := box.top + i
+		clearSplit(g, row, box.left, box.left+box.w)
+		base := a
+		if i >= head && fl.CursorLine && inner.Cursor.Row == i-head {
+			base = sel
+		}
+		for c := range box.w {
+			g.set(row, box.left+c, blank(base))
+		}
+		switch {
+		case i < layout.titleRows:
+			r.drawText(g, row, layout.text.left, box.left+box.w-1, fl.Title, a.Over(Attr{Bold: true}))
+		case i < head:
+			r.drawSwitcher(g, theme, fl.Switcher, row, box.left, box.left+box.w, a)
+		case layout.note != "" && row == layout.text.top+layout.text.h:
+			r.drawText(g, row, layout.text.left, box.left+box.w-1, layout.note, a)
+		case preview && sub.Top()+i-head >= n:
+			// プレビューを出す窓は一覧の行数に依らず高いので、一覧の最後の項目より下の行は空けておく（子の Renderer の "~" を出さない）。
+		default:
+			for c := range sub.Width {
+				cell := inner.Grid.At(i-head, c)
+				cell.Attr = base.Over(cell.Attr)
+				g.set(row, layout.text.left+c, cell)
+			}
+		}
+	}
+	if preview {
+		r.drawPreviewSeparator(g, theme, layout.preview.top, layout.preview.left-1, layout.preview.h)
+		pcur, pok := r.drawPreview(g, theme, fl.Preview, layout.preview.top, layout.preview.left, layout.preview.w, layout.preview.h)
+		if fl.Preview.Focused {
+			return pcur, pok
+		}
+	}
+	if !fl.Focused || !inner.Cursor.Visible {
+		return Cursor{}, false
+	}
+	cur := inner.Cursor
+	cur.Row += layout.text.top
+	cur.Col += layout.text.left
+	return cur, true
+}
+
+// floatLayout はテキストのポップアップを置く画面上の矩形である。
+type floatLayout struct {
+	box       rect // 見出しと左右の余白を含む本文側の欄
+	text      rect // クリックできる本文。見出しと残りの行数の注記を除く
+	preview   rect // 区切り線の右側。プレビューが無ければ幅 0
+	covered   rect // 枠線とプレビューを含め、背後のクリックを遮る範囲
+	titleRows int
+	note      string
+}
+
+func (r *Renderer) layoutFloat(fl *Float, n, curRow, curCol int, bordered bool, window, pw int) (floatLayout, bool) {
 	b := 0
 	if bordered {
 		b = 1
@@ -123,17 +214,14 @@ func (r *Renderer) drawFloat(g *Grid, theme Theme, fl *Float, curRow, curCol int
 		maxW = r.Width
 	}
 	// プレビューを出すなら、窓を幅の規則の幅まで広げ、右の pw 列と区切りの 1 列を除いた列を、中身の幅にする（FR-149。preview.go）。
-	window, pw, preview := r.previewLayout(fl)
+	preview := pw > 0
 	if preview {
 		maxW = window - 2*b - pw - 1
-	} else {
-		r.floatPreview = nil
 	}
 	if maxW < 3 {
-		return Cursor{}, false
+		return floatLayout{}, false
 	}
 	text := fl.View.Text
-	n := text.LineCount()
 	width := StringWidth(fl.Title, tabStop)
 	for i := range min(n, floatScanLines) {
 		width = max(width, StringWidth(text.Line(i), tabStop))
@@ -170,7 +258,7 @@ func (r *Renderer) drawFloat(g *Grid, theme Theme, fl *Float, curRow, curCol int
 		h = min(h, popupMaxRows-2*b-head)
 	}
 	if h <= 0 {
-		return Cursor{}, false
+		return floatLayout{}, false
 	}
 	boxH := h + head
 	note := ""
@@ -198,79 +286,18 @@ func (r *Renderer) drawFloat(g *Grid, theme Theme, fl *Float, curRow, curCol int
 	if preview {
 		outerW = boxW + 1 + pw
 	}
-	r.useFloatSubs(fl)
-	sub := r.float
-	sub.Width, sub.Height = max(boxW-2, 1), h+2
-	sub.Theme, sub.Symbols = theme, r.Symbols
-	view := *fl.View
-	view.Tabs, view.Output, view.List, view.Choice, view.Float, view.Diff = nil, nil, nil, nil, nil, nil
-	view.Message, view.HitEnter, view.LineNumbers, view.Search, view.Highlights = Message{}, false, LineNumbers{}, nil, nil
-	view.Scrollbar, view.Intro, view.Band, view.Input = nil, nil, nil, nil
-	if view.Mode == ModeCommandLine {
-		// コマンドラインは画面の最後の行に描く（Render）。窓の中は、コマンドラインに入る前のノーマルモードとして描く。
-		view.Mode = ModeNormal
-	}
-	inner := sub.render(&view)
-	// マウスの出来事の位置を解くために、窓の場所と、中のテキストの場所を残す（mouse.go）。「残り N 行」の行はテキストに数えない。
-	r.hits.cover(top-b, x0-b, boxH+2*b, outerW+2*b)
-	textH := boxH - head
+	textH := h
 	if note != "" {
 		textH--
 	}
-	r.hits.float, r.hits.floatOK = rect{top: top + head, left: x0 + 1, h: max(textH, 0), w: sub.Width}, textH > 0
-	a := theme.attr(StylePopup)
-	sel := theme.attr(StylePopupSelected)
-	if bordered {
-		r.drawBorder(g, theme, chars, top, x0, boxH, outerW)
-		if fl.Title != "" {
-			ba, ok := theme[StylePopupBorder]
-			if !ok {
-				ba = a
-			}
-			r.drawText(g, top-1, x0+1, x0+boxW-1, fl.Title, ba.Over(Attr{Bold: true}))
-		}
-	}
-	for i := range boxH {
-		row := top + i
-		clearSplit(g, row, x0, x0+boxW)
-		base := a
-		if i >= head && fl.CursorLine && inner.Cursor.Row == i-head {
-			base = sel
-		}
-		for c := range boxW {
-			g.set(row, x0+c, blank(base))
-		}
-		switch {
-		case i < titleRows:
-			r.drawText(g, row, x0+1, x0+boxW-1, fl.Title, a.Over(Attr{Bold: true}))
-		case i < head:
-			r.drawSwitcher(g, theme, fl.Switcher, row, x0, x0+boxW, a)
-		case i == boxH-1 && note != "":
-			r.drawText(g, row, x0+1, x0+boxW-1, note, a)
-		case preview && sub.Top()+i-head >= n:
-			// プレビューを出す窓は一覧の行数に依らず高いので、一覧の最後の項目より下の行は空けておく（子の Renderer の "~" を出さない）。
-		default:
-			for c := range sub.Width {
-				cell := inner.Grid.At(i-head, c)
-				cell.Attr = base.Over(cell.Attr)
-				g.set(row, x0+1+c, cell)
-			}
-		}
-	}
-	if preview {
-		r.drawPreviewSeparator(g, theme, top, x0+boxW, boxH)
-		pcur, pok := r.drawPreview(g, theme, fl.Preview, top, x0+boxW+1, pw, boxH)
-		if fl.Preview.Focused {
-			return pcur, pok
-		}
-	}
-	if !fl.Focused || !inner.Cursor.Visible {
-		return Cursor{}, false
-	}
-	cur := inner.Cursor
-	cur.Row += top + head
-	cur.Col += x0 + 1
-	return cur, true
+	return floatLayout{
+		box:       rect{top: top, left: x0, h: boxH, w: boxW},
+		text:      rect{top: top + head, left: x0 + 1, h: textH, w: max(boxW-2, 1)},
+		preview:   rect{top: top, left: x0 + boxW + 1, h: boxH, w: pw},
+		covered:   rect{top: top - b, left: x0 - b, h: boxH + 2*b, w: outerW + 2*b},
+		titleRows: titleRows,
+		note:      note,
+	}, true
 }
 
 // drawBorder は、row top から h 行、列 x0 から w 列の窓の周りに、枠線の 8 文字 chars（SymbolPopupBorder の並び）を描く。
