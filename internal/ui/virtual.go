@@ -24,6 +24,9 @@ import "github.com/piplupflipper/vi-imitation/internal/buffer"
 //
 // 仮想テキストのセルには、本文の構文の色、見比べの色、診断、検索の一致、範囲の色、選択の色を重ねず、拡張機能が付けた色だけで描く
 // （Neovim の hl_mode の既定の "replace"。2026-11-22 に、選択の中の inline の仮想テキストが選択の色にならないことを確かめた）。
+// overlay と eol の Combine（hl_mode の "combine"。#397）では、描く前のセルの属性（本文、行末のセル、選択の色）の上に重ねる。
+// overlay の Offset（#397）は、位置の文字の最初のセルから右へずらした列から描き、その前のセルを覆わない。
+// ブロックの範囲の罫線（FR-265）が、空の行の行末の記号とタブ文字の記号を残し、選択の色の上に縦線を描くのに使う。
 // 窓の重なり（layers.go）では、バッファの行（順 1）の一部として描く。overlay と eol は、行の文字と見比べの色を描いた後に重ねる。
 
 // VirtualPlacement は、仮想テキストの置き方である（ext.VirtualTextPlacement）。
@@ -56,6 +59,12 @@ type VirtualText struct {
 	Position  buffer.Position
 	Placement VirtualPlacement
 	Chunks    []VirtualChunk
+	// Offset は、overlay を描き始める列を、位置の文字の最初のセルから右へずらす列数である（ext.VirtualText.Offset。#397）。
+	// 0 以下と、overlay でない置き方では読まない。ずらした列より前のセルは覆わない。
+	Offset int
+	// Combine は、下のセル（本文、選択の色、行末のセル）の属性の上に Chunks の色を重ねて描くかである（ext.VirtualTextCombine。#397）。
+	// overlay と eol で読み、inline では読まない。
+	Combine bool
 }
 
 // lineWalk は、1 行の文字と inline の仮想テキストの文字を、画面に並べる順に 1 つずつ返す走査である（lineRule.walk で作る）。
@@ -144,13 +153,22 @@ func virtualWidth(ps []virtPiece) int {
 // drawVirtual は、ps の文字列を、表示領域の row 行目（グリッドの行）の本文の x 列目（本文の左の端を 0 とする）から並べ、
 // 本文の 0 列目から limit 列目の手前に掛かるセルだけを描いて、並べ終えた次の列を返す（eol と overlay の仮想テキスト）。
 // 収まらない全角文字は描かない。描いたセルに半分だけ重なった本文の全角文字は、残りの半分を空白にする。
-func (d *drawer) drawVirtual(row, x, limit int, ps []virtPiece) int {
+// combine なら、セルごとに、描く前のセルの属性の上に文字列の色を重ねる（hl_mode の "combine"）。
+//
+// req: FR-231, FR-348
+func (d *drawer) drawVirtual(row, x, limit int, ps []virtPiece, combine bool) int {
 	x0 := d.r.textLeft()
 	if end := min(x+virtualWidth(ps), limit); end > max(x, 0) {
 		clearSplit(d.g, row, x0+max(x, 0), x0+end)
 	}
 	for _, p := range ps {
 		a := p.style.over(d.theme)
+		at := func(c int) Attr {
+			if !combine {
+				return a
+			}
+			return d.g.At(row, x0+c).Attr.Over(a)
+		}
 		for off := 0; off < len(p.text) && x < limit; {
 			gl := nextGlyph(p.text, off, 0, DefaultTabStop)
 			off += gl.size
@@ -158,15 +176,16 @@ func (d *drawer) drawVirtual(row, x, limit int, ps []virtPiece) int {
 			case gl.kind != glyphText:
 				for i := range gl.width {
 					if c := x + i; c >= 0 && c < limit {
-						d.g.set(row, x0+c, Cell{Text: gl.cell(i), Width: 1, Attr: a})
+						d.g.set(row, x0+c, Cell{Text: gl.cell(i), Width: 1, Attr: at(c)})
 					}
 				}
 			case x < 0 || x+gl.width > limit:
 			case gl.width == 2:
-				d.g.set(row, x0+x, Cell{Text: gl.text, Width: 2, Attr: a})
-				d.g.set(row, x0+x+1, Cell{Width: 0, Attr: a})
+				ca := at(x)
+				d.g.set(row, x0+x, Cell{Text: gl.text, Width: 2, Attr: ca})
+				d.g.set(row, x0+x+1, Cell{Width: 0, Attr: ca})
 			default:
-				d.g.set(row, x0+x, Cell{Text: gl.text, Width: 1, Attr: a})
+				d.g.set(row, x0+x, Cell{Text: gl.text, Width: 1, Attr: at(x)})
 			}
 			x += gl.width
 		}
@@ -185,7 +204,7 @@ func (d *drawer) drawEOLVirtual(row, x, limit int, lv *lineVirtual) {
 		if x >= limit {
 			return
 		}
-		x = d.drawVirtual(row, x, limit, g.pieces)
+		x = d.drawVirtual(row, x, limit, g.pieces, g.combine)
 	}
 }
 

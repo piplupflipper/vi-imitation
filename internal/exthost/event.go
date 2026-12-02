@@ -17,7 +17,7 @@ import (
 //     [BufferDisposeRequest]、[DiffStartRequest]、[PaneOpenRequest]、[EditorListRequest]、[EditorExecuteRequest]、
 //     [OptionSetRequest]、[OptionGetRequest]、[RegisterSetRequest]
 //   - 拡張機能からの通知: [DecorationSet]、[MessageShow]、[DiagnosticSet]、[SignSet]、[PopupShow]、[OutputAppend]、
-//     [ViewUpdate]、[ViewClose]、[ViewAppend]、[BandSet]、[VirtualTextSet]
+//     [ViewUpdate]、[ViewClose]、[ViewAppend]、[BandSet]、[VirtualTextSet]、[GutterSet]
 //   - Host が作るもの: [StateChange]、[QueryResult]
 //
 // # 拡張機能からのリクエストの扱い
@@ -211,6 +211,14 @@ type SignSet struct {
 type VirtualTextSet struct {
 	Extension string
 	Params    ext.VirtualTextSetParams
+}
+
+// GutterSet は、拡張機能からの gutter/set の通知である（基本設計 6.7 の「行番号の列の色」。FR-268）。
+// 範囲と色は Validate で確かめてある。イベントループは、印と同じく拡張機能とバッファの組ごとに一覧を持ち、
+// Params.Version に応じてずらすか捨てる（[ext.GutterSetParams]）。
+type GutterSet struct {
+	Extension string
+	Params    ext.GutterSetParams
 }
 
 // PopupShow は、拡張機能からの popup/show の通知である（基本設計 6.7 の表示のデータ）。
@@ -532,6 +540,7 @@ func (*MessageShow) isEvent()           {}
 func (*DiagnosticSet) isEvent()         {}
 func (*SignSet) isEvent()               {}
 func (*VirtualTextSet) isEvent()        {}
+func (*GutterSet) isEvent()             {}
 func (*PopupShow) isEvent()             {}
 func (*OutputAppend) isEvent()          {}
 func (*StatusLineSet) isEvent()         {}

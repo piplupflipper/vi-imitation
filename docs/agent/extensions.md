@@ -7,7 +7,7 @@
 拡張機能の標準エラー出力は、本体の記録（`--log` のファイル）に 1 行ずつ残る（`vi-imitation --docs debugging`）。
 
 <!-- generated:api-version:begin -->
-この本体の拡張機能 API の版は `0.28.0` である（`initialize` の `apiVersion`）。
+この本体の拡張機能 API の版は `0.29.0` である（`initialize` の `apiVersion`）。
 <!-- generated:api-version:end -->
 
 Go で書くときは、Go のモジュール `github.com/piplupflipper/vi-imitation` の公開パッケージ `ext`（メッセージの型）と `ext/server`（メッセージのループ、バッファの写し、ハンドラーの登録。`vi-imitation --docs script` に一覧がある）を使える。
@@ -359,6 +359,7 @@ params と result の型の項目は、`vi-imitation --docs extension-types <型
 - `editor/list`: リクエスト。params は `EditorListParams`、result は `EditorListResult`。
 - `editor/open`: リクエスト。params は `EditorOpenParams`、result は `EditorOpenResult`。
 - `editor/state`: リクエスト。params は `EditorStateParams`、result は `EditorStateResult`。
+- `gutter/set`: 通知。params は `GutterSetParams`。#397）。バッファの行の範囲ごとに、行番号の列に色を付ける（Neovim 0.12.5 の extmark のnumber_hl_group に当たる）。tree-sitter の拡張機能が、カーソルを含む構文のまとまりの行の行番号に色を付けるのに使う。一覧は、送った拡張機能とバッファの組ごとに持ち、同じ組の前の一覧だけを置き換える。空の一覧を送ると、その組の色を消す。行の番号は、印（sign/set）と同じく、本体がバッファへ編集を適用するたびにその編集に合わせてずらす。Version の扱いも診断と同じである（現在より新しい番号の一覧は捨て、本体が覚えている編集より古い番号の空でない一覧も捨てる）。拡張機能が異常で終わるか止まったら、本体はその拡張機能の色をすべて消す。行の範囲で送るので、まとまりの行の数によらず、1 つの範囲は数十バイトである。カーソルが動くたびに送ってよい。印の列の色（Neovim の sign_hl_group）は、まだ持たない。印の列を出す条件と一緒に、使う拡張機能を作るときにGutterHighlight の省ける項目として足す。古い本体（0.28.0 まで）は、知らない通知として捨てる（ログに残すだけ）ので、色は付かない。
 - `input/ask`: リクエスト。params は `InputAskParams`、result は `InputAskResult`。FR-275）。choice/ask と同じく利用者の応答を待つので、本体はキー入力ごとの問い合わせの期限を適用しない。古い本体は method not found で応答する。
 - `message/show`: 通知。params は `MessageShowParams`。
 - `option/get`: リクエスト。params は `OptionGetParams`、result は `OptionGetResult`。本体の設定の項目の今の値（利用者が :set で変えた値、拡張機能が入れた値、初めの値の段を重ねた、本体が使う値）を読む。古い本体（0.14.0 まで）は method not found で応答する。

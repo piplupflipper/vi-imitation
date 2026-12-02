@@ -65,6 +65,7 @@ func (e *Editor) frame() *ui.Frame {
 		Decorations:      bs.decoView,
 		Diagnostics:      bs.uiDiagnostics(),
 		Signs:            bs.uiSigns(),
+		Gutter:           bs.uiGutter(),
 		Output:           e.uiOutput(),
 		Tabs:             e.uiTabs(),
 		Diff:             e.uiDiff(bs),

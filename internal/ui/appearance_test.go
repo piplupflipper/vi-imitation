@@ -244,6 +244,10 @@ func TestChunkStyles(t *testing.T) {
 	if !IsStyleName(StyleChunkError) || def[StyleChunkError] != (Attr{Fg: RGB(0xc2, 0x1f, 0x30)}) {
 		t.Errorf("chunk.error = %+v", def[StyleChunkError])
 	}
+	// まとまりの行の行番号の列（FR-268）は、hlchunk.nvim の line_num の style の既定と同じ文字の色である。
+	if !IsStyleName(StyleChunkLineNr) || def[StyleChunkLineNr] != (Attr{Fg: RGB(0x80, 0x6d, 0x9c)}) {
+		t.Errorf("chunk.linenr = %+v", def[StyleChunkLineNr])
+	}
 	if got := def.WithColors(map[string]Attr{StyleChunk: {Fg: Indexed(5)}}); got.attr(StyleChunk) != (Attr{Fg: Indexed(5)}) {
 		t.Errorf("colors で変えた chunk = %+v", got.attr(StyleChunk))
 	}

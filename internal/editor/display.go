@@ -70,6 +70,7 @@ func (e *Editor) commitChange(bs *bufferState, ch buffer.Change) {
 	for id, ss := range bs.signs {
 		bs.signs[id] = shiftSigns(ss, ch.Edits)
 	}
+	bs.shiftAllGutters(ch.Edits)
 	bs.shiftAllVirtualTexts(ch)
 	e.shiftJumps(bs, ch)
 	bs.history = append(bs.history, ch)
@@ -197,6 +198,7 @@ func formatBytes(n int) string {
 func (e *Editor) clearWithheld(bs *bufferState) {
 	clear(bs.diagnostics)
 	clear(bs.signs)
+	bs.gutters = nil
 	bs.clearVirtualTexts()
 	if len(bs.decorations) == 0 {
 		return
@@ -437,6 +439,7 @@ func (e *Editor) clearExtension(extID string) {
 	for _, bs := range e.bufs {
 		delete(bs.diagnostics, extID)
 		delete(bs.signs, extID)
+		delete(bs.gutters, extID)
 		bs.removeVirtualTexts(extID)
 		if _, ok := bs.decorations[extID]; ok {
 			bs.removeDecorations(extID)

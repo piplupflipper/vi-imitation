@@ -138,6 +138,9 @@ const (
 	// （hlchunk.nvim の HLChunk1）。StyleChunkError は、構文の誤りを含むまとまりの罫線の色である（hlchunk.nvim の HLChunk2）。
 	StyleChunk      = "chunk"
 	StyleChunkError = "chunk.error"
+	// StyleChunkLineNr は、tree-sitter の拡張機能が、罫線のまとまりの行の行番号の列に重ねる色（FR-268。gutter/set の number）である
+	// （hlchunk.nvim の line_num の HLLineNum1）。StyleLineNr の上に重ねるので、背景を書かなければ行番号の列の背景が残る。
+	StyleChunkLineNr = "chunk.linenr"
 	// StyleStatusLineMode などは、ステータス行の部品ごとの色である。名前は "statusline." と部品の ID（StatusPart...）をつないだもの。
 	// 部品は StyleStatusLine の上に重ねて描く（Attr.Over）ので、文字の色だけを変えることもできる。既定の対応には無い。
 	StyleStatusLineMode      = "statusline.mode"
@@ -184,7 +187,7 @@ var styleNames = []string{
 	StyleScrollbarSearch,
 	StyleBand, StyleBandLineNr, StyleBandBottom,
 	StyleInlayHint,
-	StyleChunk, StyleChunkError,
+	StyleChunk, StyleChunkError, StyleChunkLineNr,
 	StyleSignBreakpoint, StyleSignBreakpointUnverified, StyleSignExecutionPoint,
 	StyleSignDiagnosticError, StyleSignDiagnosticWarning, StyleSignDiagnosticInfo, StyleSignDiagnosticHint,
 	StyleStatusLineMode, StyleStatusLineName, StyleStatusLineModified, StyleStatusLineReadOnly, StyleStatusLineFileType,
@@ -396,6 +399,9 @@ func DefaultTheme() Theme {
 		// （{ fg = "#806d9c" }、{ fg = "#c21f30" }）と同じ 24 ビットの色にした。hlchunk.nvim は配色によらずこの色で描く。
 		StyleChunk:      {Fg: RGB(0x80, 0x6d, 0x9c)},
 		StyleChunkError: {Fg: RGB(0xc2, 0x1f, 0x30)},
+		// まとまりの行の行番号は、hlchunk.nvim の line_num の style の既定（"#806d9c"。lua/hlchunk/mods/line_num/line_num_conf.lua）と
+		// 同じ文字の色にした。構文の誤りを含むまとまりの行番号には、tree-sitter の拡張機能が色を付けない（hlchunk.nvim と同じ）ので、誤りの色は持たない。
+		StyleChunkLineNr: {Fg: RGB(0x80, 0x6d, 0x9c)},
 	}
 }
 

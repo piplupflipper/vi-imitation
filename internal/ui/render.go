@@ -311,13 +311,14 @@ func (r *Renderer) render(f *Frame) Screen {
 	d := drawer{r: r, g: g, theme: theme, text: text, f: f, cur: cur}
 	d.collectSpans(rows)
 	signs := d.signsByLine(rows)
+	gs := d.gutterByLine(rows)
 	// 表示領域の行ごとの中身（見た目の行。buildView）を上から描く。見比べている間の詰め物の行（diff.go）、最終行より後の "~" の行、
 	// バッファの行の見た目の行がある。バッファの 1 行の見た目の行は、続けて 1 回の drawLine で描く。
 	for row := 0; row < rows; {
 		vr := r.view[row]
 		switch {
 		case vr.line < 0:
-			d.drawFiller(row)
+			d.drawFiller(row, d.gutterAt(gs, vr.owner))
 			row++
 		case vr.line >= text.LineCount():
 			g.set(row, 0, Cell{Text: "~", Width: 1, Attr: theme.attr(StyleNonText)})
@@ -328,7 +329,7 @@ func (r *Renderer) render(f *Frame) Screen {
 				end++
 			}
 			for i := row; i < end; i++ {
-				d.drawGutter(i, r.view[i], signs)
+				d.drawGutter(i, r.view[i], signs, gs)
 			}
 			d.drawLine(row, vr.line, vr.k, end-row)
 			row = end
@@ -850,7 +851,8 @@ func (d *drawer) drawLine(row, line, k, n int) {
 	if lv != nil {
 		// eol は overlay の上に描く（Neovim 0.12.5 と同じ。PR #378 のレビューの推奨 3）。
 		for _, an := range anchors {
-			d.drawVirtual(row, an.col-left, w, lv.overlay[an.group].pieces)
+			g := lv.overlay[an.group]
+			d.drawVirtual(row, an.col-left+g.offset, w, g.pieces, g.combine)
 		}
 		if ended {
 			d.drawEOLVirtual(row, max(col-left, 0)+1, w, lv)
@@ -951,7 +953,8 @@ func (d *drawer) drawWrapped(row, line, k, n int) {
 	// overlay は、重ねる文字の見た目の行の右の端で切る（次の見た目の行へは続けない。Neovim 0.12.5 と同じ）。eol は overlay の上に描く。
 	for _, an := range anchors {
 		if i := an.pos.row - k; i >= 0 && i < n {
-			d.drawVirtual(row+i, an.pos.x, w.width, lv.overlay[an.group].pieces)
+			g := lv.overlay[an.group]
+			d.drawVirtual(row+i, an.pos.x+g.offset, w.width, g.pieces, g.combine)
 		}
 	}
 	if lv != nil && eolRow >= 0 {

@@ -137,4 +137,8 @@ package ext
 // 0.28.0 で、buffer/update に、buffer/create で作ったバッファの名前とファイルの種類を差し替える、省ける title と fileType
 // （BufferUpdateParams）を足した（#449。FR-319）。古い本体は title と fileType を読まずに捨て、中身だけを差し替える。
 // 使う拡張機能は、要る版を VersionLess で apiVersion と比べる。
-const APIVersion = "0.28.0"
+// 0.29.0 で、行の範囲ごとに行番号の列に色を付ける gutter/set（GutterSetParams。gutter.go）と、
+// 仮想テキストの overlay を位置の文字から右へずらして描く Offset と、下のセルの色に重ねる HLMode（VirtualText）を足した（#397。FR-268）。
+// 古い本体は gutter/set を知らない通知として捨て、Offset と HLMode を読まずに捨てる（位置の文字の最初のセルから、下の色を使わずに描く）。
+// 使う拡張機能は、要る版を VersionLess で apiVersion と比べる。
+const APIVersion = "0.29.0"

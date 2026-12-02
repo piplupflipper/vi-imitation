@@ -705,6 +705,10 @@ func TestRequestsFromExtension(t *testing.T) {
 	if vs.Extension != "x" || vs.Params.Version != 9 || len(vs.Params.VirtualTexts) != 1 {
 		t.Fatalf("VirtualTextSet = %+v（置き方の誤ったものを捨てていない）", vs)
 	}
+	gs := hs.waitEvent("gutter", func(ev Event) bool { _, ok := ev.(*GutterSet); return ok }).(*GutterSet)
+	if gs.Extension != "x" || gs.Params.Version != 9 || len(gs.Params.Highlights) != 1 || gs.Params.Highlights[0].Number.Style != "chunk.linenr" {
+		t.Fatalf("GutterSet = %+v（範囲の誤ったものを捨てていない）", gs)
+	}
 }
 
 // window/change を受け取ると名乗った（宣言ファイルの windowEvents）稼働中の拡張機能だけを返す。未起動のものは起動しない（FR-235）。

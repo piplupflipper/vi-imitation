@@ -34,6 +34,10 @@ import (
 //
 // 描く動き（duration）は、hlchunk.nvim と同じく、始まりの行の本文の側から角へ、縦線を上から下へ、終わりの行の角から矢印へ、
 // 1 つの線のように順に描く（get_chunk_data が始まりの行の記号を逆の順に並べ、LoopTask が 1 文字ずつ置く）。
+//
+// 罫線を出している間、まとまりの行の行番号の列に色を付ける（gutter/set。FR-268。hlchunk.nvim の line_num）。
+// 罫線と違い、カーソルが動くたびに delay を待たずに付け直す（line_num は CursorMoved で debounce なしに描き直す）。
+// 行の範囲で送るので、まとまりの行の数によらず 1 つの範囲である。
 
 // chunkMinFrameMs は、描く動きの 1 こまの間隔の下限のミリ秒である（仮）。
 // hlchunk.nvim は、duration を記号の数で割った間隔で 1 文字ずつ置くので、長いまとまりでは間隔が数ミリ秒になる。
@@ -46,7 +50,15 @@ const chunkMinFrameMs = 16
 const (
 	chunkStyle      = "chunk"
 	chunkErrorStyle = "chunk.error"
+	// chunkLineNrStyle は、まとまりの行の行番号の列の色の名前である（本体の StyleChunkLineNr。hlchunk.nvim の HLLineNum1）。
+	// 誤りの色は持たない。hlchunk.nvim の line_num は、構文の誤りを含むまとまりでは行番号の色を付けない（renderNumbers）。
+	chunkLineNrStyle = "chunk.linenr"
 )
+
+// chunkAPIVersion は、罫線を窓の列のずれ（VirtualText.Offset）と下の色に重ねる描き方（HLMode の combine）で描き、
+// 行番号の列に色を付ける（gutter/set）のに要る、拡張機能 API の版である（#397）。
+// これより古い本体には、前に置く空白で列を合わせた罫線を送り（Offset と HLMode を読まずに位置の文字から描くため）、行番号の列の色は送らない。
+const chunkAPIVersion = "0.29.0"
 
 // chunkOptionTimeout は、字下げの幅とタブ文字の幅を本体に問い合わせる（option/get）ときの待ちの上限である。
 const chunkOptionTimeout = 2 * time.Second
@@ -58,7 +70,7 @@ type chunkCell struct {
 	// text は、描く記号である（表示幅が 1）。
 	text string
 	// anchor は、セルを重ねる位置（行の中のバイト）で、pad は、その位置の文字の最初のセルから col までの列数である。
-	// タブ文字の途中の列と、空白だけの行の行末より右の列は、pad の空白を前に置いて重ねる。
+	// タブ文字の途中の列と、空白だけの行の行末より右の列は、pad の列だけずらして（VirtualText.Offset）重ねる。
 	anchor, pad int
 }
 
@@ -117,8 +129,25 @@ var defaultIndentOptions = indentOptions{tab: 8, shift: 8}
 //
 // req: FR-265
 func (d *document) chunkAt(cursor ext.Position, rows rowRange, opt indentOptions, sym chunkSymbols, errorSign bool) (chunkShape, bool) {
-	if cursor.Line < 0 || cursor.Line >= len(d.lineStarts) {
+	start, end, hasError, ok := d.chunkLines(cursor)
+	if !ok {
 		return chunkShape{}, false
+	}
+	shape := d.chunkCells(start, end, rows, opt, sym)
+	shape.style = chunkStyle
+	if errorSign && hasError {
+		shape.style = chunkErrorStyle
+	}
+	return shape, true
+}
+
+// chunkLines は、カーソル cursor を含むまとまり（複数の行にわたる最も内側のもの）の始まりと終わりの行と、構文の誤りを含むかを返す。
+// まとまりが無ければ ok は false である。罫線（chunkAt）と行番号の列の色（chunker.renderNumbers）は、同じまとまりを使う。
+//
+// req: FR-265, FR-268
+func (d *document) chunkLines(cursor ext.Position) (start, end int, hasError, ok bool) {
+	if cursor.Line < 0 || cursor.Line >= len(d.lineStarts) {
+		return 0, 0, false, false
 	}
 	off := d.lineStarts[cursor.Line] + min(max(cursor.Byte, 0), d.lineLen(cursor.Line))
 	q := span{off, min(off+1, len(d.src))}
@@ -127,14 +156,9 @@ func (d *document) chunkAt(cursor ext.Position, rows rowRange, opt indentOptions
 		if start == end {
 			continue
 		}
-		shape := d.chunkCells(start, end, rows, opt, sym)
-		shape.style = chunkStyle
-		if errorSign && b.node.HasError() {
-			shape.style = chunkErrorStyle
-		}
-		return shape, true
+		return start, end, b.node.HasError(), true
 	}
-	return chunkShape{}, false
+	return 0, 0, false, false
 }
 
 // blockRows は、まとまりの全体のノード n の始まりと終わりの行を返す。改行で終わるノード（次の行の 0 バイトで終わる）は、その前の行で終わるとする。
@@ -253,8 +277,13 @@ func (d *document) anchorAt(row, col, tab int) (anchor, pad int, ok bool) {
 
 // chunkOverlays は、罫線のセル cells を、行ごとの overlay の仮想テキストにする。同じ行の続いた列のセルは 1 つの文字列にまとめる。
 //
+// まとめた文字列は、最初のセルの位置の文字から pad の列だけずらして（Offset）、下のセルの色に重ねて（HLMode の combine）描かせる。
+// ずらした列より前のセル（タブ文字の記号の前の部分、空の行の行末の記号 ↲ と選択の色）を覆わず、罫線のセルにも選択の色と検索の一致の色が残る
+// （hlchunk.nvim の virt_text_win_col と hl_mode = "combine"。PR #396 のレビューの推奨 1）。
+// legacy（本体の API が chunkAPIVersion より古い）なら、Offset と HLMode を読まない本体のために、pad の数の空白を前に置く。
+//
 // req: FR-265
-func chunkOverlays(cells []chunkCell, style string) []ext.VirtualText {
+func chunkOverlays(cells []chunkCell, style string, legacy bool) []ext.VirtualText {
 	byRow := map[int][]chunkCell{}
 	var rows []int
 	for _, c := range cells {
@@ -274,15 +303,17 @@ func chunkOverlays(cells []chunkCell, style string) []ext.VirtualText {
 				j++
 			}
 			var text strings.Builder
-			text.WriteString(strings.Repeat(" ", cs[i].pad))
+			v := ext.VirtualText{Position: ext.Position{Line: row, Byte: cs[i].anchor}, Placement: ext.VirtualTextOverlay}
+			if legacy {
+				text.WriteString(strings.Repeat(" ", cs[i].pad))
+			} else {
+				v.Offset, v.HLMode = cs[i].pad, ext.VirtualTextCombine
+			}
 			for _, c := range cs[i:j] {
 				text.WriteString(c.text)
 			}
-			out = append(out, ext.VirtualText{
-				Position:  ext.Position{Line: row, Byte: cs[i].anchor},
-				Placement: ext.VirtualTextOverlay,
-				Chunks:    []ext.VirtualTextChunk{{Text: text.String(), Style: style}},
-			})
+			v.Chunks = []ext.VirtualTextChunk{{Text: text.String(), Style: style}}
+			out = append(out, v)
 			i = j
 		}
 	}
@@ -308,6 +339,17 @@ type chunkBuffer struct {
 	drawn   bool
 	// anim は、描いている途中の動きである。nil なら、shape をすべて描いてある。
 	anim *chunkAnim
+	// numDue は、行番号の列の色を待たずに付け直すことになっていることを表す（FR-268）。
+	// numForce は、前と同じ範囲でも送り直すことを表す（編集の後。本体がずらした範囲と、解析し直した範囲が違いうるため）。
+	numDue, numForce bool
+	// numbers は、行番号の列に色を付けて送ったまとまりの行の範囲である。numShown が false なら、色を付けていない。
+	numbers  rowRange
+	numShown bool
+}
+
+// idle は、b が罫線も行番号の列の色も出しておらず、これからする仕事も無いかを返す。mu を取って呼ぶ。
+func (b *chunkBuffer) idle() bool {
+	return b.window == "" && b.due.IsZero() && !b.drawn && b.anim == nil && !b.numDue && !b.numShown
 }
 
 // chunkAnim は、罫線を描く動きである。
@@ -327,13 +369,17 @@ type chunkAnim struct {
 type chunker struct {
 	trees *treeStore
 	log   *log.Logger
-	// send は virtualText/set を送る関数、getOptions は option/get を送る関数である。register が Server のメソッドを入れる。
+	// send は virtualText/set を送る関数、sendGutter は gutter/set を送る関数、getOptions は option/get を送る関数である。
+	// register が Server のメソッドを入れる。
 	send       func(ext.VirtualTextSetParams) error
+	sendGutter func(ext.GutterSetParams) error
 	getOptions func(context.Context, ext.OptionGetParams) (ext.OptionGetResult, error)
 
 	mu sync.Mutex
 	// settings は、設定の chunk の値である。configure が入れる。mu で守る。
 	settings chunkSettings
+	// legacy は、本体の拡張機能 API の版が chunkAPIVersion より古いことを表す（chunkOverlays）。setHostVersion が入れる。mu で守る。
+	legacy bool
 	// windows は、窓ごとの最後の知らせである。mu で守る。
 	windows map[ext.WindowID]ext.WindowChangeParams
 	// bufs は、罫線を決めるバッファの状態である。mu で守る。
@@ -360,6 +406,7 @@ func newChunker(trees *treeStore, logger *log.Logger) *chunker {
 // register は、送る関数を s から入れ、罫線を作る goroutine を動かし始める。
 func (c *chunker) register(s *server.Server) {
 	c.send = s.SetVirtualTexts
+	c.sendGutter = s.SetGutter
 	c.getOptions = s.GetOptions
 	c.done = make(chan struct{})
 	go c.work()
@@ -381,12 +428,20 @@ func (c *chunker) configure(s chunkSettings) {
 	c.settings = s
 }
 
+// setHostVersion は、本体の拡張機能 API の版 v（initialize の apiVersion）を覚える。initialize の中（窓の知らせより前）で呼ぶ。
+func (c *chunker) setHostVersion(v string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.legacy = ext.VersionLess(v, chunkAPIVersion)
+}
+
 // windowChanged は、window/change を覚え、カーソルが動いたか窓のバッファが替わったら、delay の後に罫線を決め直させる。ループの上で呼ぶ。
 // 見えている範囲だけが変わった（スクロール）ときは、ふつうは決め直さない。罫線はバッファの位置に重ねるので、本体が本文と一緒に送る。
 // ただし、送ったセルは窓の見えている行とその前後だけ（chunkView）なので、見えている行が送ったセルの行の外へ出たら、待たずに一度に描き直させる。
 // 窓が無くなったか、窓のバッファが替わって、前のバッファを出す窓が無くなったら、そのバッファの罫線を消させる。
+// 行番号の列の色（FR-268）は、カーソルが動いたか窓のバッファが替わったら、delay を待たずに付け直させる（numDue）。
 //
-// req: FR-265, FR-266
+// req: FR-265, FR-266, FR-268
 func (c *chunker) windowChanged(p ext.WindowChangeParams) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -416,6 +471,7 @@ func (c *chunker) windowChanged(p ext.WindowChangeParams) {
 	}
 	b := c.bufferLocked(p.Buffer)
 	b.window, b.cursor, b.view = p.Window, p.Cursor, chunkView(p)
+	b.numDue = true
 	c.scheduleLocked(b, true)
 }
 
@@ -433,6 +489,7 @@ func (c *chunker) leaveLocked(id ext.BufferID, w ext.WindowID) {
 			break
 		}
 	}
+	b.numDue = true
 	c.scheduleLocked(b, b.window != "")
 }
 
@@ -444,6 +501,7 @@ func (c *chunker) parsed(id ext.BufferID) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if b, ok := c.bufs[id]; ok {
+		b.numDue, b.numForce = true, true
 		c.scheduleLocked(b, false)
 	}
 }
@@ -478,9 +536,10 @@ func (c *chunker) scheduleLocked(b *chunkBuffer, lazy bool) {
 // chunkTask は、罫線を作る goroutine が 1 回に行う、1 つのバッファの仕事である。
 type chunkTask struct {
 	id ext.BufferID
-	// frame が true なら描く動きの次のこまを送り、false なら罫線を決め直す。
-	frame bool
+	// frame が true なら描く動きの次のこまを送り、numbers が true なら行番号の列の色を付け直し、どちらでもなければ罫線を決め直す。
+	frame, numbers bool
 	// window、cursor、view、lazy は、決め直すときの窓とカーソルと、セルを作る行の範囲と、契機である。
+	// 行番号の列の色（numbers）では、lazy が false なら前と同じ範囲でも送り直す。
 	window ext.WindowID
 	cursor ext.Position
 	view   rowRange
@@ -495,9 +554,12 @@ func (c *chunker) work() {
 	for {
 		tasks, next := c.dueTasks(time.Now())
 		for _, t := range tasks {
-			if t.frame {
+			switch {
+			case t.frame:
 				c.nextFrame(t.id)
-			} else {
+			case t.numbers:
+				c.renderNumbers(t)
+			default:
 				c.render(t)
 			}
 		}
@@ -519,7 +581,8 @@ func (c *chunker) work() {
 	}
 }
 
-// dueTasks は、時刻 now までに来た仕事を返し、次の仕事の時刻を返す（無ければゼロ）。1 つのバッファの仕事は 1 回に 1 つで、決め直しを先にする。
+// dueTasks は、時刻 now までに来た仕事を返し、次の仕事の時刻を返す（無ければゼロ）。
+// 1 つのバッファの罫線の仕事は 1 回に 1 つで、決め直しを先にする。行番号の列の色の付け直しは、待たずに、罫線の仕事より前に並べる。
 func (c *chunker) dueTasks(now time.Time) ([]chunkTask, time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -531,6 +594,10 @@ func (c *chunker) dueTasks(now time.Time) ([]chunkTask, time.Time) {
 		}
 	}
 	for id, b := range c.bufs {
+		if b.numDue {
+			tasks = append(tasks, chunkTask{id: id, numbers: true, window: b.window, cursor: b.cursor, lazy: !b.numForce})
+			b.numDue, b.numForce = false, false
+		}
 		switch {
 		case !b.due.IsZero() && !b.due.After(now):
 			tasks = append(tasks, chunkTask{id: id, window: b.window, cursor: b.cursor, view: b.view, lazy: b.lazy})
@@ -552,7 +619,7 @@ func (c *chunker) dueTasks(now time.Time) ([]chunkTask, time.Time) {
 // render は、t のバッファの罫線を決め直し、変わったら送る。ループの上では呼ばない（option/get の応答を待つ）。
 func (c *chunker) render(t chunkTask) {
 	c.mu.Lock()
-	settings := c.settings
+	settings, legacy := c.settings, c.legacy
 	c.mu.Unlock()
 	var shape chunkShape
 	var version ext.Version
@@ -581,7 +648,7 @@ func (c *chunker) render(t chunkTask) {
 		// まとまりが無ければ消す（hlchunk.nvim の NO_CHUNK）。
 		erase = b.drawn
 		b.drawn, b.anim, b.shape = false, nil, chunkShape{}
-		if b.window == "" && b.due.IsZero() {
+		if b.idle() {
 			delete(c.bufs, t.id)
 		}
 	case t.lazy && b.drawn && b.shape.sameChunk(shape) && b.shape.rows == shape.rows:
@@ -604,7 +671,7 @@ func (c *chunker) render(t chunkTask) {
 	c.mu.Unlock()
 	switch {
 	case send:
-		c.publish(&ext.VirtualTextSetParams{Buffer: t.id, Version: version, VirtualTexts: chunkOverlays(cells, shape.style)})
+		c.publish(&ext.VirtualTextSetParams{Buffer: t.id, Version: version, VirtualTexts: chunkOverlays(cells, shape.style, legacy)})
 	case erase:
 		c.publish(&ext.VirtualTextSetParams{Buffer: t.id, Version: version})
 	}
@@ -642,10 +709,69 @@ func (c *chunker) nextFrame(id ext.BufferID) {
 	} else {
 		a.next = a.next.Add(a.interval)
 	}
-	version, style := b.version, b.shape.style
+	version, style, legacy := b.version, b.shape.style, c.legacy
 	c.mu.Unlock()
 	// セルのスライスは決めた後に変えないので、仮想テキストはロックの外で作る。
-	c.publish(&ext.VirtualTextSetParams{Buffer: id, Version: version, VirtualTexts: chunkOverlays(cells, style)})
+	c.publish(&ext.VirtualTextSetParams{Buffer: id, Version: version, VirtualTexts: chunkOverlays(cells, style, legacy)})
+}
+
+// renderNumbers は、t のバッファの、カーソルを含むまとまりの行の行番号の列の色を決め直し、変わったら gutter/set で送る
+// （FR-268。hlchunk.nvim の line_num）。窓が無くなったバッファと、まとまりの無い位置と、構文の誤りを含むまとまりと、
+// maxFileSize 以上のバッファでは消す。範囲は半開（ext.GutterHighlight）で送る。
+// 罫線と同じまとまり（chunkLines）を使うが、delay を待たず、字下げの幅も問い合わせない。ループの上では呼ばない。
+//
+// req: FR-268
+func (c *chunker) renderNumbers(t chunkTask) {
+	c.mu.Lock()
+	settings, legacy := c.settings, c.legacy
+	c.mu.Unlock()
+	var lines rowRange
+	var version ext.Version
+	ok := false
+	if t.window != "" {
+		if d, v := c.trees.latest(t.id); d != nil {
+			if settings.maxFileSize == 0 || len(d.src) < settings.maxFileSize {
+				var start, end int
+				var hasError bool
+				start, end, hasError, ok = d.chunkLines(t.cursor)
+				lines = rowRange{lo: start, hi: end}
+				// 構文の誤りを含むまとまりには付けない。hlchunk.nvim の line_num は、get_chunk_range が CHUNK_ERR を返したら
+				// （error_sign の設定によらず）行番号の色を消すだけで付けない（PR #507 のレビューの必須 1）。
+				ok = ok && !hasError
+			}
+			version = v
+			d.close()
+		}
+	}
+	c.mu.Lock()
+	b, exists := c.bufs[t.id]
+	if !exists || legacy {
+		c.mu.Unlock()
+		return
+	}
+	var p *ext.GutterSetParams
+	switch {
+	case !ok:
+		if b.numShown {
+			p = &ext.GutterSetParams{Buffer: t.id, Version: version}
+		}
+		b.numShown = false
+		if b.idle() {
+			delete(c.bufs, t.id)
+		}
+	case !b.numShown || b.numbers != lines || !t.lazy:
+		b.numbers, b.numShown = lines, true
+		p = &ext.GutterSetParams{Buffer: t.id, Version: version, Highlights: []ext.GutterHighlight{{
+			StartLine: lines.lo, EndLine: lines.hi + 1, Number: &ext.GutterStyle{Style: chunkLineNrStyle},
+		}}}
+	}
+	c.mu.Unlock()
+	if p == nil || c.sendGutter == nil {
+		return
+	}
+	if err := c.sendGutter(*p); err != nil {
+		c.log.Printf("gutter/set: %v", err)
+	}
 }
 
 // publish は、virtualText/set を送る。p が nil なら何もしない。送れなければログに書く。

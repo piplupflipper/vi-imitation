@@ -233,9 +233,15 @@ func TestStdExtNotifications(t *testing.T) {
 	diag := ext.DiagnosticSetParams{Buffer: 1, Version: 2, Diagnostics: []ext.Diagnostic{{Severity: ext.SeverityError, Message: "e"}}}
 	signs := ext.SignSetParams{Buffer: 1, Version: 2, Signs: []ext.Sign{{Line: 3, Kind: ext.SignBreakpoint}}}
 	popup := ext.PopupShowParams{Buffer: 1, Version: 2, Text: "doc", Format: ext.PopupMarkdown}
+	gutter := ext.GutterSetParams{Buffer: 1, Version: 2, Highlights: []ext.GutterHighlight{{StartLine: 3, EndLine: 5, Number: &ext.GutterStyle{Style: "chunk.linenr"}}}}
+	// 範囲の誤った gutter/set は送らずに誤りを返す（送れば本体が捨てる）。
+	if err := s.SetGutter(ext.GutterSetParams{Buffer: 1, Highlights: []ext.GutterHighlight{{StartLine: 5, EndLine: 3}}}); err == nil {
+		t.Error("SetGutter with an invalid range succeeded")
+	}
 	for _, f := range []func() error{
 		func() error { return s.SetDiagnostics(diag) },
 		func() error { return s.SetSigns(signs) },
+		func() error { return s.SetGutter(gutter) },
 		func() error { return s.ShowPopup(popup) },
 		func() error { return s.AppendOutput("dap", "line\n") },
 	} {
@@ -245,6 +251,7 @@ func TestStdExtNotifications(t *testing.T) {
 	}
 	checkNote(t, h.nextNote(t), ext.MethodDiagnosticSet, &ext.DiagnosticSetParams{}, &diag)
 	checkNote(t, h.nextNote(t), ext.MethodSignSet, &ext.SignSetParams{}, &signs)
+	checkNote(t, h.nextNote(t), ext.MethodGutterSet, &ext.GutterSetParams{}, &gutter)
 	checkNote(t, h.nextNote(t), ext.MethodPopupShow, &ext.PopupShowParams{}, &popup)
 	checkNote(t, h.nextNote(t), ext.MethodOutputAppend, &ext.OutputAppendParams{}, &ext.OutputAppendParams{Channel: "dap", Text: "line\n"})
 }

@@ -198,6 +198,7 @@ func (h *highlighter) server() *server.Server {
 	s.ErrorLog = h.log
 	s.OnInitialize(func(_ context.Context, e *server.InitializeEvent) error {
 		h.configure(e.Settings)
+		h.chunk.setHostVersion(e.APIVersion)
 		return nil
 	})
 	s.OnBufferOpen(func(_ context.Context, e *server.BufferOpenEvent) { h.open(e.Buffer) })

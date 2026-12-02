@@ -76,7 +76,10 @@ func uiVirtualTexts(vs []ext.VirtualText) []ui.VirtualText {
 				chunks[j].Attr = a
 			}
 		}
-		out[i] = ui.VirtualText{Position: fromExtPos(v.Position), Placement: uiPlacement(v.Placement), Chunks: chunks}
+		out[i] = ui.VirtualText{
+			Position: fromExtPos(v.Position), Placement: uiPlacement(v.Placement), Chunks: chunks,
+			Offset: v.Offset, Combine: v.HLMode == ext.VirtualTextCombine,
+		}
 	}
 	return out
 }

@@ -283,7 +283,8 @@
           "multilineThreshold": 1,
         },
         // カーソルを含むブロックの範囲を、字下げに重ねる罫線で示す（オーナーの nvim の hlchunk.nvim の chunk と同じ記号と時間）。
-        // 説明は docs/usage.md の「ブロックの範囲を罫線で示す」にある
+        // 説明は docs/usage.md の「ブロックの範囲を罫線で示す」にある。
+        // 罫線を出している間は、ブロックの行の行番号に色の名前 chunk.linenr の色を付ける（hlchunk.nvim の line_num。設定は無い）
         "chunk": {
           // 拡張機能の既定は出さない
           "enable": true,

@@ -647,6 +647,7 @@ Vim の `mapleader` は、マッピングを定義した時点の値で置き換
 | `band.bottom` | 帯の最後の行の全体に重ねる色（帯と本文の境目に下線を引くときに書く。nvim-treesitter-context の `TreesitterContextBottom`） | なし |
 | `inlayHint` | LSP のインレイヒント（[インレイヒント](#インレイヒント)）の文字列（Neovim の `LspInlayHint`）。前後の空白には付けない | 書かなければ `nontext` の今の色を引き継ぐ（Neovim の `LspInlayHint` は `NonText` へのリンク）。同梱の iceberg では `#8b80a8`（iceberg.vim の `NonText` の色は背景との比が 1.24 で読めないため） |
 | `chunk`、`chunk.error` | カーソルを含むブロックの範囲の罫線（[ブロックの範囲を罫線で示す](#ブロックの範囲を罫線で示す)）と、構文の誤りを含むブロックの罫線（hlchunk.nvim の `HLChunk1` と `HLChunk2`） | 順に `#806d9c`、`#c21f30`（hlchunk.nvim の既定と同じ 24 ビットの色）。同梱の iceberg も書かない |
+| `chunk.linenr` | 罫線を出しているブロックの行の行番号の列（hlchunk.nvim の `line_num` の `HLLineNum1`）。`linenr` の上に重ねる | 文字の色 `#806d9c`（hlchunk.nvim の既定と同じ）。背景は `linenr` のまま。同梱の iceberg も書かない |
 | `sign.executionPoint`、`sign.breakpoint`、`sign.breakpointUnverified` | 印の列のデバッガーの印 | 順に黄色、赤、灰色 |
 | `sign.diagnostic.error`、`sign.diagnostic.warning`、`sign.diagnostic.info`、`sign.diagnostic.hint` | 印の列の診断の印 | 順に赤、黄色、青、灰色 |
 | `tabline`、`tabline.selected`、`tabline.fill` | タブの行の、ほかのタブ、いまのタブ、タブの右の空いた列 | 順に灰色の背景と下線、太字、反転 |
@@ -2570,6 +2571,8 @@ nvim-treesitter-context との違いは次のとおりである（[基本設計]
 - 罫線は本文の字下げに重ねて描くので、横にスクロールすると本文と一緒に動き、行を折り返すと最初の見た目の行に描く
 - 罫線は、窓に見えている行とその前後の 1 画面分の行にだけ置く。そこから外へスクロールすると、待たずに置き直す（ブロックが画面より大きくても、送る量が窓の大きさで決まる）
 - 同じファイルを複数の窓に出しているときは、最後にカーソルを動かした窓のカーソルで決めた罫線が、どの窓にも出る（hlchunk.nvim と同じ）。見比べの 2 つの client は別のバッファなので、それぞれのカーソルで出る
+- 罫線を出している間、ブロックの行の行番号の列に、色の名前 `chunk.linenr` の色（既定は `#806d9c` の文字の色。背景は `linenr` のまま）を付ける（hlchunk.nvim の `line_num`）。罫線と違い、カーソルが動くたびに `delay` を待たずに付け直す。構文の誤りを含むブロック（入力の途中で構文が一時的に壊れている間など）では、罫線は描くが行番号には色を付けない（hlchunk.nvim と同じ）。行を折り返した続きの行と、見比べの詰め物の行の行番号の列にも付く。行番号の列を出していなければ（`lineNumber.show` が `false`）付かない
+- 空の行の縦線は、行末の記号（`whitespace.eol`）を覆わずにその右に描き、タブ文字の途中の列の縦線は、タブ文字の記号の前の部分を覆わない。罫線のセルにも、選択の色と検索の一致の色が残る（hlchunk.nvim と同じ）
 
 設定は `extensions.settings.treesitter.chunk` に書く。
 例は、オーナーの nvim の設定（記号、`duration = 100`、`delay = 100`）と同じにするもので、同梱の `config.example.jsonc` にも書いてある。
@@ -2600,15 +2603,14 @@ nvim-treesitter-context との違いは次のとおりである（[基本設計]
 | `chunk.maxFileSize` | この大きさ（バイト）以上のファイルには描かない。0 なら上限なし。ファイルの大きさでなく、開いているバッファの中身の大きさ（改行が LF のとき）で比べる | 1048576（1 MiB。hlchunk.nvim の `max_file_size` の既定） |
 | `chunk.symbols` | 記号（本体の `symbols` ではなくここに書く）。`horizontalLine`（横線）、`verticalLine`（縦線）、`leftTop`（左上の角）、`leftBottom`（左下の角）、`leftArrow`（始まりの行の本文の側の端）、`rightArrow`（終わりの行の矢印）。どれも表示幅が 1 の文字 1 つ。書いた項目だけを変える | `─`、`│`、`╭`、`╰`、`─`、`>`（hlchunk.nvim の `chars` の既定） |
 
-色は[配色](#配色)の `chunk` と `chunk.error` で変える。
+色は[配色](#配色)の `chunk`、`chunk.error`、`chunk.linenr` で変える。
 
 hlchunk.nvim との違いは次のとおりである（[基本設計](basic-design.md) 6.1 の「ブロックの範囲の罫線」）。
 
-- ブロックの行の行番号に色を付けること（hlchunk.nvim の `line_num`）はまだ無い。拡張機能が行番号の列に色を付ける口が無いためである
+- 行番号の列の色（hlchunk.nvim の `line_num`）を出すかの設定（`line_num.enable`）は無く、罫線を出していれば付ける
 - ブロックを、ノードの種類の名前の表でなく、`an` と同じ構文の形で決める
 - 本文の途中の空白と、罫線の列より短い行の行末より右には、縦線を描かない（hlchunk.nvim は罫線の列の 1 文字が空白なら描く）
 - 字下げと罫線の列の差が 1 列なら、角だけを描く（hlchunk.nvim は、始まりの行では角の後の記号を本文の最初の文字に重ねる）
-- 罫線のセルには、下の色（選択の色、検索の一致の色など）を混ぜない
 - 1 文字ずつでなく、16 ミリ秒ごとのこまで描き進める
 - 改行が CRLF のファイルでは、本体が行末の復帰を `^M` で描くので、空の行の縦線は `^M` の最初の列に重なる
 - `straight`、`exclude_filetypes`、`textobject`（`an` を使う）の設定と、`indent` と `blank` の部品は無い

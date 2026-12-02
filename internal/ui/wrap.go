@@ -329,6 +329,9 @@ type viewRow struct {
 	line int
 	// k は、行を折り返した見た目の行のうち何番目か（0 から数える）である。折り返さないときは 0 である。
 	k int
+	// owner は、見比べの詰め物の行（line が -1）が上に付く行（詰め物の下のバッファの行）の番号である。ほかの行では読まない。
+	// 詰め物の行の行番号の列に、その行の行番号の列の色（Frame.Gutter）を付けるのに使う（Neovim 0.12.5 と同じ。#397）。
+	owner int
 }
 
 // buildView は、スクロールの位置（top、topFill、skip）から、表示領域の rows 行の中身を決めて r.view に入れ、
@@ -338,13 +341,13 @@ func (r *Renderer) buildView(text Text, f *Frame, rows int) {
 	r.view = r.view[:0]
 	n := text.LineCount()
 	for range min(r.topFill, rows) {
-		r.view = append(r.view, viewRow{line: -1})
+		r.view = append(r.view, viewRow{line: -1, owner: r.top})
 	}
 	r.bot = r.top
 	for line := r.top; len(r.view) < rows; line++ {
 		if line > r.top {
 			for k := f.Diff.fill(line); k > 0 && len(r.view) < rows; k-- {
-				r.view = append(r.view, viewRow{line: -1})
+				r.view = append(r.view, viewRow{line: -1, owner: line})
 			}
 			if len(r.view) >= rows {
 				break
