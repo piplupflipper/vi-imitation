@@ -169,7 +169,7 @@ func TestRemoteTabBlocked(t *testing.T) {
 		t.Skip("root ではファイルのモードで読みを禁止できない")
 	}
 	secret := filepath.Join(dir, "secret.txt")
-	if err := os.WriteFile(secret, []byte("s\n"), 0o000); err != nil {
+	if err = os.WriteFile(secret, []byte("s\n"), 0o000); err != nil {
 		t.Fatal(err)
 	}
 	err = h.e.Attach(&exitTerm{fakeTerm: newFakeTerm()}, remoteTabInfo(dir, "%1", true, true, 0, "c.txt", "secret.txt"))
