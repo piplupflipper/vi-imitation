@@ -182,6 +182,8 @@ func TestSocketRoundTrip(t *testing.T) {
 		Hello{Kind: KindPopup, Width: 60, Height: 20, View: 7},
 		// -remote と +{行番号}（FR-342、FR-344）。
 		Hello{Kind: KindEdit, Width: 80, Height: 24, Files: []string{"/r/a.go"}, Pane: "%3", Line: 12, Remote: true},
+		// -remote-tab（FR-355）。
+		Hello{Kind: KindEdit, Width: 80, Height: 24, Files: []string{"/r/a.go"}, Pane: "%3", Remote: true, RemoteTab: true, InPopup: true},
 		// :terminal.popup のポップアップの中の client の印（FR-354）。
 		Hello{Kind: KindEdit, Width: 70, Height: 20, Pane: "%3", InPopup: true},
 		Event{Key: editcmd.Key{Code: editcmd.CodeRune, Rune: 'j'}},

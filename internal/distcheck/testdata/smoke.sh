@@ -10,6 +10,7 @@ treesitter=${SMOKE_TREESITTER:-1}
 
 "$d/vi-imitation" --version
 "$d/vi-imitation-remote" --version
+"$d/vi-imitation-remote-tab" --version
 "$d/vi-imitation-mcp-bridge" --version
 
 # 宣言ファイルのある拡張機能は、標準入力を閉じると接続が終わったとして終了コード 0 で終わる。

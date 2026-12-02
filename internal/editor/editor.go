@@ -244,7 +244,7 @@ type Config struct {
 	// イベントループを止めないよう、別の goroutine で呼ぶ。nil なら閉じない。
 	CloseRunPopup func(from string) error
 	// PopupEnv は、RunPopup で起動するコマンドの環境変数に足す "名前=値" の列である（FR-343。PopupOptions.Env）。
-	// ポップアップの中の道具がエディタを呼ぶときに、-remote の vi-imitation を呼ぶように、EDITOR、VISUAL、GIT_EDITOR を入れる。
+	// ポップアップの中の道具がエディタを呼ぶときに、-remote-tab（EDITOR、VISUAL。FR-355）と -remote（GIT_EDITOR）の vi-imitation を呼ぶように入れる。
 	// 値は呼び出し側（cmd/vi-imitation）が本体の実行ファイルのパスから作る。
 	PopupEnv []string
 	// PopupReady は、元の client のペイン from の上に、端末多重化ソフトのポップアップ（OpenPopup と RunPopup）を今開けるかを返す関数である

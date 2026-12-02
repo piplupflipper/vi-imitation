@@ -23,8 +23,8 @@ import (
 // VI_IMITATION_SOCKET を server のソケットのパス sock に、EDITOR と GIT_EDITOR を本体の実行ファイルの絶対パスにする。
 // その子プロセスが起動した vi-imitation は、待つだけの client になる（waitClient）。
 // 実行ファイルのパスを決められなければ、EDITOR と GIT_EDITOR は足さない（利用者の環境のものを残す）。
-// :terminal.popup のポップアップの中のコマンドには、これらに代えて、EDITOR、VISUAL、GIT_EDITOR を -remote の vi-imitation にしたものを足す
-// （editor.Config.PopupEnv。FR-343）。
+// :terminal.popup のポップアップの中のコマンドには、これらに代えて、EDITOR と VISUAL を -remote-tab の、GIT_EDITOR を -remote の
+// vi-imitation にしたものを足す（editor.Config.PopupEnv。FR-343、FR-355）。
 //
 // req: FR-82
 func withChildEnv(cfg editor.Config, sock string, logger *slog.Logger) editor.Config {

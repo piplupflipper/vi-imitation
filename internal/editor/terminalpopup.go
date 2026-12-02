@@ -30,7 +30,7 @@ import (
 // コマンドを打った client の作業ディレクトリ（workDir）である。環境変数は端末多重化ソフトがポップアップに与えるもので、
 // FR-82 の VI_IMITATION_SOCKET は足さない（ポップアップの中で起動した vi-imitation が待つだけの client になると、
 // タブがポップアップの下の画面に開き、ポップアップを閉じるまで編集できないため）。
-// 代わりに Config.PopupEnv（EDITOR、VISUAL、GIT_EDITOR を -remote の vi-imitation にしたもの。FR-343）を足す。
+// 代わりに Config.PopupEnv（EDITOR と VISUAL を -remote-tab の、GIT_EDITOR を -remote の vi-imitation にしたもの。FR-343、FR-355）を足す。
 // ポップアップの幅は、ファインダーの窓と同じく設定 preview.windowWidthPercent の百分率で、高さは server の既定（部品のポップアップと同じ）である。
 // ポップアップは Config.RunPopup が別の goroutine で開き、開けなければ（herdr のプラグインを登録していない、
 // 利用者の別のポップアップが開いたまま。mux.ErrPopupBusy の扱いは部品の client と同じ）誤りをその client のメッセージの行に出す。

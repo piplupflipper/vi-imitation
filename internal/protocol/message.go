@@ -117,6 +117,11 @@ type Hello struct {
 	// server は、ペインを分ける・フォーカスを移す・端末多重化ソフトのポップアップを開く先にはせず、端末多重化ソフトの外の client と同じに扱う。
 	// 古い server は読み飛ばし、Pane をそのまま使う。
 	InPopup bool
+	// RemoteTab は、編集の client が -remote-tab（FR-355）で起動したことを表す。Remote と一緒に立てる。
+	// server は、InPopup の client のポップアップの下のペインに編集の client がいれば、Files のうち誰のタブでもないものも
+	// その client のタブに開いてから、Remote と同じく見せる。下のペインの client がいなければ、Remote だけのときと同じに扱う。
+	// 古い server は読み飛ばし、Remote だけの client（-remote）として扱う。
+	RemoteTab bool
 }
 
 // FeatureTerminal は、端末の受け渡し（terminal/run、terminal/reclaim、terminal/release に応えること）を扱えることを表す Hello.Features の名前である。

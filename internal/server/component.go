@@ -193,10 +193,10 @@ func (s *Server) runPopup(from string, argv []string, dir string, opts editor.Po
 	po := popupOptions(from, opts)
 	// ポップアップの中で起動した vi-imitation（EDITOR から呼ばれたものを含む）が、from のペインで起動したときと同じく、
 	// 同じ window（タブ）の server に繋ぐように、from のペインを知らせる（mux.InPane。FR-59）。
-	// EDITOR、VISUAL、GIT_EDITOR は -remote の vi-imitation にする（opts.Env。FR-343）。
+	// EDITOR と VISUAL は -remote-tab の、GIT_EDITOR は -remote の vi-imitation にする（opts.Env。FR-343、FR-355）。
 	po.Command = mux.InPane(m, from, mux.Command{Args: argv, Dir: dir, Env: envMap(opts.Env)})
 	po.KeepOnFailure = true
-	// -remote の client が、このポップアップの下の client にファイルを見せたら、同じ層で閉じる（closeRunPopup。FR-342）。
+	// -remote（と -remote-tab）の client が、このポップアップの下の client にファイルを見せたら、同じ層で閉じる（closeRunPopup。FR-342、FR-355）。
 	s.runPopups.Store(from, m)
 	a, ok := m.(*mux.HerdrApp)
 	if !ok {
