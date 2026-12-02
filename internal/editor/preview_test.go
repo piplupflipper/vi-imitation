@@ -306,8 +306,8 @@ func TestPreviewDelayAndClose(t *testing.T) {
 	ft.mu.Lock()
 	stopped, d := ft.stopped[1], ft.ds[2]
 	ft.mu.Unlock()
-	// 2 つ目の j は、前の j から listStatsBreak 未満で届いた押し続けの途中なので、previewHoldDelay までの残りを待つ（#491）。
-	if !stopped || d < previewDelay || d > previewHoldDelay {
+	// 短い間の移動が 1 回だけでは押し続けに入らないので、previewDelay である（#491）。
+	if !stopped || d != previewDelay {
 		t.Errorf("timer for x2 stopped %v, delay %v", stopped, d)
 	}
 	ft.fire(1) // 止めたタイマー

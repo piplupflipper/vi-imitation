@@ -17,7 +17,7 @@ import (
 // 実物の経路でキーがどの間隔で届き、押し続けの途中でプレビューが開いているか、どれだけの画面を送っているかを、
 // 日常の配布物の記録に残して読む。
 // 集計の最後の移動のキーの時刻と、押し続けの途中か（listKeyStats.held）は、プレビューを開くまでの待ち（preview.go の「開く時点」）も読む。
-// 押し続けの判定を、記録の間隔の幅と同じ時刻（keyInput.at）と同じ境目（listStatsBreak）で行い、同じ値を別に持たないためである。
+// 押し続けの判定を、記録の間隔の幅と同じ時刻（keyInput.at）と同じ境目（listStatsRepeat、listStatsBreak）で行い、同じ値を別に持たないためである。
 //
 // # 集める部品と期間
 //
@@ -62,13 +62,19 @@ const (
 	listStatsMidHold = 300 * time.Millisecond
 	// listStatsBreak は、移動のキーの間がこれ以上空いたら、押し続けの切れ目として間隔に数えない長さである。
 	listStatsBreak = 500 * time.Millisecond
+	// listStatsRepeat は、移動のキーの間がこれより短ければ、キーの繰り返し（押し続け）で届いた間と見る長さである。
+	// 手で 1 回ずつ速く刻んでも 120〜150 ms 程度なので届かず、記録（2026-12-02）の押し続けの間は主に 25〜50 ms である。
+	listStatsRepeat = 100 * time.Millisecond
+	// listStatsHoldRun は、押し続けに入るのに要る、listStatsRepeat より短い間の続けての数である。
+	// 1 回では、手で 2 回素早く打った（ダブルタップ）だけで入るので、2 回にする。キーの繰り返しなら 2 つ目の間はすぐ来る。
+	listStatsHoldRun = 2
 )
 
 // listStatsFlushKeys は、期間の途中で 1 行を書く、移動のキーの数の既定である（Editor.listFlushKeys）。
 const listStatsFlushKeys = 5000
 
 // listStatsBounds は、キーの間隔を数える幅の上の端（その値未満）である。最後の幅の上の端は listStatsBreak である。
-var listStatsBounds = [...]time.Duration{25 * time.Millisecond, 50 * time.Millisecond, 100 * time.Millisecond, 200 * time.Millisecond, listStatsBreak}
+var listStatsBounds = [...]time.Duration{25 * time.Millisecond, 50 * time.Millisecond, listStatsRepeat, 200 * time.Millisecond, listStatsBreak}
 
 // listKeyStats は、プレビュー付きの一覧の部品 1 つの、今の期間の集計である（floatState.stats）。イベントループだけが触る。
 // 送った画面の数（meter）だけは、server の送る goroutine が足す。
@@ -79,9 +85,11 @@ type listKeyStats struct {
 	// breaks は、間が listStatsBreak 以上空いた移動のキーの数である。
 	breaks  int
 	lastKey time.Time
-	// held は、最後の移動のキーが、前の移動のキーから listStatsBreak 未満で届いた（押し続けの途中である）ことを表す。
+	// held は、押し続けの途中であることを表す。listStatsRepeat より短い間が listStatsHoldRun 回続いたら入り、
+	// 入った後は間が listStatsBreak 以上空くまで抜けない（途中の揺れを許す）。run は、今続いている listStatsRepeat より短い間の数である。
 	// 間隔の幅（gaps）と同じ境目で決め、プレビューを開くまでの待ち（previewWait）が読む。
 	held bool
+	run  int
 	// previewOpens と midHold は、プレビューを開いた数と、そのうち押し続けの途中で開いた数である。
 	// openAt は最後に開いた時刻で、openPending はその後に移動のキーがまだ来ていないことを表す。
 	previewOpens int
@@ -213,10 +221,19 @@ func (e *Editor) noteListKey(f *floatState, row int, in keyInput) {
 	if at.IsZero() {
 		at = e.now()
 	}
-	st.held = false
-	if !st.lastKey.IsZero() {
+	if st.lastKey.IsZero() {
+		st.held, st.run = false, 0
+	} else {
 		gap := at.Sub(st.lastKey)
-		st.held = gap < listStatsBreak
+		switch {
+		case gap >= listStatsBreak:
+			st.held, st.run = false, 0
+		case gap < listStatsRepeat:
+			st.run++
+			st.held = st.held || st.run >= listStatsHoldRun
+		default:
+			st.run = 0
+		}
 		if gap >= listStatsBreak {
 			st.breaks++
 		} else {
@@ -347,7 +364,7 @@ func (e *Editor) writeListStats(f *floatState, partial bool) {
 	}
 	appendListStats(e.cfg.StateDir, line)
 	if partial {
-		f.stats = &listKeyStats{start: now, meter: st.meter, route: st.route, cols: st.cols, shown: st.shown, lastKey: st.lastKey, held: st.held}
+		f.stats = &listKeyStats{start: now, meter: st.meter, route: st.route, cols: st.cols, shown: st.shown, lastKey: st.lastKey, held: st.held, run: st.run}
 	}
 }
 

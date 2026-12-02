@@ -165,9 +165,11 @@ func (r *holdRun) stats() listKeyStats {
 	return st
 }
 
-// 1 回だけ押した移動（前の移動のキーから listStatsBreak 以上空いた）は、今までどおり previewDelay で開く。
-// 続けて押している間（前の移動のキーから listStatsBreak 未満）は、最後の移動のキーから previewHoldDelay まで開かない。
-// 30 ms の間隔に 150 ms と 250 ms の間が混じっても途中では開かず、止まった後に 1 回だけ開く（#491）。
+// 1 回だけ押した移動と、1 回ずつ押して進む移動（350 ms ごと）は、今までどおり毎回 previewDelay で開く。
+// 押し続け（listStatsRepeat より短い間が listStatsHoldRun 回続いた後）は、間が listStatsBreak 未満の間は、
+// 最後の移動のキーから previewHoldDelay まで開かない。30 ms の間隔に 150 ms と 250 ms の間が混じっても途中では開かず、
+// 止まった後に 1 回だけ開く。押し始め（キーの繰り返しが始まるまでの待ち）では previewDelay で 1 回開く。
+// 押し続けの後に listStatsBreak 以上空けた移動は previewDelay で開く（#491）。
 // 画面の中の一覧、ファインダー、分割したペインの木で同じである。
 //
 // req: FR-149
@@ -191,29 +193,46 @@ func testPreviewWaitWhileHeld(t *testing.T, place string) {
 		t.Fatalf("opens = %v, want 2 (the first item and the single move)", r.opens)
 	}
 
-	// 30 ms の間隔に 150 ms と 250 ms の間が混じる押し続け。最初のキーは単発の扱いだが、次のキーが 30 ms で来るので開かない。
-	gaps := []time.Duration{0, 30, 30, 30, 150, 30, 30, 250, 30, 30, 30, 150, 30, 250, 30}
-	stopAt := time.Duration(0)
-	for i, g := range gaps {
-		if i == 0 {
-			g = 2000
+	// 1 回ずつ押して中身を見ながら進む（350 ms ごと）。押し続けに入らず、毎回 previewDelay で開く。
+	for range 5 {
+		r.key(350*ms, true)
+	}
+	r.idle(2 * time.Second)
+	for i, w := range r.waits[1:] {
+		if w != previewDelay {
+			t.Errorf("step %d of 350 ms steps waits %v, want %v", i+1, w, previewDelay)
 		}
+	}
+	if len(r.opens) != 7 {
+		t.Fatalf("opens with 350 ms steps = %v, want 7", r.opens)
+	}
+
+	// 押し始めの 1 つ目のキーの後、キーの繰り返しが始まるまで 300 ms 空き、その後 30 ms の間隔に 150 ms と 250 ms の間が混じる。
+	// 押し始めでは previewDelay で 1 回開く。30 ms の間が 2 回続いた後は押し続けで、途中では開かない。
+	base := len(r.waits)
+	gaps := []time.Duration{2000, 300, 30, 30, 30, 150, 30, 30, 250, 30, 30, 30, 150, 30, 250, 30}
+	stopAt := time.Duration(0)
+	for _, g := range gaps {
 		r.key(g*ms, true)
 		stopAt = r.clk.now().Sub(r.start)
 	}
-	if len(r.opens) != 2 {
-		t.Errorf("the preview opened while holding: opens %v", r.opens)
+	if len(r.opens) != 8 {
+		t.Errorf("opens while holding = %v, want 8 (one at the start of the hold)", r.opens)
 	}
-	for i, w := range r.waits[2:] {
-		if w != previewHoldDelay {
-			t.Errorf("key %d of the hold waits %v, want %v", i+1, w, previewHoldDelay)
+	for i, w := range r.waits[base:] {
+		want := previewHoldDelay
+		if i < 3 { // 押し始めのキー、繰り返しの 1 つ目、30 ms の間の 1 回目（まだ 1 回）
+			want = previewDelay
+		}
+		if w != want {
+			t.Errorf("key %d of the hold waits %v, want %v", i, w, want)
 		}
 	}
 	r.idle(2 * time.Second)
-	if len(r.opens) != 3 {
-		t.Fatalf("opens after stopping = %v, want 3", r.opens)
+	if len(r.opens) != 9 {
+		t.Fatalf("opens after stopping = %v, want 9", r.opens)
 	}
-	if got := r.opens[2] - stopAt; got != previewHoldDelay {
+	if got := r.opens[8] - stopAt; got != previewHoldDelay {
 		t.Errorf("opened %v after the last key, want %v", got, previewHoldDelay)
 	}
 	var want, got string
@@ -221,14 +240,16 @@ func testPreviewWaitWhileHeld(t *testing.T, place string) {
 	if got != want {
 		t.Errorf("opened %q, want the cursor item %q", got, want)
 	}
-	if st := r.stats(); st.midHold != 0 || st.previewOpens != 3 || st.keys != len(gaps)+1 {
-		t.Errorf("keys %d, previewOpens %d, midHold %d; want %d, 3, 0", st.keys, st.previewOpens, st.midHold, len(gaps)+1)
+	// 記録の「途中で開いた数」は、350 ms ごとの移動と押し始めの 1 回も数える（開いてから listStatsMidHold の内に次のキーが来た）。
+	if st := r.stats(); st.previewOpens != 9 {
+		t.Errorf("previewOpens %d, want 9", st.previewOpens)
 	}
 
-	// 押し続けの後でも、listStatsBreak 以上空けた移動は単発として previewDelay で開く。
+	// 押し続けの後でも、listStatsBreak 以上空けた移動は previewDelay で開く。
 	r.key(listStatsBreak, true)
-	if w := r.waits[len(r.waits)-1]; w != previewDelay {
-		t.Errorf("a move after a break waits %v, want %v", w, previewDelay)
+	r.idle(2 * time.Second)
+	if w := r.waits[len(r.waits)-1]; w != previewDelay || len(r.opens) != 10 {
+		t.Errorf("a move after a break waits %v, opens %d; want %v, 10", w, len(r.opens), previewDelay)
 	}
 }
 
