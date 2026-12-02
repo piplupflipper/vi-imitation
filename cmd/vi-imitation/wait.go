@@ -23,12 +23,15 @@ import (
 // VI_IMITATION_SOCKET を server のソケットのパス sock に、EDITOR と GIT_EDITOR を本体の実行ファイルの絶対パスにする。
 // その子プロセスが起動した vi-imitation は、待つだけの client になる（waitClient）。
 // 実行ファイルのパスを決められなければ、EDITOR と GIT_EDITOR は足さない（利用者の環境のものを残す）。
+// :terminal.popup のポップアップの中のコマンドには、これらに代えて、EDITOR、VISUAL、GIT_EDITOR を -remote の vi-imitation にしたものを足す
+// （editor.Config.PopupEnv。FR-343）。
 //
 // req: FR-82
 func withChildEnv(cfg editor.Config, sock string, logger *slog.Logger) editor.Config {
 	env := []string{envSocket + "=" + sock}
 	if exe, err := os.Executable(); err == nil {
 		env = append(env, "EDITOR="+exe, "GIT_EDITOR="+exe)
+		cfg.PopupEnv = append(slices.Clone(cfg.PopupEnv), popupEditorEnv(exe)...)
 	} else {
 		logger.Warn("実行ファイルのパスを決められないので、子プロセスの EDITOR を変えない", "err", err)
 	}
@@ -51,7 +54,8 @@ var errWaitServerLost = errors.New("server との接続が切れた（ファイ�
 // タブを開く先は、環境変数 VI_IMITATION_CLIENT（editor.EnvClient）の client（:! を実行した client）である。
 //
 // req: FR-83
-func waitClient(conn protocol.ClientConn, getenv func(string) string, files []string, stdin *string, readOnly bool) error {
+// line は起動の引数の +{行番号}（FR-344）で、0 なら書いていない。
+func waitClient(conn protocol.ClientConn, getenv func(string) string, files []string, stdin *string, readOnly bool, line int) error {
 	defer func() { _ = conn.Close() }() // 閉じる誤りは扱えない
 	abs := make([]string, len(files))
 	for i, f := range files {
@@ -61,7 +65,7 @@ func waitClient(conn protocol.ClientConn, getenv func(string) string, files []st
 		}
 		abs[i] = a
 	}
-	hello := protocol.Hello{Kind: protocol.KindWait, Files: abs, ReadOnly: readOnly, Stdin: stdin}
+	hello := protocol.Hello{Kind: protocol.KindWait, Files: abs, ReadOnly: readOnly, Stdin: stdin, Line: line}
 	if wd, err := os.Getwd(); err == nil {
 		hello.WorkDir = wd
 	}

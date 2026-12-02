@@ -237,6 +237,16 @@ type Config struct {
 	// 中のコマンドが起動したら、終わりを待たずに戻る。イベントループを止めないよう、別の goroutine で呼ぶ。
 	// nil か、元の client のペインを知らない（端末多重化ソフトの外）ときは、:! と同じく端末を子プロセスへ渡して動かす。
 	RunPopup func(from string, argv []string, dir string, opts PopupOptions) error
+	// CloseRunPopup は、RunPopup がペイン from の上に開いたポップアップがまだ開いていれば、外から閉じる関数である
+	// （internal/mux の Mux.ClosePopup を包んだもの）。-remote（FR-342）の編集の client が、自分のペインと同じペインの client
+	// （ポップアップの下の client）にファイルを見せたときに、下の client を操作できるように呼ぶ。中のコマンドは終わる。
+	// RunPopup が開いていないポップアップ（利用者が端末多重化ソフトの設定で開いたものなど）は閉じない。
+	// イベントループを止めないよう、別の goroutine で呼ぶ。nil なら閉じない。
+	CloseRunPopup func(from string) error
+	// PopupEnv は、RunPopup で起動するコマンドの環境変数に足す "名前=値" の列である（FR-343。PopupOptions.Env）。
+	// ポップアップの中の道具がエディタを呼ぶときに、-remote の vi-imitation を呼ぶように、EDITOR、VISUAL、GIT_EDITOR を入れる。
+	// 値は呼び出し側（cmd/vi-imitation）が本体の実行ファイルのパスから作る。
+	PopupEnv []string
 	// PopupReady は、元の client のペイン from の上に、端末多重化ソフトのポップアップ（OpenPopup と RunPopup）を今開けるかを返す関数である
 	// （herdr app の mod がポップアップの依頼を知っているか。FR-326）。イベントループから呼ぶので、待たずに覚えている答えを返す。
 	// false なら OpenPopup と RunPopup を呼ばず、それらが nil のときと同じく、中央のポップアップを編集の client の画面の中央に描き、
@@ -938,6 +948,16 @@ func (e *Editor) OpenWith(path string, readOnly bool) error {
 		bs.buf.SetReadOnly(true)
 	}
 	return err
+}
+
+// StartLine は、起動の引数の +{行番号}（FR-344）で、カーソルのあるバッファのカーソルを line 行目の最初の空白でない文字に置く。
+// 起動の引数のファイルを開いた後、Run の前に呼ぶ（1 つのプロセスの構成。FR-60）。開いたバッファが無いか、line が 0 以下なら何もしない。
+//
+// req: FR-344
+func (e *Editor) StartLine(line int) {
+	if e.cur != nil {
+		startLine(e.cur, line)
+	}
 }
 
 // Run は、イベントループを動かす。:q で終了するか、端末の入力が閉じるか、ctx が終わるまで戻らない。

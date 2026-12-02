@@ -66,21 +66,25 @@ func (h *harness) clientMessageInLoop(id ClientID) string {
 // 端末多重化ソフトの中の client の :terminal.popup は、そのペインの上のポップアップで、:{range}! と同じシェルに -c でコマンドを渡し、
 // :! と同じ作業ディレクトリ（client の作業ディレクトリ）で動かす。幅はファインダーの窓と同じ preview.windowWidthPercent である。
 // 端末は子プロセスへ渡さず、エディタは止めない（続くキーをすぐ処理する）。
+// 環境変数には Config.PopupEnv を足す（FR-343）。
 //
-// req: FR-168
+// req: FR-168, FR-343
 func TestTerminalPopup(t *testing.T) {
 	t.Setenv("SHELL", "/bin/test-shell")
 	dir := writeFiles(t, map[string]string{"a.txt": "abc\n", "b.txt": "xyz\n"})
 	rec := &popupRecorder{}
-	h := start(t, Config{WorkDir: dir, RunPopup: rec.run}, "a.txt")
+	env := []string{"EDITOR=/opt/vi-imitation -remote", "VISUAL=/opt/vi-imitation -remote"}
+	h := start(t, Config{WorkDir: dir, RunPopup: rec.run, PopupEnv: env}, "a.txt")
 	b := h.attachPaneHandover(dir, "%5", filepath.Join(dir, "b.txt"))
 	b.keys(":terminal.popup git log --oneline | head<CR>x")
 	h.eventually("ポップアップの頼みと続くキー", func() bool {
 		return len(rec.list()) == 1 && h.e.findPath(filepath.Join(dir, "b.txt")).buf.Text() == "yz"
 	})
 	got := rec.list()[0]
-	want := popupCall{from: "%5", argv: []string{"/bin/test-shell", "-c", "git log --oneline | head"}, dir: dir, opts: PopupOptions{Width: 90}}
-	if got.from != want.from || !slices.Equal(got.argv, want.argv) || got.dir != want.dir || got.opts != want.opts {
+	// 環境変数には Config.PopupEnv（EDITOR などを -remote の vi-imitation にしたもの。FR-343）を足す。
+	want := popupCall{from: "%5", argv: []string{"/bin/test-shell", "-c", "git log --oneline | head"}, dir: dir, opts: PopupOptions{Width: 90, Env: env}}
+	if got.from != want.from || !slices.Equal(got.argv, want.argv) || got.dir != want.dir || got.opts.Width != want.opts.Width ||
+		got.opts.Opened != nil || !slices.Equal(got.opts.Env, want.opts.Env) {
 		t.Errorf("RunPopup = %+v, want %+v", got, want)
 	}
 	if log := b.ho.log(); len(log) != 0 {

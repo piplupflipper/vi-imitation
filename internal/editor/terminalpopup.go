@@ -2,6 +2,7 @@ package editor
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
@@ -27,8 +28,9 @@ import (
 //
 // コマンドは、:{range}! と同じシェル（shellPath。環境変数 SHELL、無ければ /bin/sh）に -c で渡す。作業ディレクトリは :! と同じく
 // コマンドを打った client の作業ディレクトリ（workDir）である。環境変数は端末多重化ソフトがポップアップに与えるもので、
-// FR-82 の VI_IMITATION_SOCKET と EDITOR、GIT_EDITOR は足さない（ポップアップの中で起動した vi-imitation が待つだけの client になると、
+// FR-82 の VI_IMITATION_SOCKET は足さない（ポップアップの中で起動した vi-imitation が待つだけの client になると、
 // タブがポップアップの下の画面に開き、ポップアップを閉じるまで編集できないため）。
+// 代わりに Config.PopupEnv（EDITOR、VISUAL、GIT_EDITOR を -remote の vi-imitation にしたもの。FR-343）を足す。
 // ポップアップの幅は、ファインダーの窓と同じく設定 preview.windowWidthPercent の百分率で、高さは server の既定（部品のポップアップと同じ）である。
 // ポップアップは Config.RunPopup が別の goroutine で開き、開けなければ（herdr のプラグインを登録していない、
 // 利用者の別のポップアップが開いたまま。mux.ErrPopupBusy の扱いは部品の client と同じ）誤りをその client のメッセージの行に出す。
@@ -43,7 +45,8 @@ func (e *Editor) startPopupShell(bs *bufferState, req *ex.ShellRequest, replay [
 	}
 	run, pane, dir := e.cfg.RunPopup, c.info.Pane, e.workDir()
 	argv := []string{shellPath(), "-c", req.Cmd}
-	opts := PopupOptions{Width: e.options.Get(option.PreviewWindowWidthPercent).Int()}
+	// req: FR-343
+	opts := PopupOptions{Width: e.options.Get(option.PreviewWindowWidthPercent).Int(), Env: slices.Clone(e.cfg.PopupEnv)}
 	var hold uint64
 	if e.cfg.RunPopupWaits {
 		// herdr app: 窓が開いてから（opts.Opened が閉じてから）窓のコマンドが終わる（RunPopup が戻る）まで、この client のキーを

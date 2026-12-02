@@ -82,6 +82,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	newServer := flags.Bool("new", false, "環境変数 "+envSocket+" があっても親の server に繋がず、新しい server と client を起動する（エディタの中で起動したエディタを、別のエディタとして使う）")
 	popupView := flags.Uint64(server.ComponentFlagPopup[1:], 0, "内部用（利用者は指定しない）。server が端末多重化ソフトのポップアップの中で、この ID の部品を描く client として起動する")
 	paneView := flags.Uint64(server.ComponentFlagPane[1:], 0, "内部用（利用者は指定しない）。server が端末多重化ソフトのペインの中で、この ID の部品を描く client として起動する")
+	// req: FR-342
+	remote := flags.Bool(remoteFlag[1:], false, "引数のファイルがすべて同じ server の別の編集の client のタブなら、新しい画面を作らずにそのタブを見せて終わる（下のエディタを覆うポップアップは閉じる）。そうでなければ -remote を付けないときと同じく編集する。:terminal.popup のポップアップの中の EDITOR に使う")
 
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("引数の解釈に失敗: %w", err)
@@ -114,7 +116,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		}
 		return component(kind, view, in, out, *logPath, *connect)
 	}
-	files := flags.Args()
+	line, files, err := parseStartLine(flags.Args())
+	if err != nil {
+		return err
+	}
 	fromStdin, err := hasStdinArg(files)
 	if err != nil {
 		return err
@@ -153,14 +158,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		// :! などの子孫として起動した vi-imitation は、待つだけの client になる（FR-83）。
 		// VI_IMITATION_SOCKET の server がもう無ければ、規則 2 以降でソケットを決める編集の client として動く（基本設計 1.2）。
 		if conn, derr := protocol.Dial(sock); derr == nil {
-			return waitClient(conn, os.Getenv, files, stdinText, *readOnly)
+			return waitClient(conn, os.Getenv, files, stdinText, *readOnly, line)
 		}
 	}
 	switch {
 	case countSet(*listen, *connect, *serverPath) > 1:
 		return errors.New("-listen、-connect、-server は同時に指定できない")
 	case *listen != "":
-		return serve(*listen, flags.Args(), *readOnly, *logPath)
+		return serve(*listen, files, *readOnly, *logPath)
 	case *serverPath != "":
 		if flags.NArg() > 0 || *readOnly {
 			return errors.New("-server ではファイルと -R を指定できない（繋いだ client が送る）")
@@ -184,7 +189,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if !inOK || !outOK {
 		return errNotTerminal
 	}
-	return edit(launch{files: files, stdin: stdinText, readOnly: *readOnly}, in, out, *logPath, *connect, *newServer)
+	return edit(launch{files: files, stdin: stdinText, readOnly: *readOnly, line: line, remote: *remote}, in, out, *logPath, *connect, *newServer)
 }
 
 // launch は、起動の引数で開くものである。
@@ -195,6 +200,11 @@ type launch struct {
 	stdin *string
 	// readOnly は、起動のオプション -R で、files と stdin を編集を禁止した状態で開く（FR-119）。
 	readOnly bool
+	// line は、起動の引数の +{行番号}（FR-344）で、最初のタブのカーソルを置く行である。0 なら書いていない。
+	line int
+	// remote は、起動のオプション -remote（FR-342）である。server に繋ぐ編集の client の Hello に載せる。
+	// 1 つのプロセスの構成（FR-60）では、ほかの client がいないので使わない。
+	remote bool
 }
 
 // releaseStdin は、server へ送り終えた標準入力の中身を、この client で手放す（FR-158。releaseMemory）。
@@ -365,6 +375,7 @@ func runEditor(ctx context.Context, args launch, tm *term.Terminal, logger *slog
 		closeServer(srv, logger)
 		return err
 	}
+	srv.StartLine(args.line) // req: FR-344
 	// 1 つのプロセスの構成でも server のソケットを待ち受ける（FR-60。基本設計 1.2）。待ち受けられなくても編集は続ける。
 	var ln net.Listener
 	if sock != nil {
@@ -478,6 +489,7 @@ func startClient(conn protocol.ClientConn, tm *term.Terminal, args launch) (firs
 	w, h := tm.Size()
 	hello := clientHello(os.Getenv, abs, args.readOnly, w, h)
 	hello.Stdin = args.stdin // req: FR-158
+	hello.Line, hello.Remote = args.line, args.remote
 	// 見比べの待ちの印は Hello で知らせたら要らない。この client が端末を渡して起動する子プロセス（:! のシェル）に残さない（PR #247 の再レビューの推奨 2）。
 	_ = os.Unsetenv(editor.EnvSplit) // 外せなくても、印は server が照らし合わせ済みの値なので害は無い
 	hello.Features = client.Features(tm)

@@ -84,6 +84,8 @@ type PopupOptions struct {
 	// editor は、閉じられてから、打った client のキーを捨て始める（窓が開く前に、ほかの窓を待つ間からキーを捨てない。
 	// PR #453 の再レビューの推奨 2）。nil なら使わない。
 	Opened chan struct{}
+	// Env は、RunPopup で起動するコマンドの環境変数に足す "名前=値" の列である（Config.PopupEnv。FR-343）。部品の client では使わない。
+	Env []string
 }
 
 // component は、部品を描く部品の client の端末と、その画面を描く描画の部品である。

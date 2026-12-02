@@ -105,6 +105,13 @@ type Hello struct {
 	// その部品を開いた元の編集の client を引く（元の client を部品の client に知らせる必要が無い）。
 	// 知らない ID（部品が先に閉じた）なら、server は理由の無い Exit で断る。部品の client でなければ 0 である。
 	View uint64
+	// Line は、起動の引数の +{行番号}（FR-344）の行番号（1 から数える）である。0 なら書いていない。
+	// server は、最初に開くファイルのタブのカーソルをその行に置く（編集の client と待つだけの client）。
+	Line int
+	// Remote は、編集の client が -remote（FR-342）で起動したことを表す。server は、Files がすべて別の編集の client のタブなら、
+	// この client を繋がずに、最初のファイルをそのタブの client に見せ（必要ならその client を覆うポップアップを閉じ）、理由の無い Exit で断る。
+	// そうでなければ、Remote でない編集の client と同じく繋ぐ。古い server は読み飛ばし、Remote でない client として繋ぐ。
+	Remote bool
 }
 
 // FeatureTerminal は、端末の受け渡し（terminal/run、terminal/reclaim、terminal/release に応えること）を扱えることを表す Hello.Features の名前である。

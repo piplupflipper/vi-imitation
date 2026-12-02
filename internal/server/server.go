@@ -113,6 +113,10 @@ type Server struct {
 	// 調べるための記録の component_size の行に端末の番地を入れ、opened の行（窓に出した端末の番地）と突き合わせるためである（#473）。
 	// 端末を起動したら入れ、その client の接続が終わったら消す。
 	standbyTerms sync.Map
+	// runPopups は、:terminal.popup のポップアップを開いた元のペイン（string）ごとの、開いた端末多重化ソフトの層（mux.Mux）である（runPopup）。
+	// -remote（FR-342）の編集の client がポップアップの下の client にファイルを見せたときに、同じ層の ClosePopup で閉じる（closeRunPopup）。
+	// tmux の層は、自分が開いたポップアップだけを覚えて閉じるので、開いた層そのものを残す。開くたびに置き換え、herdr app では窓のコマンドが終わったら消す。
+	runPopups sync.Map
 	// tracer は、herdr app の調べるための記録の書き手である（herdrpopup.go）。Close の後は書かない。
 	tracer herdrTracer
 	// muxMu は muxClosed を守る。muxOps は、端末多重化ソフトの層の操作（muxEnter から muxLeave まで）の途中のものである。
@@ -207,6 +211,9 @@ func (s *Server) withMux(cfg editor.Config) editor.Config {
 			// :terminal.popup の窓のコマンドが終わるまで RunPopup が戻らず、その間は元の client のキーを編集に使わない（PR #453 の再レビューの必須 2）。
 			cfg.RunPopupWaits = true
 		}
+		if cfg.CloseRunPopup == nil {
+			cfg.CloseRunPopup = s.closeRunPopup
+		}
 		return cfg
 	}
 	if cfg.OpenPopup == nil {
@@ -217,6 +224,9 @@ func (s *Server) withMux(cfg editor.Config) editor.Config {
 	}
 	if cfg.RunPopup == nil {
 		cfg.RunPopup = s.runPopup
+	}
+	if cfg.CloseRunPopup == nil {
+		cfg.CloseRunPopup = s.closeRunPopup
 	}
 	return cfg
 }
@@ -239,7 +249,16 @@ func (s *Server) newTerm() *clientTerm {
 
 // clientInfo は、Hello から、イベントループへ渡す client ごとの情報を作る。
 func clientInfo(id editor.ClientID, h protocol.Hello) editor.ClientInfo {
-	return editor.ClientInfo{ID: id, Pane: h.Pane, WorkDir: h.WorkDir, Env: h.Env, Files: h.Files, ReadOnly: h.ReadOnly, Stdin: h.Stdin}
+	return editor.ClientInfo{
+		ID: id, Pane: h.Pane, WorkDir: h.WorkDir, Env: h.Env, Files: h.Files, ReadOnly: h.ReadOnly, Stdin: h.Stdin,
+		Line: h.Line, Remote: h.Remote,
+	}
+}
+
+// StartLine は、起動の引数の +{行番号}（FR-344）で、カーソルのあるバッファのカーソルを line 行目に置く（editor.Editor.StartLine）。
+// 起動の引数のファイルを開いた後、Run の前に呼ぶ。
+func (s *Server) StartLine(line int) {
+	s.ed.StartLine(line)
 }
 
 // OpenStdin は、起動の引数の - で標準入力から読んだ text を、名前の無いバッファとして開き、カーソルのあるバッファにする
@@ -382,6 +401,9 @@ func (s *Server) attachLoop(a *acceptor) {
 				reason = "server が終わった"
 			case errors.Is(err, editor.ErrSplitCanceled):
 				// 見比べの待ちを捨てた後に繋いだ、分割したペインの client。理由を出さずに終わらせ、ペインを閉じさせる（#446）。
+				reason = ""
+			case errors.Is(err, editor.ErrHandedOver):
+				// -remote の client のファイルを、それをタブに持つ client に見せた（FR-342）。client は終了コード 0 で終わる。
 				reason = ""
 			}
 			s.log.Info("編集の client を足せない", "client", id, "err", err)
@@ -576,7 +598,7 @@ func (s *Server) serveWait(a *acceptor, conn protocol.ServerConn, h protocol.Hel
 	}()
 	ended := make(chan string, 1)
 	stopWait, err := s.ed.Wait(ctx, editor.WaitInfo{
-		Files: h.Files, ReadOnly: h.ReadOnly, Stdin: h.Stdin, Parent: editor.ClientID(h.Parent),
+		Files: h.Files, ReadOnly: h.ReadOnly, Stdin: h.Stdin, Parent: editor.ClientID(h.Parent), Line: h.Line,
 		Done: func(reason string) { ended <- reason },
 	})
 	h.Stdin = nil // 中身はバッファが持つ。待つ間は覚えておかない

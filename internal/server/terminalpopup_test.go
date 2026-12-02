@@ -19,7 +19,8 @@ import (
 
 // fakeTmuxScript は、tmux の偽物である。呼ばれた引数を 1 行に 1 つずつ、呼び出しの終わりに空の行を置いて $FAKE_TMUX_LOG へ書く。
 // display-message と list-clients には、ペインの window（@1）を表示している tmux の client を 1 つ返す。
-// display-popup は、$FAKE_TMUX_BUSY のファイルが残っている間は 1 回ごとに 1 行消して何も開かずに 0 で終わり（ポップアップが既に開いている）、
+// display-popup -C（閉じる）は、何もせずに 0 で終わる。
+// それ以外の display-popup は、$FAKE_TMUX_BUSY のファイルが残っている間は 1 回ごとに 1 行消して何も開かずに 0 で終わり（ポップアップが既に開いている）、
 // それ以外は最後の引数（コマンドの文字列）を sh -c で動かす（ポップアップの中のコマンド）。
 const fakeTmuxScript = `#!/bin/sh
 [ "$1" = -S ] && shift 2
@@ -29,6 +30,7 @@ case "$1" in
 display-message) printf '$1\t@1\n' ;;
 list-clients) printf '/dev/pts/9\t$1\t@1\t0\t200\n' ;;
 display-popup)
+	[ "$2" = -C ] && exit 0
 	if [ -s "$FAKE_TMUX_BUSY" ]; then
 		sed -i 1d "$FAKE_TMUX_BUSY"
 		exit 0
@@ -110,6 +112,57 @@ func TestRunPopupTmux(t *testing.T) {
 	if got := popups[2]; !slices.Equal(got[:len(want)], want) || !strings.HasSuffix(got[len(got)-1], " "+out+` 'git log | cat'`) ||
 		!strings.Contains(got[len(got)-1], "dd bs=1 count=1") {
 		t.Errorf("display-popup の引数 = %q\nwant %q と、コマンドの文字列", got, want)
+	}
+}
+
+// tmux の中の :terminal.popup は、editor.PopupOptions.Env（EDITOR などを -remote の vi-imitation にしたもの。FR-343）を
+// display-popup -e で中のコマンドに渡す。Config.CloseRunPopup（closeRunPopup）は、runPopup がそのペインに開いたポップアップを、
+// 開いた tmux の client の上の display-popup -C で閉じ（FR-342）、runPopup が開いていないペインでは何もしない。
+//
+// req: FR-342, FR-343
+func TestCloseRunPopupTmux(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(fakeTmuxScript), 0o700); err != nil { //nolint:gosec // テストの偽の tmux は実行できるようにする
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	log := filepath.Join(tmp, "log")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FAKE_TMUX_LOG", log)
+	t.Setenv("FAKE_TMUX_BUSY", filepath.Join(tmp, "busy"))
+	t.Setenv("TMUX", filepath.Join(tmp, "sock")+",1,0")
+	t.Setenv("TMUX_PANE", "%5")
+	s := &Server{}
+	// runPopup が開いていないペインでは、tmux を呼ばない。
+	if err := s.closeRunPopup("%5"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(log); !os.IsNotExist(err) {
+		t.Fatalf("開いていないのに tmux を呼んだ: %v", err)
+	}
+	env := []string{"EDITOR='/opt/v i/vi-imitation' -remote", "GIT_EDITOR='/opt/v i/vi-imitation' -remote"}
+	if err := s.runPopup("%5", []string{"sh", "-c", "sleep 1"}, t.TempDir(), editor.PopupOptions{Env: env}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.closeRunPopup("%5"); err != nil {
+		t.Fatal(err)
+	}
+	var open, closeCall []string
+	for _, c := range tmuxCalls(t, log) {
+		switch {
+		case c[0] == "display-popup" && c[1] == "-C":
+			closeCall = c
+		case c[0] == "display-popup":
+			open = c
+		}
+	}
+	for _, kv := range env {
+		if i := slices.Index(open, kv); i < 1 || open[i-1] != "-e" {
+			t.Errorf("display-popup の引数 = %q, want -e %q", open, kv)
+		}
+	}
+	if want := []string{"display-popup", "-C", "-c", "/dev/pts/9"}; !slices.Equal(closeCall, want) {
+		t.Errorf("閉じる呼び出し = %q, want %q", closeCall, want)
 	}
 }
 
