@@ -162,6 +162,9 @@ type Config struct {
 	// StateDir は、状態のファイル（アンドゥの履歴とカーソルの位置。FR-165、FR-166）の置き場のディレクトリ
 	// （$XDG_STATE_HOME/vi-imitation。config.StateDir）である。空なら、設定の undo.persist と cursor.restore によらず、読みも書きもしない。
 	StateDir string
+	// Now は、プレビュー付きの一覧のキーの集計（listkeystats.go。#491）が読む時計である。nil なら time.Now である。
+	// テストが、キーの間隔を決めて集計を確かめるために差し替える。
+	Now func() time.Time
 	// Logger は、ログの記録先である。nil なら slog.Default() を使う。
 	Logger *slog.Logger
 	// OnPanic は、Editor が起こす goroutine（端末の入力の受け取り、色の表の作成）が panic したときに、
@@ -424,6 +427,9 @@ type Editor struct {
 	// afterFunc は、時間が来たら f を別の goroutine で呼ぶタイマーを掛け、止める関数を返す（flash.go）。既定は time.AfterFunc で、
 	// テストが時間を待たずに確かめるために差し替える。
 	afterFunc func(d time.Duration, f func()) (stop func() bool)
+	// listFlushKeys は、プレビュー付きの一覧のキーの集計を期間の途中で書く、移動のキーの数である（listkeystats.go）。
+	// 既定は listStatsFlushKeys で、テストが小さくする。
+	listFlushKeys int
 	// holdListeners は、カーソルが止まった契機を待つものの一覧である（cursorhold.go）。初めの値は defaultHoldListeners で、
 	// テストが、インサートモードで受けるものなどを差し込むために足す。
 	holdListeners []holdListener
@@ -624,6 +630,9 @@ func New(term Terminal, cfg Config) (*Editor, error) {
 	if cfg.Host.OnPanic == nil {
 		cfg.Host.OnPanic = cfg.OnPanic
 	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
 	if cfg.WorkDir == "" {
 		wd, err := os.Getwd()
 		if err != nil {
@@ -669,6 +678,8 @@ func New(term Terminal, cfg Config) (*Editor, error) {
 		resizeCh:   make(chan struct{}, 1),
 		inspect:    make(chan func()),
 		afterFunc:  afterFunc,
+		// listFlushKeys は、キーの集計の途中の書き出しの数の既定である（listkeystats.go）。
+		listFlushKeys: listStatsFlushKeys,
 		// holdListeners は、フィールドの初期化子で入れる。パッケージの変数にすると初期化の循環になる（defaultHoldListeners）。
 		holdListeners: defaultHoldListeners(),
 		findMatch:     target.FindMatch,

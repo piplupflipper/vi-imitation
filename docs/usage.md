@@ -3612,6 +3612,23 @@ herdr app の窓では、ファインダーと `<Space>e` は開いたペイン�
 ファジーファインダーは開いた時点でインサートモードで、`<Esc>` で閉じるので、`<C-w>w` を打てない（インサートモードの `<C-w>` は前の語を消す）。
 ファインダーでは、上のスクロールのキーで読む。ファイラの窓では `<C-w>w` を打てる。
 
+プレビューの欄を持つ一覧（ファインダー、ファイラ、拡張機能の一覧）を閉じると、開いていた間のキーの集計を、状態の置き場（`~/.local/state/vi-imitation/`。`XDG_STATE_HOME` があればその下。[アンドゥの履歴とカーソルの位置を残す](#アンドゥの履歴とカーソルの位置を残す)と同じ規則）の `list-keys.log` に 1 行の JSON で追記する（#491。押し続けたときの滑らかさを、実物の経路で調べるための記録）。
+1 MB を超えると `list-keys.log.1` に移す。
+キーごとには書かず、移動のキーが 5000 個に達したら、閉じるのを待たずに `partial` が `true` の行を書いて数え直す。
+ファイルのパスと項目の文字は書かない。
+
+```json
+{"time":"2026-12-02T01:23:45.678Z","event":"list-keys","version":"1ff5528","pid":4242,"ext":"filer","kind":"tree","route":"popup","cols":214,"preview":true,"partial":false,"openMs":8120,"keys":96,"gaps":[3,70,12,4,1],"breaks":2,"previewOpens":5,"previewOpensMidHold":2,"frames":131,"bytes":402113,"bytesMax":9120,"bytesKnown":true,"renderMaxUs":4210,"keyToSentMaxUs":7630}
+```
+
+| 項目 | 意味 |
+|---|---|
+| `ext`、`kind`、`route`、`cols`、`preview` | 一覧の持ち主の拡張機能の ID と種類（`list`、`tree`、`finder`）、描いた経路（`popup` は端末多重化ソフトのポップアップ、`pane` は分割したペイン、`inline` は編集の client の画面の中）と、その画面の桁数、プレビューを窓に出したか |
+| `keys`、`gaps`、`breaks` | 一覧のカーソルを動かしたキーの数と、前の移動のキーからの間（本体がキーを受け取った時刻で数える）を 25、50、100、200、500 ms 未満で数えたもの。500 ms 以上空いたキーは `breaks` に数える |
+| `previewOpens`、`previewOpensMidHold` | プレビューを開いた（中身を出したか、同じファイルの別の行へ移った）数と、そのうち開いてから 300 ms より前に次の移動のキーが届いた数（押し続けの途中で開いた回） |
+| `frames`、`bytes`、`bytesMax`、`bytesKnown` | 一覧を描く client へ送った画面の数と、server のソケットで送った画面のメッセージ（変わった行だけを載せた JSON）のバイト数の合計と最大。client が端末へ書くバイト数ではない。1 つのプロセスで動かしたときは大きさが分からず `bytesKnown` が `false` |
+| `renderMaxUs`、`keyToSentMaxUs` | その client の画面を組み立てて渡すまでの 1 回の長さの最大と、移動のキーを受け取ってから、それを映した画面を送り終えるまでの最大（µs） |
+
 ### メモリの使用量
 
 本体のプロセスの RSS と、本体が起動したプロセス（拡張機能と、拡張機能が起動した言語サーバー、デバッグアダプター、エージェントなど）の RSS の合計を、ステータス行に出す（nvim の lualine に自分で足す `nvim 56M · LSP 390M` の部品と同じ使い方）。

@@ -650,9 +650,13 @@ func (e *Editor) drawComponent(c *component, fr *ui.Frame) {
 	if c.r.Width <= 0 || c.r.Height <= 0 {
 		return
 	}
+	start := time.Time{}
+	if c.f != nil && c.f.stats != nil {
+		start = e.now()
+	}
 	scr := c.r.Render(fr)
 	scr.Mouse = e.mouseEnabled() // 部品の client の端末にも、編集の client と同じくマウスの報告を求める（FR-180、FR-185）
-	if err := c.term.Draw(scr); err != nil {
+	if err := e.drawListFrame(c.term, scr, c.f, start); err != nil {
 		e.log.Error("部品の client の描画に失敗", "err", err)
 	}
 }
