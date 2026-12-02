@@ -18,14 +18,31 @@ func (s *State) line(i int) string { return s.buf.Line(i) }
 func pos(line, b int) buffer.Position { return buffer.Position{Line: line, Byte: b} }
 
 // clampPos は、位置をバッファの中の文字の境界に丸める。行末の位置は許す。
+// 文字の境界は buffer.Position の doc のとおりで、不正な UTF-8 のバイト（貼ったマクロの特殊キーの 0x80 など）は
+// 1 バイトを 1 文字とするので、その前後はどちらも境界である（nextChar と prevChar の刻みと同じ）。
+//
+// req: FR-350
 func (s *State) clampPos(p buffer.Position) buffer.Position {
 	p.Line = min(max(p.Line, 0), s.lastLine())
 	line := s.line(p.Line)
 	p.Byte = min(max(p.Byte, 0), len(line))
-	for p.Byte > 0 && p.Byte < len(line) && !utf8.RuneStart(line[p.Byte]) {
-		p.Byte--
+	if p.Byte < len(line) {
+		p.Byte = charStart(line, p.Byte)
 	}
 	return p
+}
+
+// charStart は、行 line の i バイト目を含む文字の始まりの位置を返す。
+// i の前 utf8.UTFMax-1 バイト以内から始まる正しい多バイト文字が i をまたいでいれば、その始まりを返し、
+// それ以外（i が文字の境界か、不正な UTF-8 のバイト）なら i を返す（internal/buffer の insideRune と同じ判定）。
+// 正しい多バイト文字の 2 バイト目以降は継続バイトなので、別の正しい文字の先頭にならず、行の先頭から読み直さなくてよい。
+func charStart(line string, i int) int {
+	for j := max(0, i-(utf8.UTFMax-1)); j < i; j++ {
+		if _, size := utf8.DecodeRuneInString(line[j:]); size > 1 && j+size > i {
+			return j
+		}
+	}
+	return i
 }
 
 // clampNormal は、ノーマルモードのカーソルとして、行末の位置を行の最後の文字へ寄せる。空の行では 0 にする。

@@ -7,6 +7,7 @@ package editcmd
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -137,6 +138,18 @@ var codeNames = map[Code]string{
 	CodeScrollWheelDown:  "ScrollWheelDown",
 	CodeScrollWheelLeft:  "ScrollWheelLeft",
 	CodeScrollWheelRight: "ScrollWheelRight",
+}
+
+// Codes は、名前を持つ特殊キーの種類（CodeRune を除くすべて）を、値の小さい順に返す。
+// 表記の読み書き（ParseKeys と Key.String）が知っている種類と同じで、種類を足したら名前も足すので、ここにも必ず現れる。
+// 種類ごとの表を持つ他のパッケージ（internal/command のレジスターの内部の列）が、表の漏れをテストで確かめるのに使う。
+func Codes() []Code {
+	out := make([]Code, 0, len(codeNames))
+	for c := range codeNames {
+		out = append(out, c)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // runeNames は、文字のキーのうち <...> で書く名前である（Vim と同じ）。

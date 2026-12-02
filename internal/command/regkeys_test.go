@@ -3,6 +3,7 @@ package command
 import (
 	"reflect"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
@@ -98,10 +99,12 @@ func TestRawTextVimBytes(t *testing.T) {
 // req: FR-350
 func TestRawTextRoundTrip(t *testing.T) {
 	var keys []editcmd.Key
-	for c := editcmd.CodeEsc; c <= editcmd.CodeScrollWheelRight; c++ {
-		if c > editcmd.CodeF1+editcmd.MaxFunctionKey-1 && c < editcmd.CodeLeftMouse {
-			continue
-		}
+	// 名前を持つすべての特殊キーの種類を回る。editcmd に種類を足すと名前も足すので、ここに現れる（PR #508 のレビューの推奨 2）。
+	codes := editcmd.Codes()
+	if len(codes) < int(editcmd.CodeScrollWheelRight) {
+		t.Fatalf("editcmd.Codes が %d 種類しか返さない", len(codes))
+	}
+	for _, c := range codes {
 		keys = append(keys, editcmd.Special(c))
 	}
 	for _, r := range []rune{'a', 'z', 'A', '1', ';', '<', ' ', '[', '@', 'é', 'あ', 0x80, utf8.RuneError} {
@@ -160,10 +163,45 @@ func TestKeysFromTextLiteral(t *testing.T) {
 		// Vim の <BS>（kb）と <M-> のビット（0x10）も読む。
 		"\x80kb":        {editcmd.Special(editcmd.CodeBackspace)},
 		"\x80\xfc\x10x": editcmd.MustParseKeys("<M-x>"),
+		// 修飾キーの列は重ねない。外側の列は読めない 0x80 として扱い、内側の列から読み直す（Shift を落とさない）。
+		"\x80\xfc\x04\x80\xfc\x02x": append([]editcmd.Key{bad, bad}, editcmd.MustParseKeys("<C-d>X")...),
 	}
 	for text, want := range cases {
 		if got := keysFromText(text); !reflect.DeepEqual(got, want) {
 			t.Errorf("keysFromText(%q) = %v, want %v", text, editcmd.KeysString(got), editcmd.KeysString(want))
+		}
+	}
+}
+
+// 壊れた内部の列が並んだテキストも、長さに比例する時間で読む（PR #508 のレビューの必須 2）。
+// 直す前は、修飾キーの列を入れ子に読み直したので、"\x80\xfc\x04" の繰り返しの 192,000 バイトに 18.4 秒かかった（レビューの測定）。
+// 1 MiB（FR-53 の 1 件の上限の既定）の悪い入力ごとに、時間の上限を置く。
+//
+// req: FR-350
+func TestKeysFromTextLinear(t *testing.T) {
+	const size = 1 << 20
+	repeat := func(unit string) string {
+		b := make([]byte, 0, size+len(unit))
+		for len(b) < size {
+			b = append(b, unit...)
+		}
+		return string(b)
+	}
+	inputs := map[string]string{
+		"修飾キーの列の繰り返し":     repeat("\x80\xfc\x04"),
+		"修飾キーの列の後に修飾キーの列": repeat("\x80\xfc\x04\x80\xfc"),
+		"途中で切れた列":         repeat("\x80\xfc"),
+		"0x80 だけ":         repeat("\x80"),
+		"読める修飾キーの列":       repeat("\x80\xfc\x04\x80kl"),
+	}
+	for name, text := range inputs {
+		start := time.Now()
+		keys := keysFromText(text)
+		if d := time.Since(start); d > 3*time.Second {
+			t.Errorf("%s: %d バイトの解読に %v かかった", name, len(text), d)
+		}
+		if len(keys) == 0 || len(keys) > len(text) {
+			t.Errorf("%s: キーの数 %d", name, len(keys))
 		}
 	}
 }

@@ -219,9 +219,19 @@ func keysFromText(text string) []editcmd.Key {
 }
 
 // rawKeyAt は、text の i バイト目から始まるキーを 1 つ読み、読んだバイト数を返す。
+// 1 つのキーを読むのに見るバイトは、修飾キーの列（3 バイト）と、その後の 1 つのキー（4 バイトまで）までなので、
+// keysFromText の時間はテキストの長さに比例する。
 func rawKeyAt(text string, i int) (editcmd.Key, int) {
+	return keyAt(text, i, true)
+}
+
+// keyAt は、rawKeyAt の本体である。modifier が偽なら、修飾キーの列（0x80 0xfc）を読まない。
+// 修飾キーの列の後のキーは modifier を偽にして読み、修飾キーの列を重ねない（Vim も重ねた列を作らない）。
+// 重ねると、読めなかったときに 1 バイト進んで同じ列を読み直すので、0x80 0xfc の繰り返しで時間が長さの 2 乗を超えて延びる
+// （PR #508 のレビューの必須 2）。重ねた列の外側は、内部の列として読めない 0x80 として扱う。
+func keyAt(text string, i int, modifier bool) (editcmd.Key, int) {
 	if text[i] == vimSpecial {
-		if k, n, ok := specialKeyAt(text, i); ok {
+		if k, n, ok := specialKeyAt(text, i, modifier); ok {
 			return k, n
 		}
 		return editcmd.Rune(utf8.RuneError), 1
@@ -243,16 +253,17 @@ func rawKeyAt(text string, i int) (editcmd.Key, int) {
 }
 
 // specialKeyAt は、text の i バイト目（0x80）から始まる内部の列を 1 つのキーとして読む。読めなければ ok は false である。
-func specialKeyAt(text string, i int) (k editcmd.Key, n int, ok bool) {
+// modifier が偽なら、修飾キーの列は読めない列とする（keyAt）。
+func specialKeyAt(text string, i int, modifier bool) (k editcmd.Key, n int, ok bool) {
 	if i+2 >= len(text) {
 		return editcmd.Key{}, 0, false
 	}
 	switch text[i+1] {
 	case vimModifier:
-		if i+3 >= len(text) {
-			return editcmd.Key{}, 0, false // 修飾キーの後にキーが無い
+		if !modifier || i+3 >= len(text) {
+			return editcmd.Key{}, 0, false // 修飾キーの列が重なったか、修飾キーの後にキーが無い
 		}
-		base, bn := rawKeyAt(text, i+3)
+		base, bn := keyAt(text, i+3, false)
 		if base.Code == editcmd.CodeRune && base.Rune == utf8.RuneError && bn == 1 {
 			return editcmd.Key{}, 0, false // 修飾キーの後が読めないバイト
 		}
