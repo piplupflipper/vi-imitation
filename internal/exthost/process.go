@@ -315,6 +315,9 @@ func (h *Host) initialize(e *extension, r *run, p *process, stop <-chan struct{}
 	}
 	r.runningSince = time.Now()
 	h.setStateLocked(e, StateRunning, nil)
+	// 稼働中になった拡張機能（再起動したものを含む）へ、開いているバッファの全文を送る。
+	// 送らないバッファ（不正な UTF-8 を含むもの、大きすぎるもの。#385）は送らない。
+	// 大きすぎる全文を送ると、拡張機能は読めずに終わり、起動し直すたびに同じ全文で終わって無効になる。
 	for _, d := range h.sortedDocsLocked() {
 		if !d.withheld() && e.syncsBuffers() {
 			h.notifyLocked(id, r, ext.MethodBufferOpen, d.openParams())

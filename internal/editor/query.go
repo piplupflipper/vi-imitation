@@ -74,9 +74,12 @@ func (e *unavailableError) Error() string {
 
 func (e *unavailableError) Unwrap() error { return e.err }
 
-// errWithheld は、拡張機能へ送っていないバッファ（不正な UTF-8 を含むもの。基本設計 5.3）で、
-// 拡張機能の操作が使えないことを、利用者へ知らせる文言にする。
-func errWithheld(ref editcmd.Ref) error {
+// errWithheld は、拡張機能へ送っていないバッファ id（不正な UTF-8 を含むもの、大きすぎるもの。基本設計 5.3）で、
+// 拡張機能の操作が使えないことを、利用者へ知らせる文言にする。理由は exthost.Host.WithheldReason で選ぶ。
+func (e *Editor) errWithheld(id ext.BufferID, ref editcmd.Ref) error {
+	if e.host.WithheldReason(id) == exthost.WithheldTooLarge {
+		return fmt.Errorf("拡張機能 %s の %s は使えません: %s", ref.Extension, ref.ID, tooLargeReason)
+	}
 	return fmt.Errorf("拡張機能 %s の %s は使えません: このバッファは不正な UTF-8 を含むので、拡張機能へ送っていません", ref.Extension, ref.ID)
 }
 
@@ -125,7 +128,7 @@ func (e *Editor) query(bs *bufferState, ref editcmd.Ref, method string, params a
 			p.Withheld = true
 			params = p
 		default:
-			return errWithheld(ref)
+			return e.errWithheld(bs.id, ref)
 		}
 	}
 	// この拡張機能が後から届ける editor/open などは、問い合わせを始めた client に出す（extView。基本設計 1.2）。
@@ -326,7 +329,7 @@ func (e *Editor) applyDeferred(p *pendingQuery, r *exthost.QueryResult) {
 	if r.Err != nil {
 		if !errors.Is(r.Err, context.Canceled) {
 			if e.host.Withheld(p.bs.id) {
-				e.showError(errWithheld(editcmd.Ref{Extension: r.Extension, ID: r.Method}))
+				e.showError(e.errWithheld(p.bs.id, editcmd.Ref{Extension: r.Extension, ID: r.Method}))
 			} else {
 				e.showError(errExtension(editcmd.Ref{Extension: r.Extension, ID: r.Method}, r.Err))
 			}
@@ -572,7 +575,7 @@ func (x *extQuery) invokeResult(ref editcmd.Ref, method string, params any, b *b
 	if (err != nil || !r.OK) && x.e.host.Withheld(x.bs.id) && !errors.Is(err, context.Canceled) &&
 		!errors.Is(err, command.ErrDeferred) && !errors.Is(err, command.ErrQueryPending) {
 		// 送っていないバッファでは、バッファを使うコマンドは失敗する。拡張機能の返す理由より、送っていないことを知らせる。
-		return buffer.Transaction{}, errWithheld(ref)
+		return buffer.Transaction{}, x.e.errWithheld(x.bs.id, ref)
 	}
 	if err != nil {
 		return buffer.Transaction{}, err

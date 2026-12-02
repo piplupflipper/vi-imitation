@@ -580,6 +580,9 @@ type bufferState struct {
 	creator string
 	// sent は、exthost へ知らせたバージョン番号である（FR-16）。
 	sent uint64
+	// toldTooLarge は、このバッファが大きすぎて拡張機能へ送らないことを、利用者へ知らせたことを表す（warnTooLarge。FR-346）。
+	// 別のファイルの内容に置き換えたとき（replaceBuffer）に下ろす。
+	toldTooLarge bool
 	// incLines は、打つたびの検索（incsearch.go。FR-153）のために最後に写した、このバッファの行である。
 	incLines lineSnapshot
 	// scrollSearch は、スクロールバーの検索の一致の印（scrollbar.go。FR-188）のために集めた、一致のある行と、集めている検索である。
@@ -1150,6 +1153,7 @@ func (e *Editor) initState(bs *bufferState) {
 	}); err != nil {
 		e.log.Error("buffer/open を送れない", "err", err)
 	}
+	e.warnTooLarge(bs)
 }
 
 // finalNewline は、拡張機能へ送る buffer/open の finalNewline（書き出したときに最後の行の後に改行が付くか）を返す。
@@ -1291,6 +1295,7 @@ func (e *Editor) replaceBuffer(bs *bufferState, b *buffer.Buffer) {
 	bs.diagnostics = map[string][]ext.Diagnostic{}
 	bs.signs = map[string][]ext.Sign{}
 	bs.clearVirtualTexts()
+	bs.toldTooLarge = false
 	e.initState(bs)
 	bs.state.TakeOver(old)
 	bs.state.SetCursor(old.Cursor())

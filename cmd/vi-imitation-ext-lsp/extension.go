@@ -301,7 +301,7 @@ func (x *extension) sendFor(
 	params func(uri string, ls lines, enc encoding) any,
 ) (*request, error) {
 	if p.Withheld {
-		// 本体が不正な UTF-8 のためにバッファを送っていない。理由は本体が利用者へ知らせるので、ここでは表示しない。
+		// 本体が不正な UTF-8 か大きすぎるためにバッファを送っていない。理由は本体が利用者へ知らせるので、ここでは表示しない。
 		return nil, errors.New("buffer is withheld by the editor")
 	}
 	c := x.byBuffer[p.Buffer]

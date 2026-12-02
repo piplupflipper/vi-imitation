@@ -126,7 +126,7 @@ func (h *Host) notificationEvent(id string, n *rpc.Notification) Event {
 }
 
 // closeWithheldBeforeReply は、editor/open の応答の関数 reply を包み、
-// 開いたバッファが拡張機能へ送っていないもの（不正な UTF-8 を含むもの）なら、応答より先に要求した拡張機能へ buffer/close を送る。
+// 開いたバッファが拡張機能へ送っていないもの（不正な UTF-8 を含むもの、大きすぎるもの）なら、応答より先に要求した拡張機能へ buffer/close を送る。
 //
 // 拡張機能は、editor/open の応答を受け取った後に複製を待つ（ext/server の WaitBuffer）。
 // 送っていないバッファの buffer/open は届かないので、代わりに buffer/close を同じ接続で先に送り、待ちを誤りで終わらせる（基本設計 5.3、6.7）。

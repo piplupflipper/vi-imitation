@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
+	"github.com/piplupflipper/vi-imitation/internal/exthost"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
@@ -57,8 +59,10 @@ func (e *Editor) commitChange(bs *bufferState, ch buffer.Change) {
 	bs.sent = ch.After
 	e.syncFinalNewline(bs)
 	if e.host.Withheld(bs.id) {
-		// 不正な UTF-8 が入り、拡張機能へ送らなくなった（基本設計 5.3）。拡張機能は新しい一覧を送ってこないので、古い表示のデータを消す。
+		// 不正な UTF-8 が入るか、大きすぎて、拡張機能へ送らなくなった（基本設計 5.3）。
+		// 拡張機能は新しい一覧を送ってこないので、古い表示のデータを消す。
 		e.clearWithheld(bs)
+		e.warnTooLarge(bs)
 	}
 	for id, ds := range bs.diagnostics {
 		bs.diagnostics[id] = shiftDiagnostics(ds, ch.Edits)
@@ -153,7 +157,41 @@ func shiftSigns(ss []ext.Sign, eds []buffer.Edit) []ext.Sign {
 	return out
 }
 
-// clearWithheld は、拡張機能へ送っていないバッファ bs（不正な UTF-8 を含むもの。基本設計 5.3）の、
+// tooLargeReason は、大きすぎて拡張機能へ送っていないバッファで、拡張機能の操作が使えない理由の文言である（errWithheld）。
+const tooLargeReason = "このバッファは大きすぎるので、拡張機能へ送っていません"
+
+// warnTooLarge は、バッファ bs が大きすぎて拡張機能へ送らないこと（exthost.WithheldTooLarge。#385）を、
+// バッファごとに 1 回だけ警告で知らせ、メッセージの履歴に残す（FR-346）。
+// 構文の色付け、LSP、整形、git の差分の印などが黙って働かないと、利用者は拡張機能の不具合と区別できないためである。
+// 送っているバッファと、不正な UTF-8 のために送っていないバッファでは何もしない。
+// 開いたとき（initState）、編集で上限を超えたとき（commitChange）、パスが変わったとき（notifyBufferAttrs）に呼ぶ。
+// 上限を下回って送り直した後にもう一度超えても、2 回目は知らせない。
+//
+// req: FR-346
+func (e *Editor) warnTooLarge(bs *bufferState) {
+	if bs.toldTooLarge || e.host == nil || e.host.WithheldReason(bs.id) != exthost.WithheldTooLarge {
+		return
+	}
+	bs.toldTooLarge = true
+	limit := cmp.Or(e.cfg.Host.MaxBufferMessageBytes, exthost.DefaultMaxBufferMessageBytes)
+	m := warnMessage(fmt.Sprintf("警告: %s は大きすぎる（拡張機能へ送る 1 件の上限 %s を超える）ので、拡張機能へ送りません。"+
+		"このバッファでは拡張機能の機能（構文の色付け、LSP、整形、git など）が働きません", e.shortName(bs), formatBytes(limit)))
+	e.noteMessage(m)
+	// 起動の引数の最初のファイルでは、まだカーソルのあるバッファが無い（newBuffer が e.cur を決める前に initState を呼ぶ）。
+	if e.cur == nil || !e.keepsHitEnter() {
+		e.message = m
+	}
+}
+
+// formatBytes は、バイト数 n を、MiB で割り切れれば "64 MiB" の形に、そうでなければ "4096 バイト" の形にする。
+func formatBytes(n int) string {
+	if n >= 1<<20 && n%(1<<20) == 0 {
+		return fmt.Sprintf("%d MiB", n>>20)
+	}
+	return fmt.Sprintf("%d バイト", n)
+}
+
+// clearWithheld は、拡張機能へ送っていないバッファ bs（不正な UTF-8 を含むもの、大きすぎるもの。基本設計 5.3）の、
 // すべての拡張機能の色と診断と印を消す。
 // 送らない間は拡張機能から新しい一覧が届かず、古い一覧が残ると、色は位置をずらさずに描くので行がずれて見える。
 func (e *Editor) clearWithheld(bs *bufferState) {

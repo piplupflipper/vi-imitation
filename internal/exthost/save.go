@@ -99,6 +99,9 @@ func (h *Host) willSaveCheck(buf ext.BufferID) func(*extension) error {
 		}
 		if d.withheld() {
 			// 拡張機能は複製を持っていないので、保存の前の編集を計算できない（基本設計 4.1、5.3）。
+			if d.reason() == WithheldTooLarge {
+				return fmt.Errorf("%w: buffer %d is too large to send to extensions", ErrUnavailable, buf)
+			}
 			return fmt.Errorf("%w: buffer %d contains invalid UTF-8 and is not sent to extensions", ErrUnavailable, buf)
 		}
 		return nil
@@ -141,7 +144,7 @@ func (h *Host) DidSave(p ext.BufferDidSaveParams) error {
 		return fmt.Errorf("%w: buffer %d: saved version %d, host has %d", ErrBufferState, p.Buffer, p.Version, d.version)
 	}
 	if d.withheld() {
-		// 拡張機能へ送っていないバッファ（不正な UTF-8 を含むもの）は、拡張機能が扱わないので知らせない。
+		// 拡張機能へ送っていないバッファ（不正な UTF-8 を含むもの、大きすぎるもの）は、拡張機能が扱わないので知らせない。
 		return nil
 	}
 	h.broadcastLocked(ext.MethodBufferDidSave, p)

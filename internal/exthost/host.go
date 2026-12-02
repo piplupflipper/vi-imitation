@@ -58,6 +58,9 @@ const (
 	DefaultSendTimeout = 10 * time.Second
 	// DefaultMaxOutboxBytes は、拡張機能 1 つあたりの送信の列の上限の既定値（仮）である。
 	DefaultMaxOutboxBytes = 64 << 20
+	// DefaultMaxBufferMessageBytes は、拡張機能へ送るバッファの同期の 1 件の本文の上限の既定値である。
+	// ext/server で書いた拡張機能が読める 1 件の上限（rpc.DefaultMaxMessageSize。64 MiB）に揃える（#385）。
+	DefaultMaxBufferMessageBytes = rpc.DefaultMaxMessageSize
 	// DefaultWillSaveTimeout は、保存の流れで buffer/willSave の応答を待つ期限の既定値（仮）である（基本設計 6.7）。
 	// 整形が言語サーバーの処理を待つので、キー入力ごとの問い合わせの期限より長くする。
 	DefaultWillSaveTimeout = time.Second
@@ -100,6 +103,14 @@ type Config struct {
 	// 列が空なら、上限より大きいメッセージ（大きなバッファの全文）も送る。
 	// このため列の量は、最大で上限と 1 件のメッセージの和に収まる。
 	MaxOutboxBytes int
+	// MaxBufferMessageBytes は、拡張機能へ送るバッファの同期の通知（buffer/open、buffer/change）の 1 件の本文の上限のバイト数である（#385）。
+	// 拡張機能は、読める上限（ext/server では rpc.DefaultMaxMessageSize）を超えるメッセージを読めずに終わり、
+	// 起動し直すたびに同じ全文を受け取って終わるので、失敗が続いて無効になる。
+	// buffer/open がこれを超えるバッファは、不正な UTF-8 を含むバッファと同じく拡張機能へ送らない（[WithheldTooLarge]。基本設計 5.3）。
+	// buffer/change がこれを超える変更は、代わりに buffer/open で全文を送る。
+	// 大きさは JSON にしたときのバイト数を見積もって比べる（実際より小さく見積もらない）。
+	// テストでは、64 MiB を超えるファイルを作らずに確かめるために小さくする。
+	MaxBufferMessageBytes int
 	// MaxQueuedEvents は、拡張機能 1 つあたりの、イベントループへ渡していないイベントの数の上限である。
 	// 拡張機能が通知を送り続けたときに、本体のメモリを使い切らないための上限で、超えたら異常と判断する（NFR-03）。
 	MaxQueuedEvents int
@@ -200,6 +211,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.MaxOutboxBytes <= 0 {
 		c.MaxOutboxBytes = DefaultMaxOutboxBytes
+	}
+	if c.MaxBufferMessageBytes <= 0 {
+		c.MaxBufferMessageBytes = DefaultMaxBufferMessageBytes
 	}
 	if c.MaxQueuedEvents <= 0 {
 		c.MaxQueuedEvents = DefaultMaxQueuedEvents
