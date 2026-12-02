@@ -34,6 +34,11 @@ var readOnlyCases = []struct {
 	{"gUw", true},
 	{"guw", true},
 	{"J", true},
+	{"gJ", true},
+	{"vJ", true},
+	{"VjJ", true},
+	{"vgJ", true},
+	{"VjgJ", true},
 	{"p", true},
 	{"P", true},
 	{">>", true},
@@ -64,7 +69,7 @@ var readOnlyCases = []struct {
 	{">", true},
 	{"<lt>", true},
 	// sa、sd、sr は vim-sandwich の操作で、Vim 9.1 だけでは確かめられない。テキストを変えるので断る。
-	// Vim の s（cl と同じ）、ビジュアルモードの J と p はこのエディタに無いので表から除いた（Vim ではどれも E21）。
+	// Vim の s（cl と同じ）、ビジュアルモードの p はこのエディタに無いので表から除いた（Vim ではどちらも E21）。
 	{"saiw)", true},
 	{"sd(", true},
 	{"sr([", true},

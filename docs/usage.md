@@ -270,6 +270,8 @@ Vim の `ggVG` と違い、カーソルは動かず、画面もスクロール�
 | `delete-lines` | オペレーター | `visual` | 選んだ行を消す |
 | `change-lines` | オペレーター | `visual` | 選んだ行を消して入力する |
 | `yank-lines` | オペレーター | `visual` | 選んだ行をヤンクする |
+| `join` | オペレーター | `visual` | 選んだ行をつなげる（1 行なら次の行と） |
+| `join-keep-spaces` | オペレーター | `visual` | 選んだ行を、空白を足さず消さずにつなげる（1 行なら次の行と） |
 | `inner-word` | テキストオブジェクト | `visual` | 単語 |
 | `a-word` | テキストオブジェクト | `visual` | 単語と後ろの空白 |
 | `inner-bigword` | テキストオブジェクト | `visual` | 空白区切りの単語 |
@@ -304,6 +306,7 @@ Vim の `ggVG` と違い、カーソルは動かず、画面もスクロール�
 | `surround-replace` | 操作 | `normal` | 囲みを替える（sr{前の文字}{後の文字}） |
 | `comment-line` | 操作 | `normal` | 行のコメントを切り替える（gcc。回数は行数） |
 | `join-lines` | 操作 | `normal` | 行をつなげる |
+| `join-lines-keep-spaces` | 操作 | `normal` | 空白を足さず消さずに行をつなげる（gJ） |
 | `open-below` | 操作 | `normal` | 下に行を足して入力する |
 | `open-above` | 操作 | `normal` | 上に行を足して入力する |
 | `insert` | 操作 | `normal` | カーソルの前から入力する |

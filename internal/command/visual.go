@@ -287,6 +287,7 @@ func (s *State) visualRegion() region {
 			start:    at,
 			r:        buffer.Range{Start: pos(start.Line, 0), End: s.lineEnd(end.Line)},
 			linewise: true,
+			endLine:  end.Line,
 		}
 	}
 	// 終わりが行末の後（空の行の先頭を含む）なら、その行の改行まで選ぶ。始まりが行末の後なら、その行の改行から選ぶ。
@@ -315,7 +316,7 @@ func (s *State) charRegion(start, end buffer.Position, eol bool) region {
 	if eol && end.Line < s.lastLine() {
 		stop = pos(end.Line+1, 0)
 	}
-	return region{start: start, r: buffer.Range{Start: start, End: stop}}
+	return region{start: start, r: buffer.Range{Start: start, End: stop}, endLine: end.Line}
 }
 
 // extentOf は、選択の大きさを記録する。
@@ -346,7 +347,7 @@ func (s *State) regionFromExtent(ex visualExtent) region {
 	start := s.cursor
 	lastL := min(start.Line+ex.lines-1, s.lastLine())
 	if ex.linewise {
-		return region{start: start, r: buffer.Range{Start: pos(start.Line, 0), End: s.lineEnd(lastL)}, linewise: true}
+		return region{start: start, r: buffer.Range{Start: pos(start.Line, 0), End: s.lineEnd(lastL)}, linewise: true, endLine: lastL}
 	}
 	var end buffer.Position
 	eol := ex.eol

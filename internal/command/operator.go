@@ -24,6 +24,10 @@ type region struct {
 	// empty は、排他的（exclusive）な範囲で、始まりと終わりが同じであることを表す（Vim の oap->empty）。
 	// 包含的（inclusive）な範囲は、空の行で r が空になっても empty ではない（空の行の c$ は空のテキストをレジスターに書く）。
 	empty bool
+	// endLine は、ビジュアルモードの選択（とそのドットリピート）で選んだ最後の行である。
+	// 文字単位の選択が行末の改行まで選ぶと、r の終わりは次の行の先頭になり、選んだ行が r からは決まらないので、別に持つ。
+	// ビジュアルモードの J と gJ（opJoin）が使う。ビジュアルモードの外で作った範囲では 0 のままである。
+	endLine int
 }
 
 // regionOf は、Span を region にする。
@@ -60,6 +64,9 @@ var operators = map[string]operatorFunc{
 	"uppercase":    opCase(unicode.ToUpper),
 	"surround-add": opSurroundAdd,
 	"comment":      opComment,
+	// ビジュアルモードの J と gJ（FR-340。action.go の opJoin）。
+	"join":             opJoin(true),
+	"join-keep-spaces": opJoin(false),
 }
 
 // moveMotion は、モーションだけの移動を実行する。

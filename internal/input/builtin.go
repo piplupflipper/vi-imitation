@@ -118,6 +118,11 @@ var (
 		{keys: "C", id: "change-lines", next: editcmd.ModeInsert, modes: MapVisual, desc: "選んだ行を消して入力する"},
 		{keys: "S", id: "change-lines", next: editcmd.ModeInsert, modes: MapVisual, desc: "選んだ行を消して入力する"},
 		{keys: "Y", id: "yank-lines", modes: MapVisual, desc: "選んだ行をヤンクする"},
+		// ビジュアルモードの J と gJ は、選んだ行をつなぐ（Vim の v_J と v_gJ。1 行だけなら次の行とつなぐ。FR-340）。
+		// ノーマルモードの J と gJ（操作の表の join-lines と join-lines-keep-spaces）と同じ規則でつなぐ。回数は使わない。
+		// req: FR-340
+		{keys: "J", id: "join", modes: MapVisual, desc: "選んだ行をつなげる（1 行なら次の行と）"},
+		{keys: "gJ", id: "join-keep-spaces", modes: MapVisual, desc: "選んだ行を、空白を足さず消さずにつなげる（1 行なら次の行と）"},
 	}
 
 	builtinTextObjects = []spec{
@@ -191,6 +196,9 @@ var (
 		{keys: "<C-_>", id: "comment-line", modes: MapNormal, desc: "行のコメントを切り替える（gcc。回数は行数）"},
 		{keys: "<C-/>", id: "comment-line", modes: MapNormal, desc: "行のコメントを切り替える（gcc。回数は行数）"},
 		{keys: "J", id: "join-lines", desc: "行をつなげる"},
+		// gJ は、J と違い、空白を足さず、次の行の先頭の空白も消さずにつなぐ（Vim の gJ。FR-340）。
+		// req: FR-340
+		{keys: "gJ", id: "join-lines-keep-spaces", modes: MapNormal, desc: "空白を足さず消さずに行をつなげる（gJ）"},
 		{keys: "o", id: "open-below", next: editcmd.ModeInsert, desc: "下に行を足して入力する"},
 		{keys: "O", id: "open-above", next: editcmd.ModeInsert, desc: "上に行を足して入力する"},
 		{keys: "i", id: "insert", next: editcmd.ModeInsert, desc: "カーソルの前から入力する"},

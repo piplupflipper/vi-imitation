@@ -74,6 +74,8 @@ var uppercaseKeys = []uppercaseKey{
 	{MapVisual, 'Y', "y", MapVisual, caseLarger},
 	{MapVisual, 'I', "i", MapNormal, caseLineEdge},
 	{MapVisual, 'A', "a", MapNormal, caseLineEdge},
+	// ビジュアルモードの J（選んだ行をつなぐ。FR-340）は、ノーマルモードの J と同じ例外である。
+	{MapVisual, 'J', "", 0, caseException},
 }
 
 // 本体の既定のキーの、ノーマルモードとビジュアルモードの英字 1 文字の大文字のキーは、どれも小文字のキーとの関係
@@ -109,7 +111,8 @@ func TestUppercaseKeys(t *testing.T) {
 			t.Errorf("%s の %c が既定のキーに無い", ModeName(u.mode), u.upper)
 		}
 		if u.rel == caseException {
-			if u.mode != MapNormal || (u.upper != 'J' && u.upper != 'K') {
+			// 例外は、ノーマルモードの J と K と、ビジュアルモードの J（ノーマルモードの J と同じく行をつなぐ）だけである。
+			if (u.mode != MapNormal || u.upper != 'J' && u.upper != 'K') && (u.mode != MapVisual || u.upper != 'J') {
 				t.Errorf("%s の %c は FR-144 の例外ではない", ModeName(u.mode), u.upper)
 			}
 			continue
