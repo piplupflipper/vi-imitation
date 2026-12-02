@@ -74,6 +74,8 @@ type VirtualText struct {
 	// 古い本体（0.28.0 まで）は読まずに捨て、位置の文字の最初のセルから描く。
 	Offset int `json:"offset,omitempty"`
 	// HLMode は、下のセルの色との合わせ方である。空なら replace である。
+	// 知らない値は、知らない置き方（Placement）と同じく Validate が誤りにし、本体は通知の全体を捨てる（前の一覧を残す）。
+	// 後の版で値を足したら、使う拡張機能は initialize の apiVersion を見てから送る。
 	// 古い本体（0.28.0 まで）は読まずに捨て、replace で描く。
 	HLMode VirtualTextHLMode `json:"hlMode,omitempty"`
 }

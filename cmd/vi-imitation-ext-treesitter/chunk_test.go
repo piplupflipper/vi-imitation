@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"reflect"
 	"slices"
@@ -629,15 +630,15 @@ func (h *chunkHost) quietGutter(t *testing.T, d time.Duration, why string) {
 // numberRange は、gutter/set の一覧が chunk.linenr の行番号の列の色の範囲 1 つだけなら、その範囲を返す。
 func numberRange(t *testing.T, p ext.GutterSetParams) (int, int) {
 	t.Helper()
-	if len(p.Highlights) != 1 || p.Highlights[0].Number == nil || p.Highlights[0].Number.Style != chunkLineNrStyle || p.Highlights[0].Sign != nil {
+	if len(p.Highlights) != 1 || p.Highlights[0].Number == nil || p.Highlights[0].Number.Style != chunkLineNrStyle {
 		t.Fatalf("gutter/set = %+v, want one range of %s", p, chunkLineNrStyle)
 	}
 	return p.Highlights[0].StartLine, p.Highlights[0].EndLine
 }
 
 // TestServeChunkLineNumbers は、罫線のまとまりの行の行番号の列の色（gutter/set）が、罫線と違って delay を待たずに届き、
-// 同じまとまりの中の移動では送り直さず、別のまとまりへ移ると送り直し、編集の後は新しいバージョン番号で送り直し、
-// 窓が無くなると消すことを確かめる（hlchunk.nvim の line_num）。
+// 同じまとまりの中の移動では送り直さず、別のまとまりへ移ると送り直し、編集の後は新しいバージョン番号で送り直し
+// （範囲が変わらない編集でも送り直す）、窓が無くなると消すことを確かめる（hlchunk.nvim の line_num）。範囲は半開（[start, end)）で送る。
 //
 // req: FR-268
 func TestServeChunkLineNumbers(t *testing.T) {
@@ -650,8 +651,8 @@ func TestServeChunkLineNumbers(t *testing.T) {
 	if d := time.Since(start); d >= 300*time.Millisecond {
 		t.Errorf("行番号の列の色が届くまで %v, want delay の 300ms より前", d)
 	}
-	if s, e := numberRange(t, p); p.Buffer != 1 || p.Version != 1 || s != 3 || e != 7 {
-		t.Errorf("if の行番号の範囲 = %d〜%d (%+v), want 3〜7", s, e, p)
+	if s, e := numberRange(t, p); p.Buffer != 1 || p.Version != 1 || s != 3 || e != 8 {
+		t.Errorf("if の行番号の範囲 = [%d, %d) (%+v), want [3, 8)", s, e, p)
 	}
 	select {
 	case v := <-h.virts:
@@ -665,8 +666,8 @@ func TestServeChunkLineNumbers(t *testing.T) {
 
 	win.Cursor, win.Seq = ext.Position{Line: 8, Byte: 1}, 3
 	h.notify(t, ext.MethodWindowChange, win)
-	if s, e := numberRange(t, h.gutter(t)); s != 2 || e != 9 {
-		t.Errorf("関数の本体の行番号の範囲 = %d〜%d, want 2〜9", s, e)
+	if s, e := numberRange(t, h.gutter(t)); s != 2 || e != 10 {
+		t.Errorf("関数の本体の行番号の範囲 = [%d, %d), want [2, 10)", s, e)
 	}
 
 	// 先頭に 2 行を足すと、解析の後に新しいバージョン番号で送り直す。カーソルは最後の知らせの位置（8 行目）のままなので、
@@ -676,8 +677,17 @@ func TestServeChunkLineNumbers(t *testing.T) {
 	}})
 	<-h.decs
 	p = h.gutter(t)
-	if s, e := numberRange(t, p); p.Version != 2 || s != 5 || e != 9 {
-		t.Errorf("編集の後の範囲 = %d〜%d (version %d), want 5〜9 (version 2)", s, e, p.Version)
+	if s, e := numberRange(t, p); p.Version != 2 || s != 5 || e != 10 {
+		t.Errorf("編集の後の範囲 = [%d, %d) (version %d), want [5, 10) (version 2)", s, e, p.Version)
+	}
+	// 行の数を変えない編集（if の中の a++ を ba++ にする）で範囲は変わらないが、新しいバージョン番号で送り直す（numForce）。
+	h.notify(t, ext.MethodBufferChange, ext.BufferChangeParams{Buffer: 1, FromVersion: 2, ToVersion: 3, Edits: []ext.Edit{
+		{Range: ext.Range{Start: ext.Position{Line: 6, Byte: 2}, End: ext.Position{Line: 6, Byte: 2}}, Text: "b"},
+	}})
+	<-h.decs
+	p = h.gutter(t)
+	if s, e := numberRange(t, p); p.Version != 3 || s != 5 || e != 10 {
+		t.Errorf("範囲の変わらない編集の後 = [%d, %d) (version %d), want [5, 10) (version 3)", s, e, p.Version)
 	}
 
 	// まとまりの無い位置（package の行）では消す。
@@ -698,6 +708,40 @@ func TestServeChunkLineNumbers(t *testing.T) {
 	off.open(t)
 	off.notify(t, ext.MethodWindowChange, win)
 	off.quietGutter(t, 100*time.Millisecond, "出さない設定")
+}
+
+// TestServeChunkLineNumbersError は、構文の誤りを含むまとまりでは、罫線を chunk.error の色で描き（errorSign が偽なら chunk の色）、
+// 行番号の列には色を付けず、前に付けた色を消すことを確かめる。hlchunk.nvim（4ddc056）の line_num は、chunkHelper.get_chunk_range が
+// CHUNK_ERR を返すと、error_sign の設定によらず行番号の色を消すだけで付けない（PR #507 のレビューの必須 1。入力はレビューの c.json）。
+//
+// req: FR-268
+func TestServeChunkLineNumbersError(t *testing.T) {
+	broken := "{\n\t\"a\": {\n\t\t\"b\": [\n\t\t\t1\n\t\t\t2\n\t\t]\n\t},\n\t\"c\": [\n\t\t1\n\t]\n}"
+	for _, tc := range []struct {
+		errorSign bool
+		style     string
+	}{{true, chunkErrorStyle}, {false, chunkStyle}} {
+		h := connectChunk(t, fmt.Sprintf(`{"chunk": {"enable": true, "delay": 0, "duration": 0, "errorSign": %v}}`, tc.errorSign), tab4)
+		h.notify(t, ext.MethodBufferOpen, ext.BufferOpenParams{Buffer: 1, Version: 1, FileType: "json", Text: broken})
+		<-h.decs
+		// 誤りの無い "c" の配列の中では付ける。
+		win := ext.WindowChangeParams{Window: "client/1", Buffer: 1, Version: 1, Bottom: 11, Rows: 20, Columns: 80, Cursor: ext.Position{Line: 8, Byte: 2}, Seq: 1}
+		h.notify(t, ext.MethodWindowChange, win)
+		if s, e := numberRange(t, h.gutter(t)); s != 7 || e != 10 {
+			t.Errorf("errorSign %v: 誤りの無いまとまりの範囲 = [%d, %d), want [7, 10)", tc.errorSign, s, e)
+		}
+		h.virt(t)
+		// 誤りを含む "b" の配列（1 の後のカンマが無い）へ移ると、罫線は描くが、行番号の色は消す。
+		win.Cursor, win.Seq = ext.Position{Line: 3, Byte: 3}, 2
+		h.notify(t, ext.MethodWindowChange, win)
+		if p := h.gutter(t); len(p.Highlights) != 0 {
+			t.Errorf("errorSign %v: 誤りを含むまとまりの行番号の色 = %+v, want an empty list", tc.errorSign, p)
+		}
+		if p := h.virt(t); len(p.VirtualTexts) == 0 || p.VirtualTexts[0].Chunks[0].Style != tc.style {
+			t.Errorf("errorSign %v: 誤りを含むまとまりの罫線 = %+v, want the style %s", tc.errorSign, p, tc.style)
+		}
+		h.quietGutter(t, 50*time.Millisecond, "誤りを含むまとまり")
+	}
 }
 
 // TestServeChunkOldHost は、拡張機能 API が 0.29.0 より古い本体には、行番号の列の色を送らず、罫線を前に置く空白で列を合わせて

@@ -1100,25 +1100,24 @@ gutter/set の params である。
 
 #### `GutterHighlight`
 
-バッファの行の範囲に付ける、行番号の列と印の列の色である。
+バッファの行の範囲に付ける、行番号の列の色である。
 
 同じ行に複数の範囲が掛かれば、拡張機能の ID の順、同じ拡張機能の中では一覧の順に重ね、後のものほど上にする
-（decoration/set と同じ並べ方）。重ねる順を拡張機能が決める項目（Neovim の priority）は、後の版で足す余地として残してある。
+（decoration/set と同じ並べ方）。重ねる順を拡張機能が決める項目（Neovim の priority）は、後の版で省ける項目として足す余地を残してある。
 
-- `startLine`（`int`）: StartLine と EndLine は、色を付ける最初と最後の行（両端を含む。0 から数える）である。
-  EndLine が StartLine より小さい範囲と、負の行は、Validate が誤りにする。バッファの外の行には付けない。
+- `startLine`（`int`）: StartLine は色を付ける最初の行、EndLine は色を付ける最後の行の次の行である（0 から数える。[StartLine, EndLine) の半開の範囲）。
+  Range（終わりの位置を含まない）と、window/change の top と bottom（bottom は最後まで描いた行の次の行）と同じ数え方である。
+  StartLine と EndLine が同じなら空の範囲で、何も付けない。EndLine が StartLine より小さい範囲と、負の行は、Validate が誤りにする。
+  バッファの外の行には付けない。
 - `endLine`（`int`）
 - `number`（`*GutterStyle`、省ける）: 行番号の列の色である。nil なら付けない。
   列の全体（右寄せの前の空白と右の空けた 1 列を含む）に付け、行を折り返した続きの見た目の行と、その行の上の見比べの詰め物の行の
   行番号の列にも付ける（Neovim 0.12.5 と同じ）。行番号の列を出していなければ描かない。
-- `sign`（`*GutterStyle`、省ける）: 印の列の色である。nil なら付けない。
-  印の列を出しているとき（印か診断が 1 つでもあるとき）だけ描き、色のためだけには印の列を出さない。印の記号の色は、この色の上に重ねる。
-  行を折り返した続きの見た目の行にも付ける。
 
 #### `GutterStyle`
 
-行番号の列か印の列に付ける色である。
-名前の色（Style）の上に直の色（Attr）を重ね、その結果を列の色（行番号の列は linenr、印の列は色なし）の上に重ねる
+行番号の列に付ける色である。
+名前の色（Style）の上に直の色（Attr）を重ね、その結果を行番号の列の色（linenr）の上に重ねる
 （空の色と付けない飾りは下の色のまま。Neovim の number_hl_group が LineNr の背景を残すのと同じ）。
 
 - `style`（`string`、省ける）: 色の種類の名前（Decoration.Style と同じ名前の表）である。空なら名前の色を付けない。
@@ -1616,6 +1615,8 @@ virtualText/set の params である。
   行を折り返すときは、位置の文字の見た目の行の右の端で切る。負の値と、overlay でない置き方での 0 でない値は、Validate が誤りにする。
   古い本体（0.28.0 まで）は読まずに捨て、位置の文字の最初のセルから描く。
 - `hlMode`（Go では `HLMode`、`VirtualTextHLMode`、省ける）: 下のセルの色との合わせ方である。空なら replace である。
+  知らない値は、知らない置き方（Placement）と同じく Validate が誤りにし、本体は通知の全体を捨てる（前の一覧を残す）。
+  後の版で値を足したら、使う拡張機能は initialize の apiVersion を見てから送る。
   古い本体（0.28.0 まで）は読まずに捨て、replace で描く。
 
 #### `VirtualTextPlacement`

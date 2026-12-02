@@ -348,8 +348,8 @@ type Frame struct {
 	Diagnostics []Diagnostic
 	// Signs は、行の印の一覧である。1 つの行に複数の印（診断の印を含む）があれば、優先順位の最も高いものだけを出す（基本設計 6.7。順位は signMarks の doc）。
 	Signs []Sign
-	// Gutter は、拡張機能が行の範囲ごとに付ける、行番号の列と印の列の色の一覧である（gutter/set。gutter.go。#397、FR-268）。
-	// 一覧の後ろのものほど上に重ねる。列を出していなければ描かず、色のためだけには列を出さない。
+	// Gutter は、拡張機能が行の範囲ごとに付ける、行番号の列の色の一覧である（gutter/set。gutter.go。#397、FR-347）。
+	// 一覧の後ろのものほど上に重ねる。行番号の列を出していなければ描かず、色のためだけには列を出さない。
 	Gutter []GutterHighlight
 	// LineNumbers は、バッファの表示領域の左に出す行番号の列の出し方である（FR-135、FR-136）。ゼロ値は列を出さない。
 	// internal/editor が、描くたびに設定の今の値（lineNumber.show と lineNumber.minWidth）から詰める。

@@ -23,9 +23,10 @@ func TestRenderGutterNumber(t *testing.T) {
 	theme[StyleChunkLineNr] = Attr{Fg: RGB(0x80, 0x6d, 0x9c)}
 	b := buffer.New("a\nb\n" + strings.Repeat("x", 14) + "\nd\n")
 	gutter := []GutterHighlight{
-		{StartLine: 1, EndLine: 2, Number: &GutterStyle{Style: StyleChunkLineNr}},
-		{StartLine: 3, EndLine: 3, Number: &GutterStyle{Style: StyleChunkLineNr, Attr: Attr{Bold: true}}},
+		{StartLine: 1, EndLine: 3, Number: &GutterStyle{Style: StyleChunkLineNr}},
+		{StartLine: 3, EndLine: 4, Number: &GutterStyle{Style: StyleChunkLineNr, Attr: Attr{Bold: true}}},
 		{StartLine: 3, EndLine: 9, Number: &GutterStyle{Attr: Attr{Fg: RGB(1, 2, 3)}}},
+		{StartLine: 0, EndLine: 0, Number: &GutterStyle{Attr: Attr{Fg: RGB(9, 9, 9)}}}, // 空の範囲は付けない
 	}
 	r := &Renderer{Width: 12, Height: 9, Theme: theme}
 	s := r.Render(&Frame{Text: b, LineNumbers: LineNumbers{Show: true, MinWidth: 4}, Wrap: true, Gutter: gutter})
@@ -65,7 +66,7 @@ func TestRenderGutterFiller(t *testing.T) {
 	f := &Frame{
 		Text: b, LineNumbers: LineNumbers{Show: true, MinWidth: 4},
 		Diff:   &Diff{Fill: map[int]int{1: 2, 3: 1}},
-		Gutter: []GutterHighlight{{StartLine: 1, EndLine: 1, Number: &GutterStyle{Attr: mark}}, {StartLine: 3, EndLine: 3, Number: &GutterStyle{Attr: mark}}},
+		Gutter: []GutterHighlight{{StartLine: 1, EndLine: 2, Number: &GutterStyle{Attr: mark}}, {StartLine: 3, EndLine: 4, Number: &GutterStyle{Attr: mark}}},
 	}
 	r := &Renderer{Width: 12, Height: 8, Theme: theme}
 	s := r.Render(f)
@@ -78,35 +79,6 @@ func TestRenderGutterFiller(t *testing.T) {
 		}
 		if got := s.Grid.At(row, 0).Attr; got != want {
 			t.Errorf("%d 行目（%q）の行番号の列の色 = %+v, want %+v", row, rowTexts(s, 6)[row], got, want)
-		}
-	}
-}
-
-// TestRenderGutterSign は、拡張機能が行の範囲に付けた印の列の色（Frame.Gutter の Sign）を、印の列を出しているときだけ、
-// 列の全体に付け、印の記号の色はその上に重ねることと、色のためだけには印の列を出さないことを確かめる。
-//
-// req: FR-347
-func TestRenderGutterSign(t *testing.T) {
-	theme := testTheme()
-	theme[StyleSignBreakpoint] = Attr{Fg: Indexed(1)}
-	bg := Attr{Bg: Indexed(14)}
-	b := buffer.New("a\nb\nc\n")
-	gutter := []GutterHighlight{{StartLine: 0, EndLine: 1, Sign: &GutterStyle{Attr: bg}}}
-	r := &Renderer{Width: 12, Height: 6, Theme: theme}
-	s := r.Render(&Frame{Text: b, Gutter: gutter})
-	if got := rowTexts(s, 1)[0]; got != "a" {
-		t.Errorf("印が無いとき = %q, want no sign column", got)
-	}
-	s = r.Render(&Frame{Text: b, Gutter: gutter, Signs: []Sign{{Line: 1, Kind: SignBreakpoint}}})
-	checkRows(t, "印", s, []string{"  a", "B b", "  c"})
-	for _, c := range []struct {
-		row, col int
-		want     Attr
-	}{
-		{0, 0, bg}, {0, 1, bg}, {1, 0, Attr{Fg: Indexed(1), Bg: Indexed(14)}}, {1, 1, Attr{Fg: Indexed(1), Bg: Indexed(14)}}, {2, 0, Attr{}},
-	} {
-		if got := s.Grid.At(c.row, c.col).Attr; got != c.want {
-			t.Errorf("%d 行目 %d 列目の色 = %+v, want %+v", c.row, c.col, got, c.want)
 		}
 	}
 }

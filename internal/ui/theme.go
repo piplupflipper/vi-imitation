@@ -400,7 +400,7 @@ func DefaultTheme() Theme {
 		StyleChunk:      {Fg: RGB(0x80, 0x6d, 0x9c)},
 		StyleChunkError: {Fg: RGB(0xc2, 0x1f, 0x30)},
 		// まとまりの行の行番号は、hlchunk.nvim の line_num の style の既定（"#806d9c"。lua/hlchunk/mods/line_num/line_num_conf.lua）と
-		// 同じ文字の色にした。構文の誤りを含むまとまりでも変えない（line_num は error_sign を持たない）。
+		// 同じ文字の色にした。構文の誤りを含むまとまりの行番号には、tree-sitter の拡張機能が色を付けない（hlchunk.nvim と同じ）ので、誤りの色は持たない。
 		StyleChunkLineNr: {Fg: RGB(0x80, 0x6d, 0x9c)},
 	}
 }

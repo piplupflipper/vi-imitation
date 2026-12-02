@@ -131,19 +131,18 @@ func (d *drawer) signsByLine(rows int) []signMark {
 }
 
 // drawSign は、表示領域の row 行目の印の列を描く。印の表記は記号の設定（Renderer.Symbols）で変えられる。
-// base は、列の全体に付ける拡張機能の色（gutter/set の sign。#397）で、印の色はその上に重ねる。
 //
 // req: FR-93
-func (d *drawer) drawSign(row int, m signMark, base Attr) {
+func (d *drawer) drawSign(row int, m signMark) {
 	w := min(d.r.gutter, d.r.Width)
 	for c := range w {
-		d.g.set(row, c, blank(base))
+		d.g.set(row, c, blank(Attr{}))
 	}
 	if m.rank == 0 {
 		return
 	}
 	// 1 列の印は、右の 1 列を印の色の空白で埋める。
-	a := base.Over(d.theme.attr(m.style))
+	a := d.theme.attr(m.style)
 	limit := min(signColumnWidth, w)
 	for c := d.r.drawText(d.g, row, 0, limit, d.r.symbol(m.style), a); c < limit; c++ {
 		d.g.set(row, c, blank(a))
@@ -154,16 +153,15 @@ func (d *drawer) drawSign(row int, m signMark, base Attr) {
 // 印と番号は行の最初の見た目の行にだけ出し、折り返した続きの見た目の行（vr.k が 0 でない）は空ける（Vim と同じ。FR-156）。
 // 拡張機能の色（gs）は、続きの見た目の行にも付ける（Neovim 0.12.5 の number_hl_group と同じ。gutter.go）。
 func (d *drawer) drawGutter(row int, vr viewRow, signs []signMark, gs []gutterAttr) {
-	g := d.gutterAt(gs, vr.line)
 	if signs != nil {
 		var m signMark
 		if vr.k == 0 {
 			m = signs[vr.line-d.r.top]
 		}
-		d.drawSign(row, m, g.sign)
+		d.drawSign(row, m)
 	}
 	if d.r.numWidth > 0 {
-		d.drawNumber(row, vr, g)
+		d.drawNumber(row, vr, d.gutterAt(gs, vr.line))
 	}
 }
 

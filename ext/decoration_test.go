@@ -226,7 +226,7 @@ func TestGutterSetValidate(t *testing.T) {
 		{},
 		{Highlights: []GutterHighlight{
 			{StartLine: 0, EndLine: 0},
-			{StartLine: 3, EndLine: 7, Number: &GutterStyle{Style: "chunk.linenr"}, Sign: &GutterStyle{Attr: &TextAttr{Bg: "#123456"}}},
+			{StartLine: 3, EndLine: 7, Number: &GutterStyle{Style: "chunk.linenr", Attr: &TextAttr{Bg: "#123456"}}},
 		}},
 	}
 	for _, p := range ok {
@@ -238,7 +238,7 @@ func TestGutterSetValidate(t *testing.T) {
 		{Highlights: []GutterHighlight{{StartLine: -1, EndLine: 0}}},
 		{Highlights: []GutterHighlight{{StartLine: 3, EndLine: 2}}},
 		{Highlights: []GutterHighlight{{StartLine: 0, EndLine: 1, Number: &GutterStyle{Attr: &TextAttr{Fg: "red"}}}}},
-		{Highlights: []GutterHighlight{{StartLine: 0, EndLine: 1, Sign: &GutterStyle{Attr: &TextAttr{Bg: "#12345"}}}}},
+		{Highlights: []GutterHighlight{{StartLine: 0, EndLine: 1, Number: &GutterStyle{Attr: &TextAttr{Bg: "#12345"}}}}},
 	}
 	for _, p := range bad {
 		if err := p.Validate(); err == nil {

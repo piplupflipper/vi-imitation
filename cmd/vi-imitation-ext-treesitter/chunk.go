@@ -51,7 +51,7 @@ const (
 	chunkStyle      = "chunk"
 	chunkErrorStyle = "chunk.error"
 	// chunkLineNrStyle は、まとまりの行の行番号の列の色の名前である（本体の StyleChunkLineNr。hlchunk.nvim の HLLineNum1）。
-	// hlchunk.nvim の line_num は error_sign を持たないので、構文の誤りを含むまとまりでも同じ色にする。
+	// 誤りの色は持たない。hlchunk.nvim の line_num は、構文の誤りを含むまとまりでは行番号の色を付けない（renderNumbers）。
 	chunkLineNrStyle = "chunk.linenr"
 )
 
@@ -716,7 +716,8 @@ func (c *chunker) nextFrame(id ext.BufferID) {
 }
 
 // renderNumbers は、t のバッファの、カーソルを含むまとまりの行の行番号の列の色を決め直し、変わったら gutter/set で送る
-// （FR-268。hlchunk.nvim の line_num）。窓が無くなったバッファと、まとまりの無い位置と、maxFileSize 以上のバッファでは消す。
+// （FR-268。hlchunk.nvim の line_num）。窓が無くなったバッファと、まとまりの無い位置と、構文の誤りを含むまとまりと、
+// maxFileSize 以上のバッファでは消す。範囲は半開（ext.GutterHighlight）で送る。
 // 罫線と同じまとまり（chunkLines）を使うが、delay を待たず、字下げの幅も問い合わせない。ループの上では呼ばない。
 //
 // req: FR-268
@@ -731,8 +732,12 @@ func (c *chunker) renderNumbers(t chunkTask) {
 		if d, v := c.trees.latest(t.id); d != nil {
 			if settings.maxFileSize == 0 || len(d.src) < settings.maxFileSize {
 				var start, end int
-				start, end, _, ok = d.chunkLines(t.cursor)
+				var hasError bool
+				start, end, hasError, ok = d.chunkLines(t.cursor)
 				lines = rowRange{lo: start, hi: end}
+				// 構文の誤りを含むまとまりには付けない。hlchunk.nvim の line_num は、get_chunk_range が CHUNK_ERR を返したら
+				// （error_sign の設定によらず）行番号の色を消すだけで付けない（PR #507 のレビューの必須 1）。
+				ok = ok && !hasError
 			}
 			version = v
 			d.close()
@@ -757,7 +762,7 @@ func (c *chunker) renderNumbers(t chunkTask) {
 	case !b.numShown || b.numbers != lines || !t.lazy:
 		b.numbers, b.numShown = lines, true
 		p = &ext.GutterSetParams{Buffer: t.id, Version: version, Highlights: []ext.GutterHighlight{{
-			StartLine: lines.lo, EndLine: lines.hi, Number: &ext.GutterStyle{Style: chunkLineNrStyle},
+			StartLine: lines.lo, EndLine: lines.hi + 1, Number: &ext.GutterStyle{Style: chunkLineNrStyle},
 		}}}
 	}
 	c.mu.Unlock()
