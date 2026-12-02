@@ -280,6 +280,12 @@ func TestPreviewWaitAfterHold(t *testing.T) {
 		// 速く 3 回打った後に 140〜190 ms で刻む: 90 ms の 2 回目で入り、140 ms は押し続けの揺れ、170 ms で抜ける。
 		// 開くのは、1 つ目のキー（次まで 150 ms）と、抜けた後の 4 回。
 		{"jjj-then-steps", []time.Duration{150 * ms, 90 * ms, 90 * ms, 140 * ms, 170 * ms, 190 * ms, 160 * ms, 150 * ms}, "dddhhdddd", 1 + 1 + 4},
+		// 境目: ちょうど 100 ms は遅い間に数え（2 回続くと抜ける）、99 ms は速い間である。
+		{"exactly-100ms", []time.Duration{30 * ms, 30 * ms, 30 * ms, 100 * ms, 100 * ms}, "ddhhhd", 1 + 1},
+		{"99ms", []time.Duration{30 * ms, 30 * ms, 30 * ms, 99 * ms, 99 * ms}, "ddhhhh", 1 + 1},
+		// 境目: ちょうど 500 ms で切れ目として抜け、499 ms は押し続けの揺れである（どちらも前のキーの 300 ms の間に 1 回開く）。
+		{"exactly-500ms", []time.Duration{30 * ms, 30 * ms, 30 * ms, 500 * ms}, "ddhhd", 1 + 2},
+		{"499ms", []time.Duration{30 * ms, 30 * ms, 30 * ms, 499 * ms}, "ddhhh", 1 + 2},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
