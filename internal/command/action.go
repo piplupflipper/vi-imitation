@@ -290,20 +290,14 @@ func actJoin(spaces bool) actionFunc {
 // カーソルから同じ大きさの範囲（同じ数の行）をつなぐ。. の前の回数も使わない（Vim の VjjJj2. は 3 行をつなぐ）。
 //
 // 選んだ行は、文字単位の選択が行末の改行まで選んでいても、選択の終わりの行までにする（region.endLine。Vim の vj$J は 2 行をつなぐ）。
-// ビジュアルモードの外で使われたとき（設定の keymap でノーマルモードに割り当てたとき）は、範囲の行をつなぐ。
-// 文字単位の範囲の終わりが行の先頭なら、その行は含めない（Vim の排他的な範囲の扱い）。
+// join と join-keep-spaces はビジュアルモードだけのオペレーターで、設定の keymap でもほかのモードには割り当てられない
+// （input.UserBinding が断る）ので、範囲はいつもビジュアルモードの選択（とそのドットリピート）から作ったものである。
 //
 // req: FR-340
 func opJoin(spaces bool) operatorFunc {
-	return func(s *State, _ editcmd.Command, rg region, o opOptions) error {
-		first, last := rg.r.Start.Line, rg.r.End.Line
-		switch {
-		case o.visual:
-			last = rg.endLine
-		case !rg.linewise && rg.r.End.Byte == 0 && last > first:
-			last--
-		}
-		return s.join(first, last-first+1, spaces)
+	return func(s *State, _ editcmd.Command, rg region, _ opOptions) error {
+		first := rg.r.Start.Line
+		return s.join(first, rg.endLine-first+1, spaces)
 	}
 }
 
