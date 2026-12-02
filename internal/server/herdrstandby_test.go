@@ -246,6 +246,50 @@ func runCount(t *testing.T, hc *muxtest.HC) int {
 	return n
 }
 
+// waitRequested は、偽の hc に、mod への操作 op の依頼のラベルが書かれるまで待つ（その操作が始まった印。#483）。
+func waitRequested(t *testing.T, hc *muxtest.HC, op string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		for _, c := range hc.Calls(t) {
+			if len(c) < 3 || c[0] != "label" {
+				continue
+			}
+			for _, a := range c[2:] {
+				k, v, _ := strings.Cut(a, "=")
+				var req muxtest.Request
+				if strings.HasPrefix(k, mux.HerdrAppRequestPrefix) && json.Unmarshal([]byte(v), &req) == nil && req.Op == op {
+					return
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("mod に %s を頼まない（%q）", op, hc.Calls(t))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// traceEvents は、ディレクトリ dir の調べるための記録（herdr-app-server.log）から、event の行を書かれた順に返す。記録が無ければ空を返す。
+func traceEvents(t *testing.T, dir, event string) []map[string]any {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, "herdr-app-server.log"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ev []map[string]any
+	for line := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
+		var m map[string]any
+		if json.Unmarshal([]byte(line), &m) == nil && m["event"] == event {
+			ev = append(ev, m)
+		}
+	}
+	return ev
+}
+
 // herdr app の中で、mod が popup_show を知っていれば、server は中央のポップアップの部品の client を、herdr.* のラベルの無い端末で
 // 前もって起動して待たせる。中央のポップアップ（:h のヘルプ）を開くと、待たせた client に部品を描き、mod に popup_show でその端末を
 // 窓に出させる（popup の依頼は書かない）。使ったら次の 1 つを起動し、次に開くときはそれを使う。
@@ -394,10 +438,23 @@ func TestWarmPopupHerdrAppResize(t *testing.T) {
 
 // server の Close は、mod への問いと、端末多重化ソフトの層の操作（ポップアップを開く、ペインを割る）の途中のものが終わるのを待ち、
 // Close が戻った後は hc を呼ばない（PR #462 のレビューの必須 1。テストの偽の hc のディレクトリの片付けと重なって揺れていた）。
-// mod の無い herdr app で、問いと :h のポップアップが mod の結果を待っている間に閉じる。
+// mod の無い herdr app で、問いと :diffsplit のペインの分割が mod の結果を待っている間に閉じる。
+//
+// 順は時間ではなく出来事で決める（#483。200 ms 待って閉じる形は、負荷の下で分割が始まる前に閉じて揺れた）。
+// 閉じるのは、偽の hc に分割の依頼が書かれた（層の操作が始まった）後にする。
+// 分割が終わったことは、splitPane が層の操作の終わり（muxLeave）の前に書く調べるための記録の split の行で見る。
+// Close は層の操作を待ってから記録を閉じるので、待たずに戻れば split の行は書かれない。
+// splitPane の戻り値は、goroutine が muxLeave の後に送るので、Close が戻った時点ではまだ届いていないことがある。期限を付けて受ける。
 //
 // req: FR-333
 func TestHerdrAppCloseWaitsMux(t *testing.T) {
+	old := herdrTraceDir.Load()
+	dir := t.TempDir()
+	herdrTraceDir.Store(&dir)
+	t.Cleanup(func() { herdrTraceDir.Store(old) })
+	if err := os.WriteFile(filepath.Join(dir, "herdr-app-mod.debug"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	hc := inHerdrApp(t)
 	srv := newServer(t)
 	sock := privateDir(t) + "/s/" + SocketName
@@ -420,17 +477,14 @@ func TestHerdrAppCloseWaitsMux(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 問い（hello）の依頼が書かれるまで待つ。
-	deadline := time.Now().Add(10 * time.Second)
-	for len(hc.Calls(t)) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("mod に問わない")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	// 層の操作の途中で閉じる（:diffsplit が mod の結果を待つ）。
+	waitRequested(t, hc, "hello")
+	// 層の操作の途中で閉じる（:diffsplit が mod の結果を待つ）。分割の依頼が書かれるまで待ってから閉じる。
 	split := make(chan error, 1)
 	go func() { split <- srv.splitPane("t7", "", "", "x", false) }()
-	time.Sleep(200 * time.Millisecond)
+	waitRequested(t, hc, "split")
+	if ev := traceEvents(t, dir, "split"); len(ev) != 0 {
+		t.Fatalf("閉じる前に分割が終わった: %v", ev)
+	}
 	cancel()
 	<-done
 	cctx, ccancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -438,14 +492,18 @@ func TestHerdrAppCloseWaitsMux(t *testing.T) {
 	if err := srv.Close(cctx); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
+	// Close が戻った時点で、分割は終わっている（記録の split の行がある）。
+	if ev := traceEvents(t, dir, "split"); len(ev) != 1 || ev[0]["err"] == nil {
+		t.Errorf("Close が層の操作の終わりを待たずに戻った（記録の split の行 = %v）", ev)
+	}
 	select {
 	case err := <-split:
 		// mod が無いので、ペインは割れない（打ち切りか mod が無い誤り）。
 		if err == nil {
 			t.Error("mod が無いのに splitPane = nil")
 		}
-	default:
-		t.Error("Close が層の操作の終わりを待たずに戻った")
+	case <-time.After(10 * time.Second):
+		t.Error("splitPane が戻らない")
 	}
 	before := len(hc.Calls(t))
 	time.Sleep(300 * time.Millisecond)
