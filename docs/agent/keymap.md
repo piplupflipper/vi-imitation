@@ -152,6 +152,7 @@ LSP と DAP の操作（`hover`、`debug.continue` など）は、その操作�
 | `visual` | 操作 | normal、visual | `v` | 文字単位のビジュアルモード |
 | `visual-line` | 操作 | normal、visual | `V` | 行単位のビジュアルモード |
 | `visual-swap` | 操作 | visual | `o` | 選択の反対の端へ移る |
+| `visual-reselect` | 操作 | normal、visual | `gv` | 直前のビジュアルモードの選択を選び直す（ビジュアルモードでは今の選択と入れ替える） |
 | `select-all` | 操作 | normal、visual | `<Leader>a` | カーソルを動かさずにバッファの全体を選ぶ |
 | `page-down` | 操作 | normal、visual | `<PageDown>` `<C-f>` | 1 画面下へスクロールする |
 | `page-up` | 操作 | normal、visual | `<PageUp>` `<C-b>` | 1 画面上へスクロールする |

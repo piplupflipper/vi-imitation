@@ -75,6 +75,7 @@ func init() {
 		"visual":            actVisual(ModeVisual),
 		"visual-line":       actVisual(ModeVisualLine),
 		"visual-swap":       actVisualSwap,
+		"visual-reselect":   actVisualReselect,
 		"select-all":        actSelectAll,
 		"page-down":         actPage(true),
 		"page-up":           actPage(false),
@@ -578,7 +579,7 @@ func actUndo(redo bool) actionFunc {
 			if !ok {
 				break
 			}
-			s.res.Changes = append(s.res.Changes, ch)
+			s.addChange(ch)
 			s.cursor = s.undoCursor(s.buf.LastUndo())
 			done++
 		}

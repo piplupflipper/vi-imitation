@@ -60,6 +60,7 @@ var readOnlyCases = []struct {
 	{"yy", false},
 	{"yw", false},
 	{"vy", false},
+	{"vl<Esc>gvy", false},
 	{"Y", false},
 	{"w", false},
 	{"j$", false},

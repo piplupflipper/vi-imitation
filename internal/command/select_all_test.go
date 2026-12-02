@@ -58,6 +58,11 @@ var visualYankDiffs = map[[2]string]struct{ want, cursor string }{
 	{"ab|c", `vj"AY`}:                    {"abc", "0:2"},
 	{"ab|c", "vjYu"}:                     {"abc", "0:2"},
 	{"a|b\ncd", "vjY"}:                   {"ab\ncd", "1:1"},
+	// gv の後の y（visualReselectCases。#371）。
+	{"a|bcd\nefgh\nijkl", "vl<Esc>gvy"}:             {"abcd\nefgh\nijkl", "0:2"},
+	{"ab|cdef\nabcdef\nabcdef\nabcdef", "vjjdgvy"}:  {"abdef\nabcdef", "0:4"},
+	{"ab|cdef\nabcdef\nabcdef\nabcdef", "vjjdjgvy"}: {"abdef\nabcdef", "0:4"},
+	{"a|bcd\nefgh\nijkl", "vl<Esc>jVgvy"}:           {"abcd\nefgh\nijkl", "0:2"},
 }
 
 // visualYankDiffs のどのケースも、Vim と突き合わせた表のどれかにある（表のケースを消したときに、使われない値が残らない）。
@@ -65,7 +70,7 @@ func TestVisualYankDiffsUsed(t *testing.T) {
 	seen := map[[2]string]bool{}
 	for _, cases := range [][]vimCase{
 		vimCases, shiftCases, emptyRegisterCases, shorthandCases, undoCursorCases,
-		visualEOLCases, visualLinesCases, visualDotCases,
+		visualEOLCases, visualLinesCases, visualDotCases, visualReselectCases,
 	} {
 		for _, tc := range cases {
 			seen[[2]string{tc.text, tc.keys}] = true
@@ -124,8 +129,8 @@ func TestVisualYankKeepsCursor(t *testing.T) {
 		{"ab|cdef\nabcdef\nabcdef\nabcdef", "vjY", "1:2", "V:abcdef\nabcdef\n", 0, 1, true, four},
 		// 行末の後（v$）は、最後の文字へ寄せる。Vim では 0:1。
 		{"a|bc\nabcdef", "v$y", "0:2", "v:bc\n", 0, 0, true, "abc\nabcdef"},
-		// d は Vim と同じく範囲の始まりへ移す（'> は消した後の最後の行に丸める）。
-		{"ab|cdef\nabcdef\nabcdef\nabcdef", "vjjd", "0:2", "v:cdef\nabcdef\nabc", 0, 1, true, "abdef\nabcdef"},
+		// d は Vim と同じく範囲の始まりへ移す。'> は、Vim 9.1 と同じく消してつないだ行（0）へずれる（adjustMark。#371）。
+		{"ab|cdef\nabcdef\nabcdef\nabcdef", "vjjd", "0:2", "v:cdef\nabcdef\nabc", 0, 0, true, "abdef\nabcdef"},
 		// ノーマルモードのヤンクは Vim と同じく範囲の始まりへ移す（マークは付かない）。
 		{"xx\nfoo ba|r baz", "yiw", "1:4", "v:bar", 0, 0, false, "xx\nfoo bar baz"},
 	}
@@ -227,6 +232,16 @@ func TestSelectAll(t *testing.T) {
 		// . での繰り返し。d と c の後に u で戻し、. で同じ大きさの範囲（全体）にもう一度働く。
 		{selectAllText, "<C-a>du.", "", "0:0", ModeNormal, "", "v:abc\nde\nfghij"},
 		{selectAllText, "<C-a>cX<Esc>u.", "X", "0:0", ModeNormal, "", "v:abc\nde\nfghij"},
+		// gv（FR-341）は、全体の選択を選び直す。カーソルは選択の終わり（head）へ移る（Vim の ggvG$<Esc>gv と同じ位置）。
+		{selectAllText, "<C-a><Esc>gv", "abc\nde\nfghij", "2:5", ModeVisual, "0:0-2:5", ""},
+		{selectAllText, "<C-a>ygvd", "", "0:0", ModeNormal, "", "v:abc\nde\nfghij"},
+		{selectAllText, "<C-a><Esc>jgvy", "abc\nde\nfghij", "2:4", ModeNormal, "", "v:abc\nde\nfghij"},
+		// ビジュアルモードの中の gv は、今の選択と全体の選択を入れ替える。
+		{selectAllText, "<C-a><Esc>vgv", "abc\nde\nfghij", "2:5", ModeVisual, "0:0-2:5", ""},
+		{selectAllText, "<C-a><Esc>vgvgv", "abc\nde\nfghij", "1:1", ModeVisual, "1:1-1:1", ""},
+		// select-all の中の gv は、前の選択へ入れ替え、次の gv で全体へ戻る。
+		{selectAllText, "vl<Esc><C-a>gv", "abc\nde\nfghij", "1:2", ModeVisual, "1:1-1:2", ""},
+		{selectAllText, "vl<Esc><C-a>gvgv", "abc\nde\nfghij", "2:5", ModeVisual, "0:0-2:5", ""},
 	}
 	for _, tt := range tests {
 		t.Run(fmt.Sprintf("%q/%s", tt.text, tt.keys), func(t *testing.T) {
