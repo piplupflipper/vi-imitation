@@ -506,13 +506,15 @@ func TestHerdrAppPopupSupported(t *testing.T) {
 // InPane は、herdr app の窓の端末（hc run で起動した別の端末。中の HC_TERMINAL_ID はその端末）で動かすコマンドの HC_TERMINAL_ID を、
 // 下のペインの端末にする。OpenPopup が env で足すので、hc run の入れた値より後に効き、中で Detect すると下のペインを自分のペインとする。
 //
-// req: FR-327
+// 中のコマンドには、ポップアップの中にいる印 EnvInPopup も届く（FR-354）。
+//
+// req: FR-327, FR-354
 func TestInPaneHerdrApp(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh が無い")
 	}
 	m := &HerdrApp{Bin: "/bin/hc", Socket: "/run/hc.sock", Terminal: "t7"}
-	show := []string{"sh", "-c", `printf '%s\n%s\n' "$HC_TERMINAL_ID" "$HC_TERMINAL_SOCKET"`}
+	show := []string{"sh", "-c", `printf '%s\n%s\n%s\n' "$HC_TERMINAL_ID" "$HC_TERMINAL_SOCKET" "$` + EnvInPopup + `"`}
 	c := InPane(m, "t8", Command{Args: show, Env: map[string]string{"A": "1"}})
 	if c.Env["A"] != "1" {
 		t.Errorf("元の環境変数を落とした: %v", c.Env)
@@ -526,8 +528,12 @@ func TestInPaneHerdrApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
-	if len(lines) != 2 {
+	if len(lines) != 3 {
 		t.Fatalf("出力 = %q", out)
+	}
+	// 窓の中のコマンドは、ポップアップの中にいる印を受ける（FR-354）。
+	if lines[2] != "1" {
+		t.Errorf("%s = %q, want 1", EnvInPopup, lines[2])
 	}
 	got := Detect(envOf(map[string]string{"HC_TERMINAL_ID": lines[0], "HC_TERMINAL_SOCKET": lines[1]}))
 	if want := (&HerdrApp{Socket: "/run/hc.sock", Terminal: "t8"}); !reflect.DeepEqual(got, want) {

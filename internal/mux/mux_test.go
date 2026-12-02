@@ -95,13 +95,14 @@ func TestDetect(t *testing.T) {
 // TestInPane は、InPane が返すコマンドを、ポップアップの中の環境（tmux は TMUX はあるが TMUX_PANE が無い。
 // herdr は HERDR_ENV と HERDR_SOCKET_PATH はあるが HERDR_PANE_ID が無い）で動かすと、中のコマンドから見た環境で、
 // Detect が同じ端末多重化ソフトの実装を、下のペインを自分のペインとして選ぶことを確かめる（FR-168）。
+// 中のコマンドには、ポップアップの中にいる印 EnvInPopup も届く。端末多重化ソフトの外（None）では何も足さない（FR-354）。
 //
-// req: FR-168
+// req: FR-168, FR-354
 func TestInPane(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh が無い")
 	}
-	names := []string{"TMUX", "TMUX_PANE", "HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH", herdrPaneEnv}
+	names := []string{"TMUX", "TMUX_PANE", "HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH", herdrPaneEnv, EnvInPopup}
 	// show は、中のコマンドとして、names の環境変数を 1 行に 1 つずつ出す。
 	show := []string{"sh", "-c", `for n; do eval "printf '%s\n' \"\${$n}\""; done`, "sh"}
 	show = append(show, names...)
@@ -134,6 +135,10 @@ func TestInPane(t *testing.T) {
 			}
 			if seen[herdrPaneEnv] != "" {
 				t.Errorf("%s が中のコマンドに残った", herdrPaneEnv)
+			}
+			// 中のコマンドは、ポップアップの中にいる印を受ける（FR-354）。
+			if seen[EnvInPopup] != "1" {
+				t.Errorf("%s = %q, want 1", EnvInPopup, seen[EnvInPopup])
 			}
 			if got := Detect(envOf(seen)); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("Detect = %#v, want %#v（中の環境 %v）", got, tc.want, seen)

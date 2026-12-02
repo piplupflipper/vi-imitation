@@ -108,7 +108,7 @@ func TestRunPopupTmux(t *testing.T) {
 		t.Fatalf("display-popup の回数 = %d, want 3（開けない 2 回と開いた 1 回）", len(popups))
 	}
 	// TMUX_PANE は、ポップアップの中で起動した vi-imitation が下のペインの window の server に繋ぐためのもの（mux.InPane）。
-	want := []string{"display-popup", "-E", "-c", "/dev/pts/9", "-t", "%5", "-w", "90%", "-h", "80%", "-d", dir, "-e", "TMUX_PANE=%5", "--"}
+	want := []string{"display-popup", "-E", "-c", "/dev/pts/9", "-t", "%5", "-w", "90%", "-h", "80%", "-d", dir, "-e", "TMUX_PANE=%5", "-e", "VI_IMITATION_IN_POPUP=1", "--"}
 	if got := popups[2]; !slices.Equal(got[:len(want)], want) || !strings.HasSuffix(got[len(got)-1], " "+out+` 'git log | cat'`) ||
 		!strings.Contains(got[len(got)-1], "dd bs=1 count=1") {
 		t.Errorf("display-popup の引数 = %q\nwant %q と、コマンドの文字列", got, want)

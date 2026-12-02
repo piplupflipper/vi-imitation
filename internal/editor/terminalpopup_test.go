@@ -43,9 +43,15 @@ func (r *popupRecorder) list() []popupCall {
 // pane が空なら、端末多重化ソフトの外の client である。
 func (h *harness) attachPaneHandover(dir, pane string, files ...string) *handoverPeer {
 	h.t.Helper()
+	return h.attachHandoverInfo(ClientInfo{ID: 2, WorkDir: dir, Pane: pane, Files: files})
+}
+
+// attachHandoverInfo は、端末を子プロセスへ渡せる client を、info で h のエディタに足す。
+func (h *harness) attachHandoverInfo(info ClientInfo) *handoverPeer {
+	h.t.Helper()
 	ho := &handoverTerm{exitTerm: &exitTerm{fakeTerm: newFakeTerm()}}
 	h.peers = append(h.peers, ho.fakeTerm)
-	if err := h.e.Attach(ho, ClientInfo{ID: 2, WorkDir: dir, Pane: pane, Files: files}); err != nil {
+	if err := h.e.Attach(ho, info); err != nil {
 		h.t.Fatalf("Attach = %v", err)
 	}
 	return &handoverPeer{peer: &peer{h: h, term: ho.exitTerm}, ho: ho}

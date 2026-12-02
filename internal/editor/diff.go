@@ -462,7 +462,7 @@ func (e *Editor) diffSplit(bs *bufferState, file string) error {
 // 分割の誤りは、別の goroutine で知り、イベントループで待ちを捨てて（dropPending）、c のメッセージの行に出す。
 // diffPendingTimeout を過ぎても新しい client が繋がなければ、待ちを捨てる。
 func (e *Editor) splitForDiff(c *clientView, file string, p *diffPending) error {
-	pane := c.info.Pane
+	pane := c.info.layoutPane()
 	if !e.canSplit(c) {
 		return errOutsideMux
 	}
@@ -517,8 +517,11 @@ func (e *Editor) splitForDiff(c *clientView, file string, p *diffPending) error 
 }
 
 // canSplit は、client c のペインを、見比べのために分割できるか（端末多重化ソフトの中か）を返す。
+// ポップアップの中の client（ClientInfo.InPopup）は、裏の下のペインを分けないので、端末多重化ソフトの外と同じく false にする（FR-354）。
+//
+// req: FR-354
 func (e *Editor) canSplit(c *clientView) bool {
-	return e.cfg.SplitPane != nil && c != nil && c.info.Pane != ""
+	return e.cfg.SplitPane != nil && c != nil && c.info.layoutPane() != ""
 }
 
 // diffThis は、:diffthis を行う。相手を待っているタブが別の client にあれば、その 2 つを見比べ始める。
@@ -528,7 +531,7 @@ func (e *Editor) diffThis(bs *bufferState) error {
 		e.message = infoMessage(fmt.Sprintf("%s と既に見比べています（終えるには :diffoff）", e.bufferName(s.bs[side.Other()])))
 		return nil
 	}
-	if e.view.info.Pane == "" && len(e.clients) < 2 {
+	if e.view.info.layoutPane() == "" && len(e.clients) < 2 {
 		return errOutsideMux
 	}
 	t := e.diff.this

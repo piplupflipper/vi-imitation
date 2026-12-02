@@ -300,6 +300,11 @@ const keepScript = `"$@"; s=$?; [ "$s" -eq 0 ] && exit 0; ` +
 // herdrPaneEnv は、herdr のポップアップの中へ下のペインの識別子を渡す環境変数の名前である（InPane）。
 const herdrPaneEnv = "VI_IMITATION_MUX_PANE"
 
+// EnvInPopup は、InPane が端末多重化ソフトのポップアップの中のコマンドに足す印の環境変数の名前である。値は "1" である。
+// ポップアップの中で起動した vi-imitation（中の client）が、自分のペインの識別子が下のペインのものであって、
+// ペインを分けたり、フォーカスを移したり、端末多重化ソフトのポップアップを重ねたりする先にできないことを知るのに使う（FR-354）。
+const EnvInPopup = "VI_IMITATION_IN_POPUP"
+
 // herdrPaneScript は、herdrPaneEnv の値を HERDR_PANE_ID に入れてから、引数のコマンドを exec する sh のスクリプトである（InPane）。
 const herdrPaneScript = `HERDR_PANE_ID=$` + herdrPaneEnv + `; export HERDR_PANE_ID; unset ` + herdrPaneEnv + `; exec "$@"`
 
@@ -316,7 +321,11 @@ const herdrPaneScript = `HERDR_PANE_ID=$` + herdrPaneEnv + `; export HERDR_PANE_
 // herdr app の窓（HerdrApp.OpenPopup）の端末は hc run で起動した別の端末で、中の HC_TERMINAL_ID はその端末の番地になり、
 // herdr app のタブのラベル（herdr.tab）も無い。このため HC_TERMINAL_ID に pane を入れる（env で足すので、hc run の入れた値より後に効く。FR-327）。
 //
-// req: FR-327
+// どの実装でも、印の環境変数 EnvInPopup を足す。中で起動した vi-imitation は、pane を自分のペインとして server に知らせるが、
+// そのペインは下のペインで、ポップアップの裏にある。印で、ペインを分ける・フォーカスを移す・ポップアップを重ねる先にしないことを知る（FR-354）。
+// 端末多重化ソフトの外（None）では、ポップアップを開かないので印も足さない。
+//
+// req: FR-327, FR-354
 func InPane(m Mux, pane string, c Command) Command {
 	switch m.(type) {
 	case *HerdrApp:
@@ -326,7 +335,10 @@ func InPane(m Mux, pane string, c Command) Command {
 	case *Herdr:
 		c.Env = withEnv(c.Env, herdrPaneEnv, pane)
 		c.Args = append([]string{"sh", "-c", herdrPaneScript, "sh"}, c.Args...)
+	default:
+		return c
 	}
+	c.Env = withEnv(c.Env, EnvInPopup, "1")
 	return c
 }
 

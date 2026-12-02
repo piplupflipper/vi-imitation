@@ -64,7 +64,8 @@ type ClientInfo struct {
 	// ID は、server が接続ごとに割り当てた識別子である。:ls と、別の client のタブを知らせるメッセージに出す。
 	ID ClientID
 	// Pane は、client のペインの識別子（tmux の TMUX_PANE、herdr の HERDR_PANE_ID）である。FR-63 のフォーカスの移動に使う。
-	// 端末多重化ソフトの外では空である。
+	// 端末多重化ソフトの外では空である。ポップアップの中の client（InPopup）では、ポップアップの下のペインである。
+	// ペインを分ける・フォーカスを移す・端末多重化ソフトのポップアップを開く箇所は、これを直に読まずに layoutPane を通す。
 	Pane string
 	// WorkDir は、client の作業ディレクトリである。:e などの相対パスと、:ls のバッファの名前と、外部のコマンドの作業ディレクトリに使う。
 	// 空なら Config.WorkDir を使う。
@@ -84,6 +85,21 @@ type ClientInfo struct {
 	// Remote は、client が -remote（FR-342）で起動したことを表す。Files がすべて別の client のタブなら、Attach はこの client を繋がずに
 	// ErrHandedOver を返す（handOver）。
 	Remote bool
+	// InPopup は、client が端末多重化ソフトのポップアップ（:terminal.popup）の中で起動したことを表す（protocol.Hello.InPopup。FR-354）。
+	// Pane はポップアップの下のペインなので、ペインを分ける・フォーカスを移す・端末多重化ソフトのポップアップを開く先にはしない（layoutPane）。
+	InPopup bool
+}
+
+// layoutPane は、ペインを分ける・フォーカスを移す・端末多重化ソフトのポップアップを開く先にできる、client のペインの識別子を返す。
+// ポップアップの中の client（InPopup）では、Pane が裏にある下のペインなので空を返し、端末多重化ソフトの外の client と同じに扱わせる（FR-354）。
+// -remote が閉じるポップアップを決める（handOver）など、ポップアップの下のペインそのものが要る箇所は Pane を読む。
+//
+// req: FR-354
+func (i ClientInfo) layoutPane() string {
+	if i.InPopup {
+		return ""
+	}
+	return i.Pane
 }
 
 // viewFields は、編集の client ごとの画面の状態である。イベントループが扱う client のものを Editor に埋め込み、他は clientView に退避する。
@@ -393,6 +409,7 @@ func (e *Editor) handOver(info ClientInfo) (bool, error) {
 	if blocked != "" {
 		return true, fmt.Errorf("%s は client %d のタブですが、その client が%sなので移れません", name, o.info.ID, blocked)
 	}
+	// -remote の client はふつうポップアップの中にいる（InPopup）が、閉じるポップアップはその下のペインで決めるので、Pane を直に読む（#325 の 2026-12-02 の裁定）。
 	from, to := info.Pane, o.info.Pane
 	closeFn, focus, log := e.cfg.CloseRunPopup, e.cfg.FocusPane, e.log
 	if from == to || to == "" {

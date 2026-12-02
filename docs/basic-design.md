@@ -72,6 +72,8 @@ client は次の 4 種類に分ける（要件定義 4.6）。
 | ペインの部品の client | server が `pane/open`（5.3）で開いたペインの中で起動する `vi-imitation -pane <部品の ID>`（仮。#244） | 持つ | 持たない | FR-115 |
 | 待つだけの client | `VI_IMITATION_SOCKET` のもとで起動した `vi-imitation`（4.9） | 使わない | 持たない | FR-83 |
 
+`:terminal.popup` のポップアップの中で起動した `vi-imitation` は、種類を分けずに編集の client とし、ポップアップの中にいるという属性だけを持たせる（下の「ポップアップの中の client（#325）」。FR-354）。
+
 部品の client は、自分を開いた元の編集の client（以後、元の client）を server に覚えてもらう。
 部品の client で受けたキーと、一覧や木で選んだ結果は、元の client の操作として扱う。
 操作中の client は、編集の client のうち最後にキーを受けたもので、部品の client で受けたキーはその元の client が受けたものとして数える。
@@ -114,7 +116,7 @@ server と client は、server のソケット（Unix ドメインソケット�
 
 | 向き | メソッド | 内容 |
 |---|---|---|
-| client → server | `client/hello` | 接続の最初のメッセージ。client の種類（`edit`、`popup`、`pane`、`wait`）と端末の大きさ。編集の client の起動の引数のファイルと `-R`（#201）、ペインの ID と作業ディレクトリと環境変数（#215）。待つだけの client が開くファイルと、タブを開く先の client の識別子 `parent`、client が扱える機能の列 `features`（#226）。部品の client が描く部品の ID `view`（#244。元の client は載せず、server が部品から引く）。起動の引数の `-` で標準入力を読んだ client は `stdin` を true にし、続けて `client/stdin` を送る（#301）。起動の引数の `+{行番号}` の行番号 `line` と、`-remote` で起動したことを表す `remote`（#325。4.9 の「ポップアップの中のエディタ（#325）」） |
+| client → server | `client/hello` | 接続の最初のメッセージ。client の種類（`edit`、`popup`、`pane`、`wait`）と端末の大きさ。編集の client の起動の引数のファイルと `-R`（#201）、ペインの ID と作業ディレクトリと環境変数（#215）。待つだけの client が開くファイルと、タブを開く先の client の識別子 `parent`、client が扱える機能の列 `features`（#226）。部品の client が描く部品の ID `view`（#244。元の client は載せず、server が部品から引く）。起動の引数の `-` で標準入力を読んだ client は `stdin` を true にし、続けて `client/stdin` を送る（#301）。起動の引数の `+{行番号}` の行番号 `line` と、`-remote` で起動したことを表す `remote`（#325。4.9 の「ポップアップの中のエディタ（#325）」）。`:terminal.popup` のポップアップの中で起動したことを表す `inPopup`（#325。1.2 の「ポップアップの中の client（#325）」） |
 | client → server | `client/stdin` | `client/hello` の直後に続ける、標準入力から読んだ中身の塊（FR-158。#301。下の「標準入力から読んだ中身（#301）」） |
 | client → server | `client/event` | キー、貼り付け、端末の大きさの変化。マウスの出来事のキーには、その client の画面の位置 `mouseRow` と `mouseCol` を載せる（#343。3.4） |
 | server → client | `screen/draw` | 画面の格子の差分（変わった行）とカーソル。端末にマウスの報告を求めるか `mouse`（#343。3.4） |
@@ -342,6 +344,28 @@ tmux と herdr の中ではペインを、外では中央のポップアップ�
 - 部品の client と server の間には問いと応答の組が無い。上の `id` 付き通知の組の取り決めのうち、使うのは「`id` の範囲」（部品の ID は server の中で一意で使い回さない）と「応答しない相手」（接続が閉じたら、その部品を閉じたものとして片付ける）である
 - 外で `pane/open` を中央のポップアップに出すときは、上の「1 つの拡張機能が開いたものは 1 枚のポップアップにまとめる」形と「別の拡張機能のポップアップの上に重ねる」形をまだ作っていない。1 つの client のポップアップは 1 つ（1.4 の #236 の実装）なので、後の `pane/open` は前のポップアップを閉じて置き換える（10 章）
 
+#### ポップアップの中の client（#325）
+
+`:terminal.popup` のポップアップの中で起動した `vi-imitation`（以後、中の client）は、下のペインで起動したときと同じ server に、下のペインの識別子を持つ編集の client として繋ぐ（1.3 の「任意のコマンドのポップアップ（#321）」）。
+その識別子のペインはポップアップの裏にあるので、ペインを分けるとポップアップの裏に開き、フォーカスを移しても画面は変わらない（#325 の 1 件目と 2 件目）。
+2026-12-02 のオーナーの裁定で、次のとおりに決めて実装した（FR-354。フィールドと環境変数の名前は仮）。
+
+| 項目 | 決めたこと |
+|---|---|
+| 知る手段 | `mux.InPane` が、ポップアップのコマンドの環境変数に印 `VI_IMITATION_IN_POPUP=1`（`mux.EnvInPopup`）を足す（tmux、herdr、herdr app のどれも。外の `None` では足さない）。編集の client は、印があれば `client/hello` の `inPopup` を true にして送る（`cmd/vi-imitation` の `clientHello`）。server 側で「同じペインの編集の client が既にいる」から推し量る形は、下の client が先に終わったときや繋ぐ順が入れ替わったときに崩れるので採らない |
+| client の種類 | 増やさない。中の client は編集の client（上の 4 種類の表）のままで、`editor.ClientInfo.InPopup` の属性を持つ |
+| ペインの識別子 | `ClientInfo.Pane` には下のペインの識別子を残す。同じ server に繋ぐのと、`-remote` が閉じるポップアップを決める（`CloseRunPopup(from)`。4.9 の「ポップアップの中のエディタ（#325）」）のに使う |
+| ペインを使う箇所 | ペインを分ける・フォーカスを移す・端末多重化ソフトのポップアップを開く箇所は、`Pane` を直に読まず `ClientInfo.layoutPane` を通す。印があれば空を返すので、端末多重化ソフトの外の逃げ道にそのまま乗る |
+| `pane/open`（ファイラのペインなど） | 中の client の画面の中央のポップアップに出す（FR-123 と同じ。`paneOpenRequest`） |
+| 中央のポップアップ（ファインダーなど） | 端末多重化ソフトに頼まず、中の client の画面の中央に描く（`requestPopup`） |
+| `:terminal.popup` | ポップアップを重ねず、`:!` と同じく端末をコマンドに渡して中の client の画面で動かす（`startPopupShell` が false を返す） |
+| 見比べのペインの分割 | 端末多重化ソフトの外と同じく断る（`canSplit`、`splitForDiff`、`diffThis`）。拡張機能に知らせる `canSplit` も false になる |
+| 別の client のタブ（FR-63） | 中の client から開いたときも、中の client のタブを別の client から開いたときも、「… は client N のタブです」だけを出し、`Config.FocusPane` を呼ばない（`focusOwner`） |
+| ペインの部品で選んだ後のフォーカス | 中の client へは戻さない（`focusAfterPane`）。中の client は `pane/open` でペインを開かないので、ふつうは起きない |
+| server のプロセスの環境 | 中の client が server を起動したときは、印を server の環境から外す（`startServerProcess`）。server の環境は拡張機能と他の client の外部のコマンドへ引き継がれるためである |
+
+server 側で `Hello.Pane` を読む箇所のうち、herdr app の mod への問い（`herdrPopups.prime`）と調べるための記録は、ペインを番地として使うだけなので変えていない。
+
 ### 1.3 端末多重化ソフトを操作する層
 
 端末多重化ソフトを操作する層は server が持つ（FR-66）。
@@ -469,7 +493,8 @@ mod を実物の herdr app で動かす確かめは、オーナーが手元で�
 |---|---|
 | 名前 | `:terminal.popup`。点で区切った正規の名前（`tab.new`、`option.set` と同じ付け方）で、省略できない。issue の案のままである。範囲と `!` は取らない |
 | コマンドの読み方 | `:!`（4.9）と同じ。`|` を含めて行末までを、先頭の空白を除いてコマンドにし、`!`、`%`、`#` を展開しない。`ex` は `:!` と同じ外部のコマンドの求め（`ex.ShellRequest` の `Terminal`）に `Popup` を付けて返す。`:!` と同じく、編集を禁止したバッファでも使え、`:g` の中では使えない。`:!` と違い、コマンドが空なら E471 にする（キーに割り当てて `args` を書き忘れたことに気づけるように） |
-| 経路 | `:!` の外部のコマンドの求めと同じく `startShell` が受ける。打った client のペイン（`ClientInfo.Pane`）を知っていて `Config.RunPopup` があれば（端末多重化ソフトの中）、`startPopupShell` がポップアップで動かす。知らなければ（端末多重化ソフトの外）、`Popup` の無い `:!` と同じ `startTerminalShell` で、端末を子プロセスへ渡して動かす。外で動かしたことは知らせない。`:!` のためだけの経路を複製していない |
+| 経路 | `:!` の外部のコマンドの求めと同じく `startShell` が受ける。打った client のペイン（`ClientInfo.Pane`）を知っていて `Config.RunPopup` があれば（端末多重化ソフトの中）、`startPopupShell` がポップアップで動かす。知らなければ（端末多重化ソフトの外）、`Popup` の無い `:!` と同じ `startTerminalShell` で、端末を子プロセスへ渡して動かす。外で動かしたことは知らせない。`:!` のためだけの経路を複製していない。ポップアップの中の client（1.2 の「ポップアップの中の client（#325）」）は、ペインを知らない client と同じに扱い（`ClientInfo.layoutPane`）、ポップアップを重ねずに中の client の画面で動かす（FR-354） |
+| ポップアップの中の印 | `mux.InPane` は、下のペインを知らせる環境変数に加えて、印 `VI_IMITATION_IN_POPUP=1`（`mux.EnvInPopup`）を足す。中で起動した `vi-imitation` は、印を `client/hello` の `inPopup` で server に知らせ、server はその client のペインを分ける・フォーカスを移す・ポップアップを開く先にしない（#325。FR-354） |
 | シェル | `:{範囲}!` と同じく、server の環境変数 `SHELL`（無ければ `/bin/sh`）に `-c` でコマンドを渡す（`shellPath`）。server の環境は server を起動した編集の client のものである。`:!` は client が自分の環境の `SHELL` で動かすので、client ごとに `SHELL` が違うと、外で動かしたときと使うシェルが変わりうる |
 | 作業ディレクトリ | `:!` と同じく、打った client の作業ディレクトリ（`ClientInfo.WorkDir`。client のプロセスの作業ディレクトリ）。tmux には `display-popup -d`、herdr には `plugin.pane.open` の `cwd` で渡す |
 | 環境変数 | 端末多重化ソフトがポップアップに与えるものに、下のペイン（打った client のペイン）を知らせるものを足す（`mux.InPane`）。FR-82 の `VI_IMITATION_SOCKET` は足さない。ポップアップの中で起動した `vi-imitation` が待つだけの client（FR-83）になると、タブがポップアップの下の画面に開き、ポップアップを閉じるまで編集できないためである。ポップアップのコマンドは、本体の子プロセスでなく端末多重化ソフトが起動するので、FR-82 の「本体が起動する子プロセス」に当たらないとした。`EDITOR`、`VISUAL`、`GIT_EDITOR` には、FR-82 の値に代えて `-remote` の `vi-imitation` を入れる（#325。FR-343。4.9 の「ポップアップの中のエディタ（#325）」）。外で動かすときは `:!` と同じく FR-82 のものを足す |

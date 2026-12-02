@@ -37,13 +37,20 @@ import (
 //
 // 起動を頼んだら、:! が終わったときと同じく command.State.FinishShell で求めを終え、止めていた再生の残りを続ける。
 //
-// req: FR-168, FR-326
+// ポップアップの中の client（ClientInfo.InPopup）も、端末多重化ソフトの外と同じく false を返す。ポップアップを重ねず、
+// 中の client の画面で :! と同じく動かす（FR-354）。
+//
+// req: FR-168, FR-326, FR-354
 func (e *Editor) startPopupShell(bs *bufferState, req *ex.ShellRequest, replay []command.ReplaySegment) bool {
 	c := e.op
-	if e.cfg.RunPopup == nil || c == nil || c.info.Pane == "" || (e.cfg.PopupReady != nil && !e.cfg.PopupReady(c.info.Pane)) {
+	if e.cfg.RunPopup == nil || c == nil {
 		return false
 	}
-	run, pane, dir := e.cfg.RunPopup, c.info.Pane, e.workDir()
+	pane := c.info.layoutPane()
+	if pane == "" || (e.cfg.PopupReady != nil && !e.cfg.PopupReady(pane)) {
+		return false
+	}
+	run, dir := e.cfg.RunPopup, e.workDir()
 	argv := []string{shellPath(), "-c", req.Cmd}
 	// req: FR-343
 	opts := PopupOptions{Width: e.options.Get(option.PreviewWindowWidthPercent).Int(), Env: slices.Clone(e.cfg.PopupEnv)}

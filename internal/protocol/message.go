@@ -112,6 +112,11 @@ type Hello struct {
 	// この client を繋がずに、最初のファイルをそのタブの client に見せ（必要ならその client を覆うポップアップを閉じ）、理由の無い Exit で断る。
 	// そうでなければ、Remote でない編集の client と同じく繋ぐ。古い server は読み飛ばし、Remote でない client として繋ぐ。
 	Remote bool
+	// InPopup は、編集の client が端末多重化ソフトのポップアップ（:terminal.popup）の中で起動したこと（環境変数 mux.EnvInPopup の印）を表す
+	// （FR-354）。Pane はポップアップの下のペインの識別子で、server に繋ぐ単位と、-remote が閉じるポップアップを決めるのには使うが、
+	// server は、ペインを分ける・フォーカスを移す・端末多重化ソフトのポップアップを開く先にはせず、端末多重化ソフトの外の client と同じに扱う。
+	// 古い server は読み飛ばし、Pane をそのまま使う。
+	InPopup bool
 }
 
 // FeatureTerminal は、端末の受け渡し（terminal/run、terminal/reclaim、terminal/release に応えること）を扱えることを表す Hello.Features の名前である。

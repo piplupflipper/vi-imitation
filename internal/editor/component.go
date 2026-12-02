@@ -402,7 +402,7 @@ func (e *Editor) focusAfterPane(extID string, move bool) {
 	if !move || time.Since(m.at) > e.paneFocusLimit() {
 		return
 	}
-	to := e.view.info.Pane
+	to := e.view.info.layoutPane() // ポップアップの中の client へはフォーカスを戻さない（FR-354）
 	if e.cfg.FocusPane == nil || e.cfg.PaneFocused == nil || to == "" || m.pane == "" {
 		return
 	}
@@ -438,9 +438,10 @@ func (e *Editor) focusAfterPane(extID string, move bool) {
 // Config.PopupLayoutInWindow（herdr app。#473）なら、端末の列数を問い合わせず、プレビューの欄を持つ部品は常に preview.windowWidthPercent の幅で
 // 開かせる。出すかは、部品の client が繋いだ後に、その画面（窓）の列数で決める（previewShown）。
 //
-// req: FR-67, FR-149, FR-325, FR-326
+// req: FR-67, FR-149, FR-325, FR-326, FR-354
 func (e *Editor) requestPopup(f *floatState) {
-	pane := e.view.info.Pane
+	// ポップアップの中の client（FR-354）は、端末多重化ソフトのポップアップを重ねず、自分の画面の中央に描く。
+	pane := e.view.info.layoutPane()
 	if e.cfg.OpenPopup == nil || pane == "" || (e.cfg.PopupReady != nil && !e.cfg.PopupReady(pane)) {
 		return
 	}
@@ -532,7 +533,7 @@ func (e *Editor) later(f func()) {
 // ペインは別の goroutine で開き（Config.OpenPane）、開けなければ、同じ ID のまま中央のポップアップへ移して、理由をメッセージの行に出す。
 // CloseOnSelect は、中央のポップアップに出したときに、項目を選んだら閉じることを表す（closeSelected）。
 //
-// req: FR-115, FR-123, FR-147
+// req: FR-115, FR-123, FR-147, FR-354
 func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 	p := ev.Params
 	if e.cur == nil {
@@ -545,7 +546,8 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 	}
 	f := e.newComponentFloat(p.Component, ev.Extension)
 	f.closeOnSelect = p.CloseOnSelect
-	pane := e.view.info.Pane
+	// ポップアップの中の client（FR-354）は、裏の下のペインを分けず、端末多重化ソフトの外と同じく自分の画面の中央に出す（FR-123）。
+	pane := e.view.info.layoutPane()
 	if p.Placement == ext.PaneCenter || e.cfg.OpenPane == nil || pane == "" {
 		f.center, f.focused = true, true
 		e.openFloat(f)
