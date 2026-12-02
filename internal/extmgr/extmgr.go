@@ -412,29 +412,7 @@ func (s *syncer) sync(ctx context.Context, specs []Spec) ([]Outcome, error) {
 		return nil, err
 	}
 
-	targets := make([]target, len(specs))
-	seen := map[string]bool{}
-	needBuild := false
-	invalidSpec := false
-	for i, sp := range specs {
-		t := &targets[i]
-		t.spec = sp
-		if t.err = validateSpec(sp); t.err == nil && seen[sp.Name] {
-			t.err = fmt.Errorf("拡張機能の名前 %q が重なっている", sp.Name)
-		}
-		seen[sp.Name] = true
-		if t.err != nil {
-			invalidSpec = true
-			continue
-		}
-		if le, ok := lock.Extensions[sp.Name]; ok && !s.opts.Update && le.Repo == sp.Repo && le.Version == sp.Version {
-			t.pinned, t.commit = true, le.Commit
-		}
-		t.installed, t.err = s.readMarker(sp.Name)
-		if !t.upToDate() && t.err == nil {
-			needBuild = true
-		}
-	}
+	targets, unlisted, needBuild := s.selectTargets(specs, lock)
 	if needBuild {
 		if _, err := exec.LookPath(s.opts.Go); err != nil {
 			return nil, fmt.Errorf("%w（%s）: %w", ErrGoNotFound, s.opts.Go, err)
@@ -442,15 +420,6 @@ func (s *syncer) sync(ctx context.Context, specs []Spec) ([]Outcome, error) {
 		if _, err := exec.LookPath(s.opts.Git); err != nil {
 			return nil, fmt.Errorf("%w（%s）: %w", ErrGitNotFound, s.opts.Git, err)
 		}
-	}
-	var unlisted []string
-	if !s.opts.KeepUnlisted && !invalidSpec {
-		for name := range lock.Extensions {
-			if !seen[name] {
-				unlisted = append(unlisted, name)
-			}
-		}
-		slices.Sort(unlisted)
 	}
 	s.total = len(specs) + len(unlisted)
 
@@ -506,6 +475,42 @@ func (s *syncer) sync(ctx context.Context, specs []Spec) ([]Outcome, error) {
 		return outcomes, err
 	}
 	return outcomes, ctx.Err()
+}
+
+// selectTargets は設定順の同期対象と名前順の削除候補を返し、ビルドが必要かを判定する。
+// 設定に誤りがあれば削除を見送る。インストール済みの印の読み取りエラーは、その対象の結果に残す。
+func (s *syncer) selectTargets(specs []Spec, lock Lock) (targets []target, unlisted []string, needBuild bool) {
+	targets = make([]target, len(specs))
+	seen := map[string]bool{}
+	invalidSpec := false
+	for i, sp := range specs {
+		t := &targets[i]
+		t.spec = sp
+		if t.err = validateSpec(sp); t.err == nil && seen[sp.Name] {
+			t.err = fmt.Errorf("拡張機能の名前 %q が重なっている", sp.Name)
+		}
+		seen[sp.Name] = true
+		if t.err != nil {
+			invalidSpec = true
+			continue
+		}
+		if le, ok := lock.Extensions[sp.Name]; ok && !s.opts.Update && le.Repo == sp.Repo && le.Version == sp.Version {
+			t.pinned, t.commit = true, le.Commit
+		}
+		t.installed, t.err = s.readMarker(sp.Name)
+		if !t.upToDate() && t.err == nil {
+			needBuild = true
+		}
+	}
+	if !s.opts.KeepUnlisted && !invalidSpec {
+		for name := range lock.Extensions {
+			if !seen[name] {
+				unlisted = append(unlisted, name)
+			}
+		}
+		slices.Sort(unlisted)
+	}
+	return targets, unlisted, needBuild
 }
 
 // warnShadowing は、outcomes の宣言ファイルの ID が他の拡張機能と重なるとき、Outcome.Warning に書く。
