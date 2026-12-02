@@ -96,6 +96,20 @@ function reset(opts = {}) {
     settings: opts.settings ?? (() => ({ zoom: 1 })),
     // sizeCbs は、mod の帯の根の要素に付いた on_size_change の関数である（bandSize が呼ぶ）。
     sizeCbs: [],
+    // spaces は、spaces() の偽物である（#498。窓を開いたタブが閉じられたかを mod が見る）。
+    spaces: opts.spaces ?? (() => [{ tabs: [{ id: "tab1" }, { id: "tab2" }] }]),
+    // bands は、開いている窓の上の帯の mod の写し（窓の番号から写しへ）である（#498）。openOverlay は、spec の帯の props で mod の写しを作り、
+    // closeOverlay は、本物の herdr app と同じく（AGENTS.md の Cleanup。overlay が消えると close が呼ばれる）その写しの close を呼ぶ。
+    // propsNow は、写しを作る間だけ props() が返す値である。bandCloses は、呼んだ close の数である。
+    bands: new Map(),
+    // allBands は、作った帯の写しのすべて（閉じた窓のものを含む）である（遅れて届く close を確かめが呼ぶ）。
+    allBands: new Map(),
+    propsNow: null,
+    bandCloses: 0,
+    // openFail は、真なら openOverlay が投げる（#498。出し直しが投げる場面）。openMs は、openOverlay が戻るまでの長さである。
+    openFail: false,
+    openMs: 0,
+    openStarted: 0,
     overlays: new Set(),
     nextOverlay: 1,
     chain: null,
@@ -382,6 +396,7 @@ async function setup() {
       "props",
       "run",
       "settings",
+      "spaces",
       "theme",
       "window",
     ]
@@ -417,14 +432,45 @@ async function setup() {
     closeOverlay: (id) => {
       H.calls.push({ t: now(), on: "overlay", args: ["closeOverlay", id] });
       H.overlays.delete(id);
+      // 窓の上の帯の写しの close は、閉じた後に（待たずに）呼ぶ。
+      const band = H.bands.get(id);
+      if (band) {
+        H.bands.delete(id);
+        const gen = H;
+        Promise.resolve().then(() => {
+          if (!gen.alive) return;
+          gen.bandCloses++;
+          return band.close({});
+        });
+      }
     },
     exec,
     focused: () => H.focused,
     machines: () => [{ name: "m1" }],
     openOverlay: async (spec) => {
+      const gen = H;
+      gen.openStarted++;
+      if (gen.openMs > 0) await sleep(gen.openMs);
+      if (gen.openFail) {
+        gen.calls.push({ t: now(), on: "overlay", args: ["openOverlay-fail", spec] });
+        throw new Error("fake openOverlay failed");
+      }
       const id = H.nextOverlay++;
       H.calls.push({ t: now(), on: "overlay", args: ["openOverlay", spec, id] });
       H.overlays.add(id);
+      // 窓の上の帯（spec の最初の子の mod）の写しを、その props で作る。
+      const bandProps = spec?.layout?.children?.[0]?.content?.props;
+      if (bandProps && H.mod) {
+        H.propsNow = bandProps;
+        try {
+          const band = new H.mod.constructor();
+          band.init(bandProps, { timer: { every() {} }, spawn() {}, notify() {} });
+          H.bands.set(id, band);
+          H.allBands.set(id, band);
+        } finally {
+          H.propsNow = null;
+        }
+      }
       const term = spec?.layout?.children?.[1]?.content?.terminal;
       const cp = H.cellPx;
       if (cp && typeof term === "string") {
@@ -439,9 +485,10 @@ async function setup() {
     },
     panes: () => H.panes,
     layout: () => H.layout(),
-    props: () => ({}),
+    props: () => H.propsNow ?? {},
     run,
     settings: () => H.settings(),
+    spaces: () => H.spaces(),
     theme: () => ({}),
     window: () => H.window(),
   };
@@ -2252,6 +2299,408 @@ async function caseSnapshotStaleNoLoop() {
   check("stale: ほかの mod の依頼に手を出さない", labelsOf("t2")[RES + "o1"] === undefined, JSON.stringify(labelsOf("t2")));
 }
 
+// 窓を開いたタブを移る確かめ（#498）の道具。
+//
+// waitFor は、pred が真になるまで limit ms まで待ち、真になったかを返す（固定の長さを待たない。負荷で遅れても落ちない）。
+async function waitFor(pred, limit = 3000) {
+  const deadline = Date.now() + limit;
+  while (Date.now() < deadline) {
+    if (pred()) return true;
+    await sleep(5);
+  }
+  return pred();
+}
+
+// TAB1 と TAB2 は、元のタブ（t1 の p1）と別のタブ（t3 の p3）にいるときの focused() である。
+const TAB1 = { pane: "p1", terminal: "m1/t1", tab: "tab1" };
+const TAB2 = { pane: "p3", terminal: "m1/t3", tab: "tab2" };
+
+// opensOf と closesOf は、時刻 from より後の openOverlay と closeOverlay の呼び出しである。killsOf は、端末 term の hc kill である。
+const opensOf = (from = 0) => H.calls.filter((c) => c.on === "overlay" && c.args[0] === "openOverlay" && c.t >= from);
+const closesOf = (from = 0) => H.calls.filter((c) => c.on === "overlay" && c.args[0] === "closeOverlay" && c.t >= from);
+const killsOf = (term) => H.calls.filter((c) => c.on === "m1" && c.args[0] === "kill" && c.args[1] === term);
+
+// openOn は、端末 from から窓の端末 term を popup_show で出し、結果と openOverlay の spec を返す（窓は閉じない）。
+async function openOn(from, id, term) {
+  ask(from, id, { op: "popup_show", terminal: `m1/${term}`, width: 90, height: 80 });
+  const t = await waitReply(from, id, 3000);
+  const open = opensOf().findLast((c) => overlayTerminal(c) === `m1/${term}`);
+  return { ok: t !== null, body: H.bodies.get(id), spec: open?.args[1], overlay: open?.args[2] };
+}
+
+// moveTo は、focused() を f にして（タブを移る）、窓の数が want になるまで待ち、なったかを返す。
+async function moveTo(f, want, limit = 3000) {
+  H.focused = f;
+  return waitFor(() => H.overlays.size === want, limit);
+}
+
+// sameSpec は、出し直した窓の spec a が、最初の窓の spec b と、帯の props の gen のほかは同じかを返す。
+function sameSpec(a, b) {
+  const strip = (s) => JSON.stringify({ ...s, layout: { ...s.layout, children: s.layout.children.map((c) => ({ ...c, content: { ...c.content, props: c.content.props ? { ...c.content.props, gen: 0 } : undefined } })) } });
+  return !!a && !!b && strip(a) === strip(b);
+}
+
+// tabScene は、端末の領域の中央に置く窓（at を渡す）を開ける状態の偽の herdr を作り、2 回開いて閉じ（1 桁と 1 行を覚え、at を決める）、
+// t1 から窓の端末 t9 を開いたまま返す。panes は元のタブのペインの並びである（既定は t1 だけ）。
+async function tabScene(opts = {}, panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }]) {
+  const geo = appGeo({});
+  reset({ cellPx: CELL, sizes: { t1: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS, layout: () => appLayout({}), traceOn: true, ...opts });
+  H.panes = panes;
+  H.focused = { ...TAB1 };
+  const m = await start();
+  bandSize(m, geo.bandW, 22);
+  for (let i = 0; i < 2; i++) await showFrom("t1", `w${i}`, "t9");
+  return openOn("t1", "s1", "t9");
+}
+
+// popupLog は、mod の記録の kind が popup の行の name の列である。
+const popupLog = () => H.traceLines.map((s) => JSON.parse(s)).filter((l) => l.kind === "popup");
+
+// 42. 窓を開いたタブから別のタブへ移ると、窓を閉じ、端末は残す（hc kill を打たない。窓の上の帯の close で終わらせない）。元のタブへ戻ると、
+//     同じ端末を、同じ大きさと位置の窓に出し直す（#498）。移ってから窓が閉じるまでと、戻ってから窓が出るまでは、hc を打たない。
+//     出し直した後のフォーカス: 隠す前にポップアップ（元の端末か窓の端末）にあり、戻った後に元のタブの別のペインにあれば、元の端末へ戻す。
+//     元の端末にあれば何もしない。直す前の main.js は、別のタブへ移っても窓を閉じない。
+async function caseTabHide() {
+  const first = await tabScene({}, [
+    { pane: "p1", terminal: "m1/t1", tab: "tab1" },
+    { pane: "p2", terminal: "m1/t2", tab: "tab1" },
+    { pane: "p3", terminal: "m1/t3", tab: "tab2" },
+  ]);
+  check("tab: 窓が開く", first.ok && !first.body?.error && first.spec?.at, JSON.stringify(first.body));
+  if (!first.ok || !first.spec) return;
+  // 利用者が窓を押した（窓の端末にキーボードがある）。
+  H.focused = { pane: null, terminal: "m1/t9", tab: "tab1" };
+  await sleep(150);
+  const t0 = now();
+  const hidden = await moveTo(TAB2, 0);
+  check("tab: 別のタブへ移ると窓が閉じる", hidden, `窓 ${H.overlays.size} 個`);
+  if (!hidden) return;
+  const tHide = closesOf(t0)[0]?.t ?? now();
+  check("tab: 窓を閉じるまでに hc を打たない", hcCalls(t0, tHide, (a) => a[0] !== "events" && a[0] !== "ls").length === 0, JSON.stringify(hcCalls(t0, tHide, () => true)));
+  console.log(`info tab: 移ってから窓を閉じるまで ${tHide - t0} ms`);
+  // 帯の close（閉じた窓の写し）が呼ばれた後も、端末を終わらせない。
+  await waitFor(() => H.bandCloses > 0, 1000);
+  await sleep(300);
+  check("tab: 帯の close が呼ばれる", H.bandCloses > 0, `${H.bandCloses} 回`);
+  check("tab: 隠している間は端末を hc kill しない", killsOf("t9").length === 0, JSON.stringify(killsOf("t9")));
+  // 隠している間の依頼は、元の端末からでも busy にならない（別のタブからは窓を開ける）ことは caseTabTwoPopups で見る。
+  const t1 = now();
+  const back = await moveTo({ pane: "p2", terminal: "m1/t2", tab: "tab1" }, 1);
+  check("tab: 元のタブへ戻ると窓を出し直す", back, `窓 ${H.overlays.size} 個`);
+  if (!back) return;
+  const re = opensOf(t1)[0];
+  check("tab: 出し直す窓は同じ端末", re && overlayTerminal(re) === "m1/t9", JSON.stringify(re?.args[1]));
+  check("tab: 出し直す窓は同じ大きさと位置", sameSpec(re?.args[1], first.spec), `${JSON.stringify(re?.args[1])} / ${JSON.stringify(first.spec)}`);
+  check("tab: 出し直す窓の帯は新しい番号", re?.args[1]?.layout?.children?.[0]?.content?.props?.gen !== first.spec.layout.children[0].content.props.gen, JSON.stringify(re?.args[1]?.layout?.children?.[0]));
+  check("tab: 窓を出し直すまでに hc を打たない", hcCalls(t1, re.t, (a) => a[0] !== "events" && a[0] !== "ls").length === 0, JSON.stringify(hcCalls(t1, re.t, () => true)));
+  console.log(`info tab: 戻ってから窓を出すまで ${re.t - t1} ms`);
+  const focus = await waitFor(() => H.calls.some((c) => c.on === "run" && c.t >= t1 && c.args[0] === "pane.focus"), 1000);
+  const fc = H.calls.find((c) => c.on === "run" && c.t >= t1 && c.args[0] === "pane.focus");
+  check("tab: 戻った先が元のタブの別のペインなら、元の端末へフォーカスを戻す", focus && fc.args[1]?.terminal === "m1/t1", JSON.stringify(fc));
+  // 2 回目: 元の端末にいるまま移って戻る。戻った先が元の端末なら、フォーカスを動かさない。
+  H.focused = { ...TAB1 };
+  await sleep(150);
+  await moveTo(TAB2, 0);
+  const t2 = now();
+  const back2 = await moveTo({ ...TAB1 }, 1);
+  await sleep(200);
+  check("tab: 2 回目も出し直す", back2 && opensOf(t2).length === 1, `窓 ${H.overlays.size} 個、開いた ${opensOf(t2).length} 回`);
+  check("tab: 元の端末へ戻ったらフォーカスを動かさない", !H.calls.some((c) => c.on === "run" && c.t >= t2 && c.args[0] === "pane.focus"), "pane.focus を呼んだ");
+  check("tab: 移って戻っても端末を hc kill しない", killsOf("t9").length === 0, JSON.stringify(killsOf("t9")));
+  // 記録に、隠した・出し直したが残る。
+  await waitFor(() => popupLog().filter((l) => l.name === "reshow").length >= 2, 2000);
+  const names = popupLog().map((l) => l.name);
+  check("tab: 記録に hide と reshow が残る", names.filter((n) => n === "hide").length === 2 && names.filter((n) => n === "reshow").length === 2, JSON.stringify(names));
+  const hide = popupLog().find((l) => l.name === "hide");
+  check("tab: hide の行にタブと、隠す前のフォーカスが入る", hide?.result?.tab === "tab1" && hide?.result?.now === "tab2" && hide?.result?.focus === "popup", JSON.stringify(hide?.result));
+  // 中のコマンドが終われば、今までどおり窓を閉じ、次のポップアップが開く。
+  check("tab: 端末が終われば窓を閉じる", await endWindow("t9"), `窓 ${H.overlays.size} 個`);
+  const next = await openOn("t1", "s2", "t8");
+  check("tab: 次のポップアップが開く", next.ok && !next.body?.error && H.overlays.size === 1, JSON.stringify(next.body));
+}
+
+// 43. 隠している間に、本体がポップアップを閉じる（popup_close）、端末が終わる、出し直しが投げる、元のタブが閉じられる、のどれでも、
+//     出し直さず、端末を残さず、次のポップアップが普通に開く（#498）。
+async function caseTabHiddenEnds() {
+  for (const how of ["popup_close", "terminal", "reshow-throws", "tab-gone"]) {
+    const first = await tabScene();
+    if (!first.ok) {
+      check(`hidden ${how}: 窓が開く`, false, JSON.stringify(first.body));
+      continue;
+    }
+    if (!(await moveTo(TAB2, 0))) {
+      check(`hidden ${how}: 別のタブへ移ると窓が閉じる`, false, `窓 ${H.overlays.size} 個`);
+      continue;
+    }
+    const t0 = now();
+    if (how === "popup_close") {
+      ask("t1", "c1", { op: "popup_close" });
+      const r = await waitReply("t1", "c1", 3000);
+      console.log(`info hidden ${how}: popup_close の依頼から結果まで ${r === null ? null : r - t0} ms`);
+      check(`hidden ${how}: popup_close の結果が返る`, r !== null && !H.bodies.get("c1")?.error, JSON.stringify(H.bodies.get("c1")));
+      check(`hidden ${how}: 端末を hc kill する`, await waitFor(() => killsOf("t9").length === 1, 2000), JSON.stringify(killsOf("t9")));
+    } else if (how === "terminal") {
+      setLabels("t9", ["vi-imitation.popup="]);
+      // 窓の端末の見張り（watchPopups の hc ls）が、隠している席も見て気づくまで待つ。隠している席だけの間の探索は IDLE_POLL_MS（2 秒）ごと。
+      const seen = await waitFor(() => popupLog().some((l) => l.name === "hidden_gone"), 6000);
+      check(`hidden ${how}: 端末の終わりに気づく`, seen, JSON.stringify(popupLog().map((l) => l.name)));
+      console.log(`info hidden ${how}: 端末の終わりから気づくまで ${now() - t0} ms`);
+    } else if (how === "tab-gone") {
+      H.spaces = () => [{ tabs: [{ id: "tab2" }] }];
+      check(`hidden ${how}: 端末を hc kill する`, await waitFor(() => killsOf("t9").length === 1, 2000), JSON.stringify(killsOf("t9")));
+    } else {
+      H.openFail = true;
+    }
+    // 元のタブへ戻る。
+    H.focused = { ...TAB1 };
+    if (how === "reshow-throws") {
+      check(`hidden ${how}: 出し直しが投げたら端末を hc kill する`, await waitFor(() => killsOf("t9").length === 1, 2000), JSON.stringify(killsOf("t9")));
+      H.openFail = false;
+    }
+    await sleep(300);
+    check(`hidden ${how}: 出し直さない`, opensOf(t0).length === 0 && H.overlays.size === 0, JSON.stringify(opensOf(t0)));
+    if (how === "reshow-throws" || how === "tab-gone") {
+      await waitFor(() => popupLog().some((l) => l.name === "hidden_end"), 2000);
+      const end = popupLog().find((l) => l.name === "hidden_end");
+      const want = how === "tab-gone" ? "tab-gone" : "reshow failed: fake openOverlay failed";
+      check(`hidden ${how}: 記録に理由が残る`, end?.result?.why === want, JSON.stringify(end?.result));
+    }
+    check(`hidden ${how}: 端末の hc kill は多くて 1 回`, killsOf("t9").length <= 1, JSON.stringify(killsOf("t9")));
+    await settle();
+    const next = await openOn("t1", "n1", "t8");
+    check(`hidden ${how}: 次のポップアップが開く`, next.ok && !next.body?.error && next.body?.terminal === "t8" && H.overlays.size === 1, JSON.stringify(next.body));
+  }
+}
+
+// 44. 行って戻るを続けて繰り返しても、窓は多くて 1 つで、同じ端末を出し、端末を終わらせない。刻み（50 ms）より短い間隔で移っても、
+//     窓を出し直している途中に移っても、最後にいるタブで窓の有無が決まる（#498）。
+async function caseTabRepeat() {
+  const first = await tabScene();
+  if (!first.ok) {
+    check("repeat: 窓が開く", false, JSON.stringify(first.body));
+    return;
+  }
+  let max = 0;
+  let watching = true;
+  (async () => {
+    while (watching) {
+      max = Math.max(max, H.overlays.size);
+      await sleep(1);
+    }
+  })();
+  for (const gap of [150, 80, 20, 5]) {
+    for (let i = 0; i < 4; i++) {
+      H.focused = { ...TAB2 };
+      await sleep(gap);
+      H.focused = { ...TAB1 };
+      await sleep(gap);
+    }
+  }
+  const back = await waitFor(() => H.overlays.size === 1, 2000);
+  await sleep(200);
+  check("repeat: 最後に元のタブにいれば窓は 1 つ", back && H.overlays.size === 1, `窓 ${H.overlays.size} 個`);
+  // 出し直しに時間がかかる（openOverlay が 200 ms）間に別のタブへ移ると、出し直した窓を次の刻みで閉じる。
+  H.openMs = 200;
+  await moveTo(TAB2, 0);
+  // 戻って、出し直しが始まる（刻みの 50 ms のうち）のを待ってから、openOverlay が戻る前にまた移る。
+  const started = H.openStarted;
+  H.focused = { ...TAB1 };
+  const mid = await waitFor(() => H.openStarted > started, 2000);
+  H.focused = { ...TAB2 };
+  check("repeat: 出し直しの途中に移る", mid && H.overlays.size === 0, `始まった ${mid}、窓 ${H.overlays.size} 個`);
+  const gone = await waitFor(() => H.overlays.size === 0, 2000);
+  await sleep(400);
+  check("repeat: 出し直す途中に移ると、窓を残さない", gone && H.overlays.size === 0, `窓 ${H.overlays.size} 個`);
+  H.openMs = 0;
+  const back2 = await moveTo({ ...TAB1 }, 1);
+  watching = false;
+  check("repeat: また戻れば窓を出す", back2, `窓 ${H.overlays.size} 個`);
+  check("repeat: 窓は一度に多くて 1 つ", max <= 1, `${max} 個`);
+  const terms = new Set(opensOf().map(overlayTerminal));
+  check("repeat: どの窓も同じ端末", terms.size === 1, JSON.stringify([...terms]));
+  check("repeat: 端末を hc kill しない", killsOf("t9").length === 0, JSON.stringify(killsOf("t9")));
+}
+
+// 45. 2 つに割ったタブから開いた窓も、移って戻ると同じ大きさと位置で出し直す（#498）。
+async function caseTabSplit() {
+  const panes = [
+    { pane: "p1", terminal: "m1/t1", tab: "tab1" },
+    { pane: "p2", terminal: "m1/t2", tab: "tab1" },
+  ];
+  const first = await tabScene({ sizes: { t1: { cols: 238, rows: 68 }, t2: { cols: 116, rows: 68 } } }, [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }]);
+  if (!first.ok) {
+    check("split: 窓が開く", false, JSON.stringify(first.body));
+    return;
+  }
+  await endWindow("t9");
+  // 左右に割ったタブの t2 から開く。
+  H.panes = panes;
+  H.focused = { pane: "p2", terminal: "m1/t2", tab: "tab1" };
+  ask("t2", "h2", { op: "hello" });
+  await waitReply("t2", "h2", 3000);
+  await settle();
+  const r = await openOn("t2", "s2", "t9");
+  check("split: 割ったタブから窓が開く", r.ok && !r.body?.error && r.spec, JSON.stringify(r.body));
+  if (!r.spec) return;
+  const hidden = await moveTo(TAB2, 0);
+  const t1 = now();
+  const back = await moveTo({ pane: "p2", terminal: "m1/t2", tab: "tab1" }, 1);
+  const re = opensOf(t1)[0];
+  check("split: 移ると隠し、戻ると出し直す", hidden && back, `窓 ${H.overlays.size} 個`);
+  check("split: 同じ端末を同じ大きさと位置で出し直す", re && overlayTerminal(re) === "m1/t9" && sameSpec(re.args[1], r.spec), `${JSON.stringify(re?.args[1])} / ${JSON.stringify(r.spec)}`);
+  check("split: 端末を hc kill しない", killsOf("t9").length === 0, JSON.stringify(killsOf("t9")));
+}
+
+// 46. 別のタブにポップアップが 2 つあるとき（tab1 の窓を隠している間に、tab2 から開く）、隠している窓は busy に数えず、いるタブの窓だけを
+//     出す。片方の端末が終われば、その窓だけを閉じる（#498）。
+async function caseTabTwoPopups() {
+  const first = await tabScene({ sizes: { t1: { cols: 238, rows: 68 }, t3: { cols: 238, rows: 68 } } }, [
+    { pane: "p1", terminal: "m1/t1", tab: "tab1" },
+    { pane: "p3", terminal: "m1/t3", tab: "tab2" },
+  ]);
+  if (!first.ok) {
+    check("two: 窓が開く", false, JSON.stringify(first.body));
+    return;
+  }
+  await moveTo(TAB2, 0);
+  const second = await openOn("t3", "s3", "t8");
+  check("two: 隠している窓があっても、別のタブから窓が開く", second.ok && !second.body?.busy && !second.body?.error && H.overlays.size === 1, JSON.stringify(second.body));
+  const shown = () => [...H.overlays].map((id) => overlayTerminal(H.calls.find((c) => c.args[0] === "openOverlay" && c.args[2] === id)));
+  // 見えている窓が開いている間の次の依頼は、今までどおり busy。
+  ask("t3", "s4", { op: "popup_show", terminal: "m1/t7" });
+  await waitReply("t3", "s4", 3000);
+  check("two: 見えている窓があれば busy", H.bodies.get("s4")?.busy === true, JSON.stringify(H.bodies.get("s4")));
+  await moveTo({ ...TAB1 }, 1);
+  await sleep(150);
+  check("two: tab1 では tab1 の窓だけ", H.overlays.size === 1 && shown()[0] === "m1/t9", JSON.stringify(shown()));
+  await moveTo({ ...TAB2 }, 1);
+  await sleep(150);
+  check("two: tab2 では tab2 の窓だけ", H.overlays.size === 1 && shown()[0] === "m1/t8", JSON.stringify(shown()));
+  // tab2 の窓の端末が終わる。
+  setLabels("t8", ["vi-imitation.popup="]);
+  check("two: 終わった端末の窓を閉じる", await waitFor(() => H.overlays.size === 0, 3000), JSON.stringify(shown()));
+  const back = await moveTo({ ...TAB1 }, 1);
+  await sleep(150);
+  check("two: tab1 へ戻ると tab1 の窓を出す", back && H.overlays.size === 1 && shown()[0] === "m1/t9", JSON.stringify(shown()));
+  check("two: どちらの端末も hc kill しない", killsOf("t9").length === 0 && killsOf("t8").length === 0, JSON.stringify([...killsOf("t9"), ...killsOf("t8")]));
+}
+
+// 47. 窓の属するタブは、依頼を書いた元の端末のタブにする（PR #499 のレビューの必須 1）。元の端末で頼んだ後、mod が処理する前に別のタブへ
+//     移っていても、元のタブへ戻ったら窓が見え、移った先のタブでは隠れる。元の端末のタブを引けない（focused() が元の端末でなく、panes() に
+//     tab が無い）ときは、窓を隠さず出したままにし、記録に no_tab を残す。
+async function caseTabFromTab() {
+  const first = await tabScene();
+  if (!first.ok) {
+    check("from: 窓が開く", false, JSON.stringify(first.body));
+    return;
+  }
+  await endWindow("t9");
+  // 利用者は t1（tab1）で頼んですぐ tab2 へ移り、mod は tab2 にいる間に処理する。
+  H.focused = { ...TAB2 };
+  const r = await openOn("t1", "f1", "t8");
+  check("from: 結果は窓の端末", r.ok && !r.body?.error && r.body?.terminal === "t8", JSON.stringify(r.body));
+  check("from: 移った先のタブでは窓を隠す", await waitFor(() => H.overlays.size === 0, 2000), `窓 ${H.overlays.size} 個`);
+  check("from: 端末は残す", killsOf("t8").length === 0, JSON.stringify(killsOf("t8")));
+  const back = await moveTo({ ...TAB1 }, 1);
+  await sleep(200);
+  check("from: 元のタブへ戻ると窓が見える", back && H.overlays.size === 1, `窓 ${H.overlays.size} 個、記録 ${JSON.stringify(popupLog().map((l) => [l.name, l.result?.tab, l.result?.now]))}`);
+  const hide = popupLog().find((l) => l.name === "hide");
+  check("from: 隠した行の窓のタブは元の端末のタブ", hide?.result?.tab === "tab1" && hide?.result?.now === "tab2", JSON.stringify(hide?.result));
+  await endWindow("t8");
+
+  // 元の端末のタブを引けない。
+  H.panes = [{ pane: "p1", terminal: "m1/t1" }];
+  H.focused = { ...TAB2 };
+  const r2 = await openOn("t1", "f2", "t7");
+  check("from 引けない: 窓が出る", r2.ok && !r2.body?.error && H.overlays.size === 1, JSON.stringify(r2.body));
+  await moveTo({ ...TAB1 }, 1);
+  await sleep(200);
+  H.focused = { ...TAB2 };
+  await sleep(200);
+  check("from 引けない: タブを移っても窓を隠さない", H.overlays.size === 1 && !popupLog().some((l) => l.name === "hide" && l.id === "f2"), `窓 ${H.overlays.size} 個`);
+  await waitFor(() => popupLog().some((l) => l.name === "no_tab"), 3000);
+  check("from 引けない: 記録に no_tab が残る", popupLog().some((l) => l.name === "no_tab"), JSON.stringify(popupLog().map((l) => l.name)));
+}
+
+// 48. 出し直した後に、隠す前の窓の帯の close が遅れて届いても、端末を終わらせない（窓の番号 gen で見分ける。PR #499 のレビューの推奨 2）。
+//     出し直した窓の帯の close（利用者が閉じた、レイアウトを替えた）なら、今までどおり端末を終わらせる。
+async function caseTabStaleBandClose() {
+  const first = await tabScene();
+  if (!first.ok || first.overlay == null) {
+    check("stale band: 窓が開く", false, JSON.stringify(first.body));
+    return;
+  }
+  const oldBand = H.allBands.get(first.overlay);
+  check("stale band: 窓の帯の写しがある", !!oldBand, `窓 ${first.overlay}`);
+  if (!oldBand) return;
+  await moveTo(TAB2, 0);
+  const t1 = now();
+  await moveTo({ ...TAB1 }, 1);
+  const re = opensOf(t1)[0];
+  await sleep(100);
+  await oldBand.close({});
+  await sleep(300);
+  check("stale band: 古い帯の close では端末を終わらせない", killsOf("t9").length === 0 && H.overlays.size === 1, `kill ${killsOf("t9").length} 回、窓 ${H.overlays.size} 個`);
+  const newBand = re ? H.allBands.get(re.args[2]) : null;
+  check("stale band: 出し直した窓の帯の写しがある", !!newBand, JSON.stringify(re?.args[2]));
+  if (!newBand) return;
+  await newBand.close({});
+  check("stale band: 出し直した窓の帯の close では端末を終わらせる", await waitFor(() => killsOf("t9").length === 1, 2000), `kill ${killsOf("t9").length} 回`);
+}
+
+// 49. 隠している窓だけの間は、窓が無いときと同じ間隔で探す（hc を打ち続けない。PR #499 のレビューの推奨 3）。3 秒の間の hc の数を、
+//     窓が無いときと比べる。
+async function caseTabHiddenIdle() {
+  const first = await tabScene();
+  if (!first.ok) {
+    check("idle: 窓が開く", false, JSON.stringify(first.body));
+    return;
+  }
+  await moveTo(TAB2, 0);
+  await sleep(600);
+  const a = now();
+  await sleep(3000);
+  const hidden = hcCalls(a, now(), (x) => x[0] !== "events").length;
+  H.focused = { ...TAB1 };
+  await endWindow("t9");
+  await sleep(600);
+  const b = now();
+  await sleep(3000);
+  const none = hcCalls(b, now(), (x) => x[0] !== "events").length;
+  console.log(`info idle: 3 秒の hc は、隠している間 ${hidden} 回、窓が無いとき ${none} 回`);
+  check("idle: 隠している間の hc は、窓が無いときの 2 倍と 2 回まで", hidden <= none * 2 + 2, `隠している間 ${hidden} 回、窓が無いとき ${none} 回`);
+}
+
+// 50. 窓が出てから見張り始める（ready）までにタブを移っても、戻った先が元のタブの別のペインなら元の端末へフォーカスを戻す
+//     （PR #499 のレビューの推奨 4）。窓の端末のラベルに 600 ms かけ、その間に窓を押してから移る。
+async function caseTabBeforeReady() {
+  const first = await tabScene({}, [
+    { pane: "p1", terminal: "m1/t1", tab: "tab1" },
+    { pane: "p2", terminal: "m1/t2", tab: "tab1" },
+    { pane: "p3", terminal: "m1/t3", tab: "tab2" },
+  ]);
+  if (!first.ok) {
+    check("ready: 窓が開く", false, JSON.stringify(first.body));
+    return;
+  }
+  await endWindow("t9");
+  H.labelMs = { t8: 600 };
+  const started = H.openStarted;
+  ask("t1", "r1", { op: "popup_show", terminal: "m1/t8", width: 90, height: 80 });
+  await waitFor(() => H.openStarted > started, 3000);
+  H.focused = { pane: null, terminal: "m1/t8", tab: "tab1" };
+  await sleep(100);
+  H.focused = { ...TAB2 };
+  const r = await waitReply("t1", "r1", 3000);
+  check("ready: 結果が返る", r !== null && !H.bodies.get("r1")?.error, JSON.stringify(H.bodies.get("r1")));
+  check("ready: 見張り始めた後に隠す", await waitFor(() => H.overlays.size === 0, 2000), `窓 ${H.overlays.size} 個`);
+  const t1 = now();
+  await moveTo({ pane: "p2", terminal: "m1/t2", tab: "tab1" }, 1);
+  const focus = await waitFor(() => H.calls.some((c) => c.on === "run" && c.t >= t1 && c.args[0] === "pane.focus"), 1000);
+  const fc = H.calls.find((c) => c.on === "run" && c.t >= t1 && c.args[0] === "pane.focus");
+  check("ready: 戻ると元の端末へフォーカスを戻す", focus && fc.args[1]?.terminal === "m1/t1", JSON.stringify(fc));
+}
+
 const CASES = [
   caseNoScanWhileWoken,
   caseNoScanWhileWokenFirstScan,
@@ -2297,6 +2746,15 @@ const CASES = [
   named("caseClaimAfterResult160", () => claimAfterResultCase(160)),
   ...SHAPES.flatMap(([name, opts]) => [0, 30, 60, 150].map((gap) => named(`caseClaimShape-${name}-${gap}`, () => claimShapeCase(name, opts, gap)))),
   caseSnapshotStaleNoLoop,
+  caseTabHide,
+  caseTabHiddenEnds,
+  caseTabRepeat,
+  caseTabSplit,
+  caseTabTwoPopups,
+  caseTabFromTab,
+  caseTabStaleBandClose,
+  caseTabHiddenIdle,
+  caseTabBeforeReady,
   caseClaimOnlyLeft,
   caseStuckRunOthersServed,
   caseClearPendingRace,
