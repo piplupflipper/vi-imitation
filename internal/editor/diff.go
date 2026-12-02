@@ -430,6 +430,11 @@ func (e *Editor) diffCommand(bs *bufferState, a ex.Action) error {
 // errOutsideMux は、端末多重化ソフトの外で見比べを始めようとしたことを表す（基本設計 6.8、10 章の仮）。
 var errOutsideMux = errors.New("端末多重化ソフト（tmux、herdr）の外では見比べを使えません（見比べには 2 つ目の編集の client が要ります）")
 
+// errDiffInPopup は、:terminal.popup のポップアップの中の client（ClientInfo.InPopup）で、ペインを分ける見比べか、
+// 相手を待つ :diffthis を始めようとしたことを表す（FR-354）。端末多重化ソフトの中で client が 2 つあっても断るので、errOutsideMux と分ける
+// （PR #514 のレビューの推奨 1）。
+var errDiffInPopup = errors.New("ポップアップの中では見比べのペインを分けられず、相手の :diffthis も待てません（先に下の client で :diffthis を打っておけば、ここでの :diffthis で見比べます）")
+
 // errNotInDiff は、見比べていないタブで do と dp を打ったことを表す（Vim 9.1 の E99）。
 var errNotInDiff = errors.New("E99: このタブは見比べていません")
 
@@ -458,11 +463,15 @@ func (e *Editor) diffSplit(bs *bufferState, file string) error {
 // 起動するよう頼んで、p を相手の client を待つ見比べにする。file は新しい client に渡すファイルで、空ならファイルを渡さない（diff/start）。
 // 新しいペインは、新しい client のタブが見比べの左の側（p.swap）なら c のペインの左に、そうでなければ右に開く（#437）。
 // 見比べの左右と、ペインの左右を揃えるためである。:diffsplit は常に右に開く（#437 で変えないと決めた）。
-// 端末多重化ソフトの外（ペインを知らない、SplitPane が無い）なら errOutsideMux を、前の待ちがあれば errDiffPending を返す。
+// 端末多重化ソフトの外（ペインを知らない、SplitPane が無い）なら errOutsideMux を、c がポップアップの中の client なら errDiffInPopup を、
+// 前の待ちがあれば errDiffPending を返す。
 // 分割の誤りは、別の goroutine で知り、イベントループで待ちを捨てて（dropPending）、c のメッセージの行に出す。
 // diffPendingTimeout を過ぎても新しい client が繋がなければ、待ちを捨てる。
 func (e *Editor) splitForDiff(c *clientView, file string, p *diffPending) error {
 	pane := c.info.layoutPane()
+	if c != nil && c.info.InPopup {
+		return errDiffInPopup
+	}
 	if !e.canSplit(c) {
 		return errOutsideMux
 	}
@@ -526,16 +535,25 @@ func (e *Editor) canSplit(c *clientView) bool {
 
 // diffThis は、:diffthis を行う。相手を待っているタブが別の client にあれば、その 2 つを見比べ始める。
 // 既に見比べているタブではそのことを知らせ、端末多重化ソフトの外で client が 1 つのときは、相手が現れないので断る（PR #232 のレビューの推奨 3、4）。
+// ポップアップの中の client（ClientInfo.InPopup）は、相手を待っているタブが無ければ、待つ側にならずに errDiffInPopup で断る（FR-354）。
+//
+// req: FR-354
 func (e *Editor) diffThis(bs *bufferState) error {
 	if s, side := e.diffOf(bs); s != nil {
 		e.message = infoMessage(fmt.Sprintf("%s と既に見比べています（終えるには :diffoff）", e.bufferName(s.bs[side.Other()])))
 		return nil
 	}
+	t := e.diff.this
+	waiting := t != nil && slices.Contains(e.bufs, t) && t.owner != nil && t.owner != bs.owner
+	if e.view.info.InPopup && !waiting {
+		// ポップアップの中の client は、相手を待たずに断る。ポップアップが開いている間は下の client にキーを打てず、
+		// ポップアップを閉じると中の client も終わるので、相手の :diffthis を打つ手段が無い（PR #514 のレビューの推奨 2。FR-354）。
+		return errDiffInPopup
+	}
 	if e.view.info.layoutPane() == "" && len(e.clients) < 2 {
 		return errOutsideMux
 	}
-	t := e.diff.this
-	if t == nil || !slices.Contains(e.bufs, t) || t.owner == nil || t.owner == bs.owner {
+	if !waiting {
 		// 同じ client の 2 つのタブは見比べられないので、同じ client で打ち直したら、後のタブを待つ側にする。
 		e.diff.this = bs
 		e.message = infoMessage("見比べる相手のタブ（別の client）でも :diffthis を打ってください")

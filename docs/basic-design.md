@@ -359,10 +359,11 @@ tmux と herdr の中ではペインを、外では中央のポップアップ�
 | `pane/open`（ファイラのペインなど） | 中の client の画面の中央のポップアップに出す（FR-123 と同じ。`paneOpenRequest`） |
 | 中央のポップアップ（ファインダーなど） | 端末多重化ソフトに頼まず、中の client の画面の中央に描く（`requestPopup`） |
 | `:terminal.popup` | ポップアップを重ねず、`:!` と同じく端末をコマンドに渡して中の client の画面で動かす（`startPopupShell` が false を返す） |
-| 見比べのペインの分割 | 端末多重化ソフトの外と同じく断る（`canSplit`、`splitForDiff`、`diffThis`）。拡張機能に知らせる `canSplit` も false になる |
+| 見比べのペインの分割 | 断る（`canSplit`、`splitForDiff`）。断りの文言は端末多重化ソフトの外のもの（`errOutsideMux`）と分け、ポップアップの中ではペインを分けられないことを出す（`errDiffInPopup`。PR #514 のレビューの推奨 1）。拡張機能に知らせる `canSplit` も false になる |
+| `:diffthis` | 別の client のタブが相手を待っていれば（下の client が先に `:diffthis` を打っていれば）、その場で見比べ始める。待っているタブが無ければ、下の client がいても待つ側にならずに `errDiffInPopup` で断る（`diffThis`）。tmux のポップアップが開いている間は下の client にキーを打てず、ポップアップを閉じると中の client も終わるので、相手の `:diffthis` を打つ手段が無いためである（PR #514 のレビューの推奨 2） |
 | 別の client のタブ（FR-63） | 中の client から開いたときも、中の client のタブを別の client から開いたときも、「… は client N のタブです」だけを出し、`Config.FocusPane` を呼ばない（`focusOwner`） |
 | ペインの部品で選んだ後のフォーカス | 中の client へは戻さない（`focusAfterPane`）。中の client は `pane/open` でペインを開かないので、ふつうは起きない |
-| server のプロセスの環境 | 中の client が server を起動したときは、印を server の環境から外す（`startServerProcess`）。server の環境は拡張機能と他の client の外部のコマンドへ引き継がれるためである |
+| server のプロセスの環境 | 中の client が server を起動したときは、印を server の環境から外す（`startServerProcess` の `serverEnv`）。server の環境は拡張機能と他の client の外部のコマンドへ引き継がれるためである |
 
 server 側で `Hello.Pane` を読む箇所のうち、herdr app の mod への問い（`herdrPopups.prime`）と調べるための記録は、ペインを番地として使うだけなので変えていない。
 

@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
 // startInPopup は、a.txt を開いた下の client 1（ペイン %1）と、その上の :terminal.popup のポップアップの中の client 2
@@ -104,16 +106,19 @@ func TestInPopupClientFocusOwner(t *testing.T) {
 	}
 }
 
-// 見比べのペインの分割（:diffsplit）は、ポップアップの中の client からは、端末多重化ソフトの外と同じく断る。
-// 中の client 1 つだけ（下の client が先に終わった）の :diffthis も、相手が現れないので断る。
+// 見比べのペインの分割（:diffsplit）は、ポップアップの中の client からは断る。断りの文言は、端末多重化ソフトの外の文言
+// （errOutsideMux）でなく、ポップアップの中ではペインを分けられないことが分かるもの（PR #514 のレビューの推奨 1）。
+// 中の client の :diffthis は、相手を待っているタブが無ければ、下の client がいても待つ側にならずに断る（推奨 2。
+// ポップアップが開いている間は下の client にキーを打てないため）。下の client が先に :diffthis していれば、その場で見比べ始める。
 //
 // req: FR-354
 func TestInPopupClientDiffSplit(t *testing.T) {
+	const refusal = "ポップアップの中では見比べのペインを分けられず"
 	calls := make(chan diffCall, 1)
 	h, in := startInPopup(t, Config{SplitPane: recordSplit(calls)})
 	// a.txt は下の client のタブで、分割せずに見比べ始めるので、誰も開いていない c.txt を渡す。
 	in.keys(":diffsplit c.txt<CR>")
-	h.eventually("断り", func() bool { return strings.Contains(h.clientMessageInLoop(2), errOutsideMux.Error()) })
+	h.eventually(":diffsplit の断り", func() bool { return strings.HasPrefix(h.clientMessageInLoop(2), refusal) })
 	h.e.do(func() {
 		if h.e.canSplit(h.clientOf(in.term)) {
 			t.Error("canSplit = true, want false（ポップアップの中の client）")
@@ -128,10 +133,22 @@ func TestInPopupClientDiffSplit(t *testing.T) {
 	default:
 	}
 
-	h.term.closeInput()
-	h.eventually("下の client が終わる", func() bool { return len(h.e.clients) == 1 })
+	// 下の client がいても、相手を待っているタブが無ければ、中の client の :diffthis は待つ側にならずに断る。
+	// 前の断りが残らないよう、先にメッセージの行を消す。
+	h.e.do(func() { h.e.viewOf(h.clientOf(in.term)).message = ui.Message{} })
 	in.keys(":diffthis<CR>")
-	h.eventually(":diffthis の断り", func() bool { return strings.Contains(h.clientMessageInLoop(2), errOutsideMux.Error()) })
+	h.eventually(":diffthis の断り", func() bool { return strings.HasPrefix(h.clientMessageInLoop(2), refusal) })
+	h.e.do(func() {
+		if h.e.diff.this != nil {
+			t.Errorf("中の client のタブが相手を待つ側になった: %s", h.e.diff.this.path)
+		}
+	})
+
+	// 下の client が先に :diffthis していれば、中の client の :diffthis でその場で見比べ始める。
+	h.keys(":diffthis<CR>")
+	h.eventually("下の client の待ち", func() bool { return h.e.diff.this != nil })
+	in.keys(":diffthis<CR>")
+	h.eventually("見比べの始まり", func() bool { return len(h.e.diff.sessions) == 1 })
 }
 
 // ポップアップの中の client の :terminal.popup は、ポップアップを重ねず、端末多重化ソフトの外と同じく :! として

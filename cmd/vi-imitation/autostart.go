@@ -298,9 +298,7 @@ func startServerProcess(path string, opts startOptions) (*serverChild, error) {
 		return nil, fmt.Errorf("server の起動の結果を受けるパイプを作れない: %w", err)
 	}
 	cmd := exec.Command(exe, args...) //nolint:gosec // 自分自身の実行ファイルを server として起動する
-	// ポップアップの中の client が起動した server でも、ポップアップの印（mux.EnvInPopup）は server のプロセスに残さない。
-	// server の環境は、拡張機能とほかの client の外部のコマンドへ引き継がれるためである（FR-354）。
-	cmd.Env = append(withoutEnv(os.Environ(), envSocket, envServerStatusFD, mux.EnvInPopup), envServerStatusFD+"=3")
+	cmd.Env = serverEnv(os.Environ())
 	cmd.ExtraFiles = []*os.File{w} // 3 番
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if opts.logPath != "" {
@@ -336,6 +334,16 @@ func withoutEnv(env []string, names ...string) []string {
 		}
 	}
 	return out
+}
+
+// serverEnv は、client の環境 environ から、client が起動する server（startServerProcess）の環境を作る。
+// VI_IMITATION_SOCKET と前の起動の結果のパイプの番号を外し、3 番のファイル記述子を起動の結果のパイプとして足す。
+// ポップアップの中の client が起動した server でも、ポップアップの印（mux.EnvInPopup）は server のプロセスに残さない。
+// server の環境は、拡張機能とほかの client の外部のコマンドへ引き継がれるためである（FR-354）。
+//
+// req: FR-354
+func serverEnv(environ []string) []string {
+	return append(withoutEnv(environ, envSocket, envServerStatusFD, mux.EnvInPopup), envServerStatusFD+"=3")
 }
 
 // statusPipe は、server が起動の結果を書くパイプである。書くのは 1 回だけで、書いたら閉じる。nil なら何もしない。
