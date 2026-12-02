@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/piplupflipper/vi-imitation/internal/mux"
 	"github.com/piplupflipper/vi-imitation/internal/term/ptytest"
 )
 
@@ -48,7 +49,7 @@ func TestMain(m *testing.M) {
 // 利用者の tmux、herdr、herdr app に server の単位を問い合わせず、ラベルも書かないようにする。
 func muxFreeEnv() []string {
 	return withoutEnv(os.Environ(), "TMUX", "TMUX_PANE", "HERDR_ENV", "HERDR_PANE_ID", "HERDR_TAB_ID", "HERDR_SOCKET_PATH",
-		"HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", envSocket)
+		"HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", envSocket, mux.EnvInPopup)
 }
 
 // panicHandler は、拡張機能の標準エラー出力の記録（exthost の "extension stderr"）の行が marker なら panic するロガーである。

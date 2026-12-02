@@ -795,3 +795,13 @@ func TestServeOpensHelloFiles(t *testing.T) {
 		t.Errorf("Recv = %#v, %v; want 開けない理由の Exit", m, err)
 	}
 }
+
+// Hello の InPopup（:terminal.popup のポップアップの中の client の印）は、ペインを残したまま editor.ClientInfo.InPopup に写す（FR-354）。
+//
+// req: FR-354
+func TestClientInfoInPopup(t *testing.T) {
+	info := clientInfo(3, protocol.Hello{Kind: protocol.KindEdit, Pane: "%1", InPopup: true})
+	if !info.InPopup || info.Pane != "%1" || info.ID != 3 {
+		t.Errorf("clientInfo = %+v, want InPopup で Pane が %%1", info)
+	}
+}

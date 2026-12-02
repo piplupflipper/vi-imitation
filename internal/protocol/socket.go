@@ -356,6 +356,7 @@ type wireHello struct {
 	View     uint64   `json:"view,omitempty"`
 	Line     int      `json:"line,omitempty"`
 	Remote   bool     `json:"remote,omitempty"`
+	InPopup  bool     `json:"inPopup,omitempty"`
 }
 
 // helloMessage は、ソケットの上の Hello の通知の形である。

@@ -69,10 +69,14 @@ func (e *Editor) withView(c *clientView, f func()) {
 // 移せないとき（端末多重化ソフトの外、ペインを知らない）は、メッセージで知らせるだけにする。
 // タブを bs にしたかを返す。
 //
-// req: FR-63
+// どちらかの client がポップアップの中の client（ClientInfo.InPopup）なら、移せないときと同じく知らせるだけにする（FR-354）。
+//
+// req: FR-63, FR-354
 func (e *Editor) focusOwner(bs *bufferState) bool {
 	o := bs.owner
-	from := e.view.info.Pane
+	// ポップアップの中の client（FR-354）は、その client からも、その client へもフォーカスを移さない。
+	// 下のペインと同じ識別子なので、移しても画面は変わらない（#325 の 2 件目）。
+	from := e.view.info.layoutPane()
 	asker := e.view.info.ID
 	name := e.bufferName(bs)
 	switched := false
@@ -87,7 +91,7 @@ func (e *Editor) focusOwner(bs *bufferState) bool {
 			e.message = infoMessage(fmt.Sprintf("client %d が %s を開こうとしました（入力の途中なのでタブは替えません）", asker, name))
 		}
 	})
-	to := o.info.Pane
+	to := o.info.layoutPane()
 	if e.cfg.FocusPane == nil || from == "" || to == "" {
 		e.message = infoMessage(fmt.Sprintf("%s は %s のタブです", name, ownerName(bs)))
 		return switched
