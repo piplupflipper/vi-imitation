@@ -100,7 +100,7 @@ func TestPopupEditorEnv(t *testing.T) {
 		t.Errorf("popupEditorEnv = %q", plain)
 	}
 	// シェルが 1 つの語として読むこと。
-	out, err := exec.Command("sh", "-c", `eval "set -- $1"; printf '%s|' "$@"`, "sh", strings.TrimPrefix(plain[0], "EDITOR=")).Output()
+	out, err := exec.Command("sh", "-c", `eval "set -- $1"; printf '%s|' "$@"`, "sh", strings.TrimPrefix(plain[0], "EDITOR=")).Output() //nolint:gosec // テストが作った値をシェルに読ませる
 	if err != nil || string(out) != "/usr/local/bin/vi-imitation|-remote|" {
 		t.Errorf("sh の読み = %q, %v", out, err)
 	}
