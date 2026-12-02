@@ -199,6 +199,48 @@ func TestLookupSection(t *testing.T) {
 	}
 }
 
+// TestConfigurationValue は、workspace/configuration の 1 項目への答えを、Neovim 0.12.5 の処理と同じく、
+// section の無い問い合わせと空の section には設定の全体（空の section は "" の鍵を先に）、
+// それ以外は lookupSection の値（見つからなければ null）にすることを確かめる（#392。vtsls は空の section で問い合わせる）。
+//
+// req: FR-321
+func TestConfigurationValue(t *testing.T) {
+	str := func(s string) *string { return &s }
+	vtsls := map[string]json.RawMessage{
+		"typescript": json.RawMessage(`{"inlayHints":{"parameterNames":{"enabled":"all"}}}`),
+		"vtsls":      json.RawMessage(`{"autoUseWorkspaceTsdk":true}`),
+	}
+	const whole = `{"typescript":{"inlayHints":{"parameterNames":{"enabled":"all"}}},"vtsls":{"autoUseWorkspaceTsdk":true}}`
+	withEmptyKey := map[string]json.RawMessage{
+		"":     json.RawMessage(`{"own":true}`),
+		"fake": json.RawMessage(`{"x":1}`),
+	}
+	for _, tc := range []struct {
+		name     string
+		settings map[string]json.RawMessage
+		section  *string
+		want     string
+	}{
+		{"empty section returns the whole settings", vtsls, str(""), whole},
+		{"no section returns the whole settings", vtsls, nil, whole},
+		{"dotted section", vtsls, str("typescript.inlayHints.parameterNames.enabled"), `"all"`},
+		{"top-level section", vtsls, str("vtsls"), `{"autoUseWorkspaceTsdk":true}`},
+		{"missing section is null", vtsls, str("javascript"), `null`},
+		{"missing nested section is null", vtsls, str("typescript.format"), `null`},
+		{"empty section prefers the empty key", withEmptyKey, str(""), `{"own":true}`},
+		{"no section ignores the empty key", withEmptyKey, nil, `{"":{"own":true},"fake":{"x":1}}`},
+		{"empty section without settings is an empty object", nil, str(""), `{}`},
+		{"no section without settings is an empty object", map[string]json.RawMessage{}, nil, `{}`},
+		{"missing section without settings is null", nil, str("fake"), `null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := string(configurationValue(tc.settings, tc.section)); got != tc.want {
+				t.Errorf("configurationValue = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestPythonVenvSetting は、根から探した仮想環境の python が、設定の場所に入って workspace/configuration の答えになること、
 // uv のワークスペースのメンバー（自分の .venv を持たない）から、ワークスペースの根の .venv に届くこと、
 // 見つからなければ入れないこと、lsp.root の引数なしで仮想環境を出すことを確かめる。

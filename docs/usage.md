@@ -2840,6 +2840,36 @@ gopls の設定は、言語サーバーの設定の `settings.gopls` に書く�
   16 →   for i int, v string := range []string{"日本", "b"} {↲
 ```
 
+TypeScript の vtsls も、ヒントの種類ごとに有効にする設定が要る。
+vtsls の設定は、言語サーバーの設定の `settings.typescript.inlayHints` に書く（`javascript` のファイルは `settings.javascript.inlayHints`）。
+vtsls は設定を空の section で問い合わせ、LSP の拡張機能は `settings` の全体で答える（nvim 0.12.5 と同じ）。
+
+```jsonc
+"vtsls": {
+  "fileTypes": ["typescript"],
+  "command": "vtsls",
+  "args": ["--stdio"],
+  "rootMarkers": ["tsconfig.json", "package.json", ".git"],
+  "settings": {
+    "typescript": {
+      "inlayHints": {
+        "parameterNames": { "enabled": "literals" },
+        "variableTypes": { "enabled": true },
+        "functionLikeReturnTypes": { "enabled": true },
+      },
+    },
+  },
+},
+```
+
+この設定で vtsls（0.3.0）を使うと、次のように出る（2026-12-02 に tmux の中で確かめた）。
+
+```text
+function add(left: number, right: number) : number {
+const total : number = add(left: 1, right: 2);
+const words : number[] = ["a", "b"].map((w) : number => w.length);
+```
+
 - ヒントは文書を開いたとき、変えたとき（150 ミリ秒ごとにまとめる）、言語サーバーが問い合わせ直しを求めたときに問い合わせる。問い合わせている間に打った編集では、ヒントは前の結果のまま、本文と一緒に動く
 - カーソルはヒントの上に置かない。`j` と `k` の列はヒントの幅も数える（nvim 0.12.5 と同じ）
 - 色は `colors` の `inlayHint` で変える（[配色](#配色)）。書かなければ `nontext` の色になる
@@ -2973,6 +3003,7 @@ pyright は、仮想環境を `python.pythonPath` の設定でしか受け取ら
 - `settings` に同じ場所の値を書いていても、見つかった仮想環境の値で置き換える
 - 仮想環境は、言語サーバーと根の組を作るとき（その根の最初のファイルを開いたとき）に探す。後から `uv sync` で `.venv` を作ったときは、`:lsp.root --markers` で言語サーバーを起動し直すと、探し直す（目印で探した根なら根は変わらない。`:lsp.root .` は、根より深いディレクトリのファイルで打つと、そのファイルのディレクトリが根になるので使わない）
 - `settings` の section は、`python.analysis` のような `.` で区切った問い合わせにも、`settings.python.analysis` の値で答える
+- 空の section（`""`）と section の無い問い合わせには、`settings` の全体で答える（nvim 0.12.5 と同じ）。vtsls はこの形で問い合わせるので、`settings.typescript.inlayHints` に書いたインレイヒントの設定が届く
 
 ##### 根を見る、指定する
 

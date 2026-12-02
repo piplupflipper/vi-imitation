@@ -56,8 +56,11 @@ var (
 	progressFlag = flag.Bool("progress", false, "クライアントが window.workDoneProgress を申し出たら、initialized の後に進み具合（$/progress）を送る")
 	inlayFlag    = flag.Bool("inlay", false, "textDocument/inlayHint に答える")
 	inlayDelay   = flag.Duration("inlay-delay", 0, "textDocument/inlayHint の応答を遅らせる時間")
-	sections     = flag.String("config-sections", "fake,other", "initialized の後に workspace/configuration で問い合わせる section（, で区切る）")
+	sections     = flag.String("config-sections", "fake,other", "initialized の後に workspace/configuration で問い合わせる section（, で区切る。空は空の section、"+noSection+" は section の無い項目）")
 )
+
+// noSection は、-config-sections で section の無い項目を表す名前である。
+const noSection = "<none>"
 
 // hintGen は、インレイヒントのラベルに付ける世代である（-inlay の doc）。mu で守る。
 var hintGen int
@@ -432,6 +435,10 @@ func notification(_ context.Context, n *rpc.Notification) {
 			var res json.RawMessage
 			var items []map[string]any
 			for s := range strings.SplitSeq(*sections, ",") {
+				if s == noSection {
+					items = append(items, map[string]any{})
+					continue
+				}
 				items = append(items, map[string]any{"section": s})
 			}
 			err := conn.Call(context.Background(), "workspace/configuration", map[string]any{"items": items}, &res)

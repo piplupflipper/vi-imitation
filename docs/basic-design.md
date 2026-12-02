@@ -3188,6 +3188,12 @@ section の名前と項目の名前を `.` でつないだ場所で、client を
 `workspace/configuration` の答え方も Neovim に合わせた。
 `settings` に section と同じ名前の鍵があればその値を、無ければ section を `.` で区切り、前の部分の鍵の値を残りの名前でたどった値を返す（pyright の `python.analysis` を、`settings.python.analysis` から引く）。
 #451 までは鍵と同じ名前の section にだけ答え、`python.analysis` には null を返していた。
+空の section（`""`）には、`settings` に `""` の鍵があればその値を、無ければ `settings` の全体を返し、section の無い問い合わせには `settings` の全体を返す（Neovim 0.12.5 の `runtime/lua/vim/lsp/handlers.lua` の `workspace/configuration` の処理と同じ）。
+vtsls は空の section で設定の全体を問い合わせ、その中の `typescript.inlayHints` を読む。
+#392 までは空の section にも null を返していたので、vtsls にはインレイヒントの設定が届かなかった。
+見つからない section には null を返す。
+`settings` が空のときの全体は `{}` で返す。Neovim は空の表を `[]` に符号化して返すが、設定の全体は LSP の上でオブジェクトなので、オブジェクトにした。
+`.` で区切った section の引き方で、Neovim は `.` の無い入れ子だけをたどるが、ここでは `settings` に section と同じ名前の鍵（`python.analysis` そのもの）があればそれを先に使う（#451 からの振る舞いを残した）。
 
 #### 根の指定
 
