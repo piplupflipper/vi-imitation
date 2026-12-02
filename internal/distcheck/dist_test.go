@@ -43,6 +43,11 @@ func TestDistLayout(t *testing.T) {
 		})
 	}
 
+	// ポップアップの中の EDITOR に入れる名前（FR-343）は、同じディレクトリの本体を指す相対の symlink である（配布物を動かしても切れない）。
+	if target, err := os.Readlink(filepath.Join(dir, "vi-imitation-remote")); err != nil || target != "vi-imitation" {
+		t.Errorf("vi-imitation-remote の symlink の先 = %q, %v; want vi-imitation", target, err)
+	}
+
 	// herdr の同梱のプラグインの宣言ファイルと、herdr app の mod（#440）。
 	for _, name := range []string{"herdr-plugin/herdr-plugin.toml", "herdr-app-mod/main.js", "herdr-app-mod/mod.json"} {
 		if fi, err := os.Stat(filepath.Join(dir, name)); err != nil || fi.Size() == 0 {

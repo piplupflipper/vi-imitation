@@ -249,6 +249,28 @@ func (e *Editor) uiTabs() []ui.Tab {
 	return tabs
 }
 
+// findResolved は、-remote（FR-342）の受け渡しのために、絶対パス abs のファイルのバッファを返す。無ければ nil を返す。
+// パスの文字列が同じバッファが無ければ、abs とバッファのパスを、どちらも symlink をたどった先の絶対パスの文字列で比べる
+// （下のエディタを symlink のディレクトリから起動し、lazygit がたどった先のパスを渡したときも、同じファイルのタブへ移る。PR #505 のレビュー）。
+// abs をたどるのは 1 回だけで、バッファの側は、読み込みと書き出しの時点に求めて覚えたもの（bufferState.resolved）を使う
+// （イベントループの上で、開いているバッファの数だけファイルシステムを触らない）。たどれないパスは元のパスの文字列で比べる。
+// inode では比べないので、ハードリンクは別のファイルとして扱い、置き換えられたファイルの inode を使い回した別のファイルとも取り違えない
+// （PR #505 の 2 回目の再レビュー）。ふつうにファイルを開く経路（openFile など）は、今までどおりパスの文字列だけで比べる（findPath）。
+//
+// req: FR-342
+func (e *Editor) findResolved(abs string) *bufferState {
+	if bs := e.findPath(abs); bs != nil {
+		return bs
+	}
+	r := resolvePath(abs)
+	for _, bs := range e.bufs {
+		if bs.path != "" && bs.resolved == r {
+			return bs
+		}
+	}
+	return nil
+}
+
 // findPath は、絶対パス abs のファイルのバッファを返す。無ければ nil を返す。
 func (e *Editor) findPath(abs string) *bufferState {
 	for _, bs := range e.bufs {

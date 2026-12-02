@@ -200,6 +200,8 @@ type WaitInfo struct {
 	Stdin *string
 	// Parent は、タブを開く先の client の識別子（環境変数 EnvClient の値）である。0 か、その client がいなければ、操作中の client に開く。
 	Parent ClientID
+	// Line は、起動の引数の +{行番号}（FR-344）の行番号で、0 なら書いていない。最初のファイルのタブへ移ったときに、カーソルをその行に置く。
+	Line int
 	// Done は、Files のタブがすべて閉じられたときに、イベントループから 1 回だけ呼ぶ。待つのをやめる理由（タブを開いた client が終わった）が
 	// あれば reason に入れる。Run が戻った後と、Wait の cancel の後は呼ばない。イベントループを止めないよう、すぐに戻る関数にする。
 	Done func(reason string)
@@ -339,7 +341,13 @@ func (e *Editor) openWaiterFiles(w *waiter, info WaitInfo) error {
 		}
 	}
 	if first.owner == e.view {
+		// 外から開かれたファイルへは、元のタブと開いたファイルのどちらも入力の途中の状態を捨ててから移る
+		// （打ちかけのオペレーターや回数が残ると、移った後の最初のキーで見ていない位置を書き換える。PR #505 の再レビュー。main からあった）。
+		// 問いと外部のコマンドの実行中は、その client のキーを処理していないので、捨てるものは無い（escapeInput は何もしない）。
+		e.escapeInput()
 		e.enter(first)
+		e.escapeInput()
+		startLine(first, info.Line)
 	} else {
 		e.message = infoMessage(fmt.Sprintf("%s は %s のタブです（閉じるまで待ちます）", e.bufferName(first), ownerName(first)))
 	}

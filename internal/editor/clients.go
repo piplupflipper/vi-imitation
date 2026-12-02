@@ -3,11 +3,14 @@ package editor
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
@@ -76,6 +79,11 @@ type ClientInfo struct {
 	// Stdin は、client が起動の引数の - で標準入力から読んだ中身である（FR-158）。nil なら - を書いていない。
 	// Attach が、Files より前に、名前の無いバッファのタブとして開く（newStdinBuffer）。開いた後は覚えておかない。
 	Stdin *string
+	// Line は、起動の引数の +{行番号}（FR-344）の行番号で、0 なら書いていない。Attach が、最初のタブのカーソルをその行に置く（startLine）。
+	Line int
+	// Remote は、client が -remote（FR-342）で起動したことを表す。Files がすべて別の client のタブなら、Attach はこの client を繋がずに
+	// ErrHandedOver を返す（handOver）。
+	Remote bool
 }
 
 // viewFields は、編集の client ごとの画面の状態である。イベントループが扱う client のものを Editor に埋め込み、他は clientView に退避する。
@@ -184,6 +192,11 @@ var ErrStopped = errors.New("editor: event loop stopped")
 // Attach はこの誤りを返して client を繋がない。server は理由を付けずに client を終わらせ、ペインを閉じさせる。
 var ErrSplitCanceled = errors.New("editor: the diff this split pane was for has been canceled")
 
+// ErrHandedOver は、-remote（FR-342）の編集の client が開こうとしたファイルが、すべて別の編集の client のタブだったので、
+// この client を繋がずに、最初のファイルをそのタブの client に見せたことを表す（handOver）。
+// Attach はこの誤りを返して client を繋がない。server は理由を付けずに client を終わらせ、client は終了コード 0 で終わる。
+var ErrHandedOver = errors.New("editor: the files are shown in the clients that have them as tabs")
+
 // newClientView は、端末 term の client を作る。キーマップの展開の部品 remap が nil なら作る。
 func (e *Editor) newClientView(term Terminal, remap *remapper) *clientView {
 	if remap == nil {
@@ -232,13 +245,22 @@ func (e *Editor) attach(req attachRequest) {
 		req.done <- ErrSplitCanceled
 		return
 	}
+	if info.Remote {
+		if handled, err := e.handOver(info); handled {
+			if err == nil {
+				err = ErrHandedOver
+			}
+			req.done <- err
+			return
+		}
+	}
 	c := e.newClientView(req.term, nil)
 	c.info = info
 	c.info.Stdin = nil // 中身はバッファが持つ。client の情報には残さない
 	e.clients = append(e.clients, c)
 	prev := e.op
 	e.useClient(c)
-	if err := e.openClientFiles(req.info.Stdin, req.info.Files, req.info.ReadOnly); err != nil {
+	if err := e.openClientFiles(req.info.Stdin, req.info.Files, req.info.ReadOnly, req.info.Line); err != nil {
 		// 開けたタブも閉じて、client を繋がずに戻す。
 		for _, bs := range slices.Clone(c.tabs) {
 			e.closeBufferState(bs)
@@ -259,7 +281,8 @@ func (e *Editor) attach(req attachRequest) {
 // openClientFiles は、client の起動の引数のファイルを、引数の順にタブとして開き、最初のファイルのタブへ移る（Server.OpenArgs と同じ順）。
 // 他の client のタブになっているファイルは、開かずに飛ばす（FR-62 のタブとバッファの 1 対 1 を保つため。フォーカスは移さない）。
 // stdin が nil でなければ、その中身の名前の無いバッファ（FR-158）を、files より前のタブとして開く。
-func (e *Editor) openClientFiles(stdin *string, files []string, readOnly bool) error {
+// line が 0 でなければ、最初のタブのカーソルをその行に置く（FR-344。startLine）。
+func (e *Editor) openClientFiles(stdin *string, files []string, readOnly bool, line int) error {
 	var firstTab *bufferState
 	if stdin != nil {
 		// req: FR-158
@@ -286,8 +309,166 @@ func (e *Editor) openClientFiles(stdin *string, files []string, readOnly bool) e
 	if firstTab != nil && e.cur != firstTab {
 		e.switchTo(firstTab)
 	}
+	if firstTab != nil {
+		startLine(firstTab, line)
+	}
 	e.jumps, e.jumpIdx, e.alt = nil, 0, nil
 	return nil
+}
+
+// startLine は、起動の引数の +{行番号}（FR-344）で、bs のカーソルを line 行目（1 から数える）の最初の空白でない文字に置く。
+// 行数より大きければ最後の行に置く（Vim 9.1 の +N と同じ。2026-12-02 に Vim 9.1 で、3 行のファイルの +2 が 2 行目の最初の空白でない文字、
+// +9 が 3 行目になることを確かめた）。line が 0 以下なら何もしない。
+//
+// req: FR-344
+func startLine(bs *bufferState, line int) {
+	if line <= 0 {
+		return
+	}
+	l := min(line, bs.buf.LineCount()) - 1
+	text := bs.buf.Line(l)
+	b := strings.IndexFunc(text, func(r rune) bool { return r != ' ' && r != '\t' })
+	if b < 0 {
+		b = len(text)
+	}
+	bs.state.SetCursor(buffer.Position{Line: l, Byte: b})
+}
+
+// handOver は、-remote（FR-342）の編集の client info が開こうとしたファイルが、すべて別の編集の client のタブなら、
+// info を繋がずに、最初のファイルをそのタブの client に見せて true を返す（Vim の --remote の :drop と同じく、開いているものへ移る）。
+// どれかが誰のタブでもない（開いていないファイルを含む）か、ファイルを渡していない（標準入力を含む）なら、何もせずに false を返し、
+// 呼び出し側は Remote でない client と同じく繋ぐ（Vim の --remote が、server が無いときに手元で編集するのと同じ。
+// ポップアップの中の git commit のメッセージのように、下の client が開いていないファイルは、ポップアップの中で編集し、終わるまで呼び出し側を待たせる）。
+//
+// ファイルは、パスの文字列か、symlink をたどった先の絶対パスの文字列で比べる（findResolved。symlink のディレクトリから起動した client と、
+// symlink をたどったパスを渡す lazygit の組でも移る）。
+//
+// 見せ方は、待つだけの client（FR-83）が開いたファイルと同じく、その client が入力の途中でも、カーソルのあるタブをそのファイルにし
+// （+{行番号} があればその行へ）、元のタブと開いたファイルの入力の途中の状態を本体の既定の <Esc> で捨てる（escapeInput）。
+// ただし、問いを出している（server に 1 つの確認の問いと、その client の選択肢の問い）か、その client がキーの処理を止めて待っている
+// （handOverBlocked）なら、移れないので、その理由の誤りを返す（true と誤り）。このときはポップアップを閉じず、
+// 呼び出し側は理由を付けて -remote の client を終わらせる（ポップアップの中に理由が出る）。
+//
+// 移ったら、info のペインの上の :terminal.popup のポップアップを閉じ（Config.CloseRunPopup。開いていなければ何もしない）、
+// 見せた client を操作できるようにする。見せた client が info と別のペインなら、閉じた後にそのペインへフォーカスを移す（FR-63）。
+// tmux のポップアップは tmux の client の画面全体を覆うので、別のペインへ移るときも閉じる。ポップアップの中のコマンド（lazygit など）も終わる。
+//
+// req: FR-342
+func (e *Editor) handOver(info ClientInfo) (bool, error) {
+	if len(info.Files) == 0 || info.Stdin != nil {
+		return false, nil
+	}
+	var first *bufferState
+	for _, f := range info.Files {
+		if !filepath.IsAbs(f) {
+			f = filepath.Join(info.WorkDir, f) // client は絶対パスで送る。念のため client の作業ディレクトリで解く
+		}
+		bs := e.findResolved(filepath.Clean(f))
+		if bs == nil || bs.owner == nil {
+			return false, nil
+		}
+		if first == nil {
+			first = bs
+		}
+	}
+	o := first.owner
+	name := e.bufferName(first)
+	// その client のキーとして <Esc> を打つので、操作中の client にする（e.op。キーの時間切れのタイマーなどが op を使う）。
+	prev := e.op
+	e.useClient(o)
+	blocked := e.handOverBlocked()
+	if blocked == "" {
+		e.escapeInput()
+		if e.cur != first {
+			e.enter(first)
+			e.escapeInput()
+		}
+		startLine(first, info.Line)
+		e.message = infoMessage(fmt.Sprintf("-remote で %s を開きました", name))
+		e.stopKeyTimer()
+	}
+	if blocked != "" && prev != nil && prev.attached() {
+		e.useClient(prev)
+	}
+	if blocked != "" {
+		return true, fmt.Errorf("%s は client %d のタブですが、その client が%sなので移れません", name, o.info.ID, blocked)
+	}
+	from, to := info.Pane, o.info.Pane
+	closeFn, focus, log := e.cfg.CloseRunPopup, e.cfg.FocusPane, e.log
+	if from == to || to == "" {
+		focus = nil
+	}
+	if from == "" {
+		closeFn, focus = nil, nil
+	}
+	if closeFn != nil || focus != nil {
+		go func() {
+			defer e.recoverPanic()
+			if closeFn != nil {
+				if err := closeFn(from); err != nil {
+					log.Warn("ポップアップを閉じられない", "pane", from, "err", err)
+				}
+			}
+			if focus != nil {
+				if err := focus(from, to); err != nil {
+					log.Warn("ペインへフォーカスを移せない", "from", from, "pane", to, "err", err)
+				}
+			}
+		}()
+	}
+	return true, nil
+}
+
+// handOverBlocked は、読み込んでいる client のカーソルのあるタブを、-remote（FR-342）のために替えられない理由を返す。替えられれば空を返す。
+// 問いに答えている途中と、キーの処理を止めて待っている途中（外部のコマンドの実行中。:! なら端末を渡している。
+// マクロの再生が拡張機能の結果を待っている。補完の候補を集めている。suspension）は替えない。
+// 待っている途中の再生は、待ちが終わった後に今までどおり続く。
+func (e *Editor) handOverBlocked() string {
+	switch {
+	case e.asking():
+		return "問いに答えている途中"
+	case e.activeChoice() != nil:
+		return "選択肢の問いに答えている途中"
+	case e.shell != nil && e.shell.client == e.view && e.shell.terminal && !e.shell.reclaimed:
+		return "端末を外部のコマンドに渡している途中"
+	case e.suspension() != nil:
+		return "外部のコマンドかマクロの再生の待ちの途中"
+	}
+	return ""
+}
+
+// escapeInputMax は、escapeInput が打つ <Esc> の上限である。コマンドラインのモードから入ったインサートモード（<C-o>）、
+// ビジュアルモードの中のキーの列などの入れ子を抜けるのに十分な数にした。
+const escapeInputMax = 4
+
+// escapeInput は、読み込んでいる client のカーソルのあるタブの入力の途中の状態を、本体の既定の <Esc> で捨てる
+// （FR-342、FR-83。外から開かれたファイルへ移るとき）。
+// 利用者の keymap は通さない（insert の <Esc> に <Esc>:w<CR> を割り当てていても、利用者が押していない :w を動かさない。PR #505 の 2 回目の再レビュー）。
+// keymap の並びの途中のキー（jk の j）は、展開も時間切れの確定もせずに捨てる。
+// フォーカスのあるポップアップ（ファインダーなど）とレジスターの一覧の窓を閉じ、hit-enter のメッセージを消す。
+// その後、ノーマルモードでキーの列の途中でなくなる（打ちかけのオペレーター、回数、レジスターの指定、コマンドラインと検索の入力、
+// インサートモードの補完が無くなる）まで、<Esc> を command.State へ直に渡す（feedKey）。インサートモードからは <Esc> と同じくカーソルを 1 文字左へ戻す。
+// マクロの記録中なら <Esc> も記録に入る。マクロの再生は記録したキーを keymap を通さずに State へ渡す（remap.go）ので、
+// 再生でも利用者の keymap は動かず、記録は実際の編集（既定の <Esc>）と同じになる。
+func (e *Editor) escapeInput() {
+	if e.handOverBlocked() != "" {
+		// 問いへの答えと、止めているキーの処理に <Esc> を入れない。
+		return
+	}
+	e.remap.reset()
+	if e.float != nil && e.float.focused {
+		e.closeFloat(true)
+	}
+	e.dismissFloat(editcmd.Esc)
+	e.regList = nil
+	e.message = noMessage
+	for range escapeInputMax {
+		st := e.cur.state
+		if st.Mode() == command.ModeNormal && !st.Pending() {
+			return
+		}
+		e.feedKey(editcmd.Esc)
+	}
 }
 
 // startClient は、client c の最初のタブ（無ければ名前の無い空のタブ）を用意し、端末の大きさを読み、入力を読み始める。

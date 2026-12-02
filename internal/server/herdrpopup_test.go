@@ -49,6 +49,8 @@ type fakeWindows struct {
 	screens chan string
 	// comp は、開いている部品の client の接続である。
 	comp protocol.ClientConn
+	// closeReqs は、popup_close の依頼を受けた数である。
+	closeReqs int
 }
 
 // newFakeWindows は、偽の係を作る。hc（muxtest.Install）の後、server を起動する前に呼ぶ。
@@ -105,6 +107,12 @@ func (w *fakeWindows) handle(_ string, req muxtest.Request) muxtest.Reply {
 			w.mu.Unlock()
 		}()
 		return muxtest.Reply{Terminal: term}
+	case "popup_close":
+		// 閉じた数だけを数える（窓の中身は、動かしているコマンドが終われば閉じる）。
+		w.mu.Lock()
+		w.closeReqs++
+		w.mu.Unlock()
+		return muxtest.Reply{}
 	}
 	return muxtest.Reply{Error: "unknown op " + req.Op}
 }
@@ -284,6 +292,69 @@ func TestTerminalPopupHerdrApp(t *testing.T) {
 		t.Errorf("窓が開いている間に開いた: %+v", got)
 	}
 	w.waitClosed(t, 5)
+}
+
+// herdr app の中で、:terminal.popup の窓の中から、下の client（端末 t7）のタブの a.txt を -remote で開こうとした編集の client は、
+// 繋がれずに理由の無い終わりの知らせで終わり、server は t7 の端末に popup_close の依頼を書いて窓を閉じさせる（FR-342）。
+//
+// req: FR-342
+func TestRemoteClosesPopupHerdrApp(t *testing.T) {
+	hc := inHerdrApp(t)
+	t.Setenv("SHELL", "/bin/sh")
+	w := newFakeWindows(t, hc)
+	hc.ServeMod(t, w.handle)
+	c, ch, srv, dir := startHerdrAppServerAt(t)
+	waitPopupReady(t, srv)
+
+	sendKeys(t, c, ":terminal.popup sleep 2<CR>")
+	w.waitPopups(t, 1)
+	waitNoLabels(t, hc, "t7")
+	sock, _ := srv.sock.Load().(string)
+	rc, err := protocol.Dial(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rc.Close() })
+	hello := protocol.Hello{Kind: protocol.KindEdit, Width: 80, Height: 10, Pane: "t7", WorkDir: dir, Files: []string{filepath.Join(dir, "a.txt")}, Remote: true}
+	if err = rc.Send(hello); err != nil {
+		t.Fatal(err)
+	}
+	m, err := rc.Recv()
+	if x, ok := m.(protocol.Exit); err != nil || !ok || x.Reason != "" {
+		t.Fatalf("-remote の client の最初のメッセージ = %#v, %v; want 理由の無い Exit", m, err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		got := servedOps(hc, "popup_close")
+		if len(got) == 1 && got[0].Terminal == "t7" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("popup_close の依頼 = %+v, want 端末 t7 に 1 つ", got)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	waitScreenText(t, ch, "-remote で a.txt を開きました")
+	w.waitClosed(t, 1)
+
+	// 窓のコマンドが終わったら（runPopup が戻ったら）開いた層を忘れ、後の closeRunPopup は、開いていない窓に popup_close を送らない
+	// （PR #505 のレビューの推奨 2）。
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		if _, ok := srv.runPopups.Load("t7"); !ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("窓が閉じた後も、開いた層を覚えている")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err = srv.closeRunPopup("t7"); err != nil {
+		t.Fatal(err)
+	}
+	if got := servedOps(hc, "popup_close"); len(got) != 1 {
+		t.Errorf("窓が閉じた後の popup_close の依頼 = %+v, want 1 つのまま", got)
+	}
 }
 
 // herdr app の中で、mod がポップアップを知っていれば、中央のポップアップの部品（:h のヘルプ）は、mod の窓の中の部品の client に描く。

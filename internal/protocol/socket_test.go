@@ -180,6 +180,8 @@ func TestSocketRoundTrip(t *testing.T) {
 			Pane: "%3", WorkDir: "/home/u/src", Env: []string{"TMUX_PANE=%3"},
 		},
 		Hello{Kind: KindPopup, Width: 60, Height: 20, View: 7},
+		// -remote と +{行番号}（FR-342、FR-344）。
+		Hello{Kind: KindEdit, Width: 80, Height: 24, Files: []string{"/r/a.go"}, Pane: "%3", Line: 12, Remote: true},
 		Event{Key: editcmd.Key{Code: editcmd.CodeRune, Rune: 'j'}},
 		Event{Key: editcmd.Key{Code: editcmd.CodeRune, Rune: 'w', Mod: editcmd.ModCtrl}},
 		Event{Key: editcmd.Key{Code: editcmd.CodeEsc}},
@@ -252,6 +254,7 @@ func TestSocketTerminalMessages(t *testing.T) {
 	c, s := socketPair(t)
 	sent := []ClientMessage{
 		Hello{Kind: KindWait, Files: []string{"/r/.git/COMMIT_EDITMSG"}, WorkDir: "/r", Parent: 3},
+		Hello{Kind: KindWait, Files: []string{"/r/a.go"}, WorkDir: "/r", Line: 3},
 		TerminalDone{ID: 7, Status: 1},
 		TerminalDone{ID: 8, Err: "signal: killed"},
 		TerminalReleased{ID: 7},

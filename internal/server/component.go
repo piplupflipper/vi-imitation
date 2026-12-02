@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -192,12 +193,16 @@ func (s *Server) runPopup(from string, argv []string, dir string, opts editor.Po
 	po := popupOptions(from, opts)
 	// ポップアップの中で起動した vi-imitation（EDITOR から呼ばれたものを含む）が、from のペインで起動したときと同じく、
 	// 同じ window（タブ）の server に繋ぐように、from のペインを知らせる（mux.InPane。FR-59）。
-	po.Command = mux.InPane(m, from, mux.Command{Args: argv, Dir: dir})
+	// EDITOR、VISUAL、GIT_EDITOR は -remote の vi-imitation にする（opts.Env。FR-343）。
+	po.Command = mux.InPane(m, from, mux.Command{Args: argv, Dir: dir, Env: envMap(opts.Env)})
 	po.KeepOnFailure = true
+	// -remote の client が、このポップアップの下の client にファイルを見せたら、同じ層で閉じる（closeRunPopup。FR-342）。
+	s.runPopups.Store(from, m)
 	a, ok := m.(*mux.HerdrApp)
 	if !ok {
 		return s.openPopupRetry(m, po)
 	}
+	defer s.runPopups.CompareAndDelete(from, m)
 	// herdr app では、窓を開いた後も、窓のコマンドが終わるまで戻らない（editor.Config.RunPopupWaits）。
 	// herdr app には窓の端末へキーボードを移す命令が無く、キーボードは元のペインに残るので、その間 editor は元の client のキーを編集に使わない
 	// （PR #453 の再レビューの必須 2）。待てなくなったら（hc get が続けて失敗、server の終わり）、待つのをやめて戻る。
@@ -217,6 +222,46 @@ func (s *Server) runPopup(from string, argv []string, dir string, opts editor.Po
 	werr := a.WaitTerminal(s.muxContext(), term)
 	s.trace("popup_done", "terminal", term, "err", werr)
 	return nil
+}
+
+// envMap は、"名前=値" の列を、mux.Command.Env の形にする。空なら nil を返す。"=" の無い要素は読み飛ばす。
+func envMap(env []string) map[string]string {
+	if len(env) == 0 {
+		return nil
+	}
+	m := make(map[string]string, len(env))
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok && k != "" {
+			m[k] = v
+		}
+	}
+	return m
+}
+
+// closeRunPopup は、editor.Config.CloseRunPopup である（FR-342）。runPopup が from のペインの上に開いたポップアップがまだ開いていれば、
+// 開いたときと同じ端末多重化ソフトの層の ClosePopup で閉じる。中のコマンドは終わる。
+// runPopup が from に開いていなければ何もしない。tmux の層は、自分が開いたポップアップが既に閉じていれば何もしない。
+// herdr の層は、開いているポップアップを、誰が開いたものかを問わず閉じる（mux.Mux.ClosePopup。herdr 0.9.0 の popup.close）。
+// herdr app の層は、mod に頼み、from の端末から開いた窓を閉じさせる。
+//
+// req: FR-342
+func (s *Server) closeRunPopup(from string) error {
+	v, ok := s.runPopups.Load(from)
+	if !ok {
+		return nil
+	}
+	m, _ := v.(mux.Mux)
+	if m == nil {
+		return nil
+	}
+	if !s.muxEnter() {
+		return errServerClosed
+	}
+	defer s.muxLeave()
+	ctx, cancel := context.WithTimeout(s.muxContext(), splitWait(m))
+	defer cancel()
+	s.trace("popup_close", "target", from)
+	return m.ClosePopup(ctx, from)
 }
 
 // popupScreenWidth は、editor.Config.PopupScreenWidth である（FR-149）。元のペイン from の上にポップアップを出す端末の列数を返す。
