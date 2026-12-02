@@ -82,8 +82,8 @@ Start と End が同じ位置なら、空の範囲（挿入の位置）を表す
 #### `BufferCloseParams`
 
 buffer/close の params である。
-本体は、バッファを閉じたときのほか、送ったバッファに不正な UTF-8 が入ったとき（[BufferOpenParams]）にも送る。
-拡張機能が editor/open で不正な UTF-8 を含むバッファを開いた場合は、その拡張機能へ応答より先に送る。
+本体は、バッファを閉じたときのほか、送ったバッファに不正な UTF-8 が入ったときと、大きすぎるようになったとき（[BufferOpenParams]）にも送る。
+拡張機能が editor/open で不正な UTF-8 を含むバッファか大きすぎるバッファを開いた場合は、その拡張機能へ応答より先に送る。
 このため、拡張機能は持っていないバッファの buffer/close を受け取ることがあり、そのときは何もしなくてよい。
 
 - `buffer`（`BufferID`）
@@ -110,6 +110,10 @@ JSON の文字列は不正なバイトを表せず、送ると本体と拡張機
 そうしたバッファには buffer/open も buffer/change も届かず、送った後に不正なバイトが入ったら buffer/close が届く。
 不正なバイトが無くなったら、新しい全文の buffer/open が届く。
 このため Text と、buffer/change の Edit の Text は、常に正しい UTF-8 である。
+
+64 MiB）を
+超える大きなバッファも、同じく送らない。送った後に編集で上限を超えたら buffer/close が届き、上限に収まったら全文の buffer/open が届く。
+buffer/change の 1 件が上限を超える変更（多くの行の置換など）では、代わりに全文の buffer/open が届く。
 
 - `buffer`（`BufferID`）
 - `path`（`string`、省ける）: バッファに対応するファイルの絶対パスである。ファイルに対応しないバッファでは空。
@@ -187,7 +191,7 @@ command/execute の params である。
   true なら、拡張機能は結果がそろうまで応答を返さず、編集を応答の Transaction で、カーソルの移動を応答の Open で返す。
   後から buffer/edit で届けた編集は、再生の次の操作でバージョン番号が進んだ後に届いて破棄されるためである。
   再生の結果を変えない表示（popup/show、output/append、message/show）は、true でも後から届けてよい。
-- `withheld`（`bool`、省ける）: 本体が Buffer を不正な UTF-8 のために拡張機能へ送っていない（[BufferOpenParams]）ことを表す。
+- `withheld`（`bool`、省ける）: 本体が Buffer を不正な UTF-8 か大きすぎるために拡張機能へ送っていない（[BufferOpenParams]）ことを表す。
   拡張機能は Buffer の複製を持っていないが、バッファを使わないコマンド（デバッグの再開など）は実行できる。
   バッファを使うコマンドは、OK を false で返す。本体は、送っていないために使えないことを利用者へ知らせる。
   ext/server は、true のとき、ハンドラーへ複製の代わりに nil を渡す。

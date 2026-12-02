@@ -45,7 +45,14 @@ const (
 	// modeSocket は、modeNormal に加えて、本体から引き継いだ待ち受けと接続（socket の契機）で、
 	// 接続ごとに自分のプロセス ID と引き継いだ接続の数を 1 行書いて閉じる（socket_test.go）。
 	modeSocket = "socket"
+	// modeSmallLimit は、modeNormal と同じに動き、本体から受け取る 1 件のメッセージの上限を fakeSmallLimit にする（largebuffer_test.go）。
+	// 上限を超えるメッセージを受け取ると、ext/server と同じく接続の誤りで終わる。
+	// 64 MiB を超えるバッファを作らずに、拡張機能が読めない大きさの全文を確かめるためである（#385）。
+	modeSmallLimit = "smalllimit"
 )
+
+// fakeSmallLimit は、modeSmallLimit の拡張機能が受け取る 1 件のメッセージの本文の上限のバイト数である。
+const fakeSmallLimit = 64 << 10
 
 // slowInitDelay は、modeSlowInit の拡張機能が initialize の応答を遅らせる時間である。
 const slowInitDelay = 300 * time.Millisecond
@@ -145,9 +152,18 @@ func runFakeExt(mode string) int {
 		serveInheritedSocket()
 	}
 	f := &fakeExt{mode: mode, docs: map[ext.BufferID]*fakeDoc{}, ready: make(chan struct{})}
-	f.conn = rpc.NewConn(os.Stdin, os.Stdout, rpc.HandlerFuncs{Request: f.request, Notification: f.notification})
+	var opts []rpc.Option
+	if mode == modeSmallLimit {
+		opts = append(opts, rpc.WithMaxMessageSize(fakeSmallLimit))
+	}
+	f.conn = rpc.NewConn(os.Stdin, os.Stdout, rpc.HandlerFuncs{Request: f.request, Notification: f.notification}, opts...)
 	close(f.ready)
 	<-f.conn.Done()
+	if err := f.conn.Err(); err != nil && mode == modeSmallLimit {
+		// ext/server の Serve と同じく、読めないメッセージで接続が終わったら、理由を書いて異常で終わる。
+		fmt.Fprintf(os.Stderr, "fake extension: %v\n", err)
+		return 1
+	}
 	return 0
 }
 
@@ -375,7 +391,7 @@ func (f *fakeExt) notification(_ context.Context, n *rpc.Notification) {
 		f.mu.Unlock()
 	case ext.MethodShutdown:
 		f.record("notification:%s", n.Method)
-		if f.mode == modeNormal || f.mode == modeSlowInit || f.mode == modeSocket {
+		if f.mode == modeNormal || f.mode == modeSlowInit || f.mode == modeSocket || f.mode == modeSmallLimit {
 			// 片付けるものは無いので、すぐに終わる。
 			os.Exit(0)
 		}

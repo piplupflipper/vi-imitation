@@ -135,7 +135,7 @@ func (x *extension) willSave(ctx context.Context, b *server.Buffer, _ *ext.Buffe
 // req: FR-176
 func (x *extension) format(ctx context.Context, b *server.Buffer, p *ext.ProviderInvokeParams, reply func(ext.ProviderInvokeResult, error)) {
 	if p.Withheld || b == nil {
-		// 不正な UTF-8 のために送られていないバッファ。理由は本体が知らせる（基本設計 5.3）。
+		// 不正な UTF-8 か大きすぎるために送られていないバッファ。理由は本体が知らせる（基本設計 5.3）。
 		reply(ext.ProviderInvokeResult{OK: false}, nil)
 		return
 	}

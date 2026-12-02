@@ -105,6 +105,11 @@ func (e *Editor) notifyBufferAttrs(bs *bufferState) {
 	if err := e.host.UpdateBuffer(bs.id, bs.path, bs.fileType()); err != nil {
 		e.log.Error("buffer/open を送り直せない", "buffer", bs.id, "err", err)
 	}
+	if e.host.Withheld(bs.id) {
+		// 長いパスで buffer/open が上限を超え、拡張機能へ送らなくなったことがある（#385）。送らない間の古い表示のデータを消す。
+		e.clearWithheld(bs)
+		e.warnTooLarge(bs)
+	}
 }
 
 // option は、bs の範囲がバッファごとの項目 name の今の値を返す。利用者が変えた値（options）があればそれを、無ければ初めの値の段を

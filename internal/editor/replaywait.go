@@ -203,7 +203,7 @@ func (e *Editor) replayAnswered(c *clientView, r *exthost.QueryResult) {
 		err = errors.New("端末が閉じたので、再生を止めました")
 	case r.Err == nil:
 	case e.host.Withheld(bs.id):
-		err = errWithheld(w.ref)
+		err = e.errWithheld(bs.id, w.ref)
 	case errors.Is(r.Err, exthost.ErrTimeout):
 		// 操作の失敗と見分けられるように、再生の期限（Config.ReplayTimeout）で待つのをやめたことを書く（#229 のレビューの推奨 4）。
 		err = fmt.Errorf("再生の途中で拡張機能 %s の %s の結果を %s 待ったので、再生を止めました", w.ref.Extension, w.ref.ID, e.replayTimeout())

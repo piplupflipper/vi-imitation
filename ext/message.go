@@ -128,6 +128,10 @@ type InitializeResult struct {
 // そうしたバッファには buffer/open も buffer/change も届かず、送った後に不正なバイトが入ったら buffer/close が届く。
 // 不正なバイトが無くなったら、新しい全文の buffer/open が届く。
 // このため Text と、buffer/change の Edit の Text は、常に正しい UTF-8 である。
+//
+// 本体は、buffer/open の 1 件が、拡張機能が読める 1 件の上限（ext/server では internal/rpc の DefaultMaxMessageSize。64 MiB）を
+// 超える大きなバッファも、同じく送らない（#385）。送った後に編集で上限を超えたら buffer/close が届き、上限に収まったら全文の buffer/open が届く。
+// buffer/change の 1 件が上限を超える変更（多くの行の置換など）では、代わりに全文の buffer/open が届く。
 type BufferOpenParams struct {
 	Buffer BufferID `json:"buffer"`
 	// Path は、バッファに対応するファイルの絶対パスである。ファイルに対応しないバッファでは空。
@@ -178,8 +182,8 @@ type BufferChangeParams struct {
 }
 
 // BufferCloseParams は、buffer/close の params である。
-// 本体は、バッファを閉じたときのほか、送ったバッファに不正な UTF-8 が入ったとき（[BufferOpenParams]）にも送る。
-// 拡張機能が editor/open で不正な UTF-8 を含むバッファを開いた場合は、その拡張機能へ応答より先に送る。
+// 本体は、バッファを閉じたときのほか、送ったバッファに不正な UTF-8 が入ったときと、大きすぎるようになったとき（[BufferOpenParams]）にも送る。
+// 拡張機能が editor/open で不正な UTF-8 を含むバッファか大きすぎるバッファを開いた場合は、その拡張機能へ応答より先に送る。
 // このため、拡張機能は持っていないバッファの buffer/close を受け取ることがあり、そのときは何もしなくてよい。
 type BufferCloseParams struct {
 	Buffer BufferID `json:"buffer"`
@@ -307,7 +311,7 @@ type CommandExecuteParams struct {
 	// 後から buffer/edit で届けた編集は、再生の次の操作でバージョン番号が進んだ後に届いて破棄されるためである。
 	// 再生の結果を変えない表示（popup/show、output/append、message/show）は、true でも後から届けてよい。
 	Sync bool `json:"sync,omitempty"`
-	// Withheld は、本体が Buffer を不正な UTF-8 のために拡張機能へ送っていない（[BufferOpenParams]）ことを表す。
+	// Withheld は、本体が Buffer を不正な UTF-8 か大きすぎるために拡張機能へ送っていない（[BufferOpenParams]）ことを表す。
 	// 拡張機能は Buffer の複製を持っていないが、バッファを使わないコマンド（デバッグの再開など）は実行できる。
 	// バッファを使うコマンドは、OK を false で返す。本体は、送っていないために使えないことを利用者へ知らせる。
 	// ext/server は、true のとき、ハンドラーへ複製の代わりに nil を渡す。

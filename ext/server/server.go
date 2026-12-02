@@ -143,7 +143,7 @@ type Server struct {
 	// waiters は、WaitBuffer で複製を待っている呼び出しである。
 	waiters map[ext.BufferID][]*bufWaiter
 	// closed は、buffer/close を受け取り、その後に buffer/open を受け取っていないバッファである。
-	// 本体は、不正な UTF-8 を含むバッファへの editor/open の応答より先に buffer/close を送る（ext.BufferCloseParams）。
+	// 本体は、不正な UTF-8 を含むバッファと大きすぎるバッファへの editor/open の応答より先に buffer/close を送る（ext.BufferCloseParams）。
 	// WaitBuffer がその応答の後に呼ばれても待ち続けないように、閉じたことを覚えておく。
 	// 本体はバッファの番号を使い回さないので、閉じた番号が増えても 1 つあたり数バイトである。
 	closed map[ext.BufferID]bool

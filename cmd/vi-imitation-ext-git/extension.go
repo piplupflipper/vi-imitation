@@ -71,8 +71,8 @@ func (x *extension) diffHead(_ context.Context, b *server.Buffer, p *ext.Command
 		return ext.CommandExecuteResult{OK: false}, nil
 	}
 	if b == nil {
-		// 不正な UTF-8 を含むバッファは、本体が拡張機能へ送らない（基本設計 5.3）。
-		_ = x.server.ShowMessage(ext.MessageWarning, "このバッファは不正な UTF-8 を含むので、HEAD と見比べられません")
+		// 不正な UTF-8 を含むバッファと、大きすぎるバッファ（#385）は、本体が拡張機能へ送らない（基本設計 5.3）。
+		_ = x.server.ShowMessage(ext.MessageWarning, "このバッファは本体から送られていない（不正な UTF-8 を含むか、大きすぎる）ので、HEAD と見比べられません")
 		return ext.CommandExecuteResult{OK: false}, nil
 	}
 	if b.Path() == "" {

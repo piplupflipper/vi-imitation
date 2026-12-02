@@ -12,7 +12,7 @@ import (
 // この節は、標準の拡張機能（基本設計 6 章）のために足したメッセージ（基本設計 5.3 の 2 つ目の表）を扱う。
 
 // ErrBufferClosed は、WaitBuffer で待っている間か、待ち始める前に、そのバッファの buffer/close が届いた（その後に buffer/open が届いていない）ことを表す。
-// 本体は、不正な UTF-8 を含むバッファを拡張機能へ送らず、editor/open で開いたときは buffer/open の代わりに buffer/close を送る（ext.BufferCloseParams）。
+// 本体は、不正な UTF-8 を含むバッファと大きすぎるバッファを拡張機能へ送らず、editor/open で開いたときは buffer/open の代わりに buffer/close を送る（ext.BufferCloseParams）。
 var ErrBufferClosed = errors.New("server: buffer closed while waiting")
 
 // ErrNoBufferSync は、本体がこの拡張機能へバッファの同期を送らない（宣言ファイルの noBufferSync。ext.InitializeParams の NoBufferSync）ので、
