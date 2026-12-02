@@ -16,9 +16,9 @@ import (
 // gv が選び直す範囲の違いではない。期待値は Vim に合わせた。
 //
 // 文字単位と行単位の選択、選択の向き、$ で行末まで選んだ選択、一度も選んでいないときの gv、ビジュアルモードの中の gv（入れ替え）、
-// 回数（使わない）、マークの行より後ろか、マークの行そのものを変える編集（dd、dG、J、x、i、:s、u）、ドットリピート、マクロを含む。
-// マークの行より前で行を足す、消す、つなぐ編集の後の gv は、マークを編集でずらさないので Vim と違う。それらのケースは
-// TestVisualReselectAfterLineEdit に、この実装の結果と Vim の結果を並べて置いた。
+// 回数（使わない）、Vim でもマークがずれない編集（マークの行より後ろの dd と J、行の中の x、i、:s、u など）、ドットリピート、マクロを含む。
+// マークの行やそれより前の行を足す、消す、つなぐ、変える編集の後の gv は、マークを編集でずらさないので Vim と違う。
+// それらのケースは TestVisualReselectAfterLineEdit に、この実装の結果と Vim の結果を並べて置いた。
 // gv の後の y は、FR-129 で Vim と違うカーソルになるので、visualYankDiffs に値を置いた。
 // Vim で突き合わせたが表から除いたケースが 2 件ある。gv の後の d の . が行末の改行まで消すこと（vl<Esc>gvd.）は、
 // gv を使わない vld. でも同じく Vim と違う（ビジュアルモードのドットリピートの範囲の扱い。gv とは別の食い違い）。
@@ -85,8 +85,9 @@ func TestVimVisualReselect(t *testing.T) {
 	runVimCases(t, visualReselectCases)
 }
 
-// 行を足す、消す、つなぐ編集と、アンドゥの後の gv は、マーク '< と '> を編集でずらさないので Vim 9.1 と違う
-// （docs/vim-differences.md。PR #504 のレビューで、ずらす形を取り下げた）。gv はマークの行と列をそのまま選ぶ。
+// マークの行やそれより前の行を足す、消す、つなぐ、変える編集の後と、アンドゥの後の gv は、マーク '< と '> を編集でずらさないので
+// Vim 9.1 と違う（docs/vim-differences.md。PR #504 のレビューで、ずらす形を取り下げた）。gv はマークの行と列をそのまま選び、
+// 行がバッファの外を指していれば最後の行に丸める。
 // want は、この実装の結果である。Vim の結果は vim にある（2026-12-02 に Vim 9.1 で確かめた）。
 //
 // req: FR-341
@@ -96,6 +97,16 @@ func TestVisualReselectAfterLineEdit(t *testing.T) {
 		{"a|bcd\nefgh\nijkl", "jvl<Esc>ggddgvd", "efgh\nil", "eh\nijkl"},
 		{"a|bcd\nefgh\nijkl", "jvl<Esc>ggJgvd", "abcd efgh\nil", "abcd eh\nijkl"},
 		{"|abcd\nefgh\nijkl", "vl<Esc>xjvl<Esc>ugvd", "abcd\neh\nijkl", "cd\nefgh\nijkl"},
+		// マークの行そのものを消す、変える、前の行へつなぐ編集の後（PR #504 の再レビューの推奨 1）。
+		{"|abcd\nefgh\nijkl\nmnop", "Vj<Esc>:'<lt>,'>d<CR>gvd", "", "mnop"},
+		{"|abcd\nefgh\nijkl\nmnop", "vjcX<Esc>gvd", "jkl\nmnop", "fgh\nijkl\nmnop"},
+		{"|abcd\nefgh\nijkl", "jlvl<Esc>kJgvd", "abcd efgh\nil", "abcd eh\nijkl"},
+		// 最後の行の dd の後。Vim は '< がバッファの外なので gv が失敗する。この実装は最後の行に丸めて選ぶ（再レビューの推奨 2）。
+		{"|abcd\nefgh", "Gvl<Esc>ddgvd", "cd", "abcd"},
+		// ビジュアルモードの J の後（#384）。Vim は J でつないだ行のマークを前の行へずらすので、gv はつないだ 1 行を選ぶ。
+		// この実装はマークの行をそのまま選ぶので、つないだ行の次の行まで選ぶ。
+		{"|abcd\nefgh\nijkl\nmnop", "VjJgvd", "mnop", "ijkl\nmnop"},
+		{"|abcd\nefgh\nijkl\nmnop", "jVjJgvd", "abcd", "abcd\nmnop"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.text+"/"+tt.keys, func(t *testing.T) {
