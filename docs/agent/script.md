@@ -364,6 +364,8 @@ b が nil になる場合と、結果の Transaction の BaseVersion の扱い�
   応答は待たない。どこから呼んでもよい。
   p.Validate を通らない帯は、送らずに誤りを返す（本体も捨てる）。
 - `func (s *Server) SetDecorations(p ext.DecorationSetParams) error`: 本体へ decoration/set を送る。応答は待たない。どこから呼んでもよい。
+  p が ext.DecorationSetParams.Validate を通らなければ（範囲の外の重ねる順や、"#rrggbb" でない直の色）、送らずにその誤りを返す
+  （SetGutter と同じ）。本体は通知の全体を捨てて前の色を残すので、送ってしまうと拡張機能は気づけない。
 - `func (s *Server) SetDiagnostics(p ext.DiagnosticSetParams) error`: 本体へ diagnostic/set を送る。応答は待たない。どこから呼んでもよい。
 - `func (s *Server) SetGutter(p ext.GutterSetParams) error`: 本体へ gutter/set を送り、行の範囲（半開）ごとに行番号の列に色を付けさせる。
   一覧はバッファ全体の分で、同じ拡張機能とバッファの前の一覧を置き換える。空の一覧で、その組の色を消す。応答は待たない。どこから呼んでもよい。
