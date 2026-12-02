@@ -102,6 +102,8 @@ function reset(opts = {}) {
     // closeOverlay は、本物の herdr app と同じく（AGENTS.md の Cleanup。overlay が消えると close が呼ばれる）その写しの close を呼ぶ。
     // propsNow は、写しを作る間だけ props() が返す値である。bandCloses は、呼んだ close の数である。
     bands: new Map(),
+    // allBands は、作った帯の写しのすべて（閉じた窓のものを含む）である（遅れて届く close を確かめが呼ぶ）。
+    allBands: new Map(),
     propsNow: null,
     bandCloses: 0,
     // openFail は、真なら openOverlay が投げる（#498。出し直しが投げる場面）。openMs は、openOverlay が戻るまでの長さである。
@@ -464,6 +466,7 @@ async function setup() {
           const band = new H.mod.constructor();
           band.init(bandProps, { timer: { every() {} }, spawn() {}, notify() {} });
           H.bands.set(id, band);
+          H.allBands.set(id, band);
         } finally {
           H.propsNow = null;
         }
@@ -2433,12 +2436,15 @@ async function caseTabHiddenEnds() {
     if (how === "popup_close") {
       ask("t1", "c1", { op: "popup_close" });
       const r = await waitReply("t1", "c1", 3000);
+      console.log(`info hidden ${how}: popup_close の依頼から結果まで ${r === null ? null : r - t0} ms`);
       check(`hidden ${how}: popup_close の結果が返る`, r !== null && !H.bodies.get("c1")?.error, JSON.stringify(H.bodies.get("c1")));
       check(`hidden ${how}: 端末を hc kill する`, await waitFor(() => killsOf("t9").length === 1, 2000), JSON.stringify(killsOf("t9")));
     } else if (how === "terminal") {
       setLabels("t9", ["vi-imitation.popup="]);
-      // 窓の端末の見張り（watchPopups の hc ls）が、隠している席も見て気づくまで待つ。
-      check(`hidden ${how}: 端末の終わりに気づく`, await waitFor(() => popupLog().some((l) => l.name === "hidden_gone"), 3000), JSON.stringify(popupLog().map((l) => l.name)));
+      // 窓の端末の見張り（watchPopups の hc ls）が、隠している席も見て気づくまで待つ。隠している席だけの間の探索は IDLE_POLL_MS（2 秒）ごと。
+      const seen = await waitFor(() => popupLog().some((l) => l.name === "hidden_gone"), 6000);
+      check(`hidden ${how}: 端末の終わりに気づく`, seen, JSON.stringify(popupLog().map((l) => l.name)));
+      console.log(`info hidden ${how}: 端末の終わりから気づくまで ${now() - t0} ms`);
     } else if (how === "tab-gone") {
       H.spaces = () => [{ tabs: [{ id: "tab2" }] }];
       check(`hidden ${how}: 端末を hc kill する`, await waitFor(() => killsOf("t9").length === 1, 2000), JSON.stringify(killsOf("t9")));
@@ -2579,6 +2585,122 @@ async function caseTabTwoPopups() {
   check("two: どちらの端末も hc kill しない", killsOf("t9").length === 0 && killsOf("t8").length === 0, JSON.stringify([...killsOf("t9"), ...killsOf("t8")]));
 }
 
+// 47. 窓の属するタブは、依頼を書いた元の端末のタブにする（PR #499 のレビューの必須 1）。元の端末で頼んだ後、mod が処理する前に別のタブへ
+//     移っていても、元のタブへ戻ったら窓が見え、移った先のタブでは隠れる。元の端末のタブを引けない（focused() が元の端末でなく、panes() に
+//     tab が無い）ときは、窓を隠さず出したままにし、記録に no_tab を残す。
+async function caseTabFromTab() {
+  const first = await tabScene();
+  if (!first.ok) {
+    check("from: 窓が開く", false, JSON.stringify(first.body));
+    return;
+  }
+  await endWindow("t9");
+  // 利用者は t1（tab1）で頼んですぐ tab2 へ移り、mod は tab2 にいる間に処理する。
+  H.focused = { ...TAB2 };
+  const r = await openOn("t1", "f1", "t8");
+  check("from: 結果は窓の端末", r.ok && !r.body?.error && r.body?.terminal === "t8", JSON.stringify(r.body));
+  check("from: 移った先のタブでは窓を隠す", await waitFor(() => H.overlays.size === 0, 2000), `窓 ${H.overlays.size} 個`);
+  check("from: 端末は残す", killsOf("t8").length === 0, JSON.stringify(killsOf("t8")));
+  const back = await moveTo({ ...TAB1 }, 1);
+  await sleep(200);
+  check("from: 元のタブへ戻ると窓が見える", back && H.overlays.size === 1, `窓 ${H.overlays.size} 個、記録 ${JSON.stringify(popupLog().map((l) => [l.name, l.result?.tab, l.result?.now]))}`);
+  const hide = popupLog().find((l) => l.name === "hide");
+  check("from: 隠した行の窓のタブは元の端末のタブ", hide?.result?.tab === "tab1" && hide?.result?.now === "tab2", JSON.stringify(hide?.result));
+  await endWindow("t8");
+
+  // 元の端末のタブを引けない。
+  H.panes = [{ pane: "p1", terminal: "m1/t1" }];
+  H.focused = { ...TAB2 };
+  const r2 = await openOn("t1", "f2", "t7");
+  check("from 引けない: 窓が出る", r2.ok && !r2.body?.error && H.overlays.size === 1, JSON.stringify(r2.body));
+  await moveTo({ ...TAB1 }, 1);
+  await sleep(200);
+  H.focused = { ...TAB2 };
+  await sleep(200);
+  check("from 引けない: タブを移っても窓を隠さない", H.overlays.size === 1 && !popupLog().some((l) => l.name === "hide" && l.id === "f2"), `窓 ${H.overlays.size} 個`);
+  await waitFor(() => popupLog().some((l) => l.name === "no_tab"), 3000);
+  check("from 引けない: 記録に no_tab が残る", popupLog().some((l) => l.name === "no_tab"), JSON.stringify(popupLog().map((l) => l.name)));
+}
+
+// 48. 出し直した後に、隠す前の窓の帯の close が遅れて届いても、端末を終わらせない（窓の番号 gen で見分ける。PR #499 のレビューの推奨 2）。
+//     出し直した窓の帯の close（利用者が閉じた、レイアウトを替えた）なら、今までどおり端末を終わらせる。
+async function caseTabStaleBandClose() {
+  const first = await tabScene();
+  if (!first.ok || first.overlay == null) {
+    check("stale band: 窓が開く", false, JSON.stringify(first.body));
+    return;
+  }
+  const oldBand = H.allBands.get(first.overlay);
+  check("stale band: 窓の帯の写しがある", !!oldBand, `窓 ${first.overlay}`);
+  if (!oldBand) return;
+  await moveTo(TAB2, 0);
+  const t1 = now();
+  await moveTo({ ...TAB1 }, 1);
+  const re = opensOf(t1)[0];
+  await sleep(100);
+  await oldBand.close({});
+  await sleep(300);
+  check("stale band: 古い帯の close では端末を終わらせない", killsOf("t9").length === 0 && H.overlays.size === 1, `kill ${killsOf("t9").length} 回、窓 ${H.overlays.size} 個`);
+  const newBand = re ? H.allBands.get(re.args[2]) : null;
+  check("stale band: 出し直した窓の帯の写しがある", !!newBand, JSON.stringify(re?.args[2]));
+  if (!newBand) return;
+  await newBand.close({});
+  check("stale band: 出し直した窓の帯の close では端末を終わらせる", await waitFor(() => killsOf("t9").length === 1, 2000), `kill ${killsOf("t9").length} 回`);
+}
+
+// 49. 隠している窓だけの間は、窓が無いときと同じ間隔で探す（hc を打ち続けない。PR #499 のレビューの推奨 3）。3 秒の間の hc の数を、
+//     窓が無いときと比べる。
+async function caseTabHiddenIdle() {
+  const first = await tabScene();
+  if (!first.ok) {
+    check("idle: 窓が開く", false, JSON.stringify(first.body));
+    return;
+  }
+  await moveTo(TAB2, 0);
+  await sleep(600);
+  const a = now();
+  await sleep(3000);
+  const hidden = hcCalls(a, now(), (x) => x[0] !== "events").length;
+  H.focused = { ...TAB1 };
+  await endWindow("t9");
+  await sleep(600);
+  const b = now();
+  await sleep(3000);
+  const none = hcCalls(b, now(), (x) => x[0] !== "events").length;
+  console.log(`info idle: 3 秒の hc は、隠している間 ${hidden} 回、窓が無いとき ${none} 回`);
+  check("idle: 隠している間の hc は、窓が無いときの 2 倍と 2 回まで", hidden <= none * 2 + 2, `隠している間 ${hidden} 回、窓が無いとき ${none} 回`);
+}
+
+// 50. 窓が出てから見張り始める（ready）までにタブを移っても、戻った先が元のタブの別のペインなら元の端末へフォーカスを戻す
+//     （PR #499 のレビューの推奨 4）。窓の端末のラベルに 600 ms かけ、その間に窓を押してから移る。
+async function caseTabBeforeReady() {
+  const first = await tabScene({}, [
+    { pane: "p1", terminal: "m1/t1", tab: "tab1" },
+    { pane: "p2", terminal: "m1/t2", tab: "tab1" },
+    { pane: "p3", terminal: "m1/t3", tab: "tab2" },
+  ]);
+  if (!first.ok) {
+    check("ready: 窓が開く", false, JSON.stringify(first.body));
+    return;
+  }
+  await endWindow("t9");
+  H.labelMs = { t8: 600 };
+  const started = H.openStarted;
+  ask("t1", "r1", { op: "popup_show", terminal: "m1/t8", width: 90, height: 80 });
+  await waitFor(() => H.openStarted > started, 3000);
+  H.focused = { pane: null, terminal: "m1/t8", tab: "tab1" };
+  await sleep(100);
+  H.focused = { ...TAB2 };
+  const r = await waitReply("t1", "r1", 3000);
+  check("ready: 結果が返る", r !== null && !H.bodies.get("r1")?.error, JSON.stringify(H.bodies.get("r1")));
+  check("ready: 見張り始めた後に隠す", await waitFor(() => H.overlays.size === 0, 2000), `窓 ${H.overlays.size} 個`);
+  const t1 = now();
+  await moveTo({ pane: "p2", terminal: "m1/t2", tab: "tab1" }, 1);
+  const focus = await waitFor(() => H.calls.some((c) => c.on === "run" && c.t >= t1 && c.args[0] === "pane.focus"), 1000);
+  const fc = H.calls.find((c) => c.on === "run" && c.t >= t1 && c.args[0] === "pane.focus");
+  check("ready: 戻ると元の端末へフォーカスを戻す", focus && fc.args[1]?.terminal === "m1/t1", JSON.stringify(fc));
+}
+
 const CASES = [
   caseNoScanWhileWoken,
   caseNoScanWhileWokenFirstScan,
@@ -2629,6 +2751,10 @@ const CASES = [
   caseTabRepeat,
   caseTabSplit,
   caseTabTwoPopups,
+  caseTabFromTab,
+  caseTabStaleBandClose,
+  caseTabHiddenIdle,
+  caseTabBeforeReady,
   caseClaimOnlyLeft,
   caseStuckRunOthersServed,
   caseClearPendingRace,

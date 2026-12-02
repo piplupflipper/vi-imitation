@@ -525,8 +525,10 @@ export default class ViImitation extends View {
 
   // shortPoll は、短い間隔（POLL_MS）で探すかを返す。窓が開いている間（中のコマンドの終わりにすぐ気づくため）と、
   // hc events で待てていないマシン（このコンピューターを含む）で IDLE_AFTER_MS の内に依頼を見たときである。
+  // 隠している窓（#498）だけのときは短くしない（別のタブで長く作業する間、SSH 越しの hc を打ち続けない。PR #499 のレビューの推奨 3）。
+  // 隠している端末の終わりには、IDLE_POLL_MS の探索の watchPopups で気づく。本体の popup_close は依頼なので、知らせの経路ですぐ処理する。
   shortPoll(now) {
-    if (popups.size > 0) return true;
+    if (popupShown()) return true;
     for (const [on, t] of this.activeAt) {
       if (now - t < IDLE_AFTER_MS && !this.wakers.has(on)) return true;
     }
@@ -923,13 +925,8 @@ async function paneOf(on, address, cur) {
 async function openPopup(on, address, req, cur) {
   if (popupShown()) return { busy: true, error: "a vi-imitation popup is already open" };
   if (!Array.isArray(req.argv) || req.argv.length === 0) return { error: "popup: empty argv" };
-  let tab = null;
-  try {
-    tab = focused()?.tab ?? null;
-  } catch {
-    tab = null;
-  }
-  const seat = { on, from: address, id: req.id, terminal: null, overlay: null, tab, ready: false };
+  const tab = fromTab(on, address, req.id, cur);
+  const seat = { on, from: address, id: req.id, terminal: null, overlay: null, tab, ready: false, lastFocus: "popup" };
   popups.add(seat);
   try {
     const args = ["run", "--bg", "--json", "--no-parent", "--no-notify", "--rm", "--label", `${POPUP}=${req.id}`];
@@ -969,13 +966,8 @@ async function showPopup(on, address, req, cur) {
   if (popupShown()) return { busy: true, error: "a vi-imitation popup is already open" };
   const term = on && typeof req.terminal === "string" && req.terminal.startsWith(`${on}/`) ? req.terminal.slice(on.length + 1) : req.terminal;
   if (typeof term !== "string" || term === "") return { error: "popup_show: no terminal" };
-  let tab = null;
-  try {
-    tab = focused()?.tab ?? null;
-  } catch {
-    tab = null;
-  }
-  const seat = { on, from: address, id: req.id, terminal: null, overlay: null, tab, ready: false };
+  const tab = fromTab(on, address, req.id, cur);
+  const seat = { on, from: address, id: req.id, terminal: null, overlay: null, tab, ready: false, lastFocus: "popup" };
   popups.add(seat);
   seat.terminal = term;
   try {
@@ -2044,6 +2036,41 @@ async function closePopups(match, kill, cur) {
   }
 }
 
+// fromTab は、マシン on の端末 address（依頼を書いた元の端末）があるタブの番号を返す（窓の属するタブ。followTabs。#498）。hc を打たない。
+// 依頼を処理する時点の focused().tab は使わない（キーを押してすぐ別のタブへ移ると、移った先のタブを覚え、元のタブへ戻ったときに窓を隠して、
+// キーだけが見えない部品へ届く。PR #499 のレビューの必須 1）。
+//   1. focused().terminal が元の端末なら、focused().tab
+//   2. そうでなければ、panes() の項目のうち terminal が元の端末のものの tab（2026-12-02 のオーナーの記録で、panes() はタブをまたいだ
+//      すべてのペインを返し、項目は pane、terminal、tab（focused().tab と同じマシンの前置き付きの形）を持っていた）
+//   3. どちらでも引けなければ null を返す（その窓は隠さず、今までどおり出たままにする）。理由を記録に残す（name が no_tab）
+// 元の端末のタブが今のタブでなければ、窓はいったんその場に出し、見張り始めた（ready）後の最初の刻みで隠す（followTabs）。
+function fromTab(on, address, id, cur) {
+  const names = on ? [`${on}/${address}`, address] : [address];
+  let f = null;
+  try {
+    f = focused();
+  } catch {
+    f = null;
+  }
+  if (f && names.includes(f.terminal) && typeof f.tab === "string") return f.tab;
+  let list = [];
+  try {
+    list = panes();
+    if (!Array.isArray(list)) list = [];
+  } catch {
+    list = [];
+  }
+  for (const p of list) {
+    try {
+      if (p && names.includes(p.terminal) && typeof p.tab === "string") return p.tab;
+    } catch {
+      // 読めない項目は飛ばす。
+    }
+  }
+  record(cur, on, "popup", "no_tab", undefined, { id, panes: list.length, focused: shapeOf(f?.terminal) }, undefined);
+  return null;
+}
+
 // popupShown は、見えている窓（開いている途中と、出し直している途中を含む。隠している窓を除く）があるかを返す（popup と popup_show の busy。#498）。
 function popupShown() {
   for (const p of popups) {
@@ -2052,7 +2079,7 @@ function popupShown() {
   return false;
 }
 
-// followTabs は、窓を開いたタブ（席の tab。開いたときの focused().tab）から別のタブ（別のスペースのタブを含む）へ移ったら窓を隠し
+// followTabs は、窓の属するタブ（席の tab。依頼を書いた元の端末のタブ。fromTab）から別のタブ（別のスペースのタブを含む）へ移ったら窓を隠し
 // （hidePopup）、元のタブへ戻ったら同じ端末を同じ大きさと位置の窓に出し直す（reshowPopup）。隠している間に元のタブが閉じられたと
 // 分かれば、出し直さずにポップアップを閉じる（endHidden）。poll の刻み（TICK_MS）ごとに、窓がある間だけ呼ぶ。hc を打たず、投げない（#498）。
 //
@@ -2061,7 +2088,7 @@ function popupShown() {
 // 読み比べる（focused() は herdr app の中の値の読み取りで、hc も exec も使わない）。このため、タブを移ってから窓が閉じるまでは
 // 刻みの TICK_MS（50 ms）ほど遅れる。
 // AGENTS.md は、窓の端末にキーボードがあるときも focused().tab は「今の窓の文脈」（下のタブ）を表すと書くので、窓を押していても
-// タブの比べ方は変わらない。focused() が読めない、tab が無い、開いたときの tab が無い（null）ときは、隠しも出し直しもしない（今までどおり）。
+// タブの比べ方は変わらない。focused() が読めない、tab が無い、席の tab が無い（null。fromTab が引けなかった）ときは、隠しも出し直しもしない（今までどおり）。
 // 隠す席を先に、出し直す席を後に扱う（別のタブの窓を隠してから、このタブの窓を出す）。
 function followTabs() {
   let f = null;
