@@ -72,7 +72,8 @@ func (x *extension) diffHead(_ context.Context, b *server.Buffer, p *ext.Command
 	}
 	if b == nil {
 		// 不正な UTF-8 を含むバッファと、大きすぎるバッファ（#385）は、本体が拡張機能へ送らない（基本設計 5.3）。
-		_ = x.server.ShowMessage(ext.MessageWarning, "このバッファは本体から送られていない（不正な UTF-8 を含むか、大きすぎる）ので、HEAD と見比べられません")
+		// 本体が、送っていないために使えないことを理由と一緒に知らせる（OK が false の command/execute）ので、ここでは出さない。
+		// 出すと、本体の知らせと続けて 2 つ出る（PR #506 のレビュー。LSP と整形ツールの拡張機能と同じ扱い）。
 		return ext.CommandExecuteResult{OK: false}, nil
 	}
 	if b.Path() == "" {

@@ -130,18 +130,46 @@ func changeMessageBytes(edits []ext.Edit) int {
 func measure(lines []string) textStats {
 	s := textStats{jsonBytes: 2 * (len(lines) - 1)}
 	for _, l := range lines {
-		if !utf8.ValidString(l) {
+		valid, n := measureLine(l)
+		if !valid {
 			s.invalid++
 		}
-		s.jsonBytes += jsonEscapedLen(l)
+		s.jsonBytes += n
 	}
 	return s
 }
 
+// measureLine は、s が正しい UTF-8 かどうかと、[jsonEscapedLen] の値を、s を 1 回なめて返す。
+// 編集のたびに触った行を数え直すので、検査と数えを別々になめると、1 行がとても長いバッファで 1 キーごとの手間が倍になる（#385 のレビュー）。
+func measureLine(s string) (valid bool, n int) {
+	valid, n = true, len(s)
+	i := 0
+	for {
+		// ASCII の並びは、表を引くだけの短いループで数える（ほとんどのテキストはここで済む）。
+		for ; i < len(s) && s[i] < utf8.RuneSelf; i++ {
+			n += int(jsonExtra[s[i]])
+		}
+		if i >= len(s) {
+			return valid, n
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && size == 1:
+			// 不正なバイトは 1 バイトに数える。
+			valid = false
+		case r == 0x2028 || r == 0x2029:
+			// U+2028 と U+2029（3 バイト）は、16 進で逃がした 6 バイトになる。
+			n += 3
+		}
+		i += size
+	}
+}
+
 // jsonExtra は、ASCII の各バイトが encoding/json の文字列で増やすバイト数である。
 // 引用符、逆斜線、\b、\f、\n、\r、\t は 2 バイトに、ほかの制御文字と、HTML のために逃がす <、>、& は、16 進の逃がし方（逆斜線、u、16 進の 4 桁）の 6 バイトになる。
-var jsonExtra = func() (t [utf8.RuneSelf]int) {
-	for c := range t {
+// 0x80 以上の添字は使わない（0 のまま）。256 個にしたのは、バイトで引くときの範囲の検査を省くためである。
+var jsonExtra = func() (t [256]uint8) {
+	for c := range utf8.RuneSelf {
 		switch {
 		case c == '"' || c == '\\' || c == '\b' || c == '\f' || c == '\n' || c == '\r' || c == '\t':
 			t[c] = 1
@@ -155,18 +183,7 @@ var jsonExtra = func() (t [utf8.RuneSelf]int) {
 // jsonEscapedLen は、s を encoding/json（json.Marshal）で JSON の文字列にしたときの、前後の引用符を除いたバイト数を返す。
 // s が正しい UTF-8 なら json.Marshal の結果と一致する。不正なバイトは 1 バイトに数える（json.Marshal では U+FFFD を 16 進で逃がした 6 バイトになる）。
 func jsonEscapedLen(s string) int {
-	n := len(s)
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c < utf8.RuneSelf:
-			n += jsonExtra[c]
-		case c == 0xe2 && i+2 < len(s) && s[i+1] == 0x80 && (s[i+2] == 0xa8 || s[i+2] == 0xa9):
-			// U+2028 と U+2029（3 バイト）は、16 進で逃がした 6 バイトになる。
-			n += 3
-			i += 2
-		}
-	}
+	_, n := measureLine(s)
 	return n
 }
 
@@ -283,7 +300,7 @@ func (h *Host) ChangeBuffer(id ext.BufferID, c buffer.Change) error {
 	}
 	// 失敗しても applyEditsCounting は内容を戻すが、配列を取り替えていることがあるので、戻り値を常に写しにする。
 	wasWithheld := d.withheld()
-	lines, delta, err := applyEditsCounting(d.lines, edits)
+	lines, delta, err := applyEditsCounting(d.lines, edits, d.invalid)
 	d.lines = lines
 	if err != nil {
 		return fmt.Errorf("%w: buffer %d: %w", ErrBufferState, id, err)
@@ -494,7 +511,8 @@ func toExtEdit(e buffer.Edit) ext.Edit {
 // applyEdits は、行の配列 lines に、逐次の数え方の編集の列を先頭から順に適用した結果を返す。
 // 誤りの扱いと lines の配列の扱いは [applyEditsCounting] と同じである。
 func applyEdits(lines []string, edits []ext.Edit) ([]string, error) {
-	lines, _, err := applyEditsCounting(lines, edits)
+	// 増減は捨てるので、不正な UTF-8 の行の数はどの値でもよい。
+	lines, _, err := applyEditsCounting(lines, edits, 0)
 	return lines, err
 }
 
@@ -503,11 +521,13 @@ func applyEdits(lines []string, edits []ext.Edit) ([]string, error) {
 // lines の配列をその場で書き換える（返す値は lines と同じ配列を指すことがある）。
 // 編集ごとに、触る行だけを置き換えるので、手間は触る行の数と、行の数が変わるときの後ろの行の移動に比例する。
 // 増減も、置き換えた行と置き換える前の行だけを調べて数える。
+// invalid は、lines の不正な UTF-8 の行の数である。lines の全体が正しい UTF-8 の間の 1 行の中の編集は、
+// 行の全体を数え直さずに、消す範囲と入れる文字列だけを数える（[inLineDelta]）。
 //
 // 位置が行の外を指すか、終わりが始まりより前にあれば、それまでの編集を戻して誤りを返す。
 // このとき lines の内容は呼んだ前と同じで、増減は 0 である。
 // UTF-8 の文字の途中かどうかは検査しない（写しに送る変更は、本体のバッファが検査済みである）。
-func applyEditsCounting(lines []string, edits []ext.Edit) ([]string, textStats, error) {
+func applyEditsCounting(lines []string, edits []ext.Edit, invalid int) ([]string, textStats, error) {
 	type undo struct {
 		at, n int
 		old   []string
@@ -533,11 +553,37 @@ func applyEditsCounting(lines []string, edits []ext.Edit) ([]string, textStats, 
 		joined := lines[s.Line][:s.Byte] + e.Text + lines[end.Line][end.Byte:]
 		repl := strings.Split(joined, "\n")
 		old := slices.Clone(lines[s.Line : end.Line+1])
-		delta = delta.add(measure(repl)).sub(measure(old))
+		if d, ok := inLineDelta(lines[s.Line], s.Byte, end.Byte, e.Text, invalid+delta.invalid == 0 && s.Line == end.Line); ok {
+			delta = delta.add(d)
+		} else {
+			delta = delta.add(measure(repl)).sub(measure(old))
+		}
 		undos = append(undos, undo{at: s.Line, n: len(repl), old: old})
 		lines = slices.Replace(lines, s.Line, end.Line+1, repl...)
 	}
 	return lines, delta, nil
+}
+
+// inLineDelta は、正しい UTF-8 の行 line の from から to までを text に置き換える 1 行の中の編集の、[textStats] の増減を、
+// 行の全体をなめずに、消す範囲と text だけを数えて返す（#385 のレビュー。1 行がとても長いバッファで、1 キーごとに行の全体を数え直さない）。
+// 使えるのは、ok が true のとき（applies が true で、text が改行を含まず正しい UTF-8 で、from と to が文字の境目のとき）だけである。
+// 正しい UTF-8 の行を文字の境目で切って、正しい UTF-8 の text をはさんでも正しいままで、
+// JSON のバイト数は文字ごとに決まる（U+2028 と U+2029 も 1 文字）ので、切った部分の和から差し引ける。
+// applies には、写しの全体が正しい UTF-8 であること（行ごとの正しさを持たないので、全体で判断する）と、1 行の中の編集であることを渡す。
+func inLineDelta(line string, from, to int, text string, applies bool) (textStats, bool) {
+	if !applies || strings.Contains(text, "\n") || !runeBoundary(line, from) || !runeBoundary(line, to) {
+		return textStats{}, false
+	}
+	valid, n := measureLine(text)
+	if !valid {
+		return textStats{}, false
+	}
+	return textStats{jsonBytes: n - jsonEscapedLen(line[from:to])}, true
+}
+
+// runeBoundary は、s の i バイト目が文字の境目（先頭、末尾、文字の先頭のバイト）かを返す。
+func runeBoundary(s string, i int) bool {
+	return i == len(s) || utf8.RuneStart(s[i])
 }
 
 func validPos(lines []string, p ext.Position) bool {

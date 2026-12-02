@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
@@ -256,7 +257,15 @@ func TestTextStatsRandomEdits(t *testing.T) {
 		l := rng.IntN(b.LineCount())
 		return buffer.Position{Line: l, Byte: rng.IntN(len(b.Line(l)) + 1)}
 	}
-	for step := range 300 {
+	// 不正なバイトの文字列（texts の最後の 2 つ）はまれにし、写しの全体が正しい UTF-8 の間の 1 行の中の編集（inLineDelta）を多く通す。
+	pickText := func() string {
+		if rng.IntN(10) == 0 {
+			return texts[len(texts)-2+rng.IntN(2)]
+		}
+		return texts[rng.IntN(len(texts)-2)]
+	}
+	validSteps := 0
+	for step := range 2000 {
 		var c buffer.Change
 		if rng.IntN(5) == 0 && b.CanUndo() {
 			var ok bool
@@ -264,12 +273,21 @@ func TestTextStatsRandomEdits(t *testing.T) {
 				t.Fatal("Undo failed")
 			}
 		} else {
-			s, e := randPos(), randPos()
-			if e.Line < s.Line || (e.Line == s.Line && e.Byte < s.Byte) {
-				s, e = e, s
+			var edits []buffer.Edit
+			for range 1 + rng.IntN(3) {
+				s, e := randPos(), randPos()
+				if rng.IntN(2) == 0 {
+					// 半分は 1 行の中の編集にする。
+					e = buffer.Position{Line: s.Line, Byte: rng.IntN(len(b.Line(s.Line)) + 1)}
+				}
+				if e.Line < s.Line || (e.Line == s.Line && e.Byte < s.Byte) {
+					s, e = e, s
+				}
+				edits = append(edits, buffer.Edit{Range: buffer.Range{Start: s, End: e}, Text: pickText()})
 			}
 			var err error
-			if c, err = b.Apply(buffer.Transaction{BaseVersion: b.Version(), Edits: []buffer.Edit{{Range: buffer.Range{Start: s, End: e}, Text: texts[rng.IntN(len(texts))]}}}); err != nil {
+			// 位置が文字の途中を指すなどで本体が受け付けない編集は飛ばす。2 つ目以降の位置は前のテキストで選ぶので、外れることもある。
+			if c, err = b.Apply(buffer.Transaction{BaseVersion: b.Version(), Edits: edits}); err != nil {
 				continue
 			}
 		}
@@ -286,5 +304,19 @@ func TestTextStatsRandomEdits(t *testing.T) {
 		if want.jsonBytes != jsonEscapedLen(b.Text()) {
 			t.Fatalf("step %d: jsonBytes = %d, want %d", step, want.jsonBytes, jsonEscapedLen(b.Text()))
 		}
+		if text := b.Text(); utf8.ValidString(text) {
+			// 正しい UTF-8 の間は、json.Marshal の実物と比べる。
+			validSteps++
+			raw, err := json.Marshal(text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.jsonBytes != len(raw)-2 {
+				t.Fatalf("step %d: jsonBytes = %d, json.Marshal = %d", step, got.jsonBytes, len(raw)-2)
+			}
+		}
+	}
+	if validSteps < 200 {
+		t.Fatalf("正しい UTF-8 の段階が %d しかない。inLineDelta を十分に通していない", validSteps)
 	}
 }
