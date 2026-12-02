@@ -352,15 +352,13 @@ func (e *Editor) editorState() ext.EditorStateResult {
 // req: FR-109
 func (e *Editor) editorOpenRequest(ev *exthost.EditorOpenRequest) {
 	p := ev.Params
-	// 新しく作ったバッファかは、開く前の番号の続きかで見る（実体が同じファイルのバッファへ移ったときを、stat を増やさずに見分ける。findFile）。
-	fresh := p.Buffer == nil && !p.Focus && p.Path != ""
-	next := e.nextID
+	fresh := p.Buffer == nil && !p.Focus && p.Path != "" && e.findPath(e.absPath(p.Path)) == nil
 	bs, moved, err := e.editorOpen(p)
 	if err != nil {
 		_ = ev.ReplyError(err)
 		return
 	}
-	if fresh && bs.id >= next && bs.owner == nil {
+	if fresh && bs.owner == nil {
 		bs.offscreen = true
 	}
 	e.focusAfterPane(ev.Extension, p.Focus && bs.owner == e.view)

@@ -291,24 +291,11 @@ func (e *Editor) openClientFiles(stdin *string, files []string, readOnly bool, l
 	}
 	for _, f := range files {
 		abs := e.absPath(f)
-		// 実体が同じファイルのバッファも探す（findFile）。stat は、読み込みの前に元から得る 1 回だけにする（openStamped）。
-		o := e.findPath(abs)
-		var st fileStamp
-		if o == nil {
-			st, _ = statFile(abs)
-			o = e.findStamp(st)
-		}
-		if o != nil && o.owner != nil && o.owner != e.view {
+		if o := e.findPath(abs); o != nil && o.owner != nil && o.owner != e.view {
 			e.message = infoMessage(fmt.Sprintf("%s は client %d のタブなので、このタブには開きません", e.bufferName(o), o.owner.info.ID))
 			continue
 		}
-		var bs *bufferState
-		var err error
-		if o != nil {
-			bs, err = e.openFile(f, true)
-		} else {
-			bs, err = e.openStamped(f, abs, st, true)
-		}
+		bs, err := e.openFile(f, true)
 		if err != nil {
 			return fmt.Errorf("%s を開けない: %w", f, err)
 		}
@@ -353,13 +340,13 @@ func startLine(bs *bufferState, line int) {
 // 呼び出し側は Remote でない client と同じく繋ぐ（Vim の --remote が、server が無いときに手元で編集するのと同じ。
 // ポップアップの中の git commit のメッセージのように、下の client が開いていないファイルは、ポップアップの中で編集し、終わるまで呼び出し側を待たせる）。
 //
-// ファイルの比べ方は FR-64 と同じく実体が同じファイルか（findFile。symlink のディレクトリから起動した client と、
-// symlink をたどったパスを渡す lazygit の組でも移る）である。
+// ファイルは、パスの文字列か、symlink をたどった先の絶対パスの文字列で比べる（findResolved。symlink のディレクトリから起動した client と、
+// symlink をたどったパスを渡す lazygit の組でも移る）。
 //
 // 見せ方は、待つだけの client（FR-83）が開いたファイルと同じく、その client が入力の途中でも、カーソルのあるタブをそのファイルにし
-// （+{行番号} があればその行へ）、元のタブと開いたファイルのどちらもノーマルモードにする（enter。Vim 9.1 の --remote-wait-silent と同じ）。
-// ただし、問いを出している（server に 1 つの確認の問いと、その client の選択肢の問い）か、その client が端末を外部のコマンドへ渡している
-// （:! の実行中で、取り戻していない）なら、移れないので、その理由の誤りを返す（true と誤り）。このときはポップアップを閉じず、
+// （+{行番号} があればその行へ）、元のタブと開いたファイルの入力の途中の状態を本体の既定の <Esc> で捨てる（escapeInput）。
+// ただし、問いを出している（server に 1 つの確認の問いと、その client の選択肢の問い）か、その client がキーの処理を止めて待っている
+// （handOverBlocked）なら、移れないので、その理由の誤りを返す（true と誤り）。このときはポップアップを閉じず、
 // 呼び出し側は理由を付けて -remote の client を終わらせる（ポップアップの中に理由が出る）。
 //
 // 移ったら、info のペインの上の :terminal.popup のポップアップを閉じ（Config.CloseRunPopup。開いていなければ何もしない）、
@@ -376,7 +363,7 @@ func (e *Editor) handOver(info ClientInfo) (bool, error) {
 		if !filepath.IsAbs(f) {
 			f = filepath.Join(info.WorkDir, f) // client は絶対パスで送る。念のため client の作業ディレクトリで解く
 		}
-		bs := e.findFile(filepath.Clean(f))
+		bs := e.findResolved(filepath.Clean(f))
 		if bs == nil || bs.owner == nil {
 			return false, nil
 		}
@@ -454,12 +441,15 @@ func (e *Editor) handOverBlocked() string {
 // ビジュアルモードの中のキーの列などの入れ子を抜けるのに十分な数にした。
 const escapeInputMax = 4
 
-// escapeInput は、操作中の client（e.op。読み込んでいるもの）のカーソルのあるタブの入力の途中の状態を、利用者が <Esc> を打ったのと同じく捨てる
-// （FR-342、FR-83。外から開かれたファイルへ移るとき）。キーマップの展開の途中のキーの列は、展開せずに捨てる。
-// フォーカスのあるポップアップ（ファインダーなど）は閉じる。その後、ノーマルモードでキーの列の途中でなくなる（打ちかけのオペレーター、回数、
-// レジスターの指定、コマンドラインと検索の入力、補完のポップアップ、hit-enter の問い、レジスターの一覧の窓が無くなる）まで、
-// <Esc> をその client のキーとして処理する（handleKey。マクロの記録中なら <Esc> も記録に入る）。
-// インサートモードからは <Esc> と同じくカーソルを 1 文字左へ戻す。
+// escapeInput は、読み込んでいる client のカーソルのあるタブの入力の途中の状態を、本体の既定の <Esc> で捨てる
+// （FR-342、FR-83。外から開かれたファイルへ移るとき）。
+// 利用者の keymap は通さない（insert の <Esc> に <Esc>:w<CR> を割り当てていても、利用者が押していない :w を動かさない。PR #505 の 2 回目の再レビュー）。
+// keymap の並びの途中のキー（jk の j）は、展開も時間切れの確定もせずに捨てる。
+// フォーカスのあるポップアップ（ファインダーなど）とレジスターの一覧の窓を閉じ、hit-enter のメッセージを消す。
+// その後、ノーマルモードでキーの列の途中でなくなる（打ちかけのオペレーター、回数、レジスターの指定、コマンドラインと検索の入力、
+// インサートモードの補完が無くなる）まで、<Esc> を command.State へ直に渡す（feedKey）。インサートモードからは <Esc> と同じくカーソルを 1 文字左へ戻す。
+// マクロの記録中なら <Esc> も記録に入る。マクロの再生は記録したキーを keymap を通さずに State へ渡す（remap.go）ので、
+// 再生でも利用者の keymap は動かず、記録は実際の編集（既定の <Esc>）と同じになる。
 func (e *Editor) escapeInput() {
 	if e.handOverBlocked() != "" {
 		// 問いへの答えと、止めているキーの処理に <Esc> を入れない。
@@ -469,12 +459,15 @@ func (e *Editor) escapeInput() {
 	if e.float != nil && e.float.focused {
 		e.closeFloat(true)
 	}
+	e.dismissFloat(editcmd.Esc)
+	e.regList = nil
+	e.message = noMessage
 	for range escapeInputMax {
 		st := e.cur.state
-		if st.Mode() == command.ModeNormal && !st.Pending() && e.regList == nil && !e.hitEnter() {
+		if st.Mode() == command.ModeNormal && !st.Pending() {
 			return
 		}
-		e.handleKey(editcmd.Esc)
+		e.feedKey(editcmd.Esc)
 	}
 }
 

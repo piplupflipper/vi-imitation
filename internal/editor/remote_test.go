@@ -346,19 +346,94 @@ func TestWaitEscapesInput(t *testing.T) {
 	}
 }
 
-// 実体が同じファイルのバッファは、読み込んだときに覚えた識別（dev と inode）と比べ、ほかのバッファのパスを stat し直さない
-// （PR #505 の再レビューの必須 2）。読み込んだ後に名前を変えたファイルを開くと、元のバッファへ移る（stat し直すと、元のパスが無いので見つからない）。
+// -remote（FR-342）は、symlink をたどった先のパスの文字列で比べる。下の client が symlink のディレクトリの下のパスで開いたファイルを、
+// たどった先のパス（lazygit が渡す形）で開かせると、そのタブへ移る（PR #505 のレビューの必須 2）。
+// inode では比べないので、置き換えられたファイルの inode を使い回した別のファイルと、ハードリンクは、同じファイルとして扱わず、
+// ふつうに開く経路（:e）も -remote も、main と同じく別のバッファで開く（PR #505 の 2 回目の再レビュー）。
 //
-// req: FR-64
-func TestFindFileUsesRememberedIdentity(t *testing.T) {
+// req: FR-342
+func TestRemoteResolvedPath(t *testing.T) {
 	h, dir := remoteHarness(t)
-	if err := os.Rename(filepath.Join(dir, "b.txt"), filepath.Join(dir, "moved.txt")); err != nil {
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
 		t.Fatal(err)
 	}
-	h.keys(":e moved.txt<CR>")
+	// 下の client は symlink のディレクトリの下のパスで c.txt を開く。
+	h.keys(":e " + filepath.Join(link, "c.txt") + "<CR>:e a.txt<CR>")
 	h.settle()
-	if got := h.curName(1); got != "b.txt" {
-		t.Errorf(":e moved.txt の後のタブ = %s, want b.txt（同じ inode）", got)
+	if err := h.remoteTo(dir, 2, "c.txt"); !errors.Is(err, ErrHandedOver) {
+		t.Fatalf("たどった先のパスの Attach = %v, want ErrHandedOver", err)
+	}
+	if got := h.curName(1); got != "c.txt" {
+		t.Errorf("たどった先のパスの後の client 1 のタブ = %s, want c.txt", got)
+	}
+
+	// ハードリンクは別のファイル: :e は新しいバッファで開き、-remote は渡さずに繋ぐ。
+	if err := os.Link(filepath.Join(dir, "b.txt"), filepath.Join(dir, "hard.txt")); err != nil {
+		t.Fatal(err)
+	}
+	nbufs := func() int {
+		var n int
+		h.e.do(func() { n = len(h.e.bufs) })
+		return n
+	}
+	before := nbufs()
+	if err := h.remoteTo(dir, 0, "hard.txt"); err != nil {
+		t.Fatalf("ハードリンクの Attach = %v, want 繋ぐ", err)
+	}
+	h.settle()
+	if n := nbufs(); n != before+1 {
+		t.Errorf("ハードリンクの -remote の後のバッファの数 = %d, want %d（別のバッファ）", n, before+1)
+	}
+
+	// 未保存のバッファのファイルを外で置き換えた（新しいファイルを書いて rename）後に作ったファイルは、
+	// 古い inode を使い回しても、そのファイルとして開く。
+	h.keys(":e a.txt<CR>Aedit<Esc>")
+	h.settle()
+	tmp := filepath.Join(dir, "t")
+	if err := os.WriteFile(tmp, []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, "a.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "n1.txt"), []byte("NEW\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.keys(":e n1.txt<CR>")
+	h.settle()
+	if got := h.curName(1); got != "n1.txt" {
+		t.Errorf(":e n1.txt の後のタブ = %s, want n1.txt", got)
+	}
+	if got := h.bufferText("n1.txt"); got != "NEW" {
+		t.Errorf("n1.txt = %q, want NEW", got)
+	}
+}
+
+// 移るときの入力の捨て方は、利用者の keymap を通さない（PR #505 の 2 回目の再レビュー）。insert の <Esc> に <Esc>:w<CR> を割り当てていても、
+// 打ちかけの中身を書き出さない。jk の j のような keymap の並びの途中のキーは捨てる（使い方に書いた）。
+//
+// req: FR-342
+func TestRemoteHandOverIgnoresKeymap(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "one\ntwo\n"})
+	h := start(t, Config{
+		WorkDir: dir, CloseRunPopup: func(string) error { return nil },
+		Keymap: map[string]map[string]string{"insert": {"<Esc>": "<Esc>:w<CR>"}},
+	}, "a.txt")
+	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.keys("AXY")
+	h.settle()
+	if err := h.remoteTo(dir, 2, "a.txt"); !errors.Is(err, ErrHandedOver) {
+		t.Fatalf("Attach = %v, want ErrHandedOver", err)
+	}
+	if m, pending := h.modeOf("a.txt"); m != command.ModeNormal || pending {
+		t.Errorf("移った後のモード = %v、途中 = %v, want ノーマルモード", m, pending)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "a.txt")); err != nil || string(b) != "one\ntwo\n" {
+		t.Errorf("ディスクの a.txt = %q, %v, want 書き出さない", b, err)
+	}
+	if got := h.bufferText("a.txt"); got != "oneXY\ntwo" {
+		t.Errorf("a.txt のバッファ = %q", got)
 	}
 }
 
@@ -380,42 +455,5 @@ func TestStartLineAttachAndWait(t *testing.T) {
 	defer cancel()
 	if got := h.cursorOf("c.txt"); got != (buffer.Position{Line: 2, Byte: 1}) {
 		t.Errorf("c.txt のカーソル = %+v, want 3 行目の最初の空白でない文字", got)
-	}
-}
-
-// 1 つのファイルは 1 つのバッファで開く（FR-64）。symlink（ファイルの symlink と、symlink のディレクトリの下のパス）で開いても、
-// 実体が同じファイルのバッファへ移り、2 つ目のバッファを作らない（Vim 9.1 と同じ）。別の client のタブなら、起動の引数でも開かずに飛ばす。
-//
-// req: FR-64
-func TestSymlinkSameBuffer(t *testing.T) {
-	dir := writeFiles(t, map[string]string{"a.txt": "a\n", "b.txt": "b\n"})
-	if err := os.Symlink("a.txt", filepath.Join(dir, "link.txt")); err != nil {
-		t.Fatal(err)
-	}
-	linkDir := filepath.Join(t.TempDir(), "d")
-	if err := os.Symlink(dir, linkDir); err != nil {
-		t.Fatal(err)
-	}
-	h := start(t, Config{WorkDir: dir}, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1} })
-	nbufs := func() int {
-		var n int
-		h.e.do(func() { n = len(h.e.bufs) })
-		return n
-	}
-	h.keys(":e b.txt<CR>:e link.txt<CR>")
-	h.settle()
-	if got, n := h.curName(1), nbufs(); got != "a.txt" || n != 2 {
-		t.Errorf(":e link.txt の後のタブ = %s、バッファの数 = %d, want a.txt と 2", got, n)
-	}
-	h.keys(":e " + filepath.Join(linkDir, "b.txt") + "<CR>")
-	h.settle()
-	if got, n := h.curName(1), nbufs(); got != "b.txt" || n != 2 {
-		t.Errorf("symlink のディレクトリの下の :e の後のタブ = %s、バッファの数 = %d, want b.txt と 2", got, n)
-	}
-	h.attach(ClientInfo{ID: 2, WorkDir: dir, Files: []string{filepath.Join(dir, "link.txt"), filepath.Join(linkDir, "b.txt")}})
-	h.settle()
-	if n := nbufs(); n != 3 {
-		t.Errorf("別の client の起動の引数の後のバッファの数 = %d, want 3（2 つとも飛ばして空のタブ）", n)
 	}
 }

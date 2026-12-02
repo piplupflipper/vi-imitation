@@ -625,6 +625,10 @@ type bufferState struct {
 	// disk は、バッファとファイルの内容が最後に一致した時点（読み込み、書き出し、読み直し）のファイルの状態である。
 	// :w の前に、外で変わっていないかをこれと比べる（Vim の b_mtime_read に当たる）。
 	disk fileStamp
+	// resolved は、path の symlink をたどった先の絶対パス（たどれなければ path）で、読み込み、書き出し、読み直しの時点に求める（setDisk）。
+	// -remote（FR-342）の受け渡しが、symlink をたどった先のパスを渡す道具（lazygit）と比べるのに使う（handOver）。
+	// 探すたびに求め直さないので、イベントループの上でほかのバッファのファイルシステムを触らない。
+	resolved string
 	// seen は、外での変更を最後に確かめた時点のファイルの状態である。同じ変更を何度も知らせないために使う（Vim の b_mtime に当たる）。
 	seen fileStamp
 	// notice は、定期的な確認で見つけ、まだ問うていない外での変更の問い（W11〜W13 の文）である。空なら無い。
@@ -1245,27 +1249,16 @@ func (e *Editor) absPath(path string) string {
 // 新しい番号を作らずにそのバッファを開いたファイルのものにする（Vim と同じく、:ls に [No Name] を残さない）。
 func (e *Editor) openFile(path string, focus bool) (*bufferState, error) {
 	abs := e.absPath(path)
-	if bs := e.findPath(abs); bs != nil {
-		if focus {
-			e.enter(bs)
+	for _, bs := range e.bufs {
+		if bs.path == abs {
+			if focus {
+				e.enter(bs)
+			}
+			return bs, nil
 		}
-		return bs, nil
 	}
 	// 状態は読む前に得る。読む間に書き換えられても、次の確認で変更として見つかる（読んだ後に得ると、その変更を見逃す）。
 	st, _ := statFile(abs)
-	return e.openStamped(path, abs, st, focus)
-}
-
-// openStamped は、openFile の、パスの文字列が同じバッファが無いと分かった後の続きである。st は、読む前に得た abs の状態である。
-// 実体が同じファイル（symlink、ハードリンク）のバッファがあればそれを使い（FR-64。findFile と同じ比べ方で、読む前に元から得る状態を使い、
-// stat を増やさない）、無ければ読み込んで新しいバッファにする。
-func (e *Editor) openStamped(path, abs string, st fileStamp, focus bool) (*bufferState, error) {
-	if bs := e.findStamp(st); bs != nil {
-		if focus {
-			e.enter(bs)
-		}
-		return bs, nil
-	}
 	// 中身はバイトのまま読み、アンドゥの履歴を読み戻すときに、履歴を書いた時点の中身とハッシュで比べる（FR-165）。
 	data, err := os.ReadFile(abs)
 	var b *buffer.Buffer

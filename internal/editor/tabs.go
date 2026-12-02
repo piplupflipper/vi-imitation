@@ -249,34 +249,22 @@ func (e *Editor) uiTabs() []ui.Tab {
 	return tabs
 }
 
-// findFile は、絶対パス abs のファイルのバッファを返す。パスの文字列が同じバッファが無ければ、実体が同じファイル（symlink の先、
-// symlink のディレクトリの下の同じファイル。os.SameFile）のバッファを返す。無ければ nil を返す。
-// 1 つのファイルを 1 つのバッファで開く（FR-64）ための比べ方で、Vim 9.1 と同じく、symlink を開いても既にあるバッファへ移る
-// （2026-12-02 に Vim 9.1 で、a.txt を開いた後の :e link.txt（a.txt への symlink）と、vim a.txt link.txt が、
-// どちらも a.txt のバッファ 1 つになることを確かめた）。abs が無いファイルなら、パスの文字列だけで比べる。
-// stat するのは abs の 1 回だけで、ほかのバッファは、読み込みと書き出しの時点に覚えた実体の識別（fileStamp の dev と ino）と比べる
-// （応答の止まったネットワークのファイルシステムの上のバッファがあっても、関係の無いファイルを開くたびに止まらない。PR #505 の再レビュー）。
-// 読み込んだ後に外で置き換えられた（別の inode になった）ファイルは、次に読み直すまで古い識別で比べる。
+// findResolved は、-remote（FR-342）の受け渡しのために、絶対パス abs のファイルのバッファを返す。無ければ nil を返す。
+// パスの文字列が同じバッファが無ければ、abs とバッファのパスを、どちらも symlink をたどった先の絶対パスの文字列で比べる
+// （下のエディタを symlink のディレクトリから起動し、lazygit がたどった先のパスを渡したときも、同じファイルのタブへ移る。PR #505 のレビュー）。
+// abs をたどるのは 1 回だけで、バッファの側は、読み込みと書き出しの時点に求めて覚えたもの（bufferState.resolved）を使う
+// （イベントループの上で、開いているバッファの数だけファイルシステムを触らない）。たどれないパスは元のパスの文字列で比べる。
+// inode では比べないので、ハードリンクは別のファイルとして扱い、置き換えられたファイルの inode を使い回した別のファイルとも取り違えない
+// （PR #505 の 2 回目の再レビュー）。ふつうにファイルを開く経路（openFile など）は、今までどおりパスの文字列だけで比べる（findPath）。
 //
-// req: FR-64
-func (e *Editor) findFile(abs string) *bufferState {
+// req: FR-342
+func (e *Editor) findResolved(abs string) *bufferState {
 	if bs := e.findPath(abs); bs != nil {
 		return bs
 	}
-	st, err := statFile(abs)
-	if err != nil {
-		return nil
-	}
-	return e.findStamp(st)
-}
-
-// findStamp は、実体の識別が st と同じファイルのバッファを返す。無いか、st のファイルが無ければ nil を返す。stat はしない。
-func (e *Editor) findStamp(st fileStamp) *bufferState {
-	if !st.exists {
-		return nil
-	}
+	r := resolvePath(abs)
 	for _, bs := range e.bufs {
-		if bs.path != "" && bs.disk.sameFile(st) {
+		if bs.path != "" && bs.resolved == r {
 			return bs
 		}
 	}

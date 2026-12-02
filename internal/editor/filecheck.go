@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"syscall"
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
@@ -31,15 +30,6 @@ type fileStamp struct {
 	exists bool
 	mtime  time.Time
 	size   int64
-	// dev と ino は、ファイルの実体の識別（デバイスと inode の番号）である。exists のときだけ意味を持つ。
-	// 実体が同じファイルのバッファを探す（findFile。FR-64）ときに、ほかのバッファのパスを stat し直さずに比べるために覚える。
-	// 外での変更の判定（differs）には使わない。
-	dev, ino uint64
-}
-
-// sameFile は、s と o が同じ実体のファイル（どちらもある）の状態かを返す。
-func (s fileStamp) sameFile(o fileStamp) bool {
-	return s.exists && o.exists && s.ino != 0 && s.dev == o.dev && s.ino == o.ino
 }
 
 // statFile は、path のファイルの状態を返す。ファイルが無ければ exists が false の値を返し、誤りにしない。
@@ -51,11 +41,7 @@ func statFile(path string) (fileStamp, error) {
 	if err != nil {
 		return fileStamp{}, err
 	}
-	st := fileStamp{exists: true, mtime: fi.ModTime(), size: fi.Size()}
-	if sys, ok := fi.Sys().(*syscall.Stat_t); ok {
-		st.dev, st.ino = uint64(sys.Dev), sys.Ino //nolint:unconvert // Dev の型は OS とアーキテクチャで違う
-	}
-	return st, nil
+	return fileStamp{exists: true, mtime: fi.ModTime(), size: fi.Size()}, nil
 }
 
 // differs は、s と o が違う状態かを返す。
@@ -65,9 +51,23 @@ func (s fileStamp) differs(o fileStamp) bool {
 
 // setDisk は、バッファとファイルの内容が一致した時点（読み込み、書き出し、読み直し）のファイルの状態を記録する。
 // 記録していた外での変更の問い（notice）は、もう当たらないので消す。
+// 同じ時点で、バッファのパスの symlink をたどった先のパス（resolved）も求め直して覚える（-remote の受け渡しが比べる。handOver。FR-342）。
 func (bs *bufferState) setDisk(st fileStamp) {
 	bs.disk, bs.seen = st, st
 	bs.notice = ""
+	bs.resolved = resolvePath(bs.path)
+}
+
+// resolvePath は、絶対パス path の symlink をたどった先の絶対パスを返す（filepath.EvalSymlinks）。
+// たどれない（ファイルが無い、権限が無い）か path が空なら、path をそのまま返す。
+func resolvePath(path string) string {
+	if path == "" {
+		return ""
+	}
+	if r, err := filepath.EvalSymlinks(path); err == nil {
+		return r
+	}
+	return path
 }
 
 // prompt は、本体が出す問い（:w の上書きの確認、W11〜W13）である。問いの間は、Ex の確認の問い（Editor.confirm）と同じく、
