@@ -41,6 +41,8 @@ type virtItem struct {
 	placement VirtualPlacement
 	order     int // 拡張機能の一覧の中の位置
 	pieces    []virtPiece
+	offset    int  // overlay を描き始める列のずれ（VirtualText.Offset）
+	combine   bool // 下のセルの属性に重ねるか（VirtualText.Combine）
 }
 
 // lineVirtual は、1 行の仮想テキストを描く形である。
@@ -64,6 +66,9 @@ type virtGroup struct {
 	byte   int
 	order  int
 	pieces []virtPiece
+	// offset は、overlay を描き始める列を位置の文字の最初のセルから右へずらす列数（eol では 0）、combine は下のセルの属性に重ねるかである。
+	offset  int
+	combine bool
 }
 
 // NewVirtualLayer は、1 つの拡張機能の仮想テキストの一覧 vts を行ごとに分ける。lines は描くテキストの行数で、その外の行の仮想テキストは捨てる。
@@ -80,7 +85,10 @@ func NewVirtualLayer(vts []VirtualText, lines int) *VirtualLayer {
 		if n < 0 || n >= lines {
 			continue
 		}
-		it := virtItem{byte: max(vt.Position.Byte, 0), placement: vt.Placement, order: i}
+		it := virtItem{byte: max(vt.Position.Byte, 0), placement: vt.Placement, order: i, combine: vt.Combine}
+		if vt.Placement == VirtualOverlay {
+			it.offset = max(vt.Offset, 0)
+		}
 		for _, c := range vt.Chunks {
 			t := virtualTextOf(c.Text)
 			if t == "" {
@@ -174,9 +182,9 @@ func buildLine(items []virtItem, rank int) *lineVirtual {
 				lv.inline = append(lv.inline, p)
 			}
 		case VirtualEOL:
-			lv.eol = append(lv.eol, virtGroup{byte: it.byte, order: order, pieces: it.pieces})
+			lv.eol = append(lv.eol, virtGroup{byte: it.byte, order: order, pieces: it.pieces, combine: it.combine})
 		case VirtualOverlay:
-			lv.overlay = append(lv.overlay, virtGroup{byte: it.byte, order: order, pieces: it.pieces})
+			lv.overlay = append(lv.overlay, virtGroup{byte: it.byte, order: order, pieces: it.pieces, offset: it.offset, combine: it.combine})
 		}
 	}
 	return lv

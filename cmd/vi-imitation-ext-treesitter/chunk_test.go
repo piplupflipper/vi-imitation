@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -67,7 +68,7 @@ func drawChunk(t *testing.T, src string, overlays []ext.VirtualText, tab int) []
 			t.Fatalf("overlay = %+v", v)
 		}
 		row := v.Position.Line
-		col := cols[row][v.Position.Byte]
+		col := cols[row][v.Position.Byte] + v.Offset
 		for _, r := range v.Chunks[0].Text {
 			for len(cells[row]) <= col {
 				cells[row] = append(cells[row], " ")
@@ -152,10 +153,13 @@ func TestChunkAtGo(t *testing.T) {
 			if !ok || shape.style != chunkStyle {
 				t.Fatalf("chunkAt = %+v, %v", shape, ok)
 			}
-			got := drawChunk(t, tt.src, chunkOverlays(shape.cells, shape.style), tt.opt.tab)[tt.from:]
-			got = got[:len(tt.want)]
-			if !slices.Equal(got, tt.want) {
-				t.Errorf("画面 =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			// 0.29.0 からの本体へはずらす列（Offset）で、古い本体へは前に置く空白で列を合わせる。どちらも同じ画面になる。
+			for _, legacy := range []bool{false, true} {
+				got := drawChunk(t, tt.src, chunkOverlays(shape.cells, shape.style, legacy), tt.opt.tab)[tt.from:]
+				got = got[:len(tt.want)]
+				if !slices.Equal(got, tt.want) {
+					t.Errorf("legacy %v: 画面 =\n%s\nwant\n%s", legacy, strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+				}
 			}
 		})
 	}
@@ -180,12 +184,38 @@ func TestChunkAtOrder(t *testing.T) {
 	if got, want := strings.Join(order, ""), "─══╔║║║╚══▶"; got != want {
 		t.Errorf("描く順 = %q, want %q", got, want)
 	}
-	if got := drawChunk(t, chunkSource, chunkOverlays(shape.cells, shape.style), 4)[3]; got != "╔══─if a > 0 {" {
+	if got := drawChunk(t, chunkSource, chunkOverlays(shape.cells, shape.style, false), 4)[3]; got != "╔══─if a > 0 {" {
 		t.Errorf("始まりの行 = %q", got)
 	}
 	// 描く動きの途中（始まりの行の右の 2 つ）は、その 2 列だけを重ねる。
-	if got := drawChunk(t, chunkSource, chunkOverlays(shape.cells[:2], shape.style), 4)[3]; got != "  ═─if a > 0 {" {
+	if got := drawChunk(t, chunkSource, chunkOverlays(shape.cells[:2], shape.style, false), 4)[3]; got != "  ═─if a > 0 {" {
 		t.Errorf("描く途中の始まりの行 = %q", got)
+	}
+	// タブ文字の幅 8、字下げの幅 4 では罫線の列が 4 になる。空の行の縦線は、前に空白を置かず、行末の位置から 4 列ずらして、
+	// 下のセルの色に重ねて描かせる（行末の記号と選択の色を覆わない。PR #396 のレビューの推奨 1）。古い本体へは空白を前に置く。
+	wide, _ := d.chunkAt(ext.Position{Line: 4, Byte: 2}, allRows, indentOptions{tab: 8, shift: 4}, owner, true)
+	for _, tc := range []struct {
+		legacy bool
+		want   ext.VirtualText
+	}{
+		{false, ext.VirtualText{
+			Position: ext.Position{Line: 5}, Placement: ext.VirtualTextOverlay, Offset: 4, HLMode: ext.VirtualTextCombine,
+			Chunks: []ext.VirtualTextChunk{{Text: "║", Style: chunkStyle}},
+		}},
+		{true, ext.VirtualText{
+			Position: ext.Position{Line: 5}, Placement: ext.VirtualTextOverlay,
+			Chunks: []ext.VirtualTextChunk{{Text: "    ║", Style: chunkStyle}},
+		}},
+	} {
+		var got []ext.VirtualText
+		for _, v := range chunkOverlays(wide.cells, wide.style, tc.legacy) {
+			if v.Position.Line == 5 {
+				got = append(got, v)
+			}
+		}
+		if len(got) != 1 || !reflect.DeepEqual(got[0], tc.want) {
+			t.Errorf("legacy %v: 空の行の縦線 = %+v, want %+v", tc.legacy, got, tc.want)
+		}
 	}
 	if _, ok := d.chunkAt(ext.Position{Line: 0, Byte: 0}, allRows, indentOptions{tab: 4, shift: 4}, owner, true); ok {
 		t.Error("package の行で罫線がある")
@@ -232,7 +262,7 @@ func TestChunkAtLanguages(t *testing.T) {
 			if !ok {
 				t.Fatal("chunkAt: no chunk")
 			}
-			if got := drawChunk(t, tt.src, chunkOverlays(shape.cells, shape.style), 4); !slices.Equal(got, tt.want) {
+			if got := drawChunk(t, tt.src, chunkOverlays(shape.cells, shape.style, false), 4); !slices.Equal(got, tt.want) {
 				t.Errorf("画面 =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
 			}
 		})
@@ -266,13 +296,20 @@ func TestParseChunk(t *testing.T) {
 
 // chunkHost は、罫線を試すための本体の役の接続である。option/get に tab.width と indent.width を答える。
 type chunkHost struct {
-	conn  *rpc.Conn
-	decs  chan ext.DecorationSetParams
-	virts chan ext.VirtualTextSetParams
+	conn    *rpc.Conn
+	decs    chan ext.DecorationSetParams
+	virts   chan ext.VirtualTextSetParams
+	gutters chan ext.GutterSetParams
 }
 
 // connectChunk は、highlighter の Server を io.Pipe の上で動かし、settings を initialize の設定として渡して、本体の役の接続を返す。
 func connectChunk(t *testing.T, settings string, options map[string]json.RawMessage) *chunkHost {
+	t.Helper()
+	return connectChunkVersion(t, settings, options, ext.APIVersion)
+}
+
+// connectChunkVersion は、initialize の apiVersion を version にした connectChunk である。
+func connectChunkVersion(t *testing.T, settings string, options map[string]json.RawMessage, version string) *chunkHost {
 	t.Helper()
 	h, err := newHighlighter()
 	if err != nil {
@@ -283,7 +320,7 @@ func connectChunk(t *testing.T, settings string, options map[string]json.RawMess
 	served := make(chan error, 1)
 	s := h.server()
 	go func() { served <- s.Serve(context.Background(), extR, extW) }()
-	host := &chunkHost{decs: make(chan ext.DecorationSetParams, 64), virts: make(chan ext.VirtualTextSetParams, 256)}
+	host := &chunkHost{decs: make(chan ext.DecorationSetParams, 64), virts: make(chan ext.VirtualTextSetParams, 256), gutters: make(chan ext.GutterSetParams, 64)}
 	host.conn = rpc.NewConn(hostR, hostW, rpc.HandlerFuncs{
 		Request: func(_ context.Context, req *rpc.Request, reply rpc.Replier) {
 			if req.Method != ext.MethodOptionGet {
@@ -306,6 +343,12 @@ func connectChunk(t *testing.T, settings string, options map[string]json.RawMess
 					t.Errorf("virtualText/set: %v", err)
 				}
 				host.virts <- p
+			case ext.MethodGutterSet:
+				var p ext.GutterSetParams
+				if err := json.Unmarshal(n.Params, &p); err != nil {
+					t.Errorf("gutter/set: %v", err)
+				}
+				host.gutters <- p
 			}
 		},
 	})
@@ -324,7 +367,7 @@ func connectChunk(t *testing.T, settings string, options map[string]json.RawMess
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
 	var init ext.InitializeResult
-	if err := host.conn.Call(ctx, ext.MethodInitialize, ext.InitializeParams{APIVersion: ext.APIVersion, Settings: json.RawMessage(settings)}, &init); err != nil {
+	if err := host.conn.Call(ctx, ext.MethodInitialize, ext.InitializeParams{APIVersion: version, Settings: json.RawMessage(settings)}, &init); err != nil {
 		t.Fatalf("initialize: %v", err)
 	}
 	return host
@@ -560,4 +603,121 @@ func TestServeChunkView(t *testing.T) {
 	small.open(t)
 	small.notify(t, ext.MethodWindowChange, ext.WindowChangeParams{Window: "client/1", Buffer: 1, Version: 1, Bottom: 10, Rows: 20, Columns: 80, Cursor: ext.Position{Line: 4, Byte: 2}, Seq: 1})
 	small.quiet(t, 100*time.Millisecond, "maxFileSize 以上のバッファ")
+}
+
+func (h *chunkHost) gutter(t *testing.T) ext.GutterSetParams {
+	t.Helper()
+	select {
+	case p := <-h.gutters:
+		return p
+	case <-time.After(testTimeout):
+		t.Fatal("gutter/set did not arrive")
+		return ext.GutterSetParams{}
+	}
+}
+
+// quietGutter は、d の間に gutter/set が届かないことを確かめる。
+func (h *chunkHost) quietGutter(t *testing.T, d time.Duration, why string) {
+	t.Helper()
+	select {
+	case p := <-h.gutters:
+		t.Errorf("%s: gutter/set = %+v, want none", why, p)
+	case <-time.After(d):
+	}
+}
+
+// numberRange は、gutter/set の一覧が chunk.linenr の行番号の列の色の範囲 1 つだけなら、その範囲を返す。
+func numberRange(t *testing.T, p ext.GutterSetParams) (int, int) {
+	t.Helper()
+	if len(p.Highlights) != 1 || p.Highlights[0].Number == nil || p.Highlights[0].Number.Style != chunkLineNrStyle || p.Highlights[0].Sign != nil {
+		t.Fatalf("gutter/set = %+v, want one range of %s", p, chunkLineNrStyle)
+	}
+	return p.Highlights[0].StartLine, p.Highlights[0].EndLine
+}
+
+// TestServeChunkLineNumbers は、罫線のまとまりの行の行番号の列の色（gutter/set）が、罫線と違って delay を待たずに届き、
+// 同じまとまりの中の移動では送り直さず、別のまとまりへ移ると送り直し、編集の後は新しいバージョン番号で送り直し、
+// 窓が無くなると消すことを確かめる（hlchunk.nvim の line_num）。
+//
+// req: FR-268
+func TestServeChunkLineNumbers(t *testing.T) {
+	h := connectChunk(t, `{"chunk": {"enable": true, "delay": 300, "duration": 0}}`, tab4)
+	h.open(t)
+	win := ext.WindowChangeParams{Window: "client/1", Buffer: 1, Version: 1, Bottom: 10, Rows: 20, Columns: 80, Cursor: ext.Position{Line: 4, Byte: 2}, Seq: 1}
+	start := time.Now()
+	h.notify(t, ext.MethodWindowChange, win)
+	p := h.gutter(t)
+	if d := time.Since(start); d >= 300*time.Millisecond {
+		t.Errorf("行番号の列の色が届くまで %v, want delay の 300ms より前", d)
+	}
+	if s, e := numberRange(t, p); p.Buffer != 1 || p.Version != 1 || s != 3 || e != 7 {
+		t.Errorf("if の行番号の範囲 = %d〜%d (%+v), want 3〜7", s, e, p)
+	}
+	select {
+	case v := <-h.virts:
+		t.Fatalf("罫線が行番号の列の色と同時に届いた（%+v）。delay を待っていない", v)
+	default:
+	}
+
+	win.Cursor, win.Seq = ext.Position{Line: 6, Byte: 3}, 2
+	h.notify(t, ext.MethodWindowChange, win)
+	h.quietGutter(t, 50*time.Millisecond, "同じまとまりの中の移動")
+
+	win.Cursor, win.Seq = ext.Position{Line: 8, Byte: 1}, 3
+	h.notify(t, ext.MethodWindowChange, win)
+	if s, e := numberRange(t, h.gutter(t)); s != 2 || e != 9 {
+		t.Errorf("関数の本体の行番号の範囲 = %d〜%d, want 2〜9", s, e)
+	}
+
+	// 先頭に 2 行を足すと、解析の後に新しいバージョン番号で送り直す。カーソルは最後の知らせの位置（8 行目）のままなので、
+	// 2 行下がった if（5 行目から 9 行目）の範囲になる。
+	h.notify(t, ext.MethodBufferChange, ext.BufferChangeParams{Buffer: 1, FromVersion: 1, ToVersion: 2, Edits: []ext.Edit{
+		{Range: ext.Range{Start: ext.Position{Line: 0, Byte: 12}, End: ext.Position{Line: 0, Byte: 12}}, Text: "\n\n// c"},
+	}})
+	<-h.decs
+	p = h.gutter(t)
+	if s, e := numberRange(t, p); p.Version != 2 || s != 5 || e != 9 {
+		t.Errorf("編集の後の範囲 = %d〜%d (version %d), want 5〜9 (version 2)", s, e, p.Version)
+	}
+
+	// まとまりの無い位置（package の行）では消す。
+	win.Cursor, win.Seq, win.Version = ext.Position{Line: 0, Byte: 0}, 4, 2
+	h.notify(t, ext.MethodWindowChange, win)
+	if p := h.gutter(t); len(p.Highlights) != 0 {
+		t.Errorf("まとまりの無い位置 = %+v, want an empty list", p)
+	}
+	win.Cursor, win.Seq = ext.Position{Line: 6, Byte: 2}, 5
+	h.notify(t, ext.MethodWindowChange, win)
+	h.gutter(t)
+	h.notify(t, ext.MethodWindowChange, ext.WindowChangeParams{Window: "client/1", Closed: true, Seq: 6})
+	if p := h.gutter(t); len(p.Highlights) != 0 || p.Buffer != 1 {
+		t.Errorf("窓が無くなった後 = %+v, want an empty list", p)
+	}
+
+	off := connectChunk(t, `{"chunk": {"delay": 0, "duration": 0}}`, tab4)
+	off.open(t)
+	off.notify(t, ext.MethodWindowChange, win)
+	off.quietGutter(t, 100*time.Millisecond, "出さない設定")
+}
+
+// TestServeChunkOldHost は、拡張機能 API が 0.29.0 より古い本体には、行番号の列の色を送らず、罫線を前に置く空白で列を合わせて
+// 送ることを確かめる（古い本体は gutter/set を知らず、VirtualText の Offset と HLMode を読まない）。
+//
+// req: FR-265
+func TestServeChunkOldHost(t *testing.T) {
+	h := connectChunkVersion(t, `{"chunk": {"enable": true, "delay": 0, "duration": 0}}`, map[string]json.RawMessage{
+		"tab.width": json.RawMessage("8"), "indent.width": json.RawMessage("4"),
+	}, "0.28.0")
+	h.open(t)
+	h.notify(t, ext.MethodWindowChange, ext.WindowChangeParams{Window: "client/1", Buffer: 1, Version: 1, Bottom: 10, Rows: 20, Columns: 80, Cursor: ext.Position{Line: 4, Byte: 2}, Seq: 1})
+	p := h.virt(t)
+	for _, v := range p.VirtualTexts {
+		if v.Offset != 0 || v.HLMode != "" {
+			t.Errorf("古い本体への罫線 = %+v, want no offset and no hlMode", v)
+		}
+	}
+	if got := drawChunk(t, chunkSource, p.VirtualTexts, 8)[5]; got != "    │" {
+		t.Errorf("空の行 = %q", got)
+	}
+	h.quietGutter(t, 100*time.Millisecond, "古い本体")
 }

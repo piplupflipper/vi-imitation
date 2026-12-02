@@ -365,6 +365,10 @@ b が nil になる場合と、結果の Transaction の BaseVersion の扱い�
   p.Validate を通らない帯は、送らずに誤りを返す（本体も捨てる）。
 - `func (s *Server) SetDecorations(p ext.DecorationSetParams) error`: 本体へ decoration/set を送る。応答は待たない。どこから呼んでもよい。
 - `func (s *Server) SetDiagnostics(p ext.DiagnosticSetParams) error`: 本体へ diagnostic/set を送る。応答は待たない。どこから呼んでもよい。
+- `func (s *Server) SetGutter(p ext.GutterSetParams) error`: 本体へ gutter/set を送り、行の範囲ごとに行番号の列と印の列に色を付けさせる。
+  一覧はバッファ全体の分で、同じ拡張機能とバッファの前の一覧を置き換える。空の一覧で、その組の色を消す。応答は待たない。どこから呼んでもよい。
+  範囲が負の行を指すか、終わりが始まりより前か、色が "#rrggbb" でない params（ext.GutterSetParams.Validate に通らないもの）は、送らずに誤りを返す。
+  0.28.0 までの本体は、知らない通知として捨てる。
 - `func (s *Server) SetOptions(ctx context.Context, p ext.OptionSetParams) error`: 本体へ option/set を送り、本体の設定の項目の値を変える。
   p.Buffer を書けばそのバッファの範囲がバッファごとの項目を、省けば範囲がエディタ全体の項目を変える。
   値は利用者が :set で変えた値には勝たない。表に無い名前や範囲の外の値があれば、本体はどの値も入れずに誤りで応答する。

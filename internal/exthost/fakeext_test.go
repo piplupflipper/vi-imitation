@@ -304,6 +304,11 @@ func (f *fakeExt) request(ctx context.Context, req *rpc.Request, reply rpc.Repli
 		_ = f.conn.Notify(ext.MethodVirtualTextSet, ext.VirtualTextSetParams{Buffer: 1, Version: 9, VirtualTexts: []ext.VirtualText{
 			{Placement: ext.VirtualTextInline, Chunks: []ext.VirtualTextChunk{{Text: ": int", Attr: &ext.TextAttr{Fg: "#8b80a8"}}}},
 		}})
+		// 範囲の誤った gutter/set も本体が捨てる。
+		_ = f.conn.Notify(ext.MethodGutterSet, ext.GutterSetParams{Buffer: 1, Version: 8, Highlights: []ext.GutterHighlight{{StartLine: 2, EndLine: 1}}})
+		_ = f.conn.Notify(ext.MethodGutterSet, ext.GutterSetParams{Buffer: 1, Version: 9, Highlights: []ext.GutterHighlight{
+			{StartLine: 1, EndLine: 3, Number: &ext.GutterStyle{Style: "chunk.linenr"}},
+		}})
 		_ = reply(nil, nil)
 	case methodGarbage:
 		_, _ = os.Stdout.WriteString("Content-Length: 5\r\n\r\nhello")

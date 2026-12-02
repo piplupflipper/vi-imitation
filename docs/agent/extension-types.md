@@ -1090,6 +1090,40 @@ editor/state で返す、開いているバッファ 1 つの情報である。
   複数のバッファへの編集を、全部か何もしないかで適用する拡張機能（LSP の名前の変更）が、前もって確かめるのに使う。
 - `changedOnDisk`（`bool`、省ける）: 読み込んだ後にファイルが外で変わった（buffer/save が断られる）かどうかである。
 
+#### `GutterSetParams`
+
+gutter/set の params である。
+
+- `buffer`（`BufferID`）
+- `version`（`Version`）: 一覧を計算するもとにしたバージョン番号である。
+- `highlights`（`[]GutterHighlight`）: バッファ全体について、この拡張機能が付ける色の一覧である。空（nil を含む）なら、その組の色を消す。
+
+#### `GutterHighlight`
+
+バッファの行の範囲に付ける、行番号の列と印の列の色である。
+
+同じ行に複数の範囲が掛かれば、拡張機能の ID の順、同じ拡張機能の中では一覧の順に重ね、後のものほど上にする
+（decoration/set と同じ並べ方）。重ねる順を拡張機能が決める項目（Neovim の priority）は、後の版で足す余地として残してある。
+
+- `startLine`（`int`）: StartLine と EndLine は、色を付ける最初と最後の行（両端を含む。0 から数える）である。
+  EndLine が StartLine より小さい範囲と、負の行は、Validate が誤りにする。バッファの外の行には付けない。
+- `endLine`（`int`）
+- `number`（`*GutterStyle`、省ける）: 行番号の列の色である。nil なら付けない。
+  列の全体（右寄せの前の空白と右の空けた 1 列を含む）に付け、行を折り返した続きの見た目の行と、その行の上の見比べの詰め物の行の
+  行番号の列にも付ける（Neovim 0.12.5 と同じ）。行番号の列を出していなければ描かない。
+- `sign`（`*GutterStyle`、省ける）: 印の列の色である。nil なら付けない。
+  印の列を出しているとき（印か診断が 1 つでもあるとき）だけ描き、色のためだけには印の列を出さない。印の記号の色は、この色の上に重ねる。
+  行を折り返した続きの見た目の行にも付ける。
+
+#### `GutterStyle`
+
+行番号の列か印の列に付ける色である。
+名前の色（Style）の上に直の色（Attr）を重ね、その結果を列の色（行番号の列は linenr、印の列は色なし）の上に重ねる
+（空の色と付けない飾りは下の色のまま。Neovim の number_hl_group が LineNr の背景を残すのと同じ）。
+
+- `style`（`string`、省ける）: 色の種類の名前（Decoration.Style と同じ名前の表）である。空なら名前の色を付けない。
+- `attr`（`*TextAttr`、省ける）: 名前の色の上に重ねて直に付ける色と飾りである（TextAttr）。nil なら付けない。
+
 #### `InputAskParams`
 
 input/ask の params である（API 0.21.0 で足した）。
@@ -1569,12 +1603,20 @@ virtualText/set の params である。
 
 バッファの 1 つの位置に出す仮想テキストである。
 本体は、仮想テキストのセルに、本文の構文の色、診断、検索の一致、範囲の色、選択の色を重ねず、Chunks の色だけで描く
-（Neovim の hl_mode の既定の "replace"）。
+（Neovim の hl_mode の既定の "replace"）。HLMode が combine なら、下のセルの色の上に重ねる。
 
 - `position`（`Position`）: 仮想テキストを付ける位置である。Line がバッファの外なら描かない。
   Byte が文字の途中を指すときは、その文字の位置として扱う。行の長さを超えれば行末の位置にする。
 - `placement`（`VirtualTextPlacement`）: 置き方である。
 - `chunks`（`[]VirtualTextChunk`）: 描く文字列の並びである。
+- `offset`（`int`、省ける）: overlay の仮想テキストを描き始める列を、位置の文字の最初のセルから右へずらす列数である（API 0.29.0 で足した）。
+  位置の文字の最初のセルから描き始めの列の前までのセルは覆わず、本文（タブ文字の記号、行末の記号、選択の色）が残る。
+  タブ文字の途中の列や、空白だけの行の行末より右の列に、1 文字だけを重ねるのに使う（Neovim の virt_text_win_col に近いが、
+  窓の列ではなく本文の位置から数えるので、横のスクロールと行の折り返しでは本文と一緒に動く）。
+  行を折り返すときは、位置の文字の見た目の行の右の端で切る。負の値と、overlay でない置き方での 0 でない値は、Validate が誤りにする。
+  古い本体（0.28.0 まで）は読まずに捨て、位置の文字の最初のセルから描く。
+- `hlMode`（Go では `HLMode`、`VirtualTextHLMode`、省ける）: 下のセルの色との合わせ方である。空なら replace である。
+  古い本体（0.28.0 まで）は読まずに捨て、replace で描く。
 
 #### `VirtualTextPlacement`
 
@@ -1598,6 +1640,17 @@ JSON の文字列である。
 - `text`（`string`）: 描く文字列である。改行、復帰、タブ文字は空白 1 つとして描く。ほかの制御文字は、本文と同じく ^A の形で描く。
 - `style`（`string`、省ける）: 色の種類の名前（Decoration.Style と同じ名前の表）である。空なら名前の色を付けない。
 - `attr`（`*TextAttr`、省ける）: 名前の色の上に重ねて直に付ける色と飾りである（TextAttr）。nil なら付けない。
+
+#### `VirtualTextHLMode`
+
+JSON の文字列である。
+
+仮想テキストのセルの色と、その下のセルの色の合わせ方である（Neovim 0.12.5 の nvim_buf_set_extmark の hl_mode）。
+
+- `"replace"`（VirtualTextReplace）: 下のセルの色を使わず、Chunks の色だけで描く（hl_mode の "replace"。既定）。
+- `"combine"`（VirtualTextCombine）: 下のセルの色（本文の構文の色、検索の一致、選択の色、見比べの色など）の上に Chunks の色を重ねる
+  （hl_mode の "combine"）。Chunks の色に無い背景と飾りは、下のセルのものが残る。overlay と eol で使い、inline では replace と同じである
+  （inline の文字の下に本文のセルは無い）。API 0.29.0 で足した。
 
 #### その他の定数
 

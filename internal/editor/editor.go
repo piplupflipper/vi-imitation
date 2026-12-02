@@ -599,6 +599,8 @@ type bufferState struct {
 	decoView    *ui.Decorations
 	diagnostics map[string][]ext.Diagnostic
 	signs       map[string][]ext.Sign
+	// gutters は、拡張機能ごとの行番号の列と印の列の色（gutter/set。位置は今の版のもの。gutter.go）である。nil の map でもよい。
+	gutters map[string][]ext.GutterHighlight
 	// virtLayers は、拡張機能ごとの仮想テキスト（virtualText/set。位置は今の版のもの）で、virtView はそれを並べた描画の表である
 	// （virtualtext.go）。仮想テキストが無ければ virtView は nil である。
 	virtLayers map[string]*ui.VirtualLayer
@@ -1294,6 +1296,7 @@ func (e *Editor) replaceBuffer(bs *bufferState, b *buffer.Buffer) {
 	bs.decoView = nil
 	bs.diagnostics = map[string][]ext.Diagnostic{}
 	bs.signs = map[string][]ext.Sign{}
+	bs.gutters = nil
 	bs.clearVirtualTexts()
 	bs.toldTooLarge = false
 	e.initState(bs)

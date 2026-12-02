@@ -109,9 +109,14 @@ func (r *Renderer) fitDiff(f *Frame, text Text, cur cursorPlace, prevTop int) {
 
 // drawFiller は、表示領域の row 行目に詰め物の行を描く。印の列は空ける。
 // 行番号の列は、番号を書かずに StyleLineNr の空白で埋める（Vim 9.1 と同じ。PR #272 のレビューの推奨 1）。
-func (d *drawer) drawFiller(row int) {
+// g は、詰め物の下の行の拡張機能の色（gutter/set）で、行番号の列の色を StyleLineNr の上に重ねる（Neovim 0.12.5 と同じ。gutter.go）。
+// 印の列の色は付けない。
+func (d *drawer) drawFiller(row int, g gutterAttr) {
 	a := d.theme.attr(StyleDiffDelete)
 	sign, ln := d.r.signWidth(), d.theme.attr(StyleLineNr)
+	if g.hasNumber {
+		ln = ln.Over(g.number)
+	}
 	for c := range d.r.textLeft() {
 		if c < sign {
 			d.g.set(row, c, blank(Attr{}))

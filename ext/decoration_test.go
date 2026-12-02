@@ -190,6 +190,8 @@ func TestVirtualTextSetValidate(t *testing.T) {
 			{Position: Position{Line: 1, Byte: 2}, Placement: VirtualTextInline, Chunks: []VirtualTextChunk{{Text: ": int", Attr: &TextAttr{Fg: "#8b80a8"}}}},
 			{Placement: VirtualTextEOL, Chunks: []VirtualTextChunk{{Text: "x", Style: "comment"}}},
 			{Placement: VirtualTextOverlay},
+			{Placement: VirtualTextOverlay, Offset: 4, HLMode: VirtualTextCombine},
+			{Placement: VirtualTextEOL, HLMode: VirtualTextReplace},
 		}},
 	}
 	for _, p := range ok {
@@ -201,6 +203,9 @@ func TestVirtualTextSetValidate(t *testing.T) {
 		{VirtualTexts: []VirtualText{{Placement: "right_align"}}},
 		{VirtualTexts: []VirtualText{{}}},
 		{VirtualTexts: []VirtualText{{Placement: VirtualTextEOL, Chunks: []VirtualTextChunk{{Text: "x", Attr: &TextAttr{Bg: "#ff00"}}}}}},
+		{VirtualTexts: []VirtualText{{Placement: VirtualTextOverlay, Offset: -1}}},
+		{VirtualTexts: []VirtualText{{Placement: VirtualTextInline, Offset: 1}}},
+		{VirtualTexts: []VirtualText{{Placement: VirtualTextOverlay, HLMode: "blend"}}},
 	}
 	for _, p := range bad {
 		if err := p.Validate(); err == nil {
@@ -210,4 +215,37 @@ func TestVirtualTextSetValidate(t *testing.T) {
 	roundTrip(t, VirtualTextSetParams{Buffer: 1, Version: 2, VirtualTexts: []VirtualText{
 		{Position: Position{Line: 0, Byte: 3}, Placement: VirtualTextInline, Chunks: []VirtualTextChunk{{Text: "a", Style: "comment", Attr: &TextAttr{Bold: true}}}},
 	}}, `{"buffer":1,"version":2,"virtualTexts":[{"position":{"line":0,"byte":3},"placement":"inline","chunks":[{"text":"a","style":"comment","attr":{"bold":true}}]}]}`)
+	roundTrip(t, VirtualTextSetParams{Buffer: 1, Version: 2, VirtualTexts: []VirtualText{
+		{Position: Position{Line: 5}, Placement: VirtualTextOverlay, Offset: 4, HLMode: VirtualTextCombine, Chunks: []VirtualTextChunk{{Text: "║", Style: "chunk"}}},
+	}}, `{"buffer":1,"version":2,"virtualTexts":[{"position":{"line":5,"byte":0},"placement":"overlay","chunks":[{"text":"║","style":"chunk"}],"offset":4,"hlMode":"combine"}]}`)
+}
+
+// TestGutterSetValidate は、gutter/set の範囲と色の検査と、JSON の形を確かめる。
+func TestGutterSetValidate(t *testing.T) {
+	ok := []GutterSetParams{
+		{},
+		{Highlights: []GutterHighlight{
+			{StartLine: 0, EndLine: 0},
+			{StartLine: 3, EndLine: 7, Number: &GutterStyle{Style: "chunk.linenr"}, Sign: &GutterStyle{Attr: &TextAttr{Bg: "#123456"}}},
+		}},
+	}
+	for _, p := range ok {
+		if err := p.Validate(); err != nil {
+			t.Errorf("Validate(%+v) = %v, want nil", p, err)
+		}
+	}
+	bad := []GutterSetParams{
+		{Highlights: []GutterHighlight{{StartLine: -1, EndLine: 0}}},
+		{Highlights: []GutterHighlight{{StartLine: 3, EndLine: 2}}},
+		{Highlights: []GutterHighlight{{StartLine: 0, EndLine: 1, Number: &GutterStyle{Attr: &TextAttr{Fg: "red"}}}}},
+		{Highlights: []GutterHighlight{{StartLine: 0, EndLine: 1, Sign: &GutterStyle{Attr: &TextAttr{Bg: "#12345"}}}}},
+	}
+	for _, p := range bad {
+		if err := p.Validate(); err == nil {
+			t.Errorf("Validate(%+v) = nil, want an error", p)
+		}
+	}
+	roundTrip(t, GutterSetParams{Buffer: 1, Version: 2, Highlights: []GutterHighlight{
+		{StartLine: 3, EndLine: 7, Number: &GutterStyle{Style: "chunk.linenr", Attr: &TextAttr{Bold: true}}},
+	}}, `{"buffer":1,"version":2,"highlights":[{"startLine":3,"endLine":7,"number":{"style":"chunk.linenr","attr":{"bold":true}}}]}`)
 }

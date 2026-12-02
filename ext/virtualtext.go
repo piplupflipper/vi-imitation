@@ -42,9 +42,22 @@ type VirtualTextChunk struct {
 	Attr *TextAttr `json:"attr,omitempty"`
 }
 
+// VirtualTextHLMode は、仮想テキストのセルの色と、その下のセルの色の合わせ方である（Neovim 0.12.5 の nvim_buf_set_extmark の hl_mode）。
+type VirtualTextHLMode string
+
+// 色の合わせ方。
+const (
+	// VirtualTextReplace は、下のセルの色を使わず、Chunks の色だけで描く（hl_mode の "replace"。既定）。
+	VirtualTextReplace VirtualTextHLMode = "replace"
+	// VirtualTextCombine は、下のセルの色（本文の構文の色、検索の一致、選択の色、見比べの色など）の上に Chunks の色を重ねる
+	// （hl_mode の "combine"）。Chunks の色に無い背景と飾りは、下のセルのものが残る。overlay と eol で使い、inline では replace と同じである
+	// （inline の文字の下に本文のセルは無い）。API 0.29.0 で足した（#397）。
+	VirtualTextCombine VirtualTextHLMode = "combine"
+)
+
 // VirtualText は、バッファの 1 つの位置に出す仮想テキストである。
 // 本体は、仮想テキストのセルに、本文の構文の色、診断、検索の一致、範囲の色、選択の色を重ねず、Chunks の色だけで描く
-// （Neovim の hl_mode の既定の "replace"）。
+// （Neovim の hl_mode の既定の "replace"）。HLMode が combine なら、下のセルの色の上に重ねる。
 type VirtualText struct {
 	// Position は、仮想テキストを付ける位置である。Line がバッファの外なら描かない。
 	// Byte が文字の途中を指すときは、その文字の位置として扱う。行の長さを超えれば行末の位置にする。
@@ -53,6 +66,16 @@ type VirtualText struct {
 	Placement VirtualTextPlacement `json:"placement"`
 	// Chunks は、描く文字列の並びである。
 	Chunks []VirtualTextChunk `json:"chunks"`
+	// Offset は、overlay の仮想テキストを描き始める列を、位置の文字の最初のセルから右へずらす列数である（API 0.29.0 で足した。#397）。
+	// 位置の文字の最初のセルから描き始めの列の前までのセルは覆わず、本文（タブ文字の記号、行末の記号、選択の色）が残る。
+	// タブ文字の途中の列や、空白だけの行の行末より右の列に、1 文字だけを重ねるのに使う（Neovim の virt_text_win_col に近いが、
+	// 窓の列ではなく本文の位置から数えるので、横のスクロールと行の折り返しでは本文と一緒に動く）。
+	// 行を折り返すときは、位置の文字の見た目の行の右の端で切る。負の値と、overlay でない置き方での 0 でない値は、Validate が誤りにする。
+	// 古い本体（0.28.0 まで）は読まずに捨て、位置の文字の最初のセルから描く。
+	Offset int `json:"offset,omitempty"`
+	// HLMode は、下のセルの色との合わせ方である。空なら replace である。
+	// 古い本体（0.28.0 まで）は読まずに捨て、replace で描く。
+	HLMode VirtualTextHLMode `json:"hlMode,omitempty"`
 }
 
 // VirtualTextSetParams は、virtualText/set の params である。
@@ -67,7 +90,8 @@ type VirtualTextSetParams struct {
 	VirtualTexts []VirtualText `json:"virtualTexts"`
 }
 
-// Validate は、置き方が 3 つのどれかで、色が "#rrggbb" か空であることを確かめる。
+// Validate は、置き方が 3 つのどれかで、色の合わせ方が空か replace か combine で、Offset が負でなく overlay でだけ使われ、
+// 色が "#rrggbb" か空であることを確かめる。
 // 本体は、誤りのある通知をログに書いて捨てる（前の一覧を残す）。
 func (p *VirtualTextSetParams) Validate() error {
 	for i, v := range p.VirtualTexts {
@@ -75,6 +99,14 @@ func (p *VirtualTextSetParams) Validate() error {
 		case VirtualTextInline, VirtualTextEOL, VirtualTextOverlay:
 		default:
 			return fmt.Errorf("virtualTexts[%d]: unknown placement %q", i, v.Placement)
+		}
+		switch v.HLMode {
+		case "", VirtualTextReplace, VirtualTextCombine:
+		default:
+			return fmt.Errorf("virtualTexts[%d]: unknown hlMode %q", i, v.HLMode)
+		}
+		if v.Offset < 0 || v.Offset != 0 && v.Placement != VirtualTextOverlay {
+			return fmt.Errorf("virtualTexts[%d]: offset %d is not allowed for placement %q", i, v.Offset, v.Placement)
 		}
 		for j, c := range v.Chunks {
 			if c.Attr == nil {

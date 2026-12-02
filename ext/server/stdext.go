@@ -96,6 +96,17 @@ func (s *Server) SetSigns(p ext.SignSetParams) error {
 	return s.notify(ext.MethodSignSet, p)
 }
 
+// SetGutter は、本体へ gutter/set を送り、行の範囲ごとに行番号の列と印の列に色を付けさせる（基本設計 6.7 の「行番号の列の色」。FR-268）。
+// 一覧はバッファ全体の分で、同じ拡張機能とバッファの前の一覧を置き換える。空の一覧で、その組の色を消す。応答は待たない。どこから呼んでもよい。
+// 範囲が負の行を指すか、終わりが始まりより前か、色が "#rrggbb" でない params（ext.GutterSetParams.Validate に通らないもの）は、送らずに誤りを返す。
+// 0.28.0 までの本体は、知らない通知として捨てる。
+func (s *Server) SetGutter(p ext.GutterSetParams) error {
+	if err := p.Validate(); err != nil {
+		return err
+	}
+	return s.notify(ext.MethodGutterSet, p)
+}
+
 // ShowPopup は、本体へ popup/show を送る。応答は待たない。どこから呼んでもよい。
 func (s *Server) ShowPopup(p ext.PopupShowParams) error {
 	return s.notify(ext.MethodPopupShow, p)
