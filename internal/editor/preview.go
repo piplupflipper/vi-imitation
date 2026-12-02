@@ -33,10 +33,34 @@ import (
 // # 開く時点
 //
 // 描く前（render）に、client ごとの部品のカーソルの項目から、出したいもの（previewState.pending）を決める。
-// 今出しているものと違えば、previewDelay の間を置くタイマーを掛け直し、時間が来たらイベントループで開く（loadPreview）。
+// 今出しているものと違えば、間を置くタイマー（長さは次の「押し続けの間」）を掛け直し、時間が来たらイベントループで開く（loadPreview）。
 // 続けてカーソルを動かしている間は掛け直し続けるので、止まってから開く。プレビューのバッファを開くと拡張機能（tree-sitter など）が
 // 起動して解析するので、通り過ぎる項目ごとに開き直さないためである。ファイルとディレクトリは、イベントループの外の goroutine で読む。
 // 同じファイル（同じバッファ）の別の行へ移ったときは、読み直さずにカーソルを移す。
+//
+// # 押し続けの間
+//
+// タイマーの長さ（previewWait）は、最後の移動のキー（一覧のカーソルの行を変えたキー。listkeystats.go の集計と同じ数え方）で分ける。
+//
+//   - 単発の移動（前の移動のキーから listStatsBreak（500 ms）以上空いたか、前の移動のキーが無い）: previewDelay（100 ms）。
+//     1 回だけ押したときの見え方を遅くしない
+//   - 押し続けの途中（前の移動のキーから listStatsBreak 未満）: そのキーを受け取った時刻から previewHoldDelay（300 ms）
+//
+// キーの時刻は、本体がキーを受け取った時刻（keyInput.at）で見る。押し続けの判定は、集計（listKeyStats の lastKey と held）を
+// そのまま読み、記録の「押し続けの切れ目」と同じ境目にする。間隔の分布と判定が別の値でずれないためである。
+//
+// 300 ms は、2026-12-02 のオーナーの記録（herdr app と SSH の経路。#491）から決めた。キーは主に 25〜50 ms の間隔で届くが、
+// 押し続けの途中に 100〜200 ms と 200〜500 ms の間が 2 回ずつ入り、100 ms で開く形ではその 4 回でプレビューを開いていた。
+// 300 ms 待てば、記録の 100〜200 ms の間と、200〜500 ms のうち 300 ms 未満の間では開かない。300 ms 以上の揺れでは開くが、
+// それ以上長くすると止めてから開くまでが遅く見えるので、ここで止める。押し始めの 1 つ目のキーは単発の扱いなので、
+// キーの繰り返しが始まるまでの待ち（端末と OS の設定による）が 100 ms を超えると、その間に 1 回開く。
+//
+// 移動のキーでない変化（ファインダーの絞り込みで一覧が替わった、拡張機能が項目を替えた）も同じ式で決めるので、
+// 押し続けの最後の移動のキーから previewHoldDelay 過ぎていれば previewDelay で開く。プレビューへフォーカスを移している間は、一覧のカーソルが動かないので
+// 待ちは変わらない。同じバッファの別の行へ移るだけのとき（movePreviewLine）も、同じ長さを待つ。読み直しも解析もしないが、
+// プレビューの欄を描き直すので、端末へ送る量は中身を開くときと同じ桁になる（2026-12-02 に make dist の本体で、238×68 の端末の
+// :finder.lines を 120 ms ごとに動かすと 1 キーあたり約 4.5 KB、33 ms ごとで開かないときは約 0.4 KB だった）。
+// 送る量が経路の遅れに効くかは分かっていないので、中身を開くときと分けない。
 //
 // # バッファ
 //
@@ -55,6 +79,9 @@ import (
 const (
 	// previewDelay は、カーソルの項目が替わってから、プレビューを開くまでの間である。
 	previewDelay = 100 * time.Millisecond
+	// previewHoldDelay は、押し続けの途中の移動のキーを受け取ってから、プレビューを開くまでの間である（#491）。
+	// 決めた理由はパッケージの doc の「押し続けの間」に書く。
+	previewHoldDelay = 300 * time.Millisecond
 	// previewMaxBytes は、中身を出すファイルの大きさの上限である。超えるファイルは、中身を出さずに理由を出す。
 	previewMaxBytes = 1 << 20
 	// previewBinaryScan は、バイナリのファイルかを決めるために NUL のバイトを探す、先頭のバイト数である（git の判定と同じ 8000）。
@@ -195,7 +222,7 @@ func (e *Editor) syncPreviews() {
 }
 
 // syncPreview は、部品 f に出したいプレビュー（窓に出さないか、カーソルの項目にプレビューが無ければ空）が、出しているものと違えば、
-// previewDelay の後に開くタイマーを掛ける（パッケージの doc の「開く時点」）。既に同じものを開こうとしていれば何もしない。
+// previewWait の後に開くタイマーを掛ける（パッケージの doc の「開く時点」と「押し続けの間」）。既に同じものを開こうとしていれば何もしない。
 // 出したいものが出しているものに戻ったら、掛けたタイマーを止める。バッファの開閉はここでは行わず、タイマーの先（loadPreview）で行う。
 //
 // req: FR-149
@@ -220,12 +247,25 @@ func (e *Editor) syncPreview(f *floatState) {
 	p.pending, p.loading = want, true
 	gen, c := p.gen, e.view
 	stop := e.stop
-	p.stop = e.afterFunc(previewDelay, func() {
+	p.stop = e.afterFunc(e.previewWait(f), func() {
 		select {
 		case e.inspect <- func() { e.loadPreview(c, f, gen, pv) }:
 		case <-stop:
 		}
 	})
+}
+
+// previewWait は、部品 f のプレビューを開くタイマーの長さを返す（パッケージの doc の「押し続けの間」）。
+// 最後の移動のキーが押し続けの途中（listKeyStats.held）なら、そのキーを受け取った時刻から previewHoldDelay までの残りで、
+// previewDelay より短くはしない。そうでなければ（単発の移動、移動のキーでない変化、集計を持たない部品）previewDelay である。
+//
+// req: FR-149
+func (e *Editor) previewWait(f *floatState) time.Duration {
+	st := f.stats
+	if st == nil || !st.held {
+		return previewDelay
+	}
+	return max(previewDelay, previewHoldDelay-e.now().Sub(st.lastKey))
 }
 
 // cancelPreview は、プレビューを開くタイマーを止め、読み込み中の結果を捨てさせる。

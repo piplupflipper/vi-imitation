@@ -1,0 +1,319 @@
+package editor
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/piplupflipper/vi-imitation/ext"
+)
+
+// holdRun は、偽の時計と偽のタイマーで、プレビュー付きの一覧に移動のキーを決めた間隔で送る試験の道具である（#491）。
+type holdRun struct {
+	t     *testing.T
+	h     *harness
+	ft    *fakeTimers
+	f     *floatState
+	clk   *fakeClock
+	state string
+	// waits は、移動のキーごとに掛けたプレビューのタイマーの長さで、掛けていなければ 0 である。
+	waits []time.Duration
+	// opens は、プレビューを開いた時刻（最初の時刻からの長さ）である。
+	opens []time.Duration
+	start time.Time
+	// timer は、まだ時間の来ていない、最後に掛けたプレビューのタイマーの番号で、無ければ -1 である。
+	timer int
+	// send は、キーを部品へ送る。down と up は、一覧のカーソルを下と上へ動かすキーである。
+	send     func(string)
+	down, up string
+}
+
+// holdPlaces は、startHold で開く部品の種類と場所である。
+var holdPlaces = []string{"list", "finder", "pane"}
+
+// startHold は、項目ごとに別のファイルを出す n 項目のプレビュー付きの部品を place に開き、最初の項目のプレビューを開く。
+//
+//   - list: 編集の client の画面の中央の一覧（j と k）
+//   - finder: 編集の client の画面の中央のファインダー（入力の行で <C-n> と <C-p>）
+//   - pane: 分割したペインの木（ペインの部品の client で j と k）
+func startHold(t *testing.T, place string, n int) *holdRun {
+	t.Helper()
+	files := map[string]string{}
+	var names []string
+	for i := range n {
+		name := fmt.Sprintf("f%03d.txt", i)
+		files[name] = name + "\n"
+		names = append(names, name)
+	}
+	dir := writeFiles(t, files)
+	clk := &fakeClock{t: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)}
+	state := t.TempDir()
+	term := newFakeTerm()
+	term.w, term.h = 200, 12
+	cfg := Config{WorkDir: dir, StateDir: state, Now: clk.now}
+	var calls muxCalls
+	if place == "pane" {
+		calls.config(&cfg)
+	}
+	h := startTerm(t, term, cfg)
+	ft := &fakeTimers{}
+	h.e.do(func() { h.e.afterFunc = ft.after })
+	h.settle()
+	var items []ext.ViewItem
+	for _, name := range names {
+		items = append(items, ext.ViewItem{ID: name, Label: name, Preview: pvOf(dir + "/" + name)})
+	}
+	r := &holdRun{t: t, h: h, ft: ft, clk: clk, state: state, start: clk.now(), timer: -1, send: h.keys, down: "j", up: "k"}
+	switch place {
+	case "list":
+		r.f = openPreviewFloat(h, ext.ViewList, items)
+	case "finder":
+		h.e.do(func() {
+			r.f = h.e.newFinderFloat(ext.ViewComponent{Kind: ext.ViewFinder, Items: items}, "")
+			r.f.center, r.f.focused = true, true
+			h.e.openFloat(r.f)
+		})
+		r.down, r.up = "<C-n>", "<C-p>"
+	case "pane":
+		peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
+		h.e.do(func() {
+			h.e.withView(h.clientOf(peer.term), func() {
+				p := h.e.newComponentFloat(ext.ViewComponent{Kind: ext.ViewTree, Title: "tree", Items: items}, "")
+				// pane/open の分割したペインと同じに置く（paneOpenRequest）。
+				h.e.floatSeq++
+				p.id, p.pane, p.base = h.e.floatSeq, true, h.e.cur
+				p.shownTab = h.e.tab()
+				p.bs.state.Viewport = floatViewport{f: p, r: h.e.renderer}
+				h.e.panes = append(h.e.panes, p)
+				r.f = p
+			})
+		})
+		comp := &exitTerm{fakeTerm: newFakeTerm()}
+		comp.w, comp.h = 130, 20
+		h.peers = append(h.peers, comp.fakeTerm)
+		if err := h.e.AttachComponent(comp, ComponentInfo{View: r.f.id, Pane: true, MuxPane: "%p1"}); err != nil {
+			t.Fatal(err)
+		}
+		cp := &compPeer{h: h, term: comp}
+		r.send = cp.keys
+	}
+	h.eventually("プレビューのタイマー", func() bool { return ft.count() > 0 && r.f.preview.loading })
+	r.fire(ft.count() - 1)
+	return r
+}
+
+// fire は、i 番目のタイマーの時間が来たことにし、プレビューを開き終えるまで待つ。
+func (r *holdRun) fire(i int) {
+	r.t.Helper()
+	r.ft.fire(i)
+	r.h.eventually("プレビューを開く", func() bool { return !r.f.preview.loading && r.f.preview.key != "" })
+	r.opens = append(r.opens, r.clk.now().Sub(r.start))
+	r.timer = -1
+}
+
+// key は、前のキーから gap の後に、一覧のカーソルを動かすキー（down なら下へ）を送る。その間にプレビューのタイマーの時間が来るなら、
+// その時点で開く（本物のタイマーと同じく、掛けた長さが過ぎたら開く）。
+func (r *holdRun) key(gap time.Duration, down bool) {
+	r.t.Helper()
+	r.idle(gap)
+	n := r.ft.count()
+	if down {
+		r.send(r.down)
+	} else {
+		r.send(r.up)
+	}
+	r.h.settle()
+	var loading bool
+	r.h.e.do(func() { loading = r.f.preview.loading })
+	if c := r.ft.count(); c > n && loading {
+		r.timer = c - 1
+		r.ft.mu.Lock()
+		r.waits = append(r.waits, r.ft.ds[r.timer])
+		r.ft.mu.Unlock()
+		return
+	}
+	r.waits = append(r.waits, 0)
+}
+
+// idle は、キーを送らずに d だけ時計を進める。その間に掛けたタイマーの時間が来るなら、その時点で開く。
+func (r *holdRun) idle(d time.Duration) {
+	r.t.Helper()
+	if r.timer >= 0 {
+		r.ft.mu.Lock()
+		w := r.ft.ds[r.timer]
+		r.ft.mu.Unlock()
+		if w <= d {
+			r.clk.add(w)
+			r.fire(r.timer)
+			d -= w
+		}
+	}
+	r.clk.add(d)
+}
+
+// stats は、部品の今の期間の集計（閉じたときに記録へ書くもの）の写しを返す。
+func (r *holdRun) stats() listKeyStats {
+	r.t.Helper()
+	var st listKeyStats
+	r.h.e.do(func() {
+		if r.f.stats == nil {
+			r.t.Fatal("no stats")
+		}
+		st = *r.f.stats
+	})
+	return st
+}
+
+// 1 回だけ押した移動（前の移動のキーから listStatsBreak 以上空いた）は、今までどおり previewDelay で開く。
+// 続けて押している間（前の移動のキーから listStatsBreak 未満）は、最後の移動のキーから previewHoldDelay まで開かない。
+// 30 ms の間隔に 150 ms と 250 ms の間が混じっても途中では開かず、止まった後に 1 回だけ開く（#491）。
+// 画面の中の一覧、ファインダー、分割したペインの木で同じである。
+//
+// req: FR-149
+func TestPreviewWaitWhileHeld(t *testing.T) {
+	for _, place := range holdPlaces {
+		t.Run(place, func(t *testing.T) { testPreviewWaitWhileHeld(t, place) })
+	}
+}
+
+func testPreviewWaitWhileHeld(t *testing.T, place string) {
+	ms := time.Millisecond
+	r := startHold(t, place, 40)
+
+	// 単発の移動は previewDelay で開く。
+	r.key(2*time.Second, true)
+	r.idle(2 * time.Second)
+	if w := r.waits[0]; w != previewDelay {
+		t.Errorf("single move waits %v, want %v", w, previewDelay)
+	}
+	if len(r.opens) != 2 {
+		t.Fatalf("opens = %v, want 2 (the first item and the single move)", r.opens)
+	}
+
+	// 30 ms の間隔に 150 ms と 250 ms の間が混じる押し続け。最初のキーは単発の扱いだが、次のキーが 30 ms で来るので開かない。
+	gaps := []time.Duration{0, 30, 30, 30, 150, 30, 30, 250, 30, 30, 30, 150, 30, 250, 30}
+	stopAt := time.Duration(0)
+	for i, g := range gaps {
+		if i == 0 {
+			g = 2000
+		}
+		r.key(g*ms, true)
+		stopAt = r.clk.now().Sub(r.start)
+	}
+	if len(r.opens) != 2 {
+		t.Errorf("the preview opened while holding: opens %v", r.opens)
+	}
+	for i, w := range r.waits[2:] {
+		if w != previewHoldDelay {
+			t.Errorf("key %d of the hold waits %v, want %v", i+1, w, previewHoldDelay)
+		}
+	}
+	r.idle(2 * time.Second)
+	if len(r.opens) != 3 {
+		t.Fatalf("opens after stopping = %v, want 3", r.opens)
+	}
+	if got := r.opens[2] - stopAt; got != previewHoldDelay {
+		t.Errorf("opened %v after the last key, want %v", got, previewHoldDelay)
+	}
+	var want, got string
+	r.h.e.do(func() { want, got = r.h.e.previewKey(cursorPreview(r.f)), r.f.preview.key })
+	if got != want {
+		t.Errorf("opened %q, want the cursor item %q", got, want)
+	}
+	if st := r.stats(); st.midHold != 0 || st.previewOpens != 3 || st.keys != len(gaps)+1 {
+		t.Errorf("keys %d, previewOpens %d, midHold %d; want %d, 3, 0", st.keys, st.previewOpens, st.midHold, len(gaps)+1)
+	}
+
+	// 押し続けの後でも、listStatsBreak 以上空けた移動は単発として previewDelay で開く。
+	r.key(listStatsBreak, true)
+	if w := r.waits[len(r.waits)-1]; w != previewDelay {
+		t.Errorf("a move after a break waits %v, want %v", w, previewDelay)
+	}
+}
+
+// 2026-12-02 のオーナーの記録（list-keys.log の 2 行）の間隔の分布を真似た列では、押し続けの途中でプレビューを開かない
+// （記録の previewOpensMidHold が 0）。止まった後には、押し続けの区切りごとに 1 回だけ開く（#491）。
+//
+// 記録は幅ごとの数しか持たないので、幅の中の値は決めて置いた。200〜500 ms の幅の 2 つは 220 ms と 280 ms にした
+// （previewHoldDelay 以上の間は、押し続けの途中でも開く）。切れ目（500 ms 以上）は、開いてから次のキーまでが
+// listStatsMidHold を超えるよう 800 ms 以上にした。
+// 直す前（いつも previewDelay で開く）は、217 桁の列で開いた数 9 と途中で開いた数 4 になり、記録と同じ数になる。
+//
+// req: FR-149
+func TestPreviewWaitRecordedHold(t *testing.T) {
+	ms := time.Millisecond
+	repeat := func(v time.Duration, n int) []time.Duration { return slices.Repeat([]time.Duration{v * ms}, n) }
+	cases := []struct {
+		name string
+		// segs は、切れ目で分けた押し続けの、キーの間隔の列である。最初のキーの前は切れ目である。
+		segs [][]time.Duration
+		gaps []int
+		// opens は、プレビューを開く数（最初の項目を含む）である。
+		opens int
+	}{
+		{
+			// 217 桁の窓: 移動のキー 64、間隔 9、42、5、2、2、切れ目 3。
+			name: "217cols",
+			segs: [][]time.Duration{
+				slices.Concat(repeat(30, 6), []time.Duration{120 * ms}, repeat(35, 5), repeat(10, 3), []time.Duration{220 * ms}, repeat(40, 4)),
+				slices.Concat(repeat(45, 8), repeat(60, 2), repeat(20, 3), []time.Duration{180 * ms}, repeat(28, 5)),
+				slices.Concat(repeat(33, 7), repeat(80, 3), []time.Duration{280 * ms}, repeat(15, 3), repeat(48, 3)),
+				slices.Concat(repeat(26, 4)),
+			},
+			// 記録では開いた 9 回のうち 4 回が途中で、残りの 5 回は最初の項目と 4 つの区切りの後と数が合うので、
+			// 100 ms を超える 4 つの間は押し続けの途中に置いた。
+			gaps:  []int{9, 42, 5, 2, 2},
+			opens: 5,
+		},
+		{
+			// 116 桁の窓: 移動のキー 32、間隔 2、24、2、0、1、切れ目 2。プレビューを開いた 5 回のうち途中は 0 回だったので、
+			// 200〜500 ms の 1 つは押し続けの途中の揺れではない。押し始めのキーの繰り返しの待ち（450 ms）として、区切りの最初に置いた。
+			// 最初のキーは単発なので previewDelay で開き、開いてから次のキーまでが listStatsMidHold を超える（記録と同じく開いた 5 回）。
+			name: "116cols",
+			segs: [][]time.Duration{
+				slices.Concat(repeat(30, 10), repeat(12, 2)),
+				slices.Concat(repeat(40, 8), repeat(70, 2)),
+				slices.Concat([]time.Duration{450 * ms}, repeat(36, 6)),
+			},
+			gaps:  []int{2, 24, 2, 0, 1},
+			opens: 5,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := startHold(t, "list", 70)
+			down := true
+			moved := 0
+			for i, seg := range c.segs {
+				r.key(time.Duration(800+400*i)*ms, down)
+				moved++
+				for _, g := range seg {
+					// 一覧の端で止まらないよう、端の手前で向きを変える。
+					if moved%60 == 0 {
+						down = !down
+					}
+					r.key(g, down)
+					moved++
+				}
+			}
+			r.idle(2 * time.Second)
+			r.h.keys("<Esc>")
+			r.h.settle()
+			lines, raw := readListStats(t, r.state)
+			if len(lines) != 1 {
+				t.Fatalf("lines = %d, want 1:\n%s", len(lines), raw)
+			}
+			l := lines[0]
+			if !slices.Equal(l.Gaps, c.gaps) || l.Breaks != len(c.segs)-1 {
+				t.Fatalf("gaps %v, breaks %d; want %v, %d (the sequence does not follow the record)", l.Gaps, l.Breaks, c.gaps, len(c.segs)-1)
+			}
+			if l.MidHold != 0 {
+				t.Errorf("previewOpensMidHold = %d, want 0 (opens at %v)", l.MidHold, r.opens)
+			}
+			if l.PreviewOpens != c.opens {
+				t.Errorf("previewOpens = %d, want %d (opens at %v)", l.PreviewOpens, c.opens, r.opens)
+			}
+		})
+	}
+}

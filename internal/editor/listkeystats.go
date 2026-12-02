@@ -15,7 +15,9 @@ import (
 //
 // オーナーの herdr app（SSH 越し）で、プレビュー付きの一覧の j と k を押し続けると滑らかでない。手元の tmux では再現しないので、
 // 実物の経路でキーがどの間隔で届き、押し続けの途中でプレビューが開いているか、どれだけの画面を送っているかを、
-// 日常の配布物の記録に残して読む。振る舞いは変えない。
+// 日常の配布物の記録に残して読む。
+// 集計の最後の移動のキーの時刻と、押し続けの途中か（listKeyStats.held）は、プレビューを開くまでの待ち（preview.go の「開く時点」）も読む。
+// 押し続けの判定を、記録の間隔の幅と同じ時刻（keyInput.at）と同じ境目（listStatsBreak）で行い、同じ値を別に持たないためである。
 //
 // # 集める部品と期間
 //
@@ -33,7 +35,8 @@ import (
 //     間隔に数えず、breaks に数える。期間の最初の移動のキーは間隔を持たない
 //   - プレビューを開いた数: プレビューの中身を出した（setPreview で出すものが空でない）か、同じバッファのまま行を移した（movePreviewLine）回数
 //   - 押し続けの途中で開いた数: プレビューを開いてから listStatsMidHold（300 ms）より前に、次の移動のキーが届いた回数。
-//     本体は止まってから previewDelay（100 ms）後に開くので、押し続けの途中の揺れ（100 ms を超える間）で開いた回を数える
+//     押し続けの途中の揺れ（開くまでの待ちを超える間）で開いた回を数える。待ちは、単発の移動なら previewDelay（100 ms）、
+//     押し続けの途中なら最後の移動のキーから previewHoldDelay（300 ms）である（#491）
 //   - 送った画面: 期間の中で、部品を描く client（端末多重化ソフトの部品の client か、画面の中に描く編集の client）へ送った画面の数と、
 //     送ったメッセージのバイト数の合計と最大（DrawMeter）。server のソケットの上の画面のメッセージ（変わった行だけを載せた JSON）の大きさで、
 //     client が端末へ書くバイト数ではない。ソケットを通さない接続（1 つのプロセスで動かすとき、テスト）では分からないので bytesKnown が false
@@ -76,6 +79,9 @@ type listKeyStats struct {
 	// breaks は、間が listStatsBreak 以上空いた移動のキーの数である。
 	breaks  int
 	lastKey time.Time
+	// held は、最後の移動のキーが、前の移動のキーから listStatsBreak 未満で届いた（押し続けの途中である）ことを表す。
+	// 間隔の幅（gaps）と同じ境目で決め、プレビューを開くまでの待ち（previewWait）が読む。
+	held bool
 	// previewOpens と midHold は、プレビューを開いた数と、そのうち押し続けの途中で開いた数である。
 	// openAt は最後に開いた時刻で、openPending はその後に移動のキーがまだ来ていないことを表す。
 	previewOpens int
@@ -207,8 +213,10 @@ func (e *Editor) noteListKey(f *floatState, row int, in keyInput) {
 	if at.IsZero() {
 		at = e.now()
 	}
+	st.held = false
 	if !st.lastKey.IsZero() {
 		gap := at.Sub(st.lastKey)
+		st.held = gap < listStatsBreak
 		if gap >= listStatsBreak {
 			st.breaks++
 		} else {
@@ -339,7 +347,7 @@ func (e *Editor) writeListStats(f *floatState, partial bool) {
 	}
 	appendListStats(e.cfg.StateDir, line)
 	if partial {
-		f.stats = &listKeyStats{start: now, meter: st.meter, route: st.route, cols: st.cols, shown: st.shown, lastKey: st.lastKey}
+		f.stats = &listKeyStats{start: now, meter: st.meter, route: st.route, cols: st.cols, shown: st.shown, lastKey: st.lastKey, held: st.held}
 	}
 }
 
