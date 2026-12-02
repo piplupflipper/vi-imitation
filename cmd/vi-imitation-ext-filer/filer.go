@@ -31,6 +31,12 @@ type filer struct {
 	// ctx は、拡張機能が終わるまで続く ctx である。本体へのリクエスト（OpenPane など）はループの外からこの ctx で送る。
 	ctx context.Context
 
+	// toggling は、toggle を 1 つずつ順に動かす。開きかけの木（pane/open の応答を待っている木）は f.trees にまだ無いので、
+	// その間に次の toggle が f.trees を見ると、開いた木が無いと見てもう 1 つ開いてしまう（#316）。
+	// 次の toggle は、前の toggle が開き終える（応答を受けて f.trees に入れる）まで待ち、開き終えた木を閉じる。
+	// cmd/vi-imitation-ext-dap の debug.toggleUI（pane.toggle）が、開け閉めを 1 つの列で順に動かすのと同じ形である。
+	toggling sync.Mutex
+
 	mu    sync.Mutex
 	trees map[ext.ViewID]*tree
 	// early は、OpenPane の応答より先に届いた、まだ木に結び付けていない部品の知らせである。
@@ -88,9 +94,13 @@ func noArgs(p *ext.CommandExecuteParams) error {
 
 // toggle は、filer.popup（split が false）と filer.pane（true）の中身である。同じコマンドで開いた木があれば閉じ、無ければ開く
 // （neo-tree の toggle。オーナーの nvim の <leader>e と <leader>E は toggle = true）。ループの外で呼ぶ。
+// 前の toggle が開いている最中（pane/open の応答を待っている間）に呼ばれたら、開き終えるのを待ってから閉じる（f.toggling）。
+// 開いている最中の木を数えて閉じに回る形にしないのは、応答を受ける前は部品の ID が分からず、view/close を送れないためである。
 //
 // req: FR-105
 func (f *filer) toggle(split bool) error {
+	f.toggling.Lock()
+	defer f.toggling.Unlock()
 	f.mu.Lock()
 	var open []*tree
 	for id, t := range f.trees {

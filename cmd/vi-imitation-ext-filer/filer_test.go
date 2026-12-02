@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -44,6 +45,10 @@ type host struct {
 	opens   chan ext.EditorOpenParams
 	closes  chan ext.ViewID
 	msgs    chan ext.MessageShowParams
+
+	// paneGate が nil でなければ、本体の役は pane/open の応答を、paneGate が閉じるまで遅らせる
+	// （本体がポップアップを出した後、応答が拡張機能に届くまでの間を延ばす。#316）。接続の前に入れる。
+	paneGate chan struct{}
 }
 
 // newHostState は、接続の無い本体の役を作る。workDir は作業ディレクトリ、current はカーソルのあるバッファのファイルである。
@@ -67,7 +72,14 @@ func (h *host) connect(r io.Reader, w io.WriteCloser) {
 // newHost は、同じプロセスの中で拡張機能を動かし、本体の役と繋ぐ。
 func newHost(t *testing.T, workDir, current string) *host {
 	t.Helper()
+	return newGatedHost(t, workDir, current, nil)
+}
+
+// newGatedHost は newHost と同じだが、pane/open の応答を gate が閉じるまで遅らせる（host.paneGate）。gate が nil なら遅らせない。
+func newGatedHost(t *testing.T, workDir, current string, gate chan struct{}) *host {
+	t.Helper()
 	h := newHostState(t, workDir, current)
+	h.paneGate = gate
 	ctx, cancel := context.WithCancel(context.Background())
 	f := newFiler(ctx)
 	hostR, extW := io.Pipe()
@@ -125,7 +137,15 @@ func (h *host) request(_ context.Context, req *rpc.Request, reply rpc.Replier) {
 		_ = reply(ext.EditorStateResult{Buffer: 1, Buffers: []ext.BufferInfo{{Buffer: 1, Path: h.current}}, WorkDir: h.workDir}, nil)
 	case ext.MethodPaneOpen:
 		h.panes <- decode[ext.PaneOpenParams](h.t, req.Params)
-		_ = reply(ext.PaneOpenResult{View: testView}, nil)
+		if h.paneGate == nil {
+			_ = reply(ext.PaneOpenResult{View: testView}, nil)
+			return
+		}
+		// 読み取りを止めないように、待ちは別の goroutine で行う。
+		go func() {
+			<-h.paneGate
+			_ = reply(ext.PaneOpenResult{View: testView}, nil)
+		}()
 	case ext.MethodEditorOpen:
 		h.opens <- decode[ext.EditorOpenParams](h.t, req.Params)
 		_ = reply(ext.EditorOpenResult{Buffer: 2, Version: 1, Moved: false}, nil)
@@ -402,6 +422,54 @@ func TestOpenAndLargeDirectory(t *testing.T) {
 	h.command("filer.popup")
 	if p := h.pane(); p.Placement != ext.PaneCenter || !p.CloseOnSelect {
 		t.Errorf("filer.popup pane/open = %+v", p)
+	}
+}
+
+// pane/open の応答が届く前に 2 回目の toggle が来ても、開き直さず、開き終えた木を閉じる（#316）。
+// 本体は pane/open の応答の前にポップアップを出すので、重いときに <Space>e を素早く 2 回打つとこの順になる。
+// 3 回目の toggle は、もう一度開く。
+//
+// req: FR-105
+func TestToggleWhileOpening(t *testing.T) {
+	for _, id := range []string{"filer.popup", "filer.pane"} {
+		t.Run(id, func(t *testing.T) {
+			dir := t.TempDir()
+			writeTree(t, dir, map[string]string{"a.txt": ""})
+			fakeGit(t, "exit 1")
+			gate := make(chan struct{})
+			release := sync.OnceFunc(func() { close(gate) })
+			h := newGatedHost(t, dir, "", gate)
+			t.Cleanup(release)
+
+			h.command(id)
+			h.pane()
+			// 応答を止めたまま 2 回目を送る。拡張機能が 2 回目を処理し終える（直す前なら 2 つ目の pane/open を送る）だけの間を置く。
+			h.command(id)
+			select {
+			case p := <-h.panes:
+				t.Fatalf("the second %s reopened before the first pane/open was answered: %+v", id, p)
+			case <-time.After(500 * time.Millisecond):
+			}
+			release()
+			select {
+			case v := <-h.closes:
+				if v != testView {
+					t.Errorf("view/close %d, want %d", v, testView)
+				}
+			case p := <-h.panes:
+				t.Fatalf("the second %s reopened: %+v", id, p)
+			case <-time.After(testTimeout):
+				t.Fatal("no view/close for the second toggle")
+			}
+
+			h.command(id)
+			h.pane()
+			select {
+			case v := <-h.closes:
+				t.Errorf("the third %s closed view %d", id, v)
+			case <-time.After(100 * time.Millisecond):
+			}
+		})
 	}
 }
 
