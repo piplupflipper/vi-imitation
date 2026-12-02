@@ -118,9 +118,7 @@ func (s *State) applyExResult(res ex.Result, err error) {
 		// Ex コマンドの変更を Result に入れる前に記録するので、呼び出し側は記録した位置をその変更でずらす（:d が消した行の中の位置など）。
 		s.markJump()
 	}
-	for _, ch := range res.Changes {
-		s.addChange(ch)
-	}
+	s.res.Changes = append(s.res.Changes, res.Changes...)
 	if res.Notice.Text != "" {
 		// :{range}! と :r ! の行の数と、シェルの終了コードの通知（FR-81）。
 		s.res.Message = Message{Text: res.Notice.Text, Warning: res.Notice.Warning}

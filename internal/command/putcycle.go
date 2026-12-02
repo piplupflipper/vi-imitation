@@ -145,7 +145,7 @@ func (s *State) unput(p *putRecord) (string, error) {
 	if !ok {
 		return "", failf("no put to replace")
 	}
-	s.addChange(ch)
+	s.res.Changes = append(s.res.Changes, ch)
 	return "", nil
 }
 
@@ -155,7 +155,7 @@ func (s *State) reput(p *putRecord, removed string) {
 	if s.playDepth > 0 {
 		_ = s.apply(buffer.Edit{Range: emptyRange(p.rg.Start), Text: removed}) // 消した範囲に戻すだけなので失敗しない
 	} else if ch, ok := s.buf.Redo(); ok {
-		s.addChange(ch)
+		s.res.Changes = append(s.res.Changes, ch)
 	}
 	s.cursor = p.cursor
 }

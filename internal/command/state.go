@@ -322,11 +322,6 @@ func (s *State) ShiftPositions(shift func(buffer.Position) (p buffer.Position, i
 		s.visual.anchor = s.clampPos(to(s.visual.anchor))
 		s.visual.head = s.clampPos(to(s.visual.head))
 	}
-	if s.visual.marked {
-		// マーク '< と '>（gv が選び直す範囲。FR-341）も、選択の両端と同じく自分の位置のずれで動かす。
-		// 利用者の操作の編集（adjustMarks）と違い、Vim に対応する操作が無いので、診断と同じ規則でずらす。
-		s.visual.start, s.visual.end = to(s.visual.start), to(s.visual.end)
-	}
 	s.placeCursor(to(s.cursor))
 	s.shiftSites(shift)
 	s.updateWant()
@@ -681,15 +676,8 @@ func (s *State) applyTx(tx buffer.Transaction) error {
 		s.undoAtSet = false
 		s.buf.SetUndoCursor(at)
 	}
-	s.addChange(ch)
-	return nil
-}
-
-// addChange は、利用者の操作でバッファに適用した変更 ch を結果に溜め、マーク '< と '> を ch に合わせてずらす（adjustMarks）。
-// アンドゥとリドゥ、Ex コマンドの変更も、ここを通す。
-func (s *State) addChange(ch buffer.Change) {
 	s.res.Changes = append(s.res.Changes, ch)
-	s.adjustMarks(ch)
+	return nil
 }
 
 // markUndoCursor は、次の apply が作るアンドゥの単位に記録する、変更の前のカーソルの位置を p にする。

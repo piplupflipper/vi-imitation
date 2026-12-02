@@ -16,8 +16,9 @@ import (
 // gv が選び直す範囲の違いではない。期待値は Vim に合わせた。
 //
 // 文字単位と行単位の選択、選択の向き、$ で行末まで選んだ選択、一度も選んでいないときの gv、ビジュアルモードの中の gv（入れ替え）、
-// 回数（使わない）、行を足す編集（O、P、u）と消す編集（dd、dG、:1d、行をまたぐ d）、行をつなぐ J、行の中の編集（x、i、:s。列はずらさない）、
-// ドットリピート、マクロを含む。
+// 回数（使わない）、マークの行より後ろか、マークの行そのものを変える編集（dd、dG、J、x、i、:s、u）、ドットリピート、マクロを含む。
+// マークの行より前で行を足す、消す、つなぐ編集の後の gv は、マークを編集でずらさないので Vim と違う。それらのケースは
+// TestVisualReselectAfterLineEdit に、この実装の結果と Vim の結果を並べて置いた。
 // gv の後の y は、FR-129 で Vim と違うカーソルになるので、visualYankDiffs に値を置いた。
 // Vim で突き合わせたが表から除いたケースが 2 件ある。gv の後の d の . が行末の改行まで消すこと（vl<Esc>gvd.）は、
 // gv を使わない vld. でも同じく Vim と違う（ビジュアルモードのドットリピートの範囲の扱い。gv とは別の食い違い）。
@@ -45,8 +46,6 @@ var visualReselectCases = []vimCase{
 	{"a|bcd\nefgh\nijkl", "vgvd", "acd\nefgh\nijkl", "0:1", "v:b", "v:U", ":", ":", "v:A"},
 	{"a|bcd\nefgh\nijkl", "vld0gvd", "aefgh\nijkl", "0:1", "v:d\n", "v:U", ":", ":", "v:A"},
 	{"a|bcd\nefgh\nijkl", "vlyjgvd", "ad\nefgh\nijkl", "0:1", "v:bc", "v:U", ":", ":", "v:A"},
-	{"a|bcd\nefgh\nijkl", "jvl<Esc>ggOx<Esc>gvd", "x\nabcd\neh\nijkl", "2:1", "v:fg", "v:U", ":", ":", "v:A"},
-	{"a|bcd\nefgh\nijkl", "jvl<Esc>ggddgvd", "eh\nijkl", "0:1", "v:fg", "v:U", ":", ":", "v:A"},
 	{"a|bcd\nefgh\nijkl", "jvl<Esc>jddgvd", "abcd\neh", "1:1", "v:fg", "v:U", ":", ":", "v:A"},
 	{"a|bcd\nefgh\nijkl", "jvl<Esc>ddgvd", "abcd\nil", "1:1", "v:jk", "v:U", ":", ":", "v:A"},
 	{"a|bcd\nefgh\nijkl", "jVj<Esc>ddgvd", "abcd", "0:0", "V:efgh\n", "v:U", ":", ":", "v:A"},
@@ -55,7 +54,6 @@ var visualReselectCases = []vimCase{
 	{"a|bcd\nefgh\nijkl", "jvl<Esc>0xgvd", "abcd\nf\nijkl", "1:0", "v:gh", "v:U", ":", ":", "v:A"},
 	{"a|bcd\nefgh\nijkl", "jvl<Esc>0iXY<Esc>gvd", "abcd\nXfgh\nijkl", "1:1", "v:Ye", "v:U", ":", ":", "v:A"},
 	{"a|bcd\nefgh\nijkl", "jlvl<Esc>$xgvd", "abcd\nefijkl", "1:2", "v:g\n", "v:U", ":", ":", "v:A"},
-	{"a|bcd\nefgh\nijkl", "jlvl<Esc>kJgvd", "abcd ef\nijkl", "0:6", "v:gh", "v:U", ":", ":", "v:A"},
 	{"a|bcd\nefgh\nijkl", "jvl<Esc>ugvd", "abcd\neh\nijkl", "1:1", "v:fg", "v:U", ":", ":", "v:A"},
 	{"a|bcd\nefgh\nijkl", "vl<Esc>jgvdj.", "ad\neh\nijkl", "1:1", "v:fg", "v:U", ":", ":", "v:A"},
 	{"a|bcd\nefgh\nijkl", "vl<Esc>qagvdqj@a", "aefgh\nijkl", "0:1", "v:d\n", "v:U", ":", ":", "v:gvd"},
@@ -67,12 +65,7 @@ var visualReselectCases = []vimCase{
 	{"a|bcd\nefgh\nijkl", "vl<Esc>:s/b/XYZ/<CR>gvd", "aZcd\nefgh\nijkl", "0:1", "v:XY", "v:U", ":", ":", "v:A"},
 	{"a|bcd\nefgh\nijkl", "vjl<Esc>ggdGiab<Esc>gvd", "a", "0:0", "v:b", "v:U", ":", ":", "v:A"},
 	{"a|bcd\nefgh\nijkl", "Vj<Esc>ggdGiab<Esc>gvd", "", "0:0", "V:ab\n", "v:U", ":", ":", "v:A"},
-	{"ab|cdef\nabcdef\nabcdef\nabcdef", "vjjdgvy", "abdef\nabcdef", "0:2", "v:def", "v:U", ":", ":", "v:A"},
-	{"ab|cdef\nabcdef\nabcdef\nabcdef", "vjjdjgvy", "abdef\nabcdef", "0:2", "v:def", "v:U", ":", ":", "v:A"},
-	{"ab|cdef\nabcdef\nabcdef\nabcdef\nxyz", "vjjdjgvd", "ab\nabcdef\nxyz", "0:1", "v:def", "v:U", ":", ":", "v:A"},
-	{"a|bcd\nefgh\nijkl", "jvl<Esc>ggyyPgvd", "abcd\nabcd\neh\nijkl", "2:1", "v:fg", "v:U", ":", ":", "v:A"},
 	{"a|bcd\nefgh\nijkl", "jvl<Esc>ggddugvd", "abcd\neh\nijkl", "1:1", "v:fg", "v:U", ":", ":", "v:A"},
-	{"a|bcd\nefgh\nijkl", "jvl<Esc>:1d<CR>gvd", "eh\nijkl", "0:1", "v:fg", "v:U", ":", ":", "v:A"},
 	{"a|bcd\nefgh\nijkl", "jVk<Esc>Ggv<Esc>", "abcd\nefgh\nijkl", "0:1", "v:U", "v:U", ":", ":", "v:A"},
 	{"a|bcd\nefgh\nijkl", "jvk<Esc>Ggv<Esc>", "abcd\nefgh\nijkl", "0:1", "v:U", "v:U", ":", ":", "v:A"},
 	{"a|bcd\nefgh\nijkl", "xvl<Esc>jgv<Esc>.", "ac\nefgh\nijkl", "0:1", "v:d", "v:U", ":", ":", "v:A"},
@@ -80,36 +73,107 @@ var visualReselectCases = []vimCase{
 	{"a|bcd\nefgh\nijkl", "vj$<Esc>ggv<Esc>gvd", "bcd\nefgh\nijkl", "0:0", "v:a", "v:U", ":", ":", "v:A"},
 	{"a|bcd\nefgh\nijkl", "vl<Esc>jVgvy", "abcd\nefgh\nijkl", "0:1", "v:bc", "v:U", ":", ":", "v:A"},
 	{"a|bcd\nefgh\nijkl", "Vj<Esc>gv:s/^/X/<CR>", "Xabcd\nXefgh\nijkl", "1:0", "v:U", "v:U", ":", ":", "v:A"},
-	{"a|bcd\nefgh\nijkl", "jvl<Esc>ggJgvd", "abcd eh\nijkl", "0:6", "v:fg", "v:U", ":", ":", "v:A"},
 	{"a|bcd\nefgh\nijkl", "jvl<Esc>jkJgvd", "abcd\neh ijkl", "1:1", "v:fg", "v:U", ":", ":", "v:A"},
 	{"a|bcd\nefgh\nijkl", "vl<Esc>3gvd", "ad\nefgh\nijkl", "0:1", "v:bc", "v:U", ":", ":", "v:A"},
 }
 
 // gv が、直前のビジュアルモードの選択を同じモードで選び直し、ビジュアルモードの中では今の選択と入れ替える。
-// 選び直す範囲は、編集で行が増減したときに Vim 9.1 と同じくずれる。
+// 選び直す範囲は、マーク '< と '>（Ex のアドレスの '<,'> と同じ位置）である。
 //
 // req: FR-341
 func TestVimVisualReselect(t *testing.T) {
 	runVimCases(t, visualReselectCases)
 }
 
-// 利用者の操作でない編集（拡張機能の buffer/edit）の後の ShiftPositions は、gv が選び直す範囲も同じずれで動かす。
+// 行を足す、消す、つなぐ編集と、アンドゥの後の gv は、マーク '< と '> を編集でずらさないので Vim 9.1 と違う
+// （docs/vim-differences.md。PR #504 のレビューで、ずらす形を取り下げた）。gv はマークの行と列をそのまま選ぶ。
+// want は、この実装の結果である。Vim の結果は vim にある（2026-12-02 に Vim 9.1 で確かめた）。
+//
+// req: FR-341
+func TestVisualReselectAfterLineEdit(t *testing.T) {
+	tests := []struct{ text, keys, want, vim string }{
+		{"a|bcd\nefgh\nijkl", "jvl<Esc>ggOx<Esc>gvd", "x\nad\nefgh\nijkl", "x\nabcd\neh\nijkl"},
+		{"a|bcd\nefgh\nijkl", "jvl<Esc>ggddgvd", "efgh\nil", "eh\nijkl"},
+		{"a|bcd\nefgh\nijkl", "jvl<Esc>ggJgvd", "abcd efgh\nil", "abcd eh\nijkl"},
+		{"|abcd\nefgh\nijkl", "vl<Esc>xjvl<Esc>ugvd", "abcd\neh\nijkl", "cd\nefgh\nijkl"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.text+"/"+tt.keys, func(t *testing.T) {
+			s := setup(t, tt.text)
+			feedKeys(s, tt.keys)
+			if got := s.buf.Text(); got != tt.want {
+				t.Errorf("text = %q, want %q（Vim 9.1 は %q）", got, tt.want, tt.vim)
+			}
+		})
+	}
+}
+
+// markRangeCases は、編集の後の Ex のアドレスの '<,'> が Vim 9.1 と同じ行を指すことの、Vim と突き合わせたケースである
+// （PR #504 のレビューの必須 2 と 3。main でも同じ結果で、マークを編集でずらす形にしたときに壊れた）。
+// 取り方は visualReselectCases と同じで、Neovim 0.12.5 とも一致した（2026-12-02）。
+var markRangeCases = []vimCase{
+	// dd で消した行を u で戻した後（必須 2）。
+	{"|abcd\nefgh\nijkl\nmnop", "jVj<Esc>ggjddu:'<lt>,'>d<CR>", "abcd\nmnop", "1:0", "V:efgh\nijkl\n", "v:U", ":", ":", "v:A"},
+	// 行を分ける編集（インサートモードの <CR>、文字単位の複数行の P）の後（必須 3）。
+	{"|abcd\nefgh", "llvl<Esc>0a<CR><Esc>:'<lt>,'>d<CR>", "bcd\nefgh", "0:0", "V:a\n", "v:U", ":", ":", "v:A"},
+	{"|abcd\nefgh\nijkl", "jlvl<Esc>0i<CR><Esc>:'<lt>,'>d<CR>", "abcd\nefgh\nijkl", "1:0", "V:\n", "v:U", ":", ":", "v:A"},
+	{"|abcd\nefgh\nijkl\nmnop", "vjy<Esc>ggjvl<Esc>0P:'<lt>,'>d<CR>", "abcd\neefgh\nijkl\nmnop", "1:0", "V:abcd\n", "v:U", ":", ":", "v:A"},
+}
+
+// 編集の後の '<,'> が、Vim 9.1 と同じ行を指す（gv を足したときに変えていない）。
+//
+// req: FR-341
+func TestVimMarkRangeAfterEdit(t *testing.T) {
+	runVimCases(t, markRangeCases)
+}
+
+// 範囲を置き換えるフィルター（:'<,'>!sort -r）の後も、'<,'> は同じ 3 行を指し、gv も同じ行を選ぶ（PR #504 のレビューの必須 1）。
+// Vim 9.1 と Neovim 0.12.5 は Xijkl、Xefgh、Xabcd、mnop になる（2026-12-02 に確かめた）。
+//
+// req: FR-341
+func TestMarkRangeAfterFilter(t *testing.T) {
+	s := setup(t, "|abcd\nefgh\nijkl\nmnop")
+	feedKeys(s, "Vjj<Esc>")
+	if res := runShellLine(s, "'<,'>!sort -r"); res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	feedKeys(s, ":'<lt>,'>s/^/X/<CR>")
+	if got, want := s.buf.Text(), "Xijkl\nXefgh\nXabcd\nmnop"; got != want {
+		t.Errorf("text = %q, want %q", got, want)
+	}
+	feedKeys(s, "gv")
+	if start, end, linewise, ok := s.Selection(); !ok || !linewise || start.Line != 0 || end.Line != 2 {
+		t.Errorf("selection = %s-%s linewise %v ok %v, want lines 0-2", start, end, linewise, ok)
+	}
+}
+
+// 利用者の操作でない編集（拡張機能の buffer/edit、整形）の後の ShiftPositions は、マーク '< と '> を動かさない。
+// 全体を同じ内容で置き換える編集の後も、'<,'> と gv は同じ行を指す（PR #504 のレビューの必須 1。main と同じ）。
 //
 // req: FR-341
 func TestVisualReselectShiftPositions(t *testing.T) {
-	s := setup(t, "a|bcd\nefgh")
-	feedKeys(s, "vl<Esc>")
-	// 先頭に 1 行足した編集に当たるずれ。
-	tx := buffer.Transaction{BaseVersion: s.buf.Version(), Edits: []buffer.Edit{{Text: "x\n"}}}
+	s := setup(t, "|abcd\nefgh\nijkl\nmnop")
+	feedKeys(s, "jVj<Esc>")
+	all := buffer.Range{End: buffer.Position{Line: 3, Byte: 4}}
+	tx := buffer.Transaction{BaseVersion: s.buf.Version(), Edits: []buffer.Edit{{Range: all, Text: "abcd\nefgh\nijkl\nmnop"}}}
 	if _, err := s.buf.Apply(tx); err != nil {
 		t.Fatal(err)
 	}
+	// editor の shiftKept と同じく、置き換えた範囲の内側の位置は範囲の始まりへ寄せる。
 	s.ShiftPositions(func(p buffer.Position) (buffer.Position, bool) {
-		return buffer.Position{Line: p.Line + 1, Byte: p.Byte}, false
+		if all.Start.Less(p) && p.Less(all.End) {
+			return all.Start, true
+		}
+		return p, false
 	})
+	ls, _ := s.mark('<')
+	le, _ := s.mark('>')
+	if ls != 1 || le != 2 {
+		t.Errorf("marks = %d, %d, want 1, 2", ls, le)
+	}
 	feedKeys(s, "gv")
 	start, end, linewise, ok := s.Selection()
-	if !ok || linewise || start.String() != "1:1" || end.String() != "1:2" {
-		t.Errorf("selection = %s-%s linewise %v ok %v, want 1:1-1:2", start, end, linewise, ok)
+	if !ok || !linewise || start.Line != 1 || end.Line != 2 {
+		t.Errorf("selection = %s-%s linewise %v ok %v, want lines 1-2", start, end, linewise, ok)
 	}
 }

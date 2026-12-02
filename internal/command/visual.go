@@ -1,8 +1,6 @@
 package command
 
 import (
-	"strings"
-
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/command/target"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
@@ -22,7 +20,7 @@ type visualState struct {
 	// head は、選択の動く側の端である（Vim の VIsual の反対の端で、Vim ではカーソルと同じ）。
 	head buffer.Position
 	// start と end は、最後に抜けたビジュアルモードの選択の始まりと終わりの位置（マーク '< と '>）である。
-	// 利用者の操作の編集では、Vim のマークと同じく行の増減に合わせてずらす（adjustMark）。
+	// 編集ではずらさない（行がバッファの外へ出たら、使うときに最後の行に丸める）。Vim はずらす（docs/vim-differences.md）。
 	start, end buffer.Position
 	marked     bool
 	// lastMode、headFirst、eol は、gv が選び直すための、最後に抜けた選択のモード（文字単位か行単位か）、
@@ -148,8 +146,9 @@ func (s *State) saveVisual() {
 // ビジュアルモードの中では、今の選択と最後に抜けた選択を入れ替える（Vim の v_gv）。今の選択は、次の gv で選び直せる。
 // 一度もビジュアルモードを抜けていなければ失敗し、モードも選択も変えない。
 //
-// 選択の両端は、マーク '< と '> と同じく、利用者の操作の編集で行の増減に合わせてずれている（adjustMark）。
-// 行がバッファの外を指していれば最後の行に、行末の後を指していれば行末の後（改行を選ぶ位置）に丸める（Vim と同じ）。
+// 選び直す両端は、マーク '< と '> と同じ位置である。マークは、Ex のアドレスの '<,'> と同じく編集でずらさない
+// （行を足したり消したりした後の gv は Vim と違う。docs/vim-differences.md）。
+// 行がバッファの外を指していれば最後の行に、行末の後を指していれば行末の後（改行を選ぶ位置）に丸める。
 //
 // req: FR-341
 func actVisualReselect(s *State, _ editcmd.Command) error {
@@ -175,55 +174,6 @@ func actVisualReselect(s *State, _ editcmd.Command) error {
 		s.updateWant()
 	}
 	return nil
-}
-
-// adjustMarks は、利用者の操作でバッファに適用した変更 ch に合わせて、マーク '< と '> をずらす（gv が選び直す範囲。FR-341）。
-//
-// req: FR-341
-func (s *State) adjustMarks(ch buffer.Change) {
-	if !s.visual.marked {
-		return
-	}
-	for _, ed := range ch.Edits {
-		s.visual.start = adjustMark(s.visual.start, ed)
-		s.visual.end = adjustMark(s.visual.end, ed)
-	}
-}
-
-// adjustMark は、マークの位置 p を、編集 ed に合わせて Vim のマーク（'< と '>）と同じ規則でずらした位置を返す。
-//
-// Vim は、行を足したり消したりした編集でだけマークの行をずらし（mark_adjust）、行の中の文字の編集（x、i、:s）では列をずらさない。
-// 消した行の中のマークは、消した範囲の最初の行へ移し、列はそのまま残す（'< と '> は消さない。Vim の one_adjust_nodel）。
-// 行をつなぐ J と、行をまたぐ文字単位の削除（削除の後に行をつなぐ）では、つないだ行のマークの列に、つないだ先の位置を足す（mark_col_adjust）。
-// ここでは、1 行の中の編集（改行を消しも足しもしない編集）ではずらさず、行をまたぐ編集では次のように移す。
-//   - 編集の終わりより後ろの位置は、編集の後のテキストの同じ文字の位置へ移す
-//   - 編集の範囲の内側で、終わりの行にある位置は、範囲の始まりの行の、始まりの列に元の列を足した位置へ移す（つないだ行の列の扱い）
-//   - 編集の範囲の内側の、それ以外の位置は、範囲の始まりの行の同じ列へ移す（消した行の扱い）
-//
-// これで、行を消す dd と dG、行を足す o と O、行をつなぐ J、行をまたぐ文字単位の d が、Vim 9.1 と同じ位置になる（#371 で突き合わせた）。
-// 最後の行を dd で消したとき（編集は前の行の行末からになる）だけは、消した行のマークが前の行の行末の後へ移り、
-// Vim（消した行の番号のまま残し、gv はバッファの外なので失敗する）と違う（docs/vim-differences.md）。
-func adjustMark(p buffer.Position, ed buffer.Edit) buffer.Position {
-	st, end := ed.Range.Start, ed.Range.End
-	nl := strings.Count(ed.Text, "\n")
-	if p.Less(st) || st.Line == end.Line && nl == 0 {
-		return p
-	}
-	if p.Less(end) {
-		if p.Line == end.Line {
-			return buffer.Position{Line: st.Line, Byte: st.Byte + p.Byte}
-		}
-		return buffer.Position{Line: st.Line, Byte: p.Byte}
-	}
-	if p.Line != end.Line {
-		return buffer.Position{Line: p.Line + st.Line + nl - end.Line, Byte: p.Byte}
-	}
-	// 編集の終わりの行にある位置は、編集で入れたテキストの後ろへ続く。
-	at := st.Byte + len(ed.Text)
-	if nl > 0 {
-		at = len(ed.Text) - strings.LastIndex(ed.Text, "\n") - 1
-	}
-	return buffer.Position{Line: st.Line + nl, Byte: at + p.Byte - end.Byte}
 }
 
 // mark は、Ex のアドレスのマーク（'< と '>）を行に解決する。

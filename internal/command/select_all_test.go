@@ -59,10 +59,8 @@ var visualYankDiffs = map[[2]string]struct{ want, cursor string }{
 	{"ab|c", "vjYu"}:                     {"abc", "0:2"},
 	{"a|b\ncd", "vjY"}:                   {"ab\ncd", "1:1"},
 	// gv の後の y（visualReselectCases。#371）。
-	{"a|bcd\nefgh\nijkl", "vl<Esc>gvy"}:             {"abcd\nefgh\nijkl", "0:2"},
-	{"ab|cdef\nabcdef\nabcdef\nabcdef", "vjjdgvy"}:  {"abdef\nabcdef", "0:4"},
-	{"ab|cdef\nabcdef\nabcdef\nabcdef", "vjjdjgvy"}: {"abdef\nabcdef", "0:4"},
-	{"a|bcd\nefgh\nijkl", "vl<Esc>jVgvy"}:           {"abcd\nefgh\nijkl", "0:2"},
+	{"a|bcd\nefgh\nijkl", "vl<Esc>gvy"}:   {"abcd\nefgh\nijkl", "0:2"},
+	{"a|bcd\nefgh\nijkl", "vl<Esc>jVgvy"}: {"abcd\nefgh\nijkl", "0:2"},
 }
 
 // visualYankDiffs のどのケースも、Vim と突き合わせた表のどれかにある（表のケースを消したときに、使われない値が残らない）。
@@ -129,8 +127,8 @@ func TestVisualYankKeepsCursor(t *testing.T) {
 		{"ab|cdef\nabcdef\nabcdef\nabcdef", "vjY", "1:2", "V:abcdef\nabcdef\n", 0, 1, true, four},
 		// 行末の後（v$）は、最後の文字へ寄せる。Vim では 0:1。
 		{"a|bc\nabcdef", "v$y", "0:2", "v:bc\n", 0, 0, true, "abc\nabcdef"},
-		// d は Vim と同じく範囲の始まりへ移す。'> は、Vim 9.1 と同じく消してつないだ行（0）へずれる（adjustMark。#371）。
-		{"ab|cdef\nabcdef\nabcdef\nabcdef", "vjjd", "0:2", "v:cdef\nabcdef\nabc", 0, 0, true, "abdef\nabcdef"},
+		// d は Vim と同じく範囲の始まりへ移す（'> は消した後の最後の行に丸める）。
+		{"ab|cdef\nabcdef\nabcdef\nabcdef", "vjjd", "0:2", "v:cdef\nabcdef\nabc", 0, 1, true, "abdef\nabcdef"},
 		// ノーマルモードのヤンクは Vim と同じく範囲の始まりへ移す（マークは付かない）。
 		{"xx\nfoo ba|r baz", "yiw", "1:4", "v:bar", 0, 0, false, "xx\nfoo bar baz"},
 	}

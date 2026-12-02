@@ -579,7 +579,7 @@ func actUndo(redo bool) actionFunc {
 			if !ok {
 				break
 			}
-			s.addChange(ch)
+			s.res.Changes = append(s.res.Changes, ch)
 			s.cursor = s.undoCursor(s.buf.LastUndo())
 			done++
 		}
