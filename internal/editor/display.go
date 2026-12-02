@@ -326,7 +326,7 @@ type decoBuilt struct {
 }
 
 // decoSources は、拡張機能ごとの一覧を、拡張機能の ID の順に並べて返す。
-// 重なった範囲は後ろのものほど上に描くので、並べる順を決めておく。
+// 重ねる順（ext.Decoration.Priority）の同じ範囲は、後ろのものほど上に描くので、並べる順を決めておく。
 func (bs *bufferState) decoSources() []decoSource {
 	src := make([]decoSource, 0, len(bs.decorations))
 	for id, ds := range bs.decorations {
@@ -373,11 +373,24 @@ func (e *Editor) rebuildDecorations(bs *bufferState) {
 	}()
 }
 
+// decoPriority は、範囲の重ねる順（ext.Decoration.Priority）を、描画に渡す値（ui.Highlight.Priority）にする。
+// 0（省いた範囲と、0.29.0 までの拡張機能の範囲）は既定の値 ext.DefaultDecorationPriority にする。
+//
+// req: FR-352
+func decoPriority(p int) int {
+	if p == 0 {
+		return ext.DefaultDecorationPriority
+	}
+	return p
+}
+
 // buildDecorations は、src の一覧を合わせた、lines 行のテキストの ui.Decorations を作る。イベントループの外で呼ぶ。
 // 範囲に直に付けた色（ext.Decoration.Attr。FR-230）は、名前の色の上に重ねる色（ui.Highlight.Attr）にする。
+// 範囲の重ねる順（ext.Decoration.Priority。FR-352）は ui.Highlight.Priority にする。src は拡張機能の ID の順に並んでいる（decoSources）ので、
+// 同じ重ねる順の範囲は、拡張機能の ID の順、同じ拡張機能の中では一覧の順に、後のものほど上に重なる。
 // 表は 2 回なめる（ui.NewDecorationsSeq）ので、色を読んだ結果は 1 回目に覚えて 2 回目にも使う。
 //
-// req: FR-230
+// req: FR-230, FR-352
 func buildDecorations(src []decoSource, lines int) *ui.Decorations {
 	attrs := map[*ext.TextAttr]*ui.Attr{}
 	return ui.NewDecorationsSeq(func(yield func(ui.Highlight) bool) {
@@ -393,7 +406,7 @@ func buildDecorations(src []decoSource, lines int) *ui.Decorations {
 					d.Range.Start.Line -= s.shift
 					d.Range.End.Line -= s.shift
 				}
-				h := ui.Highlight{Range: fromExtRange(d.Range), Style: d.Style}
+				h := ui.Highlight{Range: fromExtRange(d.Range), Style: d.Style, Priority: decoPriority(d.Priority)}
 				if d.Attr != nil {
 					h.Attr = cachedAttr(attrs, d.Attr)
 				}

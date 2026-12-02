@@ -190,3 +190,38 @@ func TestDecorationsDrawnAfterBuild(t *testing.T) {
 		t.Error("描画に表を渡していない")
 	}
 }
+
+// TestDecorationPriorityAcrossExtensions は、複数の拡張機能の範囲を、重ねる順（ext.Decoration.Priority。FR-352）の大きいものほど上に、
+// 同じなら拡張機能の ID の順に後のものほど上に重ねることを確かめる。重ねる順を省いた範囲（0.29.0 までの拡張機能の範囲）は既定の値 100 で、
+// 前と同じく拡張機能の ID の順に重なる。
+//
+// req: FR-352
+func TestDecorationPriorityAcrossExtensions(t *testing.T) {
+	text := buffer.New("#ffffff;\n")
+	color := &ext.TextAttr{Fg: "#000000", Bg: "#ffffff"}
+	rng := func(s, e int) ext.Range {
+		return ext.Range{Start: ext.Position{Byte: s}, End: ext.Position{Byte: e}}
+	}
+	theme := ui.Theme{ui.StyleString: {Fg: ui.Indexed(4)}, ui.StyleKeyword: {Fg: ui.Indexed(3)}}
+	draw := func(colorPriority int) [3]ui.Attr {
+		// 色コードの拡張機能（colorizer）は、ID の順では tree-sitter の拡張機能より前で、後の拡張機能（zz）より前である。
+		src := []decoSource{
+			{ext: "colorizer", decs: []ext.Decoration{{Range: rng(0, 7), Attr: color, Priority: colorPriority}}},
+			{ext: "treesitter", decs: []ext.Decoration{{Range: rng(0, 8), Style: ui.StyleString}}},
+			{ext: "zz", decs: []ext.Decoration{{Range: rng(1, 2), Style: ui.StyleKeyword, Priority: ext.DefaultDecorationPriority}}},
+		}
+		r := &ui.Renderer{Width: 20, Height: 3, Theme: theme}
+		s := r.Render(&ui.Frame{Text: text, Decorations: buildDecorations(src, text.LineCount())})
+		return [3]ui.Attr{s.Grid.At(0, 0).Attr, s.Grid.At(0, 1).Attr, s.Grid.At(0, 7).Attr}
+	}
+	colored := ui.Attr{Fg: ui.RGB(0, 0, 0), Bg: ui.RGB(255, 255, 255)}
+	str := ui.Attr{Fg: ui.Indexed(4)}
+	if got, want := draw(150), [3]ui.Attr{colored, colored, str}; got != want {
+		t.Errorf("重ねる順 150 の色コード = %+v, want %+v", got, want)
+	}
+	// 重ねる順を省いた色コードは、前と同じく ID の順で tree-sitter と zz の色の下になり、文字の色が構文の色になる。
+	under, kw := ui.Attr{Fg: ui.Indexed(4), Bg: ui.RGB(255, 255, 255)}, ui.Attr{Fg: ui.Indexed(3), Bg: ui.RGB(255, 255, 255)}
+	if got, want := draw(0), [3]ui.Attr{under, kw, str}; got != want {
+		t.Errorf("重ねる順を省いた色コード = %+v, want %+v", got, want)
+	}
+}

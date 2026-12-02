@@ -777,6 +777,11 @@ styles の 1 つの項目は、色の種類の名前だけなら文字列で、�
 
 	{"buffer":1,"version":3,"styles":["keyword",{"style":"comment","attr":{"fg":"#8b80a8"}},{"attr":{"bg":"#ff0000"}}],"data":[...]}
 
+範囲を重ねる順（Decoration.Priority）も styles の項目に持ち、既定の値（0）でなければオブジェクトの priority に書く。
+0.19.0 から 0.29.0 までの本体は、オブジェクトの知らない項目 priority を読まずに捨てる。
+
+	{"buffer":1,"version":3,"styles":[{"attr":{"fg":"#000000","bg":"#ffffff"},"priority":150}],"data":[...]}
+
 - `buffer`（`BufferID`）
 - `version`（`Version`）: 一覧を計算するもとにしたバージョン番号である。
 
@@ -794,6 +799,14 @@ styles の 1 つの項目は、色の種類の名前だけなら文字列で、�
 - `attr`（`*TextAttr`、省ける）: 名前の色の上に重ねて直に付ける色と飾りである（TextAttr）。nil なら付けない。
   名前を空にして Attr だけを付けてもよい。0.18.0 までの本体は、Attr を付けた範囲のある通知の全体を誤りとして捨てる。
   受け取った一覧では、styles の表の同じ項目を指す範囲が同じ値を共有するので、読むだけにする。
+- `priority`（`int`、省ける）: 範囲を重ねる順である。
+  拡張機能の範囲の色どうしでは、大きいものほど上に重ねる。同じ値なら、拡張機能の ID の順、同じ拡張機能の中では一覧の順に、後のものほど上に重ねる。
+  0 は既定の値（DefaultDecorationPriority（100）。Neovim 0.12.5 の vim.hl.priorities の treesitter と同じ 100）を表す。
+  0 から MaxDecorationPriority（65535） まで（Neovim の extmark の priority と同じ範囲）で、範囲の外の値の通知の全体は誤りとして捨てる。
+  値によらず、本体が描く色（空白の記号、診断、検索の一致、ヤンクした範囲の色、選択）より下、見比べの色より上に重ねる。
+  仮想テキスト（virtualText/set）はこの値によらず範囲の色の上に描き、行番号の列の色（gutter/set）は本文のセルと重ならないので、
+  どちらもこの値に関わらない。
+  0.29.0 までの本体は読まずに捨て、どの範囲も既定の値として重ねる。
 
 #### `TextAttr`
 
@@ -1667,6 +1680,10 @@ JSON の文字列である。
   編集の無い（NoLines と EndOfLine だけの）要求も断る。
   版の不一致（BufferEditResult の Applied が false）と違い、新しい版で作り直しても通らないので、拡張機能は繰り返さない。
   ext/server を使う拡張機能は、server.IsReadOnly で見分けられる。
+- `100`（DefaultDecorationPriority）: Priority を省いた（0 の）範囲の重ねる順である。
+  Neovim 0.12.5 の vim.hl.priorities の treesitter（100）と同じにし、構文の色を送る tree-sitter の拡張機能は省いて送る。
+  0.29.0 までの拡張機能の範囲もこの値になるので、前と同じく拡張機能の ID の順に重なる。
+- `65535`（MaxDecorationPriority）: Priority の最大の値である（Neovim の extmark の priority の最大と同じ）。
 - `1000`（ConsoleHistoryMax）: ViewConsole（console） の入力の履歴の件数の上限である（仮）。超えたら古いものから捨てる。
 - `4194304`（ViewAppendJoinMaxBytes）: つないだ 1 件の大きさ（ViewAppendSize）の上限（仮に 4 MiB）である。
   改行の無い出力は行数の上限で捨てられないので、上限を置かないと 1 件が際限なく大きくなる。

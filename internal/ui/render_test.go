@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -641,4 +642,60 @@ func TestGoldenMultilineDecorations(t *testing.T) {
 			Selection: Selection{Active: true, Start: pos(11, 2), End: pos(12, 3)},
 		}},
 	}))
+}
+
+// TestDecorationPriority は、構文の色の範囲を、重ねる順（Highlight.Priority。FR-352）の大きいものほど上に重ね、同じなら一覧の後のものほど
+// 上に重ねることを確かめる。行をまたぐ範囲の間の行（行の全体）でも同じである。
+// 重ねる順が最大の範囲も、検索の一致、診断、選択より下に描く（layers.go）。
+//
+// req: FR-352
+func TestDecorationPriority(t *testing.T) {
+	b := buffer.New("abcdef\nghijkl\nmnopqr\n")
+	black, green, top := &Attr{Fg: RGB(0, 0, 0), Bg: RGB(255, 255, 255)}, &Attr{Fg: RGB(1, 2, 3), Bg: RGB(0, 255, 0)}, &Attr{Fg: RGB(9, 9, 9), Bg: RGB(8, 8, 8)}
+	hs := []Highlight{
+		// 一覧の前にあっても、重ねる順が大きいので構文の色より上に出る（色コードの範囲に当たる）。
+		{Range: buffer.Range{Start: pos(0, 0), End: pos(0, 4)}, Attr: black, Priority: 150},
+		{Range: buffer.Range{Start: pos(1, 0), End: pos(1, 6)}, Attr: green, Priority: 150},
+		{Range: buffer.Range{Start: pos(2, 3), End: pos(2, 6)}, Attr: top, Priority: MaxPriority},
+		{Range: buffer.Range{Start: pos(0, 0), End: pos(0, 6)}, Style: StyleString, Priority: 100},
+		{Range: buffer.Range{Start: pos(0, 5), End: pos(2, 2)}, Style: StyleKeyword, Priority: 100}, // 1 行目は行の全体
+		// 同じ重ねる順なら一覧の後のものが上に出る。
+		{Range: buffer.Range{Start: pos(2, 0), End: pos(2, 1)}, Style: StyleString, Priority: 100},
+	}
+	theme := Theme{
+		StyleString:          {Fg: Indexed(4)},
+		StyleKeyword:         {Fg: Indexed(3)},
+		StyleSearch:          {Bg: RGB(0, 0, 255)},
+		StyleVisual:          {Reverse: true},
+		StyleDiagnosticError: {Undercurl: true, Sp: Indexed(9)},
+	}
+	r := &Renderer{Width: 20, Height: 5, Theme: theme}
+	s := r.Render(&Frame{
+		Text: b, Cursor: pos(0, 0), Decorations: NewDecorations(hs, b.LineCount()),
+		Search:      regexp.MustCompile("op"),
+		Diagnostics: []Diagnostic{{Range: buffer.Range{Start: pos(2, 4), End: pos(2, 5)}, Severity: SeverityError}},
+		Selection:   Selection{Active: true, Start: pos(2, 5), End: pos(2, 5)},
+	})
+	for _, tt := range []struct {
+		row, col int
+		a        Attr
+	}{
+		{0, 0, Attr{Fg: RGB(0, 0, 0), Bg: RGB(255, 255, 255)}},
+		{0, 3, Attr{Fg: RGB(0, 0, 0), Bg: RGB(255, 255, 255)}},
+		{0, 4, Attr{Fg: Indexed(4)}},
+		{0, 5, Attr{Fg: Indexed(3)}},
+		{1, 0, Attr{Fg: RGB(1, 2, 3), Bg: RGB(0, 255, 0)}},
+		{1, 5, Attr{Fg: RGB(1, 2, 3), Bg: RGB(0, 255, 0)}},
+		{2, 0, Attr{Fg: Indexed(4)}},
+		{2, 1, Attr{Fg: Indexed(3)}},
+		{2, 2, Attr{Bg: RGB(0, 0, 255)}},                   // 検索の一致（o）。範囲の外
+		{2, 3, Attr{Fg: RGB(9, 9, 9), Bg: RGB(0, 0, 255)}}, // 検索の一致（p）が上に出る
+		{2, 4, Attr{Fg: RGB(9, 9, 9), Bg: RGB(8, 8, 8), Undercurl: true, Sp: Indexed(9)}},
+		{2, 5, Attr{Fg: RGB(9, 9, 9), Bg: RGB(8, 8, 8), Reverse: true}},
+	} {
+		// 診断があるので、左に印の列（2 列）が出る。
+		if got := s.Grid.At(tt.row, 2+tt.col).Attr; got != tt.a {
+			t.Errorf("(%d,%d) attr = %+v, want %+v", tt.row, tt.col, got, tt.a)
+		}
+	}
 }

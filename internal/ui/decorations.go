@@ -34,8 +34,22 @@ type Decorations struct {
 // decoSpan は、1 行の中の構文の色の範囲 [start, end) である。end が math.MaxInt なら行末までを表す。
 type decoSpan struct {
 	start, end int
-	order      int // 元の一覧での位置。重なったときは大きい方を上に重ねる
+	order      int // 重ねる順（decoOrder）。重なったときは大きい方を上に重ねる
 	style      int // Decorations.styles の添字
+}
+
+// priorityShift は、重ねる順（decoOrder）の中の、Highlight.Priority を置くビットの位置である。
+// 下の priorityShift ビットに元の一覧での位置を置く。一覧の長さは 2^40 に届かない（本体の受信の上限が 64 MiB なので、
+// 1 つの拡張機能の一覧は数百万の範囲までで、拡張機能の数を掛けても届かない）。
+const priorityShift = 40
+
+// decoOrder は、重ねる順が priority で、元の一覧での位置が i の範囲の順（decoSpan.order）を返す。
+// 重ねる順の大きい方を上に、同じなら一覧の後の方を上に重ねる。priority は 0 から MaxPriority までに詰める。
+// 値は layers.go の構文の色の順（0 以上 glyphOrder 未満）に収まる。
+//
+// req: FR-352
+func decoOrder(priority, i int) int {
+	return min(max(priority, 0), MaxPriority)<<priorityShift | i
 }
 
 // decoRows は、行をまたぐ範囲のうち、lo 行目から hi 行目までの、行の全体に掛かる部分である。
@@ -146,11 +160,12 @@ func (d *Decorations) rowsAt(dst []decoSpan, n, l, r int) []decoSpan {
 // forEachLineSpan は、hs の範囲を行ごとに分け、0 行目から lines-1 行目に掛かる部分を渡す。
 // 1 行の中の部分（行をまたぐ範囲の開始の行と終わりの行の部分を含む）は f に、行をまたぐ範囲の間の行（行の全体）は
 // 行の区間にまとめて rows に渡す。rows が nil なら間の行は捨てる。
-// decoSpan と decoRows の order には hs での位置を入れ、style は入れずに名前と直に重ねる色の組を引数で渡す。
+// decoSpan と decoRows の order には重ねる順と hs での位置から決めた順（decoOrder）を入れ、style は入れずに名前と直に重ねる色の組を引数で渡す。
 func forEachLineSpan(hs iter.Seq[Highlight], lines int, f func(n int, sp decoSpan, style decoStyle), rows func(r decoRows, style decoStyle)) {
-	i := -1
+	pos := -1
 	for h := range hs {
-		i++
+		pos++
+		i := decoOrder(h.Priority, pos)
 		st := decoStyle{name: h.Style, attr: h.Attr}
 		s, e := h.Range.Start, h.Range.End
 		if e.Less(s) {

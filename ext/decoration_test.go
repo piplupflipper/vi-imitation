@@ -182,6 +182,55 @@ func TestDecorationSetJSONAttrErrors(t *testing.T) {
 	}
 }
 
+// TestDecorationSetJSONPriority は、重ねる順（Decoration.Priority。FR-352）のある範囲を styles の項目の priority にし、
+// 既定の値（0）の範囲は今までどおりの形（名前の文字列か、priority の無いオブジェクト）にし、読み戻せることを確かめる。
+// 同じ名前と色でも重ねる順が違えば、表の別の項目にする。
+func TestDecorationSetJSONPriority(t *testing.T) {
+	white := &TextAttr{Fg: "#000000", Bg: "#ffffff"}
+	p := DecorationSetParams{Buffer: 2, Version: 9, Decorations: []Decoration{
+		{Range: rng(0, 0, 0, 7), Style: "keyword"},
+		{Range: rng(0, 8, 0, 12), Style: "keyword", Priority: 120},
+		{Range: rng(1, 0, 1, 7), Attr: white, Priority: 150},
+		{Range: rng(2, 0, 2, 7), Attr: white},
+		{Range: rng(3, 0, 3, 1), Attr: &TextAttr{Fg: "#000000", Bg: "#ffffff"}, Priority: 150}, // 3 番目と同じ組
+		{Range: rng(3, 2, 3, 3), Style: "keyword", Priority: MaxDecorationPriority},
+	}}
+	want := `{"buffer":2,"version":9,"styles":["keyword",{"style":"keyword","priority":120},{"attr":{"fg":"#000000","bg":"#ffffff"},"priority":150},` +
+		`{"attr":{"fg":"#000000","bg":"#ffffff"}},{"style":"keyword","priority":65535}],` +
+		`"data":[0,0,0,7,0,0,8,0,4,1,1,0,0,7,2,1,0,0,7,3,1,0,0,1,2,0,2,0,1,4]}`
+	roundTrip(t, p, want)
+	if got := p.JSONSize(); got != len(want) {
+		t.Errorf("JSONSize = %d, want %d", got, len(want))
+	}
+}
+
+// TestDecorationSetJSONPriorityErrors は、0 から MaxDecorationPriority までの整数でない重ねる順を、通知の全体の誤りにすることを確かめる
+// （色の誤りと同じ扱い）。
+//
+// req: FR-352
+func TestDecorationSetJSONPriorityErrors(t *testing.T) {
+	for _, st := range []string{
+		`{"style":"a","priority":-1}`,
+		`{"style":"a","priority":65536}`,
+		`{"style":"a","priority":1.5}`,
+		`{"style":"a","priority":"150"}`,
+		`{"style":"a","priority":99999999999999999999}`,
+	} {
+		var p DecorationSetParams
+		if err := json.Unmarshal([]byte(`{"buffer":1,"version":1,"styles":[`+st+`],"data":[0,0,0,1,0]}`), &p); err == nil {
+			t.Errorf("styles %s: Unmarshal succeeded with %+v, want an error", st, p)
+		}
+	}
+	// 0 は既定の値として読む（省いたのと同じ）。
+	var p DecorationSetParams
+	if err := json.Unmarshal([]byte(`{"buffer":1,"version":1,"styles":[{"style":"a","priority":0}],"data":[0,0,0,1,0]}`), &p); err != nil {
+		t.Fatal(err)
+	}
+	if want := []Decoration{{Range: rng(0, 0, 0, 1), Style: "a"}}; !reflect.DeepEqual(p.Decorations, want) {
+		t.Errorf("Decorations = %+v, want %+v", p.Decorations, want)
+	}
+}
+
 // TestVirtualTextSetValidate は、virtualText/set の置き方と色の検査を確かめる。
 func TestVirtualTextSetValidate(t *testing.T) {
 	ok := []VirtualTextSetParams{

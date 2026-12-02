@@ -62,7 +62,7 @@ type textArea struct {
 //	順                          色の種類                                    入れる所
 //	diffLineOrder（-2）         見比べの行の色（diff.add など）               drawer.diffSpans
 //	diffTextOrder（-1）         見比べの違う文字の色（diff.text）              drawer.diffSpans
-//	0 以上 glyphOrder 未満       構文の色（decoration/set の一覧での位置）       drawer.prepare（Decorations）
+//	0 以上 glyphOrder 未満       構文の色（decoration/set の範囲。重ねる順と一覧での位置。decoOrder） drawer.prepare（Decorations）
 //	glyphOrder                  文字の表記の色（specialkey、whitespace、行末の記号の nontext） drawer.look と drawer.eolCell（attrAt の mark）
 //	diagnosticOrder + i         診断（i は Frame.Diagnostics での位置）         drawer.collectSpans
 //	searchOrder                 検索の一致（search。FR-137）                  drawer.searchSpans
@@ -71,6 +71,11 @@ type textArea struct {
 //	（span の外）               仮想テキスト（virtualText/set。FR-234）       drawer.drawLine、drawWrapped（virtual.go）
 //
 // 構文の色の範囲に拡張機能が直に付けた色（FR-230）は、名前の色の上に重ね、範囲と同じ構文の色の順に置く（Decorations.attr）。
+// 構文の色の中では、範囲の重ねる順（Highlight.Priority。#398。FR-352）の大きいものほど上に、同じなら一覧の後のものほど上に重ねる
+// （decoOrder が上の桁に重ねる順、下の桁に一覧での位置を置く）。internal/editor は拡張機能の ID の順に一覧をつなぐ。
+// 重ねる順は構文の色の中だけで効き、どの値でも文字の表記の色、診断、検索の一致、範囲の色、選択より下、見比べの色より上に描く。
+// Neovim 0.12.5 も、検索の一致（Search）と選択（Visual）を、extmark の priority によらず上に描く
+// （2026-12-02 に、priority が 150 と既定の 4096 の extmark の上に Search と Visual が出ることを nvim --clean で確かめた）。
 // 仮想テキストのセルには、この表のどの色も重ねず、拡張機能が付けた色だけで描く（Neovim の hl_mode の既定の replace）。
 // inline の仮想テキストは行の文字と一緒に描き、eol と overlay は行の文字と見比べの色を描いた後に上に重ねる。
 //
@@ -85,11 +90,13 @@ type textArea struct {
 // このため一致の色（search）とヤンクした範囲の色の上、選択の下になる。nvim 0.12.5 も、打っている間の今の一致には、ほかの一致の Search の上に IncSearch を出す。
 // 選択だけは span にせず、カーソルの文字を除いて attrAt で最後に重ねる。
 // カーソルの文字には、選択の色を重ねない（端末のカーソルが反転で描かれても文字が読めるように。Vim と同じ）。
+//
+// 構文の色の順の最大（decoOrder の MaxPriority と一覧での位置 2^40 - 1）は 2^56 - 1 なので、診断から上の順はその上に置く。
 const (
 	diffLineOrder   = -2
 	diffTextOrder   = -1
 	glyphOrder      = diagnosticOrder - 1
-	diagnosticOrder = 1 << 40
-	searchOrder     = 1 << 41
-	highlightOrder  = 1 << 42
+	diagnosticOrder = 1 << 57
+	searchOrder     = 1 << 58
+	highlightOrder  = 1 << 59
 )

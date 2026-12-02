@@ -141,4 +141,7 @@ package ext
 // 仮想テキストの overlay を位置の文字から右へずらして描く Offset と、下のセルの色に重ねる HLMode（VirtualText）を足した（#397。FR-268）。
 // 古い本体は gutter/set を知らない通知として捨て、Offset と HLMode を読まずに捨てる（位置の文字の最初のセルから、下の色を使わずに描く）。
 // 使う拡張機能は、要る版を VersionLess で apiVersion と比べる。
-const APIVersion = "0.29.0"
+// 0.30.0 で、decoration/set の範囲に、拡張機能の範囲の色どうしを重ねる順 Priority（Decoration。styles の項目の priority）を足した（#398。FR-352）。
+// 0.19.0 から 0.29.0 までの本体は priority を読まずに捨て、前と同じく拡張機能の ID の順に重ねる。送る形は変わらないので、
+// 版を比べずに送ってよい。
+const APIVersion = "0.30.0"
