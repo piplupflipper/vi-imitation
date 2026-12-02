@@ -16,6 +16,7 @@ var keepsTextActions = map[string]bool{
 	"visual":           true,
 	"visual-line":      true,
 	"visual-swap":      true,
+	"visual-reselect":  true,
 	"select-all":       true,
 	"page-down":        true,
 	"page-up":          true,

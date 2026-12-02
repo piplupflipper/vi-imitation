@@ -20,8 +20,14 @@ type visualState struct {
 	// head は、選択の動く側の端である（Vim の VIsual の反対の端で、Vim ではカーソルと同じ）。
 	head buffer.Position
 	// start と end は、最後に抜けたビジュアルモードの選択の始まりと終わりの位置（マーク '< と '>）である。
+	// 編集ではずらさない（行がバッファの外へ出たら、使うときに最後の行に丸める）。Vim はずらす（docs/vim-differences.md）。
 	start, end buffer.Position
 	marked     bool
+	// lastMode、headFirst、eol は、gv が選び直すための、最後に抜けた選択のモード（文字単位か行単位か）、
+	// head が選択の始まりの側にあったか（Vim の vi_end が vi_start より前か）、$ で行末を選んでいたか（Vim の vi_curswant が MAXCOL）である。
+	lastMode  Mode
+	headFirst bool
+	eol       bool
 }
 
 // visualExtent は、ドットリピートでビジュアルモードのオペレーターを繰り返すための、選択の大きさである（Vim と同じ）。
@@ -115,12 +121,59 @@ func actVisualSwap(s *State, _ editcmd.Command) error {
 
 // exitVisual は、ビジュアルモードを抜けてノーマルモードへ戻る。選択の端をマーク '< と '> に記録する。
 func (s *State) exitVisual() {
-	if start, end, _, ok := s.Selection(); ok {
-		s.visual.start, s.visual.end, s.visual.marked = start, end, true
-	}
+	s.saveVisual()
 	s.mode = ModeNormal
 	s.parser.SetVisual(false)
 	s.setCursorNormal(s.cursor)
+}
+
+// saveVisual は、ビジュアルモードなら、今の選択をマーク '< と '> と、gv が選び直すための値（visualState）に記録する。
+func (s *State) saveVisual() {
+	start, end, _, ok := s.Selection()
+	if !ok {
+		return
+	}
+	s.visual.start, s.visual.end, s.visual.marked = start, end, true
+	s.visual.lastMode = s.mode
+	s.visual.headFirst = s.visual.head.Less(s.visual.anchor)
+	// 望みの列はカーソルのものなので、head がカーソルにあるとき（普段の状態）だけ $ の印として読む（extentOf と同じ）。
+	s.visual.eol = s.want == target.WantEOL && s.visual.head == s.cursor
+}
+
+// actVisualReselect は、gv である。最後に抜けたビジュアルモードの選択を、同じモード（文字単位か行単位か）で選び直す（Vim の gv）。
+// カーソルは、選択を抜けたときにカーソルがあった側の端（head）へ移る。$ で行末を選んでいた選択は、望みの列も行末にする
+// （Vim の gv の後の j は、行末まで選んだまま動く）。回数は使わない。
+// ビジュアルモードの中では、今の選択と最後に抜けた選択を入れ替える（Vim の v_gv）。今の選択は、次の gv で選び直せる。
+// 一度もビジュアルモードを抜けていなければ失敗し、モードも選択も変えない。
+//
+// 選び直す両端は、マーク '< と '> と同じ位置である。マークは、Ex のアドレスの '<,'> と同じく編集でずらさない
+// （行を足したり消したりした後の gv は Vim と違う。docs/vim-differences.md）。
+// 行がバッファの外を指していれば最後の行に、行末の後を指していれば行末の後（改行を選ぶ位置）に丸める。
+//
+// req: FR-341
+func actVisualReselect(s *State, _ editcmd.Command) error {
+	if !s.visual.marked {
+		return failf("no previous visual selection")
+	}
+	prev := s.visual
+	if s.mode.visual() {
+		s.saveVisual()
+	} else {
+		s.parser.SetVisual(true)
+	}
+	s.mode = prev.lastMode
+	anchor, head := s.clampPos(prev.start), s.clampPos(prev.end)
+	if prev.headFirst {
+		anchor, head = head, anchor
+	}
+	s.visual.anchor, s.visual.head = anchor, head
+	s.cursor = head
+	if prev.eol {
+		s.want = target.WantEOL
+	} else {
+		s.updateWant()
+	}
+	return nil
 }
 
 // mark は、Ex のアドレスのマーク（'< と '>）を行に解決する。

@@ -220,6 +220,9 @@ var (
 		{keys: "V", id: "visual-line", modes: MapNormal | MapVisual, desc: "行単位のビジュアルモード"},
 		// ビジュアルモードの o は、カーソルを選択の反対の端へ移す。
 		{keys: "o", id: "visual-swap", modes: MapVisual, desc: "選択の反対の端へ移る"},
+		// 最後に抜けたビジュアルモードの選択を選び直す（Vim の gv。FR-341）。ビジュアルモードの中では、今の選択と入れ替える（v_gv）。
+		// req: FR-341
+		{keys: "gv", id: "visual-reselect", modes: MapNormal | MapVisual, desc: "直前のビジュアルモードの選択を選び直す（ビジュアルモードでは今の選択と入れ替える）"},
 		// バッファの全体を文字単位のビジュアルモードで選ぶ。カーソルも画面も動かさない（FR-130。#263）。
 		// 既定のキーは、ノーマルモードとビジュアルモードの <Leader>a である（オーナーの決め。#364）。
 		// <Leader> は、LSP と DAP の既定のキー（providerKeys）と同じく、キーマップを作る時点の leader にする（builtinKeymap）。

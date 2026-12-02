@@ -75,6 +75,7 @@ func init() {
 		"visual":            actVisual(ModeVisual),
 		"visual-line":       actVisual(ModeVisualLine),
 		"visual-swap":       actVisualSwap,
+		"visual-reselect":   actVisualReselect,
 		"select-all":        actSelectAll,
 		"page-down":         actPage(true),
 		"page-up":           actPage(false),
