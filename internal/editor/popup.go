@@ -180,6 +180,8 @@ type floatState struct {
 	// screenPending は、端末の列数を問い合わせている間であることを表す。その間はプレビューを出さない（previewShown）。
 	screen        int
 	screenPending bool
+	// stats は、プレビューの欄を持つ一覧の、キーの集計である（listkeystats.go。#491）。それ以外の部品では nil である。
+	stats *listKeyStats
 }
 
 // tailState は、末尾へ書き足す部品の書き足しと追従の状態である（FR-272）。

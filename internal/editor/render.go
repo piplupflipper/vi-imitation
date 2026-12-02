@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/option"
@@ -417,10 +418,16 @@ func (e *Editor) renderView() {
 	if e.cur == nil || e.quit || e.renderer.Width <= 0 || e.renderer.Height <= 0 {
 		return
 	}
+	// 画面の中に描くプレビュー付きの一覧は、この画面を数える（listkeystats.go。#491）。
+	var listF *floatState
+	start := time.Time{}
+	if f := e.float; f != nil && f.remote == nil && f.stats != nil {
+		listF, start = f, e.now()
+	}
 	scr := e.renderer.Render(e.bufferFrame())
 	// 端末にマウスの報告を求めるかは、描くたびに設定の今の値で決める（FR-180。:option.set の後の次の描画から効く）。
 	scr.Mouse = e.mouseEnabled()
-	if err := e.term.Draw(scr); err != nil {
+	if err := e.drawListFrame(e.term, scr, listF, start); err != nil {
 		e.log.Error("描画に失敗", "err", err)
 	}
 }
