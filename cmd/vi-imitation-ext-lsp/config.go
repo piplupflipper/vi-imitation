@@ -311,8 +311,39 @@ func (c *serverConfig) effectiveSettings(venvPython string) (map[string]json.Raw
 	return out, nil
 }
 
-// lookupSection は、workspace/configuration の問い合わせの section に答える値を settings から引く。
-// 見つからなければ null を返す。section の無い問い合わせ（空）にも null を返す。
+// configurationValue は、workspace/configuration の問い合わせの 1 項目に答える値を返す。
+// Neovim 0.12.5 の runtime/lua/vim/lsp/handlers.lua の workspace/configuration の処理に合わせる。
+//
+//   - section の無い問い合わせ（nil）には、settings の全体を返す
+//   - 空の section（""）には、settings に "" の鍵があればその値を、無ければ settings の全体を返す。
+//     vtsls は空の section で設定の全体を問い合わせ、その中の typescript.inlayHints などを読む（#392）
+//   - それ以外は lookupSection で引き、見つからなければ null を返す
+//
+// settings の全体は、鍵が 1 つも無いときも {} で返す。
+// Neovim は空の表を [] に符号化するが、section の全体は LSP の上でオブジェクトであるため、オブジェクトで返す。
+//
+// req: FR-321
+func configurationValue(settings map[string]json.RawMessage, section *string) json.RawMessage {
+	if section != nil {
+		if *section != "" {
+			return lookupSection(settings, *section)
+		}
+		if v, ok := settings[""]; ok {
+			return v
+		}
+	}
+	if settings == nil {
+		settings = map[string]json.RawMessage{}
+	}
+	data, err := json.Marshal(settings)
+	if err != nil {
+		return json.RawMessage("null")
+	}
+	return data
+}
+
+// lookupSection は、workspace/configuration の問い合わせの空でない section に答える値を settings から引く。
+// 見つからなければ null を返す。空の section と section の無い問い合わせは configurationValue が扱う。
 //
 // settings に section と同じ名前の鍵があれば、その値を返す。
 // 無ければ、section を "." で区切り、前の部分の鍵の値（オブジェクト）を残りの名前でたどる

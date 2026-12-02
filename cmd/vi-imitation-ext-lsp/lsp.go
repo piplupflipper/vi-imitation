@@ -289,7 +289,8 @@ type workDoneProgress struct {
 
 type configurationParams struct {
 	Items []struct {
-		Section string `json:"section"`
+		// Section は、section の無い問い合わせ（nil）と空の section（""）を分けるためにポインターで受ける。
+		Section *string `json:"section"`
 	} `json:"items"`
 }
 

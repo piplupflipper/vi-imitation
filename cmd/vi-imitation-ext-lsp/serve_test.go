@@ -688,6 +688,19 @@ func TestInitializeAndSync(t *testing.T) {
 	}
 }
 
+// TestConfigurationEmptySection は、言語サーバーからの workspace/configuration の、空の section と section の無い項目に、
+// 言語サーバーの設定の全体を返すことを、実際の往復で確かめる（#392。vtsls は空の section で問い合わせる）。
+//
+// req: FR-321
+func TestConfigurationEmptySection(t *testing.T) {
+	h := startHost(t, hostOptions{args: []string{"-config-sections", ",<none>,fake.x,fake,other"}, maxRestarts: -1})
+	h.open(1, "a.go", "package a\n")
+	cfg := h.waitLog("configuration result", func(e logEntry) bool { return e.Kind == "configuration result" })
+	if got, want := strings.Join(strings.Fields(string(cfg.Value)), ""), `[{"fake":{"x":1}},{"fake":{"x":1}},1,{"x":1},null]`; got != want {
+		t.Errorf("workspace/configuration result = %s, want %s", got, want)
+	}
+}
+
 // TestCloseAndReopen は、buffer/close で didClose を送り、送り直し（Reopen）で全文の didChange を送ることを確かめる。
 //
 // req: FR-30

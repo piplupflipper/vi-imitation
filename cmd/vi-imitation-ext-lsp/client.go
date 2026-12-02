@@ -634,7 +634,7 @@ func (c *client) serverRequest(req *rpc.Request, reply rpc.Replier) {
 		}
 		items := make([]json.RawMessage, len(p.Items))
 		for i, it := range p.Items {
-			items[i] = lookupSection(c.settings, it.Section)
+			items[i] = configurationValue(c.settings, it.Section)
 		}
 		result = items
 	case lspRegisterCapability, lspUnregisterCapability:
