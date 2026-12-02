@@ -81,6 +81,8 @@ type socket struct {
 	wmu sync.Mutex
 	// rmu は、読み取りと、読み取りの順に覚える状態（screenDecoder）を守る。
 	rmu sync.Mutex
+	// lastSent は、最後に送った通知の本文のバイト数である（LastSentBytes）。wmu で守る。
+	lastSent int
 
 	closed    atomic.Bool
 	closeOnce sync.Once
@@ -116,6 +118,7 @@ func (s *socket) send(method string, params any) error {
 		}
 		return fmt.Errorf("protocol: send: %w", err)
 	}
+	s.lastSent = len(body)
 	return nil
 }
 
@@ -239,6 +242,22 @@ func (ss *serverSocket) Recv() (ClientMessage, error) {
 }
 
 func (ss *serverSocket) Close() error { return ss.s.close() }
+
+// LastSentBytes は、SentSizer である。最後に送り終えた通知の本文（JSON）のバイト数を返す。
+func (ss *serverSocket) LastSentBytes() int {
+	ss.s.wmu.Lock()
+	defer ss.s.wmu.Unlock()
+	return ss.s.lastSent
+}
+
+// SentSizer は、最後に送り終えたメッセージの大きさを返せる接続（ソケットの ServerConn）である。
+// プレビュー付きの一覧のキーの集計（internal/editor の DrawMeter。#491）が、送った画面の大きさを数えるのに使う。
+// 1 つのプロセスの中の接続（Pipe）はメッセージを符号化しないので持たない。
+type SentSizer interface {
+	// LastSentBytes は、最後に Send が送り終えたメッセージの本文のバイト数（長さの見出しを除く）を返す。
+	// Send と同じ goroutine から、Send の直後に呼ぶ。
+	LastSentBytes() int
+}
 
 type clientSocket struct {
 	s   *socket

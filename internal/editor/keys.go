@@ -25,6 +25,9 @@ type keyInput struct {
 	// comp は、入力を受けた部品の client である（component.go）。nil なら c の端末で受けた。
 	// 部品の client で受けた入力は、元の client c の操作として扱う（基本設計 1.2）。
 	comp *component
+	// at は、本体が client からキーを受け取った（列へ積んだ）時刻（Config.Now）である。プレビュー付きの一覧のキーの集計が
+	// キーの間隔に使う（listkeystats.go）。
+	at time.Time
 }
 
 // keyQueue は、端末から読んだキーと貼り付けの列である。読む goroutine が積み、イベントループが取り出す。
@@ -156,6 +159,10 @@ func (e *Editor) handleKeys() {
 	// ペインの部品の client のキーで選んだときは、このキーの処理の中で立て直す。
 	clear(e.extFromPane)
 	e.useClient(in.c)
+	// プレビュー付きの一覧のカーソルを動かしたキーを数える（listkeystats.go。#491）。
+	if f, row := e.listKeyTarget(in); f != nil {
+		defer e.noteListKey(f, row, in)
+	}
 	// この client の前の選択への editor/execute は、次のキーを打った時点で無効にする（list.go の revokeExecute）。
 	// 部品の client（端末多重化ソフトのポップアップとペイン）で打ったキーも、元の client（in.c）のキーとして数える。
 	e.revokeExecute(in.c)
