@@ -27,6 +27,8 @@
 //                at を渡さず、herdr app の窓全体の中央に出す
 //                この herdr app に窓が既に開いていれば、開かずに busy を返す（#452）。窓の上には、この mod の写し（props の popup）を
 //                帯として置く。帯はドラッグの取っ手と閉じるボタンで、窓が mod の外で消えたら（レイアウトを替えたなど）close で端末を終わらせる
+//                窓を開いたタブから別のタブへ移ったら窓だけを閉じて隠し、端末は残す。元のタブへ戻ったら、同じ端末を同じ大きさと位置の窓に
+//                出し直す（followTabs。#498）。隠している窓は busy に数えない（別のタブからは窓を開ける）
 //   popup_show   本体が前もって hc run で起動した、画面に出していない端末 terminal（中で部品の client が待っている）を、popup と同じ窓に出す。
 //                hc run を待たないので、popup より早く中身が出る（#459）。窓が既に開いていれば busy を返す
 //   popup_close  依頼を書いた端末から開いた窓の端末を終わらせ、窓を閉じる
@@ -53,6 +55,9 @@ import {
   theme,
   window as appWindow,
 } from "herdr";
+// spaces() は、窓を開いたタブが閉じられたかを見るため（tabGone。#498）にだけ使う。名前で import すると、herdr app が spaces を
+// 持たなかったときに mod の読み込みごと失敗するので、名前空間から読む（無ければ使わない）。
+import * as herdrApi from "herdr";
 
 const PENDING = "vi-imitation.pending";
 const REQ = "vi-imitation.req.";
@@ -202,9 +207,13 @@ const EST_SLACK = 1.05;
 // 写しの間で共有し、最後に知らされた値を持つ。
 let bandPx = null;
 
-// popups は、この herdr app に開いている（開いている途中を含む）窓である。{ on, from, id, terminal, overlay, tab } を持つ。
-// 写しの間で共有し、1 つの herdr app に窓を 1 つだけ開く（どのタブの vi-imitation からの依頼でも同じ。使い方に書いた）。
+// popups は、この herdr app に開いている（開いている途中と、隠している間を含む）窓である。{ on, from, id, terminal, overlay, tab, ready } と、
+// 窓を出し直すための { spec, gen, hidden, hiddenAt, reshowing, focusAt } を持つ（#498。followTabs）。
+// 写しの間で共有し、1 つの herdr app に見えている窓（隠していない窓）を 1 つだけ開く（どのタブの vi-imitation からの依頼でも同じ。使い方に書いた）。
 const popups = new Set();
+// windowGen は、窓を開くたびに増やす番号である。窓の上の帯の props の gen に書き、席の gen と比べて、隠すために閉じた窓や、出し直す前の
+// 窓の帯の close を、利用者が閉じた窓と読み違えない（endPopup。#498）。
+let windowGen = 0;
 // watching は、ある写しが窓の端末の終わりを確かめている途中であることを表す（写しが重ねて閉じない）。
 let watching = false;
 
@@ -264,6 +273,8 @@ export default class ViImitation extends View {
     if (p) {
       this.popup = String(p.popup);
       this.title = typeof p.title === "string" ? p.title : "vi-imitation";
+      // gen は、この帯を置いた窓の番号である（#498。endPopup が、隠すために閉じた窓と、出し直す前の窓の帯の close を見分ける）。
+      this.gen = typeof p.gen === "number" ? p.gen : undefined;
       return;
     }
     this.busy = false;
@@ -490,6 +501,8 @@ export default class ViImitation extends View {
   // ただし、最後に終えた探索から IDLE_POLL_MS を超えたら、知らせの処理の間でも、切り上げない探索を始める（知らせの処理が途切れなく続いても、
   // 取りこぼした依頼と窓のコマンドの終わりを拾う。PR #467 の 3 回目のレビューの推奨 1）。
   poll(cx) {
+    // 窓がある間は、刻みごとにタブの移り変わりを見て、窓を隠すか出し直す（#498。hc を打たない）。
+    if (popups.size > 0) followTabs();
     const now = Date.now();
     const interval = this.shortPoll(now) ? POLL_MS : IDLE_POLL_MS;
     // 起こされた（知らせの処理の後、処理できない知らせ、切り上げた探索）なら、間隔を待たずに探す。
@@ -836,8 +849,9 @@ export default class ViImitation extends View {
   // close は、この写しのブロックが消えるときに 1 回呼ばれる（AGENTS.md の Cleanup）。窓の上の帯の写しなら、窓が mod の外で消えた
   // （レイアウトを替えた、閉じるボタン、herdr app を閉じた）ので、窓の端末を hc kill で終わらせて席を空ける。
   // mod が窓を閉じたとき（中のコマンドが終わった、popup_close）は、席は既に空いていて何もしない。
+  // mod が窓を隠すために閉じたとき（followTabs）と、出し直す前の窓の帯は、席の hidden と gen で見分けて何もしない（#498）。
   async close(_cx) {
-    if (this.popup) await endPopup(this.popup);
+    if (this.popup) await endPopup(this.popup, false, this.gen);
   }
 
   render(_cx) {
@@ -861,7 +875,7 @@ export default class ViImitation extends View {
             .hover((s) => s.bg(t.hover))
             .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
             .on_click(() => {
-              endPopup(this.popup, true);
+              endPopup(this.popup, true, this.gen);
             })
             .child("×"),
         );
@@ -907,7 +921,7 @@ async function paneOf(on, address, cur) {
 // 起動した端末を窓の中のブロックに出す。キーボードを窓へ移す命令は呼ばない（下の注）。
 // 端末は起動したときからラベルを持つので、席は窓を出したらすぐ見張れる（ready）。
 async function openPopup(on, address, req, cur) {
-  if (popups.size > 0) return { busy: true, error: "a vi-imitation popup is already open" };
+  if (popupShown()) return { busy: true, error: "a vi-imitation popup is already open" };
   if (!Array.isArray(req.argv) || req.argv.length === 0) return { error: "popup: empty argv" };
   let tab = null;
   try {
@@ -952,7 +966,7 @@ async function openPopup(on, address, req, cur) {
 // #467 までは番（exclusive）を持ったままにして守っていた）。
 // 窓を出せなかったときは端末を終わらせない（本体が片付けて、openPopup の手順で開き直す）。
 async function showPopup(on, address, req, cur) {
-  if (popups.size > 0) return { busy: true, error: "a vi-imitation popup is already open" };
+  if (popupShown()) return { busy: true, error: "a vi-imitation popup is already open" };
   const term = on && typeof req.terminal === "string" && req.terminal.startsWith(`${on}/`) ? req.terminal.slice(on.length + 1) : req.terminal;
   if (typeof term !== "string" || term === "") return { error: "popup_show: no terminal" };
   let tab = null;
@@ -1005,6 +1019,7 @@ async function openWindow(seat, req, cur) {
   const pos = safeDiag(() => popupPos(size));
   // 材料を集める処理が投げても、決めた画素と決め方（sizeDiag）は残す。置き場所の材料（pos と tree）も、ほかの材料と別に包む。
   const diag = { ...safeDiag(() => sizeDiag(size)), ...safeDiag(() => popupDiag(seat, req, size)), ...safeDiag(() => posDiag(pos)) };
+  const gen = ++windowGen;
   const spec = {
     kind: "window",
     width: size.width,
@@ -1013,11 +1028,14 @@ async function openWindow(seat, req, cur) {
     layout: {
       type: "column",
       children: [
-        { type: "block", size: { px: TITLE_PX }, content: { mod: MOD, props: { popup: req.id, title: "vi-imitation" } } },
+        { type: "block", size: { px: TITLE_PX }, content: { mod: MOD, props: { popup: req.id, title: "vi-imitation", gen } } },
         { type: "block", content: { terminal: qualTerm } },
       ],
     },
   };
+  // 隠した窓を出し直すときは、この spec（大きさと位置）を番号だけ替えて使う（reshowPopup。#498）。
+  seat.spec = spec;
+  seat.gen = gen;
   try {
     seat.overlay = await openOverlay(spec);
   } catch (e) {
@@ -1917,12 +1935,14 @@ function noteSize(on, address, out) {
 // watchPopups は、開いている窓の端末（ラベル POPUP=<番号>）が hc ls から消えていれば（中のコマンドが終わった）、窓を閉じて、
 // 窓を開いた元の端末へキーボードを戻す。端末を読めなければ、次の探索で読み直す。
 // 開いている途中の席（窓が無いか、窓の端末にまだラベルが無い。ready が false）は見ない。
+// 隠している席（#498）も同じく見て、端末が無くなっていれば席を空ける（窓は無いので閉じず、利用者は別のタブにいるのでフォーカスも戻さない）。
+// 窓だけを閉じたときに herdr app が端末も終わらせる（AGENTS.md で決まらない）なら、ここで気づいて席を空ける（記録の name が hidden_gone）。
 async function watchPopups() {
   if (watching || popups.size === 0) return;
   watching = true;
   try {
     for (const p of [...popups]) {
-      if (p.overlay == null || !p.ready) continue; // 開いている途中
+      if (!p.ready || (p.overlay == null && !p.hidden)) continue; // 開いている途中
       const cur = { on: p.on, id: p.id, op: "watch", from: p.from };
       let alive = true;
       try {
@@ -1932,6 +1952,13 @@ async function watchPopups() {
         continue;
       }
       if (alive) continue;
+      if (!popups.has(p)) continue; // hc ls の間に閉じた
+      if (p.hidden) {
+        // 出し直している途中なら、出し直しが席の無いことに気づいて開いた窓を閉じる（reshowPopup）。
+        popups.delete(p);
+        record(cur, p.on, "popup", "hidden_gone", undefined, { hidden_ms: Date.now() - (p.hiddenAt ?? Date.now()), reshowing: p.reshowing || undefined }, undefined);
+        continue;
+      }
       // 窓を閉じる前に、利用者がまだ窓（かペインの無いところ）にいて、開いたときと同じタブにいるかを見る。
       // 窓の外を押して別のペインやタブへ移った利用者を、元の端末へ引き戻さない（#248 の部品のペインと同じ考え方）。
       const back = stillInPopup(p);
@@ -1981,9 +2008,12 @@ function stillInPopup(p) {
 // 席を空けて窓を閉じ、端末を hc kill で終わらせる。処理中の依頼（split など）の終わりを待たない（窓の後始末を遅らせない。
 // PR #467 の再レビューの推奨 1）。記録の行の文脈は hcRun に渡す。
 // 席は既に空いているので、並んで動く探索の watchPopups と openPopup は、この窓を閉じ直さない。
-async function endPopup(id, close = false) {
+// gen は、呼んだ帯を置いた窓の番号（props の gen）である。席の今の窓の番号と違う（出し直す前の窓の帯）か、席を隠している（隠すために
+// mod が閉じた窓の帯）なら、利用者が閉じた窓ではないので何もしない（#498）。gen が無い（この版より前の帯）なら、今までどおり番号を見ない。
+async function endPopup(id, close = false, gen = undefined) {
   for (const p of [...popups]) {
     if (p.id !== id) continue;
+    if (p.hidden || (gen !== undefined && p.gen !== gen)) continue;
     popups.delete(p);
     const cur = { on: p.on, id: p.id, op: close ? "close_button" : "window_gone", from: p.from };
     if (close && p.overlay != null) closeOverlayQuietly(p.overlay, cur);
@@ -2002,12 +2032,185 @@ function popupProps() {
 }
 
 // closePopups は、match に合う開いた窓を閉じる。kill なら、先に窓の端末を hc kill で終わらせる。
+// 隠している窓（#498）も閉じる（席を空け、kill なら端末を終わらせる。窓は無いので closeOverlay は呼ばない）。出し直している途中なら、
+// 出し直しが席の無いことに気づいて開いた窓を閉じる（reshowPopup）。
 async function closePopups(match, kill, cur) {
   for (const p of [...popups]) {
-    if (!match(p) || p.overlay == null) continue;
+    if (!match(p) || (p.overlay == null && !p.hidden)) continue;
     popups.delete(p);
+    if (p.hidden) record(cur, p.on, "popup", "hidden_close", undefined, { hidden_ms: Date.now() - (p.hiddenAt ?? Date.now()), kill }, undefined);
     if (kill && p.terminal) await hcRun(["kill", p.terminal], p.on, cur).catch(() => {});
-    closeOverlayQuietly(p.overlay, cur);
+    if (p.overlay != null) closeOverlayQuietly(p.overlay, cur);
+  }
+}
+
+// popupShown は、見えている窓（開いている途中と、出し直している途中を含む。隠している窓を除く）があるかを返す（popup と popup_show の busy。#498）。
+function popupShown() {
+  for (const p of popups) {
+    if (!p.hidden || p.reshowing) return true;
+  }
+  return false;
+}
+
+// followTabs は、窓を開いたタブ（席の tab。開いたときの focused().tab）から別のタブ（別のスペースのタブを含む）へ移ったら窓を隠し
+// （hidePopup）、元のタブへ戻ったら同じ端末を同じ大きさと位置の窓に出し直す（reshowPopup）。隠している間に元のタブが閉じられたと
+// 分かれば、出し直さずにポップアップを閉じる（endHidden）。poll の刻み（TICK_MS）ごとに、窓がある間だけ呼ぶ。hc を打たず、投げない（#498）。
+//
+// タブの変化を知る口: AGENTS.md には、タブやフォーカスが変わったことを mod に知らせる口（on_* や待てる関数）が無い。render は
+// 「live data（focus を含む）が変わるたびに」呼び直されるが、render の中で窓を開け閉めするのは避け、刻みのタイマーで focused() を
+// 読み比べる（focused() は herdr app の中の値の読み取りで、hc も exec も使わない）。このため、タブを移ってから窓が閉じるまでは
+// 刻みの TICK_MS（50 ms）ほど遅れる。
+// AGENTS.md は、窓の端末にキーボードがあるときも focused().tab は「今の窓の文脈」（下のタブ）を表すと書くので、窓を押していても
+// タブの比べ方は変わらない。focused() が読めない、tab が無い、開いたときの tab が無い（null）ときは、隠しも出し直しもしない（今までどおり）。
+// 隠す席を先に、出し直す席を後に扱う（別のタブの窓を隠してから、このタブの窓を出す）。
+function followTabs() {
+  let f = null;
+  try {
+    f = focused();
+  } catch {
+    return;
+  }
+  const now = typeof f?.tab === "string" ? f.tab : null;
+  if (now === null) return;
+  for (const p of [...popups]) {
+    if (!p.ready || p.hidden || p.overlay == null || p.tab == null) continue;
+    if (p.tab !== now) {
+      hidePopup(p, f);
+      continue;
+    }
+    // 見えている間の、フォーカスがポップアップ（窓の端末か元の端末）にあるか（隠す刻みでは、focused() は既に移った先を指す）。
+    p.lastFocus = onPopup(p, f.terminal) ? "popup" : "other";
+  }
+  for (const p of [...popups]) {
+    if (!p.hidden || p.reshowing) continue;
+    if (p.tab === now) {
+      reshowPopup(p).catch(() => {});
+    } else if (tabGone(p.tab, now)) {
+      endHidden(p, "tab-gone").catch(() => {});
+    }
+  }
+}
+
+// onPopup は、端末の番地 t が、席 p の窓の端末か元の端末（マシンの前置きの有無を問わない）かを返す。
+function onPopup(p, t) {
+  if (typeof t !== "string") return false;
+  const q = (a) => (p.on ? `${p.on}/${a}` : a);
+  return t === p.terminal || t === q(p.terminal) || t === p.from || t === q(p.from);
+}
+
+// hidePopup は、席 p の窓を閉じて隠す。端末は終わらせない（#498）。窓の上の帯の close は、席の hidden で見分けて端末を終わらせない（endPopup）。
+// 窓を閉じる前の、フォーカスがポップアップ（窓の端末か元の端末）にあったかを focusAt に覚える（出し直した後に元の端末へ戻すかを決める）。
+// f は今の focused() である。投げない。
+function hidePopup(p, f) {
+  const cur = { on: p.on, id: p.id, op: "hide", from: p.from };
+  p.focusAt = p.lastFocus ?? null;
+  p.hidden = true;
+  p.hiddenAt = Date.now();
+  p.hides = (p.hides ?? 0) + 1;
+  const id = p.overlay;
+  p.overlay = null;
+  // 窓を閉じられなくても（既に閉じている）、隠したものとして扱う。閉じられずに窓が残ったときは、出し直すと窓が 2 つになりうるが、
+  // closeOverlay が投げる場面は AGENTS.md に無く、記録の closeOverlay の行の error で分かる。
+  closeOverlayQuietly(id, cur);
+  record(cur, p.on, "popup", "hide", undefined, { tab: shapeOf(p.tab), now: shapeOf(f?.tab), focus: p.focusAt, n: p.hides }, undefined);
+  flushSoon();
+}
+
+// reshowPopup は、隠している席 p の端末を、覚えた spec（大きさと位置）の窓に出し直す（#498）。hc を打たない。
+// 出し直す間に席が空いた（popup_close、端末が終わった）か、また別のタブへ移った後に開けたなら、開いた窓を閉じる（また移ったときは、
+// 次の刻みで出し直す）。
+// openOverlay が投げたら（AGENTS.md で決まらない読みが外れた）、理由を記録に残し、席を空けて端末を hc kill で終わらせる（本体の側は、
+// 部品の client の終わりでポップアップを閉じ、開いたままのポップアップを待ち続けない）。
+// 出し直した後のフォーカス: 窓の端末へキーボードを移す命令は無い（openWindow の注）ので呼ばない。隠す前にフォーカスがポップアップ
+// （窓の端末か元の端末）にあり、出し直した後のフォーカスが元のタブの別のペインなら、元の端末へ pane.focus {terminal} で戻す
+// （元の端末で打ったキーで部品を操作できる。FR-325）。元の端末にあれば何もしない（タブへ戻ると herdr app がそのタブのフォーカスを戻す見込み）。
+async function reshowPopup(p) {
+  p.reshowing = true;
+  const cur = { on: p.on, id: p.id, op: "reshow", from: p.from };
+  const hiddenMs = Date.now() - (p.hiddenAt ?? Date.now());
+  const gen = ++windowGen;
+  let spec = null;
+  let id = null;
+  try {
+    spec = specWithGen(p.spec, gen);
+    id = await openOverlay(spec);
+  } catch (e) {
+    record(cur, p.on, "overlay", "openOverlay", spec, undefined, errorText(e));
+    p.reshowing = false;
+    if (popups.has(p)) await endHidden(p, `reshow failed: ${errorText(e).slice(0, 200)}`);
+    return;
+  }
+  record(cur, p.on, "overlay", "openOverlay", spec, id, undefined);
+  p.reshowing = false;
+  if (!popups.has(p)) {
+    closeOverlayQuietly(id, cur);
+    record(cur, p.on, "popup", "reshow", undefined, { hidden_ms: hiddenMs, closed: true }, undefined);
+    flushSoon();
+    return;
+  }
+  p.overlay = id;
+  p.gen = gen;
+  p.hidden = false;
+  let focus = "kept";
+  let f = null;
+  try {
+    f = focused();
+  } catch {
+    f = null;
+  }
+  const from = p.on ? `${p.on}/${p.from}` : p.from;
+  if (f?.tab !== p.tab) {
+    focus = "moved";
+  } else if (p.focusAt === "popup" && !onPopup(p, f?.terminal) && !paneGone(p.on, p.from)) {
+    focus = "from";
+    await command("pane.focus", { terminal: from }, cur).catch(() => {
+      focus = "from-failed";
+    });
+  }
+  record(cur, p.on, "popup", "reshow", undefined, { hidden_ms: hiddenMs, focus, at: p.spec?.at ?? null, px: { w: p.spec?.width, h: p.spec?.height } }, undefined);
+  flushSoon();
+}
+
+// specWithGen は、窓の spec の帯の props の gen を gen に替えた写しを返す（ほかは同じ大きさと位置と中身）。
+function specWithGen(spec, gen) {
+  const [band, ...rest] = spec.layout.children;
+  return {
+    ...spec,
+    layout: {
+      ...spec.layout,
+      children: [{ ...band, content: { ...band.content, props: { ...band.content.props, gen } } }, ...rest],
+    },
+  };
+}
+
+// endHidden は、隠している席 p を、出し直さずに閉じる（席を空け、端末を hc kill で終わらせる）。why は記録に書く理由である（#498）。
+async function endHidden(p, why) {
+  if (!popups.delete(p)) return;
+  const cur = { on: p.on, id: p.id, op: "hide", from: p.from };
+  record(cur, p.on, "popup", "hidden_end", undefined, { why, hidden_ms: Date.now() - (p.hiddenAt ?? Date.now()), tab: shapeOf(p.tab) }, undefined);
+  if (p.terminal) await hcRun(["kill", p.terminal], p.on, cur).catch(() => {});
+  flushSoon();
+}
+
+// tabGone は、タブ tab が閉じられたと分かるときだけ true を返す（#498）。spaces() の各スペースの tabs から、タブの番号（文字列か、id の
+// 文字列）を集め、今のタブ now を含む（集めた番号が focused().tab と同じ形と確かめられた）のに tab を含まないときである。
+// spaces() が無い、投げる、形が違う、今のタブを含まないときは false を返す（閉じられたと決めない。端末が終われば watchPopups が気づく）。
+function tabGone(tab, now) {
+  try {
+    if (typeof herdrApi.spaces !== "function") return false;
+    const list = herdrApi.spaces();
+    if (!Array.isArray(list)) return false;
+    const ids = new Set();
+    for (const s of list) {
+      const tabs = Array.isArray(s?.tabs) ? s.tabs : [];
+      for (const t of tabs) {
+        if (typeof t === "string") ids.add(t);
+        else if (typeof t?.id === "string") ids.add(t.id);
+      }
+    }
+    return ids.has(now) && !ids.has(tab);
+  } catch {
+    return false;
   }
 }
 
