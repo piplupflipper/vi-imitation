@@ -156,13 +156,82 @@ func TestRemoteTabBlocked(t *testing.T) {
 	h.e.do(func() { h.e.prompt = nil })
 
 	err = h.e.Attach(&exitTerm{fakeTerm: newFakeTerm()}, remoteTabInfo(dir, "%1", true, true, 0, "c.txt", "sub"))
-	if err == nil || errors.Is(err, ErrHandedOver) || !strings.Contains(err.Error(), "ディレクトリなので開けません") {
+	if err == nil || errors.Is(err, ErrHandedOver) || !strings.Contains(err.Error(), "sub を開けません: ディレクトリです") {
 		t.Errorf("ディレクトリの Attach = %v, want 開けない理由の誤り", err)
 	}
 	if n := nbufs(); n != before {
 		t.Errorf("ディレクトリの後のバッファの数 = %d, want %d（c.txt も開かない）", n, before)
 	}
 	expectClosed(t, closed, "")
+
+	// 読む権限の無いファイルを含むときも、前のファイル（c.txt）を開かずに断る（PR #516 のレビューの必須）。
+	if os.Geteuid() == 0 {
+		t.Skip("root ではファイルのモードで読みを禁止できない")
+	}
+	secret := filepath.Join(dir, "secret.txt")
+	if err := os.WriteFile(secret, []byte("s\n"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	err = h.e.Attach(&exitTerm{fakeTerm: newFakeTerm()}, remoteTabInfo(dir, "%1", true, true, 0, "c.txt", "secret.txt"))
+	if err == nil || errors.Is(err, ErrHandedOver) || !strings.Contains(err.Error(), "secret.txt を開けません") {
+		t.Errorf("読めないファイルの Attach = %v, want 開けない理由の誤り", err)
+	}
+	if err != nil && strings.Count(err.Error(), "開け") != 1 {
+		t.Errorf("誤りの文 = %q, want 「開けません」が 1 回", err)
+	}
+	if n := nbufs(); n != before {
+		t.Errorf("読めないファイルの後のバッファの数 = %d, want %d（c.txt も開かない）", n, before)
+	}
+	if got := h.curName(1); got != "a.txt" {
+		t.Errorf("読めないファイルの後の client 1 のタブ = %s, want a.txt のまま", got)
+	}
+	expectClosed(t, closed, "")
+}
+
+// -remote-tab（FR-355）で、最初のファイルが別のペインの client のタブで、ほかに誰のタブでもないファイルがあるときは、
+// 誰のタブでもないファイルを下の client（ポップアップのペインの client）のタブに開き、最初のファイルをその別のペインの client に見せる。
+// ポップアップを閉じてから、そのペインへフォーカスを移す（PR #516 のレビューの推奨 2）。
+//
+// req: FR-355
+func TestRemoteTabFirstInOtherPane(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "a\n", "c.txt": "c\n", "o.txt": "o1\n  o2\n"})
+	closed := make(chan string, 4)
+	type focus struct{ from, to string }
+	focused := make(chan focus, 4)
+	h := start(t, Config{
+		WorkDir:       dir,
+		CloseRunPopup: func(from string) error { closed <- from; return nil },
+		FocusPane:     func(from, to string) error { focused <- focus{from, to}; return nil },
+	}, "a.txt")
+	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.attach(ClientInfo{ID: 2, Pane: "%2", WorkDir: dir, Files: []string{filepath.Join(dir, "o.txt")}})
+	h.settle()
+
+	err := h.e.Attach(&exitTerm{fakeTerm: newFakeTerm()}, remoteTabInfo(dir, "%1", true, true, 2, "o.txt", "c.txt"))
+	if !errors.Is(err, ErrHandedOver) {
+		t.Fatalf("Attach = %v, want ErrHandedOver", err)
+	}
+	if got := h.curName(2); got != "o.txt" {
+		t.Errorf("client 2 のタブ = %s, want o.txt", got)
+	}
+	if got := h.cursorOf("o.txt"); got != (buffer.Position{Line: 1, Byte: 2}) {
+		t.Errorf("o.txt のカーソル = %+v, want 2 行目の最初の空白でない文字", got)
+	}
+	if got := h.firstTabs(); !slices.Contains(got, "c.txt") {
+		t.Errorf("client 1 のタブの並び = %q, want c.txt を含む（下の client に開く）", got)
+	}
+	if got := strings.Fields(h.tabNames(1)); slices.Contains(got, "c.txt") {
+		t.Errorf("client 2 のタブの並び = %q, want c.txt を含まない", got)
+	}
+	expectClosed(t, closed, "%1")
+	select {
+	case f := <-focused:
+		if f != (focus{"%1", "%2"}) {
+			t.Errorf("フォーカスの移動 = %+v, want %%1 から %%2", f)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("フォーカスを移さない")
+	}
 }
 
 // 下の client が分からないとき（ポップアップの外で呼んだ、下のペインに client がいない）の -remote-tab（FR-355）と、

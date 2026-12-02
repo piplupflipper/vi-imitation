@@ -521,14 +521,8 @@ func (e *Editor) openBelow(below *clientView, files []remoteTabFile, readOnly bo
 		if f.bs != nil {
 			continue
 		}
-		fi, err := os.Stat(f.path)
-		switch {
-		case err == nil && fi.IsDir():
-			return fmt.Errorf("%s はディレクトリなので開けません", e.bufferName(&bufferState{path: f.path}))
-		case err == nil, errors.Is(err, os.ErrNotExist):
-			// 新しいファイルは、Vim と同じく行の無いバッファにする（openFile）
-		default:
-			return fmt.Errorf("%s を開けない: %w", e.bufferName(&bufferState{path: f.path}), err)
+		if err := checkReadable(f.path); err != nil {
+			return fmt.Errorf("%s を開けません: %w", e.bufferName(&bufferState{path: f.path}), err)
 		}
 	}
 	e.escapeInput()
@@ -540,13 +534,37 @@ func (e *Editor) openBelow(below *clientView, files []remoteTabFile, readOnly bo
 		}
 		bs, err := e.openFile(f.path, true)
 		if err != nil {
-			// 確かめた後に読めなくなった。開けたタブは残す（:e で開いたのと同じ）。
-			return fmt.Errorf("%s を開けない: %w", e.bufferName(&bufferState{path: f.path}), err)
+			// 確かめた後に読めなくなった。開けたタブは残す（:e で開いたのと同じ）。openFile の誤りはパスを含む。
+			return err
 		}
 		if readOnly {
 			bs.buf.SetReadOnly(true)
 		}
 		f.bs = bs
+	}
+	return nil
+}
+
+// checkReadable は、-remote-tab（FR-355）が下の client のタブに開く前に、path を開けるかを確かめる。
+// 無いファイルは新しいファイルのタブにするので nil を返す。ディレクトリと、読めない（os.Open が失敗する）ファイルは誤りを返す。
+// 存在だけを確かめると、読む権限の無いファイルを含むときに、前のファイルを開いた後で断る（PR #516 のレビューの必須）。
+//
+// req: FR-355
+func checkReadable(path string) error {
+	fd, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	fi, err := fd.Stat()
+	_ = fd.Close() // 読むだけに開いたので、閉じる誤りは扱わない
+	if err != nil {
+		return err
+	}
+	if fi.IsDir() {
+		return errors.New("ディレクトリです")
 	}
 	return nil
 }
