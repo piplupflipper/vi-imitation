@@ -65,8 +65,10 @@ const (
 	// listStatsRepeat は、移動のキーの間がこれより短ければ、キーの繰り返し（押し続け）で届いた間と見る長さである。
 	// 手で 1 回ずつ速く刻んでも 120〜150 ms 程度なので届かず、記録（2026-12-02）の押し続けの間は主に 25〜50 ms である。
 	listStatsRepeat = 100 * time.Millisecond
-	// listStatsHoldRun は、押し続けに入るのに要る、listStatsRepeat より短い間の続けての数である。
-	// 1 回では、手で 2 回素早く打った（ダブルタップ）だけで入るので、2 回にする。キーの繰り返しなら 2 つ目の間はすぐ来る。
+	// listStatsHoldRun は、押し続けに入るのに要る listStatsRepeat より短い間の続けての数で、抜けるのに要る
+	// listStatsRepeat 以上の間の続けての数でもある。入る側は、1 回では手で 2 回素早く打った（ダブルタップ）だけで入るので 2 回にする
+	// （キーの繰り返しなら 2 つ目の間はすぐ来る）。抜ける側は、1 回では押し続けの途中の揺れ（記録では遅い間が 1 回ずつ入る）で抜けるので
+	// 2 回にする。押し続けの後に 1 回ずつ押す・刻むと、2 回目のキーから抜ける。
 	listStatsHoldRun = 2
 )
 
@@ -85,11 +87,14 @@ type listKeyStats struct {
 	// breaks は、間が listStatsBreak 以上空いた移動のキーの数である。
 	breaks  int
 	lastKey time.Time
-	// held は、押し続けの途中であることを表す。listStatsRepeat より短い間が listStatsHoldRun 回続いたら入り、
-	// 入った後は間が listStatsBreak 以上空くまで抜けない（途中の揺れを許す）。run は、今続いている listStatsRepeat より短い間の数である。
+	// held は、押し続けの途中であることを表す。listStatsRepeat より短い間が listStatsHoldRun 回続いたら入る。
+	// 入った後は、間が listStatsBreak 以上空いたときか、listStatsRepeat 以上の間が listStatsHoldRun 回続いたときに抜ける
+	// （遅い間が 1 回入ってすぐ速い間に戻る途中の揺れでは抜けない）。fast と slow は、今続いている listStatsRepeat より短い間と、
+	// listStatsRepeat 以上 listStatsBreak 未満の間の数である。
 	// 間隔の幅（gaps）と同じ境目で決め、プレビューを開くまでの待ち（previewWait）が読む。
 	held bool
-	run  int
+	fast int
+	slow int
 	// previewOpens と midHold は、プレビューを開いた数と、そのうち押し続けの途中で開いた数である。
 	// openAt は最後に開いた時刻で、openPending はその後に移動のキーがまだ来ていないことを表す。
 	previewOpens int
@@ -222,17 +227,20 @@ func (e *Editor) noteListKey(f *floatState, row int, in keyInput) {
 		at = e.now()
 	}
 	if st.lastKey.IsZero() {
-		st.held, st.run = false, 0
+		st.held, st.fast, st.slow = false, 0, 0
 	} else {
 		gap := at.Sub(st.lastKey)
 		switch {
 		case gap >= listStatsBreak:
-			st.held, st.run = false, 0
+			st.held, st.fast, st.slow = false, 0, 0
 		case gap < listStatsRepeat:
-			st.run++
-			st.held = st.held || st.run >= listStatsHoldRun
+			st.fast++
+			st.slow = 0
+			st.held = st.held || st.fast >= listStatsHoldRun
 		default:
-			st.run = 0
+			st.fast = 0
+			st.slow++
+			st.held = st.held && st.slow < listStatsHoldRun
 		}
 		if gap >= listStatsBreak {
 			st.breaks++
@@ -364,7 +372,7 @@ func (e *Editor) writeListStats(f *floatState, partial bool) {
 	}
 	appendListStats(e.cfg.StateDir, line)
 	if partial {
-		f.stats = &listKeyStats{start: now, meter: st.meter, route: st.route, cols: st.cols, shown: st.shown, lastKey: st.lastKey, held: st.held, run: st.run}
+		f.stats = &listKeyStats{start: now, meter: st.meter, route: st.route, cols: st.cols, shown: st.shown, lastKey: st.lastKey, held: st.held, fast: st.fast, slow: st.slow}
 	}
 }
 

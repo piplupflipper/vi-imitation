@@ -3,6 +3,7 @@ package editor
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -250,6 +251,120 @@ func testPreviewWaitWhileHeld(t *testing.T, place string) {
 	r.idle(2 * time.Second)
 	if w := r.waits[len(r.waits)-1]; w != previewDelay || len(r.opens) != 10 {
 		t.Errorf("a move after a break waits %v, opens %d; want %v, 10", w, len(r.opens), previewDelay)
+	}
+}
+
+// 押し続けの後に 500 ms 空けずに 1 回ずつ押す・刻むと、100 ms 以上の間が 2 回続いたところで押し続けを抜け、
+// 2 回目のキーから previewDelay で開く（1 回目のキーは押し続けの扱いで previewHoldDelay）。
+// 速く 3 回打った（150、90、90 ms）後の刻みも同じである（#491）。
+//
+// req: FR-149
+func TestPreviewWaitAfterHold(t *testing.T) {
+	ms := time.Millisecond
+	hold := slices.Repeat([]time.Duration{30 * ms}, 10)
+	steps := func(g time.Duration, n int) []time.Duration { return slices.Repeat([]time.Duration{g}, n) }
+	cases := []struct {
+		name string
+		// gaps は、最初のキー（前に 2 s 空ける）の後の間の列である。
+		gaps []time.Duration
+		// waits は、各キーの待ちの長さで、h は previewHoldDelay、d は previewDelay である。
+		waits string
+		// opens は、最初の項目を含めて開いた数である。
+		opens int
+	}{
+		// 押し続けの後に 400 ms ごと 6 回: 1 回目は 300 ms（400 ms の間に開く）、2 回目から 100 ms で開く。
+		// 押し続けの止めた所と 1 回目で 1 回ずつ開く。
+		{"hold-then-400ms", slices.Concat(hold, steps(400*ms, 6)), "dd" + strings.Repeat("h", 10) + strings.Repeat("d", 5), 1 + 2 + 5},
+		// 押し続けの後に 180 ms ごと 11 回: 1 回目は 300 ms で開かず、2 回目から開く。
+		{"hold-then-180ms", slices.Concat(hold, steps(180*ms, 11)), "dd" + strings.Repeat("h", 10) + strings.Repeat("d", 10), 1 + 10},
+		// 速く 3 回打った後に 140〜190 ms で刻む: 90 ms の 2 回目で入り、140 ms は押し続けの揺れ、170 ms で抜ける。
+		// 開くのは、1 つ目のキー（次まで 150 ms）と、抜けた後の 4 回。
+		{"jjj-then-steps", []time.Duration{150 * ms, 90 * ms, 90 * ms, 140 * ms, 170 * ms, 190 * ms, 160 * ms, 150 * ms}, "dddhhdddd", 1 + 1 + 4},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := startHold(t, "list", 40)
+			r.key(2*time.Second, true)
+			for _, g := range c.gaps {
+				r.key(g, true)
+			}
+			r.idle(2 * time.Second)
+			var got strings.Builder
+			for _, w := range r.waits {
+				if s, ok := map[time.Duration]string{previewHoldDelay: "h", previewDelay: "d"}[w]; ok {
+					got.WriteString(s)
+					continue
+				}
+				got.WriteString(w.String())
+			}
+			if got.String() != c.waits {
+				t.Errorf("waits = %s, want %s", got.String(), c.waits)
+			}
+			if len(r.opens) != c.opens {
+				t.Errorf("opens = %v, want %d", r.opens, c.opens)
+			}
+		})
+	}
+}
+
+// 押し続けの後に移動のキーでない変化（拡張機能が項目を替えた、ファインダーの絞り込み）でカーソルの項目が替わったときは、
+// 最後の移動のキーから previewHoldDelay までの残りを待つ（previewDelay より短くしない）。タイマーを掛けた時点から数えない（#491）。
+//
+// req: FR-149
+func TestPreviewWaitRemainder(t *testing.T) {
+	ms := time.Millisecond
+	r := startHold(t, "list", 40)
+	r.key(2*time.Second, true)
+	for range 5 {
+		r.key(30*ms, true)
+	}
+	if w := r.waits[len(r.waits)-1]; w != previewHoldDelay {
+		t.Fatalf("hold waits %v, want %v", w, previewHoldDelay)
+	}
+	// change は、時計を d 進めてから、項目の並びはそのままにプレビューに出すものを 1 つずらし（拡張機能が項目を替えた）、
+	// カーソルの項目に出すものを替えて、掛けたタイマーの長さを返す。
+	change := func(d time.Duration) time.Duration {
+		t.Helper()
+		r.clk.add(d)
+		n := r.ft.count()
+		r.h.e.do(func() {
+			rows := r.f.rows
+			items := make([]ext.ViewItem, 0, len(rows))
+			for i, row := range rows {
+				items = append(items, ext.ViewItem{ID: row.id, Label: row.id, Preview: rows[(i+1)%len(rows)].preview})
+			}
+			r.h.e.setFloatContent(r.f, ext.ViewComponent{Kind: ext.ViewList, Items: items})
+		})
+		r.h.eventually("項目を替えた後のタイマー", func() bool { return r.ft.count() > n })
+		r.ft.mu.Lock()
+		defer r.ft.mu.Unlock()
+		return r.ft.ds[len(r.ft.ds)-1]
+	}
+	if w := change(150 * ms); w != 150*ms {
+		t.Errorf("150 ms after the last move key, waits %v, want 150ms", w)
+	}
+	if w := change(time.Second); w != previewDelay {
+		t.Errorf("1 s after the last move key, waits %v, want %v", w, previewDelay)
+	}
+}
+
+// 集計を途中で書き出して数え直しても（listFlushKeys）、押し続けの状態を引き継ぎ、待ちは previewHoldDelay のままである（#491）。
+//
+// req: FR-149
+func TestPreviewWaitAcrossFlush(t *testing.T) {
+	r := startHold(t, "list", 40)
+	r.h.e.do(func() { r.h.e.listFlushKeys = 3 })
+	r.key(2*time.Second, true)
+	for range 8 {
+		r.key(30*time.Millisecond, true)
+	}
+	for i, w := range r.waits[3:] {
+		if w != previewHoldDelay {
+			t.Errorf("key %d waits %v, want %v", i+3, w, previewHoldDelay)
+		}
+	}
+	if lines, raw := readListStats(t, r.state); len(lines) < 2 || !lines[0].Partial {
+		t.Errorf("no partial lines:\n%s", raw)
 	}
 }
 
