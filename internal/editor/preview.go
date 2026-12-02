@@ -202,9 +202,11 @@ func (e *Editor) syncPreviews() {
 func (e *Editor) syncPreview(f *floatState) {
 	p := &f.preview
 	var pv *ext.ViewPreview
-	if e.previewShown(f) {
+	shown := e.previewShown(f)
+	if shown {
 		pv = cursorPreview(f)
 	}
+	e.noteListShown(f, shown)
 	want := e.previewKey(pv)
 	if p.loading && want == p.pending {
 		return
@@ -345,6 +347,7 @@ func (e *Editor) movePreviewLine(f *floatState, key string, line int, pv *ext.Vi
 		path = e.absPath(pv.Path)
 	}
 	p.title = e.previewTitle(name, path, line)
+	e.noteListPreviewOpen(f)
 	if p.owned && p.bs.buf.LineCount() > 0 {
 		at := max(line, 0)
 		p.bs.state.SetCursor(buffer.Position{Line: min(at, p.bs.buf.LineCount()-1)})
@@ -378,6 +381,9 @@ func (e *Editor) setPreview(f *floatState, key string, content previewContent, o
 	p.anchored = false
 	e.previewSeq++
 	p.id = e.previewSeq
+	if key != "" {
+		e.noteListPreviewOpen(f)
+	}
 	switch {
 	case key == "":
 		p.title = ""
@@ -427,6 +433,7 @@ func (e *Editor) closePreview(f *floatState) {
 	p.focus = false
 	e.dropPreviewBuffer(f)
 	p.key = ""
+	e.closeListStats(f)
 }
 
 // togglePreviewFocus は、<C-w>w で、部品 f の一覧（ファインダーの入力の行）とプレビューの間でフォーカスを移す（FR-149、FR-71）。

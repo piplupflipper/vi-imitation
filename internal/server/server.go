@@ -726,6 +726,9 @@ type outbox struct {
 	clip   *string                  // まだ送っていない最新のクリップボードへの書き込み。nil なら無い
 	ctrl   []protocol.ServerMessage // まだ送っていない端末の受け渡しの頼み（入れた順）
 	exit   string                   // finish で決めた、終わりの知らせ（protocol.Exit）の理由
+	// meter と keyAt は、screen を DrawMetered で入れたときの、送り終えたら数える先と、映すキーの時刻である（#491）。
+	meter *editor.DrawMeter
+	keyAt time.Time
 
 	wake chan struct{} // 置き場に入れたことを送る goroutine に知らせる。溜めは 1
 	stop chan struct{} // Run の終わりで閉じる
@@ -826,7 +829,9 @@ func (t *clientTerm) send() {
 		}
 		t.out.mu.Lock()
 		scr, clip, ctrl, reason := t.out.screen, t.out.clip, t.out.ctrl, t.out.exit
+		meter, keyAt := t.out.meter, t.out.keyAt
 		t.out.screen, t.out.clip, t.out.ctrl = nil, nil, nil
+		t.out.meter, t.out.keyAt = nil, time.Time{}
 		t.out.mu.Unlock()
 		if clip != nil && !t.sent(t.conn.Send(protocol.SetClipboard{Text: *clip})) {
 			return
@@ -840,7 +845,18 @@ func (t *clientTerm) send() {
 				return
 			}
 		}
-		if scr != nil && !t.sent(t.conn.Send(protocol.Draw{Screen: *scr})) {
+		if scr == nil {
+			continue
+		}
+		err := t.conn.Send(protocol.Draw{Screen: *scr})
+		if err == nil && meter != nil {
+			size := -1
+			if sz, ok := t.conn.(protocol.SentSizer); ok {
+				size = sz.LastSentBytes()
+			}
+			meter.Sent(size, keyAt, time.Now())
+		}
+		if !t.sent(err) {
 			return
 		}
 	}
@@ -902,6 +918,21 @@ func (t *clientTerm) Size() (width, height int) { return t.width, t.height }
 func (t *clientTerm) Draw(s ui.Screen) error {
 	t.out.mu.Lock()
 	t.out.screen = &s
+	t.out.meter, t.out.keyAt = nil, time.Time{}
+	t.out.mu.Unlock()
+	t.wakeSender()
+	return nil
+}
+
+// DrawMetered は、editor.MeteredTerminal である。Draw と同じく画面 s を置き場に入れ、送り終えたら m に数えさせる（#491）。
+// まだ送っていない前の画面を置き換えるときは、映すキーの時刻 keyAt を早い方にそろえる（置き換えた画面が映すはずだったキーも、
+// この画面で初めて client へ届くため）。送ったメッセージの大きさは、接続が protocol.SentSizer なら数え、そうでなければ分からないとする。
+func (t *clientTerm) DrawMetered(s ui.Screen, m *editor.DrawMeter, keyAt time.Time) error {
+	t.out.mu.Lock()
+	if t.out.screen == nil || t.out.keyAt.IsZero() || (!keyAt.IsZero() && keyAt.Before(t.out.keyAt)) {
+		t.out.keyAt = keyAt
+	}
+	t.out.screen, t.out.meter = &s, m
 	t.out.mu.Unlock()
 	t.wakeSender()
 	return nil
