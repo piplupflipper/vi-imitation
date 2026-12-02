@@ -107,8 +107,10 @@ func TestRawTextRoundTrip(t *testing.T) {
 	for _, r := range []rune{'a', 'z', 'A', '1', ';', '<', ' ', '[', '@', 'é', 'あ', 0x80, utf8.RuneError} {
 		keys = append(keys, editcmd.Rune(r))
 	}
-	mods := []editcmd.Mod{0, editcmd.ModCtrl, editcmd.ModAlt, editcmd.ModShift, editcmd.ModCtrl | editcmd.ModAlt,
-		editcmd.ModCtrl | editcmd.ModShift, editcmd.ModAlt | editcmd.ModShift, editcmd.ModCtrl | editcmd.ModAlt | editcmd.ModShift}
+	mods := []editcmd.Mod{
+		0, editcmd.ModCtrl, editcmd.ModAlt, editcmd.ModShift, editcmd.ModCtrl | editcmd.ModAlt,
+		editcmd.ModCtrl | editcmd.ModShift, editcmd.ModAlt | editcmd.ModShift, editcmd.ModCtrl | editcmd.ModAlt | editcmd.ModShift,
+	}
 	var all []editcmd.Key
 	for _, k := range keys {
 		for _, m := range mods {

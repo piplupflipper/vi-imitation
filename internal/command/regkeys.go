@@ -35,6 +35,17 @@ const (
 	vimModClicks = 0x60 // 2〜4 回目のクリック（0x20、0x40、0x60）
 )
 
+// vimClicks は、クリックの回数（Key.Clicks の 1〜4）を、修飾キーの列の m のビットにする表である。1 回目は 0 である。
+var vimClicks = [5]byte{0, 0, 0x20, 0x40, 0x60}
+
+// rawControl は、修飾キーの無いときに制御文字 1 バイトで書く特殊キーである（今までと同じ形）。
+var rawControl = map[editcmd.Code]byte{
+	editcmd.CodeEsc:       0x1b,
+	editcmd.CodeEnter:     '\r',
+	editcmd.CodeTab:       '\t',
+	editcmd.CodeBackspace: 0x08,
+}
+
 // vimCodes は、修飾キーの無い特殊キーの、0x80 に続く 2 バイトである（Vim 9.1 の "\<Del>" などのバイト列。2026-12-02 に確かめた）。
 // F キーは init で足す。
 var vimCodes = map[editcmd.Code]string{
@@ -135,8 +146,8 @@ func writeRawKey(sb *strings.Builder, k editcmd.Key) {
 	if k.Mod&editcmd.ModAlt != 0 {
 		m |= vimModAlt
 	}
-	if n := k.Clicks(); n > 1 && k.IsMousePress() {
-		m |= byte(n-1) << 5
+	if k.IsMousePress() {
+		m |= vimClicks[k.Clicks()]
 	}
 	base := editcmd.Key{Code: k.Code, Rune: k.Rune}
 	if m == 0 || !rawEncodable(base) {
@@ -156,8 +167,7 @@ func writeRawKey(sb *strings.Builder, k editcmd.Key) {
 
 // rawEncodable は、修飾キーの無いキー k を、rawText の形で書けるかを返す。
 func rawEncodable(k editcmd.Key) bool {
-	switch k.Code {
-	case editcmd.CodeRune, editcmd.CodeEsc, editcmd.CodeEnter, editcmd.CodeTab, editcmd.CodeBackspace:
+	if _, ok := rawControl[k.Code]; ok || k.Code == editcmd.CodeRune {
 		return true
 	}
 	if _, ok := vimCodes[k.Code]; ok {
@@ -169,21 +179,12 @@ func rawEncodable(k editcmd.Key) bool {
 
 // writeRawBase は、修飾キーの無いキー k を rawText の形で sb に書く。
 func writeRawBase(sb *strings.Builder, k editcmd.Key) {
-	switch k.Code {
-	case editcmd.CodeRune:
+	if k.Code == editcmd.CodeRune {
 		sb.WriteRune(k.Rune)
 		return
-	case editcmd.CodeEsc:
-		sb.WriteByte(0x1b)
-		return
-	case editcmd.CodeEnter:
-		sb.WriteByte('\r')
-		return
-	case editcmd.CodeTab:
-		sb.WriteByte('\t')
-		return
-	case editcmd.CodeBackspace:
-		sb.WriteByte(0x08)
+	}
+	if b, ok := rawControl[k.Code]; ok {
+		sb.WriteByte(b)
 		return
 	}
 	if s, ok := vimCodes[k.Code]; ok {
