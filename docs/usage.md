@@ -1986,7 +1986,7 @@ Vim との違い（Vim の `-R` は編集を許して保存を断る、など）
 - ポップアップが開いている間も、エディタは止まらない。コマンドが変えたファイルは、外での変更の確認（`autoread` と `checkIntervalMs`）が読み直し、ポップアップの外に見えている画面にも出る（2026-11-21 に tmux 3.6 で、ポップアップを開いたまま下のペインが描き直されることを確かめた）
 - ポップアップの中のコマンドには、`:!` と違い `VI_IMITATION_SOCKET` を入れない。ポップアップの中で `vi-imitation` を起動すると、下のペインで起動したときと同じ server に繋ぎ、ポップアップの中に画面が出る（バッファとレジスターを下のエディタと共有する）
 - ポップアップの中のエディタは、ペインを分けず、フォーカスも移さない（FR-354）。ファイラのペインなどペインに出すものと、ファインダーなどの中央のポップアップは、ポップアップの中のエディタの画面の中央に出る。ポップアップの中でさらに `:terminal.popup` を打つと、`:!` と同じく、その画面でコマンドを動かす。`:diffsplit` は、ポップアップの中ではペインを分けられないので断る。`:diffthis` は、下のエディタが先に `:diffthis` を打っていればその場で見比べ始め、そうでなければ相手を待たずに断る（ポップアップが開いている間は、下のエディタで `:diffthis` を打てないため）。下のエディタが開いているファイルを開くと「… は client N のタブです」とだけ出る
-- ポップアップの中のコマンドの `EDITOR`、`VISUAL`、`GIT_EDITOR` は本体の隣の `vi-imitation-remote`（`vi-imitation -remote` と同じに動く）になる（FR-343）。使い方は次の[ポップアップの中の道具からファイルを開く](#ポップアップの中の道具からファイルを開く)にある
+- ポップアップの中のコマンドの `EDITOR` と `VISUAL` は本体の隣の `vi-imitation-remote-tab`（`vi-imitation -remote-tab` と同じに動く）に、`GIT_EDITOR` は `vi-imitation-remote`（`vi-imitation -remote` と同じに動く）になる（FR-343、FR-355）。使い方は次の[ポップアップの中の道具からファイルを開く](#ポップアップの中の道具からファイルを開く)にある
 - 端末多重化ソフトの外では、`:!` と同じく端末をコマンドに渡して動かし、終わると `続けるには ENTER を押してください` が出る。外で動かしたことは知らせない
 - 利用者の別のポップアップが開いていて開けないときと、herdr のプラグインを登録していないとき（[herdr のプラグインを登録する](#herdr-のプラグインを登録する)）は、メッセージの行に理由を出す
 - コマンドを書かないと `E471` になる
@@ -2006,40 +2006,59 @@ Vim との違い（Vim の `-R` は編集を許して保存を断る、など）
 
 ### ポップアップの中の道具からファイルを開く
 
-`:terminal.popup` のポップアップの中で、`git commit` などの道具がエディタを呼ぶと、`EDITOR`（`VISUAL`、`GIT_EDITOR`）の `vi-imitation-remote` が起動する（FR-342、FR-343）。
-`vi-imitation-remote` は、配布物の本体の隣に置いた symlink で、`vi-imitation -remote` と同じに動く。
-開くファイルによって、次のどちらかになる。
+`:terminal.popup` のポップアップの中で、道具がエディタを呼ぶと、環境変数に入れた次のどちらかが起動する（FR-342、FR-343、FR-355）。
+どちらも、配布物の本体の隣に置いた symlink である。
 
-| 開くファイル | 起きること |
-|---|---|
-| 下のエディタがタブに持つファイル（symlink をたどった先のパスが同じファイルを含む。ハードリンクは含まない） | 下のエディタのそのタブへ移り、ポップアップが閉じる。中の道具（lazygit）も終わる。`+{行番号}` があればその行へ移る |
-| 下のエディタが開いていないファイル（`git commit` のメッセージなど） | ポップアップの中にエディタの画面が出る。`:wq` でタブを閉じるとエディタが終わり、道具に戻る（git はコミットを続ける） |
+| 環境変数 | 値 | 同じに動く起動 | 呼ぶ道具の例 |
+|---|---|---|---|
+| `EDITOR`、`VISUAL` | `vi-imitation-remote-tab` | `vi-imitation -remote-tab` | lazygit の `e`（`os.edit` の設定が要る。下の設定例）、`$EDITOR` を呼ぶスクリプト |
+| `GIT_EDITOR` | `vi-imitation-remote` | `vi-imitation -remote` | `git commit`、`git rebase -i`、lazygit の `C` |
+
+git は `GIT_EDITOR` を `EDITOR` と `VISUAL` より先に使う（`git-var(1)`）ので、git が呼ぶエディタは `vi-imitation-remote` になる。
+開くファイルによって、次のようになる。
+
+| 開くファイル | `vi-imitation-remote-tab`（`EDITOR`、`VISUAL`） | `vi-imitation-remote`（`GIT_EDITOR`） |
+|---|---|---|
+| 下のエディタがタブに持つファイル（symlink をたどった先のパスが同じファイルを含む。ハードリンクは含まない） | 下のエディタのそのタブへ移り、ポップアップが閉じる。中の道具（lazygit）も終わる。`+{行番号}` があればその行へ移る | 同じ |
+| 下のエディタが開いていないファイル（無いファイルを含む） | 下のエディタの新しいタブに開いて移り、ポップアップが閉じる。中の道具も終わる | ポップアップの中にエディタの画面が出る。`:wq` でタブを閉じるとエディタが終わり、道具に戻る（git はコミットのメッセージを読んで続ける） |
+
+`GIT_EDITOR` を分けているのは、`git commit` や `git rebase -i` がエディタの終わりを待つためである。
+下のエディタで開くと、ポップアップと一緒に git も終わり、コミットが止まる。
 
 - 下のエディタが入力の途中（インサートモード、`2d` などの打ちかけのオペレーター、回数、コマンドラインなど）でも移る。外から開かれたファイルと同じく、元のタブと開いたファイルの入力の途中の状態を、本体の既定の `<Esc>` で捨ててノーマルモードになる（`keymap` の `<Esc>` の割り当ては動かない。マクロの記録中なら `<Esc>` も記録に入る）。`keymap` の並びの途中のキー（`jk` を割り当てているときの、打った直後の `j`）は、入らずに消える
-- 下のエディタが問いに答えている途中か、`:!` などの外部のコマンドやマクロの再生の待ちの途中なら、移らず、ポップアップも閉じない。`-remote` は `vi-imitation: a.txt は client 1 のタブですが、その client が問いに答えている途中なので移れません` のような理由を出して、0 でない終了コードで終わる
+- 下のエディタが問いに答えている途中か、`:!` などの外部のコマンドやマクロの再生の待ちの途中なら、移らず、ポップアップも閉じない。`vi-imitation: a.txt は client 1 のタブですが、その client が問いに答えている途中なので移れません` のような理由を出して、0 でない終了コードで終わる。`vi-imitation-remote-tab` で下のエディタが開いていないファイルを渡したときも、同じ途中なら何も開かず、`… を client 1 のタブに開こうとしましたが、その client が問いに答えている途中なので開けません` を出して終わる
+- `vi-imitation-remote-tab` に、開けないファイル（ディレクトリ、読む権限の無いファイル）を渡したときは、何も開かず、ポップアップも閉じずに、理由を出して 0 でない終了コードで終わる
 - 同じ window の別のペインのエディタが開いているファイルでも、ポップアップを閉じてから、そのペインへフォーカスを移す
-- 複数のファイルを渡したときは、すべてを下のエディタが開いていれば最初のファイルへ移る。1 つでも開いていなければ、ポップアップの中で開く（下のエディタが開いているものは空のタブになる。今までどおり）
-- 閉じるのは、`:terminal.popup` が開いたポップアップだけである。tmux の `display-popup` を自分で書いたキーなどで開いたポップアップの中で `vi-imitation -remote` を呼んだときは、下のエディタのタブを移るだけで、ポップアップは残る
-- **エディタの終わりを待つ道具に、下のエディタが開いているファイルを渡すと、編集を待てない**。`-remote` は移ってすぐ終わり、ポップアップと一緒に道具も終わるためである。たとえば下のエディタが `.git/COMMIT_EDITMSG` のタブを開いたまま、ポップアップの中で `git commit` を打つと、git は空のメッセージでコミットをやめる。下のエディタのそのタブを閉じてから打つ
-- `EDITOR` の値は `vi-imitation-remote` の絶対パスの 1 語で、シェルで読む道具（git）でも、値を 1 つの実行ファイルとして呼ぶ道具（Python の `subprocess.call([os.environ["EDITOR"], path])` など）でも起動できる。配布物のパスに空白があるときは、git が読めるように引用で囲むので、後者では起動できない
-- `make build` の `bin/` にも `vi-imitation-remote` を置く。`go run` と `go install` の本体には無いので、`EDITOR` は `<本体の絶対パス> -remote` になり、シェルで読む道具だけが起動できる
-- ポップアップの外でも `vi-imitation -remote <ファイル>` は使える。別のペインの client が開いているファイルなら、そのペインへフォーカスを移して終わる
+- 複数のファイルを渡したときは、`vi-imitation-remote-tab` は、下のエディタが開いていないものを渡した順に下のエディタのタブに開き、最初のファイルへ移る。`vi-imitation-remote` は、すべてを下のエディタが開いていれば最初のファイルへ移り、1 つでも開いていなければ、ポップアップの中で開く（下のエディタが開いているものは空のタブになる。今までどおり）
+- 閉じるのは、`:terminal.popup` が開いたポップアップだけである。tmux の `display-popup` を自分で書いたキーなどで開いたポップアップの中で `vi-imitation -remote` を呼んだときは、下のエディタのタブを移るだけで、ポップアップは残る。そのポップアップの中では下のエディタが分からないので、`vi-imitation -remote-tab` も `-remote` と同じに動く（下のエディタが開いていないファイルはポップアップの中で開く）
+- **エディタの終わりを待つ道具に、下のエディタで開くファイルを渡すと、編集を待てない**。`vi-imitation-remote-tab` と `vi-imitation-remote` は下のエディタに移ってすぐ終わり、ポップアップと一緒に道具も終わるためである
+  - `EDITOR` を読んでエディタの終わりを待つ git 以外の道具（`crontab -e`、`kubectl edit` など）をポップアップの中から呼ぶと、下のエディタで開いた時点で道具が先へ進んで終わり、下のエディタで編集した結果は道具に戻らない。こうした道具は、ポップアップの外か `:!` の中で呼ぶ（`:!` の中のエディタは待つだけの client になり、タブを閉じるまで道具を待たせる。[外部のコマンドとエディタの中のエディタ](#外部のコマンドとエディタの中のエディタ)）
+  - 下のエディタが `.git/COMMIT_EDITMSG` のタブを開いたまま、ポップアップの中で `git commit` を打つと、git は空のメッセージでコミットをやめる。下のエディタのそのタブを閉じてから打つ
+- `EDITOR` などの値は `vi-imitation-remote-tab`（`vi-imitation-remote`）の絶対パスの 1 語で、シェルで読む道具（git）でも、値を 1 つの実行ファイルとして呼ぶ道具（Python の `subprocess.call([os.environ["EDITOR"], path])` など）でも起動できる。配布物のパスに空白があるときは、git が読めるように引用で囲むので、後者では起動できない
+- `make build` の `bin/` にも `vi-imitation-remote` と `vi-imitation-remote-tab` を置く。`go run` と `go install` の本体には無いので、値は `<本体の絶対パス> -remote-tab`（`-remote`）になり、シェルで読む道具だけが起動できる
+- ポップアップの外でも `vi-imitation -remote <ファイル>` は使える。別のペインの client が開いているファイルなら、そのペインへフォーカスを移して終わる。ポップアップの外の `vi-imitation -remote-tab` は `-remote` と同じに動く
 
 lazygit は、既定では `EDITOR` を使わない。
 PR #505 のレビュー（2026-12-02、lazygit v0.44.1）で、`os.edit` を書かずに `e` を押すと、`EDITOR` などが `vi-imitation-remote` でも `vim -- <ファイル>` が起動した（lazygit は、エディタの名前から既知のプリセットを選び、知らない名前なら `vim` のプリセットにする）。
-このため lazygit では、設定（`~/.config/lazygit/config.yml`）の `os.edit` などに `vi-imitation-remote` を書く**必要がある**。
-`editInTerminal` は、エディタが終わるまで lazygit を止める指定で、ポップアップの中で開くとき（下のエディタが開いていないファイル）のために `true` にする。
-次の設定で、`e`（下のエディタが開いているファイルと開いていないファイル）と `C`（コミット）が動くことを、同じレビューで確かめた（そのときの値は `<本体> -remote`）。
+このため lazygit では、設定（`~/.config/lazygit/config.yml`）の `os.edit` などにエディタを書く**必要がある**。
 
 ```yaml
 os:
-  edit: 'vi-imitation-remote -- {{filename}}'
-  editAtLine: 'vi-imitation-remote +{{line}} -- {{filename}}'
+  edit: 'vi-imitation-remote-tab -- {{filename}}'
+  editAtLine: 'vi-imitation-remote-tab +{{line}} -- {{filename}}'
   editAtLineAndWait: 'vi-imitation-remote +{{line}} -- {{filename}}'
   editInTerminal: true
 ```
 
-`PATH` に本体だけを置いていて `vi-imitation-remote` が無ければ、`vi-imitation-remote` を `vi-imitation -remote` に読み替えて書く（lazygit は値をシェルで読む）。
+- `edit` と `editAtLine`（`e` などでファイルを開く）は `vi-imitation-remote-tab` にする。下のエディタが開いていないファイルも、下のエディタのタブに開いてポップアップが閉じる
+- `editAtLineAndWait` は `vi-imitation-remote` に残す。lazygit v0.44.1 のソース（`pkg/gui/controllers/staging_controller.go`）では、ステージングの画面で hunk を一時ファイルに書いてエディタで開き、エディタが終わった後にその中身を読み戻して当てる呼び出しにだけ使う。下のエディタで開くと、終わりを待てずに lazygit も終わる
+- `editInTerminal` は `true` のままにする。lazygit v0.44.1 は、`false` だとエディタのコマンドを端末を渡さずに動かす（`pkg/gui/controllers/helpers/files_helper.go` の `callEditor`）。`vi-imitation-remote-tab` も `vi-imitation-remote` も端末の無いところでは起動しない（下のエディタへ渡すだけのときも、ポップアップの外で開くときも）ので、端末を渡させる
+- `C`（コミット）は `git commit` を呼ぶので、`GIT_EDITOR` の `vi-imitation-remote` が起動し、メッセージはポップアップの中で書く
+
+PR #505 のレビュー（2026-12-02、lazygit v0.44.1）では、3 つとも `<本体> -remote` の値の設定で、`e` と `C` が動くことを確かめた。
+`vi-imitation-remote-tab` の値では、lazygit 本体で確かめていない。
+
+`PATH` に本体だけを置いていて隣の symlink が無ければ、`vi-imitation-remote-tab` を `vi-imitation -remote-tab` に、`vi-imitation-remote` を `vi-imitation -remote` に読み替えて書く（lazygit は値をシェルで読む）。
 
 起動の引数の先頭の `+{行番号}` は、`-remote` に限らず、最初のファイルのカーソルをその行の最初の空白でない文字に置く（FR-344。Vim の `+N` と同じ）。
 `+` だけなら最後の行に置く。

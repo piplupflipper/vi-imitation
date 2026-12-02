@@ -3,6 +3,7 @@ package editor
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -85,6 +86,10 @@ type ClientInfo struct {
 	// Remote は、client が -remote（FR-342）で起動したことを表す。Files がすべて別の client のタブなら、Attach はこの client を繋がずに
 	// ErrHandedOver を返す（handOver）。
 	Remote bool
+	// RemoteTab は、client が -remote-tab（FR-355）で起動したことを表す。Remote と一緒に立てる。
+	// ポップアップの中（InPopup）で、そのポップアップの下のペインの編集の client がいれば、Attach は Files のうち誰のタブでもないものを
+	// その client のタブに開いてから、Remote と同じく見せて ErrHandedOver を返す（handOver）。
+	RemoteTab bool
 	// InPopup は、client が端末多重化ソフトのポップアップ（:terminal.popup）の中で起動したことを表す（protocol.Hello.InPopup。FR-354）。
 	// Pane はポップアップの下のペインなので、ペインを分ける・フォーカスを移す・端末多重化ソフトのポップアップを開く先にはしない（layoutPane）。
 	InPopup bool
@@ -369,46 +374,84 @@ func startLine(bs *bufferState, line int) {
 // 見せた client を操作できるようにする。見せた client が info と別のペインなら、閉じた後にそのペインへフォーカスを移す（FR-63）。
 // tmux のポップアップは tmux の client の画面全体を覆うので、別のペインへ移るときも閉じる。ポップアップの中のコマンド（lazygit など）も終わる。
 //
-// req: FR-342
+// -remote-tab（info.RemoteTab。FR-355）で、ポップアップの下の client（belowClient）がいれば、誰のタブでもないファイルも、
+// その場で開かずに、渡した順に下の client のタブに開いてから（-R なら編集を禁止して）、最初のファイルを同じく見せる。
+// 開く前に、下の client と、最初のファイルを見せる client のどちらかが移れない（handOverBlocked）か、
+// 開けないファイル（ディレクトリ、読めないファイル）があれば、どの client も変えずに、ポップアップも閉じずに理由の誤りを返す（true と誤り）。
+// 下の client がいない（ポップアップの外で呼んだ、下の client が先に終わった）ときは、-remote と同じに振る舞う。
+//
+// req: FR-342, FR-355
 func (e *Editor) handOver(info ClientInfo) (bool, error) {
 	if len(info.Files) == 0 || info.Stdin != nil {
 		return false, nil
 	}
+	below := e.belowClient(info)
+	// first は最初のファイルのバッファ（誰のタブでもなければ下の client に開いた後に決める）、open は下の client に開くファイルである。
 	var first *bufferState
-	for _, f := range info.Files {
+	var open []remoteTabFile
+	for i, f := range info.Files {
 		if !filepath.IsAbs(f) {
 			f = filepath.Join(info.WorkDir, f) // client は絶対パスで送る。念のため client の作業ディレクトリで解く
 		}
-		bs := e.findResolved(filepath.Clean(f))
+		f = filepath.Clean(f)
+		bs := e.findResolved(f)
 		if bs == nil || bs.owner == nil {
-			return false, nil
+			if below == nil {
+				return false, nil
+			}
+			open = append(open, remoteTabFile{path: f, bs: bs})
 		}
-		if first == nil {
+		if i == 0 {
 			first = bs
 		}
 	}
-	o := first.owner
-	name := e.bufferName(first)
+	o := below
+	if first != nil && first.owner != nil {
+		o = first.owner
+	}
+	var name string
+	if first != nil {
+		name = e.bufferName(first)
+	} else {
+		name = e.bufferName(&bufferState{path: open[0].path})
+	}
+	flag := "-remote"
+	if below != nil {
+		flag = "-remote-tab"
+	}
 	// その client のキーとして <Esc> を打つので、操作中の client にする（e.op。キーの時間切れのタイマーなどが op を使う）。
 	prev := e.op
-	e.useClient(o)
-	blocked := e.handOverBlocked()
-	if blocked == "" {
-		e.escapeInput()
-		if e.cur != first {
-			e.enter(first)
-			e.escapeInput()
+	restore := func() {
+		if prev != nil && prev.attached() {
+			e.useClient(prev)
 		}
-		startLine(first, info.Line)
-		e.message = infoMessage(fmt.Sprintf("-remote で %s を開きました", name))
-		e.stopKeyTimer()
 	}
-	if blocked != "" && prev != nil && prev.attached() {
-		e.useClient(prev)
-	}
-	if blocked != "" {
+	e.useClient(o)
+	if blocked := e.handOverBlocked(); blocked != "" {
+		restore()
+		if first == nil || first.owner == nil {
+			return true, fmt.Errorf("%s を client %d のタブに開こうとしましたが、その client が%sなので開けません", name, o.info.ID, blocked)
+		}
 		return true, fmt.Errorf("%s は client %d のタブですが、その client が%sなので移れません", name, o.info.ID, blocked)
 	}
+	if len(open) > 0 {
+		if err := e.openBelow(below, open, info.ReadOnly); err != nil {
+			restore()
+			return true, err
+		}
+		if first == nil {
+			first = open[0].bs
+		}
+		e.useClient(o)
+	}
+	e.escapeInput()
+	if e.cur != first {
+		e.enter(first)
+		e.escapeInput()
+	}
+	startLine(first, info.Line)
+	e.message = infoMessage(fmt.Sprintf("%s で %s を開きました", flag, name))
+	e.stopKeyTimer()
 	// -remote の client はふつうポップアップの中にいる（InPopup）が、閉じるポップアップはその下のペインで決めるので、Pane を直に読む（#325 の 2026-12-02 の裁定）。
 	from, to := info.Pane, o.info.Pane
 	closeFn, focus, log := e.cfg.CloseRunPopup, e.cfg.FocusPane, e.log
@@ -434,6 +477,96 @@ func (e *Editor) handOver(info ClientInfo) (bool, error) {
 		}()
 	}
 	return true, nil
+}
+
+// remoteTabFile は、-remote-tab（FR-355）で下の client のタブに開くファイルである。
+type remoteTabFile struct {
+	// path は、渡されたファイルの絶対パスである。
+	path string
+	// bs は、そのファイルの、誰のタブでもないバッファ（未保存の変更を残したもの）である。無ければ nil で、openBelow が開いたものを入れる。
+	bs *bufferState
+}
+
+// belowClient は、-remote-tab（FR-355）の編集の client info が :terminal.popup のポップアップの中（InPopup）にいるときに、
+// そのポップアップの下のペインの編集の client（Pane が同じで、ポップアップの中でない client）を返す。
+// -remote-tab でない、ポップアップの外にいる（下の client が分からない）、下の client が終わっているときは nil を返す。
+// 同じペインに編集の client が 2 つ以上いれば、先に繋いだものを返す。
+//
+// req: FR-355
+func (e *Editor) belowClient(info ClientInfo) *clientView {
+	if !info.RemoteTab || !info.InPopup || info.Pane == "" {
+		return nil
+	}
+	for _, c := range e.clients {
+		if c.attached() && !c.inputClosed && !c.info.InPopup && c.info.Pane == info.Pane {
+			return c
+		}
+	}
+	return nil
+}
+
+// openBelow は、-remote-tab（FR-355）で、files を下の client below のタブとして、渡した順に開く（readOnly なら編集を禁止する）。
+// 開いた後は、below の読み込みと、カーソルのあるタブ（最後に開いたファイル）をそのままにして戻る。files の bs に開いたバッファを入れる。
+// below が移れない（handOverBlocked）か、開けないファイル（ディレクトリ、読めないファイル）があれば、何も開かずに理由の誤りを返す。
+// 開く前に、below の入力の途中の状態を本体の既定の <Esc> で捨てる（escapeInput。-remote で移るときと同じ）。
+//
+// req: FR-355
+func (e *Editor) openBelow(below *clientView, files []remoteTabFile, readOnly bool) error {
+	e.useClient(below)
+	if blocked := e.handOverBlocked(); blocked != "" {
+		name := e.bufferName(&bufferState{path: files[0].path})
+		return fmt.Errorf("%s を client %d のタブに開こうとしましたが、その client が%sなので開けません", name, below.info.ID, blocked)
+	}
+	for _, f := range files {
+		if f.bs != nil {
+			continue
+		}
+		if err := checkReadable(f.path); err != nil {
+			return fmt.Errorf("%s を開けません: %w", e.bufferName(&bufferState{path: f.path}), err)
+		}
+	}
+	e.escapeInput()
+	for i := range files {
+		f := &files[i]
+		if f.bs != nil {
+			e.enter(f.bs)
+			continue
+		}
+		bs, err := e.openFile(f.path, true)
+		if err != nil {
+			// 確かめた後に読めなくなった。開けたタブは残す（:e で開いたのと同じ）。openFile の誤りはパスを含む。
+			return err
+		}
+		if readOnly {
+			bs.buf.SetReadOnly(true)
+		}
+		f.bs = bs
+	}
+	return nil
+}
+
+// checkReadable は、-remote-tab（FR-355）が下の client のタブに開く前に、path を開けるかを確かめる。
+// 無いファイルは新しいファイルのタブにするので nil を返す。ディレクトリと、読めない（os.Open が失敗する）ファイルは誤りを返す。
+// 存在だけを確かめると、読む権限の無いファイルを含むときに、前のファイルを開いた後で断る（PR #516 のレビューの必須）。
+//
+// req: FR-355
+func checkReadable(path string) error {
+	fd, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	fi, err := fd.Stat()
+	_ = fd.Close() // 読むだけに開いたので、閉じる誤りは扱わない
+	if err != nil {
+		return err
+	}
+	if fi.IsDir() {
+		return errors.New("ディレクトリです")
+	}
+	return nil
 }
 
 // handOverBlocked は、読み込んでいる client のカーソルのあるタブを、-remote（FR-342）のために替えられない理由を返す。替えられれば空を返す。

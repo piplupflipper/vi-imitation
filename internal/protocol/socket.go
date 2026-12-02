@@ -347,16 +347,17 @@ type wireHello struct {
 	ReadOnly bool       `json:"readOnly,omitempty"`
 	// Stdin は、Hello の通知には載せず、続く methodStdin の通知で送る（helloMessage.StdinFollows）。
 	// Hello と型の変換で行き来するので、Hello と同じ位置に置く。
-	Stdin    *string  `json:"-"`
-	Pane     string   `json:"pane,omitempty"`
-	WorkDir  string   `json:"workDir,omitempty"`
-	Env      []string `json:"env,omitempty"`
-	Parent   uint64   `json:"parent,omitempty"`
-	Features []string `json:"features,omitempty"`
-	View     uint64   `json:"view,omitempty"`
-	Line     int      `json:"line,omitempty"`
-	Remote   bool     `json:"remote,omitempty"`
-	InPopup  bool     `json:"inPopup,omitempty"`
+	Stdin     *string  `json:"-"`
+	Pane      string   `json:"pane,omitempty"`
+	WorkDir   string   `json:"workDir,omitempty"`
+	Env       []string `json:"env,omitempty"`
+	Parent    uint64   `json:"parent,omitempty"`
+	Features  []string `json:"features,omitempty"`
+	View      uint64   `json:"view,omitempty"`
+	Line      int      `json:"line,omitempty"`
+	Remote    bool     `json:"remote,omitempty"`
+	InPopup   bool     `json:"inPopup,omitempty"`
+	RemoteTab bool     `json:"remoteTab,omitempty"`
 }
 
 // helloMessage は、ソケットの上の Hello の通知の形である。

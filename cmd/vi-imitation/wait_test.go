@@ -116,11 +116,14 @@ func TestRunDashDashPlusFile(t *testing.T) {
 	}
 }
 
-// 実行ファイルの名前が vi-imitation-remote なら、-remote を付けたものとして読む（FR-343）。
+// 実行ファイルの名前が vi-imitation-remote なら -remote を、vi-imitation-remote-tab なら -remote-tab を付けたものとして読む（FR-343、FR-355）。
 //
-// req: FR-343
+// req: FR-343, FR-355
 func TestRemoteArgs(t *testing.T) {
 	if got := remoteArgs("/opt/d/vi-imitation-remote", []string{"+2", "a.txt"}); !slices.Equal(got, []string{"-remote", "+2", "a.txt"}) {
+		t.Errorf("remoteArgs = %q", got)
+	}
+	if got := remoteArgs("/opt/d/vi-imitation-remote-tab", []string{"+2", "a.txt"}); !slices.Equal(got, []string{"-remote-tab", "+2", "a.txt"}) {
 		t.Errorf("remoteArgs = %q", got)
 	}
 	if got := remoteArgs("/opt/d/vi-imitation", []string{"a.txt"}); !slices.Equal(got, []string{"a.txt"}) {
@@ -128,11 +131,12 @@ func TestRemoteArgs(t *testing.T) {
 	}
 }
 
-// ポップアップの EDITOR、VISUAL、GIT_EDITOR は、本体の隣に vi-imitation-remote があればそのパスの 1 語である（FR-343）。
-// 無ければ、実行ファイルのパスをシェルの語にして -remote を付けたものである。
+// ポップアップの EDITOR と VISUAL は、本体の隣に vi-imitation-remote-tab があればそのパスの 1 語で（FR-355）、
+// GIT_EDITOR は、本体の隣に vi-imitation-remote があればそのパスの 1 語である（FR-343。git commit がエディタの終わりを待つので -remote のまま）。
+// 無ければ、実行ファイルのパスをシェルの語にして -remote-tab か -remote を付けたものである。
 // withChildEnv は、その値を editor.Config.PopupEnv に入れる。
 //
-// req: FR-343
+// req: FR-343, FR-355
 func TestPopupEditorEnv(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "d")
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -142,14 +146,16 @@ func TestPopupEditorEnv(t *testing.T) {
 	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o700); err != nil { //nolint:gosec // 実行できる偽の本体
 		t.Fatal(err)
 	}
-	if got := popupEditorEnv(exe); got[0] != "EDITOR="+exe+" -remote" {
-		t.Errorf("symlink の無いときの popupEditorEnv = %q", got)
+	if got, want := popupEditorEnv(exe), []string{"EDITOR=" + exe + " -remote-tab", "VISUAL=" + exe + " -remote-tab", "GIT_EDITOR=" + exe + " -remote"}; !slices.Equal(got, want) {
+		t.Errorf("symlink の無いときの popupEditorEnv = %q, want %q", got, want)
 	}
-	if err := os.Symlink("vi-imitation", filepath.Join(dir, remoteName)); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{remoteName, remoteTabName} {
+		if err := os.Symlink("vi-imitation", filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	sib := filepath.Join(dir, remoteName)
-	if got, want := popupEditorEnv(exe), []string{"EDITOR=" + sib, "VISUAL=" + sib, "GIT_EDITOR=" + sib}; !slices.Equal(got, want) {
+	sib, tab := filepath.Join(dir, remoteName), filepath.Join(dir, remoteTabName)
+	if got, want := popupEditorEnv(exe), []string{"EDITOR=" + tab, "VISUAL=" + tab, "GIT_EDITOR=" + sib}; !slices.Equal(got, want) {
 		t.Errorf("popupEditorEnv = %q, want %q", got, want)
 	}
 
@@ -165,15 +171,15 @@ func TestPopupEditorEnv(t *testing.T) {
 
 	got := popupEditorEnv("/opt/vi imitation/it's/vi-imitation")
 	v := `'/opt/vi imitation/it'\''s/vi-imitation' -remote`
-	if want := []string{"EDITOR=" + v, "VISUAL=" + v, "GIT_EDITOR=" + v}; !slices.Equal(got, want) {
+	if want := []string{"EDITOR=" + v + "-tab", "VISUAL=" + v + "-tab", "GIT_EDITOR=" + v}; !slices.Equal(got, want) {
 		t.Errorf("popupEditorEnv = %q, want %q", got, want)
 	}
 	plain := popupEditorEnv("/usr/local/bin/vi-imitation")
-	if plain[0] != "EDITOR=/usr/local/bin/vi-imitation -remote" {
+	if plain[2] != "GIT_EDITOR=/usr/local/bin/vi-imitation -remote" {
 		t.Errorf("popupEditorEnv = %q", plain)
 	}
 	// シェルが 1 つの語として読むこと。
-	out, err := exec.Command("sh", "-c", `eval "set -- $1"; printf '%s|' "$@"`, "sh", strings.TrimPrefix(plain[0], "EDITOR=")).Output() //nolint:gosec // テストが作った値をシェルに読ませる
+	out, err := exec.Command("sh", "-c", `eval "set -- $1"; printf '%s|' "$@"`, "sh", strings.TrimPrefix(plain[2], "GIT_EDITOR=")).Output() //nolint:gosec // テストが作った値をシェルに読ませる
 	if err != nil || string(out) != "/usr/local/bin/vi-imitation|-remote|" {
 		t.Errorf("sh の読み = %q, %v", out, err)
 	}

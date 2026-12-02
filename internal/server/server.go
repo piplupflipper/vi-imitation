@@ -251,7 +251,7 @@ func (s *Server) newTerm() *clientTerm {
 func clientInfo(id editor.ClientID, h protocol.Hello) editor.ClientInfo {
 	return editor.ClientInfo{
 		ID: id, Pane: h.Pane, WorkDir: h.WorkDir, Env: h.Env, Files: h.Files, ReadOnly: h.ReadOnly, Stdin: h.Stdin,
-		Line: h.Line, Remote: h.Remote, InPopup: h.InPopup,
+		Line: h.Line, Remote: h.Remote, RemoteTab: h.RemoteTab, InPopup: h.InPopup,
 	}
 }
 

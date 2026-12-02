@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// このファイルは、ポップアップの中の道具から呼ぶエディタ（-remote。FR-342、FR-343）と、起動の引数の +{行番号}（FR-344）である。
+// このファイルは、ポップアップの中の道具から呼ぶエディタ（-remote と -remote-tab。FR-342、FR-343、FR-355）と、起動の引数の +{行番号}（FR-344）である。
 
 // remoteFlag は、-remote のオプションの名前である（FR-342）。
 const remoteFlag = "-remote"
@@ -18,14 +18,27 @@ const remoteFlag = "-remote"
 // 配布物（make dist）と make build は、本体の隣にこの名前の symlink を置く。ポップアップの EDITOR などにはこのパスを 1 語で入れる。
 const remoteName = "vi-imitation-remote"
 
-// remoteArgs は、実行ファイルの名前 argv0 が remoteName なら、args の前に -remote を足して返す。そうでなければ args を返す。
+// remoteTabFlag は、-remote-tab のオプションの名前である（FR-355）。
+// -remote と同じく開いているファイルへ移り、ポップアップの中なら、誰のタブでもないファイルもポップアップの下のエディタのタブに開く。
+// 名前は、ファイルを server の Vim の新しいタブに開いて待たない Vim の --remote-tab にならった。
+const remoteTabFlag = "-remote-tab"
+
+// remoteTabName は、-remote-tab を付けて起動したものとみなす実行ファイルの名前である（FR-355）。
+// 配布物（make dist）と make build は、本体の隣にこの名前の symlink を置く。ポップアップの EDITOR と VISUAL にはこのパスを 1 語で入れる。
+const remoteTabName = "vi-imitation-remote-tab"
+
+// remoteArgs は、実行ファイルの名前 argv0 が remoteName なら args の前に -remote を、remoteTabName なら -remote-tab を足して返す。
+// どちらでもなければ args を返す。
 //
-// req: FR-343
+// req: FR-343, FR-355
 func remoteArgs(argv0 string, args []string) []string {
-	if filepath.Base(argv0) != remoteName {
-		return args
+	switch filepath.Base(argv0) {
+	case remoteName:
+		return append([]string{remoteFlag}, args...)
+	case remoteTabName:
+		return append([]string{remoteTabFlag}, args...)
 	}
-	return append([]string{remoteFlag}, args...)
+	return args
 }
 
 // afterDashDash は、起動の引数 args（オプションを含むもの）のうち、オプションでない残り nArg 個の直前に -- があったかを返す。
@@ -68,19 +81,20 @@ func isDigits(s string) bool {
 	return s != "" && strings.Trim(s, "0123456789") == ""
 }
 
-// popupEditor は、:terminal.popup のポップアップの中の EDITOR などに入れる値を返す（FR-343）。
-// 本体 exe の隣に remoteName の実行ファイル（配布物と make build が置く symlink）があれば、そのパスを 1 語で返す。
+// popupEditor は、:terminal.popup のポップアップの中の EDITOR などに入れる値を返す（FR-343、FR-355）。
+// name と flag は、隣に置く実行ファイルの名前と、それが無いときに付けるオプションの組（remoteName と remoteFlag、remoteTabName と remoteTabFlag）である。
+// 本体 exe の隣に name の実行ファイル（配布物と make build が置く symlink）があれば、そのパスを 1 語で返す。
 // シェルを通さずに値を 1 つの実行ファイルの名前として使う道具（Python の subprocess.call([os.environ["EDITOR"], f]) など）と、
 // 引用せずに展開するシェルのスクリプト（$EDITOR "$f"）でも起動できるようにするためである。
-// 無ければ（go run、go install）、exe をシェルの語にして -remote を付けた値を返す（git と、値を sh -c で読む道具だけが起動できる）。
+// 無ければ（go run、go install）、exe をシェルの語にして flag を付けた値を返す（git と、値を sh -c で読む道具だけが起動できる）。
 // パスに空白などシェルの特別な文字があれば、git が読めるように引用で囲む（1 つの実行ファイルとして使う道具では起動できない）。
 //
-// req: FR-343
-func popupEditor(exe string) string {
-	if p := filepath.Join(filepath.Dir(exe), remoteName); isExecutable(p) {
+// req: FR-343, FR-355
+func popupEditor(exe, name, flag string) string {
+	if p := filepath.Join(filepath.Dir(exe), name); isExecutable(p) {
 		return shellWord(p)
 	}
-	return shellWord(exe) + " " + remoteFlag
+	return shellWord(exe) + " " + flag
 }
 
 // isExecutable は、path が実行できる通常のファイル（symlink ならたどった先）かを返す。
@@ -90,12 +104,15 @@ func isExecutable(path string) bool {
 }
 
 // popupEditorEnv は、:terminal.popup のポップアップの中のコマンドの環境変数に足す "名前=値" の列である（FR-343。editor.Config.PopupEnv）。
-// EDITOR、VISUAL、GIT_EDITOR を、本体 exe の popupEditor にする。
+// EDITOR と VISUAL を -remote-tab（FR-355）の、GIT_EDITOR を -remote（FR-342）の本体 exe の popupEditor にする。
+// GIT_EDITOR を -remote に残すのは、git commit や git rebase -i がエディタの終わりを待つからである。下のエディタで開くとポップアップと一緒に
+// git も終わり、コミットが止まる。git は GIT_EDITOR を EDITOR と VISUAL より先に使う（git-var(1)）ので、git のメッセージはポップアップの中で書け、
+// git 以外の道具（lazygit の e など）が EDITOR で開くファイルは下のエディタに開く（#325 の 2026-12-02 の裁定）。
 //
-// req: FR-343
+// req: FR-343, FR-355
 func popupEditorEnv(exe string) []string {
-	v := popupEditor(exe)
-	return []string{"EDITOR=" + v, "VISUAL=" + v, "GIT_EDITOR=" + v}
+	tab, git := popupEditor(exe, remoteTabName, remoteTabFlag), popupEditor(exe, remoteName, remoteFlag)
+	return []string{"EDITOR=" + tab, "VISUAL=" + tab, "GIT_EDITOR=" + git}
 }
 
 // shellWord は、s を POSIX のシェルで 1 つの語として読まれる形にする。引用の要らない文字だけなら囲まない。

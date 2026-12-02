@@ -122,6 +122,8 @@ build: ## 本体、MCP の中継コマンド、標準の拡張機能の実行フ
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o $(BINARY) ./cmd/vi-imitation
 	# ポップアップの中の EDITOR に 1 語で入れる、-remote を付けて起動する名前（FR-343。cmd/vi-imitation の remote.go）。
 	ln -sfn vi-imitation $(BIN_DIR)/vi-imitation-remote
+	# ポップアップの中の EDITOR と VISUAL に 1 語で入れる、-remote-tab を付けて起動する名前（FR-355。同じく remote.go）。
+	ln -sfn vi-imitation $(BIN_DIR)/vi-imitation-remote-tab
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o $(MCP_BRIDGE) ./cmd/vi-imitation-mcp-bridge
 	for e in $(EXTENSIONS); do CGO_ENABLED=0 go build -trimpath -o $(BIN_DIR)/$$e ./cmd/$$e || exit 1; done
 	for e in $(CGO_EXTENSIONS); do CGO_ENABLED=1 go build -trimpath -o $(BIN_DIR)/$$e ./cmd/$$e || exit 1; done
@@ -143,6 +145,7 @@ dist: build ## 配布物を dist/ に作る（実行ファイルと宣言ファ�
 	mkdir -p $(DIST_DIR)/extensions $(DIST_DIR)/licenses/go $(DIST_DIR)/herdr-plugin $(DIST_DIR)/herdr-app-mod
 	cp $(BINARY) $(MCP_BRIDGE) config.example.jsonc $(DIST_DIR)/
 	ln -s vi-imitation $(DIST_DIR)/vi-imitation-remote
+	ln -s vi-imitation $(DIST_DIR)/vi-imitation-remote-tab
 	cp internal/mux/herdr-plugin/herdr-plugin.toml $(DIST_DIR)/herdr-plugin/
 	cp internal/mux/herdr-app-mod/main.js internal/mux/herdr-app-mod/mod.json $(DIST_DIR)/herdr-app-mod/
 	for e in $(EXTENSIONS) $(CGO_EXTENSIONS); do \

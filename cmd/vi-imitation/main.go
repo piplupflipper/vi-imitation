@@ -48,7 +48,8 @@ const closeTimeout = 5 * time.Second
 var wrapLogHandler func(slog.Handler) slog.Handler
 
 func main() {
-	// 実行ファイルの名前が vi-imitation-remote（配布物の symlink）なら -remote を付けたものとして動く（FR-343）。
+	// 実行ファイルの名前が vi-imitation-remote（配布物の symlink）なら -remote を、vi-imitation-remote-tab なら -remote-tab を
+	// 付けたものとして動く（FR-343、FR-355）。
 	if err := run(remoteArgs(os.Args[0], os.Args[1:]), os.Stdin, os.Stdout, os.Stderr); err != nil {
 		// -h と --help は、使い方を表示したうえで正常終了とする。
 		if errors.Is(err, flag.ErrHelp) {
@@ -84,7 +85,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	popupView := flags.Uint64(server.ComponentFlagPopup[1:], 0, "内部用（利用者は指定しない）。server が端末多重化ソフトのポップアップの中で、この ID の部品を描く client として起動する")
 	paneView := flags.Uint64(server.ComponentFlagPane[1:], 0, "内部用（利用者は指定しない）。server が端末多重化ソフトのペインの中で、この ID の部品を描く client として起動する")
 	// req: FR-342
-	remote := flags.Bool(remoteFlag[1:], false, "引数のファイルがすべて同じ server の別の編集の client のタブなら、新しい画面を作らずにそのタブを見せて終わる（下のエディタを覆うポップアップは閉じる）。そうでなければ -remote を付けないときと同じく編集する。:terminal.popup のポップアップの中の EDITOR に使う")
+	remote := flags.Bool(remoteFlag[1:], false, "引数のファイルがすべて同じ server の別の編集の client のタブなら、新しい画面を作らずにそのタブを見せて終わる（下のエディタを覆うポップアップは閉じる）。そうでなければ -remote を付けないときと同じく編集する。:terminal.popup のポップアップの中の GIT_EDITOR に使う")
+	// req: FR-355
+	remoteTab := flags.Bool(remoteTabFlag[1:], false, "-remote と同じく、引数のファイルがすべて別の編集の client のタブならそのタブを見せて終わる。:terminal.popup のポップアップの中では、誰のタブでもないファイルも、その場で編集せずにポップアップの下のエディタのタブに開いて終わる（ポップアップは閉じる）。:terminal.popup のポップアップの中の EDITOR と VISUAL に使う")
 
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("引数の解釈に失敗: %w", err)
@@ -190,7 +193,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if !inOK || !outOK {
 		return errNotTerminal
 	}
-	return edit(launch{files: files, stdin: stdinText, readOnly: *readOnly, line: line, remote: *remote}, in, out, *logPath, *connect, *newServer)
+	return edit(launch{files: files, stdin: stdinText, readOnly: *readOnly, line: line, remote: *remote || *remoteTab, remoteTab: *remoteTab}, in, out, *logPath, *connect, *newServer)
 }
 
 // launch は、起動の引数で開くものである。
@@ -206,6 +209,8 @@ type launch struct {
 	// remote は、起動のオプション -remote（FR-342）である。server に繋ぐ編集の client の Hello に載せる。
 	// 1 つのプロセスの構成（FR-60）では、ほかの client がいないので使わない。
 	remote bool
+	// remoteTab は、起動のオプション -remote-tab（FR-355）である。remote と一緒に立てる。server に繋ぐ編集の client の Hello に載せる。
+	remoteTab bool
 }
 
 // releaseStdin は、server へ送り終えた標準入力の中身を、この client で手放す（FR-158。releaseMemory）。
@@ -490,7 +495,7 @@ func startClient(conn protocol.ClientConn, tm *term.Terminal, args launch) (firs
 	w, h := tm.Size()
 	hello := clientHello(os.Getenv, abs, args.readOnly, w, h)
 	hello.Stdin = args.stdin // req: FR-158
-	hello.Line, hello.Remote = args.line, args.remote
+	hello.Line, hello.Remote, hello.RemoteTab = args.line, args.remote, args.remoteTab
 	// 見比べの待ちの印は Hello で知らせたら要らない。この client が端末を渡して起動する子プロセス（:! のシェル）に残さない（PR #247 の再レビューの推奨 2）。
 	_ = os.Unsetenv(editor.EnvSplit) // 外せなくても、印は server が照らし合わせ済みの値なので害は無い
 	hello.Features = client.Features(tm)
