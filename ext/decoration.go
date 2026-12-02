@@ -32,7 +32,7 @@ import (
 //
 //	{"buffer":1,"version":3,"styles":["keyword",{"style":"comment","attr":{"fg":"#8b80a8"}},{"attr":{"bg":"#ff0000"}}],"data":[...]}
 //
-// 範囲を重ねる順（Decoration.Priority。#398）も styles の項目に持ち、既定の値（0）でなければオブジェクトの priority に書く。
+// 範囲を重ねる順（Decoration.Priority。#398）も styles の項目に持ち、省いていなければ（0 を含めて）オブジェクトの priority に書く。
 // 0.19.0 から 0.29.0 までの本体は、オブジェクトの知らない項目 priority を読まずに捨てる。
 //
 //	{"buffer":1,"version":3,"styles":[{"attr":{"fg":"#000000","bg":"#ffffff"},"priority":150}],"data":[...]}
@@ -91,37 +91,74 @@ func IsHexColor(s string) bool {
 }
 
 // styleEntry は、decoration/set の styles の 1 つの項目（色の種類の名前と、直に付ける色と、重ねる順）である。
-// Attr が nil で Priority が 0 なら JSON では名前の文字列にし、そうでなければオブジェクトにする。
+// Attr と Priority が nil なら JSON では名前の文字列にし、そうでなければオブジェクトにする。
 type styleEntry struct {
 	Style    string
 	Attr     *TextAttr
-	Priority int
+	Priority *int
 }
 
 // plain は、e が名前だけの項目（JSON で文字列にする項目）かを返す。
-func (e styleEntry) plain() bool { return e.Attr == nil && e.Priority == 0 }
+func (e styleEntry) plain() bool { return e.Attr == nil && e.Priority == nil }
 
 // styleKey は、styleEntry を表の添字に引くための、比べられる形である。
 type styleKey struct {
-	style    string
-	attr     TextAttr
-	hasAttr  bool
-	priority int
+	style       string
+	attr        TextAttr
+	hasAttr     bool
+	priority    int
+	hasPriority bool
 }
 
 func (e styleEntry) key() styleKey {
-	k := styleKey{style: e.Style, priority: e.Priority}
+	k := styleKey{style: e.Style}
 	if e.Attr != nil {
 		k.attr, k.hasAttr = *e.Attr, true
+	}
+	if e.Priority != nil {
+		k.priority, k.hasPriority = *e.Priority, true
 	}
 	return k
 }
 
 // styleEntryObject は、styleEntry のオブジェクトの形である。
+// priority は、省いたとき（nil）だけ書かず、0 は書く。
 type styleEntryObject struct {
 	Style    string    `json:"style,omitempty"`
 	Attr     *TextAttr `json:"attr,omitempty"`
-	Priority int       `json:"priority,omitempty"`
+	Priority *int      `json:"priority,omitempty"`
+}
+
+// checkPriority は、重ねる順 p が省かれているか、0 から MaxDecorationPriority までかを確かめる。
+//
+// req: FR-352
+func checkPriority(p *int) error {
+	if p != nil && (*p < 0 || *p > MaxDecorationPriority) {
+		return fmt.Errorf("priority %d is out of range [0, %d]", *p, MaxDecorationPriority)
+	}
+	return nil
+}
+
+// Validate は、decoration/set の params を本体が受け付けるかを確かめる。
+// 範囲の直の色が "#rrggbb" か空で、重ねる順が省かれているか 0 から MaxDecorationPriority までなら nil を返す。
+// 本体は、受け付けない通知の全体をログに残して捨て、前の一覧を残す。ext/server の SetDecorations は、送る前にこれで確かめる。
+// 範囲の位置は確かめない（範囲の順序と値に制約は無い。decorationFields の doc）。
+func (p *DecorationSetParams) Validate() error {
+	var last *TextAttr
+	for i := range p.Decorations {
+		d := &p.Decorations[i]
+		if err := checkPriority(d.Priority); err != nil {
+			return fmt.Errorf("decoration/set: decorations[%d]: %w", i, err)
+		}
+		// 同じ色の範囲は同じポインターを指すことが多いので、続いた同じ色は確かめ直さない。
+		if d.Attr != nil && d.Attr != last {
+			if err := d.Attr.Validate(); err != nil {
+				return fmt.Errorf("decoration/set: decorations[%d]: %w", i, err)
+			}
+			last = d.Attr
+		}
+	}
+	return nil
 }
 
 // MarshalJSON は、e を名前の文字列か、名前と色と重ねる順のオブジェクトにする。
@@ -150,8 +187,8 @@ func (e *styleEntry) UnmarshalJSON(b []byte) error {
 			return err
 		}
 	}
-	if o.Priority < 0 || o.Priority > MaxDecorationPriority {
-		return fmt.Errorf("priority %d is out of range [0, %d]", o.Priority, MaxDecorationPriority)
+	if err := checkPriority(o.Priority); err != nil {
+		return err
 	}
 	*e = styleEntry(o)
 	return nil
@@ -191,7 +228,7 @@ type styleIndex struct {
 
 // of は、d の組の添字を返す。
 func (x styleIndex) of(d Decoration) int {
-	if d.Attr == nil && d.Priority == 0 {
+	if d.Attr == nil && d.Priority == nil {
 		return x.names[d.Style]
 	}
 	return x.attrs[d.styleEntry().key()]
@@ -202,7 +239,7 @@ func styleTable(decs []Decoration) (styleIndex, []styleEntry) {
 	index := styleIndex{names: map[string]int{}, attrs: map[styleKey]int{}}
 	styles := []styleEntry{}
 	for _, d := range decs {
-		if d.Attr == nil && d.Priority == 0 {
+		if d.Attr == nil && d.Priority == nil {
 			if _, ok := index.names[d.Style]; !ok {
 				index.names[d.Style] = len(styles)
 				styles = append(styles, d.styleEntry())

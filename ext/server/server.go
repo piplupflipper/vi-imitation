@@ -270,7 +270,12 @@ func (s *Server) Edit(ctx context.Context, p ext.BufferEditParams) (ext.BufferEd
 }
 
 // SetDecorations は、本体へ decoration/set を送る。応答は待たない。どこから呼んでもよい。
+// p が ext.DecorationSetParams.Validate を通らなければ（範囲の外の重ねる順や、"#rrggbb" でない直の色）、送らずにその誤りを返す
+// （SetGutter と同じ）。本体は通知の全体を捨てて前の色を残すので、送ってしまうと拡張機能は気づけない。
 func (s *Server) SetDecorations(p ext.DecorationSetParams) error {
+	if err := p.Validate(); err != nil {
+		return err
+	}
 	return s.notify(ext.MethodDecorationSet, p)
 }
 

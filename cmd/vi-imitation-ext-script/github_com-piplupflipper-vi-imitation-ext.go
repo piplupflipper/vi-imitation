@@ -24,6 +24,7 @@ func init() {
 		"AppendConsoleHistory":       reflect.ValueOf(ext.AppendConsoleHistory),
 		"AppendViewText":             reflect.ValueOf(ext.AppendViewText),
 		"ConsoleHistoryMax":          reflect.ValueOf(constant.MakeFromLiteral("1000", token.INT, 0)),
+		"DecorationPriority":         reflect.ValueOf(ext.DecorationPriority),
 		"DefaultDecorationPriority":  reflect.ValueOf(constant.MakeFromLiteral("100", token.INT, 0)),
 		"EnvExtensionDir":            reflect.ValueOf(constant.MakeFromLiteral("\"VI_IMITATION_EXTENSION_DIR\"", token.STRING, 0)),
 		"EnvMCPSocket":               reflect.ValueOf(constant.MakeFromLiteral("\"VI_IMITATION_MCP_SOCKET\"", token.STRING, 0)),

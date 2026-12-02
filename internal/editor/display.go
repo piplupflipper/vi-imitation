@@ -374,14 +374,14 @@ func (e *Editor) rebuildDecorations(bs *bufferState) {
 }
 
 // decoPriority は、範囲の重ねる順（ext.Decoration.Priority）を、描画に渡す値（ui.Highlight.Priority）にする。
-// 0（省いた範囲と、0.29.0 までの拡張機能の範囲）は既定の値 ext.DefaultDecorationPriority にする。
+// nil（省いた範囲と、0.29.0 までの拡張機能の範囲）は既定の値 ext.DefaultDecorationPriority にする。0 は 0 のまま（最も下）である。
 //
 // req: FR-352
-func decoPriority(p int) int {
-	if p == 0 {
+func decoPriority(p *int) int {
+	if p == nil {
 		return ext.DefaultDecorationPriority
 	}
-	return p
+	return *p
 }
 
 // buildDecorations は、src の一覧を合わせた、lines 行のテキストの ui.Decorations を作る。イベントループの外で呼ぶ。

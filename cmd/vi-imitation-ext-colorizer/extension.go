@@ -25,6 +25,9 @@ const minAPIVersion = "0.19.0"
 // 0.29.0 までの本体は読まずに捨てる（前と同じく拡張機能の ID の順で、tree-sitter の色が上に重なる）ので、版によらず付けて送る。
 const colorPriority = 150
 
+// colorPriorityPtr は、範囲の Priority に入れる colorPriority である。どの範囲も同じ値を指す（本体は読むだけにする）。
+var colorPriorityPtr = ext.DecorationPriority(colorPriority)
+
 // maxDecorationSetBytes は、1 回の decoration/set の本文の大きさの上限（仮）である。
 // tree-sitter の拡張機能の上限（基本設計 6.1。maxDecorationSetBytes）と同じ値にした。
 // 超えたら空の一覧を送り、message/show で 1 回だけ知らせる。色コードは疎なので、ふつうのファイルでは当たらない。
@@ -482,7 +485,7 @@ func (x *extension) decorationsLocked(st *bufState) []ext.Decoration {
 			decs = append(decs, ext.Decoration{
 				Range:    ext.Range{Start: ext.Position{Line: line, Byte: sp.start}, End: ext.Position{Line: line, Byte: sp.end}},
 				Attr:     x.attrLocked(sp.rgb),
-				Priority: colorPriority,
+				Priority: colorPriorityPtr,
 			})
 		}
 	}

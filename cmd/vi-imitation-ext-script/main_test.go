@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -67,6 +69,7 @@ type host struct {
 
 	mu     sync.Mutex
 	states []exthost.StateChange
+	decos  []exthost.DecorationSet
 }
 
 // loadManifest は、testdata/<dir>/manifest.json を読む。
@@ -122,9 +125,14 @@ func startHost(t *testing.T, m ext.Manifest, dir string, cfg func(*exthost.Confi
 	})
 	go func() {
 		for ev := range h.Events() {
-			if sc, ok := ev.(*exthost.StateChange); ok {
+			switch e := ev.(type) {
+			case *exthost.StateChange:
 				hs.mu.Lock()
-				hs.states = append(hs.states, *sc)
+				hs.states = append(hs.states, *e)
+				hs.mu.Unlock()
+			case *exthost.DecorationSet:
+				hs.mu.Lock()
+				hs.decos = append(hs.decos, *e)
 				hs.mu.Unlock()
 			}
 		}
@@ -219,6 +227,48 @@ func TestLineScript(t *testing.T) {
 				t.Errorf("Range = %+v, want %+v", got.Range, tt.want)
 			}
 		})
+	}
+}
+
+// TestDecorationPriorityScript は、スクリプト（testdata/priority）から、decoration/set の重ねる順の 0 と省いた値を区別して書けることと、
+// 範囲の外の値を SetDecorations が送らずに誤りにすることを確かめる（PR #511 のレビューの必須 1 と推奨 2）。
+//
+// req: FR-352
+func TestDecorationPriorityScript(t *testing.T) {
+	m := ext.Manifest{ID: "priority", Args: []string{"priority.go"}}
+	m.Activation = []ext.Activation{{On: ext.ActivationTextObject, ID: "priority.send"}}
+	m.Contributes.TextObjects = []ext.Contribution{{ID: "priority.send", Keys: "ip"}}
+	hs := startHost(t, m, "priority", nil)
+	hs.h.Activate(ext.ActivationTextObject, "priority.send")
+	hs.waitState("priority", exthost.StateRunning)
+	got, err := hs.resolve("priority", "priority.send", pos(0, 0), 0)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if !got.OK {
+		t.Fatal("SetDecorations の結果が違う（範囲の外の値で誤りにならないか、正しい一覧を送れない）")
+	}
+	var ds []exthost.DecorationSet
+	deadline := time.Now().Add(waitTimeout)
+	for len(ds) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		hs.mu.Lock()
+		ds = slices.Clone(hs.decos)
+		hs.mu.Unlock()
+	}
+	if len(ds) != 1 {
+		t.Fatalf("decoration/set = %+v, want 1 通（範囲の外の値の一覧は送らない）", ds)
+	}
+	var prios []string
+	for _, d := range ds[0].Params.Decorations {
+		if d.Priority == nil {
+			prios = append(prios, "nil")
+		} else {
+			prios = append(prios, fmt.Sprint(*d.Priority))
+		}
+	}
+	if s := strings.Join(prios, " "); s != "0 nil 150" {
+		t.Errorf("重ねる順 = %s, want 0 nil 150", s)
 	}
 }
 

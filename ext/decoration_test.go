@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -183,24 +184,50 @@ func TestDecorationSetJSONAttrErrors(t *testing.T) {
 }
 
 // TestDecorationSetJSONPriority は、重ねる順（Decoration.Priority。FR-352）のある範囲を styles の項目の priority にし、
-// 既定の値（0）の範囲は今までどおりの形（名前の文字列か、priority の無いオブジェクト）にし、読み戻せることを確かめる。
-// 同じ名前と色でも重ねる順が違えば、表の別の項目にする。
+// 省いた（nil の）範囲は今までどおりの形（名前の文字列か、priority の無いオブジェクト）にし、0 は priority の 0 として書き、
+// 読み戻せることを確かめる。同じ名前と色でも重ねる順が違えば（省いたのと 0 も）、表の別の項目にする。
 func TestDecorationSetJSONPriority(t *testing.T) {
 	white := &TextAttr{Fg: "#000000", Bg: "#ffffff"}
 	p := DecorationSetParams{Buffer: 2, Version: 9, Decorations: []Decoration{
 		{Range: rng(0, 0, 0, 7), Style: "keyword"},
-		{Range: rng(0, 8, 0, 12), Style: "keyword", Priority: 120},
-		{Range: rng(1, 0, 1, 7), Attr: white, Priority: 150},
+		{Range: rng(0, 8, 0, 12), Style: "keyword", Priority: DecorationPriority(120)},
+		{Range: rng(1, 0, 1, 7), Attr: white, Priority: DecorationPriority(150)},
 		{Range: rng(2, 0, 2, 7), Attr: white},
-		{Range: rng(3, 0, 3, 1), Attr: &TextAttr{Fg: "#000000", Bg: "#ffffff"}, Priority: 150}, // 3 番目と同じ組
-		{Range: rng(3, 2, 3, 3), Style: "keyword", Priority: MaxDecorationPriority},
+		{Range: rng(3, 0, 3, 1), Attr: &TextAttr{Fg: "#000000", Bg: "#ffffff"}, Priority: DecorationPriority(150)}, // 3 番目と同じ組
+		{Range: rng(3, 2, 3, 3), Style: "keyword", Priority: DecorationPriority(MaxDecorationPriority)},
+		{Range: rng(4, 0, 4, 1), Style: "keyword", Priority: DecorationPriority(0)},
 	}}
 	want := `{"buffer":2,"version":9,"styles":["keyword",{"style":"keyword","priority":120},{"attr":{"fg":"#000000","bg":"#ffffff"},"priority":150},` +
-		`{"attr":{"fg":"#000000","bg":"#ffffff"}},{"style":"keyword","priority":65535}],` +
-		`"data":[0,0,0,7,0,0,8,0,4,1,1,0,0,7,2,1,0,0,7,3,1,0,0,1,2,0,2,0,1,4]}`
+		`{"attr":{"fg":"#000000","bg":"#ffffff"}},{"style":"keyword","priority":65535},{"style":"keyword","priority":0}],` +
+		`"data":[0,0,0,7,0,0,8,0,4,1,1,0,0,7,2,1,0,0,7,3,1,0,0,1,2,0,2,0,1,4,1,0,0,1,5]}`
 	roundTrip(t, p, want)
 	if got := p.JSONSize(); got != len(want) {
 		t.Errorf("JSONSize = %d, want %d", got, len(want))
+	}
+}
+
+// TestDecorationSetValidate は、範囲の外の重ねる順と "#rrggbb" でない直の色を断り、省いたのと 0 と最大の値を受け付けることを確かめる。
+//
+// req: FR-352
+func TestDecorationSetValidate(t *testing.T) {
+	ok := []Decoration{
+		{Range: rng(0, 0, 0, 1), Style: "a"},
+		{Range: rng(0, 0, 0, 1), Style: "a", Priority: DecorationPriority(0)},
+		{Range: rng(0, 0, 0, 1), Style: "a", Priority: DecorationPriority(MaxDecorationPriority)},
+		{Range: rng(0, 0, 0, 1), Attr: &TextAttr{Bg: "#ff0000"}},
+	}
+	if err := (&DecorationSetParams{Decorations: ok}).Validate(); err != nil {
+		t.Errorf("Validate(%+v) = %v, want nil", ok, err)
+	}
+	for _, d := range []Decoration{
+		{Range: rng(0, 0, 0, 1), Priority: DecorationPriority(-1)},
+		{Range: rng(0, 0, 0, 1), Priority: DecorationPriority(70000)},
+		{Range: rng(0, 0, 0, 1), Attr: &TextAttr{Fg: "red"}},
+	} {
+		p := DecorationSetParams{Decorations: append(slices.Clone(ok), d)}
+		if err := p.Validate(); err == nil {
+			t.Errorf("Validate(%+v) = nil, want an error", d)
+		}
 	}
 }
 
@@ -221,12 +248,13 @@ func TestDecorationSetJSONPriorityErrors(t *testing.T) {
 			t.Errorf("styles %s: Unmarshal succeeded with %+v, want an error", st, p)
 		}
 	}
-	// 0 は既定の値として読む（省いたのと同じ）。
+	// 0 は省いたのと区別して 0 として読む。
 	var p DecorationSetParams
-	if err := json.Unmarshal([]byte(`{"buffer":1,"version":1,"styles":[{"style":"a","priority":0}],"data":[0,0,0,1,0]}`), &p); err != nil {
+	if err := json.Unmarshal([]byte(`{"buffer":1,"version":1,"styles":[{"style":"a","priority":0},{"style":"a"}],"data":[0,0,0,1,0,0,0,0,1,1]}`), &p); err != nil {
 		t.Fatal(err)
 	}
-	if want := []Decoration{{Range: rng(0, 0, 0, 1), Style: "a"}}; !reflect.DeepEqual(p.Decorations, want) {
+	want := []Decoration{{Range: rng(0, 0, 0, 1), Style: "a", Priority: DecorationPriority(0)}, {Range: rng(0, 0, 0, 1), Style: "a"}}
+	if !reflect.DeepEqual(p.Decorations, want) {
 		t.Errorf("Decorations = %+v, want %+v", p.Decorations, want)
 	}
 }

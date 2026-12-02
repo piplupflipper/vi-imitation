@@ -414,18 +414,26 @@ type Decoration struct {
 	Attr *TextAttr `json:"attr,omitempty"`
 	// Priority は、範囲を重ねる順である（#398。FR-352。基本設計 5.3 の「#398 の範囲の色を重ねる順」）。
 	// 拡張機能の範囲の色どうしでは、大きいものほど上に重ねる。同じ値なら、拡張機能の ID の順、同じ拡張機能の中では一覧の順に、後のものほど上に重ねる。
-	// 0 は既定の値（DefaultDecorationPriority。Neovim 0.12.5 の vim.hl.priorities の treesitter と同じ 100）を表す。
+	// 省くと（nil）、既定の値（DefaultDecorationPriority。Neovim 0.12.5 の vim.hl.priorities の treesitter と同じ 100）として重ねる。
+	// 値は DecorationPriority で作る。0 は、省いたのとは別の、最も下の値である（Neovim の extmark の priority と同じ）。
 	// 0 から MaxDecorationPriority まで（Neovim の extmark の priority と同じ範囲）で、範囲の外の値の通知の全体は誤りとして捨てる（decoration.go）。
+	// ext/server の SetDecorations は、範囲の外の値の一覧を送らずに誤りを返す（DecorationSetParams.Validate）。
 	// 値によらず、本体が描く色（空白の記号、診断、検索の一致、ヤンクした範囲の色、選択）より下、見比べの色より上に重ねる。
 	// 仮想テキスト（virtualText/set）はこの値によらず範囲の色の上に描き、行番号の列の色（gutter/set）は本文のセルと重ならないので、
 	// どちらもこの値に関わらない。
 	// 0.29.0 までの本体は読まずに捨て、どの範囲も既定の値として重ねる。
-	Priority int `json:"priority,omitempty"`
+	// 受け取った一覧では、styles の表の同じ項目を指す範囲が同じ値を共有するので、読むだけにする。
+	Priority *int `json:"priority,omitempty"`
+}
+
+// DecorationPriority は、Decoration.Priority に入れる値を作る（ProgressReportParams.Percentage の Percent と同じ形）。
+func DecorationPriority(n int) *int {
+	return &n
 }
 
 // 範囲を重ねる順（Decoration.Priority）の値。
 const (
-	// DefaultDecorationPriority は、Priority を省いた（0 の）範囲の重ねる順である。
+	// DefaultDecorationPriority は、Priority を省いた（nil の）範囲の重ねる順である。
 	// Neovim 0.12.5 の vim.hl.priorities の treesitter（100）と同じにし、構文の色を送る tree-sitter の拡張機能は省いて送る。
 	// 0.29.0 までの拡張機能の範囲もこの値になるので、前と同じく拡張機能の ID の順に重なる。
 	DefaultDecorationPriority = 100

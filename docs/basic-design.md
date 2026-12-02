@@ -2599,12 +2599,14 @@ Lua の `"#ffff00"` と `"yellow"` も、背景は `#ffff00` で塗られ、文�
 
 | 向き | メソッド（仮） | 種類 | 内容 | 関係する要件 |
 |---|---|---|---|---|
-| 拡張機能 → 本体 | `decoration/set` の `priority` | 通知の項目 | 範囲を重ねる順（`ext.Decoration.Priority`）。`styles` の項目に持ち、既定の値でなければオブジェクトの `priority` に書く（`{"attr":{...},"priority":150}`）。範囲ごとの整数の列（`data`）の形は変えない | FR-352 |
+| 拡張機能 → 本体 | `decoration/set` の `priority` | 通知の項目 | 範囲を重ねる順（`ext.Decoration.Priority`）。`styles` の項目に持ち、省いていなければ（0 を含めて）オブジェクトの `priority` に書く（`{"attr":{...},"priority":150}`）。範囲ごとの整数の列（`data`）の形は変えない | FR-352 |
 
 決めたことは次のとおりである。
 
 - 値は 0 から 65535 までの整数で、大きいものほど上に重ねる（`ext.MaxDecorationPriority`）。Neovim 0.12.5 の extmark の `priority` と同じ範囲である（2026-12-02 に `nvim_buf_set_extmark` で 65536 と -1 が `Invalid 'priority': out of range` になることを確かめた）
-- 0（省いた値）は既定の値 100（`ext.DefaultDecorationPriority`）を表す。Neovim 0.12.5 の `vim.hl.priorities` の `treesitter`（100）と同じにした（`syntax` は 50、`semantic_tokens` は 125、`diagnostics` は 150、`user` は 200）。Neovim の extmark の既定（4096）にしなかったのは、`priority` を持たない 0.29.0 までの拡張機能の範囲と tree-sitter の構文の色を同じ値にし、前と同じく拡張機能の ID の順で重ねるためである。0 を「既定」にしたので、範囲を最も下に置くときは 1 を使う
+- 項目を省いた範囲は、既定の値 100（`ext.DefaultDecorationPriority`）として重ねる。Neovim 0.12.5 の `vim.hl.priorities` の `treesitter`（100）と同じにした（`syntax` は 50、`semantic_tokens` は 125、`diagnostics` は 150、`user` は 200）。Neovim の extmark の既定（4096）にしなかったのは、`priority` を持たない 0.29.0 までの拡張機能の範囲と tree-sitter の構文の色を同じ値にし、前と同じく拡張機能の ID の順で重ねるためである
+- 0 は省いたのとは別の、最も下の値である（Neovim の extmark の `priority` でも 0 は有効な値）。nvim の拡張機能の値をそのまま写せ、公開の契約に「0 は別の意味」という落とし穴を残さないためである（PR #511 のレビューの必須 1 へのオーケストレータの決め）。Go の値では `ext.Decoration.Priority` を `*int` にし、nil を省いた値とする。`ext` の中で省ける数の項目を持つ既存の口（`progress/report` の `ext.ProgressReportParams.Percentage` と `ext.Percent`、`band/set` の `ext.BandLine.Line` と `ext.SourceLine`）と同じ形で、値は `ext.DecorationPriority` で作る。スクリプトの拡張機能（yaegi）からも同じ書き方で 0 と省いた値を書ける
+- `ext/server` の `Server.SetDecorations` は、送る前に `ext.DecorationSetParams.Validate` で範囲の外の値と `#rrggbb` でない直の色を確かめ、通らなければ送らずに誤りを返す（`Server.SetGutter` と同じ。PR #511 のレビューの推奨 2）。本体は通知の全体を捨てて前の色を残すので、送ってしまうと拡張機能は気づけないためである
 - 同じ値の範囲は、前と同じく拡張機能の ID の順、同じ拡張機能の中では一覧の順に、後のものほど上に重ねる（Neovim の同じ `priority` の extmark も、置いた順で重なる）
 - 範囲の外の値と整数でない値は、`styles` の色が `#rrggbb` でないときと同じく、通知の全体を誤りとしてログに書いて捨て、前の一覧を残す
 - 0.19.0 から 0.29.0 までの本体は、`styles` のオブジェクトの知らない項目 `priority` を読まずに捨てる（範囲の色は前と同じく ID の順で重なる）。このため、`priority` を付ける拡張機能は `apiVersion` を比べずに送ってよい

@@ -293,8 +293,8 @@ func TestPriority(t *testing.T) {
 			t.Fatalf("%s: 一覧 = %s, want 2 つの範囲", api, rangesString(p))
 		}
 		for _, d := range p.Decorations {
-			if d.Priority != 150 || d.Priority <= ext.DefaultDecorationPriority {
-				t.Errorf("%s: %+v の重ねる順 = %d, want 150", api, d.Range, d.Priority)
+			if d.Priority == nil || *d.Priority != 150 || *d.Priority <= ext.DefaultDecorationPriority {
+				t.Errorf("%s: %+v の重ねる順 = %v, want 150", api, d.Range, d.Priority)
 			}
 		}
 	}
