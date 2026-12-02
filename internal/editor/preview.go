@@ -339,7 +339,7 @@ func (e *Editor) loadPreview(c *clientView, f *floatState, gen uint64, pv *ext.V
 				e.setPreview(f, key, previewContent{note: fmt.Sprintf("バッファ %d は開いていません", *pv.Buffer)}, nil, source)
 				return
 			}
-		} else if bs := e.findFile(e.absPath(pv.Path)); bs != nil && !bs.popup {
+		} else if bs := e.findPath(e.absPath(pv.Path)); bs != nil && !bs.popup {
 			open = bs
 		}
 		if open != nil {

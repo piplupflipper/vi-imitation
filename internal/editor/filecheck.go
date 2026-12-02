@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
@@ -30,6 +31,15 @@ type fileStamp struct {
 	exists bool
 	mtime  time.Time
 	size   int64
+	// dev と ino は、ファイルの実体の識別（デバイスと inode の番号）である。exists のときだけ意味を持つ。
+	// 実体が同じファイルのバッファを探す（findFile。FR-64）ときに、ほかのバッファのパスを stat し直さずに比べるために覚える。
+	// 外での変更の判定（differs）には使わない。
+	dev, ino uint64
+}
+
+// sameFile は、s と o が同じ実体のファイル（どちらもある）の状態かを返す。
+func (s fileStamp) sameFile(o fileStamp) bool {
+	return s.exists && o.exists && s.ino != 0 && s.dev == o.dev && s.ino == o.ino
 }
 
 // statFile は、path のファイルの状態を返す。ファイルが無ければ exists が false の値を返し、誤りにしない。
@@ -41,7 +51,11 @@ func statFile(path string) (fileStamp, error) {
 	if err != nil {
 		return fileStamp{}, err
 	}
-	return fileStamp{exists: true, mtime: fi.ModTime(), size: fi.Size()}, nil
+	st := fileStamp{exists: true, mtime: fi.ModTime(), size: fi.Size()}
+	if sys, ok := fi.Sys().(*syscall.Stat_t); ok {
+		st.dev, st.ino = uint64(sys.Dev), sys.Ino //nolint:unconvert // Dev の型は OS とアーキテクチャで違う
+	}
+	return st, nil
 }
 
 // differs は、s と o が違う状態かを返す。

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
@@ -290,11 +291,24 @@ func (e *Editor) openClientFiles(stdin *string, files []string, readOnly bool, l
 	}
 	for _, f := range files {
 		abs := e.absPath(f)
-		if o := e.findFile(abs); o != nil && o.owner != nil && o.owner != e.view {
+		// 実体が同じファイルのバッファも探す（findFile）。stat は、読み込みの前に元から得る 1 回だけにする（openStamped）。
+		o := e.findPath(abs)
+		var st fileStamp
+		if o == nil {
+			st, _ = statFile(abs)
+			o = e.findStamp(st)
+		}
+		if o != nil && o.owner != nil && o.owner != e.view {
 			e.message = infoMessage(fmt.Sprintf("%s は client %d のタブなので、このタブには開きません", e.bufferName(o), o.owner.info.ID))
 			continue
 		}
-		bs, err := e.openFile(f, true)
+		var bs *bufferState
+		var err error
+		if o != nil {
+			bs, err = e.openFile(f, true)
+		} else {
+			bs, err = e.openStamped(f, abs, st, true)
+		}
 		if err != nil {
 			return fmt.Errorf("%s を開けない: %w", f, err)
 		}
@@ -372,24 +386,26 @@ func (e *Editor) handOver(info ClientInfo) (bool, error) {
 	}
 	o := first.owner
 	name := e.bufferName(first)
-	var blocked string
-	e.withView(o, func() {
-		blocked = e.handOverBlocked(o)
-		if blocked != "" {
-			return
-		}
+	// その client のキーとして <Esc> を打つので、操作中の client にする（e.op。キーの時間切れのタイマーなどが op を使う）。
+	prev := e.op
+	e.useClient(o)
+	blocked := e.handOverBlocked()
+	if blocked == "" {
+		e.escapeInput()
 		if e.cur != first {
 			e.enter(first)
-		} else {
-			first.state.SuspendMode() // 同じタブの入力の途中なら、ノーマルモードにしてから移る
+			e.escapeInput()
 		}
 		startLine(first, info.Line)
 		e.message = infoMessage(fmt.Sprintf("-remote で %s を開きました", name))
-	})
+		e.stopKeyTimer()
+	}
+	if blocked != "" && prev != nil && prev.attached() {
+		e.useClient(prev)
+	}
 	if blocked != "" {
 		return true, fmt.Errorf("%s は client %d のタブですが、その client が%sなので移れません", name, o.info.ID, blocked)
 	}
-	e.focused = o
 	from, to := info.Pane, o.info.Pane
 	closeFn, focus, log := e.cfg.CloseRunPopup, e.cfg.FocusPane, e.log
 	if from == to || to == "" {
@@ -416,17 +432,50 @@ func (e *Editor) handOver(info ClientInfo) (bool, error) {
 	return true, nil
 }
 
-// handOverBlocked は、読み込んでいる client o のカーソルのあるタブを、-remote（FR-342）のために替えられない理由を返す。替えられれば空を返す。
-func (e *Editor) handOverBlocked(o *clientView) string {
-	switch job := e.shell; {
+// handOverBlocked は、読み込んでいる client のカーソルのあるタブを、-remote（FR-342）のために替えられない理由を返す。替えられれば空を返す。
+// 問いに答えている途中と、キーの処理を止めて待っている途中（外部のコマンドの実行中。:! なら端末を渡している。
+// マクロの再生が拡張機能の結果を待っている。補完の候補を集めている。suspension）は替えない。
+// 待っている途中の再生は、待ちが終わった後に今までどおり続く。
+func (e *Editor) handOverBlocked() string {
+	switch {
 	case e.asking():
 		return "問いに答えている途中"
 	case e.activeChoice() != nil:
 		return "選択肢の問いに答えている途中"
-	case job != nil && job.client == o && job.terminal && !job.reclaimed:
+	case e.shell != nil && e.shell.client == e.view && e.shell.terminal && !e.shell.reclaimed:
 		return "端末を外部のコマンドに渡している途中"
+	case e.suspension() != nil:
+		return "外部のコマンドかマクロの再生の待ちの途中"
 	}
 	return ""
+}
+
+// escapeInputMax は、escapeInput が打つ <Esc> の上限である。コマンドラインのモードから入ったインサートモード（<C-o>）、
+// ビジュアルモードの中のキーの列などの入れ子を抜けるのに十分な数にした。
+const escapeInputMax = 4
+
+// escapeInput は、操作中の client（e.op。読み込んでいるもの）のカーソルのあるタブの入力の途中の状態を、利用者が <Esc> を打ったのと同じく捨てる
+// （FR-342、FR-83。外から開かれたファイルへ移るとき）。キーマップの展開の途中のキーの列は、展開せずに捨てる。
+// フォーカスのあるポップアップ（ファインダーなど）は閉じる。その後、ノーマルモードでキーの列の途中でなくなる（打ちかけのオペレーター、回数、
+// レジスターの指定、コマンドラインと検索の入力、補完のポップアップ、hit-enter の問い、レジスターの一覧の窓が無くなる）まで、
+// <Esc> をその client のキーとして処理する（handleKey。マクロの記録中なら <Esc> も記録に入る）。
+// インサートモードからは <Esc> と同じくカーソルを 1 文字左へ戻す。
+func (e *Editor) escapeInput() {
+	if e.handOverBlocked() != "" {
+		// 問いへの答えと、止めているキーの処理に <Esc> を入れない。
+		return
+	}
+	e.remap.reset()
+	if e.float != nil && e.float.focused {
+		e.closeFloat(true)
+	}
+	for range escapeInputMax {
+		st := e.cur.state
+		if st.Mode() == command.ModeNormal && !st.Pending() && e.regList == nil && !e.hitEnter() {
+			return
+		}
+		e.handleKey(editcmd.Esc)
+	}
 }
 
 // startClient は、client c の最初のタブ（無ければ名前の無い空のタブ）を用意し、端末の大きさを読み、入力を読み始める。

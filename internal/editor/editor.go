@@ -1245,8 +1245,7 @@ func (e *Editor) absPath(path string) string {
 // 新しい番号を作らずにそのバッファを開いたファイルのものにする（Vim と同じく、:ls に [No Name] を残さない）。
 func (e *Editor) openFile(path string, focus bool) (*bufferState, error) {
 	abs := e.absPath(path)
-	// 実体が同じファイル（symlink）のバッファも、同じバッファとして使う（FR-64。findFile）。
-	if bs := e.findFile(abs); bs != nil {
+	if bs := e.findPath(abs); bs != nil {
 		if focus {
 			e.enter(bs)
 		}
@@ -1254,6 +1253,19 @@ func (e *Editor) openFile(path string, focus bool) (*bufferState, error) {
 	}
 	// 状態は読む前に得る。読む間に書き換えられても、次の確認で変更として見つかる（読んだ後に得ると、その変更を見逃す）。
 	st, _ := statFile(abs)
+	return e.openStamped(path, abs, st, focus)
+}
+
+// openStamped は、openFile の、パスの文字列が同じバッファが無いと分かった後の続きである。st は、読む前に得た abs の状態である。
+// 実体が同じファイル（symlink、ハードリンク）のバッファがあればそれを使い（FR-64。findFile と同じ比べ方で、読む前に元から得る状態を使い、
+// stat を増やさない）、無ければ読み込んで新しいバッファにする。
+func (e *Editor) openStamped(path, abs string, st fileStamp, focus bool) (*bufferState, error) {
+	if bs := e.findStamp(st); bs != nil {
+		if focus {
+			e.enter(bs)
+		}
+		return bs, nil
+	}
 	// 中身はバイトのまま読み、アンドゥの履歴を読み戻すときに、履歴を書いた時点の中身とハッシュで比べる（FR-165）。
 	data, err := os.ReadFile(abs)
 	var b *buffer.Buffer

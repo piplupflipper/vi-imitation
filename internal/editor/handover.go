@@ -341,7 +341,12 @@ func (e *Editor) openWaiterFiles(w *waiter, info WaitInfo) error {
 		}
 	}
 	if first.owner == e.view {
+		// 外から開かれたファイルへは、元のタブと開いたファイルのどちらも入力の途中の状態を捨ててから移る
+		// （打ちかけのオペレーターや回数が残ると、移った後の最初のキーで見ていない位置を書き換える。PR #505 の再レビュー。main からあった）。
+		// 問いと外部のコマンドの実行中は、その client のキーを処理していないので、捨てるものは無い（escapeInput は何もしない）。
+		e.escapeInput()
 		e.enter(first)
+		e.escapeInput()
 		startLine(first, info.Line)
 	} else {
 		e.message = infoMessage(fmt.Sprintf("%s は %s のタブです（閉じるまで待ちます）", e.bufferName(first), ownerName(first)))

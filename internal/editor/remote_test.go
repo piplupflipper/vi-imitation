@@ -201,6 +201,167 @@ func TestRemoteHandOver(t *testing.T) {
 	}
 }
 
+// remoteHarness は、client 1（ペイン %1）が a.txt と b.txt をタブに持つエディタを起動する。
+func remoteHarness(t *testing.T) (*harness, string) {
+	t.Helper()
+	dir := writeFiles(t, map[string]string{"a.txt": "one\ntwo\nthree\nfour\n", "b.txt": "b1\nb2\nb3\n", "c.txt": "c1\nc2\n"})
+	h := start(t, Config{WorkDir: dir, CloseRunPopup: func(string) error { return nil }}, "a.txt")
+	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.keys(":e b.txt<CR>:e a.txt<CR>")
+	h.settle()
+	return h, dir
+}
+
+// remoteTo は、ペイン %1 のポップアップの中から -remote で files を開かせる。
+func (h *harness) remoteTo(dir string, line int, files ...string) error {
+	abs := make([]string, len(files))
+	for i, f := range files {
+		abs[i] = filepath.Join(dir, f)
+	}
+	return h.e.Attach(&exitTerm{fakeTerm: newFakeTerm()}, ClientInfo{ID: 9, Pane: "%1", WorkDir: dir, Files: abs, Line: line, Remote: true})
+}
+
+// modeOf は、ファイル名が name のバッファのモードと、キーの列の途中かを返す。
+func (h *harness) modeOf(name string) (command.Mode, bool) {
+	var m command.Mode
+	var pending bool
+	h.e.do(func() {
+		for _, bs := range h.e.bufs {
+			if filepath.Base(bs.path) == name {
+				m, pending = bs.state.Mode(), bs.state.Pending()
+			}
+		}
+	})
+	return m, pending
+}
+
+// -remote で移る（FR-342）ときは、移る先の client の、元のタブと移った先のタブの両方の入力の途中の状態を、<Esc> を打ったのと同じく捨てる
+// （打ちかけのオペレーター、回数、コマンドライン、インサートモード）。捨てないと、移った後の最初のキーで見ていない位置を書き換える
+// （PR #505 の再レビューの必須 1）。
+//
+// req: FR-342
+func TestRemoteHandOverEscapesInput(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		keys    string // client 1 で、移る前に打つキー
+		to      string // -remote で開くファイル
+		line    int
+		after   string // 移った後に client 1 で打つキー
+		file    string // 確かめるファイル
+		want    string
+		wantCur buffer.Position
+	}{
+		{"同じタブの 2d", "2d", "a.txt", 3, "j", "a.txt", "one\ntwo\nthree\nfour", buffer.Position{Line: 3}},
+		{"同じタブの回数 5", "5", "a.txt", 1, "x", "a.txt", "ne\ntwo\nthree\nfour", buffer.Position{}},
+		{"同じタブのコマンドライン", ":s/one/Q/", "a.txt", 3, "<CR>", "a.txt", "one\ntwo\nthree\nfour", buffer.Position{Line: 2}},
+		{"同じタブのインサートモード", "AXY", "a.txt", 0, "", "a.txt", "oneXY\ntwo\nthree\nfour", buffer.Position{Byte: 4}},
+		{"別のタブの 2d", "<Tab>2d", "a.txt", 0, "<Tab>j", "b.txt", "b1\nb2\nb3", buffer.Position{Line: 1}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h, dir := remoteHarness(t)
+			h.keys(tt.keys)
+			h.settle()
+			if err := h.remoteTo(dir, tt.line, tt.to); !errors.Is(err, ErrHandedOver) {
+				t.Fatalf("Attach = %v, want ErrHandedOver", err)
+			}
+			for _, name := range []string{"a.txt", "b.txt"} {
+				if m, pending := h.modeOf(name); m != command.ModeNormal || pending {
+					t.Errorf("移った後の %s のモード = %v、キーの列の途中 = %v, want ノーマルモードで途中でない", name, m, pending)
+				}
+			}
+			h.keys(tt.after)
+			h.settle()
+			if got := h.bufferText(tt.file); got != tt.want {
+				t.Errorf("%s = %q, want %q", tt.file, got, tt.want)
+			}
+			if got := h.cursorOf(tt.file); got != tt.wantCur {
+				t.Errorf("%s のカーソル = %+v, want %+v", tt.file, got, tt.wantCur)
+			}
+		})
+	}
+}
+
+// マクロの記録中に -remote で移ると、捨てた入力の <Esc> も記録に入り、記録は実際の編集と同じになる（PR #505 の再レビューの推奨 1）。
+// マクロの再生が外部のコマンドを待っている途中は移らず（理由の誤りで断る）、待ちが終わった後に再生の残りが続く。
+//
+// req: FR-342
+func TestRemoteHandOverMacro(t *testing.T) {
+	h, dir := remoteHarness(t)
+	h.keys("qaiZ")
+	h.settle()
+	if err := h.remoteTo(dir, 0, "a.txt"); !errors.Is(err, ErrHandedOver) {
+		t.Fatalf("Attach = %v, want ErrHandedOver", err)
+	}
+	h.keys("AW<Esc>q")
+	h.settle()
+	h.e.do(func() {
+		if r, _ := h.e.cur.state.Registers().Get('a'); r.Text != "iZ\x1bAW\x1b" {
+			t.Errorf("\"a = %q, want iZ<Esc>AW<Esc>", r.Text)
+		}
+	})
+	if got := h.bufferText("a.txt"); got != "ZoneW\ntwo\nthree\nfour" {
+		t.Errorf("a.txt = %q", got)
+	}
+
+	// 再生の途中で外部のコマンドを待つ。
+	h.e.do(func() {
+		h.e.cur.state.Registers().Set('q', command.Register{Text: ":r !touch started; while [ ! -e go ]; do sleep 0.01; done\rx"})
+	})
+	h.keys("gg@q")
+	h.eventually("外部のコマンドの起動", func() bool {
+		_, err := os.Stat(filepath.Join(dir, "started"))
+		return err == nil
+	})
+	err := h.remoteTo(dir, 0, "b.txt")
+	if err == nil || errors.Is(err, ErrHandedOver) || !strings.Contains(err.Error(), "移れません") {
+		t.Errorf("再生の待ちの途中の Attach = %v, want 移れない理由の誤り", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 再生の残りの x が 1 文字消す。
+	before := len("ZoneW\ntwo\nthree\nfour")
+	h.eventually("再生の残り", func() bool { return len(h.e.findPath(filepath.Join(dir, "a.txt")).buf.Text()) == before-1 })
+	if got := h.curName(1); got != "a.txt" {
+		t.Errorf("再生の後のタブ = %s, want a.txt（移っていない）", got)
+	}
+}
+
+// 待つだけの client（FR-83）のファイルへ移るときも、元のタブと開いたファイルの入力の途中の状態を捨てる（main からあった穴。PR #505 の再レビュー）。
+//
+// req: FR-83
+func TestWaitEscapesInput(t *testing.T) {
+	h, dir := remoteHarness(t)
+	h.keys("2d")
+	h.settle()
+	cancel, err := h.e.Wait(t.Context(), WaitInfo{Files: []string{filepath.Join(dir, "c.txt")}, Parent: 1, Done: func(string) {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	h.keys("<S-Tab>j")
+	h.settle()
+	if got := h.bufferText("a.txt"); got != "one\ntwo\nthree\nfour" {
+		t.Errorf("a.txt = %q, want 2d を捨てたので変わらない", got)
+	}
+}
+
+// 実体が同じファイルのバッファは、読み込んだときに覚えた識別（dev と inode）と比べ、ほかのバッファのパスを stat し直さない
+// （PR #505 の再レビューの必須 2）。読み込んだ後に名前を変えたファイルを開くと、元のバッファへ移る（stat し直すと、元のパスが無いので見つからない）。
+//
+// req: FR-64
+func TestFindFileUsesRememberedIdentity(t *testing.T) {
+	h, dir := remoteHarness(t)
+	if err := os.Rename(filepath.Join(dir, "b.txt"), filepath.Join(dir, "moved.txt")); err != nil {
+		t.Fatal(err)
+	}
+	h.keys(":e moved.txt<CR>")
+	h.settle()
+	if got := h.curName(1); got != "b.txt" {
+		t.Errorf(":e moved.txt の後のタブ = %s, want b.txt（同じ inode）", got)
+	}
+}
+
 // -remote でない編集の client（FR-344）と待つだけの client（FR-83）も、+{行番号} で最初のタブのカーソルをその行に置く。
 //
 // req: FR-344
