@@ -271,6 +271,59 @@ func TestRegisterSetReplayWaits(t *testing.T) {
 	}
 }
 
+// 編集を禁止したポップアップでも、マクロの再生（@q）の後の . は E21 にならずにレジスターの今の中身を再生し直す（FR-57。#434）。
+// その再生の中の Sync の popupKeys のキー（zy）は、@q と同じく応答（view/keySync）を待ち、応答の中身をレジスターへ書いてから次のキー（"Ayy）へ進む。
+// 応答しないキー（zn）は、再生の期限でその位置で止め、残り（j）を再生しない。
+//
+// req: FR-19, FR-57, FR-315
+func TestRegisterSetRepeatWaits(t *testing.T) {
+	h := start(t, Config{Extensions: fakeSpecs(t), ReplayTimeout: 2 * time.Second})
+	h.openFakeList()
+	var readOnly bool
+	h.e.do(func() { readOnly = h.e.float.bs.buf.ReadOnly() })
+	if !readOnly {
+		t.Fatal("the popup buffer is not read-only")
+	}
+	h.keys(`qq"Azy"Ayyq`)
+	h.settle()
+	h.eventually("記録", func() bool {
+		r, _ := h.e.cur.state.Registers().Get('a')
+		return strings.Contains(r.Text, "yank:one")
+	})
+	// a を空にしてから、zy の応答を待ってから "Ayy を実行したか（a が yank:one で始まるか）を見る。
+	check := func(what string) {
+		t.Helper()
+		h.settle()
+		h.eventually(what, func() bool { return !h.e.replayPending() })
+		if msg := h.message(); strings.Contains(msg, "E21") {
+			t.Fatalf("%s: message = %q", what, msg)
+		}
+		if r := h.regOf('a'); !strings.HasPrefix(r.Text, "yank:one\n") || strings.Count(r.Text, "yank:") != 1 {
+			t.Fatalf("%s: a = %q, want yank:one then the line", what, r.Text)
+		}
+	}
+	for i := range 3 {
+		for _, keys := range []string{"gg@q", "gg."} {
+			h.keys(`:fake.setreg a c ""<CR>`)
+			h.eventually("空の a", func() bool { r, _ := h.e.cur.state.Registers().Get('a'); return r.Text == "" })
+			h.keys(keys)
+			check(fmt.Sprintf("%d 回目の %s", i, keys))
+		}
+	}
+
+	// . はレジスターの今の中身を再生する。応答しない zn で、再生の期限まで待って止まり、j を再生しない。
+	h.keys(`:fake.setreg q c "znj"<CR>`)
+	h.eventually("q", func() bool { r, _ := h.e.cur.state.Registers().Get('q'); return r.Text == "znj" })
+	h.keys("gg.")
+	h.waitMessage("待ったので、再生を止めました")
+	h.settle()
+	var line int
+	h.e.do(func() { line = h.e.float.bs.state.Cursor().Line })
+	if line != 0 {
+		t.Errorf(". after the timeout ran the rest: cursor line %d", line)
+	}
+}
+
 // 再生中の Sync のキーの待ちを挟む再帰のマクロ（qr"Azy@rq の後の @r）も、待ちを挟まない再帰と同じく入れ子の上限で止まり、
 // <C-c> を打てば、上限より前に止まる（dev-cycle 2.2。PR #249 の 4 回目の確認の必須と同じ確かめ）。
 //
@@ -342,8 +395,9 @@ func TestRegisterSetOrigin(t *testing.T) {
 
 // 分割したペインの部品の client で記録したマクロ（qqj"Azykq）を、ペインで再生しても（@q、3@q）、待ちの後の残り（k）をペインで続け、
 // 回数のとおりに入れる（DAP のウォッチ式の値を集める使い方。PR #433 の再レビューの前に実物で見つけた）。
+// その後の . も、同じ回数で再生し直す（#434）。
 //
-// req: FR-19, FR-315
+// req: FR-19, FR-57, FR-315
 func TestRegisterSetReplayInPane(t *testing.T) {
 	var calls muxCalls
 	cfg := Config{Extensions: fakeSpecs(t)}
@@ -368,9 +422,13 @@ func TestRegisterSetReplayInPane(t *testing.T) {
 	comp.keys("3@q")
 	h.settle()
 	h.eventually("3@q", func() bool { return !h.e.replayPending() && strings.Count(reg(), "close") == 5 })
+	// 編集を禁止したペインでも、. は 3@q を再生し直す（FR-57。#434）。
+	comp.keys(".")
+	h.settle()
+	h.eventually(".", func() bool { return !h.e.replayPending() && strings.Count(reg(), "close") == 8 })
 	var got string
 	h.e.do(func() { got = reg() })
-	if got != "yank:one"+strings.Repeat("yank:close", 5) {
+	if got != "yank:one"+strings.Repeat("yank:close", 8) {
 		t.Errorf("a = %q", got)
 	}
 	var line int
