@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
+	"github.com/piplupflipper/vi-imitation/internal/input"
 )
 
 // historyTexts は、履歴のテキストを新しい順に並べる。
@@ -311,16 +312,62 @@ func TestRawText(t *testing.T) {
 	if got := keysFromText(text); !reflect.DeepEqual(got, keys) {
 		t.Errorf("keysFromText = %v, want %v", got, keys)
 	}
-	// 生の文字にできないキーは Vim の表記で書くが、記録したキーの列はそのまま保つ。
+	// 生の文字にできないキーは、Vim と同じ 0x80 で始まる内部の列で書き、テキストからも読み戻せる（FR-350）。
 	up := editcmd.MustParseKeys("<Up>")
-	if got := rawText(up); got != "<Up>" {
+	if got := rawText(up); got != "\x80ku" {
 		t.Errorf("rawText(<Up>) = %q", got)
 	}
-	if got := (Register{Text: "<Up>", keys: up}).macroKeys(); !reflect.DeepEqual(got, up) {
+	if got := (Register{Text: "\x80ku"}).macroKeys(); !reflect.DeepEqual(got, up) {
 		t.Errorf("macroKeys = %v", got)
 	}
 	// 行単位のレジスターを再生すると、最後に <CR> が付く。
 	if got := (Register{Text: "x", Linewise: true}).macroKeys(); !reflect.DeepEqual(got, editcmd.MustParseKeys("x<CR>")) {
 		t.Errorf("行単位の macroKeys = %v", got)
+	}
+}
+
+// 特殊キーを含むマクロは、"ap で貼って "ay$ で取り込み直しても、記録した直後の @a と同じに再生する（#259）。
+// 期待値は Vim 9.1（vim -Nu NONE -n --not-a-term）で同じキーを打って確かめた（2026-12-02）。
+//
+// req: FR-350
+func TestMacroSpecialKeysThroughRegister(t *testing.T) {
+	cases := []struct {
+		name, rec, want string
+	}{
+		// issue の再現。記録した直後も取り込み直した後も、2 行目の b を x に替える。
+		{"Del", "li<Del>x<Esc>", "axc def ghi"},
+		{"Left と Right", "i<Right><Right>X<Left><Left>Y<Esc>", "aYbXc def ghi"},
+		{"Home と End", "i<End>E<Home>H<Esc>", "Habc def ghiE"},
+		// 設定の keymap でしか出ないキーと、修飾キーの付いたキー。Vim では <C-Left> を b、<F13> を w、<M-x> を x に割り当てて確かめた。
+		{"修飾キーと F13", "$<C-Left>i[<Esc>0<F13><M-x>", "abc ef [ghi"},
+	}
+	km := input.DefaultKeymap()
+	for keys, id := range map[string]string{"<C-Left>": "word-prev", "<F13>": "word-next", "<M-x>": "delete-char"} {
+		b, err := input.UserBinding(input.MapNormal, editcmd.MustParseKeys(keys), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := km.Bind(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := setupKeymap(t, "|abc def ghi\nabc def ghi\nabc def ghi", km)
+			feedKeys(s, "qa"+c.rec+"q")
+			if got := s.line(0); got != c.want {
+				t.Fatalf("記録した行 = %q, want %q", got, c.want)
+			}
+			feedKeys(s, "j0@a")
+			if got := s.line(1); got != c.want {
+				t.Errorf("記録した直後の @a = %q, want %q", got, c.want)
+			}
+			// 貼って、取り込み直して、貼った行を消す。
+			feedKeys(s, `Go<Esc>"ap0"ay$dd`)
+			feedKeys(s, "2j0@a")
+			if got := s.line(2); got != c.want {
+				t.Errorf("取り込み直した後の @a = %q, want %q", got, c.want)
+			}
+		})
 	}
 }

@@ -3,7 +3,6 @@ package command
 import (
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
@@ -21,8 +20,10 @@ type Register struct {
 	Text     string
 	Linewise bool
 
-	// keys は、q で記録したキーの列である。Text からキーへ戻すと失われるキー（矢印キーなど）を保つ。
-	// 記録したもの以外では nil である。
+	// keys は、q で記録したキーの列である。記録したもの以外では nil である。
+	// 特殊キーは Text の中にも内部の列（rawText）で入っていて、Text から読み戻せる（FR-350）。
+	// それでも keys を持つのは、Text に書くと同じバイトになるキーの違い（コマンドラインへ貼った文字の '\r' と <CR> など）を、
+	// 記録した直後の再生で保つためである。
 	keys []editcmd.Key
 	// filled は、Registers が書き込んだ値であることを表す。空のテキストが入っているレジスターを、空のレジスターと区別する。
 	filled bool
@@ -365,55 +366,6 @@ func (s *State) writeRegister(name rune, reg Register, del, replace bool) (pushe
 		s.res.Message = Message{Text: notice, Warning: true}
 	}
 	return pushed
-}
-
-// rawText は、マクロとして記録したキーの列を、Vim のレジスターと同じ生のテキストにする。
-// <Esc> は "\x1b"、<CR> は "\r"、<Tab> は "\t"、<BS> は "\x08"、Ctrl つきの英字は制御文字にする。
-// 生の文字にできないキー（矢印キーなど）は、Vim の表記（<Up> など）で書く。
-func rawText(keys []editcmd.Key) string {
-	var sb strings.Builder
-	for _, k := range keys {
-		switch {
-		case k.Code == editcmd.CodeRune && k.Mod == 0:
-			sb.WriteRune(k.Rune)
-		case k.Code == editcmd.CodeRune && k.Mod == editcmd.ModCtrl && k.Rune >= 'a' && k.Rune <= 'z':
-			sb.WriteRune(k.Rune - 'a' + 1)
-		case k.Mod == 0 && k.Code == editcmd.CodeEsc:
-			sb.WriteByte(0x1b)
-		case k.Mod == 0 && k.Code == editcmd.CodeEnter:
-			sb.WriteByte('\r')
-		case k.Mod == 0 && k.Code == editcmd.CodeTab:
-			sb.WriteByte('\t')
-		case k.Mod == 0 && k.Code == editcmd.CodeBackspace:
-			sb.WriteByte(0x08)
-		default:
-			sb.WriteString(k.String())
-		}
-	}
-	return sb.String()
-}
-
-// keysFromText は、レジスターのテキストをキーの列にする（rawText の逆）。
-// "\n" は <CR> として読む（行単位のレジスターを @ で再生するとき、行の区切りは <CR> に当たる）。
-func keysFromText(text string) []editcmd.Key {
-	keys := make([]editcmd.Key, 0, len(text))
-	for _, r := range text {
-		switch {
-		case r == 0x1b:
-			keys = append(keys, editcmd.Special(editcmd.CodeEsc))
-		case r == '\r' || r == '\n':
-			keys = append(keys, editcmd.Special(editcmd.CodeEnter))
-		case r == '\t':
-			keys = append(keys, editcmd.Special(editcmd.CodeTab))
-		case r == 0x08 || r == 0x7f:
-			keys = append(keys, editcmd.Special(editcmd.CodeBackspace))
-		case r >= 1 && r <= 26:
-			keys = append(keys, editcmd.Key{Code: editcmd.CodeRune, Rune: 'a' + r - 1, Mod: editcmd.ModCtrl}.Normalize())
-		default:
-			keys = append(keys, editcmd.Rune(r))
-		}
-	}
-	return keys
 }
 
 // macroKeys は、レジスターの内容を、再生するキーの列にする。
