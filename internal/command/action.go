@@ -33,6 +33,8 @@ var repeatableActions = map[string]bool{
 	"surround-delete":    true,
 	"surround-replace":   true,
 	"comment-line":       true,
+
+	"join-lines-keep-spaces": true,
 }
 
 func init() {
@@ -56,7 +58,7 @@ func init() {
 		// req: FR-146
 		"yank-to-line-end":  actShorthand("yank", editcmd.Target{Kind: editcmd.TargetMotion, Ref: editcmd.Ref{ID: "line-end"}}),
 		"toggle-case-char":  actToggleCase,
-		"join-lines":        actJoin,
+		"join-lines":        actJoin(true),
 		"put-after":         actPut(true),
 		"put-before":        actPut(false),
 		"put-older":         actPutCycle(true),
@@ -104,6 +106,9 @@ func init() {
 		// * と # は、移らずに検索のパターンと向きを決める（FR-139。search.go）。
 		"search-word-forward":  actSearchWord(false),
 		"search-word-backward": actSearchWord(true),
+
+		// gJ（FR-340）。J（join-lines）と違い、空白を足さず消さずにつなぐ。
+		"join-lines-keep-spaces": actJoin(false),
 	}
 	// マウスの出来事の操作（FR-181〜FR-183。mouse.go）。インサートモードでも同じ ID で引く（insertActions）。
 	for id := range mouseActions {
@@ -270,23 +275,50 @@ func actToggleCase(s *State, cmd editcmd.Command) error {
 	return nil
 }
 
-// actJoin は、J である。回数の行（2 未満は 2）を 1 行につなぐ。行が足りなければ、ある分だけつなぐ。
-// 最後の行では失敗する。
+// actJoin は、J（spaces が true）と gJ である。カーソルの行から回数の行（2 未満は 2）を 1 行につなぐ（State.join）。
 //
-// つなぐ規則は Vim の do_join() に合わせる。次の行の先頭の空白を消し、間にスペースを 1 つ入れる。
+// req: FR-340
+func actJoin(spaces bool) actionFunc {
+	return func(s *State, cmd editcmd.Command) error {
+		return s.join(s.cursor.Line, cmd.Count, spaces)
+	}
+}
+
+// opJoin は、ビジュアルモードの J（spaces が true）と gJ である。選んだ行を 1 行につなぐ（State.join）。
+// 選んだのが 1 行なら、次の行とつなぐ（Vim の v_J と v_gJ。2026-12-02 に Vim 9.1 と Neovim 0.12.5 で確かめた）。
+// 回数は使わない（Vim と同じく Vj3J は 2 行をつなぐ）。ドットリピートは、ほかのビジュアルモードのオペレーターと同じく、
+// カーソルから同じ大きさの範囲（同じ数の行）をつなぐ。. の前の回数も使わない（Vim の VjjJj2. は 3 行をつなぐ）。
+//
+// 選んだ行は、文字単位の選択が行末の改行まで選んでいても、選択の終わりの行までにする（region.endLine。Vim の vj$J は 2 行をつなぐ）。
+// join と join-keep-spaces はビジュアルモードだけのオペレーターで、設定の keymap でもほかのモードには割り当てられない
+// （input.UserBinding が断る）ので、範囲はいつもビジュアルモードの選択（とそのドットリピート）から作ったものである。
+//
+// req: FR-340
+func opJoin(spaces bool) operatorFunc {
+	return func(s *State, _ editcmd.Command, rg region, _ opOptions) error {
+		first := rg.r.Start.Line
+		return s.join(first, rg.endLine-first+1, spaces)
+	}
+}
+
+// join は、行 l から n 行（2 未満は 2）を 1 行につなぐ。行が足りなければ、ある分だけつなぐ。
+// l が最後の行なら失敗する。addSpaces が false なら、gJ として、空白を足さずにつなぎ、次の行の先頭の空白も消さない。
+//
+// addSpaces が true のときのつなぐ規則は Vim の do_join() に合わせる。次の行の先頭の空白を消し、間にスペースを 1 つ入れる。
 // ただし、次の行が空か ')' で始まる場合、それまでにつないだテキストが空の場合、前の行がタブで終わる場合は入れない。
 // 前の行がスペースで終わる場合はスペースを足さない。'joinspaces' がオンなので、'.'、'?'、'!' の後には 2 つ入れる。
-// カーソルは、最後につないだ箇所（入れたスペースの始まり）へ移る。
+// カーソルは、最後につないだ箇所（入れたスペースの始まり。gJ では最後につないだ行の中身の始まり）へ移る。
 //
 // 編集は、つなぐ箇所ごとに、前の行の行末から次の行の先頭の空白の後ろまでを入れるスペースで置き換えるものにし、行の中身は置き換えない。
 // 行の全体を 1 つの編集で置き換えると、行の中の拡張機能の仮想テキスト、診断、印の位置が、ずらすときに範囲の端へ寄るためである
 // （PR #378 のレビューの推奨 1）。編集は前から順に適用するので、どの箇所も、それまでにつないだ 1 行の行末と、その次の行の間になる。
-func actJoin(s *State, cmd editcmd.Command) error {
-	l := s.cursor.Line
-	if l == s.lastLine() {
+//
+// req: FR-340
+func (s *State) join(l, n int, addSpaces bool) error {
+	if l >= s.lastLine() {
 		return failf("cannot join the last line")
 	}
-	joins := min(max(cmd.Count, 2)-1, s.lastLine()-l)
+	joins := min(max(n, 2)-1, s.lastLine()-l)
 	first := s.line(l)
 	joined := len(first) // それまでにつないだ 1 行の長さ
 	end1, end2 := lastTwo(first)
@@ -294,9 +326,12 @@ func actJoin(s *State, cmd editcmd.Command) error {
 	eds := make([]buffer.Edit, 0, joins)
 	for i := 1; i <= joins; i++ {
 		raw := s.line(l + i)
-		next := strings.TrimLeft(raw, " \t")
+		next := raw
+		if addSpaces {
+			next = strings.TrimLeft(raw, " \t")
+		}
 		spaces := 0
-		if next != "" && next[0] != ')' && joined != 0 && end1 != '\t' {
+		if addSpaces && next != "" && next[0] != ')' && joined != 0 && end1 != '\t' {
 			if end1 == ' ' {
 				end1 = end2
 			} else {

@@ -103,6 +103,8 @@ LSP と DAP の操作（`hover`、`debug.continue` など）は、その操作�
 | `delete-lines` | オペレーター | visual | `D` | 選んだ行を消す |
 | `change-lines` | オペレーター | visual | `C` `S` | 選んだ行を消して入力する |
 | `yank-lines` | オペレーター | visual | `Y` | 選んだ行をヤンクする |
+| `join` | オペレーター | visual | `J` | 選んだ行をつなげる（1 行なら次の行と） |
+| `join-keep-spaces` | オペレーター | visual | `gJ` | 選んだ行を、空白を足さず消さずにつなげる（1 行なら次の行と） |
 | `inner-word` | テキストオブジェクト | visual | `iw` | 単語 |
 | `a-word` | テキストオブジェクト | visual | `aw` | 単語と後ろの空白 |
 | `inner-bigword` | テキストオブジェクト | visual | `iW` | 空白区切りの単語 |
@@ -137,6 +139,7 @@ LSP と DAP の操作（`hover`、`debug.continue` など）は、その操作�
 | `surround-replace` | 操作 | normal | `sr` | 囲みを替える（sr{前の文字}{後の文字}） |
 | `comment-line` | 操作 | normal | `gcc` `<C-_>` `<C-/>` | 行のコメントを切り替える（gcc。回数は行数） |
 | `join-lines` | 操作 | normal | `J` | 行をつなげる |
+| `join-lines-keep-spaces` | 操作 | normal | `gJ` | 空白を足さず消さずに行をつなげる（gJ） |
 | `open-below` | 操作 | normal | `o` | 下に行を足して入力する |
 | `open-above` | 操作 | normal | `O` | 上に行を足して入力する |
 | `insert` | 操作 | normal | `i` | カーソルの前から入力する |
