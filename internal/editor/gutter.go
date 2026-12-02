@@ -43,7 +43,11 @@ func (e *Editor) setGutter(extID string, p ext.GutterSetParams) bool {
 //     （PR #507 のレビューの推奨 3。両端を含む形の前の実装と印は、消した行の位置へ寄った最後の行が次の行を指し、1 行広がった）
 //   - 終わりの位置ちょうどへの挿入（範囲の次の行の上の O、次の行の先頭への入力）では終わりを動かさず、足した行は範囲に入れない
 //     （shiftEnd。Neovim の extmark の end_right_gravity の既定の false と同じ）
-//   - ずらして終わりが始まりより前になれば、始まりに揃える（空の範囲）
+//   - ずらした終わりが行の途中（バイトが 0 でない）なら、その行までを範囲にする。範囲の最後の行を次の行とつなぐ（J、:s で改行を消す）と、
+//     終わり（次の行の先頭）はつないだ行の途中へ寄るので、つないだ行は範囲に残る（PR #507 の再レビューの必須 1。Neovim の extmark の
+//     end_row と end_col でも残る）。範囲の最初の行を前の行とつなぐ（kJ）と、始まりは前の行の途中へ寄り、つないだ行が範囲の最初の行になる
+//   - ずらして終わりが始まりより前になれば、始まりに揃える（空の範囲。範囲の行をすべて消したとき）。空の範囲は一覧に残し、何も描かない
+//     （拡張機能が次の一覧で置き換えるまで、項目の数を変えない）
 func shiftGutter(hs []ext.GutterHighlight, eds []buffer.Edit) []ext.GutterHighlight {
 	out := make([]ext.GutterHighlight, len(hs))
 	for i, h := range hs {
@@ -53,7 +57,11 @@ func shiftGutter(hs []ext.GutterHighlight, eds []buffer.Edit) []ext.GutterHighli
 			for _, ed := range eds {
 				end = shiftEnd(end, ed)
 			}
-			h.EndLine = max(end.Line, h.StartLine)
+			endLine := end.Line
+			if end.Byte > 0 {
+				endLine++
+			}
+			h.EndLine = max(endLine, h.StartLine)
 		}
 		out[i] = h
 	}
