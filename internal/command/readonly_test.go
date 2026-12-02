@@ -180,11 +180,56 @@ func TestReadOnlyStopsReplay(t *testing.T) {
 	if s.Cursor().Line != 1 || s.buf.Text() != before {
 		t.Errorf("after @a: cursor %v text %q", s.Cursor(), s.buf.Text())
 	}
+	// . は @a を再生し直し（FR-57）、j で 3 行目へ動いてから x で止まる。
 	if err := errOf(feedKeys(s, ".")); !errors.Is(err, buffer.ErrReadOnly) {
 		t.Errorf(". err = %v", err)
 	}
+	if s.Cursor().Line != 2 || s.buf.Text() != before {
+		t.Errorf("after .: cursor %v text %q", s.Cursor(), s.buf.Text())
+	}
+}
+
+// ドットリピートの対象がマクロの再生（@a）なら、編集を禁止したバッファでも . は断らずにレジスターの今の中身を再生する（FR-57。#434）。
+// 対象が再生ではない変更なら、今までどおり実行の前に断る。
+//
+// req: FR-57, FR-85
+func TestReadOnlyRepeatsMacro(t *testing.T) {
+	s := setup(t, "|ab\ncd\nef\ngh\nij")
+	feedKeys(s, "x")
+	feedKeys(s, "qajq")
+	feedKeys(s, "gg")
+	s.buf.SetReadOnly(true)
+	before := s.buf.Text()
+	// 対象は x のまま（記録はドットリピートの対象を変えない）なので断る。
+	if err := errOf(feedKeys(s, ".")); !errors.Is(err, buffer.ErrReadOnly) {
+		t.Fatalf(". before @a: err = %v", err)
+	}
+	if err := errOf(feedKeys(s, "@a")); err != nil {
+		t.Fatalf("@a err = %v", err)
+	}
+	if err := errOf(feedKeys(s, ".")); err != nil {
+		t.Fatalf(". after @a: err = %v", err)
+	}
+	if s.Cursor().Line != 2 {
+		t.Errorf("after @a.: cursor %v, want line 2", s.Cursor())
+	}
+	// 回数は再生の回数を置き換える（2@a と同じ）。
+	if err := errOf(feedKeys(s, "2.")); err != nil {
+		t.Fatalf("2. err = %v", err)
+	}
+	if s.Cursor().Line != 4 {
+		t.Errorf("after 2.: cursor %v, want line 4", s.Cursor())
+	}
+	// . はレジスターの今の中身を再生する。回数は直前の 2 を引き継ぐ。
+	s.registers.Set('a', Register{Text: "k"})
+	if err := errOf(feedKeys(s, ".")); err != nil {
+		t.Fatalf(". after changing a: err = %v", err)
+	}
+	if s.Cursor().Line != 2 {
+		t.Errorf("after . with a = k: cursor %v, want line 2", s.Cursor())
+	}
 	if s.buf.Text() != before {
-		t.Errorf("text after . = %q", s.buf.Text())
+		t.Errorf("text = %q", s.buf.Text())
 	}
 }
 
