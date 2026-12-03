@@ -77,11 +77,27 @@ func wideView(fill int) view {
 //   - inline: 位置の文字の前に差し込む。同じ位置の inline は一覧の順に並べる
 //   - overlay: 位置の文字（その位置の inline の後ろ）の列から、本文を右へずらさずに重ねる。行末より右にもはみ出して描き、width 列で切る
 //   - 全角の文字の半分だけを覆ったら、残りの半分は空白にする
+//   - 隠す範囲（conceal/set）の文字は描かない。範囲の中の位置の inline は、範囲の後ろの最初の見える文字の前に出る
 func screen(t testing.TB, d *document, out output, width int) []string {
 	t.Helper()
 	lines := make([]string, d.lineCount())
 	for row := range d.lineCount() {
 		text := string(d.line(row))
+		hidden := map[int]bool{}
+		for _, c := range out.conceals {
+			if c.Range.Start.Line != row || c.Range.End.Line != row {
+				if c.Range.Start.Line == row || c.Range.End.Line == row {
+					t.Fatalf("行 %d の隠す範囲が 2 行にまたがる: %+v", row, c)
+				}
+				continue
+			}
+			if c.Range.End.Byte > len(text) {
+				t.Fatalf("行 %d の隠す範囲が行末より後ろ: %+v", row, c)
+			}
+			for b := c.Range.Start.Byte; b < c.Range.End.Byte; b++ {
+				hidden[b] = true
+			}
+		}
 		var inl, ovl []ext.VirtualText
 		for _, v := range out.virts {
 			if v.Position.Line != row {
@@ -121,7 +137,9 @@ func screen(t testing.TB, d *document, out output, width int) []string {
 				break
 			}
 			_, size := utf8.DecodeRuneInString(text[off:])
-			put(text[off : off+size])
+			if !hidden[off] {
+				put(text[off : off+size])
+			}
 			off += size
 		}
 		for _, v := range ovl {
@@ -159,6 +177,7 @@ func screen(t testing.TB, d *document, out output, width int) []string {
 
 // TestRenderSample は、要素をひととおり含む文書を描いた画面が、render-markdown.nvim の既定で描いた画面
 // （2026-12-03 にオーナーの nvim を tmux で動かして capture-pane で読んだもの）と同じになることを確かめる。
+// 描くのは、範囲を隠せない本体（拡張機能 API 0.31.0 より前。renderer.concealing が偽）のときの画面である。隠せるときは TestRenderConceal。
 // nvim と違えた所（記号を隠さないことによる違い）は、行の横に書く。
 //
 // req: FR-359, FR-363

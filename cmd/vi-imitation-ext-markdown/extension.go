@@ -37,6 +37,10 @@ const toggleCommand = "markdown.render.toggle"
 // これより古い本体には送らない。
 const minAPIVersion = "0.19.0"
 
+// concealAPIVersion は、範囲を隠せる（conceal/set）本体の拡張機能 API の版である（#523）。これより古い本体では、記号と URL を隠さず、
+// リンクのアイコンも出さずに、段階 1（#522）と同じく色と飾りだけで描く（FR-381）。
+const concealAPIVersion = "0.31.0"
+
 // fileType は、描く対象のファイルの種類である（本体が .md のファイルに付ける種類。宣言ファイルの起動の契機と同じ）。
 const fileType = "markdown"
 
@@ -90,9 +94,10 @@ type job struct {
 type extension struct {
 	srv *server.Server
 	log *log.Logger
-	// setDecorations、setVirtualTexts、notify は、本体へ送る関数である。srv のメソッドを入れる。
+	// setDecorations、setVirtualTexts、setConceals、notify は、本体へ送る関数である。srv のメソッドを入れる。
 	setDecorations  func(ext.DecorationSetParams) error
 	setVirtualTexts func(ext.VirtualTextSetParams) error
+	setConceals     func(ext.ConcealSetParams) error
 	notify          func(ext.MessageLevel, string) error
 	report          func(ext.ProgressReportParams) error
 	// getOptions は、本体の設定の値を問い合わせる（option/get）。見出しの # の後ろのタブ文字の幅を数えるのに使う。
@@ -191,6 +196,7 @@ func newExtension() *extension {
 	x.srv.ErrorLog = x.log
 	x.setDecorations = x.srv.SetDecorations
 	x.setVirtualTexts = x.srv.SetVirtualTexts
+	x.setConceals = x.srv.SetConceals
 	x.notify = x.srv.ShowMessage
 	x.report = x.srv.ReportProgress
 	x.getOptions = x.srv.GetOptions
@@ -200,6 +206,8 @@ func newExtension() *extension {
 		x.rend.cfg = x.cfg
 		x.enabled = x.cfg.enabled
 		x.supported = !ext.VersionLess(e.APIVersion, minAPIVersion)
+		// initialize の応答より前に buffer/open は届かないので、解析の goroutine が rend を使い始めるのはこの後である。
+		x.rend.concealing = !ext.VersionLess(e.APIVersion, concealAPIVersion)
 		return nil
 	})
 	x.srv.OnBufferOpen(func(_ context.Context, e *server.BufferOpenEvent) { x.open(e.Buffer) })
@@ -558,8 +566,9 @@ func (x *extension) work() {
 
 // process は、1 つのバッファの job を処理し、描いた結果を送る。
 // 処理の間に同じバッファの次の job が積まれていれば、この結果は古いので送らない。
+// 描かないとき（インサートモード、描画を止めている、大きすぎる）は、装飾と仮想テキストと隠す範囲の一覧を空にする。
 //
-// req: FR-358, FR-361
+// req: FR-358, FR-361, FR-381
 func (x *extension) process(id ext.BufferID, j *job) {
 	if x.processHook != nil {
 		x.processHook()
@@ -576,7 +585,7 @@ func (x *extension) process(id ext.BufferID, j *job) {
 			delete(x.docs, id)
 			// 閉じたバッファ（version が 0）には送らない。種類が対象でなくなったバッファは、描いたものを消させる。
 			if s.shown && j.version != 0 {
-				x.publish(id, j.version, output{decs: []ext.Decoration{}, virts: []ext.VirtualText{}})
+				x.publish(id, j.version, emptyOutput())
 			}
 		}
 		return
@@ -642,7 +651,7 @@ func (x *extension) process(id ext.BufferID, j *job) {
 	if !jv.enabled || jv.view.insert {
 		if s.shown {
 			s.shown = false
-			x.publish(id, s.version, output{decs: []ext.Decoration{}, virts: []ext.VirtualText{}})
+			x.publish(id, s.version, emptyOutput())
 		}
 		return
 	}
@@ -650,7 +659,7 @@ func (x *extension) process(id ext.BufferID, j *job) {
 		// 大きすぎるバッファは解析し直さず、描かない（素のまま見せる）。バッファごとに 1 回だけ知らせる。
 		if s.shown {
 			s.shown = false
-			x.publish(id, s.version, output{decs: []ext.Decoration{}, virts: []ext.VirtualText{}})
+			x.publish(id, s.version, emptyOutput())
 		}
 		if !s.warned {
 			s.warned = true
@@ -666,7 +675,7 @@ func (x *extension) process(id ext.BufferID, j *job) {
 	if x.superseded(id) {
 		return
 	}
-	s.shown = len(out.decs) > 0 || len(out.virts) > 0
+	s.shown = !out.empty()
 	x.publish(id, s.version, out)
 }
 
@@ -698,11 +707,20 @@ func (x *extension) superseded(id ext.BufferID) bool {
 	return ok
 }
 
-// publish は、decoration/set と virtualText/set を送る。送れなければログに書く。
-// 仮想テキストの一覧が本体の受信の上限を超えるときは、仮想テキストを消す（server.ErrMessageTooLarge）。
+// publish は、decoration/set と conceal/set と virtualText/set を送る。送れなければログに書く。
+// 本体が範囲を隠せない（concealing が偽）ときは、conceal/set を送らない（古い本体は知らない通知としてログに書く）。
+// 隠す範囲とアイコン（仮想テキスト）は、隠す範囲を先に送る。
+// 一覧が本体の受信の上限を超えるときは、送らずにログに書く（server.ErrMessageTooLarge）。
+//
+// req: FR-378, FR-381
 func (x *extension) publish(id ext.BufferID, version ext.Version, out output) {
 	if err := x.setDecorations(ext.DecorationSetParams{Buffer: id, Version: version, Decorations: out.decs}); err != nil {
 		x.log.Printf("buffer %d: decoration/set: %v", id, err)
+	}
+	if x.rend.concealing {
+		if err := x.setConceals(ext.ConcealSetParams{Buffer: id, Version: version, Conceals: out.conceals}); err != nil {
+			x.log.Printf("buffer %d: conceal/set: %v", id, err)
+		}
 	}
 	if err := x.setVirtualTexts(ext.VirtualTextSetParams{Buffer: id, Version: version, VirtualTexts: out.virts}); err != nil {
 		x.log.Printf("buffer %d: virtualText/set: %v", id, err)

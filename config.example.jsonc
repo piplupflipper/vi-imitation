@@ -308,6 +308,8 @@
         "bullet": { "icons": ["●", "○", "◆", "◇"] },
         // 水平線は描かずに --- のまま見せる例（拡張機能の既定は描く）
         "dash": { "enabled": false },
+        // 強調の記号とリンクの URL は既定で隠す。リンクの [ ] と URL を見せたまま、前のアイコンだけを出す例
+        "link": { "conceal": false, "icons": true },
         // 色は名前ごとに置き換える。値は colors と同じ形
         "colors": { "heading1": { "fg": "#e2a478", "bg": "#3a4850", "bold": true } },
       },

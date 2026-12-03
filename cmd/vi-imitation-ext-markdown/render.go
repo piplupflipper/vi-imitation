@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -33,13 +34,26 @@ const defaultFill = 200
 type output struct {
 	decs  []ext.Decoration
 	virts []ext.VirtualText
+	// conceals は、隠す範囲（conceal/set）である。renderer.concealing が偽なら空である。
+	conceals []ext.Conceal
 }
 
-// renderer は、ブロックの構文木から、装飾の範囲（decoration/set）と仮想テキスト（virtualText/set）を作る。
+// empty は、描いたものが無いかを返す。
+func (o output) empty() bool { return len(o.decs) == 0 && len(o.virts) == 0 && len(o.conceals) == 0 }
+
+// emptyOutput は、描いたものを消すときに送る、空の一覧の組である。
+func emptyOutput() output {
+	return output{decs: []ext.Decoration{}, virts: []ext.VirtualText{}, conceals: []ext.Conceal{}}
+}
+
+// renderer は、ブロックの構文木から、装飾の範囲（decoration/set）と仮想テキスト（virtualText/set）と隠す範囲（conceal/set）を作る。
 // 解析の goroutine からだけ使う。
 type renderer struct {
 	cfg *config
 	inl *inlineParser
+	// concealing は、記号と URL を隠し、リンクのアイコンを出すかである（段階 2。#530）。本体が範囲を隠せる（拡張機能 API 0.31.0 以降）
+	// ときに拡張機能が true にする。偽なら段階 1 と同じく、色と飾りだけを付ける。
+	concealing bool
 
 	// 以下は 1 回の描画（render）の間だけ使う。
 	d        *document
@@ -54,6 +68,28 @@ type renderer struct {
 	tab int
 	// borders は、テーブルの上と下の罫線を重ねた行である。空行 1 つを挟んで並ぶテーブルで、前のテーブルの下の罫線を、後のテーブルの上の罫線で覆わない。
 	borders map[int]bool
+	// hidden は、行ごとの、隠す範囲（行の頭からのバイト位置）である。行末から右を塗る空白の数を、隠した後の幅で数えるのに使う。
+	hidden map[int][]byteRange
+	// fills は、行末から右を塗る行と色である。行の幅は、隠す範囲とアイコンが出そろった描画の終わりに数える（flushFills）。
+	fills []fill
+	// marks と icons は、インラインの隠す範囲とアイコンを集める作業領域である。
+	marks []byteRange
+	icons []textIcon
+}
+
+// byteRange は、[start, end) のバイトの範囲である。
+type byteRange struct{ start, end int }
+
+// textIcon は、インラインのテキストの at バイト目に置くアイコンである。
+type textIcon struct {
+	at   int
+	text string
+}
+
+// fill は、行末から右を塗る 1 行である。
+type fill struct {
+	row int
+	a   *ext.TextAttr
 }
 
 // tabStop は、描く文書のタブ文字の幅を返す。
@@ -78,13 +114,19 @@ func (r *renderer) render(d *document, v view) output {
 	}
 	r.inl.begin()
 	r.borders = map[int]bool{}
+	r.hidden = map[int][]byteRange{}
+	r.fills = r.fills[:0]
 	r.visit(d.tree.RootNode(), 0)
+	r.flushFills()
 	r.d, r.out = nil, nil
 	if out.decs == nil {
 		out.decs = []ext.Decoration{}
 	}
 	if out.virts == nil {
 		out.virts = []ext.VirtualText{}
+	}
+	if out.conceals == nil {
+		out.conceals = []ext.Conceal{}
 	}
 	return out
 }
@@ -166,15 +208,62 @@ func (r *renderer) virtual(row, col int, placement ext.VirtualTextPlacement, tex
 // 空白の数は、窓の右の端（v.fill）から行の表示幅を引いたものである。行の表示幅は、タブ文字を 1 列と数えて小さめに見積もる。
 // 多すぎた分は、本体が窓の右の端で切る（overlay の仮想テキストは見た目の行の右の端で切られる）。
 // 行が窓の幅より長い（折り返している）ときは、窓の幅の分だけ置く。
+// 行の表示幅は、隠す範囲を除き、inline の仮想テキスト（リンクのアイコン）を足した、隠した後の見た目で数える（FR-380）。
+// 見出しの本文の隠す範囲とアイコンは、見出しを描いた後に訪ねるインラインのノードで決まるので、描画の終わりに置く（flushFills）。
 func (r *renderer) fillLine(row int, a *ext.TextAttr) {
 	if a == nil || a.Bg == "" || !r.inRange(row) {
 		return
 	}
-	n := r.v.fill - ui.StringWidth(string(r.d.line(row)), 1)
-	if n <= 0 {
-		n = r.v.fill
+	r.fills = append(r.fills, fill{row: row, a: &ext.TextAttr{Bg: a.Bg}})
+}
+
+// flushFills は、fillLine で覚えた行の行末から右を塗る空白を置く。
+//
+// req: FR-380
+func (r *renderer) flushFills() {
+	if len(r.fills) == 0 {
+		return
 	}
-	r.overlay(row, r.d.lineLen(row), strings.Repeat(" ", n), &ext.TextAttr{Bg: a.Bg})
+	added := map[int]int{}
+	for _, v := range r.out.virts {
+		if v.Placement == ext.VirtualTextInline {
+			for _, c := range v.Chunks {
+				added[v.Position.Line] += ui.StringWidth(c.Text, 1)
+			}
+		}
+	}
+	for _, f := range r.fills {
+		line := r.d.line(f.row)
+		w := ui.StringWidth(string(line), 1) + added[f.row]
+		hs := mergeRanges(r.hidden[f.row])
+		r.hidden[f.row] = hs
+		for _, h := range hs {
+			w -= ui.StringWidth(string(line[h.start:h.end]), 1)
+		}
+		n := r.v.fill - w
+		if n <= 0 {
+			n = r.v.fill
+		}
+		r.overlay(f.row, len(line), strings.Repeat(" ", n), f.a)
+	}
+}
+
+// mergeRanges は、範囲を始まりの順に並べ、重なりをまとめた列を返す。rs を並べ替える。
+func mergeRanges(rs []byteRange) []byteRange {
+	if len(rs) < 2 {
+		return rs
+	}
+	slices.SortFunc(rs, func(a, b byteRange) int { return a.start - b.start })
+	out := rs[:1]
+	for _, h := range rs[1:] {
+		last := &out[len(out)-1]
+		if h.start <= last.end {
+			last.end = max(last.end, h.end)
+			continue
+		}
+		out = append(out, h)
+	}
+	return out
 }
 
 // heading は、ATX の見出しを描く。行の色（文字と背景）を付け、記号の # と後ろの空白に、レベルのアイコンを右に寄せて重ね、行末から右を背景の色で塗る
@@ -225,7 +314,8 @@ func headingLevel(kind string) int {
 // listItem は、箇条書きの記号とチェックボックスを描く。lists は、項目を囲む箇条書きの数（1 から）である。
 //
 //   - チェックボックスのある項目は、記号の位置から [ ] の終わりまでに、チェックの有無のアイコンを左に寄せて重ねる。
-//     render-markdown.nvim は記号を隠して [ ] にアイコンを重ねるが、本体に文字を隠す仕組みが無いので、記号の位置から重ねる。
+//     render-markdown.nvim は記号を隠して [ ] にアイコンを重ねるが、段階 1（#522）は本体に文字を隠す仕組みが無かったので、記号の位置から重ねる
+//     （記号を隠すのは、段階 2 の #530 の範囲に入れなかった）。
 //     アイコンの位置は nvim と同じ（記号の列）で、本文はアイコンの後ろに nvim より 3 列離れる
 //   - 番号の無い箇条書き（-、*、+）は、記号の文字に、深さで選んだアイコンを重ねる（bullet.icons を深さで巡回する）
 //   - 番号の付いた箇条書きは描かない（render-markdown.nvim の既定は番号をそのまま見せる）
@@ -421,9 +511,10 @@ func (r *renderer) frontMatter(n *sitter.Node) {
 }
 
 // inline は、ブロックの構文木の inline ノード（と pipe_table_cell ノード）のテキストをインライン用の文法で解析し、
-// コードの範囲、強調、打ち消し、リンクに色と飾りを付ける。記号と URL は隠さない（段階 1。inlineKind の doc）。
+// コードの範囲、強調、打ち消し、リンクに色と飾りを付ける。
+// 本体が範囲を隠せる（concealing）なら、記号と URL を隠し、リンクの前にアイコンを置く（段階 2。inlineMarks）。
 //
-// req: FR-364
+// req: FR-364, FR-378, FR-379
 func (r *renderer) inline(n *sitter.Node) {
 	if !r.cfg.code && !r.cfg.emphasis && !r.cfg.link {
 		return
@@ -433,7 +524,21 @@ func (r *renderer) inline(n *sitter.Node) {
 	if len(segs) == 0 {
 		return
 	}
-	for _, s := range r.inl.spans(text) {
+	spans := r.inl.spans(text)
+	r.marks, r.icons = r.inlineMarks(text, spans, r.marks[:0], r.icons[:0])
+	for _, m := range r.marks {
+		r.hideText(segs, m.start, m.end)
+	}
+	if len(r.icons) > 0 {
+		a := r.iconAttr(n)
+		for _, ic := range r.icons {
+			if off, ok := docOffset(segs, ic.at); ok {
+				p := r.point(off)
+				r.virtual(int(p.Row), int(p.Column), ext.VirtualTextInline, ic.text, a)
+			}
+		}
+	}
+	for _, s := range spans {
 		var c colorName
 		switch s.kind {
 		case inlineCode:
@@ -451,7 +556,7 @@ func (r *renderer) inline(n *sitter.Node) {
 			c = colorLink
 		case inlineLinkDest, inlineAutolink:
 			c = colorURL
-		case inlineCodeDelim, inlineEmphasisDelim, inlineLinkPunct:
+		case inlineCodeDelim, inlineEmphasisDelim, inlineLinkPunct, inlineLinkTitle, inlineEscape, inlineLink:
 			continue
 		}
 		switch s.kind {
@@ -463,10 +568,176 @@ func (r *renderer) inline(n *sitter.Node) {
 			if !r.cfg.link {
 				continue
 			}
-		case inlineCode, inlineCodeDelim, inlineEmphasisDelim, inlineLinkPunct:
+		case inlineCode, inlineCodeDelim, inlineEmphasisDelim, inlineLinkPunct, inlineLinkTitle, inlineEscape, inlineLink:
 		}
 		r.inlineDeco(segs, s.start, s.end, c)
 	}
+}
+
+// inlineMarks は、インラインのテキスト text の範囲 spans から、隠す範囲とリンクのアイコン（どれも text の中の位置）を作り、
+// hides と icons に足して返す。renderer.concealing が偽なら何も足さない。隠すものは、nvim の markdown_inline の query
+// （nvim-treesitter の queries/markdown_inline/highlights.scm の conceal）と render-markdown.nvim の既定に合わせた（#530）。
+//
+//   - 強調と打ち消しの区切り（*、_、~）と、エスケープと強制改行の \（設定の emphasis.conceal）
+//   - インラインのコードの `。中身が空白で始まって空白で終わるときは、その空白も 1 つずつ（render-markdown.nvim の code の hide_spaces。設定の code.conceal）
+//   - リンクと画像の !、[、]、(、URL、)、参照のリンクの参照の名前、<> で囲んだ URL とメールアドレスの < と >（設定の link.conceal）。
+//     題（"題"）は隠さない（nvim と同じ）
+//   - アイコン（設定の link.icons）は、inline のリンク、画像、参照のリンク（[文字][ref]）、<> で囲んだ URL とメールアドレスの始まりに置く。
+//     [文字][] と [文字] には置かない（render-markdown.nvim と同じ）
+//
+// req: FR-378, FR-379
+func (r *renderer) inlineMarks(text []byte, spans []inlineSpan, hides []byteRange, icons []textIcon) ([]byteRange, []textIcon) {
+	if !r.concealing {
+		return hides, icons
+	}
+	emph := r.cfg.emphasis && r.cfg.emphasisConceal
+	code := r.cfg.code && r.cfg.codeConceal
+	link := r.cfg.link && r.cfg.linkConceal
+	icon := r.cfg.link && r.cfg.linkIcons
+	for i, s := range spans {
+		switch s.kind {
+		case inlineEmphasisDelim, inlineEscape:
+			if emph {
+				hides = append(hides, byteRange{s.start, s.end})
+			}
+		case inlineCodeDelim:
+			if code {
+				hides = append(hides, byteRange{s.start, s.end})
+			}
+		case inlineCode:
+			if code {
+				hides = appendCodeSpaces(hides, text, s)
+			}
+		case inlineLinkPunct, inlineLinkDest:
+			if link {
+				hides = append(hides, byteRange{s.start, s.end})
+			}
+		case inlineAutolink:
+			if link && s.end-s.start >= 2 {
+				hides = append(hides, byteRange{s.start, s.start + 1}, byteRange{s.end - 1, s.end})
+			}
+		case inlineLink:
+			if icon {
+				icons = append(icons, textIcon{at: s.start, text: linkSpanIcon(text, spans[i+1:], s)})
+			}
+		case inlineStrong, inlineEmphasis, inlineStrike, inlineLinkText, inlineLinkTitle:
+		}
+	}
+	return hides, icons
+}
+
+// iconAttr は、インラインのノード n の中のリンクのアイコンの色を返す。リンクの色（link）で、見出しの中なら見出しの背景を重ねる
+// （render-markdown.nvim はアイコンを hl_mode の combine で置くので、見出しの背景の上に描かれる）。
+func (r *renderer) iconAttr(n *sitter.Node) *ext.TextAttr {
+	a := r.cfg.colors[colorLink]
+	p := n.Parent()
+	if !r.cfg.heading || p == nil || p.Kind() != "atx_heading" || p.ChildCount() == 0 {
+		return a
+	}
+	level := headingLevel(p.Child(0).Kind())
+	if level == 0 {
+		return a
+	}
+	h := r.cfg.colors[colorHeading1+colorName(level-1)]
+	if h == nil || h.Bg == "" {
+		return a
+	}
+	var merged ext.TextAttr
+	if a != nil {
+		merged = *a
+	}
+	merged.Bg = h.Bg
+	return &merged
+}
+
+// appendCodeSpaces は、コードの範囲 s の開きと閉じの区切りの ` の数が同じで、中身が空白で始まって空白で終わり、空白だけでないとき、
+// 開きの後ろと閉じの前の空白を 1 つずつ hides に足す（render-markdown.nvim の code.lua の hide_spaces）。
+func appendCodeSpaces(hides []byteRange, text []byte, s inlineSpan) []byteRange {
+	t := text[s.start:s.end]
+	open := len(t) - len(bytes.TrimLeft(t, "`"))
+	closing := len(t) - len(bytes.TrimRight(t, "`"))
+	if open == 0 || open != closing || open+closing >= len(t) {
+		return hides
+	}
+	body := t[open : len(t)-closing]
+	if body[0] != ' ' || body[len(body)-1] != ' ' || len(bytes.TrimSpace(body)) == 0 {
+		return hides
+	}
+	return append(hides, byteRange{s.start + open, s.start + open + 1}, byteRange{s.end - closing - 1, s.end - closing})
+}
+
+// linkSpanIcon は、リンクの範囲 s のアイコンを返す。rest は、spans の s より後ろの範囲で、s の中の URL（inlineLinkDest）を探すのに使う。
+func linkSpanIcon(text []byte, rest []inlineSpan, s inlineSpan) string {
+	switch s.link {
+	case linkEmail:
+		return iconEmail
+	case linkReference:
+		return iconHyperlink
+	case linkURI:
+		return linkIcon(string(text[s.start+1:max(s.end-1, s.start+1)]), iconHyperlink)
+	case linkInline, linkImage:
+	}
+	fallback := iconHyperlink
+	if s.link == linkImage {
+		fallback = iconImage
+	}
+	// 画像を包むリンク（[![説明](画像の URL)](リンクの URL)）は、内側の画像の URL ではなく、外側のリンクの URL で選ぶ
+	// （render-markdown.nvim と同じ。PR #531 のレビューの推奨 1）。入れ子のリンクの範囲の中の URL は飛ばす。
+	nested := -1
+	for _, d := range rest {
+		if d.start >= s.end {
+			break
+		}
+		if d.start < nested {
+			continue
+		}
+		if d.kind == inlineLink {
+			nested = d.end
+			continue
+		}
+		if d.kind == inlineLinkDest {
+			return linkIcon(string(text[d.start:d.end]), fallback)
+		}
+	}
+	return fallback
+}
+
+// hideText は、つないだテキストの [start, end) を、区間ごとの全文の範囲に戻し、行ごとに分けて隠す（改行は隠さない）。
+// 描く範囲の外の行は隠さない。
+func (r *renderer) hideText(segs []segment, start, end int) {
+	for _, g := range segs {
+		gEnd := g.rel + (g.end - g.start)
+		s, e := max(start, g.rel), min(end, gEnd)
+		if s >= e {
+			continue
+		}
+		a, b := g.start+(s-g.rel), g.start+(e-g.rel)
+		for a < b {
+			p := r.point(a)
+			row := int(p.Row)
+			lineEnd := r.d.lineStarts[row] + r.d.lineLen(row)
+			stop := min(b, lineEnd)
+			if stop > a && r.inRange(row) {
+				col := int(p.Column)
+				r.hidden[row] = append(r.hidden[row], byteRange{col, col + stop - a})
+				r.out.conceals = append(r.out.conceals, ext.Conceal{Range: ext.Range{
+					Start: ext.Position{Line: row, Byte: col}, End: ext.Position{Line: row, Byte: col + stop - a},
+				}})
+			}
+			// 行の終わりの改行を飛ばす。
+			a = max(stop, lineEnd+1)
+		}
+	}
+}
+
+// docOffset は、つないだテキストの位置 at の、全文の中のバイト位置を返す。at が区間の外（除いた範囲）なら ok が false である。
+func docOffset(segs []segment, at int) (int, bool) {
+	for _, g := range segs {
+		if at >= g.rel && at < g.rel+(g.end-g.start) {
+			return g.start + (at - g.rel), true
+		}
+	}
+	return 0, false
 }
 
 // inlineDeco は、つないだテキストの [start, end) を、区間ごとの全文の範囲に戻して色を付ける。
