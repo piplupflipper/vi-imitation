@@ -91,6 +91,18 @@ type TermEvent struct {
 	// Terminal は、端末を子プロセスへ渡した実行（TerminalHandover）の結果である。nil でなければ、このイベントはキーではない（handover.go）。
 	// キーと同じ列で届けるので、結果より前に打ったキーは結果より前に、後に打ったキーは後に届く。
 	Terminal *TerminalResult
+	// Raw は、RawInputter.SetRawInput(true) の間に client の端末から読んだバイト列を、解読せずに持つ（#517）。
+	// 空でなければ、このイベントは生の入力で、Key、Paste、Resize は読まない。herdr app の :terminal.popup の中継へ届ける（terminalpopup.go）。
+	// UTF-8 とは限らないバイト列を string に入れる。
+	Raw string
+}
+
+// RawInputter は、端末から読んだ入力を解読せずに届けさせられる端末である（internal/server の client の端末。#517）。
+type RawInputter interface {
+	// RawInputs は、この client が生の入力を扱えるか（client が Hello で宣言したか）を返す。
+	RawInputs() bool
+	// SetRawInput は、on なら以後の入力を TermEvent.Raw で、off なら解読したキーで届けるよう頼む。待たない。
+	SetRawInput(on bool)
 }
 
 // ClientID は、server に繋いだ client の識別子である。0 は「client を区別しない」（server を通さずに端末をつないだ場合）を表す。

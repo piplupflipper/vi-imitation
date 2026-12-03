@@ -223,6 +223,71 @@ func TestRestoreOnPanic(t *testing.T) {
 	}
 }
 
+// SetRawInput(true) の間は、読んだバイト列を解読せずに Event.Raw で送り（<Esc>、<C-c>、矢印、貼り付けの括弧付きの入力もそのまま）、
+// マウスの報告は除く。切り替えた時点で解読を保留していた ESC は生の入力の先頭として送る。大きさの変化は Resize で送る。
+// SetRawInput(false) で解読に戻る（#517）。
+//
+// req: FR-356
+func TestTerminalRawInput(t *testing.T) {
+	master, tty := ptytest.Open(t, 80, 24)
+	_ = ptytest.StartCapture(master)
+	tm, err := Open(tty, tty, Options{EscTimeout: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = tm.Restore()
+		_ = tm.Close()
+	})
+	write := func(s string) {
+		t.Helper()
+		if _, err := master.WriteString(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("a")
+	wantKeys(t, tm, "a")
+	// 解読を保留した ESC（時間切れを長くしてある）は、生の入力に切り替えたら先頭に送る。
+	write("\x1b")
+	time.Sleep(100 * time.Millisecond)
+	tm.SetRawInput(true)
+	// マウスの報告（SGR の形）は除く。塊の境目で切れた報告も除く（PR #518 のレビューの必須）。
+	want := "\x1b" + "j\x1b\x03\x1b[A\x1b[200~p\r\nq\x1b[201~k"
+	time.Sleep(50 * time.Millisecond)
+	write("j\x1b\x03\x1b[<0;3;4M\x1b[A\x1b[200~p\r\nq\x1b[201~\x1b[<0;1")
+	time.Sleep(50 * time.Millisecond)
+	write("2;5mk")
+	var got strings.Builder
+	for got.Len() < len(want) {
+		ev := nextEvent(t, tm)
+		if ev.Raw == "" {
+			t.Fatalf("生の入力の代わりに %+v が届いた", ev)
+		}
+		got.WriteString(ev.Raw)
+	}
+	if got.String() != want {
+		t.Errorf("生の入力 = %q, want %q", got.String(), want)
+	}
+	// <Esc> の単独と ESC [ で終わる塊は、続きを待たずにすぐ送る（EscTimeout は 1 時間にしてある。PR #518 の再レビューの推奨 1）。
+	for _, s := range []string{"\x1b", "\x1b["} {
+		write(s)
+		if ev := nextEvent(t, tm); ev.Raw != s {
+			t.Errorf("生の入力 = %+v, want 待たずに %q", ev, s)
+		}
+	}
+	ptytest.SetSize(t, master, 100, 30)
+	if err := syscall.Kill(os.Getpid(), syscall.SIGWINCH); err != nil {
+		t.Fatal(err)
+	}
+	if ev := nextEvent(t, tm); !ev.Resize || ev.Width != 100 || ev.Height != 30 {
+		t.Errorf("生の入力の間の大きさの変化 = %+v, want Resize 100 列 30 行", ev)
+	}
+	tm.SetRawInput(false)
+	time.Sleep(50 * time.Millisecond)
+	write("b\x03")
+	wantKeys(t, tm, "b<C-c>")
+}
+
 // TestOpenNotTerminal は、端末でないファイルでは ErrNotTerminal を返し、何も書かないことを確かめる。
 func TestOpenNotTerminal(t *testing.T) {
 	r, w, err := os.Pipe()

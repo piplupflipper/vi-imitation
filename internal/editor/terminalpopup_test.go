@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/piplupflipper/vi-imitation/internal/config"
 )
@@ -302,6 +303,164 @@ func TestTerminalPopupHoldsKeys(t *testing.T) {
 	b.keys("<C-c>dd")
 	h.eventually("<C-c> の後の編集", func() bool { return text() == "z" })
 	release <- struct{}{}
+}
+
+// rawTerm は、生の入力（RawInputter）を扱える偽の client の端末である。SetRawInput の呼び出しを順に記録する。
+type rawTerm struct {
+	*exitTerm
+	modesMu sync.Mutex
+	modes   []bool
+}
+
+func (r *rawTerm) RawInputs() bool { return true }
+
+func (r *rawTerm) SetRawInput(on bool) {
+	r.modesMu.Lock()
+	defer r.modesMu.Unlock()
+	r.modes = append(r.modes, on)
+}
+
+func (r *rawTerm) modeList() []bool {
+	r.modesMu.Lock()
+	defer r.modesMu.Unlock()
+	return slices.Clone(r.modes)
+}
+
+// relaySink は、中継へ送った生の入力を溜める偽物である。
+type relaySink struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (s *relaySink) send(b []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.buf = append(s.buf, b...)
+}
+
+func (s *relaySink) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return string(s.buf)
+}
+
+// Config.RunPopupWaits（herdr app）で、打った client が生の入力を扱えれば、RunPopup に PopupOptions.Relay を渡す（#517）。
+// 中継が繋いだら（Relay を送り先で呼んだら）、窓が開く前でも、その client の端末に生の入力を頼み、届いた生の入力をそのまま中継へ送る
+// （<Esc>、<C-c>、矢印、貼り付けの括弧付きの入力も、解読せずに届く）。その間、解読したキー（切り替わる前に届いたもの）は捨て、<C-c> でも戻らない。
+// 窓のコマンドが終わったら（RunPopup が戻ったら）解読に戻し、キーを編集に使う。
+// 中継が切れたら（Relay を nil で呼んだら）、RunPopup が戻るのを待たずに解読に戻し、キーを編集に使う。
+// 中継が繋がなければ、今までどおりキーを捨てて窓を押す案内を出す。
+//
+// req: FR-356
+func TestTerminalPopupRelay(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "abc\n", "b.txt": "w\nx\ny\nz\n"})
+	type started struct {
+		relay  func(func([]byte))
+		opened chan struct{}
+	}
+	runs := make(chan started, 4)
+	release := make(chan struct{}, 4)
+	run := func(_ string, _ []string, _ string, opts PopupOptions) error {
+		runs <- started{relay: opts.Relay, opened: opts.Opened}
+		<-release
+		return nil
+	}
+	h := start(t, Config{WorkDir: dir, RunPopup: run, RunPopupWaits: true}, "a.txt")
+	rt := &rawTerm{exitTerm: &exitTerm{fakeTerm: newFakeTerm()}}
+	h.peers = append(h.peers, rt.fakeTerm)
+	if err := h.e.Attach(rt, ClientInfo{ID: 2, WorkDir: dir, Pane: "t7", Files: []string{filepath.Join(dir, "b.txt")}}); err != nil {
+		t.Fatalf("Attach = %v", err)
+	}
+	b := &peer{h: h, term: rt.exitTerm}
+	message := func() string {
+		var msg string
+		h.e.do(func() { msg = h.e.viewOf(h.e.findClient(2)).message.Text })
+		return msg
+	}
+	text := func() string { return h.e.findPath(filepath.Join(dir, "b.txt")).buf.Text() }
+	// msgIs は、イベントループの上（eventually の中）で、client 2 のメッセージが want かを返す。
+	msgIs := func(want string) func() bool {
+		return func() bool { return h.e.viewOf(h.e.findClient(2)).message.Text == want }
+	}
+	// rawMouse は、client 2 の端末に最後に描いた画面が、マウスの報告を求めているかを返す。
+	rawMouse := func() bool {
+		rt.mu.Lock()
+		defer rt.mu.Unlock()
+		return rt.last.Mouse
+	}
+	b.keys(":option.set mouse.enabled true<CR>")
+	h.eventually("マウスの報告を求めた画面", rawMouse)
+
+	b.keys(":terminal.popup lazygit<CR>")
+	var s started
+	select {
+	case s = <-runs:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunPopup が呼ばれない")
+	}
+	if s.relay == nil {
+		t.Fatal("生の入力を扱える client なのに、PopupOptions.Relay が無い")
+	}
+	sink := &relaySink{}
+	// 窓が開く前に中継が繋いだ。
+	s.relay(sink.send)
+	h.eventually("生の入力の頼み", func() bool { return slices.Equal(rt.modeList(), []bool{true}) })
+	h.eventually("中継の案内", msgIs(popupRelayMessage))
+	// 中継へ回している間は、この client の端末にマウスの報告を求めない（PR #518 のレビューの必須）。
+	h.eventually("マウスの報告を止めた画面", func() bool { return !rawMouse() })
+	raw := "jdd\x1b\x03\x1b[A\x1b[200~p\r\nq\x1b[201~"
+	rt.in <- TermEvent{Raw: raw}
+	h.eventually("中継へ届いた生の入力", func() bool { return sink.String() == raw })
+	// 生の入力に切り替わる前に解読したキーは捨てる。<C-c> でも戻らない。
+	b.keys("dd<C-c>dd")
+	close(s.opened)
+	h.settle()
+	if got := text(); got != "w\nx\ny\nz" {
+		t.Errorf("中継が繋いでいる間にバッファが変わった: %q", got)
+	}
+	if msg := message(); msg != popupRelayMessage {
+		t.Errorf("窓が開いた後のメッセージ = %q, want 中継の案内", msg)
+	}
+	// 窓のコマンドが終わったら、解読に戻してキーを使う。
+	release <- struct{}{}
+	h.eventually("解読に戻す頼み", func() bool { return slices.Equal(rt.modeList(), []bool{true, false}) })
+	h.eventually("案内が消える", msgIs(""))
+	h.eventually("マウスの報告を設定どおりに求め直した画面", rawMouse)
+	b.keys("dd")
+	h.eventually("終わった後の編集", func() bool { return text() == "x\ny\nz" })
+	// 終わった後に届いた生の入力は、中継へ送らない。
+	rt.in <- TermEvent{Raw: "zz"}
+	h.settle()
+	if got := sink.String(); got != raw {
+		t.Errorf("終わった後に中継へ送った: %q", got)
+	}
+
+	// 窓が開いた後に中継が繋ぐまでは、キーを捨てて窓を押す案内を出す。中継が切れたら、RunPopup が戻る前でもキーを使う。
+	b.keys(":terminal.popup lazygit<CR>")
+	select {
+	case s = <-runs:
+	case <-time.After(5 * time.Second):
+		t.Fatal("2 回目の RunPopup が呼ばれない")
+	}
+	close(s.opened)
+	h.eventually("窓が開いた後の案内", msgIs(popupHoldMessage))
+	b.keys("dd")
+	h.settle()
+	if got := text(); got != "x\ny\nz" {
+		t.Errorf("中継が繋ぐ前の窓が開いている間にバッファが変わった: %q", got)
+	}
+	s.relay(sink.send)
+	h.eventually("2 回目の中継の案内", msgIs(popupRelayMessage))
+	s.relay(nil)
+	h.eventually("中継が切れた後の頼み", func() bool { return slices.Equal(rt.modeList(), []bool{true, false, true, false}) })
+	h.eventually("中継が切れた後に案内が消える", msgIs(""))
+	b.keys("dd")
+	h.eventually("中継が切れた後の編集", func() bool { return text() == "y\nz" })
+	release <- struct{}{}
+	h.settle()
+	if got := rt.modeList(); len(got) != 4 {
+		t.Errorf("RunPopup が戻った後に、また頼んだ: %v", got)
+	}
 }
 
 // キーに { "command": "terminal.popup", "args": ... } で割り当てると、コマンドラインを出さずに同じくポップアップで動かす（FR-154）。

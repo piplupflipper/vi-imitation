@@ -51,6 +51,10 @@ type fakeWindows struct {
 	comp protocol.ClientConn
 	// closeReqs は、popup_close の依頼を受けた数である。
 	closeReqs int
+	// relayCodes は、中継（runRelay）の中で動かしたコマンドの終了コードを、終わった順に並べたものである（#517）。
+	relayCodes []int
+	// relayNoConnect は、中継が server に繋がないことを表す（runRelay）。
+	relayNoConnect bool
 }
 
 // newFakeWindows は、偽の係を作る。hc（muxtest.Install）の後、server を起動する前に呼ぶ。
@@ -119,6 +123,10 @@ func (w *fakeWindows) handle(_ string, req muxtest.Request) muxtest.Reply {
 
 // run は、窓の端末の中身を動かし、終わるまで待つ。
 func (w *fakeWindows) run(req muxtest.Request) {
+	if i := slices.Index(req.Argv, RelayFlag); i >= 0 {
+		w.runRelay(req, i)
+		return
+	}
 	if i := slices.Index(req.Argv, ComponentFlagPopup); i >= 0 {
 		j := slices.Index(req.Argv, "-connect")
 		view, err := strconv.ParseUint(req.Argv[i+1], 10, 64)
@@ -163,6 +171,73 @@ func (w *fakeWindows) run(req muxtest.Request) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		w.t.Logf("窓のコマンド: %v\n%s", err, out)
 	}
+}
+
+// runRelay は、窓の端末の中身が中継（argv[i] が RelayFlag。#517）のときに、中継の代わりに動く（本体の実行ファイルはテストの実行ファイルなので起動しない）。
+// -connect のソケットに Hello（protocol.KindRelay）で繋ぎ、-- の後のコマンドを、env の環境変数を付けて作業ディレクトリで動かす。
+// server から届いた生の入力（protocol.RelayInput）をコマンドの標準入力に書く。コマンドの終了コードを relayCodes に足す。
+// w.relayNoConnect なら、server に繋がずにコマンドだけを動かす（中継が繋げなかったときを真似る）。
+func (w *fakeWindows) runRelay(req muxtest.Request, i int) {
+	j, k := slices.Index(req.Argv, "-connect"), slices.Index(req.Argv, "--")
+	view, err := strconv.ParseUint(req.Argv[i+1], 10, 64)
+	if err != nil || j < 0 || k < 0 || i < 1 || req.Argv[0] != "env" {
+		w.t.Errorf("中継の argv = %q", req.Argv)
+		return
+	}
+	// env と環境変数（本体の実行ファイルの前まで）を残し、本体の代わりに -- の後のコマンドを動かす。
+	argv := append(slices.Clone(req.Argv[:i-1]), req.Argv[k+1:]...)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // テストの窓の端末で、本体が組み立てたコマンドを動かす
+	cmd.Dir = req.Cwd
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		w.t.Errorf("StdinPipe: %v", err)
+		return
+	}
+	w.mu.Lock()
+	noConnect := w.relayNoConnect
+	w.mu.Unlock()
+	var c protocol.ClientConn
+	if !noConnect {
+		c, err = protocol.Dial(req.Argv[j+1])
+		if err != nil {
+			w.t.Errorf("Dial: %v", err)
+			return
+		}
+		defer func() { _ = c.Close() }()
+		if err = c.Send(protocol.Hello{Kind: protocol.KindRelay, Width: 50, Height: 10, View: view}); err != nil {
+			w.t.Errorf("Send: %v", err)
+			return
+		}
+	}
+	if err = cmd.Start(); err != nil {
+		w.t.Errorf("中継のコマンドを起動できない: %v", err)
+		return
+	}
+	if c != nil {
+		go func() {
+			for {
+				m, rerr := c.Recv()
+				if rerr != nil {
+					return
+				}
+				if in, ok := m.(protocol.RelayInput); ok {
+					_, _ = stdin.Write(in.Data) // コマンドが終わった後は書けない
+				}
+			}
+		}()
+	}
+	err = cmd.Wait()
+	code := 0
+	if ee, ok := errors.AsType[*exec.ExitError](err); ok {
+		code = ee.ExitCode()
+	} else if err != nil {
+		w.t.Logf("中継のコマンド: %v", err)
+	}
+	w.mu.Lock()
+	w.relayCodes = append(w.relayCodes, code)
+	w.mu.Unlock()
 }
 
 // waitClosed は、窓が n 回閉じるまで待つ。

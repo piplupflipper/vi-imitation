@@ -51,11 +51,23 @@ type Handover interface {
 
 // Features は、端末 tm の client が Hello で宣言する機能（protocol.Hello.Features）を返す。
 // tm が Handover を満たせば、端末の受け渡し（protocol.FeatureTerminal）を宣言する。
+// tm が RawInputter を満たせば、生の入力（protocol.FeatureRawInput。#517）を宣言する。
 func Features(tm Terminal) []string {
+	var fs []string
 	if _, ok := tm.(Handover); ok {
-		return []string{protocol.FeatureTerminal}
+		fs = append(fs, protocol.FeatureTerminal)
 	}
-	return nil
+	if _, ok := tm.(RawInputter); ok {
+		fs = append(fs, protocol.FeatureRawInput)
+	}
+	return fs
+}
+
+// RawInputter は、端末から読んだバイト列を解読せずに送る形へ切り替えられる端末である（*term.Terminal。#517）。
+// server の protocol.InputMode を受けて切り替える。
+type RawInputter interface {
+	// SetRawInput は、on なら以後に読んだバイト列を term.Event.Raw で送り、off なら解読に戻す。待たない。
+	SetRawInput(on bool)
 }
 
 // terminatedText は、コマンドがシグナルで終わったときの文である（Vim の "Command terminated"）。
@@ -190,7 +202,7 @@ func (h *handover) ask(ho Handover, out io.Writer, status int, errText string) {
 // server は、TerminalDone を受けるまでこの client のキーを処理しないので、送ったキーは端末を戻した後に処理される。
 // 大きさの変化は答えにしない。
 func (h *handover) answer(ev term.Event) bool {
-	if ev.Resize {
+	if ev.Resize || ev.Raw != "" {
 		return false
 	}
 	h.mu.Lock()

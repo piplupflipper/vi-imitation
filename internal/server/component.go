@@ -179,8 +179,10 @@ func (s *Server) openPopupRetry(m mux.Mux, po mux.PopupOptions, open ...func(con
 // コマンドには from のペインを知らせる環境変数を足し（mux.InPane）、中で起動した vi-imitation が同じ window の server に繋ぐようにする。
 // ポップアップが既に開いていれば（mux.ErrPopupBusy）、部品の client と同じく popupBusyTimeout まで開き直す。
 // 端末多重化ソフトの外なら mux.ErrUnsupported を返す（editor は、client のペインを知らないときは呼ばない）。
+// herdr app の中で opts.Relay があれば、窓の端末では argv の代わりに中継（RelayFlag）を動かし、中継が繋いだら opts.Relay に知らせる
+// （#517。relay.go の serveRelay。FR-356）。0 でない終了コードで窓を残すのは中継が行う。
 //
-// req: FR-168
+// req: FR-168, FR-356
 func (s *Server) runPopup(from string, argv []string, dir string, opts editor.PopupOptions) error {
 	if !s.muxEnter() {
 		return errServerClosed
@@ -191,15 +193,29 @@ func (s *Server) runPopup(from string, argv []string, dir string, opts editor.Po
 		return mux.ErrUnsupported
 	}
 	po := popupOptions(from, opts)
+	po.KeepOnFailure = true
+	a, herdrApp := m.(*mux.HerdrApp)
+	if herdrApp && opts.Relay != nil {
+		// herdr app では、窓の端末で中継を動かし、打った client の端末の入力を中のコマンドへ届ける（#517。relay.go）。
+		// 0 でない終了コードで窓を残すのは中継が行う（中継が閉じ方を出し、どちらの経路のキーでも閉じる）。
+		id := s.relaySeq.Add(1)
+		if args, err := s.relayCommand(id, argv); err == nil {
+			argv = args
+			po.KeepOnFailure = false
+			s.relays.Store(id, opts.Relay)
+			defer s.relays.Delete(id)
+		} else {
+			s.log.Warn("中継を起動できないので、窓でコマンドを直接動かす", "err", err)
+		}
+	}
 	// ポップアップの中で起動した vi-imitation（EDITOR から呼ばれたものを含む）が、from のペインで起動したときと同じく、
 	// 同じ window（タブ）の server に繋ぐように、from のペインを知らせる（mux.InPane。FR-59）。
 	// EDITOR と VISUAL は -remote-tab の、GIT_EDITOR は -remote の vi-imitation にする（opts.Env。FR-343、FR-355）。
+	// 中継を挟むときは、中継がこの環境をそのまま中のコマンドに引き継ぐ。
 	po.Command = mux.InPane(m, from, mux.Command{Args: argv, Dir: dir, Env: envMap(opts.Env)})
-	po.KeepOnFailure = true
 	// -remote（と -remote-tab）の client が、このポップアップの下の client にファイルを見せたら、同じ層で閉じる（closeRunPopup。FR-342、FR-355）。
 	s.runPopups.Store(from, m)
-	a, ok := m.(*mux.HerdrApp)
-	if !ok {
+	if !herdrApp {
 		return s.openPopupRetry(m, po)
 	}
 	defer s.runPopups.CompareAndDelete(from, m)

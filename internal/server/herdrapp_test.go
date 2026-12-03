@@ -161,6 +161,13 @@ func startHerdrAppServer(t *testing.T) (protocol.ClientConn, <-chan string) {
 // startHerdrAppServerAt は、startHerdrAppServer と同じく server を起動して繋ぎ、server と、a.txt のあるディレクトリも返す。
 func startHerdrAppServerAt(t *testing.T) (protocol.ClientConn, <-chan string, *Server, string) {
 	t.Helper()
+	return startHerdrAppServerWith(t, nil, screens)
+}
+
+// startHerdrAppServerWith は、startHerdrAppServerAt と同じく server を起動して繋ぐ。client は Hello で機能 features を宣言し、
+// 届いたメッセージを read が返すチャネルの画面で読む。
+func startHerdrAppServerWith(t *testing.T, features []string, read func(protocol.ClientConn) <-chan string) (protocol.ClientConn, <-chan string, *Server, string) {
+	t.Helper()
 	dir := t.TempDir()
 	for name, body := range map[string]string{"a.txt": "one\ntwo\n", "b.txt": "one\nTWO\n"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
@@ -188,11 +195,11 @@ func startHerdrAppServerAt(t *testing.T) (protocol.ClientConn, <-chan string, *S
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	hello := protocol.Hello{Kind: protocol.KindEdit, Width: 200, Height: 10, Pane: "t7", WorkDir: dir, Files: []string{filepath.Join(dir, "a.txt")}}
+	hello := protocol.Hello{Kind: protocol.KindEdit, Width: 200, Height: 10, Pane: "t7", WorkDir: dir, Files: []string{filepath.Join(dir, "a.txt")}, Features: features}
 	if err := c.Send(hello); err != nil {
 		t.Fatal(err)
 	}
-	ch := screens(c)
+	ch := read(c)
 	waitScreenText(t, ch, "a.txt")
 	return c, ch, srv, dir
 }

@@ -117,6 +117,11 @@ type Server struct {
 	// -remote（FR-342）の編集の client がポップアップの下の client にファイルを見せたときに、同じ層の ClosePopup で閉じる（closeRunPopup）。
 	// tmux の層は、自分が開いたポップアップだけを覚えて閉じるので、開いた層そのものを残す。開くたびに置き換え、herdr app では窓のコマンドが終わったら消す。
 	runPopups sync.Map
+	// relays は、herdr app の :terminal.popup の中継の ID（uint64）ごとの、中継が繋ぐのを待つ editor.PopupOptions.Relay（func(func([]byte))）である
+	// （#517。relay.go）。runPopup が窓を開く前に入れ、中継が繋いだか、窓のコマンドが終わったら消す。
+	relays sync.Map
+	// relaySeq は、最後に付けた中継の ID である。
+	relaySeq atomic.Uint64
 	// tracer は、herdr app の調べるための記録の書き手である（herdrpopup.go）。Close の後は書かない。
 	tracer herdrTracer
 	// muxMu は muxClosed を守る。muxOps は、端末多重化ソフトの層の操作（muxEnter から muxLeave まで）の途中のものである。
@@ -545,7 +550,7 @@ func (s *Server) startAccept(ln net.Listener) *acceptor {
 func (s *Server) admit(a *acceptor, conn protocol.ServerConn, pc *progressConn) {
 	defer s.client.recoverPanic()
 	ctx, cancel := helloContext(pc, helloTimeout, a.done)
-	h, err := handshakeKinds(ctx, conn, protocol.KindEdit, protocol.KindWait, protocol.KindPopup, protocol.KindPane)
+	h, err := handshakeKinds(ctx, conn, protocol.KindEdit, protocol.KindWait, protocol.KindPopup, protocol.KindPane, protocol.KindRelay)
 	cancel()
 	switch {
 	case errors.Is(err, errUnsupportedKind):
@@ -561,6 +566,9 @@ func (s *Server) admit(a *acceptor, conn protocol.ServerConn, pc *progressConn) 
 		return
 	case h.Kind == protocol.KindPopup, h.Kind == protocol.KindPane:
 		s.serveComponent(a, conn, h)
+		return
+	case h.Kind == protocol.KindRelay:
+		s.serveRelay(a, conn, h)
 		return
 	}
 	if s.herdrPopups != nil {
@@ -693,6 +701,8 @@ type clientTerm struct {
 	width, height int
 	// terminal は、client が Hello で端末の受け渡し（protocol.FeatureTerminal）を宣言したことを表す。attach の後は変えない。
 	terminal bool
+	// rawInput は、client が Hello で生の入力（protocol.FeatureRawInput。#517）を宣言したことを表す。attach の後は変えない。
+	rawInput bool
 
 	out outbox
 	// ended は、end を 1 回だけ行うためのものである。
@@ -762,6 +772,7 @@ func (t *clientTerm) attach(id editor.ClientID, conn protocol.ServerConn, hello 
 	t.id, t.conn = id, conn
 	t.width, t.height = defaultSize(hello.Width, hello.Height)
 	t.terminal = hello.HasFeature(protocol.FeatureTerminal)
+	t.rawInput = hello.Kind == protocol.KindEdit && hello.HasFeature(protocol.FeatureRawInput)
 	t.out.wake = make(chan struct{}, 1)
 	t.out.stop = make(chan struct{})
 	t.out.done = make(chan struct{})
@@ -915,7 +926,19 @@ func (t *clientTerm) termEvent(ev protocol.Event) editor.TermEvent {
 		// マウスの出来事の位置（FR-184）は、この client の画面の座標のまま渡す。
 		MouseRow: ev.MouseRow,
 		MouseCol: ev.MouseCol,
+		Raw:      ev.Raw,
 		Client:   t.id,
+	}
+}
+
+// RawInputs は、editor.RawInputter である。client が Hello で生の入力（protocol.FeatureRawInput）を宣言したかを返す（#517）。
+func (t *clientTerm) RawInputs() bool { return t.rawInput }
+
+// SetRawInput は、editor.RawInputter である。端末から読んだ入力を解読せずに送るか（on）、解読して送るかを client に頼む（#517）。
+// 送り終えるのを待たない（outbox の doc。端末の受け渡しの頼みと同じ列で、入れた順に送る）。宣言の無い client には頼まない。
+func (t *clientTerm) SetRawInput(on bool) {
+	if t.rawInput {
+		t.control(protocol.InputMode{Raw: on})
 	}
 }
 

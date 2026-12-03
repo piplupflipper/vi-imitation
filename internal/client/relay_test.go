@@ -1,0 +1,203 @@
+package client
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/piplupflipper/vi-imitation/internal/protocol"
+	"github.com/piplupflipper/vi-imitation/internal/term"
+	"github.com/piplupflipper/vi-imitation/internal/term/ptytest"
+)
+
+// rawFakeTerm は、生の入力（RawInputter）を扱える偽の端末である。
+type rawFakeTerm struct {
+	*fakeTerm
+	modes chan bool
+}
+
+func (r *rawFakeTerm) SetRawInput(on bool) { r.modes <- on }
+
+// 生の入力を扱える端末の client は、Hello で protocol.FeatureRawInput を宣言し、server の InputMode を端末の SetRawInput に渡す。
+// 端末が送った生の入力（term.Event.Raw）は、protocol.Event.Raw でそのまま server へ送る（#517）。
+//
+// req: FR-356
+func TestRunRawInput(t *testing.T) {
+	tm := &rawFakeTerm{fakeTerm: newFakeTerm(), modes: make(chan bool, 4)}
+	c, s := protocol.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- Run(tm, c, nil) }()
+	first, err := s.Recv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, ok := first.(protocol.Hello); !ok || !h.HasFeature(protocol.FeatureRawInput) {
+		t.Fatalf("Hello = %+v, want 生の入力の宣言", first)
+	}
+	for _, on := range []bool{true, false} {
+		if err := s.Send(protocol.InputMode{Raw: on}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case got := <-tm.modes:
+			if got != on {
+				t.Errorf("SetRawInput(%v), want %v", got, on)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("SetRawInput が呼ばれない")
+		}
+	}
+	tm.in <- term.Event{Raw: "\x1b[A\x03"}
+	if ev, err := s.Recv(); err != nil || ev != (protocol.Event{Raw: "\x1b[A\x03"}) {
+		t.Fatalf("event = %+v, %v; want 生の入力", ev, err)
+	}
+	_ = s.Send(protocol.Exit{})
+	_ = s.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run が戻らない")
+	}
+}
+
+// relayRun は、RunRelay を別の goroutine で動かした結果である。
+type relayRun struct {
+	code int
+	err  error
+}
+
+// startRelay は、偽の窓の端末（pty）の上で、argv を中継として動かし始める。server の側の接続と、窓の端末の master、出力を返す。
+func startRelay(t *testing.T, argv []string) (protocol.ServerConn, *os.File, *ptytest.Capture, <-chan relayRun) {
+	t.Helper()
+	master, tty := ptytest.Open(t, 80, 24)
+	cc, sc := protocol.Pipe()
+	t.Cleanup(func() { _ = sc.Close() })
+	out := ptytest.StartCapture(master)
+	done := make(chan relayRun, 1)
+	go func() {
+		code, err := RunRelay(RelayOptions{In: tty, Out: tty, Conn: cc, View: 42, Argv: argv})
+		done <- relayRun{code: code, err: err}
+	}()
+	return sc, master, out, done
+}
+
+// waitRelay は、中継が終わるのを待って結果を返す。
+func waitRelay(t *testing.T, done <-chan relayRun) relayRun {
+	t.Helper()
+	select {
+	case r := <-done:
+		return r
+	case <-time.After(10 * time.Second):
+		t.Fatal("中継が終わらない")
+		return relayRun{}
+	}
+}
+
+// 中継は、server に Hello（protocol.KindRelay、中継の ID、窓の端末の大きさ）で繋ぎ、自分の pty で動かすコマンドに、
+// server から届いた生の入力（protocol.RelayInput）と、窓の端末から読んだ入力の両方を書く。<Esc>、<C-c>、矢印はそのまま届く。
+// 貼り付けの括弧の印は、中のコマンドが ESC [ ? 2004 h で求めている間だけ届き、求めていない間は外して中身だけを書く（PR #518 のレビューの推奨 1）。
+// 窓の端末の大きさが変わったら（SIGWINCH）、pty の大きさを合わせる。
+// コマンドが 0 でない終了コードで終わったら、終了コードと閉じ方を出し、どちらかの経路のキーを 1 つ受けてから、同じ終了コードで終わる。
+//
+// req: FR-356
+func TestRunRelay(t *testing.T) {
+	dir := t.TempDir()
+	outFile, out2File := filepath.Join(dir, "out"), filepath.Join(dir, "out2")
+	input := "a\x1b\x03\x1b[A\x1b[200~p\nq\x1b[201~"
+	stripped := "a\x1b\x03\x1b[Ap\nq"
+	window := "w\x1b[B"
+	bracketed := "\x1b[200~xy\x1b[201~"
+	script := "stty raw -echo; echo ready; head -c " + strconv.Itoa(len(stripped)+len(window)) + " > " + outFile +
+		"; printf '\\033[?2004h'; echo ready2; head -c " + strconv.Itoa(len(bracketed)) + " > " + out2File +
+		"; echo; echo size=$(stty size); exit 3"
+	sc, master, out, done := startRelay(t, []string{"/bin/sh", "-c", script})
+
+	m, rerr := sc.Recv()
+	if rerr != nil {
+		t.Fatalf("Hello を受けられない: %v", rerr)
+	}
+	if h, ok := m.(protocol.Hello); !ok || h.Kind != protocol.KindRelay || h.View != 42 || h.Width != 80 || h.Height != 24 {
+		t.Fatalf("Hello = %+v, want 中継の ID 42 と 80 列 24 行", m)
+	}
+	out.WaitForString(t, "ready")
+
+	// 窓の端末の大きさを変える。この端末を制御端末にしたプロセスはいないので、SIGWINCH は自分で送る。
+	ptytest.SetSize(t, master, 100, 30)
+	if err := syscall.Kill(os.Getpid(), syscall.SIGWINCH); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+
+	if err := sc.Send(protocol.RelayInput{Data: []byte(input)}); err != nil {
+		t.Fatal(err)
+	}
+	// server の経路の入力を書き終えてから、窓の端末の入力を書く（届く順をそろえる）。
+	time.Sleep(200 * time.Millisecond)
+	if _, err := master.WriteString(window); err != nil {
+		t.Fatal(err)
+	}
+	out.WaitForString(t, "ready2")
+	b, err := os.ReadFile(outFile)
+	if err != nil || string(b) != stripped+window {
+		t.Errorf("コマンドが読んだ入力 = %q, %v; want %q", b, err, stripped+window)
+	}
+	// 中のコマンドが貼り付けの括弧を求めた後は、括弧の印もそのまま届く。
+	if err = sc.Send(protocol.RelayInput{Data: []byte(bracketed)}); err != nil {
+		t.Fatal(err)
+	}
+	out.WaitForString(t, "size=30 100")
+	if b, err = os.ReadFile(out2File); err != nil || string(b) != bracketed {
+		t.Errorf("括弧を求めた後にコマンドが読んだ入力 = %q, %v; want %q", b, err, bracketed)
+	}
+	out.WaitForString(t, "シェルが 3 を返しました")
+	select {
+	case r := <-done:
+		t.Fatalf("キーを待たずに終わった: %+v", r)
+	case <-time.After(200 * time.Millisecond):
+	}
+	// 閉じ方を出した後の server の経路のキーで終わる。
+	if err := sc.Send(protocol.RelayInput{Data: []byte("x")}); err != nil {
+		t.Fatal(err)
+	}
+	if r := waitRelay(t, done); r.err != nil || r.code != 3 {
+		t.Errorf("RunRelay = %d, %v; want 3", r.code, r.err)
+	}
+}
+
+// 中継は、コマンドが 0 で終わったら、キーを待たずに 0 で終わる。窓の端末のキーで閉じ方に答えられ、server に繋いでいなくても動く。
+// シグナルで終わったコマンドは、sh と同じく 128 + シグナルの番号を返す。
+//
+// req: FR-356
+func TestRunRelayExit(t *testing.T) {
+	_, _, out, done := startRelay(t, []string{"/bin/sh", "-c", "echo hello"})
+	out.WaitForString(t, "hello")
+	if r := waitRelay(t, done); r.err != nil || r.code != 0 {
+		t.Errorf("RunRelay = %d, %v; want 0", r.code, r.err)
+	}
+	if strings.Contains(out.String(), "シェルが") {
+		t.Errorf("0 で終わったのに閉じ方を出した: %q", out.String())
+	}
+
+	// server に繋がず、窓の端末のキーで閉じる。
+	master, tty := ptytest.Open(t, 80, 24)
+	cap2 := ptytest.StartCapture(master)
+	done2 := make(chan relayRun, 1)
+	go func() {
+		code, err := RunRelay(RelayOptions{In: tty, Out: tty, Argv: []string{"/bin/sh", "-c", "kill -TERM $$"}})
+		done2 <- relayRun{code: code, err: err}
+	}()
+	cap2.WaitForString(t, "シェルが 143 を返しました")
+	if _, err := master.WriteString("q"); err != nil {
+		t.Fatal(err)
+	}
+	if r := waitRelay(t, done2); r.err != nil || r.code != 128+int(syscall.SIGTERM) {
+		t.Errorf("RunRelay = %d, %v; want %d", r.code, r.err, 128+int(syscall.SIGTERM))
+	}
+}

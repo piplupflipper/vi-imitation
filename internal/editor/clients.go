@@ -163,6 +163,9 @@ type clientView struct {
 	popupHold uint64
 	// popupHoldEnded は、窓のコマンドが終わった :terminal.popup の印のうち、最も新しいものである（startPopupHold が終わった後に始めない）。
 	popupHoldEnded uint64
+	// popupRelay は、この client で打った :terminal.popup の窓（herdr app）の中継が繋いでいる間の、中継へ生の入力を送る先である（#517）。
+	// nil なら繋いでいない。イベントループが置き、入力を読む goroutine（forwardInput）が読む。
+	popupRelay atomic.Pointer[popupRelay]
 	// inputClosed は、端末の入力が閉じたことを表す。残ったキーを処理し終えたら、reapClients が外す。
 	inputClosed bool
 	// detached は、Editor から外したことを表す。
@@ -668,6 +671,16 @@ func (e *Editor) forwardInput(c *clientView, term Terminal, comp *component) {
 			case e.termCh <- termResult{c: c, r: *ev.Terminal}:
 			case <-e.stop:
 				return
+			}
+			continue
+		}
+		if ev.Raw != "" {
+			// 生の入力は、:terminal.popup の中継（herdr app。#517）へ、イベントループを通さずにそのまま届ける。
+			// 中継が繋いでいなければ（窓のコマンドが終わった直後に届いた分）捨てる。
+			if comp == nil {
+				if r := c.popupRelay.Load(); r != nil {
+					r.send([]byte(ev.Raw))
+				}
 			}
 			continue
 		}

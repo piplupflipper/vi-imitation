@@ -33,6 +33,10 @@ const (
 	methodTerminalRelease  = "terminal/release"  // server → client。TerminalRelease
 	methodTerminalDone     = "terminal/done"     // client → server。TerminalDone
 	methodTerminalReleased = "terminal/released" // client → server。TerminalReleased
+
+	// herdr app の :terminal.popup の中継（#517。FR-356）。
+	methodInputMode  = "input/mode"  // server → client。InputMode
+	methodRelayInput = "relay/input" // server → 中継。RelayInput
 )
 
 // maxSocketMessageSize は、ソケットから受ける 1 件のメッセージの本文の上限である（拡張機能との接続と同じ）。
@@ -190,6 +194,10 @@ func (ss *serverSocket) Send(m ServerMessage) error {
 		return ss.s.send(methodTerminalReclaim, wireID(m))
 	case TerminalRelease:
 		return ss.s.send(methodTerminalRelease, wireID(m))
+	case InputMode:
+		return ss.s.send(methodInputMode, wireInputMode(m))
+	case RelayInput:
+		return ss.s.send(methodRelayInput, wireRelayInput(m))
 	}
 	return fmt.Errorf("protocol: unknown server message %T", m)
 }
@@ -332,6 +340,18 @@ func (cs *clientSocket) Recv() (ServerMessage, error) {
 				return nil, err
 			}
 			return TerminalRelease(d), nil
+		case methodInputMode:
+			var d wireInputMode
+			if err := decodeParams(m, &d); err != nil {
+				return nil, err
+			}
+			return InputMode(d), nil
+		case methodRelayInput:
+			var d wireRelayInput
+			if err := decodeParams(m, &d); err != nil {
+				return nil, err
+			}
+			return RelayInput(d), nil
 		}
 		// 知らないメソッドの通知は読み飛ばす（serverSocket.Recv と同じ）。
 	}
@@ -471,6 +491,15 @@ type wireExit struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+type wireInputMode struct {
+	Raw bool `json:"raw,omitempty"`
+}
+
+// wireRelayInput は、ソケットの上の RelayInput である。Data は JSON の []byte と同じく base64 の文字列にする。
+type wireRelayInput struct {
+	Data []byte `json:"data"`
+}
+
 type wireKey struct {
 	Code editcmd.Code `json:"code"`
 	Rune rune         `json:"rune,omitempty"`
@@ -486,13 +515,16 @@ type wireEvent struct {
 	// MouseRow と MouseCol は、マウスの出来事のキーの位置である（FR-184）。版の古い server は読み飛ばす。
 	MouseRow int `json:"mouseRow,omitempty"`
 	MouseCol int `json:"mouseCol,omitempty"`
+	// Raw は、生の入力のバイト列である（#517）。JSON の []byte と同じく base64 の文字列にする。版の古い server は読み飛ばす
+	// （古い server は InputMode を送らないので、client が生の入力を送ることは無い）。
+	Raw []byte `json:"raw,omitempty"`
 }
 
 func toWireEvent(ev Event) wireEvent {
 	return wireEvent{
 		Key:   wireKey{Code: ev.Key.Code, Rune: ev.Key.Rune, Mod: ev.Key.Mod},
 		Paste: ev.Paste, Resize: ev.Resize, Width: ev.Width, Height: ev.Height,
-		MouseRow: ev.MouseRow, MouseCol: ev.MouseCol,
+		MouseRow: ev.MouseRow, MouseCol: ev.MouseCol, Raw: []byte(ev.Raw),
 	}
 }
 
@@ -500,6 +532,6 @@ func (w wireEvent) event() Event {
 	return Event{
 		Key:   editcmd.Key{Code: w.Key.Code, Rune: w.Key.Rune, Mod: w.Key.Mod},
 		Paste: w.Paste, Resize: w.Resize, Width: w.Width, Height: w.Height,
-		MouseRow: max(w.MouseRow, 0), MouseCol: max(w.MouseCol, 0),
+		MouseRow: max(w.MouseRow, 0), MouseCol: max(w.MouseCol, 0), Raw: string(w.Raw),
 	}
 }
