@@ -527,15 +527,17 @@ func (r *renderer) frontMatter(n *sitter.Node) {
 //
 // 長い段落: ノードのテキストのうち、描く範囲の上と下に inlineSlack 行を足した行（[clipFrom, clipTo)）の外は解析しない。
 // 空行を挟まない 1 万行の段落は 1 つの inline ノードになり、描くたびに全体（約 700 KB）を解析し直すと、1 回の編集に約 0.8 秒かかった（#535）。
-// 切った行をまたぐ強調やコードは、切った端で組を失うので、端の近くでは素のまま見えるか、組を取り違えることがある。
-// 端は、窓に見えている行から、描く範囲の余裕（rangeOf）の半分と inlineSlack を足した行より遠い。範囲に収まるノードは切らない。
+// 範囲に収まるノードは切らない。コードの範囲の途中では切らない（cutLines）。
+// 切った行をまたぐ強調とリンクは、切った端で組を失い、端の近くで記号が見えることがある。
+// 端は、窓に見えている行から、描く範囲の余裕（viewOf）の半分と inlineSlack を足した行より遠い。
 //
 // req: FR-364, FR-378, FR-379
 func (r *renderer) inline(n *sitter.Node) {
 	if !r.cfg.code && !r.cfg.emphasis && !r.cfg.link {
 		return
 	}
-	text, segs := inlineText(n, r.d.src, r.clipFrom, r.clipTo, r.textBuf[:0], r.segBuf[:0])
+	lo, hi := r.cutLines(int(n.StartByte()), int(n.EndByte()))
+	text, segs := inlineText(n, r.d.src, lo, hi, r.textBuf[:0], r.segBuf[:0])
 	r.textBuf, r.segBuf = text, segs
 	if len(segs) == 0 {
 		return
@@ -588,6 +590,44 @@ func (r *renderer) inline(n *sitter.Node) {
 		}
 		r.inlineDeco(segs, s.start, s.end, c)
 	}
+}
+
+// cutLines は、全文の [start, end) のインラインのノードを解析するときに使う全文の範囲 [lo, hi) を返す（inline の「長い段落」）。
+// ノードが [clipFrom, clipTo) に収まれば、切らない（全文の全体を返す）。
+// 収まらなければ、[clipFrom, clipTo) から始め、端がコードの範囲（codeSpans）の中に落ちるなら、その範囲を含む行まで広げる。
+// コードの範囲を切ると、切った後ろの閉じの ` が開きになり、その後ろのコードの組が段落の終わりまでずれるためである。
+func (r *renderer) cutLines(start, end int) (lo, hi int) {
+	lo, hi = r.clipFrom, r.clipTo
+	if start >= lo && end <= hi {
+		return 0, len(r.d.src)
+	}
+	spans := codeSpans(r.d.src[start:end], start)
+	// inside は、位置 at を中に含む（端を除く）コードの範囲を返す。
+	inside := func(at int) (byteRange, bool) {
+		i, _ := slices.BinarySearchFunc(spans, at, func(s byteRange, at int) int { return s.end - 1 - at })
+		if i < len(spans) && spans[i].start < at && at < spans[i].end {
+			return spans[i], true
+		}
+		return byteRange{}, false
+	}
+	for {
+		s, ok := inside(lo)
+		if !ok {
+			break
+		}
+		lo = r.d.lineStarts[r.point(s.start).Row]
+	}
+	for {
+		s, ok := inside(hi)
+		if !ok {
+			break
+		}
+		hi = len(r.d.src)
+		if row := int(r.point(s.end-1).Row) + 1; row < r.d.lineCount() {
+			hi = r.d.lineStarts[row]
+		}
+	}
+	return lo, hi
 }
 
 // inlineMarks は、インラインのテキスト text の範囲 spans から、隠す範囲とリンクのアイコン（どれも text の中の位置）を作り、

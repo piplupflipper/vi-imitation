@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strings"
@@ -276,9 +277,54 @@ func TestLinkIcon(t *testing.T) {
 	}
 }
 
+// TestCodeSpans は、長い段落を切る行を選ぶためのコードの範囲の見つけ方が、インライン用の文法のコードの範囲と同じになることを確かめる。
+func TestCodeSpans(t *testing.T) {
+	r := newTestRenderer(t, defaultConfig())
+	texts := []string{
+		"a `b` c",
+		"a ``b`c`` d `e`",
+		"閉じない `a と ``b`` と `c`",
+		"エスケープ \\`a` と `b`",
+		"二重のエスケープ \\\\`a` と `b`",
+		"エスケープした 2 つ \\``a`` と `b`",
+		"行を\nまたぐ `コード\nの範囲` と `x`",
+		"中の \\ は文字 `a\\` と `b`",
+		"```",
+		"``a`",
+		"`a``",
+		"x ```a`` b` c",
+		"x ```a`` b``` c `d`",
+		"`a`` b `c` d``",
+		"エスケープでない \\a `b`",
+	}
+	// 決めの漏れを探すために、`、\、*、_、<、>、改行、文字を並べた文字列を足す（種は固定）。
+	// リンクの [ と ] は入れない。[ と ] の中の ` は、文法がリンクの読みを優先して、この決めと違うことがある（codeSpans の doc）。
+	rng := rand.New(rand.NewPCG(535, 1))
+	alphabet := []string{"`", "`", "``", "\\", "*", "_", "<", ">", "\n", "a", "あ", " "}
+	for range 3000 {
+		var b strings.Builder
+		for range rng.IntN(24) {
+			b.WriteString(alphabet[rng.IntN(len(alphabet))])
+		}
+		texts = append(texts, b.String())
+	}
+	for _, text := range texts {
+		var want []byteRange
+		for _, s := range r.inl.parse([]byte(text)) {
+			if s.kind == inlineCode {
+				want = append(want, byteRange{s.start, s.end})
+			}
+		}
+		if got := codeSpans([]byte(text), 0); !slices.Equal(got, want) {
+			t.Errorf("codeSpans(%q) = %v, want %v（インライン用の文法）", text, got, want)
+		}
+	}
+}
+
 // TestRenderLongParagraph は、空行を挟まない長い段落（1 つの inline ノード）を、描く範囲の周りの行だけでインラインの解析をして描くことを確かめる（#535）。
 // 描く範囲の行の色、隠す範囲、アイコンは、段落の全体を解析したもの（範囲を文書の全体にした描画）と同じで、
 // 色は描く範囲の上と下の inlineSlack 行より外に付けない。段落の全体を解析すると、色が段落の全体に付いて落ちる。
+// 解析に使う行の端をまたぐコードの範囲があっても、その途中では切らない。切ると描く範囲のコードの組がずれて落ちる。
 //
 // req: FR-360, FR-364, FR-378
 func TestRenderLongParagraph(t *testing.T) {
@@ -288,7 +334,15 @@ func TestRenderLongParagraph(t *testing.T) {
 		if i > 0 {
 			b.WriteString("\n")
 		}
-		fmt.Fprintf(&b, "[issue %d](https://example.com/%d) の説明 **強調%d** と `c%d`", i, i, i, i)
+		switch i {
+		case 1400 - inlineSlack - 1:
+			// 解析に使う行の始まりをまたぐコードの範囲。切ると、後ろのコードの組が段落の終わりまでずれる（cutLines）。
+			b.WriteString("行をまたぐ `コードが")
+		case 1400 - inlineSlack:
+			b.WriteString("続く` の後ろ")
+		default:
+			fmt.Fprintf(&b, "[issue %d](https://example.com/%d) の説明 **強調%d** と `c%d`", i, i, i, i)
+		}
 	}
 	text := b.String()
 	d := newTestDocument(t, text)
@@ -325,7 +379,8 @@ func TestRenderLongParagraph(t *testing.T) {
 		t.Errorf("描く範囲の描画が、段落の全体を解析したものと違う（色 %d/%d、アイコン %d/%d、隠す範囲 %d/%d）", len(gd), len(wd), len(gv), len(wv), len(gc), len(wc))
 	}
 	for _, x := range got.decs {
-		if l := x.Range.Start.Line; l < v.from-inlineSlack || l >= v.to+inlineSlack {
+		// 上の端は、またいだコードの範囲の始まりの行まで広がる。
+		if l := x.Range.Start.Line; l < v.from-inlineSlack-1 || l >= v.to+inlineSlack {
 			t.Fatalf("描く範囲から inlineSlack 行より外の %d 行目に色を付けた", l)
 		}
 	}

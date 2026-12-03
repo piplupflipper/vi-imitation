@@ -1,6 +1,8 @@
 package main
 
 import (
+	"slices"
+
 	sitter "github.com/tree-sitter/go-tree-sitter"
 )
 
@@ -210,6 +212,74 @@ func collectInline(n *sitter.Node, parent string, text []byte, out *[]inlineSpan
 	for i := range n.ChildCount() {
 		collectInline(n.Child(i), kind, text, out)
 	}
+}
+
+// codeSpans は、text の中のコードの範囲を、インライン用の文法（tree-sitter-markdown の inline の scanner.c の parse_leaf_delimiter）と
+// 同じ決めで探し、前から順に返す。範囲は text の中のバイト位置に base を足したものである。
+// インライン用の文法で解析せずに、長い段落を切ってよい行を選ぶのに使う（renderer.cutLines）。
+//
+//   - コードの範囲の外の \ と ASCII の記号の 2 文字は、エスケープとして読み飛ばす
+//   - 長さ L の ` の並びは、後ろのどこかに長さがちょうど L の並びがあるときだけ開きになる。無ければ並びの全体を文字として読み飛ばす
+//   - 開いた後は、長さが L 以上の最初の並びの終わりで閉じる（文法は並びの末尾の L 文字を閉じとして読む）
+//
+// リンクの [ と ] の中の ` は、文法がリンクの読みを優先して、この決めと違うことがある（2026-12-04 に、` と \ と [ と ] を並べた
+// 3000 個の文字列で比べて 2 個が違った。[ と ] を除くと違わない。TestCodeSpans）。違うと、切る行がコードの範囲の途中に落ちうる。
+// 強調とリンクは、切っても組を失うのは端の近くだけだが、コードの範囲は開きの先読みが段落の終わりまで届くので、切ると後ろのコードの組がずれる。
+func codeSpans(text []byte, base int) []byteRange {
+	// runs は ` の並び（前後が ` でないもの）の始まりと長さ、byLen は長さごとの並びの始まりの位置（昇順）である。
+	type run struct{ pos, n int }
+	var runs []run
+	byLen := map[int][]int{}
+	for i := 0; i < len(text); {
+		if text[i] != '`' {
+			i++
+			continue
+		}
+		j := i
+		for j < len(text) && text[j] == '`' {
+			j++
+		}
+		runs = append(runs, run{i, j - i})
+		byLen[j-i] = append(byLen[j-i], i)
+		i = j
+	}
+	var out []byteRange
+	k := 0 // runs の中で、i より後ろで始まる最初の並びを探す位置
+	for i := 0; i < len(text); {
+		switch {
+		case text[i] == '\\' && i+1 < len(text) && isASCIIPunct(text[i+1]):
+			i += 2
+			continue
+		case text[i] != '`':
+			i++
+			continue
+		}
+		end := i
+		for end < len(text) && text[end] == '`' {
+			end++
+		}
+		l := end - i
+		same := byLen[l]
+		if m, _ := slices.BinarySearch(same, end); m == len(same) {
+			i = end
+			continue
+		}
+		for k < len(runs) && runs[k].pos < end {
+			k++
+		}
+		for runs[k].n < l {
+			k++
+		}
+		closeEnd := runs[k].pos + runs[k].n
+		out = append(out, byteRange{base + i, base + closeEnd})
+		i = closeEnd
+	}
+	return out
+}
+
+// isASCIIPunct は、c が ASCII の記号（CommonMark のエスケープできる文字）かを返す。
+func isASCIIPunct(c byte) bool {
+	return c >= '!' && c <= '/' || c >= ':' && c <= '@' || c >= '[' && c <= '`' || c >= '{' && c <= '~'
 }
 
 // segment は、インラインのテキストを作るために切り出した、全文の 1 つの区間である。
