@@ -18,10 +18,12 @@ import (
 //   - キーを 1 つ解釈し終えたとき（feed）に、そのキーのモーションか編集のコマンド（x、オペレーター、r、~、.、p、J、u など）が置いた
 //     カーソルが隠した文字の上にあれば、動いた向き（動かなければ後ろ。検索のモーションの後はどちらへ動いても後ろ）の同じ行の最初の見える文字へ移し、
 //     無ければ逆の向きの最初の見える文字へ移す（avoidConceal）。編集の後に残すと、次の x や . が見えない文字を書き換える（PR #526 の再レビューの
-//     必須 1。Neovim 0.12.5 は残す）。インサートモードを抜けた位置と、拡張機能が範囲を後から送った位置で隠した文字の上にあるカーソルは
-//     動かさない。次のコマンドはその実際の位置に働く（a はその文字の後ろ、i は前、x はその文字。Neovim 0.12.5 と同じ）。
+//     必須 1。Neovim 0.12.5 は残す）。インサートモードを抜けた位置で隠した文字の上にあるカーソルは動かさない。次のコマンドはその
+//     実際の位置に働く（a はその文字の後ろ、i は前、x はその文字。Neovim 0.12.5 と同じ）。
 //     画面のカーソルは後ろの見える文字のセル（無ければ行末）に描くので、キーの前に見える文字へ移すと、描いた位置と編集される位置がずれる
 //     （PR #526 のレビューの必須 1。行末の **bold** の後の <Esc> と a が、強調の内側に入った）
+//   - 拡張機能が範囲を後から送ったとき（ConcealChanged）は、カーソルが隠した文字の上にあれば、上と同じ規則で見える文字へ移す（FR-374）。
+//     ただし、インサートモードを抜けてから、次にカーソルが動くかコマンドが働くまでの間に届いた一覧では移さない（上の <Esc> の後の a のため）
 //   - h、l、w、W、e、E、b、B は、回数の 1 回ずつ、着地点が隠した文字なら同じ動作を繰り返す（concealMotion）。オーナーの nvim の
 //     markdown/motions.lua と同じ形で、[hoge](fuga/piyo.html) の [ と ](fuga/piyo.html) を隠した行で、w が hoge に 1 回だけ止まる
 //   - オペレーターの後の移動（dw、cw など）は、隠した文字も本文の文字として数える（オーナーの motions.lua が operator-pending を
@@ -122,6 +124,47 @@ func (s *State) avoidConceal(forward, keepWant bool) {
 	s.followCursor()
 	if !keepWant && s.want != target.WantEOL {
 		s.updateWant()
+	}
+}
+
+// ConcealChanged は、拡張機能の隠した範囲の一覧が届いたとき（internal/editor の conceal/set）に呼ぶ。
+// ノーマルモードとビジュアルモードで、カーソルが隠した文字の上にあれば、モーションの着地点と同じ規則（avoidConceal）で見える文字へ移す。
+// カーソルは動いていないので、動かなかったときと同じく後ろ（無ければ前）の見える文字へ移し、望みの列は保つ。
+// 移した先は、画面がもう描いていたカーソルの文字なので、次のキーは描いた文字に働く。
+// 一覧の届く前にモーションが着いた行（開いてすぐの 1 行目、:N、G、<C-d>、検索で移った先）や、u で戻した行で、
+// 隠した文字の上に残ったカーソルが、見えない文字を書き換えないためである（#532。PR #531 のレビューで見つかった）。
+//
+// ただし、インサートモードを抜けてから、次にカーソルが動くかコマンドが働くまでの間（concealHold）は動かさない。
+// 行末で **bold** を打って <Esc> を押し、a で続きを打つと、強調の後ろに入る（Neovim 0.12.5 と同じ。PR #526 のレビューの必須 1）。
+// 直前のキーの検索のモーションが置いたカーソルを移したときは、検索のモーションの後に移したときと同じく、移す前の位置を記録する
+// （searchCursor。N が同じ一致に戻って進まなくならないため）。
+//
+// req: FR-374
+func (s *State) ConcealChanged() {
+	if s.concealHold {
+		return
+	}
+	ahead := s.concealAhead
+	l := s.searchLanded
+	s.concealAhead = l != nil && l.from == s.cursor && l.version == s.buf.Version()
+	s.avoidConceal(true, true)
+	s.concealAhead = ahead
+}
+
+// concealNote は、feed がキーを 1 個解釈した後に、一覧が後から届いたときの扱い（ConcealChanged）のための記録を付ける。
+// before、version、mode は、キーを解釈する前のカーソルとバージョン番号とモードである。
+// インサートモードで解釈したキーがインサートモードを抜けたら concealHold を立て、それ以外のキーで、カーソルが動いたか、
+// バッファが変わったか、キーの列の途中でなくなった（コマンドが働き終えた）なら降ろす。回数、レジスターの名前、オペレーターの途中のキーでは降ろさない。
+func (s *State) concealNote(before buffer.Position, version uint64, mode Mode) {
+	switch {
+	case mode == ModeInsert:
+		s.concealHold = s.mode != ModeInsert
+	case s.concealHold && (s.cursor != before || s.buf.Version() != version || !s.parser.Pending()):
+		s.concealHold = false
+	}
+	s.searchLanded = nil
+	if s.concealAhead {
+		s.searchLanded = &concealShift{from: s.cursor, to: s.cursor, version: s.buf.Version()}
 	}
 }
 

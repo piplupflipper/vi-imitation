@@ -91,6 +91,59 @@ func TestConcealAfterEditEditor(t *testing.T) {
 	}
 }
 
+// 一覧がカーソルを置いた後に届いたとき、カーソルが隠した文字の上にあれば、見える文字へ移す。次の x は画面に描いたカーソルの文字に働く
+// （#532。PR #531 のレビューの、行頭がリンクの行での x と、dd と u の後の x）。
+// インサートモードを抜けた直後に届いた一覧では動かさず、a は強調の後ろに入る（PR #526 のレビューの必須 1 の再現）。
+//
+// req: FR-374
+func TestConcealArrivesLaterEditor(t *testing.T) {
+	h := start(t, Config{})
+	h.keys("i[doc](url) z<CR>**bold** y<Esc>gg0")
+	h.settle()
+	h.setConceal(concealRange(0, 0, 1), concealRange(0, 4, 10), concealRange(1, 0, 2), concealRange(1, 6, 8))
+	if got := h.cursor(); got != (buffer.Position{Line: 0, Byte: 1}) {
+		t.Errorf("一覧が届いた後のカーソル = %+v, want 0,1（d）", got)
+	}
+	h.term.mu.Lock()
+	c := h.term.last.Cursor
+	h.term.mu.Unlock()
+	if c.Col != 0 {
+		t.Errorf("画面のカーソルの列 = %d, want 0", c.Col)
+	}
+	h.keys("x")
+	h.settle()
+	h.e.do(func() {
+		if got := h.e.cur.buf.Line(0); got != "[oc](url) z" {
+			t.Errorf("x = %q, want %q（隠した [ を消さない）", got, "[oc](url) z")
+		}
+	})
+	// dd で 2 行目の範囲は消えず（1 行目へずれる）、u で戻した行には範囲が無い。拡張機能が送り直した一覧で移す。
+	h.keys("jddu")
+	h.settle()
+	if got := h.cursor(); got != (buffer.Position{Line: 1, Byte: 0}) {
+		t.Fatalf("dd u の後のカーソル = %+v, want 1,0", got)
+	}
+	h.setConceal(concealRange(0, 0, 1), concealRange(0, 3, 9), concealRange(1, 0, 2), concealRange(1, 6, 8))
+	if got := h.cursor(); got != (buffer.Position{Line: 1, Byte: 2}) {
+		t.Errorf("送り直した一覧が届いた後のカーソル = %+v, want 1,2（b）", got)
+	}
+	// インサートモードを抜けた位置（隠れる閉じの *）は、その後に届いた一覧では動かさない。
+	h.setConceal()
+	h.keys("A **c**<Esc>")
+	h.settle()
+	h.setConceal(concealRange(1, 0, 2), concealRange(1, 6, 8), concealRange(1, 11, 13), concealRange(1, 14, 16))
+	if got := h.cursor(); got != (buffer.Position{Line: 1, Byte: 15}) {
+		t.Errorf("<Esc> の後に届いた一覧でのカーソル = %+v, want 1,15（動かさない）", got)
+	}
+	h.keys("aX<Esc>")
+	h.settle()
+	h.e.do(func() {
+		if got := h.e.cur.buf.Line(1); got != "**bold** y **c**X" {
+			t.Errorf("aX = %q, want %q", got, "**bold** y **c**X")
+		}
+	})
+}
+
 // conceal/set は diagnostic/set と同じく、古い版の一覧を今の版へずらし、新しい版の一覧を捨てる。拡張機能が異常で終わったら消える。
 // 隠すのは client の画面のバッファの表示領域だけで、ポップアップとプレビューの並べ方と、その中の State の問い合わせには渡さない。
 //

@@ -339,3 +339,138 @@ func TestConcealLeftOnHidden(t *testing.T) {
 		t.Errorf("k j = %v, want 1:12（望みの列を保つ）", got)
 	}
 }
+
+// lateConceal は、on が true になるまで何も隠さない linkConceal である。拡張機能の一覧が後から届く場面を作る。
+type lateConceal struct{ on *bool }
+
+func (c lateConceal) Active() bool { return *c.on }
+
+func (c lateConceal) Hidden(n int, line string, b int) bool {
+	return *c.on && linkConceal{}.Hidden(n, line, b)
+}
+
+// setupLateConceal は、setup と同じ State に、まだ何も隠さない lateConceal を差し込む。返す関数は、一覧が届いたことにする
+// （隠し始めて ConcealChanged を呼ぶ）。
+func setupLateConceal(t *testing.T, text string) (*State, func()) {
+	t.Helper()
+	s := setup(t, text)
+	on := new(bool)
+	s.Conceal = lateConceal{on: on}
+	return s, func() {
+		*on = true
+		s.ConcealChanged()
+	}
+}
+
+// 一覧が後から届いたとき、カーソルが隠した文字の上にあれば、後ろの見える文字（無ければ前）へ移し、次のキーは画面に描いたカーソルの文字に働く
+// （#532。PR #531 のレビューで、開いてすぐの x、:9998 の後の x、dd と u の後の x が、隠した [ や * を消した）。
+// 望みの列は保つ。
+//
+// req: FR-374
+func TestConcealArrivesLater(t *testing.T) {
+	tests := []struct {
+		name  string
+		text  string
+		keys  string // 一覧が届く前のキー
+		after string // 一覧が届いた後のキー
+		want  string
+		wantB int // 一覧が届いた直後のカーソルのバイト
+	}{
+		{"開いてすぐ", "[doc](url) z\nnext", "gg0", "x", "[oc](url) z", 1},
+		{":N で行頭がリンクの行へ", "a\nb\n[doc](url) z", ":3<CR>", "x", "[oc](url) z", 1},
+		{"G", "a\n[doc](url) z", "G", "x", "[oc](url) z", 1},
+		{"dd と u の後", "**強調**の行\nnext", "ggddu", "x", "**調**の行", 2},
+		{"行末の隠した *（後ろに見える文字が無ければ前へ）", "text **bold**", "$", "x", "text **bol**", 10},
+		{"見える文字の上なら移さない", "x [doc](url) z", "0", "x", " [doc](url) z", 0},
+	}
+	for _, tt := range tests {
+		s, arrive := setupLateConceal(t, tt.text)
+		feedKeys(s, tt.keys)
+		arrive()
+		if got := s.Cursor().Byte; got != tt.wantB {
+			t.Errorf("%s: 一覧が届いた後のカーソル = %d, want %d", tt.name, got, tt.wantB)
+		}
+		feedKeys(s, tt.after)
+		if got := s.buf.Line(s.Cursor().Line); got != tt.want {
+			t.Errorf("%s: %s = %q, want %q", tt.name, tt.after, got, tt.want)
+		}
+	}
+
+	// j で一覧の届いていない行へ移った後は、移しても望みの列を保つ。
+	s, arrive := setupLateConceal(t, "abcdef\n[doc](url) z\nabcdefghijklmn")
+	feedKeys(s, "gg0llllj")
+	if got := s.Cursor(); got != pos(1, 4) {
+		t.Fatalf("j = %v, want 1:4（まだ隠していない ]）", got)
+	}
+	arrive()
+	if got := s.Cursor(); got != pos(1, 10) {
+		t.Errorf("j の後に届く = %v, want 1:10（隠した ](url) の後ろの空白）", got)
+	}
+	feedKeys(s, "j")
+	if got := s.Cursor(); got != pos(2, 4) {
+		t.Errorf("届いた後の j = %v, want 2:4（望みの列 4 を保つ）", got)
+	}
+}
+
+// インサートモードを抜けてから、次にカーソルが動くかコマンドが働くまでの間に届いた一覧では、隠した文字の上のカーソルを動かさない。
+// 行末で **bold** を打って <Esc> を押し、a で続きを打つと、強調の後ろに入る（PR #526 のレビューの必須 1 の再現。Neovim 0.12.5 と同じ）。
+// 回数、レジスターの名前、オペレーターの途中のキーは、コマンドが働いていないので、その間に届いた一覧でも動かさない。
+// カーソルが動いた後、コマンドが働いた後に届いた一覧では移す。
+//
+// req: FR-374, FR-370
+func TestConcealArrivesAfterInsert(t *testing.T) {
+	tests := []struct {
+		name  string
+		text  string
+		keys  string // 一覧が届く前のキー
+		after string // 一覧が届いた後のキー
+		want  string
+		wantB int // 一覧が届いた直後のカーソルのバイト
+	}{
+		{"<Esc> の後の a", "text", "A **bold**<Esc>", "aX<Esc>", "text **bold**X", 12},
+		{"<Esc> の後の x", "text", "A **bold**<Esc>", "x", "text **bold*", 12},
+		{"<Esc> の後の i", "text", "A **bold**<Esc>", "iZ<Esc>", "text **bold*Z*", 12},
+		{"リンクの ) の後の a", "see", "A [doc](url)<Esc>", "aW<Esc>", "see [doc](url)W", 13},
+		{"閉じの * の後の a", "a * more", "0lli**bold*<Esc>", "aX<Esc>", "a **bold*X* more", 8},
+		{"回数の途中", "text", "A **bold**<Esc>2", "x", "text **bold*", 12},
+		{"レジスターの名前の途中", "text", "A **bold**<Esc>\"a", "x", "text **bold*", 12},
+		{"<Esc> の後に動いた", "text", "A **bold**<Esc>h", "x", "text **bol**", 10},
+		{"<Esc> の後にコマンドが働いた", "text", "A **bold**<Esc>yl", "x", "text **bol**", 10},
+	}
+	for _, tt := range tests {
+		s, arrive := setupLateConceal(t, tt.text)
+		feedKeys(s, tt.keys)
+		arrive()
+		if got := s.Cursor().Byte; got != tt.wantB {
+			t.Errorf("%s: 一覧が届いた後のカーソル = %d, want %d", tt.name, got, tt.wantB)
+		}
+		feedKeys(s, tt.after)
+		if got := s.buf.Line(0); got != tt.want {
+			t.Errorf("%s: %s = %q, want %q", tt.name, tt.after, got, tt.want)
+		}
+	}
+}
+
+// 検索で一覧の届いていない行の隠れる文字に着いた後に一覧が届いて移したときも、検索のモーションの後に移したときと同じく、移す前の位置
+// （一致の始まり）から次の検索をする。移した先から N を打つと、同じ一致に戻って、また同じ見える文字へ移されて進まない。
+//
+// req: FR-374, FR-370
+func TestConcealArrivesAfterSearch(t *testing.T) {
+	s, arrive := setupLateConceal(t, "abc [hoge](fuga) def [hoge](fuga) g")
+	feedKeys(s, "/fuga<CR>")
+	if got := s.Cursor().Byte; got != 11 {
+		t.Fatalf("/fuga = %d, want 11", got)
+	}
+	arrive()
+	if got := s.Cursor().Byte; got != 16 {
+		t.Errorf("一覧が届いた後 = %d, want 16（隠した URL の後ろの空白）", got)
+	}
+	feedKeys(s, "N")
+	if got := s.Cursor().Byte; got != 33 {
+		t.Errorf("N = %d, want 33（前の一致が無いので末尾の一致へ回り、その後ろの空白）", got)
+	}
+	feedKeys(s, "n")
+	if got := s.Cursor().Byte; got != 16 {
+		t.Errorf("N n = %d, want 16", got)
+	}
+}

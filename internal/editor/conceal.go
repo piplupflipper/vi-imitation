@@ -59,7 +59,19 @@ func (e *Editor) setConceals(extID string, p ext.ConcealSetParams) bool {
 	bs.concealLayers[extID] = l
 	bs.concealVersion = bs.buf.Version()
 	bs.setConcealLayers()
+	bs.concealArrived()
 	return true
+}
+
+// concealArrived は、バッファ bs の隠した範囲の一覧が届いた後に、そのバッファの State のカーソルが隠した文字の上にあれば、見える文字へ移す
+// （command.State.ConcealChanged。FR-374）。バッファをタブに持つ client は 1 つで（FR-62）、カーソルは bs.state の 1 つなので、
+// それを移せば、そのバッファを見ている client のカーソルを移したことになる。
+//
+// req: FR-374
+func (bs *bufferState) concealArrived() {
+	if bs.state != nil && bs.concealView != nil {
+		bs.state.ConcealChanged()
+	}
 }
 
 // shiftAllConceals は、バッファ bs のすべての拡張機能の隠した範囲を、適用した変更 ch の編集に合わせてずらす。
