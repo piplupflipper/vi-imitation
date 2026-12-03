@@ -37,6 +37,11 @@ const concealSample = "# 見出し **強調** と [リンク](https://example.co
 	"\n" +
 	"脚注 [^1] と wiki [[ページ]] と [x] がある。\n" +
 	"\n" +
+	"[![バッジ](https://img.shields.io/badge/x.svg)](https://github.com/o/r)\n" +
+	"\n" +
+	"行をまたぐ参照 [文字][参照の\n" +
+	"名前] の後ろ\n" +
+	"\n" +
 	"[ref]: https://ref.example.com"
 
 // concealRenderer は、本体が範囲を隠せるときの renderer を作る。
@@ -86,6 +91,12 @@ func TestRenderConceal(t *testing.T) {
 		// nvim は脚注を 󰯔 ¹、wiki のリンクを 󱗖 ページ に描く。この拡張機能は描かないので、記号を見せたままにする。
 		"脚注 [^1] と wiki [[ページ]] と x がある。",
 		"",
+		// 画像を包むリンクのアイコンは、外側のリンクの URL で選ぶ（PR #531 のレビューが nvim で確かめた形）。
+		"󰊤 󰖟 バッジ",
+		"",
+		"行をまたぐ参照 󰌹 文字",
+		" の後ろ",
+		"",
 		"[ref]: https://ref.example.com",
 	}
 	if !slices.Equal(got, want) {
@@ -121,6 +132,20 @@ func TestRenderConcealRanges(t *testing.T) {
 	}
 	if want := []string{"]", "(", "https://x.example.com", ")"}; !slices.Equal(got, want) {
 		t.Errorf("行をまたぐリンクの 2 行目で隠す文字 = %q, want %q", got, want)
+	}
+	// 参照の名前は 1 つの範囲が改行を含むので、行ごとに分けて隠す（hideText の切り分け）。
+	lines := strings.Split(concealSample, "\n")
+	first := slices.Index(lines, "行をまたぐ参照 [文字][参照の")
+	for row, want := range map[int][]string{first: {"[", "]", "[参照の"}, first + 1: {"名前]"}} {
+		got = nil
+		for _, c := range out.conceals {
+			if c.Range.Start.Line == row {
+				got = append(got, string(d.line(row)[c.Range.Start.Byte:c.Range.End.Byte]))
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("行をまたぐ参照の名前の行 %d で隠す文字 = %q, want %q", row, got, want)
+		}
 	}
 }
 

@@ -681,9 +681,19 @@ func linkSpanIcon(text []byte, rest []inlineSpan, s inlineSpan) string {
 	if s.link == linkImage {
 		fallback = iconImage
 	}
+	// 画像を包むリンク（[![説明](画像の URL)](リンクの URL)）は、内側の画像の URL ではなく、外側のリンクの URL で選ぶ
+	// （render-markdown.nvim と同じ。PR #531 のレビューの推奨 1）。入れ子のリンクの範囲の中の URL は飛ばす。
+	nested := -1
 	for _, d := range rest {
 		if d.start >= s.end {
 			break
+		}
+		if d.start < nested {
+			continue
+		}
+		if d.kind == inlineLink {
+			nested = d.end
+			continue
 		}
 		if d.kind == inlineLinkDest {
 			return linkIcon(string(text[d.start:d.end]), fallback)
