@@ -299,7 +299,7 @@ func TestCodeSpans(t *testing.T) {
 	}
 	// 決めの漏れを探すために、`、\、*、_、<、>、改行、文字を並べた文字列を足す（種は固定）。
 	// リンクの [ と ] は入れない。[ と ] の中の ` は、文法がリンクの読みを優先して、この決めと違うことがある（codeSpans の doc）。
-	rng := rand.New(rand.NewPCG(535, 1))
+	rng := rand.New(rand.NewPCG(535, 1)) //nolint:gosec // 再現できる無作為な文字列を作るためで、暗号の用途ではない
 	alphabet := []string{"`", "`", "``", "\\", "*", "_", "<", ">", "\n", "a", "あ", " "}
 	for range 3000 {
 		var b strings.Builder
