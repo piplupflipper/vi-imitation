@@ -268,6 +268,13 @@ func TestTerminalRawInput(t *testing.T) {
 	if got.String() != want {
 		t.Errorf("生の入力 = %q, want %q", got.String(), want)
 	}
+	// <Esc> の単独と ESC [ で終わる塊は、続きを待たずにすぐ送る（EscTimeout は 1 時間にしてある。PR #518 の再レビューの推奨 1）。
+	for _, s := range []string{"\x1b", "\x1b["} {
+		write(s)
+		if ev := nextEvent(t, tm); ev.Raw != s {
+			t.Errorf("生の入力 = %+v, want 待たずに %q", ev, s)
+		}
+	}
 	ptytest.SetSize(t, master, 100, 30)
 	if err := syscall.Kill(os.Getpid(), syscall.SIGWINCH); err != nil {
 		t.Fatal(err)

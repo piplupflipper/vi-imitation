@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -134,20 +135,44 @@ func TestRelayOutKeepsAll(t *testing.T) {
 			out.send([]byte(want[i : i+100]))
 		}
 	}()
+	// 直しが壊れて送り手か受け手が止まっても、数秒で落とす（PR #518 の再レビューの推奨 2）。受け手を別の goroutine で動かし、
+	// 期限を過ぎたら接続を閉じて Recv を戻す。
 	var got strings.Builder
-	for got.Len() < len(want) {
-		m, err := c.Recv()
+	received := make(chan error, 1)
+	go func() {
+		for got.Len() < len(want) {
+			m, err := c.Recv()
+			if err != nil {
+				received <- err
+				return
+			}
+			in, ok := m.(protocol.RelayInput)
+			if !ok || len(in.Data) > relayChunkMax {
+				received <- fmt.Errorf("届いたメッセージ = %T（%d バイト）", m, len(in.Data))
+				return
+			}
+			got.Write(in.Data)
+			time.Sleep(time.Millisecond) // 読むのを遅らせ、置き場を上限まで溜めさせる
+		}
+		received <- nil
+	}()
+	deadline := time.After(5 * time.Second)
+	select {
+	case err := <-received:
 		if err != nil {
-			t.Fatalf("Recv: %v", err)
+			t.Fatal(err)
 		}
-		in, ok := m.(protocol.RelayInput)
-		if !ok || len(in.Data) > relayChunkMax {
-			t.Fatalf("届いたメッセージ = %T（%d バイト）", m, len(in.Data))
-		}
-		got.Write(in.Data)
-		time.Sleep(time.Millisecond) // 読むのを遅らせ、置き場を上限まで溜めさせる
+	case <-deadline:
+		_ = c.Close()
+		out.close()
+		t.Fatal("5 秒のうちに送った入力が届き終わらない")
 	}
-	<-sent
+	select {
+	case <-sent:
+	case <-deadline:
+		out.close()
+		t.Fatal("5 秒のうちに send が戻らない")
+	}
 	if got.String() != want {
 		t.Errorf("届いた入力が送ったものと違う（%d バイト）", got.Len())
 	}

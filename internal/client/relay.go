@@ -169,9 +169,6 @@ type relay struct {
 	pasteMode atomic.Bool
 }
 
-// relayPasteWait は、入力の塊の終わりで切れた貼り付けの括弧の印の続きを待つ上限である（term.DefaultEscTimeout と同じ。仮）。
-const relayPasteWait = 50 * time.Millisecond
-
 // copyOutput は、pty の出力を out へ流し、中のコマンドが貼り付けの括弧を求めているかを追う。
 // pty の出力の終わり（EIO）か、out へ書けなくなったら戻る。
 func (r *relay) copyOutput(out io.Writer) {
@@ -191,12 +188,10 @@ func (r *relay) copyOutput(out io.Writer) {
 	}
 }
 
-// write は、入力 b を pty に書く。中のコマンドが貼り付けの括弧を求めていなければ、括弧の印を外す（filter）。
-func (r *relay) write(filter *pasteFilter, b []byte) {
+// write は、入力 b を保留せずにすぐ pty に書く。中のコマンドが貼り付けの括弧を求めていなければ、括弧の印を外す（stripPasteMarks）。
+func (r *relay) write(b []byte) {
 	if !r.pasteMode.Load() {
-		b = filter.strip(b)
-	} else if p := filter.flush(); len(p) > 0 {
-		b = append(p, b...)
+		b = stripPasteMarks(b)
 	}
 	if len(b) == 0 {
 		return
@@ -208,33 +203,14 @@ func (r *relay) write(filter *pasteFilter, b []byte) {
 
 // dispatch は、入力を段階に応じて pty に書くか、捨てるか、キーとして知らせる。
 func (r *relay) dispatch() {
-	var filter pasteFilter
-	timer := time.NewTimer(time.Hour)
-	timer.Stop()
-	var wait <-chan time.Time
 	for {
 		select {
 		case <-r.done:
 			return
-		case <-wait:
-			// 括弧の印の途中と見て保留したバイトの続きが来なかった（<Esc> の単独など）。そのまま書く。
-			wait = nil
-			if p := filter.flush(); len(p) > 0 && r.phase.Load() == relayRunning {
-				if _, err := r.master.Write(p); err != nil {
-					r.logger.Debug("中継の pty に書けない", "err", err)
-				}
-			}
 		case b := <-r.input:
 			switch r.phase.Load() {
 			case relayRunning:
-				r.write(&filter, b)
-				if len(filter.pending) > 0 {
-					timer.Reset(relayPasteWait)
-					wait = timer.C
-				} else {
-					timer.Stop()
-					wait = nil
-				}
+				r.write(b)
 			case relayAwaiting:
 				select {
 				case r.key <- struct{}{}:

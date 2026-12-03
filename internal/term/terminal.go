@@ -359,7 +359,8 @@ func (t *Terminal) read(chunks chan<- []byte) {
 // 貼り付けの途中で切り替えたら、それまでに読んだ貼り付けの中身は捨て、残りを生のバイトとして送る。
 // 端末の大きさの変化（Resize）は、生の入力の間もイベントとして送る。どの goroutine から呼んでもよく、待たない。
 // 生の入力の間に届いたマウスの報告（SGR の形）は送らずに捨てる（mouseStripper。下の端末の座標の報告を中継の先へ届けない）。
-// 報告の途中で切れた列は、続きを Options.EscTimeout だけ待ち、届かなければそのまま送る。
+// ESC [ < まで読めて途中で切れた報告だけ、続きを Options.EscTimeout だけ待ち、届かなければそのまま送る。
+// ほかのバイト（<Esc> の単独を含む）は待たずに送る。
 func (t *Terminal) SetRawInput(on bool) {
 	select {
 	case t.rawMode <- on:

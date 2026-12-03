@@ -2,28 +2,43 @@ package client
 
 import "testing"
 
-// pasteFilter は、貼り付けの括弧の印を外し、塊の境目で切れた印も外す。印の途中と見て保留したバイトは、flush でそのまま返す。
-// pasteModeTracker は、塊の境目で切れた ESC [ ? 2004 h と l も読む（PR #518 のレビューの推奨 1）。
+// stripPasteMarks は、貼り付けの括弧の印を外す。<Esc> の単独、ESC [ と ESC [ 20 で終わる塊（F9 の途中）は保留せずにそのまま返す
+// （PR #518 の再レビューの推奨 1）。
+// pasteModeTracker は、ESC [ ? 2004 h と l を、番号をまとめた形（ESC [ ? 1049 ; 2004 h、ESC [ ? 2004 ; 1049 l）と、
+// 塊の境目で切れた形でも読み、2004 を含まない列では変えない（PR #518 の再レビューの推奨 3）。
 //
 // req: FR-356
 func TestRelayPaste(t *testing.T) {
-	var f pasteFilter
-	got := string(f.strip([]byte("a\x1b[20"))) + string(f.strip([]byte("0~bc\x1b[201"))) + string(f.strip([]byte("~d\x1b")))
-	if got != "abcd" {
-		t.Errorf("strip = %q, want abcd", got)
-	}
-	if p := string(f.flush()); p != "\x1b" {
-		t.Errorf("flush = %q, want 保留した ESC", p)
-	}
-	if got := string(f.strip([]byte("\x1b[A\x1b[2~"))); got != "\x1b[A\x1b[2~" {
-		t.Errorf("strip = %q, want 括弧でない列はそのまま", got)
+	for in, want := range map[string]string{
+		"a\x1b[200~bc\x1b[201~d": "abcd",
+		"\x1b":                   "\x1b",
+		"\x1b[":                  "\x1b[",
+		"\x1b[20":                "\x1b[20",
+		"\x1b[A\x1b[2~\x1b[20~":  "\x1b[A\x1b[2~\x1b[20~",
+	} {
+		if got := string(stripPasteMarks([]byte(in))); got != want {
+			t.Errorf("stripPasteMarks(%q) = %q, want %q", in, got, want)
+		}
 	}
 
-	var tr pasteModeTracker
-	if tr.observe([]byte("x\x1b[?20")) || !tr.observe([]byte("04hy")) {
-		t.Error("切れた ESC [ ? 2004 h を読まない")
+	steps := []struct {
+		out  string
+		want bool
+	}{
+		{"x\x1b[?20", false},
+		{"04hy", true},
+		{"zzz\x1b[?25l\x1b[?1049h", true},
+		{"\x1b[?2004l", false},
+		{"\x1b[?1049;2004h", true},
+		{"\x1b[?1;20041l", true},
+		{"\x1b[?2004;1049l", false},
+		{"\x1b[?1049;2", false},
+		{"004h", true},
 	}
-	if !tr.observe([]byte("zzz")) || tr.observe([]byte("\x1b[?2004l")) {
-		t.Error("ESC [ ? 2004 l で止めない")
+	var tr pasteModeTracker
+	for _, s := range steps {
+		if got := tr.observe([]byte(s.out)); got != s.want {
+			t.Errorf("observe(%q) = %v, want %v", s.out, got, s.want)
+		}
 	}
 }
