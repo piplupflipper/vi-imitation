@@ -30,8 +30,12 @@ type view struct {
 // defaultFill は、窓の大きさが分からないときの view.fill である。
 const defaultFill = 200
 
-// inlineSlack は、長い段落のインラインの解析に使う行の範囲を、描く範囲の上と下に広げる行の数である（renderer.inline の「長い段落」）。
-const inlineSlack = 50
+// longInlineBytes は、インラインのノードを切って解析する大きさの下限である。これ以下のノードは全体を解析する（renderer.inline の「長い段落」）。
+// この大きさの段落を全体で解析しても、編集から装飾が付き直すまでが docs/basic-design.md の編集と同じ程度（約 10 ms）に収まる（#535 の計測）。
+const longInlineBytes = 4 << 10
+
+// chunkLines は、長い段落を切る区切りの行の数である。区切りは段落の頭から数え、描く範囲に掛かる区切りの組を解析する（renderer.cutLines）。
+const chunkLines = 200
 
 // output は、1 回の描画の結果である。
 type output struct {
@@ -63,10 +67,9 @@ type renderer struct {
 	v        view
 	fromByte int
 	toByte   int
-	// clipFrom と clipTo は、インラインの解析に使う全文の範囲 [clipFrom, clipTo) である。描く範囲の上と下に inlineSlack 行を足した行の範囲である
-	// （inline の「長い段落」）。
-	clipFrom, clipTo int
-	out              *output
+	// cut は、いま描いているインラインのノードを切って解析したかである。切ったノードの色は、描く範囲の行にだけ付ける（inlineDeco）。
+	cut bool
+	out *output
 	// textBuf と segBuf は、インラインのテキストを作る作業領域である。
 	textBuf []byte
 	segBuf  []segment
@@ -117,11 +120,6 @@ func (r *renderer) render(d *document, v view) output {
 	r.toByte = len(d.src)
 	if v.to < d.lineCount() {
 		r.toByte = d.lineStarts[max(v.to, 0)]
-	}
-	r.clipFrom = d.lineStarts[min(max(v.from-inlineSlack, 0), d.lineCount()-1)]
-	r.clipTo = len(d.src)
-	if t := v.to + inlineSlack; t >= 0 && t < d.lineCount() {
-		r.clipTo = d.lineStarts[t]
 	}
 	r.inl.begin()
 	r.borders = map[int]bool{}
@@ -525,18 +523,22 @@ func (r *renderer) frontMatter(n *sitter.Node) {
 // コードの範囲、強調、打ち消し、リンクに色と飾りを付ける。
 // 本体が範囲を隠せる（concealing）なら、記号と URL を隠し、リンクの前にアイコンを置く（段階 2。inlineMarks）。
 //
-// 長い段落: ノードのテキストのうち、描く範囲の上と下に inlineSlack 行を足した行（[clipFrom, clipTo)）の外は解析しない。
+// 長い段落: longInlineBytes を超えるノードは、段落の頭から chunkLines 行ごとの区切りのうち、描く範囲に掛かる区切りの組だけを解析する（cutLines）。
 // 空行を挟まない 1 万行の段落は 1 つの inline ノードになり、描くたびに全体（約 700 KB）を解析し直すと、1 回の編集に約 0.8 秒かかった（#535）。
-// 範囲に収まるノードは切らない。コードの範囲の途中では切らない（cutLines）。
-// 切った行をまたぐ強調とリンクは、切った端で組を失い、端の近くで記号が見えることがある。
-// 端は、窓に見えている行から、描く範囲の余裕（viewOf）の半分と inlineSlack を足した行より遠い。
+// 切ったノードでは、見えている行の強調とコードの組が、段落の全体を解析したもの（nvim と同じ）と違うことがある。
+// インライン用の文法は組を段落の頭から順に決めるので、切った所より前に組にならない区切りが残っていると、その違いが段落の終わりまで伝わる。
+// 確かめた形は、組にならない区切りが繰り返す段落（`ファイル *.go と N` の行を 1000 行並べたもの）と、開きを有効にする同じ長さの ` の並びが
+// 切った範囲の後ろにしかないコード（段落の途中の行の 2 つの ` と、段落の最後の 2 つの ` の間に、ほかの長さ 2 の並びが無いもの）である。区切りの組が変わらない間（描く範囲が同じ区切りの中で動く間）は、
+// 結果は変わらない。区切りの境目をまたいでスクロールすると、見えている行の隠す記号が入れ替わることがある。
 //
 // req: FR-364, FR-378, FR-379
 func (r *renderer) inline(n *sitter.Node) {
 	if !r.cfg.code && !r.cfg.emphasis && !r.cfg.link {
 		return
 	}
-	lo, hi := r.cutLines(int(n.StartByte()), int(n.EndByte()))
+	lo, hi := r.cutLines(n)
+	r.cut = lo > 0 || hi < len(r.d.src)
+	defer func() { r.cut = false }()
 	text, segs := inlineText(n, r.d.src, lo, hi, r.textBuf[:0], r.segBuf[:0])
 	r.textBuf, r.segBuf = text, segs
 	if len(segs) == 0 {
@@ -593,13 +595,30 @@ func (r *renderer) inline(n *sitter.Node) {
 }
 
 // cutLines は、全文の [start, end) のインラインのノードを解析するときに使う全文の範囲 [lo, hi) を返す（inline の「長い段落」）。
-// ノードが [clipFrom, clipTo) に収まれば、切らない（全文の全体を返す）。
-// 収まらなければ、[clipFrom, clipTo) から始め、端がコードの範囲（codeSpans）の中に落ちるなら、その範囲を含む行まで広げる。
+// ノードが longInlineBytes 以下なら、切らない（全文の全体を返す）。
+// 超えれば、ノードの頭の行から chunkLines 行ごとの区切りのうち、描く範囲 [from, to) に掛かる区切りの組を選ぶ。描く範囲から直に決めないのは、
+// 描く範囲が少し動くたびに切る行が動き、見えている行の結果が入れ替わらないようにするためである（区切りの組が同じなら、解析するテキストも同じ）。
+// 選んだ区切りの組がノードの全体を覆えば、切らない。
+// 端がコードの範囲（codeSpans）の中に落ちるなら、その範囲を含む行まで広げる。
 // コードの範囲を切ると、切った後ろの閉じの ` が開きになり、その後ろのコードの組が段落の終わりまでずれるためである。
-func (r *renderer) cutLines(start, end int) (lo, hi int) {
-	lo, hi = r.clipFrom, r.clipTo
-	if start >= lo && end <= hi {
+func (r *renderer) cutLines(n *sitter.Node) (lo, hi int) {
+	start, end := int(n.StartByte()), int(n.EndByte())
+	if end-start <= longInlineBytes {
 		return 0, len(r.d.src)
+	}
+	first, last := int(n.StartPosition().Row), int(n.EndPosition().Row)
+	from, to := max(r.v.from, first), min(r.v.to, last+1)
+	c0 := first + (from-first)/chunkLines*chunkLines
+	c1 := first + ((max(to, from+1)-1-first)/chunkLines+1)*chunkLines
+	if c0 <= first && c1 > last {
+		return 0, len(r.d.src)
+	}
+	lo, hi = start, end
+	if c0 > first {
+		lo = r.d.lineStarts[c0]
+	}
+	if c1 <= last {
+		hi = r.d.lineStarts[c1]
 	}
 	spans := codeSpans(r.d.src[start:end], start)
 	// inside は、位置 at を中に含む（端を除く）コードの範囲を返す。
@@ -797,6 +816,7 @@ func docOffset(segs []segment, at int) (int, bool) {
 }
 
 // inlineDeco は、つないだテキストの [start, end) を、区間ごとの全文の範囲に戻して色を付ける。
+// 切って解析したノード（cut）では、描く範囲の行に掛からない色は付けない（切った端の近くの組を失った色を送らない）。
 func (r *renderer) inlineDeco(segs []segment, start, end int, c colorName) {
 	for _, g := range segs {
 		gEnd := g.rel + (g.end - g.start)
@@ -805,6 +825,9 @@ func (r *renderer) inlineDeco(segs []segment, start, end int, c colorName) {
 			continue
 		}
 		a, b := g.start+(s-g.rel), g.start+(e-g.rel)
+		if r.cut && (b <= r.fromByte || a >= r.toByte) {
+			continue
+		}
 		r.deco(r.point(a), r.point(b), c)
 	}
 }
