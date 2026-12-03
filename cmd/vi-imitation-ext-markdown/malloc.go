@@ -7,8 +7,11 @@ package main
 // Go のランタイムが OS のスレッドを作って malloc を呼ぶより前に効かせるため、プログラムの初期化（constructor）で呼ぶ。
 // main 関数の中で呼ぶと、それまでに作られた領域が残り、RSS は下がりきらなかった（2026-12-04 に、1 万行の文書の dd 100 回で
 // 120 MB。環境変数 MALLOC_ARENA_MAX=1 で起動したときは 45 MB）。
+// musl には mallopt と M_ARENA_MAX が無いので、glibc のときだけ呼ぶ（musl では領域を分けない）。
 __attribute__((constructor)) static void vi_markdown_limit_arenas(void) {
+#if defined(__GLIBC__) && defined(M_ARENA_MAX)
 	mallopt(M_ARENA_MAX, 1);
+#endif
 }
 */
 import "C"
