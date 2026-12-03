@@ -1,0 +1,193 @@
+package command
+
+import (
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/command/target"
+	"github.com/piplupflipper/vi-imitation/internal/editcmd"
+)
+
+// 隠した文字の上にカーソルを置かない規則（FR-370〜FR-373。基本設計 6.1 の「隠した範囲」）。
+//
+// 拡張機能が隠した範囲（conceal/set）の文字は画面に出ないので、ノーマルモードとビジュアルモードでは、カーソルをその上に置かない。
+// inline の仮想テキストの上にカーソルを置かない規則（FR-232）は列の数え方（Columns）だけで済むが、隠した文字はバッファの文字なので、
+// カーソルの位置そのものを動かす。
+//
+//   - キーを 1 つ解釈し終えたとき（feed）に、カーソルが隠した文字の上にあれば、動いた向き（動かなければ後ろ。検索のモーションの後は
+//     どちらへ動いても後ろ）の同じ行の最初の見える文字へ移し、無ければ逆の向きの最初の見える文字へ移す（avoidConceal）。
+//     キーを解釈する前にも同じことを後ろの向きで行う。インサートモードの間に拡張機能が範囲を送り直すと、カーソルが隠した文字の上に
+//     残ることがあるためである
+//   - h、l、w、W、e、E、b、B は、回数の 1 回ずつ、着地点が隠した文字なら同じ動作を繰り返す（concealMotion）。オーナーの nvim の
+//     markdown/motions.lua と同じ形で、[hoge](fuga/piyo.html) の [ と ](fuga/piyo.html) を隠した行で、w が hoge に 1 回だけ止まる
+//   - オペレーターの後の移動（dw、cw など）は、隠した文字も本文の文字として数える（オーナーの motions.lua が operator-pending を
+//     素のままにしているのと同じ）。オペレーターの後のカーソルが隠した文字の上なら、上の規則で移す
+//   - インサートモードでは移さない。隠した範囲の中にもカーソルを置け、画面のカーソルは次の見える文字の列に描く（Neovim 0.12.5 と同じ）
+//
+// Neovim 0.12.5（conceallevel=3、concealcursor=nvic）は、どのモーションでも隠した文字の上にカーソルを置き、画面のカーソルを次の見える文字の
+// 列に描く（2026-12-03 に nvim --clean の extmark の conceal で、w が隠した文字にも止まること、/ と $ と dw の後のカーソルが隠した文字の
+// 上に残ることを確かめた）。本体は、オーナーの決め（#521）で、隠した文字を飛ばすのを本体の動作にした（docs/vim-differences.md）。
+
+// Conceal は、隠した文字の問い合わせ先である（State.Conceal）。
+// 隠した範囲は拡張機能が送り、表示幅と一緒に数えるので、internal/editor が internal/ui の表につないで差し込む。
+type Conceal interface {
+	// Active は、このバッファに隠した文字が 1 つでもありうるかを返す。false なら、隠した文字のための処理を何もしない。
+	Active() bool
+	// Hidden は、n 行目（テキスト line）の byteOff の位置の文字を隠しているかを返す。
+	Hidden(n int, line string, byteOff int) bool
+}
+
+// concealRepeat は、着地点が隠した文字なら同じ動作を繰り返すモーションの ID である（FR-371）。
+var concealRepeat = map[string]bool{
+	"left": true, "right": true,
+	"word-next": true, "bigword-next": true, "word-prev": true, "bigword-prev": true, "word-end": true, "bigword-end": true,
+}
+
+// concealStepLimit は、隠した文字を飛ばすために 1 回の動作を繰り返す回数の上限である。行の長さより十分に大きくし、万一の無限の繰り返しを止める。
+const concealStepLimit = 1 << 16
+
+// concealActive は、隠した文字のための処理が要るかを返す。
+func (s *State) concealActive() bool { return s.Conceal != nil && s.Conceal.Active() }
+
+// hidden は、位置 p の文字を隠しているかを返す。行末の位置は隠していない。
+func (s *State) hidden(p buffer.Position) bool {
+	line := s.line(p.Line)
+	return p.Byte < len(line) && s.Conceal.Hidden(p.Line, line, p.Byte)
+}
+
+// visibleNear は、p の行の、p から forward の向き（true なら後ろ、false なら前）の最初の見える文字の位置を返す。
+// その向きに無ければ逆の向きの最初の見える文字を、行のどの文字も隠していれば p を返す。p が見える文字なら p を返す。
+//
+// req: FR-370
+func (s *State) visibleNear(p buffer.Position, forward bool) buffer.Position {
+	if !s.hidden(p) {
+		return p
+	}
+	line := s.line(p.Line)
+	for _, fwd := range []bool{forward, !forward} {
+		b := p.Byte
+		for {
+			if fwd {
+				b = nextChar(line, b)
+				if b >= len(line) {
+					break
+				}
+			} else {
+				if b == 0 {
+					break
+				}
+				b = clusterStart(line, prevChar(line, b))
+			}
+			if !s.Conceal.Hidden(p.Line, line, b) {
+				return pos(p.Line, b)
+			}
+		}
+	}
+	return p
+}
+
+// clusterStart は、行 line の b の文字が結合文字なら、前の基底の文字の位置まで戻した位置を返す（target の prevCell と同じ区切り）。
+func clusterStart(line string, b int) int {
+	for b > 0 {
+		r, _ := utf8.DecodeRuneInString(line[b:])
+		if !unicode.In(r, unicode.Mn, unicode.Me) {
+			break
+		}
+		b = prevChar(line, b)
+	}
+	return b
+}
+
+// avoidConceal は、ノーマルモードとビジュアルモードで、カーソルが隠した文字の上にあれば、visibleNear で見える文字へ移す。
+// 望みの列は、keepWant なら変えず、そうでなければ移した先の列にする（行末を表す target.WantEOL は変えない）。
+// ビジュアルモードでは、選択の動く側の端（head）もカーソルに合わせる。インサートモードでは移さない（FR-373）。
+//
+// req: FR-370, FR-373
+func (s *State) avoidConceal(forward, keepWant bool) {
+	if s.mode != ModeNormal && !s.mode.visual() || !s.concealActive() {
+		return
+	}
+	p := s.visibleNear(s.cursor, forward)
+	if p == s.cursor {
+		return
+	}
+	if s.concealAhead {
+		s.concealFrom = &concealShift{from: s.cursor, to: p, version: s.buf.Version()}
+	}
+	s.cursor = p
+	s.followCursor()
+	if !keepWant && s.want != target.WantEOL {
+		s.updateWant()
+	}
+}
+
+// concealShift は、検索のモーションの後に、隠した文字の上のカーソルを見える文字へ移したことの記録である（State.concealFrom）。
+type concealShift struct {
+	from, to buffer.Position
+	version  uint64
+}
+
+// searchCursor は、検索のモーションを始める位置を返す。直前の検索のモーションの後に隠した文字から見える文字へ移したカーソルが、
+// その後に動いておらず、バッファも変わっていなければ、移す前の位置（一致の始まり）を返し、そうでなければカーソルを返す。
+// Neovim 0.12.5 は一致の始まり（隠した文字）にカーソルを置いたまま n と N で次の一致へ進むので、同じ一致の数え方にする。
+//
+// req: FR-370
+func (s *State) searchCursor() buffer.Position {
+	if c := s.concealFrom; c != nil && c.to == s.cursor && c.version == s.buf.Version() {
+		return c.from
+	}
+	return s.cursor
+}
+
+// concealMotion は、FR-371 のモーション cmd を、回数の 1 回ずつ、着地点が隠した文字なら同じ動作を繰り返して解決する。
+// op はオペレーターの種類（ビジュアルモードの l は、行末の後へ進めるので AnyOperator で解く）、clamp は着地点をカーソルの位置に丸める関数である。
+// 2 回目からの失敗（バッファの端）では、そこまでに動いた位置を返す。繰り返しても隠した文字から出られなければ、同じ行の見える文字へ寄せ
+// （visibleNear）、それが動く前の位置なら、Vim の l が行末で失敗するのと同じく、失敗にする。
+// カーソルと望みの列は変えない（呼び出し側が結果で動かす）。
+//
+// req: FR-371
+func (s *State) concealMotion(cmd editcmd.Command, op target.Operator, clamp func(buffer.Position) buffer.Position) (target.Result, error) {
+	start, want := s.cursor, s.want
+	defer func() { s.cursor, s.want = start, want }()
+	one := cmd
+	one.Count, one.CountGiven = 1, false
+	var res target.Result
+	for i := range max(cmd.Count, 1) {
+		r, err := s.resolveMotion(cmd.Target, one, op)
+		if err != nil {
+			if i == 0 {
+				return r, err
+			}
+			break
+		}
+		for range concealStepLimit {
+			p := clamp(r.Pos)
+			if !s.hidden(p) {
+				break
+			}
+			s.cursor, s.want = p, r.Want
+			next, err := s.resolveMotion(cmd.Target, one, op)
+			if err != nil || clamp(next.Pos) == p {
+				break
+			}
+			r = next
+		}
+		res = r
+		s.cursor, s.want = clamp(r.Pos), r.Want
+	}
+	if p := clamp(res.Pos); s.hidden(p) {
+		q := s.visibleNear(p, start.Less(p))
+		if q == start {
+			return target.Result{}, failf("%v", target.ErrNoTarget)
+		}
+		res.Pos = q
+		res.Want = s.columns().Column(q.Line, s.line(q.Line), q.Byte)
+	}
+	return res, nil
+}
+
+// usesConcealMotion は、モーションの対象 t を concealMotion で解くかを返す。
+func (s *State) usesConcealMotion(t editcmd.Target) bool {
+	return t.Kind == editcmd.TargetMotion && t.Ref.Builtin() && concealRepeat[t.Ref.ID] && s.concealActive()
+}

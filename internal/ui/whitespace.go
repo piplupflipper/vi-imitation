@@ -39,6 +39,9 @@ type LineLayout struct {
 	// Virtual は、行に出す仮想テキスト（拡張機能の virtualText/set。FR-231〜FR-234。virtual.go）である。nil なら出さない。
 	// inline の仮想テキストは行の文字と同じく列を占めるので、描画、望みの列、折り返しの数え方のどれも、この値で列を数える。
 	Virtual *VirtualTexts
+	// Conceal は、行の中の隠した範囲（拡張機能の conceal/set。FR-367〜FR-369。conceal.go）である。nil なら隠さない。
+	// 隠した文字は列を占めないので、描画、望みの列、折り返しの数え方のどれも、この値で列を数える。
+	Conceal *Conceals
 }
 
 // lineRule は、LineLayout と記号の対応から作った、行の文字を画面の列に並べる規則である。
@@ -57,11 +60,13 @@ type lineRule struct {
 	eol string
 	// virt は、行に出す仮想テキスト（LineLayout.Virtual）である。行の文字は walk で並べる。
 	virt *VirtualTexts
+	// conceal は、行の中の隠した範囲（LineLayout.Conceal）である。walk は隠した文字を返さない。
+	conceal *Conceals
 }
 
 // newLineRule は、並べ方 l で規則を作る。symbol は記号の名前から文字列を引く関数で、l.Whitespace のときだけ呼ぶ。
 func newLineRule(l LineLayout, symbol func(string) string) lineRule {
-	m := lineRule{tabStop: l.TabStop, list: l.Whitespace, virt: l.Virtual}
+	m := lineRule{tabStop: l.TabStop, list: l.Whitespace, virt: l.Virtual, conceal: l.Conceal}
 	if !m.list {
 		return m
 	}

@@ -74,7 +74,15 @@ func (s *State) moveMotion(cmd editcmd.Command) error {
 	if cmd.Target.Kind != editcmd.TargetMotion {
 		return failf("text object without operator")
 	}
-	res, err := s.resolveMotion(cmd.Target, cmd, target.NoOperator)
+	var (
+		res target.Result
+		err error
+	)
+	if s.usesConcealMotion(cmd.Target) {
+		res, err = s.concealMotion(cmd, target.NoOperator, func(p buffer.Position) buffer.Position { return s.clampNormal(s.clampPos(p)) })
+	} else {
+		res, err = s.resolveMotion(cmd.Target, cmd, target.NoOperator)
+	}
 	if err != nil {
 		return err
 	}
@@ -102,6 +110,9 @@ func (s *State) operator(cmd editcmd.Command) error {
 func isYank(ref editcmd.Ref) bool { return ref.Builtin() && ref.ID == "yank" }
 
 // operatorSpan は、オペレーターの対象を範囲に解決する。
+// モーションは、拡張機能が隠した文字（FR-367）も本文の文字として数え、隠した文字を飛ばす繰り返し（concealMotion）を使わない。
+//
+// req: FR-372
 func (s *State) operatorSpan(cmd editcmd.Command) (target.Span, error) {
 	switch cmd.Target.Kind {
 	case editcmd.TargetLine:

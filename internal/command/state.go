@@ -159,6 +159,9 @@ type State struct {
 	Navigator Navigator
 	// Mouse は、マウスの出来事の位置を解く口である（FR-181〜FR-185。mouse.go）。nil なら、マウスの出来事の操作は何もしない。
 	Mouse Mouse
+	// Conceal は、拡張機能が隠した文字の問い合わせ先である（FR-370〜FR-373。conceal.go）。nil なら隠した文字は無い。
+	// ノーマルモードとビジュアルモードのカーソルを、隠した文字の上に置かないのに使う。
+	Conceal Conceal
 	// KeyHook は、ノーマルモードでキーの列の途中でないとき（回数の無い " と名前の後を含む。PendingRegister）と、
 	// インサートモードのときに、キーを解釈する前に呼ぶ関数である。
 	// done が true のキーは、この State では解釈しない。返した誤りは操作の失敗として結果に入れる（ErrBufferSwitched なら、
@@ -173,6 +176,14 @@ type State struct {
 	cursor buffer.Position
 	want   int
 	mode   Mode
+
+	// concealAhead は、処理中のキーで検索のモーションが成り立ったかである。隠した文字の上に着いたカーソルを、動いた向きによらず後ろの
+	// 見える文字へ移す（feed と conceal.go の avoidConceal）。一致の始まりが隠れていても、一致の中の見える文字に置くためである。
+	concealAhead bool
+	// concealFrom は、検索のモーションで隠した文字に着いたカーソルを見える文字へ移したときの、移す前の位置と移した先と、そのときのバージョン番号である。
+	// カーソルが移した先にある間の検索のモーション（n、N など）は、移す前の位置（一致の始まり）から検索する（conceal.go の searchCursor）。
+	// 移した先から検索すると、N が同じ一致の始まりに戻り、また同じ見える文字へ移されて進まないためである。
+	concealFrom *concealShift
 
 	// scrollAmount は、回数を付けた <C-d> と <C-u> が決めた、送る行数（Vim の 'scroll'）である。0 なら決めていない。
 	// scrollAmountRows は、決めたときの表示領域の行数で、表示領域の行数が変わったら決めていないとして扱う（halfAmount）。
@@ -417,7 +428,24 @@ func (s *State) FeedUnrecorded(k editcmd.Key) Result {
 }
 
 // feed は、キーを 1 個解釈する。マクロの再生もここを通るので、記録はしない。
+// 拡張機能が文字を隠しているバッファでは、解釈の前と後に、ノーマルモードとビジュアルモードのカーソルを隠した文字の上から見える文字へ移す
+// （conceal.go の avoidConceal。FR-370）。解釈の後は、カーソルが動いた向きへ移し、解釈で望みの列が変わらなかった（j と k など）なら望みの列を保つ。
+//
+// req: FR-370
 func (s *State) feed(k editcmd.Key) {
+	if !s.concealActive() {
+		s.feedKey(k)
+		return
+	}
+	s.avoidConceal(true, true)
+	before, want := s.cursor, s.want
+	s.concealAhead = false
+	s.feedKey(k)
+	s.avoidConceal(s.concealAhead || !s.cursor.Less(before), s.want == want)
+}
+
+// feedKey は、feed の、隠した文字の扱いを除いた部分である。
+func (s *State) feedKey(k editcmd.Key) {
 	s.keysFed++
 	recorded := s.feedRecorded
 	s.feedRecorded = false

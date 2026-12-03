@@ -141,6 +141,9 @@ func (s *State) runExtCommand(a ex.Action) {
 // resolveMotion は、モーションを本体の表か拡張機能で解決する。f、F、t、T の検索は、失敗しても ; と , のために記録する。
 func (s *State) resolveMotion(t editcmd.Target, cmd editcmd.Command, op target.Operator) (target.Result, error) {
 	req := s.request(cmd, op)
+	if t.Ref.Builtin() && searchMotionIDs[t.Ref.ID] {
+		req.Cursor = s.searchCursor()
+	}
 	var (
 		res target.Result
 		err error
@@ -163,6 +166,7 @@ func (s *State) resolveMotion(t editcmd.Target, cmd editcmd.Command, op target.O
 	switch {
 	case t.Ref.Builtin() && searchMotionIDs[t.Ref.ID]:
 		err = s.searchResult(t, res, err)
+		s.concealAhead = s.concealAhead || err == nil
 	case errors.Is(err, target.ErrNoTarget):
 		err = failf("%v", err)
 	}

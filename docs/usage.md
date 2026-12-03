@@ -4194,6 +4194,42 @@ s.Command("vtdemo.show", func(_ context.Context, b *server.Buffer, p *ext.Comman
 })
 ```
 
+### 範囲を隠す
+
+バッファの範囲を画面に出さないようにするのは `SetConceals` である（拡張機能 API の 0.31.0 から）。
+Neovim の extmark の `conceal` に `""` を付け、`conceallevel` を 3 にしたときと同じく、隠した文字を描かずに後ろの本文を左へ詰める。
+1 つの範囲は 1 行の中だけで、バッファ全体の一覧を毎回送る。空の一覧で、隠すのをやめる。
+範囲の代わりに記号を出したいときは、範囲の始まりの位置に `inline` の仮想テキストを置く。
+
+隠した文字の扱いは次のとおりである。
+
+- 行の折り返し、`gj` と `gk`、タブ文字の幅、ルーラーの列、マウスで押した位置は、隠した後の見た目で数える（Neovim は隠した文字も折り返しの幅に数える）
+- ノーマルモードとビジュアルモードでは、カーソルを隠した文字の上に置かない。`h`、`l`、`w`、`W`、`e`、`E`、`b`、`B` は、着地点が隠れていれば同じ動作を繰り返し、ほかの移動の後は、動いた向きの見える文字へ移す
+- `dw` や `cw` のようなオペレーターの後の移動は、隠した文字も本文の文字として数える
+- インサートモードの間も隠したままにする。素の本文を見せたい拡張機能は、インサートモードに入ったら空の一覧を送る
+- 隠すのは編集の画面だけで、ポップアップとプレビューの中には素の本文を出す
+
+次の例は、markdown のリンク `[text](url)` の `[` と `](url)` を隠すコマンド `conceal.links` である。
+
+```go
+link := regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
+s.Command("conceal.links", func(_ context.Context, b *server.Buffer, _ *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
+	var cs []ext.Conceal
+	for i := 0; i < b.LineCount(); i++ {
+		for _, m := range link.FindAllStringSubmatchIndex(b.Line(i), -1) {
+			// m[0] は [ の位置、m[3] は ] の位置、m[1] は ) の後ろの位置である。
+			cs = append(cs,
+				ext.Conceal{Range: ext.Range{Start: ext.Position{Line: i, Byte: m[0]}, End: ext.Position{Line: i, Byte: m[0] + 1}}},
+				ext.Conceal{Range: ext.Range{Start: ext.Position{Line: i, Byte: m[3]}, End: ext.Position{Line: i, Byte: m[1]}}})
+		}
+	}
+	if err := s.SetConceals(ext.ConcealSetParams{Buffer: b.ID(), Version: b.Version(), Conceals: cs}); err != nil {
+		return ext.CommandExecuteResult{}, err
+	}
+	return ext.CommandExecuteResult{OK: true}, nil
+})
+```
+
 ### ペインへ書き足す
 
 ペイン（`OpenPane`）や中央のポップアップに開いたテキストの部品の末尾へは、`AppendView` で書き足せる（拡張機能 API の 0.20.0 から）。

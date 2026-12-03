@@ -246,7 +246,9 @@ func (e *Editor) lineWrap() bool {
 // 拡張機能の仮想テキスト（virtualText/set。FR-231）も、空白の記号と同じく client の画面のバッファの表示領域にだけ描き、
 // その表示領域の State の列だけを仮想テキストの列で数える（ポップアップとプレビューの中には描かない。FR-234）。
 //
-// req: FR-161, FR-170, FR-234
+// 拡張機能が隠した範囲（conceal/set。FR-367）も、仮想テキストと同じく client の画面のバッファの表示領域でだけ隠す。
+//
+// req: FR-161, FR-170, FR-234, FR-367
 func (e *Editor) lineLayout(bs *bufferState, onScreen bool) ui.LineLayout {
 	l := ui.LineLayout{
 		TabStop:    bs.tabWidth(),
@@ -254,6 +256,7 @@ func (e *Editor) lineLayout(bs *bufferState, onScreen bool) ui.LineLayout {
 	}
 	if onScreen {
 		l.Virtual = bs.virtView
+		l.Conceal = bs.concealView
 	}
 	return l
 }

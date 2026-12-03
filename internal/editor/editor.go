@@ -627,6 +627,10 @@ type bufferState struct {
 	// （virtualtext.go）。仮想テキストが無ければ virtView は nil である。
 	virtLayers map[string]*ui.VirtualLayer
 	virtView   *ui.VirtualTexts
+	// concealLayers は、拡張機能ごとの隠した範囲（conceal/set。位置は今の版のもの）で、concealView はそれを並べた描画の表である
+	// （conceal.go）。隠した範囲が無ければ concealView は nil である。
+	concealLayers map[string]*ui.ConcealLayer
+	concealView   *ui.Conceals
 
 	// decoBuilding は、decoView を別の goroutine で作っている途中かである（rebuildDecorations）。
 	decoBuilding bool
@@ -1179,6 +1183,7 @@ func (e *Editor) initState(bs *bufferState) {
 	bs.state.Extensions = &extQuery{e: e, bs: bs}
 	bs.state.Navigator = navigator{e: e, bs: bs, st: bs.state}
 	bs.state.Mouse = mouseLocator{e: e, bs: bs}
+	bs.state.Conceal = concealQuery{bs: bs, st: bs.state}
 	bs.state.Ex.ExtCommand = e.extCommand
 	bs.state.Ex.Options = optionAccess{e: e, bs: bs}
 	bs.state.Ex.Aliases = e.aliases
@@ -1334,6 +1339,7 @@ func (e *Editor) replaceBuffer(bs *bufferState, b *buffer.Buffer) {
 	bs.signs = map[string][]ext.Sign{}
 	bs.gutters = nil
 	bs.clearVirtualTexts()
+	bs.clearConceals()
 	bs.toldTooLarge = false
 	e.initState(bs)
 	bs.state.TakeOver(old)

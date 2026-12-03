@@ -17,7 +17,7 @@ import (
 //     [BufferDisposeRequest]、[DiffStartRequest]、[PaneOpenRequest]、[EditorListRequest]、[EditorExecuteRequest]、
 //     [OptionSetRequest]、[OptionGetRequest]、[RegisterSetRequest]
 //   - 拡張機能からの通知: [DecorationSet]、[MessageShow]、[DiagnosticSet]、[SignSet]、[PopupShow]、[OutputAppend]、
-//     [ViewUpdate]、[ViewClose]、[ViewAppend]、[BandSet]、[VirtualTextSet]、[GutterSet]
+//     [ViewUpdate]、[ViewClose]、[ViewAppend]、[BandSet]、[VirtualTextSet]、[GutterSet]、[ConcealSet]
 //   - Host が作るもの: [StateChange]、[QueryResult]
 //
 // # 拡張機能からのリクエストの扱い
@@ -219,6 +219,14 @@ type VirtualTextSet struct {
 type GutterSet struct {
 	Extension string
 	Params    ext.GutterSetParams
+}
+
+// ConcealSet は、拡張機能からの conceal/set の通知である（基本設計 6.1 の「隠した範囲」。FR-367）。
+// 範囲は Validate で確かめてある。イベントループは、仮想テキストと同じく拡張機能とバッファの組ごとに一覧を持ち、
+// Params.Version に応じてずらすか捨てる（[ext.ConcealSetParams]）。
+type ConcealSet struct {
+	Extension string
+	Params    ext.ConcealSetParams
 }
 
 // PopupShow は、拡張機能からの popup/show の通知である（基本設計 6.7 の表示のデータ）。
@@ -541,6 +549,7 @@ func (*DiagnosticSet) isEvent()         {}
 func (*SignSet) isEvent()               {}
 func (*VirtualTextSet) isEvent()        {}
 func (*GutterSet) isEvent()             {}
+func (*ConcealSet) isEvent()            {}
 func (*PopupShow) isEvent()             {}
 func (*OutputAppend) isEvent()          {}
 func (*StatusLineSet) isEvent()         {}

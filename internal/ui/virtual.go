@@ -72,6 +72,10 @@ type VirtualText struct {
 //
 // 仮想テキストの文字は、glyph.virt が 0 でなく（virt-1 がその行の lineVirtual.inline の添字）、size が 0 で、off が後ろの本文の文字の位置
 // （行末の位置の仮想テキストなら行の長さ）の glyph として返す。位置が文字の途中を指す仮想テキストは、その文字の前に返す。
+//
+// 隠した範囲（lineRule.conceal。conceal.go）の文字は返さない。off は常に隠していない文字の最初のバイトか行の長さを指すようにし、
+// 隠した範囲の始まりに着いたら範囲の終わりへ飛ぶ（skip）。範囲は文字の境界に丸めてあるので、飛んだ先も文字の境界である。
+// 隠した範囲の中の位置の inline の仮想テキストは、範囲の後ろの最初の文字の前に返す（off がその文字の位置になるため）。
 type lineWalk struct {
 	m   *lineRule
 	s   string
@@ -80,15 +84,41 @@ type lineWalk struct {
 	vi  int // 次に返す inline の文字列
 	vo  int // inl[vi] の文字列の中の、次に返す文字のバイト
 	off int // 次に返す本文の文字のバイト
+	hid []byteSpan
+	hi  int // 次に見る hid の添字
+	cs  int // hid[hi] の始まり。無ければ noConceal
 }
 
 // walk は、n 行目（テキスト s）を並べる走査を返す。
 func (m *lineRule) walk(n int, s string) lineWalk {
-	w := lineWalk{m: m, s: s, tab: tabStopOr(m.tabStop)}
+	w := lineWalk{m: m, s: s, tab: tabStopOr(m.tabStop), cs: noConceal}
 	if lv := m.virt.line(n); lv != nil {
 		w.inl = lv.inline
 	}
+	if m.conceal != nil {
+		if w.hid = m.conceal.spans(n, s); len(w.hid) > 0 {
+			w.cs = w.hid[0].start
+			w.skip()
+		}
+	}
 	return w
+}
+
+// skip は、off が隠した範囲の始まりに着いていれば、範囲の終わりへ進める。off が cs 以上のときだけ呼ぶ。
+// 走査が隠した文字を返さないので、描画も、折り返しと列の数え方（WrapLines、Columns）も、隠した後の見た目で数える。
+//
+// req: FR-368, FR-369
+func (w *lineWalk) skip() {
+	for w.off >= w.cs {
+		if sp := w.hid[w.hi]; w.off < sp.end {
+			w.off = sp.end
+		}
+		w.hi++
+		w.cs = noConceal
+		if w.hi < len(w.hid) {
+			w.cs = w.hid[w.hi].start
+		}
+	}
 }
 
 // more は、まだ返していない文字があるかを返す。
@@ -104,11 +134,15 @@ func (w *lineWalk) next(col int) glyph {
 	}
 	// nextGlyph の速い道（表示できる ASCII の文字で、後に結合文字が続かない）を、呼ばずにここで返す。
 	if off := w.off; w.s[off] >= 0x20 && w.s[off] < 0x7f && (off+1 == len(w.s) || w.s[off+1] < 0x80) {
-		w.off++
+		if w.off++; w.off >= w.cs {
+			w.skip()
+		}
 		return glyph{off: off, size: 1, col: col, width: 1, kind: glyphText, text: w.s[off : off+1]}
 	}
 	g := nextGlyph(w.s, w.off, col, w.tab)
-	w.off += g.size
+	if w.off += g.size; w.off >= w.cs {
+		w.skip()
+	}
 	if g.kind == glyphTab && w.m.list {
 		w.m.listTab(&g)
 	}
@@ -122,7 +156,9 @@ func (w *lineWalk) nextMixed(col int) glyph {
 		return w.virtual(col)
 	}
 	if g := w.m.glyph(w.s, w.off, col); b >= g.off+g.size {
-		w.off += g.size
+		if w.off += g.size; w.off >= w.cs {
+			w.skip()
+		}
 		return g
 	}
 	return w.virtual(col)
