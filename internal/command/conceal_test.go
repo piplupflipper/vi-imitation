@@ -451,6 +451,26 @@ func TestConcealArrivesAfterInsert(t *testing.T) {
 	}
 }
 
+// ビジュアルモードの選択の途中に一覧が届き、選択の動く側の端（カーソル）が隠した文字の上にあれば、ノーマルモードと同じく後ろの見える文字へ
+// 移し、選択の端も合わせる。選択の始まり（anchor）は動かさない。続く d は、画面に描いた端までを消す。
+//
+// req: FR-374
+func TestConcealArrivesInVisual(t *testing.T) {
+	s, arrive := setupLateConceal(t, "x [hoge](url) y")
+	feedKeys(s, "0lvf(")
+	if got := s.Cursor().Byte; got != 8 {
+		t.Fatalf("vf( = %d, want 8（まだ隠していない (）", got)
+	}
+	arrive()
+	if got := s.Cursor().Byte; got != 13 {
+		t.Errorf("一覧が届いた後の選択の端 = %d, want 13（隠した ](url) の後ろの空白）", got)
+	}
+	feedKeys(s, "d")
+	if got := s.buf.Line(0); got != "xy" {
+		t.Errorf("d = %q, want %q", got, "xy")
+	}
+}
+
 // 検索で一覧の届いていない行の隠れる文字に着いた後に一覧が届いて移したときも、検索のモーションの後に移したときと同じく、移す前の位置
 // （一致の始まり）から次の検索をする。移した先から N を打つと、同じ一致に戻って、また同じ見える文字へ移されて進まない。
 //
