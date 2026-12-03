@@ -85,6 +85,8 @@ func (s *State) SuspendMode() ModeCarry {
 	s.mode = ModeNormal
 	s.insert = insertState{}
 	s.setCursorNormal(s.cursor)
+	// <Esc> で抜けたときと同じく、抜けた位置のカーソルを、後から届いた一覧で動かさない（conceal.go の ConcealChanged。FR-374）。
+	s.holdConceal()
 	return ModeCarry{ok: true, cmd: in.cmd, text: slices.Clone(in.text), repeat: in.repeat, moved: in.moved}
 }
 

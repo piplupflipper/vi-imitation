@@ -412,10 +412,11 @@ func TestConcealArrivesLater(t *testing.T) {
 	}
 }
 
-// インサートモードを抜けてから、次にカーソルが動くかコマンドが働くまでの間に届いた一覧では、隠した文字の上のカーソルを動かさない。
+// インサートモードを抜けてから、カーソルが動くかバッファが変わるまでの間に届いた一覧では、隠した文字の上のカーソルを動かさない。
 // 行末で **bold** を打って <Esc> を押し、a で続きを打つと、強調の後ろに入る（PR #526 のレビューの必須 1 の再現。Neovim 0.12.5 と同じ）。
-// 回数、レジスターの名前、オペレーターの途中のキーは、コマンドが働いていないので、その間に届いた一覧でも動かさない。
-// カーソルが動いた後、コマンドが働いた後に届いた一覧では移す。
+// カーソルを動かさないコマンド（yl、zz、: と <Esc>）、回数、レジスターの名前を挟んでも動かさない（PR #534 のレビューの必須 1。
+// 1 万行のファイルで <Esc> の後に zz か :w を挟むと、a が強調の内側に入った）。
+// カーソルが動いた後（h、j と k で戻る、0 と $ で戻る。<C-o> は internal/editor の TestConcealArrivesLaterEditor）、バッファが変わった後（u、.）に届いた一覧では移す。
 //
 // req: FR-374, FR-370
 func TestConcealArrivesAfterInsert(t *testing.T) {
@@ -434,8 +435,14 @@ func TestConcealArrivesAfterInsert(t *testing.T) {
 		{"閉じの * の後の a", "a * more", "0lli**bold*<Esc>", "aX<Esc>", "a **bold*X* more", 8},
 		{"回数の途中", "text", "A **bold**<Esc>2", "x", "text **bold*", 12},
 		{"レジスターの名前の途中", "text", "A **bold**<Esc>\"a", "x", "text **bold*", 12},
+		{"yl を挟む", "text", "A **bold**<Esc>yl", "aX<Esc>", "text **bold**X", 12},
+		{"zz を挟む", "text", "A **bold**<Esc>zz", "aX<Esc>", "text **bold**X", 12},
+		{": と <Esc> を挟む", "text", "A **bold**<Esc>:<Esc>", "aX<Esc>", "text **bold**X", 12},
 		{"<Esc> の後に動いた", "text", "A **bold**<Esc>h", "x", "text **bol**", 10},
-		{"<Esc> の後にコマンドが働いた", "text", "A **bold**<Esc>yl", "x", "text **bol**", 10},
+		{"j と k で戻った", "text\nnext line", "ggA **bold**<Esc>jk", "x", "text **bol**", 10},
+		{"0 と $ で戻った", "text", "A **bold**<Esc>0$", "x", "text **bol**", 10},
+		{"u の後", "text", "A **bold**<Esc>u", "x", "tex", 3},
+		{". の後", "text", "A **b**<Esc>.", "x", "text **b** ****", 13},
 	}
 	for _, tt := range tests {
 		s, arrive := setupLateConceal(t, tt.text)
@@ -445,29 +452,99 @@ func TestConcealArrivesAfterInsert(t *testing.T) {
 			t.Errorf("%s: 一覧が届いた後のカーソル = %d, want %d", tt.name, got, tt.wantB)
 		}
 		feedKeys(s, tt.after)
-		if got := s.buf.Line(0); got != tt.want {
+		if got := s.buf.Line(s.Cursor().Line); got != tt.want {
+			t.Errorf("%s: %s = %q, want %q", tt.name, tt.after, got, tt.want)
+		}
+	}
+
+	// feed を通らずにカーソルが動いた（呼び出し側の SetCursor）後に届いた一覧では移す（PR #534 のレビューの推奨 1）。
+	s, arrive := setupLateConceal(t, "text")
+	feedKeys(s, "A **bold**<Esc>")
+	s.SetCursor(pos(0, 5))
+	arrive()
+	if got := s.Cursor().Byte; got != 7 {
+		t.Errorf("SetCursor の後に届く = %d, want 7（b）", got)
+	}
+
+	// タブを移るなどでインサートモードを抜けたとき（SuspendMode）も、<Esc> と同じく抜けた位置を動かさない（PR #534 のレビューの推奨 2）。
+	s, arrive = setupLateConceal(t, "text")
+	feedKeys(s, "A **bold**")
+	s.SuspendMode()
+	arrive()
+	if got := s.Cursor().Byte; got != 12 {
+		t.Errorf("SuspendMode の後に届く = %d, want 12（動かさない）", got)
+	}
+}
+
+// 一覧がコマンドラインモードの間か、キーの列の途中（回数、オペレーターの待ち）に届いたら、ノーマルモードかビジュアルモードへ戻ったときか、
+// 次のキーを解釈する前に移す（PR #534 のレビューの必須 2。:9998<CR> の直後に : を打ち、<Esc> の後の x が隠した [ を消した）。
+//
+// req: FR-374
+func TestConcealArrivesPending(t *testing.T) {
+	tests := []struct {
+		name  string
+		keys  string // 一覧が届く前のキー
+		after string // 一覧が届いた後のキー
+		wantB int    // after の前の 1 つ目のキーの後のカーソル（-1 なら見ない）
+		first string
+		want  string
+	}{
+		{": の間に届き <Esc> で戻る", ":2<CR>:", "x", 1, "<Esc>", "[oc](url) z"},
+		{"回数の途中に届く", ":2<CR>2", "x", -1, "", "[c](url) z"},
+		{"オペレーターの待ちに届く", ":2<CR>d", "l", -1, "", "[oc](url) z"},
+	}
+	for _, tt := range tests {
+		s, arrive := setupLateConceal(t, "a\n[doc](url) z")
+		feedKeys(s, tt.keys)
+		arrive()
+		if got := s.Cursor().Byte; got != 0 {
+			t.Errorf("%s: 届いた直後のカーソル = %d, want 0（まだ移さない）", tt.name, got)
+		}
+		if tt.first != "" {
+			feedKeys(s, tt.first)
+			if got := s.Cursor().Byte; got != tt.wantB {
+				t.Errorf("%s: %s の後のカーソル = %d, want %d", tt.name, tt.first, got, tt.wantB)
+			}
+		}
+		feedKeys(s, tt.after)
+		if got := s.buf.Line(1); got != tt.want {
 			t.Errorf("%s: %s = %q, want %q", tt.name, tt.after, got, tt.want)
 		}
 	}
 }
 
-// ビジュアルモードの選択の途中に一覧が届き、選択の動く側の端（カーソル）が隠した文字の上にあれば、ノーマルモードと同じく後ろの見える文字へ
-// 移し、選択の端も合わせる。選択の始まり（anchor）は動かさない。続く d は、画面に描いた端までを消す。
+// ビジュアルモードの選択の途中に一覧が届いたら、選択の動く側の端（カーソル）を後ろの見える文字へ移し、選択の始まり（anchor）も、
+// 隠した文字の上なら、選択が画面に見える範囲と編集される範囲がそろう向き（前の端なら後ろ、後ろの端なら前）の見える文字へ移す。
+// 続く d は、画面に見える選択の範囲を消す（PR #534 のレビューの必須 2。:9998<CR> の直後の v の後の d が、隠した [ まで消した）。
 //
 // req: FR-374
 func TestConcealArrivesInVisual(t *testing.T) {
-	s, arrive := setupLateConceal(t, "x [hoge](url) y")
-	feedKeys(s, "0lvf(")
-	if got := s.Cursor().Byte; got != 8 {
-		t.Fatalf("vf( = %d, want 8（まだ隠していない (）", got)
+	tests := []struct {
+		name       string
+		text       string
+		keys       string
+		wantCursor int
+		wantAnchor int
+		want       string
+	}{
+		{"動く側の端が隠れる", "x [hoge](url) y", "0lvf(", 13, 1, "xy"},
+		{"v の直後（両端が隠した [）", "[doc](url) z", "0v", 1, 1, "[oc](url) z"},
+		{"選択の始まりが後ろの端", "[doc](url) z", "0f)v0", 1, 3, "[](url) z"},
 	}
-	arrive()
-	if got := s.Cursor().Byte; got != 13 {
-		t.Errorf("一覧が届いた後の選択の端 = %d, want 13（隠した ](url) の後ろの空白）", got)
-	}
-	feedKeys(s, "d")
-	if got := s.buf.Line(0); got != "xy" {
-		t.Errorf("d = %q, want %q", got, "xy")
+	for _, tt := range tests {
+		s, arrive := setupLateConceal(t, tt.text)
+		feedKeys(s, tt.keys)
+		arrive()
+		if got := s.Cursor().Byte; got != tt.wantCursor {
+			t.Errorf("%s: 一覧が届いた後の選択の端 = %d, want %d", tt.name, got, tt.wantCursor)
+		}
+		if got := s.visual.anchor.Byte; got != tt.wantAnchor {
+			t.Errorf("%s: 一覧が届いた後の選択の始まり = %d, want %d", tt.name, got, tt.wantAnchor)
+		}
+		feedKeys(s, "d")
+		if got := s.buf.Line(0); got != tt.want {
+			t.Errorf("%s: d = %q, want %q", tt.name, got, tt.want)
+		}
 	}
 }
 

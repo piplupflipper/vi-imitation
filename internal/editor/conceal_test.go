@@ -144,6 +144,37 @@ func TestConcealArrivesLaterEditor(t *testing.T) {
 	})
 }
 
+// <Esc> の後に zz を挟んでから届いた一覧でも、インサートモードを抜けた位置のカーソルを動かさない（PR #534 のレビューの必須 1）。
+// <C-o> でまだ隠していない [ に戻った後に届いた一覧では移す。
+//
+// req: FR-374
+func TestConcealArrivesHoldEditor(t *testing.T) {
+	h := start(t, Config{})
+	h.keys("ix<CR>[doc](url) z<CR>text **b**<Esc>zz")
+	h.settle()
+	h.setConceal(concealRange(1, 0, 1), concealRange(1, 4, 10), concealRange(2, 5, 7), concealRange(2, 8, 10))
+	if got := h.cursor(); got != (buffer.Position{Line: 2, Byte: 9}) {
+		t.Errorf("zz の後に届いた一覧でのカーソル = %+v, want 2,9（動かさない）", got)
+	}
+	h.keys("aX<Esc>")
+	h.settle()
+	h.e.do(func() {
+		if got := h.e.cur.buf.Line(2); got != "text **b**X" {
+			t.Errorf("aX = %q, want %q", got, "text **b**X")
+		}
+	})
+	h.setConceal()
+	h.keys("k0gg<C-o>")
+	h.settle()
+	if got := h.cursor(); got != (buffer.Position{Line: 1, Byte: 0}) {
+		t.Fatalf("<C-o> の後のカーソル = %+v, want 1,0", got)
+	}
+	h.setConceal(concealRange(1, 0, 1), concealRange(1, 4, 10))
+	if got := h.cursor(); got != (buffer.Position{Line: 1, Byte: 1}) {
+		t.Errorf("<C-o> の後に届いた一覧でのカーソル = %+v, want 1,1（d）", got)
+	}
+}
+
 // conceal/set は diagnostic/set と同じく、古い版の一覧を今の版へずらし、新しい版の一覧を捨てる。拡張機能が異常で終わったら消える。
 // 隠すのは client の画面のバッファの表示領域だけで、ポップアップとプレビューの並べ方と、その中の State の問い合わせには渡さない。
 //
