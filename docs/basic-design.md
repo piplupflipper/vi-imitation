@@ -989,6 +989,15 @@ DAP の拡張機能が、REPL の入力の行をアダプターの `completions`
 |---|---|---|
 | `ext/project` | ファイルのパスから、プロジェクトの根（目印の名前の列で親へたどる）、プロジェクトの中の実行ファイル（Python の仮想環境の `bin`、`node_modules/.bin`、PATH）、Python の仮想環境を探すこと | 入れ方の案内（mise）、作業ディレクトリをどれにするかの決め、外部のコマンドの起動 |
 
+#522 で、次のパッケージを足した。図 2 にはまだ描いていない。
+tree-sitter の拡張機能の main パッケージにあった、利用者の手元でパーサを取得してビルドし読み込む仕組み（6.1。FR-142）を、markdown の描画の拡張機能（6.13）と共有するために移した。振る舞いは移す前と同じで、tree-sitter の拡張機能の置き場所、ロックファイル、設定は変わらない。
+`internal/extmgr`（取得とロックファイルの書き方）と `ext`（進み具合の型）を import するので、`internal/extmgr` より上の層に置く。
+本体（server）と、ほかの `internal` のパッケージは import しない。cgo（`dlopen`）を使うので、import するのは cgo を使う拡張機能（Makefile の `CGO_EXTENSIONS`）だけである。
+
+| パッケージ | 責務 | 持たないもの |
+|---|---|---|
+| `internal/tsparser` | tree-sitter のパーサの取得（`extmgr.Checkout`）、C コンパイラでのビルド、`dlopen` での読み込み、取得したコミットのロックファイル、置き場所の flock、進み具合の知らせ | 置き場所とロックファイルのパスの決め方、設定の読み方、読み込んだ文法の使い方（拡張機能が `Env` と `Preparer.Load` で渡す） |
+
 Go は、パッケージが互いを import する循環を、コンパイルエラーにする。
 層を決めておくのは、実装の途中で循環に行き当たるのを避けるためである。
 
@@ -3229,7 +3238,7 @@ hlchunk.nvim は、カーソルが動くたびに（`delay` を待たずに）�
 取得とビルドは、メッセージを処理する goroutine とも解析の goroutine とも別の、1 つの用意の goroutine で行う。メッセージを処理する goroutine で待つと、ping の応答が遅れ、本体の生存確認の期限切れで強制終了されるためである（5.2）。
 用意の間も編集を続けられ、ほかの言語の解析も続く。
 進み具合（取得している、ビルドしている、用意した）は、パーサの名前ごとの識別子の `progress/report`（6.7 の「進み具合の表示」）の begin、report、end で画面の右下に出し、失敗の理由は `message/show` でメッセージの行に出す。
-用意できなかったときも、進み具合は `failed` を付けた end で終える（`parsers.go` の `prepare`）。
+用意できなかったときも、進み具合は `failed` を付けた end で終える（`internal/tsparser` の `Preparer.Prepare`。#522 で tree-sitter の拡張機能の `parsers.go` から移した）。
 ロックファイルの記録とビルドしたものがそろっていて、取得もビルドもしないときは、進み具合を出さない。
 #340 までは、進み具合もメッセージの行に出していた。
 git の子プロセスは、`internal/extmgr` の `Checkout` が `:ext sync` と同じく、別のプロセスグループにし、拡張機能が終わったら SIGKILL を受け取る形（`Setpgid` と `Pdeathsig`）で起動する。
@@ -5612,7 +5621,10 @@ ping の応答までの時間のほとんどは、ext/server が全文や編集�
 | 項目 | 決めたこと |
 |---|---|
 | 起動の契機 | 宣言ファイルの `{ "on": "filetype", "pattern": "markdown" }`。本体は `.md` のファイルに種類 `markdown` を付ける。窓の変化の知らせ（`windowEvents`。6.7）を受け取る |
-| 構文解析 | tree-sitter-markdown（tree-sitter-grammars、v0.5.4、MIT）のブロック用とインライン用の文法の C のソースを `internal/grammar/block/src` と `internal/grammar/inline/src` に写し、cgo で組み込む。上流には Go のバインディングと `go.mod` が無いので、Go のモジュールとしては依存にできない。2 つの `parser.c` は同じ名前の static な表を持つので、別のパッケージ（別の C の翻訳単位）にした。取り直す手順は `internal/grammar` の doc にある。構文木の操作は、tree-sitter の拡張機能と同じ `go-tree-sitter` を使う。tree-sitter の拡張機能（6.1）には頼らない（#521 の比較） |
+| 構文解析 | tree-sitter-markdown（tree-sitter-grammars、MIT）のブロック用とインライン用の 2 つの文法で解析する。構文木の操作は、tree-sitter の拡張機能と同じ `go-tree-sitter` を使う。tree-sitter の拡張機能（6.1）には頼らない（#521 の比較） |
+| 文法の用意 | 文法の C のソースはリポジトリと配布物に含めない（2026-12-04 のオーナーの裁定。#521 のコメント）。最初に Markdown のバッファを開いたときに、tree-sitter の拡張機能が設定に並べたパーサに使う仕組み（6.1 の「利用者の設定に並べたパーサ」。FR-142）で、git で取得し、C コンパイラで共有ライブラリにビルドし、`dlopen` で読み込む。仕組みは `internal/tsparser` に移して、2 つの拡張機能で共有する（2 章）。取得元の既定は `https://github.com/tree-sitter-grammars/tree-sitter-markdown` で、版はタグ v0.5.4 のコミット `41ff24a6c775492c543b09228aeb98d1cd2b3a0f` で固定する（タグが動いても同じものを取る。2026-12-04 に `git ls-remote` で確かめた）。1 つのリポジトリの中の path（`tree-sitter-markdown` と `tree-sitter-markdown-inline`）で 2 つの文法を選び、名前は `markdown` と `markdown_inline` にした。設定の `parser.repo`、`parser.version`、`compiler` で、取得元と版と C コンパイラを替えられる（tree-sitter の拡張機能の `parsers` の項目の `repo`、`version` と、`compiler` と同じ意味） |
+| 文法の置き場所 | `$XDG_DATA_HOME/vi-imitation/markdown/` の下に、取得したソース（`src/<名前>/`）、ビルドしたもの（`parsers/<名前>/<鍵>/`）、取得とビルドの flock（`lock`）、取得したコミットのロックファイル（`lock.json`）を置く。tree-sitter の拡張機能と違い、ロックファイルを設定ファイルのディレクトリに置かないのは、既定の版をコミットで固定していて利用者が手で触ることが無く、設定のディレクトリ（dotfiles のリポジトリの中のことがある）を汚さないためである。2 つの文法は同じリポジトリだが、ソースは名前ごとに取得する（2 回取得する） |
+| 文法の用意の契機と失敗 | 用意は、ext/server のメッセージを処理する goroutine とも解析の goroutine とも別の、用意の goroutine で行い、進み具合を `progress/report`（表題 `markdown`）で知らせる。用意の間に開いたバッファと編集は、解析の goroutine が最新の複製を覚えておき、用意ができたらそこから解析して描く。用意できなければ（ネットワーク、git、C コンパイラが無い、取得元が無い）、素の Markdown のまま見せ、`message/show` で理由を 1 回だけ知らせる。Markdown のバッファを開き直しても用意し直さない（取得できない環境で、開くたびに待たせて知らせないため）。用意し直す契機は、コマンド `markdown.render.toggle`（失敗した後は、切り替えずに用意し直す）と、拡張機能の次の起動である |
 | 末尾の改行 | 本体は末尾の改行を含めない全文を送る（5.3）が、ブロック用の文法は、最後の行が改行で終わらないと誤りの木を作ることがある（`# a` だけの全文が `ERROR` になった）。nvim と同じく全文の後ろに改行を 1 つ足して解析する。編集はいつもその改行より前に当たるので、位置の数え方は変わらない |
 | 増分の解析 | `buffer/change` の編集は、構文木に `Tree.Edit` で知らせて全文を書き換えるだけにし、描く前に前の構文木を渡して解析し直す（`document.go`）。インサートモードの間は描かない（下の「描かないとき」）ので、打つたびには解析し直さない |
 | インラインの解析 | nvim-treesitter の `queries/markdown/injections.scm` と同じく、ブロックの構文木の `inline` と `pipe_table_cell` のノードごとに、名前のある子（引用の続きの行の頭の `block_continuation`）の範囲を除いたテキストを、インライン用の文法で別々に解析する。ノードをつないで 1 つの木にすると、1 つの段落の閉じない `*` が別の段落の記号と組になるためである。結果はテキストごとに覚え、1 回の描画で使わなかったものは捨てる（`inline.go`）ので、編集で変わったノードだけを解析し直す |
@@ -5629,7 +5641,8 @@ ping の応答までの時間のほとんどは、ext/server が全文や編集�
 | 重ねる順 | 範囲の重ねる順（`priority`）は既定の 100 のままにした。tree-sitter の拡張機能は Markdown に色を付けない（文法を同梱していない）ので、同じ範囲に重なる構文の色は無い |
 | 古い本体 | `initialize` の `apiVersion` が 0.19.0（直の色と仮想テキストを足した版）より古ければ送らず、対象のバッファを初めて開いたときに `message/show` で 1 回だけ知らせる |
 | 設定の誤り | 知らない項目、表示幅の合わない記号、読めない色は、その項目だけを使わずに既定のままにし、最初の `buffer/open` で `message/show` で 1 回だけ知らせる（tree-sitter の拡張機能の設定と同じ。`initialize` は断らない） |
-| 配布 | cgo を使うが、`dlopen` を使わないので、musl を静的にリンクする（Makefile の `CGO_STATIC_EXTENSIONS`。9.1）。tree-sitter の拡張機能と違い、古い glibc と musl の環境でも起動する |
+| 配布 | 文法を `dlopen` で読むので、tree-sitter の拡張機能と同じく glibc に動的にリンクする（Makefile の `CGO_EXTENSIONS`。9.1）。古い glibc と musl の環境では起動しない |
+| テスト | 描画のテストは実物の文法を要る。テストはネットワークを使わず、環境変数 `VI_IMITATION_TEST_MARKDOWN_GRAMMAR` に渡した手元の tree-sitter-markdown のリポジトリ（既定の版のコミットを含むもの）から、テストの一時ディレクトリにビルドする。環境変数が無ければ、実物の文法の要るテストは飛ばす（`go test ./...` は文法の無い環境でも失敗しない）。CI は、`make check` の前に既定の版のコミットだけを取得して `actions/cache` でキャッシュし、環境変数を渡す。取得とビルドの流れ（進み具合、ロックファイル、2 回目の読み込み、失敗の知らせ、用意し直し）のテストは、tree-sitter の拡張機能のテストと同じく、`go.mod` にある tree-sitter-json の文法を同じ並びに置いた手元のリポジトリで確かめる |
 
 render-markdown.nvim の既定と違えたところは次のとおりである（2026-12-03 に、オーナーの nvim と `make dist` の本体を同じファイルで tmux に並べて見比べた）。
 どれも、本体に文字と行を隠す仕組みが無いことによる。
@@ -6801,10 +6814,8 @@ cgo を使う tree-sitter の拡張機能は、glibc に動的にリンクする
 利用者の手元でビルドしたパーサの `.so` を `dlopen` で読む（6.1 の「利用者の設定に並べたパーサ」。FR-142）ためで、musl を静的にリンクした実行ファイルは `dlopen` を使えない。
 このため、ビルドしたマシンの glibc が持つシンボルの版より古い glibc（AlmaLinux 8 の 2.28 など）と、musl の環境（Alpine）では、tree-sitter の拡張機能が起動せず、構文の色付けを使えない（要件定義の NFR-01）。
 本体と、ほかの拡張機能は、引き続き静的にリンクする。
-cgo を使う markdown の描画の拡張機能（6.13）は、文法を組み込むだけで `dlopen` を使わないので、musl（`musl-gcc`）を C の標準ライブラリとして静的にリンクする（Makefile の `CGO_STATIC_EXTENSIONS`。#522）。
-glibc を静的にリンクすると LGPL の再リンクの義務を伴うので、MIT の musl を使い、musl の著作権の文面（`licenses/musl/copyright`）を配布物に入れる（#66 で tree-sitter の拡張機能に使っていた形と同じ）。
-`make build-check` と `make dist-check` は、この拡張機能をほかの静的な実行ファイルと同じく確かめ、`make dist-smoke` は、どのイメージでもこの拡張機能に見出しを 1 回描かせる。
-CI は `make build-check` の前に `musl-tools` を入れる。
+markdown の描画の拡張機能（6.13）も、文法を利用者の手元でビルドして `dlopen` で読む（2026-12-04 のオーナーの裁定。#521）ので、tree-sitter の拡張機能と同じく `CGO_EXTENSIONS` に入れ、glibc に動的にリンクする。
+`make build-check`、`make dist-check`、`make dist-smoke` は、この拡張機能を tree-sitter の拡張機能と同じに扱う（`make dist-smoke` は、古い glibc と musl のイメージで起動しなくても失敗にしない）。
 配布物には、静的にリンクするサードパーティのライセンスの文面を `licenses/` に同梱する。
 本体にデータを写したもの（既定のアイコンの表の出どころの nvim-web-devicons と neo-tree.nvim。1.4 の「#295 のアイコン」）の文面も、`internal/ui/licenses/` から同じ `licenses/` に写す（Makefile の `DIST_DATA_LICENSES`）。
 配布物は glibc を含まないので、glibc の文面は同梱しない。

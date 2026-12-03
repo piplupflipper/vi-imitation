@@ -14,26 +14,15 @@ BINARY  := $(BIN_DIR)/vi-imitation
 MCP_BRIDGE := $(BIN_DIR)/vi-imitation-mcp-bridge
 # 標準の拡張機能。本体とは別の実行ファイルとして作る（NFR-01）。
 EXTENSIONS := vi-imitation-ext-line vi-imitation-ext-script vi-imitation-ext-dap vi-imitation-ext-lsp vi-imitation-ext-acp vi-imitation-ext-mcp vi-imitation-ext-git vi-imitation-ext-finder vi-imitation-ext-filer vi-imitation-ext-formatter vi-imitation-ext-memusage vi-imitation-ext-colorizer
-# cgo を使う標準の拡張機能。C コンパイラが要る。cgo を使うのはこれと CGO_STATIC_EXTENSIONS だけで、本体は CGO_ENABLED=0 で作る（NFR-02）。
+# cgo を使う標準の拡張機能。C コンパイラが要る。cgo を使うのはこれだけで、本体は CGO_ENABLED=0 で作る（NFR-02）。
 # cgo の拡張機能（tree-sitter）は、glibc に動的にリンクする（NFR-01。2026-11-20 のオーナーの裁定、#277）。
 # 利用者の手元でビルドしたパーサの共有ライブラリを dlopen で読む（FR-142）ためで、musl を静的にリンクした実行ファイルは dlopen を使えない。
 # このため、ビルドしたマシンより古い glibc の環境（AlmaLinux 8 の glibc 2.28 など）と musl の環境（Alpine）では起動せず、
 # そこでは構文の色付けを使えない。本体と、ほかの拡張機能は静的なままである（docs/measurements/nfr-dist.md）。
+# markdown の描画の拡張機能も、文法を利用者の手元でビルドして dlopen で読む（FR-357。2026-12-04 のオーナーの裁定、#521）ので、同じく glibc に動的にリンクする。
 #
 # req: NFR-01
-CGO_EXTENSIONS := vi-imitation-ext-treesitter
-# cgo を使い、musl を C の標準ライブラリとして静的にリンクする標準の拡張機能（NFR-01。#522）。
-# markdown の描画の拡張機能は、文法を組み込むだけで dlopen を使わないので、tree-sitter の拡張機能と違い静的にリンクできる。
-# 静的にリンクするので、glibc の版や musl かどうかによらず起動する。
-# glibc を静的にリンクすると LGPL の再リンクの義務を伴うので、MIT の musl を使う（docs/measurements/nfr-dist.md）。
-# musl-gcc は Debian と Ubuntu の musl-tools にある。make check（go build ./... と go test）は、この拡張機能も普通の C コンパイラで作る。
-#
-# req: NFR-01
-CGO_STATIC_EXTENSIONS := vi-imitation-ext-markdown
-MUSL_CC            ?= musl-gcc
-CGO_STATIC_LDFLAGS := -linkmode external -extldflags "-static"
-# 配布物に同梱する musl の著作権とライセンスの文面。musl-tools が依存する musl のパッケージが置く。
-MUSL_COPYRIGHT     ?= /usr/share/doc/musl/copyright
+CGO_EXTENSIONS := vi-imitation-ext-treesitter vi-imitation-ext-markdown
 VERSION :=$(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X github.com/piplupflipper/vi-imitation/internal/version.version=$(VERSION)
 
@@ -52,7 +41,7 @@ DIST_ROOT := dist
 DIST_NAME := vi-imitation-$(VERSION)-$(shell go env GOOS)-$(shell go env GOARCH)
 DIST_DIR  := $(DIST_ROOT)/$(DIST_NAME)
 # 配布する実行ファイルのパッケージ。依存するモジュールのライセンスの文面を集めるのに使う。
-DIST_PACKAGES := ./cmd/vi-imitation ./cmd/vi-imitation-mcp-bridge $(addprefix ./cmd/,$(EXTENSIONS) $(CGO_EXTENSIONS) $(CGO_STATIC_EXTENSIONS))
+DIST_PACKAGES := ./cmd/vi-imitation ./cmd/vi-imitation-mcp-bridge $(addprefix ./cmd/,$(EXTENSIONS) $(CGO_EXTENSIONS))
 # 本体にまだつないでいないが、つなぐことが決まっているパッケージ。ライセンスの文面を集める対象に足す。
 # internal/diff は go-udiff（BSD-3-Clause と MIT。LICENSE-BSD と LICENSE-MIT）を使い、本体の server から使う（基本設計 6.8）。
 # 本体が import すると DIST_PACKAGES の依存に含まれるので、そのときにここから外してよい（残しても結果は変わらない）。
@@ -60,8 +49,7 @@ DIST_LICENSE_PACKAGES := $(DIST_PACKAGES) ./internal/diff
 # Go のモジュールでなく、データを写して本体に入れたもののライセンスの文面。licenses/ の下に同じ並びで写す。
 # 既定のアイコンの表（internal/ui の icons_default.go。FR-152）は、nvim-web-devicons と neo-tree.nvim（どちらも MIT）から写した。
 # 色コードの着色の拡張機能の色の名前の表（cmd/vi-imitation-ext-colorizer の names_table.go。FR-260）は、Neovim（Apache-2.0）から写した。
-# markdown の描画の拡張機能の文法（cmd/vi-imitation-ext-markdown/internal/grammar。FR-357）は、tree-sitter-markdown（MIT）の C のソースを写した。
-DIST_DATA_LICENSES := internal/ui/licenses cmd/vi-imitation-ext-colorizer/licenses cmd/vi-imitation-ext-markdown/licenses
+DIST_DATA_LICENSES := internal/ui/licenses cmd/vi-imitation-ext-colorizer/licenses
 # 配布物を起動して確かめるコンテナのイメージ。ビルド用の道具が無く、C の標準ライブラリが異なるものを選ぶ。
 # 結果が docs/measurements/nfr-dist.md の記録と同じものを指すように、版のタグで固定する。
 DIST_SMOKE_IMAGES := debian:13.7-slim almalinux:8.10-minimal alpine:3.24.1 busybox:1.36.1
@@ -140,7 +128,6 @@ build: ## 本体、MCP の中継コマンド、標準の拡張機能の実行フ
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o $(MCP_BRIDGE) ./cmd/vi-imitation-mcp-bridge
 	for e in $(EXTENSIONS); do CGO_ENABLED=0 go build -trimpath -o $(BIN_DIR)/$$e ./cmd/$$e || exit 1; done
 	for e in $(CGO_EXTENSIONS); do CGO_ENABLED=1 go build -trimpath -o $(BIN_DIR)/$$e ./cmd/$$e || exit 1; done
-	for e in $(CGO_STATIC_EXTENSIONS); do CGO_ENABLED=1 CC=$(MUSL_CC) go build -trimpath -ldflags '$(CGO_STATIC_LDFLAGS)' -o $(BIN_DIR)/$$e ./cmd/$$e || exit 1; done
 
 .PHONY: build-check
 build-check: build ## make build の生成物を検査する（本体の静的リンクと CGO_ENABLED=0 など。NFR-02）。本体の大きさはログに出すだけで、判定しない
@@ -156,13 +143,13 @@ footprint-check: build ## make build の本体の起動時間と RSS を検査�
 .PHONY: dist
 dist: build ## 配布物を dist/ に作る（実行ファイルと宣言ファイルのディレクトリと tar.gz。NFR-01）
 	rm -rf $(DIST_ROOT)
-	mkdir -p $(DIST_DIR)/extensions $(DIST_DIR)/licenses/go $(DIST_DIR)/licenses/musl $(DIST_DIR)/herdr-plugin $(DIST_DIR)/herdr-app-mod
+	mkdir -p $(DIST_DIR)/extensions $(DIST_DIR)/licenses/go $(DIST_DIR)/herdr-plugin $(DIST_DIR)/herdr-app-mod
 	cp $(BINARY) $(MCP_BRIDGE) config.example.jsonc $(DIST_DIR)/
 	ln -s vi-imitation $(DIST_DIR)/vi-imitation-remote
 	ln -s vi-imitation $(DIST_DIR)/vi-imitation-remote-tab
 	cp internal/mux/herdr-plugin/herdr-plugin.toml $(DIST_DIR)/herdr-plugin/
 	cp internal/mux/herdr-app-mod/main.js internal/mux/herdr-app-mod/mod.json $(DIST_DIR)/herdr-app-mod/
-	for e in $(EXTENSIONS) $(CGO_EXTENSIONS) $(CGO_STATIC_EXTENSIONS); do \
+	for e in $(EXTENSIONS) $(CGO_EXTENSIONS); do \
 		if [ -f cmd/$$e/manifest.json ]; then \
 			d=$(DIST_DIR)/extensions/$${e#vi-imitation-ext-}; \
 			mkdir -p $$d && cp $(BIN_DIR)/$$e cmd/$$e/manifest.json $$d/ || exit 1; \
@@ -171,7 +158,6 @@ dist: build ## 配布物を dist/ に作る（実行ファイルと宣言ファ�
 		fi; \
 	done
 	cp $$(go env GOROOT)/LICENSE $$(go env GOROOT)/PATENTS $(DIST_DIR)/licenses/go/
-	cp $(MUSL_COPYRIGHT) $(DIST_DIR)/licenses/musl/copyright
 	go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}' $(DIST_LICENSE_PACKAGES) | sort -u | \
 		while read -r p d; do \
 			mkdir -p $(DIST_DIR)/licenses/$$p && cp $$d/LICENSE* $(DIST_DIR)/licenses/$$p/ || exit 1; \

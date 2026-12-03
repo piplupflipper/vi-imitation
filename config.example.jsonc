@@ -297,6 +297,7 @@
       },
       // Markdown の装飾の拡張機能（render-markdown.nvim に当たる）。説明は docs/usage.md の「Markdown を装飾して見せる」にある。
       // 書かなくても、既定（render-markdown.nvim の既定の記号と、オーナーの nvim の iceberg で見える色）で描く。
+      // 文法は初めて Markdown を開いたときに git で取得して C コンパイラでビルドする（取得元と版は parser、C コンパイラは compiler で替えられる）。
       // 描画の切り替えは :markdown.render.toggle（キーに割り当てるなら keymap に { "command": "markdown.render.toggle" } を書く）
       "markdown": {
         // 起動したときに描くか（拡張機能の既定は true）

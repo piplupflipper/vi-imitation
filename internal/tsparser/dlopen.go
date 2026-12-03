@@ -1,4 +1,4 @@
-package main
+package tsparser
 
 /*
 #cgo LDFLAGS: -ldl
@@ -46,14 +46,14 @@ import (
 // dlErrLen は、vi_load_language が誤りの文言を書く領域の大きさである。
 const dlErrLen = 1024
 
-// loadGrammar は、path の共有ライブラリ（利用者の手元でビルドしたパーサ。FR-142）を dlopen で読み、
+// LoadGrammar は、path の共有ライブラリ（利用者の手元でビルドしたパーサ。FR-142）を dlopen で読み、
 // symbol（tree_sitter_<文法の名前>）の関数が返す TSLanguage へのポインターを返す。
 //
-// このために、tree-sitter の拡張機能は glibc に動的にリンクする（要件定義の NFR-01。musl を静的にリンクした実行ファイルは dlopen を使えない）。
+// このために、これを使う拡張機能（tree-sitter と markdown の描画）は glibc に動的にリンクする（要件定義の NFR-01。musl を静的にリンクした実行ファイルは dlopen を使えない）。
 // 読んだライブラリは、拡張機能が終わるまで閉じない。
 //
 // req: FR-142
-func loadGrammar(path, symbol string) (unsafe.Pointer, error) {
+func LoadGrammar(path, symbol string) (unsafe.Pointer, error) {
 	cpath := C.CString(path)
 	defer C.free(unsafe.Pointer(cpath))
 	csym := C.CString(symbol)

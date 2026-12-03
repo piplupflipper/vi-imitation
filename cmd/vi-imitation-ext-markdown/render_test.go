@@ -6,8 +6,6 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/piplupflipper/vi-imitation/cmd/vi-imitation-ext-markdown/internal/grammar/block"
-	"github.com/piplupflipper/vi-imitation/cmd/vi-imitation-ext-markdown/internal/grammar/inline"
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
@@ -55,7 +53,7 @@ const sample = "# 見出し 1 Heading\n" +
 // newTestRenderer は、cfg で描く renderer を作る。
 func newTestRenderer(t testing.TB, cfg *config) *renderer {
 	t.Helper()
-	r := &renderer{cfg: cfg, inl: newInlineParser(newParser(inline.Language))}
+	r := &renderer{cfg: cfg, inl: newInlineParser(newParser(testGrammars(t).inline))}
 	t.Cleanup(r.inl.close)
 	return r
 }
@@ -63,7 +61,7 @@ func newTestRenderer(t testing.TB, cfg *config) *renderer {
 // newTestDocument は、text を解析した文書を作る。
 func newTestDocument(t testing.TB, text string) *document {
 	t.Helper()
-	d := newDocument(newParser(block.Language), text)
+	d := newDocument(newParser(testGrammars(t).block), text)
 	t.Cleanup(d.close)
 	return d
 }

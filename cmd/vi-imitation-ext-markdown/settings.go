@@ -30,7 +30,11 @@ import (
 //	  "emphasis": { "enabled": true },
 //	  "link": { "enabled": true },
 //	  // 色。名前ごとに既定の色を置き換える（既定とは混ぜない）。値は本体の設定の colors と同じ形（fg、bg、bold など）
-//	  "colors": { "heading1": { "fg": "#e2a478", "bg": "#3a4850" } }
+//	  "colors": { "heading1": { "fg": "#e2a478", "bg": "#3a4850" } },
+//	  // 文法の取得元と版（tree-sitter の拡張機能の parsers の項目の repo と version と同じ意味）と、ビルドする C コンパイラ。
+//	  // 省くと既定（grammar.go の defaultGrammarRepo、defaultGrammarVersion、cc）
+//	  "parser": { "repo": "https://github.com/tree-sitter-grammars/tree-sitter-markdown", "version": "v0.5.4" },
+//	  "compiler": "cc"
 //	}
 type settings struct {
 	Enabled  *bool                    `json:"enabled,omitempty"`
@@ -44,6 +48,14 @@ type settings struct {
 	Emphasis *elementSettings         `json:"emphasis,omitempty"`
 	Link     *elementSettings         `json:"link,omitempty"`
 	Colors   map[string]colorSettings `json:"colors,omitempty"`
+	Parser   *parserSettings          `json:"parser,omitempty"`
+	Compiler *string                  `json:"compiler,omitempty"`
+}
+
+// parserSettings は、文法の取得元と版である。省いた項目は既定のままにする。
+type parserSettings struct {
+	Repo    string `json:"repo,omitempty"`
+	Version string `json:"version,omitempty"`
 }
 
 // elementSettings は、1 つの要素を描くかである。
@@ -182,6 +194,8 @@ const (
 type config struct {
 	// enabled は、起動したときに描くかである。
 	enabled bool
+	// grammar は、文法の取得元と版と C コンパイラである。
+	grammar grammarSource
 	// heading から link は、要素ごとに描くかである。
 	heading, bullet, checkbox, code, quote, dash, table, emphasis, link bool
 
@@ -199,6 +213,7 @@ func defaultConfig() *config {
 		enabled: true, heading: true, bullet: true, checkbox: true, code: true, quote: true, dash: true, table: true, emphasis: true, link: true,
 		headingIcons: defaultHeadingIcons, bulletIcons: defaultBulletIcons,
 		unchecked: defaultUnchecked, checked: defaultChecked, quoteIcon: defaultQuoteIcon, dashIcon: defaultDashIcon,
+		grammar: grammarSource{repo: defaultGrammarRepo, version: defaultGrammarVersion, compiler: defaultCompiler},
 	}
 	for i := range numColors {
 		c.colors[i] = attrPtr(defaultColors[i])
@@ -237,6 +252,27 @@ func parseSettings(raw json.RawMessage) (*config, []string) {
 		}
 	}
 	set(&c.enabled, s.Enabled)
+	if p := s.Parser; p != nil {
+		for _, f := range []struct {
+			name, v string
+			dst     *string
+		}{{"repo", p.Repo, &c.grammar.repo}, {"version", p.Version, &c.grammar.version}} {
+			switch {
+			case f.v == "":
+			case strings.HasPrefix(f.v, "-"):
+				problems = append(problems, fmt.Sprintf("parser.%s %q は - で始めない", f.name, f.v))
+			default:
+				*f.dst = f.v
+			}
+		}
+	}
+	if s.Compiler != nil {
+		if *s.Compiler == "" {
+			problems = append(problems, "compiler は空でない文字列にする")
+		} else {
+			c.grammar.compiler = *s.Compiler
+		}
+	}
 	if h := s.Heading; h != nil {
 		set(&c.heading, h.Enabled)
 		if h.Icons != nil {

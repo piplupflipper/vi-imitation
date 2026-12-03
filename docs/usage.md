@@ -2554,7 +2554,7 @@ vi-imitation --docs --headings usage                 # 話題の文書の見出�
 | `formatter` | 外部の整形ツールで、保存の前と `gq`、`:format` で整形する | 設定に整形ツールを書いたファイルの種類のファイルを開いたとき | `:w`、`gq`、`:format`（[整形ツール](#整形ツール)） | 設定に書いた整形ツール（biome、ruff など） |
 | `memusage` | 本体と、拡張機能と言語サーバーなどのメモリの使用量（RSS）をステータス行に出す | 部品 `memusage.rss` を `statusline` か `tabline` に並べたとき（本体の起動時）か、コマンドを呼んだとき | `:memusage.show`（[メモリの使用量](#メモリの使用量)） | Linux 以外では PATH の `ps` |
 | `colorizer` | 色コード（`#ff0000`、`red` など）の範囲を、その色で塗る | 設定に書いたファイルの種類のファイルを開いたとき | なし（[色コードの着色](#色コードの着色)） | なし |
-| `markdown` | Markdown の見出し、箇条書き、チェックボックス、コードブロック、引用、水平線、テーブル、強調とリンクを、編集中のバッファの上で装飾する | Markdown（`.md`）のファイルを開いたとき | `:markdown.render.toggle`（[Markdown を装飾して見せる](#markdown-を装飾して見せる)） | なし |
+| `markdown` | Markdown の見出し、箇条書き、チェックボックス、コードブロック、引用、水平線、テーブル、強調とリンクを、編集中のバッファの上で装飾する | Markdown（`.md`）のファイルを開いたとき | `:markdown.render.toggle`（[Markdown を装飾して見せる](#markdown-を装飾して見せる)） | 初めて使うときだけ、PATH の `git` と C コンパイラ（`cc`）とネットワーク（文法を取得してビルドする） |
 
 ### tree-sitter による構文ハイライト
 
@@ -3947,6 +3947,17 @@ Markdown のファイルを開くと、編集中のバッファの上で、見�
 
 アイコンは [Nerd Font](https://www.nerdfonts.com/) のグリフなので、端末のフォントに Nerd Font を使っていない環境では、設定の `heading.icons` と `checkbox` で別の文字に替える。
 
+構文の解析に使う tree-sitter-markdown の文法は、配布物に入っていない。
+初めて Markdown のファイルを開いたときに、[tree-sitter のパーサを足す](#tree-sitter-による構文ハイライト)のと同じ仕組みで、`git` で取得し、C コンパイラ（`cc`）で共有ライブラリにビルドして使う。
+このため、初めて使うときだけ、ネットワークと PATH の `git` と C コンパイラが要る。
+取得とビルドの間は素の Markdown のまま見え、進み具合を画面の右下に出す（[拡張機能の進み具合](#拡張機能の進み具合)）。終わると装飾が付く。
+取得したソースとビルドしたものは `$XDG_DATA_HOME/vi-imitation/markdown/`（未設定なら `~/.local/share/vi-imitation/markdown/`）に置き、2 回目からは取得もビルドもせずに使う。
+取得する版は tree-sitter-markdown の v0.5.4（コミット `41ff24a6c775492c543b09228aeb98d1cd2b3a0f`）に固定してある。
+用意できないとき（ネットワーク、`git`、C コンパイラが無い）は、素の Markdown のまま見せ、理由をコマンドラインの行に 1 回だけ出す。
+ほかの Markdown のファイルを開いても、用意し直さない。
+道具をそろえた後は、`:markdown.render.toggle` を打つか、エディタを起動し直すと、用意し直す。
+この拡張機能は glibc に動的にリンクしているので、古い glibc の環境（AlmaLinux 8 など）と musl の環境（Alpine など）では起動しない（tree-sitter の拡張機能と同じ）。
+
 インサートモードに入ると、そのバッファの装飾をすべて消して素の Markdown に戻し、抜けると装飾し直す（render-markdown.nvim の既定と同じ）。
 本体が窓の変化を拡張機能へ知らせる間隔（150 ms）だけ、消えるのと戻るのが遅れることがある。
 同じファイルを複数の client（分割したペインなど）で開いていて、どれか 1 つがインサートモードなら、どの client でも素の Markdown になる。
@@ -3987,6 +3998,9 @@ Markdown のファイルを開くと、編集中のバッファの上で、見�
         "link": { "enabled": true },
         // 色
         "colors": { "heading1": { "fg": "#e2a478", "bg": "#3a4850" } },
+        // 文法の取得元と版（タグ、ブランチ、コミットのハッシュ）と、ビルドする C コンパイラ
+        "parser": { "repo": "https://github.com/tree-sitter-grammars/tree-sitter-markdown", "version": "v0.5.4" },
+        "compiler": "cc",
       },
     },
   },
@@ -4002,6 +4016,8 @@ Markdown のファイルを開くと、編集中のバッファの上で、見�
 | `quote.icon`、`dash.icon` | 引用の縦線と水平線の文字。表示幅 1 の文字だけを書ける | `▋`、`─` |
 | `code`、`table`、`emphasis`、`link` の `enabled` | コードブロックとインラインのコード、テーブル、強調と打ち消し、リンクを装飾するか | `true` |
 | `colors` | 色の名前ごとの色。値は本体の `colors` と同じ形（`fg`、`bg`、`bold` など）で、名前ごとに既定を置き換える | 下の表 |
+| `parser.repo`、`parser.version` | 文法を取得する git のリポジトリと版（タグ、ブランチ、コミットのハッシュ）。tree-sitter の拡張機能の `parsers` の項目の `repo` と `version` と同じ意味で、リポジトリの中の `tree-sitter-markdown/` と `tree-sitter-markdown-inline/` の 2 つの文法をビルドする。替えると、次に用意するときに取得し直してビルドする | tree-sitter-markdown の v0.5.4 のコミット |
+| `compiler` | 文法をビルドする C コンパイラの名前かパス | `cc` |
 
 色の名前は、`heading1`〜`heading6`、`bullet`、`checkbox.unchecked`、`checkbox.checked`、`code`、`code.language`、`code.inline`、`quote`、`dash`、`table.head`、`table.row`、`bold`、`italic`、`strikethrough`、`link`、`url` である。
 本体の色の名前（[見た目の設定](#見た目の設定)）に Markdown の要素の色は無いので、この拡張機能は直の色で付ける。

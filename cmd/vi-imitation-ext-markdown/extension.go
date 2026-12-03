@@ -5,15 +5,26 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"sync"
-	"unsafe"
 
-	sitter "github.com/tree-sitter/go-tree-sitter"
-
-	"github.com/piplupflipper/vi-imitation/cmd/vi-imitation-ext-markdown/internal/grammar/block"
-	"github.com/piplupflipper/vi-imitation/cmd/vi-imitation-ext-markdown/internal/grammar/inline"
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/ext/server"
+	"github.com/piplupflipper/vi-imitation/internal/tsparser"
+)
+
+// grammarState は、文法の用意の状態である。
+type grammarState int
+
+const (
+	// grammarIdle は、まだ用意を始めていないことを表す。最初に Markdown のバッファを開いたときに用意を始める。
+	grammarIdle grammarState = iota
+	// grammarPreparing は、用意の goroutine が用意している（取得、ビルド、読み込み）ことを表す。
+	grammarPreparing
+	// grammarReady は、読み込んで使えることを表す。
+	grammarReady
+	// grammarFailed は、用意に失敗したことを表す。コマンド markdown.render.toggle か、拡張機能の次の起動で用意し直す。
+	grammarFailed
 )
 
 // toggleCommand は、描画を切り替えるコマンドの ID である（render-markdown.nvim の :RenderMarkdown toggle）。
@@ -59,6 +70,8 @@ type job struct {
 	enabled bool
 	// drop は、文書を捨てることを表す。
 	drop bool
+	// kick は、文法の用意ができたので、文法を待っていたバッファを描かせることだけを表す（view と enabled は前の job のものを使う）。
+	kick bool
 }
 
 // extension は、markdown の描画の拡張機能である。
@@ -69,6 +82,8 @@ type job struct {
 //     （ループ）から呼ばれる。ループは、バッファの複製と編集と窓の条件を job に積んで、解析の goroutine を起こすだけにする
 //   - 解析の goroutine（work）は、job を取り出し、編集を構文木に適用し、解析し直して描き、decoration/set と virtualText/set を送る。
 //     解析の間に同じバッファの job が溜まれば、次の 1 回でまとめて処理し、途中の結果は送らない
+//   - 用意の goroutine（prepareLoop）は、文法を取得してビルドし、読み込む（grammar.go）。数秒から数分かかるので、ほかの 2 つと分ける。
+//     用意ができるまでは、解析の goroutine はバッファの最新の複製を覚えておくだけにし、何も描かない（素の Markdown のまま見える）
 type extension struct {
 	srv *server.Server
 	log *log.Logger
@@ -76,9 +91,16 @@ type extension struct {
 	setDecorations  func(ext.DecorationSetParams) error
 	setVirtualTexts func(ext.VirtualTextSetParams) error
 	notify          func(ext.MessageLevel, string) error
+	report          func(ext.ProgressReportParams) error
 
 	// cfg は、initialize で入れ、その後は変えない。
 	cfg *config
+	// grammarEnv は、文法の置き場所と子プロセスの設定である。newExtension が defaultGrammarEnv で入れ、テストは Serve の前に向け直す。
+	grammarEnv tsparser.Env
+	// grammarSourceOverride は、テストが設定の代わりに使わせる文法の取得元である。nil なら設定の値を使う。
+	grammarSourceOverride *grammarSource
+	// prepareHook は、テストが用意の goroutine の始まりを止めるのに使う。nil なら何もしない。
+	prepareHook func()
 
 	// 以下はループだけが触る。
 	// problems は、設定の誤りである。最初の buffer/open で知らせる。
@@ -100,10 +122,29 @@ type extension struct {
 	wake chan struct{}
 	stop chan struct{}
 	done chan struct{}
+	// gstate と langs は、文法の用意の状態と、読み込んだ文法である。mu で守る。langs は gstate が grammarReady のときだけ使える。
+	gstate grammarState
+	langs  grammars
+	// waitingIDs は、文法の用意を待っているバッファである。用意ができたら、kick の job を積む。mu で守る。
+	waitingIDs map[ext.BufferID]bool
+	// prepCtx は、用意の goroutine の取得とビルドを、拡張機能の終わりに取り消す。prepDone は、動いている用意の goroutine の終わりである。
+	prepCtx    context.Context
+	prepCancel context.CancelFunc
+	prepDone   chan struct{}
 
 	// 以下は解析の goroutine だけが触る。
 	docs map[ext.BufferID]*docState
 	rend *renderer
+	// waiting は、文法の用意を待っているバッファの最新の複製である。
+	waiting map[ext.BufferID]*server.Buffer
+	// views は、バッファごとの、最後に受け取った窓の条件と描画の有効である（kick の job に使う）。
+	views map[ext.BufferID]jobView
+}
+
+// jobView は、job の窓の条件と描画の有効の組である。
+type jobView struct {
+	view    view
+	enabled bool
 }
 
 // docState は、解析の goroutine が持つ、1 つのバッファの文書と、送った結果の状態である。
@@ -129,12 +170,19 @@ func newExtension() *extension {
 		stop:    make(chan struct{}),
 		done:    make(chan struct{}),
 		docs:    map[ext.BufferID]*docState{},
+		waiting: map[ext.BufferID]*server.Buffer{},
+		views:   map[ext.BufferID]jobView{},
+
+		waitingIDs: map[ext.BufferID]bool{},
+		grammarEnv: defaultGrammarEnv(),
 	}
+	x.prepCtx, x.prepCancel = context.WithCancel(context.Background())
 	x.srv.ErrorLog = x.log
 	x.setDecorations = x.srv.SetDecorations
 	x.setVirtualTexts = x.srv.SetVirtualTexts
 	x.notify = x.srv.ShowMessage
-	x.rend = &renderer{cfg: x.cfg, inl: newInlineParser(newParser(inline.Language))}
+	x.report = x.srv.ReportProgress
+	x.rend = &renderer{cfg: x.cfg}
 	x.srv.OnInitialize(func(_ context.Context, e *server.InitializeEvent) error {
 		x.cfg, x.problems = parseSettings(e.Settings)
 		x.rend.cfg = x.cfg
@@ -154,25 +202,102 @@ func newExtension() *extension {
 	return x
 }
 
-// newParser は、文法 language を設定したパーサーを作る。同梱の文法の ABI の版は go-tree-sitter が受け付ける範囲にある（grammar パッケージの doc）ので、
-// 設定に失敗したら panic する。
-func newParser(language func() unsafe.Pointer) *sitter.Parser {
-	p := sitter.NewParser()
-	if err := p.SetLanguage(sitter.NewLanguage(language())); err != nil {
-		panic(fmt.Sprintf("tree-sitter-markdown: %v", err))
-	}
-	return p
-}
-
-// close は、解析の goroutine を止めて終わりを待ち、構文木とパーサーの C のメモリを解放する。Serve が戻った後に呼ぶ。
+// close は、用意の goroutine の取得とビルドを取り消し、解析の goroutine を止めて終わりを待ち、構文木とパーサーの C のメモリを解放する。
+// Serve が戻った後に呼ぶ。
 func (x *extension) close() {
+	x.prepCancel()
+	x.mu.Lock()
+	prepDone := x.prepDone
+	x.mu.Unlock()
+	if prepDone != nil {
+		<-prepDone
+	}
 	close(x.stop)
 	<-x.done
 	for _, s := range x.docs {
 		s.doc.close()
 	}
 	clear(x.docs)
-	x.rend.inl.close()
+	if x.rend.inl != nil {
+		x.rend.inl.close()
+	}
+}
+
+// startPrepare は、文法の用意をまだ始めていなければ（retry が true なら、前に失敗したときも）、用意の goroutine を動かし始め、true を返す。
+// ループの上で呼ぶ。開くたびには失敗した用意をし直さない（取得できない環境で、開くたびに待たせて知らせないため）。
+//
+// req: FR-357
+func (x *extension) startPrepare(retry bool) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.gstate != grammarIdle && (!retry || x.gstate != grammarFailed) {
+		return false
+	}
+	x.gstate = grammarPreparing
+	done := make(chan struct{})
+	x.prepDone = done
+	src := x.cfg.grammar
+	if x.grammarSourceOverride != nil {
+		src = *x.grammarSourceOverride
+	}
+	go x.prepareLoop(done, src)
+	return true
+}
+
+// prepareLoop は、用意の goroutine の本体である。文法を用意し、結果を記録して、文法を待っていたバッファを描かせる。
+// 失敗したら、理由を 1 回だけ知らせる。バッファは素の Markdown のまま見える。
+//
+// req: FR-357
+func (x *extension) prepareLoop(done chan struct{}, src grammarSource) {
+	defer close(done)
+	if x.prepareHook != nil {
+		x.prepareHook()
+	}
+	g, err := prepareGrammars(x.prepCtx, x.grammarEnv, src, func(p ext.ProgressReportParams) {
+		if err := x.report(p); err != nil {
+			x.log.Printf("progress/report: %v", err)
+		}
+	})
+	if x.prepCtx.Err() != nil {
+		return
+	}
+	if err != nil {
+		// 知らせてから失敗を記録する（テストは、用意の終わりを待てば知らせも届いているとみなす。idle）。
+		x.log.Printf("grammar: %v", err)
+		msg := fmt.Sprintf("markdown: 文法を用意できないので装飾しない（:%s で用意し直す）: %s", toggleCommand, firstLine(err.Error()))
+		if nerr := x.notify(ext.MessageError, msg); nerr != nil {
+			x.log.Printf("message/show: %v", nerr)
+		}
+		x.mu.Lock()
+		x.gstate = grammarFailed
+		x.mu.Unlock()
+		return
+	}
+	x.mu.Lock()
+	x.gstate, x.langs = grammarReady, g
+	for id := range x.waitingIDs {
+		if _, ok := x.pending[id]; !ok {
+			x.pending[id] = &job{kick: true}
+		}
+	}
+	clear(x.waitingIDs)
+	x.mu.Unlock()
+	x.signal()
+}
+
+// firstLine は、s の最初の行を返す。メッセージの行は 1 行なので、C コンパイラの出力などの続きはログにだけ書く。
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return strings.TrimRight(s[:i], ":") + "（続きはログ）"
+	}
+	return s
+}
+
+// grammarsReady は、文法を使えるなら、それを返す。
+func (x *extension) grammarsReady() (grammars, bool) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.langs, x.gstate == grammarReady
 }
 
 // open は、buffer/open で受け取った全文を、解析の goroutine で全文から解析させる。ループの上で呼ぶ。
@@ -190,6 +315,7 @@ func (x *extension) open(b *server.Buffer) {
 		}
 		return
 	}
+	x.startPrepare(false)
 	v := x.viewOf(id, was)
 	x.buffers[id] = v
 	x.put(id, &job{reset: b.Clone(), latest: nil, version: b.Version(), view: v, enabled: x.enabled})
@@ -215,7 +341,7 @@ func (x *extension) change(e *server.BufferChangeEvent) {
 	j.latest = latest
 	j.version = e.ToVersion
 	j.view = v
-	j.enabled = x.enabled
+	j.enabled, j.kick = x.enabled, false
 	x.mu.Unlock()
 	x.signal()
 }
@@ -274,7 +400,7 @@ func (x *extension) update(id ext.BufferID, v view) {
 		x.pending[id] = j
 	}
 	j.view = v
-	j.enabled = x.enabled
+	j.enabled, j.kick = x.enabled, false
 	x.mu.Unlock()
 	x.signal()
 }
@@ -283,6 +409,11 @@ func (x *extension) update(id ext.BufferID, v view) {
 //
 // req: FR-362
 func (x *extension) toggle() {
+	// 文法の用意に失敗していれば、切り替えずに用意し直す（描けるようになれば描く）。
+	if x.startPrepare(true) {
+		x.enabled = true
+		return
+	}
 	x.enabled = !x.enabled
 	for id, v := range x.buffers {
 		x.update(id, v)
@@ -387,7 +518,7 @@ func (x *extension) signal() {
 func (x *extension) idle() bool {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	return len(x.pending) == 0 && !x.busy
+	return len(x.pending) == 0 && !x.busy && x.gstate != grammarPreparing
 }
 
 // work は、解析の goroutine の本体である。stop が閉じるまで、積まれた job を取り出して処理する。
@@ -420,6 +551,11 @@ func (x *extension) work() {
 func (x *extension) process(id ext.BufferID, j *job) {
 	s, ok := x.docs[id]
 	if j.drop {
+		delete(x.waiting, id)
+		delete(x.views, id)
+		x.mu.Lock()
+		delete(x.waitingIDs, id)
+		x.mu.Unlock()
 		if ok {
 			s.doc.close()
 			delete(x.docs, id)
@@ -430,12 +566,49 @@ func (x *extension) process(id ext.BufferID, j *job) {
 		}
 		return
 	}
+	if !j.kick {
+		x.views[id] = jobView{view: j.view, enabled: j.enabled}
+	}
+	jv := x.views[id]
+	langs, ready := x.grammarsReady()
+	if !ready {
+		// 文法を待つ間は描かない。最新の複製だけを覚え、用意ができたら（kick の job で）そこから解析する。
+		// 全文の後に届いた編集をまとめた job では、latest が全文に編集を適用した後の複製である。
+		switch {
+		case j.latest != nil:
+			x.waiting[id] = j.latest
+		case j.reset != nil:
+			x.waiting[id] = j.reset
+		}
+		x.mu.Lock()
+		if x.gstate == grammarReady {
+			// 確かめた後に用意ができた。kick の job を積み直す。
+			if _, queued := x.pending[id]; !queued {
+				x.pending[id] = &job{kick: true}
+			}
+			x.mu.Unlock()
+			x.signal()
+			return
+		}
+		x.waitingIDs[id] = true
+		x.mu.Unlock()
+		return
+	}
+	if x.rend.inl == nil {
+		x.rend.inl = newInlineParser(newParser(langs.inline))
+	}
+	if w, wok := x.waiting[id]; wok && !ok && j.reset == nil {
+		s = &docState{doc: newDocument(newParser(langs.block), w.Text()), version: w.Version()}
+		x.docs[id] = s
+		ok = true
+	}
+	delete(x.waiting, id)
 	switch {
 	case j.reset != nil:
 		if ok {
 			s.doc.reset(j.reset.Text())
 		} else {
-			s = &docState{doc: newDocument(newParser(block.Language), j.reset.Text())}
+			s = &docState{doc: newDocument(newParser(langs.block), j.reset.Text())}
 			x.docs[id] = s
 		}
 	case !ok:
@@ -451,7 +624,7 @@ func (x *extension) process(id ext.BufferID, j *job) {
 	if j.reset != nil || len(j.edits) > 0 {
 		s.version = j.version
 	}
-	if !j.enabled || j.view.insert {
+	if !jv.enabled || jv.view.insert {
 		if s.shown {
 			s.shown = false
 			x.publish(id, s.version, output{decs: []ext.Decoration{}, virts: []ext.VirtualText{}})
@@ -459,7 +632,7 @@ func (x *extension) process(id ext.BufferID, j *job) {
 		return
 	}
 	s.doc.parse()
-	out := x.rend.render(s.doc, j.view)
+	out := x.rend.render(s.doc, jv.view)
 	if x.superseded(id) {
 		return
 	}

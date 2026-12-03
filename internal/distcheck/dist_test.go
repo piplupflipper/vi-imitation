@@ -87,7 +87,7 @@ func TestDistLayout(t *testing.T) {
 			// command の相対パスは、宣言ファイルのあるディレクトリから解決する（基本設計 5.1）。
 			path := filepath.Join(filepath.Dir(m), manifest.Command)
 			assertExecutable(t, path)
-			// cgo の tree-sitter の拡張機能は glibc に動的にリンクし、ほかは（musl を静的にリンクする markdown の描画の拡張機能も）静的にリンクする（NFR-01）。
+			// cgo の拡張機能（tree-sitter）は glibc に動的にリンクし、ほかは静的にリンクする（NFR-01）。
 			if slices.Contains(cgoBinaries(t), filepath.Base(path)) {
 				assertGlibcDynamicELF(t, path)
 			} else {
@@ -117,9 +117,6 @@ func TestDistLicenses(t *testing.T) {
 		"licenses/github.com/nvim-neo-tree/neo-tree.nvim/LICENSE",
 		// 色コードの着色の拡張機能の色の名前の表は、Neovim から写した（FR-260。cmd/vi-imitation-ext-colorizer の names.go）。
 		"licenses/github.com/neovim/neovim/LICENSE.txt",
-		// markdown の描画の拡張機能は、tree-sitter-markdown の C のソースを写して組み込み（FR-357）、musl を静的にリンクする（NFR-01）。
-		"licenses/github.com/tree-sitter-grammars/tree-sitter-markdown/LICENSE",
-		"licenses/musl/copyright",
 	} {
 		info, err := os.Stat(filepath.Join(dir, rel))
 		if err != nil {

@@ -23,17 +23,33 @@ type host struct {
 	x    *extension
 	conn *rpc.Conn
 
-	mu    sync.Mutex
-	decos []ext.DecorationSetParams
-	virts []ext.VirtualTextSetParams
-	msgs  []ext.MessageShowParams
-	seq   uint64
+	mu       sync.Mutex
+	decos    []ext.DecorationSetParams
+	virts    []ext.VirtualTextSetParams
+	msgs     []ext.MessageShowParams
+	progress []ext.ProgressReportParams
+	seq      uint64
 }
 
-// connect は、新しい拡張機能を io.Pipe の上で動かし、apiVersion と settings で initialize を済ませた本体の役を返す。
-func connect(t testing.TB, apiVersion, settings string) *host {
+// connect は、実物の文法（EnvTestGrammar。無ければテストを飛ばす）を使う新しい拡張機能を io.Pipe の上で動かし、
+// 今の拡張機能 API の版と settings で initialize を済ませた本体の役を返す。
+func connect(t testing.TB, settings string) *host {
+	t.Helper()
+	env, src := realGrammar(t)
+	testGrammars(t)
+	return connectWith(t, ext.APIVersion, settings, func(x *extension) {
+		x.grammarEnv = env
+		x.grammarSourceOverride = &src
+	})
+}
+
+// connectWith は、新しい拡張機能を setup で整えてから io.Pipe の上で動かし、apiVersion と settings で initialize を済ませた本体の役を返す。
+func connectWith(t testing.TB, apiVersion, settings string, setup func(*extension)) *host {
 	t.Helper()
 	x := newExtension()
+	if setup != nil {
+		setup(x)
+	}
 	h := &host{t: t, x: x}
 	hostR, extW := io.Pipe()
 	extR, hostW := io.Pipe()
@@ -60,6 +76,10 @@ func connect(t testing.TB, apiVersion, settings string) *host {
 				var p ext.MessageShowParams
 				_ = json.Unmarshal(n.Params, &p)
 				h.msgs = append(h.msgs, p)
+			case ext.MethodProgressReport:
+				var p ext.ProgressReportParams
+				_ = json.Unmarshal(n.Params, &p)
+				h.progress = append(h.progress, p)
 			}
 		},
 	})
@@ -158,7 +178,7 @@ func (h *host) last() (ext.DecorationSetParams, ext.VirtualTextSetParams) {
 //
 // req: FR-357, FR-358
 func TestOpenAndChange(t *testing.T) {
-	h := connect(t, ext.APIVersion, "")
+	h := connect(t, "")
 	h.open(2, "go", "# not markdown")
 	if d, v := h.counts(); d != 0 || v != 0 {
 		t.Fatalf("go のバッファに送った: %d, %d", d, v)
@@ -198,7 +218,7 @@ func TestOpenAndChange(t *testing.T) {
 //
 // req: FR-361
 func TestInsertMode(t *testing.T) {
-	h := connect(t, ext.APIVersion, "")
+	h := connect(t, "")
 	h.open(1, "markdown", "# 見出し")
 	h.window(ext.ModeNormal)
 	d0, v0 := h.counts()
@@ -242,7 +262,7 @@ func TestInsertMode(t *testing.T) {
 //
 // req: FR-366
 func TestTwoWindows(t *testing.T) {
-	h := connect(t, ext.APIVersion, "")
+	h := connect(t, "")
 	h.open(1, "markdown", "# 見出し")
 	h.window(ext.ModeNormal)
 	h.seq++
@@ -261,7 +281,7 @@ func TestTwoWindows(t *testing.T) {
 //
 // req: FR-360
 func TestScrollRange(t *testing.T) {
-	h := connect(t, ext.APIVersion, "")
+	h := connect(t, "")
 	var b strings.Builder
 	for i := range 2000 {
 		if i > 0 {
@@ -306,7 +326,7 @@ func TestToggle(t *testing.T) {
 		settings string
 		first    bool
 	}{{"", true}, {`{"enabled": false}`, false}} {
-		h := connect(t, ext.APIVersion, tt.settings)
+		h := connect(t, tt.settings)
 		h.open(1, "markdown", "# 見出し")
 		drawn := func() bool {
 			h.mu.Lock()
@@ -332,7 +352,7 @@ func TestToggle(t *testing.T) {
 //
 // req: FR-365
 func TestSettingsProblems(t *testing.T) {
-	h := connect(t, ext.APIVersion, `{"bullet": {"icons": ["●●"]}, "colors": {"nope": {}, "quote": {"fg": "red"}, "dash": {"fg": "#ff0000"}}}`)
+	h := connect(t, `{"bullet": {"icons": ["●●"]}, "colors": {"nope": {}, "quote": {"fg": "red"}, "dash": {"fg": "#ff0000"}}}`)
 	h.open(1, "markdown", "- a")
 	h.open(2, "markdown", "- b")
 	h.mu.Lock()
@@ -348,7 +368,8 @@ func TestSettingsProblems(t *testing.T) {
 
 // TestOldHost は、拡張機能 API が古い本体には送らず、1 回だけ知らせることを確かめる。
 func TestOldHost(t *testing.T) {
-	h := connect(t, "0.18.0", "")
+	// 古い本体では文法を用意しないので、実物の文法は要らない。
+	h := connectWith(t, "0.18.0", "", nil)
 	h.open(1, "markdown", "# a")
 	h.open(2, "markdown", "# b")
 	if d, v := h.counts(); d != 0 || v != 0 {

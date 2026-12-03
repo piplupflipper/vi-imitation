@@ -6,7 +6,8 @@
 //
 // # 何をするか
 //
-// tree-sitter-markdown（tree-sitter-grammars）のブロック用とインライン用の 2 つの文法を cgo で組み込み（internal/grammar）、
+// tree-sitter-markdown（tree-sitter-grammars）のブロック用とインライン用の 2 つの文法を、最初に Markdown のバッファを開いたときに
+// 利用者の手元で取得してビルドし、dlopen で読み込み（grammar.go。internal/tsparser）、
 // buffer/open と buffer/change のたびに構文木を増分で解析し直して（document.go）、本体の API を変えずに描ける範囲を
 // decoration/set（範囲の色と飾り）と virtualText/set（本文に重ねる記号と、セルの幅をそろえる空白）で描く（render.go、table.go）。
 //
