@@ -93,14 +93,15 @@ func TestBuildMainSize(t *testing.T) {
 	t.Logf("%s の大きさ: %d バイト（%.2f MiB）", path, fi.Size(), float64(fi.Size())/(1024*1024))
 }
 
-// TestBuildAllStatic は、`make build` の、cgo の拡張機能を除く全ての実行ファイルが静的にリンクされていることを確かめる。
+// TestBuildAllStatic は、`make build` の、tree-sitter の拡張機能を除く全ての実行ファイルが静的にリンクされていることを確かめる。
 // 動的リンカーと共有ライブラリを要求しないので、glibc の版や musl かどうかによらず、ファイルを置くだけで起動する。
-// cgo の拡張機能（tree-sitter）は glibc に動的にリンクする（TestBuildCgoGlibcDynamic）。
+// cgo を使う markdown の描画の拡張機能（Makefile の CGO_STATIC_EXTENSIONS）は、musl を静的にリンクするので、ここで確かめる。
+// cgo の tree-sitter の拡張機能（CGO_EXTENSIONS）は glibc に動的にリンクする（TestBuildCgoGlibcDynamic）。
 //
 // req: NFR-01
 func TestBuildAllStatic(t *testing.T) {
 	dir := buildDir(t)
-	for _, name := range pureGoBinaries(t) {
+	for _, name := range append(pureGoBinaries(t), staticCgoBinaries(t)...) {
 		t.Run(name, func(t *testing.T) {
 			assertStaticELF(t, filepath.Join(dir, name))
 		})
@@ -164,7 +165,7 @@ func TestBuildCgoGlibcDynamic(t *testing.T) {
 }
 
 // TestBuildPureGo は、cgo の拡張機能以外が CGO_ENABLED=0 でビルドされていることを確かめる。
-// cgo を使うのは tree-sitter の拡張機能だけに限る（Makefile）。
+// cgo を使うのは tree-sitter と markdown の描画の拡張機能だけに限る（Makefile の CGO_EXTENSIONS と CGO_STATIC_EXTENSIONS）。
 func TestBuildPureGo(t *testing.T) {
 	dir := buildDir(t)
 	for _, name := range pureGoBinaries(t) {

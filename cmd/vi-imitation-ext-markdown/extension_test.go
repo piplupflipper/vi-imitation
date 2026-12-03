@@ -1,0 +1,383 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/piplupflipper/vi-imitation/ext"
+	userconfig "github.com/piplupflipper/vi-imitation/internal/config"
+	"github.com/piplupflipper/vi-imitation/internal/rpc"
+)
+
+const testTimeout = 5 * time.Second
+
+// host は、本体の役である。届いた decoration/set、virtualText/set、message/show を記録する。
+type host struct {
+	t    testing.TB
+	x    *extension
+	conn *rpc.Conn
+
+	mu    sync.Mutex
+	decos []ext.DecorationSetParams
+	virts []ext.VirtualTextSetParams
+	msgs  []ext.MessageShowParams
+	seq   uint64
+}
+
+// connect は、新しい拡張機能を io.Pipe の上で動かし、apiVersion と settings で initialize を済ませた本体の役を返す。
+func connect(t testing.TB, apiVersion, settings string) *host {
+	t.Helper()
+	x := newExtension()
+	h := &host{t: t, x: x}
+	hostR, extW := io.Pipe()
+	extR, hostW := io.Pipe()
+	served := make(chan error, 1)
+	go func() { served <- x.srv.Serve(context.Background(), extR, extW) }()
+	h.conn = rpc.NewConn(hostR, hostW, rpc.HandlerFuncs{
+		Notification: func(_ context.Context, n *rpc.Notification) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			switch n.Method {
+			case ext.MethodDecorationSet:
+				var p ext.DecorationSetParams
+				if err := json.Unmarshal(n.Params, &p); err != nil {
+					t.Errorf("decoration/set: %v", err)
+				}
+				h.decos = append(h.decos, p)
+			case ext.MethodVirtualTextSet:
+				var p ext.VirtualTextSetParams
+				if err := json.Unmarshal(n.Params, &p); err != nil {
+					t.Errorf("virtualText/set: %v", err)
+				}
+				h.virts = append(h.virts, p)
+			case ext.MethodMessageShow:
+				var p ext.MessageShowParams
+				_ = json.Unmarshal(n.Params, &p)
+				h.msgs = append(h.msgs, p)
+			}
+		},
+	})
+	t.Cleanup(func() {
+		_ = h.conn.Close()
+		select {
+		case err := <-served:
+			if err != nil {
+				t.Errorf("Serve = %v, want nil", err)
+			}
+		case <-time.After(testTimeout):
+			t.Error("Serve did not return after the host closed")
+		}
+		x.close()
+	})
+	params := ext.InitializeParams{APIVersion: apiVersion}
+	if settings != "" {
+		params.Settings = json.RawMessage(settings)
+	}
+	var res ext.InitializeResult
+	if err := h.call(ext.MethodInitialize, params, &res); err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+	return h
+}
+
+func (h *host) call(method string, params, result any) error {
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	return h.conn.Call(ctx, method, params, result)
+}
+
+// notify は、通知を送り、拡張機能がそれを処理し、結果を送り終えるまで待つ（sync）。
+func (h *host) notify(method string, params any) {
+	h.t.Helper()
+	if err := h.conn.Notify(method, params); err != nil {
+		h.t.Fatalf("%s: %v", method, err)
+	}
+	h.sync()
+}
+
+// sync は、拡張機能が受け取った通知を処理し終え、解析の goroutine が結果を送り終え、本体の役がそれを記録し終えるまで待つ。
+// ping の応答が届けば前の通知の処理は終わっている。その後に解析の goroutine が手を空けるのを待ち、もう一度 ping を送る。
+// 解析の goroutine が書いた通知は、後の ping の応答より前に書かれ、rpc.Conn は届いた順に 1 件ずつハンドラーを呼ぶので、記録も終わっている。
+func (h *host) sync() {
+	h.t.Helper()
+	if err := h.call(ext.MethodPing, nil, nil); err != nil {
+		h.t.Fatalf("ping: %v", err)
+	}
+	deadline := time.Now().Add(testTimeout)
+	for !h.x.idle() {
+		if time.Now().After(deadline) {
+			h.t.Fatal("解析の goroutine が送り終えない")
+		}
+		time.Sleep(100 * time.Microsecond)
+	}
+	if err := h.call(ext.MethodPing, nil, nil); err != nil {
+		h.t.Fatalf("ping: %v", err)
+	}
+}
+
+// open は、バージョン番号 1 の buffer/open を送る。
+func (h *host) open(id ext.BufferID, fileType, text string) {
+	h.t.Helper()
+	h.notify(ext.MethodBufferOpen, ext.BufferOpenParams{Buffer: id, FileType: fileType, Version: 1, Text: text})
+}
+
+// window は、窓 "client/1" がバッファ 1 を、モード mode で、80 列 40 行で出していることを知らせる。
+func (h *host) window(mode ext.Mode) {
+	h.t.Helper()
+	h.seq++
+	h.notify(ext.MethodWindowChange, ext.WindowChangeParams{
+		Window: "client/1", Buffer: 1, Top: 0, Bottom: 40, Rows: 40, Columns: 80, Mode: mode, Seq: h.seq,
+	})
+}
+
+// counts は、届いた decoration/set と virtualText/set の数を返す。
+func (h *host) counts() (int, int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.decos), len(h.virts)
+}
+
+// last は、最後に届いた decoration/set と virtualText/set を返す。
+func (h *host) last() (ext.DecorationSetParams, ext.VirtualTextSetParams) {
+	h.t.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.decos) == 0 || len(h.virts) == 0 {
+		h.t.Fatal("decoration/set か virtualText/set が届いていない")
+	}
+	return h.decos[len(h.decos)-1], h.virts[len(h.virts)-1]
+}
+
+// TestOpenAndChange は、markdown のバッファを開くと描き、編集のたびに新しいバージョン番号で描き直し、ほかの種類のバッファは描かないことを確かめる。
+//
+// req: FR-357, FR-358
+func TestOpenAndChange(t *testing.T) {
+	h := connect(t, ext.APIVersion, "")
+	h.open(2, "go", "# not markdown")
+	if d, v := h.counts(); d != 0 || v != 0 {
+		t.Fatalf("go のバッファに送った: %d, %d", d, v)
+	}
+	h.open(1, "markdown", "# 見出し\n\n- 項目")
+	decs, virts := h.last()
+	if decs.Version != 1 || virts.Version != 1 || len(decs.Decorations) == 0 || len(virts.VirtualTexts) == 0 {
+		t.Fatalf("開いたときの一覧: %+v %+v", decs, virts)
+	}
+	h.notify(ext.MethodBufferChange, ext.BufferChangeParams{Buffer: 1, FromVersion: 1, ToVersion: 2, Edits: []ext.Edit{
+		{Range: ext.Range{Start: ext.Position{Line: 2, Byte: 0}, End: ext.Position{Line: 2, Byte: 0}}, Text: "## "},
+	}})
+	decs, virts = h.last()
+	if decs.Version != 2 || virts.Version != 2 {
+		t.Fatalf("編集の後のバージョン番号 = %d, %d, want 2", decs.Version, virts.Version)
+	}
+	// "## - 項目" は 2 つ目の見出しになる。
+	heads := 0
+	for _, v := range virts.VirtualTexts {
+		if strings.Contains(v.Chunks[0].Text, "󰲣") {
+			heads++
+		}
+	}
+	if heads != 1 {
+		t.Errorf("編集で足した見出しのアイコンの数 = %d, want 1: %+v", heads, virts.VirtualTexts)
+	}
+	// 種類が markdown でなくなったら、描いたものを消す。
+	h.notify(ext.MethodBufferOpen, ext.BufferOpenParams{Buffer: 1, FileType: "text", Version: 3, Text: "# a"})
+	decs, virts = h.last()
+	if decs.Version != 3 || len(decs.Decorations) != 0 || len(virts.VirtualTexts) != 0 {
+		t.Errorf("種類が変わった後の一覧: %+v %+v", decs, virts)
+	}
+}
+
+// TestInsertMode は、バッファを出している窓がインサートモードの間は描いたものを消し、抜けたら描き直すことと、
+// インサートモードの間の編集では送らないことを確かめる。
+//
+// req: FR-361
+func TestInsertMode(t *testing.T) {
+	h := connect(t, ext.APIVersion, "")
+	h.open(1, "markdown", "# 見出し")
+	h.window(ext.ModeNormal)
+	d0, v0 := h.counts()
+	h.window(ext.ModeInsert)
+	decs, virts := h.last()
+	if len(decs.Decorations) != 0 || len(virts.VirtualTexts) != 0 {
+		t.Fatalf("インサートモードで消さない: %+v %+v", decs, virts)
+	}
+	d1, v1 := h.counts()
+	if d1 != d0+1 || v1 != v0+1 {
+		t.Fatalf("インサートモードに入ったときに送った数 = %d, %d, want 1, 1", d1-d0, v1-v0)
+	}
+	h.notify(ext.MethodBufferChange, ext.BufferChangeParams{Buffer: 1, FromVersion: 1, ToVersion: 2, Edits: []ext.Edit{
+		{Range: ext.Range{Start: ext.Position{Line: 0, Byte: 1}, End: ext.Position{Line: 0, Byte: 1}}, Text: "#"},
+	}})
+	if d, v := h.counts(); d != d1 || v != v1 {
+		t.Fatalf("インサートモードの間の編集で送った")
+	}
+	h.window(ext.ModeNormal)
+	decs, virts = h.last()
+	if decs.Version != 2 || len(decs.Decorations) == 0 || len(virts.VirtualTexts) == 0 {
+		t.Fatalf("ノーマルモードに戻っても描かない: %+v %+v", decs, virts)
+	}
+	if !strings.Contains(virts.VirtualTexts[0].Chunks[0].Text, "󰲣") {
+		t.Errorf("インサートモードの間の編集（## にした）が描画に入っていない: %+v", virts.VirtualTexts)
+	}
+	// カーソルが動いただけの知らせでは描き直さない。
+	d2, v2 := h.counts()
+	h.seq++
+	h.notify(ext.MethodWindowChange, ext.WindowChangeParams{
+		Window: "client/1", Buffer: 1, Top: 0, Bottom: 40, Rows: 40, Columns: 80, Mode: ext.ModeNormal, Seq: h.seq,
+		Cursor: ext.Position{Line: 0, Byte: 3},
+	})
+	if d, v := h.counts(); d != d2 || v != v2 {
+		t.Errorf("カーソルが動いただけで描き直した")
+	}
+}
+
+// TestTwoWindows は、同じバッファを 2 つの窓が出していて、片方だけがインサートモードのときは描かないことと、
+// 窓が閉じたら描き直すことを確かめる。
+//
+// req: FR-366
+func TestTwoWindows(t *testing.T) {
+	h := connect(t, ext.APIVersion, "")
+	h.open(1, "markdown", "# 見出し")
+	h.window(ext.ModeNormal)
+	h.seq++
+	h.notify(ext.MethodWindowChange, ext.WindowChangeParams{Window: "client/2", Buffer: 1, Bottom: 10, Rows: 10, Columns: 40, Mode: ext.ModeInsert, Seq: h.seq})
+	if decs, _ := h.last(); len(decs.Decorations) != 0 {
+		t.Fatalf("片方の窓がインサートモードなのに描いた")
+	}
+	h.seq++
+	h.notify(ext.MethodWindowChange, ext.WindowChangeParams{Window: "client/2", Closed: true, Seq: h.seq})
+	if decs, _ := h.last(); len(decs.Decorations) == 0 {
+		t.Fatalf("インサートモードの窓が閉じても描かない")
+	}
+}
+
+// TestScrollRange は、窓に見えている行の範囲の周りだけを描き、スクロールして描いた範囲の端に近づいたら描き直すことを確かめる。
+//
+// req: FR-360
+func TestScrollRange(t *testing.T) {
+	h := connect(t, ext.APIVersion, "")
+	var b strings.Builder
+	for i := range 2000 {
+		if i > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString("- 項目")
+	}
+	h.open(1, "markdown", b.String())
+	scroll := func(top int) {
+		h.seq++
+		h.notify(ext.MethodWindowChange, ext.WindowChangeParams{Window: "client/1", Buffer: 1, Top: top, Bottom: top + 40, Rows: 40, Columns: 80, Mode: ext.ModeNormal, Seq: h.seq})
+	}
+	lines := func() (lo, hi int) {
+		_, virts := h.last()
+		lo, hi = 1<<30, -1
+		for _, v := range virts.VirtualTexts {
+			lo, hi = min(lo, v.Position.Line), max(hi, v.Position.Line)
+		}
+		return lo, hi
+	}
+	scroll(1000)
+	lo, hi := lines()
+	if lo > 1000-rangeMargin || hi < 1040+rangeMargin-1 || hi-lo > 1000 {
+		t.Fatalf("描いた行 = %d〜%d, want 窓の 1000〜1039 の上と下に %d 行以上", lo, hi, rangeMargin)
+	}
+	_, n := h.counts()
+	scroll(1010)
+	if _, m := h.counts(); m != n {
+		t.Errorf("描いた範囲の中のスクロールで描き直した")
+	}
+	scroll(1500)
+	if lo, hi := lines(); lo > 1500 || hi < 1539 {
+		t.Errorf("スクロールした後に描いた行 = %d〜%d, want 1500〜1539 を含む", lo, hi)
+	}
+}
+
+// TestToggle は、コマンド markdown.render.toggle で描画を切り替えることと、設定の enabled が false なら描かずに始めることを確かめる。
+//
+// req: FR-362, FR-365
+func TestToggle(t *testing.T) {
+	for _, tt := range []struct {
+		settings string
+		first    bool
+	}{{"", true}, {`{"enabled": false}`, false}} {
+		h := connect(t, ext.APIVersion, tt.settings)
+		h.open(1, "markdown", "# 見出し")
+		drawn := func() bool {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return len(h.decos) > 0 && len(h.decos[len(h.decos)-1].Decorations) > 0
+		}
+		for i, want := range []bool{tt.first, !tt.first, tt.first} {
+			if i > 0 {
+				var res ext.CommandExecuteResult
+				if err := h.call(ext.MethodCommandExecute, ext.CommandExecuteParams{ID: toggleCommand, Buffer: 1, Version: 1}, &res); err != nil || !res.OK {
+					t.Fatalf("command/execute: %v %+v", err, res)
+				}
+				h.sync()
+			}
+			if got := drawn(); got != want {
+				t.Errorf("設定 %q の %d 回目: 描いた = %v, want %v", tt.settings, i, got, want)
+			}
+		}
+	}
+}
+
+// TestSettingsProblems は、設定の誤りを最初の buffer/open で 1 回だけ知らせ、誤りの無い項目は使うことを確かめる。
+//
+// req: FR-365
+func TestSettingsProblems(t *testing.T) {
+	h := connect(t, ext.APIVersion, `{"bullet": {"icons": ["●●"]}, "colors": {"nope": {}, "quote": {"fg": "red"}, "dash": {"fg": "#ff0000"}}}`)
+	h.open(1, "markdown", "- a")
+	h.open(2, "markdown", "- b")
+	h.mu.Lock()
+	msgs := h.msgs
+	h.mu.Unlock()
+	if len(msgs) != 1 || !strings.Contains(msgs[0].Text, "bullet.icons") || !strings.Contains(msgs[0].Text, "ほか 2 件") {
+		t.Errorf("知らせ = %+v", msgs)
+	}
+	if h.x.cfg.colors[colorDash].Fg != "#ff0000" {
+		t.Errorf("誤りの無い色を使わない: %+v", h.x.cfg.colors[colorDash])
+	}
+}
+
+// TestOldHost は、拡張機能 API が古い本体には送らず、1 回だけ知らせることを確かめる。
+func TestOldHost(t *testing.T) {
+	h := connect(t, "0.18.0", "")
+	h.open(1, "markdown", "# a")
+	h.open(2, "markdown", "# b")
+	if d, v := h.counts(); d != 0 || v != 0 {
+		t.Errorf("古い本体に送った: %d, %d", d, v)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.msgs) != 1 {
+		t.Errorf("知らせ = %+v", h.msgs)
+	}
+}
+
+// TestConfigExample は、設定の例（config.example.jsonc）の extensions.settings.markdown を誤り無く読めることを確かめる。
+//
+// req: FR-365
+func TestConfigExample(t *testing.T) {
+	data, err := os.ReadFile("../../config.example.jsonc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ucfg, errs := userconfig.Parse("config.example.jsonc", data)
+	if len(errs) != 0 {
+		t.Fatalf("設定の例の誤り: %v", errs)
+	}
+	raw, ok := ucfg.ExtensionSettings["markdown"]
+	if !ok {
+		t.Fatal("設定の例に extensions.settings.markdown が無い")
+	}
+	if _, problems := parseSettings(raw); len(problems) > 0 {
+		t.Errorf("設定の例の誤り: %v", problems)
+	}
+}

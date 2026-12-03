@@ -41,12 +41,19 @@ func cgoBinaries(t *testing.T) []string {
 	return makefileVar(t, "CGO_EXTENSIONS")
 }
 
+// staticCgoBinaries は、cgo を使い、musl を静的にリンクする実行ファイルである（Makefile の CGO_STATIC_EXTENSIONS）。
+func staticCgoBinaries(t *testing.T) []string {
+	t.Helper()
+	return makefileVar(t, "CGO_STATIC_EXTENSIONS")
+}
+
 // manifestExtensions は、Makefile の拡張機能のうち、宣言ファイル（cmd/<名前>/manifest.json）を持つものの名前を返す。
 // make dist は、これらを extensions/<名前から vi-imitation-ext- を除いたもの>/ に置く。
 func manifestExtensions(t *testing.T) []string {
 	t.Helper()
 	var out []string
-	for _, e := range append(makefileVar(t, "EXTENSIONS"), makefileVar(t, "CGO_EXTENSIONS")...) {
+	all := append(makefileVar(t, "EXTENSIONS"), makefileVar(t, "CGO_EXTENSIONS")...)
+	for _, e := range append(all, staticCgoBinaries(t)...) {
 		if _, err := os.Stat(filepath.Join("..", "..", "cmd", e, "manifest.json")); err == nil {
 			out = append(out, e)
 		}
@@ -57,7 +64,7 @@ func manifestExtensions(t *testing.T) []string {
 // TestMakefileLists は、Makefile から実行ファイルの一覧を読めることを確かめる。
 // 配布物の検査（make build-check、make dist-check）は環境変数が無いと飛ばすので、読み方の誤りをここで見つける。
 func TestMakefileLists(t *testing.T) {
-	for _, name := range append(pureGoBinaries(t), cgoBinaries(t)...) {
+	for _, name := range append(append(pureGoBinaries(t), cgoBinaries(t)...), staticCgoBinaries(t)...) {
 		if _, err := os.Stat(filepath.Join("..", "..", "cmd", name)); err != nil {
 			t.Errorf("Makefile の %s に対応する cmd/%s が無い: %v", name, name, err)
 		}

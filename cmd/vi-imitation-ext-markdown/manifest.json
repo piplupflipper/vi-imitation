@@ -1,0 +1,13 @@
+{
+  "id": "markdown",
+  "command": "./vi-imitation-ext-markdown",
+  "windowEvents": true,
+  "activation": [
+    { "on": "filetype", "pattern": "markdown" }
+  ],
+  "contributes": {
+    "commands": [
+      { "id": "markdown.render.toggle", "description": "Markdown の装飾の描画を切り替える（:RenderMarkdown toggle）" }
+    ]
+  }
+}

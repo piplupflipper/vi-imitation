@@ -18,6 +18,9 @@ jobs:
           go-version-file: go.mod
       - name: make check
         run: make check
+      # markdown の描画の拡張機能を musl で静的にリンクするための musl-gcc と、配布物に入れる musl の著作権の文面（NFR-01。#522）。
+      - name: install musl-tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
       - name: make build-check
         run: make build-check
       # 起動から最初の画面までの時間と本体の RSS（NFR-05）。20 回の中央値と、各回の値をログに出す。

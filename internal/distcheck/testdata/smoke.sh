@@ -32,15 +32,33 @@ done
 "$d/vi-imitation-ext-script" 2>&1 | grep -q '^usage:'
 echo "script: ok"
 
+msg() {
+	printf 'Content-Length: %d\r\n\r\n%s' "${#1}" "$1"
+}
+
+# markdown の描画の拡張機能に見出しを 1 回描かせ、virtualText/set が返ることを確かめる。
+# 文法の C のコードと、静的にリンクした musl を実行時に通す。musl を静的にリンクしているので、どの環境でも確かめる（NFR-01）。
+out=$(
+	{
+		msg '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"apiVersion":"0.30.0"}}'
+		msg '{"jsonrpc":"2.0","method":"buffer/open","params":{"buffer":1,"version":1,"fileType":"markdown","text":"# a"}}'
+		sleep 2
+	} | "$d/extensions/markdown/vi-imitation-ext-markdown"
+)
+case $out in
+*'"method":"virtualText/set"'*'"placement":"overlay"'*) echo "markdown render: ok" ;;
+*)
+	echo "markdown render: unexpected output: $out" >&2
+	exit 1
+	;;
+esac
+
 if [ "$treesitter" != 1 ]; then
 	exit 0
 fi
 
 # tree-sitter の拡張機能に Go のソースを 1 回解析させ、decoration/set が返ることを確かめる。
 # 文法の C のコードと、動的にリンクした glibc（malloc など）を実行時に通す。
-msg() {
-	printf 'Content-Length: %d\r\n\r\n%s' "${#1}" "$1"
-}
 out=$(
 	{
 		msg '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"apiVersion":"0.30.0"}}'
