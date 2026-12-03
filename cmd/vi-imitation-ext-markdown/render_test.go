@@ -236,6 +236,59 @@ func TestRenderLastLine(t *testing.T) {
 	}
 }
 
+// TestRenderEdges は、PR #527 のレビューで nvim と違った形を確かめる。
+//
+//   - 直後に本文が続くテーブルは、本文の行を除いて描き、本文はそのまま見せる
+//   - 空行 1 つを挟んで並ぶ 2 つのテーブルは、間の空行に前のテーブルの下の罫線を描く
+//   - 先頭の front matter の --- の 2 行を罫線にする
+//
+// req: FR-359, FR-363
+func TestRenderEdges(t *testing.T) {
+	for _, tt := range []struct {
+		text string
+		want []string
+	}{
+		{
+			"| a | b |\n|---|---|\n| 1 | 2 |\n本文が直後に続く",
+			[]string{"│ a │ b │", "├───┼───┤", "│ 1 │ 2 │", "本文が直後に続く"},
+		},
+		{
+			"| a |\n|---|\n| 1 |\n\n| b |\n|---|\n| 2 |",
+			[]string{"│ a │", "├───┤", "│ 1 │", "└───┘", "│ b │", "├───┤", "│ 2 │"},
+		},
+		{
+			"---\ntitle: x\n---\n\n本文",
+			[]string{strings.Repeat("─", 10), "title: x", strings.Repeat("─", 10), "", "本文"},
+		},
+	} {
+		d := newTestDocument(t, tt.text)
+		r := newTestRenderer(t, defaultConfig())
+		if got := screen(t, d, r.render(d, wideView(10)), 10); !slices.Equal(got, tt.want) {
+			t.Errorf("%q の画面:\n%s\nwant:\n%s", tt.text, strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+		}
+	}
+}
+
+// TestRenderHeadingTab は、# の後ろがタブ文字の見出しで、アイコンを本文の直前に置くことを確かめる。
+// 覆う幅は、本体のタブ文字の幅（tab.width）で数えた、# から本文の前までの列である。
+//
+// req: FR-359
+func TestRenderHeadingTab(t *testing.T) {
+	d := newTestDocument(t, "#\tタブ")
+	r := newTestRenderer(t, defaultConfig())
+	for _, tab := range []int{4, 8} {
+		r.tab = tab
+		out := r.render(d, wideView(40))
+		if len(out.virts) == 0 || out.virts[0].Placement != ext.VirtualTextOverlay {
+			t.Fatalf("tab %d: アイコンが無い: %+v", tab, out.virts)
+		}
+		want := strings.Repeat(" ", tab-2) + "󰲡 "
+		if got := out.virts[0].Chunks[0].Text; got != want {
+			t.Errorf("tab %d: アイコン = %q, want %q", tab, got, want)
+		}
+	}
+}
+
 // TestRenderOverlayWidth は、重ねる仮想テキストが、重ねる本文の文字の幅を超えないことを確かめる
 // （本体に文字を隠す仕組みが無いので、超えると本文が欠ける）。行末から右を塗る空白と、水平線と、テーブルの上と下の罫線は、本文の外に描くので除く。
 //

@@ -213,6 +213,81 @@ func TestOpenAndChange(t *testing.T) {
 	}
 }
 
+// TestParseOffLoop は、解析と描画を、ext/server のメッセージを処理する goroutine の外で行うことを確かめる。
+// 解析の goroutine の処理を止めている間も、ping に答え、編集を受け取り続ける。止めを外すと、最後の編集の後の全文で描く。
+//
+// req: FR-358
+func TestParseOffLoop(t *testing.T) {
+	env, src := realGrammar(t)
+	testGrammars(t)
+	release := make(chan struct{})
+	var once sync.Once
+	h := connectWith(t, ext.APIVersion, "", func(x *extension) {
+		x.grammarEnv = env
+		x.grammarSourceOverride = &src
+		x.processHook = func() { <-release }
+	})
+	defer once.Do(func() { close(release) })
+	if err := h.conn.Notify(ext.MethodBufferOpen, ext.BufferOpenParams{Buffer: 1, FileType: "markdown", Version: 1, Text: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	for v := ext.Version(1); v < 20; v++ {
+		if err := h.conn.Notify(ext.MethodBufferChange, ext.BufferChangeParams{Buffer: 1, FromVersion: v, ToVersion: v + 1, Edits: []ext.Edit{
+			{Range: ext.Range{Start: ext.Position{Line: 0, Byte: 0}, End: ext.Position{Line: 0, Byte: 0}}, Text: "#"},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.call(ext.MethodPing, nil, nil); err != nil {
+			t.Fatalf("解析の goroutine を止めている間に ping に答えない: %v", err)
+		}
+	}
+	if d, v := h.counts(); d != 0 || v != 0 {
+		t.Fatalf("止めている間に送った: %d, %d", d, v)
+	}
+	once.Do(func() { close(release) })
+	h.sync()
+	if decs, _ := h.last(); decs.Version != 20 {
+		t.Errorf("止めを外した後の一覧のバージョン番号 = %d, want 20", decs.Version)
+	}
+}
+
+// TestTooLarge は、上限（maxBytes、maxLineBytes）を超えるバッファを描かずに素のまま見せ、バッファごとに 1 回だけ知らせることと、
+// 編集で上限に収まったら描くことを確かめる。
+//
+// req: FR-377
+func TestTooLarge(t *testing.T) {
+	h := connect(t, `{"maxLineBytes": 10, "maxBytes": 100}`)
+	h.open(1, "markdown", "# 0123456789")
+	h.notify(ext.MethodBufferChange, ext.BufferChangeParams{Buffer: 1, FromVersion: 1, ToVersion: 2, Edits: []ext.Edit{
+		{Range: ext.Range{Start: ext.Position{Line: 0, Byte: 2}, End: ext.Position{Line: 0, Byte: 3}}, Text: "a"},
+	}})
+	h.open(2, "markdown", strings.Repeat("- a\n", 30))
+	h.open(3, "markdown", "# ok")
+	h.mu.Lock()
+	var texts []string
+	for _, m := range h.msgs {
+		texts = append(texts, m.Text)
+	}
+	drawn := map[ext.BufferID]bool{}
+	for _, d := range h.decos {
+		drawn[d.Buffer] = drawn[d.Buffer] || len(d.Decorations) > 0
+	}
+	h.mu.Unlock()
+	if len(texts) != 2 || !strings.Contains(texts[0], "maxLineBytes") || !strings.Contains(texts[1], "maxBytes") {
+		t.Errorf("知らせ = %q, want バッファ 1 と 2 に 1 回ずつ", texts)
+	}
+	if drawn[1] || drawn[2] || !drawn[3] {
+		t.Errorf("描いたバッファ = %v, want 3 だけ", drawn)
+	}
+	// 行を短くすると描く。
+	h.notify(ext.MethodBufferChange, ext.BufferChangeParams{Buffer: 1, FromVersion: 2, ToVersion: 3, Edits: []ext.Edit{
+		{Range: ext.Range{Start: ext.Position{Line: 0, Byte: 4}, End: ext.Position{Line: 0, Byte: 12}}},
+	}})
+	if decs, _ := h.last(); decs.Buffer != 1 || len(decs.Decorations) == 0 {
+		t.Errorf("上限に収まった後の一覧: %+v", decs)
+	}
+}
+
 // TestInsertMode は、バッファを出している窓がインサートモードの間は描いたものを消し、抜けたら描き直すことと、
 // インサートモードの間の編集では送らないことを確かめる。
 //

@@ -145,6 +145,20 @@ func connectFake(t *testing.T, dataDir, repo, version string) *host {
 	})
 }
 
+// TestMakefileGrammarCommit は、テストのために取得する文法のコミット（Makefile の MARKDOWN_TEST_GRAMMAR_COMMIT と CI のキャッシュの鍵）が、
+// 拡張機能の既定の版と同じことを確かめる。版を上げたときの直し忘れを見つける。
+func TestMakefileGrammarCommit(t *testing.T) {
+	for _, path := range []string{"../../Makefile", "../../.github/workflows/ci.yml"} {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), defaultGrammarVersion) {
+			t.Errorf("%s に既定の版のコミット %s が無い", path, defaultGrammarVersion)
+		}
+	}
+}
+
 // TestGrammarFetchBuildAndReuse は、最初に Markdown のバッファを開いたときに 2 つの文法を取得してビルドし、進み具合を知らせ、
 // ロックファイルにコミットを記録することと、次の起動ではビルドしたものを読み込むだけにすること（進み具合を出さない）を確かめる。
 //

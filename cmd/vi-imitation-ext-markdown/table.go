@@ -51,7 +51,8 @@ type tableRow struct {
 // 次のテーブルは描かず、素のまま見せる。
 //
 //   - 描いた幅が、バッファを出している窓の本文の列数（の最小）を超えるもの（幅に収まらないテーブルの見せ方は #525 で決める）
-//   - 行の頭か終わりに | の無い行や、セルの数が見出しの行と違う行のあるもの
+//   - 行の頭か終わりに | の無い行や、セルの数が見出しの行と違う行のあるもの。ただし、表の後ろに空行を挟まずに続く、| で始まらない行は、
+//     表に含めずに本文のまま見せ、その前までの行を描く（render-markdown.nvim と同じ）
 //
 // req: FR-363
 func (r *renderer) table(n *sitter.Node) {
@@ -120,10 +121,14 @@ func (r *renderer) table(n *sitter.Node) {
 		}
 	}
 	prefix := strings.Repeat(" ", indent)
-	if above := first.row - 1; above >= 0 && r.blank(above) {
+	// 空行 1 つを挟んで 2 つのテーブルが並ぶと、その空行が前のテーブルの下と後のテーブルの上の罫線の両方の場所になる。
+	// 本体に行を差し込む仕組みが無いので両方は描けない。前のテーブルの下の罫線を残す（文書の順に訪ねるので、前のテーブルが先に印を付ける）。
+	if above := first.row - 1; above >= 0 && r.blank(above) && !r.borders[above] {
+		r.borders[above] = true
 		r.overlay(above, 0, prefix+border(widths, tableTopLeft, tableTopMid, tableTopRight), head)
 	}
 	if below := rows[len(rows)-1].row + 1; below < r.d.lineCount() && r.blank(below) {
+		r.borders[below] = true
 		r.overlay(below, 0, prefix+border(widths, tableBotLeft, tableBotMid, tableBotRight), body)
 	}
 }
@@ -142,10 +147,15 @@ func (r *renderer) tableRows(n *sitter.Node) (rows []tableRow, aligns []align, o
 		default:
 			continue
 		}
-		if c.EndPosition().Row != c.StartPosition().Row || c.ChildCount() < 2 {
+		k := c.ChildCount()
+		// 表の後ろに空行を挟まずに続く本文の行は、文法では表の行（| の無い pipe_table_row）になる。
+		// render-markdown.nvim と同じく、その行から後ろを表に含めず、本文のまま見せる。
+		if !tr.head && !tr.delim && k > 0 && c.Child(0).Kind() != "|" {
+			break
+		}
+		if c.EndPosition().Row != c.StartPosition().Row || k < 2 {
 			return nil, nil, false
 		}
-		k := c.ChildCount()
 		if c.Child(0).Kind() != "|" || c.Child(k-1).Kind() != "|" {
 			return nil, nil, false
 		}

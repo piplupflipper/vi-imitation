@@ -50,6 +50,18 @@ type renderer struct {
 	// textBuf と segBuf は、インラインのテキストを作る作業領域である。
 	textBuf []byte
 	segBuf  []segment
+	// tab は、描く文書のバッファのタブ文字の幅（本体の tab.width）である。0 なら ui.DefaultTabStop を使う。
+	tab int
+	// borders は、テーブルの上と下の罫線を重ねた行である。空行 1 つを挟んで並ぶテーブルで、前のテーブルの下の罫線を、後のテーブルの上の罫線で覆わない。
+	borders map[int]bool
+}
+
+// tabStop は、描く文書のタブ文字の幅を返す。
+func (r *renderer) tabStop() int {
+	if r.tab > 0 {
+		return r.tab
+	}
+	return ui.DefaultTabStop
 }
 
 // render は、文書 d を、窓の条件 v で描いた結果を返す。d は解析し直した（parse の後の）ものである。
@@ -65,6 +77,7 @@ func (r *renderer) render(d *document, v view) output {
 		r.toByte = d.lineStarts[max(v.to, 0)]
 	}
 	r.inl.begin()
+	r.borders = map[int]bool{}
 	r.visit(d.tree.RootNode(), 0)
 	r.d, r.out = nil, nil
 	if out.decs == nil {
@@ -105,6 +118,8 @@ func (r *renderer) visit(n *sitter.Node, lists int) {
 		r.quoteMarkers(n)
 	case "thematic_break":
 		r.dash(n)
+	case "minus_metadata":
+		r.frontMatter(n)
 	case "pipe_table":
 		r.table(n)
 	case "inline", "pipe_table_cell":
@@ -182,7 +197,15 @@ func (r *renderer) heading(n *sitter.Node) {
 	col := int(marker.StartPosition().Column)
 	r.deco(marker.StartPosition(), sitter.Point{Row: uint(row), Column: uint(r.d.lineLen(row))}, c)
 	icon := r.cfg.headingIcons[(level-1)%len(r.cfg.headingIcons)]
+	// 覆う幅は、# と、本文の前の空白（タブ文字なら、本体のタブ幅で数えた列）である。本文が無ければ # と空白 1 つの幅にする。
 	width := int(marker.EndByte()-marker.StartByte()) + 1
+	if n.ChildCount() > 1 {
+		if content := n.Child(1); content.Kind() == "inline" && content.StartPosition().Row == uint(row) {
+			line := string(r.d.line(row))
+			end := int(content.StartPosition().Column)
+			width = ui.StringWidth(line[:end], r.tabStop()) - ui.StringWidth(line[:col], r.tabStop())
+		}
+	}
 	if w := ui.StringWidth(icon, ui.DefaultTabStop); w <= width {
 		r.overlay(row, col, strings.Repeat(" ", width-w)+icon, a)
 	}
@@ -366,13 +389,35 @@ func (r *renderer) dash(n *sitter.Node) {
 	if !r.cfg.dash {
 		return
 	}
-	row := int(n.StartPosition().Row)
-	col := int(n.StartPosition().Column)
+	r.dashRow(int(n.StartPosition().Row), int(n.StartPosition().Column))
+}
+
+// dashRow は、row 行目の col バイト目から窓の右の端までを、水平線の罫線で覆う。
+func (r *renderer) dashRow(row, col int) {
 	w := r.v.fill - ui.StringWidth(string(r.d.line(row)[:col]), ui.DefaultTabStop)
 	if w <= 0 {
 		return
 	}
 	r.overlay(row, col, strings.Repeat(r.cfg.dashIcon, w), r.cfg.colors[colorDash])
+}
+
+// frontMatter は、文書の先頭の YAML の front matter（minus_metadata）の始まりと終わりの --- の行を、水平線と同じ罫線で覆う
+// （render-markdown.nvim は、この 2 行を thematic_break として描く）。間の YAML は描かない。
+//
+// req: FR-359
+func (r *renderer) frontMatter(n *sitter.Node) {
+	if !r.cfg.dash {
+		return
+	}
+	first, last := codeRows(n)
+	for _, row := range []int{first, last} {
+		if row < r.d.lineCount() && strings.TrimSpace(string(r.d.line(row))) == "---" {
+			r.dashRow(row, 0)
+		}
+		if first == last {
+			break
+		}
+	}
 }
 
 // inline は、ブロックの構文木の inline ノード（と pipe_table_cell ノード）のテキストをインライン用の文法で解析し、

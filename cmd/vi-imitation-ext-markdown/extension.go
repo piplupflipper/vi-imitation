@@ -2,15 +2,18 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/ext/server"
 	"github.com/piplupflipper/vi-imitation/internal/tsparser"
+	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
 // grammarState は、文法の用意の状態である。
@@ -92,6 +95,8 @@ type extension struct {
 	setVirtualTexts func(ext.VirtualTextSetParams) error
 	notify          func(ext.MessageLevel, string) error
 	report          func(ext.ProgressReportParams) error
+	// getOptions は、本体の設定の値を問い合わせる（option/get）。見出しの # の後ろのタブ文字の幅を数えるのに使う。
+	getOptions func(context.Context, ext.OptionGetParams) (ext.OptionGetResult, error)
 
 	// cfg は、initialize で入れ、その後は変えない。
 	cfg *config
@@ -101,6 +106,8 @@ type extension struct {
 	grammarSourceOverride *grammarSource
 	// prepareHook は、テストが用意の goroutine の始まりを止めるのに使う。nil なら何もしない。
 	prepareHook func()
+	// processHook は、テストが解析の goroutine の 1 件の処理の始まりを止めるのに使う。nil なら何もしない。
+	processHook func()
 
 	// 以下はループだけが触る。
 	// problems は、設定の誤りである。最初の buffer/open で知らせる。
@@ -154,6 +161,10 @@ type docState struct {
 	version ext.Version
 	// shown は、最後に送った一覧が空でないかである。描かない間に空の一覧を続けて送らないために使う。
 	shown bool
+	// warned は、大きすぎるので描かないことを知らせたかである。
+	warned bool
+	// tab は、バッファのタブ文字の幅（本体の tab.width）である。文書を作るときに 1 回だけ問い合わせる（tabWidth）。
+	tab int
 }
 
 // newExtension は、フックを登録した拡張機能を作り、解析の goroutine を動かし始める。終わったら close を呼ぶ。
@@ -182,6 +193,7 @@ func newExtension() *extension {
 	x.setVirtualTexts = x.srv.SetVirtualTexts
 	x.notify = x.srv.ShowMessage
 	x.report = x.srv.ReportProgress
+	x.getOptions = x.srv.GetOptions
 	x.rend = &renderer{cfg: x.cfg}
 	x.srv.OnInitialize(func(_ context.Context, e *server.InitializeEvent) error {
 		x.cfg, x.problems = parseSettings(e.Settings)
@@ -549,6 +561,9 @@ func (x *extension) work() {
 //
 // req: FR-358, FR-361
 func (x *extension) process(id ext.BufferID, j *job) {
+	if x.processHook != nil {
+		x.processHook()
+	}
 	s, ok := x.docs[id]
 	if j.drop {
 		delete(x.waiting, id)
@@ -598,7 +613,7 @@ func (x *extension) process(id ext.BufferID, j *job) {
 		x.rend.inl = newInlineParser(newParser(langs.inline))
 	}
 	if w, wok := x.waiting[id]; wok && !ok && j.reset == nil {
-		s = &docState{doc: newDocument(newParser(langs.block), w.Text()), version: w.Version()}
+		s = &docState{doc: newDocument(newParser(langs.block), w.Text()), version: w.Version(), tab: x.tabWidth(id)}
 		x.docs[id] = s
 		ok = true
 	}
@@ -608,7 +623,7 @@ func (x *extension) process(id ext.BufferID, j *job) {
 		if ok {
 			s.doc.reset(j.reset.Text())
 		} else {
-			s = &docState{doc: newDocument(newParser(langs.block), j.reset.Text())}
+			s = &docState{doc: newDocument(newParser(langs.block), j.reset.Text()), tab: x.tabWidth(id)}
 			x.docs[id] = s
 		}
 	case !ok:
@@ -631,13 +646,48 @@ func (x *extension) process(id ext.BufferID, j *job) {
 		}
 		return
 	}
+	if reason := s.doc.tooLarge(x.rend.cfg.maxBytes, x.rend.cfg.maxLineBytes); reason != "" {
+		// 大きすぎるバッファは解析し直さず、描かない（素のまま見せる）。バッファごとに 1 回だけ知らせる。
+		if s.shown {
+			s.shown = false
+			x.publish(id, s.version, output{decs: []ext.Decoration{}, virts: []ext.VirtualText{}})
+		}
+		if !s.warned {
+			s.warned = true
+			if err := x.notify(ext.MessageWarning, "markdown: "+reason+"ので、このバッファは装飾しない"); err != nil {
+				x.log.Printf("message/show: %v", err)
+			}
+		}
+		return
+	}
 	s.doc.parse()
+	x.rend.tab = s.tab
 	out := x.rend.render(s.doc, jv.view)
 	if x.superseded(id) {
 		return
 	}
 	s.shown = len(out.decs) > 0 || len(out.virts) > 0
 	x.publish(id, s.version, out)
+}
+
+// optionTimeout は、タブ文字の幅の問い合わせ（option/get）を待つ上限である（仮）。
+const optionTimeout = time.Second
+
+// tabWidth は、バッファ id のタブ文字の幅を本体に問い合わせる。解析の goroutine で、文書を作るときに呼ぶ。
+// 問い合わせられなければ、本体の既定（ui.DefaultTabStop）を使う。
+func (x *extension) tabWidth(id ext.BufferID) int {
+	ctx, cancel := context.WithTimeout(context.Background(), optionTimeout)
+	defer cancel()
+	res, err := x.getOptions(ctx, ext.OptionGetParams{Buffer: id, Names: []string{"tab.width"}})
+	if err != nil {
+		x.log.Printf("buffer %d: option/get: %v; using tab.width %d", id, err, ui.DefaultTabStop)
+		return ui.DefaultTabStop
+	}
+	var tab int
+	if json.Unmarshal(res.Values["tab.width"], &tab) != nil || tab <= 0 {
+		return ui.DefaultTabStop
+	}
+	return tab
 }
 
 // superseded は、バッファの次の job が積まれているかどうかを返す。

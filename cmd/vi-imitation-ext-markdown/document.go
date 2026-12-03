@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
 
@@ -79,16 +80,39 @@ func (d *document) applyEdits(edits []ext.Edit) error {
 			return fmt.Errorf("edit %d: %w", i, err)
 		}
 		d.tree.Edit(&ie)
-		start, oldEnd := int(ie.StartByte), int(ie.OldEndByte)
-		src := make([]byte, 0, len(d.src)-(oldEnd-start)+len(e.Text))
-		src = append(src, d.src[:start]...)
-		src = append(src, e.Text...)
-		src = append(src, d.src[oldEnd:]...)
-		d.src = src
-		d.lineStarts = lineStartsOf(d.text())
+		d.splice(e, int(ie.StartByte), int(ie.OldEndByte))
 		d.stale = true
 	}
 	return nil
+}
+
+// splice は、全文の [start, oldEnd) を e.Text に置き換え、行の頭の表を、編集の行の分だけ直す。
+//
+// 編集 1 件ごとに全文を写し直して行の頭を数え直すと、1 回の buffer/change の編集の数と全文の大きさの積に比例する
+// （1 万行の文書で :g/^$/d の約 2600 件の編集に 387 ms かかり、6 割が行の頭の数え直しだった。2026-12-04 の BenchmarkManyEdits）。
+// 全文はその場で詰めるか広げ、行の頭の表は、編集の始まりの行より後ろを、消した行と足した行の分だけ入れ替えてずらす。
+func (d *document) splice(e ext.Edit, start, oldEnd int) {
+	oldLen := len(d.src)
+	delta := len(e.Text) - (oldEnd - start)
+	if delta > 0 {
+		d.src = append(d.src, make([]byte, delta)...)
+	}
+	copy(d.src[start+len(e.Text):], d.src[oldEnd:oldLen])
+	copy(d.src[start:], e.Text)
+	d.src = d.src[:oldLen+delta]
+
+	first, last := e.Range.Start.Line, e.Range.End.Line
+	var added []int
+	for i := 0; i < len(e.Text); i++ {
+		if e.Text[i] == '\n' {
+			added = append(added, start+i+1)
+		}
+	}
+	tail := d.lineStarts[last+1:]
+	for i := range tail {
+		tail[i] += delta
+	}
+	d.lineStarts = slices.Replace(d.lineStarts, first+1, last+1, added...)
 }
 
 // parse は、編集を知らせた後なら、前の構文木を渡して増分で解析し直す。
@@ -133,6 +157,22 @@ func (d *document) offset(p ext.Position) (int, error) {
 		return 0, fmt.Errorf("%w: %d:%d", errEditOutOfRange, p.Line, p.Byte)
 	}
 	return d.lineStarts[p.Line] + p.Byte, nil
+}
+
+// tooLarge は、全文が maxBytes を超えるか、maxLineBytes を超える行があれば、その理由を返す。収まっていれば空である。
+// 行の長さは行の頭の表から数えるので、時間は行の数に比例する。
+//
+// req: FR-377
+func (d *document) tooLarge(maxBytes, maxLineBytes int) string {
+	if n := len(d.src) - 1; n > maxBytes {
+		return fmt.Sprintf("バッファが %d バイトで、上限（maxBytes）の %d バイトを超える", n, maxBytes)
+	}
+	for i := range d.lineStarts {
+		if n := d.lineLen(i); n > maxLineBytes {
+			return fmt.Sprintf("%d 行目が %d バイトで、1 行の上限（maxLineBytes）の %d バイトを超える", i+1, n, maxLineBytes)
+		}
+	}
+	return ""
 }
 
 // text は、全文（足した末尾の改行を除いたもの）を返す。返す列は src と共有するので、変えない。

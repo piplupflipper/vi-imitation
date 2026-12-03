@@ -26,13 +26,8 @@ jobs:
           key: tree-sitter-markdown-41ff24a6c775492c543b09228aeb98d1cd2b3a0f
       - name: fetch tree-sitter-markdown for tests
         run: |
-          d=$HOME/tree-sitter-markdown
-          if [ ! -d "$d/.git" ]; then
-            git init -q "$d"
-            git -C "$d" fetch -q --depth 1 https://github.com/tree-sitter-grammars/tree-sitter-markdown 41ff24a6c775492c543b09228aeb98d1cd2b3a0f
-            git -C "$d" checkout -q FETCH_HEAD
-          fi
-          echo "VI_IMITATION_TEST_MARKDOWN_GRAMMAR=$d" >> "$GITHUB_ENV"
+          make markdown-grammar MARKDOWN_TEST_GRAMMAR_DIR="$HOME/tree-sitter-markdown"
+          echo "VI_IMITATION_TEST_MARKDOWN_GRAMMAR=$HOME/tree-sitter-markdown" >> "$GITHUB_ENV"
       - name: make check
         run: make check
       - name: make build-check

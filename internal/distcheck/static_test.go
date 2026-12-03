@@ -95,7 +95,7 @@ func TestBuildMainSize(t *testing.T) {
 
 // TestBuildAllStatic は、`make build` の、cgo の拡張機能を除く全ての実行ファイルが静的にリンクされていることを確かめる。
 // 動的リンカーと共有ライブラリを要求しないので、glibc の版や musl かどうかによらず、ファイルを置くだけで起動する。
-// cgo の拡張機能（tree-sitter）は glibc に動的にリンクする（TestBuildCgoGlibcDynamic）。
+// cgo の拡張機能（tree-sitter と markdown の描画。Makefile の CGO_EXTENSIONS）は glibc に動的にリンクする（TestBuildCgoGlibcDynamic）。
 //
 // req: NFR-01
 func TestBuildAllStatic(t *testing.T) {
@@ -164,7 +164,7 @@ func TestBuildCgoGlibcDynamic(t *testing.T) {
 }
 
 // TestBuildPureGo は、cgo の拡張機能以外が CGO_ENABLED=0 でビルドされていることを確かめる。
-// cgo を使うのは tree-sitter の拡張機能だけに限る（Makefile）。
+// cgo を使うのは tree-sitter と markdown の描画の拡張機能だけに限る（Makefile の CGO_EXTENSIONS）。
 func TestBuildPureGo(t *testing.T) {
 	dir := buildDir(t)
 	for _, name := range pureGoBinaries(t) {

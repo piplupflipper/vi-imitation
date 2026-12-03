@@ -34,7 +34,10 @@ import (
 //	  // 文法の取得元と版（tree-sitter の拡張機能の parsers の項目の repo と version と同じ意味）と、ビルドする C コンパイラ。
 //	  // 省くと既定（grammar.go の defaultGrammarRepo、defaultGrammarVersion、cc）
 //	  "parser": { "repo": "https://github.com/tree-sitter-grammars/tree-sitter-markdown", "version": "v0.5.4" },
-//	  "compiler": "cc"
+//	  "compiler": "cc",
+//	  // 描くバッファの大きさと 1 行の長さの上限（バイト）。超えたバッファは描かずに素のまま見せる。既定は 10 MiB と 64 KiB
+//	  "maxBytes": 10485760,
+//	  "maxLineBytes": 65536
 //	}
 type settings struct {
 	Enabled  *bool                    `json:"enabled,omitempty"`
@@ -50,7 +53,21 @@ type settings struct {
 	Colors   map[string]colorSettings `json:"colors,omitempty"`
 	Parser   *parserSettings          `json:"parser,omitempty"`
 	Compiler *string                  `json:"compiler,omitempty"`
+	// MaxBytes と MaxLineBytes は、描くバッファの大きさと 1 行の長さの上限（バイト）である。超えたバッファは描かずに素のまま見せる。
+	MaxBytes     *int `json:"maxBytes,omitempty"`
+	MaxLineBytes *int `json:"maxLineBytes,omitempty"`
 }
+
+// 描くバッファの大きさと 1 行の長さの上限の既定（仮）である。
+//
+//   - defaultMaxBytes は、tree-sitter の拡張機能の一覧の大きさの上限（maxDecorationSetBytes）と同じ 10 MiB にした
+//   - defaultMaxLineBytes は、色コードの着色の拡張機能が長い行として扱う長さ（longLineBytes）と同じ 64 KiB にした。
+//     インラインの解析は、描く範囲に掛かる段落のテキストを全体ごと解析するので、1 行が 1.8 MB の段落で 1 回の編集に CPU 1.5 秒、
+//     RSS 376 MB になった（PR #527 のレビュー）
+const (
+	defaultMaxBytes     = 10 << 20
+	defaultMaxLineBytes = 64 << 10
+)
 
 // parserSettings は、文法の取得元と版である。省いた項目は既定のままにする。
 type parserSettings struct {
@@ -196,6 +213,8 @@ type config struct {
 	enabled bool
 	// grammar は、文法の取得元と版と C コンパイラである。
 	grammar grammarSource
+	// maxBytes と maxLineBytes は、描くバッファの大きさと 1 行の長さの上限（バイト）である。
+	maxBytes, maxLineBytes int
 	// heading から link は、要素ごとに描くかである。
 	heading, bullet, checkbox, code, quote, dash, table, emphasis, link bool
 
@@ -213,7 +232,8 @@ func defaultConfig() *config {
 		enabled: true, heading: true, bullet: true, checkbox: true, code: true, quote: true, dash: true, table: true, emphasis: true, link: true,
 		headingIcons: defaultHeadingIcons, bulletIcons: defaultBulletIcons,
 		unchecked: defaultUnchecked, checked: defaultChecked, quoteIcon: defaultQuoteIcon, dashIcon: defaultDashIcon,
-		grammar: grammarSource{repo: defaultGrammarRepo, version: defaultGrammarVersion, compiler: defaultCompiler},
+		grammar:  grammarSource{repo: defaultGrammarRepo, version: defaultGrammarVersion, compiler: defaultCompiler},
+		maxBytes: defaultMaxBytes, maxLineBytes: defaultMaxLineBytes,
 	}
 	for i := range numColors {
 		c.colors[i] = attrPtr(defaultColors[i])
@@ -264,6 +284,19 @@ func parseSettings(raw json.RawMessage) (*config, []string) {
 			default:
 				*f.dst = f.v
 			}
+		}
+	}
+	for _, f := range []struct {
+		name string
+		v    *int
+		dst  *int
+	}{{"maxBytes", s.MaxBytes, &c.maxBytes}, {"maxLineBytes", s.MaxLineBytes, &c.maxLineBytes}} {
+		switch {
+		case f.v == nil:
+		case *f.v <= 0:
+			problems = append(problems, fmt.Sprintf("%s は 1 以上の整数にする", f.name))
+		default:
+			*f.dst = *f.v
 		}
 	}
 	if s.Compiler != nil {
