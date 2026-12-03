@@ -1,5 +1,5 @@
 // Command vi-imitation-ext-markdown は、Markdown のバッファを、編集中のバッファの上で装飾して見せる標準の拡張機能である
-// （要件定義 4.15。FR-357〜FR-366。基本設計 6.13）。オーナーの nvim の render-markdown.nvim に当たる。
+// （要件定義 4.14。FR-357〜FR-366。基本設計 6.13）。オーナーの nvim の render-markdown.nvim に当たる。
 //
 // 本体（internal/exthost）が、ファイルの種類が markdown のバッファを開いたときに子プロセスとして起動する（宣言ファイル manifest.json の filetype の契機）。
 // 標準入出力で JSON-RPC のメッセージをやり取りするので、ログは標準エラー出力へ書く。

@@ -61,6 +61,41 @@ func TestIncrementalMatchesFull(t *testing.T) {
 	}
 }
 
+// bigMarkdown は、sample を n 回つないだ Markdown を返す。
+func bigMarkdown(n int) string {
+	parts := make([]string, n)
+	for i := range parts {
+		parts[i] = sample
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// BenchmarkEditAndRender は、約 1 万行の文書の 1 文字の編集から、解析し直して窓の周りを描くまでの時間を測る（解析の goroutine の 1 回分）。
+func BenchmarkEditAndRender(b *testing.B) {
+	d := newTestDocument(b, bigMarkdown(260))
+	r := newTestRenderer(b, defaultConfig())
+	v := wideView(100)
+	v.from, v.to = 4900, 5200
+	r.render(d, v)
+	at := ext.Position{Line: 5000, Byte: 0}
+	b.ResetTimer()
+	for i := range b.N {
+		text := "x"
+		if i%2 == 1 {
+			text = ""
+		}
+		e := ext.Edit{Range: ext.Range{Start: at, End: at}, Text: text}
+		if i%2 == 1 {
+			e.Range.End.Byte = 1
+		}
+		if err := d.applyEdits([]ext.Edit{e}); err != nil {
+			b.Fatal(err)
+		}
+		d.parse()
+		r.render(d, v)
+	}
+}
+
 // TestApplyEditsOutOfRange は、全文の外を指す編集を誤りにすることを確かめる。
 func TestApplyEditsOutOfRange(t *testing.T) {
 	d := newTestDocument(t, "# a\nb")

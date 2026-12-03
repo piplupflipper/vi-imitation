@@ -216,6 +216,8 @@ func attrPtr(a ext.TextAttr) *ext.TextAttr {
 
 // parseSettings は、initialize の settings を読んで検査する。settings が無ければ既定の設定を返す。
 // 誤りのある項目は使わずに既定のままにし、誤りを並べて返す（呼び出し側は、最初の buffer/open で利用者に知らせる）。
+//
+// req: FR-365
 func parseSettings(raw json.RawMessage) (*config, []string) {
 	c := defaultConfig()
 	trimmed := bytes.TrimSpace(raw)
