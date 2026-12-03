@@ -19,9 +19,15 @@ import (
 // RelayFlag は、中継を起動するときに本体の実行ファイルに渡すオプションの名前である（cmd/vi-imitation）。
 const RelayFlag = "-popup-relay"
 
-// relayQueueMax は、中継へまだ送っていない生の入力の上限（バイト数）である（仮）。超えた分は捨てる。
+// relayQueueMax は、中継へまだ送っていない生の入力の上限（バイト数）である（仮）。超えたら、捨てずに、送り終えて下回るまで send を待たせる
+// （PR #518 のレビューの推奨 3。捨てると貼り付けの途中で切れる）。send を呼ぶのは打った client の入力を読む goroutine なので、
+// 待つ間はその client の入力だけが止まり、イベントループとほかの client は止まらない。
 // 中のコマンドが入力を読まない間に、大きな貼り付けを繰り返しても、server のメモリを使い切らないためである。
-const relayQueueMax = 8 << 20
+var relayQueueMax = 8 << 20
+
+// relayChunkMax は、1 件の protocol.RelayInput に載せるバイト数の上限である（仮。Hello の標準入力の塊と同じ 1 MiB）。
+// 溜まった入力はこの大きさに分けて送る。
+const relayChunkMax = 1 << 20
 
 // relayCommand は、中継の ID id で argv を動かす中継のコマンドの引数を返す。ソケットで待ち受けていないか、本体の実行ファイルのパスを得られなければ誤りを返す。
 func (s *Server) relayCommand(id uint64, argv []string) ([]string, error) {
@@ -75,11 +81,13 @@ func (s *Server) serveRelay(a *acceptor, conn protocol.ServerConn, h protocol.He
 	s.trace("relay_done", "relay", h.View)
 }
 
-// relayOut は、中継へ生の入力を送る置き場である。send はイベントループの外（editor の入力を読む goroutine）から呼び、待たない。
-// run が、溜まった入力をまとめて 1 件の protocol.RelayInput で送る。
+// relayOut は、中継へ生の入力を送る置き場である。send はイベントループの外（editor の入力を読む goroutine）から呼ぶ。
+// run が、溜まった入力を relayChunkMax ごとの protocol.RelayInput に分けて送る。
 type relayOut struct {
 	conn protocol.ServerConn
 	mu   sync.Mutex
+	// room は、置き場が空いたか、閉じたことを send に知らせる（mu で守る）。
+	room *sync.Cond
 	buf  []byte
 	// closed は、close の後であることを表す。以後の send は捨てる。
 	closed bool
@@ -88,13 +96,19 @@ type relayOut struct {
 }
 
 func newRelayOut(conn protocol.ServerConn) *relayOut {
-	return &relayOut{conn: conn, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	r := &relayOut{conn: conn, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	r.room = sync.NewCond(&r.mu)
+	return r
 }
 
-// send は、b を送る置き場に足す。置き場が relayQueueMax を超えるなら、b を捨てる。
+// send は、b を送る置き場に足す。置き場が relayQueueMax 以上なら、run が送り出して下回るか、close されるまで待つ。
+// b は捨てずに、まとめて足す（1 回の貼り付けを途中で切らない）。close の後は捨てる。
 func (r *relayOut) send(b []byte) {
 	r.mu.Lock()
-	if r.closed || len(r.buf)+len(b) > relayQueueMax {
+	for !r.closed && len(r.buf) >= relayQueueMax {
+		r.room.Wait()
+	}
+	if r.closed {
 		r.mu.Unlock()
 		return
 	}
@@ -106,18 +120,20 @@ func (r *relayOut) send(b []byte) {
 	}
 }
 
-// close は、以後の send を捨て、run を終わらせる。
+// close は、以後の send を捨て、待っている send を戻し、run を終わらせる。
 func (r *relayOut) close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.closed {
 		r.closed = true
 		close(r.done)
+		r.room.Broadcast()
 	}
 }
 
-// run は、置き場の入力を中継へ送る。close か、送れなくなったら終わる。
+// run は、置き場の入力を中継へ送る。close か、送れなくなったら終わる（送れなくなったら close して、待っている send を戻す）。
 func (r *relayOut) run() {
+	defer r.close()
 	for {
 		select {
 		case <-r.done:
@@ -127,12 +143,14 @@ func (r *relayOut) run() {
 		r.mu.Lock()
 		b := r.buf
 		r.buf = nil
+		r.room.Broadcast()
 		r.mu.Unlock()
-		if len(b) == 0 {
-			continue
-		}
-		if err := r.conn.Send(protocol.RelayInput{Data: b}); err != nil {
-			return
+		for len(b) > 0 {
+			n := min(len(b), relayChunkMax)
+			if err := r.conn.Send(protocol.RelayInput{Data: b[:n]}); err != nil {
+				return
+			}
+			b = b[n:]
 		}
 	}
 }

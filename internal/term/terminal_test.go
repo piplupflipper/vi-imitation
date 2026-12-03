@@ -223,8 +223,8 @@ func TestRestoreOnPanic(t *testing.T) {
 	}
 }
 
-// SetRawInput(true) の間は、読んだバイト列を解読せずに Event.Raw で送り（<Esc>、<C-c>、矢印、貼り付けの括弧付きの入力、
-// マウスの報告もそのまま）、切り替えた時点で解読を保留していた ESC は生の入力の先頭として送る。大きさの変化は Resize で送る。
+// SetRawInput(true) の間は、読んだバイト列を解読せずに Event.Raw で送り（<Esc>、<C-c>、矢印、貼り付けの括弧付きの入力もそのまま）、
+// マウスの報告は除く。切り替えた時点で解読を保留していた ESC は生の入力の先頭として送る。大きさの変化は Resize で送る。
 // SetRawInput(false) で解読に戻る（#517）。
 //
 // req: FR-356
@@ -251,9 +251,12 @@ func TestTerminalRawInput(t *testing.T) {
 	write("\x1b")
 	time.Sleep(100 * time.Millisecond)
 	tm.SetRawInput(true)
-	want := "\x1b" + "j\x1b\x03\x1b[A\x1b[200~p\r\nq\x1b[201~\x1b[<0;3;4M"
+	// マウスの報告（SGR の形）は除く。塊の境目で切れた報告も除く（PR #518 のレビューの必須）。
+	want := "\x1b" + "j\x1b\x03\x1b[A\x1b[200~p\r\nq\x1b[201~k"
 	time.Sleep(50 * time.Millisecond)
-	write(want[1:])
+	write("j\x1b\x03\x1b[<0;3;4M\x1b[A\x1b[200~p\r\nq\x1b[201~\x1b[<0;1")
+	time.Sleep(50 * time.Millisecond)
+	write("2;5mk")
 	var got strings.Builder
 	for got.Len() < len(want) {
 		ev := nextEvent(t, tm)

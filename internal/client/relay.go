@@ -79,6 +79,10 @@ func RunRelay(o RelayOptions) (int, error) {
 		return 1, err
 	}
 	defer func() { _ = master.Close() }() // 読み書きの goroutine を止める。閉じる誤りは扱えない
+	// 大きさの変化を受け始めてから、最初の大きさを読む（読んだ後、受け始める前の変化を取りこぼさない）。
+	winch := make(chan os.Signal, 1)
+	signal.Notify(winch, syscall.SIGWINCH)
+	defer signal.Stop(winch)
 	cols, rows := relaySize(o.Out)
 	if err := term.SetSize(master, cols, rows); err != nil {
 		logger.Warn("中継の pty の大きさを決められない", "err", err)
@@ -103,11 +107,8 @@ func RunRelay(o RelayOptions) (int, error) {
 	outDone := make(chan struct{})
 	go func() {
 		defer close(outDone)
-		_, _ = io.Copy(o.Out, master) // pty の出力の終わり（EIO）か、窓へ書けなくなるまで流す
+		r.copyOutput(o.Out) // pty の出力の終わり（EIO）か、窓へ書けなくなるまで流す
 	}()
-	winch := make(chan os.Signal, 1)
-	signal.Notify(winch, syscall.SIGWINCH)
-	defer signal.Stop(winch)
 	go r.resize(winch, o.Out)
 	sources := 0
 	ended := make(chan struct{}, 2)
@@ -164,19 +165,75 @@ type relay struct {
 	// done は、RunRelay が戻るときに閉じる。
 	done   chan struct{}
 	logger *slog.Logger
+	// pasteMode は、中のコマンドが貼り付けの括弧を求めていることを表す（copyOutput が pty の出力から追う。relaypaste.go）。
+	pasteMode atomic.Bool
+}
+
+// relayPasteWait は、入力の塊の終わりで切れた貼り付けの括弧の印の続きを待つ上限である（term.DefaultEscTimeout と同じ。仮）。
+const relayPasteWait = 50 * time.Millisecond
+
+// copyOutput は、pty の出力を out へ流し、中のコマンドが貼り付けの括弧を求めているかを追う。
+// pty の出力の終わり（EIO）か、out へ書けなくなったら戻る。
+func (r *relay) copyOutput(out io.Writer) {
+	var tracker pasteModeTracker
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := r.master.Read(buf)
+		if n > 0 {
+			r.pasteMode.Store(tracker.observe(buf[:n]))
+			if _, werr := out.Write(buf[:n]); werr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// write は、入力 b を pty に書く。中のコマンドが貼り付けの括弧を求めていなければ、括弧の印を外す（filter）。
+func (r *relay) write(filter *pasteFilter, b []byte) {
+	if !r.pasteMode.Load() {
+		b = filter.strip(b)
+	} else if p := filter.flush(); len(p) > 0 {
+		b = append(p, b...)
+	}
+	if len(b) == 0 {
+		return
+	}
+	if _, err := r.master.Write(b); err != nil {
+		r.logger.Debug("中継の pty に書けない", "err", err)
+	}
 }
 
 // dispatch は、入力を段階に応じて pty に書くか、捨てるか、キーとして知らせる。
 func (r *relay) dispatch() {
+	var filter pasteFilter
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	var wait <-chan time.Time
 	for {
 		select {
 		case <-r.done:
 			return
+		case <-wait:
+			// 括弧の印の途中と見て保留したバイトの続きが来なかった（<Esc> の単独など）。そのまま書く。
+			wait = nil
+			if p := filter.flush(); len(p) > 0 && r.phase.Load() == relayRunning {
+				if _, err := r.master.Write(p); err != nil {
+					r.logger.Debug("中継の pty に書けない", "err", err)
+				}
+			}
 		case b := <-r.input:
 			switch r.phase.Load() {
 			case relayRunning:
-				if _, err := r.master.Write(b); err != nil {
-					r.logger.Debug("中継の pty に書けない", "err", err)
+				r.write(&filter, b)
+				if len(filter.pending) > 0 {
+					timer.Reset(relayPasteWait)
+					wait = timer.C
+				} else {
+					timer.Stop()
+					wait = nil
 				}
 			case relayAwaiting:
 				select {

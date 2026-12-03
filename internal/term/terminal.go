@@ -358,6 +358,8 @@ func (t *Terminal) read(chunks chan<- []byte) {
 // off なら解読に戻す。切り替えた時点で解読を保留していたバイト（ESC で始まる列の途中）は、生の入力の先頭として送る。
 // 貼り付けの途中で切り替えたら、それまでに読んだ貼り付けの中身は捨て、残りを生のバイトとして送る。
 // 端末の大きさの変化（Resize）は、生の入力の間もイベントとして送る。どの goroutine から呼んでもよく、待たない。
+// 生の入力の間に届いたマウスの報告（SGR の形）は送らずに捨てる（mouseStripper。下の端末の座標の報告を中継の先へ届けない）。
+// 報告の途中で切れた列は、続きを Options.EscTimeout だけ待ち、届かなければそのまま送る。
 func (t *Terminal) SetRawInput(on bool) {
 	select {
 	case t.rawMode <- on:
@@ -372,7 +374,12 @@ func (t *Terminal) loop(chunks <-chan []byte) {
 	defer close(t.events)
 	defer t.RestoreOnPanic()
 	var dec Decoder
+	var strip mouseStripper
 	raw := false
+	// emitRaw は、生の入力 b があれば送る。Close で止められたら false を返す。
+	emitRaw := func(b []byte) bool {
+		return len(b) == 0 || t.emit(Event{Raw: string(b)})
+	}
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
 	var timeout <-chan time.Time
@@ -386,32 +393,57 @@ func (t *Terminal) loop(chunks <-chan []byte) {
 				continue
 			}
 			raw = on
-			if !raw {
-				continue
-			}
 			timer.Stop()
 			timeout = nil
+			if !raw {
+				// マウスの報告の途中かもしれないと保留したバイトは、解読へ回す。
+				ds = dec.Feed(strip.flush())
+				break
+			}
 			b := dec.TakePending()
 			// 貼り付けの途中なら、読んだ所までの中身は捨てて、解読の状態を初めに戻す（生の入力から戻ったときに、貼り付けの続きと読まない）。
 			dec = Decoder{}
-			if b != nil && !t.emit(Event{Raw: string(b)}) {
+			if !emitRaw(strip.feed(b)) {
 				return
+			}
+			if strip.hasPending() {
+				timer.Reset(t.opts.EscTimeout)
+				timeout = timer.C
 			}
 			continue
 		case b, ok := <-chunks:
 			if !ok {
+				if raw {
+					emitRaw(strip.flush())
+					return
+				}
 				ds = dec.Flush()
 				t.send(ds)
 				return
 			}
 			if raw {
-				if !t.emit(Event{Raw: string(b)}) {
+				// マウスの報告は除く（mouseStripper）。報告の途中で切れていれば、続きを EscTimeout だけ待つ。
+				if !emitRaw(strip.feed(b)) {
 					return
+				}
+				if strip.hasPending() {
+					timer.Reset(t.opts.EscTimeout)
+					timeout = timer.C
+				} else {
+					timer.Stop()
+					timeout = nil
 				}
 				continue
 			}
 			ds = dec.Feed(b)
 		case <-timeout:
+			if raw {
+				timeout = nil
+				if !emitRaw(strip.flush()) {
+					return
+				}
+				continue
+			}
 			ds = dec.Flush()
 		case sig := <-t.winch:
 			switch sig {

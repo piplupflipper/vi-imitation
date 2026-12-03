@@ -101,17 +101,22 @@ func waitRelay(t *testing.T, done <-chan relayRun) relayRun {
 }
 
 // 中継は、server に Hello（protocol.KindRelay、中継の ID、窓の端末の大きさ）で繋ぎ、自分の pty で動かすコマンドに、
-// server から届いた生の入力（protocol.RelayInput）と、窓の端末から読んだ入力の両方を書く。<Esc>、<C-c>、矢印、貼り付けの括弧付きの入力も、
-// そのまま届く。窓の端末の大きさが変わったら（SIGWINCH）、pty の大きさを合わせる。
+// server から届いた生の入力（protocol.RelayInput）と、窓の端末から読んだ入力の両方を書く。<Esc>、<C-c>、矢印はそのまま届く。
+// 貼り付けの括弧の印は、中のコマンドが ESC [ ? 2004 h で求めている間だけ届き、求めていない間は外して中身だけを書く（PR #518 のレビューの推奨 1）。
+// 窓の端末の大きさが変わったら（SIGWINCH）、pty の大きさを合わせる。
 // コマンドが 0 でない終了コードで終わったら、終了コードと閉じ方を出し、どちらかの経路のキーを 1 つ受けてから、同じ終了コードで終わる。
 //
 // req: FR-356
 func TestRunRelay(t *testing.T) {
 	dir := t.TempDir()
-	outFile := filepath.Join(dir, "out")
+	outFile, out2File := filepath.Join(dir, "out"), filepath.Join(dir, "out2")
 	input := "a\x1b\x03\x1b[A\x1b[200~p\nq\x1b[201~"
+	stripped := "a\x1b\x03\x1b[Ap\nq"
 	window := "w\x1b[B"
-	script := "stty raw -echo; echo ready; head -c " + strconv.Itoa(len(input)+len(window)) + " > " + outFile + "; echo; echo size=$(stty size); exit 3"
+	bracketed := "\x1b[200~xy\x1b[201~"
+	script := "stty raw -echo; echo ready; head -c " + strconv.Itoa(len(stripped)+len(window)) + " > " + outFile +
+		"; printf '\\033[?2004h'; echo ready2; head -c " + strconv.Itoa(len(bracketed)) + " > " + out2File +
+		"; echo; echo size=$(stty size); exit 3"
 	sc, master, out, done := startRelay(t, []string{"/bin/sh", "-c", script})
 
 	m, rerr := sc.Recv()
@@ -138,10 +143,18 @@ func TestRunRelay(t *testing.T) {
 	if _, err := master.WriteString(window); err != nil {
 		t.Fatal(err)
 	}
-	out.WaitForString(t, "size=30 100")
+	out.WaitForString(t, "ready2")
 	b, err := os.ReadFile(outFile)
-	if err != nil || string(b) != input+window {
-		t.Errorf("コマンドが読んだ入力 = %q, %v; want %q", b, err, input+window)
+	if err != nil || string(b) != stripped+window {
+		t.Errorf("コマンドが読んだ入力 = %q, %v; want %q", b, err, stripped+window)
+	}
+	// 中のコマンドが貼り付けの括弧を求めた後は、括弧の印もそのまま届く。
+	if err = sc.Send(protocol.RelayInput{Data: []byte(bracketed)}); err != nil {
+		t.Fatal(err)
+	}
+	out.WaitForString(t, "size=30 100")
+	if b, err = os.ReadFile(out2File); err != nil || string(b) != bracketed {
+		t.Errorf("括弧を求めた後にコマンドが読んだ入力 = %q, %v; want %q", b, err, bracketed)
 	}
 	out.WaitForString(t, "シェルが 3 を返しました")
 	select {

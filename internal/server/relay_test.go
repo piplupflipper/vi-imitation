@@ -67,7 +67,7 @@ func TestTerminalPopupHerdrAppRelay(t *testing.T) {
 	c, ch, srv, dir := startHerdrAppServerWith(t, []string{protocol.FeatureRawInput}, screensModes(modes))
 	waitPopupReady(t, srv)
 
-	input := "a\x1b\x03\x1b[A\x1b[200~p\nq\x1b[201~\x1b[<0;3;4M"
+	input := "a\x1b\x03\x1b[A\x1b[200~p\nq\x1b[201~"
 	sendKeys(t, c, ":terminal.popup head -c "+strconv.Itoa(len(input))+" > out.txt; echo $HC_TERMINAL_ID $VI_IMITATION_IN_POPUP > env.txt; exit 3<CR>")
 	req := w.waitPopups(t, 1)[0]
 	if !slices.Contains(req.Argv, RelayFlag) || strings.Contains(strings.Join(req.Argv, " "), "dd bs=1 count=1") {
@@ -112,6 +112,55 @@ func TestTerminalPopupHerdrAppRelay(t *testing.T) {
 	case m := <-modes:
 		t.Errorf("中継が繋いでいないのに InputMode（Raw %v）を送った", m)
 	case <-time.After(500 * time.Millisecond):
+	}
+}
+
+// 中継へ送る置き場は、上限を超えても入力を捨てずに、送り終えるまで send を待たせ、relayChunkMax ごとに分けて送る。
+// close の後の send は待たずに戻る（PR #518 のレビューの推奨 3）。
+//
+// req: FR-356
+func TestRelayOutKeepsAll(t *testing.T) {
+	old := relayQueueMax
+	relayQueueMax = 1000
+	t.Cleanup(func() { relayQueueMax = old })
+	c, s := protocol.Pipe()
+	out := newRelayOut(s)
+	go out.run()
+	want := strings.Repeat("0123456789", 300) // 3000 バイトを、100 バイトずつ送る
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		for i := 0; i < len(want); i += 100 {
+			out.send([]byte(want[i : i+100]))
+		}
+	}()
+	var got strings.Builder
+	for got.Len() < len(want) {
+		m, err := c.Recv()
+		if err != nil {
+			t.Fatalf("Recv: %v", err)
+		}
+		in, ok := m.(protocol.RelayInput)
+		if !ok || len(in.Data) > relayChunkMax {
+			t.Fatalf("届いたメッセージ = %T（%d バイト）", m, len(in.Data))
+		}
+		got.Write(in.Data)
+		time.Sleep(time.Millisecond) // 読むのを遅らせ、置き場を上限まで溜めさせる
+	}
+	<-sent
+	if got.String() != want {
+		t.Errorf("届いた入力が送ったものと違う（%d バイト）", got.Len())
+	}
+	out.close()
+	done := make(chan struct{})
+	go func() {
+		out.send([]byte("x"))
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("close の後の send が戻らない")
 	}
 }
 

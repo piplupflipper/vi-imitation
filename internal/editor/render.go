@@ -427,7 +427,9 @@ func (e *Editor) renderView() {
 	}
 	scr := e.renderer.Render(e.bufferFrame())
 	// 端末にマウスの報告を求めるかは、描くたびに設定の今の値で決める（FR-180。:option.set の後の次の描画から効く）。
-	scr.Mouse = e.mouseEnabled()
+	// herdr app の :terminal.popup の中継へ生の入力を回している間は、この client の端末のマウスの報告を止める（#517。FR-356）。
+	// 下のペインの座標の報告が、中継の先のコマンドに届かないようにする。中継が切れたら、設定どおりに戻る。
+	scr.Mouse = e.mouseEnabled() && (e.view == nil || e.view.popupRelay.Load() == nil)
 	if err := e.drawListFrame(e.term, scr, listF, start); err != nil {
 		e.log.Error("描画に失敗", "err", err)
 	}

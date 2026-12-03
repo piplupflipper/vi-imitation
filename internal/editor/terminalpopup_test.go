@@ -382,6 +382,14 @@ func TestTerminalPopupRelay(t *testing.T) {
 	msgIs := func(want string) func() bool {
 		return func() bool { return h.e.viewOf(h.e.findClient(2)).message.Text == want }
 	}
+	// rawMouse は、client 2 の端末に最後に描いた画面が、マウスの報告を求めているかを返す。
+	rawMouse := func() bool {
+		rt.mu.Lock()
+		defer rt.mu.Unlock()
+		return rt.last.Mouse
+	}
+	b.keys(":option.set mouse.enabled true<CR>")
+	h.eventually("マウスの報告を求めた画面", rawMouse)
 
 	b.keys(":terminal.popup lazygit<CR>")
 	var s started
@@ -398,7 +406,9 @@ func TestTerminalPopupRelay(t *testing.T) {
 	s.relay(sink.send)
 	h.eventually("生の入力の頼み", func() bool { return slices.Equal(rt.modeList(), []bool{true}) })
 	h.eventually("中継の案内", msgIs(popupRelayMessage))
-	raw := "jdd\x1b\x03\x1b[A\x1b[200~p\r\nq\x1b[201~\x1b[<0;3;4M"
+	// 中継へ回している間は、この client の端末にマウスの報告を求めない（PR #518 のレビューの必須）。
+	h.eventually("マウスの報告を止めた画面", func() bool { return !rawMouse() })
+	raw := "jdd\x1b\x03\x1b[A\x1b[200~p\r\nq\x1b[201~"
 	rt.in <- TermEvent{Raw: raw}
 	h.eventually("中継へ届いた生の入力", func() bool { return sink.String() == raw })
 	// 生の入力に切り替わる前に解読したキーは捨てる。<C-c> でも戻らない。
@@ -415,6 +425,7 @@ func TestTerminalPopupRelay(t *testing.T) {
 	release <- struct{}{}
 	h.eventually("解読に戻す頼み", func() bool { return slices.Equal(rt.modeList(), []bool{true, false}) })
 	h.eventually("案内が消える", msgIs(""))
+	h.eventually("マウスの報告を設定どおりに求め直した画面", rawMouse)
 	b.keys("dd")
 	h.eventually("終わった後の編集", func() bool { return text() == "x\ny\nz" })
 	// 終わった後に届いた生の入力は、中継へ送らない。
