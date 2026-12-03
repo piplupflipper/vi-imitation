@@ -28,8 +28,8 @@ func distDir(t *testing.T) string {
 
 // TestDistLayout は、配布物が本体と拡張機能を別のファイルとして含み、
 // 拡張機能ごとに宣言ファイルと、その command が指す実行ファイルを同じディレクトリに置いていることを確かめる。
-// tree-sitter の拡張機能を除く実行ファイルは静的にリンクされていて、ファイルを置くだけで起動する。
-// tree-sitter の拡張機能は glibc の共有ライブラリだけを要求する（NFR-01）。
+// tree-sitter と markdown の描画の拡張機能を除く実行ファイルは静的にリンクされていて、ファイルを置くだけで起動する。
+// その 2 つは glibc の共有ライブラリだけを要求する（NFR-01）。
 //
 // req: NFR-01, NFR-06
 func TestDistLayout(t *testing.T) {
@@ -87,7 +87,7 @@ func TestDistLayout(t *testing.T) {
 			// command の相対パスは、宣言ファイルのあるディレクトリから解決する（基本設計 5.1）。
 			path := filepath.Join(filepath.Dir(m), manifest.Command)
 			assertExecutable(t, path)
-			// cgo の拡張機能（tree-sitter）は glibc に動的にリンクし、ほかは静的にリンクする（NFR-01）。
+			// cgo の拡張機能（tree-sitter と markdown の描画）は glibc に動的にリンクし、ほかは静的にリンクする（NFR-01）。
 			if slices.Contains(cgoBinaries(t), filepath.Base(path)) {
 				assertGlibcDynamicELF(t, path)
 			} else {
@@ -100,7 +100,8 @@ func TestDistLayout(t *testing.T) {
 // TestDistLicenses は、配布物が、実行ファイルに静的にリンクするサードパーティのライセンスの文面を含むことを確かめる。
 // Go の標準ライブラリとランタイム、tree-sitter とその文法、本体に写したアイコンの表の出どころは、
 // 配布するときに著作権の表示とライセンスの文面を添える必要がある。
-// tree-sitter の拡張機能は glibc に動的にリンクし、配布物は C の標準ライブラリを含まないので、その文面は無い。
+// tree-sitter と markdown の描画の拡張機能は glibc に動的にリンクし、配布物は C の標準ライブラリを含まないので、その文面は無い。
+// markdown の描画の拡張機能の文法（tree-sitter-markdown）は配布物に含めず、利用者の手元で取得してビルドする（#521 の 2026-12-04 の裁定）ので、その文面も無い。
 func TestDistLicenses(t *testing.T) {
 	dir := distDir(t)
 	for _, rel := range []string{

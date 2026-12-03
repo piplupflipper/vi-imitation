@@ -2,7 +2,7 @@
 # make dist-smoke がコンテナの中で実行する、配布物の起動の確認（NFR-01、NFR-06）。
 # 使い方: smoke.sh <配布物のディレクトリ>
 # 環境変数 SMOKE_TREESITTER が 1（既定）なら、tree-sitter の拡張機能が起動して Go のソースを解析することまで確かめる。
-# 0 なら（古い glibc と musl の環境）、tree-sitter の拡張機能は glibc に動的にリンクしているので起動しなくてよく、失敗にしない（NFR-01）。
+# 0 なら（古い glibc と musl の環境）、tree-sitter と markdown の描画の拡張機能は glibc に動的にリンクしているので起動しなくてよく、失敗にしない（NFR-01）。
 # busybox の sh でも動くように、POSIX の sh の範囲で書く。
 set -eu
 d=$1
@@ -16,11 +16,12 @@ treesitter=${SMOKE_TREESITTER:-1}
 # 宣言ファイルのある拡張機能は、標準入力を閉じると接続が終わったとして終了コード 0 で終わる。
 for m in "$d"/extensions/*; do
 	name=${m##*/}
-	if [ "$name" = treesitter ] && [ "$treesitter" != 1 ]; then
+	# markdown の描画の拡張機能も、tree-sitter の拡張機能と同じく glibc に動的にリンクする（#521 の 2026-12-04 の裁定）。
+	if { [ "$name" = treesitter ] || [ "$name" = markdown ]; } && [ "$treesitter" != 1 ]; then
 		if "$m/vi-imitation-ext-$name" </dev/null 2>/dev/null; then
 			echo "$name: ok"
 		else
-			echo "$name: 起動しない（glibc に動的にリンクしているので、この環境では構文の色付けを使えない）"
+			echo "$name: 起動しない（glibc に動的にリンクしているので、この環境では使えない）"
 		fi
 		continue
 	fi

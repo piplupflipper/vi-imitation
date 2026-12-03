@@ -19,9 +19,10 @@ EXTENSIONS := vi-imitation-ext-line vi-imitation-ext-script vi-imitation-ext-dap
 # 利用者の手元でビルドしたパーサの共有ライブラリを dlopen で読む（FR-142）ためで、musl を静的にリンクした実行ファイルは dlopen を使えない。
 # このため、ビルドしたマシンより古い glibc の環境（AlmaLinux 8 の glibc 2.28 など）と musl の環境（Alpine）では起動せず、
 # そこでは構文の色付けを使えない。本体と、ほかの拡張機能は静的なままである（docs/measurements/nfr-dist.md）。
+# markdown の描画の拡張機能も、文法を利用者の手元でビルドして dlopen で読む（FR-357。2026-12-04 のオーナーの裁定、#521）ので、同じく glibc に動的にリンクする。
 #
 # req: NFR-01
-CGO_EXTENSIONS := vi-imitation-ext-treesitter
+CGO_EXTENSIONS := vi-imitation-ext-treesitter vi-imitation-ext-markdown
 VERSION :=$(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X github.com/piplupflipper/vi-imitation/internal/version.version=$(VERSION)
 
@@ -55,6 +56,16 @@ DIST_SMOKE_IMAGES := debian:13.7-slim almalinux:8.10-minimal alpine:3.24.1 busyb
 # DIST_SMOKE_IMAGES のうち、glibc に動的にリンクした tree-sitter の拡張機能が起動して解析することまで確かめるイメージ。
 # 残りのイメージ（古い glibc と musl）では、tree-sitter の拡張機能が起動しなくても失敗にしない（NFR-01）。
 DIST_SMOKE_TREESITTER_IMAGES := debian:13.7-slim busybox:1.36.1
+# markdown の描画の拡張機能のテストが使う tree-sitter-markdown の手元のリポジトリ（#522）。
+# 文法はリポジトリに同梱しない（#521 の 2026-12-04 の裁定）ので、make markdown-grammar で 1 回だけ取得する（ネットワークを使う）。
+# 取得してあれば、make check と make test は環境変数 VI_IMITATION_TEST_MARKDOWN_GRAMMAR でテストに渡す。無ければ、文法の要るテストは飛ぶ。
+# コミットは拡張機能の既定の版（cmd/vi-imitation-ext-markdown の defaultGrammarVersion）と同じにする（TestMakefileGrammarCommit が確かめる）。
+MARKDOWN_TEST_GRAMMAR_REPO   := https://github.com/tree-sitter-grammars/tree-sitter-markdown
+MARKDOWN_TEST_GRAMMAR_COMMIT := 41ff24a6c775492c543b09228aeb98d1cd2b3a0f
+MARKDOWN_TEST_GRAMMAR_DIR    ?= $(HOME)/.cache/vi-imitation-dev/tree-sitter-markdown
+ifneq ($(wildcard $(MARKDOWN_TEST_GRAMMAR_DIR)/.git),)
+export VI_IMITATION_TEST_MARKDOWN_GRAMMAR ?= $(MARKDOWN_TEST_GRAMMAR_DIR)
+endif
 
 .DEFAULT_GOAL := help
 
@@ -90,6 +101,13 @@ tidy-check: ## go.mod と go.sum が整理済みでなければ失敗する
 .PHONY: vuln
 vuln: ## 依存ライブラリの既知の脆弱性を調べる
 	$(GOVULNCHECK) ./...
+
+.PHONY: markdown-grammar
+markdown-grammar: ## markdown の描画の拡張機能のテストが使う tree-sitter-markdown を取得する（ネットワークを使う。1 回だけ）
+	@if [ -d "$(MARKDOWN_TEST_GRAMMAR_DIR)/.git" ]; then echo "$(MARKDOWN_TEST_GRAMMAR_DIR) は取得済み"; else \
+		git init -q "$(MARKDOWN_TEST_GRAMMAR_DIR)" && \
+		git -C "$(MARKDOWN_TEST_GRAMMAR_DIR)" fetch -q --depth 1 $(MARKDOWN_TEST_GRAMMAR_REPO) $(MARKDOWN_TEST_GRAMMAR_COMMIT) && \
+		git -C "$(MARKDOWN_TEST_GRAMMAR_DIR)" checkout -q FETCH_HEAD || { rm -rf "$(MARKDOWN_TEST_GRAMMAR_DIR)"; exit 1; }; fi
 
 .PHONY: progress
 progress: ## 要件ごとの進捗（docs/progress.md）を生成する

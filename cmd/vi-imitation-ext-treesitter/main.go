@@ -30,7 +30,7 @@
 // （virtualText/set の overlay）で示す（chunk.go。hlchunk.nvim に当たる）。罫線は、罫線を作る goroutine で決めて送る。
 //
 // ほかの言語は、利用者の設定（extensions.settings.treesitter.parsers。settings.go の parserSpec）に並べたパーサを、
-// そのファイルの種類のバッファを初めて開いたときに git で取得し、C コンパイラで共有ライブラリにビルドし、dlopen で読み込む（FR-142。parsers.go）。
+// そのファイルの種類のバッファを初めて開いたときに git で取得し、C コンパイラで共有ライブラリにビルドし、dlopen で読み込む（FR-142。parsers.go と internal/tsparser）。
 // 取得したコミットはロックファイルに記録し、次からは同じコミットとビルドしたものを使う。
 // 同じファイルの種類を同梱の言語と利用者の設定の両方が持てば、利用者の設定のパーサを使う。
 // dlopen を使うので、この実行ファイルは glibc に動的にリンクする（NFR-01。Makefile）。

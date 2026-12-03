@@ -1,0 +1,710 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/ext/server"
+	"github.com/piplupflipper/vi-imitation/internal/tsparser"
+	"github.com/piplupflipper/vi-imitation/internal/ui"
+)
+
+// grammarState は、文法の用意の状態である。
+type grammarState int
+
+const (
+	// grammarIdle は、まだ用意を始めていないことを表す。最初に Markdown のバッファを開いたときに用意を始める。
+	grammarIdle grammarState = iota
+	// grammarPreparing は、用意の goroutine が用意している（取得、ビルド、読み込み）ことを表す。
+	grammarPreparing
+	// grammarReady は、読み込んで使えることを表す。
+	grammarReady
+	// grammarFailed は、用意に失敗したことを表す。コマンド markdown.render.toggle か、拡張機能の次の起動で用意し直す。
+	grammarFailed
+)
+
+// toggleCommand は、描画を切り替えるコマンドの ID である（render-markdown.nvim の :RenderMarkdown toggle）。
+const toggleCommand = "markdown.render.toggle"
+
+// minAPIVersion は、範囲に直に色を付けられ（ext.Decoration.Attr）、仮想テキスト（virtualText/set）を出せる本体の拡張機能 API の版である。
+// これより古い本体には送らない。
+const minAPIVersion = "0.19.0"
+
+// fileType は、描く対象のファイルの種類である（本体が .md のファイルに付ける種類。宣言ファイルの起動の契機と同じ）。
+const fileType = "markdown"
+
+// defaultRows は、窓の知らせがまだ無いバッファについて描く行の数である。
+const defaultRows = 200
+
+// rangeMargin は、描く行の範囲を、窓に見えている行の上と下に広げる行の数の下限である（rangeOf）。
+const rangeMargin = 100
+
+// windowState は、1 つの窓の最後の知らせである。
+type windowState struct {
+	buffer           ext.BufferID
+	mode             ext.Mode
+	diff             bool
+	top, bottom      int
+	rows, cols, left int
+}
+
+// job は、まだ処理していない、1 つのバッファへの指示である。
+// ループ（Server がメッセージを処理する goroutine）が積み、解析の goroutine が取り出す。
+// 取り出す前に同じバッファの指示が続けて届いたら、1 つの job にまとめる。
+type job struct {
+	// reset は、全文から解析し直すための複製である。nil なら、解析の goroutine が持つ文書に edits を適用する。
+	reset *server.Buffer
+	// edits は、reset（nil なら前回の処理）の後に届いた buffer/change の編集を、届いた順に並べたものである。
+	edits []ext.Edit
+	// latest は、最後に届いた全文か差分の後の複製である。edits を適用できなかったときに全文から解析し直すのに使う。
+	latest *server.Buffer
+	// version は、edits をすべて適用した後のバージョン番号である。
+	version ext.Version
+	// view は、描くときの窓の条件である。
+	view view
+	// enabled は、描画が有効か（コマンドで切り替える）である。
+	enabled bool
+	// drop は、文書を捨てることを表す。
+	drop bool
+	// kick は、文法の用意ができたので、文法を待っていたバッファを描かせることだけを表す（view と enabled は前の job のものを使う）。
+	kick bool
+}
+
+// extension は、markdown の描画の拡張機能である。
+//
+// 仕事は 2 つの goroutine に分ける（dev-cycle の skill の 2.2 と、tree-sitter の拡張機能の highlighter と同じ形）。
+//
+//   - フック（buffer/open、buffer/change、buffer/close、window/change、コマンド）は、ext/server のメッセージを処理する goroutine
+//     （ループ）から呼ばれる。ループは、バッファの複製と編集と窓の条件を job に積んで、解析の goroutine を起こすだけにする
+//   - 解析の goroutine（work）は、job を取り出し、編集を構文木に適用し、解析し直して描き、decoration/set と virtualText/set を送る。
+//     解析の間に同じバッファの job が溜まれば、次の 1 回でまとめて処理し、途中の結果は送らない
+//   - 用意の goroutine（prepareLoop）は、文法を取得してビルドし、読み込む（grammar.go）。数秒から数分かかるので、ほかの 2 つと分ける。
+//     用意ができるまでは、解析の goroutine はバッファの最新の複製を覚えておくだけにし、何も描かない（素の Markdown のまま見える）
+type extension struct {
+	srv *server.Server
+	log *log.Logger
+	// setDecorations、setVirtualTexts、notify は、本体へ送る関数である。srv のメソッドを入れる。
+	setDecorations  func(ext.DecorationSetParams) error
+	setVirtualTexts func(ext.VirtualTextSetParams) error
+	notify          func(ext.MessageLevel, string) error
+	report          func(ext.ProgressReportParams) error
+	// getOptions は、本体の設定の値を問い合わせる（option/get）。見出しの # の後ろのタブ文字の幅を数えるのに使う。
+	getOptions func(context.Context, ext.OptionGetParams) (ext.OptionGetResult, error)
+
+	// cfg は、initialize で入れ、その後は変えない。
+	cfg *config
+	// grammarEnv は、文法の置き場所と子プロセスの設定である。newExtension が defaultGrammarEnv で入れ、テストは Serve の前に向け直す。
+	grammarEnv tsparser.Env
+	// grammarSourceOverride は、テストが設定の代わりに使わせる文法の取得元である。nil なら設定の値を使う。
+	grammarSourceOverride *grammarSource
+	// prepareHook は、テストが用意の goroutine の始まりを止めるのに使う。nil なら何もしない。
+	prepareHook func()
+	// processHook は、テストが解析の goroutine の 1 件の処理の始まりを止めるのに使う。nil なら何もしない。
+	processHook func()
+
+	// 以下はループだけが触る。
+	// problems は、設定の誤りである。最初の buffer/open で知らせる。
+	problems []string
+	// supported は、本体が minAPIVersion 以降かである。warnedOld は、古い本体を知らせたかである。
+	supported, warnedOld bool
+	// enabled は、描画が有効か（設定の enabled で始まり、コマンドで切り替える）である。
+	enabled bool
+	// buffers は、描く対象のバッファと、そのバッファについて最後に積んだ窓の条件である。
+	buffers map[ext.BufferID]view
+	// windows は、窓ごとの最後の知らせである。
+	windows map[ext.WindowID]windowState
+
+	mu sync.Mutex
+	// pending は、まだ取り出されていない job である。mu で守る。
+	pending map[ext.BufferID]*job
+	// busy は、解析の goroutine が job を処理している間 true である。mu で守る。
+	busy bool
+	wake chan struct{}
+	stop chan struct{}
+	done chan struct{}
+	// gstate と langs は、文法の用意の状態と、読み込んだ文法である。mu で守る。langs は gstate が grammarReady のときだけ使える。
+	gstate grammarState
+	langs  grammars
+	// waitingIDs は、文法の用意を待っているバッファである。用意ができたら、kick の job を積む。mu で守る。
+	waitingIDs map[ext.BufferID]bool
+	// prepCtx は、用意の goroutine の取得とビルドを、拡張機能の終わりに取り消す。prepDone は、動いている用意の goroutine の終わりである。
+	prepCtx    context.Context
+	prepCancel context.CancelFunc
+	prepDone   chan struct{}
+
+	// 以下は解析の goroutine だけが触る。
+	docs map[ext.BufferID]*docState
+	rend *renderer
+	// waiting は、文法の用意を待っているバッファの最新の複製である。
+	waiting map[ext.BufferID]*server.Buffer
+	// views は、バッファごとの、最後に受け取った窓の条件と描画の有効である（kick の job に使う）。
+	views map[ext.BufferID]jobView
+}
+
+// jobView は、job の窓の条件と描画の有効の組である。
+type jobView struct {
+	view    view
+	enabled bool
+}
+
+// docState は、解析の goroutine が持つ、1 つのバッファの文書と、送った結果の状態である。
+type docState struct {
+	doc *document
+	// version は、doc のもとのバッファのバージョン番号である。
+	version ext.Version
+	// shown は、最後に送った一覧が空でないかである。描かない間に空の一覧を続けて送らないために使う。
+	shown bool
+	// warned は、大きすぎるので描かないことを知らせたかである。
+	warned bool
+	// tab は、バッファのタブ文字の幅（本体の tab.width）である。文書を作るときに 1 回だけ問い合わせる（tabWidth）。
+	tab int
+}
+
+// newExtension は、フックを登録した拡張機能を作り、解析の goroutine を動かし始める。終わったら close を呼ぶ。
+func newExtension() *extension {
+	x := &extension{
+		srv:     server.New(),
+		log:     log.New(os.Stderr, "vi-imitation-ext-markdown: ", log.LstdFlags),
+		cfg:     defaultConfig(),
+		enabled: true,
+		buffers: map[ext.BufferID]view{},
+		windows: map[ext.WindowID]windowState{},
+		pending: map[ext.BufferID]*job{},
+		wake:    make(chan struct{}, 1),
+		stop:    make(chan struct{}),
+		done:    make(chan struct{}),
+		docs:    map[ext.BufferID]*docState{},
+		waiting: map[ext.BufferID]*server.Buffer{},
+		views:   map[ext.BufferID]jobView{},
+
+		waitingIDs: map[ext.BufferID]bool{},
+		grammarEnv: defaultGrammarEnv(),
+	}
+	x.prepCtx, x.prepCancel = context.WithCancel(context.Background())
+	x.srv.ErrorLog = x.log
+	x.setDecorations = x.srv.SetDecorations
+	x.setVirtualTexts = x.srv.SetVirtualTexts
+	x.notify = x.srv.ShowMessage
+	x.report = x.srv.ReportProgress
+	x.getOptions = x.srv.GetOptions
+	x.rend = &renderer{cfg: x.cfg}
+	x.srv.OnInitialize(func(_ context.Context, e *server.InitializeEvent) error {
+		x.cfg, x.problems = parseSettings(e.Settings)
+		x.rend.cfg = x.cfg
+		x.enabled = x.cfg.enabled
+		x.supported = !ext.VersionLess(e.APIVersion, minAPIVersion)
+		return nil
+	})
+	x.srv.OnBufferOpen(func(_ context.Context, e *server.BufferOpenEvent) { x.open(e.Buffer) })
+	x.srv.OnBufferChange(func(_ context.Context, e *server.BufferChangeEvent) { x.change(e) })
+	x.srv.OnBufferClose(func(_ context.Context, e *server.BufferCloseEvent) { x.closeBuffer(e.Buffer) })
+	x.srv.OnWindowChange(func(_ context.Context, e *server.WindowChangeEvent) { x.windowChanged(e.Params) })
+	x.srv.Command(toggleCommand, func(context.Context, *server.Buffer, *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
+		x.toggle()
+		return ext.CommandExecuteResult{OK: true}, nil
+	})
+	go x.work()
+	return x
+}
+
+// close は、用意の goroutine の取得とビルドを取り消し、解析の goroutine を止めて終わりを待ち、構文木とパーサーの C のメモリを解放する。
+// Serve が戻った後に呼ぶ。
+func (x *extension) close() {
+	x.prepCancel()
+	x.mu.Lock()
+	prepDone := x.prepDone
+	x.mu.Unlock()
+	if prepDone != nil {
+		<-prepDone
+	}
+	close(x.stop)
+	<-x.done
+	for _, s := range x.docs {
+		s.doc.close()
+	}
+	clear(x.docs)
+	if x.rend.inl != nil {
+		x.rend.inl.close()
+	}
+}
+
+// startPrepare は、文法の用意をまだ始めていなければ（retry が true なら、前に失敗したときも）、用意の goroutine を動かし始め、true を返す。
+// ループの上で呼ぶ。開くたびには失敗した用意をし直さない（取得できない環境で、開くたびに待たせて知らせないため）。
+//
+// req: FR-357
+func (x *extension) startPrepare(retry bool) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.gstate != grammarIdle && (!retry || x.gstate != grammarFailed) {
+		return false
+	}
+	x.gstate = grammarPreparing
+	done := make(chan struct{})
+	x.prepDone = done
+	src := x.cfg.grammar
+	if x.grammarSourceOverride != nil {
+		src = *x.grammarSourceOverride
+	}
+	go x.prepareLoop(done, src)
+	return true
+}
+
+// prepareLoop は、用意の goroutine の本体である。文法を用意し、結果を記録して、文法を待っていたバッファを描かせる。
+// 失敗したら、理由を 1 回だけ知らせる。バッファは素の Markdown のまま見える。
+//
+// req: FR-357
+func (x *extension) prepareLoop(done chan struct{}, src grammarSource) {
+	defer close(done)
+	if x.prepareHook != nil {
+		x.prepareHook()
+	}
+	g, err := prepareGrammars(x.prepCtx, x.grammarEnv, src, func(p ext.ProgressReportParams) {
+		if err := x.report(p); err != nil {
+			x.log.Printf("progress/report: %v", err)
+		}
+	})
+	if x.prepCtx.Err() != nil {
+		return
+	}
+	if err != nil {
+		// 知らせてから失敗を記録する（テストは、用意の終わりを待てば知らせも届いているとみなす。idle）。
+		x.log.Printf("grammar: %v", err)
+		msg := fmt.Sprintf("markdown: 文法を用意できないので装飾しない（:%s で用意し直す）: %s", toggleCommand, firstLine(err.Error()))
+		if nerr := x.notify(ext.MessageError, msg); nerr != nil {
+			x.log.Printf("message/show: %v", nerr)
+		}
+		x.mu.Lock()
+		x.gstate = grammarFailed
+		x.mu.Unlock()
+		return
+	}
+	x.mu.Lock()
+	x.gstate, x.langs = grammarReady, g
+	for id := range x.waitingIDs {
+		if _, ok := x.pending[id]; !ok {
+			x.pending[id] = &job{kick: true}
+		}
+	}
+	clear(x.waitingIDs)
+	x.mu.Unlock()
+	x.signal()
+}
+
+// firstLine は、s の最初の行を返す。メッセージの行は 1 行なので、C コンパイラの出力などの続きはログにだけ書く。
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return strings.TrimRight(s[:i], ":") + "（続きはログ）"
+	}
+	return s
+}
+
+// grammarsReady は、文法を使えるなら、それを返す。
+func (x *extension) grammarsReady() (grammars, bool) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.langs, x.gstate == grammarReady
+}
+
+// open は、buffer/open で受け取った全文を、解析の goroutine で全文から解析させる。ループの上で呼ぶ。
+// 描く対象でない種類のファイルは解析しない。送り直された全文（buffer/resync の応答）で種類が対象でなくなったら、文書を捨てて描いたものを消させる。
+//
+// req: FR-357
+func (x *extension) open(b *server.Buffer) {
+	x.reportProblems()
+	id := b.ID()
+	_, was := x.buffers[id]
+	if b.FileType() != fileType || !x.supported {
+		if was {
+			delete(x.buffers, id)
+			x.put(id, &job{drop: true, version: b.Version()})
+		}
+		return
+	}
+	x.startPrepare(false)
+	v := x.viewOf(id, was)
+	x.buffers[id] = v
+	x.put(id, &job{reset: b.Clone(), latest: nil, version: b.Version(), view: v, enabled: x.enabled})
+}
+
+// change は、buffer/change の編集を、まだ取り出されていない同じバッファの job に足す。ループの上で呼ぶ。
+//
+// req: FR-358
+func (x *extension) change(e *server.BufferChangeEvent) {
+	id := e.Buffer.ID()
+	v, ok := x.buffers[id]
+	if !ok {
+		return
+	}
+	latest := e.Buffer.Clone()
+	x.mu.Lock()
+	j, ok := x.pending[id]
+	if !ok {
+		j = &job{}
+		x.pending[id] = j
+	}
+	j.edits = append(j.edits, e.Edits...)
+	j.latest = latest
+	j.version = e.ToVersion
+	j.view = v
+	j.enabled, j.kick = x.enabled, false
+	x.mu.Unlock()
+	x.signal()
+}
+
+// closeBuffer は、buffer/close を受け取ったバッファの文書を捨てさせる。ループの上で呼ぶ。
+func (x *extension) closeBuffer(id ext.BufferID) {
+	if _, ok := x.buffers[id]; !ok {
+		return
+	}
+	delete(x.buffers, id)
+	x.put(id, &job{drop: true})
+}
+
+// windowChanged は、窓の知らせを覚え、描く対象のバッファの窓の条件が変わったら、描き直させる。ループの上で呼ぶ。
+// カーソルが動いただけの知らせ（ほとんどの知らせ）では、条件は変わらないので何もしない。
+//
+// req: FR-361, FR-366
+func (x *extension) windowChanged(p ext.WindowChangeParams) {
+	old, had := x.windows[p.Window]
+	if p.Closed {
+		delete(x.windows, p.Window)
+	} else {
+		x.windows[p.Window] = windowState{
+			buffer: p.Buffer, mode: p.Mode, diff: p.Diff, top: p.Top, bottom: p.Bottom,
+			rows: p.Rows, cols: p.Columns, left: p.Left,
+		}
+	}
+	if had && (p.Closed || old.buffer != p.Buffer) {
+		x.refresh(old.buffer)
+	}
+	if !p.Closed {
+		x.refresh(p.Buffer)
+	}
+}
+
+// refresh は、バッファ id の窓の条件を作り直し、前に積んだものと違えば、描き直させる。
+func (x *extension) refresh(id ext.BufferID) {
+	prev, ok := x.buffers[id]
+	if !ok {
+		return
+	}
+	v := x.viewOf(id, true)
+	if v == prev {
+		return
+	}
+	x.buffers[id] = v
+	x.update(id, v)
+}
+
+// update は、バッファ id の job の窓の条件と描画の有効を新しくする。編集は無ければ足さない。
+func (x *extension) update(id ext.BufferID, v view) {
+	x.mu.Lock()
+	j, ok := x.pending[id]
+	if !ok {
+		j = &job{}
+		x.pending[id] = j
+	}
+	j.view = v
+	j.enabled, j.kick = x.enabled, false
+	x.mu.Unlock()
+	x.signal()
+}
+
+// toggle は、描画の有効を切り替え、すべての対象のバッファを描き直させるか、描いたものを消させる。ループの上で呼ぶ。
+//
+// req: FR-362
+func (x *extension) toggle() {
+	// 文法の用意に失敗していれば、切り替えずに用意し直す（描けるようになれば描く）。
+	if x.startPrepare(true) {
+		x.enabled = true
+		return
+	}
+	x.enabled = !x.enabled
+	for id, v := range x.buffers {
+		x.update(id, v)
+	}
+}
+
+// viewOf は、バッファ id を出している窓の知らせから、描くときの条件を作る。
+//
+// 装飾の一覧は拡張機能とバッファの組ごとに 1 つなので、同じバッファを複数の窓（client）が出していれば、窓ごとには描き分けられない。
+// 次のようにまとめる。
+//
+//   - どれかの窓がインサートモードなら、描かない（素の Markdown を打っている窓で、装飾が本文に重ならないようにする）
+//   - どれかの窓が見比べの片側なら、コードブロックの背景を塗らない
+//   - テーブルが収まるかは、最も狭い窓の列数で決め、行末から右を塗る幅は、最も広い窓（横のスクロールの位置を足したもの）に合わせる
+//   - 描く行の範囲は、窓に見えている行の範囲をすべて含むものにする（rangeOf）
+//
+// 窓に出ていないバッファ（ほかのタブにあるもの）は、前に積んだ条件（keep が true のとき）の範囲を保ち、インサートモードでないとする。
+//
+// req: FR-361, FR-366
+func (x *extension) viewOf(id ext.BufferID, keep bool) view {
+	var v view
+	shown := false
+	// [seeLo, seeHi) は窓に見えている行の範囲、[lo, hi) はそれを上と下に広げた範囲である。
+	var seeLo, seeHi, lo, hi, margin int
+	for _, w := range x.windows {
+		if w.buffer != id {
+			continue
+		}
+		if w.mode == ext.ModeInsert {
+			v.insert = true
+		}
+		v.diff = v.diff || w.diff
+		if w.cols > 0 && (v.minColumns == 0 || w.cols < v.minColumns) {
+			v.minColumns = w.cols
+		}
+		v.fill = max(v.fill, w.cols+w.left)
+		m := max(rangeMargin, 2*w.rows)
+		a, b := w.top, max(w.bottom, w.top+w.rows)
+		if !shown {
+			seeLo, seeHi, lo, hi, margin = a, b, max(a-m, 0), b+m, m
+		} else {
+			seeLo, seeHi, lo, hi, margin = min(seeLo, a), max(seeHi, b), min(lo, max(a-m, 0)), max(hi, b+m), min(margin, m)
+		}
+		shown = true
+	}
+	if v.fill == 0 {
+		v.fill = defaultFill
+	}
+	prev, had := x.buffers[id]
+	switch {
+	case shown && had && keep && prev.from <= max(seeLo-margin/2, 0) && prev.to >= seeHi+margin/2:
+		// 見えている行の上と下に余裕を残して前に描いた範囲に収まっていれば、範囲を変えない（スクロールのたびに描き直さない）。
+		v.from, v.to = prev.from, prev.to
+	case shown:
+		v.from, v.to = lo, hi
+	case had && keep:
+		v.from, v.to = prev.from, prev.to
+	default:
+		v.from, v.to = 0, defaultRows
+	}
+	return v
+}
+
+// reportProblems は、設定の誤りと古い本体を、最初の 1 回だけメッセージの行に出す。ループの上で呼ぶ。
+func (x *extension) reportProblems() {
+	if !x.supported && !x.warnedOld {
+		x.warnedOld = true
+		x.problems = append(x.problems, fmt.Sprintf("本体の拡張機能 API が %s より古いので描かない", minAPIVersion))
+	}
+	if len(x.problems) == 0 {
+		return
+	}
+	for _, p := range x.problems {
+		x.log.Printf("settings: %s", p)
+	}
+	text := "markdown: " + x.problems[0]
+	if n := len(x.problems) - 1; n > 0 {
+		text += fmt.Sprintf("（ほか %d 件）", n)
+	}
+	x.problems = nil
+	if err := x.notify(ext.MessageWarning, text); err != nil {
+		x.log.Printf("message/show: %v", err)
+	}
+}
+
+// put は、バッファの job を j で置き換える。まだ取り出されていない前の job は、j が全文から解析し直すか捨てるので要らない。
+func (x *extension) put(id ext.BufferID, j *job) {
+	x.mu.Lock()
+	x.pending[id] = j
+	x.mu.Unlock()
+	x.signal()
+}
+
+func (x *extension) signal() {
+	select {
+	case x.wake <- struct{}{}:
+	default:
+	}
+}
+
+// idle は、まだ取り出されていない job が無く、解析の goroutine が処理していないかを返す。テストが待つのに使う。
+func (x *extension) idle() bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return len(x.pending) == 0 && !x.busy && x.gstate != grammarPreparing
+}
+
+// work は、解析の goroutine の本体である。stop が閉じるまで、積まれた job を取り出して処理する。
+func (x *extension) work() {
+	defer close(x.done)
+	for {
+		select {
+		case <-x.stop:
+			return
+		case <-x.wake:
+		}
+		x.mu.Lock()
+		jobs := x.pending
+		x.pending = map[ext.BufferID]*job{}
+		x.busy = true
+		x.mu.Unlock()
+		for id, j := range jobs {
+			x.process(id, j)
+		}
+		x.mu.Lock()
+		x.busy = false
+		x.mu.Unlock()
+	}
+}
+
+// process は、1 つのバッファの job を処理し、描いた結果を送る。
+// 処理の間に同じバッファの次の job が積まれていれば、この結果は古いので送らない。
+//
+// req: FR-358, FR-361
+func (x *extension) process(id ext.BufferID, j *job) {
+	if x.processHook != nil {
+		x.processHook()
+	}
+	s, ok := x.docs[id]
+	if j.drop {
+		delete(x.waiting, id)
+		delete(x.views, id)
+		x.mu.Lock()
+		delete(x.waitingIDs, id)
+		x.mu.Unlock()
+		if ok {
+			s.doc.close()
+			delete(x.docs, id)
+			// 閉じたバッファ（version が 0）には送らない。種類が対象でなくなったバッファは、描いたものを消させる。
+			if s.shown && j.version != 0 {
+				x.publish(id, j.version, output{decs: []ext.Decoration{}, virts: []ext.VirtualText{}})
+			}
+		}
+		return
+	}
+	if !j.kick {
+		x.views[id] = jobView{view: j.view, enabled: j.enabled}
+	}
+	jv := x.views[id]
+	langs, ready := x.grammarsReady()
+	if !ready {
+		// 文法を待つ間は描かない。最新の複製だけを覚え、用意ができたら（kick の job で）そこから解析する。
+		// 全文の後に届いた編集をまとめた job では、latest が全文に編集を適用した後の複製である。
+		switch {
+		case j.latest != nil:
+			x.waiting[id] = j.latest
+		case j.reset != nil:
+			x.waiting[id] = j.reset
+		}
+		x.mu.Lock()
+		if x.gstate == grammarReady {
+			// 確かめた後に用意ができた。kick の job を積み直す。
+			if _, queued := x.pending[id]; !queued {
+				x.pending[id] = &job{kick: true}
+			}
+			x.mu.Unlock()
+			x.signal()
+			return
+		}
+		x.waitingIDs[id] = true
+		x.mu.Unlock()
+		return
+	}
+	if x.rend.inl == nil {
+		x.rend.inl = newInlineParser(newParser(langs.inline))
+	}
+	if w, wok := x.waiting[id]; wok && !ok && j.reset == nil {
+		s = &docState{doc: newDocument(newParser(langs.block), w.Text()), version: w.Version(), tab: x.tabWidth(id)}
+		x.docs[id] = s
+		ok = true
+	}
+	delete(x.waiting, id)
+	switch {
+	case j.reset != nil:
+		if ok {
+			s.doc.reset(j.reset.Text())
+		} else {
+			s = &docState{doc: newDocument(newParser(langs.block), j.reset.Text()), tab: x.tabWidth(id)}
+			x.docs[id] = s
+		}
+	case !ok:
+		// 全文を受け取る前の差分は無い（open が先に job を積む）。念のため捨てる。
+		return
+	}
+	if len(j.edits) > 0 {
+		if err := s.doc.applyEdits(j.edits); err != nil {
+			x.log.Printf("buffer %d: %v; reparsing the whole text", id, err)
+			s.doc.reset(j.latest.Text())
+		}
+	}
+	if j.reset != nil || len(j.edits) > 0 {
+		s.version = j.version
+	}
+	if !jv.enabled || jv.view.insert {
+		if s.shown {
+			s.shown = false
+			x.publish(id, s.version, output{decs: []ext.Decoration{}, virts: []ext.VirtualText{}})
+		}
+		return
+	}
+	if reason := s.doc.tooLarge(x.rend.cfg.maxBytes, x.rend.cfg.maxLineBytes); reason != "" {
+		// 大きすぎるバッファは解析し直さず、描かない（素のまま見せる）。バッファごとに 1 回だけ知らせる。
+		if s.shown {
+			s.shown = false
+			x.publish(id, s.version, output{decs: []ext.Decoration{}, virts: []ext.VirtualText{}})
+		}
+		if !s.warned {
+			s.warned = true
+			if err := x.notify(ext.MessageWarning, "markdown: "+reason+"ので、このバッファは装飾しない"); err != nil {
+				x.log.Printf("message/show: %v", err)
+			}
+		}
+		return
+	}
+	s.doc.parse()
+	x.rend.tab = s.tab
+	out := x.rend.render(s.doc, jv.view)
+	if x.superseded(id) {
+		return
+	}
+	s.shown = len(out.decs) > 0 || len(out.virts) > 0
+	x.publish(id, s.version, out)
+}
+
+// optionTimeout は、タブ文字の幅の問い合わせ（option/get）を待つ上限である（仮）。
+const optionTimeout = time.Second
+
+// tabWidth は、バッファ id のタブ文字の幅を本体に問い合わせる。解析の goroutine で、文書を作るときに呼ぶ。
+// 問い合わせられなければ、本体の既定（ui.DefaultTabStop）を使う。
+func (x *extension) tabWidth(id ext.BufferID) int {
+	ctx, cancel := context.WithTimeout(context.Background(), optionTimeout)
+	defer cancel()
+	res, err := x.getOptions(ctx, ext.OptionGetParams{Buffer: id, Names: []string{"tab.width"}})
+	if err != nil {
+		x.log.Printf("buffer %d: option/get: %v; using tab.width %d", id, err, ui.DefaultTabStop)
+		return ui.DefaultTabStop
+	}
+	var tab int
+	if json.Unmarshal(res.Values["tab.width"], &tab) != nil || tab <= 0 {
+		return ui.DefaultTabStop
+	}
+	return tab
+}
+
+// superseded は、バッファの次の job が積まれているかどうかを返す。
+func (x *extension) superseded(id ext.BufferID) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	_, ok := x.pending[id]
+	return ok
+}
+
+// publish は、decoration/set と virtualText/set を送る。送れなければログに書く。
+// 仮想テキストの一覧が本体の受信の上限を超えるときは、仮想テキストを消す（server.ErrMessageTooLarge）。
+func (x *extension) publish(id ext.BufferID, version ext.Version, out output) {
+	if err := x.setDecorations(ext.DecorationSetParams{Buffer: id, Version: version, Decorations: out.decs}); err != nil {
+		x.log.Printf("buffer %d: decoration/set: %v", id, err)
+	}
+	if err := x.setVirtualTexts(ext.VirtualTextSetParams{Buffer: id, Version: version, VirtualTexts: out.virts}); err != nil {
+		x.log.Printf("buffer %d: virtualText/set: %v", id, err)
+	}
+}

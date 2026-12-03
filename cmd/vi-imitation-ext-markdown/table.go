@@ -1,0 +1,255 @@
+package main
+
+import (
+	"strings"
+
+	sitter "github.com/tree-sitter/go-tree-sitter"
+
+	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/internal/ui"
+)
+
+// テーブルの罫線の文字（render-markdown.nvim の pipe_table.border の既定）。
+const (
+	tableTopLeft, tableTopMid, tableTopRight = "┌", "┬", "┐"
+	tableMidLeft, tableMidMid, tableMidRight = "├", "┼", "┤"
+	tableBotLeft, tableBotMid, tableBotRight = "└", "┴", "┘"
+	tableVertical, tableHorizontal           = "│", "─"
+	// tableAlign は、区切りの行のセルの寄せ方の印である（pipe_table.alignment_indicator の既定）。
+	tableAlign = "━"
+)
+
+// align は、テーブルの列の寄せ方である。
+type align int
+
+const (
+	alignNone align = iota
+	alignLeft
+	alignRight
+	alignCenter
+)
+
+// tableRow は、テーブルの 1 行である。
+type tableRow struct {
+	row int
+	// pipes は、行の | のバイト位置（行の頭から）である。セル c は pipes[c]+1 から pipes[c+1] の前までである。
+	pipes []int
+	// widths は、セルの表示幅である。
+	widths []int
+	// head は見出しの行、delim は区切りの行であることを表す。
+	head, delim bool
+}
+
+// table は、テーブルを描く（render-markdown.nvim の pipe_table.cell の既定の padded）。
+//
+//   - 各行の | に縦の罫線を重ね、区切りの行の - を横の罫線にし、寄せ方の : の位置に印を置く
+//   - セルの幅を列ごとの最大にそろえる。足りない幅は、セルの寄せ方に合わせて、セルの前か後ろ（中央寄せなら両方）に inline の仮想テキストの空白を差し込む。
+//     本体に文字を隠す仕組みが無いので、広いセルを狭めることはできず、列の幅は、セルの表示幅（前後の空白を含む）の最大になる
+//   - テーブルの前と後ろの行が空行なら、そこに上と下の罫線を重ねる（pipe_table.border_virtual の既定の false と同じ。空行でなければ描かない。
+//     本体に本文に無い行を差し込む仕組みが無いので、nvim のように仮想の行には描かない）
+//
+// 次のテーブルは描かず、素のまま見せる。
+//
+//   - 描いた幅が、バッファを出している窓の本文の列数（の最小）を超えるもの（幅に収まらないテーブルの見せ方は #525 で決める）
+//   - 行の頭か終わりに | の無い行や、セルの数が見出しの行と違う行のあるもの。ただし、表の後ろに空行を挟まずに続く、| で始まらない行は、
+//     表に含めずに本文のまま見せ、その前までの行を描く（render-markdown.nvim と同じ）
+//
+// req: FR-363
+func (r *renderer) table(n *sitter.Node) {
+	if !r.cfg.table {
+		return
+	}
+	rows, aligns, ok := r.tableRows(n)
+	if !ok {
+		return
+	}
+	cols := len(aligns)
+	widths := make([]int, cols)
+	for _, tr := range rows {
+		for c, w := range tr.widths {
+			widths[c] = max(widths[c], w)
+		}
+	}
+	first := rows[0]
+	indent := ui.StringWidth(string(r.d.line(first.row)[:first.pipes[0]]), ui.DefaultTabStop)
+	total := indent + cols + 1
+	for _, w := range widths {
+		total += w
+	}
+	if r.v.minColumns > 0 && total > r.v.minColumns {
+		return
+	}
+	head, body := r.cfg.colors[colorTableHead], r.cfg.colors[colorTableRow]
+	for _, tr := range rows {
+		a := body
+		if tr.head || tr.delim {
+			a = head
+		}
+		if tr.head && len(tr.pipes) > 1 {
+			r.deco(sitter.Point{Row: uint(tr.row), Column: uint(tr.pipes[0] + 1)}, sitter.Point{Row: uint(tr.row), Column: uint(tr.pipes[len(tr.pipes)-1])}, colorTableHead)
+		}
+		// 同じ位置の inline と overlay は一覧の順に描かれ、先の overlay は inline の文字に重なる（ext.VirtualTextSetParams の doc）。
+		// | の位置に差し込む空白の後ろの | に罫線を重ねるために、inline の空白を先に並べ、overlay を後に並べる。
+		for c := range cols {
+			start, end := tr.pipes[c]+1, tr.pipes[c+1]
+			w, want := tr.widths[c], widths[c]
+			if tr.delim {
+				r.virtual(tr.row, end, ext.VirtualTextInline, cut(delimiterCell(want, aligns[c]), w, want), a)
+				continue
+			}
+			pad := want - w
+			left := 0
+			switch aligns[c] {
+			case alignRight:
+				left = pad
+			case alignCenter:
+				left = pad / 2
+			case alignNone, alignLeft:
+			}
+			r.virtual(tr.row, start, ext.VirtualTextInline, strings.Repeat(" ", left), nil)
+			r.virtual(tr.row, end, ext.VirtualTextInline, strings.Repeat(" ", pad-left), nil)
+		}
+		for i, p := range tr.pipes {
+			ch := tableVertical
+			if tr.delim {
+				ch = pick(i, len(tr.pipes), tableMidLeft, tableMidMid, tableMidRight)
+			}
+			r.overlay(tr.row, p, ch, a)
+			if tr.delim && i+1 < len(tr.pipes) {
+				r.overlay(tr.row, p+1, cut(delimiterCell(widths[i], aligns[i]), 0, tr.widths[i]), a)
+			}
+		}
+	}
+	prefix := strings.Repeat(" ", indent)
+	// 空行 1 つを挟んで 2 つのテーブルが並ぶと、その空行が前のテーブルの下と後のテーブルの上の罫線の両方の場所になる。
+	// 本体に行を差し込む仕組みが無いので両方は描けない。前のテーブルの下の罫線を残す（文書の順に訪ねるので、前のテーブルが先に印を付ける）。
+	if above := first.row - 1; above >= 0 && r.blank(above) && !r.borders[above] {
+		r.borders[above] = true
+		r.overlay(above, 0, prefix+border(widths, tableTopLeft, tableTopMid, tableTopRight), head)
+	}
+	if below := rows[len(rows)-1].row + 1; below < r.d.lineCount() && r.blank(below) {
+		r.borders[below] = true
+		r.overlay(below, 0, prefix+border(widths, tableBotLeft, tableBotMid, tableBotRight), body)
+	}
+}
+
+// tableRows は、テーブルのノード n の行を読み、行と列ごとの寄せ方を返す。描けない形（table の doc）なら ok が false である。
+func (r *renderer) tableRows(n *sitter.Node) (rows []tableRow, aligns []align, ok bool) {
+	for i := range n.ChildCount() {
+		c := n.Child(i)
+		tr := tableRow{row: int(c.StartPosition().Row)}
+		switch c.Kind() {
+		case "pipe_table_header":
+			tr.head = true
+		case "pipe_table_delimiter_row":
+			tr.delim = true
+		case "pipe_table_row":
+		default:
+			continue
+		}
+		k := c.ChildCount()
+		// 表の後ろに空行を挟まずに続く本文の行は、文法では表の行（| の無い pipe_table_row）になる。
+		// render-markdown.nvim と同じく、その行から後ろを表に含めず、本文のまま見せる。
+		if !tr.head && !tr.delim && k > 0 && c.Child(0).Kind() != "|" {
+			break
+		}
+		if c.EndPosition().Row != c.StartPosition().Row || k < 2 {
+			return nil, nil, false
+		}
+		if c.Child(0).Kind() != "|" || c.Child(k-1).Kind() != "|" {
+			return nil, nil, false
+		}
+		line := r.d.line(tr.row)
+		for j := range k {
+			if g := c.Child(j); g.Kind() == "|" {
+				tr.pipes = append(tr.pipes, int(g.StartPosition().Column))
+			}
+		}
+		for j := 0; j+1 < len(tr.pipes); j++ {
+			cell := line[tr.pipes[j]+1 : tr.pipes[j+1]]
+			tr.widths = append(tr.widths, ui.StringWidth(string(cell), ui.DefaultTabStop))
+			if tr.delim {
+				aligns = append(aligns, alignOf(strings.TrimSpace(string(cell))))
+			}
+		}
+		rows = append(rows, tr)
+	}
+	if len(rows) < 2 || !rows[0].head || !rows[1].delim || len(aligns) == 0 {
+		return nil, nil, false
+	}
+	for _, tr := range rows {
+		if len(tr.widths) != len(aligns) {
+			return nil, nil, false
+		}
+	}
+	return rows, aligns, true
+}
+
+// alignOf は、区切りの行のセルの文字列（前後の空白を除いたもの）から寄せ方を返す。
+func alignOf(cell string) align {
+	left, right := strings.HasPrefix(cell, ":"), strings.HasSuffix(cell, ":") && len(cell) > 1
+	switch {
+	case left && right:
+		return alignCenter
+	case left:
+		return alignLeft
+	case right:
+		return alignRight
+	}
+	return alignNone
+}
+
+// delimiterCell は、区切りの行の幅 width のセルの罫線を返す。寄せ方の側の端に印を置く。
+func delimiterCell(width int, a align) string {
+	cells := make([]string, width)
+	for i := range cells {
+		cells[i] = tableHorizontal
+	}
+	if width > 0 && (a == alignLeft || a == alignCenter) {
+		cells[0] = tableAlign
+	}
+	if width > 0 && (a == alignRight || a == alignCenter) {
+		cells[width-1] = tableAlign
+	}
+	return strings.Join(cells, "")
+}
+
+// cut は、表示幅 1 の文字だけから成る s の、from 文字目から to 文字目の前までを返す。
+func cut(s string, from, to int) string {
+	rs := []rune(s)
+	from, to = min(max(from, 0), len(rs)), min(max(to, 0), len(rs))
+	if from >= to {
+		return ""
+	}
+	return string(rs[from:to])
+}
+
+// border は、列の幅 widths の上か下の罫線を返す。
+func border(widths []int, left, mid, right string) string {
+	var b strings.Builder
+	b.WriteString(left)
+	for i, w := range widths {
+		if i > 0 {
+			b.WriteString(mid)
+		}
+		b.WriteString(strings.Repeat(tableHorizontal, w))
+	}
+	b.WriteString(right)
+	return b.String()
+}
+
+// pick は、n 個の並びの i 番目に、最初なら first、最後なら last、間なら mid を返す。
+func pick(i, n int, first, mid, last string) string {
+	switch i {
+	case 0:
+		return first
+	case n - 1:
+		return last
+	}
+	return mid
+}
+
+// blank は、row 行目が空行（空白だけの行を含む）かを返す。
+func (r *renderer) blank(row int) bool {
+	return strings.TrimSpace(string(r.d.line(row))) == ""
+}

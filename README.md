@@ -17,10 +17,11 @@ Vim のキーバインドを持つ、ターミナル用のモーダルエディ�
 - Go（バージョンは [go.mod](go.mod) を参照）
 - make
 - C コンパイラ（gcc など）。tree-sitter の拡張機能（`cmd/vi-imitation-ext-treesitter/`）が cgo で文法をコンパイルするので、`make check`、`make test`、`make build` に要る。本体は cgo を使わない。`make build` は tree-sitter の拡張機能をビルドしたマシンの glibc に動的にリンクする（NFR-01）
-- git。tree-sitter の拡張機能のテストが、手元に作った git のリポジトリからパーサを取得してビルドする（FR-142）
+- git。tree-sitter と markdown の描画の拡張機能のテストが、手元に作った git のリポジトリからパーサを取得してビルドする（FR-142）
+- markdown の描画の拡張機能の描画のテストを手元で流すときは、`make markdown-grammar` を 1 回打つ（下の表）
 
 配布物の利用者には、C コンパイラも Go も要らない。
-設定に並べた tree-sitter のパーサを使うときだけ、git と C コンパイラが要る（[使い方](docs/usage.md)）。
+設定に並べた tree-sitter のパーサを使うときと、初めて Markdown を装飾するとき（文法を取得してビルドする）だけ、git と C コンパイラが要る（[使い方](docs/usage.md)）。
 
 リンターなどの開発ツールは、`make` が `go run` でバージョンを固定して実行するので、インストールは不要である。
 初回の実行時だけ、ツールのビルドに数分かかる。
@@ -83,6 +84,7 @@ make check   # 整形の検査、型チェック、リント、テストをま�
 | `make docs` | 本体に埋め込む文書（`docs/agent/*.md`）の一覧の部分を、コードの表（設定、操作、Ex コマンド、拡張機能 API）から生成する。表を変えたら打つ |
 | `make docs-check` | `docs/agent/*.md` の一覧がコードの表とずれていれば失敗する |
 | `make test` | テストを実行する（データ競合の検出つき） |
+| `make markdown-grammar` | markdown の描画の拡張機能のテストが使う tree-sitter-markdown を `~/.cache/vi-imitation-dev/tree-sitter-markdown` に取得する（ネットワークを使う。1 回だけ打つ）。取得してあれば、`make check` と `make test` がその文法の要るテストも流す。取得していなければ、それらのテストは飛ぶ（`make check` 自体はネットワークを使わない） |
 | `make vuln` | 依存ライブラリの既知の脆弱性を調べる |
 | `make build` | 実行ファイルを `bin/` に作る |
 | `make build-check` | `make build` の後に、本体の `CGO_ENABLED=0` と全ての実行ファイルの静的リンクを検査する。本体の大きさはログに出すだけで、判定しない |
