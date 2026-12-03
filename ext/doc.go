@@ -144,4 +144,6 @@ package ext
 // 0.30.0 で、decoration/set の範囲に、拡張機能の範囲の色どうしを重ねる順 Priority（Decoration。styles の項目の priority）を足した（#398。FR-352）。
 // 0.19.0 から 0.29.0 までの本体は priority を読まずに捨て、前と同じく拡張機能の ID の順に重ねる。送る形は変わらないので、
 // 版を比べずに送ってよい。
-const APIVersion = "0.30.0"
+// 0.31.0 で、バッファの範囲を隠す conceal/set（ConcealSetParams。conceal.go）を足した（#523。FR-367〜FR-373）。
+// 古い本体は conceal/set を知らない通知として捨て、何も隠さない。使う拡張機能は、要る版を VersionLess で apiVersion と比べる。
+const APIVersion = "0.31.0"

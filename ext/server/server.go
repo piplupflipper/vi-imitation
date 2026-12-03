@@ -75,7 +75,7 @@ const codeRequestCancelled = -32800
 //
 // # 本体へ送るメッセージ
 //
-// 通知（SetDecorations、SetVirtualTexts、SetGutter、ShowMessage、SetDiagnostics、SetSigns、ShowPopup、AppendOutput、ReportProgress、SetBand）は、
+// 通知（SetDecorations、SetVirtualTexts、SetGutter、SetConceals、ShowMessage、SetDiagnostics、SetSigns、ShowPopup、AppendOutput、ReportProgress、SetBand）は、
 // どこから呼んでもよい。
 // リクエスト（Edit、EditorState、OpenEditor、SaveBuffer、ListDiagnostics、AskChoice、AskInput）と WaitBuffer は、
 // 本体の応答かループの処理を待つので、ループの上から呼んではならない（Edit の doc）。

@@ -709,6 +709,10 @@ func TestRequestsFromExtension(t *testing.T) {
 	if gs.Extension != "x" || gs.Params.Version != 9 || len(gs.Params.Highlights) != 1 || gs.Params.Highlights[0].Number.Style != "chunk.linenr" {
 		t.Fatalf("GutterSet = %+v（範囲の誤ったものを捨てていない）", gs)
 	}
+	cs := hs.waitEvent("conceal", func(ev Event) bool { _, ok := ev.(*ConcealSet); return ok }).(*ConcealSet)
+	if cs.Extension != "x" || cs.Params.Version != 9 || len(cs.Params.Conceals) != 1 {
+		t.Fatalf("ConcealSet = %+v（2 行にまたがる範囲のものを捨てていない）", cs)
+	}
 }
 
 // window/change を受け取ると名乗った（宣言ファイルの windowEvents）稼働中の拡張機能だけを返す。未起動のものは起動しない（FR-235）。

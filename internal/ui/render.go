@@ -242,9 +242,12 @@ func (emptyText) Line(int) string { return "" }
 // cursorPlace は、カーソルの文字の画面上の配置である。
 type cursorPlace struct {
 	line int // 行の番号
-	byte int // 行の中のバイト位置
-	col  int // カーソルを置く表示の列
-	end  int // カーソルの文字が占める最後の列の次の列。カーソルを画面に収める判定に使う
+	byte int // 行の中のバイト位置（カーソルを描く文字の位置）
+	// at は、ルーラーに出すバイト位置である。ふだんは byte と同じで、カーソルが隠した文字（FR-367）の上にあるときだけ、
+	// 描く文字（後ろの見える文字か行末）でなく、カーソルの実際の位置にする。
+	at  int
+	col int // カーソルを置く表示の列
+	end int // カーソルの文字が占める最後の列の次の列。カーソルを画面に収める判定に使う
 	// start は、行を折り返さないときの、カーソルの文字が占める最初の列である（ノーマルモードのタブの上では col より左）。
 	// カーソルを画面に収める判定に使う（Neovim の curs_columns の startcol）。
 	start int
@@ -430,6 +433,11 @@ func (r *Renderer) placeCursor(text Text, f *Frame) cursorPlace {
 		}
 	} else {
 		p = r.placeColumn(text, f)
+	}
+	p.at = p.byte
+	if s := text.Line(p.line); r.rule.conceal.Hidden(p.line, s, f.Cursor.Byte) {
+		// 隠した文字の上のカーソルは、後ろの見える文字のセルに描き、ルーラーには実際の位置を出す（FR-369）。
+		p.at = f.Cursor.Byte
 	}
 	key.p = p
 	r.curMemo = key

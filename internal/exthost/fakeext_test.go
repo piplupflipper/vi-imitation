@@ -309,6 +309,13 @@ func (f *fakeExt) request(ctx context.Context, req *rpc.Request, reply rpc.Repli
 		_ = f.conn.Notify(ext.MethodGutterSet, ext.GutterSetParams{Buffer: 1, Version: 9, Highlights: []ext.GutterHighlight{
 			{StartLine: 1, EndLine: 3, Number: &ext.GutterStyle{Style: "chunk.linenr"}},
 		}})
+		// 2 行にまたがる範囲の conceal/set も本体が捨てる。
+		_ = f.conn.Notify(ext.MethodConcealSet, ext.ConcealSetParams{Buffer: 1, Version: 8, Conceals: []ext.Conceal{
+			{Range: ext.Range{Start: ext.Position{Line: 0, Byte: 1}, End: ext.Position{Line: 1, Byte: 0}}},
+		}})
+		_ = f.conn.Notify(ext.MethodConcealSet, ext.ConcealSetParams{Buffer: 1, Version: 9, Conceals: []ext.Conceal{
+			{Range: ext.Range{Start: ext.Position{Line: 0, Byte: 1}, End: ext.Position{Line: 0, Byte: 3}}},
+		}})
 		_ = reply(nil, nil)
 	case methodGarbage:
 		_, _ = os.Stdout.WriteString("Content-Length: 5\r\n\r\nhello")

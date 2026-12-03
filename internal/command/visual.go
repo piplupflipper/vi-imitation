@@ -217,10 +217,19 @@ func (s *State) visualRight(cmd editcmd.Command) error {
 		return failf("%v", target.ErrNoTarget)
 	}
 	// オペレーターの後の l と同じく、行末の位置まで進める。
-	res, err := s.resolveMotion(cmd.Target, cmd, target.AnyOperator)
+	var (
+		res target.Result
+		err error
+	)
+	if s.usesConcealMotion(cmd.Target) {
+		res, err = s.concealMotion(cmd, target.AnyOperator, s.clampPos)
+	} else {
+		res, err = s.resolveMotion(cmd.Target, cmd, target.AnyOperator)
+	}
 	if err != nil {
 		return err
 	}
+	s.concealMoved = true
 	s.cursor = s.clampPos(res.Pos)
 	s.want = res.Want
 	return nil

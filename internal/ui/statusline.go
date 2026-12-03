@@ -98,10 +98,10 @@ func (r *Renderer) statusPart(id string, text Text, f *Frame, cur cursorPlace) (
 		switch {
 		case len(text.Line(cur.line)) == 0:
 			ruler = fmt.Sprintf("%d,0-1", cur.line+1)
-		case cur.byte == cur.col:
-			ruler = fmt.Sprintf("%d,%d", cur.line+1, cur.byte+1)
+		case cur.at == cur.col:
+			ruler = fmt.Sprintf("%d,%d", cur.line+1, cur.at+1)
 		default:
-			ruler = fmt.Sprintf("%d,%d-%d", cur.line+1, cur.byte+1, cur.col+1)
+			ruler = fmt.Sprintf("%d,%d-%d", cur.line+1, cur.at+1, cur.col+1)
 		}
 		return ruler, []string{StyleStatusLineRuler}
 	case StatusPartPosition:

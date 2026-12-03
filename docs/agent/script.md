@@ -363,6 +363,9 @@ b が nil になる場合と、結果の Transaction の BaseVersion の扱い�
   p.Lines が空なら帯を消す。p.Seq には、帯を作る元にした知らせの WindowChangeEvent.Params.Seq を書く。
   応答は待たない。どこから呼んでもよい。
   p.Validate を通らない帯は、送らずに誤りを返す（本体も捨てる）。
+- `func (s *Server) SetConceals(p ext.ConcealSetParams) error`: 本体へ conceal/set を送り、バッファの範囲を画面に出さないようにさせる。
+  一覧はバッファ全体の分で、同じ拡張機能とバッファの前の一覧を置き換える。空の一覧で、その組の範囲を消す（隠さなくなる）。
+  応答は待たない。どこから呼んでもよい。
 - `func (s *Server) SetDecorations(p ext.DecorationSetParams) error`: 本体へ decoration/set を送る。応答は待たない。どこから呼んでもよい。
   p が ext.DecorationSetParams.Validate を通らなければ（範囲の外の重ねる順や、"#rrggbb" でない直の色）、送らずにその誤りを返す
   （SetGutter と同じ）。本体は通知の全体を捨てて前の色を残すので、送ってしまうと拡張機能は気づけない。

@@ -72,6 +72,7 @@ func (e *Editor) commitChange(bs *bufferState, ch buffer.Change) {
 	}
 	bs.shiftAllGutters(ch.Edits)
 	bs.shiftAllVirtualTexts(ch)
+	bs.shiftAllConceals(ch)
 	e.shiftJumps(bs, ch)
 	bs.history = append(bs.history, ch)
 	if n := len(bs.history); n > maxHistory {
@@ -200,6 +201,7 @@ func (e *Editor) clearWithheld(bs *bufferState) {
 	clear(bs.signs)
 	bs.gutters = nil
 	bs.clearVirtualTexts()
+	bs.clearConceals()
 	if len(bs.decorations) == 0 {
 		return
 	}
@@ -454,6 +456,7 @@ func (e *Editor) clearExtension(extID string) {
 		delete(bs.signs, extID)
 		delete(bs.gutters, extID)
 		bs.removeVirtualTexts(extID)
+		bs.removeConceals(extID)
 		if _, ok := bs.decorations[extID]; ok {
 			bs.removeDecorations(extID)
 			e.rebuildDecorations(bs)
