@@ -55,6 +55,10 @@ func main() {
 		if errors.Is(err, flag.ErrHelp) {
 			return
 		}
+		// 中継（-popup-relay）は、中のコマンドと同じ終了コードで終わる（#517）。
+		if code, ok := errors.AsType[exitCodeError](err); ok {
+			os.Exit(int(code))
+		}
 		fmt.Fprintln(os.Stderr, "vi-imitation:", err)
 		os.Exit(1)
 	}
@@ -84,6 +88,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	newServer := flags.Bool("new", false, "環境変数 "+envSocket+" があっても親の server に繋がず、新しい server と client を起動する（エディタの中で起動したエディタを、別のエディタとして使う）")
 	popupView := flags.Uint64(server.ComponentFlagPopup[1:], 0, "内部用（利用者は指定しない）。server が端末多重化ソフトのポップアップの中で、この ID の部品を描く client として起動する")
 	paneView := flags.Uint64(server.ComponentFlagPane[1:], 0, "内部用（利用者は指定しない）。server が端末多重化ソフトのペインの中で、この ID の部品を描く client として起動する")
+	// req: FR-356
+	relayID := flags.Uint64(server.RelayFlag[1:], 0, "内部用（利用者は指定しない）。server が herdr app の :terminal.popup の窓の中で、この ID の中継として起動する。-- の後のコマンドを自分の pty で動かし、-connect の server から届いた入力も書く")
 	// req: FR-342
 	remote := flags.Bool(remoteFlag[1:], false, "引数のファイルがすべて同じ server の別の編集の client のタブなら、新しい画面を作らずにそのタブを見せて終わる（下のエディタを覆うポップアップは閉じる）。そうでなければ -remote を付けないときと同じく編集する。:terminal.popup のポップアップの中の GIT_EDITOR に使う")
 	// req: FR-355
@@ -104,6 +110,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	}
 	if *docsHeadings {
 		return errors.New("--headings は --docs と一緒に書く（vi-imitation --docs --headings <話題>）")
+	}
+	if *relayID != 0 {
+		in, _ := stdin.(*os.File)
+		out, outOK := stdout.(*os.File)
+		if !outOK {
+			return errNotTerminal
+		}
+		return popupRelay(*relayID, flags.Args(), in, out, *logPath, *connect)
 	}
 	if *popupView != 0 || *paneView != 0 {
 		in, inOK := stdin.(*os.File)

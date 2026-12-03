@@ -30,6 +30,11 @@ const (
 	// KindWait は、待つだけの client である（FR-83）。端末を使わないので、大きさを持たない。
 	// Hello の Files を開かせ、それらのタブがすべて閉じられたら、server から理由の無い Exit を受けて終わる。
 	KindWait ClientKind = "wait"
+	// KindRelay は、herdr app の :terminal.popup の中継である（#517。FR-356）。server が herdr app の窓の中で
+	// vi-imitation -popup-relay <中継の ID> として起動し、中継は自分の pty で利用者のコマンドを動かす。Hello の View に中継の ID を、
+	// Width と Height に窓の端末の大きさを載せる。server は、:terminal.popup を打った client の端末から読んだ生の入力を RelayInput で送る。
+	// 中継は Hello の後に何も送らない。
+	KindRelay ClientKind = "relay"
 )
 
 // MaxWidth、MaxHeight、MaxCells は、画面の格子の列数、行数、セルの数（列数 × 行数）の上限である。
@@ -127,6 +132,10 @@ type Hello struct {
 // FeatureTerminal は、端末の受け渡し（terminal/run、terminal/reclaim、terminal/release に応えること）を扱えることを表す Hello.Features の名前である。
 const FeatureTerminal = "terminal"
 
+// FeatureRawInput は、InputMode に応えること（端末から読んだバイト列を解読せずに Event.Raw で送ること）を扱えることを表す
+// Hello.Features の名前である（#517）。server は、宣言した client にだけ InputMode を送り、herdr app の :terminal.popup の中継を挟む。
+const FeatureRawInput = "rawInput"
+
 // HasFeature は、h が機能 name を宣言しているかを返す。
 func (h Hello) HasFeature(name string) bool {
 	for _, f := range h.Features {
@@ -174,11 +183,15 @@ type Event struct {
 	// MouseRow と MouseCol は、Key がマウスの出来事（editcmd.Key.IsMouse）のときの、client の画面の行と列（0 から数える）である（FR-184）。
 	// server は、この client の画面（部品の client ならその部品の画面）の座標として解く。
 	MouseRow, MouseCol int
+	// Raw は、InputMode の Raw の間に client が端末から読んだバイト列を、解読せずに持つ（#517）。空でなければ、このイベントは生の入力で、
+	// Key、Paste、Resize は読まない。UTF-8 とは限らないバイト列を string に入れる（Event を比べられる型に保つため）。
+	Raw string
 }
 
 func (Event) clientMessage() {}
 
-// ServerMessage は、server から client へ送るメッセージである。Draw、SetClipboard、Exit、TerminalRun、TerminalReclaim、TerminalRelease のどれかである。
+// ServerMessage は、server から client へ送るメッセージである。Draw、SetClipboard、Exit、TerminalRun、TerminalReclaim、TerminalRelease、
+// InputMode、RelayInput のどれかである。
 type ServerMessage interface {
 	serverMessage()
 }
@@ -247,6 +260,23 @@ type TerminalRelease struct {
 }
 
 func (TerminalRelease) serverMessage() {}
+
+// InputMode は、端末から読んだ入力を解読して送るか、解読せずに送るかを、server から編集の client へ頼む（#517。FR-356）。
+// Raw なら、client は以後に読んだバイト列を Event.Raw でそのまま送り、そうでなければ解読したキーで送る（既定）。
+// 端末の大きさの変化は、どちらでも Event の Resize で送る。FeatureRawInput を宣言した client にだけ送る。
+type InputMode struct {
+	Raw bool
+}
+
+func (InputMode) serverMessage() {}
+
+// RelayInput は、herdr app の :terminal.popup の中継（KindRelay）へ、中のコマンドの端末に書くバイト列を、server から送る（#517。FR-356）。
+// :terminal.popup を打った client の端末から読んだ生の入力（Event.Raw）を、そのまま載せる。
+type RelayInput struct {
+	Data []byte
+}
+
+func (RelayInput) serverMessage() {}
 
 // ClientConn は、client の側から見た接続である。どの goroutine から呼んでもよい。
 type ClientConn interface {

@@ -296,6 +296,42 @@ func TestSocketTerminalMessages(t *testing.T) {
 	}
 }
 
+// herdr app の :terminal.popup の中継のメッセージ（#517）がソケットを往復する。生の入力は UTF-8 でないバイトもそのまま運ぶ。
+//
+// req: FR-356
+func TestSocketRelayMessages(t *testing.T) {
+	c, s := socketPair(t)
+	raw := "\x1b[A\x03\xff\xfe\x1b[200~p\x1b[201~"
+	sent := []ClientMessage{
+		Hello{Kind: KindEdit, Width: 80, Height: 24, Features: []string{FeatureTerminal, FeatureRawInput}},
+		Event{Raw: raw},
+		Hello{Kind: KindRelay, View: 3, Width: 50, Height: 10},
+	}
+	for _, m := range sent {
+		if err := c.Send(m); err != nil {
+			t.Fatalf("client Send %#v: %v", m, err)
+		}
+	}
+	for _, want := range sent {
+		got, err := s.Recv()
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("server Recv = %#v, %v; want %#v", got, err, want)
+		}
+	}
+	back := []ServerMessage{InputMode{Raw: true}, RelayInput{Data: []byte(raw)}, InputMode{}}
+	for _, m := range back {
+		if err := s.Send(m); err != nil {
+			t.Fatalf("server Send %#v: %v", m, err)
+		}
+	}
+	for _, want := range back {
+		got, err := c.Recv()
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("client Recv = %#v, %v; want %#v", got, err, want)
+		}
+	}
+}
+
 // 2 回目からは、前回送った格子から変わった行だけを載せる。
 func TestScreenEncoderSendsChangedRows(t *testing.T) {
 	var enc screenEncoder

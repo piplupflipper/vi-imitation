@@ -40,7 +40,9 @@ import (
 // ポップアップの中の client（ClientInfo.InPopup）も、端末多重化ソフトの外と同じく false を返す。ポップアップを重ねず、
 // 中の client の画面で :! と同じく動かす（FR-354）。
 //
-// req: FR-168, FR-326, FR-354
+// herdr app で、打った client が生の入力を扱えれば（RawInputter）、PopupOptions.Relay を渡して窓のコマンドの前に中継を挟ませる（#517。popupRelayed）。
+//
+// req: FR-168, FR-326, FR-354, FR-356
 func (e *Editor) startPopupShell(bs *bufferState, req *ex.ShellRequest, replay []command.ReplaySegment) bool {
 	c := e.op
 	if e.cfg.RunPopup == nil || c == nil {
@@ -70,6 +72,12 @@ func (e *Editor) startPopupShell(bs *bufferState, req *ex.ShellRequest, replay [
 			case <-finished:
 			}
 		}()
+		if ri, ok := e.viewOf(c).term.(RawInputter); ok && ri.RawInputs() {
+			// 打った client が生の入力を扱えれば、窓のコマンドの前に中継を挟ませ、この client の端末の入力を中のコマンドへ届ける（#517。FR-356）。
+			opts.Relay = func(send func([]byte)) {
+				e.later(func() { e.popupRelayed(c, hold, send) })
+			}
+		}
 		// RunPopup が戻ったら finished を閉じ、上の待ちを終わらせる。
 		runFn := run
 		run = func(pane string, argv []string, dir string, opts PopupOptions) error {
@@ -103,18 +111,80 @@ func (e *Editor) startPopupShell(bs *bufferState, req *ex.ShellRequest, replay [
 }
 
 // popupHoldMessage は、:terminal.popup の窓（herdr app）が開いている間に、元の client のメッセージの行に出す案内である。
+// 中継が繋いでいないとき（client が生の入力を扱えない、中継が繋げなかった）に出す。
 const popupHoldMessage = "herdr app の窓でコマンドが動いています。窓を押すとキーボードが窓に移ります（このペインのキーは使いません。<C-c> で使うように戻します）"
+
+// popupRelayMessage は、:terminal.popup の窓（herdr app）の中継が繋いでいる間に、元の client のメッセージの行に出す案内である（#517）。
+const popupRelayMessage = "herdr app の窓でコマンドが動いています。このペインで打ったキーは窓のコマンドに届きます"
+
+// popupRelay は、:terminal.popup の窓の中継へ生の入力を送る先である（#517）。
+type popupRelay struct {
+	// hold は、この中継の窓の印（clientView.popupHold）である。
+	hold uint64
+	// send は、中継へ生の入力を送る関数である（待たない）。
+	send func([]byte)
+}
+
+// popupRelayed は、:terminal.popup の窓（印 hold）の中継が繋いだ（send が nil でない）か、切れた（nil）ときに、イベントループで呼ぶ（#517）。
+// 繋いだら、client c の端末に生の入力を頼み（RawInputter.SetRawInput）、以後に c の端末から読んだバイト列を解読せずに中継へ届ける
+// （forwardInput。貼り付けの括弧付きの入力やマウスの報告も、中のコマンドへそのまま届く）。窓が開く前に中継が繋いだときも、ここから c のキーを編集に使わない。
+// 窓のコマンドが既に終わっていれば（releasePopupHold が先に来た）何もしない。
+// 切れたら（中継は、中のコマンドが終わり、0 でなければ閉じ方に答えるキーを受けてから終わる）、窓のコマンドが終わったものとして、
+// RunPopup が戻るのを待たずに（herdr app では窓の端末の終わりを間を置いて確かめるので遅れる）、生の入力をやめてキーを編集に使う。
+//
+// req: FR-356
+func (e *Editor) popupRelayed(c *clientView, hold uint64, send func([]byte)) {
+	if send == nil {
+		if r := c.popupRelay.Load(); r != nil && r.hold == hold {
+			e.releasePopupHold(c, hold)
+		}
+		return
+	}
+	if hold <= c.popupHoldEnded || !c.attached() {
+		return
+	}
+	c.popupHold = hold
+	c.popupRelay.Store(&popupRelay{hold: hold, send: send})
+	if ri, ok := e.viewOf(c).term.(RawInputter); ok {
+		ri.SetRawInput(true)
+	}
+	e.withView(c, func() {
+		e.message = ui.Message{Text: popupRelayMessage}
+	})
+}
+
+// stopPopupRelay は、client c の中継への送り先を外し、c の端末の入力を解読したキーに戻す（#517）。
+func (e *Editor) stopPopupRelay(c *clientView) {
+	if c.popupRelay.Swap(nil) == nil {
+		return
+	}
+	if ri, ok := e.viewOf(c).term.(RawInputter); ok && c.attached() {
+		ri.SetRawInput(false)
+	}
+}
 
 // popupHeldKey は、:terminal.popup の窓が開いている間（clientView.popupHold）に、その client の端末で打ったキー in を処理する。
 // herdr app には窓の端末へキーボードを移す命令が無く、キーボードは元のペインに残る。そのペインで窓のコマンドのつもりで打った j、dd、q が
-// バッファの編集に入らないように、キーを捨てて案内を出す（PR #453 の再レビューの必須 2）。窓の端末へキーを送る形（hc keys）は、
-// 本体のキーを端末の入力の列に直す口が無く、送る間の遅れもあるので採らない。<C-c> は、捨てるのをやめて、このペインのキーを使うように戻す
-// （窓を閉じられないとき、窓を開いたまま編集に戻りたいとき）。
+// バッファの編集に入らないように、キーを捨てる（PR #453 の再レビューの必須 2）。
 //
-// req: FR-325
+// 中継が繋いでいれば（#517）、client はキーを解読せずに生の入力で送り、forwardInput が中継へ届けるので、ここへは来ない。
+// 来るのは、生の入力に切り替わる前に解読したキーだけで、捨てる。<C-c> も中のコマンドへ届くので、<C-c> で捨てるのをやめる逃げ道は無い
+// （中のコマンドを <C-c> で止められるようにする。中のコマンドを終わらせれば、窓が閉じてこのペインのキーを使うように戻る）。
+//
+// 中継が繋いでいなければ（client が生の入力を扱えない、中継が server に繋げなかった）、案内を出す。<C-c> は、捨てるのをやめて、
+// このペインのキーを使うように戻す（窓を閉じられないとき、窓を開いたまま編集に戻りたいとき）。
+//
+// req: FR-325, FR-356
 func (e *Editor) popupHeldKey(in keyInput) {
 	c := in.c
 	e.useClient(c)
+	if c.popupRelay.Load() != nil {
+		if in.paste == "" && in.key == interruptKey {
+			e.interrupt.Store(false)
+			c.intr.Store(false)
+		}
+		return
+	}
 	if in.paste == "" && in.key == interruptKey {
 		e.interrupt.Store(false)
 		c.intr.Store(false)
@@ -127,8 +197,12 @@ func (e *Editor) popupHeldKey(in keyInput) {
 
 // startPopupHold は、:terminal.popup の窓が開いたときに、client c のキーを捨て始める（印 hold）。
 // 窓のコマンドがもう終わっていれば（releasePopupHold が先に来た）始めない。
+// 窓の中継が先に繋いでいれば（popupRelayed。#517）、印はもう付いているので、案内を替えない。
 func (e *Editor) startPopupHold(c *clientView, hold uint64) {
 	if hold <= c.popupHoldEnded || !c.attached() {
+		return
+	}
+	if r := c.popupRelay.Load(); r != nil && r.hold == hold {
 		return
 	}
 	c.popupHold = hold
@@ -138,15 +212,19 @@ func (e *Editor) startPopupHold(c *clientView, hold uint64) {
 }
 
 // releasePopupHold は、:terminal.popup の窓のコマンドが終わった（RunPopup が戻った）ときに、client c の印が hold のままなら下ろす。
+// その窓の中継が繋いだままなら、中継への送り先を外し、c の端末の入力を解読したキーに戻す（#517）。
 func (e *Editor) releasePopupHold(c *clientView, hold uint64) {
 	c.popupHoldEnded = max(c.popupHoldEnded, hold)
+	if r := c.popupRelay.Load(); r != nil && r.hold == hold {
+		e.stopPopupRelay(c)
+	}
 	if c.popupHold != hold {
 		return
 	}
 	c.popupHold = 0
 	if c.attached() {
 		e.withView(c, func() {
-			if e.message.Text == popupHoldMessage {
+			if e.message.Text == popupHoldMessage || e.message.Text == popupRelayMessage {
 				e.message = ui.Message{}
 			}
 		})

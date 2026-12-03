@@ -44,6 +44,10 @@ type Event struct {
 	Width, Height int
 	// MouseRow と MouseCol は、Key がマウスの出来事のときの、画面の行と列（0 から数える。Decoded.MouseRow と同じ）である。
 	MouseRow, MouseCol int
+	// Raw は、SetRawInput(true) の間に端末から読んだバイト列を、解読せずにそのまま持つ。空でなければ、このイベントは生の入力で、
+	// Key、Paste、Resize は読まない（herdr app の :terminal.popup の中継へ届ける。#517）。
+	// UTF-8 とは限らないバイト列を string に入れる（Event を比べられる型に保つため）。
+	Raw string
 }
 
 // Options は、Terminal の設定である。ゼロ値の項目は既定値を使う。
@@ -107,6 +111,8 @@ type Terminal struct {
 	closeOnce  sync.Once
 	// winch は、SIGWINCH、SIGTSTP、SIGCONT を受ける。
 	winch chan os.Signal
+	// rawMode は、SetRawInput の切り替えを loop へ渡す。
+	rawMode chan bool
 
 	// gate は、読み取りの goroutine を止めて再開させる仕組みである（handover.go の readGate）。
 	gate readGate
@@ -147,6 +153,7 @@ func Open(in, out *os.File, opts Options) (*Terminal, error) {
 		stop:       make(chan struct{}),
 		readerDone: make(chan struct{}),
 		winch:      make(chan os.Signal, 4),
+		rawMode:    make(chan bool, 4),
 	}
 	if err := t.gate.init(); err != nil {
 		_ = xterm.Restore(inFd, state) // 元の誤りを返す
@@ -347,12 +354,25 @@ func (t *Terminal) read(chunks chan<- []byte) {
 	}
 }
 
+// SetRawInput は、on なら、以後に端末から読んだバイト列を解読せずに、そのまま Event.Raw のイベントとして送る（#517）。
+// off なら解読に戻す。切り替えた時点で解読を保留していたバイト（ESC で始まる列の途中）は、生の入力の先頭として送る。
+// 貼り付けの途中で切り替えたら、それまでに読んだ貼り付けの中身は捨て、残りを生のバイトとして送る。
+// 端末の大きさの変化（Resize）は、生の入力の間もイベントとして送る。どの goroutine から呼んでもよく、待たない。
+func (t *Terminal) SetRawInput(on bool) {
+	select {
+	case t.rawMode <- on:
+	case <-t.stop:
+	}
+}
+
 // loop は、読んだバイト列を解読してキーのイベントにし、SIGWINCH をリサイズのイベントにして、events へ送る。
 // ESC で始まる列の続きを EscTimeout だけ待ち、届かなければ保留を確定させる。
+// SetRawInput(true) の間は、読んだバイト列を解読せずに Event.Raw で送る。
 func (t *Terminal) loop(chunks <-chan []byte) {
 	defer close(t.events)
 	defer t.RestoreOnPanic()
 	var dec Decoder
+	raw := false
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
 	var timeout <-chan time.Time
@@ -361,11 +381,34 @@ func (t *Terminal) loop(chunks <-chan []byte) {
 		select {
 		case <-t.stop:
 			return
+		case on := <-t.rawMode:
+			if on == raw {
+				continue
+			}
+			raw = on
+			if !raw {
+				continue
+			}
+			timer.Stop()
+			timeout = nil
+			b := dec.TakePending()
+			// 貼り付けの途中なら、読んだ所までの中身は捨てて、解読の状態を初めに戻す（生の入力から戻ったときに、貼り付けの続きと読まない）。
+			dec = Decoder{}
+			if b != nil && !t.emit(Event{Raw: string(b)}) {
+				return
+			}
+			continue
 		case b, ok := <-chunks:
 			if !ok {
 				ds = dec.Flush()
 				t.send(ds)
 				return
+			}
+			if raw {
+				if !t.emit(Event{Raw: string(b)}) {
+					return
+				}
+				continue
 			}
 			ds = dec.Feed(b)
 		case <-timeout:

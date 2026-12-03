@@ -86,6 +86,10 @@ type PopupOptions struct {
 	Opened chan struct{}
 	// Env は、RunPopup で起動するコマンドの環境変数に足す "名前=値" の列である（Config.PopupEnv。FR-343）。部品の client では使わない。
 	Env []string
+	// Relay は、Config.RunPopupWaits のときに、打った client が生の入力を扱える（RawInputter）なら editor が渡す関数である（#517。FR-356）。
+	// RunPopup は、窓の端末でコマンドを直接動かさず、中継を挟んでよい。中継が繋いだら、中継へ生の入力を送る関数 send（待たない）で呼び、
+	// 中継との接続が切れたら nil で呼ぶ。どの goroutine から呼んでもよい。nil なら中継を挟まない。部品の client では使わない。
+	Relay func(send func([]byte))
 }
 
 // component は、部品を描く部品の client の端末と、その画面を描く描画の部品である。

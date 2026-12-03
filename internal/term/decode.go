@@ -73,6 +73,18 @@ func (d *Decoder) Feed(b []byte) []Decoded {
 // bracketed paste の中身を読んでいる途中は false を返す（貼り付けの終わりの印まで待つ）。
 func (d *Decoder) Pending() bool { return !d.paste && len(d.buf) > 0 }
 
+// TakePending は、保留しているバイト（Pending が true のときの、ESC で始まる列か UTF-8 の文字の途中）を解読せずに取り出して返し、
+// 保留を空にする。貼り付けの途中と、保留が無いときは nil を返す。
+// 解読をやめて生のバイトを届け始める（Terminal.SetRawInput）ときに、保留したバイトを失わずに先に届けるために使う。
+func (d *Decoder) TakePending() []byte {
+	if !d.Pending() {
+		return nil
+	}
+	b := d.buf
+	d.buf = nil
+	return b
+}
+
 // Flush は、保留しているバイトを、続きが来ないものとして確定させ、キーを返す。
 // ESC の単独は <Esc>、途中で切れた ESC [ と ESC O の列は <Esc> と、続く文字にする。途中で切れた UTF-8 は捨てる。
 // 貼り付けの途中なら、終わりの印が来ないもの（入力の終わり）として、ここまでのテキストを貼り付けとして返す。
