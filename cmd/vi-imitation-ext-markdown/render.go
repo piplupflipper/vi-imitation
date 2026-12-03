@@ -30,6 +30,9 @@ type view struct {
 // defaultFill は、窓の大きさが分からないときの view.fill である。
 const defaultFill = 200
 
+// inlineSlack は、長い段落のインラインの解析に使う行の範囲を、描く範囲の上と下に広げる行の数である（renderer.inline の「長い段落」）。
+const inlineSlack = 50
+
 // output は、1 回の描画の結果である。
 type output struct {
 	decs  []ext.Decoration
@@ -60,7 +63,10 @@ type renderer struct {
 	v        view
 	fromByte int
 	toByte   int
-	out      *output
+	// clipFrom と clipTo は、インラインの解析に使う全文の範囲 [clipFrom, clipTo) である。描く範囲の上と下に inlineSlack 行を足した行の範囲である
+	// （inline の「長い段落」）。
+	clipFrom, clipTo int
+	out              *output
 	// textBuf と segBuf は、インラインのテキストを作る作業領域である。
 	textBuf []byte
 	segBuf  []segment
@@ -111,6 +117,11 @@ func (r *renderer) render(d *document, v view) output {
 	r.toByte = len(d.src)
 	if v.to < d.lineCount() {
 		r.toByte = d.lineStarts[max(v.to, 0)]
+	}
+	r.clipFrom = d.lineStarts[min(max(v.from-inlineSlack, 0), d.lineCount()-1)]
+	r.clipTo = len(d.src)
+	if t := v.to + inlineSlack; t >= 0 && t < d.lineCount() {
+		r.clipTo = d.lineStarts[t]
 	}
 	r.inl.begin()
 	r.borders = map[int]bool{}
@@ -514,12 +525,17 @@ func (r *renderer) frontMatter(n *sitter.Node) {
 // コードの範囲、強調、打ち消し、リンクに色と飾りを付ける。
 // 本体が範囲を隠せる（concealing）なら、記号と URL を隠し、リンクの前にアイコンを置く（段階 2。inlineMarks）。
 //
+// 長い段落: ノードのテキストのうち、描く範囲の上と下に inlineSlack 行を足した行（[clipFrom, clipTo)）の外は解析しない。
+// 空行を挟まない 1 万行の段落は 1 つの inline ノードになり、描くたびに全体（約 700 KB）を解析し直すと、1 回の編集に約 0.8 秒かかった（#535）。
+// 切った行をまたぐ強調やコードは、切った端で組を失うので、端の近くでは素のまま見えるか、組を取り違えることがある。
+// 端は、窓に見えている行から、描く範囲の余裕（rangeOf）の半分と inlineSlack を足した行より遠い。範囲に収まるノードは切らない。
+//
 // req: FR-364, FR-378, FR-379
 func (r *renderer) inline(n *sitter.Node) {
 	if !r.cfg.code && !r.cfg.emphasis && !r.cfg.link {
 		return
 	}
-	text, segs := inlineText(n, r.d.src, r.textBuf[:0], r.segBuf[:0])
+	text, segs := inlineText(n, r.d.src, r.clipFrom, r.clipTo, r.textBuf[:0], r.segBuf[:0])
 	r.textBuf, r.segBuf = text, segs
 	if len(segs) == 0 {
 		return

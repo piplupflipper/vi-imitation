@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -271,5 +273,71 @@ func TestLinkIcon(t *testing.T) {
 		if got := linkIcon(dest, iconHyperlink); got != want {
 			t.Errorf("linkIcon(%q) = %q, want %q", dest, got, want)
 		}
+	}
+}
+
+// TestRenderLongParagraph は、空行を挟まない長い段落（1 つの inline ノード）を、描く範囲の周りの行だけでインラインの解析をして描くことを確かめる（#535）。
+// 描く範囲の行の色、隠す範囲、アイコンは、段落の全体を解析したもの（範囲を文書の全体にした描画）と同じで、
+// 色は描く範囲の上と下の inlineSlack 行より外に付けない。段落の全体を解析すると、色が段落の全体に付いて落ちる。
+//
+// req: FR-360, FR-364, FR-378
+func TestRenderLongParagraph(t *testing.T) {
+	var b strings.Builder
+	const n = 3000
+	for i := range n {
+		if i > 0 {
+			b.WriteString("\n")
+		}
+		fmt.Fprintf(&b, "[issue %d](https://example.com/%d) の説明 **強調%d** と `c%d`", i, i, i, i)
+	}
+	text := b.String()
+	d := newTestDocument(t, text)
+	full := concealRenderer(t, defaultConfig()).render(d, wideView(100))
+	v := wideView(100)
+	v.from, v.to = 1400, 1600
+	r := concealRenderer(t, defaultConfig())
+	got := r.render(d, v)
+	in := func(line int) bool { return line >= v.from && line < v.to }
+	pick := func(o output) (decs []ext.Decoration, virts []ext.VirtualText, conceals []ext.Conceal) {
+		for _, x := range o.decs {
+			if in(x.Range.Start.Line) {
+				decs = append(decs, x)
+			}
+		}
+		for _, x := range o.virts {
+			if in(x.Position.Line) {
+				virts = append(virts, x)
+			}
+		}
+		for _, x := range o.conceals {
+			if in(x.Range.Start.Line) {
+				conceals = append(conceals, x)
+			}
+		}
+		return decs, virts, conceals
+	}
+	gd, gv, gc := pick(got)
+	wd, wv, wc := pick(full)
+	if len(gd) == 0 || len(gv) == 0 || len(gc) == 0 {
+		t.Fatalf("描く範囲に色 %d、アイコン %d、隠す範囲 %d, want どれも 1 つ以上", len(gd), len(gv), len(gc))
+	}
+	if !reflect.DeepEqual(gd, wd) || !reflect.DeepEqual(gv, wv) || !reflect.DeepEqual(gc, wc) {
+		t.Errorf("描く範囲の描画が、段落の全体を解析したものと違う（色 %d/%d、アイコン %d/%d、隠す範囲 %d/%d）", len(gd), len(wd), len(gv), len(wv), len(gc), len(wc))
+	}
+	for _, x := range got.decs {
+		if l := x.Range.Start.Line; l < v.from-inlineSlack || l >= v.to+inlineSlack {
+			t.Fatalf("描く範囲から inlineSlack 行より外の %d 行目に色を付けた", l)
+		}
+	}
+	// 段落の中を編集しても、描く範囲の周りだけを解析し直して同じに描く。
+	at := ext.Position{Line: 1500, Byte: 0}
+	if err := d.applyEdits([]ext.Edit{{Range: ext.Range{Start: at, End: at}, Text: "x"}}); err != nil {
+		t.Fatal(err)
+	}
+	d.parse()
+	gd, gv, gc = pick(r.render(d, v))
+	wd, wv, wc = pick(concealRenderer(t, defaultConfig()).render(d, wideView(100)))
+	if !reflect.DeepEqual(gd, wd) || !reflect.DeepEqual(gv, wv) || !reflect.DeepEqual(gc, wc) {
+		t.Errorf("編集の後の描く範囲の描画が、段落の全体を解析したものと違う")
 	}
 }

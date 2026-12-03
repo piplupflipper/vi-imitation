@@ -221,10 +221,12 @@ type segment struct {
 
 // inlineText は、ブロックの構文木の inline ノード n のテキストを、名前のある子のノード（引用の行の頭の > などの block_continuation）の範囲を除いてつなぎ、
 // つないだテキストと、区間の表を返す（nvim の言語の埋め込みで、include-children を付けない injection.content と同じ範囲）。
-func inlineText(n *sitter.Node, src []byte, buf []byte, segs []segment) ([]byte, []segment) {
+// 全文の [lo, hi) の外は除く（renderer.inline の「長い段落」）。ノードの全体を使うときは、lo を 0、hi を全文の長さにする。
+func inlineText(n *sitter.Node, src []byte, lo, hi int, buf []byte, segs []segment) ([]byte, []segment) {
 	start := int(n.StartByte())
 	end := int(n.EndByte())
 	add := func(s, e int) {
+		s, e = max(s, lo), min(e, hi)
 		if e > s {
 			segs = append(segs, segment{start: s, end: e, rel: len(buf)})
 			buf = append(buf, src[s:e]...)
