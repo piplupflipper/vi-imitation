@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/piplupflipper/vi-imitation/internal/buffer"
 )
 
 // linkConceal は、行の中の markdown のリンク [text](url) の [ と ](url) を隠す、試験用の Conceal である（markdown の描画の拡張機能が
@@ -14,7 +16,15 @@ var linkPattern = regexp.MustCompile(`\[[^\]]*\]\([^)]*\)`)
 
 func (linkConceal) Active() bool { return true }
 
+// boldPattern は、強調 **text** である。linkConceal は前後の ** も隠す。
+var boldPattern = regexp.MustCompile(`\*\*[^*]+\*\*`)
+
 func (linkConceal) Hidden(_ int, line string, b int) bool {
+	for _, m := range boldPattern.FindAllStringIndex(line, -1) {
+		if b >= m[0] && b < m[0]+2 || b >= m[1]-2 && b < m[1] {
+			return true
+		}
+	}
 	for _, m := range linkPattern.FindAllStringIndex(line, -1) {
 		bracket := m[0] + strings.IndexByte(line[m[0]:m[1]], ']')
 		if b == m[0] || b >= bracket && b < m[1] {
@@ -94,8 +104,8 @@ func TestConcealRightAtEnd(t *testing.T) {
 	}
 }
 
-// オペレーターの後の移動は、隠した文字も本文の文字として数える（dw は hoge だけを消す）。オペレーターの後のカーソルが隠した文字の上なら、
-// 後ろの見える文字へ移す。
+// オペレーターの後の移動は、隠した文字も本文の文字として数える（dw は hoge だけを消す）。オペレーターの後のカーソルは、
+// 隠した文字の上でも動かさない（Neovim 0.12.5 も dw の後のカーソルは隠した ] の上に残る）。
 //
 // req: FR-372, FR-370
 func TestConcealOperator(t *testing.T) {
@@ -105,8 +115,8 @@ func TestConcealOperator(t *testing.T) {
 	if got := s.buf.Line(0); got != "x [](url) y" {
 		t.Errorf("dw = %q", got)
 	}
-	if got := s.Cursor().Byte; got != 9 {
-		t.Errorf("dw の後のカーソル = %d, want 9（隠した ](url) の後ろの空白）", got)
+	if got := s.Cursor().Byte; got != 3 {
+		t.Errorf("dw の後のカーソル = %d, want 3（隠した ] のまま）", got)
 	}
 	s = setupConceal(t, "x [hoge](url) y")
 	s.SetCursor(pos(0, 3))
@@ -196,9 +206,7 @@ func TestConcealVisual(t *testing.T) {
 	}
 }
 
-// インサートモードでは移さない。隠した文字の位置にもカーソルを置け、<Esc> の後に隠した文字の上なら移す。
-// 拡張機能が範囲を送り直して、ノーマルモードのカーソルが隠した文字の上に残ったら、次のキーを解釈する前に後ろの見える文字へ移す
-// （x は隠した文字を消さない）。
+// インサートモードでは移さない。隠した文字の位置にもカーソルを置け、<Esc> で抜けた位置が隠した文字の上でも移さない。
 //
 // req: FR-373, FR-370
 func TestConcealInsert(t *testing.T) {
@@ -213,13 +221,75 @@ func TestConcealInsert(t *testing.T) {
 		t.Errorf("a<Right> = %d, want 8", got)
 	}
 	feedKeys(s, "<Esc>")
-	if got := s.Cursor().Byte; got != 6 {
-		t.Errorf("<Esc> = %d, want 6（隠した ] を避けて前の e）", got)
+	if got := s.Cursor().Byte; got != 7 {
+		t.Errorf("<Esc> = %d, want 7（隠した ] のまま）", got)
 	}
-	s = setupConceal(t, "x [hoge](url) y")
-	s.SetCursor(pos(0, 8))
-	feedKeys(s, "x")
-	if got := s.buf.Line(0); got != "x [hoge](url)y" {
-		t.Errorf("x = %q（隠した文字を消した）", got)
+}
+
+// モーションでなく隠した文字の上に残ったカーソル（インサートモードを抜けた位置に、拡張機能の一覧が後から届いた位置）は、次のキーの前に
+// 動かさず、コマンドはその実際の位置に働く（PR #526 のレビューの必須 1 と推奨 2）。期待値は、2026-12-04 に Neovim 0.12.5 の
+// nvim --clean で extmark の conceal を同じ位置に置き（conceallevel=3、concealcursor=nvic）、同じキーを打った結果である。
+// そこからのモーションは、着地点が隠した文字なら見える文字へ移す（Neovim は h が隠した * の 11、b が 11 に止まる）。
+//
+// req: FR-370, FR-371
+func TestConcealLeftOnHidden(t *testing.T) {
+	const bold = "text **bold**\nnext line here"
+	tests := []struct {
+		text  string
+		at    int
+		keys  string
+		want  string
+		wantB int
+	}{
+		{bold, 12, "x", "text **bold*", 11},
+		{bold, 12, "aX<Esc>", "text **bold**X", 13},
+		{bold, 12, "iZ<Esc>", "text **bold*Z*", 12},
+		{bold, 12, "AY<Esc>", "text **bold**Y", 13},
+		{bold, 12, "p", "text **bold**P", 13},
+		{"see [doc](url)", 13, "aW<Esc>", "see [doc](url)W", 14},
+		{"a **bold** more", 8, "aX<Esc>", "a **bold*X* more", 9},
+		{"a **bold** more", 8, "x", "a **bold* more", 8},
+	}
+	for _, tt := range tests {
+		s := setupConceal(t, tt.text)
+		if _, err := s.Registers().Yank(0, Register{Text: "P"}); err != nil {
+			t.Fatal(err)
+		}
+		s.SetCursor(pos(0, tt.at))
+		feedKeys(s, tt.keys)
+		if got := s.buf.Line(0); got != tt.want {
+			t.Errorf("%q の %d で %s = %q, want %q", tt.text, tt.at, tt.keys, got, tt.want)
+		}
+		if got := s.Cursor(); got != pos(0, tt.wantB) {
+			t.Errorf("%q の %d で %s の後のカーソル = %v, want 0:%d", tt.text, tt.at, tt.keys, got, tt.wantB)
+		}
+	}
+	for _, tt := range []struct {
+		key  string
+		want buffer.Position
+	}{
+		{"h", pos(0, 10)}, // 隠した * を繰り返して飛ばし、d
+		{"l", pos(0, 12)}, // 後ろに文字が無いので失敗し、動かない
+		{"w", pos(1, 0)},
+		{"b", pos(0, 7)}, // 隠した ** を飛ばして bold
+		{"j", pos(1, 12)},
+	} {
+		s := setupConceal(t, bold)
+		s.SetCursor(pos(0, 12))
+		feedKeys(s, tt.key)
+		if got := s.Cursor(); got != tt.want {
+			t.Errorf("隠した * から %s = %v, want %v", tt.key, got, tt.want)
+		}
+	}
+	// k で隠した文字に着いたら、後ろに見える文字が無いので前の d へ移し、望みの列は保つ。
+	s := setupConceal(t, bold)
+	s.SetCursor(pos(1, 12))
+	feedKeys(s, "k")
+	if got := s.Cursor(); got != pos(0, 10) {
+		t.Errorf("k = %v, want 0:10", got)
+	}
+	feedKeys(s, "j")
+	if got := s.Cursor(); got != pos(1, 12) {
+		t.Errorf("k j = %v, want 1:12（望みの列を保つ）", got)
 	}
 }

@@ -3,6 +3,7 @@ package ui
 import (
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
@@ -129,6 +130,34 @@ func TestConcealCursor(t *testing.T) {
 			if s.Cursor.Row != tt.row || s.Cursor.Col != tt.col {
 				t.Errorf("wrap %v, %v: cursor = %d,%d, want %d,%d", wrap, tt.cur, s.Cursor.Row, s.Cursor.Col, tt.row, tt.col)
 			}
+		}
+	}
+}
+
+// 隠した文字の上のカーソルは、後ろの見える文字のセル（無ければ行末）に描き、ルーラーのバイトの列には実際の位置を出す
+// （PR #526 のレビューの推奨 1）。表示の列は描いた列である。Neovim 0.12.5 のルーラーは、行末の隠した * の上で 1,13、
+// 行の全部を隠した行の先頭で 2,1 だった（Neovim は表示の列に隠した文字も数えるので、1 つ目は表示の列を付けない）。
+//
+// req: FR-369
+func TestConcealRuler(t *testing.T) {
+	b := buffer.New("text **bold**\nALL: whole line hidden\n")
+	c := NewConceals([]buffer.Range{crng(0, 5, 7), crng(0, 11, 13), crng(1, 0, 22)}, 2)
+	for _, tt := range []struct {
+		cur      buffer.Position
+		ruler    string
+		row, col int
+	}{
+		{pos(0, 12), "1,13-10", 0, 9},
+		{pos(1, 0), "2,1", 1, 0},
+		{pos(0, 10), "1,11-9", 0, 8},
+	} {
+		r := &Renderer{Width: 30, Height: 4, StatusLine: &StatusLine{Right: []string{"ruler"}}}
+		s := r.Render(&Frame{Text: b, LineLayout: LineLayout{Conceal: c}, Cursor: tt.cur})
+		if got := s.Grid.RowText(2); !strings.HasSuffix(strings.TrimRight(got, " "), tt.ruler) {
+			t.Errorf("%v のルーラー: %q, want %q", tt.cur, got, tt.ruler)
+		}
+		if s.Cursor.Row != tt.row || s.Cursor.Col != tt.col {
+			t.Errorf("%v の画面のカーソル = %d,%d, want %d,%d", tt.cur, s.Cursor.Row, s.Cursor.Col, tt.row, tt.col)
 		}
 	}
 }
