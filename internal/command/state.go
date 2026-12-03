@@ -187,6 +187,18 @@ type State struct {
 	// カーソルが移した先にある間の検索のモーション（n、N など）は、移す前の位置（一致の始まり）から検索する（conceal.go の searchCursor）。
 	// 移した先から検索すると、N が同じ一致の始まりに戻り、また同じ見える文字へ移されて進まないためである。
 	concealFrom *concealShift
+	// concealHold は、インサートモードを抜けた位置のカーソルを、拡張機能の一覧が後から届いても動かさない間かである（conceal.go の ConcealChanged）。
+	// インサートモードを抜けたとき（concealNote と SuspendMode）に、そのときのカーソルとバージョン番号（holdAt と holdVersion）と一緒に立てる。
+	// カーソルがそこから動くか、バッファが変わったら終わる（concealHeld。スクロール、:w、モードの出入りだけでは終わらない）。
+	concealHold bool
+	holdAt      buffer.Position
+	holdVersion uint64
+	// concealPending は、一覧が届いたときに、コマンドラインモードかキーの列の途中で移せなかったかである。
+	// ノーマルモードかビジュアルモードで次のキーを解釈する前か、キーの列の途中でないノーマルモードかビジュアルモードへ戻ったキーの後に移す（feed）。
+	concealPending bool
+	// searchLanded は、直前に解釈したキーの検索のモーションが成り立ったときの、カーソルの位置とバージョン番号である（from と version だけを使う）。
+	// 一覧が後から届いて、検索で着いた隠した文字から見える文字へ移すときに、concealFrom を記録するのに使う（ConcealChanged）。
+	searchLanded *concealShift
 
 	// scrollAmount は、回数を付けた <C-d> と <C-u> が決めた、送る行数（Vim の 'scroll'）である。0 なら決めていない。
 	// scrollAmountRows は、決めたときの表示領域の行数で、表示領域の行数が変わったら決めていないとして扱う（halfAmount）。
@@ -434,24 +446,37 @@ func (s *State) FeedUnrecorded(k editcmd.Key) Result {
 // 拡張機能が文字を隠しているバッファでは、ノーマルモードかビジュアルモードで解釈したキーのモーションか編集が、カーソルを隠した文字の上に
 // 置いたら、見える文字へ移す（conceal.go の avoidConceal。FR-370）。カーソルが動いた向き（動かなければ後ろ）へ移し、
 // 望みの列が変わらなかった（j と k など）なら望みの列を保つ。キーがモーションでなく、カーソルもバッファも変えなかったときは移さない。
-// インサートモードで解釈したキー（<Esc> を含む）の後と、範囲が後から届いた位置のカーソルは動かさず、次のコマンドはその実際の位置に働く
+// インサートモードで解釈したキー（<Esc> を含む）の後のカーソルは動かさず、次のコマンドはその実際の位置に働く
 // （Neovim 0.12.5 と同じ。PR #526 のレビューの必須 1 へのオーケストレータの決め）。編集のコマンド（x、オペレーター、r、~、.、p、J、u）の後に
 // 隠した文字の上に残すと、次の x や . が画面に見えない文字を書き換えるので、Neovim と違って移す（PR #526 の再レビューの必須 1）。
+// 範囲が後から届いた位置のカーソルは、ConcealChanged で移す（FR-374）。そのための記録（concealNote）は、隠した文字の無い
+// バッファでも付ける。一覧がまだ 1 つも届いていないバッファ（開いてすぐ）でも、インサートモードを抜けた位置を覚えておくためである。
+// 一覧が届いたときにコマンドラインモードかキーの列の途中で移せなかった（concealPending）なら、ノーマルモードかビジュアルモードで
+// 次のキーを解釈する前か、キーの列の途中でないノーマルモードかビジュアルモードへ戻ったキーの後に移す（concealArrive）。
 //
 // req: FR-370
 func (s *State) feed(k editcmd.Key) {
-	if !s.concealActive() {
-		s.feedKey(k)
-		return
-	}
 	before, want, version, mode := s.cursor, s.want, s.buf.Version(), s.mode
 	s.concealAhead, s.concealMoved = false, false
+	if !s.concealActive() {
+		s.feedKey(k)
+		s.concealNote(mode)
+		return
+	}
+	if s.concealPending && (mode == ModeNormal || mode.visual()) {
+		s.concealArrive()
+		before, want = s.cursor, s.want
+	}
 	s.feedKey(k)
+	s.concealNote(mode)
 	if mode == ModeInsert {
 		return
 	}
 	if s.concealMoved || s.cursor != before || s.buf.Version() != version {
 		s.avoidConceal(s.concealAhead || !s.cursor.Less(before), s.want == want)
+	}
+	if s.concealPending && (s.mode == ModeNormal || s.mode.visual()) && !s.parser.Pending() {
+		s.concealArrive()
 	}
 }
 
