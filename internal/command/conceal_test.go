@@ -19,9 +19,17 @@ func (linkConceal) Active() bool { return true }
 // boldPattern は、強調 **text** である。linkConceal は前後の ** も隠す。
 var boldPattern = regexp.MustCompile(`\*\*[^*]+\*\*`)
 
+// codePattern は、インラインのコード `text` である。linkConceal は前後の ` も隠す。
+var codePattern = regexp.MustCompile("`[^`]+`")
+
 func (linkConceal) Hidden(_ int, line string, b int) bool {
 	for _, m := range boldPattern.FindAllStringIndex(line, -1) {
 		if b >= m[0] && b < m[0]+2 || b >= m[1]-2 && b < m[1] {
+			return true
+		}
+	}
+	for _, m := range codePattern.FindAllStringIndex(line, -1) {
+		if b == m[0] || b == m[1]-1 {
 			return true
 		}
 	}
@@ -104,8 +112,8 @@ func TestConcealRightAtEnd(t *testing.T) {
 	}
 }
 
-// オペレーターの後の移動は、隠した文字も本文の文字として数える（dw は hoge だけを消す）。オペレーターの後のカーソルは、
-// 隠した文字の上でも動かさない（Neovim 0.12.5 も dw の後のカーソルは隠した ] の上に残る）。
+// オペレーターの後の移動は、隠した文字も本文の文字として数える（dw は hoge だけを消す）。オペレーターの後のカーソルが隠した文字の上なら、
+// 後ろの見える文字へ移す（Neovim 0.12.5 は隠した ] の上に残す。PR #526 の再レビューの必須 1）。
 //
 // req: FR-372, FR-370
 func TestConcealOperator(t *testing.T) {
@@ -115,8 +123,8 @@ func TestConcealOperator(t *testing.T) {
 	if got := s.buf.Line(0); got != "x [](url) y" {
 		t.Errorf("dw = %q", got)
 	}
-	if got := s.Cursor().Byte; got != 3 {
-		t.Errorf("dw の後のカーソル = %d, want 3（隠した ] のまま）", got)
+	if got := s.Cursor().Byte; got != 9 {
+		t.Errorf("dw の後のカーソル = %d, want 9（隠した ](url) の後ろの空白）", got)
 	}
 	s = setupConceal(t, "x [hoge](url) y")
 	s.SetCursor(pos(0, 3))
@@ -223,6 +231,44 @@ func TestConcealInsert(t *testing.T) {
 	feedKeys(s, "<Esc>")
 	if got := s.Cursor().Byte; got != 7 {
 		t.Errorf("<Esc> = %d, want 7（隠した ] のまま）", got)
+	}
+}
+
+// 編集のコマンド（x、オペレーター、r、~、.、p、J、u）の後にカーソルが隠した文字の上にあれば、後ろの見える文字（無ければ前）へ移すので、
+// 次のキーは画面に描いたカーソルの文字に働く（PR #526 の再レビューの必須 1。Neovim 0.12.5 は隠した文字の上に残し、次の x が見えない文字を消す）。
+//
+// req: FR-370
+func TestConcealAfterEdit(t *testing.T) {
+	tests := []struct {
+		name  string
+		text  string
+		at    int
+		keys  string
+		want  string
+		wantB int
+	}{
+		{"x の後の .", "これは**強調**と`コード`の行", 19, "x.", "これは**強調**`ード`の行", 20},
+		{"dw の後の x", "x [hoge](fuga/piyo.html) y", 3, "dwx", "x [](fuga/piyo.html)y", 20},
+		{"x の後の rQ", "x [hoge](fuga) y", 6, "xrQ", "x [hog](fuga)Qy", 13},
+		{"~ で隠した * に着く", "ab**cd**", 1, "~", "aB**cd**", 4},
+		{"u で隠した ] に着く", "x [hoge](url) y", 7, "xu", "x [hoge](url) y", 13},
+		{"u の後の <C-r>", "x [hoge](url) y", 7, "xu<C-r>", "x [hoge(url) y", 7},
+		{"p で隠した ] に着く", "x [hoge(url) y", 6, "p", "x [hoge](url) y", 13},
+		{"J で隠した ) に着く", "[a](u\n) z", 0, "J", "[a](u) z", 6},
+	}
+	for _, tt := range tests {
+		s := setupConceal(t, tt.text)
+		if _, err := s.Registers().Yank(0, Register{Text: "]"}); err != nil {
+			t.Fatal(err)
+		}
+		s.SetCursor(pos(0, tt.at))
+		feedKeys(s, tt.keys)
+		if got := s.buf.Line(0); got != tt.want {
+			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
+		}
+		if got := s.Cursor(); got != pos(0, tt.wantB) {
+			t.Errorf("%s: カーソル = %v, want 0:%d", tt.name, got, tt.wantB)
+		}
 	}
 }
 

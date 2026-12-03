@@ -57,6 +57,7 @@ func (e *Editor) setConceals(extID string, p ext.ConcealSetParams) bool {
 		bs.concealLayers = map[string]*ui.ConcealLayer{}
 	}
 	bs.concealLayers[extID] = l
+	bs.concealVersion = bs.buf.Version()
 	bs.setConcealLayers()
 	return true
 }
@@ -64,7 +65,14 @@ func (e *Editor) setConceals(extID string, p ext.ConcealSetParams) bool {
 // shiftAllConceals は、バッファ bs のすべての拡張機能の隠した範囲を、適用した変更 ch の編集に合わせてずらす。
 //
 // req: FR-367
+//
+// 範囲をずらし終えたバージョン番号（concealVersion）より前の変更は、もうずらしてあるので何もしない。commitChange は Feed が戻った後に
+// 呼ばれるが、State はキーを解釈し終えた時点（Feed の中）で隠した文字を引く（concealQuery）ので、そこで先にずらすためである。
 func (bs *bufferState) shiftAllConceals(ch buffer.Change) {
+	if ch.After <= bs.concealVersion {
+		return
+	}
+	bs.concealVersion = ch.After
 	if len(bs.concealLayers) == 0 {
 		return
 	}
@@ -94,6 +102,7 @@ func (bs *bufferState) removeConceals(extID string) {
 func (bs *bufferState) clearConceals() {
 	bs.concealLayers = nil
 	bs.concealView = nil
+	bs.concealVersion = 0
 }
 
 // setConcealLayers は、拡張機能ごとの ConcealLayer を、拡張機能の ID の順に並べて concealView にする。
@@ -125,6 +134,15 @@ func (q concealQuery) Active() bool {
 }
 
 // Hidden は、n 行目（テキスト line）の byteOff の文字を隠しているかを返す。
+// 処理中の Feed がバッファへ適用した変更（State.PendingChanges）で、範囲を先にずらしてから引く（shiftAllConceals）。
+// State は編集のコマンドの後のカーソルを Feed の中で確かめる（FR-370）が、commitChange は Feed が戻った後に呼ばれるので、
+// ずらさずに引くと、編集の前の範囲を編集の後のテキストに当ててしまう（PR #526 の再レビューの必須 1 の直しを、実物で確かめて見つけた）。
 func (q concealQuery) Hidden(n int, line string, byteOff int) bool {
-	return q.Active() && q.bs.concealView.Hidden(n, line, byteOff)
+	if !q.Active() {
+		return false
+	}
+	for _, ch := range q.st.PendingChanges() {
+		q.bs.shiftAllConceals(ch)
+	}
+	return q.bs.concealView != nil && q.bs.concealView.Hidden(n, line, byteOff)
 }

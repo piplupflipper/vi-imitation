@@ -431,10 +431,12 @@ func (s *State) FeedUnrecorded(k editcmd.Key) Result {
 }
 
 // feed は、キーを 1 個解釈する。マクロの再生もここを通るので、記録はしない。
-// 拡張機能が文字を隠しているバッファでは、解釈でモーションが動かしたカーソル（ノーマルモードとビジュアルモード）が隠した文字の上にあれば、
-// 見える文字へ移す（conceal.go の avoidConceal。FR-370）。カーソルが動いた向きへ移し、望みの列が変わらなかった（j と k など）なら望みの列を保つ。
-// モーションでなく隠した文字の上に残ったカーソル（インサートモードを抜けた位置、オペレーターの後、範囲が後から届いた位置）は動かさず、
-// 次のコマンドはその実際の位置に働く（Neovim 0.12.5 と同じ。PR #526 のレビューの必須 1 へのオーケストレータの決め）。
+// 拡張機能が文字を隠しているバッファでは、ノーマルモードかビジュアルモードで解釈したキーのモーションか編集が、カーソルを隠した文字の上に
+// 置いたら、見える文字へ移す（conceal.go の avoidConceal。FR-370）。カーソルが動いた向き（動かなければ後ろ）へ移し、
+// 望みの列が変わらなかった（j と k など）なら望みの列を保つ。キーがモーションでなく、カーソルもバッファも変えなかったときは移さない。
+// インサートモードで解釈したキー（<Esc> を含む）の後と、範囲が後から届いた位置のカーソルは動かさず、次のコマンドはその実際の位置に働く
+// （Neovim 0.12.5 と同じ。PR #526 のレビューの必須 1 へのオーケストレータの決め）。編集のコマンド（x、オペレーター、r、~、.、p、J、u）の後に
+// 隠した文字の上に残すと、次の x や . が画面に見えない文字を書き換えるので、Neovim と違って移す（PR #526 の再レビューの必須 1）。
 //
 // req: FR-370
 func (s *State) feed(k editcmd.Key) {
@@ -442,10 +444,13 @@ func (s *State) feed(k editcmd.Key) {
 		s.feedKey(k)
 		return
 	}
-	before, want := s.cursor, s.want
+	before, want, version, mode := s.cursor, s.want, s.buf.Version(), s.mode
 	s.concealAhead, s.concealMoved = false, false
 	s.feedKey(k)
-	if s.concealMoved {
+	if mode == ModeInsert {
+		return
+	}
+	if s.concealMoved || s.cursor != before || s.buf.Version() != version {
 		s.avoidConceal(s.concealAhead || !s.cursor.Less(before), s.want == want)
 	}
 }

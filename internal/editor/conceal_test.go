@@ -61,6 +61,36 @@ func TestConcealScreenAndMotion(t *testing.T) {
 	h.screenHas("空の一覧で素に戻る", "x [](fuga/piyo.html) y")
 }
 
+// 編集のコマンドの後にカーソルが隠した文字の上にあれば、拡張機能が一覧を送り直す前でも、編集でずらした範囲で確かめて見える文字へ移す。
+// 次のキーは画面に描いたカーソルの文字に働く（PR #526 の再レビューの必須 1）。
+//
+// req: FR-370
+func TestConcealAfterEditEditor(t *testing.T) {
+	h := start(t, Config{})
+	h.keys("ix [hoge](fuga) y<Esc>0")
+	h.settle()
+	h.setConceal(concealRange(0, 2, 3), concealRange(0, 7, 14))
+	// e で x を打つと、隠した ] に着くので、後ろの見える空白へ移す。続く rQ は空白を書き換える。
+	h.keys("fex")
+	h.settle()
+	if got := h.cursor(); got != (buffer.Position{Line: 0, Byte: 13}) {
+		t.Errorf("x の後のカーソル = %+v, want 0,13（隠した ](fuga) の後ろの空白）", got)
+	}
+	h.keys("rQ")
+	h.settle()
+	h.e.do(func() {
+		if got := h.e.cur.buf.Line(0); got != "x [hog](fuga)Qy" {
+			t.Errorf("rQ = %q", got)
+		}
+	})
+	// u で戻した位置は隠した ] の上なので、後ろの見える文字へ移す。
+	h.keys("u")
+	h.settle()
+	if got := h.cursor(); got != (buffer.Position{Line: 0, Byte: 13}) {
+		t.Errorf("u の後のカーソル = %+v, want 0,13", got)
+	}
+}
+
 // conceal/set は diagnostic/set と同じく、古い版の一覧を今の版へずらし、新しい版の一覧を捨てる。拡張機能が異常で終わったら消える。
 // 隠すのは client の画面のバッファの表示領域だけで、ポップアップとプレビューの並べ方と、その中の State の問い合わせには渡さない。
 //

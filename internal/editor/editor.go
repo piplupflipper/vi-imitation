@@ -631,6 +631,8 @@ type bufferState struct {
 	// （conceal.go）。隠した範囲が無ければ concealView は nil である。
 	concealLayers map[string]*ui.ConcealLayer
 	concealView   *ui.Conceals
+	// concealVersion は、concealLayers を編集に合わせてずらし終えたバージョン番号である（shiftAllConceals）。
+	concealVersion uint64
 
 	// decoBuilding は、decoView を別の goroutine で作っている途中かである（rebuildDecorations）。
 	decoBuilding bool
