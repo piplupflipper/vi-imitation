@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -26,6 +27,7 @@ type host struct {
 	mu       sync.Mutex
 	decos    []ext.DecorationSetParams
 	virts    []ext.VirtualTextSetParams
+	conceals []ext.ConcealSetParams
 	msgs     []ext.MessageShowParams
 	progress []ext.ProgressReportParams
 	seq      uint64
@@ -72,6 +74,15 @@ func connectWith(t testing.TB, apiVersion, settings string, setup func(*extensio
 					t.Errorf("virtualText/set: %v", err)
 				}
 				h.virts = append(h.virts, p)
+			case ext.MethodConcealSet:
+				var p ext.ConcealSetParams
+				if err := json.Unmarshal(n.Params, &p); err != nil {
+					t.Errorf("conceal/set: %v", err)
+				}
+				if err := p.Validate(); err != nil {
+					t.Errorf("conceal/set: %v", err)
+				}
+				h.conceals = append(h.conceals, p)
 			case ext.MethodMessageShow:
 				var p ext.MessageShowParams
 				_ = json.Unmarshal(n.Params, &p)
@@ -438,6 +449,100 @@ func TestSettingsProblems(t *testing.T) {
 	}
 	if h.x.cfg.colors[colorDash].Fg != "#ff0000" {
 		t.Errorf("誤りの無い色を使わない: %+v", h.x.cfg.colors[colorDash])
+	}
+}
+
+// lastConceals は、最後に届いた conceal/set を返す。届いていなければ失敗にする。
+func (h *host) lastConceals() ext.ConcealSetParams {
+	h.t.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.conceals) == 0 {
+		h.t.Fatal("conceal/set が届いていない")
+	}
+	return h.conceals[len(h.conceals)-1]
+}
+
+// TestConcealLifecycle は、隠す範囲の一覧を、描くたびに装飾と同じバージョン番号で送り、インサートモードの間と、
+// 描画を切り替えで止めている間と、大きさの上限を超えたバッファでは空にすることを確かめる。
+//
+// req: FR-378, FR-381
+func TestConcealLifecycle(t *testing.T) {
+	h := connect(t, `{"maxLineBytes": 40}`)
+	h.open(1, "markdown", "a **b** [c](http://d)")
+	h.window(ext.ModeNormal)
+	hidden := func() string {
+		t.Helper()
+		c := h.lastConceals()
+		decs, _ := h.last()
+		if c.Version != decs.Version {
+			t.Errorf("conceal/set の版 %d が decoration/set の版 %d と違う", c.Version, decs.Version)
+		}
+		var b strings.Builder
+		for _, r := range c.Conceals {
+			fmt.Fprintf(&b, "%d:%d-%d ", r.Range.Start.Line, r.Range.Start.Byte, r.Range.End.Byte)
+		}
+		return strings.TrimSpace(b.String())
+	}
+	const all = "0:2-3 0:3-4 0:5-6 0:6-7 0:8-9 0:10-11 0:11-12 0:12-20 0:20-21"
+	if got := hidden(); got != all {
+		t.Fatalf("隠す範囲 = %q, want %q", got, all)
+	}
+	h.window(ext.ModeInsert)
+	if got := hidden(); got != "" {
+		t.Errorf("インサートモードで隠す範囲 = %q, want 空", got)
+	}
+	h.window(ext.ModeNormal)
+	if got := hidden(); got != all {
+		t.Errorf("ノーマルモードに戻った後の隠す範囲 = %q, want %q", got, all)
+	}
+	var res ext.CommandExecuteResult
+	if err := h.call(ext.MethodCommandExecute, ext.CommandExecuteParams{ID: toggleCommand, Buffer: 1, Version: 1}, &res); err != nil || !res.OK {
+		t.Fatalf("command/execute: %v %+v", err, res)
+	}
+	h.sync()
+	if got := hidden(); got != "" {
+		t.Errorf("描画を止めた後の隠す範囲 = %q, want 空", got)
+	}
+	if err := h.call(ext.MethodCommandExecute, ext.CommandExecuteParams{ID: toggleCommand, Buffer: 1, Version: 1}, &res); err != nil || !res.OK {
+		t.Fatalf("command/execute: %v %+v", err, res)
+	}
+	h.sync()
+	// 行を上限より長くすると、隠す範囲も消す。
+	h.notify(ext.MethodBufferChange, ext.BufferChangeParams{Buffer: 1, FromVersion: 1, ToVersion: 2, Edits: []ext.Edit{
+		{Range: ext.Range{Start: ext.Position{Line: 0, Byte: 0}, End: ext.Position{Line: 0, Byte: 0}}, Text: strings.Repeat("x", 30)},
+	}})
+	if got := hidden(); got != "" {
+		t.Errorf("上限を超えた後の隠す範囲 = %q, want 空", got)
+	}
+}
+
+// TestConcealOldHost は、範囲を隠せない本体（拡張機能 API 0.31.0 より前）には conceal/set を送らず、
+// リンクのアイコンも出さずに、段階 1 と同じく色と飾りだけで描くことを確かめる。
+//
+// req: FR-381
+func TestConcealOldHost(t *testing.T) {
+	env, src := realGrammar(t)
+	testGrammars(t)
+	h := connectWith(t, "0.30.0", "", func(x *extension) {
+		x.grammarEnv = env
+		x.grammarSourceOverride = &src
+	})
+	h.open(1, "markdown", "# a **b** [c](http://d)")
+	h.window(ext.ModeNormal)
+	decs, virts := h.last()
+	if len(decs.Decorations) == 0 {
+		t.Fatal("描かない")
+	}
+	for _, v := range virts.VirtualTexts {
+		if v.Placement == ext.VirtualTextInline {
+			t.Errorf("古い本体にアイコンを出した: %+v", v)
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.conceals) != 0 {
+		t.Errorf("古い本体に conceal/set を送った: %+v", h.conceals)
 	}
 }
 

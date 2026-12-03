@@ -6,9 +6,9 @@ import (
 
 // inlineKind は、インライン用の文法の構文木から取り出す範囲の種類である。
 //
-// 段階 1 は、範囲に色と飾りを付けるだけで、記号（*、`、[、] など）とリンクの URL は隠さない（#521）。
-// 段階 2（#523）で本体に範囲を隠す API が入ったら、記号（inlineCodeDelim、inlineEmphasisDelim、inlineLinkPunct）と
-// URL（inlineLinkDest）の範囲を、隠す範囲の計算にもそのまま使う。このため、色を付ける範囲と記号の範囲を分けて取り出す。
+// 色を付ける範囲（inlineCode、inlineStrong など）と、隠す範囲（inlineCodeDelim、inlineEmphasisDelim、inlineLinkPunct、
+// inlineLinkDest、inlineEscape）と、リンクのアイコンを置く位置（inlineLink）を分けて取り出す。
+// 段階 1（#522）は色だけを付け、段階 2（#530）で、本体が範囲を隠せる（conceal/set）ときに記号と URL を隠す（render.go の inline）。
 type inlineKind uint8
 
 const (
@@ -27,15 +27,36 @@ const (
 	inlineLinkText
 	// inlineLinkDest は、リンクの URL（link_destination）である。
 	inlineLinkDest
-	// inlineLinkPunct は、リンクと画像の記号（!、[、]、(、)）と、参照リンクの参照の名前（link_label）と題（link_title）である。
+	// inlineLinkPunct は、リンクと画像の記号（!、[、]、(、)）と、参照リンクの参照の名前（link_label。[ と ] を含む）である。
+	// 脚注（[^1]）、callout（[!NOTE]）、wiki のリンク（[[ページ]]）の shortcut_link の [ と ] は含めない（render-markdown.nvim は
+	// 別の要素として描くが、この拡張機能は描かないので、記号を見せたままにする）。
 	inlineLinkPunct
+	// inlineLinkTitle は、リンクと画像の題（link_title。" を含む）である。nvim の markdown_inline の query は題を隠さない。
+	inlineLinkTitle
 	// inlineAutolink は、<> で囲んだ URL とメールアドレス（uri_autolink、email_autolink）である。< と > を含む。
 	inlineAutolink
+	// inlineEscape は、バックスラッシュのエスケープ（backslash_escape）と強制改行（hard_line_break）の \ の 1 文字である。
+	inlineEscape
+	// inlineLink は、アイコンを置くリンクの全体である（inline_link、image、full_reference_link、uri_autolink、email_autolink。
+	// render-markdown.nvim がアイコンを置く要素）。link に要素の種類を入れる。
+	inlineLink
+)
+
+// linkType は、inlineLink の要素の種類である。アイコンを選ぶのに使う。
+type linkType uint8
+
+const (
+	linkInline linkType = iota
+	linkImage
+	linkReference
+	linkURI
+	linkEmail
 )
 
 // inlineSpan は、インラインの範囲である。start と end は、解析したテキストの中のバイト位置である。
 type inlineSpan struct {
 	kind       inlineKind
+	link       linkType
 	start, end int
 }
 
@@ -95,15 +116,34 @@ func (p *inlineParser) parse(text []byte) []inlineSpan {
 	tree := p.parser.Parse(text, nil)
 	defer tree.Close()
 	var out []inlineSpan
-	collectInline(tree.RootNode(), "", &out)
+	collectInline(tree.RootNode(), "", text, &out)
 	return out
 }
 
-// collectInline は、ノード n とその子孫から範囲を取り出して out に足す。parent は n の親の種類である。
-func collectInline(n *sitter.Node, parent string, out *[]inlineSpan) {
+// linkTypes は、アイコンを置くリンクのノードの種類である。
+var linkTypes = map[string]linkType{
+	"inline_link": linkInline, "image": linkImage, "full_reference_link": linkReference,
+	"uri_autolink": linkURI, "email_autolink": linkEmail,
+}
+
+// plainShortcut は、shortcut_link のノード n が、[ と ] を隠してよい普通のリンクかを返す。
+// 脚注（[^1]）、callout（[!NOTE]）、wiki のリンク（[[ページ]] の内側の [ページ]）は、記号を見せたままにする（inlineLinkPunct の doc）。
+func plainShortcut(n *sitter.Node, text []byte) bool {
+	start, end := int(n.StartByte()), int(n.EndByte())
+	if end-start >= 3 && (text[start+1] == '^' || text[start+1] == '!') {
+		return false
+	}
+	return start == 0 || end >= len(text) || text[start-1] != '[' || text[end] != ']'
+}
+
+// collectInline は、ノード n とその子孫から範囲を取り出して out に足す。parent は n の親の種類、text は解析したテキストである。
+func collectInline(n *sitter.Node, parent string, text []byte, out *[]inlineSpan) {
 	kind := n.Kind()
 	add := func(k inlineKind) {
 		*out = append(*out, inlineSpan{kind: k, start: int(n.StartByte()), end: int(n.EndByte())})
+	}
+	if t, ok := linkTypes[kind]; ok {
+		*out = append(*out, inlineSpan{kind: inlineLink, link: t, start: int(n.StartByte()), end: int(n.EndByte())})
 	}
 	switch kind {
 	case "code_span":
@@ -137,17 +177,38 @@ func collectInline(n *sitter.Node, parent string, out *[]inlineSpan) {
 	case "link_destination":
 		add(inlineLinkDest)
 		return
-	case "link_label", "link_title":
+	case "link_label":
 		add(inlineLinkPunct)
+		return
+	case "link_title":
+		add(inlineLinkTitle)
 		return
 	case "!", "[", "]", "(", ")":
 		if linkNodes[parent] {
 			add(inlineLinkPunct)
 		}
 		return
+	case "shortcut_link":
+		if !plainShortcut(n, text) {
+			// 記号を見せたまま、文字列にだけリンクの色を付ける。
+			for i := range n.ChildCount() {
+				if c := n.Child(i); c.Kind() == "link_text" {
+					*out = append(*out, inlineSpan{kind: inlineLinkText, start: int(c.StartByte()), end: int(c.EndByte())})
+				}
+			}
+			return
+		}
+	case "backslash_escape":
+		*out = append(*out, inlineSpan{kind: inlineEscape, start: int(n.StartByte()), end: int(n.StartByte()) + 1})
+		return
+	case "hard_line_break":
+		if text[n.StartByte()] == '\\' {
+			*out = append(*out, inlineSpan{kind: inlineEscape, start: int(n.StartByte()), end: int(n.StartByte()) + 1})
+		}
+		return
 	}
 	for i := range n.ChildCount() {
-		collectInline(n.Child(i), kind, out)
+		collectInline(n.Child(i), kind, text, out)
 	}
 }
 

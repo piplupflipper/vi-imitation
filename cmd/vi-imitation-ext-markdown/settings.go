@@ -23,12 +23,14 @@ import (
 //	  "heading": { "enabled": true, "icons": ["󰲡 ", "󰲣 ", "󰲥 ", "󰲧 ", "󰲩 ", "󰲫 "] },
 //	  "bullet": { "enabled": true, "icons": ["●", "○", "◆", "◇"] },
 //	  "checkbox": { "enabled": true, "unchecked": "󰄱 ", "checked": "󰱒 " },
-//	  "code": { "enabled": true },
+//	  // conceal は、記号（インラインのコードの `、強調の * など、リンクの [ と ] と URL）を隠すか。省くと true
+//	  "code": { "enabled": true, "conceal": true },
 //	  "quote": { "enabled": true, "icon": "▋" },
 //	  "dash": { "enabled": true, "icon": "─" },
 //	  "table": { "enabled": true },
-//	  "emphasis": { "enabled": true },
-//	  "link": { "enabled": true },
+//	  "emphasis": { "enabled": true, "conceal": true },
+//	  // icons は、リンクの前に URL の種類のアイコンを出すか。省くと true
+//	  "link": { "enabled": true, "conceal": true, "icons": true },
 //	  // 色。名前ごとに既定の色を置き換える（既定とは混ぜない）。値は本体の設定の colors と同じ形（fg、bg、bold など）
 //	  "colors": { "heading1": { "fg": "#e2a478", "bg": "#3a4850" } },
 //	  // 文法の取得元と版（tree-sitter の拡張機能の parsers の項目の repo と version と同じ意味）と、ビルドする C コンパイラ。
@@ -44,12 +46,12 @@ type settings struct {
 	Heading  *iconsSettings           `json:"heading,omitempty"`
 	Bullet   *iconsSettings           `json:"bullet,omitempty"`
 	Checkbox *checkboxSettings        `json:"checkbox,omitempty"`
-	Code     *elementSettings         `json:"code,omitempty"`
+	Code     *concealSettings         `json:"code,omitempty"`
 	Quote    *iconSettings            `json:"quote,omitempty"`
 	Dash     *iconSettings            `json:"dash,omitempty"`
 	Table    *elementSettings         `json:"table,omitempty"`
-	Emphasis *elementSettings         `json:"emphasis,omitempty"`
-	Link     *elementSettings         `json:"link,omitempty"`
+	Emphasis *concealSettings         `json:"emphasis,omitempty"`
+	Link     *linkSettings            `json:"link,omitempty"`
 	Colors   map[string]colorSettings `json:"colors,omitempty"`
 	Parser   *parserSettings          `json:"parser,omitempty"`
 	Compiler *string                  `json:"compiler,omitempty"`
@@ -78,6 +80,20 @@ type parserSettings struct {
 // elementSettings は、1 つの要素を描くかである。
 type elementSettings struct {
 	Enabled *bool `json:"enabled,omitempty"`
+}
+
+// concealSettings は、記号を隠せる要素（インラインのコードと強調）の設定である。
+// Conceal は、本体が範囲を隠せる（拡張機能 API 0.31.0 以降）ときに、記号を隠すかである（FR-381）。
+type concealSettings struct {
+	Enabled *bool `json:"enabled,omitempty"`
+	Conceal *bool `json:"conceal,omitempty"`
+}
+
+// linkSettings は、リンクの設定である。Conceal は記号と URL を隠すか、Icons はリンクの前にアイコンを出すかである（FR-381）。
+type linkSettings struct {
+	Enabled *bool `json:"enabled,omitempty"`
+	Conceal *bool `json:"conceal,omitempty"`
+	Icons   *bool `json:"icons,omitempty"`
 }
 
 // iconsSettings は、深さやレベルで替える記号の列を持つ要素の設定である。
@@ -217,6 +233,9 @@ type config struct {
 	maxBytes, maxLineBytes int
 	// heading から link は、要素ごとに描くかである。
 	heading, bullet, checkbox, code, quote, dash, table, emphasis, link bool
+	// codeConceal、emphasisConceal、linkConceal は、要素の記号（とリンクの URL）を隠すかである。linkIcons は、リンクの前にアイコンを出すかである。
+	// どれも、要素を描き（code、emphasis、link が true）、本体が範囲を隠せるときにだけ効く（renderer.concealing）。
+	codeConceal, emphasisConceal, linkConceal, linkIcons bool
 
 	headingIcons, bulletIcons []string
 	unchecked, checked        string
@@ -230,6 +249,7 @@ type config struct {
 func defaultConfig() *config {
 	c := &config{
 		enabled: true, heading: true, bullet: true, checkbox: true, code: true, quote: true, dash: true, table: true, emphasis: true, link: true,
+		codeConceal: true, emphasisConceal: true, linkConceal: true, linkIcons: true,
 		headingIcons: defaultHeadingIcons, bulletIcons: defaultBulletIcons,
 		unchecked: defaultUnchecked, checked: defaultChecked, quoteIcon: defaultQuoteIcon, dashIcon: defaultDashIcon,
 		grammar:  grammarSource{repo: defaultGrammarRepo, version: defaultGrammarVersion, compiler: defaultCompiler},
@@ -252,7 +272,7 @@ func attrPtr(a ext.TextAttr) *ext.TextAttr {
 // parseSettings は、initialize の settings を読んで検査する。settings が無ければ既定の設定を返す。
 // 誤りのある項目は使わずに既定のままにし、誤りを並べて返す（呼び出し側は、最初の buffer/open で利用者に知らせる）。
 //
-// req: FR-365
+// req: FR-365, FR-381
 func parseSettings(raw json.RawMessage) (*config, []string) {
 	c := defaultConfig()
 	trimmed := bytes.TrimSpace(raw)
@@ -362,13 +382,22 @@ func parseSettings(raw json.RawMessage) (*config, []string) {
 		}
 		*f.icon = f.v.Icon
 	}
+	if s.Table != nil {
+		set(&c.table, s.Table.Enabled)
+	}
 	for _, f := range []struct {
-		v  *elementSettings
-		on *bool
-	}{{s.Code, &c.code}, {s.Table, &c.table}, {s.Emphasis, &c.emphasis}, {s.Link, &c.link}} {
+		v           *concealSettings
+		on, conceal *bool
+	}{{s.Code, &c.code, &c.codeConceal}, {s.Emphasis, &c.emphasis, &c.emphasisConceal}} {
 		if f.v != nil {
 			set(f.on, f.v.Enabled)
+			set(f.conceal, f.v.Conceal)
 		}
+	}
+	if l := s.Link; l != nil {
+		set(&c.link, l.Enabled)
+		set(&c.linkConceal, l.Conceal)
+		set(&c.linkIcons, l.Icons)
 	}
 	names := slices.Sorted(func(yield func(string) bool) {
 		for n := range s.Colors {

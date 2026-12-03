@@ -44,7 +44,8 @@ type tableRow struct {
 //
 //   - 各行の | に縦の罫線を重ね、区切りの行の - を横の罫線にし、寄せ方の : の位置に印を置く
 //   - セルの幅を列ごとの最大にそろえる。足りない幅は、セルの寄せ方に合わせて、セルの前か後ろ（中央寄せなら両方）に inline の仮想テキストの空白を差し込む。
-//     本体に文字を隠す仕組みが無いので、広いセルを狭めることはできず、列の幅は、セルの表示幅（前後の空白を含む）の最大になる
+//     列の幅は、セルの表示幅（前後の空白を含む）の最大になる。セルの表示幅は、インラインの記号と URL を隠した後の幅に、
+//     リンクのアイコンの幅を足したものである（cellMarks。FR-380）
 //   - テーブルの前と後ろの行が空行なら、そこに上と下の罫線を重ねる（pipe_table.border_virtual の既定の false と同じ。空行でなければ描かない。
 //     本体に本文に無い行を差し込む仕組みが無いので、nvim のように仮想の行には描かない）
 //
@@ -54,7 +55,7 @@ type tableRow struct {
 //   - 行の頭か終わりに | の無い行や、セルの数が見出しの行と違う行のあるもの。ただし、表の後ろに空行を挟まずに続く、| で始まらない行は、
 //     表に含めずに本文のまま見せ、その前までの行を描く（render-markdown.nvim と同じ）
 //
-// req: FR-363
+// req: FR-363, FR-380
 func (r *renderer) table(n *sitter.Node) {
 	if !r.cfg.table {
 		return
@@ -172,6 +173,9 @@ func (r *renderer) tableRows(n *sitter.Node) (rows []tableRow, aligns []align, o
 				aligns = append(aligns, alignOf(strings.TrimSpace(string(cell))))
 			}
 		}
+		if !tr.delim {
+			r.cellMarks(c, &tr)
+		}
 		rows = append(rows, tr)
 	}
 	if len(rows) < 2 || !rows[0].head || !rows[1].delim || len(aligns) == 0 {
@@ -183,6 +187,58 @@ func (r *renderer) tableRows(n *sitter.Node) (rows []tableRow, aligns []align, o
 		}
 	}
 	return rows, aligns, true
+}
+
+// cellMarks は、テーブルの行のノード c のセル（pipe_table_cell）の中で隠す範囲とリンクのアイコン（renderer.inlineMarks）の幅を、
+// tr のセルの表示幅から引き、足す。列の幅と、窓に収まるかの判定を、隠した後の見た目で数えるためである（FR-380）。
+// 隠す範囲とアイコンそのものは、後でセルのノードを訪ねたとき（renderer.inline）に置く。インラインの解析の結果は覚えてあるので、2 回は解析しない。
+//
+// req: FR-380
+func (r *renderer) cellMarks(c *sitter.Node, tr *tableRow) {
+	if !r.concealing {
+		return
+	}
+	line := r.d.line(tr.row)
+	lineStart := r.d.lineStarts[tr.row]
+	// cellOf は、行の頭からのバイト位置 col のセルの番号を返す。セルの外なら -1 である。
+	cellOf := func(col int) int {
+		for j := 0; j+1 < len(tr.pipes); j++ {
+			if col > tr.pipes[j] && col < tr.pipes[j+1] {
+				return j
+			}
+		}
+		return -1
+	}
+	for i := range c.NamedChildCount() {
+		cell := c.NamedChild(i)
+		if cell.Kind() != "pipe_table_cell" {
+			continue
+		}
+		text, segs := inlineText(cell, r.d.src, r.textBuf[:0], r.segBuf[:0])
+		r.textBuf, r.segBuf = text, segs
+		if len(segs) == 0 {
+			continue
+		}
+		r.marks, r.icons = r.inlineMarks(text, r.inl.spans(text), r.marks[:0], r.icons[:0])
+		for _, m := range mergeRanges(r.marks) {
+			a, ok := docOffset(segs, m.start)
+			if !ok {
+				continue
+			}
+			col := a - lineStart
+			end := min(col+(m.end-m.start), len(line))
+			if j := cellOf(col); j >= 0 && col < end {
+				tr.widths[j] -= ui.StringWidth(string(line[col:end]), ui.DefaultTabStop)
+			}
+		}
+		for _, ic := range r.icons {
+			if a, ok := docOffset(segs, ic.at); ok {
+				if j := cellOf(a - lineStart); j >= 0 {
+					tr.widths[j] += ui.StringWidth(ic.text, ui.DefaultTabStop)
+				}
+			}
+		}
+	}
 }
 
 // alignOf は、区切りの行のセルの文字列（前後の空白を除いたもの）から寄せ方を返す。
