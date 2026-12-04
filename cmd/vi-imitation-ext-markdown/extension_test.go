@@ -404,17 +404,176 @@ func TestInsertModeHide(t *testing.T) {
 	}
 }
 
-// connectDefer は、connect と同じく実物の文法を使う拡張機能を、インサートモードの間の計算をまとめるしきい値 slow と、
-// 打鍵が止まったとみなす間 quiet で繋ぐ。
-func connectDefer(t *testing.T, slow, quiet time.Duration) *host {
+// deferControl は、インサートモードの間の計算をまとめる拡張機能の、打鍵が止まったとみなすタイマーと、解析の goroutine の止めを、
+// テストから操る（FR-386 の時機のテスト）。
+type deferControl struct {
+	mu sync.Mutex
+	// timers は、拡張機能が作ったタイマーの関数と、止められたかである。
+	timers []*fakeTimer
+	// hold が立っていると、解析の goroutine は次の 1 件の処理の始まりで、entered に知らせてから release を待つ。
+	hold     bool
+	entered  chan struct{}
+	release  chan struct{}
+	released sync.Once
+}
+
+// fakeTimer は、テストが呼ぶまで動かないタイマーである。
+type fakeTimer struct {
+	c       *deferControl
+	f       func()
+	stopped bool
+}
+
+func (ft *fakeTimer) Stop() bool {
+	ft.c.mu.Lock()
+	defer ft.c.mu.Unlock()
+	was := !ft.stopped
+	ft.stopped = true
+	return was
+}
+
+// fire は、最後に作られた、止められていないタイマーの関数を呼ぶ（打鍵が止まったとみなす間が過ぎた）。無ければテストを落とす。
+func (c *deferControl) fire(t *testing.T) {
+	t.Helper()
+	c.mu.Lock()
+	var f func()
+	if n := len(c.timers); n > 0 && !c.timers[n-1].stopped {
+		f = c.timers[n-1].f
+		c.timers[n-1].stopped = true
+	}
+	c.mu.Unlock()
+	if f == nil {
+		t.Fatal("動いているタイマーが無い")
+	}
+	f()
+}
+
+// armed は、止められていないタイマーがあるかを返す。
+func (c *deferControl) armed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := len(c.timers)
+	return n > 0 && !c.timers[n-1].stopped
+}
+
+// holdNext は、解析の goroutine を次の 1 件の処理の始まりで止める。止まったら entered が知らせる。
+func (c *deferControl) holdNext() {
+	c.mu.Lock()
+	c.hold = true
+	c.entered = make(chan struct{})
+	c.release = make(chan struct{})
+	c.released = sync.Once{}
+	c.mu.Unlock()
+}
+
+// waitHeld は、解析の goroutine が止まるまで待つ。
+func (c *deferControl) waitHeld(t *testing.T) {
+	t.Helper()
+	c.mu.Lock()
+	entered := c.entered
+	c.mu.Unlock()
+	select {
+	case <-entered:
+	case <-time.After(testTimeout):
+		t.Fatal("解析の goroutine が止まらない")
+	}
+}
+
+// unhold は、止めた解析の goroutine を動かす。
+func (c *deferControl) unhold() {
+	c.mu.Lock()
+	release := c.release
+	c.mu.Unlock()
+	if release != nil {
+		c.released.Do(func() { close(release) })
+	}
+}
+
+// connectDefer は、connect と同じく実物の文法を使う拡張機能を、インサートモードの間の計算をまとめるしきい値を 1 ns にし
+// （2 回測った後は、どの文書も遅い文書として扱う）、テストが操るタイマーと止め（deferControl）で繋ぐ。
+func connectDefer(t *testing.T) (*host, *deferControl) {
 	t.Helper()
 	env, src := realGrammar(t)
 	testGrammars(t)
-	return connectWith(t, ext.APIVersion, "", func(x *extension) {
+	c := &deferControl{}
+	h := connectWith(t, ext.APIVersion, "", func(x *extension) {
 		x.grammarEnv = env
 		x.grammarSourceOverride = &src
-		x.slowCost, x.typingQuiet = slow, quiet
+		x.slowCost = time.Nanosecond
+		x.afterFunc = func(_ time.Duration, f func()) stopper {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			ft := &fakeTimer{c: c, f: f}
+			c.timers = append(c.timers, ft)
+			return ft
+		}
+		x.processHook = func() {
+			c.mu.Lock()
+			hold, entered, release := c.hold, c.entered, c.release
+			c.hold = false
+			c.mu.Unlock()
+			if hold {
+				close(entered)
+				<-release
+			}
+		}
 	})
+	t.Cleanup(c.unhold)
+	return h, c
+}
+
+// sendWindow は、窓 w がバッファ 1 をモード mode で出していることを、処理の終わりを待たずに知らせ、ループが受け取るまで待つ（ping）。
+// 解析の goroutine を止めている間に使う。
+func (h *host) sendWindow(w ext.WindowID, mode ext.Mode) {
+	h.t.Helper()
+	h.seq++
+	if err := h.conn.Notify(ext.MethodWindowChange, ext.WindowChangeParams{
+		Window: w, Buffer: 1, Top: 0, Bottom: 40, Rows: 40, Columns: 80, Mode: mode, Seq: h.seq,
+	}); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := h.call(ext.MethodPing, nil, nil); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// sendType は、typeAt と同じ編集を、処理の終わりを待たずに送り、ループが受け取るまで待つ（ping）。
+func (h *host) sendType(from ext.Version, text string) {
+	h.t.Helper()
+	at := ext.Position{Line: 0, Byte: 1}
+	if err := h.conn.Notify(ext.MethodBufferChange, ext.BufferChangeParams{Buffer: 1, FromVersion: from, ToVersion: from + 1, Edits: []ext.Edit{
+		{Range: ext.Range{Start: at, End: at}, Text: text},
+	}}); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := h.call(ext.MethodPing, nil, nil); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// deferredDocument は、connectDefer の拡張機能で "# 見出し **b**" を開き、窓をインサートモードにし、2 回打って測らせてから、
+// 版 3 から 4 への編集を遅らせた状態にする。遅らせた後の送った数を返す。
+func deferredDocument(t *testing.T, h *host) int {
+	t.Helper()
+	h.open(1, "markdown", "# 見出し **b**")
+	h.window(ext.ModeInsert)
+	h.typeAt(1, "#")
+	h.typeAt(2, "#")
+	d0, _ := h.counts()
+	h.typeAt(3, "x")
+	if d, _ := h.counts(); d != d0 {
+		t.Fatalf("遅い文書のインサートモードの間の編集で送った: %d", d-d0)
+	}
+	return d0
+}
+
+// wantVersion は、最後に届いた 3 つの一覧の版が want であることを確かめる。
+func (h *host) wantVersion(what string, want ext.Version) {
+	h.t.Helper()
+	decs, virts := h.last()
+	if decs.Version != want || virts.Version != want || h.lastConceals().Version != want {
+		h.t.Errorf("%s: 最後に届いた一覧の版 = %d, %d, %d, want %d", what, decs.Version, virts.Version, h.lastConceals().Version, want)
+	}
 }
 
 // typeAt は、バッファ 1 の 0 行目の 1 バイト目に text を挿入する、版 from から from+1 への buffer/change を送る。
@@ -428,12 +587,12 @@ func (h *host) typeAt(from ext.Version, text string) {
 
 // TestInsertModeDefer は、直前の 2 回の増分の解析と描画がしきい値以上の文書では、インサートモードの間の編集の解析と描画を遅らせ、
 // インサートモードを抜けたときに、遅らせた編集をまとめた 1 回の描画を送ることを確かめる（FR-386）。
-// しきい値を 1 ns にして、どの文書も遅い文書として扱わせ、打鍵が止まったとみなす間は、テストの間に来ないほど長くする。
+// しきい値を 1 ns にして、どの文書も遅い文書として扱わせ、打鍵が止まったとみなすタイマーは動かさない。
 // 2 回測るまでは遅い文書とみなさないことと、遅らせた計算の無いときにインサートモードを抜けても送らないことも見る。
 //
 // req: FR-386
 func TestInsertModeDefer(t *testing.T) {
-	h := connectDefer(t, time.Nanosecond, time.Hour)
+	h, _ := connectDefer(t)
 	h.open(1, "markdown", "# 見出し **b**")
 	h.window(ext.ModeInsert)
 	// 全文からの解析は数えないので、初めの 2 回のインサートモードの間の編集は、これまでどおり打つたびに送る。
@@ -475,38 +634,127 @@ func TestInsertModeDefer(t *testing.T) {
 	}
 }
 
-// TestInsertModeDeferQuiet は、遅らせた計算を、インサートモードのまま、最後の編集から打鍵が止まったとみなす間が過ぎたら行うことを確かめる（FR-386）。
+// TestInsertModeDeferQuiet は、遅らせた計算を、インサートモードのまま、打鍵が止まったとみなすタイマーが切れたら行うことと、
+// 打つたびにタイマーを掛け直すことを確かめる（FR-386）。タイマーはテストが切る。
 //
 // req: FR-386
 func TestInsertModeDeferQuiet(t *testing.T) {
-	h := connectDefer(t, time.Nanosecond, 200*time.Millisecond)
-	h.open(1, "markdown", "# 見出し **b**")
-	h.window(ext.ModeInsert)
-	h.typeAt(1, "#")
-	h.typeAt(2, "#")
-	d0, _ := h.counts()
-	start := time.Now()
-	h.typeAt(3, "x")
+	h, c := connectDefer(t)
+	d0 := deferredDocument(t, h)
 	h.typeAt(4, "y")
-	if d, _ := h.counts(); d != d0 && time.Since(start) < 200*time.Millisecond {
-		t.Fatalf("打鍵が止まる前に送った: %d", d-d0)
+	if d, _ := h.counts(); d != d0 {
+		t.Fatalf("タイマーが切れる前に送った: %d", d-d0)
 	}
-	deadline := time.Now().Add(testTimeout)
-	for {
-		if d, _ := h.counts(); d > d0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("打鍵が止まっても送らない")
-		}
-		time.Sleep(10 * time.Millisecond)
+	c.mu.Lock()
+	n, stopped := len(c.timers), c.timers[0].stopped
+	c.mu.Unlock()
+	if n != 2 || !stopped {
+		t.Errorf("打つたびにタイマーを掛け直さない: タイマー %d 個、前のものを止めた %v", n, stopped)
 	}
+	c.fire(t)
 	h.sync()
-	if decs, _ := h.last(); decs.Version != 5 {
-		t.Errorf("打鍵が止まった後の一覧の版 = %d, want 5", decs.Version)
-	}
 	if d, _ := h.counts(); d != d0+1 {
-		t.Errorf("打鍵が止まった後に送った数 = %d, want 1", d-d0)
+		t.Errorf("タイマーが切れた後に送った数 = %d, want 1", d-d0)
+	}
+	h.wantVersion("タイマーが切れた後", 5)
+	// 計算を済ませたので、インサートモードを抜けても送らない。
+	h.window(ext.ModeNormal)
+	if d, _ := h.counts(); d != d0+1 {
+		t.Errorf("計算を済ませた後にインサートモードを抜けて送った: %d", d-d0-1)
+	}
+}
+
+// TestInsertModeDeferTiming は、遅らせた計算が、インサートモードを抜けた後に必ず 1 回、最後の本文で行われることを、
+// 解析の goroutine を止めて時機を操って確かめる（FR-386。PR #554 のレビューの必須 1）。
+//   - タイマーで始まった計算の途中に抜ける: その計算の結果は、抜けたときに積んだ job があるので捨てるが、抜けたときの job が描く
+//   - 抜けた直後にまた入る: 抜けたときの job は、また入った後に処理されても描く。その後に打てば、また遅らせる
+//   - 打っている途中でタイマーが切れる: タイマーの計算は、後から届いた編集があるので結果を捨て、編集はまた遅らせる。抜けたら描く
+//
+// req: FR-386
+func TestInsertModeDeferTiming(t *testing.T) {
+	t.Run("タイマーの計算の途中で抜ける", func(t *testing.T) {
+		h, c := connectDefer(t)
+		d0 := deferredDocument(t, h)
+		c.holdNext()
+		c.fire(t)
+		c.waitHeld(t)
+		h.sendWindow("client/1", ext.ModeNormal)
+		c.unhold()
+		h.sync()
+		h.wantVersion("抜けた後", 4)
+		if d, _ := h.counts(); d != d0+1 {
+			t.Errorf("抜けた後に送った数 = %d, want 1", d-d0)
+		}
+	})
+	t.Run("抜けた直後にまた入る", func(t *testing.T) {
+		h, c := connectDefer(t)
+		d0 := deferredDocument(t, h)
+		c.holdNext()
+		h.sendWindow("client/1", ext.ModeNormal)
+		c.waitHeld(t)
+		h.sendWindow("client/1", ext.ModeInsert)
+		c.unhold()
+		h.sync()
+		h.wantVersion("抜けてまた入った後", 4)
+		if d, _ := h.counts(); d != d0+1 {
+			t.Errorf("抜けてまた入った後に送った数 = %d, want 1", d-d0)
+		}
+		// また入ってから打つと、また遅らせ、抜けたら描く。
+		d1, _ := h.counts()
+		h.typeAt(4, "y")
+		if d, _ := h.counts(); d != d1 {
+			t.Errorf("また入ってから打って送った: %d", d-d1)
+		}
+		// 抜けたときの job が処理される前に、また入って打っても、抜けたときの計算は 1 回行う。
+		c.holdNext()
+		h.sendWindow("client/1", ext.ModeNormal)
+		c.waitHeld(t)
+		h.sendWindow("client/1", ext.ModeInsert)
+		h.sendType(5, "z")
+		c.unhold()
+		h.sync()
+		h.wantVersion("抜けてすぐ入って打った後", 6)
+	})
+	t.Run("打っている途中でタイマーが切れる", func(t *testing.T) {
+		h, c := connectDefer(t)
+		d0 := deferredDocument(t, h)
+		c.holdNext()
+		c.fire(t)
+		c.waitHeld(t)
+		h.sendType(4, "y")
+		c.unhold()
+		h.sync()
+		if d, _ := h.counts(); d != d0 {
+			t.Errorf("タイマーが切れた後に打った編集で送った: %d", d-d0)
+		}
+		if !c.armed() {
+			t.Error("タイマーが切れた後に打った編集で、タイマーを掛け直さない")
+		}
+		h.window(ext.ModeNormal)
+		h.wantVersion("抜けた後", 5)
+		if d, _ := h.counts(); d != d0+1 {
+			t.Errorf("抜けた後に送った数 = %d, want 1", d-d0)
+		}
+	})
+}
+
+// TestInsertModeDeferMixedWindows は、同じバッファをノーマルモードの窓も出しているときは計算をまとめないことと、
+// まとめている間にノーマルモードの窓がそのバッファを出したら、遅らせた計算をすぐ行うことを確かめる（FR-386）。
+//
+// req: FR-386
+func TestInsertModeDeferMixedWindows(t *testing.T) {
+	h, _ := connectDefer(t)
+	d0 := deferredDocument(t, h)
+	h.sendWindow("client/2", ext.ModeNormal)
+	h.sync()
+	h.wantVersion("ノーマルモードの窓が出した後", 4)
+	d1, _ := h.counts()
+	if d1 != d0+1 {
+		t.Errorf("ノーマルモードの窓が出した後に送った数 = %d, want 1", d1-d0)
+	}
+	h.typeAt(4, "y")
+	if d, _ := h.counts(); d != d1+1 {
+		t.Errorf("ノーマルモードの窓もあるときのインサートモードの編集で送った数 = %d, want 1", d-d1)
 	}
 }
 
