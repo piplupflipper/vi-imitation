@@ -363,7 +363,10 @@ func TestDecorationsShiftKeys(t *testing.T) {
 			})
 			h.eventually("層を受け取る", func() bool { return bs.decoView != nil && len(bs.decoBuilds) == 0 })
 			h.keys(tt.keys)
+			// :1,3! の外部のコマンドは別の goroutine で動き、終わってから本文を置き換える（shell.go）。settle はキーの処理だけを待つので、
+			// 外部のコマンドの終わりも待つ（#546。CI で、置き換える前の本文の色を比べて落ちた）。
 			h.settle()
+			h.waitShell()
 			var got string
 			h.e.do(func() { got = strings.Join(colorRows(bs.buf, bs.decoView), "|") })
 			if got != tt.want {
