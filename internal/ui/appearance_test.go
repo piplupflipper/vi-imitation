@@ -233,6 +233,62 @@ func TestThemeWithColors(t *testing.T) {
 	}
 }
 
+// TestMarkdownStyles は、Markdown の要素の色の名前（#548）が設定の colors に書け、書けば色が変わることと、
+// 既定の対応に無い名前のうち引き継ぐ先のあるものは、引き継ぐ先の今の色（配色や colors で変えた色を含む）になることを確かめる。
+//
+// req: FR-384
+func TestMarkdownStyles(t *testing.T) {
+	var names []string
+	for _, n := range StyleNames() {
+		if strings.HasPrefix(n, "markdown.") {
+			names = append(names, n)
+		}
+	}
+	if len(names) != 22 {
+		t.Errorf("markdown. で始まる名前 = %d 個 %v, want 22", len(names), names)
+	}
+	def := DefaultTheme()
+	for _, n := range names {
+		if !IsStyleName(n) {
+			t.Errorf("IsStyleName(%q) = false", n)
+		}
+		if got := def.WithColors(map[string]Attr{n: {Fg: Indexed(5)}}).attr(n); got != (Attr{Fg: Indexed(5)}) {
+			t.Errorf("colors で変えた %s = %+v", n, got)
+		}
+	}
+	for n, to := range map[string]string{
+		StyleMarkdownQuote: StyleComment, StyleMarkdownStrikethrough: StyleComment, StyleMarkdownURL: StyleNumber,
+		StyleMarkdownCheckboxUnchecked: StyleKeyword, StyleMarkdownCheckboxChecked: StyleKeyword,
+	} {
+		if _, ok := def[n]; ok {
+			t.Errorf("%s が既定の対応にある（引き継がない）", n)
+		}
+		if def.attr(n) != def[to] {
+			t.Errorf("%s = %+v, want %s の %+v", n, def.attr(n), to, def[to])
+		}
+		scheme := def.WithColors(map[string]Attr{to: {Fg: RGB(1, 2, 3)}})
+		if scheme.attr(n) != (Attr{Fg: RGB(1, 2, 3)}) {
+			t.Errorf("配色で %s を変えても %s が付いてこない: %+v", to, n, scheme.attr(n))
+		}
+	}
+	// コードブロックの背景、箇条書きの記号、テーブルの行は、既定では色を付けない。
+	for _, n := range []string{StyleMarkdownCode, StyleMarkdownBullet, StyleMarkdownTableRow} {
+		if def.attr(n) != (Attr{}) {
+			t.Errorf("%s の既定 = %+v, want 色なし", n, def.attr(n))
+		}
+	}
+	// コードの文字（インラインのコード、コードブロックの文字と言語の名前）は、配色を選ばなくても本文と見分けられるよう、
+	// Vim の Markdown のコードの区切りの色（Special の 9 番）の文字の色だけを持つ（PR #549 のレビューの推奨 1）。
+	for _, n := range []string{StyleMarkdownCodeText, StyleMarkdownCodeInline, StyleMarkdownCodeLanguage} {
+		if def.attr(n) != (Attr{Fg: Indexed(9)}) {
+			t.Errorf("%s の既定 = %+v, want 文字の色の 9 番だけ", n, def.attr(n))
+		}
+	}
+	if def.attr(StyleMarkdownHeading1) != (Attr{Fg: Indexed(13), Bold: true}) || def.attr(StyleMarkdownLink) != (Attr{Fg: Indexed(12), Underline: true}) {
+		t.Errorf("heading1 = %+v, link = %+v", def.attr(StyleMarkdownHeading1), def.attr(StyleMarkdownLink))
+	}
+}
+
 // ブロックの範囲の罫線の色の名前は、設定の colors に書け、既定は hlchunk.nvim の chunk の style の既定と同じ色である。
 //
 // req: FR-267

@@ -58,6 +58,10 @@
     "sign.diagnostic.hint": { "fg": "#6b7089" },
     "linenr": { "fg": "#444b71" },
 
+    // Markdown の装飾（下の extensions.settings.markdown）の色は、markdown. で始まる名前で変える。
+    // 同梱の iceberg の色（オーナーの nvim の render-markdown.nvim と同じ見え方）に、見出し 1 の太字を足す例
+    "markdown.heading1": { "fg": "#e2a478", "bg": "#3a4850", "bold": true },
+
     // ステータス行を lightline の iceberg に近づける。値は iceberg.vim（コミット 23835d5ed696436f716cbfdb56a93a7850fe3b18）の
     // autoload/lightline/colorscheme/iceberg.vim の dark の側のパレットから写した。
     // 真ん中の区画は、同梱の iceberg の statusline（StatusLine の反転。明るい帯）を置き換える
@@ -310,8 +314,7 @@
         "dash": { "enabled": false },
         // 強調の記号とリンクの URL は既定で隠す。リンクの [ ] と URL を見せたまま、前のアイコンだけを出す例
         "link": { "conceal": false, "icons": true },
-        // 色は名前ごとに置き換える。値は colors と同じ形
-        "colors": { "heading1": { "fg": "#e2a478", "bg": "#3a4850", "bold": true } },
+        // 色は、上の colors に markdown. で始まる名前（markdown.heading1 など）で書く
       },
       // LSP の言語サーバーを足す例（Python の pyright）。説明は docs/usage.md の「LSP」にある。
       // 既定の言語サーバーは Go の gopls だけで、ほかの言語は servers と activation の両方に書く

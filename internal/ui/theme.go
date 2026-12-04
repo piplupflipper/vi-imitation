@@ -171,6 +171,49 @@ const (
 	// StyleViewChildSelected は、切り替えの部品の見出しの行の、選んでいる子の名前である（nvim-dap-view の TabSelected）。
 	// 表に無ければ StyleTabLineSelected を引き継ぐ。
 	StyleViewChildSelected = "view.child.selected"
+
+	// StyleMarkdownHeading1 から StyleMarkdownURL は、markdown の描画の拡張機能（FR-357）が Markdown の要素に付ける色である（#548。FR-384）。
+	// 名前は "markdown." と要素の名前をつないだもの。括弧の中は render-markdown.nvim のハイライトグループである。
+	//
+	//   - StyleMarkdownHeading1〜6 は、見出しの行の文字と背景（RenderMarkdownH1〜H6 と H1Bg〜H6Bg）。見出しのアイコンと、行末から
+	//     窓の右の端までを塗る空白にも付ける
+	//   - StyleMarkdownBullet は、箇条書きの記号に重ねる記号（RenderMarkdownBullet）。既定は色なし
+	//   - StyleMarkdownCheckboxUnchecked と StyleMarkdownCheckboxChecked は、チェックボックスのアイコン（RenderMarkdownUnchecked、RenderMarkdownChecked）
+	//   - StyleMarkdownCode は、コードブロックの背景（RenderMarkdownCode）。本文の範囲、行末から右を塗る空白、閉じの行を覆う空白に付ける。
+	//     見比べの窓では付けない（見比べの色を隠さないため。FR-366）
+	//   - StyleMarkdownCodeText は、コードブロックの本文の文字（nvim-treesitter の @markup.raw.block）。StyleMarkdownCode の上に重ね、
+	//     見比べの窓でも付ける
+	//   - StyleMarkdownCodeLanguage は、コードブロックの開きの行に重ねる言語の名前
+	//   - StyleMarkdownCodeInline は、インラインのコード（RenderMarkdownCodeInline と @markup.raw）
+	//   - StyleMarkdownQuote は、引用の縦線と引用の文字（RenderMarkdownQuote）
+	//   - StyleMarkdownDash は、水平線の罫線（RenderMarkdownDash）
+	//   - StyleMarkdownTableHead と StyleMarkdownTableRow は、テーブルの見出しの行（と区切りの行と上の罫線）と、それ以外の行の罫線
+	//     （RenderMarkdownTableHead、RenderMarkdownTableRow）。StyleMarkdownTableRow の既定は色なし
+	//   - StyleMarkdownBold、StyleMarkdownItalic、StyleMarkdownStrikethrough は、強調と打ち消し（@markup.strong、@markup.italic、
+	//     @markup.strikethrough。本体に打ち消し線の飾りが無いので、打ち消しは色で見せる）
+	//   - StyleMarkdownLink と StyleMarkdownURL は、リンクの文字列とリンクのアイコン、URL（@markup.link.label、@markup.link.url）
+	StyleMarkdownHeading1          = "markdown.heading1"
+	StyleMarkdownHeading2          = "markdown.heading2"
+	StyleMarkdownHeading3          = "markdown.heading3"
+	StyleMarkdownHeading4          = "markdown.heading4"
+	StyleMarkdownHeading5          = "markdown.heading5"
+	StyleMarkdownHeading6          = "markdown.heading6"
+	StyleMarkdownBullet            = "markdown.bullet"
+	StyleMarkdownCheckboxUnchecked = "markdown.checkbox.unchecked"
+	StyleMarkdownCheckboxChecked   = "markdown.checkbox.checked"
+	StyleMarkdownCode              = "markdown.code"
+	StyleMarkdownCodeText          = "markdown.code.text"
+	StyleMarkdownCodeLanguage      = "markdown.code.language"
+	StyleMarkdownCodeInline        = "markdown.code.inline"
+	StyleMarkdownQuote             = "markdown.quote"
+	StyleMarkdownDash              = "markdown.dash"
+	StyleMarkdownTableHead         = "markdown.table.head"
+	StyleMarkdownTableRow          = "markdown.table.row"
+	StyleMarkdownBold              = "markdown.bold"
+	StyleMarkdownItalic            = "markdown.italic"
+	StyleMarkdownStrikethrough     = "markdown.strikethrough"
+	StyleMarkdownLink              = "markdown.link"
+	StyleMarkdownURL               = "markdown.url"
 )
 
 // styleNames は、本体が色を付ける対象の名前の全部である（StyleNames）。
@@ -196,6 +239,11 @@ var styleNames = []string{
 	StyleTabLine, StyleTabLineSelected, StyleTabLineFill,
 	StyleViewChild, StyleViewChildSelected,
 	StyleDiffAdd, StyleDiffChange, StyleDiffDelete, StyleDiffText,
+	StyleMarkdownHeading1, StyleMarkdownHeading2, StyleMarkdownHeading3, StyleMarkdownHeading4, StyleMarkdownHeading5, StyleMarkdownHeading6,
+	StyleMarkdownBullet, StyleMarkdownCheckboxUnchecked, StyleMarkdownCheckboxChecked,
+	StyleMarkdownCode, StyleMarkdownCodeText, StyleMarkdownCodeLanguage, StyleMarkdownCodeInline,
+	StyleMarkdownQuote, StyleMarkdownDash, StyleMarkdownTableHead, StyleMarkdownTableRow,
+	StyleMarkdownBold, StyleMarkdownItalic, StyleMarkdownStrikethrough, StyleMarkdownLink, StyleMarkdownURL,
 }
 
 // StyleNames は、本体が色を付ける対象の名前（設定の colors に書ける名前。FR-91）を、定義の順に返す。
@@ -402,6 +450,35 @@ func DefaultTheme() Theme {
 		// まとまりの行の行番号は、hlchunk.nvim の line_num の style の既定（"#806d9c"。lua/hlchunk/mods/line_num/line_num_conf.lua）と
 		// 同じ文字の色にした。構文の誤りを含むまとまりの行番号には、tree-sitter の拡張機能が色を付けない（hlchunk.nvim と同じ）ので、誤りの色は持たない。
 		StyleChunkLineNr: {Fg: RGB(0x80, 0x6d, 0x9c)},
+
+		// Markdown の要素の色（#548）は、Vim 9.1 の syntax/markdown.vim のリンク先のグループの、暗い背景の 16 色の既定の番号にした
+		// （2026-12-04 に TERM=xterm-256color、background=dark、t_Co=16 の :hi で確かめた）。リンク先が本体の色の名前に当たるもの（引用など）は、
+		// 既定の対応に置かず styleLinks で引き継ぐ。
+		//   - 見出し（markdownH1〜H6 → htmlH1〜H6 → Title。term=bold ctermfg=13）とテーブルの見出しの行（render-markdown.nvim の
+		//     RenderMarkdownTableHead は見出しの @markup.heading）は、13 番と太字
+		//   - 水平線（markdownRule → PreProc。ctermfg=12）は 12 番
+		//   - リンク（markdownLinkText → htmlLink → Underlined。cterm=underline ctermfg=12）は 12 番と下線
+		//   - インラインのコードとコードブロックの文字と言語の名前は 9 番。Vim はコードの中身に色を付けず、区切りの ` と ``` を
+		//     markdownCodeDelimiter → Delimiter → Special（ctermfg=9）で見せるが、この拡張機能は区切りを隠す（言語の名前は開きの ``` に重ねる）ので、
+		//     区切りの色を中身に付けて本文と見分ける（PR #549 のレビューの推奨 1）。文字の色だけにし、端末の既定の背景の上に出すので、
+		//     暗い背景と明るい背景のどちらの端末でも、端末の 9 番の文字として読める
+		//   - コードブロックの背景（markdown.code）は置かない。16 色の番号の背景の色は端末の配色で決まるので、どの番号を選んでも、
+		//     端末によっては文字の色（端末の既定の文字の色や上の 9 番）と同じか近い色になり、文字が読めなくなる。背景を塗らなくても、文字の色で範囲は見分けられる
+		StyleMarkdownHeading1:  {Fg: Indexed(13), Bold: true},
+		StyleMarkdownHeading2:  {Fg: Indexed(13), Bold: true},
+		StyleMarkdownHeading3:  {Fg: Indexed(13), Bold: true},
+		StyleMarkdownHeading4:  {Fg: Indexed(13), Bold: true},
+		StyleMarkdownHeading5:  {Fg: Indexed(13), Bold: true},
+		StyleMarkdownHeading6:  {Fg: Indexed(13), Bold: true},
+		StyleMarkdownTableHead: {Fg: Indexed(13), Bold: true},
+		StyleMarkdownDash:      {Fg: Indexed(12)},
+		StyleMarkdownBold:      {Bold: true},
+		StyleMarkdownItalic:    {Italic: true},
+		StyleMarkdownLink:      {Fg: Indexed(12), Underline: true},
+
+		StyleMarkdownCodeText:     {Fg: Indexed(9)},
+		StyleMarkdownCodeInline:   {Fg: Indexed(9)},
+		StyleMarkdownCodeLanguage: {Fg: Indexed(9)},
 	}
 }
 
@@ -418,16 +495,27 @@ func DefaultTheme() Theme {
 //   - StyleTag は StyleKeyword、StyleAttribute は StyleType（Vim 9.1 の syntax/html.vim のリンク。htmlTagName は htmlStatement を経て
 //     Statement、htmlArg は Type。FR-331）。#457 より前に書いた利用者の配色は tag と attribute を持たないので、
 //     既定の対応に固定の色を置くと、その配色の中でこの 2 つだけが配色の外の色になる（PR #458 のレビューの推奨 1）
+//   - Markdown の要素の色（#548）のうち、Vim 9.1 の syntax/markdown.vim のリンク先が本体の色の名前に当たるもの。
+//     StyleMarkdownQuote は StyleComment（markdownBlockquote → Comment）、StyleMarkdownURL は StyleNumber（markdownUrl → Float → Number）、
+//     StyleMarkdownCheckboxUnchecked と StyleMarkdownCheckboxChecked は StyleKeyword（チェックボックスを含む箇条書きの記号の
+//     markdownListMarker → htmlTagName → htmlStatement → Statement）。StyleMarkdownStrikethrough は、打ち消し線（markdownStrike → htmlStrike）を
+//     本体が出せないので、同梱の iceberg と同じく StyleComment の色で薄く見せる。#548 より前に書いた利用者の配色は Markdown の名前を持たないので、
+//     その配色の色で描くために引き継ぐ（tag と attribute と同じ理由）
 //
-// req: FR-258, FR-331
+// req: FR-258, FR-331, FR-384
 var styleLinks = map[string]string{
-	StyleTag:               StyleKeyword,
-	StyleAttribute:         StyleType,
-	StyleBand:              StylePopup,
-	StyleBandLineNr:        StyleLineNr,
-	StyleInlayHint:         StyleNonText,
-	StyleViewChild:         StyleTabLine,
-	StyleViewChildSelected: StyleTabLineSelected,
+	StyleTag:                       StyleKeyword,
+	StyleAttribute:                 StyleType,
+	StyleBand:                      StylePopup,
+	StyleBandLineNr:                StyleLineNr,
+	StyleInlayHint:                 StyleNonText,
+	StyleViewChild:                 StyleTabLine,
+	StyleViewChildSelected:         StyleTabLineSelected,
+	StyleMarkdownQuote:             StyleComment,
+	StyleMarkdownURL:               StyleNumber,
+	StyleMarkdownCheckboxUnchecked: StyleKeyword,
+	StyleMarkdownCheckboxChecked:   StyleKeyword,
+	StyleMarkdownStrikethrough:     StyleComment,
 }
 
 // attr は、名前 name の属性を返す。表に無い名前なら、引き継ぐ先（styleLinks）があればその属性を、無ければゼロ値（飾りなし）を返す。

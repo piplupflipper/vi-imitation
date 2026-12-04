@@ -2714,6 +2714,14 @@ markdown の描画の拡張機能が、インサートモードに入った最�
 - 古い本体（0.31.0 まで）は、`hideModes` を知らない項目として読まずに捨て、どのモードでも描く（インサートモードの窓でも隠し、色を付ける）。使う拡張機能は、`initialize` の `apiVersion` を `VersionLess` で比べ、古い本体では、インサートモードの窓（`window/change` の `mode`）がある間は空の一覧を送る形に代える。markdown の描画の拡張機能はそうしている（6.13）
 - 新しい本体と古い拡張機能（`hideModes` を送らないもの）の組では、前と同じく、どのモードでも描く。markdown の描画の拡張機能の古い版は、前と同じくインサートモードの間は空の一覧を送るので、見え方は前と同じである
 
+#### #548 の Markdown の要素の色の名前
+
+#548 で、本体の色の名前（7.1）に `markdown.` で始まる 22 個の名前を足し、拡張機能 API の版を 0.33.0 にした（FR-384）。
+メッセージの形は変えていない。`decoration/set` の `style`、`virtualText/set` の文字列の `style` など、色の名前を書ける所のどこでも使える。
+版を上げたのは、古い本体（0.32.0 まで）がこの名前を知らず、その範囲と仮想テキストに色を付けない（表に無い名前の範囲には色を付けない。6.1）ので、使う拡張機能が `apiVersion` を `VersionLess` で比べて、古い本体では直の色（`attr`）で付ける形に代えられるようにするためである（#457 の `tag` と `attribute` は版を上げず、古い本体では色が付かないままだった）。
+markdown の描画の拡張機能はそうしている（6.13 の「色」）。
+新しい本体と古い拡張機能（直の色で付けるもの）の組では、前と同じく直の色で描く。
+
 ### 5.4 キー入力ごとに結果が要る問い合わせ
 
 `motion/resolve`、`textObject/resolve`、`operator/apply` の 3 つは、結果が届くまで次のキー入力を処理できない。
@@ -2887,7 +2895,7 @@ Go が無ければ、その旨をメッセージに出して止める。
 | スクリプト | スクリプトの拡張機能が、モーション、テキストオブジェクト、オペレーター、コマンドを追加する | 5.3 の既存のメソッドすべて | 無し。宣言ファイルに項目を足す | 6.6 |
 | 整形ツール | 外部の整形ツールによる、保存の前の整形と、本体の操作 `format`（#339）。整形ツールの設定からのインデント（#349） | バッファの同期、`buffer/willSave`、`buffer/didSave`、`provider/invoke`、`buffer/edit`、`message/show`、`option/set` | 無し | 6.10 |
 | 色コードの着色 | 色コードの範囲を、その色で塗る（#388） | バッファの同期、`decoration/set`（直の色）、`message/show` | 無し | 6.12 |
-| markdown の描画 | Markdown の見出し、箇条書き、チェックボックス、コードブロック、引用、水平線、テーブル、強調とリンクを、編集中のバッファの上で装飾する（#522） | バッファの同期、`decoration/set`（直の色）、`virtualText/set`、`window/change`、`command/execute`、`message/show` | 無し | 6.13 |
+| markdown の描画 | Markdown の見出し、箇条書き、チェックボックス、コードブロック、引用、水平線、テーブル、強調とリンクを、編集中のバッファの上で装飾する（#522） | バッファの同期、`decoration/set`（本体の色の名前。古い本体では直の色）、`virtualText/set`、`window/change`、`command/execute`、`message/show` | 無し | 6.13 |
 
 表の「バッファの同期」は、`buffer/open`、`buffer/change`、`buffer/close`、`buffer/resync` の 4 つを指す。
 拡張機能の側で始める処理（言語サーバーへの問い合わせなど）は、キー入力ごとの問い合わせの期限（5.4）より長くかかることがある。
@@ -5557,7 +5565,7 @@ cgo は使わないので、NFR-02 は変わらない。
 | 拡張機能 | 最初の範囲 | 使う取り決め |
 |---|---|---|
 | git 連携 | バッファのファイルの HEAD の版を、編集を禁止したファイルでないバッファとして開き、`diff/start`（6.8）で、別の編集の client のタブとして見比べる（FR-104）。比べる元（既定は既定のブランチとの merge-base）との差分があるファイルの一覧をファインダーに出し、選んだファイルを比べる元の版と見比べる（FR-250〜FR-252）。他の範囲は要件定義 7 章の未決事項。#245 と #381 で `cmd/vi-imitation-ext-git` として実装した（下の表） | `buffer/create`、`buffer/dispose`、`diff/start`、`editor/state`、`editor/open`、`popup/open`、`input/change`、`view/update`、`view/select`、`view/close` |
-| markdown の描画 | Markdown のバッファを、編集中のバッファの上で、範囲の色と仮想テキストで装飾する（FR-357〜FR-366。2026-12-03 の相談 #521 の段階 1）。#522 で `cmd/vi-imitation-ext-markdown` として実装した（6.13） | バッファの同期、`decoration/set`（直の色）、`virtualText/set`（overlay と inline）、`window/change`、`command/execute` |
+| markdown の描画 | Markdown のバッファを、編集中のバッファの上で、範囲の色と仮想テキストで装飾する（FR-357〜FR-366。2026-12-03 の相談 #521 の段階 1）。#522 で `cmd/vi-imitation-ext-markdown` として実装した（6.13） | バッファの同期、`decoration/set`（本体の色の名前。#548 より前と古い本体では直の色）、`virtualText/set`（overlay と inline）、`window/change`、`command/execute` |
 | ツリー型のファイラ | 作業ディレクトリの木を木の部品で出し、選んだファイルを、ファイラを開いた元の編集の client（1.2）のタブで開く。`<leader>e` は中央のポップアップに出して選んだら閉じ、`<leader>E` は端末多重化ソフトで分割したペインに出しっぱなしにする（FR-105、FR-147）。#286 で `cmd/vi-imitation-ext-filer` として実装した（下の表） | `pane/open`（`placement`、`closeOnSelect`）、`view/update`、`view/select`、`view/expand`、`view/key`、`view/tabChange`、`editor/state`、`editor/open` |
 | メモリの使用量 | 本体と、その子孫のプロセスの RSS をステータス行の部品に出し、内訳を中央のポップアップに出す（FR-227、FR-228）。#367 で `cmd/vi-imitation-ext-memusage` として実装した（6.11） | `contributes.statusline`、`statusline/set`、`command/execute`、`popup/open`、`message/show` |
 | ファジーファインダー | 入力の行と一覧の部品を中央のポップアップに出し、入力が変わるたびに絞り込んで一覧を返す（FR-106）。対象は、ファイル、本体の一覧（`editor/list`。FR-107） | `popup/open`、`input/change`、`view/update`、`view/select`、`editor/list` |
@@ -5815,11 +5823,12 @@ ping の応答までの時間のほとんどは、ext/server が全文や編集�
 | 行末から右の背景 | 本体の範囲の色は行末より右を塗らない（2026-12-03 に確かめた。行末から右の端までを塗るのは見比べの色だけ。`internal/ui` の `diffFillRest`）。見出しとコードブロックの背景を窓の右の端まで伸ばす（render-markdown.nvim の `width` の既定の `full`）ために、行末の位置に、背景の色の空白の `overlay` の仮想テキストを置く。空白の数は、窓の右の端から行の表示幅（タブ文字を 1 列と数えて小さめに見積もる）を引いたもので、多すぎた分は本体が見た目の行の右の端で切る |
 | テーブル | `pipe_table` の行ごとに `\|` の位置とセルの表示幅を読み、列ごとの最大の幅にそろえる（`table.go`。render-markdown.nvim の `pipe_table.cell` の既定の `padded`）。足りない幅は、寄せ方（区切りの行の `:`）に合わせて、セルの前か後ろ（中央寄せなら両方）に `inline` の空白を差し込む。`\|` の位置の `inline` の空白の後ろの `\|` に罫線を重ねるために、同じ行の `inline` を先に、`overlay` を後に並べる（同じ位置の `inline` と `overlay` は一覧の順に描かれる。5.3）。前と後ろの行が空行なら、そこに上と下の罫線を重ねる。空行でなければ描かない（本体に本文に無い行を差し込む仕組みが無い）。空行 1 つを挟んで 2 つのテーブルが並べば、その空行には前のテーブルの下の罫線を描く。テーブルの後ろに空行を挟まずに続く、`\|` で始まらない行（文法は表の行にする）は、表に含めずに本文のまま見せ、その前までを描く（render-markdown.nvim と同じ）。行の頭か終わりに `\|` の無い行や、セルの数がそろわない行のあるテーブルと、描いた幅が窓の本文の列数を超えるテーブルは、素のまま見せる（FR-363） |
 | front matter | 文書の先頭の YAML の front matter（`minus_metadata`）の始まりと終わりの `---` の行を、水平線と同じ罫線で覆う（render-markdown.nvim と同じ）。間の YAML は描かない |
-| 色 | 本体の色の名前（7.1）には Markdown の要素に当たるものが無いので、どれも直の色（`ext.Decoration.Attr`。6.1）で付ける。既定の値は、2026-12-03 にオーナーの nvim（iceberg.vim）を tmux で動かし、`capture-pane -e` で読んだ色である（`settings.go` の `defaultColors`）。利用者は、本体の `colors` ではなく、拡張機能の設定の `colors` で名前ごとに変える。本体の配色（`colorscheme`）を替えても、この色は変わらない |
-| 打ち消し | 本体の飾り（`ext.TextAttr`）に打ち消し線が無いので、iceberg の `Comment` の文字の色（`#6b7089`）で薄く見せる |
+| 色 | 本体の拡張機能 API が 0.33.0（`styleAPIVersion`）以降なら、本体の色の名前（7.1 の `markdown.` で始まる 22 個。`internal/ui` の `StyleMarkdown...`）で付ける（FR-384。#548）。利用者は本体の配色（`colorscheme`）と設定の `colors` で変える。同梱の iceberg の値は、2026-12-03 にオーナーの nvim（iceberg.vim）を tmux で動かし、`capture-pane -e` で読んだ色である（`internal/config/colors/iceberg.jsonc`）。0.33.0 より古い本体は名前を知らず色を付けないので、iceberg と同じ値の直の色（`ext.Decoration.Attr`。6.1。`settings.go` の `legacyColors`）で付ける。#548 より前は、どの本体にも直の色で付け、拡張機能の設定の `colors` で変えていた。この項目は読まずに、本体の `colors` に書くよう知らせる（ほかの標準の拡張機能が、自分の色を本体の色の名前の `chunk` や `inlayHint` だけで持つのに合わせた） |
+| 名前の色で付けられない形 | 本体の色の名前の色は、名前の属性の全体で付く（背景だけ、文字の色だけを取り出せない）。直の色のときに属性の一部だけを使っていた 3 か所は、次のように付ける。行末から右を塗る空白は、名前の色の全体で塗る（空白なので、見えるのは背景と下線などの飾りだけである）。見比べの窓のコードブロックは、背景を外して文字の色だけを付けていたので、背景（`markdown.code`）と文字（`markdown.code.text`）を別の名前に分け、同じ範囲に 2 つの範囲の色を並べる（見比べの窓では文字の範囲だけを送る）。見出しの中のリンクのアイコン（リンクの文字の色に見出しの背景を重ねていた）は、1 つの文字列に 2 つの名前を付けられず、`inline` の仮想テキストの `combine` も下のセルが無いので効かない。見出しの色の `inline` のアイコンの前に、同じ文字列をリンクの色の `combine` の `overlay` で置く（同じ位置の `inline` より先の `overlay` は `inline` の文字の上に重なる。5.3） |
+| 打ち消し | 本体の飾り（`ext.TextAttr`）に打ち消し線が無いので、色で見せる。同梱の iceberg は `Comment` の文字の色（`#6b7089`）で薄く見せ、本体の既定は `comment` の色を引き継ぐ |
 | 重ねる順 | 範囲の重ねる順（`priority`）は既定の 100 のままにした。tree-sitter の拡張機能は Markdown に色を付けない（文法を同梱していない）ので、同じ範囲に重なる構文の色は無い |
-| 古い本体 | `initialize` の `apiVersion` が 0.19.0（直の色と仮想テキストを足した版）より古ければ送らず、対象のバッファを初めて開いたときに `message/show` で 1 回だけ知らせる |
-| 設定の誤り | 知らない項目、表示幅の合わない記号、読めない色は、その項目だけを使わずに既定のままにし、最初の `buffer/open` で `message/show` で 1 回だけ知らせる（tree-sitter の拡張機能の設定と同じ。`initialize` は断らない） |
+| 古い本体 | `initialize` の `apiVersion` が 0.19.0（直の色と仮想テキストを足した版）より古ければ送らず、対象のバッファを初めて開いたときに `message/show` で 1 回だけ知らせる。0.19.0 以降で 0.33.0 より古ければ、色を直の色で付ける（上の「色」） |
+| 設定の誤り | 知らない項目、表示幅の合わない記号、#548 より前の `colors` は、その項目だけを使わずに既定のままにし、最初の `buffer/open` で `message/show` で 1 回だけ知らせる（tree-sitter の拡張機能の設定と同じ。`initialize` は断らない） |
 | 配布 | 文法を `dlopen` で読むので、tree-sitter の拡張機能と同じく glibc に動的にリンクする（Makefile の `CGO_EXTENSIONS`。9.1）。古い glibc と musl の環境では起動しない |
 | テスト | 描画のテストは実物の文法を要る。テストはネットワークを使わず、環境変数 `VI_IMITATION_TEST_MARKDOWN_GRAMMAR` に渡した手元の tree-sitter-markdown のリポジトリ（既定の版のコミットを含むもの）から、テストの一時ディレクトリにビルドする。環境変数が無ければ、実物の文法の要るテストは飛ばす（`go test ./...` は文法の無い環境でも失敗しない）。CI は、`make check` の前に既定の版のコミットだけを取得して `actions/cache` でキャッシュし、環境変数を渡す。取得とビルドの流れ（進み具合、ロックファイル、2 回目の読み込み、失敗の知らせ、用意し直し）のテストは、tree-sitter の拡張機能のテストと同じく、`go.mod` にある tree-sitter-json の文法を同じ並びに置いた手元のリポジトリで確かめる。手元では `make markdown-grammar` を 1 回打つと、`~/.cache/vi-imitation-dev/tree-sitter-markdown` に取得し、以後の `make check` と `make test` が環境変数を渡す（`make check` 自体はネットワークを使わない）。CI も同じターゲットで取得する |
 
@@ -6224,6 +6233,8 @@ nvim-scrollview の既定のリンク先は、`ScrollView` が `Visual`、診断
 #387 で、LSP のインレイヒント（6.3 の「インレイヒント」）の文字列の色の名前 `inlayHint` を足した（Neovim の `LspInlayHint`。FR-258）。既定の対応には置かず、`band` と同じく、書いていなければ `nontext` の今の色を引き継ぐ（`internal/ui` の `styleLinks`。Neovim 0.12.5 の `LspInlayHint` は `NonText` へのリンクで、2026-11-22 に `nvim --clean` の `:hi LspInlayHint` で確かめた）。同梱の iceberg には、iceberg.vim の `NonText`（`#242940`）が `Normal` の背景（`#161821`）とのコントラスト比 1.24 で読めないので、オーナーの nvim の設定の `LspInlayHint` の `#8b80a8`（比は 4.85。WCAG の相対輝度で計算した）を書いた。`kind`（型と引数）ごとの名前は置いていない（6.3 の「インレイヒント」の描き方）。
 
 #457 で、構文の色の名前に `tag` と `attribute`（6.1 の `style` の表。FR-331）を足した。既定の対応には置かず、書いていなければ `tag` は `keyword` の、`attribute` は `type` の今の色を引き継ぐ（`internal/ui` の `styleLinks`。Vim 9.1 の `syntax/html.vim` の `htmlTagName` は `htmlStatement` を経て `Statement`、`htmlArg` は `Type` へのリンク）。#457 より前に書いた利用者の配色は 2 つを持たないので、既定の対応に固定の番号を置くと、その配色の中で 2 つだけが端末の 16 色になる（PR #458 のレビューの推奨 1）。同梱の iceberg には、オーナーの nvim で `.tsx` の JSX のタグの名前と属性の名前に出る `#b4be82` と `#a093c7` を書いた。
+
+#548 で、markdown の描画の拡張機能（6.13）が Markdown の要素に付ける色の名前を 22 個足した（FR-384。拡張機能 API 0.33.0）。名前は `markdown.` と要素の名前をつないだもの（`markdown.heading1`〜`markdown.heading6`、`markdown.bullet`、`markdown.checkbox.unchecked`、`markdown.checkbox.checked`、`markdown.code`、`markdown.code.text`、`markdown.code.language`、`markdown.code.inline`、`markdown.quote`、`markdown.dash`、`markdown.table.head`、`markdown.table.row`、`markdown.bold`、`markdown.italic`、`markdown.strikethrough`、`markdown.link`、`markdown.url`）で、#548 より前に拡張機能の設定の `colors` に書けた名前（`heading1` など）に `markdown.` を付け、見比べの窓のために `markdown.code` を背景と文字（`markdown.code.text`）に分けた（6.13 の「名前の色で付けられない形」）。名前は公開の契約になるので、拡張機能がいま付けている色の分だけにした（render-markdown.nvim の callout や脚注のグループは、拡張機能が描かないので置かない）。既定は、Vim 9.1 の `syntax/markdown.vim` のリンク先の、暗い背景の 16 色の既定の番号にした（2026-12-04 に `TERM=xterm-256color`、`background=dark`、`t_Co=16` の `:hi` で確かめた。見出しは `Title` の 13 と太字、水平線は `PreProc` の 12、リンクは `Underlined` の 12 と下線）。リンク先が本体の色の名前に当たるもの（引用は `comment`、URL は `number`、チェックボックスは `keyword`、打ち消しは `comment`）は既定の対応に置かず、`tag` と同じく `styleLinks` で引き継ぐ。Vim はコードの中身に色を付けず、区切りの `` ` `` と ```` ``` ```` を `markdownCodeDelimiter`（`Delimiter` を経て `Special`。16 色の 9）で見せる。この拡張機能は区切りを隠すので、色が無いと本文と見分けられない（PR #549 のレビューの推奨 1）。インラインのコード、コードブロックの文字、言語の名前に、区切りの色の 9 の文字の色を置いた。文字の色だけなので、端末の既定の背景の上で、暗い背景と明るい背景のどちらの端末でも端末の 9 番の文字として読める。コードブロックの背景（`markdown.code`）は置かない。16 色の番号の背景の色は端末の配色で決まり、どの番号でも端末によっては文字の色と同じか近い色になるためである。render-markdown.nvim が `Normal` で描く `markdown.bullet` と `markdown.table.row` も既定に無い（色なし）。利用者が #548 より前に書いた配色はこの名前を持たないので、引き継ぐ先の無い名前（見出し、リンク、水平線、テーブルの見出しの行、コード）は既定の 16 色の番号になる（PR #549 のレビューの推奨 2。本体に `Title` と `Underlined` に当たる名前が無い。配色の節に、名前を足す案内を書いた）。同梱の iceberg には、#548 より前に拡張機能が直の色で付けていた、オーナーの nvim の render-markdown.nvim の色を書いた。本体が持つ配色は iceberg（暗い背景）だけなので、明るい背景の配色のコントラスト比は測っていない。本体の既定は端末の 16 色の番号なので、明るい背景の端末ではその端末の色で出る。
 
 ```jsonc
 {

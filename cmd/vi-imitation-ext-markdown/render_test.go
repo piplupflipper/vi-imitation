@@ -1,10 +1,15 @@
 package main
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/tailscale/hujson"
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
@@ -75,7 +80,8 @@ func wideView(fill int) view {
 // 本体の描き方（internal/ui の virtual.go）のうち、この拡張機能が使う形だけを写す。
 //
 //   - inline: 位置の文字の前に差し込む。同じ位置の inline は一覧の順に並べる
-//   - overlay: 位置の文字（その位置の inline の後ろ）の列から、本文を右へずらさずに重ねる。行末より右にもはみ出して描き、width 列で切る
+//   - overlay: 位置の文字（その位置の inline の後ろ）の列から、本文を右へずらさずに重ねる。行末より右にもはみ出して描き、width 列で切る。
+//     一覧で同じ位置の inline より先にある overlay は、inline の文字の列から重ねる（見出しの中のリンクのアイコン）
 //   - 全角の文字の半分だけを覆ったら、残りの半分は空白にする
 //   - 隠す範囲（conceal/set）の文字は描かない。範囲の中の位置の inline は、範囲の後ろの最初の見える文字の前に出る
 func screen(t testing.TB, d *document, out output, width int) []string {
@@ -99,7 +105,9 @@ func screen(t testing.TB, d *document, out output, width int) []string {
 			}
 		}
 		var inl, ovl []ext.VirtualText
-		for _, v := range out.virts {
+		// early は、一覧で同じ位置の inline より先にある overlay（inline の文字の列から重ねるもの）の、ovl の添字である。
+		early := map[int]bool{}
+		for i, v := range out.virts {
 			if v.Position.Line != row {
 				continue
 			}
@@ -107,6 +115,11 @@ func screen(t testing.TB, d *document, out output, width int) []string {
 			case ext.VirtualTextInline:
 				inl = append(inl, v)
 			case ext.VirtualTextOverlay:
+				if slices.ContainsFunc(out.virts[i+1:], func(w ext.VirtualText) bool {
+					return w.Placement == ext.VirtualTextInline && w.Position == v.Position
+				}) {
+					early[len(ovl)] = true
+				}
 				ovl = append(ovl, v)
 			case ext.VirtualTextEOL:
 				t.Fatalf("eol の仮想テキストは使わない: %+v", v)
@@ -117,6 +130,8 @@ func screen(t testing.TB, d *document, out output, width int) []string {
 		var cells []string
 		// colAt は、本文のバイト位置の文字の列である（その位置の inline の後ろ）。
 		colAt := map[int]int{}
+		// colBefore は、本文のバイト位置の、その位置の inline の前の列である。
+		colBefore := map[int]int{}
 		put := func(s string) {
 			for _, r := range s {
 				c := string(r)
@@ -128,6 +143,7 @@ func screen(t testing.TB, d *document, out output, width int) []string {
 		}
 		vi := 0
 		for off := 0; ; {
+			colBefore[off] = len(cells)
 			for vi < len(inl) && inl[vi].Position.Byte <= off {
 				put(inl[vi].Chunks[0].Text)
 				vi++
@@ -142,10 +158,13 @@ func screen(t testing.TB, d *document, out output, width int) []string {
 			}
 			off += size
 		}
-		for _, v := range ovl {
+		for i, v := range ovl {
 			col, ok := colAt[v.Position.Byte]
 			if !ok {
 				t.Fatalf("行 %d の overlay の位置 %d が文字の境目でない", row, v.Position.Byte)
+			}
+			if early[i] {
+				col = colBefore[v.Position.Byte]
 			}
 			for _, r := range v.Chunks[0].Text {
 				c := string(r)
@@ -183,7 +202,7 @@ func screen(t testing.TB, d *document, out output, width int) []string {
 // req: FR-359, FR-363
 func TestRenderSample(t *testing.T) {
 	d := newTestDocument(t, sample)
-	r := newTestRenderer(t, defaultConfig())
+	r := newTestRenderer(t, defaultConfig(true))
 	got := screen(t, d, r.render(d, wideView(40)), 40)
 	want := []string{
 		"󰲡 見出し 1 Heading",
@@ -247,7 +266,7 @@ func TestRenderLastLine(t *testing.T) {
 		"x\n\n```\na\n": "",
 	} {
 		d := newTestDocument(t, text)
-		r := newTestRenderer(t, defaultConfig())
+		r := newTestRenderer(t, defaultConfig(true))
 		got := screen(t, d, r.render(d, wideView(10)), 10)
 		if got[len(got)-1] != want {
 			t.Errorf("%q の最後の行 = %q, want %q", text, got[len(got)-1], want)
@@ -281,7 +300,7 @@ func TestRenderEdges(t *testing.T) {
 		},
 	} {
 		d := newTestDocument(t, tt.text)
-		r := newTestRenderer(t, defaultConfig())
+		r := newTestRenderer(t, defaultConfig(true))
 		if got := screen(t, d, r.render(d, wideView(10)), 10); !slices.Equal(got, tt.want) {
 			t.Errorf("%q の画面:\n%s\nwant:\n%s", tt.text, strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
 		}
@@ -294,7 +313,7 @@ func TestRenderEdges(t *testing.T) {
 // req: FR-359
 func TestRenderHeadingTab(t *testing.T) {
 	d := newTestDocument(t, "#\tタブ")
-	r := newTestRenderer(t, defaultConfig())
+	r := newTestRenderer(t, defaultConfig(true))
 	for _, tab := range []int{4, 8} {
 		r.tab = tab
 		out := r.render(d, wideView(40))
@@ -314,7 +333,7 @@ func TestRenderHeadingTab(t *testing.T) {
 // req: FR-359
 func TestRenderOverlayWidth(t *testing.T) {
 	d := newTestDocument(t, sample)
-	r := newTestRenderer(t, defaultConfig())
+	r := newTestRenderer(t, defaultConfig(true))
 	out := r.render(d, wideView(40))
 	for _, v := range out.virts {
 		if v.Placement != ext.VirtualTextOverlay {
@@ -338,67 +357,145 @@ func TestRenderOverlayWidth(t *testing.T) {
 // req: FR-359, FR-364
 func TestRenderColors(t *testing.T) {
 	d := newTestDocument(t, sample)
-	cfg := defaultConfig()
-	r := newTestRenderer(t, cfg)
-	out := r.render(d, wideView(40))
-	colorAt := func(token string) []*ext.TextAttr {
-		t.Helper()
-		off := strings.Index(sample, token)
-		if off < 0 {
-			t.Fatalf("%q が無い", token)
-		}
-		var got []*ext.TextAttr
-		for _, dec := range out.decs {
-			s, err := d.offset(dec.Range.Start)
-			if err != nil {
-				t.Fatal(err)
+	for _, named := range []bool{false, true} {
+		cfg := defaultConfig(named)
+		r := newTestRenderer(t, cfg)
+		out := r.render(d, wideView(40))
+		colorAt := func(token string) []ext.Decoration {
+			t.Helper()
+			off := strings.Index(sample, token)
+			if off < 0 {
+				t.Fatalf("%q が無い", token)
 			}
-			e, err := d.offset(dec.Range.End)
-			if err != nil {
-				t.Fatal(err)
+			var got []ext.Decoration
+			for _, dec := range out.decs {
+				s, err := d.offset(dec.Range.Start)
+				if err != nil {
+					t.Fatal(err)
+				}
+				e, err := d.offset(dec.Range.End)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if s <= off && off+len(token) <= e {
+					got = append(got, dec)
+				}
 			}
-			if s <= off && off+len(token) <= e {
-				got = append(got, dec.Attr)
+			return got
+		}
+		tests := []struct {
+			token string
+			want  colorName
+		}{
+			{"見出し 1", colorHeading1},
+			{"見出し 2", colorHeading2},
+			{"**太字**", colorBold},
+			{"*斜体*", colorItalic},
+			{"~~打ち消し~~", colorStrikethrough},
+			{"`code`", colorCodeInline},
+			{"リンク", colorLink},
+			{"https://example.com", colorURL},
+			{"func main", colorCode},
+			{"func main", colorCodeText},
+			{"引用の行", colorQuote},
+			{"名前", colorTableHead},
+		}
+		for _, tt := range tests {
+			p := cfg.colors[tt.want]
+			if got := colorAt(tt.token); !slices.ContainsFunc(got, func(c ext.Decoration) bool { return painted(c, p) }) {
+				t.Errorf("named %v: %q の色 = %+v, want %s（%+v）", named, tt.token, got, colorStyles[tt.want], p)
+			}
+			if named && p.attr != nil || !named && p.style != "" {
+				t.Errorf("named %v: %s の付け方 = %+v", named, colorStyles[tt.want], p)
 			}
 		}
-		return got
-	}
-	tests := []struct {
-		token string
-		want  colorName
-	}{
-		{"見出し 1", colorHeading1},
-		{"見出し 2", colorHeading2},
-		{"**太字**", colorBold},
-		{"*斜体*", colorItalic},
-		{"~~打ち消し~~", colorStrikethrough},
-		{"`code`", colorCodeInline},
-		{"リンク", colorLink},
-		{"https://example.com", colorURL},
-		{"func main", colorCode},
-		{"引用の行", colorQuote},
-		{"名前", colorTableHead},
-	}
-	for _, tt := range tests {
-		if got := colorAt(tt.token); !slices.Contains(got, cfg.colors[tt.want]) {
-			t.Errorf("%q の色 = %v, want %s（%+v）", tt.token, got, colorNames[tt.want], *cfg.colors[tt.want])
+		// 行末から右を塗る空白は、見出しとコードブロックの行にだけ置く。古い本体では背景の色だけの直の色で、本体の色の名前では名前で塗る。
+		fills := map[int]string{}
+		for _, v := range out.virts {
+			if v.Placement == ext.VirtualTextOverlay && v.Position.Byte == d.lineLen(v.Position.Line) && strings.TrimSpace(v.Chunks[0].Text) == "" {
+				c := v.Chunks[0]
+				switch {
+				case c.Attr != nil && c.Style == "" && *c.Attr == (ext.TextAttr{Bg: c.Attr.Bg}):
+					fills[v.Position.Line] = c.Attr.Bg
+				case c.Attr == nil && c.Style != "":
+					fills[v.Position.Line] = c.Style
+				}
+			}
+		}
+		wantFills := map[int]string{0: "#3a4850", 2: "#232830", 4: "#232830", 22: "#1e2132", 23: "#1e2132", 24: "#1e2132"}
+		if named {
+			wantFills = map[int]string{
+				0: ui.StyleMarkdownHeading1, 2: ui.StyleMarkdownHeading2, 4: ui.StyleMarkdownHeading3,
+				22: ui.StyleMarkdownCode, 23: ui.StyleMarkdownCode, 24: ui.StyleMarkdownCode,
+			}
+		}
+		for row, bg := range wantFills {
+			if fills[row] != bg {
+				t.Errorf("named %v: 行 %d の行末から右の色 = %q, want %q", named, row, fills[row], bg)
+			}
+		}
+		if len(fills) != len(wantFills) {
+			t.Errorf("named %v: 行末から右を塗る行 = %v, want %v", named, fills, wantFills)
 		}
 	}
-	// 行末から右を塗る空白は、見出しとコードブロックの行にだけ置く。
-	fills := map[int]string{}
-	for _, v := range out.virts {
-		if v.Placement == ext.VirtualTextOverlay && v.Position.Byte == d.lineLen(v.Position.Line) && strings.TrimSpace(v.Chunks[0].Text) == "" && v.Chunks[0].Attr != nil {
-			fills[v.Position.Line] = v.Chunks[0].Attr.Bg
+}
+
+// icebergColors は、本体に同梱した配色 iceberg（internal/config/colors/iceberg.jsonc）の、markdown. で始まる名前の色を読む。
+func icebergColors(t *testing.T) map[string]ext.TextAttr {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "internal", "config", "colors", "iceberg.jsonc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	std, err := hujson.Standardize(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all map[string]ext.TextAttr
+	if err := json.Unmarshal(std, &all); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]ext.TextAttr{}
+	for name, a := range all {
+		if strings.HasPrefix(name, "markdown.") {
+			out[name] = a
 		}
 	}
-	wantFills := map[int]string{0: "#3a4850", 2: "#232830", 4: "#232830", 22: "#1e2132", 23: "#1e2132", 24: "#1e2132"}
-	for row, bg := range wantFills {
-		if fills[row] != bg {
-			t.Errorf("行 %d の行末から右の背景 = %q, want %q", row, fills[row], bg)
+	return out
+}
+
+// painted は、範囲 c が色の付け方 p（本体の色の名前か直の色）で付けたものかを返す。
+func painted(c ext.Decoration, p paint) bool {
+	return !p.none() && c.Style == p.style && c.Attr == p.attr
+}
+
+// TestPaintsStyles は、本体の色の名前で付けるとき、どの種類も本体が知る markdown. で始まる色の名前で付け、直の色を付けないことと、
+// 古い本体では、同梱の配色 iceberg の同じ名前の色と同じ直の色で付けることを確かめる。
+//
+// req: FR-384
+func TestPaintsStyles(t *testing.T) {
+	named, legacy := paints(true), paints(false)
+	iceberg := icebergColors(t)
+	for i := range numColors {
+		p := named[i]
+		if p.attr != nil || !strings.HasPrefix(p.style, "markdown.") || !ui.IsStyleName(p.style) {
+			t.Errorf("%d: 本体の色の名前の付け方 = %+v", i, p)
 		}
-	}
-	if len(fills) != len(wantFills) {
-		t.Errorf("行末から右を塗る行 = %v, want %v", fills, wantFills)
+		if legacy[i].style != "" {
+			t.Errorf("%s: 古い本体で名前を付ける: %+v", p.style, legacy[i])
+		}
+		var a ext.TextAttr
+		if legacy[i].attr != nil {
+			a = *legacy[i].attr
+		}
+		want, ok := iceberg[p.style]
+		if !ok {
+			// iceberg に無い名前は、本体の既定の色（太字と斜体）か色なしである。
+			want = map[string]ext.TextAttr{ui.StyleMarkdownBold: {Bold: true}, ui.StyleMarkdownItalic: {Italic: true}}[p.style]
+		}
+		if a != want {
+			t.Errorf("%s: 古い本体の直の色 = %+v, want iceberg と同じ %+v", p.style, a, want)
+		}
 	}
 }
 
@@ -407,7 +504,7 @@ func TestRenderColors(t *testing.T) {
 // req: FR-360
 func TestRenderRange(t *testing.T) {
 	d := newTestDocument(t, sample)
-	r := newTestRenderer(t, defaultConfig())
+	r := newTestRenderer(t, defaultConfig(true))
 	v := wideView(40)
 	v.from, v.to = 23, 25 // コードブロックの本文と閉じの行
 	out := r.render(d, v)
@@ -427,7 +524,7 @@ func TestRenderRange(t *testing.T) {
 func TestRenderTableTooWide(t *testing.T) {
 	text := "| 名前 | 値 |\n|---|---|\n| とても長いセルの中身 | 1 |"
 	d := newTestDocument(t, text)
-	r := newTestRenderer(t, defaultConfig())
+	r := newTestRenderer(t, defaultConfig(true))
 	// 描いた幅は、| の 3 列と、セルの幅の最大の 22 列（" とても長いセルの中身 "）と 4 列（" 値 "）で、29 列である。
 	for _, tt := range []struct {
 		columns int
@@ -452,7 +549,7 @@ func TestRenderTableMalformed(t *testing.T) {
 		"| a | b |\n|---|---|\n| 1 | 2 | 3 |",
 	} {
 		d := newTestDocument(t, text)
-		r := newTestRenderer(t, defaultConfig())
+		r := newTestRenderer(t, defaultConfig(true))
 		got := screen(t, d, r.render(d, wideView(80)), 80)
 		if want := strings.Split(text, "\n"); !slices.Equal(got, want) {
 			t.Errorf("%q を描いた:\n%s", text, strings.Join(got, "\n"))
@@ -460,7 +557,7 @@ func TestRenderTableMalformed(t *testing.T) {
 	}
 }
 
-// TestRenderSettings は、要素ごとに描かない設定と、記号と色の設定が効くことを確かめる。
+// TestRenderSettings は、要素ごとに描かない設定と、記号の設定が効くことを確かめる。
 //
 // req: FR-365
 func TestRenderSettings(t *testing.T) {
@@ -473,9 +570,8 @@ func TestRenderSettings(t *testing.T) {
 		"dash": { "enabled": false },
 		"table": { "enabled": false },
 		"emphasis": { "enabled": false },
-		"link": { "enabled": false },
-		"colors": { "heading1": { "fg": "#ff0000" } }
-	}`))
+		"link": { "enabled": false }
+	}`), true)
 	if len(problems) > 0 {
 		t.Fatal(problems)
 	}
@@ -497,33 +593,66 @@ func TestRenderSettings(t *testing.T) {
 			t.Errorf("行 %d = %q, want %q", row, got[row], want)
 		}
 	}
+	// 描く要素は、見出し（heading1〜3）、引用、チェックボックス（仮想テキスト）だけである。
 	for _, dec := range out.decs {
-		if a := dec.Attr; a.Bold || a.Italic || a.Underline || a.Bg == "#1e2132" {
-			t.Errorf("描かない設定の要素に色がある: %+v %+v", dec.Range, *a)
+		switch dec.Style {
+		case ui.StyleMarkdownHeading1, ui.StyleMarkdownHeading2, ui.StyleMarkdownHeading3, ui.StyleMarkdownQuote:
+		default:
+			t.Errorf("描かない設定の要素に色がある: %+v %s", dec.Range, dec.Style)
 		}
-	}
-	if out.decs[0].Attr.Fg != "#ff0000" || out.decs[0].Attr.Bg != "" {
-		t.Errorf("heading1 の色 = %+v, want 設定の色だけ", *out.decs[0].Attr)
 	}
 }
 
-// TestRenderDiff は、見比べの窓に出ているバッファのコードブロックの背景を塗らないことを確かめる。
+// TestSettingsColors は、#548 より前の色の設定（colors）を、本体によらず使わずに、本体の設定の colors に書くよう知らせ、
+// ほかの項目は読むことを確かめる。
+//
+// req: FR-384
+func TestSettingsColors(t *testing.T) {
+	for _, named := range []bool{false, true} {
+		cfg, problems := parseSettings([]byte(`{"colors": {"heading1": {"fg": "#ff0000"}}, "quote": {"icon": "┃"}}`), named)
+		if len(problems) != 1 || !strings.Contains(problems[0], "extensions.settings.markdown.colors") || !strings.Contains(problems[0], "markdown.heading1") {
+			t.Errorf("named %v: 誤り = %q", named, problems)
+		}
+		if cfg.quoteIcon != "┃" {
+			t.Errorf("named %v: ほかの項目を読まない: %q", named, cfg.quoteIcon)
+		}
+		for i, want := range paints(named) {
+			if got := cfg.colors[i]; got.style != want.style || (got.attr == nil) != (want.attr == nil) || got.attr != nil && *got.attr != *want.attr {
+				t.Errorf("named %v: %s の色 = %+v, want 既定 %+v", named, colorStyles[i], got, want)
+			}
+		}
+	}
+}
+
+// TestRenderDiff は、見比べの窓に出ているバッファのコードブロックの背景を塗らず、文字の色は付けることを確かめる。
 //
 // req: FR-366
 func TestRenderDiff(t *testing.T) {
 	d := newTestDocument(t, sample)
-	r := newTestRenderer(t, defaultConfig())
-	v := wideView(40)
-	v.diff = true
-	out := r.render(d, v)
-	for _, dec := range out.decs {
-		if dec.Range.Start.Line >= 22 && dec.Range.Start.Line <= 24 && dec.Attr.Bg != "" {
-			t.Errorf("コードブロックの行 %d に背景がある: %+v", dec.Range.Start.Line, *dec.Attr)
+	for _, named := range []bool{false, true} {
+		r := newTestRenderer(t, defaultConfig(named))
+		v := wideView(40)
+		v.diff = true
+		out := r.render(d, v)
+		text := 0
+		for _, dec := range out.decs {
+			if dec.Range.Start.Line < 22 || dec.Range.Start.Line > 24 {
+				continue
+			}
+			if painted(dec, r.cfg.colors[colorCode]) || dec.Attr != nil && dec.Attr.Bg != "" {
+				t.Errorf("named %v: コードブロックの行 %d に背景がある: %+v", named, dec.Range.Start.Line, dec)
+			}
+			if painted(dec, r.cfg.colors[colorCodeText]) {
+				text++
+			}
 		}
-	}
-	for _, vt := range out.virts {
-		if vt.Position.Line == 23 {
-			t.Errorf("コードブロックの本文の行に仮想テキストがある: %+v", vt)
+		if text == 0 {
+			t.Errorf("named %v: コードブロックの文字に色を付けない", named)
+		}
+		for _, vt := range out.virts {
+			if vt.Position.Line == 23 {
+				t.Errorf("named %v: コードブロックの本文の行に仮想テキストがある: %+v", named, vt)
+			}
 		}
 	}
 }
@@ -534,7 +663,7 @@ func TestRenderDiff(t *testing.T) {
 func TestRenderNested(t *testing.T) {
 	text := "> ```sh\n> echo 1\n> ```\n\n- 項目\n\n  | a | b |\n  |---|---|\n  | 1 | 22 |\n"
 	d := newTestDocument(t, text)
-	r := newTestRenderer(t, defaultConfig())
+	r := newTestRenderer(t, defaultConfig(true))
 	got := screen(t, d, r.render(d, wideView(30)), 30)
 	want := []string{
 		"▋ sh",

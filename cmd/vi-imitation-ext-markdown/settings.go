@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/piplupflipper/vi-imitation/ext"
@@ -31,8 +30,6 @@ import (
 //	  "emphasis": { "enabled": true, "conceal": true },
 //	  // icons は、リンクの前に URL の種類のアイコンを出すか。省くと true
 //	  "link": { "enabled": true, "conceal": true, "icons": true },
-//	  // 色。名前ごとに既定の色を置き換える（既定とは混ぜない）。値は本体の設定の colors と同じ形（fg、bg、bold など）
-//	  "colors": { "heading1": { "fg": "#e2a478", "bg": "#3a4850" } },
 //	  // 文法の取得元と版（tree-sitter の拡張機能の parsers の項目の repo と version と同じ意味）と、ビルドする C コンパイラ。
 //	  // 省くと既定（grammar.go の defaultGrammarRepo、defaultGrammarVersion、cc）
 //	  "parser": { "repo": "https://github.com/tree-sitter-grammars/tree-sitter-markdown", "version": "v0.5.4" },
@@ -42,19 +39,21 @@ import (
 //	  "maxLineBytes": 65536
 //	}
 type settings struct {
-	Enabled  *bool                    `json:"enabled,omitempty"`
-	Heading  *iconsSettings           `json:"heading,omitempty"`
-	Bullet   *iconsSettings           `json:"bullet,omitempty"`
-	Checkbox *checkboxSettings        `json:"checkbox,omitempty"`
-	Code     *concealSettings         `json:"code,omitempty"`
-	Quote    *iconSettings            `json:"quote,omitempty"`
-	Dash     *iconSettings            `json:"dash,omitempty"`
-	Table    *elementSettings         `json:"table,omitempty"`
-	Emphasis *concealSettings         `json:"emphasis,omitempty"`
-	Link     *linkSettings            `json:"link,omitempty"`
-	Colors   map[string]colorSettings `json:"colors,omitempty"`
-	Parser   *parserSettings          `json:"parser,omitempty"`
-	Compiler *string                  `json:"compiler,omitempty"`
+	Enabled  *bool             `json:"enabled,omitempty"`
+	Heading  *iconsSettings    `json:"heading,omitempty"`
+	Bullet   *iconsSettings    `json:"bullet,omitempty"`
+	Checkbox *checkboxSettings `json:"checkbox,omitempty"`
+	Code     *concealSettings  `json:"code,omitempty"`
+	Quote    *iconSettings     `json:"quote,omitempty"`
+	Dash     *iconSettings     `json:"dash,omitempty"`
+	Table    *elementSettings  `json:"table,omitempty"`
+	Emphasis *concealSettings  `json:"emphasis,omitempty"`
+	Link     *linkSettings     `json:"link,omitempty"`
+	// Colors は、#548 より前の色の設定である。色は本体の色の名前（markdown. で始まる名前）で付けるようになったので使わず、
+	// 書いてあれば、本体の設定の colors に書くよう知らせる（parseSettings）。知らない項目として設定の全体を捨てないために読む。
+	Colors   json.RawMessage `json:"colors,omitempty"`
+	Parser   *parserSettings `json:"parser,omitempty"`
+	Compiler *string         `json:"compiler,omitempty"`
 	// MaxBytes と MaxLineBytes は、描くバッファの大きさと 1 行の長さの上限（バイト）である。超えたバッファは描かずに素のまま見せる。
 	MaxBytes     *int `json:"maxBytes,omitempty"`
 	MaxLineBytes *int `json:"maxLineBytes,omitempty"`
@@ -115,19 +114,7 @@ type checkboxSettings struct {
 	Checked   string `json:"checked,omitempty"`
 }
 
-// colorSettings は、1 つの色の名前の値である。本体の設定の colors の値と同じ項目を持つ（ext.TextAttr の JSON と同じ）。
-type colorSettings struct {
-	Fg        string `json:"fg,omitempty"`
-	Bg        string `json:"bg,omitempty"`
-	Sp        string `json:"sp,omitempty"`
-	Bold      bool   `json:"bold,omitempty"`
-	Italic    bool   `json:"italic,omitempty"`
-	Underline bool   `json:"underline,omitempty"`
-	Undercurl bool   `json:"undercurl,omitempty"`
-	Reverse   bool   `json:"reverse,omitempty"`
-}
-
-// colorName は、この拡張機能が描く色の名前である。設定の colors の名前で、表は defaultColors にある。
+// colorName は、この拡張機能が描く色の種類である。本体の色の名前は colorStyles、古い本体で付ける直の色は legacyColors にある。
 type colorName int
 
 const (
@@ -141,6 +128,7 @@ const (
 	colorUnchecked
 	colorChecked
 	colorCode
+	colorCodeText
 	colorCodeLanguage
 	colorCodeInline
 	colorQuote
@@ -155,38 +143,24 @@ const (
 	numColors
 )
 
-// colorNames は、colorName の設定の上の名前である。
-var colorNames = [numColors]string{
-	"heading1", "heading2", "heading3", "heading4", "heading5", "heading6",
-	"bullet", "checkbox.unchecked", "checkbox.checked",
-	"code", "code.language", "code.inline",
-	"quote", "dash", "table.head", "table.row",
-	"bold", "italic", "strikethrough", "link", "url",
+// colorStyles は、colorName の本体の色の名前である（#548。本体の ui.StyleMarkdown...。docs/usage.md の「見た目の設定」の表）。
+// 利用者は、本体の設定の colors と配色（colorscheme）でこの名前の色を変える。
+var colorStyles = [numColors]string{
+	ui.StyleMarkdownHeading1, ui.StyleMarkdownHeading2, ui.StyleMarkdownHeading3,
+	ui.StyleMarkdownHeading4, ui.StyleMarkdownHeading5, ui.StyleMarkdownHeading6,
+	ui.StyleMarkdownBullet, ui.StyleMarkdownCheckboxUnchecked, ui.StyleMarkdownCheckboxChecked,
+	ui.StyleMarkdownCode, ui.StyleMarkdownCodeText, ui.StyleMarkdownCodeLanguage, ui.StyleMarkdownCodeInline,
+	ui.StyleMarkdownQuote, ui.StyleMarkdownDash, ui.StyleMarkdownTableHead, ui.StyleMarkdownTableRow,
+	ui.StyleMarkdownBold, ui.StyleMarkdownItalic, ui.StyleMarkdownStrikethrough, ui.StyleMarkdownLink, ui.StyleMarkdownURL,
 }
 
-// defaultColors は、色の既定である。
-//
-// 本体の色の名前（ext.Decoration.Style）には Markdown の要素に当たるものが無いので、どれも直の色（ext.TextAttr）で付ける。
-// 値は、2026-12-03 にオーナーの nvim（iceberg.vim の配色と render-markdown.nvim のコミット d0eec75532054052517b493f70d9e804fb40a35c、
-// nvim-treesitter のコミット d3b72927d068ca6d30a7e2abf2eea660a14414a9）を tmux で動かし、capture-pane -e で読んだ色である。
-// render-markdown.nvim のハイライトグループとの対応は次のとおりである。
-//
-//   - heading1〜heading6: 文字は RenderMarkdownH1〜H6（@markup.heading.N.markdown）、背景は RenderMarkdownH1Bg〜H6Bg
-//     （DiffText、DiffAdd、DiffChange、DiffDelete、Visual、CursorColumn）
-//   - bullet: RenderMarkdownBullet（Normal）。色を付けない
-//   - checkbox.unchecked、checkbox.checked: RenderMarkdownUnchecked、RenderMarkdownChecked（@markup.list.unchecked、@markup.list.checked）
-//   - code: RenderMarkdownCode（ColorColumn）の背景と、コードブロックの本文の @markup.raw.block の文字の色
-//   - code.language: 言語の名前。render-markdown.nvim は nvim-web-devicons の言語ごとの色で描くが、この拡張機能は言語の表を持たないので、
-//     本文の文字の色（Normal）にした
-//   - code.inline: RenderMarkdownCodeInline と @markup.raw
-//   - quote: RenderMarkdownQuote（@markup.quote）。記号と引用の本文の文字の色
-//   - dash: RenderMarkdownDash（LineNr）
-//   - table.head、table.row: RenderMarkdownTableHead（@markup.heading）、RenderMarkdownTableRow（Normal）
-//   - bold、italic: @markup.strong、@markup.italic
-//   - strikethrough: @markup.strikethrough。nvim は打ち消し線を引くが、本体の飾り（ext.TextAttr）に打ち消し線が無いので、
-//     iceberg の Comment の文字の色で薄く見せる
-//   - link、url: @markup.link.label と @markup.link.url
-var defaultColors = [numColors]ext.TextAttr{
+// legacyColors は、本体の色の名前を知らない古い本体（拡張機能 API が styleAPIVersion より古い）で付ける直の色（ext.TextAttr）である。
+// 値は、本体に同梱した配色 iceberg の同じ名前の色（internal/config/colors/iceberg.jsonc）と同じで、2026-12-03 にオーナーの nvim
+// （iceberg.vim の配色と render-markdown.nvim のコミット d0eec75532054052517b493f70d9e804fb40a35c、nvim-treesitter のコミット
+// d3b72927d068ca6d30a7e2abf2eea660a14414a9）を tmux で動かし、capture-pane -e で読んだ色である（render-markdown.nvim のグループとの対応は
+// iceberg.jsonc のコメント）。bold と italic は本体の既定（太字と斜体）と同じ飾り、bullet と table.row は色なしである。
+// 古い本体では、本体の配色を替えてもこの色は変わらない。
+var legacyColors = [numColors]ext.TextAttr{
 	colorHeading1:      {Fg: "#e2a478", Bg: "#3a4850"},
 	colorHeading2:      {Fg: "#e2a478", Bg: "#232830"},
 	colorHeading3:      {Fg: "#e2a478", Bg: "#232830"},
@@ -196,7 +170,8 @@ var defaultColors = [numColors]ext.TextAttr{
 	colorBullet:        {},
 	colorUnchecked:     {Fg: "#b4be82"},
 	colorChecked:       {Fg: "#b4be82"},
-	colorCode:          {Fg: "#b4be82", Bg: "#1e2132"},
+	colorCode:          {Bg: "#1e2132"},
+	colorCodeText:      {Fg: "#b4be82"},
 	colorCodeLanguage:  {Fg: "#c6c8d1", Bg: "#1e2132"},
 	colorCodeInline:    {Fg: "#b4be82", Bg: "#1e2132"},
 	colorQuote:         {Fg: "#b4be82"},
@@ -208,6 +183,38 @@ var defaultColors = [numColors]ext.TextAttr{
 	colorStrikethrough: {Fg: "#6b7089"},
 	colorLink:          {Fg: "#84a0c6", Underline: true},
 	colorURL:           {Fg: "#84a0c6", Underline: true},
+}
+
+// paint は、1 つの色の種類の付け方である。本体の色の名前（style）か、直の色（attr）のどちらか一方を持つ。
+// 両方とも空なら色を付けない（古い本体での bullet と table.row）。
+type paint struct {
+	// style は、本体の色の名前である。本体が styleAPIVersion 以降のときに使う。
+	style string
+	// attr は、古い本体で付ける直の色である。同じ種類の範囲は同じポインターを指す（ext.Decoration.Attr の doc。本体は読むだけにする）。
+	attr *ext.TextAttr
+}
+
+// none は、色を付けないかを返す。
+func (p paint) none() bool { return p.style == "" && p.attr == nil }
+
+// chunk は、文字列 text をこの色で描く仮想テキストの 1 つの文字列を返す。
+func (p paint) chunk(text string) ext.VirtualTextChunk {
+	return ext.VirtualTextChunk{Text: text, Style: p.style, Attr: p.attr}
+}
+
+// paints は、本体が色の名前を知る（named）かで、色の種類ごとの付け方を返す。
+//
+// req: FR-384
+func paints(named bool) [numColors]paint {
+	var out [numColors]paint
+	for i := range numColors {
+		if named {
+			out[i] = paint{style: colorStyles[i]}
+		} else {
+			out[i] = paint{attr: attrPtr(legacyColors[i])}
+		}
+	}
+	return out
 }
 
 // 記号の既定は、render-markdown.nvim（コミット d0eec75532054052517b493f70d9e804fb40a35c）の lua/render-markdown/settings.lua の既定である。
@@ -240,23 +247,22 @@ type config struct {
 	headingIcons, bulletIcons []string
 	unchecked, checked        string
 	quoteIcon, dashIcon       string
-	// colors は、色の名前ごとの直の色である。色の無い名前（bullet と table.row の既定）は nil である。
-	// 同じ名前の範囲は同じポインターを指す（ext.Decoration.Attr の doc。本体は読むだけにする）。
-	colors [numColors]*ext.TextAttr
+	// named は、本体の色の名前で色を付けるか（本体が styleAPIVersion 以降か）である。
+	named bool
+	// colors は、色の種類ごとの付け方である（paints）。
+	colors [numColors]paint
 }
 
-// defaultConfig は、設定を書かなかったときの config を返す。
-func defaultConfig() *config {
+// defaultConfig は、設定を書かなかったときの config を返す。named は、本体の色の名前で色を付けるかである。
+func defaultConfig(named bool) *config {
 	c := &config{
+		named: named, colors: paints(named),
 		enabled: true, heading: true, bullet: true, checkbox: true, code: true, quote: true, dash: true, table: true, emphasis: true, link: true,
 		codeConceal: true, emphasisConceal: true, linkConceal: true, linkIcons: true,
 		headingIcons: defaultHeadingIcons, bulletIcons: defaultBulletIcons,
 		unchecked: defaultUnchecked, checked: defaultChecked, quoteIcon: defaultQuoteIcon, dashIcon: defaultDashIcon,
 		grammar:  grammarSource{repo: defaultGrammarRepo, version: defaultGrammarVersion, compiler: defaultCompiler},
 		maxBytes: defaultMaxBytes, maxLineBytes: defaultMaxLineBytes,
-	}
-	for i := range numColors {
-		c.colors[i] = attrPtr(defaultColors[i])
 	}
 	return c
 }
@@ -270,11 +276,14 @@ func attrPtr(a ext.TextAttr) *ext.TextAttr {
 }
 
 // parseSettings は、initialize の settings を読んで検査する。settings が無ければ既定の設定を返す。
+// named は、本体の色の名前で色を付けるか（本体が styleAPIVersion 以降か）である。
 // 誤りのある項目は使わずに既定のままにし、誤りを並べて返す（呼び出し側は、最初の buffer/open で利用者に知らせる）。
+// #548 より前の色の設定（colors）は、本体によらず使わずに知らせる。本体が名前を知れば本体の設定の colors に書くよう案内し、
+// 古い本体では、本体を 0.33.0 以降にすれば変えられることを案内する（古い本体の colors は markdown. の名前を受け付けないため）。
 //
-// req: FR-365, FR-381
-func parseSettings(raw json.RawMessage) (*config, []string) {
-	c := defaultConfig()
+// req: FR-365, FR-381, FR-384
+func parseSettings(raw json.RawMessage, named bool) (*config, []string) {
+	c := defaultConfig(named)
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || string(trimmed) == "null" {
 		return c, nil
@@ -399,26 +408,13 @@ func parseSettings(raw json.RawMessage) (*config, []string) {
 		set(&c.linkConceal, l.Conceal)
 		set(&c.linkIcons, l.Icons)
 	}
-	names := slices.Sorted(func(yield func(string) bool) {
-		for n := range s.Colors {
-			if !yield(n) {
-				return
-			}
-		}
-	})
-	for _, name := range names {
-		i := slices.Index(colorNames[:], name)
-		if i < 0 {
-			problems = append(problems, fmt.Sprintf("colors: 知らない名前 %q（使える名前: %s）", name, strings.Join(colorNames[:], "、")))
-			continue
-		}
-		v := s.Colors[name]
-		a := ext.TextAttr{Fg: v.Fg, Bg: v.Bg, Sp: v.Sp, Bold: v.Bold, Italic: v.Italic, Underline: v.Underline, Undercurl: v.Undercurl, Reverse: v.Reverse}
-		if err := a.Validate(); err != nil {
-			problems = append(problems, fmt.Sprintf("colors.%s: %v", name, err))
-			continue
-		}
-		c.colors[i] = attrPtr(a)
+	switch {
+	case len(s.Colors) == 0:
+	case named:
+		problems = append(problems, "colors は使わない。色は本体の設定の colors に markdown.heading1 などの名前で書く")
+	default:
+		// 古い本体は markdown. の名前を知らないので、本体の colors に書いても効かない（本体が未知の名前として知らせる）。
+		problems = append(problems, "colors は使わない。本体を拡張機能 API 0.33.0 以降にすると、本体の設定の colors に markdown.heading1 などの名前で書いて変えられる")
 	}
 	for i := range problems {
 		problems[i] = "extensions.settings.markdown." + problems[i]
