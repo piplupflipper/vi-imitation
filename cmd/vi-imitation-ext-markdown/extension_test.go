@@ -15,6 +15,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/ext"
 	userconfig "github.com/piplupflipper/vi-imitation/internal/config"
 	"github.com/piplupflipper/vi-imitation/internal/rpc"
+	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
 const testTimeout = 5 * time.Second
@@ -222,6 +223,46 @@ func TestOpenAndChange(t *testing.T) {
 	decs, virts = h.last()
 	if decs.Version != 3 || len(decs.Decorations) != 0 || len(virts.VirtualTexts) != 0 {
 		t.Errorf("種類が変わった後の一覧: %+v %+v", decs, virts)
+	}
+}
+
+// TestStyleAPIVersion は、本体の拡張機能 API が 0.33.0 以降なら本体の色の名前で、より古ければ直の色で色を付けることと、
+// #548 より前の色の設定（colors）の知らせが、本体の版で変わることを確かめる（initialize の apiVersion からの切り替え）。
+//
+// req: FR-384
+func TestStyleAPIVersion(t *testing.T) {
+	for _, tt := range []struct {
+		api   string
+		named bool
+		msg   string
+	}{
+		{"0.32.0", false, "0.33.0 以降"},
+		{ext.APIVersion, true, "本体の設定の colors に markdown.heading1"},
+	} {
+		h := connectAt(t, tt.api, `{"colors": {"heading1": {"fg": "#ffffff"}}}`)
+		h.open(1, "markdown", "# 見出し")
+		decs, virts := h.last()
+		if len(decs.Decorations) == 0 || len(virts.VirtualTexts) == 0 {
+			t.Fatalf("%s: 一覧が空: %+v %+v", tt.api, decs, virts)
+		}
+		d := decs.Decorations[0]
+		c := virts.VirtualTexts[0].Chunks[0]
+		if tt.named {
+			if d.Style != ui.StyleMarkdownHeading1 || d.Attr != nil || c.Style != ui.StyleMarkdownHeading1 || c.Attr != nil {
+				t.Errorf("%s: 見出しの色 = %+v、アイコン = %+v, want 名前だけ", tt.api, d, c)
+			}
+		} else {
+			want := legacyColors[colorHeading1]
+			if d.Style != "" || d.Attr == nil || *d.Attr != want || c.Style != "" || c.Attr == nil || *c.Attr != want {
+				t.Errorf("%s: 見出しの色 = %+v、アイコン = %+v, want 直の色 %+v", tt.api, d, c, want)
+			}
+		}
+		h.mu.Lock()
+		msgs := h.msgs
+		h.mu.Unlock()
+		if len(msgs) != 1 || !strings.Contains(msgs[0].Text, "extensions.settings.markdown.colors") || !strings.Contains(msgs[0].Text, tt.msg) {
+			t.Errorf("%s: 知らせ = %+v, want %q を含む", tt.api, msgs, tt.msg)
+		}
 	}
 }
 

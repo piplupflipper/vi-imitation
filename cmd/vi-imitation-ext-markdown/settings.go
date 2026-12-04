@@ -278,7 +278,8 @@ func attrPtr(a ext.TextAttr) *ext.TextAttr {
 // parseSettings は、initialize の settings を読んで検査する。settings が無ければ既定の設定を返す。
 // named は、本体の色の名前で色を付けるか（本体が styleAPIVersion 以降か）である。
 // 誤りのある項目は使わずに既定のままにし、誤りを並べて返す（呼び出し側は、最初の buffer/open で利用者に知らせる）。
-// #548 より前の色の設定（colors）は、本体によらず使わず、本体の設定の colors に書くよう知らせる。
+// #548 より前の色の設定（colors）は、本体によらず使わずに知らせる。本体が名前を知れば本体の設定の colors に書くよう案内し、
+// 古い本体では、本体を 0.33.0 以降にすれば変えられることを案内する（古い本体の colors は markdown. の名前を受け付けないため）。
 //
 // req: FR-365, FR-381, FR-384
 func parseSettings(raw json.RawMessage, named bool) (*config, []string) {
@@ -407,8 +408,13 @@ func parseSettings(raw json.RawMessage, named bool) (*config, []string) {
 		set(&c.linkConceal, l.Conceal)
 		set(&c.linkIcons, l.Icons)
 	}
-	if len(s.Colors) > 0 {
+	switch {
+	case len(s.Colors) == 0:
+	case named:
 		problems = append(problems, "colors は使わない。色は本体の設定の colors に markdown.heading1 などの名前で書く")
+	default:
+		// 古い本体は markdown. の名前を知らないので、本体の colors に書いても効かない（本体が未知の名前として知らせる）。
+		problems = append(problems, "colors は使わない。本体を拡張機能 API 0.33.0 以降にすると、本体の設定の colors に markdown.heading1 などの名前で書いて変えられる")
 	}
 	for i := range problems {
 		problems[i] = "extensions.settings.markdown." + problems[i]

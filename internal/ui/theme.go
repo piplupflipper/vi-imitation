@@ -451,13 +451,19 @@ func DefaultTheme() Theme {
 		// 同じ文字の色にした。構文の誤りを含むまとまりの行番号には、tree-sitter の拡張機能が色を付けない（hlchunk.nvim と同じ）ので、誤りの色は持たない。
 		StyleChunkLineNr: {Fg: RGB(0x80, 0x6d, 0x9c)},
 
-		// Markdown の要素の色（#548）は、Vim 9.1 の syntax/markdown.vim のリンク先のグループの、暗い背景の既定に近い 16 色の番号にした
-		// （2026-12-04 に TERM=xterm-256color、background=dark の :hi で確かめた）。リンク先が本体の色の名前に当たるもの（引用など）は、
-		// 既定の対応に置かず styleLinks で引き継ぐ。Vim がコードに色を付けないので、コードブロックとインラインのコードの名前は既定の対応に無い。
-		//   - 見出し（markdownH1〜H6 → htmlH1〜H6 → Title。term=bold ctermfg=225）とテーブルの見出しの行（render-markdown.nvim の
-		//     RenderMarkdownTableHead は見出しの @markup.heading）は、225 に近い 16 色の 13 番と太字
-		//   - 水平線（markdownRule → PreProc。ctermfg=81）は 12 番
-		//   - リンク（markdownLinkText → htmlLink → Underlined。cterm=underline ctermfg=81）は 12 番と下線
+		// Markdown の要素の色（#548）は、Vim 9.1 の syntax/markdown.vim のリンク先のグループの、暗い背景の 16 色の既定の番号にした
+		// （2026-12-04 に TERM=xterm-256color、background=dark、t_Co=16 の :hi で確かめた）。リンク先が本体の色の名前に当たるもの（引用など）は、
+		// 既定の対応に置かず styleLinks で引き継ぐ。
+		//   - 見出し（markdownH1〜H6 → htmlH1〜H6 → Title。term=bold ctermfg=13）とテーブルの見出しの行（render-markdown.nvim の
+		//     RenderMarkdownTableHead は見出しの @markup.heading）は、13 番と太字
+		//   - 水平線（markdownRule → PreProc。ctermfg=12）は 12 番
+		//   - リンク（markdownLinkText → htmlLink → Underlined。cterm=underline ctermfg=12）は 12 番と下線
+		//   - インラインのコードとコードブロックの文字と言語の名前は 9 番。Vim はコードの中身に色を付けず、区切りの ` と ``` を
+		//     markdownCodeDelimiter → Delimiter → Special（ctermfg=9）で見せるが、この拡張機能は区切りを隠す（言語の名前は開きの ``` に重ねる）ので、
+		//     区切りの色を中身に付けて本文と見分ける（PR #549 のレビューの推奨 1）。文字の色だけにし、端末の既定の背景の上に出すので、
+		//     暗い背景と明るい背景のどちらの端末でも、端末の 9 番の文字として読める
+		//   - コードブロックの背景（markdown.code）は置かない。16 色の番号の背景の色は端末の配色で決まるので、どの番号を選んでも、
+		//     端末によっては文字の色（端末の既定の文字の色や上の 9 番）と同じか近い色になり、文字が読めなくなる。背景を塗らなくても、文字の色で範囲は見分けられる
 		StyleMarkdownHeading1:  {Fg: Indexed(13), Bold: true},
 		StyleMarkdownHeading2:  {Fg: Indexed(13), Bold: true},
 		StyleMarkdownHeading3:  {Fg: Indexed(13), Bold: true},
@@ -469,6 +475,10 @@ func DefaultTheme() Theme {
 		StyleMarkdownBold:      {Bold: true},
 		StyleMarkdownItalic:    {Italic: true},
 		StyleMarkdownLink:      {Fg: Indexed(12), Underline: true},
+
+		StyleMarkdownCodeText:     {Fg: Indexed(9)},
+		StyleMarkdownCodeInline:   {Fg: Indexed(9)},
+		StyleMarkdownCodeLanguage: {Fg: Indexed(9)},
 	}
 }
 

@@ -570,6 +570,9 @@ Vim の `mapleader` は、マッピングを定義した時点の値で置き換
 色は 24 ビットの `#rrggbb` で書いてあるので、24 ビットの色を出せる端末で使う。
 
 配色のファイルは、`colors` の値と同じ形（色を付ける対象の名前から属性のオブジェクトへの対応）を最上位に書いた JSONC である。
+配色に書かなかった名前は、本体の既定の色（端末の 16 色の番号など）になる。
+後から足した名前（`markdown.` で始まる Markdown の要素の色など）は、前に書いた配色には無いので、その配色の中でそこだけ既定の色になる。
+配色の色にそろえたいときは、[配色](#配色)の表の名前を配色のファイルに足す。
 
 ```jsonc
 // ~/.config/vi-imitation/colors/mine.jsonc
@@ -656,10 +659,10 @@ Vim の `mapleader` は、マッピングを定義した時点の値で置き換
 | `markdown.heading1`〜`markdown.heading6` | [Markdown を装飾して見せる](#markdown-を装飾して見せる)ときの、見出しの行の文字と背景（render-markdown.nvim の `RenderMarkdownH1`〜`H6` と `H1Bg`〜`H6Bg`）。見出しのアイコンと、行末から窓の右の端までを塗る空白にも付ける | 端末の 16 色の 13 と太字（Vim の Markdown の見出しの `Title` に近い番号）。同梱の iceberg では、オーナーの nvim の render-markdown.nvim と同じ `#e2a478` の文字と、レベルごとの背景 |
 | `markdown.bullet` | 箇条書きの記号に重ねる `●` など | なし |
 | `markdown.checkbox.unchecked`、`markdown.checkbox.checked` | チェックボックスのアイコン | 書かなければ `keyword` の今の色を引き継ぐ（Vim の Markdown の箇条書きの記号の色と同じ対応）。同梱の iceberg は `#b4be82` |
-| `markdown.code` | コードブロックの背景（`RenderMarkdownCode`）。本文の範囲、行末から右、閉じの行に付ける。見比べの窓では付けない | なし。同梱の iceberg は背景 `#1e2132` |
-| `markdown.code.text` | コードブロックの本文の文字（`@markup.raw.block`）。`markdown.code` の上に重ね、見比べの窓でも付ける | なし。同梱の iceberg は `#b4be82` |
-| `markdown.code.language` | コードブロックの開きの行に重ねる言語の名前 | なし。同梱の iceberg は `#c6c8d1` の文字と背景 `#1e2132` |
-| `markdown.code.inline` | インラインのコード（`RenderMarkdownCodeInline`） | なし。同梱の iceberg は `#b4be82` の文字と背景 `#1e2132` |
+| `markdown.code` | コードブロックの背景（`RenderMarkdownCode`）。コードブロックの各行の本文の範囲と、行末から窓の右の端までと、閉じの行（```` ``` ```` を覆う空白）に付ける。いちばん下の色で、上に `markdown.code.text` を重ねる。見比べの窓では付けない（見比べの色を隠さないため） | なし（端末の 16 色の番号の背景は、端末によって文字と同じ色になりうるため）。同梱の iceberg は背景 `#1e2132` |
+| `markdown.code.text` | コードブロックの本文の文字（`@markup.raw.block`）。本文の範囲に、`markdown.code` の上に重ねて付ける。見比べの窓でも付ける（見比べの色の上に重ねる） | 端末の 16 色の 9（Vim の Markdown のコードの区切りの `Special` と同じ番号。この拡張機能は区切りを隠すので、中身に付ける）。同梱の iceberg は `#b4be82` |
+| `markdown.code.language` | コードブロックの開きの行（```` ```go ````）に重ねる言語の名前と、その後ろの空白。`markdown.code` には重ねず、この色だけで描く（背景も持つ） | 端末の 16 色の 9。同梱の iceberg は `#c6c8d1` の文字と背景 `#1e2132` |
+| `markdown.code.inline` | インラインのコード（`RenderMarkdownCodeInline`）。`markdown.code` には重ねず、この色だけで描く（コードブロックとは別の要素） | 端末の 16 色の 9。同梱の iceberg は `#b4be82` の文字と背景 `#1e2132` |
 | `markdown.quote` | 引用の縦線と引用の文字（`RenderMarkdownQuote`） | 書かなければ `comment` の今の色を引き継ぐ（Vim の Markdown の引用と同じ対応）。同梱の iceberg は `#b4be82` |
 | `markdown.dash` | 水平線の罫線（`RenderMarkdownDash`） | 端末の 16 色の 12。同梱の iceberg は `#444b71` |
 | `markdown.table.head`、`markdown.table.row` | テーブルの見出しの行（区切りの行と上の罫線を含む）と、それ以外の行の罫線 | 順に端末の 16 色の 13 と太字、なし。同梱の iceberg は `markdown.table.head` が `#e2a478` |
@@ -4058,10 +4061,10 @@ Markdown のファイルを開くと、編集中のバッファの上で、見�
 色は、本体の色の名前（[配色](#配色)の表の `markdown.` で始まる 22 個の名前）で付ける。
 本体の `colorscheme` で選んだ配色に従い、本体の設定の `colors` に `"markdown.heading1": { "fg": "#e2a478", "bg": "#3a4850", "bold": true }` のように書くと、その名前の色を変えられる。
 同梱の iceberg を選ぶと、オーナーの nvim（iceberg.vim と render-markdown.nvim）で見える色と同じになる。
-配色を選ばなければ、本体の既定の色（端末の 16 色の番号と、引き継ぐ先の名前の色）になる。
+配色を選ばなければ、本体の既定の色（端末の 16 色の番号と、引き継ぐ先の名前の色）になる。コードは背景を塗らず、文字の色（端末の 16 色の 9）で見分ける。
 打ち消しは、本体に打ち消し線の飾りが無いので、色（同梱の iceberg では薄い `#6b7089`）で見せる。
 本体の拡張機能 API が 0.33.0 より古い本体（`markdown.` の名前を知らない本体）では、同梱の iceberg と同じ色を直に付ける。このときは配色と `colors` では変えられない。
-#548 より前の拡張機能の設定の `colors`（`extensions.settings.markdown.colors`）は使わない。書いてあれば、最初に Markdown のファイルを開いたときに、本体の `colors` に書くようメッセージの行で知らせる。
+#548 より前の拡張機能の設定の `colors`（`extensions.settings.markdown.colors`）は使わない。書いてあれば、最初に Markdown のファイルを開いたときに、本体の `colors` に書くようメッセージの行で知らせる（古い本体では、本体を 0.33.0 以降にすれば本体の `colors` で変えられることを知らせる）。
 設定の誤り（知らない項目、幅の合わない記号）は、最初に Markdown のファイルを開いたときにメッセージの行で知らせ、その項目だけを既定のままにする。
 
 ## 拡張機能の取得（`:ext sync`）

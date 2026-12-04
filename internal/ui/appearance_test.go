@@ -271,10 +271,17 @@ func TestMarkdownStyles(t *testing.T) {
 			t.Errorf("配色で %s を変えても %s が付いてこない: %+v", to, n, scheme.attr(n))
 		}
 	}
-	// コードブロックとインラインのコード、箇条書きの記号、テーブルの行は、既定では色を付けない（Vim 9.1 の syntax/markdown.vim も付けない）。
-	for _, n := range []string{StyleMarkdownCode, StyleMarkdownCodeText, StyleMarkdownCodeLanguage, StyleMarkdownCodeInline, StyleMarkdownBullet, StyleMarkdownTableRow} {
+	// コードブロックの背景、箇条書きの記号、テーブルの行は、既定では色を付けない。
+	for _, n := range []string{StyleMarkdownCode, StyleMarkdownBullet, StyleMarkdownTableRow} {
 		if def.attr(n) != (Attr{}) {
 			t.Errorf("%s の既定 = %+v, want 色なし", n, def.attr(n))
+		}
+	}
+	// コードの文字（インラインのコード、コードブロックの文字と言語の名前）は、配色を選ばなくても本文と見分けられるよう、
+	// Vim の Markdown のコードの区切りの色（Special の 9 番）の文字の色だけを持つ（PR #549 のレビューの推奨 1）。
+	for _, n := range []string{StyleMarkdownCodeText, StyleMarkdownCodeInline, StyleMarkdownCodeLanguage} {
+		if def.attr(n) != (Attr{Fg: Indexed(9)}) {
+			t.Errorf("%s の既定 = %+v, want 文字の色の 9 番だけ", n, def.attr(n))
 		}
 	}
 	if def.attr(StyleMarkdownHeading1) != (Attr{Fg: Indexed(13), Bold: true}) || def.attr(StyleMarkdownLink) != (Attr{Fg: Indexed(12), Underline: true}) {
