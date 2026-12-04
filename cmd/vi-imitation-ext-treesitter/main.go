@@ -63,6 +63,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	defer h.close()
+	// 終わるときは解析と用意の goroutine を止めるだけにし、C のメモリの解放は待たない（highlighter.halt の doc）。
+	defer h.halt()
 	return h.server().Run(ctx)
 }

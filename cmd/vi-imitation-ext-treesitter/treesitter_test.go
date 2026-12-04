@@ -382,6 +382,9 @@ func TestIncrementalMatchesFull(t *testing.T) {
 			if string(inc.src) != text {
 				t.Fatalf("%s step %d: text = %q, want %q", ft, step, inc.src, text)
 			}
+			if !slices.Equal(inc.lineStarts, lineStartsOf(inc.src)) {
+				t.Fatalf("%s step %d: lineStarts = %v, want %v", ft, step, inc.lineStarts, lineStartsOf(inc.src))
+			}
 			full := newDocument(h.langs[ft], text, nil)
 			if g, w := dumpTree(inc.tree), dumpTree(full.tree); g != w {
 				t.Fatalf("%s step %d: tree differs after %+v\n got: %s\nwant: %s", ft, step, edits, g, w)

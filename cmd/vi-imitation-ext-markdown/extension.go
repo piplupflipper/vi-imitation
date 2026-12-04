@@ -164,6 +164,8 @@ type extension struct {
 	wake chan struct{}
 	stop chan struct{}
 	done chan struct{}
+	// halted は、halt を呼んだことを表す。halt を呼んだ goroutine（main.run かテスト）だけが触る。
+	halted bool
 	// gstate と langs は、文法の用意の状態と、読み込んだ文法である。mu で守る。langs は gstate が grammarReady のときだけ使える。
 	gstate grammarState
 	langs  grammars
@@ -298,9 +300,32 @@ func newExtension() *extension {
 	return x
 }
 
-// close は、用意の goroutine の取得とビルドを取り消し、解析の goroutine を止めて終わりを待ち、構文木とパーサーの C のメモリを解放する。
-// Serve が戻った後に呼ぶ。
+// close は、用意の goroutine の取得とビルドを取り消し、解析の goroutine を止めて終わりを待ち（halt）、構文木とパーサーの C のメモリを解放する。
+// Serve が戻った後に呼ぶ。テストが使う。拡張機能のプロセスが終わるとき（main.run）は halt だけを呼ぶ。
 func (x *extension) close() {
+	x.halt()
+	for _, s := range x.docs {
+		s.stopQuiet()
+		s.doc.close()
+	}
+	clear(x.docs)
+	if x.rend.inl != nil {
+		x.rend.inl.close()
+	}
+}
+
+// halt は、用意の goroutine の取得とビルドを取り消して終わりを待ち、解析の goroutine に止まるよう知らせて終わりを待つ。2 回目からは何もしない。
+//
+// 拡張機能のプロセスが終わるとき（main.run）は、close ではなくこれだけを呼ぶ。
+// 構文木とパーサーの C のメモリはプロセスが終われば返るので、解放を待たない（tree-sitter の拡張機能の highlighter.halt と同じ。#556 のレビュー）。
+// 用意の goroutine は待つ。取得とビルドの途中で切ると、ロックファイルと置き場所の後始末が走らないためである。
+//
+// req: FR-387
+func (x *extension) halt() {
+	if x.halted {
+		return
+	}
+	x.halted = true
 	x.prepCancel()
 	x.mu.Lock()
 	prepDone := x.prepDone
@@ -310,14 +335,6 @@ func (x *extension) close() {
 	}
 	close(x.stop)
 	<-x.done
-	for _, s := range x.docs {
-		s.stopQuiet()
-		s.doc.close()
-	}
-	clear(x.docs)
-	if x.rend.inl != nil {
-		x.rend.inl.close()
-	}
 }
 
 // startPrepare は、文法の用意をまだ始めていなければ（retry が true なら、前に失敗したときも）、用意の goroutine を動かし始め、true を返す。

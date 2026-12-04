@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
 )
@@ -45,6 +48,33 @@ func TestApplyEditsCancel(t *testing.T) {
 	}
 }
 
+// TestApplyEditsKeepsOldText は、applyEdits が前の全文と行の先頭の表を書き換えないことを確かめる。
+// 前の全文と表は treeStore が写さずに持ち、見出しの帯やテキストオブジェクトの goroutine が読む（storedTree の doc）。
+// applyEdits は 1 回だけ写してから、その写しをその場で書き換える。
+func TestApplyEditsKeepsOldText(t *testing.T) {
+	h := newTestHighlighter(t)
+	const text = "[1,\n2,\n3]"
+	d := parse(t, h, "json", text)
+	src, starts := d.src, d.lineStarts
+	wantStarts := slices.Clone(starts)
+	edits := []ext.Edit{
+		{Range: ext.Range{Start: ext.Position{Line: 0, Byte: 1}, End: ext.Position{Line: 1, Byte: 0}}, Text: "10,\n\n"},
+		{Range: ext.Range{Start: ext.Position{Line: 3, Byte: 0}, End: ext.Position{Line: 3, Byte: 1}}, Text: "33"},
+	}
+	if err := d.applyEdits(edits); err != nil {
+		t.Fatal(err)
+	}
+	if string(src) != text || !slices.Equal(starts, wantStarts) {
+		t.Errorf("old text = %q, lineStarts = %v; want unchanged %q, %v", src, starts, text, wantStarts)
+	}
+	if got, want := string(d.src), applyText(text, edits); got != want {
+		t.Errorf("text = %q, want %q", got, want)
+	}
+	if !slices.Equal(d.lineStarts, lineStartsOf(d.src)) {
+		t.Errorf("lineStarts = %v, want %v", d.lineStarts, lineStartsOf(d.src))
+	}
+}
+
 // TestParseCancel は、document の cancel が真を返したら、全文からの解析を途中でやめて構文木を持たないことと、
 // 同じ言語のパーサーで次に解析した別の全文が、途中でやめた解析の続きに混ざらないことを確かめる。
 //
@@ -70,6 +100,32 @@ func TestParseCancel(t *testing.T) {
 	}
 }
 
+// TestDecorationsCancel は、document の cancel が真を返したら、色の一覧を作る計算（クエリの走査、塗り、範囲の組み立て）を
+// 途中でやめて nil を返すことを確かめる。20 万行の JSON ではこの計算が数秒かかり、待つと拡張機能が終わるのが遅れる（#556 のレビューの必須 1）。
+// cancel を何回目の呼び出しから真にするかを変えて、計算のどの段でもやめることを確かめる。
+//
+// req: FR-387
+func TestDecorationsCancel(t *testing.T) {
+	h := newTestHighlighter(t)
+	d := parse(t, h, "json", largeJSON(20000))
+	calls := 0
+	d.cancel = func() bool { calls++; return false }
+	if d.decorations() == nil {
+		t.Fatal("decorations = nil without cancel")
+	}
+	total := calls
+	if total < 3 {
+		t.Fatalf("cancel was called %d times, want the computation to look at it often", total)
+	}
+	for _, after := range []int{0, total / 2, total - 1} {
+		calls = 0
+		d.cancel = func() bool { calls++; return calls > after }
+		if decs := d.decorations(); decs != nil {
+			t.Errorf("cancel after %d of %d calls: decorations = %d ranges, want nil", after, total, len(decs))
+		}
+	}
+}
+
 // TestProcessStopping は、解析の goroutine に止まるよう知らせた後は、process が編集を適用せず、一覧も送らないことを確かめる。
 // 本体が終わって接続が切れた後に、溜まった job を処理し終えるまで拡張機能が残らないようにするためである（#556）。
 //
@@ -91,35 +147,132 @@ func TestProcessStopping(t *testing.T) {
 	}
 }
 
-// TestServeManyEdits は、maxIncrementalEdits を超える編集が 1 回の buffer/change に並んだときも、
-// 届く一覧が、編集の後の全文を全文から解析した一覧と一致することを確かめる（全文から解析し直す経路。#556）。
-//
-// req: FR-35
-func TestServeManyEdits(t *testing.T) {
-	conn, got := connect(t)
-	text := largeJSON(200)
-	if err := conn.Notify(ext.MethodBufferOpen, ext.BufferOpenParams{Buffer: 1, Version: 1, FileType: "json", Text: text}); err != nil {
-		t.Fatal(err)
-	}
-	receive(t, got)
-	// :%s/a/あ/g と同じ形の編集を、逐次の数え方で並べる（行 i の最初の "a" を "あ" に）。
+// replaceA は、text の最初の n 行のうち "a" を含む行の最初の "a" を "あ" に置き換える編集を、逐次の数え方で並べて返す（:%s/a/あ/ の形）。
+func replaceA(text string, n int) []ext.Edit {
 	var edits []ext.Edit
-	lines := strings.Split(text, "\n")
-	for i, l := range lines {
+	for i, l := range strings.Split(text, "\n") {
+		if len(edits) == n {
+			break
+		}
 		if j := strings.IndexByte(l, 'a'); j >= 0 {
 			edits = append(edits, ext.Edit{Range: ext.Range{Start: ext.Position{Line: i, Byte: j}, End: ext.Position{Line: i, Byte: j + 1}}, Text: "あ"})
 		}
 	}
-	if len(edits) <= maxIncrementalEdits {
-		t.Fatalf("test needs more than %d edits, have %d", maxIncrementalEdits, len(edits))
-	}
-	if err := conn.Notify(ext.MethodBufferChange, ext.BufferChangeParams{Buffer: 1, FromVersion: 1, ToVersion: 2, Edits: edits}); err != nil {
+	return edits
+}
+
+// shortLinesJSON は、"a" だけの要素を n 行並べた JSON の配列を返す。maxIncrementalEdits を超える編集を、小さい全文で作るのに使う。
+func shortLinesJSON(n int) string {
+	return "[\n" + strings.Repeat("\"a\",\n", n) + "null\n]"
+}
+
+// manyEditsTimeout は、maxIncrementalEdits を超える編集の一覧が届くのを待つ上限である。
+// make check はテストを並べて -cover で流すので、testTimeout より長く取る。
+const manyEditsTimeout = 60 * time.Second
+
+// TestServeManyEdits は、1 回の buffer/change の編集の数が maxIncrementalEdits ちょうどなら 1 件ずつ適用し、
+// 1 つ超えたら最後の全文から解析し直し（wholeParses で経路を確かめる）、どちらの後も、続く少ない編集を増分で適用できて、
+// 届く一覧が、編集の後の全文を全文から解析した一覧と一致することを確かめる（#556）。
+//
+// req: FR-35
+func TestServeManyEdits(t *testing.T) {
+	var h *highlighter
+	conn, got, _ := connectWith(t, func(x *highlighter) { h = x }, nil)
+	text := shortLinesJSON(4*maxIncrementalEdits + 10) // 置き換えた行は次から選ばれないので、編集の合計より多く並べる
+	if err := conn.Notify(ext.MethodBufferOpen, ext.BufferOpenParams{Buffer: 1, Version: 1, FileType: "json", Text: text}); err != nil {
 		t.Fatal(err)
 	}
-	p := receive(t, got)
-	after := applyText(text, edits)
-	h := newTestHighlighter(t)
-	if want := parse(t, h, "json", after).decorations(); p.Version != 2 || !slices.Equal(p.Decorations, want) {
-		t.Errorf("version %d, decorations equal = %v, want version 2 and equal", p.Version, slices.Equal(p.Decorations, want))
+	receive(t, got)
+	ref := newTestHighlighter(t)
+	v := ext.Version(1)
+	for _, step := range []struct {
+		n    int
+		full bool
+	}{
+		{maxIncrementalEdits, false},
+		{maxIncrementalEdits + 1, true},
+		{3, false},
+		{2 * maxIncrementalEdits, true},
+		{1, false},
+	} {
+		edits := replaceA(text, step.n)
+		if len(edits) != step.n {
+			t.Fatalf("test text has only %d lines with a, want %d", len(edits), step.n)
+		}
+		before := h.wholeParses.Load()
+		if err := conn.Notify(ext.MethodBufferChange, ext.BufferChangeParams{Buffer: 1, FromVersion: v, ToVersion: v + 1, Edits: edits}); err != nil {
+			t.Fatal(err)
+		}
+		v++
+		p := receiveWithin(t, got, manyEditsTimeout)
+		text = applyText(text, edits)
+		if full := h.wholeParses.Load() > before; full != step.full {
+			t.Errorf("%d edits: reparsed the whole text = %v, want %v", step.n, full, step.full)
+		}
+		if want := parse(t, ref, "json", text).decorations(); p.Version != v || !slices.Equal(p.Decorations, want) {
+			t.Errorf("%d edits: version %d, decorations equal = %v, want version %d and equal", step.n, p.Version, slices.Equal(p.Decorations, want), v)
+		}
+	}
+}
+
+// TestServeResetAndManyEdits は、全文の送り直し（buffer/open）と maxIncrementalEdits を超える編集が 1 つの job にまとまったとき、
+// 最後の全文から 1 回だけ解析して、その一覧を送ることを確かめる（#556 のレビューの推奨 4）。
+// 解析の goroutine を decoration/set の送信で止めている間に送り直しと編集を送り、1 つの job にまとめさせる。
+//
+// req: FR-35
+func TestServeResetAndManyEdits(t *testing.T) {
+	var h *highlighter
+	conn, got, _ := connectWith(t, func(x *highlighter) { h = x }, nil)
+	text := shortLinesJSON(2*maxIncrementalEdits + 10)
+	if err := conn.Notify(ext.MethodBufferOpen, ext.BufferOpenParams{Buffer: 1, Version: 1, FileType: "json", Text: text}); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, got)
+	// 解析の goroutine は手が空いている（一覧を送り終えた）ので、送る関数を差し替えてよい。
+	gate, entered := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	send := h.send
+	h.send = func(p ext.DecorationSetParams) error {
+		once.Do(func() {
+			close(entered)
+			<-gate
+		})
+		return send(p)
+	}
+	one := replaceA(text, 1)
+	if err := conn.Notify(ext.MethodBufferChange, ext.BufferChangeParams{Buffer: 1, FromVersion: 1, ToVersion: 2, Edits: one}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(testTimeout):
+		t.Fatal("decoration/set of version 2 was not sent")
+	}
+	resent := applyText(text, one)
+	if err := conn.Notify(ext.MethodBufferOpen, ext.BufferOpenParams{Buffer: 1, Version: 3, FileType: "json", Text: resent}); err != nil {
+		t.Fatal(err)
+	}
+	edits := replaceA(resent, maxIncrementalEdits+1)
+	if err := conn.Notify(ext.MethodBufferChange, ext.BufferChangeParams{Buffer: 1, FromVersion: 3, ToVersion: 4, Edits: edits}); err != nil {
+		t.Fatal(err)
+	}
+	// ループが送り直しと編集を受け取り、1 つの job に積み終えるまで待つ。
+	ctx, cancel := context.WithTimeout(context.Background(), manyEditsTimeout)
+	defer cancel()
+	if err := conn.Call(ctx, ext.MethodPing, ext.PingParams{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	before := h.wholeParses.Load()
+	close(gate)
+	if p := receiveWithin(t, got, manyEditsTimeout); p.Version != 2 {
+		t.Fatalf("first decoration/set version = %d, want 2", p.Version)
+	}
+	p := receiveWithin(t, got, manyEditsTimeout)
+	if n := h.wholeParses.Load() - before; n != 1 {
+		t.Errorf("reparsed the whole text %d times for the reset and the edits, want 1", n)
+	}
+	ref := newTestHighlighter(t)
+	if want := parse(t, ref, "json", applyText(resent, edits)).decorations(); p.Version != 4 || !slices.Equal(p.Decorations, want) {
+		t.Errorf("version %d, decorations equal = %v, want version 4 and equal", p.Version, slices.Equal(p.Decorations, want))
 	}
 }

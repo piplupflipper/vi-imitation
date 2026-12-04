@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -57,6 +58,11 @@ func (d *document) reset(text string) error {
 	return nil
 }
 
+// cancelled は、cancel が真を返すかどうかを返す。cancel が nil なら偽である。
+func (d *document) cancelled() bool {
+	return d.cancel != nil && d.cancel()
+}
+
 // parse は、d.src を、old（nil でもよい）を前の構文木にして解析する。
 // cancel が真を返したら解析を途中でやめ、パーサーの途中の状態を捨てて nil を返す。
 // tree-sitter は、途中でやめたパーサーで次に解析すると続きから再開するので、捨てないと別の全文の解析に混ざる。
@@ -92,13 +98,20 @@ func (d *document) close() {
 // 編集の位置が全文の外を指すときは errEditOutOfRange を包んだ誤りを返す。そのときの構文木と全文は途中までの編集を適用したものなので、呼び出し側は reset で解析し直す。
 // cancel が真を返したら、編集の途中でも解析の途中でもやめて errCancelled を返す。そのときの document は使えない（構文木が nil か、全文と食い違う）。
 //
-// 1 つの編集の適用は全文の写しと行の先頭の表の作り直しで全文の長さに比例するので、編集が多いと全体は編集の数と全文の長さの積になる。
-// 呼び出し側（highlighter.process）は、編集が maxIncrementalEdits を超えたら、これを呼ばずに最後の全文から解析し直す。
+// 全文と行の先頭の表は、最初に 1 回だけ写し、以後はその写しをその場で書き換える（splice）。
+// 前の全文と表は treeStore と共有していて（storedTree の doc）、書き換えると別の goroutine が読む全文が変わるためである。
+// 1 つの編集の適用は、全文の後ろを詰めるか広げる memmove と、行の先頭の表の後ろをずらす分で、全文の長さに比例する。
+// 編集が多いと全体は編集の数と全文の長さの積になるので、呼び出し側（highlighter.process）は、
+// 編集が maxIncrementalEdits を超えたら、これを呼ばずに最後の全文から解析し直す。
 //
 // req: FR-35
 func (d *document) applyEdits(edits []ext.Edit) error {
+	if len(edits) > 0 {
+		d.src = slices.Clone(d.src)
+		d.lineStarts = slices.Clone(d.lineStarts)
+	}
 	for i, e := range edits {
-		if d.cancel != nil && d.cancel() {
+		if d.cancelled() {
 			return errCancelled
 		}
 		if err := d.applyEdit(e); err != nil {
@@ -115,20 +128,42 @@ func (d *document) applyEdits(edits []ext.Edit) error {
 }
 
 // applyEdit は、1 つの編集を構文木と全文に適用する。構文木の解析し直しはしない。
+// d.src と d.lineStarts をその場で書き換えるので、applyEdits が写した後に呼ぶ。
 func (d *document) applyEdit(e ext.Edit) error {
 	ie, err := d.inputEdit(e)
 	if err != nil {
 		return err
 	}
 	d.tree.Edit(&ie)
-	start, oldEnd := int(ie.StartByte), int(ie.OldEndByte)
-	src := make([]byte, 0, len(d.src)-(oldEnd-start)+len(e.Text))
-	src = append(src, d.src[:start]...)
-	src = append(src, e.Text...)
-	src = append(src, d.src[oldEnd:]...)
-	d.src = src
-	d.lineStarts = lineStartsOf(d.src)
+	d.splice(e, int(ie.StartByte), int(ie.OldEndByte))
 	return nil
+}
+
+// splice は、全文の [start, oldEnd) を e.Text に置き換え、行の先頭の表を、編集の行の分だけ直す。
+// 全文はその場で詰めるか広げ、行の先頭の表は、編集の始まりの行より後ろを、消した行と足した行の分だけ入れ替えてずらす
+// （markdown の描画の拡張機能の document.splice と同じ形）。
+func (d *document) splice(e ext.Edit, start, oldEnd int) {
+	oldLen := len(d.src)
+	delta := len(e.Text) - (oldEnd - start)
+	if delta > 0 {
+		d.src = append(d.src, make([]byte, delta)...)
+	}
+	copy(d.src[start+len(e.Text):], d.src[oldEnd:oldLen])
+	copy(d.src[start:], e.Text)
+	d.src = d.src[:oldLen+delta]
+
+	first, last := e.Range.Start.Line, e.Range.End.Line
+	var added []int
+	for i := 0; i < len(e.Text); i++ {
+		if e.Text[i] == '\n' {
+			added = append(added, start+i+1)
+		}
+	}
+	tail := d.lineStarts[last+1:]
+	for i := range tail {
+		tail[i] += delta
+	}
+	d.lineStarts = slices.Replace(d.lineStarts, first+1, last+1, added...)
 }
 
 // inputEdit は、いまの全文に対する編集 e を、tree-sitter の InputEdit に写す。

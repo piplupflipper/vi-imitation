@@ -27,11 +27,20 @@ type capture struct {
 //     採ったキャプチャが色を付けない名前（styleFor が noStyle を返す）なら、その範囲にはそのキャプチャの色を付けない（外側のキャプチャの色が残る）
 //   - 範囲が入れ子になっていれば、内側のキャプチャの色を採る（文字列の中のエスケープなど）
 //
+// document の cancel が真を返したら、途中でやめて nil を返す（#556。cancelCheckEvery の doc）。
+// 呼び出し側は、nil を返したら一覧を送らない。
+//
 // req: FR-35
 func (d *document) decorations() []ext.Decoration {
 	paint := d.paint(0, len(d.src))
+	if paint == nil && len(d.src) > 0 {
+		return nil
+	}
 	decs := []ext.Decoration{}
-	for i := 0; i < len(paint); {
+	for i, n := 0, 0; i < len(paint); n++ {
+		if n%cancelCheckEvery == cancelCheckEvery-1 && d.cancelled() {
+			return nil
+		}
 		j := i + 1
 		for j < len(paint) && paint[j] == paint[i] {
 			j++
@@ -51,8 +60,13 @@ func (d *document) decorations() []ext.Decoration {
 // 返す列の添字 i は、バイト位置 from+i の色である。
 // 範囲に掛かるキャプチャだけを使うが、範囲に掛かるキャプチャの重なりの決め方は全文と同じなので、全文で決めた色と同じになる。
 // 見出しの帯（sticky.go）の行に、本文と同じ色を付けるのに使う。
+//
+// document の cancel が真を返したら、途中でやめて nil を返す。
 func (d *document) paint(from, to int) []styleID {
-	caps := d.captures(from, to)
+	caps, ok := d.captures(from, to)
+	if !ok {
+		return nil
+	}
 	paint := make([]styleID, max(to-from, 0))
 	// 外側の範囲を先に、内側の範囲を後に塗る。
 	slices.SortFunc(caps, func(a, b capture) int {
@@ -61,7 +75,13 @@ func (d *document) paint(from, to int) []styleID {
 		}
 		return b.end - a.end
 	})
-	for _, c := range caps {
+	if d.cancelled() {
+		return nil
+	}
+	for k, c := range caps {
+		if k%cancelCheckEvery == cancelCheckEvery-1 && d.cancelled() {
+			return nil
+		}
 		if c.style == noStyle {
 			continue
 		}
@@ -77,7 +97,8 @@ func (d *document) paint(from, to int) []styleID {
 //
 // QueryCursor.Captures ではなく Matches を使うのは、go-tree-sitter v0.25.0 の QueryCaptures.Next が
 // 1 つのキャプチャごとに C.malloc した領域を解放しないためである。
-func (d *document) captures(from, to int) []capture {
+// document の cancel が真を返したら、途中でやめて nil, false を返す。
+func (d *document) captures(from, to int) ([]capture, bool) {
 	qc := sitter.NewQueryCursor()
 	defer qc.Close()
 	if from > 0 || to < len(d.src) {
@@ -86,7 +107,11 @@ func (d *document) captures(from, to int) []capture {
 	type span struct{ start, end int }
 	best := map[span]capture{}
 	matches := qc.Matches(d.lang.query, d.tree.RootNode(), d.src)
+	n := 0
 	for m := matches.Next(); m != nil; m = matches.Next() {
+		if n++; n%cancelCheckEvery == 0 && d.cancelled() {
+			return nil, false
+		}
 		for _, c := range m.Captures {
 			s := span{int(c.Node.StartByte()), int(c.Node.EndByte())}
 			if s.start >= s.end || s.end <= from || s.start >= to {
@@ -102,5 +127,10 @@ func (d *document) captures(from, to int) []capture {
 	for _, c := range best {
 		caps = append(caps, c)
 	}
-	return caps
+	return caps, true
 }
+
+// cancelCheckEvery は、色の一覧を作る計算（decorations、paint、captures）が document の cancel を見る間隔の件数である。
+// 計算は全文の長さに比例し、20 万行（14 MB）の JSON で数秒かかる（#556 のレビュー）。途中で見ないと、拡張機能が終わるのが遅れる。
+// cancel は channel を 1 回見るだけなので、間隔は小さくてよい。
+const cancelCheckEvery = 1024

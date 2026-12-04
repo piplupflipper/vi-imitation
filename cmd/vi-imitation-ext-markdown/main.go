@@ -59,6 +59,7 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	x := newExtension()
-	defer x.close()
+	// 終わるときは用意と解析の goroutine を止めるだけにし、C のメモリの解放は待たない（extension.halt の doc）。
+	defer x.halt()
 	return x.srv.Run(ctx)
 }
