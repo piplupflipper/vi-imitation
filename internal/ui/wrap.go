@@ -39,7 +39,11 @@ type wrapper struct {
 	width int // 見た目の行の列数（本文の幅）。1 以上
 	sbw   int // 続きの見た目の行の頭に描く記号の列数。width-2 以下（全角文字を 1 つは置ける）
 	// rule は、文字を列に並べる規則（タブ文字の幅と、空白の記号。whitespace.go）である。
+	// rule.wordBreak なら、見た目の行を単語の切れ目と禁則で決めた位置で切る（FR-385。linebreak.go の lineBreaker）。
 	rule lineRule
+	// phrase は、単語の切れ目で切るときの、和文の文字どうしの間の切れ目の候補を求める差し込み口である（linebreak.go）。
+	// nil なら、和文のどの文字の間でも切れる。
+	phrase phraseBreaker
 }
 
 // wrapPos は、行を折り返したときのセルの位置である。row は行の見た目の行のうち何番目か（0 から数える）、
@@ -141,6 +145,15 @@ func (w wrapper) next(wk *lineWalk, p wrapPos) glyph {
 func (w wrapper) rows(n int, s string) int {
 	p := wrapPos{}
 	wk := w.rule.walk(n, s)
+	if w.rule.wordBreak {
+		lb := w.breaker(n, s)
+		for wk.more() {
+			gl := w.next(&wk, p)
+			lb.fit(w, &p, gl, &wk)
+			w.place(&p, gl)
+		}
+		return w.lastRow(p) + 1
+	}
 	for wk.more() {
 		w.place(&p, w.next(&wk, p))
 	}
@@ -167,8 +180,12 @@ func (w wrapper) lastRow(p wrapPos) int {
 func (w wrapper) column(n int, s string, byteOff int) int {
 	p := wrapPos{}
 	wk := w.rule.walk(n, s)
+	lb := w.breaker(n, s)
 	for wk.more() {
 		gl := w.next(&wk, p)
+		if w.rule.wordBreak {
+			lb.fit(w, &p, gl, &wk)
+		}
 		first, _, _ := w.place(&p, gl)
 		switch {
 		case gl.virt != 0:
@@ -189,14 +206,23 @@ func (w wrapper) column(n int, s string, byteOff int) int {
 // その後の文字である（Vim の coladvance と同じく、送った全角文字と記号の列は、その後の文字の列として数える）。
 // inline の仮想テキストの列も、その後の文字の位置（行末の位置の仮想テキストなら最後の文字）を返す（Columns.ByteAt と同じ）。
 // col が行の最後の文字の列より右なら最後の文字を、空の行では 0 を返す。
+// 単語の切れ目で折り返したときに見た目の行の後ろに空いた列（隙間。FR-385）は、その前の本文の文字の列として数える
+// （Vim の 'linebreak' は、隙間を切れ目の前の文字の幅に含める）。前が仮想テキストの文字なら、後の文字の列として数える。
 //
-// req: FR-232
+// req: FR-232, FR-385
 func (w wrapper) byteAt(n int, s string, col int) int {
 	p := wrapPos{}
 	wk := w.rule.walk(n, s)
+	lb := w.breaker(n, s)
 	last := 0
+	prevBody := false
 	for wk.more() {
 		gl := w.next(&wk, p)
+		if w.rule.wordBreak {
+			if gap, broke := lb.fit(w, &p, gl, &wk); broke && prevBody && col < (gap.row+1)*w.width {
+				return last
+			}
+		}
 		w.place(&p, gl)
 		if col < w.vcol(p) {
 			if gl.virt == 0 || gl.off < len(s) {
@@ -204,7 +230,8 @@ func (w wrapper) byteAt(n int, s string, col int) int {
 			}
 			return last
 		}
-		if gl.virt == 0 {
+		prevBody = gl.virt == 0
+		if prevBody {
 			last = gl.off
 		}
 	}
@@ -235,8 +262,12 @@ func (w wrapper) cursorRows(n int, s string, byteOff int, tabLast bool) (at int,
 	var gap wrapPos
 	gapped := false
 	wk := w.rule.walk(n, s)
+	lb := w.breaker(n, s)
 	for wk.more() {
 		gl := w.next(&wk, p)
+		if w.rule.wordBreak {
+			lb.fit(w, &p, gl, &wk)
+		}
 		first, _, _ := w.place(&p, gl)
 		if gl.virt != 0 {
 			if !gapped {
@@ -270,11 +301,18 @@ func (w wrapper) span(n int, s string, k0, k1 int) (from, to int) {
 	p := wrapPos{}
 	from = -1
 	wk := w.rule.walk(n, s)
+	lb := w.breaker(n, s)
 	for wk.more() {
 		gl := w.next(&wk, p)
+		if w.rule.wordBreak {
+			lb.fit(w, &p, gl, &wk)
+		}
 		first, _, _ := w.place(&p, gl)
 		if first.row >= k1 {
-			return max(from, gl.off), gl.off
+			if from < 0 {
+				from = gl.off
+			}
+			return from, gl.off
 		}
 		if gl.virt == 0 && from < 0 && p.row >= k0 {
 			from = gl.off

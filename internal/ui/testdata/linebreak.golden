@@ -1,0 +1,118 @@
+## 1 行目の先頭
+size 24x14 cursor 0,0 block
+   |本体の折り返しは、単語の|
+   |+切れ目（Vim·の·        |
+fg |n.......................|
+   |+'linebreak'）と禁則で切|
+fg |n.......................|
+   |+る。English·words·are· |
+fg |n.......................|
+fx |     _______            |
+   |+kept.                  |
+fg |n.......................|
+   |see·󰌹 the·docs·and·     |
+   |+[more](x)·for·詳細。   |
+fg |n.......................|
+   |https://example.com/a/  |
+   |+very/long/url/without/ |
+fg |n.......................|
+   |+spaces/at/all/abcdefghi|
+fg |n.......................|
+   |+jklmnopqrstuvwxyz·end  |
+fg |n.......................|
+   |last·line·with·match·@@@|
+fg |.....................nnn|
+fx |               _____    |
+   | NORMAL  <me]  1,1  Top |
+fx |SSSSSSSSSSSSSSSSSSSSSSSS|
+   |                        |
+
+## 1 行目の English の e を選ぶ
+size 24x14 cursor 3,5 block
+   |本体の折り返しは、単語の|
+fx |vvvvvvvvvvvvvvvvvvvvvvvv|
+   |+切れ目（Vim·の·        |
+fg |n.......................|
+fx | vvvvvvvvvvvvvvv        |
+   |+'linebreak'）と禁則で切|
+fg |n.......................|
+fx | vvvvvvvvvvvvvvvvvvvvvvv|
+   |+る。English·words·are· |
+fg |n.......................|
+fx | vvvv_*_____            |
+   |+kept.                  |
+fg |n.......................|
+   |see·󰌹 the·docs·and·     |
+   |+[more](x)·for·詳細。   |
+fg |n.......................|
+   |https://example.com/a/  |
+   |+very/long/url/without/ |
+fg |n.......................|
+   |+spaces/at/all/abcdefghi|
+fg |n.......................|
+   |+jklmnopqrstuvwxyz·end  |
+fg |n.......................|
+   |last·line·with·match·@@@|
+fg |.....................nnn|
+fx |               _____    |
+   | VISUAL  < 1,92-78  Top |
+fx |SSSSSSSSSSSSSSSSSSSSSSSS|
+   |                        |
+
+## 2 行目の詳細
+size 24x14 cursor 6,15 block
+   |本体の折り返しは、単語の|
+   |+切れ目（Vim·の·        |
+fg |n.......................|
+   |+'linebreak'）と禁則で切|
+fg |n.......................|
+   |+る。English·words·are· |
+fg |n.......................|
+fx |     _______            |
+   |+kept.                  |
+fg |n.......................|
+   |see·󰌹 the·docs·and·     |
+   |+[more](x)·for·詳細。   |
+fg |n.......................|
+   |https://example.com/a/  |
+   |+very/long/url/without/ |
+fg |n.......................|
+   |+spaces/at/all/abcdefghi|
+fg |n.......................|
+   |+jklmnopqrstuvwxyz·end  |
+fg |n.......................|
+   |last·line·with·match·@@@|
+fg |.....................nnn|
+fx |               _____    |
+   | NORMAL  < 2,70-40  Top |
+fx |SSSSSSSSSSSSSSSSSSSSSSSS|
+   |                        |
+
+## 3 行目の end
+size 24x14 cursor 10,19 block
+   |本体の折り返しは、単語の|
+   |+切れ目（Vim·の·        |
+fg |n.......................|
+   |+'linebreak'）と禁則で切|
+fg |n.......................|
+   |+る。English·words·are· |
+fg |n.......................|
+fx |     _______            |
+   |+kept.                  |
+fg |n.......................|
+   |see·󰌹 the·docs·and·     |
+   |+[more](x)·for·詳細。   |
+fg |n.......................|
+   |https://example.com/a/  |
+   |+very/long/url/without/ |
+fg |n.......................|
+   |+spaces/at/all/abcdefghi|
+fg |n.......................|
+   |+jklmnopqrstuvwxyz·end  |
+fg |n.......................|
+   |last·line·with·match·@@@|
+fg |.....................nnn|
+fx |               _____    |
+   | NORMAL  < 3,86-92  Top |
+fx |SSSSSSSSSSSSSSSSSSSSSSSS|
+   |                        |

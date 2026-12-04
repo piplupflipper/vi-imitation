@@ -42,6 +42,9 @@ type LineLayout struct {
 	// Conceal は、行の中の隠した範囲（拡張機能の conceal/set。FR-367〜FR-369。conceal.go）である。nil なら隠さない。
 	// 隠した文字は列を占めないので、描画、望みの列、折り返しの数え方のどれも、この値で列を数える。
 	Conceal *Conceals
+	// WordBreak は、行を折り返すとき（Frame.Wrap）に、見た目の行を単語の切れ目と禁則で決めた位置で切るかである
+	// （FR-385。Vim の 'linebreak'。linebreak.go）。偽なら文字の切れ目で切る。折り返さないときの列の数え方（Columns）には効かない。
+	WordBreak bool
 }
 
 // lineRule は、LineLayout と記号の対応から作った、行の文字を画面の列に並べる規則である。
@@ -62,11 +65,13 @@ type lineRule struct {
 	virt *VirtualTexts
 	// conceal は、行の中の隠した範囲（LineLayout.Conceal）である。walk は隠した文字を返さない。
 	conceal *Conceals
+	// wordBreak は、折り返すときに単語の切れ目と禁則で切るか（LineLayout.WordBreak）である。wrapper だけが読む。
+	wordBreak bool
 }
 
 // newLineRule は、並べ方 l で規則を作る。symbol は記号の名前から文字列を引く関数で、l.Whitespace のときだけ呼ぶ。
 func newLineRule(l LineLayout, symbol func(string) string) lineRule {
-	m := lineRule{tabStop: l.TabStop, list: l.Whitespace, virt: l.Virtual, conceal: l.Conceal}
+	m := lineRule{tabStop: l.TabStop, list: l.Whitespace, virt: l.Virtual, conceal: l.Conceal, wordBreak: l.WordBreak}
 	if !m.list {
 		return m
 	}

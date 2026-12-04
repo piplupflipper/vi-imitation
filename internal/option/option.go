@@ -225,6 +225,10 @@ const (
 	// LineWrapEnabled は、長い行を本文の幅で折り返して描くかである（FR-156。Vim の 'wrap'）。
 	// 本体の既定は折り返さない（Vim と Neovim の既定は折り返す。#300 のオーナーの決め）。描画が、描くたびにこの値を読む。
 	LineWrapEnabled = "lineWrap.enabled"
+	// LineWrapWordBreak は、行を折り返すときに、見た目の行を単語の切れ目と禁則で決めた位置で切るかである（FR-385。Vim の 'linebreak'）。
+	// 和文は文字ごとに切れ、禁則だけが効く。本体の既定は Vim と Neovim の既定と同じく切らない（文字の切れ目で切る）。
+	// lineWrap.enabled が偽なら効かない。描画と、見た目の行と列の数え方（gj、gk、スクロール）が、使うたびに読む。
+	LineWrapWordBreak = "lineWrap.wordBreak" //nolint:gosec // G101 は名前の "pW" を pw と読む。設定の名前で、資格情報ではない
 	// WhitespaceShow は、タブ文字、空白、ノーブレークスペース、行末を記号で描くかである（FR-170。Vim の 'list'）。
 	// 記号は設定の symbols の "whitespace." で始まる名前で決まる。本体の既定は Vim と Neovim の既定と同じく描かない（#328 のオーナーの決め）。
 	// Vim の 'list' は窓ごとの設定だが、本体には窓が無く、同じく窓ごとの 'number' と 'wrap' に当たる項目と同じくエディタ全体の範囲にした。
@@ -381,6 +385,7 @@ var defs = []Def{
 	{Name: LineNumberShow, Type: Bool, Scope: ScopeEditor, Default: BoolValue(false)},
 	{Name: LineNumberMinWidth, Type: Int, Scope: ScopeEditor, Default: IntValue(4), Range: &IntRange{Min: 1, Max: 20}},
 	{Name: LineWrapEnabled, Type: Bool, Scope: ScopeEditor, Default: BoolValue(false)},
+	{Name: LineWrapWordBreak, Type: Bool, Scope: ScopeEditor, Default: BoolValue(false)},
 	{Name: WhitespaceShow, Type: Bool, Scope: ScopeEditor, Default: BoolValue(false)},
 	// 上限は indent.width と同じにした。Vim は上限を持たない（大きな値は表示領域の半分と同じに働く）。
 	{Name: ScrollMargin, Type: Int, Scope: ScopeEditor, Default: IntValue(0), Range: &IntRange{Min: 0, Max: 9999}},
