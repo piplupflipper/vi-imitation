@@ -254,6 +254,8 @@ func (e *Editor) lineLayout(bs *bufferState, onScreen bool) ui.LineLayout {
 	l := ui.LineLayout{
 		TabStop:    bs.tabWidth(),
 		Whitespace: onScreen && e.options.Get(option.WhitespaceShow).Bool(),
+		// 単語の切れ目での折り返し（FR-385）は折り返し方の設定なので、プレビューの中身も本文と同じ値で切る（lineWrap.enabled と同じ）。
+		WordBreak: e.options.Get(option.LineWrapWordBreak).Bool(),
 	}
 	if onScreen {
 		insert := bs.inInsert()

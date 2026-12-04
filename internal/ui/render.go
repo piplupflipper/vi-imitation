@@ -893,8 +893,20 @@ func (d *drawer) drawWrapped(row, line, k, n int) {
 	p := wrapPos{}
 	done := true
 	wk := w.rule.walk(line, s)
+	var lb *lineBreaker
+	if w.rule.wordBreak {
+		lb = w.breaker(line, s)
+	}
 	for wk.more() {
 		gl := w.next(&wk, p)
+		if lb != nil {
+			// 単語の切れ目で送った後の隙間は文字を描かず、見比べの行の色だけを右の端まで埋める（FR-385）。
+			if gap, broke := lb.fit(w, &p, gl, &wk); broke {
+				if i := gap.row - k; i >= 0 && i < n {
+					d.diffFillRest(row+i, line, gap.x)
+				}
+			}
+		}
 		start := p
 		first, pad, padded := w.place(&p, gl)
 		if first.row >= k+n {

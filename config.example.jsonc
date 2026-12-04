@@ -148,8 +148,10 @@
 
   // 長い行を本文の幅で折り返す（:set wrap に当たる。本体の既定は折り返さずに横にスクロールする。Vim と Neovim の既定は折り返す）。
   // 見た目の行で上下に動くのは gj と gk（操作の ID は display-down と display-up）。j と k を見た目の行で動かすには、
-  // keymap の normal に "j": { "action": "display-down" }, "k": { "action": "display-up" } と書く
-  "lineWrap": { "enabled": true },
+  // keymap の normal に "j": { "action": "display-down" }, "k": { "action": "display-up" } と書く。
+  // wordBreak は、欧文の単語の切れ目と禁則で折り返す（:set linebreak に当たる。本体の既定は Vim と同じく文字の切れ目で折り返す）。
+  // 和文は文字ごとに切れ、句読点や閉じ括弧を見た目の行の頭に、開き括弧を見た目の行の末に置かない
+  "lineWrap": { "enabled": true, "wordBreak": true },
 
   // タブ文字、空白、行末を記号で描く（:set list に当たる。本体の既定は Vim と同じく描かない）。記号は上の symbols の whitespace.* にある
   "whitespace": { "show": true },

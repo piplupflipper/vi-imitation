@@ -220,6 +220,7 @@ var vimOptionNames = map[string]string{
 	"numberwidth":   option.LineNumberMinWidth,
 	"hlsearch":      option.SearchHighlight,
 	"wrap":          option.LineWrapEnabled,
+	"linebreak":     option.LineWrapWordBreak,
 	"list":          option.WhitespaceShow,
 	"scrolloff":     option.ScrollMargin,
 	"so":            option.ScrollMargin,

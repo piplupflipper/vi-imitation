@@ -263,3 +263,29 @@ func TestDrawPreviewWrap(t *testing.T) {
 		}
 	}
 }
+
+// 表示領域の最後に収まりきらない行でも、描いた見た目の行に掛かる検索の一致に色を付ける。
+// #524 より前の wrapper.span は、行の途中で数え終えると空の範囲を返し、その行の一致に色を付けなかった。
+//
+// req: FR-137, FR-156
+func TestWrapSearchPartialLine(t *testing.T) {
+	b := buffer.New("x\n" + strings.Repeat("ab ", 20) + "\n")
+	r := newRenderer(10, 5)
+	r.Theme[StyleSearch] = Attr{Underline: true}
+	s := r.Render(&Frame{Text: b, Wrap: true, Search: regexp.MustCompile("b")})
+	// 表示領域の 2 行目と 3 行目に、2 行目の最初の 2 つの見た目の行を描く。
+	for _, row := range []int{1, 2} {
+		if got := s.Grid.RowText(row); !strings.HasPrefix(got, "ab ab") && !strings.HasPrefix(got, "b ab") {
+			t.Fatalf("%d 行目 = %q", row, got)
+		}
+		n := 0
+		for _, c := range s.Grid.Row(row) {
+			if c.Attr.Underline {
+				n++
+			}
+		}
+		if n == 0 {
+			t.Errorf("%d 行目の一致に色が無い: %q", row, s.Grid.RowText(row))
+		}
+	}
+}

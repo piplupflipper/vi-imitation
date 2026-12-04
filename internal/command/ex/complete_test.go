@@ -120,7 +120,7 @@ func TestCompleteOptions(t *testing.T) {
 		{"set ts", 4, []string{"tabstop"}},
 		{"se s", 3, []string{"scrolloff", "shiftwidth", "sidescrolloff"}},
 		{"set nu ts", 7, []string{"tabstop"}},
-		{"set no", 6, []string{"autoindent", "expandtab", "hlsearch", "list", "number", "undofile", "wildignorecase", "wrap"}},
+		{"set no", 6, []string{"autoindent", "expandtab", "hlsearch", "linebreak", "list", "number", "undofile", "wildignorecase", "wrap"}},
 		{"set nonu", 6, []string{"number"}},
 		{"set wild", 4, []string{"wildignorecase", "wildmode"}},
 		{"set ts=", 7, []string{"8"}},

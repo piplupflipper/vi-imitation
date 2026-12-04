@@ -72,6 +72,7 @@
 | `lineNumber.show` | 真偽 | エディタ全体 | `false` |  |
 | `lineNumber.minWidth` | 整数 | エディタ全体 | `4` | 1 から 20 |
 | `lineWrap.enabled` | 真偽 | エディタ全体 | `false` |  |
+| `lineWrap.wordBreak` | 真偽 | エディタ全体 | `false` |  |
 | `whitespace.show` | 真偽 | エディタ全体 | `false` |  |
 | `scroll.margin` | 整数 | エディタ全体 | `0` | 0 から 9999 |
 | `scroll.sideMargin` | 整数 | エディタ全体 | `0` | 0 から 9999 |

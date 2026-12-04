@@ -39,6 +39,8 @@ type wrapper struct {
 	width int // 見た目の行の列数（本文の幅）。1 以上
 	sbw   int // 続きの見た目の行の頭に描く記号の列数。width-2 以下（全角文字を 1 つは置ける）
 	// rule は、文字を列に並べる規則（タブ文字の幅と、空白の記号。whitespace.go）である。
+	// rule.wordBreak なら、見た目の行を単語の切れ目と禁則で決めた位置で切る（FR-385。linebreak.go の lineBreaker）。
+	// wrapper は 1 文字ごとに値で渡すので、フィールドを足すと単語の切れ目で切らないときも遅くなる（#524 で 1 割ほど遅くなった）。
 	rule lineRule
 }
 
@@ -139,6 +141,9 @@ func (w wrapper) next(wk *lineWalk, p wrapPos) glyph {
 //
 // req: FR-233
 func (w wrapper) rows(n int, s string) int {
+	if w.rule.wordBreak {
+		return w.rowsWB(n, s)
+	}
 	p := wrapPos{}
 	wk := w.rule.walk(n, s)
 	for wk.more() {
@@ -189,6 +194,7 @@ func (w wrapper) column(n int, s string, byteOff int) int {
 // その後の文字である（Vim の coladvance と同じく、送った全角文字と記号の列は、その後の文字の列として数える）。
 // inline の仮想テキストの列も、その後の文字の位置（行末の位置の仮想テキストなら最後の文字）を返す（Columns.ByteAt と同じ）。
 // col が行の最後の文字の列より右なら最後の文字を、空の行では 0 を返す。
+// 単語の切れ目で折り返すとき（FR-385）は、WrapLines.ByteAt が byteAtWB を呼ぶ（column と columnWB も同じ）。
 //
 // req: FR-232
 func (w wrapper) byteAt(n int, s string, col int) int {
@@ -230,6 +236,9 @@ func (w wrapper) cursorAt(n int, s string, byteOff int, tabLast bool) (int, wrap
 //
 // req: FR-232
 func (w wrapper) cursorRows(n int, s string, byteOff int, tabLast bool) (at int, cur wrapPos, rows int) {
+	if w.rule.wordBreak {
+		return w.cursorRowsWB(n, s, byteOff, tabLast)
+	}
 	p := wrapPos{}
 	at = -1
 	var gap wrapPos
@@ -270,11 +279,22 @@ func (w wrapper) span(n int, s string, k0, k1 int) (from, to int) {
 	p := wrapPos{}
 	from = -1
 	wk := w.rule.walk(n, s)
+	var lb *lineBreaker
+	if w.rule.wordBreak {
+		lb = w.breaker(n, s)
+	}
 	for wk.more() {
 		gl := w.next(&wk, p)
+		if lb != nil {
+			// span は描く行ごとに 1 回なので、切らないときの分岐の費用は小さい。
+			lb.fit(w, &p, gl, &wk)
+		}
 		first, _, _ := w.place(&p, gl)
 		if first.row >= k1 {
-			return max(from, gl.off), gl.off
+			if from < 0 {
+				from = gl.off
+			}
+			return from, gl.off
 		}
 		if gl.virt == 0 && from < 0 && p.row >= k0 {
 			from = gl.off
@@ -316,11 +336,22 @@ func (l WrapLines) Rows(n int, line string) int { return l.w.rows(n, line) }
 
 // Column は、n 行目（テキスト line）の byteOff の位置の文字の表示の列を返す。タブはタブが占める最後の列、ほかの文字は最初の列である
 // （Columns.Column と同じ）。byteOff が行の長さ以上なら、最後の文字の次の列を返す。
-func (l WrapLines) Column(n int, line string, byteOff int) int { return l.w.column(n, line, byteOff) }
+// 単語の切れ目で折り返すとき（FR-385）は wrapper.columnWB で数える（ByteAt も同じ。切らないときの数え方に分岐を足さないため、ここで分ける）。
+func (l WrapLines) Column(n int, line string, byteOff int) int {
+	if l.w.rule.wordBreak {
+		return l.w.columnWB(n, line, byteOff)
+	}
+	return l.w.column(n, line, byteOff)
+}
 
 // ByteAt は、n 行目（テキスト line）で表示の列 col を占める文字の位置を返す。">" の列と続きの行の記号の列は、その後の文字の列として数える。
 // col が行の最後の文字より右なら最後の文字を、空の行では 0 を返す（Columns.ByteAt と同じ）。
-func (l WrapLines) ByteAt(n int, line string, col int) int { return l.w.byteAt(n, line, max(col, 0)) }
+func (l WrapLines) ByteAt(n int, line string, col int) int {
+	if l.w.rule.wordBreak {
+		return l.w.byteAtWB(n, line, max(col, 0))
+	}
+	return l.w.byteAt(n, line, max(col, 0))
+}
 
 // viewRow は、表示領域の 1 行に描く中身（見た目の行）である（Renderer.view）。
 // 行番号の列、印の列、本文は、この行ごとの中身から描くので、折り返すかどうかで描き方を分けない。
