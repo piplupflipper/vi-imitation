@@ -461,7 +461,7 @@ type Editor struct {
 	// findMatch は、打つたびの検索（FR-153）が、イベントループの外の goroutine で一致を探す関数である（incsearch.go）。
 	// 既定は target.FindMatch で、テストが、検索の終わる順と時間の上限を超えたときを確かめるために差し替える。
 	findMatch func(ctx context.Context, src target.Lines, from buffer.Position, s target.Search, count, steps int) (target.Match, error)
-	// decoDone は、別の goroutine で作り終えた構文の色の表を、イベントループへ渡す（rebuildDecorations）。
+	// decoDone は、別の goroutine で作り終えた構文の色の層を、イベントループへ渡す（startDecoBuild）。
 	decoDone chan decoBuilt
 	// checkDone は、別の goroutine で確かめた外での変更の結果を、イベントループへ渡す（startCheck）。
 	checkDone chan []fileResult
@@ -616,11 +616,17 @@ type bufferState struct {
 	// popup は、ポップアップのために作ったバッファ（popup.go の newPopupBuffer）であることを表す。どのタブにもならず、:ls に出さない。
 	popup bool
 	// history は、直近の変更である（基本設計 6.7 の表示のデータ）。
-	history     []buffer.Change
+	history []buffer.Change
+	// decorations は、拡張機能ごとの、最後に受け取った範囲の色の一覧（decoration/set）である。decoLayers は、それから作って今の版まで
+	// ずらした層（位置は今の版のもの）で、decoView はそれを並べた描画の表である（decoration.go）。層が無ければ decoView は nil である。
+	// decoLayers は、一覧を受け取ってから層を作り終えるまでは、前の一覧の層である。
 	decorations map[string]decorationSet
+	decoLayers  map[string]*ui.DecoLayer
 	decoView    *ui.Decorations
-	// decoInsert は、インサートモードの窓に描く範囲の色の表である（hidemode.go。FR-382）。インサートモードでは描かない一覧
-	// （decorationSet.hideInsert）を除いて作る。decoSplit は、そういう一覧があって decoInsert を使うかである（無ければ decoView を使う）。
+	// decoHide は、インサートモードの窓では描かない（hideModes に insert を書いた）一覧から作った層の拡張機能の ID である。
+	// decoInsert は、それを除いて並べた、インサートモードの窓に描く表である（hidemode.go。FR-382）。decoSplit は、decoHide が空でなく
+	// decoInsert を使うかである（無ければ decoView を使う）。
+	decoHide    map[string]bool
 	decoInsert  *ui.Decorations
 	decoSplit   bool
 	diagnostics map[string][]ext.Diagnostic
@@ -645,11 +651,9 @@ type bufferState struct {
 	// concealVersion は、concealLayers を編集に合わせてずらし終えたバージョン番号である（shiftAllConceals）。
 	concealVersion uint64
 
-	// decoBuilding は、decoView を別の goroutine で作っている途中かである（rebuildDecorations）。
-	decoBuilding bool
-	// decoGen は、拡張機能ごとの一覧の世代の番号である。一覧を消すたびに進める（removeDecorations）。
-	// バッファを読み込み直したときは進めない。読み込み直す前の表は、decoBuilt.buf で見分ける。
-	decoGen map[string]uint64
+	// decoBuilds は、拡張機能ごとの、別の goroutine で作っている途中の層の記録である（startDecoBuild）。
+	// 色を消すとき（removeDecorations、clearDecorations）に記録も消すので、消す前の一覧から作った層は、届いても記録と違うので使わない。
+	decoBuilds map[string]*decoBuild
 
 	// disk は、バッファとファイルの内容が最後に一致した時点（読み込み、書き出し、読み直し）のファイルの状態である。
 	// :w の前に、外で変わっていないかをこれと比べる（Vim の b_mtime_read に当たる）。
@@ -1346,8 +1350,7 @@ func (e *Editor) replaceBuffer(bs *bufferState, b *buffer.Buffer) {
 	old := bs.state
 	bs.buf = b
 	bs.history = nil
-	bs.decorations = map[string]decorationSet{}
-	bs.decoView, bs.decoInsert, bs.decoSplit = nil, nil, false
+	bs.clearDecorations()
 	bs.diagnostics = map[string][]ext.Diagnostic{}
 	bs.signs = map[string][]ext.Sign{}
 	bs.gutters = nil

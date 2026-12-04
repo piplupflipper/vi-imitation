@@ -2,6 +2,7 @@ package ui
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -174,4 +175,62 @@ func BenchmarkRenderSearchLongLines(b *testing.B) {
 func BenchmarkRenderMultilineDecorations(b *testing.B) {
 	line := strings.Repeat("abcd ", 40)
 	benchRender(b, Frame{Text: sameLines{line, 10000}, Decorations: NewDecorations(spanning(10000, 100), 10000)})
+}
+
+// benchSubstitute は、1 万行に 1 行 10 個の範囲を付けた層を作り、:%s のようにすべての行の全体を 1 つずつ長さの違うテキストで置き換える
+// 1 万の編集の変更（前から後ろ）を当て、窓の 40 行を引く（置き換えを当てる settle）までの時間を測る（FR-383）。
+// undo が true なら、置き換えを当てた後の層（すべての行が over で、置き換えを覚えている）に、それを戻すアンドゥの変更（後ろから前）を当てて、
+// 40 行を引くまでを測る。層を作る時間は測らない。
+func benchSubstitute(b *testing.B, undo bool) {
+	const lines = 10000
+	hs := make([]Highlight, 0, lines*10)
+	for n := range lines {
+		for i := range 10 {
+			hs = append(hs, Highlight{Range: buffer.Range{Start: pos(n, i*4), End: pos(n, i*4+2)}, Style: StyleKeyword})
+		}
+	}
+	sub, back := make([]buffer.Edit, lines), make([]buffer.Edit, lines)
+	for n := range sub {
+		sub[n] = buffer.Edit{Range: buffer.Range{Start: pos(n, 0), End: pos(n, 40)}, Text: strings.Repeat("x", 38)}
+		back[lines-1-n] = buffer.Edit{Range: buffer.Range{Start: pos(n, 0), End: pos(n, 38)}, Text: strings.Repeat("y", 40)}
+	}
+	var dst []decoSpan
+	b.ReportAllocs()
+	for b.Loop() {
+		b.StopTimer()
+		l := NewDecoLayerSeq(slices.Values(hs), lines)
+		eds := sub
+		if undo {
+			l.ApplyEdits(sub)
+			eds = back
+		}
+		b.StartTimer()
+		l.ApplyEdits(eds)
+		for n := 5000; n < 5040; n++ {
+			dst = l.appendRaw(dst[:0], n, true)
+		}
+	}
+}
+
+func BenchmarkDecoLayerSubstitute10k(b *testing.B)     { benchSubstitute(b, false) }
+func BenchmarkDecoLayerSubstituteUndo10k(b *testing.B) { benchSubstitute(b, true) }
+
+// BenchmarkDecoLayerTyping は、1 万行の層の 5000 行目で 1 文字ずつ 100 文字を打つ（100 の変更）時間を測る（FR-383）。
+func BenchmarkDecoLayerTyping(b *testing.B) {
+	const lines = 10000
+	hs := make([]Highlight, 0, lines*10)
+	for n := range lines {
+		for i := range 10 {
+			hs = append(hs, Highlight{Range: buffer.Range{Start: pos(n, i*4), End: pos(n, i*4+2)}, Style: StyleKeyword})
+		}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		b.StopTimer()
+		l := NewDecoLayerSeq(slices.Values(hs), lines)
+		b.StartTimer()
+		for i := range 100 {
+			l.ApplyEdits([]buffer.Edit{{Range: buffer.Range{Start: pos(5000, 5+i), End: pos(5000, 5+i)}, Text: "a"}})
+		}
+	}
 }

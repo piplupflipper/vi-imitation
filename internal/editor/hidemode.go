@@ -12,17 +12,16 @@ import (
 // 基本設計 6.1 の「インサートモードの窓で描かない一覧」）。
 //
 // 拡張機能が hideModes に insert を書いた一覧は、インサートモードの窓では無いものとして扱う。
-// 範囲の色、仮想テキスト、隠した範囲のどれも、拡張機能ごとの一覧（decorations、virtLayers、concealLayers）は消さずに持ち、
-// 編集のたびにずらす処理（仮想テキストと隠した範囲）もこれまでと同じにする。そのうえで、バッファごとに 2 つの表を持つ。
+// 範囲の色、仮想テキスト、隠した範囲のどれも、拡張機能ごとの層（decoLayers、virtLayers、concealLayers）は消さずに持ち、
+// 編集のたびにずらす処理もこれまでと同じにする。そのうえで、バッファごとに 2 つの表を持つ。
 //
-//   - インサートモードでない窓の表（decoView、virtView、concealView）は、すべての一覧から作る
-//   - インサートモードの窓の表（decoInsert、virtInsert、concealInsert）は、描かない一覧を除いて作る。描かない一覧が無ければ持たない
-//     （範囲の色は decoView と同じものを指す）
+//   - インサートモードでない窓の表（decoView、virtView、concealView）は、すべての層を並べる
+//   - インサートモードの窓の表（decoInsert、virtInsert、concealInsert）は、描かない層を除いて並べる。描かない層が無ければ持たない
 //
 // 描画（frame の Decorations、lineLayout の Virtual と Conceal）、列の数え方（望みの列、折り返し、gj と gk、マウスの位置）と、
 // カーソルを隠した文字に置かない規則（concealQuery）は、どれも shown* で、そのときのモードの表を引く。
 // モードが変わったときに作り直す処理は無いので、インサートモードを抜けた窓は、拡張機能との往復を待たずに、持っている一覧で描く。
-// 仮想テキストと隠した範囲の 2 つの表は同じ層（ui.VirtualLayer、ui.ConcealLayer）を指すので、ずらすのは 1 回で、覚えを捨てる（Changed）のだけを 2 回にする。
+// 2 つの表は同じ層（ui.DecoLayer、ui.VirtualLayer、ui.ConcealLayer）を指すので、ずらすのは 1 回で、覚えを捨てる（Changed）のだけを 2 回にする。
 //
 // 窓のモードは、窓に出しているバッファ（client のタブ）の State のモードで見る。バッファをタブに持つ client は 1 つ（FR-62）で、
 // そのバッファのキーはその State が受けるので、これが窓ごとのモードになる。フォーカスのあるポップアップの中でインサートモードにしても
@@ -82,21 +81,4 @@ func (bs *bufferState) shownConceals(insert bool) *ui.Conceals {
 		return bs.concealInsert
 	}
 	return bs.concealView
-}
-
-// buildDecorationViews は、src の一覧から、インサートモードでない窓の表と、インサートモードの窓の表を作る。イベントループの外で呼ぶ。
-// インサートモードで描かない一覧（decoSource.hide）が無ければ、split を false にし、インサートモードの窓の表は作らない（nil）。
-// どの一覧も描かないなら、split が true で、インサートモードの窓の表は nil である。
-//
-// req: FR-382
-func buildDecorationViews(src []decoSource, lines int) (view, insert *ui.Decorations, split bool) {
-	view = buildDecorations(src, lines)
-	if !slices.ContainsFunc(src, func(s decoSource) bool { return s.hide }) {
-		return view, nil, false
-	}
-	shown := slices.DeleteFunc(slices.Clone(src), func(s decoSource) bool { return s.hide })
-	if len(shown) == 0 {
-		return view, nil, true
-	}
-	return view, buildDecorations(shown, lines), true
 }
