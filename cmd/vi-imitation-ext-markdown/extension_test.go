@@ -404,6 +404,112 @@ func TestInsertModeHide(t *testing.T) {
 	}
 }
 
+// connectDefer は、connect と同じく実物の文法を使う拡張機能を、インサートモードの間の計算をまとめるしきい値 slow と、
+// 打鍵が止まったとみなす間 quiet で繋ぐ。
+func connectDefer(t *testing.T, slow, quiet time.Duration) *host {
+	t.Helper()
+	env, src := realGrammar(t)
+	testGrammars(t)
+	return connectWith(t, ext.APIVersion, "", func(x *extension) {
+		x.grammarEnv = env
+		x.grammarSourceOverride = &src
+		x.slowCost, x.typingQuiet = slow, quiet
+	})
+}
+
+// typeAt は、バッファ 1 の 0 行目の 1 バイト目に text を挿入する、版 from から from+1 への buffer/change を送る。
+func (h *host) typeAt(from ext.Version, text string) {
+	h.t.Helper()
+	at := ext.Position{Line: 0, Byte: 1}
+	h.notify(ext.MethodBufferChange, ext.BufferChangeParams{Buffer: 1, FromVersion: from, ToVersion: from + 1, Edits: []ext.Edit{
+		{Range: ext.Range{Start: at, End: at}, Text: text},
+	}})
+}
+
+// TestInsertModeDefer は、直前の 2 回の増分の解析と描画がしきい値以上の文書では、インサートモードの間の編集の解析と描画を遅らせ、
+// インサートモードを抜けたときに、遅らせた編集をまとめた 1 回の描画を送ることを確かめる（FR-386）。
+// しきい値を 1 ns にして、どの文書も遅い文書として扱わせ、打鍵が止まったとみなす間は、テストの間に来ないほど長くする。
+// 2 回測るまでは遅い文書とみなさないことと、遅らせた計算の無いときにインサートモードを抜けても送らないことも見る。
+//
+// req: FR-386
+func TestInsertModeDefer(t *testing.T) {
+	h := connectDefer(t, time.Nanosecond, time.Hour)
+	h.open(1, "markdown", "# 見出し **b**")
+	h.window(ext.ModeInsert)
+	// 全文からの解析は数えないので、初めの 2 回のインサートモードの間の編集は、これまでどおり打つたびに送る。
+	for v := ext.Version(1); v <= 2; v++ {
+		d0, _ := h.counts()
+		h.typeAt(v, "#")
+		if d, _ := h.counts(); d != d0+1 {
+			t.Fatalf("測る前の %d 回目の編集で送った数 = %d, want 1", v, d-d0)
+		}
+	}
+	d0, v0 := h.counts()
+	h.typeAt(3, "x")
+	h.typeAt(4, "y")
+	if d, v := h.counts(); d != d0 || v != v0 {
+		t.Fatalf("遅い文書のインサートモードの間の編集で送った: %d, %d", d-d0, v-v0)
+	}
+	h.window(ext.ModeNormal)
+	decs, virts := h.last()
+	if d, _ := h.counts(); d != d0+1 || decs.Version != 5 || virts.Version != 5 || h.lastConceals().Version != 5 {
+		t.Fatalf("インサートモードを抜けたときに送った数 = %d、版 %d, want 1、5", d-d0, decs.Version)
+	}
+	// "#yx## 見出し" は見出しでなくなる。
+	for _, v := range virts.VirtualTexts {
+		if strings.Contains(v.Chunks[0].Text, "󰲣") {
+			t.Errorf("遅らせた編集が描画に入っていない: %+v", virts.VirtualTexts)
+		}
+	}
+	// 遅らせた計算が無ければ、インサートモードに入っても抜けても送らない。
+	d1, v1 := h.counts()
+	h.window(ext.ModeInsert)
+	h.window(ext.ModeNormal)
+	if d, v := h.counts(); d != d1 || v != v1 {
+		t.Errorf("遅らせた計算が無いのに、インサートモードの出入りで送った: %d, %d", d-d1, v-v1)
+	}
+	// ノーマルモードの編集は遅らせない。
+	h.typeAt(5, "z")
+	if d, _ := h.counts(); d != d1+1 {
+		t.Errorf("ノーマルモードの編集で送った数 = %d, want 1", d-d1)
+	}
+}
+
+// TestInsertModeDeferQuiet は、遅らせた計算を、インサートモードのまま、最後の編集から打鍵が止まったとみなす間が過ぎたら行うことを確かめる（FR-386）。
+//
+// req: FR-386
+func TestInsertModeDeferQuiet(t *testing.T) {
+	h := connectDefer(t, time.Nanosecond, 200*time.Millisecond)
+	h.open(1, "markdown", "# 見出し **b**")
+	h.window(ext.ModeInsert)
+	h.typeAt(1, "#")
+	h.typeAt(2, "#")
+	d0, _ := h.counts()
+	start := time.Now()
+	h.typeAt(3, "x")
+	h.typeAt(4, "y")
+	if d, _ := h.counts(); d != d0 && time.Since(start) < 200*time.Millisecond {
+		t.Fatalf("打鍵が止まる前に送った: %d", d-d0)
+	}
+	deadline := time.Now().Add(testTimeout)
+	for {
+		if d, _ := h.counts(); d > d0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("打鍵が止まっても送らない")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	h.sync()
+	if decs, _ := h.last(); decs.Version != 5 {
+		t.Errorf("打鍵が止まった後の一覧の版 = %d, want 5", decs.Version)
+	}
+	if d, _ := h.counts(); d != d0+1 {
+		t.Errorf("打鍵が止まった後に送った数 = %d, want 1", d-d0)
+	}
+}
+
 // TestInsertMode は、一覧ごとにインサートモードの窓で描かないと指定できない本体（拡張機能 API 0.32.0 より前）では、
 // バッファを出している窓がインサートモードの間は描いたものを消し、抜けたら描き直すことと、インサートモードの間の編集では送らないことを確かめる。
 //

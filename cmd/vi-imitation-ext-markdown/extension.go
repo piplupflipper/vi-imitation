@@ -92,6 +92,11 @@ type job struct {
 	drop bool
 	// kick は、文法の用意ができたので、文法を待っていたバッファを描かせることだけを表す（view と enabled は前の job のものを使う）。
 	kick bool
+	// typing は、job を積んだときに、バッファを出している窓のどれかがインサートモードだったことを表す（FR-386 で計算をまとめる条件）。
+	typing bool
+	// onlyDeferred は、まとめて遅らせた計算があるときだけ描かせることを表す（打鍵が止まったときとインサートモードを抜けたとき）。
+	// 遅らせた計算が無ければ何もしない。kick と一緒に使う。
+	onlyDeferred bool
 }
 
 // extension は、markdown の描画の拡張機能である。
@@ -129,6 +134,9 @@ type extension struct {
 	prepareHook func()
 	// processHook は、テストが解析の goroutine の 1 件の処理の始まりを止めるのに使う。nil なら何もしない。
 	processHook func()
+	// slowCost と typingQuiet は、インサートモードの間の計算をまとめる文書のしきい値と、打鍵が止まったとみなす間である（FR-386）。
+	// newExtension が同じ名前の定数で入れ、テストは Serve の前に向け直す。解析の goroutine だけが読む。
+	slowCost, typingQuiet time.Duration
 
 	// 以下はループだけが触る。
 	// problems は、設定の誤りである。最初の buffer/open で知らせる。
@@ -186,6 +194,40 @@ type docState struct {
 	warned bool
 	// tab は、バッファのタブ文字の幅（本体の tab.width）である。文書を作るときに 1 回だけ問い合わせる（tabWidth）。
 	tab int
+	// costs は、直前の 2 回の、編集の後の増分の解析と描画にかかった時間である（古い順）。全文からの解析は数えない。
+	costs [2]time.Duration
+	// deferred は、インサートモードの間の編集を構文木と全文に適用したまま、解析と描画を遅らせていることを表す（FR-386）。
+	deferred bool
+	// quiet は、遅らせた計算を、打鍵が止まってから行わせるタイマーである。解析の goroutine だけが触る。
+	quiet *time.Timer
+}
+
+// slowCost は、インサートモードの間の計算をまとめる文書の、編集 1 回の増分の解析と描画の時間のしきい値である（FR-386）。
+// 直前の 2 回がどちらもこれ以上の文書でだけまとめる。2026-12-04 に拡張機能の中で測った、1 文字の編集の後の解析と描画（窓の周りの 300 行）は、
+// 日常の文書（docs/ の 3 つと README.md）で中央値 0.3〜3.1 ms、見出しの記号を崩す編集の 1 回だけ最大 46 ms、
+// 遅い文書（### の節が 2500 個の 1 万行、空行を挟まない 1 万行の段落）で中央値 74〜245 ms だった（基本設計の「インサートモードの間の計算」）。
+// 2 回続けて見るのは、見出しの記号を崩す 1 回だけの遅い編集で、日常の文書をまとめないためである。
+const slowCost = 50 * time.Millisecond
+
+// typingQuiet は、遅らせた計算を行う、最後の編集からの間である（打鍵が止まったとみなす間）。
+const typingQuiet = 500 * time.Millisecond
+
+// slow は、2 回以上の増分の解析と描画を測り、直前の 2 回がどちらも limit 以上だったかを返す。
+func (s *docState) slow(limit time.Duration) bool {
+	return s.costs[0] > 0 && min(s.costs[0], s.costs[1]) >= limit
+}
+
+// record は、増分の解析と描画にかかった時間 d を、直前の 2 回の記録に足す。
+func (s *docState) record(d time.Duration) {
+	s.costs[0], s.costs[1] = s.costs[1], max(d, 1)
+}
+
+// stopQuiet は、遅らせた計算のタイマーを止める。
+func (s *docState) stopQuiet() {
+	if s.quiet != nil {
+		s.quiet.Stop()
+		s.quiet = nil
+	}
 }
 
 // newExtension は、フックを登録した拡張機能を作り、解析の goroutine を動かし始める。終わったら close を呼ぶ。
@@ -207,6 +249,9 @@ func newExtension() *extension {
 
 		waitingIDs: map[ext.BufferID]bool{},
 		grammarEnv: defaultGrammarEnv(),
+
+		slowCost:    slowCost,
+		typingQuiet: typingQuiet,
 	}
 	x.prepCtx, x.prepCancel = context.WithCancel(context.Background())
 	x.srv.ErrorLog = x.log
@@ -252,6 +297,7 @@ func (x *extension) close() {
 	close(x.stop)
 	<-x.done
 	for _, s := range x.docs {
+		s.stopQuiet()
 		s.doc.close()
 	}
 	clear(x.docs)
@@ -378,7 +424,34 @@ func (x *extension) change(e *server.BufferChangeEvent) {
 	j.latest = latest
 	j.version = e.ToVersion
 	j.view = v
-	j.enabled, j.kick = x.enabled, false
+	j.enabled, j.kick, j.onlyDeferred = x.enabled, false, false
+	j.typing = x.typing(id)
+	x.mu.Unlock()
+	x.signal()
+}
+
+// typing は、バッファ id を出している窓のどれかがインサートモードかを返す。ループの上で呼ぶ。
+func (x *extension) typing(id ext.BufferID) bool {
+	for _, w := range x.windows {
+		if w.buffer == id && w.mode == ext.ModeInsert {
+			return true
+		}
+	}
+	return false
+}
+
+// flushDeferred は、インサートモードを抜けたバッファ id に、遅らせた計算があればすぐ行わせる（FR-386）。ループの上で呼ぶ。
+// 積まれた job があれば、インサートモードの間の編集としてまとめないようにする。無ければ、遅らせた計算があるときだけ描かせる job を積む。
+func (x *extension) flushDeferred(id ext.BufferID) {
+	if _, ok := x.buffers[id]; !ok {
+		return
+	}
+	x.mu.Lock()
+	if j, ok := x.pending[id]; ok {
+		j.typing = false
+	} else {
+		x.pending[id] = &job{kick: true, onlyDeferred: true}
+	}
 	x.mu.Unlock()
 	x.signal()
 }
@@ -398,6 +471,24 @@ func (x *extension) closeBuffer(id ext.BufferID) {
 // req: FR-361, FR-366
 func (x *extension) windowChanged(p ext.WindowChangeParams) {
 	old, had := x.windows[p.Window]
+	// typed は、知らせの前にインサートモードの窓が出していたバッファである。知らせの後にインサートモードでなくなれば、遅らせた計算を行わせる。
+	ids := []ext.BufferID{p.Buffer}
+	if had && old.buffer != p.Buffer {
+		ids = append(ids, old.buffer)
+	}
+	var typed []ext.BufferID
+	for _, id := range ids {
+		if x.typing(id) {
+			typed = append(typed, id)
+		}
+	}
+	defer func() {
+		for _, id := range typed {
+			if !x.typing(id) {
+				x.flushDeferred(id)
+			}
+		}
+	}()
 	if p.Closed {
 		delete(x.windows, p.Window)
 	} else {
@@ -437,7 +528,8 @@ func (x *extension) update(id ext.BufferID, v view) {
 		x.pending[id] = j
 	}
 	j.view = v
-	j.enabled, j.kick = x.enabled, false
+	j.enabled, j.kick, j.onlyDeferred = x.enabled, false, false
+	j.typing = x.typing(id)
 	x.mu.Unlock()
 	x.signal()
 }
@@ -587,8 +679,11 @@ func (x *extension) work() {
 // 処理の間に同じバッファの次の job が積まれていれば、この結果は古いので送らない。
 // 描かないとき（古い本体のインサートモード、描画を止めている、大きすぎる）は、装飾と仮想テキストと隠す範囲の一覧を空にする。
 // 新しい本体（hideInsert）では、インサートモードの間も、編集のたびに解析し直して送る（インサートモードの窓では本体が描かない）。
+// ただし、直前の 2 回の増分の解析と描画がどちらも slowCost 以上の文書では、インサートモードの間の編集は、構文木と全文に適用するだけにし、
+// 最後の編集から typingQuiet が過ぎるか、インサートモードを抜けたときに、まとめて解析し直して送る（FR-386）。
+// 遅らせている間、本体は前に送った一覧を編集に合わせてずらして持つ（FR-383）。
 //
-// req: FR-358, FR-361, FR-381
+// req: FR-358, FR-361, FR-381, FR-386
 func (x *extension) process(id ext.BufferID, j *job) {
 	if x.processHook != nil {
 		x.processHook()
@@ -601,6 +696,7 @@ func (x *extension) process(id ext.BufferID, j *job) {
 		delete(x.waitingIDs, id)
 		x.mu.Unlock()
 		if ok {
+			s.stopQuiet()
 			s.doc.close()
 			delete(x.docs, id)
 			// 閉じたバッファ（version が 0）には送らない。種類が対象でなくなったバッファは、描いたものを消させる。
@@ -689,9 +785,33 @@ func (x *extension) process(id ext.BufferID, j *job) {
 		}
 		return
 	}
+	if j.onlyDeferred && !s.deferred {
+		return
+	}
+	if j.typing && len(j.edits) > 0 && s.doc.stale && s.slow(x.slowCost) {
+		// 遅い文書のインサートモードの間の編集は、構文木と全文に適用したまま、打鍵が止まるまで解析と描画を遅らせる（FR-386）。
+		s.deferred = true
+		s.stopQuiet()
+		s.quiet = time.AfterFunc(x.typingQuiet, func() {
+			x.mu.Lock()
+			if _, queued := x.pending[id]; !queued {
+				x.pending[id] = &job{kick: true, onlyDeferred: true}
+			}
+			x.mu.Unlock()
+			x.signal()
+		})
+		return
+	}
+	s.stopQuiet()
+	s.deferred = false
+	incremental := s.doc.stale
+	start := time.Now()
 	s.doc.parse()
 	x.rend.tab = s.tab
 	out := x.rend.render(s.doc, jv.view)
+	if incremental {
+		s.record(time.Since(start))
+	}
 	if x.superseded(id) {
 		return
 	}
