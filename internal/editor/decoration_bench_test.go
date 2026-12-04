@@ -9,6 +9,7 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
 // jsonDecorations は、cmd/vi-imitation-ext-treesitter のテストの bigJSON(n) と同じ形の行
@@ -50,14 +51,30 @@ func jsonText(n int) string {
 	return sb.String()
 }
 
-// benchBuild は、n 行の JSON の一覧から表を作る時間を測る。イベントループの外の goroutine で行う処理である。
+// benchBuild は、n 行の JSON の一覧から層を作る時間を測る。イベントループの外の goroutine で行う処理である。
 func benchBuild(b *testing.B, n int) {
 	b.Helper()
-	src := []decoSource{{ext: "treesitter", decs: jsonDecorations(n)}}
+	src := decoSource{ext: "treesitter", decs: jsonDecorations(n)}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		buildDecorations(src, n+2)
+		buildDecoLayer(src, n+2)
+	}
+}
+
+// BenchmarkShiftDecorations100k は、10 万行の JSON の一覧の層を作った後、1 文字の入力と行の削除を交互に当てる時間を測る。
+// イベントループの上で、編集のたびに行う処理（shiftAllDecorations）である。1 回は、1 文字の入力 1 つと、行の削除 1 つと、それを戻す行の挿入 1 つである。
+func BenchmarkShiftDecorations100k(b *testing.B) {
+	const n = 100000
+	bs := &bufferState{decoLayers: map[string]*ui.DecoLayer{"treesitter": buildDecoLayer(decoSource{decs: jsonDecorations(n)}, n+2)}}
+	line := "{\"id\": 1, \"name\": \"item1\", \"ok\": true, \"v\": null},"
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		l := 1 + i%n
+		bs.shiftAllDecorations(buffer.Change{Edits: []buffer.Edit{{Range: buffer.Range{Start: buffer.Position{Line: l, Byte: 3}, End: buffer.Position{Line: l, Byte: 3}}, Text: "x"}}})
+		bs.shiftAllDecorations(buffer.Change{Edits: []buffer.Edit{{Range: buffer.Range{Start: buffer.Position{Line: l}, End: buffer.Position{Line: l + 1}}}}})
+		bs.shiftAllDecorations(buffer.Change{Edits: []buffer.Edit{{Range: buffer.Range{Start: buffer.Position{Line: l}, End: buffer.Position{Line: l}}, Text: line + "\n"}}})
 	}
 }
 

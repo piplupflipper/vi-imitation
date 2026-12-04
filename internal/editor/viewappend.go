@@ -146,9 +146,8 @@ func (e *Editor) appendFloatText(f *floatState, text string, spans []ext.ViewSpa
 		if len(decs) == 0 {
 			bs.removeDecorations(popupDecorationOwner)
 		} else {
-			bs.decorations[popupDecorationOwner] = decorationSet{version: ext.Version(b.Version()), decorations: decs, shift: shift}
+			e.putDecorations(bs, popupDecorationOwner, decorationSet{version: ext.Version(b.Version()), decorations: decs, shift: shift})
 		}
-		e.rebuildDecorations(bs)
 	}
 
 	n := b.LineCount()

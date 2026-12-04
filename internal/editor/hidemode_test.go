@@ -163,7 +163,7 @@ func TestHideInInsertDecorations(t *testing.T) {
 		return f
 	}
 	// eventually は cond をイベントループの上で呼ぶ。
-	built := func() bool { return bs.decoView != nil && !bs.decoBuilding }
+	built := func() bool { return bs.decoView != nil && len(bs.decoBuilds) == 0 }
 	set("ts", false, 0)
 	h.eventually("表を受け取る", built)
 	h.keys("i")
@@ -198,7 +198,7 @@ func TestHideInInsertDecorations(t *testing.T) {
 	}
 }
 
-// buildDecorationViews のインサートモードの窓の表は、hideModes に insert を書いた一覧の色を描かず、ほかの一覧の色は同じに描く。
+// インサートモードの窓の表（composeDecorations の decoInsert）は、hideModes に insert を書いた一覧の色を描かず、ほかの一覧の色は同じに描く。
 //
 // req: FR-382
 func TestBuildDecorationViews(t *testing.T) {
@@ -218,7 +218,7 @@ func TestBuildDecorationViews(t *testing.T) {
 		}
 		return out
 	}
-	view, ins, split := buildDecorationViews(src, text.LineCount())
+	view, ins, split := buildViews(src, text.LineCount())
 	if !split {
 		t.Fatal("split = false")
 	}
@@ -229,10 +229,10 @@ func TestBuildDecorationViews(t *testing.T) {
 	if got, want := draw(ins), [4]ui.Color{none, str, str, str}; got != want {
 		t.Errorf("インサートモードの色 = %v, want %v", got, want)
 	}
-	if _, ins, split := buildDecorationViews(src[1:], text.LineCount()); split || ins != nil {
+	if _, ins, split := buildViews(src[1:], text.LineCount()); split || ins != nil {
 		t.Error("描かない一覧が無いのに、インサートモードの表を作った")
 	}
-	if _, ins, split := buildDecorationViews(src[:1], text.LineCount()); !split || ins != nil {
+	if _, ins, split := buildViews(src[:1], text.LineCount()); !split || ins != nil {
 		t.Error("描かない一覧だけのとき、インサートモードの表が nil でない")
 	}
 }

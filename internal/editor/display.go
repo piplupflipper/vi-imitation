@@ -16,18 +16,6 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
-// decorationSet は、1 つの拡張機能が 1 つのバッファに付けた構文の色の一覧である（decoration/set）。
-type decorationSet struct {
-	version     ext.Version
-	decorations []ext.Decoration
-	// shift は、decorations の行の番号から差し引く行数である。テキストの部品の先頭の行を捨てたとき（view/append。FR-272）に、
-	// 一覧の全体を作り直さずに位置をずらすのに使う（viewappend.go）。差し引いて負になる範囲は、表を作るときに捨てるか切り詰める。
-	// 拡張機能の decoration/set では 0 である。
-	shift int
-	// hideInsert は、インサートモードの窓では描かない一覧（hideModes に insert を書いた）かである（hidemode.go。FR-382）。
-	hideInsert bool
-}
-
 // outputKey は、出力の欄を見分ける、拡張機能と欄の名前の組である（output/append）。
 type outputKey struct {
 	ext, channel string
@@ -73,6 +61,7 @@ func (e *Editor) commitChange(bs *bufferState, ch buffer.Change) {
 		bs.signs[id] = shiftSigns(ss, ch.Edits)
 	}
 	bs.shiftAllGutters(ch.Edits)
+	bs.shiftAllDecorations(ch)
 	bs.shiftAllVirtualTexts(ch)
 	bs.shiftAllConceals(ch)
 	e.shiftJumps(bs, ch)
@@ -197,20 +186,14 @@ func formatBytes(n int) string {
 
 // clearWithheld は、拡張機能へ送っていないバッファ bs（不正な UTF-8 を含むもの、大きすぎるもの。基本設計 5.3）の、
 // すべての拡張機能の色と診断と印を消す。
-// 送らない間は拡張機能から新しい一覧が届かず、古い一覧が残ると、色は位置をずらさずに描くので行がずれて見える。
+// 送らない間は拡張機能から新しい一覧が届かず、古い一覧が残ると、本文と合わなくなっていく（編集でずらしても、拡張機能が付け直す色や診断は来ない）。
 func (e *Editor) clearWithheld(bs *bufferState) {
 	clear(bs.diagnostics)
 	clear(bs.signs)
 	bs.gutters = nil
 	bs.clearVirtualTexts()
 	bs.clearConceals()
-	if len(bs.decorations) == 0 {
-		return
-	}
-	for id := range bs.decorations {
-		bs.removeDecorations(id)
-	}
-	e.rebuildDecorations(bs)
+	bs.clearDecorations()
 }
 
 // withheldBuffer は、id のバッファを拡張機能へ送っていない（不正な UTF-8 を含む）かを返す。
@@ -280,181 +263,6 @@ func (e *Editor) setSigns(extID string, p ext.SignSetParams) bool {
 	return true
 }
 
-// setDecorations は、decoration/set の一覧を持つ。現在より新しいバージョン番号の一覧は捨てる。
-// 基本設計 6.1 のとおり、古い一覧も置き換えずに持ち、新しい一覧が届くまで前の色のまま描く（位置はずらさない）。
-// 描画に使う表は、イベントループの外で作り直す（rebuildDecorations）。
-// 拡張機能へ送っていないバッファの一覧は捨てる（withheldBuffer）。
-func (e *Editor) setDecorations(extID string, p ext.DecorationSetParams) {
-	bs := e.findBuffer(p.Buffer)
-	if bs == nil || uint64(p.Version) > bs.buf.Version() || e.withheldBuffer(p.Buffer) {
-		return
-	}
-	if len(p.Decorations) == 0 {
-		bs.removeDecorations(extID)
-	} else {
-		bs.decorations[extID] = decorationSet{version: p.Version, decorations: p.Decorations, hideInsert: hidesInInsert(p.HideModes)}
-	}
-	e.rebuildDecorations(bs)
-}
-
-// removeDecorations は、拡張機能 extID の一覧を消し、その世代の番号を進める。
-// 消す前の一覧から作り始めた表を、同じ拡張機能が一覧を送り直した後に受け取っても、世代の違いで使わずに済む。
-func (bs *bufferState) removeDecorations(extID string) {
-	if _, ok := bs.decorations[extID]; !ok {
-		return
-	}
-	delete(bs.decorations, extID)
-	if bs.decoGen == nil {
-		bs.decoGen = map[string]uint64{}
-	}
-	bs.decoGen[extID]++
-}
-
-// decoSource は、表を作る元にした、1 つの拡張機能の一覧である。
-type decoSource struct {
-	ext  string
-	decs []ext.Decoration
-	// shift は、decorationSet.shift である。
-	shift int
-	// gen は、作り始めたときの、この拡張機能の一覧の世代の番号（bufferState.decoGen）である。
-	gen uint64
-	// hide は、decorationSet.hideInsert である。
-	hide bool
-}
-
-// decoBuilt は、イベントループの外で作り終えた表である。
-type decoBuilt struct {
-	bs *bufferState
-	// buf と src は、作り始めたときの bs.buf と一覧である。届いたときにまだ現在のものかを確かめる。
-	buf  *buffer.Buffer
-	src  []decoSource
-	view *ui.Decorations
-	// insert と split は、インサートモードの窓に描く表（bufferState.decoInsert）と、それを使うか（bufferState.decoSplit）である。
-	insert *ui.Decorations
-	split  bool
-}
-
-// decoSources は、拡張機能ごとの一覧を、拡張機能の ID の順に並べて返す。
-// 重ねる順（ext.Decoration.Priority）の同じ範囲は、後ろのものほど上に描くので、並べる順を決めておく。
-func (bs *bufferState) decoSources() []decoSource {
-	src := make([]decoSource, 0, len(bs.decorations))
-	for id, ds := range bs.decorations {
-		src = append(src, decoSource{ext: id, decs: ds.decorations, shift: ds.shift, gen: bs.decoGen[id], hide: ds.hideInsert})
-	}
-	sort.Slice(src, func(i, j int) bool { return src[i].ext < src[j].ext })
-	return src
-}
-
-// sameSources は、a と b が同じ拡張機能の同じ一覧（同じスライス）からなるかを返す。
-// 一覧は受け取った後に変えないので、スライスの先頭の位置と長さで比べれば足りる。
-func sameSources(a, b []decoSource) bool {
-	return slices.EqualFunc(a, b, func(x, y decoSource) bool {
-		return x.ext == y.ext && x.gen == y.gen && x.shift == y.shift && x.hide == y.hide && len(x.decs) == len(y.decs) &&
-			(len(x.decs) == 0 || &x.decs[0] == &y.decs[0])
-	})
-}
-
-// rebuildDecorations は、拡張機能ごとの一覧を合わせて、描画に渡す ui.Decorations を作り直す。
-//
-// 表は別の goroutine で作り、作り終えたら e.decoDone からイベントループへ渡す（decorationsBuilt）。
-// 10 万行の JSON の一覧（80 万の範囲）で、表を作るのに数十 ms かかり、その間キー入力を処理できなかったためである（#74）。
-// 別の goroutine は、受け取った後に変えない一覧のスライスを読むだけで、バッファの状態には触らない（基本設計 2.1）。
-// 1 つのバッファで同時に作るのは 1 つまでにし、作っている間に一覧が変わったら、作り終えた後にもう一度作る。
-// 作り終えるまでは、前の表で描く。一覧が空になったときだけは、待たずに色を消す。
-// インサートモードの窓では描かない一覧があれば、それを除いた表（decoInsert）も同じ goroutine で作る（buildDecorationViews）。
-func (e *Editor) rebuildDecorations(bs *bufferState) {
-	if len(bs.decorations) == 0 {
-		bs.decoView, bs.decoInsert, bs.decoSplit = nil, nil, false
-		return
-	}
-	if bs.decoBuilding {
-		return
-	}
-	bs.decoBuilding = true
-	r := decoBuilt{bs: bs, buf: bs.buf, src: bs.decoSources()}
-	lines := bs.buf.LineCount()
-	done, stop := e.decoDone, e.stop
-	go func() {
-		defer e.recoverPanic()
-		r.view, r.insert, r.split = buildDecorationViews(r.src, lines)
-		select {
-		case done <- r:
-		case <-stop:
-		}
-	}()
-}
-
-// decoPriority は、範囲の重ねる順（ext.Decoration.Priority）を、描画に渡す値（ui.Highlight.Priority）にする。
-// nil（省いた範囲と、0.29.0 までの拡張機能の範囲）は既定の値 ext.DefaultDecorationPriority にする。0 は 0 のまま（最も下）である。
-//
-// req: FR-352
-func decoPriority(p *int) int {
-	if p == nil {
-		return ext.DefaultDecorationPriority
-	}
-	return *p
-}
-
-// buildDecorations は、src の一覧を合わせた、lines 行のテキストの ui.Decorations を作る。イベントループの外で呼ぶ。
-// 範囲に直に付けた色（ext.Decoration.Attr。FR-230）は、名前の色の上に重ねる色（ui.Highlight.Attr）にする。
-// 範囲の重ねる順（ext.Decoration.Priority。FR-352）は ui.Highlight.Priority にする。src は拡張機能の ID の順に並んでいる（decoSources）ので、
-// 同じ重ねる順の範囲は、拡張機能の ID の順、同じ拡張機能の中では一覧の順に、後のものほど上に重なる。
-// 表は 2 回なめる（ui.NewDecorationsSeq）ので、色を読んだ結果は 1 回目に覚えて 2 回目にも使う。
-//
-// req: FR-230, FR-352
-func buildDecorations(src []decoSource, lines int) *ui.Decorations {
-	attrs := map[*ext.TextAttr]*ui.Attr{}
-	return ui.NewDecorationsSeq(func(yield func(ui.Highlight) bool) {
-		for _, s := range src {
-			for _, d := range s.decs {
-				if s.shift > 0 {
-					if d.Range.End.Line < s.shift {
-						continue
-					}
-					if d.Range.Start.Line < s.shift {
-						d.Range.Start = ext.Position{Line: s.shift}
-					}
-					d.Range.Start.Line -= s.shift
-					d.Range.End.Line -= s.shift
-				}
-				h := ui.Highlight{Range: fromExtRange(d.Range), Style: d.Style, Priority: decoPriority(d.Priority)}
-				if d.Attr != nil {
-					h.Attr = cachedAttr(attrs, d.Attr)
-				}
-				if !yield(h) {
-					return
-				}
-			}
-		}
-	}, lines)
-}
-
-// decorationsBuilt は、別の goroutine で作り終えた表を受け取る。
-// 作っている間に一覧が変わっていなければ、そのまま描画に使う。
-// 変わっていれば、もう一度作る。そのとき、作り終えた表が今の表より新しい一覧から作ったもので、
-// 作り始めた後に消した一覧を含まず（拡張機能ごとの世代の番号が同じ）、バッファを読み込み直してもいなければ、
-// 作り直しを待つ間はそれで描く。一覧が届き続けても、色が古いまま止まらないようにするためである。
-// 消した後に同じ拡張機能が一覧を送り直しても、消す前の一覧から作った表は世代の番号が違うので使わない。
-func (e *Editor) decorationsBuilt(r decoBuilt) {
-	bs := r.bs
-	bs.decoBuilding = false
-	if len(bs.decorations) == 0 {
-		return
-	}
-	cur := bs.decoSources()
-	if sameSources(r.src, cur) {
-		bs.decoView, bs.decoInsert, bs.decoSplit = r.view, r.insert, r.split
-		return
-	}
-	if r.buf == bs.buf && !slices.ContainsFunc(r.src, func(s decoSource) bool {
-		_, ok := bs.decorations[s.ext]
-		return !ok || bs.decoGen[s.ext] != s.gen
-	}) {
-		bs.decoView, bs.decoInsert, bs.decoSplit = r.view, r.insert, r.split
-	}
-	e.rebuildDecorations(bs)
-}
-
 // clearExtension は、異常で終わった拡張機能の表示のデータを、すべてのバッファから消す（基本設計 6.7）。
 // ステータス行の部品の中身と、窓の上端の帯（window.go。FR-237）も消す。進み具合は、状態の変化を取っておいたかで消す時が違うので、呼び出し側（stateChange）が消す。
 func (e *Editor) clearExtension(extID string) {
@@ -466,10 +274,7 @@ func (e *Editor) clearExtension(extID string) {
 		delete(bs.gutters, extID)
 		bs.removeVirtualTexts(extID)
 		bs.removeConceals(extID)
-		if _, ok := bs.decorations[extID]; ok {
-			bs.removeDecorations(extID)
-			e.rebuildDecorations(bs)
-		}
+		bs.removeDecorations(extID)
 	}
 }
 
