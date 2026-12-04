@@ -19,17 +19,23 @@ import (
 //   - over: 編集で中身の変わった行の、ずらした後の範囲。segs に入らない行のうち、範囲のある行だけを持つ
 //
 // 編集の時間は、編集の範囲の始まりの行と終わりの行の範囲の数と、segs と over のうち編集より後ろのものの数に比例し、一覧の大きさに比例しない。
-// segs と over は、拡張機能が次の一覧を送るまでの編集の数だけ増え、次の一覧で表ごと置き換わる。
+// segs と over の要素は、どちらも今の行ごとに高々 1 つなので、拡張機能が次の一覧を送らないまま編集が続いても、行の数と範囲の数で頭打ちになる。
+// 次の一覧が届けば、層ごと置き換わる。
 //
-// ずらし方は、仮想テキストと隠した範囲（virtuallayer.go、conceal.go）と同じく Neovim 0.12.5 の extmark の既定に合わせる
-// （範囲の始まりは right_gravity、終わりは end_right_gravity が偽）。範囲の始まりへの挿入は範囲の前に、終わりへの挿入は範囲の後ろに入り、
-// 内側への挿入は範囲を広げる。ずらした後に空になった範囲は捨てる。範囲の色に固有の扱いは次の 2 つである。
+// ずらし方は、範囲を 1 つずつ丸ごとずらしたときと同じにし、仮想テキストと隠した範囲（virtuallayer.go、conceal.go）と同じく
+// Neovim 0.12.5 の extmark の既定に合わせる（範囲の始まりは right_gravity、終わりは end_right_gravity が偽）。範囲の始まりへの挿入は範囲の前に、
+// 終わりへの挿入は範囲の後ろに入り、内側への挿入は範囲を広げる。ずらした後に空になった範囲は捨てる（描くものが無いのは extmark と同じ）。
 //
-//   - 行をまたぐ範囲は、行ごとの部分に分けて持つので、部分の端のうち行頭（contStart）と行末（math.MaxInt）は、範囲の端ではなく内側として扱う。
-//     行をまたぐ範囲の途中の行の行頭に行を足すと（行単位の P など）、足した行も範囲に入る
-//   - 1 行の中のテキストを、改行を含まないテキストで置き換える編集（r、~、gU、:s など）では、置き換えた範囲の始まりの位置はそのまま、終わりの位置は
-//     入れたテキストの終わりへ移し、間の位置は始まりからのバイト数を保つ（入れたテキストの長さで切る）。同じ長さの置き換えでは、どの範囲も同じ列に残る。
-//     extmark の既定のままでは、r で語の最初の文字を替えると、その文字が語の範囲から外れ、:s で語の全体を替えると、語の範囲が空になって消える
+// 行をまたぐ範囲は、行ごとの部分に分けて持つ。部分の端のうち、前の行から続く行頭（contStart）は「範囲の始まりがこの行より前にある」こと、
+// 次の行へ続く行末（math.MaxInt）は「範囲の終わりがこの行より後ろにある」ことを表す。範囲の本当の始まりと終わりの位置は持たないので、
+// 編集で消えた位置に掛かる部分は、同じ範囲（order が同じ）の、編集の始まりの行の部分から、本当の始まりが編集の始まりより前かを決める
+// （decoShift.start）。
+//
+// 範囲の色に固有の扱いは、1 行の中のテキストを、改行を含まないテキストで置き換える編集（r、~、gU、:s など）である。置き換えた範囲の始まりの位置は
+// そのまま、終わりの位置は入れたテキストの終わりへ移し、間の位置は始まりからのバイト数を保つ（入れたテキストの長さで切る。lineRepl.pos）。
+// 同じ長さの置き換えでは、どの範囲も同じ列に残る（何もしない）。extmark の既定のままでは、r で語の最初の文字を替えると、その文字が語の範囲から外れ、
+// 語の全体を 1 つの編集で替えると、語の範囲が空になって消える。間の位置をバイト数で保つので、置き換えたテキストに多バイトの文字があると、
+// 範囲の端が文字の途中を指すことがある。描画は、端が途中を指す文字を範囲に含める（sweep.advance。始まりも終わりも、その文字を含める側に丸める）。
 
 // DecoLayer は、1 つの拡張機能の範囲の色の一覧を、編集に合わせてずらせる形で持つものである（このファイルの doc）。
 // NewDecoLayerSeq で作り、ApplyEdits で編集に合わせてずらし、NewDecorationLayers で並べて描画に渡す。
@@ -37,10 +43,10 @@ type DecoLayer struct {
 	base *decoTable
 	segs []decoSeg  // lo の順。重ならない
 	over []decoLine // line の順
-	// spans と pieces は、ApplyEdit が使い回す作業の領域である（:%s のように 1 つの変更に数千の編集があっても、編集ごとに割り当てない）。
-	spans  []decoSpan
-	pieces []linePiece
-	lines  []decoLine
+	// spans、ends、pieces、lines は、ApplyEdit が使い回す作業の領域である（:%s のように 1 つの変更に数千の編集があっても、編集ごとに割り当てない）。
+	spans, ends []decoSpan
+	pieces      []linePiece
+	lines       []decoLine
 }
 
 // decoSeg は、今の行 [lo, hi) が、表の base 行目からの行と同じ範囲を持つことを表す。
@@ -51,6 +57,7 @@ type decoSeg struct{ lo, hi, base int }
 // 1 行の中の置き換え（decoShift.repl）は、範囲をすぐにはずらさず、元の範囲（fromBase なら表の baseLine 行目、そうでなければ spans）と
 // 置き換えの列 reps を覚えておき、その行を初めて引いたときにずらす（settle）。:%s は数千の行を置き換えるが、描くのは窓の中の行だけなので、
 // 置き換えのたびに行の範囲をなめると、キーから画面までの時間が置き換えた行の数に比例して延びる。
+// reps は maxReps を超えたらその場で当てる。描かない行に、置き換えが上限なく溜まらないようにするためである。
 type decoLine struct {
 	line     int
 	spans    []decoSpan
@@ -59,10 +66,13 @@ type decoLine struct {
 	reps     []lineRepl
 }
 
+// maxReps は、decoLine.reps に覚えておく置き換えの数の上限である。
+const maxReps = 4
+
 // lineRepl は、行の中のバイト [start, end) を n バイトのテキストで置き換えたことを表す。
 type lineRepl struct{ start, end, n int }
 
-// pos は、置き換えの前の行のバイト x（contStart と math.MaxInt を除く）を、置き換えの後の位置へずらす（decoShift.replaced と同じ規則）。
+// pos は、置き換えの前の行のバイト x（contStart と math.MaxInt を除く）を、置き換えの後の位置へずらす（このファイルの doc）。
 func (r lineRepl) pos(x int) int {
 	switch {
 	case x <= r.start:
@@ -81,7 +91,7 @@ func (l *DecoLayer) settle(i int) {
 	}
 	spans := dl.spans
 	if dl.fromBase {
-		spans = l.base.appendLine(nil, dl.baseLine)
+		spans = l.base.appendLineRows(nil, dl.baseLine, false)
 	}
 	// spans はこの行だけのもの（表から写したか、この行のために作ったもの）なので、その場で書き換える。
 	// 置き換えのずらし方は位置の順を保つので、開始の順は崩れない。
@@ -106,10 +116,16 @@ func (l *DecoLayer) settle(i int) {
 
 // applyReplace は、n 行目のバイト [start, end) を k バイトのテキストで置き換えた編集（decoShift.repl）を、その行に覚えさせる（settle）。
 func (l *DecoLayer) applyReplace(n, start, end, k int) bool {
+	if end-start == k {
+		return false // 同じ長さの置き換えは、どの位置も動かさない（lineRepl.pos が恒等になる）
+	}
 	r := lineRepl{start: start, end: end, n: k}
 	i, ok := l.findOver(n)
 	if ok {
 		l.over[i].reps = append(l.over[i].reps, r)
+		if len(l.over[i].reps) > maxReps {
+			l.settle(i)
+		}
 		return true
 	}
 	j := l.findSeg(n)
@@ -141,14 +157,15 @@ func NewDecoLayerSeq(hs iter.Seq[Highlight], lines int) *DecoLayer {
 }
 
 // appendRaw は、今の n 行目の範囲を、開始の順に dst へ足して返す。前の行から続く範囲の start は contStart のまま返す。
-func (l *DecoLayer) appendRaw(dst []decoSpan, n int) []decoSpan {
+// dedup なら、表の行の、行をまたぐ範囲の間の行の部分を色の種類ごとにまとめる（描画のため。decoTable.appendLineRows）。
+func (l *DecoLayer) appendRaw(dst []decoSpan, n int, dedup bool) []decoSpan {
 	if i, ok := l.findOver(n); ok {
 		l.settle(i)
 		return append(dst, l.over[i].spans...)
 	}
 	if j := l.findSeg(n); j < len(l.segs) && l.segs[j].lo <= n {
 		sg := l.segs[j]
-		return l.base.appendLine(dst, sg.base+n-sg.lo)
+		return l.base.appendLineRows(dst, sg.base+n-sg.lo, dedup)
 	}
 	return dst
 }
@@ -170,7 +187,7 @@ func (l *DecoLayer) findSeg(n int) int {
 }
 
 // ApplyEdits は、バッファに適用した 1 つの変更の編集の列 eds（逐次の座標）に合わせて、範囲をずらす。変えたかを返す。
-// 後ろから前へ並んだ列（アンドゥ）は、前から後ろへの列に直してから当てる（ascendingEdits）。
+// 後ろから前へ離れて並んだ列（アンドゥ）は、前から後ろへの列に直してから当てる（ascendingEdits）。
 //
 // req: FR-383
 func (l *DecoLayer) ApplyEdits(eds []buffer.Edit) bool {
@@ -193,26 +210,25 @@ func (l *DecoLayer) ApplyEdit(ed buffer.Edit) bool {
 	if e.Less(s) {
 		return false
 	}
-	sh := decoShift{ed: ed, newEnd: editEnd(ed)}
-	sh.repl = s.Line == e.Line && s.Byte < e.Byte && ed.Text != "" && !strings.Contains(ed.Text, "\n")
-	if sh.repl {
+	if s.Line == e.Line && s.Byte < e.Byte && ed.Text != "" && !strings.Contains(ed.Text, "\n") {
 		return l.applyReplace(s.Line, s.Byte, e.Byte, len(ed.Text))
 	}
+	sh := decoShift{ed: ed, newEnd: editEnd(ed)}
 	delta := sh.newEnd.Line - e.Line
 
-	tmp := l.appendRaw(l.spans[:0], s.Line)
-	had := len(tmp) > 0
-	pieces := sh.shiftLine(l.pieces[:0], s.Line, tmp)
+	starts := l.appendRaw(l.spans[:0], s.Line, false)
+	sh.startLine = starts
+	pieces := sh.shiftLine(l.pieces[:0], s.Line, starts)
+	ends := l.ends[:0]
 	if e.Line != s.Line {
-		tmp = l.appendRaw(tmp[:0], e.Line)
-		had = had || len(tmp) > 0
-		pieces = sh.shiftLine(pieces, e.Line, tmp)
+		ends = l.appendRaw(ends, e.Line, false)
+		pieces = sh.shiftLine(pieces, e.Line, ends)
 	}
-	l.spans, l.pieces = tmp[:0], pieces[:0]
+	l.spans, l.ends, l.pieces = starts[:0], ends[:0], pieces[:0]
 	i0, _ := l.findOver(s.Line)
 	i1, _ := l.findOver(e.Line + 1)
-	if delta == 0 && !had && i0 == i1 {
-		// 行の数が変わらず、編集の範囲の行に範囲が無い。
+	if delta == 0 && len(starts) == 0 && len(ends) == 0 && i0 == i1 && e.Line-s.Line <= 1 {
+		// 行の数が変わらず、編集の範囲の行に範囲が無い（間の行が無いので、捨てる範囲も無い）。
 		return false
 	}
 
@@ -222,7 +238,8 @@ func (l *DecoLayer) ApplyEdit(ed buffer.Edit) bool {
 	if j1 < len(l.segs) && l.segs[j1].lo <= e.Line {
 		j1++
 	}
-	var mid []decoSeg
+	var buf [2]decoSeg
+	mid := buf[:0]
 	if j0 < j1 {
 		if f := l.segs[j0]; f.lo < s.Line {
 			mid = append(mid, decoSeg{lo: f.lo, hi: s.Line, base: f.base})
@@ -248,11 +265,12 @@ func (l *DecoLayer) ApplyEdit(ed buffer.Edit) bool {
 	return true
 }
 
-// decoShift は、1 つの編集で範囲の端をずらす手順である。
+// decoShift は、1 つの編集（1 行の中の置き換えを除く）で範囲の端をずらす手順である。
 type decoShift struct {
 	ed     buffer.Edit
 	newEnd buffer.Position // 入れたテキストの終わり（editEnd）
-	repl   bool            // 1 行の中のテキストを、改行を含まないテキストで置き換える編集か
+	// startLine は、編集の範囲の始まりの行の範囲（ずらす前）である。行をまたぐ範囲の始まりが編集の始まりより前かを決めるのに使う（start）。
+	startLine []decoSpan
 }
 
 // linePiece は、ずらした後の行と、その行の範囲である。
@@ -264,38 +282,46 @@ type linePiece struct {
 // shiftLine は、今の n 行目の範囲 spans をずらし、ずらした後の行ごとの部分を dst へ足して返す。
 func (sh *decoShift) shiftLine(dst []linePiece, n int, spans []decoSpan) []linePiece {
 	for _, sp := range spans {
-		a, b := sh.start(n, sp.start), sh.end(n, sp.end)
+		a, b := sh.start(n, sp), sh.end(n, sp.end)
 		dst = appendPieces(dst, a, b, sp)
 	}
 	return dst
 }
 
-// start は、n 行目の範囲の始まりのバイト x をずらした位置を返す。
-func (sh *decoShift) start(n, x int) buffer.Position {
+// start は、n 行目の範囲 sp の始まりをずらした位置を返す。
+//
+// 前の行から続く部分の行頭（contStart）は、範囲の本当の始まり S がこの行より前にあることだけを表す。
+// n が編集の範囲の始まりの行以前なら、S は編集の始まりより前なので動かさない（行頭のまま前の行から続く）。
+// n がそれより後ろ（編集の終わりの行）なら、S が編集の始まり s より前のときだけ、範囲は編集の始まりの行から続いていて、s の前の部分を
+// 始まりの行の部分が持つ。そのときは s に寄せ（入れたテキストも範囲に入る。s が行頭なら前の行から続く行頭のまま）、
+// そうでなければ（S が編集で消えた位置にあった）、extmark の始まりと同じく入れたテキストの後ろ（newEnd）へ移す。
+// S が s より前かは、同じ範囲（order が同じ）の始まりの行の部分が、行末まで続き、s より前から始まるかで決める。
+func (sh *decoShift) start(n int, sp decoSpan) buffer.Position {
 	s := sh.ed.Range.Start
-	if x == contStart {
-		// 前の行から続く範囲の行頭は、範囲の内側として扱う。編集の範囲の始まりの行より後ろ（編集で消えた位置）なら、範囲の始まりに寄せる。
-		switch {
-		case n <= s.Line:
-			return buffer.Position{Line: n, Byte: contStart}
-		case s.Byte == 0:
-			return buffer.Position{Line: s.Line, Byte: contStart}
-		}
-		return s
+	if sp.start != contStart {
+		return shiftVirtual(buffer.Position{Line: n, Byte: sp.start}, sh.ed, sh.newEnd)
 	}
-	p := buffer.Position{Line: n, Byte: x}
-	if sh.repl {
-		return sh.replaced(p)
+	if n <= s.Line {
+		return buffer.Position{Line: n, Byte: contStart}
 	}
-	return shiftVirtual(p, sh.ed, sh.newEnd)
+	if !slices.ContainsFunc(sh.startLine, func(o decoSpan) bool {
+		return o.order == sp.order && o.end == math.MaxInt && (o.start == contStart || o.start < s.Byte)
+	}) {
+		return sh.newEnd
+	}
+	if s.Byte == 0 {
+		return buffer.Position{Line: s.Line, Byte: contStart}
+	}
+	return s
 }
 
 // end は、n 行目の範囲の終わりのバイト x をずらした位置を返す。
 func (sh *decoShift) end(n, x int) buffer.Position {
 	s, e := sh.ed.Range.Start, sh.ed.Range.End
 	if x == math.MaxInt {
-		// 次の行へ続く範囲の行末は、範囲の内側として扱う。編集の範囲の終わりの行の行末は、入れたテキストの終わりの行の行末に移り、
-		// それより前の行の行末（編集で消えた改行）は、範囲の始まりに寄せる。
+		// 次の行へ続く範囲の行末は、範囲の本当の終わりがこの行より後ろにあることを表す。編集の範囲の終わりの行の行末は、
+		// 入れたテキストの終わりの行の行末に移る。それより前の行の行末（編集で消えた改行）は、範囲の始まりに寄せる
+		// （本当の終わりが編集の終わりより後ろなら、その部分は終わりの行の部分が持つ）。
 		switch {
 		case n == e.Line:
 			return buffer.Position{Line: sh.newEnd.Line, Byte: math.MaxInt}
@@ -304,19 +330,7 @@ func (sh *decoShift) end(n, x int) buffer.Position {
 		}
 		return s
 	}
-	p := buffer.Position{Line: n, Byte: x}
-	if sh.repl {
-		return sh.replaced(p)
-	}
-	return shiftLeft(p, sh.ed, sh.newEnd)
-}
-
-// replaced は、1 行の中の置き換え（decoShift.repl）で、位置 p をずらした位置を返す（このファイルの doc）。
-// 置き換えは 1 行の中なので、p は置き換えた行の位置である。ApplyEdit は置き換えをすぐにはずらさず（applyReplace）、行を引いたときに
-// 同じ規則（lineRepl.pos）でずらす。
-func (sh *decoShift) replaced(p buffer.Position) buffer.Position {
-	s, e := sh.ed.Range.Start, sh.ed.Range.End
-	return buffer.Position{Line: p.Line, Byte: lineRepl{start: s.Byte, end: e.Byte, n: len(sh.ed.Text)}.pos(p.Byte)}
+	return shiftLeft(buffer.Position{Line: n, Byte: x}, sh.ed, sh.newEnd)
 }
 
 // appendPieces は、ずらした後の始まり a と終わり b の範囲（色と順は sp のもの）を、行ごとの部分に分けて dst へ足して返す。空の範囲は捨てる。
@@ -369,16 +383,18 @@ func groupPieces(out []decoLine, pieces []linePiece) []decoLine {
 	return out
 }
 
-// ascendingEdits は、逐次の座標の編集の列 eds が後ろから前へ並んでいれば（どの編集も、範囲の終わりが直前の編集の範囲の始まり以前）、
+// ascendingEdits は、逐次の座標の編集の列 eds が後ろから前へ離れて並んでいれば（どの編集も、範囲の終わりが直前の編集の範囲の始まりより前）、
 // 同じテキストになる、前から後ろへ並んだ逐次の座標の列に直して返す。そうでなければ eds をそのまま返す。
 // アンドゥは、変更の逆の編集を逆の順に当てる（buffer の Undo）ので、:%s の後の u は後ろから前へ並ぶ。前から後ろへ当てると、
 // 新しく作る over と segs が列の末尾に足されるので、編集の数の 2 乗の手間にならない。
+// 接した列（ある編集の終わりと直前の編集の始まりが同じ位置。cl で打った語のアンドゥ）は直さない。並べ直すと、同じ位置への挿入と削除の順が入れ替わり、
+// 挿入がまだ消していない範囲の内側に入って、1 つずつ当てたときと範囲の広がり方が変わるためである（PR #542 のレビューの必須 2）。
 func ascendingEdits(eds []buffer.Edit) []buffer.Edit {
 	if len(eds) < 2 {
 		return eds
 	}
 	for i := 1; i < len(eds); i++ {
-		if eds[i-1].Range.Start.Less(eds[i].Range.End) {
+		if !eds[i].Range.End.Less(eds[i-1].Range.Start) {
 			return eds
 		}
 	}

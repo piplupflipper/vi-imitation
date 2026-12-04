@@ -320,6 +320,59 @@ func TestDecorationsShiftWithEdit(t *testing.T) {
 	}
 }
 
+// 実際のキーの編集の後の範囲の色は、範囲を 1 つずつ素直にずらしたもの（Neovim 0.12.5 の extmark と同じ）になる（PR #542 のレビューの必須 1〜3）。
+//
+// req: FR-383
+func TestDecorationsShiftKeys(t *testing.T) {
+	tests := []struct {
+		name         string
+		text, before string // before は一覧を置く前に打つキー
+		decs         []ext.Decoration
+		keys         string
+		want         string
+	}{
+		{
+			// cl で打った語のアンドゥ。接した編集を並べ直すと X が範囲に入った。
+			name: "cl のアンドゥ", text: "abcX def", before: "0fXclYZ<Esc>",
+			decs: []ext.Decoration{{Range: ext.Range{End: ext.Position{Byte: 5}}, Style: ui.StyleKeyword}},
+			keys: "u", want: "kkk.....",
+		},
+		{
+			// 行をまたぐ範囲の始まりの行を消した後、行頭に打った文字は範囲の外。
+			name: "始まりの行を消して打つ", text: "/* a\nb */\nc",
+			decs: []ext.Decoration{{Range: ext.Range{End: ext.Position{Line: 1, Byte: 4}}, Style: ui.StyleKeyword}},
+			keys: "ggddiZ<Esc>", want: ".kkkk|.",
+		},
+		{
+			// 3 行を 3 行のテキストで置き換える（:1,3! の形）。間の行の範囲は消えた位置にあるので残らない。
+			name: "3 行の置き換え", text: "\nfunc main() {\n",
+			decs: []ext.Decoration{{Range: ext.Range{Start: ext.Position{Line: 1}, End: ext.Position{Line: 1, Byte: 4}}, Style: ui.StyleKeyword}},
+			keys: ":1,3!printf 'a\\nzzzzzzzzzz\\nb\\n'<CR>", want: ".|..........|.",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{"a.txt": tt.text + "\n"})
+			h := start(t, Config{WorkDir: dir}, "a.txt")
+			h.keys(tt.before)
+			h.settle()
+			var bs *bufferState
+			h.e.do(func() {
+				bs = h.e.cur
+				h.e.setDecorations("x", ext.DecorationSetParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Decorations: tt.decs})
+			})
+			h.eventually("層を受け取る", func() bool { return bs.decoView != nil && len(bs.decoBuilds) == 0 })
+			h.keys(tt.keys)
+			h.settle()
+			var got string
+			h.e.do(func() { got = strings.Join(colorRows(bs.buf, bs.decoView), "|") })
+			if got != tt.want {
+				t.Errorf("色 = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // インサートモードの窓では描かない一覧（FR-382）も、インサートモードの間の編集でずれ、指定の無い一覧と同じ位置に並ぶ。
 // 抜けた最初の描画で、送り直しを待たずに、ずれた位置で描く。
 //

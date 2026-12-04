@@ -296,20 +296,23 @@ func (t *styleTable) index(name decoStyle) int {
 	return i
 }
 
-// appendLine は、n 行目の範囲を、開始のバイトの順（同じ開始では元の一覧の順）に dst へ足して返す。d が nil でもよい。
+// appendLineRows は、n 行目の範囲を、開始のバイトの順（同じ開始では元の一覧の順）に dst へ足して返す。d が nil でもよい。
+// 前の行から続く範囲の start は contStart のまま返す。
 //
-// 行をまたぐ範囲の間の行の部分（行の全体）は、同じ色の種類の名前のものが複数あれば、元の一覧で最も後のものだけを足す。
+// dedup なら、行をまたぐ範囲の間の行の部分（行の全体）は、同じ色の種類の名前のものが複数あれば、元の一覧で最も後のものだけを足す（描画のため）。
 // 同じ名前は同じ属性になり、行の全体に掛かる後の範囲がすべてのセルで上に重なるので、前の範囲は描画の結果を変えない
 // （Attr.Over は、色は上の既定でない色、飾りはどちらかにあれば付ける）。
 // これで、全体にまたがる範囲が多数あっても、1 行あたりの範囲は色の種類の数で抑えられる。
-// 前の行から続く範囲の start は contStart のまま返す。
-func (d *decoTable) appendLine(dst []decoSpan, n int) []decoSpan {
+// 編集でずらすとき（DecoLayer.ApplyEdit）は、範囲ごとの部分を見分ける（order で、同じ範囲の始まりの行の部分を探す）ので、まとめない。
+func (d *decoTable) appendLineRows(dst []decoSpan, n int, dedup bool) []decoSpan {
 	if d == nil || n < 0 || n >= len(d.first)-1 {
 		return dst
 	}
 	base := len(dst)
 	dst = d.rowsAt(dst, n, 0, len(d.rows))
-	dst = dedupRows(dst, base)
+	if dedup {
+		dst = dedupRows(dst, base)
+	}
 	full := len(dst) > base
 	dst = append(dst, d.spans[d.first[n]:d.first[n+1]]...)
 	if full {
@@ -350,7 +353,7 @@ func (d *Decorations) appendLine(dst []decoSpan, n int) []decoSpan {
 	mixed := false // 2 つ以上の層の範囲があれば、並べ直す
 	for k, l := range d.layers {
 		at := len(dst)
-		dst = l.appendRaw(dst, n)
+		dst = l.appendRaw(dst, n, true)
 		if len(dst) > at && at > base {
 			mixed = true
 		}
