@@ -466,7 +466,9 @@ func checkIndentRanges(t *testing.T, d *document, r *renderer, out output, label
 var indentWords = []string{"`コード`", "`", "``", "~~打消~~", "*斜体*", "**強調**", "\\*", "*", "_", "あ", "a", "[リンク](http://x)", " ", " "}
 
 // indentParagraph は、無作為な箇条書きと引用の段落を n 行作る。続きの行の頭には、項目の中身の字下げより浅いものと深いもの（4 列未満の差）を混ぜる。
-// 行の中身は全角の文字で始め、コードブロックと見出しにしない。
+// 行の中身は全角の文字か、1 つの ` と全角の文字で始め、コードブロックと見出しにしない。` で始まる続きの行は、前の行から続くコードの範囲を
+// 字下げのすぐ後ろで閉じる（PR #539 のレビューの例 "-  項目 ` 前の行\n  `コード` の後ろ"）。閉じの前の字下げの空白を隠す誤りを通る。
+// ` の後ろを全角の文字にするのは、``` の囲みのあるコードブロックにしないためである。
 func indentParagraph(rng *rand.Rand, n int) string {
 	kinds := []struct{ first, cont string }{
 		{"- ", "  "}, {"-  ", "  "}, {"10) ", "    "}, {"- a\n  - ", "    "}, {"> ", "> "}, {"> - ", ">   "}, {"> > ", "> > "},
@@ -482,7 +484,11 @@ func indentParagraph(rng *rand.Rand, n int) string {
 			p = strings.TrimRight(p, " ") + strings.Repeat(" ", rng.IntN(4))
 		}
 		var b strings.Builder
-		b.WriteString(p + "あ")
+		b.WriteString(p)
+		if i > 0 && rng.IntN(3) == 0 {
+			b.WriteString("`")
+		}
+		b.WriteString("あ")
 		for range 1 + rng.IntN(8) {
 			b.WriteString(indentWords[rng.IntN(len(indentWords))])
 			if rng.IntN(2) == 0 {

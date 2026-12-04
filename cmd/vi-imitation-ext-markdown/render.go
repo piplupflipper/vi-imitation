@@ -379,6 +379,13 @@ func (r *renderer) listItem(n *sitter.Node, lists int) {
 // （次の行の block_continuation の子や、続く段落の前の空白）。ノードの最後の行の、行の頭からノードの終わりまでが空白とタブ文字と > だけなら、
 // その行も含めない。含めると、コードブロックの後ろの行（同じ項目の続きの段落など）に、コードブロックの列からコードの色と背景を付けてしまう（#538）。
 // コードブロックの中の行は改行で終わるので、ノードが行の途中で終わるのは、この形のときだけである。
+// 根拠は、2026-12-04 に構文木を出して確かめた次の形である（#538）。
+//   - 箇条書きの中の字下げのコードブロック（"-     x\n  後ろ"）: indented_code_block が {0 6}-{1 2} で、最後の子が次の行の block_continuation "  "
+//   - 箇条書きと引用の中の囲みのあるコードブロック（"- ```\n  a\n  ```\n  後ろ"、"> ```\n> a\n> ```\n> 後ろ"）: fenced_code_block が {0 2}-{3 2} で、
+//     最後の子が次の行の block_continuation（"  " と "> "）
+//   - 引用の後ろの字下げのコードブロック: indented_code_block が、子を持たずに次の行の頭の空白（"\n   "）で終わる
+//   - 空行を挟んで続く箇条書きの中の字下げのコードブロック（"-     a\n      b\n\n  c"）: 空行の後ろの行の block_continuation "  " で終わる
+//   - 閉じない囲み（"> ```\n> a\nnext"、"- ```\n  a\n\nnext" など）は、行の頭（列 0）で終わる
 func codeRows(n *sitter.Node, src []byte) (first, last int) {
 	first = int(n.StartPosition().Row)
 	end := n.EndPosition()
