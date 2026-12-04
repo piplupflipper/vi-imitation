@@ -221,12 +221,26 @@ func (s *State) concealArrive() {
 // 両端を別々に移すと、始まりが隠れた連なりの後ろへ、終わりが前へ移って交差し、選んでいない前後の見える文字を両方とも消した
 // （x [hoge](fuga/piyo.html) y の ]( を選んで gvd を打つと、x [hogy になった。PR #553 のレビューの必須 1）。
 //
+// 行単位の選択（linewise）では、選ぶ行の集まりを変えない。端の行は元のまま、移す端の列だけを、その行の中の見える文字へ移す
+// （visibleNear。その行に見える文字が無ければ元の列のまま）。行単位の選択は列を使わないので、列は画面のカーソルのためだけにある。
+// 文字単位と同じく選択の中を探すと、行頭の隠れた文字にある終わりの端が前の行の改行の位置へ移り、gvd が最後の行を落とした
+// （0Vj の後の gvd が 1 行だけを消した。PR #553 の 3 回目のレビューの必須）。
+//
 // req: FR-374
-func (s *State) concealReselect(start, end buffer.Position, startHid, endHid, headFirst bool) (buffer.Position, buffer.Position) {
+func (s *State) concealReselect(start, end buffer.Position, startHid, endHid, headFirst, linewise bool) (buffer.Position, buffer.Position) {
 	if !s.concealActive() {
 		return start, end
 	}
 	ns, ne := start, end
+	if linewise {
+		if !startHid {
+			ns = s.visibleNear(start, true)
+		}
+		if !endHid {
+			ne = s.visibleNear(end, end == start)
+		}
+		return ns, ne
+	}
 	okS, okE := true, true
 	if !startHid {
 		ns, okS = s.visibleWithin(start, end, true)

@@ -170,7 +170,7 @@ func actVisualReselect(s *State, _ editcmd.Command) error {
 		s.parser.SetVisual(true)
 	}
 	s.mode = prev.lastMode
-	anchor, head := s.concealReselect(s.clampPos(prev.start), s.clampPos(prev.end), prev.startHid, prev.endHid, prev.headFirst)
+	anchor, head := s.concealReselect(s.clampPos(prev.start), s.clampPos(prev.end), prev.startHid, prev.endHid, prev.headFirst, prev.lastMode == ModeVisualLine)
 	if prev.headFirst {
 		anchor, head = head, anchor
 	}

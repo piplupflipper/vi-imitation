@@ -1,9 +1,12 @@
 package command
 
 import (
+	"fmt"
+	"math/rand/v2"
 	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
@@ -646,7 +649,7 @@ func TestConcealReselectAllHidden(t *testing.T) {
 		{"vi( で URL を選ぶ", "f(vi(<Esc>", 24, 24, "x [hoge](fuga/piyo.html)y"},
 		{"見える e が残る（当たらない）", "fevl<Esc>", 6, 6, "x [hog](fuga/piyo.html) y"},
 		{"見える文字を挟む（当たらない）", "f[vf]<Esc>", 6, 3, "x [](fuga/piyo.html) y"},
-		{"行単位", "f]Vl<Esc>", 24, 24, ""},
+		{"行単位（1 文字にせず、端の列だけを行の中で移す）", "f]Vl<Esc>", 6, 24, ""},
 	}
 	for _, tt := range tests {
 		s, arrive := setupLateConceal(t, text)
@@ -689,6 +692,135 @@ func TestConcealReselectAcrossLines(t *testing.T) {
 		feedKeys(s, "gvd")
 		if got := s.buf.Text(); got != tt.want {
 			t.Errorf("%s: gvd = %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
+// 行単位の選択の gv は、選ぶ行の集まりを変えない。端の列だけをその行の中の見える文字へ移す
+// （PR #553 の 3 回目のレビューの必須。行頭の隠れた [ にある終わりの端を前の行の改行へ移し、0Vj の後の gvd が 1 行だけを消した）。
+//
+// req: FR-374
+func TestConcealReselectLinewise(t *testing.T) {
+	const text = "x\n[a](b) one\n[c](d) two\n[e](f) three\nlast"
+	tests := []struct {
+		name  string
+		keys  string // 一覧が届く前のキー
+		after string // 一覧が届いた後のキー
+		want  string
+	}{
+		{"0Vj の gvd", "j0Vj<Esc>", "gvd", "x\n[e](f) three\nlast"},
+		{"0V2j の gvd", "j0V2j<Esc>", "gvd", "x\nlast"},
+		{"0Vk の gvd", "jj0Vk<Esc>", "gvd", "x\n[e](f) three\nlast"},
+		{"0Vj の gvy（ggP で見る）", "j0Vj<Esc>", "gvyggP", "[a](b) one\n[c](d) two\nx\n[a](b) one\n[c](d) two\n[e](f) three\nlast"},
+		{"0Vj の gv>", "j0Vj<Esc>", "gv>", "x\n\t[a](b) one\n\t[c](d) two\n[e](f) three\nlast"},
+		{"0Vj の gv<Esc> の後の :'<,'>d", "j0Vj<Esc>", "gv<Esc>:'<lt>,'>d<CR>", "x\n[e](f) three\nlast"},
+	}
+	for _, tt := range tests {
+		s, arrive := setupLateConceal(t, text)
+		feedKeys(s, tt.keys)
+		arrive()
+		feedKeys(s, tt.after)
+		if got := s.buf.Text(); got != tt.want {
+			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
+// gv の性質を、隠した範囲のある文書の無作為な選択で確かめる（PR #553 の 3 回目のレビューが go test -overlay で流した確かめ）。
+// 一覧が届く前に選んで抜け、届いた後に gv で選び直した選択が、文字単位なら次を満たす。
+//   - (a) 元の選択の範囲の中に収まる（元の選択に見える位置が 1 つも無い場合を除く）
+//   - (b) 元の選択の中の見える位置を全部含む
+//   - (c) 両端が見える位置の上にある（行のすべての文字が隠れた行を除く）
+//   - (d) 行の外や文字の途中を指さない
+//
+// 見える位置は、隠していない文字と、選択の中の改行の位置（行末の後）である（visibleWithin）。行単位なら、選ぶ行の集まりが元と同じである。
+//
+// req: FR-374
+func TestConcealReselectRandom(t *testing.T) {
+	pieces := []string{"**b**", "`c`", "[l](u)", "本", "文", "x", "y", " ", "**強調**", "[](v)"}
+	r := rand.New(rand.NewPCG(536, 553)) //nolint:gosec // テストの入力を作るだけで、暗号には使わない
+	for iter := range 3000 {
+		var lines []string
+		for range 1 + r.IntN(4) {
+			var b strings.Builder
+			for range r.IntN(5) {
+				b.WriteString(pieces[r.IntN(len(pieces))])
+			}
+			lines = append(lines, b.String())
+		}
+		text := strings.Join(lines, "\n")
+		s, arrive := setupLateConceal(t, text)
+		posAt := func() buffer.Position {
+			n := r.IntN(len(lines))
+			var cands []int
+			for b := 0; b < len(lines[n]); b = nextChar(lines[n], b) {
+				cands = append(cands, b)
+			}
+			cands = append(cands, len(lines[n]))
+			return pos(n, cands[r.IntN(len(cands))])
+		}
+		a, h := posAt(), posAt()
+		linewise := r.IntN(4) == 0
+		if linewise {
+			s.mode = ModeVisualLine
+		} else {
+			s.mode = ModeVisual
+		}
+		s.parser.SetVisual(true)
+		s.visual.anchor, s.visual.head, s.cursor = a, h, h
+		start, end, _, _ := s.Selection()
+		feedKeys(s, "<Esc>")
+		arrive()
+		feedKeys(s, "gv")
+		ns, ne, lw, ok := s.Selection()
+		where := func() string {
+			return fmt.Sprintf("#%d %q anchor=%v head=%v linewise=%v → %v..%v", iter, text, a, h, linewise, ns, ne)
+		}
+		if !ok || lw != linewise {
+			t.Fatalf("%s: gv がビジュアルモードに入らない", where())
+		}
+		if linewise {
+			if ns.Line != start.Line || ne.Line != end.Line {
+				t.Errorf("%s: 行が %d..%d から変わった", where(), start.Line, end.Line)
+			}
+			continue
+		}
+		for _, p := range []buffer.Position{ns, ne} {
+			line := s.line(p.Line)
+			if p.Byte > len(line) || p.Byte < len(line) && !utf8.RuneStart(line[p.Byte]) {
+				t.Errorf("%s: (d) %v が行の外か文字の途中", where(), p)
+			}
+		}
+		var visible []buffer.Position
+	scan:
+		for p := start; !end.Less(p); {
+			if !s.hidden(p) {
+				visible = append(visible, p)
+			}
+			line := s.line(p.Line)
+			switch {
+			case p.Byte < len(line):
+				p.Byte = nextChar(line, p.Byte)
+			case p.Line < s.lastLine():
+				p = pos(p.Line+1, 0)
+			default:
+				break scan
+			}
+		}
+		if len(visible) == 0 {
+			if ns != ne {
+				t.Errorf("%s: 見える位置の無い選択が 1 文字にならない", where())
+			}
+			continue
+		}
+		if ns.Less(start) || end.Less(ne) {
+			t.Errorf("%s: (a) 元の選択 %v..%v の外へ出た", where(), start, end)
+		}
+		if visible[0].Less(ns) || ne.Less(visible[len(visible)-1]) {
+			t.Errorf("%s: (b) 見える位置 %v..%v を含まない", where(), visible[0], visible[len(visible)-1])
+		}
+		if s.hidden(ns) || s.hidden(ne) {
+			t.Errorf("%s: (c) 端が隠した文字の上", where())
 		}
 	}
 }
