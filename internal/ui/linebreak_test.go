@@ -189,7 +189,7 @@ func TestLineBreakRows(t *testing.T) {
 	}
 }
 
-// 隙間の列は前の文字の列として数える（gj、gk、g$、マウス）。隙間の後ろの文字の列、カーソルの位置、見た目の行の数がそろう。
+// 隙間の列は前の文字の列として数える（gj、gk、マウス）。隙間の後ろの文字の列、カーソルの位置、見た目の行の数がそろう。
 //
 // req: FR-385
 func TestLineBreakGapColumns(t *testing.T) {
