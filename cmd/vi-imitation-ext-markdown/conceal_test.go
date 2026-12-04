@@ -9,6 +9,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	sitter "github.com/tree-sitter/go-tree-sitter"
+
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
@@ -534,7 +536,9 @@ func TestRenderIndentRandom(t *testing.T) {
 	for i := range 1500 {
 		d := newTestDocument(t, indentParagraph(rng, 2+rng.IntN(8)))
 		r := concealRenderer(t, defaultConfig(true))
-		checkIndentRanges(t, d, r, r.render(d, wideView(100)), fmt.Sprintf("短い段落 %d", i))
+		out := r.render(d, wideView(100))
+		checkIndentRanges(t, d, r, out, fmt.Sprintf("短い段落 %d", i))
+		checkBoundaries(t, d, out, fmt.Sprintf("短い段落 %d", i))
 	}
 	cut := 0
 	for i := range 20 {
@@ -716,4 +720,179 @@ func TestRenderSmallParagraph(t *testing.T) {
 			t.Errorf("描く範囲 [%d,%d) の描画が、段落の全体を解析したものと違う（隠す範囲 %d/%d）", from, to, len(got.conceals), len(w.conceals))
 		}
 	}
+}
+
+// codeOn は、描画の結果のコードの色（背景と文字）のうち、row 行目から始まるものの始まりのバイト位置を返す。無ければ -1 である。
+func codeOn(r *renderer, out output, row int) int {
+	for _, c := range out.decs {
+		if c.Range.Start.Line == row && (painted(c, r.cfg.colors[colorCode]) || painted(c, r.cfg.colors[colorCodeText])) {
+			return c.Range.Start.Byte
+		}
+	}
+	return -1
+}
+
+// TestRenderCodeBlockShallowLine は、コードブロックの中身の行の字下げが、ノードの始まりの列より浅いとき、コードの色を文字の境目から
+// 付けることを確かめる（#540）。直す前は、ノードの始まりの列のバイト位置（全角の文字の途中）から付けた。
+//
+// req: FR-359
+func TestRenderCodeBlockShallowLine(t *testing.T) {
+	for _, tt := range []struct {
+		name, text string
+		// row は中身の行、want はその行のコードの色の始まり（-1 は色を付けないこと）である。
+		row, want int
+	}{
+		// PR #539 のレビューの入力。囲みは列 1 から始まる、箇条書きの外のコードブロックになる。直す前は {2 1} から付けた。
+		{"字下げの無い中身の行", "- a\n ```\nあい\n ```", 2, 0},
+		{"閉じない囲み", "- a\n ```\nあい", 2, 0},
+		{"引用の記号の後ろの空白を省いた行", "> ```\n>あい\n> ```", 1, 1},
+		{"入れ子の引用", "> > ```\n> >あい\n> > ```", 1, 3},
+		// 列が文字の境目を指す行は、render-markdown.nvim と同じく列から付ける。
+		{"列が境目を指す行", "- a\n ```\nxあい\n ```", 2, 1},
+		{"列より深い行", "- a\n ```\n  あい\n ```", 2, 1},
+		// issue の入力。箇条書きの中の囲みは、字下げの無い行で箇条書きと一緒に終わり、その行は段落になる（CommonMark と同じ）。
+		{"箇条書きの中の囲みの後ろの字下げの無い行", "- a\n  ```\nあい", 2, -1},
+	} {
+		d := newTestDocument(t, tt.text)
+		r := concealRenderer(t, defaultConfig(true))
+		out := r.render(d, wideView(100))
+		if got := codeOn(r, out, tt.row); got != tt.want {
+			t.Errorf("%s: %d 行目 %q のコードの色の始まり = %d, want %d", tt.name, tt.row, d.line(tt.row), got, tt.want)
+		}
+		checkBoundaries(t, d, out, tt.name)
+	}
+}
+
+// checkBoundaries は、描画の結果の色の範囲と隠す範囲の端と、仮想テキストの位置が、行の中に収まり、文字の境目を指すことを確かめる。
+// 範囲の終わりは、最後の行の次の行の頭でもよい。
+func checkBoundaries(t *testing.T, d *document, out output, label string) {
+	t.Helper()
+	at := func(p ext.Position) bool {
+		if p.Line == d.lineCount() {
+			return p.Byte == 0
+		}
+		if p.Line < 0 || p.Line > d.lineCount() || p.Byte < 0 {
+			return false
+		}
+		line := d.line(p.Line)
+		return p.Byte <= len(line) && (p.Byte == len(line) || utf8.RuneStart(line[p.Byte]))
+	}
+	for _, c := range out.decs {
+		if !at(c.Range.Start) || !at(c.Range.End) {
+			t.Fatalf("%s: 色 %+v が、行の中に収まらないか、文字の途中を指す（%q）", label, c.Range, d.src)
+		}
+	}
+	for _, c := range out.conceals {
+		if !at(c.Range.Start) || !at(c.Range.End) {
+			t.Fatalf("%s: 隠す範囲 %+v が、行の中に収まらないか、文字の途中を指す（%q）", label, c.Range, d.src)
+		}
+	}
+	for _, v := range out.virts {
+		if v.Position.Line >= d.lineCount() || !at(v.Position) {
+			t.Fatalf("%s: 仮想テキストの位置 %+v が、行の中に収まらないか、文字の途中を指す（%q）", label, v.Position, d.src)
+		}
+	}
+}
+
+// codeBlockDocument は、箇条書きと引用の中のコードブロック（囲みのあるもの、字下げのもの、閉じないもの）を含む無作為な文書を作る。
+// 中身の行の頭には、入れ物の続きの字下げのほか、それより浅いもの、深いもの、タブ文字、空白を省いた > を混ぜ、中身を全角の文字や記号で始める。
+func codeBlockDocument(rng *rand.Rand) string {
+	kinds := []struct{ first, cont string }{
+		{"", ""},
+		{"- ", "  "},
+		{"-  ", "   "},
+		{"10) ", "    "},
+		{"- a\n  - ", "    "},
+		{"> ", "> "},
+		{"> - ", ">   "},
+		{"> > ", "> > "},
+		{"\t- ", "\t  "},
+		{"- ", "\t"},
+	}
+	pads := []string{"", " ", "  ", "   ", "\t"}
+	fences := []string{"```", "````", "~~~", "```go", "    ", "\t"}
+	words := []string{"あ", "い", "a", "x", "`コード`", "**強調**", "> ", ">", "- ", "```", " ", "\t", "[リンク](http://x)"}
+	text := func() string {
+		var b strings.Builder
+		for range 1 + rng.IntN(4) {
+			b.WriteString(words[rng.IntN(len(words))])
+		}
+		return b.String()
+	}
+	lead := func(k struct{ first, cont string }) string {
+		switch rng.IntN(6) {
+		case 0:
+			return ""
+		case 1:
+			return strings.TrimRight(k.cont, " \t") + pads[rng.IntN(len(pads))]
+		case 2:
+			return strings.ReplaceAll(k.cont, "> ", ">")
+		case 3:
+			return k.cont + pads[rng.IntN(len(pads))]
+		}
+		return k.cont
+	}
+	var lines []string
+	for range 1 + rng.IntN(3) {
+		k := kinds[rng.IntN(len(kinds))]
+		if rng.IntN(2) == 0 {
+			lines = append(lines, k.first+text())
+			k.first = lead(k)
+		}
+		fence := fences[rng.IntN(len(fences))]
+		lines = append(lines, k.first+pads[rng.IntN(len(pads))]+fence+text())
+		for range 1 + rng.IntN(4) {
+			lines = append(lines, lead(k)+text())
+		}
+		if rng.IntN(3) > 0 && strings.Trim(fence, " \t") != "" {
+			lines = append(lines, lead(k)+pads[rng.IntN(len(pads))]+strings.TrimRight(fence, "go"))
+		}
+		if rng.IntN(2) == 0 {
+			lines = append(lines, "")
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// TestRenderCodeBlockRandom は、箇条書きと引用の中のコードブロックを含む無作為な文書で、色の範囲と隠す範囲の端と仮想テキストの位置が、
+// 行の中に収まり、文字の境目を指すことを確かめる（#540）。直す前は、中身の行の字下げがノードの始まりの列より浅い文書で、コードの色が
+// 全角の文字の途中から始まった。
+//
+// req: FR-359, FR-378
+func TestRenderCodeBlockRandom(t *testing.T) {
+	rng := rand.New(rand.NewPCG(540, 1)) //nolint:gosec // 再現できる無作為な文字列を作るためで、暗号の用途ではない
+	shallow, docs := 0, 0
+	for i := range 3000 {
+		d := newTestDocument(t, codeBlockDocument(rng))
+		r := concealRenderer(t, defaultConfig(true))
+		out := r.render(d, wideView(100))
+		checkBoundaries(t, d, out, fmt.Sprintf("文書 %d", i))
+		if n := midCodeRows(d, d.tree.RootNode()); n > 0 {
+			shallow += n
+			docs++
+		}
+	}
+	t.Logf("ノードの始まりの列が中身の行の文字の途中を指す行: %d 行（%d 文書）", shallow, docs)
+	// 直す前の誤りの形（ノードの始まりの列が中身の行の文字の途中を指す行）を通ったことを確かめる。
+	if shallow == 0 {
+		t.Error("ノードの始まりの列が中身の行の文字の途中を指す文書を作らなかった")
+	}
+}
+
+// midCodeRows は、n の下のコードブロックのうち、ノードの始まりの列が中身の行の文字の途中を指す行の数を返す。
+func midCodeRows(d *document, n *sitter.Node) int {
+	count := 0
+	if k := n.Kind(); k == "fenced_code_block" || k == "indented_code_block" {
+		first, last := codeRows(n, d.src)
+		col := int(n.StartPosition().Column)
+		for row := first; row <= last && row < d.lineCount(); row++ {
+			if line := d.line(row); col < len(line) && !utf8.RuneStart(line[col]) {
+				count++
+			}
+		}
+	}
+	for i := range n.NamedChildCount() {
+		count += midCodeRows(d, n.NamedChild(i))
+	}
+	return count
 }
