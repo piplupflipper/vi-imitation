@@ -431,6 +431,33 @@ func TestRenderLongParagraphChunks(t *testing.T) {
 	}
 }
 
+// TestRenderParagraphThreshold は、longInlineBytes ちょうどの段落は切らずに全体を解析し、1 バイト上の段落は区切りで切ることを確かめる。
+// 解析したテキスト（インライン用の文法の結果を覚えた鍵）の長さで見る。
+func TestRenderParagraphThreshold(t *testing.T) {
+	for _, c := range []struct {
+		size int
+		cut  bool
+	}{{longInlineBytes, false}, {longInlineBytes + 1, true}} {
+		// 1 行 9 バイト（改行を含む）の行を並べ、最後の行で大きさを合わせる。200 行の区切りを超える行の数にする。
+		lines := (c.size - 1) / 9
+		text := strings.Repeat("abcd *ef\n", lines)
+		text += strings.Repeat("x", c.size-len(text))
+		if len(text) != c.size || lines <= chunkLines {
+			t.Fatalf("段落の大きさ %d、行の数 %d", len(text), lines)
+		}
+		d := newTestDocument(t, text)
+		r := concealRenderer(t, defaultConfig())
+		r.render(d, rangeView(chunkLines+10, chunkLines+50))
+		longest := 0
+		for k := range r.inl.used {
+			longest = max(longest, len(k))
+		}
+		if got := longest < c.size; got != c.cut {
+			t.Errorf("%d バイトの段落: 解析したテキストの最長 %d バイト, want 切る = %v", c.size, longest, c.cut)
+		}
+	}
+}
+
 // TestRenderSmallParagraph は、longInlineBytes 以下の段落は切らずに全体を解析することを確かめる。
 // 組にならない区切りが繰り返す段落でも、描く範囲の行の描画は、段落の全体を解析したものと同じになる。
 //
