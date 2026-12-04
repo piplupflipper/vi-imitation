@@ -92,6 +92,14 @@ type job struct {
 	drop bool
 	// kick は、文法の用意ができたので、文法を待っていたバッファを描かせることだけを表す（view と enabled は前の job のものを使う）。
 	kick bool
+	// typing は、job を積んだときに、バッファを出している窓がすべてインサートモードだったことを表す（FR-386 で計算をまとめる条件）。
+	typing bool
+	// onlyDeferred は、まとめて遅らせた計算があるときだけ描かせることを表す（打鍵が止まったときとインサートモードを抜けたとき）。
+	// 遅らせた計算が無ければ何もしない。kick と一緒に使う。後から編集か窓の条件が足されたら外す（それらは描かせる）。
+	onlyDeferred bool
+	// noDefer は、インサートモードを抜けたので、この job ではまとめずに描かせることを表す。後から編集が足されても外さない
+	// （抜けた直後にまた入って打っても、抜けたときの計算を必ず 1 回行う）。
+	noDefer bool
 }
 
 // extension は、markdown の描画の拡張機能である。
@@ -129,6 +137,11 @@ type extension struct {
 	prepareHook func()
 	// processHook は、テストが解析の goroutine の 1 件の処理の始まりを止めるのに使う。nil なら何もしない。
 	processHook func()
+	// slowCost と typingQuiet は、インサートモードの間の計算をまとめる文書のしきい値と、打鍵が止まったとみなす間である（FR-386）。
+	// afterFunc は、typingQuiet の後に関数を呼ぶタイマーを作る（time.AfterFunc）。
+	// newExtension が同じ名前の定数と time.AfterFunc で入れ、テストは Serve の前に向け直す。解析の goroutine だけが読む。
+	slowCost, typingQuiet time.Duration
+	afterFunc             func(time.Duration, func()) stopper
 
 	// 以下はループだけが触る。
 	// problems は、設定の誤りである。最初の buffer/open で知らせる。
@@ -186,6 +199,47 @@ type docState struct {
 	warned bool
 	// tab は、バッファのタブ文字の幅（本体の tab.width）である。文書を作るときに 1 回だけ問い合わせる（tabWidth）。
 	tab int
+	// costs は、直前の 2 回の、編集の後の増分の解析と描画にかかった時間である（古い順）。全文からの解析は数えない。
+	costs [2]time.Duration
+	// deferred は、インサートモードの間の編集を構文木と全文に適用したまま、解析と描画を遅らせていることを表す（FR-386）。
+	deferred bool
+	// quiet は、遅らせた計算を、打鍵が止まってから行わせるタイマーである。解析の goroutine だけが触る。
+	quiet stopper
+	// owed は、まとめずに描かせる job（noDefer）の結果を、次の job が積まれていたので捨てたことを表す。次の job もまとめずに描く。
+	owed bool
+}
+
+// stopper は、止められるタイマーである（*time.Timer）。
+type stopper interface{ Stop() bool }
+
+// slowCost は、インサートモードの間の計算をまとめる文書の、編集 1 回の増分の解析と描画の時間のしきい値である（FR-386）。
+// 直前の 2 回がどちらもこれ以上の文書でだけまとめる。2026-12-04 に拡張機能の中で測った、1 文字の編集の後の解析と描画（窓の周りの 300 行）は、
+// 日常の文書（docs/ の 3 つと README.md）で中央値 0.3〜3.1 ms、見出しの記号を崩す編集の 1 回だけ最大 46 ms、
+// 空行を挟まない 1 万行の段落で 164〜191 ms だった（基本設計の「インサートモードの間の計算」）。
+// 値は、日常の文書の最大の 2 倍より大きく、1 万行の段落の最小より小さくした。### の節が 2500 個の 1 万行（42〜265 ms）は、
+// 末尾に近い編集でまとめから外れることがある。
+// 2 回続けて見るのは、見出しの記号を崩す 1 回だけの遅い編集で、日常の文書をまとめないためである。
+const slowCost = 100 * time.Millisecond
+
+// typingQuiet は、遅らせた計算を行う、最後の編集からの間である（打鍵が止まったとみなす間）。
+const typingQuiet = 500 * time.Millisecond
+
+// slow は、2 回以上の増分の解析と描画を測り、直前の 2 回がどちらも limit 以上だったかを返す。
+func (s *docState) slow(limit time.Duration) bool {
+	return s.costs[0] > 0 && min(s.costs[0], s.costs[1]) >= limit
+}
+
+// record は、増分の解析と描画にかかった時間 d を、直前の 2 回の記録に足す。
+func (s *docState) record(d time.Duration) {
+	s.costs[0], s.costs[1] = s.costs[1], max(d, 1)
+}
+
+// stopQuiet は、遅らせた計算のタイマーを止める。
+func (s *docState) stopQuiet() {
+	if s.quiet != nil {
+		s.quiet.Stop()
+		s.quiet = nil
+	}
 }
 
 // newExtension は、フックを登録した拡張機能を作り、解析の goroutine を動かし始める。終わったら close を呼ぶ。
@@ -207,6 +261,10 @@ func newExtension() *extension {
 
 		waitingIDs: map[ext.BufferID]bool{},
 		grammarEnv: defaultGrammarEnv(),
+
+		slowCost:    slowCost,
+		typingQuiet: typingQuiet,
+		afterFunc:   func(d time.Duration, f func()) stopper { return time.AfterFunc(d, f) },
 	}
 	x.prepCtx, x.prepCancel = context.WithCancel(context.Background())
 	x.srv.ErrorLog = x.log
@@ -252,6 +310,7 @@ func (x *extension) close() {
 	close(x.stop)
 	<-x.done
 	for _, s := range x.docs {
+		s.stopQuiet()
 		s.doc.close()
 	}
 	clear(x.docs)
@@ -378,7 +437,41 @@ func (x *extension) change(e *server.BufferChangeEvent) {
 	j.latest = latest
 	j.version = e.ToVersion
 	j.view = v
-	j.enabled, j.kick = x.enabled, false
+	j.enabled, j.kick, j.onlyDeferred = x.enabled, false, false
+	j.typing = x.typing(id)
+	x.mu.Unlock()
+	x.signal()
+}
+
+// typing は、バッファ id を出している窓があり、それがすべてインサートモードかを返す。ループの上で呼ぶ。
+// ノーマルモードの窓も出していれば、その窓には一覧が見えるので、計算をまとめない（FR-386）。
+func (x *extension) typing(id ext.BufferID) bool {
+	shown := false
+	for _, w := range x.windows {
+		if w.buffer != id {
+			continue
+		}
+		if w.mode != ext.ModeInsert {
+			return false
+		}
+		shown = true
+	}
+	return shown
+}
+
+// flushDeferred は、計算をまとめる条件から外れた（インサートモードを抜けた、ノーマルモードの窓が出した）バッファ id に、
+// 遅らせた計算があればすぐ行わせる（FR-386）。ループの上で呼ぶ。
+// 積まれた job があれば、その job ではまとめないようにする。無ければ、遅らせた計算があるときだけ描かせる job を積む。
+func (x *extension) flushDeferred(id ext.BufferID) {
+	if _, ok := x.buffers[id]; !ok {
+		return
+	}
+	x.mu.Lock()
+	if j, ok := x.pending[id]; ok {
+		j.noDefer = true
+	} else {
+		x.pending[id] = &job{kick: true, onlyDeferred: true, noDefer: true}
+	}
 	x.mu.Unlock()
 	x.signal()
 }
@@ -398,6 +491,24 @@ func (x *extension) closeBuffer(id ext.BufferID) {
 // req: FR-361, FR-366
 func (x *extension) windowChanged(p ext.WindowChangeParams) {
 	old, had := x.windows[p.Window]
+	// typed は、知らせの前に計算をまとめる条件（typing）にあったバッファである。知らせの後に条件から外れれば、遅らせた計算を行わせる。
+	ids := []ext.BufferID{p.Buffer}
+	if had && old.buffer != p.Buffer {
+		ids = append(ids, old.buffer)
+	}
+	var typed []ext.BufferID
+	for _, id := range ids {
+		if x.typing(id) {
+			typed = append(typed, id)
+		}
+	}
+	defer func() {
+		for _, id := range typed {
+			if !x.typing(id) {
+				x.flushDeferred(id)
+			}
+		}
+	}()
 	if p.Closed {
 		delete(x.windows, p.Window)
 	} else {
@@ -437,7 +548,8 @@ func (x *extension) update(id ext.BufferID, v view) {
 		x.pending[id] = j
 	}
 	j.view = v
-	j.enabled, j.kick = x.enabled, false
+	j.enabled, j.kick, j.onlyDeferred = x.enabled, false, false
+	j.typing = x.typing(id)
 	x.mu.Unlock()
 	x.signal()
 }
@@ -587,8 +699,11 @@ func (x *extension) work() {
 // 処理の間に同じバッファの次の job が積まれていれば、この結果は古いので送らない。
 // 描かないとき（古い本体のインサートモード、描画を止めている、大きすぎる）は、装飾と仮想テキストと隠す範囲の一覧を空にする。
 // 新しい本体（hideInsert）では、インサートモードの間も、編集のたびに解析し直して送る（インサートモードの窓では本体が描かない）。
+// ただし、直前の 2 回の増分の解析と描画がどちらも slowCost 以上の文書では、インサートモードの間の編集は、構文木と全文に適用するだけにし、
+// 最後の編集から typingQuiet が過ぎるか、インサートモードを抜けたときに、まとめて解析し直して送る（FR-386）。
+// 遅らせている間、本体は前に送った一覧を編集に合わせてずらして持つ（FR-383）。
 //
-// req: FR-358, FR-361, FR-381
+// req: FR-358, FR-361, FR-381, FR-386
 func (x *extension) process(id ext.BufferID, j *job) {
 	if x.processHook != nil {
 		x.processHook()
@@ -601,6 +716,7 @@ func (x *extension) process(id ext.BufferID, j *job) {
 		delete(x.waitingIDs, id)
 		x.mu.Unlock()
 		if ok {
+			s.stopQuiet()
 			s.doc.close()
 			delete(x.docs, id)
 			// 閉じたバッファ（version が 0）には送らない。種類が対象でなくなったバッファは、描いたものを消させる。
@@ -689,12 +805,43 @@ func (x *extension) process(id ext.BufferID, j *job) {
 		}
 		return
 	}
+	if j.onlyDeferred && !s.deferred {
+		return
+	}
+	noDefer := j.noDefer || s.owed
+	if j.typing && !noDefer && len(j.edits) > 0 && s.doc.stale && s.slow(x.slowCost) {
+		// 遅い文書のインサートモードの間の編集は、構文木と全文に適用したまま、打鍵が止まるまで解析と描画を遅らせる（FR-386）。
+		s.deferred = true
+		s.stopQuiet()
+		s.quiet = x.afterFunc(x.typingQuiet, func() {
+			x.mu.Lock()
+			if _, queued := x.pending[id]; !queued {
+				x.pending[id] = &job{kick: true, onlyDeferred: true}
+			}
+			x.mu.Unlock()
+			x.signal()
+		})
+		return
+	}
+	s.stopQuiet()
+	s.deferred = false
+	incremental := s.doc.stale
+	start := time.Now()
 	s.doc.parse()
 	x.rend.tab = s.tab
 	out := x.rend.render(s.doc, jv.view)
+	if incremental {
+		s.record(time.Since(start))
+	}
 	if x.superseded(id) {
+		// 結果を送らないので、次の job が描くまで計算は済んでいない。次の job が、遅らせた計算があるときだけ描かせるもの
+		// （打鍵が止まったときとインサートモードを抜けたとき）でも描くように、遅らせた計算が残っている印を戻す（PR #554 のレビュー）。
+		// インサートモードを抜けたときの計算なら、次の job が抜けた直後にまた入って打った編集でも、まとめずに描く。
+		s.deferred = true
+		s.owed = noDefer
 		return
 	}
+	s.owed = false
 	s.shown = !out.empty()
 	x.publish(id, s.version, out)
 }
