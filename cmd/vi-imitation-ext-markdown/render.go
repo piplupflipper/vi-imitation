@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
 
@@ -413,13 +414,15 @@ func codeRows(n *sitter.Node, src []byte) (first, last int) {
 // 行末から右を背景の色で塗る。見比べの窓に出ているときは、背景を付けず、塗らずに、文字の色だけを付ける。
 // 背景と文字の色を別の範囲にするのは、見比べの窓で背景だけを外すためである（本体の色の名前の色から背景だけを除いて付けることはできない）。
 // 2 つの範囲は同じ重ねる順なので、一覧の後の文字の色が背景の上に重なり、1 つの範囲に両方を付けたのと同じに見える。
+//
+// 色の始まりは、col が行の文字の途中を指せば、その文字の始まりに戻す（codeStart）。
 func (r *renderer) codeBody(first, last, col int) {
 	bg, fg := r.cfg.colors[colorCode], r.cfg.colors[colorCodeText]
 	if r.v.diff {
 		bg = paint{}
 	}
 	for row := max(first, r.v.from); row <= last && row < r.v.to; row++ {
-		s := min(col, r.d.lineLen(row))
+		s := codeStart(r.d.line(row), col)
 		if s < r.d.lineLen(row) {
 			for _, p := range []paint{bg, fg} {
 				if p.none() {
@@ -434,6 +437,22 @@ func (r *renderer) codeBody(first, last, col int) {
 		}
 		r.fillLine(row, bg)
 	}
+}
+
+// codeStart は、コードブロックの行 line に色を付け始めるバイト位置を返す。ノードの始まりの列 col を行の長さで切り、文字の途中なら
+// その文字の始まりに戻す（本体が範囲の端と仮想テキストの位置の文字の途中を、その文字の位置として扱うのと同じ。FR-231、FR-368）。
+//
+// ノードの始まりの列は、コードブロックの開きの行の列なので、中身の行の字下げがそれより浅いと、中身の文字の途中を指すことがある（#540）。
+// 囲みが 1 列の字下げで始まり、中身の行が字下げなしで書かれた形（"- a\n ```\nあい" の 3 行目。囲みは箇条書きの外の、列 1 から始まる
+// コードブロックになる）と、引用の記号の後ろの空白を省いた形（"> ```\n>あい" の 2 行目）で起きる。
+// 文字の始まりに戻すので、その文字にも色が付く。render-markdown.nvim（d0eec75 の code.lua の background）は列をそのまま extmark に渡し、
+// nvim はその文字に色を付けず、次の文字から付ける。列が文字の境目を指す行（"- a\n ```\nxあい" の x など）の色は、nvim と同じく列からにする。
+func codeStart(line []byte, col int) int {
+	s := min(col, len(line))
+	for s > 0 && s < len(line) && !utf8.RuneStart(line[s]) {
+		s--
+	}
+	return s
 }
 
 // fencedCode は、囲みのあるコードブロックを描く。範囲の行に背景の色を付け、開きの行（``` と言語の名前）に言語の名前を重ね、
