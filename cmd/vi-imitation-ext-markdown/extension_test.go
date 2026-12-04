@@ -227,6 +227,7 @@ func TestOpenAndChange(t *testing.T) {
 
 // TestParseOffLoop は、解析と描画を、ext/server のメッセージを処理する goroutine の外で行うことを確かめる。
 // 解析の goroutine の処理を止めている間も、ping に答え、編集を受け取り続ける。止めを外すと、最後の編集の後の全文で描く。
+// 窓はインサートモードにしておく（拡張機能 API 0.32.0 以降の本体では、インサートモードの間も打つたびに解析する。#528）。
 //
 // req: FR-358
 func TestParseOffLoop(t *testing.T) {
@@ -241,6 +242,11 @@ func TestParseOffLoop(t *testing.T) {
 	})
 	defer once.Do(func() { close(release) })
 	if err := h.conn.Notify(ext.MethodBufferOpen, ext.BufferOpenParams{Buffer: 1, FileType: "markdown", Version: 1, Text: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.conn.Notify(ext.MethodWindowChange, ext.WindowChangeParams{
+		Window: "client/1", Buffer: 1, Bottom: 40, Rows: 40, Columns: 80, Mode: ext.ModeInsert, Seq: 1,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	for v := ext.Version(1); v < 20; v++ {
