@@ -742,6 +742,9 @@ conceal/set の params である。
 - `buffer`（`BufferID`）
 - `version`（`Version`）: 一覧を計算するもとにしたバージョン番号である。
 - `conceals`（`[]Conceal`）: バッファ全体について、この拡張機能が隠す範囲の一覧である。空（nil を含む）なら、その組の範囲を消す。
+- `hideModes`（`[]Mode`、省ける）: この一覧を無いものとして扱うモードの名前である（API 0.32.0 で足した）。
+  ModeInsert（insert） を書くと、インサートモードの窓では隠さず、カーソルの規則にも使わない。空なら、どのモードでも隠す。
+  古い本体（0.31.0 まで）は読まずに捨てる。
 
 #### `Conceal`
 
@@ -799,6 +802,11 @@ styles の 1 つの項目は、色の種類の名前だけなら文字列で、�
 0.19.0 から 0.29.0 までの本体は、オブジェクトの知らない項目 priority を読まずに捨てる。
 
 	{"buffer":1,"version":3,"styles":[{"attr":{"fg":"#000000","bg":"#ffffff"},"priority":150}],"data":[...]}
+
+一覧を描かないモード（DecorationSetParams.HideModes）は、空でなければ data の後ろの hideModes に書く。
+0.31.0 までの本体は、知らない項目として読まずに捨てる。
+
+	{"buffer":1,"version":3,"styles":["keyword"],"data":[...],"hideModes":["insert"]}
 
 - `buffer`（`BufferID`）
 - `version`（`Version`）: 一覧を計算するもとにしたバージョン番号である。
@@ -1631,6 +1639,9 @@ virtualText/set の params である。
   （inline より先の overlay は inline の文字の上に重なり、後の overlay は inline の後ろの文字に重なる。Neovim の extmark を置いた順と同じ）。
   行末の位置の overlay の上には eol を描く。
   空（nil を含む）なら、その組の仮想テキストを消す。
+- `hideModes`（`[]Mode`、省ける）: この一覧を無いものとして扱うモードの名前である（API 0.32.0 で足した）。
+  ModeInsert（insert） を書くと、インサートモードの窓では描かず、列の数え方にも数えない。空なら、どのモードでも描く。
+  古い本体（0.31.0 まで）は読まずに捨てる。
 
 #### `VirtualText`
 

@@ -146,4 +146,8 @@ package ext
 // 版を比べずに送ってよい。
 // 0.31.0 で、バッファの範囲を隠す conceal/set（ConcealSetParams。conceal.go）を足した（#523。FR-367〜FR-373）。
 // 古い本体は conceal/set を知らない通知として捨て、何も隠さない。使う拡張機能は、要る版を VersionLess で apiVersion と比べる。
-const APIVersion = "0.31.0"
+// 0.32.0 で、decoration/set、virtualText/set、conceal/set の一覧を描かないモードの名前 hideModes（DecorationSetParams.HideModes、
+// VirtualTextSetParams.HideModes、ConcealSetParams.HideModes。hidemode.go）を足した（#528。FR-382）。
+// 古い本体は hideModes を読まずに捨て、どのモードでも描く（インサートモードの窓でも隠し、色を付ける）。
+// 使う拡張機能は、要る版を VersionLess で apiVersion と比べ、古い本体では、そのモードの間は空の一覧を送って消す形に代える。
+const APIVersion = "0.32.0"

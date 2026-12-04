@@ -15,7 +15,8 @@ import "fmt"
 // 抜けてからカーソルが動くかバッファが変わるまでの間に一覧が届いても動かさず（スクロールや :w を挟んでも）、次のコマンドはその位置に働く
 // （Neovim と同じ。行末の **bold** の閉じの * の上の a は、強調の後ろに入る）。オペレーターの後の移動（dw など）は、
 // 隠した文字も本文の文字として数える。
-// インサートモードの間も隠したままにする（隠した範囲の中にもカーソルを置ける）ので、素の本文を見せたい拡張機能は、空の一覧を送って戻す。
+// インサートモードの間も隠したままにする（隠した範囲の中にもカーソルを置ける）。インサートモードの窓では素の本文を見せたい拡張機能は、
+// HideModes に ModeInsert を書く（0.32.0 から。hidemode.go）。古い本体では、空の一覧を送って戻す。
 // 隠すのは編集の client の画面のバッファの表示領域だけで、ポップアップとプレビューの中には素の本文を描く。
 //
 // 範囲の代わりに文字列を出したいときは、範囲の始まりの位置に inline の仮想テキスト（virtualText/set）を置く。
@@ -49,11 +50,19 @@ type ConcealSetParams struct {
 	Version Version `json:"version"`
 	// Conceals は、バッファ全体について、この拡張機能が隠す範囲の一覧である。空（nil を含む）なら、その組の範囲を消す。
 	Conceals []Conceal `json:"conceals"`
+	// HideModes は、この一覧を無いものとして扱うモードの名前である（API 0.32.0 で足した。#528。hidemode.go）。
+	// ModeInsert を書くと、インサートモードの窓では隠さず、カーソルの規則にも使わない。空なら、どのモードでも隠す。
+	// 古い本体（0.31.0 まで）は読まずに捨てる。
+	HideModes []Mode `json:"hideModes,omitempty"`
 }
 
-// Validate は、どの範囲も位置が負でなく、始まりと終わりが同じ行で、終わりが始まりより前でないことを確かめる。
+// Validate は、どの範囲も位置が負でなく、始まりと終わりが同じ行で、終わりが始まりより前でないことと、
+// HideModes の名前を本体が知ることを確かめる。
 // 本体は、誤りのある通知をログに書いて捨てる（前の一覧を残す）。
 func (p *ConcealSetParams) Validate() error {
+	if err := checkHideModes(p.HideModes); err != nil {
+		return err
+	}
 	for i, c := range p.Conceals {
 		s, e := c.Range.Start, c.Range.End
 		switch {

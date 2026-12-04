@@ -39,6 +39,7 @@ func (e *Editor) setConceals(extID string, p ext.ConcealSetParams) bool {
 		bs.removeConceals(extID)
 		return true
 	}
+	bs.concealHide = markHide(bs.concealHide, extID, hidesInInsert(p.HideModes))
 	// 古い版の位置は、ずらす前は今の行の数より後ろの行を指しうるので、行の数で切るのはずらした後にする。
 	lines := bs.buf.LineCount()
 	if len(eds) > 0 {
@@ -98,6 +99,9 @@ func (bs *bufferState) shiftAllConceals(ch buffer.Change) {
 	}
 	if changed {
 		bs.concealView.Changed()
+		if bs.concealInsert != nil {
+			bs.concealInsert.Changed()
+		}
 	}
 }
 
@@ -107,6 +111,7 @@ func (bs *bufferState) removeConceals(extID string) {
 		return
 	}
 	delete(bs.concealLayers, extID)
+	delete(bs.concealHide, extID)
 	bs.setConcealLayers()
 }
 
@@ -114,35 +119,62 @@ func (bs *bufferState) removeConceals(extID string) {
 func (bs *bufferState) clearConceals() {
 	bs.concealLayers = nil
 	bs.concealView = nil
+	bs.concealHide = nil
+	bs.concealInsert = nil
 	bs.concealVersion = 0
 }
 
 // setConcealLayers は、拡張機能ごとの ConcealLayer を、拡張機能の ID の順に並べて concealView にする。
 // 隠した範囲が無くなれば concealView を nil にする（隠した範囲の無いバッファの描画と移動は、今までと同じ道を通る）。
+// インサートモードの窓では使わない一覧（concealHide）があれば、それを除いた並びを concealInsert にする（hidemode.go。FR-382）。
+// 2 つの表は同じ ConcealLayer を指すので、編集でずらすのは 1 回で済む（shiftAllConceals）。
 func (bs *bufferState) setConcealLayers() {
 	layers := make([]*ui.ConcealLayer, 0, len(bs.concealLayers))
+	var shown []*ui.ConcealLayer
 	for _, id := range slices.Sorted(maps.Keys(bs.concealLayers)) {
 		layers = append(layers, bs.concealLayers[id])
+		if !bs.concealHide[id] {
+			shown = append(shown, bs.concealLayers[id])
+		}
 	}
-	if bs.concealView == nil {
-		bs.concealView = &ui.Conceals{}
+	bs.concealView = setConcealView(bs.concealView, layers)
+	if len(bs.concealHide) > 0 {
+		bs.concealInsert = setConcealView(bs.concealInsert, shown)
+	} else {
+		bs.concealInsert = nil
 	}
-	bs.concealView.SetLayers(layers)
-	if bs.concealView.Empty() {
-		bs.concealView = nil
+}
+
+// setConcealView は、c（nil なら新しく作る）の並びを layers にして返す。隠した範囲が無ければ nil を返す。
+func setConcealView(c *ui.Conceals, layers []*ui.ConcealLayer) *ui.Conceals {
+	if c == nil {
+		c = &ui.Conceals{}
 	}
+	c.SetLayers(layers)
+	if c.Empty() {
+		return nil
+	}
+	return c
 }
 
 // concealQuery は、State st のバッファ bs の隠した文字の問い合わせ（command.State.Conceal）を、隠した範囲の表につなぐ口である。
 // 隠すのは client の画面のバッファの表示領域だけ（lineLayout）なので、ポップアップとプレビューの中の State では何も隠さない。
+// インサートモードの State では、インサートモードの窓で使わない一覧を除いた表（shownConceals）を引く（FR-382）。
+// モードは引くたびに見るので、1 回の Feed の中で <Esc> でインサートモードを抜けた後のキー（マクロの続き、まとめて届いたキー）は、
+// 除いていた一覧も使う。
 type concealQuery struct {
 	bs *bufferState
 	st *command.State
 }
 
+// view は、st のモードで使う隠した範囲の表を返す。無ければ nil である。
+func (q concealQuery) view() *ui.Conceals {
+	return q.bs.shownConceals(q.st.Mode() == command.ModeInsert)
+}
+
 // Active は、隠した文字が 1 つでもありうるかを返す。
 func (q concealQuery) Active() bool {
-	return q.bs.concealView != nil && onScreen(q.st)
+	return q.view() != nil && onScreen(q.st)
 }
 
 // Hidden は、n 行目（テキスト line）の byteOff の文字を隠しているかを返す。
@@ -156,5 +188,6 @@ func (q concealQuery) Hidden(n int, line string, byteOff int) bool {
 	for _, ch := range q.st.PendingChanges() {
 		q.bs.shiftAllConceals(ch)
 	}
-	return q.bs.concealView != nil && q.bs.concealView.Hidden(n, line, byteOff)
+	c := q.view()
+	return c != nil && c.Hidden(n, line, byteOff)
 }

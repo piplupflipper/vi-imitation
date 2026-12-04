@@ -62,7 +62,7 @@ func (e *Editor) frame() *ui.Frame {
 		CommandLinePopup: e.cmdlinePopup(),
 		Recording:        st.Recording(),
 		Message:          e.message,
-		Decorations:      bs.decoView,
+		Decorations:      bs.shownDecorations(bs.inInsert()),
 		Diagnostics:      bs.uiDiagnostics(),
 		Signs:            bs.uiSigns(),
 		Gutter:           bs.uiGutter(),
@@ -247,16 +247,18 @@ func (e *Editor) lineWrap() bool {
 // その表示領域の State の列だけを仮想テキストの列で数える（ポップアップとプレビューの中には描かない。FR-234）。
 //
 // 拡張機能が隠した範囲（conceal/set。FR-367）も、仮想テキストと同じく client の画面のバッファの表示領域でだけ隠す。
+// どちらも、バッファの窓がインサートモードなら、インサートモードの窓で描かない一覧を除いた表を使う（hidemode.go。FR-382）。
 //
-// req: FR-161, FR-170, FR-234, FR-367
+// req: FR-161, FR-170, FR-234, FR-367, FR-382
 func (e *Editor) lineLayout(bs *bufferState, onScreen bool) ui.LineLayout {
 	l := ui.LineLayout{
 		TabStop:    bs.tabWidth(),
 		Whitespace: onScreen && e.options.Get(option.WhitespaceShow).Bool(),
 	}
 	if onScreen {
-		l.Virtual = bs.virtView
-		l.Conceal = bs.concealView
+		insert := bs.inInsert()
+		l.Virtual = bs.shownVirtual(insert)
+		l.Conceal = bs.shownConceals(insert)
 	}
 	return l
 }

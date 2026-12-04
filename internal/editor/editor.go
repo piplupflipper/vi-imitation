@@ -619,6 +619,10 @@ type bufferState struct {
 	history     []buffer.Change
 	decorations map[string]decorationSet
 	decoView    *ui.Decorations
+	// decoInsert は、インサートモードの窓に描く範囲の色の表である（hidemode.go。FR-382）。インサートモードでは描かない一覧
+	// （decorationSet.hideInsert）を除いて作る。decoSplit は、そういう一覧があって decoInsert を使うかである（無ければ decoView を使う）。
+	decoInsert  *ui.Decorations
+	decoSplit   bool
 	diagnostics map[string][]ext.Diagnostic
 	signs       map[string][]ext.Sign
 	// gutters は、拡張機能ごとの行番号の列の色（gutter/set。位置は今の版のもの。gutter.go）である。nil の map でもよい。
@@ -627,10 +631,17 @@ type bufferState struct {
 	// （virtualtext.go）。仮想テキストが無ければ virtView は nil である。
 	virtLayers map[string]*ui.VirtualLayer
 	virtView   *ui.VirtualTexts
+	// virtHide は、インサートモードの窓では描かない（hideModes に insert を書いた）仮想テキストの一覧を送った拡張機能の ID である。
+	// virtInsert は、それを除いて並べた、インサートモードの窓の描画の表である（hidemode.go。FR-382）。virtHide が空なら使わない。
+	virtHide   map[string]bool
+	virtInsert *ui.VirtualTexts
 	// concealLayers は、拡張機能ごとの隠した範囲（conceal/set。位置は今の版のもの）で、concealView はそれを並べた描画の表である
 	// （conceal.go）。隠した範囲が無ければ concealView は nil である。
 	concealLayers map[string]*ui.ConcealLayer
 	concealView   *ui.Conceals
+	// concealHide と concealInsert は、隠した範囲の virtHide と virtInsert である。
+	concealHide   map[string]bool
+	concealInsert *ui.Conceals
 	// concealVersion は、concealLayers を編集に合わせてずらし終えたバージョン番号である（shiftAllConceals）。
 	concealVersion uint64
 
@@ -1336,7 +1347,7 @@ func (e *Editor) replaceBuffer(bs *bufferState, b *buffer.Buffer) {
 	bs.buf = b
 	bs.history = nil
 	bs.decorations = map[string]decorationSet{}
-	bs.decoView = nil
+	bs.decoView, bs.decoInsert, bs.decoSplit = nil, nil, false
 	bs.diagnostics = map[string][]ext.Diagnostic{}
 	bs.signs = map[string][]ext.Sign{}
 	bs.gutters = nil
