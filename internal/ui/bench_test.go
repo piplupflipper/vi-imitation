@@ -73,13 +73,34 @@ func BenchmarkRenderWrapHugeLine(b *testing.B) {
 	}
 }
 
+// BenchmarkRenderWrapHugeLine を、単語の切れ目で折り返して（FR-385）測る。
+func BenchmarkRenderWrapHugeLineWordBreak(b *testing.B) {
+	line := strings.Repeat("abc\tあいうえお日本語 ", 20000)
+	text := sameLines{line, 1}
+	r := &Renderer{Width: 200, Height: 60}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		r.Render(&Frame{Text: text, Cursor: pos(0, (i*997)%len(line)/4*4), Wrap: true, LineLayout: LineLayout{WordBreak: true}})
+	}
+}
+
 // 行の最後の見た目の行からの gk の 1 回（target の displayVertical）が WrapLines に問い合わせる数え方を、
 // BenchmarkRenderWrapHugeLine と同じ 1 行で測る。
 func BenchmarkWrapLinesHugeLine(b *testing.B) {
+	benchWrapLinesHugeLine(b, false)
+}
+
+// BenchmarkWrapLinesHugeLine を、単語の切れ目で折り返して（FR-385）測る。
+func BenchmarkWrapLinesHugeLineWordBreak(b *testing.B) {
+	benchWrapLinesHugeLine(b, true)
+}
+
+func benchWrapLinesHugeLine(b *testing.B, wordBreak bool) {
 	line := strings.Repeat("abc\tあいうえお日本語 ", 20000)
 	r := &Renderer{Width: 200, Height: 60}
-	r.Render(&Frame{Text: sameLines{line, 1}, Wrap: true})
-	l := r.WrapLines(LineLayout{TabStop: DefaultTabStop})
+	r.Render(&Frame{Text: sameLines{line, 1}, Wrap: true, LineLayout: LineLayout{WordBreak: wordBreak}})
+	l := r.WrapLines(LineLayout{TabStop: DefaultTabStop, WordBreak: wordBreak})
 	b.ResetTimer()
 	n := l.Column(0, line, len(line))
 	for i := range b.N {
