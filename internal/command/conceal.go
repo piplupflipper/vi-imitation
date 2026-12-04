@@ -24,7 +24,8 @@ import (
 //     （PR #526 のレビューの必須 1。行末の **bold** の後の <Esc> と a が、強調の内側に入った）
 //   - 拡張機能が範囲を後から送ったとき（ConcealChanged）は、カーソルが隠した文字の上にあれば、上と同じ規則で見える文字へ移す（FR-374）。
 //     ただし、インサートモードを抜けてから、カーソルが動くかバッファが変わるまでの間に届いた一覧では移さない（上の <Esc> の後の a のため）。
-//     コマンドラインモードの間とキーの列の途中に届いた一覧は、ノーマルモードかビジュアルモードへ戻ってから移す。ビジュアルモードでは選択の始まりも移す
+//     コマンドラインモードの間とキーの列の途中に届いた一覧は、ノーマルモードかビジュアルモードへ戻ってから移す。ビジュアルモードでは選択の始まりも移す。
+//     ビジュアルモードを抜けた後に届いた一覧では、gv で選び直すときに、抜けたときには見えていた端を移す（concealReselect）
 //   - h、l、w、W、e、E、b、B は、回数の 1 回ずつ、着地点が隠した文字なら同じ動作を繰り返す（concealMotion）。オーナーの nvim の
 //     markdown/motions.lua と同じ形で、[hoge](fuga/piyo.html) の [ と ](fuga/piyo.html) を隠した行で、w が hoge に 1 回だけ止まる
 //   - オペレーターの後の移動（dw、cw など）は、隠した文字も本文の文字として数える（オーナーの motions.lua が operator-pending を
@@ -199,6 +200,30 @@ func (s *State) concealArrive() {
 	s.concealAhead = l != nil && l.from == s.cursor && l.version == s.buf.Version()
 	s.avoidConceal(true, true)
 	s.concealAhead = ahead
+}
+
+// concealReselect は、gv が選び直す選択の始まり start と終わり end（どちらも丸めた位置）のうち、ビジュアルモードを抜けたときには
+// 見えていて（startHid、endHid が false）、今は隠した文字の上にある端を、見える文字へ移して返す。始まりは後ろへ、終わりは前へ
+// （選択の内側へ。同じ位置なら後ろへ）移し、その向きに無ければ逆の向きへ移す（visibleNear）。
+//
+// 一覧が届く前に選んで抜けた選択の端は、一覧が届いて選択の中のカーソルを移したとき（concealArrive）と同じ見える文字へ移す。
+// :9998<CR> の直後に v、<Esc> を打ち、一覧が届いてから gv、d を打つと、画面の選択の i だけが消える（#536。PR #534 の再レビューの推奨 1。
+// 移さないと、見えない [ も消えた）。抜けたときに隠していた端（va[ で選んだ隠した [）は移さず、main と同じ範囲を選び直す。
+// その端は、選んだときから隠れた文字の上にあり、届いた一覧で移す対象（届いた時機で結果が変わる端）ではないためである。
+//
+// req: FR-374
+func (s *State) concealReselect(start, end buffer.Position, startHid, endHid bool) (buffer.Position, buffer.Position) {
+	if !s.concealActive() {
+		return start, end
+	}
+	ns, ne := start, end
+	if !startHid {
+		ns = s.visibleNear(start, true)
+	}
+	if !endHid {
+		ne = s.visibleNear(end, end == start)
+	}
+	return ns, ne
 }
 
 // concealNote は、feed がキーを 1 個解釈した後に、一覧が後から届いたときの扱い（ConcealChanged）のための記録を付ける。

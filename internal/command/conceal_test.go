@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
 // linkConceal は、行の中の markdown のリンク [text](url) の [ と ](url) を隠す、試験用の Conceal である（markdown の描画の拡張機能が
@@ -569,5 +570,95 @@ func TestConcealArrivesAfterSearch(t *testing.T) {
 	feedKeys(s, "n")
 	if got := s.Cursor().Byte; got != 16 {
 		t.Errorf("N n = %d, want 16", got)
+	}
+}
+
+// 一覧が届く前に選んで抜けた選択を、届いた後に gv で選び直すと、抜けたときには見えていて今は隠した文字の上にある端を、
+// 選択の中で一覧が届いたとき（TestConcealArrivesInVisual）と同じ見える文字へ移す。続く d は画面に見える選択だけを消す
+// （#536。PR #534 の再レビューの推奨 1。:9998<CR> の直後の v、<Esc> の後の gv、d が、隠した [ も消した）。
+//
+// req: FR-374
+func TestConcealArrivesBeforeReselect(t *testing.T) {
+	tests := []struct {
+		name       string
+		keys       string // 一覧が届く前のキー
+		after      string // 一覧が届いた後のキー（d の前まで）
+		wantCursor int
+		wantAnchor int
+		want       string
+	}{
+		{"v、<Esc> の後の gv", ":2<CR>v<Esc>", "gv", 1, 1, "[oc](url) z"},
+		{"選択の始まりが後ろの端", ":2<CR>f)v0<Esc>", "gv", 1, 3, "[](url) z"},
+		{"gv の後の o", ":2<CR>v<Esc>", "gvo", 1, 1, "[oc](url) z"},
+		{"gv の後の l", ":2<CR>v<Esc>", "gvl", 2, 1, "[c](url) z"},
+		{"ビジュアルモードの中の gv（今の選択と入れ替える）", ":2<CR>v<Esc>", "$vgv", 1, 1, "[oc](url) z"},
+		{"行単位", ":2<CR>V<Esc>", "gv", 1, 1, "a"},
+	}
+	for _, tt := range tests {
+		s, arrive := setupLateConceal(t, "a\n[doc](url) z")
+		feedKeys(s, tt.keys)
+		arrive()
+		feedKeys(s, tt.after)
+		if got := s.Cursor().Byte; got != tt.wantCursor {
+			t.Errorf("%s: %s の後のカーソル = %d, want %d", tt.name, tt.after, got, tt.wantCursor)
+		}
+		if got := s.visual.anchor.Byte; got != tt.wantAnchor {
+			t.Errorf("%s: %s の後の選択の始まり = %d, want %d", tt.name, tt.after, got, tt.wantAnchor)
+		}
+		feedKeys(s, "d")
+		if got := s.buf.Line(min(1, s.buf.LineCount()-1)); got != tt.want {
+			t.Errorf("%s: %sd = %q, want %q", tt.name, tt.after, got, tt.want)
+		}
+	}
+
+	// 抜けたときにもう隠していた端（va[ で選んだ [）は移さず、選んだときと同じ範囲を選び直す（gv の d は va[ の d と同じ）。
+	var direct string
+	for i, keys := range []string{"va[d", "va[<Esc>gvd"} {
+		s := setupConceal(t, "x [doc](url) y")
+		s.SetCursor(pos(0, 3))
+		feedKeys(s, keys)
+		got := s.buf.Line(0)
+		if i == 0 {
+			direct = got
+		} else if got != direct {
+			t.Errorf("%s = %q, want %q（va[d と同じ）", keys, got, direct)
+		}
+	}
+}
+
+// マクロの再生が外部のコマンドを待って止まった間に一覧が届いたら、ノーマルモードのカーソルを見える文字へ移し、続き（ContinueReplay）の
+// x は見える文字に働く。記録のときに一覧が届いてから x を打ったのと同じ結果になる（#536 の 2 件目の確かめ）。
+// 待つ間に一覧が届かなければ、続きの x は隠れていない [ を消す（再生の間は画面を描かないので、窓の外の行の一覧は届かない。
+// docs/vim-differences.md）。
+//
+// req: FR-374
+func TestConcealArrivesDuringReplay(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		arrive bool
+		want   string
+	}{
+		{"待つ間に届く", true, "[oc](url) z"},
+		{"待つ間に届かない", false, "doc](url) z"},
+	} {
+		s, arrive := setupLateConceal(t, "a\n[doc](url) z")
+		s.registers.named[0] = Register{Text: ":2\r:.!cat\rx", keys: editcmd.MustParseKeys(":2<CR>:.!cat<CR>x"), filled: true}
+		res := feedKeys(s, "@a")
+		last := res[len(res)-1]
+		if last.Shell == nil {
+			t.Fatalf("%s: 再生が外部のコマンドを求めない", tt.name)
+		}
+		if fin := s.FinishShell(last.Shell, []byte("[doc](url) z\n"), 0, nil); fin.Err != nil {
+			t.Fatalf("%s: FinishShell: %v", tt.name, fin.Err)
+		}
+		if tt.arrive {
+			arrive()
+		}
+		if r := s.ContinueReplay(last.Remaining); r.Err != nil {
+			t.Fatalf("%s: ContinueReplay: %v", tt.name, r.Err)
+		}
+		if got := s.buf.Line(1); got != tt.want {
+			t.Errorf("%s: @a = %q, want %q", tt.name, got, tt.want)
+		}
 	}
 }
