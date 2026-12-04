@@ -64,12 +64,14 @@ type decoSeg struct{ lo, hi, base int }
 // 置き換えの列 reps を覚えておき、その行を初めて引いたときにずらす（settle）。:%s は数千の行を置き換えるが、描くのは窓の中の行だけなので、
 // 置き換えのたびに行の範囲をなめると、キーから画面までの時間が置き換えた行の数に比例して延びる。
 // reps は maxReps を超えたらその場で当てる。描かない行に、置き換えが上限なく溜まらないようにするためである。
+// reps は要素の中に持つ（:%s の 2.5 万の行で、行ごとにスライスを割り当てる時間が、置き換えの時間の半分ほどだった。#543）。
 type decoLine struct {
 	line     int
 	spans    []decoSpan
-	fromBase bool
 	baseLine int
-	reps     []lineRepl
+	fromBase bool
+	nreps    uint8 // reps のうち使っている数
+	reps     [maxReps]packedRepl
 }
 
 // maxReps は、decoLine.reps に覚えておく置き換えの数の上限である。
@@ -77,6 +79,21 @@ const maxReps = 4
 
 // lineRepl は、行の中のバイト [start, end) を n バイトのテキストで置き換えたことを表す。
 type lineRepl struct{ start, end, n int }
+
+// packedRepl は、decoLine.reps に覚えておく lineRepl である。要素を小さくするため int32 で持つ。
+type packedRepl struct{ start, end, n int32 }
+
+// pack は、r を packedRepl にする。int32 に収まらない（2 GiB を超える行の）置き換えは false を返す（覚えずにその場で当てる）。
+func (r lineRepl) pack() (packedRepl, bool) {
+	if max(r.start, r.end, r.n) > math.MaxInt32 {
+		return packedRepl{}, false
+	}
+	return packedRepl{start: int32(r.start), end: int32(r.end), n: int32(r.n)}, true //nolint:gosec // 上で範囲を確かめた
+}
+
+func (p packedRepl) unpack() lineRepl {
+	return lineRepl{start: int(p.start), end: int(p.end), n: int(p.n)}
+}
 
 // pos は、置き換えの前の行のバイト x（contStart と math.MaxInt を除く）を、置き換えの後の位置へずらす（このファイルの doc）。
 func (r lineRepl) pos(x int) int {
@@ -92,32 +109,53 @@ func (r lineRepl) pos(x int) int {
 // settle は、over[i] の覚えておいた置き換えを当てて、spans を今の範囲にする。
 func (l *DecoLayer) settle(i int) {
 	dl := &l.over[i]
-	if !dl.fromBase && len(dl.reps) == 0 {
+	if !dl.fromBase && dl.nreps == 0 {
 		return
 	}
 	spans := dl.spans
 	if dl.fromBase {
 		spans = l.base.appendLineRows(nil, dl.baseLine, false)
 	}
-	// spans はこの行だけのもの（表から写したか、この行のために作ったもの）なので、その場で書き換える。
-	// 置き換えのずらし方は位置の順を保つので、開始の順は崩れない。
-	for _, r := range dl.reps {
-		w := 0
-		for _, sp := range spans {
-			if sp.start != contStart {
-				sp.start = r.pos(sp.start)
-			}
-			if sp.end != math.MaxInt {
-				sp.end = r.pos(sp.end)
-			}
-			if sp.end > max(sp.start, 0) {
-				spans[w] = sp
-				w++
-			}
-		}
-		spans = spans[:w]
+	for _, p := range dl.reps[:dl.nreps] {
+		spans = replSpans(spans, p.unpack())
 	}
-	dl.spans, dl.fromBase, dl.reps = spans, false, nil
+	dl.spans, dl.fromBase, dl.nreps = spans, false, 0
+}
+
+// replSpans は、1 行の範囲 spans を、置き換え r でずらして返す。空になった範囲は捨てる。
+// spans はこの行だけのもの（表から写したか、この行のために作ったもの）なので、その場で書き換える。
+// 置き換えのずらし方は位置の順を保つので、開始の順は崩れない。
+func replSpans(spans []decoSpan, r lineRepl) []decoSpan {
+	w := 0
+	for _, sp := range spans {
+		if sp.start != contStart {
+			sp.start = r.pos(sp.start)
+		}
+		if sp.end != math.MaxInt {
+			sp.end = r.pos(sp.end)
+		}
+		if sp.end > max(sp.start, 0) {
+			spans[w] = sp
+			w++
+		}
+	}
+	return spans[:w]
+}
+
+// addRepl は、over[i] に置き換え r を覚えさせる。覚えている数が maxReps に達していれば、先に当てる。
+// int32 に収まらない置き換えは、覚えずにその場で当てる。
+func (l *DecoLayer) addRepl(i int, r lineRepl) {
+	dl := &l.over[i]
+	p, ok := r.pack()
+	if !ok || dl.nreps == maxReps {
+		l.settle(i)
+	}
+	if !ok {
+		dl.spans = replSpans(dl.spans, r)
+		return
+	}
+	dl.reps[dl.nreps] = p
+	dl.nreps++
 }
 
 // applyReplace は、n 行目のバイト [start, end) を k バイトのテキストで置き換えた編集（decoShift.repl）を、その行に覚えさせる（settle）。
@@ -129,10 +167,7 @@ func (l *DecoLayer) applyReplace(n, start, end, k int) bool {
 	i, ok := l.findOverNear(n)
 	l.nearOver = i + 1
 	if ok {
-		l.over[i].reps = append(l.over[i].reps, r)
-		if len(l.over[i].reps) > maxReps {
-			l.settle(i)
-		}
+		l.addRepl(i, r)
 		return true
 	}
 	j := l.findSegNear(n)
@@ -157,7 +192,8 @@ func (l *DecoLayer) applyReplace(n, start, end, k int) bool {
 	if len(l.over) == cap(l.over) {
 		l.over = slices.Grow(l.over, l.rest)
 	}
-	l.over = slices.Insert(l.over, i, decoLine{line: n, fromBase: true, baseLine: sg.base + n - sg.lo, reps: []lineRepl{r}})
+	l.over = slices.Insert(l.over, i, decoLine{line: n, fromBase: true, baseLine: sg.base + n - sg.lo})
+	l.addRepl(i, r)
 	return true
 }
 

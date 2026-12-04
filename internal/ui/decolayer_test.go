@@ -104,6 +104,13 @@ func TestDecoLayerApplyEdit(t *testing.T) {
 			want: [][]string{{"0-1 a", "1-2 b", "2-3 c"}},
 		},
 		{
+			// 位置が int32 に収まらない置き換えは、覚えずにその場で当てる（decoLine.reps は int32 で持つ）。
+			name: "長い行の置き換え", lines: 1,
+			hs:   []Highlight{{Range: rng(0, 1, 0, 3), Style: "a"}, {Range: rng(0, 1<<32+5, 0, 1<<32+8), Style: "b"}},
+			eds:  []buffer.Edit{edit(0, 0, 0, 2, "xyz"), edit(0, 1<<32, 0, 1<<32+1, "uv")},
+			want: [][]string{{"1-4 a", fmt.Sprintf("%d-%d b", 1<<32+7, 1<<32+10)}},
+		},
+		{
 			// J。次の行の行頭の空白を空白 1 つにして行をつなぐ。
 			name: "行をつなぐ", lines: 2,
 			hs:   []Highlight{{Range: rng(0, 0, 0, 3), Style: "a"}, {Range: rng(1, 2, 1, 5), Style: "b"}},
@@ -616,8 +623,8 @@ func TestDecoLayerRepsBounded(t *testing.T) {
 		t.Fatalf("over = %d 行, want %d", len(l.over), lines)
 	}
 	for _, dl := range l.over {
-		if len(dl.reps) > maxReps {
-			t.Fatalf("line %d に置き換えが %d 個溜まった", dl.line, len(dl.reps))
+		if dl.nreps > maxReps {
+			t.Fatalf("line %d に置き換えが %d 個溜まった", dl.line, dl.nreps)
 		}
 	}
 	// 600 回の置き換えの後の範囲は、1 回ずつ置き換えの規則で当てたものと同じである（行末で終わる最後の範囲は、行の全体の置き換えで
