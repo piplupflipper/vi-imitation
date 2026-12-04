@@ -666,6 +666,33 @@ func TestConcealReselectAllHidden(t *testing.T) {
 	}
 }
 
+// gv が移す端は選択の内側へだけ移し、行をまたぐ選択では、次の行と前の行の文字と、選択の中の改行の位置も選択の中として探す。
+// 行末まで隠れた連なりから始まって改行をまたぐ選択で、始まりを選択の外の前の見える文字へ移さない
+// （PR #553 の再レビューの必須 1。[doc](url) の f]v$ の後の gvd が、選択の外の c も消した）。
+//
+// req: FR-374
+func TestConcealReselectAcrossLines(t *testing.T) {
+	const text = "本文**bold**\n[doc](url)\na [l](u) b [m](v) c"
+	tests := []struct {
+		name string
+		keys string // 一覧が届く前のキー（描画を切った間に選ぶのと同じ）
+		want string // gvd の後のバッファ
+	}{
+		{"f]v$（](url) と改行。改行だけを消す）", "jf]v$<Esc>", "本文**bold**\n[doc](url)a [l](u) b [m](v) c"},
+		{"f]vj（](url)、改行、次の行の頭。改行から見える l までを消す）", "jf]vj<Esc>", "本文**bold**\n[doc](url)](u) b [m](v) c"},
+		{"$hvj（閉じの **、改行、次の行の頭。改行から見える c までを消す）", "$hvj<Esc>", "本文**bold**](url)\na [l](u) b [m](v) c"},
+	}
+	for _, tt := range tests {
+		s, arrive := setupLateConceal(t, text)
+		feedKeys(s, tt.keys)
+		arrive()
+		feedKeys(s, "gvd")
+		if got := s.buf.Text(); got != tt.want {
+			t.Errorf("%s: gvd = %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
 // マクロの再生が外部のコマンドを待って止まった間に一覧が届いたら、ノーマルモードのカーソルを見える文字へ移し、続き（ContinueReplay）の
 // x は見える文字に働く。記録のときに一覧が届いてから x を打ったのと同じ結果になる（#536 の 2 件目の確かめ）。
 // 待つ間に一覧が届かなければ、続きの x は隠れていない [ を消す（再生の間は画面を描かないので、窓の外の行の一覧は届かない。
