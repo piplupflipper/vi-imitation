@@ -46,7 +46,7 @@ func randomEdit(rng *rand.Rand, d *document) ext.Edit {
 func TestIncrementalMatchesFull(t *testing.T) {
 	rng := rand.New(rand.NewPCG(522, 1)) //nolint:gosec // 再現できる無作為な編集の列を作るためで、暗号の用途ではない
 	d := newTestDocument(t, sample)
-	r := newTestRenderer(t, defaultConfig())
+	r := newTestRenderer(t, defaultConfig(true))
 	for i := range 300 {
 		// 1 回の buffer/change に 1 つから 3 つの編集が入ることがある。解析の goroutine が前の解析をしている間や、古い本体のインサートモードの間のように、解析し直す前に何回か編集が溜まることもある。
 		for range 1 + rng.IntN(3) {
@@ -109,7 +109,7 @@ func BenchmarkEditAndRender(b *testing.B) {
 
 func benchmarkEditAndRender(b *testing.B, text string, line int) {
 	d := newTestDocument(b, text)
-	r := newTestRenderer(b, defaultConfig())
+	r := newTestRenderer(b, defaultConfig(true))
 	v := wideView(100)
 	v.from, v.to = max(line-100, 0), line+200
 	r.render(d, v)
@@ -236,7 +236,7 @@ func TestInlineCache(t *testing.T) {
 		b.WriteString("** と `code`\n\n")
 	}
 	d := newTestDocument(t, strings.TrimSuffix(b.String(), "\n"))
-	r := newTestRenderer(t, defaultConfig())
+	r := newTestRenderer(t, defaultConfig(true))
 	r.render(d, wideView(80))
 	if r.inl.parsed != 100 {
 		t.Fatalf("初めの描画で解析した数 = %d, want 100", r.inl.parsed)

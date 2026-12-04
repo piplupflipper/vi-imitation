@@ -150,4 +150,7 @@ package ext
 // VirtualTextSetParams.HideModes、ConcealSetParams.HideModes。hidemode.go）を足した（#528。FR-382）。
 // 古い本体は hideModes を読まずに捨て、どのモードでも描く（インサートモードの窓でも隠し、色を付ける）。
 // 使う拡張機能は、要る版を VersionLess で apiVersion と比べ、古い本体では、そのモードの間は空の一覧を送って消す形に代える。
-const APIVersion = "0.32.0"
+// 0.33.0 で、本体の色の名前に、Markdown の要素の色の名前（markdown.heading1 など、"markdown." で始まる 22 個。Decoration.Style）を足した
+// （#548。FR-384）。メッセージの形は変えていないが、版を上げた。古い本体はこの名前を知らず、その範囲と仮想テキストに色を付けないので、
+// 使う拡張機能は、要る版を VersionLess で apiVersion と比べ、古い本体では直の色（Attr）で付ける形に代える。
+const APIVersion = "0.33.0"

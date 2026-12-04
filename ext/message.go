@@ -407,6 +407,8 @@ type Decoration struct {
 	// tag、attribute（マークアップのタグの名前と属性の名前。#457 で足した。足す前の本体は知らないので色を付けない）の 12 個で、
 	// 前に "syntax." を付けない。構文の色の他に、本体の色の名前（docs/usage.md の「見た目の設定」の表。診断の diagnostic.error、
 	// 画面の部品の statusline など）のどれを使ってもよい。本体が知らない名前の範囲には色を付けない。
+	// Markdown の要素の色の名前（markdown.heading1〜markdown.heading6、markdown.code、markdown.link など。docs/usage.md の同じ表）は、
+	// 0.33.0 で足した（#548）。足す前の本体は知らないので色を付けない。
 	Style string `json:"style"`
 	// Attr は、名前の色の上に重ねて直に付ける色と飾りである（FR-230。TextAttr）。nil なら付けない。
 	// 名前を空にして Attr だけを付けてもよい。0.18.0 までの本体は、Attr を付けた範囲のある通知の全体を誤りとして捨てる（decoration.go）。

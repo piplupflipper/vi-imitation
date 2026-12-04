@@ -46,6 +46,11 @@ const concealAPIVersion = "0.31.0"
 // これより古い本体では、どれかの窓がインサートモードの間は空の一覧を送って消す。
 const hideAPIVersion = "0.32.0"
 
+// styleAPIVersion は、本体の色の名前に Markdown の要素の色の名前（markdown.heading1 など）がある本体の拡張機能 API の版である（#548）。
+// これ以降の本体には、色を本体の色の名前で付け、本体の配色と設定の colors に従わせる。これより古い本体は名前を知らず色を付けないので、
+// 同梱の配色 iceberg と同じ直の色（legacyColors）で付ける（FR-384）。
+const styleAPIVersion = "0.33.0"
+
 // insertOnly は、インサートモードの窓では描かない一覧の hideModes である。
 var insertOnly = []ext.Mode{ext.ModeInsert}
 
@@ -188,7 +193,7 @@ func newExtension() *extension {
 	x := &extension{
 		srv:     server.New(),
 		log:     log.New(os.Stderr, "vi-imitation-ext-markdown: ", log.LstdFlags),
-		cfg:     defaultConfig(),
+		cfg:     defaultConfig(true),
 		enabled: true,
 		buffers: map[ext.BufferID]view{},
 		windows: map[ext.WindowID]windowState{},
@@ -213,7 +218,7 @@ func newExtension() *extension {
 	x.getOptions = x.srv.GetOptions
 	x.rend = &renderer{cfg: x.cfg}
 	x.srv.OnInitialize(func(_ context.Context, e *server.InitializeEvent) error {
-		x.cfg, x.problems = parseSettings(e.Settings)
+		x.cfg, x.problems = parseSettings(e.Settings, !ext.VersionLess(e.APIVersion, styleAPIVersion))
 		x.rend.cfg = x.cfg
 		x.enabled = x.cfg.enabled
 		x.supported = !ext.VersionLess(e.APIVersion, minAPIVersion)

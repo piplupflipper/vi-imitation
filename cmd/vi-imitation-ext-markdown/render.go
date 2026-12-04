@@ -99,7 +99,7 @@ type textIcon struct {
 // fill は、行末から右を塗る 1 行である。
 type fill struct {
 	row int
-	a   *ext.TextAttr
+	p   paint
 }
 
 // tabStop は、描く文書のタブ文字の幅を返す。
@@ -183,48 +183,57 @@ func (r *renderer) visit(n *sitter.Node, lists int) {
 	}
 }
 
-// deco は、[start, end) に色の名前 c の色を付ける範囲を足す。色が無ければ足さない。
+// deco は、[start, end) に色の種類 c の色を付ける範囲を足す。色が無ければ足さない。
 func (r *renderer) deco(start, end sitter.Point, c colorName) {
-	a := r.cfg.colors[c]
-	if a == nil || (start.Row == end.Row && start.Column >= end.Column) {
+	p := r.cfg.colors[c]
+	if p.none() || (start.Row == end.Row && start.Column >= end.Column) {
 		return
 	}
 	r.out.decs = append(r.out.decs, ext.Decoration{
 		Range: ext.Range{Start: fromPoint(start), End: fromPoint(end)},
-		Attr:  a,
+		Style: p.style,
+		Attr:  p.attr,
 	})
 }
 
 // overlay は、row 行目の col バイト目の文字から text を重ねる仮想テキストを足す。描く範囲の外の行には足さない。
-func (r *renderer) overlay(row, col int, text string, a *ext.TextAttr) {
-	r.virtual(row, col, ext.VirtualTextOverlay, text, a)
+func (r *renderer) overlay(row, col int, text string, p paint) {
+	r.virtual(row, col, ext.VirtualTextOverlay, text, p)
 }
 
 // virtual は、row 行目の col バイト目に、置き方 placement の仮想テキスト text を足す。描く範囲の外の行には足さない。
-func (r *renderer) virtual(row, col int, placement ext.VirtualTextPlacement, text string, a *ext.TextAttr) {
+func (r *renderer) virtual(row, col int, placement ext.VirtualTextPlacement, text string, p paint) {
 	if !r.inRange(row) || text == "" {
 		return
 	}
 	r.out.virts = append(r.out.virts, ext.VirtualText{
 		Position:  ext.Position{Line: row, Byte: col},
 		Placement: placement,
-		Chunks:    []ext.VirtualTextChunk{{Text: text, Attr: a}},
+		Chunks:    []ext.VirtualTextChunk{p.chunk(text)},
 	})
 }
 
-// fillLine は、row 行目の行末から窓の右の端までを、色 a の空白で塗る（render-markdown.nvim の見出しとコードブロックの背景の width が
+// fillLine は、row 行目の行末から窓の右の端までを、色の種類 p の空白で塗る（render-markdown.nvim の見出しとコードブロックの背景の width が
 // full であるのと同じ）。本体の範囲の色（decoration/set）は行末より右を塗らないので、行末に重ねる空白の仮想テキストで塗る。
+// 本体の色の名前で付けるときは、名前の色の全体（背景のほか、下線などの飾りも）で塗る。直の色で付けるとき（古い本体）は、背景の色だけで塗り、
+// 背景の色が無ければ塗らない（#548 より前と同じ）。
 //
 // 空白の数は、窓の右の端（v.fill）から行の表示幅を引いたものである。行の表示幅は、タブ文字を 1 列と数えて小さめに見積もる。
 // 多すぎた分は、本体が窓の右の端で切る（overlay の仮想テキストは見た目の行の右の端で切られる）。
 // 行が窓の幅より長い（折り返している）ときは、窓の幅の分だけ置く。
 // 行の表示幅は、隠す範囲を除き、inline の仮想テキスト（リンクのアイコン）を足した、隠した後の見た目で数える（FR-380）。
 // 見出しの本文の隠す範囲とアイコンは、見出しを描いた後に訪ねるインラインのノードで決まるので、描画の終わりに置く（flushFills）。
-func (r *renderer) fillLine(row int, a *ext.TextAttr) {
-	if a == nil || a.Bg == "" || !r.inRange(row) {
+func (r *renderer) fillLine(row int, p paint) {
+	if p.none() || !r.inRange(row) {
 		return
 	}
-	r.fills = append(r.fills, fill{row: row, a: &ext.TextAttr{Bg: a.Bg}})
+	if p.attr != nil {
+		if p.attr.Bg == "" {
+			return
+		}
+		p.attr = &ext.TextAttr{Bg: p.attr.Bg}
+	}
+	r.fills = append(r.fills, fill{row: row, p: p})
 }
 
 // flushFills は、fillLine で覚えた行の行末から右を塗る空白を置く。
@@ -254,7 +263,7 @@ func (r *renderer) flushFills() {
 		if n <= 0 {
 			n = r.v.fill
 		}
-		r.overlay(f.row, len(line), strings.Repeat(" ", n), f.a)
+		r.overlay(f.row, len(line), strings.Repeat(" ", n), f.p)
 	}
 }
 
@@ -291,7 +300,7 @@ func (r *renderer) heading(n *sitter.Node) {
 		return
 	}
 	c := colorHeading1 + colorName(level-1)
-	a := r.cfg.colors[c]
+	p := r.cfg.colors[c]
 	row := int(marker.StartPosition().Row)
 	col := int(marker.StartPosition().Column)
 	r.deco(marker.StartPosition(), sitter.Point{Row: uint(row), Column: uint(r.d.lineLen(row))}, c)
@@ -306,9 +315,9 @@ func (r *renderer) heading(n *sitter.Node) {
 		}
 	}
 	if w := ui.StringWidth(icon, ui.DefaultTabStop); w <= width {
-		r.overlay(row, col, strings.Repeat(" ", width-w)+icon, a)
+		r.overlay(row, col, strings.Repeat(" ", width-w)+icon, p)
 	}
-	r.fillLine(row, a)
+	r.fillLine(row, p)
 }
 
 // headingLevel は、見出しの記号のノードの種類（atx_h1_marker など）からレベルを返す。見出しの記号でなければ 0 である。
@@ -400,22 +409,30 @@ func codeRows(n *sitter.Node, src []byte) (first, last int) {
 	return first, last
 }
 
-// codeBody は、コードブロックの行 first から last までに、col バイト目から行末までのコードの色を付け、行末から右を背景の色で塗る。
-// 見比べの窓に出ているときは、背景を塗らずに文字の色だけを付ける。
+// codeBody は、コードブロックの行 first から last までに、col バイト目から行末までのコードの背景（code）と文字（code.text）の色を付け、
+// 行末から右を背景の色で塗る。見比べの窓に出ているときは、背景を付けず、塗らずに、文字の色だけを付ける。
+// 背景と文字の色を別の範囲にするのは、見比べの窓で背景だけを外すためである（本体の色の名前の色から背景だけを除いて付けることはできない）。
+// 2 つの範囲は同じ重ねる順なので、一覧の後の文字の色が背景の上に重なり、1 つの範囲に両方を付けたのと同じに見える。
 func (r *renderer) codeBody(first, last, col int) {
-	a := r.cfg.colors[colorCode]
-	if a != nil && r.v.diff {
-		a = attrPtr(ext.TextAttr{Fg: a.Fg})
+	bg, fg := r.cfg.colors[colorCode], r.cfg.colors[colorCodeText]
+	if r.v.diff {
+		bg = paint{}
 	}
 	for row := max(first, r.v.from); row <= last && row < r.v.to; row++ {
 		s := min(col, r.d.lineLen(row))
-		if a != nil && s < r.d.lineLen(row) {
-			r.out.decs = append(r.out.decs, ext.Decoration{
-				Range: ext.Range{Start: ext.Position{Line: row, Byte: s}, End: ext.Position{Line: row, Byte: r.d.lineLen(row)}},
-				Attr:  a,
-			})
+		if s < r.d.lineLen(row) {
+			for _, p := range []paint{bg, fg} {
+				if p.none() {
+					continue
+				}
+				r.out.decs = append(r.out.decs, ext.Decoration{
+					Range: ext.Range{Start: ext.Position{Line: row, Byte: s}, End: ext.Position{Line: row, Byte: r.d.lineLen(row)}},
+					Style: p.style,
+					Attr:  p.attr,
+				})
+			}
 		}
-		r.fillLine(row, a)
+		r.fillLine(row, bg)
 	}
 }
 
@@ -454,9 +471,6 @@ func (r *renderer) fencedCode(n *sitter.Node) {
 			}
 		}
 		la := r.cfg.colors[colorCodeLanguage]
-		if la == nil {
-			la = bg
-		}
 		w := ui.StringWidth(info, ui.DefaultTabStop)
 		if w > rest {
 			info, w = "", 0
@@ -567,11 +581,19 @@ func (r *renderer) inline(n *sitter.Node) {
 		r.hideText(segs, m.start, m.end)
 	}
 	if len(r.icons) > 0 {
-		a := r.iconAttr(n)
+		base, over := r.iconPaints(n)
 		for _, ic := range r.icons {
 			if off, ok := docOffset(segs, ic.at); ok {
 				p := r.point(off)
-				r.virtual(int(p.Row), int(p.Column), ext.VirtualTextInline, ic.text, a)
+				row, col := int(p.Row), int(p.Column)
+				if !over.none() && r.inRange(row) {
+					// 同じ位置の inline より先に置いた overlay は、inline の文字の上に重なる（ext.VirtualTextSetParams の doc）。
+					r.out.virts = append(r.out.virts, ext.VirtualText{
+						Position: ext.Position{Line: row, Byte: col}, Placement: ext.VirtualTextOverlay,
+						Chunks: []ext.VirtualTextChunk{over.chunk(ic.text)}, HLMode: ext.VirtualTextCombine,
+					})
+				}
+				r.virtual(row, col, ext.VirtualTextInline, ic.text, base)
 			}
 		}
 	}
@@ -718,28 +740,37 @@ func (r *renderer) inlineMarks(text []byte, spans []inlineSpan, hides []byteRang
 	return hides, icons
 }
 
-// iconAttr は、インラインのノード n の中のリンクのアイコンの色を返す。リンクの色（link）で、見出しの中なら見出しの背景を重ねる
+// iconPaints は、インラインのノード n の中のリンクのアイコンの色を返す。リンクの色（link）で、見出しの中なら見出しの背景を重ねる
 // （render-markdown.nvim はアイコンを hl_mode の combine で置くので、見出しの背景の上に描かれる）。
-func (r *renderer) iconAttr(n *sitter.Node) *ext.TextAttr {
-	a := r.cfg.colors[colorLink]
+// base は inline のアイコンの色で、over が空でなければ、同じアイコンを over の色の combine の overlay で上に重ねる。
+//
+//   - 古い本体（直の色）: リンクの色の背景を見出しの背景にした 1 つの直の色を base にする（#548 より前と同じ）
+//   - 本体の色の名前: 1 つの文字列に 2 つの名前は付けられず、inline の仮想テキストの combine は下のセルが無いので replace と同じである
+//     （ext.VirtualTextCombine の doc）。見出しの中では、base を見出しの色にし、その上に、リンクの色の combine の overlay を重ねる。
+//     リンクの色に背景が無ければ、文字の色と下線はリンクの色、背景は見出しの色になり、直の色のときと同じに見える
+func (r *renderer) iconPaints(n *sitter.Node) (base, over paint) {
+	link := r.cfg.colors[colorLink]
 	p := n.Parent()
 	if !r.cfg.heading || p == nil || p.Kind() != "atx_heading" || p.ChildCount() == 0 {
-		return a
+		return link, paint{}
 	}
 	level := headingLevel(p.Child(0).Kind())
 	if level == 0 {
-		return a
+		return link, paint{}
 	}
 	h := r.cfg.colors[colorHeading1+colorName(level-1)]
-	if h == nil || h.Bg == "" {
-		return a
+	if r.cfg.named {
+		return h, link
+	}
+	if h.attr == nil || h.attr.Bg == "" {
+		return link, paint{}
 	}
 	var merged ext.TextAttr
-	if a != nil {
-		merged = *a
+	if link.attr != nil {
+		merged = *link.attr
 	}
-	merged.Bg = h.Bg
-	return &merged
+	merged.Bg = h.attr.Bg
+	return paint{attr: &merged}, paint{}
 }
 
 // appendCodeSpaces は、コードの範囲 s の開きと閉じの区切りの ` の数が同じで、中身が空白で始まって空白で終わり、空白だけでないとき、

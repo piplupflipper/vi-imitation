@@ -107,8 +107,8 @@ func (r *renderer) table(n *sitter.Node) {
 				left = pad / 2
 			case alignNone, alignLeft:
 			}
-			r.virtual(tr.row, start, ext.VirtualTextInline, strings.Repeat(" ", left), nil)
-			r.virtual(tr.row, end, ext.VirtualTextInline, strings.Repeat(" ", pad-left), nil)
+			r.virtual(tr.row, start, ext.VirtualTextInline, strings.Repeat(" ", left), paint{})
+			r.virtual(tr.row, end, ext.VirtualTextInline, strings.Repeat(" ", pad-left), paint{})
 		}
 		for i, p := range tr.pipes {
 			ch := tableVertical

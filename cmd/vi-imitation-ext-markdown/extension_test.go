@@ -511,7 +511,7 @@ func TestToggle(t *testing.T) {
 //
 // req: FR-365
 func TestSettingsProblems(t *testing.T) {
-	h := connect(t, `{"bullet": {"icons": ["●●"]}, "colors": {"nope": {}, "quote": {"fg": "red"}, "dash": {"fg": "#ff0000"}}}`)
+	h := connect(t, `{"bullet": {"icons": ["●●"]}, "dash": {"icon": "━━"}, "quote": {"icon": "┃"}, "colors": {"dash": {"fg": "#ff0000"}}}`)
 	h.open(1, "markdown", "- a")
 	h.open(2, "markdown", "- b")
 	h.mu.Lock()
@@ -520,8 +520,8 @@ func TestSettingsProblems(t *testing.T) {
 	if len(msgs) != 1 || !strings.Contains(msgs[0].Text, "bullet.icons") || !strings.Contains(msgs[0].Text, "ほか 2 件") {
 		t.Errorf("知らせ = %+v", msgs)
 	}
-	if h.x.cfg.colors[colorDash].Fg != "#ff0000" {
-		t.Errorf("誤りの無い色を使わない: %+v", h.x.cfg.colors[colorDash])
+	if h.x.cfg.quoteIcon != "┃" {
+		t.Errorf("誤りの無い項目を使わない: %q", h.x.cfg.quoteIcon)
 	}
 }
 
@@ -652,7 +652,7 @@ func TestConfigExample(t *testing.T) {
 	if !ok {
 		t.Fatal("設定の例に extensions.settings.markdown が無い")
 	}
-	if _, problems := parseSettings(raw); len(problems) > 0 {
+	if _, problems := parseSettings(raw, true); len(problems) > 0 {
 		t.Errorf("設定の例の誤り: %v", problems)
 	}
 }

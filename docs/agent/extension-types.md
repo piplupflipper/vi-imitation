@@ -826,6 +826,8 @@ styles の 1 つの項目は、色の種類の名前だけなら文字列で、�
   tag、attribute（マークアップのタグの名前と属性の名前。足す前の本体は知らないので色を付けない）の 12 個で、
   前に "syntax." を付けない。構文の色の他に、本体の色の名前（`vi-imitation --docs usage 見た目の設定`の表。診断の diagnostic.error、
   画面の部品の statusline など）のどれを使ってもよい。本体が知らない名前の範囲には色を付けない。
+  Markdown の要素の色の名前（markdown.heading1〜markdown.heading6、markdown.code、markdown.link など。docs/usage.md の同じ表）は、
+  0.33.0 で足した。足す前の本体は知らないので色を付けない。
 - `attr`（`*TextAttr`、省ける）: 名前の色の上に重ねて直に付ける色と飾りである（TextAttr）。nil なら付けない。
   名前を空にして Attr だけを付けてもよい。0.18.0 までの本体は、Attr を付けた範囲のある通知の全体を誤りとして捨てる。
   受け取った一覧では、styles の表の同じ項目を指す範囲が同じ値を共有するので、読むだけにする。

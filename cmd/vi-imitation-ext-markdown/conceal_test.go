@@ -64,7 +64,7 @@ func concealRenderer(t testing.TB, cfg *config) *renderer {
 // req: FR-378, FR-379, FR-380
 func TestRenderConceal(t *testing.T) {
 	d := newTestDocument(t, concealSample)
-	r := concealRenderer(t, defaultConfig())
+	r := concealRenderer(t, defaultConfig(true))
 	got := screen(t, d, r.render(d, wideView(200)), 200)
 	want := []string{
 		"󰲡 見出し 強調 と 󰖟 リンク",
@@ -114,7 +114,7 @@ func TestRenderConceal(t *testing.T) {
 // req: FR-378
 func TestRenderConcealRanges(t *testing.T) {
 	d := newTestDocument(t, concealSample)
-	r := concealRenderer(t, defaultConfig())
+	r := concealRenderer(t, defaultConfig(true))
 	out := r.render(d, wideView(200))
 	p := ext.ConcealSetParams{Conceals: out.conceals}
 	if err := p.Validate(); err != nil {
@@ -160,24 +160,46 @@ func TestRenderConcealRanges(t *testing.T) {
 func TestRenderConcealFill(t *testing.T) {
 	text := "# **a** [b](http://x)"
 	d := newTestDocument(t, text)
-	r := concealRenderer(t, defaultConfig())
-	out := r.render(d, wideView(40))
-	// 隠した後の見た目は "󰲡 a 󰖟 b" の 7 列である（# と空白の 2 列、a、空白、アイコンの 2 列、b）。
-	var fill string
-	for _, v := range out.virts {
-		if v.Placement == ext.VirtualTextOverlay && v.Position.Byte == len(text) {
-			fill = v.Chunks[0].Text
-		}
-	}
-	if len(fill) != 40-7 {
-		t.Errorf("行末から右を塗る空白 = %d 個, want %d", len(fill), 40-7)
-	}
-	// アイコンは見出しの背景の上に描く。
-	for _, v := range out.virts {
-		if v.Placement == ext.VirtualTextInline {
-			if a := v.Chunks[0].Attr; a == nil || a.Bg != defaultColors[colorHeading1].Bg || a.Fg != defaultColors[colorLink].Fg {
-				t.Errorf("見出しの中のアイコンの色 = %+v", a)
+	for _, named := range []bool{false, true} {
+		r := concealRenderer(t, defaultConfig(named))
+		out := r.render(d, wideView(40))
+		// 隠した後の見た目は "󰲡 a 󰖟 b" の 7 列である（# と空白の 2 列、a、空白、アイコンの 2 列、b）。
+		var fill string
+		for _, v := range out.virts {
+			if v.Placement == ext.VirtualTextOverlay && v.Position.Byte == len(text) {
+				fill = v.Chunks[0].Text
 			}
+		}
+		if len(fill) != 40-7 {
+			t.Errorf("named %v: 行末から右を塗る空白 = %d 個, want %d", named, len(fill), 40-7)
+		}
+		// アイコンは見出しの背景の上に描く。
+		var inline, over []ext.VirtualText
+		for i, v := range out.virts {
+			switch {
+			case v.Placement == ext.VirtualTextInline:
+				inline = append(inline, v)
+			case v.Placement == ext.VirtualTextOverlay && v.HLMode == ext.VirtualTextCombine:
+				over = append(over, v)
+				if i+1 >= len(out.virts) || out.virts[i+1].Placement != ext.VirtualTextInline || out.virts[i+1].Position != v.Position {
+					t.Errorf("named %v: 重ねる overlay の次が同じ位置の inline でない: %+v", named, out.virts)
+				}
+			}
+		}
+		if len(inline) != 1 {
+			t.Fatalf("named %v: inline の仮想テキスト = %+v", named, inline)
+		}
+		c := inline[0].Chunks[0]
+		if !named {
+			if a := c.Attr; a == nil || a.Bg != legacyColors[colorHeading1].Bg || a.Fg != legacyColors[colorLink].Fg || !a.Underline || c.Style != "" || len(over) != 0 {
+				t.Errorf("見出しの中のアイコンの色 = %+v（overlay %+v）", c, over)
+			}
+			continue
+		}
+		// 本体の色の名前では、見出しの色の inline の上に、リンクの色の combine の overlay を同じ文字列で重ねる。
+		if c.Style != ui.StyleMarkdownHeading1 || c.Attr != nil || len(over) != 1 ||
+			over[0].Chunks[0].Style != ui.StyleMarkdownLink || over[0].Chunks[0].Text != c.Text || over[0].Chunks[0].Attr != nil {
+			t.Errorf("見出しの中のアイコン = %+v（overlay %+v）", c, over)
 		}
 	}
 }
@@ -188,7 +210,7 @@ func TestRenderConcealFill(t *testing.T) {
 func TestRenderConcealTable(t *testing.T) {
 	text := "| **名前** | `値` |\n|---|:-:|\n| [長い全角のリンク](https://example.com/x) | ~~1~~ |\n| あ | **22** |"
 	d := newTestDocument(t, text)
-	r := concealRenderer(t, defaultConfig())
+	r := concealRenderer(t, defaultConfig(true))
 	// 1 列目の幅は、" 󰖟 長い全角のリンク " の 20 列（空白、アイコンの 2 列、全角の 8 文字、空白）である。
 	// 2 列目は中央寄せで、幅は " 値 " と " 22 " の 4 列である。
 	want := []string{
@@ -235,7 +257,7 @@ func TestRenderConcealSettings(t *testing.T) {
 		{`{"link": {"enabled": false}}`, true, "a b [c](http://d) *"},
 		{`{"emphasis": {"enabled": false}, "code": {"enabled": false}}`, true, "**a** `b` 󰖟 c \\*"},
 	} {
-		cfg, problems := parseSettings([]byte(tt.settings))
+		cfg, problems := parseSettings([]byte(tt.settings), true)
 		if len(problems) > 0 {
 			t.Fatalf("%s: %v", tt.settings, problems)
 		}
@@ -246,7 +268,7 @@ func TestRenderConcealSettings(t *testing.T) {
 			t.Errorf("設定 %s（concealing %v）: %q, want %q", tt.settings, tt.concealing, got, tt.want)
 		}
 	}
-	if _, problems := parseSettings([]byte(`{"table": {"conceal": true}}`)); len(problems) == 0 {
+	if _, problems := parseSettings([]byte(`{"table": {"conceal": true}}`), true); len(problems) == 0 {
 		t.Error("table.conceal を誤りにしない")
 	}
 }
@@ -280,7 +302,7 @@ func TestLinkIcon(t *testing.T) {
 
 // TestCodeSpans は、長い段落を切る行を選ぶためのコードの範囲の見つけ方が、インライン用の文法のコードの範囲と同じになることを確かめる。
 func TestCodeSpans(t *testing.T) {
-	r := newTestRenderer(t, defaultConfig())
+	r := newTestRenderer(t, defaultConfig(true))
 	texts := []string{
 		"a `b` c",
 		"a ``b`c`` d `e`",
@@ -357,7 +379,7 @@ func TestRenderListCodeSpan(t *testing.T) {
 		{"引用の怠惰な続きの行", "> 項目 ` 前の行\n   `コード` ", 1, 3},
 	} {
 		d := newTestDocument(t, tt.text)
-		r := concealRenderer(t, defaultConfig())
+		r := concealRenderer(t, defaultConfig(true))
 		out := r.render(d, wideView(100))
 		if got, want := hiddenOn(d, out, tt.row), []string{"`"}; !slices.Equal(got, want) {
 			t.Errorf("%s: %d 行目で隠す文字 = %q, want %q", tt.name, tt.row, got, want)
@@ -367,7 +389,7 @@ func TestRenderListCodeSpan(t *testing.T) {
 			t.Errorf("%s: %d 行目で隠す文字 = %q, want %q", tt.name, tt.row-1, got, want)
 		}
 		for _, c := range out.decs {
-			if c.Attr == r.cfg.colors[colorQuote] {
+			if painted(c, r.cfg.colors[colorQuote]) {
 				continue
 			}
 			for row := c.Range.Start.Line; row <= c.Range.End.Line; row++ {
@@ -397,10 +419,13 @@ func TestRenderCodeBlockNextLine(t *testing.T) {
 		{"引用の中の字下げのコードブロック", ">     a\n> 後ろの行", 1},
 	} {
 		d := newTestDocument(t, tt.text)
-		r := concealRenderer(t, defaultConfig())
+		r := concealRenderer(t, defaultConfig(true))
 		out := r.render(d, wideView(100))
+		isCode := func(c ext.Decoration) bool {
+			return painted(c, r.cfg.colors[colorCode]) || painted(c, r.cfg.colors[colorCodeText])
+		}
 		for _, c := range out.decs {
-			if c.Attr == r.cfg.colors[colorCode] && c.Range.End.Line >= tt.next {
+			if isCode(c) && c.Range.End.Line >= tt.next {
 				t.Errorf("%s: コードの色 %+v を %d 行目に付けた", tt.name, c.Range, tt.next)
 			}
 		}
@@ -411,7 +436,7 @@ func TestRenderCodeBlockNextLine(t *testing.T) {
 		}
 		// コードブロックの最後の行（閉じの ``` の行を含む）には色を付ける。
 		last := func(c ext.Decoration) bool {
-			return c.Attr == r.cfg.colors[colorCode] && c.Range.Start.Line == tt.next-1
+			return isCode(c) && c.Range.Start.Line == tt.next-1
 		}
 		if !slices.ContainsFunc(out.decs, last) {
 			t.Errorf("%s: コードブロックの最後の行 %d に色を付けない", tt.name, tt.next-1)
@@ -440,7 +465,7 @@ func checkIndentRanges(t *testing.T, d *document, r *renderer, out output, label
 		}
 	}
 	for _, c := range out.decs {
-		if c.Attr == r.cfg.colors[colorQuote] {
+		if painted(c, r.cfg.colors[colorQuote]) {
 			continue
 		}
 		s, e := c.Range.Start, c.Range.End
@@ -508,7 +533,7 @@ func TestRenderIndentRandom(t *testing.T) {
 	rng := rand.New(rand.NewPCG(538, 1)) //nolint:gosec // 再現できる無作為な文字列を作るためで、暗号の用途ではない
 	for i := range 1500 {
 		d := newTestDocument(t, indentParagraph(rng, 2+rng.IntN(8)))
-		r := concealRenderer(t, defaultConfig())
+		r := concealRenderer(t, defaultConfig(true))
 		checkIndentRanges(t, d, r, r.render(d, wideView(100)), fmt.Sprintf("短い段落 %d", i))
 	}
 	cut := 0
@@ -518,10 +543,10 @@ func TestRenderIndentRandom(t *testing.T) {
 			t.Fatalf("長い段落が %d バイト", len(text))
 		}
 		d := newTestDocument(t, text)
-		r := concealRenderer(t, defaultConfig())
+		r := concealRenderer(t, defaultConfig(true))
 		checkIndentRanges(t, d, r, r.render(d, wideView(100)), fmt.Sprintf("長い段落 %d の全体", i))
 		for _, from := range []int{0, chunkLines - 30, chunkLines + 70} {
-			r := concealRenderer(t, defaultConfig())
+			r := concealRenderer(t, defaultConfig(true))
 			checkIndentRanges(t, d, r, r.render(d, rangeView(from, from+120)), fmt.Sprintf("長い段落 %d の [%d,%d)", i, from, from+120))
 			for k := range r.inl.used {
 				if len(k) < len(text)/2 {
@@ -594,9 +619,9 @@ func TestRenderLongParagraph(t *testing.T) {
 		return fmt.Sprintf("[issue %d](https://example.com/%d) の説明 **強調%d** と `c%d`", i, i, i, i)
 	})
 	d := newTestDocument(t, text)
-	r := concealRenderer(t, defaultConfig())
+	r := concealRenderer(t, defaultConfig(true))
 	got := r.render(d, rangeView(from, to))
-	want := rowsOf(concealRenderer(t, defaultConfig()).render(d, wideView(100)), from, to)
+	want := rowsOf(concealRenderer(t, defaultConfig(true)).render(d, wideView(100)), from, to)
 	if len(got.decs) == 0 || len(got.virts) == 0 || len(got.conceals) == 0 {
 		t.Fatalf("描く範囲に色 %d、アイコン %d、隠す範囲 %d, want どれも 1 つ以上", len(got.decs), len(got.virts), len(got.conceals))
 	}
@@ -616,7 +641,7 @@ func TestRenderLongParagraph(t *testing.T) {
 	}
 	d.parse()
 	g := rowsOf(r.render(d, rangeView(from, to)), from, to)
-	if w := rowsOf(concealRenderer(t, defaultConfig()).render(d, wideView(100)), from, to); !reflect.DeepEqual(g, w) {
+	if w := rowsOf(concealRenderer(t, defaultConfig(true)).render(d, wideView(100)), from, to); !reflect.DeepEqual(g, w) {
 		t.Errorf("編集の後の描く範囲の描画が、段落の全体を解析したものと違う")
 	}
 }
@@ -630,7 +655,7 @@ func TestRenderLongParagraph(t *testing.T) {
 func TestRenderLongParagraphChunks(t *testing.T) {
 	text := paragraphLines(1000, func(i int) string { return fmt.Sprintf("ファイル *.go と %d", i) })
 	d := newTestDocument(t, text)
-	r := concealRenderer(t, defaultConfig())
+	r := concealRenderer(t, defaultConfig(true))
 	// 描く範囲 [from, from+240) は、from が [chunkLines, 2*chunkLines-40] の間、区切り [chunkLines, 3*chunkLines) の組に掛かる。
 	// 見る行 [2*chunkLines, 2*chunkLines+40) は、どの from でも描く範囲に入る。
 	const seeFrom, seeTo = 2 * chunkLines, 2*chunkLines + 40
@@ -661,7 +686,7 @@ func TestRenderParagraphThreshold(t *testing.T) {
 			t.Fatalf("段落の大きさ %d、行の数 %d", len(text), lines)
 		}
 		d := newTestDocument(t, text)
-		r := concealRenderer(t, defaultConfig())
+		r := concealRenderer(t, defaultConfig(true))
 		r.render(d, rangeView(chunkLines+10, chunkLines+50))
 		longest := 0
 		for k := range r.inl.used {
@@ -683,10 +708,10 @@ func TestRenderSmallParagraph(t *testing.T) {
 		t.Fatalf("段落が %d バイトで、longInlineBytes（%d）を超える", len(text), longInlineBytes)
 	}
 	d := newTestDocument(t, text)
-	want := concealRenderer(t, defaultConfig()).render(d, wideView(100))
+	want := concealRenderer(t, defaultConfig(true)).render(d, wideView(100))
 	for _, from := range []int{0, 1, chunkLines - 10, chunkLines, chunkLines + 1} {
 		to := from + 40
-		got := rowsOf(concealRenderer(t, defaultConfig()).render(d, rangeView(from, to)), from, to)
+		got := rowsOf(concealRenderer(t, defaultConfig(true)).render(d, rangeView(from, to)), from, to)
 		if w := rowsOf(want, from, to); !reflect.DeepEqual(got, w) {
 			t.Errorf("描く範囲 [%d,%d) の描画が、段落の全体を解析したものと違う（隠す範囲 %d/%d）", from, to, len(got.conceals), len(w.conceals))
 		}
