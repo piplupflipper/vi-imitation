@@ -196,14 +196,14 @@ func TestLineBreakGapColumns(t *testing.T) {
 	w := lbWrapper(10, 0)
 	s := "abc defghi jk" // "abc " / "defghi jk"
 	for col, want := range map[int]int{0: 0, 3: 3, 4: 3, 9: 3, 10: 4, 15: 9, 19: 12, 30: 12} {
-		if got := w.byteAt(0, s, col); got != want {
+		if got := w.byteAtWB(0, s, col); got != want {
 			t.Errorf("byteAt(%d) = %d, want %d", col, got, want)
 		}
 	}
-	if got := w.column(0, s, 4); got != 10 {
+	if got := w.columnWB(0, s, 4); got != 10 {
 		t.Errorf("column(4) = %d, want 10", got)
 	}
-	if got := w.column(0, s, len(s)); got != 19 {
+	if got := w.columnWB(0, s, len(s)); got != 19 {
 		t.Errorf("column(行末) = %d, want 19", got)
 	}
 	if _, c, rows := w.cursorRows(0, s, 4, true); c != (wrapPos{row: 1, x: 0}) || rows != 2 {
@@ -216,10 +216,10 @@ func TestLineBreakGapColumns(t *testing.T) {
 	if got := lbRows(w, s); !slices.Equal(got, []string{"abc ", "defghi jk"}) {
 		t.Fatalf("仮想テキストのある行 = %q", got)
 	}
-	if got := w.byteAt(0, s, 8); got != 3 {
+	if got := w.byteAtWB(0, s, 8); got != 3 {
 		t.Errorf("隙間の byteAt = %d, want 3", got)
 	}
-	if got := w.byteAt(0, s, 10); got != 4 {
+	if got := w.byteAtWB(0, s, 10); got != 4 {
 		t.Errorf("仮想テキストの列の byteAt = %d, want 4", got)
 	}
 	w.rule.virt = NewVirtualTexts([]VirtualText{vt(0, 4, VirtualInline, "■ ")}, b.LineCount())
@@ -227,7 +227,7 @@ func TestLineBreakGapColumns(t *testing.T) {
 	if got := lbRows(w, s); !slices.Equal(got, []string{"abc ", "defghi jk"}) {
 		t.Fatalf("仮想テキストのある行 = %q", got)
 	}
-	if got := w.byteAt(0, s, 7); got != 4 {
+	if got := w.byteAtWB(0, s, 7); got != 4 {
 		t.Errorf("仮想テキストの後の隙間の byteAt = %d, want 4", got)
 	}
 }
@@ -240,11 +240,12 @@ func TestLineBreakPhrase(t *testing.T) {
 	s := "今日は天気です。abc def"
 	w := lbWrapper(10, 0)
 	// 「今日は」「天気です。」の文節の切れ目だけを返す。
-	w.phrase = fakePhrase{len("今日は")}
-	if got := lbRows(w, s); !slices.Equal(got, []string{"今日は", "天気です。", "abc def"}) {
+	phraseSource = fakePhrase{len("今日は")}
+	got := lbRows(w, s)
+	phraseSource = nil
+	if !slices.Equal(got, []string{"今日は", "天気です。", "abc def"}) {
 		t.Errorf("文節で切る = %q", got)
 	}
-	w.phrase = nil
 	if got := lbRows(w, s); !slices.Equal(got, []string{"今日は天気", "です。abc ", "def"}) {
 		t.Errorf("文字で切る = %q", got)
 	}
@@ -417,7 +418,7 @@ func checkLineBreak(t *testing.T, w wrapper, s string) {
 			continue
 		}
 		b := pl.gl.off
-		col := w.column(0, s, b)
+		col := w.columnWB(0, s, b)
 		at, c := w.cursorAt(0, s, b, true)
 		if at != b || w.vcol(c) != col {
 			t.Errorf("%q の %d: column = %d, cursor = %d %v", s, b, col, at, c)
@@ -427,12 +428,12 @@ func checkLineBreak(t *testing.T, w wrapper, s string) {
 		}
 		// 幅 1 の見た目の行の全角文字は、右の端からはみ出して置くので、その文字と後ろの文字は列から文字へ戻せない
 		// （単語の切れ目で切らないときも同じ。wrapper.place）。幅 1 では調べない。
-		if got := w.byteAt(0, s, col); got != b && w.width > 1 {
+		if got := w.byteAtWB(0, s, col); got != b && w.width > 1 {
 			t.Errorf("width=%d %q: byteAt(column(%d) = %d) = %d", w.width, s, b, col, got)
 		}
 		if pl.gap && lastBody >= 0 && placed[i-1].gl.virt == 0 {
 			for x := pl.from.x; x < w.width; x++ {
-				if got := w.byteAt(0, s, pl.from.row*w.width+x); got != lastBody {
+				if got := w.byteAtWB(0, s, pl.from.row*w.width+x); got != lastBody {
 					t.Errorf("%q: 隙間 %d,%d の byteAt = %d, want %d", s, pl.from.row, x, got, lastBody)
 				}
 			}

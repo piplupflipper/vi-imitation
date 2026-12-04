@@ -51,7 +51,7 @@ type breakChar struct {
 }
 
 // phraseBreaker は、和文の文字どうしの間の切れ目の候補を求める差し込み口である（FR-385）。
-// 文節の切れ目を求める処理（BudouX など。#524 で後回しにした）は、この形で wrapper.phrase に差し込む。
+// 文節の切れ目を求める処理（BudouX など。#524 で後回しにした）は、この形で phraseSource に差し込む。
 // 差し込まない（nil）ときは、和文のどの文字の間でも切れる（文字の切れ目で切る）。
 // 欧文の単語の切れ目と禁則は、差し込んだ処理によらず lineBreaker.allow が決める。
 type phraseBreaker interface {
@@ -59,6 +59,12 @@ type phraseBreaker interface {
 	// 小さい順に返す。s は隠した範囲も含む本文で、仮想テキストは含まない。行を並べるたびに 1 回呼ぶ。
 	breaks(n int, s string) []int
 }
+
+// phraseSource は、単語の切れ目で切るときに使う phraseBreaker である。nil なら差し込まない。
+// wrapper のフィールドにしないのは、wrapper を 1 文字ごとに値で渡すので、大きくすると切らないときの数え方も遅くなるためである
+// （wrapper の doc）。文節の処理を設定で切り替えるときは、lineRule.wordBreak を種類の値に替えて、そこから引く形にする。
+// 描画と数え方はイベントループの goroutine だけが呼ぶので、差し込むのも同じ goroutine で行う。
+var phraseSource phraseBreaker
 
 // noBreakBefore は、r が行頭に置かない文字（禁則）かを返す。オーナーの nvim の markdown/softwrap.lua の NO_BREAK_BEFORE に、
 // 閉じ括弧と引用符（] } ｝ ’ ”）、小書きの仮名（ゎ ゕ ゖ ヮ ヵ ヶ）、繰り返しの記号（ゝ ゞ ヽ ヾ）を足した。
@@ -98,12 +104,122 @@ type lineBreaker struct {
 }
 
 // breaker は、n 行目（テキスト s）を並べる間の lineBreaker を返す。単語の切れ目で折り返さないときは使わない（w.rule.wordBreak が偽）。
-func (w wrapper) breaker(n int, s string) lineBreaker {
-	b := lineBreaker{s: s}
-	if w.rule.wordBreak && w.phrase != nil {
-		b.phrase, b.usePh = w.phrase.breaks(n, s), true
+func (w wrapper) breaker(n int, s string) *lineBreaker {
+	b := &lineBreaker{s: s}
+	if w.rule.wordBreak && phraseSource != nil {
+		b.phrase, b.usePh = phraseSource.breaks(n, s), true
 	}
 	return b
+}
+
+// rowsWB は、単語の切れ目で折り返すとき（FR-385）の wrapper.rows である。切らないときの rows のループに分岐を足さないため、分けて書く。
+func (w wrapper) rowsWB(n int, s string) int {
+	p := wrapPos{}
+	wk := w.rule.walk(n, s)
+	lb := w.breaker(n, s)
+	for wk.more() {
+		gl := w.next(&wk, p)
+		lb.fit(w, &p, gl, &wk)
+		w.place(&p, gl)
+	}
+	return w.lastRow(p) + 1
+}
+
+// columnWB は、単語の切れ目で折り返すとき（FR-385）の wrapper.column である。切らないときの column のループに文字ごとの分岐を
+// 足さないため、分けて書く。
+//
+// req: FR-385
+func (w wrapper) columnWB(n int, s string, byteOff int) int {
+	p := wrapPos{}
+	wk := w.rule.walk(n, s)
+	lb := w.breaker(n, s)
+	for wk.more() {
+		gl := w.next(&wk, p)
+		lb.fit(w, &p, gl, &wk)
+		first, _, _ := w.place(&p, gl)
+		switch {
+		case gl.virt != 0:
+			if gl.off >= len(s) && byteOff >= len(s) {
+				return w.vcol(first)
+			}
+		case byteOff < gl.off+gl.size:
+			if gl.kind == glyphTab {
+				return w.vcol(p) - 1
+			}
+			return w.vcol(first)
+		}
+	}
+	return w.vcol(p)
+}
+
+// cursorRowsWB は、単語の切れ目で折り返すとき（FR-385）の wrapper.cursorRows である。描くたびにカーソルの行の全体を数えるので、
+// 切らないときの cursorRows のループに分岐を足さないため、分けて書く。
+func (w wrapper) cursorRowsWB(n int, s string, byteOff int, tabLast bool) (at int, cur wrapPos, rows int) {
+	p := wrapPos{}
+	at = -1
+	var gap wrapPos
+	gapped := false
+	wk := w.rule.walk(n, s)
+	lb := w.breaker(n, s)
+	for wk.more() {
+		gl := w.next(&wk, p)
+		lb.fit(w, &p, gl, &wk)
+		first, _, _ := w.place(&p, gl)
+		if gl.virt != 0 {
+			if !gapped {
+				gap, gapped = first, true
+			}
+			if at < 0 && gl.off >= len(s) && byteOff >= len(s) {
+				at, cur = len(s), gap
+			}
+			continue
+		}
+		if at < 0 && byteOff < gl.off+gl.size {
+			at, cur = gl.off, first
+			switch {
+			case !tabLast && gapped:
+				cur = gap
+			case tabLast && gl.kind == glyphTab:
+				cur = wrapPos{row: p.row, x: p.x - 1}
+			}
+		}
+		gapped = false
+	}
+	if at < 0 {
+		at, cur = len(s), w.eol(p)
+	}
+	return at, cur, w.lastRow(p) + 1
+}
+
+// byteAtWB は、単語の切れ目で折り返すとき（FR-385）の wrapper.byteAt である。
+// 送った後に見た目の行の後ろに空いた列（隙間）は、その前の本文の文字の列として数える（Vim の 'linebreak' は、隙間を切れ目の前の
+// 文字の幅に含める）。前が仮想テキストの文字なら、後の文字の列として数える（仮想テキストの列と同じ）。
+//
+// req: FR-232, FR-385
+func (w wrapper) byteAtWB(n int, s string, col int) int {
+	p := wrapPos{}
+	wk := w.rule.walk(n, s)
+	lb := w.breaker(n, s)
+	last := 0
+	prevBody := false
+	for wk.more() {
+		gl := w.next(&wk, p)
+		if gap, broke := lb.fit(w, &p, gl, &wk); broke && prevBody && col < (gap.row+1)*w.width {
+			return last
+		}
+		w.place(&p, gl)
+		if col < w.vcol(p) {
+			if gl.virt == 0 || gl.off < len(s) {
+				return gl.off
+			}
+			return last
+		}
+		prevBody = gl.virt == 0
+		if prevBody {
+			last = gl.off
+		}
+	}
+	return last
 }
 
 // char は、文字 gl の breakChar を返す。本文の文字は本文から、仮想テキストの文字は表記から種類を決める

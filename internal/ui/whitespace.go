@@ -36,15 +36,16 @@ type LineLayout struct {
 	// "whitespace." で始まる名前で決まる。true なら、タブの上のカーソルと望みの列はタブの最初の列になり、タブ文字の記号
 	// （SymbolWhitespaceTab）が空ならタブ文字を ^I の 2 列で数える。
 	Whitespace bool
+	// WordBreak は、行を折り返すとき（Frame.Wrap）に、見た目の行を単語の切れ目と禁則で決めた位置で切るかである
+	// （FR-385。Vim の 'linebreak'。linebreak.go）。偽なら文字の切れ目で切る。折り返さないときの列の数え方（Columns）には効かない。
+	// Whitespace の後ろの詰め物の位置に置き、Frame の大きさを変えない。
+	WordBreak bool
 	// Virtual は、行に出す仮想テキスト（拡張機能の virtualText/set。FR-231〜FR-234。virtual.go）である。nil なら出さない。
 	// inline の仮想テキストは行の文字と同じく列を占めるので、描画、望みの列、折り返しの数え方のどれも、この値で列を数える。
 	Virtual *VirtualTexts
 	// Conceal は、行の中の隠した範囲（拡張機能の conceal/set。FR-367〜FR-369。conceal.go）である。nil なら隠さない。
 	// 隠した文字は列を占めないので、描画、望みの列、折り返しの数え方のどれも、この値で列を数える。
 	Conceal *Conceals
-	// WordBreak は、行を折り返すとき（Frame.Wrap）に、見た目の行を単語の切れ目と禁則で決めた位置で切るかである
-	// （FR-385。Vim の 'linebreak'。linebreak.go）。偽なら文字の切れ目で切る。折り返さないときの列の数え方（Columns）には効かない。
-	WordBreak bool
 }
 
 // lineRule は、LineLayout と記号の対応から作った、行の文字を画面の列に並べる規則である。
@@ -55,6 +56,9 @@ type lineRule struct {
 	tabStop int
 	// list は、空白の記号を描くか（LineLayout.Whitespace）である。
 	list bool
+	// wordBreak は、折り返すときに単語の切れ目と禁則で切るか（LineLayout.WordBreak）である。wrapper だけが読む。
+	// list の後ろの詰め物の位置に置き、規則の大きさを変えない（wrapper の doc）。
+	wordBreak bool
 	// tab は、list のときのタブ文字の記号（SymbolWhitespaceTab）である。空なら、タブ文字を ^I で描く。
 	tab string
 	// space、lead、trail、nbsp は、list のときの空白の記号である。lead と trail は、空なら space にしてある。
@@ -65,8 +69,6 @@ type lineRule struct {
 	virt *VirtualTexts
 	// conceal は、行の中の隠した範囲（LineLayout.Conceal）である。walk は隠した文字を返さない。
 	conceal *Conceals
-	// wordBreak は、折り返すときに単語の切れ目と禁則で切るか（LineLayout.WordBreak）である。wrapper だけが読む。
-	wordBreak bool
 }
 
 // newLineRule は、並べ方 l で規則を作る。symbol は記号の名前から文字列を引く関数で、l.Whitespace のときだけ呼ぶ。
