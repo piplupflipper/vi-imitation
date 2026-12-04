@@ -4,9 +4,12 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 )
@@ -99,6 +102,13 @@ func TestDecoLayerApplyEdit(t *testing.T) {
 			hs:   []Highlight{{Range: rng(0, 0, 0, 1), Style: "a"}, {Range: rng(0, 1, 0, 4), Style: "b"}, {Range: rng(0, 4, 0, 5), Style: "c"}},
 			eds:  []buffer.Edit{edit(0, 0, 0, 4, "xy")},
 			want: [][]string{{"0-1 a", "1-2 b", "2-3 c"}},
+		},
+		{
+			// 位置が int32 に収まらない置き換えは、覚えずにその場で当てる（decoLine.reps は int32 で持つ）。
+			name: "長い行の置き換え", lines: 1,
+			hs:   []Highlight{{Range: rng(0, 1, 0, 3), Style: "a"}, {Range: rng(0, 1<<32+5, 0, 1<<32+8), Style: "b"}},
+			eds:  []buffer.Edit{edit(0, 0, 0, 2, "xyz"), edit(0, 1<<32, 0, 1<<32+1, "uv")},
+			want: [][]string{{"1-4 a", fmt.Sprintf("%d-%d b", 1<<32+7, 1<<32+10)}},
 		},
 		{
 			// J。次の行の行頭の空白を空白 1 つにして行をつなぐ。
@@ -247,97 +257,214 @@ func randBoundary(rnd *rand.Rand, s string) int {
 	return bs[rnd.IntN(len(bs))]
 }
 
+// refTrials は、参照と比べる無作為なテストの試行の数と乱数の種を返す。環境変数 VI_DECO_REF_TRIALS と VI_DECO_REF_SEED で変えられる
+// （層の作りを変えたときに、数万の試行を流して確かめるため）。
+func refTrials(t *testing.T, trials uint64, seed uint64) (int, uint64) {
+	t.Helper()
+	for _, v := range []struct {
+		name string
+		p    *uint64
+	}{{"VI_DECO_REF_TRIALS", &trials}, {"VI_DECO_REF_SEED", &seed}} {
+		if s := os.Getenv(v.name); s != "" {
+			n, err := strconv.ParseUint(s, 10, 64)
+			if err != nil {
+				t.Fatalf("%s=%q: %v", v.name, s, err)
+			}
+			*v.p = n
+		}
+	}
+	return int(trials), seed //nolint:gosec // 試行の数は小さい
+}
+
+// refGen は、参照と比べる無作為なテストの文書、範囲の一覧、変更を作るものである。
+type refGen struct{ rnd *rand.Rand }
+
+// doc は、全角の文字と空の行を含む 1〜7 行の文書を作る。
+func (r refGen) doc() *buffer.Buffer {
+	lines := []string{"abc def", "あいう x", "", "  foo(bar)", "/* c */ z", "xyzzy", "é ü"}
+	var sb strings.Builder
+	for range 1 + r.rnd.IntN(7) {
+		sb.WriteString(lines[r.rnd.IntN(len(lines))])
+		sb.WriteByte('\n')
+	}
+	return buffer.New(sb.String())
+}
+
+func (r refGen) pos(t *buffer.Buffer) buffer.Position {
+	n := r.rnd.IntN(t.LineCount())
+	return pos(n, randBoundary(r.rnd, t.Line(n)))
+}
+
+func (r refGen) ordered(t *buffer.Buffer) (buffer.Position, buffer.Position) {
+	x, y := r.pos(t), r.pos(t)
+	if y.Less(x) {
+		x, y = y, x
+	}
+	return x, y
+}
+
+// highlights は、b の上の範囲（半分は 1 行の中、半分は行をまたぎうるもの）を n 個作る。priorities から重ねる順を選ぶ。
+func (r refGen) highlights(b *buffer.Buffer, n int, priorities []int) []Highlight {
+	names := []string{StyleKeyword, StyleString, StyleComment}
+	hs := make([]Highlight, n)
+	for i := range hs {
+		x, y := r.ordered(b)
+		if r.rnd.IntN(2) == 0 {
+			y = pos(x.Line, max(x.Byte, randBoundary(r.rnd, b.Line(x.Line))))
+		}
+		hs[i] = Highlight{Range: buffer.Range{Start: x, End: y}, Style: names[r.rnd.IntN(len(names))], Priority: priorities[r.rnd.IntN(len(priorities))]}
+	}
+	return hs
+}
+
+// change は、b にアンドゥ、リドゥ、または 1〜3 の編集の変更を当て、その変更を返す。
+// 編集は、逐次の座標で作る（写し g に 1 つずつ当てて数える）。次の編集を前の編集の終わりに接して置くこともある。
+func (r refGen) change(t *testing.T, b *buffer.Buffer) buffer.Change {
+	t.Helper()
+	texts := []string{"", "x", "YZ", "あ", "\n", "p\nq", "\n\n", " ", "long text"}
+	switch k := r.rnd.IntN(10); {
+	case k == 0 && b.CanUndo():
+		ch, _ := b.Undo()
+		return ch
+	case k == 1 && b.CanRedo():
+		ch, _ := b.Redo()
+		return ch
+	}
+	var eds []buffer.Edit
+	if r.rnd.IntN(8) == 0 {
+		// :%s の形。前から後ろへ、およそ半分の行で、行の中の 1 つの区間を長さの違いうるテキストで置き換える（1 行に 2 つのこともある）。
+		// 改行を含まないので、行の番号は動かない。同じ行の 2 つ目の置き換えは、1 つ目で変わった長さ off だけずらす（逐次の座標）。
+		for n := range b.LineCount() {
+			line, from, off := b.Line(n), 0, 0
+			for range r.rnd.IntN(3) {
+				x := randBoundary(r.rnd, line[from:]) + from
+				y := randBoundary(r.rnd, line[x:]) + x
+				if x == y {
+					y = len(line)
+				}
+				if x == y {
+					break
+				}
+				text := texts[1+r.rnd.IntN(3)]
+				eds = append(eds, buffer.Edit{Range: buffer.Range{Start: pos(n, x+off), End: pos(n, y+off)}, Text: text})
+				off += len(text) - (y - x)
+				if y == len(line) {
+					break
+				}
+				from = y + 1
+				for from < len(line) && !utf8.RuneStart(line[from]) {
+					from++
+				}
+			}
+		}
+		if len(eds) > 0 {
+			ch, err := b.Apply(buffer.Transaction{BaseVersion: b.Version(), Edits: eds})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ch
+		}
+	}
+	g := buffer.New(b.Text() + "\n")
+	for i := range 1 + r.rnd.IntN(3) {
+		var ed buffer.Edit
+		switch r.rnd.IntN(5) {
+		case 0: // 行の数の変わらない複数行の置き換え
+			x, y := r.ordered(g)
+			ed = buffer.Edit{Range: buffer.Range{Start: x, End: y}, Text: "r" + strings.Repeat("\n", y.Line-x.Line) + "s"}
+		case 1: // 1 行の中の置き換え
+			x := r.pos(g)
+			y := pos(x.Line, max(x.Byte, randBoundary(r.rnd, g.Line(x.Line))))
+			ed = buffer.Edit{Range: buffer.Range{Start: x, End: y}, Text: texts[1+r.rnd.IntN(3)]}
+		case 2: // J の形（行末から次の行の頭まで）
+			n := r.rnd.IntN(g.LineCount())
+			end := pos(n, len(g.Line(n)))
+			if n+1 < g.LineCount() {
+				end = pos(n+1, randBoundary(r.rnd, g.Line(n+1)))
+			}
+			ed = buffer.Edit{Range: buffer.Range{Start: pos(n, len(g.Line(n))), End: end}, Text: " "}
+		default:
+			x, y := r.ordered(g)
+			ed = buffer.Edit{Range: buffer.Range{Start: x, End: y}, Text: texts[r.rnd.IntN(len(texts))]}
+		}
+		if i > 0 && r.rnd.IntN(2) == 0 {
+			p := editEnd(eds[i-1])
+			ed.Range = buffer.Range{Start: p, End: p}
+			if r.rnd.IntN(2) == 0 {
+				ed.Range.End = pos(p.Line, max(p.Byte, randBoundary(r.rnd, g.Line(p.Line))))
+			}
+		}
+		if _, err := g.Apply(buffer.Transaction{BaseVersion: g.Version(), Edits: []buffer.Edit{ed}}); err != nil {
+			t.Fatalf("編集 %+v を作れない: %v", ed, err)
+		}
+		eds = append(eds, ed)
+	}
+	ch, err := b.Apply(buffer.Transaction{BaseVersion: b.Version(), Edits: eds})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ch
+}
+
+// refOf は、一覧 hs の参照の範囲を作る。order は、一覧の位置 i に base を足し、重ねる順を上のビットに置いたもの（decoOrder）にする。
+func refOf(hs []Highlight, base int) []refRange {
+	ref := make([]refRange, len(hs))
+	for i, h := range hs {
+		ref[i] = refRange{s: h.Range.Start, e: h.Range.End, style: h.Style, order: decoOrder(h.Priority, base+i)}
+	}
+	return ref
+}
+
+// diffRef は、d の各行の色と、参照の範囲 ref の各行の色を比べ、違う行があればその説明を返す。
+// 比べるのは、各バイトに掛かる色の種類の集まりと、一番上の範囲の重ねる順である（描画は、間の行の部分を色の種類ごとにまとめるが、見え方は変わらない）。
+func diffRef(d *Decorations, b *buffer.Buffer, ref []refRange) string {
+	var spans []decoSpan
+	for n := range b.LineCount() {
+		line := b.Line(n)
+		spans = d.appendLine(spans[:0], n)
+		got := coverage(line, func(x int) []refRange {
+			var out []refRange
+			for _, sp := range spans {
+				if sp.start <= x && x < sp.end {
+					out = append(out, refRange{style: d.style(sp), order: sp.order})
+				}
+			}
+			return out
+		})
+		want := coverage(line, func(x int) []refRange {
+			var out []refRange
+			p := pos(n, x)
+			for _, r := range ref {
+				if !p.Less(r.s) && p.Less(r.e) {
+					out = append(out, r)
+				}
+			}
+			return out
+		})
+		if !slices.Equal(got, want) {
+			return fmt.Sprintf("line %d %q\n got %q\nwant %q", n, line, got, want)
+		}
+	}
+	return ""
+}
+
 // どんな編集の列でも、DecoLayer の各行の色は、範囲を丸ごと持って 1 つずつ素直にずらした参照（refApply）と同じである（PR #542 のレビューの推奨 4）。
 // 実在のテキスト（全角の文字を含む）の上で、1 つの変更に複数の編集（接したものを含む）、行をまたぐ削除と挿入、行の数の変わらない複数行の置き換え、
 // 1 行の中の置き換え、J の形、アンドゥとリドゥ（buffer が作る逆の編集の列）を混ぜる。
-// 比べるのは、各バイトに掛かる色の種類の集まりと、一番上の範囲である（描画は、間の行の部分を色の種類ごとにまとめるが、見え方は変わらない）。
 //
 // req: FR-383
 func TestDecoLayerSameAsReference(t *testing.T) {
-	names := []string{StyleKeyword, StyleString, StyleComment}
-	lines := []string{"abc def", "あいう x", "", "  foo(bar)", "/* c */ z", "xyzzy", "é ü"}
-	texts := []string{"", "x", "YZ", "あ", "\n", "p\nq", "\n\n", " ", "long text"}
-	rnd := rand.New(rand.NewPCG(5, 542)) //nolint:gosec // テストの入力を作るだけで、暗号には使わない
-	for trial := range 3000 {
-		var sb strings.Builder
-		for range 1 + rnd.IntN(7) {
-			sb.WriteString(lines[rnd.IntN(len(lines))])
-			sb.WriteByte('\n')
-		}
-		b := buffer.New(sb.String())
-		randPos := func(t *buffer.Buffer) buffer.Position {
-			n := rnd.IntN(t.LineCount())
-			return pos(n, randBoundary(rnd, t.Line(n)))
-		}
-		ordered := func(t *buffer.Buffer) (buffer.Position, buffer.Position) {
-			x, y := randPos(t), randPos(t)
-			if y.Less(x) {
-				x, y = y, x
-			}
-			return x, y
-		}
-		hs := make([]Highlight, rnd.IntN(12))
-		ref := make([]refRange, len(hs))
-		for i := range hs {
-			x, y := ordered(b)
-			if rnd.IntN(2) == 0 {
-				y = pos(x.Line, max(x.Byte, randBoundary(rnd, b.Line(x.Line))))
-			}
-			hs[i] = Highlight{Range: buffer.Range{Start: x, End: y}, Style: names[rnd.IntN(len(names))]}
-			ref[i] = refRange{s: x, e: y, style: hs[i].Style, order: i}
-		}
+	trials, seed := refTrials(t, 3000, 5)
+	gen := refGen{rnd: rand.New(rand.NewPCG(seed, 542))} //nolint:gosec // テストの入力を作るだけで、暗号には使わない
+	for trial := range trials {
+		b := gen.doc()
+		hs := gen.highlights(b, gen.rnd.IntN(12), []int{0})
+		ref := refOf(hs, 0)
 		l := NewDecoLayerSeq(slices.Values(hs), b.LineCount())
 		d := NewDecorationLayers([]*DecoLayer{l})
 		var log []string
 		for step := range 10 {
-			var ch buffer.Change
-			switch k := rnd.IntN(10); {
-			case k == 0 && b.CanUndo():
-				ch, _ = b.Undo()
-			case k == 1 && b.CanRedo():
-				ch, _ = b.Redo()
-			default:
-				// 1〜3 の編集を、逐次の座標で作る（写し g に 1 つずつ当てて数える）。次の編集を前の編集の終わりに接して置くこともある。
-				g := buffer.New(b.Text() + "\n")
-				var eds []buffer.Edit
-				for i := range 1 + rnd.IntN(3) {
-					var ed buffer.Edit
-					switch rnd.IntN(5) {
-					case 0: // 行の数の変わらない複数行の置き換え
-						x, y := ordered(g)
-						ed = buffer.Edit{Range: buffer.Range{Start: x, End: y}, Text: "r" + strings.Repeat("\n", y.Line-x.Line) + "s"}
-					case 1: // 1 行の中の置き換え
-						x := randPos(g)
-						y := pos(x.Line, max(x.Byte, randBoundary(rnd, g.Line(x.Line))))
-						ed = buffer.Edit{Range: buffer.Range{Start: x, End: y}, Text: texts[1+rnd.IntN(3)]}
-					case 2: // J の形（行末から次の行の頭まで）
-						n := rnd.IntN(g.LineCount())
-						end := pos(n, len(g.Line(n)))
-						if n+1 < g.LineCount() {
-							end = pos(n+1, randBoundary(rnd, g.Line(n+1)))
-						}
-						ed = buffer.Edit{Range: buffer.Range{Start: pos(n, len(g.Line(n))), End: end}, Text: " "}
-					default:
-						x, y := ordered(g)
-						ed = buffer.Edit{Range: buffer.Range{Start: x, End: y}, Text: texts[rnd.IntN(len(texts))]}
-					}
-					if i > 0 && rnd.IntN(2) == 0 {
-						p := editEnd(eds[i-1])
-						ed.Range = buffer.Range{Start: p, End: p}
-						if rnd.IntN(2) == 0 {
-							ed.Range.End = pos(p.Line, max(p.Byte, randBoundary(rnd, g.Line(p.Line))))
-						}
-					}
-					if _, err := g.Apply(buffer.Transaction{BaseVersion: g.Version(), Edits: []buffer.Edit{ed}}); err != nil {
-						t.Fatalf("trial %d: 編集 %+v を作れない: %v", trial, ed, err)
-					}
-					eds = append(eds, ed)
-				}
-				var err error
-				if ch, err = b.Apply(buffer.Transaction{BaseVersion: b.Version(), Edits: eds}); err != nil {
-					t.Fatalf("trial %d: %v", trial, err)
-				}
-			}
+			ch := gen.change(t, b)
 			if len(ch.Edits) == 0 {
 				continue
 			}
@@ -346,32 +473,126 @@ func TestDecoLayerSameAsReference(t *testing.T) {
 			for _, ed := range ch.Edits {
 				refApply(ref, ed)
 			}
-			for n := range b.LineCount() {
-				line := b.Line(n)
-				var spans []decoSpan
-				spans = d.appendLine(spans, n)
-				got := coverage(line, func(x int) []refRange {
-					var out []refRange
-					for _, sp := range spans {
-						if sp.start <= x && x < sp.end {
-							out = append(out, refRange{style: d.style(sp), order: sp.order & (1<<priorityShift - 1)})
-						}
+			if diff := diffRef(d, b, ref); diff != "" {
+				t.Fatalf("trial %d step %d: text %q\n%s\nedits %q\nranges %+v", trial, step, b.Text(), diff, log, hs)
+			}
+		}
+	}
+}
+
+// refLayer は、TestDecoLayersSameAsReference の 1 つの拡張機能の一覧と、その層と参照である。
+type refLayer struct {
+	hs    []Highlight // 一覧（重ねる順の数え方に、一覧の長さを使う）
+	ref   []refRange  // 一覧の範囲を素直にずらしたもの。order は一覧の位置 i（層を並べたときの位置は足さない）
+	hide  bool        // インサートモードの窓では描かない一覧か（FR-382）
+	layer *DecoLayer
+}
+
+// refSnap は、ある変更の後の、拡張機能ごとの参照の範囲と行の数である（届くのが遅れた一覧を、その版の位置で作るのに使う）。
+type refSnap struct {
+	refs  [][]refRange
+	lines int
+	// after は、この版より後の変更の編集の列である。
+	after [][]buffer.Edit
+}
+
+// 複数の拡張機能の一覧を並べたときも、どの表の各行の色も、一覧ごとに範囲を 1 つずつ素直にずらした参照と同じである（#543）。
+// 一覧ごとの重ねる順（Highlight.Priority）を混ぜ、層の順と一覧の順で上下の決まる重なり方を比べる。
+// インサートモードの窓では描かない指定（hideModes）の有無が混ざる一覧では、すべての層を並べた表（decoView）と、指定の付いた層を除いた表
+// （decoInsert）の 2 つを、同じ層から作る（editor の composeDecorations と同じ）。層をずらすのは 1 回だけにし、2 つの表の両方を比べる。
+// 途中で、ある拡張機能が一覧を送り直す（数個前の版の位置で作り、その版から今までの変更でずらしてから差し替える。editor の decorationsBuilt と同じ）。
+// 送り直しでは、描かない指定を付け替えることもある。
+// 描かない層を除く処理そのもの（FR-382）は、このテストの compose が行うので、ここでは検証しない（editor の composeDecorations のテストが検証する）。
+// このテストが確かめるのは、層を除いて並べ直しても、ずらし方と重ねる順が保たれることである。
+//
+// req: FR-383
+func TestDecoLayersSameAsReference(t *testing.T) {
+	trials, seed := refTrials(t, 1500, 7)
+	gen := refGen{rnd: rand.New(rand.NewPCG(seed, 543))} //nolint:gosec // テストの入力を作るだけで、暗号には使わない
+	priorities := []int{0, 50, 100}
+	for trial := range trials {
+		b := gen.doc()
+		ls := make([]*refLayer, 2+gen.rnd.IntN(3))
+		for k := range ls {
+			hs := gen.highlights(b, gen.rnd.IntN(8), priorities)
+			ls[k] = &refLayer{hs: hs, ref: refOf(hs, 0), hide: gen.rnd.IntN(2) == 0, layer: NewDecoLayerSeq(slices.Values(hs), b.LineCount())}
+		}
+		// compose は、ls の層のうち shown の通るものを並べた表と、その参照（order に、表の中の一覧の位置を足したもの）を返す。
+		compose := func(shown func(*refLayer) bool) (*Decorations, []refRange) {
+			var layers []*DecoLayer
+			var ref []refRange
+			base := 0
+			for _, rl := range ls {
+				if !shown(rl) {
+					continue
+				}
+				layers = append(layers, rl.layer)
+				for _, r := range rl.ref {
+					r.order += base
+					ref = append(ref, r)
+				}
+				base += len(rl.hs)
+			}
+			if len(layers) == 0 {
+				return nil, nil
+			}
+			return NewDecorationLayers(layers), ref
+		}
+		snap := func() refSnap {
+			s := refSnap{lines: b.LineCount()}
+			for _, rl := range ls {
+				s.refs = append(s.refs, slices.Clone(rl.ref))
+			}
+			return s
+		}
+		snaps := []refSnap{snap()}
+		var log []string
+		for step := range 12 {
+			ch := gen.change(t, b)
+			if len(ch.Edits) > 0 {
+				log = append(log, fmt.Sprintf("%+v", ch.Edits))
+				for _, rl := range ls {
+					rl.layer.ApplyEdits(ch.Edits)
+					for _, ed := range ch.Edits {
+						refApply(rl.ref, ed)
 					}
-					return out
-				})
-				want := coverage(line, func(x int) []refRange {
-					var out []refRange
-					p := pos(n, x)
-					for _, r := range ref {
-						if !p.Less(r.s) && p.Less(r.e) {
-							out = append(out, r)
-						}
+				}
+				for i := range snaps {
+					snaps[i].after = append(snaps[i].after, ch.Edits)
+				}
+				snaps = append(snaps, snap())
+				if len(snaps) > 4 {
+					snaps = snaps[1:]
+				}
+			}
+			if gen.rnd.IntN(4) == 0 {
+				// k 番目の拡張機能が、数個前の版の一覧を送り直す。一覧の範囲は、その版の参照の範囲にする（順と重ねる順は同じ）。
+				// 参照は、その版から素直にずらすと今の参照と同じになるので、変えない。
+				k, s := gen.rnd.IntN(len(ls)), snaps[gen.rnd.IntN(len(snaps))]
+				rl := ls[k]
+				hs := make([]Highlight, len(rl.hs))
+				for i, r := range s.refs[k] {
+					hs[i] = Highlight{Range: buffer.Range{Start: r.s, End: r.e}, Style: r.style, Priority: rl.hs[i].Priority}
+					if !r.s.Less(r.e) {
+						hs[i].Range.End = r.s // 空になった範囲（始まりが終わりより後ろのものを含む）は空のまま送る
 					}
-					return out
-				})
-				if !slices.Equal(got, want) {
-					t.Fatalf("trial %d step %d: text %q\nline %d %q\n got %q\nwant %q\nedits %q\nranges %+v",
-						trial, step, b.Text(), n, line, got, want, log, hs)
+				}
+				rl.layer = NewDecoLayerSeq(slices.Values(hs), s.lines)
+				for _, eds := range s.after {
+					rl.layer.ApplyEdits(eds)
+				}
+				if gen.rnd.IntN(3) == 0 {
+					rl.hide = !rl.hide
+				}
+				log = append(log, fmt.Sprintf("resend %d hide=%v at %d changes before", k, rl.hide, len(s.after)))
+			}
+			all, allRef := compose(func(*refLayer) bool { return true })
+			if diff := diffRef(all, b, allRef); diff != "" {
+				t.Fatalf("trial %d step %d（すべての層）: text %q\n%s\nlog %q", trial, step, b.Text(), diff, log)
+			}
+			if ins, insRef := compose(func(rl *refLayer) bool { return !rl.hide }); ins != nil {
+				if diff := diffRef(ins, b, insRef); diff != "" {
+					t.Fatalf("trial %d step %d（描かない層を除く）: text %q\n%s\nlog %q", trial, step, b.Text(), diff, log)
 				}
 			}
 		}
@@ -404,14 +625,66 @@ func TestDecoLayerRepsBounded(t *testing.T) {
 		t.Fatalf("over = %d 行, want %d", len(l.over), lines)
 	}
 	for _, dl := range l.over {
-		if len(dl.reps) > maxReps {
-			t.Fatalf("line %d に置き換えが %d 個溜まった", dl.line, len(dl.reps))
+		if dl.nreps > maxReps {
+			t.Fatalf("line %d に置き換えが %d 個溜まった", dl.line, dl.nreps)
 		}
 	}
 	// 600 回の置き換えの後の範囲は、1 回ずつ置き換えの規則で当てたものと同じである（行末で終わる最後の範囲は、行の全体の置き換えで
 	// 入れたテキストの終わりへ移るので、20 バイトの行に戻すと行末まで伸びる）。
 	if got, want := rawOf(l, 7), []string{"0-3 keyword", "5-8 keyword", "10-13 keyword", "15-20 keyword"}; !slices.Equal(got, want) {
 		t.Errorf("line 7 = %q, want %q", got, want)
+	}
+}
+
+// 描かない行に、覚えておける数（maxReps）を超える長さの違う置き換えを当てても、1 つずつ素直にずらした参照と同じ色になる（#543 の PR のレビューの推奨 1）。
+// 1 つの変更に同じ行の置き換えが 9 個ある形と、1 個ずつの変更を 9 回、間で描かずに当てる形の両方を比べる。
+//
+// req: FR-383
+func TestDecoLayerManyReplacesOnUndrawnLine(t *testing.T) {
+	const text = "abcdefghijklmnopqrstuvwxyz0123456789\nABCDEFGHIJKLMNOPQRSTUVWXYZ\nzz\n"
+	hs := []Highlight{
+		{Range: rng(0, 1, 0, 4), Style: StyleKeyword},
+		{Range: rng(0, 6, 0, 13), Style: StyleString},
+		{Range: rng(0, 15, 0, 16), Style: StyleComment},
+		{Range: rng(0, 20, 0, 33), Style: StyleKeyword},
+		{Range: rng(0, 34, 1, 3), Style: StyleString},
+		{Range: rng(1, 5, 1, 9), Style: StyleComment},
+	}
+	// どれも 2 バイトと長さが違い、空でない（同じ長さの置き換えと削除は、覚えておく置き換えにならない）。
+	texts := []string{"x", "あい", "q", "long", "Z", "uvw", "y", "pqrs", "k"}
+	for _, oneChange := range []bool{true, false} {
+		t.Run(fmt.Sprintf("1 つの変更 %v", oneChange), func(t *testing.T) {
+			b := buffer.New(text)
+			l := NewDecoLayerSeq(slices.Values(hs), b.LineCount())
+			ref := refOf(hs, 0)
+			// 0 行目の 1、5、9、… バイト目から 2 バイトずつを、長さの違うテキストで置き換える（逐次の座標）。
+			var eds []buffer.Edit
+			off := 0
+			for i, s := range texts {
+				x := 1 + i*4 + off
+				eds = append(eds, edit(0, x, 0, x+2, s))
+				off += len(s) - 2
+			}
+			changes := [][]buffer.Edit{eds}
+			if !oneChange {
+				changes = nil
+				for _, ed := range eds {
+					changes = append(changes, []buffer.Edit{ed})
+				}
+			}
+			for _, ch := range changes {
+				if _, err := b.Apply(buffer.Transaction{BaseVersion: b.Version(), Edits: ch}); err != nil {
+					t.Fatal(err)
+				}
+				l.ApplyEdits(ch)
+				for _, ed := range ch {
+					refApply(ref, ed)
+				}
+			}
+			if diff := diffRef(NewDecorationLayers([]*DecoLayer{l}), b, ref); diff != "" {
+				t.Fatalf("text %q\n%s", b.Text(), diff)
+			}
+		})
 	}
 }
 

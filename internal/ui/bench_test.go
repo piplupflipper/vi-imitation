@@ -236,6 +236,45 @@ func benchSubstitute(b *testing.B, undo bool) {
 func BenchmarkDecoLayerSubstitute10k(b *testing.B)     { benchSubstitute(b, false) }
 func BenchmarkDecoLayerSubstituteUndo10k(b *testing.B) { benchSubstitute(b, true) }
 
+// benchSubstituteJSON は、5 万行に 1 行 3 個の範囲を付けた層（tree-sitter の色の付いた 5 万行の JSON に近い）に、2 行に 1 行の全体を
+// 長さの違うテキストで置き換える 2.5 万の編集の変更（:%s/a/あ/g の形）を当て、窓の 40 行を引くまでの時間を測る（#543）。
+// undo が true なら、置き換えを当てた後の層に、それを戻すアンドゥの変更（後ろから前）を当てて、40 行を引くまでを測る。
+func benchSubstituteJSON(b *testing.B, undo bool) {
+	const lines = 50000
+	hs := make([]Highlight, 0, lines*3)
+	for n := range lines {
+		for i := range 3 {
+			hs = append(hs, Highlight{Range: buffer.Range{Start: pos(n, 4+i*6), End: pos(n, 8+i*6)}, Style: StyleKeyword})
+		}
+	}
+	var sub, back []buffer.Edit
+	for n := 0; n < lines; n += 2 {
+		sub = append(sub, buffer.Edit{Range: buffer.Range{Start: pos(n, 0), End: pos(n, 24)}, Text: strings.Repeat("x", 26)})
+	}
+	for n := lines - 2; n >= 0; n -= 2 {
+		back = append(back, buffer.Edit{Range: buffer.Range{Start: pos(n, 0), End: pos(n, 26)}, Text: strings.Repeat("y", 24)})
+	}
+	var dst []decoSpan
+	b.ReportAllocs()
+	for b.Loop() {
+		b.StopTimer()
+		l := NewDecoLayerSeq(slices.Values(hs), lines)
+		eds := sub
+		if undo {
+			l.ApplyEdits(sub)
+			eds = back
+		}
+		b.StartTimer()
+		l.ApplyEdits(eds)
+		for n := 25000; n < 25040; n++ {
+			dst = l.appendRaw(dst[:0], n, true)
+		}
+	}
+}
+
+func BenchmarkDecoLayerSubstituteJSON50k(b *testing.B)     { benchSubstituteJSON(b, false) }
+func BenchmarkDecoLayerSubstituteUndoJSON50k(b *testing.B) { benchSubstituteJSON(b, true) }
+
 // BenchmarkDecoLayerTyping は、1 万行の層の 5000 行目で 1 文字ずつ 100 文字を打つ（100 の変更）時間を測る（FR-383）。
 func BenchmarkDecoLayerTyping(b *testing.B) {
 	const lines = 10000
