@@ -22,8 +22,7 @@ import "fmt"
 // 古い本体では、そのモードの間は空の一覧を送って消す形に代える。
 
 // checkHideModes は、hideModes の名前が、本体の知るモードの名前（ModeInsert だけ）かを確かめる。
-//
-// req: FR-382
+// 値の検査は FR-382 の振る舞い（インサートモードの窓で描かない）そのものではないので、req の注釈は付けない。
 func checkHideModes(ms []Mode) error {
 	for i, m := range ms {
 		if m != ModeInsert {

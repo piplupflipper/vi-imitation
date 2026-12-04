@@ -37,9 +37,9 @@ func (h *harness) setVirtualOf(extID string, hide bool, vs ...ext.VirtualText) {
 	})
 }
 
-// inlineText は、行 line のバイト b の前に差し込む仮想テキスト s である。
-func inlineText(line, b int, s string) ext.VirtualText {
-	return ext.VirtualText{Position: ext.Position{Line: line, Byte: b}, Placement: ext.VirtualTextInline, Chunks: []ext.VirtualTextChunk{{Text: s}}}
+// inlineText は、1 行目のバイト b の前に差し込む仮想テキスト s である。
+func inlineText(b int, s string) ext.VirtualText {
+	return ext.VirtualText{Position: ext.Position{Byte: b}, Placement: ext.VirtualTextInline, Chunks: []ext.VirtualTextChunk{{Text: s}}}
 }
 
 // インサートモードの窓では、hideModes に insert を書いた隠した範囲と仮想テキストを、拡張機能との往復を待たずに描かない。
@@ -53,7 +53,7 @@ func TestHideInInsertScreen(t *testing.T) {
 	h.settle()
 	// md は markdown の描画の拡張機能の役（** と ** を隠し、[ の前に @ を出す）。other は hideModes を書かない拡張機能（[ と ](u) を隠す）。
 	h.setConcealOf("md", true, concealRange(0, 2, 4), concealRange(0, 5, 7))
-	h.setVirtualOf("md", true, inlineText(0, 8, "@"))
+	h.setVirtualOf("md", true, inlineText(8, "@"))
 	h.setConcealOf("other", false, concealRange(0, 8, 9), concealRange(0, 10, 14))
 	h.screenHas("ノーマルモード", "x b @d y")
 	h.keys("i")
@@ -68,6 +68,25 @@ func TestHideInInsertScreen(t *testing.T) {
 			t.Error("インサートモードの間に一覧を消した")
 		}
 	})
+}
+
+// インサートモードの窓の仮想テキストの表（virtInsert）も、インサートモードの間の編集でずらした後に覚えを捨てる。
+// 2 つの拡張機能の仮想テキストが同じ行にあると、表はその行の合わせた描く形を覚える（ui.VirtualTexts の merged）ので、
+// 捨てないと、打つ前の位置で描き続ける。
+//
+// req: FR-382
+func TestHideInInsertVirtualShift(t *testing.T) {
+	h := start(t, Config{})
+	h.keys("iabc<Esc>0")
+	h.settle()
+	h.setVirtualOf("md", true, inlineText(0, "@"))
+	h.setVirtualOf("p", false, inlineText(1, "["))
+	h.setVirtualOf("q", false, inlineText(2, "]"))
+	h.screenHas("ノーマルモード", "@a[b]c")
+	h.keys("i")
+	h.screenHas("インサートモード", "a[b]c")
+	h.keys("ZZ")
+	h.screenHas("インサートモードで打った後", "ZZa[b]c")
 }
 
 // インサートモードの State は、hideModes に insert を書いた隠した範囲を、カーソルの規則と移動（FR-370、FR-371）に使わない。
