@@ -458,6 +458,10 @@ type DecorationSetParams struct {
 	// Decorations は、バッファ全体について、この拡張機能が色を付ける範囲の一覧である。
 	// JSON では styles と data の 2 つの項目になる（MarshalJSON）ので、タグは使わない。
 	Decorations []Decoration `json:"-"`
+	// HideModes は、この一覧を無いものとして扱うモードの名前である（API 0.32.0 で足した。#528。hidemode.go）。
+	// ModeInsert を書くと、インサートモードの窓では色を付けない。空なら、どのモードでも付ける。
+	// JSON では、空でなければ hideModes の項目に書く（MarshalJSON）。古い本体（0.31.0 まで）は読まずに捨てる。
+	HideModes []Mode `json:"-"`
 }
 
 // MessageLevel は、利用者へのメッセージの重要度である。

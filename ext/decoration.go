@@ -36,6 +36,11 @@ import (
 // 0.19.0 から 0.29.0 までの本体は、オブジェクトの知らない項目 priority を読まずに捨てる。
 //
 //	{"buffer":1,"version":3,"styles":[{"attr":{"fg":"#000000","bg":"#ffffff"},"priority":150}],"data":[...]}
+//
+// 一覧を描かないモード（DecorationSetParams.HideModes。#528）は、空でなければ data の後ろの hideModes に書く。
+// 0.31.0 までの本体は、知らない項目として読まずに捨てる。
+//
+//	{"buffer":1,"version":3,"styles":["keyword"],"data":[...],"hideModes":["insert"]}
 const decorationFields = 5
 
 // decorationSetWire は、decoration/set の params の JSON の形である。
@@ -44,6 +49,8 @@ type decorationSetWire struct {
 	Version Version         `json:"version"`
 	Styles  []styleEntry    `json:"styles"`
 	Data    json.RawMessage `json:"data"`
+	// HideModes は、DecorationSetParams.HideModes である。
+	HideModes []Mode `json:"hideModes,omitempty"`
 	// Old は、API のバージョン 0.1.0 までの形（範囲ごとのオブジェクトの配列）の項目である。読むときに誤りにするためだけに置く。
 	Old json.RawMessage `json:"decorations,omitempty"`
 }
@@ -142,8 +149,12 @@ func checkPriority(p *int) error {
 // Validate は、decoration/set の params を本体が受け付けるかを確かめる。
 // 範囲の直の色が "#rrggbb" か空で、重ねる順が省かれているか 0 から MaxDecorationPriority までなら nil を返す。
 // 本体は、受け付けない通知の全体をログに残して捨て、前の一覧を残す。ext/server の SetDecorations は、送る前にこれで確かめる。
+// HideModes の名前は、本体の知るもの（hidemode.go）でなければならない。
 // 範囲の位置は確かめない（範囲の順序と値に制約は無い。decorationFields の doc）。
 func (p *DecorationSetParams) Validate() error {
+	if err := checkHideModes(p.HideModes); err != nil {
+		return fmt.Errorf("decoration/set: %w", err)
+	}
 	var last *TextAttr
 	for i := range p.Decorations {
 		d := &p.Decorations[i]
@@ -210,7 +221,19 @@ func (p DecorationSetParams) JSONSize() int {
 	if len(p.Decorations) > 0 {
 		n-- // 最後の整数の後ろには "," が無い
 	}
+	if len(p.HideModes) > 0 {
+		n += len(hideModesJSON(p.HideModes))
+	}
 	return n
+}
+
+// hideModesJSON は、一覧を描かないモードの名前の並びを、data の後ろに足す JSON の断片（`,"hideModes":[...]`）にする。
+func hideModesJSON(ms []Mode) []byte {
+	b, err := json.Marshal(ms)
+	if err != nil {
+		panic(err) // 文字列の並びの符号化は失敗しない
+	}
+	return append([]byte(`,"hideModes":`), b...)
 }
 
 // styleEntry は、d の色の種類の名前と直に付ける色と重ねる順の組を返す。
@@ -316,7 +339,11 @@ func (p DecorationSetParams) MarshalJSON() ([]byte, error) {
 		}
 		prev = d.Range.Start
 	}
-	b = append(b, "]}"...)
+	b = append(b, ']')
+	if len(p.HideModes) > 0 {
+		b = append(b, hideModesJSON(p.HideModes)...)
+	}
+	b = append(b, '}')
 	return b, nil
 }
 
@@ -367,6 +394,9 @@ func (p *DecorationSetParams) UnmarshalJSON(b []byte) error {
 	if w.Data == nil || string(w.Data) == "null" {
 		return errors.New("decoration/set: data is missing")
 	}
+	if err := checkHideModes(w.HideModes); err != nil {
+		return fmt.Errorf("decoration/set: %w", err)
+	}
 	data, err := parseInts(w.Data)
 	if err != nil {
 		return fmt.Errorf("decoration/set data: %w", err)
@@ -386,7 +416,7 @@ func (p *DecorationSetParams) UnmarshalJSON(b []byte) error {
 		decs[i] = Decoration{Range: r, Style: st.Style, Attr: st.Attr, Priority: st.Priority}
 		prev = r.Start
 	}
-	*p = DecorationSetParams{Buffer: w.Buffer, Version: w.Version, Decorations: decs}
+	*p = DecorationSetParams{Buffer: w.Buffer, Version: w.Version, Decorations: decs, HideModes: w.HideModes}
 	return nil
 }
 

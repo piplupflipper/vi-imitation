@@ -24,6 +24,8 @@ type decorationSet struct {
 	// 一覧の全体を作り直さずに位置をずらすのに使う（viewappend.go）。差し引いて負になる範囲は、表を作るときに捨てるか切り詰める。
 	// 拡張機能の decoration/set では 0 である。
 	shift int
+	// hideInsert は、インサートモードの窓では描かない一覧（hideModes に insert を書いた）かである（hidemode.go。FR-382）。
+	hideInsert bool
 }
 
 // outputKey は、出力の欄を見分ける、拡張機能と欄の名前の組である（output/append）。
@@ -290,7 +292,7 @@ func (e *Editor) setDecorations(extID string, p ext.DecorationSetParams) {
 	if len(p.Decorations) == 0 {
 		bs.removeDecorations(extID)
 	} else {
-		bs.decorations[extID] = decorationSet{version: p.Version, decorations: p.Decorations}
+		bs.decorations[extID] = decorationSet{version: p.Version, decorations: p.Decorations, hideInsert: hidesInInsert(p.HideModes)}
 	}
 	e.rebuildDecorations(bs)
 }
@@ -316,6 +318,8 @@ type decoSource struct {
 	shift int
 	// gen は、作り始めたときの、この拡張機能の一覧の世代の番号（bufferState.decoGen）である。
 	gen uint64
+	// hide は、decorationSet.hideInsert である。
+	hide bool
 }
 
 // decoBuilt は、イベントループの外で作り終えた表である。
@@ -325,6 +329,9 @@ type decoBuilt struct {
 	buf  *buffer.Buffer
 	src  []decoSource
 	view *ui.Decorations
+	// insert と split は、インサートモードの窓に描く表（bufferState.decoInsert）と、それを使うか（bufferState.decoSplit）である。
+	insert *ui.Decorations
+	split  bool
 }
 
 // decoSources は、拡張機能ごとの一覧を、拡張機能の ID の順に並べて返す。
@@ -332,7 +339,7 @@ type decoBuilt struct {
 func (bs *bufferState) decoSources() []decoSource {
 	src := make([]decoSource, 0, len(bs.decorations))
 	for id, ds := range bs.decorations {
-		src = append(src, decoSource{ext: id, decs: ds.decorations, shift: ds.shift, gen: bs.decoGen[id]})
+		src = append(src, decoSource{ext: id, decs: ds.decorations, shift: ds.shift, gen: bs.decoGen[id], hide: ds.hideInsert})
 	}
 	sort.Slice(src, func(i, j int) bool { return src[i].ext < src[j].ext })
 	return src
@@ -342,7 +349,8 @@ func (bs *bufferState) decoSources() []decoSource {
 // 一覧は受け取った後に変えないので、スライスの先頭の位置と長さで比べれば足りる。
 func sameSources(a, b []decoSource) bool {
 	return slices.EqualFunc(a, b, func(x, y decoSource) bool {
-		return x.ext == y.ext && x.gen == y.gen && x.shift == y.shift && len(x.decs) == len(y.decs) && (len(x.decs) == 0 || &x.decs[0] == &y.decs[0])
+		return x.ext == y.ext && x.gen == y.gen && x.shift == y.shift && x.hide == y.hide && len(x.decs) == len(y.decs) &&
+			(len(x.decs) == 0 || &x.decs[0] == &y.decs[0])
 	})
 }
 
@@ -353,9 +361,10 @@ func sameSources(a, b []decoSource) bool {
 // 別の goroutine は、受け取った後に変えない一覧のスライスを読むだけで、バッファの状態には触らない（基本設計 2.1）。
 // 1 つのバッファで同時に作るのは 1 つまでにし、作っている間に一覧が変わったら、作り終えた後にもう一度作る。
 // 作り終えるまでは、前の表で描く。一覧が空になったときだけは、待たずに色を消す。
+// インサートモードの窓では描かない一覧があれば、それを除いた表（decoInsert）も同じ goroutine で作る（buildDecorationViews）。
 func (e *Editor) rebuildDecorations(bs *bufferState) {
 	if len(bs.decorations) == 0 {
-		bs.decoView = nil
+		bs.decoView, bs.decoInsert, bs.decoSplit = nil, nil, false
 		return
 	}
 	if bs.decoBuilding {
@@ -367,7 +376,7 @@ func (e *Editor) rebuildDecorations(bs *bufferState) {
 	done, stop := e.decoDone, e.stop
 	go func() {
 		defer e.recoverPanic()
-		r.view = buildDecorations(r.src, lines)
+		r.view, r.insert, r.split = buildDecorationViews(r.src, lines)
 		select {
 		case done <- r:
 		case <-stop:
@@ -434,14 +443,14 @@ func (e *Editor) decorationsBuilt(r decoBuilt) {
 	}
 	cur := bs.decoSources()
 	if sameSources(r.src, cur) {
-		bs.decoView = r.view
+		bs.decoView, bs.decoInsert, bs.decoSplit = r.view, r.insert, r.split
 		return
 	}
 	if r.buf == bs.buf && !slices.ContainsFunc(r.src, func(s decoSource) bool {
 		_, ok := bs.decorations[s.ext]
 		return !ok || bs.decoGen[s.ext] != s.gen
 	}) {
-		bs.decoView = r.view
+		bs.decoView, bs.decoInsert, bs.decoSplit = r.view, r.insert, r.split
 	}
 	e.rebuildDecorations(bs)
 }

@@ -90,12 +90,19 @@ type VirtualTextSetParams struct {
 	// 行末の位置の overlay の上には eol を描く。
 	// 空（nil を含む）なら、その組の仮想テキストを消す。
 	VirtualTexts []VirtualText `json:"virtualTexts"`
+	// HideModes は、この一覧を無いものとして扱うモードの名前である（API 0.32.0 で足した。#528。hidemode.go）。
+	// ModeInsert を書くと、インサートモードの窓では描かず、列の数え方にも数えない。空なら、どのモードでも描く。
+	// 古い本体（0.31.0 まで）は読まずに捨てる。
+	HideModes []Mode `json:"hideModes,omitempty"`
 }
 
 // Validate は、置き方が 3 つのどれかで、色の合わせ方が空か replace か combine で、Offset が負でなく overlay でだけ使われ、
-// 色が "#rrggbb" か空であることを確かめる。
+// 色が "#rrggbb" か空であることと、HideModes の名前を本体が知ることを確かめる。
 // 本体は、誤りのある通知をログに書いて捨てる（前の一覧を残す）。
 func (p *VirtualTextSetParams) Validate() error {
+	if err := checkHideModes(p.HideModes); err != nil {
+		return err
+	}
 	for i, v := range p.VirtualTexts {
 		switch v.Placement {
 		case VirtualTextInline, VirtualTextEOL, VirtualTextOverlay:

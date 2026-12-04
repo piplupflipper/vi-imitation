@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -226,6 +227,7 @@ func TestOpenAndChange(t *testing.T) {
 
 // TestParseOffLoop は、解析と描画を、ext/server のメッセージを処理する goroutine の外で行うことを確かめる。
 // 解析の goroutine の処理を止めている間も、ping に答え、編集を受け取り続ける。止めを外すと、最後の編集の後の全文で描く。
+// 窓はインサートモードにしておく（拡張機能 API 0.32.0 以降の本体では、インサートモードの間も打つたびに解析する。#528）。
 //
 // req: FR-358
 func TestParseOffLoop(t *testing.T) {
@@ -240,6 +242,11 @@ func TestParseOffLoop(t *testing.T) {
 	})
 	defer once.Do(func() { close(release) })
 	if err := h.conn.Notify(ext.MethodBufferOpen, ext.BufferOpenParams{Buffer: 1, FileType: "markdown", Version: 1, Text: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.conn.Notify(ext.MethodWindowChange, ext.WindowChangeParams{
+		Window: "client/1", Buffer: 1, Bottom: 40, Rows: 40, Columns: 80, Mode: ext.ModeInsert, Seq: 1,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	for v := ext.Version(1); v < 20; v++ {
@@ -299,12 +306,69 @@ func TestTooLarge(t *testing.T) {
 	}
 }
 
-// TestInsertMode は、バッファを出している窓がインサートモードの間は描いたものを消し、抜けたら描き直すことと、
-// インサートモードの間の編集では送らないことを確かめる。
+// connectAt は、connect と同じく実物の文法を使う拡張機能を、拡張機能 API の版 apiVersion の本体の役と繋ぐ。
+func connectAt(t testing.TB, apiVersion, settings string) *host {
+	t.Helper()
+	env, src := realGrammar(t)
+	testGrammars(t)
+	return connectWith(t, apiVersion, settings, func(x *extension) {
+		x.grammarEnv = env
+		x.grammarSourceOverride = &src
+	})
+}
+
+// TestInsertModeHide は、一覧ごとにインサートモードの窓で描かないと指定できる本体（拡張機能 API 0.32.0 以降）では、
+// 3 つの一覧に hideModes の insert を付けて送り、窓がインサートモードに入っても抜けても送り直さず、
+// インサートモードの間も編集のたびに解析し直して送ることを確かめる。
+//
+// req: FR-361
+func TestInsertModeHide(t *testing.T) {
+	h := connect(t, "")
+	h.open(1, "markdown", "# 見出し **b**")
+	h.window(ext.ModeNormal)
+	marked := func(what string) {
+		t.Helper()
+		decs, virts := h.last()
+		c := h.lastConceals()
+		for _, ms := range [][]ext.Mode{decs.HideModes, virts.HideModes, c.HideModes} {
+			if !slices.Equal(ms, []ext.Mode{ext.ModeInsert}) {
+				t.Errorf("%s: hideModes = %v, want [insert]", what, ms)
+			}
+		}
+		if len(decs.Decorations) == 0 || len(virts.VirtualTexts) == 0 || len(c.Conceals) == 0 {
+			t.Errorf("%s: 空の一覧を送った: %+v %+v %+v", what, decs, virts, c)
+		}
+	}
+	marked("開いたとき")
+	d0, v0 := h.counts()
+	h.window(ext.ModeInsert)
+	if d, v := h.counts(); d != d0 || v != v0 {
+		t.Fatalf("インサートモードに入っただけで送った: %d, %d", d-d0, v-v0)
+	}
+	h.notify(ext.MethodBufferChange, ext.BufferChangeParams{Buffer: 1, FromVersion: 1, ToVersion: 2, Edits: []ext.Edit{
+		{Range: ext.Range{Start: ext.Position{Line: 0, Byte: 1}, End: ext.Position{Line: 0, Byte: 1}}, Text: "#"},
+	}})
+	decs, virts := h.last()
+	if d, _ := h.counts(); d != d0+1 || decs.Version != 2 || virts.Version != 2 || h.lastConceals().Version != 2 {
+		t.Fatalf("インサートモードの間の編集で送らない: %d 回、版 %d", d-d0, decs.Version)
+	}
+	marked("インサートモードの間の編集")
+	if !strings.Contains(virts.VirtualTexts[0].Chunks[0].Text, "󰲣") {
+		t.Errorf("インサートモードの間の編集（## にした）が描画に入っていない: %+v", virts.VirtualTexts)
+	}
+	d1, v1 := h.counts()
+	h.window(ext.ModeNormal)
+	if d, v := h.counts(); d != d1 || v != v1 {
+		t.Errorf("インサートモードを抜けただけで送った: %d, %d", d-d1, v-v1)
+	}
+}
+
+// TestInsertMode は、一覧ごとにインサートモードの窓で描かないと指定できない本体（拡張機能 API 0.32.0 より前）では、
+// バッファを出している窓がインサートモードの間は描いたものを消し、抜けたら描き直すことと、インサートモードの間の編集では送らないことを確かめる。
 //
 // req: FR-361
 func TestInsertMode(t *testing.T) {
-	h := connect(t, "")
+	h := connectAt(t, "0.31.0", "")
 	h.open(1, "markdown", "# 見出し")
 	h.window(ext.ModeNormal)
 	d0, v0 := h.counts()
@@ -331,6 +395,9 @@ func TestInsertMode(t *testing.T) {
 	if !strings.Contains(virts.VirtualTexts[0].Chunks[0].Text, "󰲣") {
 		t.Errorf("インサートモードの間の編集（## にした）が描画に入っていない: %+v", virts.VirtualTexts)
 	}
+	if decs.HideModes != nil || virts.HideModes != nil {
+		t.Errorf("古い本体に hideModes を付けた: %v %v", decs.HideModes, virts.HideModes)
+	}
 	// カーソルが動いただけの知らせでは描き直さない。
 	d2, v2 := h.counts()
 	h.seq++
@@ -343,23 +410,29 @@ func TestInsertMode(t *testing.T) {
 	}
 }
 
-// TestTwoWindows は、同じバッファを 2 つの窓が出していて、片方だけがインサートモードのときは描かないことと、
-// 窓が閉じたら描き直すことを確かめる。
+// TestTwoWindows は、古い本体（拡張機能 API 0.32.0 より前）では、同じバッファを 2 つの窓が出していて、片方だけがインサートモードのときは
+// 描かないことと、窓が閉じたら描き直すことを確かめる。新しい本体では、片方がインサートモードでも描いたまま送る
+// （インサートモードの窓でだけ本体が描かない）。
 //
 // req: FR-366
 func TestTwoWindows(t *testing.T) {
-	h := connect(t, "")
-	h.open(1, "markdown", "# 見出し")
-	h.window(ext.ModeNormal)
-	h.seq++
-	h.notify(ext.MethodWindowChange, ext.WindowChangeParams{Window: "client/2", Buffer: 1, Bottom: 10, Rows: 10, Columns: 40, Mode: ext.ModeInsert, Seq: h.seq})
-	if decs, _ := h.last(); len(decs.Decorations) != 0 {
-		t.Fatalf("片方の窓がインサートモードなのに描いた")
-	}
-	h.seq++
-	h.notify(ext.MethodWindowChange, ext.WindowChangeParams{Window: "client/2", Closed: true, Seq: h.seq})
-	if decs, _ := h.last(); len(decs.Decorations) == 0 {
-		t.Fatalf("インサートモードの窓が閉じても描かない")
+	for _, tt := range []struct {
+		api  string
+		hide bool
+	}{{"0.31.0", false}, {ext.APIVersion, true}} {
+		h := connectAt(t, tt.api, "")
+		h.open(1, "markdown", "# 見出し")
+		h.window(ext.ModeNormal)
+		h.seq++
+		h.notify(ext.MethodWindowChange, ext.WindowChangeParams{Window: "client/2", Buffer: 1, Bottom: 10, Rows: 10, Columns: 40, Mode: ext.ModeInsert, Seq: h.seq})
+		if decs, _ := h.last(); (len(decs.Decorations) != 0) != tt.hide {
+			t.Fatalf("API %s: 片方の窓がインサートモードのときに描いた = %v, want %v", tt.api, len(decs.Decorations) != 0, tt.hide)
+		}
+		h.seq++
+		h.notify(ext.MethodWindowChange, ext.WindowChangeParams{Window: "client/2", Closed: true, Seq: h.seq})
+		if decs, _ := h.last(); len(decs.Decorations) == 0 {
+			t.Fatalf("API %s: インサートモードの窓が閉じても描かない", tt.api)
+		}
 	}
 }
 
@@ -463,12 +536,13 @@ func (h *host) lastConceals() ext.ConcealSetParams {
 	return h.conceals[len(h.conceals)-1]
 }
 
-// TestConcealLifecycle は、隠す範囲の一覧を、描くたびに装飾と同じバージョン番号で送り、インサートモードの間と、
+// TestConcealLifecycle は、隠す範囲の一覧を、描くたびに装飾と同じバージョン番号で送り、インサートモードの間（古い本体のとき）と、
 // 描画を切り替えで止めている間と、大きさの上限を超えたバッファでは空にすることを確かめる。
+// 新しい本体（拡張機能 API 0.32.0 以降）では、インサートモードの間も空にしない（TestInsertModeHide）。
 //
 // req: FR-378, FR-381
 func TestConcealLifecycle(t *testing.T) {
-	h := connect(t, `{"maxLineBytes": 40}`)
+	h := connectAt(t, "0.31.0", `{"maxLineBytes": 40}`)
 	h.open(1, "markdown", "a **b** [c](http://d)")
 	h.window(ext.ModeNormal)
 	hidden := func() string {

@@ -41,6 +41,14 @@ const minAPIVersion = "0.19.0"
 // リンクのアイコンも出さずに、段階 1（#522）と同じく色と飾りだけで描く（FR-381）。
 const concealAPIVersion = "0.31.0"
 
+// hideAPIVersion は、一覧ごとにインサートモードの窓では描かないと指定できる（hideModes）本体の拡張機能 API の版である（#528）。
+// これ以降の本体には、インサートモードの間も一覧を送り、本体にインサートモードの窓で描かせない（FR-361）。
+// これより古い本体では、どれかの窓がインサートモードの間は空の一覧を送って消す。
+const hideAPIVersion = "0.32.0"
+
+// insertOnly は、インサートモードの窓では描かない一覧の hideModes である。
+var insertOnly = []ext.Mode{ext.ModeInsert}
+
 // fileType は、描く対象のファイルの種類である（本体が .md のファイルに付ける種類。宣言ファイルの起動の契機と同じ）。
 const fileType = "markdown"
 
@@ -105,6 +113,9 @@ type extension struct {
 
 	// cfg は、initialize で入れ、その後は変えない。
 	cfg *config
+	// hideInsert は、本体が hideAPIVersion 以降で、インサートモードの窓で描かないことを本体に任せられるかである。
+	// initialize で入れ、その後は変えない（ループと解析の goroutine の両方が読む。initialize の応答より前に buffer/open は届かない）。
+	hideInsert bool
 	// grammarEnv は、文法の置き場所と子プロセスの設定である。newExtension が defaultGrammarEnv で入れ、テストは Serve の前に向け直す。
 	grammarEnv tsparser.Env
 	// grammarSourceOverride は、テストが設定の代わりに使わせる文法の取得元である。nil なら設定の値を使う。
@@ -208,6 +219,7 @@ func newExtension() *extension {
 		x.supported = !ext.VersionLess(e.APIVersion, minAPIVersion)
 		// initialize の応答より前に buffer/open は届かないので、解析の goroutine が rend を使い始めるのはこの後である。
 		x.rend.concealing = !ext.VersionLess(e.APIVersion, concealAPIVersion)
+		x.hideInsert = !ext.VersionLess(e.APIVersion, hideAPIVersion)
 		return nil
 	})
 	x.srv.OnBufferOpen(func(_ context.Context, e *server.BufferOpenEvent) { x.open(e.Buffer) })
@@ -445,7 +457,9 @@ func (x *extension) toggle() {
 // 装飾の一覧は拡張機能とバッファの組ごとに 1 つなので、同じバッファを複数の窓（client）が出していれば、窓ごとには描き分けられない。
 // 次のようにまとめる。
 //
-//   - どれかの窓がインサートモードなら、描かない（素の Markdown を打っている窓で、装飾が本文に重ならないようにする）
+//   - 本体が hideAPIVersion より古ければ、どれかの窓がインサートモードなら、描かない（素の Markdown を打っている窓で、装飾が本文に
+//     重ならないようにする）。新しい本体では、窓のモードで描き直さない。一覧に hideModes を付けて送り、インサートモードの窓では
+//     本体が描かない（FR-361）ので、モードが変わっても一覧は同じである
 //   - どれかの窓が見比べの片側なら、コードブロックの背景を塗らない
 //   - テーブルが収まるかは、最も狭い窓の列数で決め、行末から右を塗る幅は、最も広い窓（横のスクロールの位置を足したもの）に合わせる
 //   - 描く行の範囲は、窓に見えている行の範囲をすべて含むものにする（rangeOf）
@@ -462,7 +476,7 @@ func (x *extension) viewOf(id ext.BufferID, keep bool) view {
 		if w.buffer != id {
 			continue
 		}
-		if w.mode == ext.ModeInsert {
+		if w.mode == ext.ModeInsert && !x.hideInsert {
 			v.insert = true
 		}
 		v.diff = v.diff || w.diff
@@ -566,7 +580,8 @@ func (x *extension) work() {
 
 // process は、1 つのバッファの job を処理し、描いた結果を送る。
 // 処理の間に同じバッファの次の job が積まれていれば、この結果は古いので送らない。
-// 描かないとき（インサートモード、描画を止めている、大きすぎる）は、装飾と仮想テキストと隠す範囲の一覧を空にする。
+// 描かないとき（古い本体のインサートモード、描画を止めている、大きすぎる）は、装飾と仮想テキストと隠す範囲の一覧を空にする。
+// 新しい本体（hideInsert）では、インサートモードの間も、編集のたびに解析し直して送る（インサートモードの窓では本体が描かない）。
 //
 // req: FR-358, FR-361, FR-381
 func (x *extension) process(id ext.BufferID, j *job) {
@@ -710,19 +725,24 @@ func (x *extension) superseded(id ext.BufferID) bool {
 // publish は、decoration/set と conceal/set と virtualText/set を送る。送れなければログに書く。
 // 本体が範囲を隠せない（concealing が偽）ときは、conceal/set を送らない（古い本体は知らない通知としてログに書く）。
 // 隠す範囲とアイコン（仮想テキスト）は、隠す範囲を先に送る。
+// 本体が hideAPIVersion 以降なら、3 つの一覧に、インサートモードの窓では描かない印（hideModes）を付ける（FR-361）。
 // 一覧が本体の受信の上限を超えるときは、送らずにログに書く（server.ErrMessageTooLarge）。
 //
-// req: FR-378, FR-381
+// req: FR-361, FR-378, FR-381
 func (x *extension) publish(id ext.BufferID, version ext.Version, out output) {
-	if err := x.setDecorations(ext.DecorationSetParams{Buffer: id, Version: version, Decorations: out.decs}); err != nil {
+	var hide []ext.Mode
+	if x.hideInsert {
+		hide = insertOnly
+	}
+	if err := x.setDecorations(ext.DecorationSetParams{Buffer: id, Version: version, Decorations: out.decs, HideModes: hide}); err != nil {
 		x.log.Printf("buffer %d: decoration/set: %v", id, err)
 	}
 	if x.rend.concealing {
-		if err := x.setConceals(ext.ConcealSetParams{Buffer: id, Version: version, Conceals: out.conceals}); err != nil {
+		if err := x.setConceals(ext.ConcealSetParams{Buffer: id, Version: version, Conceals: out.conceals, HideModes: hide}); err != nil {
 			x.log.Printf("buffer %d: conceal/set: %v", id, err)
 		}
 	}
-	if err := x.setVirtualTexts(ext.VirtualTextSetParams{Buffer: id, Version: version, VirtualTexts: out.virts}); err != nil {
+	if err := x.setVirtualTexts(ext.VirtualTextSetParams{Buffer: id, Version: version, VirtualTexts: out.virts, HideModes: hide}); err != nil {
 		x.log.Printf("buffer %d: virtualText/set: %v", id, err)
 	}
 }

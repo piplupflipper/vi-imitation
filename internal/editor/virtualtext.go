@@ -40,6 +40,7 @@ func (e *Editor) setVirtualTexts(extID string, p ext.VirtualTextSetParams) bool 
 		bs.removeVirtualTexts(extID)
 		return true
 	}
+	bs.virtHide = markHide(bs.virtHide, extID, hidesInInsert(p.HideModes))
 	// 古い版の位置は、ずらす前は今の行の数より後ろの行を指しうるので、行の数で切るのはずらした後にする。
 	lines := bs.buf.LineCount()
 	if len(eds) > 0 {
@@ -103,6 +104,9 @@ func (bs *bufferState) shiftAllVirtualTexts(ch buffer.Change) {
 	}
 	if changed {
 		bs.virtView.Changed()
+		if bs.virtInsert != nil {
+			bs.virtInsert.Changed()
+		}
 	}
 }
 
@@ -133,6 +137,7 @@ func (bs *bufferState) removeVirtualTexts(extID string) {
 		return
 	}
 	delete(bs.virtLayers, extID)
+	delete(bs.virtHide, extID)
 	bs.setVirtLayers()
 }
 
@@ -140,22 +145,41 @@ func (bs *bufferState) removeVirtualTexts(extID string) {
 func (bs *bufferState) clearVirtualTexts() {
 	bs.virtLayers = nil
 	bs.virtView = nil
+	bs.virtHide = nil
+	bs.virtInsert = nil
 }
 
 // setVirtLayers は、拡張機能ごとの VirtualLayer を、拡張機能の ID の順に並べて virtView にする。同じ位置のものは ID の順、
 // 同じ拡張機能の中では一覧の順に描く（decoSources と同じ並べ方）。仮想テキストが無くなれば virtView を nil にする。
+// インサートモードの窓では描かない一覧（virtHide）があれば、それを除いた並びを virtInsert にする（hidemode.go。FR-382）。
+// 2 つの表は同じ VirtualLayer を指すので、編集でずらすのは 1 回で済む（shiftAllVirtualTexts）。
 func (bs *bufferState) setVirtLayers() {
 	layers := make([]*ui.VirtualLayer, 0, len(bs.virtLayers))
+	var shown []*ui.VirtualLayer
 	for _, id := range slices.Sorted(maps.Keys(bs.virtLayers)) {
 		layers = append(layers, bs.virtLayers[id])
+		if !bs.virtHide[id] {
+			shown = append(shown, bs.virtLayers[id])
+		}
 	}
-	if bs.virtView == nil {
-		bs.virtView = &ui.VirtualTexts{}
+	bs.virtView = setVirtualView(bs.virtView, layers)
+	if len(bs.virtHide) > 0 {
+		bs.virtInsert = setVirtualView(bs.virtInsert, shown)
+	} else {
+		bs.virtInsert = nil
 	}
-	bs.virtView.SetLayers(layers)
-	if bs.virtView.Empty() {
-		bs.virtView = nil
+}
+
+// setVirtualView は、v（nil なら新しく作る）の並びを layers にして返す。仮想テキストが無ければ nil を返す。
+func setVirtualView(v *ui.VirtualTexts, layers []*ui.VirtualLayer) *ui.VirtualTexts {
+	if v == nil {
+		v = &ui.VirtualTexts{}
 	}
+	v.SetLayers(layers)
+	if v.Empty() {
+		return nil
+	}
+	return v
 }
 
 // uiPlacement は、仮想テキストの置き方を描画の値にする。知らない置き方は exthost が Validate で断っている。

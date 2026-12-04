@@ -48,7 +48,7 @@ func TestIncrementalMatchesFull(t *testing.T) {
 	d := newTestDocument(t, sample)
 	r := newTestRenderer(t, defaultConfig())
 	for i := range 300 {
-		// 1 回の buffer/change に 1 つから 3 つの編集が入ることがある。インサートモードの間のように、解析し直す前に何回か編集が溜まることもある。
+		// 1 回の buffer/change に 1 つから 3 つの編集が入ることがある。解析の goroutine が前の解析をしている間や、古い本体のインサートモードの間のように、解析し直す前に何回か編集が溜まることもある。
 		for range 1 + rng.IntN(3) {
 			if err := d.applyEdits([]ext.Edit{randomEdit(rng, d)}); err != nil {
 				t.Fatal(err)
