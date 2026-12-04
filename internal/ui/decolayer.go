@@ -47,6 +47,12 @@ type DecoLayer struct {
 	spans, ends []decoSpan
 	pieces      []linePiece
 	lines       []decoLine
+	// nearOver と nearSeg は、applyReplace が前に引いた over と segs の添字の次である。ApplyEdits は前から後ろへ当てるので、
+	// 次の置き換えの行はその近くにある（findOverNear、findSegNear）。
+	nearOver, nearSeg int
+	// rest は、ApplyEdits の列のうち、まだ当てていない編集の数である。applyReplace が over と segs を伸ばすとき、
+	// 残りの置き換えの分をまとめて確保するのに使う（:%s の 2.5 万の行で、伸ばすたびに写す手間が、置き換えの時間の大半だった。#543）。
+	rest int
 }
 
 // decoSeg は、今の行 [lo, hi) が、表の base 行目からの行と同じ範囲を持つことを表す。
@@ -120,7 +126,8 @@ func (l *DecoLayer) applyReplace(n, start, end, k int) bool {
 		return false // 同じ長さの置き換えは、どの位置も動かさない（lineRepl.pos が恒等になる）
 	}
 	r := lineRepl{start: start, end: end, n: k}
-	i, ok := l.findOver(n)
+	i, ok := l.findOverNear(n)
+	l.nearOver = i + 1
 	if ok {
 		l.over[i].reps = append(l.over[i].reps, r)
 		if len(l.over[i].reps) > maxReps {
@@ -128,8 +135,9 @@ func (l *DecoLayer) applyReplace(n, start, end, k int) bool {
 		}
 		return true
 	}
-	j := l.findSeg(n)
+	j := l.findSegNear(n)
 	if j >= len(l.segs) || l.segs[j].lo > n {
+		l.nearOver, l.nearSeg = i, j
 		return false // 範囲の無い行
 	}
 	sg := l.segs[j]
@@ -141,9 +149,36 @@ func (l *DecoLayer) applyReplace(n, start, end, k int) bool {
 	if sg.hi > n+1 {
 		mid = append(mid, decoSeg{lo: n + 1, hi: sg.hi, base: sg.base + n + 1 - sg.lo})
 	}
+	l.nearSeg = j + len(mid) - 1 // n より後ろの区間（あれば）
+	if len(mid) == 2 && len(l.segs) == cap(l.segs) {
+		l.segs = slices.Grow(l.segs, l.rest)
+	}
 	l.segs = slices.Replace(l.segs, j, j+1, mid...)
+	if len(l.over) == cap(l.over) {
+		l.over = slices.Grow(l.over, l.rest)
+	}
 	l.over = slices.Insert(l.over, i, decoLine{line: n, fromBase: true, baseLine: sg.base + n - sg.lo, reps: []lineRepl{r}})
 	return true
+}
+
+// findOverNear は、findOver と同じ値を返す。前に引いた位置（nearOver）とその次を先に確かめ、合わなければ二分探索する。
+func (l *DecoLayer) findOverNear(n int) (int, bool) {
+	for _, i := range [2]int{l.nearOver, l.nearOver + 1} {
+		if i >= 0 && i <= len(l.over) && (i == 0 || l.over[i-1].line < n) && (i == len(l.over) || l.over[i].line >= n) {
+			return i, i < len(l.over) && l.over[i].line == n
+		}
+	}
+	return l.findOver(n)
+}
+
+// findSegNear は、findSeg と同じ値を返す。前に引いた位置（nearSeg）とその次を先に確かめ、合わなければ二分探索する。
+func (l *DecoLayer) findSegNear(n int) int {
+	for _, j := range [2]int{l.nearSeg, l.nearSeg + 1} {
+		if j >= 0 && j <= len(l.segs) && (j == 0 || l.segs[j-1].hi <= n) && (j == len(l.segs) || l.segs[j].hi > n) {
+			return j
+		}
+	}
+	return l.findSeg(n)
 }
 
 // NewDecoLayerSeq は、1 つの一覧 hs の DecoLayer を作る。lines は、一覧の元にしたテキストの行数である。表の作り方は NewDecorations と同じである。
@@ -192,11 +227,14 @@ func (l *DecoLayer) findSeg(n int) int {
 // req: FR-383
 func (l *DecoLayer) ApplyEdits(eds []buffer.Edit) bool {
 	changed := false
-	for _, ed := range ascendingEdits(eds) {
+	eds = ascendingEdits(eds)
+	for k, ed := range eds {
+		l.rest = len(eds) - k
 		if l.ApplyEdit(ed) {
 			changed = true
 		}
 	}
+	l.rest = 0
 	return changed
 }
 
