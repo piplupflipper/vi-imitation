@@ -214,7 +214,7 @@ func (r *renderer) cellMarks(c *sitter.Node, tr *tableRow) {
 		if cell.Kind() != "pipe_table_cell" {
 			continue
 		}
-		text, segs := inlineText(cell, r.d.src, r.textBuf[:0], r.segBuf[:0])
+		text, segs := inlineText(cell, r.d.src, 0, len(r.d.src), r.textBuf[:0], r.segBuf[:0])
 		r.textBuf, r.segBuf = text, segs
 		if len(segs) == 0 {
 			continue

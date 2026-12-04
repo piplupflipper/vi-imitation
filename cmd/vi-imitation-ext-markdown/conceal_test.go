@@ -1,6 +1,9 @@
 package main
 
 import (
+	"fmt"
+	"math/rand/v2"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -270,6 +273,207 @@ func TestLinkIcon(t *testing.T) {
 	} {
 		if got := linkIcon(dest, iconHyperlink); got != want {
 			t.Errorf("linkIcon(%q) = %q, want %q", dest, got, want)
+		}
+	}
+}
+
+// TestCodeSpans は、長い段落を切る行を選ぶためのコードの範囲の見つけ方が、インライン用の文法のコードの範囲と同じになることを確かめる。
+func TestCodeSpans(t *testing.T) {
+	r := newTestRenderer(t, defaultConfig())
+	texts := []string{
+		"a `b` c",
+		"a ``b`c`` d `e`",
+		"閉じない `a と ``b`` と `c`",
+		"エスケープ \\`a` と `b`",
+		"二重のエスケープ \\\\`a` と `b`",
+		"エスケープした 2 つ \\``a`` と `b`",
+		"行を\nまたぐ `コード\nの範囲` と `x`",
+		"中の \\ は文字 `a\\` と `b`",
+		"```",
+		"``a`",
+		"`a``",
+		"x ```a`` b` c",
+		"x ```a`` b``` c `d`",
+		"`a`` b `c` d``",
+		"エスケープでない \\a `b`",
+	}
+	// 決めの漏れを探すために、`、\、*、_、<、>、改行、文字を並べた文字列を足す（種は固定）。
+	// リンクの [ と ] は入れない。[ と ] の中の ` は、文法がリンクの読みを優先して、この決めと違うことがある（codeSpans の doc）。
+	rng := rand.New(rand.NewPCG(535, 1)) //nolint:gosec // 再現できる無作為な文字列を作るためで、暗号の用途ではない
+	alphabet := []string{"`", "`", "``", "\\", "*", "_", "<", ">", "\n", "a", "あ", " "}
+	for range 3000 {
+		var b strings.Builder
+		for range rng.IntN(24) {
+			b.WriteString(alphabet[rng.IntN(len(alphabet))])
+		}
+		texts = append(texts, b.String())
+	}
+	for _, text := range texts {
+		var want []byteRange
+		for _, s := range r.inl.parse([]byte(text)) {
+			if s.kind == inlineCode {
+				want = append(want, byteRange{s.start, s.end})
+			}
+		}
+		if got := codeSpans([]byte(text), 0); !slices.Equal(got, want) {
+			t.Errorf("codeSpans(%q) = %v, want %v（インライン用の文法）", text, got, want)
+		}
+	}
+}
+
+// paragraphLines は、line(i) の行を、空行を挟まずに n 行つないだ段落を返す。
+func paragraphLines(n int, line func(i int) string) string {
+	lines := make([]string, n)
+	for i := range lines {
+		lines[i] = line(i)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// rowsOf は、描画の結果のうち、[from, to) の行に掛かる色と仮想テキストと隠す範囲を返す。
+func rowsOf(o output, from, to int) output {
+	var p output
+	for _, x := range o.decs {
+		if x.Range.End.Line >= from && x.Range.Start.Line < to {
+			p.decs = append(p.decs, x)
+		}
+	}
+	for _, x := range o.virts {
+		if x.Position.Line >= from && x.Position.Line < to {
+			p.virts = append(p.virts, x)
+		}
+	}
+	for _, x := range o.conceals {
+		if x.Range.Start.Line >= from && x.Range.Start.Line < to {
+			p.conceals = append(p.conceals, x)
+		}
+	}
+	return p
+}
+
+// rangeView は、[from, to) の行を描く、幅 100 の窓の条件である。
+func rangeView(from, to int) view {
+	v := wideView(100)
+	v.from, v.to = from, to
+	return v
+}
+
+// TestRenderLongParagraph は、longInlineBytes を超える長い段落（1 つの inline ノード）を、段落の頭から chunkLines 行ごとの区切りのうち、
+// 描く範囲に掛かる区切りの組だけでインラインの解析をして描くことを確かめる（#535）。
+// 強調とコードが行ごとに閉じた段落では、描く範囲の行の色、隠す範囲、アイコンは、段落の全体を解析したもの（範囲を文書の全体にした描画）と同じで、
+// 色は描く範囲の行にだけ付ける。段落の全体を解析すると、色が段落の全体に付いて落ちる。
+// 区切りの境目をまたぐコードの範囲があっても、その途中では切らない。切ると描く範囲のコードの組がずれて落ちる。
+//
+// req: FR-360, FR-364, FR-378
+func TestRenderLongParagraph(t *testing.T) {
+	// 描く範囲 [from, to) は、区切り [2*chunkLines, 3*chunkLines) の中にある。区切りの中の描く範囲の外の行にも色を付けない。
+	const from, to = 2*chunkLines + 10, 3*chunkLines - 10
+	text := paragraphLines(3000, func(i int) string {
+		switch i {
+		case 2*chunkLines - 1:
+			// 区切りの境目をまたぐコードの範囲。切ると、後ろのコードの組が段落の終わりまでずれる（cutLines）。
+			return "行をまたぐ `コードが"
+		case 2 * chunkLines:
+			return "続く` の後ろ"
+		}
+		return fmt.Sprintf("[issue %d](https://example.com/%d) の説明 **強調%d** と `c%d`", i, i, i, i)
+	})
+	d := newTestDocument(t, text)
+	r := concealRenderer(t, defaultConfig())
+	got := r.render(d, rangeView(from, to))
+	want := rowsOf(concealRenderer(t, defaultConfig()).render(d, wideView(100)), from, to)
+	if len(got.decs) == 0 || len(got.virts) == 0 || len(got.conceals) == 0 {
+		t.Fatalf("描く範囲に色 %d、アイコン %d、隠す範囲 %d, want どれも 1 つ以上", len(got.decs), len(got.virts), len(got.conceals))
+	}
+	if g := rowsOf(got, from, to); !reflect.DeepEqual(g, want) {
+		t.Errorf("描く範囲の描画が、段落の全体を解析したものと違う（色 %d/%d、アイコン %d/%d、隠す範囲 %d/%d）",
+			len(g.decs), len(want.decs), len(g.virts), len(want.virts), len(g.conceals), len(want.conceals))
+	}
+	for _, x := range got.decs {
+		if x.Range.End.Line < from || x.Range.Start.Line >= to {
+			t.Fatalf("描く範囲の外の %d〜%d 行目に色を付けた", x.Range.Start.Line, x.Range.End.Line)
+		}
+	}
+	// 段落の中を編集しても、描く範囲の区切りだけを解析し直して同じに描く。
+	at := ext.Position{Line: from + 100, Byte: 0}
+	if err := d.applyEdits([]ext.Edit{{Range: ext.Range{Start: at, End: at}, Text: "x"}}); err != nil {
+		t.Fatal(err)
+	}
+	d.parse()
+	g := rowsOf(r.render(d, rangeView(from, to)), from, to)
+	if w := rowsOf(concealRenderer(t, defaultConfig()).render(d, wideView(100)), from, to); !reflect.DeepEqual(g, w) {
+		t.Errorf("編集の後の描く範囲の描画が、段落の全体を解析したものと違う")
+	}
+}
+
+// TestRenderLongParagraphChunks は、組にならない区切りが繰り返す長い段落（PR #537 のレビューの入力）で、描く範囲を 1 行ずつずらしても、
+// 同じ区切りの組の中では、見えている行の色と隠す範囲が変わらないことを確かめる。描く範囲から直に切る行を決めると、1 行ずらすだけで、
+// 見えている行の隠す * が入れ替わった（[380,620) と [381,621)）。
+// この段落では、切った区切りの解析は段落の全体の解析と違いうる（render.go の inline の「長い段落」）ので、全体の解析とは比べない。
+//
+// req: FR-360, FR-378
+func TestRenderLongParagraphChunks(t *testing.T) {
+	text := paragraphLines(1000, func(i int) string { return fmt.Sprintf("ファイル *.go と %d", i) })
+	d := newTestDocument(t, text)
+	r := concealRenderer(t, defaultConfig())
+	// 描く範囲 [from, from+240) は、from が [chunkLines, 2*chunkLines-40] の間、区切り [chunkLines, 3*chunkLines) の組に掛かる。
+	// 見る行 [2*chunkLines, 2*chunkLines+40) は、どの from でも描く範囲に入る。
+	const seeFrom, seeTo = 2 * chunkLines, 2*chunkLines + 40
+	base := rowsOf(r.render(d, rangeView(chunkLines, chunkLines+240)), seeFrom, seeTo)
+	if len(base.conceals) == 0 {
+		t.Fatal("見る行に隠す範囲が無い")
+	}
+	for from := chunkLines + 1; from <= 2*chunkLines-40; from++ {
+		if got := rowsOf(r.render(d, rangeView(from, from+240)), seeFrom, seeTo); !reflect.DeepEqual(got, base) {
+			t.Fatalf("描く範囲 [%d,%d) の見る行の描画が、[%d,%d) と違う（隠す範囲 %d/%d）",
+				from, from+240, chunkLines, chunkLines+240, len(got.conceals), len(base.conceals))
+		}
+	}
+}
+
+// TestRenderParagraphThreshold は、longInlineBytes ちょうどの段落は切らずに全体を解析し、1 バイト上の段落は区切りで切ることを確かめる。
+// 解析したテキスト（インライン用の文法の結果を覚えた鍵）の長さで見る。
+func TestRenderParagraphThreshold(t *testing.T) {
+	for _, c := range []struct {
+		size int
+		cut  bool
+	}{{longInlineBytes, false}, {longInlineBytes + 1, true}} {
+		// 1 行 9 バイト（改行を含む）の行を並べ、最後の行で大きさを合わせる。200 行の区切りを超える行の数にする。
+		lines := (c.size - 1) / 9
+		text := strings.Repeat("abcd *ef\n", lines)
+		text += strings.Repeat("x", c.size-len(text))
+		if len(text) != c.size || lines <= chunkLines {
+			t.Fatalf("段落の大きさ %d、行の数 %d", len(text), lines)
+		}
+		d := newTestDocument(t, text)
+		r := concealRenderer(t, defaultConfig())
+		r.render(d, rangeView(chunkLines+10, chunkLines+50))
+		longest := 0
+		for k := range r.inl.used {
+			longest = max(longest, len(k))
+		}
+		if got := longest < c.size; got != c.cut {
+			t.Errorf("%d バイトの段落: 解析したテキストの最長 %d バイト, want 切る = %v", c.size, longest, c.cut)
+		}
+	}
+}
+
+// TestRenderSmallParagraph は、longInlineBytes 以下の段落は切らずに全体を解析することを確かめる。
+// 組にならない区切りが繰り返す段落でも、描く範囲の行の描画は、段落の全体を解析したものと同じになる。
+//
+// req: FR-360, FR-378
+func TestRenderSmallParagraph(t *testing.T) {
+	text := paragraphLines(chunkLines+50, func(i int) string { return fmt.Sprintf("*.go %d", i) })
+	if len(text) > longInlineBytes {
+		t.Fatalf("段落が %d バイトで、longInlineBytes（%d）を超える", len(text), longInlineBytes)
+	}
+	d := newTestDocument(t, text)
+	want := concealRenderer(t, defaultConfig()).render(d, wideView(100))
+	for _, from := range []int{0, 1, chunkLines - 10, chunkLines, chunkLines + 1} {
+		to := from + 40
+		got := rowsOf(concealRenderer(t, defaultConfig()).render(d, rangeView(from, to)), from, to)
+		if w := rowsOf(want, from, to); !reflect.DeepEqual(got, w) {
+			t.Errorf("描く範囲 [%d,%d) の描画が、段落の全体を解析したものと違う（隠す範囲 %d/%d）", from, to, len(got.conceals), len(w.conceals))
 		}
 	}
 }
