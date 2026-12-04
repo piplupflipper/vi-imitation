@@ -374,12 +374,20 @@ func (r *renderer) listItem(n *sitter.Node, lists int) {
 }
 
 // codeRows は、ノード n の掛かる行の範囲 [first, last] を返す。ノードの終わりが行の頭なら、その行は含めない。
-func codeRows(n *sitter.Node) (first, last int) {
+//
+// ブロック用の文法は、箇条書きと引用の中のコードブロックと字下げのコードブロックのノードに、次の行の頭の字下げと > を含めることがある
+// （次の行の block_continuation の子や、続く段落の前の空白）。ノードの最後の行の、行の頭からノードの終わりまでが空白とタブ文字と > だけなら、
+// その行も含めない。含めると、コードブロックの後ろの行（同じ項目の続きの段落など）に、コードブロックの列からコードの色と背景を付けてしまう（#538）。
+// コードブロックの中の行は改行で終わるので、ノードが行の途中で終わるのは、この形のときだけである。
+func codeRows(n *sitter.Node, src []byte) (first, last int) {
 	first = int(n.StartPosition().Row)
 	end := n.EndPosition()
 	last = int(end.Row)
-	if end.Column == 0 && last > first {
-		last--
+	if last > first {
+		endByte := int(n.EndByte())
+		if len(bytes.Trim(src[endByte-int(end.Column):endByte], " \t>")) == 0 {
+			last--
+		}
 	}
 	return first, last
 }
@@ -413,7 +421,7 @@ func (r *renderer) fencedCode(n *sitter.Node) {
 	if !r.cfg.code {
 		return
 	}
-	first, last := codeRows(n)
+	first, last := codeRows(n, r.d.src)
 	col := int(n.StartPosition().Column)
 	r.codeBody(first, last, col)
 	bg := r.cfg.colors[colorCode]
@@ -456,7 +464,7 @@ func (r *renderer) indentedCode(n *sitter.Node) {
 	if !r.cfg.code {
 		return
 	}
-	first, last := codeRows(n)
+	first, last := codeRows(n, r.d.src)
 	r.codeBody(first, last, int(n.StartPosition().Column))
 }
 
@@ -508,7 +516,7 @@ func (r *renderer) frontMatter(n *sitter.Node) {
 	if !r.cfg.dash {
 		return
 	}
-	first, last := codeRows(n)
+	first, last := codeRows(n, r.d.src)
 	for _, row := range []int{first, last} {
 		if row < r.d.lineCount() && strings.TrimSpace(string(r.d.line(row))) == "---" {
 			r.dashRow(row, 0)
@@ -728,6 +736,12 @@ func (r *renderer) iconAttr(n *sitter.Node) *ext.TextAttr {
 
 // appendCodeSpaces は、コードの範囲 s の開きと閉じの区切りの ` の数が同じで、中身が空白で始まって空白で終わり、空白だけでないとき、
 // 開きの後ろと閉じの前の空白を 1 つずつ hides に足す（render-markdown.nvim の code.lua の hide_spaces）。
+//
+// 閉じの前の空白が、行の頭の字下げ（中身の改行と閉じの間に空白とタブ文字しか無い）なら、閉じの側は隠さない。
+// ブロック用の文法は、箇条書きの続きの行の字下げを、項目の中身の字下げより浅い行（怠惰な続きの行）や深い行で、block_continuation に
+// 含めないことがあり、その字下げがインラインのテキストに残る（#538）。CommonMark は段落の行の頭の空白を中身に数えないので、
+// この空白はコードの中身の空白ではない。隠すと、見た目の字下げが 1 つ減り、カーソルがその空白に乗らなくなる。
+// nvim（render-markdown.nvim）はバッファの文字列で中身を見るので、この空白を隠す。開きの側は、行の頭の字下げになりえないので変えない。
 func appendCodeSpaces(hides []byteRange, text []byte, s inlineSpan) []byteRange {
 	t := text[s.start:s.end]
 	open := len(t) - len(bytes.TrimLeft(t, "`"))
@@ -739,7 +753,11 @@ func appendCodeSpaces(hides []byteRange, text []byte, s inlineSpan) []byteRange 
 	if body[0] != ' ' || body[len(body)-1] != ' ' || len(bytes.TrimSpace(body)) == 0 {
 		return hides
 	}
-	return append(hides, byteRange{s.start + open, s.start + open + 1}, byteRange{s.end - closing - 1, s.end - closing})
+	hides = append(hides, byteRange{s.start + open, s.start + open + 1})
+	if rest := bytes.TrimRight(body, " \t"); rest[len(rest)-1] == '\n' {
+		return hides
+	}
+	return append(hides, byteRange{s.end - closing - 1, s.end - closing})
 }
 
 // linkSpanIcon は、リンクの範囲 s のアイコンを返す。rest は、spans の s より後ろの範囲で、s の中の URL（inlineLinkDest）を探すのに使う。
@@ -829,8 +847,41 @@ func (r *renderer) inlineDeco(segs []segment, start, end int, c colorName) {
 		if r.cut && (b <= r.fromByte || a >= r.toByte) {
 			continue
 		}
+		r.decoText(a, b, c)
+	}
+}
+
+// decoText は、全文の [a, b) に色 c を付ける。行の頭の字下げ（行の頭から、空白とタブ文字と > だけが続く所の空白とタブ文字）には付けず、
+// そこで範囲を分ける。
+// ブロック用の文法は、箇条書きの怠惰な続きの行の字下げや、block_continuation より深い字下げを、インラインのノードの区間に残す（#538）。
+// その区間に掛かる色（行をまたぐコードの範囲など）が字下げに付くと、字下げがコードの背景で塗られる。
+// 字下げの無い範囲は、分けずに 1 つの範囲で付ける（直す前と同じ）。
+func (r *renderer) decoText(a, b int, c colorName) {
+	a = r.skipIndent(a, b)
+	row := int(r.point(a).Row) + 1
+	for ; row < r.d.lineCount() && r.d.lineStarts[row] < b; row++ {
+		ls := r.d.lineStarts[row]
+		if ws := r.skipIndent(ls, b); ws > ls {
+			r.deco(r.point(a), r.point(ls), c)
+			a = ws
+		}
+	}
+	if a < b {
 		r.deco(r.point(a), r.point(b), c)
 	}
+}
+
+// skipIndent は、全文の位置 at が行の頭の字下げの中（行の頭から at の前までが、空白とタブ文字と > だけ）なら、at から limit の前までの
+// 空白とタブ文字を飛ばした位置を返す。字下げの中でなければ at を返す。
+func (r *renderer) skipIndent(at, limit int) int {
+	ls := r.d.lineStarts[r.point(at).Row]
+	if len(bytes.Trim(r.d.src[ls:at], " \t>")) > 0 {
+		return at
+	}
+	for at < limit && (r.d.src[at] == ' ' || r.d.src[at] == '\t') {
+		at++
+	}
+	return at
 }
 
 // point は、全文の中のバイト位置 off の tree-sitter の Point を返す。

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
@@ -318,6 +319,214 @@ func TestCodeSpans(t *testing.T) {
 		if got := codeSpans([]byte(text), 0); !slices.Equal(got, want) {
 			t.Errorf("codeSpans(%q) = %v, want %v（インライン用の文法）", text, got, want)
 		}
+	}
+}
+
+// hiddenOn は、隠す範囲のうち row 行目のものの文字を、前から順に返す。
+func hiddenOn(d *document, out output, row int) []string {
+	var got []string
+	for _, c := range out.conceals {
+		if c.Range.Start.Line == row {
+			got = append(got, string(d.line(row)[c.Range.Start.Byte:c.Range.End.Byte]))
+		}
+	}
+	slices.Sort(got)
+	return got
+}
+
+// TestRenderListCodeSpan は、箇条書きと引用の続きの行の字下げが、行をまたぐコードの範囲の中にあるとき、その字下げを隠さず、
+// コードの色も付けないことを確かめる（#538 の 1 つ目の入力）。
+// ブロック用の文法は、怠惰な続きの行（記号の後ろに空白が 2 つある項目の、字下げが 2 列の行など）に block_continuation を作らず、
+// 項目の中身より深い字下げの行では block_continuation の後ろに残りの空白を置く。どちらも、字下げがインラインのテキストに残る。
+// 直す前は、コードの中身の末尾の空白として、閉じの ` の前の字下げの空白を隠した。開きの後ろの空白は、中身の空白なので隠す。
+//
+// req: FR-364, FR-378
+func TestRenderListCodeSpan(t *testing.T) {
+	for _, tt := range []struct {
+		name, text string
+		// row は、閉じの ` の行、indent はその行の字下げのバイト数である。
+		row, indent int
+	}{
+		// PR #537 のレビューの行（続きの行が "  `コード` "）。
+		{"怠惰な続きの行", "-  項目 ` 前の行\n  `コード` ", 1, 2},
+		{"字下げの深い続きの行", "-  項目 ` 前の行\n     `コード` ", 1, 5},
+		{"入れ子の箇条書きの深い字下げ", "- a\n  -  項目 ` 前の行\n      `コード` ", 2, 6},
+		{"引用の中の箇条書きの怠惰な続きの行", "> -  項目 ` 前の行\n  `コード` ", 1, 2},
+		{"引用の中の箇条書きの深い字下げ", "> -  項目 ` 前の行\n>      `コード` ", 1, 7},
+		{"引用の深い字下げ", "> 項目 ` 前の行\n>    `コード` ", 1, 5},
+		{"引用の怠惰な続きの行", "> 項目 ` 前の行\n   `コード` ", 1, 3},
+	} {
+		d := newTestDocument(t, tt.text)
+		r := concealRenderer(t, defaultConfig())
+		out := r.render(d, wideView(100))
+		if got, want := hiddenOn(d, out, tt.row), []string{"`"}; !slices.Equal(got, want) {
+			t.Errorf("%s: %d 行目で隠す文字 = %q, want %q", tt.name, tt.row, got, want)
+		}
+		// 開きの行では、開きの ` と後ろの空白を隠す。
+		if got, want := hiddenOn(d, out, tt.row-1), []string{" ", "`"}; !slices.Equal(got, want) {
+			t.Errorf("%s: %d 行目で隠す文字 = %q, want %q", tt.name, tt.row-1, got, want)
+		}
+		for _, c := range out.decs {
+			if c.Attr == r.cfg.colors[colorQuote] {
+				continue
+			}
+			for row := c.Range.Start.Line; row <= c.Range.End.Line; row++ {
+				if row == tt.row && (row > c.Range.Start.Line || c.Range.Start.Byte < tt.indent) && (row < c.Range.End.Line || c.Range.End.Byte > 0) {
+					t.Errorf("%s: 色 %+v が %d 行目の字下げに掛かる", tt.name, c.Range, row)
+				}
+			}
+		}
+	}
+}
+
+// TestRenderCodeBlockNextLine は、箇条書きと引用の中のコードブロックの色と背景を、コードブロックの後ろの行に付けないことを確かめる（#538 の 2 つ目の入力）。
+// ブロック用の文法は、コードブロックのノードに次の行の頭の字下げと > を含める。直す前は、次の行にもコードブロックの列からコードの色を付け、
+// 字下げのコードブロックの後ろの行では、全角の文字の途中（{3 6}）から行末まで色が付いた。
+//
+// req: FR-359
+func TestRenderCodeBlockNextLine(t *testing.T) {
+	for _, tt := range []struct {
+		name, text string
+		// next は、コードブロックの後ろの行である。
+		next int
+	}{
+		// PR #537 のレビューの行。記号の後ろに空白が 5 つある項目は、字下げのコードブロックになる。
+		{"箇条書きの中の字下げのコードブロック", "- a\n\n-     x\n  ~~打消~~ *斜体* **強調** \\* `コード` ", 3},
+		{"箇条書きの中の囲みのあるコードブロック", "- ```\n  a\n  ```\n  後ろの行", 3},
+		{"引用の中の囲みのあるコードブロック", "> ```\n> a\n> ```\n> 後ろの行", 3},
+		{"引用の中の字下げのコードブロック", ">     a\n> 後ろの行", 1},
+	} {
+		d := newTestDocument(t, tt.text)
+		r := concealRenderer(t, defaultConfig())
+		out := r.render(d, wideView(100))
+		for _, c := range out.decs {
+			if c.Attr == r.cfg.colors[colorCode] && c.Range.End.Line >= tt.next {
+				t.Errorf("%s: コードの色 %+v を %d 行目に付けた", tt.name, c.Range, tt.next)
+			}
+		}
+		for _, v := range out.virts {
+			if v.Position.Line == tt.next && v.Placement == ext.VirtualTextOverlay && strings.TrimSpace(v.Chunks[0].Text) == "" {
+				t.Errorf("%s: %d 行目の行末から右を塗った: %+v", tt.name, tt.next, v)
+			}
+		}
+		// コードブロックの最後の行（閉じの ``` の行を含む）には色を付ける。
+		last := func(c ext.Decoration) bool {
+			return c.Attr == r.cfg.colors[colorCode] && c.Range.Start.Line == tt.next-1
+		}
+		if !slices.ContainsFunc(out.decs, last) {
+			t.Errorf("%s: コードブロックの最後の行 %d に色を付けない", tt.name, tt.next-1)
+		}
+	}
+}
+
+// indentLead は、行の頭の字下げと引用の記号（空白とタブ文字と >）のバイト数である。
+func indentLead(line []byte) int {
+	return len(line) - len(strings.TrimLeft(string(line), " \t>"))
+}
+
+// checkIndentRanges は、描画の結果の隠す範囲とインラインの色が、行の中に収まり、文字の境目を指し、行の頭の字下げと引用の記号に掛からないことを確かめる。
+// 引用の色（行の頭から付ける）は除く。
+func checkIndentRanges(t *testing.T, d *document, r *renderer, out output, label string) {
+	t.Helper()
+	inLine := func(row, col int) bool {
+		line := d.line(row)
+		return col <= len(line) && (col == len(line) || utf8.RuneStart(line[col]))
+	}
+	for _, c := range out.conceals {
+		row := c.Range.Start.Line
+		if c.Range.End.Line != row || !inLine(row, c.Range.Start.Byte) || !inLine(row, c.Range.End.Byte) ||
+			c.Range.Start.Byte < indentLead(d.line(row)) {
+			t.Fatalf("%s: 隠す範囲 %+v が、行 %q の中に収まらないか、字下げに掛かる", label, c.Range, d.line(row))
+		}
+	}
+	for _, c := range out.decs {
+		if c.Attr == r.cfg.colors[colorQuote] {
+			continue
+		}
+		s, e := c.Range.Start, c.Range.End
+		if !inLine(s.Line, s.Byte) || (e.Line < d.lineCount() && !inLine(e.Line, e.Byte)) {
+			t.Fatalf("%s: 色 %+v が行の中に収まらない", label, c.Range)
+		}
+		for row := s.Line; row <= e.Line && row < d.lineCount(); row++ {
+			from, to := 0, d.lineLen(row)
+			if row == s.Line {
+				from = s.Byte
+			}
+			if row == e.Line {
+				to = e.Byte
+			}
+			if from < to && from < indentLead(d.line(row)) {
+				t.Fatalf("%s: 色 %+v が、%d 行目 %q の字下げに掛かる", label, c.Range, row, d.line(row))
+			}
+		}
+	}
+}
+
+// indentWords は、無作為な段落の行の中身に並べる語である。行をまたぐコードの範囲と強調ができるように、組にならない記号を含める。
+var indentWords = []string{"`コード`", "`", "``", "~~打消~~", "*斜体*", "**強調**", "\\*", "*", "_", "あ", "a", "[リンク](http://x)", " ", " "}
+
+// indentParagraph は、無作為な箇条書きと引用の段落を n 行作る。続きの行の頭には、項目の中身の字下げより浅いものと深いもの（4 列未満の差）を混ぜる。
+// 行の中身は全角の文字で始め、コードブロックと見出しにしない。
+func indentParagraph(rng *rand.Rand, n int) string {
+	kinds := []struct{ first, cont string }{
+		{"- ", "  "}, {"-  ", "  "}, {"10) ", "    "}, {"- a\n  - ", "    "}, {"> ", "> "}, {"> - ", ">   "}, {"> > ", "> > "},
+	}
+	k := kinds[rng.IntN(len(kinds))]
+	lines := make([]string, n)
+	for i := range lines {
+		p := k.cont
+		switch {
+		case i == 0:
+			p = k.first
+		case rng.IntN(4) == 0:
+			p = strings.TrimRight(p, " ") + strings.Repeat(" ", rng.IntN(4))
+		}
+		var b strings.Builder
+		b.WriteString(p + "あ")
+		for range 1 + rng.IntN(8) {
+			b.WriteString(indentWords[rng.IntN(len(indentWords))])
+			if rng.IntN(2) == 0 {
+				b.WriteString(" ")
+			}
+		}
+		lines[i] = b.String()
+	}
+	return strings.Join(lines, "\n")
+}
+
+// TestRenderIndentRandom は、無作為な箇条書きと引用の段落（入れ子、全角の文字、行をまたぐコードの範囲と強調を含む）で、隠す範囲と色が
+// 行の中に収まり、字下げと引用の記号に掛からないことを確かめる（#538）。段落の全体を解析する経路と、長い段落を区切りで切る経路の両方を見る。
+//
+// req: FR-364, FR-378
+func TestRenderIndentRandom(t *testing.T) {
+	rng := rand.New(rand.NewPCG(538, 1)) //nolint:gosec // 再現できる無作為な文字列を作るためで、暗号の用途ではない
+	for i := range 1500 {
+		d := newTestDocument(t, indentParagraph(rng, 2+rng.IntN(8)))
+		r := concealRenderer(t, defaultConfig())
+		checkIndentRanges(t, d, r, r.render(d, wideView(100)), fmt.Sprintf("短い段落 %d", i))
+	}
+	cut := 0
+	for i := range 20 {
+		text := indentParagraph(rng, 2*chunkLines+rng.IntN(2*chunkLines))
+		if len(text) <= longInlineBytes {
+			t.Fatalf("長い段落が %d バイト", len(text))
+		}
+		d := newTestDocument(t, text)
+		r := concealRenderer(t, defaultConfig())
+		checkIndentRanges(t, d, r, r.render(d, wideView(100)), fmt.Sprintf("長い段落 %d の全体", i))
+		for _, from := range []int{0, chunkLines - 30, chunkLines + 70} {
+			r := concealRenderer(t, defaultConfig())
+			checkIndentRanges(t, d, r, r.render(d, rangeView(from, from+120)), fmt.Sprintf("長い段落 %d の [%d,%d)", i, from, from+120))
+			for k := range r.inl.used {
+				if len(k) < len(text)/2 {
+					cut++
+					break
+				}
+			}
+		}
+	}
+	if cut == 0 {
+		t.Error("長い段落を区切りで切らなかった")
 	}
 }
 
