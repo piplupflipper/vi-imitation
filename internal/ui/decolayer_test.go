@@ -502,8 +502,10 @@ type refSnap struct {
 // （decoInsert）の 2 つを、同じ層から作る（editor の composeDecorations と同じ）。層をずらすのは 1 回だけにし、2 つの表の両方を比べる。
 // 途中で、ある拡張機能が一覧を送り直す（数個前の版の位置で作り、その版から今までの変更でずらしてから差し替える。editor の decorationsBuilt と同じ）。
 // 送り直しでは、描かない指定を付け替えることもある。
+// 描かない層を除く処理そのもの（FR-382）は、このテストの compose が行うので、ここでは検証しない（editor の composeDecorations のテストが検証する）。
+// このテストが確かめるのは、層を除いて並べ直しても、ずらし方と重ねる順が保たれることである。
 //
-// req: FR-383, FR-382
+// req: FR-383
 func TestDecoLayersSameAsReference(t *testing.T) {
 	trials, seed := refTrials(t, 1500, 7)
 	gen := refGen{rnd: rand.New(rand.NewPCG(seed, 543))} //nolint:gosec // テストの入力を作るだけで、暗号には使わない
@@ -631,6 +633,58 @@ func TestDecoLayerRepsBounded(t *testing.T) {
 	// 入れたテキストの終わりへ移るので、20 バイトの行に戻すと行末まで伸びる）。
 	if got, want := rawOf(l, 7), []string{"0-3 keyword", "5-8 keyword", "10-13 keyword", "15-20 keyword"}; !slices.Equal(got, want) {
 		t.Errorf("line 7 = %q, want %q", got, want)
+	}
+}
+
+// 描かない行に、覚えておける数（maxReps）を超える長さの違う置き換えを当てても、1 つずつ素直にずらした参照と同じ色になる（#543 の PR のレビューの推奨 1）。
+// 1 つの変更に同じ行の置き換えが 9 個ある形と、1 個ずつの変更を 9 回、間で描かずに当てる形の両方を比べる。
+//
+// req: FR-383
+func TestDecoLayerManyReplacesOnUndrawnLine(t *testing.T) {
+	const text = "abcdefghijklmnopqrstuvwxyz0123456789\nABCDEFGHIJKLMNOPQRSTUVWXYZ\nzz\n"
+	hs := []Highlight{
+		{Range: rng(0, 1, 0, 4), Style: StyleKeyword},
+		{Range: rng(0, 6, 0, 13), Style: StyleString},
+		{Range: rng(0, 15, 0, 16), Style: StyleComment},
+		{Range: rng(0, 20, 0, 33), Style: StyleKeyword},
+		{Range: rng(0, 34, 1, 3), Style: StyleString},
+		{Range: rng(1, 5, 1, 9), Style: StyleComment},
+	}
+	// どれも 2 バイトと長さが違い、空でない（同じ長さの置き換えと削除は、覚えておく置き換えにならない）。
+	texts := []string{"x", "あい", "q", "long", "Z", "uvw", "y", "pqrs", "k"}
+	for _, oneChange := range []bool{true, false} {
+		t.Run(fmt.Sprintf("1 つの変更 %v", oneChange), func(t *testing.T) {
+			b := buffer.New(text)
+			l := NewDecoLayerSeq(slices.Values(hs), b.LineCount())
+			ref := refOf(hs, 0)
+			// 0 行目の 1、5、9、… バイト目から 2 バイトずつを、長さの違うテキストで置き換える（逐次の座標）。
+			var eds []buffer.Edit
+			off := 0
+			for i, s := range texts {
+				x := 1 + i*4 + off
+				eds = append(eds, edit(0, x, 0, x+2, s))
+				off += len(s) - 2
+			}
+			changes := [][]buffer.Edit{eds}
+			if !oneChange {
+				changes = nil
+				for _, ed := range eds {
+					changes = append(changes, []buffer.Edit{ed})
+				}
+			}
+			for _, ch := range changes {
+				if _, err := b.Apply(buffer.Transaction{BaseVersion: b.Version(), Edits: ch}); err != nil {
+					t.Fatal(err)
+				}
+				l.ApplyEdits(ch)
+				for _, ed := range ch {
+					refApply(ref, ed)
+				}
+			}
+			if diff := diffRef(NewDecorationLayers([]*DecoLayer{l}), b, ref); diff != "" {
+				t.Fatalf("text %q\n%s", b.Text(), diff)
+			}
+		})
 	}
 }
 
