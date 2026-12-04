@@ -14,6 +14,9 @@ import (
 // errEditOutOfRange は、編集の位置が手元の全文の外を指すことを表す。
 var errEditOutOfRange = errors.New("edit out of range")
 
+// errCancelled は、document の cancel が真を返したので、編集の適用を途中でやめたことを表す。
+var errCancelled = errors.New("cancelled")
+
 // document は、1 つのバッファのブロック用の文法の構文木と、それを作ったもとの全文である。
 //
 // 位置の変換: 本体の位置（ext.Position）は、行の番号と行の先頭からのバイト数の組で、どちらも 0 から数える（基本設計 4.1）。
@@ -37,22 +40,54 @@ type document struct {
 	src []byte
 	// lineStarts は、各行の先頭のバイト位置である。lineStarts[0] は 0 で、長さは行の数（足した改行の後ろの空の行を数えない）である。
 	lineStarts []int
+	// cancel は、編集の適用と解析を途中でやめるかを返す関数である。nil なら途中でやめない。
+	// 解析の goroutine は、拡張機能が終わるときに真を返す関数を入れる（extension.stopping）。
+	// 溜まった編集の適用と大きい全文の解析を待つと、本体が終わった後も拡張機能が残る（#556）。
+	// 途中でやめた document は構文木を持たない（tree が nil）か、全文と食い違うので、捨てる。
+	cancel func() bool
 }
 
 // newDocument は、text を全文から解析した document を作る。parser はブロック用の文法を設定したもので、document が持つ。
-func newDocument(parser *sitter.Parser, text string) *document {
-	d := &document{parser: parser}
+// cancel は document の cancel に入れる。nil でもよい。
+func newDocument(parser *sitter.Parser, text string, cancel func() bool) *document {
+	d := &document{parser: parser, cancel: cancel}
 	d.reset(text)
 	return d
 }
 
 // reset は、構文木を捨て、text を全文から解析し直す。
+// cancel が真を返して解析を途中でやめたときは、構文木を持たない（tree が nil の）状態にする。
 func (d *document) reset(text string) {
 	d.closeTree()
 	d.src = append([]byte(text), '\n')
 	d.lineStarts = lineStartsOf(d.text())
-	d.tree = d.parser.Parse(d.src, nil)
+	d.tree = d.parseSrc(nil)
 	d.stale = false
+}
+
+// cancelled は、cancel が真を返すかどうかを返す。cancel が nil なら偽である。
+func (d *document) cancelled() bool {
+	return d.cancel != nil && d.cancel()
+}
+
+// parseSrc は、d.src を、old（nil でもよい）を前の構文木にして解析する。
+// cancel が真を返したら解析を途中でやめ、パーサーの途中の状態を捨てて nil を返す。
+// tree-sitter は、途中でやめたパーサーで次に解析すると続きから再開するので、捨てないと別の全文の解析に混ざる。
+func (d *document) parseSrc(old *sitter.Tree) *sitter.Tree {
+	if d.cancel == nil {
+		return d.parser.Parse(d.src, old)
+	}
+	src := d.src
+	t := d.parser.ParseWithOptions(func(i int, _ sitter.Point) []byte {
+		if i < len(src) {
+			return src[i:]
+		}
+		return nil
+	}, old, &sitter.ParseOptions{ProgressCallback: func(sitter.ParseState) bool { return d.cancel() }})
+	if t == nil {
+		d.parser.Reset()
+	}
+	return t
 }
 
 // closeTree は、構文木の C のメモリを解放する。
@@ -72,10 +107,14 @@ func (d *document) close() {
 // applyEdits は、buffer/change の編集を、逐次の数え方（ext.BufferChangeParams）のまま先頭から 1 つずつ、構文木と全文に適用する。
 // 解析し直しは parse まで遅らせる。
 // 編集の位置が全文の外を指すときは errEditOutOfRange を包んだ誤りを返す。呼び出し側は reset で解析し直す。
+// cancel が真を返したら、残りの編集を適用せずに errCancelled を返す。そのときの document は全文と食い違うので、捨てる。
 //
 // req: FR-358
 func (d *document) applyEdits(edits []ext.Edit) error {
 	for i, e := range edits {
+		if d.cancelled() {
+			return errCancelled
+		}
 		ie, err := d.inputEdit(e)
 		if err != nil {
 			return fmt.Errorf("edit %d: %w", i, err)
@@ -124,7 +163,7 @@ func (d *document) parse() {
 		return
 	}
 	old := d.tree
-	d.tree = d.parser.Parse(d.src, old)
+	d.tree = d.parseSrc(old)
 	old.Close()
 	d.stale = false
 }

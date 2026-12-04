@@ -56,7 +56,7 @@ func newTestHighlighter(t *testing.T) *highlighter {
 // parse は、言語 fileType で text を全文から解析した document を返す。
 func parse(t *testing.T, h *highlighter, fileType, text string) *document {
 	t.Helper()
-	d := newDocument(h.langs[fileType], text)
+	d := newDocument(h.langs[fileType], text, nil)
 	t.Cleanup(d.close)
 	return d
 }
@@ -382,7 +382,7 @@ func TestIncrementalMatchesFull(t *testing.T) {
 			if string(inc.src) != text {
 				t.Fatalf("%s step %d: text = %q, want %q", ft, step, inc.src, text)
 			}
-			full := newDocument(h.langs[ft], text)
+			full := newDocument(h.langs[ft], text, nil)
 			if g, w := dumpTree(inc.tree), dumpTree(full.tree); g != w {
 				t.Fatalf("%s step %d: tree differs after %+v\n got: %s\nwant: %s", ft, step, edits, g, w)
 			}
@@ -693,7 +693,7 @@ func offsetOf(text string, p ext.Position) int {
 // 新しい終わりの行と列は、編集を適用した後の全文で、開始のバイト位置に挿入したテキストの長さを足した位置を数え直して求める。
 func checkInputEdit(t *testing.T, h *highlighter, text string, e ext.Edit) {
 	t.Helper()
-	d := newDocument(h.langs["go"], text)
+	d := newDocument(h.langs["go"], text, nil)
 	defer d.close()
 	got, err := d.inputEdit(e)
 	if err != nil {

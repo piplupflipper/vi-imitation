@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -20,6 +21,14 @@ const maxDecorationSetBytes = 10 << 20
 
 // tooLargeMessage は、一覧が maxDecorationSetBytes を超えたバッファについて、利用者へ 1 回だけ知らせる文言である。
 const tooLargeMessage = "tree-sitter: 色を付ける範囲の一覧が大きすぎるので、このバッファには色を付けない"
+
+// maxIncrementalEdits は、1 回の解析で、編集を 1 つずつ構文木に適用して増分で解析し直す上限の編集の数である。
+// 超えたら、最後の buffer/change の後の全文から解析し直す（highlighter.process）。
+// 1 つの編集の適用は全文の長さに比例する（document.applyEdits）。5 万行（600 KB）の JSON で、200 の編集の適用と増分の解析が 113 ms、
+// 全文からの解析が 64 ms だった（2026-12-05 の実測）ので、百ほどの編集で釣り合う。
+// :%s/a/あ/g と u を繰り返して 12 万の編集が 1 回の解析に溜まると、1 つずつの適用は 1 分を超えた（#556）。
+// 値は仮である（基本設計 10 章）。
+const maxIncrementalEdits = 64
 
 // job は、まだ解析していない、1 つのバッファへの指示である。
 // ループ（Server がメッセージを処理する goroutine）が積み、解析の goroutine が取り出す。
@@ -386,8 +395,25 @@ func (h *highlighter) work() {
 		h.pending = map[ext.BufferID]*job{}
 		h.mu.Unlock()
 		for id, j := range jobs {
+			if h.stopping() {
+				return
+			}
 			h.process(id, j)
 		}
+	}
+}
+
+// stopping は、close が解析の goroutine に止まるよう知らせたかどうかを返す。どの goroutine から呼んでもよい。
+// 解析の goroutine は、job の間と、編集の適用と解析の途中（document の cancel）でこれを見て、真なら残りを捨てて戻る。
+// 本体が終わって接続が切れた後に、溜まった編集を処理し終えるまで拡張機能が残らないようにする（#556）。
+//
+// req: FR-387
+func (h *highlighter) stopping() bool {
+	select {
+	case <-h.stop:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -409,32 +435,47 @@ func (h *highlighter) process(id ext.BufferID, j *job) {
 		return
 	}
 	d, ok := h.docs[id]
+	var err error
 	switch {
 	case j.reset != nil:
 		if ok && d.lang == j.lang {
-			d.reset(j.reset.Text())
+			err = d.reset(j.reset.Text())
 		} else {
 			if ok {
 				d.close()
 			}
-			d = newDocument(j.lang, j.reset.Text())
+			d = newDocument(j.lang, j.reset.Text(), h.stopping)
 			h.docs[id] = d
 		}
 	case !ok:
 		// 全文を受け取る前の差分は無い（open が先に job を積む）。念のため捨てる。
 		return
 	}
-	if len(j.edits) > 0 {
-		if err := d.applyEdits(j.edits); err != nil {
+	switch {
+	case err != nil:
+	case len(j.edits) > maxIncrementalEdits:
+		// 編集が多いと、1 つずつ適用するより全文から解析し直すほうが速い（applyEdits の doc）。色の結果は同じである。
+		err = d.reset(j.latest.Text())
+	case len(j.edits) > 0:
+		if err = d.applyEdits(j.edits); err != nil && !errors.Is(err, errCancelled) {
 			h.log.Printf("buffer %d: %v; reparsing the whole text", id, err)
-			d.reset(j.latest.Text())
+			err = d.reset(j.latest.Text())
 		}
+	}
+	if err != nil || d.tree == nil {
+		// 拡張機能が終わるので、途中でやめた。構文木の無い document は捨てる。
+		d.close()
+		delete(h.docs, id)
+		return
 	}
 	h.trees.put(id, j.version, d)
 	h.sticky.parsed(id)
 	h.chunk.parsed(id)
+	if h.stopping() {
+		return
+	}
 	decs := d.decorations()
-	if h.superseded(id) {
+	if h.stopping() || h.superseded(id) {
 		return
 	}
 	if size := (ext.DecorationSetParams{Buffer: id, Version: j.version, Decorations: decs}).JSONSize(); size > h.maxBytes {

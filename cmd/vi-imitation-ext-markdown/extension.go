@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -672,6 +673,20 @@ func (x *extension) idle() bool {
 	return len(x.pending) == 0 && !x.busy && x.gstate != grammarPreparing
 }
 
+// stopping は、close が解析の goroutine に止まるよう知らせたかどうかを返す。どの goroutine から呼んでもよい。
+// 解析の goroutine は、job の間と、編集の適用と解析の途中（document の cancel）でこれを見て、真なら残りを捨てて戻る。
+// 本体が終わって接続が切れた後に、溜まった編集を処理し終えるまで拡張機能が残らないようにする（#556）。
+//
+// req: FR-387
+func (x *extension) stopping() bool {
+	select {
+	case <-x.stop:
+		return true
+	default:
+		return false
+	}
+}
+
 // work は、解析の goroutine の本体である。stop が閉じるまで、積まれた job を取り出して処理する。
 func (x *extension) work() {
 	defer close(x.done)
@@ -687,6 +702,9 @@ func (x *extension) work() {
 		x.busy = true
 		x.mu.Unlock()
 		for id, j := range jobs {
+			if x.stopping() {
+				return
+			}
 			x.process(id, j)
 		}
 		x.mu.Lock()
@@ -758,7 +776,7 @@ func (x *extension) process(id ext.BufferID, j *job) {
 		x.rend.inl = newInlineParser(newParser(langs.inline))
 	}
 	if w, wok := x.waiting[id]; wok && !ok && j.reset == nil {
-		s = &docState{doc: newDocument(newParser(langs.block), w.Text()), version: w.Version(), tab: x.tabWidth(id)}
+		s = &docState{doc: newDocument(newParser(langs.block), w.Text(), x.stopping), version: w.Version(), tab: x.tabWidth(id)}
 		x.docs[id] = s
 		ok = true
 	}
@@ -768,7 +786,7 @@ func (x *extension) process(id ext.BufferID, j *job) {
 		if ok {
 			s.doc.reset(j.reset.Text())
 		} else {
-			s = &docState{doc: newDocument(newParser(langs.block), j.reset.Text()), tab: x.tabWidth(id)}
+			s = &docState{doc: newDocument(newParser(langs.block), j.reset.Text(), x.stopping), tab: x.tabWidth(id)}
 			x.docs[id] = s
 		}
 	case !ok:
@@ -776,10 +794,14 @@ func (x *extension) process(id ext.BufferID, j *job) {
 		return
 	}
 	if len(j.edits) > 0 {
-		if err := s.doc.applyEdits(j.edits); err != nil {
+		if err := s.doc.applyEdits(j.edits); err != nil && !errors.Is(err, errCancelled) {
 			x.log.Printf("buffer %d: %v; reparsing the whole text", id, err)
 			s.doc.reset(j.latest.Text())
 		}
+	}
+	if x.stopping() {
+		// 拡張機能が終わるので、途中でやめた（document の cancel）。描かずに戻る。document は close が捨てる。
+		return
 	}
 	if j.reset != nil || len(j.edits) > 0 {
 		s.version = j.version
@@ -828,6 +850,9 @@ func (x *extension) process(id ext.BufferID, j *job) {
 	incremental := s.doc.stale
 	start := time.Now()
 	s.doc.parse()
+	if x.stopping() {
+		return
+	}
 	x.rend.tab = s.tab
 	out := x.rend.render(s.doc, jv.view)
 	if incremental {
