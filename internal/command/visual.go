@@ -28,6 +28,9 @@ type visualState struct {
 	lastMode  Mode
 	headFirst bool
 	eol       bool
+	// startHid と endHid は、抜けたときに start と end の文字を拡張機能が隠していたかである。
+	// gv は、抜けたときには見えていて、選び直すときには隠している端を、見える文字へ移す（concealReselect）。
+	startHid, endHid bool
 }
 
 // visualExtent は、ドットリピートでビジュアルモードのオペレーターを繰り返すための、選択の大きさである（Vim と同じ）。
@@ -134,6 +137,10 @@ func (s *State) saveVisual() {
 		return
 	}
 	s.visual.start, s.visual.end, s.visual.marked = start, end, true
+	s.visual.startHid, s.visual.endHid = false, false
+	if s.concealActive() {
+		s.visual.startHid, s.visual.endHid = s.hidden(start), s.hidden(end)
+	}
 	s.visual.lastMode = s.mode
 	s.visual.headFirst = s.visual.head.Less(s.visual.anchor)
 	// 望みの列はカーソルのものなので、head がカーソルにあるとき（普段の状態）だけ $ の印として読む（extentOf と同じ）。
@@ -149,8 +156,9 @@ func (s *State) saveVisual() {
 // 選び直す両端は、マーク '< と '> と同じ位置である。マークは、Ex のアドレスの '<,'> と同じく編集でずらさない
 // （行を足したり消したりした後の gv は Vim と違う。docs/vim-differences.md）。
 // 行がバッファの外を指していれば最後の行に、行末の後を指していれば行末の後（改行を選ぶ位置）に丸める。
+// 抜けたときには見えていた端が、その後に届いた隠した範囲の一覧で隠れていれば、見える文字へ移す（concealReselect。FR-374）。
 //
-// req: FR-341
+// req: FR-341, FR-374
 func actVisualReselect(s *State, _ editcmd.Command) error {
 	if !s.visual.marked {
 		return failf("no previous visual selection")
@@ -162,7 +170,7 @@ func actVisualReselect(s *State, _ editcmd.Command) error {
 		s.parser.SetVisual(true)
 	}
 	s.mode = prev.lastMode
-	anchor, head := s.clampPos(prev.start), s.clampPos(prev.end)
+	anchor, head := s.concealReselect(s.clampPos(prev.start), s.clampPos(prev.end), prev.startHid, prev.endHid, prev.headFirst, prev.lastMode == ModeVisualLine)
 	if prev.headFirst {
 		anchor, head = head, anchor
 	}

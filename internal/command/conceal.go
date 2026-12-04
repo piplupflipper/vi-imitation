@@ -24,7 +24,8 @@ import (
 //     （PR #526 のレビューの必須 1。行末の **bold** の後の <Esc> と a が、強調の内側に入った）
 //   - 拡張機能が範囲を後から送ったとき（ConcealChanged）は、カーソルが隠した文字の上にあれば、上と同じ規則で見える文字へ移す（FR-374）。
 //     ただし、インサートモードを抜けてから、カーソルが動くかバッファが変わるまでの間に届いた一覧では移さない（上の <Esc> の後の a のため）。
-//     コマンドラインモードの間とキーの列の途中に届いた一覧は、ノーマルモードかビジュアルモードへ戻ってから移す。ビジュアルモードでは選択の始まりも移す
+//     コマンドラインモードの間とキーの列の途中に届いた一覧は、ノーマルモードかビジュアルモードへ戻ってから移す。ビジュアルモードでは選択の始まりも移す。
+//     ビジュアルモードを抜けた後に届いた一覧では、gv で選び直すときに、抜けたときには見えていた端を移す（concealReselect）
 //   - h、l、w、W、e、E、b、B は、回数の 1 回ずつ、着地点が隠した文字なら同じ動作を繰り返す（concealMotion）。オーナーの nvim の
 //     markdown/motions.lua と同じ形で、[hoge](fuga/piyo.html) の [ と ](fuga/piyo.html) を隠した行で、w が hoge に 1 回だけ止まる
 //   - オペレーターの後の移動（dw、cw など）は、隠した文字も本文の文字として数える（オーナーの motions.lua が operator-pending を
@@ -199,6 +200,98 @@ func (s *State) concealArrive() {
 	s.concealAhead = l != nil && l.from == s.cursor && l.version == s.buf.Version()
 	s.avoidConceal(true, true)
 	s.concealAhead = ahead
+}
+
+// concealReselect は、gv が選び直す選択の始まり start と終わり end（どちらも丸めた位置）のうち、ビジュアルモードを抜けたときには
+// 見えていて（startHid、endHid が false）、今は隠した文字の上にある端を、選択の内側の見える文字へ移して返す。
+// 始まりは選択の中の最初の見える文字へ、終わりは選択の中の最後の見える文字へ移す（visibleWithin）。行をまたぐ選択では、
+// 次の行と前の行の文字と、選択の中の改行の位置（行末の後。画面では行末のセル）も選択の中として探す。選択の外へは広げない。
+// 行の中だけで探して見つからなければ逆の向きへ探す形（visibleNear）にしていた間は、行末まで隠れた連なりから始まって改行をまたぐ
+// 選択（[doc](url) の f]v$、f]vj）で、始まりが選択の外の前の c へ移り、gvd が c も消した（PR #553 の再レビューの必須 1）。
+//
+// 一覧が届く前に選んで抜けた選択の端は、一覧が届いて選択の中のカーソルを移したとき（concealArrive）と同じ見える文字へ移す。
+// :9998<CR> の直後に v、<Esc> を打ち、一覧が届いてから gv、d を打つと、画面の選択の i だけが消える（#536。PR #534 の再レビューの推奨 1。
+// 移さないと、見えない [ も消えた）。抜けたときに隠していた端（va[ で選んだ隠した [）は移さず、main と同じ範囲を選び直す。
+// その端は、選んだときから隠れた文字の上にあり、届いた一覧で移す対象（届いた時機で結果が変わる端）ではないためである。
+// 描画を切った間（:markdown.render.toggle）に選んだ端も、抜けたときには見えていたので、同じく移す。
+//
+// 移す端の選択の中に見える文字が 1 つも無い（選んだ範囲の全体が後から隠れた）ときだけ、選択を見える 1 文字にする。その文字は、
+// 選び直したカーソル（head。headFirst なら始まり、そうでなければ終わり）が隠した文字の上にあるときに一覧が届いて移る先
+// （ConcealChanged と同じく後ろの見える文字、無ければ前）で、選択の外の文字になる。隠した文字の上にカーソルを置かない規則を守るためである。
+// 両端を別々に移すと、始まりが隠れた連なりの後ろへ、終わりが前へ移って交差し、選んでいない前後の見える文字を両方とも消した
+// （x [hoge](fuga/piyo.html) y の ]( を選んで gvd を打つと、x [hogy になった。PR #553 のレビューの必須 1）。
+//
+// 行単位の選択（linewise）では、選ぶ行の集まりを変えない。端の行は元のまま、移す端の列だけを、その行の中の見える文字へ移す
+// （visibleNear。その行に見える文字が無ければ元の列のまま）。行単位の選択は列を使わないので、列は画面のカーソルのためだけにある。
+// 文字単位と同じく選択の中を探すと、行頭の隠れた文字にある終わりの端が前の行の改行の位置へ移り、gvd が最後の行を落とした
+// （0Vj の後の gvd が 1 行だけを消した。PR #553 の 3 回目のレビューの必須）。
+//
+// req: FR-374
+func (s *State) concealReselect(start, end buffer.Position, startHid, endHid, headFirst, linewise bool) (buffer.Position, buffer.Position) {
+	if !s.concealActive() {
+		return start, end
+	}
+	ns, ne := start, end
+	if linewise {
+		if !startHid {
+			ns = s.visibleNear(start, true)
+		}
+		if !endHid {
+			ne = s.visibleNear(end, end == start)
+		}
+		return ns, ne
+	}
+	okS, okE := true, true
+	if !startHid {
+		ns, okS = s.visibleWithin(start, end, true)
+	}
+	if !endHid {
+		ne, okE = s.visibleWithin(start, end, false)
+	}
+	if !okS || !okE {
+		head := end
+		if headFirst {
+			head = start
+		}
+		p := s.visibleNear(head, true)
+		return p, p
+	}
+	return ns, ne
+}
+
+// visibleWithin は、start から end まで（どちらも含む）の選択の中で、forward なら最初の、そうでなければ最後の見える位置と true を返す。
+// 見える位置は、隠していない文字と、選択の中の改行の位置（行末の後）である。端が隠していない位置なら、その端を返す。
+// 選択の中に見える位置が無ければ false を返す。
+//
+// req: FR-374
+func (s *State) visibleWithin(start, end buffer.Position, forward bool) (buffer.Position, bool) {
+	p := end
+	if forward {
+		p = start
+	}
+	for !p.Less(start) && !end.Less(p) {
+		if !s.hidden(p) {
+			return p, true
+		}
+		line := s.line(p.Line)
+		switch {
+		case forward && p.Byte < len(line):
+			p.Byte = nextChar(line, p.Byte)
+		case forward:
+			if p.Line >= s.lastLine() {
+				return buffer.Position{}, false
+			}
+			p = pos(p.Line+1, 0)
+		case p.Byte > 0:
+			p.Byte = clusterStart(line, prevChar(line, p.Byte))
+		default:
+			if p.Line == 0 {
+				return buffer.Position{}, false
+			}
+			p = pos(p.Line-1, len(s.line(p.Line-1)))
+		}
+	}
+	return buffer.Position{}, false
 }
 
 // concealNote は、feed がキーを 1 個解釈した後に、一覧が後から届いたときの扱い（ConcealChanged）のための記録を付ける。

@@ -1,11 +1,15 @@
 package command
 
 import (
+	"fmt"
+	"math/rand/v2"
 	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
 // linkConceal は、行の中の markdown のリンク [text](url) の [ と ](url) を隠す、試験用の Conceal である（markdown の描画の拡張機能が
@@ -569,5 +573,292 @@ func TestConcealArrivesAfterSearch(t *testing.T) {
 	feedKeys(s, "n")
 	if got := s.Cursor().Byte; got != 16 {
 		t.Errorf("N n = %d, want 16", got)
+	}
+}
+
+// 一覧が届く前に選んで抜けた選択を、届いた後に gv で選び直すと、抜けたときには見えていて今は隠した文字の上にある端を、
+// 選択の中で一覧が届いたとき（TestConcealArrivesInVisual）と同じ見える文字へ移す。続く d は画面に見える選択だけを消す
+// （#536。PR #534 の再レビューの推奨 1。:9998<CR> の直後の v、<Esc> の後の gv、d が、隠した [ も消した）。
+//
+// req: FR-374
+func TestConcealArrivesBeforeReselect(t *testing.T) {
+	tests := []struct {
+		name       string
+		keys       string // 一覧が届く前のキー
+		after      string // 一覧が届いた後のキー（d の前まで）
+		wantCursor int
+		wantAnchor int
+		want       string
+	}{
+		{"v、<Esc> の後の gv", ":2<CR>v<Esc>", "gv", 1, 1, "[oc](url) z"},
+		{"選択の始まりが後ろの端", ":2<CR>f)v0<Esc>", "gv", 1, 3, "[](url) z"},
+		{"gv の後の o", ":2<CR>v<Esc>", "gvo", 1, 1, "[oc](url) z"},
+		{"gv の後の l", ":2<CR>v<Esc>", "gvl", 2, 1, "[c](url) z"},
+		{"ビジュアルモードの中の gv（今の選択と入れ替える）", ":2<CR>v<Esc>", "$vgv", 1, 1, "[oc](url) z"},
+		{"行単位", ":2<CR>V<Esc>", "gv", 1, 1, "a"},
+	}
+	for _, tt := range tests {
+		s, arrive := setupLateConceal(t, "a\n[doc](url) z")
+		feedKeys(s, tt.keys)
+		arrive()
+		feedKeys(s, tt.after)
+		if got := s.Cursor().Byte; got != tt.wantCursor {
+			t.Errorf("%s: %s の後のカーソル = %d, want %d", tt.name, tt.after, got, tt.wantCursor)
+		}
+		if got := s.visual.anchor.Byte; got != tt.wantAnchor {
+			t.Errorf("%s: %s の後の選択の始まり = %d, want %d", tt.name, tt.after, got, tt.wantAnchor)
+		}
+		feedKeys(s, "d")
+		if got := s.buf.Line(min(1, s.buf.LineCount()-1)); got != tt.want {
+			t.Errorf("%s: %sd = %q, want %q", tt.name, tt.after, got, tt.want)
+		}
+	}
+
+	// 抜けたときにもう隠していた端（va[ で選んだ [）は移さず、選んだときと同じ範囲を選び直す（gv の d は va[ の d と同じ）。
+	var direct string
+	for i, keys := range []string{"va[d", "va[<Esc>gvd"} {
+		s := setupConceal(t, "x [doc](url) y")
+		s.SetCursor(pos(0, 3))
+		feedKeys(s, keys)
+		got := s.buf.Line(0)
+		if i == 0 {
+			direct = got
+		} else if got != direct {
+			t.Errorf("%s = %q, want %q（va[d と同じ）", keys, got, direct)
+		}
+	}
+}
+
+// gv で選び直す範囲の全体が後から隠れた（内側に見える文字が無い）ときは、両端を別々に移して交差させず、選択を 1 文字にする。
+// その文字は、選び直したカーソルが隠した文字の上にあるときに一覧が届いて移る先（後ろの見える文字）である
+// （PR #553 のレビューの必須 1。描画を切った間に ]( を選び、入れてから gvd を打つと、前後の e と空白を両方とも消して x [hogy になった）。
+// 範囲に見える文字が 1 つでも残るときは、これまでどおり両端をそれぞれ見える文字へ移す。
+//
+// req: FR-374
+func TestConcealReselectAllHidden(t *testing.T) {
+	const text = "x [hoge](fuga/piyo.html) y"
+	tests := []struct {
+		name       string
+		keys       string // 一覧が届く前のキー（描画を切った間に選ぶのと同じ）
+		wantCursor int
+		wantAnchor int
+		want       string
+	}{
+		{"]( を選ぶ", "f]vl<Esc>", 24, 24, "x [hoge](fuga/piyo.html)y"},
+		{"]( を逆向きに選ぶ", "f(vh<Esc>", 24, 24, "x [hoge](fuga/piyo.html)y"},
+		{"vi( で URL を選ぶ", "f(vi(<Esc>", 24, 24, "x [hoge](fuga/piyo.html)y"},
+		{"見える e が残る（当たらない）", "fevl<Esc>", 6, 6, "x [hog](fuga/piyo.html) y"},
+		{"見える文字を挟む（当たらない）", "f[vf]<Esc>", 6, 3, "x [](fuga/piyo.html) y"},
+		{"行単位（1 文字にせず、端の列だけを行の中で移す）", "f]Vl<Esc>", 6, 24, ""},
+	}
+	for _, tt := range tests {
+		s, arrive := setupLateConceal(t, text)
+		feedKeys(s, tt.keys)
+		arrive()
+		feedKeys(s, "gv")
+		if got := s.Cursor().Byte; got != tt.wantCursor {
+			t.Errorf("%s: gv の後のカーソル = %d, want %d", tt.name, got, tt.wantCursor)
+		}
+		if got := s.visual.anchor.Byte; got != tt.wantAnchor {
+			t.Errorf("%s: gv の後の選択の始まり = %d, want %d", tt.name, got, tt.wantAnchor)
+		}
+		feedKeys(s, "d")
+		if got := s.buf.Line(0); got != tt.want {
+			t.Errorf("%s: gvd = %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
+// gv が移す端は選択の内側へだけ移し、行をまたぐ選択では、次の行と前の行の文字と、選択の中の改行の位置も選択の中として探す。
+// 行末まで隠れた連なりから始まって改行をまたぐ選択で、始まりを選択の外の前の見える文字へ移さない
+// （PR #553 の再レビューの必須 1。[doc](url) の f]v$ の後の gvd が、選択の外の c も消した）。
+//
+// req: FR-374
+func TestConcealReselectAcrossLines(t *testing.T) {
+	const text = "本文**bold**\n[doc](url)\na [l](u) b [m](v) c"
+	tests := []struct {
+		name string
+		keys string // 一覧が届く前のキー（描画を切った間に選ぶのと同じ）
+		want string // gvd の後のバッファ
+	}{
+		{"f]v$（](url) と改行。改行だけを消す）", "jf]v$<Esc>", "本文**bold**\n[doc](url)a [l](u) b [m](v) c"},
+		{"f]vj（](url)、改行、次の行の頭。改行から見える l までを消す）", "jf]vj<Esc>", "本文**bold**\n[doc](url)](u) b [m](v) c"},
+		{"$hvj（閉じの **、改行、次の行の頭。改行から見える c までを消す）", "$hvj<Esc>", "本文**bold**](url)\na [l](u) b [m](v) c"},
+	}
+	for _, tt := range tests {
+		s, arrive := setupLateConceal(t, text)
+		feedKeys(s, tt.keys)
+		arrive()
+		feedKeys(s, "gvd")
+		if got := s.buf.Text(); got != tt.want {
+			t.Errorf("%s: gvd = %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
+// 行単位の選択の gv は、選ぶ行の集まりを変えない。端の列だけをその行の中の見える文字へ移す
+// （PR #553 の 3 回目のレビューの必須。行頭の隠れた [ にある終わりの端を前の行の改行へ移し、0Vj の後の gvd が 1 行だけを消した）。
+//
+// req: FR-374
+func TestConcealReselectLinewise(t *testing.T) {
+	const text = "x\n[a](b) one\n[c](d) two\n[e](f) three\nlast"
+	tests := []struct {
+		name  string
+		keys  string // 一覧が届く前のキー
+		after string // 一覧が届いた後のキー
+		want  string
+	}{
+		{"0Vj の gvd", "j0Vj<Esc>", "gvd", "x\n[e](f) three\nlast"},
+		{"0V2j の gvd", "j0V2j<Esc>", "gvd", "x\nlast"},
+		{"0Vk の gvd", "jj0Vk<Esc>", "gvd", "x\n[e](f) three\nlast"},
+		{"0Vj の gvy（ggP で見る）", "j0Vj<Esc>", "gvyggP", "[a](b) one\n[c](d) two\nx\n[a](b) one\n[c](d) two\n[e](f) three\nlast"},
+		{"0Vj の gv>", "j0Vj<Esc>", "gv>", "x\n\t[a](b) one\n\t[c](d) two\n[e](f) three\nlast"},
+		{"0Vj の gv<Esc> の後の :'<,'>d", "j0Vj<Esc>", "gv<Esc>:'<lt>,'>d<CR>", "x\n[e](f) three\nlast"},
+	}
+	for _, tt := range tests {
+		s, arrive := setupLateConceal(t, text)
+		feedKeys(s, tt.keys)
+		arrive()
+		feedKeys(s, tt.after)
+		if got := s.buf.Text(); got != tt.want {
+			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
+// gv の性質を、隠した範囲のある文書の無作為な選択で確かめる（PR #553 の 3 回目のレビューが go test -overlay で流した確かめ）。
+// 一覧が届く前に選んで抜け、届いた後に gv で選び直した選択が、文字単位なら次を満たす。
+//   - (a) 元の選択の範囲の中に収まる（元の選択に見える位置が 1 つも無い場合を除く）
+//   - (b) 元の選択の中の見える位置を全部含む
+//   - (c) 両端が見える位置の上にある（行のすべての文字が隠れた行を除く）
+//   - (d) 行の外や文字の途中を指さない
+//
+// 見える位置は、隠していない文字と、選択の中の改行の位置（行末の後）である（visibleWithin）。行単位なら、選ぶ行の集まりが元と同じである。
+//
+// req: FR-374
+func TestConcealReselectRandom(t *testing.T) {
+	pieces := []string{"**b**", "`c`", "[l](u)", "本", "文", "x", "y", " ", "**強調**", "[](v)"}
+	r := rand.New(rand.NewPCG(536, 553)) //nolint:gosec // テストの入力を作るだけで、暗号には使わない
+	for iter := range 3000 {
+		var lines []string
+		for range 1 + r.IntN(4) {
+			var b strings.Builder
+			for range r.IntN(5) {
+				b.WriteString(pieces[r.IntN(len(pieces))])
+			}
+			lines = append(lines, b.String())
+		}
+		text := strings.Join(lines, "\n")
+		s, arrive := setupLateConceal(t, text)
+		posAt := func() buffer.Position {
+			n := r.IntN(len(lines))
+			var cands []int
+			for b := 0; b < len(lines[n]); b = nextChar(lines[n], b) {
+				cands = append(cands, b)
+			}
+			cands = append(cands, len(lines[n]))
+			return pos(n, cands[r.IntN(len(cands))])
+		}
+		a, h := posAt(), posAt()
+		linewise := r.IntN(4) == 0
+		if linewise {
+			s.mode = ModeVisualLine
+		} else {
+			s.mode = ModeVisual
+		}
+		s.parser.SetVisual(true)
+		s.visual.anchor, s.visual.head, s.cursor = a, h, h
+		start, end, _, _ := s.Selection()
+		feedKeys(s, "<Esc>")
+		arrive()
+		feedKeys(s, "gv")
+		ns, ne, lw, ok := s.Selection()
+		where := func() string {
+			return fmt.Sprintf("#%d %q anchor=%v head=%v linewise=%v → %v..%v", iter, text, a, h, linewise, ns, ne)
+		}
+		if !ok || lw != linewise {
+			t.Fatalf("%s: gv がビジュアルモードに入らない", where())
+		}
+		if linewise {
+			if ns.Line != start.Line || ne.Line != end.Line {
+				t.Errorf("%s: 行が %d..%d から変わった", where(), start.Line, end.Line)
+			}
+			continue
+		}
+		for _, p := range []buffer.Position{ns, ne} {
+			line := s.line(p.Line)
+			if p.Byte > len(line) || p.Byte < len(line) && !utf8.RuneStart(line[p.Byte]) {
+				t.Errorf("%s: (d) %v が行の外か文字の途中", where(), p)
+			}
+		}
+		var visible []buffer.Position
+	scan:
+		for p := start; !end.Less(p); {
+			if !s.hidden(p) {
+				visible = append(visible, p)
+			}
+			line := s.line(p.Line)
+			switch {
+			case p.Byte < len(line):
+				p.Byte = nextChar(line, p.Byte)
+			case p.Line < s.lastLine():
+				p = pos(p.Line+1, 0)
+			default:
+				break scan
+			}
+		}
+		if len(visible) == 0 {
+			if ns != ne {
+				t.Errorf("%s: 見える位置の無い選択が 1 文字にならない", where())
+			}
+			continue
+		}
+		if ns.Less(start) || end.Less(ne) {
+			t.Errorf("%s: (a) 元の選択 %v..%v の外へ出た", where(), start, end)
+		}
+		if visible[0].Less(ns) || ne.Less(visible[len(visible)-1]) {
+			t.Errorf("%s: (b) 見える位置 %v..%v を含まない", where(), visible[0], visible[len(visible)-1])
+		}
+		if s.hidden(ns) || s.hidden(ne) {
+			t.Errorf("%s: (c) 端が隠した文字の上", where())
+		}
+	}
+}
+
+// マクロの再生が外部のコマンドを待って止まった間に一覧が届いたら、ノーマルモードのカーソルを見える文字へ移し、続き（ContinueReplay）の
+// x は見える文字に働く。記録のときに一覧が届いてから x を打ったのと同じ結果になる（#536 の 2 件目の確かめ）。
+// 待つ間に一覧が届かなければ、続きの x は隠れていない [ を消す（再生の間は画面を描かないので、窓の外の行の一覧は届かない。
+// docs/vim-differences.md）。
+// このテストは、#536 の前からの動き（ConcealChanged と ContinueReplay）を記録するもので、#536 の直し（concealReselect）を外しても通る。
+//
+// req: FR-374
+func TestConcealArrivesDuringReplay(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		arrive bool
+		want   string
+	}{
+		{"待つ間に届く", true, "[oc](url) z"},
+		{"待つ間に届かない", false, "doc](url) z"},
+	} {
+		s, arrive := setupLateConceal(t, "a\n[doc](url) z")
+		s.registers.named[0] = Register{Text: ":2\r:.!cat\rx", keys: editcmd.MustParseKeys(":2<CR>:.!cat<CR>x"), filled: true}
+		res := feedKeys(s, "@a")
+		last := res[len(res)-1]
+		if last.Shell == nil {
+			t.Fatalf("%s: 再生が外部のコマンドを求めない", tt.name)
+		}
+		if fin := s.FinishShell(last.Shell, []byte("[doc](url) z\n"), 0, nil); fin.Err != nil {
+			t.Fatalf("%s: FinishShell: %v", tt.name, fin.Err)
+		}
+		if tt.arrive {
+			arrive()
+		}
+		if r := s.ContinueReplay(last.Remaining); r.Err != nil {
+			t.Fatalf("%s: ContinueReplay: %v", tt.name, r.Err)
+		}
+		if got := s.buf.Line(1); got != tt.want {
+			t.Errorf("%s: @a = %q, want %q", tt.name, got, tt.want)
+		}
 	}
 }
