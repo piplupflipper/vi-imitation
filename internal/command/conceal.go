@@ -210,9 +210,16 @@ func (s *State) concealArrive() {
 // :9998<CR> の直後に v、<Esc> を打ち、一覧が届いてから gv、d を打つと、画面の選択の i だけが消える（#536。PR #534 の再レビューの推奨 1。
 // 移さないと、見えない [ も消えた）。抜けたときに隠していた端（va[ で選んだ隠した [）は移さず、main と同じ範囲を選び直す。
 // その端は、選んだときから隠れた文字の上にあり、届いた一覧で移す対象（届いた時機で結果が変わる端）ではないためである。
+// 描画を切った間（:markdown.render.toggle）に選んだ端も、抜けたときには見えていたので、同じく移す。
+//
+// 移した始まりが終わりより後ろになる（選んだ範囲の全体が後から隠れ、内側に見える文字が 1 つも無い）ときは、両端を別々に移さず、
+// 選択を 1 文字にする。その文字は、選び直したカーソル（head。headFirst なら始まり、そうでなければ終わり）が隠した文字の上にあるときに
+// 一覧が届いて移る先（ConcealChanged と同じく後ろの見える文字、無ければ前）である。両端を別々に移すと、始まりが隠れた連なりの後ろへ、
+// 終わりが前へ移って交差し、選んでいない前後の見える文字を両方とも消した（x [hoge](fuga/piyo.html) y の ]( を選んで gvd を打つと、
+// x [hogy になった。PR #553 のレビューの必須 1）。
 //
 // req: FR-374
-func (s *State) concealReselect(start, end buffer.Position, startHid, endHid bool) (buffer.Position, buffer.Position) {
+func (s *State) concealReselect(start, end buffer.Position, startHid, endHid, headFirst bool) (buffer.Position, buffer.Position) {
 	if !s.concealActive() {
 		return start, end
 	}
@@ -222,6 +229,14 @@ func (s *State) concealReselect(start, end buffer.Position, startHid, endHid boo
 	}
 	if !endHid {
 		ne = s.visibleNear(end, end == start)
+	}
+	if ne.Less(ns) {
+		head := end
+		if headFirst {
+			head = start
+		}
+		p := s.visibleNear(head, true)
+		return p, p
 	}
 	return ns, ne
 }

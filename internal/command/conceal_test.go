@@ -626,10 +626,51 @@ func TestConcealArrivesBeforeReselect(t *testing.T) {
 	}
 }
 
+// gv で選び直す範囲の全体が後から隠れた（内側に見える文字が無い）ときは、両端を別々に移して交差させず、選択を 1 文字にする。
+// その文字は、選び直したカーソルが隠した文字の上にあるときに一覧が届いて移る先（後ろの見える文字）である
+// （PR #553 のレビューの必須 1。描画を切った間に ]( を選び、入れてから gvd を打つと、前後の e と空白を両方とも消して x [hogy になった）。
+// 範囲に見える文字が 1 つでも残るときは、これまでどおり両端をそれぞれ見える文字へ移す。
+//
+// req: FR-374
+func TestConcealReselectAllHidden(t *testing.T) {
+	const text = "x [hoge](fuga/piyo.html) y"
+	tests := []struct {
+		name       string
+		keys       string // 一覧が届く前のキー（描画を切った間に選ぶのと同じ）
+		wantCursor int
+		wantAnchor int
+		want       string
+	}{
+		{"]( を選ぶ", "f]vl<Esc>", 24, 24, "x [hoge](fuga/piyo.html)y"},
+		{"]( を逆向きに選ぶ", "f(vh<Esc>", 24, 24, "x [hoge](fuga/piyo.html)y"},
+		{"vi( で URL を選ぶ", "f(vi(<Esc>", 24, 24, "x [hoge](fuga/piyo.html)y"},
+		{"見える e が残る（当たらない）", "fevl<Esc>", 6, 6, "x [hog](fuga/piyo.html) y"},
+		{"見える文字を挟む（当たらない）", "f[vf]<Esc>", 6, 3, "x [](fuga/piyo.html) y"},
+		{"行単位", "f]Vl<Esc>", 24, 24, ""},
+	}
+	for _, tt := range tests {
+		s, arrive := setupLateConceal(t, text)
+		feedKeys(s, tt.keys)
+		arrive()
+		feedKeys(s, "gv")
+		if got := s.Cursor().Byte; got != tt.wantCursor {
+			t.Errorf("%s: gv の後のカーソル = %d, want %d", tt.name, got, tt.wantCursor)
+		}
+		if got := s.visual.anchor.Byte; got != tt.wantAnchor {
+			t.Errorf("%s: gv の後の選択の始まり = %d, want %d", tt.name, got, tt.wantAnchor)
+		}
+		feedKeys(s, "d")
+		if got := s.buf.Line(0); got != tt.want {
+			t.Errorf("%s: gvd = %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
 // マクロの再生が外部のコマンドを待って止まった間に一覧が届いたら、ノーマルモードのカーソルを見える文字へ移し、続き（ContinueReplay）の
 // x は見える文字に働く。記録のときに一覧が届いてから x を打ったのと同じ結果になる（#536 の 2 件目の確かめ）。
 // 待つ間に一覧が届かなければ、続きの x は隠れていない [ を消す（再生の間は画面を描かないので、窓の外の行の一覧は届かない。
 // docs/vim-differences.md）。
+// このテストは、#536 の前からの動き（ConcealChanged と ContinueReplay）を記録するもので、#536 の直し（concealReselect）を外しても通る。
 //
 // req: FR-374
 func TestConcealArrivesDuringReplay(t *testing.T) {
