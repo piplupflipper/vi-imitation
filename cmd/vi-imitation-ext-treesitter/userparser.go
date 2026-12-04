@@ -126,6 +126,9 @@ func (h *highlighter) parserDone(p *userParser, lang *language, err error) {
 	} else {
 		p.state = parserReady
 		p.lang = lang
+		// 色付けに使うパーサーなので、拡張機能が終わるときに解析を途中でやめられるようにする（highlighter.cancelFlag）。
+		// 解析の goroutine はこの言語をまだ使っていない（mu の中で ready にする前は、待っているバッファを解析しない）。
+		lang.parser.SetCancellationFlag(h.cancelFlag) //nolint:staticcheck // v0.25.0 の ParseWithOptions は ParseOptions を外さず残す（document.parse の doc）
 		h.userLangs = append(h.userLangs, lang)
 	}
 	for id, w := range h.waiting {

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -75,14 +76,15 @@ func TestApplyEditsKeepsOldText(t *testing.T) {
 	}
 }
 
-// TestParseCancel は、document の cancel が真を返したら、全文からの解析を途中でやめて構文木を持たないことと、
-// 同じ言語のパーサーで次に解析した別の全文が、途中でやめた解析の続きに混ざらないことを確かめる。
+// TestParseCancel は、色付けのパーサーの取り消しの印（highlighter.cancelFlag）が立っていたら、全文からの解析を途中でやめて構文木を持たないことと、
+// 印を下ろした後に同じ言語のパーサーで解析した別の全文が、途中でやめた解析の続きに混ざらないことを確かめる。
 //
 // req: FR-387
 func TestParseCancel(t *testing.T) {
 	h := newTestHighlighter(t)
 	big := largeJSON(20000)
-	d := newDocument(h.langs["json"], big, func() bool { return true })
+	atomic.StoreUintptr(h.cancelFlag, 1)
+	d := newDocument(h.langs["json"], big, nil)
 	if d.tree != nil {
 		d.close()
 		t.Fatal("tree is not nil after a cancelled parse")
@@ -90,6 +92,7 @@ func TestParseCancel(t *testing.T) {
 	if err := d.reset(big); !errors.Is(err, errCancelled) {
 		t.Errorf("reset = %v, want errCancelled", err)
 	}
+	atomic.StoreUintptr(h.cancelFlag, 0)
 	// 同じ *language のパーサーで、別の全文を解析する。途中の状態を捨てていなければ、前の全文の続きの木になる。
 	small := `{"a": [1, 2]}`
 	got := parse(t, h, "json", small)
@@ -177,7 +180,7 @@ const manyEditsTimeout = 60 * time.Second
 // req: FR-35
 func TestServeManyEdits(t *testing.T) {
 	var h *highlighter
-	conn, got, _ := connectWith(t, func(x *highlighter) { h = x }, nil)
+	conn, got, _, _ := connectWithProgress(t, func(x *highlighter) { h = x }, nil)
 	text := shortLinesJSON(4*maxIncrementalEdits + 10) // 置き換えた行は次から選ばれないので、編集の合計より多く並べる
 	if err := conn.Notify(ext.MethodBufferOpen, ext.BufferOpenParams{Buffer: 1, Version: 1, FileType: "json", Text: text}); err != nil {
 		t.Fatal(err)
@@ -222,7 +225,7 @@ func TestServeManyEdits(t *testing.T) {
 // req: FR-35
 func TestServeResetAndManyEdits(t *testing.T) {
 	var h *highlighter
-	conn, got, _ := connectWith(t, func(x *highlighter) { h = x }, nil)
+	conn, got, _, _ := connectWithProgress(t, func(x *highlighter) { h = x }, nil)
 	text := shortLinesJSON(2*maxIncrementalEdits + 10)
 	if err := conn.Notify(ext.MethodBufferOpen, ext.BufferOpenParams{Buffer: 1, Version: 1, FileType: "json", Text: text}); err != nil {
 		t.Fatal(err)

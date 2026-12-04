@@ -40,9 +40,10 @@ type document struct {
 	src []byte
 	// lineStarts は、各行の先頭のバイト位置である。lineStarts[0] は 0 で、長さは行の数（足した改行の後ろの空の行を数えない）である。
 	lineStarts []int
-	// cancel は、編集の適用と解析を途中でやめるかを返す関数である。nil なら途中でやめない。
+	// cancel は、編集の適用を途中でやめるかを返す関数である。nil なら途中でやめない。
 	// 解析の goroutine は、拡張機能が終わるときに真を返す関数を入れる（extension.stopping）。
-	// 溜まった編集の適用と大きい全文の解析を待つと、本体が終わった後も拡張機能が残る（#556）。
+	// 溜まった編集の適用を待つと、本体が終わった後も拡張機能が残る（#556）。
+	// tree-sitter の解析そのものは、パーサーの取り消しの印で途中でやめる（parseSrc の doc）。
 	// 途中でやめた document は構文木を持たない（tree が nil）か、全文と食い違うので、捨てる。
 	cancel func() bool
 }
@@ -56,7 +57,7 @@ func newDocument(parser *sitter.Parser, text string, cancel func() bool) *docume
 }
 
 // reset は、構文木を捨て、text を全文から解析し直す。
-// cancel が真を返して解析を途中でやめたときは、構文木を持たない（tree が nil の）状態にする。
+// パーサーの取り消しの印が立って解析を途中でやめたときは、構文木を持たない（tree が nil の）状態にする。
 func (d *document) reset(text string) {
 	d.closeTree()
 	d.src = append([]byte(text), '\n')
@@ -71,19 +72,15 @@ func (d *document) cancelled() bool {
 }
 
 // parseSrc は、d.src を、old（nil でもよい）を前の構文木にして解析する。
-// cancel が真を返したら解析を途中でやめ、パーサーの途中の状態を捨てて nil を返す。
+// パーサーの取り消しの印（extension.cancelFlag。Parser.SetCancellationFlag）が立っていたら解析を途中でやめ、
+// パーサーの途中の状態を捨てて nil を返す。
 // tree-sitter は、途中でやめたパーサーで次に解析すると続きから再開するので、捨てないと別の全文の解析に混ざる。
+//
+// 途中で止める手段に、進み具合の関数（ParseOptions.ProgressCallback）は使わない。go-tree-sitter v0.25.0 の Parser.ParseWithOptions は、
+// 渡した ParseOptions を大域の表（github.com/mattn/go-pointer の store）に登録したまま外さず、関数が閉じ込めた document が解析のたびに残る
+// （tree-sitter の拡張機能の document.parse の doc。PR #557 の再レビュー）。
 func (d *document) parseSrc(old *sitter.Tree) *sitter.Tree {
-	if d.cancel == nil {
-		return d.parser.Parse(d.src, old)
-	}
-	src := d.src
-	t := d.parser.ParseWithOptions(func(i int, _ sitter.Point) []byte {
-		if i < len(src) {
-			return src[i:]
-		}
-		return nil
-	}, old, &sitter.ParseOptions{ProgressCallback: func(sitter.ParseState) bool { return d.cancel() }})
+	t := d.parser.Parse(d.src, old)
 	if t == nil {
 		d.parser.Reset()
 	}

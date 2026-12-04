@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,19 +43,22 @@ func TestApplyEditsCancel(t *testing.T) {
 	}
 }
 
-// TestParseCancel は、document の cancel が真を返したら全文からの解析を途中でやめて構文木を持たないことと、
-// パーサーの途中の状態を捨て、同じパーサーで次に解析した別の全文が、途中でやめた解析の続きに混ざらないことを確かめる。
+// TestParseCancel は、パーサーの取り消しの印（extension.cancelFlag。blockParser が付ける）が立っていたら全文からの解析を途中でやめて構文木を持たないことと、
+// パーサーの途中の状態を捨て、印を下ろした後に同じパーサーで解析した別の全文が、途中でやめた解析の続きに混ざらないことを確かめる。
 //
 // req: FR-387
 func TestParseCancel(t *testing.T) {
 	g := testGrammars(t)
-	d := newDocument(newParser(g.block), largeMarkdown(5000), func() bool { return true })
+	x := newExtension()
+	t.Cleanup(x.close)
+	atomic.StoreUintptr(x.cancelFlag, 1)
+	d := newDocument(x.blockParser(g.block), largeMarkdown(5000), nil)
 	t.Cleanup(d.close)
 	if d.tree != nil {
 		t.Fatal("tree is not nil after a cancelled parse")
 	}
 	// 同じパーサーで、別の全文を解析し直す。
-	d.cancel = nil
+	atomic.StoreUintptr(x.cancelFlag, 0)
 	small := "# a\n\n- b\n"
 	d.reset(small)
 	want := newTestDocument(t, small)

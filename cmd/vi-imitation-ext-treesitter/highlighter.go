@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"runtime"
 	"sync"
 	"sync/atomic"
 
@@ -105,6 +106,12 @@ type highlighter struct {
 	// chunk は、ブロックの範囲の罫線（chunk.go）を作って送る。trees の構文木を使う。
 	chunk *chunker
 
+	// cancelFlag は、色付けのパーサー（langs と userLangs の言語の parser）の取り消しの印である（Parser.SetCancellationFlag）。
+	// halt が 1 にすると、解析中のパーサーは途中でやめる（document.parse）。C の側が解析の間に読むので、pin で動かないようにしておく。
+	// テキストオブジェクトの問い合わせのパーサーには付けない（textObjects.parser。問い合わせの goroutine は待たない）。
+	cancelFlag *uintptr
+	pin        runtime.Pinner
+
 	// wholeParses は、解析の goroutine が全文から解析した回数である（全文の送り直し、maxIncrementalEdits を超えた編集、
 	// 編集を適用できなかったとき）。テストが、どの経路を通ったか、何回解析したかを確かめるのに使う。
 	wholeParses atomic.Int64
@@ -138,12 +145,15 @@ func newHighlighter() (*highlighter, error) {
 		waiting:  map[ext.BufferID]*waitingBuffer{},
 		prepWake: make(chan struct{}, 1),
 	}
+	h.cancelFlag = new(uintptr)
+	h.pin.Pin(h.cancelFlag)
 	for _, spec := range languages {
 		l, err := newLanguage(spec)
 		if err != nil {
 			h.close()
 			return nil, err
 		}
+		l.parser.SetCancellationFlag(h.cancelFlag) //nolint:staticcheck // v0.25.0 の ParseWithOptions は ParseOptions を外さず残す（document.parse の doc）
 		h.all = append(h.all, l)
 		for _, ft := range spec.fileTypes {
 			if _, dup := h.langs[ft]; dup {
@@ -198,6 +208,8 @@ func (h *highlighter) close() {
 	}
 	h.userLangs = nil
 	h.mu.Unlock()
+	// 取り消しの印を読むパーサーをすべて解放したので、印を動かしてよい。
+	h.pin.Unpin()
 }
 
 // halt は、解析の goroutine に止まるよう知らせて終わりを待ち、パーサの用意の goroutine を取り消して終わりを待つ。
@@ -214,6 +226,9 @@ func (h *highlighter) close() {
 func (h *highlighter) halt() {
 	if h.done != nil {
 		close(h.stop)
+		// 解析中のパーサーを途中でやめさせる（document.parse）。stop を閉じた後に立てるので、
+		// 構文木の無い document を受け取った解析の goroutine は、stopping が真の後に見る。
+		atomic.StoreUintptr(h.cancelFlag, 1)
 		<-h.done
 		h.done = nil
 	}

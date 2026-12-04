@@ -7,9 +7,14 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unsafe"
+
+	sitter "github.com/tree-sitter/go-tree-sitter"
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/ext/server"
@@ -166,6 +171,11 @@ type extension struct {
 	done chan struct{}
 	// halted は、halt を呼んだことを表す。halt を呼んだ goroutine（main.run かテスト）だけが触る。
 	halted bool
+	// cancelFlag は、解析の goroutine が使う文書ごとのブロック用のパーサーの取り消しの印である
+	// （Parser.SetCancellationFlag。blockParser で付ける）。halt が 1 にすると、解析中のパーサーは途中でやめる（document.parseSrc）。
+	// C の側が解析の間に読むので、pin で動かないようにしておく。
+	cancelFlag *uintptr
+	pin        runtime.Pinner
 	// gstate と langs は、文法の用意の状態と、読み込んだ文法である。mu で守る。langs は gstate が grammarReady のときだけ使える。
 	gstate grammarState
 	langs  grammars
@@ -270,6 +280,8 @@ func newExtension() *extension {
 		afterFunc:   func(d time.Duration, f func()) stopper { return time.AfterFunc(d, f) },
 	}
 	x.prepCtx, x.prepCancel = context.WithCancel(context.Background())
+	x.cancelFlag = new(uintptr)
+	x.pin.Pin(x.cancelFlag)
 	x.srv.ErrorLog = x.log
 	x.setDecorations = x.srv.SetDecorations
 	x.setVirtualTexts = x.srv.SetVirtualTexts
@@ -312,6 +324,16 @@ func (x *extension) close() {
 	if x.rend.inl != nil {
 		x.rend.inl.close()
 	}
+	// 取り消しの印を読むパーサー（文書ごとのブロック用）をすべて解放したので、印を動かしてよい。
+	x.pin.Unpin()
+}
+
+// blockParser は、ブロック用の文法 language を設定し、取り消しの印（cancelFlag）を付けたパーサーを作る。解析の goroutine で使う。
+// 行の中の文法のパーサー（renderer.inl）には付けない。描く途中で nil の構文木を受け取らないようにするためで、行の中の解析は短い。
+func (x *extension) blockParser(language unsafe.Pointer) *sitter.Parser {
+	p := newParser(language)
+	p.SetCancellationFlag(x.cancelFlag) //nolint:staticcheck // v0.25.0 の ParseWithOptions は ParseOptions を外さず残す（document.parseSrc の doc）
+	return p
 }
 
 // halt は、用意の goroutine の取得とビルドを取り消して終わりを待ち、解析の goroutine に止まるよう知らせて終わりを待つ。2 回目からは何もしない。
@@ -334,6 +356,9 @@ func (x *extension) halt() {
 		<-prepDone
 	}
 	close(x.stop)
+	// 解析中のパーサーを途中でやめさせる（document.parseSrc）。stop を閉じた後に立てるので、
+	// 構文木の無い document を受け取った解析の goroutine は、必ず stopping が真になってから見る（描かずに戻る）。
+	atomic.StoreUintptr(x.cancelFlag, 1)
 	<-x.done
 }
 
@@ -793,7 +818,7 @@ func (x *extension) process(id ext.BufferID, j *job) {
 		x.rend.inl = newInlineParser(newParser(langs.inline))
 	}
 	if w, wok := x.waiting[id]; wok && !ok && j.reset == nil {
-		s = &docState{doc: newDocument(newParser(langs.block), w.Text(), x.stopping), version: w.Version(), tab: x.tabWidth(id)}
+		s = &docState{doc: newDocument(x.blockParser(langs.block), w.Text(), x.stopping), version: w.Version(), tab: x.tabWidth(id)}
 		x.docs[id] = s
 		ok = true
 	}
@@ -803,7 +828,7 @@ func (x *extension) process(id ext.BufferID, j *job) {
 		if ok {
 			s.doc.reset(j.reset.Text())
 		} else {
-			s = &docState{doc: newDocument(newParser(langs.block), j.reset.Text(), x.stopping), tab: x.tabWidth(id)}
+			s = &docState{doc: newDocument(x.blockParser(langs.block), j.reset.Text(), x.stopping), tab: x.tabWidth(id)}
 			x.docs[id] = s
 		}
 	case !ok:

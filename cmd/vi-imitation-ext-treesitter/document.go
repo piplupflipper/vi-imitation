@@ -15,7 +15,7 @@ import (
 // errEditOutOfRange は、編集の位置が手元の全文の外を指すことを表す。
 var errEditOutOfRange = errors.New("edit out of range")
 
-// errCancelled は、document の cancel が真を返したので、編集の適用か解析を途中でやめたことを表す。
+// errCancelled は、document の cancel が真を返したか、パーサーの取り消しの印が立ったので、編集の適用か解析を途中でやめたことを表す。
 var errCancelled = errors.New("cancelled")
 
 // document は、1 つのバッファの構文木と、それを作ったもとの全文である。
@@ -31,14 +31,16 @@ type document struct {
 	src []byte
 	// lineStarts は、各行の先頭のバイト位置である。lineStarts[0] は 0 で、長さは行の数である。
 	lineStarts []int
-	// cancel は、編集の適用と解析を途中でやめるかを返す関数である。nil なら途中でやめない。
+	// cancel は、編集の適用と色の一覧の計算を途中でやめるかを返す関数である。nil なら途中でやめない。
 	// 解析の goroutine は、拡張機能が終わるときに真を返す関数を入れる（highlighter.stopping）。
-	// 溜まった編集の適用と大きい全文の解析は数秒から数十秒かかることがあり、終わりを待つと、本体が終わった後も拡張機能が残る（#556）。
+	// 溜まった編集の適用と大きい全文の計算は数秒から数十秒かかることがあり、終わりを待つと、本体が終わった後も拡張機能が残る（#556）。
+	// tree-sitter の解析そのものは、cancel ではなく、パーサーの取り消しの印で途中でやめる（parse の doc）。
 	cancel func() bool
 }
 
 // newDocument は、text を全文から解析した document を作る。
-// cancel は document の cancel に入れる。nil でもよい。途中でやめたときは、構文木の無い（tree が nil の）document を返す。
+// cancel は document の cancel に入れる。nil でもよい。
+// パーサーの取り消しの印が立って解析を途中でやめたときは、構文木の無い（tree が nil の）document を返す。
 func newDocument(lang *language, text string, cancel func() bool) *document {
 	d := &document{lang: lang, cancel: cancel}
 	_ = d.reset(text)
@@ -46,7 +48,7 @@ func newDocument(lang *language, text string, cancel func() bool) *document {
 }
 
 // reset は、構文木を捨て、text を全文から解析し直す。
-// cancel が真を返して解析を途中でやめたときは、errCancelled を返し、構文木を持たない（tree が nil の）状態にする。
+// パーサーの取り消しの印が立って解析を途中でやめたときは、errCancelled を返し、構文木を持たない（tree が nil の）状態にする。
 func (d *document) reset(text string) error {
 	d.close()
 	d.src = []byte(text)
@@ -64,19 +66,15 @@ func (d *document) cancelled() bool {
 }
 
 // parse は、d.src を、old（nil でもよい）を前の構文木にして解析する。
-// cancel が真を返したら解析を途中でやめ、パーサーの途中の状態を捨てて nil を返す。
+// パーサーの取り消しの印（highlighter.cancelFlag。Parser.SetCancellationFlag）が立っていたら解析を途中でやめ、
+// パーサーの途中の状態を捨てて nil を返す。
 // tree-sitter は、途中でやめたパーサーで次に解析すると続きから再開するので、捨てないと別の全文の解析に混ざる。
+//
+// 途中で止める手段に、進み具合の関数（ParseOptions.ProgressCallback）は使わない。go-tree-sitter v0.25.0 の Parser.ParseWithOptions は、
+// 渡した ParseOptions を大域の表（github.com/mattn/go-pointer の store）に pointer.Save で登録したまま外さない（parser.go。Unref が無い）。
+// 関数が閉じ込めた document（全文と行の頭の表）が解析のたびに残り、605 KB の JSON を 200 回開いて閉じると拡張機能の RSS が 694 MB になった（PR #557 の再レビュー）。
 func (d *document) parse(old *sitter.Tree) *sitter.Tree {
-	if d.cancel == nil {
-		return d.lang.parser.Parse(d.src, old)
-	}
-	src := d.src
-	t := d.lang.parser.ParseWithOptions(func(i int, _ sitter.Point) []byte {
-		if i < len(src) {
-			return src[i:]
-		}
-		return nil
-	}, old, &sitter.ParseOptions{ProgressCallback: func(sitter.ParseState) bool { return d.cancel() }})
+	t := d.lang.parser.Parse(d.src, old)
 	if t == nil {
 		d.lang.parser.Reset()
 	}
@@ -96,7 +94,8 @@ func (d *document) close() {
 // 各編集は直前の編集までを適用した全文で数えてあるので、適用するたびに数え直さずに、
 // tree-sitter の InputEdit（開始・古い終わり・新しい終わりのバイト位置と Point）が得られる（基本設計 6.1）。
 // 編集の位置が全文の外を指すときは errEditOutOfRange を包んだ誤りを返す。そのときの構文木と全文は途中までの編集を適用したものなので、呼び出し側は reset で解析し直す。
-// cancel が真を返したら、編集の途中でも解析の途中でもやめて errCancelled を返す。そのときの document は使えない（構文木が nil か、全文と食い違う）。
+// cancel が真を返したら編集の途中で、パーサーの取り消しの印が立ったら解析の途中でやめて errCancelled を返す。
+// そのときの document は使えない（構文木が nil か、全文と食い違う）。
 //
 // 全文と行の先頭の表は、最初に 1 回だけ写し、以後はその写しをその場で書き換える（splice）。
 // 前の全文と表は treeStore と共有していて（storedTree の doc）、書き換えると別の goroutine が読む全文が変わるためである。
