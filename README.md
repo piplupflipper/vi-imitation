@@ -1,5 +1,9 @@
 # vi-imitation ✨
 
+<p align="center">
+  <img src="docs/logo.png" width="320" alt="vi-imitation (vii) ロゴ">
+</p>
+
 Vim のキーバインドで動く、ターミナル用のモーダルエディタだよ〜💅
 本体は端末の中で動くから、いつものターミナルでそのまま使えちゃう🖥️
 
