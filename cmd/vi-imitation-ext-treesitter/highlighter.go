@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
+	"runtime"
 	"sync"
+	"sync/atomic"
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/ext/server"
@@ -20,6 +23,17 @@ const maxDecorationSetBytes = 10 << 20
 
 // tooLargeMessage は、一覧が maxDecorationSetBytes を超えたバッファについて、利用者へ 1 回だけ知らせる文言である。
 const tooLargeMessage = "tree-sitter: 色を付ける範囲の一覧が大きすぎるので、このバッファには色を付けない"
+
+// maxIncrementalEdits は、1 回の解析で、編集を 1 つずつ構文木に適用して増分で解析し直す上限の編集の数である。
+// 超えたら、最後の buffer/change の後の全文から解析し直す（highlighter.process）。
+// 1 つの編集の適用は、全文の後ろを詰めるか広げる分で全文の長さに比例する（document.applyEdits）。
+// 2026-12-05 に、行に散らばった 1 バイトを 2 バイトに置き換える n 件の編集で、1 件ずつ適用して増分で解析するのと、
+// 全文から解析するのを比べると、釣り合う n は、1 万行（448 KB）の Go で約 1000、5 万行（605 KB）の JSON で約 5000、
+// 5 万行（3.4 MB）の JSON と 20 万行（14 MB）の JSON で 1000 と 5000 の間だった（表は基本設計 6.1）。
+// 全文から解析するのは、どの大きさでも確かに速い 5000 を超えたときだけにする。
+// :%s/a/あ/g（605 KB の JSON で 17500 件）と u を繰り返して溜まった編集は、全文から解析する（#556）。
+// 値は仮である（基本設計 10 章）。
+const maxIncrementalEdits = 5000
 
 // job は、まだ解析していない、1 つのバッファへの指示である。
 // ループ（Server がメッセージを処理する goroutine）が積み、解析の goroutine が取り出す。
@@ -92,6 +106,16 @@ type highlighter struct {
 	// chunk は、ブロックの範囲の罫線（chunk.go）を作って送る。trees の構文木を使う。
 	chunk *chunker
 
+	// cancelFlag は、色付けのパーサー（langs と userLangs の言語の parser）の取り消しの印である（Parser.SetCancellationFlag）。
+	// halt が 1 にすると、解析中のパーサーは途中でやめる（document.parse）。C の側が解析の間に読むので、pin で動かないようにしておく。
+	// テキストオブジェクトの問い合わせのパーサーには付けない（textObjects.parser。問い合わせの goroutine は待たない）。
+	cancelFlag *uintptr
+	pin        runtime.Pinner
+
+	// wholeParses は、解析の goroutine が全文から解析した回数である（全文の送り直し、maxIncrementalEdits を超えた編集、
+	// 編集を適用できなかったとき）。テストが、どの経路を通ったか、何回解析したかを確かめるのに使う。
+	wholeParses atomic.Int64
+
 	// 以下は解析の goroutine だけが触る。
 	docs map[ext.BufferID]*document
 	// warned は、一覧が大きすぎることを知らせたバッファの集合である。
@@ -121,12 +145,15 @@ func newHighlighter() (*highlighter, error) {
 		waiting:  map[ext.BufferID]*waitingBuffer{},
 		prepWake: make(chan struct{}, 1),
 	}
+	h.cancelFlag = new(uintptr)
+	h.pin.Pin(h.cancelFlag)
 	for _, spec := range languages {
 		l, err := newLanguage(spec)
 		if err != nil {
 			h.close()
 			return nil, err
 		}
+		l.parser.SetCancellationFlag(h.cancelFlag) //nolint:staticcheck // v0.25.0 の ParseWithOptions は ParseOptions を外さず残す（document.parse の doc）
 		h.all = append(h.all, l)
 		for _, ft := range spec.fileTypes {
 			if _, dup := h.langs[ft]; dup {
@@ -148,19 +175,10 @@ func newHighlighter() (*highlighter, error) {
 	return h, nil
 }
 
-// close は、解析の goroutine を止めて終わりを待ち、すべての構文木とパーサーとクエリの C のメモリを解放する。
-// Serve が戻った後に呼ぶ。
+// close は、解析の goroutine を止めて終わりを待ち（halt）、すべての構文木とパーサーとクエリの C のメモリを解放する。
+// Serve が戻った後に呼ぶ。テストが使う。拡張機能のプロセスが終わるとき（main.run）は halt だけを呼ぶ。
 func (h *highlighter) close() {
-	if h.done != nil {
-		close(h.stop)
-		<-h.done
-		h.done = nil
-	}
-	if h.prepDone != nil {
-		h.prepCancel()
-		<-h.prepDone
-		h.prepDone = nil
-	}
+	h.halt()
 	if h.objects != nil {
 		h.objects.close()
 	}
@@ -190,6 +208,35 @@ func (h *highlighter) close() {
 	}
 	h.userLangs = nil
 	h.mu.Unlock()
+	// 取り消しの印を読むパーサーをすべて解放したので、印を動かしてよい。
+	h.pin.Unpin()
+}
+
+// halt は、解析の goroutine に止まるよう知らせて終わりを待ち、パーサの用意の goroutine を取り消して終わりを待つ。
+// 2 回目からは何もしない。
+//
+// 拡張機能のプロセスが終わるとき（main.run）は、close ではなくこれだけを呼ぶ。
+// 構文木とパーサーの C のメモリはプロセスが終われば返るので、解放を待たない。20 万行（14 MB）の JSON では、
+// 構文木の解放（ts_tree_delete）だけで 0.6 秒かかり、本体が終わってから拡張機能が終わるまでを延ばしていた（#556 のレビュー。SIGQUIT のダンプで確かめた）。
+// 見出しの帯、罫線、テキストオブジェクトの goroutine も待たない。どれも永続の状態を持たず、テキストオブジェクトの問い合わせの goroutine は
+// 全文の解析の途中で止まれないためである。
+// パーサの用意の goroutine は待つ。取得とビルドの途中で切ると、ロックファイルと置き場所の後始末が走らないためである（userparser.go）。
+//
+// req: FR-387
+func (h *highlighter) halt() {
+	if h.done != nil {
+		close(h.stop)
+		// 解析中のパーサーを途中でやめさせる（document.parse）。stop を閉じた後に立てるので、
+		// 構文木の無い document を受け取った解析の goroutine は、stopping が真の後に見る。
+		atomic.StoreUintptr(h.cancelFlag, 1)
+		<-h.done
+		h.done = nil
+	}
+	if h.prepDone != nil {
+		h.prepCancel()
+		<-h.prepDone
+		h.prepDone = nil
+	}
 }
 
 // server は、フックを登録した Server を返し、解析の goroutine を動かし始める。
@@ -386,8 +433,25 @@ func (h *highlighter) work() {
 		h.pending = map[ext.BufferID]*job{}
 		h.mu.Unlock()
 		for id, j := range jobs {
+			if h.stopping() {
+				return
+			}
 			h.process(id, j)
 		}
+	}
+}
+
+// stopping は、close が解析の goroutine に止まるよう知らせたかどうかを返す。どの goroutine から呼んでもよい。
+// 解析の goroutine は、job の間と、編集の適用と解析の途中（document の cancel）でこれを見て、真なら残りを捨てて戻る。
+// 本体が終わって接続が切れた後に、溜まった編集を処理し終えるまで拡張機能が残らないようにする（#556）。
+//
+// req: FR-387
+func (h *highlighter) stopping() bool {
+	select {
+	case <-h.stop:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -409,32 +473,56 @@ func (h *highlighter) process(id ext.BufferID, j *job) {
 		return
 	}
 	d, ok := h.docs[id]
-	switch {
-	case j.reset != nil:
-		if ok && d.lang == j.lang {
-			d.reset(j.reset.Text())
+	if j.reset == nil && !ok {
+		// 全文を受け取る前の差分は無い（open が先に job を積む）。念のため捨てる。
+		return
+	}
+	// 編集が多いと、1 つずつ適用するより全文から解析し直すほうが速い（maxIncrementalEdits の doc）。色の結果は同じである。
+	// 全文の送り直し（reset）の後の編集が多いときも、送り直しの全文は解析せずに、最後の全文から 1 回だけ解析する。
+	full := len(j.edits) > maxIncrementalEdits
+	var err error
+	if j.reset != nil || full {
+		src, lang := j.reset, j.lang
+		if full {
+			src = j.latest
+		}
+		h.wholeParses.Add(1)
+		if j.reset == nil {
+			lang = d.lang
+		}
+		if ok && d.lang == lang {
+			err = d.reset(src.Text())
 		} else {
 			if ok {
 				d.close()
 			}
-			d = newDocument(j.lang, j.reset.Text())
+			d = newDocument(lang, src.Text(), h.stopping)
 			h.docs[id] = d
 		}
-	case !ok:
-		// 全文を受け取る前の差分は無い（open が先に job を積む）。念のため捨てる。
-		return
 	}
-	if len(j.edits) > 0 {
-		if err := d.applyEdits(j.edits); err != nil {
+	switch {
+	case err != nil, full:
+	case len(j.edits) > 0:
+		if err = d.applyEdits(j.edits); err != nil && !errors.Is(err, errCancelled) {
 			h.log.Printf("buffer %d: %v; reparsing the whole text", id, err)
-			d.reset(j.latest.Text())
+			h.wholeParses.Add(1)
+			err = d.reset(j.latest.Text())
 		}
+	}
+	if err != nil || d.tree == nil {
+		// 拡張機能が終わるので、途中でやめた。構文木の無い document は捨てる。
+		d.close()
+		delete(h.docs, id)
+		return
 	}
 	h.trees.put(id, j.version, d)
 	h.sticky.parsed(id)
 	h.chunk.parsed(id)
-	decs := d.decorations()
-	if h.superseded(id) {
+	if h.stopping() {
+		return
+	}
+	decs := d.decorations() // 止まる知らせで途中でやめたら nil を返す
+	if h.stopping() || h.superseded(id) {
 		return
 	}
 	if size := (ext.DecorationSetParams{Buffer: id, Version: j.version, Decorations: decs}).JSONSize(); size > h.maxBytes {
@@ -446,6 +534,9 @@ func (h *highlighter) process(id ext.BufferID, j *job) {
 				h.log.Printf("buffer %d: message/show: %v", id, err)
 			}
 		}
+	}
+	if h.stopping() {
+		return
 	}
 	h.publish(id, j.version, decs)
 }

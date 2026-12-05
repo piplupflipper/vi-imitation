@@ -28,7 +28,7 @@ func parseWith(t *testing.T, name, text string) *document {
 		t.Fatal(err)
 	}
 	t.Cleanup(lang.close)
-	d := newDocument(lang, text)
+	d := newDocument(lang, text, nil)
 	t.Cleanup(d.close)
 	return d
 }

@@ -66,7 +66,7 @@ func newTestRenderer(t testing.TB, cfg *config) *renderer {
 // newTestDocument は、text を解析した文書を作る。
 func newTestDocument(t testing.TB, text string) *document {
 	t.Helper()
-	d := newDocument(newParser(testGrammars(t).block), text)
+	d := newDocument(newParser(testGrammars(t).block), text, nil)
 	t.Cleanup(d.close)
 	return d
 }
