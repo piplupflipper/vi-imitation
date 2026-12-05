@@ -1,5 +1,7 @@
 package ui
 
+import "math"
+
 // 長い行の折り返し（FR-156。基本設計の「行の折り返し」）。
 //
 // Frame.Wrap が true なら、バッファの行を本文の幅（textWidth）で見た目の行に分けて描く（Vim の 'wrap'。'linebreak' はオフで、文字の切れ目で分ける）。
@@ -356,6 +358,7 @@ func (l WrapLines) Rows(n int, line string) int {
 //
 // 折り返さない塊の行（FR-388）は、行の先頭からの列から、その文字を見せるように塊の位置を動かした後（followLeft）の塊の左の端の列を引いた列を返す
 // （nowrap.go の doc）。文字が今の位置で余白を残して見えていれば、今の左の端から数えた列である。
+// 空の行は 0 である（描画は塊の位置を動かさず、カーソルを本文の 0 列目に描く。followBlock）。
 //
 // req: FR-389
 func (l WrapLines) Column(n int, line string, byteOff int) int {
@@ -372,11 +375,16 @@ func (l WrapLines) Column(n int, line string, byteOff int) int {
 // ByteAt は、n 行目（テキスト line）で表示の列 col を占める文字の位置を返す。">" の列と続きの行の記号の列は、その後の文字の列として数える。
 // col が行の最後の文字より右なら最後の文字を、空の行では 0 を返す（Columns.ByteAt と同じ）。
 // 折り返さない塊の行（FR-388）は、列を塊の今の左の端から数える（塊の左の端より左の列は、行の先頭の側の文字にする）。
+// 左の端を足すとあふれる列（$ の後の望みの列 WantEOL は math.MaxInt）は、行の最後の文字にする（PR #566 のレビューの必須 1）。
 //
 // req: FR-389
 func (l WrapLines) ByteAt(n int, line string, col int) int {
 	if g := l.nowrap.group(n); g != nil {
-		return l.w.rule.plainByteAt(n, line, max(col+g.left(), 0))
+		abs := math.MaxInt
+		if left := g.left(); col <= math.MaxInt-left {
+			abs = col + left
+		}
+		return l.w.rule.plainByteAt(n, line, max(abs, 0))
 	}
 	if l.w.rule.wordBreak {
 		return l.w.byteAtWB(n, line, max(col, 0))
@@ -450,6 +458,10 @@ func (r *Renderer) cursorScreen(text Text, f *Frame, cur cursorPlace) (row, col 
 	}
 	if g := r.block(cur.line); g != nil && cur.nowrap {
 		// 折り返さない塊の行は、塊の今の横の位置（描画で動かした後のもの）から数える（FR-388）。
+		// 空の行は塊の位置を動かさないので、行末のセルと同じく本文の 0 列目に置く（FR-389。drawUnwrapped の行末のセル）。
+		if cur.blank {
+			return r.screenRow(text, f, cur.line), r.textLeft()
+		}
 		return r.screenRow(text, f, cur.line), r.textLeft() + cur.col - g.left()
 	}
 	return r.screenRow(text, f, cur.line) + cur.row, r.textLeft() + cur.x

@@ -104,6 +104,53 @@ func TestNoWrapEditor(t *testing.T) {
 	}
 }
 
+// $ の直後の j と k は、塊の行どうしでも、塊の外から塊へでも、行末へ移り、塊の位置を左の端へ戻さない（PR #566 のレビューの必須 1。
+// 望みの列 WantEOL に塊の位置を足してあふれ、行の先頭へ移っていた）。
+// 塊の中の空の行（#565 の罫線を重ねる行）にカーソルが入っても、塊の位置は動かさず、カーソルを本文の 0 列目に描く。
+//
+// req: FR-389
+func TestNoWrapEOLAndBlankLine(t *testing.T) {
+	long := strings.Repeat("x", 50)
+	text := "intro\n\n" + strings.Join(nowrapRows, "\n") + "\n\n" + long + "\n"
+	h := mouseStart(t, Config{}, map[string]string{"a.md": text}, "a.md")
+	h.keys(":set wrap<CR>")
+	h.settle()
+	h.setNoWrap(h.version(), nil, ext.NoWrapRegion{StartLine: 1, EndLine: 6})
+	screenCol := func() int {
+		h.term.mu.Lock()
+		defer h.term.mu.Unlock()
+		return h.term.last.Cursor.Col
+	}
+	check := func(what string, keys string, want buffer.Position, left int) {
+		t.Helper()
+		h.keys(keys)
+		h.settle()
+		if cur, l := h.cursor(), h.blockLeft(2); cur != want || l != left {
+			t.Errorf("%s（%s）= カーソル %+v、塊の位置 %d, want %+v、%d", what, keys, cur, l, want, left)
+		}
+	}
+	check("塊の行の行末", "jj$", buffer.Position{Line: 2, Byte: 45}, 25)
+	check("$ の後の j", "j", buffer.Position{Line: 3, Byte: 45}, 25)
+	check("$ の後の k", "k", buffer.Position{Line: 2, Byte: 45}, 25)
+	// 塊の外の行の行末から、空の行を通って塊の行へ k で入る。
+	check("塊の外の行末", "G$", buffer.Position{Line: 6, Byte: 49}, 25)
+	check("空の行へ k", "k", buffer.Position{Line: 5, Byte: 0}, 25)
+	h.screenHas("空の行で塊の位置を保つ", nowrapRows[2][25:]+"\n\n"+long[:40])
+	if c := screenCol(); c != 0 {
+		t.Errorf("空の行のカーソルの画面の列 = %d, want 0", c)
+	}
+	check("空の行から $ の後の k", "k", buffer.Position{Line: 4, Byte: 45}, 25)
+	// 上の空の行へ j で入っても位置を保ち、続く j は塊の左の端から数えた列（0 列。行の 25 バイト目）へ移る。
+	check("塊の外の行", "gg", buffer.Position{Line: 0, Byte: 0}, 25)
+	check("上の空の行へ j", "j", buffer.Position{Line: 1, Byte: 0}, 25)
+	if c := screenCol(); c != 0 {
+		t.Errorf("上の空の行のカーソルの画面の列 = %d, want 0", c)
+	}
+	check("空の行から j", "j", buffer.Position{Line: 2, Byte: 25}, 25)
+	// 空でない行の、塊の左の端より左の文字へ移れば、位置は動く。
+	check("0 で行頭", "0", buffer.Position{Line: 2, Byte: 0}, 0)
+}
+
 // 塊の行の番号は、編集に合わせてずれ、ずれた塊は位置を保つ。古い版の一覧は今の版へずらす。拡張機能が送り直した一覧は、重なる前の塊の位置を
 // 引き継ぐ。hideModes に insert を書いた一覧は、インサートモードの窓では使わない。拡張機能が止まったら消す。
 // 行を折り返さない窓では、一覧があっても今までどおり窓の全体が横にスクロールする。

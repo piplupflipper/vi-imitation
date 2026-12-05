@@ -260,6 +260,9 @@ type cursorPlace struct {
 	// nowrap は、行を折り返すときに、カーソルの行が折り返さない塊（FR-388。nowrap.go）の行であることを表す。そのときは、col、start、end を
 	// 折り返さないときと同じく行の先頭から数え、row は 0、x は描画の前の塊の位置からの列にする（画面の列は cursorScreen が塊の今の位置から数える）。
 	nowrap bool
+	// blank は、nowrap のときに、カーソルの行が空の行（行末のセルしか無い行）であることを表す。塊の位置を動かさず（followBlock）、
+	// カーソルを本文の 0 列目に描く（cursorScreen。FR-389）。
+	blank bool
 }
 
 // Render は、f を描いた画面を返す。
@@ -433,6 +436,7 @@ func (r *Renderer) placeCursor(text Text, f *Frame) cursorPlace {
 		// 折り返さない塊の行は、折り返さないときと同じく数える（FR-388）。
 		p = r.placeColumn(text, f)
 		p.nowrap = true
+		p.blank = text.Line(line) == ""
 		p.x = p.col - g.left()
 		if r.heights != nil && f.Text != nil {
 			r.heights[line] = 1

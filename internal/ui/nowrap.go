@@ -162,11 +162,13 @@ func (r *Renderer) block(n int) *noWrapGroup {
 }
 
 // followBlock は、カーソルが折り返さない塊の行にあれば、その塊の横の位置を、カーソルが左右の余白を残して見えるように動かす（FR-389）。
+// ただし、空の行（行末のセルしか無い行。#565 の罫線を重ねる行）では動かさず、カーソルを本文の 0 列目に描く（cursorScreen）。
+// 塊の外からその行を通って塊へ入るたびに、位置が左の端へ戻らないためである（PR #566 のレビューの推奨 1 へのオーケストレータの決め）。
 //
 // req: FR-389
 func (r *Renderer) followBlock(cur cursorPlace) {
 	g := r.block(cur.line)
-	if g == nil || !cur.nowrap {
+	if g == nil || !cur.nowrap || cur.blank {
 		return
 	}
 	if w := r.textWidth(); w > 0 {
