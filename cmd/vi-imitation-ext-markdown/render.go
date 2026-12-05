@@ -20,7 +20,7 @@ type view struct {
 	// diff は、バッファを出している窓のどれかが見比べの片側であることを表す。コードブロックの背景を塗らない
 	// （render-markdown.nvim が見比べの窓でコードブロックの背景を消すのと同じ。見比べの色を隠さないため）。
 	diff bool
-	// minColumns は、バッファを出している窓の本文の列数の最小である。0 なら分からない。テーブルが収まるかの判定に使う（FR-363）。
+	// minColumns は、バッファを出している窓の本文の列数の最小である。0 なら分からない。テーブルが収まるかの判定に使う（FR-363、FR-390）。
 	minColumns int
 	// fill は、行末から窓の右の端までを塗るときの、行の頭から数えた列数である。窓の本文の列数に横のスクロールの位置を足したものの最大で、
 	// 分からなければ defaultFill である。
@@ -45,14 +45,18 @@ type output struct {
 	virts []ext.VirtualText
 	// conceals は、隠す範囲（conceal/set）である。renderer.concealing が偽なら空である。
 	conceals []ext.Conceal
+	// noWraps は、折り返さずに描かせる行の塊（noWrap/set。幅に収まらないテーブルの行）である。renderer.noWrapping が偽なら空である。
+	noWraps []ext.NoWrapRegion
 }
 
 // empty は、描いたものが無いかを返す。
-func (o output) empty() bool { return len(o.decs) == 0 && len(o.virts) == 0 && len(o.conceals) == 0 }
+func (o output) empty() bool {
+	return len(o.decs) == 0 && len(o.virts) == 0 && len(o.conceals) == 0 && len(o.noWraps) == 0
+}
 
 // emptyOutput は、描いたものを消すときに送る、空の一覧の組である。
 func emptyOutput() output {
-	return output{decs: []ext.Decoration{}, virts: []ext.VirtualText{}, conceals: []ext.Conceal{}}
+	return output{decs: []ext.Decoration{}, virts: []ext.VirtualText{}, conceals: []ext.Conceal{}, noWraps: []ext.NoWrapRegion{}}
 }
 
 // renderer は、ブロックの構文木から、装飾の範囲（decoration/set）と仮想テキスト（virtualText/set）と隠す範囲（conceal/set）を作る。
@@ -63,6 +67,9 @@ type renderer struct {
 	// concealing は、記号と URL を隠し、リンクのアイコンを出すかである（段階 2。#530）。本体が範囲を隠せる（拡張機能 API 0.31.0 以降）
 	// ときに拡張機能が true にする。偽なら段階 1 と同じく、色と飾りだけを付ける。
 	concealing bool
+	// noWrapping は、窓の幅に収まらないテーブルも描き、その行を折り返さない塊（noWrap/set）として送るかである（FR-390。#565）。
+	// 本体が行の塊を折り返さずに描ける（拡張機能 API 0.34.0 以降）ときに拡張機能が true にする。偽なら、収まらないテーブルは素のまま見せる。
+	noWrapping bool
 
 	// 以下は 1 回の描画（render）の間だけ使う。
 	d        *document
@@ -138,6 +145,9 @@ func (r *renderer) render(d *document, v view) output {
 	}
 	if out.conceals == nil {
 		out.conceals = []ext.Conceal{}
+	}
+	if out.noWraps == nil {
+		out.noWraps = []ext.NoWrapRegion{}
 	}
 	return out
 }

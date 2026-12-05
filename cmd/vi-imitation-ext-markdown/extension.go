@@ -57,6 +57,11 @@ const hideAPIVersion = "0.32.0"
 // 同梱の配色 iceberg と同じ直の色（legacyColors）で付ける（FR-384）。
 const styleAPIVersion = "0.33.0"
 
+// noWrapAPIVersion は、行を折り返す窓の中で指定した行の塊を折り返さずに描かせられる（noWrap/set）本体の拡張機能 API の版である（#564）。
+// これ以降の本体では、窓の幅に収まらないテーブルも描き、テーブルの行を折り返さない塊として送る（FR-390）。
+// これより古い本体には noWrap/set を送らず、収まらないテーブルは素のまま見せる（FR-363 の段階 1 からの形）。
+const noWrapAPIVersion = "0.34.0"
+
 // insertOnly は、インサートモードの窓では描かない一覧の hideModes である。
 var insertOnly = []ext.Mode{ext.ModeInsert}
 
@@ -121,10 +126,11 @@ type job struct {
 type extension struct {
 	srv *server.Server
 	log *log.Logger
-	// setDecorations、setVirtualTexts、setConceals、notify は、本体へ送る関数である。srv のメソッドを入れる。
+	// setDecorations、setVirtualTexts、setConceals、setNoWraps、notify は、本体へ送る関数である。srv のメソッドを入れる。
 	setDecorations  func(ext.DecorationSetParams) error
 	setVirtualTexts func(ext.VirtualTextSetParams) error
 	setConceals     func(ext.ConcealSetParams) error
+	setNoWraps      func(ext.NoWrapSetParams) error
 	notify          func(ext.MessageLevel, string) error
 	report          func(ext.ProgressReportParams) error
 	// getOptions は、本体の設定の値を問い合わせる（option/get）。見出しの # の後ろのタブ文字の幅を数えるのに使う。
@@ -286,6 +292,7 @@ func newExtension() *extension {
 	x.setDecorations = x.srv.SetDecorations
 	x.setVirtualTexts = x.srv.SetVirtualTexts
 	x.setConceals = x.srv.SetConceals
+	x.setNoWraps = x.srv.SetNoWraps
 	x.notify = x.srv.ShowMessage
 	x.report = x.srv.ReportProgress
 	x.getOptions = x.srv.GetOptions
@@ -297,6 +304,7 @@ func newExtension() *extension {
 		x.supported = !ext.VersionLess(e.APIVersion, minAPIVersion)
 		// initialize の応答より前に buffer/open は届かないので、解析の goroutine が rend を使い始めるのはこの後である。
 		x.rend.concealing = !ext.VersionLess(e.APIVersion, concealAPIVersion)
+		x.rend.noWrapping = !ext.VersionLess(e.APIVersion, noWrapAPIVersion)
 		x.hideInsert = !ext.VersionLess(e.APIVersion, hideAPIVersion)
 		return nil
 	})
@@ -621,7 +629,8 @@ func (x *extension) toggle() {
 //     重ならないようにする）。新しい本体では、窓のモードで描き直さない。一覧に hideModes を付けて送り、インサートモードの窓では
 //     本体が描かない（FR-361）ので、モードが変わっても一覧は同じである
 //   - どれかの窓が見比べの片側なら、コードブロックの背景を塗らない
-//   - テーブルが収まるかは、最も狭い窓の列数で決め、行末から右を塗る幅は、最も広い窓（横のスクロールの位置を足したもの）に合わせる
+//   - テーブルが収まるかは、最も狭い窓の列数で決め（収まらなければ、素のまま見せるか、折り返さない塊にする。FR-390）、
+//     行末から右を塗る幅は、最も広い窓（横のスクロールの位置を足したもの）に合わせる
 //   - 描く行の範囲は、窓に見えている行の範囲をすべて含むものにする（rangeOf）
 //
 // 窓に出ていないバッファ（ほかのタブにあるもの）は、前に積んだ条件（keep が true のとき）の範囲を保ち、インサートモードでないとする。
@@ -941,13 +950,15 @@ func (x *extension) superseded(id ext.BufferID) bool {
 	return ok
 }
 
-// publish は、decoration/set と conceal/set と virtualText/set を送る。送れなければログに書く。
+// publish は、decoration/set と conceal/set と virtualText/set と noWrap/set を送る。送れなければログに書く。
 // 本体が範囲を隠せない（concealing が偽）ときは、conceal/set を送らない（古い本体は知らない通知としてログに書く）。
-// 隠す範囲とアイコン（仮想テキスト）は、隠す範囲を先に送る。
-// 本体が hideAPIVersion 以降なら、3 つの一覧に、インサートモードの窓では描かない印（hideModes）を付ける（FR-361）。
+// 本体が行の塊を折り返さずに描けない（noWrapping が偽）ときは、noWrap/set を送らない。
+// 隠す範囲とアイコン（仮想テキスト）は、隠す範囲を先に送る。折り返さない塊は、テーブルの罫線と詰め物（仮想テキスト）の後に送る。
+// 本体が hideAPIVersion 以降なら、4 つの一覧に、インサートモードの窓では描かない印（hideModes）を付ける（FR-361）。
+// 折り返さない塊も同じ印を付け、テーブルを描かないインサートモードの窓では、素のテーブルの行を折り返して見せる（FR-390）。
 // 一覧が本体の受信の上限を超えるときは、送らずにログに書く（server.ErrMessageTooLarge）。
 //
-// req: FR-361, FR-378, FR-381
+// req: FR-361, FR-378, FR-381, FR-390
 func (x *extension) publish(id ext.BufferID, version ext.Version, out output) {
 	var hide []ext.Mode
 	if x.hideInsert {
@@ -963,5 +974,10 @@ func (x *extension) publish(id ext.BufferID, version ext.Version, out output) {
 	}
 	if err := x.setVirtualTexts(ext.VirtualTextSetParams{Buffer: id, Version: version, VirtualTexts: out.virts, HideModes: hide}); err != nil {
 		x.log.Printf("buffer %d: virtualText/set: %v", id, err)
+	}
+	if x.rend.noWrapping {
+		if err := x.setNoWraps(ext.NoWrapSetParams{Buffer: id, Version: version, Regions: out.noWraps, HideModes: hide}); err != nil {
+			x.log.Printf("buffer %d: noWrap/set: %v", id, err)
+		}
 	}
 }

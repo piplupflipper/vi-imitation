@@ -49,13 +49,19 @@ type tableRow struct {
 //   - テーブルの前と後ろの行が空行なら、そこに上と下の罫線を重ねる（pipe_table.border_virtual の既定の false と同じ。空行でなければ描かない。
 //     本体に本文に無い行を差し込む仕組みが無いので、nvim のように仮想の行には描かない）
 //
+// 描いた幅が、バッファを出している窓の本文の列数（の最小）を超えるテーブルは、本体が行の塊を折り返さずに描ける（noWrapping）なら、
+// 収まるテーブルと同じく描き、テーブルの行を 1 つの折り返さない塊（noWrap/set）として out.noWraps に足す（FR-390。#525 の裁定）。
+// 塊は、上と下の罫線をこのテーブルが重ねた空行を含む。前のテーブルの下の罫線を描いた空行は、前のテーブルの側に残すので含めない。
+// 本体は塊の行をそろえて横へずらすので、塊の横の位置を知らずに行の全体を描けばよい（基本設計 6.7 の「折り返さない塊」）。
+// 窓の幅に収まるテーブルは塊にしない。窓の幅が変われば、窓の条件（view）が変わって描き直すので、塊の一覧も送り直す。
+//
 // 次のテーブルは描かず、素のまま見せる。
 //
-//   - 描いた幅が、バッファを出している窓の本文の列数（の最小）を超えるもの（幅に収まらないテーブルの見せ方は #525 で決める）
+//   - 本体が行の塊を折り返さずに描けない（noWrapping が偽）ときに、描いた幅が窓の本文の列数（の最小）を超えるもの
 //   - 行の頭か終わりに | の無い行や、セルの数が見出しの行と違う行のあるもの。ただし、表の後ろに空行を挟まずに続く、| で始まらない行は、
 //     表に含めずに本文のまま見せ、その前までの行を描く（render-markdown.nvim と同じ）
 //
-// req: FR-363, FR-380
+// req: FR-363, FR-380, FR-390
 func (r *renderer) table(n *sitter.Node) {
 	if !r.cfg.table {
 		return
@@ -77,7 +83,8 @@ func (r *renderer) table(n *sitter.Node) {
 	for _, w := range widths {
 		total += w
 	}
-	if r.v.minColumns > 0 && total > r.v.minColumns {
+	wide := r.v.minColumns > 0 && total > r.v.minColumns
+	if wide && !r.noWrapping {
 		return
 	}
 	head, body := r.cfg.colors[colorTableHead], r.cfg.colors[colorTableRow]
@@ -124,13 +131,20 @@ func (r *renderer) table(n *sitter.Node) {
 	prefix := strings.Repeat(" ", indent)
 	// 空行 1 つを挟んで 2 つのテーブルが並ぶと、その空行が前のテーブルの下と後のテーブルの上の罫線の両方の場所になる。
 	// 本体に行を差し込む仕組みが無いので両方は描けない。前のテーブルの下の罫線を残す（文書の順に訪ねるので、前のテーブルが先に印を付ける）。
+	// [startLine, endLine) は、折り返さない塊にする行（罫線を重ねた空行を含む）である。
+	startLine, endLine := first.row, rows[len(rows)-1].row+1
 	if above := first.row - 1; above >= 0 && r.blank(above) && !r.borders[above] {
 		r.borders[above] = true
 		r.overlay(above, 0, prefix+border(widths, tableTopLeft, tableTopMid, tableTopRight), head)
+		startLine = above
 	}
 	if below := rows[len(rows)-1].row + 1; below < r.d.lineCount() && r.blank(below) {
 		r.borders[below] = true
 		r.overlay(below, 0, prefix+border(widths, tableBotLeft, tableBotMid, tableBotRight), body)
+		endLine = below + 1
+	}
+	if wide {
+		r.out.noWraps = append(r.out.noWraps, ext.NoWrapRegion{StartLine: startLine, EndLine: endLine})
 	}
 }
 

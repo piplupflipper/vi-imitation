@@ -30,6 +30,7 @@ type host struct {
 	decos    []ext.DecorationSetParams
 	virts    []ext.VirtualTextSetParams
 	conceals []ext.ConcealSetParams
+	noWraps  []ext.NoWrapSetParams
 	msgs     []ext.MessageShowParams
 	progress []ext.ProgressReportParams
 	seq      uint64
@@ -85,6 +86,15 @@ func connectWith(t testing.TB, apiVersion, settings string, setup func(*extensio
 					t.Errorf("conceal/set: %v", err)
 				}
 				h.conceals = append(h.conceals, p)
+			case ext.MethodNoWrapSet:
+				var p ext.NoWrapSetParams
+				if err := json.Unmarshal(n.Params, &p); err != nil {
+					t.Errorf("noWrap/set: %v", err)
+				}
+				if err := p.Validate(); err != nil {
+					t.Errorf("noWrap/set: %v", err)
+				}
+				h.noWraps = append(h.noWraps, p)
 			case ext.MethodMessageShow:
 				var p ext.MessageShowParams
 				_ = json.Unmarshal(n.Params, &p)
@@ -1012,6 +1022,88 @@ func TestConcealOldHost(t *testing.T) {
 	defer h.mu.Unlock()
 	if len(h.conceals) != 0 {
 		t.Errorf("古い本体に conceal/set を送った: %+v", h.conceals)
+	}
+}
+
+// wideTable は、描いた幅が 29 列のテーブルを、前と後ろの空行と一緒に置いた文書である（TestRenderTableTooWide と同じテーブル）。
+const wideTable = "前\n\n| 名前 | 値 |\n|---|---|\n| とても長いセルの中身 | 1 |\n\n後"
+
+// columns は、窓 "client/1" がバッファ 1 を、ノーマルモードで、cols 列 40 行で出していることを知らせる。
+func (h *host) columns(cols int) {
+	h.t.Helper()
+	h.seq++
+	h.notify(ext.MethodWindowChange, ext.WindowChangeParams{
+		Window: "client/1", Buffer: 1, Top: 0, Bottom: 40, Rows: 40, Columns: cols, Mode: ext.ModeNormal, Seq: h.seq,
+	})
+}
+
+// lastNoWraps は、最後に届いた noWrap/set を返す。
+func (h *host) lastNoWraps() ext.NoWrapSetParams {
+	h.t.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.noWraps) == 0 {
+		h.t.Fatal("noWrap/set が届いていない")
+	}
+	return h.noWraps[len(h.noWraps)-1]
+}
+
+// TestNoWrapTable は、行の塊を折り返さずに描ける本体（拡張機能 API 0.34.0 以降）に、窓の幅に収まらないテーブルの行を、
+// 上と下の罫線の空行を含めて 1 つの塊として、装飾と同じ版と hideModes の insert で送ることと、窓を広げて収まれば空の一覧を送ること、
+// 描画を止めたら空の一覧を送ることを確かめる。
+//
+// req: FR-390
+func TestNoWrapTable(t *testing.T) {
+	h := connect(t, "")
+	h.open(1, "markdown", wideTable)
+	h.columns(28)
+	nw := h.lastNoWraps()
+	decs, virts := h.last()
+	if want := []ext.NoWrapRegion{{StartLine: 1, EndLine: 6}}; !slices.Equal(nw.Regions, want) {
+		t.Errorf("28 列の窓の塊 = %+v, want %+v", nw.Regions, want)
+	}
+	if nw.Version != decs.Version || !slices.Equal(nw.HideModes, []ext.Mode{ext.ModeInsert}) {
+		t.Errorf("noWrap/set の版 %d（decoration/set は %d）、hideModes %v", nw.Version, decs.Version, nw.HideModes)
+	}
+	if !slices.ContainsFunc(virts.VirtualTexts, func(v ext.VirtualText) bool { return v.Position.Line == 2 && v.Chunks[0].Text == tableVertical }) {
+		t.Errorf("収まらないテーブルを描かない: %+v", virts.VirtualTexts)
+	}
+	h.columns(29)
+	if nw := h.lastNoWraps(); len(nw.Regions) != 0 {
+		t.Errorf("29 列の窓（収まる）の塊 = %+v, want 空", nw.Regions)
+	}
+	h.columns(20)
+	if nw := h.lastNoWraps(); len(nw.Regions) != 1 {
+		t.Fatalf("20 列の窓の塊 = %+v", nw.Regions)
+	}
+	var res ext.CommandExecuteResult
+	if err := h.call(ext.MethodCommandExecute, ext.CommandExecuteParams{ID: toggleCommand, Buffer: 1, Version: 1}, &res); err != nil || !res.OK {
+		t.Fatalf("command/execute: %v %+v", err, res)
+	}
+	h.sync()
+	if nw := h.lastNoWraps(); len(nw.Regions) != 0 {
+		t.Errorf("描画を止めた後の塊 = %+v, want 空", nw.Regions)
+	}
+}
+
+// TestNoWrapOldHost は、行の塊を折り返さずに描けない本体（拡張機能 API 0.34.0 より前）には noWrap/set を送らず、
+// 窓の幅に収まらないテーブルを素のまま見せることを確かめる。
+//
+// req: FR-390
+func TestNoWrapOldHost(t *testing.T) {
+	h := connectAt(t, "0.33.0", "")
+	h.open(1, "markdown", wideTable)
+	h.columns(28)
+	_, virts := h.last()
+	for _, v := range virts.VirtualTexts {
+		if v.Position.Line >= 1 && v.Position.Line <= 5 {
+			t.Errorf("古い本体で収まらないテーブルを描いた: %+v", v)
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.noWraps) != 0 {
+		t.Errorf("古い本体に noWrap/set を送った: %+v", h.noWraps)
 	}
 }
 

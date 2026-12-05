@@ -518,7 +518,7 @@ func TestRenderRange(t *testing.T) {
 	}
 }
 
-// TestRenderTableTooWide は、窓の本文の列数に収まらないテーブルを素のまま見せることを確かめる。
+// TestRenderTableTooWide は、本体が行の塊を折り返さずに描けない（noWrapping が偽）とき、窓の本文の列数に収まらないテーブルを素のまま見せることを確かめる。
 //
 // req: FR-363
 func TestRenderTableTooWide(t *testing.T) {
@@ -535,6 +535,52 @@ func TestRenderTableTooWide(t *testing.T) {
 		got := screen(t, d, r.render(d, v), 80)
 		if drawn := strings.HasPrefix(got[0], "│"); drawn != tt.drawn {
 			t.Errorf("列数 %d: 描いた = %v, want %v:\n%s", tt.columns, drawn, tt.drawn, strings.Join(got, "\n"))
+		}
+	}
+}
+
+// TestRenderTableNoWrap は、本体が行の塊を折り返さずに描ける（noWrapping が真）とき、窓の本文の列数に収まらないテーブル
+// （日本語のセルを含む）も収まるときと同じに描き、テーブルの行を、このテーブルが罫線を重ねた空行と一緒に 1 つの塊にすることと、
+// 収まるテーブルは塊にしないことを確かめる。空行 1 つを挟んで並ぶ 2 つのテーブルでは、間の空行は前のテーブルの塊にだけ含める。
+//
+// req: FR-390
+func TestRenderTableNoWrap(t *testing.T) {
+	// 1 つ目のテーブルの描いた幅は 29 列、2 つ目は " x " と " y " の 7 列である。
+	text := "前\n\n| 名前 | 値 |\n|---|---|\n| とても長いセルの中身 | 1 |\n\n| x | y |\n|---|---|\n| 1 | 2 |\n\n後"
+	d := newTestDocument(t, text)
+	r := newTestRenderer(t, defaultConfig(true))
+	r.noWrapping = true
+	// 1 列目の幅は " とても長いセルの中身 " の 22 列、2 列目は " 値 " の 4 列である。
+	want := []string{
+		"前",
+		"┌" + strings.Repeat("─", 22) + "┬────┐",
+		"│ 名前" + strings.Repeat(" ", 17) + "│ 値 │",
+		"├" + strings.Repeat("─", 22) + "┼────┤",
+		"│ とても長いセルの中身 │ 1  │",
+		"└" + strings.Repeat("─", 22) + "┴────┘",
+		"│ x │ y │",
+		"├───┼───┤",
+		"│ 1 │ 2 │",
+		"└───┴───┘",
+		"後",
+	}
+	for _, tt := range []struct {
+		columns int
+		want    []ext.NoWrapRegion
+	}{
+		{29, nil},
+		{28, []ext.NoWrapRegion{{StartLine: 1, EndLine: 6}}},
+		{6, []ext.NoWrapRegion{{StartLine: 1, EndLine: 6}, {StartLine: 6, EndLine: 10}}},
+		{0, nil},
+	} {
+		v := wideView(80)
+		v.minColumns = tt.columns
+		out := r.render(d, v)
+		if !slices.Equal(out.noWraps, tt.want) {
+			t.Errorf("列数 %d: 塊 = %+v, want %+v", tt.columns, out.noWraps, tt.want)
+		}
+		if got := screen(t, d, out, 80); !slices.Equal(got, want) {
+			t.Errorf("列数 %d: 画面が違う:\n%s\nwant:\n%s", tt.columns, strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	}
 }
