@@ -61,11 +61,12 @@ func (d *drawer) searchSpans(dst []span, s string, from, to int) []span {
 	return dst
 }
 
-// visibleBytes は、行 s のうち、表示の範囲（左の端 r.left から textWidth 列）に掛かる文字のバイトの範囲 [from, to) を返す。
+// visibleBytes は、行 s のうち、表示の範囲（左の端 left から textWidth 列。left は窓か折り返さない塊の横の位置）に掛かる文字のバイトの範囲
+// [from, to) を返す。
 // drawLine の文字の走査と同じく、行の先頭から表示の列を数え、右の端に掛かる文字の次で止める。行の全体が右の端より左に収まれば to は len(s) である。
 // n は s の行の番号で、inline の仮想テキスト（FR-231）の列も drawLine と同じく数える。
-func (d *drawer) visibleBytes(n int, s string) (from, to int) {
-	left, right := d.r.left, d.r.left+d.r.textWidth()
+func (d *drawer) visibleBytes(n int, s string, left int) (from, to int) {
+	right := left + d.r.textWidth()
 	col := 0
 	from = -1
 	wk := d.r.rule.walk(n, s)

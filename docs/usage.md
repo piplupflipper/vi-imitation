@@ -357,8 +357,8 @@ Vim の `ggVG` と違い、カーソルは動かず、画面もスクロール�
 | `mouse.select-line` | 操作 | `normal`、`visual`、`insert` | マウスの位置の行を選ぶ |
 | `mouse.scroll-down` | 操作 | `normal`、`visual`、`insert` | 表示領域を mouse.scrollLines の行だけ下へ送る |
 | `mouse.scroll-up` | 操作 | `normal`、`visual`、`insert` | 表示領域を mouse.scrollLines の行だけ上へ送る |
-| `mouse.scroll-right` | 操作 | `normal`、`visual`、`insert` | 行を折り返さないとき、表示領域を mouse.scrollColumns の列だけ右へ送る |
-| `mouse.scroll-left` | 操作 | `normal`、`visual`、`insert` | 行を折り返さないとき、表示領域を mouse.scrollColumns の列だけ左へ送る |
+| `mouse.scroll-right` | 操作 | `normal`、`visual`、`insert` | 行を折り返さないとき、表示領域を mouse.scrollColumns の列だけ右へ送る（折り返すときは、拡張機能が指定した折り返さない塊の行の上でその塊を送る） |
+| `mouse.scroll-left` | 操作 | `normal`、`visual`、`insert` | 行を折り返さないとき、表示領域を mouse.scrollColumns の列だけ左へ送る（折り返すときは、拡張機能が指定した折り返さない塊の行の上でその塊を送る） |
 | `insert.left` | 操作 | `insert` | 左へ |
 | `insert.right` | 操作 | `insert` | 右へ |
 | `insert.up` | 操作 | `insert` | 上の行へ |
@@ -1082,7 +1082,7 @@ Vim の短い名前（`ft`）、`inv` の接頭辞、`+=`、`-=`、`^=`、`&`（
 | `whitespace.show` | 真偽 | エディタ全体 | `list` | タブ文字、空白、ノーブレークスペース、行末を記号で描くか（[空白の記号](#空白の記号)）。既定は `false`（描かない。Vim と同じ）。記号は `symbols` の `whitespace.` で始まる名前で変える（[記号](#記号)）。同梱の `config.example.jsonc` は `true` にしている |
 | `lineWrap.wordBreak` | 真偽 | エディタ全体 | `linebreak` | 折り返すときに、欧文の単語の切れ目と禁則で決めた位置で見た目の行を切るか（[単語の切れ目での折り返し](#単語の切れ目での折り返し)）。既定は `false`（文字の切れ目で切る。Vim と Neovim と同じ）。同梱の `config.example.jsonc` は `true` にしている |
 | `scroll.margin` | 整数 | エディタ全体 | `scrolloff`、`so` | カーソルの行の上と下に残す余白の行数（[スクロール](#スクロール)）。行を折り返すときは見た目の行で数える。既定は `0`（Vim と Neovim と同じ）、範囲は 0 から 9999。表示領域の半分以上にすると、カーソルの行を常に中ほどに置く。同梱の `config.example.jsonc` は `5` にしている |
-| `scroll.sideMargin` | 整数 | エディタ全体 | `sidescrolloff`、`siso` | 行を折り返さないときに、カーソルの左と右に残す余白の列数（[スクロール](#スクロール)）。既定は `0`（Vim と Neovim と同じ）、範囲は 0 から 9999。同梱の `config.example.jsonc` は `8` にしている |
+| `scroll.sideMargin` | 整数 | エディタ全体 | `sidescrolloff`、`siso` | 行を折り返さないときに、カーソルの左と右に残す余白の列数（[スクロール](#スクロール)）。行を折り返すときも、拡張機能が指定した折り返さない塊の行では使う。既定は `0`（Vim と Neovim と同じ）、範囲は 0 から 9999。同梱の `config.example.jsonc` は `8` にしている |
 | `search.highlight` | 真偽 | エディタ全体 | `hlsearch` | 直前の検索のパターンに一致する範囲に色を付けるか（[検索の一致の色付け](#検索の一致の色付け)）。既定は `false`（付けない。Vim と同じ）。色の名前は `search` である（[配色](#配色)） |
 | `search.incrementalTimeoutMs` | 整数 | エディタ全体 | 無し | `/` と `?` でパターンを打っている間の、打つたびの検索（[打つたびの検索](#打つたびの検索)）の時間の上限のミリ秒。超えたらその回は一致を出さない。既定は `500`（Vim の `'incsearch'` が約 0.5 秒で打ち切るのと同じ）、範囲は 1 から 10000。Vim にこの設定は無いので、`:set` では変えられず、`:option.set search.incrementalTimeoutMs 1000` で変える |
 | `search.showCount` | 真偽 | エディタ全体 | 無し | 検索で動いたときに、メッセージの行の右に、一致が何件目かと件数（`[2/5]`）を出すか（[検索の一致の件数](#検索の一致の件数)）。既定は `false`（出さない。Vim と同じ）。同梱の `config.example.jsonc` は `true` にしている。Vim の `'shortmess'` の `S` に当たるが、`:set shortmess` の別名は無いので、`:option.set search.showCount true` か `:option.toggle search.showCount` で変える |
@@ -1105,7 +1105,7 @@ Vim の短い名前（`ft`）、`inv` の接頭辞、`+=`、`-=`、`^=`、`&`（
 | `progress.doneMs` | 整数 | エディタ全体 | 無し | 終わった進み具合を、終わった印を付けて出しておくミリ秒。既定は `3000`（fidget.nvim の `done_ttl` の既定と同じ）、範囲は 0 から 60000。`0` なら終わったらすぐに消す |
 | `mouse.enabled` | 真偽 | エディタ全体 | 無し | マウスを使うか（[マウス](#マウス)）。既定は `false`（使わない。Vim と同じ）。同梱の `config.example.jsonc` は `true`（Neovim の `mouse=a` に当たる）にしている。Vim の `'mouse'` はモードの文字の並びなので、`:set mouse` の別名は無い。`:option.toggle mouse.enabled` で切り替える |
 | `mouse.scrollLines` | 整数 | エディタ全体 | 無し | ホイールを 1 回回したときに送る行数（[マウス](#マウス)）。既定は `3`（Neovim の `'mousescroll'` の `ver:3`）、範囲は 0 から 9999。`0` なら送らない |
-| `mouse.scrollColumns` | 整数 | エディタ全体 | 無し | 行を折り返さないときに、ホイールを 1 回傾けたときに横に送る列数（[マウス](#マウス)）。既定は `6`（`'mousescroll'` の `hor:6`）、範囲は 0 から 9999。`0` なら送らない |
+| `mouse.scrollColumns` | 整数 | エディタ全体 | 無し | 行を折り返さないときに、ホイールを 1 回傾けたときに横に送る列数（[マウス](#マウス)）。行を折り返すときは、拡張機能が指定した折り返さない塊を送る列数になる。既定は `6`（`'mousescroll'` の `hor:6`）、範囲は 0 から 9999。`0` なら送らない |
 | `scrollbar.show` | 真偽 | エディタ全体 | 無し | 画面の右端の列に、スクロールバーと、診断と検索の一致の位置の印を出すか（[スクロールバー](#スクロールバー)）。既定は `false`（出さない。Vim と Neovim と同じ）。同梱の `config.example.jsonc` は `true` にしている |
 | `scrollbar.currentOnly` | 真偽 | エディタ全体 | 無し | スクロールバーを、最後にキーを打った client の画面にだけ出すか。既定は `false`（どの client の画面にも出す。nvim-scrollview の `current_only` の既定と同じ）。同梱の `config.example.jsonc` は `true` にしている |
 | `scrollbar.marks` | 文字列 | エディタ全体 | 無し | スクロールバーに出す印の種類を、コンマで区切って並べたもの。`diagnostic`（診断）と `search`（検索の一致）を書ける。知らない名前は読み飛ばし、空なら印を出さない。既定は `diagnostic,search` |
@@ -1335,7 +1335,7 @@ Vim のスクロールのキーは、次のとおりである。
 | ダブルクリック | `<2-LeftMouse>` | `mouse.select-word` | その位置の単語を選ぶ（`viw` と同じ範囲） |
 | トリプルクリック | `<3-LeftMouse>` | `mouse.select-line` | その位置の行を行単位で選ぶ（`V` と同じ） |
 | ホイール | `<ScrollWheelDown>`、`<ScrollWheelUp>` | `mouse.scroll-down`、`mouse.scroll-up` | 画面を `mouse.scrollLines`（既定は 3）行だけ送る。カーソルは、`<C-e>` と `<C-y>` と同じく、画面から出るときだけ動く |
-| 横のホイール | `<ScrollWheelRight>`、`<ScrollWheelLeft>` | `mouse.scroll-right`、`mouse.scroll-left` | 行を折り返さないとき、画面を `mouse.scrollColumns`（既定は 6）列だけ横に送る |
+| 横のホイール | `<ScrollWheelRight>`、`<ScrollWheelLeft>` | `mouse.scroll-right`、`mouse.scroll-left` | 行を折り返さないとき、画面を `mouse.scrollColumns`（既定は 6）列だけ横に送る。行を折り返すときは、拡張機能が指定した折り返さない塊（[行の塊を折り返さずに描く](#行の塊を折り返さずに描く)）の行の上でだけ、その塊を送る |
 
 続けて押したとみなすのは、同じ位置を 0.5 秒より短い間に押したときである（Neovim の既定の `'mousetime'` と同じ）。
 4 回目のクリックは 1 回目と同じに働く（Neovim の矩形の選択は本体に無い）。
@@ -4309,6 +4309,48 @@ if !ext.VersionLess(apiVersion, "0.32.0") {
 	hide = []ext.Mode{ext.ModeInsert}
 }
 err := s.SetConceals(ext.ConcealSetParams{Buffer: b.ID(), Version: b.Version(), Conceals: cs, HideModes: hide})
+```
+
+### 行の塊を折り返さずに描く
+
+行を折り返す窓（`lineWrap.enabled` が真）の中で、指定した行の塊だけを折り返さずに描かせるのは `SetNoWraps` である（拡張機能 API の 0.34.0 から）。
+幅に収まらない表を、罫線の列をそろえたまま横にずらして見せるためのものである。
+1 つの塊は、最初の行（`StartLine`）と最後の行の次の行（`EndLine`）で書く。バッファ全体の一覧を毎回送り、空の一覧で、折り返さないのをやめる。
+
+塊の行の扱いは次のとおりである。
+
+- 塊の行は、折り返さない窓の行と同じく 1 つの見た目の行に描き、右の端で切る。仮想テキスト、隠した範囲、色も同じく描く
+- 塊の行は、同じ窓ではどれも同じ横の位置から描き、そろって横にずれる。塊の外の行は、今までどおり折り返す
+- 横の位置は、カーソルが塊の行にあれば、折り返さない窓の横のスクロールと同じ規則（`scroll.sideMargin` の余白を残してカーソルを見せる）で動く。カーソルが塊を出ても、位置は保つ
+- 塊の行の上でマウスの横のホイールを回すと、その塊だけを `mouse.scrollColumns` の列だけ送る
+- 塊の行の上の `j`、`k`、`gj`、`gk`、スクロール、マウスで押した位置は、塊の行の高さを 1 とし、塊の左の端から数えた見た目の列で数える。ルーラーの列は、行の先頭からの列である
+- 重なる塊は、つないで 1 つの塊として扱う。隣り合うだけの塊は別の塊である
+- 一覧を送り直したときは、前の一覧の重なる塊の横の位置を引き継ぐ。編集のたびに送り直しても、横の位置は左の端へ戻らない
+- `HideModes` に `ext.ModeInsert` を書くと、インサートモードの窓では塊の行も折り返す（上の「インサートモードの窓で描かない」）
+- 行を折り返さない窓では、一覧は何もしない（窓の全体が横にスクロールする）
+- 左右に切れていることを示す記号（Vim の `listchars` の `extends` と `precedes`）は描かない。本体がどこまで横にずらしたかは、拡張機能へ知らせない
+- 拡張機能 API が 0.34.0 より古い本体は、知らない通知として捨て、塊の行も折り返す。`InitializeEvent` の `APIVersion` を `ext.VersionLess` で比べ、古い本体では折り返されても崩れない形で描く
+
+次の例は、`|` で始まる行の続きを 1 つの塊にするコマンド `table.nowrap` である。
+
+```go
+s.Command("table.nowrap", func(_ context.Context, b *server.Buffer, _ *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
+	var rs []ext.NoWrapRegion
+	for i := 0; i < b.LineCount(); i++ {
+		if !strings.HasPrefix(b.Line(i), "|") {
+			continue
+		}
+		start := i
+		for i < b.LineCount() && strings.HasPrefix(b.Line(i), "|") {
+			i++
+		}
+		rs = append(rs, ext.NoWrapRegion{StartLine: start, EndLine: i})
+	}
+	if err := s.SetNoWraps(ext.NoWrapSetParams{Buffer: b.ID(), Version: b.Version(), Regions: rs}); err != nil {
+		return ext.CommandExecuteResult{}, err
+	}
+	return ext.CommandExecuteResult{OK: true}, nil
+})
 ```
 
 ### ペインへ書き足す

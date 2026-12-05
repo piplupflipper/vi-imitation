@@ -189,8 +189,8 @@ LSP と DAP の操作（`hover`、`debug.continue` など）は、その操作�
 | `mouse.select-line` | 操作 | normal、visual、insert | `<3-LeftMouse>` | マウスの位置の行を選ぶ |
 | `mouse.scroll-down` | 操作 | normal、visual、insert | `<ScrollWheelDown>` | 表示領域を mouse.scrollLines の行だけ下へ送る |
 | `mouse.scroll-up` | 操作 | normal、visual、insert | `<ScrollWheelUp>` | 表示領域を mouse.scrollLines の行だけ上へ送る |
-| `mouse.scroll-right` | 操作 | normal、visual、insert | `<ScrollWheelRight>` | 行を折り返さないとき、表示領域を mouse.scrollColumns の列だけ右へ送る |
-| `mouse.scroll-left` | 操作 | normal、visual、insert | `<ScrollWheelLeft>` | 行を折り返さないとき、表示領域を mouse.scrollColumns の列だけ左へ送る |
+| `mouse.scroll-right` | 操作 | normal、visual、insert | `<ScrollWheelRight>` | 行を折り返さないとき、表示領域を mouse.scrollColumns の列だけ右へ送る（折り返すときは、拡張機能が指定した折り返さない塊の行の上でその塊を送る） |
+| `mouse.scroll-left` | 操作 | normal、visual、insert | `<ScrollWheelLeft>` | 行を折り返さないとき、表示領域を mouse.scrollColumns の列だけ左へ送る（折り返すときは、拡張機能が指定した折り返さない塊の行の上でその塊を送る） |
 | `insert.left` | 操作 | insert | `<Left>` | 左へ |
 | `insert.right` | 操作 | insert | `<Right>` | 右へ |
 | `insert.up` | 操作 | insert | `<Up>` | 上の行へ |

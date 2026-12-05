@@ -1209,6 +1209,28 @@ JSON の文字列である。
 - `"warning"`（MessageWarning）
 - `"error"`（MessageError）
 
+#### `NoWrapSetParams`
+
+noWrap/set の params である。
+
+- `buffer`（`BufferID`）
+- `version`（`Version`）: 一覧を計算するもとにしたバージョン番号である。
+- `regions`（`[]NoWrapRegion`）: バッファ全体について、この拡張機能が折り返さずに描く塊の一覧である。空（nil を含む）なら、その組の塊を消す。
+- `hideModes`（`[]Mode`、省ける）: この一覧を無いものとして扱うモードの名前である。ModeInsert（insert） を書くと、インサートモードの窓では
+  塊の行も折り返して描く。空なら、どのモードでも折り返さない。
+
+#### `NoWrapRegion`
+
+折り返さずに描く行の塊の 1 つである。
+
+塊どうしが重なるか（行を共有するか）、同じ拡張機能や別の拡張機能の塊と重なるときは、重なる塊をつないだ全体を 1 つの塊として扱う
+（どの行も同じ横の位置から描く）。隣り合うだけの塊（前の塊の EndLine が次の塊の StartLine）は、別の塊である。
+
+- `startLine`（`int`）: StartLine は塊の最初の行、EndLine は塊の最後の行の次の行である（0 から数える。[StartLine, EndLine) の半開の範囲。
+  GutterHighlight と同じ数え方）。StartLine と EndLine が同じなら空の塊で、何もしない。
+  EndLine が StartLine より小さい塊と、負の行は、Validate が誤りにする。バッファの外の行は無視する。
+- `endLine`（`int`）
+
 #### `OptionGetParams`
 
 option/get の params である。

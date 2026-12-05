@@ -20,7 +20,8 @@ package ui
 //     そのときは、表示領域の最初の行の左の 3 列に "<<<"（StyleNonText）を出す（nvim は行番号の列の上にも描く）
 //   - インサートモードで、ちょうど見た目の行の幅で終わる行の行末にいるカーソルは、次の見た目の行の左の端に置く（nvim と同じく、
 //     行の見た目の行の数は増やさない）
-//   - 折り返すときは横にスクロールしない
+//   - 折り返すときは横にスクロールしない。ただし、拡張機能が指定した折り返さない塊（FR-388。nowrap.go）の行は折り返さずに描き、
+//     塊ごとに横にスクロールする
 //
 // 折り返すときの表示の列は、Vim の vcol と同じく「見た目の行の番号 × 本文の幅 + 見た目の行の中の列」で数える（wrapper.vcolAt）。
 // 全角文字を送った ">" の列と、続きの行の記号の列も数える。タブの幅、望みの列（WrapLines の Column と ByteAt。internal/command の
@@ -312,8 +313,15 @@ func (w wrapper) span(n int, s string, k0, k1 int) (from, to int) {
 //
 // 列は、描画と同じ wrapper.vcolAt で数える表示の列（Vim の vcol）で、全角文字を送った ">" の列と続きの行の記号の列も数える。
 // このため、見た目の行の n 番目の行の左の端の列は、どの行でも n × Width である（Vim の nv_screengo が前提にする数え方）。
+//
+// 折り返さない塊（FR-388。nowrap.go）の行は、高さを 1 とし、列を塊の左の端から数える（Column と ByteAt）。塊の行の列は 0 から Width の
+// 手前までに収まるので、gj と gk は、塊の行を 1 つの見た目の行として、画面の同じ列へ動く。
 type WrapLines struct {
 	w wrapper
+	// nowrap は、折り返さない塊（LineLayout.NoWrap）である。nil なら塊は無い。
+	nowrap *NoWraps
+	// siso は、横の余白の列数（Margins.Columns。直前の Render のもの）で、塊の位置を動かす規則（followLeft）に使う。
+	siso int
 }
 
 // WrapLines は、直前の Render の本文の幅と、行の文字の並べ方 l（タブ文字の幅と、空白の記号を描くか。描く Frame の LineLayout と同じ値）で、
@@ -322,7 +330,7 @@ type WrapLines struct {
 func (r *Renderer) WrapLines(l LineLayout) WrapLines {
 	w := r.wrapper()
 	w.rule = newLineRule(l, r.symbol)
-	return WrapLines{w: w}
+	return WrapLines{w: w, nowrap: l.NoWrap, siso: r.margins.Columns}
 }
 
 // Width は、見た目の行の列数（本文の幅）を返す。
@@ -332,12 +340,29 @@ func (l WrapLines) Width() int { return l.w.width }
 func (l WrapLines) BreakWidth() int { return l.w.sbw }
 
 // Rows は、n 行目（テキスト line）を折り返した見た目の行の数（1 以上）を返す。n は、その行の仮想テキスト（LineLayout.Virtual）を引く行の番号である。
-func (l WrapLines) Rows(n int, line string) int { return l.w.rows(n, line) }
+// 折り返さない塊の行（FR-388）は 1 である。
+//
+// req: FR-388
+func (l WrapLines) Rows(n int, line string) int {
+	if l.nowrap.group(n) != nil {
+		return 1
+	}
+	return l.w.rows(n, line)
+}
 
 // Column は、n 行目（テキスト line）の byteOff の位置の文字の表示の列を返す。タブはタブが占める最後の列、ほかの文字は最初の列である
 // （Columns.Column と同じ）。byteOff が行の長さ以上なら、最後の文字の次の列を返す。
 // 単語の切れ目で折り返すとき（FR-385）は wrapper.columnWB で数える（ByteAt も同じ。切らないときの数え方に分岐を足さないため、ここで分ける）。
+//
+// 折り返さない塊の行（FR-388）は、行の先頭からの列から、その文字を見せるように塊の位置を動かした後（followLeft）の塊の左の端の列を引いた列を返す
+// （nowrap.go の doc）。文字が今の位置で余白を残して見えていれば、今の左の端から数えた列である。
+//
+// req: FR-389
 func (l WrapLines) Column(n int, line string, byteOff int) int {
+	if g := l.nowrap.group(n); g != nil {
+		start, col, end := l.w.rule.plainCell(n, line, byteOff)
+		return col - followLeft(g.left(), start, col, end, l.w.width, l.siso)
+	}
 	if l.w.rule.wordBreak {
 		return l.w.columnWB(n, line, byteOff)
 	}
@@ -346,7 +371,13 @@ func (l WrapLines) Column(n int, line string, byteOff int) int {
 
 // ByteAt は、n 行目（テキスト line）で表示の列 col を占める文字の位置を返す。">" の列と続きの行の記号の列は、その後の文字の列として数える。
 // col が行の最後の文字より右なら最後の文字を、空の行では 0 を返す（Columns.ByteAt と同じ）。
+// 折り返さない塊の行（FR-388）は、列を塊の今の左の端から数える（塊の左の端より左の列は、行の先頭の側の文字にする）。
+//
+// req: FR-389
 func (l WrapLines) ByteAt(n int, line string, col int) int {
+	if g := l.nowrap.group(n); g != nil {
+		return l.w.rule.plainByteAt(n, line, max(col+g.left(), 0))
+	}
 	if l.w.rule.wordBreak {
 		return l.w.byteAtWB(n, line, max(col, 0))
 	}
@@ -416,6 +447,10 @@ func (r *Renderer) rowLine(i int) int {
 func (r *Renderer) cursorScreen(text Text, f *Frame, cur cursorPlace) (row, col int) {
 	if !r.wrap {
 		return r.screenRow(text, f, cur.line), r.textLeft() + cur.col - r.left
+	}
+	if g := r.block(cur.line); g != nil && cur.nowrap {
+		// 折り返さない塊の行は、塊の今の横の位置（描画で動かした後のもの）から数える（FR-388）。
+		return r.screenRow(text, f, cur.line), r.textLeft() + cur.col - g.left()
 	}
 	return r.screenRow(text, f, cur.line) + cur.row, r.textLeft() + cur.x
 }

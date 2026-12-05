@@ -46,6 +46,10 @@ type LineLayout struct {
 	// Conceal は、行の中の隠した範囲（拡張機能の conceal/set。FR-367〜FR-369。conceal.go）である。nil なら隠さない。
 	// 隠した文字は列を占めないので、描画、望みの列、折り返しの数え方のどれも、この値で列を数える。
 	Conceal *Conceals
+	// NoWrap は、行を折り返すとき（Frame.Wrap）でも折り返さずに描く行の塊（拡張機能の noWrap/set。FR-388。nowrap.go）である。
+	// nil なら塊は無い。折り返さないときは読まない。描画と、見た目の行の数え方（WrapLines）が、この値で塊の行を数える。
+	// 行の文字の並べ方は変えないので、lineRule には入れない（wrapper の doc にある、規則を大きくしない理由）。
+	NoWrap *NoWraps
 }
 
 // lineRule は、LineLayout と記号の対応から作った、行の文字を画面の列に並べる規則である。

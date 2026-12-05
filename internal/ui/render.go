@@ -76,6 +76,9 @@ type Renderer struct {
 	// rule は、render が描いている Frame のバッファの行を並べる規則（タブ文字の幅と、空白の記号。whitespace.go）である。
 	// render の始めに Frame の TabStop と Whitespace から作り、本文、カーソルの位置、折り返し（wrapper）が読む。
 	rule lineRule
+	// nowrap は、render が描いている Frame の折り返さない塊（LineLayout.NoWrap。nowrap.go）である。行を折り返すときだけ読む（block）。
+	// 次の render までは、直前の描画の塊として、マウスの横のホイール（NoWrapBlock、SetNoWrapLeft）が読む。
+	nowrap *NoWraps
 
 	top int // 表示領域の最初の行の番号（0 から数える）
 	// topFill は、見比べている間（Frame.Diff）に、最初の行の上に見せる詰め物の行の数である（diff.go。Vim の w_topfill）。
@@ -254,6 +257,9 @@ type cursorPlace struct {
 	// row と x は、行を折り返すとき（Renderer.wrap）の、カーソルを置く見た目の行（行の中で何番目か）と、その行の左の端からの列である。
 	// 折り返さないときは 0 である。
 	row, x int
+	// nowrap は、行を折り返すときに、カーソルの行が折り返さない塊（FR-388。nowrap.go）の行であることを表す。そのときは、col、start、end を
+	// 折り返さないときと同じく行の先頭から数え、row は 0、x は描画の前の塊の位置からの列にする（画面の列は cursorScreen が塊の今の位置から数える）。
+	nowrap bool
 }
 
 // Render は、f を描いた画面を返す。
@@ -276,6 +282,7 @@ func (r *Renderer) render(f *Frame) Screen {
 	}
 	r.tabStop = f.TabStop
 	r.rule = newLineRule(f.LineLayout, r.symbol)
+	r.nowrap = f.NoWrap
 	r.margins = f.Margins
 	text := f.Text
 	if text == nil {
@@ -421,8 +428,16 @@ func (r *Renderer) placeCursor(text Text, f *Frame) cursorPlace {
 		return m.p
 	}
 	var p cursorPlace
-	if r.wrap {
-		line := min(max(f.Cursor.Line, 0), text.LineCount()-1)
+	line := min(max(f.Cursor.Line, 0), text.LineCount()-1)
+	if g := r.block(line); g != nil {
+		// 折り返さない塊の行は、折り返さないときと同じく数える（FR-388）。
+		p = r.placeColumn(text, f)
+		p.nowrap = true
+		p.x = p.col - g.left()
+		if r.heights != nil && f.Text != nil {
+			r.heights[line] = 1
+		}
+	} else if r.wrap {
 		w := r.wrapper()
 		// 行の見た目の行の数も同じ 1 回で数えて覚える（スクロールがカーソルの行の高さを数え直さないため）。
 		off, c, rows := w.cursorRows(line, text.Line(line), max(f.Cursor.Byte, 0), f.Mode != ModeInsert)
@@ -539,8 +554,11 @@ func (r *Renderer) fitHeight(text Text, cur cursorPlace) bool {
 }
 
 // height は、行 n を描く表示領域の行数を返す。折り返さなければ 1 で、折り返すなら見た目の行の数である（1 回の Render の中で覚える）。
+// 折り返すときも、折り返さない塊の行（FR-388）は 1 である。
+//
+// req: FR-388
 func (r *Renderer) height(text Text, n int) int {
-	if !r.wrap || n < 0 || n >= text.LineCount() {
+	if !r.wrap || n < 0 || n >= text.LineCount() || r.block(n) != nil {
 		return 1
 	}
 	if h, ok := r.heights[n]; ok {
@@ -777,19 +795,33 @@ func (d *drawer) attrAt(row, line, off, size int, mark Attr) Attr {
 
 // drawLine は、バッファの line 行目を、表示領域の row 行目から描く。
 // 行を折り返すときは、行の見た目の行のうち k 番目から n 行を描く（drawWrapped）。折り返さないときは k は 0、n は 1 である。
+// 折り返すときも、折り返さない塊の行（FR-388）は、塊の横の位置から折り返さずに描く（drawUnwrapped）。k は 0、n は 1 である。
 //
 // 行の先頭から文字の列を数え直すので、時間は行の長さ（表示の左の端より左の部分を含む）に比例する。
 // 文字ごとの割り当ては、^A などの表記を作るときと、行頭の結合文字だけである。
 // 見比べている間は、詰め物の行の分だけ row が line - top より大きくなる。診断と選択の範囲は line - top で引く。
 func (d *drawer) drawLine(row, line, k, n int) {
 	if d.r.wrap {
+		if g := d.r.block(line); g != nil {
+			// 折り返さない塊の行は、折り返さないときの行と同じく、塊の横の位置から描いて右の端で切る（FR-388）。
+			d.drawUnwrapped(row, line, g.left())
+			return
+		}
 		d.drawWrapped(row, line, k, n)
 		return
 	}
+	d.drawUnwrapped(row, line, d.r.left)
+}
+
+// drawUnwrapped は、バッファの line 行目を、折り返さずに表示領域の row 行目へ、行の先頭からの表示の列 left を左の端にして描く。
+// 折り返さないときの行（left は窓の横の位置）と、折り返すときの折り返さない塊の行（left は塊の横の位置。FR-388）を描く。
+//
+// req: FR-388
+func (d *drawer) drawUnwrapped(row, line, left int) {
 	s := d.text.Line(line)
-	left, w, x0 := d.r.left, d.r.textWidth(), d.r.textLeft()
+	w, x0 := d.r.textWidth(), d.r.textLeft()
 	idx := line - d.r.top
-	d.prepare(idx, line, s, func() (int, int) { return d.visibleBytes(line, s) })
+	d.prepare(idx, line, s, func() (int, int) { return d.visibleBytes(line, s, left) })
 	put := func(x int, c Cell) {
 		if x >= 0 && x < w {
 			d.g.set(row, x0+x, c)

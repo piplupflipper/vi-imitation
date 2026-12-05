@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/internal/command"
+	"github.com/piplupflipper/vi-imitation/internal/command/target"
 	"github.com/piplupflipper/vi-imitation/internal/option"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
@@ -247,9 +248,10 @@ func (e *Editor) lineWrap() bool {
 // その表示領域の State の列だけを仮想テキストの列で数える（ポップアップとプレビューの中には描かない。FR-234）。
 //
 // 拡張機能が隠した範囲（conceal/set。FR-367）も、仮想テキストと同じく client の画面のバッファの表示領域でだけ隠す。
-// どちらも、バッファの窓がインサートモードなら、インサートモードの窓で描かない一覧を除いた表を使う（hidemode.go。FR-382）。
+// 拡張機能の折り返さない塊（noWrap/set。FR-388）も、client の画面のバッファの表示領域でだけ使う（ポップアップとプレビューの中身は塊も折り返す）。
+// どれも、バッファの窓がインサートモードなら、インサートモードの窓で描かない一覧を除いた表を使う（hidemode.go。FR-382）。
 //
-// req: FR-161, FR-170, FR-234, FR-367, FR-382
+// req: FR-161, FR-170, FR-234, FR-367, FR-382, FR-388
 func (e *Editor) lineLayout(bs *bufferState, onScreen bool) ui.LineLayout {
 	l := ui.LineLayout{
 		TabStop:    bs.tabWidth(),
@@ -261,6 +263,7 @@ func (e *Editor) lineLayout(bs *bufferState, onScreen bool) ui.LineLayout {
 		insert := bs.inInsert()
 		l.Virtual = bs.shownVirtual(insert)
 		l.Conceal = bs.shownConceals(insert)
+		l.NoWrap = bs.shownNoWraps(insert)
 	}
 	return l
 }
@@ -400,6 +403,27 @@ func (v viewport) Columns() int { return v.r.TextWidth() }
 
 // SetLeft は、command.HorizontalViewport の SetLeft である。
 func (v viewport) SetLeft(left int) { v.r.SetLeft(left) }
+
+// NoWrapBlock は、command.NoWrapViewport の NoWrapBlock である（折り返さない塊の上の横のホイール。FR-389）。
+// 直前の描画の塊で答える。
+func (v viewport) NoWrapBlock(line int) (start, end, left int, ok bool) { return v.r.NoWrapBlock(line) }
+
+// SetNoWrapLeft は、command.NoWrapViewport の SetNoWrapLeft である。
+func (v viewport) SetNoWrapLeft(line, left int) { v.r.SetNoWrapLeft(line, left) }
+
+// NoWrapColumns は、command.NoWrapViewport の NoWrapColumns である。直前の描画の行の並べ方で、行の先頭から数える。
+func (v viewport) NoWrapColumns() target.Columns { return noWrapColumns(v) }
+
+// noWrapColumns は、折り返さない塊の行の列を行の先頭から数える数え方（target.Columns）である（ui.Renderer の NoWrapColumn と NoWrapByteAt）。
+type noWrapColumns struct{ r *ui.Renderer }
+
+// Column は、target.Columns の Column である。
+func (c noWrapColumns) Column(n int, line string, byteOff int) int {
+	return c.r.NoWrapColumn(n, line, byteOff)
+}
+
+// ByteAt は、target.Columns の ByteAt である。
+func (c noWrapColumns) ByteAt(n int, line string, col int) int { return c.r.NoWrapByteAt(n, line, col) }
 
 // render は、繋いでいるすべての client の画面を描いて、それぞれの端末へ出す。
 // 描き終えたら、読み込む client を描く前のものに戻す。

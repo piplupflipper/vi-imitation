@@ -73,6 +73,17 @@ func (bs *bufferState) shownVirtual(insert bool) *ui.VirtualTexts {
 	return bs.virtView
 }
 
+// shownNoWraps は、インサートモードの窓（insert が true）か、そうでない窓の折り返さない塊（noWrap/set。nowrap.go）の表を返す。
+// 無ければ nil である。
+//
+// req: FR-388
+func (bs *bufferState) shownNoWraps(insert bool) *ui.NoWraps {
+	if insert && len(bs.noWrapHide) > 0 {
+		return bs.noWrapInsert
+	}
+	return bs.noWrapView
+}
+
 // shownConceals は、インサートモードの窓（insert が true）か、そうでない窓の隠した範囲の表を返す。無ければ nil である。
 //
 // req: FR-382

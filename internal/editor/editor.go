@@ -650,6 +650,12 @@ type bufferState struct {
 	concealInsert *ui.Conceals
 	// concealVersion は、concealLayers を編集に合わせてずらし終えたバージョン番号である（shiftAllConceals）。
 	concealVersion uint64
+	// noWrapLayers は、拡張機能ごとの折り返さない塊（noWrap/set。行は今の版のもの）で、noWrapView はそれを並べた描画の表である
+	// （nowrap.go）。塊が無ければ noWrapView は nil である。noWrapHide と noWrapInsert は、隠した範囲の concealHide と concealInsert に当たる。
+	noWrapLayers map[string][]*ui.NoWrapBlock
+	noWrapView   *ui.NoWraps
+	noWrapHide   map[string]bool
+	noWrapInsert *ui.NoWraps
 
 	// decoBuilds は、拡張機能ごとの、別の goroutine で作っている途中の層の記録である（startDecoBuild）。
 	// 色を消すとき（removeDecorations、clearDecorations）に記録も消すので、消す前の一覧から作った層は、届いても記録と違うので使わない。
@@ -1356,6 +1362,7 @@ func (e *Editor) replaceBuffer(bs *bufferState, b *buffer.Buffer) {
 	bs.gutters = nil
 	bs.clearVirtualTexts()
 	bs.clearConceals()
+	bs.clearNoWraps()
 	bs.toldTooLarge = false
 	e.initState(bs)
 	bs.state.TakeOver(old)

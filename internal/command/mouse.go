@@ -2,6 +2,7 @@ package command
 
 import (
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/command/target"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/option"
 )
@@ -258,12 +259,6 @@ func (s *State) mouseDrag() error {
 // MouseDragging は、マウスのボタンを押した後にドラッグで選び始め、まだ離していないかを返す（FR-183）。
 // その間は、描画もスクロールの数え方も、上下の余白（scroll.margin）を残さない（internal/editor の marginsFor と scrollMargin）。
 func (s *State) MouseDragging() bool { return s.mouseAnchor != nil && s.mouseDragging }
-
-// lineWidth は、行 l の表示幅（行末の位置の表示の列）を返す。
-func (s *State) lineWidth(l int) int {
-	line := s.line(l)
-	return s.columns().Column(l, line, len(line))
-}
 
 // mouseDragScroll は、ドラッグの位置が表示領域の上（over が負）か下（正）へはみ出した行の数だけ表示領域を送り、
 // 送った後の表示領域の端（上へなら最初の行、下へなら最後まで見える最後の行）の行を返す。表示領域が無ければ ok は false である。
@@ -527,69 +522,151 @@ func (s *State) mouseScroll(down bool) error {
 	return nil
 }
 
+// NoWrapViewport は、行を折り返すときに、拡張機能が指定した折り返さない塊（noWrap/set。FR-388）の横の位置を動かせる表示領域である
+// （塊の行の上の横のホイール。FR-389）。State.Viewport がこれを満たさなければ、行を折り返すときの横のホイールは何もしない。
+type NoWrapViewport interface {
+	// NoWrapBlock は、行 line が折り返さない塊の行なら、塊の最初の行 start、最後の行の次の行 end、塊の左の端の列 left を、
+	// ok を true にして返す。列は行の先頭から数える。
+	NoWrapBlock(line int) (start, end, left int, ok bool)
+	// SetNoWrapLeft は、行 line を含む塊の左の端の列を left にする。次の描画は、カーソルが塊の行にあり、余白を残して見えていれば動かさない。
+	SetNoWrapLeft(line, left int)
+	// NoWrapColumns は、塊の行の列を、塊の左の端でなく行の先頭から数える数え方である（State.Columns は塊の左の端から数える）。
+	NoWrapColumns() target.Columns
+}
+
 // mouseScrollHorizontal は、<ScrollWheelRight>（right が true。mouse.scroll-right）と <ScrollWheelLeft>（mouse.scroll-left）である
 // （FR-182）。行を折り返さないときに、マウスの位置がこのバッファのテキストなら、表示領域の左の端を設定の mouse.scrollColumns の列だけ送る。
-// Neovim 0.12.5 の mousescroll=hor:6 に合わせた。
-//
-//   - 左の端は、表示領域に見える行のうち最も長い行の、最後の列（幅から 1 を引いた列）より右へ送らない
-//   - 送った後の左の端がカーソルの行の幅より右なら、カーソルを見える行のうち最も長い行の先頭へ移す
-//   - カーソルが左右の余白（scroll.sideMargin）を残した範囲から出たら、範囲の端の列へ移し、望みの列をその列にする
-//
+// Neovim 0.12.5 の mousescroll=hor:6 に合わせた（scrollColumns）。
 // 縦のホイールと同じく、ステータス行とコマンドラインの行の上でも送る。
-// 行を折り返すとき、0 列の設定、ほかの部品の位置、横の位置を持たない表示領域では何もしない。
 //
-// req: FR-182
+// 行を折り返すときは、マウスの位置が折り返さない塊（FR-388）の行のテキストなら、その塊の左の端だけを同じ規則で送る（FR-389。noWrapScroll）。
+// 塊の外の位置では、今までどおり何もしない。
+// 0 列の設定、ほかの部品の位置、横の位置を持たない表示領域では何もしない。
+//
+// req: FR-182, FR-389
 func (s *State) mouseScrollHorizontal(right bool) error {
 	n := s.optionInt(option.MouseScrollColumns)
-	hv, ok := s.Viewport.(HorizontalViewport)
-	if s.Mouse == nil || !ok || n <= 0 || s.screenWidth() > 0 || !s.Mouse.Target(false).scrollable() {
+	if s.Mouse == nil || n <= 0 {
 		return nil
 	}
-	w := hv.Columns()
-	if w <= 0 {
+	t := s.Mouse.Target(false)
+	if !t.scrollable() {
+		return nil
+	}
+	if s.screenWidth() > 0 {
+		h, ok := s.noWrapScroll(t)
+		if !ok {
+			return nil
+		}
+		return s.scrollColumns(h, right, n)
+	}
+	hv, ok := s.Viewport.(HorizontalViewport)
+	if !ok {
 		return nil
 	}
 	top := min(max(hv.Top(), 0), s.lastLine())
-	last := min(top+max(hv.Rows(), 1)-1, s.lastLine())
+	h := hscroll{
+		left: hv.Left(), width: hv.Columns(), first: top, last: min(top+max(hv.Rows(), 1)-1, s.lastLine()),
+		cols: s.columns(), set: hv.SetLeft, cursorIn: true,
+	}
+	return s.scrollColumns(h, right, n)
+}
+
+// hscroll は、横のホイールで送る横の位置と、送る規則に使う値である（scrollColumns）。
+type hscroll struct {
+	// left は今の左の端の列、width は本文の列数である。
+	left, width int
+	// first と last は、最も長い行を探す行の範囲（両端を含む）である。
+	first, last int
+	// cols は、行の先頭から数える列の数え方である。
+	cols target.Columns
+	// set は、左の端の列を変える。
+	set func(left int)
+	// cursorIn は、カーソルの行がこの横の位置で描かれる（カーソルを表示領域の中へ移す）かである。
+	cursorIn bool
+	// relative は、望みの列（State.Columns）が、行の先頭でなく左の端から数える列であることを表す（折り返さない塊）。
+	relative bool
+}
+
+// noWrapScroll は、行を折り返すときに、マウスの位置 t が折り返さない塊の行のテキストなら、その塊を送る hscroll を返す（FR-389）。
+// 最も長い行は、塊の行のうちから探す。カーソルが塊の外にあれば、カーソルは動かさない（塊の位置は、カーソルが塊の行に入るまで保たれる）。
+func (s *State) noWrapScroll(t MouseTarget) (hscroll, bool) {
+	nv, ok := s.Viewport.(NoWrapViewport)
+	if !ok || t.Kind != MouseText {
+		return hscroll{}, false
+	}
+	start, end, left, ok := nv.NoWrapBlock(t.Line)
+	if !ok {
+		return hscroll{}, false
+	}
+	line := t.Line
+	return hscroll{
+		left: left, width: s.screenWidth(), first: start, last: min(end-1, s.lastLine()), cols: nv.NoWrapColumns(),
+		set:      func(l int) { nv.SetNoWrapLeft(line, l) },
+		cursorIn: s.cursor.Line >= start && s.cursor.Line < end, relative: true,
+	}, true
+}
+
+// scrollColumns は、h の横の位置を n 列だけ右（right が true）か左へ送る（FR-182、FR-389）。Neovim 0.12.5 の mousescroll=hor:6 に合わせた。
+//
+//   - 左の端は、h の行のうち最も長い行の、最後の列（幅から 1 を引いた列）より右へ送らない
+//   - 送った後の左の端がカーソルの行の幅より右なら、カーソルを h の行のうち最も長い行の先頭へ移す
+//   - カーソルが左右の余白（scroll.sideMargin）を残した範囲から出たら、範囲の端の列へ移し、望みの列をその列にする
+//
+// カーソルの行が h の位置で描かれないとき（h.cursorIn が偽）は、位置だけを送る。
+//
+// req: FR-182, FR-389
+func (s *State) scrollColumns(h hscroll, right bool, n int) error {
+	w, cols := h.width, h.cols
+	if w <= 0 {
+		return nil
+	}
+	width := func(l int) int {
+		line := s.line(l)
+		return cols.Column(l, line, len(line))
+	}
 	longest, widest := s.cursor.Line, 0
-	for l := top; l <= last; l++ {
-		if lw := s.lineWidth(l); lw > widest {
+	for l := h.first; l <= h.last; l++ {
+		if lw := width(l); lw > widest {
 			longest, widest = l, lw
 		}
 	}
-	left := hv.Left()
-	next := left - n
+	next := h.left - n
 	if right {
-		next = left + n
+		next = h.left + n
 	}
 	next = min(max(next, 0), max(widest-1, 0))
-	if next == left {
+	if next == h.left {
+		return nil
+	}
+	// 望みの列を決める（updateWant）前に送る。折り返さない塊の望みの列は、送った後の左の端から数えるためである。
+	h.set(next)
+	if !h.cursorIn {
 		return nil
 	}
 	old := s.cursor
-	if next > s.lineWidth(s.cursor.Line) {
+	if next > width(s.cursor.Line) {
 		s.cursor = pos(longest, 0)
 	}
 	siso := min(s.optionInt(option.ScrollSideMargin), (w-1)/2)
 	lo, hi := next+siso, next+w-1-siso
 	cl := s.cursor.Line
 	line := s.line(cl)
-	cols := s.columns()
 	want := -1
 	if line != "" {
-		start, end := s.charColumns(cl, line, s.cursor.Byte)
+		start, end := charColumns(cols, cl, line, s.cursor.Byte)
 		switch {
 		case start < lo:
 			// Neovim の set_leftcol と同じく、左の端に掛かる文字（全角文字、タブ）は、その次の文字にする。
 			b := cols.ByteAt(cl, line, lo)
-			if st, _ := s.charColumns(cl, line, b); st < next && b < lastCharStart(line) {
+			if st, _ := charColumns(cols, cl, line, b); st < next && b < lastCharStart(line) {
 				b = nextChar(line, b)
 			}
 			s.cursor.Byte, want = b, lo
 		case end > hi:
 			// 右の端に掛かる文字は、その前の文字にする。
 			b := cols.ByteAt(cl, line, hi)
-			if _, e := s.charColumns(cl, line, b); e > next+w-1 && b > 0 {
+			if _, e := charColumns(cols, cl, line, b); e > next+w-1 && b > 0 {
 				b = prevChar(line, b)
 			}
 			s.cursor.Byte, want = b, hi
@@ -601,9 +678,12 @@ func (s *State) mouseScrollHorizontal(right bool) error {
 		s.cursor = s.clampNormal(s.clampPos(s.cursor))
 	}
 	if s.cursor != old {
-		if want >= 0 {
+		switch {
+		case want >= 0 && h.relative:
+			s.want = want - next
+		case want >= 0:
 			s.want = want
-		} else {
+		default:
 			s.updateWant()
 		}
 		if s.mode.visual() {
@@ -611,7 +691,6 @@ func (s *State) mouseScrollHorizontal(right bool) error {
 		}
 		s.followCursor()
 	}
-	hv.SetLeft(next)
 	if s.mode == ModeInsert && s.cursor != old {
 		s.afterInsertMove(old)
 	}
@@ -635,8 +714,7 @@ func (s *State) optionInt(name string) int {
 // 文字の前に inline の仮想テキストがあれば、その列も文字が占める列に入る（ByteAt が仮想テキストの列をその後の文字として引くため）。
 // 使うのは横のホイールでカーソルを表示領域の中へ移す判定だけで、仮想テキストの分だけ早く次の文字へ移すことになるが、カーソルが表示領域の
 // 外に出ることは無いので、口を足さずにこの数え方のままにした。
-func (s *State) charColumns(n int, line string, b int) (start, end int) {
-	cols := s.columns()
+func charColumns(cols target.Columns, n int, line string, b int) (start, end int) {
 	width := cols.Column(n, line, len(line))
 	c := min(cols.Column(n, line, b), max(width-1, 0))
 	start, end = c, c

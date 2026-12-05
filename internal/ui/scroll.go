@@ -55,6 +55,8 @@ type topKey struct {
 	virtGen uint64
 	// concealGen は、行の隠した範囲（rule.conceal。同じポインターのまま中身が変わる）の世代の番号である（Conceals.Gen）。
 	concealGen uint64
+	// nowrapGen は、折り返さない塊（r.nowrap。行の高さを変える）の世代の番号である（NoWraps.Gen）。塊の横の位置は数えない。
+	nowrapGen uint64
 }
 
 // versioned は、バージョン番号を持つ Text（buffer.Buffer）である。
@@ -64,7 +66,7 @@ type versioned interface{ Version() uint64 }
 func (r *Renderer) topKeyOf(text Text, line int) topKey {
 	k := topKey{
 		ok: true, line: line, lines: text.LineCount(), rows: r.textRows(), width: r.textWidth(),
-		wrap: r.wrap, rule: r.rule, virtGen: r.rule.virt.Gen(), concealGen: r.rule.conceal.Gen(),
+		wrap: r.wrap, rule: r.rule, virtGen: r.rule.virt.Gen(), concealGen: r.rule.conceal.Gen(), nowrapGen: r.nowrap.Gen(),
 	}
 	if v, ok := text.(versioned); ok {
 		k.version = v.Version()
@@ -108,7 +110,8 @@ func (r *Renderer) Botline() int { return r.bot }
 // update_topline を飛ばして curs_columns だけで w_skipcol を決める）。SetScrollHeld で決めた位置も同じく決め直さない。
 //
 // 横は、行を折り返さないときだけ動かす。'sidescroll' が 0 の既定に合わせ、カーソルの文字が、左右に余白の列（Margins.Columns）を
-// 残した範囲から出たら、カーソルを画面の幅の半分の位置に置く（Neovim の curs_columns）。行を折り返すときは横にスクロールしない。
+// 残した範囲から出たら、カーソルを画面の幅の半分の位置に置く（Neovim の curs_columns。followLeft）。行を折り返すときは窓の全体は横に
+// スクロールせず、カーソルが折り返さない塊（FR-388）の行にあれば、その塊の横の位置だけを同じ規則で動かす（followBlock。FR-389）。
 //
 // req: FR-174
 func (r *Renderer) scroll(text Text, cur cursorPlace) {
@@ -122,16 +125,12 @@ func (r *Renderer) scroll(text Text, cur cursorPlace) {
 	r.setView(v)
 	if r.wrap {
 		r.left = 0
+		r.followBlock(cur)
 		return
 	}
 	w := r.textWidth()
 	if w <= 0 {
 		return
 	}
-	siso := max(r.margins.Columns, 0)
-	offLeft := cur.start - r.left - siso
-	offRight := cur.end - r.left - (w - siso)
-	if offLeft < 0 || offRight > 0 {
-		r.left = max(cur.col-w/2, 0)
-	}
+	r.left = followLeft(r.left, cur.start, cur.col, cur.end, w, r.margins.Columns)
 }
