@@ -296,8 +296,8 @@ var (
 		{keys: "<3-LeftMouse>", id: "mouse.select-line", modes: MapNormal | MapVisual | MapInsert, desc: "マウスの位置の行を選ぶ"},
 		{keys: "<ScrollWheelDown>", id: "mouse.scroll-down", modes: MapNormal | MapVisual | MapInsert, desc: "表示領域を mouse.scrollLines の行だけ下へ送る"},
 		{keys: "<ScrollWheelUp>", id: "mouse.scroll-up", modes: MapNormal | MapVisual | MapInsert, desc: "表示領域を mouse.scrollLines の行だけ上へ送る"},
-		{keys: "<ScrollWheelRight>", id: "mouse.scroll-right", modes: MapNormal | MapVisual | MapInsert, desc: "行を折り返さないとき、表示領域を mouse.scrollColumns の列だけ右へ送る"},
-		{keys: "<ScrollWheelLeft>", id: "mouse.scroll-left", modes: MapNormal | MapVisual | MapInsert, desc: "行を折り返さないとき、表示領域を mouse.scrollColumns の列だけ左へ送る"},
+		{keys: "<ScrollWheelRight>", id: "mouse.scroll-right", modes: MapNormal | MapVisual | MapInsert, desc: "行を折り返さないとき、表示領域を mouse.scrollColumns の列だけ右へ送る（折り返すときは、拡張機能が指定した折り返さない塊の行の上でその塊を送る）"},
+		{keys: "<ScrollWheelLeft>", id: "mouse.scroll-left", modes: MapNormal | MapVisual | MapInsert, desc: "行を折り返さないとき、表示領域を mouse.scrollColumns の列だけ左へ送る（折り返すときは、拡張機能が指定した折り返さない塊の行の上でその塊を送る）"},
 	}
 
 	// builtinInsert は、インサートモードのカーソルの移動と削除の操作である（FR-127）。internal/command の State.insertAction が実装を引く。

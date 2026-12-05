@@ -52,20 +52,26 @@ func shiftGutter(hs []ext.GutterHighlight, eds []buffer.Edit) []ext.GutterHighli
 	out := make([]ext.GutterHighlight, len(hs))
 	for i, h := range hs {
 		if len(eds) > 0 {
-			h.StartLine = shiftAll(buffer.Position{Line: h.StartLine}, eds).Line
-			end := buffer.Position{Line: h.EndLine}
-			for _, ed := range eds {
-				end = shiftEnd(end, ed)
-			}
-			endLine := end.Line
-			if end.Byte > 0 {
-				endLine++
-			}
-			h.EndLine = max(endLine, h.StartLine)
+			h.StartLine, h.EndLine = shiftLineSpan(h.StartLine, h.EndLine, eds)
 		}
 		out[i] = h
 	}
 	return out
+}
+
+// shiftLineSpan は、行の半開の範囲 [start, end) を、編集の列 eds でずらした範囲を返す（ずらし方は shiftGutter の doc）。
+// 行番号の列の色（gutter/set）と、折り返さない塊（noWrap/set。nowrap.go）が使う。
+func shiftLineSpan(start, end int, eds []buffer.Edit) (int, int) {
+	start = shiftAll(buffer.Position{Line: start}, eds).Line
+	e := buffer.Position{Line: end}
+	for _, ed := range eds {
+		e = shiftEnd(e, ed)
+	}
+	endLine := e.Line
+	if e.Byte > 0 {
+		endLine++
+	}
+	return start, max(endLine, start)
 }
 
 // shiftEnd は、範囲の終わりの位置 p を編集 ed でずらす。ed が p の位置への挿入（範囲が空で、開始が p）なら動かさず、ほかは shiftPos と同じにする。

@@ -374,6 +374,10 @@ b が nil になる場合と、結果の Transaction の BaseVersion の扱い�
   一覧はバッファ全体の分で、同じ拡張機能とバッファの前の一覧を置き換える。空の一覧で、その組の色を消す。応答は待たない。どこから呼んでもよい。
   範囲が負の行を指すか、終わりが始まりより前か、色が "#rrggbb" でない params（ext.GutterSetParams.Validate に通らないもの）は、送らずに誤りを返す。
   0.28.0 までの本体は、知らない通知として捨てる。
+- `func (s *Server) SetNoWraps(p ext.NoWrapSetParams) error`: 本体へ noWrap/set を送り、行を折り返す窓の中で、指定した行の塊を折り返さずに描かせる
+  。
+  一覧はバッファ全体の分で、同じ拡張機能とバッファの前の一覧を置き換える。空の一覧で、その組の塊を消す（折り返して描く）。
+  応答は待たない。どこから呼んでもよい。
 - `func (s *Server) SetOptions(ctx context.Context, p ext.OptionSetParams) error`: 本体へ option/set を送り、本体の設定の項目の値を変える。
   p.Buffer を書けばそのバッファの範囲がバッファごとの項目を、省けば範囲がエディタ全体の項目を変える。
   値は利用者が :set で変えた値には勝たない。表に無い名前や範囲の外の値があれば、本体はどの値も入れずに誤りで応答する。

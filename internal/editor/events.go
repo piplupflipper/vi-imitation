@@ -81,6 +81,8 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 		e.setGutter(ev.Extension, ev.Params)
 	case *exthost.ConcealSet:
 		e.setConceals(ev.Extension, ev.Params)
+	case *exthost.NoWrapSet:
+		e.setNoWraps(ev.Extension, ev.Params)
 	case *exthost.PopupShow:
 		e.showPopup(ev.Params)
 	case *exthost.OutputAppend:

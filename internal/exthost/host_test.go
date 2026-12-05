@@ -713,6 +713,10 @@ func TestRequestsFromExtension(t *testing.T) {
 	if cs.Extension != "x" || cs.Params.Version != 9 || len(cs.Params.Conceals) != 1 {
 		t.Fatalf("ConcealSet = %+v（2 行にまたがる範囲のものを捨てていない）", cs)
 	}
+	nw := hs.waitEvent("noWrap", func(ev Event) bool { _, ok := ev.(*NoWrapSet); return ok }).(*NoWrapSet)
+	if nw.Extension != "x" || nw.Params.Version != 9 || len(nw.Params.Regions) != 1 {
+		t.Fatalf("NoWrapSet = %+v（終わりが始まりより前の塊のものを捨てていない）", nw)
+	}
 }
 
 // window/change を受け取ると名乗った（宣言ファイルの windowEvents）稼働中の拡張機能だけを返す。未起動のものは起動しない（FR-235）。

@@ -3,7 +3,8 @@ package ext
 import "fmt"
 
 // 一覧を描かないモード（decoration/set、virtualText/set、conceal/set の hideModes。#528 で API 0.32.0 に足した。FR-382。
-// 基本設計 6.1 の「インサートモードの窓で描かない一覧」）。
+// 基本設計 6.1 の「インサートモードの窓で描かない一覧」）。0.34.0 で足した noWrap/set の hideModes（NoWrapSetParams.HideModes。
+// nowrap.go）も同じ名前を受け、そのモードの窓では塊を無いものとして扱う（塊の行も折り返す）。
 //
 // 拡張機能は、範囲の色、仮想テキスト、隠した範囲の一覧ごとに、その一覧を描かないモードの名前を並べられる（DecorationSetParams.HideModes、
 // VirtualTextSetParams.HideModes、ConcealSetParams.HideModes）。本体は、そのモードの窓（編集の client の画面のバッファの表示領域）では、

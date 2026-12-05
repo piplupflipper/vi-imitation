@@ -241,6 +241,7 @@ const (
 	// 同じく窓ごとの 'wrap' に当たる lineWrap.enabled と同じくエディタ全体の範囲にした。
 	ScrollMargin = "scroll.margin"
 	// ScrollSideMargin は、行を折り返さないときに、カーソルの左と右に残す余白の列数である（FR-174。Vim の 'sidescrolloff'）。
+	// 行を折り返すときも、拡張機能が指定した折り返さない塊（FR-389）の行では使う。
 	// 範囲はエディタ全体で、既定は Vim と Neovim の既定と同じく 0 である。範囲は 0 から 9999 である。描画が、描くたびに読む。
 	ScrollSideMargin = "scroll.sideMargin"
 	// SearchHighlight は、直前の検索のパターンに一致する範囲に色を付けるかである（FR-137。Vim の 'hlsearch'）。
@@ -334,6 +335,7 @@ const (
 	MouseScrollLines = "mouse.scrollLines"
 	// MouseScrollColumns は、行を折り返さないときに、ホイールを 1 回傾けたときに表示領域を送る列数である
 	// （FR-182。'mousescroll' の hor）。既定は Neovim の既定と同じく 6 で、0 なら横に送らない。範囲は 0 から 9999 である。
+	// 行を折り返すときは、拡張機能が指定した折り返さない塊（FR-389）を送る列数になる。
 	MouseScrollColumns = "mouse.scrollColumns"
 	// ScrollbarShow は、バッファの表示領域の右端の 1 列に、スクロールバー（見えている行の範囲の位置と大きさを表すつまみ）と、
 	// 診断と検索の一致の位置の印を出すかである（FR-186。Neovim の nvim-scrollview に当たる）。範囲はエディタ全体で、描くたびに読む。

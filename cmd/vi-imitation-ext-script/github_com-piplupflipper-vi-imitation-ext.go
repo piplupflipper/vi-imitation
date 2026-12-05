@@ -12,7 +12,7 @@ import (
 func init() {
 	Symbols["github.com/piplupflipper/vi-imitation/ext/ext"] = map[string]reflect.Value{
 		// function, constant and variable definitions
-		"APIVersion":                 reflect.ValueOf(constant.MakeFromLiteral("\"0.33.0\"", token.STRING, 0)),
+		"APIVersion":                 reflect.ValueOf(constant.MakeFromLiteral("\"0.34.0\"", token.STRING, 0)),
 		"ActivationCommand":          reflect.ValueOf(ext.ActivationCommand),
 		"ActivationFileType":         reflect.ValueOf(ext.ActivationFileType),
 		"ActivationMotion":           reflect.ValueOf(ext.ActivationMotion),
@@ -79,6 +79,7 @@ func init() {
 		"MethodInputChange":          reflect.ValueOf(constant.MakeFromLiteral("\"input/change\"", token.STRING, 0)),
 		"MethodMessageShow":          reflect.ValueOf(constant.MakeFromLiteral("\"message/show\"", token.STRING, 0)),
 		"MethodMotionResolve":        reflect.ValueOf(constant.MakeFromLiteral("\"motion/resolve\"", token.STRING, 0)),
+		"MethodNoWrapSet":            reflect.ValueOf(constant.MakeFromLiteral("\"noWrap/set\"", token.STRING, 0)),
 		"MethodOperatorApply":        reflect.ValueOf(constant.MakeFromLiteral("\"operator/apply\"", token.STRING, 0)),
 		"MethodOptionGet":            reflect.ValueOf(constant.MakeFromLiteral("\"option/get\"", token.STRING, 0)),
 		"MethodOptionSet":            reflect.ValueOf(constant.MakeFromLiteral("\"option/set\"", token.STRING, 0)),
@@ -264,6 +265,8 @@ func init() {
 		"Mode":                    reflect.ValueOf((*ext.Mode)(nil)),
 		"MotionResolveParams":     reflect.ValueOf((*ext.MotionResolveParams)(nil)),
 		"MotionResolveResult":     reflect.ValueOf((*ext.MotionResolveResult)(nil)),
+		"NoWrapRegion":            reflect.ValueOf((*ext.NoWrapRegion)(nil)),
+		"NoWrapSetParams":         reflect.ValueOf((*ext.NoWrapSetParams)(nil)),
 		"Operation":               reflect.ValueOf((*ext.Operation)(nil)),
 		"OperatorApplyParams":     reflect.ValueOf((*ext.OperatorApplyParams)(nil)),
 		"OperatorApplyResult":     reflect.ValueOf((*ext.OperatorApplyResult)(nil)),

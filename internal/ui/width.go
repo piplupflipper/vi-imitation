@@ -285,24 +285,32 @@ func (c Columns) rule() lineRule {
 // req: FR-232
 func (c Columns) Column(n int, line string, byteOff int) int {
 	rule := c.rule()
-	w := rule.walk(n, line)
-	col := 0
+	_, col, _ := rule.plainCell(n, line, byteOff)
+	return col
+}
+
+// plainCell は、行を折り返さないときの、n 行目（テキスト line）の byteOff の文字の、最初の列 start、Columns.Column の列 col、
+// 文字が占める最後の列の次の列 end を返す。byteOff が行の長さ以上なら、3 つとも行の表示幅（行末の位置の仮想テキストを数えない列）で、
+// end はその次の列である。Columns.Column と、折り返さない塊の行の列（WrapLines.Column。nowrap.go）が使う。
+func (m *lineRule) plainCell(n int, line string, byteOff int) (start, col, end int) {
+	w := m.walk(n, line)
+	c := 0
 	for w.more() {
-		g := w.next(col)
+		g := w.next(c)
 		switch {
 		case g.virt != 0:
 			if g.off >= len(line) && byteOff >= len(line) {
-				return g.col
+				return g.col, g.col, g.col + 1
 			}
 		case byteOff < g.off+g.size:
 			if g.kind == glyphTab {
-				return g.col + g.width - 1
+				return g.col, g.col + g.width - 1, g.col + g.width
 			}
-			return g.col
+			return g.col, g.col, g.col + max(g.width, 1)
 		}
-		col += g.width
+		c += g.width
 	}
-	return col
+	return c, c, c + 1
 }
 
 // ByteAt は、行 line で列 col を占める文字の位置（バイト）を返す。
@@ -314,7 +322,12 @@ func (c Columns) Column(n int, line string, byteOff int) int {
 // req: FR-232
 func (c Columns) ByteAt(n int, line string, col int) int {
 	rule := c.rule()
-	w := rule.walk(n, line)
+	return rule.plainByteAt(n, line, col)
+}
+
+// plainByteAt は、Columns.ByteAt の数え方で、規則 m の行 line の列 col を占める文字の位置を返す。
+func (m *lineRule) plainByteAt(n int, line string, col int) int {
+	w := m.walk(n, line)
 	last := 0
 	cur := 0
 	for w.more() {

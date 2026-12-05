@@ -249,6 +249,17 @@ func TestStdExtNotifications(t *testing.T) {
 			t.Errorf("SetConceals(%+v) succeeded", bad)
 		}
 	}
+	noWraps := ext.NoWrapSetParams{Buffer: 1, Version: 2, Regions: []ext.NoWrapRegion{{StartLine: 3, EndLine: 6}}, HideModes: []ext.Mode{ext.ModeInsert}}
+	// 終わりが始まりより前の塊、負の行、知らないモードの noWrap/set は、送らずに誤りを返す（送れば本体が捨てる）。
+	for _, bad := range []ext.NoWrapSetParams{
+		{Buffer: 1, Regions: []ext.NoWrapRegion{{StartLine: 5, EndLine: 3}}},
+		{Buffer: 1, Regions: []ext.NoWrapRegion{{StartLine: -1, EndLine: 0}}},
+		{Buffer: 1, HideModes: []ext.Mode{ext.ModeVisual}},
+	} {
+		if err := s.SetNoWraps(bad); err == nil {
+			t.Errorf("SetNoWraps(%+v) succeeded", bad)
+		}
+	}
 	// 範囲の外の重ねる順の decoration/set も送らずに誤りを返す（PR #511 のレビューの推奨 2）。0 と省いた値は区別して送る。
 	r := ext.Range{End: ext.Position{Byte: 1}}
 	for _, n := range []int{-1, ext.MaxDecorationPriority + 1, 70000} {
@@ -271,6 +282,7 @@ func TestStdExtNotifications(t *testing.T) {
 		func() error { return s.SetSigns(signs) },
 		func() error { return s.SetGutter(gutter) },
 		func() error { return s.SetConceals(conceals) },
+		func() error { return s.SetNoWraps(noWraps) },
 		func() error { return s.ShowPopup(popup) },
 		func() error { return s.AppendOutput("dap", "line\n") },
 	} {
@@ -282,6 +294,7 @@ func TestStdExtNotifications(t *testing.T) {
 	checkNote(t, h.nextNote(t), ext.MethodSignSet, &ext.SignSetParams{}, &signs)
 	checkNote(t, h.nextNote(t), ext.MethodGutterSet, &ext.GutterSetParams{}, &gutter)
 	checkNote(t, h.nextNote(t), ext.MethodConcealSet, &ext.ConcealSetParams{}, &conceals)
+	checkNote(t, h.nextNote(t), ext.MethodNoWrapSet, &ext.NoWrapSetParams{}, &noWraps)
 	checkNote(t, h.nextNote(t), ext.MethodPopupShow, &ext.PopupShowParams{}, &popup)
 	checkNote(t, h.nextNote(t), ext.MethodOutputAppend, &ext.OutputAppendParams{}, &ext.OutputAppendParams{Channel: "dap", Text: "line\n"})
 }
