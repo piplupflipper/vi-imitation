@@ -1,11 +1,11 @@
 // Package reqtrace は、要件定義の ID とコードを突き合わせて、進捗の一覧を作る。
 //
-// 要件定義（docs/requirements.md）の表から要件の ID を読み取り、
+// 要件定義（docs/requirements.md と、章と節ごとに分けた docs/requirements/ のファイル）の表から要件の ID を読み取り、
 // Go のソースとテストと Makefile のコメントに書かれた ID の注釈を集めて、
 // 要件ごとに「実装があるか」「テストがあるか」を導出する。
 //
 // 注釈は、コメントの行頭に "req:" と書き、その後に ID をカンマ区切りで並べる。
-// 書き方の例は docs/basic-design.md の「要件との対応」を参照する。
+// 書き方の例は基本設計 9 章（docs/basic-design/09-requirements-trace.md）を参照する。
 package reqtrace
 
 import (

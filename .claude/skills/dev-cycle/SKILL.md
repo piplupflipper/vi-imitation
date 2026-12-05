@@ -37,7 +37,7 @@ description: vi-imitation の実装サイクル（issue 起票 → worktree で�
 ### 2.1 準備
 
 - リポジトリは `~/ghq/github.com/piplupflipper/vi-imitation`（GitHub の `piplupflipper/vi-imitation`）。main の作業ツリーは触らない
-- 最初に読むもの: この skill、`README.md`、`docs/requirements.md`、`docs/basic-design.md`、担当 issue（`gh issue view <番号>`）
+- 最初に読むもの: この skill、`README.md`、`docs/requirements.md`、`docs/basic-design.md`、担当 issue（`gh issue view <番号>`）。要件定義と基本設計は、章と節ごとに `docs/requirements/` と `docs/basic-design/` のファイルに分けてある（#559）。2 つのファイルは目次なので、担当に関係する章と節のファイルを選んで読む
 - worktree を作る: リポジトリで `git fetch origin` の後、`gwq add -b <ブランチ名>` を実行し、`gwq get <ブランチ名>` で得たパスへ `cd` する。パスはリポジトリの外の `~/worktrees/github.com/piplupflipper/vi-imitation/<ブランチ名の / を - にしたもの>` になる
 - `gwq add -b` は、主リポジトリの作業ツリーの HEAD を基点にする。2 つ目の引数は基点ではなく worktree のパスとして扱われる（2026-11-16 に `gwq add -b <branch> origin/main` と打ち、リポジトリの中に `origin/main` という worktree ができた）。基点を新しくしたいときは、主リポジトリで `git pull --ff-only` してから打つ
 - `make hooks` は worktree では打たない。検査は `make check` を手で打つ
