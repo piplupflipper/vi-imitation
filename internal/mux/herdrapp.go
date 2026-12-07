@@ -116,6 +116,10 @@ type herdrAppRequest struct {
 	// Width と Height は、popup の窓の大きさの、herdr app の画面の大きさに対する百分率（1〜100）である。0 なら mod の既定である。
 	Width  int `json:"width,omitempty"`
 	Height int `json:"height,omitempty"`
+	// Size は、split で新しいペインの大きさの、分割する向きの元のペインの大きさに対する百分率（1〜100。SplitOptions.Size）である。
+	// 0 なら書かず、mod は半分のまま開く。mod は割った後に pane.resize で境目を動かして合わせる（#570）。
+	// 大きさを読まない古い mod は、このフィールドを無視して半分のまま開く。
+	Size int `json:"size,omitempty"`
 	// Focus は、split で新しいペインへフォーカスを移すかである。false なら mod は元のペインへフォーカスを戻す。
 	Focus bool `json:"focus"`
 	// Terminal は、focus と focused の相手の端末の番地と、popup_show で窓に出す端末の番地である。
@@ -139,7 +143,8 @@ type herdrAppReply struct {
 	// Ops は、hello の答えで、mod の知っている操作である。
 	Ops []string `json:"ops,omitempty"`
 	// Diag は、popup と popup_show で、mod が窓を出したときに集めた、窓の大きさを決めるための材料（window() の値の形、元の端末と窓の端末の
-	// 桁と行など。#473）である。本体は読まずに、調べるための記録に写す（HerdrAppTiming.Diag）。
+	// 桁と行など。#473）と、Size のある split で、mod が新しいペインの大きさを合わせた材料と結果（#570）である。
+	// 本体は読まずに、調べるための記録に写す（HerdrAppTiming.Diag）。
 	Diag json.RawMessage `json:"diag,omitempty"`
 }
 
@@ -190,7 +195,9 @@ func (a *HerdrApp) Unit(ctx context.Context) (string, error) {
 	return a.Socket + ":" + a.Terminal, nil
 }
 
-// SplitPane は、mod に split を頼み、新しいペインの端末の番地を返す。opts.Size は使わない（herdr app の pane.split は大きさを受け付けない）。
+// SplitPane は、mod に split を頼み、新しいペインの端末の番地を返す。
+// herdr app の pane.split は大きさを受け付けないので、opts.Size は依頼の size に入れ、mod が割った後に pane.resize で境目を動かして
+// 合わせる（#570）。mod が合わせられなかったとき（pane.resize の誤りなど）と、大きさを読まない古い mod では、半分のまま開き、誤りにしない。
 // 起動するコマンドの環境変数と作業ディレクトリは、pane.split が受け付けないので、コマンドを sh と env で包んで渡す（herdrAppArgv）。
 // mod がペインを割った後にフォーカスだけを移せなかったときは、新しい端末の番地と ErrFocusAfterSplit を包んだ誤りを返す。
 //
@@ -203,7 +210,7 @@ func (a *HerdrApp) SplitPane(ctx context.Context, opts SplitOptions) (string, er
 		return "", err
 	}
 	id := newHerdrAppID()
-	req := herdrAppRequest{ID: id, Op: "split", Argv: herdrAppArgv(opts.Command, a.Bin, opts.Target, id), Focus: opts.Focus}
+	req := herdrAppRequest{ID: id, Op: "split", Argv: herdrAppArgv(opts.Command, a.Bin, opts.Target, id), Size: opts.Size, Focus: opts.Focus}
 	switch opts.Direction {
 	case Right:
 		req.Direction = "right"

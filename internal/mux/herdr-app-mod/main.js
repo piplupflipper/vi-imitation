@@ -7,8 +7,8 @@
 //
 // ラベル（値は JSON。internal/mux/herdrapp.go と合わせる）:
 //   vi-imitation.pending=1        依頼のある端末の印。hc ls --label で探す（hc ls はラベルを返さない）
-//   vi-imitation.req.<番号>       依頼 {id, op, direction, argv, cwd, width, height, focus, terminal}
-//   vi-imitation.res.<番号>       結果 {id, error, terminal, focus_error, focused, busy, ops}
+//   vi-imitation.req.<番号>       依頼 {id, op, direction, argv, cwd, width, height, size, focus, terminal}
+//   vi-imitation.res.<番号>       結果 {id, error, terminal, focus_error, focused, busy, ops, diag}
 //   vi-imitation.claim.<番号>     この mod の写しが依頼を引き受けた印（同じ依頼を 2 つの写しが処理しないため）
 //   vi-imitation.split=<番号>     split で開いた新しい端末に、その中で動く本体の包んだスクリプトが付ける印。
 //                                 run("pane.split") が番地を返さないときに、新しい端末を探すのに使う（#444）
@@ -18,6 +18,8 @@
 // 依頼の op:
 //   split        元の端末のペインを direction（right、down、left）に割り、新しいペインで argv を起動する。
 //                left は右に割ってから pane.swap で元のペインと入れ替える。focus が false なら元のペインへフォーカスを戻す
+//                size（元のペインに対する新しいペインの大きさの百分率）があれば、割った後に pane.resize で境目を動かして合わせる
+//                （fitSplit。#570）。合わせられなくても、割ったペインを使う。合わせ方の材料と結果を、結果の diag と記録の diag の行に書く
 //   focus        terminal の端末のペインへフォーカスを移す
 //   focused      terminal の端末のペインにフォーカスがあるかを答える
 //   popup        argv を、herdr.* のラベルの無い端末として hc run で cwd に起動し、その端末を画面の中央の窓（openOverlay の kind window）に出して、
@@ -69,6 +71,23 @@ const SPLIT = "vi-imitation.split";
 // 現れたら hc kill で閉じる。
 const FIND_MS = 5000;
 const ORPHAN_MS = 60000;
+// FIT_WAIT_MS と FIT_POLLS は、割った後と pane.resize の後に、新しい端末の桁（行）が変わるのを hc get で待つ長さと回数の上限である（fitSplit。#570）。
+// 端末の桁と行が herdr app のペインの大きさに追いつくまでの長さは確かめていない（仮）。FIT_PAUSE_S は、読み直す間に挟む sleep の秒である。
+const FIT_WAIT_MS = 1500;
+const FIT_POLLS = 20;
+const FIT_PAUSE_S = "0.05";
+// FIT_HALF_SLACK は、割った直後の新しい端末の桁（行）を、半分の見込みからこれだけ外れても合わせ終わった値と見る差である（splitHalf）。
+const FIT_HALF_SLACK = 2;
+// FIT_TOL_CELLS は、新しいペインの桁（行）が狙いとこれだけしか違わなければ、境目を動かさない差である（fitSplit）。
+const FIT_TOL_CELLS = 1;
+// FIT_LEARN_MIN は、pane.resize で動いた桁（行）から 1 桁（1 行）の画素を覚えるのに要る、動いた数の下限である（少ないと切り捨ての分でぶれる）。
+const FIT_LEARN_MIN = 4;
+// FIT_CELL は、1 桁の幅と 1 行の高さ（px）の仮の値である（fitSplit の最初の pane.resize。窓の測り（cell）も、前の pane.resize の
+// 測り（splitCell）も、settings() の font_size も無いとき）。最初の pane.resize で動いた桁から測り直して、もう 1 回だけ合わせ直す。
+const FIT_CELL = { w: 8, h: 18 };
+// splitCell は、pane.resize の px と、それで動いた新しいペインの桁と行から測った、1 桁の幅と 1 行の高さ（px）である（fitSplit）。
+// 測るまでは null である。この mod が読み込まれている間だけ覚え、写しの間で共有する。
+const splitCell = { w: null, h: null };
 // 探す間隔。hc events の知らせで待てないマシン（待ちが失敗した、退いている、このコンピューター）に依頼があってから IDLE_AFTER_MS の間と、
 // 窓が開いている間は POLL_MS ごとに、それ以外は IDLE_POLL_MS ごとに探す（shortPoll）。知らせで待てるマシンの探索は取りこぼしの拾い直しなので、
 // 依頼の後も間隔を縮めない（#469。2026-11-30 のオーナーの記録で、500 ms ごとの探索が時間の多くを占め、知らせの依頼と重なっていた）。
@@ -785,6 +804,8 @@ export default class ViImitation extends View {
         // 見つからなければ割らない（利用者の別のペインを割らない。PR #441 のレビューの推奨 1）。
         const from = await paneOf(on, address, cur);
         if (!from) return { error: `no pane shows terminal ${qual(address)}` };
+        // 割る前の元の端末の桁と行（引き受けの hc label の結果。noteSize）を控える（大きさを合わせる材料。fitSplit）。
+        const src = termSizes.get(sizeKey(on, address)) ?? null;
         const direction = req.direction === "down" ? "down" : "right";
         const made = await command("pane.split", { direction, pane: from, argv: req.argv }, cur);
         // run("pane.split") は、作ったペインと端末を返さないことがある（2026-11-26 にオーナーの herdr app で確かめた。#444）。
@@ -815,10 +836,18 @@ export default class ViImitation extends View {
             return { error: errorText(e) };
           }
         }
+        // フォーカスは、大きさを合わせるのを待たずに先に移し直す（focus が false のとき、合わせている間に打ったキーを新しいペインへ
+        // 入れない。PR #574 のレビューの推奨 1）。pane.resize は pane を明示して渡すので、フォーカスに依らない見込みである。
         try {
           await command("pane.focus", { pane: req.focus ? newPane : from }, cur);
         } catch (e) {
           reply.focus_error = errorText(e);
+        }
+        // 大きさの依頼があれば、入れ替えの後（最後の並び）で境目を動かす。どこで失敗しても、割ったペインはそのまま使う（#570）。
+        const fit = await fitSplit(on, req, src, from, address, newPane, newTerm, cur);
+        if (fit) {
+          reply.diag = fit;
+          record(cur, on, "diag", "split", undefined, fit, undefined);
         }
         return reply;
       }
@@ -913,6 +942,203 @@ async function paneOf(on, address, cur) {
   await command("pane.focus", { terminal: names[0] }, cur);
   const f = focused();
   return f?.pane && names.includes(f.terminal) ? f.pane : null;
+}
+
+// fitSplit は、split の依頼 req に大きさ（req.size。元のペインに対する新しいペインの百分率）があれば、割った後のペインの境目を
+// pane.resize で動かし、新しいペインの幅（down なら高さ）を百分率に合わせる（#570）。大きさが無ければ何もせずに null を返す
+// （今までどおり半分のまま）。合わせたら、材料と結果（下の diag）を返す。投げない（合わせられなくても、割ったペインを使う）。
+//
+// 換算: herdr app は、ペインの大きさを px で mod に教えない（panes() に大きさが無い）。そこで桁（行）で数える。
+//   元のペインの大きさ   割る前の元の端末の桁（行）src（引き受けの hc label が返した cols と rows。noteSize）
+//   狙い                 round(src × size / 100)（1 以上）
+//   今の大きさ           割った後（left は入れ替えた後）の新しい端末の桁（行）。hc get で読む。pane.split は元のペインを半分に分けるので、
+//                        半分の見込み（境目の 1 桁を引いた floor((src − 1) / 2) から ceil(src / 2) まで）の前後 FIT_HALF_SLACK 桁に
+//                        入るまで、FIT_WAIT_MS まで読み直す（splitHalf）。端末がペインに合わせ終わる前の値（待たせた端末の 200 × 120、
+//                        80 × 24 など）を使わないため（PR #574 のレビューの必須 1）。入らないまま終われば、pane.resize を呼ばずに
+//                        why "no-new" を返す（最後に読んだ値を n1_seen に書く。半分のまま。splitCell も変えない）
+//   1 桁（1 行）の px    前の fitSplit で測った値（splitCell。from "split"）、窓の測り（cell。from "popup"）、settings() の font_size から
+//                        幅 0.6 × font_size × terminal_cell_width、高さ 1.2 × font_size × terminal_line_height（from "settings"。仮の比）、
+//                        FIT_CELL（from "default"）の順に使う
+//   px                   round(|今の大きさ − 狙い| × 1 桁の px)
+// 動かした後、新しい端末の桁（行）が変わるまで読み直し（FIT_WAIT_MS まで）、動いた桁（行）と px から 1 桁の px を測る（FIT_LEARN_MIN 桁
+// 以上動いたときだけ。CELL_W と CELL_H の範囲なら splitCell に覚える）。狙いとまだ FIT_TOL_CELLS を超えて違えば、測った 1 桁の px で
+// もう 1 回だけ動かす（1 桁の px が仮の値でも、2 回目で合う）。
+//
+// 動かす境目: pane.resize {direction, pane, px} は、AGENTS.md に「その軸の最も近い境目を、ドラッグと同じく px だけ動かす」とある。
+// どちらの境目かは文書で決まらないので、pane の direction の側の境目を direction へ動かすと読む（h/j/k/l で境目を動かす使い方と同じ。
+// 実物で確かめていない）。割ったペインの境目は、元のペインと新しいペインの間にある。新しいペインを小さくするときは元のペインを、
+// 大きくするときは新しいペインを pane に渡し、境目がそのペインの direction の側にあるようにする（ほかのペインとの境目を動かさない）。
+//   right: 小さく {pane: 元, direction: right}、大きく {pane: 新, direction: left}
+//   left（入れ替えた後、新しいペインが左）: 小さく {pane: 元, direction: left}、大きく {pane: 新, direction: right}
+//   down: 小さく {pane: 元, direction: down}、大きく {pane: 新, direction: up}
+// 動かした後に新しいペインが狙いと逆に動いたら（読みが違った）、合わせ直さずに why "wrong-way" を返す。
+//
+// diag（結果の diag と、記録の diag の行。本体は server の記録の split の行に写す）:
+//   pct 依頼の百分率、axis 合わせる軸（c は桁、r は行）、src 元の端末の割る前の桁（行）、target 狙い、n1 割った後の新しい端末の桁（行）、
+//   unit 最初に使った 1 桁（1 行）の px と出どころ { px, from }、steps 動かした各回 { direction, pane（from か new）, px, n（動かした後の
+//   新しい端末の桁か行。読めなければ null）, ms, error }、learned 測った 1 桁の px（測れなければ無し）、why 終わり方
+//   （"done" 動かした、"close" 動かすまでもない、"no-src" 元の端末の桁と行を知らない、"no-new" 新しい端末の桁と行が半分の見込みに
+//    入らない（読めないか、ペインに合わせる前の値のまま）、"error" pane.resize が誤りになった、"unmeasured" 動かした後に桁（行）が変わらない、
+//    "wrong-way" 逆に動いた、"throw" 途中で投げた）、
+//   n1_seen "no-new" のときに最後に読んだ新しい端末の桁（行）、
+//   f1 と f2 元の端末（fromTerm）の、割った後で動かす前と、動かした後の桁（行）（読めなければ null。f2 は動かしたときだけ）。
+//   新しい端末の桁が変わらないとき（unmeasured）に、ほかの境目が動いたかを後から見分けるための材料である（PR #574 のレビューの推奨 2）
+async function fitSplit(on, req, src, from, fromTerm, newPane, newTerm, cur) {
+  const pct = Number(req?.size);
+  if (!(pct > 0 && pct <= 100)) return null;
+  const axis = req.direction === "down" ? "r" : "c";
+  const diag = { pct, axis, src: null, target: null, n1: null, unit: null, steps: [], why: null };
+  const fromCells = async () => readCells(on, fromTerm, axis, cur, () => true).catch(() => null);
+  await fitSteps(on, req, src, from, newPane, newTerm, cur, diag, axis, fromCells);
+  if (diag.steps.length > 0) diag.f2 = await fromCells();
+  return diag;
+}
+
+// splitHalf は、元のペインの桁（行）total を半分に割ったときの、新しいペインの桁（行）の見込みの範囲 [lo, hi] を返す（fitSplit の n1）。
+function splitHalf(total) {
+  return [Math.max(1, Math.floor((total - 1) / 2) - FIT_HALF_SLACK), Math.ceil(total / 2) + FIT_HALF_SLACK];
+}
+
+// fitSteps は、fitSplit の本体で、diag を書き足す。投げない。fromCells は、元の端末の桁（行）を読む。
+async function fitSteps(on, req, src, from, newPane, newTerm, cur, diag, axis, fromCells) {
+  const pct = diag.pct;
+  try {
+    const total = src ? src[axis] : null;
+    if (!(total > 0)) {
+      diag.why = "no-src";
+      return diag;
+    }
+    diag.src = total;
+    const target = Math.max(1, Math.round((total * pct) / 100));
+    diag.target = target;
+    const [lo, hi] = splitHalf(total);
+    const seen = {};
+    const n1 = await readCells(on, newTerm, axis, cur, (n) => n >= lo && n <= hi && n < total, seen);
+    if (n1 == null) {
+      diag.why = "no-new";
+      diag.n1_seen = seen.last ?? null;
+      return diag;
+    }
+    diag.n1 = n1;
+    diag.f1 = await fromCells();
+    const k = axis === "c" ? "w" : "h";
+    const unit = cellUnit(k);
+    diag.unit = { px: Math.round(unit.px * 100) / 100, from: unit.from };
+    // move は、新しいペインの桁（行）を now から target へ近づけるように境目を動かし、動かした後の桁（行）を返す（読めなければ null）。
+    const move = async (now, u) => {
+      const shrink = now > target;
+      const toward = { right: "right", left: "left", down: "down" }[req.direction] ?? "right";
+      const back = { right: "left", left: "right", down: "up" }[req.direction] ?? "left";
+      const step = {
+        direction: shrink ? toward : back,
+        pane: shrink ? "from" : "new",
+        px: Math.round(Math.abs(now - target) * u),
+        n: null,
+      };
+      diag.steps.push(step);
+      const t0 = Date.now();
+      try {
+        await command("pane.resize", { direction: step.direction, pane: shrink ? from : newPane, px: step.px }, cur);
+      } catch (e) {
+        step.error = errorText(e).slice(0, 200);
+        step.ms = Date.now() - t0;
+        return null;
+      }
+      step.n = await readCells(on, newTerm, axis, cur, (n) => n > 0 && n !== now);
+      step.ms = Date.now() - t0;
+      return step.n;
+    };
+    if (Math.abs(n1 - target) <= FIT_TOL_CELLS) {
+      diag.why = "close";
+      return diag;
+    }
+    const n2 = await move(n1, unit.px);
+    const s1 = diag.steps[0];
+    if (s1.error) {
+      diag.why = "error";
+      return diag;
+    }
+    if (n2 == null) {
+      diag.why = "unmeasured";
+      return diag;
+    }
+    // 狙いの側へ動いたか（小さくしたなら減った、大きくしたなら増えた）。
+    if (Math.sign(n1 - n2) !== Math.sign(n1 - target)) {
+      diag.why = "wrong-way";
+      return diag;
+    }
+    const moved = Math.abs(n1 - n2);
+    let u = null;
+    if (moved >= FIT_LEARN_MIN) {
+      const v = s1.px / moved;
+      const [lo, hi] = k === "w" ? CELL_W : CELL_H;
+      if (v >= lo && v <= hi) {
+        u = v;
+        splitCell[k] = v;
+        diag.learned = Math.round(v * 100) / 100;
+      }
+    }
+    if (u != null && Math.abs(n2 - target) > FIT_TOL_CELLS) {
+      const n3 = await move(n2, u);
+      if (diag.steps[1]?.error) {
+        diag.why = "error";
+        return diag;
+      }
+      if (n3 == null) {
+        diag.why = "unmeasured";
+        return diag;
+      }
+    }
+    diag.why = "done";
+    return diag;
+  } catch (e) {
+    diag.why = "throw";
+    diag.error = errorText(e).slice(0, 200);
+    return diag;
+  }
+}
+
+// cellUnit は、軸 k（w は 1 桁の幅、h は 1 行の高さ）の px の見込みと出どころ { px, from } を返す（fitSplit の換算）。投げない。
+function cellUnit(k) {
+  if (splitCell[k] > 0) return { px: splitCell[k], from: "split" };
+  if (cell?.[k]?.den > 0) return { px: cell[k].num / cell[k].den, from: "popup" };
+  try {
+    const s = settings();
+    const fs = Number(s?.font_size);
+    if (fs > 0) {
+      const mul = Number(k === "w" ? s?.terminal_cell_width : s?.terminal_line_height);
+      const m = mul > 0 ? mul : 1;
+      return { px: (k === "w" ? 0.6 : 1.2) * fs * m, from: "settings" };
+    }
+  } catch {
+    // 読めない。
+  }
+  return { px: FIT_CELL[k], from: "default" };
+}
+
+// readCells は、マシン on の端末 address の桁（axis が c）か行（r）を hc get で読み、ok を満たす値を返す（fitSplit）。
+// 満たさなければ FIT_PAUSE_S 秒の sleep を挟んで、FIT_WAIT_MS か FIT_POLLS 回まで読み直す。読めないか満たさないまま終われば null を返す。
+// sleep が無いマシン（Windows など）では間を挟まずに読み直す（回数で止まる）。
+// seen があれば、最後に読めた値を seen.last に書く（fitSplit の n1_seen）。
+async function readCells(on, address, axis, cur, ok, seen = null) {
+  const deadline = Date.now() + FIT_WAIT_MS;
+  for (let i = 0; i < FIT_POLLS && Date.now() < deadline; i++) {
+    if (i > 0) {
+      const opts = { timeout: HC_TIMEOUT_MS };
+      if (on) opts.on = on;
+      await exec("sleep", [FIT_PAUSE_S], opts).catch(() => {});
+    }
+    let t = null;
+    try {
+      t = terminalSize(await hcRun(["get", address, "--json"], on, cur));
+    } catch {
+      t = null;
+    }
+    const n = t ? t[axis] : null;
+    if (n != null && seen) seen.last = n;
+    if (n != null && ok(n)) return n;
+  }
+  return null;
 }
 
 // openPopup は、マシン on の端末 address からの popup の依頼 req を処理する（#452）。
