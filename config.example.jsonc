@@ -46,12 +46,14 @@
     "nontext": { "fg": "#444b71" },
     // 空白の記号（whitespace.show）も、iceberg の Whitespace（#242940）では見えないので、行末の記号（nontext）と同じ色にする
     "whitespace": { "fg": "#444b71" },
-    // 浮かべる窓、メッセージ、印の列、行番号の列、タブの行のいまのタブには背景の色を付けない
+    // 浮かべる窓、メッセージ、印の列、行番号の列には背景の色を付けない
     // （iceberg の背景の色が、透過した背景の上で帯に見えるため）。文字の色は iceberg と同じにする
     "popup": { "fg": "#c6c8d1" },
     "message.warning": { "fg": "#e27878" },
     "message.error": { "fg": "#e27878" },
-    "tabline.selected": { "fg": "#9a9ca5" },
+    // タブの行のいまのタブは、ほかのタブ（iceberg の TabLine。#0f1117 の上の #3e445e）と見分けやすいように、
+    // iceberg の Pmenu の背景（#3d425b）を付け、文字を Normal の色（#c6c8d1）の太字にする
+    "tabline.selected": { "fg": "#c6c8d1", "bg": "#3d425b", "bold": true },
     "sign.diagnostic.error": { "fg": "#e27878" },
     "sign.diagnostic.warning": { "fg": "#e2a478" },
     "sign.diagnostic.info": { "fg": "#89b8c2" },
