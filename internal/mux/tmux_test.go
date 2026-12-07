@@ -468,6 +468,248 @@ func TestTmuxSplitPaneLeftNoWaitForTree(t *testing.T) {
 	}
 }
 
+// treeLayout は、元のペイン（ファイル）の左に木を開いた後の、左隣（無ければ空）・木・元のペインの幅である。
+type treeLayout struct{ shell, tree, file int }
+
+// openTree は、元のペインの左に、pane/open の木に当たるペイン（Size 22、Transient でない）を開き、木の ID と幅を返す。
+func (tt *testTmux) openTree(t *testing.T, shell string) (string, treeLayout) {
+	t.Helper()
+	tree, err := tt.SplitPane(testCtx(t), SplitOptions{Target: tt.Pane, Direction: Left, Size: 22, Command: Command{Args: []string{"sleep", "600"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := tt.paneWidths(t)
+	return tree, treeLayout{shell: w[shell], tree: w[tree], file: w[tt.Pane]}
+}
+
+// openCloseDiff は、元のペインの左に版（Transient）を開いて閉じる。
+// 版を開くと、元のペインに覚えた値が、木を左隣とする並びに置き換わる（#579 の再現には、この置き換えが要る）。
+func (tt *testTmux) openCloseDiff(t *testing.T) {
+	t.Helper()
+	ctx := testCtx(t)
+	pane, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Transient: true, Command: Command{Args: []string{"sleep", "600"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ClosePane(ctx, pane); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestTmuxSplitPaneLeftTreeReopen は、pane/open で左に開いた木を閉じて開き直すのをくり返しても、左隣・木・元のペインの幅が
+// 1 回目と同じであることを確かめる（#579。mrreview-vi の :MrReviewTree）。
+// 直す前は、木を開いている間に版を開くと覚えた値が木を左隣とする並びに置き換わり、木を閉じたときに tmux がシェルへ渡した幅を戻せなかった。
+// 開き直した木は狭まった元のペインを割るので、元のペインと木が狭まり続けた（200 列で元のペインが 108、41、15、5 列）。
+// 版を挟まない開閉（最初の場合）は直す前も保たれていた。
+func TestTmuxSplitPaneLeftTreeReopen(t *testing.T) {
+	sleep := Command{Args: []string{"sleep", "600"}}
+	for _, tc := range []struct {
+		name string
+		// shell は、元のペインの左にシェルを置くか（false なら木が左端になる）。
+		shell bool
+		// cycle は、木を開いた後から閉じるまでにすることである。
+		cycle func(t *testing.T, tt *testTmux, tree string)
+	}{
+		{"左隣がシェルで木だけを開閉する", true, func(t *testing.T, tt *testTmux, tree string) {
+			if err := tt.ClosePane(testCtx(t), tree); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"左隣が無く木だけを開閉する", false, func(t *testing.T, tt *testTmux, tree string) {
+			if err := tt.ClosePane(testCtx(t), tree); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"版を開き直してから版、木の順に閉じる", true, func(t *testing.T, tt *testTmux, tree string) {
+			ctx := testCtx(t)
+			pane, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Transient: true, Command: sleep})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pane = tt.reopenLeft(t, pane)
+			if err := tt.ClosePane(ctx, pane); err != nil {
+				t.Fatal(err)
+			}
+			if err := tt.ClosePane(ctx, tree); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"版を開いたまま木を閉じ、版を閉じる", true, func(t *testing.T, tt *testTmux, tree string) {
+			// mrreview-vi は、版を開いたまま木を閉じ、木を開き直すときは版を閉じてから開く。
+			ctx := testCtx(t)
+			pane, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Transient: true, Command: sleep})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tt.ClosePane(ctx, tree); err != nil {
+				t.Fatal(err)
+			}
+			if err := tt.ClosePane(ctx, pane); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := newTestTmux(t)
+			shell := ""
+			if tc.shell {
+				var err error
+				if shell, err = tt.SplitPane(testCtx(t), SplitOptions{Target: tt.Pane, Direction: Left, Size: 30, Command: sleep}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var first treeLayout
+			for i := range 4 {
+				tree, got := tt.openTree(t, shell)
+				if i == 0 {
+					first = got
+				} else if got != first {
+					t.Errorf("%d 回目に開いた幅: シェル %d、木 %d、元 %d, want 1 回目と同じ %d、%d、%d",
+						i+1, got.shell, got.tree, got.file, first.shell, first.tree, first.file)
+				}
+				tc.cycle(t, tt, tree)
+			}
+			// 閉じた直後は、閉じたペインの幅を tmux が左隣へ渡したままである（次に左に開くときに戻す）。
+		})
+	}
+}
+
+// TestTmuxSplitPaneLeftTreeAfterWindowResize は、版の開閉を挟みつつ、window の幅を変えてから木を閉じて開き直しても、元のペインが狭まり続けず、
+// 幅を戻すと最初と同じくらいの幅になることを確かめる（#579）。
+func TestTmuxSplitPaneLeftTreeAfterWindowResize(t *testing.T) {
+	tt := newTestTmux(t)
+	ctx := testCtx(t)
+	shell, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Size: 30, Command: Command{Args: []string{"sleep", "600"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, first := tt.openTree(t, shell)
+	tt.openCloseDiff(t)
+	tt.resizeWindow(t, 160)
+	var at160 treeLayout
+	for i := range 3 {
+		if err := tt.ClosePane(ctx, tree); err != nil {
+			t.Fatal(err)
+		}
+		var got treeLayout
+		tree, got = tt.openTree(t, shell)
+		tt.openCloseDiff(t)
+		if i == 0 {
+			at160 = got
+			if got.file < first.file*160/200*9/10 {
+				t.Errorf("160 列で開き直した元のペインの幅 = %d, want %d の 9 割以上", got.file, first.file*160/200)
+			}
+		} else if got != at160 {
+			t.Errorf("160 列で %d 回目に開き直した幅 = %+v, want 1 回目と同じ %+v", i+1, got, at160)
+		}
+	}
+	tt.resizeWindow(t, 200)
+	for i := range 2 {
+		if err := tt.ClosePane(ctx, tree); err != nil {
+			t.Fatal(err)
+		}
+		var got treeLayout
+		tree, got = tt.openTree(t, shell)
+		tt.openCloseDiff(t)
+		if !near(got.shell, first.shell) || !near(got.tree, first.tree) || !near(got.file, first.file) {
+			t.Errorf("200 列に戻して %d 回目に開き直した幅 = %+v, want 最初と同じくらい %+v", i+1, got, first)
+		}
+	}
+}
+
+// TestTmuxSplitPaneLeftTreeAfterManualResize は、木を開いて版を開閉した後に、利用者が手で境目を動かしてから木を閉じて開き直しても、
+// 元のペインが狭まらず、木を開く前の並びの幅に戻ることを確かめる（#579）。
+func TestTmuxSplitPaneLeftTreeAfterManualResize(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// resize は、動かす境目の左のペインを返す。
+		resize func(shell, tree string) string
+		width  int
+	}{
+		{"シェルを広げる", func(shell, _ string) string { return shell }, 80},
+		{"シェルを狭める", func(shell, _ string) string { return shell }, 30},
+		{"木を広げる", func(_, tree string) string { return tree }, 60},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := newTestTmux(t)
+			ctx := testCtx(t)
+			shell, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Size: 30, Command: Command{Args: []string{"sleep", "600"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tree, first := tt.openTree(t, shell)
+			tt.openCloseDiff(t)
+			if _, err := tt.run(ctx, "resize-pane", "-t", tc.resize(shell, tree), "-x", strconv.Itoa(tc.width)); err != nil {
+				t.Fatal(err)
+			}
+			if err := tt.ClosePane(ctx, tree); err != nil {
+				t.Fatal(err)
+			}
+			if _, got := tt.openTree(t, shell); got != first {
+				t.Errorf("手で境目を動かした後に開き直した幅 = %+v, want 最初と同じ %+v", got, first)
+			}
+		})
+	}
+}
+
+// TestTmuxSplitPaneLeftRestoresChain は、左隣より左のペイン（シェル）が覚えた幅より広がっていても、左端から順に戻し、
+// 左隣（木）と元のペインの幅が前に開いたときと同じになることを確かめる（#579）。
+// シェルと木の間にあったペインを閉じたときや、利用者が手でシェルを広げたとき（同じく覚えた幅へ戻す。PR #577 のレビューの推奨 4）に当たる。
+func TestTmuxSplitPaneLeftRestoresChain(t *testing.T) {
+	tt := newTestTmux(t)
+	ctx := testCtx(t)
+	shell, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Size: 30, Command: Command{Args: []string{"sleep", "600"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, _ := tt.openTree(t, shell)
+	pane, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Transient: true, Command: Command{Args: []string{"sleep", "600"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := tt.paneWidths(t)
+	if _, err := tt.run(ctx, "resize-pane", "-t", shell, "-x", "80"); err != nil {
+		t.Fatal(err)
+	}
+	next := tt.reopenLeft(t, pane)
+	if w := tt.paneWidths(t); w[shell] != first[shell] || w[tree] != first[tree] || w[next] != first[pane] || w[tt.Pane] != first[tt.Pane] {
+		t.Errorf("シェルを広げた後に開き直した幅: シェル %d、木 %d、版 %d、元 %d, want %d、%d、%d、%d",
+			w[shell], w[tree], w[next], w[tt.Pane], first[shell], first[tree], first[pane], first[tt.Pane])
+	}
+}
+
+func TestLeftMemo(t *testing.T) {
+	m := leftMemo{window: 200, opened: "%5", widths: []leftWidth{{"%3", 44}, {"%1", 59}}}
+	s := m.String()
+	if s != "200 %5 %3 44 %1 59" {
+		t.Fatalf("String = %q", s)
+	}
+	got, ok := parseLeftMemo(strings.Fields(s))
+	if !ok || got.String() != s {
+		t.Errorf("parseLeftMemo(%q) = %+v, %v", s, got, ok)
+	}
+	if w, ok := got.width("%1", 160); !ok || w != 47 {
+		t.Errorf("width(%%1, 160) = %d, %v, want 47（59 × 160 / 200 の四捨五入）", w, ok)
+	}
+	if _, ok := got.width("%9", 200); ok {
+		t.Error("覚えていないペインの幅を返した")
+	}
+	for _, bad := range []string{
+		"",
+		"%3 44 200 %5", // #579 より前の形
+		"%3 44 200 -",
+		"200 %5",
+		"200 %5 %3",
+		"200 x %3 44",
+		"200 - %3 0",
+		"0 - %3 44",
+	} {
+		if _, ok := parseLeftMemo(strings.Fields(bad)); ok {
+			t.Errorf("parseLeftMemo(%q) が形の違う値を読んだ", bad)
+		}
+	}
+}
+
 func TestLeftNeighbor(t *testing.T) {
 	self := tmuxPaneBox{id: "%0", left: 61, right: 199, top: 25, bottom: 49}
 	for _, tc := range []struct {
