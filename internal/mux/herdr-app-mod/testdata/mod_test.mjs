@@ -2713,9 +2713,11 @@ async function caseTabBeforeReady() {
 //   pane.swap {pane, target}: 2 つのペインの並びを入れ替える（大きさは場所に付いたまま）
 //   pane.resize {direction, pane, px}: pane の direction の側の境目を direction へ px 動かす（mod の読みと同じ。fitSplit）。
 //     pane のその側に、割ったペインの間の境目が無ければ誤り { error } を返す。wrongWay なら逆へ動かす。resizeError なら必ず誤りを返す
-function splitScene({ cw = 9, ch = 18, lag = 0, wrongWay = false, resizeError = false } = {}) {
+// born があれば、新しい端末は割った後の born.ms の間、ペインに合わせる前の桁と行 { cols, rows } を返す（ms が Infinity なら合わせない。
+// PR #574 のレビューの必須 1。待たせた端末の 200 × 120 や、80 × 24 で始まる端末を真似る）。first は、最初の新しいペインの番号である。
+function splitScene({ cw = 9, ch = 18, lag = 0, wrongWay = false, resizeError = false, born = null, first = 9 } = {}) {
   const gen = H;
-  let next = 9;
+  let next = first;
   // groups は、割ったペインの組 { axis, a, b, pxA, pxB }（a が左か上）である。
   const groups = [];
   const termOf = (p) => gen.panes.find((x) => x.id === p)?.terminal?.replace(/^m1\//, "");
@@ -2750,7 +2752,12 @@ function splitScene({ cw = 9, ch = 18, lag = 0, wrongWay = false, resizeError = 
       const g = { axis, a: args.pane, b: pane, pxB: Math.floor(total / 2) };
       g.pxA = total - g.pxB;
       groups.push(g);
-      apply(g);
+      if (born) {
+        gen.sizes.set(term, { cols: born.cols, rows: born.rows });
+        if (Number.isFinite(born.ms)) setTimeout(() => gen.alive && apply(g), born.ms);
+      } else {
+        apply(g);
+      }
       return { pane, terminal: `m1/${term}` };
     },
     "pane.swap": (args) => {
@@ -2797,7 +2804,8 @@ const SPLIT_SIZES = { t1: { cols: 238, rows: 60 }, t2: { cols: 238, rows: 60 } }
 // 右に size 22 で割る（#570）。元の 238 桁の 22% は 52 桁、割った直後の新しいペインは 119 桁。1 桁は本当は 9 px で、mod は仮の 8 px から始める。
 // 1 回目は元のペインの右の境目を (119 − 52) × 8 = 536 px 動かし（新しいペインは 59 桁）、動いた 60 桁から 1 桁を 536 / 60 ≒ 8.93 px と測って、
 // 2 回目に 7 × 8.93 ≒ 63 px 動かして 52 桁にする。端末の桁は境目を動かしてから 100 ms 遅れて変わる。
-// 次の split（t2 から）は、測った 1 桁で 1 回で 52 桁にする。pane.resize は pane.focus より前に呼ぶ。
+// 次の split（t2 から）は、測った 1 桁で 1 回で 52 桁にする。フォーカスは合わせるのを待たずに先に戻す（PR #574 のレビューの推奨 1）。
+// 元の端末の桁を、動かす前（119）と後（(1071 + 536 + 63) / 9 の切り捨ての 185）で記録に書く（推奨 2）。
 async function caseSplitSizeRight() {
   reset({ sizes: SPLIT_SIZES });
   splitScene({ cw: 9, lag: 100 });
@@ -2820,7 +2828,8 @@ async function caseSplitSizeRight() {
     `${JSON.stringify(rs)} ${JSON.stringify(d)}`,
   );
   const runs = H.calls.filter((c) => c.on === "run" && c.t >= r.t0).map((c) => c.args[0]);
-  check("right: 割る、合わせる、フォーカスの順", runs.join(",") === "pane.split,pane.resize,pane.resize,pane.focus", JSON.stringify(runs));
+  check("right: 割る、フォーカス、合わせるの順", runs.join(",") === "pane.split,pane.focus,pane.resize,pane.resize", JSON.stringify(runs));
+  check("right: 元の端末の動かす前と後の桁", d?.f1 === 119 && d?.f2 === 185, JSON.stringify(d));
   const r2 = await splitAsk("t2", "s2", { direction: "right", size: 22 });
   const d2 = r2.body?.diag;
   const rs2 = resizesSince(r2.t0);
@@ -2848,7 +2857,7 @@ async function caseSplitSizeLeft() {
     `${JSON.stringify(rs)} ${JSON.stringify(d)}`,
   );
   const runs = H.calls.filter((c) => c.on === "run" && c.t >= r.t0).map((c) => c.args[0]);
-  check("left: 入れ替えの後に合わせる", runs.join(",") === "pane.split,pane.swap,pane.resize,pane.focus", JSON.stringify(runs));
+  check("left: 入れ替え、フォーカスを戻した後に合わせる", runs.join(",") === "pane.split,pane.swap,pane.focus,pane.resize", JSON.stringify(runs));
 }
 
 // 下に size 70 で割る（#570。新しいペインを半分より大きくする）。60 行の 70% は 42 行、割った直後は 30 行。1 行は 18 px で、mod は
@@ -2896,7 +2905,7 @@ async function caseSplitSizeResizeError() {
     JSON.stringify(r.body),
   );
   const runs = H.calls.filter((c) => c.on === "run" && c.t >= r.t0).map((c) => c.args[0]);
-  check("resize-error: pane.resize は 1 回で、フォーカスを戻す", runs.join(",") === "pane.split,pane.resize,pane.focus", JSON.stringify(runs));
+  check("resize-error: フォーカスを戻し、pane.resize は 1 回", runs.join(",") === "pane.split,pane.focus,pane.resize", JSON.stringify(runs));
 }
 
 // 境目が読みと逆に動いたら（pane.resize の向きの読みが違った）、合わせ直さずに why "wrong-way" を残す（#570）。
@@ -2926,7 +2935,44 @@ async function caseSplitSizeNoSrc() {
   );
 }
 
+// 割った直後の新しい端末が、ペインに合わせる前の桁（200 × 120、80 × 24）を 300 ms 返してから 119 桁になる（PR #574 のレビューの必須 1）。
+// 左に 22% で、合わせる前の値を n1 にせず、119 桁を n1 にして 52 桁に合わせる。1 桁は 9 px、hc の 1 回は 100 ms（実物の記録に寄せた）。
+async function bornCase(cols, rows) {
+  reset({ sizes: SPLIT_SIZES, hcMs: 100 });
+  splitScene({ cw: 9, born: { cols, rows, ms: 300 } });
+  await start();
+  const r = await splitAsk("t1", "s1", { direction: "left", size: 22 }, 15000);
+  const d = r.body?.diag;
+  check(
+    `born${cols}: 合わせる前の ${cols} 桁を使わず、119 桁から 52 桁に合わせる`,
+    r.t1 !== null && r.body?.terminal === "t9" && !r.body.error && d?.n1 === 119 && d?.why === "done" && H.sizes.get("t9").cols === 52,
+    JSON.stringify(r.body),
+  );
+  check(`born${cols}: 1 桁を正しく測る`, Math.abs((d?.learned ?? 0) - 8.93) < 0.01, JSON.stringify(d));
+}
+
+// 新しい端末がペインに合わせる前の 200 桁のまま変わらなければ、pane.resize を呼ばずに半分のまま使い、why "no-new" と最後に読んだ桁を残す。
+// 1 桁の px を覚えないので、次の split は仮の 8 px から始める（PR #574 のレビューの必須 1）。
+async function caseSplitSizeBornStuck() {
+  reset({ sizes: SPLIT_SIZES });
+  splitScene({ cw: 9, born: { cols: 200, rows: 120, ms: Infinity } });
+  await start();
+  const r = await splitAsk("t1", "s1", { direction: "right", size: 22 });
+  const d = r.body?.diag;
+  check(
+    "born-stuck: 誤りにせず、pane.resize を呼ばずに no-new を残す",
+    r.t1 !== null && r.body?.terminal === "t9" && !r.body.error && d?.why === "no-new" && d?.n1_seen === 200 && resizesSince(r.t0).length === 0,
+    JSON.stringify(r.body),
+  );
+  splitScene({ cw: 9, first: 10 });
+  const r2 = await splitAsk("t2", "s2", { direction: "right", size: 22 });
+  check("born-stuck: 次の split は仮の 1 桁から始める", r2.body?.diag?.unit?.from === "default", JSON.stringify(r2.body));
+}
+
 const CASES = [
+  named("caseSplitSizeBorn200", () => bornCase(200, 120)),
+  named("caseSplitSizeBorn80", () => bornCase(80, 24)),
+  caseSplitSizeBornStuck,
   caseSplitSizeRight,
   caseSplitSizeLeft,
   caseSplitSizeDown,

@@ -76,6 +76,8 @@ const ORPHAN_MS = 60000;
 const FIT_WAIT_MS = 1500;
 const FIT_POLLS = 20;
 const FIT_PAUSE_S = "0.05";
+// FIT_HALF_SLACK は、割った直後の新しい端末の桁（行）を、半分の見込みからこれだけ外れても合わせ終わった値と見る差である（splitHalf）。
+const FIT_HALF_SLACK = 2;
 // FIT_TOL_CELLS は、新しいペインの桁（行）が狙いとこれだけしか違わなければ、境目を動かさない差である（fitSplit）。
 const FIT_TOL_CELLS = 1;
 // FIT_LEARN_MIN は、pane.resize で動いた桁（行）から 1 桁（1 行）の画素を覚えるのに要る、動いた数の下限である（少ないと切り捨ての分でぶれる）。
@@ -834,16 +836,18 @@ export default class ViImitation extends View {
             return { error: errorText(e) };
           }
         }
-        // 大きさの依頼があれば、入れ替えの後（最後の並び）で境目を動かす。どこで失敗しても、割ったペインはそのまま使う（#570）。
-        const fit = await fitSplit(on, req, src, from, newPane, newTerm, cur);
-        if (fit) {
-          reply.diag = fit;
-          record(cur, on, "diag", "split", undefined, fit, undefined);
-        }
+        // フォーカスは、大きさを合わせるのを待たずに先に移し直す（focus が false のとき、合わせている間に打ったキーを新しいペインへ
+        // 入れない。PR #574 のレビューの推奨 1）。pane.resize は pane を明示して渡すので、フォーカスに依らない見込みである。
         try {
           await command("pane.focus", { pane: req.focus ? newPane : from }, cur);
         } catch (e) {
           reply.focus_error = errorText(e);
+        }
+        // 大きさの依頼があれば、入れ替えの後（最後の並び）で境目を動かす。どこで失敗しても、割ったペインはそのまま使う（#570）。
+        const fit = await fitSplit(on, req, src, from, address, newPane, newTerm, cur);
+        if (fit) {
+          reply.diag = fit;
+          record(cur, on, "diag", "split", undefined, fit, undefined);
         }
         return reply;
       }
@@ -947,8 +951,11 @@ async function paneOf(on, address, cur) {
 // 換算: herdr app は、ペインの大きさを px で mod に教えない（panes() に大きさが無い）。そこで桁（行）で数える。
 //   元のペインの大きさ   割る前の元の端末の桁（行）src（引き受けの hc label が返した cols と rows。noteSize）
 //   狙い                 round(src × size / 100)（1 以上）
-//   今の大きさ           割った後（left は入れ替えた後）の新しい端末の桁（行）。hc get で読む（0 より大きく src より小さくなるまで、
-//                        FIT_WAIT_MS まで読み直す。端末がペインに合わせ終わる前の値を使わないため）
+//   今の大きさ           割った後（left は入れ替えた後）の新しい端末の桁（行）。hc get で読む。pane.split は元のペインを半分に分けるので、
+//                        半分の見込み（境目の 1 桁を引いた floor((src − 1) / 2) から ceil(src / 2) まで）の前後 FIT_HALF_SLACK 桁に
+//                        入るまで、FIT_WAIT_MS まで読み直す（splitHalf）。端末がペインに合わせ終わる前の値（待たせた端末の 200 × 120、
+//                        80 × 24 など）を使わないため（PR #574 のレビューの必須 1）。入らないまま終われば、pane.resize を呼ばずに
+//                        why "no-new" を返す（最後に読んだ値を n1_seen に書く。半分のまま。splitCell も変えない）
 //   1 桁（1 行）の px    前の fitSplit で測った値（splitCell。from "split"）、窓の測り（cell。from "popup"）、settings() の font_size から
 //                        幅 0.6 × font_size × terminal_cell_width、高さ 1.2 × font_size × terminal_line_height（from "settings"。仮の比）、
 //                        FIT_CELL（from "default"）の順に使う
@@ -970,13 +977,31 @@ async function paneOf(on, address, cur) {
 //   pct 依頼の百分率、axis 合わせる軸（c は桁、r は行）、src 元の端末の割る前の桁（行）、target 狙い、n1 割った後の新しい端末の桁（行）、
 //   unit 最初に使った 1 桁（1 行）の px と出どころ { px, from }、steps 動かした各回 { direction, pane（from か new）, px, n（動かした後の
 //   新しい端末の桁か行。読めなければ null）, ms, error }、learned 測った 1 桁の px（測れなければ無し）、why 終わり方
-//   （"done" 動かした、"close" 動かすまでもない、"no-src" 元の端末の桁と行を知らない、"no-new" 新しい端末の桁と行を読めない、
-//    "error" pane.resize が誤りになった、"unmeasured" 動かした後に桁（行）が変わらない、"wrong-way" 逆に動いた、"throw" 途中で投げた）
-async function fitSplit(on, req, src, from, newPane, newTerm, cur) {
+//   （"done" 動かした、"close" 動かすまでもない、"no-src" 元の端末の桁と行を知らない、"no-new" 新しい端末の桁と行が半分の見込みに
+//    入らない（読めないか、ペインに合わせる前の値のまま）、"error" pane.resize が誤りになった、"unmeasured" 動かした後に桁（行）が変わらない、
+//    "wrong-way" 逆に動いた、"throw" 途中で投げた）、
+//   n1_seen "no-new" のときに最後に読んだ新しい端末の桁（行）、
+//   f1 と f2 元の端末（fromTerm）の、割った後で動かす前と、動かした後の桁（行）（読めなければ null。f2 は動かしたときだけ）。
+//   新しい端末の桁が変わらないとき（unmeasured）に、ほかの境目が動いたかを後から見分けるための材料である（PR #574 のレビューの推奨 2）
+async function fitSplit(on, req, src, from, fromTerm, newPane, newTerm, cur) {
   const pct = Number(req?.size);
   if (!(pct > 0 && pct <= 100)) return null;
   const axis = req.direction === "down" ? "r" : "c";
   const diag = { pct, axis, src: null, target: null, n1: null, unit: null, steps: [], why: null };
+  const fromCells = async () => readCells(on, fromTerm, axis, cur, () => true).catch(() => null);
+  await fitSteps(on, req, src, from, newPane, newTerm, cur, diag, axis, fromCells);
+  if (diag.steps.length > 0) diag.f2 = await fromCells();
+  return diag;
+}
+
+// splitHalf は、元のペインの桁（行）total を半分に割ったときの、新しいペインの桁（行）の見込みの範囲 [lo, hi] を返す（fitSplit の n1）。
+function splitHalf(total) {
+  return [Math.max(1, Math.floor((total - 1) / 2) - FIT_HALF_SLACK), Math.ceil(total / 2) + FIT_HALF_SLACK];
+}
+
+// fitSteps は、fitSplit の本体で、diag を書き足す。投げない。fromCells は、元の端末の桁（行）を読む。
+async function fitSteps(on, req, src, from, newPane, newTerm, cur, diag, axis, fromCells) {
+  const pct = diag.pct;
   try {
     const total = src ? src[axis] : null;
     if (!(total > 0)) {
@@ -986,12 +1011,16 @@ async function fitSplit(on, req, src, from, newPane, newTerm, cur) {
     diag.src = total;
     const target = Math.max(1, Math.round((total * pct) / 100));
     diag.target = target;
-    const n1 = await readCells(on, newTerm, axis, cur, (n) => n > 0 && n < total);
+    const [lo, hi] = splitHalf(total);
+    const seen = {};
+    const n1 = await readCells(on, newTerm, axis, cur, (n) => n >= lo && n <= hi && n < total, seen);
     if (n1 == null) {
       diag.why = "no-new";
+      diag.n1_seen = seen.last ?? null;
       return diag;
     }
     diag.n1 = n1;
+    diag.f1 = await fromCells();
     const k = axis === "c" ? "w" : "h";
     const unit = cellUnit(k);
     diag.unit = { px: Math.round(unit.px * 100) / 100, from: unit.from };
@@ -1090,7 +1119,8 @@ function cellUnit(k) {
 // readCells は、マシン on の端末 address の桁（axis が c）か行（r）を hc get で読み、ok を満たす値を返す（fitSplit）。
 // 満たさなければ FIT_PAUSE_S 秒の sleep を挟んで、FIT_WAIT_MS か FIT_POLLS 回まで読み直す。読めないか満たさないまま終われば null を返す。
 // sleep が無いマシン（Windows など）では間を挟まずに読み直す（回数で止まる）。
-async function readCells(on, address, axis, cur, ok) {
+// seen があれば、最後に読めた値を seen.last に書く（fitSplit の n1_seen）。
+async function readCells(on, address, axis, cur, ok, seen = null) {
   const deadline = Date.now() + FIT_WAIT_MS;
   for (let i = 0; i < FIT_POLLS && Date.now() < deadline; i++) {
     if (i > 0) {
@@ -1105,6 +1135,7 @@ async function readCells(on, address, axis, cur, ok) {
       t = null;
     }
     const n = t ? t[axis] : null;
+    if (n != null && seen) seen.last = n;
     if (n != null && ok(n)) return n;
   }
   return null;
