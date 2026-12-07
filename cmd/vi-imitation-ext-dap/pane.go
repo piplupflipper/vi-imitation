@@ -128,6 +128,9 @@ func parseUISettings(raw any) (uiSettings, error) {
 			switch ext.PaneDirection(s) {
 			case ext.PaneDown, ext.PaneRight:
 				u.direction = ext.PaneDirection(s)
+			case ext.PaneLeft:
+				// 左（API 0.35.0。#569）は、DAP のペインの設定ではまだ受け付けない（設定の値を足すのは別の issue）。
+				return u, fmt.Errorf("ui.direction %v is not \"down\" or \"right\"", v)
 			default:
 				return u, fmt.Errorf("ui.direction %v is not \"down\" or \"right\"", v)
 			}

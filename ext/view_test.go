@@ -290,11 +290,18 @@ func TestPaneOpenPlacement(t *testing.T) {
 		{PaneOpenParams{Component: c, Placement: PaneSplit}, true},
 		{PaneOpenParams{Component: c, Placement: PaneCenter, CloseOnSelect: true}, true},
 		{PaneOpenParams{Component: c, Placement: "float"}, false},
+		// 分割の向き。left は 0.35.0 で足した（#569）。
+		{PaneOpenParams{Component: c, Direction: PaneRight}, true},
+		{PaneOpenParams{Component: c, Direction: PaneDown}, true},
+		{PaneOpenParams{Component: c, Direction: PaneLeft}, true},
+		{PaneOpenParams{Component: c, Direction: "up"}, false},
 	} {
 		if err := tt.p.Validate(); (err == nil) != tt.ok {
 			t.Errorf("%+v: %v", tt.p, err)
 		}
 	}
+	roundTrip(t, PaneOpenParams{Component: c, Direction: PaneLeft},
+		`{"component":{"kind":"tree","items":[{"id":"a","label":"A"}],"cursor":"a"},"direction":"left"}`)
 	roundTrip(t, PaneOpenParams{Component: c, Placement: PaneCenter, CloseOnSelect: true},
 		`{"component":{"kind":"tree","items":[{"id":"a","label":"A"}],"cursor":"a"},"placement":"center","closeOnSelect":true}`)
 	roundTrip(t, ViewTabChangeParams{View: 3, Buffer: 2, Path: "/a"}, `{"view":3,"buffer":2,"path":"/a"}`)

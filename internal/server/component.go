@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/editor"
 	"github.com/piplupflipper/vi-imitation/internal/mux"
 	"github.com/piplupflipper/vi-imitation/internal/protocol"
@@ -323,16 +324,34 @@ func (s *Server) openPane(from string, view uint64, dir string, opts editor.Pane
 	if err != nil {
 		return err
 	}
-	dirn := mux.Right
-	if opts.Down {
-		dirn = mux.Down
-	}
 	ctx, cancel := context.WithTimeout(s.muxContext(), splitWait(m))
 	defer cancel()
 	ctx, done := s.traceSplit(ctx, m, from)
-	_, err = m.SplitPane(ctx, mux.SplitOptions{Target: from, Direction: dirn, Size: opts.Size, Command: cmd, Focus: opts.Focus})
+	_, err = m.SplitPane(ctx, mux.SplitOptions{Target: from, Direction: paneDirection(opts.Direction), Size: opts.Size, Command: cmd, Focus: opts.Focus})
 	done(err)
+	if errors.Is(err, mux.ErrFocusAfterSplit) {
+		// ペインは開いて部品の client も起動しているので、開けた扱いにする（中央のポップアップへ移さない）。
+		// フォーカスの位置だけが Focus と違う（herdr の左は入れ替えの後に移し直す。:diffsplit と同じ扱い。#569）。
+		s.log.Warn("pane/open のペインを開いた後にフォーカスを移せない", "from", from, "view", view, "err", err)
+		return nil
+	}
 	return herdrHint(err)
+}
+
+// paneDirection は、pane/open の分割の向き d を、端末多重化ソフトの層の向きにする。
+// ext.PaneLeft は mux.Left（#569。:diffsplit と diff/start の左と同じ開き方）、ext.PaneDown は mux.Down、それ以外（空と ext.PaneRight）は
+// mux.Right である。知らない向きは ext.PaneOpenParams.Validate が断るので、ここへは来ない。
+//
+// req: FR-391
+func paneDirection(d ext.PaneDirection) mux.Direction {
+	switch d {
+	case ext.PaneLeft:
+		return mux.Left
+	case ext.PaneDown:
+		return mux.Down
+	case ext.PaneRight:
+	}
+	return mux.Right
 }
 
 // traceSplit は、herdr app の中なら、mod への分割の依頼の各段の長さを ctx に書かせ（mux.WithHerdrAppTiming）、

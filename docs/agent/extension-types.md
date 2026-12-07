@@ -1482,6 +1482,11 @@ pane/open でペインを分割する向きである。
 
 - `"right"`（PaneRight）: 元の client のペインの右に開く（既定）。
 - `"down"`（PaneDown）: 元の client のペインの下に開く。
+- `"left"`（PaneLeft）: 元の client のペインの左に開く。
+  見比べの版を左に開く :diffsplit と diff/start と同じ方法で開く（tmux は split-window -h -b、herdr は右に開いてから
+  pane.swap で入れ替え、herdr app は mod の left）。Focus が false なら、フォーカスは元の client のペインに残す。
+  古い本体（0.34.0 まで）は、知らない向きとして pane/open を CodeInvalidParams の誤りで断る。使う拡張機能は、
+  要る版を VersionLess で initialize の apiVersion と比べ、古い本体では PaneRight（right） で開くなどに代える。
 
 #### `PaneOpenResult`
 

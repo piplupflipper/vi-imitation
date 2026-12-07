@@ -308,7 +308,7 @@ func TestComponentPane(t *testing.T) {
 	peer.keys(":fake.pane tree<CR>")
 	h.eventually("OpenPane", func() bool { _, ok := calls.last(true); return ok })
 	call, _ := calls.last(true)
-	if call.from != "%9" || call.opts != (PaneOptions{Down: true, Size: 30}) {
+	if call.from != "%9" || call.opts != (PaneOptions{Direction: ext.PaneDown, Size: 30}) {
 		t.Errorf("OpenPane = %+v", call)
 	}
 	// fake.pane が後から出す "pane <ID>" の知らせが、操作の知らせを上書きしないように、先に届くのを待つ（#313）。
@@ -390,6 +390,30 @@ func TestComponentPane(t *testing.T) {
 	comp.waitScreen("close me")
 	peer.keys(":q!<CR>")
 	h.eventually("元の client が終わったときの部品の client の終わり", func() bool { return len(comp.term.exits()) == 1 })
+}
+
+// 拡張機能が pane/open に left を渡すと、Config.OpenPane に左の向きを渡す（#569）。
+// 開いたペインの部品の client は、右や下に開いたものと同じく部品を描き、選んだ項目を view/select で知らせる。
+//
+// req: FR-391
+func TestComponentPaneLeft(t *testing.T) {
+	var calls muxCalls
+	cfg := Config{Extensions: fakeSpecs(t)}
+	calls.config(&cfg)
+	h := start(t, cfg)
+	peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
+
+	peer.keys(":fake.pane left tree<CR>")
+	h.eventually("OpenPane", func() bool { _, ok := calls.last(true); return ok })
+	call, _ := calls.last(true)
+	if call.from != "%9" || call.opts != (PaneOptions{Direction: ext.PaneLeft, Size: 30}) {
+		t.Errorf("OpenPane = %+v, want 左の向き", call)
+	}
+	h.waitPaneOpened(call.view)
+	comp := h.attachComponent(call.view, true)
+	comp.waitScreen("▸ dir")
+	comp.keys("<CR>j<CR>")
+	h.waitMessage("kind=1 item=dir/a")
 }
 
 // ペインで選んだ後に拡張機能が送る editor/open は、その拡張機能を後から別の client が使っていても、ペインを開いた client のタブに開く

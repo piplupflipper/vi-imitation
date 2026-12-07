@@ -12,7 +12,7 @@ import (
 func init() {
 	Symbols["github.com/piplupflipper/vi-imitation/ext/ext"] = map[string]reflect.Value{
 		// function, constant and variable definitions
-		"APIVersion":                 reflect.ValueOf(constant.MakeFromLiteral("\"0.34.0\"", token.STRING, 0)),
+		"APIVersion":                 reflect.ValueOf(constant.MakeFromLiteral("\"0.35.0\"", token.STRING, 0)),
 		"ActivationCommand":          reflect.ValueOf(ext.ActivationCommand),
 		"ActivationFileType":         reflect.ValueOf(ext.ActivationFileType),
 		"ActivationMotion":           reflect.ValueOf(ext.ActivationMotion),
@@ -140,6 +140,7 @@ func init() {
 		"OptionUnset":                reflect.ValueOf(&ext.OptionUnset).Elem(),
 		"PaneCenter":                 reflect.ValueOf(ext.PaneCenter),
 		"PaneDown":                   reflect.ValueOf(ext.PaneDown),
+		"PaneLeft":                   reflect.ValueOf(ext.PaneLeft),
 		"PaneRight":                  reflect.ValueOf(ext.PaneRight),
 		"PaneSplit":                  reflect.ValueOf(ext.PaneSplit),
 		"Percent":                    reflect.ValueOf(ext.Percent),

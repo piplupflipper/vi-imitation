@@ -234,7 +234,12 @@ func runFakeExt(mode string) int {
 			kind, closing := strings.CutPrefix(kind, "closing ")
 			// "focus " を付けると、新しいペインへフォーカスを移して開く（ext.PaneOpenParams.Focus。#329）。
 			kind, focus := strings.CutPrefix(kind, "focus ")
+			// "left " を付けると、元のペインの左に開く（ext.PaneLeft。#569）。付けなければ下に開く。
+			kind, left := strings.CutPrefix(kind, "left ")
 			params := ext.PaneOpenParams{Component: fakePopup(kind).Component, Direction: ext.PaneDown, Size: 30, CloseOnSelect: center || closing, Focus: focus}
+			if left {
+				params.Direction = ext.PaneLeft
+			}
 			if center {
 				params.Placement = ext.PaneCenter
 			}

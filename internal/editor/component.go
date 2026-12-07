@@ -64,8 +64,9 @@ import (
 
 // PaneOptions は、Config.OpenPane に渡す、ペインの開き方である（ext.PaneOpenParams の Direction、Size、Focus）。
 type PaneOptions struct {
-	// Down は、元のペインの下に開くことを表す。false なら右に開く。
-	Down bool
+	// Direction は、分割の向きである（ext.PaneOpenParams.Direction のまま）。ext.PaneDown なら元のペインの下、ext.PaneLeft なら左
+	// （#569）、空か ext.PaneRight なら右に開く。
+	Direction ext.PaneDirection
 	// Size は、新しいペインの大きさの百分率である。0 なら端末多重化ソフトの既定である。
 	Size int
 	// Focus は、新しいペインへフォーカスを移すことを表す。
@@ -571,7 +572,7 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 	_ = ev.Reply(ext.PaneOpenResult{View: ext.ViewID(f.id)})
 
 	open, dir, c := e.cfg.OpenPane, e.workDir(), e.view
-	opts := PaneOptions{Down: p.Direction == ext.PaneDown, Size: p.Size, Focus: p.Focus}
+	opts := PaneOptions{Direction: p.Direction, Size: p.Size, Focus: p.Focus}
 	if p.Focus {
 		// フォーカスは新しいペインへ移るので、元の client の画面の診断のポップアップを閉じ、カーソルが止まった契機を知らせない
 		// （cursorhold.go の leaveFocus。PR #333 の再レビューの推奨 1）。開けなかったら、中央のポップアップが元の client のフォーカスを取る。
