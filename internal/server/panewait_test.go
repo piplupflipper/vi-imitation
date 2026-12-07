@@ -24,8 +24,11 @@ import (
 )
 
 // pane/open の Wait（#575）は、editor が Config.OpenPane（openPane）の戻りを待ってから応答する。
-// この節のテストは、openPane が端末多重化ソフトの分割（herdr の入れ替えとフォーカスの移し直し、herdr app の mod の結果）を
-// 終えてから戻ること、その後に diff/start の分割（splitPane）をしたときに、左から「木、版、ファイル」の順に並ぶことを確かめる
+// Wait そのもの（応答を遅らせること）は internal/editor の TestComponentPaneWait が確かめる。
+// この節のテストは、Wait が頼る前提（openPane の既存の振る舞い）の確かめで、#575 の変更の前の main でも通る。
+// #574 などで openPane や、herdr app の mod が結果を書く時点が変わったときに、並びが崩れないかを見張るために置く。
+// 確かめるのは、openPane が端末多重化ソフトの分割（herdr の入れ替えとフォーカスの移し直し、herdr app の mod の結果）を
+// 終えてから戻ることと、その後に diff/start の分割（splitPane）をしたときに、左から「木、版、ファイル」の順に並ぶことである
 // （mrreview-vi の並べ方。ファイルのペインから、木を左に開き、続けて版を左に開く）。
 
 // waitTestServer は、端末多重化ソフトの層だけを使う、ソケットのパスだけを持つ server である。

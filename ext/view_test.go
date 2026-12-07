@@ -305,6 +305,8 @@ func TestPaneOpenPlacement(t *testing.T) {
 	// 分割が終わるまで応答を待たせる指定。0.36.0 で足した（#575）。
 	roundTrip(t, PaneOpenParams{Component: c, Direction: PaneLeft, Wait: true},
 		`{"component":{"kind":"tree","items":[{"id":"a","label":"A"}],"cursor":"a"},"direction":"left","wait":true}`)
+	roundTrip(t, PaneOpenResult{View: 3, Placement: PaneCenter}, `{"view":3,"placement":"center"}`)
+	roundTrip(t, PaneOpenResult{View: 3}, `{"view":3}`)
 	roundTrip(t, PaneOpenParams{Component: c, Placement: PaneCenter, CloseOnSelect: true},
 		`{"component":{"kind":"tree","items":[{"id":"a","label":"A"}],"cursor":"a"},"placement":"center","closeOnSelect":true}`)
 	roundTrip(t, ViewTabChangeParams{View: 3, Buffer: 2, Path: "/a"}, `{"view":3,"buffer":2,"path":"/a"}`)

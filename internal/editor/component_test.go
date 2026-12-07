@@ -473,14 +473,85 @@ func TestComponentPaneWait(t *testing.T) {
 	}
 	close(release)
 	h.eventually("pane/open の応答", func() bool { return h.shownPrefix("pane ") && !h.shownPrefix("pane 0") })
+	h.e.do(func() {
+		if !slices.ContainsFunc(h.e.msgHistory, func(m ui.Message) bool {
+			return strings.HasPrefix(m.Text, "pane ") && strings.HasSuffix(m.Text, " err=<nil> placement=split")
+		}) {
+			t.Errorf("応答 = %v, want 分割したペイン（placement=split）", h.e.msgHistory)
+		}
+	})
 	h.eventuallyOff("diff/start の分割", func() bool { return len(log.get()) == 3 })
 	if got, want := log.get(), []string{"pane %1 left", "pane done", "split %1 left=true"}; !slices.Equal(got, want) {
 		t.Errorf("端末多重化ソフトの層の呼び出し = %v, want %v", got, want)
 	}
 }
 
+// startPaneWait は、Config.OpenPane を release まで止める偽物で harness を起動し、":fake.pane wait left tree" を打って、
+// OpenPane に渡ったペインの ID を返す。分割が戻る前（応答の前）の状態で返る。
+func startPaneWait(t *testing.T, release <-chan struct{}) (*harness, uint64) {
+	t.Helper()
+	dir := writeFiles(t, map[string]string{"a.txt": "one\n", "b.txt": "two\n"})
+	views := make(chan uint64, 1)
+	cfg := Config{WorkDir: dir, Extensions: fakeSpecs(t)}
+	cfg.OpenPane = func(_ string, view uint64, _ string, _ PaneOptions) error {
+		views <- view
+		<-release
+		return nil
+	}
+	h := start(t, cfg, "a.txt")
+	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
+	h.keys(":fake.pane wait left tree<CR>")
+	select {
+	case v := <-views:
+		return h, v
+	case <-time.After(10 * time.Second):
+		t.Fatal("OpenPane が呼ばれない")
+	}
+	return nil, 0
+}
+
+// assertHeldUntilReply は、release を閉じる前は、応答（"pane <ID>"）も、そのペインについての知らせ want（OnView の知らせの書式の頭）も
+// 拡張機能へ届かず、閉じた後はどちらも届くことを確かめる（PR #576 のレビューの必須 1）。
+func assertHeldUntilReply(t *testing.T, h *harness, release chan struct{}, view uint64, want string) {
+	t.Helper()
+	time.Sleep(200 * time.Millisecond)
+	var early bool
+	h.e.do(func() { early = h.shownPrefix(fmt.Sprintf("view %d ", view)) || h.shownPrefix("pane ") })
+	if early {
+		t.Fatalf("応答の前に知らせか応答が届いた（%v）", h.e.msgHistory)
+	}
+	close(release)
+	h.eventually("応答", func() bool { return h.shownPrefix(fmt.Sprintf("pane %d err=<nil>", view)) })
+	h.eventually("溜めた知らせ", func() bool { return h.shownPrefix(want) })
+}
+
+// Wait の pane/open の応答の前に、そのペインの部品の client が切れても（利用者が分割の途中でペインを閉じた）、
+// view/closed は応答の前には送らず、応答の後に送る（PR #576 のレビューの必須 1）。
+//
+// req: FR-392
+func TestComponentPaneWaitHoldsClosed(t *testing.T) {
+	release := make(chan struct{})
+	h, view := startPaneWait(t, release)
+	comp := h.attachComponent(view, true)
+	comp.waitScreen("▸ dir")
+	comp.term.closeInput()
+	h.eventually("ペインを閉じる", func() bool { return len(h.e.viewOf(h.e.clients[0]).panes) == 0 })
+	assertHeldUntilReply(t, h, release, view, fmt.Sprintf("view %d kind=0 ", view))
+}
+
+// Wait の pane/open の応答の前に、元の client のタブが替わっても、view/tabChange は応答の後に送る（PR #576 のレビューの必須 1）。
+//
+// req: FR-392
+func TestComponentPaneWaitHoldsTabChange(t *testing.T) {
+	release := make(chan struct{})
+	h, view := startPaneWait(t, release)
+	h.keys(":e b.txt<CR>")
+	h.eventually("b.txt を開く", func() bool { return strings.HasSuffix(h.e.cur.path, "b.txt") })
+	assertHeldUntilReply(t, h, release, view, fmt.Sprintf("view %d kind=5 ", view))
+}
+
 // Wait を付けた pane/open でペインを開けなかったときは、Wait でないときと同じく中央のポップアップへ移してから、
-// 誤りにせずにその ID で応答する（#575）。Wait を付けなければ、分割を頼む前に応答する（今までどおり）。
+// 誤りにせずにその ID と中央のポップアップの印（ext.PaneOpenResult.Placement が PaneCenter）で応答する（#575）。Wait を付けなければ、分割を頼む前に応答する（今までどおり）。
 //
 // req: FR-392
 func TestComponentPaneWaitFails(t *testing.T) {
@@ -524,8 +595,8 @@ func TestComponentPaneWaitFails(t *testing.T) {
 		t.Fatal("応答の時点で中央のポップアップへ移していない")
 	}
 	h.e.do(func() {
-		if !h.shownPrefix(fmt.Sprintf("pane %d err=<nil>", id)) {
-			t.Errorf("応答 = %v, want pane %d err=<nil>", h.e.msgHistory, id)
+		if !h.shownPrefix(fmt.Sprintf("pane %d err=<nil> placement=center", id)) {
+			t.Errorf("応答 = %v, want pane %d err=<nil> placement=center（中央のポップアップへ移した）", h.e.msgHistory, id)
 		}
 	})
 }

@@ -162,6 +162,12 @@ type floatState struct {
 	// pane は、拡張機能の pane/open で、端末多重化ソフトのペインに開いた部品であることを表す（component.go）。
 	// viewFields.float ではなく viewFields.panes に置く。<Esc> では閉じない。
 	pane bool
+	// replyPending は、Wait の pane/open（#575）の応答をまだ返していないことを表す。立っている間、この部品についての拡張機能への
+	// 知らせ（view/closed、view/tabChange、view/select など）は送らずに held に溜め、応答の直後に溜めた順に送る（sendViewNotify）。
+	// 拡張機能が応答で ID を知る前に、その ID の知らせを受け取らないためである。
+	replyPending bool
+	// held は、replyPending の間に溜めた知らせである。
+	held []heldNotify
 	// remote は、この部品を描いている部品の client（端末多重化ソフトのポップアップかペインの中）である。
 	// nil なら、まだ繋いでいないか、編集の client の画面の中に描く（component.go）。
 	remote *component
@@ -451,9 +457,7 @@ func (e *Editor) closeFloat(notify bool) {
 	}
 	if notify && f.ext != "" {
 		e.noteViewClient(f, false)
-		if err := e.host.Notify(f.ext, ext.MethodViewClosed, ext.ViewClosedParams{View: ext.ViewID(f.id)}); err != nil {
-			e.log.Warn("view/closed を送れない", "extension", f.ext, "err", err)
-		}
+		e.sendViewNotify(f, ext.MethodViewClosed, ext.ViewClosedParams{View: ext.ViewID(f.id)})
 	}
 }
 
@@ -956,8 +960,39 @@ func (e *Editor) notifyView(f *floatState, method string, params any) {
 		return
 	}
 	e.noteViewClient(f, method == ext.MethodViewSelect && f.kind != floatConsole)
+	e.sendViewNotify(f, method, params)
+}
+
+// heldNotify は、Wait の pane/open の応答の前に溜めた、部品についての知らせ 1 つである（floatState.held）。
+type heldNotify struct {
+	method string
+	params any
+}
+
+// sendViewNotify は、部品 f の持ち主の拡張機能へ知らせを送る。Wait の pane/open の応答をまだ返していなければ（floatState.replyPending）、
+// 送らずに溜める（#575）。溜めたものは flushViewNotify が応答の直後に送る。
+//
+// req: FR-392
+func (e *Editor) sendViewNotify(f *floatState, method string, params any) {
+	if f.replyPending {
+		f.held = append(f.held, heldNotify{method: method, params: params})
+		return
+	}
 	if err := e.host.Notify(f.ext, method, params); err != nil {
-		e.log.Warn("ポップアップの知らせを送れない", "extension", f.ext, "method", method, "err", err)
+		e.log.Warn("部品の知らせを送れない", "extension", f.ext, "method", method, "err", err)
+	}
+}
+
+// flushViewNotify は、Wait の pane/open の応答を返した後に呼び、溜めた知らせを溜めた順に送る（#575）。
+// 応答と知らせは同じ接続で送るので、拡張機能には応答が先に届く。
+//
+// req: FR-392
+func (e *Editor) flushViewNotify(f *floatState) {
+	f.replyPending = false
+	held := f.held
+	f.held = nil
+	for _, n := range held {
+		e.sendViewNotify(f, n.method, n.params)
 	}
 }
 

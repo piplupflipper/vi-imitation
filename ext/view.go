@@ -598,6 +598,10 @@ type PaneOpenParams struct {
 	// 終わってから応答する。続けて別のペインを開く拡張機能（pane/open の後に diff/start を送るなど）は、この応答を待ってから送ると、
 	// 2 つの分割が端末多重化ソフトの上で混ざらず、送った順に並ぶ。ペインの部品の client が繋ぐのは待たない。
 	// 分割に失敗したときは、Wait でないときと同じく中央のポップアップへ移してから、その ID で応答する（誤りにしない）。
+	// 移したことは、応答の PaneOpenResult.Placement が PaneCenter であることで分かる。
+	// 応答を返すまでに起きたこのペインについての知らせ（view/closed、view/tabChange、view/select など）は、本体が溜めて応答の後に送る。
+	// 応答と知らせは同じ接続で届くので、拡張機能には応答が先に届く。ただし、応答を待つ goroutine が ID を覚えるより先に、
+	// 知らせのハンドラーが動くことはありうる（ext/server は、応答を待つ呼び出しと知らせのハンドラーを別の goroutine で動かす）。
 	// false（既定）なら、今までどおり分割を頼む前に応答する。中央のポップアップに出すとき（PaneCenter、端末多重化ソフトの外）は、
 	// 指定に依らずその場で応答する。
 	//
@@ -630,6 +634,12 @@ func (p *PaneOpenParams) Validate() error {
 type PaneOpenResult struct {
 	// View は、開いたペイン（端末多重化ソフトの外では、代わりのポップアップ）の ID である。
 	View ViewID `json:"view"`
+	// Placement は、応答の時点で部品を出している場所である（API 0.36.0 から。#575）。
+	// PaneSplit なら分割したペイン、PaneCenter なら中央のポップアップ（PaneCenter を指定した、端末多重化ソフトの外、ペインを開けなかった）である。
+	// PaneOpenParams.Wait を付けたときは、分割の成否が分かった後の場所である。付けないときは分割の前に応答するので、PaneSplit でも
+	// 後からペインを開けずに中央のポップアップへ移ることがある。続けて別のペインを開く拡張機能は、Wait を付けて、
+	// PaneCenter なら続く分割を止めるなどを選べる。API 0.35.0 までの本体は送らない（空）。
+	Placement PanePlacement `json:"placement,omitempty"`
 }
 
 // ViewUpdateParams は、view/update の params である。

@@ -251,7 +251,12 @@ func runFakeExt(mode string) int {
 			cur := p.Buffer
 			go func() {
 				r, err := s.OpenPane(hostCtx, params)
-				_ = s.ShowMessage(ext.MessageInfo, fmt.Sprintf("pane %d err=%v", r.View, err))
+				msg := fmt.Sprintf("pane %d err=%v", r.View, err)
+				if wait {
+					// Wait なら、応答の時点の出す場所も出す（ext.PaneOpenResult.Placement。#575）。
+					msg += fmt.Sprintf(" placement=%s", r.Placement)
+				}
+				_ = s.ShowMessage(ext.MessageInfo, msg)
 				if !thenDiff || err != nil {
 					return
 				}

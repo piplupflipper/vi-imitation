@@ -159,6 +159,7 @@ package ext
 // 0.35.0 で、pane/open の分割の向きに、元の client のペインの左に開く left（PaneLeft。PaneOpenParams.Direction）を足した（#569。FR-391）。
 // 古い本体は left を知らない向きとして、pane/open を CodeInvalidParams の誤りで断る。
 // 使う拡張機能は、要る版を VersionLess で apiVersion と比べ、古い本体では右に開くなどに代える。
-// 0.36.0 で、pane/open に、端末多重化ソフトの分割が終わるまで応答を待つ指定（PaneOpenParams.Wait）を足した（#575。FR-392）。
-// 古い本体は Wait を読まずに捨て、分割を頼む前に応答する。使う拡張機能は、要る版を VersionLess で apiVersion と比べる。
+// 0.36.0 で、pane/open に、端末多重化ソフトの分割が終わるまで応答を待つ指定（PaneOpenParams.Wait）と、
+// 応答の時点で出している場所（PaneOpenResult.Placement）を足した（#575。FR-392）。
+// 古い本体は Wait を読まずに捨て、分割を頼む前に応答し、Placement を送らない。使う拡張機能は、要る版を VersionLess で apiVersion と比べる。
 const APIVersion = "0.36.0"
