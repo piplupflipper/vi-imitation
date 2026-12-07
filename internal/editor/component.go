@@ -537,8 +537,13 @@ func (e *Editor) later(f func()) {
 // （tmux と herdr の中では端末多重化ソフトのポップアップに出す。openFloat）。
 // ペインは別の goroutine で開き（Config.OpenPane）、開けなければ、同じ ID のまま中央のポップアップへ移して、理由をメッセージの行に出す。
 // CloseOnSelect は、中央のポップアップに出したときに、項目を選んだら閉じることを表す（closeSelected）。
+// 分割したペインに出すときの応答は、ふつう分割を頼む前に返す。Wait（#575）なら、Config.OpenPane が戻ってから
+// （開けなければ中央のポップアップへ移してから）イベントループで返す。OpenPane は、herdr の左の入れ替えとフォーカスの移し直しと、
+// herdr app の mod の結果を待って戻るので、拡張機能がこの応答の後に送る分割（diff/start など）は、このペインの分割と混ざらない。
+// 応答を返すまでに起きたこの部品についての知らせ（部品の client が切れた view/closed、元の client のタブが替わった view/tabChange など）は、
+// 溜めて応答の直後に送る（sendViewNotify。PR #576 のレビューの必須 1）。
 //
-// req: FR-115, FR-123, FR-147, FR-354
+// req: FR-115, FR-123, FR-147, FR-354, FR-392
 func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 	p := ev.Params
 	if e.cur == nil {
@@ -557,7 +562,7 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 		f.center, f.focused = true, true
 		e.openFloat(f)
 		e.startConsoleInsert(f)
-		_ = ev.Reply(ext.PaneOpenResult{View: ext.ViewID(f.id)})
+		_ = ev.Reply(ext.PaneOpenResult{View: ext.ViewID(f.id), Placement: ext.PaneCenter})
 		return
 	}
 	e.floatSeq++
@@ -569,7 +574,23 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 	e.bindViewports(f)
 	e.panes = append(e.panes, f)
 	e.startConsoleInsert(f)
-	_ = ev.Reply(ext.PaneOpenResult{View: ext.ViewID(f.id)})
+	// Wait（#575）なら、分割が戻って（失敗なら中央のポップアップへ移して）から、イベントループで応答する。
+	// 応答の Placement は、応答の時点で出している場所である（中央のポップアップへ移したら PaneCenter）。
+	// 応答までのこの部品についての知らせは溜め（floatState.replyPending）、応答の直後に送る。
+	reply := func() {
+		placement := ext.PaneSplit
+		if !f.pane {
+			placement = ext.PaneCenter
+		}
+		_ = ev.Reply(ext.PaneOpenResult{View: ext.ViewID(f.id), Placement: placement})
+		e.flushViewNotify(f)
+	}
+	if p.Wait {
+		f.replyPending = true
+	} else {
+		reply()
+		reply = func() {}
+	}
 
 	open, dir, c := e.cfg.OpenPane, e.workDir(), e.view
 	opts := PaneOptions{Direction: p.Direction, Size: p.Size, Focus: p.Focus}
@@ -582,10 +603,14 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 		defer e.recoverPanic()
 		err := open(pane, f.id, dir, opts)
 		if err == nil {
+			if p.Wait {
+				e.later(reply)
+			}
 			return
 		}
 		e.log.Warn("pane/open のペインを開けない", "view", f.id, "err", err)
 		e.later(func() {
+			defer reply()
 			if !c.attached() || !slices.Contains(e.viewOf(c).panes, f) || f.remote != nil {
 				return
 			}
@@ -619,9 +644,7 @@ func (e *Editor) notifyPaneTabs() {
 		}
 		p.shownTab, p.shownPath = t, t.path
 		params := ext.ViewTabChangeParams{View: ext.ViewID(p.id), Buffer: t.id, Path: t.path}
-		if err := e.host.Notify(p.ext, ext.MethodViewTabChange, params); err != nil {
-			e.log.Warn("view/tabChange を送れない", "extension", p.ext, "err", err)
-		}
+		e.sendViewNotify(p, ext.MethodViewTabChange, params)
 	}
 }
 

@@ -227,25 +227,58 @@ func runFakeExt(mode string) int {
 		// fake.pane は、引数（list、tree、input、text）の部品を pane/open でペインに開く（#244）。
 		// 引数の前に "center " を付けると中央のポップアップに、"closing " を付けると分割したペインに、どちらも closeOnSelect を付けて開く（FR-147）。
 		// "center " と "closing " の後に "focus " を書ける。
+		// paneKnown は、Wait の fake.pane で覚えた部品の ID、paneWaiting は、応答を待っている Wait の fake.pane の数である。
+		var paneKnown sync.Map
+		var paneWaiting atomic.Int32
 		s.Command("fake.pane", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
 			var a struct{ Text string }
 			_ = json.Unmarshal(p.Args, &a)
-			kind, center := strings.CutPrefix(a.Text, "center ")
+			// 先頭に "wait " を付けると、分割が終わるまで応答を待たせる（ext.PaneOpenParams.Wait。#575）。
+			// "wait thendiff " なら、応答の後に、fake.headdiff base と同じく "HEAD:x" を作って、Wait の diff/start で
+			// カーソルのあるバッファと見比べさせる（mrreview-vi の木と版の並べ方の代役）。結果を "panediff split=<> err=<>" と出す。
+			kind, wait := strings.CutPrefix(a.Text, "wait ")
+			kind, thenDiff := strings.CutPrefix(kind, "thendiff ")
+			kind, center := strings.CutPrefix(kind, "center ")
 			kind, closing := strings.CutPrefix(kind, "closing ")
 			// "focus " を付けると、新しいペインへフォーカスを移して開く（ext.PaneOpenParams.Focus。#329）。
 			kind, focus := strings.CutPrefix(kind, "focus ")
 			// "left " を付けると、元のペインの左に開く（ext.PaneLeft。#569）。付けなければ下に開く。
 			kind, left := strings.CutPrefix(kind, "left ")
-			params := ext.PaneOpenParams{Component: fakePopup(kind).Component, Direction: ext.PaneDown, Size: 30, CloseOnSelect: center || closing, Focus: focus}
+			params := ext.PaneOpenParams{Component: fakePopup(kind).Component, Direction: ext.PaneDown, Size: 30, CloseOnSelect: center || closing, Focus: focus, Wait: wait}
 			if left {
 				params.Direction = ext.PaneLeft
 			}
 			if center {
 				params.Placement = ext.PaneCenter
 			}
+			cur := p.Buffer
 			go func() {
-				r, err := s.OpenPane(hostCtx, params)
-				_ = s.ShowMessage(ext.MessageInfo, fmt.Sprintf("pane %d err=%v", r.View, err))
+				var r ext.PaneOpenResult
+				var err error
+				if wait {
+					// Wait なら、mrreview-vi と同じく応答の ID を覚え、OnView で照らす（PR #576 の再レビューの必須 1）。
+					// ID は OpenPaneThen の opened で覚える。覚える前の知らせは、OnView が " unknown" を付けて出す。
+					paneWaiting.Add(1)
+					r, err = s.OpenPaneThen(hostCtx, params, func(v ext.ViewID) { paneKnown.Store(v, true) })
+					paneWaiting.Add(-1)
+				} else {
+					r, err = s.OpenPane(hostCtx, params)
+				}
+				msg := fmt.Sprintf("pane %d err=%v", r.View, err)
+				if wait {
+					// Wait なら、応答の時点の出す場所も出す（ext.PaneOpenResult.Placement。#575）。
+					msg += fmt.Sprintf(" placement=%s", r.Placement)
+				}
+				_ = s.ShowMessage(ext.MessageInfo, msg)
+				if !thenDiff || err != nil {
+					return
+				}
+				created, err := s.CreateBuffer(hostCtx, ext.BufferCreateParams{Title: "HEAD:x", Text: "one\nTWO"})
+				var d ext.DiffStartResult
+				if err == nil {
+					d, err = s.StartDiff(hostCtx, ext.DiffStartParams{A: created.Buffer, B: cur, Wait: true})
+				}
+				_ = s.ShowMessage(ext.MessageInfo, fmt.Sprintf("panediff split=%v err=%v", d.Split, err))
 			}()
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
@@ -330,6 +363,10 @@ func runFakeExt(mode string) int {
 		})
 		s.OnView(func(_ context.Context, e *server.ViewEvent) {
 			msg := fmt.Sprintf("view %d kind=%d item=%s key=%s", e.View, e.Kind, e.Item, e.Key)
+			if _, ok := paneKnown.Load(e.View); !ok && paneWaiting.Load() > 0 {
+				// Wait の pane/open の応答の ID を覚える前に届いた知らせ（#575）。
+				msg += " unknown"
+			}
 			if e.Kind == server.ViewExpanded {
 				msg += fmt.Sprintf(" expanded=%v", e.Expanded)
 			}

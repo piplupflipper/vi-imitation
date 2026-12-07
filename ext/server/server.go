@@ -150,6 +150,12 @@ type Server struct {
 	closed map[ext.BufferID]bool
 	// shutdown は、shutdown を処理したかどうかである。true になったら Serve は接続を閉じて戻る。
 	shutdown bool
+	// opening は、応答を待っている popup/open と pane/open の数である（view.go の openView。#575）。
+	opening int
+	// views は、popup/open と pane/open の応答で受け取った部品の ID のうち、view/closed をまだ受け取っていないものである。
+	views map[ext.ViewID]bool
+	// heldViews は、opening が 1 以上の間に届いた、views に無い ID の部品の知らせである。応答を処理した後に、届いた順に渡す。
+	heldViews []inbound
 }
 
 // New は、ハンドラーを登録していない Server を作る。
@@ -320,6 +326,9 @@ func (s *Server) enter(ctx context.Context) (context.Context, func()) {
 func (s *Server) dispatch(m inbound) {
 	if m.fn != nil {
 		m.fn()
+		return
+	}
+	if m.note != nil && s.holdView(m) {
 		return
 	}
 	ctx, leave := s.enter(m.ctx)

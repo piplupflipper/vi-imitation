@@ -1303,6 +1303,25 @@ Placement が PaneCenter（center） のときと、端末多重化ソフトの�
 - `size`（`int`、省ける）: 新しいペインの大きさを、元のペインの分割の向きの大きさに対する百分率（1〜99）で表す。0 なら端末多重化ソフトの既定である。
   herdr 0.9.0 は分割の大きさを受け付けないので、herdr では使わない。
 - `focus`（`bool`、省ける）: 開いた新しいペインへフォーカスを移すかである。
+- `wait`（`bool`、省ける）: 分割したペインに出すときに、応答を待たせる指定である（API 0.36.0 から。DiffStartParams.Wait と同じ形）。
+  true なら、本体は、端末多重化ソフトの層の分割（herdr の左の入れ替えとフォーカスの移し直し、herdr app では mod の結果）が
+  終わってから応答する。herdr app で Size を付けたときは、mod が pane.resize で大きさを合わせ終えてから結果を書くので、
+  大きさの合わせまで待つ。合わせは端末の桁の読み直しを重ねるので、herdr app の応答は分割だけより遅れ、秒の単位になりうる。続けて別のペインを開く拡張機能（pane/open の後に diff/start を送るなど）は、この応答を待ってから送ると、
+  2 つの分割が端末多重化ソフトの上で混ざらず、送った順に並ぶ。ペインの部品の client が繋ぐのは待たない。
+  分割に失敗したときは、Wait でないときと同じく中央のポップアップへ移してから、その ID で応答する（誤りにしない）。
+  移したことは、応答の PaneOpenResult.Placement が PaneCenter（center） であることで分かる。
+  応答を返すまでに起きたこのペインについての知らせ（view/closed、view/tabChange、view/select など）は、本体が溜めて応答の後に送る。
+  本体が保証するのは、接続の上で応答を知らせより先に書くことだけである。拡張機能の中で応答と知らせを別々の goroutine に渡すと、
+  応答の ID を覚える前に知らせを処理しうる（ext/server の OpenPane の戻り値を覚えてから OnView で照らす書き方では、
+  応答の直後に溜めた知らせが届くので、3 回に 1 回ほど起きた）。
+  ext/server では OpenPaneThen を使い、opened で ID を覚える。ext/server は、応答を待っている間に届いた、
+  まだ応答で受け取っていない ID の知らせを溜め、opened の後に OnView へ渡す。
+  false（既定）なら、今までどおり分割を頼む前に応答する。中央のポップアップに出すとき（PaneCenter（center）、端末多重化ソフトの外）は、
+  指定に依らずその場で応答する。
+  Wait の応答は、端末多重化ソフトの操作を待つ期限（tmux と herdr は 2 秒、herdr app の mod は 40 秒）まで遅れうる。
+  送るときは、それより短い期限の ctx を渡さない（ext/server の Server.OpenPane）。ループの外の goroutine から送る。
+  API 0.35.0 までの本体は Wait を読まずに捨て、分割を頼む前に応答する。拡張機能は initialize の apiVersion を
+  VersionLess で 0.36.0 と比べ、古い本体では、続く分割の前に少し待つなどに代える。
 
 #### `ViewComponent`
 
@@ -1493,6 +1512,11 @@ pane/open でペインを分割する向きである。
 pane/open の result である。
 
 - `view`（`ViewID`）: 開いたペイン（端末多重化ソフトの外では、代わりのポップアップ）の ID である。
+- `placement`（`PanePlacement`、省ける）: 応答の時点で部品を出している場所である（API 0.36.0 から）。
+  PaneSplit（split） なら分割したペイン、PaneCenter（center） なら中央のポップアップ（PaneCenter（center） を指定した、端末多重化ソフトの外、ペインを開けなかった）である。
+  PaneOpenParams.Wait を付けたときは、分割の成否が分かった後の場所である。付けないときは分割の前に応答するので、PaneSplit（split） でも
+  後からペインを開けずに中央のポップアップへ移ることがある。続けて別のペインを開く拡張機能は、Wait を付けて、
+  PaneCenter（center） なら続く分割を止めるなどを選べる。API 0.35.0 までの本体は送らない（空）。
 
 #### `PopupOpenParams`
 
