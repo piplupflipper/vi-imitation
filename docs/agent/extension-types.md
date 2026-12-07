@@ -1311,8 +1311,11 @@ Placement が PaneCenter（center） のときと、端末多重化ソフトの�
   分割に失敗したときは、Wait でないときと同じく中央のポップアップへ移してから、その ID で応答する（誤りにしない）。
   移したことは、応答の PaneOpenResult.Placement が PaneCenter（center） であることで分かる。
   応答を返すまでに起きたこのペインについての知らせ（view/closed、view/tabChange、view/select など）は、本体が溜めて応答の後に送る。
-  応答と知らせは同じ接続で届くので、拡張機能には応答が先に届く。ただし、応答を待つ goroutine が ID を覚えるより先に、
-  知らせのハンドラーが動くことはありうる（ext/server は、応答を待つ呼び出しと知らせのハンドラーを別の goroutine で動かす）。
+  本体が保証するのは、接続の上で応答を知らせより先に書くことだけである。拡張機能の中で応答と知らせを別々の goroutine に渡すと、
+  応答の ID を覚える前に知らせを処理しうる（ext/server の OpenPane の戻り値を覚えてから OnView で照らす書き方では、
+  応答の直後に溜めた知らせが届くので、3 回に 1 回ほど起きた）。
+  ext/server では OpenPaneThen を使い、opened で ID を覚える。ext/server は、応答を待っている間に届いた、
+  まだ応答で受け取っていない ID の知らせを溜め、opened の後に OnView へ渡す。
   false（既定）なら、今までどおり分割を頼む前に応答する。中央のポップアップに出すとき（PaneCenter（center）、端末多重化ソフトの外）は、
   指定に依らずその場で応答する。
   Wait の応答は、端末多重化ソフトの操作を待つ期限（tmux と herdr は 2 秒、herdr app の mod は 40 秒）まで遅れうる。

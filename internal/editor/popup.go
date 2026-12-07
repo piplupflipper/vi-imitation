@@ -984,7 +984,7 @@ func (e *Editor) sendViewNotify(f *floatState, method string, params any) {
 }
 
 // flushViewNotify は、Wait の pane/open の応答を返した後に呼び、溜めた知らせを溜めた順に送る（#575）。
-// 応答と知らせは同じ接続で送るので、拡張機能には応答が先に届く。
+// 応答と知らせは同じ接続で送るので、接続の上では応答が先に届く（拡張機能の中で ID を覚える順は、ext/server の OpenPaneThen が保つ）。
 //
 // req: FR-392
 func (e *Editor) flushViewNotify(f *floatState) {

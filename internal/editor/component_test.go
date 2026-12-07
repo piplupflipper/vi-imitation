@@ -523,6 +523,14 @@ func assertHeldUntilReply(t *testing.T, h *harness, release chan struct{}, view 
 	close(release)
 	h.eventually("応答", func() bool { return h.shownPrefix(fmt.Sprintf("pane %d err=<nil>", view)) })
 	h.eventually("溜めた知らせ", func() bool { return h.shownPrefix(want) })
+	// 拡張機能（ext/server の OpenPaneThen で ID を覚える偽の拡張機能）は、知らせを ID を覚えた後に受け取る（PR #576 の再レビューの必須 1）。
+	h.e.do(func() {
+		for _, m := range h.e.msgHistory {
+			if strings.HasPrefix(m.Text, want) && strings.HasSuffix(m.Text, " unknown") {
+				t.Errorf("拡張機能が ID を覚える前に知らせを受け取った: %q", m.Text)
+			}
+		}
+	})
 }
 
 // Wait の pane/open の応答の前に、そのペインの部品の client が切れても（利用者が分割の途中でペインを閉じた）、

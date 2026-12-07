@@ -337,9 +337,18 @@ b が nil になる場合と、結果の Transaction の BaseVersion の扱い�
   UpdateView と CloseView を送れ、利用者の操作は OnView で届く。
   p が ext.PaneOpenParams.Validate を通らなければ、送らずにその誤りを返す。
   Edit と同じく、ループの上から呼ぶと ErrEditInHandler を返す。
+- `func (s *Server) OpenPaneThen(ctx context.Context, p ext.PaneOpenParams, opened func(ext.ViewID)) (ext.PaneOpenResult, error)`: OpenPane と同じく pane/open を送り、応答を受けたら、ループの上で opened にペインの ID を渡してから戻る。
+  opened は、その ID の部品の知らせを OnView に渡すより先に呼ぶ。ext/server は、応答を待っている間にループへ届いた、
+  まだ応答で受け取っていない ID の知らせを溜め、opened の後に届いた順に渡す。このため、opened の中で ID を覚えれば、
+  OnView でその ID を照らして取りこぼさない。
+  opened は他のフックと同じくループの上で呼ぶので、中で本体の応答を待つ関数を呼ばない。誤りで応答したときは呼ばない。
+  opened が nil なら OpenPane と同じである。
 - `func (s *Server) OpenPopup(ctx context.Context, p ext.PopupOpenParams) (ext.PopupOpenResult, error)`: 本体へ popup/open を送り、表示の部品を中身にしたポップアップを開かせる。応答はポップアップの ID である。
   p が ext.PopupOpenParams.Validate を通らなければ、送らずにその誤りを返す。
   Edit と同じく、ループの上から呼ぶと ErrEditInHandler を返す。
+  応答の ID を OnView で照らす拡張機能は、OpenPopupThen で ID を覚える。
+- `func (s *Server) OpenPopupThen(ctx context.Context, p ext.PopupOpenParams, opened func(ext.ViewID)) (ext.PopupOpenResult, error)`: OpenPopup と同じく popup/open を送り、応答を受けたら、ループの上で opened に ID を渡してから戻る。
+  opened は、その ID の部品の知らせ（OnView）より先に呼ぶ。opened が nil なら OpenPopup と同じである。
 - `func (s *Server) Operator(id string, h OperatorHandler)`: 宣言ファイルの contributes.operators に書いた id のオペレーターのハンドラーを登録する。
   同じ id を 2 回登録するか（OperatorAsync との重複を含む）、Serve の後に呼ぶと panic する。
 - `func (s *Server) OperatorAsync(id string, h AsyncOperatorHandler)`: Operator の非同期版である。

@@ -12,11 +12,99 @@ import (
 // OpenPopup は、本体へ popup/open を送り、表示の部品を中身にしたポップアップを開かせる。応答はポップアップの ID である。
 // p が ext.PopupOpenParams.Validate を通らなければ、送らずにその誤りを返す。
 // Edit と同じく、ループの上から呼ぶと ErrEditInHandler を返す。
+// 応答の ID を OnView で照らす拡張機能は、OpenPopupThen で ID を覚える（OpenPaneThen の doc）。
 func (s *Server) OpenPopup(ctx context.Context, p ext.PopupOpenParams) (ext.PopupOpenResult, error) {
+	return s.OpenPopupThen(ctx, p, nil)
+}
+
+// OpenPopupThen は、OpenPopup と同じく popup/open を送り、応答を受けたら、ループの上で opened に ID を渡してから戻る。
+// opened は、その ID の部品の知らせ（OnView）より先に呼ぶ（OpenPaneThen の doc）。opened が nil なら OpenPopup と同じである。
+func (s *Server) OpenPopupThen(ctx context.Context, p ext.PopupOpenParams, opened func(ext.ViewID)) (ext.PopupOpenResult, error) {
 	if err := p.Validate(); err != nil {
 		return ext.PopupOpenResult{}, err
 	}
-	return call[ext.PopupOpenResult](ctx, s, ext.MethodPopupOpen, p)
+	return openView(ctx, s, ext.MethodPopupOpen, p, func(r ext.PopupOpenResult) ext.ViewID { return r.View }, opened)
+}
+
+// openView は、部品を開くリクエスト（popup/open か pane/open）を送り、応答を待つ（#575。PR #576 の再レビューの必須 1）。
+//
+// 応答は呼び出した goroutine へ、部品の知らせはループへ別々に渡るので、何もしないと、呼び出し元が応答の ID を覚える前に
+// その ID の知らせを OnView に渡しうる（本体は Wait の pane/open で、応答の直後に溜めた知らせを送る）。このため、
+// 送る前にループで opening を数え、その間にループへ届いた、まだ応答で受け取っていない ID の部品の知らせは、渡さずに溜める（holdView）。
+// 応答を受けたら、ループで ID を覚え、opened を呼んでから、溜めた知らせのうちその ID のものを届いた順に渡す（viewOpened）。
+// 応答を待つ呼び出しが無くなったら、ID を照らせなかった知らせも渡す（今までどおり）。
+// opened があれば、ループで opened を呼び終えてから戻る。
+func openView[P, R any](ctx context.Context, s *Server, method string, p P, id func(R) ext.ViewID, opened func(ext.ViewID)) (R, error) {
+	var res R
+	if onLoop(ctx, s) {
+		return res, ErrEditInHandler
+	}
+	conn, q := s.conn.Load(), s.loopq.Load()
+	if conn == nil || q == nil {
+		return res, ErrNotRunning
+	}
+	// 送る前に積むので、応答の後に読み取りの goroutine が積む知らせより、ループで先に数える。
+	q.push(inbound{fn: func() { s.opening++ }})
+	res, err := call[R](ctx, s, method, p)
+	done := make(chan struct{})
+	view := id(res)
+	q.push(inbound{fn: func() {
+		defer close(done)
+		s.viewOpened(view, err == nil, opened)
+	}})
+	if opened != nil {
+		select {
+		case <-done:
+		case <-conn.Done():
+		}
+	}
+	return res, err
+}
+
+// viewOpened は、部品を開くリクエストの応答を受けたときに、ループで呼ぶ。ok なら view を覚えて opened を呼び、
+// 溜めた知らせのうち、ID を覚えたもの（応答を待つ呼び出しが無くなったら全部）を届いた順に渡す。
+func (s *Server) viewOpened(view ext.ViewID, ok bool, opened func(ext.ViewID)) {
+	if ok {
+		if s.views == nil {
+			s.views = map[ext.ViewID]bool{}
+		}
+		s.views[view] = true
+		if opened != nil {
+			s.hook("view opened hook", func() { opened(view) })
+		}
+	}
+	s.opening--
+	held := s.heldViews
+	s.heldViews = nil
+	for _, m := range held {
+		// まだ ID を照らせず、応答を待つ呼び出しが残っていれば、holdView がもう一度溜める。
+		s.dispatch(m)
+	}
+}
+
+// holdView は、応答を待っている部品を開くリクエストがあり、m がまだ応答で受け取っていない ID の部品の知らせなら、溜めて true を返す。
+func (s *Server) holdView(m inbound) bool {
+	if s.opening <= 0 || !isViewMethod(m.note.Method) {
+		return false
+	}
+	var p struct {
+		View ext.ViewID `json:"view"`
+	}
+	if err := decodeParams(m.note, &p); err != nil || s.views[p.View] {
+		return false
+	}
+	s.heldViews = append(s.heldViews, m)
+	return true
+}
+
+// isViewMethod は、method が部品についての本体からの知らせ（viewNotification が ViewEvent にするもの）かを返す。
+func isViewMethod(method string) bool {
+	switch method {
+	case ext.MethodViewClosed, ext.MethodViewSelect, ext.MethodInputChange, ext.MethodViewKey, ext.MethodViewExpand,
+		ext.MethodViewChildSelect, ext.MethodViewTabChange:
+		return true
+	}
+	return false
 }
 
 // OpenPane は、本体へ pane/open を送り、表示の部品を中身にしたペインを端末多重化ソフトで開かせる（FR-115）。応答はペインの ID である。
@@ -28,11 +116,24 @@ func (s *Server) OpenPopup(ctx context.Context, p ext.PopupOpenParams) (ext.Popu
 // p.Wait（API 0.36.0 から）を付けると、端末多重化ソフトの分割が終わるまで応答が来ない。herdr app の mod が分割を終えるのを
 // 待つ期限（40 秒）まで遅れうるので、それより短い期限の ctx を渡さない。
 // 古い本体（API 0.35.0 まで）は Wait を読まずに捨て、分割を頼む前に応答する（ext.PaneOpenParams.Wait の doc）。
+//
+// 戻り値の ID を覚えて OnView で照らす拡張機能は、OpenPaneThen を使う。OpenPane が戻った後に ID を覚えると、
+// 覚える前にその ID の知らせ（Wait なら、応答の前に起きて本体が溜めた view/closed など）を OnView で受け取りうる。
 func (s *Server) OpenPane(ctx context.Context, p ext.PaneOpenParams) (ext.PaneOpenResult, error) {
+	return s.OpenPaneThen(ctx, p, nil)
+}
+
+// OpenPaneThen は、OpenPane と同じく pane/open を送り、応答を受けたら、ループの上で opened にペインの ID を渡してから戻る（#575）。
+// opened は、その ID の部品の知らせを OnView に渡すより先に呼ぶ。ext/server は、応答を待っている間にループへ届いた、
+// まだ応答で受け取っていない ID の知らせを溜め、opened の後に届いた順に渡す。このため、opened の中で ID を覚えれば、
+// OnView でその ID を照らして取りこぼさない（PR #576 の再レビューの必須 1）。
+// opened は他のフックと同じくループの上で呼ぶので、中で本体の応答を待つ関数を呼ばない。誤りで応答したときは呼ばない。
+// opened が nil なら OpenPane と同じである。
+func (s *Server) OpenPaneThen(ctx context.Context, p ext.PaneOpenParams, opened func(ext.ViewID)) (ext.PaneOpenResult, error) {
 	if err := p.Validate(); err != nil {
 		return ext.PaneOpenResult{}, err
 	}
-	return call[ext.PaneOpenResult](ctx, s, ext.MethodPaneOpen, p)
+	return openView(ctx, s, ext.MethodPaneOpen, p, func(r ext.PaneOpenResult) ext.ViewID { return r.View }, opened)
 }
 
 // UpdateView は、本体へ view/update を送り、開いたポップアップの部品の中身を置き換えさせる。応答は待たない。どこから呼んでもよい。
@@ -196,5 +297,9 @@ func (s *Server) viewNotification(ctx context.Context, n *rpc.Notification) {
 	}
 	if s.onView != nil {
 		s.hook("view hook", func() { s.onView(ctx, &e) })
+	}
+	if e.Kind == ViewClosed {
+		// 本体は ID を使い回さないので、閉じた ID は覚えておかなくてよい（openView）。
+		delete(s.views, e.View)
 	}
 }
