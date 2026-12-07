@@ -528,7 +528,7 @@ mrreview-vi は、変更ファイルの木を `pane/open` で左に開いた直�
 
 決めたことは次のとおりである。
 
-- `diff/start` の `wait`（#447。6.8 の「拡張機能からの見比べ」）と同じ名前と形にする。真なら、`internal/editor` は `Config.OpenPane`（`internal/server` の `openPane`）が戻ってからイベントループで応答する。`openPane` は、tmux では `split-window` の戻り、herdr では入れ替えとフォーカスの移し直しの後、herdr app では mod の結果を待って戻る（herdr app で `size` を効かせる #570 は、幅を合わせ終えてから結果を返す想定である）
+- `diff/start` の `wait`（#447。6.8 の「拡張機能からの見比べ」）と同じ名前と形にする。真なら、`internal/editor` は `Config.OpenPane`（`internal/server` の `openPane`）が戻ってからイベントループで応答する。`openPane` は、tmux では `split-window` の戻り、herdr では入れ替えとフォーカスの移し直しの後、herdr app では mod の結果を待って戻る。herdr app の mod は、`size` があれば `pane.resize` で大きさを合わせ終えてから結果を書く（#570。1.3 の「ペインを分割して開く」）ので、`wait` は大きさの合わせまで待つ。合わせの途中で次の分割が走ると、mod が動かす「最も近い境目」が別のペインとの境目になりうるので、合わせまで待つことが要る（PR #576 のレビューの推奨 1）。合わせは端末の桁の読み直しを重ねるので、herdr app の応答は分割だけより遅れ、秒の単位になりうる
 - 待つのは分割までで、ペインの部品の client が繋ぐのは待たない。`diff/start` の `wait` は、見比べが始まる（新しい編集の client が繋ぐ）まで待つが、`pane/open` の応答の `view` は繋ぐ前から使える（`view/update` は繋いだ後の描画に効く）ためである
 - 分割に失敗したら、`wait` でないときと同じく中央のポップアップへ移し、その後に同じ `view` で応答する（誤りにしない）。拡張機能が違いを知らずに使える `pane/open` の約束を変えないためである。移したことは、応答に足した `placement`（`ext.PaneOpenResult.Placement`。`split` か `center`）で分かる（PR #576 のレビューの推奨 2）。mrreview-vi は、木が中央のポップアップになったら見比べを続けて開かない。`wait` でないときの `placement` は分割の前の値なので、後から中央へ移ることがある
 - 応答を返すまでに起きたそのペインについての知らせ（部品の client が切れた `view/closed`、元の client のタブが替わった `view/tabChange`、ペインで選んだ `view/select` など）は、`internal/editor` が溜め（`floatState.replyPending` と `held`）、応答の直後に溜めた順に送る（PR #576 のレビューの必須 1）。拡張機能が応答で ID を知る前に、その ID の知らせを受け取って捨てないためである。応答と知らせは同じ接続で送るので、拡張機能には応答が先に届く。`wait` でないときは応答を先に返すので、順は変わらない
