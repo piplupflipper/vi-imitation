@@ -165,6 +165,7 @@ type Request struct {
 	Cwd       string   `json:"cwd,omitempty"`
 	Width     int      `json:"width,omitempty"`
 	Height    int      `json:"height,omitempty"`
+	Size      int      `json:"size,omitempty"`
 	Focus     bool     `json:"focus"`
 	Terminal  string   `json:"terminal,omitempty"`
 }

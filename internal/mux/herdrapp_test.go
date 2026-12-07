@@ -36,7 +36,8 @@ func newHerdrApp(t *testing.T) (*HerdrApp, *muxtest.HC) {
 }
 
 // herdr app の中のペインの分割は、元の端末に依頼のラベルを書き、mod の結果のラベルを待って新しい端末の番地を返す。
-// 依頼には向き、フォーカス、作業ディレクトリと環境変数を包んだコマンドが入り、終わった後には依頼も結果も印も残らない。
+// 依頼には向き、フォーカス、大きさ（#570）、作業ディレクトリと環境変数を包んだコマンドが入り、終わった後には依頼も結果も印も残らない。
+// 大きさが 0 なら依頼の size も 0 である（mod は半分のまま開く）。
 //
 // req: FR-316
 func TestHerdrAppSplitPane(t *testing.T) {
@@ -44,10 +45,11 @@ func TestHerdrAppSplitPane(t *testing.T) {
 		dir   Direction
 		want  string
 		focus bool
+		size  int
 	}{
-		{Right, "right", true},
-		{Left, "left", false},
-		{Down, "down", true},
+		{Right, "right", true, 30},
+		{Left, "left", false, 22},
+		{Down, "down", true, 0},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
 			a, hc := newHerdrApp(t)
@@ -59,7 +61,7 @@ func TestHerdrAppSplitPane(t *testing.T) {
 				Direction: tc.dir,
 				Command:   Command{Args: []string{"/bin/vi-imitation", "-connect", "/s"}, Env: map[string]string{"B": "2", "A": "1"}, Dir: "/work"},
 				Focus:     tc.focus,
-				Size:      30,
+				Size:      tc.size,
 			})
 			if err != nil || pane != "t9" {
 				t.Fatalf("SplitPane = %q, %v; want t9, nil", pane, err)
@@ -69,7 +71,7 @@ func TestHerdrAppSplitPane(t *testing.T) {
 				t.Fatalf("依頼 = %+v, want 端末 t8 の依頼 1 つ", got)
 			}
 			want := muxtest.Request{
-				ID: got[0].Request.ID, Op: "split", Direction: tc.want, Focus: tc.focus,
+				ID: got[0].Request.ID, Op: "split", Direction: tc.want, Focus: tc.focus, Size: tc.size,
 				Argv: []string{"sh", "-c", herdrAppScript, "sh", "/work", a.Bin, "t8", got[0].Request.ID, "env", "A=1", "B=2", "/bin/vi-imitation", "-connect", "/s"},
 			}
 			if !reflect.DeepEqual(got[0].Request, want) {

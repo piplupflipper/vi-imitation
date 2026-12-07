@@ -15,7 +15,7 @@
 //   - hc は、m1 の端末のラベルを持つ（ls --label、get、label。label は書いた後の端末を返す。kill は何もしない）
 //   - sh -c の WAKE_SCRIPT（hc events を含む）は、依頼の印（vi-imitation.pending=1）を持つか持っていた端末のラベルが変わるまで待ち、
 //     1 と変化の行（本物の hc events と同じ形）を返す。events が false なら 2 を返す（hc events が無い）
-//   - run（herdr app の命令）は、名前ごとに決めた長さ（runDelay）を待って {} を返す
+//   - run（herdr app の命令）は、名前ごとに決めた長さ（runDelay）を待って {} を返す。runImpl に偽物があれば、その戻り値を返す
 //   - openOverlay と closeOverlay は、呼ばれた時刻と引数を hc の呼び出しと同じ列（calls）に、on を "overlay" として記録する
 //   - gone の端末への hc label は、端末が無いものとして 1 で終わる
 // 本体の側（依頼を書いて結果を読む）は、テストがラベルを直接書いて読む（hc の往復の長さをかけない）。
@@ -62,6 +62,8 @@ function reset(opts = {}) {
     traceOn: opts.traceOn ?? false,
     traceLines: [],
     runDelay: opts.runDelay ?? {},
+    // runImpl は、herdr app の命令の名前ごとの偽物（引数を受けて戻り値を返す）である。無い命令は {} を返す（#570）。
+    runImpl: opts.runImpl ?? {},
     hcMs: opts.hcMs ?? 0,
     // localMs は、0 でなければ、このコンピューター（on が null）の hc がかかる長さである（#468。0 なら hc が無いものとして誤りにする）。
     localMs: opts.localMs ?? 0,
@@ -369,7 +371,9 @@ async function execOne(gen, cmd, args, opts) {
 async function run(name, args) {
   H.calls.push({ t: now(), on: "run", args: [name, args] });
   await sleep(H.runDelay[name] ?? 0);
-  return {};
+  // runImpl に名前があれば、その戻り値を返す（#570。pane.split、pane.swap、pane.resize でペインの大きさを真似る。splitScene）。
+  const f = H.runImpl[name];
+  return f ? f(args) : {};
 }
 
 async function setup() {
@@ -2701,7 +2705,235 @@ async function caseTabBeforeReady() {
   check("ready: 戻ると元の端末へフォーカスを戻す", focus && fc.args[1]?.terminal === "m1/t1", JSON.stringify(fc));
 }
 
+// splitScene は、ペインの大きさを px で持つ偽の herdr app の pane.split、pane.swap、pane.resize を、runImpl に入れる（#570）。
+// 端末の桁と行（sizes）は、ペインの px を 1 桁 cw と 1 行 ch で割った値（切り捨て）にする。lag ms があれば、ペインの大きさが変わってから
+// 端末の桁と行が変わるまで lag だけ遅らせる（端末が herdr app のペインに追いつくまでの遅れを真似る）。
+//   pane.split {direction, pane}: 元のペインの px を半分（新しいペインが切り捨ての側）に分け、新しいペイン p<n> と端末 m1/t<n>（n は 9 から）を
+//     panes() に足して { pane, terminal } を返す。新しい端末の桁と行は、lag の間は元の端末と同じ（ペインに合わせる前）
+//   pane.swap {pane, target}: 2 つのペインの並びを入れ替える（大きさは場所に付いたまま）
+//   pane.resize {direction, pane, px}: pane の direction の側の境目を direction へ px 動かす（mod の読みと同じ。fitSplit）。
+//     pane のその側に、割ったペインの間の境目が無ければ誤り { error } を返す。wrongWay なら逆へ動かす。resizeError なら必ず誤りを返す
+function splitScene({ cw = 9, ch = 18, lag = 0, wrongWay = false, resizeError = false } = {}) {
+  const gen = H;
+  let next = 9;
+  // groups は、割ったペインの組 { axis, a, b, pxA, pxB }（a が左か上）である。
+  const groups = [];
+  const termOf = (p) => gen.panes.find((x) => x.id === p)?.terminal?.replace(/^m1\//, "");
+  const apply = (g) => {
+    const set = () => {
+      if (!gen.alive) return;
+      for (const [p, px] of [
+        [g.a, g.pxA],
+        [g.b, g.pxB],
+      ]) {
+        const t = termOf(p);
+        const s = { ...gen.sizes.get(t) };
+        if (g.axis === "w") s.cols = Math.floor(px / cw);
+        else s.rows = Math.floor(px / ch);
+        gen.sizes.set(t, s);
+      }
+    };
+    if (lag > 0) setTimeout(set, lag);
+    else set();
+  };
+  gen.runImpl = {
+    "pane.split": (args) => {
+      const n = next++;
+      const pane = `p${n}`;
+      const term = `t${n}`;
+      gen.panes.push({ id: pane, terminal: `m1/${term}` });
+      const src = gen.sizes.get(termOf(args.pane));
+      if (!src) return { pane, terminal: `m1/${term}` };
+      gen.sizes.set(term, { ...src });
+      const axis = args.direction === "down" ? "h" : "w";
+      const total = axis === "w" ? src.cols * cw : src.rows * ch;
+      const g = { axis, a: args.pane, b: pane, pxB: Math.floor(total / 2) };
+      g.pxA = total - g.pxB;
+      groups.push(g);
+      apply(g);
+      return { pane, terminal: `m1/${term}` };
+    },
+    "pane.swap": (args) => {
+      const g = groups.findLast((x) => [x.a, x.b].includes(args.pane) && [x.a, x.b].includes(args.target));
+      if (!g) return { error: "fake swap: no such panes" };
+      [g.a, g.b, g.pxA, g.pxB] = [g.b, g.a, g.pxB, g.pxA];
+      apply(g);
+      return {};
+    },
+    "pane.resize": (args) => {
+      if (resizeError) return { error: "fake resize failed" };
+      const g = groups.findLast((x) => x.a === args.pane || x.b === args.pane);
+      if (!g) return { error: "fake resize: no such pane" };
+      const horizontal = args.direction === "left" || args.direction === "right";
+      if (horizontal !== (g.axis === "w")) return { error: "fake resize: no border on that axis" };
+      const side = g.a === args.pane ? (horizontal ? "right" : "down") : horizontal ? "left" : "up";
+      if (args.direction !== side) return { error: `fake resize: no border on the ${args.direction} of ${args.pane}` };
+      let d = args.direction === "right" || args.direction === "down" ? args.px : -args.px;
+      if (wrongWay) d = -d;
+      const min = g.axis === "w" ? cw : ch;
+      g.pxA = Math.max(min, g.pxA + d);
+      g.pxB = Math.max(min, g.pxB - d);
+      apply(g);
+      return {};
+    },
+  };
+}
+
+// splitAsk は、端末 term から split を頼み（argv と focus は決まった値、ほかは req）、{ t0 頼んだ時刻, t1 結果の時刻, body 結果 } を返す（#570）。
+async function splitAsk(term, id, req, limit = 8000) {
+  const t0 = ask(term, id, { op: "split", argv: ["x"], focus: false, ...req });
+  const t1 = await waitReply(term, id, limit);
+  return { t0, t1, body: H.bodies.get(id) ?? null };
+}
+
+// resizesSince は、時刻 from より後の pane.resize の引数の列を返す。
+function resizesSince(from) {
+  return H.calls.filter((c) => c.on === "run" && c.t >= from && c.args[0] === "pane.resize").map((c) => c.args[1]);
+}
+
+// SPLIT_SIZES は、割る前の元の端末の桁と行である（238 × 60。2026-11-30 のオーナーの記録の全画面の端末の桁と行）。
+const SPLIT_SIZES = { t1: { cols: 238, rows: 60 }, t2: { cols: 238, rows: 60 } };
+
+// 右に size 22 で割る（#570）。元の 238 桁の 22% は 52 桁、割った直後の新しいペインは 119 桁。1 桁は本当は 9 px で、mod は仮の 8 px から始める。
+// 1 回目は元のペインの右の境目を (119 − 52) × 8 = 536 px 動かし（新しいペインは 59 桁）、動いた 60 桁から 1 桁を 536 / 60 ≒ 8.93 px と測って、
+// 2 回目に 7 × 8.93 ≒ 63 px 動かして 52 桁にする。端末の桁は境目を動かしてから 100 ms 遅れて変わる。
+// 次の split（t2 から）は、測った 1 桁で 1 回で 52 桁にする。pane.resize は pane.focus より前に呼ぶ。
+async function caseSplitSizeRight() {
+  reset({ sizes: SPLIT_SIZES });
+  splitScene({ cw: 9, lag: 100 });
+  await start();
+  const r = await splitAsk("t1", "s1", { direction: "right", size: 22 });
+  check("right: 結果が返り、誤りが無い", r.t1 !== null && r.body && !r.body.error && r.body.terminal === "t9", JSON.stringify(r.body));
+  if (r.t1 === null) return;
+  const d = r.body.diag;
+  const rs = resizesSince(r.t0);
+  check(
+    "right: 材料（百分率、元の桁、狙い、割った後の桁、仮の 1 桁）",
+    d && d.pct === 22 && d.axis === "c" && d.src === 238 && d.target === 52 && d.n1 === 119 && d.unit?.from === "default" && d.unit?.px === 8,
+    JSON.stringify(d),
+  );
+  check("right: 1 回目は元のペインの右の境目を 536 px 動かす", rs[0]?.pane === "p1" && rs[0]?.direction === "right" && rs[0]?.px === 536, JSON.stringify(rs));
+  check("right: 測った 1 桁", Math.abs((d?.learned ?? 0) - 8.93) < 0.01, JSON.stringify(d));
+  check(
+    "right: 2 回目で狙いの 52 桁になる",
+    rs.length === 2 && rs[1]?.pane === "p1" && rs[1]?.px === 63 && d?.why === "done" && d?.steps?.[1]?.n === 52 && H.sizes.get("t9").cols === 52,
+    `${JSON.stringify(rs)} ${JSON.stringify(d)}`,
+  );
+  const runs = H.calls.filter((c) => c.on === "run" && c.t >= r.t0).map((c) => c.args[0]);
+  check("right: 割る、合わせる、フォーカスの順", runs.join(",") === "pane.split,pane.resize,pane.resize,pane.focus", JSON.stringify(runs));
+  const r2 = await splitAsk("t2", "s2", { direction: "right", size: 22 });
+  const d2 = r2.body?.diag;
+  const rs2 = resizesSince(r2.t0);
+  check(
+    "right: 次の split は測った 1 桁で 1 回で合う",
+    r2.body?.terminal === "t10" && rs2.length === 1 && rs2[0]?.px === 599 && d2?.unit?.from === "split" && H.sizes.get("t10").cols === 52,
+    `${JSON.stringify(rs2)} ${JSON.stringify(d2)}`,
+  );
+}
+
+// 左に size 22 で割る（#570。右に割ってから入れ替え、新しいペインが左）。1 桁は 8 px（仮の値と同じ）。入れ替えの後に、
+// 元のペイン（右）の左の境目を左へ 536 px 動かし、1 回で 52 桁にする。
+async function caseSplitSizeLeft() {
+  reset({ sizes: SPLIT_SIZES });
+  splitScene({ cw: 8 });
+  await start();
+  const r = await splitAsk("t1", "s1", { direction: "left", size: 22 });
+  check("left: 結果が返り、誤りが無い", r.t1 !== null && r.body && !r.body.error && r.body.terminal === "t9", JSON.stringify(r.body));
+  if (r.t1 === null) return;
+  const rs = resizesSince(r.t0);
+  const d = r.body.diag;
+  check(
+    "left: 元のペインの左の境目を左へ 536 px 動かし、52 桁になる",
+    rs.length === 1 && rs[0]?.pane === "p1" && rs[0]?.direction === "left" && rs[0]?.px === 536 && d?.why === "done" && H.sizes.get("t9").cols === 52,
+    `${JSON.stringify(rs)} ${JSON.stringify(d)}`,
+  );
+  const runs = H.calls.filter((c) => c.on === "run" && c.t >= r.t0).map((c) => c.args[0]);
+  check("left: 入れ替えの後に合わせる", runs.join(",") === "pane.split,pane.swap,pane.resize,pane.focus", JSON.stringify(runs));
+}
+
+// 下に size 70 で割る（#570。新しいペインを半分より大きくする）。60 行の 70% は 42 行、割った直後は 30 行。1 行は 18 px で、mod は
+// settings() の font_size 15 から 1.2 × 15 = 18 px と見込む。新しいペイン（下）の上の境目を上へ 12 × 18 = 216 px 動かす。
+async function caseSplitSizeDown() {
+  reset({ sizes: SPLIT_SIZES, settings: () => ({ zoom: 1, font_size: 15 }) });
+  splitScene({ ch: 18 });
+  await start();
+  const r = await splitAsk("t1", "s1", { direction: "down", size: 70 });
+  check("down: 結果が返り、誤りが無い", r.t1 !== null && r.body && !r.body.error && r.body.terminal === "t9", JSON.stringify(r.body));
+  if (r.t1 === null) return;
+  const rs = resizesSince(r.t0);
+  const d = r.body.diag;
+  check("down: 材料", d?.axis === "r" && d?.src === 60 && d?.target === 42 && d?.n1 === 30 && d?.unit?.from === "settings" && d?.unit?.px === 18, JSON.stringify(d));
+  check(
+    "down: 新しいペインの上の境目を上へ 216 px 動かし、42 行になる",
+    rs.length === 1 && rs[0]?.pane === "p9" && rs[0]?.direction === "up" && rs[0]?.px === 216 && d?.why === "done" && H.sizes.get("t9").rows === 42,
+    `${JSON.stringify(rs)} ${JSON.stringify(d)}`,
+  );
+}
+
+// 大きさの無い split は、今までどおり pane.resize を呼ばず、結果に diag を書かない（#570）。
+async function caseSplitNoSize() {
+  reset({ sizes: SPLIT_SIZES });
+  splitScene();
+  await start();
+  const r = await splitAsk("t1", "s1", { direction: "right" });
+  check(
+    "nosize: 割ったペインを返し、pane.resize を呼ばない",
+    r.t1 !== null && r.body?.terminal === "t9" && !r.body.error && r.body.diag === undefined && resizesSince(r.t0).length === 0,
+    `${JSON.stringify(r.body)} ${JSON.stringify(resizesSince(r.t0))}`,
+  );
+}
+
+// pane.resize が誤りになっても、split は割ったペインを返し、フォーカスを戻す（#570）。誤りは diag に残す。
+async function caseSplitSizeResizeError() {
+  reset({ sizes: SPLIT_SIZES });
+  splitScene({ resizeError: true });
+  await start();
+  const r = await splitAsk("t1", "s1", { direction: "right", size: 22 });
+  const d = r.body?.diag;
+  check(
+    "resize-error: 誤りにせず割ったペインを返す",
+    r.t1 !== null && r.body?.terminal === "t9" && !r.body.error && d?.why === "error" && /fake resize failed/.test(d?.steps?.[0]?.error ?? ""),
+    JSON.stringify(r.body),
+  );
+  const runs = H.calls.filter((c) => c.on === "run" && c.t >= r.t0).map((c) => c.args[0]);
+  check("resize-error: pane.resize は 1 回で、フォーカスを戻す", runs.join(",") === "pane.split,pane.resize,pane.focus", JSON.stringify(runs));
+}
+
+// 境目が読みと逆に動いたら（pane.resize の向きの読みが違った）、合わせ直さずに why "wrong-way" を残す（#570）。
+async function caseSplitSizeWrongWay() {
+  reset({ sizes: SPLIT_SIZES });
+  splitScene({ wrongWay: true });
+  await start();
+  const r = await splitAsk("t1", "s1", { direction: "right", size: 22 });
+  const d = r.body?.diag;
+  check(
+    "wrong-way: 誤りにせず、1 回だけ動かして wrong-way を残す",
+    r.t1 !== null && r.body?.terminal === "t9" && !r.body.error && d?.why === "wrong-way" && resizesSince(r.t0).length === 1,
+    JSON.stringify(r.body),
+  );
+}
+
+// 元の端末の桁と行を知らない（hc label が cols と rows を返さない）ときは、境目を動かさずに why "no-src" を残す（#570）。
+async function caseSplitSizeNoSrc() {
+  reset();
+  splitScene();
+  await start();
+  const r = await splitAsk("t1", "s1", { direction: "right", size: 22 });
+  check(
+    "no-src: 誤りにせず、動かさない",
+    r.t1 !== null && r.body?.terminal === "t9" && !r.body.error && r.body.diag?.why === "no-src" && resizesSince(r.t0).length === 0,
+    JSON.stringify(r.body),
+  );
+}
+
 const CASES = [
+  caseSplitSizeRight,
+  caseSplitSizeLeft,
+  caseSplitSizeDown,
+  caseSplitNoSize,
+  caseSplitSizeResizeError,
+  caseSplitSizeWrongWay,
+  caseSplitSizeNoSrc,
   caseNoScanWhileWoken,
   caseNoScanWhileWokenFirstScan,
   caseNextRequestWhileServing,
