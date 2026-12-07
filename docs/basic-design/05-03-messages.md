@@ -129,7 +129,7 @@ Ex コマンドの確認の問い（逆順の範囲の E493）を出している
 | 本体 → 拡張機能 | `input/change` | 通知 | 拡張機能が開いた入力の行（1.4）の中身が変わったことを知らせる | FR-106 |
 | 本体 → 拡張機能 | `view/select` | 通知 | 拡張機能が出した一覧か木の項目を、利用者が選んだことを知らせる | FR-105、FR-106 |
 | 拡張機能 → 本体 | `popup/open` | リクエスト | 表示の部品（1.4）を中身にしたポップアップを開く。応答はポップアップの ID | FR-115、FR-68 |
-| 拡張機能 → 本体 | `pane/open` | リクエスト | 表示の部品を中身にしたペインを、端末多重化ソフトで分割して開く。中では、ペインの部品の client（1.2）が描く。端末多重化ソフトの外では、ペインに代えて中央のポップアップに出す（1.2）。#286 で、分割せずに中央のポップアップに出す指定と、中央のポップアップで選んだら閉じる指定を足した（1.4）。応答はペインの ID | FR-115、FR-105、FR-108、FR-111、FR-123、FR-147 |
+| 拡張機能 → 本体 | `pane/open` | リクエスト | 表示の部品を中身にしたペインを、端末多重化ソフトで分割して開く。中では、ペインの部品の client（1.2）が描く。端末多重化ソフトの外では、ペインに代えて中央のポップアップに出す（1.2）。#286 で、分割せずに中央のポップアップに出す指定と、中央のポップアップで選んだら閉じる指定を足した（1.4）。#569 で、元のペインの左に開く向きを足した。応答はペインの ID | FR-115、FR-105、FR-108、FR-111、FR-123、FR-147、FR-391 |
 | 拡張機能 → 本体 | `view/update` | 通知 | 開いたポップアップかペインの部品の中身を置き換える。ファジーファインダーの一覧のように後から届く結果に使う | FR-106 |
 | 拡張機能 → 本体 | `view/close` | 通知 | 開いたポップアップかペインを閉じる | FR-115 |
 | 本体 → 拡張機能 | `view/closed` | 通知 | 拡張機能が開いたポップアップかペインを、利用者が閉じたことを知らせる。その ID は無効になる（1.2） | FR-108、FR-111、FR-123 |
@@ -143,7 +143,7 @@ Ex コマンドの確認の問い（逆順の範囲の E493）を出している
 
 #236 で、`popup/open`、`view/update`、`view/close`、`view/closed`、`view/select`、`input/change` を実装し、次を足した（`ext/view.go`。拡張機能 API の版は 0.6.0）。
 `editor/list`、`buffer/create`、`diff/start` は、それぞれを使う issue で足す。
-`pane/open` は #244 で足した（`ext.PaneOpenParams`。拡張機能 API の版は 0.8.0）。params は、部品（`component`）、分割の向き（`direction`。`right` か `down`）、大きさの百分率（`size`。herdr では使わない）、新しいペインへフォーカスを移すか（`focus`）である。
+`pane/open` は #244 で足した（`ext.PaneOpenParams`。拡張機能 API の版は 0.8.0）。params は、部品（`component`）、分割の向き（`direction`。`right` か `down`。#569 で `left` を足した）、大きさの百分率（`size`。herdr では使わない）、新しいペインへフォーカスを移すか（`focus`）である。
 応答の `view` は、ペインでも、外で代わりに出す中央のポップアップでも、同じく `view/update`、`view/close`、`view/closed` などで使う。
 #246 で `editor/list` を足し（`ext/list.go`。6.9）、部品の種類 `finder` と、`input/change` と `view/update` の `seq`、`view/select` と `view/key` の `input`、`editor/state` の `workDir`（操作中の client の作業ディレクトリ）を足した（1.4。拡張機能 API の版は 0.9.0）。
 同じ版で、`editor/list` の `keys` と `commands` の項目を本体に実行させる `editor/execute`（拡張機能 → 本体、リクエスト。params は `selection` と、`keys` か `command`）と、`view/select` の `selection`（選択の番号）を足した（6.9。PR #249 のレビューの必須 1）。
@@ -506,3 +506,16 @@ markdown の描画の拡張機能（#565）が、窓の幅に収まらないテ�
 - 項目はオブジェクトなので、塊ごとの指定（左右に切れていることを示す記号を出すか、など）は、省ける項目として足せる
 - 古い本体（0.33.0 まで）は、知らない通知として捨て、塊の行も折り返して描く。使う拡張機能は、`initialize` の `apiVersion` を `VersionLess` で比べ、古い本体では折り返されても崩れない形で描く
 - `ext/server` の口は `Server.SetNoWraps` である。誤った params は送らずに誤りを返し、JSON が本体の受信の上限を超えるときは `ErrMessageTooLarge` を返す（`SetConceals` と同じ）
+
+#### #569 の左に開くペイン
+
+#569 で、`pane/open` の分割の向き（`direction`）に `left`（`ext.PaneLeft`）を足した（拡張機能 API の版は 0.35.0。FR-391）。
+MR のレビューの拡張機能（別のリポジトリの mrreview-vi）が、変更ファイルの木を見比べの左に出し続けるためである。
+メッセージの形は変えていない。
+
+決めたことは次のとおりである。
+
+- 左のペインは、`:diffsplit` と `diff/start` で見比べの版を左に開くのと同じ端末多重化ソフトの層の向き（`mux.Left`。6.8 の「拡張機能からの見比べ」）で開く。tmux は `split-window -h -b`、herdr は右に開いてから `pane.swap` で入れ替え、herdr app は mod へ `left` の依頼を書く（1.3）。`internal/editor` の `PaneOptions` は向きを `ext.PaneDirection` のまま持ち、`internal/server` の `paneDirection` が層の向きにする
+- `focus` が偽なら、フォーカスは元の client のペインに残す（herdr と herdr app は、入れ替えの後に元のペインへ移し直す）。フォーカスの移し直しだけに失敗したとき（`mux.ErrFocusAfterSplit`）は、`:diffsplit` と同じく、開けた扱いにして server のログに警告を残す。それまでの `pane/open` は、ペインと部品の client が動いているのに、この誤りを開けなかった扱いにして中央のポップアップへ移していた（herdr app の mod は右と下でも `focus_error` を返し得る）
+- `right` と `down` と、向きを省いたときの振る舞いは変えていない
+- 古い本体（0.34.0 まで）は、`left` を知らない向きとして、`pane/open` を `CodeInvalidParams` の誤りで断る。使う拡張機能は、`initialize` の `apiVersion` を `VersionLess` で比べ、古い本体では右に開くか、開けないと知らせる

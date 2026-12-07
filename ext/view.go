@@ -537,12 +537,18 @@ type PopupOpenResult struct {
 // PaneDirection は、pane/open でペインを分割する向きである。
 type PaneDirection string
 
-// ペインを分割する向き。新しいペインは、元の client のペインの右か下に開く。
+// ペインを分割する向き。新しいペインは、元の client のペインの右、下、左のどれかに開く。
 const (
 	// PaneRight は、元の client のペインの右に開く（既定）。
 	PaneRight PaneDirection = "right"
 	// PaneDown は、元の client のペインの下に開く。
 	PaneDown PaneDirection = "down"
+	// PaneLeft は、元の client のペインの左に開く（#569 で API 0.35.0 に足した）。
+	// 見比べの版を左に開く :diffsplit と diff/start と同じ方法で開く（tmux は split-window -h -b、herdr は右に開いてから
+	// pane.swap で入れ替え、herdr app は mod の left）。Focus が false なら、フォーカスは元の client のペインに残す。
+	// 古い本体（0.34.0 まで）は、知らない向きとして pane/open を CodeInvalidParams の誤りで断る。使う拡張機能は、
+	// 要る版を VersionLess で initialize の apiVersion と比べ、古い本体では PaneRight で開くなどに代える。
+	PaneLeft PaneDirection = "left"
 )
 
 // PanePlacement は、pane/open で部品を出す場所である（FR-147。API 0.10.0 で足した）。
@@ -597,7 +603,7 @@ func (p *PaneOpenParams) Validate() error {
 		return fmt.Errorf("placement %q は知らない出す場所である", p.Placement)
 	}
 	switch p.Direction {
-	case "", PaneRight, PaneDown:
+	case "", PaneRight, PaneDown, PaneLeft:
 	default:
 		return fmt.Errorf("direction %q は知らない向きである", p.Direction)
 	}

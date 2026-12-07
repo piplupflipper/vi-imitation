@@ -156,4 +156,7 @@ package ext
 // 0.34.0 で、行を折り返す窓の中で指定した行の塊を折り返さずに描き、塊ごとに横へスクロールさせる noWrap/set（NoWrapSetParams。nowrap.go）を
 // 足した（#564。FR-388、FR-389）。古い本体は noWrap/set を知らない通知として捨て、塊の行も折り返して描く。
 // 使う拡張機能は、要る版を VersionLess で apiVersion と比べる。
-const APIVersion = "0.34.0"
+// 0.35.0 で、pane/open の分割の向きに、元の client のペインの左に開く left（PaneLeft。PaneOpenParams.Direction）を足した（#569。FR-391）。
+// 古い本体は left を知らない向きとして、pane/open を CodeInvalidParams の誤りで断る。
+// 使う拡張機能は、要る版を VersionLess で apiVersion と比べ、古い本体では右に開くなどに代える。
+const APIVersion = "0.35.0"

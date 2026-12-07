@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/editor"
 	"github.com/piplupflipper/vi-imitation/internal/mux"
 	"github.com/piplupflipper/vi-imitation/internal/mux/muxtest"
@@ -250,6 +251,78 @@ func TestDiffSplitHerdrApp(t *testing.T) {
 	served := servedOps(hc, "split")
 	if len(served) != 1 || served[0].Terminal != "t7" || served[0].Request.Direction != "right" || !served[0].Request.Focus {
 		t.Errorf("mod への依頼 = %+v, want 端末 t7 に右へ割ってフォーカスを移す依頼 1 つ", served)
+	}
+}
+
+// herdr app の中で pane/open に left を渡すと（editor.PaneOptions.Direction が ext.PaneLeft）、server は元の client の端末（t7）に
+// 左へ割る依頼を書く（#569）。Focus が false なら、フォーカスを新しいペインへ移さない依頼にする（mod が元のペインへ移し直す）。
+// 右と下と、向きを省いたときは、今までどおり右と下に割る依頼にする。
+//
+// req: FR-391
+func TestOpenPaneDirectionHerdrApp(t *testing.T) {
+	hc := inHerdrApp(t)
+	hc.ServeMod(t, func(_ string, req muxtest.Request) muxtest.Reply {
+		if req.Op != "split" {
+			return muxtest.Reply{Error: "unknown op " + req.Op}
+		}
+		return muxtest.Reply{Terminal: "t9"}
+	})
+	_, _, srv, dir := startHerdrAppServerAt(t)
+	for i, tt := range []struct {
+		opts editor.PaneOptions
+		want string
+	}{
+		{editor.PaneOptions{Direction: ext.PaneLeft}, "left"},
+		{editor.PaneOptions{Direction: ext.PaneLeft, Focus: true}, "left"},
+		{editor.PaneOptions{Direction: ext.PaneRight}, "right"},
+		{editor.PaneOptions{}, "right"},
+		{editor.PaneOptions{Direction: ext.PaneDown}, "down"},
+	} {
+		if err := srv.openPane("t7", uint64(100+i), dir, tt.opts); err != nil {
+			t.Fatalf("openPane(%+v) = %v", tt.opts, err)
+		}
+		waitNoLabels(t, hc, "t7")
+		served := servedOps(hc, "split")
+		if len(served) != i+1 {
+			t.Fatalf("mod への split の依頼 = %d 件, want %d", len(served), i+1)
+		}
+		got := served[i]
+		if got.Terminal != "t7" || got.Request.Direction != tt.want || got.Request.Focus != tt.opts.Focus {
+			t.Errorf("openPane(%+v) の依頼 = %+v, want 端末 t7 に %s へ割り Focus=%v", tt.opts, got, tt.want, tt.opts.Focus)
+		}
+	}
+}
+
+// herdr app の mod がペインを左に割った後にフォーカスだけを移せなかったら（focus_error）、ペインと部品の client は動いているので、
+// openPane は開けた扱いにする（中央のポップアップへ移さない。#569）。
+//
+// req: FR-391
+func TestOpenPaneFocusErrorHerdrApp(t *testing.T) {
+	hc := inHerdrApp(t)
+	hc.ServeMod(t, func(_ string, req muxtest.Request) muxtest.Reply {
+		if req.Op != "split" {
+			return muxtest.Reply{Error: "unknown op " + req.Op}
+		}
+		return muxtest.Reply{Terminal: "t9", FocusError: "pane.focus failed"}
+	})
+	_, _, srv, dir := startHerdrAppServerAt(t)
+	if err := srv.openPane("t7", 100, dir, editor.PaneOptions{Direction: ext.PaneLeft}); err != nil {
+		t.Errorf("openPane = %v, want nil（フォーカスの移し直しだけの失敗）", err)
+	}
+	waitNoLabels(t, hc, "t7")
+}
+
+// pane/open の分割の向きは、端末多重化ソフトの層の向きにそのまま移す（#569）。
+//
+// req: FR-391
+func TestPaneDirection(t *testing.T) {
+	for _, tt := range []struct {
+		in   ext.PaneDirection
+		want mux.Direction
+	}{{"", mux.Right}, {ext.PaneRight, mux.Right}, {ext.PaneDown, mux.Down}, {ext.PaneLeft, mux.Left}} {
+		if got := paneDirection(tt.in); got != tt.want {
+			t.Errorf("paneDirection(%q) = %v, want %v", tt.in, got, tt.want)
+		}
 	}
 }
 
