@@ -2936,12 +2936,13 @@ async function caseSplitSizeNoSrc() {
 }
 
 // 割った直後の新しい端末が、ペインに合わせる前の桁（200 × 120、80 × 24）を 300 ms 返してから 119 桁になる（PR #574 のレビューの必須 1）。
-// 左に 22% で、合わせる前の値を n1 にせず、119 桁を n1 にして 52 桁に合わせる。1 桁は 9 px、hc の 1 回は 100 ms（実物の記録に寄せた）。
+// 右に 22% で、合わせる前の値を n1 にせず、119 桁を n1 にして 52 桁に合わせる。1 桁は 9 px、hc の 1 回は 100 ms（実物の記録に寄せた）。
 async function bornCase(cols, rows) {
   reset({ sizes: SPLIT_SIZES, hcMs: 100 });
   splitScene({ cw: 9, born: { cols, rows, ms: 300 } });
   await start();
-  const r = await splitAsk("t1", "s1", { direction: "left", size: 22 }, 15000);
+  // 右で頼む（左は偽の pane.swap が端末の桁をペインの大きさで書き直し、合わせる前の値が消える。PR #574 の再レビューの推奨）。
+  const r = await splitAsk("t1", "s1", { direction: "right", size: 22 }, 15000);
   const d = r.body?.diag;
   check(
     `born${cols}: 合わせる前の ${cols} 桁を使わず、119 桁から 52 桁に合わせる`,
