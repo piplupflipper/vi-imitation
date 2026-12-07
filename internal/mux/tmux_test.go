@@ -243,6 +243,150 @@ func TestTmuxSplitPaneLeft(t *testing.T) {
 	}
 }
 
+// paneWidths は、テスト用の tmux のサーバーで、ペインの幅を ID ごとに返す。
+func (tt *testTmux) paneWidths(t *testing.T) map[string]int {
+	t.Helper()
+	out, err := tt.run(testCtx(t), "list-panes", "-t", tt.Pane, "-F", "#{pane_id} #{pane_width}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	widths := map[string]int{}
+	for line := range strings.Lines(out) {
+		id, w, _ := strings.Cut(strings.TrimSpace(line), " ")
+		widths[id], _ = strconv.Atoi(w)
+	}
+	return widths
+}
+
+// TestTmuxSplitPaneLeftKeepsWidths は、左隣に別のペインがある元のペインの左に開いたペインを、閉じて開き直しても、
+// 元のペインと左隣のペインの幅が変わらないことを確かめる（#439）。
+// 直す前は、閉じたペインの幅を tmux が左隣のペインへ渡し、元のペインは 69、34、16 列と狭くなった。
+func TestTmuxSplitPaneLeftKeepsWidths(t *testing.T) {
+	tt := newTestTmux(t)
+	ctx := testCtx(t)
+	sleep := Command{Args: []string{"sleep", "600"}}
+	// 左端に、拡張機能が pane/open で開いた木に当たるペインを置く。
+	tree, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Size: 30, Command: sleep})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first map[string]int
+	firstPane := 0
+	for i := range 4 {
+		pane, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Command: sleep})
+		if err != nil {
+			t.Fatal(err)
+		}
+		opened := tt.paneWidths(t)
+		if i == 0 {
+			first, firstPane = opened, opened[pane]
+		} else if opened[tree] != first[tree] || opened[tt.Pane] != first[tt.Pane] || opened[pane] != firstPane {
+			t.Errorf("%d 回目に開いた幅: 木 %d、版 %d、元 %d, want 1 回目と同じ %d、%d、%d",
+				i+1, opened[tree], opened[pane], opened[tt.Pane], first[tree], firstPane, first[tt.Pane])
+		}
+		if err := tt.ClosePane(ctx, pane); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 閉じた直後は、tmux が幅を左隣へ渡したままである（次に左に開くときに戻す）。
+	if w := tt.paneWidths(t); w[tt.Pane] != first[tt.Pane] {
+		t.Errorf("閉じた後の元のペインの幅 = %d, want %d", w[tt.Pane], first[tt.Pane])
+	}
+}
+
+// TestTmuxSplitPaneLeftWaitsClosing は、前に左に開いたペインがまだ閉じていないうちに次を左に開いても、
+// そのペインが leftCloseWait の間に閉じれば、閉じるのを待ってから幅を戻すことを確かめる（#439。git 連携は前の版を閉じた直後に次の版を開く）。
+func TestTmuxSplitPaneLeftWaitsClosing(t *testing.T) {
+	tt := newTestTmux(t)
+	ctx := testCtx(t)
+	sleep := Command{Args: []string{"sleep", "600"}}
+	tree, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Size: 30, Command: sleep})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pane, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Command: sleep})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := tt.paneWidths(t)
+	closed := make(chan error, 1)
+	go func() {
+		time.Sleep(leftCloseWait / 5)
+		closed <- tt.ClosePane(ctx, pane)
+	}()
+	next, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Command: sleep})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+	if w := tt.paneWidths(t); w[tree] != first[tree] || w[next] != first[pane] || w[tt.Pane] != first[tt.Pane] {
+		t.Errorf("閉じかけのペインの後に開いた幅: 木 %d、版 %d、元 %d, want %d、%d、%d",
+			w[tree], w[next], w[tt.Pane], first[tree], first[pane], first[tt.Pane])
+	}
+}
+
+// TestTmuxSplitPaneLeftSkipsResizedWindow は、window の幅が変わった後は、左隣のペインの幅を覚えた値に戻さないことを確かめる（#439）。
+func TestTmuxSplitPaneLeftSkipsResizedWindow(t *testing.T) {
+	tt := newTestTmux(t)
+	ctx := testCtx(t)
+	sleep := Command{Args: []string{"sleep", "600"}}
+	tree, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Size: 30, Command: sleep})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pane, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Command: sleep})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ClosePane(ctx, pane); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tt.run(ctx, "resize-window", "-t", tt.Pane, "-x", "160"); err != nil {
+		t.Fatal(err)
+	}
+	before := tt.paneWidths(t)[tree]
+	if _, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Command: sleep}); err != nil {
+		t.Fatal(err)
+	}
+	if got := tt.paneWidths(t)[tree]; got != before {
+		t.Errorf("window の幅を変えた後の木の幅 = %d, want 変えない %d", got, before)
+	}
+}
+
+func TestLeftNeighbor(t *testing.T) {
+	self := tmuxPaneBox{id: "%0", left: 61, right: 199, top: 25, bottom: 49}
+	for _, tc := range []struct {
+		name  string
+		panes []tmuxPaneBox
+		want  string
+	}{
+		{"無い", []tmuxPaneBox{self}, ""},
+		{"縦が重ならない", []tmuxPaneBox{self, {id: "%1", left: 0, right: 59, top: 0, bottom: 23}}, ""},
+		{"区切りを挟まない", []tmuxPaneBox{self, {id: "%1", left: 0, right: 50, top: 0, bottom: 49}}, ""},
+		{"全高", []tmuxPaneBox{self, {id: "%1", left: 0, right: 59, top: 0, bottom: 49}}, "%1"},
+		{"積んだうち上端を含むもの", []tmuxPaneBox{
+			self,
+			{id: "%1", left: 0, right: 59, top: 0, bottom: 29},
+			{id: "%2", left: 0, right: 59, top: 31, bottom: 49},
+		}, "%1"},
+		{"上端を含むものが無い", []tmuxPaneBox{
+			self,
+			{id: "%2", left: 0, right: 59, top: 31, bottom: 49},
+		}, "%2"},
+	} {
+		got := leftNeighbor(tc.panes, self)
+		id := ""
+		if got != nil {
+			id = got.id
+		}
+		if id != tc.want {
+			t.Errorf("%s: leftNeighbor = %q, want %q", tc.name, id, tc.want)
+		}
+	}
+}
+
 func TestTmuxFocusPaneInAnotherWindow(t *testing.T) {
 	tt := newTestTmux(t)
 	ctx := testCtx(t)
