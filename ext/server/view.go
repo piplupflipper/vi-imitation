@@ -19,6 +19,8 @@ func (s *Server) OpenPopup(ctx context.Context, p ext.PopupOpenParams) (ext.Popu
 
 // OpenPopupThen は、OpenPopup と同じく popup/open を送り、応答を受けたら、ループの上で opened に ID を渡してから戻る。
 // opened は、その ID の部品の知らせ（OnView）より先に呼ぶ（OpenPaneThen の doc）。opened が nil なら OpenPopup と同じである。
+// opened があればループを待ってから戻るので、ループの上のハンドラーやフックの中から、これを呼んだ goroutine の終わりを待たない
+// （固まる。OpenPaneThen の doc）。
 func (s *Server) OpenPopupThen(ctx context.Context, p ext.PopupOpenParams, opened func(ext.ViewID)) (ext.PopupOpenResult, error) {
 	if err := p.Validate(); err != nil {
 		return ext.PopupOpenResult{}, err
@@ -129,6 +131,9 @@ func (s *Server) OpenPane(ctx context.Context, p ext.PaneOpenParams) (ext.PaneOp
 // OnView でその ID を照らして取りこぼさない（PR #576 の再レビューの必須 1）。
 // opened は他のフックと同じくループの上で呼ぶので、中で本体の応答を待つ関数を呼ばない。誤りで応答したときは呼ばない。
 // opened が nil なら OpenPane と同じである。
+// opened があれば、応答の後にループが opened を呼び終えるのを待ってから戻る。このため、ループの上で動くハンドラーやフックの中から、
+// OpenPaneThen を呼んだ goroutine の終わりを（チャネルなどで）待つと、ループが進まず、接続が閉じるまで固まる。
+// OpenPane（opened が nil）はループを待たないので、同じ形でも固まらない。
 func (s *Server) OpenPaneThen(ctx context.Context, p ext.PaneOpenParams, opened func(ext.ViewID)) (ext.PaneOpenResult, error) {
 	if err := p.Validate(); err != nil {
 		return ext.PaneOpenResult{}, err
@@ -156,6 +161,11 @@ func (s *Server) SelectViewChild(view ext.ViewID, child string) error {
 // CloseView は、本体へ view/close を送り、開いたポップアップを閉じさせる。応答は待たない。どこから呼んでもよい。
 // 本体は、この知らせで閉じたポップアップについて view/closed を送らない。
 func (s *Server) CloseView(id ext.ViewID) error {
+	if q := s.loopq.Load(); q != nil {
+		// 本体は view/closed を送らないので、応答で覚えた ID（openView）をここで忘れる（PR #576 の再レビュー 2 の必須 1）。
+		// 覚えた ID はループだけが触るので、ループで消す。
+		q.push(inbound{fn: func() { delete(s.views, id) }})
+	}
 	return s.notify(ext.MethodViewClose, ext.ViewCloseParams{View: id})
 }
 

@@ -29,16 +29,37 @@ func TestOpenViewThenHoldsEarlyNotes(t *testing.T) {
 				{ext.MethodViewTabChange, func(v ext.ViewID) any { return ext.ViewTabChangeParams{View: v, Buffer: 1, Path: "/b.txt"} }},
 			} {
 				t.Run(note.method, func(t *testing.T) {
-					testOpenViewThen(t, method, note.method, note.params)
+					if n := testOpenViewThen(t, method, note.method, note.params, true); n != 0 {
+						t.Errorf("OpenPaneThen と OpenPopupThen の opened で覚えても、50 回中 %d 回 ID を覚える前に知らせを渡した", n)
+					}
 				})
 			}
 		})
 	}
 }
 
-func testOpenViewThen(t *testing.T, method, noteMethod string, params func(ext.ViewID) any) {
+// 対照: opened を使わずに、OpenPane と OpenPopup が戻ってから少し後に ID を覚える拡張機能は、応答の直後に届く知らせを、
+// ID を覚える前に受け取る（PR #576 の再レビュー 2 の推奨 1）。TestOpenViewThenHoldsEarlyNotes が、ext/server の保留だけでなく
+// opened の順の保証を確かめていることを示す。
+//
+// req: FR-392
+func TestOpenViewPlainMissesEarlyNotes(t *testing.T) {
+	for _, method := range []string{ext.MethodPaneOpen, ext.MethodPopupOpen} {
+		t.Run(method, func(t *testing.T) {
+			params := func(v ext.ViewID) any { return ext.ViewClosedParams{View: v} }
+			if n := testOpenViewThen(t, method, ext.MethodViewClosed, params, false); n == 0 {
+				t.Error("戻った後に ID を覚える形でも、50 回とも ID を覚えた後に知らせを渡した（対照が効いていない）")
+			}
+		})
+	}
+}
+
+// testOpenViewThen は、偽の本体が method の応答の直後にその ID の noteMethod の知らせを送る形で、部品を 50 回開き、
+// OnView がその ID を覚える前に知らせを受け取った回数を返す。then なら opened で ID を覚え、そうでなければ戻ってから 10ms 後に覚える。
+func testOpenViewThen(t *testing.T, method, noteMethod string, params func(ext.ViewID) any, then bool) int {
 	t.Helper()
 	const rounds = 50
+	missed := 0
 	s := server.New()
 	var mu sync.Mutex
 	known := map[ext.ViewID]bool{}
@@ -75,29 +96,97 @@ func testOpenViewThen(t *testing.T, method, noteMethod string, params func(ext.V
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	comp := ext.ViewComponent{Kind: ext.ViewList, Items: []ext.ViewItem{{ID: "a", Label: "A"}}}
+	opened := remember
+	if !then {
+		opened = nil
+	}
 	for i := range rounds {
 		var v ext.ViewID
 		var err error
 		if method == ext.MethodPaneOpen {
 			var r ext.PaneOpenResult
-			r, err = s.OpenPaneThen(ctx, ext.PaneOpenParams{Component: comp, Wait: true}, remember)
+			r, err = s.OpenPaneThen(ctx, ext.PaneOpenParams{Component: comp, Wait: true}, opened)
 			v = r.View
 		} else {
 			var r ext.PopupOpenResult
-			r, err = s.OpenPopupThen(ctx, ext.PopupOpenParams{Component: comp}, remember)
+			r, err = s.OpenPopupThen(ctx, ext.PopupOpenParams{Component: comp}, opened)
 			v = r.View
 		}
 		if err != nil {
 			t.Fatalf("%d 回目: %v", i, err)
 		}
+		if !then {
+			// 戻り値を受け取ってから ID を覚えるまでに、ほかの処理を挟む拡張機能の代わり。
+			time.Sleep(10 * time.Millisecond)
+			remember(v)
+		}
 		select {
 		case msg := <-got:
 			if want := fmt.Sprintf("view %d known=true", v); msg != want {
-				t.Fatalf("%d 回目: OnView = %q, want %q（ID を覚える前に知らせを渡した）", i, msg, want)
+				missed++
 			}
 		case <-time.After(timeout):
 			t.Fatalf("%d 回目: 知らせが OnView に届かない", i)
 		}
+	}
+	return missed
+}
+
+// CloseView で閉じた部品は、本体が view/closed を送らないので、ext/server は CloseView のときに、応答で覚えた ID を忘れる
+// （PR #576 の再レビュー 2 の必須 1）。OpenPopup と CloseView をくり返しても、覚えた ID は増えない。
+//
+// req: FR-392
+func TestCloseViewForgetsView(t *testing.T) {
+	s := server.New()
+	var next ext.ViewID
+	h := startWith(t, s, func(req *rpc.Request, reply rpc.Replier) bool {
+		switch req.Method {
+		case ext.MethodPopupOpen:
+			next++
+			_ = reply(ext.PopupOpenResult{View: next}, nil)
+		case ext.MethodPaneOpen:
+			next++
+			_ = reply(ext.PaneOpenResult{View: next}, nil)
+		default:
+			return false
+		}
+		return true
+	})
+	h.ping(t)
+	// 本体の役の読み取りを止めないよう、届いた view/close を捨てる。
+	go func() {
+		for range h.notes {
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	comp := ext.ViewComponent{Kind: ext.ViewText}
+	for i := range 100 {
+		var v ext.ViewID
+		var err error
+		switch i % 3 {
+		case 0:
+			var r ext.PopupOpenResult
+			r, err = s.OpenPopup(ctx, ext.PopupOpenParams{Component: comp})
+			v = r.View
+		case 1:
+			var r ext.PopupOpenResult
+			r, err = s.OpenPopupThen(ctx, ext.PopupOpenParams{Component: comp}, func(ext.ViewID) {})
+			v = r.View
+		default:
+			var r ext.PaneOpenResult
+			r, err = s.OpenPaneThen(ctx, ext.PaneOpenParams{Component: comp}, func(ext.ViewID) {})
+			v = r.View
+		}
+		if err != nil {
+			t.Fatalf("%d 回目: %v", i, err)
+		}
+		if err := s.CloseView(v); err != nil {
+			t.Fatalf("CloseView(%d) = %v", v, err)
+		}
+	}
+	if n := s.KnownViews(); n != 0 {
+		t.Errorf("CloseView の後に覚えている ID = %d, want 0", n)
 	}
 }
 
