@@ -58,6 +58,8 @@ func (s *Server) splitPane(from, file, dir, token string, left bool) error {
 		Command:   mux.Command{Args: args, Env: map[string]string{editor.EnvSplit: token}, Dir: dir},
 		// フォーカスは右のペインに置く。右に開いたら新しいペインへ移し、左に開いたら元のペインに残す（#437。diffview.nvim と同じ）。
 		Focus: !left,
+		// 見比べの版のペインは、ファイルを選び直すたびに閉じて開き直す（#439）。
+		Transient: true,
 	})
 	done(err)
 	if errors.Is(err, mux.ErrFocusAfterSplit) {

@@ -253,7 +253,7 @@ func TestDiffHeadOutsideMuxInTmux(t *testing.T) {
 // 違うファイルの一覧がファインダーに出て、選んだファイルが元のペインのタブに開き、merge-base の版が左に分割したペインで見比べられることを確かめる
 // （#437 で diffview.nvim と同じ並びにした）。選んだ後もフォーカスは右のファイルのペインに残るので、次の一覧は利用者と同じくフォーカスのあるペインで開く。
 // 右のファイルのペインから次のファイルを選んでも（ファイルのペインのタブに無いファイルでも）、左の版のペインから選んでも、前の見比べのペインは
-// 閉じてから新しいペインが開き、ペインは左右の 2 つのままである。足したファイルは空の版と見比べ、消したファイルは merge-base の版だけを開く。tmux に繋いだ端末が無いので、中央のポップアップはエディタの画面の中に出る（FR-123 の代わりの描き方）。
+// 閉じてから新しいペインが開き、ペインは左右の 2 つのままである。ファイルのペインの左に別のペインがあっても、選び直したときの幅は変わらない（#439）。足したファイルは空の版と見比べ、消したファイルは merge-base の版だけを開く。tmux に繋いだ端末が無いので、中央のポップアップはエディタの画面の中に出る（FR-123 の代わりの描き方）。
 //
 // req: FR-250, FR-251
 func TestChangesInTmux(t *testing.T) {
@@ -280,10 +280,20 @@ func TestChangesInTmux(t *testing.T) {
 		_ = k.Run()
 	})
 	p0 := ts.run("new-session", "-d", "-s", "t", "-x", "200", "-y", "30", "-c", repo, "-P", "-F", "#{pane_id}", "sleep 600")
-	// エディタのペインは、待つだけのペインの左に置く。tmux は閉じたペインの幅を左隣のペインへ渡すので、エディタの左にペインがあると、
-	// 版のペインを閉じて開き直すたびにファイルのペインが狭くなる（#437 の PR の未確認事項）。ここでは並びの確かめに絞る。
-	p1 := ts.run("split-window", "-h", "-b", "-t", p0, "-c", repo, "-P", "-F", "#{pane_id}", fmt.Sprintf("'%s' fresh.txt", editor))
+	// エディタのペインは、待つだけのペイン（拡張機能が pane/open で左に開いた木に当たる）の右に置く。
+	// tmux は閉じたペインの幅を左隣のペインへ渡すので、#439 の前は、版のペインを閉じて開き直すたびにファイルのペインが狭くなった。
+	// 本体は左に開く前に左隣のペインの幅を戻すので、待つだけのペインとファイルのペインの幅は、選び直しても変わらない（checkWidths）。
+	p1 := ts.run("split-window", "-h", "-t", p0, "-c", repo, "-P", "-F", "#{pane_id}", fmt.Sprintf("'%s' fresh.txt", editor))
 	ts.waitPane(p1, "fresh.txt を開いた画面", func(s string) bool { return strings.Contains(s, "fresh line") })
+	width := func(p string) string { return ts.run("display-message", "-p", "-t", p, "#{pane_width}") }
+	var w0, w1 string
+	// checkWidths は、待つだけのペインとファイルのペインの幅が、最初に版を開いたときと同じであることを確かめる（#439）。
+	checkWidths := func(what string) {
+		t.Helper()
+		if g0, g1 := width(p0), width(p1); g0 != w0 || g1 != w1 {
+			t.Errorf("%s の後の幅: 左のペイン %s、ファイルのペイン %s, want 最初に版を開いたときと同じ %s、%s", what, g0, g1, w0, w1)
+		}
+	}
 
 	// pick は、利用者と同じく、いまフォーカスのあるペイン（tmux の active なペイン）で一覧を開き、query で 1 件に絞って選ぶ。
 	pick := func(query string) {
@@ -337,6 +347,7 @@ func TestChangesInTmux(t *testing.T) {
 	}
 	ts.waitPane(p1, "a.txt のタブ", func(s string) bool { return strings.Contains(s, "TWO") })
 	ts.checkBaseLeft(p2, p1)
+	w0, w1 = width(p0), width(p1)
 
 	// そのまま右のファイルのペインから、どのタブでもない b.txt を選んでも、左の版のペインが入れ替わるだけで、
 	// b.txt は右のファイルのペインに開く（PR #382 のレビューの必須 1）。
@@ -349,6 +360,7 @@ func TestChangesInTmux(t *testing.T) {
 	}
 	ts.waitPane(p1, "b.txt のタブ", func(s string) bool { return strings.Contains(s, "BEE") })
 	ts.checkBaseLeft(p3, p1)
+	checkWidths("b.txt を選んだ")
 
 	// 足したファイル（ファイルのペインのタブにある fresh.txt）を、左の版のペインから選ぶ。版のペインは閉じてから開き直り、
 	// fresh.txt は右のファイルのペインに開く。空の版と見比べる。
@@ -360,6 +372,7 @@ func TestChangesInTmux(t *testing.T) {
 	})
 	ts.waitPane(p1, "fresh.txt のタブ", func(s string) bool { return strings.Contains(s, "fresh line") })
 	ts.checkBaseLeft(p4, p1)
+	checkWidths("fresh.txt を選んだ")
 
 	// 消したファイルを右のファイルのペインから選ぶと、見比べのペインを閉じ、merge-base の版だけをファイルのペインのタブに開く。
 	pick("gone")

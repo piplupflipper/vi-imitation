@@ -119,6 +119,10 @@ type SplitOptions struct {
 	Command Command
 	// Focus は、新しいペインへフォーカスを移すかである。
 	Focus bool
+	// Transient は、新しいペインが、閉じては同じ元のペインから開き直されるペインであることを表す（diff/start の版のペイン。#439）。
+	// tmux で Left に開くときだけ使う。次に Left で開くときに、このペインがまだ左隣にあれば、閉じかけとみて閉じるのを待ってから
+	// 左隣のペインの幅を戻す（Tmux.SplitPane）。pane/open で開くペイン（木など。開いたまま残す）では false にする。
+	Transient bool
 }
 
 // PopupOptions は、画面の中央のポップアップを開くときの指定である（FR-67）。
