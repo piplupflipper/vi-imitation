@@ -106,15 +106,24 @@ func (t *Tmux) SplitPane(ctx context.Context, opts SplitOptions) (string, error)
 		// 左隣が無い（か、ペインの並びを読めなかった）。覚えた値を消し、次に左隣ができても、その幅を前の値で変えない。
 		_, _ = t.run(ctx, "set-option", "-p", "-u", "-t", opts.Target, leftMemoOption)
 	default:
-		_, _ = t.run(ctx, "set-option", "-p", "-t", opts.Target, leftMemoOption, memo+" "+pane)
+		// 閉じては開き直すペインだけ、閉じかけを待つ相手として ID を覚える。それ以外は ID の代わりに leftNotTransient を置く。
+		opened := leftNotTransient
+		if opts.Transient {
+			opened = pane
+		}
+		_, _ = t.run(ctx, "set-option", "-p", "-t", opts.Target, leftMemoOption, memo+" "+opened)
 	}
 	return pane, nil
 }
 
 // leftMemoOption は、Left で開く前の、元のペインの左隣のペインと幅を覚えておく、元のペインのユーザーオプション（set-option -p）の名前である（#439）。
 // 値は「左隣のペインの ID、その幅、window の幅、左に開いたペインの ID」を空白で区切ったものである。
+// 左に開いたペインが SplitOptions.Transient でなければ、4 つ目はペインの ID でない leftNotTransient にする。
 // Tmux は server が分割のたびに Detect で作り直すので、覚えた値を tmux の側に置く。元のペインが閉じれば値も消える。
 const leftMemoOption = "@vi_imitation_left"
+
+// leftNotTransient は、leftMemoOption の 4 つ目に置く、閉じかけを待たないことを表す印である（tmux のペインの ID は % で始まるので重ならない）。
+const leftNotTransient = "-"
 
 // leftCloseWait は、前に Left で開いたペインがまだ元のペインの左隣にあるときに、閉じるのを待つ上限である（仮。#439）。
 // git 連携の拡張機能は、前の版を閉じた（buffer/dispose）直後に次の版で diff/start を送る。版のペインの client が終わって
@@ -139,13 +148,22 @@ type tmuxPaneBox struct {
 // 幅は元のペインに戻らず左隣のペインへ行く。開き直すたびに元のペインを半分に割るので、元のペインは狭くなり続けた
 // （200 列の端末で、左隣が 60 列のとき、元のペインは 69、34、16 列になった）。
 // そこで、Left で開いたら、開く前の左隣のペインと幅を元のペインのユーザーオプション（leftMemoOption）に覚えておき、次に Left で開く前に、
-// 同じペインが左隣のままで、window の幅が変わっておらず、覚えた幅より広くなっていれば、resize-pane -x で覚えた幅に戻す。
+// 同じペインが左隣のままで、覚えた幅より広くなっていれば、resize-pane -x で覚えた幅に戻す。
 // 左隣のペインが縮んだ分は、右隣の元のペインが受け取る（左に開いたペインはもう閉じているので、左隣の右隣は元のペインである）。
 // 閉じたペインの幅が元のペインに戻り、それを前と同じく割るので、元のペインの幅は前に開いたときと同じになる。
-// 前に左に開いたペインがまだ左隣にあれば、閉じかけているとみて leftCloseWait まで閉じるのを待つ。閉じなければ、幅を戻さずに分割する。
 //
-// 左隣のペインを利用者が手で広げた後に左に開いたペインを閉じた場合も、覚えた幅に戻す（区別する手がかりが無い）。
-// window の大きさが変わったとき（端末の大きさを変えた）は、tmux が各ペインの幅を比で割り直すので、戻さない。
+// 前に左に開いたペインが、閉じては開き直すペイン（SplitOptions.Transient。diff/start の版）で、そのペインの ID のまま
+// まだ左隣にあれば、閉じかけているとみて leftCloseWait まで閉じるのを待つ。閉じ切らなければ、幅を戻さず、覚えた左隣と幅もそのまま残して分割する
+// （閉じかけのペインを左隣として覚えると、そのペインが閉じた後に左隣の幅を戻せなくなり、元のペインが狭まったまま固定される。PR #577 のレビューの推奨 1）。
+// pane/open で開いたペイン（木など）は閉じる前提ではないので覚えた値に ID を残さず、それが左隣でも待たない（同じレビューの推奨 3）。
+//
+// window の幅が覚えたときと違えば（端末の大きさを変えた、大きさの違う tmux の client から繋いだ）、覚えた幅を window の幅の比で直してから比べ、
+// 直した幅を覚え直す。tmux は window の大きさが変わると各ペインの幅を比で割り直すので、比で直した幅は 1 列ほどずれうるが、
+// 開き直すたびにずれが積み重なることは無い（窓の幅の変更を理由に戻すのをやめると、左隣が広がった幅を覚え直し、元のペインが狭まったまま固定された。
+// 同じレビューの必須 1）。
+//
+// 左隣が覚えた幅より狭ければ、そのままにして今の幅を覚え直す。広ければ、利用者が手で広げた場合も覚えた幅へ戻す
+// （閉じたペインの幅を受け取ったのか、手で広げたのかを区別する手がかりが無い。同じレビューの推奨 4）。
 // どれも分割の前の手当てなので、tmux の誤り（オプションを読めない、幅を変えられない）は無視し、分割は続ける。
 func (t *Tmux) restoreLeftNeighbor(ctx context.Context, target string) string {
 	left, memo, windowWidth, ok := t.leftLayout(ctx, target)
@@ -159,19 +177,34 @@ func (t *Tmux) restoreLeftNeighbor(ctx context.Context, target string) string {
 			}
 			left, memo, windowWidth, ok = t.leftLayout(ctx, target)
 		}
+		if ok && left != nil && len(memo) == 4 && left.id == memo[3] {
+			// 閉じ切らなかった。閉じかけのペインを左隣として覚えず、覚えた左隣と幅を残す。
+			return strings.Join(memo[:3], " ")
+		}
 	}
 	if !ok || left == nil {
 		return ""
 	}
 	width := left.width
-	if len(memo) == 4 && memo[0] == left.id && memo[2] == windowWidth {
-		if w, err := strconv.Atoi(memo[1]); err == nil && w > 0 && w < left.width {
-			if _, err := t.run(ctx, "resize-pane", "-t", left.id, "-x", strconv.Itoa(w)); err == nil {
-				width = w
-			}
+	if len(memo) == 4 && memo[0] == left.id {
+		if w, ok := scaleMemoWidth(memo[1], memo[2], windowWidth); ok && w < left.width {
+			width = w
+			_, _ = t.run(ctx, "resize-pane", "-t", left.id, "-x", strconv.Itoa(w))
 		}
 	}
 	return fmt.Sprintf("%s %d %s", left.id, width, windowWidth)
+}
+
+// scaleMemoWidth は、window の幅が memoWindow のときに覚えた幅 memoWidth を、今の window の幅 window の比で直して返す（四捨五入。1 以上）。
+// どれかを数として読めなければ ok は false である。
+func scaleMemoWidth(memoWidth, memoWindow, window string) (int, bool) {
+	w, err1 := strconv.Atoi(memoWidth)
+	from, err2 := strconv.Atoi(memoWindow)
+	to, err3 := strconv.Atoi(window)
+	if err1 != nil || err2 != nil || err3 != nil || w <= 0 || from <= 0 || to <= 0 {
+		return 0, false
+	}
+	return max(1, (w*to+from/2)/from), true
 }
 
 // leftLayout は、元のペイン target の左隣のペイン（無ければ nil）と、target に覚えた値（leftMemoOption を空白で分けたもの）と、

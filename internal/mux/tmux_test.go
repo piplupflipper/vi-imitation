@@ -273,7 +273,7 @@ func TestTmuxSplitPaneLeftKeepsWidths(t *testing.T) {
 	var first map[string]int
 	firstPane := 0
 	for i := range 4 {
-		pane, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Command: sleep})
+		pane, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Transient: true, Command: sleep})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -304,7 +304,7 @@ func TestTmuxSplitPaneLeftWaitsClosing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pane, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Command: sleep})
+	pane, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Transient: true, Command: sleep})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestTmuxSplitPaneLeftWaitsClosing(t *testing.T) {
 		time.Sleep(leftCloseWait / 5)
 		closed <- tt.ClosePane(ctx, pane)
 	}()
-	next, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Command: sleep})
+	next, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Transient: true, Command: sleep})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,31 +327,144 @@ func TestTmuxSplitPaneLeftWaitsClosing(t *testing.T) {
 	}
 }
 
-// TestTmuxSplitPaneLeftSkipsResizedWindow は、window の幅が変わった後は、左隣のペインの幅を覚えた値に戻さないことを確かめる（#439）。
-func TestTmuxSplitPaneLeftSkipsResizedWindow(t *testing.T) {
-	tt := newTestTmux(t)
+// reopenLeft は、版のペイン pane を閉じ、元のペインの左に版を開き直して、新しい版のペインを返す。
+func (tt *testTmux) reopenLeft(t *testing.T, pane string) string {
+	t.Helper()
 	ctx := testCtx(t)
-	sleep := Command{Args: []string{"sleep", "600"}}
-	tree, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Size: 30, Command: sleep})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pane, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Command: sleep})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := tt.ClosePane(ctx, pane); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tt.run(ctx, "resize-window", "-t", tt.Pane, "-x", "160"); err != nil {
+	next, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Transient: true, Command: Command{Args: []string{"sleep", "600"}}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	before := tt.paneWidths(t)[tree]
-	if _, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Command: sleep}); err != nil {
+	return next
+}
+
+// resizeWindow は、テスト用の tmux のサーバーで、元のペインの window の幅を width にする。
+func (tt *testTmux) resizeWindow(t *testing.T, width int) {
+	t.Helper()
+	if _, err := tt.run(testCtx(t), "resize-window", "-t", tt.Pane, "-x", strconv.Itoa(width)); err != nil {
 		t.Fatal(err)
 	}
-	if got := tt.paneWidths(t)[tree]; got != before {
-		t.Errorf("window の幅を変えた後の木の幅 = %d, want 変えない %d", got, before)
+}
+
+// near は、got が want から 2 列以内かを返す（window の幅を変えると、覚えた幅の比の直しの丸めで 1 列ほどずれる）。
+func near(got, want int) bool { return got >= want-2 && got <= want+2 }
+
+// TestTmuxSplitPaneLeftAfterWindowResize は、window の幅を変えても、版を閉じて開き直すたびにファイルのペインが狭まらないことを確かめる
+// （PR #577 のレビューの必須 1。直す前は、200 列で 77 列のファイルのペインが、160 列にして開き直すと 31 列に、200 列に戻すと 21 列になった）。
+func TestTmuxSplitPaneLeftAfterWindowResize(t *testing.T) {
+	tt := newTestTmux(t)
+	ctx := testCtx(t)
+	sleep := Command{Args: []string{"sleep", "600"}}
+	tree, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Size: 22, Command: sleep})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pane, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Transient: true, Command: sleep})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at200 := tt.paneWidths(t)
+
+	// 版を開いたまま 160 列にし、閉じて開き直すのをくり返す。
+	tt.resizeWindow(t, 160)
+	at160 := tt.paneWidths(t)
+	var reopened map[string]int
+	for i := range 4 {
+		pane = tt.reopenLeft(t, pane)
+		w := tt.paneWidths(t)
+		if i == 0 {
+			// tmux は window を縮めるとき、各ペインから同じ列数ずつ減らす（44、77、77 が 30、64、64 になる）。
+			// 覚えた幅は比で直す（44 × 160 / 200 = 35）ので、開き直した幅は縮めた直後と数列ずれるが、狭まり続けはしない。
+			reopened = w
+			if w[tt.Pane] < at160[tt.Pane]*9/10 {
+				t.Errorf("160 列で開き直したファイルのペインの幅 = %d, want 縮めた直後の %d の 9 割以上", w[tt.Pane], at160[tt.Pane])
+			}
+		} else if w[tree] != reopened[tree] || w[tt.Pane] != reopened[tt.Pane] {
+			t.Errorf("160 列で %d 回目に開き直した幅: 木 %d、元 %d, want 1 回目と同じ %d、%d", i+1, w[tree], w[tt.Pane], reopened[tree], reopened[tt.Pane])
+		}
+	}
+
+	// 版を開いたまま 200 列に戻し、閉じて開き直すのをくり返す。
+	tt.resizeWindow(t, 200)
+	for i := range 3 {
+		pane = tt.reopenLeft(t, pane)
+		if w := tt.paneWidths(t); !near(w[tree], at200[tree]) || !near(w[tt.Pane], at200[tt.Pane]) {
+			t.Errorf("200 列に戻して %d 回目に開き直した幅: 木 %d、元 %d, want 最初と同じくらい %d、%d", i+1, w[tree], w[tt.Pane], at200[tree], at200[tt.Pane])
+		}
+	}
+
+	// 版を閉じた後、次に開く前に 160 列にする。
+	if err := tt.ClosePane(ctx, pane); err != nil {
+		t.Fatal(err)
+	}
+	tt.resizeWindow(t, 160)
+	if _, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Transient: true, Command: sleep}); err != nil {
+		t.Fatal(err)
+	}
+	if w := tt.paneWidths(t); !near(w[tree], reopened[tree]) || !near(w[tt.Pane], reopened[tt.Pane]) {
+		t.Errorf("閉じた後に 160 列にして開いた幅: 木 %d、元 %d, want 版を開いたまま 160 列にしたときと同じくらい %d、%d", w[tree], w[tt.Pane], reopened[tree], reopened[tt.Pane])
+	}
+}
+
+// TestTmuxSplitPaneLeftCloseTimeout は、前の版のペインが leftCloseWait を過ぎても閉じ切らないうちに次を左に開いても、
+// 閉じかけのペインを左隣として覚えず、閉じ切った後に開き直せば幅が戻ることを確かめる（PR #577 のレビューの推奨 1。
+// 直す前は、閉じかけのペインを左隣として覚え、ファイルのペインは 77、38、18、8 列と狭まり、その後も戻らなかった）。
+func TestTmuxSplitPaneLeftCloseTimeout(t *testing.T) {
+	tt := newTestTmux(t)
+	ctx := testCtx(t)
+	sleep := Command{Args: []string{"sleep", "600"}}
+	tree, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Size: 22, Command: sleep})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pane, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Transient: true, Command: sleep})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := tt.paneWidths(t)
+	firstPane := first[pane]
+	for range 2 {
+		closed := make(chan error, 1)
+		go func(p string) {
+			time.Sleep(leftCloseWait + 200*time.Millisecond)
+			closed <- tt.ClosePane(ctx, p)
+		}(pane)
+		if pane, err = tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Transient: true, Command: sleep}); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-closed; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 閉じ切った後に普通に開き直せば、木とファイルと版の幅が最初と同じになる。
+	pane = tt.reopenLeft(t, pane)
+	if w := tt.paneWidths(t); w[tree] != first[tree] || w[tt.Pane] != first[tt.Pane] || w[pane] != firstPane {
+		t.Errorf("閉じ切った後に開き直した幅: 木 %d、版 %d、元 %d, want %d、%d、%d", w[tree], w[pane], w[tt.Pane], first[tree], firstPane, first[tt.Pane])
+	}
+}
+
+// TestTmuxSplitPaneLeftNoWaitForTree は、左に開いて残すペイン（Transient でない。pane/open の木）が左隣にあっても、
+// 次に左に開くときに閉じかけとみて待たないことを確かめる（PR #577 のレビューの推奨 3。直す前は約 500 ms 待った）。
+func TestTmuxSplitPaneLeftNoWaitForTree(t *testing.T) {
+	tt := newTestTmux(t)
+	ctx := testCtx(t)
+	sleep := Command{Args: []string{"sleep", "600"}}
+	// 「シェル | ファイル」の並びにしてから、ファイルのペインの左に木を開く。
+	if _, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Size: 20, Command: sleep}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Size: 30, Command: sleep}); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Transient: true, Command: sleep}); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d >= leftCloseWait {
+		t.Errorf("木の右の最初の版を開くのに %v かかった, want 閉じかけを待たない（%v 未満）", d, leftCloseWait)
 	}
 }
 
