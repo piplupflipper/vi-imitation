@@ -230,22 +230,37 @@ func runFakeExt(mode string) int {
 		s.Command("fake.pane", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
 			var a struct{ Text string }
 			_ = json.Unmarshal(p.Args, &a)
-			kind, center := strings.CutPrefix(a.Text, "center ")
+			// 先頭に "wait " を付けると、分割が終わるまで応答を待たせる（ext.PaneOpenParams.Wait。#575）。
+			// "wait thendiff " なら、応答の後に、fake.headdiff base と同じく "HEAD:x" を作って、Wait の diff/start で
+			// カーソルのあるバッファと見比べさせる（mrreview-vi の木と版の並べ方の代役）。結果を "panediff split=<> err=<>" と出す。
+			kind, wait := strings.CutPrefix(a.Text, "wait ")
+			kind, thenDiff := strings.CutPrefix(kind, "thendiff ")
+			kind, center := strings.CutPrefix(kind, "center ")
 			kind, closing := strings.CutPrefix(kind, "closing ")
 			// "focus " を付けると、新しいペインへフォーカスを移して開く（ext.PaneOpenParams.Focus。#329）。
 			kind, focus := strings.CutPrefix(kind, "focus ")
 			// "left " を付けると、元のペインの左に開く（ext.PaneLeft。#569）。付けなければ下に開く。
 			kind, left := strings.CutPrefix(kind, "left ")
-			params := ext.PaneOpenParams{Component: fakePopup(kind).Component, Direction: ext.PaneDown, Size: 30, CloseOnSelect: center || closing, Focus: focus}
+			params := ext.PaneOpenParams{Component: fakePopup(kind).Component, Direction: ext.PaneDown, Size: 30, CloseOnSelect: center || closing, Focus: focus, Wait: wait}
 			if left {
 				params.Direction = ext.PaneLeft
 			}
 			if center {
 				params.Placement = ext.PaneCenter
 			}
+			cur := p.Buffer
 			go func() {
 				r, err := s.OpenPane(hostCtx, params)
 				_ = s.ShowMessage(ext.MessageInfo, fmt.Sprintf("pane %d err=%v", r.View, err))
+				if !thenDiff || err != nil {
+					return
+				}
+				created, err := s.CreateBuffer(hostCtx, ext.BufferCreateParams{Title: "HEAD:x", Text: "one\nTWO"})
+				var d ext.DiffStartResult
+				if err == nil {
+					d, err = s.StartDiff(hostCtx, ext.DiffStartParams{A: created.Buffer, B: cur, Wait: true})
+				}
+				_ = s.ShowMessage(ext.MessageInfo, fmt.Sprintf("panediff split=%v err=%v", d.Split, err))
 			}()
 			return ext.CommandExecuteResult{OK: true}, nil
 		})

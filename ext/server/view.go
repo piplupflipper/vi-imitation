@@ -24,6 +24,10 @@ func (s *Server) OpenPopup(ctx context.Context, p ext.PopupOpenParams) (ext.Popu
 // UpdateView と CloseView を送れ、利用者の操作は OnView で届く。
 // p が ext.PaneOpenParams.Validate を通らなければ、送らずにその誤りを返す。
 // Edit と同じく、ループの上から呼ぶと ErrEditInHandler を返す。
+//
+// p.Wait（API 0.36.0 から）を付けると、端末多重化ソフトの分割が終わるまで応答が来ない。herdr app の mod が分割を終えるのを
+// 待つ期限（40 秒）まで遅れうるので、それより短い期限の ctx を渡さない。
+// 古い本体（API 0.35.0 まで）は Wait を読まずに捨て、分割を頼む前に応答する（ext.PaneOpenParams.Wait の doc）。
 func (s *Server) OpenPane(ctx context.Context, p ext.PaneOpenParams) (ext.PaneOpenResult, error) {
 	if err := p.Validate(); err != nil {
 		return ext.PaneOpenResult{}, err

@@ -537,8 +537,11 @@ func (e *Editor) later(f func()) {
 // （tmux と herdr の中では端末多重化ソフトのポップアップに出す。openFloat）。
 // ペインは別の goroutine で開き（Config.OpenPane）、開けなければ、同じ ID のまま中央のポップアップへ移して、理由をメッセージの行に出す。
 // CloseOnSelect は、中央のポップアップに出したときに、項目を選んだら閉じることを表す（closeSelected）。
+// 分割したペインに出すときの応答は、ふつう分割を頼む前に返す。Wait（#575）なら、Config.OpenPane が戻ってから
+// （開けなければ中央のポップアップへ移してから）イベントループで返す。OpenPane は、herdr の左の入れ替えとフォーカスの移し直しと、
+// herdr app の mod の結果を待って戻るので、拡張機能がこの応答の後に送る分割（diff/start など）は、このペインの分割と混ざらない。
 //
-// req: FR-115, FR-123, FR-147, FR-354
+// req: FR-115, FR-123, FR-147, FR-354, FR-392
 func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 	p := ev.Params
 	if e.cur == nil {
@@ -569,7 +572,12 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 	e.bindViewports(f)
 	e.panes = append(e.panes, f)
 	e.startConsoleInsert(f)
-	_ = ev.Reply(ext.PaneOpenResult{View: ext.ViewID(f.id)})
+	// Wait（#575）なら、分割が戻って（失敗なら中央のポップアップへ移して）から、イベントループで応答する。
+	reply := func() { _ = ev.Reply(ext.PaneOpenResult{View: ext.ViewID(f.id)}) }
+	if !p.Wait {
+		reply()
+		reply = func() {}
+	}
 
 	open, dir, c := e.cfg.OpenPane, e.workDir(), e.view
 	opts := PaneOptions{Direction: p.Direction, Size: p.Size, Focus: p.Focus}
@@ -582,10 +590,14 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 		defer e.recoverPanic()
 		err := open(pane, f.id, dir, opts)
 		if err == nil {
+			if p.Wait {
+				e.later(reply)
+			}
 			return
 		}
 		e.log.Warn("pane/open のペインを開けない", "view", f.id, "err", err)
 		e.later(func() {
+			defer reply()
 			if !c.attached() || !slices.Contains(e.viewOf(c).panes, f) || f.remote != nil {
 				return
 			}

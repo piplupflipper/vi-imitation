@@ -593,6 +593,19 @@ type PaneOpenParams struct {
 	Size int `json:"size,omitempty"`
 	// Focus は、開いた新しいペインへフォーカスを移すかである。
 	Focus bool `json:"focus,omitempty"`
+	// Wait は、分割したペインに出すときに、応答を待たせる指定である（API 0.36.0 から。#575。DiffStartParams.Wait と同じ形）。
+	// true なら、本体は、端末多重化ソフトの層の分割（herdr の左の入れ替えとフォーカスの移し直し、herdr app では mod の結果）が
+	// 終わってから応答する。続けて別のペインを開く拡張機能（pane/open の後に diff/start を送るなど）は、この応答を待ってから送ると、
+	// 2 つの分割が端末多重化ソフトの上で混ざらず、送った順に並ぶ。ペインの部品の client が繋ぐのは待たない。
+	// 分割に失敗したときは、Wait でないときと同じく中央のポップアップへ移してから、その ID で応答する（誤りにしない）。
+	// false（既定）なら、今までどおり分割を頼む前に応答する。中央のポップアップに出すとき（PaneCenter、端末多重化ソフトの外）は、
+	// 指定に依らずその場で応答する。
+	//
+	// Wait の応答は、端末多重化ソフトの操作を待つ期限（tmux と herdr は 2 秒、herdr app の mod は 40 秒）まで遅れうる。
+	// 送るときは、それより短い期限の ctx を渡さない（ext/server の Server.OpenPane）。ループの外の goroutine から送る。
+	// API 0.35.0 までの本体は Wait を読まずに捨て、分割を頼む前に応答する。拡張機能は initialize の apiVersion を
+	// VersionLess で 0.36.0 と比べ、古い本体では、続く分割の前に少し待つなどに代える。
+	Wait bool `json:"wait,omitempty"`
 }
 
 // Validate は、Component、Placement、Direction、Size を検査する。
