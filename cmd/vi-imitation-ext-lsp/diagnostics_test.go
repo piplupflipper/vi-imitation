@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -47,6 +48,26 @@ func (h *host) pullRequests() []documentDiagnosticParams {
 		}
 	}
 	return ps
+}
+
+// pullRequestsFor は、ログの行 es のうち、パスが name で終わる文書の textDocument/diagnostic の数を返す。
+func pullRequestsFor(t *testing.T, es []logEntry, name string) int {
+	n := 0
+	for _, e := range es {
+		if e.Kind == lspDocumentDiagnostic && strings.HasSuffix(decode[documentDiagnosticParams](t, e.Value).TextDocument.URI, "/"+name) {
+			n++
+		}
+	}
+	return n
+}
+
+// depWant は、全文 text の中の USE の出現の、fakels（-pull-inter）がほかの文書の BROKEN で付ける診断である。
+func depWant(text string) []ext.Diagnostic {
+	ds := []ext.Diagnostic{}
+	for _, r := range wordRanges(text, "USE") {
+		ds = append(ds, ext.Diagnostic{Range: r, Severity: ext.SeverityError, Message: "dep", Source: "fakels-pull"})
+	}
+	return ds
 }
 
 // pullWant は、全文 text の中の PULL の出現の、fakels（-pull）の世代 gen の診断である。
@@ -254,5 +275,158 @@ func TestPullDiagnosticsCrashAndDetach(t *testing.T) {
 	h.noDiagnostics("detached", 3*pullInterval)
 	if m := len(h.pullRequests()); m != n {
 		t.Errorf("textDocument/diagnostic sent %d times after detaching, want none", m-n)
+	}
+}
+
+// bufferVersion は、バッファ id の版 v の diagnostic/set を選ぶ条件である。
+func bufferVersion(id ext.BufferID, v ext.Version) func(ext.DiagnosticSetParams) bool {
+	return func(p ext.DiagnosticSetParams) bool { return p.Buffer == id && p.Version == v }
+}
+
+// TestPullInterFile は、interFileDependencies が true の言語サーバーでは、ある文書を変えたか保存した後に、
+// 打鍵が止まってから interFileInterval が経った時点で、同じ client のほかの開いている文書を問い合わせ直すことを確かめる。
+// 別の client（別の言語サーバー）の文書は問い合わせ直さない。
+//
+// req: FR-398
+func TestPullInterFile(t *testing.T) {
+	h := startHost(t, hostOptions{args: []string{"-pull", "-no-push", "-pull-inter"}, maxRestarts: -1, secondFileType: "gox"})
+	h.open(1, "a.go", "USE")
+	h.diagnosticsUntil("a.go opened", bufferVersion(1, 1))
+	path := h.open(2, "b.go", "x")
+	h.diagnosticsUntil("b.go opened", bufferVersion(2, 1))
+	h.openAs(3, "c.gox", "gox", "USE")
+	h.diagnosticsUntil("c.gox opened", bufferVersion(3, 1))
+
+	start := time.Now()
+	h.change(2, edit(0, 0, 0, 0, "BROKEN "))
+	got := h.diagnosticsUntil("a.go after b.go changed", func(p ext.DiagnosticSetParams) bool {
+		return p.Buffer == 1 && len(p.Diagnostics) > 0
+	})
+	if elapsed := time.Since(start); elapsed < interFileInterval {
+		t.Errorf("a.go was pulled %v after the change, want at least %v", elapsed, interFileInterval)
+	}
+	if want := depWant("USE"); got.Version != 1 || !reflect.DeepEqual(got.Diagnostics, want) {
+		t.Errorf("a.go diagnostics = %+v, want %+v at version 1", got, want)
+	}
+	if n := pullRequestsFor(t, readLogFile(h.secondLogPath()), "c.gox"); n != 1 {
+		t.Errorf("c.gox (another client) pulled %d times, want 1", n)
+	}
+
+	// 保存でも、ほかの文書を問い合わせ直す。
+	before := pullRequestsFor(t, h.readLog(), "a.go")
+	if err := h.conn.Notify(ext.MethodBufferDidSave, ext.BufferDidSaveParams{Buffer: 2, Version: 2, Path: path}); err != nil {
+		t.Fatal(err)
+	}
+	h.waitLog("a.go pulled after b.go saved", func(logEntry) bool { return pullRequestsFor(t, h.readLog(), "a.go") > before })
+}
+
+// TestPullInterFileNotDeclared は、interFileDependencies が無い言語サーバーでは、ほかの文書を変えても問い合わせ直さないことを確かめる。
+//
+// req: FR-398
+func TestPullInterFileNotDeclared(t *testing.T) {
+	h := startHost(t, hostOptions{args: []string{"-pull", "-no-push"}, maxRestarts: -1})
+	h.open(1, "a.go", "USE")
+	h.diagnosticsUntil("a.go opened", bufferVersion(1, 1))
+	h.open(2, "b.go", "x")
+	h.diagnosticsUntil("b.go opened", bufferVersion(2, 1))
+	h.change(2, edit(0, 0, 0, 0, "BROKEN "))
+	h.diagnosticsUntil("b.go changed", bufferVersion(2, 2))
+	time.Sleep(interFileInterval + 300*time.Millisecond)
+	if n := pullRequestsFor(t, h.readLog(), "a.go"); n != 1 {
+		t.Errorf("a.go pulled %d times, want 1", n)
+	}
+}
+
+// TestPullInterFileConcurrency は、ほかの文書の問い合わせ直しで、同時に応答を待つ問い合わせが interFileConcurrency 個を超えず、
+// 開いているすべての文書に順に届くことを確かめる。
+//
+// req: FR-398
+func TestPullInterFileConcurrency(t *testing.T) {
+	h := startHost(t, hostOptions{args: []string{"-pull", "-no-push", "-pull-inter", "-pull-delay", "100ms"}, maxRestarts: -1})
+	const others = 11
+	for i := range others {
+		h.open(ext.BufferID(i+1), fmt.Sprintf("u%02d.go", i), "USE")
+	}
+	h.open(50, "src.go", "x")
+	opened := map[ext.BufferID]bool{}
+	h.diagnosticsUntil("all opened", func(p ext.DiagnosticSetParams) bool {
+		opened[p.Buffer] = true
+		return len(opened) == others+1
+	})
+	mark := len(h.readLog())
+	h.change(50, edit(0, 0, 0, 0, "BROKEN "))
+	broken := map[ext.BufferID]bool{}
+	h.diagnosticsUntil("all re-pulled", func(p ext.DiagnosticSetParams) bool {
+		if p.Buffer != 50 && len(p.Diagnostics) > 0 {
+			broken[p.Buffer] = true
+		}
+		return len(broken) == others
+	})
+	most := 0
+	for _, e := range h.readLog()[mark:] {
+		if e.Kind == "diagnostic inflight" {
+			most = max(most, decode[int](t, e.Value))
+		}
+	}
+	if most > interFileConcurrency || most == 0 {
+		t.Errorf("at most %d requests waited at once, want 1 to %d", most, interFileConcurrency)
+	}
+}
+
+// TestPullTimeout は、応答の期限が切れたら問い合わせ直すことと、続けて切れるのは maxPullTimeouts 回までにすることを確かめる。
+//
+// req: FR-398
+func TestPullTimeout(t *testing.T) {
+	t.Run("問い合わせ直して出る", func(t *testing.T) {
+		h := startHost(t, hostOptions{
+			args: []string{"-pull", "-no-push", "-pull-delay", "800ms", "-pull-delay-first"}, maxRestarts: -1, requestTimeout: 300 * time.Millisecond,
+		})
+		h.open(1, "a.go", "PULL")
+		if got := h.diagnosticsAt(1, 1); !reflect.DeepEqual(got.Diagnostics, pullWant("PULL", "0")) {
+			t.Errorf("diagnostics = %+v", got.Diagnostics)
+		}
+		if n := len(h.pullRequests()); n != 2 {
+			t.Errorf("textDocument/diagnostic sent %d times, want 2", n)
+		}
+	})
+	t.Run("上限で止める", func(t *testing.T) {
+		h := startHost(t, hostOptions{
+			args: []string{"-pull", "-no-push", "-pull-delay", "800ms"}, maxRestarts: -1, requestTimeout: 200 * time.Millisecond,
+		})
+		h.open(1, "a.go", "PULL")
+		want := 1 + maxPullTimeouts
+		h.waitLog("retries", func(logEntry) bool { return len(h.pullRequests()) >= want })
+		time.Sleep(time.Second)
+		if n := len(h.pullRequests()); n != want {
+			t.Errorf("textDocument/diagnostic sent %d times, want %d", n, want)
+		}
+	})
+}
+
+// TestPullResetDiscardsUnchanged は、全文の置き換えの前に送った問い合わせへの unchanged の応答を捨て、
+// 置き換えの後に問い合わせ直した新しい結果で一覧を送ることを確かめる。
+//
+// req: FR-398
+func TestPullResetDiscardsUnchanged(t *testing.T) {
+	h := startHost(t, hostOptions{args: []string{"-pull", "-no-push", "-pull-delay", "300ms"}, maxRestarts: -1})
+	path := h.open(1, "a.go", "PULL")
+	h.diagnosticsAt(1, 1)
+	// 保存で fakels が refresh を送り、前の resultId を付けた問い合わせを待たせる（全文が同じなので unchanged で答える）。
+	if err := h.conn.Notify(ext.MethodBufferDidSave, ext.BufferDidSaveParams{Buffer: 1, Version: 1, Path: path}); err != nil {
+		t.Fatal(err)
+	}
+	h.waitLog("second request", func(logEntry) bool { return len(h.pullRequests()) >= 2 })
+	// 待っている間に、同じ全文で送り直す（全文の置き換え）。
+	if err := h.conn.Notify(ext.MethodBufferOpen, ext.BufferOpenParams{Buffer: 1, Path: path, FileType: "go", Version: 2, Text: "PULL"}); err != nil {
+		t.Fatal(err)
+	}
+	got := h.diagnosticsAt(1, 2)
+	if want := pullWant("PULL", "0"); !reflect.DeepEqual(got.Diagnostics, want) {
+		t.Errorf("diagnostics after the replacement = %+v, want %+v", got.Diagnostics, want)
+	}
+	h.waitLog("unchanged to the stale request", func(e logEntry) bool { return e.Kind == "diagnostic unchanged" })
+	ps := h.pullRequests()
+	if last := ps[len(ps)-1]; last.PreviousResultID != "" {
+		t.Errorf("request after the replacement has previousResultId %q, want none", last.PreviousResultID)
 	}
 }

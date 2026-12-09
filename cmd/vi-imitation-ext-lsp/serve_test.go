@@ -122,6 +122,8 @@ type hostOptions struct {
 	mise string
 	// inlayInterval は、正なら client の inlayInterval（インレイヒントの問い合わせの間隔）を置き換える。
 	inlayInterval time.Duration
+	// requestTimeout は、正なら拡張機能の requestTimeout（応答を待つ時間の上限）を置き換える。
+	requestTimeout time.Duration
 }
 
 // simBuffer は、本体の役が持つバッファの状態である（editor/state、sim の buffer/edit）。
@@ -190,6 +192,9 @@ func startHost(t *testing.T, o hostOptions) *host {
 	h.x = x
 	x.log.SetOutput(io.Discard)
 	x.requestTimeout = testTimeout
+	if o.requestTimeout > 0 {
+		x.requestTimeout = o.requestTimeout
+	}
 	x.tune = func(c *client) {
 		c.restartDelay = 10 * time.Millisecond
 		if o.resetAfter > 0 {

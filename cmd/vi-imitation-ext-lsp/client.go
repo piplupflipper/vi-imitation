@@ -96,6 +96,8 @@ type client struct {
 	inlayInterval time.Duration
 	// pullInterval は、1 つの文書の textDocument/diagnostic を続けて送るときの間隔の下限である（diagnostics.go。FR-398）。
 	pullInterval time.Duration
+	// interInterval は、ほかの文書の pull 型の診断を問い合わせ直すまでの、最後の契機からの時間である（diagnostics.go。FR-398）。
+	interInterval time.Duration
 	// ctx は、client の寿命の ctx で、stop で取り消す。mise に入れさせている途中で拡張機能が終わるときに、mise を終わらせる。
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -113,6 +115,14 @@ type client struct {
 	stopped bool
 	// miseDone は、動いている mise where か mise install（runMise）が終わったときに閉じる。動いていなければ nil か閉じている。
 	miseDone chan struct{}
+	// 以下は、ほかの文書の pull 型の診断の問い合わせ直しの状態である（diagnostics.go の scheduleInterFile。FR-398）。
+	// interTimer と interGen は予約、interSources は予約の後に変えた文書、interQueue はまだ予約していない文書の列、
+	// interActive は予約して終わっていない文書の数である。
+	interTimer   *time.Timer
+	interGen     uint64
+	interSources map[ext.BufferID]bool
+	interQueue   []ext.BufferID
+	interActive  int
 }
 
 // newClient は、言語サーバー server（設定 cfg）の、根 root の client を作る。言語サーバーは、最初の文書を開いたときに起動する。
@@ -138,6 +148,7 @@ func newClient(x *extension, server, root string, cfg *serverConfig, maxRestarts
 		installTimeout: defaultInstallTimeout,
 		inlayInterval:  inlayInterval,
 		pullInterval:   pullInterval,
+		interInterval:  interFileInterval,
 		ctx:            ctx,
 		cancel:         cancel,
 		docs:           make(map[ext.BufferID]*document),
@@ -202,6 +213,7 @@ func (c *client) open(b *server.Buffer, reopen bool) {
 			})
 			c.scheduleInlay(p, d)
 			c.schedulePull(p, d)
+			c.scheduleInterFile(p, d)
 		}
 		return
 	}
@@ -324,7 +336,9 @@ func (c *client) change(e *server.BufferChangeEvent) {
 		ContentChanges: changes,
 	})
 	c.scheduleInlay(p, d)
+	d.pull.timeouts = 0
 	c.schedulePull(p, d)
+	c.scheduleInterFile(p, d)
 }
 
 // close は、バッファ id の写しを捨て、言語サーバーへ textDocument/didClose を送る。ループから呼ぶ。
@@ -384,14 +398,19 @@ func (c *client) syncs(id ext.BufferID, path, fileType string) bool {
 }
 
 // didSave は、言語サーバーが保存の通知を求めていれば、textDocument/didSave を送る。ループから呼ぶ。
+// 言語サーバーが interFileDependencies を持つ pull 型なら、保存の通知を求めていなくても、ほかの文書の問い合わせ直しを予約する。
 //
-// req: FR-30
+// req: FR-30, FR-398
 func (c *client) didSave(e *server.BufferDidSaveEvent) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	d, ok := c.docs[e.Params.Buffer]
 	p := c.readyProc()
-	if !ok || p == nil || !p.save {
+	if !ok || p == nil {
+		return
+	}
+	defer c.scheduleInterFile(p, d)
+	if !p.save {
 		return
 	}
 	params := didSaveParams{TextDocument: textDocumentIdentifier{URI: d.uri}}
@@ -570,6 +589,7 @@ func (c *client) watch(p *proc) {
 		c.mu.Unlock()
 		return
 	}
+	c.stopInterFile()
 	for _, d := range c.docs {
 		c.resetPull(d)
 		c.clearDocDiagnostics(d, d.current().version)

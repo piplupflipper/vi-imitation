@@ -2,8 +2,11 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +25,15 @@ import (
 // 間引き方はインレイヒント（inlay.go）と同じで、文書ごとに pullInterval の間隔を空け、応答を待っている問い合わせは 1 つまでにする。
 // Neovim は新しい問い合わせの前に前の問い合わせを取り消すが、打鍵が続く間に取り消し続けて一度も出ないことがないように、取り消さずに待つ。
 //
+// diagnosticProvider の interFileDependencies が true の言語サーバーでは、ある文書を変えたか保存した後に、同じ client が受け持つ
+// ほかの開いている文書も問い合わせ直す（interFile*）。1 つのファイルの編集でほかのファイルの診断が変わりうる（LSP 3.17）のに、
+// TypeScript 7.0.2 と ty 1.3.0 は、ほかの文書を変えても保存しても workspace/diagnostic/refresh を送らない（PR #598 のレビュー）ためである。
+// ほかの文書の分は、最後の契機から interFileInterval が経ってから（打鍵が止まってから）、バッファの番号の順に、
+// 同時に interFileConcurrency 個までずつ問い合わせる。開いている文書が多くても、問い合わせを一度に投げない。
+//
+// 応答の期限（requestTimeout）が切れたら、その文書を問い合わせ直す。続けて切れるのは maxPullTimeouts 回までにし、
+// それを超えたら、次の契機（編集など）まで問い合わせない。応答が届けば数え直す。
+//
 // 1 つの文書の診断は、push 型と pull 型の一覧を別に持ち、本体へは両方をつないだ一覧を diagnostic/set で送る。
 // Neovim 0.12.5 が、push 型と pull 型の診断を別の名前空間に持ち、両方を出す（diagnostic.lua の get_namespace）のに合わせた。
 // どちらかを捨てると、言語サーバーが種類の違う診断を 2 つの経路に分けて送るときに、片方が出なくなる。
@@ -30,6 +42,16 @@ import (
 
 // pullInterval は、1 つの文書の textDocument/diagnostic を続けて送るときの間隔の下限である（仮。inlayInterval と同じ値）。
 const pullInterval = 150 * time.Millisecond
+
+// interFileInterval は、文書を変えたか保存した後、同じ client のほかの開いている文書を問い合わせ直すまでの、最後の契機からの時間である（仮）。
+// 自分の文書の間隔（pullInterval）より長くし、打鍵が続く間はほかの文書を問い合わせない。
+const interFileInterval = 500 * time.Millisecond
+
+// interFileConcurrency は、ほかの文書の問い合わせ直しで、同時に応答を待つ文書の数の上限である（仮）。
+const interFileConcurrency = 4
+
+// maxPullTimeouts は、1 つの文書の問い合わせの応答の期限が続けて切れたときに、問い合わせ直す回数の上限である（仮）。
+const maxPullTimeouts = 3
 
 // codeServerCancelled は、言語サーバーが問い合わせの計算をやめたことを表す LSP の ErrorCodes である（LSP 3.17）。
 // textDocument/diagnostic では、data の retriggerRequest が false でなければ、問い合わせ直す。
@@ -151,10 +173,11 @@ func (c *client) clearDocDiagnostics(d *document, v ext.Version) {
 }
 
 // diagnosticOptions は、diagnosticProvider（DiagnosticOptions）のうち、使う項目である（LSP 3.17）。
-// interFileDependencies と workspaceDiagnostics は読まない。ほかのファイルの変更による診断の変化は、
-// 言語サーバーが workspace/diagnostic/refresh で知らせるのを待つ（Neovim 0.12.5 も同じく、どちらも読まない）。
+// workspaceDiagnostics は読まず、workspace/diagnostic は使わない。
 type diagnosticOptions struct {
 	Identifier string `json:"identifier"`
+	// InterFileDependencies は、1 つのファイルの編集でほかのファイルの診断が変わりうることを表す。
+	InterFileDependencies bool `json:"interFileDependencies"`
 }
 
 // documentDiagnosticParams は、textDocument/diagnostic の params である（LSP 3.17）。
@@ -195,20 +218,28 @@ type pullState struct {
 	// resultID は、最後に受け取った結果の resultId である。次の問い合わせの previousResultId に入れる。
 	// 言語サーバーは、診断が変わっていなければ unchanged で答えるので、持っている pull 型の一覧をそのまま使う。
 	resultID string
+	// timeouts は、応答の期限が続けて切れた回数である。応答が届くか、文書を変えたら 0 に戻す。
+	timeouts int
+	// inter は、ほかの文書の問い合わせ直し（interFile*）で予約した問い合わせが、まだ終わっていないことを表す。
+	// 終わったら（応答が届いた、送れなかった、取り消した）、client.interActive を減らし、次の文書を予約する。
+	inter bool
 }
 
 // supportsPull は、言語サーバー p が textDocument/diagnostic に対応するかどうかを返す。
 // 動的な登録（client/registerCapability）には対応しないので、initialize の応答の diagnosticProvider だけで決める。
 func supportsPull(p *proc) bool { return provides(p.caps.DiagnosticProvider) }
 
-// pullIdentifier は、言語サーバー p の diagnosticProvider の identifier を返す。無ければ空である。
-func pullIdentifier(p *proc) string {
+// pullOptions は、言語サーバー p の diagnosticProvider を読む。boolean の形や読めないときはゼロ値である。
+func pullOptions(p *proc) diagnosticOptions {
 	var o diagnosticOptions
 	if raw := bytes.TrimSpace(p.caps.DiagnosticProvider); len(raw) > 0 && raw[0] == '{' {
 		_ = json.Unmarshal(raw, &o)
 	}
-	return o.Identifier
+	return o
 }
+
+// pullIdentifier は、言語サーバー p の diagnosticProvider の identifier を返す。無ければ空である。
+func pullIdentifier(p *proc) string { return pullOptions(p).Identifier }
 
 // schedulePull は、mu を持った状態で、稼働中の言語サーバー p への文書 d の textDocument/diagnostic を予約する。
 // 言語サーバーが対応しなければ何もしない。応答を待っている間なら、応答の後に問い合わせ直す印だけを付ける。
@@ -259,6 +290,7 @@ func (c *client) firePull(d *document, gen uint64) {
 	st.last = time.Now()
 	if err != nil {
 		c.logf("%s: %s: %v", c.name(), lspDocumentDiagnostic, err)
+		c.releaseInter(d)
 		return
 	}
 	st.seq++
@@ -270,9 +302,12 @@ func (c *client) firePull(d *document, gen uint64) {
 // awaitPull は、文書 d の問い合わせ r の応答を待ち、full の結果を、問い合わせた版の診断として setDocDiagnostics に渡す。
 // unchanged の結果は、持っている pull 型の一覧（現在の版までずらしたもの）がそのまま正しいので、何も送らない。
 // 送った後に問い合わせを取り消したか（seq が進んだ）、文書を閉じたら、捨てる。
-// 待っている間に契機が来ていれば（dirty）、もう一度問い合わせる。
+// 待っている間に契機が来ていれば（dirty）、文書をまだ受け持っていれば、もう一度問い合わせる
+// （全文の置き換えで seq が進み、応答を捨てたときも、置き換えの後の契機で問い合わせ直す）。
 // ServerCancelled は、data の retriggerRequest が false でなければ問い合わせ直す（Neovim 0.12.5 の on_diagnostic と同じ）。
+// 応答の期限が切れたら、続けて maxPullTimeouts 回までは問い合わせ直す。
 // 取り消し（RequestCancelled）と ContentModified は、ログに書かずに捨てる。
+// ほかの文書の問い合わせ直しで予約したものなら、終わったことを知らせて次の文書を予約する（releaseInter）。
 //
 // req: FR-398
 func (c *client) awaitPull(d *document, r *request, seq uint64) {
@@ -289,9 +324,20 @@ func (c *client) awaitPull(d *document, r *request, seq uint64) {
 		return
 	}
 	st.future = nil
-	live := c.docs[d.buffer] == d && st.seq == seq
+	defer c.releaseInter(d)
+	held := c.docs[d.buffer] == d
+	live := held && st.seq == seq
+	if err == nil {
+		st.timeouts = 0
+	}
 	var rerr *rpc.Error
 	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		st.timeouts++
+		c.logf("%s: %s for %s: %v (%d/%d)", c.name(), lspDocumentDiagnostic, d.path, err, st.timeouts, maxPullTimeouts)
+		if st.timeouts <= maxPullTimeouts {
+			st.dirty = true
+		}
 	case err != nil && errors.As(err, &rerr) && rerr.Code == codeServerCancelled:
 		var data serverCancelledData
 		_ = json.Unmarshal(rerr.Data, &data)
@@ -314,7 +360,7 @@ func (c *client) awaitPull(d *document, r *request, seq uint64) {
 			st.resultID = ""
 		}
 	}
-	if live && st.dirty {
+	if held && st.dirty {
 		st.dirty = false
 		if p := c.readyProc(); p != nil {
 			c.schedulePull(p, d)
@@ -338,6 +384,102 @@ func (c *client) resetPull(d *document) {
 	st.dirty = false
 	st.seq++
 	st.resultID = ""
+	st.timeouts = 0
+	c.releaseInter(d)
+}
+
+// scheduleInterFile は、mu を持った状態で、文書 src を変えたか保存した後の、同じ client のほかの開いている文書の問い合わせ直しを予約する。
+// 言語サーバー p が pull 型に対応し、interFileDependencies が true のときだけ予約する。
+// 予約は、最後の契機から interFileInterval が経った時点に 1 回で、契機が来るたびに先へ延ばす（打鍵が止まるまで問い合わせない）。
+// その間に変えた文書は、その文書自身の問い合わせ（schedulePull）があるので、変えた文書が 1 つなら問い合わせ直しから外す。
+//
+// req: FR-398
+func (c *client) scheduleInterFile(p *proc, src *document) {
+	if !supportsPull(p) || !p.sync.OpenClose || !pullOptions(p).InterFileDependencies {
+		return
+	}
+	if c.interSources == nil {
+		c.interSources = map[ext.BufferID]bool{}
+	}
+	c.interSources[src.buffer] = true
+	if c.interTimer != nil {
+		c.interTimer.Stop()
+	}
+	c.interGen++
+	gen := c.interGen
+	c.interTimer = time.AfterFunc(c.interInterval, func() { c.fireInterFile(gen) })
+}
+
+// fireInterFile は、予約した時刻に、ほかの文書の問い合わせ直しの列を作り、最初の interFileConcurrency 個を予約する。タイマーの goroutine で動く。
+// 列はバッファの番号の順で、既に列にある文書は足さない。
+//
+// req: FR-398
+func (c *client) fireInterFile(gen uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.interGen != gen {
+		return
+	}
+	c.interTimer = nil
+	sources := c.interSources
+	c.interSources = nil
+	if c.readyProc() == nil {
+		return
+	}
+	queued := make(map[ext.BufferID]bool, len(c.interQueue))
+	for _, id := range c.interQueue {
+		queued[id] = true
+	}
+	for _, id := range slices.Sorted(maps.Keys(c.docs)) {
+		if queued[id] || (len(sources) == 1 && sources[id]) {
+			continue
+		}
+		c.interQueue = append(c.interQueue, id)
+	}
+	c.dispatchInter()
+}
+
+// dispatchInter は、mu を持った状態で、応答を待つ数が interFileConcurrency より少ない間、列の先頭の文書の問い合わせを予約する。
+// 閉じた文書は列から捨てる。
+func (c *client) dispatchInter() {
+	p := c.readyProc()
+	if p == nil {
+		c.interQueue = nil
+		return
+	}
+	for c.interActive < interFileConcurrency && len(c.interQueue) > 0 {
+		id := c.interQueue[0]
+		c.interQueue = c.interQueue[1:]
+		d, ok := c.docs[id]
+		if !ok || d.pull.inter {
+			continue
+		}
+		d.pull.inter = true
+		c.interActive++
+		c.schedulePull(p, d)
+	}
+}
+
+// releaseInter は、mu を持った状態で、文書 d の問い合わせがほかの文書の問い合わせ直しで予約したものなら、終わったことにして次の文書を予約する。
+func (c *client) releaseInter(d *document) {
+	if !d.pull.inter {
+		return
+	}
+	d.pull.inter = false
+	c.interActive--
+	c.dispatchInter()
+}
+
+// stopInterFile は、mu を持った状態で、ほかの文書の問い合わせ直しの予約と列を捨てる。言語サーバーが終わったときに呼ぶ。
+// 応答を待っている分は、各文書の resetPull が数を戻す。
+func (c *client) stopInterFile() {
+	if c.interTimer != nil {
+		c.interTimer.Stop()
+		c.interTimer = nil
+	}
+	c.interGen++
+	c.interSources = nil
+	c.interQueue = nil
 }
 
 // refreshPull は、言語サーバーの workspace/diagnostic/refresh を受けて、この client のすべての文書の診断を問い合わせ直す。

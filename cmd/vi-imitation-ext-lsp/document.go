@@ -72,6 +72,8 @@ func newDocument(b *server.Buffer, languageID string) *document {
 // reset は、履歴を捨て、b の全文と末尾の改行の扱いを現在の版にする。
 // 受け取った診断は、全文の置き換えでは位置をずらせないので捨てる（言語サーバーは新しい全文の診断を後で送るか、問い合わせに答える）。
 // pull 型の結果の識別子も、捨てた一覧についてのものなので捨てる。
+// 置き換えの前に送った pull 型の問い合わせの応答は、捨てた識別子（previousResultId）への unchanged でありうるので、
+// 問い合わせの番号を進めて捨てさせる（応答の後に、置き換えの後の契機で問い合わせ直す。diagnostics.go の awaitPull）。
 func (d *document) reset(b *server.Buffer) {
 	d.finalNewline = b.FinalNewline()
 	ls := make(lines, b.LineCount())
@@ -81,6 +83,8 @@ func (d *document) reset(b *server.Buffer) {
 	d.history = []snapshot{{version: b.Version(), lines: ls}}
 	d.diag = diagState{}
 	d.pull.resultID = ""
+	d.pull.seq++
+	d.pull.timeouts = 0
 }
 
 // current は、現在の版を返す。
