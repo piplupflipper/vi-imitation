@@ -1088,6 +1088,31 @@ async function caseTraceFlushNotWaited() {
   check("flush: 探索の行に長さとマシンごとの hc ls の長さがある", scan && typeof scan.result?.ms === "number" && typeof scan.result?.ls_ms?.m1 === "number", JSON.stringify(scan));
 }
 
+// 14b. hc の 1 回が HC_SLOW_MS（1 秒）以上かかったら、記録の行に slow の印、そのとき返っていなかったほかの hc の数（hc_running）と、
+//      machines() のそのマシンの項目（machine）を足す。速い行には足さない（#585）。端末 t1 の hc label に 1,100 ms かける。
+async function caseTraceSlowHc() {
+  reset({ traceOn: true, labelMs: { t1: 1100 } });
+  await start();
+  ask("t1", "s1", { op: "hello" });
+  const r = await waitReply("t1", "s1", 5000);
+  check("slow: 依頼の結果が返る", r !== null, "5 秒待っても結果が無い");
+  if (r === null) return;
+  await sleep(300);
+  const lines = H.traceLines.map((s) => JSON.parse(s)).filter((l) => l.kind === "hc");
+  const slow = lines.find((l) => l.name === "label" && l.ms >= 1000);
+  check(
+    "slow: 遅い hc の行に印とほかの hc の数とマシンの項目がある",
+    slow && slow.slow === true && typeof slow.hc_running === "number" && slow.machine?.name === "m1",
+    JSON.stringify(slow),
+  );
+  const fast = lines.filter((l) => l.ms < 1000);
+  check(
+    "slow: 速い hc の行には足さない",
+    fast.length > 0 && fast.every((l) => !("slow" in l) && !("hc_running" in l) && !("machine" in l)),
+    `${fast.length} 行`,
+  );
+}
+
 // 15. popup_show の窓を出してから窓の端末にラベルを付け終えるまでに、並んで動く探索が窓を閉じない（#469 で番を外した後の守り）。
 //     窓の端末のラベルに 700 ms かけ、最後に終えた探索を古くして、知らせの処理の間にも探索を走らせる。
 async function casePopupShowScanRace() {
@@ -3027,6 +3052,7 @@ const CASES = [
   caseClaimNotBehindScan,
   caseIdleWhileEvents,
   caseTraceFlushNotWaited,
+  caseTraceSlowHc,
   casePopupShowScanRace,
   caseLateWakeWhileScanClaims,
   caseForcedScanSkipsServing,

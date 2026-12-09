@@ -155,14 +155,19 @@ func (s *Server) openPopupRetry(m mux.Mux, po mux.PopupOptions, open ...func(con
 		started := time.Now()
 		ctx, cancel := context.WithTimeout(s.muxContext(), splitWait(m))
 		var tm mux.HerdrAppTiming
+		var load *loadSample
 		if herdrApp {
 			ctx = mux.WithHerdrAppTiming(ctx, &tm)
+			load = readLoad()
 		}
 		err := openFn(ctx, po)
 		cancel()
 		if herdrApp {
 			// 各段の長さ（#465）。ms は頼んでから戻るまで、ほかは mux.HerdrAppTiming の段である（#459 の前と後で比べる）。
-			s.trace("opened", append([]any{"target", po.Target, "err", err, "ms", time.Since(started).Milliseconds()}, timingKV(tm)...)...)
+			// 頼み始めたときと戻った後の本体の動くマシンの負荷も添える（#585）。
+			ms := time.Since(started).Milliseconds()
+			kv := append([]any{"target", po.Target, "err", err, "ms", ms}, timingKV(tm)...)
+			s.trace("opened", append(kv, loadKV(load, readLoad())...)...)
 		}
 		if !errors.Is(err, mux.ErrPopupBusy) || time.Now().After(deadline) {
 			if err != nil && s.herdrPopups != nil {
@@ -359,6 +364,7 @@ func paneDirection(d ext.PaneDirection) mux.Direction {
 
 // traceSplit は、herdr app の中なら、mod への分割の依頼の各段の長さを ctx に書かせ（mux.WithHerdrAppTiming）、
 // 戻り値の done で調べるための記録（split）に書く（#465）。herdr app の外なら ctx をそのまま返し、done は何もしない。
+// 記録には、traceSplit を呼んだときと done を呼んだときの本体の動くマシンの負荷（/proc/loadavg）も添える（#585。loadKV）。
 //
 // req: FR-335
 func (s *Server) traceSplit(ctx context.Context, m mux.Mux, from string) (context.Context, func(error)) {
@@ -366,9 +372,11 @@ func (s *Server) traceSplit(ctx context.Context, m mux.Mux, from string) (contex
 		return ctx, func(error) {}
 	}
 	tm := new(mux.HerdrAppTiming)
+	load := readLoad()
 	started := time.Now()
 	return mux.WithHerdrAppTiming(ctx, tm), func(err error) {
-		s.trace("split", append([]any{"target", from, "err", err, "ms", time.Since(started).Milliseconds()}, timingKV(*tm)...)...)
+		kv := append([]any{"target", from, "err", err, "ms", time.Since(started).Milliseconds()}, timingKV(*tm)...)
+		s.trace("split", append(kv, loadKV(load, readLoad())...)...)
 	}
 }
 
