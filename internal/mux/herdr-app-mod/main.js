@@ -72,6 +72,12 @@ const SPLIT = "vi-imitation.split";
 // 現れたら hc kill で閉じる。
 const FIND_MS = 5000;
 const ORPHAN_MS = 60000;
+// FOCUS_WAIT_MS と FOCUS_POLLS は、paneOf が pane.focus {terminal} の後に、focused() がその端末へ移るのを読み直して待つ長さと回数の上限である（#589）。
+// 2026-12-09 のオーナーの記録では、pane.focus の直後の focused() はまだ前の端末を返し、67 ms 後の記録では移っていた。上限は、それに
+// 余裕を持たせた仮の値である。FOCUS_PAUSE_S は、読み直す間に挟む sleep の秒である。
+const FOCUS_WAIT_MS = 300;
+const FOCUS_POLLS = 6;
+const FOCUS_PAUSE_S = "0.05";
 // FIT_WAIT_MS と FIT_POLLS は、割った後と pane.resize の後に、新しい端末の桁（行）が変わるのを hc get で待つ長さと回数の上限である（fitSplit。#570）。
 // 端末の桁と行が herdr app のペインの大きさに追いつくまでの長さは確かめていない（仮）。FIT_PAUSE_S は、読み直す間に挟む sleep の秒である。
 const FIT_WAIT_MS = 1500;
@@ -944,6 +950,11 @@ export default class ViImitation extends View {
 // まず panes() から端末の番地で引く。引けなければ、pane.focus {terminal} でその端末へフォーカスを移し、
 // focused() の端末がその番地と合うときだけ、そのペインを返す（AGENTS.md の pane.focus は、レイアウトの端末のブロックを先に選ぶことがある。
 // そのときは focused().pane が null で、割らない）。
+// focused() は pane.focus の後のフォーカスの移動を遅れて返すことがある（#589。2026-12-09 のオーナーの記録で、直後はまだ前の端末だった）。
+// 合わなければ、pane.focus を打ち直さずに（無い対象への pane.focus は herdr app がトーストに出す）、FOCUS_PAUSE_S 秒の sleep を挟んで
+// FOCUS_WAIT_MS か FOCUS_POLLS 回まで focused() を読み直す。mod は setTimeout を使えないので、間は exec の sleep で取る
+// （readCells と同じ。sleep が無いマシンでは間を挟まずに読み直し、回数で止まる）。合わないまま終われば null を返す。
+// 読み直したときは、回数と長さを記録の diag の行に残す。
 async function paneOf(on, address, cur) {
   const names = on ? [`${on}/${address}`, address] : [address];
   let list = [];
@@ -955,8 +966,25 @@ async function paneOf(on, address, cur) {
   const p = list.find((x) => x && x.id && names.includes(x.terminal));
   if (p) return p.id;
   await command("pane.focus", { terminal: names[0] }, cur);
-  const f = focused();
-  return f?.pane && names.includes(f.terminal) ? f.pane : null;
+  const t0 = Date.now();
+  const deadline = t0 + FOCUS_WAIT_MS;
+  let pane = null;
+  let reads = 0;
+  for (; reads < FOCUS_POLLS && (reads === 0 || Date.now() < deadline); reads++) {
+    if (reads > 0) {
+      const opts = { timeout: HC_TIMEOUT_MS };
+      if (on) opts.on = on;
+      await exec("sleep", [FOCUS_PAUSE_S], opts).catch(() => {});
+    }
+    const f = focused();
+    if (f?.pane && names.includes(f.terminal)) {
+      pane = f.pane;
+      reads++;
+      break;
+    }
+  }
+  if (reads > 1) record(cur, on, "diag", "paneOf", { terminal: names[0] }, { pane, reads, ms: Date.now() - t0 }, undefined);
+  return pane;
 }
 
 // fitSplit は、split の依頼 req に大きさ（req.size。元のペインに対する新しいペインの百分率）があれば、割った後のペインの境目を

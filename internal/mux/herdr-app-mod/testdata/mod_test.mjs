@@ -16,6 +16,7 @@
 //   - sh -c の WAKE_SCRIPT（hc events を含む）は、依頼の印（vi-imitation.pending=1）を持つか持っていた端末のラベルが変わるまで待ち、
 //     1 と変化の行（本物の hc events と同じ形）を返す。events が false なら 2 を返す（hc events が無い）
 //   - run（herdr app の命令）は、名前ごとに決めた長さ（runDelay）を待って {} を返す。runImpl に偽物があれば、その戻り値を返す
+//     focusLag を与えると、pane.focus は focusLag ms 後に focused() をそのペインへ移す（#589）。noPaneIds なら panes() の項目に id が無い
 //   - openOverlay と closeOverlay は、呼ばれた時刻と引数を hc の呼び出しと同じ列（calls）に、on を "overlay" として記録する
 //   - gone の端末への hc label は、端末が無いものとして 1 で終わる
 // 本体の側（依頼を書いて結果を読む）は、テストがラベルを直接書いて読む（hc の往復の長さをかけない）。
@@ -122,6 +123,13 @@ function reset(opts = {}) {
       { id: "p3", terminal: "m1/t3" },
     ],
     focused: { pane: "p1", terminal: "m1/t1", tab: "tab1" },
+    // noPaneIds は、真なら panes() の項目から id を外す（#589。2026-11-27 のオーナーの記録の本物の panes() と同じく、mod が pane.focus
+    // {terminal} と focused() でペインを引く）。
+    noPaneIds: opts.noPaneIds ?? false,
+    // focusLag は、null でなければ、pane.focus（{terminal} か {pane}）でフォーカスを移す長さである（#589）。pane.focus はすぐ返り、
+    // focused() は focusLag ms 後にそのペインと端末へ変わる（本物の herdr app で、pane.focus の直後の focused() がまだ前の端末を返した
+    // 遅れを真似る）。null なら、今までどおり pane.focus は focused() を変えない。
+    focusLag: opts.focusLag ?? null,
   };
   return H;
 }
@@ -370,10 +378,22 @@ async function execOne(gen, cmd, args, opts) {
 
 async function run(name, args) {
   H.calls.push({ t: now(), on: "run", args: [name, args] });
+  if (name === "pane.focus" && H.focusLag !== null) moveFocusLater(args);
   await sleep(H.runDelay[name] ?? 0);
   // runImpl に名前があれば、その戻り値を返す（#570。pane.split、pane.swap、pane.resize でペインの大きさを真似る。splitScene）。
   const f = H.runImpl[name];
   return f ? f(args) : {};
+}
+
+// moveFocusLater は、pane.focus の引数 args（{terminal} か {pane}）のペインへ、focusLag ms 後に focused() を移す（#589）。
+// そのペインが無ければ動かさない。
+function moveFocusLater(args) {
+  const gen = H;
+  const p = gen.panes.find((x) => (args?.terminal !== undefined ? x.terminal === args.terminal : x.id === args?.pane));
+  if (!p) return;
+  setTimeout(() => {
+    if (gen.alive) gen.focused = { pane: p.id, terminal: p.terminal, tab: gen.focused?.tab ?? "tab1" };
+  }, gen.focusLag);
 }
 
 async function setup() {
@@ -487,7 +507,7 @@ async function setup() {
       }
       return id;
     },
-    panes: () => H.panes,
+    panes: () => (H.noPaneIds ? H.panes.map(({ id: _id, ...rest }) => rest) : H.panes),
     layout: () => H.layout(),
     props: () => H.propsNow ?? {},
     run,
@@ -2915,6 +2935,53 @@ async function caseSplitKeep() {
   check("keep focus: focus なら keep に依らず新しいペインへ移す", focus3.length === 1 && focus3[0]?.pane === "p11", JSON.stringify(focus3));
 }
 
+// フォーカスの無い端末からの split（#589）。本物と同じく panes() に id が無く、mod は pane.focus {terminal} と focused() でペインを引く。
+// focused() は pane.focus の 70 ms 後に変わる（2026-12-09 のオーナーの記録で、直後はまだ前の端末で、67 ms 後の記録では移っていた）。
+// カーソルのある t2 にフォーカスがあるまま、t1 から keep を t2 にして左に割る（mrreview-vi の :MrReviewTree と同じ形）。
+// mod は、元の t1 のペインと keep の t2 のペインを、どちらも pane.focus を 1 回だけ打って focused() を読み直して引き、割って t2 のペインへ戻す。
+async function caseSplitFocusLag() {
+  reset({ sizes: SPLIT_SIZES, noPaneIds: true, focusLag: 70 });
+  splitScene({ cw: 8 });
+  await start();
+  H.focused = { pane: "p2", terminal: "m1/t2", tab: "tab1" };
+  const r = await splitAsk("t1", "s1", { direction: "left", size: 22, keep: "t2" });
+  check(
+    "focus-lag: フォーカスの無い端末からの split が成功する",
+    r.t1 !== null && r.body && !r.body.error && !r.body.focus_error && r.body.terminal === "t9",
+    JSON.stringify(r.body),
+  );
+  if (r.t1 === null) return;
+  const runs = H.calls.filter((c) => c.on === "run" && c.t >= r.t0 && c.args[0] !== "pane.resize").map((c) => c.args);
+  check(
+    "focus-lag: t1 へ 1 回移して割り、入れ替え、t2 へ 1 回移して引いた t2 のペインへ戻す",
+    runs.length === 5 &&
+      runs[0][0] === "pane.focus" && runs[0][1]?.terminal === "m1/t1" &&
+      runs[1][0] === "pane.split" && runs[1][1]?.pane === "p1" &&
+      runs[2][0] === "pane.swap" &&
+      runs[3][0] === "pane.focus" && runs[3][1]?.terminal === "m1/t2" &&
+      runs[4][0] === "pane.focus" && runs[4][1]?.pane === "p2",
+    JSON.stringify(runs),
+  );
+  await sleep(150);
+  check("focus-lag: フォーカスは t2 のペインに残る", H.focused.pane === "p2", JSON.stringify(H.focused));
+}
+
+// focused() がいつまでも元の端末へ移らなければ（#589）、mod は pane.focus を打ち直さずに、上限の間だけ読み直して割らずに誤りを返す。
+async function caseSplitFocusNever() {
+  reset({ sizes: SPLIT_SIZES, noPaneIds: true, focusLag: 1e9 });
+  splitScene({ cw: 8 });
+  await start();
+  H.focused = { pane: "p2", terminal: "m1/t2", tab: "tab1" };
+  const r = await splitAsk("t1", "s1", { direction: "right", keep: "t2" });
+  const runs = H.calls.filter((c) => c.on === "run" && c.t >= r.t0).map((c) => c.args);
+  check(
+    "focus-never: 割らずに誤りを返し、pane.focus は 1 回",
+    r.t1 !== null && /no pane shows terminal m1\/t1/.test(r.body?.error ?? "") && runs.length === 1 && runs[0][0] === "pane.focus",
+    `${JSON.stringify(r.body)} ${JSON.stringify(runs)}`,
+  );
+  check("focus-never: 待つのは上限まで", r.t1 !== null && r.t1 - r.t0 < 1500, `${r.t1 - r.t0} ms`);
+}
+
 // 下に size 70 で割る（#570。新しいペインを半分より大きくする）。60 行の 70% は 42 行、割った直後は 30 行。1 行は 18 px で、mod は
 // settings() の font_size 15 から 1.2 × 15 = 18 px と見込む。新しいペイン（下）の上の境目を上へ 12 × 18 = 216 px 動かす。
 async function caseSplitSizeDown() {
@@ -3032,6 +3099,8 @@ const CASES = [
   caseSplitSizeRight,
   caseSplitSizeLeft,
   caseSplitKeep,
+  caseSplitFocusLag,
+  caseSplitFocusNever,
   caseSplitSizeDown,
   caseSplitNoSize,
   caseSplitSizeResizeError,
