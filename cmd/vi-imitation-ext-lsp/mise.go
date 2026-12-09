@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/ext/project"
 )
 
 // 言語サーバーの実行ファイルが見つからないときの扱い（FR-143）。
@@ -54,30 +56,82 @@ const miseTailLines = 5
 // mise は SIGINT で npm などを終わらせてから終わる。拡張機能の stopTimeout より短くする。値は仮。
 const miseInterruptGrace = 1500 * time.Millisecond
 
-// command は、言語サーバーを起動する実行ファイルと引数である。
+// command は、言語サーバーを起動する実行ファイルと引数と環境である。
 type command struct {
 	path string
 	args []string
+	// env は、言語サーバーのプロセスの環境である。nil なら拡張機能の環境をそのまま渡す（exec.Cmd の Env）。
+	env []string
+}
+
+// commandSearch の値（serverConfig.CommandSearch。FR-396）。
+const (
+	searchPath   = "path"
+	searchNode   = "node"
+	searchPython = "python"
+)
+
+// searchKinds は、commandSearch の値から、ext/project の Find の探す場所の種類への対応である。
+var searchKinds = map[string]project.Kind{searchPath: project.KindPath, searchNode: project.KindNode, searchPython: project.KindPython}
+
+// newCommand は、実行ファイル path と引数 args で、環境を設定に合わせたコマンドを作る。
+// 根の中に仮想環境があり、設定の PythonVenvEnv があれば、VIRTUAL_ENV をそのディレクトリにした環境を渡す（FR-397）。
+//
+// req: FR-397
+func (c *client) newCommand(path string, args []string) command {
+	cmd := command{path: path, args: args}
+	if c.venvEnv != "" {
+		cmd.env = withEnv(os.Environ(), "VIRTUAL_ENV", c.venvEnv)
+	}
+	return cmd
+}
+
+// withEnv は、環境 env の key の値を value にしたものを返す。env は変えない。
+func withEnv(env []string, key, value string) []string {
+	out := slices.DeleteFunc(slices.Clone(env), func(kv string) bool { return strings.HasPrefix(kv, key+"=") })
+	return append(out, key+"="+value)
+}
+
+// lookCommand は、Command の実行ファイルを探す。設定の CommandSearch があれば、根 root から ext/project の Find で、
+// PATH より先にプロジェクトの中を探す（FR-396）。inProject は、プロジェクトの中（node_modules/.bin、仮想環境）で見つけたかである。
+// 無ければ exec.LookPath で PATH から探す。見つからなければ exec.ErrNotFound を包んだ誤りを返す（prepare が mise の扱いに進む）。
+//
+// req: FR-396
+func (c *client) lookCommand(root string) (path string, inProject bool, err error) {
+	kind, ok := searchKinds[c.cfg.CommandSearch]
+	if !ok || strings.ContainsRune(c.cfg.Command, '/') {
+		path, err = exec.LookPath(c.cfg.Command)
+		return path, false, err
+	}
+	found, err := project.Find(c.cfg.Command, root, kind)
+	if err != nil {
+		return "", false, err
+	}
+	if found.Source != project.FromPath {
+		c.logf("%s: using %s found in %s", c.name(), found.Path, found.Source)
+	}
+	return found.Path, found.Source != project.FromPath, nil
 }
 
 // prepare は、言語サーバーを起動するコマンドを決める。起動の goroutine から呼ぶ。
 //
 // Command が見つかれば、それをそのまま使う。見つからず、Mise があれば、FR-143 の扱い（このファイルの冒頭）にする。
+// プロジェクトの中で見つけた実行ファイル（FR-396）は mise の shim でないので、shim を確かめずに使う。
 // 起動できないときは誤りを返す。利用者へ理由を知らせ終えたときは errReported を返す。
 // 案内だけを出したとき（自動で入れない設定、mise が無い）は、retry を true にする。
 // 利用者が案内に従って入れた後、次にファイルを開いたときに探し直すためである。
 //
-// req: FR-143
+// req: FR-143, FR-396
 func (c *client) prepare(ctx context.Context, root string) (cmd command, retry bool, err error) {
 	var notes []string
-	path, err := exec.LookPath(c.cfg.Command)
+	path, inProject, err := c.lookCommand(root)
 	switch {
-	case err == nil && c.cfg.Mise == "":
-		return command{path: path, args: c.cfg.Args}, false, nil
+	case err == nil && (c.cfg.Mise == "" || inProject):
+		return c.newCommand(path, c.cfg.Args), false, nil
 	case err == nil:
 		shim, ok := miseShim(path)
 		if !ok || c.shimResolves(ctx, shim, root) {
-			return command{path: path, args: c.cfg.Args}, false, nil
+			return c.newCommand(path, c.cfg.Args), false, nil
 		}
 		notes = append(notes, fmt.Sprintf("PATH の %s は mise の shim で、版が決まっていない", path))
 	case c.cfg.Mise == "" || !errors.Is(err, exec.ErrNotFound) && !errors.Is(err, fs.ErrNotExist):
@@ -99,7 +153,7 @@ func (c *client) prepare(ctx context.Context, root string) (cmd command, retry b
 		}
 	}
 	args := append([]string{"exec", c.cfg.Mise, "--", c.cfg.Command}, c.cfg.Args...)
-	return command{path: mise, args: args}, false, nil
+	return c.newCommand(mise, args), false, nil
 }
 
 // guide は、言語サーバーの入れ方を message/show で案内する。notes は、入れ方の後ろに置く説明である。

@@ -339,8 +339,25 @@ func TestConfigExample(t *testing.T) {
 	if !py.inlayHints() {
 		t.Error("python: inlayHints = false, want true from the top-level value")
 	}
-	if !slices.Contains(cfg.ExtensionActivation["lsp"], ext.Activation{On: ext.ActivationFileType, Pattern: "python"}) {
-		t.Errorf("activation.lsp = %+v, want filetype python", cfg.ExtensionActivation["lsp"])
+	for _, ft := range []string{"python", "typescript", "typescriptreact", "javascript", "javascriptreact"} {
+		if !slices.Contains(cfg.ExtensionActivation["lsp"], ext.Activation{On: ext.ActivationFileType, Pattern: ft}) {
+			t.Errorf("activation.lsp = %+v, want filetype %s", cfg.ExtensionActivation["lsp"], ft)
+		}
+	}
+	// pyproject.toml の宣言で ty を選び、typescript が 7 以上なら TypeScript 7 の言語サーバーを選ぶ（#596）。
+	ty := c.servers["ty"]
+	if !slices.Equal(c.conditional["python"], []string{"ty"}) || ty == nil || ty.CommandSearch != searchPython || !ty.PythonVenvEnv ||
+		ty.When == nil || ty.When.TOML == nil || !ty.When.TOML.Tables["tool.ty"] {
+		t.Errorf("python: conditional %v, ty %+v", c.conditional["python"], ty)
+	}
+	tsgo := c.servers["tsgo"]
+	for _, ft := range []string{"typescript", "typescriptreact", "javascript", "javascriptreact"} {
+		if c.byFileType[ft] != "vtsls" || !slices.Equal(c.conditional[ft], []string{"tsgo"}) {
+			t.Errorf("%s: byFileType %q, conditional %v; want vtsls and tsgo", ft, c.byFileType[ft], c.conditional[ft])
+		}
+	}
+	if tsgo == nil || tsgo.CommandSearch != searchNode || tsgo.When == nil || tsgo.When.NPM == nil || tsgo.When.NPM.Package != "typescript" {
+		t.Errorf("tsgo = %+v", tsgo)
 	}
 }
 

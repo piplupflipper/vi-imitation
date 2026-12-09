@@ -3175,8 +3175,8 @@ TypeScript の言語サーバー（vtsls）で `.ts`、`.tsx`、`.js`、`.jsx` �
 ```
 
 `fileTypes` を書かずに `"typescript"` と `"typescriptreact"` を別の鍵で書くと、別の言語サーバーとして 2 つのプロセスの組を起動し、片方の編集がもう片方に保存まで届かない。
-同じファイルの種類を 2 つの言語サーバーに書くと、設定の誤りになる。
-ただし、既定の gopls（鍵は `go`）と同じ種類を受け持つ言語サーバーを書いたときは、既定の gopls を使わない。
+同じファイルの種類を、起動する条件（`when`。[言語サーバーをプロジェクトの宣言で選ぶ](#言語サーバーをプロジェクトの宣言で選ぶ)）の無い 2 つの言語サーバーに書くと、設定の誤りになる。
+ただし、既定の gopls（鍵は `go`）と同じ種類を受け持つ、条件の無い言語サーバーを書いたときは、既定の gopls を使わない。
 
 ##### Python の仮想環境
 
@@ -3215,9 +3215,9 @@ pyright は、仮想環境を `python.pythonPath` の設定でしか受け取ら
 
 | コマンド | 結果 |
 |---|---|
-| `:lsp.root` | カーソルのあるバッファの言語サーバーの名前、実行ファイル、根、根の決め方（`指定した` か `目印で探した`）、仮想環境の python（`pythonVenvSetting` を書いた言語サーバーだけ。根の中に無く `VIRTUAL_ENV` のものを使っているときは、そう添える）を最下行に出す |
+| `:lsp.root` | カーソルのあるバッファの言語サーバーの名前、実行ファイル、根、根の決め方（`指定した` か `目印で探した`）、仮想環境の python（`pythonVenvSetting` を書いた言語サーバーだけ。根の中に無く `VIRTUAL_ENV` のものを使っているときは、そう添える）、`VIRTUAL_ENV` で渡した仮想環境（`pythonVenvEnv` を書いた言語サーバーだけ）、言語サーバーを選んだ理由（同じファイルの種類に `when` を書いた言語サーバーがあるときだけ）を最下行に出す |
 | `:lsp.root <ディレクトリ>` | そのディレクトリを、カーソルのあるバッファの言語サーバーの根にする。相対パスはバッファのファイルのディレクトリから解く（`:lsp.root ..` はファイルの親のディレクトリ）。`~/` も使える。バッファのファイルがその下に無いディレクトリは誤りになる |
-| `:lsp.root --markers` | 指定した根をやめ、目印で探す根へ戻す |
+| `:lsp.root --markers` | 指定した根をやめ、目印で探す根へ戻す。`when` を書いた言語サーバーの条件も調べ直す（[言語サーバーをプロジェクトの宣言で選ぶ](#言語サーバーをプロジェクトの宣言で選ぶ)） |
 
 - 根を指定すると、同じ言語サーバーで開いているバッファのうち、そのディレクトリの下のものを、新しい根の言語サーバーへ移す。移したバッファの診断は、新しい言語サーバーが付け直す
 - 受け持つバッファが残らなくなった言語サーバーは止める
@@ -3230,6 +3230,103 @@ pyright は、仮想環境を `python.pythonPath` の設定でしか受け取ら
 ```text
 言語サーバー pyright（pyright-langserver）、根 <ws>/packages/member（目印で探した）、仮想環境 <ws>/.venv/bin/python（python.pythonPath に入れた）
 ```
+
+##### 言語サーバーをプロジェクトの宣言で選ぶ
+
+同じファイルの種類に言語サーバーを複数書き、`when` に起動する条件を書くと、ファイルを開いたときにプロジェクトの宣言で 1 つを選ぶ（nvim の設定で、プロジェクトごとに pyright と ty、vtsls と TypeScript 7 を切り替えるのに当たる）。
+選ばなかった言語サーバーは起動しない。
+
+- `when` を書いた言語サーバーを名前の順に調べ、条件に合った最初のものを使う。どれも合わなければ `when` の無い言語サーバーを使い、それも無ければ言語サーバーを使わない
+- `when` の無い言語サーバーは、1 つのファイルの種類に 1 つまで書ける
+- 条件は、その言語サーバーの根（`rootMarkers` か `:lsp.root` で指定した根）から調べる
+- 調べた結果は、言語サーバーと根の組ごとに覚える（見つからなかった結果も覚える）。`:e!` で開き直すか、ほかのファイルを開くだけでは選び直さない
+- 依存を入れた後（worktree を作ってから `pnpm install` した、など）や `pyproject.toml` を書き換えた後は、そのファイルで `:lsp.root --markers` を打つ。条件を調べ直し、選ぶ言語サーバーが変わったら、そのバッファと、同じ言語サーバーの同じ根で開いているバッファ（`.ts` で打てば `.tsx` も）を新しい言語サーバーへ移し、受け持つバッファの無くなった前の言語サーバーを止める。同じ根で 2 つの言語サーバー（vtsls と TypeScript 7 など）が動いているのに気づいたときも、`:lsp.root --markers` で 1 つにまとまる
+- `:lsp.root` に、選んだ理由（どのファイルのどの宣言か、どのパッケージのどの版か）が出る
+
+| 条件 | 書き方 | 合うとき |
+|---|---|---|
+| TOML の表 | `"toml": { "file": "pyproject.toml", "tables": { "tool.ty": true, "tool.pyright": false } }` | 根から親へ `file` をたどり、`tables` の表のどれかを持つ最初のファイルで、表ごとに、持つ（`true`）か持たない（`false`）かが一致するとき。どのファイルも持たなければ、どの表も持たないものとして判定する。`[tool.ty]`、`[tool.ty.rules]`、`[[tool.ty.overrides]]`、`[tool]` の下の `ty.x = …` のどれも `tool.ty` を持つと数える（インラインの表の中は数えない） |
+| npm の版 | `"npm": { "package": "typescript", "version": ">=7.0.0-0" }` | 根から Git の根まで親へ `node_modules/<package>/package.json` を探し、最初に見つかったものの `version` が範囲に入るとき。範囲は `>=`、`>`、`<=`、`<`、`=` の比較で書き（`>= 7` のように演算子と版の間に空白を置いてもよい）、空白で並べると「かつ」（`>=5 <7`）、`\|\|` で区切ると「または」になる。`^` と `~` は書けない。`>=7` は `7.0.0-beta` のような prerelease の版を含まないので、TypeScript 7 の beta や RC にも合わせるには `>=7.0.0-0` と書く |
+
+両方を書くと、両方に合うときに合う。
+
+プロジェクトの依存として入れた言語サーバー（`.venv/bin/ty`、pnpm のワークスペースのメンバーの `node_modules/.bin/tsc`）を使うには、`commandSearch` を書く。
+
+| `commandSearch` | 探す場所 |
+|---|---|
+| `node` | 根から Git の根までの `node_modules/.bin`、無ければ PATH |
+| `python` | 根から探した Python の仮想環境の `bin`、無ければ PATH |
+| `path` | PATH だけ |
+| 書かない | PATH だけ（今までどおり） |
+
+プロジェクトの中で見つかった実行ファイルは、`mise` の案内と自動で入れる扱いを通らずにそのまま起動する。
+
+`pythonVenvEnv` を `true` にすると、根から探した仮想環境（`pythonVenvSetting` と同じ探し方）のディレクトリを、環境変数 `VIRTUAL_ENV` で言語サーバーに渡す。
+`ty server` は、自分の実行ファイルの位置から仮想環境を探さないので、これで渡す。
+根の中に仮想環境が無ければ渡さない（本体を起動したシェルの `VIRTUAL_ENV` があれば、それが残る）。
+
+pyproject.toml の宣言で pyright と ty を切り替え（両方の宣言があれば pyright、`[tool.ty]` だけなら ty、宣言が無ければ pyright）、`typescript` が 7 以上のプロジェクトでは vtsls の代わりに TypeScript 7 の言語サーバーを使うには、次のように書く。
+
+```jsonc
+{
+  "extensions": {
+    "settings": {
+      "lsp": {
+        "servers": {
+          "pyright": {
+            "fileTypes": ["python"],
+            "command": "pyright-langserver",
+            "args": ["--stdio"],
+            "rootMarkers": ["pyproject.toml", "setup.py", ".git"],
+            "pythonVenvSetting": "python.pythonPath",
+          },
+          "ty": {
+            "fileTypes": ["python"],
+            "command": "ty",
+            "args": ["server"],
+            "commandSearch": "python",
+            "pythonVenvEnv": true,
+            "rootMarkers": ["pyproject.toml", "setup.py", ".git"],
+            "when": { "toml": { "file": "pyproject.toml", "tables": { "tool.ty": true, "tool.pyright": false } } },
+          },
+          "vtsls": {
+            "fileTypes": ["typescript", "typescriptreact", "javascript", "javascriptreact"],
+            "command": "vtsls",
+            "args": ["--stdio"],
+            "rootMarkers": ["tsconfig.json", "jsconfig.json", "package.json", ".git"],
+          },
+          "tsgo": {
+            "fileTypes": ["typescript", "typescriptreact", "javascript", "javascriptreact"],
+            "command": "tsc",
+            "args": ["--lsp", "--stdio"],
+            "commandSearch": "node",
+            "rootMarkers": ["tsconfig.json", "jsconfig.json", "package.json", ".git"],
+            // TypeScript 7 の beta や RC（7.0.0-beta など）にも合わせる
+            "when": { "npm": { "package": "typescript", "version": ">=7.0.0-0" } },
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+pnpm のワークスペースの根の `package.json` が `typescript` に依存しないと、根の直下のファイル（`vitest.config.ts` など）では `<根>/node_modules/typescript` が見つからず、メンバーで TypeScript 7 を使っていても vtsls を選ぶ（そのファイルを開くと vtsls がもう 1 つ起動する）。
+
+2026-12-09 に、uv 0.13.4 のワークスペース（根の `pyproject.toml` に `[tool.ty.rules]`、メンバーの `pyproject.toml` に宣言なし、依存に ty 1.3.0）のメンバーのファイルと、pnpm 12.26.0 のワークスペースのメンバー（`typescript` 7.0.2 と 5.9.3）のファイルで、上の設定を確かめた（そのときの `version` は `>=7`）。
+ty はワークスペースの根の `.venv/bin/ty` で起動し、メンバーの依存（`import six`）を解いて型の誤りの診断を出し、pyright は起動しなかった。
+TypeScript 7.0.2 のメンバーでは、メンバーの `node_modules/.bin/tsc` で起動してホバーが出て、vtsls は起動しなかった。5.9.3 のメンバーでは vtsls を選んだ。
+`:lsp.root` は次のように出た（`<ws>` と `<ts>` はワークスペースの根）。
+
+```text
+言語サーバー ty（ty）、根 <ws>/packages/member（目印で探した）、VIRTUAL_ENV に <ws>/.venv を渡した。条件に合った: <ws>/pyproject.toml に [tool.ty] がある
+言語サーバー tsgo（tsc）、根 <ts>/packages/new（目印で探した）。条件に合った: <ts>/packages/new/node_modules/typescript/package.json の版 7.0.2 が >=7 に入る
+言語サーバー vtsls（vtsls）、根 <ts>/packages/old（目印で探した）。条件付きの候補に合わなかった: tsgo は <ts>/packages/old/node_modules/typescript/package.json の版 5.9.3 が >=7 に入らない
+```
+
+TypeScript 7 の言語サーバーは、ファイルの診断を pull 型（`textDocument/diagnostic`）でしか返さないので、それに対応するまでは診断が出ない。
+pnpm の `node_modules/.bin/tsc` は、PATH の `node` を呼ぶシェルのスクリプトなので、PATH に動く `node` が要る。
+2026-12-09 の確かめでは、mise の設定の場所（`XDG_CONFIG_HOME`）を変えた環境で本体を起動すると、mise の shim の `node` が「node is not a valid shim」で終わり、`tsc` も終了した。
 
 ### 整形ツール
 

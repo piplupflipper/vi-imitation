@@ -72,6 +72,18 @@ type serverConfig struct {
 	// 仮想環境は、根から ext/project の PythonVenv で探す（親へたどるので、uv のワークスペースのメンバーから根の .venv に届く）。
 	// 見つかれば、Settings に同じ場所の値があっても置き換える。見つからなければ入れない。省くと探さない（FR-321）。
 	PythonVenvSetting string `json:"pythonVenvSetting,omitempty"`
+	// PythonVenvEnv は、根から ext/project の PythonVenv で探した仮想環境のディレクトリを、言語サーバーのプロセスに
+	// 環境変数 VIRTUAL_ENV で渡すかどうかである（FR-397。ty の ty server は、自分の位置から仮想環境を探さないので、これで渡す）。
+	// 見つからないか、見つかったのが拡張機能の環境の VIRTUAL_ENV そのものなら、環境を変えない。
+	PythonVenvEnv bool `json:"pythonVenvEnv,omitempty"`
+	// CommandSearch は、Command を PATH より先にプロジェクトの中から探すときの、探す場所の種類である（FR-396）。
+	// "node" なら根から Git の根までの node_modules/.bin、"python" なら根の Python の仮想環境の bin、"path" なら PATH だけを、
+	// ext/project の Find で探す（起点は根）。省くと PATH だけを exec.LookPath で探す（今までどおり）。
+	// プロジェクトの中で見つかれば、mise の扱い（FR-143）を通らずにそれを起動する。Command が "/" を含めば探さない。
+	CommandSearch string `json:"commandSearch,omitempty"`
+	// When は、この言語サーバーを起動する条件である（FR-395。select.go）。
+	// 省いた言語サーバーは、同じファイルの種類の条件付きの候補がどれも合わないときに使う。
+	When *serverCondition `json:"when,omitempty"`
 	// InitializationOptions は、initialize の initializationOptions にそのまま渡す値である。
 	InitializationOptions json.RawMessage `json:"initializationOptions,omitempty"`
 	// Settings は、言語サーバーの workspace/configuration に答える値である。キーは section の名前である。
@@ -131,7 +143,8 @@ type settings struct {
 	// 利用者の設定は、既定（defaultServers）に、名前ごとに上書きする。値を null にすると、その名前の既定の言語サーバーを使わない。
 	// 利用者の言語サーバーが、既定の言語サーバーと同じファイルの種類を受け持つときは、その種類を既定の言語サーバーから外す
 	// （fileTypes に "go" を書いた "gopls" を足すと、既定の "go" を使わない）。
-	// 利用者の言語サーバーどうしが同じファイルの種類を受け持つのは、設定の誤りにする。
+	// 利用者の言語サーバーどうしが同じファイルの種類を受け持てるのは、条件（when）の無いものが 1 つまでのときだけで、
+	// 2 つ以上なら設定の誤りにする（FR-395。選び方は select.go）。
 	Servers map[string]*serverConfig `json:"servers,omitempty"`
 	// MaxRestarts は、言語サーバーが異常終了したときに再起動する回数の上限である。省くと defaultMaxRestarts。
 	// 0 なら再起動しない。負の値は 0 と同じに扱う。
@@ -165,8 +178,10 @@ func defaultServers() map[string]*serverConfig {
 type config struct {
 	// servers は、言語サーバーの名前から設定への対応である。
 	servers map[string]*serverConfig
-	// byFileType は、ファイルの種類の名前から、それを受け持つ言語サーバーの名前への対応である。
-	byFileType  map[string]string
+	// byFileType は、ファイルの種類の名前から、それを受け持つ条件の無い言語サーバーの名前への対応である。
+	byFileType map[string]string
+	// conditional は、ファイルの種類の名前から、それを受け持つ条件付きの言語サーバーの名前を、名前の順に並べたものへの対応である（FR-395）。
+	conditional map[string][]string
 	maxRestarts int
 	// idleStop は、受け持つ文書が無くなった言語サーバーを止めるまでの時間である。0 なら止めない（FR-323）。
 	idleStop time.Duration
@@ -208,6 +223,16 @@ func parseSettings(raw json.RawMessage) (*config, error) {
 				errs = append(errs, fmt.Errorf("servers.%s.pythonVenvSetting は section と項目を . でつないだ形（例: python.pythonPath）でない: %q", name, sc.PythonVenvSetting))
 			}
 		}
+		switch sc.CommandSearch {
+		case "", searchPath, searchNode, searchPython:
+		default:
+			errs = append(errs, fmt.Errorf("servers.%s.commandSearch は node、python、path のどれかでない: %q", name, sc.CommandSearch))
+		}
+		if sc.When != nil {
+			if err := sc.When.validate(name); err != nil {
+				errs = append(errs, err)
+			}
+		}
 		if sc.AutoInstall == nil {
 			sc.AutoInstall = &s.AutoInstall
 		}
@@ -215,11 +240,11 @@ func parseSettings(raw json.RawMessage) (*config, error) {
 			sc.InlayHints = &s.InlayHints
 		}
 	}
-	byFT, err := assignFileTypes(c.servers, s.Servers)
+	byFT, conditional, err := assignFileTypes(c.servers, s.Servers)
 	if err != nil {
 		errs = append(errs, err)
 	}
-	c.byFileType = byFT
+	c.byFileType, c.conditional = byFT, conditional
 	if s.MaxRestarts != nil {
 		c.maxRestarts = max(*s.MaxRestarts, 0)
 	}
@@ -229,16 +254,19 @@ func parseSettings(raw json.RawMessage) (*config, error) {
 	return c, errors.Join(errs...)
 }
 
-// assignFileTypes は、ファイルの種類ごとに受け持つ言語サーバーを決め、ファイルの種類から言語サーバーの名前への対応を返す。
-// user は利用者が書いた servers である。
+// assignFileTypes は、ファイルの種類ごとに受け持つ言語サーバーを決め、ファイルの種類から条件の無い言語サーバーの名前への対応と、
+// 条件付きの言語サーバーの名前の並び（名前の順）への対応を返す。user は利用者が書いた servers である。
 //
-// 利用者の言語サーバーが受け持つ種類は、既定の言語サーバー（利用者が同じ名前で書いていないもの）から外す。
+// 利用者の条件の無い言語サーバーが受け持つ種類は、既定の言語サーバー（利用者が同じ名前で書いていないもの）から外す。
+// 利用者の条件付きの言語サーバーだけが受け持つ種類は、既定の言語サーバーから外さず、どの条件にも合わないときに既定のものを使う。
 // 受け持つ種類が無くなった既定の言語サーバーは servers から消す。
-// 利用者の言語サーバーどうしが同じ種類を受け持てば誤りを返す。名前の順に調べるので、誤りの文言は決まった形になる。
+// 利用者の条件の無い言語サーバーどうしが同じ種類を受け持てば、どれを使うか決まらないので誤りを返す（FR-395）。
+// 名前の順に調べるので、誤りの文言は決まった形になる。
 //
-// req: FR-320
-func assignFileTypes(servers, user map[string]*serverConfig) (map[string]string, error) {
+// req: FR-320, FR-395
+func assignFileTypes(servers, user map[string]*serverConfig) (map[string]string, map[string][]string, error) {
 	byFT := make(map[string]string)
+	conditional := make(map[string][]string)
 	var errs []error
 	isUser := func(name string) bool { _, ok := user[name]; return ok }
 	for _, name := range slices.Sorted(maps.Keys(servers)) {
@@ -246,8 +274,14 @@ func assignFileTypes(servers, user map[string]*serverConfig) (map[string]string,
 			continue
 		}
 		for _, ft := range servers[name].FileTypes {
+			if servers[name].When != nil {
+				if !slices.Contains(conditional[ft], name) {
+					conditional[ft] = append(conditional[ft], name)
+				}
+				continue
+			}
 			if other, ok := byFT[ft]; ok && other != name {
-				errs = append(errs, fmt.Errorf("servers.%s と servers.%s が同じファイルの種類 %s を受け持つ", other, name, ft))
+				errs = append(errs, fmt.Errorf("servers.%s と servers.%s が同じファイルの種類 %s を、どちらも条件（when）無しで受け持つ", other, name, ft))
 				continue
 			}
 			byFT[ft] = name
@@ -267,7 +301,7 @@ func assignFileTypes(servers, user map[string]*serverConfig) (map[string]string,
 			byFT[ft] = name
 		}
 	}
-	return byFT, errors.Join(errs...)
+	return byFT, conditional, errors.Join(errs...)
 }
 
 // effectiveSettings は、言語サーバーの Settings に、仮想環境の python（venvPython。空なら入れない）を

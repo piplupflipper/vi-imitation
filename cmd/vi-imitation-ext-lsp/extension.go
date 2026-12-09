@@ -62,6 +62,11 @@ type extension struct {
 	closing bool
 	// pins は、言語サーバーの名前から、lsp.root で指定した根の一覧への対応である。ループだけが触る（FR-322）。
 	pins map[string][]string
+	// verdicts は、条件付きの言語サーバーと根の組から、その条件を調べた結果への対応である。ループだけが触る。
+	// lsp.root --markers を打つと空にする（FR-395。select.go）。
+	verdicts map[clientKey]verdict
+	// reasons は、言語サーバーと根の組から、その言語サーバーを選んだ理由への対応である。ループだけが触る（lsp.root の表示。FR-395）。
+	reasons map[clientKey]string
 	// guided は、言語サーバーの入れ方を案内した実行ファイルと道具の ID の組である（client.guide。FR-143）。
 	guided map[string]bool
 	// tune は、テストが client の待ち時間などを変えるための関数である。nil なら何もしない。
@@ -193,18 +198,6 @@ func (x *extension) initialize(_ context.Context, e *server.InitializeEvent) err
 	return nil
 }
 
-// serverFor は、ファイルの種類 fileType を受け持つ言語サーバーの名前と設定を返す。無ければ nil を返す。
-func (x *extension) serverFor(fileType string) (string, *serverConfig) {
-	if x.cfg == nil {
-		return "", nil
-	}
-	name, ok := x.cfg.byFileType[fileType]
-	if !ok {
-		return "", nil
-	}
-	return name, x.cfg.servers[name]
-}
-
 // rootFor は、言語サーバー name（設定 sc）の、パス path のファイルのワークスペースの根を返す。ループから呼ぶ。
 // lsp.root で指定した根のうち path を含むものがあれば、いちばん深いものを返す（FR-322）。
 // 無ければ、path のディレクトリから親へ設定の rootMarkers をたどって決める（findRoot）。
@@ -230,16 +223,20 @@ func within(path, dir string) bool {
 }
 
 // clientFor は、ファイルの種類 fileType、パス path のファイルを受け持つ client を返す。ループから呼ぶ。
+// 言語サーバーは、ファイルの種類の候補から choose で選ぶ（FR-395）。
 // 言語サーバーの名前と根の組の client が無ければ作る（言語サーバーは、最初の文書を開いたときに起動する）。
 // ファイルの種類を受け持つ言語サーバーが無いか、パスが空なら nil を返す。
 //
-// req: FR-320
+// req: FR-320, FR-395
 func (x *extension) clientFor(fileType, path string) *client {
-	name, sc := x.serverFor(fileType)
-	if sc == nil || path == "" {
+	if x.cfg == nil || path == "" {
 		return nil
 	}
-	return x.clientAt(name, x.rootFor(name, sc, path))
+	name, root, ok := x.choose(fileType, path)
+	if !ok {
+		return nil
+	}
+	return x.clientAt(name, root)
 }
 
 // clientAt は、言語サーバー name の根 root の client を返す。無ければ作る。

@@ -18,7 +18,8 @@
 //     -inlay-delay の分だけ応答を遅らせ、取り消されたら "inlayHint cancelled" の行を書く
 //
 // 受け取ったメッセージと、各時点の文書の全文は、-log のファイルへ JSON の行で書き足す。
-// 起動したときに、自分と親（拡張機能）のプロセス ID を "start" の行で書く。どの行にも、書いたプロセスの ID を pid に付ける
+// 起動したときに、自分と親（拡張機能）のプロセス ID を "start" の行で、環境変数 VIRTUAL_ENV と起動されたパス（os.Args[0]）を "env" の行で書く。
+// どの行にも、書いたプロセスの ID を pid に付ける
 // （根ごとに起動した複数のプロセスが同じログに書くため）。
 // initialized を受け取ると、-config-sections の section を workspace/configuration で問い合わせ、答えを "configuration result" の行に書く。
 // -linger なら、接続が閉じても終わらない（拡張機能が強制終了されたときに残らないことを確かめるのに使う）。
@@ -225,6 +226,7 @@ func main() {
 		logFile = f
 	}
 	logEntry("start", map[string]int{"pid": os.Getpid(), "ppid": os.Getppid()})
+	logEntry("env", map[string]string{"virtualEnv": os.Getenv("VIRTUAL_ENV"), "exe": os.Args[0]})
 	conn = rpc.NewConn(os.Stdin, os.Stdout, rpc.HandlerFuncs{
 		Request:      request,
 		Notification: notification,

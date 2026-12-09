@@ -29,14 +29,16 @@ const rootArgMarkers = "--markers"
 //   - 引数なし: カーソルのあるバッファの言語サーバーの名前、根、根の決め方（指定か目印か）、仮想環境の python を message/show で出す
 //   - ディレクトリ: その言語サーバーの根に指定する。相対パスはバッファのファイルのディレクトリから、"~/" はホームディレクトリから解く。
 //     バッファのファイルは、そのディレクトリの下になければならない
-//   - --markers: そのバッファのファイルを含む、指定した根をやめ、目印で探す根へ戻す
+//   - --markers: そのバッファのファイルを含む、指定した根をやめ、目印で探す根へ戻す。
+//     あわせて、言語サーバーを選ぶ条件（FR-395）を調べ直し、選ぶ言語サーバーが変わったら、呼んだバッファと、
+//     同じ client のバッファ（ファイルの種類によらない）のうち選び直すと別の言語サーバーになるものを、選び直した言語サーバーへ移す（reselect）
 //
 // 根を変えたら、同じ言語サーバーで開いているすべてのバッファの根を決め直し、根の変わったバッファを、新しい根の client へ移す（reassign）。
 // 受け持つバッファが残らなくなった client の言語サーバーは止める。
 // 呼んだバッファの client が前からあったもの（今と同じ根を指定したときを含む）なら、作り直して仮想環境を探し直す（reassignAndRenew）。
 // 指定した根は、拡張機能が動いている間、後から開くファイルにも当てる（そのディレクトリの下のファイルは、目印に依らずその根になる）。
 //
-// req: FR-322
+// req: FR-322, FR-395
 func (x *extension) rootCommand(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
 	c := x.byBuffer[p.Buffer]
 	if c == nil {
@@ -51,15 +53,26 @@ func (x *extension) rootCommand(_ context.Context, _ *server.Buffer, p *ext.Comm
 		_ = json.Unmarshal(p.Args, &args)
 	}
 	arg := strings.TrimSpace(args.Text)
-	switch arg {
-	case "":
+	if arg == "" {
 		x.showMessage(ext.MessageInfo, x.describeRoot(c))
 		return ext.CommandExecuteResult{OK: true}, nil
-	case rootArgMarkers:
+	}
+	if arg == rootArgMarkers {
+		// 依存を入れた後や宣言のファイルを書き換えた後に打つので、条件の結果を忘れ、呼んだバッファと、
+		// 同じ client（言語サーバーと根の組）のバッファの言語サーバーを選び直す（reselect。FR-395）。
+		// 根を指定したとき（下）は、結果を忘れず、選び直さない。同じ根に 2 つの言語サーバーが並ばないようにするためである。
+		clear(x.verdicts)
 		pins := x.pins[c.server]
 		x.pins[c.server] = slices.DeleteFunc(slices.Clone(pins), func(r string) bool { return within(path, r) })
 		if len(x.pins[c.server]) == 0 {
 			delete(x.pins, c.server)
+		}
+		if switched := x.reselect(c, p.Buffer); switched > 0 {
+			moved := x.reassign(c.server)
+			nc := x.byBuffer[p.Buffer]
+			x.showMessage(ext.MessageInfo, fmt.Sprintf("言語サーバーを %s から %s に選び直し、根を目印で探した %s にした%s",
+				c.server, nc.server, nc.root, movedText(switched+moved, false)))
+			return ext.CommandExecuteResult{OK: true}, nil
 		}
 		moved, renewed := x.reassignAndRenew(c.server, p.Buffer)
 		nc := x.byBuffer[p.Buffer]
@@ -163,7 +176,9 @@ func resolveRootArg(arg, base string) (string, error) {
 	return dir, nil
 }
 
-// describeRoot は、client の言語サーバーの名前、根、根の決め方、仮想環境を 1 行にする（lsp.root の引数なし）。
+// describeRoot は、client の言語サーバーの名前、根、根の決め方、仮想環境、言語サーバーを選んだ理由を 1 行にする（lsp.root の引数なし）。
+//
+// req: FR-322, FR-395, FR-397
 func (x *extension) describeRoot(c *client) string {
 	how := "目印で探した"
 	if slices.Contains(x.pins[c.server], c.root) {
@@ -179,6 +194,16 @@ func (x *extension) describeRoot(c *client) string {
 		text += fmt.Sprintf("、仮想環境 %s（%s に入れた）", c.venv.Python, c.cfg.PythonVenvSetting)
 	default:
 		text += "、仮想環境は見つからない"
+	}
+	switch {
+	case !c.cfg.PythonVenvEnv:
+	case c.venvEnv != "":
+		text += fmt.Sprintf("、VIRTUAL_ENV に %s を渡した", c.venvEnv)
+	case c.cfg.PythonVenvSetting == "":
+		text += "、根の中に仮想環境が無いので VIRTUAL_ENV を変えていない"
+	}
+	if reason := x.reasons[clientKey{server: c.server, root: c.root}]; reason != "" {
+		text += "。" + reason
 	}
 	return text
 }
