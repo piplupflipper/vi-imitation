@@ -2456,6 +2456,12 @@ mod は 30 秒以内に目印に気づき、それから後、herdr app の命�
 記録は 1 MB を超えると古いほうを捨てる。
 同じ目印があるときは、vi-imitation の server も、繋いだ client のペイン、mod への問いの答え、ポップアップを開くかの判断と結果を、同じディレクトリの `herdr-app-server.log` に追記する（1 MB を超えると `herdr-app-server.log.1` に移す）。
 mod に頼んだ操作の各段の長さ（ミリ秒）は、server の記録の `opened`（ポップアップ）と `split`（ペインの分割）の行の `written_ms`（依頼を書き終えるまで）、`claimed_ms`（mod が引き受けるまで）、`replied_ms`（結果を読むまで）に入る。
+同じ行の `load_start` と `load_end` は、vi-imitation の動くマシンの負荷で、`load_start` が mod に頼み始めたとき、`load_end` が結果を読んだ後（または待ちを打ち切った後）に `/proc/loadavg` を読んだ値である（#585）。
+`avg1`、`avg5`、`avg15` が 1、5、15 分の load average、`running` が読んだときに走っていた（実行を待つものを含む）プロセスとスレッドの数、`total` がその総数である。
+`/proc/loadavg` を読めないマシン（Linux でないなど）では、その項目を省く。
+操作が遅かったときに、`load_end` の `avg1` と `running` が `load_start` より大きく上がっているか、`avg1` がそのマシンの CPU の数を超えていれば、vi-imitation の動くマシンの負荷が遅れに関わったと見る手がかりになる。
+どちらも低いままなら、遅れは herdr app か、herdr app からこのマシンへつなぐ経路の側にあると見る手がかりになる。
+load average は数十秒をかけて動く平均なので、数秒の遅れには `running` のほうが早く表れる。
 mod の記録では、`kind` が `wake` の行が依頼の印の変化を待った結果（`name` が `1` なら変化に気づいた）、`kind` が `req` の行の `result.ms` が依頼を引き受けてから結果を書き終えるまでの長さである。
 `kind` が `wake` で `name` が `served` の行は、変化の知らせで依頼を処理したことを表し、`result.waited_ms` が知らせを受けてから処理を始めるまで、`result.ms` が処理の長さである。
 `kind` が `scan` の行は定期の探索 1 回で、`result.ms` がその長さ、`result.ls_ms` がマシンごとの依頼を探す `hc ls` の長さ（このコンピューターは `""`）である。
@@ -2466,6 +2472,9 @@ mod の記録では、`kind` が `wake` の行が依頼の印の変化を待っ�
 タブの番号は 40 文字で切る。
 server の記録には、隠したことと出し直したことは入らない（server は窓が隠れたことを知らない）。`:terminal.popup` の窓を、出し直せずに終わらせたときは、窓のコマンドが終わったときと同じ `popup_done` の行が入る。
 `hc` と `run` の行の `time` は呼び出しが終わった時刻で、`start` が始めた時刻、`ms` が長さである。
+`hc` の 1 回が 1 秒（1,000 ms）以上かかった行には、`"slow":true` が入る（#585）。遅い呼び出しは `"slow":true` で探せる。
+その行の `hc_running` は、その呼び出しを始めたときに mod が返りを待っていたほかの `hc` の数、`machine` は herdr app の `machines()` が返したそのマシンの項目（そのまま写したもの）である。
+`machine` は、`hc` を別のマシンで動かしたとき（`on` が空でない）だけ入る。
 引き受けの印を書く行は、`kind` が `hc`、`name` が `label` で、引数に `vi-imitation.claim.<番号>=` と空でない値を持つ行である。その `op` が `wake` なら知らせで、`scan` なら探索で引き受けた。
 待たせたプロセスで開いたときの、開き始めてからの長さ（ミリ秒）は、server の記録の `warm_attached`（部品に繋いだ）と `warm_opened`（mod が窓に出したと答えた）の行の `ms` に入る。
 窓の大きさを調べるときは、server の記録 `herdr-app-server.log` の `opened` の行の `diag` を見る（#473）。

@@ -100,6 +100,11 @@ const IDLE_AFTER_MS = 30000;
 // hc を動かせなかったマシン（hc が無い、繋がらない）は、FAIL_BACKOFF_MS の間は探さない。
 const FAIL_BACKOFF_MS = 30000;
 const HC_TIMEOUT_MS = 10000;
+// HC_SLOW_MS は、hc の 1 回の呼び出しを遅いと見て、記録の行に slow の印と、そのときの様子（slowInfo）を足す長さである（#585）。
+// 2026-12-09 のオーナーの記録では、いつもの hc の 1 回は 70〜150 ms で、遅れた間は 1,079〜3,698 ms だった。
+const HC_SLOW_MS = 1000;
+// hcRunning は、返っていない hcRun の数である（#585。遅い行に、そのとき mod が並べていた hc の数を残す）。
+let hcRunning = 0;
 // TICK_MS は、探すかを決めるタイマーの刻みである。起こされたら（wakeLoop）、この刻みのうちに探す。
 const TICK_MS = 50;
 // WAKE_SCRIPT は、別のマシンで、ラベル $1 の付いた端末の変化を hc events で待つ sh のスクリプトである。
@@ -2605,17 +2610,28 @@ function machineNames() {
 
 // hcRun は、マシン on で hc を args で動かし、標準出力を返す。0 でない終了コードなら誤りにする。
 // cur は記録の行の文脈である。行の time は呼び出しの終わりの時刻で、start に始めの時刻、ms に長さを書く（呼び出しの長さと、その前の待ちを分けるため。#469）。
+// 長さが HC_SLOW_MS 以上なら、行に slow の印と slowInfo の様子を足す（#585）。
 async function hcRun(args, on, cur = NO_TRACE) {
   const opts = { timeout: HC_TIMEOUT_MS };
   if (on) opts.on = on;
   const t0 = Date.now();
-  const rec = (result, error) => record(cur, on, "hc", args[0], args, result, error, { start: new Date(t0).toISOString(), ms: Date.now() - t0 });
+  // others は、この呼び出しを始めたときに返っていなかった、ほかの hc の数である。
+  const others = hcRunning;
+  const rec = (result, error) => {
+    const ms = Date.now() - t0;
+    const extra = { start: new Date(t0).toISOString(), ms };
+    if (ms >= HC_SLOW_MS) Object.assign(extra, slowInfo(on, others));
+    record(cur, on, "hc", args[0], args, result, error, extra);
+  };
   let r;
+  hcRunning++;
   try {
     r = await exec("hc", args, opts);
   } catch (e) {
     rec(undefined, errorText(e));
     throw e;
+  } finally {
+    hcRunning--;
   }
   const code = r.code ?? r.status ?? r.exit_code ?? 0;
   if (code !== 0) {
@@ -2627,6 +2643,25 @@ async function hcRun(args, on, cur = NO_TRACE) {
   const out = String(r.stdout ?? "");
   rec(out, undefined);
   return out;
+}
+
+// slowInfo は、遅かった hc の 1 回の記録の行に足す項目を返す（#585）。slow は印で、hc_running はその呼び出しを始めたときに返っていなかった
+// ほかの hc の数 others、machine は herdr app の machines() のマシン on の項目（このコンピューターと、項目が無いときと、machines() が投げたときは足さない）である。
+// machine は、遅れが herdr app からそのマシンへつなぐ経路によるものかを見るために残す。項目の中身の形は確かめていないので、そのまま
+// （JSON で TRACE_MAX_FIELD を超えたら切って）写す。読めなくても投げない。
+function slowInfo(on, others) {
+  const info = { slow: true, hc_running: others };
+  if (!on) return info;
+  try {
+    const m = (machines() ?? []).find((x) => x && x.name === on);
+    if (m) {
+      const s = JSON.stringify(m);
+      info.machine = s.length > TRACE_MAX_FIELD ? `${s.slice(0, TRACE_MAX_FIELD)}…` : m;
+    }
+  } catch {
+    // 足さない。
+  }
+  return info;
 }
 
 // hcLabelSet は、マシン on の端末 address に hc label で kvs を書き、書いた後のラベルを返す。
@@ -2733,7 +2768,7 @@ function traceFocused(on) {
 
 // record は、マシン on で目印があれば、命令 1 回の記録を、文脈 cur（依頼の番号、op、依頼の端末）を付けて溜める。記録を作れなくても投げない。
 // focused には記録するとき（命令の後）の focused() を書く。extra の項目（run の呼ぶ前の focused_before、呼び出しの始めの時刻 start、
-// 長さ ms）があれば、行に足す。
+// 長さ ms、遅かった hc の slow、hc_running、machine。#585）があれば、行に足す。
 function record(cur, on, kind, name, args, result, error, extra = {}) {
   const key = on ?? "";
   if (!trace.marks.get(key)?.on) return;
@@ -2766,6 +2801,9 @@ function record(cur, on, kind, name, args, result, error, extra = {}) {
       time: new Date().toISOString(),
       start: extra.start,
       ms: extra.ms,
+      slow: extra.slow,
+      hc_running: extra.hc_running,
+      machine: extra.machine,
       id: cur.id,
       op: cur.op,
       from: cur.from,

@@ -495,6 +495,9 @@ func TestHerdrAppCloseWaitsMux(t *testing.T) {
 	// Close が戻った時点で、分割は終わっている（記録の split の行がある）。
 	if ev := traceEvents(t, dir, "split"); len(ev) != 1 || ev[0]["err"] == nil {
 		t.Errorf("Close が層の操作の終わりを待たずに戻った（記録の split の行 = %v）", ev)
+	} else if readLoad() != nil && (ev[0]["load_start"] == nil || ev[0]["load_end"] == nil) {
+		// 分割の結果の行にも、頼み始めたときと戻った後の負荷を添える（#585）。
+		t.Errorf("記録の split の行 = %v, want load_start と load_end", ev[0])
 	}
 	select {
 	case err := <-split:

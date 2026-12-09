@@ -531,6 +531,17 @@ func TestHerdrTrace(t *testing.T) {
 			if m["op"] != "popup" || m["events"] != true || written <= 0 || replied < written {
 				t.Errorf("opened の記録 = %v, want popup の依頼の、書くまでと結果を読むまでの長さ", m)
 			}
+			// /proc/loadavg を読める環境なら、頼み始めたときと戻った後の負荷を添える（#585）。読めなければ項目を省く。
+			if readLoad() != nil {
+				for _, k := range []string{"load_start", "load_end"} {
+					l, _ := m[k].(map[string]any)
+					if _, ok := l["avg1"].(float64); !ok || l["running"] == nil || l["total"] == nil {
+						t.Errorf("opened の記録の %s = %v, want 負荷の値", k, m[k])
+					}
+				}
+			} else if m["load_start"] != nil || m["load_end"] != nil {
+				t.Errorf("opened の記録 = %v, want 負荷を読めない環境では負荷の項目を省く", m)
+			}
 		}
 	}
 	for _, want := range []string{"client", "probe", "ready", "open", "opened"} {
