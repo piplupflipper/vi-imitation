@@ -22,6 +22,9 @@ var errNoSnapshot = errors.New("snapshot of the version is not kept")
 type snapshot struct {
 	version ext.Version
 	lines   lines
+	// edits は、履歴の 1 つ前の版からこの版への編集の列（逐次の数え方）である。履歴の最初の版では使わない。
+	// 古い版で計算した診断の位置を、現在の版へずらすのに使う（diagnostics.go）。
+	edits []ext.Edit
 }
 
 // document は、言語サーバーと同期する 1 つのバッファの、拡張機能の側の写しである。
@@ -47,6 +50,10 @@ type document struct {
 	history []snapshot
 	// inlay は、インレイヒントの問い合わせの状態である（inlay.go）。
 	inlay inlayState
+	// diag は、言語サーバーから受け取った push 型と pull 型の診断である（diagnostics.go）。
+	diag diagState
+	// pull は、pull 型の診断の問い合わせの状態である（diagnostics.go）。
+	pull pullState
 }
 
 // newDocument は、本体のバッファの複製 b から document を作る。
@@ -63,6 +70,8 @@ func newDocument(b *server.Buffer, languageID string) *document {
 }
 
 // reset は、履歴を捨て、b の全文と末尾の改行の扱いを現在の版にする。
+// 受け取った診断は、全文の置き換えでは位置をずらせないので捨てる（言語サーバーは新しい全文の診断を後で送るか、問い合わせに答える）。
+// pull 型の結果の識別子も、捨てた一覧についてのものなので捨てる。
 func (d *document) reset(b *server.Buffer) {
 	d.finalNewline = b.FinalNewline()
 	ls := make(lines, b.LineCount())
@@ -70,6 +79,8 @@ func (d *document) reset(b *server.Buffer) {
 		ls[i] = b.Line(i)
 	}
 	d.history = []snapshot{{version: b.Version(), lines: ls}}
+	d.diag = diagState{}
+	d.pull.resultID = ""
 }
 
 // current は、現在の版を返す。
@@ -83,6 +94,22 @@ func (d *document) at(v ext.Version) (lines, error) {
 		}
 	}
 	return nil, fmt.Errorf("version %d: %w", v, errNoSnapshot)
+}
+
+// editsSince は、版 v から現在の版までの編集の列（逐次の数え方）を返す。版 v を覚えていなければ ok は false である。
+// 履歴の 2 つ目からの版は、どれも apply で足したものなので、覚えている版からは必ず現在の版までたどれる。
+func (d *document) editsSince(v ext.Version) ([]ext.Edit, bool) {
+	for i := len(d.history) - 1; i >= 0; i-- {
+		if d.history[i].version != v {
+			continue
+		}
+		var eds []ext.Edit
+		for _, s := range d.history[i+1:] {
+			eds = append(eds, s.edits...)
+		}
+		return eds, true
+	}
+	return nil, false
 }
 
 // lspText は、現在の版を、言語サーバーへ送る全文（finalNewline が true なら末尾に "\n" を足したもの）にする。
@@ -121,10 +148,11 @@ func (d *document) apply(edits []ext.Edit, to ext.Version, enc encoding, want bo
 		joined := ls[s.Line][:s.Byte] + e.Text + ls[en.Line][en.Byte:]
 		ls = slices.Replace(ls, s.Line, en.Line+1, strings.Split(joined, "\n")...)
 	}
-	d.history = append(d.history, snapshot{version: to, lines: ls})
+	d.history = append(d.history, snapshot{version: to, lines: ls, edits: slices.Clone(edits)})
 	if n := len(d.history) - maxHistory; n > 0 {
 		d.history = slices.Delete(d.history, 0, n)
 	}
+	d.diag.shift(edits)
 	return changes, nil
 }
 
