@@ -723,6 +723,74 @@ func TestTmuxSplitPaneLeftOfAnchor(t *testing.T) {
 	}
 }
 
+// TestTmuxSplitPaneLeftOfAnchorMoves は、版のペインの左に木を開いたまま（pane/open の Anchor。#584）、ファイルを何度も移っても
+// （版を閉じてファイルのペインの左に開き直す）、ファイルのペインが半分に割られず、移るたびの幅が変わらないことを確かめる。
+// ファイルのペインの左に何も無い配置（window にファイルのペイン 1 つだけから見比べを始める。ふつうの使い方）と、左にシェルのある配置を見る。
+// 移ると、版を開き直すときに木の右の残りを半分に割り直すので、ファイルのペインは木を開いた直後より木の幅の半分ほど狭まりうる
+// （シェル無しで 99 → 88 列、シェル有りで 69 → 61 列）。その後は、移っても、木を閉じて開き直してから移っても変わらない。
+// 直す前は、左に何も無い配置で、版を開いたときにファイルのペインの覚えた値を消していたので、木を知らないまま版を開き直し、
+// ファイルのペインが 99 → 49 列になった（PR #586 のレビューの必須 1）。
+//
+// req: FR-393
+func TestTmuxSplitPaneLeftOfAnchorMoves(t *testing.T) {
+	sleep := Command{Args: []string{"sleep", "600"}}
+	for _, tc := range []struct {
+		name  string
+		shell bool
+	}{{"左に何も無い", false}, {"左にシェルがある", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := newTestTmux(t)
+			ctx := testCtx(t)
+			if tc.shell {
+				if _, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Size: 30, Command: sleep}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			version, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Transient: true, Command: sleep})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tree, err := tt.SplitPane(ctx, SplitOptions{Target: version, Direction: Left, Size: 22, Keep: tt.Pane, Command: sleep})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := tt.paneWidths(t)
+			opened := map[string]int{"tree": w[tree], "file": w[tt.Pane]}
+			var first map[string]int
+			for i := range 5 {
+				version = tt.reopenLeft(t, version)
+				w := tt.paneWidths(t)
+				got := map[string]int{"tree": w[tree], "version": w[version], "file": w[tt.Pane]}
+				if got["file"] < opened["file"]-opened["tree"]/2-2 {
+					t.Errorf("%d 回目に移った後のファイルのペイン = %d 列（%v）, want 木を開いた直後の %d 列から木の半分ほどまで", i+1, got["file"], got, opened["file"])
+				}
+				if !near(got["tree"], opened["tree"]) {
+					t.Errorf("%d 回目に移った後の木 = %d 列, want 開いた直後の %d 列", i+1, got["tree"], opened["tree"])
+				}
+				if i == 0 {
+					first = got
+				} else if !maps.EqualFunc(got, first, near) {
+					t.Errorf("%d 回目に移った後の幅 = %v, want 1 回目と 2 列以内 %v", i+1, got, first)
+				}
+			}
+			// 木を閉じて開き直し、木を開いたまま移るのをくり返しても、ファイルのペインと木は移った後の幅のままである。
+			for i := range 3 {
+				if err = tt.ClosePane(ctx, tree); err != nil {
+					t.Fatal(err)
+				}
+				if tree, err = tt.SplitPane(ctx, SplitOptions{Target: version, Direction: Left, Size: 22, Keep: tt.Pane, Command: sleep}); err != nil {
+					t.Fatal(err)
+				}
+				version = tt.reopenLeft(t, version)
+				w := tt.paneWidths(t)
+				if got := (map[string]int{"tree": w[tree], "version": w[version], "file": w[tt.Pane]}); !maps.EqualFunc(got, first, near) {
+					t.Errorf("木を開き直して %d 回目に移った後の幅 = %v, want 最初に移った後と 2 列以内 %v", i+1, got, first)
+				}
+			}
+		})
+	}
+}
+
 // TestTmuxSplitPaneLeftRestoresChain は、左隣より左のペイン（シェル）が覚えた幅より広がっていても、左端から順に戻し、
 // 左隣（木）と元のペインの幅が前に開いたときと同じになることを確かめる（#579）。
 // シェルと木の間にあったペインを閉じたときや、利用者が手でシェルを広げたとき（同じく覚えた幅へ戻す。PR #577 のレビューの推奨 4）に当たる。
@@ -765,11 +833,14 @@ func TestLeftMemo(t *testing.T) {
 	if _, ok := got.width("%9", 200); ok {
 		t.Error("覚えていないペインの幅を返した")
 	}
+	// 左隣の無いペインの左に版を開いたときの、並びの無い値（#584。PR #586 のレビューの必須 1）。
+	if got, ok := parseLeftMemo(strings.Fields("200 %5")); !ok || got.window != 200 || got.opened != "%5" || len(got.widths) != 0 {
+		t.Errorf("parseLeftMemo(\"200 %%5\") = %+v, %v, want 並びの無い値", got, ok)
+	}
 	for _, bad := range []string{
 		"",
 		"%3 44 200 %5", // #579 より前の形
 		"%3 44 200 -",
-		"200 %5",
 		"200 %5 %3",
 		"200 x %3 44",
 		"200 - %3 0",
