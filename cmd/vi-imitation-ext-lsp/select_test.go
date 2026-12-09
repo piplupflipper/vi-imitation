@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/piplupflipper/vi-imitation/ext"
 )
 
 // TestTOMLHasTables は、TOML の表の見出し、鍵と値の行の鍵から、表を持つかを読むこと、
@@ -63,6 +65,9 @@ func TestVersionRange(t *testing.T) {
 		{"=5.9", "5.9.3", false},
 		{">7", "7.0.0+build", false},
 		{"<=v7.1", "7.1.0", true},
+		{">= 7", "7.0.2", true},
+		{">= 5 < 7", "7.0.0", false},
+		{"< 5 || >= 7", "4.0.0", true},
 	} {
 		r, err := parseVersionRange(tc.rng)
 		if err != nil {
@@ -76,7 +81,7 @@ func TestVersionRange(t *testing.T) {
 			t.Errorf("%q contains %q = %v, want %v", tc.rng, tc.v, got, tc.want)
 		}
 	}
-	for _, bad := range []string{"", "^7", "~7.1", ">=7.x", ">=7 ||", "7.0.0.1", ">=a"} {
+	for _, bad := range []string{"", "^7", "~7.1", ">=7.x", ">=7 ||", "7.0.0.1", ">=a", ">=", ">=7 <"} {
 		if _, err := parseVersionRange(bad); err == nil {
 			t.Errorf("parseVersionRange(%q): err = nil", bad)
 		}
@@ -224,6 +229,61 @@ func TestSelectByTOML(t *testing.T) {
 		if e.Kind == lspDidOpen && decode[didOpenParams](t, e.Value).TextDocument.URI == pathToURI(m) {
 			t.Errorf("pyright received %s", m)
 		}
+	}
+}
+
+// TestReselectOnMarkers は、node_modules の無い worktree で開いたファイル（vtsls を選ぶ）が、依存を入れた後も、
+// :e! に当たる buffer/open の送り直しと新しく開くファイルでは vtsls のまま（結果を覚えている）で、
+// lsp.root --markers を打つと、呼んだバッファと同じ根の同じファイルの種類のバッファが tsgo へ移り、
+// languageId を tsgo の設定で作り直し、受け持ちの無くなった vtsls を止め、lsp.root の理由が新しいものになることを確かめる。
+//
+// req: FR-395
+func TestReselectOnMarkers(t *testing.T) {
+	dir := t.TempDir()
+	vtslsLog, tsgoLog := filepath.Join(dir, "vtsls.log"), filepath.Join(dir, "tsgo.log")
+	h := startHost(t, hostOptions{maxRestarts: -1, servers: map[string]any{
+		"vtsls": fakeServer(vtslsLog, []string{"typescript"}, map[string]any{"languageId": "x-vtsls"}),
+		"tsgo": fakeServer(tsgoLog, []string{"typescript"}, map[string]any{
+			"command": "fakels-tsc", "commandSearch": "node",
+			"when": map[string]any{"npm": map[string]any{"package": "typescript", "version": ">= 7.0.0-0"}},
+		}),
+	}})
+	h.touch("wt/.git", 0o600)
+	h.write("wt/packages/new/package.json", "{}")
+	a := h.openAs(1, "wt/packages/new/a.ts", "typescript", "a")
+	_, vpid := h.didOpenOf(vtslsLog, pathToURI(a))
+
+	// 依存を入れる（pnpm install に当たる）。
+	h.write("wt/packages/new/node_modules/typescript/package.json", `{"name": "typescript", "version": "7.0.2"}`)
+	h.linkFakeLS("wt/packages/new/node_modules/.bin/fakels-tsc")
+
+	// 送り直しと新しく開くファイルでは選び直さない。
+	if err := h.conn.Notify(ext.MethodBufferOpen, ext.BufferOpenParams{Buffer: 1, Path: a, FileType: "typescript", Version: 1, Text: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	b := h.openAs(2, "wt/packages/new/b.ts", "typescript", "b")
+	if _, pid := h.didOpenOf(vtslsLog, pathToURI(b)); pid != vpid {
+		t.Errorf("b.ts went to %d, want vtsls %d", pid, vpid)
+	}
+
+	if res := h.runRoot(2, rootArgMarkers); !res.OK {
+		t.Fatalf("lsp.root --markers = %+v", res)
+	}
+	if msg := receive(t, h.msgs, "message/show"); !strings.Contains(msg.Text, "vtsls から tsgo に選び直し") || !strings.Contains(msg.Text, "バッファ 2 個") {
+		t.Errorf("lsp.root --markers message = %q", msg.Text)
+	}
+	for _, p := range []string{a, b} {
+		open, _ := h.didOpenOf(tsgoLog, pathToURI(p))
+		if open.TextDocument.LanguageID != "typescript" {
+			t.Errorf("languageId of %s in tsgo = %q, want typescript", p, open.TextDocument.LanguageID)
+		}
+	}
+	h.waitLogFile(vtslsLog, "shutdown of vtsls", func(e logEntry) bool { return e.Kind == lspShutdown && e.Pid == vpid })
+	if res := h.runRoot(1, ""); !res.OK {
+		t.Fatalf("lsp.root = %+v", res)
+	}
+	if msg := receive(t, h.msgs, "message/show"); !strings.Contains(msg.Text, "tsgo") || !strings.Contains(msg.Text, "条件に合った") {
+		t.Errorf("lsp.root message after reselecting = %q", msg.Text)
 	}
 }
 

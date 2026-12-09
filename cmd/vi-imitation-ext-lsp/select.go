@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/ext/project"
 )
 
@@ -24,9 +25,10 @@ import (
 // 選ばなかった言語サーバーは起動しない（client を作らない）。
 //
 // 条件は、候補ごとの根（rootFor。:lsp.root で指定した根を含む）から調べる（オーナーの nvim の resolver.lua と同じ起点）。
-// 結果は、言語サーバーの名前と根の組ごとに覚えて使い回す。:lsp.root を打つと忘れるので、pyproject.toml を書き換えた後は
-// :lsp.root --markers の後にファイルを開き直すと調べ直す。
-// :lsp.root は、開いているバッファの言語サーバーを選び直さない（根だけを決め直す）。
+// 結果は、言語サーバーの名前と根の組ごとに覚えて使い回す（見つからなかった結果も覚える）。:lsp.root（引数あり）を打つと忘れる。
+// 依存を入れた後や pyproject.toml を書き換えた後は、:lsp.root --markers を打つと、呼んだバッファと、
+// 同じ言語サーバーと根の同じファイルの種類のバッファの言語サーバーを選び直す（reselect）。:e! やほかのファイルを開くだけでは選び直さない。
+// :lsp.root <ディレクトリ> は、開いているバッファの言語サーバーを選び直さない（根だけを決め直す）。
 //
 // 言語の名前で分けた処理は持たない。条件は TOML の表と npm のパッケージの版の 2 種類で、どちらも設定に名前を書く。
 
@@ -247,6 +249,65 @@ func (x *extension) choose(fileType, path string) (name, root string, ok bool) {
 	}
 	x.setReason(clientKey{server: name, root: root}, reason)
 	return name, root, true
+}
+
+// reselect は、lsp.root --markers を呼んだバッファ buf の言語サーバーを、条件を調べ直して選び直す（FR-395）。ループから呼ぶ。
+// 呼ぶ前に、条件の結果（x.verdicts）を忘れておく。
+// buf に選んだ言語サーバーが今の client c の言語サーバーと同じなら、何もせずに 0 を返す。
+// 違えば、c が受け持つ buf と同じファイルの種類のバッファのうち、選び直すと c の言語サーバーでなくなるものを、
+// 選んだ言語サーバーと根の client へ移し（take と adopt。languageId は移す先の設定で作り直す）、移した数を返す。
+// 受け持つ文書が無くなった c は止める（retire）。
+//
+// worktree を作った直後（node_modules が無い）に開いたファイルで vtsls を選び、pnpm install の後に打つと、tsgo へ移る。
+// 根を指定する lsp.root <ディレクトリ> では選び直さない。
+//
+// req: FR-395
+func (x *extension) reselect(c *client, buf ext.BufferID) int {
+	fileType, path, ok := c.docOf(buf)
+	if !ok {
+		return 0
+	}
+	if name, _, ok := x.choose(fileType, path); !ok || name == c.server {
+		return 0
+	}
+	moved := 0
+	for _, id := range slices.Sorted(maps.Keys(x.byBuffer)) {
+		if x.byBuffer[id] != c {
+			continue
+		}
+		ft, p, ok := c.docOf(id)
+		if !ok || ft != fileType {
+			continue
+		}
+		name, root, ok := x.choose(ft, p)
+		if !ok || name == c.server {
+			continue
+		}
+		d := c.take(id)
+		if d == nil {
+			continue
+		}
+		d.languageID = x.cfg.servers[name].languageID(ft)
+		nc := x.clientAt(name, root)
+		nc.adopt(d)
+		x.byBuffer[id] = nc
+		moved++
+	}
+	if moved > 0 && c.idle() {
+		x.retire(c)
+	}
+	return moved
+}
+
+// docOf は、バッファ id の文書のファイルの種類とパスを返す。受け持っていなければ ok は false である。
+func (c *client) docOf(id ext.BufferID) (fileType, path string, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	d, ok := c.docs[id]
+	if !ok {
+		return "", "", false
+	}
+	return d.fileType, d.path, true
 }
 
 // setReason は、言語サーバーと根の組 key を選んだ理由を覚える。空なら忘れる。
@@ -552,11 +613,14 @@ type comparator struct {
 	v  version
 }
 
+// rangeOps は、版の範囲の比較の演算子である。前の方から先に当てる（">=" を ">" より先に）。
+var rangeOps = []string{">=", "<=", ">", "<", "="}
+
 // versionRange は、版の範囲である。外側の並びは「または」、内側の並びは「かつ」である。
 type versionRange [][]comparator
 
 // parseVersionRange は、版の範囲を読む。
-// 比較は、演算子（>=、>、<=、<、=）と版を続けて書いたもの（">=7"）で、演算子を省くと = である。
+// 比較は、演算子（>=、>、<=、<、=）と版を書いたもの（">=7"。間に空白を置いた ">= 7" も読む）で、演算子を省くと = である。
 // 空白で区切って並べた比較はすべてに合うとき（">=5 <7"）、|| で区切った並びはどれかに合うとき（"<5 || >=7"）に範囲に入る。
 // npm の ^、~、x の書き方は読まない。版の省いた部分は 0 なので、"<7" は 7.0.0-dev を含み、">=7" は含まない（semver の順）。
 func parseVersionRange(s string) (versionRange, error) {
@@ -569,10 +633,16 @@ func parseVersionRange(s string) (versionRange, error) {
 		if len(fields) == 0 {
 			return nil, fmt.Errorf("版の範囲 %q に空の選択肢がある", s)
 		}
+		// 演算子だけのフィールド（">= 7" の ">="）は、次のフィールドとつなぐ（npm の範囲と同じく、間の空白を許す）。
+		for i := 0; i < len(fields)-1; i++ {
+			if slices.Contains(rangeOps, fields[i]) {
+				fields = slices.Replace(fields, i, i+2, fields[i]+fields[i+1])
+			}
+		}
 		var all []comparator
 		for _, f := range fields {
 			op := ""
-			for _, o := range []string{">=", "<=", ">", "<", "="} {
+			for _, o := range rangeOps {
 				if strings.HasPrefix(f, o) {
 					op = o
 					break

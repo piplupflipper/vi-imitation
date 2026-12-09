@@ -395,8 +395,9 @@
             // pnpm のワークスペースでは、tsc はメンバーの node_modules/.bin にある。根から Git の根まで node_modules/.bin を探す
             "commandSearch": "node",
             "rootMarkers": ["tsconfig.json", "jsconfig.json", "package.json", ".git"],
-            // 根から Git の根まで node_modules/typescript/package.json を探し、その版が範囲に入れば使う
-            "when": { "npm": { "package": "typescript", "version": ">=7" } },
+            // 根から Git の根まで node_modules/typescript/package.json を探し、その版が範囲に入れば使う。
+            // >=7.0.0-0 は TypeScript 7 の beta や RC（7.0.0-beta など）も含む（>=7 は含まない）
+            "when": { "npm": { "package": "typescript", "version": ">=7.0.0-0" } },
             "formatOnSave": false,
           },
         },

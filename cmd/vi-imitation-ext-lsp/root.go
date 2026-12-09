@@ -29,14 +29,16 @@ const rootArgMarkers = "--markers"
 //   - 引数なし: カーソルのあるバッファの言語サーバーの名前、根、根の決め方（指定か目印か）、仮想環境の python を message/show で出す
 //   - ディレクトリ: その言語サーバーの根に指定する。相対パスはバッファのファイルのディレクトリから、"~/" はホームディレクトリから解く。
 //     バッファのファイルは、そのディレクトリの下になければならない
-//   - --markers: そのバッファのファイルを含む、指定した根をやめ、目印で探す根へ戻す
+//   - --markers: そのバッファのファイルを含む、指定した根をやめ、目印で探す根へ戻す。
+//     あわせて、言語サーバーを選ぶ条件（FR-395）を調べ直し、選ぶ言語サーバーが変わったら、呼んだバッファと、
+//     同じ client の同じファイルの種類のバッファを、選び直した言語サーバーへ移す（reselect）
 //
 // 根を変えたら、同じ言語サーバーで開いているすべてのバッファの根を決め直し、根の変わったバッファを、新しい根の client へ移す（reassign）。
 // 受け持つバッファが残らなくなった client の言語サーバーは止める。
 // 呼んだバッファの client が前からあったもの（今と同じ根を指定したときを含む）なら、作り直して仮想環境を探し直す（reassignAndRenew）。
 // 指定した根は、拡張機能が動いている間、後から開くファイルにも当てる（そのディレクトリの下のファイルは、目印に依らずその根になる）。
 //
-// req: FR-322
+// req: FR-322, FR-395
 func (x *extension) rootCommand(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
 	c := x.byBuffer[p.Buffer]
 	if c == nil {
@@ -56,13 +58,21 @@ func (x *extension) rootCommand(_ context.Context, _ *server.Buffer, p *ext.Comm
 		return ext.CommandExecuteResult{OK: true}, nil
 	}
 	// 根を変えると条件を調べる起点が変わり、宣言のファイルを書き換えた後に打つこともあるので、条件の結果を忘れる（FR-395）。
-	// 開いているバッファの言語サーバーは選び直さず、後から開くファイルで調べ直す。
+	// --markers では、呼んだバッファと、同じ client の同じファイルの種類のバッファの言語サーバーを選び直す（reselect）。
+	// 根を指定したときは選び直さず、後から開くファイルで調べ直す。
 	clear(x.verdicts)
 	if arg == rootArgMarkers {
 		pins := x.pins[c.server]
 		x.pins[c.server] = slices.DeleteFunc(slices.Clone(pins), func(r string) bool { return within(path, r) })
 		if len(x.pins[c.server]) == 0 {
 			delete(x.pins, c.server)
+		}
+		if switched := x.reselect(c, p.Buffer); switched > 0 {
+			moved := x.reassign(c.server)
+			nc := x.byBuffer[p.Buffer]
+			x.showMessage(ext.MessageInfo, fmt.Sprintf("言語サーバーを %s から %s に選び直し、根を目印で探した %s にした%s",
+				c.server, nc.server, nc.root, movedText(switched+moved, false)))
+			return ext.CommandExecuteResult{OK: true}, nil
 		}
 		moved, renewed := x.reassignAndRenew(c.server, p.Buffer)
 		nc := x.byBuffer[p.Buffer]
