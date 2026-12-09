@@ -352,6 +352,7 @@ func (e *Editor) editorState() ext.EditorStateResult {
 
 // editorOpenRequest は、editor/open を処理する。
 // focus が false で、まだ開いていないファイルを開いたら、タブにせず、画面に出さないバッファにする（FR-109。offscreen.go）。
+// tab（ext.EditorOpenParams.Tab）を付けたら、editorOpen がタブにするので、画面に出さないバッファにはならない（FR-394）。
 //
 // req: FR-109
 func (e *Editor) editorOpenRequest(ev *exthost.EditorOpenRequest) {
@@ -372,6 +373,12 @@ func (e *Editor) editorOpenRequest(ev *exthost.EditorOpenRequest) {
 // editorOpen は、editor/open の params に従い、ファイルかバッファを開き、カーソルを動かす（基本設計 6.7）。
 // 既に開いているファイルなら、新しく開かずにそのバッファを使う。
 // 開いたバッファは exthost.Host.OpenBuffer で稼働中の拡張機能すべてへ送るので、要求した拡張機能にも応答より先に届く。
+//
+// focus が false で tab（ext.EditorOpenParams.Tab）を付けたら、どのタブでもないバッファを、読み込んでいる client の
+// カーソルのあるタブの右に足す（addTab。focus が true のときの enter と同じ場所）。カーソルのあるタブとフォーカスは替えない。
+// 既にどれかの client のタブなら、タブを動かさない。command/execute の結果の Open（openFromCommand と doPendingOpens）も、ここを通る。
+//
+// req: FR-394
 func (e *Editor) editorOpen(p ext.EditorOpenParams) (*bufferState, bool, error) {
 	if err := p.Validate(); err != nil {
 		return nil, false, invalidParams("%v", err)
@@ -398,6 +405,10 @@ func (e *Editor) editorOpen(p ext.EditorOpenParams) (*bufferState, bool, error) 
 			return nil, false, err
 		}
 		reused = reuse && bs == prev
+	}
+	if p.Tab && !p.Focus && bs.owner == nil {
+		// 画面に出さないバッファ（FR-109）も、addTab が offscreen を下ろしてふつうのタブにする。
+		e.addTab(bs)
 	}
 	// カーソルのあるバッファの中の移動は、ジャンプとして記録する（定義へ移動の後の <C-o> で戻れるように）。
 	// 別のバッファへ移るときと、使い直したときは、openFile か enter が移る前の位置を記録するので、移った先のバッファの中の移動は記録しない。

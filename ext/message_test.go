@@ -46,9 +46,9 @@ func TestMessageJSON(t *testing.T) {
 
 	t.Run("initialize", func(t *testing.T) {
 		roundTrip(t, InitializeParams{APIVersion: APIVersion, Settings: json.RawMessage(`{"a":1}`)},
-			`{"apiVersion":"0.37.0","settings":{"a":1}}`)
-		roundTrip(t, InitializeParams{APIVersion: APIVersion}, `{"apiVersion":"0.37.0"}`)
-		roundTrip(t, InitializeResult{APIVersion: APIVersion}, `{"apiVersion":"0.37.0"}`)
+			`{"apiVersion":"0.38.0","settings":{"a":1}}`)
+		roundTrip(t, InitializeParams{APIVersion: APIVersion}, `{"apiVersion":"0.38.0"}`)
+		roundTrip(t, InitializeResult{APIVersion: APIVersion}, `{"apiVersion":"0.38.0"}`)
 	})
 	t.Run("register/set", func(t *testing.T) {
 		roundTrip(t, RegisterSetParams{Text: ""}, `{"text":""}`)
@@ -237,6 +237,8 @@ func TestStdExtMessageJSON(t *testing.T) {
 		zb, zv := BufferID(0), Version(0)
 		roundTrip(t, EditorOpenParams{Buffer: &zb, Position: &Position{}, Version: &zv},
 			`{"buffer":0,"position":{"line":0,"byte":0},"version":0}`)
+		// タブとして開く指定。0.38.0 で足した（#591）。
+		roundTrip(t, EditorOpenParams{Path: "/a.go", Tab: true}, `{"path":"/a.go","tab":true}`)
 		roundTrip(t, EditorOpenResult{Buffer: 4, Version: 1, Moved: true}, `{"buffer":4,"version":1,"moved":true}`)
 	})
 	t.Run("buffer/save", func(t *testing.T) {
