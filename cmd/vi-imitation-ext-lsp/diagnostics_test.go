@@ -453,16 +453,16 @@ func TestPullReselect(t *testing.T) {
 	vtslsLog, tsgoLog := filepath.Join(dir, "vtsls.log"), filepath.Join(dir, "tsgo.log")
 	ts := []string{"typescript"}
 	h := startHost(t, hostOptions{maxRestarts: -1, servers: map[string]any{
-		"vtsls": fakeServer(vtslsLog, ts, nil, "-pull", "-no-push", "-pull-inter", "-pull-delay", "800ms"),
+		"vtsls": fakeServer(vtslsLog, ts, nil, "-pull", "-no-push", "-pull-inter", "-pull-delay", "800ms", "-pull-source", "vtsls"),
 		"tsgo": fakeServer(tsgoLog, ts, map[string]any{
 			"command": "fakels-tsc", "commandSearch": "node",
 			"when": map[string]any{"npm": map[string]any{"package": "typescript", "version": ">= 7.0.0-0"}},
-		}, "-pull", "-no-push"),
+		}, "-pull", "-no-push", "-pull-source", "tsgo"),
 	}})
 	h.touch("wt/.git", 0o600)
 	h.write("wt/p/package.json", "{}")
 	h.openAs(1, "wt/p/a.ts", "typescript", "PULL")
-	h.openAs(2, "wt/p/b.ts", "typescript", "x")
+	h.openAs(2, "wt/p/b.ts", "typescript", "PULL")
 	h.waitLogFile(vtslsLog, "vtsls pulled both", func(logEntry) bool { return len(pullRequestsIn(t, vtslsLog)) >= 2 })
 	// b.ts を変えて、vtsls の client にほかの文書の問い合わせ直しを予約させる。
 	h.change(2, edit(0, 0, 0, 0, "y"))
@@ -473,19 +473,36 @@ func TestPullReselect(t *testing.T) {
 		t.Fatalf("lsp.root --markers = %+v", res)
 	}
 	receive(t, h.msgs, "message/show")
-	got := h.diagnosticsUntil("a.ts pulled from tsgo", func(p ext.DiagnosticSetParams) bool {
-		return p.Buffer == 1 && len(p.Diagnostics) > 0
+	// 2 つの言語サーバーは、診断の source（vtsls と tsgo）で見分ける。移す前に vtsls は一度も答えていない（800ms 待たせる）ので、
+	// source が vtsls の診断が届けば、前の client の遅れた応答が移した文書に届いたことになる。
+	// 移すときの空の一覧（client.take）は、tsgo の結果より前に届く。a.ts と b.ts の tsgo の結果が届くまで読み、その順は問わない。
+	texts := map[ext.BufferID]string{1: "PULL", 2: h.texts[2]}
+	pulled := map[ext.BufferID]bool{}
+	h.diagnosticsUntil("a.ts and b.ts pulled from tsgo", func(p ext.DiagnosticSetParams) bool {
+		for _, d := range p.Diagnostics {
+			if d.Source == "vtsls" {
+				t.Errorf("buffer %d received a diagnostic from vtsls after moving: %+v", p.Buffer, p)
+			}
+		}
+		if text, ok := texts[p.Buffer]; ok && len(p.Diagnostics) > 0 {
+			want := pullWant(text, "0")
+			for i := range want {
+				want[i].Source = "tsgo"
+			}
+			if !reflect.DeepEqual(p.Diagnostics, want) {
+				t.Errorf("buffer %d diagnostics = %+v, want %+v", p.Buffer, p.Diagnostics, want)
+			}
+			pulled[p.Buffer] = true
+		}
+		return len(pulled) == len(texts)
 	})
-	if want := pullWant("PULL", "0"); !reflect.DeepEqual(got.Diagnostics, want) {
-		t.Errorf("a.ts diagnostics = %+v, want %+v", got.Diagnostics, want)
-	}
 	h.waitLogFile(vtslsLog, "cancel of the pending request", func(e logEntry) bool { return e.Kind == "diagnostic cancelled" })
 	for _, p := range pullRequestsIn(t, tsgoLog) {
 		if p.PreviousResultID != "" {
 			t.Errorf("tsgo received previousResultId %q, want none", p.PreviousResultID)
 		}
 	}
-	// vtsls は止まり、予約していた問い合わせ直しは送られない。tsgo の a.ts に、遅れた vtsls の応答は届かない。
+	// vtsls は止まり、予約していた問い合わせ直しは送られない。遅れた vtsls の応答は、移した文書に届かない。
 	n := len(pullRequestsIn(t, vtslsLog))
 	h.noDiagnostics("after moving", interFileInterval+300*time.Millisecond)
 	if m := len(pullRequestsIn(t, vtslsLog)); m != n {

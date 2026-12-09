@@ -17,7 +17,7 @@
 //     世代は 0 から始まり、didSave を受け取るたびに 1 増やして workspace/inlayHint/refresh を送る（応答を "refresh result" の行に書く）。
 //     -inlay-delay の分だけ応答を遅らせ、取り消されたら "inlayHint cancelled" の行を書く
 //   - -pull なら diagnosticProvider（identifier "fake"）を返し、textDocument/diagnostic に、"PULL" の出現ごとに情報の診断
-//     （message "pull <世代>"、source "fakels-pull"）を full で返す。resultId は世代と全文から作り、previousResultId が同じなら
+//     （message "pull <世代>"、source は -pull-source で、既定は "fakels-pull"）を full で返す。resultId は世代と全文から作り、previousResultId が同じなら
 //     unchanged で返す（"diagnostic unchanged" の行を書く）。世代は 0 から始まり、"BUMP" を含む文書の didSave で 1 増やす。
 //     didSave を受け取るたびに workspace/diagnostic/refresh を送る（応答を "diagnostic refresh result" の行に書く）。
 //     -pull-delay の分だけ応答を遅らせ、取り消されたら "diagnostic cancelled" の行を書く。
@@ -72,6 +72,7 @@ var (
 	pullDelay    = flag.Duration("pull-delay", 0, "textDocument/diagnostic の応答を遅らせる時間")
 	pullCancel   = flag.Bool("pull-cancel-first", false, "最初の textDocument/diagnostic に ServerCancelled で答える")
 	pullFirst    = flag.Bool("pull-delay-first", false, "-pull-delay で遅らせるのを最初の textDocument/diagnostic だけにする")
+	pullSource   = flag.String("pull-source", "fakels-pull", "pull 型の診断の source（言語サーバーを見分けるのに使う）")
 	pullInter    = flag.Bool("pull-inter", false, "interFileDependencies を true にし、ほかの文書の BROKEN で USE に診断を付ける")
 	noPush       = flag.Bool("no-push", false, "textDocument/publishDiagnostics を送らない")
 	sections     = flag.String("config-sections", "fake,other", "initialized の後に workspace/configuration で問い合わせる section（, で区切る。空は空の section、"+noSection+" は section の無い項目）")
@@ -112,13 +113,13 @@ func pullReport(uri, text, previous string) map[string]any {
 	items := []map[string]any{}
 	for _, o := range occurrences(text, "PULL") {
 		items = append(items, map[string]any{
-			"range": rng{position(text, o), position(text, o+4)}, "severity": 3, "message": fmt.Sprintf("pull %d", gen), "source": "fakels-pull",
+			"range": rng{position(text, o), position(text, o+4)}, "severity": 3, "message": fmt.Sprintf("pull %d", gen), "source": *pullSource,
 		})
 	}
 	if broken {
 		for _, o := range occurrences(text, "USE") {
 			items = append(items, map[string]any{
-				"range": rng{position(text, o), position(text, o+3)}, "severity": 1, "message": "dep", "source": "fakels-pull",
+				"range": rng{position(text, o), position(text, o+3)}, "severity": 1, "message": "dep", "source": *pullSource,
 			})
 		}
 	}
