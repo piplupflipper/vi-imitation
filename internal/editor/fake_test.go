@@ -236,7 +236,15 @@ func runFakeExt(mode string) int {
 			// 先頭に "wait " を付けると、分割が終わるまで応答を待たせる（ext.PaneOpenParams.Wait。#575）。
 			// "wait thendiff " なら、応答の後に、fake.headdiff base と同じく "HEAD:x" を作って、Wait の diff/start で
 			// カーソルのあるバッファと見比べさせる（mrreview-vi の木と版の並べ方の代役）。結果を "panediff split=<> err=<>" と出す。
-			kind, wait := strings.CutPrefix(a.Text, "wait ")
+			// さらに前に "at <バッファの ID> " を付けると、そのバッファをタブに持つ client のペインを割る（ext.PaneOpenParams.Anchor。#584）。
+			var anchor ext.BufferID
+			text := a.Text
+			if rest, ok := strings.CutPrefix(text, "at "); ok {
+				n, after, _ := strings.Cut(rest, " ")
+				id, _ := strconv.ParseUint(n, 10, 64)
+				anchor, text = ext.BufferID(id), after
+			}
+			kind, wait := strings.CutPrefix(text, "wait ")
 			kind, thenDiff := strings.CutPrefix(kind, "thendiff ")
 			kind, center := strings.CutPrefix(kind, "center ")
 			kind, closing := strings.CutPrefix(kind, "closing ")
@@ -244,7 +252,7 @@ func runFakeExt(mode string) int {
 			kind, focus := strings.CutPrefix(kind, "focus ")
 			// "left " を付けると、元のペインの左に開く（ext.PaneLeft。#569）。付けなければ下に開く。
 			kind, left := strings.CutPrefix(kind, "left ")
-			params := ext.PaneOpenParams{Component: fakePopup(kind).Component, Direction: ext.PaneDown, Size: 30, CloseOnSelect: center || closing, Focus: focus, Wait: wait}
+			params := ext.PaneOpenParams{Component: fakePopup(kind).Component, Direction: ext.PaneDown, Size: 30, CloseOnSelect: center || closing, Focus: focus, Wait: wait, Anchor: anchor}
 			if left {
 				params.Direction = ext.PaneLeft
 			}

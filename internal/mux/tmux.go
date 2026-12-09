@@ -66,8 +66,10 @@ func (t *Tmux) Unit(ctx context.Context) (string, error) {
 }
 
 // SplitPane は、split-window でペインを分割して開く。
-// Focus が false なら -d を付け、フォーカスを元のペインに残す。
+// Focus が false なら -d を付け、フォーカスを元のペインに残す。-d はアクティブなペインを変えないので、
+// Target と別のペイン（opts.Keep。#584）がアクティブなら、そのペインに残る。このため Keep は読まない。
 // Left なら、分割の前に元のペインの左隣のペインの幅を戻す（restoreLeftNeighbor。#439）。
+// 分割の後に、元のペインと新しいペインに左の並びと幅を覚えさせ、元のペインより右のペインに覚えた値を覚え直す（refreshRightMemos。#584）。
 func (t *Tmux) SplitPane(ctx context.Context, opts SplitOptions) (string, error) {
 	if err := checkCommand(opts.Target, opts.Command); err != nil {
 		return "", err
@@ -105,6 +107,12 @@ func (t *Tmux) SplitPane(ctx context.Context, opts SplitOptions) (string, error)
 	pane := strings.TrimSpace(out)
 	switch {
 	case opts.Direction != Left:
+	case !memoOK && opts.Transient && memo.window > 0:
+		// 左隣が無い元のペインの左に、閉じては開き直すペイン（diff/start の版）を開いた。並びの無い値（window の幅と開いたペイン）を覚える。
+		// 後で版のペインの左に木を開く（pane/open の Anchor。#584）と、refreshRightMemos が、覚えた値のあるこのペインの並びに木を入れて覚え直す。
+		// 覚えた値を消すと覚え直す相手から漏れ、木を開いたままファイルを移るたびに、版の幅を受け取った木を戻せず、
+		// 元のペインが半分に割られた（200 列で 99 → 49 列。PR #586 のレビューの必須 1）。
+		_, _ = t.run(ctx, "set-option", "-p", "-t", opts.Target, leftMemoOption, leftMemo{window: memo.window, opened: pane}.String())
 	case !memoOK:
 		// 左隣が無い（か、ペインの並びを読めなかった）。覚えた値を消し、次に左隣ができても、その幅を前の値で変えない。
 		_, _ = t.run(ctx, "set-option", "-p", "-u", "-t", opts.Target, leftMemoOption)
@@ -115,8 +123,46 @@ func (t *Tmux) SplitPane(ctx context.Context, opts SplitOptions) (string, error)
 			memo.opened = pane
 		}
 		_, _ = t.run(ctx, "set-option", "-p", "-t", opts.Target, leftMemoOption, memo.String())
+		// 新しいペインの左の並びは、分割の前の元のペインの左の並びと同じで、幅も変わらない。新しいペインにも同じ並びと幅を覚えさせ、
+		// 後で新しいペインを指して左に開く（pane/open の Anchor で版のペインの左に木を開く。#584）ときに戻せるようにする。
+		_, _ = t.run(ctx, "set-option", "-p", "-t", pane, leftMemoOption, leftMemo{window: memo.window, opened: leftNotTransient, widths: memo.widths}.String())
+	}
+	if opts.Direction == Left {
+		t.refreshRightMemos(ctx, opts.Target, pane)
 	}
 	return pane, nil
+}
+
+// refreshRightMemos は、target の左に pane を開いた後に、target より右にあって左の並びに pane が入ったペインのうち、
+// 覚えた値（leftMemoOption）のあるものの並びと幅を、今の並びと幅で覚え直す（#584）。覚えた値の opened はそのまま残す。
+//
+// pane/open の Anchor で版のペインの左に木を開くと、木は、ファイルのペイン（版を開いた元のペイン）の左の並びにも入る。
+// ファイルのペインに覚えた値は木を知らないので、そのままだと、ファイルを移る（版を閉じてファイルのペインの左に開き直す）ときに、
+// 閉じた版の幅を受け取った木を戻せず、ファイルのペインが狭まり続けた（200 列で 69、34、16、7 列。TestTmuxSplitPaneLeftOfAnchor）。
+// 元のペインそのものの左に開くとき（今までの pane/open と diff/start）は、元のペインより右に覚えた値のあるペインがふつう無いので、何も変えない。
+// 分割の後の手当てなので、tmux の誤りは無視する。
+//
+// req: FR-393
+func (t *Tmux) refreshRightMemos(ctx context.Context, target, pane string) {
+	l, ok := t.leftLayout(ctx, target)
+	if !ok {
+		return
+	}
+	for _, p := range l.panes {
+		m, found := l.memos[p.id]
+		if !found || p.id == target || p.id == pane {
+			continue
+		}
+		chain := leftChain(l.panes, p)
+		if !slices.ContainsFunc(chain, func(c tmuxPaneBox) bool { return c.id == pane }) {
+			continue
+		}
+		next := leftMemo{window: l.window, opened: m.opened}
+		for _, c := range chain {
+			next.widths = append(next.widths, leftWidth{id: c.id, width: c.width})
+		}
+		_, _ = t.run(ctx, "set-option", "-p", "-t", p.id, leftMemoOption, next.String())
+	}
 }
 
 // leftMemoOption は、Left で開く前の、元のペインの左に並ぶペインと幅を覚えておく、元のペインのユーザーオプション（set-option -p）の名前である（#439、#579）。
@@ -156,8 +202,9 @@ func (m leftMemo) String() string {
 
 // parseLeftMemo は、leftMemoOption の値を空白で分けたもの f を読む。形が違えば ok は false である
 // （#579 より前の「左隣のペインの ID、その幅、window の幅、左に開いたペインの ID」の形を含む。そのときは覚えていない扱いにする）。
+// 並びの無い「window の幅、左に開いたペインの ID」だけの値も読む（左隣の無いペインの左に版を開いたとき。#584）。
 func parseLeftMemo(f []string) (m leftMemo, ok bool) {
-	if len(f) < 4 || len(f)%2 != 0 {
+	if len(f) < 2 || len(f)%2 != 0 {
 		return leftMemo{}, false
 	}
 	window, err := strconv.Atoi(f[0])
@@ -254,8 +301,12 @@ func (t *Tmux) restoreLeftNeighbor(ctx context.Context, target string) (leftMemo
 			return l.memo, len(l.memo.widths) > 0
 		}
 	}
-	if !ok || len(l.chain) == 0 {
+	if !ok {
 		return leftMemo{}, false
+	}
+	if len(l.chain) == 0 {
+		// 左隣が無い（並びは読めた）。window の幅だけを返す（SplitPane が Transient のときに並びの無い値を覚える。#584）。
+		return leftMemo{window: l.window}, false
 	}
 	if l.memoOK {
 		// 左端から戻す。縮めたペインの幅は右隣が受け取るので、右隣の幅は読み直してから比べる。
@@ -295,6 +346,9 @@ type tmuxLeftLayout struct {
 	memoOK bool
 	// window は、window の幅である。
 	window int
+	// panes は、window のすべてのペインである。memos は、そのうち覚えた値のあるペインの ID と値である（refreshRightMemos）。
+	panes []tmuxPaneBox
+	memos map[string]leftMemo
 }
 
 // leftLayout は、元のペイン target の左に並ぶペインと、target に覚えた値（leftMemoOption）と、window の幅を返す。
@@ -325,6 +379,12 @@ func (t *Tmux) leftLayout(ctx context.Context, target string) (l tmuxLeftLayout,
 			continue
 		}
 		panes = append(panes, tmuxPaneBox{id: f[0], left: n[0], right: n[1], top: n[2], bottom: n[3], width: n[4]})
+		if m, mok := parseLeftMemo(f[7:]); mok {
+			if l.memos == nil {
+				l.memos = map[string]leftMemo{}
+			}
+			l.memos[f[0]] = m
+		}
 		if f[0] == target {
 			self = len(panes) - 1
 			l.memo, l.memoOK = parseLeftMemo(f[7:])
@@ -338,6 +398,7 @@ func (t *Tmux) leftLayout(ctx context.Context, target string) (l tmuxLeftLayout,
 		return tmuxLeftLayout{}, false
 	}
 	l.chain = leftChain(panes, panes[self])
+	l.panes = panes
 	return l, true
 }
 

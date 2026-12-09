@@ -84,6 +84,39 @@ func TestHerdrAppSplitPane(t *testing.T) {
 	}
 }
 
+// Keep（#584。pane/open の Anchor でカーソルのあるペインと別のペインを割る）があれば、依頼は Target の端末に書き、
+// Focus が false のときだけ依頼の keep に Keep を入れる（mod がフォーカスを戻す先）。Focus が true か、Keep が Target と同じなら入れない。
+//
+// req: FR-393
+func TestHerdrAppSplitPaneKeep(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		focus bool
+		keep  string
+		want  string
+	}{
+		{"keep", false, "t5", "t5"},
+		{"focus", true, "t5", ""},
+		{"same", false, "t8", ""},
+		{"none", false, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, hc := newHerdrApp(t)
+			hc.ServeMod(t, func(string, muxtest.Request) muxtest.Reply { return muxtest.Reply{Terminal: "t9"} })
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			opts := SplitOptions{Target: "t8", Direction: Left, Size: 22, Focus: tc.focus, Keep: tc.keep, Command: Command{Args: []string{"true"}}}
+			if pane, err := a.SplitPane(ctx, opts); err != nil || pane != "t9" {
+				t.Fatalf("SplitPane = %q, %v; want t9, nil", pane, err)
+			}
+			got := hc.Served()
+			if len(got) != 1 || got[0].Terminal != "t8" || got[0].Request.Keep != tc.want || got[0].Request.Direction != "left" || got[0].Request.Size != 22 {
+				t.Errorf("依頼 = %+v, want 端末 t8 に keep %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // mod がペインを割った後にフォーカスだけを移せなかったら、SplitPane は新しい端末の番地と ErrFocusAfterSplit を返す。
 // mod の誤りは、その文言を含む誤りになる。
 func TestHerdrAppSplitPaneErrors(t *testing.T) {

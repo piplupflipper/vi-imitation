@@ -162,4 +162,6 @@ package ext
 // 0.36.0 で、pane/open に、端末多重化ソフトの分割が終わるまで応答を待つ指定（PaneOpenParams.Wait）と、
 // 応答の時点で出している場所（PaneOpenResult.Placement）を足した（#575。FR-392）。
 // 古い本体は Wait を読まずに捨て、分割を頼む前に応答し、Placement を送らない。使う拡張機能は、要る版を VersionLess で apiVersion と比べる。
-const APIVersion = "0.36.0"
+// 0.37.0 で、pane/open に、割るペインを、そのペインの client がタブに持つバッファで指す PaneOpenParams.Anchor を足した（#584。FR-393）。
+// 古い本体は Anchor を読まずに捨て、元の client のペインを割る。使う拡張機能は、要る版を VersionLess で apiVersion と比べる。
+const APIVersion = "0.37.0"

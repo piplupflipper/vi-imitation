@@ -119,6 +119,10 @@ func isViewMethod(method string) bool {
 // 待つ期限（40 秒）まで遅れうるので、それより短い期限の ctx を渡さない。
 // 古い本体（API 0.35.0 まで）は Wait を読まずに捨て、分割を頼む前に応答する（ext.PaneOpenParams.Wait の doc）。
 //
+// p.Anchor（API 0.37.0 から。#584）に buffer/create で作ったバッファ（見比べの版など）の ID を入れると、そのバッファをタブに持つ client の
+// ペインを割る。どの client のタブでもなければ、本体は ext.CodeInvalidParams の *ext.Error で断る。
+// 古い本体（API 0.36.0 まで）は Anchor を読まずに捨て、元の client のペインを割る（ext.PaneOpenParams.Anchor の doc）。
+//
 // 戻り値の ID を覚えて OnView で照らす拡張機能は、OpenPaneThen を使う。OpenPane が戻った後に ID を覚えると、
 // 覚える前にその ID の知らせ（Wait なら、応答の前に起きて本体が溜めた view/closed など）を OnView で受け取りうる。
 func (s *Server) OpenPane(ctx context.Context, p ext.PaneOpenParams) (ext.PaneOpenResult, error) {

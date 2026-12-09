@@ -224,11 +224,15 @@ func TestHerdrSplitPaneDefaults(t *testing.T) {
 
 // TestHerdrSplitPaneLeft は、Left なら右に開いてから pane.swap で元のペインと入れ替え、
 // Focus のとおりのペインへ pane.focus でフォーカスを移し直すことを確かめる（#437）。
+// Keep があれば（#584。pane/open の Anchor でカーソルのあるペインと別のペインを割る）、Focus が false のときは Keep のペインへ移し直す。
+//
+// req: FR-393
 func TestHerdrSplitPaneLeft(t *testing.T) {
 	for _, tc := range []struct {
 		focus bool
+		keep  string
 		want  string
-	}{{true, "wW:p2"}, {false, "wW:p8"}} {
+	}{{true, "", "wW:p2"}, {false, "", "wW:p8"}, {false, "wW:p9", "wW:p9"}, {true, "wW:p9", "wW:p2"}} {
 		f := newFakeHerdr(t, func(req herdrRequest) map[string]any {
 			if req.Method == "pane.swap" || req.Method == "pane.focus" {
 				return ok(map[string]any{"type": "ok"})
@@ -236,7 +240,7 @@ func TestHerdrSplitPaneLeft(t *testing.T) {
 			return ok(map[string]any{"plugin_pane": map[string]any{"pane": paneInfo("wW:p2", "wW:t4")}})
 		})
 		h := &Herdr{Socket: f.socket, Pane: "wW:p7"}
-		pane, err := h.SplitPane(testCtx(t), SplitOptions{Target: "wW:p8", Direction: Left, Focus: tc.focus, Command: Command{Args: []string{"x"}}})
+		pane, err := h.SplitPane(testCtx(t), SplitOptions{Target: "wW:p8", Direction: Left, Focus: tc.focus, Keep: tc.keep, Command: Command{Args: []string{"x"}}})
 		if err != nil || pane != "wW:p2" {
 			t.Fatalf("SplitPane = %q, %v; want wW:p2", pane, err)
 		}

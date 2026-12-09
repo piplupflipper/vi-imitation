@@ -168,6 +168,7 @@ type Request struct {
 	Size      int      `json:"size,omitempty"`
 	Focus     bool     `json:"focus"`
 	Terminal  string   `json:"terminal,omitempty"`
+	Keep      string   `json:"keep,omitempty"`
 }
 
 // Reply は、mod が書き返す結果である（internal/mux の herdrAppReply と同じ形）。

@@ -71,6 +71,10 @@ type PaneOptions struct {
 	Size int
 	// Focus は、新しいペインへフォーカスを移すことを表す。
 	Focus bool
+	// Keep は、Focus が false のときにフォーカスを残すペインの識別子である（#584。FR-393）。
+	// ext.PaneOpenParams.Anchor で元の client と別の client のペインを割るときに、元の client のペインを入れる。
+	// 空なら、割るペイン（Config.OpenPane の from）に残す（今までどおり）。
+	Keep string
 }
 
 // DefaultPopupAwaitTimeout は、Config.PopupAwaitTimeout の既定である（仮。#452）。
@@ -542,8 +546,11 @@ func (e *Editor) later(f func()) {
 // herdr app の mod の結果を待って戻るので、拡張機能がこの応答の後に送る分割（diff/start など）は、このペインの分割と混ざらない。
 // 応答を返すまでに起きたこの部品についての知らせ（部品の client が切れた view/closed、元の client のタブが替わった view/tabChange など）は、
 // 溜めて応答の直後に送る（sendViewNotify。PR #576 のレビューの必須 1）。
+// Anchor（#584）があれば、元の client のペインに代えて、そのバッファをタブに持つ client のペインを割る（paneAnchor）。
+// 元の client は変えない（部品のキーと view/tabChange は元の client のもの）。Focus が false なら、フォーカスを元の client のペインに残させる
+// （PaneOptions.Keep）。
 //
-// req: FR-115, FR-123, FR-147, FR-354, FR-392
+// req: FR-115, FR-123, FR-147, FR-354, FR-392, FR-393
 func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 	p := ev.Params
 	if e.cur == nil {
@@ -554,10 +561,14 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 		_ = ev.ReplyError(invalidParams("%v", err))
 		return
 	}
+	// ポップアップの中の client（FR-354）は、裏の下のペインを分けず、端末多重化ソフトの外と同じく自分の画面の中央に出す（FR-123）。
+	pane, keep, err := e.paneAnchor(p.Anchor)
+	if err != nil {
+		_ = ev.ReplyError(err)
+		return
+	}
 	f := e.newComponentFloat(p.Component, ev.Extension)
 	f.closeOnSelect = p.CloseOnSelect
-	// ポップアップの中の client（FR-354）は、裏の下のペインを分けず、端末多重化ソフトの外と同じく自分の画面の中央に出す（FR-123）。
-	pane := e.view.info.layoutPane()
 	if p.Placement == ext.PaneCenter || e.cfg.OpenPane == nil || pane == "" {
 		f.center, f.focused = true, true
 		e.openFloat(f)
@@ -593,7 +604,7 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 	}
 
 	open, dir, c := e.cfg.OpenPane, e.workDir(), e.view
-	opts := PaneOptions{Direction: p.Direction, Size: p.Size, Focus: p.Focus}
+	opts := PaneOptions{Direction: p.Direction, Size: p.Size, Focus: p.Focus, Keep: keep}
 	if p.Focus {
 		// フォーカスは新しいペインへ移るので、元の client の画面の診断のポップアップを閉じ、カーソルが止まった契機を知らせない
 		// （cursorhold.go の leaveFocus。PR #333 の再レビューの推奨 1）。開けなかったら、中央のポップアップが元の client のフォーカスを取る。
@@ -623,6 +634,29 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 			})
 		})
 	}()
+}
+
+// paneAnchor は、pane/open で割るペインを返す（ext.PaneOpenParams.Anchor。#584）。
+// anchor が 0 なら、読み込んでいる client（元の client）のペインを返す。anchor があれば、そのバッファをタブに持つ編集の client のペインを返し、
+// その client が元の client と別なら、フォーカスを残す元の client のペインを keep に返す（PaneOptions.Keep）。
+// どちらも layoutPane で、ポップアップの中の client と端末多重化ソフトの外では空である（呼び出し側は中央のポップアップに出す）。
+// anchor のバッファが無いか、どの client のタブでもなければ、CodeInvalidParams の誤りを返す（元の client のペインを割ると、
+// 拡張機能の意図した並びにならないため）。
+//
+// req: FR-393
+func (e *Editor) paneAnchor(anchor ext.BufferID) (pane, keep string, err error) {
+	pane = e.view.info.layoutPane()
+	if anchor == 0 {
+		return pane, "", nil
+	}
+	bs := e.findBuffer(anchor)
+	if bs == nil || bs.owner == nil || !bs.owner.attached() {
+		return "", "", invalidParams("anchor buffer %d is not a tab of any client", anchor)
+	}
+	if bs.owner == e.view {
+		return pane, "", nil
+	}
+	return bs.owner.info.layoutPane(), pane, nil
 }
 
 // notifyPaneTabs は、読み込んでいる client のカーソルのあるタブ（tab）が、分割したペインの部品ごとに最後に知らせたタブから替わっていれば、

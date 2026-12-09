@@ -257,8 +257,9 @@ func TestDiffSplitHerdrApp(t *testing.T) {
 // herdr app の中で pane/open に left を渡すと（editor.PaneOptions.Direction が ext.PaneLeft）、server は元の client の端末（t7）に
 // 左へ割る依頼を書く（#569）。Focus が false なら、フォーカスを新しいペインへ移さない依頼にする（mod が元のペインへ移し直す）。
 // 右と下と、向きを省いたときは、今までどおり右と下に割る依頼にする。
+// PaneOptions.Keep（pane/open の Anchor。#584）があれば、割るペインの端末（t7）に書き、フォーカスを残す端末を依頼の keep に入れる。
 //
-// req: FR-391
+// req: FR-391, FR-393
 func TestOpenPaneDirectionHerdrApp(t *testing.T) {
 	hc := inHerdrApp(t)
 	hc.ServeMod(t, func(_ string, req muxtest.Request) muxtest.Reply {
@@ -277,6 +278,8 @@ func TestOpenPaneDirectionHerdrApp(t *testing.T) {
 		{editor.PaneOptions{Direction: ext.PaneRight}, "right"},
 		{editor.PaneOptions{}, "right"},
 		{editor.PaneOptions{Direction: ext.PaneDown}, "down"},
+		// pane/open の Anchor（#584）で、元の client のペイン t5 と別のペインを割るときは、フォーカスを残す t5 を依頼の keep に入れる。
+		{editor.PaneOptions{Direction: ext.PaneLeft, Size: 22, Keep: "t5"}, "left"},
 	} {
 		if err := srv.openPane("t7", uint64(100+i), dir, tt.opts); err != nil {
 			t.Fatalf("openPane(%+v) = %v", tt.opts, err)
@@ -287,8 +290,9 @@ func TestOpenPaneDirectionHerdrApp(t *testing.T) {
 			t.Fatalf("mod への split の依頼 = %d 件, want %d", len(served), i+1)
 		}
 		got := served[i]
-		if got.Terminal != "t7" || got.Request.Direction != tt.want || got.Request.Focus != tt.opts.Focus {
-			t.Errorf("openPane(%+v) の依頼 = %+v, want 端末 t7 に %s へ割り Focus=%v", tt.opts, got, tt.want, tt.opts.Focus)
+		if got.Terminal != "t7" || got.Request.Direction != tt.want || got.Request.Focus != tt.opts.Focus || got.Request.Keep != tt.opts.Keep ||
+			got.Request.Size != tt.opts.Size {
+			t.Errorf("openPane(%+v) の依頼 = %+v, want 端末 t7 に %s へ割り Focus=%v keep=%q", tt.opts, got, tt.want, tt.opts.Focus, tt.opts.Keep)
 		}
 	}
 }

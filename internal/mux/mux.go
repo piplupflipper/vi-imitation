@@ -119,6 +119,11 @@ type SplitOptions struct {
 	Command Command
 	// Focus は、新しいペインへフォーカスを移すかである。
 	Focus bool
+	// Keep は、Focus が false のときにフォーカスを残すペインの識別子である（#584。pane/open の Anchor で、カーソルのあるペインと別の
+	// ペインを割るとき）。空なら、Target に残す（今までどおり）。
+	// tmux は、split-window -d がアクティブなペインを変えないので読まない。herdr は、左の入れ替えの後にフォーカスを移し直す先にする。
+	// herdr app は、依頼の keep に入れ、mod がフォーカスを戻す先にする（keep を読まない古い mod は Target に戻す）。
+	Keep string
 	// Transient は、新しいペインが、閉じては同じ元のペインから開き直されるペインであることを表す（diff/start の版のペイン。#439）。
 	// tmux で Left に開くときだけ使う。次に Left で開くときに、このペインがまだ左隣にあれば、閉じかけとみて閉じるのを待ってから
 	// 左隣のペインの幅を戻す（Tmux.SplitPane）。pane/open で開くペイン（木など。開いたまま残す）では false にする。

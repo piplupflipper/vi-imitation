@@ -97,6 +97,10 @@ func (h *Herdr) Unit(ctx context.Context) (string, error) {
 
 // SplitPane は、同梱するプラグインの entrypoint を、placement を split にして plugin.pane.open で開く。
 // opts.Size は使わない（herdr 0.9.0 の plugin.pane.open は、split のときに width と height を受け付けない）。
+// Left で Focus が false なら、入れ替えの後にフォーカスを opts.Keep（空なら opts.Target）へ移し直す（swapLeft。#584）。
+// Right と Down では、plugin.pane.open の focus を false にして、フォーカスを動かさない（Keep は読まない）。
+//
+// req: FR-393
 func (h *Herdr) SplitPane(ctx context.Context, opts SplitOptions) (string, error) {
 	if err := checkCommand(opts.Target, opts.Command); err != nil {
 		return "", err
@@ -126,7 +130,11 @@ func (h *Herdr) SplitPane(ctx context.Context, opts SplitOptions) (string, error
 		return "", errors.New("herdr plugin.pane.open: no pane id in the response")
 	}
 	if opts.Direction == Left {
-		if err := h.swapLeft(ctx, pane, opts.Target, opts.Focus); err != nil {
+		keep := opts.Target
+		if opts.Keep != "" {
+			keep = opts.Keep
+		}
+		if err := h.swapLeft(ctx, pane, opts.Target, keep, opts.Focus); err != nil {
 			if errors.Is(err, ErrFocusAfterSplit) {
 				return pane, err
 			}
@@ -139,10 +147,11 @@ func (h *Herdr) SplitPane(ctx context.Context, opts SplitOptions) (string, error
 // swapLeft は、target の右に開いた pane を、pane.swap で target と入れ替え、元のペインの左に置く（Direction の Left）。
 // herdr 0.9.0 の plugin.pane.open と pane.split は、分割の向きに right と down しか受け付けない（API の schema の SplitDirection）。
 // 入れ替えた後のフォーカスは、focus を false で開いても左の新しいペインにあった（2026-11-26 に herdr 0.9.0 で確かめた）。
-// このため入れ替えた後に、focus なら pane へ、そうでなければ target へ、pane.focus でフォーカスを移し直す。
+// このため入れ替えた後に、focus なら pane へ、そうでなければ keep（SplitOptions.Keep。空でなければ。無ければ target）へ、
+// pane.focus でフォーカスを移し直す。
 // 入れ替えられなかったら、開いた pane を閉じて誤りを返す（向きの違うペインを残さない）。
 // 入れ替えた後にフォーカスを移せなかったら、pane は残して ErrFocusAfterSplit を包んだ誤りを返す（PR #438 のレビューの推奨 2）。
-func (h *Herdr) swapLeft(ctx context.Context, pane, target string, focus bool) error {
+func (h *Herdr) swapLeft(ctx context.Context, pane, target, keep string, focus bool) error {
 	err := h.call(ctx, "pane.swap", map[string]any{"source_pane_id": pane, "target_pane_id": target}, nil)
 	if err != nil {
 		if cerr := h.ClosePane(ctx, pane); cerr != nil {
@@ -150,7 +159,7 @@ func (h *Herdr) swapLeft(ctx context.Context, pane, target string, focus bool) e
 		}
 		return err
 	}
-	focused := target
+	focused := keep
 	if focus {
 		focused = pane
 	}

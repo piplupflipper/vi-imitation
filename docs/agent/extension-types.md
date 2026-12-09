@@ -1322,6 +1322,18 @@ Placement が PaneCenter（center） のときと、端末多重化ソフトの�
   送るときは、それより短い期限の ctx を渡さない（ext/server の Server.OpenPane）。ループの外の goroutine から送る。
   API 0.35.0 までの本体は Wait を読まずに捨て、分割を頼む前に応答する。拡張機能は initialize の apiVersion を
   VersionLess で 0.36.0 と比べ、古い本体では、続く分割の前に少し待つなどに代える。
+- `anchor`（`BufferID`、省ける）: 割るペインを、そのペインの client がタブに持つバッファの ID で指す（API 0.37.0 から）。
+  0（省く）なら、今までどおり元の client（その拡張機能へ最後に問い合わせを始めた client）のペインを割る。
+  指定すると、本体はそのバッファをタブに持つ編集の client のペインを、Direction と Size のとおりに割る（Size はそのペインの大きさに対する
+  百分率のまま）。見比べ（diff/start）の版のバッファを指せば、版のペインの左に木を開ける（mrreview-vi。版のペインの client は版だけをタブに持つ）。
+  割るペインが変わるだけで、元の client は変わらない。ペインの中のキーと選んだ項目は元の client の操作で、view/tabChange も元の client の
+  タブで送る。Focus が false なら、フォーカスは元の client のペイン（カーソルのあるペイン）に残し、Anchor のペインへは移さない。
+  Wait の応答の時機と知らせを溜める振る舞いは、Anchor に依らない。
+  本体の知らないバッファか、どの client のタブでもないバッファ（閉じた版など）なら、pane/open を CodeInvalidParams の誤りで断る
+  （元の client のペインを割ると、並びが拡張機能の意図と違ってしまうため。拡張機能は Anchor を外して送り直すなどを選べる）。
+  Placement が PaneCenter（center） のときと、端末多重化ソフトの外では、中央のポップアップに出す（Anchor の検査はする）。
+  API 0.36.0 までの本体は Anchor を読まずに捨て、元の client のペインを割る。拡張機能は initialize の apiVersion を
+  VersionLess で 0.37.0 と比べ、古い本体では、版のペインを閉じてから開き直すなどに代える。
 
 #### `ViewComponent`
 
