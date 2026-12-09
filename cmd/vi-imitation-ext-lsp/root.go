@@ -31,7 +31,7 @@ const rootArgMarkers = "--markers"
 //     バッファのファイルは、そのディレクトリの下になければならない
 //   - --markers: そのバッファのファイルを含む、指定した根をやめ、目印で探す根へ戻す。
 //     あわせて、言語サーバーを選ぶ条件（FR-395）を調べ直し、選ぶ言語サーバーが変わったら、呼んだバッファと、
-//     同じ client の同じファイルの種類のバッファを、選び直した言語サーバーへ移す（reselect）
+//     同じ client のバッファ（ファイルの種類によらない）のうち選び直すと別の言語サーバーになるものを、選び直した言語サーバーへ移す（reselect）
 //
 // 根を変えたら、同じ言語サーバーで開いているすべてのバッファの根を決め直し、根の変わったバッファを、新しい根の client へ移す（reassign）。
 // 受け持つバッファが残らなくなった client の言語サーバーは止める。
@@ -57,11 +57,11 @@ func (x *extension) rootCommand(_ context.Context, _ *server.Buffer, p *ext.Comm
 		x.showMessage(ext.MessageInfo, x.describeRoot(c))
 		return ext.CommandExecuteResult{OK: true}, nil
 	}
-	// 根を変えると条件を調べる起点が変わり、宣言のファイルを書き換えた後に打つこともあるので、条件の結果を忘れる（FR-395）。
-	// --markers では、呼んだバッファと、同じ client の同じファイルの種類のバッファの言語サーバーを選び直す（reselect）。
-	// 根を指定したときは選び直さず、後から開くファイルで調べ直す。
-	clear(x.verdicts)
 	if arg == rootArgMarkers {
+		// 依存を入れた後や宣言のファイルを書き換えた後に打つので、条件の結果を忘れ、呼んだバッファと、
+		// 同じ client（言語サーバーと根の組）のバッファの言語サーバーを選び直す（reselect。FR-395）。
+		// 根を指定したとき（下）は、結果を忘れず、選び直さない。同じ根に 2 つの言語サーバーが並ばないようにするためである。
+		clear(x.verdicts)
 		pins := x.pins[c.server]
 		x.pins[c.server] = slices.DeleteFunc(slices.Clone(pins), func(r string) bool { return within(path, r) })
 		if len(x.pins[c.server]) == 0 {

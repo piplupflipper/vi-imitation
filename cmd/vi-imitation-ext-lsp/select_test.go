@@ -234,24 +234,37 @@ func TestSelectByTOML(t *testing.T) {
 
 // TestReselectOnMarkers は、node_modules の無い worktree で開いたファイル（vtsls を選ぶ）が、依存を入れた後も、
 // :e! に当たる buffer/open の送り直しと新しく開くファイルでは vtsls のまま（結果を覚えている）で、
-// lsp.root --markers を打つと、呼んだバッファと同じ根の同じファイルの種類のバッファが tsgo へ移り、
+// lsp.root --markers を打つと、呼んだバッファと同じ根の vtsls のバッファ（.ts と .tsx）が tsgo へ移り、
 // languageId を tsgo の設定で作り直し、受け持ちの無くなった vtsls を止め、lsp.root の理由が新しいものになることを確かめる。
+// 同じ根の別の言語サーバーのバッファ（.json）と、別の根の vtsls のバッファは動かさないことも確かめる。
 //
 // req: FR-395
 func TestReselectOnMarkers(t *testing.T) {
 	dir := t.TempDir()
-	vtslsLog, tsgoLog := filepath.Join(dir, "vtsls.log"), filepath.Join(dir, "tsgo.log")
+	vtslsLog, tsgoLog, jsonLog := filepath.Join(dir, "vtsls.log"), filepath.Join(dir, "tsgo.log"), filepath.Join(dir, "json.log")
+	ts := []string{"typescript", "typescriptreact"}
 	h := startHost(t, hostOptions{maxRestarts: -1, servers: map[string]any{
-		"vtsls": fakeServer(vtslsLog, []string{"typescript"}, map[string]any{"languageId": "x-vtsls"}),
-		"tsgo": fakeServer(tsgoLog, []string{"typescript"}, map[string]any{
+		"vtsls": fakeServer(vtslsLog, ts, map[string]any{"languageId": "x-vtsls"}),
+		"tsgo": fakeServer(tsgoLog, ts, map[string]any{
 			"command": "fakels-tsc", "commandSearch": "node",
 			"when": map[string]any{"npm": map[string]any{"package": "typescript", "version": ">= 7.0.0-0"}},
 		}),
+		"jsonls": fakeServer(jsonLog, []string{"json"}, nil),
 	}})
 	h.touch("wt/.git", 0o600)
 	h.write("wt/packages/new/package.json", "{}")
+	h.write("wt/packages/other/package.json", "{}")
 	a := h.openAs(1, "wt/packages/new/a.ts", "typescript", "a")
 	_, vpid := h.didOpenOf(vtslsLog, pathToURI(a))
+	// 同じ根の .tsx と、同じ根の別の言語サーバーの .json と、別の根の .ts。
+	e := h.openAs(3, "wt/packages/new/e.tsx", "typescriptreact", "e")
+	if _, pid := h.didOpenOf(vtslsLog, pathToURI(e)); pid != vpid {
+		t.Errorf("e.tsx went to %d, want vtsls %d", pid, vpid)
+	}
+	j := h.openAs(4, "wt/packages/new/c.json", "json", "j")
+	_, jpid := h.didOpenOf(jsonLog, pathToURI(j))
+	o := h.openAs(5, "wt/packages/other/o.ts", "typescript", "o")
+	_, opid := h.didOpenOf(vtslsLog, pathToURI(o))
 
 	// 依存を入れる（pnpm install に当たる）。
 	h.write("wt/packages/new/node_modules/typescript/package.json", `{"name": "typescript", "version": "7.0.2"}`)
@@ -269,16 +282,33 @@ func TestReselectOnMarkers(t *testing.T) {
 	if res := h.runRoot(2, rootArgMarkers); !res.OK {
 		t.Fatalf("lsp.root --markers = %+v", res)
 	}
-	if msg := receive(t, h.msgs, "message/show"); !strings.Contains(msg.Text, "vtsls から tsgo に選び直し") || !strings.Contains(msg.Text, "バッファ 2 個") {
+	if msg := receive(t, h.msgs, "message/show"); !strings.Contains(msg.Text, "vtsls から tsgo に選び直し") || !strings.Contains(msg.Text, "バッファ 3 個") {
 		t.Errorf("lsp.root --markers message = %q", msg.Text)
 	}
-	for _, p := range []string{a, b} {
+	for p, lang := range map[string]string{a: "typescript", b: "typescript", e: "typescriptreact"} {
 		open, _ := h.didOpenOf(tsgoLog, pathToURI(p))
-		if open.TextDocument.LanguageID != "typescript" {
-			t.Errorf("languageId of %s in tsgo = %q, want typescript", p, open.TextDocument.LanguageID)
+		if open.TextDocument.LanguageID != lang {
+			t.Errorf("languageId of %s in tsgo = %q, want %s", p, open.TextDocument.LanguageID, lang)
 		}
 	}
 	h.waitLogFile(vtslsLog, "shutdown of vtsls", func(e logEntry) bool { return e.Kind == lspShutdown && e.Pid == vpid })
+	// 別の言語サーバーの .json と、別の根の vtsls は動かさない。
+	time.Sleep(100 * time.Millisecond)
+	for _, en := range readLogFile(jsonLog) {
+		if en.Kind == lspShutdown || en.Kind == lspDidClose || en.Pid != jpid {
+			t.Errorf("jsonls was touched: %s by %d", en.Kind, en.Pid)
+		}
+	}
+	for _, en := range readLogFile(vtslsLog) {
+		if en.Pid == opid && (en.Kind == lspShutdown || en.Kind == lspDidClose) {
+			t.Errorf("vtsls of the other root received %s", en.Kind)
+		}
+	}
+	for _, en := range readLogFile(tsgoLog) {
+		if en.Kind == lspDidOpen && decode[didOpenParams](t, en.Value).TextDocument.URI == pathToURI(o) {
+			t.Errorf("o.ts of the other root moved to tsgo")
+		}
+	}
 	if res := h.runRoot(1, ""); !res.OK {
 		t.Fatalf("lsp.root = %+v", res)
 	}

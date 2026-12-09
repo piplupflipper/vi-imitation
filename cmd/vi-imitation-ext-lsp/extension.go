@@ -63,7 +63,7 @@ type extension struct {
 	// pins は、言語サーバーの名前から、lsp.root で指定した根の一覧への対応である。ループだけが触る（FR-322）。
 	pins map[string][]string
 	// verdicts は、条件付きの言語サーバーと根の組から、その条件を調べた結果への対応である。ループだけが触る。
-	// lsp.root を打つと空にする（FR-395。select.go）。
+	// lsp.root --markers を打つと空にする（FR-395。select.go）。
 	verdicts map[clientKey]verdict
 	// reasons は、言語サーバーと根の組から、その言語サーバーを選んだ理由への対応である。ループだけが触る（lsp.root の表示。FR-395）。
 	reasons map[clientKey]string
