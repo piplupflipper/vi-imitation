@@ -71,7 +71,9 @@ endif
 
 .PHONY: help
 help: ## ターゲットの一覧を表示する
-	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  %-12s %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} \
+		{name[NR] = $$1; desc[NR] = $$2; if (length($$1) > w) w = length($$1)} \
+		END {for (i = 1; i <= NR; i++) printf "  %-" w "s  %s\n", name[i], desc[i]}'
 
 .PHONY: fmt
 fmt: ## コードを整形する（gofumpt と goimports）
@@ -200,6 +202,20 @@ dist-smoke: dist ## ビルド用の道具の無いコンテナで配布物を起
 			-v $(abspath internal/distcheck/testdata/smoke.sh):/smoke.sh:ro \
 			$$img /bin/sh /smoke.sh /opt/vi-imitation || exit 1; \
 	done
+
+# 配布物を置く場所（#594）。配布物は版ごとのディレクトリに写し、current の symlink を最後に張り替える。
+# 古い版のディレクトリは消さないので、current を前の版へ張り直せば戻せる。
+# 同じ場所には、利用者の拡張機能（extensions/）と、手元でビルドした tree-sitter と markdown の文法も置かれる。
+# このため uninstall は用意しない（ディレクトリごと消すと、それらも消える）。
+INSTALL_DIR ?= $(or $(XDG_DATA_HOME),$(HOME)/.local/share)/vi-imitation
+
+.PHONY: install
+install: dist ## 配布物を INSTALL_DIR（既定は ~/.local/share/vi-imitation）に写し、current を張り替える
+	mkdir -p $(INSTALL_DIR)
+	rm -rf $(INSTALL_DIR)/$(DIST_NAME)
+	cp -a $(DIST_DIR) $(INSTALL_DIR)/$(DIST_NAME)
+	ln -sfn $(DIST_NAME) $(INSTALL_DIR)/current
+	@echo "installed: $(INSTALL_DIR)/current -> $(DIST_NAME)"
 
 .PHONY: run
 run: ## ビルドせずに実行する
