@@ -611,6 +611,17 @@ type EditorOpenParams struct {
 	// 写しのポップアップを :tabopen でタブへ広げると、本物のファイルを開いて Position へ移る。
 	// 応答の Buffer は写しのバッファの番号、Moved は false である。
 	Peek bool `json:"peek,omitempty"`
+	// Tab は、Focus が false のときも、開いたバッファをタブにすることを表す（API 0.38.0 から。#591。FR-394）。
+	// 本体は、Focus が true のときと同じ client の、カーソルのあるタブの右にタブを足し、カーソルとフォーカスは動かさない。
+	// 既にどれかの client のタブになっているバッファは、タブを動かさずにそのバッファを返す。
+	// 画面に出さないバッファ（Tab を付けずに Focus を false にして開いたもの。FR-109）は、タブにする。
+	// Focus が true のときと Peek のときは読まない。
+	//
+	// 続けて開いたタブは、どれもカーソルのあるタブのすぐ右に入るので、後に開いたものほど左に並ぶ。
+	// 複数のファイルを、カーソルのあるタブの右に順に並べたいときは、逆の順に開く。
+	// API 0.37.0 までの本体は Tab を読まずに捨て、まだ開いていないファイルを画面に出さないバッファにする。
+	// 拡張機能は initialize の apiVersion を VersionLess で 0.38.0 と比べ、古い本体では送らないなどに代える。
+	Tab bool `json:"tab,omitempty"`
 }
 
 // Validate は、Path と Buffer のどちらか一方だけを指定していることと、Path が絶対パスであることを検査する。

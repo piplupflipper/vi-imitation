@@ -4654,6 +4654,36 @@ s.OnView(func(_ context.Context, e *server.ViewEvent) {
 })
 ```
 
+### ファイルをタブとして開く
+
+ファイルかバッファを開くには、`OpenEditor` を使う（`editor/open`）。
+`Focus` を `true` にするとタブにして移り、`false` にするとカーソルを移さずに開く。
+`Focus` が `false` で、まだどのタブでもないファイルは、タブを増やさずに画面に出さないバッファとして開く（FR-109。`buffer/save` で書き出したらすぐ閉じる）。
+
+カーソルを移さずにタブとして足したいときは、`Tab` を `true` にする（拡張機能 API の 0.38.0 から。FR-394）。
+タブは、`Focus` が `true` のときと同じ client の、カーソルのあるタブの右に入る。カーソルのあるタブとフォーカスは替わらない。
+既にどれかの client のタブのファイルは、タブを動かさずにそのバッファを返す。画面に出さないバッファは、そのままタブにする（保存の後に閉じなくなる）。
+`Focus` が `true` のときと `Peek` のときは、`Tab` を読まない。
+コマンドの結果の `Open`（`ext.CommandExecuteResult.Open`）でも同じく効く。
+
+続けて開いたタブは、どれもカーソルのあるタブのすぐ右に入るので、後に開いたものほど左に並ぶ。
+複数のファイルを、カーソルのあるタブの右に順に並べるときは、逆の順に開く。
+
+```go
+// paths[0] へ移り、その右に paths[1:] を順に並べる。
+if _, err := s.OpenEditor(ctx, ext.EditorOpenParams{Path: paths[0], Focus: true}); err != nil {
+	return err
+}
+for i := len(paths) - 1; i >= 1; i-- {
+	if _, err := s.OpenEditor(ctx, ext.EditorOpenParams{Path: paths[i], Tab: true}); err != nil {
+		return err
+	}
+}
+```
+
+拡張機能 API が 0.38.0 より古い本体は、`Tab` を読まずに捨て、まだ開いていないファイルを画面に出さないバッファにする。
+`InitializeEvent` の `APIVersion` を `ext.VersionLess` で比べ、古い本体では送らない形に代える。
+
 ### yaegi の制限
 
 同じソースは `go build` でも通るが、yaegi v0.16.3 では次の点が Go と違う（2026-11-16 に確かめた）。

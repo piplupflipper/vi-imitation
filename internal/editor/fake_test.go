@@ -604,6 +604,54 @@ func runFakeExt(mode string) int {
 			}()
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
+		// fake.opentabs は、空白で区切った引数のパスのうち、最初のものを editor/open（focus）で開き、残りを逆の順に
+		// editor/open（focus が false で tab）で開く（mrreview-vi が :MrReview で変更ファイルをタブに並べる手順。#591）。
+		// 1 つ開くごとに応答を出力の欄 opentabs に書き、終わったら done を書く。
+		s.Command("fake.opentabs", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
+			var args struct{ Text string }
+			if err := json.Unmarshal(p.Args, &args); err != nil {
+				return ext.CommandExecuteResult{}, err
+			}
+			paths := strings.Fields(args.Text)
+			go func() {
+				open := func(op ext.EditorOpenParams) {
+					res, err := s.OpenEditor(hostCtx, op)
+					_ = s.AppendOutput("opentabs", fmt.Sprintf("%s buffer=%d moved=%v err=%v\n", filepath.Base(op.Path), res.Buffer, res.Moved, err))
+				}
+				if len(paths) > 0 {
+					open(ext.EditorOpenParams{Path: paths[0], Focus: true})
+				}
+				for i := len(paths) - 1; i >= 1; i-- {
+					open(ext.EditorOpenParams{Path: paths[i], Tab: true})
+				}
+				_ = s.AppendOutput("opentabs", "done\n")
+			}()
+			return ext.CommandExecuteResult{OK: true}, nil
+		})
+		// fake.openp は、引数の JSON を editor/open の params として送り、応答を出力の欄 openp に書く（#591）。
+		s.Command("fake.openp", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
+			var args struct{ Text string }
+			if err := json.Unmarshal(p.Args, &args); err != nil {
+				return ext.CommandExecuteResult{}, err
+			}
+			var op ext.EditorOpenParams
+			if err := json.Unmarshal([]byte(args.Text), &op); err != nil {
+				return ext.CommandExecuteResult{}, err
+			}
+			go func() {
+				res, err := s.OpenEditor(hostCtx, op)
+				_ = s.AppendOutput("openp", fmt.Sprintf("buffer=%d moved=%v err=%v done\n", res.Buffer, res.Moved, err))
+			}()
+			return ext.CommandExecuteResult{OK: true}, nil
+		})
+		// fake.opentab は、引数のパスを、focus が false で tab の Open として結果で返す（command/execute の結果の Open。#591）。
+		s.Command("fake.opentab", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
+			var args struct{ Text string }
+			if err := json.Unmarshal(p.Args, &args); err != nil {
+				return ext.CommandExecuteResult{}, err
+			}
+			return ext.CommandExecuteResult{OK: true, Open: &ext.EditorOpenParams{Path: args.Text, Tab: true}}, nil
+		})
 		s.Command("fake.echo", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
 			_ = s.ShowMessage(ext.MessageInfo, fmt.Sprintf("args=%s", p.Args))
 			return ext.CommandExecuteResult{OK: true}, nil
@@ -1013,6 +1061,8 @@ func fakeSpecs(t *testing.T) []exthost.Spec {
 				act(ext.ActivationCommand, "fake.pane"), act(ext.ActivationCommand, "fake.list"), act(ext.ActivationCommand, "fake.exec"),
 				act(ext.ActivationCommand, "fake.input"), act(ext.ActivationCommand, "fake.inputcancel"),
 				act(ext.ActivationCommand, "fake.inputseq"), act(ext.ActivationCommand, "fake.setreg"),
+				act(ext.ActivationCommand, "fake.opentabs"), act(ext.ActivationCommand, "fake.openp"),
+				act(ext.ActivationCommand, "fake.opentab"),
 			},
 			Contributes: ext.Contributes{
 				TextObjects: []ext.Contribution{contrib("fake.line", "il"), contrib("fake.slow", "is"), contrib("fake.hang", "ih")},
@@ -1027,6 +1077,7 @@ func fakeSpecs(t *testing.T) []exthost.Spec {
 					contrib("fake.popup", ""), contrib("fake.headdiff", ""), contrib("fake.pane", ""), contrib("fake.list", ""),
 					contrib("fake.exec", ""), contrib("fake.input", `\i`), contrib("fake.mixed", `\m`), contrib("fake.inputexit", `\x`),
 					contrib("fake.inputcancel", ""), contrib("fake.inputseq", ""), contrib("fake.setreg", ""),
+					contrib("fake.opentabs", ""), contrib("fake.openp", ""), contrib("fake.opentab", ""),
 				},
 				// ポップアップの中だけで効くキー（FR-69）。x は本体では文字を消すキーで、ポップアップの中ではこちらが先に効く。
 				// gx は g で始まるので、gg はキーの列が当たらずに本体の gg として動く。
