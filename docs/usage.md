@@ -25,6 +25,22 @@ tree-sitter の拡張機能（`extensions/treesitter/`）だけは glibc に動�
 2026-11-20 に Ubuntu の glibc 2.43 の上で作った配布物では、この拡張機能が要求する glibc のシンボルの版は `GLIBC_2.34` までだった（`objdump -T`）。
 古い glibc（AlmaLinux 8 の 2.28 など）と musl（Alpine など）の環境では、この拡張機能が起動せず、構文の色付けと tree-sitter のテキストオブジェクトを使えない。本体とほかの拡張機能は動く。
 
+### 配布物を置く
+
+`make install` は、`make dist` の配布物を `$XDG_DATA_HOME/vi-imitation/<配布物の名前>/`（`XDG_DATA_HOME` が空なら `~/.local/share/vi-imitation/`）に写し、同じ場所の `current` をそのディレクトリへの symlink に張り替える。
+置き場所は `make install INSTALL_DIR=<ディレクトリ>` で変えられる。
+
+```sh
+make install
+~/.local/share/vi-imitation/current/vi-imitation main.go
+```
+
+本体は実行ファイルの隣の `extensions/` を読むので、`current` を通して起動しても標準の拡張機能が動く。
+同じ名前の版がすでにあれば、写し直す。
+古い版のディレクトリは消さないので、`current` を前の版へ張り直せば戻せる。
+同じ場所には、利用者の拡張機能（`extensions/`）と、手元でビルドした tree-sitter と markdown の文法も置かれる。
+このため、ディレクトリごと消す `uninstall` は用意していない。
+
 ### 標準入力から読んだ中身を編集する
 
 Vim と同じく、起動の引数に `-` を書くと、標準入力から読んだ中身を名前の無いバッファで開く（要件定義 FR-158）。
