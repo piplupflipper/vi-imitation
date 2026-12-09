@@ -7,7 +7,7 @@
 //
 // ラベル（値は JSON。internal/mux/herdrapp.go と合わせる）:
 //   vi-imitation.pending=1        依頼のある端末の印。hc ls --label で探す（hc ls はラベルを返さない）
-//   vi-imitation.req.<番号>       依頼 {id, op, direction, argv, cwd, width, height, size, focus, terminal}
+//   vi-imitation.req.<番号>       依頼 {id, op, direction, argv, cwd, width, height, size, focus, terminal, keep}
 //   vi-imitation.res.<番号>       結果 {id, error, terminal, focus_error, focused, busy, ops, diag}
 //   vi-imitation.claim.<番号>     この mod の写しが依頼を引き受けた印（同じ依頼を 2 つの写しが処理しないため）
 //   vi-imitation.split=<番号>     split で開いた新しい端末に、その中で動く本体の包んだスクリプトが付ける印。
@@ -18,6 +18,7 @@
 // 依頼の op:
 //   split        元の端末のペインを direction（right、down、left）に割り、新しいペインで argv を起動する。
 //                left は右に割ってから pane.swap で元のペインと入れ替える。focus が false なら元のペインへフォーカスを戻す
+//                （keep があれば、元のペインでなく keep の端末のペインへ戻す。本体が、カーソルのあるペインと別のペインを割らせたとき。#584）
 //                size（元のペインに対する新しいペインの大きさの百分率）があれば、割った後に pane.resize で境目を動かして合わせる
 //                （fitSplit。#570）。合わせられなくても、割ったペインを使う。合わせ方の材料と結果を、結果の diag と記録の diag の行に書く
 //   focus        terminal の端末のペインへフォーカスを移す
@@ -838,8 +839,17 @@ export default class ViImitation extends View {
         }
         // フォーカスは、大きさを合わせるのを待たずに先に移し直す（focus が false のとき、合わせている間に打ったキーを新しいペインへ
         // 入れない。PR #574 のレビューの推奨 1）。pane.resize は pane を明示して渡すので、フォーカスに依らない見込みである。
+        // keep があれば（本体が、カーソルのあるペインと別のペインを割らせた。#584）、focus が false のときは元のペインでなく keep の端末の
+        // ペインへ戻す。keep の端末を出すペインが無ければ、元のペインへ戻して focus_error に書く。無いと分かるときは、
+        // paneOf の pane.focus {terminal} を呼ばない（無い対象への pane.focus は herdr app がトーストに出す）。
         try {
-          await command("pane.focus", { pane: req.focus ? newPane : from }, cur);
+          let back = from;
+          if (!req.focus && typeof req.keep === "string" && req.keep) {
+            const keep = paneGone(on, req.keep) ? null : await paneOf(on, req.keep, cur);
+            if (keep) back = keep;
+            else reply.focus_error = `no pane shows terminal ${qual(req.keep)}`;
+          }
+          await command("pane.focus", { pane: req.focus ? newPane : back }, cur);
         } catch (e) {
           reply.focus_error = errorText(e);
         }

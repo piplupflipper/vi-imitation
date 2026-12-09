@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -647,6 +648,76 @@ func TestTmuxSplitPaneLeftTreeAfterManualResize(t *testing.T) {
 			}
 			if _, got := tt.openTree(t, shell); got != first {
 				t.Errorf("手で境目を動かした後に開き直した幅 = %+v, want 最初と同じ %+v", got, first)
+			}
+		})
+	}
+}
+
+// TestTmuxSplitPaneLeftOfAnchor は、mrreview-vi が見比べの最中に版のペインを指して（pane/open の Anchor。#584）木を左に開くときに、
+// 「シェル | 木 | 版 | ファイル」の並びになり、フォーカスはファイルのペイン（カーソルのあるペイン）に残り、木を閉じて開き直すのをくり返しても、
+// ファイルのペインと版のペインの幅が変わらないことを確かめる（左の幅の記憶 @vi_imitation_left。#577、#582）。
+// 木を開いている間にファイルを移る（版を閉じてファイルのペインの左に開き直す）場合も、木を開き直すたびの幅が変わらないことを見る。
+// この場合の 1 回目は、木が版を割った後の幅（版が狭い）で、版を開き直すとファイルのペインと版のペインの間を半分に割り直すので、
+// 2 回目からの幅と違う。比べるのは 2 回目からである。
+// 直す前（refreshRightMemos が無いとき）は、ファイルのペインに覚えた値が木を知らず、版を閉じた幅を受け取った木を戻せないので、
+// ファイルのペインが 69、34、16、7 列と狭まり続けた。新しいペインに覚えさせる値が無いときは、開き直した版のペインに覚えた値が無いので、
+// 木を閉じてシェルへ渡った幅を戻せず、ファイルのペインが 61、54、48、42、37 列と狭まり続けた。
+//
+// req: FR-393
+func TestTmuxSplitPaneLeftOfAnchor(t *testing.T) {
+	sleep := Command{Args: []string{"sleep", "600"}}
+	for _, tc := range []struct {
+		name string
+		// switchFile は、木を開いている間に版を開き直すか（mrreview-vi でファイルを移る）である。
+		switchFile bool
+		// base は、幅を比べる基準の回（0 始まり）である。
+		base int
+	}{{"木だけを開閉する", false, 0}, {"木を開いている間にファイルを移る", true, 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := newTestTmux(t)
+			ctx := testCtx(t)
+			shell, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Size: 30, Command: sleep})
+			if err != nil {
+				t.Fatal(err)
+			}
+			version, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Transient: true, Command: sleep})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var first map[string]int
+			for i := range 6 {
+				tree, err := tt.SplitPane(ctx, SplitOptions{Target: version, Direction: Left, Size: 22, Keep: tt.Pane, Command: sleep})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := tt.query(t, tt.Pane, "#{pane_active}"); got != "1" {
+					t.Errorf("%d 回目: ファイルのペインの pane_active = %s, want 1（フォーカスを残す）", i+1, got)
+				}
+				lefts := map[string]int{}
+				for _, p := range []string{shell, tree, version, tt.Pane} {
+					lefts[p], _ = strconv.Atoi(tt.query(t, p, "#{pane_left}"))
+				}
+				if lefts[shell] >= lefts[tree] || lefts[tree] >= lefts[version] || lefts[version] >= lefts[tt.Pane] {
+					t.Errorf("%d 回目: 並びの左端 = シェル %d、木 %d、版 %d、ファイル %d, want この順", i+1, lefts[shell], lefts[tree], lefts[version], lefts[tt.Pane])
+				}
+				w := tt.paneWidths(t)
+				got := map[string]int{"shell": w[shell], "tree": w[tree], "version": w[version], "file": w[tt.Pane]}
+				switch {
+				case i < tc.base:
+				case i == tc.base:
+					first = got
+				case !tc.switchFile && !maps.Equal(got, first):
+					t.Errorf("%d 回目に開いた幅 = %v, want %d 回目と同じ %v", i+1, got, tc.base+1, first)
+				case tc.switchFile && !maps.EqualFunc(got, first, near):
+					// 版を半分に割り直す幅と木の 22% の丸めで、1 列ほどずれうる（狭まり続けはしない）。
+					t.Errorf("%d 回目に開いた幅 = %v, want %d 回目と 2 列以内 %v", i+1, got, tc.base+1, first)
+				}
+				if tc.switchFile {
+					version = tt.reopenLeft(t, version)
+				}
+				if err := tt.ClosePane(ctx, tree); err != nil {
+					t.Fatal(err)
+				}
 			}
 		})
 	}

@@ -416,6 +416,69 @@ func TestComponentPaneLeft(t *testing.T) {
 	h.waitMessage("kind=1 item=dir/a")
 }
 
+// 拡張機能が pane/open の Anchor にバッファを渡すと（#584）、Config.OpenPane は、そのバッファをタブに持つ client のペイン（%1）を割り、
+// フォーカスを残すペインに元の client のペイン（%9）を渡す（PaneOptions.Keep）。元の client は変わらず、ペインの部品は元の client のものになり、
+// 部品で選んだ項目は今までどおり view/select で届く。
+// Anchor が元の client のタブなら、今までどおり元の client のペインを割り、Keep は渡さない。
+// Anchor のバッファが無いか、どの client のタブでもなければ、pane/open を誤りで断り、ペインを開かない。
+//
+// req: FR-393
+func TestComponentPaneAnchor(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "one\n", "b.txt": "two\n"})
+	var calls muxCalls
+	cfg := Config{WorkDir: dir, Extensions: fakeSpecs(t)}
+	calls.config(&cfg)
+	h := start(t, cfg, "a.txt")
+	var version, own ext.BufferID
+	h.e.do(func() {
+		h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir}
+		version = h.e.clients[0].tabs[0].id
+	})
+	peer := h.attach(ClientInfo{ID: 2, Pane: "%9", WorkDir: dir, Files: []string{filepath.Join(dir, "b.txt")}})
+	h.e.do(func() { own = h.clientOf(peer.term).tabs[0].id })
+
+	peer.keys(fmt.Sprintf(":fake.pane at %d left tree<CR>", version))
+	h.eventually("OpenPane", func() bool { _, ok := calls.last(true); return ok })
+	call, _ := calls.last(true)
+	if call.from != "%1" || call.opts != (PaneOptions{Direction: ext.PaneLeft, Size: 30, Keep: "%9"}) {
+		t.Errorf("OpenPane = %+v, want %%1 を割り、フォーカスを %%9 に残す", call)
+	}
+	h.waitPaneOpened(call.view)
+	h.e.do(func() {
+		if n := len(h.e.viewOf(h.clientOf(peer.term)).panes); n != 1 {
+			t.Errorf("元の client のペインの部品 = %d, want 1", n)
+		}
+	})
+	comp := h.attachComponent(call.view, true)
+	comp.waitScreen("▸ dir")
+	comp.keys("<CR>j<CR>")
+	h.waitMessage("kind=1 item=dir/a")
+
+	peer.keys(fmt.Sprintf(":fake.pane at %d tree<CR>", own))
+	h.eventually("2 つ目の OpenPane", func() bool { c, _ := calls.last(true); return c.view != call.view })
+	call, _ = calls.last(true)
+	if call.from != "%9" || call.opts != (PaneOptions{Direction: ext.PaneDown, Size: 30}) {
+		t.Errorf("元の client のタブを指した OpenPane = %+v, want %%9 を割り Keep なし", call)
+	}
+
+	before := len(calls.panes)
+	peer.keys(":fake.pane at 999 tree<CR>")
+	h.eventually("断った応答", func() bool { return h.shownPrefix("pane 0 err=") })
+	h.e.do(func() {
+		if !slices.ContainsFunc(h.e.msgHistory, func(m ui.Message) bool {
+			return strings.HasPrefix(m.Text, "pane 0 err=") && strings.Contains(m.Text, "anchor buffer 999")
+		}) {
+			t.Errorf("応答 = %v, want anchor buffer 999 の誤り", h.e.msgHistory)
+		}
+	})
+	calls.mu.Lock()
+	after := len(calls.panes)
+	calls.mu.Unlock()
+	if after != before {
+		t.Errorf("断った pane/open で OpenPane を呼んだ（%d → %d）", before, after)
+	}
+}
+
 // paneWaitLog は、TestComponentPaneWait の端末多重化ソフトの層の呼び出しの順の記録である。
 type paneWaitLog struct {
 	mu  sync.Mutex

@@ -2860,6 +2860,36 @@ async function caseSplitSizeLeft() {
   check("left: 入れ替え、フォーカスを戻した後に合わせる", runs.join(",") === "pane.split,pane.swap,pane.focus,pane.resize", JSON.stringify(runs));
 }
 
+// keep のある split（#584。本体が、カーソルのあるペイン t2 と別の t1 のペインを割らせる）は、依頼を書いた端末 t1 のペインを割り、
+// フォーカスは t1 のペインでなく keep の t2 のペインへ戻す。大きさは今までどおり t1 のペインに対して合わせる。
+// keep の端末を出すペインが無ければ、t1 のペインへ戻して focus_error に書く（割ったペインは返す）。
+async function caseSplitKeep() {
+  reset({ sizes: SPLIT_SIZES });
+  splitScene({ cw: 8 });
+  await start();
+  const r = await splitAsk("t1", "s1", { direction: "left", size: 22, keep: "t2" });
+  check("keep: 結果が返り、誤りが無い", r.t1 !== null && r.body && !r.body.error && !r.body.focus_error && r.body.terminal === "t9", JSON.stringify(r.body));
+  if (r.t1 === null) return;
+  const runs = H.calls.filter((c) => c.on === "run" && c.t >= r.t0 && c.args[0] !== "pane.resize").map((c) => c.args);
+  check(
+    "keep: t1 のペインを割り、入れ替え、keep の t2 のペインへフォーカスを戻す",
+    runs.length === 3 && runs[0][0] === "pane.split" && runs[0][1]?.pane === "p1" && runs[1][0] === "pane.swap" &&
+      runs[2][0] === "pane.focus" && runs[2][1]?.pane === "p2",
+    JSON.stringify(runs),
+  );
+  check("keep: 大きさは t1 のペインに対して合わせる", r.body.diag?.src === 238 && H.sizes.get("t9").cols === 52, JSON.stringify(r.body.diag));
+  const g = await splitAsk("t1", "s2", { direction: "right", keep: "t77" });
+  const focus = H.calls.filter((c) => c.on === "run" && c.t >= g.t0 && c.args[0] === "pane.focus").map((c) => c.args[1]);
+  check(
+    "keep gone: 無い端末へ pane.focus を呼ばずに元のペインへ戻し、focus_error に書く",
+    g.body?.terminal === "t10" && !g.body.error && /t77/.test(g.body.focus_error ?? "") && focus.length === 1 && focus[0]?.pane === "p1",
+    `${JSON.stringify(g.body)} ${JSON.stringify(focus)}`,
+  );
+  const f = await splitAsk("t1", "s3", { direction: "right", keep: "t2", focus: true });
+  const focus3 = H.calls.filter((c) => c.on === "run" && c.t >= f.t0 && c.args[0] === "pane.focus").map((c) => c.args[1]);
+  check("keep focus: focus なら keep に依らず新しいペインへ移す", focus3.length === 1 && focus3[0]?.pane === "p11", JSON.stringify(focus3));
+}
+
 // 下に size 70 で割る（#570。新しいペインを半分より大きくする）。60 行の 70% は 42 行、割った直後は 30 行。1 行は 18 px で、mod は
 // settings() の font_size 15 から 1.2 × 15 = 18 px と見込む。新しいペイン（下）の上の境目を上へ 12 × 18 = 216 px 動かす。
 async function caseSplitSizeDown() {
@@ -2976,6 +3006,7 @@ const CASES = [
   caseSplitSizeBornStuck,
   caseSplitSizeRight,
   caseSplitSizeLeft,
+  caseSplitKeep,
   caseSplitSizeDown,
   caseSplitNoSize,
   caseSplitSizeResizeError,

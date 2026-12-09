@@ -313,6 +313,7 @@ func popupOptions(from string, opts editor.PopupOptions) mux.PopupOptions {
 }
 
 // openPane は、editor.Config.OpenPane である（FR-115）。from のペインを分割し、新しいペインで部品 view を描くペインの部品の client を起動する。
+// from は、pane/open の Anchor（#584）があれば、そのバッファをタブに持つ client のペインで、opts.Keep はフォーカスを残す元の client のペインである。
 //
 // req: FR-66, FR-115
 func (s *Server) openPane(from string, view uint64, dir string, opts editor.PaneOptions) error {
@@ -327,7 +328,9 @@ func (s *Server) openPane(from string, view uint64, dir string, opts editor.Pane
 	ctx, cancel := context.WithTimeout(s.muxContext(), splitWait(m))
 	defer cancel()
 	ctx, done := s.traceSplit(ctx, m, from)
-	_, err = m.SplitPane(ctx, mux.SplitOptions{Target: from, Direction: paneDirection(opts.Direction), Size: opts.Size, Command: cmd, Focus: opts.Focus})
+	_, err = m.SplitPane(ctx, mux.SplitOptions{
+		Target: from, Direction: paneDirection(opts.Direction), Size: opts.Size, Command: cmd, Focus: opts.Focus, Keep: opts.Keep,
+	})
 	done(err)
 	if errors.Is(err, mux.ErrFocusAfterSplit) {
 		// ペインは開いて部品の client も起動しているので、開けた扱いにする（中央のポップアップへ移さない）。

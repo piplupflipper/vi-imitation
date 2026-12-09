@@ -124,6 +124,9 @@ type herdrAppRequest struct {
 	Focus bool `json:"focus"`
 	// Terminal は、focus と focused の相手の端末の番地と、popup_show で窓に出す端末の番地である。
 	Terminal string `json:"terminal,omitempty"`
+	// Keep は、split で Focus が false のときにフォーカスを戻す端末の番地である（SplitOptions.Keep。#584）。
+	// 空なら、mod は依頼を書いた端末（割ったペイン）へ戻す。keep を読まない古い mod も、依頼を書いた端末へ戻す。
+	Keep string `json:"keep,omitempty"`
 }
 
 // herdrAppReply は、mod が書き返す結果である（結果のラベルの値）。
@@ -200,8 +203,10 @@ func (a *HerdrApp) Unit(ctx context.Context) (string, error) {
 // 合わせる（#570）。mod が合わせられなかったとき（pane.resize の誤りなど）と、大きさを読まない古い mod では、半分のまま開き、誤りにしない。
 // 起動するコマンドの環境変数と作業ディレクトリは、pane.split が受け付けないので、コマンドを sh と env で包んで渡す（herdrAppArgv）。
 // mod がペインを割った後にフォーカスだけを移せなかったときは、新しい端末の番地と ErrFocusAfterSplit を包んだ誤りを返す。
+// 依頼は opts.Target の端末に書き、mod はその端末のペインを割る。Focus が false で opts.Keep があれば、依頼の keep に入れ、
+// mod は割った後にフォーカスを Keep の端末のペインへ戻す（#584。カーソルのあるペインと別のペインを割るとき）。
 //
-// req: FR-316
+// req: FR-316, FR-393
 func (a *HerdrApp) SplitPane(ctx context.Context, opts SplitOptions) (string, error) {
 	if err := checkCommand(opts.Target, opts.Command); err != nil {
 		return "", err
@@ -211,6 +216,9 @@ func (a *HerdrApp) SplitPane(ctx context.Context, opts SplitOptions) (string, er
 	}
 	id := newHerdrAppID()
 	req := herdrAppRequest{ID: id, Op: "split", Argv: herdrAppArgv(opts.Command, a.Bin, opts.Target, id), Size: opts.Size, Focus: opts.Focus}
+	if !opts.Focus && opts.Keep != opts.Target {
+		req.Keep = opts.Keep
+	}
 	switch opts.Direction {
 	case Right:
 		req.Direction = "right"
