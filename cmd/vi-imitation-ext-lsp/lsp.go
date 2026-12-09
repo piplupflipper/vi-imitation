@@ -45,6 +45,8 @@ const (
 	lspWorkspaceFolders     = "workspace/workspaceFolders"
 	lspInlayHint            = "textDocument/inlayHint"
 	lspInlayHintRefresh     = "workspace/inlayHint/refresh"
+	lspDocumentDiagnostic   = "textDocument/diagnostic"
+	lspDiagnosticRefresh    = "workspace/diagnostic/refresh"
 )
 
 // LSP の TextDocumentSyncKind。
@@ -92,12 +94,16 @@ type workspaceFolder struct {
 // window.workDoneProgress を申し出て、サーバーの $/progress を本体の progress/report に写す（client.progress。FR-179）。
 // textDocument.inlayHint と workspace.inlayHint.refreshSupport を申し出て、インレイヒントを問い合わせ、
 // workspace/inlayHint/refresh に答える（inlay.go。FR-255、FR-256）。inlayHint/resolve は使わないので resolveSupport は申し出ない。
+// textDocument.diagnostic と workspace.diagnostics.refreshSupport を申し出て、pull 型の診断を問い合わせ、
+// workspace/diagnostic/refresh に答える（diagnostics.go。FR-398）。ほかの文書の診断（relatedDocuments）は捨てるので、
+// relatedDocumentSupport は申し出ない。動的な登録には対応しないので dynamicRegistration は false にする。
 const clientCapabilities = `{
   "general": {"positionEncodings": ["utf-8", "utf-16"]},
   "window": {"workDoneProgress": true},
   "workspace": {
     "configuration": true, "workspaceFolders": true, "symbol": {}, "workspaceEdit": {"documentChanges": true},
-    "inlayHint": {"refreshSupport": true}
+    "inlayHint": {"refreshSupport": true},
+    "diagnostics": {"refreshSupport": true}
   },
   "textDocument": {
     "synchronization": {"dynamicRegistration": false, "willSave": false, "willSaveWaitUntil": false, "didSave": true},
@@ -111,7 +117,8 @@ const clientCapabilities = `{
     "rename": {},
     "formatting": {},
     "rangeFormatting": {},
-    "inlayHint": {"dynamicRegistration": false}
+    "inlayHint": {"dynamicRegistration": false},
+    "diagnostic": {"dynamicRegistration": false, "relatedDocumentSupport": false}
   }
 }`
 
@@ -135,6 +142,8 @@ type serverCapabilities struct {
 	RenameProvider                  json.RawMessage `json:"renameProvider"`
 	// InlayHintProvider は、textDocument/inlayHint の能力である（inlay.go）。
 	InlayHintProvider json.RawMessage `json:"inlayHintProvider"`
+	// DiagnosticProvider は、textDocument/diagnostic（pull 型の診断）の能力である（diagnostics.go）。
+	DiagnosticProvider json.RawMessage `json:"diagnosticProvider"`
 }
 
 // textDocumentSyncOptions は、textDocumentSync を読んだ結果である。

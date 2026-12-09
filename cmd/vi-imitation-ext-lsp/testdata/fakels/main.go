@@ -16,6 +16,16 @@
 //     （文字列、kind 1、paddingLeft）を、"PARAM" の出現ごとにその前へラベル "p" と ":" の部品（kind 2、paddingRight）を返す。
 //     世代は 0 から始まり、didSave を受け取るたびに 1 増やして workspace/inlayHint/refresh を送る（応答を "refresh result" の行に書く）。
 //     -inlay-delay の分だけ応答を遅らせ、取り消されたら "inlayHint cancelled" の行を書く
+//   - -pull なら diagnosticProvider（identifier "fake"）を返し、textDocument/diagnostic に、"PULL" の出現ごとに情報の診断
+//     （message "pull <世代>"、source "fakels-pull"）を full で返す。resultId は世代と全文から作り、previousResultId が同じなら
+//     unchanged で返す（"diagnostic unchanged" の行を書く）。世代は 0 から始まり、"BUMP" を含む文書の didSave で 1 増やす。
+//     didSave を受け取るたびに workspace/diagnostic/refresh を送る（応答を "diagnostic refresh result" の行に書く）。
+//     -pull-delay の分だけ応答を遅らせ、取り消されたら "diagnostic cancelled" の行を書く。
+//     -pull-cancel-first なら、最初の問い合わせに ServerCancelled（retriggerRequest が true）で答える。
+//     -pull-delay-first なら、-pull-delay で遅らせるのは最初の問い合わせだけにする。
+//     -pull-inter なら interFileDependencies を true にし、ほかの開いている文書が "BROKEN" を含むとき、"USE" の出現ごとに
+//     エラーの診断（message "dep"）を足す
+//   - -no-push なら、textDocument/publishDiagnostics を送らない（pull 型でしか診断を返さない言語サーバーの代役）
 //
 // 受け取ったメッセージと、各時点の文書の全文は、-log のファイルへ JSON の行で書き足す。
 // 起動したときに、自分と親（拡張機能）のプロセス ID を "start" の行で、環境変数 VIRTUAL_ENV と起動されたパス（os.Args[0]）を "env" の行で書く。
@@ -30,6 +40,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"sort"
 	"strings"
@@ -57,6 +68,12 @@ var (
 	progressFlag = flag.Bool("progress", false, "クライアントが window.workDoneProgress を申し出たら、initialized の後に進み具合（$/progress）を送る")
 	inlayFlag    = flag.Bool("inlay", false, "textDocument/inlayHint に答える")
 	inlayDelay   = flag.Duration("inlay-delay", 0, "textDocument/inlayHint の応答を遅らせる時間")
+	pullFlag     = flag.Bool("pull", false, "textDocument/diagnostic に答える")
+	pullDelay    = flag.Duration("pull-delay", 0, "textDocument/diagnostic の応答を遅らせる時間")
+	pullCancel   = flag.Bool("pull-cancel-first", false, "最初の textDocument/diagnostic に ServerCancelled で答える")
+	pullFirst    = flag.Bool("pull-delay-first", false, "-pull-delay で遅らせるのを最初の textDocument/diagnostic だけにする")
+	pullInter    = flag.Bool("pull-inter", false, "interFileDependencies を true にし、ほかの文書の BROKEN で USE に診断を付ける")
+	noPush       = flag.Bool("no-push", false, "textDocument/publishDiagnostics を送らない")
 	sections     = flag.String("config-sections", "fake,other", "initialized の後に workspace/configuration で問い合わせる section（, で区切る。空は空の section、"+noSection+" は section の無い項目）")
 )
 
@@ -65,6 +82,48 @@ const noSection = "<none>"
 
 // hintGen は、インレイヒントのラベルに付ける世代である（-inlay の doc）。mu で守る。
 var hintGen int
+
+// pullGen は、pull 型の診断の本文に付ける世代である（-pull の doc）。pulled は、textDocument/diagnostic を受け取った数である。mu で守る。
+var pullGen, pulled int
+
+// inflight は、まだ答えていない textDocument/diagnostic の数である。mu で守る。
+var inflight int
+
+// pullReport は、文書 uri（全文 text）の pull 型の診断の結果を返す（-pull の doc）。
+func pullReport(uri, text, previous string) map[string]any {
+	mu.Lock()
+	gen := pullGen
+	broken := false
+	if *pullInter {
+		for u, t := range docs {
+			if u != uri && strings.Contains(t, "BROKEN") {
+				broken = true
+			}
+		}
+	}
+	mu.Unlock()
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(text))
+	id := fmt.Sprintf("%d-%t-%x", gen, broken, h.Sum64())
+	if id == previous {
+		logEntry("diagnostic unchanged", id)
+		return map[string]any{"kind": "unchanged", "resultId": id}
+	}
+	items := []map[string]any{}
+	for _, o := range occurrences(text, "PULL") {
+		items = append(items, map[string]any{
+			"range": rng{position(text, o), position(text, o+4)}, "severity": 3, "message": fmt.Sprintf("pull %d", gen), "source": "fakels-pull",
+		})
+	}
+	if broken {
+		for _, o := range occurrences(text, "USE") {
+			items = append(items, map[string]any{
+				"range": rng{position(text, o), position(text, o+3)}, "severity": 1, "message": "dep", "source": "fakels-pull",
+			})
+		}
+	}
+	return map[string]any{"kind": "full", "resultId": id, "items": items}
+}
 
 // inlayHints は、text の範囲 r の中のインレイヒントを返す（-inlay の doc）。
 func inlayHints(text string, r rng) []map[string]any {
@@ -198,6 +257,9 @@ func occurrences(text, word string) []int {
 }
 
 func publish(uri string) {
+	if *noPush {
+		return
+	}
 	mu.Lock()
 	text, v := docs[uri], vers[uri]
 	mu.Unlock()
@@ -270,6 +332,9 @@ func request(ctx context.Context, req *rpc.Request, reply rpc.Replier) {
 		}
 		if *inlayFlag {
 			caps["inlayHintProvider"] = map[string]any{}
+		}
+		if *pullFlag {
+			caps["diagnosticProvider"] = map[string]any{"identifier": "fake", "interFileDependencies": *pullInter, "workspaceDiagnostics": false}
 		}
 		go func() {
 			time.Sleep(*initDelay)
@@ -406,6 +471,43 @@ func request(ctx context.Context, req *rpc.Request, reply rpc.Replier) {
 			}
 			_ = reply(hints, nil)
 		}()
+	case "textDocument/diagnostic":
+		var p struct {
+			TextDocument     struct{ URI string } `json:"textDocument"`
+			PreviousResultID string               `json:"previousResultId"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		mu.Lock()
+		text := docs[p.TextDocument.URI]
+		pulled++
+		first := pulled == 1
+		inflight++
+		n := inflight
+		mu.Unlock()
+		// 応答を待たせている問い合わせの数（この問い合わせを含む）を書く。
+		logEntry("diagnostic inflight", n)
+		reply := func(result any, err error) error {
+			mu.Lock()
+			inflight--
+			mu.Unlock()
+			return reply(result, err)
+		}
+		if *pullCancel && first {
+			_ = reply(nil, &rpc.Error{Code: -32802, Message: "server cancelled", Data: json.RawMessage(`{"retriggerRequest":true}`)})
+			return
+		}
+		go func() {
+			if *pullDelay > 0 && (!*pullFirst || first) {
+				select {
+				case <-time.After(*pullDelay):
+				case <-ctx.Done():
+					logEntry("diagnostic cancelled", nil)
+					_ = reply(nil, &rpc.Error{Code: -32800, Message: "cancelled"})
+					return
+				}
+			}
+			_ = reply(pullReport(p.TextDocument.URI, text, p.PreviousResultID), nil)
+		}()
 	default:
 		_ = reply(nil, &rpc.Error{Code: rpc.CodeMethodNotFound, Message: req.Method})
 	}
@@ -508,6 +610,25 @@ func notification(_ context.Context, n *rpc.Notification) {
 		}
 		publish(uri)
 	case "textDocument/didSave":
+		if *pullFlag {
+			var p struct {
+				TextDocument struct{ URI string } `json:"textDocument"`
+			}
+			_ = json.Unmarshal(n.Params, &p)
+			mu.Lock()
+			if strings.Contains(docs[p.TextDocument.URI], "BUMP") {
+				pullGen++
+			}
+			mu.Unlock()
+			go func() {
+				var res json.RawMessage
+				if err := conn.Call(context.Background(), "workspace/diagnostic/refresh", nil, &res); err != nil {
+					logEntry("diagnostic refresh error", err.Error())
+					return
+				}
+				logEntry("diagnostic refresh result", res)
+			}()
+		}
 		if !*inlayFlag {
 			return
 		}

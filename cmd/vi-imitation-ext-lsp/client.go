@@ -94,6 +94,10 @@ type client struct {
 	installTimeout time.Duration
 	// inlayInterval は、1 つの文書の textDocument/inlayHint を続けて送るときの間隔の下限である（inlay.go。FR-256）。
 	inlayInterval time.Duration
+	// pullInterval は、1 つの文書の textDocument/diagnostic を続けて送るときの間隔の下限である（diagnostics.go。FR-398）。
+	pullInterval time.Duration
+	// interInterval は、ほかの文書の pull 型の診断を問い合わせ直すまでの、最後の契機からの時間である（diagnostics.go。FR-398）。
+	interInterval time.Duration
 	// ctx は、client の寿命の ctx で、stop で取り消す。mise に入れさせている途中で拡張機能が終わるときに、mise を終わらせる。
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -111,6 +115,14 @@ type client struct {
 	stopped bool
 	// miseDone は、動いている mise where か mise install（runMise）が終わったときに閉じる。動いていなければ nil か閉じている。
 	miseDone chan struct{}
+	// 以下は、ほかの文書の pull 型の診断の問い合わせ直しの状態である（diagnostics.go の scheduleInterFile。FR-398）。
+	// interTimer と interGen は予約、interSources は予約の後に変えた文書、interQueue はまだ予約していない文書の列、
+	// interActive は予約して終わっていない文書の数である。
+	interTimer   *time.Timer
+	interGen     uint64
+	interSources map[ext.BufferID]bool
+	interQueue   []ext.BufferID
+	interActive  int
 }
 
 // newClient は、言語サーバー server（設定 cfg）の、根 root の client を作る。言語サーバーは、最初の文書を開いたときに起動する。
@@ -135,6 +147,8 @@ func newClient(x *extension, server, root string, cfg *serverConfig, maxRestarts
 		mise:           "mise",
 		installTimeout: defaultInstallTimeout,
 		inlayInterval:  inlayInterval,
+		pullInterval:   pullInterval,
+		interInterval:  interFileInterval,
 		ctx:            ctx,
 		cancel:         cancel,
 		docs:           make(map[ext.BufferID]*document),
@@ -183,9 +197,9 @@ func (c *client) readyProc() *proc {
 
 // open は、バッファ b の写しを作るか（reopen が false）、全文で置き換える（reopen が true）。
 // ループから呼ぶ。言語サーバーが起動していなければ起動を始める。
-// 言語サーバーが稼働中なら、送った文書のインレイヒントの問い合わせを予約する（inlay.go）。
+// 言語サーバーが稼働中なら、送った文書のインレイヒントと pull 型の診断の問い合わせを予約する（inlay.go、diagnostics.go）。
 //
-// req: FR-30, FR-256
+// req: FR-30, FR-256, FR-398
 func (c *client) open(b *server.Buffer, reopen bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -198,19 +212,22 @@ func (c *client) open(b *server.Buffer, reopen bool) {
 				ContentChanges: []contentChange{{Text: d.lspText()}},
 			})
 			c.scheduleInlay(p, d)
+			c.schedulePull(p, d)
+			c.scheduleInterFile(p, d)
 		}
 		return
 	}
 	c.addLocked(newDocument(b, c.cfg.languageID(b.FileType())))
 }
 
-// addLocked は、mu を持った状態で、文書 d を受け持つ。言語サーバーが稼働中なら didOpen を送り、インレイヒントの問い合わせを予約する。
-// 起動していなければ起動を始める。
+// addLocked は、mu を持った状態で、文書 d を受け持つ。言語サーバーが稼働中なら didOpen を送り、
+// インレイヒントと pull 型の診断の問い合わせを予約する。起動していなければ起動を始める。
 func (c *client) addLocked(d *document) {
 	c.docs[d.buffer] = d
 	if p := c.readyProc(); p != nil {
 		c.didOpen(p, d)
 		c.scheduleInlay(p, d)
+		c.schedulePull(p, d)
 		return
 	}
 	if c.proc == nil && !c.starting && !c.failed && !c.stopped {
@@ -233,8 +250,10 @@ func (c *client) take(id ext.BufferID) *document {
 	}
 	c.resetInlay(d, true)
 	c.closeLocked(id)
-	v := d.current().version
-	c.x.setDiagnostics(ext.DiagnosticSetParams{Buffer: id, Version: v, Diagnostics: []ext.Diagnostic{}})
+	c.clearDocDiagnostics(d, d.current().version)
+	// pull 型の問い合わせの状態は、取り消した上で新しいものに替える。この client のタイマーと応答の待ちの goroutine は
+	// 前の状態を指して持つので、移した先の client が使う状態には触れない（diagnostics.go）。
+	d.pull = &pullState{}
 	return d
 }
 
@@ -286,9 +305,10 @@ func (c *client) didOpen(p *proc, d *document) {
 
 // change は、buffer/change の編集を写しに適用し、言語サーバーへ textDocument/didChange を送る。ループから呼ぶ。
 // 言語サーバーが増分の同期に対応していれば編集ごとの範囲を、そうでなければ全文を送る。
-// 送ったら、インレイヒントの問い合わせを予約する（inlay.go）。
+// 送ったら、インレイヒントと pull 型の診断の問い合わせを予約する（inlay.go、diagnostics.go）。
+// 写しに適用した編集で、持っている診断の一覧の位置もずらす（document.apply）。
 //
-// req: FR-30, FR-256
+// req: FR-30, FR-256, FR-398
 func (c *client) change(e *server.BufferChangeEvent) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -319,6 +339,9 @@ func (c *client) change(e *server.BufferChangeEvent) {
 		ContentChanges: changes,
 	})
 	c.scheduleInlay(p, d)
+	d.pull.timeouts = 0
+	c.schedulePull(p, d)
+	c.scheduleInterFile(p, d)
 }
 
 // close は、バッファ id の写しを捨て、言語サーバーへ textDocument/didClose を送る。ループから呼ぶ。
@@ -330,13 +353,15 @@ func (c *client) close(id ext.BufferID) {
 }
 
 // closeLocked は、mu を持った状態で、バッファ id の写しを捨てて textDocument/didClose を送る。写しを持っていたかを返す。
-// インレイヒントの予約と、応答を待っている問い合わせも取り消す。ヒントを消す一覧は送らない（呼ぶ側が決める）。
+// インレイヒントと pull 型の診断の予約と、応答を待っている問い合わせも取り消す。ヒントと診断を消す一覧は送らない（呼ぶ側が決める）。
 func (c *client) closeLocked(id ext.BufferID) bool {
 	d, ok := c.docs[id]
 	if !ok {
 		return false
 	}
 	c.resetInlay(d, false)
+	c.resetPull(d)
+	c.forgetInter(id)
 	delete(c.docs, id)
 	if p := c.readyProc(); p != nil && p.sync.OpenClose {
 		c.notify(p, lspDidClose, didCloseParams{TextDocument: textDocumentIdentifier{URI: d.uri}})
@@ -377,14 +402,19 @@ func (c *client) syncs(id ext.BufferID, path, fileType string) bool {
 }
 
 // didSave は、言語サーバーが保存の通知を求めていれば、textDocument/didSave を送る。ループから呼ぶ。
+// 言語サーバーが interFileDependencies を持つ pull 型なら、保存の通知を求めていなくても、ほかの文書の問い合わせ直しを予約する。
 //
-// req: FR-30
+// req: FR-30, FR-398
 func (c *client) didSave(e *server.BufferDidSaveEvent) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	d, ok := c.docs[e.Params.Buffer]
 	p := c.readyProc()
-	if !ok || p == nil || !p.save {
+	if !ok || p == nil {
+		return
+	}
+	defer c.scheduleInterFile(p, d)
+	if !p.save {
 		return
 	}
 	params := didSaveParams{TextDocument: textDocumentIdentifier{URI: d.uri}}
@@ -492,6 +522,7 @@ func (c *client) start() {
 	for _, d := range c.docs {
 		c.didOpen(p, d)
 		c.scheduleInlay(p, d)
+		c.schedulePull(p, d)
 	}
 }
 
@@ -541,10 +572,11 @@ func (c *client) spawn(root string, l command) (*proc, error) {
 // watch は、言語サーバーのプロセスが終了するまで待ち、終了したら接続を閉じる。
 // 拡張機能が止めたのでなければ異常終了として扱い、回数の上限までは待ってから再起動する。
 // 回数は、短い間に失敗を繰り返す言語サーバーだけを止めるためのもので、resetAfter より長く稼働した後の異常終了では数え直す。
-// 異常終了した言語サーバーの診断は古くなるので、開いている文書の診断を消す。インレイヒントも消す。
-// 再起動した言語サーバーには、開いている文書を送り直した後に、インレイヒントを問い合わせ直す（start）。
+// 異常終了した言語サーバーの診断は古くなるので、開いている文書の診断（push 型と pull 型の両方）を消す。インレイヒントも消す。
+// pull 型の問い合わせと結果の識別子も捨てる（識別子は終わった言語サーバーが振ったものである）。
+// 再起動した言語サーバーには、開いている文書を送り直した後に、インレイヒントと pull 型の診断を問い合わせ直す（start）。
 //
-// req: FR-30, FR-255
+// req: FR-30, FR-255, FR-398
 func (c *client) watch(p *proc) {
 	err := p.cmd.Wait()
 	_ = p.conn.Close()
@@ -561,8 +593,10 @@ func (c *client) watch(p *proc) {
 		c.mu.Unlock()
 		return
 	}
+	c.stopInterFile()
 	for _, d := range c.docs {
-		c.x.setDiagnostics(ext.DiagnosticSetParams{Buffer: d.buffer, Version: d.current().version, Diagnostics: []ext.Diagnostic{}})
+		c.resetPull(d)
+		c.clearDocDiagnostics(d, d.current().version)
 		c.resetInlay(d, true)
 	}
 	if !p.readySince.IsZero() && time.Since(p.readySince) >= c.resetAfter {
@@ -665,6 +699,9 @@ func (c *client) serverRequest(req *rpc.Request, reply rpc.Replier) {
 	case lspInlayHintRefresh:
 		// 開いている文書のインレイヒントを問い合わせ直す。予約するだけなので、応答を遅らせない（inlay.go。FR-256）。
 		c.refreshInlay()
+	case lspDiagnosticRefresh:
+		// 開いている文書の pull 型の診断を問い合わせ直す。予約するだけなので、応答を遅らせない（diagnostics.go。FR-398）。
+		c.refreshPull()
 	default:
 		rerr = &rpc.Error{Code: rpc.CodeMethodNotFound, Message: "method not found: " + req.Method}
 	}
@@ -726,6 +763,7 @@ func (c *client) showServerMessage(p showMessageParams) {
 // 位置の変換には、その版の行を使う。その版をもう覚えていなければ、診断を捨てる（言語サーバーは新しい版の診断を後で送る）。
 // version の無い診断は、受け取った時点の写しの版の番号を付け、その版の行で変換する。
 // 開いていないファイルの診断は捨てる。
+// 同じ文書の pull 型の診断を持っていれば、それとつないで送る（diagnostics.go の setDocDiagnostics）。
 //
 // req: FR-30
 func (c *client) publishDiagnostics(p *proc, params *publishDiagnosticsParams) {
@@ -754,17 +792,7 @@ func (c *client) publishDiagnostics(p *proc, params *publishDiagnosticsParams) {
 		c.logf("%s: diagnostics for %s: %v; dropped", c.name(), path, err)
 		return
 	}
-	diags := make([]ext.Diagnostic, 0, len(params.Diagnostics))
-	for _, ld := range params.Diagnostics {
-		diags = append(diags, ext.Diagnostic{
-			Range:    ls.rangeFromLSP(ld.Range, p.enc),
-			Severity: severity(ld.Severity),
-			Message:  ld.Message,
-			Source:   ld.Source,
-			Code:     codeString(ld.Code),
-		})
-	}
-	c.x.setDiagnostics(ext.DiagnosticSetParams{Buffer: d.buffer, Version: v, Diagnostics: diags})
+	c.setDocDiagnostics(d, v, toDiagnostics(ls, p.enc, params.Diagnostics), false)
 }
 
 // severity は、LSP の DiagnosticSeverity を本体の重要度にする。
