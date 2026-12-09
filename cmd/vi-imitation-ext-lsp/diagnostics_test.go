@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -428,5 +429,66 @@ func TestPullResetDiscardsUnchanged(t *testing.T) {
 	ps := h.pullRequests()
 	if last := ps[len(ps)-1]; last.PreviousResultID != "" {
 		t.Errorf("request after the replacement has previousResultId %q, want none", last.PreviousResultID)
+	}
+}
+
+// pullRequestsIn は、ログのファイル path の textDocument/diagnostic の params を、受け取った順に返す。
+func pullRequestsIn(t *testing.T, path string) []documentDiagnosticParams {
+	var ps []documentDiagnosticParams
+	for _, e := range readLogFile(path) {
+		if e.Kind == lspDocumentDiagnostic {
+			ps = append(ps, decode[documentDiagnosticParams](t, e.Value))
+		}
+	}
+	return ps
+}
+
+// TestPullReselect は、lsp.root --markers で文書を別の言語サーバーへ選び直したとき（take と adopt）、
+// 前の言語サーバーで応答を待っていた問い合わせを取り消して捨て、前の resultId を持ち越さずに、移した先の言語サーバーへ問い合わせ、
+// その結果で診断を出すことを確かめる。前の言語サーバーでの変更による、ほかの文書の問い合わせ直しの予約も持ち越さない。
+//
+// req: FR-398
+func TestPullReselect(t *testing.T) {
+	dir := t.TempDir()
+	vtslsLog, tsgoLog := filepath.Join(dir, "vtsls.log"), filepath.Join(dir, "tsgo.log")
+	ts := []string{"typescript"}
+	h := startHost(t, hostOptions{maxRestarts: -1, servers: map[string]any{
+		"vtsls": fakeServer(vtslsLog, ts, nil, "-pull", "-no-push", "-pull-inter", "-pull-delay", "800ms"),
+		"tsgo": fakeServer(tsgoLog, ts, map[string]any{
+			"command": "fakels-tsc", "commandSearch": "node",
+			"when": map[string]any{"npm": map[string]any{"package": "typescript", "version": ">= 7.0.0-0"}},
+		}, "-pull", "-no-push"),
+	}})
+	h.touch("wt/.git", 0o600)
+	h.write("wt/p/package.json", "{}")
+	h.openAs(1, "wt/p/a.ts", "typescript", "PULL")
+	h.openAs(2, "wt/p/b.ts", "typescript", "x")
+	h.waitLogFile(vtslsLog, "vtsls pulled both", func(logEntry) bool { return len(pullRequestsIn(t, vtslsLog)) >= 2 })
+	// b.ts を変えて、vtsls の client にほかの文書の問い合わせ直しを予約させる。
+	h.change(2, edit(0, 0, 0, 0, "y"))
+
+	h.write("wt/p/node_modules/typescript/package.json", `{"name": "typescript", "version": "7.0.2"}`)
+	h.linkFakeLS("wt/p/node_modules/.bin/fakels-tsc")
+	if res := h.runRoot(1, rootArgMarkers); !res.OK {
+		t.Fatalf("lsp.root --markers = %+v", res)
+	}
+	receive(t, h.msgs, "message/show")
+	got := h.diagnosticsUntil("a.ts pulled from tsgo", func(p ext.DiagnosticSetParams) bool {
+		return p.Buffer == 1 && len(p.Diagnostics) > 0
+	})
+	if want := pullWant("PULL", "0"); !reflect.DeepEqual(got.Diagnostics, want) {
+		t.Errorf("a.ts diagnostics = %+v, want %+v", got.Diagnostics, want)
+	}
+	h.waitLogFile(vtslsLog, "cancel of the pending request", func(e logEntry) bool { return e.Kind == "diagnostic cancelled" })
+	for _, p := range pullRequestsIn(t, tsgoLog) {
+		if p.PreviousResultID != "" {
+			t.Errorf("tsgo received previousResultId %q, want none", p.PreviousResultID)
+		}
+	}
+	// vtsls は止まり、予約していた問い合わせ直しは送られない。tsgo の a.ts に、遅れた vtsls の応答は届かない。
+	n := len(pullRequestsIn(t, vtslsLog))
+	h.noDiagnostics("after moving", interFileInterval+300*time.Millisecond)
+	if m := len(pullRequestsIn(t, vtslsLog)); m != n {
+		t.Errorf("vtsls received %d requests after moving, want none", m-n)
 	}
 }

@@ -250,7 +250,7 @@ func (c *client) schedulePull(p *proc, d *document) {
 	if !supportsPull(p) || !p.sync.OpenClose {
 		return
 	}
-	st := &d.pull
+	st := d.pull
 	if st.future != nil {
 		st.dirty = true
 		return
@@ -261,17 +261,17 @@ func (c *client) schedulePull(p *proc, d *document) {
 	st.timerGen++
 	gen := st.timerGen
 	delay := max(c.pullInterval-time.Since(st.last), 0)
-	st.timer = time.AfterFunc(delay, func() { c.firePull(d, gen) })
+	st.timer = time.AfterFunc(delay, func() { c.firePull(d, st, gen) })
 }
 
 // firePull は、予約した時刻に、文書 d の textDocument/diagnostic を送る。タイマーの goroutine で動く。
-// 予約を取り消した後に動き始めたタイマー、閉じた文書、稼働していない言語サーバーでは何もしない。
+// st は予約したときの d の状態である。予約を取り消した後に動き始めたタイマー（別の client へ移した文書を含む）、
+// 閉じた文書、稼働していない言語サーバーでは何もしない。
 //
 // req: FR-398
-func (c *client) firePull(d *document, gen uint64) {
+func (c *client) firePull(d *document, st *pullState, gen uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	st := &d.pull
 	if st.timerGen != gen {
 		return
 	}
@@ -290,13 +290,13 @@ func (c *client) firePull(d *document, gen uint64) {
 	st.last = time.Now()
 	if err != nil {
 		c.logf("%s: %s: %v", c.name(), lspDocumentDiagnostic, err)
-		c.releaseInter(d)
+		c.releaseInter(st)
 		return
 	}
 	st.seq++
 	st.future = f
 	r := &request{c: c, future: f, enc: p.enc, buffer: d.buffer, version: cur.version, path: d.path, lines: cur.lines, finalNewline: d.finalNewline}
-	go c.awaitPull(d, r, st.seq)
+	go c.awaitPull(d, st, r, st.seq)
 }
 
 // awaitPull は、文書 d の問い合わせ r の応答を待ち、full の結果を、問い合わせた版の診断として setDocDiagnostics に渡す。
@@ -310,7 +310,7 @@ func (c *client) firePull(d *document, gen uint64) {
 // ほかの文書の問い合わせ直しで予約したものなら、終わったことを知らせて次の文書を予約する（releaseInter）。
 //
 // req: FR-398
-func (c *client) awaitPull(d *document, r *request, seq uint64) {
+func (c *client) awaitPull(d *document, st *pullState, r *request, seq uint64) {
 	ctx, cancel := c.x.background()
 	defer cancel()
 	var rep documentDiagnosticReport
@@ -318,13 +318,12 @@ func (c *client) awaitPull(d *document, r *request, seq uint64) {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	st := &d.pull
 	if st.future != r.future {
-		// resetPull が、この問い合わせを捨てた。
+		// resetPull が、この問い合わせを捨てた（別の client へ移した文書を含む）。
 		return
 	}
 	st.future = nil
-	defer c.releaseInter(d)
+	defer c.releaseInter(st)
 	held := c.docs[d.buffer] == d
 	live := held && st.seq == seq
 	if err == nil {
@@ -371,7 +370,7 @@ func (c *client) awaitPull(d *document, r *request, seq uint64) {
 // resetPull は、mu を持った状態で、文書 d の予約と、応答を待っている問い合わせを取り消し（言語サーバーへ $/cancelRequest を送る）、
 // 結果の識別子を捨てる。言語サーバーが終わったとき、文書を言語サーバーから外したときに呼ぶ。診断の一覧は消さない（呼ぶ側が決める）。
 func (c *client) resetPull(d *document) {
-	st := &d.pull
+	st := d.pull
 	if st.timer != nil {
 		st.timer.Stop()
 		st.timer = nil
@@ -385,7 +384,7 @@ func (c *client) resetPull(d *document) {
 	st.seq++
 	st.resultID = ""
 	st.timeouts = 0
-	c.releaseInter(d)
+	c.releaseInter(st)
 }
 
 // scheduleInterFile は、mu を持った状態で、文書 src を変えたか保存した後の、同じ client のほかの開いている文書の問い合わせ直しを予約する。
@@ -460,14 +459,20 @@ func (c *client) dispatchInter() {
 	}
 }
 
-// releaseInter は、mu を持った状態で、文書 d の問い合わせがほかの文書の問い合わせ直しで予約したものなら、終わったことにして次の文書を予約する。
-func (c *client) releaseInter(d *document) {
-	if !d.pull.inter {
+// releaseInter は、mu を持った状態で、問い合わせの状態 st がほかの文書の問い合わせ直しで予約したものなら、終わったことにして次の文書を予約する。
+func (c *client) releaseInter(st *pullState) {
+	if !st.inter {
 		return
 	}
-	d.pull.inter = false
+	st.inter = false
 	c.interActive--
 	c.dispatchInter()
+}
+
+// forgetInter は、mu を持った状態で、外した文書 id を、ほかの文書の問い合わせ直しの列と、予約の後に変えた文書から除く。
+func (c *client) forgetInter(id ext.BufferID) {
+	delete(c.interSources, id)
+	c.interQueue = slices.DeleteFunc(c.interQueue, func(q ext.BufferID) bool { return q == id })
 }
 
 // stopInterFile は、mu を持った状態で、ほかの文書の問い合わせ直しの予約と列を捨てる。言語サーバーが終わったときに呼ぶ。

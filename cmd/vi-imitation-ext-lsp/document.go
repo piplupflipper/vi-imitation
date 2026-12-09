@@ -53,7 +53,10 @@ type document struct {
 	// diag は、言語サーバーから受け取った push 型と pull 型の診断である（diagnostics.go）。
 	diag diagState
 	// pull は、pull 型の診断の問い合わせの状態である（diagnostics.go）。
-	pull pullState
+	// 問い合わせの goroutine（タイマーと応答の待ち）は、予約したときの状態を指して持つ。
+	// 文書を別の client へ移すとき（client.take）は新しい状態に替え、前の client の goroutine が、移した先の client の
+	// 状態に（前の client の mu の下で）触れないようにする。
+	pull *pullState
 }
 
 // newDocument は、本体のバッファの複製 b から document を作る。
@@ -64,6 +67,7 @@ func newDocument(b *server.Buffer, languageID string) *document {
 		uri:        pathToURI(b.Path()),
 		fileType:   b.FileType(),
 		languageID: languageID,
+		pull:       &pullState{},
 	}
 	d.reset(b)
 	return d

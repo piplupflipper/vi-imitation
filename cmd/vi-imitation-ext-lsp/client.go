@@ -251,6 +251,9 @@ func (c *client) take(id ext.BufferID) *document {
 	c.resetInlay(d, true)
 	c.closeLocked(id)
 	c.clearDocDiagnostics(d, d.current().version)
+	// pull 型の問い合わせの状態は、取り消した上で新しいものに替える。この client のタイマーと応答の待ちの goroutine は
+	// 前の状態を指して持つので、移した先の client が使う状態には触れない（diagnostics.go）。
+	d.pull = &pullState{}
 	return d
 }
 
@@ -358,6 +361,7 @@ func (c *client) closeLocked(id ext.BufferID) bool {
 	}
 	c.resetInlay(d, false)
 	c.resetPull(d)
+	c.forgetInter(id)
 	delete(c.docs, id)
 	if p := c.readyProc(); p != nil && p.sync.OpenClose {
 		c.notify(p, lspDidClose, didCloseParams{TextDocument: textDocumentIdentifier{URI: d.uri}})
