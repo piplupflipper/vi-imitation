@@ -320,7 +320,7 @@
         "link": { "conceal": false, "icons": true },
         // 色は、上の colors に markdown. で始まる名前（markdown.heading1 など）で書く
       },
-      // LSP の言語サーバーを足す例（Python の pyright）。説明は docs/usage.md の「LSP」にある。
+      // LSP の言語サーバーを足す例（Python の pyright と ty、TypeScript の vtsls と TypeScript 7）。説明は docs/usage.md の「LSP」にある。
       // 既定の言語サーバーは Go の gopls だけで、ほかの言語は servers と activation の両方に書く
       "lsp": {
         // 言語サーバーが対応していれば、インレイヒント（型や引数の名前）を本文の間に出す（本体の既定は出さない。nvim の
@@ -359,6 +359,44 @@
             // 版は、自分の mise の設定（~/.config/mise/config.toml）に書いた版に合わせる
             "mise": "npm:pyright@1.1.410",
             // Python は下の ruff で整形するので、言語サーバーには保存の前の整形をさせない（nvim の conform.nvim の lsp_format = "never"）
+            "formatOnSave": false,
+          },
+          // pyproject.toml に [tool.ty] があり [tool.pyright] が無いプロジェクトでは、pyright の代わりに ty を使う。
+          // when を書いた言語サーバーは、条件に合ったときだけ起動し、合わなければ when の無い言語サーバー（上の pyright）を使う。
+          // 条件は、根から親へ pyproject.toml をたどり、tables の表のどれかを持つ最初のファイルで判定する
+          // （uv のワークスペースのメンバーに宣言が無くても、根の宣言に届く）。選んだ理由は :lsp.root で見られる
+          "ty": {
+            "fileTypes": ["python"],
+            "command": "ty",
+            "args": ["server"],
+            // ty はプロジェクトの依存として入れるので、PATH より先に根の仮想環境の bin（.venv/bin/ty）を探す
+            "commandSearch": "python",
+            // ty server は自分の位置から仮想環境を探さないので、根から探した仮想環境を VIRTUAL_ENV で渡す
+            "pythonVenvEnv": true,
+            "rootMarkers": ["pyproject.toml", "setup.py", ".git"],
+            "when": { "toml": { "file": "pyproject.toml", "tables": { "tool.ty": true, "tool.pyright": false } } },
+            "formatOnSave": false,
+          },
+          // TypeScript は vtsls を使い、プロジェクトの typescript が 7 以上なら TypeScript 7 の言語サーバー（tsc --lsp --stdio）を使う。
+          // .tsx と .jsx のファイルの種類は、上の最上位の fileTypes で足している
+          "vtsls": {
+            "fileTypes": ["typescript", "typescriptreact", "javascript", "javascriptreact"],
+            "command": "vtsls",
+            "args": ["--stdio"],
+            "rootMarkers": ["tsconfig.json", "jsconfig.json", "package.json", ".git"],
+            "mise": "npm:@vtsls/language-server@0.3.0",
+            // TypeScript と JavaScript は下の biome で整形するので、言語サーバーには保存の前の整形をさせない
+            "formatOnSave": false,
+          },
+          "tsgo": {
+            "fileTypes": ["typescript", "typescriptreact", "javascript", "javascriptreact"],
+            "command": "tsc",
+            "args": ["--lsp", "--stdio"],
+            // pnpm のワークスペースでは、tsc はメンバーの node_modules/.bin にある。根から Git の根まで node_modules/.bin を探す
+            "commandSearch": "node",
+            "rootMarkers": ["tsconfig.json", "jsconfig.json", "package.json", ".git"],
+            // 根から Git の根まで node_modules/typescript/package.json を探し、その版が範囲に入れば使う
+            "when": { "npm": { "package": "typescript", "version": ">=7" } },
             "formatOnSave": false,
           },
         },
@@ -577,6 +615,14 @@
         },
       },
     },
-    "activation": { "lsp": [{ "on": "filetype", "pattern": "python" }] },
+    "activation": {
+      "lsp": [
+        { "on": "filetype", "pattern": "python" },
+        { "on": "filetype", "pattern": "typescript" },
+        { "on": "filetype", "pattern": "typescriptreact" },
+        { "on": "filetype", "pattern": "javascript" },
+        { "on": "filetype", "pattern": "javascriptreact" },
+      ],
+    },
   },
 }

@@ -71,6 +71,8 @@ type client struct {
 	root string
 	// venv は、根から探した Python の仮想環境である。設定の PythonVenvSetting が無いか、見つからなければ空である（FR-321）。
 	venv project.Venv
+	// venvEnv は、言語サーバーのプロセスに VIRTUAL_ENV で渡す、根の中の仮想環境のディレクトリである。渡さなければ空である（FR-397）。
+	venvEnv string
 	// settings は、workspace/configuration に答える値である。設定の Settings に、仮想環境の python を入れたものである。
 	settings map[string]json.RawMessage
 	// idleTimer と idleGen は、受け持つ文書が無くなった後に言語サーバーを止める予約である（extension.scheduleIdleStop。FR-323）。
@@ -115,8 +117,9 @@ type client struct {
 //
 // 設定に PythonVenvSetting があれば、根から Python の仮想環境を探し、見つかればその python を workspace/configuration の答えに入れる。
 // 見つからないことは誤りにしない（PATH の python のまま）。探すときの権限の誤りと、入れる場所の誤りはログに書き、入れない。
+// 設定の PythonVenvEnv があり、根の中（親へたどった .venv か venv）で見つかれば、そのディレクトリを VIRTUAL_ENV で渡すことにする（FR-397）。
 //
-// req: FR-321
+// req: FR-321, FR-397
 func newClient(x *extension, server, root string, cfg *serverConfig, maxRestarts int) *client {
 	ctx, cancel := context.WithCancel(x.ctx)
 	c := &client{
@@ -136,7 +139,7 @@ func newClient(x *extension, server, root string, cfg *serverConfig, maxRestarts
 		cancel:         cancel,
 		docs:           make(map[ext.BufferID]*document),
 	}
-	if cfg.PythonVenvSetting == "" {
+	if cfg.PythonVenvSetting == "" && !cfg.PythonVenvEnv {
 		return c
 	}
 	v, err := project.PythonVenv(root)
@@ -145,6 +148,12 @@ func newClient(x *extension, server, root string, cfg *serverConfig, maxRestarts
 		return c
 	case err != nil:
 		c.logf("%s: Python virtual environment: %v", c.name(), err)
+		return c
+	}
+	if cfg.PythonVenvEnv && v.Source == project.FromProjectVenv {
+		c.venvEnv = v.Dir
+	}
+	if cfg.PythonVenvSetting == "" {
 		return c
 	}
 	settings, err := cfg.effectiveSettings(v.Python)
@@ -505,6 +514,7 @@ func (c *client) spawn(root string, l command) (*proc, error) {
 	}
 	cmd := exec.Command(l.path, l.args...) //nolint:gosec // 起動するのは利用者が設定した言語サーバーである
 	cmd.Dir = root
+	cmd.Env = l.env
 	cmd.Stdin = inR
 	cmd.Stdout = outW
 	cmd.Stderr = os.Stderr

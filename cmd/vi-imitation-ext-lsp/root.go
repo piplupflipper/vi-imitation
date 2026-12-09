@@ -51,11 +51,14 @@ func (x *extension) rootCommand(_ context.Context, _ *server.Buffer, p *ext.Comm
 		_ = json.Unmarshal(p.Args, &args)
 	}
 	arg := strings.TrimSpace(args.Text)
-	switch arg {
-	case "":
+	if arg == "" {
 		x.showMessage(ext.MessageInfo, x.describeRoot(c))
 		return ext.CommandExecuteResult{OK: true}, nil
-	case rootArgMarkers:
+	}
+	// 根を変えると条件を調べる起点が変わり、宣言のファイルを書き換えた後に打つこともあるので、条件の結果を忘れる（FR-395）。
+	// 開いているバッファの言語サーバーは選び直さず、後から開くファイルで調べ直す。
+	clear(x.verdicts)
+	if arg == rootArgMarkers {
 		pins := x.pins[c.server]
 		x.pins[c.server] = slices.DeleteFunc(slices.Clone(pins), func(r string) bool { return within(path, r) })
 		if len(x.pins[c.server]) == 0 {
@@ -163,7 +166,9 @@ func resolveRootArg(arg, base string) (string, error) {
 	return dir, nil
 }
 
-// describeRoot は、client の言語サーバーの名前、根、根の決め方、仮想環境を 1 行にする（lsp.root の引数なし）。
+// describeRoot は、client の言語サーバーの名前、根、根の決め方、仮想環境、言語サーバーを選んだ理由を 1 行にする（lsp.root の引数なし）。
+//
+// req: FR-322, FR-395, FR-397
 func (x *extension) describeRoot(c *client) string {
 	how := "目印で探した"
 	if slices.Contains(x.pins[c.server], c.root) {
@@ -179,6 +184,16 @@ func (x *extension) describeRoot(c *client) string {
 		text += fmt.Sprintf("、仮想環境 %s（%s に入れた）", c.venv.Python, c.cfg.PythonVenvSetting)
 	default:
 		text += "、仮想環境は見つからない"
+	}
+	switch {
+	case !c.cfg.PythonVenvEnv:
+	case c.venvEnv != "":
+		text += fmt.Sprintf("、VIRTUAL_ENV に %s を渡した", c.venvEnv)
+	case c.cfg.PythonVenvSetting == "":
+		text += "、根の中に仮想環境が無いので VIRTUAL_ENV を変えていない"
+	}
+	if reason := x.reasons[clientKey{server: c.server, root: c.root}]; reason != "" {
+		text += "。" + reason
 	}
 	return text
 }
