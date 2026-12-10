@@ -395,9 +395,27 @@ func (e *Editor) diffAttached(c *clientView, token string) {
 	} else {
 		e.startDiff(p.from, other)
 	}
+	if p.buf != nil {
+		e.adoptOrigin(c, p)
+	}
 	// diff/start の Wait なら、分割（入れ替えとフォーカスの移し直しを含む）も戻っていれば応答する（#447）。
 	p.started = true
 	p.ready()
+}
+
+// adoptOrigin は、diff/start で分割したペインの client c が繋いで見比べを始めたときに、見比べの相手のタブを持つ client（p.from の持ち主。
+// ペインを割られた client）を、c を開いた元の client として c に覚えさせる（FR-400。元の client が終わったら c も閉じる。closeDerived）。
+// diff/start を頼んだ時点の操作中の client（extView）にはしない。版のペインは相手のタブと見比べるためにそのタブの client のペインを割って開き、
+// 相手のタブの client が終われば見比べも終わるためである（PR #606 のレビューの必須 1。版のペインから選び直したときに、古い版のペインの client に
+// 付けると、その client を閉じたときに今の見比べの版のペインまで閉じた）。
+//
+// req: FR-400
+func (e *Editor) adoptOrigin(c *clientView, p *diffPending) {
+	o := p.from.owner
+	if o == nil || o == c || !o.attached() {
+		return
+	}
+	c.origin = o
 }
 
 // diffCommand は、見比べの Ex コマンド（:diffsplit、:diffthis、:diffoff、:diffupdate）を行う。bs はカーソルのあるタブのバッファである。

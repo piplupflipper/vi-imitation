@@ -190,6 +190,10 @@ type clientView struct {
 	mouseDown ui.HitArea
 	// mouse は、この client（とその部品の client）が最後に受けたマウスの出来事の位置である（mouse.go）。
 	mouse mouseEvent
+	// origin は、拡張機能の diff/start が分割したペインで起動したこの client を、どの編集の client のために開いたか（元の client。
+	// 見比べの相手のタブを持つ client）である（adoptOrigin。FR-400）。origin が終わったら、この client も閉じる（closeDerived）。
+	// 利用者の :diffsplit で起動した client と、ふつうに起動した client では nil である。
+	origin *clientView
 }
 
 // attached は、c が Editor に繋がっているかを返す。
@@ -777,6 +781,8 @@ func (e *Editor) reapClients() {
 	defer e.reapWaiters()
 	for _, c := range slices.Clone(e.clients) {
 		switch {
+		case c.detached:
+			// この繰り返しで先に外した client を元の client にしていたので、一緒に閉じた（closeDerived）。
 		case e.viewOf(c).quit:
 			e.endErr = nil
 			e.detachClient(c, "")
@@ -795,7 +801,11 @@ type ClientExiter interface {
 }
 
 // detachClient は、client c を外す。最後の client でなければ、c の端末に終わりを知らせる（ClientExiter）。
+// 既に外した client（元の client と一緒に閉じた。closeDerived）なら何もしない（client を順に外す呼び出し側が、二度外さないため）。
 func (e *Editor) detachClient(c *clientView, reason string) {
+	if c.detached {
+		return
+	}
 	term := e.viewOf(c).term
 	e.removeClient(c)
 	if len(e.clients) > 0 {
@@ -808,6 +818,9 @@ func (e *Editor) detachClient(c *clientView, reason string) {
 // loseClient は、端末の入力が閉じた client c を外す。c のタブのうち、未保存の変更の無いバッファは閉じ、
 // 未保存の変更のあるバッファは、どのタブにもならないバッファとして残して、他の client に知らせる（仮。パッケージの doc）。
 func (e *Editor) loseClient(c *clientView) {
+	if c.detached {
+		return // 元の client と一緒に閉じた（closeDerived）
+	}
 	var kept []string
 	for _, bs := range slices.Clone(c.tabs) {
 		if bs.buf.Modified() {
@@ -826,6 +839,17 @@ func (e *Editor) loseClient(c *clientView) {
 		// server が接続の後始末（送り待ちの置き場と一覧から外すこと）をできるように知らせる。相手はもう読んでいない。
 		x.Exit("")
 	}
+}
+
+// unsavedOrphans は、どのタブでもない、未保存の変更のあるバッファ（接続が切れた client から残したもの。loseClient）の名前を返す。
+func (e *Editor) unsavedOrphans() []string {
+	var names []string
+	for _, bs := range e.bufs {
+		if bs.owner == nil && !bs.popup && bs.buf.Modified() {
+			names = append(names, e.bufferName(bs))
+		}
+	}
+	return names
 }
 
 // lostTerm は、外した client c の端末を返す。
@@ -950,6 +974,62 @@ func (e *Editor) removeClient(c *clientView) {
 	}
 	if e.op == nil {
 		e.useClient(e.view)
+	}
+	// c のために拡張機能が diff/start で分割したペインの client も閉じる（FR-400）。
+	// c のために pane/open で開いたペインの部品は、上で c の panes として閉じた。
+	e.closeDerived(c)
+}
+
+// closeDerived は、外した client c を元の client にした（clientView.origin）、拡張機能の diff/start が分割したペインの client を閉じる（FR-400）。
+// 未保存の変更のあるタブがあれば、閉じずに残し（元の client の印を外す）、その client のメッセージの行に知らせる。
+// 無ければ、その client のタブ（利用者がその client で開いたほかのタブを含む）をすべて閉じ、理由を付けずに終わりを知らせて
+// （detachClient。client が終わるとペインも閉じる）外す。外すと removeClient がこの関数を呼び直すので、その client のために
+// 開いたペインの部品と分割したペインの client も続けて閉じる。
+// 既に終わる途中の client（:q で最後のタブを閉じた、端末の入力が閉じた）は、reapClients が外すので、印だけを外す。
+//
+// req: FR-400
+func (e *Editor) closeDerived(c *clientView) {
+	for _, d := range slices.Clone(e.clients) {
+		if d.origin != c || d.detached {
+			continue
+		}
+		d.origin = nil
+		v := e.viewOf(d)
+		if v.quit || d.inputClosed {
+			continue
+		}
+		var kept []string
+		for _, bs := range d.tabs {
+			if bs.buf.Modified() {
+				kept = append(kept, e.bufferName(bs))
+			}
+		}
+		if len(kept) > 0 {
+			v.message = ui.Message{
+				Text:  fmt.Sprintf("このペインを開いた client %d が終わりましたが、未保存の変更があるので閉じません: %s", c.info.ID, strings.Join(kept, "、")),
+				Level: ui.MessageWarning,
+			}
+			continue
+		}
+		if orphans := e.unsavedOrphans(); len(orphans) > 0 && len(e.clients) == 1 {
+			// d が最後の client で、接続が切れた client の未保存のバッファを残している（loseClient）。閉じると server が終わり、
+			// その変更を失うので、d を残して :b で開けるようにする（PR #382 の再レビューの必須と同じ扱い）。
+			// c 自身の接続が切れたのなら、続けて loseClient が残したバッファを全 client に知らせるので、ここでは知らせない
+			// （同じ中身を 2 度出さない。PR #606 のレビューの推奨 2）。
+			if c.inputClosed {
+				continue
+			}
+			v.message = ui.Message{
+				Text:  fmt.Sprintf("このペインを開いた client %d が終わりましたが、未保存のバッファが残っているので閉じません（:ls で確かめ、:b で開けます）: %s", c.info.ID, strings.Join(orphans, "、")),
+				Level: ui.MessageWarning,
+			}
+			continue
+		}
+		for _, bs := range slices.Clone(d.tabs) {
+			e.closeBufferState(bs)
+		}
+		e.log.Info("元の client が終わったので、見比べのペインの client を閉じる", "client", d.info.ID, "origin", c.info.ID)
+		e.detachClient(d, "")
 	}
 }
 
