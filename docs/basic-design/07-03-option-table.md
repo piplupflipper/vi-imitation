@@ -55,6 +55,7 @@ Vim の短い名前（`number`）は、何の設定かが名前で分からな�
 | `commandLine.popup` | 真偽 | エディタ全体 | `false` | 無し | コマンドラインと検索の入力を、最後の行の代わりに画面の上の中央のポップアップに描くか（7.4 の「画面の上のポップアップ」。FR-215）。既定は Vim と Neovim と同じく最後の行に描く。描くたびに読む。同梱の `config.example.jsonc` では、オーナーの nvim（noice.nvim の `cmdline_popup` と `command_palette`）と同じく `true` |
 | `completionMenu.height` | 整数（0 から 9999） | エディタ全体 | `0` | `pumheight` | 補完の候補の一覧の行の数の上限（7.4。FR-197）。0 なら画面に収まるだけ出す（Vim と同じ）。描くたびに読む。同梱の `config.example.jsonc` では、オーナーの nvim と同じ `12` |
 | `intro.show` | 真偽 | エディタ全体 | `true` | 無し（Vim の `'shortmess'` の `I` に当たるが、`search.showCount` と同じく `'shortmess'` の別名は作らない） | 引数なしで起動したときに起動の案内を出すか（7.2 の「起動の案内」。FR-206）。既定は Vim と Neovim と同じく出す。描くたびに読み、偽を読んだら、その後に真へ戻しても出さない。`:intro` はこの値によらず出す。同梱の `config.example.jsonc` では、出さない書き方をコメントで示す |
+| `quitAll.allClients` | 真偽 | エディタ全体 | `false` | 無し（Vim と Neovim に対応する設定が無い） | `:qa`、`:wqa`、`:xa` の範囲を、server に繋いだすべての編集の client に広げるか（1.2 の「`:qa` の範囲」。FR-399）。既定は打った client のタブだけ（FR-124）。コマンドを打つたびに読む。同梱の `config.example.jsonc` では、真にする書き方をコメントで示す |
 
 `lineNumber.show` と `lineNumber.minWidth` は #268 で、`search.highlight` は #275 で、`yank.highlightMs` は #283 で、`preview.*` の 3 つは #288 で、`icons.show` は #295 で、`lineWrap.enabled` は #300 で、`search.showCount` は #320 で、`indent.*` の 3 つと `tab.width` と `editorConfig.enabled` は #318 で、`undo.persist` と `cursor.restore` は #319 で、`comment.string` は #327 で、`whitespace.show` は #328 で、`cursorHold.delayMs` と `diagnostic.popup` は #329 で、`progress.show` と `progress.doneMs` は #340 で、`scrollbar.*` の 4 つは #348 で、`intro.show` は #355 で足した。
 #355 の issue は名前を実装者に任せていた。出すかの真偽なので、`progress.show` と `scrollbar.show` にそろえて `intro.` の下の `show` にした。
@@ -68,6 +69,7 @@ Vim の短い名前（`number`）は、何の設定かが名前で分からな�
 `scroll.margin` と `scroll.sideMargin` は #337 で足した。名前は issue の案のとおりにした。
 `mouse.enabled`、`mouse.scrollLines`、`mouse.scrollColumns` は #343 で足した。issue は名前を実装者に任せていた。Neovim の `'mousescroll'` の 2 つの値を、行と列の 2 つの項目に分けた。
 `commandLine.completeMode`、`commandLine.completeIgnoreCase`、`completionMenu.height` は #350 で足した。issue は名前を実装者に任せていた。補い方と大文字と小文字の区別はコマンドラインの補完のものなので `commandLine.`（設定の `keymap` のモードの名前と同じ）の下に置き、一覧の高さは後に作るインサートモードの補完の一覧も同じ上限を使う（Vim の `'pumheight'` と同じ）ので、補完の一覧の名前の `completionMenu.` の下に置いた。`:set` の別名は、オーナーの nvim の設定が長い名前で書いているので、長い名前（`wildmode`、`wildignorecase`、`pumheight`）だけを受け付ける。
+`quitAll.allClients` は #603 で足した。issue は名前を `quitAll.scope`（語は `client` と `server`）と案にし、既にある名前の付け方に合わせて変えてよいとしていた。設定の表には 1 つの語だけを取る型が無く、`option.Def.Words`（語の列）では `client:server` や空の値も通ってしまうので、真偽にし、`scrollbar.currentOnly` と同じく範囲を名前に入れた。
 `commandLine.popup` は #359 で足した。issue は名前を実装者に任せていた。描く場所を選ぶ真偽で、`diagnostic.popup` と同じく「ポップアップに出すか」を `popup` にし、コマンドラインの設定なので `commandLine.` の下に置いた。検索の入力も同じ場所に描くが、検索はコマンドラインの行の編集を使う（`internal/command` の `cmdlineKey`）ので、名前を分けていない。Vim と Neovim に対応する設定は無いので、`:set` の別名は作らない。
 #318 の 4 つの名前は、issue の案のとおりにした。インデントの文字と幅は `indent.` の下に、タブ文字の表示幅は字下げに限らない（行の途中のタブ文字も描く）ので `tab.` の下に置いた。
 `preview.*` の名前は、何の窓の何の値かが分かるように、窓の幅の境目（`minWindowWidth`）、プレビューの割合（`widthPercent`）、窓の割合（`windowWidthPercent`）にした（fzf-lua の `flip_columns` は、何を反転するのかが名前から分からないため写さなかった）。

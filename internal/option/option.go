@@ -375,6 +375,11 @@ const (
 	// 描くたびに読み、偽を読んだら、その後に真へ戻しても起動の案内は出さない（Neovim 0.12.5 の :set shortmess+=I の後の :set shortmess-=I と同じ）。
 	// :intro（FR-207）は、この値によらず出す。
 	IntroShow = "intro.show"
+	// QuitAllAllClients は、:qa、:wqa、:xa の範囲を、打った編集の client のタブから、server に繋いだすべての編集の client へ
+	// 広げるかである（FR-399）。真なら、:qa は server のすべてのバッファの未保存の変更を確かめてから、すべての編集の client を終え、
+	// server を終える。:wqa と :xa は server のすべてのバッファを書き出す。範囲はエディタ全体で、既定は偽（打った client のタブだけ。FR-124）。
+	// :qa、:wqa、:xa を打つたびに読む。Vim と Neovim に対応する設定は無いので、:set の別名は作らない。
+	QuitAllAllClients = "quitAll.allClients"
 )
 
 // CompleteModeWords は、commandLine.completeMode の語の候補である（Def.Words）。
@@ -429,6 +434,7 @@ var defs = []Def{
 	{Name: CommandLinePopup, Type: Bool, Scope: ScopeEditor, Default: BoolValue(false)},
 	{Name: CompletionMenuHeight, Type: Int, Scope: ScopeEditor, Default: IntValue(0), Range: &IntRange{Min: 0, Max: 9999}},
 	{Name: IntroShow, Type: Bool, Scope: ScopeEditor, Default: BoolValue(true)},
+	{Name: QuitAllAllClients, Type: Bool, Scope: ScopeEditor, Default: BoolValue(false)},
 }
 
 // fileTypeDefaults は、本体のファイルの種類ごとの既定（パッケージの doc の 3 の段）である。

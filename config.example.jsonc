@@ -215,6 +215,11 @@
   // 説明は docs/usage.md の「起動の案内」にある
   // "intro": { "show": false },
 
+  // :qa、:wqa、:xa は、本体の既定では打った client（ペイン）のタブだけを閉じる。
+  // 見比べや拡張機能のペインで client が複数あるときに、:qa! で同じ server のすべての client を一度に終えるには、次の行のコメントを外す。
+  // :wqa と :xa は、ほかの client のタブも含めてすべてのバッファを書き出す。説明は docs/usage.md の「タブとジャンプ」にある
+  // "quitAll": { "allClients": true },
+
   // 字下げを 4 列のスペースで作り、タブ文字を 4 列で描き、自動インデントを行う
   // （nvim の expandtab、shiftwidth=4、softtabstop=4、tabstop=4、autoindent に当たる。本体の既定は Vim と同じくタブ文字、8 列、自動インデントなし）。
   // ここに書いた値は、どのバッファにも開いたときに当てる。Go と Makefile は、本体のファイルの種類ごとの既定でタブ文字で字下げする
