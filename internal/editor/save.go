@@ -13,6 +13,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
+	"github.com/piplupflipper/vi-imitation/internal/option"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
@@ -58,12 +59,22 @@ func (e *Editor) quitTab(bs *bufferState, force bool) error {
 	return nil
 }
 
+// quitsServer は、:qa、:wqa、:xa の範囲を server に繋いだすべての編集の client に広げるか（設定 quitAll.allClients。FR-399）を返す。
+// コマンドを打つたびに読む。
+func (e *Editor) quitsServer() bool {
+	return e.options.Get(option.QuitAllAllClients).Bool()
+}
+
 // quitAll は、:qa、:wqa、:xa の終わりの動作である。操作中の client のタブをすべて閉じ、client を終える（FR-114、FR-124）。
 // 他の client のタブは閉じない。! が無ければ、閉じるタブ（閉じると server が終わるときは、どのタブでもないバッファも）に
 // 未保存の変更があれば、そのタブへ移って E37 か E162 で閉じない（Vim 9.1 と同じ）。
+// 設定 quitAll.allClients が真なら、範囲を server に繋いだすべての編集の client に広げる（quitServer。FR-399）。
 //
 // req: FR-114, FR-124
 func (e *Editor) quitAll(bs *bufferState, force bool) error {
+	if e.quitsServer() {
+		return e.quitServer(bs, force)
+	}
 	if !force {
 		if bs.buf.Modified() {
 			return errNoWrite
@@ -78,6 +89,36 @@ func (e *Editor) quitAll(bs *bufferState, force bool) error {
 	}
 	for _, o := range slices.Clone(e.view.tabs) {
 		e.closeBufferState(o)
+	}
+	return nil
+}
+
+// quitServer は、設定 quitAll.allClients が真のときの :qa、:wqa、:xa の終わりの動作である（FR-399）。
+// server に繋いだすべての編集の client のタブを閉じ、すべての client を終える。最後の client が終われば server も終わる。
+// 各 client が開いたペインの部品とポップアップは、その client を外すときに閉じる（removeClient。FR-61）。
+// ほかの client が問いを出している間は、問いに答えるまでこの client のキーを待たせる（clients.go）ので、
+// その間に打った :qa は、問いに答えた後に行う。
+//
+// ! が無ければ、server のすべてのバッファ（どのタブでもないバッファを含む）の未保存の変更を確かめ、あれば閉じない。
+// カーソルのあるタブなら E37、ほかのバッファなら名前を入れた E162 を返す。ほかの client のタブのバッファは、
+// 移らずにその client のペインへフォーカスを移す（checkOthersSaved。FR-63）。
+//
+// req: FR-399
+func (e *Editor) quitServer(bs *bufferState, force bool) error {
+	if !force {
+		if bs.buf.Modified() {
+			return errNoWrite
+		}
+		if err := e.checkOthersSaved(bs, slices.Clone(e.bufs)); err != nil {
+			return err
+		}
+	}
+	for _, c := range slices.Clone(e.clients) {
+		for _, o := range slices.Clone(c.tabs) {
+			e.closeBufferState(o)
+		}
+		// タブの無い client（閉じ終えた client を含む）も、終える印を立てる（reapClients が外す）。
+		e.viewOf(c).quit = true
 	}
 	return nil
 }
@@ -168,7 +209,8 @@ func (e *Editor) doAction(bs *bufferState, a ex.Action) error {
 	case ex.ActionQuitAll:
 		return e.quitAll(bs, a.Force)
 	case ex.ActionWriteAll:
-		return e.writeAll(a.Force, a.ClientOnly)
+		// :wqa と :xa は、設定 quitAll.allClients が真なら、:qa と同じく server のすべてのバッファを書き出す（FR-399）。
+		return e.writeAll(a.Force, a.ClientOnly && !e.quitsServer())
 	case ex.ActionTabMove:
 		return e.tabMove(bs, a)
 	case ex.ActionDiff:
