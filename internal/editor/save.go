@@ -96,7 +96,8 @@ func (e *Editor) quitAll(bs *bufferState, force bool) error {
 // quitServer は、設定 quitAll.allClients が真のときの :qa、:wqa、:xa の終わりの動作である（FR-399）。
 // server に繋いだすべての編集の client のタブを閉じ、すべての client を終える。最後の client が終われば server も終わる。
 // 各 client が開いたペインの部品とポップアップは、その client を外すときに閉じる（removeClient。FR-61）。
-// ほかの client が出していた問いは、その client を外すときに取り下げる（removeClient）。
+// ほかの client が問いを出している間は、問いに答えるまでこの client のキーを待たせる（clients.go）ので、
+// その間に打った :qa は、問いに答えた後に行う。
 //
 // ! が無ければ、server のすべてのバッファ（どのタブでもないバッファを含む）の未保存の変更を確かめ、あれば閉じない。
 // カーソルのあるタブなら E37、ほかのバッファなら名前を入れた E162 を返す。ほかの client のタブのバッファは、

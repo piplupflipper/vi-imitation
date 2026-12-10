@@ -178,6 +178,27 @@ func TestQuitAllFromPane(t *testing.T) {
 	})
 }
 
+// 設定 quitAll.allClients が真なら、タブを 1 つも持たない client も終える（quitServer の終える印）。
+// 通常の操作では、client は最後のタブを閉じた時点で終わるので、タブの無い client は残らない。
+// ここでは、端末の入力が閉じた client（loseClient）と同じ手でタブを外し、タブの無い client を作って確かめる。
+//
+// req: FR-399
+func TestQuitAllServerClientWithoutTabs(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "A\n", "b.txt": "B\n"})
+	h := start(t, Config{WorkDir: dir, Options: map[string]option.Value{option.QuitAllAllClients: option.BoolValue(true)}}, "a.txt")
+	b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
+	h.e.do(func() {
+		c := h.clientOf(b.term)
+		for _, bs := range c.tabs {
+			bs.owner = nil
+		}
+		c.tabs = nil
+	})
+	h.keys(":qa!<CR>")
+	h.waitEnd("タブの無い client があるときの :qa!")
+	h.expectNoClients()
+}
+
 // 設定 quitAll.allClients は :qa を打つたびに読む。既定（偽）では、:qa は打った client のタブだけを閉じる（FR-124）。
 //
 // req: FR-399
