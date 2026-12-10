@@ -84,8 +84,9 @@ type renderer struct {
 	segBuf  []segment
 	// tab は、描く文書のバッファのタブ文字の幅（本体の tab.width）である。0 なら ui.DefaultTabStop を使う。
 	tab int
-	// borders は、テーブルの上と下の罫線を重ねた行である。空行 1 つを挟んで並ぶテーブルで、前のテーブルの下の罫線を、後のテーブルの上の罫線で覆わない。
-	borders map[int]bool
+	// bottom は、直前に描いたテーブルの下の罫線を重ねた空行と、そのテーブルの形である。空行 1 つを挟んで並ぶテーブルで、
+	// 後のテーブルが、その空行の罫線を 2 つのテーブルをまとめた罫線に置き換えるのに使う（renderer.table）。
+	bottom tableBottom
 	// hidden は、行ごとの、隠す範囲（行の頭からのバイト位置）である。行末から右を塗る空白の数を、隠した後の幅で数えるのに使う。
 	hidden map[int][]byteRange
 	// fills は、行末から右を塗る行と色である。行の幅は、隠す範囲とアイコンが出そろった描画の終わりに数える（flushFills）。
@@ -131,7 +132,7 @@ func (r *renderer) render(d *document, v view) output {
 		r.toByte = d.lineStarts[max(v.to, 0)]
 	}
 	r.inl.begin()
-	r.borders = map[int]bool{}
+	r.bottom = tableBottom{row: -1, virt: -1}
 	r.hidden = map[int][]byteRange{}
 	r.fills = r.fills[:0]
 	r.visit(d.tree.RootNode(), 0)

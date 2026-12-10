@@ -277,7 +277,7 @@ func TestRenderLastLine(t *testing.T) {
 // TestRenderEdges は、PR #527 のレビューで nvim と違った形を確かめる。
 //
 //   - 直後に本文が続くテーブルは、本文の行を除いて描き、本文はそのまま見せる
-//   - 空行 1 つを挟んで並ぶ 2 つのテーブルは、間の空行に前のテーブルの下の罫線を描く
+//   - 空行 1 つを挟んで並ぶ 2 つのテーブルは、間の空行に 2 本の罫線をまとめた二重線の罫線を描く（#608。詳しくは TestRenderTableMerged）
 //   - 先頭の front matter の --- の 2 行を罫線にする
 //
 // req: FR-359, FR-363
@@ -292,7 +292,7 @@ func TestRenderEdges(t *testing.T) {
 		},
 		{
 			"| a |\n|---|\n| 1 |\n\n| b |\n|---|\n| 2 |",
-			[]string{"│ a │", "├───┤", "│ 1 │", "└───┘", "│ b │", "├───┤", "│ 2 │"},
+			[]string{"│ a │", "├───┤", "│ 1 │", "╞═══╡", "│ b │", "├───┤", "│ 2 │"},
 		},
 		{
 			"---\ntitle: x\n---\n\n本文",
@@ -541,9 +541,10 @@ func TestRenderTableTooWide(t *testing.T) {
 
 // TestRenderTableNoWrap は、本体が行の塊を折り返さずに描ける（noWrapping が真）とき、窓の本文の列数に収まらないテーブル
 // （日本語のセルを含む）も収まるときと同じに描き、テーブルの行を、このテーブルが罫線を重ねた空行と一緒に 1 つの塊にすることと、
-// 収まるテーブルは塊にしないことを確かめる。空行 1 つを挟んで並ぶ 2 つのテーブルでは、間の空行は前のテーブルの塊にだけ含める。
+// 収まるテーブルは塊にしないことを確かめる。空行 1 つを挟んで並ぶ 2 つのテーブルでは、間の空行は前のテーブルの塊にだけ含め、
+// どちらかが塊になるならまとめた罫線にせず前のテーブルの下の罫線を描き、どちらも収まるならまとめた罫線を描く（#608）。
 //
-// req: FR-390
+// req: FR-363, FR-390
 func TestRenderTableNoWrap(t *testing.T) {
 	// 1 つ目のテーブルの描いた幅は 29 列、2 つ目は " x " と " y " の 7 列である。
 	text := "前\n\n| 名前 | 値 |\n|---|---|\n| とても長いセルの中身 | 1 |\n\n| x | y |\n|---|---|\n| 1 | 2 |\n\n後"
@@ -564,14 +565,17 @@ func TestRenderTableNoWrap(t *testing.T) {
 		"└───┴───┘",
 		"後",
 	}
+	// merged は、2 つのテーブルをまとめた罫線である。後のテーブルの右端（8 列目）は ╤、前のテーブルの列の境目（23 列目）は ╧ になる。
+	merged := "╞═══╤═══╤" + strings.Repeat("═", 14) + "╧════╛"
 	for _, tt := range []struct {
 		columns int
 		want    []ext.NoWrapRegion
+		merged  bool
 	}{
-		{29, nil},
-		{28, []ext.NoWrapRegion{{StartLine: 1, EndLine: 6}}},
-		{6, []ext.NoWrapRegion{{StartLine: 1, EndLine: 6}, {StartLine: 6, EndLine: 10}}},
-		{0, nil},
+		{29, nil, true},
+		{28, []ext.NoWrapRegion{{StartLine: 1, EndLine: 6}}, false},
+		{6, []ext.NoWrapRegion{{StartLine: 1, EndLine: 6}, {StartLine: 6, EndLine: 10}}, false},
+		{0, nil, true},
 	} {
 		v := wideView(80)
 		v.minColumns = tt.columns
@@ -579,8 +583,122 @@ func TestRenderTableNoWrap(t *testing.T) {
 		if !slices.Equal(out.noWraps, tt.want) {
 			t.Errorf("列数 %d: 塊 = %+v, want %+v", tt.columns, out.noWraps, tt.want)
 		}
-		if got := screen(t, d, out, 80); !slices.Equal(got, want) {
-			t.Errorf("列数 %d: 画面が違う:\n%s\nwant:\n%s", tt.columns, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		screenWant := slices.Clone(want)
+		if tt.merged {
+			screenWant[5] = merged
+		}
+		if got := screen(t, d, out, 80); !slices.Equal(got, screenWant) {
+			t.Errorf("列数 %d: 画面が違う:\n%s\nwant:\n%s", tt.columns, strings.Join(got, "\n"), strings.Join(screenWant, "\n"))
+		}
+	}
+}
+
+// 次の 2 つは、#608 の例のテーブルである（インラインのコードを含む）。
+const (
+	mergeTableA = "| 区分 | 対象 | バージョン |\n|---|---|---|\n| workspace 内部専用 | `packages/internal/*` と root | `0.0.0` 固定 |"
+	mergeTableB = "| 配布名 | 区分 | バージョン | ディレクトリ |\n|---|---|---|---|\n| `pf-solution-runtime` | 本体 | 0.12.0 | `packages/public/pf-solution-runtime` |"
+)
+
+// TestRenderTableMerged は、空行 1 つを挟んで並ぶ 2 つのテーブルの間の空行に、前のテーブルの下と後のテーブルの上の罫線を
+// 1 本にまとめた二重線の罫線を、markdown.table.head の色で描くことを確かめる（#608）。
+// 期待値は #608 の例の見た目（インラインのコードの記号を隠した後の幅）である。
+//
+// req: FR-363
+func TestRenderTableMerged(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		text string
+		want []string
+	}{
+		{"後のテーブルが広い", mergeTableA + "\n\n" + mergeTableB, []string{
+			"│ 区分               │ 対象                        │ バージョン │",
+			"├────────────────────┼─────────────────────────────┼────────────┤",
+			"│ workspace 内部専用 │ packages/internal/* と root │ 0.0.0 固定 │",
+			"╞════════════════════╧╤══════╤════════════╤════════╧════════════╧═══════════════╕",
+			"│ 配布名              │ 区分 │ バージョン │ ディレクトリ                        │",
+			"├─────────────────────┼──────┼────────────┼─────────────────────────────────────┤",
+			"│ pf-solution-runtime │ 本体 │ 0.12.0     │ packages/public/pf-solution-runtime │",
+		}},
+		{"列の幅が同じ", "| a | b |\n|---|---|\n| 1 | 2 |\n\n| c | d |\n|---|---|\n| 3 | 4 |", []string{
+			"│ a │ b │",
+			"├───┼───┤",
+			"│ 1 │ 2 │",
+			"╞═══╪═══╡",
+			"│ c │ d │",
+			"├───┼───┤",
+			"│ 3 │ 4 │",
+		}},
+		{"後のテーブルが狭い", mergeTableB + "\n\n" + mergeTableA, []string{
+			"│ 配布名              │ 区分 │ バージョン │ ディレクトリ                        │",
+			"├─────────────────────┼──────┼────────────┼─────────────────────────────────────┤",
+			"│ pf-solution-runtime │ 本体 │ 0.12.0     │ packages/public/pf-solution-runtime │",
+			"╞════════════════════╤╧══════╧════════════╧════════╤════════════╤═══════════════╛",
+			"│ 区分               │ 対象                        │ バージョン │",
+			"├────────────────────┼─────────────────────────────┼────────────┤",
+			"│ workspace 内部専用 │ packages/internal/* と root │ 0.0.0 固定 │",
+		}},
+	} {
+		d := newTestDocument(t, tt.text)
+		r := concealRenderer(t, defaultConfig(true))
+		out := r.render(d, wideView(100))
+		if got := screen(t, d, out, 100); !slices.Equal(got, tt.want) {
+			t.Errorf("%s: 画面が違う:\n%s\nwant:\n%s", tt.name, strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+		}
+		var row3 []ext.VirtualText
+		for _, vt := range out.virts {
+			if vt.Position.Line == 3 {
+				row3 = append(row3, vt)
+			}
+		}
+		if len(row3) != 1 || row3[0].Chunks[0].Style != ui.StyleMarkdownTableHead {
+			t.Errorf("%s: 間の空行の仮想テキスト = %+v, want markdown.table.head の色の 1 つ", tt.name, row3)
+		}
+	}
+}
+
+// TestRenderTableNotMerged は、2 つのテーブルの間の罫線をまとめないとき（字下げが違う、後のテーブルだけが折り返さない塊になる、
+// 後のテーブルが素のまま見える）に前のテーブルの下の罫線だけを描くことと、空行が 2 つ以上あれば、それぞれの空行に下と上の罫線を描くことを確かめる。
+//
+// req: FR-363
+func TestRenderTableNotMerged(t *testing.T) {
+	upper := []string{"│ a │ b │", "├───┼───┤", "│ 1 │ 2 │", "└───┴───┘"}
+	for _, tt := range []struct {
+		name    string
+		text    string
+		columns int
+		want    []string
+		noWraps []ext.NoWrapRegion
+	}{
+		{
+			"字下げが違う", "| a | b |\n|---|---|\n| 1 | 2 |\n\n  | c | d |\n  |---|---|\n  | 3 | 4 |", 0,
+			append(slices.Clone(upper), "  │ c │ d │", "  ├───┼───┤", "  │ 3 │ 4 │"), nil,
+		},
+		// 後のテーブルの描いた幅は、| の 3 列と " ccccccccc " の 11 列と " d " の 3 列で 17 列である。前のテーブルは 9 列で窓に収まる。
+		{
+			"後のテーブルが塊になる", "| a | b |\n|---|---|\n| 1 | 2 |\n\n| ccccccccc | d |\n|---|---|\n| 3 | 4 |", 10,
+			append(slices.Clone(upper), "│ ccccccccc │ d │", "├───────────┼───┤", "│ 3         │ 4 │"),
+			[]ext.NoWrapRegion{{StartLine: 4, EndLine: 7}},
+		},
+		{
+			"後のテーブルが素のまま", "| a | b |\n|---|---|\n| 1 | 2 |\n\n| c | d |\n|---|---|\n| 3 |", 0,
+			append(slices.Clone(upper), "| c | d |", "|---|---|", "| 3 |"), nil,
+		},
+		{
+			"空行が 2 つ", "| a | b |\n|---|---|\n| 1 | 2 |\n\n\n| c | d |\n|---|---|\n| 3 | 4 |", 0,
+			append(slices.Clone(upper), "┌───┬───┐", "│ c │ d │", "├───┼───┤", "│ 3 │ 4 │"), nil,
+		},
+	} {
+		d := newTestDocument(t, tt.text)
+		r := newTestRenderer(t, defaultConfig(true))
+		r.noWrapping = true
+		v := wideView(80)
+		v.minColumns = tt.columns
+		out := r.render(d, v)
+		if got := screen(t, d, out, 80); !slices.Equal(got, tt.want) {
+			t.Errorf("%s: 画面が違う:\n%s\nwant:\n%s", tt.name, strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+		}
+		if !slices.Equal(out.noWraps, tt.noWraps) {
+			t.Errorf("%s: 塊 = %+v, want %+v", tt.name, out.noWraps, tt.noWraps)
 		}
 	}
 }
