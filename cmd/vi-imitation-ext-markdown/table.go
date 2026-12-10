@@ -19,6 +19,28 @@ const (
 	tableAlign = "━"
 )
 
+// 空行 1 つを挟んで並ぶ 2 つのテーブルの間に描く、まとめた二重線の罫線の文字である（#608）。
+// up は前のテーブルの列の境目（上から縦線が来る位置）、down は後のテーブルの列の境目（下へ縦線が出る位置）、cross は両方が重なる位置である。
+// 右端は、2 つの右端が同じなら right、前のテーブルが長ければ rightUp、後のテーブルが長ければ rightDown である。
+const (
+	mergedLeft, mergedHorizontal              = "╞", "═"
+	mergedUp, mergedDown, mergedCross         = "╧", "╤", "╪"
+	mergedRight, mergedRightUp, mergedRightDn = "╡", "╛", "╕"
+)
+
+// tableBottom は、テーブルの下の罫線を重ねた空行と、そのテーブルの形である。
+type tableBottom struct {
+	// row は、下の罫線を重ねた空行である。-1 なら無い。
+	row int
+	// virt は、下の罫線の仮想テキストの、renderer.out.virts の添字である。描く範囲の外で足さなかったなら -1 である。
+	virt int
+	// widths は列の幅、indent は字下げ（最初の | の前の表示幅）である。
+	widths []int
+	indent int
+	// wide は、テーブルを折り返さない塊（FR-390）にしたかである。
+	wide bool
+}
+
 // align は、テーブルの列の寄せ方である。
 type align int
 
@@ -48,6 +70,8 @@ type tableRow struct {
 //     リンクのアイコンの幅を足したものである（cellMarks。FR-380）
 //   - テーブルの前と後ろの行が空行なら、そこに上と下の罫線を重ねる（pipe_table.border_virtual の既定の false と同じ。空行でなければ描かない。
 //     本体に本文に無い行を差し込む仕組みが無いので、nvim のように仮想の行には描かない）
+//   - 空行 1 つを挟んで 2 つのテーブルが並ぶなら、間の空行に、前のテーブルの下と後のテーブルの上の罫線を 1 本にまとめた二重線の罫線（mergedBorder）を
+//     markdown.table.head の色で描く（#608）。どちらかのテーブルが折り返さない塊になるときと、2 つの字下げが違うときは、まとめずに前のテーブルの下の罫線を描く
 //
 // 描いた幅が、バッファを出している窓の本文の列数（の最小）を超えるテーブルは、本体が行の塊を折り返さずに描ける（noWrapping）なら、
 // 収まるテーブルと同じく描き、テーブルの行を 1 つの折り返さない塊（noWrap/set）として out.noWraps に足す（FR-390。#525 の裁定）。
@@ -130,17 +154,29 @@ func (r *renderer) table(n *sitter.Node) {
 	}
 	prefix := strings.Repeat(" ", indent)
 	// 空行 1 つを挟んで 2 つのテーブルが並ぶと、その空行が前のテーブルの下と後のテーブルの上の罫線の両方の場所になる。
-	// 本体に行を差し込む仕組みが無いので両方は描けない。前のテーブルの下の罫線を残す（文書の順に訪ねるので、前のテーブルが先に印を付ける）。
+	// 本体に行を差し込む仕組みが無いので、2 本を 1 本にまとめた二重線の罫線（mergedBorder）に置き換える（#608）。
+	// 文書の順に訪ねるので、前のテーブルが先に下の罫線を描き、renderer.bottom に形を残している。
+	// 2 つのテーブルのどちらかが折り返さない塊になるときと、字下げが違うときは、境目の位置が合わないのでまとめず、前のテーブルの下の罫線を残す。
 	// [startLine, endLine) は、折り返さない塊にする行（罫線を重ねた空行を含む）である。
 	startLine, endLine := first.row, rows[len(rows)-1].row+1
-	if above := first.row - 1; above >= 0 && r.blank(above) && !r.borders[above] {
-		r.borders[above] = true
-		r.overlay(above, 0, prefix+border(widths, tableTopLeft, tableTopMid, tableTopRight), head)
-		startLine = above
+	if above := first.row - 1; above >= 0 && r.blank(above) {
+		switch prev := r.bottom; {
+		case prev.row != above:
+			r.overlay(above, 0, prefix+border(widths, tableTopLeft, tableTopMid, tableTopRight), head)
+			startLine = above
+		case !prev.wide && !wide && prev.indent == indent && prev.virt >= 0:
+			// 同じ位置の overlay を 2 つ並べたときに描かれる順は、ext.VirtualTextSetParams の doc に定めが無いので、前の罫線を一覧から差し替える。
+			r.out.virts[prev.virt].Chunks = []ext.VirtualTextChunk{head.chunk(prefix + mergedBorder(prev.widths, widths))}
+		}
 	}
+	r.bottom = tableBottom{row: -1, virt: -1}
 	if below := rows[len(rows)-1].row + 1; below < r.d.lineCount() && r.blank(below) {
-		r.borders[below] = true
+		r.bottom = tableBottom{row: below, virt: -1, widths: widths, indent: indent, wide: wide}
+		n := len(r.out.virts)
 		r.overlay(below, 0, prefix+border(widths, tableBotLeft, tableBotMid, tableBotRight), body)
+		if len(r.out.virts) > n {
+			r.bottom.virt = n
+		}
 		endLine = below + 1
 	}
 	if wide {
@@ -305,6 +341,56 @@ func border(widths []int, left, mid, right string) string {
 		b.WriteString(strings.Repeat(tableHorizontal, w))
 	}
 	b.WriteString(right)
+	return b.String()
+}
+
+// mergedBorder は、列の幅 upper のテーブルの下の罫線と、その下に空行 1 つを挟んで並ぶ列の幅 lower のテーブルの上の罫線を、
+// 1 本にまとめた二重線の罫線を返す（#608）。2 つのテーブルの字下げは同じとする。
+// 横線は ═、前のテーブルの列の境目は ╧、後のテーブルの列の境目は ╤、両方が重なる位置は ╪、左端は ╞ である。
+// 右端は、2 つの右端が同じ位置なら ╡、前のテーブルが長ければ ╛、後のテーブルが長ければ ╕ で、短いほうの右端の位置は、ほかの列の境目と同じに描く。
+// 列の幅が同じ 2 つのテーブルでも、区切りの行（├───┼───┤）と見分けられるように二重線にする。
+//
+// req: FR-363
+func mergedBorder(upper, lower []int) string {
+	// edges は、列の境目（左端と右端を含む）の、罫線の頭からの列である。
+	edges := func(widths []int) map[int]bool {
+		out := map[int]bool{0: true}
+		col := 0
+		for _, w := range widths {
+			col += w + 1
+			out[col] = true
+		}
+		return out
+	}
+	up, down := edges(upper), edges(lower)
+	upEnd, downEnd := len(upper), len(lower)
+	for _, w := range upper {
+		upEnd += w
+	}
+	for _, w := range lower {
+		downEnd += w
+	}
+	var b strings.Builder
+	for col := 0; col <= max(upEnd, downEnd); col++ {
+		switch {
+		case col == 0:
+			b.WriteString(mergedLeft)
+		case upEnd == downEnd && col == upEnd:
+			b.WriteString(mergedRight)
+		case col == upEnd && col > downEnd:
+			b.WriteString(mergedRightUp)
+		case col == downEnd && col > upEnd:
+			b.WriteString(mergedRightDn)
+		case up[col] && down[col]:
+			b.WriteString(mergedCross)
+		case up[col]:
+			b.WriteString(mergedUp)
+		case down[col]:
+			b.WriteString(mergedDown)
+		default:
+			b.WriteString(mergedHorizontal)
+		}
+	}
 	return b.String()
 }
 
