@@ -81,6 +81,9 @@ type diffPending struct {
 	swap bool
 	// ext は、diff/start を送った拡張機能の ID である。:diffsplit では空。待ちを捨てるときは、この拡張機能が作った buf だけを閉じる。
 	ext string
+	// origin は、diff/start を受けたときの元の client（その拡張機能へ最後に問い合わせを始めた client。extView）である。:diffsplit では nil。
+	// 新しい client が繋いだら、その client の clientView.origin にする（diffAttached。FR-400）。
+	origin *clientView
 	// token は、新しい client を見分ける印である。server は、新しい client を環境変数 EnvSplit にこの値を入れて起動し、
 	// client は Hello の Env でそれを知らせる（ClientInfo.Env。attach が取り出して外す）。
 	token string
@@ -395,9 +398,30 @@ func (e *Editor) diffAttached(c *clientView, token string) {
 	} else {
 		e.startDiff(p.from, other)
 	}
+	if p.buf != nil {
+		e.adoptOrigin(c, p)
+	}
 	// diff/start の Wait なら、分割（入れ替えとフォーカスの移し直しを含む）も戻っていれば応答する（#447）。
 	p.started = true
 	p.ready()
+}
+
+// adoptOrigin は、diff/start で分割したペインの client c が繋いで見比べを始めたときに、c を開いた元の client（p.origin）を c に覚えさせる
+// （FR-400。元の client が終わったら c も閉じる。closeDerived）。
+// 元の client が、繋ぐまでの間に終わったか終わる途中（:q で最後のタブを閉じた）なら、分割したペインの client（p.from の持ち主）を元の client にする。
+// 拡張機能が版のペインを閉じてから次の見比べを始める並び（版のペインで次のファイルへ移った）で、閉じた版のペインの client に付けて、
+// 新しい版のペインをすぐ閉じてしまわないためである。
+//
+// req: FR-400
+func (e *Editor) adoptOrigin(c *clientView, p *diffPending) {
+	o := p.origin
+	if o == nil || !o.attached() || e.viewOf(o).quit {
+		o = p.from.owner
+	}
+	if o == nil || o == c || !o.attached() {
+		return
+	}
+	c.origin = o
 }
 
 // diffCommand は、見比べの Ex コマンド（:diffsplit、:diffthis、:diffoff、:diffupdate）を行う。bs はカーソルのあるタブのバッファである。

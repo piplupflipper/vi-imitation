@@ -217,7 +217,10 @@ func (e *Editor) diffStart(extID string, p ext.DiffStartParams, reply func(error
 		from, other, swap = b, a, true
 	}
 	c := from.owner
-	if err := e.splitForDiff(c, "", &diffPending{from: from, buf: other, swap: swap, ext: extID, reply: reply}); err != nil {
+	// 分割したペインの client は、受けたときの元の client のために開いたものとする（FR-400）。割るペイン（c）の client ではない。
+	origin := e.extView(extID)
+	pending := &diffPending{from: from, buf: other, swap: swap, ext: extID, reply: reply, origin: origin}
+	if err := e.splitForDiff(c, "", pending); err != nil {
 		return ext.DiffStartResult{}, err
 	}
 	text := fmt.Sprintf("%s を別のペインで開いて見比べます", e.bufferName(other))
