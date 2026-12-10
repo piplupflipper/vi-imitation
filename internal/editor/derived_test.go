@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/internal/buffer"
 )
 
 // startDerived は、a.txt を開いた client 1（ペイン %1）の harness を、見比べの分割（Config.SplitPane）とペインの部品（Config.OpenPane）の
@@ -142,6 +143,62 @@ func TestDerivedPaneAnchorStaysWithOrigin(t *testing.T) {
 	}
 }
 
+// 版の client B に利用者が別のタブを開き、B を操作中のまま拡張機能が A のタブのファイルと見比べ直すと（B から git 連携の一覧で選び直した）、
+// 新しい版の client C は、頼んだ B ではなく、見比べの相手のタブを持つ A のために開いたものになる。
+// B を閉じても C は残って見比べを続け、A を閉じると C も閉じる（PR #606 のレビューの必須 1）。
+//
+// req: FR-400
+func TestDerivedDiffOriginIsTabOwner(t *testing.T) {
+	h, calls, _, dir := startDerived(t, map[string]string{"a.txt": "one\ntwo\n", "c.txt": "gamma\n"})
+
+	b, _ := h.splitVersion(calls, dir, 2, "%2")
+	b.keys(fmt.Sprintf(":e %s<CR>", filepath.Join(dir, "c.txt")))
+	h.settle()
+	// B が拡張機能へ問い合わせた後に、拡張機能が A の a.txt と新しい版の diff/start を送ったことを真似る
+	// （fake.headdiff は頼んだ client のカーソルのあるバッファと見比べるので、直に diffStart を呼ぶ）。
+	h.e.do(func() {
+		cb := h.clientOf(b.term)
+		h.e.useClient(cb)
+		h.e.extClient["fake"] = cb
+		bs := h.e.newBuffer(buffer.New("one\nTWO"), "", "")
+		bs.title, bs.creator = "HEAD:y", "fake"
+		res, err := h.e.diffStart("fake", ext.DiffStartParams{A: bs.id, B: h.e.clients[0].tabs[0].id}, nil)
+		if err != nil || !res.Split {
+			t.Errorf("diffStart = %+v, %v", res, err)
+		}
+	})
+	call := waitSplit(t, calls)
+	if call.from != "%1" {
+		t.Fatalf("SplitPane の割るペイン = %q, want %%1（A のペイン）", call.from)
+	}
+	c := h.attach(ClientInfo{ID: 3, Pane: "%3", WorkDir: dir, Env: call.env()})
+	h.e.do(func() {
+		cc := h.clientOf(c.term)
+		if cc == nil || cc.origin != h.e.clients[0] {
+			t.Errorf("新しい版の client の元の client が A でない")
+		}
+	})
+
+	// B を閉じても C は残る。
+	b.keys(":qa<CR>")
+	h.eventually("B の終わり", func() bool { return len(b.term.exits()) == 1 })
+	h.settle()
+	if got := c.term.exits(); len(got) != 0 {
+		t.Fatalf("B を閉じたら、A のための版の client C が終わった: %q", got)
+	}
+	h.e.do(func() {
+		if len(h.e.diff.sessions) != 1 {
+			t.Errorf("B を閉じた後の見比べの組 = %d, want 1（A と C の見比べが続く）", len(h.e.diff.sessions))
+		}
+	})
+
+	// A を閉じると C も閉じ、server が終わる。
+	h.keys(":q<CR>")
+	if ended, err := h.runEnded(5 * time.Second); !ended || err != nil {
+		t.Errorf("A の :q の後の Run = %v（戻った=%v）", err, ended)
+	}
+}
+
 // 版の client B に未保存の変更のあるタブがあれば、元の client A が終わっても B は終わらずに残り、B のメッセージの行に知らせる。
 // 変更が無ければ、利用者が B で開いたほかのタブも閉じて B を終わらせる。
 //
@@ -242,8 +299,10 @@ func TestDerivedPaneKeepsLostUnsaved(t *testing.T) {
 		if cb == nil {
 			t.Fatal("B が外れた")
 		}
-		if msg := h.e.viewOf(cb).message.Text; !strings.Contains(msg, "未保存のバッファが残っている") || !strings.Contains(msg, "b.txt") {
-			t.Errorf("B のメッセージ = %q", msg)
+		// 残したことは loseClient の知らせが 1 回だけ言う（同じ中身を 2 度出さない。PR #606 のレビューの推奨 2）。
+		msg := h.e.viewOf(cb).message.Text
+		if !strings.Contains(msg, "未保存のバッファを残しました") || strings.Count(msg, "b.txt") != 1 || strings.Contains(msg, "閉じません") {
+			t.Errorf("B のメッセージ = %q, want 残したことを 1 回だけ", msg)
 		}
 	})
 }

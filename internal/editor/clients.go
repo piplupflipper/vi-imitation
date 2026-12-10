@@ -190,8 +190,8 @@ type clientView struct {
 	mouseDown ui.HitArea
 	// mouse は、この client（とその部品の client）が最後に受けたマウスの出来事の位置である（mouse.go）。
 	mouse mouseEvent
-	// origin は、拡張機能の diff/start が分割したペインで起動したこの client を、どの編集の client のために開いたか（元の client）である
-	// （diffAttached。FR-400）。origin が終わったら、この client も閉じる（closeDerived）。
+	// origin は、拡張機能の diff/start が分割したペインで起動したこの client を、どの編集の client のために開いたか（元の client。
+	// 見比べの相手のタブを持つ client）である（adoptOrigin。FR-400）。origin が終わったら、この client も閉じる（closeDerived）。
 	// 利用者の :diffsplit で起動した client と、ふつうに起動した client では nil である。
 	origin *clientView
 }
@@ -1014,6 +1014,11 @@ func (e *Editor) closeDerived(c *clientView) {
 		if orphans := e.unsavedOrphans(); len(orphans) > 0 && len(e.clients) == 1 {
 			// d が最後の client で、接続が切れた client の未保存のバッファを残している（loseClient）。閉じると server が終わり、
 			// その変更を失うので、d を残して :b で開けるようにする（PR #382 の再レビューの必須と同じ扱い）。
+			// c 自身の接続が切れたのなら、続けて loseClient が残したバッファを全 client に知らせるので、ここでは知らせない
+			// （同じ中身を 2 度出さない。PR #606 のレビューの推奨 2）。
+			if c.inputClosed {
+				continue
+			}
 			v.message = ui.Message{
 				Text:  fmt.Sprintf("このペインを開いた client %d が終わりましたが、未保存のバッファが残っているので閉じません（:ls で確かめ、:b で開けます）: %s", c.info.ID, strings.Join(orphans, "、")),
 				Level: ui.MessageWarning,
