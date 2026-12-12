@@ -312,6 +312,212 @@ func TestCheckoutRemovesLeftovers(t *testing.T) {
 	gone(files)
 }
 
+// removeObject は、取得先のばらのオブジェクトのうち rev が指すものを消す。
+func (s source) removeObject(rev string) {
+	s.t.Helper()
+	h := s.git("rev-parse", "--verify", rev)
+	if err := os.Remove(filepath.Join(s.dir, ".git", "objects", h[:2], h[2:])); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// partialSource は、取得元 r のコミット commit のオブジェクトをばらで持ち、missing が指すものだけが欠けたソースを作る。
+// 受信したオブジェクトを git が 1 つずつ書く途中で止まった形である。何も取り出していない。
+func partialSource(t *testing.T, r *repo, commit, missing string) source {
+	t.Helper()
+	s := newSource(t)
+	if err := os.MkdirAll(s.dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	s.git("init", "--quiet")
+	s.git("remote", "add", "origin", r.dir)
+	s.git("fetch", "--quiet", "--depth", "1", "--no-tags", "origin", commit)
+	s.removeObject(missing)
+	return s
+}
+
+// moveAway は、取得元 r を動かして届かなくする。
+func (r *repo) moveAway() {
+	r.t.Helper()
+	moved := r.dir + "-moved"
+	if err := os.Rename(r.dir, moved); err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { _ = os.RemoveAll(moved) })
+}
+
+// wantNoRefetchDir は、取得し直す間のディレクトリが残っていないことを確かめる。
+func (s source) wantNoRefetchDir() {
+	s.t.Helper()
+	if _, err := os.Stat(refetchDir(s.dir)); !errors.Is(err, os.ErrNotExist) {
+		s.t.Errorf("%s が残った: %v", refetchDir(s.dir), err)
+	}
+}
+
+// Checkout は、コミットはあるが中身の欠けたソースを、1 回だけ取得し直す。
+// 取得し直せなければ、その理由を誤りの 1 行目に書き、ソースを残す。
+func TestCheckoutRecoversPartialSource(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ name, missing string }{
+		{"ツリーが無い", "^{tree}"},
+		{"ファイルの中身が無い", ":a.txt"},
+	} {
+		for _, pin := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/記録=%v", tt.name, pin), func(t *testing.T) {
+				t.Parallel()
+				ctx := context.Background()
+				r, c := historyRepo(t)
+				git, log := loggingGit(t)
+				opts := CheckoutOptions{Git: git, Env: testEnv}
+				pinned := ""
+				if pin {
+					pinned = c[2]
+				}
+				s := partialSource(t, r, c[2], c[2]+tt.missing)
+				got, err := Checkout(ctx, s.dir, r.dir, "light", pinned, opts)
+				s.want(got, err, c[2], "3", 1)
+				s.wantNoRefetchDir()
+				if n := len(slices.DeleteFunc(networkCalls(log()), func(c string) bool { return c != "fetch" })); n != 1 {
+					t.Errorf("取得の回数 = %d, want 1", n)
+				}
+
+				// Local のソースに揃ったコミットがあれば、取得元に届かなくても、記録のコミットはそこから写す。
+				broken := partialSource(t, r, c[2], c[2]+tt.missing)
+				r.moveAway()
+				if _, err = Checkout(ctx, broken.dir, r.dir, "light", pinned, opts); err == nil || !strings.Contains(strings.SplitN(err.Error(), "\n", 2)[0], "ls-remote") {
+					t.Errorf("届かない取得元の誤り = %v, want 1 行目に ls-remote の失敗", err)
+				}
+				if n := broken.commits(); n != 1 {
+					t.Errorf("取得し直せないのにソースが変わった: コミットの数 = %d", n)
+				}
+				broken.wantNoRefetchDir()
+				if pin {
+					opts.Local = []string{s.dir}
+					got, err = Checkout(ctx, broken.dir, r.dir, "light", pinned, opts)
+					broken.want(got, err, c[2], "3", 1)
+				}
+			})
+		}
+	}
+}
+
+// Checkout は、全履歴のソースに、新しいコミットだけが欠けた形で残っていても、取得し直す。
+// 途中で強制終了した取得し直しの跡は、次の Checkout で消す。
+func TestCheckoutRecoversPartialUpdate(t *testing.T) {
+	t.Parallel()
+	r, _ := historyRepo(t)
+	s := newSource(t)
+	(&repo{t: t, dir: t.TempDir()}).git("clone", "--quiet", "--no-checkout", r.dir, s.dir)
+	next := r.commit(map[string]string{"a.txt": "5"})
+	s.git("fetch", "--quiet", "--depth", "1", "--no-tags", r.dir, next)
+	s.removeObject(next + ":a.txt")
+	if err := os.MkdirAll(filepath.Join(refetchDir(s.dir), ".git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Checkout(context.Background(), s.dir, r.dir, "main", "", CheckoutOptions{Env: testEnv})
+	s.want(got, err, next, "5", 1)
+	s.wantNoRefetchDir()
+}
+
+// Checkout は、Local のソースの中身が欠けていれば、そこから写さずに取得元から取得する。
+func TestCheckoutPartialLocal(t *testing.T) {
+	t.Parallel()
+	r, c := historyRepo(t)
+	for _, missing := range []string{"^{tree}", ":a.txt"} {
+		local := partialSource(t, r, c[2], c[2]+missing)
+		git, log := loggingGit(t)
+		s := newSource(t)
+		got, err := Checkout(context.Background(), s.dir, r.dir, "light", c[2], CheckoutOptions{Git: git, Env: testEnv, Local: []string{local.dir}})
+		s.want(got, err, c[2], "3", 1)
+		if calls := networkCalls(log()); !slices.Equal(calls, []string{"ls-remote", "fetch"}) {
+			t.Errorf("%s: 取得元とのやり取り = %v", missing, calls)
+		}
+	}
+}
+
+// Checkout は、受信したオブジェクトを、数が少なくても、利用者の設定によらず、ばらで書かずにパックにする。
+func TestCheckoutKeepsPack(t *testing.T) {
+	t.Parallel()
+	r, c := historyRepo(t)
+	cfg := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(cfg, []byte("[fetch]\n\tunpackLimit = 500\n[transfer]\n\tunpackLimit = 500\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newSource(t)
+	got, err := Checkout(context.Background(), s.dir, r.dir, "light", "", CheckoutOptions{Env: append(slices.Clone(testEnv), "GIT_CONFIG_GLOBAL="+cfg)})
+	s.want(got, err, c[2], "3", 1)
+	if out := s.git("count-objects"); !strings.HasPrefix(out, "0 objects") {
+		t.Errorf("ばらのオブジェクト = %s, want 0", out)
+	}
+}
+
+// Checkout は、src の .git が git のリポジトリとして読めなくても、src を含む利用者のリポジトリを変えず、src を作り直す。
+// 置き場所が symlink 越しでも同じである。
+func TestCheckoutLeavesOuterRepoAlone(t *testing.T) {
+	t.Parallel()
+	r, c := historyRepo(t)
+	for _, tt := range []struct {
+		name            string
+		emptyHead, link bool
+	}{
+		{"空の .git", false, false},
+		{"空の HEAD", true, false},
+		{"symlink 越し", false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			outer := newRepo(t)
+			head := outer.commit(map[string]string{"work.txt": "committed"})
+			outer.git("remote", "add", "origin", "/outer/origin")
+			work := filepath.Join(outer.dir, "work.txt")
+			if err := os.WriteFile(work, []byte("uncommitted"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			data := filepath.Join(outer.dir, "data")
+			if err := os.MkdirAll(filepath.Join(data, "src", "p", ".git"), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if tt.link {
+				link := filepath.Join(t.TempDir(), "data")
+				if err := os.Symlink(data, link); err != nil {
+					t.Fatal(err)
+				}
+				data = link
+			}
+			s := source{t: t, dir: filepath.Join(data, "src", "p")}
+			if tt.emptyHead {
+				s.git("init", "--quiet")
+				if err := os.WriteFile(filepath.Join(s.dir, ".git", "HEAD"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := Checkout(context.Background(), s.dir, r.dir, "light", "", CheckoutOptions{Env: testEnv})
+			if b, rerr := os.ReadFile(work); rerr != nil || string(b) != "uncommitted" {
+				t.Errorf("未コミットの変更 = %q, %v", b, rerr)
+			}
+			if url, now := outer.git("remote", "get-url", "origin"), outer.git("rev-parse", "HEAD"); url != "/outer/origin" || now != head {
+				t.Errorf("外のリポジトリの origin = %s、HEAD = %s, want /outer/origin と %s", url, now, head)
+			}
+			if branch := outer.git("symbolic-ref", "--short", "HEAD"); branch != "main" {
+				t.Errorf("外のリポジトリのブランチ = %s, want main", branch)
+			}
+			s.want(got, err, c[2], "3", 1)
+		})
+	}
+}
+
+// Checkout は、全履歴の取得に切り替えるとき、何も取り出していないリポジトリを消して clone する。
+// SHA-256 のリポジトリからは、git init で作った SHA-1 のリポジトリへ取得できないので、消さなければ成り立たない。
+func TestCheckoutSHA256(t *testing.T) {
+	t.Parallel()
+	r := &repo{t: t, dir: t.TempDir()}
+	r.git("init", "--quiet", "--initial-branch=main", "--object-format=sha256")
+	commit := r.commit(map[string]string{"a.txt": "1"})
+	s := newSource(t)
+	got, err := Checkout(context.Background(), s.dir, r.dir, "main", "", CheckoutOptions{Env: testEnv})
+	s.want(got, err, commit, "1", 1)
+}
+
 // Checkout は、使うコミットが Local のソースにあれば、取得元に届かなくてもそこから写し、Local のソースを変えない。
 func TestCheckoutLocal(t *testing.T) {
 	t.Parallel()

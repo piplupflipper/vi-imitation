@@ -8,7 +8,8 @@
 //
 // 置き場所は次のとおりである（Env.DataDir を D とする）。
 //
-//   - D/src/<名前>/: git で取得したソース（extmgr.Checkout）。使う 1 コミットだけを取得し、履歴は取得しない（#611）
+//   - D/src/<名前>/: git で取得したソース（extmgr.Checkout）。使う 1 コミットだけを取得し、履歴は取得しない（#611）。
+//     中身の欠けたソースを取得し直す間だけ、隣に .refetch-<名前>/ ができる
 //   - D/parsers/<名前>/<鍵>/: ビルドしたもの。parser.so（共有ライブラリ）、highlights.scm（ハイライトのクエリ）、build.json（BuildInfo）を置く。
 //     鍵は、コミットと path と queries から作る（BuildKey）
 //   - D/lock: 取得とビルドを、別の本体（端末多重化ソフトの window ごとの server）の拡張機能と 1 つずつにする flock のファイル

@@ -34,7 +34,10 @@ type CheckoutOptions struct {
 //     pinned のコミットが src か opts.Local にあれば、取得元に届かなくてもよい
 //   - 1 コミットだけの取得ができなければ、Sync と同じ全履歴の取得と版の解決に切り替える（fetchAll）。
 //     取得元に届かないときは、切り替えずに誤りを返す（同じ待ちを 2 回しないため）
-//   - 作業ツリーをそのコミットにし、追跡していないファイルを消す
+//   - 作業ツリーをそのコミットにし、追跡していないファイルを消す。コミットはあるのに取り出せなければ（中身の欠けたソース）、
+//     1 回だけ別のディレクトリに取得し直し、成り立ったら src と入れ替える（refetch）。取得し直せなければ、src を残して誤りを返す
+//
+// git には src の .git だけを使わせる。src の .git がリポジトリとして読めなくても、src を含む利用者のリポジトリには触らない。
 //
 // 同じ src の Checkout を同時に呼ばないことは、呼び出し側が保証する（tsparser は置き場所の flock を取ってから呼ぶ）。
 // src に残った git のロックのファイルを、前の git が途中で止まった跡とみなして消すためである。
@@ -55,18 +58,58 @@ func Checkout(ctx context.Context, src, repo, version, pinned string, opts Check
 		return "", fmt.Errorf("コミット %q は 40 桁か 64 桁の小文字の 16 進数にする", pinned)
 	}
 	s := newSyncer(Options{Git: opts.Git, Env: opts.Env})
+	s.ownGitDir = true
 	if _, err := exec.LookPath(s.opts.Git); err != nil {
 		return "", fmt.Errorf("%w（%s）: %w", ErrGitNotFound, s.opts.Git, err)
+	}
+	// 前の取得し直しが途中で強制終了した跡を消す。
+	if err := os.RemoveAll(refetchDir(src)); err != nil {
+		return "", err
 	}
 	t := &target{spec: Spec{Repo: repo, Version: version}, pinned: pinned != "", commit: pinned}
 	commit, err := s.fetchOne(ctx, src, t, opts.Local)
 	if err != nil {
 		return "", err
 	}
-	if err := s.checkout(ctx, src, commit); err != nil {
-		return "", err
+	if cerr := s.checkout(ctx, src, commit); cerr != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if commit, err = s.refetch(ctx, src, t, opts.Local); err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			// 利用者への知らせは誤りの 1 行目だけを出すので、取得し直せない理由を先に書く。
+			return "", fmt.Errorf("%w\n取得し直す前の取り出しの失敗: %w", err, cerr)
+		}
 	}
 	return commit, nil
+}
+
+// refetchDir は、src を取得し直す間に使うディレクトリである。入れ替えを名前の変更で行うので、src の隣に置く。
+func refetchDir(src string) string {
+	return filepath.Join(filepath.Dir(src), ".refetch-"+filepath.Base(src))
+}
+
+// refetch は、t の目的のコミットを別のディレクトリに取得し直して取り出し、成り立ったら src と入れ替え、そのハッシュを返す。
+// 目的のコミットはあるのに取り出せない src（コミットの指すツリーかファイルの中身が欠けたもの）から戻るのに使う。
+// git は、受信したオブジェクトが少ないと、受信しながら 1 つずつ書く（fetch.unpackLimit）ので、その途中で止まると欠けたソースが残る。
+// fetchDepth1 はこの書き方をさせないが、fetchAll の git fetch と、#611 より前の版の git fetch が残すことがある。
+// 取得し直せなければ、src を変えずに誤りを返す。
+func (s *syncer) refetch(ctx context.Context, src string, t *target, local []string) (string, error) {
+	dir := refetchDir(src)
+	defer os.RemoveAll(dir) //nolint:errcheck // 失敗したときの後始末。残っても次の Checkout の始めに消す
+	commit, err := s.fetchOne(ctx, dir, t, local)
+	if err != nil {
+		return "", err
+	}
+	if err := s.checkout(ctx, dir, commit); err != nil {
+		return "", err
+	}
+	if err := os.RemoveAll(src); err != nil {
+		return "", err
+	}
+	return commit, os.Rename(dir, src)
 }
 
 // fetchOne は、t の目的のコミットを src に 1 コミットだけ取得し、そのハッシュを返す（Checkout の doc の手順）。
@@ -203,9 +246,16 @@ func (s *syncer) commitOf(ctx context.Context, dir, rev string) string {
 }
 
 // fetchDepth1 は、from（リモートの名前かリポジトリのパス）の name（参照の名前かコミットのハッシュ）を、履歴を除いて src に取得する。
-// git fetch が終わった後に裏で動く git の自動の整理（gc）は止める。動いていると、次の Checkout の removeLeftovers がその途中のファイルを消す。
+//
+// git の設定を 2 つ替える。
+//
+//   - 受信したものを、数によらず 1 つのパックにさせる（unpackLimit）。既定では 100 個未満のオブジェクトを受信しながら 1 つずつ書くので、
+//     途中で止まると、コミットはあるが中身の欠けたソースが残る。パックは、すべて受信してから使えるようになる。
+//     fetch と transfer の両方を渡すのは、両方が設定にあるときにどちらを優先するかに頼らないためである
+//   - git fetch が終わった後に裏で動く自動の整理（gc）を止める。動いていると、次の Checkout の removeLeftovers がその途中のファイルを消す
 func (s *syncer) fetchDepth1(ctx context.Context, src, from, name string) error {
-	_, err := s.git(ctx, src, "-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "--quiet", "--depth", "1", "--no-tags", from, name)
+	_, err := s.git(ctx, src, "-c", "fetch.unpackLimit=1", "-c", "transfer.unpackLimit=1", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
+		"fetch", "--quiet", "--depth", "1", "--no-tags", from, name)
 	return err
 }
 

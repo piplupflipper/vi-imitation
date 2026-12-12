@@ -362,6 +362,9 @@ type syncer struct {
 	rename func(oldpath, newpath string) error
 	// index と total は、Event.Index と Event.Total である。
 	index, total int
+	// ownGitDir は、true なら、git を動かすディレクトリの .git だけをリポジトリとして使わせる（環境変数 GIT_DIR）。Checkout だけが使う。
+	// false なら、.git がリポジトリとして読めないとき、git は親のディレクトリのリポジトリを探して使う。
+	ownGitDir bool
 }
 
 func newSyncer(opts Options) *syncer {
@@ -968,6 +971,9 @@ func (s *syncer) run(ctx context.Context, dir, name string, args ...string) (str
 	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // G204: 起動するのは git と go で、引数は Sync が組み立てたもの（repo と version は - で始まらないことを検査済み）
 	cmd.Dir = dir
 	cmd.Env = s.childEnv()
+	if s.ownGitDir && dir != "" {
+		cmd.Env = append(cmd.Env, "GIT_DIR=.git")
+	}
 	cmd.WaitDelay = waitDelay
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
