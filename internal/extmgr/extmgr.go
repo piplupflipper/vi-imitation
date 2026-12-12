@@ -968,7 +968,7 @@ var goEnvVars = map[string]bool{
 }
 
 // run は、dir で name を実行し、標準出力を返す。
-// 失敗したときは、標準エラー出力を誤りの文言に含める。
+// 失敗したときは、引数と標準エラー出力を誤りの文言に含める。URL に埋めた利用者の情報は、どちらからも除く（redact.go）。
 func (s *syncer) run(ctx context.Context, dir, name string, args ...string) (string, error) {
 	return s.runTo(ctx, dir, nil, &bytes.Buffer{}, name, args...)
 }
@@ -998,11 +998,11 @@ func (s *syncer) runTo(ctx context.Context, dir string, env []string, stderr std
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		msg := strings.TrimSpace(stderr.String())
+		msg := redactText(strings.TrimSpace(stderr.String()))
 		if msg != "" {
 			msg = ":\n" + msg
 		}
-		return "", fmt.Errorf("%s %s が失敗した（%w）%s", filepath.Base(name), strings.Join(args, " "), err, msg)
+		return "", fmt.Errorf("%s %s が失敗した（%w）%s", filepath.Base(name), redactArgs(args), err, msg)
 	}
 	return stdout.String(), nil
 }

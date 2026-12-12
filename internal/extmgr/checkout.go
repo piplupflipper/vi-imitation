@@ -59,7 +59,7 @@ type CheckoutOptions struct {
 func Checkout(ctx context.Context, src, repo, version, pinned string, opts CheckoutOptions) (string, error) {
 	switch {
 	case repo == "" || strings.HasPrefix(repo, "-"):
-		return "", fmt.Errorf("repo %q は空にせず、- で始めない", repo)
+		return "", fmt.Errorf("repo %q は空にせず、- で始めない", RedactURL(repo))
 	case IsRelativeRepo(repo):
 		return "", fmt.Errorf("repo %q は相対パスにしない（URL か絶対パスにする）", repo)
 	case version == "" || strings.HasPrefix(version, "-"):

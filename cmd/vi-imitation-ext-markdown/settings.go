@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/internal/extmgr"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
@@ -309,7 +310,7 @@ func parseSettings(raw json.RawMessage, named bool) (*config, []string) {
 			switch {
 			case f.v == "":
 			case strings.HasPrefix(f.v, "-"):
-				problems = append(problems, fmt.Sprintf("parser.%s %q は - で始めない", f.name, f.v))
+				problems = append(problems, fmt.Sprintf("parser.%s %q は - で始めない", f.name, extmgr.RedactURL(f.v)))
 			default:
 				*f.dst = f.v
 			}

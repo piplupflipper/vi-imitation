@@ -608,13 +608,14 @@ func TestCheckoutRejects(t *testing.T) {
 	for _, tt := range []struct{ repo, version, pinned string }{
 		{"", "v1", ""},
 		{"-oops", "v1", ""},
+		{"-https://bob:SECRET@host/x.git", "v1", ""},
 		{"relative/repo", "v1", ""},
 		{"/abs", "", ""},
 		{"/abs", "--force", ""},
 		{"/abs", "v1", "abc"},
 	} {
-		if _, err := Checkout(context.Background(), src, tt.repo, tt.version, tt.pinned, CheckoutOptions{Env: testEnv}); err == nil {
-			t.Errorf("Checkout(%q, %q, %q) = nil, want an error", tt.repo, tt.version, tt.pinned)
+		if _, err := Checkout(context.Background(), src, tt.repo, tt.version, tt.pinned, CheckoutOptions{Env: testEnv}); err == nil || strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("Checkout(%q, %q, %q) = %v, want an error without credentials", tt.repo, tt.version, tt.pinned, err)
 		}
 	}
 	if _, err := Checkout(context.Background(), src, "/abs", "v1", "", CheckoutOptions{Git: "no-such-git-command"}); !errors.Is(err, ErrGitNotFound) {

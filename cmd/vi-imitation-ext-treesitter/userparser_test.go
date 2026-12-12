@@ -142,6 +142,14 @@ func TestParseSettings(t *testing.T) {
 	}
 }
 
+// TestParseSettingsHidesCredentials は、取得元の設定の誤りの文言に、URL に埋めた利用者の情報を出さないことを確かめる。
+func TestParseSettingsHidesCredentials(t *testing.T) {
+	_, problems := parseSettings(json.RawMessage(`{"parsers": {"p": {"repo": "-https://bob:SECRET@host/x.git", "version": "v1", "fileTypes": ["x"]}}}`))
+	if len(problems) != 1 || !strings.Contains(problems[0], "-https://host/x.git") {
+		t.Errorf("problems = %q, want 利用者の情報を除いた URL", problems)
+	}
+}
+
 // TestParseSettingsInherits は、queries にほかのパーサのファイルを {"parser", "file"} で書けることと、
 // 継ぐパーサが誤り無く書かれていなければ、継ぐ側のパーサを（継ぐ側を継ぐパーサも続けて）使わないことを確かめる。
 //
@@ -641,7 +649,12 @@ func TestUserParserInheritsQueries(t *testing.T) {
 	trueAt := ext.Position{Line: 0, Byte: strings.Index(text, "true")}
 	numberAt := ext.Position{Line: 0, Byte: strings.Index(text, "1")}
 
-	conn, got, msgs, progress := connectParsers(t, env, settingsJSON(t, "", parsers("v1")))
+	logFile, lerr := os.Create(filepath.Join(t.TempDir(), "log"))
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	defer logFile.Close() //nolint:errcheck // テストのログの後始末
+	conn, got, msgs, progress := connectWithProgress(t, func(h *highlighter) { h.env, h.log = env, log.New(logFile, "", 0) }, settingsJSON(t, "", parsers("v1")))
 	openBuffer(t, conn, 1, "mainjson", text)
 	p := receiveBuffer(t, got, 1, nil)
 	if styleAt(p.Decorations, trueAt) != "keyword" || styleAt(p.Decorations, numberAt) != "number" {
@@ -656,9 +669,13 @@ func TestUserParserInheritsQueries(t *testing.T) {
 		}
 	}
 	if want := []string{
-		"パーサ main が継ぐクエリのパーサ base を取得している", "パーサ main を取得している", "パーサ main をビルドしている（cc）",
+		"パーサ base を取得している", "パーサ main を取得している", "パーサ main をビルドしている（cc）",
 	}; !slices.Equal(begins, want) {
 		t.Errorf("進み具合の始まり = %q, want %q", begins, want)
+	}
+	// どのパーサが継ぐかは、右下に出さずにログに書く。
+	if b, err := os.ReadFile(logFile.Name()); err != nil || !strings.Contains(string(b), "parser main: クエリを継ぐパーサ base を先に取得する\n") {
+		t.Errorf("ログ = %q, %v", b, err)
 	}
 	if ms := drainMessages(msgs); len(ms) != 0 {
 		t.Errorf("message/show = %+v, want none", ms)

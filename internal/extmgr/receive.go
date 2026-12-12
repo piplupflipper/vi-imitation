@@ -35,7 +35,8 @@ var receiveEnv = []string{"LC_ALL=C", "COLUMNS=1000"}
 //
 // Sync では、間に --quiet を入れて git に何も出させず、ほかの git と同じに扱う。
 // Checkout では、代わりに --progress を入れ（標準エラー出力が端末でないと、付けなければ進み具合を出さない。--quiet と一緒に付けると、受信の行が出ない）、
-// 標準エラー出力を 1 行ずつ読んで CheckoutOptions の Progress と Log に渡す。失敗の誤りには、進み具合の行を除いて入れる（gitOutput）。
+// 標準エラー出力を 1 行ずつ読んで CheckoutOptions の Progress と Log に渡す。失敗の誤りには、進み具合の行と、
+// --quiet を付けないと出る参照の一覧を除いて入れる（gitOutput）。
 func (s *syncer) receive(ctx context.Context, dir string, command []string, args ...string) error {
 	if s.checkoutOpts == nil {
 		_, err := s.git(ctx, dir, slices.Concat(command, []string{"--quiet"}, args)...)
@@ -45,7 +46,7 @@ func (s *syncer) receive(ctx context.Context, dir string, command []string, args
 		if s.checkoutOpts.Progress != nil {
 			s.checkoutOpts.Progress(r)
 		}
-	}, log: func(line string) { s.logf("git: %s", line) }}
+	}, log: func(line string) { s.logf("git: %s", redactText(line)) }}
 	out.progress(Receiving{Percentage: -1})
 	_, err := s.runTo(ctx, dir, receiveEnv, out, s.opts.Git, slices.Concat(command, []string{"--progress"}, args)...)
 	return err
@@ -76,6 +77,8 @@ func reason(err error) string {
 // exec.Cmd の Stderr に渡す。読む goroutine は os/exec が持ち、Cmd.Wait がその終わりを待つので、
 // Wait が返った後に Write は呼ばれず、progress と log も呼ばれない。git を止めたときも同じである
 // （git の孫が口を握ったままなら、Cmd.WaitDelay の後に os/exec が口を閉じて終わらせる）。
+//
+// req: FR-401
 type gitOutput struct {
 	// progress は、受信の進み具合の行を読むたびに呼ぶ。受信の後の処理（Resolving deltas など）の行でも、最後の値でもう一度呼ぶ。
 	// 呼ばれる側が間引いて最後の値を捨てても、次の行で拾えるようにするためである。
@@ -90,7 +93,7 @@ type gitOutput struct {
 	received bool
 	// logged は、書き換える途中の行を最後にログに書いた時刻である。
 	logged time.Time
-	// rest は、進み具合でない行である。
+	// rest は、進み具合でも参照の一覧でもない行（git の誤りと警告、取得元の知らせ）である。
 	rest strings.Builder
 }
 
@@ -110,10 +113,10 @@ func (o *gitOutput) Write(p []byte) (int, error) {
 	}
 }
 
-// String は、進み具合の行を除いた出力を返す。失敗の誤りの文言に使う。
+// String は、進み具合の行と参照の一覧を除いた出力を返す。失敗の誤りの文言に使う。
 func (o *gitOutput) String() string {
 	rest := o.rest.String()
-	if tail := string(o.line); !isGitProgress(tail) {
+	if tail := string(o.line); !isGitProgress(tail) && !gitRefLine.MatchString(tail) {
 		rest += tail
 	}
 	return rest
@@ -122,7 +125,7 @@ func (o *gitOutput) String() string {
 // read は、1 行を読む。rewritten は、git が次の行で書き換える行（\r で終わる）かを表す。
 func (o *gitOutput) read(line string, rewritten bool) {
 	line = strings.TrimRight(line, " ")
-	if line == "" {
+	if line == "" || gitRefLine.MatchString(line) {
 		return
 	}
 	if !isGitProgress(line) {
@@ -152,6 +155,15 @@ var (
 	//     "remote: ERROR: 403" のような誤りと取り違えないよう、見出しを ～ing で始まるものに限る
 	//   - 取得元が送り終えたときの "remote: Total 88 (delta 2), ..." と、git clone の始めの "Cloning into '...'..."
 	gitProgressLine = regexp.MustCompile(`^(?:(?:remote: )?(?:[^:]+: +\d+% \(\d+/\d+\)|[A-Z][a-z]+ing [a-z]+: +\d+)(?:, .*)?|remote: Total \d+ \(delta \d+\).*|Cloning into .*\.\.\.)$`)
+	// gitRefLine は、git fetch が --quiet を付けないと出す、参照の一覧と後始末の知らせの行である。次のどれかの形をとる。
+	// タグとブランチの数だけ並ぶので、ログにも誤りの文言にも入れない。
+	//
+	//   - "From <取得元>"
+	//   - 更新した参照。" * [new tag]         v1         -> v1" のように、空白、結果の印、空白で始まる。
+	//     印が "!" の行（" ! [rejected] ..."）は失敗の理由なので、ここに入れない
+	//   - "   refs/remotes/origin/HEAD has become dangling after ... was deleted"
+	//   - 取得の後に動く自動の整理（gc）の知らせ
+	gitRefLine = regexp.MustCompile(`^(?:From .+| [ +\-t*=] .+ -> .+|   .+ (?:has|will) become dangling.*|Auto packing the repository .+|See "git help gc" for manual housekeeping\.)$`)
 	// receivingLine は、受信の進み具合の行である。"Receiving objects:  25% (640/2482), 6.45 MiB | 888.00 KiB/s" の形をとる。
 	// 始めの行には量と速度が無く、終わりの行には ", done." が付く。
 	receivingLine = regexp.MustCompile(`^Receiving objects: +(\d{1,3})% \(\d+/\d+\)(?:, ([\d.]+ (?:bytes?|[KMG]iB)) \| ([\d.]+ (?:bytes?|[KMG]iB)/s))?(?:, done\.)?$`)

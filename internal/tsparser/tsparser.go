@@ -289,7 +289,9 @@ func (p *Preparer[T]) Prepare(ctx context.Context, spec Spec) (T, error) {
 	defer func() { r.end(endMessage, failed) }()
 	// 継ぐパーサのリポジトリを先に取得する。そのパーサの記録が合えばそのコミットを、合わなければ version を解決したコミットを取り出す。
 	for _, b := range bases {
-		r.phase(fmt.Sprintf("パーサ %s が継ぐクエリのパーサ %s を取得している", spec.Name, b.Name))
+		// どのパーサが継ぐかは、幅の狭い画面で受信の量が削られて見えなくなるので、本文に入れずにログに書く。
+		p.Logf("parser %s: クエリを継ぐパーサ %s を先に取得する", spec.Name, b.Name)
+		r.phase(fmt.Sprintf("パーサ %s を取得している", b.Name))
 		c, cerr := p.checkout(ctx, b, pinnedOf(b), r)
 		if cerr != nil {
 			return zero, fmt.Errorf("継ぐパーサ %s を取得できない: %w", b.Name, cerr)
@@ -341,11 +343,11 @@ func (p *Preparer[T]) srcDir(name string) string {
 // このため、取得元と版が同じパーサ（markdown の 2 つの文法など）の取得は 1 回で済む。
 // ソースのディレクトリはパーサごとに分けたままなので、同じ取得元の違う版を使うパーサがあっても、互いの作業ツリーを変えない。
 //
-// 受信の進み具合を r で知らせ、取得元の URL と版、git の出力をログに書く。
+// 受信の進み具合を r で知らせ、取得元の URL（埋めた利用者の情報を除く。extmgr.RedactURL）と版、git の出力をログに書く。
 //
 // req: FR-401
 func (p *Preparer[T]) checkout(ctx context.Context, spec Spec, pinned string, r *reporter) (string, error) {
-	p.Logf("parser %s: %s の %s を取得する", spec.Name, spec.Repo, spec.Version)
+	p.Logf("parser %s: %s の %s を取得する", spec.Name, extmgr.RedactURL(spec.Repo), spec.Version)
 	fctx, cancel := context.WithTimeout(ctx, p.Env.FetchTimeout)
 	defer cancel()
 	key := origin{repo: spec.Repo, version: spec.Version}
@@ -418,7 +420,7 @@ func (p *Preparer[T]) build(ctx context.Context, spec Spec, src, commit, dir str
 	files := []string{filepath.Join(srcDir, "parser.c")}
 	switch {
 	case !exists(files[0]):
-		return fmt.Errorf("%s に src/parser.c が無い", filepath.Join(spec.Repo, spec.Path))
+		return fmt.Errorf("%s に %s が無い", extmgr.RedactURL(spec.Repo), filepath.Join(spec.Path, "src", "parser.c"))
 	case exists(filepath.Join(srcDir, "scanner.c")):
 		files = append(files, filepath.Join(srcDir, "scanner.c"))
 	case exists(filepath.Join(srcDir, "scanner.cc")):

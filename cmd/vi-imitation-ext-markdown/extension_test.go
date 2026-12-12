@@ -930,6 +930,14 @@ func TestSettingsProblems(t *testing.T) {
 	}
 }
 
+// TestSettingsHidesCredentials は、取得元の設定の誤りの知らせに、URL に埋めた利用者の情報を出さないことを確かめる。
+func TestSettingsHidesCredentials(t *testing.T) {
+	_, problems := parseSettings([]byte(`{"parser": {"repo": "-https://bob:SECRET@host/x.git"}}`), true)
+	if len(problems) != 1 || !strings.Contains(problems[0], "-https://host/x.git") {
+		t.Errorf("誤り = %q, want 利用者の情報を除いた URL", problems)
+	}
+}
+
 // lastConceals は、最後に届いた conceal/set を返す。届いていなければ失敗にする。
 func (h *host) lastConceals() ext.ConcealSetParams {
 	h.t.Helper()

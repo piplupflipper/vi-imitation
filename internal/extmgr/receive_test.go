@@ -2,8 +2,10 @@ package extmgr
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -122,6 +124,10 @@ func TestGitOutput(t *testing.T) {
 		write("\rReceiving objects:  27% (6")
 		if got := o.String(); !strings.HasSuffix(got, "fatal: no newline\nReceiving objects:  27% (6") {
 			t.Errorf("途中で切れた行のある String() = %q", got)
+		}
+		write("50/2482)\r * [new tag]         v1         -> v1")
+		if got := o.String(); !strings.HasSuffix(got, "fatal: no newline\n") {
+			t.Errorf("参照の一覧の行で終わる String() = %q", got)
 		}
 	})
 }
@@ -347,6 +353,167 @@ kill -9 $$`)
 	time.Sleep(100 * time.Millisecond)
 	if len(rec.progress) != n {
 		t.Errorf("Checkout が返った後に進み具合が届いた: %d 件から %d 件", n, len(rec.progress))
+	}
+}
+
+// 参照の一覧の行だけを除き、失敗の理由の行と取得元の知らせは残す。
+func TestGitRefLine(t *testing.T) {
+	for line, want := range map[string]bool{
+		"From https://github.com/tree-sitter/tree-sitter-bash":                                       true,
+		"From /srv/git/with space":                                                                   true,
+		" * branch            v0.25.1    -> FETCH_HEAD":                                              true,
+		" * [new tag]         v1         -> v1":                                                      true,
+		" * [new branch]      topic      -> origin/topic":                                            true,
+		"   f1e1f31..233d324  main       -> origin/main":                                             true,
+		" + f1e1f31...233d324 main       -> origin/main  (forced update)":                            true,
+		" t [tag update]      n2         -> n2":                                                      true,
+		" - [deleted]         (none)     -> origin/gone":                                             true,
+		" = [up to date]      v1         -> v1":                                                      true,
+		"   refs/remotes/origin/HEAD has become dangling after refs/remotes/origin/gone was deleted": true,
+		"Auto packing the repository in background for optimum performance.":                         true,
+		`See "git help gc" for manual housekeeping.`:                                                 true,
+		" ! [rejected]        v1         -> v1  (would clobber existing tag)":                        false,
+		" ! [new tag]         v1         -> v1  (unable to update local ref)":                        false,
+		"error: fetching ref refs/tags/u7 failed: reference already exists":                          false,
+		"error: cannot lock ref 'refs/tags/a -> b': Unable to create":                                false,
+		"fatal: couldn't find remote ref main":                                                       false,
+		"remote: From now on -> use the new URL":                                                     false,
+		"warning: redirecting to https://host/new.git/":                                              false,
+		"": false,
+	} {
+		if got := gitRefLine.MatchString(line); got != want {
+			t.Errorf("gitRefLine.MatchString(%q) = %v, want %v", line, got, want)
+		}
+	}
+}
+
+// 全履歴で取得済みのソースを新しくするとき、git fetch が出す参照の一覧は、成功したときのログにも、失敗の誤りの文言にも入らない。
+// 失敗の誤りには、git の理由の行だけが残る。
+//
+// req: FR-401
+func TestCheckoutOmitsRefList(t *testing.T) {
+	t.Parallel()
+	r, c := historyRepo(t)
+	s := newSource(t)
+	ctx := context.Background()
+	opts := CheckoutOptions{Env: testEnv}
+	// 短縮したハッシュなので、全履歴を取得する。
+	got, err := Checkout(ctx, s.dir, r.dir, c[0][:10], "", opts)
+	s.want(got, err, c[0], "1", 4)
+
+	for i := range 30 {
+		r.git("tag", fmt.Sprintf("u%d", i))
+	}
+	var rec recorder
+	got, err = Checkout(ctx, s.dir, r.dir, c[1][:10], "", rec.options(opts))
+	s.want(got, err, c[1], "2", 4)
+	if s.git("tag", "--list", "u7") != "u7" {
+		t.Error("2 回目の取得でタグが増えない（試したい形になっていない）")
+	}
+	if n := rec.logged("->") + rec.logged("git: From"); n != 0 {
+		t.Errorf("参照の一覧のログ = %d 行: %q", n, rec.lines)
+	}
+
+	for i := range 30 {
+		r.git("tag", fmt.Sprintf("w%d", i))
+	}
+	if err = os.WriteFile(filepath.Join(s.dir, ".git", "refs", "tags", "w7.lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec = recorder{}
+	_, err = Checkout(ctx, s.dir, r.dir, c[2][:10], "", rec.options(opts))
+	if err == nil {
+		t.Fatal("タグのロックが残っているのに誤りが無い")
+	}
+	_, detail, _ := strings.Cut(err.Error(), "\n")
+	// git 2.56.1 は、更新できなかった参照を " ! [new tag] ..." の行でも出す（2.53.0 は出さない）。これは失敗の理由なので残す。
+	inList := func(l string) bool {
+		l = strings.TrimPrefix(l, "git: ")
+		return strings.HasPrefix(l, "From ") || strings.Contains(l, "->") && !strings.HasPrefix(l, " ! ")
+	}
+	if !strings.Contains(detail, "refs/tags/w7") || slices.ContainsFunc(strings.Split(detail, "\n"), inList) {
+		t.Errorf("誤り = %v, want 失敗の理由だけ", err)
+	}
+	if slices.ContainsFunc(rec.lines, inList) {
+		t.Errorf("失敗したときのログ = %q, want 参照の一覧の無いもの", rec.lines)
+	}
+}
+
+// writeGitCatalog は、git の翻訳のファイル（GNU gettext の .mo）を dir/ja/LC_MESSAGES/git.mo に書く。
+// translations は、英語の文から訳への表である。
+func writeGitCatalog(t *testing.T, dir string, translations map[string]string) {
+	t.Helper()
+	entries := maps.Clone(translations)
+	entries[""] = "Content-Type: text/plain; charset=UTF-8\n"
+	ids := slices.Sorted(maps.Keys(entries))
+	// 見出し（7 語）、原文の表、訳の表（どちらも長さと位置の組）、文字列の順に並べる。文字列の後ろには NUL を置く。
+	const header = 7 * 4
+	n := uint32(len(ids)) //nolint:gosec // G115: テストが渡す数語の表
+	words := []uint32{0x950412de, 0, n, header, header + 8*n, 0, header + 16*n}
+	var text []byte
+	table := func(get func(id string) string) {
+		for _, id := range ids {
+			v := get(id)
+			words = append(words, uint32(len(v)), header+16*n+uint32(len(text))) //nolint:gosec // G115: 同上
+			text = append(append(text, v...), 0)
+		}
+	}
+	table(func(id string) string { return id })
+	table(func(id string) string { return entries[id] })
+	data, err := binary.Append(nil, binary.LittleEndian, words)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "ja", "LC_MESSAGES", "git.mo")
+	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, append(data, text...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 利用者の言語で git の出力が訳される環境でも、受信の進み具合を読み、参照の一覧を除く。
+// 訳は、テストが作る小さい翻訳のファイルを、環境変数 GIT_TEXTDOMAINDIR で git に読ませて起こす。
+//
+// 次のどれかのときは、訳が効かず試せないので飛ばす。確かめるのは、LC_ALL を変えた本物の git fetch の出力に訳が出るかである。
+//
+//   - git が翻訳の機能なし（NO_GETTEXT）でビルドされている
+//   - ロケール ja_JP.UTF-8 も en_US.UTF-8 も入っていない（C.UTF-8 だけでは、gettext は訳さない）。訳す言語は環境変数 LANGUAGE で選ぶので、どちらでもよい
+//
+// req: FR-401
+func TestCheckoutReadsTranslatedGit(t *testing.T) {
+	t.Parallel()
+	r, c := historyRepo(t)
+	catalog := t.TempDir()
+	const receiving = "オブジェクトを受信中"
+	writeGitCatalog(t, catalog, map[string]string{"Receiving objects": receiving, "From %.*s\n": "取得元 %.*s\n"})
+	var env []string
+	for _, locale := range []string{"ja_JP.UTF-8", "en_US.UTF-8"} {
+		e := append(slices.Clone(testEnv), "GIT_TEXTDOMAINDIR="+catalog, "LC_ALL="+locale, "LANGUAGE=ja")
+		cmd := exec.Command("git", "-c", "fetch.unpackLimit=1", "fetch", "--progress", "--depth", "1", "file://"+r.dir, "light") //nolint:gosec // G204: テストが組み立てた引数
+		cmd.Dir = newRepo(t).dir
+		cmd.Env = append(os.Environ(), e...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git fetch: %v\n%s", err, out)
+		}
+		if strings.Contains(string(out), receiving) {
+			env = e
+			break
+		}
+	}
+	if env == nil {
+		t.Skip("git の出力の翻訳が効かない環境である")
+	}
+	for _, version := range []string{"light", c[0][:10]} {
+		var rec recorder
+		if _, err := Checkout(context.Background(), newSource(t).dir, "file://"+r.dir, version, "", rec.options(CheckoutOptions{Env: env})); err != nil {
+			t.Fatal(err)
+		}
+		if started, finished := rec.receives(); started != 1 || finished != 1 || rec.logged(receiving) != 0 || rec.logged("取得元 ") != 0 {
+			t.Errorf("%s: 受信の始まり %d 回、終わり %d 回, want 1 回ずつ: %q", version, started, finished, rec.lines)
+		}
 	}
 }
 
