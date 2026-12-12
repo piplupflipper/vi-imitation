@@ -59,6 +59,7 @@ func (h *highlighter) configure(raw json.RawMessage) {
 		listed:   s.listed,
 		specs:    specs,
 		progress: h.progress,
+		logf:     h.log.Printf,
 	}
 	clear(h.user)
 	for _, spec := range s.parsers {

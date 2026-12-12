@@ -419,6 +419,21 @@ func TestCheckoutRecoversPartialUpdate(t *testing.T) {
 	s.wantNoRefetchDir()
 }
 
+// Checkout は、取得し直しの要らないソースでも、前の取得し直しが途中で強制終了した跡を始めに消す。
+func TestCheckoutRemovesRefetchDir(t *testing.T) {
+	t.Parallel()
+	r, c := historyRepo(t)
+	s := newSource(t)
+	got, err := Checkout(context.Background(), s.dir, r.dir, "light", "", CheckoutOptions{Env: testEnv})
+	s.want(got, err, c[2], "3", 1)
+	if err = os.MkdirAll(filepath.Join(refetchDir(s.dir), ".git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	got, err = Checkout(context.Background(), s.dir, r.dir, "light", c[2], CheckoutOptions{Env: testEnv})
+	s.want(got, err, c[2], "3", 1)
+	s.wantNoRefetchDir()
+}
+
 // Checkout は、Local のソースの中身が欠けていれば、そこから写さずに取得元から取得する。
 func TestCheckoutPartialLocal(t *testing.T) {
 	t.Parallel()
@@ -548,7 +563,7 @@ func TestCheckoutLocal(t *testing.T) {
 	first.want(c[2], nil, c[2], "3", 1)
 }
 
-// Sync は、Checkout と違い、これまでどおり全履歴を取得する。
+// Sync は、Checkout と違い、これまでどおり全履歴を取得し、git に進み具合を出させない。
 func TestSyncFetchesFullHistory(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -561,7 +576,16 @@ func TestSyncFetchesFullHistory(t *testing.T) {
 	s := source{t: t, dir: filepath.Join(filepath.Dir(e.opts.ExtensionsDir), "extmgr", "src", "hello")}
 
 	wantOutcomes(t, e.sync(t, Spec{Name: "hello", Repo: r.dir, Version: "v1"}), Outcome{Name: "hello", Action: ActionInstalled, Commit: c1})
-	if calls := networkCalls(log()); !slices.Equal(calls, []string{"clone"}) {
+	quiet := func(lines []string) []string {
+		t.Helper()
+		for _, l := range lines {
+			if f := strings.Fields(l); (f[0] == "clone" || f[0] == "fetch") && (f[1] != "--quiet" || slices.Contains(f, "--progress")) {
+				t.Errorf("git の引数 = %q, want --quiet", l)
+			}
+		}
+		return networkCalls(lines)
+	}
+	if calls := quiet(log()); !slices.Equal(calls, []string{"clone"}) {
 		t.Errorf("初めの取得元とのやり取り = %v, want clone", calls)
 	}
 	if n := s.commits(); n != 2 {
@@ -570,7 +594,7 @@ func TestSyncFetchesFullHistory(t *testing.T) {
 	r.commitExt("v3")
 	c4 := r.commitExt("v4")
 	wantOutcomes(t, e.sync(t, Spec{Name: "hello", Repo: r.dir, Version: "main"}), Outcome{Name: "hello", Action: ActionUpdated, Commit: c4})
-	if calls := networkCalls(log()); !slices.Equal(calls, []string{"fetch"}) {
+	if calls := quiet(log()); !slices.Equal(calls, []string{"fetch"}) {
 		t.Errorf("2 回目の取得元とのやり取り = %v, want fetch", calls)
 	}
 	if n := s.commits(); n != 4 {

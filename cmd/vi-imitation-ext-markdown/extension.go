@@ -404,7 +404,7 @@ func (x *extension) prepareLoop(done chan struct{}, src grammarSource) {
 		if err := x.report(p); err != nil {
 			x.log.Printf("progress/report: %v", err)
 		}
-	})
+	}, x.log.Printf)
 	if x.prepCtx.Err() != nil {
 		return
 	}

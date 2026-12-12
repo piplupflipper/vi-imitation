@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -459,8 +460,9 @@ func readLockFile(t *testing.T, path string) parserLock {
 // 版を変えたら取得し直し、ロックファイルの記録を替え、前のビルドを消す。
 // 文法は src/ のあるディレクトリ（path）の下に置き、外部スキャナー（scanner.c）も一緒にコンパイルする。
 // 用意したパーサで、構文のまとまりのテキストオブジェクトも使える。
+// 取得の間は受信の百分率を進み具合に出し、ビルドに移ると消す。
 //
-// req: FR-142, FR-240
+// req: FR-142, FR-240, FR-401
 func TestUserParserFetchBuildAndReuse(t *testing.T) {
 	repo := newGrammarRepo(t, "grammar", map[string]string{
 		// parser.c は外部スキャナーを使わないので、関数の中身は呼ばれない。コンパイルできることだけを試す。
@@ -475,7 +477,12 @@ func TestUserParserFetchBuildAndReuse(t *testing.T) {
 	numberAt := ext.Position{Line: 0, Byte: strings.Index(text, "1")}
 	keyAt := ext.Position{Line: 0, Byte: strings.Index(text, `"a"`)}
 
-	conn, got, msgs, progress := connectParsers(t, env, settings)
+	logFile, lerr := os.Create(filepath.Join(t.TempDir(), "log"))
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	defer logFile.Close() //nolint:errcheck // テストのログの後始末
+	conn, got, msgs, progress := connectWithProgress(t, func(h *highlighter) { h.env, h.log = env, log.New(logFile, "", 0) }, settings)
 	openBuffer(t, conn, 1, "myjson", text)
 	p := receiveBuffer(t, got, 1, nil)
 	if styleAt(p.Decorations, numberAt) != "number" || styleAt(p.Decorations, keyAt) != "string" {
@@ -492,16 +499,29 @@ func TestUserParserFetchBuildAndReuse(t *testing.T) {
 			t.Errorf("textObject/resolve = %+v, %v; want %+v", r, err, want)
 		}
 	}
-	// 取得、ビルド、用意を、1 つの識別子の begin、report、end で知らせる（FR-178）。メッセージの行には出さない。
+	// 取得、受信の百分率、ビルド、用意を、1 つの識別子の begin、report、begin、end で知らせる（FR-178、FR-401）。メッセージの行には出さない。
+	// ビルドは begin で始め直すので、受信の百分率は残らない。
 	seen := waitProgress(t, progress, "パーサ myjson を用意した")
+	// 受信に 1 秒を超えてかかると report が続くので、1 つにまとめる。
+	seen = slices.CompactFunc(seen, func(a, b ext.ProgressReportParams) bool { return a.Percentage != nil && b.Percentage != nil })
 	var kinds []string
 	for _, p := range seen {
 		kinds = append(kinds, string(p.Kind)+":"+p.Token+":"+p.Title+":"+p.Message)
 	}
-	if len(seen) != 3 || seen[0].Kind != ext.ProgressBegin || seen[0].Title != progressTitle || !strings.Contains(seen[0].Message, "パーサ myjson を取得している") ||
-		seen[1].Kind != ext.ProgressReport || !strings.Contains(seen[1].Message, "パーサ myjson をビルドしている") ||
-		seen[2].Kind != ext.ProgressEnd || seen[2].Failed || seen[0].Token != seen[1].Token || seen[1].Token != seen[2].Token {
-		t.Errorf("progress = %q", kinds)
+	if want := []string{
+		"begin:parser/myjson:" + progressTitle + ":パーサ myjson を取得している",
+		"report:parser/myjson::パーサ myjson を取得している",
+		"begin:parser/myjson:" + progressTitle + ":パーサ myjson をビルドしている（cc）",
+		"end:parser/myjson::パーサ myjson を用意した（" + v1[:12] + "）",
+	}; len(seen) != len(want) || !strings.HasPrefix(kinds[1], want[1]) || kinds[0] != want[0] || !slices.Equal(kinds[2:], want[2:]) {
+		t.Errorf("progress = %q, want %q", kinds, want)
+	} else if seen[0].Percentage != nil || seen[1].Percentage == nil || seen[2].Percentage != nil || seen[3].Failed {
+		t.Errorf("progress = %+v, want 受信の間だけの百分率", seen)
+	}
+	// 取得元の URL と版、git の出力はログに書く（FR-401）。
+	if b, err := os.ReadFile(logFile.Name()); err != nil ||
+		!strings.Contains(string(b), "parser myjson: "+repo.dir+" の v1 を取得する\n") || !strings.Contains(string(b), "parser myjson: git: Receiving objects: 100%") {
+		t.Errorf("ログ = %q, %v", b, err)
 	}
 	if ms := drainMessages(msgs); len(ms) != 0 {
 		t.Errorf("message/show = %+v, want none", ms)
@@ -628,14 +648,17 @@ func TestUserParserInheritsQueries(t *testing.T) {
 		t.Errorf("decorations = %+v, want keyword at %v and number at %v", p.Decorations, trueAt, numberAt)
 	}
 	seen := waitProgress(t, progress, "パーサ main を用意した")
-	var texts []string
+	// 継ぐパーサの取得から自身の取得に移るときも、begin で始め直して百分率を消す（FR-401）。
+	var begins []string
 	for _, s := range seen {
-		texts = append(texts, s.Message)
+		if s.Kind == ext.ProgressBegin {
+			begins = append(begins, s.Message)
+		}
 	}
-	if !slices.ContainsFunc(texts, func(s string) bool {
-		return strings.Contains(s, "パーサ main が継ぐクエリのパーサ base を取得している")
-	}) {
-		t.Errorf("progress = %q", texts)
+	if want := []string{
+		"パーサ main が継ぐクエリのパーサ base を取得している", "パーサ main を取得している", "パーサ main をビルドしている（cc）",
+	}; !slices.Equal(begins, want) {
+		t.Errorf("進み具合の始まり = %q, want %q", begins, want)
 	}
 	if ms := drainMessages(msgs); len(ms) != 0 {
 		t.Errorf("message/show = %+v, want none", ms)

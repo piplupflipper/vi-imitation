@@ -202,8 +202,12 @@ type Preparer[T any] struct {
 	// 取得元が同じパーサのソースを探すのに使う。
 	Specs map[string]Spec
 	// Progress は、利用者へ進み具合を知らせる（progress/report。FR-178）。Title はその表題である。
+	// 取得の間は、Prepare を呼んだ goroutine とは別の goroutine から呼ぶ。同時には呼ばず、Prepare が返った後にも呼ばない。
 	Progress func(ext.ProgressReportParams)
 	Title    string
+	// Logf は、取得の経過（取得元の URL と版、git の出力、全履歴の取得への切り替えと取得し直しの理由）の 1 行をログに書く。
+	// 呼び方は Progress と同じである。
+	Logf func(format string, args ...any)
 	// Load は、ビルドしたものを読み込んだ結果 b から T を作る。誤りなら、用意の失敗として扱う。
 	Load func(name string, b Built) (T, error)
 	// resolved は、この Preparer が version を解決した取得元と版から、そのコミットへの表である（checkout）。
@@ -279,37 +283,28 @@ func (p *Preparer[T]) Prepare(ctx context.Context, spec Spec) (T, error) {
 	}
 
 	// 取得からは時間がかかるので、進み具合を知らせる。識別子はパーサの名前ごとにし、失敗しても終える（ext.MethodProgressReport）。
-	token := "parser/" + spec.Name
-	p.Progress(ext.ProgressReportParams{
-		Token: token, Kind: ext.ProgressBegin, Title: p.Title,
-		Message: fmt.Sprintf("パーサ %s を取得している（%s %s）", spec.Name, spec.Repo, spec.Version),
-	})
+	// 本文には取得元の URL と版を入れない（幅の狭い画面で途中で切れる。#612）。checkout がログに書く。
+	r := &reporter{send: p.Progress, token: "parser/" + spec.Name, title: p.Title}
 	endMessage, failed := fmt.Sprintf("パーサ %s を用意できない", spec.Name), true
-	defer func() {
-		p.Progress(ext.ProgressReportParams{Token: token, Kind: ext.ProgressEnd, Message: endMessage, Failed: failed})
-	}()
+	defer func() { r.end(endMessage, failed) }()
 	// 継ぐパーサのリポジトリを先に取得する。そのパーサの記録が合えばそのコミットを、合わなければ version を解決したコミットを取り出す。
 	for _, b := range bases {
-		p.Progress(ext.ProgressReportParams{
-			Token: token, Kind: ext.ProgressReport,
-			Message: fmt.Sprintf("パーサ %s が継ぐクエリのパーサ %s を取得している（%s %s）", spec.Name, b.Name, b.Repo, b.Version),
-		})
-		c, cerr := p.checkout(ctx, b, pinnedOf(b))
+		r.phase(fmt.Sprintf("パーサ %s が継ぐクエリのパーサ %s を取得している", spec.Name, b.Name))
+		c, cerr := p.checkout(ctx, b, pinnedOf(b), r)
 		if cerr != nil {
 			return zero, fmt.Errorf("継ぐパーサ %s を取得できない: %w", b.Name, cerr)
 		}
 		baseCommits[b.Name] = c
 	}
-	commit, err := p.checkout(ctx, spec, pinned)
+	r.phase(fmt.Sprintf("パーサ %s を取得している", spec.Name))
+	commit, err := p.checkout(ctx, spec, pinned, r)
 	if err != nil {
 		return zero, fmt.Errorf("取得できない: %w", err)
 	}
 	src := p.srcDir(spec.Name)
 	dir := p.buildDir(spec, commit, baseCommits)
 	if !exists(filepath.Join(dir, LibraryFileName)) {
-		p.Progress(ext.ProgressReportParams{
-			Token: token, Kind: ext.ProgressReport, Message: fmt.Sprintf("パーサ %s をビルドしている（%s）", spec.Name, p.Compiler),
-		})
+		r.phase(fmt.Sprintf("パーサ %s をビルドしている（%s）", spec.Name, p.Compiler))
 		if err = p.build(ctx, spec, src, commit, dir); err != nil {
 			return zero, err
 		}
@@ -345,7 +340,12 @@ func (p *Preparer[T]) srcDir(name string) string {
 // この Preparer で version を解決した後は、同じ取得元と版のほかのパーサにも、取得元に問い合わせ直さずに同じコミットを使う。
 // このため、取得元と版が同じパーサ（markdown の 2 つの文法など）の取得は 1 回で済む。
 // ソースのディレクトリはパーサごとに分けたままなので、同じ取得元の違う版を使うパーサがあっても、互いの作業ツリーを変えない。
-func (p *Preparer[T]) checkout(ctx context.Context, spec Spec, pinned string) (string, error) {
+//
+// 受信の進み具合を r で知らせ、取得元の URL と版、git の出力をログに書く。
+//
+// req: FR-401
+func (p *Preparer[T]) checkout(ctx context.Context, spec Spec, pinned string, r *reporter) (string, error) {
+	p.Logf("parser %s: %s の %s を取得する", spec.Name, spec.Repo, spec.Version)
 	fctx, cancel := context.WithTimeout(ctx, p.Env.FetchTimeout)
 	defer cancel()
 	key := origin{repo: spec.Repo, version: spec.Version}
@@ -353,7 +353,11 @@ func (p *Preparer[T]) checkout(ctx context.Context, spec Spec, pinned string) (s
 	if resolve {
 		pinned = p.resolved[key]
 	}
-	opts := extmgr.CheckoutOptions{Git: p.Env.Git, Env: p.Env.Env}
+	opts := extmgr.CheckoutOptions{
+		Git: p.Env.Git, Env: p.Env.Env,
+		Progress: r.receiving,
+		Log:      func(line string) { p.Logf("parser %s: %s", spec.Name, line) },
+	}
 	for _, name := range slices.Sorted(maps.Keys(p.Specs)) {
 		if name != spec.Name && p.Specs[name].Repo == spec.Repo {
 			opts.Local = append(opts.Local, p.srcDir(name))

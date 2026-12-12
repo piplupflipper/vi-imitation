@@ -120,6 +120,8 @@ type preparer struct {
 	specs map[string]parserSpec
 	// progress は、利用者へ進み具合を知らせる（progress/report。FR-178）。
 	progress func(ext.ProgressReportParams)
+	// logf は、取得の経過（取得元の URL と版、git の出力）をログに書く（tsparser.Preparer.Logf）。
+	logf func(format string, args ...any)
 }
 
 // progressTitle は、パーサの用意の進み具合（progress/report）の表題である。
@@ -136,7 +138,7 @@ func (p *preparer) prepare(ctx context.Context, spec parserSpec) (*language, err
 	}
 	tp := &tsparser.Preparer[*language]{
 		Env: p.env.shared(), Compiler: p.compiler, Listed: p.listed, Specs: specs,
-		Progress: p.progress, Title: progressTitle,
+		Progress: p.progress, Title: progressTitle, Logf: p.logf,
 		Load: func(name string, b tsparser.Built) (*language, error) {
 			return newGrammarLanguage(name, b.Grammar, tsparser.HighlightsFileName, b.Highlights)
 		},

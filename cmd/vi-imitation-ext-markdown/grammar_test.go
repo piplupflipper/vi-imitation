@@ -83,7 +83,7 @@ func testGrammars(tb testing.TB) grammars {
 	tb.Helper()
 	env, src := realGrammar(tb)
 	grammarsOnce.Do(func() {
-		testLangs, errGrammars = prepareGrammars(context.Background(), env, src, func(ext.ProgressReportParams) {})
+		testLangs, errGrammars = prepareGrammars(context.Background(), env, src, func(ext.ProgressReportParams) {}, func(string, ...any) {})
 	})
 	if errGrammars != nil {
 		tb.Fatalf("文法を用意できない: %v", errGrammars)
@@ -164,7 +164,7 @@ func TestMakefileGrammarCommit(t *testing.T) {
 // TestGrammarFetchBuildAndReuse は、最初に Markdown のバッファを開いたときに 2 つの文法を取得してビルドし、進み具合を知らせ、
 // ロックファイルにコミットを記録することと、次の起動ではビルドしたものを読み込むだけにすること（進み具合を出さない）を確かめる。
 //
-// req: FR-357
+// req: FR-357, FR-401
 func TestGrammarFetchBuildAndReuse(t *testing.T) {
 	repo, commit := fakeGrammarRepo(t)
 	dataDir := filepath.Join(t.TempDir(), "markdown")
@@ -186,8 +186,17 @@ func TestGrammarFetchBuildAndReuse(t *testing.T) {
 			t.Errorf("用意に失敗した: %+v", p)
 		}
 	}
-	if len(begins) != 2 || !strings.Contains(begins[0], blockGrammarName) || !strings.Contains(begins[1], inlineGrammarName) {
-		t.Errorf("進み具合の始まり = %q, want ブロック用とインライン用の 2 つ", begins)
+	// 取得とビルドの段階ごとに始め直す（FR-401）。
+	if want := []string{
+		"パーサ markdown を取得している", "パーサ markdown をビルドしている（cc）",
+		"パーサ markdown_inline を取得している", "パーサ markdown_inline をビルドしている（cc）",
+	}; !slices.Equal(begins, want) {
+		t.Errorf("進み具合の始まり = %q, want %q", begins, want)
+	}
+	// 百分率は、受信の間の report にだけある。
+	if !slices.ContainsFunc(progress, func(p ext.ProgressReportParams) bool { return p.Percentage != nil }) ||
+		slices.ContainsFunc(progress, func(p ext.ProgressReportParams) bool { return p.Percentage != nil && p.Kind != ext.ProgressReport }) {
+		t.Errorf("進み具合 = %+v, want 受信の間だけの百分率", progress)
 	}
 	if len(msgs) != 0 {
 		t.Errorf("知らせ = %+v, want 無し", msgs)
@@ -245,7 +254,8 @@ func TestGrammarFetchedOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if _, err := prepareGrammars(context.Background(), env, grammarSource{repo: repo, version: version, compiler: defaultCompiler}, func(ext.ProgressReportParams) {}); err != nil {
+		grammar := grammarSource{repo: repo, version: version, compiler: defaultCompiler}
+		if _, err := prepareGrammars(context.Background(), env, grammar, func(ext.ProgressReportParams) {}, t.Logf); err != nil {
 			t.Fatalf("%s: %v", version, err)
 		}
 		data, err := os.ReadFile(log)
