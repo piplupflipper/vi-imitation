@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -206,6 +208,66 @@ func TestGrammarFetchBuildAndReuse(t *testing.T) {
 	defer h2.mu.Unlock()
 	if len(h2.progress) != 0 || len(h2.msgs) != 0 {
 		t.Errorf("2 回目の起動の進み具合と知らせ = %+v %+v, want 無し", h2.progress, h2.msgs)
+	}
+}
+
+// TestGrammarFetchedOnce は、2 つの文法を用意するときに、取得元からの取得が、版の書き方（コミットのハッシュとブランチ）によらず
+// 問い合わせ 1 回と 1 コミットの取得 1 回だけになることと、強制終了で止まった前の取得の跡が残ったソースからも用意できることを確かめる。
+//
+// req: FR-357
+func TestGrammarFetchedOnce(t *testing.T) {
+	repo, commit := fakeGrammarRepo(t)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{commit, "main"} {
+		dir := t.TempDir()
+		// 引数を 1 行ずつ記録してから本物の git を実行する。
+		script, log := filepath.Join(dir, "git"), filepath.Join(dir, "log")
+		body := fmt.Sprintf("#!/bin/sh\necho \"$*\" >>'%s'\nexec '%s' \"$@\"\n", log, git)
+		if err := os.WriteFile(script, []byte(body), 0o700); err != nil { //nolint:gosec // G306: テストが実行するスクリプト
+			t.Fatal(err)
+		}
+		env := tsparser.Env{
+			DataDir: filepath.Join(dir, "markdown"), LockPath: filepath.Join(dir, "markdown", "lock.json"), Git: script, Env: gitTestEnv,
+			FetchTimeout: time.Minute, BuildTimeout: 5 * time.Minute,
+		}
+		// 全履歴の clone の途中で止まったソースの形にする。
+		src := filepath.Join(env.DataDir, "src", blockGrammarName)
+		for _, args := range [][]string{{"init", "--quiet", src}, {"-C", src, "remote", "add", "origin", repo}} {
+			if out, err := exec.Command(git, args...).CombinedOutput(); err != nil { //nolint:gosec // G204: テストが組み立てた引数
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		stale := filepath.Join(src, ".git", "objects", "pack", "tmp_pack_abc123")
+		if err := os.WriteFile(stale, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := prepareGrammars(context.Background(), env, grammarSource{repo: repo, version: version, compiler: defaultCompiler}, func(ext.ProgressReportParams) {}); err != nil {
+			t.Fatalf("%s: %v", version, err)
+		}
+		data, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var queries, fetches int
+		for line := range strings.Lines(string(data)) {
+			f := strings.Fields(line)
+			switch {
+			case slices.Contains(f, "ls-remote"):
+				queries++
+			case slices.Contains(f, "clone"), slices.Contains(f, "fetch") && slices.Contains(f, "origin"):
+				fetches++
+			}
+		}
+		if queries != 1 || fetches != 1 {
+			t.Errorf("%s: 取得元への問い合わせ %d 回、取得 %d 回, want 1 回ずつ\n%s", version, queries, fetches, data)
+		}
+		if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: 前の取得の跡が残った: %v", version, err)
+		}
 	}
 }
 

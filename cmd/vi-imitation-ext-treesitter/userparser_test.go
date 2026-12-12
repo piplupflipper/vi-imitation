@@ -680,6 +680,46 @@ func TestUserParserInheritsQueries(t *testing.T) {
 	}
 }
 
+// TestUserParserInheritsSameRepo は、継ぐ側と継ぐパーサが同じリポジトリの違う版を使うときに、それぞれの版のクエリをつなぐこと
+// （互いのソースの作業ツリーを変えないこと）と、取得したコミットをそれぞれ記録することを確かめる。
+//
+// req: FR-329
+func TestUserParserInheritsSameRepo(t *testing.T) {
+	// v1 の定義は true を予約語に、v2 の定義は数値を数値にする。
+	repo := newGrammarRepo(t, ".", map[string]string{"queries/highlights.scm": "(true) @keyword\n"})
+	v1 := repo.git("rev-parse", "v1^{commit}")
+	v2 := repo.commit(map[string]string{"queries/highlights.scm": "(number) @number\n"})
+	repo.git("tag", "v2")
+	env := testParserEnv(t)
+	inherit := map[string]string{"parser": "base", "file": "queries/highlights.scm"}
+	conn, got, msgs, progress := connectParsers(t, env, settingsJSON(t, "", map[string]map[string]any{
+		"base": {"repo": repo.dir, "version": "v1", "fileTypes": []string{"basejson"}},
+		"main": {"repo": repo.dir, "version": "v2", "fileTypes": []string{"mainjson"}, "queries": []any{"queries/highlights.scm", inherit}},
+	}))
+	text := `{"a": true, "b": 1}`
+	trueAt := ext.Position{Line: 0, Byte: strings.Index(text, "true")}
+	numberAt := ext.Position{Line: 0, Byte: strings.Index(text, "1")}
+	openBuffer(t, conn, 1, "mainjson", text)
+	p := receiveBuffer(t, got, 1, nil)
+	if styleAt(p.Decorations, trueAt) != "keyword" || styleAt(p.Decorations, numberAt) != "number" {
+		t.Errorf("main の decorations = %+v, want keyword at %v and number at %v", p.Decorations, trueAt, numberAt)
+	}
+	waitProgress(t, progress, "パーサ main を用意した")
+	// 継ぐパーサを自身のファイルで用意しても、v1 のクエリだけが効く。
+	openBuffer(t, conn, 2, "basejson", text)
+	p = receiveBuffer(t, got, 2, nil)
+	if styleAt(p.Decorations, trueAt) != "keyword" || styleAt(p.Decorations, numberAt) != "" {
+		t.Errorf("base の decorations = %+v, want only keyword at %v", p.Decorations, trueAt)
+	}
+	lock := readLockFile(t, env.lockPath)
+	if lock.Parsers["base"].Commit != v1 || lock.Parsers["main"].Commit != v2 {
+		t.Errorf("lock = %+v, want base %s and main %s", lock, v1, v2)
+	}
+	if ms := drainMessages(msgs); len(ms) != 0 {
+		t.Errorf("message/show = %+v, want none", ms)
+	}
+}
+
 // TestUserParserFailureIsolated は、用意できないパーサ（ビルドできない、取得できない）は、そのパーサだけを使わず、
 // 拡張機能の全体と同梱の言語は使い続けられることを確かめる。設定の誤りは、最初の buffer/open で知らせる。
 //

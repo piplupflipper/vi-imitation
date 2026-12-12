@@ -3,7 +3,9 @@ package extmgr
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -13,19 +15,29 @@ type CheckoutOptions struct {
 	Git string
 	// Env は、git の子プロセスに、呼び出したプロセスの環境変数に足して渡す環境変数（"名前=値"）である（Options.Env と同じ扱い）。
 	Env []string
+	// Local は、使うコミットを既に取得しているかもしれない、ほかの Checkout の取得先（src）の絶対パスの列である。
+	// 使うコミットを持つものがあれば、取得元からではなくそこから写す。無いディレクトリを並べてもよい。並べたディレクトリは書き換えない。
+	Local []string
 }
 
-// Checkout は、取得元 repo を src のディレクトリに取得し、version のコミットを取り出して、そのハッシュを返す。
-// Sync が拡張機能のソースを取得するのと同じ手順（取得、版の解決、取り出し）を、Sync の外から使うためのものである。
-// tree-sitter の拡張機能が、設定に並べたパーサのソースを取得するのに使う（FR-142）。
+// Checkout は、取得元 repo の version のコミットを src のディレクトリに取得して取り出し、そのハッシュを返す。
+// tree-sitter の拡張機能と markdown の拡張機能が、パーサのソースを取得するのに使う（FR-142、FR-357。internal/tsparser）。
+// 版の解決の結果は Sync と同じだが、Sync と違い、履歴を取得せず、使う 1 コミットだけを取得する（#611）。
 //
 // 手順は次のとおりである。
 //
-//   - src に git のリポジトリが無ければ git clone する。あれば取得元を repo にそろえて git fetch する。
-//     pinned のコミットが既にあれば取得しない。壊れたリポジトリは消して取得し直す（Sync の fetch と同じ）
-//   - pinned が空でなければ（ロックファイルの記録）、そのコミットを使う。取得元に無ければ誤りを返す。
-//     空なら、version をタグ、ブランチ、コミットのハッシュの順に探す
+//   - src に git のリポジトリが無ければ作る。あれば取得元を repo にそろえ、途中で止まった git の跡を消す（removeLeftovers）。
+//     git のリポジトリとして読めないものは、消して作り直す
+//   - 使うコミットを決める。pinned が空でなければ（ロックファイルの記録）そのコミットである。
+//     空なら、取得元に問い合わせ（git ls-remote）、version をタグ、ブランチ、コミットの完全なハッシュの順に探す
+//   - そのコミットが src にあれば取得しない。opts.Local のどれかにあれば、そこから写す。どちらにも無ければ、取得元から 1 コミットだけを取得する。
+//     pinned のコミットが src か opts.Local にあれば、取得元に届かなくてもよい
+//   - 1 コミットだけの取得ができなければ、Sync と同じ全履歴の取得と版の解決に切り替える（fetchAll）。
+//     取得元に届かないときは、切り替えずに誤りを返す（同じ待ちを 2 回しないため）
 //   - 作業ツリーをそのコミットにし、追跡していないファイルを消す
+//
+// 同じ src の Checkout を同時に呼ばないことは、呼び出し側が保証する（tsparser は置き場所の flock を取ってから呼ぶ）。
+// src に残った git のロックのファイルを、前の git が途中で止まった跡とみなして消すためである。
 //
 // repo と version は、"-" で始まるもの、空のもの、相対パスの repo を拒む。pinned は 40 桁か 64 桁の小文字の 16 進数にする。
 // git が見つからなければ ErrGitNotFound を包んだ誤りを返す。
@@ -47,10 +59,7 @@ func Checkout(ctx context.Context, src, repo, version, pinned string, opts Check
 		return "", fmt.Errorf("%w（%s）: %w", ErrGitNotFound, s.opts.Git, err)
 	}
 	t := &target{spec: Spec{Repo: repo, Version: version}, pinned: pinned != "", commit: pinned}
-	if _, err := s.fetchTo(ctx, src, t); err != nil {
-		return "", err
-	}
-	commit, err := s.resolve(ctx, src, t)
+	commit, err := s.fetchOne(ctx, src, t, opts.Local)
 	if err != nil {
 		return "", err
 	}
@@ -58,6 +67,168 @@ func Checkout(ctx context.Context, src, repo, version, pinned string, opts Check
 		return "", err
 	}
 	return commit, nil
+}
+
+// fetchOne は、t の目的のコミットを src に 1 コミットだけ取得し、そのハッシュを返す（Checkout の doc の手順）。
+func (s *syncer) fetchOne(ctx context.Context, src string, t *target, local []string) (string, error) {
+	if err := s.openSource(ctx, src, t.spec.Repo); err != nil {
+		return "", err
+	}
+	// rev は目的のコミットのハッシュ、name は取得元に求める名前である。
+	// タグとブランチは、ハッシュでなく名前で求める。ハッシュを名指しした取得に応じない取得元でも、名前なら 1 コミットだけを取得できる。
+	rev, name := t.commit, t.commit
+	if !t.pinned {
+		var err error
+		if rev, name, err = s.lookup(ctx, src, t.spec.Version); err != nil {
+			return "", err
+		}
+		if rev == "" {
+			return s.fetchAll(ctx, src, t)
+		}
+	}
+	if commit := s.commitOf(ctx, src, rev); commit != "" {
+		return commit, nil
+	}
+	for _, dir := range local {
+		if s.commitOf(ctx, dir, rev) == "" {
+			continue
+		}
+		if err := s.fetchDepth1(ctx, src, dir, rev); err == nil {
+			if commit := s.commitOf(ctx, src, rev); commit != "" {
+				return commit, nil
+			}
+		}
+	}
+	if t.pinned {
+		// 取得の失敗の理由が、取得元に届かないことか、1 コミットだけの取得に応じないことかを分けるために、先に届くかを確かめる。
+		if _, _, err := s.lookup(ctx, src, t.spec.Version); err != nil {
+			return "", err
+		}
+	}
+	if err := s.fetchDepth1(ctx, src, "origin", name); err == nil {
+		// lookup の後に取得元のタグやブランチが動いていれば、取得したほうのコミットを使う。
+		if commit := s.commitOf(ctx, src, "FETCH_HEAD"); commit != "" {
+			return commit, nil
+		}
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	return s.fetchAll(ctx, src, t)
+}
+
+// openSource は、src を、取得元（リモートの origin）が repo の git のリポジトリにする。
+// 既にあれば、途中で止まった git の跡を消して使う。git のリポジトリとして読めなければ、消して作り直す。
+func (s *syncer) openSource(ctx context.Context, src, repo string) error {
+	if _, err := os.Stat(filepath.Join(src, ".git")); err == nil {
+		removeLeftovers(src)
+		url, err := s.git(ctx, src, "remote", "get-url", "origin")
+		if err == nil && strings.TrimSpace(url) != repo {
+			_, err = s.git(ctx, src, "remote", "set-url", "origin", repo)
+		}
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+	}
+	if err := os.RemoveAll(src); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(src, 0o750); err != nil {
+		return err
+	}
+	if _, err := s.git(ctx, src, "init", "--quiet"); err != nil {
+		return err
+	}
+	_, err := s.git(ctx, src, "remote", "add", "origin", repo)
+	return err
+}
+
+// removeLeftovers は、src で動いていた git が途中で強制終了した跡を消す。次の 2 つである。
+//
+//   - .git/objects/pack/tmp_*: 受信の途中のパック。git は続きから受信せず、次の受信では別の名前で作るので、止まるたびに増える
+//   - .git/*.lock: git が書き換えの間に置くロック。1 コミットだけの取得の途中で止まると shallow.lock が、
+//     取り出しの途中で止まると index.lock が残り、次の git が失敗する
+//
+// 消せなくても、次の git が成り立つことも、誤りで理由を知らせることもあるので、ここでは誤りにしない。
+func removeLeftovers(src string) {
+	for _, pattern := range []string{filepath.Join("objects", "pack", "tmp_*"), "*.lock"} {
+		files, _ := filepath.Glob(filepath.Join(src, ".git", pattern))
+		for _, f := range files {
+			_ = os.Remove(f)
+		}
+	}
+}
+
+// lookup は、取得元に問い合わせ（git ls-remote）、版 version をタグ、ブランチ、コミットの完全なハッシュの順に探す（resolve と同じ順）。
+// rev は目的のコミットのハッシュ（注釈付きのタグは、たどった先のコミット）、name は取得元に求める名前（参照の名前かハッシュ）である。
+// どれでもなければ（短縮したハッシュ、main~1 のような書き方、無い版）、rev を空で返す。
+// 取得元に届かなければ誤りを返す。
+func (s *syncer) lookup(ctx context.Context, src, version string) (rev, name string, err error) {
+	tag, branch := "refs/tags/"+version, "refs/heads/"+version
+	const peeled = "^{}"
+	out, err := s.git(ctx, src, "ls-remote", "--quiet", "--heads", "--tags", "origin", tag, tag+peeled, branch)
+	if err != nil {
+		return "", "", err
+	}
+	// ls-remote の引数は末尾の一致で絞る型なので、名前の全体が一致するものだけを使う。
+	found := map[string]string{}
+	for line := range strings.Lines(out) {
+		if hash, ref, ok := strings.Cut(strings.TrimSpace(line), "\t"); ok {
+			found[ref] = hash
+		}
+	}
+	switch {
+	case found[tag+peeled] != "":
+		return found[tag+peeled], tag, nil
+	case found[tag] != "":
+		return found[tag], tag, nil
+	case found[branch] != "":
+		return found[branch], branch, nil
+	case fullHash.MatchString(version):
+		return version, version, nil
+	}
+	return "", "", nil
+}
+
+// commitOf は、dir のリポジトリで rev が指すコミットのハッシュを返す。dir にリポジトリが無いか、rev がコミットを指さなければ空を返す。
+func (s *syncer) commitOf(ctx context.Context, dir, rev string) string {
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
+		return ""
+	}
+	out, err := s.git(ctx, dir, "rev-parse", "--verify", "--quiet", rev+"^{commit}")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// fetchDepth1 は、from（リモートの名前かリポジトリのパス）の name（参照の名前かコミットのハッシュ）を、履歴を除いて src に取得する。
+// git fetch が終わった後に裏で動く git の自動の整理（gc）は止める。動いていると、次の Checkout の removeLeftovers がその途中のファイルを消す。
+func (s *syncer) fetchDepth1(ctx context.Context, src, from, name string) error {
+	_, err := s.git(ctx, src, "-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "--quiet", "--depth", "1", "--no-tags", from, name)
+	return err
+}
+
+// fetchAll は、Sync と同じ全履歴の取得（fetchTo）と版の解決（resolve）で、t の目的のコミットを src に取得し、そのハッシュを返す。
+// 1 コミットだけの取得ができないとき（短縮したハッシュ、ハッシュを名指しした取得に応じない取得元）に使う。
+//
+// 1 コミットだけを取得してあるリポジトリは、fetchTo の git fetch では古い履歴が増えず、古いコミットを探せない。
+// 何も取り出していないリポジトリ（作ったばかりか、前の取得が途中で止まったもの）には、残すものが無い。
+// どちらも、消して fetchTo に clone させる。
+func (s *syncer) fetchAll(ctx context.Context, src string, t *target) (string, error) {
+	_, err := os.Stat(filepath.Join(src, ".git", "shallow"))
+	if err == nil || s.commitOf(ctx, src, "HEAD") == "" {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if err := os.RemoveAll(src); err != nil {
+			return "", err
+		}
+	}
+	if _, err := s.fetchTo(ctx, src, t); err != nil {
+		return "", err
+	}
+	return s.resolve(ctx, src, t)
 }
 
 // Start は、cmd を、Sync が git と go を起動するのと同じ形で起動する。

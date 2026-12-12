@@ -8,7 +8,7 @@
 //
 // 置き場所は次のとおりである（Env.DataDir を D とする）。
 //
-//   - D/src/<名前>/: git で取得したソース（extmgr.Checkout）
+//   - D/src/<名前>/: git で取得したソース（extmgr.Checkout）。使う 1 コミットだけを取得し、履歴は取得しない（#611）
 //   - D/parsers/<名前>/<鍵>/: ビルドしたもの。parser.so（共有ライブラリ）、highlights.scm（ハイライトのクエリ）、build.json（BuildInfo）を置く。
 //     鍵は、コミットと path と queries から作る（BuildKey）
 //   - D/lock: 取得とビルドを、別の本体（端末多重化ソフトの window ごとの server）の拡張機能と 1 つずつにする flock のファイル
@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -196,13 +197,21 @@ type Preparer[T any] struct {
 	Compiler string
 	// Listed は、ロックファイルに残すパーサの名前の集合である。ほかの名前の記録は、用意したときに消す。
 	Listed map[string]bool
-	// Specs は、パーサの名前からその項目への表である。クエリを継ぐパーサ（FR-328）の取得元と版を引くのに使う。
+	// Specs は、パーサの名前からその項目への表である。クエリを継ぐパーサ（FR-328）の取得元と版を引くのと、
+	// 取得元が同じパーサのソースを探すのに使う。
 	Specs map[string]Spec
 	// Progress は、利用者へ進み具合を知らせる（progress/report。FR-178）。Title はその表題である。
 	Progress func(ext.ProgressReportParams)
 	Title    string
 	// Load は、ビルドしたものを読み込んだ結果 b から T を作る。誤りなら、用意の失敗として扱う。
 	Load func(name string, b Built) (T, error)
+	// resolved は、この Preparer が version を解決した取得元と版から、そのコミットへの表である（checkout）。
+	resolved map[origin]string
+}
+
+// origin は、取得元と版の組である。
+type origin struct {
+	repo, version string
 }
 
 // Prepare は、パーサ spec を用意し、Load で作ったものを返す（FR-142）。
@@ -217,6 +226,8 @@ type Preparer[T any] struct {
 // spec のクエリがほかのパーサのファイルを継ぐ（FR-328）ときは、継ぐパーサのリポジトリも、同じロックファイルの記録の規則で取得し、
 // そのコミットを記録する（継ぐパーサのビルドはしない）。ビルドしたものの鍵には継ぐパーサのコミットを含めるので、
 // 継ぐパーサの版が変わってコミットが変われば、つないだクエリを読み直してビルドし直す（FR-329）。
+//
+// 1 つの Preparer の Prepare は、同時に呼ばない。
 //
 // req: FR-142, FR-329
 func (p *Preparer[T]) Prepare(ctx context.Context, spec Spec) (T, error) {
@@ -328,10 +339,36 @@ func (p *Preparer[T]) srcDir(name string) string {
 }
 
 // checkout は、spec のリポジトリを srcDir に取得し、pinned（空なら version を解決したもの）のコミットを取り出して、そのハッシュを返す。
+//
+// 同じ取得元のほかのパーサのソースに、使うコミットが既にあれば、取得元からは取得せずに写す（extmgr.CheckoutOptions.Local）。
+// この Preparer で version を解決した後は、同じ取得元と版のほかのパーサにも、取得元に問い合わせ直さずに同じコミットを使う。
+// このため、取得元と版が同じパーサ（markdown の 2 つの文法など）の取得は 1 回で済む。
+// ソースのディレクトリはパーサごとに分けたままなので、同じ取得元の違う版を使うパーサがあっても、互いの作業ツリーを変えない。
 func (p *Preparer[T]) checkout(ctx context.Context, spec Spec, pinned string) (string, error) {
 	fctx, cancel := context.WithTimeout(ctx, p.Env.FetchTimeout)
 	defer cancel()
-	return extmgr.Checkout(fctx, p.srcDir(spec.Name), spec.Repo, spec.Version, pinned, extmgr.CheckoutOptions{Git: p.Env.Git, Env: p.Env.Env})
+	key := origin{repo: spec.Repo, version: spec.Version}
+	resolve := pinned == ""
+	if resolve {
+		pinned = p.resolved[key]
+	}
+	opts := extmgr.CheckoutOptions{Git: p.Env.Git, Env: p.Env.Env}
+	for _, name := range slices.Sorted(maps.Keys(p.Specs)) {
+		if name != spec.Name && p.Specs[name].Repo == spec.Repo {
+			opts.Local = append(opts.Local, p.srcDir(name))
+		}
+	}
+	commit, err := extmgr.Checkout(fctx, p.srcDir(spec.Name), spec.Repo, spec.Version, pinned, opts)
+	if err != nil {
+		return "", err
+	}
+	if resolve {
+		if p.resolved == nil {
+			p.resolved = map[origin]string{}
+		}
+		p.resolved[key] = commit
+	}
+	return commit, nil
 }
 
 // buildDir は、spec をコミット commit でビルドしたものを置くディレクトリである。
