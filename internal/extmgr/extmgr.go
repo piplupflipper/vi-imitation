@@ -93,6 +93,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -362,9 +363,11 @@ type syncer struct {
 	rename func(oldpath, newpath string) error
 	// index と total は、Event.Index と Event.Total である。
 	index, total int
-	// ownGitDir は、true なら、git を動かすディレクトリの .git だけをリポジトリとして使わせる（環境変数 GIT_DIR）。Checkout だけが使う。
-	// false なら、.git がリポジトリとして読めないとき、git は親のディレクトリのリポジトリを探して使う。
-	ownGitDir bool
+	// checkoutOpts は、Checkout のときの設定である。Sync では nil である。
+	// nil でなければ、git を動かすディレクトリの .git だけをリポジトリとして使わせ（環境変数 GIT_DIR。run）、
+	// 取得元からの受信の進み具合を読む（receive）。
+	// nil なら、.git がリポジトリとして読めないとき、git は親のディレクトリのリポジトリを探して使う。
+	checkoutOpts *CheckoutOptions
 }
 
 func newSyncer(opts Options) *syncer {
@@ -724,7 +727,7 @@ func (s *syncer) fetchTo(ctx context.Context, src string, t *target) (string, er
 	if err := os.MkdirAll(filepath.Dir(src), 0o750); err != nil {
 		return "", err
 	}
-	if _, err := s.git(ctx, "", "clone", "--quiet", "--no-checkout", "--", t.spec.Repo, src); err != nil {
+	if err := s.receive(ctx, "", []string{"clone"}, "--no-checkout", "--", t.spec.Repo, src); err != nil {
 		return "", err
 	}
 	return src, nil
@@ -744,8 +747,7 @@ func (s *syncer) update(ctx context.Context, src string, t *target) (broken bool
 	} else if t.pinned && s.hasCommit(ctx, src, t.commit) {
 		return false, nil
 	}
-	_, err = s.git(ctx, src, "fetch", "--quiet", "--tags", "--force", "--prune", "origin")
-	return false, err
+	return false, s.receive(ctx, src, []string{"fetch"}, "--tags", "--force", "--prune", "origin")
 }
 
 // hasCommit は、src にコミット commit があるかを返す。commit はロックファイルで検査した完全なハッシュである。
@@ -761,7 +763,7 @@ func (s *syncer) hasCommit(ctx context.Context, src, commit string) bool {
 func (s *syncer) resolve(ctx context.Context, src string, t *target) (string, error) {
 	if t.pinned {
 		if !s.hasCommit(ctx, src, t.commit) {
-			_, _ = s.git(ctx, src, "fetch", "--quiet", "origin", t.commit)
+			_ = s.receive(ctx, src, []string{"fetch"}, "origin", t.commit)
 			if !s.hasCommit(ctx, src, t.commit) {
 				return "", fmt.Errorf("ロックファイルに記録したコミット %s が取得元に無い", t.commit)
 			}
@@ -966,17 +968,28 @@ var goEnvVars = map[string]bool{
 }
 
 // run は、dir で name を実行し、標準出力を返す。
-// 失敗したときは、標準エラー出力を誤りの文言に含める。
+// 失敗したときは、引数と標準エラー出力を誤りの文言に含める。URL に埋めた利用者の情報は、どちらからも除く（redact.go）。
 func (s *syncer) run(ctx context.Context, dir, name string, args ...string) (string, error) {
+	return s.runTo(ctx, dir, nil, &bytes.Buffer{}, name, args...)
+}
+
+// stderrReader は、子プロセスの標準エラー出力を受け取るものである。String は、失敗の誤りの文言に含める出力を返す。
+type stderrReader interface {
+	io.Writer
+	fmt.Stringer
+}
+
+// runTo は、標準エラー出力を stderr に渡し、環境変数 env を足して、run と同じことをする。
+func (s *syncer) runTo(ctx context.Context, dir string, env []string, stderr stderrReader, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // G204: 起動するのは git と go で、引数は Sync が組み立てたもの（repo と version は - で始まらないことを検査済み）
 	cmd.Dir = dir
-	cmd.Env = s.childEnv()
-	if s.ownGitDir && dir != "" {
+	cmd.Env = append(s.childEnv(), env...)
+	if s.checkoutOpts != nil && dir != "" {
 		cmd.Env = append(cmd.Env, "GIT_DIR=.git")
 	}
 	cmd.WaitDelay = waitDelay
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	var stdout bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, stderr
 	err := start(cmd)
 	if err == nil {
 		err = cmd.Wait()
@@ -985,11 +998,11 @@ func (s *syncer) run(ctx context.Context, dir, name string, args ...string) (str
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		msg := strings.TrimSpace(stderr.String())
+		msg := redactText(strings.TrimSpace(stderr.String()))
 		if msg != "" {
 			msg = ":\n" + msg
 		}
-		return "", fmt.Errorf("%s %s が失敗した（%w）%s", filepath.Base(name), strings.Join(args, " "), err, msg)
+		return "", fmt.Errorf("%s %s が失敗した（%w）%s", filepath.Base(name), redactArgs(args), err, msg)
 	}
 	return stdout.String(), nil
 }

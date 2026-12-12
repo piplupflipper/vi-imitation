@@ -73,10 +73,13 @@ func defaultGrammarEnv() tsparser.Env {
 }
 
 // prepareGrammars は、ブロック用とインライン用の文法を順に用意する（取得、ビルド、読み込み）。
+// 進み具合を progress で知らせ、取得の経過（取得元の URL と版、git の出力）を logf でログに書く（tsparser.Preparer）。
 // 時間がかかるので、ext/server のメッセージを処理する goroutine と解析の goroutine の外の、用意の goroutine から呼ぶ（extension.go の prepareLoop）。
 //
 // req: FR-357
-func prepareGrammars(ctx context.Context, env tsparser.Env, src grammarSource, progress func(ext.ProgressReportParams)) (grammars, error) {
+func prepareGrammars(
+	ctx context.Context, env tsparser.Env, src grammarSource, progress func(ext.ProgressReportParams), logf func(format string, args ...any),
+) (grammars, error) {
 	specs := map[string]tsparser.Spec{
 		blockGrammarName:  {Name: blockGrammarName, Repo: src.repo, Version: src.version, Path: blockGrammarPath},
 		inlineGrammarName: {Name: inlineGrammarName, Repo: src.repo, Version: src.version, Path: inlineGrammarPath},
@@ -84,7 +87,7 @@ func prepareGrammars(ctx context.Context, env tsparser.Env, src grammarSource, p
 	p := &tsparser.Preparer[unsafe.Pointer]{
 		Env: env, Compiler: src.compiler,
 		Listed: map[string]bool{blockGrammarName: true, inlineGrammarName: true},
-		Specs:  specs, Progress: progress, Title: grammarProgressTitle,
+		Specs:  specs, Progress: progress, Title: grammarProgressTitle, Logf: logf,
 		Load: func(name string, b tsparser.Built) (unsafe.Pointer, error) {
 			// 文法の ABI の版が go-tree-sitter の受け付ける範囲に無ければ、ここで断る（パーサーに設定できない）。
 			parser := sitter.NewParser()

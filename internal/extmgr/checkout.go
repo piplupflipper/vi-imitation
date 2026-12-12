@@ -18,6 +18,16 @@ type CheckoutOptions struct {
 	// Local は、使うコミットを既に取得しているかもしれない、ほかの Checkout の取得先（src）の絶対パスの列である。
 	// 使うコミットを持つものがあれば、取得元からではなくそこから写す。無いディレクトリを並べてもよい。並べたディレクトリは書き換えない。
 	Local []string
+	// Progress は、受信の進み具合を知らせる関数である。nil なら知らせない。
+	// 受信する git（1 コミットだけの取得、全履歴への切り替え、取得し直し）を起動するたびに、Percentage を負にして 1 回呼び、
+	// その後は、git が受信の進み具合を出すたびに呼ぶ（間引かない）。受信の後の処理の間は、最後の値で呼ぶことがある。
+	Progress func(Receiving)
+	// Log は、ログに書く 1 行を受け取る関数である。nil なら渡さない。
+	// 受信する git の出力（書き換える途中の進み具合の行は 1 秒に 1 行まで）と、全履歴の取得に切り替えた理由、取得し直す理由を渡す。
+	//
+	// Progress と Log は、Checkout を呼んだ goroutine とは別の goroutine から呼ぶことがある。
+	// 同時には呼ばず、Checkout が返った後にも呼ばない。長く待つ処理をすると、git の受信が止まる。
+	Log func(line string)
 }
 
 // Checkout は、取得元 repo の version のコミットを src のディレクトリに取得して取り出し、そのハッシュを返す。
@@ -49,7 +59,7 @@ type CheckoutOptions struct {
 func Checkout(ctx context.Context, src, repo, version, pinned string, opts CheckoutOptions) (string, error) {
 	switch {
 	case repo == "" || strings.HasPrefix(repo, "-"):
-		return "", fmt.Errorf("repo %q は空にせず、- で始めない", repo)
+		return "", fmt.Errorf("repo %q は空にせず、- で始めない", RedactURL(repo))
 	case IsRelativeRepo(repo):
 		return "", fmt.Errorf("repo %q は相対パスにしない（URL か絶対パスにする）", repo)
 	case version == "" || strings.HasPrefix(version, "-"):
@@ -58,7 +68,7 @@ func Checkout(ctx context.Context, src, repo, version, pinned string, opts Check
 		return "", fmt.Errorf("コミット %q は 40 桁か 64 桁の小文字の 16 進数にする", pinned)
 	}
 	s := newSyncer(Options{Git: opts.Git, Env: opts.Env})
-	s.ownGitDir = true
+	s.checkoutOpts = &opts
 	if _, err := exec.LookPath(s.opts.Git); err != nil {
 		return "", fmt.Errorf("%w（%s）: %w", ErrGitNotFound, s.opts.Git, err)
 	}
@@ -75,6 +85,7 @@ func Checkout(ctx context.Context, src, repo, version, pinned string, opts Check
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
+		s.logf("取り出しに失敗したので、ソースの中身が欠けているとみなして取得し直す: %s", reason(cerr))
 		if commit, err = s.refetch(ctx, src, t, opts.Local); err != nil {
 			if ctx.Err() != nil {
 				return "", ctx.Err()
@@ -96,6 +107,8 @@ func refetchDir(src string) string {
 // git は、受信したオブジェクトが少ないと、受信しながら 1 つずつ書く（fetch.unpackLimit）ので、その途中で止まると欠けたソースが残る。
 // fetchDepth1 はこの書き方をさせないが、fetchAll の git fetch と、#611 より前の版の git fetch が残すことがある。
 // 取得し直せなければ、src を変えずに誤りを返す。
+// 取得し直せても、src を消せなければ（src の中に消せないファイルがあるときなど）、入れ替えずに誤りを返す。
+// このときは、src のうち消せたものは無くなっていて、取得し直したものも残さない。
 func (s *syncer) refetch(ctx context.Context, src string, t *target, local []string) (string, error) {
 	dir := refetchDir(src)
 	defer os.RemoveAll(dir) //nolint:errcheck // 失敗したときの後始末。残っても次の Checkout の始めに消す
@@ -126,6 +139,7 @@ func (s *syncer) fetchOne(ctx context.Context, src string, t *target, local []st
 			return "", err
 		}
 		if rev == "" {
+			s.logf("全履歴の取得に切り替える: 版 %q が取得元のタグにもブランチにも無く、完全なハッシュでもない", t.spec.Version)
 			return s.fetchAll(ctx, src, t)
 		}
 	}
@@ -148,15 +162,18 @@ func (s *syncer) fetchOne(ctx context.Context, src string, t *target, local []st
 			return "", err
 		}
 	}
-	if err := s.fetchDepth1(ctx, src, "origin", name); err == nil {
+	err := s.fetchDepth1(ctx, src, "origin", name)
+	if err == nil {
 		// lookup の後に取得元のタグやブランチが動いていれば、取得したほうのコミットを使う。
 		if commit := s.commitOf(ctx, src, "FETCH_HEAD"); commit != "" {
 			return commit, nil
 		}
+		err = fmt.Errorf("取得した %s がコミットを指さない", name)
 	}
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
+	s.logf("1 コミットだけの取得ができないので、全履歴の取得に切り替える: %s", reason(err))
 	return s.fetchAll(ctx, src, t)
 }
 
@@ -254,9 +271,8 @@ func (s *syncer) commitOf(ctx context.Context, dir, rev string) string {
 //     fetch と transfer の両方を渡すのは、両方が設定にあるときにどちらを優先するかに頼らないためである
 //   - git fetch が終わった後に裏で動く自動の整理（gc）を止める。動いていると、次の Checkout の removeLeftovers がその途中のファイルを消す
 func (s *syncer) fetchDepth1(ctx context.Context, src, from, name string) error {
-	_, err := s.git(ctx, src, "-c", "fetch.unpackLimit=1", "-c", "transfer.unpackLimit=1", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
-		"fetch", "--quiet", "--depth", "1", "--no-tags", from, name)
-	return err
+	command := []string{"-c", "fetch.unpackLimit=1", "-c", "transfer.unpackLimit=1", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch"}
+	return s.receive(ctx, src, command, "--depth", "1", "--no-tags", from, name)
 }
 
 // fetchAll は、Sync と同じ全履歴の取得（fetchTo）と版の解決（resolve）で、t の目的のコミットを src に取得し、そのハッシュを返す。

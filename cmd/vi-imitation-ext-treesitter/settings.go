@@ -493,7 +493,7 @@ func parseParser(name string, raw json.RawMessage) (parserSpec, error) {
 	}
 	switch {
 	case j.Repo == "" || strings.HasPrefix(j.Repo, "-"):
-		return parserSpec{}, fmt.Errorf("repo %q は空にせず、- で始めない", j.Repo)
+		return parserSpec{}, fmt.Errorf("repo %q は空にせず、- で始めない", extmgr.RedactURL(j.Repo))
 	case extmgr.IsRelativeRepo(j.Repo):
 		return parserSpec{}, fmt.Errorf("repo %q は相対パスにしない（URL か絶対パスにする）", j.Repo)
 	case j.Version == "" || strings.HasPrefix(j.Version, "-"):
