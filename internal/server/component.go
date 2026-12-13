@@ -404,15 +404,16 @@ func timingKV(tm mux.HerdrAppTiming) []any {
 
 // herdrAppNoReplyHint は、herdr app の mod から結果が届かない誤り（mux.ErrHerdrAppNoReply）の前に書き足す案内である（herdrHint）。
 // 調べるための記録（herdrPopups の問いの失敗）にも同じ案内を書く。
-const herdrAppNoReplyHint = "herdr app に vi-imitation の mod が入っていないか、表示中のレイアウトに mod のブロックが無いか、herdr app が動いていません" +
-	"（使い方の「herdr app に mod を入れる」: <配布物>/herdr-app-mod を mods/vi-imitation に置き、" +
-	"layout.clone で複製したレイアウトにブロックを置く）"
+// 1 行のメッセージは画面の幅で切れるので、原因の候補の 3 つを先に置き、手順（mod の置き場所、layout.clone）は書かずに使い方の節の名前を
+// 指す（PR #620 のレビュー。前の版は表示幅が 266 桁あり、全画面のペインでも節の名前の手前で切れた）。表示幅は 163 桁である。
+const herdrAppNoReplyHint = "herdr app に vi-imitation の mod が入っていないか、表示中のレイアウトに mod のブロックが無いか、" +
+	"herdr app が動いていません（使い方の「herdr app に mod を入れる」）"
 
 // herdrHint は、herdr が同梱のプラグインを知らない（登録していない）ことを表す誤りに、登録の手順を書き足す（基本設計 1.3）。
 // herdr app の mod から結果が届かない誤り（mux.ErrHerdrAppNoReply）には、mod の入れ方と、表示しているレイアウトに mod のブロックが
 // あるかの確かめを書き足す（#440。FR-316）。mod は、ブロックがレイアウトに無いと動かない。herdr の版のレイアウトは起動のたびに
-// 置き換わり、自動で置かれたブロックが消えることがあるので、layout.clone で複製したレイアウトに置くよう案内する（#619。2026-12-13 に
-// オーナーの herdr app で、mod が入っていて herdr app も動いているのに、この誤りが出た）。詳しい手順は使い方の節に任せ、1 行に収める。
+// 置き換わり、自動で置かれたブロックが消えることがある（#619。2026-12-13 にオーナーの herdr app で、mod が入っていて herdr app も
+// 動いているのに、この誤りが出た）。複製したレイアウトに置く手順は使い方の節に任せ、案内は 1 行に収める。
 // 他の誤りはそのまま返す。
 //
 // req: FR-316

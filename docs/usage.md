@@ -2407,11 +2407,20 @@ Windows の PowerShell で打つときは、`"` をエスケープする。
 herdr-app do layout.clone '{\"name\":\"main\",\"as\":\"my-main\"}'
 ```
 
-複製したレイアウトの column の子に、高さ 0 の mod の帯を足し、そのレイアウトに切り替えて使う（オーナーは、`main` の複製の `work` の column に足した）。
+herdr app の文書（herdr app が設定のディレクトリに書く `AGENTS.md`）によると、レイアウトは設定のディレクトリの `layouts/<名前>.json` に 1 つずつ置かれ、`layout.clone` は複製した後にその複製へ切り替える。
+このため、複製の直後に切り替えの操作は要らない（ほかのレイアウトから戻るときは `layout.switch`。この 2 点は実物では確かめていない）。
+上の例なら、複製は `~/.config/herdr-app/layouts/my-main.json` になる。
+
+複製したレイアウトのファイルで、mod の帯（`content.mod` が `vi-imitation` のブロック）を 1 つだけにし、その高さを 0 にする。
+
+- 複製の中に mod の帯が既にあれば（herdr app が自動で置いた帯が複製元に残っていたとき）、足さずに、その `size` を `{ "px": 0 }` にする
+- 無ければ、column の子に次のブロックを 1 つ足す（オーナーは、`main` の複製の `work` の column に足した）
 
 ```json
 { "id": "vi-imitation", "type": "block", "size": { "px": 0 }, "content": { "mod": "vi-imitation" } }
 ```
+
+mod の帯が 2 つ以上あると、mod は中央のポップアップの窓の置き場所を mod の帯の幅から決めない（記録の `diag.pos.bands` が 2 以上になる。後に書く窓の置き場所）。
 
 高さ 0 の mod の帯は画面に見えないが、mod は動く（2026-12-13 にオーナーの herdr app で、高さ 0 の帯でペインの分割と中央のポップアップが動くことを確かめた）。
 mod の帯は、隠す（`hidden`）のではなく、高さを 0 にする。
