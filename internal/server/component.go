@@ -402,8 +402,17 @@ func timingKV(tm mux.HerdrAppTiming) []any {
 	return kv
 }
 
+// herdrAppNoReplyHint は、herdr app の mod から結果が届かない誤り（mux.ErrHerdrAppNoReply）の前に書き足す案内である（herdrHint）。
+// 調べるための記録（herdrPopups の問いの失敗）にも同じ案内を書く。
+const herdrAppNoReplyHint = "herdr app に vi-imitation の mod が入っていないか、表示中のレイアウトに mod のブロックが無いか、herdr app が動いていません" +
+	"（使い方の「herdr app に mod を入れる」: <配布物>/herdr-app-mod を mods/vi-imitation に置き、" +
+	"layout.clone で複製したレイアウトにブロックを置く）"
+
 // herdrHint は、herdr が同梱のプラグインを知らない（登録していない）ことを表す誤りに、登録の手順を書き足す（基本設計 1.3）。
-// herdr app の mod から結果が届かない誤り（mux.ErrHerdrAppNoReply）には、mod の入れ方を書き足す（#440。FR-316）。
+// herdr app の mod から結果が届かない誤り（mux.ErrHerdrAppNoReply）には、mod の入れ方と、表示しているレイアウトに mod のブロックが
+// あるかの確かめを書き足す（#440。FR-316）。mod は、ブロックがレイアウトに無いと動かない。herdr の版のレイアウトは起動のたびに
+// 置き換わり、自動で置かれたブロックが消えることがあるので、layout.clone で複製したレイアウトに置くよう案内する（#619。2026-12-13 に
+// オーナーの herdr app で、mod が入っていて herdr app も動いているのに、この誤りが出た）。詳しい手順は使い方の節に任せ、1 行に収める。
 // 他の誤りはそのまま返す。
 //
 // req: FR-316
@@ -412,8 +421,7 @@ func herdrHint(err error) error {
 		return fmt.Errorf("%w（herdr のプラグインを登録してください: herdr plugin link <配布物>/herdr-plugin）", err)
 	}
 	if errors.Is(err, mux.ErrHerdrAppNoReply) {
-		return fmt.Errorf("herdr app に vi-imitation の mod が入っていないか、herdr app が動いていません"+
-			"（<配布物>/herdr-app-mod を herdr app の mods/vi-imitation に置いてください）: %w", err)
+		return fmt.Errorf("%s: %w", herdrAppNoReplyHint, err)
 	}
 	if errors.Is(err, mux.ErrHerdrAppModOutdated) {
 		// mod が依頼の操作を知らない（#452 より前の mod）。

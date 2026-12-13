@@ -309,8 +309,6 @@ export default class ViImitation extends View {
       return;
     }
     this.busy = false;
-    this.served = 0;
-    this.status = "待機中";
     this.handled = new Set();
     this.lastPoll = 0;
     // lastFull は、最後に切り上げずに終えた探索を始めた時刻である。読み込んだ時刻から数える（#479）。0 にすると、読み込んだ直後の
@@ -482,9 +480,8 @@ export default class ViImitation extends View {
           serving++;
           try {
             wrote = await this.serveTerminal(on, address, ev.labels, cur, { yieldNow, onNext });
-          } catch (e) {
+          } catch {
             // 探索で読み直す。
-            this.status = `${ev.terminal}: ${errorText(e)}`;
           } finally {
             release();
           }
@@ -544,13 +541,11 @@ export default class ViImitation extends View {
     this.busy = true;
     this.lastPoll = now;
     cx.spawn(async (cx) => {
-      const before = this.status;
       try {
         await this.scan(cx, forced);
       } finally {
         this.busy = false;
       }
-      if (this.status !== before) cx.notify();
     });
   }
 
@@ -591,11 +586,10 @@ export default class ViImitation extends View {
         try {
           if (!(await this.serveMachine(on, names, { cut, ls }))) return;
           this.retryAt.delete(on);
-        } catch (e) {
+        } catch {
           // このマシンで hc を動かせない（hc が無い、PATH に無い、繋がらない）。しばらく探さず、ほかのマシンは続ける。
-          // このコンピューター（null）は、vi-imitation の動かないことが多い（Windows など）ので、帯に出さない。
+          // 誤りは、hc の呼び出しごとの記録（hc の行）に残る。レイアウトに置いた帯は何も描かない（#619）。
           this.retryAt.set(on, Date.now() + FAIL_BACKOFF_MS);
-          if (on !== null) this.status = `${on}: ${errorText(e)}`;
         }
       }
       done = true;
@@ -659,11 +653,11 @@ export default class ViImitation extends View {
       if (opts.cut?.()) return false;
       try {
         await this.serveTerminal(where, address, null, { on: where, id: null, op: "scan", from: address });
-      } catch (e) {
+      } catch {
         // 1 つの端末の誤り（hc ls の後に終わった端末の hc get など）で、このマシンのほかの端末の依頼を止めない。
         // 投げ上げると poll がマシンごと FAIL_BACKOFF_MS の間探さなくなり、その間の依頼を誰も引き受けない
         // （2026-11-27 にオーナーの herdr app で、見比べの左のペインからの popup の依頼が引き受けられずに残った。#452）。
-        this.status = `${t.address}: ${errorText(e)}`;
+        // 誤りは hc の行の記録に残る（レイアウトに置いた帯には出さない。#619）。
       }
     }
     return true;
@@ -797,8 +791,6 @@ export default class ViImitation extends View {
         wrote = true;
         if (servedAt.size > 1000) servedAt.clear();
         servedAt.set(termKey(on, address), Date.now());
-        this.served++;
-        this.status = reply.error ? `${this.served} 件目 ${address}: ${reply.error}` : `${this.served} 件処理`;
       } finally {
         inFlight.delete(mark);
       }
@@ -907,8 +899,8 @@ export default class ViImitation extends View {
   }
 
   render(_cx) {
-    const t = theme();
     if (this.popup) {
+      const t = theme();
       // 帯を押すと窓をドラッグできる（帯は押下を止めない）。閉じるボタンだけは押下を止め、窓の端末を終わらせて窓を閉じる。
       return h_flex()
         .size_full()
@@ -932,17 +924,15 @@ export default class ViImitation extends View {
             .child("×"),
         );
     }
-    // 根の要素の大きさを on_size_change で受け取り、窓の置き場所の材料にする（noteBand。#477）。見え方は変えず、描き直しも頼まない。
+    // レイアウトに置かれた帯の写しは、文字も背景も描かない（#619。オーナーが、vi-imitation を起動していない画面でも帯に文字が出続けるのを
+    // 嫌ったため）。ブロックそのものは、写しを動かし続けるために要る（AGENTS.md に、表示されるブロック無しで常駐する mod の形が無い）。
+    // 利用者は、ブロックの高さを 0 にしてよい（2026-12-13 にオーナーが、0 px のブロックでもペインの分割と中央のポップアップが動くことを
+    // 確かめた）。処理した件数と誤りは帯に出さず、誤りは本体のメッセージの行と記録で知らせる。
+    // 根の要素の大きさを on_size_change で受け取り、窓の置き場所の材料にする（noteBand。#477）。描き直しは頼まない。
     return h_flex()
       .id("root")
       .on_size_change((size) => noteBand(size))
-      .size_full()
-      .items_center()
-      .px(8)
-      .bg(t.chrome)
-      .text_size(11)
-      .text_color(t.muted)
-      .child(`vi-imitation: ${this.status}`);
+      .size_full();
   }
 }
 
@@ -1529,12 +1519,13 @@ function validAt(at) {
 }
 
 // noteBand は、この mod の帯の根の要素の on_size_change の大きさ size（{ width, height }）を bandPx に覚える（popupPos）。投げない。
-// 数でない、0 以下の値は覚えない。
+// 数でない値、0 以下の幅、負の高さは覚えない。高さの 0 は覚える（#619。帯のブロックを 0 px にしたレイアウトでも、横の材料に使う。
+// 帯は普通は伸びる兄弟と縦に並ぶので、縦の材料にはならない）。
 function noteBand(size) {
   try {
     const w = Number(size?.width);
     const h = Number(size?.height);
-    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) bandPx = { w, h };
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h >= 0) bandPx = { w, h };
   } catch {
     // 読めない。
   }

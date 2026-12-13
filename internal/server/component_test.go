@@ -2,12 +2,15 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/internal/editor"
+	"github.com/piplupflipper/vi-imitation/internal/mux"
 	"github.com/piplupflipper/vi-imitation/internal/protocol"
 )
 
@@ -21,6 +24,34 @@ func TestPopupOptions(t *testing.T) {
 		if got.Target != "%1" || got.Width != tt.want || got.Height != popupHeight {
 			t.Errorf("popupOptions(%d) = %+v, want width %d", tt.in, got, tt.want)
 		}
+	}
+}
+
+// herdr app の mod から結果が届かない誤りには、mod の入れ方に加えて、表示しているレイアウトに mod のブロックがあるかの確かめと、
+// 複製したレイアウトにブロックを置く案内を書き足す（#619）。元の誤りは errors.Is で引ける。ほかの誤りはそのまま返す。
+//
+// req: FR-316
+func TestHerdrHintNoReply(t *testing.T) {
+	base := fmt.Errorf("%w (split t1): no mod claimed the request in 10s", mux.ErrHerdrAppNoReply)
+	got := herdrHint(base)
+	if !errors.Is(got, mux.ErrHerdrAppNoReply) {
+		t.Fatalf("herdrHint = %v, want ErrHerdrAppNoReply を包む", got)
+	}
+	msg := got.Error()
+	for _, want := range []string{"herdr app に vi-imitation の mod が入っていないか", "表示中のレイアウトに mod のブロックが無いか", "mods/vi-imitation", "layout.clone で複製したレイアウト", "herdr app に mod を入れる", base.Error()} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("herdrHint = %q, want %q を含む", msg, want)
+		}
+	}
+	if strings.Contains(msg, "\n") {
+		t.Errorf("herdrHint = %q, want 1 行", msg)
+	}
+	other := errors.New("other")
+	if got := herdrHint(other); got == nil || got.Error() != other.Error() {
+		t.Errorf("herdrHint(other) = %v, want そのまま", got)
+	}
+	if got := herdrHint(nil); got != nil {
+		t.Errorf("herdrHint(nil) = %v, want nil", got)
 	}
 }
 

@@ -99,6 +99,8 @@ function reset(opts = {}) {
     settings: opts.settings ?? (() => ({ zoom: 1 })),
     // sizeCbs は、mod の帯の根の要素に付いた on_size_change の関数である（bandSize が呼ぶ）。
     sizeCbs: [],
+    // drawn は、要素の鎖で呼ばれた関数の名前と引数 [名前, 引数の配列] の列である（#619。帯が文字と背景を描かないことを見る）。
+    drawn: [],
     // spaces は、spaces() の偽物である（#498。窓を開いたタブが閉じられたかを mod が見る）。
     spaces: opts.spaces ?? (() => [{ tabs: [{ id: "tab1" }, { id: "tab2" }] }]),
     // bands は、開いている窓の上の帯の mod の写し（窓の番号から写しへ）である（#498）。openOverlay は、spec の帯の props で mod の写しを作り、
@@ -428,8 +430,9 @@ async function setup() {
       .join("\n"),
   );
   // 要素の鎖。on_size_change に渡された関数は、偽の herdr の sizeCbs に積む（#477。bandSize が呼ぶ）。
+  // 呼ばれた関数の名前と引数は、偽の herdr の drawn に積む（#619。bandDrawn が読む）。
   const chain =
-    "const chain = () => new Proxy(() => {}, { get: (_t, k) => k === 'on_size_change' ? (f) => { globalThis.__herdr.sizeCbs.push(f); return chain(); } : chain, apply: () => chain() });";
+    "const chain = () => new Proxy(() => {}, { get: (_t, k) => (...a) => { const h = globalThis.__herdr; if (typeof k === 'string') h.drawn.push([k, a]); if (k === 'on_size_change') h.sizeCbs.push(a[0]); return chain(); }, apply: () => chain() });";
   await writeFile(join(tmp, "node_modules", "gpui-kit", "index.js"), `${chain}\nexport class View {}\nexport const div = chain;\n`);
   await writeFile(join(tmp, "node_modules", "gpui-base", "index.js"), `${chain}\nexport const h_flex = chain;\n`);
   await copyFile(mainPath, join(tmp, "main.js"));
@@ -922,6 +925,35 @@ async function casePopupShowGone() {
   await waitReply("t1", "p2", 3000);
   const next = H.bodies.get("p2");
   check("gone: 次の popup_show は窓に出る", next && !next.error && next.terminal === "t9", JSON.stringify(next));
+}
+
+// 9a. レイアウトに置かれた帯の写しは、待機中にも、依頼を処理した後にも、誤りを返した後にも、文字と背景を描かない（#619）。
+//     根の要素に on_size_change だけを付ける（窓の置き場所の材料。#477）。
+async function caseBandBlank() {
+  const blank = (tag, m) => {
+    const names = bandDrawn(m);
+    check(`band: ${tag}は文字と背景を描かない`, !names.some((k) => BAND_INK.includes(k)), JSON.stringify(names));
+    check(`band: ${tag}も根の要素に on_size_change を付ける`, names.filter((k) => k === "on_size_change").length === 1, JSON.stringify(names));
+  };
+  reset({ gone: ["t9"] });
+  const m = await start();
+  blank("待機中", m);
+  ask("t1", "p1", { op: "popup_show", terminal: "t9" });
+  await waitReply("t1", "p1", 3000);
+  const body = H.bodies.get("p1");
+  check("band: 誤りの場面を作る（popup_show の端末が無い）", typeof body?.error === "string", JSON.stringify(body));
+  blank("誤りを返した後", m);
+  H.gone.clear();
+  ask("t1", "p2", { op: "popup_show", terminal: "t9" });
+  await waitReply("t1", "p2", 3000);
+  const next = H.bodies.get("p2");
+  check("band: 処理の場面を作る（popup_show で窓に出る）", next && !next.error, JSON.stringify(next));
+  blank("依頼を処理した後", m);
+  // 窓の上の帯（ドラッグの取っ手と閉じるボタン）は、今までどおり文字を描く。
+  const band = [...H.bands.values()][0];
+  const names = band ? bandDrawn(band) : [];
+  check("band: 窓の上の帯は題と閉じるボタンを描く", names.includes("child"), JSON.stringify(names));
+  await endWindow("t9");
 }
 
 // 10. popup_show を、探索の経路（hc events が無い）と、前の依頼の結果に続けて処理する経路でも、1 回だけ処理する。
@@ -1759,15 +1791,19 @@ async function caseRefreshNotBlocking() {
   await endWindow("t9");
 }
 
-// BAND は、レイアウトに置かれたこの mod の帯の節である（mod.json の place が bottom、size が 22）。
-const BAND = { id: "vi-imitation", type: "block", size: { px: 22 }, content: { mod: "vi-imitation" } };
+// bandNode は、レイアウトに置かれたこの mod の帯の節を、高さ px で返す（mod.json の place が bottom、size が 22。#619 からは、使い方の
+// 手順で利用者が複製したレイアウトに置く 0 px のブロックもある）。
+function bandNode(px = 22) {
+  return { id: "vi-imitation", type: "block", size: { px }, content: { mod: "vi-imitation" } };
+}
 
 // appLayout は、AGENTS.md の既定のレイアウトに似た偽の layout() の値を返す（#477）。side はサイドバーの側（"left" か "right"）、sidebar は
 // その幅（px。畳むと 44）、hidden はサイドバーを隠すか、band はこの mod の帯の置き場所（"root" 根の column の最後、"work" 端末の領域の
-// column の最後、"none" 置かない）、flex はサイドバーを size.weight にする（伸びる兄弟）かである。
+// column の最後、"none" 置かない）、bandH は帯の高さ（px）、flex はサイドバーを size.weight にする（伸びる兄弟）かである。
 // gap と divider はサイドバーと端末の領域を並べる row の子の間の幅、pad は根の padding、stack は端末の領域の column を、端末の領域を
 // もう 1 つ持つ描かれない子と並べた stack（active が端末の領域の側）に入れるかである（PR #478 のレビューの推奨 3）。
-function appLayout({ side = "left", sidebar = 240, hidden = false, band = "root", flex = false, gap = 0, divider = 1, pad = 0, stack = false } = {}) {
+function appLayout({ side = "left", sidebar = 240, hidden = false, band = "root", bandH = 22, flex = false, gap = 0, divider = 1, pad = 0, stack = false } = {}) {
+  const BAND = bandNode(bandH);
   const sb = {
     id: "sidebar",
     type: "column",
@@ -1807,13 +1843,13 @@ function appLayout({ side = "left", sidebar = 240, hidden = false, band = "root"
 // appGeo は、appLayout と同じ引数の偽の herdr app の窓全体の大きさ（W × H。window px）と、端末の領域の中心（cx、cy）と大きさ、帯の根の
 // 要素の幅を返す。端末の領域は、端末 cols × 68 が入る cols × 1 桁と 68 × 1 行の画素である（cell。既定は CELL で、全画面の 238 × 68）。
 // z は zoom で、レイアウトの px に掛ける。
-function appGeo({ side = "left", sidebar = 240, hidden = false, band = "root", gap = 0, divider = 1, pad = 0, cols = 238, cell = CELL, z = 1 } = {}) {
+function appGeo({ side = "left", sidebar = 240, hidden = false, band = "root", bandH = 22, gap = 0, divider = 1, pad = 0, cols = 238, cell = CELL, z = 1 } = {}) {
   const areaW = cols * cell.w;
   const areaH = 68 * cell.h;
   const sideW = hidden ? 0 : (sidebar + gap + divider) * z;
   const p = pad * z;
   const W = 2 * p + areaW + sideW;
-  const Hh = 2 * p + 30 * z + areaH + (band === "none" ? 0 : 22 * z);
+  const Hh = 2 * p + 30 * z + areaH + (band === "none" ? 0 : bandH * z);
   const l = p + (side === "left" ? sideW : 0);
   return { W, H: Hh, cx: l + areaW / 2, cy: p + 30 * z + areaH / 2, areaW, areaH, bandW: band === "work" ? areaW : W - 2 * p };
 }
@@ -1824,6 +1860,16 @@ function bandSize(m, w, h) {
   m.render({});
   for (const f of H.sizeCbs) f({ width: w, height: h }, {});
   return H.sizeCbs.length;
+}
+
+// BAND_INK は、帯の写しが呼んではいけない要素の関数（文字と背景を描くもの）である（#619）。
+const BAND_INK = ["child", "children", "bg", "text_color", "text_size", "border_color", "border_1"];
+
+// bandDrawn は、mod m の帯を描かせ（render）、要素の鎖で呼ばれた関数の名前の列を返す。
+function bandDrawn(m) {
+  H.drawn = [];
+  m.render({});
+  return H.drawn.map(([k]) => k);
 }
 
 // centerOff は、開いた結果 r の窓の中心と、geo の端末の領域の中心との差 { dx, dy } を返す。at が無ければ null を返す。
@@ -1837,7 +1883,8 @@ function centerOff(r, geo) {
 const inWindow = (r, geo) => r.spec.at.x >= 0 && r.spec.at.y >= 0 && r.spec.at.x + r.spec.width <= geo.W && r.spec.at.y + r.spec.height <= geo.H;
 
 // 30. 窓を端末の領域（content.tab が "active" のブロック）の中央に置く（#477）。サイドバーが左、右、隠れている、畳まれている（44 px）、
-//     帯が根の column にある場合と端末の領域の column にある場合で、全画面の t1 から 3 回開く。
+//     帯が根の column にある場合と端末の領域の column にある場合と、端末の領域の column にある帯の高さが 0 の場合（#619。使い方の手順で
+//     複製したレイアウトに置くブロック）で、全画面の t1 から 3 回開く。
 //     - 最初の窓（1 桁と 1 行を覚える前の 960 × 600）は、窓全体の高さを決められないので at を渡さない（why が no-size）
 //     - 2 回目からは at を渡し、窓の中心が端末の領域の中心になる。横は帯の大きさから決め（band。差 2 px まで）、縦は見積もった画面から
 //       決める（estimate。見積もりの 1 行の大きすぎる分の半分の 4.5 px を含め、差 6 px まで）
@@ -1860,12 +1907,14 @@ async function casePosCentered() {
     ["畳む", { sidebar: 44 }],
     ["帯が端末の領域の下", { band: "work" }],
     ["右で帯が端末の領域の下", { side: "right", band: "work" }],
+    ["帯の高さが 0", { bandH: 0 }],
+    ["帯が端末の領域の下で高さが 0", { band: "work", bandH: 0 }],
   ]) {
     const geo = appGeo(o);
     reset({ cellPx: CELL, sizes: { t1: { cols: 238, rows: 68 } }, hcMs: SIZE_HC_MS, layout: () => appLayout(o) });
     H.panes = [{ pane: "p1", terminal: "m1/t1", tab: "tab1" }];
     const m = await start();
-    const n = bandSize(m, geo.bandW, 22);
+    const n = bandSize(m, geo.bandW, o.bandH ?? 22);
     const rs = [];
     for (let i = 0; i < 3; i++) rs.push(await showFrom("t1", `c${i}`, "t9"));
     const tag = `pos ${name}`;
@@ -3116,6 +3165,7 @@ const CASES = [
   caseServeRoundsLimit,
   casePopupShow,
   casePopupShowGone,
+  caseBandBlank,
   casePopupShowPaths,
   casePopupShowOldMod,
   caseClaimNotBehindScan,
