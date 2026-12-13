@@ -2,13 +2,17 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/internal/editor"
+	"github.com/piplupflipper/vi-imitation/internal/mux"
 	"github.com/piplupflipper/vi-imitation/internal/protocol"
+	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
 // 端末多重化ソフトのポップアップの幅は、本体が渡した百分率（プレビューを出す部品の preview.windowWidthPercent）で、
@@ -21,6 +25,41 @@ func TestPopupOptions(t *testing.T) {
 		if got.Target != "%1" || got.Width != tt.want || got.Height != popupHeight {
 			t.Errorf("popupOptions(%d) = %+v, want width %d", tt.in, got, tt.want)
 		}
+	}
+}
+
+// herdr app の mod から結果が届かない誤りには、mod が入っていない場合に加えて、表示しているレイアウトに mod のブロックが無い場合を
+// 挙げ、手順は使い方の節の名前で指す（#619）。案内は 1 行で、全画面のペインに接頭辞と並べても収まる表示幅にする（PR #620 のレビュー）。
+// 元の誤りは errors.Is で引ける。ほかの誤りはそのまま返す。
+//
+// req: FR-316
+func TestHerdrHintNoReply(t *testing.T) {
+	base := fmt.Errorf("%w (split t1): no mod claimed the request in 10s", mux.ErrHerdrAppNoReply)
+	got := herdrHint(base)
+	if !errors.Is(got, mux.ErrHerdrAppNoReply) {
+		t.Fatalf("herdrHint = %v, want ErrHerdrAppNoReply を包む", got)
+	}
+	msg := got.Error()
+	for _, want := range []string{"herdr app に vi-imitation の mod が入っていないか", "表示中のレイアウトに mod のブロックが無いか", "herdr app が動いていません", "使い方の「herdr app に mod を入れる」", base.Error()} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("herdrHint = %q, want %q を含む", msg, want)
+		}
+	}
+	if strings.Contains(msg, "\n") {
+		t.Errorf("herdrHint = %q, want 1 行", msg)
+	}
+	// 238 桁は、mod のテスト（mod_test.mjs）が全画面のペインとして使う桁である。前に付く接頭辞（pane/open の失敗の
+	// 「ペインを開けないので、中央のポップアップに出します: 」）を足しても、案内の終わり（節の名前）まで収まること。
+	const full, prefix = 238, "ペインを開けないので、中央のポップアップに出します: "
+	if w := ui.StringWidth(prefix+herdrAppNoReplyHint, 0); w > full {
+		t.Errorf("接頭辞と案内の表示幅 = %d, want %d 以下", w, full)
+	}
+	other := errors.New("other")
+	if got := herdrHint(other); got == nil || got.Error() != other.Error() {
+		t.Errorf("herdrHint(other) = %v, want そのまま", got)
+	}
+	if got := herdrHint(nil); got != nil {
+		t.Errorf("herdrHint(nil) = %v, want nil", got)
 	}
 }
 

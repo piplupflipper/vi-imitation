@@ -214,8 +214,9 @@ func (p *herdrPopups) askLocked(from string) {
 		p.ready = ok
 		if !ok {
 			// 問えなかった（mod が無い、server が終わった）ときも「開けない」として覚える。
+			// 結果が届かなかったときは、記録にも mod とレイアウトのブロックの案内を書く（herdrHint。#619）。
 			p.failed = time.Now()
-			p.log.Info("herdr app の mod の窓にポップアップを出さず、client の画面の中に描く", "terminal", from, "err", err)
+			p.log.Info("herdr app の mod の窓にポップアップを出さず、client の画面の中に描く", "terminal", from, "err", herdrHint(err))
 		}
 		close(p.done)
 		p.done = make(chan struct{})
