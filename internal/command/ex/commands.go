@@ -101,6 +101,9 @@ func init() {
 		{name: "tabmove", min: 4, rng: rangeNone, run: runTabMove},
 		// 空のタブを開く（FR-151）。点を含む正規の名前で、省略できない。Vim の :tabnew に当たる名前は、設定ファイルの別名で付ける（FR-150）。
 		{name: tabNewName, min: len(tabNewName), bang: true, rng: rangeNone, complete: argFile, run: runTabNew},
+		// タブを同じ server の別の編集の client へ送る（FR-408、FR-409）。点を含む正規の名前で、省略できない。
+		{name: tabSendName, min: len(tabSendName), rng: rangeNone, complete: argClient, run: runTabSend(false)},
+		{name: tabSendAllName, min: len(tabSendAllName), rng: rangeNone, complete: argClient, run: runTabSend(true)},
 		// ポップアップとタブの間でバッファを移す（基本設計 1.4。FR-70。名前は仮）。
 		{name: "popup", min: 4, rng: rangeNone, run: runPopup(PopupShrink)},
 		{name: "tabopen", min: 5, rng: rangeNone, run: runPopup(PopupExpand)},
@@ -166,6 +169,37 @@ func runTabNew(c *execCtx, inv *invocation) error {
 	}
 	c.actions = append(c.actions, Action{Kind: ActionTabNew})
 	return nil
+}
+
+// tabSendName と tabSendAllName は、タブを別の編集の client へ送る正規の Ex コマンドの名前である（FR-408、FR-409）。
+const (
+	tabSendName    = "tab.send"
+	tabSendAllName = "tab.sendall"
+)
+
+// runTabSend は :tab.send [N] と :tab.sendall [N] を実行する関数を返す。all が true なら :tab.sendall である。
+// N は送り先の編集の client の番号（:ls の [client N] の N）で、1 以上の整数にする。それ以外の引数は E475 にする。
+// 省けば Count を 0 にする（送り先を決めるのは、client の一覧を持つ呼び出し側である）。
+// 送るのは、Action を受け取る呼び出し側（internal/editor）である。
+//
+// req: FR-408, FR-409
+func runTabSend(all bool) func(c *execCtx, inv *invocation) error {
+	return func(c *execCtx, inv *invocation) error {
+		arg := strings.TrimSpace(inv.arg)
+		a := Action{Kind: ActionTabSend, All: all, Text: arg}
+		if arg != "" {
+			s := &scanner{src: inv.arg, base: inv.argPos}
+			s.skipBlanks()
+			n, ok := s.number()
+			s.skipBlanks()
+			if !ok || !s.eof() || n <= 0 {
+				return errAt(inv.argPos, codeInvalidArgument, "無効な引数です: %s", arg)
+			}
+			a.Count = n
+		}
+		c.actions = append(c.actions, a)
+		return nil
+	}
 }
 
 // runPopup は、引数を取らないポップアップのコマンド（:popup、:tabopen）を実行する関数を返す。

@@ -197,6 +197,49 @@ func TestAliasToExtCommand(t *testing.T) {
 	}
 }
 
+// :tab.send と :tab.sendall は、送り先の client の番号（省けば 0）を持つ ActionTabSend を返す。番号は 1 以上の整数だけを受け付け、
+// 名前は省略できない。送り先を決めるのは呼び出し側である。
+//
+// req: FR-408, FR-409
+func TestTabSend(t *testing.T) {
+	tests := []struct {
+		cmdline  string
+		want     []Action
+		wantCode string
+	}{
+		{cmdline: "tab.send", want: []Action{{Kind: ActionTabSend}}},
+		{cmdline: "tab.send 2", want: []Action{{Kind: ActionTabSend, Count: 2, Text: "2"}}},
+		{cmdline: "tab.send  12 ", want: []Action{{Kind: ActionTabSend, Count: 12, Text: "12"}}},
+		{cmdline: "tab.sendall", want: []Action{{Kind: ActionTabSend, All: true}}},
+		{cmdline: "tab.sendall 3", want: []Action{{Kind: ActionTabSend, All: true, Count: 3, Text: "3"}}},
+		{cmdline: "tab.send 2|tab.sendall", want: []Action{{Kind: ActionTabSend, Count: 2, Text: "2"}, {Kind: ActionTabSend, All: true}}},
+		{cmdline: "tab.send 0", wantCode: "E475"},
+		{cmdline: "tab.send x", wantCode: "E475"},
+		{cmdline: "tab.send 2 3", wantCode: "E475"},
+		{cmdline: "tab.send -1", wantCode: "E475"},
+		{cmdline: "tab.sen", wantCode: "E492"},
+		{cmdline: "tab.sendal", wantCode: "E492"},
+		{cmdline: "tab.send! 2", wantCode: "E477"},
+		{cmdline: "2tab.send", wantCode: "E481"},
+		{cmdline: "g/a/tab.send", wantCode: "E319"},
+	}
+	for _, tt := range tests {
+		res, err := Execute(buffer.New("a\n"), nil, 0, tt.cmdline)
+		if code := errCode(t, err); code != tt.wantCode {
+			t.Errorf("%s: code = %q, want %q (err = %v)", tt.cmdline, code, tt.wantCode, err)
+			continue
+		}
+		if err == nil && !reflect.DeepEqual(res.Actions, tt.want) {
+			t.Errorf("%s: actions = %+v, want %+v", tt.cmdline, res.Actions, tt.want)
+		}
+	}
+	for _, name := range []string{tabSendName, tabSendAllName} {
+		if !slices.Contains(Names(nil), Name{Full: name, Short: name}) {
+			t.Errorf("Names に %s が無い", name)
+		}
+	}
+}
+
 // :tab.new は、引数が無ければ空のタブを開く動作を、ファイルがあれば :e と同じ動作を返す。名前は省略できない。
 //
 // req: FR-151

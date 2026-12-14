@@ -186,7 +186,7 @@ func (e *Editor) doAction(bs *bufferState, a ex.Action) error {
 				e.closeFloat(true)
 				return nil
 			}
-		case ex.ActionQuitAll, ex.ActionTabMove, ex.ActionDiff, ex.ActionTabNew:
+		case ex.ActionQuitAll, ex.ActionTabMove, ex.ActionDiff, ex.ActionTabNew, ex.ActionTabSend:
 			// タブを対象にするコマンドは、ポップアップを閉じてから、開いたときのタブで行う。
 			e.closeFloat(true)
 			bs = e.cur
@@ -222,6 +222,8 @@ func (e *Editor) doAction(bs *bufferState, a ex.Action) error {
 	case ex.ActionTabNew:
 		e.newTab()
 		return nil
+	case ex.ActionTabSend:
+		return e.tabSend(bs, a)
 	case ex.ActionOutput:
 		return e.outputAction(a)
 	case ex.ActionCheckTime:
