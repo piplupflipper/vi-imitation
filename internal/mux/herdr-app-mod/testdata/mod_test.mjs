@@ -3050,6 +3050,32 @@ async function caseSplitSizeDown() {
   );
 }
 
+// 本体が pane/open の cells（#642）から作る小数の size でも、mod は狙いを桁数（行数）のとおりにする。
+// 本体は、37 桁を 238 桁に対する 15.5462%、13 行（窓の 11 行とステータス行とコマンドライン）を 60 行に対する 21.6667% にして送る
+// （internal/mux の herdrAppSplitPercent）。狙いは round(238 × 15.5462 / 100) = 37 桁と round(60 × 21.6667 / 100) = 13 行で、
+// 1 桁 8 px（仮の値と同じ）と 1 行 18 px（settings() の font_size 15 から）なら、1 回動かして合う。
+async function caseSplitSizeFraction() {
+  reset({ sizes: SPLIT_SIZES, settings: () => ({ zoom: 1, font_size: 15 }) });
+  splitScene({ cw: 8, ch: 18 });
+  await start();
+  const r = await splitAsk("t1", "s1", { direction: "right", size: 15.5462 });
+  check("fraction: 結果が返り、誤りが無い", r.t1 !== null && r.body && !r.body.error && r.body.terminal === "t9", JSON.stringify(r.body));
+  if (r.t1 === null) return;
+  const d = r.body.diag;
+  check(
+    "fraction: 右は狙いが 37 桁で、37 桁になる",
+    d?.pct === 15.5462 && d?.target === 37 && d?.why === "done" && H.sizes.get("t9").cols === 37,
+    `${JSON.stringify(d)} ${JSON.stringify(H.sizes.get("t9"))}`,
+  );
+  const r2 = await splitAsk("t2", "s2", { direction: "down", size: 21.6667 });
+  const d2 = r2.body?.diag;
+  check(
+    "fraction: 下は狙いが 13 行で、13 行になる",
+    r2.body?.terminal === "t10" && d2?.target === 13 && d2?.why === "done" && H.sizes.get("t10").rows === 13,
+    `${JSON.stringify(d2)} ${JSON.stringify(H.sizes.get("t10"))}`,
+  );
+}
+
 // 大きさの無い split は、今までどおり pane.resize を呼ばず、結果に diag を書かない（#570）。
 async function caseSplitNoSize() {
   reset({ sizes: SPLIT_SIZES });
@@ -3151,6 +3177,7 @@ const CASES = [
   caseSplitFocusLag,
   caseSplitFocusNever,
   caseSplitSizeDown,
+  caseSplitSizeFraction,
   caseSplitNoSize,
   caseSplitSizeResizeError,
   caseSplitSizeWrongWay,

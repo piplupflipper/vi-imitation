@@ -70,6 +70,10 @@ func (t *Tmux) Unit(ctx context.Context) (string, error) {
 // Target と別のペイン（opts.Keep。#584）がアクティブなら、そのペインに残る。このため Keep は読まない。
 // Left なら、分割の前に元のペインの左隣のペインの幅を戻す（restoreLeftNeighbor。#439）。
 // 分割の後に、元のペインと新しいペインに左の並びと幅を覚えさせ、元のペインより右のペインに覚えた値を覚え直す（refreshRightMemos。#584）。
+// opts.Cells があれば、splitCells で上限に収めた桁数（行数）を -l にそのまま渡す（#642）。tmux 3.4 の -l の数は新しいペインの大きさで、
+// 境目の線は元のペインの側から引かれる。
+//
+// req: FR-411
 func (t *Tmux) SplitPane(ctx context.Context, opts SplitOptions) (string, error) {
 	if err := checkCommand(opts.Target, opts.Command); err != nil {
 		return "", err
@@ -96,7 +100,10 @@ func (t *Tmux) SplitPane(ctx context.Context, opts SplitOptions) (string, error)
 	if !opts.Focus {
 		args = append(args, "-d")
 	}
-	if opts.Size > 0 {
+	if n := splitCells(opts); n > 0 {
+		// 桁数（行数）で頼む（#642。FR-411）。-l の数は新しいペインの pane_width（pane_height）で、境目の線を含まない。
+		args = append(args, "-l", strconv.Itoa(n))
+	} else if opts.Size > 0 {
 		args = append(args, "-l", strconv.Itoa(opts.Size)+"%")
 	}
 	args = append(args, t.commandArgs("-c", opts.Command)...)

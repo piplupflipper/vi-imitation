@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,7 +72,7 @@ func TestHerdrAppSplitPane(t *testing.T) {
 				t.Fatalf("依頼 = %+v, want 端末 t8 の依頼 1 つ", got)
 			}
 			want := muxtest.Request{
-				ID: got[0].Request.ID, Op: "split", Direction: tc.want, Focus: tc.focus, Size: tc.size,
+				ID: got[0].Request.ID, Op: "split", Direction: tc.want, Focus: tc.focus, Size: float64(tc.size),
 				Argv: []string{"sh", "-c", herdrAppScript, "sh", "/work", a.Bin, "t8", got[0].Request.ID, "env", "A=1", "B=2", "/bin/vi-imitation", "-connect", "/s"},
 			}
 			if !reflect.DeepEqual(got[0].Request, want) {
@@ -112,6 +113,48 @@ func TestHerdrAppSplitPaneKeep(t *testing.T) {
 			got := hc.Served()
 			if len(got) != 1 || got[0].Terminal != "t8" || got[0].Request.Keep != tc.want || got[0].Request.Direction != "left" || got[0].Request.Size != 22 {
 				t.Errorf("依頼 = %+v, want 端末 t8 に keep %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Cells（#642）があれば、依頼の size に、上限に収めた桁数（行数）を Whole に対する百分率に直した値を入れる。
+// mod（fitSplit）が元の端末の桁 Whole から作る狙い round(Whole × size / 100) が、上限に収めた桁数（行数）になることも確かめる。
+// Cells が無ければ、今までどおり Size のままである。
+//
+// req: FR-411
+func TestHerdrAppSplitPaneCells(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		dir                Direction
+		cells, whole, size int
+		wantSize           float64
+		wantTarget         int
+		wantDirection      string
+	}{
+		{"right", Right, 40, 200, 60, 20, 40, "right"},
+		{"割り切れない", Left, 37, 97, 60, 38.1443, 37, "left"},
+		{"down", Down, 13, 50, 60, 26, 13, "down"},
+		{"Size の上限", Right, 80, 200, 30, 30, 60, "right"},
+		{"元のペインより大きい", Down, 80, 50, 99, 96, 48, "down"},
+		{"Cells なし", Right, 0, 200, 30, 30, 60, "right"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, hc := newHerdrApp(t)
+			hc.ServeMod(t, func(string, muxtest.Request) muxtest.Reply { return muxtest.Reply{Terminal: "t9"} })
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			opts := SplitOptions{Target: "t8", Direction: tc.dir, Size: tc.size, Cells: tc.cells, Whole: tc.whole, Command: Command{Args: []string{"true"}}}
+			if pane, err := a.SplitPane(ctx, opts); err != nil || pane != "t9" {
+				t.Fatalf("SplitPane = %q, %v; want t9, nil", pane, err)
+			}
+			got := hc.Served()
+			if len(got) != 1 || got[0].Request.Size != tc.wantSize || got[0].Request.Direction != tc.wantDirection {
+				t.Fatalf("依頼 = %+v, want size %v、向き %s", got, tc.wantSize, tc.wantDirection)
+			}
+			// mod の fitSplit の狙い（Math.round((total * pct) / 100)）。
+			if target := int(math.Round(float64(tc.whole) * got[0].Request.Size / 100)); target != tc.wantTarget {
+				t.Errorf("mod の狙い = %d, want %d", target, tc.wantTarget)
 			}
 		})
 	}

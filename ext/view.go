@@ -627,9 +627,24 @@ type PaneOpenParams struct {
 	// API 0.36.0 までの本体は Anchor を読まずに捨て、元の client のペインを割る。拡張機能は initialize の apiVersion を
 	// VersionLess で 0.37.0 と比べ、古い本体では、版のペインを閉じてから開き直すなどに代える。
 	Anchor BufferID `json:"anchor,omitempty"`
+	// Cells は、新しいペインの大きさを、部品の窓の桁数（Direction が PaneRight か PaneLeft のとき）か行数（PaneDown のとき）で
+	// 頼む指定である（API 0.40.0 から。#642。FR-411）。0（省く）なら、今までどおり Size だけで決める。
+	// 部品の窓は、ペインの部品の client の画面のうち、本体が部品を描く範囲である。幅はペインの幅の全体で、行数はペインの行数から
+	// 下のステータス行とコマンドラインの 2 行を除いたものである。窓の中の見出しの行（Component.Title）と、左右の端の 1 桁ずつの余白は、
+	// 窓に含む（一覧と木とテキストの中身を描く幅は Cells − 2 桁、行数は見出しがあれば Cells − 1 行である）。
+	// ペインとペインの境目の線は含まない。本体は、Cells を元のペインの桁数（行数）と比べて端末多重化ソフトのペインの大きさに直す
+	// （右と左ならペインの幅が Cells 桁、下ならペインの高さが Cells + 2 行になる）。
+	// Size は上限として扱う。Cells から決まるペインの大きさが、割るペインの大きさの Size %（Size が 0 なら 50%）を超えるときは、
+	// その大きさにする。割るペインの大きさは、Anchor があれば Anchor のペインのものである。Size が 99 でも、元のペインに 1 桁（1 行）は残る。
+	// tmux では桁数（行数）をそのまま頼む。herdr app では、割るペインの client の桁数（行数）に対する百分率に直して mod へ渡すので、
+	// mod の合わせ方によっては 1 桁（1 行）ほどずれうる。herdr 0.9.0 は分割の大きさを受け付けないので、Size と同じく使わない。
+	// 中央のポップアップに出すとき（PaneCenter、端末多重化ソフトの外、ペインを開けなかったとき）は読まない。
+	// API 0.39.0 までの本体は Cells を読まずに捨て、Size で割る。拡張機能は、上限のつもりの百分率を Size に入れておけば、
+	// 古い本体でもその百分率で開く。
+	Cells int `json:"cells,omitempty"`
 }
 
-// Validate は、Component、Placement、Direction、Size を検査する。
+// Validate は、Component、Placement、Direction、Size、Cells を検査する。
 func (p *PaneOpenParams) Validate() error {
 	switch p.Placement {
 	case "", PaneSplit, PaneCenter:
@@ -643,6 +658,9 @@ func (p *PaneOpenParams) Validate() error {
 	}
 	if p.Size < 0 || p.Size > 99 {
 		return fmt.Errorf("size %d は 0〜99 でない", p.Size)
+	}
+	if p.Cells < 0 {
+		return fmt.Errorf("cells %d は 0 以上でない", p.Cells)
 	}
 	return p.Component.Validate()
 }

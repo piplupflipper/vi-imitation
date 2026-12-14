@@ -238,3 +238,32 @@ func TestCheckOptions(t *testing.T) {
 		}
 	}
 }
+
+// splitCells は、Cells を、Size の百分率（0 なら 50%）と、元のペインに 1 桁と境目を残す Whole − 2 を上限にして返す（#642）。
+// Cells か Whole が無ければ 0（Size で割る）を返す。
+//
+// req: FR-411
+func TestSplitCells(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		cells, whole, size int
+		want               int
+	}{
+		{"Cells なし", 0, 200, 30, 0},
+		{"Whole なし", 40, 0, 30, 0},
+		{"上限の内", 40, 200, 60, 40},
+		{"Size の上限", 80, 200, 30, 60},
+		{"Size が 0 なら半分", 150, 200, 0, 100},
+		{"Size が 0 で半分の内", 37, 200, 0, 37},
+		{"百分率の端数は切り捨て", 50, 97, 40, 38},
+		{"元のペインより大きい", 500, 200, 99, 198},
+		{"元のペインより大きく Size の上限", 500, 50, 40, 20},
+		{"小さい元のペインでも 1 以上", 5, 2, 50, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := splitCells(SplitOptions{Cells: tc.cells, Whole: tc.whole, Size: tc.size}); got != tc.want {
+				t.Errorf("splitCells(Cells %d, Whole %d, Size %d) = %d, want %d", tc.cells, tc.whole, tc.size, got, tc.want)
+			}
+		})
+	}
+}

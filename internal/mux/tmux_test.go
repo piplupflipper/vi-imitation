@@ -224,6 +224,56 @@ func TestTmuxSplitPaneDownWithFocus(t *testing.T) {
 	}
 }
 
+// TestTmuxSplitPaneCells は、Cells（#642）を付けると、新しいペインの幅（Down なら高さ）が Cells のとおりになり、
+// Size の上限（0 なら半分）を超えるときと、元のペインより大きいときは上限に収まって元のペインが残ることを、200 × 50 の tmux で確かめる。
+// 幅と高さは tmux の pane_width と pane_height で、境目の線を含まない。元のペインの幅は、window の幅から新しいペインと境目の 1 列を引いたものになる。
+//
+// req: FR-411
+func TestTmuxSplitPaneCells(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		dir         Direction
+		cells, size int
+		want        int
+	}{
+		{"right", Right, 40, 60, 40},
+		{"left", Left, 33, 60, 33},
+		{"down", Down, 13, 60, 13},
+		{"Size の上限", Right, 80, 30, 60},
+		{"Size が 0 なら半分", Down, 40, 0, 25},
+		{"元のペインより大きい", Right, 500, 99, 198},
+		{"元のペインより大きい down", Down, 80, 99, 48},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := newTestTmux(t)
+			ctx := testCtx(t)
+			axis, whole := "#{pane_width}", 200
+			if tc.dir == Down {
+				axis, whole = "#{pane_height}", 50
+			}
+			if got, _ := strconv.Atoi(tt.query(t, tt.Pane, axis)); got != whole {
+				t.Fatalf("元のペインの大きさ = %d, want %d", got, whole)
+			}
+			pane, err := tt.SplitPane(ctx, SplitOptions{
+				Target: tt.Pane, Direction: tc.dir, Size: tc.size, Cells: tc.cells, Whole: whole, Command: Command{Args: []string{"sleep", "600"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, _ := strconv.Atoi(tt.query(t, pane, axis))
+			rest, _ := strconv.Atoi(tt.query(t, tt.Pane, axis))
+			if got != tc.want || rest != whole-1-tc.want {
+				t.Errorf("新しいペイン = %d、元のペイン = %d, want %d と %d", got, rest, tc.want, whole-1-tc.want)
+			}
+			if tc.dir == Left {
+				if left, _ := strconv.Atoi(tt.query(t, pane, "#{pane_left}")); left != 0 {
+					t.Errorf("新しいペインの左端 = %d, want 0（左に開く）", left)
+				}
+			}
+		})
+	}
+}
+
 // TestTmuxSplitPaneLeft は、Left で元のペインの左に開き、Focus のとおり新しいペインがアクティブになることを確かめる（#437）。
 func TestTmuxSplitPaneLeft(t *testing.T) {
 	tt := newTestTmux(t)

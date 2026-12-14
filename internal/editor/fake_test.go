@@ -244,6 +244,13 @@ func runFakeExt(mode string) int {
 				id, _ := strconv.ParseUint(n, 10, 64)
 				anchor, text = ext.BufferID(id), after
 			}
+			// その後に "cells <数> " を付けると、新しいペインの部品の窓の桁数（行数）を頼む（ext.PaneOpenParams.Cells。#642）。
+			var cells int
+			if rest, ok := strings.CutPrefix(text, "cells "); ok {
+				n, after, _ := strings.Cut(rest, " ")
+				cells, _ = strconv.Atoi(n)
+				text = after
+			}
 			kind, wait := strings.CutPrefix(text, "wait ")
 			kind, thenDiff := strings.CutPrefix(kind, "thendiff ")
 			kind, center := strings.CutPrefix(kind, "center ")
@@ -252,7 +259,7 @@ func runFakeExt(mode string) int {
 			kind, focus := strings.CutPrefix(kind, "focus ")
 			// "left " を付けると、元のペインの左に開く（ext.PaneLeft。#569）。付けなければ下に開く。
 			kind, left := strings.CutPrefix(kind, "left ")
-			params := ext.PaneOpenParams{Component: fakePopup(kind).Component, Direction: ext.PaneDown, Size: 30, CloseOnSelect: center || closing, Focus: focus, Wait: wait, Anchor: anchor}
+			params := ext.PaneOpenParams{Component: fakePopup(kind).Component, Direction: ext.PaneDown, Size: 30, CloseOnSelect: center || closing, Focus: focus, Wait: wait, Anchor: anchor, Cells: cells}
 			if left {
 				params.Direction = ext.PaneLeft
 			}

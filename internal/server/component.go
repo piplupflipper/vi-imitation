@@ -319,8 +319,9 @@ func popupOptions(from string, opts editor.PopupOptions) mux.PopupOptions {
 
 // openPane は、editor.Config.OpenPane である（FR-115）。from のペインを分割し、新しいペインで部品 view を描くペインの部品の client を起動する。
 // from は、pane/open の Anchor（#584）があれば、そのバッファをタブに持つ client のペインで、opts.Keep はフォーカスを残す元の client のペインである。
+// opts.Cells と opts.Whole（pane/open の Cells。#642）は、端末多重化ソフトの層へそのまま渡し、層が上限に収めて桁数か百分率で頼む。
 //
-// req: FR-66, FR-115
+// req: FR-66, FR-115, FR-411
 func (s *Server) openPane(from string, view uint64, dir string, opts editor.PaneOptions) error {
 	if !s.muxEnter() {
 		return errServerClosed
@@ -334,7 +335,8 @@ func (s *Server) openPane(from string, view uint64, dir string, opts editor.Pane
 	defer cancel()
 	ctx, done := s.traceSplit(ctx, m, from)
 	_, err = m.SplitPane(ctx, mux.SplitOptions{
-		Target: from, Direction: paneDirection(opts.Direction), Size: opts.Size, Command: cmd, Focus: opts.Focus, Keep: opts.Keep,
+		Target: from, Direction: paneDirection(opts.Direction), Size: opts.Size, Cells: opts.Cells, Whole: opts.Whole,
+		Command: cmd, Focus: opts.Focus, Keep: opts.Keep,
 	})
 	done(err)
 	if errors.Is(err, mux.ErrFocusAfterSplit) {
