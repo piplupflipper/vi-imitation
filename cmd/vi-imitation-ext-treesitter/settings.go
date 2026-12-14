@@ -42,6 +42,14 @@ import (
 //	          "fileTypes": ["typescript"],
 //	          "path": "typescript",
 //	          "queries": ["queries/highlights.scm", {"parser": "javascript", "file": "queries/highlights.scm"}]
+//	        },
+//	        // 後に書いたパターンを優先する前提の並びのクエリを持つパーサの例（FR-402）
+//	        "c": {
+//	          "repo": "https://github.com/tree-sitter/tree-sitter-c",
+//	          "version": "v0.24.2",
+//	          "fileTypes": ["c"],
+//	          // 省略できる。同じ範囲に複数のパターンが当たったときに採るパターン。"first"（先に書いたもの。既定）か "last"（後に書いたもの）
+//	          "precedence": "last"
 //	        }
 //	      },
 //	      // 見出しの帯の設定（contextSettings）
@@ -61,9 +69,12 @@ type parserSpec struct {
 	// path は、src/parser.c のある src/ の親のディレクトリの、リポジトリの中の相対パスである。空ならリポジトリの最上位である。
 	// 1 つのリポジトリに複数の文法を置くもの（typescript/ と tsx/ を持つ tree-sitter-typescript など）に使う。
 	path string
-	// queries は、ハイライトのクエリのファイルの列である。並べた順につなぐ（先に書いたものの色が優先される。decorations の doc）。
+	// queries は、ハイライトのクエリのファイルの列である。並べた順につなぐ（同じ範囲に当たったパターンのどちらを採るかは precedence で決まる）。
 	// 空なら、path の下の queries/highlights.scm、無ければリポジトリの最上位の queries/highlights.scm を使う。
 	queries []querySource
+	// precedence は、つないだクエリの複数のパターンが同じ範囲に当たったときに採る順である（FR-402）。省くと precedenceFirst である。
+	// このパーサのファイルの色にだけ使い、このパーサを継ぐパーサには引き継がない。
+	precedence precedence
 }
 
 // querySource は、ハイライトのクエリの 1 つのファイルである。
@@ -322,7 +333,7 @@ var parserName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 //   - 値が JSON のオブジェクトでなければ、すべてを使わない。parsers がオブジェクトでないときも、パーサを 1 つも使わない
 //   - 知らない項目（最上位と各パーサ）は誤りにする。最上位の知らない項目は無視し、パーサの知らない項目はそのパーサを使わない
 //   - repo が空か "-" で始まるか相対パス、version が空か "-" で始まる、fileTypes が空か空の名前を含む、
-//     path か queries がリポジトリの外を指す（絶対パスや ".." を含む）パーサは使わない
+//     path か queries がリポジトリの外を指す（絶対パスや ".." を含む）、precedence が "first" でも "last" でもないパーサは使わない
 //   - queries で継ぐパーサ（FR-328）が、誤り無く読めたパーサに無ければ、継ぐ側のパーサを使わない（dropBrokenInherits）
 //   - 2 つ以上のパーサが同じファイルの種類を持てば、その種類にはどのパーサも使わない（ほかの種類には使う）
 //
@@ -442,6 +453,8 @@ type parserJSON struct {
 	Path      string   `json:"path"`
 	// Queries の項目は、このパーサのリポジトリの中の相対パスの文字列か、queryJSON のオブジェクトである。
 	Queries []json.RawMessage `json:"queries"`
+	// Precedence は、precedenceNames の名前である。省くと nil で、空の文字列（誤り）と区別する。
+	Precedence *string `json:"precedence"`
 }
 
 // queryJSON は、queries の項目のうち、ほかのパーサのリポジトリのファイルを指すものの JSON の形である（FR-328）。
@@ -481,6 +494,8 @@ func parseQuery(self string, raw json.RawMessage) (querySource, error) {
 }
 
 // parseParser は、parsers の 1 項目を読んで検査する。
+//
+// req: FR-402
 func parseParser(name string, raw json.RawMessage) (parserSpec, error) {
 	if !parserName.MatchString(name) {
 		return parserSpec{}, fmt.Errorf("名前は英数字で始め、英数字と . _ - だけにする")
@@ -513,15 +528,24 @@ func parseParser(name string, raw json.RawMessage) (parserSpec, error) {
 		}
 		queries = append(queries, q)
 	}
+	order := precedenceFirst
+	if j.Precedence != nil {
+		p, ok := precedenceNames[*j.Precedence]
+		if !ok {
+			return parserSpec{}, fmt.Errorf("precedence %q は \"first\" か \"last\" にする", *j.Precedence)
+		}
+		order = p
+	}
 	fileTypes := slices.Clone(j.FileTypes)
 	slices.Sort(fileTypes)
 	return parserSpec{
-		name:      name,
-		repo:      j.Repo,
-		version:   j.Version,
-		fileTypes: slices.Compact(fileTypes),
-		path:      filepath.Clean(j.Path),
-		queries:   queries,
+		name:       name,
+		repo:       j.Repo,
+		version:    j.Version,
+		fileTypes:  slices.Compact(fileTypes),
+		path:       filepath.Clean(j.Path),
+		queries:    queries,
+		precedence: order,
 	}, nil
 }
 

@@ -20,11 +20,14 @@ type capture struct {
 // 範囲は互いに重ならず、全文の先頭から順に並ぶ。隣り合う同じ色の範囲は 1 つにつなぐ。
 // 範囲は行をまたぐことがある（複数行のコメントや raw 文字列）。
 //
-// 1 つの位置に複数のキャプチャが重なるときは、tree-sitter の公式のハイライト（tree-sitter-highlight）に合わせて次のように決める。
+// 1 つの位置に複数のキャプチャが重なるときは、次のように決める。既定は、tree-sitter の公式のハイライト（tree-sitter-highlight）に合わせた。
 //
-//   - 同じ範囲を捕まえたキャプチャが複数あれば、クエリの中で先に書かれたパターンのものを採る。
+//   - 同じ範囲を複数のパターンが捕まえたら、言語の優先の順（language.precedence）で 1 つを採る。
+//     既定の precedenceFirst は、クエリの中で先に書かれたパターンを採る。
 //     Go のクエリでは、関数の呼び出しの名前は (identifier) @variable より前の @function が採られる。
-//     採ったキャプチャが色を付けない名前（styleFor が noStyle を返す）なら、その範囲にはそのキャプチャの色を付けない（外側のキャプチャの色が残る）
+//     precedenceLast は、後に書かれたパターンを採る（FR-402）
+//   - 同じパターンが同じ範囲に複数のキャプチャを付けたら（(comment) @comment @spell など）、優先の順によらず、先に返ったキャプチャを採る
+//   - 採ったキャプチャが色を付けない名前（styleFor が noStyle を返す）なら、その範囲にはそのキャプチャの色を付けない（外側のキャプチャの色が残る）
 //   - 範囲が入れ子になっていれば、内側のキャプチャの色を採る（文字列の中のエスケープなど）
 //
 // document の cancel が真を返したら、途中でやめて nil を返す（#556。cancelCheckEvery の doc）。
@@ -92,12 +95,14 @@ func (d *document) paint(from, to int) []styleID {
 	return paint
 }
 
-// captures は、ハイライトのクエリのキャプチャのうち、範囲 [from, to) に掛かるものを、同じ範囲については先に書かれたパターンの 1 つだけにして返す。
+// captures は、ハイライトのクエリのキャプチャのうち、範囲 [from, to) に掛かるものを、同じ範囲については言語の優先の順（decorations の doc）で採った 1 つだけにして返す。
 // 範囲が全文なら、すべてのキャプチャである。幅が 0 の範囲（構文の誤りを補った MISSING のノードなど）は除く。
 //
 // QueryCursor.Captures ではなく Matches を使うのは、go-tree-sitter v0.25.0 の QueryCaptures.Next が
 // 1 つのキャプチャごとに C.malloc した領域を解放しないためである。
 // document の cancel が真を返したら、途中でやめて nil, false を返す。
+//
+// req: FR-402
 func (d *document) captures(from, to int) ([]capture, bool) {
 	qc := sitter.NewQueryCursor()
 	defer qc.Close()
@@ -117,7 +122,7 @@ func (d *document) captures(from, to int) ([]capture, bool) {
 			if s.start >= s.end || s.end <= from || s.start >= to {
 				continue
 			}
-			if prev, ok := best[s]; ok && prev.pattern <= m.PatternIndex {
+			if prev, ok := best[s]; ok && !d.lang.precedence.prefers(m.PatternIndex, prev.pattern) {
 				continue
 			}
 			best[s] = capture{start: s.start, end: s.end, pattern: m.PatternIndex, style: d.lang.styles[c.Index]}

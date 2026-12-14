@@ -28,7 +28,7 @@
 | `vi-imitation-ext-mcp` | MCP のサーバー | 不使用 | FR-32 |
 | `vi-imitation-mcp-bridge` | MCP の中継コマンド | 不使用 | FR-33 |
 | `vi-imitation-ext-acp` | ACP のクライアント | 不使用 | FR-34 |
-| `vi-imitation-ext-treesitter` | tree-sitter による構文解析 | 使用（glibc に動的にリンクする。9.1） | FR-35、FR-142、FR-328、FR-329 |
+| `vi-imitation-ext-treesitter` | tree-sitter による構文解析 | 使用（glibc に動的にリンクする。9.1） | FR-35、FR-142、FR-328、FR-329、FR-402 |
 | `vi-imitation-ext-script` | yaegi によるスクリプトの拡張機能の実行 | 不使用 | FR-36 |
 | `vi-imitation-ext-formatter` | 外部の整形ツールによる整形と、整形ツールの設定からのインデント（6.10。#339、#349） | 不使用 | FR-175、FR-176、FR-193 |
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -200,6 +201,43 @@ func TestParseSettingsInherits(t *testing.T) {
 		"パーサ missing を使わない: queries の継ぐパーサ nothere",
 		"パーサ onbroken を使わない: queries の継ぐパーサ broken",
 		"パーサ chain を使わない: queries の継ぐパーサ onbroken",
+	}
+	if len(problems) != len(want) {
+		t.Fatalf("problems = %q", problems)
+	}
+	for i, w := range want {
+		if !strings.Contains(problems[i], w) {
+			t.Errorf("problems[%d] = %q, want it to contain %q", i, problems[i], w)
+		}
+	}
+}
+
+// TestParseSettingsPrecedence は、precedence に "first" と "last" を書けること、省くと "first" になること、
+// ほかの値のパーサだけを理由を付けて使わないことを確かめる。
+//
+// req: FR-402
+func TestParseSettingsPrecedence(t *testing.T) {
+	s, problems := parseSettings(json.RawMessage(`{
+  "parsers": {
+    "omitted": { "repo": "/r", "version": "v1", "fileTypes": ["a"] },
+    "first": { "repo": "/r", "version": "v1", "fileTypes": ["b"], "precedence": "first" },
+    "last": { "repo": "/r", "version": "v1", "fileTypes": ["c"], "precedence": "last" },
+    "empty": { "repo": "/r", "version": "v1", "fileTypes": ["d"], "precedence": "" },
+    "number": { "repo": "/r", "version": "v1", "fileTypes": ["e"], "precedence": 1 },
+    "upper": { "repo": "/r", "version": "v1", "fileTypes": ["f"], "precedence": "Last" }
+  }
+}`))
+	got := map[string]precedence{}
+	for _, p := range s.parsers {
+		got[p.name] = p.precedence
+	}
+	if want := map[string]precedence{"omitted": precedenceFirst, "first": precedenceFirst, "last": precedenceLast}; !maps.Equal(got, want) {
+		t.Errorf("precedence = %v, want %v", got, want)
+	}
+	want := []string{
+		`パーサ empty を使わない: precedence "" は "first" か "last" にする`,
+		"パーサ number を使わない: 読めない",
+		`パーサ upper を使わない: precedence "Last" は "first" か "last" にする`,
 	}
 	if len(problems) != len(want) {
 		t.Fatalf("problems = %q", problems)
@@ -717,6 +755,55 @@ func TestUserParserInheritsQueries(t *testing.T) {
 	}
 	if built, _ := filepath.Glob(filepath.Join(env.dataDir, "parsers", "main", "*", libraryFileName)); len(built) != 1 {
 		t.Errorf("main のビルド = %v, want 1（前のビルドを消す）", built)
+	}
+}
+
+// TestUserParserPrecedence は、クエリを継ぐパーサの precedence が "last" なら、queries を並べた順につないだ全体の中で後に書いた定義の色が付くことと、
+// precedence だけを変えても取得とビルドをやり直さないこと、継ぐパーサの precedence を引き継がないことを確かめる。
+//
+// req: FR-402
+func TestUserParserPrecedence(t *testing.T) {
+	base := newGrammarRepo(t, ".", map[string]string{"queries/highlights.scm": "(number) @string\n(true) @keyword\n"})
+	child := newGrammarRepo(t, ".", map[string]string{"queries/highlights.scm": "(number) @number\n"})
+	env := testParserEnv(t)
+	settings := func(compiler, basePrecedence, mainPrecedence string) json.RawMessage {
+		parsers := map[string]map[string]any{
+			"base": {"repo": base.dir, "version": "v1", "fileTypes": []string{"basejson"}, "precedence": basePrecedence},
+			"main": {
+				"repo": child.dir, "version": "v1", "fileTypes": []string{"mainjson"},
+				"queries": []any{map[string]string{"parser": "base", "file": "queries/highlights.scm"}, "queries/highlights.scm"},
+			},
+		}
+		if mainPrecedence != "" {
+			parsers["main"]["precedence"] = mainPrecedence
+		}
+		return settingsJSON(t, compiler, parsers)
+	}
+	text := `{"a": true, "b": 1}`
+	trueAt := ext.Position{Line: 0, Byte: strings.Index(text, "true")}
+	numberAt := ext.Position{Line: 0, Byte: strings.Index(text, "1")}
+
+	conn, got, _, _ := connectParsers(t, env, settings("", "first", "last"))
+	openBuffer(t, conn, 1, "mainjson", text)
+	if p := receiveBuffer(t, got, 1, nil); styleAt(p.Decorations, numberAt) != "number" || styleAt(p.Decorations, trueAt) != "keyword" {
+		t.Errorf("last の decorations = %+v, want 後に並べた自身の定義の number at %v and keyword at %v", p.Decorations, numberAt, trueAt)
+	}
+
+	// git と C コンパイラが無くても読み込めるので、取得とビルドをやり直していない。
+	// 継ぐパーサの precedence が "last" でも、省いた継ぐ側は、先に並べた継ぐパーサの定義の色になる。
+	env.git = "no-such-git-for-test"
+	conn2, got2, msgs2, progress2 := connectParsers(t, env, settings("no-such-cc-for-test", "last", ""))
+	openBuffer(t, conn2, 1, "mainjson", text)
+	if p := receiveBuffer(t, got2, 1, nil); styleAt(p.Decorations, numberAt) != "string" || styleAt(p.Decorations, trueAt) != "keyword" {
+		t.Errorf("省いたときの decorations = %+v, want 先に並べた継ぐパーサの定義の string at %v and keyword at %v", p.Decorations, numberAt, trueAt)
+	}
+	if ms := drainMessages(msgs2); len(ms) != 0 {
+		t.Errorf("message/show = %+v, want none", ms)
+	}
+	select {
+	case p := <-progress2:
+		t.Errorf("progress/report = %+v, want none", p)
+	default:
 	}
 }
 

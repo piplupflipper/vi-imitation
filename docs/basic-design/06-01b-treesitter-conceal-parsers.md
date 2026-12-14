@@ -155,12 +155,25 @@ hlchunk.nvim は、カーソルが動くたびに（`delay` を待たずに）�
 | `parsers.<名前>.fileTypes` | このパーサを使うファイルの種類の列 |
 | `parsers.<名前>.path` | `src/parser.c` のある `src/` の親のディレクトリ（リポジトリの中の相対パス）。既定は最上位 |
 | `parsers.<名前>.queries` | ハイライトのクエリのファイルの列。項目は、自身のリポジトリの中の相対パスの文字列か、ほかのパーサのリポジトリのファイルを指す `{"parser": <名前>, "file": <相対パス>}`（FR-328）。並べた順につなぐ。既定は `path` の下の `queries/highlights.scm`、無ければ最上位の `queries/highlights.scm` |
+| `parsers.<名前>.precedence` | つないだクエリの複数のパターンが同じ範囲に当たったときに採るパターン（FR-402）。`"first"`（先に書いたもの）か `"last"`（後に書いたもの）。既定は `"first"` |
 | `compiler` | C コンパイラ。既定は PATH の `cc` |
 
 `queries` でほかのパーサ（継ぐパーサ）のファイルを指すのは、tree-sitter-typescript のように、`tree-sitter.json` の `highlights` で別の文法（tree-sitter-javascript）のクエリを並べるパーサのためである（#455）。
-つないだクエリでは、同じ範囲に複数のパターンが当たれば先に書いたパターンの色を付ける（`decorate.go` の `decorations`。tree-sitter-highlight と同じ）ので、`tree-sitter.json` と同じ順（自身のファイルを先）に書けば、自身の定義が継いだ定義より優先される。
+つないだクエリでは、同じ範囲に複数のパターンが当たれば、既定では先に書いたパターンの色を付ける（`decorate.go` の `decorations`。tree-sitter-highlight と同じ）。`tree-sitter.json` と同じ順（自身のファイルを先）に書けば、自身の定義が継いだ定義より優先される。
 継ぐパーサは、同じ設定の `parsers` に誤り無く書いたものに限り、無ければ継ぐ側のパーサを使わない（`settings.go` の `dropBrokenInherits`）。
 継ぐパーサのファイルの中の継ぎ（nvim-treesitter のクエリの `; inherits:` など）はたどらない。
+
+`precedence` は、後に書いたパターンを優先する前提の並びのクエリ（tree-sitter-c など）のためにある（#622。FR-402）。
+`"last"` の規則は次のとおりである（`language.go` の `precedence`、`decorate.go` の `captures`）。
+
+- つないだ全体の中で後に書いたパターンを採る。継いだファイルも区別しないので、自身の定義を優先するなら、継ぐパーサのファイルを先に、自身のファイルを後に並べる
+- 採ったパターンのキャプチャが色の種類を持たない名前（`@property` など）なら、`"first"` と同じく、その範囲にはその色を付けない
+- 同じパターンが同じ範囲に複数のキャプチャを付けたとき（`(comment) @comment @spell`）に先のキャプチャを採ることと、範囲が入れ子のときに内側を採ることは、`"first"` と同じである
+- 継ぐパーサの `precedence` は使わず、継ぐ側の設定だけで決める
+
+`precedence` はビルドの鍵に入れず、読み込んだ言語に付けるだけである（`parsers.go` の `prepare`）。
+`precedence` だけを変えたときは、server を起動し直せば、取得もビルドもせずに新しい順になる。
+見出しの帯の行の色も同じ関数（`paint`）で決めるので、本文と同じ色になる。
 
 置き場所は次のとおりである（仮）。
 
