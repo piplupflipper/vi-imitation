@@ -340,6 +340,37 @@ func TestDecorationsClearOuter(t *testing.T) {
 	}
 }
 
+// TestDecorationsConstructorKeepsOuter は、@constructor の範囲に外側の色が残ることを、優先の順の両方で確かめる。
+// tree-sitter-rust は #[derive(Debug, Clone)] の全体に @attribute を、Debug と Clone に @constructor を付ける（PR #627 のレビューの必須 1）。
+// 文法は tree-sitter-json なので、配列を属性に、true を大文字で始まる名前に見立てる。
+// 外側に色の無い @constructor（Rust の Some(x) の Some など）には、色を付けない。
+//
+// req: FR-403
+func TestDecorationsConstructorKeepsOuter(t *testing.T) {
+	const query = "(array) @attribute\n(true) @constructor\n"
+	const src = `{"a": [true, 1], "b": true}`
+	start := strings.Index(src, "[")
+	want := []ext.Decoration{{
+		Range: ext.Range{Start: ext.Position{Byte: start}, End: ext.Position{Byte: start + len("[true, 1]")}},
+		Style: "attribute",
+	}}
+	for name, order := range precedenceNames {
+		t.Run(name, func(t *testing.T) {
+			lang, err := newGrammarLanguage("json", sitterjson.Language(), "query", []byte(query))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(lang.close)
+			lang.precedence = order
+			d := newDocument(lang, src, nil)
+			t.Cleanup(d.close)
+			if got := d.decorations(); !slices.Equal(got, want) {
+				t.Errorf("decorations = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 // checkWellFormed は、一覧の範囲が空でなく、互いに重ならず先頭から順に並び、名前が 6.1 の表にあることを確かめる。
 func checkWellFormed(t *testing.T, d *document, decs []ext.Decoration) {
 	t.Helper()
@@ -393,7 +424,7 @@ func TestStyleFor(t *testing.T) {
 		"parameter":          "variable",
 		"field":              "variable",
 		"property":           "variable",
-		"constructor":        "variable",
+		"constructor":        "",
 		"delimiter":          "punctuation",
 		"label":              "label",
 		"spell":              "",

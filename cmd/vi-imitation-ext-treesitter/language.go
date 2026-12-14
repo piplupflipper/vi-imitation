@@ -186,6 +186,7 @@ var captureAliases = map[string]string{
 	"tag.delimiter": "punctuation",
 	// 公開されているパーサのクエリが使う、表に無い名前（FR-403）。
 	// 写し先は、iceberg の nvim で同じ色になる種類にした（#626）。
+	// "constructor" は写さない。tree-sitter-rust は #[derive(Debug)] の Debug にも付けるので、写すと外側の "attribute" の色が消える。
 	"boolean":     "constant",
 	"conditional": "keyword",
 	"repeat":      "keyword",
@@ -194,7 +195,6 @@ var captureAliases = map[string]string{
 	"parameter":   "variable",
 	"field":       "variable",
 	"property":    "variable",
-	"constructor": "variable",
 	"delimiter":   "punctuation",
 }
 
@@ -211,7 +211,7 @@ var clearCaptures = map[string]bool{"embedded": true, "none": true}
 // JSX のタグの名前（"tag"）と属性の名前（"attribute"）は、それぞれの色の種類に写す（FR-330）。
 // ラベル（"label"）も、その名前の色の種類に写す（FR-404）。
 // clearCaptures の名前は clearStyle を返し、その範囲の外側の色を消す（FR-405）。
-// どこまで除いても見つからない名前（"spell" など）は noStyle を返し、その範囲には色を付けない（外側の色が残る）。
+// どこまで除いても見つからない名前（"constructor"、"spell" など）は noStyle を返し、その範囲には色を付けない（外側の色が残る）。
 //
 // req: FR-330, FR-403, FR-404
 func styleFor(capture string) styleID {

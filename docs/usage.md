@@ -2919,11 +2919,11 @@ nvim-treesitter のクエリは、Neovim だけが解釈する述語（`#lua-mat
 | `@boolean` | `constant` |
 | `@conditional`、`@repeat`、`@preproc` | `keyword` |
 | `@method` | `function` |
-| `@parameter`、`@field`、`@property`、`@constructor` | `variable` |
+| `@parameter`、`@field`、`@property` | `variable` |
 | `@delimiter` | `punctuation` |
 | `@escape` | `string` |
 | `@embedded`、`@none` | 本文の色。文字列の中に埋め込んだ式（bash の `"${x}"` と `"$(cmd)"`、Python の f 文字列の `{…}` など）を、外側の文字列の色にしない。式の中の変数や関数の色は付く |
-| ほかの名前（`@spell` など） | 色を付けない。外側の範囲に色があれば、その色のままになる |
+| ほかの名前（`@constructor`、`@spell` など） | 色を付けない。外側の範囲に色があれば、その色のままになる（Rust の `#[derive(Debug)]` の `Debug` は `attribute` の色になる） |
 
 次のときは、そのパーサだけを使わない。
 ほかのパーサと同梱の言語は、そのまま使える。
@@ -3066,8 +3066,8 @@ TypeScript と TSX のパーサ（tree-sitter-typescript）のハイライトの
 
 - 優先の順は、`queries` を並べた順につないだ全体で決まる。継いだファイルと自身のファイルは区別しない
 - 継ぐパーサの `precedence` は引き継がない。上の例の `cpp` にも `"precedence": "last"` が要る
-- YAML の鍵（`@property`）は `variable` の色になり、値の文字列と見分けられる。Lua では、引数の宣言（`@parameter`）、テーブルの項目の名前（`@field`）、テーブルの波括弧（`@constructor`）も `variable` の色に、メソッド名（`function M:meth()` の定義の `@method` と、`t:call()` の呼び出しの `@method.call`）は `function` の色になる
-- 採ったパターンのキャプチャが、写す種類の無い名前（[パーサを足す](#パーサを足す)の表の「ほかの名前」）なら、その範囲には色を付けない
+- YAML の鍵（`@property`）は `variable` の色になり、値の文字列と見分けられる。Lua では、引数の宣言（`@parameter`）、テーブルの項目の名前（`@field`）も `variable` の色に、メソッド名（`function M:meth()` の定義の `@method` と、`t:call()` の呼び出しの `@method.call`）は `function` の色になる
+- 採ったパターンのキャプチャが、写す種類の無い名前（[パーサを足す](#パーサを足す)の表の「ほかの名前」）なら、その範囲には色を付けない。Lua のテーブルの波括弧（`@constructor`）は本文の色になる
 - `precedence` だけを変えたときは、server を起動し直せばよい。取得とビルドはやり直さない
 
 2026-12-14 に、`make dist` の配布物の本体を tmux の中で起動し、上の例のパーサの設定で C、C++、Lua、YAML のファイルを開いて、関数名と定数にそれぞれの色が付くことと、YAML の鍵と値の色が分かれることを確かめた（tmux 3.4、git 2.43.0、gcc 13.3.0）。

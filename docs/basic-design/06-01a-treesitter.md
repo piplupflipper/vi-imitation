@@ -108,11 +108,14 @@ tree-sitter の拡張機能は、次のように写す（`language.go` の `capt
 | `@boolean` | `constant` | FR-403 |
 | `@conditional`、`@repeat`、`@preproc` | `keyword` | FR-403 |
 | `@method` | `function` | FR-403 |
-| `@parameter`、`@field`、`@property`、`@constructor` | `variable` | FR-403 |
+| `@parameter`、`@field`、`@property` | `variable` | FR-403 |
 | `@delimiter` | `punctuation` | FR-403 |
 | `@label` | `label` | FR-404 |
 | `@embedded`、`@none` | 外側のキャプチャの色を消し、本文の色にする | FR-405 |
-| `@spell` など、ほかの名前 | 色を付けず、外側のキャプチャの色を残す | |
+| `@constructor`、`@spell` など、ほかの名前 | 色を付けず、外側のキャプチャの色を残す | FR-403、FR-405 |
+
+`@constructor` を `variable` に写さないのは、tree-sitter-rust（v0.24.2）が、大文字で始まるすべての識別子に `@constructor` を、属性の全体に `@attribute` を付けるためである。
+写すと、`#[derive(Debug, Clone)]` の `Debug` と `Clone` から属性の色が消える（PR #627 のレビューの必須 1）。
 
 `@embedded` と `@none` は、文字列の中に埋め込んだ式と展開に付く。
 外側の文字列の色を残すと、埋め込んだ式の中の、色の付かない語（bash の `"$(ls foo)"` の `foo` など）が文字列の色になる。
