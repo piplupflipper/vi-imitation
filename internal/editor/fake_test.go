@@ -230,6 +230,8 @@ func runFakeExt(mode string) int {
 		// paneKnown は、Wait の fake.pane で覚えた部品の ID、paneWaiting は、応答を待っている Wait の fake.pane の数である。
 		var paneKnown sync.Map
 		var paneWaiting atomic.Int32
+		// redraws は、popupKeys の zr（fake.redraw）で描き直した回数である。n 回目の描き直しの view/update の Seq を n にする（FR-412）。
+		var redraws atomic.Uint64
 		s.Command("fake.pane", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
 			var a struct{ Text string }
 			_ = json.Unmarshal(p.Args, &a)
@@ -394,6 +396,13 @@ func runFakeExt(mode string) int {
 			if e.Register != "" {
 				msg += " register=" + e.Register
 			}
+			if e.Cursor != nil {
+				// テキストの部品の中のキーのカーソルの位置（FR-412）。view/keySync で届いたら sync を付ける。
+				msg += fmt.Sprintf(" cursor=%d:%d", e.Cursor.Line, e.Cursor.Byte)
+				if e.Sync {
+					msg += " sync"
+				}
+			}
 			_ = s.ShowMessage(ext.MessageInfo, msg)
 			if e.Kind == server.ViewKey && e.Key == "fake.yank" {
 				// ポップアップの中の zy は、カーソルの項目を、キーの前に付けたレジスターへ入れる（DAP のウォッチ式の c の形。FR-315）。
@@ -421,6 +430,18 @@ func runFakeExt(mode string) int {
 			}
 			if e.Child != "" && fakeSwitcherEvent(s, e) {
 				return
+			}
+			if e.Kind == server.ViewKey && e.Key == "fake.redraw" {
+				// テキストの部品を描き直す（archview-vi がタブを替えるたびに図を描き直す形。FR-412）。n 回目は fakeRedrawText(n) を Seq n で送る。
+				// 送るのは、テストが fakeReleasePath(本体のプロセス ID, "redraw<n>") のファイルを作ってからである（描き直しの前に打ったキーを確かめるため）。
+				n, view := redraws.Add(1), e.View
+				go func() {
+					if !fakeWaitRelease(hostCtx, fakeReleasePath(os.Getppid(), fmt.Sprint("redraw", n))) {
+						_ = s.ShowMessage(ext.MessageError, "redraw: not released")
+						return
+					}
+					_ = s.UpdateView(ext.ViewUpdateParams{View: view, Seq: n, Component: ext.ViewComponent{Kind: ext.ViewText, Text: fakeRedrawText(n)}})
+				}()
 			}
 			if e.Kind == server.ViewKey && e.Key == "fake.watch" {
 				// ペインの中のキーから input/ask を送る（DAP のウォッチ式の追加。PR #411 の裁定要 1）。
@@ -942,6 +963,18 @@ func fakeWaitRelease(ctx context.Context, path string) bool {
 	return false
 }
 
+// fakeRedrawText は、fake.redraw の n 回目の描き直しの中身である。1 回目は、wtext の 0:10（x）が全角の文字（い）の途中に当たる行、
+// 2 回目は、それより短い行にする（描き直した後のカーソルの位置。PR #645 のレビューの推奨 1）。
+func fakeRedrawText(n uint64) string {
+	switch n {
+	case 1:
+		return "abcdeあいう\nxy\n"
+	case 2:
+		return "ab\n"
+	}
+	return fmt.Sprintf("redraw %d\n", n)
+}
+
 // fakePopup は、fake.popup の引数 kind の部品のポップアップの params を返す。
 func fakePopup(kind string) ext.PopupOpenParams {
 	switch kind {
@@ -971,6 +1004,22 @@ func fakePopup(kind string) ext.PopupOpenParams {
 		return ext.PopupOpenParams{Component: ext.ViewComponent{
 			Kind: ext.ViewText, Text: "alpha beta\ngamma",
 			Highlights: []ext.Decoration{{Range: ext.Range{End: ext.Position{Byte: 5}}, Style: "keyword"}},
+		}}
+	case "wtext":
+		// 全角の文字を含む行、空の行、最終行を持つテキスト（FR-412 のカーソルの位置）。中央に出し、フォーカスを入れる。
+		return ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{
+			Kind: ext.ViewText, Title: "wtext", Text: "あいう x\n\nend\n",
+		}}
+	case "mdtext":
+		// Markdown のテキスト。本体はコードの囲みの行を除いて出すので、bar.py はバッファの行 1 で、Text の行 3 である（FR-412）。
+		return ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{
+			Kind: ext.ViewText, Format: ext.PopupMarkdown, Text: "```text\nfoo.py\n```\nbar.py",
+			Highlights: []ext.Decoration{{Range: ext.Range{Start: ext.Position{Line: 3}, End: ext.Position{Line: 3, Byte: 6}}, Style: "keyword"}},
+		}}
+	case "mdfence":
+		// コードの囲みの行しか無い Markdown のテキスト。本体は空の行を 1 つ置く。
+		return ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{
+			Kind: ext.ViewText, Format: ext.PopupMarkdown, Text: "```\n```",
 		}}
 	case "switcher", "switcher1":
 		// 切り替えの部品（FR-269）。木（キー T）、一覧（キー L）、テキスト（キー無し）、組（キー R）の 4 つの子を持つ。switcher1 は木の子だけを持つ。
@@ -1094,6 +1143,7 @@ func fakeSpecs(t *testing.T) []exthost.Spec {
 					contrib("fake.pick", "x"), contrib("fake.two", "zq"), contrib("fake.gx", "gx"), contrib("fake.watch", "zw"),
 					{ID: "fake.yank", Keys: "zy", Sync: true},
 					{ID: "fake.noreply", Keys: "zn", Sync: true},
+					{ID: "fake.redraw", Keys: "zr"},
 					{ID: "fake.next", Keys: "<Tab>", Action: ext.PopupKeyChildNext, Children: fakeSwitcherChildren},
 					{ID: "fake.prev", Keys: "<S-Tab>", Action: ext.PopupKeyChildPrev, Children: fakeSwitcherChildren},
 					{ID: "fake.del", Keys: "d", Children: []string{"list"}},

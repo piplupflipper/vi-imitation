@@ -210,6 +210,8 @@ type ViewEvent struct {
 	Expanded bool
 	// Seq は、ViewInputChanged のときの input/change の番号である（ext.InputChangeParams.Seq）。
 	// ファインダー（ext.ViewFinder）の一覧を返す view/update の Seq に入れる。
+	// ViewKey のときは、Cursor を数えた中身を置いた view/update の Seq である（ext.ViewKeyParams.Seq。FR-412。API 0.41.0 で足した）。
+	// 開いたときの中身と、Seq を付けない view/update の中身では 0 である。
 	Seq uint64
 	// Input は、ファインダーの ViewSelected と ViewKey のときの、入力の行の中身である。
 	Input string
@@ -229,6 +231,11 @@ type ViewEvent struct {
 	// Sync は、本体がマクロとドットリピートの再生中に view/keySync で送り、応答を待っている ViewKey であることを表す
 	// （宣言ファイルの popupKeys の Sync。API 0.25.0 で足した）。フックは Defer で応答を後に回し、結果を応答で返す。
 	Sync bool
+	// Cursor は、ViewKey のときの、テキストの部品（ext.ViewText。切り替えの部品の子を含む）の中で打ったキーの、打った時点の
+	// カーソルの位置（Highlights と同じく、元の Text の行と、行の中のバイト）である（ext.ViewKeyParams.Cursor。FR-412。API 0.41.0 で足した）。
+	// どの中身で数えたかは Seq で見分ける。ほかの部品と、0.40.0 までの本体と、元の Text に当たる行が無い所では nil である。
+	// nil なら位置が分からないものとして扱う。
+	Cursor *ext.Position
 
 	// respond と deferred は、Sync の知らせの応答の関数と、フックが Defer を呼んだかである（register.go）。
 	respond  ViewKeyReply
@@ -285,7 +292,10 @@ func (s *Server) viewNotification(ctx context.Context, n *rpc.Notification) {
 	case ext.MethodViewKey:
 		var p ext.ViewKeyParams
 		err = decodeParams(n, &p)
-		e = ViewEvent{Kind: ViewKey, View: p.View, Item: p.Item, Key: p.ID, Input: p.Input, Child: p.Child, Register: p.Register, Origin: p.Origin}
+		e = ViewEvent{
+			Kind: ViewKey, View: p.View, Item: p.Item, Key: p.ID, Input: p.Input, Child: p.Child,
+			Register: p.Register, Origin: p.Origin, Cursor: p.Cursor, Seq: p.Seq,
+		}
 	case ext.MethodViewExpand:
 		var p ext.ViewExpandParams
 		err = decodeParams(n, &p)

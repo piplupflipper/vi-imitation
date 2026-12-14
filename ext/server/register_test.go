@@ -133,3 +133,49 @@ func TestViewKeySync(t *testing.T) {
 		t.Errorf("reply(big) = %v", err)
 	}
 }
+
+// view/key と view/keySync の cursor（テキストの部品のカーソルの位置。API 0.41.0）は ViewEvent.Cursor に、seq（位置を数えた中身の
+// view/update の Seq）は ViewEvent.Seq に入る。cursor が送られなければ nil で、行 0 と位置 0 の cursor とは区別できる。
+func TestViewKeyCursor(t *testing.T) {
+	s := server.New()
+	got := make(chan *ext.Position, 3)
+	seqs := make(chan uint64, 3)
+	s.OnView(func(_ context.Context, e *server.ViewEvent) {
+		if e.Kind == server.ViewKey {
+			got <- e.Cursor
+			seqs <- e.Seq
+		}
+	})
+	h := startWith(t, s, nil)
+	h.ping(t)
+	recv := func() *ext.Position {
+		t.Helper()
+		select {
+		case c := <-got:
+			return c
+		case <-time.After(timeout):
+			t.Fatal("view hook was not called")
+			return nil
+		}
+	}
+	h.notify(t, ext.MethodViewKey, ext.ViewKeyParams{View: 1, ID: "open", Cursor: &ext.Position{Line: 2, Byte: 9}, Seq: 3})
+	if c, seq := recv(), <-seqs; c == nil || *c != (ext.Position{Line: 2, Byte: 9}) || seq != 3 {
+		t.Errorf("view/key cursor = %+v, seq = %d", c, seq)
+	}
+	h.notify(t, ext.MethodViewKey, ext.ViewKeyParams{View: 1, ID: "open", Cursor: &ext.Position{}})
+	if c, seq := recv(), <-seqs; c == nil || *c != (ext.Position{}) || seq != 0 {
+		t.Errorf("view/key cursor 0:0 = %+v, seq = %d", c, seq)
+	}
+	h.notify(t, ext.MethodViewKey, ext.ViewKeyParams{View: 1, ID: "open", Item: "a"})
+	if c := recv(); c != nil {
+		t.Errorf("view/key without cursor = %+v", c)
+	}
+	<-seqs
+	var res ext.ViewKeyResult
+	if err := h.call(t, ext.MethodViewKeySync, ext.ViewKeyParams{View: 1, ID: "open", Cursor: &ext.Position{Line: 1}, Seq: 5}, &res); err != nil {
+		t.Fatal(err)
+	}
+	if c, seq := recv(), <-seqs; c == nil || *c != (ext.Position{Line: 1}) || seq != 5 {
+		t.Errorf("view/keySync cursor = %+v, seq = %d", c, seq)
+	}
+}
