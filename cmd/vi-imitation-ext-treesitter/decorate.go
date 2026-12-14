@@ -26,8 +26,10 @@ type capture struct {
 //     既定の precedenceFirst は、クエリの中で先に書かれたパターンを採る。
 //     Go のクエリでは、関数の呼び出しの名前は (identifier) @variable より前の @function が採られる。
 //     precedenceLast は、後に書かれたパターンを採る（FR-402）
-//   - 同じパターンが同じ範囲に複数のキャプチャを付けたら（(comment) @comment @spell など）、優先の順によらず、先に返ったキャプチャを採る
-//   - 採ったキャプチャが色を付けない名前（styleFor が noStyle を返す）なら、その範囲にはそのキャプチャの色を付けない（外側のキャプチャの色が残る）
+//   - 同じパターンが同じ範囲に複数のキャプチャを付けたら（(comment) @comment @spell など）、優先の順によらず、先に返ったキャプチャを採る。
+//     ただし、色を付けない名前（styleFor が noStyle を返す）は飛ばし、次に返ったキャプチャを採る。
+//     tree-sitter-make の (word) @clean @constant.builtin の @clean のように、条件を書くためだけの名前が先にあっても、色が付く（FR-407）
+//   - 採ったパターンのキャプチャがどれも色を付けない名前なら、その範囲には色を付けない（外側のキャプチャの色が残る）。ほかのパターンの色は使わない
 //   - 採ったキャプチャが外側の色を消す名前（styleFor が clearStyle を返す。文字列に埋め込んだ式の @embedded など）なら、
 //     その範囲を本文の色に戻す。範囲は一覧に入らず、外側の色の範囲はその前と後ろに分かれる（FR-405）
 //   - 範囲が入れ子になっていれば、内側のキャプチャの色を採る（文字列の中のエスケープなど）
@@ -111,7 +113,7 @@ func (d *document) paint(from, to int) []styleID {
 // 1 つのキャプチャごとに C.malloc した領域を解放しないためである。
 // document の cancel が真を返したら、途中でやめて nil, false を返す。
 //
-// req: FR-402
+// req: FR-402, FR-407
 func (d *document) captures(from, to int) ([]capture, bool) {
 	qc := sitter.NewQueryCursor()
 	defer qc.Close()
@@ -131,8 +133,12 @@ func (d *document) captures(from, to int) ([]capture, bool) {
 			if s.start >= s.end || s.end <= from || s.start >= to {
 				continue
 			}
-			if prev, ok := best[s]; ok && !d.lang.precedence.prefers(m.PatternIndex, prev.pattern) {
-				continue
+			if prev, ok := best[s]; ok {
+				// 同じパターンの、色を付けない名前の後のキャプチャは採り直す。
+				skipped := prev.pattern == m.PatternIndex && prev.style == noStyle
+				if !skipped && !d.lang.precedence.prefers(m.PatternIndex, prev.pattern) {
+					continue
+				}
 			}
 			best[s] = capture{start: s.start, end: s.end, pattern: m.PatternIndex, style: d.lang.styles[c.Index]}
 		}
