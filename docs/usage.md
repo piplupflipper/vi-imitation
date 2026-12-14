@@ -5040,34 +5040,52 @@ for i := len(paths) - 1; i >= 1; i-- {
 `UpdateView` は本体の応答を待たないので、描き直しを送った直後に打たれたキー（先行入力、マクロの再生）は、描き直す前の中身の位置で届く。
 どの中身の位置かは `ViewEvent.Seq` で見分ける。
 本体は、`UpdateView` の `Seq` を中身の印として覚え、その中身の中で打ったキーの `Seq` に入れる（開いたときの中身は 0）。
-描き直すたびに 1 から増やす `Seq` を付けて送り、`Seq` ごとに中身と位置の対応を残しておき、届いた `Seq` の対応で引く。
+描き直すたびに 1 から増やす `Seq` を付けて送り、View と `Seq` の組ごとに中身と位置の対応を残しておき、届いた `View` と `Seq` の組の対応で引く。
+`Seq` は View ごとに数える。開いたときの中身はどの View でも `Seq` が 0 なので、`Seq` だけで引くと、別の View の対応と重なる。
 描き直しが無いまま続けて打ったキーは、同じ `Seq` で届く。
 `Seq` を付けずに描き直すと、どの知らせも `Seq` が 0 になり、どの中身の位置かは見分けられない。
+`Seq` を付けたり付けなかったりする描き直しはしない。
+`Seq` を付けない描き直しを当てると本体の覚える `Seq` は 0 に戻るので、0 の対応を上書きし、その前後で打ったキーを見分けられなくなる。
+一度 `Seq` を付けた View の描き直しには、必ず付ける。
 
 ```go
 // manifest.json: "popupKeys": [{ "id": "hello.open", "keys": "<CR>" }]
 var (
 	mu    sync.Mutex
-	seq   uint64
-	drawn = map[uint64]map[ext.Position]string{} // Seq ごとの、位置から開くファイルへの対応（開いたときの中身は Seq 0）
+	seq   = map[ext.ViewID]uint64{}                            // View ごとの、最後に付けた Seq
+	drawn = map[ext.ViewID]map[uint64]map[ext.Position]string{} // View と Seq の組ごとの、位置から開くファイルへの対応
 )
 
-// redraw は、図を描き直す。対応 m を新しい Seq で覚えてから送る。
+// opened は、開いた View の、開いたときの中身の対応 m を Seq 0 で覚える。
+func opened(view ext.ViewID, m map[ext.Position]string) {
+	mu.Lock()
+	defer mu.Unlock()
+	drawn[view] = map[uint64]map[ext.Position]string{0: m}
+}
+
+// redraw は、View の図を描き直す。対応 m を、その View の新しい Seq で覚えてから送る。
 func redraw(s *server.Server, view ext.ViewID, text string, m map[ext.Position]string) {
 	mu.Lock()
-	seq++
-	n := seq
-	drawn[n] = m
+	seq[view]++
+	n := seq[view]
+	drawn[view][n] = m
 	mu.Unlock()
 	_ = s.UpdateView(ext.ViewUpdateParams{View: view, Seq: n, Component: ext.ViewComponent{Kind: ext.ViewText, Text: text}})
 }
 
 s.OnView(func(_ context.Context, e *server.ViewEvent) {
+	if e.Kind == server.ViewClosed {
+		mu.Lock()
+		delete(seq, e.View)
+		delete(drawn, e.View)
+		mu.Unlock()
+		return
+	}
 	if e.Kind != server.ViewKey || e.Key != "hello.open" || e.Cursor == nil {
 		return // 古い本体（0.40.0 まで）は Cursor を送らない
 	}
 	mu.Lock()
-	path, ok := drawn[e.Seq][*e.Cursor] // 位置を数えた中身の対応で引く（実際は、行とバイトの範囲で引く）
+	path, ok := drawn[e.View][e.Seq][*e.Cursor] // 位置を数えた中身の対応で引く（実際は、行とバイトの範囲で引く）
 	mu.Unlock()
 	if ok {
 		go func() { _, _ = s.OpenEditor(context.Background(), ext.EditorOpenParams{Path: path, Focus: true}) }()
@@ -5075,7 +5093,7 @@ s.OnView(func(_ context.Context, e *server.ViewEvent) {
 })
 ```
 
-古い `Seq` の対応は、新しい `Seq` のキーが届いた後に捨ててよい。
+同じ View の古い `Seq` の対応は、その View の新しい `Seq` のキーが届いた後に捨ててよい（別の View の対応は捨てない）。
 描き直した後のカーソルは、前と同じ行の同じバイトに置き、全角の文字の途中なら文字の先頭へ、短くなった行なら最後の文字の先頭へ寄せる。
 `AppendView` で書き足しても `Seq` は変わらない。
 書き足した 1 行が上限（`ext.ViewTextMaxLineBytes`）を超えて次の行へ送られたときと、古い行を捨てたときは、本体の行（`server.TextLog` の写しと同じ行）で数える。
