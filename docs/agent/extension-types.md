@@ -480,12 +480,23 @@ view/key の params である。
 - `origin`（`uint64`、省ける）: 本体がキーを打つたびに付ける番号である（API 0.25.0 で足した）。拡張機能は、このキーの結果として送る register/set の
   Origin に入れて返す。本体は、メッセージとホストのクリップボードを、このキーを打った client へ送る。
 - `cursor`（`*Position`、省ける）: テキストの部品（ViewText（text））の中で打ったキーの、打った時点のカーソルの位置である（API 0.41.0 で足した）。
-  Line は部品の行（0 から）、Byte は行の先頭からのバイト数で、Decoration の Range と同じ数え方である（全角の文字も UTF-8 のバイトで数える）。
-  行は、部品の Text を改行で分けた行である。view/append で書き足した 1 行が ViewTextMaxLineBytes（4096） を超えて次の行へ送られたときは、
-  送った後の本体の行で数える。ノーマルモードのカーソルは文字の先頭にあるので、行末では最後の文字の先頭、空の行では 0 である。
+  部品の Highlights（Decoration の Range）と同じく、その中身の Text の行（0 から。Text を改行で分けた行）と、
+  行の先頭からのバイト数で数える（全角の文字も UTF-8 のバイトで数える）。Format が markdown の部品は、本体がコードの囲みの行を
+  除いて出すが、Cursor は除く前の Text の行で数える。ノーマルモードのカーソルは文字の先頭にあるので、行末では最後の文字の先頭、
+  空の行では 0 である。
+  元の Text に当たる行が無い所にカーソルがあるとき（markdown の部品で囲みの行しか無く、本体が置いた空の行。markdown の部品へ
+  view/append で書き足した行）は省く（nil）。markdown でない部品では、view/append で書き足した行は、開いた中身に続けた行として数え、
+  書き足した 1 行が ViewTextMaxLineBytes（4096） を超えて次の行へ送られたときと、古い行を捨てたときは、本体の行（server.TextLog の写しと同じ行）で数える。
   切り替えの部品（ViewSwitcher（switcher））の子がテキストのときも入れる。分割したペイン（pane/open）と、ポップアップ（popup/open）の区別は無い。
   一覧、木、入力の行、ViewFinder（finder）、ViewConsole（console） の部品では省く（nil）。0.40.0 までの本体は送らないので、拡張機能は nil なら
   位置が分からないものとして扱う。
+- `seq`（`uint64`、省ける）: Cursor を数えた中身の印で、その中身を置いた view/update の Seq（ViewUpdateParams.Seq）である（API 0.41.0 で足した）。
+  popup/open と pane/open で開いたときの中身は 0 で、切り替えの部品の子では、その子の中身を最後に置き換えた view/update の Seq である。
+  0 なら省く。Cursor を省いた知らせでは常に省く。view/append で書き足しても変わらない。
+  本体は view/update を届いた順に当て（テキストの部品では Seq で捨てない）、キーはその時点の中身で数えるので、拡張機能が view/update を
+  送った直後に打たれたキーは、送る前の中身で数えた位置で届くことがある。拡張機能は、描き直すたびに 1 から増やす Seq を view/update に付け、
+  Seq ごとに中身と位置の対応を残し、届いた Seq の対応で Cursor を引く。描き直しが無いまま続けて打ったキーは、同じ Seq で届く。
+  Seq を付けずに view/update を送る拡張機能では、どの中身でも 0（省く）になり、位置をどの中身で数えたかは見分けられない。
 
 #### `ViewKeyResult`
 
@@ -1717,7 +1728,8 @@ Seq は、この一覧がどの入力に答えたものかを、input/change の
 本体は、最後に送った input/change の Seq より小さい Seq の view/update を捨てる（古い入力への一覧を出さない）。
 同じ Seq の view/update は何度送ってもよい（候補を読みながら一覧を送り直すとき）。
 前の view/update より大きい Seq の一覧では、カーソルを先頭の項目へ置き、同じ Seq なら項目の ID で保つ。
-ViewFinder（finder） 以外では Seq を読まない。
+ViewFinder（finder） 以外では、Seq で view/update を捨てない。テキストの部品では、当てた中身の印として覚え、その中身の中で打ったキーの
+view/key の Seq（ViewKeyParams.Seq）に入れる（API 0.41.0 から）。
 
 ViewConsole（console） では、出力（Text、Highlights）と前置き（Prompt）だけを置き換え、入力の行（Input）と履歴（History）は読まない
 （利用者が打っているため）。出力のカーソルは、テキストと同じく最後の行にあれば（Tail なら常に）新しい中身の最後の行へ置く。

@@ -5026,29 +5026,59 @@ for i := len(paths) - 1; i >= 1; i-- {
 ### テキストの部品の中のキーの位置
 
 テキストの部品（`ext.ViewText`）の中で `contributes.popupKeys` のキーを打つと、`OnView` の `ViewKey` の `Cursor` に、打った時点のカーソルの位置が入る（拡張機能 API の 0.41.0 から。FR-412）。
-`Line` は部品の行（0 から。`Text` を改行で分けた行）、`Byte` は行の先頭からのバイト数で、色の範囲（`ext.Decoration` の `Range`）と同じ数え方である。
+色の範囲（`Highlights`。`ext.Decoration` の `Range`）と同じく、`Line` は渡した `Text` の行（0 から。改行で分けた行）、`Byte` は行の先頭からのバイト数で数える。
 全角の文字も UTF-8 のバイトで数える。
+`Format` が `markdown` の部品は、本体がコードの囲みの行を除いて出すが、`Line` は除く前の `Text` の行である。
+`Text` に当たる行が無い所（囲みの行しか無いときに本体が置いた空の行、`markdown` の部品へ書き足した行）では `Cursor` は `nil` である。
 カーソルは文字の先頭にあるので、行末では最後の文字の先頭、空の行では 0 になる。
 分割したペイン（`OpenPane`）、中央のポップアップ、切り替えの部品のテキストの子のどれでも入る。
 カーソルの近くのポップアップは、`Focus` を `true` にして開いたときだけ部品の中でキーを打てる。
 一覧、木、入力の行、ファインダー、出力と入力の行の組の部品では `nil` である。
 図や表をテキストで描き、カーソルを置いた所の項目を `<CR>` で開くときに使う。
 
+位置は、キーを打った時点に本体が出していた中身で数える。
+`UpdateView` は本体の応答を待たないので、描き直しを送った直後に打たれたキー（先行入力、マクロの再生）は、描き直す前の中身の位置で届く。
+どの中身の位置かは `ViewEvent.Seq` で見分ける。
+本体は、`UpdateView` の `Seq` を中身の印として覚え、その中身の中で打ったキーの `Seq` に入れる（開いたときの中身は 0）。
+描き直すたびに 1 から増やす `Seq` を付けて送り、`Seq` ごとに中身と位置の対応を残しておき、届いた `Seq` の対応で引く。
+描き直しが無いまま続けて打ったキーは、同じ `Seq` で届く。
+`Seq` を付けずに描き直すと、どの知らせも `Seq` が 0 になり、どの中身の位置かは見分けられない。
+
 ```go
 // manifest.json: "popupKeys": [{ "id": "hello.open", "keys": "<CR>" }]
+var (
+	mu    sync.Mutex
+	seq   uint64
+	drawn = map[uint64]map[ext.Position]string{} // Seq ごとの、位置から開くファイルへの対応（開いたときの中身は Seq 0）
+)
+
+// redraw は、図を描き直す。対応 m を新しい Seq で覚えてから送る。
+func redraw(s *server.Server, view ext.ViewID, text string, m map[ext.Position]string) {
+	mu.Lock()
+	seq++
+	n := seq
+	drawn[n] = m
+	mu.Unlock()
+	_ = s.UpdateView(ext.ViewUpdateParams{View: view, Seq: n, Component: ext.ViewComponent{Kind: ext.ViewText, Text: text}})
+}
+
 s.OnView(func(_ context.Context, e *server.ViewEvent) {
 	if e.Kind != server.ViewKey || e.Key != "hello.open" || e.Cursor == nil {
 		return // 古い本体（0.40.0 まで）は Cursor を送らない
 	}
-	if path, ok := lookup(e.Cursor.Line, e.Cursor.Byte); ok { // 描いたときに覚えた、行とバイトの範囲からファイルを引く
+	mu.Lock()
+	path, ok := drawn[e.Seq][*e.Cursor] // 位置を数えた中身の対応で引く（実際は、行とバイトの範囲で引く）
+	mu.Unlock()
+	if ok {
 		go func() { _, _ = s.OpenEditor(context.Background(), ext.EditorOpenParams{Path: path, Focus: true}) }()
 	}
 })
 ```
 
-位置は、キーを打った時点の本体の表示の行で数える。
-`UpdateView` で中身を描き直すときは、キーの知らせが描き直しの前の中身の位置であることがあるので、描いた中身と位置の対応を、知らせが届くまで残しておく。
-`AppendView` で書き足した 1 行が上限（`ext.ViewTextMaxLineBytes`）を超えて次の行へ送られたときは、送った後の行で数える。
+古い `Seq` の対応は、新しい `Seq` のキーが届いた後に捨ててよい。
+描き直した後のカーソルは、前と同じ行の同じバイトに置き、全角の文字の途中なら文字の先頭へ、短くなった行なら最後の文字の先頭へ寄せる。
+`AppendView` で書き足しても `Seq` は変わらない。
+書き足した 1 行が上限（`ext.ViewTextMaxLineBytes`）を超えて次の行へ送られたときと、古い行を捨てたときは、本体の行（`server.TextLog` の写しと同じ行）で数える。
 
 ### yaegi の制限
 

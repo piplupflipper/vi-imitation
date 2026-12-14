@@ -115,6 +115,13 @@ type floatContent struct {
 	iconColumn bool
 	// tailState は、末尾へ書き足す部品（テキストと、書き足すテキストと入力の行の組の出力）の書き足しと追従の状態である（viewappend.go）。
 	tailState
+	// textLines は、テキストの部品のバッファの行ごとの、元の Text の行の番号である（textLineMap。Markdown の部品だけ。-1 は元の行が無い）。
+	// nil なら、バッファの行と Text の行は同じである。view/key の Cursor を Highlights と同じ数え方にするのに使う（FR-412）。
+	textLines []int
+	// seq は、いま出している中身を最後に置き換えた view/update の Seq（ext.ViewUpdateParams.Seq）である。開いたときの中身は 0 である。
+	// テキストの部品の view/key に Cursor と対で入れ、拡張機能が、位置をどの中身で数えたかを見分けられるようにする（FR-412）。
+	// view/append では変えない。ファインダーの一覧の番号は listSeq で、これとは別である。
+	seq uint64
 	// con は、書き足すテキストと入力の行の組（floatConsole）の、入力の行（bs）のほかの状態である（console.go）。ほかの部品では nil である。
 	con *consoleState
 }
@@ -720,7 +727,8 @@ func floatItem(f *floatState) string {
 // children を並べた項目は、その子を出しているときだけ引き、切り替えの部品でない部品では引かない（FR-271）。
 // action が子を切り替える操作（ext.PopupKeyChildNext など）のキーは、拡張機能を呼ばずに子を切り替える（切り替えの部品でなければ何もしない）。
 // view/key の Child には、キーを打ったときに出していた子の ID を入れる。
-// テキストの部品（切り替えの部品のテキストの子を含む）では、view/key の Cursor に、打った時点のカーソルの位置を入れる（FR-412）。
+// テキストの部品（切り替えの部品のテキストの子を含む）では、view/key の Cursor に、打った時点のカーソルの位置を元の Text の行で入れ、
+// Seq に、その中身を置いた view/update の Seq を入れる（FR-412）。
 // 子を切り替える action の項目がある部品では、回数の数字を預かり（floatState.count）、子を切り替える action のキーなら回数の数だけ進む。
 // ほかのキーなら預かった数字を held で State へ返し、回数とキーを今までどおり本体の既定のキーとして解釈させる（子のキーも回数を読まない）。
 //
@@ -792,11 +800,15 @@ func (e *Editor) popupKey(f *floatState, k editcmd.Key, st *command.State) (bool
 			case floatFinder:
 				p.Item, p.Input = floatItem(f), f.bs.buf.Line(0)
 			case floatText:
-				// テキストの部品では、打った時点のカーソルの行と行の中のバイトを知らせる（FR-412）。切り替えの部品の子なら、
-				// f.bs は出している子のバッファである。分割したペインのキーも enterPane で f を出してから来るので、同じ位置を読む。
+				// テキストの部品では、打った時点のカーソルの行と行の中のバイトを、元の Text の行で知らせ、その中身を置いた
+				// view/update の Seq を添える（FR-412）。切り替えの部品の子なら、f.bs と f.seq は出している子のものである。
+				// 分割したペインのキーも enterPane で f を出してから来るので、同じ位置を読む。
+				// 元の Text に当たる行が無い（Markdown の部品で本体が置いた空の行など）なら、どちらも省く。
 				p.Item = floatItem(f)
-				c := toExtPos(f.bs.state.Cursor())
-				p.Cursor = &c
+				c := f.bs.state.Cursor()
+				if line, ok := f.textSourceLine(c.Line); ok {
+					p.Cursor, p.Seq = &ext.Position{Line: line, Byte: c.Byte}, f.seq
+				}
 			case floatList, floatTree:
 				p.Item = floatItem(f)
 			}
@@ -1116,7 +1128,7 @@ func floatLines(c ext.ViewComponent, expanded map[string]bool, icons *itemIcons)
 	switch c.Kind {
 	case ext.ViewText:
 		if c.Format == ext.PopupMarkdown {
-			lines, decs = markdownLines(c.Text, c.Highlights)
+			lines, decs, _ = markdownLines(c.Text, c.Highlights)
 			return lines, nil, decs
 		}
 		// 行は Vim と同じく数え、末尾の改行は 1 つだけを除く（"a\n\n" は "a" と空の行の 2 行）。view/append で書き足した中身を
@@ -1199,10 +1211,11 @@ func floatLines(c ext.ViewComponent, expanded map[string]bool, icons *itemIcons)
 // markdownLines は、Markdown の本文 text からコードの囲みの行を除いた行（ui.StripCodeFences と同じ規則）と、
 // 色を付ける範囲 decs を除いた後の行の位置へずらしたものを返す（ext.ViewComponent.Highlights の契約。PR #242 のレビューの必須 3）。
 // 始まりか終わりが除いた行にある範囲は捨てる。
-func markdownLines(text string, decs []ext.Decoration) ([]string, []ext.Decoration) {
+// from は、除いた後の行ごとの元の行の番号である（view/key の Cursor を元の行へ戻す。FR-412）。囲みの行しか無く、本体が空の行を
+// 1 つ置いたときは、その行の値を -1（元の行が無い）にする。
+func markdownLines(text string, decs []ext.Decoration) (lines []string, out []ext.Decoration, from []int) {
 	src := strings.Split(strings.TrimRight(text, "\n"), "\n")
 	to := make([]int, len(src)) // 元の行から、除いた後の行への対応。除いた行は -1
-	var lines []string
 	for i, l := range src {
 		t := strings.TrimLeft(l, " ")
 		if len(l)-len(t) <= 3 && (strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~")) {
@@ -1211,11 +1224,11 @@ func markdownLines(text string, decs []ext.Decoration) ([]string, []ext.Decorati
 		}
 		to[i] = len(lines)
 		lines = append(lines, l)
+		from = append(from, i)
 	}
 	if len(lines) == 0 {
-		lines = []string{""}
+		lines, from = []string{""}, []int{-1}
 	}
-	var out []ext.Decoration
 	for _, d := range decs {
 		s, e := d.Range.Start.Line, d.Range.End.Line
 		if s < 0 || e < 0 || s >= len(src) || e >= len(src) || to[s] < 0 || to[e] < 0 {
@@ -1224,7 +1237,29 @@ func markdownLines(text string, decs []ext.Decoration) ([]string, []ext.Decorati
 		d.Range.Start.Line, d.Range.End.Line = to[s], to[e]
 		out = append(out, d)
 	}
-	return lines, out
+	return lines, out, from
+}
+
+// textLineMap は、テキストの部品 c のバッファの行ごとの、元の Text の行の番号を返す（view/key の Cursor。FR-412）。
+// バッファの行と Text の行が同じ（Markdown でない）なら nil を返す。Markdown の部品は、コードの囲みの行を除くので対応が要る。
+func textLineMap(c ext.ViewComponent) []int {
+	if c.Kind != ext.ViewText || c.Format != ext.PopupMarkdown {
+		return nil
+	}
+	_, _, from := markdownLines(c.Text, nil)
+	return from
+}
+
+// textSourceLine は、テキストの部品の中身 f のバッファの行 line に当たる、元の Text の行の番号を返す（FR-412）。
+// 当たる行が無い（Markdown の部品で本体が置いた空の行、Markdown の部品へ書き足した行）なら false を返す。
+func (f *floatContent) textSourceLine(line int) (int, bool) {
+	if f.textLines == nil {
+		return line, true
+	}
+	if line < 0 || line >= len(f.textLines) || f.textLines[line] < 0 {
+		return 0, false
+	}
+	return f.textLines[line], true
 }
 
 // initExpanded は、木の項目の開閉の状態を m に入れる。ext.ViewItem.Expanded を書いた項目はそれに従い、
@@ -1307,6 +1342,7 @@ func (e *Editor) drawFloatContent(f *floatState, c ext.ViewComponent) {
 	}
 	if c.Kind == ext.ViewText {
 		f.textEOL = strings.HasSuffix(c.Text, "\n")
+		f.textLines = textLineMap(c)
 	}
 	f.decsOwned, f.followHeld = false, false
 	e.setPopupDecorations(f.bs, decs)
@@ -1340,6 +1376,7 @@ func (e *Editor) newComponentFloat(c ext.ViewComponent, extID string) *floatStat
 		return e.newSwitcherFloat(c, extID)
 	case ext.ViewText:
 		f.textEOL = strings.HasSuffix(c.Text, "\n")
+		f.textLines = textLineMap(c)
 	}
 	lines, rows, decs := floatLines(c, f.expanded, e.itemIcons(f.iconColumnFor(c.Items)))
 	f.rows = rows
@@ -1511,9 +1548,9 @@ func (e *Editor) viewUpdate(ev *exthost.ViewUpdate) {
 		switch {
 		case f.sw == nil:
 		case ev.Params.Child != "":
-			e.withView(c, func() { e.childUpdate(f, ev.Params.Child, ev.Params.Component) })
+			e.withView(c, func() { e.childUpdate(f, ev.Params.Child, ev.Params.Component, ev.Params.Seq) })
 		case ev.Params.Component.Kind == ext.ViewSwitcher:
-			e.withView(c, func() { e.switcherUpdate(f, ev.Params.Component) })
+			e.withView(c, func() { e.switcherUpdate(f, ev.Params.Component, ev.Params.Seq) })
 		}
 		return
 	}
@@ -1529,6 +1566,7 @@ func (e *Editor) viewUpdate(ev *exthost.ViewUpdate) {
 			f.title = ev.Params.Component.Title
 		}
 		e.setFloatContent(f, ev.Params.Component)
+		f.seq = ev.Params.Seq // テキストの部品の view/key に入れる（FR-412）。当てる順の扱いは変えない
 	})
 }
 

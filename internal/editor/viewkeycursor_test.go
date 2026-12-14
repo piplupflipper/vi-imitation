@@ -2,6 +2,7 @@ package editor
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 )
@@ -51,6 +52,92 @@ func TestViewKeyTextCursorPopup(t *testing.T) {
 	h.waitMessage(fmt.Sprintf("view %d kind=3 item=one key=fake.pick", view))
 	if m := h.message(); strings.Contains(m, "cursor=") {
 		t.Errorf("一覧の view/key に cursor が入った: %q", m)
+	}
+}
+
+// view/key の seq は、位置を数えた中身を置いた view/update の Seq である（開いたときの中身は 0 で省く）。拡張機能が描き直しの
+// view/update を送る前に打ったキーは、前の中身の位置と前の Seq で届き、描き直した後に打ったキーは、新しい中身の位置と新しい Seq で届く。
+// 描き直した後のカーソルは前と同じバイトに置き、全角の文字の途中なら文字の先頭へ、短くなった行なら最後の文字の先頭へ寄せる
+// （PR #645 のレビューの必須 1 と推奨 1）。
+//
+// req: FR-412
+func TestViewKeyTextCursorRedraw(t *testing.T) {
+	h := start(t, Config{Extensions: fakeSpecs(t)})
+	release := func(n int) {
+		t.Helper()
+		path := fakeReleasePath(os.Getpid(), fmt.Sprint("redraw", n))
+		t.Cleanup(func() { _ = os.Remove(path) })
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.keys(":fake.popup wtext<CR>")
+	h.eventually("テキストのポップアップ", func() bool {
+		return h.e.float != nil && h.e.float.ext == "fake" && h.e.float.kind == floatText && h.e.float.focused
+	})
+	var view uint64
+	h.e.do(func() { view = h.e.float.id })
+	h.waitPopupOpened(view)
+
+	// zr で描き直しを頼んだが、拡張機能がまだ送っていない間の x は、前の中身（Seq 0）の位置で届く。
+	h.keys("$zrx")
+	h.waitMessage(fmt.Sprintf("view %d kind=3 item= key=fake.pick cursor=0:10", view))
+	release(1)
+	h.eventually("1 回目の描き直し", func() bool { return popupText(h.e) == "abcdeあいう\nxy" })
+	// 0:10 は、新しい中身では全角の文字（い。8〜10 バイト）の途中なので、文字の先頭の 8 に寄る。
+	h.keys("x")
+	h.waitMessage(fmt.Sprintf("view %d kind=3 item= key=fake.pick seq=1 input= cursor=0:8", view))
+	// 描き直しが無いまま打ったキーは、同じ Seq で届く。
+	h.keys("jx")
+	h.waitMessage(fmt.Sprintf("view %d kind=3 item= key=fake.pick seq=1 input= cursor=1:1", view))
+
+	h.keys("kzr")
+	h.waitMessage(fmt.Sprintf("view %d kind=3 item= key=fake.redraw seq=1 input= cursor=0:8", view))
+	release(2)
+	h.eventually("2 回目の描き直し", func() bool { return popupText(h.e) == "ab" })
+	// 短くなった行では、最後の文字の先頭に寄る。
+	h.keys("x")
+	h.waitMessage(fmt.Sprintf("view %d kind=3 item= key=fake.pick seq=2 input= cursor=0:1", view))
+}
+
+// Markdown の部品の cursor は、本体が除いたコードの囲みの行も数えた元の Text の行で、色の範囲（Highlights）と同じ数え方である。
+// 元の Text に当たる行が無い所（囲みの行しか無いときに本体が置いた空の行）では cursor を省く（PR #645 のレビューの必須 2）。
+//
+// req: FR-412
+func TestViewKeyTextCursorMarkdown(t *testing.T) {
+	h := start(t, Config{Extensions: fakeSpecs(t)})
+	open := func(kind string) uint64 {
+		t.Helper()
+		var prev uint64
+		h.e.do(func() {
+			if h.e.float != nil {
+				prev = h.e.float.id
+			}
+		})
+		h.keys(":fake.popup " + kind + "<CR>")
+		h.eventually(kind, func() bool {
+			return h.e.float != nil && h.e.float.id != prev && h.e.float.ext == "fake" && h.e.float.kind == floatText && h.e.float.focused
+		})
+		var view uint64
+		h.e.do(func() { view = h.e.float.id })
+		h.waitPopupOpened(view)
+		return view
+	}
+	view := open("mdtext")
+	if got := popupText(h.e); got != "foo.py\nbar.py" {
+		t.Fatalf("Markdown の部品の中身 = %q", got)
+	}
+	h.keys("x")
+	h.waitMessage(fmt.Sprintf("view %d kind=3 item= key=fake.pick cursor=1:0", view))
+	h.keys("G$x")
+	h.waitMessage(fmt.Sprintf("view %d kind=3 item= key=fake.pick cursor=3:5", view))
+
+	h.keys("<Esc>")
+	view = open("mdfence")
+	h.keys("x")
+	h.waitMessage(fmt.Sprintf("view %d kind=3 item= key=fake.pick", view))
+	if m := h.message(); strings.Contains(m, "cursor=") {
+		t.Errorf("元の行が無い所の view/key に cursor が入った: %q", m)
 	}
 }
 

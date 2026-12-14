@@ -75,6 +75,8 @@ func TestViewMessageJSON(t *testing.T) {
 	roundTrip(t, ViewKeyParams{View: 3, ID: "k", Cursor: &Position{}}, `{"view":3,"id":"k","cursor":{"line":0,"byte":0}}`)
 	roundTrip(t, ViewKeyParams{View: 3, ID: "k", Child: "out", Cursor: &Position{Line: 2, Byte: 9}},
 		`{"view":3,"id":"k","child":"out","cursor":{"line":2,"byte":9}}`)
+	roundTrip(t, ViewKeyParams{View: 3, ID: "k", Cursor: &Position{Line: 1}, Seq: 4},
+		`{"view":3,"id":"k","cursor":{"line":1,"byte":0},"seq":4}`)
 	roundTrip(t, InputChangeParams{View: 3, Text: "x"}, `{"view":3,"text":"x"}`)
 	roundTrip(t, InputChangeParams{View: 3, Text: "x", Seq: 2}, `{"view":3,"text":"x","seq":2}`)
 	roundTrip(t, ViewUpdateParams{View: 3, Seq: 2, Component: ViewComponent{Kind: ViewFinder, Items: []ViewItem{{ID: "a", Label: "A"}}}},

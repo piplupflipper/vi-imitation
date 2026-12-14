@@ -320,7 +320,8 @@ func (e *Editor) childKey(f *floatState, k editcmd.Key) bool {
 // 知らない子と、部品の種類が子を作ったときと違う更新は捨てる。カーソルと木の開閉を保つ規則は、子でない部品の view/update と同じである。
 //
 // req: FR-270
-func (e *Editor) childUpdate(f *floatState, id string, c ext.ViewComponent) {
+// seq は view/update の Seq で、置き換えた子の中身に覚える（view/key の Seq。FR-412）。
+func (e *Editor) childUpdate(f *floatState, id string, c ext.ViewComponent, seq uint64) {
 	i := f.sw.index(id)
 	if i < 0 {
 		return
@@ -330,6 +331,7 @@ func (e *Editor) childUpdate(f *floatState, id string, c ext.ViewComponent) {
 		return
 	}
 	f.withContent(ct, func() { e.setFloatContent(f, c) })
+	ct.seq = seq
 }
 
 // switcherUpdate は、切り替えの部品 f の全体を置き換える view/update（部品 c）を当てる（FR-270）。
@@ -338,7 +340,9 @@ func (e *Editor) childUpdate(f *floatState, id string, c ext.ViewComponent) {
 // 選んでいた子が無くなったら最初の子を選ぶ。子のキーを読めない更新は捨てる。
 //
 // req: FR-270
-func (e *Editor) switcherUpdate(f *floatState, c ext.ViewComponent) {
+//
+// seq は view/update の Seq で、中身を置き換えた子と新しく作った子に覚える（view/key の Seq。FR-412）。選ぶ子だけを替える更新では覚えない。
+func (e *Editor) switcherUpdate(f *floatState, c ext.ViewComponent, seq uint64) {
 	if len(c.Children) == 0 {
 		// 選ぶ子だけを替える（ext.ViewUpdateParams.SelectsOnly）。子の中身は変えない。知らない子なら捨てる。
 		if i := f.sw.index(c.Selected); i >= 0 {
@@ -374,6 +378,7 @@ func (e *Editor) switcherUpdate(f *floatState, c ext.ViewComponent) {
 		} else {
 			sc = &switchChild{id: ch.ID, content: e.newChildContent(ch, f.ext)}
 		}
+		sc.content.seq = seq
 		sc.title, sc.keyText, sc.key, sc.hasKey = ch.Title, ch.Key, keys[i], has[i]
 		next = append(next, sc)
 	}

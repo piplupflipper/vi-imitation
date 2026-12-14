@@ -122,6 +122,11 @@ func (e *Editor) appendFloatText(f *floatState, text string, spans []ext.ViewSpa
 	}
 	e.commitChange(bs, ch)
 	f.textEOL = eolAfter
+	if f.textLines != nil && drop > 0 {
+		// Markdown の部品の、バッファの行から元の Text の行への対応（FR-412）を、捨てた行の分だけ詰める。
+		// 書き足した行は対応の外になり、元の行が無いものとして扱う（textSourceLine）。
+		f.textLines = f.textLines[min(drop, len(f.textLines)):]
+	}
 
 	for i, ss := range lineSpans {
 		line := first + i + shift // 一覧の行の番号は、shift を足した番号で持つ
