@@ -37,7 +37,6 @@ Vim との違いは [docs/vim-differences.md](vim-differences.md) にある。
 設定ファイルの書き方、拡張機能のコマンドのキーへの割り当て、標準の拡張機能（LSP、DAP、ACP、MCP など）ごとのコマンドと使い方は [docs/usage.md](usage.md) にある。
 端末は xterm の制御シーケンスで制御する（代替画面、bracketed paste、24 ビット色、カーソルの形）。terminfo は読まない。
 実際の端末で動きを確かめたのは、2026-11-16 時点で tmux 3.4 の中だけである。
-F キーと Insert キーは、キーの型（`internal/editcmd`）に対応する種類が無いので、押しても何もしない。
 
 ## 開発
 

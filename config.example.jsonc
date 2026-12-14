@@ -26,16 +26,40 @@
       "<C-w>": { "action": "insert.delete-prev-word" }, // 前の単語を消す（行の先頭では前の行とつなげる）
       "<C-u>": { "action": "insert.delete-to-line-start" }, // カーソルから行の先頭まで消す
     },
-    // 外部の TUI を、端末多重化ソフト（tmux、herdr）の画面の中央のポップアップで開く（:terminal.popup keifu-wt に当たる）。
-    // 端末多重化ソフトの外では :! と同じく端末を渡して動かす。使うときはコメントを外し、keifu-wt を手元にあるコマンドに替える。
-    // 説明は docs/usage.md の「コマンドをポップアップで動かす」にある
-    // 下の <Leader>gm は、origin/develop と HEAD の merge-base との差分があるファイルの一覧を開く（:git.changes origin/develop... に当たる）。
-    // 既定の <Leader>gV は既定のブランチ（origin/HEAD、origin/main など）との merge-base と比べるので、別のブランチへ MR を出すときに使う。
-    // 説明は docs/usage.md の「ブランチとの差分があるファイルを見比べる」にある
-    // "normal": {
-    //   "<Leader>gk": { "command": "terminal.popup", "args": "keifu-wt" },
-    //   "<Leader>gm": { "command": "git.changes", "args": "origin/develop..." },
-    // },
+    "normal": {
+      // LSP と DAP の操作を、VS Code の既定のキー（Windows と Linux）と同じ F キーに割り当てる（要件定義 4.11）。
+      // 本体の既定のキー（<leader>l? と <leader>d? の一覧）はそのまま使える。説明は docs/usage.md の「LSP と DAP の既定のキー」にある。
+      // VS Code の Ctrl+. や Ctrl+Shift+O のような Ctrl と文字の組は、端末から本体へ届かないか、Vim の既定のキーと重なるので割り当てない
+      "<F5>": { "action": "debug.continue" }, // デバッグを始める、続行する
+      "<S-F5>": { "action": "debug.terminate" }, // デバッグを終える
+      "<C-S-F5>": { "action": "debug.restart" }, // デバッグをやり直す
+      "<F6>": { "action": "debug.pause" }, // 一時停止する
+      "<F9>": { "action": "breakpoint.toggle" }, // ブレークポイントを切り替える
+      "<F10>": { "action": "debug.stepOver" }, // ステップオーバー
+      // ステップイン。Windows Terminal は既定で F11 を全画面の切り替えに使う。
+      // F11 を本体へ渡すには、Windows Terminal の settings.json の "keybindings" に { "id": "unbound", "keys": "f11" } を足して外す
+      "<F11>": { "action": "debug.stepIn" },
+      "<S-F11>": { "action": "debug.stepOut" }, // ステップアウト
+      "<F12>": { "action": "definition" }, // 定義へ移る
+      // 定義をポップアップで見る。VS Code の Peek Definition は、Windows が Alt+F12、Linux が Ctrl+Shift+F10 なので、両方に割り当てる
+      "<A-F12>": { "action": "peek.definition" },
+      "<C-S-F10>": { "action": "peek.definition" },
+      "<C-F12>": { "action": "implementation" }, // 実装へ移る
+      "<S-F12>": { "action": "references" }, // 参照の一覧
+      // 名前を変える。コマンドラインに :rename と空白を入れて止まるので、新しい名前を打って <CR> で実行する
+      "<F2>": ":rename ",
+      "<F8>": { "action": "diagnostic.next" }, // 次の診断へ移る
+      "<S-F8>": { "action": "diagnostic.prev" }, // 前の診断へ移る
+
+      // 外部の TUI を、端末多重化ソフト（tmux、herdr）の画面の中央のポップアップで開く（:terminal.popup keifu-wt に当たる）。
+      // 端末多重化ソフトの外では :! と同じく端末を渡して動かす。使うときはコメントを外し、keifu-wt を手元にあるコマンドに替える。
+      // 説明は docs/usage.md の「コマンドをポップアップで動かす」にある
+      // "<Leader>gk": { "command": "terminal.popup", "args": "keifu-wt" },
+      // 下の <Leader>gm は、origin/develop と HEAD の merge-base との差分があるファイルの一覧を開く（:git.changes origin/develop... に当たる）。
+      // 既定の <Leader>gV は既定のブランチ（origin/HEAD、origin/main など）との merge-base と比べるので、別のブランチへ MR を出すときに使う。
+      // 説明は docs/usage.md の「ブランチとの差分があるファイルを見比べる」にある
+      // "<Leader>gm": { "command": "git.changes", "args": "origin/develop..." },
+    },
   },
 
   "colorscheme": "iceberg",

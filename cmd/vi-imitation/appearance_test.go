@@ -43,8 +43,20 @@ func TestConfigExample(t *testing.T) {
 		"<C-d>": "insert.delete-char", "<C-k>": "insert.delete-to-line-end",
 		"<C-w>": "insert.delete-prev-word", "<C-u>": "insert.delete-to-line-start", // #260
 	}
-	if !reflect.DeepEqual(cfg.KeymapActions, map[string]map[string]string{"insert": wantInsert}) {
+	// ノーマルモードの、VS Code の既定のキーに合わせた LSP と DAP の F キー（#628）。
+	wantNormal := map[string]string{
+		"<F5>": "debug.continue", "<S-F5>": "debug.terminate", "<C-S-F5>": "debug.restart", "<F6>": "debug.pause",
+		"<F9>": "breakpoint.toggle", "<F10>": "debug.stepOver", "<F11>": "debug.stepIn", "<S-F11>": "debug.stepOut",
+		"<F12>": "definition", "<A-F12>": "peek.definition", "<C-S-F10>": "peek.definition",
+		"<C-F12>": "implementation", "<S-F12>": "references",
+		"<F8>": "diagnostic.next", "<S-F8>": "diagnostic.prev",
+	}
+	if !reflect.DeepEqual(cfg.KeymapActions, map[string]map[string]string{"insert": wantInsert, "normal": wantNormal}) {
 		t.Errorf("keymap の操作 = %v", cfg.KeymapActions)
+	}
+	// <F2> は、:rename と空白をコマンドラインに入れて止まるキーの列である（#628）。
+	if got := cfg.Keymap["normal"]["<F2>"]; got != ":rename " {
+		t.Errorf("keymap の normal の <F2> = %q", got)
 	}
 	if cfg.ColorScheme != "iceberg" || len(cfg.SchemeColors) == 0 {
 		t.Errorf("colorscheme %q, 配色 %d 件", cfg.ColorScheme, len(cfg.SchemeColors))
