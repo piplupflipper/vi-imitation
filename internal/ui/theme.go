@@ -26,6 +26,8 @@ const (
 	StyleTag = "tag"
 	// StyleAttribute は、マークアップ（JSX など）のタグの属性の名前である（tree-sitter のキャプチャ名 @attribute。FR-330）。
 	StyleAttribute = "attribute"
+	// StyleLabel は、ラベル（C の goto の飛び先、Rust のライフタイム、YAML のアンカーなど）の名前である（tree-sitter のキャプチャ名 @label。FR-404）。
+	StyleLabel = "label"
 
 	// StyleVisual は、ビジュアルモードの選択の範囲である。
 	StyleVisual = "visual"
@@ -219,7 +221,7 @@ const (
 // styleNames は、本体が色を付ける対象の名前の全部である（StyleNames）。
 var styleNames = []string{
 	StyleComment, StyleKeyword, StyleString, StyleNumber, StyleConstant, StyleFunction, StyleType, StyleVariable,
-	StyleOperator, StylePunctuation, StyleTag, StyleAttribute,
+	StyleOperator, StylePunctuation, StyleTag, StyleAttribute, StyleLabel,
 	StyleVisual, StyleStatusLine, StyleStatusLineNC, StyleNonText, StyleSpecialKey, StyleWhitespace, StyleLineNr, StyleSearch, StyleIncSearch, StyleYank,
 	StyleMessageInfo, StyleMessageWarning, StyleMessageError,
 	StyleDiagnosticError, StyleDiagnosticWarning, StyleDiagnosticInfo, StyleDiagnosticHint,
@@ -495,6 +497,8 @@ func DefaultTheme() Theme {
 //   - StyleTag は StyleKeyword、StyleAttribute は StyleType（Vim 9.1 の syntax/html.vim のリンク。htmlTagName は htmlStatement を経て
 //     Statement、htmlArg は Type。FR-331）。#457 より前に書いた利用者の配色は tag と attribute を持たないので、
 //     既定の対応に固定の色を置くと、その配色の中でこの 2 つだけが配色の外の色になる（PR #458 のレビューの推奨 1）
+//   - StyleLabel は StyleKeyword（Vim 9.1 の Label は Statement へのリンク。2026-12-14 に vim -Nu NONE の :hi Label で確かめた。FR-404）。
+//     #626 より前に書いた利用者の配色は label を持たないので、tag と attribute と同じ理由で引き継ぐ
 //   - Markdown の要素の色（#548）のうち、Vim 9.1 の syntax/markdown.vim のリンク先が本体の色の名前に当たるもの。
 //     StyleMarkdownQuote は StyleComment（markdownBlockquote → Comment）、StyleMarkdownURL は StyleNumber（markdownUrl → Float → Number）、
 //     StyleMarkdownCheckboxUnchecked と StyleMarkdownCheckboxChecked は StyleKeyword（チェックボックスを含む箇条書きの記号の
@@ -502,10 +506,11 @@ func DefaultTheme() Theme {
 //     本体が出せないので、同梱の iceberg と同じく StyleComment の色で薄く見せる。#548 より前に書いた利用者の配色は Markdown の名前を持たないので、
 //     その配色の色で描くために引き継ぐ（tag と attribute と同じ理由）
 //
-// req: FR-258, FR-331, FR-384
+// req: FR-258, FR-331, FR-384, FR-404
 var styleLinks = map[string]string{
 	StyleTag:                       StyleKeyword,
 	StyleAttribute:                 StyleType,
+	StyleLabel:                     StyleKeyword,
 	StyleBand:                      StylePopup,
 	StyleBandLineNr:                StyleLineNr,
 	StyleInlayHint:                 StyleNonText,

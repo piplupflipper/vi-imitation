@@ -34,6 +34,8 @@
   // Neovim 0.12.5 の既定のリンク @tag.builtin → Special で描かれる（2026-11-27 にオーナーの nvim で .tsx を開いて確かめた）
   "tag": { "fg": "#b4be82" }, // Special
   "attribute": { "fg": "#a093c7" }, // TSTagAttribute → htmlArg → Constant
+  // ラベル。オーナーの nvim で @label のリンク先を引いた色（2026-12-14。#626）。Neovim では Vim の Label（Statement）と違い Special になる
+  "label": { "fg": "#b4be82" }, // Special
 
   // 画面の部品
   "visual": { "bg": "#272c42" }, // Visual

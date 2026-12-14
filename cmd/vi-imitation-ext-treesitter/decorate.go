@@ -28,6 +28,8 @@ type capture struct {
 //     precedenceLast は、後に書かれたパターンを採る（FR-402）
 //   - 同じパターンが同じ範囲に複数のキャプチャを付けたら（(comment) @comment @spell など）、優先の順によらず、先に返ったキャプチャを採る
 //   - 採ったキャプチャが色を付けない名前（styleFor が noStyle を返す）なら、その範囲にはそのキャプチャの色を付けない（外側のキャプチャの色が残る）
+//   - 採ったキャプチャが外側の色を消す名前（styleFor が clearStyle を返す。文字列に埋め込んだ式の @embedded など）なら、
+//     その範囲を本文の色に戻す。範囲は一覧に入らず、外側の色の範囲はその前と後ろに分かれる（FR-405）
 //   - 範囲が入れ子になっていれば、内側のキャプチャの色を採る（文字列の中のエスケープなど）
 //
 // document の cancel が真を返したら、途中でやめて nil を返す（#556。cancelCheckEvery の doc）。
@@ -63,8 +65,11 @@ func (d *document) decorations() []ext.Decoration {
 // 返す列の添字 i は、バイト位置 from+i の色である。
 // 範囲に掛かるキャプチャだけを使うが、範囲に掛かるキャプチャの重なりの決め方は全文と同じなので、全文で決めた色と同じになる。
 // 見出しの帯（sticky.go）の行に、本文と同じ色を付けるのに使う。
+// 色の無い所は noStyle である。外側の色を消した所も noStyle にし、clearStyle は返さない。
 //
 // document の cancel が真を返したら、途中でやめて nil を返す。
+//
+// req: FR-405
 func (d *document) paint(from, to int) []styleID {
 	caps, ok := d.captures(from, to)
 	if !ok {
@@ -85,11 +90,15 @@ func (d *document) paint(from, to int) []styleID {
 		if k%cancelCheckEvery == cancelCheckEvery-1 && d.cancelled() {
 			return nil
 		}
-		if c.style == noStyle {
+		style := c.style
+		switch style {
+		case noStyle:
 			continue
+		case clearStyle:
+			style = noStyle
 		}
 		for i := max(c.start, from); i < min(c.end, to); i++ {
-			paint[i-from] = c.style
+			paint[i-from] = style
 		}
 	}
 	return paint

@@ -622,7 +622,7 @@ Vim の `mapleader` は、マッピングを定義した時点の値で置き換
 `statusline` の太字は外せないので、部品を太字にしたくないときは `statusline` 自体を書き換える。
 
 色を付ける対象の名前は次のとおりである。
-構文の色の 12 個の名前は、拡張機能（tree-sitter など）が `decoration/set` の `style` で使う名前と同じで、前に `syntax.` を付けない。
+構文の色の 13 個の名前は、拡張機能（tree-sitter など）が `decoration/set` の `style` で使う名前と同じで、前に `syntax.` を付けない。
 表に無い名前の範囲には色を付けない。
 拡張機能は、名前の色の上に、拡張機能が決めた色（インレイヒントの薄い色、色コードの文字の範囲のその色など）を直に重ねることもある。直に重ねた色は `colors` では変えられない（拡張機能の設定で変える）。
 
@@ -630,6 +630,7 @@ Vim の `mapleader` は、マッピングを定義した時点の値で置き換
 |---|---|---|
 | `comment`、`keyword`、`string`、`number`、`constant`、`function`、`type`、`variable`、`operator`、`punctuation` | 構文の色（基本設計 6.1） | 端末の 16 色の一部。`variable` と `punctuation` は色なし |
 | `tag`、`attribute` | JSX などのタグの名前と属性の名前（構文の色。基本設計 6.1） | 書いていなければ、`tag` は `keyword` の、`attribute` は `type` の今の色を引き継ぐ（Vim の HTML の構文の色と同じ対応）。`tag` と `attribute` を書いていない配色では、その配色の `keyword` と `type` の色になる。同梱の iceberg は `#b4be82` と `#a093c7` を書いている |
+| `label` | ラベル（C の `goto` の飛び先、Rust のライフタイム、YAML のアンカーなど）の名前（構文の色。基本設計 6.1） | 書いていなければ、`keyword` の今の色を引き継ぐ（Vim の `Label` と同じ対応）。同梱の iceberg は `#b4be82` を書いている |
 | `visual` | ビジュアルモードの選択の範囲 | 反転 |
 | `statusline` | ステータス行 | 反転と太字 |
 | `statuslinenc` | 出力の欄の下の行 | 反転 |
@@ -2909,6 +2910,21 @@ hlchunk.nvim との違いは次のとおりである（[基本設計](basic-desi
 色の付け方のクエリには、パーサのリポジトリの公式の `queries/highlights.scm` を使う。
 nvim-treesitter のクエリは、Neovim だけが解釈する述語（`#lua-match?`）を使うので、そのままでは色を誤る。
 
+クエリのキャプチャ名は、[色の種類](#見た目の設定)に写して色を付ける。
+同じ名前の種類があればその種類に写し、無ければ次の表のとおりに写す。
+`@method.call` のようにドットで細分された名前は、後ろを除いた名前と同じに写す。
+
+| キャプチャ名 | 写す種類 |
+|---|---|
+| `@boolean` | `constant` |
+| `@conditional`、`@repeat`、`@preproc` | `keyword` |
+| `@method` | `function` |
+| `@parameter`、`@field`、`@property`、`@constructor` | `variable` |
+| `@delimiter` | `punctuation` |
+| `@escape` | `string` |
+| `@embedded`、`@none` | 本文の色。文字列の中に埋め込んだ式（bash の `"${x}"` と `"$(cmd)"`、Python の f 文字列の `{…}` など）を、外側の文字列の色にしない。式の中の変数や関数の色は付く |
+| ほかの名前（`@spell` など） | 色を付けない。外側の範囲に色があれば、その色のままになる |
+
 次のときは、そのパーサだけを使わない。
 ほかのパーサと同梱の言語は、そのまま使える。
 
@@ -3050,7 +3066,8 @@ TypeScript と TSX のパーサ（tree-sitter-typescript）のハイライトの
 
 - 優先の順は、`queries` を並べた順につないだ全体で決まる。継いだファイルと自身のファイルは区別しない
 - 継ぐパーサの `precedence` は引き継がない。上の例の `cpp` にも `"precedence": "last"` が要る
-- 採ったパターンのキャプチャが[色の種類](#見た目の設定)に無い名前なら、その範囲には色を付けない。YAML の鍵（`@property`）は本文の色になり、値の文字列と見分けられる。Lua では、引数の宣言（`@parameter`）、テーブルの項目の名前（`@field`）、テーブルの波括弧（`@constructor`）、メソッド名（`function M:meth()` の定義の `@method` と、`t:call()` の呼び出しの `@method.call`）も本文の色になる
+- YAML の鍵（`@property`）は `variable` の色になり、値の文字列と見分けられる。Lua では、引数の宣言（`@parameter`）、テーブルの項目の名前（`@field`）、テーブルの波括弧（`@constructor`）も `variable` の色に、メソッド名（`function M:meth()` の定義の `@method` と、`t:call()` の呼び出しの `@method.call`）は `function` の色になる
+- 採ったパターンのキャプチャが、写す種類の無い名前（[パーサを足す](#パーサを足す)の表の「ほかの名前」）なら、その範囲には色を付けない
 - `precedence` だけを変えたときは、server を起動し直せばよい。取得とビルドはやり直さない
 
 2026-12-14 に、`make dist` の配布物の本体を tmux の中で起動し、上の例のパーサの設定で C、C++、Lua、YAML のファイルを開いて、関数名と定数にそれぞれの色が付くことと、YAML の鍵と値の色が分かれることを確かめた（tmux 3.4、git 2.43.0、gcc 13.3.0）。
