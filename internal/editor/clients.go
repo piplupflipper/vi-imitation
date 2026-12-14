@@ -221,6 +221,8 @@ var ErrStopped = errors.New("editor: event loop stopped")
 
 // ErrSplitCanceled は、diff/start で分割したペインの client が繋いだときに、その見比べの待ちを既に捨てていた
 // （まだタブでない版を buffer/dispose で閉じた、期限を過ぎた、分割に失敗した）ことを表す（#446）。
+// :tab.split（FR-410）で分割したペインの client が繋いだときに、切り出しの待ちを既に捨てていた（切り出すタブが閉じた、
+// 別の client へ送られた、元の client が終わった、期限を過ぎた）ときも返す。
 // Attach はこの誤りを返して client を繋がない。server は理由を付けずに client を終わらせ、ペインを閉じさせる。
 var ErrSplitCanceled = errors.New("editor: the diff this split pane was for has been canceled")
 
@@ -271,9 +273,10 @@ func (e *Editor) attach(req attachRequest) {
 	info := req.info
 	token := takeSplitToken(&info)
 	e.diffDropStale(token)
-	if e.diff.takeCanceled(token) {
-		// diff/start で分割したペインの client だが、繋ぐ前に待ちを捨てた（版を閉じた、期限を過ぎた）。
-		// 空のタブで始めずに断り、ペインを閉じさせる（#446）。
+	e.tabSplitDropStale(token)
+	if e.diff.takeCanceled(token) || e.splitTab.takeCanceled(token) {
+		// diff/start か :tab.split で分割したペインの client だが、繋ぐ前に待ちを捨てた（版を閉じた、切り出すタブが閉じた、期限を過ぎた）。
+		// 空のタブで始めずに断り、ペインを閉じさせる（#446、FR-410）。
 		req.done <- ErrSplitCanceled
 		return
 	}
@@ -305,7 +308,11 @@ func (e *Editor) attach(req attachRequest) {
 		return
 	}
 	e.diffAdopt(token)
+	adopted := e.tabSplitAdopt(c, token)
 	e.startClient(c)
+	if adopted {
+		e.tabSplitStarted(c)
+	}
 	e.diffAttached(c, token)
 	req.done <- nil
 }

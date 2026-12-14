@@ -482,7 +482,7 @@ func TestSplitPaneHerdrApp(t *testing.T) {
 			sock := filepath.Join(t.TempDir(), "server.sock")
 			s.sock.Store(sock)
 			dir := t.TempDir()
-			if err := s.splitPane("t8", "", dir, "5", tc.left); err != nil {
+			if err := s.splitPane("t8", "", dir, "5", diffSplitOpts(tc.left)); err != nil {
 				t.Fatalf("splitPane = %v", err)
 			}
 			served := hc.Served()
@@ -520,7 +520,7 @@ func TestSplitPaneHerdrAppReturnsAfterModResult(t *testing.T) {
 	})
 	s := &Server{log: slog.New(slog.DiscardHandler)}
 	s.sock.Store(filepath.Join(t.TempDir(), "server.sock"))
-	if err := s.splitPane("t8", "", t.TempDir(), "5", true); err != nil {
+	if err := s.splitPane("t8", "", t.TempDir(), "5", diffSplitOpts(true)); err != nil {
 		t.Fatalf("splitPane = %v", err)
 	}
 	returned := time.Now()
@@ -555,7 +555,7 @@ func TestSplitPaneHerdrAppFindsTerminalByLabel(t *testing.T) {
 			})
 			s := &Server{log: slog.New(slog.DiscardHandler)}
 			s.sock.Store(filepath.Join(t.TempDir(), "server.sock"))
-			if err := s.splitPane("t8", "", t.TempDir(), "5", left); err != nil {
+			if err := s.splitPane("t8", "", t.TempDir(), "5", diffSplitOpts(left)); err != nil {
 				t.Fatalf("splitPane = %v, want nil（ラベルから新しい端末を見つける）", err)
 			}
 			served := hc.Served()

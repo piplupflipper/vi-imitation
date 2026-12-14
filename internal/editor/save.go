@@ -193,6 +193,12 @@ func (e *Editor) doAction(bs *bufferState, a ex.Action) error {
 				return errTabSendInPane
 			}
 			return errTabSendInPopup
+		case ex.ActionTabSplit:
+			// :tab.send と同じく、ポップアップとペインの部品の中では切り出さない（FR-410）。
+			if f == e.paneActive {
+				return errTabSplitInPane
+			}
+			return errTabSplitInPopup
 		case ex.ActionQuitAll, ex.ActionTabMove, ex.ActionDiff, ex.ActionTabNew:
 			// タブを対象にするコマンドは、ポップアップを閉じてから、開いたときのタブで行う。
 			e.closeFloat(true)
@@ -231,6 +237,8 @@ func (e *Editor) doAction(bs *bufferState, a ex.Action) error {
 		return nil
 	case ex.ActionTabSend:
 		return e.tabSend(bs, a)
+	case ex.ActionTabSplit:
+		return e.tabSplit(bs, a)
 	case ex.ActionOutput:
 		return e.outputAction(a)
 	case ex.ActionCheckTime:

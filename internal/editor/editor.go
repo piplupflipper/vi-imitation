@@ -212,14 +212,15 @@ type Config struct {
 	TabLine ui.TabLineMode
 	// TabLineParts は、タブの行に並べる部品の列（設定の tabline の left と right。FR-92）である。nil なら ui.DefaultTabLineParts を使う。
 	TabLineParts *ui.StatusLine
-	// SplitPane は、:diffsplit（基本設計 6.8。FR-99）で、from のペインを分割し、新しいペインで file を開く編集の client を、
-	// このエディタの server に繋ぐ形で起動する関数である（internal/mux の Mux.SplitPane を包んだもの）。dir は起動するディレクトリである。
-	// file が空なら、ファイルを渡さずに起動する（拡張機能の diff/start。diffstart.go）。
-	// left が true なら from のペインの左に、false なら右に開く（diff/start で、タブでないバッファが見比べの左の側 A のとき左。#437）。
-	// フォーカスは右のペインに置く（右に開いたら新しいペインへ移し、左に開いたら from のペインに残す）。
+	// SplitPane は、:diffsplit（基本設計 6.8。FR-99）と :tab.split（FR-410）で、from のペインを分割し、新しいペインで file を開く
+	// 編集の client を、このエディタの server に繋ぐ形で起動する関数である（internal/mux の Mux.SplitPane を包んだもの）。
+	// dir は起動するディレクトリである。
+	// file が空なら、ファイルを渡さずに起動する（拡張機能の diff/start と :tab.split。diffstart.go、tabsplit.go）。
+	// 開く向きとフォーカスは opts による。見比べでは、右に開いたら新しいペインへフォーカスを移し、左に開いたら from のペインに残す
+	// （diff/start で、タブでないバッファが見比べの左の側 A のとき左。#437）。:tab.split は、どの向きでも新しいペインへ移す。
 	// 新しい client は、環境変数 EnvSplit に token を入れて起動する。client はそれを Hello の Env で知らせ、イベントループが待ちと照らし合わせる。
-	// イベントループを止めないよう、別の goroutine で呼ぶ。nil なら :diffsplit は端末多重化ソフトの外として誤りにする。
-	SplitPane func(from, file, dir, token string, left bool) error
+	// イベントループを止めないよう、別の goroutine で呼ぶ。nil なら :diffsplit と :tab.split は端末多重化ソフトの外として誤りにする。
+	SplitPane func(from, file, dir, token string, opts SplitOptions) error
 	// FocusPane は、別の編集の client のタブのファイルを開こうとしたときに、from のペインから pane のペインへ
 	// フォーカスを移す関数である（FR-63。internal/mux の Mux.FocusPane を包んだもの）。ペインは ClientInfo.Pane である。
 	// イベントループを止めないよう、別の goroutine で呼ぶ。nil なら移さず、メッセージだけを出す。
@@ -415,6 +416,8 @@ type Editor struct {
 	questionGone chan struct{}
 	// diff は、見比べ（diff.go。基本設計 6.8）の状態である。
 	diff *diffState
+	// splitTab は、:tab.split（tabsplit.go。FR-410）の、分割したペインの client を待つ状態である。
+	splitTab tabSplitState
 	// intro は、起動の案内（intro.go。FR-205〜FR-207）の状態である。
 	intro introState
 

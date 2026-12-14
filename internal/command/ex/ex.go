@@ -20,6 +20,8 @@
 //	:tabm[ove] [N|+N|-N|$]  カーソルのあるタブを動かす ActionTabMove を返す（FR-65）
 //	:tab.send [N]        カーソルのあるタブを client N のタブにする ActionTabSend を返す（FR-408）。名前は省略できない
 //	:tab.sendall [N]     client のすべてのタブを client N へ送る ActionTabSend（All）を返す（FR-409）。名前は省略できない
+//	:tab.split [right|down|left]  いまのペインを分割し、新しい client にカーソルのあるタブを引き取らせる ActionTabSplit を返す（FR-410）。
+//	                     向きを省けば右。名前は省略できない
 //	:popu[p]             カーソルのあるタブをポップアップへ縮める ActionPopup（PopupShrink）を返す（FR-70。名前は仮）
 //	:tabop[en]           ポップアップをタブへ広げる ActionPopup（PopupExpand）を返す（FR-70。名前は仮。:tabo は Vim の :tabonly なので 5 文字）
 //	:diffs[plit] {file}  file を別のペインの client で開いて見比べる ActionDiff（DiffSplit）を返す（FR-99。名前は仮）
@@ -199,6 +201,22 @@ const (
 	// （:tab.send、:tab.sendall。FR-408、FR-409）。Count に送り先の client の番号（0 なら省いた）を、Text に誤りの文言に出す引数を入れる。
 	// 送り先を決めるのと、送れるかを確かめるのは、client の一覧を持つ呼び出し側である。
 	ActionTabSend
+	// ActionTabSplit は、いまのペインを分割し、そこで起動した編集の client に、カーソルのあるタブを引き取らせる動作である
+	// （:tab.split。FR-410）。Split に分割の向きを入れる。ペインを分割するのと、引き取らせるのは呼び出し側である。
+	ActionTabSplit
+)
+
+// SplitDir は、ActionTabSplit の分割の向きである。
+type SplitDir int
+
+// 分割の向き。新しいペインは、いまのペインの右、下、左のどれかに開く。
+const (
+	// SplitRight は、右に開く（:tab.split、:tab.split right）。
+	SplitRight SplitDir = iota
+	// SplitDown は、下に開く（:tab.split down）。
+	SplitDown
+	// SplitLeft は、左に開く（:tab.split left）。
+	SplitLeft
 )
 
 // PopupOp は、ActionPopup の操作である。
@@ -305,6 +323,8 @@ type Action struct {
 	Diff DiffOp
 	// Popup は、ActionPopup の操作である。
 	Popup PopupOp
+	// Split は、ActionTabSplit の分割の向きである。
+	Split SplitDir
 }
 
 // Deletion は、:d が消した行の記録である。

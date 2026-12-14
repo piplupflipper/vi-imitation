@@ -63,6 +63,7 @@ const (
 	argOptionSet                 // 設定の正規の名前と、その後の値（:option.set）
 	argSet                       // :set の引数（Vim の名前、no を付けた名前、= の後の値）
 	argClient                    // 編集の client の番号（:tab.send、:tab.sendall）
+	argSplitDir                  // 分割の向きの語（:tab.split）
 )
 
 // Complete は、コマンドラインの文字列 line（先頭の ":" を除く）の行末で <Tab> を打ったときに、どこから何を補うかを返す（FR-195）。
@@ -197,6 +198,12 @@ func (st *State) completeArg(kind argKind, line string, argStart int) Completion
 			return Completion{}
 		}
 		return Completion{Kind: CompleteClient, Start: argStart}
+	case argSplitDir:
+		// req: FR-410
+		if strings.ContainsAny(arg, " \t") {
+			return Completion{}
+		}
+		return Completion{Kind: CompleteList, Start: argStart, Candidates: withPrefix(splitDirWords, arg)}
 	case argNone:
 	}
 	return Completion{}

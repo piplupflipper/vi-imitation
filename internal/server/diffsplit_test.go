@@ -10,9 +10,20 @@ import (
 	"slices"
 	"sync"
 	"testing"
+
+	"github.com/piplupflipper/vi-imitation/internal/editor"
 )
 
-// herdr の中で diff/start のペインを左に開いたとき（Config.SplitPane の left）、入れ替えた後のフォーカスの移し直し（pane.focus）だけに
+// diffSplitOpts は、見比べの分割（editor の splitForDiff）が Config.SplitPane に渡す指定である。
+// left なら左に開いてフォーカスを元のペインに残し、そうでなければ右に開いて新しいペインへ移す。
+func diffSplitOpts(left bool) editor.SplitOptions {
+	if left {
+		return editor.SplitOptions{Direction: editor.SplitLeft, Transient: true}
+	}
+	return editor.SplitOptions{Direction: editor.SplitRight, Focus: true, Transient: true}
+}
+
+// herdr の中で diff/start のペインを左に開いたとき（Config.SplitPane の左）、入れ替えた後のフォーカスの移し直し（pane.focus）だけに
 // 失敗しても、splitPane は誤りを返さない（PR #438 の再レビューの推奨）。ペインは開いて client も起動しているので、editor が待ちを捨てずに
 // 見比べを続けるためである。開いたペインは閉じない。
 func TestSplitPaneLeftFocusFailsHerdr(t *testing.T) {
@@ -68,7 +79,7 @@ func TestSplitPaneLeftFocusFailsHerdr(t *testing.T) {
 	t.Setenv("HERDR_SOCKET_PATH", sock)
 	s := &Server{log: slog.New(slog.DiscardHandler)}
 	s.sock.Store(filepath.Join(sockDir, "server.sock"))
-	if err := s.splitPane("wW:p8", "", t.TempDir(), "1", true); err != nil {
+	if err := s.splitPane("wW:p8", "", t.TempDir(), "1", diffSplitOpts(true)); err != nil {
 		t.Errorf("splitPane = %v, want nil（フォーカスだけの失敗は警告に留める）", err)
 	}
 	mu.Lock()
