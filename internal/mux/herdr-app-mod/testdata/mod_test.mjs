@@ -3054,13 +3054,14 @@ async function caseSplitSizeDown() {
 // most 以下になることを確かめる（mod は変えていない）。size は internal/mux の herdrAppSplitPercent が同じ入力で返す値で、
 // TestHerdrAppSplitPaneCells の同じ名前の行が、Go の側でも同じ値になることを確かめる。
 // 本体は、mod が狙いと割った直後の差が 1 以内なら動かさないのを見越して、出来上がりが cells を下回らない側の狙いを作る
-// （herdrAppSplitTarget）。1 桁 9 px と 1 行 18 px は、settings() の font_size 15 からの見込みと同じにする。
+// （herdrAppSplitTarget）。mod の 1 桁と 1 行の見込みは、settings() の font_size 15 から 9 px と 18 px である。偽の herdr app の本当の
+// 1 桁 cw と 1 行 ch は、省けば見込みと同じにし、見込みが外れる場面では変える（PR #646 の再レビューの必須 1）。
 // src は割る前の元の端末の桁（direction が down なら行）、cells は上限に収めた新しいペインの桁（行）である。
-function cellsCase(name, { direction, src, size, cells, most }) {
+function cellsCase(name, { direction, src, size, cells, most, cw = 9, ch = 18 }) {
   return named(name, async () => {
     const axis = direction === "down" ? "rows" : "cols";
     reset({ sizes: { t1: { cols: 100, rows: 40, [axis]: src } }, settings: () => ({ zoom: 1, font_size: 15 }) });
-    splitScene({ cw: 9, ch: 18 });
+    splitScene({ cw, ch });
     await start();
     const r = await splitAsk("t1", "s1", { direction, size });
     check(`${name}: 結果が返り、誤りが無い`, r.t1 !== null && r.body && !r.body.error && r.body.terminal === "t9", JSON.stringify(r.body));
@@ -3075,8 +3076,15 @@ const CELLS_CASES = [
   cellsCase("caseSplitCellsDown25", { direction: "down", src: 25, size: 56, cells: 13, most: 14 }),
   // 同じレビューの 2 つ目の例。75 桁のペインに 38 桁を頼む（割った直後は 37 桁）。
   cellsCase("caseSplitCellsRight75", { direction: "right", src: 75, size: 52, cells: 38, most: 39 }),
-  // 割った直後（40 桁）が cells + 2 なので、cells を狙わせて 38 桁へ縮める。
-  cellsCase("caseSplitCellsRight80Shrink", { direction: "right", src: 80, size: 47.5, cells: 38, most: 39 }),
+  // 割った直後（40 桁）が cells + 2。狙いの cells + 1 と 1 しか違わず、動かさずに 40 桁のまま（1〜2 桁広く開くのは許す）。
+  cellsCase("caseSplitCellsRight80Plus2", { direction: "right", src: 80, size: 48.75, cells: 38, most: 40 }),
+  // PR #646 の再レビューの必須 1 の例。298 桁、size 0、cells 147 で、1 桁が本当は 8 px（mod の見込みは 9 px）。
+  // 狙いを cells にしていたときは、割った直後の 149 桁から動かしすぎて 146 桁で止まった。
+  cellsCase("caseSplitCellsRight298Cw8", { direction: "right", src: 298, size: 49.6644, cells: 147, most: 149, cw: 8 }),
+  // 同じ再レビューの例。294 桁、size 0、cells 144、1 桁が本当は 8 px（割った直後は 147 桁で、145 を狙って動かすと見込みが大きく 144 桁で止まる）。
+  cellsCase("caseSplitCellsRight294Cw8", { direction: "right", src: 294, size: 49.3197, cells: 144, most: 146, cw: 8 }),
+  // 同じ再レビューの例。下に 198 行、size 0、cells 97 行で、1 行が本当は 16 px（mod の見込みは 18 px）。
+  cellsCase("caseSplitCellsDown198Ch16", { direction: "down", src: 198, size: 49.4949, cells: 97, most: 99, ch: 16 }),
   // 割った直後（40 桁）が cells なので、cells + 1 の狙いと 1 しか違わず、動かさずに 40 桁のまま。
   cellsCase("caseSplitCellsRight80Close", { direction: "right", src: 80, size: 51.25, cells: 40, most: 41 }),
   // 上限（80 桁の 50%）に当たる。上限を超える狙いにしない。

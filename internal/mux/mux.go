@@ -120,8 +120,8 @@ type SplitOptions struct {
 	// ペインとペインの境目の線は含まない（tmux の pane_width と pane_height と同じ数え方）。
 	// 0 か、Whole が 0 なら読まず、Size で割る。Size の百分率（0 なら 50%）と、元のペインに 1 桁（1 行）を残す大きさを上限にする（splitCells）。
 	// tmux は split-window -l に桁数（行数）をそのまま渡す。herdr app は、Whole に対する百分率に直して依頼の size に入れる
-	// （mod は百分率から狙いの桁数を作るので、mod を変えずに済む）。herdr app では、出来上がりが Cells を下回らないよう狙いを 1 足すことがあり
-	// （herdrAppSplitTarget）、1 桁（1 行）大きく開くことがある。herdr 0.9.0 は Size と同じく無視する。
+	// （mod は百分率から狙いの桁数を作るので、mod を変えずに済む）。herdr app では、出来上がりが Cells を下回らないよう狙いを 1 足し
+	// （herdrAppSplitTarget）、1〜2 桁（行）大きく開くことがある。上限ちょうどのときは 1 小さく、上限を 1 超えて開くこともある。herdr 0.9.0 は Size と同じく無視する。
 	Cells int
 	// Whole は、分割する前の元のペインの、分割する向きの桁数（行数）である（Cells の上限と、herdr app の百分率の換算に使う）。
 	// 呼び出し側（server）が、元のペインの client の端末の大きさから渡す。client の端末の大きさは、直前の分割や左隣の幅の戻し
