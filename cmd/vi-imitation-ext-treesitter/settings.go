@@ -454,6 +454,7 @@ type parserJSON struct {
 	// Queries の項目は、このパーサのリポジトリの中の相対パスの文字列か、queryJSON のオブジェクトである。
 	Queries []json.RawMessage `json:"queries"`
 	// Precedence は、precedenceNames の名前である。省くと nil で、空の文字列（誤り）と区別する。
+	// null を書いたときも nil で、path と queries の null と同じく、省いたときと同じになる。
 	Precedence *string `json:"precedence"`
 }
 
