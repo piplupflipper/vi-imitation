@@ -576,8 +576,8 @@ func TestComponentPaneWait(t *testing.T) {
 		log.add("pane done")
 		return nil
 	}
-	cfg.SplitPane = func(from, _, _, _ string, left bool) error {
-		log.add(fmt.Sprintf("split %s left=%v", from, left))
+	cfg.SplitPane = func(from, _, _, _ string, opts SplitOptions) error {
+		log.add(fmt.Sprintf("split %s left=%v", from, opts.Direction == SplitLeft))
 		return nil
 	}
 	h := start(t, cfg, "a.txt")

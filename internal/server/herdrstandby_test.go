@@ -480,7 +480,7 @@ func TestHerdrAppCloseWaitsMux(t *testing.T) {
 	waitRequested(t, hc, "hello")
 	// 層の操作の途中で閉じる（:diffsplit が mod の結果を待つ）。分割の依頼が書かれるまで待ってから閉じる。
 	split := make(chan error, 1)
-	go func() { split <- srv.splitPane("t7", "", "", "x", false) }()
+	go func() { split <- srv.splitPane("t7", "", "", "x", diffSplitOpts(false)) }()
 	waitRequested(t, hc, "split")
 	if ev := traceEvents(t, dir, "split"); len(ev) != 0 {
 		t.Fatalf("閉じる前に分割が終わった: %v", ev)
@@ -513,7 +513,7 @@ func TestHerdrAppCloseWaitsMux(t *testing.T) {
 	if after := len(hc.Calls(t)); after != before {
 		t.Errorf("Close の後に hc を %d 回呼んだ: %q", after-before, hc.Calls(t)[before:])
 	}
-	if err := srv.splitPane("t7", "", "", "x", false); err == nil {
+	if err := srv.splitPane("t7", "", "", "x", diffSplitOpts(false)); err == nil {
 		t.Error("Close の後の splitPane = nil, want 誤り")
 	}
 }

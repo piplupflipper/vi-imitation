@@ -1,0 +1,548 @@
+package editor
+
+import (
+	"bytes"
+	"errors"
+	"log/slog"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// lockedLog は、エディタのログを、複数の goroutine から書けるように溜める。
+type lockedLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+// 分割の関数が戻る前に新しい client が繋いでタブを引き取り、その後に分割の関数が誤りを返したとき
+// （herdr app で mod の返事が期限を過ぎた場合など）は、タブは移っているので、元の client に「切り出せません」を出さず、ログにだけ書く。
+//
+// req: FR-410
+func TestTabSplitLateSplitError(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "A\n", "b.txt": "B\n"})
+	calls := make(chan splitCall, 1)
+	release := make(chan error)
+	logs := &lockedLog{}
+	h := start(t, Config{
+		WorkDir: dir, Extensions: fakeSpecs(t), Logger: slog.New(slog.NewTextHandler(logs, nil)),
+		SplitPane: func(from, file, _, token string, opts SplitOptions) error {
+			calls <- splitCall{from: from, file: file, token: token, opts: opts}
+			return <-release
+		},
+	}, "a.txt", "b.txt")
+	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
+	h.keys(":tab.split<CR>")
+	h.settle()
+	call := waitSplitCall(t, calls)
+	h.attachSplit(call, 2, "%2")
+	h.settle()
+	if a, b := clientTabs(h, 0), clientTabs(h, 1); a != "[a.txt]" || b != "[b.txt]" {
+		t.Fatalf("引き取った後のタブ: A = %s、新しい client = %s", a, b)
+	}
+	release <- errors.New("mod timed out")
+	h.eventually("分割の誤りのログ", func() bool { return strings.Contains(logs.String(), "mod timed out") })
+	// ログの後に、誤りの扱いがイベントループへ渡る。渡り終える間を置いてから見る。
+	time.Sleep(200 * time.Millisecond)
+	h.settle()
+	if msg := clientMessage(h, 0); strings.Contains(msg, "切り出せません") {
+		t.Errorf("引き取った後の A のメッセージ = %q, want 切り出せません を出さない", msg)
+	}
+	if a, b := clientTabs(h, 0), clientTabs(h, 1); a != "[a.txt]" || b != "[b.txt]" {
+		t.Errorf("遅れた誤りの後のタブ: A = %s、新しい client = %s", a, b)
+	}
+}
+
+// 新しい client が繋いだ時点で、元の client が切り出すタブでインサートモードの途中なら、引き取らせずに待ちを捨て、
+// その client を断る。タブは元の client に残り、理由を出す。
+//
+// req: FR-410
+func TestTabSplitSourceBusy(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "A\n", "b.txt": "B\n"})
+	calls := make(chan splitCall, 1)
+	h := startTabSplit(t, dir, calls, nil, "a.txt", "b.txt")
+	h.keys(":tab.split<CR>ifoo")
+	h.settle()
+	call := waitSplitCall(t, calls)
+	h.attachSplitCanceled(call)
+	if got := clientTabs(h, 0); got != "a.txt [b.txt]" {
+		t.Errorf("A のタブ = %s", got)
+	}
+	if msg := clientMessage(h, 0); !strings.Contains(msg, "b.txt の切り出しをやめました（この client がそのタブで入力の途中です）") {
+		t.Errorf("A のメッセージ = %q", msg)
+	}
+	h.keys("<Esc>")
+	h.settle()
+	if got := h.bufferText("b.txt"); got != "fooB" {
+		t.Errorf("b.txt = %q, want 打った foo が元の client のタブに入る", got)
+	}
+}
+
+// 期限（tabSplitTimeout）までに新しい client が繋がなければ、待ちを捨て、タブを元の client に残して誤りを出す。
+// 遅れて繋いだ client は断る。
+//
+// req: FR-410
+func TestTabSplitTimeout(t *testing.T) {
+	prev := tabSplitTimeout
+	tabSplitTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { tabSplitTimeout = prev })
+	dir := writeFiles(t, map[string]string{"a.txt": "A\n", "b.txt": "B\n"})
+	calls := make(chan splitCall, 1)
+	h := startTabSplit(t, dir, calls, nil, "a.txt", "b.txt")
+	h.keys(":tab.split<CR>")
+	h.settle()
+	call := waitSplitCall(t, calls)
+	h.eventually("期限切れ", func() bool {
+		return h.e.splitTab.pending == nil && strings.Contains(h.e.message.Text, "新しいペインの client が繋がなかったので、b.txt の切り出しをやめました")
+	})
+	if got := clientTabs(h, 0); got != "a.txt [b.txt]" {
+		t.Errorf("A のタブ = %s", got)
+	}
+	h.attachSplitCanceled(call)
+	if got := clientTabs(h, 0); got != "a.txt [b.txt]" {
+		t.Errorf("断った後の A のタブ = %s", got)
+	}
+}
+
+// splitCall は、:tab.split が Config.SplitPane に渡した引数である。
+type splitCall struct {
+	from, file, token string
+	opts              SplitOptions
+}
+
+// startTabSplit は、client 1（ペイン %1）で files を開いたエディタを、ペインの分割の頼みを calls へ記録する形で起動する。
+// 分割は splitErr を返す（nil なら分割できた扱い。新しい client はテストが繋ぐ）。
+func startTabSplit(t *testing.T, dir string, calls chan splitCall, splitErr error, files ...string) *harness {
+	t.Helper()
+	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), SplitPane: func(from, file, _, token string, opts SplitOptions) error {
+		calls <- splitCall{from: from, file: file, token: token, opts: opts}
+		return splitErr
+	}}, files...)
+	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
+	return h
+}
+
+// waitSplitCall は、ペインの分割の頼みを 1 つ待って返す。
+func waitSplitCall(t *testing.T, calls chan splitCall) splitCall {
+	t.Helper()
+	select {
+	case c := <-calls:
+		return c
+	case <-time.After(5 * time.Second):
+		t.Fatal(":tab.split がペインを分割しない")
+	}
+	return splitCall{}
+}
+
+// attachSplit は、分割したペインで起動した新しい client（印 call.token を Hello で知らせる）を繋ぐ。
+func (h *harness) attachSplit(call splitCall, id ClientID, pane string) *peer {
+	h.t.Helper()
+	return h.attach(ClientInfo{ID: id, Pane: pane, Env: []string{EnvSplit + "=" + call.token}})
+}
+
+// attachSplitCanceled は、分割したペイン（%2）で起動した新しい client 2 を繋ぎ、断られる（ErrSplitCanceled）ことを確かめる。
+// 断られた client は足されないので、client の数は変わらない。
+func (h *harness) attachSplitCanceled(call splitCall) {
+	id, pane := ClientID(2), "%2"
+	h.t.Helper()
+	var before int
+	h.e.do(func() { before = len(h.e.clients) })
+	term := &exitTerm{fakeTerm: newFakeTerm()}
+	h.peers = append(h.peers, term.fakeTerm)
+	if err := h.e.Attach(term, ClientInfo{ID: id, Pane: pane, Env: []string{EnvSplit + "=" + call.token}}); !errors.Is(err, ErrSplitCanceled) {
+		h.t.Fatalf("Attach = %v, want ErrSplitCanceled", err)
+	}
+	var after int
+	var pending bool
+	h.e.do(func() { after, pending = len(h.e.clients), h.e.splitTab.pending != nil })
+	if after != before || pending {
+		h.t.Errorf("断った後の client の数 = %d（前は %d）、待ち = %v; want 変わらない、false（空のタブの client を残さない）", after, before, pending)
+	}
+}
+
+// noDetachedOwner は、外した client を持ち主にするバッファが無いことを確かめる。
+func (h *harness) noDetachedOwner() {
+	h.t.Helper()
+	h.e.do(func() {
+		for _, bs := range h.e.bufs {
+			if bs.owner != nil && (bs.owner.detached || !slices.Contains(h.e.clients, bs.owner)) {
+				h.t.Errorf("%s の持ち主が外した client %d のまま", h.e.bufferName(bs), bs.owner.info.ID)
+			}
+		}
+	})
+}
+
+// :tab.split down は、いまのペインを下に分割し、新しいペインへフォーカスを移すよう頼み、ファイルを渡さずに新しい client を起動させる。
+// 新しい client が繋ぐまでは、タブは元の client に残す。繋いだら、カーソルのあるタブをその client のタブにする。
+// 中身、アンドゥの履歴、未保存の変更、カーソルの位置は変わらず、拡張機能へは buffer/close も buffer/open も送り直さない。
+// 元の client は裏のタブへ移る。新しい client は、名前の無い空のタブを作らない。
+//
+// req: FR-410
+func TestTabSplitMovesTab(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "alpha\n", "b.txt": "beta\nbeta2\n"})
+	calls := make(chan splitCall, 1)
+	h := startTabSplit(t, dir, calls, nil, "a.txt", "b.txt")
+	h.keys(`\b`)
+	h.eventually("拡張機能の起動", func() bool { return strings.HasPrefix(h.e.message.Text, "bufs:") })
+
+	h.keys("ggGx:tab.split down<CR>")
+	h.settle()
+	call := waitSplitCall(t, calls)
+	if want := (splitCall{from: "%1", token: call.token, opts: SplitOptions{Direction: SplitDown, Focus: true}}); call != want {
+		t.Errorf("SplitPane = %+v, want %+v", call, want)
+	}
+	if !strings.HasPrefix(call.token, "tab") {
+		t.Errorf("印 = %q, want tab で始まる（見比べの印と重ねない）", call.token)
+	}
+	// 新しい client が繋ぐまでは、タブは元の client に残る。
+	if got := clientTabs(h, 0); got != "a.txt [b.txt]" {
+		t.Errorf("繋ぐ前の A のタブ = %s", got)
+	}
+	if msg := clientMessage(h, 0); msg != "b.txt を新しいペインへ切り出します" {
+		t.Errorf("繋ぐ前の A のメッセージ = %q", msg)
+	}
+
+	b := h.attachSplit(call, 2, "%2")
+	h.settle()
+	if got := clientTabs(h, 0); got != "[a.txt]" {
+		t.Errorf("A のタブ = %s", got)
+	}
+	if got := clientTabs(h, 1); got != "[b.txt]" {
+		t.Errorf("新しい client のタブ = %s（空のタブを作らない）", got)
+	}
+	if msg := clientMessage(h, 0); msg != "b.txt を新しいペインの client 2 へ切り出しました" {
+		t.Errorf("A のメッセージ = %q", msg)
+	}
+	if msg := clientMessage(h, 1); msg != "client 1 から b.txt を切り出しました" {
+		t.Errorf("新しい client のメッセージ = %q", msg)
+	}
+	h.e.do(func() {
+		if n := len(h.e.bufs); n != 2 {
+			t.Errorf("バッファの数 = %d, want 2（名前の無い空のバッファを作らない）", n)
+		}
+		v := h.e.viewOf(h.e.clients[0])
+		if v.alt != nil {
+			t.Errorf("A の裏のタブ = %s, want なし", v.alt.path)
+		}
+		bs := h.e.viewOf(h.e.clients[1]).cur
+		if !bs.buf.Modified() || bs.state.Cursor().Line != 1 {
+			t.Errorf("切り出した b.txt: modified = %v, cursor = %+v", bs.buf.Modified(), bs.state.Cursor())
+		}
+		if h.e.op != h.e.clients[1] {
+			t.Errorf("操作中の client = %d, want 2（フォーカスは新しいペイン）", h.e.op.info.ID)
+		}
+	})
+	b.keys("<C-l>")
+	h.settle()
+	if s := b.term.screen(); !strings.Contains(s, "b.txt [+]") {
+		t.Errorf("新しい client のタブの行に未保存の印が無い:\n%s", s)
+	}
+	// 新しい client で u を打つと、切り出す前の変更が戻る。
+	b.keys("u")
+	h.settle()
+	if got := h.bufferText("b.txt"); got != "beta\nbeta2" {
+		t.Errorf("u の後の b.txt = %q", got)
+	}
+	b.keys(`\b`)
+	h.eventually("切り出した後の記録", func() bool {
+		return strings.HasPrefix(h.e.viewOf(h.e.clients[1]).message.Text, "bufs:")
+	})
+	if got := clientMessage(h, 1); got != "bufs: open 1 a.txt, open 2 b.txt" {
+		t.Errorf("buffer/open と buffer/close の記録 = %q", got)
+	}
+}
+
+// :tab.split の向きは、省けば右、right、left、down で、どの向きでも新しいペインへフォーカスを移す（見比べの左と違い、元のペインに残さない）。
+// 新しいペインは開いたまま使うので、閉じては開き直すペイン（Transient）にしない。
+//
+// req: FR-410
+func TestTabSplitDirections(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "A\n", "b.txt": "B\n", "c.txt": "C\n", "d.txt": "D\n"})
+	calls := make(chan splitCall, 1)
+	h := startTabSplit(t, dir, calls, nil, "a.txt", "b.txt", "c.txt", "d.txt")
+	for i, tt := range []struct {
+		cmd  string
+		want SplitDirection
+	}{
+		{":tab.split<CR>", SplitRight},
+		{":tab.split right<CR>", SplitRight},
+		{":tab.split left<CR>", SplitLeft},
+	} {
+		h.keys(tt.cmd)
+		h.settle()
+		call := waitSplitCall(t, calls)
+		if want := (SplitOptions{Direction: tt.want, Focus: true}); call.opts != want {
+			t.Errorf("%s: SplitPane の指定 = %+v, want %+v", tt.cmd, call.opts, want)
+		}
+		id := ClientID(i + 2)
+		h.attachSplit(call, id, "%"+string(rune('2'+i)))
+		h.settle()
+	}
+	if got := clientTabs(h, 0); got != "[a.txt]" {
+		t.Errorf("A のタブ = %s", got)
+	}
+	for i, want := range []string{"[d.txt]", "[c.txt]", "[b.txt]"} {
+		if got := clientTabs(h, i+1); got != want {
+			t.Errorf("client %d のタブ = %s, want %s", i+2, got, want)
+		}
+	}
+}
+
+// 最後のタブを切り出すと、元の client は終わる（FR-114）。名前の無いバッファ（[No Name]）も、未保存の変更を持ったまま切り出せる。
+//
+// req: FR-410
+func TestTabSplitLastUnnamedTab(t *testing.T) {
+	dir := t.TempDir()
+	calls := make(chan splitCall, 1)
+	h := startTabSplit(t, dir, calls, nil)
+	h.keys("ihello<Esc>:tab.split<CR>")
+	h.settle()
+	call := waitSplitCall(t, calls)
+	b := h.attachSplit(call, 2, "%2")
+	h.eventually("元の client の終わり", func() bool { return len(h.e.clients) == 1 })
+	h.e.do(func() {
+		c := h.e.clients[0]
+		if c.info.ID != 2 || len(c.tabs) != 1 {
+			t.Fatalf("残った client = %d、タブ = %d", c.info.ID, len(c.tabs))
+		}
+		bs := c.tabs[0]
+		if bs.path != "" || bs.buf.Text() != "hello" || !bs.buf.Modified() {
+			t.Errorf("切り出したバッファ: path = %q, text = %q, modified = %v", bs.path, bs.buf.Text(), bs.buf.Modified())
+		}
+		if n := len(h.e.bufs); n != 1 {
+			t.Errorf("バッファの数 = %d, want 1", n)
+		}
+	})
+	b.keys("<C-l>")
+	h.settle()
+	if s := b.term.screen(); !strings.Contains(s, "[No Name] [+]") {
+		t.Errorf("新しい client の画面に [No Name] [+] が無い:\n%s", s)
+	}
+	b.keys("u")
+	h.settle()
+	h.e.do(func() {
+		if got := h.e.clients[0].tabs[0].buf.Text(); got != "" {
+			t.Errorf("u の後のバッファ = %q, want 空", got)
+		}
+	})
+	h.noDetachedOwner()
+}
+
+// 分割に失敗したら、タブを動かさずに、元の client のメッセージの行に誤りを出す。後から同じ印で繋いだ client は断る。
+//
+// req: FR-410
+func TestTabSplitFails(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "A\n", "b.txt": "B\n"})
+	calls := make(chan splitCall, 1)
+	h := startTabSplit(t, dir, calls, errors.New("split failed"), "a.txt", "b.txt")
+	h.keys(":tab.split<CR>")
+	call := waitSplitCall(t, calls)
+	h.eventually("分割の誤り", func() bool {
+		return strings.Contains(h.e.message.Text, "タブを新しいペインへ切り出せません: split failed") && h.e.splitTab.pending == nil
+	})
+	if got := clientTabs(h, 0); got != "a.txt [b.txt]" {
+		t.Errorf("A のタブ = %s", got)
+	}
+	h.attachSplitCanceled(call)
+	if got := clientTabs(h, 0); got != "a.txt [b.txt]" {
+		t.Errorf("断った後の A のタブ = %s", got)
+	}
+	// 待ちが無くなったので、次の :tab.split は頼める。
+	h.keys(":tab.split<CR>")
+	waitSplitCall(t, calls)
+}
+
+// 新しい client が繋ぐ前に、切り出すタブが閉じられた、別の client へ送られた、元の client が終わった（最後のタブを送った、端末が失われた）ら、
+// 待ちを捨て、後から繋いだ client は空のタブで始めずに断る。外した client を持ち主にするバッファも残さない。
+//
+// req: FR-410
+func TestTabSplitStale(t *testing.T) {
+	t.Run("タブを閉じた", func(t *testing.T) {
+		dir := writeFiles(t, map[string]string{"a.txt": "A\n", "b.txt": "B\n"})
+		calls := make(chan splitCall, 1)
+		h := startTabSplit(t, dir, calls, nil, "a.txt", "b.txt")
+		h.keys(":tab.split<CR>:q<CR>")
+		h.settle()
+		call := waitSplitCall(t, calls)
+		h.attachSplitCanceled(call)
+		if got := clientTabs(h, 0); got != "[a.txt]" {
+			t.Errorf("A のタブ = %s", got)
+		}
+		if msg := clientMessage(h, 0); !strings.Contains(msg, "の切り出しをやめました（タブが閉じられました）") {
+			t.Errorf("A のメッセージ = %q", msg)
+		}
+		h.noDetachedOwner()
+	})
+	t.Run("別の client へ送った", func(t *testing.T) {
+		dir := writeFiles(t, map[string]string{"a.txt": "A\n", "b.txt": "B\n", "c.txt": "C\n"})
+		calls := make(chan splitCall, 1)
+		h := startTabSplit(t, dir, calls, nil, "a.txt", "b.txt")
+		h.attach(ClientInfo{ID: 3, Pane: "%3", WorkDir: dir, Files: []string{filepath.Join(dir, "c.txt")}})
+		h.keys(":tab.split<CR>:tab.send 3<CR>")
+		h.settle()
+		call := waitSplitCall(t, calls)
+		h.attachSplitCanceled(call)
+		if got := clientTabs(h, 1); got != "c.txt [b.txt]" {
+			t.Errorf("client 3 のタブ = %s", got)
+		}
+		if msg := clientMessage(h, 0); !strings.Contains(msg, "b.txt の切り出しをやめました（タブが別の client へ移りました）") {
+			t.Errorf("A のメッセージ = %q", msg)
+		}
+		h.noDetachedOwner()
+	})
+	t.Run("最後のタブを送って終わった", func(t *testing.T) {
+		dir := writeFiles(t, map[string]string{"a.txt": "A\n", "c.txt": "C\n"})
+		calls := make(chan splitCall, 1)
+		h := startTabSplit(t, dir, calls, nil, "a.txt")
+		h.attach(ClientInfo{ID: 3, Pane: "%3", WorkDir: dir, Files: []string{filepath.Join(dir, "c.txt")}})
+		h.keys(":tab.split<CR>:tab.sendall 3<CR>")
+		h.eventually("A の終わり", func() bool { return len(h.e.clients) == 1 })
+		call := waitSplitCall(t, calls)
+		h.attachSplitCanceled(call)
+		if got := clientTabs(h, 0); got != "c.txt [a.txt]" {
+			t.Errorf("client 3 のタブ = %s", got)
+		}
+		h.noDetachedOwner()
+	})
+	t.Run("端末が失われた", func(t *testing.T) {
+		dir := writeFiles(t, map[string]string{"a.txt": "A\n", "b.txt": "B\n", "c.txt": "C\n"})
+		calls := make(chan splitCall, 1)
+		h := startTabSplit(t, dir, calls, nil, "a.txt")
+		h.attach(ClientInfo{ID: 3, Pane: "%3", WorkDir: dir, Files: []string{filepath.Join(dir, "c.txt")}})
+		// 元の client の b.txt に未保存の変更を入れてから切り出しを頼み、繋ぐ前に元の client の端末を失わせる。
+		h.keys(":e b.txt<CR>x:tab.split<CR>")
+		h.settle()
+		call := waitSplitCall(t, calls)
+		h.term.closeInput()
+		h.eventually("A の終わり", func() bool { return len(h.e.clients) == 1 })
+		h.attachSplitCanceled(call)
+		h.noDetachedOwner()
+		h.e.do(func() {
+			// 未保存の b.txt は、端末が失われた client と同じく、どのタブでもないバッファとして残る（loseClient）。
+			bs := h.e.findPath(filepath.Join(dir, "b.txt"))
+			if bs == nil || bs.owner != nil || !bs.buf.Modified() {
+				t.Errorf("b.txt = %+v, want どのタブでもない未保存のバッファ", bs)
+			}
+		})
+	})
+}
+
+// 次の場合は分割せずに誤りを出す。端末多重化ソフトの外、ポップアップの中の client、拡張機能の diff/start が分割したペインの client、
+// 前の :tab.split の待ちがある、フォーカスのあるポップアップの中で打った。
+//
+// req: FR-410
+func TestTabSplitRefused(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "A\n", "b.txt": "B\n"})
+	calls := make(chan splitCall, 4)
+	h := startTabSplit(t, dir, calls, nil, "a.txt", "b.txt")
+	check := func(what, want string) {
+		t.Helper()
+		h.settle()
+		if msg := clientMessage(h, 0); !strings.Contains(msg, want) {
+			t.Errorf("%s: メッセージ = %q, want %q を含む", what, msg, want)
+		}
+		if got := clientTabs(h, 0); got != "a.txt [b.txt]" {
+			t.Errorf("%s: A のタブ = %s", what, got)
+		}
+	}
+
+	h.keys(":tab.split up<CR>")
+	check("知らない向き", "E475: 無効な引数です: up")
+
+	h.e.do(func() { h.e.clients[0].info.Pane = "" })
+	h.keys(":tab.split<CR>")
+	check("端末多重化ソフトの外", "端末多重化ソフト（tmux、herdr）の外では、タブを新しいペインへ切り出せません")
+
+	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir, InPopup: true} })
+	h.keys(":tab.split<CR>")
+	check("ポップアップの中の client", "この client はポップアップの中の client なので、タブを切り出せません")
+
+	h.e.do(func() {
+		h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir}
+		h.e.clients[0].origin = &clientView{}
+	})
+	h.keys(":tab.split<CR>")
+	check("diff/start のペインの client", "この client は拡張機能が見比べのために開いたペインの client なので、タブを切り出せません")
+	h.e.do(func() { h.e.clients[0].origin = nil })
+
+	// :popup で縮めたタブの中で打った。
+	h.keys(":popup<CR>:tab.split<CR>")
+	h.settle()
+	if msg := clientMessage(h, 0); !strings.Contains(msg, "ポップアップの中ではタブを切り出せません") {
+		t.Errorf("ポップアップの中: メッセージ = %q", msg)
+	}
+	h.keys(":tabopen<CR>")
+	h.settle()
+	select {
+	case c := <-calls:
+		t.Fatalf("断る場合に SplitPane を呼んだ: %+v", c)
+	default:
+	}
+
+	// 前の :tab.split の待ちがあれば断る。
+	h.keys(":tab.split<CR>")
+	h.settle()
+	call := waitSplitCall(t, calls)
+	h.keys("<C-^>:tab.split<CR>")
+	h.settle()
+	if msg := clientMessage(h, 0); !strings.Contains(msg, "前に切り出したタブのペインの client が繋ぐのを待っています") {
+		t.Errorf("待ちの間の :tab.split: メッセージ = %q", msg)
+	}
+	select {
+	case c := <-calls:
+		t.Fatalf("待ちの間に SplitPane を呼んだ: %+v", c)
+	default:
+	}
+	h.attachSplit(call, 2, "%2")
+	h.settle()
+	// 待っていたのは、最初に打ったときのタブ（b.txt）である。
+	if a, b := clientTabs(h, 0), clientTabs(h, 1); a != "[a.txt]" || b != "[b.txt]" {
+		t.Errorf("繋いだ後のタブ: A = %s、新しい client = %s", a, b)
+	}
+}
+
+// :tab.split の待ちは、:diffsplit の見比べの待ちと別に持ち、同時に待てる。印は重ならず、それぞれの client がそれぞれを引き取る。
+//
+// req: FR-410
+func TestTabSplitWithDiffPending(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "A\n", "b.txt": "B\n", "c.txt": "C\n"})
+	calls := make(chan splitCall, 2)
+	h := startTabSplit(t, dir, calls, nil, "a.txt", "b.txt")
+	h.keys(":diffsplit c.txt<CR>")
+	h.settle()
+	diffCall := waitSplitCall(t, calls)
+	h.keys(":tab.split<CR>")
+	h.settle()
+	tabCall := waitSplitCall(t, calls)
+	if diffCall.token == tabCall.token {
+		t.Fatalf("印が重なった: %q", diffCall.token)
+	}
+	h.attachSplit(tabCall, 2, "%2")
+	h.attach(ClientInfo{ID: 3, Pane: "%3", WorkDir: dir, Files: []string{diffCall.file}, Env: []string{EnvSplit + "=" + diffCall.token}})
+	h.settle()
+	if got := clientTabs(h, 1); got != "[b.txt]" {
+		t.Errorf("client 2 のタブ = %s", got)
+	}
+	if got := clientTabs(h, 2); got != "[c.txt]" {
+		t.Errorf("client 3 のタブ = %s", got)
+	}
+	// :diffsplit は b.txt（打ったときのタブ）を見比べの片側にしている。b.txt を client 2 へ切り出しても、見比べは続く。
+	if n := h.diffSessions(); n != 1 {
+		t.Errorf("見比べの組の数 = %d, want 1", n)
+	}
+}

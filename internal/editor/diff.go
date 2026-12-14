@@ -499,7 +499,13 @@ func (e *Editor) splitForDiff(c *clientView, file string, p *diffPending) error 
 	e.diff.seq++
 	p.token = strconv.FormatUint(e.diff.seq, 10)
 	e.diff.pending = p
-	split, abs, token, left := e.cfg.SplitPane, file, p.token, p.swap
+	split, abs, token := e.cfg.SplitPane, file, p.token
+	// フォーカスは右のペインに置く。右に開いたら新しいペインへ移し、左に開いたら元のペインに残す（#437。diffview.nvim と同じ）。
+	// 見比べの版のペインは、ファイルを選び直すたびに閉じて開き直す（#439）。
+	opts := SplitOptions{Direction: SplitRight, Focus: true, Transient: true}
+	if p.swap {
+		opts.Direction, opts.Focus = SplitLeft, false
+	}
 	var dir string
 	e.withView(c, func() { dir = e.workDir() })
 	// later は、f をイベントループで動かす。
@@ -518,7 +524,7 @@ func (e *Editor) splitForDiff(c *clientView, file string, p *diffPending) error 
 	})
 	go func() {
 		defer e.recoverPanic()
-		err := split(pane, abs, dir, token, left)
+		err := split(pane, abs, dir, token, opts)
 		if err == nil {
 			// diff/start の Wait なら、見比べも始まっていれば応答する（#447）。
 			later(func() {
@@ -541,6 +547,30 @@ func (e *Editor) splitForDiff(c *clientView, file string, p *diffPending) error 
 		})
 	}()
 	return nil
+}
+
+// SplitDirection は、Config.SplitPane で新しいペインを開く向きである。
+type SplitDirection int
+
+// 分割の向き。新しいペインは、元のペインの右、下、左のどれかに開く（internal/mux の Direction に当たる）。
+const (
+	// SplitRight は、元のペインの右に開く。
+	SplitRight SplitDirection = iota
+	// SplitDown は、元のペインの下に開く（:tab.split down）。
+	SplitDown
+	// SplitLeft は、元のペインの左に開く。
+	SplitLeft
+)
+
+// SplitOptions は、Config.SplitPane でペインを分割するときの指定である。
+type SplitOptions struct {
+	// Direction は、分割の向きである。
+	Direction SplitDirection
+	// Focus は、新しいペインへフォーカスを移すかである。false なら元のペインに残す。
+	Focus bool
+	// Transient は、新しいペインが、閉じては同じ元のペインから開き直されるペイン（見比べの版のペイン。#439）であることを表す
+	// （internal/mux の SplitOptions.Transient）。:tab.split のペインは開いたまま使うので false にする。
+	Transient bool
 }
 
 // canSplit は、client c のペインを、見比べのために分割できるか（端末多重化ソフトの中か）を返す。

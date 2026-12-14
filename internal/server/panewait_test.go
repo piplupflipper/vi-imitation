@@ -91,7 +91,7 @@ func TestPaneWaitOrderTmux(t *testing.T) {
 	if err := s.openPane(file, 100, t.TempDir(), editor.PaneOptions{Direction: ext.PaneLeft, Size: 20}); err != nil {
 		t.Fatalf("openPane = %v", err)
 	}
-	if err := s.splitPane(file, "", t.TempDir(), "1", true); err != nil {
+	if err := s.splitPane(file, "", t.TempDir(), "1", diffSplitOpts(true)); err != nil {
 		t.Fatalf("splitPane = %v", err)
 	}
 	type pane struct {
@@ -222,7 +222,7 @@ func TestPaneWaitOrderHerdr(t *testing.T) {
 	if want := []string{"plugin.pane.open", "pane.swap", "pane.focus"}; !slices.Equal(afterPane, want) {
 		t.Fatalf("openPane が戻った時点の herdr へのリクエスト = %v, want %v", afterPane, want)
 	}
-	if err := s.splitPane(file, "", t.TempDir(), "1", true); err != nil {
+	if err := s.splitPane(file, "", t.TempDir(), "1", diffSplitOpts(true)); err != nil {
 		t.Fatalf("splitPane = %v", err)
 	}
 	f.mu.Lock()
@@ -276,7 +276,7 @@ func TestPaneWaitOrderHerdrApp(t *testing.T) {
 		t.Errorf("openPane が mod の結果（%v）より前（%v）に戻った", replied, returned)
 	}
 	mu.Unlock()
-	if err := s.splitPane("t7", "", t.TempDir(), "1", true); err != nil {
+	if err := s.splitPane("t7", "", t.TempDir(), "1", diffSplitOpts(true)); err != nil {
 		t.Fatalf("splitPane = %v", err)
 	}
 	mu.Lock()

@@ -521,7 +521,7 @@ Vim の `ggVG` と違い、カーソルは動かず、画面もスクロール�
 
 `command` に書けるのは次の名前で、省略形は書けない。
 
-- 本体の Ex コマンドの正規の名前（点を含む名前。`option.set`、`option.get`、`option.toggle`、`search.clearHighlight`、`tab.new`、`tab.send`、`tab.sendall`、`terminal.popup`）
+- 本体の Ex コマンドの正規の名前（点を含む名前。`option.set`、`option.get`、`option.toggle`、`search.clearHighlight`、`tab.new`、`tab.send`、`tab.sendall`、`tab.split`、`terminal.popup`）
 - 拡張機能のコマンドの ID（`finder.files`、`acp.prompt`）と、LSP と DAP の操作の名前（`hover` など。[LSP と DAP の既定のキー](#lsp-と-dap-の既定のキー)の表の ID）
 
 別名（`set`、`nohlsearch`、`commandAliases` で足した別名）は書けない。別名は、コマンドラインで打つための入口である。
@@ -921,6 +921,7 @@ Nerd Font のグリフは 1 列と数える（記号と同じく Vim の `'ambiw
 | `:tab.new`（省略できない） | 名前の無い空のバッファを、いまのタブの右の新しいタブで開く。`:tab.new ファイル` は `:e ファイル` と同じ。Vim の `:tabnew` の名前は、設定ファイルの別名で付ける（[Ex コマンドの別名を足す](#ex-コマンドの別名を足す)） |
 | `:tab.send`（省略できない） | `:tab.send N` で、いまのタブを同じ window の別の client N のタブにする。未保存の変更とアンドゥの履歴はそのまま（[同じ window の複数の client](#同じ-window-の複数の-client)） |
 | `:tab.sendall`（省略できない） | `:tab.sendall N` で、この client のすべてのタブを client N へ送り、この client を終える（[同じ window の複数の client](#同じ-window-の複数の-client)） |
+| `:tab.split`（省略できない） | `:tab.split`、`:tab.split down`、`:tab.split left` で、いまのペインを右（省いたとき）、下、左に分割し、新しいペインの client へいまのタブを移す。未保存の変更とアンドゥの履歴はそのまま（[同じ window の複数の client](#同じ-window-の複数の-client)） |
 | `:popup`（`:popu`） | カーソルのあるタブをポップアップへ縮める（[ポップアップ](#ポップアップ)） |
 | `:tabopen`（`:tabop`） | ポップアップをタブへ広げる（[ポップアップ](#ポップアップ)） |
 | `:jumps`（`:ju`） | ジャンプリストを出す |
@@ -993,6 +994,7 @@ Nerd Font のグリフは 1 列と数える（記号と同じく Vim の `'ambiw
 | `:option.set`、`:option.get`、`:option.toggle` の引数 | 設定の名前と、`:option.set` の値 | `:option.set lineWrap.enabled <Tab>` は `true` と `false` |
 | `:b`、`:bd` の引数 | 開いているバッファの名前 | `:b mai<Tab>` |
 | `:tab.send`、`:tab.sendall` の引数 | タブを送れるほかの client の番号 | `:tab.send <Tab>` |
+| `:tab.split` の引数 | 分割の向き（`right`、`down`、`left`） | `:tab.split d<Tab>` |
 | `:help` の引数 | `:help` で引ける語 | `:help :option<Tab>` |
 | `:ext` の引数 | `sync`、`update` | `:ext <Tab>` |
 
@@ -1869,6 +1871,7 @@ DAP のデバッグ対象の出力は、この欄でなく、DAP のペインの
 | `:tabmove`（`:tabm`） | いまのタブを動かす。引数なしか `$` で末尾へ、`0` で先頭へ、`N` で N 番目のタブの後ろへ、`+N` と `-N` で右と左へ動かす（Vim と同じ） |
 | `:tab.new` | 名前の無い空のバッファを、いまのタブの右の新しいタブで開く。`:w ファイル` で名前を付けて書ける。同梱の設定の例では `:tabnew` と `:tabe` でも打てる |
 | `:tab.send N`、`:tab.sendall N` | いまのタブ（`:tab.sendall` はすべてのタブ）を、同じ window の別の client N のタブにする（[同じ window の複数の client](#同じ-window-の複数の-client)） |
+| `:tab.split [right\|down\|left]` | いまのペインを分割し、新しいペインの client へいまのタブを移す（[同じ window の複数の client](#同じ-window-の複数の-client)） |
 | `:ls`（`:buffers`） | 開いているバッファの一覧を出す。`%` はいまのタブ、`#` は直前のタブ（`<C-^>` の移り先）、`a` はどれかの client で表示しているタブ、`h` はどの client でも表示していないタブ（タブの行には残っている。隠れたバッファではない）かどのタブでもないバッファ、`+` は未保存の変更があるバッファである。別の client のタブには `[client N]` が、どのタブでもないバッファには `[タブなし]` が付く |
 | `<C-o>`、`<C-i>` | ジャンプの前の位置へ戻り、戻った位置から進む。別のタブへもまたがる。`<Tab>` はタブの移動に使うので、ジャンプを進めるには `<C-i>` を区別して送る端末を使うか、`keymap` で別のキーを `<C-i>` に割り当てる |
 | `:jumps`（`:ju`） | ジャンプリストを出す |
@@ -1923,6 +1926,15 @@ N は送り先の client の番号で、`:ls` の `[client N]` の N である�
   - 送るタブが、`git commit` などが開かせて、閉じるのを待っているタブである
   - この client が、問いに答えている途中か、外部のコマンドの実行中である
   - ポップアップ（`:popup` で縮めたタブなど）の中で打った。`:tabopen` でタブへ広げてから送る
+
+いまのタブを、新しく開くペインへ移すには、`:tab.split` を使う（tmux か herdr の中だけで使える）。
+
+- `:tab.split` はいまのペインの右を、`:tab.split down` は下を、`:tab.split left` は左を分割し、新しいペインで client を起動して、いまのタブをその client のタブにする（`:tab.split <Tab>` で向きを補える）。未保存の変更、アンドゥの履歴、カーソルの位置はそのまま移る。名前の無いバッファ（`[No Name]`）も移せる
+- フォーカスは新しいペインへ移る。左に開いたときも移る
+- 新しいペインの client が繋ぐまで、タブは元のペインに残る。ペインを分割できなかったとき（ペインが狭すぎるなど）と、30 秒のうちに新しい client が繋がなかったときは、タブを動かさずに元のペインに誤りを出す
+- 最後のタブを切り出したときは、元の client（ペイン）は終わる
+- 新しい client が繋ぐまでの間に、そのタブを閉じたか別の client へ送ったときは、切り出しをやめ、新しいペインは閉じる
+- `:tab.send` で送らない場合のうち、この client とタブに関するもの（ポップアップの中の client、拡張機能が見比べのために開いたペインの client、閉じるのを待っているタブ、問いの途中、外部のコマンドの実行中、ポップアップの中で打った）は、同じく切り出さずに誤りを出す。前に打った `:tab.split` の新しい client が繋ぐのを待っている間も、次の `:tab.split` は誤りになる
 
 ジャンプとして記録するのは、`G`、`gg`、検索（`/`、`?`、`n`、`N`）、`%`、`{`、`}`、`:s`、`:g`、`:d`、バッファの切り替え、定義へ移動などの拡張機能による移動である。
 `*` と `#` はカーソルを動かさないので記録しない（[検索の一致の色付け](#検索の一致の色付け)）。

@@ -435,7 +435,7 @@ func TestDiffStartOutsideMux(t *testing.T) {
 // req: FR-64
 func TestDiffStartSplitFails(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "one\n"})
-	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), SplitPane: func(string, string, string, string, bool) error {
+	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), SplitPane: func(string, string, string, string, SplitOptions) error {
 		return errors.New("split failed")
 	}}, "a.txt")
 	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
@@ -453,9 +453,9 @@ func TestDiffStartSplitFails(t *testing.T) {
 
 // gatedSplit は、呼ばれた引数を calls へ送り、release から値を受け取るまで戻らない Config.SplitPane の偽物を返す。
 // 端末多重化ソフトの層の分割が、入れ替えとフォーカスの移し直し（herdr app では mod の結果）を待って戻るのを真似る。
-func gatedSplit(calls chan<- diffCall, release <-chan error) func(from, file, dir, token string, left bool) error {
-	return func(from, file, dir, token string, left bool) error {
-		calls <- diffCall{from, file, dir, token, left}
+func gatedSplit(calls chan<- diffCall, release <-chan error) func(from, file, dir, token string, opts SplitOptions) error {
+	return func(from, file, dir, token string, opts SplitOptions) error {
+		calls <- newDiffCall(from, file, dir, token, opts)
 		return <-release
 	}
 }

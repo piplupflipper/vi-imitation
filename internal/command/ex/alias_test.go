@@ -240,6 +240,63 @@ func TestTabSend(t *testing.T) {
 	}
 }
 
+// :tab.split は、分割の向き（省けば右）を持つ ActionTabSplit を返す。向きは right、down、left だけを受け付け、名前は省略できない。
+// 引数の補完は、向きの語を right、down、left の順に出す。
+//
+// req: FR-410
+func TestTabSplit(t *testing.T) {
+	tests := []struct {
+		cmdline  string
+		want     []Action
+		wantCode string
+	}{
+		{cmdline: "tab.split", want: []Action{{Kind: ActionTabSplit, Split: SplitRight}}},
+		{cmdline: "tab.split right", want: []Action{{Kind: ActionTabSplit, Split: SplitRight}}},
+		{cmdline: "tab.split  down ", want: []Action{{Kind: ActionTabSplit, Split: SplitDown}}},
+		{cmdline: "tab.split left", want: []Action{{Kind: ActionTabSplit, Split: SplitLeft}}},
+		{cmdline: "tab.split left|tab.split", want: []Action{{Kind: ActionTabSplit, Split: SplitLeft}, {Kind: ActionTabSplit}}},
+		{cmdline: "tab.split up", wantCode: "E475"},
+		{cmdline: "tab.split Right", wantCode: "E475"},
+		{cmdline: "tab.split r", wantCode: "E475"},
+		{cmdline: "tab.split left down", wantCode: "E475"},
+		{cmdline: "tab.spli", wantCode: "E492"},
+		{cmdline: "tab.split! left", wantCode: "E477"},
+		{cmdline: "2tab.split", wantCode: "E481"},
+		{cmdline: "g/a/tab.split", wantCode: "E319"},
+	}
+	for _, tt := range tests {
+		res, err := Execute(buffer.New("a\n"), nil, 0, tt.cmdline)
+		if code := errCode(t, err); code != tt.wantCode {
+			t.Errorf("%s: code = %q, want %q (err = %v)", tt.cmdline, code, tt.wantCode, err)
+			continue
+		}
+		if err == nil && !reflect.DeepEqual(res.Actions, tt.want) {
+			t.Errorf("%s: actions = %+v, want %+v", tt.cmdline, res.Actions, tt.want)
+		}
+	}
+	if !slices.Contains(Names(nil), Name{Full: tabSplitName, Short: tabSplitName}) {
+		t.Errorf("Names に %s が無い", tabSplitName)
+	}
+	for _, tt := range []struct {
+		line  string
+		start int
+		want  []string
+	}{
+		{"tab.split ", 10, []string{"right", "down", "left"}},
+		{"tab.split d", 10, []string{"down"}},
+		{"tab.split l", 10, []string{"left"}},
+		{"tab.split x", 10, nil},
+	} {
+		c := Complete(&State{}, tt.line)
+		if c.Kind != CompleteList || c.Start != tt.start || !reflect.DeepEqual(c.Candidates, tt.want) {
+			t.Errorf("Complete(%q) = %+v, want start %d candidates %q", tt.line, c, tt.start, tt.want)
+		}
+	}
+	if c := Complete(&State{}, "tab.split left "); c.Kind != CompleteNothing {
+		t.Errorf("Complete(%q) = %+v, want 補わない", "tab.split left ", c)
+	}
+}
+
 // :tab.new は、引数が無ければ空のタブを開く動作を、ファイルがあれば :e と同じ動作を返す。名前は省略できない。
 //
 // req: FR-151

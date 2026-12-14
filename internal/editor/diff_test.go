@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,10 +20,20 @@ type diffCall struct {
 // env は、分割したペインの client が Hello で知らせる環境変数（待ちの印）である。
 func (c diffCall) env() []string { return []string{EnvSplit + "=" + c.token} }
 
+// newDiffCall は、Config.SplitPane に渡された引数を diffCall にする。見比べの分割は、左に開くときだけフォーカスを元のペインに残し、
+// どちらの向きでも閉じては開き直すペイン（Transient）にする。外れていれば、left を真にも偽にもしない印として from に書き添える。
+func newDiffCall(from, file, dir, token string, opts SplitOptions) diffCall {
+	left := opts.Direction == SplitLeft
+	if opts.Focus == left || !opts.Transient || opts.Direction == SplitDown {
+		from += fmt.Sprintf(" (unexpected %+v)", opts)
+	}
+	return diffCall{from, file, dir, token, left}
+}
+
 // recordSplit は、呼ばれた引数を calls へ送るだけの Config.SplitPane の偽物を返す。
-func recordSplit(calls chan<- diffCall) func(from, file, dir, token string, left bool) error {
-	return func(from, file, dir, token string, left bool) error {
-		calls <- diffCall{from, file, dir, token, left}
+func recordSplit(calls chan<- diffCall) func(from, file, dir, token string, opts SplitOptions) error {
+	return func(from, file, dir, token string, opts SplitOptions) error {
+		calls <- newDiffCall(from, file, dir, token, opts)
 		return nil
 	}
 }
@@ -254,7 +265,7 @@ func TestDiffErrors(t *testing.T) {
 		t.Errorf("組 = %d", n)
 	}
 	// 同じ client のタブのファイルへの :diffsplit も断る。
-	h.e.do(func() { h.e.cfg.SplitPane = func(string, string, string, string, bool) error { return nil } })
+	h.e.do(func() { h.e.cfg.SplitPane = func(string, string, string, string, SplitOptions) error { return nil } })
 	h.keys(":diffsplit a.txt<CR>")
 	h.settle()
 	if msg := h.message(); !strings.Contains(msg, "この client のタブ") {

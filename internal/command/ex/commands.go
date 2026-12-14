@@ -1,6 +1,7 @@
 package ex
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
@@ -104,6 +105,8 @@ func init() {
 		// タブを同じ server の別の編集の client へ送る（FR-408、FR-409）。点を含む正規の名前で、省略できない。
 		{name: tabSendName, min: len(tabSendName), rng: rangeNone, complete: argClient, run: runTabSend(false)},
 		{name: tabSendAllName, min: len(tabSendAllName), rng: rangeNone, complete: argClient, run: runTabSend(true)},
+		// いまのペインを分割し、新しい client にタブを引き取らせる（FR-410）。点を含む正規の名前で、省略できない。
+		{name: tabSplitName, min: len(tabSplitName), rng: rangeNone, complete: argSplitDir, run: runTabSplit},
 		// ポップアップとタブの間でバッファを移す（基本設計 1.4。FR-70。名前は仮）。
 		{name: "popup", min: 4, rng: rangeNone, run: runPopup(PopupShrink)},
 		{name: "tabopen", min: 5, rng: rangeNone, run: runPopup(PopupExpand)},
@@ -200,6 +203,31 @@ func runTabSend(all bool) func(c *execCtx, inv *invocation) error {
 		c.actions = append(c.actions, a)
 		return nil
 	}
+}
+
+// tabSplitName は、いまのペインを分割して、新しい client にタブを引き取らせる正規の Ex コマンドの名前である（FR-410）。
+const tabSplitName = "tab.split"
+
+// splitDirWords は、:tab.split の引数に書ける分割の向きの語である。補完（argSplitDir）もこの順に出す。
+var splitDirWords = []string{"right", "down", "left"}
+
+// runTabSplit は :tab.split [right|down|left] を実行する。向きを省けば右（SplitRight）にする。
+// 向きの語は省略できず、大文字と小文字を区別する。それ以外の引数は E475 にする。
+// ペインを分割し、タブを引き取らせるのは、Action を受け取る呼び出し側（internal/editor）である。
+//
+// req: FR-410
+func runTabSplit(c *execCtx, inv *invocation) error {
+	arg := strings.TrimSpace(inv.arg)
+	a := Action{Kind: ActionTabSplit}
+	if arg != "" {
+		i := slices.Index(splitDirWords, arg)
+		if i < 0 {
+			return errAt(inv.argPos, codeInvalidArgument, "無効な引数です: %s", arg)
+		}
+		a.Split = SplitDir(i)
+	}
+	c.actions = append(c.actions, a)
+	return nil
 }
 
 // runPopup は、引数を取らないポップアップのコマンド（:popup、:tabopen）を実行する関数を返す。
