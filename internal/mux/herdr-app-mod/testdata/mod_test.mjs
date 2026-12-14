@@ -3050,31 +3050,42 @@ async function caseSplitSizeDown() {
   );
 }
 
-// 本体が pane/open の cells（#642）から作る小数の size でも、mod は狙いを桁数（行数）のとおりにする。
-// 本体は、37 桁を 238 桁に対する 15.5462%、13 行（窓の 11 行とステータス行とコマンドライン）を 60 行に対する 21.6667% にして送る
-// （internal/mux の herdrAppSplitPercent）。狙いは round(238 × 15.5462 / 100) = 37 桁と round(60 × 21.6667 / 100) = 13 行で、
-// 1 桁 8 px（仮の値と同じ）と 1 行 18 px（settings() の font_size 15 から）なら、1 回動かして合う。
-async function caseSplitSizeFraction() {
-  reset({ sizes: SPLIT_SIZES, settings: () => ({ zoom: 1, font_size: 15 }) });
-  splitScene({ cw: 8, ch: 18 });
-  await start();
-  const r = await splitAsk("t1", "s1", { direction: "right", size: 15.5462 });
-  check("fraction: 結果が返り、誤りが無い", r.t1 !== null && r.body && !r.body.error && r.body.terminal === "t9", JSON.stringify(r.body));
-  if (r.t1 === null) return;
-  const d = r.body.diag;
-  check(
-    "fraction: 右は狙いが 37 桁で、37 桁になる",
-    d?.pct === 15.5462 && d?.target === 37 && d?.why === "done" && H.sizes.get("t9").cols === 37,
-    `${JSON.stringify(d)} ${JSON.stringify(H.sizes.get("t9"))}`,
-  );
-  const r2 = await splitAsk("t2", "s2", { direction: "down", size: 21.6667 });
-  const d2 = r2.body?.diag;
-  check(
-    "fraction: 下は狙いが 13 行で、13 行になる",
-    r2.body?.terminal === "t10" && d2?.target === 13 && d2?.why === "done" && H.sizes.get("t10").rows === 13,
-    `${JSON.stringify(d2)} ${JSON.stringify(H.sizes.get("t10"))}`,
-  );
+// cellsCase は、本体が pane/open の cells（#642）から作る小数の size で今の mod に割らせ、新しいペインが頼んだ大きさ cells 以上、
+// most 以下になることを確かめる（mod は変えていない）。size は internal/mux の herdrAppSplitPercent が同じ入力で返す値で、
+// TestHerdrAppSplitPaneCells の同じ名前の行が、Go の側でも同じ値になることを確かめる。
+// 本体は、mod が狙いと割った直後の差が 1 以内なら動かさないのを見越して、出来上がりが cells を下回らない側の狙いを作る
+// （herdrAppSplitTarget）。1 桁 9 px と 1 行 18 px は、settings() の font_size 15 からの見込みと同じにする。
+// src は割る前の元の端末の桁（direction が down なら行）、cells は上限に収めた新しいペインの桁（行）である。
+function cellsCase(name, { direction, src, size, cells, most }) {
+  return named(name, async () => {
+    const axis = direction === "down" ? "rows" : "cols";
+    reset({ sizes: { t1: { cols: 100, rows: 40, [axis]: src } }, settings: () => ({ zoom: 1, font_size: 15 }) });
+    splitScene({ cw: 9, ch: 18 });
+    await start();
+    const r = await splitAsk("t1", "s1", { direction, size });
+    check(`${name}: 結果が返り、誤りが無い`, r.t1 !== null && r.body && !r.body.error && r.body.terminal === "t9", JSON.stringify(r.body));
+    if (r.t1 === null) return;
+    const got = H.sizes.get("t9")?.[axis];
+    check(`${name}: ${cells} 以上 ${most} 以下になる`, got >= cells && got <= most, `${got} ${JSON.stringify(r.body.diag)}`);
+  });
 }
+
+const CELLS_CASES = [
+  // PR #646 のレビューの推奨 1 の例。25 行のペインに窓 11 行（ペイン 13 行）を頼む。狙いを 13 にすると、割った直後の 12 行で動かずに 12 行だった。
+  cellsCase("caseSplitCellsDown25", { direction: "down", src: 25, size: 56, cells: 13, most: 14 }),
+  // 同じレビューの 2 つ目の例。75 桁のペインに 38 桁を頼む（割った直後は 37 桁）。
+  cellsCase("caseSplitCellsRight75", { direction: "right", src: 75, size: 52, cells: 38, most: 39 }),
+  // 割った直後（40 桁）が cells + 2 なので、cells を狙わせて 38 桁へ縮める。
+  cellsCase("caseSplitCellsRight80Shrink", { direction: "right", src: 80, size: 47.5, cells: 38, most: 39 }),
+  // 割った直後（40 桁）が cells なので、cells + 1 の狙いと 1 しか違わず、動かさずに 40 桁のまま。
+  cellsCase("caseSplitCellsRight80Close", { direction: "right", src: 80, size: 51.25, cells: 40, most: 41 }),
+  // 上限（80 桁の 50%）に当たる。上限を超える狙いにしない。
+  cellsCase("caseSplitCellsRight80Limit", { direction: "right", src: 80, size: 50, cells: 40, most: 40 }),
+  // 左（右に割ってから入れ替える）。238 桁のペインに 37 桁を頼む。
+  cellsCase("caseSplitCellsLeft238", { direction: "left", src: 238, size: 15.9664, cells: 37, most: 38 }),
+  // 60 行のペインに窓 11 行（ペイン 13 行）を頼む。
+  cellsCase("caseSplitCellsDown60", { direction: "down", src: 60, size: 23.3333, cells: 13, most: 14 }),
+];
 
 // 大きさの無い split は、今までどおり pane.resize を呼ばず、結果に diag を書かない（#570）。
 async function caseSplitNoSize() {
@@ -3177,7 +3188,7 @@ const CASES = [
   caseSplitFocusLag,
   caseSplitFocusNever,
   caseSplitSizeDown,
-  caseSplitSizeFraction,
+  ...CELLS_CASES,
   caseSplitNoSize,
   caseSplitSizeResizeError,
   caseSplitSizeWrongWay,

@@ -298,8 +298,9 @@ func TestOpenPaneDirectionHerdrApp(t *testing.T) {
 	}
 }
 
-// herdr app の中で pane/open に cells（#642）を付けると（editor.PaneOptions の Cells と Whole）、server は、上限に収めた桁数（行数）を
-// 割るペインの桁数（行数）に対する百分率に直して、依頼の size に入れる。mod の狙い round(Whole × size / 100) は、その桁数（行数）になる。
+// herdr app の中で pane/open に cells（#642）を付けると（editor.PaneOptions の Cells と Whole）、server は、上限に収めた桁数（行数）c か、
+// 出来上がりが c を下回らないよう 1 足した c + 1 を、割るペインの桁数（行数）に対する百分率に直して、依頼の size に入れる
+// （mux の herdrAppSplitTarget）。mod の狙い round(Whole × size / 100) は、その桁数（行数）になり、上限は超えない。
 // mod は変えずに済む（百分率から狙いを作る今までの mod のまま）。
 //
 // req: FR-411
@@ -317,11 +318,13 @@ func TestOpenPaneCellsHerdrApp(t *testing.T) {
 		size   float64
 		target int
 	}{
-		{editor.PaneOptions{Direction: ext.PaneRight, Size: 60, Cells: 40, Whole: 200}, 20, 40},
-		{editor.PaneOptions{Direction: ext.PaneLeft, Size: 60, Cells: 37, Whole: 238}, 15.5462, 37},
+		{editor.PaneOptions{Direction: ext.PaneRight, Size: 60, Cells: 40, Whole: 200}, 20.5, 41},
+		{editor.PaneOptions{Direction: ext.PaneLeft, Size: 60, Cells: 37, Whole: 238}, 15.9664, 38},
 		// 下は、editor が窓の 11 行にステータス行とコマンドラインの 2 行を足した 13 行を渡す。
-		{editor.PaneOptions{Direction: ext.PaneDown, Size: 60, Cells: 13, Whole: 60}, 21.6667, 13},
-		// Size の上限（200 桁の 30% の 60 桁）。
+		{editor.PaneOptions{Direction: ext.PaneDown, Size: 60, Cells: 13, Whole: 60}, 23.3333, 14},
+		// 割った直後の見込み（39 か 40 桁）に c + 2 の 40 が入るので、c の 38 を狙わせる。
+		{editor.PaneOptions{Direction: ext.PaneRight, Size: 60, Cells: 38, Whole: 80}, 47.5, 38},
+		// Size の上限（200 桁の 30% の 60 桁）。上限に当たったら 1 足さない。
 		{editor.PaneOptions{Direction: ext.PaneRight, Size: 30, Cells: 80, Whole: 200}, 30, 60},
 		// 元のペインより大きい。Size が 0 なら半分を上限にする。
 		{editor.PaneOptions{Direction: ext.PaneDown, Cells: 90, Whole: 60}, 50, 30},

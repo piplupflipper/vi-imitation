@@ -71,7 +71,7 @@ func (t *Tmux) Unit(ctx context.Context) (string, error) {
 // Left なら、分割の前に元のペインの左隣のペインの幅を戻す（restoreLeftNeighbor。#439）。
 // 分割の後に、元のペインと新しいペインに左の並びと幅を覚えさせ、元のペインより右のペインに覚えた値を覚え直す（refreshRightMemos。#584）。
 // opts.Cells があれば、splitCells で上限に収めた桁数（行数）を -l にそのまま渡す（#642）。tmux 3.4 の -l の数は新しいペインの大きさで、
-// 境目の線は元のペインの側から引かれる。
+// 境目の線は元のペインの側から引かれる。上限の元にする元のペインの大きさ（opts.Whole）は、分割の直前に tmux から読み直す（paneExtent）。
 //
 // req: FR-411
 func (t *Tmux) SplitPane(ctx context.Context, opts SplitOptions) (string, error) {
@@ -87,6 +87,15 @@ func (t *Tmux) SplitPane(ctx context.Context, opts SplitOptions) (string, error)
 	)
 	if opts.Direction == Left {
 		memo, memoOK = t.restoreLeftNeighbor(ctx, opts.Target)
+	}
+	if opts.Cells > 0 {
+		// 上限は、client の端末の大きさ（opts.Whole）でなく、分割の直前の実際のペインの大きさから決める（PR #646 のレビューの必須 1）。
+		// 左隣の幅を戻した後（restoreLeftNeighbor が元のペインを広げる）と、前の分割の大きさがまだ client に届いていないときに、
+		// client の端末の大きさが実際と食い違い、Size の上限が狂った（左に開き直すと 41 桁のはずが 29 桁、続けて開くと元のペインが 18 桁）。
+		// 読めなければ opts.Whole のまま使う。
+		if w, err := t.paneExtent(ctx, opts.Target, opts.Direction); err == nil {
+			opts.Whole = w
+		}
 	}
 	args := []string{"split-window", "-P", "-F", "#{pane_id}", "-t", opts.Target}
 	switch opts.Direction {
@@ -138,6 +147,23 @@ func (t *Tmux) SplitPane(ctx context.Context, opts SplitOptions) (string, error)
 		t.refreshRightMemos(ctx, opts.Target, pane)
 	}
 	return pane, nil
+}
+
+// paneExtent は、ペイン target の、分割の向き d の大きさ（Right と Left なら pane_width、Down なら pane_height）を返す（#642）。
+func (t *Tmux) paneExtent(ctx context.Context, target string, d Direction) (int, error) {
+	format := "#{pane_width}"
+	if d == Down {
+		format = "#{pane_height}"
+	}
+	out, err := t.run(ctx, "display-message", "-p", "-t", target, format)
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("mux: unexpected pane size %q", strings.TrimSpace(out))
+	}
+	return n, nil
 }
 
 // refreshRightMemos は、target の左に pane を開いた後に、target より右にあって左の並びに pane が入ったペインのうち、

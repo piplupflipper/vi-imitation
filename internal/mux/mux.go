@@ -120,10 +120,12 @@ type SplitOptions struct {
 	// ペインとペインの境目の線は含まない（tmux の pane_width と pane_height と同じ数え方）。
 	// 0 か、Whole が 0 なら読まず、Size で割る。Size の百分率（0 なら 50%）と、元のペインに 1 桁（1 行）を残す大きさを上限にする（splitCells）。
 	// tmux は split-window -l に桁数（行数）をそのまま渡す。herdr app は、Whole に対する百分率に直して依頼の size に入れる
-	// （mod は百分率から狙いの桁数を作るので、mod を変えずに済む）。herdr 0.9.0 は Size と同じく無視する。
+	// （mod は百分率から狙いの桁数を作るので、mod を変えずに済む）。herdr app では、出来上がりが Cells を下回らないよう狙いを 1 足すことがあり
+	// （herdrAppSplitTarget）、1 桁（1 行）大きく開くことがある。herdr 0.9.0 は Size と同じく無視する。
 	Cells int
 	// Whole は、分割する前の元のペインの、分割する向きの桁数（行数）である（Cells の上限と、herdr app の百分率の換算に使う）。
-	// 呼び出し側（server）が、元のペインの client の端末の大きさから渡す。
+	// 呼び出し側（server）が、元のペインの client の端末の大きさから渡す。client の端末の大きさは、直前の分割や左隣の幅の戻し
+	// （Tmux.restoreLeftNeighbor）の後の大きさとずれうるので、tmux は分割の直前に読んだ実際のペインの大きさで置き換える（PR #646 のレビューの必須 1）。
 	Whole int
 	// Command は、新しいペインで起動するコマンドである。
 	Command Command
@@ -438,12 +440,16 @@ func splitCells(o SplitOptions) int {
 	if o.Cells <= 0 || o.Whole <= 0 {
 		return 0
 	}
+	return max(min(o.Cells, splitLimit(o)), 1)
+}
+
+// splitLimit は、splitCells の上限（Whole の Size %（0 なら splitDefaultPercent %）と Whole − 2 の小さい方）を返す。
+func splitLimit(o SplitOptions) int {
 	pct := o.Size
 	if pct == 0 {
 		pct = splitDefaultPercent
 	}
-	limit := min(o.Whole*pct/100, o.Whole-2)
-	return max(min(o.Cells, limit), 1)
+	return min(o.Whole*pct/100, o.Whole-2)
 }
 
 // checkPercent は、百分率の指定が 0〜100 であることを確かめる。

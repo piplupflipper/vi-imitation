@@ -120,7 +120,8 @@ type herdrAppRequest struct {
 	// Size は、split で新しいペインの大きさの、分割する向きの元のペインの大きさに対する百分率（1〜100。SplitOptions.Size）である。
 	// 0 なら書かず、mod は半分のまま開く。mod は割った後に pane.resize で境目を動かして合わせる（#570）。
 	// 大きさを読まない古い mod は、このフィールドを無視して半分のまま開く。
-	// SplitOptions.Cells があれば、桁数（行数）を SplitOptions.Whole に対する百分率に直した値で、小数を含む（#642。herdrAppSplitPercent）。
+	// SplitOptions.Cells があれば、mod に狙わせる桁数（行数。herdrAppSplitTarget）を SplitOptions.Whole に対する百分率に直した値で、
+	// 小数を含む（#642。herdrAppSplitPercent）。
 	// mod は Number で読み、round(元の端末の桁 × size / 100) を狙いにするので、小数のままでよい。
 	Size float64 `json:"size,omitempty"`
 	// Focus は、split で新しいペインへフォーカスを移すかである。false なら mod は元のペインへフォーカスを戻す。
@@ -208,7 +209,8 @@ func (a *HerdrApp) Unit(ctx context.Context) (string, error) {
 // mod がペインを割った後にフォーカスだけを移せなかったときは、新しい端末の番地と ErrFocusAfterSplit を包んだ誤りを返す。
 // 依頼は opts.Target の端末に書き、mod はその端末のペインを割る。Focus が false で opts.Keep があれば、依頼の keep に入れ、
 // mod は割った後にフォーカスを Keep の端末のペインへ戻す（#584。カーソルのあるペインと別のペインを割るとき）。
-// opts.Cells があれば、splitCells で上限に収めた桁数（行数）を opts.Whole に対する百分率に直して size に入れる（#642。herdrAppSplitPercent）。
+// opts.Cells があれば、mod に狙わせる桁数（行数。herdrAppSplitTarget。上限に収めた桁数か、それに 1 足したもの）を opts.Whole に対する
+// 百分率に直して size に入れる（#642。herdrAppSplitPercent）。
 // mod は今までどおり百分率から狙いの桁数を作るので、mod を変えずに済む。
 //
 // req: FR-316, FR-393, FR-411
@@ -245,19 +247,43 @@ func (a *HerdrApp) SplitPane(ctx context.Context, opts SplitOptions) (string, er
 	return rep.Terminal, nil
 }
 
-// herdrAppSplitPercent は、split の依頼の size を返す。opts.Cells があれば、splitCells の桁数（行数）を opts.Whole に対する百分率に
-// 直し、小数第 4 位に丸めた値である（#642）。無ければ opts.Size のままである。
+// herdrAppSplitPercent は、split の依頼の size を返す。opts.Cells があれば、herdrAppSplitTarget の桁数（行数）を opts.Whole に対する
+// 百分率に直し、小数第 4 位に丸めた値である（#642）。無ければ opts.Size のままである。
 // mod（herdr-app-mod/main.js の fitSplit）は、引き受けた端末の桁（行）src から round(src × size / 100) を狙いにする。
-// src が Whole と同じなら、丸めの誤差は 1 桁（1 行）に届かず、狙いは Cells の桁数（行数）になる。
-// mod は狙いと割った後の差が FIT_TOL_CELLS（1）以下なら境目を動かさないので、出来上がりは 1 桁（1 行）ずれうる。
+// src が Whole と同じなら、丸めの誤差は 1 桁（1 行）に届かず、狙いは herdrAppSplitTarget の桁数（行数）になる。
 //
 // req: FR-411
 func herdrAppSplitPercent(opts SplitOptions) float64 {
-	n := splitCells(opts)
+	n := herdrAppSplitTarget(opts)
 	if n <= 0 {
 		return float64(opts.Size)
 	}
 	return math.Round(float64(n)*100/float64(opts.Whole)*1e4) / 1e4
+}
+
+// herdrAppSplitTarget は、mod に狙わせる新しいペインの桁数（行数）を返す。Cells が無ければ 0 である（#642）。
+//
+// mod（fitSplit）は、割った直後の新しいペインの桁（行）n1 が狙いと FIT_TOL_CELLS（1）以内なら境目を動かさない。
+// 狙いを上限に収めた桁数 c そのものにすると、n1 が c − 1 のときに動かずに c − 1 で終わり、部品の窓の最後の 1 行（1 桁）が切れた
+// （25 行のペインに窓 11 行を頼むと、ペインは 13 行のはずが 12 行。PR #646 のレビューの推奨 1）。
+// そこで、mod を変えずに、出来上がりが c を下回らない側へ寄せる。割った直後の大きさは半分の見込み（mod の splitHalf と同じ、
+// floor((Whole − 1) / 2) から ceil(Whole / 2) まで）なので、
+//   - 見込みに c + 2 が入るときは c を狙わせる（n1 が c + 1 なら動かずに c + 1、c + 2 以上なら c へ動かす）
+//   - それ以外は c + 1 を狙わせる（n1 が c か c + 1 なら動かず、c − 1 以下と c + 2 以上なら c + 1 へ動かす）
+//
+// mod が動かしたときの出来上がりは、狙いと 1 桁（1 行）以内に収まる（mod は差が 1 を超えれば、測った 1 桁の px で動かし直す）。
+// このため、出来上がりは c か c + 1（動かしたときの 1 桁の見込みが外れると、まれに c + 2）になり、1 桁（1 行）大きく開くことがある。
+// 上限（splitLimit）は超えない。c + 1 が上限を超えるか、c が上限に当たったときは c を狙わせる。
+func herdrAppSplitTarget(opts SplitOptions) int {
+	c := splitCells(opts)
+	if c <= 0 {
+		return 0
+	}
+	lo, hi := (opts.Whole-1)/2, (opts.Whole+1)/2
+	if (c+2 >= lo && c+2 <= hi) || c+1 > splitLimit(opts) {
+		return c
+	}
+	return c + 1
 }
 
 // HerdrAppPopupLabel は、mod が popup で起動する窓の端末に付けるラベルの名前である。値は依頼の番号である。

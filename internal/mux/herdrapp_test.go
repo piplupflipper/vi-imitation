@@ -118,9 +118,11 @@ func TestHerdrAppSplitPaneKeep(t *testing.T) {
 	}
 }
 
-// Cells（#642）があれば、依頼の size に、上限に収めた桁数（行数）を Whole に対する百分率に直した値を入れる。
-// mod（fitSplit）が元の端末の桁 Whole から作る狙い round(Whole × size / 100) が、上限に収めた桁数（行数）になることも確かめる。
-// Cells が無ければ、今までどおり Size のままである。
+// Cells（#642）があれば、依頼の size に、mod に狙わせる桁数（行数。herdrAppSplitTarget）を Whole に対する百分率に直した値を入れる。
+// mod（fitSplit）が元の端末の桁 Whole から作る狙い round(Whole × size / 100) が、その桁数（行数）になることも確かめる。
+// 狙いは、上限に収めた桁数 c か c + 1 で、割った直後の半分の見込みに c + 2 が入るときと、c + 1 が上限を超えるときだけ c である
+// （PR #646 のレビューの推奨 1）。Cells が無ければ、今までどおり Size のままである。
+// caseSplitCells で始まる行は、mod_test.mjs の同じ名前の確かめが今の mod に送る size と同じ値で、そこで出来上がりが c 以上 c + 1 以下になる。
 //
 // req: FR-411
 func TestHerdrAppSplitPaneCells(t *testing.T) {
@@ -132,12 +134,19 @@ func TestHerdrAppSplitPaneCells(t *testing.T) {
 		wantTarget         int
 		wantDirection      string
 	}{
-		{"right", Right, 40, 200, 60, 20, 40, "right"},
-		{"割り切れない", Left, 37, 97, 60, 38.1443, 37, "left"},
-		{"down", Down, 13, 50, 60, 26, 13, "down"},
+		{"right", Right, 40, 200, 60, 20.5, 41, "right"},
+		{"割り切れない", Left, 37, 97, 60, 39.1753, 38, "left"},
+		{"down", Down, 13, 50, 60, 28, 14, "down"},
 		{"Size の上限", Right, 80, 200, 30, 30, 60, "right"},
 		{"元のペインより大きい", Down, 80, 50, 99, 96, 48, "down"},
 		{"Cells なし", Right, 0, 200, 30, 30, 60, "right"},
+		{"caseSplitCellsDown25", Down, 13, 25, 60, 56, 14, "down"},
+		{"caseSplitCellsRight75", Right, 38, 75, 60, 52, 39, "right"},
+		{"caseSplitCellsRight80Shrink", Right, 38, 80, 60, 47.5, 38, "right"},
+		{"caseSplitCellsRight80Close", Right, 40, 80, 60, 51.25, 41, "right"},
+		{"caseSplitCellsRight80Limit", Right, 60, 80, 50, 50, 40, "right"},
+		{"caseSplitCellsLeft238", Left, 37, 238, 60, 15.9664, 38, "left"},
+		{"caseSplitCellsDown60", Down, 13, 60, 60, 23.3333, 14, "down"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, hc := newHerdrApp(t)
