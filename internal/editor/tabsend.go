@@ -1,10 +1,12 @@
 package editor
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
@@ -19,7 +21,10 @@ import (
 //
 // 送り先を決める Ex コマンドの引数の解釈（tabSend、sendTarget）と、送れるかの確かめ（sendBlocked）と、
 // タブを付け替える処理（transferTabs）と、送った後の見せ方（showSent）は分けてある。
-// 新しいペインで起動した client にタブを引き取らせる操作（:tab.split。FR-410）は、送り先を引数に取る transferTabs と showSent を使う。
+// 新しいペインで起動した client にタブを引き取らせる操作（:tab.split。FR-410）は、送る元と送り先の client を引数に取る sendBlocked、transferTabs、showSent を使う。
+
+// errTabSendInPopup は、フォーカスのあるポップアップの中で :tab.send か :tab.sendall を打ったことを表す（doAction）。
+var errTabSendInPopup = errors.New("ポップアップの中ではタブを送れません（:tabopen でタブへ広げるか、ポップアップを閉じてから送ります）")
 
 // tabSend は、:tab.send [N] と :tab.sendall [N] を行う（ex.ActionTabSend）。bs はカーソルのあるタブのバッファである。
 // 送り先は a.Count の番号の client で、0（省いた）なら、送れるほかの編集の client が 1 つだけのときにそれにする（sendTarget）。
@@ -39,22 +44,28 @@ func (e *Editor) tabSend(bs *bufferState, a ex.Action) error {
 	if a.All {
 		tabs = slices.Clone(from.tabs)
 	}
-	if err := e.sendBlocked(tabs, to); err != nil {
+	if err := e.sendBlocked(from, tabs); err != nil {
 		return err
 	}
-	names := make([]string, len(tabs))
-	for i, t := range tabs {
-		names[i] = e.bufferName(t)
-	}
-	e.transferTabs(tabs, to)
+	names := e.tabNames(tabs)
+	e.transferTabs(from, tabs, to)
 	// :tab.sendall では、送る元のカーソルのあるタブを見せる。
-	text := fmt.Sprintf("%s を client %d へ送りました", strings.Join(names, "、"), to.info.ID)
-	if !e.showSent(bs, to) {
+	text := fmt.Sprintf("%s を client %d へ送りました", names, to.info.ID)
+	if !e.showSent(from, tabs, bs, to) {
 		text += "（そのペインへは移れません）"
 	}
 	// 最後のタブを送ったら、この client は終わる（quit）ので、知らせは出す先が無い。
 	e.message = infoMessage(text)
 	return nil
+}
+
+// tabNames は、タブ tabs の名前（bufferName）を「、」でつないで返す。
+func (e *Editor) tabNames(tabs []*bufferState) string {
+	names := make([]string, len(tabs))
+	for i, t := range tabs {
+		names[i] = e.bufferName(t)
+	}
+	return strings.Join(names, "、")
 }
 
 // sendTarget は、:tab.send と :tab.sendall の送り先の編集の client を返す。n は client の番号（:ls の [client N] の N）で、
@@ -136,45 +147,69 @@ func sendUnfit(c *clientView) string {
 	return ""
 }
 
-// sendBlocked は、読み込んでいる client のタブ tabs を client to へ送れなければ、その理由の誤りを返す。送れれば nil を返す。
-// 読み込んでいる client が問いに答えている途中か、外部のコマンドの実行中か、マクロの再生の待ちの途中なら送らない。
+// sendBlocked は、client from のタブ tabs を送れなければ、その理由の誤りを返す。送れれば nil を返す。
+// from が問いに答えている途中か、外部のコマンドの実行中か、マクロの再生の待ちの途中なら送らない。
 // 待つだけの client（FR-83）が開かせたタブは、その client が閉じるのを待っているので送らない。
-// to が入力の途中かは確かめない（タブは足し、表示するタブを替えない。showSent）。
+// 送り先は確かめない（送り先の種類は sendTarget が確かめる。送り先が入力の途中なら、タブは足し、表示するタブを替えない。showSent）。
+// このため、送り先の client がまだ無い時点（新しいペインを分割する前）でも呼べる。
 //
 // req: FR-408, FR-409
-func (e *Editor) sendBlocked(tabs []*bufferState, to *clientView) error {
-	if blocked := e.handOverBlocked(); blocked != "" {
-		return fmt.Errorf("この client が%sなので、タブを送れません", blocked)
-	}
-	if e.shell != nil && e.shell.client == e.view {
-		return fmt.Errorf("この client が外部のコマンドの実行中なので、タブを送れません")
+func (e *Editor) sendBlocked(from *clientView, tabs []*bufferState) error {
+	var err error
+	e.withView(from, func() {
+		if blocked := e.handOverBlocked(); blocked != "" {
+			err = fmt.Errorf("この client が%sなので、タブを送れません", blocked)
+			return
+		}
+		if e.shell != nil && e.shell.client == from {
+			err = fmt.Errorf("この client が外部のコマンドの実行中なので、タブを送れません")
+		}
+	})
+	if err != nil {
+		return err
 	}
 	for _, bs := range tabs {
-		if bs.owner != e.view {
+		if bs.owner != from {
 			return fmt.Errorf("%s はこの client のタブではないので送れません", e.bufferName(bs))
 		}
 		for _, w := range e.waiters {
 			if !w.ended && slices.Contains(w.bufs, bs) {
-				return fmt.Errorf("%s は外のコマンド（git commit など）が閉じるのを待っているタブなので、client %d へ送れません", e.bufferName(bs), to.info.ID)
+				return fmt.Errorf("%s は外のコマンド（git commit など）が閉じるのを待っているタブなので、送れません", e.bufferName(bs))
 			}
 		}
 	}
 	return nil
 }
 
-// transferTabs は、読み込んでいる client のタブ tabs を、client to のタブにする（FR-408、FR-409）。
-// tabs は読み込んでいる client のタブで、to はそれと別の、繋いでいる編集の client である。送れるかは呼び出し側が確かめる（sendBlocked）。
-// to では、カーソルのあるタブの右に、tabs の順に置く。to のカーソルのあるタブは替えない（見せるのは showSent）。
+// transferTabs は、client from のタブ tabs を、client to のタブにする（FR-408、FR-409）。
+// to は from と別の、繋いでいる編集の client である（タブがまだ無い、繋いだ直後の client でもよい）。送れるかは呼び出し側が確かめる（sendBlocked）。
+// to では、カーソルのあるタブの右に（タブが無ければ先頭から）、tabs の順に置く。to のカーソルのあるタブは替えない（見せるのは showSent）。
+// どの client を読み込んでいても呼べ、読み込んでいる client は元に戻す。
 //
-// 読み込んでいる client からは、カーソルのあるタブを最後に外す。外すとき、残るタブがあれば裏のタブ（無ければ右か左のタブ）へ移り、
+// from からは、カーソルのあるタブを最後に外す。外すとき、残るタブがあれば裏のタブ（無ければ右か左のタブ）へ移り、
 // 残るタブが無ければ、その client を終える印（quit）を立てる（removeTab。FR-114）。
-// 送ったバッファは、読み込んでいる client の裏のタブとジャンプリストから除く。
+// 送ったバッファは、from の裏のタブとジャンプリストから除く。
 // 見比べの組（diffSession）の相手のタブが to のタブなら、同じ client の 2 つのタブは同時に画面に出ないので、送る前に見比べを終える。
 // 相手が to 以外の client のタブなら、見比べを続ける。
-// 読み込んでいる client のポップアップが送ったタブの上に開いたもの（ホバーなど）なら閉じる。
+// from のポップアップが送ったタブの上に開いたもの（ホバーなど）なら閉じる。
 //
 // req: FR-408, FR-409
-func (e *Editor) transferTabs(tabs []*bufferState, to *clientView) {
+func (e *Editor) transferTabs(from *clientView, tabs []*bufferState, to *clientView) {
+	e.withView(from, func() { e.detachTabs(tabs, to) })
+	e.withView(to, func() {
+		at := slices.Index(to.tabs, e.tab())
+		for _, bs := range tabs {
+			at++
+			to.tabs = slices.Insert(to.tabs, at, bs)
+			bs.owner = to
+			// ページ単位のスクロール（command.State.Viewport）を、to の描画の部品につなぎ直す（addTab と同じ）。
+			bs.state.Viewport = viewport{r: e.renderer}
+		}
+	})
+}
+
+// detachTabs は、transferTabs の、送る元の client（読み込んでいる client）からタブ tabs を外す側である。to は送り先の client である。
+func (e *Editor) detachTabs(tabs []*bufferState, to *clientView) {
 	for _, bs := range tabs {
 		if s, side := e.diffOf(bs); s != nil && s.bs[side.Other()].owner == to {
 			e.endDiff(bs, fmt.Sprintf("%s がこの client へ送られました", e.bufferName(bs)))
@@ -209,34 +244,36 @@ func (e *Editor) transferTabs(tabs []*bufferState, to *clientView) {
 	}
 	e.jumps = kept
 	e.jumpIdx = min(e.jumpIdx, len(e.jumps))
-	e.withView(to, func() {
-		at := slices.Index(to.tabs, e.tab())
-		for _, bs := range tabs {
-			at++
-			to.tabs = slices.Insert(to.tabs, at, bs)
-			bs.owner = to
-			// ページ単位のスクロール（command.State.Viewport）を、to の描画の部品につなぎ直す（addTab と同じ）。
-			bs.state.Viewport = viewport{r: e.renderer}
-		}
-	})
 }
 
-// showSent は、client to へ送ったタブ bs を見せる（FR-408、FR-409）。
+// focusHoldMax は、送る元の client が終わるのを、フォーカスの移動の頼みが戻るまで待たせる上限である（仮）。
+// 端末多重化ソフトが応えないときでも、送る元の client（ペイン）がいつまでも残らないようにする。
+const focusHoldMax = 3 * time.Second
+
+// showSent は、client from から client to へ送ったタブ tabs のうち、bs を見せる（FR-408、FR-409）。
 // to が入力の途中でなければ（viewIdle で、問いと外部のコマンドの待ちでもない）、to のカーソルのあるタブを bs にする。
 // 入力の途中なら、タブは替えずに、送られたことを to のメッセージの行に出す（FR-63 の focusOwner と同じ扱い）。
-// どちらでも、フォーカスを to のペインへ移す（Config.FocusPane）。移せないとき（端末多重化ソフトの外、ペインを知らない）は移さない。
-// フォーカスを移すよう頼んだかを返す。
-// 読み込んでいる client は替えない（Ex コマンドの続きと、マクロの再生の残りは、送る元の client で続く）。
+// 送られたことの知らせには、送ったタブの名前をすべて出す。
+// どちらでも、フォーカスを from のペインから to のペインへ移す（Config.FocusPane）。移せないとき（端末多重化ソフトの外、ペインを知らない）は移さない。
+// フォーカスを移すよう頼んだかを返す。どの client を読み込んでいても呼べ、読み込んでいる client は元に戻す
+// （Ex コマンドの続きと、マクロの再生の残りは、送る元の client で続く）。
+//
+// from が最後のタブを送って終わる途中（quit）なら、フォーカスの移動の頼みが戻るまで（focusHoldMax まで）、from を外すのを待たせる
+// （clientView.focusHold。reapClients）。tmux は from のペインから tmux の client を引き、herdr app は依頼を from の端末に書くので、
+// 先に from が終わってペインが閉じると、フォーカスを移せない（PR #644 のレビューの必須 1）。
 //
 // req: FR-408, FR-409
-func (e *Editor) showSent(bs *bufferState, to *clientView) bool {
-	from := e.view.info.layoutPane()
-	asker := e.view.info.ID
-	name := e.bufferName(bs)
+func (e *Editor) showSent(from *clientView, tabs []*bufferState, bs *bufferState, to *clientView) bool {
+	fromPane := from.info.layoutPane()
+	asker := from.info.ID
+	names := e.tabNames(tabs)
+	if len(tabs) > 1 {
+		names = fmt.Sprintf("%d 個のタブ %s", len(tabs), names)
+	}
 	shared := e.shared
 	e.withView(to, func() {
 		if !e.viewIdle() || e.handOverBlocked() != "" {
-			e.showLaterMessage(infoMessage(fmt.Sprintf("client %d から %s が届きました（入力の途中なのでタブは替えません）", asker, name)))
+			e.showLaterMessage(infoMessage(fmt.Sprintf("client %d から %s が届きました（入力の途中なのでタブは替えません）", asker, names)))
 			return
 		}
 		// 送る元の client の最後のタブを送ったときは、共有する状態（レジスターなど）の最新は bs の State にある（e.shared）。
@@ -245,21 +282,51 @@ func (e *Editor) showSent(bs *bufferState, to *clientView) bool {
 			cur.state.TakeOverShared(shared)
 		}
 		e.enter(bs)
-		e.showLaterMessage(infoMessage(fmt.Sprintf("client %d から %s が届きました", asker, name)))
+		e.showLaterMessage(infoMessage(fmt.Sprintf("client %d から %s が届きました", asker, names)))
 	})
 	pane := to.info.layoutPane()
-	if e.cfg.FocusPane == nil || from == "" || pane == "" {
+	if e.cfg.FocusPane == nil || fromPane == "" || pane == "" {
 		return false
 	}
-	// フォーカスはこの client のペインから離れるので、診断のポップアップを閉じ、カーソルが止まった契機を知らせない（focusOwner と同じ）。
-	e.leaveFocus()
+	// フォーカスは送る元のペインから離れるので、診断のポップアップを閉じ、カーソルが止まった契機を知らせない（focusOwner と同じ）。
+	e.withView(from, e.leaveFocus)
 	e.focused = to
+	release := func() {}
+	if e.viewOf(from).quit {
+		from.focusHold++
+		released := false
+		release = func() {
+			if !released {
+				released = true
+				from.focusHold--
+			}
+		}
+	}
+	// 頼みが戻ったとき（か上限を過ぎたとき）に、イベントループで release を呼ぶ。外した後の reapClients が from を外す。
+	done := make(chan struct{})
+	stop := e.stop
+	toLoop := func() {
+		select {
+		case e.inspect <- release:
+		case <-stop:
+		}
+	}
+	timer := time.AfterFunc(focusHoldMax, func() {
+		select {
+		case <-done:
+		default:
+			toLoop()
+		}
+	})
 	focus, log := e.cfg.FocusPane, e.log
 	go func() {
 		defer e.recoverPanic()
-		if err := focus(from, pane); err != nil {
-			log.Warn("ペインへフォーカスを移せない", "from", from, "pane", pane, "err", err)
+		defer close(done)
+		if err := focus(fromPane, pane); err != nil {
+			log.Warn("ペインへフォーカスを移せない", "from", fromPane, "pane", pane, "err", err)
 		}
+		timer.Stop()
+		toLoop()
 	}()
 	return true
 }

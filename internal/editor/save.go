@@ -186,7 +186,11 @@ func (e *Editor) doAction(bs *bufferState, a ex.Action) error {
 				e.closeFloat(true)
 				return nil
 			}
-		case ex.ActionQuitAll, ex.ActionTabMove, ex.ActionDiff, ex.ActionTabNew, ex.ActionTabSend:
+		case ex.ActionTabSend:
+			// 送るのは開いたときのタブなので、利用者が見ているポップアップのバッファ（:popup で縮めたタブなど）と違うものが動く。
+			// ポップアップの中では送らない（PR #644 のレビューの必須 2）。
+			return errTabSendInPopup
+		case ex.ActionQuitAll, ex.ActionTabMove, ex.ActionDiff, ex.ActionTabNew:
 			// タブを対象にするコマンドは、ポップアップを閉じてから、開いたときのタブで行う。
 			e.closeFloat(true)
 			bs = e.cur

@@ -1,12 +1,14 @@
 package editor
 
 import (
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
@@ -168,6 +170,9 @@ func TestTabSendAll(t *testing.T) {
 		t.Errorf("B のタブ = %s", got)
 	}
 	waitFocus(t, focused, paneFocus{"%1", "%2"})
+	if msg := clientMessage(h, 0); msg != "client 1 から 3 個のタブ a.txt、b.txt、c.txt が届きました" {
+		t.Errorf("B のメッセージ = %q", msg)
+	}
 	// A の最後の yy のレジスターを、送り先で貼れる（共有する状態を失わない）。
 	b.keys("p")
 	h.settle()
@@ -339,5 +344,119 @@ func TestTabSendRefused(t *testing.T) {
 	h.settle()
 	if got := clientTabs(h, 1); got != "b.txt [a.txt]" {
 		t.Errorf("a.txt を送った後の B のタブ = %s", got)
+	}
+}
+
+// 最後のタブを送って送る元の client が終わるときは、フォーカスの移動の頼みが戻るまで、送る元の client を外さない
+// （tmux は送る元のペインから tmux の client を引くので、先にペインが閉じると移せない。PR #644 のレビューの必須 1）。
+// 送る元にタブが残る :tab.send では、待たずに続ける。
+//
+// req: FR-408, FR-409
+func TestTabSendFocusBeforeQuit(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "A\n", "b.txt": "B\n", "c.txt": "C\n"})
+	type call struct {
+		from, to  string
+		fromAlive bool
+	}
+	calls := make(chan call, 4)
+	var h *harness
+	h = start(t, Config{WorkDir: dir, FocusPane: func(from, to string) error {
+		// 偽の端末多重化ソフト: from のペインの client が既に外れていたら、tmux と同じく移せない。
+		alive := false
+		h.e.do(func() {
+			for _, c := range h.e.clients {
+				if c.info.Pane == from {
+					alive = true
+				}
+			}
+		})
+		// 頼みに時間がかかっても、送る元の client は外さずに待つ。
+		time.Sleep(100 * time.Millisecond)
+		calls <- call{from, to, alive}
+		if !alive {
+			return errors.New("no client is attached to the session of pane " + from)
+		}
+		return nil
+	}}, "a.txt", "b.txt")
+	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
+	h.attach(ClientInfo{ID: 2, Pane: "%2", WorkDir: dir, Files: []string{filepath.Join(dir, "c.txt")}})
+
+	// タブの残る :tab.send は、送る元を終えない。
+	h.keys(":tab.send<CR>")
+	h.settle()
+	if c := <-calls; c != (call{"%1", "%2", true}) {
+		t.Errorf(":tab.send のフォーカスの頼み = %+v", c)
+	}
+	// 最後のタブの :tab.sendall は、頼みが戻るまで送る元の client（ペイン）を残す。
+	h.keys(":tab.sendall<CR>")
+	h.settle()
+	var held bool
+	h.e.do(func() { held = len(h.e.clients) == 2 && h.e.clients[0].focusHold == 1 })
+	if !held {
+		t.Error("フォーカスの頼みが戻る前に、送る元の client を外した")
+	}
+	if c := <-calls; c != (call{"%1", "%2", true}) {
+		t.Errorf(":tab.sendall のフォーカスの頼み = %+v, want 送る元の client が残っている間", c)
+	}
+	h.eventually("送る元の終わり", func() bool { return len(h.e.clients) == 1 })
+	if got := clientTabs(h, 0); got != "c.txt b.txt [a.txt]" {
+		t.Errorf("B のタブ = %s", got)
+	}
+}
+
+// フォーカスのあるポップアップ（:popup で縮めたタブなど）の中では、:tab.send と :tab.sendall を送らずに誤りにする。
+// 送るのは開いたときのタブなので、利用者が見ているポップアップのバッファと違うものが動くためである（PR #644 のレビューの必須 2）。
+//
+// req: FR-408, FR-409
+func TestTabSendInPopup(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "A\n", "b.txt": "B\n", "c.txt": "C\n"})
+	focused := make(chan paneFocus, 4)
+	h := startTabSend(t, dir, focused, "a.txt", "b.txt")
+	h.attach(ClientInfo{ID: 2, Pane: "%2", WorkDir: dir, Files: []string{filepath.Join(dir, "c.txt")}})
+	h.keys(":popup<CR>")
+	h.settle()
+	if fi, ok := h.float(); !ok || !fi.focused {
+		t.Fatalf(":popup: %+v %v", fi, ok)
+	}
+	for _, cmd := range []string{":tab.send 2<CR>", ":tab.sendall 2<CR>"} {
+		h.keys(cmd)
+		h.settle()
+		if msg := clientMessage(h, 0); msg != errTabSendInPopup.Error() {
+			t.Errorf("%s: メッセージ = %q", cmd, msg)
+		}
+		if got := clientTabs(h, 1); got != "[c.txt]" {
+			t.Errorf("%s: B のタブ = %s", cmd, got)
+		}
+	}
+	if fi, ok := h.float(); !ok || !fi.focused {
+		t.Errorf("断った後にポップアップが閉じた: %+v %v", fi, ok)
+	}
+}
+
+// 送る元の client のポップアップのうち、送ったタブの上に開いたもの（ホバー）は閉じる。
+//
+// req: FR-408
+func TestTabSendClosesSourcePopup(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "A\n", "b.txt": "B\n", "c.txt": "C\n"})
+	focused := make(chan paneFocus, 4)
+	h := startTabSend(t, dir, focused, "a.txt", "b.txt")
+	h.attach(ClientInfo{ID: 2, Pane: "%2", WorkDir: dir, Files: []string{filepath.Join(dir, "c.txt")}})
+	h.e.do(func() {
+		a := h.e.clients[0]
+		h.e.useClient(a)
+		bs := h.e.cur
+		h.e.showPopup(ext.PopupShowParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Text: "hover of b"})
+		if f := h.e.viewOf(a).float; f == nil || f.base != bs {
+			t.Fatalf("ホバーが出ない: %+v", f)
+		}
+		if err := h.e.tabSend(bs, ex.Action{Kind: ex.ActionTabSend, Count: 2}); err != nil {
+			t.Fatal(err)
+		}
+		if f := h.e.viewOf(a).float; f != nil {
+			t.Errorf("送ったタブの上のホバーが残った: %+v", f)
+		}
+	})
+	if got := clientTabs(h, 1); got != "c.txt [b.txt]" {
+		t.Errorf("B のタブ = %s", got)
 	}
 }
