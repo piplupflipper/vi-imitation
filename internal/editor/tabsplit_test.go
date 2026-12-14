@@ -1,13 +1,123 @@
 package editor
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+// lockedLog は、エディタのログを、複数の goroutine から書けるように溜める。
+type lockedLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+// 分割の関数が戻る前に新しい client が繋いでタブを引き取り、その後に分割の関数が誤りを返したとき
+// （herdr app で mod の返事が期限を過ぎた場合など）は、タブは移っているので、元の client に「切り出せません」を出さず、ログにだけ書く。
+//
+// req: FR-410
+func TestTabSplitLateSplitError(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "A\n", "b.txt": "B\n"})
+	calls := make(chan splitCall, 1)
+	release := make(chan error)
+	logs := &lockedLog{}
+	h := start(t, Config{
+		WorkDir: dir, Extensions: fakeSpecs(t), Logger: slog.New(slog.NewTextHandler(logs, nil)),
+		SplitPane: func(from, file, _, token string, opts SplitOptions) error {
+			calls <- splitCall{from: from, file: file, token: token, opts: opts}
+			return <-release
+		},
+	}, "a.txt", "b.txt")
+	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
+	h.keys(":tab.split<CR>")
+	h.settle()
+	call := waitSplitCall(t, calls)
+	h.attachSplit(call, 2, "%2")
+	h.settle()
+	if a, b := clientTabs(h, 0), clientTabs(h, 1); a != "[a.txt]" || b != "[b.txt]" {
+		t.Fatalf("引き取った後のタブ: A = %s、新しい client = %s", a, b)
+	}
+	release <- errors.New("mod timed out")
+	h.eventually("分割の誤りのログ", func() bool { return strings.Contains(logs.String(), "mod timed out") })
+	// ログの後に、誤りの扱いがイベントループへ渡る。渡り終える間を置いてから見る。
+	time.Sleep(200 * time.Millisecond)
+	h.settle()
+	if msg := clientMessage(h, 0); strings.Contains(msg, "切り出せません") {
+		t.Errorf("引き取った後の A のメッセージ = %q, want 切り出せません を出さない", msg)
+	}
+	if a, b := clientTabs(h, 0), clientTabs(h, 1); a != "[a.txt]" || b != "[b.txt]" {
+		t.Errorf("遅れた誤りの後のタブ: A = %s、新しい client = %s", a, b)
+	}
+}
+
+// 新しい client が繋いだ時点で、元の client が切り出すタブでインサートモードの途中なら、引き取らせずに待ちを捨て、
+// その client を断る。タブは元の client に残り、理由を出す。
+//
+// req: FR-410
+func TestTabSplitSourceBusy(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "A\n", "b.txt": "B\n"})
+	calls := make(chan splitCall, 1)
+	h := startTabSplit(t, dir, calls, nil, "a.txt", "b.txt")
+	h.keys(":tab.split<CR>ifoo")
+	h.settle()
+	call := waitSplitCall(t, calls)
+	h.attachSplitCanceled(call)
+	if got := clientTabs(h, 0); got != "a.txt [b.txt]" {
+		t.Errorf("A のタブ = %s", got)
+	}
+	if msg := clientMessage(h, 0); !strings.Contains(msg, "b.txt の切り出しをやめました（この client がそのタブで入力の途中です）") {
+		t.Errorf("A のメッセージ = %q", msg)
+	}
+	h.keys("<Esc>")
+	h.settle()
+	if got := h.bufferText("b.txt"); got != "fooB" {
+		t.Errorf("b.txt = %q, want 打った foo が元の client のタブに入る", got)
+	}
+}
+
+// 期限（tabSplitTimeout）までに新しい client が繋がなければ、待ちを捨て、タブを元の client に残して誤りを出す。
+// 遅れて繋いだ client は断る。
+//
+// req: FR-410
+func TestTabSplitTimeout(t *testing.T) {
+	prev := tabSplitTimeout
+	tabSplitTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { tabSplitTimeout = prev })
+	dir := writeFiles(t, map[string]string{"a.txt": "A\n", "b.txt": "B\n"})
+	calls := make(chan splitCall, 1)
+	h := startTabSplit(t, dir, calls, nil, "a.txt", "b.txt")
+	h.keys(":tab.split<CR>")
+	h.settle()
+	call := waitSplitCall(t, calls)
+	h.eventually("期限切れ", func() bool {
+		return h.e.splitTab.pending == nil && strings.Contains(h.e.message.Text, "新しいペインの client が繋がなかったので、b.txt の切り出しをやめました")
+	})
+	if got := clientTabs(h, 0); got != "a.txt [b.txt]" {
+		t.Errorf("A のタブ = %s", got)
+	}
+	h.attachSplitCanceled(call)
+	if got := clientTabs(h, 0); got != "a.txt [b.txt]" {
+		t.Errorf("断った後の A のタブ = %s", got)
+	}
+}
 
 // splitCall は、:tab.split が Config.SplitPane に渡した引数である。
 type splitCall struct {

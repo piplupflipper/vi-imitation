@@ -26,7 +26,8 @@ import (
 // :tab.split の待ちは 1 つだけで、待っている間の次の :tab.split は断る。
 
 // tabSplitTimeout は、:tab.split で開いたペインの client が繋ぐのを待つ上限である（仮。:diffsplit の diffPendingTimeout と同じ値）。
-const tabSplitTimeout = diffPendingTimeout
+// テストは短くする。
+var tabSplitTimeout = diffPendingTimeout
 
 // tabSplitTokenPrefix は、:tab.split で分割したペインの client に渡す印の前に付ける文字列である。
 const tabSplitTokenPrefix = "tab"
@@ -60,6 +61,8 @@ type tabSplitPending struct {
 	bs *bufferState
 	// token は、新しい client を見分ける印である（EnvSplit）。
 	token string
+	// adopted は、新しい client が繋いでタブを引き取ったことを表す（tabSplitAdopt）。
+	adopted bool
 }
 
 // takeCanceled は、印 token が、待ちを捨てた :tab.split の印なら、その印を忘れて true を返す。
@@ -141,6 +144,11 @@ func (e *Editor) tabSplit(bs *bufferState, a ex.Action) error {
 		}
 		e.log.Warn("タブを切り出すペインを開けない", "buffer", name, "err", err)
 		later(func() {
+			if p.adopted {
+				// 分割の関数が戻る前に新しい client が繋いでタブを引き取った（herdr app で mod の返事が期限を過ぎた場合など）。
+				// タブは移っているので、「切り出せません」は事実と違う。画面には出さず、上のログだけに残す（PR #648 のレビュー）。
+				return
+			}
 			if e.splitTab.pending == p {
 				e.dropTabSplit(p)
 			}
@@ -226,6 +234,7 @@ func (e *Editor) tabSplitAdopt(c *clientView, token string) bool {
 		return false
 	}
 	e.splitTab.pending = nil
+	p.adopted = true
 	from, bs := p.from, p.bs
 	name := e.bufferName(bs)
 	tabs := []*bufferState{bs}
