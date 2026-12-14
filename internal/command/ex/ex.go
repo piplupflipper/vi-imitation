@@ -18,6 +18,8 @@
 //	:tab.new[!] [file]   file が無ければ、名前の無い空のバッファを新しいタブで開く ActionTabNew を返す（FR-151）。
 //	                     file があれば :e file と同じ ActionEdit を返す。名前は省略できない
 //	:tabm[ove] [N|+N|-N|$]  カーソルのあるタブを動かす ActionTabMove を返す（FR-65）
+//	:tab.send [N]        カーソルのあるタブを client N のタブにする ActionTabSend を返す（FR-408）。名前は省略できない
+//	:tab.sendall [N]     client のすべてのタブを client N へ送る ActionTabSend（All）を返す（FR-409）。名前は省略できない
 //	:popu[p]             カーソルのあるタブをポップアップへ縮める ActionPopup（PopupShrink）を返す（FR-70。名前は仮）
 //	:tabop[en]           ポップアップをタブへ広げる ActionPopup（PopupExpand）を返す（FR-70。名前は仮。:tabo は Vim の :tabonly なので 5 文字）
 //	:diffs[plit] {file}  file を別のペインの client で開いて見比べる ActionDiff（DiffSplit）を返す（FR-99。名前は仮）
@@ -193,6 +195,10 @@ const (
 	// ActionTabNew は、名前の無い空のバッファを、カーソルのあるタブの右の新しいタブで開き、そのタブへ移る動作である（:tab.new。FR-151）。
 	// 引数にファイルを書いた :tab.new は、この動作ではなく ActionEdit を返す。
 	ActionTabNew
+	// ActionTabSend は、カーソルのあるタブ（All なら client のすべてのタブ）を、同じ server の別の編集の client のタブにする動作である
+	// （:tab.send、:tab.sendall。FR-408、FR-409）。Count に送り先の client の番号（0 なら省いた）を、Text に誤りの文言に出す引数を入れる。
+	// 送り先を決めるのと、送れるかを確かめるのは、client の一覧を持つ呼び出し側である。
+	ActionTabSend
 )
 
 // PopupOp は、ActionPopup の操作である。
@@ -285,10 +291,13 @@ type Action struct {
 	Output OutputOp
 	// Buffer は、ActionBuffer の操作である。
 	Buffer BufferOp
-	// Count は、ActionBuffer の回数かバッファの番号（BufferOp の doc）と、ActionJump の進める数と、ActionTabMove の位置である。
+	// Count は、ActionBuffer の回数かバッファの番号（BufferOp の doc）と、ActionJump の進める数と、ActionTabMove の位置と、
+	// ActionTabSend の送り先の client の番号である。
 	Count int
 	// Relative は、ActionTabMove の Count が今の位置からの数であることを表す。
 	Relative bool
+	// All は、ActionTabSend で、client のすべてのタブを送ることを表す（:tab.sendall）。false ならカーソルのあるタブだけを送る（:tab.send）。
+	All bool
 	// ClientOnly は、ActionWriteAll で、書き出すバッファを、コマンドを打った client のタブに限ることを表す（:wqa、:xa。基本設計 4.4）。
 	// false なら server のすべてのバッファを書き出す（:wa）。
 	ClientOnly bool

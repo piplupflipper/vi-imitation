@@ -40,6 +40,8 @@
 | `:bdelete` | `:bd` |
 | `:tabmove` | `:tabm` |
 | `:tab.new` | 省略できない |
+| `:tab.send` | 省略できない |
+| `:tab.sendall` | 省略できない |
 | `:popup` | `:popu` |
 | `:tabopen` | `:tabop` |
 | `:diffsplit` | `:diffs` |

@@ -250,6 +250,8 @@ func (e *Editor) wildStart(reverse bool) bool {
 		w.items = c.Candidates
 	case ex.CompleteBuffer:
 		w.items = e.completionBuffers(ex.UnescapeBufferArg(w.orig))
+	case ex.CompleteClient:
+		w.items = withPrefix(e.sendTargets(), w.orig)
 	case ex.CompleteExtCommand:
 		items, ok := e.completionExtArgs(c.Command, w.orig)
 		if !ok {
