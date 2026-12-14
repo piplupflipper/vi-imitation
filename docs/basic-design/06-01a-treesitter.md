@@ -93,10 +93,35 @@ tree-sitter-json（v0.24.8）の文法はコメントを含み、公式のクエ
 | `punctuation` | 括弧と区切りの記号 |
 | `tag` | マークアップ（JSX など）のタグの名前（FR-330） |
 | `attribute` | マークアップ（JSX など）のタグの属性の名前（FR-330） |
+| `label` | ラベル（C の `goto` の飛び先、Rust のライフタイム、YAML のアンカーなど）の名前（FR-404） |
 
 `tag` と `attribute` は、tree-sitter-javascript の `queries/highlights-jsx.scm` のキャプチャ名 `@tag` と `@attribute` に当たる（#457）。
 tree-sitter の拡張機能は、nvim-treesitter の書き方の `@tag.attribute` を `attribute` に、`@tag.delimiter` を `punctuation` に写す（`language.go` の `captureAliases`）。
 言語の名前で分けないので、同じキャプチャ名を使うほかの言語のパーサのクエリの範囲にも、同じ色が付く。
+
+公開されているパーサのクエリは、この表に無いキャプチャ名も使う。
+tree-sitter の拡張機能は、次のように写す（`language.go` の `captureAliases` と `clearCaptures`。#626）。
+名前がドットで細分されていれば、最後のドットから後ろを除いて探し直すので、`@method.call` は `@method` と同じになる。
+
+| キャプチャ名 | 写し先 | 要件 |
+|---|---|---|
+| `@boolean` | `constant` | FR-403 |
+| `@conditional`、`@repeat`、`@preproc` | `keyword` | FR-403 |
+| `@method` | `function` | FR-403 |
+| `@parameter`、`@field`、`@property` | `variable` | FR-403 |
+| `@delimiter` | `punctuation` | FR-403 |
+| `@label` | `label` | FR-404 |
+| `@embedded`、`@none` | 外側のキャプチャの色を消し、本文の色にする | FR-405 |
+| `@constructor`、`@spell` など、ほかの名前 | 色を付けず、外側のキャプチャの色を残す | FR-403、FR-405 |
+
+`@constructor` を `variable` に写さないのは、tree-sitter-rust（v0.24.2）が、大文字で始まるすべての識別子に `@constructor` を、属性の全体に `@attribute` を付けるためである。
+写すと、`#[derive(Debug, Clone)]` の `Debug` と `Clone` から属性の色が消える（PR #627 のレビューの必須 1）。
+
+`@embedded` と `@none` は、文字列の中に埋め込んだ式と展開に付く。
+外側の文字列の色を残すと、埋め込んだ式の中の、色の付かない語（bash の `"$(ls foo)"` の `foo` など）が文字列の色になる。
+中のキャプチャの色は、消した上に付く。
+色を消した範囲は `decoration/set` の一覧に入れず、外側の色の範囲を前と後ろに分けて送る（`decorate.go` の `paint` と `decorations`）。
+本体は、色を消した範囲があることを知らない。
 
 表に無い名前を受け取った本体は、その範囲に色を付けない（直に付けた色があれば、その色だけを付ける。この節の「範囲に直に付ける色」）。
 

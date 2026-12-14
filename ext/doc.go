@@ -167,4 +167,7 @@ package ext
 // 0.38.0 で、editor/open に、focus が false のときもファイルをタブとして開く EditorOpenParams.Tab を足した（#591。FR-394）。
 // 古い本体は Tab を読まずに捨て、まだ開いていないファイルを画面に出さないバッファ（FR-109）にする。
 // 使う拡張機能は、要る版を VersionLess で apiVersion と比べる。
-const APIVersion = "0.38.0"
+// 0.39.0 で、構文の色の名前に、ラベルの色の名前 label（Decoration.Style）を足した（#626。FR-404）。
+// メッセージの形は変えていないが、0.33.0 と同じ理由で版を上げた。古い本体はこの名前を知らず、その範囲に色を付けないので、
+// 色を必ず付けたい拡張機能は、要る版を VersionLess で apiVersion と比べ、古い本体では keyword などの名前で付ける形に代える。
+const APIVersion = "0.39.0"

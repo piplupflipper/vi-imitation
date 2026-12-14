@@ -218,7 +218,7 @@ func TestDecorationsPrecedence(t *testing.T) {
 (number) @number
 (true) @type @constant
 (comment) @comment @spell
-(pair key: (string) @property value: (_))
+(pair key: (string) @spell value: (_))
 (pair value: (number) @constant)
 `
 	const src = `{
@@ -256,16 +256,116 @@ func TestDecorationsPrecedence(t *testing.T) {
 			if got := styleAt(decs, ext.Position{Line: 4, Byte: strings.Index(`    "s": "a\tb",`, `"a`)}); got != "string" {
 				t.Errorf("値の文字列の色 = %q, want string", got)
 			}
-			for _, line := range d.bandLines([]heading{{0, len(d.lineStarts)}}) {
-				var want []ext.BandHighlight
-				for _, dec := range decs {
-					if dec.Range.Start.Line == *line.Line {
-						want = append(want, ext.BandHighlight{Start: dec.Range.Start.Byte, End: dec.Range.End.Byte, Style: dec.Style})
-					}
+			checkBandLines(t, d, decs)
+		})
+	}
+}
+
+// checkBandLines は、全部の行を見出しの帯の行にすると、本文の一覧 decs と同じ色が付くことを確かめる。decs の範囲は行をまたがないこと。
+func checkBandLines(t *testing.T, d *document, decs []ext.Decoration) {
+	t.Helper()
+	for _, line := range d.bandLines([]heading{{0, len(d.lineStarts)}}) {
+		var want []ext.BandHighlight
+		for _, dec := range decs {
+			if dec.Range.Start.Line == *line.Line {
+				want = append(want, ext.BandHighlight{Start: dec.Range.Start.Byte, End: dec.Range.End.Byte, Style: dec.Style})
+			}
+		}
+		if !slices.Equal(line.Highlights, want) {
+			t.Errorf("帯の %d 行目の色 = %+v, want 本文と同じ %+v", *line.Line, line.Highlights, want)
+		}
+	}
+}
+
+// TestDecorationsClearOuter は、@embedded と @none のキャプチャが外側の色を消し、その中のキャプチャの色を残すことと、
+// 写し先の無い名前（@spell）が外側の色を残すことを、優先の順の両方で確かめる。
+// 一覧の全体を比べて、色を消した範囲が一覧に入らず、外側の色の範囲が前と後ろに分かれることも見る。
+// 見出しの帯の行にも、行の前から続く色を消した範囲を含めて、本文と同じ色が付くことを確かめる。
+//
+// req: FR-405, FR-246
+func TestDecorationsClearOuter(t *testing.T) {
+	// 一番外の配列を文字列に、その中の配列とオブジェクトを埋め込んだ式に見立てる。
+	const query = `(document (array) @string)
+(array (array) @embedded)
+(array (object) @none)
+(number) @number
+(true) @spell
+(null) @comment
+(null) @none
+(false) @embedded
+(false) @comment
+`
+	const src = `[0, [1,
+  2, true], {"c": 3}, true, null, false]`
+	for _, tt := range []struct {
+		name  string
+		order precedence
+		want  []string
+	}{
+		{"first", precedenceFirst, []string{
+			"[ string", "0 number", ",  string", "1 number", "2 number", ",  string", "3 number", ", true,  string", "null comment", ",  string", "] string",
+		}},
+		{"last", precedenceLast, []string{
+			"[ string", "0 number", ",  string", "1 number", "2 number", ",  string", "3 number", ", true,  string", ",  string", "false comment", "] string",
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			lang, err := newGrammarLanguage("json", sitterjson.Language(), "query", []byte(query))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(lang.close)
+			lang.precedence = tt.order
+			d := newDocument(lang, src, nil)
+			t.Cleanup(d.close)
+			decs := d.decorations()
+			checkWellFormed(t, d, decs)
+			var got []string
+			for _, dec := range decs {
+				start, err := d.offset(dec.Range.Start)
+				if err != nil {
+					t.Fatal(err)
 				}
-				if !slices.Equal(line.Highlights, want) {
-					t.Errorf("帯の %d 行目の色 = %+v, want 本文と同じ %+v", *line.Line, line.Highlights, want)
+				end, err := d.offset(dec.Range.End)
+				if err != nil {
+					t.Fatal(err)
 				}
+				got = append(got, src[start:end]+" "+dec.Style)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("decorations = %q, want %q", got, tt.want)
+			}
+			checkBandLines(t, d, decs)
+		})
+	}
+}
+
+// TestDecorationsConstructorKeepsOuter は、@constructor の範囲に外側の色が残ることを、優先の順の両方で確かめる。
+// tree-sitter-rust は #[derive(Debug, Clone)] の全体に @attribute を、Debug と Clone に @constructor を付ける（PR #627 のレビューの必須 1）。
+// 文法は tree-sitter-json なので、配列を属性に、true を大文字で始まる名前に見立てる。
+// 外側に色の無い @constructor（Rust の Some(x) の Some など）には、色を付けない。
+//
+// req: FR-403
+func TestDecorationsConstructorKeepsOuter(t *testing.T) {
+	const query = "(array) @attribute\n(true) @constructor\n"
+	const src = `{"a": [true, 1], "b": true}`
+	start := strings.Index(src, "[")
+	want := []ext.Decoration{{
+		Range: ext.Range{Start: ext.Position{Byte: start}, End: ext.Position{Byte: start + len("[true, 1]")}},
+		Style: "attribute",
+	}}
+	for name, order := range precedenceNames {
+		t.Run(name, func(t *testing.T) {
+			lang, err := newGrammarLanguage("json", sitterjson.Language(), "query", []byte(query))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(lang.close)
+			lang.precedence = order
+			d := newDocument(lang, src, nil)
+			t.Cleanup(d.close)
+			if got := d.decorations(); !slices.Equal(got, want) {
+				t.Errorf("decorations = %+v, want %+v", got, want)
 			}
 		})
 	}
@@ -296,8 +396,9 @@ func checkWellFormed(t *testing.T, d *document, decs []ext.Decoration) {
 
 // TestStyleFor は、キャプチャ名から論理名への対応を確かめる。
 // JSX のタグの名前（@tag、nvim-treesitter の @tag.builtin）と属性の名前（@attribute、@tag.attribute）も写す（FR-330）。
+// 公開されているパーサのクエリが使う、表に無い名前の写し先（FR-403）と、ラベルの色の種類（FR-404）も確かめる。
 //
-// req: FR-330
+// req: FR-330, FR-403, FR-404
 func TestStyleFor(t *testing.T) {
 	tests := map[string]string{
 		"comment":            "comment",
@@ -308,18 +409,34 @@ func TestStyleFor(t *testing.T) {
 		"string.special.key": "string",
 		"escape":             "string",
 		"punctuation.delim":  "punctuation",
-		"property":           "",
 		"variable.parameter": "variable",
-		"embedded":           "",
 		"tag":                "tag",
 		"tag.builtin":        "tag",
 		"attribute":          "attribute",
 		"tag.attribute":      "attribute",
 		"tag.delimiter":      "punctuation",
+		"boolean":            "constant",
+		"conditional":        "keyword",
+		"repeat":             "keyword",
+		"preproc":            "keyword",
+		"method":             "function",
+		"method.call":        "function",
+		"parameter":          "variable",
+		"field":              "variable",
+		"property":           "variable",
+		"constructor":        "",
+		"delimiter":          "punctuation",
+		"label":              "label",
+		"spell":              "",
 	}
 	for capture, want := range tests {
-		if got := styleFor(capture).String(); got != want {
-			t.Errorf("styleFor(%q) = %q, want %q", capture, got, want)
+		if got := styleFor(capture); got == clearStyle || got.String() != want {
+			t.Errorf("styleFor(%q) = %d, want %q", capture, got, want)
+		}
+	}
+	for _, capture := range []string{"embedded", "none"} {
+		if got := styleFor(capture); got != clearStyle {
+			t.Errorf("styleFor(%q) = %d, want clearStyle", capture, got)
 		}
 	}
 }
@@ -363,7 +480,7 @@ func TestNewHighlighterDuplicateFileType(t *testing.T) {
 // 文法の版を上げてキャプチャ名が変わったときに気付くためである。
 func TestQueriesMapCaptures(t *testing.T) {
 	h := newTestHighlighter(t)
-	want := map[string][]string{"go": {"property"}, "json": nil}
+	want := map[string][]string{"go": nil, "json": nil}
 	for _, l := range h.all {
 		var unmapped []string
 		for i, n := range l.query.CaptureNames() {

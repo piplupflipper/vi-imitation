@@ -573,10 +573,11 @@ func TestDefaultTheme(t *testing.T) {
 // どこにも書いていなければ、Vim 9.1 の syntax/html.vim のリンクと同じく keyword と type の今の色を引き継ぐことを確かめる（FR-331）。
 // tag と attribute を書いていない利用者の配色では、その配色の keyword と type の色になり、配色の外の色にならない（PR #458 のレビューの推奨 1）。
 // 書いていれば、書いた色を使う。
+// ラベルの色の種類（label）も同じで、Vim 9.1 の Label のリンクと同じく keyword の今の色を引き継ぐ（FR-404）。
 //
-// req: FR-331
+// req: FR-331, FR-404
 func TestTagAndAttributeStyles(t *testing.T) {
-	links := map[string]string{StyleTag: StyleKeyword, StyleAttribute: StyleType}
+	links := map[string]string{StyleTag: StyleKeyword, StyleAttribute: StyleType, StyleLabel: StyleKeyword}
 	scheme := DefaultTheme().WithColors(map[string]Attr{
 		StyleKeyword: {Fg: RGB(0x2d, 0x53, 0x9e)},
 		StyleType:    {Fg: RGB(0x01, 0x02, 0x03), Bold: true},
@@ -592,7 +593,7 @@ func TestTagAndAttributeStyles(t *testing.T) {
 			t.Errorf("既定の対応の %s = %+v, want %s と同じ %+v", name, got, like, want)
 		}
 		if got, want := scheme.attr(name), scheme[like]; got != want {
-			t.Errorf("tag と attribute の無い配色の %s = %+v, want %s と同じ %+v", name, got, like, want)
+			t.Errorf("tag、attribute、label の無い配色の %s = %+v, want %s と同じ %+v", name, got, like, want)
 		}
 		own := scheme.WithColors(map[string]Attr{name: {Fg: RGB(0xb4, 0xbe, 0x82)}})
 		if got := own.attr(name); got != (Attr{Fg: RGB(0xb4, 0xbe, 0x82)}) {

@@ -53,7 +53,8 @@ type language struct {
 	grammar *sitter.Language
 	parser  *sitter.Parser
 	query   *sitter.Query
-	// styles は、クエリのキャプチャの番号から、色の種類への対応である。色を付けないキャプチャは noStyle である。
+	// styles は、クエリのキャプチャの番号から、色の種類への対応である。
+	// 色を付けないキャプチャは noStyle、外側の色を消すキャプチャは clearStyle である。
 	styles []styleID
 	// precedence は、query の複数のパターンが同じ範囲に当たったときに採る順である。同梱の言語は precedenceFirst である。
 	precedence precedence
@@ -150,13 +151,18 @@ func (l *language) close() {
 // 全文の 1 バイトごとに色を記録するので、名前の文字列ではなく 1 バイトの番号で持つ。
 type styleID uint8
 
-// noStyle は、色を付けないことを表す。
+// noStyle は、色を付けないことを表す。キャプチャの色が noStyle なら、その範囲には外側のキャプチャの色が残る。
 const noStyle styleID = 0
 
-// styleNames は、styleID から色の種類の名前への対応である。0 番は noStyle で、名前は空である。
-var styleNames = []string{"", "comment", "keyword", "string", "number", "constant", "function", "type", "variable", "operator", "punctuation", "tag", "attribute"}
+// clearStyle は、キャプチャの範囲の外側のキャプチャの色を消し、本文の色にすることを表す（FR-405）。
+// キャプチャの色（language.styles と capture.style）にだけ使い、paint は noStyle にして返すので、decoration/set では送らない。
+// 名前を持たない（styleNames に無い）。
+const clearStyle styleID = 0xff
 
-// String は、色の種類の名前を返す。
+// styleNames は、styleID から色の種類の名前への対応である。0 番は noStyle で、名前は空である。
+var styleNames = []string{"", "comment", "keyword", "string", "number", "constant", "function", "type", "variable", "operator", "punctuation", "tag", "attribute", "label"}
+
+// String は、色の種類の名前を返す。clearStyle には使えない。
 func (s styleID) String() string { return styleNames[s] }
 
 // styleByName は、色の種類の名前から styleID を引く。
@@ -178,17 +184,36 @@ var captureAliases = map[string]string{
 	// 属性の名前は Neovim と同じく属性の色に、区切りの記号は、iceberg の nvim で色が無い（下の捕捉の色で描かれる）ので括弧の色に写す。
 	"tag.attribute": "attribute",
 	"tag.delimiter": "punctuation",
+	// 公開されているパーサのクエリが使う、表に無い名前（FR-403）。
+	// 写し先は、iceberg の nvim で同じ色になる種類にした（#626）。
+	// "constructor" は写さない。tree-sitter-rust は #[derive(Debug)] の Debug にも付けるので、写すと外側の "attribute" の色が消える。
+	"boolean":     "constant",
+	"conditional": "keyword",
+	"repeat":      "keyword",
+	"preproc":     "keyword", // Lua の 1 行目の #!
+	"method":      "function",
+	"parameter":   "variable",
+	"field":       "variable",
+	"property":    "variable",
+	"delimiter":   "punctuation",
 }
+
+// clearCaptures は、外側のキャプチャの色を消すキャプチャ名である（FR-405）。
+// "embedded" は文字列の中に埋め込んだ式（bash の ${name} と $(cmd)、JavaScript の ${…}、Python の f 文字列の {…}）に、
+// "none" は文字列の中の展開（Dockerfile の ${name}）に付く。
+var clearCaptures = map[string]bool{"embedded": true, "none": true}
 
 // styleFor は、ハイライトのクエリのキャプチャ名を、6.1 の表の色の種類の名前に写す。
 //
 // キャプチャ名は "function.method" のようにドットで細分されている（tree-sitter の慣習）。
-// 名前そのものが表か captureAliases にあればそれを返し、無ければ最後のドットから後ろを除いて探し直す。
+// 名前そのものが表か captureAliases か clearCaptures にあればそれで決め、無ければ最後のドットから後ろを除いて探し直す。
 // "function.method" と "function.builtin" は "function" に、"constant.builtin" は "constant" に、"string.special.key" は "string" になる。
-// どこまで除いても見つからない名前（Go の "property" など）は noStyle を返し、その範囲には色を付けない。
 // JSX のタグの名前（"tag"）と属性の名前（"attribute"）は、それぞれの色の種類に写す（FR-330）。
+// ラベル（"label"）も、その名前の色の種類に写す（FR-404）。
+// clearCaptures の名前は clearStyle を返し、その範囲の外側の色を消す（FR-405）。
+// どこまで除いても見つからない名前（"constructor"、"spell" など）は noStyle を返し、その範囲には色を付けない（外側の色が残る）。
 //
-// req: FR-330
+// req: FR-330, FR-403, FR-404
 func styleFor(capture string) styleID {
 	name := capture
 	for {
@@ -197,6 +222,9 @@ func styleFor(capture string) styleID {
 		}
 		if id, ok := styleByName(name); ok {
 			return id
+		}
+		if clearCaptures[name] {
+			return clearStyle
 		}
 		i := strings.LastIndexByte(name, '.')
 		if i < 0 {
