@@ -17,8 +17,8 @@ package ui
 //
 // どちらのライセンスの文面も、配布物の licenses/ に入れる（Makefile の dist）。
 //
-// 表に入れたファイルの種類は、本体が判定できる種類（internal/editor の defaultFileTypes）の全部と、
-// 設定の fileTypes で足すことの多い種類である。文字はどれも Nerd Font の私用領域のグリフなので、
+// 表に入れたファイルの種類は、本体が判定できる種類（internal/editor の defaultFileTypes と shebangFileTypes）の全部と、
+// 設定の fileTypes で足すことの多い種類である。shebangFileTypes だけにある種類（fish、lua、perl、ruby、zsh）は、後ろの並びに置いた。文字はどれも Nerd Font の私用領域のグリフなので、
 // Nerd Font の入っていない端末では、設定の icons.show を false にする（config.example.jsonc）。
 // 文字は、Nerd Font の無い端末でもソースを読めるよう、\U の 8 桁の書き方で書く。
 var defaultIcons = Icons{

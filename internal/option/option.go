@@ -443,12 +443,11 @@ var defs = []Def{
 // setlocal noexpandtab softtabstop=0 shiftwidth=0 とする（Makefile のレシピはタブ文字で始める。Go は gofmt がタブ文字で字下げする）。
 // 2026-11-21 に読んで写した。タブ文字の表示幅（tab.width）は ftplugin が変えないので、ここでも変えない。
 //
-// コメントの形（comment.string。FR-169）: 本体のファイルの種類の判定（internal/editor の defaultFileTypes）が決める種類と lua について、
+// コメントの形（comment.string。FR-169）: 本体のファイルの種類の判定（internal/editor の defaultFileTypes と shebangFileTypes）が決める種類について、
 // Vim 9.1 と Neovim 0.12.5 の runtime の ftplugin/<種類>.vim（Neovim は <種類>.lua も）が setlocal commentstring で決める値を写した
-// （2026-11-21。setf <種類> の後の &commentstring を両方で読んで確かめた）。
-// lua は本体が判定しないが、設定の fileTypes で足すことの多い種類（ui のアイコンの表と同じ）で、#327 の受入条件にあるので入れた。
-// Vim と Neovim で値が違うのは c だけで、Vim 9.1 の ftplugin/c.vim は "/* %s */"、Neovim 0.12.5 は ftplugin/c.vim の後に読む
-// ftplugin/c.lua が "// %s" にする。本体の gc は Neovim に合わせるので、Neovim の値を写した。
+// （2026-11-21。zsh、fish、ruby、perl は #629 で 2026-12-14。setf <種類> の後の &commentstring を両方で読んで確かめた）。
+// Vim と Neovim で記号の違うのは c だけで、Vim 9.1 の ftplugin/c.vim は "/* %s */"、Neovim 0.12.5 は ftplugin/c.vim の後に読む
+// ftplugin/c.lua が "// %s" にする。本体の gc は Neovim に合わせるので、記号の後の空白の有無も含めて Neovim の値を写した。
 // json の ftplugin（Vim 9.1 と Neovim 0.12.5 の ftplugin/json.vim）は setlocal commentstring= で空にするので、空を入れた
 // （設定ファイルの最上位に書いた値も、json では空になる。Neovim の ftplugin と同じ）。
 var fileTypeDefaults = map[string]map[string]Value{
@@ -467,6 +466,10 @@ var fileTypeDefaults = map[string]map[string]Value{
 	"yaml":       {CommentString: StringValue("# %s")},
 	"toml":       {CommentString: StringValue("# %s")},
 	"lua":        {CommentString: StringValue("-- %s")},
+	"zsh":        {CommentString: StringValue("# %s")},
+	"fish":       {CommentString: StringValue("# %s")},
+	"ruby":       {CommentString: StringValue("# %s")},
+	"perl":       {CommentString: StringValue("# %s")},
 }
 
 // FileTypeDefaults は、本体のファイルの種類 fileType の既定の値（正規の名前から値への対応）の写しを返す。無ければ nil を返す。

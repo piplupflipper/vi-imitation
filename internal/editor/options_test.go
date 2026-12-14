@@ -88,7 +88,7 @@ func TestReopenResetsBufferOptions(t *testing.T) {
 	h.keys(":set filetype=go<CR>:e a.txt<CR>")
 	h.settle()
 	h.e.do(func() {
-		if got, want := h.e.cur.fileType(), h.e.detectFileType(filepath.Join(dir, "a.txt")); h.e.cur.path == "" || got != want {
+		if got, want := h.e.cur.fileType(), h.e.detectFileType(filepath.Join(dir, "a.txt"), "a"); h.e.cur.path == "" || got != want {
 			t.Errorf("使い回した後の種類 = %q, want %q（path = %q）", got, want, h.e.cur.path)
 		}
 	})

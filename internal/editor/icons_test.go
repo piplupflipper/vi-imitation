@@ -163,14 +163,16 @@ func TestWideIconColumn(t *testing.T) {
 	}
 }
 
-// 既定のアイコンの表は、本体が判定できるファイルの種類（defaultFileTypes）を全部持つ（#295 の決まったこと）。
+// 既定のアイコンの表は、本体が判定できるファイルの種類（defaultFileTypes と shebangFileTypes）を全部持つ（#295 の決まったこと）。
 //
 // req: FR-152
 func TestDefaultIconsCoverFileTypes(t *testing.T) {
 	icons := ui.DefaultIcons()
-	for key, ft := range defaultFileTypes() {
-		if _, ok := icons[ui.IconFileType(ft)]; !ok {
-			t.Errorf("%s の種類 %s のアイコンが既定の表に無い", key, ft)
+	for _, types := range []map[string]string{defaultFileTypes(), shebangFileTypes} {
+		for key, ft := range types {
+			if _, ok := icons[ui.IconFileType(ft)]; !ok {
+				t.Errorf("%s の種類 %s のアイコンが既定の表に無い", key, ft)
+			}
 		}
 	}
 }

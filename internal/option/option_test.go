@@ -411,6 +411,7 @@ func TestFileTypeDefaults(t *testing.T) {
 	}
 	for ft, want := range map[string]string{
 		"go": "// %s", "python": "# %s", "lua": "-- %s", "sh": "# %s", "c": "// %s", "markdown": "<!-- %s -->", "json": "",
+		"zsh": "# %s", "fish": "# %s", "ruby": "# %s", "perl": "# %s",
 	} {
 		got, ok := FileTypeDefaults(ft)[CommentString]
 		if !ok || got != StringValue(want) {
