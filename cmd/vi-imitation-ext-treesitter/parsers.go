@@ -130,7 +130,10 @@ const progressTitle = "tree-sitter"
 // prepare は、パーサ spec を用意し、読み込んだ言語を返す（FR-142。tsparser.Preparer.Prepare）。
 // 読み込んだ文法とハイライトのクエリから言語を作れなければ、用意の失敗として扱う。
 //
-// req: FR-142, FR-329
+// 優先の順（spec.precedence）は、読み込んだ言語に付けるだけで、tsparser には渡さない。
+// ビルドの鍵に入らないので、変えても取得とビルドをやり直さない。継ぐパーサの優先の順は使わない（FR-402）。
+//
+// req: FR-142, FR-329, FR-402
 func (p *preparer) prepare(ctx context.Context, spec parserSpec) (*language, error) {
 	specs := make(map[string]tsparser.Spec, len(p.specs))
 	for name, s := range p.specs {
@@ -140,7 +143,12 @@ func (p *preparer) prepare(ctx context.Context, spec parserSpec) (*language, err
 		Env: p.env.shared(), Compiler: p.compiler, Listed: p.listed, Specs: specs,
 		Progress: p.progress, Title: progressTitle, Logf: p.logf,
 		Load: func(name string, b tsparser.Built) (*language, error) {
-			return newGrammarLanguage(name, b.Grammar, tsparser.HighlightsFileName, b.Highlights)
+			lang, err := newGrammarLanguage(name, b.Grammar, tsparser.HighlightsFileName, b.Highlights)
+			if err != nil {
+				return nil, err
+			}
+			lang.precedence = spec.precedence
+			return lang, nil
 		},
 	}
 	return tp.Prepare(ctx, spec.shared())

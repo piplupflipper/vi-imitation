@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
+	sitterjson "github.com/tree-sitter/tree-sitter-json/bindings/go"
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/rpc"
@@ -203,6 +204,71 @@ func TestDecorationsJSONC(t *testing.T) {
 		}
 	}
 	checkWellFormed(t, d, decs)
+}
+
+// TestDecorationsPrecedence は、同じ範囲に複数のパターンが当たったときに、優先の順で先か後のパターンの色を採ることを確かめる。
+// 採ったキャプチャが色を付けない名前なら色を付けないことと、優先の順によらない規則
+// （同じパターンの複数のキャプチャは先のもの、入れ子は内側）も確かめる。
+// 見出しの帯の行（bandLines）にも、本文と同じ色が付くことを確かめる。
+//
+// req: FR-402, FR-246
+func TestDecorationsPrecedence(t *testing.T) {
+	const query = `(escape_sequence) @keyword
+(string) @string
+(number) @number
+(true) @type @constant
+(comment) @comment @spell
+(pair key: (string) @property value: (_))
+(pair value: (number) @constant)
+`
+	const src = `{
+  // note
+  "outer": {
+    "n": 1,
+    "s": "a\tb",
+    "t": true
+  }
+}`
+	for _, tt := range []struct {
+		name  string
+		order precedence
+		want  map[string]string
+	}{
+		{"first", precedenceFirst, map[string]string{`"outer"`: "string", `"n"`: "string", "1": "number", `\t`: "keyword", "true": "type", "// note": "comment"}},
+		{"last", precedenceLast, map[string]string{`"outer"`: "", `"n"`: "", "1": "constant", `\t`: "keyword", "true": "type", "// note": "comment"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			lang, err := newGrammarLanguage("json", sitterjson.Language(), "query", []byte(query))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(lang.close)
+			lang.precedence = tt.order
+			d := newDocument(lang, src, nil)
+			t.Cleanup(d.close)
+			decs := d.decorations()
+			checkWellFormed(t, d, decs)
+			for token, want := range tt.want {
+				if got := styleOf(t, d, decs, token, 0); got != want {
+					t.Errorf("%q: style = %q, want %q", token, got, want)
+				}
+			}
+			if got := styleAt(decs, ext.Position{Line: 4, Byte: strings.Index(`    "s": "a\tb",`, `"a`)}); got != "string" {
+				t.Errorf("値の文字列の色 = %q, want string", got)
+			}
+			for _, line := range d.bandLines([]heading{{0, len(d.lineStarts)}}) {
+				var want []ext.BandHighlight
+				for _, dec := range decs {
+					if dec.Range.Start.Line == *line.Line {
+						want = append(want, ext.BandHighlight{Start: dec.Range.Start.Byte, End: dec.Range.End.Byte, Style: dec.Style})
+					}
+				}
+				if !slices.Equal(line.Highlights, want) {
+					t.Errorf("帯の %d 行目の色 = %+v, want 本文と同じ %+v", *line.Line, line.Highlights, want)
+				}
+			}
+		})
+	}
 }
 
 // checkWellFormed は、一覧の範囲が空でなく、互いに重ならず先頭から順に並び、名前が 6.1 の表にあることを確かめる。

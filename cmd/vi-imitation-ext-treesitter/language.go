@@ -55,10 +55,35 @@ type language struct {
 	query   *sitter.Query
 	// styles は、クエリのキャプチャの番号から、色の種類への対応である。色を付けないキャプチャは noStyle である。
 	styles []styleID
+	// precedence は、query の複数のパターンが同じ範囲に当たったときに採る順である。同梱の言語は precedenceFirst である。
+	precedence precedence
 	// objects は、テキストオブジェクトのクエリである。持たない言語では nil である。
 	objects *sitter.Query
 	// objectCaptures は、objects のキャプチャの番号から、対象と部分への対応である。
 	objectCaptures []objectCapture
+}
+
+// precedence は、ハイライトのクエリの複数のパターンが同じ範囲に当たったときに、どのパターンを採るかである（FR-402）。
+// パターンの先と後は、queries を並べた順につないだ全体の中の順で、継いだファイルも区別しない。
+type precedence uint8
+
+const (
+	// precedenceFirst は、先に書いたパターンを採る（既定。tree-sitter-highlight と同じ）。
+	precedenceFirst precedence = iota
+	// precedenceLast は、後に書いたパターンを採る。
+	// tree-sitter-c のように、(identifier) @variable を先に、細かいパターンを後に書くクエリに使う。
+	precedenceLast
+)
+
+// precedenceNames は、設定の precedence に書ける名前から、優先の順への対応である。
+var precedenceNames = map[string]precedence{"first": precedenceFirst, "last": precedenceLast}
+
+// prefers は、同じ範囲に当たったパターン a を、採ってあるパターン b の代わりに採るかを返す。同じパターンなら採り直さない。
+func (p precedence) prefers(a, b uint) bool {
+	if p == precedenceLast {
+		return a > b
+	}
+	return a < b
 }
 
 // newLanguage は、spec の文法でパーサーを作り、ハイライトとテキストオブジェクトのクエリを解釈する。
@@ -89,7 +114,7 @@ func newLanguage(spec languageSpec) (*language, error) {
 }
 
 // newGrammarLanguage は、TSLanguage へのポインター grammar でパーサーを作り、ハイライトのクエリ highlights を解釈した言語を返す。
-// テキストオブジェクトのクエリは持たない。queryName は誤りの文言に使うクエリの名前である。
+// テキストオブジェクトのクエリは持たず、優先の順は precedenceFirst である。queryName は誤りの文言に使うクエリの名前である。
 // 文法の ABI の版がこの tree-sitter の受け付ける範囲（13 から 15）に無ければ、パーサーに文法を設定できずに誤りを返す。
 // 同梱の言語（newLanguage）と、利用者の手元でビルドしたパーサ（FR-142）の両方が使う。
 func newGrammarLanguage(name string, grammar unsafe.Pointer, queryName string, highlights []byte) (*language, error) {

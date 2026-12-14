@@ -2887,6 +2887,7 @@ hlchunk.nvim との違いは次のとおりである（[基本設計](basic-desi
 | `parsers.<名前>.fileTypes` | このパーサを使うファイルの種類の列 | 省けない |
 | `parsers.<名前>.path` | `src/parser.c` のある `src/` の親のディレクトリ（リポジトリの中の相対パス）。1 つのリポジトリに複数の文法があるとき（tree-sitter-typescript の `typescript` と `tsx` など）に書く | リポジトリの最上位 |
 | `parsers.<名前>.queries` | ハイライトのクエリのファイルの列。複数あれば順につなぐ。項目は、そのパーサのリポジトリの中の相対パスの文字列か、ほかのパーサのリポジトリのファイルを指す `{ "parser": "<名前>", "file": "<相対パス>" }`（[ほかのパーサのクエリを継ぐ](#ほかのパーサのクエリを継ぐ)） | `path` の下の `queries/highlights.scm`、無ければ最上位の `queries/highlights.scm` |
+| `parsers.<名前>.precedence` | ハイライトのクエリの複数のパターンが同じ範囲に当たったときに、どちらの色を付けるか。`"first"` は先に書いたパターン、`"last"` は後に書いたパターン（[後に書いたパターンの色を付ける](#後に書いたパターンの色を付ける)） | `"first"` |
 | `compiler` | パーサをビルドする C コンパイラ | PATH の `cc` |
 
 パーサを足したファイルの種類のファイルを初めて開くと、次の順に用意する。
@@ -2911,7 +2912,7 @@ nvim-treesitter のクエリは、Neovim だけが解釈する述語（`#lua-mat
 次のときは、そのパーサだけを使わない。
 ほかのパーサと同梱の言語は、そのまま使える。
 
-- 設定の誤り（`repo` が相対パス、知らない項目など）。最初にファイルを開いたときにメッセージの行で知らせる
+- 設定の誤り（`repo` が相対パス、`precedence` が `"first"` でも `"last"` でもない、知らない項目など）。最初にファイルを開いたときにメッセージの行で知らせる
 - 取得できない、ビルドできない、パーサの ABI の版が合わない（tree-sitter 0.25 が読めるのは 13 から 15）、共有ライブラリを読めない。理由をメッセージの行に出し、詳しい出力（C コンパイラの誤りなど）は拡張機能のログに書く
 - 2 つ以上のパーサに同じファイルの種類を書いたとき。その種類にはどれも使わない
 
@@ -2983,7 +2984,7 @@ TypeScript と TSX のパーサ（tree-sitter-typescript）のハイライトの
 }
 ```
 
-- 並べた順につなぎ、同じ範囲に複数の定義が当たれば、先に書いた定義の色を付ける。自身のファイルを先に書けば、自身の定義が優先される
+- 並べた順につなぎ、同じ範囲に複数の定義が当たれば、既定では先に書いた定義の色を付ける。自身のファイルを先に書けば、自身の定義が優先される。`"precedence": "last"` を書いたパーサでは逆に後に書いた定義の色を付けるので、自身のファイルを後に書く（[後に書いたパターンの色を付ける](#後に書いたパターンの色を付ける)）
 - 継ぐパーサのリポジトリは、継ぐ側のファイルを初めて開いたときに取得し（進み具合「パーサ javascript を取得している」。どのパーサが継ぐかはログに書く）、そのコミットをロックファイルに記録する。継ぐパーサのファイル（`.js`）を開いていなくても取得し、ビルドはしない
 - 継ぐパーサの `version` を変えると、継ぐ側のファイルを次に開いたときに、つないだクエリを読み直してビルドし直す（FR-329）
 - 継ぐパーサが `parsers` に無いか、設定の誤りで使えないときは、継ぐ側のパーサも使わない（最初にファイルを開いたときにメッセージの行で知らせる）
@@ -2993,6 +2994,66 @@ TypeScript と TSX のパーサ（tree-sitter-typescript）のハイライトの
 - `highlights-jsx.scm` が `@tag` で捕まえるのは小文字で始まるタグ（`div`、`span`）だけである。大文字で始まるコンポーネントのタグ（`<Baz />`）は、tree-sitter-typescript のクエリの大文字で始まる名前の規則で `type` の色になり、nvim（nvim-treesitter のクエリはコンポーネントも `@tag.builtin` か `@tag` にする）の `tag` の色とは違う
 
 2026-11-27 に、`make dist` の配布物の本体を tmux の中で起動し、上の例の設定で `.ts` と `.tsx` のファイルを開いて、`import`、`from`、`export`、`const`、`return` に予約語の色が付くことと、起動し直して開いたときも同じ色が付くことを確かめた（tmux 3.4、git 2.43.0、gcc 13.3.0）。
+
+##### 後に書いたパターンの色を付ける
+
+パーサによっては、ハイライトのクエリが、後に書いたパターンを優先する前提で並んでいる。
+例えば tree-sitter-c の v0.24.2 は、すべての識別子に当たる `(identifier) @variable` を先頭に書き、定数（`@constant`）と関数名（`@function`）のパターンを後に書く。
+既定では先に書いたパターンの色を付けるので、関数名と定数が変数の色になる。
+このようなパーサには `"precedence": "last"` を書く（FR-402）。
+例は、C、C++、Lua、YAML のパーサを足すものである。
+
+```jsonc
+{
+  // .cpp と .lua は既定のファイルの種類の表に無いので足す
+  "fileTypes": { ".cpp": "cpp", ".lua": "lua" },
+  "extensions": {
+    "settings": {
+      "treesitter": {
+        "parsers": {
+          "c": {
+            "repo": "https://github.com/tree-sitter/tree-sitter-c",
+            "version": "v0.24.2",
+            "fileTypes": ["c"],
+            "precedence": "last",
+          },
+          // C++ のクエリは C++ に固有の部分だけを持つので、C のクエリを継ぐ。
+          // 後に書いたパターンを優先するので、継ぐファイルを先に、自身のファイルを後に並べる
+          "cpp": {
+            "repo": "https://github.com/tree-sitter/tree-sitter-cpp",
+            "version": "v0.23.4",
+            "fileTypes": ["cpp"],
+            "queries": [
+              { "parser": "c", "file": "queries/highlights.scm" },
+              "queries/highlights.scm",
+            ],
+            "precedence": "last",
+          },
+          "lua": {
+            "repo": "https://github.com/tree-sitter-grammars/tree-sitter-lua",
+            "version": "v0.5.0",
+            "fileTypes": ["lua"],
+            "precedence": "last",
+          },
+          "yaml": {
+            "repo": "https://github.com/tree-sitter-grammars/tree-sitter-yaml",
+            "version": "v0.7.2",
+            "fileTypes": ["yaml"],
+            "precedence": "last",
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+- 優先の順は、`queries` を並べた順につないだ全体で決まる。継いだファイルと自身のファイルは区別しない
+- 継ぐパーサの `precedence` は引き継がない。上の例の `cpp` にも `"precedence": "last"` が要る
+- 採ったパターンのキャプチャが[色の種類](#見た目の設定)に無い名前なら、その範囲には色を付けない。YAML の鍵（`@property`）は本文の色になり、値の文字列と見分けられる。Lua では、引数の宣言（`@parameter`）、テーブルの項目の名前（`@field`）、テーブルの波括弧（`@constructor`）、メソッド名（`function M:meth()` の定義の `@method` と、`t:call()` の呼び出しの `@method.call`）も本文の色になる
+- `precedence` だけを変えたときは、server を起動し直せばよい。取得とビルドはやり直さない
+
+2026-12-14 に、`make dist` の配布物の本体を tmux の中で起動し、上の例のパーサの設定で C、C++、Lua、YAML のファイルを開いて、関数名と定数にそれぞれの色が付くことと、YAML の鍵と値の色が分かれることを確かめた（tmux 3.4、git 2.43.0、gcc 13.3.0）。
 
 ### 行のテキストオブジェクト
 
