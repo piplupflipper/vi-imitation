@@ -1377,7 +1377,8 @@ func (e *Editor) replaceBuffer(bs *bufferState, b *buffer.Buffer) {
 
 // detectFileType は、path のファイルの種類を判定する（基本設計 6.7 のファイルの種類の判定）。firstLine は、ファイルの内容の 1 行目である。
 // 対応表（fileTypeByName）で決まればそれを使い、決まらなければ 1 行目の shebang から決める（shebangFileType）。
-// path が空（名前の無いバッファ）なら、1 行目によらず空を返す（Neovim 0.12.5 も、名前を付けるまで判定しない）。
+// path が空（名前の無いバッファ）なら、1 行目によらず空を返す。Neovim 0.12.5 も、名前の無いバッファに打ち込んだ中身は名前を付けるまで
+// 判定しないが、標準入力から読んだ中身は読んだ時点で判定する（StdinReadPost）。この差は docs/vim-differences.md に書く。
 //
 // req: FR-406
 func (e *Editor) detectFileType(path, firstLine string) string {
