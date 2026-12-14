@@ -29,13 +29,20 @@ tree-sitter の拡張機能（`extensions/treesitter/`）だけは glibc に動�
 
 `make install` は、`make dist` の配布物を `$XDG_DATA_HOME/vi-imitation/<配布物の名前>/`（`XDG_DATA_HOME` が空なら `~/.local/share/vi-imitation/`）に写し、同じ場所の `current` をそのディレクトリへの symlink に張り替える。
 置き場所は `make install INSTALL_DIR=<ディレクトリ>` で変えられる。
+続けて、`~/.local/bin/vi-imitation` に、`current` の本体を指す symlink を置く。
+`~/.local/bin` が PATH に入っていれば、`vi-imitation` という名前で起動できる。
+symlink の置き場所は `make install LINK_DIR=<ディレクトリ>` で変えられ、`LINK_DIR=` と空にすると置かない。
+`LINK_DIR` に symlink でない `vi-imitation` があれば、上書きせずに、配布物を写す前に失敗する。
 
 ```sh
 make install
-~/.local/share/vi-imitation/current/vi-imitation main.go
+vi-imitation main.go
 ```
 
-本体は実行ファイルの隣の `extensions/` を読むので、`current` を通して起動しても標準の拡張機能が動く。
+本体を環境の標準のエディタにするなら、シェルの設定で `EDITOR` と `VISUAL` に `vi-imitation` を入れる。
+`git commit` や `crontab -e` などの道具が、本体を起動して、本体が終わるまで待つ。
+
+本体は、symlink をたどった先の実行ファイルの隣の `extensions/` を読むので、`current` や `~/.local/bin` の symlink を通して起動しても標準の拡張機能が動く。
 同じ名前の版がすでにあれば、写し直す。
 古い版のディレクトリは消さないので、`current` を前の版へ張り直せば戻せる。
 同じ場所には、利用者の拡張機能（`extensions/`）と、手元でビルドした tree-sitter と markdown の文法も置かれる。

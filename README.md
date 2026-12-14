@@ -23,16 +23,19 @@ dist/vi-imitation-<コミット>-<OS>-<アーキテクチャ>/vi-imitation [フ�
 
 毎日使うなら `make install` が楽ちん🏠
 配布物を `~/.local/share/vi-imitation/` に写して、`current` をその版に張り替えてくれるよ〜
+`~/.local/bin/vi-imitation` に symlink も置くから、`~/.local/bin` が PATH に入ってれば名前だけで起動できる🪄
 
 ```sh
 make install
-~/.local/share/vi-imitation/current/vi-imitation [ファイル ...]
+vi-imitation [ファイル ...]
 ```
 
 置き場所を変えたいときは `make install INSTALL_DIR=<ディレクトリ>` ね📁
+symlink の置き場所は `LINK_DIR=<ディレクトリ>`、置きたくないときは `LINK_DIR=` で🙅
 古い版は消さないから、`current` を前の版に張り直せばすぐ戻せる🔙
 
 `vi` で起動したい子は、シェルの設定に `alias vi=vi-imitation` って書いとけば OK 👌
+`git commit` とかでも使いたいなら、`EDITOR` と `VISUAL` も `vi-imitation` にしてね✍️
 
 ## ドキュメント 📚
 

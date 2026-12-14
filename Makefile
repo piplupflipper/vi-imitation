@@ -208,14 +208,27 @@ dist-smoke: dist ## ビルド用の道具の無いコンテナで配布物を起
 # 同じ場所には、利用者の拡張機能（extensions/）と、手元でビルドした tree-sitter と markdown の文法も置かれる。
 # このため uninstall は用意しない（ディレクトリごと消すと、それらも消える）。
 INSTALL_DIR ?= $(or $(XDG_DATA_HOME),$(HOME)/.local/share)/vi-imitation
+# vi-imitation という名前で起動できるように、本体への symlink を置くディレクトリ（#635）。
+# symlink は current を通して本体を指すので、次の install で current を張り替えれば新しい版を起動する。
+# 空にすると（make install LINK_DIR=）symlink を置かない。
+LINK_DIR ?= $(HOME)/.local/bin
 
 .PHONY: install
-install: dist ## 配布物を INSTALL_DIR（既定は ~/.local/share/vi-imitation）に写し、current を張り替える
+install: dist ## 配布物を INSTALL_DIR（既定は ~/.local/share/vi-imitation）に写して current を張り替え、LINK_DIR（既定は ~/.local/bin）に本体の symlink を置く
+	@if [ -n "$(LINK_DIR)" ] && [ -e "$(LINK_DIR)/vi-imitation" ] && [ ! -L "$(LINK_DIR)/vi-imitation" ]; then \
+		echo "$(LINK_DIR)/vi-imitation が symlink でないので上書きしない（消すか、LINK_DIR を変えるか、LINK_DIR= で置かずに済ませる）" >&2; \
+		exit 1; \
+	fi
 	mkdir -p $(INSTALL_DIR)
 	rm -rf $(INSTALL_DIR)/$(DIST_NAME)
 	cp -a $(DIST_DIR) $(INSTALL_DIR)/$(DIST_NAME)
 	ln -sfn $(DIST_NAME) $(INSTALL_DIR)/current
 	@echo "installed: $(INSTALL_DIR)/current -> $(DIST_NAME)"
+	@if [ -n "$(LINK_DIR)" ]; then \
+		mkdir -p "$(LINK_DIR)" && \
+		ln -sfn "$(abspath $(INSTALL_DIR))/current/vi-imitation" "$(LINK_DIR)/vi-imitation" && \
+		echo "linked: $(LINK_DIR)/vi-imitation -> $(abspath $(INSTALL_DIR))/current/vi-imitation"; \
+	fi
 
 .PHONY: run
 run: ## ビルドせずに実行する
