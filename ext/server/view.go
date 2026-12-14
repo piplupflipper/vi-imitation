@@ -229,6 +229,10 @@ type ViewEvent struct {
 	// Sync は、本体がマクロとドットリピートの再生中に view/keySync で送り、応答を待っている ViewKey であることを表す
 	// （宣言ファイルの popupKeys の Sync。API 0.25.0 で足した）。フックは Defer で応答を後に回し、結果を応答で返す。
 	Sync bool
+	// Cursor は、ViewKey のときの、テキストの部品（ext.ViewText。切り替えの部品の子を含む）の中で打ったキーの、打った時点の
+	// カーソルの位置（行と、行の中のバイト）である（ext.ViewKeyParams.Cursor。FR-412。API 0.41.0 で足した）。
+	// ほかの部品と、0.40.0 までの本体では nil である。nil なら位置が分からないものとして扱う。
+	Cursor *ext.Position
 
 	// respond と deferred は、Sync の知らせの応答の関数と、フックが Defer を呼んだかである（register.go）。
 	respond  ViewKeyReply
@@ -285,7 +289,10 @@ func (s *Server) viewNotification(ctx context.Context, n *rpc.Notification) {
 	case ext.MethodViewKey:
 		var p ext.ViewKeyParams
 		err = decodeParams(n, &p)
-		e = ViewEvent{Kind: ViewKey, View: p.View, Item: p.Item, Key: p.ID, Input: p.Input, Child: p.Child, Register: p.Register, Origin: p.Origin}
+		e = ViewEvent{
+			Kind: ViewKey, View: p.View, Item: p.Item, Key: p.ID, Input: p.Input, Child: p.Child,
+			Register: p.Register, Origin: p.Origin, Cursor: p.Cursor,
+		}
 	case ext.MethodViewExpand:
 		var p ext.ViewExpandParams
 		err = decodeParams(n, &p)

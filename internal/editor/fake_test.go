@@ -394,6 +394,13 @@ func runFakeExt(mode string) int {
 			if e.Register != "" {
 				msg += " register=" + e.Register
 			}
+			if e.Cursor != nil {
+				// テキストの部品の中のキーのカーソルの位置（FR-412）。view/keySync で届いたら sync を付ける。
+				msg += fmt.Sprintf(" cursor=%d:%d", e.Cursor.Line, e.Cursor.Byte)
+				if e.Sync {
+					msg += " sync"
+				}
+			}
 			_ = s.ShowMessage(ext.MessageInfo, msg)
 			if e.Kind == server.ViewKey && e.Key == "fake.yank" {
 				// ポップアップの中の zy は、カーソルの項目を、キーの前に付けたレジスターへ入れる（DAP のウォッチ式の c の形。FR-315）。
@@ -971,6 +978,11 @@ func fakePopup(kind string) ext.PopupOpenParams {
 		return ext.PopupOpenParams{Component: ext.ViewComponent{
 			Kind: ext.ViewText, Text: "alpha beta\ngamma",
 			Highlights: []ext.Decoration{{Range: ext.Range{End: ext.Position{Byte: 5}}, Style: "keyword"}},
+		}}
+	case "wtext":
+		// 全角の文字を含む行、空の行、最終行を持つテキスト（FR-412 のカーソルの位置）。中央に出し、フォーカスを入れる。
+		return ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{
+			Kind: ext.ViewText, Title: "wtext", Text: "あいう x\n\nend\n",
 		}}
 	case "switcher", "switcher1":
 		// 切り替えの部品（FR-269）。木（キー T）、一覧（キー L）、テキスト（キー無し）、組（キー R）の 4 つの子を持つ。switcher1 は木の子だけを持つ。

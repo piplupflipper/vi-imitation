@@ -173,4 +173,7 @@ package ext
 // 0.40.0 で、pane/open に、新しいペインの大きさを部品の窓の桁数か行数で頼む PaneOpenParams.Cells を足した（#642。FR-411）。
 // Size と併せたときは、Size を上限にする。古い本体は Cells を読まずに捨て、Size で割る。
 // 使う拡張機能は、Size に上限のつもりの百分率を入れておけば、古い本体でも版を比べずにその百分率で開ける。
-const APIVersion = "0.40.0"
+// 0.41.0 で、テキストの部品の中で打ったキーの view/key と view/keySync に、打った時点のカーソルの位置 ViewKeyParams.Cursor を
+// 足した（#643。FR-412）。古い本体は送らない。使う拡張機能は、Cursor が無ければ位置が分からないものとして扱うか、
+// 要る版を VersionLess で apiVersion と比べる。
+const APIVersion = "0.41.0"

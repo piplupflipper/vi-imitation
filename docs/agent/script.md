@@ -497,6 +497,9 @@ view/tabChange）を受け取ったことを表す。
   そのキーの結果として入れる register/set の Origin に入れると、本体はキーを打った client へメッセージとクリップボードを送る。
 - `Sync bool`: 本体がマクロとドットリピートの再生中に view/keySync で送り、応答を待っている ViewKey であることを表す
   （宣言ファイルの popupKeys の Sync。API 0.25.0 で足した）。フックは Defer で応答を後に回し、結果を応答で返す。
+- `Cursor *ext.Position`: ViewKey のときの、テキストの部品（ext.ViewText（text）。切り替えの部品の子を含む）の中で打ったキーの、打った時点の
+  カーソルの位置（行と、行の中のバイト）である（ext.ViewKeyParams.Cursor。API 0.41.0 で足した）。
+  ほかの部品と、0.40.0 までの本体では nil である。nil なら位置が分からないものとして扱う。
 - `func (e *ViewEvent) Defer() ViewKeyReply`: Sync の ViewKey（view/keySync）の応答を後に回し、応答する関数を返す。フックの中で呼ぶ。
   Sync でない知らせでは nil を返す（拡張機能は、そのときは SetRegisterAsync で入れる）。
   返した関数は必ず 1 回呼ぶ。呼ばないと、本体は再生の期限まで待ち、その位置で再生を止める。

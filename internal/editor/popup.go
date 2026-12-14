@@ -720,6 +720,7 @@ func floatItem(f *floatState) string {
 // children を並べた項目は、その子を出しているときだけ引き、切り替えの部品でない部品では引かない（FR-271）。
 // action が子を切り替える操作（ext.PopupKeyChildNext など）のキーは、拡張機能を呼ばずに子を切り替える（切り替えの部品でなければ何もしない）。
 // view/key の Child には、キーを打ったときに出していた子の ID を入れる。
+// テキストの部品（切り替えの部品のテキストの子を含む）では、view/key の Cursor に、打った時点のカーソルの位置を入れる（FR-412）。
 // 子を切り替える action の項目がある部品では、回数の数字を預かり（floatState.count）、子を切り替える action のキーなら回数の数だけ進む。
 // ほかのキーなら預かった数字を held で State へ返し、回数とキーを今までどおり本体の既定のキーとして解釈させる（子のキーも回数を読まない）。
 //
@@ -728,7 +729,7 @@ func floatItem(f *floatState) string {
 // 子を直に切り替えるキー、回数、子を切り替える action、select の action は、名前を付けても引かずに held で State へ返す
 // （"a の後の通常のキーとして解釈する）。名前が FR-50 で使えないものなら、view/key を送らずに E354 を出す（本体の y と同じ）。
 //
-// req: FR-69, FR-269, FR-271, FR-315
+// req: FR-69, FR-269, FR-271, FR-315, FR-412
 func (e *Editor) popupKey(f *floatState, k editcmd.Key, st *command.State) (bool, []editcmd.Key) {
 	_, regPending := st.PendingRegister()
 	if !regPending && len(f.count) == 0 && e.childKey(f, k) {
@@ -790,7 +791,13 @@ func (e *Editor) popupKey(f *floatState, k editcmd.Key, st *command.State) (bool
 				p.Item = f.bs.buf.Line(0)
 			case floatFinder:
 				p.Item, p.Input = floatItem(f), f.bs.buf.Line(0)
-			case floatText, floatList, floatTree:
+			case floatText:
+				// テキストの部品では、打った時点のカーソルの行と行の中のバイトを知らせる（FR-412）。切り替えの部品の子なら、
+				// f.bs は出している子のバッファである。分割したペインのキーも enterPane で f を出してから来るので、同じ位置を読む。
+				p.Item = floatItem(f)
+				c := toExtPos(f.bs.state.Cursor())
+				p.Cursor = &c
+			case floatList, floatTree:
 				p.Item = floatItem(f)
 			}
 			p.Origin = e.noteKeyOrigin()

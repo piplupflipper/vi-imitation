@@ -903,7 +903,8 @@ type ViewKeyParams struct {
 	View ViewID `json:"view"`
 	// ID は、打ったキーの contributes.popupKeys の項目の ID である。
 	ID string `json:"id"`
-	// Item は、一覧、木、ViewFinder ではカーソルの行の項目の ID、入力の行と ViewConsole では入力の行の中身、テキストでは空である。
+	// Item は、一覧、木、ViewFinder ではカーソルの行の項目の ID、入力の行と ViewConsole では入力の行の中身、テキストでは空である
+	// （テキストのカーソルの位置は Cursor で知らせる）。
 	Item string `json:"item,omitempty"`
 	// Input は、ViewFinder の入力の行の中身である。他の部品では省く。
 	Input string `json:"input,omitempty"`
@@ -918,6 +919,14 @@ type ViewKeyParams struct {
 	// Origin は、本体がキーを打つたびに付ける番号である（API 0.25.0 で足した）。拡張機能は、このキーの結果として送る register/set の
 	// Origin に入れて返す。本体は、メッセージとホストのクリップボードを、このキーを打った client へ送る（FR-315）。
 	Origin uint64 `json:"origin,omitempty"`
+	// Cursor は、テキストの部品（ViewText）の中で打ったキーの、打った時点のカーソルの位置である（FR-412。API 0.41.0 で足した）。
+	// Line は部品の行（0 から）、Byte は行の先頭からのバイト数で、Decoration の Range と同じ数え方である（全角の文字も UTF-8 のバイトで数える）。
+	// 行は、部品の Text を改行で分けた行である。view/append で書き足した 1 行が ViewTextMaxLineBytes を超えて次の行へ送られたときは、
+	// 送った後の本体の行で数える。ノーマルモードのカーソルは文字の先頭にあるので、行末では最後の文字の先頭、空の行では 0 である。
+	// 切り替えの部品（ViewSwitcher）の子がテキストのときも入れる。分割したペイン（pane/open）と、ポップアップ（popup/open）の区別は無い。
+	// 一覧、木、入力の行、ViewFinder、ViewConsole の部品では省く（nil）。0.40.0 までの本体は送らないので、拡張機能は nil なら
+	// 位置が分からないものとして扱う。
+	Cursor *Position `json:"cursor,omitempty"`
 }
 
 // ViewKeyResult は、view/keySync の result である（API 0.25.0 で足した）。

@@ -157,7 +157,7 @@ func (s *Server) viewKeySync(ctx context.Context, req *rpc.Request, reply rpc.Re
 	}
 	e := &ViewEvent{
 		Kind: ViewKey, View: p.View, Item: p.Item, Key: p.ID, Input: p.Input, Child: p.Child,
-		Register: p.Register, Origin: p.Origin, Sync: true, respond: respond,
+		Register: p.Register, Origin: p.Origin, Cursor: p.Cursor, Sync: true, respond: respond,
 	}
 	if s.onView != nil {
 		s.hook("view hook", func() { s.onView(ctx, e) })

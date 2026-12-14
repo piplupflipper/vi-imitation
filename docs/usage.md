@@ -5023,6 +5023,33 @@ for i := len(paths) - 1; i >= 1; i-- {
 拡張機能 API が 0.38.0 より古い本体は、`Tab` を読まずに捨て、まだ開いていないファイルを画面に出さないバッファにする。
 `InitializeEvent` の `APIVersion` を `ext.VersionLess` で比べ、古い本体では送らない形に代える。
 
+### テキストの部品の中のキーの位置
+
+テキストの部品（`ext.ViewText`）の中で `contributes.popupKeys` のキーを打つと、`OnView` の `ViewKey` の `Cursor` に、打った時点のカーソルの位置が入る（拡張機能 API の 0.41.0 から。FR-412）。
+`Line` は部品の行（0 から。`Text` を改行で分けた行）、`Byte` は行の先頭からのバイト数で、色の範囲（`ext.Decoration` の `Range`）と同じ数え方である。
+全角の文字も UTF-8 のバイトで数える。
+カーソルは文字の先頭にあるので、行末では最後の文字の先頭、空の行では 0 になる。
+分割したペイン（`OpenPane`）、中央のポップアップ、切り替えの部品のテキストの子のどれでも入る。
+カーソルの近くのポップアップは、`Focus` を `true` にして開いたときだけ部品の中でキーを打てる。
+一覧、木、入力の行、ファインダー、出力と入力の行の組の部品では `nil` である。
+図や表をテキストで描き、カーソルを置いた所の項目を `<CR>` で開くときに使う。
+
+```go
+// manifest.json: "popupKeys": [{ "id": "hello.open", "keys": "<CR>" }]
+s.OnView(func(_ context.Context, e *server.ViewEvent) {
+	if e.Kind != server.ViewKey || e.Key != "hello.open" || e.Cursor == nil {
+		return // 古い本体（0.40.0 まで）は Cursor を送らない
+	}
+	if path, ok := lookup(e.Cursor.Line, e.Cursor.Byte); ok { // 描いたときに覚えた、行とバイトの範囲からファイルを引く
+		go func() { _, _ = s.OpenEditor(context.Background(), ext.EditorOpenParams{Path: path, Focus: true}) }()
+	}
+})
+```
+
+位置は、キーを打った時点の本体の表示の行で数える。
+`UpdateView` で中身を描き直すときは、キーの知らせが描き直しの前の中身の位置であることがあるので、描いた中身と位置の対応を、知らせが届くまで残しておく。
+`AppendView` で書き足した 1 行が上限（`ext.ViewTextMaxLineBytes`）を超えて次の行へ送られたときは、送った後の行で数える。
+
 ### yaegi の制限
 
 同じソースは `go build` でも通るが、yaegi v0.16.3 では次の点が Go と違う（2026-11-16 に確かめた）。

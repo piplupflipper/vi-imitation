@@ -468,7 +468,8 @@ view/key の params である。
 
 - `view`（`ViewID`）
 - `id`（Go では `ID`、`string`）: 打ったキーの contributes.popupKeys の項目の ID である。
-- `item`（`string`、省ける）: 一覧、木、ViewFinder（finder） ではカーソルの行の項目の ID、入力の行と ViewConsole（console） では入力の行の中身、テキストでは空である。
+- `item`（`string`、省ける）: 一覧、木、ViewFinder（finder） ではカーソルの行の項目の ID、入力の行と ViewConsole（console） では入力の行の中身、テキストでは空である
+  （テキストのカーソルの位置は Cursor で知らせる）。
 - `input`（`string`、省ける）: ViewFinder（finder） の入力の行の中身である。他の部品では省く。
 - `child`（`string`、省ける）: 切り替えの部品（ViewSwitcher（switcher））の中の知らせなら、キーを打ったときに出していた子の ID である。
   ほかの部品では省く（API 0.23.0 で足した）。
@@ -478,6 +479,13 @@ view/key の params である。
   拡張機能は、レジスターへ入れるキー（DAP のウォッチ式の c）では、これを register/set の Register に入れる。
 - `origin`（`uint64`、省ける）: 本体がキーを打つたびに付ける番号である（API 0.25.0 で足した）。拡張機能は、このキーの結果として送る register/set の
   Origin に入れて返す。本体は、メッセージとホストのクリップボードを、このキーを打った client へ送る。
+- `cursor`（`*Position`、省ける）: テキストの部品（ViewText（text））の中で打ったキーの、打った時点のカーソルの位置である（API 0.41.0 で足した）。
+  Line は部品の行（0 から）、Byte は行の先頭からのバイト数で、Decoration の Range と同じ数え方である（全角の文字も UTF-8 のバイトで数える）。
+  行は、部品の Text を改行で分けた行である。view/append で書き足した 1 行が ViewTextMaxLineBytes（4096） を超えて次の行へ送られたときは、
+  送った後の本体の行で数える。ノーマルモードのカーソルは文字の先頭にあるので、行末では最後の文字の先頭、空の行では 0 である。
+  切り替えの部品（ViewSwitcher（switcher））の子がテキストのときも入れる。分割したペイン（pane/open）と、ポップアップ（popup/open）の区別は無い。
+  一覧、木、入力の行、ViewFinder（finder）、ViewConsole（console） の部品では省く（nil）。0.40.0 までの本体は送らないので、拡張機能は nil なら
+  位置が分からないものとして扱う。
 
 #### `ViewKeyResult`
 
