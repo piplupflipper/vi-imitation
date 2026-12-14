@@ -38,7 +38,8 @@ F キーとオーナーの nvim の設定の小物の割り当ては、本体の
 `U` と `Y` は既定のキーの表（`internal/input` の `builtinActions`）の割り当てを変えただけで、実行の側に `U` と `Y` のための分岐は無い。
 `Y` の操作 `yank-to-line-end` は `D` の `delete-to-line-end` と同じく、オペレーター `yank` と対象 `$` の組に置き換えて実行する。
 Vim の `Y` に当たる `yank-line`（`yy`）は既定のキーを持たずに残し、設定の `keymap` で `"Y": { "action": "yank-line" }` と書けば Vim の `Y` に戻る（FR-126）。
-[開発の手引き](../development.md)の「起動の細部」によれば、F キーは段階 2 では押しても何もしないので、設定の例に F キーを入れるには、キーの型（`internal/editcmd`）に F キーを足す必要がある。
+F キー（F1〜F20 と、修飾キーの付いたもの）は、キーの型（`internal/editcmd`）と端末の解読（`internal/term`）が扱う（#112）。
+設定の例は、LSP と DAP の操作を VS Code の既定のキーと同じ F キーに割り当てる（#628）。
 `gj` も本体に無いので、設定の例に入れるには実装が要る。
 
 キーの一覧（FR-90）は、次の 3 つから作る。
