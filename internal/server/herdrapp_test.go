@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -291,8 +292,55 @@ func TestOpenPaneDirectionHerdrApp(t *testing.T) {
 		}
 		got := served[i]
 		if got.Terminal != "t7" || got.Request.Direction != tt.want || got.Request.Focus != tt.opts.Focus || got.Request.Keep != tt.opts.Keep ||
-			got.Request.Size != tt.opts.Size {
+			got.Request.Size != float64(tt.opts.Size) {
 			t.Errorf("openPane(%+v) の依頼 = %+v, want 端末 t7 に %s へ割り Focus=%v keep=%q", tt.opts, got, tt.want, tt.opts.Focus, tt.opts.Keep)
+		}
+	}
+}
+
+// herdr app の中で pane/open に cells（#642）を付けると（editor.PaneOptions の Cells と Whole）、server は、上限に収めた桁数（行数）c に、
+// 出来上がりが c を下回らないよう 1 足した c + 1（上限を超えるなら c）を、割るペインの桁数（行数）に対する百分率に直して、依頼の size に入れる
+// （mux の herdrAppSplitTarget）。mod の狙い round(Whole × size / 100) は、その桁数（行数）になり、上限を超えない。
+// mod は変えずに済む（百分率から狙いを作る今までの mod のまま）。
+//
+// req: FR-411
+func TestOpenPaneCellsHerdrApp(t *testing.T) {
+	hc := inHerdrApp(t)
+	hc.ServeMod(t, func(_ string, req muxtest.Request) muxtest.Reply {
+		if req.Op != "split" {
+			return muxtest.Reply{Error: "unknown op " + req.Op}
+		}
+		return muxtest.Reply{Terminal: "t9"}
+	})
+	_, _, srv, dir := startHerdrAppServerAt(t)
+	for i, tt := range []struct {
+		opts   editor.PaneOptions
+		size   float64
+		target int
+	}{
+		{editor.PaneOptions{Direction: ext.PaneRight, Size: 60, Cells: 40, Whole: 200}, 20.5, 41},
+		{editor.PaneOptions{Direction: ext.PaneLeft, Size: 60, Cells: 37, Whole: 238}, 15.9664, 38},
+		// 下は、editor が窓の 11 行にステータス行とコマンドラインの 2 行を足した 13 行を渡す。
+		{editor.PaneOptions{Direction: ext.PaneDown, Size: 60, Cells: 13, Whole: 60}, 23.3333, 14},
+		// 割った直後の見込み（39 か 40 桁）に c + 2 の 40 が入っても、c + 1 の 39 を狙わせる（PR #646 の再レビューの必須 1）。
+		{editor.PaneOptions{Direction: ext.PaneRight, Size: 60, Cells: 38, Whole: 80}, 48.75, 39},
+		// Size の上限（200 桁の 30% の 60 桁）。上限に当たったら 1 足さない。
+		{editor.PaneOptions{Direction: ext.PaneRight, Size: 30, Cells: 80, Whole: 200}, 30, 60},
+		// 元のペインより大きい。Size が 0 なら半分を上限にする。
+		{editor.PaneOptions{Direction: ext.PaneDown, Cells: 90, Whole: 60}, 50, 30},
+	} {
+		if err := srv.openPane("t7", uint64(100+i), dir, tt.opts); err != nil {
+			t.Fatalf("openPane(%+v) = %v", tt.opts, err)
+		}
+		waitNoLabels(t, hc, "t7")
+		served := servedOps(hc, "split")
+		if len(served) != i+1 {
+			t.Fatalf("mod への split の依頼 = %d 件, want %d", len(served), i+1)
+		}
+		got := served[i].Request
+		target := int(math.Round(float64(tt.opts.Whole) * got.Size / 100))
+		if got.Size != tt.size || target != tt.target {
+			t.Errorf("openPane(%+v) の依頼の size = %v（狙い %d 桁）, want %v（%d 桁）", tt.opts, got.Size, target, tt.size, tt.target)
 		}
 	}
 }

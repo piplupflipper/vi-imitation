@@ -479,6 +479,64 @@ func TestComponentPaneAnchor(t *testing.T) {
 	}
 }
 
+// 拡張機能が pane/open に Cells を渡すと（#642）、Config.OpenPane に、新しいペインの桁数（行数）と、割るペインの client の端末の
+// 分割の向きの大きさ（Whole）を渡す。左右は部品の窓がペインの幅の全体なので Cells のまま、下はステータス行とコマンドラインの 2 行を足す。
+// Anchor があれば、Anchor のバッファをタブに持つ client の端末の大きさを Whole にする。Cells が無ければ、今までどおり Cells も Whole も渡さない。
+// 上限（Size の百分率）は端末多重化ソフトの層が決める（mux の splitCells）。
+//
+// req: FR-411
+func TestComponentPaneCells(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "one\n", "b.txt": "two\n"})
+	var calls muxCalls
+	cfg := Config{WorkDir: dir, Extensions: fakeSpecs(t)}
+	calls.config(&cfg)
+	h := start(t, cfg, "a.txt")
+	var version ext.BufferID
+	h.e.do(func() {
+		h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir}
+		version = h.e.clients[0].tabs[0].id
+	})
+	// 割るペインの client の端末は 200 × 50 にする（harness の最初の client は 120 × 6）。
+	term := &exitTerm{fakeTerm: newFakeTerm()}
+	term.w, term.h = 200, 50
+	h.peers = append(h.peers, term.fakeTerm)
+	if err := h.e.Attach(term, ClientInfo{ID: 2, Pane: "%9", WorkDir: dir, Files: []string{filepath.Join(dir, "b.txt")}}); err != nil {
+		t.Fatal(err)
+	}
+	peer := &peer{h: h, term: term}
+
+	seen := 0
+	next := func(keys string) muxCall {
+		t.Helper()
+		peer.keys(keys)
+		seen++
+		h.eventually("OpenPane", func() bool {
+			calls.mu.Lock()
+			defer calls.mu.Unlock()
+			return len(calls.panes) >= seen
+		})
+		calls.mu.Lock()
+		defer calls.mu.Unlock()
+		return calls.panes[seen-1]
+	}
+	for _, tc := range []struct {
+		keys string
+		from string
+		want PaneOptions
+	}{
+		{":fake.pane cells 11 tree<CR>", "%9", PaneOptions{Direction: ext.PaneDown, Size: 30, Cells: 13, Whole: 50}},
+		{":fake.pane cells 40 left tree<CR>", "%9", PaneOptions{Direction: ext.PaneLeft, Size: 30, Cells: 40, Whole: 200}},
+		{":fake.pane tree<CR>", "%9", PaneOptions{Direction: ext.PaneDown, Size: 30}},
+		{fmt.Sprintf(":fake.pane at %d cells 40 left tree<CR>", version), "%1", PaneOptions{Direction: ext.PaneLeft, Size: 30, Cells: 40, Whole: 120, Keep: "%9"}},
+		{fmt.Sprintf(":fake.pane at %d cells 3 tree<CR>", version), "%1", PaneOptions{Direction: ext.PaneDown, Size: 30, Cells: 5, Whole: 6, Keep: "%9"}},
+	} {
+		call := next(tc.keys)
+		if call.from != tc.from || call.opts != tc.want {
+			t.Errorf("%s: OpenPane = %+v, want %s を割り %+v", tc.keys, call, tc.from, tc.want)
+		}
+	}
+}
+
 // paneWaitLog は、TestComponentPaneWait の端末多重化ソフトの層の呼び出しの順の記録である。
 type paneWaitLog struct {
 	mu  sync.Mutex

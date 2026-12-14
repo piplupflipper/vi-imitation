@@ -295,6 +295,9 @@ func TestPaneOpenPlacement(t *testing.T) {
 		{PaneOpenParams{Component: c, Direction: PaneDown}, true},
 		{PaneOpenParams{Component: c, Direction: PaneLeft}, true},
 		{PaneOpenParams{Component: c, Direction: "up"}, false},
+		// 部品の窓の桁数か行数。0.40.0 で足した（#642）。
+		{PaneOpenParams{Component: c, Cells: 40, Size: 60}, true},
+		{PaneOpenParams{Component: c, Cells: -1}, false},
 	} {
 		if err := tt.p.Validate(); (err == nil) != tt.ok {
 			t.Errorf("%+v: %v", tt.p, err)
@@ -308,6 +311,8 @@ func TestPaneOpenPlacement(t *testing.T) {
 	// 割るペインをバッファで指す指定。0.37.0 で足した（#584）。
 	roundTrip(t, PaneOpenParams{Component: c, Direction: PaneLeft, Size: 20, Wait: true, Anchor: 7},
 		`{"component":{"kind":"tree","items":[{"id":"a","label":"A"}],"cursor":"a"},"direction":"left","size":20,"wait":true,"anchor":7}`)
+	roundTrip(t, PaneOpenParams{Component: c, Direction: PaneDown, Size: 60, Cells: 11},
+		`{"component":{"kind":"tree","items":[{"id":"a","label":"A"}],"cursor":"a"},"direction":"down","size":60,"cells":11}`)
 	roundTrip(t, PaneOpenResult{View: 3, Placement: PaneCenter}, `{"view":3,"placement":"center"}`)
 	roundTrip(t, PaneOpenResult{View: 3}, `{"view":3}`)
 	roundTrip(t, PaneOpenParams{Component: c, Placement: PaneCenter, CloseOnSelect: true},

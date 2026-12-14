@@ -62,13 +62,20 @@ import (
 // 1 つの拡張機能の複数の pane/open を 1 枚のポップアップにまとめる形（基本設計 1.2）は、まだ作っていない。
 // 1 つの client のポップアップは 1 つなので、後の pane/open は前のものを閉じて置き換える（前のものの持ち主へ view/closed を送る）。
 
-// PaneOptions は、Config.OpenPane に渡す、ペインの開き方である（ext.PaneOpenParams の Direction、Size、Focus）。
+// PaneOptions は、Config.OpenPane に渡す、ペインの開き方である（ext.PaneOpenParams の Direction、Size、Cells、Focus）。
 type PaneOptions struct {
 	// Direction は、分割の向きである（ext.PaneOpenParams.Direction のまま）。ext.PaneDown なら元のペインの下、ext.PaneLeft なら左
 	// （#569）、空か ext.PaneRight なら右に開く。
 	Direction ext.PaneDirection
-	// Size は、新しいペインの大きさの百分率である。0 なら端末多重化ソフトの既定である。
+	// Size は、新しいペインの大きさの百分率である。0 なら端末多重化ソフトの既定である。Cells があるときは、Cells の上限である。
 	Size int
+	// Cells は、新しいペインの大きさを、分割の向きの桁数（右と左）か行数（下）で表す（ext.PaneOpenParams.Cells。#642。FR-411）。
+	// ext.PaneOpenParams.Cells は部品の窓の大きさなので、下に割るときは、ペインの部品の client のステータス行とコマンドラインの
+	// paneChromeRows 行を足したペインの行数にする（paneSize）。0 なら Size で割る。
+	Cells int
+	// Whole は、割るペインの、分割の向きの桁数（行数）である（そのペインの client の端末の大きさ。#642）。Cells が 0 なら 0 である。
+	// 端末多重化ソフトの層が、Size の上限を桁数に直すのと、herdr app で百分率に直すのに使う（mux.SplitOptions.Whole）。
+	Whole int
 	// Focus は、新しいペインへフォーカスを移すことを表す。
 	Focus bool
 	// Keep は、Focus が false のときにフォーカスを残すペインの識別子である（#584。FR-393）。
@@ -549,8 +556,9 @@ func (e *Editor) later(f func()) {
 // Anchor（#584）があれば、元の client のペインに代えて、そのバッファをタブに持つ client のペインを割る（paneAnchor）。
 // 元の client は変えない（部品のキーと view/tabChange は元の client のもの）。Focus が false なら、フォーカスを元の client のペインに残させる
 // （PaneOptions.Keep）。
+// Cells（#642）があれば、割るペインの client の端末の大きさと併せて、新しいペインの桁数（行数）を渡す（paneSize）。
 //
-// req: FR-115, FR-123, FR-147, FR-354, FR-392, FR-393
+// req: FR-115, FR-123, FR-147, FR-354, FR-392, FR-393, FR-411
 func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 	p := ev.Params
 	if e.cur == nil {
@@ -562,7 +570,7 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 		return
 	}
 	// ポップアップの中の client（FR-354）は、裏の下のペインを分けず、端末多重化ソフトの外と同じく自分の画面の中央に出す（FR-123）。
-	pane, keep, err := e.paneAnchor(p.Anchor)
+	pane, keep, split, err := e.paneAnchor(p.Anchor)
 	if err != nil {
 		_ = ev.ReplyError(err)
 		return
@@ -605,6 +613,7 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 
 	open, dir, c := e.cfg.OpenPane, e.workDir(), e.view
 	opts := PaneOptions{Direction: p.Direction, Size: p.Size, Focus: p.Focus, Keep: keep}
+	opts.Cells, opts.Whole = e.paneSize(p, split)
 	if p.Focus {
 		// フォーカスは新しいペインへ移るので、元の client の画面の診断のポップアップを閉じ、カーソルが止まった契機を知らせない
 		// （cursorhold.go の leaveFocus。PR #333 の再レビューの推奨 1）。開けなかったら、中央のポップアップが元の client のフォーカスを取る。
@@ -639,24 +648,54 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 // paneAnchor は、pane/open で割るペインを返す（ext.PaneOpenParams.Anchor。#584）。
 // anchor が 0 なら、読み込んでいる client（元の client）のペインを返す。anchor があれば、そのバッファをタブに持つ編集の client のペインを返し、
 // その client が元の client と別なら、フォーカスを残す元の client のペインを keep に返す（PaneOptions.Keep）。
+// split は、返したペインの client である（paneSize が、割るペインの大きさを読む）。
 // どちらも layoutPane で、ポップアップの中の client と端末多重化ソフトの外では空である（呼び出し側は中央のポップアップに出す）。
 // anchor のバッファが無いか、どの client のタブでもなければ、CodeInvalidParams の誤りを返す（元の client のペインを割ると、
 // 拡張機能の意図した並びにならないため）。
 //
 // req: FR-393
-func (e *Editor) paneAnchor(anchor ext.BufferID) (pane, keep string, err error) {
+func (e *Editor) paneAnchor(anchor ext.BufferID) (pane, keep string, split *clientView, err error) {
 	pane = e.view.info.layoutPane()
 	if anchor == 0 {
-		return pane, "", nil
+		return pane, "", e.view, nil
 	}
 	bs := e.findBuffer(anchor)
 	if bs == nil || bs.owner == nil || !bs.owner.attached() {
-		return "", "", invalidParams("anchor buffer %d is not a tab of any client", anchor)
+		return "", "", nil, invalidParams("anchor buffer %d is not a tab of any client", anchor)
 	}
 	if bs.owner == e.view {
-		return pane, "", nil
+		return pane, "", e.view, nil
 	}
-	return bs.owner.info.layoutPane(), pane, nil
+	return bs.owner.info.layoutPane(), pane, bs.owner, nil
+}
+
+// paneChromeRows は、ペインの部品の client の画面のうち、部品の窓の下に描く行（ステータス行とコマンドライン）の数である
+// （paneComponentFrame はタブの行と出力の行を描かないので、ui.Renderer の表示領域はこの行数を除いた行である）。
+const paneChromeRows = 2
+
+// paneSize は、pane/open の Cells（#642）を、端末多重化ソフトの層に渡す新しいペインの大きさ（PaneOptions.Cells）と、
+// 割るペイン（split の client の端末）の分割の向きの大きさ（PaneOptions.Whole）にする。
+// Cells は部品の窓の大きさなので、下に割るときは paneChromeRows を足す。右と左は、窓がペインの幅の全体なのでそのままである。
+// Cells が 0 か、割るペインの大きさを知らない（端末の大きさが 0）なら、どちらも 0 を返し、今までどおり Size で割る。
+// 上限（Size の百分率と、元のペインを残す大きさ）は、端末多重化ソフトの層が Whole から決める（mux の splitCells）。
+//
+// req: FR-411
+func (e *Editor) paneSize(p ext.PaneOpenParams, split *clientView) (cells, whole int) {
+	if p.Cells <= 0 || split == nil {
+		return 0, 0
+	}
+	r := e.viewOf(split).renderer
+	if r == nil {
+		return 0, 0
+	}
+	cells, whole = p.Cells, r.Width
+	if p.Direction == ext.PaneDown {
+		cells, whole = p.Cells+paneChromeRows, r.Height
+	}
+	if whole <= 0 {
+		return 0, 0
+	}
+	return cells, whole
 }
 
 // notifyPaneTabs は、読み込んでいる client のカーソルのあるタブ（tab）が、分割したペインの部品ごとに最後に知らせたタブから替わっていれば、

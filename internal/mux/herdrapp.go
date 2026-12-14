@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -119,7 +120,10 @@ type herdrAppRequest struct {
 	// Size は、split で新しいペインの大きさの、分割する向きの元のペインの大きさに対する百分率（1〜100。SplitOptions.Size）である。
 	// 0 なら書かず、mod は半分のまま開く。mod は割った後に pane.resize で境目を動かして合わせる（#570）。
 	// 大きさを読まない古い mod は、このフィールドを無視して半分のまま開く。
-	Size int `json:"size,omitempty"`
+	// SplitOptions.Cells があれば、mod に狙わせる桁数（行数。herdrAppSplitTarget）を SplitOptions.Whole に対する百分率に直した値で、
+	// 小数を含む（#642。herdrAppSplitPercent）。
+	// mod は Number で読み、round(元の端末の桁 × size / 100) を狙いにするので、小数のままでよい。
+	Size float64 `json:"size,omitempty"`
 	// Focus は、split で新しいペインへフォーカスを移すかである。false なら mod は元のペインへフォーカスを戻す。
 	Focus bool `json:"focus"`
 	// Terminal は、focus と focused の相手の端末の番地と、popup_show で窓に出す端末の番地である。
@@ -205,8 +209,11 @@ func (a *HerdrApp) Unit(ctx context.Context) (string, error) {
 // mod がペインを割った後にフォーカスだけを移せなかったときは、新しい端末の番地と ErrFocusAfterSplit を包んだ誤りを返す。
 // 依頼は opts.Target の端末に書き、mod はその端末のペインを割る。Focus が false で opts.Keep があれば、依頼の keep に入れ、
 // mod は割った後にフォーカスを Keep の端末のペインへ戻す（#584。カーソルのあるペインと別のペインを割るとき）。
+// opts.Cells があれば、mod に狙わせる桁数（行数。herdrAppSplitTarget。上限に収めた桁数か、それに 1 足したもの）を opts.Whole に対する
+// 百分率に直して size に入れる（#642。herdrAppSplitPercent）。
+// mod は今までどおり百分率から狙いの桁数を作るので、mod を変えずに済む。
 //
-// req: FR-316, FR-393
+// req: FR-316, FR-393, FR-411
 func (a *HerdrApp) SplitPane(ctx context.Context, opts SplitOptions) (string, error) {
 	if err := checkCommand(opts.Target, opts.Command); err != nil {
 		return "", err
@@ -215,7 +222,7 @@ func (a *HerdrApp) SplitPane(ctx context.Context, opts SplitOptions) (string, er
 		return "", err
 	}
 	id := newHerdrAppID()
-	req := herdrAppRequest{ID: id, Op: "split", Argv: herdrAppArgv(opts.Command, a.Bin, opts.Target, id), Size: opts.Size, Focus: opts.Focus}
+	req := herdrAppRequest{ID: id, Op: "split", Argv: herdrAppArgv(opts.Command, a.Bin, opts.Target, id), Size: herdrAppSplitPercent(opts), Focus: opts.Focus}
 	if !opts.Focus && opts.Keep != opts.Target {
 		req.Keep = opts.Keep
 	}
@@ -238,6 +245,45 @@ func (a *HerdrApp) SplitPane(ctx context.Context, opts SplitOptions) (string, er
 		return rep.Terminal, fmt.Errorf("%w: %s", ErrFocusAfterSplit, rep.FocusError)
 	}
 	return rep.Terminal, nil
+}
+
+// herdrAppSplitPercent は、split の依頼の size を返す。opts.Cells があれば、herdrAppSplitTarget の桁数（行数）を opts.Whole に対する
+// 百分率に直し、小数第 4 位に丸めた値である（#642）。無ければ opts.Size のままである。
+// mod（herdr-app-mod/main.js の fitSplit）は、引き受けた端末の桁（行）src から round(src × size / 100) を狙いにする。
+// src が Whole と同じなら、丸めの誤差は 1 桁（1 行）に届かず、狙いは herdrAppSplitTarget の桁数（行数）になる。
+//
+// req: FR-411
+func herdrAppSplitPercent(opts SplitOptions) float64 {
+	n := herdrAppSplitTarget(opts)
+	if n <= 0 {
+		return float64(opts.Size)
+	}
+	return math.Round(float64(n)*100/float64(opts.Whole)*1e4) / 1e4
+}
+
+// herdrAppSplitTarget は、mod に狙わせる新しいペインの桁数（行数）を返す。Cells が無ければ 0 である（#642）。
+//
+// mod（fitSplit）は、割った直後の新しいペインの桁（行）n1 が狙いと FIT_TOL_CELLS（1）以内なら境目を動かさない。
+// 狙いを上限に収めた桁数 c そのものにすると、n1 が c − 1 のときに動かずに c − 1 で終わり、部品の窓の最後の 1 行（1 桁）が切れた
+// （25 行のペインに窓 11 行を頼むと、ペインは 13 行のはずが 12 行。PR #646 のレビューの推奨 1）。
+// そこで、mod を変えずに、c + 1 を狙わせる。n1 が c から c + 2 なら動かずにそのまま、それ以外なら c + 1 へ動かす。
+// mod が動かしたときは、1 桁の px の見込みが外れても狙いから 1 桁（1 行）以内で止まるので、c を下回らない。
+// 割った直後が c + 2 か c + 3 のときに c を狙わせる形は、1 桁の見込みが実際より大きいと動かしすぎて c − 1 で止まった
+// （割るペイン 298 桁、size 0、cells 147、1 桁が本当は 8 px で mod の見込みが 9 px のとき 146 桁。PR #646 の再レビューの必須 1）ので採らない。
+// 出来上がりは c から c + 2 で、1〜2 桁（行）大きく開くことがある（図が切れるより、広いほうがよい。オーケストレータの決め）。
+//
+// c + 1 が上限（splitLimit）を超えるとき（c が上限ちょうどか、上限に削ったとき）は c を狙わせる。このときは、n1 が c − 1 なら
+// 動かずに c − 1 で終わり、頼んだ値より 1 小さく開くことがある（同じ再レビューの推奨 1。直していない）。
+// また、狙いが上限でも、mod は差が 1 以内なら動かさないので、上限を 1 超えて開くことがある（size だけで頼む経路も同じ）。
+func herdrAppSplitTarget(opts SplitOptions) int {
+	c := splitCells(opts)
+	if c <= 0 {
+		return 0
+	}
+	if c+1 > splitLimit(opts) {
+		return c
+	}
+	return c + 1
 }
 
 // HerdrAppPopupLabel は、mod が popup で起動する窓の端末に付けるラベルの名前である。値は依頼の番号である。
