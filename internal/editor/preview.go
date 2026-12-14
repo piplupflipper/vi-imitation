@@ -361,7 +361,8 @@ func (e *Editor) loadPreview(c *clientView, f *floatState, gen uint64, pv *ext.V
 				}
 				e.withView(c, func() {
 					if !content.dir && content.note == "" {
-						content.fileType = e.detectFileType(path)
+						first, _, _ := strings.Cut(content.text, "\n")
+						content.fileType = e.detectFileType(path, first)
 					}
 					e.setPreview(f, key, content, nil, source)
 				})

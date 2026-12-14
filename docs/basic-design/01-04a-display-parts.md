@@ -174,8 +174,8 @@ tmux 3.4 の `tmux(1)` の `display-popup` に「Panes are not updated while a p
 ディレクトリのアイコンは nvim-web-devicons に無いので、neo-tree.nvim（https://github.com/nvim-neo-tree/neo-tree.nvim 、コミット 1a14083046d96e88e361d1da00761c40d45012f3）の既定（`folder_closed`、`folder_open`）を写した。
 写した元は `internal/ui` の `icons_default.go` の doc と行ごとのコメントにある。
 どちらも MIT License なので、ライセンスの文面を `internal/ui/licenses/` に置き、`make dist` が配布物の `licenses/` に写す。
-表に入れたファイルの種類は、本体が判定できる種類（`internal/editor` の `defaultFileTypes`）の全部と、設定の `fileTypes` で足すことの多い種類（`lua`、`html`、`dockerfile` など。名前は nvim のファイルの種類の名前）である。
-`defaultFileTypes` の全部が表にあることは、テスト（`TestDefaultIconsCoverFileTypes`）が確かめる。
+表に入れたファイルの種類は、本体が判定できる種類（`internal/editor` の `defaultFileTypes` と `shebangFileTypes`）の全部と、設定の `fileTypes` で足すことの多い種類（`html`、`dockerfile` など。名前は nvim のファイルの種類の名前）である。
+判定できる種類の全部が表にあることは、テスト（`TestDefaultIconsCoverFileTypes`）が確かめる。
 
 #### #308 のプレビューのスクロール
 

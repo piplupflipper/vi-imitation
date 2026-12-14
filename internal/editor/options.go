@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
 	"github.com/piplupflipper/vi-imitation/internal/option"
 )
@@ -137,14 +138,15 @@ func (bs *bufferState) setFileType(ft string) {
 
 // resetBufferOptions は、bs のバッファごとの設定の項目を、ファイルを開いたときの初めの値に戻す（FR-134）。
 // ファイルから開き直したとき（:e と :e!）と、名前の無いバッファを開いたファイルのバッファとして使い回すときに呼ぶ。
-// 項目の名前によらず、それまでの値をすべて捨て、ファイルを開くときに決まる値（bs.path からのファイルの種類の判定）を入れ直し、
-// .editorconfig を読み直して、初めの値の段を当てる（applyOptionLayers。FR-163、FR-164）。
+// 項目の名前によらず、それまでの値をすべて捨て、ファイルを開くときに決まる値（bs.path と b の 1 行目からの
+// ファイルの種類の判定）を入れ直し、.editorconfig を読み直して、初めの値の段を当てる（applyOptionLayers。FR-163、FR-164）。
+// b は開いたファイルの中身である。使い回すときは bs.buf をまだ置き換えていない（replaceBuffer の前に呼ぶ）ので、引数で受け取る。
 // 拡張機能へは知らせない（呼び出し側が buffer/open か notifyBufferAttrs で知らせる）。
 //
 // req: FR-134, FR-164
-func (e *Editor) resetBufferOptions(bs *bufferState) {
+func (e *Editor) resetBufferOptions(bs *bufferState, b *buffer.Buffer) {
 	bs.options = option.Values{}
-	bs.setFileType(e.detectFileType(bs.path))
+	bs.setFileType(e.detectFileType(bs.path, b.Line(0)))
 	bs.editorConfig = e.readEditorConfig(bs.path)
 	e.applyOptionLayers(bs)
 }

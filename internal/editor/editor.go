@@ -1322,7 +1322,7 @@ func (e *Editor) openFile(path string, focus bool) (*bufferState, error) {
 		e.markJumpAt(prev, prev.state.Cursor())
 		prev.path = abs
 		// 使い回す前に名前の無いバッファで決めた設定の値は、開いたファイルへ引き継がない。
-		e.resetBufferOptions(prev)
+		e.resetBufferOptions(prev, b)
 		e.replaceBuffer(prev, b)
 		prev.setDisk(st)
 		if e.restoreCursor(prev) && prev.owner != nil {
@@ -1331,7 +1331,7 @@ func (e *Editor) openFile(path string, focus bool) (*bufferState, error) {
 		}
 		return prev, nil
 	}
-	bs := e.newBuffer(b, abs, e.detectFileType(abs))
+	bs := e.newBuffer(b, abs, e.detectFileType(abs, b.Line(0)))
 	bs.setDisk(st)
 	e.restoreCursor(bs)
 	if focus {
@@ -1375,8 +1375,24 @@ func (e *Editor) replaceBuffer(bs *bufferState, b *buffer.Buffer) {
 	}
 }
 
-// detectFileType は、ファイル名と拡張子から、ファイルの種類を判定する（基本設計 6.7 のファイルの種類の判定）。
-func (e *Editor) detectFileType(path string) string {
+// detectFileType は、path のファイルの種類を判定する（基本設計 6.7 のファイルの種類の判定）。firstLine は、ファイルの内容の 1 行目である。
+// 対応表（fileTypeByName）で決まればそれを使い、決まらなければ 1 行目の shebang から決める（shebangFileType）。
+// path が空（名前の無いバッファ）なら、1 行目によらず空を返す（Neovim 0.12.5 も、名前を付けるまで判定しない）。
+//
+// req: FR-406
+func (e *Editor) detectFileType(path, firstLine string) string {
+	if path == "" {
+		return ""
+	}
+	if ft := e.fileTypeByName(path); ft != "" {
+		return ft
+	}
+	return shebangFileType(firstLine)
+}
+
+// fileTypeByName は、ファイル名と拡張子から、対応表（既定の対応に設定の fileTypes を重ねたもの）でファイルの種類を決める。
+// 表に無ければ空を返す。ファイルは読まないので、パスだけを持つ箇所（一覧と木のアイコン）はこれを直に使う。
+func (e *Editor) fileTypeByName(path string) string {
 	base := filepath.Base(path)
 	if ft, ok := e.fileType[base]; ok {
 		return ft

@@ -38,7 +38,7 @@ Vim の短い名前（`number`）は、何の設定かが名前で分からな�
 | `editorConfig.enabled` | 真偽 | エディタ全体 | `true` | 無し | 開いたファイルに当たる `.editorconfig` を読むか（「バッファごとの項目の初めの値」。FR-164）。既定は Neovim 0.12.5 の `g:editorconfig` と同じく読む（Vim 9.1 は同梱の editorconfig のプラグインを `:packadd` するまで読まない）。バッファを開くときに読むので、変えた後に開いたバッファから効く |
 | `undo.persist` | 真偽 | エディタ全体 | `false` | `undofile`、`udf` | ファイルのアンドゥの履歴を、保存するときに状態の置き場へ残し、開くときに読み戻すか（4.10。FR-165）。既定は Vim と同じく残さない。同梱の `config.example.jsonc` では `true`。保存するときと開くときに読む |
 | `cursor.restore` | 真偽 | エディタ全体 | `false` | 無し | ファイルを閉じたときのカーソルの位置を状態の置き場へ残し、開くときに戻すか（4.10。FR-166）。既定は Vim と同じく戻さない（Vim は `defaults.vim` を読んだときだけ戻す）。同梱の `config.example.jsonc` では `true`。閉じるときと開くときに読む |
-| `comment.string` | 文字列（空か、`%s` を含む） | バッファごと | 空 | `commentstring`、`cms` | 行のコメントの形（3.3。FR-169）。`%s` の前と後ろが記号になる。既定は Neovim 0.12.5 と同じく空（Vim 9.1 の既定は `/* %s */` だが、Vim に既定の `gc` は無い）。本体のファイルの種類ごとの既定（下の「バッファごとの項目の初めの値」の 3）に、判定できる種類と `lua` の値を持つ。空でなく `%s` を含まない値は、表の欄 `option.Def.Contains` で断る（`:set` と `:option.set` は `E537`。Vim 9.1 と Neovim 0.12.5 の `:set cms=//` と同じ番号） |
+| `comment.string` | 文字列（空か、`%s` を含む） | バッファごと | 空 | `commentstring`、`cms` | 行のコメントの形（3.3。FR-169）。`%s` の前と後ろが記号になる。既定は Neovim 0.12.5 と同じく空（Vim 9.1 の既定は `/* %s */` だが、Vim に既定の `gc` は無い）。本体のファイルの種類ごとの既定（下の「バッファごとの項目の初めの値」の 3）に、判定できる種類の値を持つ。空でなく `%s` を含まない値は、表の欄 `option.Def.Contains` で断る（`:set` と `:option.set` は `E537`。Vim 9.1 と Neovim 0.12.5 の `:set cms=//` と同じ番号） |
 | `cursorHold.delayMs` | 整数（0 から 60000） | エディタ全体 | `4000` | 無し（`'updatetime'` の別名は、`:set` の別名の表が `internal/command/ex` にあり、#329 では足していない） | 利用者がキーを打たずにこのミリ秒が経ったら、カーソルが止まったとする時間（6.7 の「カーソルが止まった契機」。FR-171）。既定と下限は Vim と Neovim の `'updatetime'` と同じ（2026-11-21 に Neovim 0.12.5 の `:set ut=0` が通り、`:set ut=-1` が `E487` になることを確かめた）。上限は 1 分にした。キーを打つたびに読む。同梱の `config.example.jsonc` では、オーナーの nvim と同じ `100` |
 | `diagnostic.popup` | 真偽 | エディタ全体 | `false` | 無し | カーソルが止まったときに、カーソルの行の診断をカーソルの近くの浮かべた窓に出すか（6.7 の「診断のポップアップ」。FR-171）。既定は Vim と Neovim と同じく出さない。真なら、メッセージの行に診断の本文を出さない。同梱の `config.example.jsonc` では `true` |
 | `progress.show` | 真偽 | エディタ全体 | `true` | 無し（Vim と Neovim に対応する設定が無い） | 拡張機能の進み具合を、編集の client の画面の右下に重ねて出すか（6.7 の「進み具合の表示」。FR-178）。既定を出すにした理由は同じ節にある。同梱の `config.example.jsonc` でも `true` |
@@ -129,7 +129,7 @@ Vim 9.1 は、下限が 0 の項目の負の値（`:set textwidth=-1`）も `E48
 Vim 9.1 も、`:set numberwidth=99999999999999999999` と `=2147483648` を `E474`、`=-99999999999999999999` を `E487` にする（2026-11-20 に確かめた）。
 範囲の無い整数の項目で収まらない値は、`:option.set` では `E474`（値を読めない）になる。
 
-名前の無いバッファに `:w ファイル` で名前を付けたとき、ファイルの種類は、空のときだけ新しい名前から判定し、`:set filetype=` で決めた種類は残す（Vim 9.1 も、`'filetype'` が空のときだけ判定し直す。2026-11-20 に確かめた）。
+名前の無いバッファに `:w ファイル` で名前を付けたとき、ファイルの種類は、空のときだけ新しい名前と 1 行目の shebang から判定し（6.7）、`:set filetype=` で決めた種類は残す（Vim 9.1 も、`'filetype'` が空のときだけ判定し直す。2026-11-20 に確かめた）。
 空のファイルから書き始めて種類を決め、拡張子の無い名前で保存しても、種類が消えないようにするためである。
 
 ファイルから開き直したときは、バッファごとの項目を初めの値に戻す（`internal/editor` の `resetBufferOptions`）。
@@ -154,7 +154,7 @@ Vim 9.1 も、`autoread` で読み直したときは `'filetype'` を残す（20
 |---|---|---|
 | 1 | 表の既定値 | `option.Def.Default`。Vim の既定に合わせる |
 | 2 | 設定ファイルの最上位に書いた値 | `config.Config.Options`（`"indent": { "width": 4 }`） |
-| 3 | 本体のファイルの種類ごとの既定 | `option.FileTypeDefaults`。`go` と `make` は `indent.useSpaces` を `false`、`indent.width` を 0 にする。#327 で、判定できる種類と `lua` の `comment.string` を足した（Vim 9.1 と Neovim 0.12.5 の ftplugin から写した。値が違う `c` は Neovim の `// %s`。`json` は ftplugin と同じく空） |
+| 3 | 本体のファイルの種類ごとの既定 | `option.FileTypeDefaults`。`go` と `make` は `indent.useSpaces` を `false`、`indent.width` を 0 にする。#327 で、判定できる種類と `lua` の `comment.string` を足し、#629 で、shebang で決まる `zsh`、`fish`、`ruby`、`perl` を足した（Vim 9.1 と Neovim 0.12.5 の ftplugin から写した。値が違う `c` は Neovim の `// %s`。`json` は ftplugin と同じく空） |
 | 4 | 設定ファイルのファイルの種類ごとの値 | `config.Config.FileTypeOptions`（`"fileTypeOptions": { "go": { "tab": { "width": 4 } } }`） |
 | 5 | 開いたファイルに当たる `.editorconfig` の値 | `internal/editorconfig` で読み、`internal/editor` の `editorConfigOptions` で写す |
 | 6 | 拡張機能が `option/set` で入れた値（#349。FR-190） | `bufferState.extOptions`。下の「拡張機能から変えた値」 |

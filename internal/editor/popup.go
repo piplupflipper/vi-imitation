@@ -1052,6 +1052,7 @@ type itemIcons struct {
 // column は、アイコンの列を置くか（floatState.iconColumn）である。
 // ファイルの種類は、バッファを開くときと同じ対応表（既定の対応に設定の fileTypes を重ねたもの）で、項目のパスから決める。
 // 項目の指すファイルを開いたバッファの filetype（:set filetype= で変えたもの）は見ない（項目はパスだけを持つため）。
+// 1 行目の shebang からの判定（FR-406）もしない。判定のために、一覧の項目の数だけファイルを読むことになるためである。
 //
 // req: FR-152
 func (e *Editor) itemIcons(column bool) *itemIcons {
@@ -1062,7 +1063,7 @@ func (e *Editor) itemIcons(column bool) *itemIcons {
 		lookup: func(f *ext.ViewFile, open bool) (string, string, bool) {
 			ft := ""
 			if !f.Dir {
-				ft = e.detectFileType(f.Path)
+				ft = e.fileTypeByName(f.Path)
 			}
 			name, icon, ok := e.icons.Lookup(ft, f.Dir, open)
 			if !ok {
@@ -1661,7 +1662,7 @@ func (e *Editor) peekOpen(p ext.EditorOpenParams) (*bufferState, error) {
 		name = rel
 	}
 	title := fmt.Sprintf("%s:%d", name, at+1)
-	bs := e.newPopupBuffer(title, strings.Join(lines[start:end], "\n"), e.detectFileType(path), true)
+	bs := e.newPopupBuffer(title, strings.Join(lines[start:end], "\n"), e.detectFileType(path, lines[0]), true)
 	line := at - start
 	bs.state.SetCursor(buffer.Position{Line: line, Byte: min(max(pos.Byte, 0), len(bs.buf.Line(line)))})
 	target := ext.EditorOpenParams{Position: p.Position, Focus: true}
