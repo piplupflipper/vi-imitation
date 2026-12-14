@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
@@ -402,6 +403,100 @@ func TestTabSendFocusBeforeQuit(t *testing.T) {
 	if got := clientTabs(h, 0); got != "c.txt b.txt [a.txt]" {
 		t.Errorf("B のタブ = %s", got)
 	}
+}
+
+// フォーカスの移動を待つ間（送る元の client を外さずに残している間）に、拡張機能の editor/open などが送る元の client にタブを開いても、
+// 送る元の client を外した後に、外した client を持ち主にするバッファを残さない。端末の入力が閉じた client と同じく、
+// 未保存の変更の無いものは閉じ（残った client で :e で開ける）、あるものはどのタブでもないバッファとして残す（PR #644 の再レビュー）。
+//
+// req: FR-409
+func TestTabSendOpenDuringFocusWait(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "A\n", "b.txt": "B\n", "slow.txt": "S\n", "mod.txt": "M\n"})
+	release := make(chan struct{})
+	h := start(t, Config{WorkDir: dir, FocusPane: func(string, string) error {
+		<-release
+		return nil
+	}}, "a.txt")
+	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
+	b := h.attach(ClientInfo{ID: 2, Pane: "%2", WorkDir: dir, Files: []string{filepath.Join(dir, "b.txt")}})
+	h.keys(":tab.sendall<CR>")
+	h.settle()
+	// 待ちの間に、拡張機能の editor/open（focus が true）が、終わりかけの送る元の client に 2 つのファイルを開く（extView が選ぶ）。
+	h.e.do(func() {
+		src := h.e.clients[0]
+		if src.focusHold != 1 {
+			t.Fatalf("フォーカスの移動を待っていない: focusHold = %d", src.focusHold)
+		}
+		h.e.withView(src, func() {
+			if _, err := h.e.openFile(filepath.Join(dir, "slow.txt"), true); err != nil {
+				t.Fatal(err)
+			}
+			bs, err := h.e.openFile(filepath.Join(dir, "mod.txt"), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := bs.buf.Apply(buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{{Text: "x"}}}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+	close(release)
+	h.eventually("送る元の終わり", func() bool { return len(h.e.clients) == 1 })
+	h.e.do(func() {
+		for _, bs := range h.e.bufs {
+			if bs.owner != nil && bs.owner.detached {
+				t.Errorf("%s の持ち主が外した client %d のまま残った", filepath.Base(bs.path), bs.owner.info.ID)
+			}
+			if filepath.Base(bs.path) == "slow.txt" {
+				t.Errorf("未保存の変更の無い slow.txt が閉じずに残った（タブである: %v）", bs.owner != nil)
+			}
+			if filepath.Base(bs.path) == "mod.txt" && bs.owner != nil {
+				t.Errorf("未保存の mod.txt がどのタブでもないバッファにならない（owner = client %d）", bs.owner.info.ID)
+			}
+		}
+	})
+	// 残った client で、待ちの間に開かれたファイルを :e で開ける。
+	b.keys(":e slow.txt<CR>")
+	h.settle()
+	if got := clientTabs(h, 0); got != "b.txt a.txt [slow.txt]" {
+		t.Errorf("B のタブ = %s", got)
+	}
+}
+
+// ペインの部品（pane/open。ファイラなど）の中で打った :tab.send は、送らずに、ペインの部品向けの案内の誤りにする。
+// 誤りはほかの誤りと同じく、部品を開いた元の client のメッセージの行に出る（部品の画面にはメッセージの行が無い）。
+//
+// req: FR-408
+func TestTabSendInPane(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "A\n", "b.txt": "B\n"})
+	var calls muxCalls
+	cfg := Config{WorkDir: dir, Extensions: fakeSpecs(t)}
+	calls.config(&cfg)
+	h := start(t, cfg, "a.txt")
+	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
+	peer := h.attach(ClientInfo{ID: 2, Pane: "%2", WorkDir: dir, Files: []string{filepath.Join(dir, "b.txt")}})
+	peer.keys(":fake.pane tree<CR>")
+	h.eventually("OpenPane", func() bool { _, ok := calls.last(true); return ok })
+	call, _ := calls.last(true)
+	h.waitPaneOpened(call.view)
+	comp := h.attachComponent(call.view, true)
+	comp.waitScreen("▸ dir")
+	comp.keys(":tab.send 1<CR>")
+	h.settle()
+	if msg := clientMessage(h, 1); msg != errTabSendInPane.Error() {
+		t.Errorf("元の client のメッセージ = %q", msg)
+	}
+	if got := clientTabs(h, 0); got != "[a.txt]" {
+		t.Errorf("client 1 のタブ = %s", got)
+	}
+	if got := clientTabs(h, 1); got != "[b.txt]" {
+		t.Errorf("client 2 のタブ = %s", got)
+	}
+	h.e.do(func() {
+		if len(h.e.viewOf(h.e.clients[1]).panes) != 1 {
+			t.Error("断った後にペインの部品が閉じた")
+		}
+	})
 }
 
 // フォーカスのあるポップアップ（:popup で縮めたタブなど）の中では、:tab.send と :tab.sendall を送らずに誤りにする。

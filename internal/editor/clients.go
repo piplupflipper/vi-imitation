@@ -789,6 +789,12 @@ func (e *Editor) reapClients() {
 			// この繰り返しで先に外した client を元の client にしていたので、一緒に閉じた（closeDerived）。
 		case e.viewOf(c).quit && c.focusHold > 0:
 			// タブを送った先のペインへフォーカスを移し終えるまで、ペインを閉じない（tabsend.go の showSent）。
+		case e.viewOf(c).quit && len(c.tabs) > 0:
+			// 最後のタブを送ってフォーカスの移動を待つ間に、拡張機能の editor/open などがこの client にタブを開いた（tabsend.go の showSent）。
+			// 外した client を持ち主にするバッファを残さないよう、端末の入力が閉じた client と同じ後始末をする
+			// （未保存の変更が無ければ閉じ、あればどのタブでもないバッファとして残して知らせる。PR #644 の再レビュー）。
+			e.endErr = nil
+			e.loseClient(c)
 		case e.viewOf(c).quit:
 			e.endErr = nil
 			e.detachClient(c, "")

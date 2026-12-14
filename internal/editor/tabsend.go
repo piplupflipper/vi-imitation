@@ -23,8 +23,13 @@ import (
 // タブを付け替える処理（transferTabs）と、送った後の見せ方（showSent）は分けてある。
 // 新しいペインで起動した client にタブを引き取らせる操作（:tab.split。FR-410）は、送る元と送り先の client を引数に取る sendBlocked、transferTabs、showSent を使う。
 
-// errTabSendInPopup は、フォーカスのあるポップアップの中で :tab.send か :tab.sendall を打ったことを表す（doAction）。
-var errTabSendInPopup = errors.New("ポップアップの中ではタブを送れません（:tabopen でタブへ広げるか、ポップアップを閉じてから送ります）")
+// errTabSendInPopup と errTabSendInPane は、フォーカスのあるポップアップの中と、ペインの部品（pane/open。ファイラなど）の中で
+// :tab.send か :tab.sendall を打ったことを表す（doAction）。誤りは、ほかの誤りと同じく元の client のメッセージの行に出る
+// （ペインの部品の画面にはメッセージの行が無い。component.go の paneComponentFrame）。
+var (
+	errTabSendInPopup = errors.New("ポップアップの中ではタブを送れません（:tabopen でタブへ広げるか、ポップアップを閉じてから送ります）")
+	errTabSendInPane  = errors.New("ペインの部品の中ではタブを送れません（送るタブのある client のペインへ移ってから送ります）")
+)
 
 // tabSend は、:tab.send [N] と :tab.sendall [N] を行う（ex.ActionTabSend）。bs はカーソルのあるタブのバッファである。
 // 送り先は a.Count の番号の client で、0（省いた）なら、送れるほかの編集の client が 1 つだけのときにそれにする（sendTarget）。
