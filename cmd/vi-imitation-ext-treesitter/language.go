@@ -185,17 +185,21 @@ var captureAliases = map[string]string{
 	"tag.attribute": "attribute",
 	"tag.delimiter": "punctuation",
 	// 公開されているパーサのクエリが使う、表に無い名前（FR-403）。
-	// 写し先は、iceberg の nvim で同じ色になる種類にした（#626）。
+	// 写し先は、iceberg の nvim で同じ色になる種類にした（#626、#630）。"storageclass" だけは、nvim に定義が無いので、後継の名前 "keyword.modifier" に合わせた。
 	// "constructor" は写さない。tree-sitter-rust は #[derive(Debug)] の Debug にも付けるので、写すと外側の "attribute" の色が消える。
-	"boolean":     "constant",
-	"conditional": "keyword",
-	"repeat":      "keyword",
-	"preproc":     "keyword", // Lua の 1 行目の #!
-	"method":      "function",
-	"parameter":   "variable",
-	"field":       "variable",
-	"property":    "variable",
-	"delimiter":   "punctuation",
+	"boolean":      "constant",
+	"conditional":  "keyword",
+	"repeat":       "keyword",
+	"preproc":      "keyword", // Lua の 1 行目の #!
+	"include":      "keyword", // Makefile の include
+	"exception":    "keyword", // Makefile の $(error …)、$(warning …)、$(info …) の関数の名前
+	"storageclass": "keyword", // SQL の TEMPORARY など
+	"float":        "number",
+	"method":       "function",
+	"parameter":    "variable",
+	"field":        "variable",
+	"property":     "variable",
+	"delimiter":    "punctuation",
 }
 
 // clearCaptures は、外側のキャプチャの色を消すキャプチャ名である（FR-405）。

@@ -100,13 +100,14 @@ tree-sitter の拡張機能は、nvim-treesitter の書き方の `@tag.attribute
 言語の名前で分けないので、同じキャプチャ名を使うほかの言語のパーサのクエリの範囲にも、同じ色が付く。
 
 公開されているパーサのクエリは、この表に無いキャプチャ名も使う。
-tree-sitter の拡張機能は、次のように写す（`language.go` の `captureAliases` と `clearCaptures`。#626）。
+tree-sitter の拡張機能は、次のように写す（`language.go` の `captureAliases` と `clearCaptures`。#626、#630）。
 名前がドットで細分されていれば、最後のドットから後ろを除いて探し直すので、`@method.call` は `@method` と同じになる。
 
 | キャプチャ名 | 写し先 | 要件 |
 |---|---|---|
 | `@boolean` | `constant` | FR-403 |
-| `@conditional`、`@repeat`、`@preproc` | `keyword` | FR-403 |
+| `@conditional`、`@repeat`、`@preproc`、`@include`、`@exception`、`@storageclass` | `keyword` | FR-403 |
+| `@float` | `number` | FR-403 |
 | `@method` | `function` | FR-403 |
 | `@parameter`、`@field`、`@property` | `variable` | FR-403 |
 | `@delimiter` | `punctuation` | FR-403 |
@@ -122,6 +123,13 @@ tree-sitter の拡張機能は、次のように写す（`language.go` の `capt
 中のキャプチャの色は、消した上に付く。
 色を消した範囲は `decoration/set` の一覧に入れず、外側の色の範囲を前と後ろに分けて送る（`decorate.go` の `paint` と `decorations`）。
 本体は、色を消した範囲があることを知らない。
+
+同じパターンが同じ範囲に複数のキャプチャを付けたときは、先に書いた名前を採る。
+ただし、写し先の無い名前（表の最後の行）は飛ばし、次の名前を採る（FR-407。`decorate.go` の `captures`）。
+tree-sitter-make（v1.1.1）の `(word) @clean @constant.builtin` の `@clean` は、条件（`#match?`）を書くためだけの名前で、飛ばさないと `CC` や `CFLAGS` などの変数の名前に色が付かない。
+`@embedded` と `@none` は飛ばさない。
+飛ばすのは同じパターンの中だけである。
+採ったパターン（FR-402）の名前がどれも写し先の無いものなら、ほかのパターンの色は使わず、外側のキャプチャの色を残す。
 
 表に無い名前を受け取った本体は、その範囲に色を付けない（直に付けた色があれば、その色だけを付ける。この節の「範囲に直に付ける色」）。
 

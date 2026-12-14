@@ -371,6 +371,62 @@ func TestDecorationsConstructorKeepsOuter(t *testing.T) {
 	}
 }
 
+// TestDecorationsSkipUnmapped は、同じパターンが同じ範囲に付けた複数のキャプチャのうち、写し先の無い名前（@clean）を飛ばして
+// 次の名前の色を付けることを、優先の順の両方で確かめる（tree-sitter-make の (word) @clean @constant.builtin）。
+// 先の名前に写し先があるときと、外側の色を消す名前（@embedded、@none）のときは、後ろの名前によらず先の名前を採る。
+// 違うパターンの間では飛ばさず、採ったパターンの名前がどれも写し先の無いものなら、外側の色を残す。
+// 見出しの帯の行にも、本文と同じ色が付くことを確かめる。
+//
+// req: FR-407, FR-402, FR-246
+func TestDecorationsSkipUnmapped(t *testing.T) {
+	// 配列の全体を文字列に見立て、その中の値ごとに場合を分ける。
+	const outer = "(array) @string\n"
+	for _, tt := range []struct {
+		name  string
+		query string
+		// first と last は、優先の順ごとの、値 1 の所の色である。空なら、外側の色を消した本文の色である。
+		first, last string
+	}{
+		{"写し先の無い名前を飛ばす", `((number) @clean @constant.builtin (#match? @clean "^1$"))`, "constant", "constant"},
+		{"続けて飛ばす", "(number) @clean @spell @constant @type", "constant", "constant"},
+		{"飛ばした後の外側の色を消す名前", "(number) @spell @none @constant", "", ""},
+		{"先の名前に写し先がある", "(number) @number @spell @constant", "number", "number"},
+		{"先の名前が @embedded", "(number) @embedded @constant", "", ""},
+		{"先の名前が @none", "(number) @none @spell @constant", "", ""},
+		{"どれも写し先が無い", "(number) @clean @spell", "string", "string"},
+		{"採ったパターンで飛ばす", "(number) @clean @constant\n(number) @clean @type", "constant", "type"},
+		{"採ったパターンに色が無ければほかのパターンを使わない", "(number) @clean @spell\n(number) @type\n(number) @spell", "string", "string"},
+	} {
+		for name, order := range precedenceNames {
+			t.Run(tt.name+"/"+name, func(t *testing.T) {
+				lang, err := newGrammarLanguage("json", sitterjson.Language(), "query", []byte(outer+tt.query))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(lang.close)
+				lang.precedence = order
+				d := newDocument(lang, "[true, 1, true]", nil)
+				t.Cleanup(d.close)
+				decs := d.decorations()
+				checkWellFormed(t, d, decs)
+				want := tt.first
+				if order == precedenceLast {
+					want = tt.last
+				}
+				if got := styleAt(decs, ext.Position{Byte: len("[true, ")}); got != want {
+					t.Errorf("1 の色 = %q, want %q", got, want)
+				}
+				for _, b := range []int{0, len("[true, 1")} {
+					if got := styleAt(decs, ext.Position{Byte: b}); got != "string" {
+						t.Errorf("%d バイト目の色 = %q, want string", b, got)
+					}
+				}
+				checkBandLines(t, d, decs)
+			})
+		}
+	}
+}
+
 // checkWellFormed は、一覧の範囲が空でなく、互いに重ならず先頭から順に並び、名前が 6.1 の表にあることを確かめる。
 func checkWellFormed(t *testing.T, d *document, decs []ext.Decoration) {
 	t.Helper()
@@ -419,6 +475,10 @@ func TestStyleFor(t *testing.T) {
 		"conditional":        "keyword",
 		"repeat":             "keyword",
 		"preproc":            "keyword",
+		"include":            "keyword",
+		"exception":          "keyword",
+		"storageclass":       "keyword",
+		"float":              "number",
 		"method":             "function",
 		"method.call":        "function",
 		"parameter":          "variable",
