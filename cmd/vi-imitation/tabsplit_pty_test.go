@@ -20,7 +20,7 @@ import (
 //   - 右（向きを省く）、下、左のそれぞれに新しいペインが開き、新しいペインへフォーカスが移り、そこの client がタブを引き取る。
 //     未保存の変更の印（[+]）が残り、新しいペインで u を打つと切り出す前の変更が戻る
 //   - 分割に失敗したら（tmux の no space for new pane）、タブは A に残り、A に誤りが出る
-//   - 最後のタブを切り出すと A のペインは閉じ、フォーカスは新しいペインに残る（tmux が直前に選んでいたペインへ戻さない）
+//   - 最後のタブを切り出しても A のペインは閉じずに名前の無い空のタブで残り、フォーカスは新しいペインに移る（#650）
 //
 // req: FR-410
 func TestTabSplitTmux(t *testing.T) {
@@ -152,21 +152,17 @@ func TestTabSplitTmux(t *testing.T) {
 		t.Errorf("分割の失敗: ペイン = %v, want %v", panes, known)
 	}
 
-	// 最後のタブを切り出すと、A のペインは閉じ、フォーカスは新しいペインに残る。
-	// C を選んでから A を選ぶ（A が閉じたときにフォーカスが新しいペインに無ければ、tmux は直前のペインの C へ戻す）。
+	// 最後のタブを切り出しても、A のペインは閉じずに名前の無い空のタブで残り、フォーカスは新しいペインに移る（#650）。
 	ts.run(t, "select-pane", "-t", pC)
 	ts.run(t, "select-pane", "-t", pA)
 	ts.run(t, "send-keys", "-t", pA, ":tab.split", "Enter")
 	p4 := newPane("最後のタブ")
 	ts.waitPane(t, p4, "content-d")
-	deadline = time.Now().Add(10 * time.Second)
-	for slices.Contains(strings.Fields(ts.run(t, "list-panes", "-t", pC, "-F", "#{pane_id}")), pA) {
-		if time.Now().After(deadline) {
-			t.Fatalf("A のペインが閉じない。画面:\n%s", ts.run(t, "capture-pane", "-p", "-J", "-t", pA))
-		}
-		time.Sleep(20 * time.Millisecond)
+	ts.waitPane(t, pA, "[No Name]")
+	// A が終わってペインが閉じるなら閉じる時間を置いてから見る。
+	time.Sleep(500 * time.Millisecond)
+	if !slices.Contains(strings.Fields(ts.run(t, "list-panes", "-t", pC, "-F", "#{pane_id}")), pA) {
+		t.Errorf("最後のタブ: A のペインが閉じた")
 	}
-	// ペインが閉じた後に tmux がフォーカスを選び直す時間を置いてから見る。
-	time.Sleep(200 * time.Millisecond)
 	active("最後のタブ", p4)
 }

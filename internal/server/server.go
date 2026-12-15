@@ -339,6 +339,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, first protocol.Serv
 		}
 	}
 	id := editor.ClientID(s.nextID.Add(1))
+	s.traceEnd(s.client, id, hello.Pane)
 	s.client.attach(id, conn, hello)
 	s.track(s.client)
 	s.ed.SetClientInfo(clientInfo(id, hello))
@@ -377,6 +378,17 @@ func (s *Server) track(t *clientTerm) {
 	s.mu.Unlock()
 }
 
+// traceEnd は、herdr app の中なら（調べるための記録を書く構成。trace("client") と同じ条件）、編集の client t（番号 id、ペイン pane）の
+// 接続が閉じたときに、閉じた側を記録に書かせる（client_end の行。by は server が終わらせたなら "server"、client の側から閉じたなら "client"）。
+// :q などで client が終わったのか、client のプロセスが外から終わらされた（端末を閉じられた）のかを、記録から見分けるためである（#651）。
+// t の attach の前に呼ぶ。
+func (s *Server) traceEnd(t *clientTerm, id editor.ClientID, pane string) {
+	if s.herdrPopups == nil {
+		return
+	}
+	t.onClosed = func(by string) { s.trace("client_end", "client", id, "pane", pane, "by", by) }
+}
+
 // untrack は、終わった client の t を一覧から外す。
 func (s *Server) untrack(t *clientTerm) {
 	s.mu.Lock()
@@ -396,6 +408,7 @@ func (s *Server) attachLoop(a *acceptor) {
 		}
 		id := editor.ClientID(s.nextID.Add(1))
 		t := s.newTerm()
+		s.traceEnd(t, id, j.hello.Pane)
 		t.attach(id, j.conn, j.hello)
 		// Attach の直後に client が終わっても（Exit）、一覧から外せるように、先に足す。
 		s.track(t)
@@ -713,11 +726,17 @@ type clientTerm struct {
 	// onResize は、client が端末の大きさの変化を知らせたときに、読み取りの goroutine から呼ぶ関数である（調べるための記録。#473）。
 	// nil なら呼ばない。attach の前に決め、後から変えない。
 	onResize func(width, height int)
+	// closing は、server の側から接続を閉じ始めた（end）ことを表す。read が、接続を閉じたのがどちらの側かを見分けるのに使う。
+	closing atomic.Bool
+	// onClosed は、接続が閉じて read が終わるときに、閉じた側（server が終わらせたなら "server"、client の側から閉じたなら "client"）を
+	// 渡して呼ぶ関数である（調べるための記録。#651）。nil なら呼ばない。attach の前に決め、後から変えない。
+	onClosed func(by string)
 }
 
 // end は、まだ送っていないクリップボードへの書き込みと、終わりの知らせ（理由 reason）を送り（finish）、接続を閉じる。
 // 2 回目からは何もしない。attach の前に呼んだら、接続を閉じるだけにする。
 func (t *clientTerm) end(reason string) {
+	t.closing.Store(true)
 	t.ended.Do(func() {
 		if t.conn == nil {
 			return
@@ -816,6 +835,13 @@ func (t *clientTerm) read() {
 		if err != nil {
 			if !errors.Is(err, protocol.ErrClosed) && !isEOF(err) {
 				t.log.Error("client からの受信に失敗", "err", err)
+			}
+			if t.onClosed != nil {
+				by := "client"
+				if t.closing.Load() {
+					by = "server"
+				}
+				t.onClosed(by)
 			}
 			return
 		}

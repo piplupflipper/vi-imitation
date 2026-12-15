@@ -91,6 +91,8 @@ func splitDirection(d ex.SplitDir) SplitDirection {
 // タブを引き取らせるのは、新しい client が繋いだとき（tabSplitAdopt）である。
 // 次の場合は分割せずに誤りを返す。端末多重化ソフトの外、ポップアップの中の client と拡張機能の diff/start が分割したペインの client
 // （sendUnfit）、:tab.send で送れないタブと client の状態（sendBlocked）、前の :tab.split の待ちがある。
+// 名前の無い空のタブ 1 つだけの client でも分割する（Vim の <C-w>v が空のバッファの窓も割るのと同じ。#650）。
+// 空のタブが新しいペインへ移り、元の client には新しい空のタブが残る（tabSplitAdopt）。
 //
 // req: FR-410
 func (e *Editor) tabSplit(bs *bufferState, a ex.Action) error {
@@ -224,8 +226,10 @@ func (e *Editor) tabSplitDropStale(token string) {
 // tabSplitAdopt は、繋ぐ client c（読み込んでいる client）が、:tab.split で分割したペインの client（印 token が待ちのものと同じ）なら、
 // 待っているタブを元の client から c へ付け替え（transferTabs）、c のカーソルのあるタブにする。付け替えたかを返す。
 // attach が tabSplitDropStale の後、startClient の前に呼ぶので、名前の無い空のタブは作られない。
-// 元の client に残るタブがあれば、裏のタブ（無ければ右か左のタブ）へ移り、無ければ元の client は終わる（FR-114。ペインが閉じる）。
-// フォーカスは分割のときに新しいペインへ移してあるので、元の client が終わってペインが閉じても、新しいペインに残る。
+// 元の client に残るタブがあれば、裏のタブ（無ければ右か左のタブ）へ移る。切り出すのが最後のタブなら、元の client は終えずに（FR-114 の例外）、
+// :tab.new と同じ名前の無い空のタブ（[No Name]）を持たせて残す（#650。ペインを閉じない）。
+// どちらでも、元の client の裏のタブとジャンプリストには、切り出したタブを残さない（transferTabs）。
+// フォーカスは分割のときに新しいペインへ移してある。
 //
 // req: FR-410
 func (e *Editor) tabSplitAdopt(c *clientView, token string) bool {
@@ -238,6 +242,11 @@ func (e *Editor) tabSplitAdopt(c *clientView, token string) bool {
 	from, bs := p.from, p.bs
 	name := e.bufferName(bs)
 	tabs := []*bufferState{bs}
+	if len(from.tabs) == 1 {
+		// 最後のタブを切り出すときは、元の client を終えずに、:tab.new と同じ名前の無い空のタブを先に足して移っておく（#650）。
+		// 移る前のタブ（bs）は裏のタブとジャンプリストに入るが、transferTabs が送ったバッファとして除く。
+		e.withView(from, e.newTab)
+	}
 	e.transferTabs(from, tabs, c)
 	e.withView(c, func() {
 		e.enter(bs)
