@@ -5101,7 +5101,10 @@ s.OnView(func(_ context.Context, e *server.ViewEvent) {
 	path, ok := drawn[e.View][e.Seq][*e.Cursor] // 位置を数えた中身の対応で引く（実際は、行とバイトの範囲で引く）
 	mu.Unlock()
 	if ok {
-		go func() { _, _ = s.OpenEditor(context.Background(), ext.EditorOpenParams{Path: path, Focus: true}) }()
+		// LeavePane は、分割したペインで打ったときに、開いたファイルのペインへフォーカスを移す（次の節）。
+		go func() {
+			_, _ = s.OpenEditor(context.Background(), ext.EditorOpenParams{Path: path, Focus: true, LeavePane: true})
+		}()
 	}
 })
 ```
@@ -5110,6 +5113,31 @@ s.OnView(func(_ context.Context, e *server.ViewEvent) {
 描き直した後のカーソルは、前と同じ行の同じバイトに置き、全角の文字の途中なら文字の先頭へ、短くなった行なら最後の文字の先頭へ寄せる。
 `AppendView` で書き足しても `Seq` は変わらない。
 書き足した 1 行が上限（`ext.ViewTextMaxLineBytes`）を超えて次の行へ送られたときと、古い行を捨てたときは、本体の行（`server.TextLog` の写しと同じ行）で数える。
+
+### ペインの中のキーで開いたファイルへフォーカスを移す
+
+分割したペイン（`OpenPane`）の一覧と木の項目を `<CR>` で選んだ後に `OpenEditor`（`Focus` が `true`）で開くと、本体は端末多重化ソフト（tmux、herdr、herdr app）のフォーカスを、部品のペインから、ファイルを開いた client のペインへ移す。
+`contributes.popupKeys` のキー（`OnView` の `ViewKey`）の後に開いたときは、フォーカスは部品のペインに残る。
+本体は、キーの後に届いた `OpenEditor` が、そのキーへの応答か、別の理由（デバッガーが止まった位置など）で開いたものかを見分けられないので、ペインで打ち続けている利用者からフォーカスを奪わないようにしている。
+
+`popupKeys` のキーへの応答で開いたファイルへフォーカスを移したいときは、`EditorOpenParams` の `LeavePane` を `true` にする（拡張機能 API の 0.42.0 から。FR-413）。
+テキストの部品に描いた図の中の名前を `<CR>` で開き、そのまま編集するときに使う（前の節の例）。
+`sync` を付けたキーをマクロの再生で打ったとき（`ViewKey` の `Sync` が `true`。`e.Defer()` で応答するもの）も、同じく移る。
+
+本体が移すのは、選んだ後の `OpenEditor` と同じく、次のすべてを満たすときだけである。
+満たさなければ、ファイルは開くが、フォーカスは部品のペインに残る。
+
+- その拡張機能への最後の操作が、分割したペインの中で打った `popupKeys` のキーである。中央のポップアップ（`OpenPopup`、端末多重化ソフトの外で `OpenPane` が代わりに出すもの）のキーでは移さない
+- キーの後の、その拡張機能からの最初の `OpenEditor` である。1 つのキーで 2 つのファイルを開くと、移るのは最初の 1 つだけである
+- キーの後に、利用者がどの client でもキーを打っていない。マクロの再生の中の続きのキーは数えない
+- キーから 1 秒（仮）の内に届いた。待ちの長い処理（言語サーバーへの問い合わせなど）の後に開くと移らない
+- 端末多重化ソフトのアクティブなペインが、まだ部品のペインである（キーを打たずに別の window へ移った利用者を引き戻さない）
+- `Focus` が `true` で、そのキーを打った client のタブに開いた（別の client のタブのファイルなら、`LeavePane` に依らず、今までどおりその client のペインへフォーカスが移る）
+
+部品の操作と関係の無いとき（コマンドの応答、言語サーバーからの知らせ）に `LeavePane` を付けて送っても、フォーカスは動かない。
+`Peek` と、コマンドの結果の `Open`（`ext.CommandExecuteResult.Open`）では読まない。
+拡張機能 API が 0.42.0 より古い本体は、`LeavePane` を読まずに捨て、フォーカスは部品のペインに残る。
+版を比べずに付けて送ってよい。
 
 ### yaegi の制限
 

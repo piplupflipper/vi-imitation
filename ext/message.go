@@ -623,6 +623,24 @@ type EditorOpenParams struct {
 	// API 0.37.0 までの本体は Tab を読まずに捨て、まだ開いていないファイルを画面に出さないバッファにする。
 	// 拡張機能は initialize の apiVersion を VersionLess で 0.38.0 と比べ、古い本体では送らないなどに代える。
 	Tab bool `json:"tab,omitempty"`
+	// LeavePane は、分割したペインの部品の中で打った contributes.popupKeys のキー（view/key と view/keySync）への応答として
+	// 開いたときに、端末多重化ソフトのフォーカスを部品のペインから元の client（開いたタブの client）のペインへ移すことを表す
+	// （API 0.42.0 から。#653。FR-413）。一覧と木の項目を選んだ後（view/select）の editor/open と同じ扱いにする。
+	//
+	// 本体が移すのは、次のすべてを満たすときだけである。満たさなければ、タブは開くがフォーカスは部品のペインに残す。
+	//   - その拡張機能への最後の操作が、分割したペインの部品の client で打った popupKeys のキーである
+	//     （中央のポップアップと、編集の client の画面の中の浮かべた窓のキーでは移さない）
+	//   - キーの後の、その拡張機能からの最初の editor/open である（2 つ目からは移さない）
+	//   - キーの後に、利用者がどの client でもキーを打っていない（マクロの再生の中の続きのキーは数えない）
+	//   - キーから 1 秒（仮）の内に届いた
+	//   - 端末多重化ソフトのアクティブなペインが、まだ部品のペインである
+	//   - Focus が true で、そのキーを打った client のタブに開いた（別の client のタブのバッファなら、LeavePane に依らず
+	//     今までどおり、その client のタブを替えて、その client のペインへフォーカスを移す。FR-63）
+	//
+	// Focus が false のときと Peek のときは読まない。一覧と木の項目を選んだ後の editor/open は、LeavePane が無くても今までどおり移す。
+	// 端末多重化ソフトの外と、ポップアップの中の client では何もしない。command/execute の結果の Open では読まない。
+	// API 0.41.0 までの本体は LeavePane を読まずに捨て、フォーカスは部品のペインに残る。
+	LeavePane bool `json:"leavePane,omitempty"`
 }
 
 // Validate は、Path と Buffer のどちらか一方だけを指定していることと、Path が絶対パスであることを検査する。

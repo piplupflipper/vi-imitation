@@ -177,4 +177,7 @@ package ext
 // その位置を数えた中身を置いた view/update の Seq（ViewKeyParams.Seq）を足した（#643。FR-412）。テキストの部品の view/update の Seq は、
 // 更新を捨てる判定には使わず、中身の印として覚えるだけである。古い本体はどちらも送らない。使う拡張機能は、Cursor が無ければ
 // 位置が分からないものとして扱うか、要る版を VersionLess で apiVersion と比べる。
-const APIVersion = "0.41.0"
+// 0.42.0 で、editor/open に、分割したペインの部品の中のキー（view/key、view/keySync）への応答として開いたときに、端末多重化ソフトの
+// フォーカスを元の client のペインへ移す EditorOpenParams.LeavePane を足した（#653。FR-413）。古い本体は LeavePane を読まずに捨て、
+// フォーカスは部品のペインに残る。使う拡張機能は、版を比べずに付けて送ってよい。
+const APIVersion = "0.42.0"

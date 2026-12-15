@@ -353,11 +353,14 @@ func (e *Editor) leavePane() {
 // 送る前に、その拡張機能が後から届けるもの（editor/open、message/show など）の届け先を、部品を開いた client（読み込んでいる client）にする
 // （extView。基本設計 1.2 の「部品の client の中の選択の結果は、元の client の操作として扱う」。PR #248 のレビューの必須）。
 // ペインを開いた後に別の client がその拡張機能を使っても、ペインで選んだファイルはペインを開いた client のタブに開く。
-// selected は、知らせが一覧か木の項目を選んだこと（view/select）であることを表す。ペインの部品の client のキーで項目を選んだときだけ、
-// 続く editor/open でペインから端末多重化ソフトのフォーカスを戻す印を立てる（focusAfterPane）。
-// ペインの中だけのキー（view/key。DAP のペインのステップ実行など）、開閉（view/expand）、入力の行の中身（input/change）では立てない
-// （オーケストレータの決定。キーを打つたびにフォーカスがペインから出ないため）。
-func (e *Editor) noteViewClient(f *floatState, selected bool) {
+// act は、知らせの種類のうち、続く editor/open でペインから端末多重化ソフトのフォーカスを戻す印（focusAfterPane）に関わる別である。
+// ペインの部品の client のキーで項目を選んだとき（viewActSelect）は、続く editor/open で戻す印を立てる。
+// ペインの中だけのキー（viewActKey。DAP のペインのステップ実行など）では、editor/open が LeavePane を付けたときだけ戻す印を立てる
+// （FR-413。#653）。付けない editor/open では戻さないので、キーを打つたびにフォーカスがペインから出ない（オーケストレータの決定）。
+// 開閉（view/expand）、入力の行の中身（input/change）、閉じた知らせ（view/closed）では印を下ろす。
+//
+// req: FR-413
+func (e *Editor) noteViewClient(f *floatState, act viewAct) {
 	if f.ext == "" || e.view == nil {
 		return
 	}
@@ -367,23 +370,39 @@ func (e *Editor) noteViewClient(f *floatState, selected bool) {
 	} else {
 		e.notePane(f.ext, e.paneActive)
 	}
-	if selected && f.pane && f == e.paneActive {
+	if act != viewActOther && f.pane && f == e.paneActive {
 		mp := ""
 		if f.remote != nil {
 			mp = f.remote.muxPane
 		}
-		e.extFromPane[f.ext] = paneMark{at: time.Now(), pane: mp}
+		e.extFromPane[f.ext] = paneMark{at: time.Now(), pane: mp, key: act == viewActKey}
 	} else {
 		delete(e.extFromPane, f.ext)
 	}
 }
 
-// paneMark は、ペインの部品の client のキーで項目を選んだ印である（noteViewClient、focusAfterPane）。
+// viewAct は、部品の持ち主の拡張機能へ送る利用者の操作の知らせの、フォーカスを戻す印（noteViewClient）に関わる別である。
+type viewAct int
+
+const (
+	// viewActOther は、開閉（view/expand）、入力の行の中身（input/change）、閉じた知らせ（view/closed）と、
+	// 書き足すテキストと入力の行の組の送信（view/select）である。印を下ろす。
+	viewActOther viewAct = iota
+	// viewActSelect は、一覧か木の項目を選んだこと（view/select）である。
+	viewActSelect
+	// viewActKey は、contributes.popupKeys のキー（view/key、view/keySync）である（FR-413）。
+	viewActKey
+)
+
+// paneMark は、ペインの部品の client のキーで項目を選んだか、popupKeys のキーを打った印である（noteViewClient、focusAfterPane）。
 type paneMark struct {
 	// at は、選んだキーを処理した時刻である。
 	at time.Time
 	// pane は、その部品の client のペインの識別子（component.muxPane）である。空なら知らない（フォーカスを移さない）。
 	pane string
+	// key は、印が popupKeys のキー（view/key、view/keySync）のものであることを表す。続く editor/open が LeavePane を付けたときだけ
+	// フォーカスを戻す（FR-413）。false なら項目を選んだ印（view/select）で、LeavePane に依らず戻す。
+	key bool
 }
 
 // paneFocusWindow は、ペインで選んでから、その応答の editor/open でフォーカスを戻すまでの上限である（仮。focusAfterPane）。
@@ -399,23 +418,27 @@ func (e *Editor) paneFocusLimit() time.Duration {
 }
 
 // focusAfterPane は、拡張機能 extID の editor/open を開いた後に呼ぶ。move は、focus が true で、読み込んでいる client のタブに開いたことを表す。
+// leave は、editor/open が LeavePane を付けたこと（Peek でないとき）を表す。
 // その拡張機能への最後の操作がペインの部品の client のキー（ファイラで選んだなど）で、その後に利用者がどの client でもキーを打っていなければ、
 // 端末多重化ソフトのフォーカスをそのペインから、開いたタブの client のペインへ移す（FR-105。PR #248 のレビューの推奨 1）。
 // 拡張機能は端末多重化ソフトを触れないためである（FR-115）。
+// 最後の操作が popupKeys のキー（view/key、view/keySync）なら、leave のときだけ移す（FR-413。#653）。
+// 一覧と木の項目を選んだ後（view/select）は、leave に依らず移す（今までどおり）。
 //
-// 印（extFromPane）は、ペインで選んだ後の最初の editor/open 1 回だけに使い、move に依らず下ろす。利用者がキーを打っても下ろす（handleKeys）。
+// 印（extFromPane）は、ペインで選んだ（キーを打った）後の最初の editor/open 1 回だけに使い、move と leave に依らず下ろす。
+// 利用者がキーを打っても下ろす（handleKeys）。
 // 遅れて届いた editor/open（DAP の止まった位置など）が、別のペインや別の window へ移った利用者を引き戻さないためである（PR #248 の再レビューの必須）。
-// 印の無い editor/open は、端末多重化ソフトのフォーカスを動かさない（その client のタブを替えるだけ）。
+// 印の無い editor/open は、leave を付けても端末多重化ソフトのフォーカスを動かさない（その client のタブを替えるだけ）。
 // キーを打たずに別の window へ移った利用者を引き戻さないよう、選んでから paneFocusWindow を過ぎて届いた editor/open でも移さない（仮）。
 //
-// req: FR-115
-func (e *Editor) focusAfterPane(extID string, move bool) {
+// req: FR-115, FR-413
+func (e *Editor) focusAfterPane(extID string, move, leave bool) {
 	m, ok := e.extFromPane[extID]
 	if !ok {
 		return
 	}
 	delete(e.extFromPane, extID)
-	if !move || time.Since(m.at) > e.paneFocusLimit() {
+	if !move || (m.key && !leave) || time.Since(m.at) > e.paneFocusLimit() {
 		return
 	}
 	to := e.view.info.layoutPane() // ポップアップの中の client へはフォーカスを戻さない（FR-354）

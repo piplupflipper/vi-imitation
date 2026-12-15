@@ -443,6 +443,28 @@ func runFakeExt(mode string) int {
 					_ = s.UpdateView(ext.ViewUpdateParams{View: view, Seq: n, Component: ext.ViewComponent{Kind: ext.ViewText, Text: fakeRedrawText(n)}})
 				}()
 			}
+			if e.Kind == server.ViewKey && e.Key == "fake.leave" {
+				// popupKeys の zl は、fakeOpenedPath のファイルを、LeavePane を付けた editor/open で開く（archview-vi の <CR> の形。FR-413）。
+				// 開いたら "picked leave <項目>" を出す。再生中（Sync。view/keySync）は、" sync" を足して出し、開いてから応答する。
+				// 項目が slow か late なら、fake.pane files の項目と同じく、テストが fakeReleasePath のファイルを作るまで開かない。
+				reply, item := e.Defer(), e.Item
+				go func() {
+					if (item == "slow" || item == "late") && !fakeWaitRelease(hostCtx, fakeReleasePath(os.Getppid(), item)) {
+						_ = s.ShowMessage(ext.MessageError, "leave: not released: "+item)
+						return
+					}
+					if _, err := s.OpenEditor(hostCtx, ext.EditorOpenParams{Path: fakeOpenedPath(os.Getppid()), Focus: true, LeavePane: true}); err != nil {
+						_ = s.ShowMessage(ext.MessageError, "leave: "+err.Error())
+						return
+					}
+					if reply == nil {
+						_ = s.ShowMessage(ext.MessageInfo, "picked leave "+item)
+						return
+					}
+					_ = s.ShowMessage(ext.MessageInfo, "picked leave "+item+" sync")
+					_ = reply(ext.ViewKeyResult{})
+				}()
+			}
 			if e.Kind == server.ViewKey && e.Key == "fake.watch" {
 				// ペインの中のキーから input/ask を送る（DAP のウォッチ式の追加。PR #411 の裁定要 1）。
 				go func() {
@@ -501,7 +523,7 @@ func runFakeExt(mode string) int {
 				_ = s.UpdateView(ext.ViewUpdateParams{View: e.View, Component: ext.ViewComponent{
 					Kind: ext.ViewList, Items: []ext.ViewItem{{ID: "new", Label: "updated"}},
 				}})
-			case (e.Kind == server.ViewSelected || e.Kind == server.ViewKey) && (e.Item == "open" || e.Item == "slow" || e.Item == "late"):
+			case (e.Kind == server.ViewSelected || (e.Kind == server.ViewKey && e.Key != "fake.leave")) && (e.Item == "open" || e.Item == "slow" || e.Item == "late"):
 				// ファイラと同じく、選んだファイルを editor/open で開く（#244 の PR #248 のレビューの必須）。フックの中では応答を待てない。
 				// 開くのは fakeOpenedPath のファイルで、開いたら "picked <項目>" を出す。
 				// slow と late は、テストが fakeReleasePath のファイルを作るまで開かない（PR #248 の再レビューの必須）。
@@ -1144,6 +1166,7 @@ func fakeSpecs(t *testing.T) []exthost.Spec {
 					{ID: "fake.yank", Keys: "zy", Sync: true},
 					{ID: "fake.noreply", Keys: "zn", Sync: true},
 					{ID: "fake.redraw", Keys: "zr"},
+					{ID: "fake.leave", Keys: "zl", Sync: true},
 					{ID: "fake.next", Keys: "<Tab>", Action: ext.PopupKeyChildNext, Children: fakeSwitcherChildren},
 					{ID: "fake.prev", Keys: "<S-Tab>", Action: ext.PopupKeyChildPrev, Children: fakeSwitcherChildren},
 					{ID: "fake.del", Keys: "d", Children: []string{"list"}},
