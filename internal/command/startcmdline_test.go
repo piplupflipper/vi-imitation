@@ -1,6 +1,7 @@
 package command
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -45,6 +46,30 @@ func TestStartCommandLineRename(t *testing.T) {
 	feedKeys(s, ".")
 	if got := s.buf.Text(); got != "c\ndef" {
 		t.Errorf(".: text = %q", got)
+	}
+}
+
+// CommandLineCheck が誤りを返せば、コマンドラインへ入らずに、その誤りを操作の失敗にする（提供者の無いバッファの <leader>ln）。
+//
+// req: FR-95
+func TestStartCommandLineCheck(t *testing.T) {
+	s, _ := newStartCommandLineState(t, "abc")
+	var got []string
+	s.CommandLineCheck = func(text string) error {
+		got = append(got, text)
+		return errors.New("rename の提供者がありません")
+	}
+	r := feedKeys(s, "<Space>ln")
+	if err := r[len(r)-1].Err; err == nil || err.Error() != "rename の提供者がありません" {
+		t.Errorf("err = %v", err)
+	}
+	if s.Mode() != ModeNormal || s.CommandLine() != "" || !slices.Equal(got, []string{"rename "}) {
+		t.Errorf("mode = %v, cmdline = %q, checked = %q", s.Mode(), s.CommandLine(), got)
+	}
+	// : で打ったコマンドラインは確かめない。
+	feedKeys(s, ":")
+	if s.Mode() != ModeCommandLine || len(got) != 1 {
+		t.Errorf(":: mode = %v, checked = %q", s.Mode(), got)
 	}
 }
 

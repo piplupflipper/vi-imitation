@@ -19,7 +19,7 @@ nvim の作りを調べた結果（#177 の「参考」。nvim v0.12.5 の runti
 | 移動 | `definition`、`implementation`、`typeDefinition` | 移る（`editor/open` と同じ移動）か、移動先の周りの写しをポップアップで見る（1.4。FR-110）。候補が複数なら一覧の部品で選ばせる |
 | 表示 | `hover` | テキストのバッファの部品のポップアップ |
 | 一覧 | `references`、`documentSymbols`、`workspaceSymbols` | 一覧の部品。選んだ項目へ移る |
-| 編集 | `format`、`rename`、`codeAction`、`completion` | 返ったトランザクションの適用（4.2）。`rename` は入力の行で新しい名前を聞き、`codeAction` は一覧で選ばせる |
+| 編集 | `format`、`rename`、`codeAction`、`completion` | 返ったトランザクションの適用（4.2）。`rename` は新しい名前をコマンドラインの引数（`:rename 新しい名前`）で受け取り、`codeAction` は一覧で選ばせる |
 | デバッグ | `breakpoint.toggle`、`breakpoint.conditional`、`breakpoint.clear`、`debug.continue`、`debug.pause`、`debug.terminate`、`debug.restart`、`debug.runLast`、`debug.stepOver`、`debug.stepIn`、`debug.stepOut`、`debug.toggleUI` | 印（`sign/set`）と停止位置への移動と、DAP のペイン（6.4） |
 
 診断は、段階 2 までと同じく `diagnostic/set` で受け取り、どの拡張機能が送ったかを問わずに本体が持つ（nvim の `vim.diagnostic` と同じ分け方）。
@@ -43,6 +43,7 @@ nvim の作りを調べた結果（#177 の「参考」。nvim v0.12.5 の runti
 - 操作は、どれかの拡張機能が `provides` で名乗っていれば、コマンドラインから操作の名前で呼べる（`:hover`、`:rename 新しい名前`）。名前の後の文字列は、`command/execute` と同じく `args` の `text` で渡す。拡張機能のコマンドと同じ名前なら、拡張機能のコマンドを優先する
 - 「ポップアップで見る」（`<leader>ld` など）は、`args` の `peek` を true にした移動の操作で、提供者が移動先の行から 10 行を `popup/show` で出す。ポップアップの部品（FR-110）ができるまでの仮の形である
 - 名前の変更の新しい名前と、条件付きのブレークポイントの条件は、入力の行の部品（1.4）ができるまで、コマンドラインの引数（`args` の `text`）で渡す。キーで呼んで引数が無ければ、提供者が渡し方を知らせて失敗する
+- 名前の変更の既定のキー `<leader>ln` は、操作 `rename` を呼ばずに、コマンドラインに `:rename `（末尾に空白）を入れて止まる（#659。`editcmd.CommandLineExtension` の操作）。利用者が新しい名前を打って `<CR>` で実行し、`<Esc>` で何も変えずに戻る。コマンドラインへ入る前に、カーソルのあるバッファのファイルの種類で `rename` の提供者があるかを確かめ、無ければコマンドラインに入らずに「rename の提供者がありません」を出す（`command.State.CommandLineCheck`）。`:rename` を手で打ったときと、設定の `keymap` のキーの列の展開（`"<F2>": ":rename "`）は、今までどおり `<CR>` の後に提供者を選ぶ。設定の `keymap` で `{ "action": "rename" }` を割り当てたキーは操作を直接呼ぶので、上の規則で渡し方を知らせて失敗する
 - 一覧の操作（`references`、`documentSymbols`、`workspaceSymbols`）は、一覧の部品（FR-105）ができるまで、提供者が `choice/ask` で選ばせる
 - 診断の一覧（`<leader>le`、`<leader>lE`）は、一覧の部品ができるまで、カーソルの近くのポップアップにテキストで出す。次と前の診断への移動は、診断の範囲の開始の位置の順で、端で折り返す（nvim の `vim.diagnostic.jump` と同じ）
 - 提供者の操作は本体の操作なので、拡張機能の操作を全て繰り返す規則（FR-12）ではなく、FR-06 の規則に従う。対象を取らない操作（ホバー、移動、一覧、名前の変更、コードアクション、ブレークポイント、デバッグの操作）は、ドットリピートの記録の対象にしない（`internal/command` の `repeatable`。`editcmd.Ref.Provider`）。名前の変更とコードアクションはテキストを変えうるが、編集は提供者が後から `buffer/edit` で届けるので記録の対象にならず（6 章の冒頭）、`:rename` は Ex コマンドなので Vim と同じく記録しない。`x` の後に `K` か `<leader>db` を打ってから `.` を打つと、`x` を繰り返す。`gq{モーション}` はオペレーターなので、Vim の `gq` と同じく繰り返す（#203 のレビュー）

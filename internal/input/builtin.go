@@ -535,8 +535,10 @@ func ProviderGroup(id string) string {
 	return ""
 }
 
-// ProviderOperations は、既定のキーで呼べる、提供者へ振り分ける操作の ID の一覧を、表の順に重なりなく返す。
+// ProviderOperations は、既定のキーの表（providerKeys）にある、提供者へ振り分ける操作の ID の一覧を、表の順に重なりなく返す。
 // ProviderPeekPrefix の付いたものと診断のものを含む。キーの一覧（keyListKeys）は含まない。
+// 既定のキーが操作を呼ばずにコマンドラインに入る行（cmdline。<leader>ln の rename）の ID も含む。その操作は既定のキーからは呼ばれず、
+// 設定の keymap で割り当てたキーとコマンドラインから呼ばれる。
 func ProviderOperations() []string {
 	var ids []string
 	seen := map[string]bool{}
@@ -611,6 +613,21 @@ func providerBinding(s providerSpec, keys []editcmd.Key) Binding {
 		Kind: s.kind, Modes: s.modes, Keys: keys, Ref: editcmd.Ref{ID: s.cmdline, Extension: editcmd.CommandLineExtension},
 		NextMode: editcmd.ModeCommandLine, Description: s.desc + "。コマンドラインに :" + strings.TrimSpace(s.cmdline) + " を入れる",
 	}
+}
+
+// CommandLineAction は、コマンドラインに文字列を入れて止まる既定のキーの登録（providerBinding。Ref.ID が cmdline）について、
+// その既定のキーが代わりに受け持つ提供者の操作の ID（<leader>ln の "rename " なら rename）を返す。
+// 既定のキーの表（providerKeys）に cmdline の行が無ければ ok は false である。
+// internal/editor がコマンドラインへ入る前に提供者の有無を確かめるのと、文書の生成（cmd/docgen）が既定のキーを操作の ID の行に出すのに使う。
+//
+// req: FR-95
+func CommandLineAction(cmdline string) (id string, ok bool) {
+	for _, s := range providerKeys {
+		if s.cmdline != "" && s.cmdline == cmdline {
+			return s.id, true
+		}
+	}
+	return "", false
 }
 
 // builtinTables は、本体の操作の表と、その種類である。順は、ID から操作を引くとき（UserBinding）の優先の順でもある。

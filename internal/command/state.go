@@ -171,6 +171,10 @@ type State struct {
 	// Feed の記録とマクロの再生の両方を通るので、呼び出し側が引き受けたキーもマクロに記録され、再生で同じく引き受けられる
 	// （ポップアップを閉じる <Esc> と、項目を選ぶ <CR>。internal/editor。PR #242 のレビューの必須 1）。
 	KeyHook func(k editcmd.Key, insert bool) (done bool, held []editcmd.Key, err error)
+	// CommandLineCheck は、コマンドラインに文字列を入れて止まる操作（editcmd.CommandLineExtension。<leader>ln）で、
+	// コマンドラインへ入る前に呼ぶ関数である。text は入れる文字列である。誤りを返せば、コマンドラインへ入らずに操作の失敗にする。
+	// 呼び出し側（internal/editor）は、その文字列の操作を引き受ける提供者が無いバッファで、打った時点で知らせるのに使う。nil なら確かめない。
+	CommandLineCheck func(text string) error
 
 	buf    *buffer.Buffer
 	cursor buffer.Position
@@ -650,8 +654,7 @@ func (s *State) execute(cmd editcmd.Command) error {
 	if cmd.Kind == editcmd.KindAction && cmd.Action.CommandLine() {
 		// コマンドラインに文字列を入れて止まる操作（<leader>ln の :rename ）。テキストを変えないので、
 		// 編集を禁止したバッファでも断らず、ドットリピートにも記録しない（: と同じ）。
-		s.startCommandLine(cmd.Action.ID)
-		return nil
+		return s.startCommandLine(cmd.Action.ID)
 	}
 	if err := s.checkReadOnly(cmd); err != nil {
 		return err
