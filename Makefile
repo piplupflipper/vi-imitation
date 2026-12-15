@@ -212,6 +212,9 @@ INSTALL_DIR ?= $(or $(XDG_DATA_HOME),$(HOME)/.local/share)/vi-imitation
 # symlink は current を通して本体を指すので、次の install で current を張り替えれば新しい版を起動する。
 # 空にすると（make install LINK_DIR=）symlink を置かない。
 LINK_DIR ?= $(HOME)/.local/bin
+# 配布物は cp -R -P で写す（#660）。-P で symlink（vi-imitation-remote など）をたどらずに symlink のまま写す。
+# 所有者、タイムスタンプ、拡張属性は写さない。cp -a はそれらの保持も試み、VM の上で所有権を保持できずに失敗したという報告があった。
+# 新しいファイルのモードは、写す元のモードから umask の分を落としたものになり、実行の権限は残る。
 
 .PHONY: install
 install: dist ## 配布物を INSTALL_DIR（既定は ~/.local/share/vi-imitation）に写して current を張り替え、LINK_DIR（既定は ~/.local/bin）に本体の symlink を置く
@@ -221,7 +224,7 @@ install: dist ## 配布物を INSTALL_DIR（既定は ~/.local/share/vi-imitatio
 	fi
 	mkdir -p $(INSTALL_DIR)
 	rm -rf $(INSTALL_DIR)/$(DIST_NAME)
-	cp -a $(DIST_DIR) $(INSTALL_DIR)/$(DIST_NAME)
+	cp -R -P $(DIST_DIR) $(INSTALL_DIR)/$(DIST_NAME)
 	ln -sfn $(DIST_NAME) $(INSTALL_DIR)/current
 	@echo "installed: $(INSTALL_DIR)/current -> $(DIST_NAME)"
 	@if [ -n "$(LINK_DIR)" ]; then \

@@ -29,6 +29,9 @@ tree-sitter の拡張機能（`extensions/treesitter/`）だけは glibc に動�
 
 `make install` は、`make dist` の配布物を `$XDG_DATA_HOME/vi-imitation/<配布物の名前>/`（`XDG_DATA_HOME` が空なら `~/.local/share/vi-imitation/`）に写し、同じ場所の `current` をそのディレクトリへの symlink に張り替える。
 置き場所は `make install INSTALL_DIR=<ディレクトリ>` で変えられる。
+写すときは symlink を symlink のまま写し、所有者とタイムスタンプは写さない。
+写したファイルの所有者は `make install` を打った利用者になり、モードは写す元のモードから umask の分を落としたものになる（実行の権限は残る）。
+所有者を変える呼び出しをしないので、所有権を変えられないファイルシステムへ写すときも、所有権の保持では失敗しない。
 続けて、`~/.local/bin/vi-imitation` に、`current` の本体を指す symlink を置く。
 `~/.local/bin` が PATH に入っていれば、`vi-imitation` という名前で起動できる。
 symlink の置き場所は `make install LINK_DIR=<ディレクトリ>` で変えられ、`LINK_DIR=` と空にすると置かない。
