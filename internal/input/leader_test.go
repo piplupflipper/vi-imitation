@@ -17,7 +17,7 @@ func TestProviderKeys(t *testing.T) {
 		"<Leader>ld": "peek.definition", "<Leader>lD": "definition", "<C-]>": "definition",
 		"<Leader>li": "peek.implementation", "<Leader>lI": "implementation",
 		"<Leader>lt": "peek.typeDefinition", "<Leader>lT": "typeDefinition",
-		"<Leader>lr": "references", "<Leader>ln": "rename", "<Leader>la": "codeAction",
+		"<Leader>lr": "references", "<Leader>la": "codeAction",
 		"<Leader>ls": "documentSymbols", "<Leader>lS": "workspaceSymbols",
 		"<Leader>le": "diagnostic.list", "<Leader>lE": "diagnostic.listAll",
 		"<Leader>lj": "diagnostic.next", "<Leader>lk": "diagnostic.prev",
@@ -41,6 +41,19 @@ func TestProviderKeys(t *testing.T) {
 			if !ok || b.Kind != BindAction || b.Ref != (editcmd.Ref{ID: id, Extension: ProviderExtension}) {
 				t.Errorf("leader %s, %s: got %+v, %v, want %s", leader, keys, b, ok, id)
 			}
+		}
+		// <Leader>ln は、操作 rename を呼ばずに、コマンドラインに :rename と空白を入れて止まる（#659）。
+		ks, err := editcmd.ParseKeysLeader("<Leader>ln", lk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, ok := km.Lookup(MapNormal, ks)
+		if !ok || b.Kind != BindAction || b.Ref != (editcmd.Ref{ID: "rename ", Extension: editcmd.CommandLineExtension}) ||
+			b.NextMode != editcmd.ModeCommandLine || b.Description == "" {
+			t.Errorf("leader %s, <Leader>ln: got %+v, %v", leader, b, ok)
+		}
+		if _, ok := km.Lookup(MapVisual, ks); ok {
+			t.Errorf("leader %s, <Leader>ln is bound in visual mode", leader)
 		}
 		for _, mode := range []MapMode{MapNormal, MapVisual} {
 			b, ok := km.Lookup(mode, editcmd.MustParseKeys("gq"))

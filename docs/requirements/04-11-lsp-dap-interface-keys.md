@@ -20,7 +20,7 @@ LSP のキーの表（FR-95）は次のとおりである。
 | `<leader>li` / `<leader>lI` | 実装をポップアップで見る / 実装へ移る |
 | `<leader>lt` / `<leader>lT` | 型の定義をポップアップで見る / 型の定義へ移る |
 | `<leader>lr` | 参照の一覧 |
-| `<leader>ln` | 名前の変更 |
+| `<leader>ln` | 名前の変更。コマンドラインに `:rename ` を入れて止まり、新しい名前を打って `<CR>` で実行する |
 | `<leader>la` | コードアクション |
 | `<leader>ls`、`<leader>lS` | シンボルの一覧（ファイル、ワークスペース） |
 | `<leader>le`、`<leader>lE` | 診断の一覧（ファイル、ワークスペース） |

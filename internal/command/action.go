@@ -635,3 +635,18 @@ func actCommandLine(s *State, _ editcmd.Command) error {
 	s.mode = ModeCommandLine
 	return nil
 }
+
+// startCommandLine は、コマンドラインモードへ移り、text（先頭の : を除いた文字列）を入力した状態で止まる
+// （editcmd.CommandLineExtension の操作。<leader>ln の :rename ）。
+// 設定の keymap の右辺に ":rename " と書いたキーと同じ結果になる。続けて打った文字を足して <CR> で実行し、<Esc> で何も実行せずに戻る。
+// 回数は使わない。ビジュアルモードから呼ばれたら、選択を抜けてから入る（範囲は入れない。既定のキーはノーマルモードだけにある）。
+// マクロの記録は、打ったキー（<leader>ln と、続けて打った文字）を記録し、再生ではキーから同じ割り当てを引き直す。
+//
+// req: FR-95
+func (s *State) startCommandLine(text string) {
+	if s.mode.visual() {
+		s.exitVisual()
+	}
+	s.cmdline = append(s.cmdline[:0], []rune(text)...)
+	s.mode = ModeCommandLine
+}

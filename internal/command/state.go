@@ -647,6 +647,12 @@ func (s *State) execute(cmd editcmd.Command) error {
 		s.keymapCommand(cmd.Action.ID)
 		return nil
 	}
+	if cmd.Kind == editcmd.KindAction && cmd.Action.CommandLine() {
+		// コマンドラインに文字列を入れて止まる操作（<leader>ln の :rename ）。テキストを変えないので、
+		// 編集を禁止したバッファでも断らず、ドットリピートにも記録しない（: と同じ）。
+		s.startCommandLine(cmd.Action.ID)
+		return nil
+	}
 	if err := s.checkReadOnly(cmd); err != nil {
 		return err
 	}

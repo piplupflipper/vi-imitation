@@ -212,7 +212,7 @@ LSP と DAP の操作（`hover`、`debug.continue` など）は、その操作�
 | `peek.typeDefinition` | 操作 | normal | `<Leader>lt` | 型の定義をポップアップで見る（LSP） |
 | `typeDefinition` | 操作 | normal | `<Leader>lT` | 型の定義へ移る（LSP） |
 | `references` | 操作 | normal | `<Leader>lr` | 参照の一覧（LSP） |
-| `rename` | 操作 | normal | `<Leader>ln` | 名前を変える（LSP） |
+| `rename` | 操作 | normal |  | 名前を変える（LSP） |
 | `codeAction` | 操作 | normal | `<Leader>la` | コードアクション（LSP） |
 | `documentSymbols` | 操作 | normal | `<Leader>ls` | ファイルのシンボルの一覧（LSP） |
 | `workspaceSymbols` | 操作 | normal | `<Leader>lS` | ワークスペースのシンボルの一覧（LSP） |

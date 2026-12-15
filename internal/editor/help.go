@@ -219,7 +219,7 @@ func helpKeyLines(km *input.Keymap) []string {
 	// 設定の keymap の操作が取り除いた既定のキー（Overridden）も、本体のキーとして出す。
 	for _, b := range append(km.Bindings(), km.Overridden()...) {
 		// 設定の keymap に操作の ID で書いた割り当て（b.User）は、本体のキーではないので出さない。
-		if b.User || !b.Ref.Builtin() && !b.Ref.Provider() || strings.HasPrefix(b.Ref.ID, input.KeyListPrefix) {
+		if b.User || !b.Ref.Builtin() && !b.Ref.Provider() && !b.Ref.CommandLine() || strings.HasPrefix(b.Ref.ID, input.KeyListPrefix) {
 			continue
 		}
 		label := editcmd.KeysString(b.Keys)
@@ -774,7 +774,7 @@ func (e *Editor) keyRows(group string, prefix []editcmd.Key) []keyRow {
 		case b.User:
 			// 設定の keymap に操作の ID で書いた割り当て（FR-126）。説明文は操作の表の説明文である。
 			row.Source = sourceUser
-		case !b.Ref.Builtin() && !b.Ref.Provider():
+		case !b.Ref.Builtin() && !b.Ref.Provider() && !b.Ref.CommandLine():
 			row.Source, row.Extension = sourceExtension, b.Ref.Extension
 			if row.Description == "" {
 				row.Description = b.Ref.ID
