@@ -33,6 +33,7 @@
 // （根ごとに起動した複数のプロセスが同じログに書くため）。
 // initialized を受け取ると、-config-sections の section を workspace/configuration で問い合わせ、答えを "configuration result" の行に書く。
 // -linger なら、接続が閉じても終わらない（拡張機能が強制終了されたときに残らないことを確かめるのに使う）。
+// 文書に CRASH を含めると終了コード 3 で終わる。-crash-stderr があれば、その前に標準エラー出力へ書く。
 package main
 
 import (
@@ -43,6 +44,7 @@ import (
 	"hash/fnv"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -75,6 +77,8 @@ var (
 	pullSource   = flag.String("pull-source", "fakels-pull", "pull 型の診断の source（言語サーバーを見分けるのに使う）")
 	pullInter    = flag.Bool("pull-inter", false, "interFileDependencies を true にし、ほかの文書の BROKEN で USE に診断を付ける")
 	noPush       = flag.Bool("no-push", false, "textDocument/publishDiagnostics を送らない")
+	crashStderr  = flag.String("crash-stderr", "", "CRASH で終わる前に、標準エラー出力へ書く文字列")
+	crashRepeat  = flag.Int("crash-stderr-repeat", 1, "-crash-stderr の文字列を書く回数")
 	sections     = flag.String("config-sections", "fake,other", "initialized の後に workspace/configuration で問い合わせる section（, で区切る。空は空の section、"+noSection+" は section の無い項目）")
 )
 
@@ -607,6 +611,14 @@ func notification(_ context.Context, n *rpc.Notification) {
 		mu.Unlock()
 		logEntry("text", map[string]any{"uri": uri, "version": p.TextDocument.Version, "text": text})
 		if strings.Contains(text, "CRASH") {
+			if *crashStderr != "" {
+				// 設定の JSON は不正な UTF-8 を通さないので、Go の文字列の書き方（\xff など）で受け取って戻す。
+				s, err := strconv.Unquote(`"` + *crashStderr + `"`)
+				if err != nil {
+					s = *crashStderr
+				}
+				_, _ = os.Stderr.WriteString(strings.Repeat(s, *crashRepeat))
+			}
 			os.Exit(3)
 		}
 		publish(uri)
