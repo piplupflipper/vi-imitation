@@ -100,6 +100,7 @@ func RunIfHC() {
 	if filepath.Base(os.Args[0]) != "hc" {
 		return
 	}
+	sleepDelay(os.Getenv(EnvDelay))
 	if err := runHC(os.Getenv(EnvDir), os.Args[1:], os.Stdout); err != nil {
 		if !errors.Is(err, errReported) {
 			fmt.Fprintln(os.Stderr, err)
@@ -107,6 +108,35 @@ func RunIfHC() {
 		os.Exit(1)
 	}
 	os.Exit(0)
+}
+
+// EnvDelay は、偽の hc の 1 回の呼び出しに持たせる長さを渡す環境変数の名前である（Delay）。
+const EnvDelay = "FAKE_HC_DELAY"
+
+// Delay は、以後の偽の hc の 1 回の呼び出しを、lo 以上 hi 以下の長さだけ待たせてから処理させる（t.Setenv で設定する）。
+// 実物の hc（SSH 越しで 1 回 90〜165 ms）に近い長さを持たせ、呼び出しが動いている間に起きる待ちを出すためである（dev-cycle の 3 章）。
+func (h *HC) Delay(t *testing.T, lo, hi time.Duration) {
+	t.Helper()
+	t.Setenv(EnvDelay, lo.String()+"-"+hi.String())
+}
+
+// sleepDelay は、EnvDelay の値 v（"<lo>-<hi>"）の範囲の長さだけ待つ。v が空か読めなければ待たない。
+// 長さは、プロセスの番号で範囲の中に散らす（同じテストの中でも呼び出しごとに少しずつ違う長さにする）。
+func sleepDelay(v string) {
+	a, b, ok := strings.Cut(v, "-")
+	if !ok {
+		return
+	}
+	lo, err1 := time.ParseDuration(a)
+	hi, err2 := time.ParseDuration(b)
+	if err1 != nil || err2 != nil || lo < 0 || hi < lo {
+		return
+	}
+	d := lo
+	if span := hi - lo; span > 0 {
+		d += time.Duration(os.Getpid()) % (span + 1)
+	}
+	time.Sleep(d)
 }
 
 // errReported は、誤りを本物の hc と同じく標準出力の JSON（{"error":{"kind":…}}）に出し終えて、1 で終わることを表す。

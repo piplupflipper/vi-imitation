@@ -303,29 +303,111 @@ func TestTabSplitDirections(t *testing.T) {
 	}
 }
 
-// 最後のタブを切り出すと、元の client は終わる（FR-114）。名前の無いバッファ（[No Name]）も、未保存の変更を持ったまま切り出せる。
+// checkKeptSource は、最後のタブ moved を切り出した後の元の client（0 番目）が終わらずに残り、:tab.new と同じ名前の無い空のタブ 1 つだけを
+// 持つこと、その裏のタブとジャンプリストに moved が残らないことを確かめる（#650）。
+func checkKeptSource(t *testing.T, h *harness, moved string) {
+	t.Helper()
+	h.e.do(func() {
+		if len(h.e.clients) < 2 || h.e.clients[0].info.ID != 1 {
+			t.Fatalf("元の client 1 が残っていない（client の数 %d）", len(h.e.clients))
+		}
+		a := h.e.clients[0]
+		v := h.e.viewOf(a)
+		if v.quit || len(a.tabs) != 1 || v.cur != a.tabs[0] || !reusable(v.cur) {
+			t.Fatalf("元の client: quit = %v、タブ = %d、空の名前の無いタブ = %v", v.quit, len(a.tabs), len(a.tabs) == 1 && reusable(a.tabs[0]))
+		}
+		if v.alt != nil {
+			t.Errorf("元の client の裏のタブ = %s, want なし（切り出したタブを残さない）", h.e.bufferName(v.alt))
+		}
+		for _, j := range v.jumps {
+			if bs := h.e.findBuffer(j.buf); bs == nil || bs.owner != a {
+				t.Errorf("元の client のジャンプリストに、そのタブでないバッファ %d が残った（%s を切り出した）", j.buf, moved)
+			}
+		}
+	})
+}
+
+// 最後のタブを切り出しても、元の client は終わらずに、:tab.new と同じ名前の無い空のタブを持って残る（#650）。どの向きでも同じである。
+// 切り出したタブの未保存の変更、アンドゥの履歴、カーソルの位置は新しい client へそのまま移り、フォーカスは新しいペインへ移る。
+// 元の client の裏のタブとジャンプリストに、切り出したタブは残らない。
+//
+// req: FR-410
+func TestTabSplitLastTabKeepsClient(t *testing.T) {
+	for _, tt := range []struct {
+		cmd  string
+		want SplitDirection
+	}{
+		{":tab.split<CR>", SplitRight},
+		{":tab.split down<CR>", SplitDown},
+		{":tab.split left<CR>", SplitLeft},
+	} {
+		t.Run(tt.cmd, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{"a.txt": "alpha\nbeta\n"})
+			calls := make(chan splitCall, 1)
+			h := startTabSplit(t, dir, calls, nil, "a.txt")
+			// ジャンプリストに a.txt の位置を積んでから（G）、変更を入れて切り出す。
+			h.keys("Gggjx" + tt.cmd)
+			h.settle()
+			call := waitSplitCall(t, calls)
+			if call.opts.Direction != tt.want {
+				t.Errorf("SplitPane の向き = %v, want %v", call.opts.Direction, tt.want)
+			}
+			b := h.attachSplit(call, 2, "%2")
+			h.settle()
+			checkKeptSource(t, h, "a.txt")
+			if got := clientTabs(h, 1); got != "[a.txt]" {
+				t.Errorf("新しい client のタブ = %s", got)
+			}
+			if msg := clientMessage(h, 0); msg != "a.txt を新しいペインの client 2 へ切り出しました" {
+				t.Errorf("元の client のメッセージ = %q", msg)
+			}
+			h.e.do(func() {
+				bs := h.e.viewOf(h.e.clients[1]).cur
+				if !bs.buf.Modified() || bs.state.Cursor().Line != 1 {
+					t.Errorf("切り出した a.txt: modified = %v, cursor = %+v", bs.buf.Modified(), bs.state.Cursor())
+				}
+				if h.e.op != h.e.clients[1] {
+					t.Errorf("操作中の client = %d, want 2（フォーカスは新しいペイン）", h.e.op.info.ID)
+				}
+				if n := len(h.e.bufs); n != 2 {
+					t.Errorf("バッファの数 = %d, want 2（切り出した a.txt と、元の client の空のタブ）", n)
+				}
+			})
+			b.keys("u")
+			h.settle()
+			if got := h.bufferText("a.txt"); got != "alpha\nbeta" {
+				t.Errorf("u の後の a.txt = %q", got)
+			}
+			// 元の client で <C-^> と <C-o> を打っても、切り出した a.txt へは移らない（新しい client のタブのまま）。
+			h.keys("<C-^><C-o>")
+			h.settle()
+			if got := clientTabs(h, 1); got != "[a.txt]" {
+				t.Errorf("<C-^><C-o> の後の新しい client のタブ = %s", got)
+			}
+			checkKeptSource(t, h, "a.txt")
+			h.noDetachedOwner()
+		})
+	}
+}
+
+// 名前の無いバッファ（[No Name]）の最後のタブも、未保存の変更を持ったまま切り出せ、元の client は新しい空のタブを持って残る（#650）。
+// 元の client に残った空のタブで、続けて :e ファイル と :tab.split が今までどおり使える。
 //
 // req: FR-410
 func TestTabSplitLastUnnamedTab(t *testing.T) {
-	dir := t.TempDir()
+	dir := writeFiles(t, map[string]string{"b.txt": "B\n"})
 	calls := make(chan splitCall, 1)
 	h := startTabSplit(t, dir, calls, nil)
 	h.keys("ihello<Esc>:tab.split<CR>")
 	h.settle()
 	call := waitSplitCall(t, calls)
 	b := h.attachSplit(call, 2, "%2")
-	h.eventually("元の client の終わり", func() bool { return len(h.e.clients) == 1 })
+	h.settle()
+	checkKeptSource(t, h, "[No Name]")
 	h.e.do(func() {
-		c := h.e.clients[0]
-		if c.info.ID != 2 || len(c.tabs) != 1 {
-			t.Fatalf("残った client = %d、タブ = %d", c.info.ID, len(c.tabs))
-		}
-		bs := c.tabs[0]
+		bs := h.e.viewOf(h.e.clients[1]).cur
 		if bs.path != "" || bs.buf.Text() != "hello" || !bs.buf.Modified() {
 			t.Errorf("切り出したバッファ: path = %q, text = %q, modified = %v", bs.path, bs.buf.Text(), bs.buf.Modified())
-		}
-		if n := len(h.e.bufs); n != 1 {
-			t.Errorf("バッファの数 = %d, want 1", n)
 		}
 	})
 	b.keys("<C-l>")
@@ -336,11 +418,72 @@ func TestTabSplitLastUnnamedTab(t *testing.T) {
 	b.keys("u")
 	h.settle()
 	h.e.do(func() {
-		if got := h.e.clients[0].tabs[0].buf.Text(); got != "" {
+		if got := h.e.viewOf(h.e.clients[1]).cur.buf.Text(); got != "" {
 			t.Errorf("u の後のバッファ = %q, want 空", got)
 		}
 	})
+
+	// 元の client に残った空のタブで、:e b.txt と :tab.split を続けて打つ。
+	h.keys(":e b.txt<CR>:tab.split down<CR>")
+	h.settle()
+	call = waitSplitCall(t, calls)
+	h.attachSplit(call, 3, "%3")
+	h.settle()
+	checkKeptSource(t, h, "b.txt")
+	if got := clientTabs(h, 2); got != "[b.txt]" {
+		t.Errorf("3 つ目の client のタブ = %s", got)
+	}
 	h.noDetachedOwner()
+}
+
+// 名前の無い空のタブ（変更の無い [No Name]）1 つだけの client では、:tab.split は分割せずに誤りを出す（#650）。
+// 切り出すと元の client にも同じ空のタブが残り、打ち続けると空のタブのペインが増えるだけになるためである。
+// 空のタブが 2 つあれば、1 つを切り出せる（タブの数は増えない）。切り出した後の、空のタブ 1 つだけの client は断る。
+//
+// req: FR-410
+func TestTabSplitEmptyOnlyTab(t *testing.T) {
+	dir := t.TempDir()
+	calls := make(chan splitCall, 1)
+	h := startTabSplit(t, dir, calls, nil)
+	h.keys(":tab.split<CR>")
+	h.settle()
+	if msg := clientMessage(h, 0); msg != errTabSplitEmpty.Error() {
+		t.Errorf("メッセージ = %q, want %q", msg, errTabSplitEmpty.Error())
+	}
+	select {
+	case c := <-calls:
+		t.Fatalf("空のタブだけの client で SplitPane を呼んだ: %+v", c)
+	default:
+	}
+
+	h.keys(":tab.new<CR>:tab.split<CR>")
+	h.settle()
+	call := waitSplitCall(t, calls)
+	b := h.attachSplit(call, 2, "%2")
+	h.settle()
+	h.e.do(func() {
+		if n := len(h.e.bufs); n != 2 {
+			t.Errorf("バッファの数 = %d, want 2（空のタブを増やさない）", n)
+		}
+		if a, c := len(h.e.clients[0].tabs), len(h.e.clients[1].tabs); a != 1 || c != 1 {
+			t.Errorf("タブの数: 元の client = %d、新しい client = %d, want 1、1", a, c)
+		}
+	})
+	b.keys(":tab.split<CR>")
+	h.settle()
+	if msg := clientMessage(h, 1); msg != errTabSplitEmpty.Error() {
+		t.Errorf("新しい client のメッセージ = %q, want %q", msg, errTabSplitEmpty.Error())
+	}
+	h.keys(":tab.split<CR>")
+	h.settle()
+	if msg := clientMessage(h, 0); msg != errTabSplitEmpty.Error() {
+		t.Errorf("元の client のメッセージ = %q, want %q", msg, errTabSplitEmpty.Error())
+	}
+	select {
+	case c := <-calls:
+		t.Fatalf("空のタブだけの client で SplitPane を呼んだ: %+v", c)
+	default:
+	}
 }
 
 // 分割に失敗したら、タブを動かさずに、元の client のメッセージの行に誤りを出す。後から同じ印で繋いだ client は断る。
