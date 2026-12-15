@@ -331,6 +331,17 @@
           // 始まりの行の本文の側の端（leftArrow）は、hlchunk.nvim の既定と同じ ─ のまま
           "symbols": { "horizontalLine": "═", "verticalLine": "║", "leftTop": "╔", "leftBottom": "╚", "rightArrow": "▶" },
         },
+        // 同梱していない言語のパーサを足す例（Python）。説明は docs/usage.md の「パーサを足す」にある。
+        // 構文ハイライトを同梱するのは Go、JSON、JSONC だけで、Python のファイルはこのままでは色が付かない。
+        // コメントを外すと、Python のファイルを初めて開いたときに、git でパーサのリポジトリを取得し、C コンパイラでビルドする。
+        // このため PATH に git と C コンパイラ（cc。treesitter の compiler で替えられる）が要る。2 回目からは取得もビルドもしない
+        // "parsers": {
+        //   "python": {
+        //     "repo": "https://github.com/tree-sitter/tree-sitter-python",
+        //     "version": "v0.25.0",
+        //     "fileTypes": ["python"],
+        //   },
+        // },
       },
       // Markdown の装飾の拡張機能（render-markdown.nvim に当たる）。説明は docs/usage.md の「Markdown を装飾して見せる」にある。
       // 書かなくても、既定（render-markdown.nvim の既定の記号と、オーナーの nvim の iceberg で見える色）で描く。

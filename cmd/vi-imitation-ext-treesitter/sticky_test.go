@@ -298,6 +298,66 @@ func TestConfigExampleContext(t *testing.T) {
 	}
 }
 
+// TestConfigExampleCommentedParser は、設定の例（config.example.jsonc）の tree-sitter の部分にコメントアウトして書いた
+// Python のパーサの例（#656）が、コメントのままではパーサを足さず、コメントを外すと誤り無く読めて
+// docs/usage.md の「パーサを足す」の例と同じパーサになることを確かめる。
+func TestConfigExampleCommentedParser(t *testing.T) {
+	data, err := os.ReadFile("../../config.example.jsonc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parse := func(t *testing.T, data []byte) treesitterSettings {
+		t.Helper()
+		ucfg, errs := userconfig.Parse("config.example.jsonc", data)
+		if len(errs) != 0 {
+			t.Fatalf("設定の例の誤り: %v", errs)
+		}
+		s, problems := parseSettings(ucfg.ExtensionSettings["treesitter"])
+		if len(problems) != 0 {
+			t.Fatalf("problems = %q", problems)
+		}
+		return s
+	}
+	if s := parse(t, data); len(s.parsers) != 0 {
+		t.Errorf("コメントのままの parsers = %+v, want 無し", s.parsers)
+	}
+
+	// `// "parsers": {` の行から、同じ字下げの `// },` の行までのコメントを外す
+	lines := strings.Split(string(data), "\n")
+	start, end := -1, -1
+	var indent string
+	for i, l := range lines {
+		trimmed := strings.TrimLeft(l, " ")
+		if start < 0 && trimmed == `// "parsers": {` {
+			start, indent = i, l[:len(l)-len(trimmed)]
+			continue
+		}
+		if start >= 0 && l == indent+"// }," {
+			end = i
+			break
+		}
+	}
+	if start < 0 || end < 0 {
+		t.Fatalf("コメントアウトした parsers の例が見つからない（start = %d、end = %d）", start, end)
+	}
+	for i := start; i <= end; i++ {
+		rest, ok := strings.CutPrefix(lines[i], indent+"// ")
+		if !ok {
+			t.Fatalf("%d 行目が %q の字下げのコメントでない: %q", i+1, indent, lines[i])
+		}
+		lines[i] = indent + rest
+	}
+	s := parse(t, []byte(strings.Join(lines, "\n")))
+	want := []parserSpec{{name: "python", repo: "https://github.com/tree-sitter/tree-sitter-python", version: "v0.25.0", fileTypes: []string{"python"}}}
+	if len(s.parsers) != len(want) {
+		t.Fatalf("コメントを外した parsers = %+v, want %+v", s.parsers, want)
+	}
+	got := s.parsers[0]
+	if got.name != want[0].name || got.repo != want[0].repo || got.version != want[0].version || !slices.Equal(got.fileTypes, want[0].fileTypes) {
+		t.Errorf("コメントを外した parsers[0] = %+v, want %+v", got, want[0])
+	}
+}
+
 // stickyHost は、見出しの帯を試すための本体の役の接続である。
 type stickyHost struct {
 	conn  *rpc.Conn
