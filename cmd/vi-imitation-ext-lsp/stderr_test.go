@@ -68,6 +68,46 @@ func numberedLines(from, to int) string {
 	return sb.String()
 }
 
+// goRecovered は、Go（1.26.3）で recover した後に panic し直したプログラムの標準エラー出力の形である（パスは書き換えた）。
+// スタックに runtime/panic.go の行が入る。
+const goRecovered = `panic: first [recovered]
+	panic: handler failed: first
+
+goroutine 1 [running]:
+main.run.func1()
+	/work/rr/main.go:9 +0x66
+panic({0x4ad2a0?, 0x57e400?})
+	/usr/local/go/src/runtime/panic.go:860 +0x13a
+main.run()
+	/work/rr/main.go:13 +0x45
+main.main()
+	/work/rr/main.go:16 +0xf
+`
+
+// nodeExecFileSync は、node（26.1.0）で child_process.execFileSync が投げて終わったときの標準エラー出力の形である
+// （パスは書き換えた）。スタックの後の例外のオブジェクトの表示に、error: [Circular *1], の行がある。
+const nodeExecFileSync = `node:child_process:964
+    throw err;
+    ^
+
+Error: Command failed: /bin/false
+    at genericNodeError (node:internal/errors:983:15)
+    at wrappedFn (node:internal/errors:537:14)
+    at checkExecSyncError (node:child_process:891:11)
+    at Object.execFileSync (node:child_process:927:15)
+    at Object.<anonymous> (/work/exec.js:1:26) {
+  status: 1,
+  signal: null,
+  output: [ null, <Buffer >, <Buffer > ],
+  pid: 4242,
+  stdout: <Buffer >,
+  stderr: <Buffer >,
+  error: [Circular *1]
+}
+
+Node.js v26.1.0
+`
+
 // TestPickStderrLines は、上限のメッセージに添える行の選び方（理由の行を 1 行目に置くか、末尾の 3 行か）を確かめる。
 //
 // req: FR-414
@@ -99,9 +139,20 @@ func TestPickStderrLines(t *testing.T) {
 			"  File \"a.py\", line 2, in main\n    raise ValueError(\"bad\")\nValueError: bad\n", []string{
 			"File \"a.py\", line 2, in main", "raise ValueError(\"bad\")", "ValueError: bad",
 		}},
+		{"Go の recover の後の panic", goRecovered, []string{"panic: first [recovered]", "main.main()", "/work/rr/main.go:16 +0xf"}},
+		{"パスに語を含む Go のスタック", "panic: assignment to entry in nil map\n\ngoroutine 1 [running]:\nmain.f()\n\t/work/panic/main.go:5 +0x1d\n" +
+			"main.g()\n\t/work/error/main.go:9 +0x1d\nmain.main()\n\t/work/panic-error/main.go:12 +0x1d\n", []string{
+			"panic: assignment to entry in nil map", "main.main()", "/work/panic-error/main.go:12 +0x1d",
+		}},
+		{"node の execFileSync", nodeExecFileSync, []string{"Error: Command failed: /bin/false", "}", "Node.js v26.1.0"}},
+		{"語を含むだけの行は当たらない", "fatal\npanic.go:1\nerrors happen\nnode:internal/errors:405\n1\n2\n", []string{"node:internal/errors:405", "1", "2"}},
+		{"fatal error:", "fatal error: all goroutines are asleep - deadlock!\n\ngoroutine 1 [chan receive]:\nmain.main()\n\t/work/main.go:4 +0x2d\n", []string{
+			"fatal error: all goroutines are asleep - deadlock!", "main.main()", "/work/main.go:4 +0x2d",
+		}},
 		{"理由の行が末尾の 2 行の中", "a\nb\nfatal: c\nd\n", []string{"b", "fatal: c", "d"}},
-		{"大文字と小文字を区別しない", "EXCEPTION here\n1\n2\n3\n", []string{"EXCEPTION here", "2", "3"}},
-		{"最後の理由の行", "error: first\nerror: second\n1\n2\n3\n", []string{"error: second", "2", "3"}},
+		{"大文字と小文字を区別しない", "EXCEPTION: here\n1\n2\n3\n", []string{"EXCEPTION: here", "2", "3"}},
+		{"最初の理由の行", "error: first\nerror: second\n1\n2\n3\n", []string{"error: first", "2", "3"}},
+		{"2 行だけ", "x\nError: y\n", []string{"x", "Error: y"}},
 		{"理由の行が無い", "1\n2\n3\n4\n", []string{"2", "3", "4"}},
 		{"理由の行が押し出された", "panic: gone\n" + numberedLines(1, stderrTailLines), strings.Fields(numberedLines(stderrTailLines-2, stderrTailLines))},
 	}

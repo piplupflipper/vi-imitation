@@ -189,14 +189,15 @@ func stderrDetail(lines []string) string {
 }
 
 // pickStderrLines は、覚えている末尾の行 lines から、メッセージに添える行を選ぶ。
-// 理由の行（isReasonLine）のうち最後のものが、末尾の stderrDetailLines-1 行より前にあれば、それを 1 行目に置き、
+// 理由の行（isReasonLine）のうち最初のものが、末尾の stderrDetailLines-1 行より前にあれば、それを 1 行目に置き、
 // 続けて末尾の stderrDetailLines-1 行を置く（node の例外の `Error: …` の後の `at …`、Go の `panic: …` の後のスタック）。
-// 理由の行が無いか、末尾の stderrDetailLines-1 行に含まれるなら、末尾の stderrDetailLines 行を置く。
+// 最初のものを選ぶのは、例外の後に続く表示（node の例外のオブジェクトの `error: [Circular *1],` など）より、最初に書かれた理由を出すためである。
+// 理由の行が無いか、末尾の stderrDetailLines-1 行に含まれるなら、末尾の stderrDetailLines 行（行が少なければその行だけ）を置く。
 // 理由の行が覚えている行より前に押し出されていれば、選べない。
 func pickStderrLines(lines []string) []string {
 	rest := stderrDetailLines - 1
 	tail := lines[max(len(lines)-stderrDetailLines, 0):]
-	for i := len(lines) - 1; i >= 0; i-- {
+	for i := range lines {
 		if !isReasonLine(lines[i]) {
 			continue
 		}
@@ -211,13 +212,23 @@ func pickStderrLines(lines []string) []string {
 // reasonWords は、理由の行（isReasonLine）が含む語である。大文字と小文字を区別しない。
 var reasonWords = []string{"error", "panic", "fatal", "exception"}
 
-// isReasonLine は、標準エラー出力の行が、終了の理由を書いた行らしいかを返す。reasonWords のどれかを含めば理由の行とする。
-// 言語や言語サーバーで分けず、語を含むかだけで決める。
+// isReasonLine は、標準エラー出力の行が、終了の理由を書いた行らしいかを返す。
+// reasonWords のどれかの直後に ":" が続く部分を持てば理由の行とする（`Error:`、`TypeError:`、`panic:`、`fatal error:`、`ValueError:`）。
+// 語を含むだけの行は当たらない。スタックの行のファイルの位置（Go の `…/runtime/panic.go:860`）やパス（`/work/panic/main.go:5`）、
+// node の `node:internal/errors:405` は、語の直後が ":" でないので外れる。
+// 言語や言語サーバーで分けず、語と ":" の並びだけで決める。
 func isReasonLine(s string) bool {
 	s = strings.ToLower(s)
 	for _, w := range reasonWords {
-		if strings.Contains(s, w) {
-			return true
+		for rest := s; ; {
+			i := strings.Index(rest, w)
+			if i < 0 {
+				break
+			}
+			rest = rest[i+len(w):]
+			if strings.HasPrefix(rest, ":") {
+				return true
+			}
 		}
 	}
 	return false
