@@ -436,52 +436,67 @@ func TestTabSplitLastUnnamedTab(t *testing.T) {
 	h.noDetachedOwner()
 }
 
-// 名前の無い空のタブ（変更の無い [No Name]）1 つだけの client では、:tab.split は分割せずに誤りを出す（#650）。
-// 切り出すと元の client にも同じ空のタブが残り、打ち続けると空のタブのペインが増えるだけになるためである。
-// 空のタブが 2 つあれば、1 つを切り出せる（タブの数は増えない）。切り出した後の、空のタブ 1 つだけの client は断る。
+// 名前の無い空のタブ（変更の無い [No Name]）1 つだけの client でも、:tab.split は断らずに分割する（#650。Vim の <C-w>v が
+// 空のバッファの窓も割るのと同じ）。空のタブが新しいペインへ移り、元の client には新しい空のタブが残る。
+// 分割で開いたペインの空の client からも、続けて分割できる。
+// 端末多重化ソフトの外では、空のタブだけの client でも今までどおり端末多重化ソフトの外の誤りになる。
 //
 // req: FR-410
 func TestTabSplitEmptyOnlyTab(t *testing.T) {
 	dir := t.TempDir()
 	calls := make(chan splitCall, 1)
 	h := startTabSplit(t, dir, calls, nil)
-	h.keys(":tab.split<CR>")
-	h.settle()
-	if msg := clientMessage(h, 0); msg != errTabSplitEmpty.Error() {
-		t.Errorf("メッセージ = %q, want %q", msg, errTabSplitEmpty.Error())
-	}
-	select {
-	case c := <-calls:
-		t.Fatalf("空のタブだけの client で SplitPane を呼んだ: %+v", c)
-	default:
+	emptyOnly := func(i int) {
+		t.Helper()
+		h.e.do(func() {
+			c := h.e.clients[i]
+			if len(c.tabs) != 1 || !reusable(c.tabs[0]) || h.e.viewOf(c).cur != c.tabs[0] {
+				t.Errorf("client %d: タブ = %d、空のタブ 1 つ = %v", c.info.ID, len(c.tabs), len(c.tabs) == 1 && reusable(c.tabs[0]))
+			}
+		})
 	}
 
-	h.keys(":tab.new<CR>:tab.split<CR>")
+	h.keys(":tab.split<CR>")
 	h.settle()
 	call := waitSplitCall(t, calls)
 	b := h.attachSplit(call, 2, "%2")
 	h.settle()
+	checkKeptSource(t, h, "[No Name]")
+	emptyOnly(1)
+	var moved *bufferState
+	h.e.do(func() { moved = h.e.clients[1].tabs[0] })
+
+	// 分割で開いたペインの空の client から、続けて分割する。
+	b.keys(":tab.split down<CR>")
+	h.settle()
+	call = waitSplitCall(t, calls)
+	if call.from != "%2" || call.opts.Direction != SplitDown {
+		t.Errorf("2 回目の SplitPane = %+v, want %%2 から下へ", call)
+	}
+	h.attachSplit(call, 3, "%3")
+	h.settle()
+	emptyOnly(1)
+	emptyOnly(2)
 	h.e.do(func() {
-		if n := len(h.e.bufs); n != 2 {
-			t.Errorf("バッファの数 = %d, want 2（空のタブを増やさない）", n)
+		if h.e.clients[2].tabs[0] != moved {
+			t.Error("2 回目に切り出したタブが、client 2 の空のタブでない")
 		}
-		if a, c := len(h.e.clients[0].tabs), len(h.e.clients[1].tabs); a != 1 || c != 1 {
-			t.Errorf("タブの数: 元の client = %d、新しい client = %d, want 1、1", a, c)
+		if n := len(h.e.bufs); n != 3 {
+			t.Errorf("バッファの数 = %d, want 3（client ごとに空のタブ 1 つ）", n)
 		}
 	})
-	b.keys(":tab.split<CR>")
-	h.settle()
-	if msg := clientMessage(h, 1); msg != errTabSplitEmpty.Error() {
-		t.Errorf("新しい client のメッセージ = %q, want %q", msg, errTabSplitEmpty.Error())
-	}
+	h.noDetachedOwner()
+
+	// 端末多重化ソフトの外では、空のタブだけの client でも端末多重化ソフトの外の誤りにする。
+	h.e.do(func() { h.e.clients[0].info.Pane = "" })
 	h.keys(":tab.split<CR>")
 	h.settle()
-	if msg := clientMessage(h, 0); msg != errTabSplitEmpty.Error() {
-		t.Errorf("元の client のメッセージ = %q, want %q", msg, errTabSplitEmpty.Error())
+	if msg := clientMessage(h, 0); msg != errTabSplitOutsideMux.Error() {
+		t.Errorf("端末多重化ソフトの外: メッセージ = %q, want %q", msg, errTabSplitOutsideMux.Error())
 	}
 	select {
 	case c := <-calls:
-		t.Fatalf("空のタブだけの client で SplitPane を呼んだ: %+v", c)
+		t.Fatalf("端末多重化ソフトの外で SplitPane を呼んだ: %+v", c)
 	default:
 	}
 }

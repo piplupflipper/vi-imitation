@@ -36,11 +36,7 @@ var (
 	// errTabSplitOutsideMux は、端末多重化ソフトの外（FR-60。ペインを知らない、Config.SplitPane が無い）で :tab.split を打ったことを表す。
 	errTabSplitOutsideMux = errors.New("端末多重化ソフト（tmux、herdr）の外では、タブを新しいペインへ切り出せません")
 	// errTabSplitPending は、前の :tab.split のペインの client を待っている間に、次の :tab.split を打ったことを表す。
-	errTabSplitPending = errors.New("前に切り出したタブのペインの client が繋ぐのを待っています（30 秒まで）")
-	// errTabSplitEmpty は、名前の無い空のタブ（reusable）1 つだけの client で :tab.split を打ったことを表す（#650）。
-	// 切り出すと、元の client にも同じ空のタブを残すので、空のタブのペインが増えるだけになる。打ち続けて空のタブを増やさないように断る。
-	errTabSplitEmpty = errors.New("名前の無い空のタブだけの client からは切り出せません（:e でファイルを開くか、文字を入れてから切り出します）")
-	// errTabSplitInPopup と errTabSplitInPane は、フォーカスのあるポップアップの中と、ペインの部品（pane/open）の中で
+	errTabSplitPending = errors.New("前に切り出したタブのペインの client が繋ぐのを待っています（30 秒まで）") // errTabSplitInPopup と errTabSplitInPane は、フォーカスのあるポップアップの中と、ペインの部品（pane/open）の中で
 	// :tab.split を打ったことを表す（doAction。:tab.send と同じ扱い）。
 	errTabSplitInPopup = errors.New("ポップアップの中ではタブを切り出せません（:tabopen でタブへ広げるか、ポップアップを閉じてから切り出します）")
 	errTabSplitInPane  = errors.New("ペインの部品の中ではタブを切り出せません（切り出すタブのある client のペインへ移ってから切り出します）")
@@ -93,17 +89,15 @@ func splitDirection(d ex.SplitDir) SplitDirection {
 // 読み込んでいる client のペインを a.Split の向きに分割し、新しいペインへフォーカスを移して、そこで新しい編集の client を起動するよう頼む。
 // タブを引き取らせるのは、新しい client が繋いだとき（tabSplitAdopt）である。
 // 次の場合は分割せずに誤りを返す。端末多重化ソフトの外、ポップアップの中の client と拡張機能の diff/start が分割したペインの client
-// （sendUnfit）、:tab.send で送れないタブと client の状態（sendBlocked）、前の :tab.split の待ちがある、
-// client のタブが名前の無い空のタブ（reusable）1 つだけである（errTabSplitEmpty）。
+// （sendUnfit）、:tab.send で送れないタブと client の状態（sendBlocked）、前の :tab.split の待ちがある。
+// 名前の無い空のタブ 1 つだけの client でも分割する（Vim の <C-w>v が空のバッファの窓も割るのと同じ。#650）。
+// 空のタブが新しいペインへ移り、元の client には新しい空のタブが残る（tabSplitAdopt）。
 //
 // req: FR-410
 func (e *Editor) tabSplit(bs *bufferState, a ex.Action) error {
 	from := e.view
 	if !slices.Contains(from.tabs, bs) {
 		return fmt.Errorf("%s はこの client のタブではないので切り出せません", e.bufferName(bs))
-	}
-	if len(from.tabs) == 1 && reusable(bs) {
-		return errTabSplitEmpty
 	}
 	if why := sendUnfit(from); why != "" {
 		return fmt.Errorf("この client は%s なので、タブを切り出せません", why)

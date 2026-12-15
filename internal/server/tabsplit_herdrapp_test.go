@@ -193,9 +193,39 @@ func TestTabSplitChainHerdrApp(t *testing.T) {
 
 // herdr app の中で、編集の client の接続が閉じたら、調べるための記録に client_end の行を書く（#651）。
 // :q で終わった（server が終わらせた）なら by が server、client の側から接続を閉じた（端末を閉じられた）なら by が client である。
+// server を起こした最初の client（端末 t7。Serve の最初の client の経路）と、後から繋いだ client（attachLoop の経路）の両方で確かめる。
+// 最初の client を終えるときは、server が続くように、先に別の client（t9）を繋いでおく。
 //
 // req: FR-335
 func TestHerdrTraceClientEnd(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		act  func(t *testing.T, first protocol.ClientConn, join func(pane, file string) protocol.ClientConn)
+		want map[string]string
+	}{
+		{"後から繋いだ client", func(t *testing.T, _ protocol.ClientConn, join func(pane, file string) protocol.ClientConn) {
+			sendKeys(t, join("t9", "b.txt"), ":q<CR>")
+			_ = join("t10", "c.txt").Close()
+		}, map[string]string{"t9": "server", "t10": "client"}},
+		{"最初の client の :q", func(t *testing.T, first protocol.ClientConn, join func(pane, file string) protocol.ClientConn) {
+			join("t9", "b.txt")
+			sendKeys(t, first, ":q<CR>")
+		}, map[string]string{"t7": "server"}},
+		{"最初の client の切断", func(_ *testing.T, first protocol.ClientConn, join func(pane, file string) protocol.ClientConn) {
+			join("t9", "b.txt")
+			_ = first.Close()
+		}, map[string]string{"t7": "client"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testClientEndTrace(t, tt.act, tt.want)
+		})
+	}
+}
+
+// testClientEndTrace は、herdr app の中で server を起動し（最初の client は端末 t7）、act で client を繋いで終わらせた後に、
+// 記録の client_end の行のペインと by の組が want になるのを待つ。
+func testClientEndTrace(t *testing.T, act func(t *testing.T, first protocol.ClientConn, join func(pane, file string) protocol.ClientConn), want map[string]string) {
+	t.Helper()
 	old := herdrTraceDir.Load()
 	dir := t.TempDir()
 	herdrTraceDir.Store(&dir)
@@ -205,7 +235,7 @@ func TestHerdrTraceClientEnd(t *testing.T) {
 	}
 	hc := inHerdrApp(t)
 	hc.ServeMod(t, func(_ string, req muxtest.Request) muxtest.Reply { return muxtest.Reply{Error: "unknown op " + req.Op} })
-	_, _, srv, wd := startHerdrAppServerAt(t)
+	first, _, srv, wd := startHerdrAppServerAt(t)
 	sock, _ := srv.sock.Load().(string)
 	join := func(pane, file string) protocol.ClientConn {
 		c, err := protocol.Dial(sock)
@@ -219,12 +249,8 @@ func TestHerdrTraceClientEnd(t *testing.T) {
 		waitScreenText(t, screens(c), file)
 		return c
 	}
-	quit := join("t9", "b.txt")
-	sendKeys(t, quit, ":q<CR>")
-	closed := join("t10", "c.txt")
-	_ = closed.Close()
+	act(t, first, join)
 
-	want := map[string]string{"t9": "server", "t10": "client"}
 	log := filepath.Join(dir, "herdr-app-server.log")
 	deadline := time.Now().Add(10 * time.Second)
 	for {
