@@ -3197,6 +3197,33 @@ gopls は PATH から探す。
 言語サーバーを変える、保存の前の整形をやめるといった設定は、`extensions.settings.lsp` に書く。
 項目は `go doc -u ./cmd/vi-imitation-ext-lsp settings` と `serverConfig` にある。
 
+言語サーバーが異常終了すると、メッセージの行に「言語サーバー gopls が終了した。再起動する（1/3 回目）」と出して起動し直す。
+起動し直す回数の上限は `extensions.settings.lsp.maxRestarts`（既定は 3）である。
+上限に達すると、それからは起動しない。
+そのときのメッセージには、最後に終了した回の言語サーバーの標準エラー出力から 3 行まで選び、` / ` で繋いで添える。
+LSP の拡張機能は、標準エラー出力の末尾の 40 行を持っている。
+そのうち、`error`、`panic`、`fatal`、`exception` のどれか（大文字と小文字は区別しない）の直後に `:` が続く部分を持つ最初の行（以下、理由の行。`Error:`、`TypeError:`、`panic:`、`fatal error:`、`ValueError:` など）を 1 行目に置き、続けて末尾の 2 行を置く。
+node の例外の `Error: …` の後に `at …` の行が続く出力や、Go の `panic: …` の後にスタックが続く出力でも、理由の行が出る。
+スタックの `…/runtime/panic.go:860` の行や、`/work/panic/main.go:5` のように語をパスに含む行は、語の直後が `:` でないので選ばない。
+理由の行が末尾の 2 行に含まれるとき（Python の Traceback の最後の `ValueError: …` など）と、理由の行が無いときは、末尾の 3 行（3 行より少なければその行だけ）を置く。
+理由でない行が語と `:` の並びを含むと（node の例外のオブジェクトの表示の中の `error: [Circular *1],` など）、それが最初に当たればその行が出る。
+node のその表示は理由の行 `Error: …` より後にあるので、ふつうは理由の行が先に当たる。
+理由の行が末尾の 40 行より前にあると、出ない。
+
+たとえば、gopls（v0.25.0）に知らない引数を渡して起動すると、次のように出る（2026-12-15 に確かめた）。
+
+```text
+言語サーバー gopls が終了した。再起動の回数の上限（1 回）に達したので、もう起動しない。標準エラー出力の末尾: gopls: unknown flag: -no-such-flag / Usage: / gopls help [<subject>]
+```
+
+pyright-langserver（1.1.410）を `--stdio` なしで起動すると、理由の行 `Error: Connection input stream is not set. …` の後に `at …` の行が 4 行続き、メッセージは `標準エラー出力の末尾: Error: Connection input stream is not set. …` で始まる（2026-12-15 に確かめた）。
+
+1 行は先頭の 200 バイトまでで、超えた分は `…` に替える。
+色の指定などの端末の制御の列と制御文字は除き、不正な UTF-8 は `�` に替える。
+標準エラー出力が無ければ、添えない。
+メッセージの行は端末の幅で切れる（`:messages` の履歴の行も同じく切れる）。
+標準エラー出力のすべては、`--log` を付けて起動したときの記録に `extension stderr` の行として残る（[デバッグの案内](debugging.md)）。
+
 #### 診断のポップアップ
 
 カーソルを止めると、カーソルの行の診断をすべて、カーソルの近くのポップアップに出せる（nvim の `CursorHold` の自動コマンドで `vim.diagnostic.open_float` を開く設定に当たる）。

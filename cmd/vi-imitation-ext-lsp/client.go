@@ -27,6 +27,8 @@ var errNotReady = errors.New("language server is not running")
 type proc struct {
 	cmd  *exec.Cmd
 	conn *rpc.Conn
+	// stderr は、このプロセスの標準エラー出力の末尾である（FR-414）。cmd.Wait が戻った後に読む。
+	stderr *stderrTail
 	// exited は、プロセスが終了し、接続を閉じた後に閉じる。
 	exited chan struct{}
 
@@ -531,7 +533,12 @@ func (c *client) start() {
 // 標準入出力のパイプは os.Pipe で自分で作る。exec.Cmd の StdoutPipe は Wait が閉じるので、
 // 監視の goroutine の Wait と、接続の読み取りが競合するからである。
 // 言語サーバーの標準エラー出力は、拡張機能の標準エラー出力へそのまま流す。本体はそれをログとして記録する（基本設計 5.3）。
+// 同じ出力の末尾の行を proc.stderr に覚え、再起動の回数の上限に達したメッセージに添える（watch。FR-414）。
+// 標準エラー出力のパイプは exec.Cmd が作り、読み取りの goroutine も exec.Cmd が動かす。Wait はその goroutine が終わるのを待ち、
+// 言語サーバーが起動した子のプロセスがパイプを持ち続けていても、終了から stderrWaitDelay でパイプを閉じて終わらせる。
 // 起動は startProcess で行い、拡張機能が強制終了されても言語サーバーが残らないようにする。
+//
+// req: FR-414
 func (c *client) spawn(root string, l command) (*proc, error) {
 	inR, inW, err := os.Pipe()
 	if err != nil {
@@ -548,7 +555,9 @@ func (c *client) spawn(root string, l command) (*proc, error) {
 	cmd.Env = l.env
 	cmd.Stdin = inR
 	cmd.Stdout = outW
-	cmd.Stderr = os.Stderr
+	stderr := &stderrTail{out: stderrOut}
+	cmd.Stderr = stderr
+	cmd.WaitDelay = stderrWaitDelay
 	err = startProcess(cmd)
 	_ = inR.Close()
 	_ = outW.Close()
@@ -557,7 +566,7 @@ func (c *client) spawn(root string, l command) (*proc, error) {
 		_ = outR.Close()
 		return nil, err
 	}
-	p := &proc{cmd: cmd, exited: make(chan struct{}), gen: procGen.Add(1), progress: map[string]bool{}}
+	p := &proc{cmd: cmd, stderr: stderr, exited: make(chan struct{}), gen: procGen.Add(1), progress: map[string]bool{}}
 	p.conn = rpc.NewConn(outR, inW, rpc.HandlerFuncs{
 		Request: func(_ context.Context, req *rpc.Request, reply rpc.Replier) {
 			c.serverRequest(req, reply)
@@ -575,8 +584,9 @@ func (c *client) spawn(root string, l command) (*proc, error) {
 // 異常終了した言語サーバーの診断は古くなるので、開いている文書の診断（push 型と pull 型の両方）を消す。インレイヒントも消す。
 // pull 型の問い合わせと結果の識別子も捨てる（識別子は終わった言語サーバーが振ったものである）。
 // 再起動した言語サーバーには、開いている文書を送り直した後に、インレイヒントと pull 型の診断を問い合わせ直す（start）。
+// 上限に達したメッセージには、最後に終了した回の標準エラー出力の末尾から選んだ行（stderrDetail）を添える。出力が無ければ添えない。
 //
-// req: FR-30, FR-255, FR-398
+// req: FR-30, FR-255, FR-398, FR-414
 func (c *client) watch(p *proc) {
 	err := p.cmd.Wait()
 	_ = p.conn.Close()
@@ -608,7 +618,8 @@ func (c *client) watch(p *proc) {
 		c.failed = true
 		c.mu.Unlock()
 		c.logf("%s exited (%v); giving up after %d restarts", c.name(), err, c.maxRestarts)
-		c.x.showMessage(ext.MessageError, fmt.Sprintf("言語サーバー %s が終了した。再起動の回数の上限（%d 回）に達したので、もう起動しない", c.name(), c.maxRestarts))
+		c.x.showMessage(ext.MessageError, fmt.Sprintf("言語サーバー %s が終了した。再起動の回数の上限（%d 回）に達したので、もう起動しない%s",
+			c.name(), c.maxRestarts, stderrDetail(p.stderr.tail())))
 		return
 	}
 	c.starting = true
