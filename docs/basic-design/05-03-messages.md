@@ -160,6 +160,7 @@ Ex コマンドの確認の問い（逆順の範囲の E493）を出している
 | 本体 → 拡張機能 | `view/key` | 通知 | 拡張機能のポップアップの中で `contributes.popupKeys` のキーが打たれたことを、項目の ID とカーソルの行の項目の ID と一緒に知らせる（テキストの部品では、#643 からカーソルの位置 `cursor` と、それを数えた中身の印 `seq` も入れる） | FR-69、FR-412 |
 | 本体 → 拡張機能 | `view/expand` | 通知 | 木の項目を利用者が開閉したことを、項目の ID と開いたかどうかと一緒に知らせる。木の項目には、子を後から読む印 `hasChildren` を足した | FR-72、FR-105、FR-108 |
 | 拡張機能 → 本体 | `editor/open` の `peek` | リクエストの項目 | 開かずに、移動先の写しをカーソルの近くのポップアップに出させる。応答の `buffer` は写しのバッファの番号 | FR-110 |
+| 拡張機能 → 本体 | `editor/open` の `leavePane` | リクエストの項目 | 分割したペインの中の `view/key` と `view/keySync` への応答で開いたときに、端末多重化ソフトのフォーカスを元の client のペインへ移させる（#653 で足した。下の「#653 のペインの中のキーで開いた後のフォーカス」） | FR-413 |
 
 #286 で、次を足した（拡張機能 API の版は 0.10.0。1.4 の「#286 の出す場所の指定」）。
 
@@ -622,6 +623,24 @@ mrreview-vi は、`:MrReview` を始めたときに、変更ファイルを木�
 | 時点 | キーの列の最後のキーを打った時点の、部品のバッファのカーソルである（`internal/editor` の `popupKey`）。`view/update` は通知なので、拡張機能が送った直後に打たれたキー（先行入力、マクロの再生）は、描き直す前の中身の位置と、前の `seq` で届く。拡張機能は、描き直すたびに 1 から増やす `seq` を `view/update` に付け、`view` と `seq` の組ごとに中身と位置の対応を残し、届いた組の対応で引く（`seq` は `view` ごとに数え、開いたときの中身はどの `view` でも 0 なので、`seq` だけで引くと別の `view` の対応と重なる。PR #645 の再レビューの推奨 1）。描き直しが無いまま続けて打ったキーは、同じ `seq` で届く。`seq` を付けずに `view/update` を送る拡張機能では、`seq` はいつも省かれ、どの中身の位置かは見分けられない。`seq` を付けない `view/update` を当てると覚える `seq` は 0 に戻るので、一度 `seq` を付けた `view` の描き直しには必ず付ける（付けたり付けなかったりすると 0 の対応を上書きし、その前後で打ったキーを見分けられない。同じレビューの推奨 2） |
 | 描き直した後のカーソル | `view/update` の後のカーソルは、前と同じ行の同じバイトに置き、全角の文字の途中なら文字の先頭へ、短くなった行なら最後の文字の先頭へ寄せる（`drawFloatContent`。前からの規則）。`cursor` はその寄せた後の位置である |
 | 入れる部品 | テキストの部品と、切り替えの部品のテキストの子である（子なら `child` と一緒に入れる）。一覧、木、入力の行、`finder`、`console`（出力にフォーカスを移したときを含む）では省く。`console` の出力は #643 の範囲に入れていない |
+
+#### #653 のペインの中のキーで開いた後のフォーカス
+
+#653 で、`editor/open` に、分割したペインの部品の中で打った `contributes.popupKeys` のキー（`view/key`、`view/keySync`）への応答として開いたときに、端末多重化ソフトのフォーカスを部品のペインから元の client のペインへ移させる `leavePane`（`ext.EditorOpenParams.LeavePane`）を足した（拡張機能 API の版は 0.42.0。FR-413）。
+拡張機能 archview-vi が、図の中のファイル名の上の `<CR>`（#643）で開いたファイルを、そのまま編集させるのに使う。
+それまでは、一覧と木の項目を選んだ後（`view/select`）の `editor/open` だけがフォーカスを戻し（1.2 の `focusAfterPane`）、`view/key` の後の `editor/open` ではフォーカスが部品のペインに残った。
+
+| 項目 | 決めたこと |
+|---|---|
+| 形 | `editor/open` の真偽の `leavePane`（省ける）。今の `focus` は「そのバッファを、その client のカーソルのあるタブにする」の意味で、端末多重化ソフトのフォーカスとは別なので、別のフィールドにした。`view/key` の側に「応答で開いたら移す」印を持たせる形（宣言ファイルの `popupKeys` の項目の属性）は、同じキーで開く場合と開かない場合を拡張機能が決める（図の上の名前でない所の `<CR>` は開かない）ので採らなかった |
+| 印 | `internal/editor` の `noteViewClient` が、分割したペインの部品の client で打った `view/key` と `view/keySync` を送るときに、`view/select` と同じ印（`extFromPane`）を、キーの印（`paneMark.key`）として立てる |
+| 効く条件 | `focusAfterPane` が、`view/select` の印と同じ条件で移す。キーの後の、その拡張機能からの最初の `editor/open` だけ（印は 1 回で下ろす）、その後に利用者がどの client でもキーを打っていない（`handleKeys` が印を下ろす。マクロの再生の中の続きのキーは、利用者のキーとして数えない）、キーから `paneFocusWindow`（1 秒。仮）の内、部品のペインがまだアクティブ（`mux.Mux.PaneFocused`）、`focus` が真でその client のタブに開いた、の全部を満たすときである。キーの印で `leavePane` が無ければ、移さずに印を下ろす（今までの `view/key` の後と同じ） |
+| どの client のペインへ | `view/select` と同じく、`editor/open` を出す client（部品を開いた元の client。1.2 の `noteViewClient`）のペイン（`ClientInfo.layoutPane`）である。ポップアップの中の client（FR-354）では `layoutPane` が空なので移さない。開くバッファが別の client のタブなら、`focusAfterPane` は移さない。このときは、`leavePane` に依らず今までどおり、`focus` の `editor/open` が FR-63 の `focusOwner` でその client のタブを替え、その client のペインへフォーカスを移す |
+| キーへの応答かの見分け | 本体は、`editor/open` がキーへの応答かを見分けない。効く条件を満たせば、キーと関係の無い理由で送った `editor/open` でも移す。PR #654 のレビューの推奨 1 で、元の client で打ったコマンドが 1.5 秒後に `leavePane` 付きで開く間に、1.1 秒の時点で部品のペインで何も開かない `popupKeys` のキーを打つと、フォーカスがペインから出た。`editor/open` に応答するキーの番号（`ViewKeyParams.Origin`）を添えさせて照合する形は、API の形を増やすので採らず（オーケストレータの決め）、使い方と `ext.EditorOpenParams.LeavePane` の doc に「`popupKeys` のキーへの応答の `editor/open` にだけ付ける」と書いた。印の無い `editor/open`（印を立てるキーの後でないもの）の `leavePane` は読まない。中央のポップアップのキーは印を立てないので、`leavePane` を付けても移さない |
+| 読まない所 | `peek` では読まない（写しのバッファはどのタブでもないので、`focus` を付けても上の条件を満たさないが、明示して外す。`TestPaneKeyLeavePanePeek`）。`command/execute` の結果の `Open` は `focusAfterPane` を通らないので読まない |
+| 端末多重化ソフトの口 | `view/select` の後と同じ `Config.FocusPane` と `Config.PaneFocused`（`cmd/vi-imitation` の `withFocus` が `mux.Mux.FocusPane` と `PaneFocused` を包んだもの）を使い、`internal/mux` は変えていない。tmux、herdr、herdr app のどれも、`view/select` の後と同じ経路で移す。端末多重化ソフトの外（`FocusPane` が無い）では何もしない |
+| 再生 | マクロの再生の中の `sync` のキーは `view/keySync` で送り、応答を待つ間に届いた `editor/open` で移す。再生の残りは、フォーカスと関係なく部品のペインで続ける（`keyReplayAnswered`） |
+| 古い本体 | 0.41.0 までの本体は `leavePane` を読まずに捨て、フォーカスは部品のペインに残る。付けても誤りにならないので、拡張機能は版を比べずに付けてよい |
 | 出す場所 | 分割したペイン（`pane/open`）、中央のポップアップ（`popup/open` の `center` と `pane/open` の `center`）、カーソルの近くのポップアップのどれでも入れる。ペインの部品の client のキーも、`enterPane` で部品を元の client のフォーカスのあるポップアップにしてから `popupKey` を通るので、同じ値を読む。カーソルの近くのポップアップは、`focus` を真にして開いたときだけ部品の中でキーを打てる（偽なら、キーは元のタブへ行き、カーソルが動くとポップアップは閉じる） |
 | `item` | テキストの部品では今までどおり空である |
 | 古い本体 | 0.40.0 までの本体は `cursor` と `seq` を送らない。拡張機能は、`cursor` が無ければ位置が分からないものとして扱うか、`initialize` の `apiVersion` を `VersionLess` で比べる |

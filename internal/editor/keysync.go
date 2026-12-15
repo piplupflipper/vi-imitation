@@ -69,7 +69,8 @@ func (e *Editor) originClient(n uint64) *clientView {
 // req: FR-19, FR-315
 func (e *Editor) sendKeyReplay(f *floatState, id string, p ext.ViewKeyParams) error {
 	ref := editcmd.Ref{Extension: f.ext, ID: id}
-	e.noteViewClient(f, false)
+	// view/key と同じく、続く editor/open が LeavePane を付ければ、フォーカスを元の client のペインへ移す（FR-413）。
+	e.noteViewClient(f, viewActKey)
 	e.tagSeq++
 	tag := queryTag(e.tagSeq)
 	c := e.view

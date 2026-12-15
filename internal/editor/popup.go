@@ -463,7 +463,7 @@ func (e *Editor) closeFloat(notify bool) {
 		e.closeContent(f, ct)
 	}
 	if notify && f.ext != "" {
-		e.noteViewClient(f, false)
+		e.noteViewClient(f, viewActOther)
 		e.sendViewNotify(f, ext.MethodViewClosed, ext.ViewClosedParams{View: ext.ViewID(f.id)})
 	}
 }
@@ -972,13 +972,21 @@ func (e *Editor) selectionFor(f *floatState) uint64 {
 }
 
 // notifyView は、拡張機能のポップアップ f の持ち主へ通知を送る。持ち主がいなければ送らない。
-// 書き足すテキストと入力の行の組の入力の送信（view/select）は、項目を選んだことに数えない（noteViewClient の selected を立てない）。
+// 書き足すテキストと入力の行の組の入力の送信（view/select）は、項目を選んだことに数えない（noteViewClient の viewActSelect にしない）。
 // 送った後もペインで打ち続けるので、続く editor/open（DAP の止まった位置など）で端末多重化ソフトのフォーカスをペインから出さないためである。
+// popupKeys のキー（view/key）は viewActKey にし、続く editor/open が LeavePane を付けたときだけフォーカスを出す（FR-413）。
 func (e *Editor) notifyView(f *floatState, method string, params any) {
 	if f.ext == "" {
 		return
 	}
-	e.noteViewClient(f, method == ext.MethodViewSelect && f.kind != floatConsole)
+	act := viewActOther
+	switch {
+	case method == ext.MethodViewSelect && f.kind != floatConsole:
+		act = viewActSelect
+	case method == ext.MethodViewKey:
+		act = viewActKey
+	}
+	e.noteViewClient(f, act)
 	e.sendViewNotify(f, method, params)
 }
 
