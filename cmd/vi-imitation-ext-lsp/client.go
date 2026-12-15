@@ -555,7 +555,7 @@ func (c *client) spawn(root string, l command) (*proc, error) {
 	cmd.Env = l.env
 	cmd.Stdin = inR
 	cmd.Stdout = outW
-	stderr := &stderrTail{out: os.Stderr}
+	stderr := &stderrTail{out: stderrOut}
 	cmd.Stderr = stderr
 	cmd.WaitDelay = stderrWaitDelay
 	err = startProcess(cmd)
@@ -584,7 +584,7 @@ func (c *client) spawn(root string, l command) (*proc, error) {
 // 異常終了した言語サーバーの診断は古くなるので、開いている文書の診断（push 型と pull 型の両方）を消す。インレイヒントも消す。
 // pull 型の問い合わせと結果の識別子も捨てる（識別子は終わった言語サーバーが振ったものである）。
 // 再起動した言語サーバーには、開いている文書を送り直した後に、インレイヒントと pull 型の診断を問い合わせ直す（start）。
-// 上限に達したメッセージには、最後に終了した回の標準エラー出力の末尾を添える。出力が無ければ添えない。
+// 上限に達したメッセージには、最後に終了した回の標準エラー出力の末尾から選んだ行（stderrDetail）を添える。出力が無ければ添えない。
 //
 // req: FR-30, FR-255, FR-398, FR-414
 func (c *client) watch(p *proc) {

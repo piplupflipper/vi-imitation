@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -27,8 +28,8 @@ func TestStderrTail(t *testing.T) {
 	}{
 		{"空", nil, nil},
 		{"空白だけの行は覚えない", []string{"\n  \n\t\n"}, nil},
-		{"末尾の行だけを覚える", []string{"1\n2\n3\n4\n5\n"}, []string{"3", "4", "5"}},
-		{"改行で終わらない最後の行", []string{"1\n2\n3\nlast"}, []string{"2", "3", "last"}},
+		{"末尾の行だけを覚える", []string{numberedLines(1, stderrTailLines+5)}, strings.Fields(numberedLines(6, stderrTailLines+5))},
+		{"改行で終わらない最後の行", []string{numberedLines(1, stderrTailLines) + "last"}, append(strings.Fields(numberedLines(2, stderrTailLines)), "last")},
 		{"書き込みをまたぐ行", []string{"ab", "c\nd", "e"}, []string{"abc", "de"}},
 		{"CRLF", []string{"one\r", "\ntwo\r\n"}, []string{"one", "two"}},
 		{"\\r の上書きは最後の部分", []string{"10%\r50%\rdone\n"}, []string{"done"}},
@@ -53,6 +54,63 @@ func TestStderrTail(t *testing.T) {
 			}
 			if got := out.String(); got != strings.Join(tc.writes, "") {
 				t.Errorf("out = %q, want the input as is", got)
+			}
+		})
+	}
+}
+
+// numberedLines は、from から to までの番号を 1 行ずつ書いた文字列を返す。
+func numberedLines(from, to int) string {
+	var sb strings.Builder
+	for i := from; i <= to; i++ {
+		sb.WriteString(strconv.Itoa(i) + "\n")
+	}
+	return sb.String()
+}
+
+// TestPickStderrLines は、上限のメッセージに添える行の選び方（理由の行を 1 行目に置くか、末尾の 3 行か）を確かめる。
+//
+// req: FR-414
+func TestPickStderrLines(t *testing.T) {
+	var node []string
+	node = append(node, "/srv/x.js:1", "Error: Cannot find module 'x'")
+	for i := range 10 {
+		node = append(node, "    at Module._resolveFilename (node:internal/modules/cjs/loader:"+strconv.Itoa(i)+")")
+	}
+	node = append(node, "", "Node.js v26.1.0")
+	var panicOut []string
+	panicOut = append(panicOut, "panic: boom", "")
+	for i := range 4 {
+		panicOut = append(panicOut, "main.f"+strconv.Itoa(i)+"()", "\t/src/main.go:"+strconv.Itoa(i)+" +0x1d")
+	}
+	tests := []struct {
+		name   string
+		output string
+		want   []string
+	}{
+		{"node の例外", strings.Join(node, "\n") + "\n", []string{
+			"Error: Cannot find module 'x'",
+			"at Module._resolveFilename (node:internal/modules/cjs/loader:9)",
+			"Node.js v26.1.0",
+		}},
+		{"Go の panic", strings.Join(panicOut, "\n") + "\n", []string{"panic: boom", "main.f3()", "/src/main.go:3 +0x1d"}},
+		{"理由の行だけ", "gopls: unknown flag: -x\n", []string{"gopls: unknown flag: -x"}},
+		{"Python の Traceback", "Traceback (most recent call last):\n  File \"a.py\", line 3, in <module>\n    main()\n" +
+			"  File \"a.py\", line 2, in main\n    raise ValueError(\"bad\")\nValueError: bad\n", []string{
+			"File \"a.py\", line 2, in main", "raise ValueError(\"bad\")", "ValueError: bad",
+		}},
+		{"理由の行が末尾の 2 行の中", "a\nb\nfatal: c\nd\n", []string{"b", "fatal: c", "d"}},
+		{"大文字と小文字を区別しない", "EXCEPTION here\n1\n2\n3\n", []string{"EXCEPTION here", "2", "3"}},
+		{"最後の理由の行", "error: first\nerror: second\n1\n2\n3\n", []string{"error: second", "2", "3"}},
+		{"理由の行が無い", "1\n2\n3\n4\n", []string{"2", "3", "4"}},
+		{"理由の行が押し出された", "panic: gone\n" + numberedLines(1, stderrTailLines), strings.Fields(numberedLines(stderrTailLines-2, stderrTailLines))},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tail := &stderrTail{}
+			_, _ = tail.Write([]byte(tc.output))
+			if got := pickStderrLines(tail.tail()); !slices.Equal(got, tc.want) {
+				t.Errorf("picked = %q, want %q", got, tc.want)
 			}
 		})
 	}
@@ -106,7 +164,21 @@ func TestServerCrashStderr(t *testing.T) {
 			t.Errorf("message = %+v, want %q", m, want)
 		}
 	})
+	t.Run("理由の行の後にスタック", func(t *testing.T) {
+		h := startHost(t, hostOptions{maxRestarts: 0, args: []string{
+			"-crash-stderr", `Error: Cannot find module 'x'\n` + strings.Repeat(`    at f (a.js:1)\n`, 10) + `\nNode.js v26.1.0\n`,
+		}})
+		h.open(1, "a.go", "a")
+		h.diagnosticsAt(1, 1)
+		h.change(1, edit(0, 0, 0, 0, "CRASH "))
+		m := receive(t, h.msgs, "message/show")
+		want := base + "。標準エラー出力の末尾: Error: Cannot find module 'x' / at f (a.js:1) / Node.js v26.1.0"
+		if m.Text != want {
+			t.Errorf("message = %q, want %q", m.Text, want)
+		}
+	})
 	t.Run("大きな出力", func(t *testing.T) {
+		discardStderr(t)
 		h := startHost(t, hostOptions{maxRestarts: 0, args: []string{
 			"-crash-stderr", strings.Repeat("z", 1000) + `\n`, "-crash-stderr-repeat", "2000",
 		}})
@@ -137,6 +209,38 @@ func TestServerCrashStderr(t *testing.T) {
 			t.Errorf("goroutines copying stderr: %d after the exit, %d before", n, running)
 		}
 	})
+}
+
+// discardStderr は、テストの間、言語サーバーの標準エラー出力を go test の出力へ流さないようにする。
+// startHost より前に呼ぶ（Cleanup は後に登録したものから動くので、拡張機能を止めた後に戻す）。
+func discardStderr(t *testing.T) {
+	t.Helper()
+	old := stderrOut
+	stderrOut = io.Discard
+	t.Cleanup(func() { stderrOut = old })
+}
+
+// TestServerCrashStderrLastRun は、再起動を挟んで上限に達したとき、上限のメッセージに添えるのが、最後に終了した回の
+// 標準エラー出力の末尾だけであること（前の回の出力が混ざらないこと）を確かめる。
+//
+// req: FR-414
+func TestServerCrashStderrLastRun(t *testing.T) {
+	count := filepath.Join(t.TempDir(), "crashes")
+	h := startHost(t, hostOptions{maxRestarts: 1, args: []string{"-crash-stderr", `run %n\n`, "-crash-count", count}})
+	h.open(1, "a.go", "a")
+	h.diagnosticsAt(1, 1)
+	h.change(1, edit(0, 0, 0, 0, "CRASH "))
+	v := h.vers[1]
+	h.diagnosticsAt(1, v) // 終了で消した診断
+	if m := receive(t, h.msgs, "message/show"); m.Level != ext.MessageWarning || strings.Contains(m.Text, "標準エラー出力") {
+		t.Errorf("first exit: message = %+v", m)
+	}
+	h.diagnosticsAt(1, v) // 再起動した言語サーバーの診断
+	h.change(1, edit(0, 0, 0, 0, "CRASH "))
+	m := receive(t, h.msgs, "message/show")
+	if !strings.HasSuffix(m.Text, "もう起動しない。標準エラー出力の末尾: run 2") {
+		t.Errorf("second exit: message = %q, want only the output of the second run", m.Text)
+	}
 }
 
 // TestServerStderrHeldByChild は、言語サーバーが起動した子のプロセスが標準エラー出力を持ち続けていても、

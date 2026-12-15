@@ -79,6 +79,7 @@ var (
 	noPush       = flag.Bool("no-push", false, "textDocument/publishDiagnostics を送らない")
 	crashStderr  = flag.String("crash-stderr", "", "CRASH で終わる前に、標準エラー出力へ書く文字列")
 	crashRepeat  = flag.Int("crash-stderr-repeat", 1, "-crash-stderr の文字列を書く回数")
+	crashCount   = flag.String("crash-count", "", "CRASH で終わった回数を数えるファイル。-crash-stderr の %n を、この回を含めた回数に替える")
 	sections     = flag.String("config-sections", "fake,other", "initialized の後に workspace/configuration で問い合わせる section（, で区切る。空は空の section、"+noSection+" は section の無い項目）")
 )
 
@@ -280,6 +281,17 @@ func publish(uri string) {
 		})
 	}
 	_ = conn.Notify("textDocument/publishDiagnostics", map[string]any{"uri": uri, "version": v, "diagnostics": diags})
+}
+
+// countCrash は、ファイル path に 1 行を書き足し、書き足した後の行の数（CRASH で終わった回数）を返す。
+func countCrash(path string) int {
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err == nil {
+		_, _ = f.WriteString("crash\n")
+		_ = f.Close()
+	}
+	b, _ := os.ReadFile(path) //nolint:gosec // テストが渡したファイルである
+	return strings.Count(string(b), "\n")
 }
 
 func main() {
@@ -616,6 +628,9 @@ func notification(_ context.Context, n *rpc.Notification) {
 				s, err := strconv.Unquote(`"` + *crashStderr + `"`)
 				if err != nil {
 					s = *crashStderr
+				}
+				if *crashCount != "" {
+					s = strings.ReplaceAll(s, "%n", strconv.Itoa(countCrash(*crashCount)))
 				}
 				_, _ = os.Stderr.WriteString(strings.Repeat(s, *crashRepeat))
 			}

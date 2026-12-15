@@ -2,6 +2,7 @@ package main
 
 import (
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -9,12 +10,20 @@ import (
 	"unicode/utf8"
 )
 
-// stderrTailLines は、言語サーバーの標準エラー出力のうち、末尾から覚えておく行の数である。値は仮。
-const stderrTailLines = 3
+// stderrTailLines は、言語サーバーの標準エラー出力のうち、末尾から覚えておく行の数である。
+// node の例外や Go の panic は、理由の行の後にスタックが続くので、理由の行（isReasonLine）が残るように多めに持つ。値は仮。
+const stderrTailLines = 40
+
+// stderrDetailLines は、再起動の回数の上限に達したメッセージに添える行の数である（stderrDetail）。値は仮。
+const stderrDetailLines = 3
 
 // stderrTailLineBytes は、言語サーバーの標準エラー出力の 1 行のうち、覚えておく先頭のバイト数である。
 // 超えた分は捨て、行の終わりに "…" を付ける。改行の無い大きな出力でも、覚える量はこの値と行の数の積を超えない。値は仮。
 const stderrTailLineBytes = 200
+
+// stderrOut は、言語サーバーの標準エラー出力をそのまま流す先である。拡張機能の標準エラー出力で、本体が記録（--log）に書く。
+// テストが大きな出力を go test の出力へ流さないように差し替える。
+var stderrOut io.Writer = os.Stderr
 
 // stderrWaitDelay は、言語サーバーのプロセスが終了してから、標準エラー出力のパイプが閉じるのを待つ時間の上限である。
 // 言語サーバーが起動した子のプロセスが標準エラー出力を持ち続けていても、この時間でパイプを閉じ、読み取りの goroutine を終わらせる
@@ -168,11 +177,48 @@ func isBidiControl(r rune) bool {
 	return (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)
 }
 
-// stderrDetail は、再起動の回数の上限に達したメッセージに添える、言語サーバーの標準エラー出力の末尾である。
-// 行は " / " で繋いで 1 行にする（メッセージの行は 1 行で出すため）。出力が無ければ空である。
+// stderrDetail は、再起動の回数の上限に達したメッセージに添える、言語サーバーの標準エラー出力の末尾である（FR-414）。
+// lines は覚えている末尾の行（stderrTail.tail）で、そこから pickStderrLines で選んだ行を " / " で繋いで 1 行にする
+// （メッセージの行は 1 行で出すため）。出力が無ければ空である。
 func stderrDetail(lines []string) string {
-	if len(lines) == 0 {
+	picked := pickStderrLines(lines)
+	if len(picked) == 0 {
 		return ""
 	}
-	return "。標準エラー出力の末尾: " + strings.Join(lines, " / ")
+	return "。標準エラー出力の末尾: " + strings.Join(picked, " / ")
+}
+
+// pickStderrLines は、覚えている末尾の行 lines から、メッセージに添える行を選ぶ。
+// 理由の行（isReasonLine）のうち最後のものが、末尾の stderrDetailLines-1 行より前にあれば、それを 1 行目に置き、
+// 続けて末尾の stderrDetailLines-1 行を置く（node の例外の `Error: …` の後の `at …`、Go の `panic: …` の後のスタック）。
+// 理由の行が無いか、末尾の stderrDetailLines-1 行に含まれるなら、末尾の stderrDetailLines 行を置く。
+// 理由の行が覚えている行より前に押し出されていれば、選べない。
+func pickStderrLines(lines []string) []string {
+	rest := stderrDetailLines - 1
+	tail := lines[max(len(lines)-stderrDetailLines, 0):]
+	for i := len(lines) - 1; i >= 0; i-- {
+		if !isReasonLine(lines[i]) {
+			continue
+		}
+		if i >= len(lines)-rest {
+			return tail
+		}
+		return append([]string{lines[i]}, lines[len(lines)-rest:]...)
+	}
+	return tail
+}
+
+// reasonWords は、理由の行（isReasonLine）が含む語である。大文字と小文字を区別しない。
+var reasonWords = []string{"error", "panic", "fatal", "exception"}
+
+// isReasonLine は、標準エラー出力の行が、終了の理由を書いた行らしいかを返す。reasonWords のどれかを含めば理由の行とする。
+// 言語や言語サーバーで分けず、語を含むかだけで決める。
+func isReasonLine(s string) bool {
+	s = strings.ToLower(s)
+	for _, w := range reasonWords {
+		if strings.Contains(s, w) {
+			return true
+		}
+	}
+	return false
 }
