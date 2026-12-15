@@ -387,11 +387,15 @@ type providerSpec struct {
 	modes MapMode
 	// desc は、キーの一覧（FR-90）に出す説明文である。
 	desc string
+	// cmdline が空でなければ、既定のキーは操作 id を呼ばずに、コマンドラインに cmdline を入れて止まる
+	// （editcmd.CommandLineExtension の操作。#659）。id は設定の keymap に書ける操作の ID（Actions）として残る。
+	cmdline string
 }
 
 // providerKeys は、LSP と DAP の操作の既定のキーである（要件定義 4.11 の 2 つの表。FR-95、FR-96）。
 // K、gq、<C-]> は Vim の標準の操作と重なるが、nvim が LSP の有効なバッファで同じキーを LSP の操作にしているのに合わせる（基本設計 6.3）。
 // <leader>l? と <leader>d?（キーの一覧。FR-90）は keyListKeys にある。補完は、まだ割り当てない。
+// 名前の変更の <leader>ln は、新しい名前を受け取るために、操作 rename を呼ばずにコマンドラインに :rename と空白を入れて止まる（cmdline。#659）。
 //
 // req: FR-95, FR-96
 var providerKeys = []providerSpec{
@@ -405,7 +409,7 @@ var providerKeys = []providerSpec{
 	{keys: "<Leader>lt", id: ProviderPeekPrefix + "typeDefinition", kind: BindAction, desc: "型の定義をポップアップで見る（LSP）"},
 	{keys: "<Leader>lT", id: "typeDefinition", kind: BindAction, desc: "型の定義へ移る（LSP）"},
 	{keys: "<Leader>lr", id: "references", kind: BindAction, desc: "参照の一覧（LSP）"},
-	{keys: "<Leader>ln", id: "rename", kind: BindAction, desc: "名前を変える（LSP）"},
+	{keys: "<Leader>ln", id: "rename", kind: BindAction, desc: "名前を変える（LSP）", cmdline: "rename "},
 	{keys: "<Leader>la", id: "codeAction", kind: BindAction, desc: "コードアクション（LSP）"},
 	{keys: "<Leader>ls", id: "documentSymbols", kind: BindAction, desc: "ファイルのシンボルの一覧（LSP）"},
 	{keys: "<Leader>lS", id: "workspaceSymbols", kind: BindAction, desc: "ワークスペースのシンボルの一覧（LSP）"},
@@ -531,8 +535,10 @@ func ProviderGroup(id string) string {
 	return ""
 }
 
-// ProviderOperations は、既定のキーで呼べる、提供者へ振り分ける操作の ID の一覧を、表の順に重なりなく返す。
+// ProviderOperations は、既定のキーの表（providerKeys）にある、提供者へ振り分ける操作の ID の一覧を、表の順に重なりなく返す。
 // ProviderPeekPrefix の付いたものと診断のものを含む。キーの一覧（keyListKeys）は含まない。
+// 既定のキーが操作を呼ばずにコマンドラインに入る行（cmdline。<leader>ln の rename）の ID も含む。その操作は既定のキーからは呼ばれず、
+// 設定の keymap で割り当てたキーとコマンドラインから呼ばれる。
 func ProviderOperations() []string {
 	var ids []string
 	seen := map[string]bool{}
@@ -566,7 +572,7 @@ func DefaultKeymapLeader(leader []editcmd.Key) (m *Keymap, errs []error) {
 	for _, s := range providerKeys {
 		keys, err := editcmd.ParseKeysLeader(s.keys, leader)
 		if err == nil {
-			err = m.Bind(Binding{Kind: s.kind, Modes: s.modes, Keys: keys, Ref: editcmd.Ref{ID: s.id, Extension: ProviderExtension}, Description: s.desc})
+			err = m.Bind(providerBinding(s, keys))
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("本体の操作 %s の既定のキー %s を登録できない: %w", s.id, s.keys, err))
@@ -592,6 +598,36 @@ func DefaultKeymapLeader(leader []editcmd.Key) (m *Keymap, errs []error) {
 		}
 	}
 	return m, errs
+}
+
+// providerBinding は、providerKeys の行 s を、キーの列 keys の登録にする。
+// cmdline が空なら提供者へ振り分ける操作 s.id（Ref.Extension が ProviderExtension）、空でなければコマンドラインに cmdline を入れて止まる操作
+// （Ref.Extension が editcmd.CommandLineExtension、Ref.ID が cmdline）にする。
+//
+// req: FR-95
+func providerBinding(s providerSpec, keys []editcmd.Key) Binding {
+	if s.cmdline == "" {
+		return Binding{Kind: s.kind, Modes: s.modes, Keys: keys, Ref: editcmd.Ref{ID: s.id, Extension: ProviderExtension}, Description: s.desc}
+	}
+	return Binding{
+		Kind: s.kind, Modes: s.modes, Keys: keys, Ref: editcmd.Ref{ID: s.cmdline, Extension: editcmd.CommandLineExtension},
+		NextMode: editcmd.ModeCommandLine, Description: s.desc + "。コマンドラインに :" + strings.TrimSpace(s.cmdline) + " を入れる",
+	}
+}
+
+// CommandLineAction は、コマンドラインに文字列を入れて止まる既定のキーの登録（providerBinding。Ref.ID が cmdline）について、
+// その既定のキーが代わりに受け持つ提供者の操作の ID（<leader>ln の "rename " なら rename）を返す。
+// 既定のキーの表（providerKeys）に cmdline の行が無ければ ok は false である。
+// internal/editor がコマンドラインへ入る前に提供者の有無を確かめるのと、文書の生成（cmd/docgen）が既定のキーを操作の ID の行に出すのに使う。
+//
+// req: FR-95
+func CommandLineAction(cmdline string) (id string, ok bool) {
+	for _, s := range providerKeys {
+		if s.cmdline != "" && s.cmdline == cmdline {
+			return s.id, true
+		}
+	}
+	return "", false
 }
 
 // builtinTables は、本体の操作の表と、その種類である。順は、ID から操作を引くとき（UserBinding）の優先の順でもある。

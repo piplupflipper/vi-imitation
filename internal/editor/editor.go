@@ -1216,6 +1216,7 @@ func (e *Editor) initState(bs *bufferState) {
 	bs.state.Ex.FileEnv = editorFileEnv{e: e}
 	bs.state.Interrupted = e.interrupt.Load
 	bs.state.KeyHook = func(k editcmd.Key, insert bool) (bool, []editcmd.Key, error) { return e.popupStateKey(bs, k, insert) }
+	bs.state.CommandLineCheck = func(text string) error { return e.commandLineProvider(bs, text) }
 	if err := e.host.OpenBuffer(exthost.BufferSnapshot{
 		ID: bs.id, Path: bs.path, FileType: bs.fileType(), Version: b.Version(), Text: b.Text(),
 		NoFinalNewline: !finalNewline(b),

@@ -53,6 +53,27 @@ func (x *extQuery) provider(op ext.Operation) (string, error) {
 	return id, nil
 }
 
+// commandLineProvider は、コマンドラインに text を入れて止まる既定のキー（<leader>ln の "rename "。editcmd.CommandLineExtension）で、
+// コマンドラインへ入る前に、bs でその操作を引き受ける提供者があるかを確かめる（command.State.CommandLineCheck）。
+// 無ければ、操作を直接呼んだときと同じ文言（errNoProvider）を返し、コマンドラインへ入らせない。打った名前が無駄にならないよう、
+// キーを打った時点で知らせる（#659 のレビューの推奨 5）。
+// text が既定のキーの表の行に当たらなければ確かめない。:rename を手で打ったときと、設定の keymap の展開（"<F2>": ":rename "）は
+// ここを通らず、今までどおり <CR> の後に提供者を選ぶ。
+//
+// req: FR-94, FR-95
+func (e *Editor) commandLineProvider(bs *bufferState, text string) error {
+	id, ok := input.CommandLineAction(text)
+	if !ok {
+		return nil
+	}
+	op, _ := providerParams(id, "")
+	ft := bs.fileType()
+	if _, ok := e.host.Provider(op, ft); !ok {
+		return errNoProvider(op, ft)
+	}
+	return nil
+}
+
 // providerAction は、キーかコマンドラインから呼んだ、提供者へ振り分ける操作を行う。
 // 結果の扱いは command/execute（Action）と同じである。
 //

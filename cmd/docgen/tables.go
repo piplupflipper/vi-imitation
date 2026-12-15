@@ -91,10 +91,21 @@ func writeActions(w *bytes.Buffer) error {
 	type defaultKey struct {
 		label string
 		modes input.MapMode // 登録が有効なモード（normal、visual、insert の 3 つに限る）
+		// note は、キーに添える注である。操作を呼ばずにコマンドラインに入る既定のキー（<Leader>ln）に、入れる文字列を書く。
+		note string
 	}
 	keys := map[string][]defaultKey{} // ID と種類から、既定のキーへ
 	for i, bd := range a {
-		if !bd.Ref.Builtin() && !bd.Ref.Provider() {
+		id, note := bd.Ref.ID, ""
+		switch {
+		case bd.Ref.CommandLine():
+			// コマンドラインに文字列を入れて止まる既定のキーは、代わりに受け持つ操作の行に出す（#659 のレビューの推奨 2）。
+			op, ok := input.CommandLineAction(bd.Ref.ID)
+			if !ok {
+				return fmt.Errorf("コマンドラインに %q を入れる既定のキーの操作が無い", bd.Ref.ID)
+			}
+			id, note = op, "操作を呼ばずに、コマンドラインに "+code(":"+bd.Ref.ID)+" を入れて止まる"
+		case !bd.Ref.Builtin() && !bd.Ref.Provider():
 			continue
 		}
 		label := editcmd.KeysString(bd.Keys)
@@ -106,12 +117,12 @@ func writeActions(w *bytes.Buffer) error {
 			}
 			label = "<Leader>" + editcmd.KeysString(rest)
 		}
-		k := actionKey(bd.Ref.ID, bd.Kind)
+		k := actionKey(id, bd.Kind)
 		modes := bd.Modes & (keymapModes | input.MapOperatorPending)
 		if j := slices.IndexFunc(keys[k], func(d defaultKey) bool { return d.label == label }); j >= 0 {
 			keys[k][j].modes |= modes
 		} else {
-			keys[k] = append(keys[k], defaultKey{label, modes})
+			keys[k] = append(keys[k], defaultKey{label, modes, note})
 		}
 	}
 	kinds := map[input.BindingKind]string{input.BindMotion: "モーション", input.BindOperator: "オペレーター", input.BindTextObject: "テキストオブジェクト", input.BindAction: "操作"}
@@ -130,6 +141,9 @@ func writeActions(w *bytes.Buffer) error {
 					label = strings.TrimPrefix(label+"、オペレーターの後", "、")
 				}
 				s += "（" + label + "）"
+			}
+			if k.note != "" {
+				s += "（" + k.note + "）"
 			}
 			ks = append(ks, s)
 		}

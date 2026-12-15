@@ -54,6 +54,8 @@
 「既定のキー」は、本体の既定のキーマップでその操作に割り当てたキーである。
 キーの後の括弧は、そのキーが効くモードが「モード」の列の一部だけであることを表す（`lowercase` の `u` は `visual` だけで、`normal` の `u` は `undo`）。
 「オペレーターの後」は、オペレーターに続けて打ったとき（`d` の後など）だけ効くことを表す。
+「操作を呼ばずに」の括弧は、既定のキーがその操作を直接呼ばず、コマンドラインに操作の名前を入れて止まることを表す（`rename` の `<Leader>ln`。新しい名前を打って `<CR>` で実行する）。
+設定の `keymap` で `{ "action": "rename" }` を割り当てたキーは、操作を直接呼ぶ。
 `<Leader>` で始まるキーは、`leader` を変えると、そのキーで始まる。
 LSP と DAP の操作（`hover`、`debug.continue` など）は、その操作を引き受ける拡張機能（LSP、DAP）を読み込んだときだけ働く。
 
@@ -212,7 +214,7 @@ LSP と DAP の操作（`hover`、`debug.continue` など）は、その操作�
 | `peek.typeDefinition` | 操作 | normal | `<Leader>lt` | 型の定義をポップアップで見る（LSP） |
 | `typeDefinition` | 操作 | normal | `<Leader>lT` | 型の定義へ移る（LSP） |
 | `references` | 操作 | normal | `<Leader>lr` | 参照の一覧（LSP） |
-| `rename` | 操作 | normal | `<Leader>ln` | 名前を変える（LSP） |
+| `rename` | 操作 | normal | `<Leader>ln`（操作を呼ばずに、コマンドラインに `:rename ` を入れて止まる） | 名前を変える（LSP） |
 | `codeAction` | 操作 | normal | `<Leader>la` | コードアクション（LSP） |
 | `documentSymbols` | 操作 | normal | `<Leader>ls` | ファイルのシンボルの一覧（LSP） |
 | `workspaceSymbols` | 操作 | normal | `<Leader>lS` | ワークスペースのシンボルの一覧（LSP） |
