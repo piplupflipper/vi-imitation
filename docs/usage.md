@@ -3553,6 +3553,8 @@ pnpm の `node_modules/.bin/tsc` は、PATH の `node` を呼ぶシェルのス�
 整形ツールは、`extensions.settings.formatter.formatters` に、コマンド、引数、使うファイルの種類を書いて足す。
 既定では何も書いていないので、設定を書くまでは何もしない。
 同梱の `config.example.jsonc` に、biome、taplo、ruff、stylua、shfmt、fish_indent、clang-format、rustfmt の例がある。
+例の項目はすべてコメントにしてあるので、入れた整形ツールの項目だけコメントを外して使う。
+入れていない整形ツールの項目を残すと、そのファイルの種類を保存するたびに、下の表の「整形ツールが見つからない」の知らせが出る。
 
 ```jsonc
 {
@@ -3602,7 +3604,7 @@ pnpm の `node_modules/.bin/tsc` は、PATH の `node` を呼ぶシェルのス�
 | 整形ツールが見つからない | 書き換えずに書き出し、`整形ツール clang-format が見つからない（node_modules/.bin、.venv/bin、PATH を探した）` と出す。そのファイルの種類を保存するたびに出る |
 | `willSaveTimeoutMs` を超えた | 待たずに書き換えずに書き出し、`拡張機能 formatter の整形が期限（1000 ms）を超えたので、整形を待たずに保存しました（期限は extensions.willSaveTimeoutMs）` と出す。括弧の中の値は設定した期限 |
 
-2026-11-21 に、同梱の `config.example.jsonc` の設定で、biome 2.4.15、taplo 0.10.0、ruff 0.15.16、stylua 2.5.2、shfmt v3.12.0、fish_indent 4.9.3、rustfmt 1.9.0 を tmux の中で使い、`:w` で整形されることを確かめた。
+2026-11-21 に、同梱の `config.example.jsonc` の設定（当時は項目をコメントにしていなかった）で、biome 2.4.15、taplo 0.10.0、ruff 0.15.16、stylua 2.5.2、shfmt v3.12.0、fish_indent 4.9.3、rustfmt 1.9.0 を tmux の中で使い、`:w` で整形されることを確かめた。
 
 #### 整形ツールの設定からのインデント
 
@@ -3657,7 +3659,7 @@ LSP の拡張機能も、`gq`、`:format`、`:w` の前に整形する。
 同じファイルの種類で両方を使うと、次のとおりになる。
 
 - `gq` と `:format` は、`formatters` に書いたファイルの種類では整形ツールで、書いていないファイルの種類（Go など）では言語サーバーで整形する
-- `:w` の前は、整形ツールで整形した後に、言語サーバーも整形する。2 つの整形は別の変更になるので、`u` 1 回では言語サーバーの整形だけが戻り、整形の前に戻すには `u` を 2 回打つ。整形ツールだけで整形するには、その言語サーバーの設定に `"formatOnSave": false` を書く（同梱の `config.example.jsonc` の Python の pyright がこの形である）
+- `:w` の前は、整形ツールで整形した後に、言語サーバーも整形する。2 つの整形は別の変更になるので、`u` 1 回では言語サーバーの整形だけが戻り、整形の前に戻すには `u` を 2 回打つ。整形ツールだけで整形するには、その言語サーバーの設定に `"formatOnSave": false` を書く（同梱の `config.example.jsonc` の Python の pyright と TypeScript の vtsls がこの形である。ruff と biome の項目のコメントを外す前提なので、外さなければ、この 2 つのファイルの種類は保存の前に整形されない）
 
 ```jsonc
 {

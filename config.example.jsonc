@@ -387,7 +387,8 @@
             // pyright-langserver が PATH に無いときに案内する mise の道具の ID。
             // 版は、自分の mise の設定（~/.config/mise/config.toml）に書いた版に合わせる
             "mise": "npm:pyright@1.1.410",
-            // Python は下の ruff で整形するので、言語サーバーには保存の前の整形をさせない（nvim の conform.nvim の lsp_format = "never"）
+            // Python の整形は下の formatter の ruff に任せる（ruff の項目のコメントを外して使う）ので、
+            // 言語サーバーには保存の前の整形をさせない（nvim の conform.nvim の lsp_format = "never"）
             "formatOnSave": false,
           },
           // pyproject.toml に [tool.ty] があり [tool.pyright] が無いプロジェクトでは、pyright の代わりに ty を使う。
@@ -414,7 +415,8 @@
             "args": ["--stdio"],
             "rootMarkers": ["tsconfig.json", "jsconfig.json", "package.json", ".git"],
             "mise": "npm:@vtsls/language-server@0.3.0",
-            // TypeScript と JavaScript は下の biome で整形するので、言語サーバーには保存の前の整形をさせない
+            // TypeScript と JavaScript の整形は下の formatter の biome に任せる（biome の項目のコメントを外して使う）ので、
+            // 言語サーバーには保存の前の整形をさせない。biome を使わず vtsls に整形させるなら、この行を消す
             "formatOnSave": false,
           },
           "tsgo": {
@@ -438,27 +440,29 @@
       // 無ければ PATH から探す。見つからない整形ツールは、そのファイルの種類で保存するたびに知らせ、整形せずに書き出す。
       // 引数は conform.nvim（016802d）の定義に合わせた。
       // biome、prettier、ruff を書いたファイルの種類では、その整形ツールの設定ファイル（biome.json、.prettierrc、pyproject.toml など）から
-      // インデントの文字と幅を読み、.editorconfig より優先する（:set で変えた値には勝たない）
+      // インデントの文字と幅を読み、.editorconfig より優先する（:set で変えた値には勝たない）。
+      // 整形ツールの項目は、すべてコメントにしてある。入れた整形ツールの項目だけコメントを外して使う
+      // （入れていない整形ツールの項目を残すと、そのファイルの種類を保存するたびに「見つからない」と出る）
       "formatter": {
         "formatters": [
-          {
-            // 整形に加えて、lint の修正と import の並べ替えもする
-            "command": "biome",
-            "args": ["check", "--write", "--stdin-file-path={path}"],
-            "fileTypes": ["json", "jsonc", "typescript", "typescriptreact", "javascript", "javascriptreact", "css", "graphql"],
-          },
-          { "command": "taplo", "args": ["format", "--stdin-filepath", "{path}", "-"], "fileTypes": ["toml"] },
-          { "command": "ruff", "args": ["format", "--force-exclude", "--stdin-filename", "{path}", "-"], "fileTypes": ["python"] },
-          {
-            "command": "stylua",
-            "args": ["--search-parent-directories", "--respect-ignores", "--stdin-filepath", "{path}", "-"],
-            "fileTypes": ["lua"],
-          },
-          { "command": "shfmt", "args": ["-filename", "{path}"], "fileTypes": ["sh", "bash"] },
-          { "command": "fish_indent", "fileTypes": ["fish"] },
-          { "command": "clang-format", "args": ["-assume-filename", "{path}"], "fileTypes": ["c", "cpp"] },
-          // conform.nvim は Cargo.toml の edition を読むが、ここでは 2021 に決めて渡す
-          { "command": "rustfmt", "args": ["--emit=stdout", "--edition=2021"], "fileTypes": ["rust"] },
+          // {
+          //   // 整形に加えて、lint の修正と import の並べ替えもする
+          //   "command": "biome",
+          //   "args": ["check", "--write", "--stdin-file-path={path}"],
+          //   "fileTypes": ["json", "jsonc", "typescript", "typescriptreact", "javascript", "javascriptreact", "css", "graphql"],
+          // },
+          // { "command": "taplo", "args": ["format", "--stdin-filepath", "{path}", "-"], "fileTypes": ["toml"] },
+          // { "command": "ruff", "args": ["format", "--force-exclude", "--stdin-filename", "{path}", "-"], "fileTypes": ["python"] },
+          // {
+          //   "command": "stylua",
+          //   "args": ["--search-parent-directories", "--respect-ignores", "--stdin-filepath", "{path}", "-"],
+          //   "fileTypes": ["lua"],
+          // },
+          // { "command": "shfmt", "args": ["-filename", "{path}"], "fileTypes": ["sh", "bash"] },
+          // { "command": "fish_indent", "fileTypes": ["fish"] },
+          // { "command": "clang-format", "args": ["-assume-filename", "{path}"], "fileTypes": ["c", "cpp"] },
+          // // conform.nvim は Cargo.toml の edition を読むが、ここでは 2021 に決めて渡す
+          // { "command": "rustfmt", "args": ["--emit=stdout", "--edition=2021"], "fileTypes": ["rust"] },
         ],
       },
       // 色コード（#ff0000、red など）の範囲を、その色の背景で塗る（nvim の nvim-colorizer.lua に当たる）。説明は docs/usage.md の「色コードの着色」にある。
