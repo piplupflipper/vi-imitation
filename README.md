@@ -21,6 +21,12 @@ dist/vi-imitation-<コミット>-<OS>-<アーキテクチャ>/vi-imitation [フ�
 `make build` で作る `bin/vi-imitation` でも起動はできるんだけど、標準の拡張機能（LSP とか DAP とか）が入らないの🥺
 ちゃんと使うなら `make dist` のほうにしてね〜！
 
+構文ハイライトが最初から付くのは Go と JSON と JSONC だけなの🎨
+Python とかに色を付けたいときは、設定に tree-sitter のパーサを足してね〜（`config.example.jsonc` の `treesitter` のとこにコメントアウトした例があるよ🐍）
+パーサは手元で取ってきてビルドするから、PATH に `git` と C コンパイラ（`cc`）が要るの🧰
+Markdown の装飾も、初めて使うときに同じように文法をビルドするよ〜
+くわしくは [docs/usage.md](docs/usage.md) の「パーサを足す」を見てね👀
+
 毎日使うなら `make install` が楽ちん🏠
 配布物を `~/.local/share/vi-imitation/` に写して、`current` をその版に張り替えてくれるよ〜
 `~/.local/bin/vi-imitation` に symlink も置くから、`~/.local/bin` が PATH に入ってれば名前だけで起動できる🪄

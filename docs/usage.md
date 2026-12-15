@@ -25,6 +25,9 @@ tree-sitter の拡張機能（`extensions/treesitter/`）だけは glibc に動�
 2026-11-20 に Ubuntu の glibc 2.43 の上で作った配布物では、この拡張機能が要求する glibc のシンボルの版は `GLIBC_2.34` までだった（`objdump -T`）。
 古い glibc（AlmaLinux 8 の 2.28 など）と musl（Alpine など）の環境では、この拡張機能が起動せず、構文の色付けと tree-sitter のテキストオブジェクトを使えない。本体とほかの拡張機能は動く。
 
+配布物を動かすだけなら、C コンパイラと `git` は要らない。
+同梱していない言語（Python など）の tree-sitter のパーサを足したとき（[パーサを足す](#パーサを足す)）と、Markdown の装飾を初めて使うとき（[Markdown を装飾して見せる](#markdown-を装飾して見せる)）だけ、利用者の手元で文法を取得してビルドするので、PATH の `git` と C コンパイラ（`cc`）と、取得のためのネットワークが要る。
+
 ### 配布物を置く
 
 `make install` は、`make dist` の配布物を `$XDG_DATA_HOME/vi-imitation/<配布物の名前>/`（`XDG_DATA_HOME` が空なら `~/.local/share/vi-imitation/`）に写し、同じ場所の `current` をそのディレクトリへの symlink に張り替える。
@@ -2933,6 +2936,11 @@ hlchunk.nvim との違いは次のとおりである（[基本設計](basic-desi
 
 同梱していない言語は、その言語の tree-sitter のパーサ（文法）の git のリポジトリと版を、設定ファイルの `extensions.settings.treesitter.parsers` に書いて足す（FR-142）。
 例は tree-sitter-python の v0.25.0 を足すものである。
+設定の例（`config.example.jsonc`）の `treesitter` の節にも、同じ例をコメントアウトして書いてある。
+
+パーサは配布物に入っておらず、利用者の手元で取得してビルドする。
+このため、パーサを足すと、PATH に `git` と C コンパイラ（既定は `cc`。下の表の `compiler` で替えられる）が要る。
+同梱の言語（Go、JSON、JSONC）の構文ハイライトだけを使うなら、どちらも要らない。
 
 ```jsonc
 {
