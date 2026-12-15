@@ -36,7 +36,8 @@ var (
 	// errTabSplitOutsideMux は、端末多重化ソフトの外（FR-60。ペインを知らない、Config.SplitPane が無い）で :tab.split を打ったことを表す。
 	errTabSplitOutsideMux = errors.New("端末多重化ソフト（tmux、herdr）の外では、タブを新しいペインへ切り出せません")
 	// errTabSplitPending は、前の :tab.split のペインの client を待っている間に、次の :tab.split を打ったことを表す。
-	errTabSplitPending = errors.New("前に切り出したタブのペインの client が繋ぐのを待っています（30 秒まで）") // errTabSplitInPopup と errTabSplitInPane は、フォーカスのあるポップアップの中と、ペインの部品（pane/open）の中で
+	errTabSplitPending = errors.New("前に切り出したタブのペインの client が繋ぐのを待っています（30 秒まで）")
+	// errTabSplitInPopup と errTabSplitInPane は、フォーカスのあるポップアップの中と、ペインの部品（pane/open）の中で
 	// :tab.split を打ったことを表す（doAction。:tab.send と同じ扱い）。
 	errTabSplitInPopup = errors.New("ポップアップの中ではタブを切り出せません（:tabopen でタブへ広げるか、ポップアップを閉じてから切り出します）")
 	errTabSplitInPane  = errors.New("ペインの部品の中ではタブを切り出せません（切り出すタブのある client のペインへ移ってから切り出します）")
