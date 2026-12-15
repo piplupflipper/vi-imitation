@@ -465,6 +465,16 @@ func runFakeExt(mode string) int {
 					_ = reply(ext.ViewKeyResult{})
 				}()
 			}
+			if e.Kind == server.ViewKey && e.Key == "fake.peek" {
+				// popupKeys の zp は、fakeOpenedPath のファイルの 1 行目を、Peek と Focus と LeavePane を付けた editor/open で
+				// 「ポップアップで見る」（FR-110、FR-413）。応答を受けたら "picked peek err=<誤り>" を出す。
+				go func() {
+					_, err := s.OpenEditor(hostCtx, ext.EditorOpenParams{
+						Path: fakeOpenedPath(os.Getppid()), Position: &ext.Position{}, Peek: true, Focus: true, LeavePane: true,
+					})
+					_ = s.ShowMessage(ext.MessageInfo, fmt.Sprintf("picked peek err=%v", err))
+				}()
+			}
 			if e.Kind == server.ViewKey && e.Key == "fake.watch" {
 				// ペインの中のキーから input/ask を送る（DAP のウォッチ式の追加。PR #411 の裁定要 1）。
 				go func() {
@@ -523,7 +533,7 @@ func runFakeExt(mode string) int {
 				_ = s.UpdateView(ext.ViewUpdateParams{View: e.View, Component: ext.ViewComponent{
 					Kind: ext.ViewList, Items: []ext.ViewItem{{ID: "new", Label: "updated"}},
 				}})
-			case (e.Kind == server.ViewSelected || (e.Kind == server.ViewKey && e.Key != "fake.leave")) && (e.Item == "open" || e.Item == "slow" || e.Item == "late"):
+			case (e.Kind == server.ViewSelected || (e.Kind == server.ViewKey && e.Key != "fake.leave" && e.Key != "fake.peek")) && (e.Item == "open" || e.Item == "slow" || e.Item == "late"):
 				// ファイラと同じく、選んだファイルを editor/open で開く（#244 の PR #248 のレビューの必須）。フックの中では応答を待てない。
 				// 開くのは fakeOpenedPath のファイルで、開いたら "picked <項目>" を出す。
 				// slow と late は、テストが fakeReleasePath のファイルを作るまで開かない（PR #248 の再レビューの必須）。
@@ -1167,6 +1177,7 @@ func fakeSpecs(t *testing.T) []exthost.Spec {
 					{ID: "fake.noreply", Keys: "zn", Sync: true},
 					{ID: "fake.redraw", Keys: "zr"},
 					{ID: "fake.leave", Keys: "zl", Sync: true},
+					{ID: "fake.peek", Keys: "zp"},
 					{ID: "fake.next", Keys: "<Tab>", Action: ext.PopupKeyChildNext, Children: fakeSwitcherChildren},
 					{ID: "fake.prev", Keys: "<S-Tab>", Action: ext.PopupKeyChildPrev, Children: fakeSwitcherChildren},
 					{ID: "fake.del", Keys: "d", Children: []string{"list"}},

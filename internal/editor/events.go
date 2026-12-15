@@ -367,6 +367,8 @@ func (e *Editor) editorOpenRequest(ev *exthost.EditorOpenRequest) {
 		bs.offscreen = true
 	}
 	// LeavePane は、ペインの部品の中のキーへの応答で、フォーカスを元の client のペインへ移す指定である（FR-413）。Peek では読まない。
+	// Peek の写しのバッファはどのタブでもない（owner が nil）ので move も偽になるが、Peek の扱いを変えたときに備えて明示して外す
+	// （TestPaneKeyLeavePanePeek）。
 	e.focusAfterPane(ev.Extension, p.Focus && bs.owner == e.view, p.LeavePane && !p.Peek)
 	_ = ev.Reply(ext.EditorOpenResult{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Moved: moved})
 }

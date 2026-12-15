@@ -194,3 +194,48 @@ func TestPaneKeyLeavePane(t *testing.T) {
 	h.eventually("中央のポップアップの zl", func() bool { return count("picked leave open") == popBefore+1 })
 	wantFocus("中央のポップアップのキー", 3)
 }
+
+// ペインの部品の中のキーへの応答の editor/open でも、Peek（ポップアップで見る）なら LeavePane を読まず、フォーカスは部品のペインに残す
+// （FR-413。PR #654 のレビューの推奨 2）。写しのポップアップは、ペインを開いた client の画面に出る。
+//
+// req: FR-413
+func TestPaneKeyLeavePanePeek(t *testing.T) {
+	var calls muxCalls
+	cfg := Config{Extensions: fakeSpecs(t)}
+	opened := fakeOpenedPath(os.Getpid())
+	if err := os.WriteFile(opened, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(opened) })
+	calls.config(&cfg)
+	var mu sync.Mutex
+	focused := 0
+	cfg.FocusPane = func(string, string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		focused++
+		return nil
+	}
+	cfg.PaneFocused = func(string) (bool, error) { return true, nil }
+	h := start(t, cfg)
+	h.e.do(func() { h.e.paneFocus = time.Hour })
+	a := h.attach(ClientInfo{ID: 2, Pane: "%9"})
+	a.keys(":fake.pane files<CR>")
+	h.eventually("OpenPane", func() bool { _, ok := calls.last(true); return ok })
+	call, _ := calls.last(true)
+	comp := h.attachComponent(call.view, true)
+	comp.waitScreen("opened.txt")
+
+	comp.keys("ggzp")
+	h.waitMessage("picked peek err=<nil>")
+	h.eventually("写しのポップアップ", func() bool {
+		f := h.e.viewOf(h.clientOf(a.term)).float
+		return f != nil && f.peek != nil
+	})
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if focused != 0 {
+		t.Errorf("Peek の後の FocusPane calls = %d, want 0", focused)
+	}
+}
