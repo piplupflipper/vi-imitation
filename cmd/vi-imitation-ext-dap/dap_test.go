@@ -80,6 +80,8 @@ type host struct {
 	popups chan ext.PopupOpenParams
 	// registers は、拡張機能が register/set で入れた値である（ウォッチ式の区画の c。FR-311）。
 	registers chan ext.RegisterSetParams
+	// progress は、拡張機能が progress/report で知らせた進み具合である（後始末を待つ間。#677）。溢れたら捨てる。
+	progress chan ext.ProgressReportParams
 
 	mu       sync.Mutex
 	versions map[ext.BufferID]ext.Version
@@ -155,6 +157,7 @@ func newHostState(t *testing.T) *host {
 		appends:      make(chan ext.ViewAppendParams, 4096),
 		popups:       make(chan ext.PopupOpenParams, 16),
 		registers:    make(chan ext.RegisterSetParams, 1024),
+		progress:     make(chan ext.ProgressReportParams, 1024),
 		versions:     map[ext.BufferID]ext.Version{},
 		ids:          map[string]ext.BufferID{},
 		workDir:      t.TempDir(),
@@ -202,6 +205,11 @@ func (h *host) notification(_ context.Context, n *rpc.Notification) {
 		h.appends <- decode[ext.ViewAppendParams](h.t, n.Params)
 	case ext.MethodViewClose:
 		h.closes <- decode[ext.ViewCloseParams](h.t, n.Params).View
+	case ext.MethodProgressReport:
+		select {
+		case h.progress <- decode[ext.ProgressReportParams](h.t, n.Params):
+		default:
+		}
 	}
 }
 

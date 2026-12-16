@@ -897,6 +897,13 @@ func (s *session) clearEnding() {
 		return
 	}
 	s.d.pane.markDirty(secThreads, secScopes, secWatches)
+	// 後始末を待って次のデバッグを始めようとしていた（#677）なら、セッションが動き直したので始めない。
+	d := s.d
+	d.mu.Lock()
+	job := d.afterEnd
+	d.afterEnd = nil
+	d.mu.Unlock()
+	d.endAfterEnd(job, "デバッグ対象が動き直したので、次のデバッグを始めない")
 }
 
 func (s *session) handleEvent(e dapEvent) {

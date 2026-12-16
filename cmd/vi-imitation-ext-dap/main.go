@@ -16,7 +16,8 @@
 //   - breakpoint.toggle: カーソルの行のブレークポイントを切り替える
 //   - breakpoint.conditional: カーソルの行に条件付きのブレークポイントを置く。条件の式は args の text（:breakpoint.conditional i > 3）
 //   - breakpoint.clear: すべてのブレークポイントを消す
-//   - debug.continue: 続行する。デバッグが始まっていなければ始める
+//   - debug.continue: 続行する。デバッグが始まっていなければ始める。すべてのセッションのデバッグ対象が終わり、
+//     アダプターの後始末を待っている間なら、後始末の終わりを待ってから次のデバッグを始める（#677）
 //   - debug.pause、debug.terminate: 一時停止する、デバッグを終える
 //   - debug.restart、debug.runLast: 終えてから前回の設定で始め直す、前回の設定で始める
 //   - debug.stepOver、debug.stepIn、debug.stepOut: ステップ実行
