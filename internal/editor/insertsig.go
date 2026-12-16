@@ -18,7 +18,10 @@ import (
 //
 //   - 窓を出していないときは、利用者のキーで中身が変わり、カーソルの前が語の文字でも空白でもない文字（( や , など）なら、
 //     その文字を添えて character で問い合わせる。言語サーバーへ送るかは拡張機能が triggerCharacters で決める（FR-433）
-//   - 窓を出している間は、中身かカーソルが変わるたびに retrigger で問い合わせ直す。カーソルの位置へ打ち足した文字があれば添える
+//   - インサートモードに入ったときも、カーソルの前が語の文字でも空白でもない文字なら character で問い合わせる（blink.cmp の
+//     show_on_insert_on_trigger_character）
+//   - 窓を出している間は、中身かカーソルが変わるたびに retrigger で問い合わせ直す。別の行へ移ったとき（<CR>、矢印）も閉じずに
+//     問い直し、答えが空なら閉じる。カーソルの位置へ打ち足した文字があれば添える
 //   - 窓を出す前の問い合わせの答えを待っている間に中身かカーソルが変わったら、窓を出している間と同じく retrigger で問い合わせ直す
 //     （print(" と速く打っても、" の character で窓を出す機会を失わない）
 //   - 答えが ok の偽で、送った後に中身が変わっていたら、同じ契機で問い合わせ直す（拡張機能の写しの版が違ったときの ok の偽と
@@ -29,7 +32,7 @@ import (
 //     打ち続ける間に一度も出ないため）。カーソルの行が替わった後に届いた答えは捨てる
 //   - 答えが空（ok が偽か label が空。関数の呼び出しの外へ出た、言語サーバーがシグネチャを持たない）、答えが誤り（拡張機能か
 //     言語サーバーが落ちた）、答えが ext.SignatureHelpResult.Validate を通らないときは、窓を閉じる
-//   - カーソルが別の行へ移ったとき、インサートモードを抜けたとき、問い合わせを受けない場面（再生中、completion.signature か
+//   - インサートモードを抜けたとき、別のバッファへ移ったとき、問い合わせを受けない場面（再生中、completion.signature か
 //     completion.enabled が偽、提供者が無いなど。signatureActive）になったときは、窓を閉じ、答えを待っている問い合わせを取り消す
 //
 // 窓を出すキーは割り当てない（blink.cmp の preset の enter の <C-k> は、同梱の設定の例の割り当てと重なるため）。キーを読まないので、
@@ -96,8 +99,8 @@ func (e *Editor) signatureActive(bs *bufferState) bool {
 
 // insertSignatureAfterKey は、読み込んでいる client のキーの処理の後に、カーソルの行の中身かカーソルが変わっていれば、シグネチャを
 // 問い合わせるか閉じる（FR-428。パッケージの上の節）。問い合わせを受けない場面なら、窓を閉じて状態を捨てる。
-// 状態を作り直した直後（インサートモードに入ったキー、別のバッファへ移ったキーの後）は、そのときの中身を最後に見た中身として覚えるだけで
-// 問い合わせない。
+// インサートモードに入ったキーの後は、カーソルの前が語の文字でも空白でもない文字なら character で問い合わせる。別のバッファへ移った
+// キーの後は、そのときの中身を最後に見た中身として覚えるだけで問い合わせない。
 //
 // req: FR-428, FR-435
 func (e *Editor) insertSignatureAfterKey() {
@@ -113,30 +116,40 @@ func (e *Editor) insertSignatureAfterKey() {
 	cur := bs.state.Cursor()
 	text := bs.buf.Line(cur.Line)
 	version := bs.buf.Version()
-	if s == nil || s.bs != bs {
-		if s != nil {
-			s.close()
-		}
-		e.isig = &insertSignature{bs: bs, line: cur.Line, lineVersion: version, text: text, at: cur.Byte}
-		return
-	}
-	if l, ok := shiftLine(bs, s.line, s.lineVersion); !ok || l != cur.Line {
-		// 別の行へ移った。
-		s.close()
-		s.line, s.lineVersion, s.text, s.at = cur.Line, version, text, cur.Byte
-		return
-	}
-	s.line, s.lineVersion = cur.Line, version
-	if text == s.text && cur.Byte == s.at {
-		return
-	}
-	changed := text != s.text
-	typed := changed && complete.TypedAfter(s.text, s.at, text, cur.Byte)
-	s.text, s.at = text, cur.Byte
 	var r rune
 	if cur.Byte > 0 {
 		r, _ = utf8.DecodeLastRuneInString(text[:cur.Byte])
 	}
+	trigger := cur.Byte > 0 && !ext.IsCompletionWordRune(r) && !unicode.IsSpace(r)
+	if s == nil || s.bs != bs {
+		entered := s == nil
+		if s != nil {
+			s.close()
+		}
+		s = &insertSignature{bs: bs, line: cur.Line, lineVersion: version, text: text, at: cur.Byte}
+		e.isig = s
+		if entered && trigger {
+			// インサートモードに入ったとき、カーソルの前が語の文字でも空白でもない文字（f( の後の <Esc>a、ci(、foo(a, の行の A）なら、
+			// その文字で問い合わせる。言語サーバーへ送るかは拡張機能が triggerCharacters で決める（blink.cmp の既定の
+			// signature.trigger.show_on_insert_on_trigger_character。#689 のレビューの裁定要 2 へのオーケストレータの決め）。
+			e.requestSignature(s, bs, ext.SignatureHelpTrigger{Kind: ext.SignatureHelpTriggerCharacter, Character: string(r)})
+		}
+		return
+	}
+	moved := false
+	if l, ok := shiftLine(bs, s.line, s.lineVersion); !ok || l != cur.Line {
+		// 別の行へ移った（<CR> で改行した、矢印で移った）。窓を出しているか答えを待っていれば、閉じずに下で retrigger で問い直す
+		// （引数を 1 行に 1 つずつ書く呼び出し。blink.cmp も CursorMovedI で問い直し、答えが空なら閉じる。#689 のレビューの裁定要 1 への
+		// オーケストレータの決め）。
+		moved = true
+	}
+	s.line, s.lineVersion = cur.Line, version
+	if !moved && text == s.text && cur.Byte == s.at {
+		return
+	}
+	changed := !moved && text != s.text
+	typed := changed && complete.TypedAfter(s.text, s.at, text, cur.Byte)
+	s.text, s.at = text, cur.Byte
 	if s.shown != nil || s.pending != 0 {
 		// 窓を出している間か、窓を出す前の問い合わせ（( などの後）の答えを待っている間に変わった。retrigger で問い合わせ直す。
 		// 答えを待っている間に打った文字で character を送り直すと、言語サーバーの triggerCharacters に無い文字（引用符など）の
@@ -150,7 +163,7 @@ func (e *Editor) insertSignatureAfterKey() {
 		e.requestSignature(s, bs, trig)
 		return
 	}
-	if changed && cur.Byte > 0 && !ext.IsCompletionWordRune(r) && !unicode.IsSpace(r) {
+	if changed && trigger {
 		e.requestSignature(s, bs, ext.SignatureHelpTrigger{Kind: ext.SignatureHelpTriggerCharacter, Character: string(r)})
 	}
 }

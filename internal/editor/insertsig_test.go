@@ -79,6 +79,9 @@ func fakeSigCall(before string) (name string, arg int, ok bool) {
 //   - crash: 誤りで答える（言語サーバーが落ちた）
 //   - nocap: ok を偽で答える（言語サーバーがシグネチャを持たない）
 //   - bad: 検査を通らない答え（改行を含む label）
+//   - stale: 1 回目は、答える前にファイルの先頭へ行を足してから ok を偽で答え、2 回目から答える
+//
+// 前の行が ( か , で終わる間は、前の行をつないで呼び出しを探す（引数を 1 行に 1 つずつ書く呼び出し）。
 //   - ほか（呼び出しの外を含む）: 無い（ok は真で label は空）
 func fakeSignature(s *server.Server) server.AsyncSignatureHelpHandler {
 	return func(ctx context.Context, b *server.Buffer, p *ext.SignatureHelpParams, reply func(ext.SignatureHelpResult, error)) {
@@ -87,6 +90,14 @@ func fakeSignature(s *server.Server) server.AsyncSignatureHelpHandler {
 			return
 		}
 		before := b.Line(p.Position.Line)[:p.Position.Byte]
+		// 引数を 1 行に 1 つずつ書く呼び出し: 前の行が ( か , で終わる間は、前の行をつないで見る。
+		for l := p.Position.Line - 1; l >= 0; l-- {
+			prev := strings.TrimSpace(b.Line(l))
+			if !strings.HasSuffix(prev, "(") && !strings.HasSuffix(prev, ",") {
+				break
+			}
+			before = prev + " " + before
+		}
 		name, arg, ok := fakeSigCall(before)
 		if !ok {
 			reply(ext.SignatureHelpResult{OK: true}, nil)
@@ -114,6 +125,21 @@ func fakeSignature(s *server.Server) server.AsyncSignatureHelpHandler {
 			return
 		case "bad":
 			reply(ext.SignatureHelpResult{OK: true, Label: "bad(\nx)"}, nil)
+			return
+		case "stale":
+			// 1 回目は、答える前にファイルの先頭へ "# edited" の行を buffer/edit で足し（キーを経ずに版が進む）、ok を偽で答える
+			// （拡張機能の写しの版が違ったときの答えと同じ形）。2 回目からは stale(x int) で答える。
+			if b.Line(0) == "# edited" {
+				reply(ext.SignatureHelpResult{OK: true, Label: "stale(x int)", Active: &ext.SignatureParameter{Start: 6, End: 11}}, nil)
+				return
+			}
+			id, version := b.ID(), b.Version()
+			go func() {
+				_, _ = s.Edit(context.Background(), ext.BufferEditParams{
+					Buffer: id, Transaction: ext.Transaction{BaseVersion: version, Edits: []ext.Edit{{Text: "# edited\n"}}},
+				})
+				reply(ext.SignatureHelpResult{}, nil)
+			}()
 			return
 		}
 		sig, ok := fakeSigs[name]
@@ -254,9 +280,9 @@ func TestInsertSignatureShowAndMove(t *testing.T) {
 	h.waitSig("bar(x float64) int", "x float64")
 }
 
-// 窓を閉じる契機（FR-428）: 関数の呼び出しを打ち終えた（閉じの )）、<Esc> でインサートモードを抜けた、別の行へ移った（<CR>、<Up>）、
-// ( を <BS> で消した。文字列の中の , では、関数の呼び出しの外なら窓を出さず、呼び出しの中なら引数を進めない。どの場面でも、窓と
-// 答えを待っている問い合わせが残らない。
+// 窓を閉じる契機（FR-428）: 関数の呼び出しを打ち終えた（閉じの )）、<Esc> でインサートモードを抜けた、関数の呼び出しの外の行へ
+// 移った（<CR>。問い直して答えが空）、( を <BS> で消した。文字列の中の , では、関数の呼び出しの外なら窓を出さず、呼び出しの中なら
+// 引数を進めない。どの場面でも、窓と答えを待っている問い合わせが残らない。
 //
 // req: FR-428
 func TestInsertSignatureClose(t *testing.T) {
@@ -269,9 +295,7 @@ func TestInsertSignatureClose(t *testing.T) {
 	}{
 		{"打ち終えた", "foo(a, b", ")"},
 		{"<Esc>", "foo(a", "<Esc>"},
-		{"<CR>", "foo(a", "<CR>"},
-		{"<Up>", "foo(a", "<Up>"},
-		{"<Down>", "foo(", "<Down>"},
+		{"呼び出しの外の行への <CR>", "foo(a", "<CR>"},
 		{"( を <BS> で消した", "foo(", "<BS>"},
 		{"呼び出しの中の , の後の )", `foo("a,b"`, ")"},
 	} {
@@ -299,7 +323,7 @@ func TestInsertSignatureClose(t *testing.T) {
 
 // 言語サーバーが遅くても（slow は 300 ms。pyright の 137〜177 ms より遅い）、キーの処理は答えを待たない。次の問い合わせを送るときに、
 // 答えを待っている前の問い合わせを取り消すので、問い合わせは溜まらない（答えを待つのはいつも 1 つで、拡張機能も前のものを取り消した）。
-// 取り消した問い合わせの答えが後から届いても窓に出さず、窓を閉じた後と、別の行へ移った後に届いた答えも出さない（FR-428）。
+// 取り消した問い合わせの答えが後から届いても窓に出さず、窓を閉じた後に届いた答えも出さない（FR-428）。
 //
 // req: FR-428
 func TestInsertSignatureSlowServer(t *testing.T) {
@@ -356,8 +380,8 @@ func TestInsertSignatureSlowServer(t *testing.T) {
 		time.Sleep(2 * time.Millisecond)
 	}
 	h.waitSig(second, "")
-	// 答えを待つ間に <Esc> で閉じたら、後から届いた答えを出さない。別の行へ移った後も同じ。
-	for _, k := range []string{"<Esc>", "<CR>"} {
+	// 答えを待つ間に <Esc> で閉じたら、後から届いた答えを出さない。
+	for _, k := range []string{"<Esc>"} {
 		h.keys("<Esc>ostubborn(")
 		h.settleInsert()
 		if !h.sigPending() {
@@ -523,5 +547,138 @@ func TestInsertSignatureWithMenu(t *testing.T) {
 				t.Errorf("確定の後の行 = %q", l)
 			}
 		})
+	}
+}
+
+// 窓を出している間に別の行へ移っても（<CR> で改行した、矢印で移った）閉じずに問い直し、答えにシグネチャがあれば出し続け、
+// 無ければ閉じる（引数を 1 行に 1 つずつ書く呼び出し。blink.cmp と同じ。#689 のレビューの裁定要 1）。行を移り続けても打鍵は答えを
+// 待たず、問い合わせは溜まらない。移る前の問い合わせの答えが後から届いても出さない（FR-428）。
+//
+// req: FR-428
+func TestInsertSignatureMultiLine(t *testing.T) {
+	h := startInsertComplete(t, "\n\n\n\n\n\n", Config{})
+	const foo = "foo(a int, b string)"
+	h.keys("ifoo(")
+	h.waitSig(foo, "a int")
+	h.keys("<CR>")
+	h.waitSig(foo, "a int")
+	if h.sigSentCount() == 0 || h.cursor().Line != 1 {
+		t.Fatalf("<CR> の後のカーソル = %+v", h.cursor())
+	}
+	h.keys("1,")
+	h.waitSig(foo, "b string")
+	h.keys("<CR>")
+	h.waitSig(foo, "b string")
+	// 矢印で上の行（1, の行の先頭）へ移ると、そこは 1 つ目の引数の中である。
+	h.keys("<Up>")
+	h.waitSig(foo, "a int")
+	// 呼び出しの外の行へ移ると、答えが空なので閉じる。
+	h.keys("<Down><Down>")
+	h.noSigLeft("呼び出しの外の行へ移った")
+	if got := h.text(); !strings.HasPrefix(got, "foo(\n1,\n\n") {
+		t.Fatalf("中身 = %q", got)
+	}
+
+	// 遅い言語サーバーで行を移り続けても、キーの処理は答えを待たず、最後の問い合わせのほかは取り消す。
+	// slow(、1,、空の行の 3 行は、どれも slow の呼び出しの中である。
+	h.keys("<Esc>Goslow(<CR>1,<CR>")
+	h.waitSig("slow(a int, b int)", "b int")
+	h.e.do(func() { h.e.msgHistory = nil })
+	for i := range 20 {
+		start := time.Now()
+		h.keys(map[bool]string{true: "<Up>", false: "<Down>"}[i%2 == 0])
+		h.settleInsert()
+		if e := time.Since(start); e >= sigSlowDelay/2 {
+			t.Errorf("%d 回目の矢印の処理に %v かかった（答えを待った）", i+1, e)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !h.sigPending() {
+		t.Fatal("答えを待っていない（試験の前提が崩れた）")
+	}
+	time.Sleep(sigSlowDelay + 150*time.Millisecond)
+	var answered []string
+	h.e.do(func() {
+		for _, m := range h.e.msgHistory {
+			if strings.HasPrefix(m.Text, "sig answered") {
+				answered = append(answered, m.Text)
+			}
+		}
+	})
+	if len(answered) != 1 {
+		t.Errorf("最後まで答えた問い合わせ = %q", answered)
+	}
+	h.waitSig("slow(a int, b int)", "b int")
+
+	// 移る前の問い合わせの答え（取り消しを無視して遅れて届く）は出さず、移った後の問い直しの答えを出す。
+	var seq uint64
+	h.keys("<Esc>Gostubborn(")
+	h.settleInsert()
+	h.e.do(func() { seq = h.e.sigSeq })
+	h.keys("<CR>")
+	old, cur := fmt.Sprintf("stubborn(seq=%d)", seq), fmt.Sprintf("stubborn(seq=%d)", seq+1)
+	deadline := time.Now().Add(sigSlowDelay * 3)
+	for time.Now().Before(deadline) {
+		si := h.sig()
+		if si.label == old {
+			t.Fatalf("移る前の問い合わせの答え %q を出した", old)
+		}
+		if si.label == cur {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	h.waitSig(cur, "")
+}
+
+// インサートモードに入ったとき、カーソルの前が語の文字でも空白でもない文字なら問い合わせる（ci(、f( の後の <Esc>a、foo(a, の行の A）。
+// 言語サーバーへ送るかは拡張機能が決める。行の先頭と語の文字の後では問い合わせない。マクロの再生中は問い合わせない（blink.cmp の
+// 既定の show_on_insert_on_trigger_character。#689 のレビューの裁定要 2。FR-428）。
+//
+// req: FR-428
+func TestInsertSignatureInsertEnter(t *testing.T) {
+	h := startInsertComplete(t, "foo(1, 2)\nfoo(a,\nfoo\n\n", Config{})
+	const foo = "foo(a int, b string)"
+	h.keys("f1ci(")
+	h.waitSig(foo, "a int")
+	if got := strings.Split(h.text(), "\n")[0]; got != "foo()" {
+		t.Fatalf("ci( の後の行 = %q", got)
+	}
+	h.keys("<Esc>")
+	h.noSigLeft("<Esc>")
+	h.keys("a")
+	h.waitSig(foo, "a int")
+	h.keys("<Esc>jA")
+	h.waitSig(foo, "b string")
+	h.keys("<Esc>")
+	h.noSigLeft("<Esc>")
+	sent := h.sigSentCount()
+	h.keys("jA<Esc>jo<Esc>")
+	h.settleInsert()
+	if n := h.sigSentCount(); n != sent {
+		t.Errorf("語の文字の後と行の先頭で入って問い合わせた: %d → %d", sent, n)
+	}
+	// マクロの再生中は、カーソルの前が ( でも問い合わせない。
+	h.keys("ggqaA<Esc>q")
+	h.settleInsert()
+	sent = h.sigSentCount()
+	h.keys("@a")
+	h.settleInsert()
+	if n := h.sigSentCount(); n != sent {
+		t.Errorf("再生で問い合わせた: %d → %d", sent, n)
+	}
+	h.noSigLeft("再生の後")
+}
+
+// 答えが ok の偽でも、問い合わせを送った後に、この client のキーを経ずに版が進んでいれば（拡張機能の編集）、閉じずに同じ契機で
+// 問い直す（拡張機能の写しの版が違ったときの ok の偽と見分けられないため。#689 のレビューの推奨 1。FR-428）。
+//
+// req: FR-428
+func TestInsertSignatureStaleRetry(t *testing.T) {
+	h := startInsertComplete(t, "\n\n", Config{})
+	h.keys("istale(")
+	h.waitSig("stale(x int)", "x int")
+	if got := h.text(); !strings.HasPrefix(got, "# edited\nstale(") {
+		t.Fatalf("中身 = %q", got)
 	}
 }
