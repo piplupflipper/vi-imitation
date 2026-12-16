@@ -59,6 +59,13 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 			e.replayAnswered(c, ev)
 		} else if t, ok := ev.Tag.(completeTag); ok {
 			e.consoleCompleted(t, ev) // 書き足すテキストと入力の行の組の補完（consolecomplete.go。FR-297）
+		} else if t, ok := ev.Tag.(insertCompleteTag); ok {
+			// インサートモードの補完（insertcomplete.go。FR-420）。問い合わせた client で当てる。
+			if t.c.attached() {
+				e.withView(t.c, func() { e.insertCompleted(t, ev) })
+			}
+		} else if t, ok := ev.Tag.(insertResolveTag); ok {
+			e.insertResolved(t, ev) // インサートモードの補完の候補の解決（insertcomplete.go。FR-425）
 		}
 		// それ以外は、期限を超えたか取り消した問い合わせの結果なので捨てる（FR-17）。
 	case *exthost.StateChange:

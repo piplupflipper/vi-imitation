@@ -143,6 +143,8 @@ type viewFields struct {
 	inc *incSearch
 	// wild は、コマンドラインの補完の状態である（cmdcomplete.go。FR-195）。補っていなければ nil。
 	wild *wildMenu
+	// icomp は、インサートモードの補完の状態である（insertcomplete.go。FR-420）。補完を受けたことが無ければ nil。
+	icomp *insertCompletion
 	// quit は、client の最後のタブを閉じたので、この client を終えることを表す（reapClients が外す）。
 	quit bool
 }
@@ -188,6 +190,9 @@ type clientView struct {
 	// completionJob は、この client の補完の候補をイベントループの外で集めている仕事である。無ければ nil（completion.go）。
 	// ある間は、この client のキーを処理しない（keyAllowed）。
 	completionJob *completionJob
+	// resolveWait は、この client で確定したインサートモードの補完の候補の、解決の答えの待ちである。無ければ nil（insertcomplete.go。FR-425）。
+	// ある間は、この client のキーを処理しない（keyAllowed）。
+	resolveWait *resolveWait
 	// mouseDown は、この client の端末でマウスのボタンを最後に押した位置の部品の種類である。ドラッグの位置をその部品へ寄せる（mouse.go）。
 	mouseDown ui.HitArea
 	// mouse は、この client（とその部品の client）が最後に受けたマウスの出来事の位置である（mouse.go）。
@@ -1107,6 +1112,7 @@ func (e *Editor) showsQuestion() bool {
 // ただし、外部のコマンドの子孫が起動した待つだけの client のタブをその client に開いている間（reclaimed。FR-117）は、その client のキーも処理する。
 // 再生中の拡張機能の結果を待っている client のキーも、続け終えるまで処理しない（replayWait）。
 // 補完の候補を集めている client のキーも、集め終えて補うまで処理しない（completionJob。FR-199）。
+// インサートモードの補完で確定した候補の解決の答えを待っている client のキーも、候補を入れるまで処理しない（resolveWait。FR-425）。
 func (e *Editor) keyAllowed(c *clientView) bool {
 	if c.detached {
 		return true // 外した client のキーは、取り出して捨てる
@@ -1122,5 +1128,5 @@ func (e *Editor) keyAllowed(c *clientView) bool {
 		// 拡張機能の問いに答えた直後に列に残っていたキーは、次の問いが届くまで取っておく（inputask.go の startAskGap。#420）。
 		return false
 	}
-	return (e.shell == nil || e.shell.client != c || e.shell.reclaimed) && c.replay == nil && c.completionJob == nil
+	return (e.shell == nil || e.shell.client != c || e.shell.reclaimed) && c.replay == nil && c.completionJob == nil && c.resolveWait == nil
 }

@@ -252,6 +252,11 @@ func (s *State) selectedItem() *Item {
 	return &it
 }
 
+// Open は、答えを待っている問い合わせがあるか、答えの候補を持っている（一覧を閉じていない）かを返す。
+// バッファの補完は、打つたびに問い合わせない設定（completion.auto が偽）で、<C-@> で始めた補完の続き（絞り込みと問い直し）かを
+// これで決める。
+func (s *State) Open() bool { return s.pending != 0 || len(s.items) > 0 }
+
 // Selected は、選んでいる候補を返す。選んでいなければ ok が false である。
 // バッファの補完は、選んだ時点で候補の解決（completion/resolve）を送るのに使う（基本設計 6.3 の 2/2 の「説明の表示」）。
 func (s *State) Selected() (it Item, ok bool) {
@@ -264,7 +269,9 @@ func (s *State) Selected() (it Item, ok bool) {
 
 // TypedAfter は、中身 text とカーソル at が、中身 base のカーソル baseAt の位置へ文字を打ち足しただけのもの（同じ中身は含まない）かを返す。
 // バッファの補完が、確定のときに、答えを求めた後の行の変わり方が自分の打ち足しだけかを確かめるのに使う（FR-424）。
-func TypedAfter(base string, baseAt int, text string, at int) bool { return typedAfter(base, baseAt, text, at) }
+func TypedAfter(base string, baseAt int, text string, at int) bool {
+	return typedAfter(base, baseAt, text, at)
+}
 
 // typedAfter は、中身 text とカーソル at が、中身 base のカーソル baseAt の位置へ文字を打ち足しただけのものかを返す。
 func typedAfter(base string, baseAt int, text string, at int) bool {
