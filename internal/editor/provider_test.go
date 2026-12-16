@@ -3,6 +3,7 @@ package editor
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/ext/server"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
+	"github.com/piplupflipper/vi-imitation/internal/input"
 )
 
 // hoverText は、fakeProvider の hover が popup/show で出す本文である。ポップアップの中で j を打てるように 2 行にする。
@@ -287,6 +289,19 @@ func TestReplayProviderWaits(t *testing.T) {
 		if p := popup(); p != "" {
 			t.Errorf("%s の後の @%s: popup = %q, want none", rec, reg, p)
 		}
+	}
+}
+
+// provides で名乗った操作はコマンドラインの操作の名前になるが、インサートモードの入力ごとに問い合わせる completion と
+// signatureHelp と、未知の操作はならない（基本設計 5.5。#679）。拡張機能のコマンドと同じ名前なら、拡張機能のコマンドを残す。
+func TestProviderExCommands(t *testing.T) {
+	cmds := map[string]string{"format": "fmt-ext"}
+	providerExCommands(cmds, []ext.Manifest{{Provides: []ext.Operation{
+		ext.OpHover, ext.OpFormat, ext.OpCompletion, ext.OpSignatureHelp, "nope",
+	}}})
+	want := map[string]string{"format": "fmt-ext", "hover": input.ProviderExtension}
+	if !maps.Equal(cmds, want) {
+		t.Errorf("cmds = %v, want %v", cmds, want)
 	}
 }
 

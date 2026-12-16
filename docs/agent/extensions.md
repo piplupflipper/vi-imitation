@@ -7,7 +7,7 @@
 拡張機能の標準エラー出力は、本体の記録（`--log` のファイル）に 1 行ずつ残る（`vi-imitation --docs debugging`）。
 
 <!-- generated:api-version:begin -->
-この本体の拡張機能 API の版は `0.42.0` である（`initialize` の `apiVersion`）。
+この本体の拡張機能 API の版は `0.43.0` である（`initialize` の `apiVersion`）。
 <!-- generated:api-version:end -->
 
 Go で書くときは、Go のモジュール `github.com/piplupflipper/vi-imitation` の公開パッケージ `ext`（メッセージの型）と `ext/server`（メッセージのループ、バッファの写し、ハンドラーの登録。`vi-imitation --docs script` に一覧がある）を使える。
@@ -292,7 +292,11 @@ OpBreakpointConditional（breakpoint.conditional） は、Args の text が条�
 - `"format"`（OpFormat）
 - `"rename"`（OpRename）
 - `"codeAction"`（OpCodeAction）
-- `"completion"`（OpCompletion）: 名前だけを決めた操作である。補完の取り決めは未決で、本体はまだ問い合わせない。
+- `"completion"`（OpCompletion）: インサートモードの補完である。キーとコマンドラインから provider/invoke で呼ぶ操作でなく、
+  本体がインサートモードの入力ごとに completion/request と completion/resolve で問い合わせる（API 0.43.0 から）。
+  0.42.0 までの本体は問い合わせない。
+- `"signatureHelp"`（OpSignatureHelp）: 関数の呼び出しのシグネチャの表示である。OpCompletion（completion） と同じく、本体がインサートモードの入力ごとに
+  signatureHelp/request で問い合わせる（API 0.43.0 から）。0.42.0 までの本体は知らない操作として警告にして無視する。
 - `"breakpoint.toggle"`（OpBreakpointToggle）
 - `"breakpoint.conditional"`（OpBreakpointConditional）
 - `"breakpoint.clear"`（OpBreakpointClear）
@@ -323,6 +327,8 @@ params と result の型の項目は、`vi-imitation --docs extension-types <型
 - `buffer/open`: 通知。params は `BufferOpenParams`。
 - `buffer/willSave`: リクエスト。params は `BufferWillSaveParams`、result は `BufferWillSaveResult`。宣言ファイルの saveHook が true の稼働中の拡張機能にだけ、保存の直前に送る。
 - `command/execute`: リクエスト。params は `CommandExecuteParams`、result は `CommandExecuteResult`。宣言ファイルの contributes.commands に書いたコマンドを実行する（仮）。
+- `completion/request`: リクエスト。params は `CompletionRequestParams`、result は `CompletionRequestResult`。カーソルの位置の補完の候補を問い合わせる。
+- `completion/resolve`: リクエスト。params は `CompletionResolveParams`、result は `CompletionResolveResult`。completion/request で答えた候補 1 つの、説明と追加の編集を問い合わせる（LSP の completionItem/resolve に当たる）。
 - `console/complete`: リクエスト。params は `ConsoleCompleteParams`、result は `ConsoleCompleteResult`。
 - `initialize`: リクエスト。params は `InitializeParams`、result は `InitializeResult`。応答が届いた時点で、拡張機能は稼働中になる。
 - `input/change`: 通知。params は `InputChangeParams`。
@@ -331,6 +337,7 @@ params と result の型の項目は、`vi-imitation --docs extension-types <型
 - `ping`: リクエスト。params は `PingParams`、result は `PingResult`。
 - `provider/invoke`: リクエスト。params は `ProviderInvokeParams`、result は `ProviderInvokeResult`。本体の操作（Operation）を、宣言ファイルの provides で名乗った拡張機能（提供者）へ問い合わせる。本体は、利用者が操作のキー（<leader>lh など）を打つか、コマンドラインから操作の名前で呼んだ（:rename 新しい名前）ときに、カーソルのあるバッファのファイルの種類で提供者を選んで送る（選び方は `vi-imitation --docs extensions Manifest`）。応答の扱いは command/execute と同じで、言語サーバーやデバッグアダプターの応答を待つ操作は、受け付けたことだけを ok で返し、結果を後から editor/open、popup/show、buffer/edit などで届けてよい。
 - `shutdown`: 通知。params は `ShutdownParams`。本体が拡張機能を正常に止めるとき（エディタの終了、拡張機能の無効化）に送る。
+- `signatureHelp/request`: リクエスト。params は `SignatureHelpParams`、result は `SignatureHelpResult`。カーソルのある関数の呼び出しのシグネチャを問い合わせる。
 - `textObject/resolve`: リクエスト。params は `TextObjectResolveParams`、result は `TextObjectResolveResult`。
 - `view/childSelect`: 通知。params は `ViewChildSelectParams`。
 - `view/closed`: 通知。params は `ViewClosedParams`。

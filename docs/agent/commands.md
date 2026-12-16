@@ -75,7 +75,7 @@
 次の名前は、その操作を引き受ける拡張機能（宣言ファイルの `provides`）を読み込んだときだけ、Ex コマンドとして呼べる（`:rename 新しい名前`）。
 
 <!-- generated:provider-commands:begin -->
-`:definition`、`:implementation`、`:typeDefinition`、`:hover`、`:references`、`:documentSymbols`、`:workspaceSymbols`、`:format`、`:rename`、`:codeAction`、`:completion`、`:breakpoint.toggle`、`:breakpoint.conditional`、`:breakpoint.clear`、`:debug.continue`、`:debug.pause`、`:debug.terminate`、`:debug.restart`、`:debug.runLast`、`:debug.stepOver`、`:debug.stepIn`、`:debug.stepOut`、`:debug.toggleUI`
+`:definition`、`:implementation`、`:typeDefinition`、`:hover`、`:references`、`:documentSymbols`、`:workspaceSymbols`、`:format`、`:rename`、`:codeAction`、`:breakpoint.toggle`、`:breakpoint.conditional`、`:breakpoint.clear`、`:debug.continue`、`:debug.pause`、`:debug.terminate`、`:debug.restart`、`:debug.runLast`、`:debug.stepOver`、`:debug.stepIn`、`:debug.stepOut`、`:debug.toggleUI`
 <!-- generated:provider-commands:end -->
 
 拡張機能のコマンドの呼び方は `vi-imitation --docs usage 拡張機能のコマンドを呼ぶ` にある。

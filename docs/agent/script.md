@@ -94,6 +94,20 @@ b が nil になる場合は CommandHandler と同じである。
 `type AsyncCommandHandler func(ctx context.Context, b *Buffer, p *ext.CommandExecuteParams, reply func(ext.CommandExecuteResult, error))`
 
 
+#### `server.AsyncCompletionHandler`
+
+completion/request に後から答えるハンドラーである。
+
+`type AsyncCompletionHandler func(ctx context.Context, b *Buffer, p *ext.CompletionRequestParams, reply func(ext.CompletionRequestResult, error))`
+
+
+#### `server.AsyncCompletionResolveHandler`
+
+completion/resolve に後から答えるハンドラーである。
+
+`type AsyncCompletionResolveHandler func(ctx context.Context, b *Buffer, p *ext.CompletionResolveParams, reply func(ext.CompletionResolveResult, error))`
+
+
 #### `server.AsyncConsoleCompleteHandler`
 
 console/complete に後から答えるハンドラーである。
@@ -122,6 +136,13 @@ operator/apply に後から答えるハンドラーである。
 provider/invoke に後から答えるハンドラーである。
 
 `type AsyncProviderHandler func(ctx context.Context, b *Buffer, p *ext.ProviderInvokeParams, reply func(ext.ProviderInvokeResult, error))`
+
+
+#### `server.AsyncSignatureHelpHandler`
+
+signatureHelp/request に後から答えるハンドラーである。
+
+`type AsyncSignatureHelpHandler func(ctx context.Context, b *Buffer, p *ext.SignatureHelpParams, reply func(ext.SignatureHelpResult, error))`
 
 
 #### `server.AsyncTextObjectHandler`
@@ -212,6 +233,24 @@ b は p.Buffer の複製で、そのバージョン番号は p.Version と一致
 `type CommandHandler func(ctx context.Context, b *Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error)`
 
 
+#### `server.CompletionHandler`
+
+completion/request に答えるハンドラーである。
+b は p.Buffer の写しで、その版は p.Version と一致する。候補を求められないとき（言語サーバーが補完を持たないなど）は、
+誤りでなく OK を false にした結果を返す。誤りを返すと、本体は OK が false の答えと同じに扱う。
+
+`type CompletionHandler func(ctx context.Context, b *Buffer, p *ext.CompletionRequestParams) (ext.CompletionRequestResult, error)`
+
+
+#### `server.CompletionResolveHandler`
+
+completion/resolve に答えるハンドラーである。
+b は p.Buffer の写しで、その版は p.Version（解決を送った時点の版）と一致する。答えの Edits はこの版の位置で数える。
+p.Seq と p.ID の候補を覚えていなければ、OK を false にした結果を返す。
+
+`type CompletionResolveHandler func(ctx context.Context, b *Buffer, p *ext.CompletionResolveParams) (ext.CompletionResolveResult, error)`
+
+
 #### `server.ConsoleCompleteHandler`
 
 console/complete に答えるハンドラーである（API 0.24.0 から）。
@@ -286,6 +325,13 @@ b が nil になる場合と、結果の Transaction の BaseVersion の扱い�
 - `func (s *Server) Command(id string, h CommandHandler)`: 宣言ファイルの contributes.commands に書いた id のコマンドのハンドラーを登録する。
   同じ id を 2 回登録するか（CommandAsync との重複を含む）、Serve の後に呼ぶと panic する。
 - `func (s *Server) CommandAsync(id string, h AsyncCommandHandler)`: Command の非同期版である。
+- `func (s *Server) Completion(h CompletionHandler)`: completion/request のハンドラーを登録する。登録は 1 つだけで、どのバッファの問い合わせも届く。
+  2 回登録するか（CompletionAsync との重複を含む）、Serve の後に呼ぶと panic する。
+  本体が問い合わせるのは、宣言ファイルの provides に ext.OpCompletion（completion） を書いた拡張機能だけである。
+- `func (s *Server) CompletionAsync(h AsyncCompletionHandler)`: Completion の非同期版である。
+- `func (s *Server) CompletionResolve(h CompletionResolveHandler)`: completion/resolve のハンドラーを登録する。登録の規則は Completion と同じである。
+  本体が送るのは、completion/request の答えで CompletionItem.Resolve を真にした候補だけである。
+- `func (s *Server) CompletionResolveAsync(h AsyncCompletionResolveHandler)`: CompletionResolve の非同期版である。
 - `func (s *Server) ConsoleComplete(h ConsoleCompleteHandler)`: console/complete のハンドラーを登録する。登録は 1 つだけで、拡張機能が開いたどの console の部品の
   問い合わせも届く（p.View と p.Child で見分ける）。2 回登録するか（ConsoleCompleteAsync との重複を含む）、Serve の後に呼ぶと panic する。
   登録していなければ、Server は OK を false にした結果を応答する。
@@ -414,6 +460,9 @@ b が nil になる場合と、結果の Transaction の BaseVersion の扱い�
   空の一覧で、その組の仮想テキストを消す。応答は待たない。どこから呼んでもよい。
 - `func (s *Server) ShowMessage(level ext.MessageLevel, text string) error`: 本体へ message/show を送り、利用者へメッセージを表示させる。応答は待たない。どこから呼んでもよい。
 - `func (s *Server) ShowPopup(p ext.PopupShowParams) error`: 本体へ popup/show を送る。応答は待たない。どこから呼んでもよい。
+- `func (s *Server) SignatureHelp(h SignatureHelpHandler)`: signatureHelp/request のハンドラーを登録する。登録の規則は Completion と同じである。
+  本体が問い合わせるのは、宣言ファイルの provides に ext.OpSignatureHelp（signatureHelp） を書いた拡張機能だけである。
+- `func (s *Server) SignatureHelpAsync(h AsyncSignatureHelpHandler)`: SignatureHelp の非同期版である。
 - `func (s *Server) StartDiff(ctx context.Context, p ext.DiffStartParams) (ext.DiffStartResult, error)`: 本体へ diff/start を送り、2 つのバッファの見比べを始めさせる。
   p が ext.DiffStartParams.Validate を通らなければ、送らずにその誤りを返す。
   見比べを始められなければ（端末多重化ソフトの外、同じ client の 2 つのタブなど）、本体は誤りで応答する。誤りの文言は画面に出せる日本語である。
@@ -437,6 +486,14 @@ b が nil になる場合と、結果の Transaction の BaseVersion の扱い�
 
 本体から shutdown を受け取ったことを表す。
 中身は無いが、後から項目を足せるように構造体にしている。
+
+
+#### `server.SignatureHelpHandler`
+
+signatureHelp/request に答えるハンドラーである。
+b は p.Buffer の写しで、その版は p.Version と一致する。シグネチャが無ければ、OK を true にして Label を空にするか、OK を false にする。
+
+`type SignatureHelpHandler func(ctx context.Context, b *Buffer, p *ext.SignatureHelpParams) (ext.SignatureHelpResult, error)`
 
 
 #### `server.TextLog`

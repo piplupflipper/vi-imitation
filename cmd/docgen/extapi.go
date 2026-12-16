@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/piplupflipper/vi-imitation/ext"
 )
 
 // extAPI は、拡張機能 API の公開パッケージ ext のソースから読んだ、型、定数、メソッドである。
@@ -337,11 +339,12 @@ func (api *extAPI) writeEnv(w *bytes.Buffer) {
 	}
 }
 
-// writeOperations は、拡張機能が provides で引き受けられる本体の操作（ext.Operation の定数）の名前を書く。
+// writeOperations は、拡張機能が provides で引き受けられる本体の操作（ext.Operation の定数）のうち、コマンドラインから呼べるもの
+// （ext.Operation.Invokable）の名前を書く。
 func (api *extAPI) writeOperations(w *bytes.Buffer) {
 	var names []string
 	for _, c := range api.consts {
-		if c.typ == "Operation" {
+		if c.typ == "Operation" && ext.Operation(c.value).Invokable() {
 			names = append(names, code(":"+c.value))
 		}
 	}
