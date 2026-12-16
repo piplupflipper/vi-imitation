@@ -5,6 +5,7 @@
 //
 //   - 文書を開くか変えるたびに、"ERR" の出現ごとにエラー、"WARN" の出現ごとに code 42 の警告の診断を、その版の番号で送る
 //   - textDocument/definition: 開いている文書と -defpath のファイルの中の "TARGET" の出現の位置をすべて返す
+//   - workspace/symbol: 開いている文書と -defpath のファイルの中の query の出現を、containerName が pkg の変数として返す
 //   - textDocument/rename: 開いている文書と、開いていなければ -defpath のファイルの中の "TARGET" を、すべて新しい名前にする
 //   - textDocument/hover: "char=<位置の文字>" を Markdown で返す
 //   - textDocument/formatting: "fmtme" の出現ごとに、同じ開始の位置の 2 つの編集（"<" の挿入と "FMTME" への置き換え）を、後ろの出現から順に返す。
@@ -343,6 +344,7 @@ func request(ctx context.Context, req *rpc.Request, reply rpc.Replier) {
 			"documentFormattingProvider": true,
 			"referencesProvider":         true,
 			"renameProvider":             true,
+			"workspaceSymbolProvider":    true,
 		}
 		if *encodingFlag != "none" {
 			caps["positionEncoding"] = *encodingFlag
@@ -434,6 +436,40 @@ func request(ctx context.Context, req *rpc.Request, reply rpc.Replier) {
 			return
 		}
 		_ = reply(locs, nil)
+	case "workspace/symbol":
+		// 開いている文書（と -defpath のファイル）の query の出現を、containerName を pkg にした変数の SymbolInformation で返す。
+		var p struct {
+			Query string `json:"query"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		var syms []any
+		add := func(uri, text string) {
+			if p.Query == "" {
+				return
+			}
+			for _, o := range occurrences(text, p.Query) {
+				r := rng{position(text, o), position(text, o+len(p.Query))}
+				syms = append(syms, map[string]any{
+					"name": p.Query, "kind": 13, "containerName": "pkg", "location": map[string]any{"uri": uri, "range": r},
+				})
+			}
+		}
+		mu.Lock()
+		uris := make([]string, 0, len(docs))
+		for u := range docs {
+			uris = append(uris, u)
+		}
+		sort.Strings(uris)
+		for _, u := range uris {
+			add(u, docs[u])
+		}
+		mu.Unlock()
+		if *defPath != "" {
+			if data, err := os.ReadFile(*defPath); err == nil {
+				add("file://"+*defPath, string(data))
+			}
+		}
+		_ = reply(syms, nil)
 	case "textDocument/hover":
 		var p struct {
 			TextDocument struct{ URI string } `json:"textDocument"`

@@ -76,6 +76,11 @@ type extension struct {
 	byBuffer map[ext.BufferID]*client
 	// inlayOverride は、lsp.inlayHints.toggle で切り替えたインレイヒントの出し入れである（0 なら設定に従う。inlayOn、inlayOff。inlay.go）。
 	inlayOverride atomic.Int32
+
+	// listMu は lists を守る。lists は、開いている参照とシンボルの一覧のファインダー（ポップアップの ID から）である（finder.go）。
+	// 開いた応答を受けたとき（ループ）に足し、閉じた知らせ（ループ）と選んだ後（ループの外）に外す。
+	listMu sync.Mutex
+	lists  map[ext.ViewID]*listPicker
 }
 
 // newExtension は、ハンドラーを登録した extension を作る。ctx は、拡張機能の寿命の ctx である。
@@ -88,6 +93,7 @@ func newExtension(ctx context.Context) *extension {
 		byBuffer:       make(map[ext.BufferID]*client),
 		clients:        make(map[clientKey]*client),
 		pins:           make(map[string][]string),
+		lists:          make(map[ext.ViewID]*listPicker),
 	}
 	x.srv.ErrorLog = x.log
 	x.srv.OnInitialize(x.initialize)
@@ -121,6 +127,7 @@ func newExtension(ctx context.Context) *extension {
 	x.srv.BufferWillSaveAsync(x.willSave)
 	x.srv.Command(cmdInlayHintsToggle, x.toggleInlayHints)
 	x.srv.Command(cmdRoot, x.rootCommand)
+	x.srv.OnView(x.onView)
 	x.srv.OnShutdown(func(context.Context, *server.ShutdownEvent) { x.stop() })
 	return x
 }
@@ -460,6 +467,9 @@ func (x *extension) open(open ext.EditorOpenParams, failText string) {
 type target struct {
 	open  ext.EditorOpenParams
 	label string
+	// file は、移動先のファイルのパスである。ファイルでないバッファなら空である。
+	// where は、label のうちパスの後ろの位置（":行:列"、行だけなら ":行"）である。一覧のファインダーがパスを根からの相対にして表示を作り直すのに使う。
+	file, where string
 	// lines は、移動先の行（1 行）である。参照の一覧のラベルに使う。ファイルを読めなければ nil。
 	// 「ポップアップで見る」の周りの行は、本体が editor/open の peek で写す（FR-110）ので、ここでは持たない。
 	lines []string
@@ -501,7 +511,7 @@ func (x *extension) locationTargets(ctx context.Context, r *request) ([]target, 
 //   - この client が同期している他の文書なら、その現在の版の行で変換し、バッファの番号と版の番号を指定する
 //   - 開いていないファイルなら、ファイルを読んで変換し、パスを指定する。読めなければ位置を指定せずに開く
 func (c *client) resolve(r *request, path string, pos lspPosition) target {
-	t := target{open: ext.EditorOpenParams{Focus: true}}
+	t := target{open: ext.EditorOpenParams{Focus: true}, file: path}
 	var ls lines
 	var version ext.Version
 	if path == r.path {
@@ -526,15 +536,16 @@ func (c *client) resolve(r *request, path string, pos lspPosition) target {
 			ls = strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 		}
 	}
-	t.label = fmt.Sprintf("%s:%d", path, pos.Line+1)
+	t.where = fmt.Sprintf(":%d", pos.Line+1)
 	if ls != nil {
 		at, _ := ls.fromLSP(pos, r.enc)
 		t.open.Position = &at
-		t.label = fmt.Sprintf("%s:%d:%d", path, at.Line+1, at.Byte+1)
+		t.where = fmt.Sprintf(":%d:%d", at.Line+1, at.Byte+1)
 		if at.Line < len(ls) {
 			t.lines = slices.Clone(ls[at.Line : at.Line+1])
 		}
 	}
+	t.label = path + t.where
 	return t
 }
 

@@ -71,6 +71,11 @@ type host struct {
 	choices chan ext.ChoiceAskParams
 	saves   chan ext.BufferSaveParams
 	vtexts  chan ext.VirtualTextSetParams
+	// views は、popup/open で開いた部品と、view/update で置き換えた部品である。closes は view/close である。
+	views  chan viewMsg
+	closes chan ext.ViewID
+	// nextView は、popup/open に答えるポップアップの ID の最後のものである。
+	nextView ext.ViewID
 
 	// mu は、本体の役が editor/open（focus が false）で開いたファイルの記録（offscreen）と、editor/state で答える
 	// バッファの状態（bufs）を守る。開いたファイルの番号は offscreenBase から振る。
@@ -147,6 +152,7 @@ func startHost(t *testing.T, o hostOptions) *host {
 		msgs: make(chan ext.MessageShowParams, 100), prog: make(chan ext.ProgressReportParams, 100), opens: make(chan ext.EditorOpenParams, 100),
 		edits: make(chan ext.BufferEditParams, 100), choices: make(chan ext.ChoiceAskParams, 100),
 		saves: make(chan ext.BufferSaveParams, 100), vtexts: make(chan ext.VirtualTextSetParams, 100), offscreen: map[string]ext.BufferID{},
+		views: make(chan viewMsg, 100), closes: make(chan ext.ViewID, 100),
 		bufs: map[ext.BufferID]*simBuffer{}, sim: o.sim, readOnly: map[string]bool{}, failEdit: map[string]bool{},
 		choose: o.choose, texts: map[ext.BufferID]string{}, vers: map[ext.BufferID]ext.Version{},
 	}
@@ -284,6 +290,14 @@ func (h *host) request(_ context.Context, req *rpc.Request, reply rpc.Replier) {
 		p := decode[ext.ChoiceAskParams](h.t, req.Params)
 		h.choices <- p
 		_ = reply(ext.ChoiceAskResult{Selected: h.choose}, nil)
+	case ext.MethodPopupOpen:
+		p := decode[ext.PopupOpenParams](h.t, req.Params)
+		h.mu.Lock()
+		h.nextView++
+		id := h.nextView
+		h.mu.Unlock()
+		h.views <- viewMsg{view: id, open: true, c: p.Component}
+		_ = reply(ext.PopupOpenResult{View: id}, nil)
 	default:
 		_ = reply(nil, &rpc.Error{Code: rpc.CodeMethodNotFound, Message: req.Method})
 	}
@@ -301,6 +315,28 @@ func (h *host) notification(_ context.Context, n *rpc.Notification) {
 		h.prog <- decode[ext.ProgressReportParams](h.t, n.Params)
 	case ext.MethodVirtualTextSet:
 		h.vtexts <- decode[ext.VirtualTextSetParams](h.t, n.Params)
+	case ext.MethodViewUpdate:
+		p := decode[ext.ViewUpdateParams](h.t, n.Params)
+		h.views <- viewMsg{view: p.View, seq: p.Seq, c: p.Component}
+	case ext.MethodViewClose:
+		h.closes <- decode[ext.ViewCloseParams](h.t, n.Params).View
+	}
+}
+
+// viewMsg は、拡張機能から届いた部品（popup/open か view/update）である。
+type viewMsg struct {
+	view ext.ViewID
+	// open は、popup/open なら true である。
+	open bool
+	seq  uint64
+	c    ext.ViewComponent
+}
+
+// notify は、本体の役から拡張機能へ通知を送る。
+func (h *host) notify(method string, params any) {
+	h.t.Helper()
+	if err := h.conn.Notify(method, params); err != nil {
+		h.t.Fatal(err)
 	}
 }
 
@@ -1011,12 +1047,13 @@ func TestHover(t *testing.T) {
 	}
 }
 
-// TestReplayReferences は、sync が true（マクロの再生中）の参照の一覧が、choice/ask で選ばせず、
-// 候補が 1 つならその位置を応答の open で返し、複数なら知らせて ok を false にする（再生を止める）ことを確かめる。
+// TestReplayReferences は、sync が true（マクロの再生中）の参照の一覧が、候補が 1 つならその位置を応答の open で返し、
+// 無ければ知らせて ok を false にし（再生を止める）、複数ならファインダーを開いてから ok で応答する
+// （再生の残りのキーをポップアップへ渡させる）ことを確かめる。
 //
-// req: FR-94, FR-19
+// req: FR-94, FR-19, FR-418, FR-419
 func TestReplayReferences(t *testing.T) {
-	h := startHost(t, hostOptions{maxRestarts: -1, choose: "1"})
+	h := startHost(t, hostOptions{maxRestarts: -1})
 	h.open(1, "a.go", "one TARGET")
 	h.diagnosticsAt(1, 1)
 	res := h.command(1, ext.OpReferences, pos(0, 0), true)
@@ -1025,23 +1062,36 @@ func TestReplayReferences(t *testing.T) {
 	}
 
 	h.change(1, ext.Edit{Range: ext.Range{Start: pos(0, 0), End: pos(0, 0)}, Text: "TARGET "})
-	if res := h.command(1, ext.OpReferences, pos(0, 0), true); res.OK {
-		t.Errorf("sync references with two candidates = %+v, want ok = false", res)
+	res = h.command(1, ext.OpReferences, pos(0, 0), true)
+	if !res.OK || res.Open != nil {
+		t.Errorf("sync references with two candidates = %+v, want ok without open", res)
 	}
-	if m := receive(t, h.msgs, "message/show"); !strings.Contains(m.Text, "再生中は候補を選べない") {
-		t.Errorf("message/show = %q", m.Text)
+	// 応答の前に popup/open を送っている。
+	if len(h.views) == 0 {
+		t.Fatal("sync references replied before popup/open")
+	}
+	v := receive(t, h.views, "popup/open")
+	if !v.open || v.c.Kind != ext.ViewFinder || len(v.c.Items) != 2 {
+		t.Fatalf("popup/open = %+v, want a finder with 2 items", v)
 	}
 	if len(h.choices) != 0 || len(h.opens) != 0 {
 		t.Errorf("sync references asked or moved: choices %d, opens %d", len(h.choices), len(h.opens))
 	}
-
-	// 再生中でなければ、選ばせて移る。
-	if res := h.command(1, ext.OpReferences, pos(0, 0), false); !res.OK || res.Open != nil {
-		t.Fatalf("references = %+v", res)
+	h.notify(ext.MethodViewSelect, ext.ViewSelectParams{View: v.view, Item: "1"})
+	if c := receive(t, h.closes, "view/close"); c != v.view {
+		t.Errorf("view/close = %d, want %d", c, v.view)
 	}
-	receive(t, h.choices, "choice/ask")
-	if o := receive(t, h.opens, "editor/open"); o.Position == nil || *o.Position != pos(0, 11) {
+	if o := receive(t, h.opens, "editor/open"); o.Position == nil || *o.Position != pos(0, 11) || !o.Focus {
 		t.Errorf("editor/open = %+v, want the second candidate", o)
+	}
+
+	// 候補が無ければ、知らせて再生を止める。
+	h.change(1, ext.Edit{Range: ext.Range{Start: pos(0, 0), End: pos(0, 17)}, Text: "none"})
+	if res := h.command(1, ext.OpReferences, pos(0, 0), true); res.OK {
+		t.Errorf("sync references without candidates = %+v, want ok = false", res)
+	}
+	if m := receive(t, h.msgs, "message/show"); m.Text != "参照が見つからない" {
+		t.Errorf("message/show = %q", m.Text)
 	}
 }
 
