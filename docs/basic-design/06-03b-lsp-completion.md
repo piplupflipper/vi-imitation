@@ -107,8 +107,8 @@ REPL の補完の契機（1.4 の「#427 の入力の行の補完」の「問い
 
 ##### 候補の形と拡張機能 API
 
-拡張機能 API の版を 0.44.0 にして、次を足す。
-#670 が 0.43.0 を使う見込みなので、0.44.0 から使う。
+拡張機能 API の版を 0.43.0 にして、次を足す。
+#670（PR #672）は拡張機能 API を変えずにマージされ、0.43.0 を使わなかったので、補完は 0.43.0 から使う。
 
 | 向き | メソッド（仮） | 種類 | 内容 |
 |---|---|---|---|
@@ -143,7 +143,7 @@ LSP 3.17 は、補完の候補の `textEdit` の範囲を 1 行で、問い合�
 `ok` が偽か `label` が空なら、本体はシグネチャを閉じる。
 
 `ext/server` の口は、`Server.Completion`、`Server.CompletionAsync`、`Server.CompletionResolve`、`Server.SignatureHelp`（どれも仮）で、`console/complete` と同じく、登録していなければ `ok` を偽にした結果を答える。
-0.43.0 までの本体は `completion/request` を送らず、`signatureHelp` を知らない操作として警告にして無視する（`ext.Manifest.Validate`）。
+0.42.0 までの本体は `completion/request` を送らず、`signatureHelp` を知らない操作として警告にして無視する（`ext.Manifest.Validate`）。
 LSP の拡張機能は、`initialize` の `apiVersion` を `VersionLess` で比べず、そのまま名乗ってよい（古い本体は問い合わせないだけである）。
 
 ##### 絞り込みとキーの応答
@@ -457,7 +457,7 @@ blink.cmp の preset の `enter` の `<C-k>`（シグネチャを出すか閉じ
 `cmd/vi-imitation-ext-lsp` に、`completion/request`、`completion/resolve`、`signatureHelp/request` のハンドラーを足す（仮に `completion.go` と `signature.go`）。
 宣言ファイルの `provides` に `completion` と `signatureHelp` を足す。
 どのハンドラーも、言語サーバーへの問い合わせを、ext/server のメッセージを処理する goroutine の上で待たない（非同期のハンドラー。6 章の冒頭の取り決め）。
-補完は、部品のイベント（`ext/server` の `OnView` に届く `view/select` などの知らせ）を使わない。`OnView` は登録を 1 つしか持てず、LSP の拡張機能は #672 で `finder.go` の `onView` を登録するが、補完の口はそれと別のハンドラー（`Server.Completion` など）なので、振り分けは要らない。
+補完は、部品のイベント（`ext/server` の `OnView` に届く `view/select` などの知らせ）を使わない。`OnView` は登録を 1 つしか持てず、LSP の拡張機能は #670（PR #672）で参照とシンボルの一覧のために `finder.go` の `onView` を登録した（`extension.go` の `x.srv.OnView(x.onView)`）が、補完の口はそれと別のハンドラー（`Server.Completion` など）なので、振り分けは要らない。
 
 `initialize` の能力（`clientCapabilities`）に次を足す。
 
