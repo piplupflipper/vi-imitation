@@ -31,6 +31,12 @@ var extBinary string
 func TestMain(m *testing.M) {
 	// テストの中の拡張機能は、アダプターの見張りに、このテストの実行ファイルを使う（os.Executable）。
 	maybeRunGuard()
+	// -race のテストでは、見張り（このテストの実行ファイル）も race の検出器を持ち、既定では終わるときに 1 秒眠る
+	// （GORACE の atexit_sleep_ms）。アダプターが終わってから見張りが終わるまでが 1 秒延び、後始末を早める（#677）時間を測れないので、
+	// 見張りには眠らせない。
+	if !strings.Contains(os.Getenv("GORACE"), "atexit_sleep_ms") {
+		_ = os.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
+	}
 	dir, err := os.MkdirTemp("", "ext-dap-test-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

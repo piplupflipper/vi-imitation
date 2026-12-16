@@ -30,11 +30,27 @@ func (h *host) waitProgress(kind ext.ProgressKind, failed bool) {
 	}
 }
 
+// noProgress は、後始末を待つ間の進み具合が届いていないことを確かめる。
+func (h *host) noProgress(what string) {
+	h.t.Helper()
+	for {
+		select {
+		case p := <-h.progress:
+			if p.Token == afterEndToken {
+				h.t.Errorf("%s: progress/report %+v was sent; want none for a short wait", what, p)
+			}
+		default:
+			return
+		}
+	}
+}
+
 // endingHost は、debugpy 1.8.22 のように disconnect に応答した後も自分では終わらないアダプターで、2 行目で止まってから
-// 続けてデバッグ対象を終わらせ、後始末（timeouts.stop の後の強制終了）を待っている間の本体の役と、そのセッションを返す。
-func endingHost(t *testing.T) (*host, *session) {
+// 続けてデバッグ対象を終わらせ、後始末を待っている間の本体の役と、そのセッションを返す。
+// eof なら、アダプターは標準入力の終わりで終わる（debugpy と同じ）。でなければ、シグナルを受けるまで終わらない。
+func endingHost(t *testing.T, eof bool) (*host, *session) {
 	t.Helper()
-	h := paneHost(t, nil, map[string]any{"lingerAfterDisconnect": true}, nil)
+	h := paneHost(t, nil, map[string]any{"lingerAfterDisconnect": true, "exitOnEOF": eof}, nil)
 	// 2 行目だけで止まり、続けると終わる。
 	h.mustExec(cmdToggleBreakpoint, 5)
 	h.waitSigns(bp2)
@@ -56,18 +72,56 @@ func (h *host) sessionsNow() []*session {
 	return append([]*session(nil), h.d.sessions...)
 }
 
+// waitAfterEnd は、後始末を待つ次のデバッグ（afterEnd）が置かれるまで待つ。
+func (h *host) waitAfterEnd() {
+	h.t.Helper()
+	deadline := time.Now().Add(testTimeout)
+	for time.Now().Before(deadline) {
+		h.d.mu.Lock()
+		waiting := h.d.afterEnd != nil
+		h.d.mu.Unlock()
+		if waiting {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	h.t.Fatal("the next debugging did not start waiting for the cleanup")
+}
+
 // TestContinueWhileEndingStartsAfterCleanup は、デバッグ対象が終わってからアダプターの後始末が終わるまでの間に
-// debug.continue を打つと、後始末の終わりを待って次のデバッグを 1 回で始めることを確かめる（#677）。
-// 待つ間は進み具合を出し、もう一度打っても重ねて始めない。
+// debug.continue を打つと、後始末を早めて（接続を閉じ、アダプターは標準入力の終わりで終わる）、timeouts.stop を待たずに
+// 次のデバッグを 1 回で始めることを確かめる（#677）。待ちが短いので進み具合は出さない。
 //
 // req: FR-440
 func TestContinueWhileEndingStartsAfterCleanup(t *testing.T) {
-	h, old := endingHost(t)
+	h, old := endingHost(t, true)
+	h.drainOpens()
+	begin := time.Now()
+	h.mustExec(cmdContinue, 0)
+	h.waitOpen()
+	if elapsed := time.Since(begin); elapsed >= h.d.timeouts.stop {
+		t.Errorf("the next debugging stopped %v after debug.continue; want it before timeouts.stop (%v)", elapsed, h.d.timeouts.stop)
+	}
+	ss := h.sessionsNow()
+	if len(ss) != 1 || ss[0] == old || ss[0].id != old.id+1 {
+		t.Fatalf("sessions after the cleanup = %d; want exactly one new session", len(ss))
+	}
+	h.noProgress("a cleanup hurried by closing the input")
+	h.stopAndWait()
+}
+
+// TestContinueWhileEndingKillsLingeringAdapter は、接続を閉じても終わらないアダプターは、hurryWait の後に強制終了して
+// 次のデバッグを始めること、待つ間は進み具合を出すこと、もう一度打っても重ねて始めないことを確かめる（#677）。
+//
+// req: FR-440
+func TestContinueWhileEndingKillsLingeringAdapter(t *testing.T) {
+	h, old := endingHost(t, false)
 	h.drainOpens()
 	h.mustExec(cmdContinue, 0)
-	h.waitProgress(ext.ProgressBegin, false)
+	h.waitAfterEnd()
 	h.mustExec(cmdContinue, 0)
 	h.waitMessage("前のデバッグの後始末を待っている")
+	h.waitProgress(ext.ProgressBegin, false)
 	if ss := h.sessionsNow(); len(ss) != 1 || ss[0] != old {
 		t.Fatalf("sessions while waiting = %d, want only the ending one", len(ss))
 	}
@@ -84,11 +138,10 @@ func TestContinueWhileEndingStartsAfterCleanup(t *testing.T) {
 //
 // req: FR-440
 func TestContinueWhileEndingCancelledByTerminate(t *testing.T) {
-	h, _ := endingHost(t)
+	h, _ := endingHost(t, false)
 	h.mustExec(cmdContinue, 0)
-	h.waitProgress(ext.ProgressBegin, false)
+	h.waitAfterEnd()
 	h.mustExec(cmdStop, 0)
-	h.waitProgress(ext.ProgressEnd, true)
 	h.waitMessage("次のデバッグの開始をやめた")
 	h.waitEnded()
 	time.Sleep(300 * time.Millisecond)
@@ -102,7 +155,7 @@ func TestContinueWhileEndingCancelledByTerminate(t *testing.T) {
 //
 // req: FR-440, FR-19
 func TestContinueWhileEndingReplay(t *testing.T) {
-	h, old := endingHost(t)
+	h, old := endingHost(t, true)
 	h.drainOpens()
 	res := h.replay(cmdContinue, 0)
 	if !res.OK || res.Open == nil || res.Open.Position == nil {
@@ -120,7 +173,7 @@ func TestContinueWhileEndingReplay(t *testing.T) {
 //
 // req: FR-440
 func TestContinueWhileEndingReplayInterrupted(t *testing.T) {
-	h, _ := endingHost(t)
+	h, _ := endingHost(t, false)
 	ctx, cancel := context.WithCancel(h.ctx())
 	defer cancel()
 	h.mu.Lock()
@@ -132,12 +185,12 @@ func TestContinueWhileEndingReplayInterrupted(t *testing.T) {
 		var res ext.ProviderInvokeResult
 		done <- h.conn.Call(ctx, ext.MethodProviderInvoke, p, &res)
 	}()
-	h.waitProgress(ext.ProgressBegin, false)
+	h.waitAfterEnd()
 	cancel()
 	if err := <-done; err == nil {
 		t.Error("the cancelled replay returned no error")
 	}
-	h.waitProgress(ext.ProgressEnd, true)
+	h.waitMessage("次のデバッグの開始をやめた")
 	h.waitEnded()
 	time.Sleep(300 * time.Millisecond)
 	if n := len(h.sessionsNow()); n != 0 {

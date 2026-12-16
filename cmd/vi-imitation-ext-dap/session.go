@@ -95,6 +95,9 @@ type session struct {
 	ending atomic.Bool
 	// ended は、後始末が終わると閉じる。
 	ended chan struct{}
+	// hurryCh は、後始末を早めることを頼まれる（hurry）と閉じる（#677）。hurryOnce で 1 回だけ閉じる。
+	hurryCh   chan struct{}
+	hurryOnce sync.Once
 	// eventCtx は、event の処理（stopped）と接続の試し直しが本体とデバッグアダプターへ送る request の ctx の親である。
 	// stop の始めと後始末の終わりに cancelEvents で取り消す。止める間に event の処理が本体の応答を待ち続けると、
 	// その後ろに並んだ terminated の event を処理できず、stop が期限まで待つからである。
@@ -178,6 +181,7 @@ func newSession(d *debugger, spec *runSpec) *session {
 		initialized:  make(chan struct{}),
 		terminatedCh: make(chan struct{}),
 		ended:        make(chan struct{}),
+		hurryCh:      make(chan struct{}),
 		proc:         newAdapterProc(nil),
 		output:       server.NewTextLog(d.srv),
 	}
@@ -414,10 +418,50 @@ func (s *session) procDoneOrTimeout() <-chan struct{} {
 		select {
 		case <-s.procDone():
 		case <-time.After(s.d.timeouts.stop):
+		case <-s.hurryCh:
+			s.hurryEnd()
 		}
 		close(ch)
 	}()
 	return ch
+}
+
+// hurry は、後始末（disconnect の後のアダプターの終わりの待ち）を timeouts.stop まで待たずに早めることを頼む（#677）。
+// すべてのセッションが終わりかけの間に、利用者が次のデバッグを始める操作を打ったときに呼ぶ（startAfterCleanup）。
+// 早めるのは disconnect の応答を待った後（または接続が終わった後）の待ちだけで、終わらせる手順（terminate と disconnect）は省かない。
+// 2 回目からは何もしない。どこから呼んでもよい。
+func (s *session) hurry() {
+	s.hurryOnce.Do(func() { close(s.hurryCh) })
+}
+
+// hurryWait は、後始末を早めるときに、接続を閉じてからアダプターが自分で終わるのを待つ時間である（#677。値は仮）。
+// 過ぎたら、拡張機能が起動したアダプターを強制終了する（killWithin）。
+const hurryWait = time.Second
+
+// hurryEnd は、後始末を早める（hurry の後に、アダプターの終わりを待つ所から呼ぶ）。
+// アダプターへの接続を閉じ（標準入出力なら標準入力の終わりを届ける）、アダプターが hurryWait までに自分で終わらなければ、
+// 拡張機能が起動したアダプターを強制終了する。既に動いていたアダプター（attach の繋ぎ先など）は止めず、接続を閉じるだけである。
+// デバッグ対象のプロセスには触らない（拡張機能が起動したアダプターの子孫は、見張りがアダプターと一緒に止める。基本設計 6.4）。
+//
+// debugpy 1.8.22 のアダプターは、disconnect に応答した後、読み取りの輪が標準入力の読み取り（readline）で止まったまま、
+// 次のメッセージか標準入力の終わりが届くまで終わらない（2026-12-17 にアダプターのログで確かめた。PR #701）。
+// 接続を閉じると readline が終わり、アダプターは「All debug sessions have ended; exiting.」で終わる。
+// 早めるのは disconnect の応答を待った後か、接続が終わった後の待ち（disconnect と procDoneOrTimeout）だけである。
+func (s *session) hurryEnd() {
+	if c := s.getConn(); c != nil {
+		c.close()
+	}
+	if !s.owned() {
+		s.killWithin(killGrace)
+		return
+	}
+	t := time.NewTimer(hurryWait)
+	defer t.Stop()
+	select {
+	case <-s.procDone():
+	case <-t.C:
+		s.killWithin(killGrace)
+	}
 }
 
 // start は、DAP の初期化の手順を行う。
@@ -765,6 +809,9 @@ func (s *session) disconnect(ctx context.Context, grace time.Duration) {
 		s.killWithin(grace)
 	case <-ctx.Done():
 		s.killWithin(grace)
+	case <-s.hurryCh:
+		// 利用者が次のデバッグを始める操作を打った（#677）。disconnect の応答は待ったので、アダプターの終わりを早める。
+		s.hurryEnd()
 	}
 }
 

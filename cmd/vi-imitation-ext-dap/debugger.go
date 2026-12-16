@@ -94,10 +94,18 @@ type afterEndJob struct {
 	// w は、再生中（sync）に頼まれたときの応答の受け口である。始めた後は、始めたデバッグの最初の停止か終わりで結果を届ける
 	// （startAfterEnd）。再生中でなければ nil。
 	w *waiter
+	// shown は、待つ間の進み具合の始め（ProgressBegin）を送ったことを表す（watchAfterEnd）。debugger.mu で守る。
+	// afterEnd から外した後は変わらないので、外した側は mu を持たずに読んでよい。
+	shown bool
 }
 
 // afterEndToken は、後始末を待つ間の進み具合（progress/report。FR-178）の識別子である。
 const afterEndToken = "dap.afterEnd"
+
+// afterEndProgressDelay は、後始末を待ち始めてから進み具合を出すまでの時間である（#677。値は仮）。
+// 後始末を早める（session.hurry）と、debugpy の待ちは 1 秒に満たないので、進み具合が一瞬出て消えるだけにならないよう、
+// これより短い待ちでは出さない。
+const afterEndProgressDelay = 500 * time.Millisecond
 
 // bufState は、開いているバッファの番号と、複製のバージョン番号である。
 type bufState struct {
@@ -952,7 +960,7 @@ func (d *debugger) clearBreakpoints(_ context.Context, _ *server.Buffer, p *ext.
 // continueOrStart は、本体の操作 debug.continue を処理する。デバッグ中なら続行し、始まっていなければ始める（要件定義 4.11）。
 //
 // すべてのセッションが終わりかけ（ending。デバッグ対象が終わり、アダプターの後始末を待っている）なら、
-// 後始末の終わりを待ってから次のデバッグを始める（startAfterEnd。#677）。
+// 後始末を早めて終わらせてから次のデバッグを始める（startAfterCleanup。#677）。
 //
 // req: FR-31, FR-94, FR-440
 func (d *debugger) continueOrStart(ctx context.Context, b *server.Buffer, p *ext.ProviderInvokeParams) (ext.ProviderInvokeResult, *waiter) {
@@ -987,10 +995,12 @@ func (d *debugger) allEndingLocked() bool {
 }
 
 // startAfterCleanup は、すべてのセッションが終わりかけの間の debug.continue を処理する（#677。オーナーの裁定の案 B）。
-// 前のデバッグの後始末（sessionEnded。debugpy 1.8.22 では timeouts.stop まで）を待ってから、次のデバッグを 1 回で始める。
+// デバッグ対象は終わっているので、前のデバッグの後始末を timeouts.stop まで待たずに早め（session.hurry）、
+// 後始末の終わり（最後のセッションの sessionEnded）の後に、次のデバッグを 1 回で始める。
 //
 // 再生中でなければ、待つ前に、デバッグを始めていないときと同じく構成を選んで値を決める（start。一覧と問いは待つ間に出る）。
-// 決め終えた時点でまだ後始末の途中なら、afterEnd に置いて、待つ間は進み具合（FR-178）を出す（prepareAndStart）。
+// 決め終えた時点でまだ後始末の途中なら、afterEnd に置く（prepareAndStart）。待ちが afterEndProgressDelay を超えたら、
+// 進み具合（FR-178）を出す（watchAfterEndLocked）。
 // 再生中（sync）なら、前回の構成で始め、始めたデバッグ対象が最初に止まるか終わるまで応答を遅らせる（start の再生中と同じ）。
 //
 // 既に待っているなら、重ねて始めずに知らせる。debug.restart で始め直している途中なら断る。
@@ -1016,15 +1026,19 @@ func (d *debugger) startAfterCleanup(b *server.Buffer, p *ext.ProviderInvokePara
 		d.mu.Unlock()
 		return d.fail("デバッグを始め直している途中")
 	}
+	if p.Sync && d.last == nil {
+		d.mu.Unlock()
+		return d.fail("再生の中では構成を選べない（前回のデバッグが無い）")
+	}
+	// デバッグ対象は終わっているので、アダプターの後始末を timeouts.stop まで待たずに早める（session.hurry）。
+	for _, s := range d.sessions {
+		s.hurry()
+	}
 	if p.Sync {
-		if d.last == nil {
-			d.mu.Unlock()
-			return d.fail("再生の中では構成を選べない（前回のデバッグが無い）")
-		}
 		job := &afterEndJob{spec: d.last, w: newWaiter()}
 		d.afterEnd = job
+		d.watchAfterEndLocked(job)
 		d.mu.Unlock()
-		d.reportAfterEnd(ext.ProgressBegin, false)
 		return ext.ProviderInvokeResult{}, job.w
 	}
 	inv := newInvocation(b, p)
@@ -1051,13 +1065,29 @@ func (d *debugger) reportAfterEnd(kind ext.ProgressKind, failed bool) {
 	}
 }
 
-// endAfterEnd は、後始末を待っていた次のデバッグ job を始めずに終える。進み具合を失敗で終え、再生中の応答を失敗にし、
-// msg が空でなければ知らせる。job が nil なら何もしない。mu を持たずに呼ぶ。
+// watchAfterEndLocked は、job を待ち始めてから afterEndProgressDelay が過ぎてもまだ待っていれば、進み具合の始めを送る。
+// 始めは mu を持ったまま送るので、afterEnd から外した側が送る終わりより先に届く。mu を持って呼ぶ。
+func (d *debugger) watchAfterEndLocked(job *afterEndJob) {
+	time.AfterFunc(afterEndProgressDelay, func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.afterEnd != job || job.shown {
+			return
+		}
+		job.shown = true
+		d.reportAfterEnd(ext.ProgressBegin, false)
+	})
+}
+
+// endAfterEnd は、後始末を待っていた次のデバッグ job を始めずに終える。進み具合を出していれば失敗で終え、再生中の応答を失敗にし、
+// msg が空でなければ知らせる。job が nil なら何もしない。job を afterEnd から外した後に、mu を持たずに呼ぶ。
 func (d *debugger) endAfterEnd(job *afterEndJob, msg string) {
 	if job == nil {
 		return
 	}
-	d.reportAfterEnd(ext.ProgressEnd, true)
+	if job.shown {
+		d.reportAfterEnd(ext.ProgressEnd, true)
+	}
 	job.w.resolve(ext.ProviderInvokeResult{OK: false})
 	if msg != "" {
 		d.showInfo(msg)
@@ -1083,7 +1113,9 @@ func (d *debugger) dropAfterEnd(w *waiter) {
 // （debug.restart の再生中と同じく、startLocked が始めたセッションとその子孫の停止を待たせる）。
 // 始められなければ（startLocked が知らせる）、再生中の応答を失敗にする。mu を持たずに呼ぶ。
 func (d *debugger) startAfterEnd(job *afterEndJob) {
-	d.reportAfterEnd(ext.ProgressEnd, false)
+	if job.shown {
+		d.reportAfterEnd(ext.ProgressEnd, false)
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if job.w != nil {
@@ -1308,20 +1340,17 @@ func (d *debugger) prepareAndStart(ctx context.Context, job *prepJob, inv invoca
 	if current {
 		d.preparing = nil
 	}
-	waiting := false
 	if err == nil && current {
 		if d.allEndingLocked() && d.afterEnd == nil {
 			// 前のデバッグの後始末がまだ終わっていない（startAfterCleanup）。終わったら sessionEnded が始める（#677）。
-			d.afterEnd = &afterEndJob{spec: spec}
-			waiting = true
+			job := &afterEndJob{spec: spec}
+			d.afterEnd = job
+			d.watchAfterEndLocked(job)
 		} else {
 			d.startLocked(spec, false)
 		}
 	}
 	d.mu.Unlock()
-	if waiting {
-		d.reportAfterEnd(ext.ProgressBegin, false)
-	}
 	if err == nil {
 		return
 	}

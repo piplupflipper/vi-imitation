@@ -117,6 +117,9 @@ type fakeOptions struct {
 	// LingerAfterDisconnect は、disconnect に応答した後も終わらずに残る（debugpy 1.8.22 のアダプターの代役。#668）。
 	// 拡張機能は timeouts.stop まで待ってから強制終了する。
 	LingerAfterDisconnect bool `json:"lingerAfterDisconnect"`
+	// ExitOnEOF は、標準入力が終わったら終わる（debugpy 1.8.22 のアダプターは、disconnect の後も標準入力の終わりで終わる。#677）。
+	// 無ければ、標準入力が終わってもシグナルを待つ。
+	ExitOnEOF bool `json:"exitOnEOF"`
 	// ExitedOnRestart は、restart に応答した後、始め直す前に exited の event を送る（デバッグ対象を起こし直すアダプターの代役。
 	// 実物では見つかっていない。PR #673 のレビューの推奨 2）。
 	ExitedOnRestart bool `json:"exitedOnRestart"`
@@ -251,6 +254,10 @@ func main() {
 	for {
 		m, err := a.read()
 		if err != nil {
+			if a.opts.ExitOnEOF {
+				a.killChild()
+				os.Exit(0)
+			}
 			// 接続が切れても自分では終わらず、シグナルを待つ。拡張機能が子プロセスを終わらせる経路（SIGTERM）を試すためである。
 			select {}
 		}
