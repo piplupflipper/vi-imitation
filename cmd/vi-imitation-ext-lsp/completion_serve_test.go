@@ -3,13 +3,17 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/internal/rpc"
 )
 
 // 補完とシグネチャの答えのテストデータ（testdata/completion-*.json。fakels の -completion）は、2026-12-16 に、この拡張機能と同じ能力を
@@ -354,8 +358,134 @@ func TestSignatureHelpServe(t *testing.T) {
 	}
 }
 
+// reopenAs は、バッファ 1 を、パス path、ファイルの種類 fileType、中身 goplsText で開き直す（buffer/open の送り直し）。
+func (h *host) reopenAs(path, fileType string) {
+	h.t.Helper()
+	if err := h.conn.Notify(ext.MethodBufferOpen, ext.BufferOpenParams{Buffer: 1, Path: path, FileType: fileType, Version: 1, Text: goplsText}); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// TestCompletionForget は、バッファを閉じたときと、同期する client から外したとき（言語サーバーの無いファイルの種類に変えたとき）に、
+// 覚えた答えを捨てることを確かめる。どちらも、同じ client へ戻した後の解決が ok を偽で答える。
+//
+// req: FR-432
+func TestCompletionForget(t *testing.T) {
+	h := startCompletionHost(t, "gopls", goplsText)
+	path := filepath.Join(h.dir, "a.go")
+	h.complete(pos(6, 4), 1, ext.CompletionTrigger{Kind: ext.CompletionInvoked})
+	if r := h.resolve(1, "1"); !r.OK {
+		t.Fatalf("resolve before forgetting = %+v", r)
+	}
+	// 閉じて、同じ番号で開き直す。
+	if err := h.conn.Notify(ext.MethodBufferClose, ext.BufferCloseParams{Buffer: 1}); err != nil {
+		t.Fatal(err)
+	}
+	h.reopenAs(path, "go")
+	if r := h.resolve(1, "1"); r.OK {
+		t.Errorf("resolve after closing = %+v", r)
+	}
+	// 言語サーバーの無いファイルの種類に変えてから、go に戻す（同じ client へ戻る）。
+	h.complete(pos(6, 4), 2, ext.CompletionTrigger{Kind: ext.CompletionInvoked})
+	if r := h.resolve(2, "1"); !r.OK {
+		t.Fatalf("resolve before changing the file type = %+v", r)
+	}
+	h.reopenAs(path, "text")
+	h.reopenAs(path, "go")
+	if r := h.resolve(2, "1"); r.OK {
+		t.Errorf("resolve after changing the client = %+v", r)
+	}
+}
+
+// TestCompletionClosedWhileWaiting は、答えを待つ間にバッファを閉じると、閉じた後に届いた答えを覚えないことを確かめる（PR #684 のレビュー）。
+//
+// req: FR-432
+func TestCompletionClosedWhileWaiting(t *testing.T) {
+	h := startCompletionHost(t, "gopls", goplsText, "-completion-delay", "500ms")
+	f, err := h.conn.Go(ext.MethodCompletionRequest, ext.CompletionRequestParams{
+		Buffer: 1, Version: 1, Position: pos(6, 4), Seq: 7, Trigger: ext.CompletionTrigger{Kind: ext.CompletionInvoked},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitLog("textDocument/completion", func(e logEntry) bool { return e.Kind == lspCompletion })
+	if err := h.conn.Notify(ext.MethodBufferClose, ext.BufferCloseParams{Buffer: 1}); err != nil {
+		t.Fatal(err)
+	}
+	h.reopenAs(filepath.Join(h.dir, "a.go"), "go")
+	var res ext.CompletionRequestResult
+	select {
+	case <-f.Ready():
+	case <-time.After(testTimeout):
+		t.Fatal("no answer")
+	}
+	if err := f.Result(&res); err != nil || len(res.Items) != 2 {
+		t.Fatalf("answer = %+v, %v", res, err)
+	}
+	if r := h.resolve(7, "1"); r.OK {
+		t.Errorf("resolve of an answer delivered after closing = %+v", r)
+	}
+}
+
+// TestCompletionDefaultData は、解決で言語サーバーへ送り返す候補に、一覧の既定（itemDefaults）の data を補い、
+// 解決に使わない項目（command、commitCharacters、documentation）を除くことを確かめる。
+//
+// req: FR-432
+func TestCompletionDefaultData(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "answers.json")
+	answers := `{"completionProvider": {"resolveProvider": true}, "completion": {"isIncomplete": false, "itemDefaults": {"data": {"cache": 9}},
+		"items": [{"label": "rand", "command": {"command": "x"}, "commitCharacters": ["."], "documentation": "d", "kind": 3},
+		{"label": "range", "data": {"own": 1}}]}}`
+	if err := os.WriteFile(file, []byte(answers), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := startHost(t, hostOptions{args: []string{"-completion", file}, maxRestarts: -1})
+	h.open(1, "a.go", goplsText)
+	h.diagnosticsAt(1, 1)
+	res := h.complete(pos(6, 4), 1, ext.CompletionTrigger{Kind: ext.CompletionInvoked})
+	if len(res.Items) != 2 {
+		t.Fatalf("result = %+v", res)
+	}
+	h.resolve(1, "0")
+	h.resolve(1, "1")
+	sent := h.lspRequests(lspCompletionResolve)
+	want := []string{`{"data":{"cache":9},"kind":3,"label":"rand"}`, `{"data":{"own":1},"label":"range"}`}
+	if len(sent) != 2 {
+		t.Fatalf("resolve requests = %s", sent)
+	}
+	for i, raw := range sent {
+		var got, w any
+		if json.Unmarshal(raw, &got) != nil || json.Unmarshal([]byte(want[i]), &w) != nil || !reflect.DeepEqual(got, w) {
+			t.Errorf("resolve request %d = %s, want %s", i, raw, want[i])
+		}
+	}
+}
+
+// TestCompletionResolveAfterRestart は、言語サーバーが終わって再起動した後に、前のプロセスの候補の解決を求められたら、
+// 言語サーバーへ送らず、一覧の候補が追加の編集を持たなければ editsDropped を立てて答えることを確かめる（PR #684 のレビュー）。
+//
+// req: FR-432
+func TestCompletionResolveAfterRestart(t *testing.T) {
+	h := startCompletionHost(t, "vtsls", vtslsText)
+	if res := h.complete(pos(1, 7), 1, ext.CompletionTrigger{Kind: ext.CompletionInvoked}); len(res.Items) != 1 || res.Items[0].Edits != nil {
+		t.Fatalf("result = %+v", res)
+	}
+	first := h.waitLog("start", func(e logEntry) bool { return e.Kind == "start" }).Pid
+	// fakels は CRASH を含む文書で終わる。再起動して文書を受け取るまで待つ。
+	h.change(1, edit(4, 0, 4, 0, "CRASH "))
+	h.waitLog("restarted didOpen", func(e logEntry) bool { return e.Kind == lspDidOpen && e.Pid != first })
+	var r ext.CompletionResolveResult
+	h.call(ext.MethodCompletionResolve, ext.CompletionResolveParams{Buffer: 1, Version: 2, Seq: 1, ID: "0"}, &r)
+	if !r.OK || !r.EditsDropped || r.Edits == nil || len(*r.Edits) != 0 {
+		t.Errorf("resolve after a restart = %+v", r)
+	}
+	if n := len(h.lspRequests(lspCompletionResolve)); n != 0 {
+		t.Errorf("completionItem/resolve sent %d times", n)
+	}
+}
+
 // TestCompletionCancel は、言語サーバーの答えを待つ間も ping に答えることと、本体の $/cancel を言語サーバーへの $/cancelRequest に
-// 伝えることを確かめる。
+// 伝えること、取り消した問い合わせに RequestCancelled（-32800）で答えることを確かめる。
 //
 // req: FR-430
 func TestCompletionCancel(t *testing.T) {
@@ -371,9 +501,19 @@ func TestCompletionCancel(t *testing.T) {
 	for range 3 {
 		h.ping(500 * time.Millisecond)
 	}
-	if err := f.Cancel(); err != nil {
+	// Future.Cancel は答えを待つのをやめるので、$/cancel を直に送り、答えを受け取る。
+	if err := h.conn.Notify(rpc.CancelMethod, rpc.CancelParams{ID: f.ID()}); err != nil {
 		t.Fatal(err)
 	}
 	h.waitLog("completion cancelled", func(e logEntry) bool { return e.Kind == "completion cancelled" })
+	select {
+	case <-f.Ready():
+	case <-time.After(testTimeout):
+		t.Fatal("no answer to the cancelled request")
+	}
+	var rerr *rpc.Error
+	if err := f.Result(nil); !errors.As(err, &rerr) || rerr.Code != -32800 {
+		t.Errorf("answer to the cancelled request = %v, want RequestCancelled", err)
+	}
 	h.ping(time.Second)
 }

@@ -87,7 +87,7 @@ func (x *extension) signatureHelp(ctx context.Context, b *server.Buffer, p *ext.
 		reply(ext.SignatureHelpResult{}, nil)
 		return
 	}
-	caps, ok := c.readyCaps()
+	caps, _, ok := c.readyCaps()
 	if !ok {
 		reply(ext.SignatureHelpResult{}, nil)
 		return

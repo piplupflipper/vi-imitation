@@ -123,11 +123,15 @@ func (r *lspEditRange) span() (lspRange, bool) {
 
 // keptItem は、答えた候補 1 つについて、解決のために覚えるものである。
 type keptItem struct {
-	// raw は、completionItem/resolve に送る候補である（言語サーバーの答えの候補に、一覧の既定の data を補ったもの）。
+	// raw は、completionItem/resolve に送る候補である（resolveItem で、言語サーバーの答えの候補から解決に要る項目だけを残し、
+	// 一覧の既定の data を補ったもの）。言語サーバーが解決を持たないときと、言語サーバーのプロセスが終わった後は nil である。
 	raw json.RawMessage
-	// detail と documentation は、一覧の候補の detail と documentation である（言語サーバーが解決を持たないときに使う）。
+	// detail と documentation は、一覧の候補の detail と documentation である（言語サーバーが解決を持たないときと、
+	// 解決の答えに無いときに使う）。
 	detail        string
 	documentation json.RawMessage
+	// hasEdits は、一覧の候補が追加の編集を持っていたか（本体へ送ったか）である。
+	hasEdits bool
 }
 
 // completionAnswer は、completion/request に答えた一覧 1 つである。
@@ -135,6 +139,13 @@ type completionAnswer struct {
 	seq uint64
 	// c は、答えた client である。解決の時点でバッファを同期している client が違えば、解決しない。
 	c *client
+	// p は、答えた言語サーバーのプロセスである。解決の時点で稼働しているプロセスが違えば（再起動した）、言語サーバーへ送らない
+	// （候補の data は前のプロセスの状態を指すため。staleResolve）。
+	p *proc
+	// stale は、p が終わったことを表す（completionStore.dropProc）。mu で守る。
+	stale bool
+	// resolveProvider は、答えた時点で言語サーバーが completionItem/resolve を持っていたかである。
+	resolveProvider bool
 	// languageID は、説明のコードの囲みの言語である。
 	languageID string
 	// items は、ID（添字の 10 進）から候補への表である。
@@ -158,9 +169,22 @@ const (
 // 語の外へ出て新しい語を打ち始めれば、起点が変わり、前の起点の答えは本体ももう使わない。
 //
 // 問い合わせのハンドラー（ループ）が起点を決め、答えを足すのは応答を待つ goroutine、引くのは解決のハンドラー（ループ）なので、mu で守る。
+//
+// バッファを閉じたときと同期する client から外したとき（forget）は、そのバッファの世代を進める。問い合わせのハンドラーが送る時点の世代を
+// 控え、応答が届いた時点で世代が違えば覚えない（答えを待つ間にバッファを閉じたとき、閉じた後に届いた答えを残さない。PR #684 のレビュー）。
+// 言語サーバーのプロセスが終わったとき（dropProc）は、そのプロセスの答えの、言語サーバーへ送り返す候補（keptItem.raw）を捨てる。
 type completionStore struct {
 	mu   sync.Mutex
 	bufs map[ext.BufferID][]*anchorAnswers
+	// gens は、バッファごとの世代である。forget のたびに 1 進める。閉じたバッファの分も残す（数は開いたバッファの数だけである）。
+	gens map[ext.BufferID]uint64
+}
+
+// gen は、バッファ id の今の世代を返す。問い合わせのハンドラー（ループ）が、送る前に控える。
+func (s *completionStore) gen(id ext.BufferID) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gens[id]
 }
 
 // anchorAnswers は、1 つの起点の答えである。answers は Seq の昇順である。
@@ -170,9 +194,13 @@ type anchorAnswers struct {
 }
 
 // put は、バッファ id の起点 at の答え a を覚え、数の上限を超えた古いものを捨てる。
-func (s *completionStore) put(id ext.BufferID, at ext.Position, a *completionAnswer) {
+// バッファの世代が gen（問い合わせを送った時点の世代）でなければ、覚えずに false を返す。
+func (s *completionStore) put(id ext.BufferID, gen uint64, at ext.Position, a *completionAnswer) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.gens[id] != gen {
+		return false
+	}
 	if s.bufs == nil {
 		s.bufs = make(map[ext.BufferID][]*anchorAnswers)
 	}
@@ -197,31 +225,57 @@ func (s *completionStore) put(id ext.BufferID, at ext.Position, a *completionAns
 	if len(aa.answers) > maxAnswersPerAnchor {
 		aa.answers = slices.Delete(aa.answers, 0, len(aa.answers)-maxAnswersPerAnchor)
 	}
+	return true
 }
 
 // lookup は、バッファ id の Seq が seq の答えの、ID が itemID の候補を返す。覚えていなければ ok は false である。
-func (s *completionStore) lookup(id ext.BufferID, seq uint64, itemID string) (*completionAnswer, keptItem, bool) {
+// stale は、答えた言語サーバーのプロセスが終わったか（dropProc）である。
+func (s *completionStore) lookup(id ext.BufferID, seq uint64, itemID string) (a *completionAnswer, it keptItem, stale, ok bool) {
 	n, err := strconv.Atoi(itemID)
 	if err != nil {
-		return nil, keptItem{}, false
+		return nil, keptItem{}, false, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, aa := range s.bufs[id] {
 		for _, a := range aa.answers {
 			if a.seq == seq && n >= 0 && n < len(a.items) {
-				return a, a.items[n], true
+				return a, a.items[n], a.stale, true
 			}
 		}
 	}
-	return nil, keptItem{}, false
+	return nil, keptItem{}, false, false
 }
 
-// forget は、バッファ id の答えを捨てる。バッファを閉じたときと、同期する client から外したときに呼ぶ。
+// forget は、バッファ id の答えを捨て、世代を進める。バッファを閉じたときと、同期する client から外したときに呼ぶ。
 func (s *completionStore) forget(id ext.BufferID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.bufs, id)
+	if s.gens == nil {
+		s.gens = make(map[ext.BufferID]uint64)
+	}
+	s.gens[id]++
+}
+
+// dropProc は、言語サーバーのプロセス p が終わったときに、p の答えの、言語サーバーへ送り返す候補を捨てる（client.watch が呼ぶ）。
+// 答えそのもの（一覧の説明と、追加の編集を持っていたか）は残し、解決には staleResolve で答える。
+func (s *completionStore) dropProc(p *proc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, anchors := range s.bufs {
+		for _, aa := range anchors {
+			for _, a := range aa.answers {
+				if a.p != p || a.stale {
+					continue
+				}
+				a.stale = true
+				for i := range a.items {
+					a.items[i].raw = nil
+				}
+			}
+		}
+	}
 }
 
 // hasCompletion は、言語サーバーが textDocument/completion に対応するかを返す。
@@ -252,7 +306,7 @@ func (x *extension) completion(ctx context.Context, b *server.Buffer, p *ext.Com
 		reply(ext.CompletionRequestResult{}, nil)
 		return
 	}
-	caps, ok := c.readyCaps()
+	caps, _, ok := c.readyCaps()
 	if !ok {
 		reply(ext.CompletionRequestResult{}, nil)
 		return
@@ -262,6 +316,7 @@ func (x *extension) completion(ctx context.Context, b *server.Buffer, p *ext.Com
 		reply(ext.CompletionRequestResult{}, nil)
 		return
 	}
+	gen := x.completions.gen(p.Buffer)
 	cc := completionContext{TriggerKind: completionInvoked}
 	switch p.Trigger.Kind {
 	case ext.CompletionTriggerCharacter:
@@ -301,7 +356,11 @@ func (x *extension) completion(ctx context.Context, b *server.Buffer, p *ext.Com
 			return
 		}
 		res, kept := completionResult(raw, r, cursor, opts.ResolveProvider, x.logf)
-		x.completions.put(r.buffer, anchor, &completionAnswer{seq: seq, c: r.c, languageID: r.languageID, items: kept})
+		// 答えを待つ間にバッファを閉じたか別の client へ移したなら、覚えない（completionStore の doc）。本体への答えは返す
+		// （本体は閉じたバッファの答えを捨てる）。
+		x.completions.put(r.buffer, gen, anchor, &completionAnswer{
+			seq: seq, c: r.c, p: r.proc, resolveProvider: opts.ResolveProvider, languageID: r.languageID, items: kept,
+		})
 		reply(res, nil)
 	}()
 }
@@ -453,7 +512,10 @@ func completionResult(
 			}
 		}
 		res.Items[i] = item
-		kept[i] = keptItem{raw: withDefaultData(cd.raw, defaults.Data), detail: cd.lsp.Detail, documentation: cd.lsp.Documentation}
+		kept[i] = keptItem{detail: cd.lsp.Detail, documentation: cd.lsp.Documentation, hasEdits: len(item.Edits) > 0}
+		if resolveProvider {
+			kept[i].raw = resolveItem(cd.raw, defaults.Data)
+		}
 	}
 	return res, kept
 }
@@ -495,24 +557,38 @@ func completionEdits(r *request, edits []textEdit) []ext.Edit {
 	return out
 }
 
-// withDefaultData は、候補 raw に data が無く、一覧の既定の data があれば、それを補った候補を返す（LSP 3.17 の itemDefaults の doc）。
-func withDefaultData(raw, data json.RawMessage) json.RawMessage {
-	if len(bytes.TrimSpace(data)) == 0 {
-		return raw
-	}
+// resolveFields は、completionItem/resolve へ送り返す候補に残す項目である。
+// 解決の答えを作るのに言語サーバーが使う項目（名前、種類、入れる文字列と範囲、並びと絞り込みの文字列、detail、data）だけを残し、
+// 解決で後から得る documentation と additionalTextEdits と、使わない command、commitCharacters、preselect、tags などを除く
+// （覚える答えを小さくするため。PR #684 のレビュー）。
+// 2026-12-16 に、vtsls 0.3.0 と pyright 1.1.410 が、label と data だけを送っても、元の候補を送ったときと同じ追加の編集を返すことを
+// 確かめた（gopls は解決を持たない）。
+var resolveFields = []string{
+	"label", "labelDetails", "kind", "detail", "sortText", "filterText", "insertText", "insertTextFormat", "insertTextMode", "textEdit",
+	"textEditText", "data",
+}
+
+// resolveItem は、候補 raw から resolveFields の項目だけを残し、data が無く一覧の既定の data があればそれを補った候補を返す
+// （LSP 3.17 の itemDefaults の doc）。読めなければ raw をそのまま返す。
+func resolveItem(raw, data json.RawMessage) json.RawMessage {
 	var m map[string]json.RawMessage
 	if json.Unmarshal(raw, &m) != nil {
 		return raw
 	}
-	if _, ok := m["data"]; ok {
-		return raw
+	out := make(map[string]json.RawMessage, len(resolveFields))
+	for _, k := range resolveFields {
+		if v, ok := m[k]; ok {
+			out[k] = v
+		}
 	}
-	m["data"] = data
-	out, err := json.Marshal(m)
+	if _, ok := out["data"]; !ok && len(bytes.TrimSpace(data)) > 0 {
+		out["data"] = data
+	}
+	b, err := json.Marshal(out)
 	if err != nil {
 		return raw
 	}
-	return out
+	return b
 }
 
 // hasContent は、JSON の値が、省略、null、空の文字列でないかを返す。
@@ -561,25 +637,27 @@ func completionKindName(k int) string {
 // 解決の答えの additionalTextEdits は、欄が無いか null なら edits を省き、[] なら ext.NoCompletionEdits() にし、
 // 編集があれば解決の版（params の Version）の位置にする。ext.ValidateCompletionEdits を通らなければ、空の配列にして editsDropped を立てる。
 // 解決の答えの textEdit と insertText は本体へ送らない（ext.CompletionResolveResult の doc）。
+// 答えた言語サーバーのプロセスが終わったか、稼働しているプロセスが替わった（再起動した）なら、言語サーバーへ送らずに staleResolve で答える。
 //
 // req: FR-432
 func (x *extension) completionResolve(
 	ctx context.Context, _ *server.Buffer, p *ext.CompletionResolveParams, reply func(ext.CompletionResolveResult, error),
 ) {
-	a, it, ok := x.completions.lookup(p.Buffer, p.Seq, p.ID)
+	a, it, stale, ok := x.completions.lookup(p.Buffer, p.Seq, p.ID)
 	c := x.byBuffer[p.Buffer]
 	if !ok || c == nil || c != a.c {
 		reply(ext.CompletionResolveResult{}, nil)
 		return
 	}
-	caps, ok := c.readyCaps()
-	if !ok {
-		reply(ext.CompletionResolveResult{}, nil)
-		return
-	}
-	if !hasCompletionResolve(&caps) {
+	if !a.resolveProvider {
 		text, format := resolveDocumentation(a.languageID, it.detail, it.documentation)
 		reply(ext.CompletionResolveResult{OK: true, Documentation: text, Format: format}, nil)
+		return
+	}
+	_, cur, ready := c.readyCaps()
+	if stale || !ready || cur != a.p || it.raw == nil {
+		x.logf("%s: the language server process that answered seq %d has exited; not resolving", lspCompletionResolve, p.Seq)
+		reply(staleResolve(a.languageID, it), nil)
 		return
 	}
 	r, err := c.send(p.Buffer, p.Version, lspCompletionResolve, hasCompletionResolve, func(string, lines, encoding) any { return it.raw })
@@ -588,6 +666,12 @@ func (x *extension) completionResolve(
 			x.logf("%s: %v", lspCompletionResolve, err)
 		}
 		reply(ext.CompletionResolveResult{}, nil)
+		return
+	}
+	if r.proc != a.p {
+		// readyCaps の後に再起動した。
+		_ = r.future.Cancel()
+		reply(staleResolve(a.languageID, it), nil)
 		return
 	}
 	go func() {
@@ -607,6 +691,29 @@ func (x *extension) completionResolve(
 		}
 		reply(resolveResult(r, a.languageID, it, res, x.logf), nil)
 	}()
+}
+
+// staleResolve は、答えた言語サーバーのプロセスが終わった後（再起動した後を含む）の候補 it の解決の答えを返す（PR #684 のレビュー）。
+//
+// 候補の data は前のプロセスの状態（vtsls の cacheId など）を指すので、新しいプロセスへ completionItem/resolve を送っても、
+// 説明も追加の編集も無い答えが返る（2026-12-16 のレビューが vtsls 0.3.0 で確かめた）。そのまま ok を真で答えると、本体は import を入れずに
+// 候補を確定し、知らせも出さない。そこで、次のとおりに答える。
+//
+//   - 一覧の候補が追加の編集を持っていた（gopls、pyright の自動の import）: ok を偽で答える。本体は一覧の候補の edits のまま入れる
+//     （ext.CompletionResolveResult.OK の doc）ので、import は入る
+//   - 持っていなかった（vtsls の自動の import は解決の答えにだけある）: ok を真にし、一覧の説明と、edits を空の配列、editsDropped を真で
+//     答える。本体は、追加の編集を当てずに候補を入れ、「追加の編集を当てられなかった」を知らせる（ext.CompletionItem.EditsDropped の doc）。
+//     追加の編集が本当は要らない候補でも知らせが出るが、解決できなかった候補を、import が足りないかもしれないと知らせずに入れるよりよい
+//
+// ok を偽で答えるだけでは、後者で知らせが出ないので、2 つに分けた。
+//
+// req: FR-432
+func staleResolve(languageID string, it keptItem) ext.CompletionResolveResult {
+	if it.hasEdits {
+		return ext.CompletionResolveResult{}
+	}
+	text, format := resolveDocumentation(languageID, it.detail, it.documentation)
+	return ext.CompletionResolveResult{OK: true, Documentation: text, Format: format, Edits: ext.NoCompletionEdits(), EditsDropped: true}
 }
 
 // resolveResult は、completionItem/resolve の答え res を、解決の答えにする（completionResolve の doc）。

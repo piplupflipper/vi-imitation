@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -64,8 +65,9 @@ func TestCompletionRanges(t *testing.T) {
 		{name: "start between a surrogate pair", item: textEditItem("𝄞日foo", 3, 7, "𝄞日foo"), start: 2, end: 11},
 		{name: "newText differs from label", item: textEditItem("foo", 5, 7, "foo()"), start: 9, end: 11, text: "foo()"},
 		{
+			// 終わりの文字の位置（7）はカーソルの行に直すとカーソルを含むので、行の検査だけが捨てる（PR #684 のレビューの必須 1）。
 			name:    "spans lines",
-			item:    `{"label": "foo", "textEdit": {"range": {"start": {"line": 1, "character": 5}, "end": {"line": 2, "character": 0}}, "newText": "foo"}}`,
+			item:    `{"label": "foo", "textEdit": {"range": {"start": {"line": 1, "character": 5}, "end": {"line": 2, "character": 7}}, "newText": "foo"}}`,
 			dropped: true,
 		},
 		{
@@ -74,7 +76,12 @@ func TestCompletionRanges(t *testing.T) {
 			dropped: true,
 		},
 		{name: "does not contain the cursor", item: textEditItem("a", 0, 1, "a"), dropped: true},
-		{name: "contains a space", item: textEditItem("x𝄞日foo", 1, 7, "x𝄞日foo"), dropped: true},
+		{
+			// filterText は打った語 " 𝄞日fo" に合うので、空白の検査だけが捨てる（PR #684 のレビューの必須 1）。
+			name:    "contains a space",
+			item:    `{"label": "x", "filterText": " 𝄞日foo", "textEdit": {"range": {"start": {"line": 1, "character": 1}, "end": {"line": 1, "character": 7}}, "newText": "x"}}`,
+			dropped: true,
+		},
 		{name: "empty newText", item: textEditItem("foo", 5, 7, ""), dropped: true},
 		{name: "snippet", item: `{"label": "foo", "insertTextFormat": 2, "insertText": "foo($1)"}`, dropped: true},
 		{name: "no range: the word before the cursor", item: `{"label": "日foo"}`, start: 6, end: 11},
@@ -245,14 +252,35 @@ func TestCompletionNull(t *testing.T) {
 	}
 }
 
-// TestWithDefaultData は、解決に送る候補に、一覧の既定の data を補うことを確かめる。
-func TestWithDefaultData(t *testing.T) {
-	got := string(withDefaultData(json.RawMessage(`{"label":"a"}`), json.RawMessage(`{"k":1}`)))
+// TestResolveItem は、解決に送る候補に、解決に要る項目だけを残し、一覧の既定の data を補うことを確かめる。
+func TestResolveItem(t *testing.T) {
+	got := string(resolveItem(json.RawMessage(`{"label":"a","command":{"command":"x"},"commitCharacters":["."],"documentation":"d"}`),
+		json.RawMessage(`{"k":1}`)))
 	if got != `{"data":{"k":1},"label":"a"}` {
 		t.Errorf("filled = %s", got)
 	}
-	if got := string(withDefaultData(json.RawMessage(`{"label":"a","data":2}`), json.RawMessage(`{"k":1}`))); got != `{"label":"a","data":2}` {
+	if got := string(resolveItem(json.RawMessage(`{"label":"a","data":2,"kind":3}`), json.RawMessage(`{"k":1}`))); got != `{"data":2,"kind":3,"label":"a"}` {
 		t.Errorf("kept = %s", got)
+	}
+	if got := string(resolveItem(json.RawMessage(`{"label":"a"}`), nil)); got != `{"label":"a"}` {
+		t.Errorf("no default = %s", got)
+	}
+}
+
+// TestStaleResolve は、答えた言語サーバーのプロセスが終わった後の解決が、一覧の候補が追加の編集を持っていれば ok を偽で
+// （本体は一覧の edits のまま入れる）、持っていなければ edits を空にして editsDropped を立てて（本体が知らせる）答えることを確かめる。
+//
+// req: FR-432
+func TestStaleResolve(t *testing.T) {
+	if r := staleResolve("go", keptItem{hasEdits: true, detail: "d"}); r.OK {
+		t.Errorf("with list edits = %+v, want ok false", r)
+	}
+	r := staleResolve("ts", keptItem{detail: "d"})
+	if !r.OK || !r.EditsDropped || r.Edits == nil || len(*r.Edits) != 0 || r.Documentation != "```ts\nd\n```" {
+		t.Errorf("without list edits = %+v", r)
+	}
+	if err := r.Validate(); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -354,44 +382,92 @@ func TestCompletionStore(t *testing.T) {
 	answer := func(seq uint64) *completionAnswer {
 		return &completionAnswer{seq: seq, items: []keptItem{{detail: fmt.Sprint(seq)}}}
 	}
-	// client A の起点 a に 1 つ答えた後、client B が起点 b で 20 回打った。
-	s.put(1, a, answer(1))
-	for seq := uint64(2); seq < 22; seq++ {
-		s.put(1, b, answer(seq))
+	has := func(seq uint64, id string) bool {
+		_, _, _, ok := s.lookup(1, seq, id)
+		return ok
 	}
-	if _, it, ok := s.lookup(1, 1, "0"); !ok || it.detail != "1" {
+	// client A の起点 a に 1 つ答えた後、client B が起点 b で 20 回打った。
+	s.put(1, 0, a, answer(1))
+	for seq := uint64(2); seq < 22; seq++ {
+		s.put(1, 0, b, answer(seq))
+	}
+	if _, it, _, ok := s.lookup(1, 1, "0"); !ok || it.detail != "1" {
 		t.Error("the answer at anchor a was pushed out by anchor b")
 	}
 	for seq := uint64(2); seq < 22; seq++ {
-		_, _, ok := s.lookup(1, seq, "0")
-		if want := seq >= 22-maxAnswersPerAnchor; ok != want {
-			t.Errorf("seq %d kept = %v, want %v", seq, ok, want)
+		if want := seq >= 22-maxAnswersPerAnchor; has(seq, "0") != want {
+			t.Errorf("seq %d kept = %v, want %v", seq, !want, want)
 		}
 	}
 	// 応答が送った順に届かなくても、Seq の大きいものを残す。
-	s.put(1, b, answer(5))
-	if _, _, ok := s.lookup(1, 5, "0"); ok {
+	s.put(1, 0, b, answer(5))
+	if has(5, "0") {
 		t.Error("an older answer delivered late pushed out a newer one")
 	}
-	if _, _, ok := s.lookup(1, 1, "1"); ok {
-		t.Error("lookup of an unknown id succeeded")
-	}
-	if _, _, ok := s.lookup(1, 1, "x"); ok {
-		t.Error("lookup of a non-numeric id succeeded")
+	if has(1, "1") || has(1, "x") {
+		t.Error("lookup of an unknown or non-numeric id succeeded")
 	}
 	// 起点は直近の maxAnchors 個まで。
 	for i := range maxAnchors {
-		s.put(1, ext.Position{Line: 100 + i}, answer(uint64(100+i)))
+		s.put(1, 0, ext.Position{Line: 100 + i}, answer(uint64(100+i)))
 	}
-	if _, _, ok := s.lookup(1, 1, "0"); ok {
+	if has(1, "0") {
 		t.Error("anchor a was kept beyond maxAnchors")
 	}
-	if _, _, ok := s.lookup(1, 100, "0"); !ok {
+	if !has(100, "0") {
 		t.Error("a recent anchor was dropped")
 	}
+	// forget は答えを捨て、世代を進める。前の世代で送った問い合わせの答え（閉じる前に送ったもの）は覚えない。
+	if s.gen(1) != 0 {
+		t.Fatalf("gen = %d", s.gen(1))
+	}
 	s.forget(1)
-	if _, _, ok := s.lookup(1, 100, "0"); ok {
+	if has(100, "0") {
 		t.Error("forget did not drop the answers")
+	}
+	if s.put(1, 0, a, answer(200)) || has(200, "0") {
+		t.Error("an answer to a query sent before forget was kept")
+	}
+	if !s.put(1, s.gen(1), a, answer(201)) || !has(201, "0") {
+		t.Error("an answer to a query sent after forget was not kept")
+	}
+}
+
+// TestCompletionStoreDropProc は、言語サーバーのプロセスが終わったときに、そのプロセスの答えだけを古いものにし、
+// 送り返す候補を捨てることを確かめる。
+func TestCompletionStoreDropProc(t *testing.T) {
+	var s completionStore
+	p1, p2 := &proc{}, &proc{}
+	s.put(1, 0, ext.Position{}, &completionAnswer{seq: 1, p: p1, items: []keptItem{{raw: json.RawMessage(`{}`), detail: "d"}}})
+	s.put(1, 0, ext.Position{Line: 1}, &completionAnswer{seq: 2, p: p2, items: []keptItem{{raw: json.RawMessage(`{}`)}}})
+	s.dropProc(p1)
+	if _, it, stale, ok := s.lookup(1, 1, "0"); !ok || !stale || it.raw != nil || it.detail != "d" {
+		t.Errorf("answer of the exited process: stale %v raw %s detail %q", stale, it.raw, it.detail)
+	}
+	if _, it, stale, ok := s.lookup(1, 2, "0"); !ok || stale || it.raw == nil {
+		t.Errorf("answer of the running process: stale %v raw %s", stale, it.raw)
+	}
+}
+
+// TestResolveOtherClient は、答えた client と、解決の時点でバッファを同期している client が違えば、解決に ok を偽で答えることを確かめる。
+//
+// req: FR-432
+func TestResolveOtherClient(t *testing.T) {
+	c1, c2 := &client{}, &client{}
+	x := &extension{byBuffer: map[ext.BufferID]*client{1: c2}}
+	x.completions.put(1, 0, ext.Position{}, &completionAnswer{seq: 1, c: c1, items: []keptItem{{detail: "d"}}})
+	var got ext.CompletionResolveResult
+	x.completionResolve(context.Background(), nil, &ext.CompletionResolveParams{Buffer: 1, Version: 1, Seq: 1, ID: "0"},
+		func(r ext.CompletionResolveResult, _ error) { got = r })
+	if got.OK {
+		t.Errorf("resolve with another client = %+v", got)
+	}
+	// 同じ client なら（解決を持たない言語サーバーとして）一覧の detail で答える。
+	x.byBuffer[1] = c1
+	x.completionResolve(context.Background(), nil, &ext.CompletionResolveParams{Buffer: 1, Version: 1, Seq: 1, ID: "0"},
+		func(r ext.CompletionResolveResult, _ error) { got = r })
+	if !got.OK || got.Documentation != "```\nd\n```" {
+		t.Errorf("resolve with the same client = %+v", got)
 	}
 }
 
