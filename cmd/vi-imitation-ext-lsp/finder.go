@@ -65,6 +65,7 @@ func (x *extension) openList(res listResult) bool {
 }
 
 // onView は、本体からのポップアップの知らせを、その一覧へ渡す。ループの上で呼ばれるので、重い処理はしない。
+// ext/server の OnView は 1 つしか登録できないので、この拡張機能でほかの部品を開くときは、その知らせもここから振り分ける。
 func (x *extension) onView(_ context.Context, e *server.ViewEvent) {
 	x.listMu.Lock()
 	p := x.lists[e.View]
@@ -93,7 +94,9 @@ func (p *listPicker) send(query string, seq uint64) {
 }
 
 // component は、入力 query で絞り込んだ一覧の部品である。項目の ID は targets の添字である。
-// 並びは言語サーバーが返した順（参照はファイルと位置の順、文書のシンボルは木を深さ優先でたどった順）のままにし、点数で並べ替えない。
+// 並びは言語サーバーが返した順のままにし、ファイルと位置でも点数でも並べ替えない（main の choice/ask と同じ順）。
+// gopls は参照の先頭に宣言を置き、残りはファイルの順にそろえない。並べ替えると宣言が先頭に来なくなる。
+// 文書のシンボルは、木を深さ優先でたどった順である。
 //
 // req: FR-418
 func (p *listPicker) component(query string) ext.ViewComponent {
@@ -150,16 +153,32 @@ func (p *listPicker) choose(id string) {
 	p.x.open(p.targets[i].open, p.title+"の項目へ移れない")
 }
 
-// relPath は、パス path を、ワークスペースの根の下なら根からの相対パスにする。根の外か、空なら path のままにする。
-func (c *client) relPath(path string) string {
-	if path == "" || c.root == "" || !within(path, c.root) {
+// listPath は、一覧の項目に出すパス path の形を返す。ワークスペースの根の下なら根からの相対パスにする。
+// 根の外（標準ライブラリ、go.work の別のモジュールなど）なら、頭を省いて "…/親のディレクトリ/ファイル" にする。
+// 絶対パスのままだと、中央のポップアップの幅で、パスの後ろの行と列が切れて見えなくなるためである（PR #672 のレビューの推奨 2）。
+// 空なら空のままにする。
+func (c *client) listPath(path string) string {
+	if path == "" {
 		return path
 	}
-	rel, err := filepath.Rel(c.root, path)
-	if err != nil {
+	if c.root != "" && within(path, c.root) {
+		if rel, err := filepath.Rel(c.root, path); err == nil {
+			return rel
+		}
+	}
+	return shortPath(path)
+}
+
+// shortPath は、絶対パス path の頭を省き、"…/親のディレクトリ/ファイル" にする。部品が 2 つ以下なら path のままにする。
+func shortPath(path string) string {
+	parts := strings.Split(filepath.ToSlash(filepath.Clean(path)), "/")
+	if parts[0] == "" {
+		parts = parts[1:]
+	}
+	if len(parts) <= 2 {
 		return path
 	}
-	return rel
+	return "…/" + strings.Join(parts[len(parts)-2:], "/")
 }
 
 // cleanLabel は、項目の表示の文字列から、部品に入れられない改行を除き（\r と \n を空白にする）、不正な UTF-8 を置き換える。

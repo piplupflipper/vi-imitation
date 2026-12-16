@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -130,6 +132,66 @@ func TestReferencesSingle(t *testing.T) {
 	}
 	if m := receive(t, h.msgs, "message/show"); m.Text != "参照が見つからない" || m.Level != ext.MessageInfo {
 		t.Errorf("message/show = %+v", m)
+	}
+}
+
+// TestWorkspaceSymbolsFinder は、ワークスペースのシンボルの一覧の項目が「パス:行:列: 親.名前 (種類)」で、
+// 根の下のファイルは根からの相対パス、根の外のファイルは頭を省いた "…/親のディレクトリ/ファイル" になることを確かめる。
+// 根の外の項目を選ぶと、そのファイルの絶対パスで開く。
+//
+// req: FR-418
+func TestWorkspaceSymbolsFinder(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "lib", "fmt", "print.go")
+	if err := os.MkdirAll(filepath.Dir(outside), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outside, []byte("package fmt\n\nvar Println = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := startHost(t, hostOptions{args: []string{"-defpath", outside}, maxRestarts: -1})
+	h.open(1, "a.go", "x := Println")
+	h.diagnosticsAt(1, 1)
+
+	if res := h.command(1, ext.OpWorkspaceSymbols, pos(0, 6), false); !res.OK {
+		t.Fatalf("workspaceSymbols = %+v", res)
+	}
+	v := receive(t, h.views, "popup/open")
+	var labels []string
+	for _, it := range v.c.Items {
+		labels = append(labels, it.Label)
+	}
+	want := []string{"a.go:1:6: pkg.Println (variable)", "…/fmt/print.go:3:5: pkg.Println (variable)"}
+	if fmt.Sprint(labels) != fmt.Sprint(want) {
+		t.Fatalf("labels = %q, want %q", labels, want)
+	}
+	if !strings.HasPrefix(v.c.Title, `シンボル "Println"  2/2`) {
+		t.Errorf("title = %q", v.c.Title)
+	}
+	if f := v.c.Items[1].File; f == nil || f.Path != outside {
+		t.Errorf("file = %+v, want %s", f, outside)
+	}
+	h.notify(ext.MethodViewSelect, ext.ViewSelectParams{View: v.view, Item: "1"})
+	receive(t, h.closes, "view/close")
+	if o := receive(t, h.opens, "editor/open"); o.Path != outside || o.Position == nil || *o.Position != pos(2, 4) {
+		t.Errorf("editor/open = %+v, want %s at 3:5", o, outside)
+	}
+}
+
+// TestListPath は、一覧の項目のパスの形（根の下は相対パス、根の外は頭を省く）を確かめる。
+func TestListPath(t *testing.T) {
+	c := &client{root: "/w/proj"}
+	for _, tc := range []struct{ path, want string }{
+		{"/w/proj/a.go", "a.go"},
+		{"/w/proj/internal/x/b.go", "internal/x/b.go"},
+		{"/usr/lib/go/src/fmt/print.go", "…/fmt/print.go"},
+		{"/w/proj2/c.go", "…/proj2/c.go"},
+		{"/a.go", "/a.go"},
+		{"/d/a.go", "/d/a.go"},
+		{"", ""},
+	} {
+		if got := c.listPath(tc.path); got != tc.want {
+			t.Errorf("listPath(%q) = %q, want %q", tc.path, got, tc.want)
+		}
 	}
 }
 

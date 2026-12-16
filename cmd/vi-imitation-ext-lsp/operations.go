@@ -201,7 +201,7 @@ func (x *extension) references(ctx context.Context, _ *server.Buffer, p *ext.Pro
 		}
 		labels := make([]string, len(targets))
 		for i, t := range targets {
-			labels[i] = r.c.relPath(t.file) + t.where
+			labels[i] = r.c.listPath(t.file) + t.where
 			if len(t.lines) > 0 {
 				labels[i] += ": " + strings.TrimSpace(t.lines[0])
 			}
@@ -272,7 +272,7 @@ func symbolTargets(r *request, syms []documentSymbol) []target {
 
 // workspaceSymbols は、本体の操作 workspaceSymbols を処理する（基本設計 5.5）。
 // 問い合わせの文字列は、コマンドラインの引数（:workspaceSymbols 名前）か、無ければカーソルの位置の単語にする。
-// workspace/symbol の結果を「親.名前 (種類) 根からのパス:行:列」の列にしてファインダーで選ばせ、選んだシンボルへ移る。
+// workspace/symbol の結果を「パス:行:列: 親.名前 (種類)」の列（workspaceSymbolLabel）にしてファインダーで選ばせ、選んだシンボルへ移る。
 // 候補が 1 つなら一覧を出さずに移る。再生中（sync）の扱いは runList にある。
 //
 // ファインダーの入力の行は、言語サーバーへ問い合わせ直さず、最初の問い合わせの結果を絞り込むだけにする（#670 の決め）。
@@ -316,7 +316,7 @@ func (x *extension) workspaceSymbols(ctx context.Context, b *server.Buffer, p *e
 			if s.ContainerName != "" {
 				name = s.ContainerName + "." + name
 			}
-			labels = append(labels, fmt.Sprintf("%s (%s) %s%s", name, symbolKindName(s.Kind), r.c.relPath(t.file), t.where))
+			labels = append(labels, workspaceSymbolLabel(r.c.listPath(t.file), t.where, name, s.Kind))
 			t.label = fmt.Sprintf("%s (%s) %s", name, symbolKindName(s.Kind), t.label)
 			targets = append(targets, t)
 		}
@@ -324,6 +324,13 @@ func (x *extension) workspaceSymbols(ctx context.Context, b *server.Buffer, p *e
 			title: fmt.Sprintf("シンボル %q", query), none: fmt.Sprintf("シンボル %q が見つからない", query), targets: targets, labels: labels,
 		}, nil
 	})
+}
+
+// workspaceSymbolLabel は、ワークスペースのシンボルの一覧の項目の表示「パス:行:列: 親.名前 (種類)」を作る。
+// path は listPath で縮めたパス、where は ":行:列" である。
+// 位置を名前の前に置き（参照の一覧と、ファジーファインダーの検索の結果と同じ形）、長い名前でも行と列がポップアップの幅で切れないようにする。
+func workspaceSymbolLabel(path, where, name string, kind int) string {
+	return fmt.Sprintf("%s%s: %s (%s)", path, where, name, symbolKindName(kind))
 }
 
 // wordAt は、line のバイト位置 at にある識別子（文字、数字、_ の並び）を返す。無ければ空である。
