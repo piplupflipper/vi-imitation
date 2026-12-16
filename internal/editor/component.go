@@ -672,6 +672,8 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 			e.withView(c, func() {
 				e.panes = slices.DeleteFunc(e.panes, func(o *floatState) bool { return o == f })
 				f.pane = false
+				// 中央のポップアップは利用者が打つ所なので、フォーカスなしで始める印を下ろす（#669。PR #675 の再レビューの必須 1）。
+				f.startUnfocused.Store(false)
 				f.center, f.focused = true, true
 				e.openFloat(f)
 				e.showError(fmt.Errorf("ペインを開けないので、中央のポップアップに出します: %w", err))

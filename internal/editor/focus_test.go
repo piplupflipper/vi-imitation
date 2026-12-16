@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -226,6 +227,43 @@ func TestTermFocusPaneOpenedWithoutFocus(t *testing.T) {
 				t.Errorf("キーの後に PaneFocusEvents を呼んだ: %d", got)
 			}
 		})
+	}
+}
+
+// フォーカスを移さずに開こうとしたペインを分割できず、中央のポップアップへ回したときは、フォーカスなしで始める印を下ろす。
+// 中央のポップアップは利用者が打つ所なので、部品の client の画面はモードの名前を出す（main と同じ。PR #675 の再レビューの必須 1）。
+//
+// req: FR-416, FR-417
+func TestTermFocusPaneFallbackToPopup(t *testing.T) {
+	var popups atomic.Uint64
+	cfg := Config{
+		Extensions:      fakeSpecs(t),
+		PaneFocusEvents: func() bool { return true },
+		OpenPane:        func(string, uint64, string, PaneOptions) error { return errors.New("no space for new pane") },
+		OpenPopup: func(_ string, view uint64, _ string, _ PopupOptions) error {
+			popups.Store(view)
+			return nil
+		},
+	}
+	h := start(t, cfg)
+	peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
+	peer.keys(":fake.pane tree<CR>")
+	h.eventually("中央のポップアップへ回す", func() bool { return popups.Load() != 0 })
+	view := popups.Load()
+	var flag bool
+	h.e.do(func() {
+		if f := h.e.viewOf(h.clientOf(peer.term)).float; f != nil && f.id == view {
+			flag = f.startUnfocused.Load()
+		}
+	})
+	if flag {
+		t.Errorf("中央のポップアップへ回した部品に、フォーカスなしで始める印が残った")
+	}
+	comp := h.attachComponent(view, false)
+	comp.waitScreen("dir")
+	h.waitUnfocused(comp.term.fakeTerm, false)
+	if row := statusRowOf(comp.term.fakeTerm); !strings.Contains(row, "NORMAL") {
+		t.Errorf("中央のポップアップの部品の client のステータス行 = %q, want モードの名前を出す", row)
 	}
 }
 
