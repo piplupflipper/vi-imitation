@@ -155,6 +155,16 @@ func (e *Editor) completionProvider(bs *bufferState) (string, bool) {
 // その client のタブのバッファで、インサートモードで、マクロとドットリピートの再生中でなく、行ごとの同時の入力の間でなく、
 // 編集を禁止しておらず、拡張機能へ送っていて、completion.enabled が真で、補完の提供者があり、フォーカスのあるポップアップが無いときである。
 func (e *Editor) insertCompleteActive(bs *bufferState) bool {
+	if !e.insertQueryTarget(bs) {
+		return false
+	}
+	_, ok := e.completionProvider(bs)
+	return ok
+}
+
+// insertQueryTarget は、読み込んでいる client のカーソルのあるバッファ bs が、インサートモードの補完とシグネチャ（insertsig.go）の
+// 問い合わせを受ける場面かを返す（FR-421、FR-429）。提供者の有無は見ない。insertCompleteActive の doc の条件のうち、提供者のほかの全部である。
+func (e *Editor) insertQueryTarget(bs *bufferState) bool {
 	if bs == nil || bs != e.cur || bs.popup || bs.owner != e.view || (e.float != nil && e.float.focused) {
 		return false
 	}
@@ -162,11 +172,7 @@ func (e *Editor) insertCompleteActive(bs *bufferState) bool {
 	if st.Mode() != command.ModeInsert || st.Replaying() || st.InsertingAtSites() || bs.buf.ReadOnly() || e.host.Withheld(bs.id) {
 		return false
 	}
-	if !bs.option(option.CompletionEnabled).Bool() {
-		return false
-	}
-	_, ok := e.completionProvider(bs)
-	return ok
+	return bs.option(option.CompletionEnabled).Bool()
 }
 
 // insertState は、読み込んでいる client の補完の状態を、バッファ bs のものとして返す。無いか別のバッファのものなら作り直す。

@@ -74,6 +74,7 @@ func (e *Editor) frame() *ui.Frame {
 		ExtParts:         e.extParts,
 	}
 	f.InsertCompletionDoc = e.uiInsertDoc() // 補完の候補の説明の窓（FR-427）
+	f.Signature = e.uiSignature()           // シグネチャの窓（FR-428）
 	f.HitEnter = e.hitEnter()
 	f.OperatorPending = st.Mode() == command.ModeNormal && st.Pending()
 	// ビジュアルモードから / か ? で打っている間も選択を出し、打つたびの検索の一致まで広げる（command.State.ShownSelection。FR-153）。

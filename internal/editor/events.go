@@ -66,6 +66,11 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 			}
 		} else if t, ok := ev.Tag.(insertResolveTag); ok {
 			e.insertResolved(t, ev) // インサートモードの補完の候補の解決（insertcomplete.go。FR-425）
+		} else if t, ok := ev.Tag.(insertSigTag); ok {
+			// インサートモードのシグネチャ（insertsig.go。FR-428）。問い合わせた client で当てる。
+			if t.c.attached() {
+				e.withView(t.c, func() { e.insertSignatureAnswered(t, ev) })
+			}
 		}
 		// それ以外は、期限を超えたか取り消した問い合わせの結果なので捨てる（FR-17）。
 	case *exthost.StateChange:

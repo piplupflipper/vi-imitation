@@ -75,6 +75,7 @@ func registerFakeCompletion(s *server.Server) {
 		}()
 	})
 	s.CompletionResolveAsync(fakeResolve(s))
+	s.SignatureHelpAsync(fakeSignature(s)) // シグネチャ（insertsig_test.go）
 }
 
 // fakeCompletionAnswer は、偽の補完の提供者の completion/request の答えである（registerFakeCompletion の doc）。
@@ -185,8 +186,14 @@ func fakeResolve(s *server.Server) server.AsyncCompletionResolveHandler {
 	}
 }
 
-// completionSpecs は、ファイルの種類 compft の補完の提供者 compx の定義を返す。
+// completionSpecs は、ファイルの種類 compft の補完とシグネチャの提供者 compx の定義を返す。
 func completionSpecs(t *testing.T) []exthost.Spec {
+	t.Helper()
+	return completionSpecsOps(t, ext.OpCompletion, ext.OpSignatureHelp)
+}
+
+// completionSpecsOps は、ファイルの種類 compft の提供者 compx の定義を、provides を ops にして返す。
+func completionSpecsOps(t *testing.T, ops ...ext.Operation) []exthost.Spec {
 	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
@@ -195,7 +202,7 @@ func completionSpecs(t *testing.T) []exthost.Spec {
 	ms := []ext.Manifest{{
 		ID: "compx", Command: exe, Args: []string{fakeExtFlag, fakeCompletion},
 		Activation: []ext.Activation{{On: ext.ActivationFileType, Pattern: "compft"}},
-		Provides:   []ext.Operation{ext.OpCompletion},
+		Provides:   ops,
 	}}
 	if _, err := ext.ValidateManifests(ms); err != nil {
 		t.Fatal(err)

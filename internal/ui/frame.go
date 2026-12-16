@@ -334,6 +334,10 @@ type Frame struct {
 	// InsertCompletionDoc は、インサートモードの補完の一覧で選んでいる候補の説明の窓である（FR-427）。nil なら出さない。
 	// InsertCompletion を置けたときだけ、その横に描く（drawInsertDoc）。
 	InsertCompletionDoc *CompletionDoc
+	// Signature は、インサートモードで、カーソルのある関数の呼び出しのシグネチャの窓である（FR-428）。nil なら出さない。
+	// InsertCompletion を置けたらその反対の側に、置かなければカーソルの行の上（入らなければ下）に描く（drawSignature）。
+	// InsertCompletion と同じく、フォーカスのあるポップアップ（Float.Focused）か一覧（List）を出していれば描かない。
+	Signature *Signature
 	// CommandLinePopup は、コマンドラインモードの入力（CommandLine と CommandLineType）を、最後の行の代わりに、
 	// 画面の上の中央のポップアップの枠の中に描くかである（設定の commandLine.popup。FR-215。drawCommandLinePopup）。
 	// 枠を置けないほど画面が狭いか低いときは、false のときと同じく最後の行に描く。1 行の入力の問い（Input）も、同じく枠に描く

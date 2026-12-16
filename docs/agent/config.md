@@ -111,6 +111,7 @@
 | `completion.auto` | 真偽 | エディタ全体 | `true` |  |
 | `completion.documentation` | 真偽 | エディタ全体 | `true` |  |
 | `completion.documentationDelayMs` | 整数 | エディタ全体 | `200` | 0 から 10000 |
+| `completion.signature` | 真偽 | エディタ全体 | `true` |  |
 | `intro.show` | 真偽 | エディタ全体 | `true` |  |
 | `quitAll.allClients` | 真偽 | エディタ全体 | `false` |  |
 <!-- generated:options:end -->

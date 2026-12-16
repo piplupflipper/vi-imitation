@@ -372,11 +372,21 @@ func (r *Renderer) render(f *Frame) Screen {
 		r.float, r.floatList, r.floatPreview, r.floatKids = nil, nil, nil, nil
 	}
 	r.idoc.view = docView{}
-	if m := f.InsertCompletion; m != nil && rows > 0 && listCursor == nil && f.List == nil {
+	if rows > 0 && listCursor == nil && f.List == nil {
 		// インサートモードの補完の一覧（FR-420）。フォーカスの無いポップアップ（ホバーなど）の上にも重ねる。
-		// 説明の窓（FR-427）は、一覧を置けたときだけ、その横に置く。
-		if menu, ok := r.drawInsertMenu(g, theme, m, text, f, curRow, curCol, rows); ok && f.InsertCompletionDoc != nil {
-			r.drawInsertDoc(g, theme, f.InsertCompletionDoc, menu, curRow, rows)
+		// 説明の窓（FR-427）は、一覧を置けたときだけ、その横に置く。シグネチャの窓（FR-428）は、一覧を置けたらその反対の側に置く。
+		// 3 つを置く順は、一覧、シグネチャ、説明（基本設計 6.3 の 2/2 の「窓の置き場所」）だが、シグネチャの窓は一覧と説明の窓の
+		// 反対の側に置くので、描く順は重なりに効かない。
+		var menu rect
+		hasMenu := false
+		if m := f.InsertCompletion; m != nil {
+			menu, hasMenu = r.drawInsertMenu(g, theme, m, text, f, curRow, curCol, rows)
+			if hasMenu && f.InsertCompletionDoc != nil {
+				r.drawInsertDoc(g, theme, f.InsertCompletionDoc, menu, curRow, rows)
+			}
+		}
+		if f.Signature != nil {
+			r.drawSignature(g, theme, f.Signature, menu, hasMenu, curRow, curCol, rows)
 		}
 	}
 	screen := Screen{Grid: g, Cursor: Cursor{
