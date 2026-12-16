@@ -65,6 +65,7 @@
     - [利用者の設定に並べたパーサ（FR-142）](basic-design/06-01b-treesitter-conceal-parsers.md#利用者の設定に並べたパーサfr-142)
   - [6.2 MCP](basic-design/06-02-mcp.md)
   - [6.3 LSP](basic-design/06-03-lsp.md)
+    - [#671 のインサートモードの補完](basic-design/06-03b-lsp-completion.md)
   - [6.4 DAP](basic-design/06-04a-dap.md)
     - [#399 の DAP の拡張機能](basic-design/06-04a-dap.md#399-の-dap-の拡張機能)
     - [#399 の DAP の拡張機能の範囲の外](basic-design/06-04b-dap-sessions-panes.md)

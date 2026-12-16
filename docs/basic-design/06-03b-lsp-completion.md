@@ -1,0 +1,390 @@
+[基本設計](../basic-design.md) / 6. 標準の拡張機能 / 6.3 LSP（2/2）
+
+#### #671 のインサートモードの補完
+
+#671 で、インサートモードで言語サーバーの補完の候補を出し、選んだ候補の説明と、関数の引数の表示（シグネチャ）を出す形を決めた（FR-420〜FR-435）。
+2026-12-16 のオーナーの決め（要件定義 4.17 の 1〜7）を前提にし、それ以外の点をこの節で決めた。
+実装は、この節を書いた後に issue に分けて行う。
+名前と数値は、断りが無くてもどれも仮である。
+
+読んだものは次のとおりである。
+
+- オーナーの nvim の blink.cmp の設定（`~/.config/nvim/lua/plugins/blink.lua`）と、その版の blink.cmp（コミット 78336bc89ee5365633bcf754d93df01678b5c08f）の `lua/blink/cmp/config/`、`completion/accept/init.lua`、`signature/trigger.lua`、`sources/lib/init.lua`（`get_lsp_capabilities`）、`sources/lsp/completion.lua`、`sources/lsp/cache.lua`、`keymap/presets.lua`
+- Neovim 0.12.5 の `runtime/lua/vim/lsp/completion.lua`（`autotrigger` の既定）
+- 本体の REPL の補完（`internal/editor` の `consolecomplete.go`。1.4 の「#427 の入力の行の補完」）、補完の一覧の描き方（`internal/ui` の `completion.go`。7.4）、ホバー（`internal/editor` の `showPopup`、`cmd/vi-imitation-ext-lsp` の `hover` と `hoverText`）、整形の編集の当て方（`cmd/vi-imitation-ext-lsp` の `formattingTransaction`）、言語サーバーへ名乗る能力（`cmd/vi-imitation-ext-lsp` の `clientCapabilities`）、DAP の拡張機能の REPL の補完（`cmd/vi-imitation-ext-dap` の `panecomplete.go`）
+
+オーナーの blink.cmp の設定の値は次のとおりである。
+この節で blink.cmp の振る舞いとして書いたことは、上のソースで読んだものに限る。
+読んでいないことには「確かめていない」と書いた。
+オーナーの nvim は起動していない。
+
+| 設定 | オーナーの値 | blink.cmp の既定（上のコミットの `lua/blink/cmp/config/`） |
+|---|---|---|
+| `keymap.preset` | `enter` | `default` |
+| `keymap["<Tab>"]`、`keymap["<S-Tab>"]` | `select_next`（`select_prev`）、`snippet_forward`（`snippet_backward`）、`fallback` | preset の `enter` では `snippet_forward`（`snippet_backward`）、`fallback` |
+| `completion.list.selection` | `preselect = false`、`auto_insert = false` | どちらも `true` |
+| `completion.documentation` | `auto_show = true`、`auto_show_delay_ms = 200` | `auto_show = false`、`auto_show_delay_ms = 500`、`update_delay_ms = 50`、窓は `max_width = 80`、`max_height = 20`、一覧が下にあるときの向きは右、左、下、上の順 |
+| `completion.ghost_text` | `enabled = false` | `enabled = false` |
+| `signature` | `enabled = true` | `enabled = false`。出す契機は `show_on_trigger_character = true`、`show_on_keyword = false`。窓は `max_width = 100`、`max_height = 10`、向きは上、下の順、`show_documentation = false` |
+| `sources.default` | `lazydev`、`lsp`、`path`、`snippets`、`buffer` | `lsp`、`path`、`snippets`、`buffer` |
+| 一覧の窓（`completion.menu`） | 書いていない | `max_height = 10`、向きは下、上の順。一覧に出す候補は 200 個まで（`completion.list.max_items`） |
+| 確定（`completion.accept`） | 書いていない | `create_undo_point = true`、`resolve_timeout_ms = 100` |
+| 打つたびの契機（`completion.trigger`） | 書いていない | `show_on_keyword = true`（文字、数字、`-`、`_`）、`show_on_trigger_character = true`、空白とタブ文字と改行の後は出さない（`show_on_blocked_trigger_characters`） |
+
+##### 部品と層
+
+補完の仕組みを、入力の先（バッファのカーソルの行か、`console` の部品の入力の行か）と問い合わせの先（提供者の `completion` か、`console/complete` か）に依らない部分と、それぞれに当てる部分に分ける（オーナーの決め 7）。
+本体が知るのは、言語に依らない候補の形（下の「候補の形と拡張機能 API」）だけで、LSP の型は `cmd/vi-imitation-ext-lsp` の中に閉じる。
+
+| 部品 | 置き場所 | 内容 |
+|---|---|---|
+| 補完の状態と規則 | 新しいパッケージ `internal/complete`（機能の層。2 章） | 1 行の中身とカーソル（バイトの位置）の上で働く、補完の状態（問い合わせの番号、答えを待っている問い合わせ、答えの候補、答えを求めた中身、絞り込んだ候補、選んでいる候補、一覧の番号、最後に見た中身）と、それを動かす規則（キーの後に問い合わせるか閉じるか、答えを当てるか捨てるか、絞り込み、選んだ候補を保つこと、キーの振り分け、候補を入れるキーの列と記録する列の組 `replaceKeys`）。今の `internal/editor` の `consolecomplete.go` の `consoleCompletion`、`refreshCompletion`、`typedAfter`、`replaceKeys` と、`completion.go` の `completionChoice` の選び方を移す。`ext` と `internal/editcmd` だけを import する |
+| 照合の関数 | `ext`（`ext.MatchCompletion`） | FR-422 の照合（大文字と小文字を区別しない、最初の文字が同じで残りが順に現れる）と、前方一致かどうか。本体の絞り込みと、LSP の拡張機能の答える前の絞り込み（FR-431）が同じ関数を使い、拡張機能が除いた候補と本体が出す候補が食い違わないようにする |
+| 入力の先と問い合わせの先 | `internal/editor` | `console` の部品の入力の行（今の `consolecomplete.go` を、`internal/complete` を使う形に書き直す）と、バッファのカーソルの行（新しく `insertcomplete.go`）。入力の先は、1 行の中身とカーソルを渡し、候補を入れるキーの列を `command.State.SubstituteKey` で解釈させる。問い合わせの先は、問い合わせを送り（`exthost.Host.Send`）、答えを `internal/complete` の候補にする |
+| 描き方 | `internal/ui` | 一覧（`ui.CompletionMenu`。カーソルの行の下に置く向きを `placeCompletion` に足す。7.4）、説明の窓、シグネチャの窓 |
+| 答えの読み込み | `internal/exthost` | 答えの JSON を、イベントループの外で型に読み込んでからイベントにする（下の「絞り込みとキーの応答」） |
+
+`internal/complete` を `internal/editor` の中に置かないのは、REPL とバッファの 2 つの入力の先が同じ規則を使うことを、パッケージの境目で保つためである。
+`internal/command` と `internal/ui` と同じ層に置くので、それらを import しない。
+`command.State` の操作（`SubstituteKey`、マクロの記録の置き換え）は、`internal/editor` が `internal/complete` の返したキーの列で呼ぶ。
+
+REPL の補完の利用者から見た振る舞いは変えない。
+REPL の側では、答えを当てたときに絞り込まない、打つたびに問い合わせ直す（`console/complete` の答えには「候補は途中まで」の印が無いので、いつも途中までとして扱う）、照合は今の前方一致のまま、の 3 点を `internal/complete` の引数で選ぶ。
+バッファの側は、答えを当てたときにも打った語で絞り込み、照合は `ext.MatchCompletion` にする。
+LSP の言語サーバーは、打った語で絞り込まずに候補を返すことがある（下の「実物で確かめたこと」の vtsls は、1 文字の語に、その文字で始まらない候補を含む 1001 個を返した）ためである。
+
+##### 問い合わせの契機
+
+REPL の補完の契機（1.4 の「#427 の入力の行の補完」の「問い合わせる契機」）を、カーソルの行に当てる。
+
+| 場合 | 動き |
+|---|---|
+| 利用者のキー（貼り付けを含む）でバッファの中身が変わり、カーソルの前が語の文字（文字、数字、`_`） | 問い合わせる。種類は `invoked` |
+| 同じく、カーソルの前が語の文字でも空白でもない文字（`.`、`(` など） | 問い合わせる。種類は `character` で、その文字を添える。問い合わせを言語サーバーへ送るかは、拡張機能が言語サーバーの `triggerCharacters` で決める（FR-430）。本体は言語ごとの文字の表を持たない |
+| 前の答えが「候補は途中まで」で、カーソルの位置へ語の文字を打ち足した | 問い合わせ直す。種類は `incomplete`（語の文字でない文字を打ったときは、上の行の `character` にする） |
+| 前の答えが「候補はすべて」で、カーソルの位置へ語の文字を打ち足しただけ（`typedAfter`） | 問い合わせない。本体が絞り込む（FR-422） |
+| カーソルの前が空白か行の先頭 | 問い合わせず、一覧を閉じ、待っている問い合わせを取り消す |
+| 中身が変わらずにカーソルだけが動いた | 一覧を閉じ、待っている問い合わせを取り消す |
+| 一覧を出していないときの `<C-@>`（`<C-Space>`） | カーソルの前に依らずに問い合わせる。種類は `invoked` |
+| 候補を入れた直後の中身 | 問い合わせない（入れたことで一覧が出直さない。REPL と同じ） |
+
+出さない場面（FR-421）は、REPL の「再生中は問い合わせない」に、バッファに固有のものを足した。
+
+| 場面 | 理由 |
+|---|---|
+| マクロとドットリピートの再生中 | 再生は記録した文字列を入れる（下の「アンドゥの単位と記録」）ので、答えを使わない |
+| 行ごとの同時の入力（FR-141）の間 | 候補を入れるキーの列は、カーソルの位置の語の長さで `<BS>` の数を決めるが、ほかの入力の位置の語は長さが違いうる |
+| 編集を禁止したバッファ（4.6） | 候補を入れられない |
+| 拡張機能へ送っていないバッファ（5.3） | 拡張機能は中身を持たない |
+| ポップアップとペインの部品のバッファ | 提供者がファイルの種類で選ばれるのは、編集の client のタブのバッファだけにする。部品の入力の行は、`console` の補完（FR-297）が受け持つ |
+| `completion.enabled` が偽のバッファ、`completion.auto` が偽のときの打つたびの契機 | 設定（下の「設定」） |
+| カーソルのあるバッファのファイルの種類で `completion` の提供者が無い | 問い合わせ先が無い。提供者の選び方は 5.5 と同じ（`exthost.Host.Provider`） |
+
+問い合わせは、REPL と同じく、キーの処理を止めず、FR-17 の期限で待たない。
+次の問い合わせを送るときと一覧を閉じるときは、答えを待っている前の問い合わせを取り消す（`$/cancel`）。
+問い合わせを間引く時間は置かない。
+下の「実物で確かめたこと」で、言語サーバーの答えは 2 回目からおよそ 1〜26 ms で、打鍵の間より短いことが多く、取り消しは言語サーバーへの `$/cancelRequest` で伝わるためである。
+補完の状態は client ごとに持つ（コマンドラインの補完の `viewFields.wild` と同じ）。
+同じバッファを 2 つの client が開いていても、打った client の一覧だけを出す。
+
+##### 候補の形と拡張機能 API
+
+拡張機能 API の版を 0.44.0 にして、次を足す。
+#670 が 0.43.0 を使う見込みなので、0.44.0 から使う。
+
+| 向き | メソッド（仮） | 種類 | 内容 |
+|---|---|---|---|
+| 宣言ファイル | `provides` の `signatureHelp` | 項目 | シグネチャの操作の名前（`ext.OpSignatureHelp`）。`completion` は前から名前だけある |
+| 本体 → 拡張機能 | `completion/request` | リクエスト | カーソルの位置の候補を問い合わせる（`ext.CompletionRequestParams`） |
+| 本体 → 拡張機能 | `completion/resolve` | リクエスト | 1 つの候補の説明と追加の編集を問い合わせる（`ext.CompletionResolveParams`） |
+| 本体 → 拡張機能 | `signatureHelp/request` | リクエスト | カーソルの位置のシグネチャを問い合わせる（`ext.SignatureHelpParams`） |
+
+`provider/invoke` を使わないのは、`provider/invoke` の答えは受け付けたかだけ（`ok`）で、結果を `popup/show` などの別の知らせで後から届ける形だからである。
+補完は、問い合わせごとの答えを番号で突き合わせて古い答えを捨てるので、`console/complete` と同じくリクエストと応答の組にした。
+提供者の選び方は 5.5 の `provider/invoke` と同じで、`provides` に `completion`（`signatureHelp`）を名乗り、バッファのファイルの種類の契機を持つ拡張機能を選ぶ。
+
+`completion/request` の形は次のとおりである。
+
+| 項目 | 内容 |
+|---|---|
+| params | `buffer`、`version`（問い合わせた時点のバージョン番号）、`position`（カーソル。`ext.Position`）、`seq`（client ごとに 1 から増やす番号）、`trigger`（`kind` は `invoked`、`character`、`incomplete` のどれか。`character` なら `character` にその文字） |
+| result | `ok`（候補を求められたか。偽なら一覧を出さない）、`incomplete`（真なら「候補は途中まで」。FR-422）、`items`（候補の列。並べた順に出す） |
+| 候補（`ext.CompletionItem`） | `id`（拡張機能が決める文字列。解決で使う）、`label`（一覧に出す文字列。改行を含めない）、`filter`（絞り込みの文字列。空なら `label`）、`text`（入れる文字列。空なら `label`）、`start` と `end`（置き換える範囲。カーソルの行の中のバイトの位置で、`start` ≦ カーソル ≦ `end`）、`kind`（種類の名前。省ける。一覧の右の欄に出す）、`resolve`（解決で説明か追加の編集を得られうるなら真）、`edits`（追加の編集。`ext.Edit` の列で、`version` の中身の位置を指し、逐次の数え方（`ext.Transaction` と同じ）に並べる） |
+| 検査 | 本体は `ext.CompletionItem.Validate` で、`label` と `kind` が改行を含まないこと、範囲がカーソルの行の文字の境目にありカーソルを含むことを確かめ、通らない候補をログに残して捨てる（`ext.ConsoleCompletionItem.Validate` と同じ扱い） |
+
+置き換える範囲をカーソルの行の中のバイトの位置で持つのは、`console/complete` の候補と同じ 1 行の数え方にして、`internal/complete` が両方を同じに扱えるようにするためである。
+LSP 3.17 は、補完の候補の `textEdit` の範囲を 1 行で、問い合わせた位置を含むものと定めているので、この形で表せる。
+
+`completion/resolve` は、params が `buffer`、`version`（今のバージョン番号）、`seq`（候補を受け取った問い合わせの番号）、`id` で、result が `ok`、`documentation`（説明の本文。空なら説明は無い）、`format`（`plaintext` か `markdown`。`popup/show` の `ext.PopupFormat` と同じ）、`edits`（追加の編集。params の `version` の中身の位置を指す。省けば一覧の候補の `edits` のまま）である。
+拡張機能は、最後に答えた一覧を、バッファごとに `seq` と一緒に持ち、古い `seq` の解決には `ok` を偽で答えてよい。
+
+`signatureHelp/request` は、params が `buffer`、`version`、`position`、`seq`、`trigger`（`kind` は `character`、`retrigger`、`invoked` のどれか。`character` と `retrigger` なら打った文字）で、result が `ok`、`label`（有効なシグネチャ。改行を含めない）、`active`（いま入力している引数の、`label` の中のバイトの範囲 `start` と `end`。無ければ省く）、`count` と `index`（シグネチャの数と、有効なものの番号。1 つなら省く）である。
+`ok` が偽か `label` が空なら、本体はシグネチャを閉じる。
+
+`ext/server` の口は、`Server.Completion`、`Server.CompletionAsync`、`Server.CompletionResolve`、`Server.SignatureHelp`（どれも仮）で、`console/complete` と同じく、登録していなければ `ok` を偽にした結果を答える。
+0.43.0 までの本体は `completion/request` を送らず、`signatureHelp` を知らない操作として警告にして無視する（`ext.Manifest.Validate`）。
+LSP の拡張機能は、`initialize` の `apiVersion` を `VersionLess` で比べず、そのまま名乗ってよい（古い本体は問い合わせないだけである）。
+
+##### 絞り込みとキーの応答
+
+打つたびに本体が行うことは、カーソルの行の中身を読む、問い合わせを送る（送るだけで待たない）、持っている候補を絞り込む、一覧を描く、の 4 つである。
+要件定義 8.1 の応答の基準（分けた構成の最大 20 ms 以下）に収めるため、候補の数に比例する処理のうち重いものをイベントループの外へ出す。
+
+| 処理 | 場所 | 候補の数との関係と、測った時間 |
+|---|---|---|
+| 答えの JSON を型に読む | イベントループの外。`exthost.SendOptions` に読み込む型を渡し、応答を受け取った goroutine で読み込んでから `exthost.QueryResult` にする（仮。今の `QueryResult.Decode` はイベントループで呼ぶ） | 候補に比例する。下の測りで、1000 個で約 2.0 ms、3000 個で約 6.0 ms、5000 個で約 9.9 ms で、イベントループで読むと 5000 個で基準の半分を使う |
+| 打った語で絞り込む | イベントループ | 候補に比例する。下の測りで、5000 個を `ext.MatchCompletion` の形（最初の文字が同じで残りが順に現れる）で照合して約 0.10 ms、前方一致で約 0.03 ms |
+| 一覧を描く | イベントループ（描画） | 見えている行（`completionMenu.height`）だけを描く。幅を決めるために、出す候補の表示の幅を測る（今の `placeCompletionIn` と同じ）。候補に比例するが、文字の幅を測るだけである |
+| 説明とシグネチャの本文を折り返す | イベントループ（描画） | 1 つの本文（80 列 × 20 行まで出す）だけを折り返す |
+
+候補が数千個になるのは、言語サーバーが打った語で絞り込まずに返すときである（下の測りの vtsls は 1 文字の語に 1001 個、約 400 KB を返した）。
+そのときは、LSP の拡張機能が、答える前に打った語で同じ照合をして絞り込み、残りが 1000 個を超えたら先頭の 1000 個を「候補は途中まで」として答える（FR-431）。
+本体へ届く答えは 1000 個（本体の候補の形で約 220 KB）までになり、途中までなので、続けて打つと問い合わせ直して残りの候補も届く。
+blink.cmp も一覧に出す候補を 200 個（`completion.list.max_items`）に絞るが、絞る前の候補を全部持って照合する。
+本体は持つ候補を 1000 個に絞るので、1000 個を超える答えでは、打つたびに言語サーバーへ問い合わせ直す分だけ候補の届くのが遅れる。
+
+測りは、2026-12-16 に、本体の候補の形に近い構造体（表示の文字列、絞り込みの文字列、入れる文字列、範囲、種類、短い説明）の列を Go 1.26.3 の `encoding/json` で読み、照合したもの（AMD Ryzen 9 8945HX。`go test -bench` で 200 回の平均）である。
+測りのコードはリポジトリに置いていない。
+
+並びは、拡張機能の並べた順を保ち、打った語に前方一致する候補を先にする。
+照合の点数で並べ替えない（blink.cmp は点数と `sortText` で並べ、最近と頻繁に選んだ候補と近くにある語を上げる）。
+並べ替えを足すと打つたびの処理が候補の数 × log の時間になり、言語サーバーの並びの意図（gopls と pyright の `sortText`）からも離れるためである。
+
+キーと選び方は、REPL の補完（FR-297）と同じにする（オーナーの決め 6。1.4 の「#427 の入力の行の補完」の「キー」）。
+補完のキーは、`internal/editor` が `command.State` へキーを渡す前に読む（コマンドラインの補完の `feedKey` と同じ位置）。
+このため、一覧を出しているときの `<C-n>`、`<C-p>`、`<C-e>` は補完の操作になり、出していないときは、同梱の設定の例のインサートモードの割り当て（`<C-n>` は下の行へ、`<C-e>` は行末へ）を含め、今までどおりのキーとして働く。
+blink.cmp の preset の `enter` の `<C-n>` と `<C-p>` が `fallback_to_mappings`、`<C-e>` が `cancel` と `fallback` で、一覧が無ければ元のキーに戻るのと同じである。
+一覧を出しているときの `<CR>` で何も選んでいなければ、一覧を閉じて改行を入れる（blink.cmp の `accept` と `fallback`）。
+
+一覧は、カーソルの行の下に、出す候補の置き換える範囲の始まり（`start` の最小）の文字の列から並べ、下に入らなければ上に出す（7.4 の表の「置く向き」。blink.cmp の一覧の向きの既定は下、上の順）。
+縦と横の決め方は、Neovim 0.12.5 の `pum_compute_vertical_placement` と `pum_compute_horizontal_placement` の、カーソルの行に置くときのものに合わせる（コマンドラインの一覧で写した決め方の、置く行だけが違う）。
+一覧の右の欄には種類（`kind`）を出す（`ui.CompletionMenu.Kinds`）。
+説明（`detail`）は一覧に出さず、説明の窓に出す。
+
+##### 確定と追加の編集
+
+候補の挿入は、REPL と同じく、置き換える範囲のカーソルの前を消す `<BS>`、後ろを消す `<Del>`、入れる文字のキーの列にして、`command.State.SubstituteKey` でインサートモードのキーとして解釈させる（`replaceKeys`）。
+入れる文字列が改行を含むときは、改行をそのまま入れ、字下げを足さない（言語サーバーへ `insertTextMode` の `asIs` だけを名乗る。下の「LSP の拡張機能の側」）。
+`<CR>` のキーで入れると自動インデント（設定の `indent.auto`）が字下げを足すので、改行は字下げを足さない入れ方のキーにし、再生でも同じ中身になる列を記録する（キーの選び方は実装で決める）。
+
+追加の編集（`edits`）は、キーにせず、本体がバッファへ直に当てる。
+位置は、候補を求めた時点（答えの `version`、解決の答えなら解決の params の `version`）の中身を指す。
+一覧を出している間に起きうる変更は、カーソルの位置への打ち足し（`typedAfter`）だけである（ほかの変わり方では一覧を閉じるか問い合わせ直す）。
+そこで本体は、カーソルの行のカーソルより後ろを指す位置を、打ち足したバイトの分だけずらし、続けて候補の挿入の分もずらしてから当てる。
+追加の編集が、打ち足した範囲か候補の置き換える範囲に重なるときと、バッファの外を指すときは、追加の編集を当てずに候補だけを入れ、メッセージの行に「候補の追加の編集を当てられない」と出す。
+LSP 3.17 は、`additionalTextEdits` が `textEdit` とも互いにも重ならないことを求めているので、言語サーバーの誤りか、言語サーバーが古い中身で計算したときにだけ起きる。
+当てるのは、インサートモードを抜けずに、今の入力のアンドゥのグループに編集を足す `command.State` の口（仮に `ApplyInInsert`）である。
+カーソルと、インサートモードの入力の状態が持つ位置（`command.State` の `insert`）は、編集の分だけずらす。
+インサートモードの入力の記録（ドットリピートの対象）には入れない（下の「アンドゥの単位と記録」）。
+
+解決のできる候補（`resolve` が真）を、解決の答えが届く前に確定したときは、解決を送り（選んでいた間に送っていればその答えを待ち）、答えを 100 ms まで待ってから入れる（FR-425）。
+blink.cmp の確定（`completion/accept/init.lua` の `accept`）が、確定のたびに `resolve` を送り、`resolve_timeout_ms`（既定は 100）を過ぎたら候補をそのまま入れるのに合わせた。
+本体は、待つ間、その client のキーと貼り付けを列に残す（`keyAllowed`。ファイルの候補を集める間の `completionJob` と、再生中の拡張機能の応答を待つ間と同じ）。
+ほかの client のキー、拡張機能のイベント、描画は進む。
+答えが届くか期限が過ぎたら、候補を入れてから、列に残したキーを順に処理する。
+本体は、選んでいる間に解決を済ませる（下の「説明の表示」）ので、多くの確定は待たない。
+下の測りで、pyright と vtsls の `completionItem/resolve` は 0〜8 ms で答えた。
+
+候補の `command`（LSP の `CompletionItem.command`）は実行しない。
+本体の拡張機能 API に、確定の後に拡張機能へ知らせる口を足すことになり、コードアクション（`codeAction`。6.3 の 1/2）と同じく `workspace/executeCommand` の取り決めが要るためである。
+blink.cmp は、確定で候補を入れた後に `command` を実行する（`sources/lsp/init.lua` の `execute` が `client:exec_cmd` を呼ぶ）。
+
+##### アンドゥの単位と記録
+
+確定した候補の挿入と追加の編集は、そのインサートモードの入力と同じアンドゥのグループに入る（FR-426）。
+本体のインサートモードの入力は、入ってから抜けるまで（カーソルキーで区切るまで）が 1 つのグループなので（`command.State.resumeInsert`）、インサートモードを抜けた後の `u` 1 回で、打った文字、入れた候補、追加の編集が一緒に戻る。
+blink.cmp は、確定の前にアンドゥの区切りを作る（`completion.accept.create_undo_point` の既定は真。`vim.o.undolevels = vim.o.undolevels`）ので、Neovim では打った文字と入れた候補が別の単位になる。
+本体は、補完で入れた文字も打った文字と同じ 1 つの入力として扱う（Vim の `<C-n>` の補完と同じ）ことにした。
+2026-12-16 に Vim 9.1 で、`foobar` の行の下で `ofo<C-n><Esc>` と打ち（`foobar` が入る）、`u` 1 回で入れた行がすべて戻ることを確かめた。
+アンドゥの区切りを作る設定は作らない。
+
+マクロとドットリピートの記録は、REPL と同じにする（1.4 の「#427 の入力の行の補完」の「マクロとドットリピート」）。
+補完のキーは記録せず、候補を入れたキー（`<CR>`、`<C-y>`）を入れた文字列のキーの列に置き換えて記録する（`SubstituteKey(record, keys)`）。
+追加の編集は記録しない。
+再生では問い合わせず、一覧を出さず、記録した文字列を入れるので、`.` で繰り返しても import 文は足さない。
+追加の編集の位置は記録したときの中身を指していて、別の位置の再生で同じ位置に当てると、関係の無い行を書き換えるためである。
+blink.cmp のドットリピートが追加の編集を繰り返すかは、確かめていない。
+
+##### 説明の表示
+
+一覧で候補を選んでから `completion.documentationDelayMs`（既定は 200 ms。オーナーの `auto_show_delay_ms`）が経ったら、その候補の説明を、一覧の右に出す（FR-427）。
+右に 20 列（仮）が取れなければ左に出し、どちらにも取れなければ出さない。
+blink.cmp の説明の窓は、一覧が下にあるときは右、左、下、上の順に置く。
+本体は一覧の上下に置かず、シグネチャの窓（一覧と反対の側に置く）と重ならないようにした。
+選ぶ候補を変えたら、新しい候補の説明が届くまで前の説明を出したままにし、届いたら替える（blink.cmp の `update_delay_ms` の既定 50 ms に当たる遅れは置かず、届いた時点で替える）。
+説明は、選んだ時点で `completion/resolve` を送って求める（候補の `resolve` が偽で、説明も追加の編集も無い候補では送らない）。
+同じ候補の答えは一覧を閉じるまで覚え、選び直しても送り直さない。
+
+窓の幅は、ホバーと同じく枠線と余白を含めて 80 列までにし、行は 20 行（blink.cmp の `max_height` の既定）までにする。
+本文の整え方は、ホバー（`showPopup`）と同じ関数を使う。
+Markdown はコードの囲みの行を除き（`ui.StripCodeFences`）、窓の幅で空白の位置で折り返す（`ui.WrapText`）。
+LSP の拡張機能は、`documentation`（`MarkupContent` か文字列）をホバーの `contents` と同じ関数（`hoverText`）で本文にする。
+
+ホバーの部品（テキストのバッファの部品のポップアップ。`openTextFloat`）は使わない。
+ホバーのポップアップは次のキーで閉じ（`trackKeys`）、1 つの client に 1 つだけ出し、フォーカスのあるポップアップがあれば出さない（1.4）が、説明の窓は、インサートモードで打ち続ける間、一覧と一緒に出たままにするためである。
+説明の窓は、一覧と同じく、描画のたびに `internal/editor` が作る描画の入力（`ui.Frame` の新しい項目。仮に `CompletionDoc`）にし、バッファを作らない。
+色は、窓の中が `popup`、枠線が `popup.border`（ホバーと同じ）である。
+
+説明を出している間の `<C-f>` と `<C-b>` は、窓の高さの半分ずつ説明を送る（blink.cmp の preset の `enter` の `scroll_documentation_down` と `scroll_documentation_up`。blink.cmp が 1 回に送る行の数は確かめていない）。
+説明を出していないときは、今までどおりのキーとして働く（同梱の設定の例の `<C-f>` は右へ、`<C-b>` は左へ）。
+一覧を出している間の `<C-@>` は、選んでいる候補の説明を出すか閉じる（preset の `enter` の `<C-space>` の `show_documentation` と `hide_documentation`）。
+`completion.documentation` が偽でも、`<C-@>` で出せる。
+
+##### シグネチャの表示
+
+カーソルのある関数の呼び出しのシグネチャを、カーソルの行の上に 1 つ出す（FR-428）。
+上に入らなければ下に出す。ただし下に一覧を出しているときは、一覧の下に出す。
+blink.cmp のシグネチャの窓の向きの既定は上、下の順で、一覧は下、上の順なので、上下に分かれる。
+
+| 場合 | 動き |
+|---|---|
+| 出していないときに、利用者のキーで中身が変わり、カーソルの前が語の文字でも空白でもない | `signatureHelp/request` を `character` で送る。言語サーバーへ送るかは拡張機能が `signatureHelpProvider` の `triggerCharacters` で決める（FR-433。gopls と pyright と vtsls の `(` と `,`） |
+| 出している間に、中身かカーソルが変わった | `retrigger` で送り直す。答えが空なら閉じる（関数の呼び出しの外へ出た） |
+| インサートモードを抜けた | 閉じ、待っている問い合わせを取り消す |
+| 再生中、`completion.signature` が偽、`completion.enabled` が偽、提供者が無い | 送らない |
+
+blink.cmp も、出していないときは引数の始まりの文字（`show_on_trigger_character`）で出し、出している間はカーソルが動くたびに問い合わせ直す（`signature/trigger.lua` の `on_cursor_moved`）。
+blink.cmp は語の文字では出さない（`show_on_keyword` の既定は偽）ので、本体も語の文字では送らない。
+問い合わせはキーの処理を止めず、次を送るときに前を取り消す。
+下の測りで、pyright の `textDocument/signatureHelp` は 137〜177 ms かかったので、出している間に打ち続けると、答えは打鍵より遅れて届く。
+届いた答えは、送った後に中身が変わっていても出す（シグネチャは位置の小さい違いで変わらず、捨てると打ち続ける間に一度も出ないため）。
+カーソルの行が替わった後に届いた答えは捨てる。
+
+窓は 1 行のシグネチャ（長ければ窓の幅で折り返す）で、幅は 100 列、行は 10 行（どちらも blink.cmp の既定）までにする。
+いま入力している引数の部分（result の `active`）に `popup.match` を付ける。
+シグネチャの説明は出さない（blink.cmp の `show_documentation` の既定は偽で、オーナーも変えていない）。
+シグネチャが複数あるときは、有効なものだけを出し、`(2/3)` のように番号と数を右に添える。
+説明の窓と同じく、描画の入力（仮に `ui.Frame.Signature`）にし、バッファを作らない。
+
+blink.cmp の preset の `enter` の `<C-k>`（シグネチャを出すか閉じる）は既定にしない。
+同梱の設定の例（`config.example.jsonc`）が、インサートモードの `<C-k>` を `insert.delete-to-line-end` に割り当てているためである。
+シグネチャは、`<Esc>` でインサートモードを抜けるか、`completion.signature` で切る。
+
+##### 設定
+
+設定の表（7.3）に次の項目を足す（名前は仮。FR-429、FR-434、FR-435）。
+
+| 名前 | 型 | 効く範囲 | 既定 | 内容 |
+|---|---|---|---|---|
+| `completion.enabled` | 真偽 | バッファごと | `true` | 偽なら、そのバッファでインサートモードの補完、説明、シグネチャを問い合わせず、補完のキーは元のキーとして働く。REPL の補完（FR-297）には効かない（部品の `complete` で拡張機能が決める） |
+| `completion.auto` | 真偽 | エディタ全体 | `true` | 偽なら、打つたびには問い合わせず、`<C-@>` でだけ一覧を出す。Neovim の `vim.lsp.completion.enable` の `autotrigger` に当たる |
+| `completion.documentation` | 真偽 | エディタ全体 | `true` | 偽なら、説明を自動で出さない（`<C-@>` では出せる） |
+| `completion.documentationDelayMs` | 整数（0 から 10000） | エディタ全体 | `200` | 候補を選んでから説明を出すまでのミリ秒 |
+| `completion.signature` | 真偽 | エディタ全体 | `true` | 偽なら、シグネチャを出さない |
+
+一覧の行の数の上限は、コマンドラインの補完と同じ `completionMenu.height`（既定は 0 で画面に収まるだけ。同梱の設定の例は 12）を使う。
+`completion.enabled` をバッファごとにしたのは、ファイルの種類ごとに切れるようにするためである（本体のファイルの種類ごとの既定 `option.FileTypeDefaults` か `:set` で）。
+
+既定は、どれも出す側（オーナーの nvim の値）にした。
+本体の設定は、Vim の既定に合わせ、オーナーの値を同梱の設定の例に書くことが多い（FR-197 の `completionMenu.height`、FR-215 の `commandLine.popup`、インレイヒント）。
+補完は次の理由で、その形を取らなかった。
+
+- Vim には言語サーバーの補完が無く、打つたびに一覧を出す既定も無いので、合わせる Vim の既定が無い。Neovim 0.12.5 の `vim.lsp.completion` は、`autotrigger` の既定が偽で、有効にしても打つたびには出さない
+- 仕組みを共有する REPL の補完（FR-297）は、設定なしで打つたびに出している。2 つの補完の出方をそろえる
+- 一覧は候補を選ぶまでバッファを変えず（`preselect` と `auto_insert` を切った形）、一覧を出していないときの補完のキーは元のキーとして働くので、提供者の無いバッファと、一覧を見ずに打つ打ち方の結果は変わらない
+- blink.cmp の既定（説明は自動で出さない、シグネチャは出さない）でなくオーナーの値にしたのは、#671 がオーナーの使用感レポートから始まり、REPL の補完もオーナーの blink.cmp の設定に合わせたためである
+
+##### LSP の拡張機能の側
+
+`cmd/vi-imitation-ext-lsp` に、`completion/request`、`completion/resolve`、`signatureHelp/request` のハンドラーを足す（仮に `completion.go` と `signature.go`）。
+宣言ファイルの `provides` に `completion` と `signatureHelp` を足す。
+どのハンドラーも、言語サーバーへの問い合わせを、ext/server のメッセージを処理する goroutine の上で待たない（非同期のハンドラー。6 章の冒頭の取り決め）。
+
+`initialize` の能力（`clientCapabilities`）に次を足す。
+
+| 能力 | 値 | 理由 |
+|---|---|---|
+| `textDocument.completion.completionItem.snippetSupport` | `false` | オーナーの決め 3 |
+| `textDocument.completion.completionItem.documentationFormat` | `["markdown", "plaintext"]` | ホバーと同じ |
+| `textDocument.completion.completionItem.resolveSupport.properties` | `["documentation", "detail", "additionalTextEdits"]` | 解決で後から得るもの。blink.cmp は加えて `command` と `data` を名乗るが、`command` は実行せず、`data` は一覧の既定（`itemDefaults`）で受ける |
+| `textDocument.completion.completionItem.labelDetailsSupport` | `true` | 表示の文字列に `labelDetails.detail` をつなぐ |
+| `textDocument.completion.completionItem.insertReplaceSupport` | `false` | 置き換える範囲を 1 つ（`TextEdit`）で受ける。`InsertReplaceEdit` の 2 つの範囲から選ぶ規則を持たない |
+| `textDocument.completion.completionItem.insertTextModeSupport.valueSet` | `[1]`（`asIs`） | 改行を含む候補の字下げを変えない |
+| `textDocument.completion.completionItem.commitCharactersSupport`、`preselectSupport`、`deprecatedSupport` | `false` | 使わない |
+| `textDocument.completion.completionList.itemDefaults` | `["editRange", "insertTextFormat", "data"]` | 一覧の既定を読む |
+| `textDocument.completion.contextSupport` | `true` | `triggerKind` と `triggerCharacter` を送る |
+| `textDocument.signatureHelp.signatureInformation` | `documentationFormat` は `["markdown", "plaintext"]`、`parameterInformation.labelOffsetSupport` は `true`、`activeParameterSupport` は `true` | 引数の範囲をオフセットで受ける |
+| `textDocument.signatureHelp.contextSupport` | `true` | `isRetrigger` を送る |
+| 動的な登録（`dynamicRegistration`） | `false` | ほかの能力と同じ |
+
+`completion/request` の答え方は次のとおりである（FR-430、FR-431）。
+
+| 点 | 決めたこと |
+|---|---|
+| 送るかどうか | 言語サーバーが `completionProvider` を持たなければ `ok` を偽で答える。`trigger.kind` が `character` で、その文字が `completionProvider.triggerCharacters` に無ければ、言語サーバーへ送らずに候補 0 件で答える（`ok` は真）。`incomplete` は `TriggerForIncompleteCompletions`、ほかは `Invoked` か `TriggerCharacter` で送る |
+| 版 | 今の `client.send` と同じく、写しの版が params の `version` と違えば送らずに `ok` を偽で答える。本体は `buffer/change` を問い合わせより先に送るので、ふつうは一致する |
+| 取り消し | 本体の `$/cancel` で、言語サーバーへ `$/cancelRequest` を送る。同じバッファの前の問い合わせを待たずに次を送る（DAP の REPL の補完のように 1 つに限らない。言語サーバーは取り消しと並行の問い合わせを扱えるためである） |
+| 範囲 | `textEdit`（`TextEdit`）の範囲、無ければ一覧の `itemDefaults.editRange`（`Range` か、`insert` と `replace` の組なら `insert`）、それも無ければカーソルの前の語（文字、数字、`_`）の始まりからカーソルまでにする（DAP の REPL の補完の「置き換える範囲」の最後の段と同じ語。blink.cmp の語は `-` も含むが、多くの言語で演算子なので含めない）。位置は今の `fromLSP` で UTF-16 と UTF-8 をバイトに直す。カーソルの行に無いか、カーソルを含まない範囲の候補は捨てる |
+| 入れる文字列 | `textEdit.newText`、無ければ `insertText`、それも無ければ `label` |
+| スニペット | `insertTextFormat`（無ければ一覧の既定）が 2（`Snippet`）の候補は捨て、ログに書く。`snippetSupport` を偽と名乗っても返す言語サーバーへの備えである（下の測りの 3 つは返さなかった） |
+| 表示の文字列と種類 | `label` に `labelDetails.detail` を空白なしでつなぐ（LSP 3.17 の `CompletionItemLabelDetails` の doc）。`labelDetails.description` は使わない。種類は `CompletionItemKind` の名前を小文字の語にしたもの（`function`、`variable` など。仮） |
+| 並び | `sortText`（無ければ `label`）の昇順で、同じものは答えの順（LSP 3.17 の `sortText` は、候補をほかの候補と比べるときに使う文字列で、省けば `label` を使う） |
+| 答える前の絞り込み | `textEdit` の範囲の始まりからカーソルまでの文字で `ext.MatchCompletion` の照合をし、合わない候補を除く。残りが 1000 個を超えたら、並べた後の先頭の 1000 個を答え、`incomplete` を真にする |
+| 追加の編集 | `additionalTextEdits` を、整形と同じ並べ方（範囲の開始の位置の降順、同じ位置は配列の添字の降順。`formattingTransaction`）で `edits` にする |
+| 説明 | 一覧には入れない（答えを小さく保つ）。候補が `documentation` か `detail` を持つか、言語サーバーが `resolveProvider` を持てば `resolve` を真にする |
+| 覚えるもの | バッファごとに、最後に答えた問い合わせの `seq` と、`id` から元の LSP の候補への表を持つ。前の表は捨てる |
+| 使わないもの | `command`（上の「確定と追加の編集」）、`commitCharacters`、`preselect`、`deprecated` と `tags` |
+
+`completion/resolve` は、言語サーバーが `resolveProvider` を持てば `completionItem/resolve` を送り、その答えの `detail`、`documentation`、`additionalTextEdits` を使う（FR-432）。
+持たなければ、覚えた一覧の候補のものを使う。
+説明の本文は、`detail` があれば、ファイルの種類の名前（`languageId`）を言語に書いたコードの囲みにして先頭に置き、空行を挟んで `documentation` をつなぐ。
+`documentation` が平文なら、全体を平文にする（`detail` を囲まずに先頭の行に置く）。
+`additionalTextEdits` は、解決の params の `version`（今の写しの版）の位置で `edits` にする。
+言語サーバーが解決の答えで `additionalTextEdits` を返さなければ、`edits` を省き、本体は一覧の候補の `edits` を使う。
+
+`signatureHelp/request` は、言語サーバーが `signatureHelpProvider` を持たなければ `ok` を偽で答える（FR-433）。
+`character` は、その文字が `triggerCharacters` にあるときだけ `TriggerCharacter` で送り、無ければ送らずに無いと答える。
+`retrigger` は、`isRetrigger` を真にして、文字が `triggerCharacters` か `retriggerCharacters` にあれば `TriggerCharacter`、無ければ `ContentChange` で送る。
+`activeSignatureHelp`（前の答え）は送らない。
+答えの `activeSignature`（無ければ 0）のシグネチャの `label` を返し、引数は、シグネチャの `activeParameter`、無ければ答えの `activeParameter` の番号の引数の `label` で範囲を決める。
+引数の `label` が文字列なら、シグネチャの `label` の中で最初に現れる位置、`[start, end]` なら UTF-16 のオフセットとしてバイトに直す。
+シグネチャの `label` の改行は空白に替える。
+
+##### 実物で確かめたこと
+
+2026-12-16 に、上の能力（補完とシグネチャの分）を名乗る小さいクライアント（Python。リポジトリには置いていない）で、3 つの言語サーバーに問い合わせた。
+1 回目と、同じ中身への 2〜4 回目の時間を分けて書く。
+答えの大きさは、JSON-RPC の本文のバイト数である。
+
+| 言語サーバー | 場面 | 候補の数 | `isIncomplete` | 答えの大きさ | 時間（1 回目 / 2〜4 回目） |
+|---|---|---|---|---|---|
+| gopls v0.25.0 | 文の頭の `s` | 10 | true | 4,348 バイト | 15 ms / 1 ms |
+| gopls v0.25.0 | 文の頭の `f` | 11 | true | 3,886 バイト | 103 ms / 13〜101 ms |
+| gopls v0.25.0 | `fmt.` の後 | 29 | true | 16,895 バイト | 2 ms / 1 ms |
+| gopls v0.25.0 | 文の頭の `strin`（import していない `strings` を含む） | 8 | true | 4,355 バイト | 87 ms / 9〜13 ms |
+| pyright 1.1.410 | 関数の中の `o` | 145 | true | 51,493 バイト | 16 ms / 2〜3 ms |
+| pyright 1.1.410 | 関数の中の `s` | 250 | true | 139,190 バイト | 16 ms / 3〜5 ms |
+| pyright 1.1.410 | `os.` の後 | 423 | true | 100,926 バイト | 7 ms / 1〜2 ms |
+| pyright 1.1.410 | 関数の中の空の位置（手で出す） | 200 | true | 41,178 バイト | 2 ms / 1〜2 ms |
+| vtsls 0.3.0（同梱の TypeScript 5.9.3） | 文の頭の `s` | 1001 | false | 409,483 バイト | 56 ms / 12〜26 ms |
+| vtsls 0.3.0 | 文の頭の `a` | 1001 | false | 409,484 バイト | 19 ms / 13〜21 ms |
+| vtsls 0.3.0 | `document.` の後 | 267 | false | 125,652 バイト | 11 ms / 3〜4 ms |
+
+このほかに分かったことは次のとおりである。
+
+- gopls はどの場面でも `isIncomplete` を true で答えたので、打つたびに問い合わせ直す（FR-422）。vtsls は false で、打った語で絞り込まずに返した（`s` への答えの先頭は `value`）ので、本体の絞り込みが要る
+- 追加の編集は、gopls（import していないパッケージの候補。`strin` の 8 個のうち 4 個）と pyright（自動の import の候補。`s` の 250 個のうち 104 個）が、一覧の候補に直に入れて返した。vtsls の自動の import の候補は、この場面では出ず、追加の編集が一覧と解決のどちらで届くかは確かめていない
+- `snippetSupport` を偽と名乗ると、3 つともスニペットの書式の候補を返さなかった
+- `resolveProvider` は、pyright と vtsls が true、gopls は持たない。`completionItem/resolve` は、pyright で 0〜6 ms、vtsls で 2〜8 ms だった。pyright の `os.` の候補と vtsls の `document.` の候補は、一覧では説明を持たず、解決で説明が届いた
+- pyright の `os.` の候補と、手で出した空の位置の候補は、`textEdit` を持たなかった。置き換える範囲は、カーソルの前の語から決める（FR-431 の最後の段）
+- vtsls の候補は、どれも `command` に `_vtsls.completionCacheCommand` を持つ。vtsls 0.3.0 のソース（`@vtsls/language-service` の `CompletionCache`）では、このコマンドは、候補が別のコマンドを持つときにそれを実行するための包みである。本体はこれを実行しない（上の「確定と追加の編集」）。実行しないことで失われる編集があるかは確かめていない
+- `triggerCharacters` は、gopls が `.`、pyright が `.`、`[`、`"`、`'`、vtsls が `.`、`"`、`'`、`` ` ``、`/`、`@`、`<`、`#`、空白、`*` だった。本体は空白の後に問い合わせない（blink.cmp も空白を `show_on_blocked_trigger_characters` で除く）ので、vtsls の空白は使わない
+- シグネチャの `triggerCharacters` は、gopls が `(`、`,`（`retriggerCharacters` は `)`）、pyright が `(`、`,`、`)`、vtsls が `(`、`,`、`<`（`retriggerCharacters` は `)`）だった。`textDocument/signatureHelp` は、gopls が 1 ms、pyright が 137〜177 ms、vtsls が 8 ms だった
+- 3 つとも `positionEncoding` を答えなかった（`utf-8` を選ばず、UTF-16 で数える）。位置の変換は今の `fromLSP` で足りる
+
+pyright は、`workspace/configuration` の `python.pythonPath` に Python 3.14 の仮想環境を答えて測った。
+件数は、言語サーバーの版、プロジェクトの依存、`settings` で変わる。
+
+##### blink.cmp と違うところ
+
+| 点 | blink.cmp（上のコミットの既定とオーナーの値） | 本体 | 理由 |
+|---|---|---|---|
+| 候補の出どころ | `lsp`、`path`、`snippets`、`buffer`、`lazydev` | 提供者（言語サーバー）だけ | オーナーの決め 1 |
+| スニペット | 名乗って展開する | 名乗らない | オーナーの決め 3 |
+| 照合と並び | 打ち間違いを許す照合と、点数、使った頻度、近くの語による並べ替え | 最初の文字が同じで残りが順に現れる照合と、前方一致を先にした拡張機能の並び | 上の「絞り込みとキーの応答」 |
+| 一覧に持つ候補 | 答えの全部（一覧に出すのは 200 個） | 1000 個まで（超えたら途中までとして問い直す） | 同上 |
+| 確定のアンドゥ | 確定の前に区切る | 入力と同じ 1 つの単位 | #671 の issue が、追加の編集を確定と一緒に 1 回で戻すことを求めている。上の「アンドゥの単位と記録」 |
+| 候補の `command` | 実行する | 実行しない | 上の「確定と追加の編集」 |
+| 括弧の自動の追加（`completion.accept.auto_brackets`） | 既定で足す | 足さない | 言語サーバーの答えに無い文字を入れない。オーナーの決め 1 の「出どころは言語サーバーだけ」に合わせた |
+| `<C-k>` | シグネチャを出すか閉じる | 割り当てない | 上の「シグネチャの表示」 |
+| 説明を替える遅れ | 50 ms | 置かない | 届いた時点で替える |
