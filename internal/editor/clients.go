@@ -156,6 +156,8 @@ type clientView struct {
 	tabs []*bufferState
 	// size は、端末から届いた最新の大きさ（[2]int）である。入力を読む goroutine が置き、イベントループが読む。
 	size atomic.Value
+	// focus は、この client の端末のフォーカスの状態である（focus.go。FR-415、FR-416）。入力を読む goroutine が置き、イベントループが読む。
+	focus termFocus
 	// intr は、この client の <C-c> を受けて、まだ処理していないことを表す。外部のコマンドの中断と、先打ちのキーを捨てるのに使う。
 	intr atomic.Bool
 	// popupHold は、この client で打った :terminal.popup の窓（herdr app。Config.RunPopupWaits）が開いている間の印である（0 なら無い）。
@@ -673,6 +675,11 @@ func (e *Editor) forwardInput(c *clientView, term Terminal, comp *component) {
 	}()
 	defer e.recoverPanic()
 	for ev := range term.Input() {
+		if ev.Focus {
+			// フォーカスの通知はキーの列に積まない（focus.go。FR-415）。生の入力の間（中継へ回している間）に届いたものも同じに扱う。
+			e.noteFocus(c, comp, ev.Focused)
+			continue
+		}
 		if comp != nil && ev.Resize {
 			comp.size.Store([2]int{ev.Width, ev.Height})
 			signal(e.resizeCh)

@@ -1493,6 +1493,24 @@ func TestTmuxScreenWidth(t *testing.T) {
 	var _ ScreenWidther = tt.Tmux
 }
 
+// FocusEvents は、tmux のサーバーの設定 focus-events を読む。読むだけで変えない。
+//
+// req: FR-417
+func TestTmuxFocusEvents(t *testing.T) {
+	tt := newTestTmux(t)
+	ctx := testCtx(t)
+	for _, v := range []string{"off", "on"} {
+		if _, err := tt.run(ctx, "set-option", "-g", "focus-events", v); err != nil {
+			t.Fatal(err)
+		}
+		got, err := tt.FocusEvents(ctx)
+		if err != nil || got != (v == "on") {
+			t.Errorf("focus-events %s: FocusEvents = %v, %v", v, got, err)
+		}
+	}
+	var _ FocusEventer = tt.Tmux
+}
+
 func mustEval(t *testing.T, p string) string {
 	t.Helper()
 	r, err := filepath.EvalSymlinks(p)

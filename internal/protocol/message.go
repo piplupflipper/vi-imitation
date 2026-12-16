@@ -186,6 +186,10 @@ type Event struct {
 	// Raw は、InputMode の Raw の間に client が端末から読んだバイト列を、解読せずに持つ（#517）。空でなければ、このイベントは生の入力で、
 	// Key、Paste、Resize は読まない。UTF-8 とは限らないバイト列を string に入れる（Event を比べられる型に保つため）。
 	Raw string
+	// Focus は、このイベントがキーではなく、client の端末のフォーカスの通知であることを表す（FR-415）。true なら Key、Paste、Resize、Raw は読まない。
+	// Focused は、フォーカスを得たなら true、失ったなら false である。
+	// ソケットの上では、キーのイベントと別のメソッドの通知で送る（socket.go の methodFocus。版の古い server は読み飛ばし、キーと取り違えない）。
+	Focus, Focused bool
 }
 
 func (Event) clientMessage() {}

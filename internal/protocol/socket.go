@@ -23,6 +23,7 @@ const (
 	methodHello     = "client/hello"  // client → server。Hello
 	methodStdin     = "client/stdin"  // client → server。Hello の Stdin の塊（Hello の通知の直後に続ける）
 	methodEvent     = "client/event"  // client → server。Event
+	methodFocus     = "client/focus"  // client → server。Focus が true の Event（FR-415）
 	methodDraw      = "screen/draw"   // server → client。Draw（格子の差分。screen.go）
 	methodClipboard = "clipboard/set" // server → client。SetClipboard
 	methodExit      = "server/exit"   // server → client。Exit（接続を閉じる前の、終わりの知らせ）
@@ -231,6 +232,12 @@ func (ss *serverSocket) Recv() (ClientMessage, error) {
 				return nil, err
 			}
 			return ev.event(), nil
+		case methodFocus:
+			var f wireFocus
+			if err := decodeParams(m, &f); err != nil {
+				return nil, err
+			}
+			return Event{Focus: true, Focused: f.Focused}, nil
 		case methodTerminalDone:
 			var d wireDone
 			if err := decodeParams(m, &d); err != nil {
@@ -282,6 +289,11 @@ func (cs *clientSocket) Send(m ClientMessage) error {
 		}
 		return cs.s.sendStdin(*m.Stdin)
 	case Event:
+		if m.Focus {
+			// フォーカスの通知は、キーのイベントと別のメソッドで送る。版の古い server は知らないメソッドを読み飛ばすので、
+			// キーの無いイベントとして受けて、空のキーを処理することが無い。
+			return cs.s.send(methodFocus, wireFocus{Focused: m.Focused})
+		}
 		return cs.s.send(methodEvent, toWireEvent(m))
 	case TerminalDone:
 		return cs.s.send(methodTerminalDone, wireDone(m))
@@ -518,6 +530,11 @@ type wireEvent struct {
 	// Raw は、生の入力のバイト列である（#517）。JSON の []byte と同じく base64 の文字列にする。版の古い server は読み飛ばす
 	// （古い server は InputMode を送らないので、client が生の入力を送ることは無い）。
 	Raw []byte `json:"raw,omitempty"`
+}
+
+// wireFocus は、フォーカスの通知（methodFocus）の引数である。
+type wireFocus struct {
+	Focused bool `json:"focused"`
 }
 
 func toWireEvent(ev Event) wireEvent {

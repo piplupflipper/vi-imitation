@@ -305,6 +305,31 @@ func (s *Server) popupScreenWidth(from string) (int, error) {
 	return sw.ScreenWidth(ctx, from)
 }
 
+// paneFocusEvents は、editor.Config.PaneFocusEvents である（#669。FR-417）。端末多重化ソフトが中のペインへフォーカスの通知を送る設定
+// （tmux の focus-events）なら true を返す。設定は読むだけで変えない。読めない層（herdr、herdr app。mux.FocusEventer でない）、
+// 端末多重化ソフトの外、読み損ねたときは false を返す。
+//
+// req: FR-417
+func (s *Server) paneFocusEvents() bool {
+	if !s.muxEnter() {
+		return false
+	}
+	defer s.muxLeave()
+	m := mux.Detect(os.Getenv)
+	fe, ok := m.(mux.FocusEventer)
+	if m.Kind() == mux.KindNone || !ok {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), splitTimeout)
+	defer cancel()
+	on, err := fe.FocusEvents(ctx)
+	if err != nil {
+		s.log.Warn("tmux の focus-events を読めない", "err", err)
+		return false
+	}
+	return on
+}
+
 // popupOptions は、元のペイン from に開く中央のポップアップの大きさを返す。幅は opts.Width で、0 なら既定の popupWidth である。
 // 高さは popupHeight のままにする（#288 のオーナーの決めは幅だけ）。
 //

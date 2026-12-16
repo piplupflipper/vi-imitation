@@ -288,6 +288,77 @@ func TestTerminalRawInput(t *testing.T) {
 	wantKeys(t, tm, "b<C-c>")
 }
 
+// 端末を開く列はフォーカスの通知を求め（DECSET 1004）、戻す列（Restore、一時停止、:! の Release が出す）は止める。
+// 端末が送る CSI I と CSI O は、キーではなく Event.Focus のイベントにする。列が読んだ塊の境目で切れても同じである。
+// 生の入力の間（SetRawInput。herdr app の :terminal.popup の中継）は、通知を生のバイトから除き、Event.Focus で送る
+// （中継の先のコマンドは通知を求めていない）。
+//
+// req: FR-415
+func TestTerminalFocus(t *testing.T) {
+	if !strings.Contains(seqEnter, seqFocusOn) || !strings.Contains(seqLeave, seqFocusOff) {
+		t.Errorf("端末を開く列 %q と戻す列 %q に、フォーカスの通知を求める列と止める列が無い", seqEnter, seqLeave)
+	}
+	master, tty := ptytest.Open(t, 80, 24)
+	out := ptytest.StartCapture(master)
+	tm, err := Open(tty, tty, Options{EscTimeout: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = tm.Restore()
+		_ = tm.Close()
+	})
+	out.WaitForString(t, seqFocusOn)
+	write := func(s string) {
+		t.Helper()
+		if _, err := master.WriteString(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantFocus := func(focused bool) {
+		t.Helper()
+		ev := nextEvent(t, tm)
+		if !ev.Focus || ev.Focused != focused || ev.Key != (editcmd.Key{}) || ev.Raw != "" {
+			t.Errorf("イベント = %+v, want フォーカスの通知（focused=%v）", ev, focused)
+		}
+	}
+	write("a\x1b[Ob")
+	wantKeys(t, tm, "a")
+	wantFocus(false)
+	wantKeys(t, tm, "b")
+	// 塊の境目で切れた通知も、続きを待って通知にする（EscTimeout は 1 時間にしてある）。
+	write("\x1b[")
+	time.Sleep(50 * time.Millisecond)
+	write("I")
+	wantFocus(true)
+
+	tm.SetRawInput(true)
+	time.Sleep(50 * time.Millisecond)
+	write("x\x1b[Oy\x1b[I")
+	var raw strings.Builder
+	var focus []bool
+	for raw.Len() < 2 || len(focus) < 2 {
+		ev := nextEvent(t, tm)
+		switch {
+		case ev.Focus:
+			focus = append(focus, ev.Focused)
+		case ev.Raw != "":
+			raw.WriteString(ev.Raw)
+		default:
+			t.Fatalf("生の入力の間に %+v が届いた", ev)
+		}
+	}
+	if raw.String() != "xy" || len(focus) != 2 || focus[0] || !focus[1] {
+		t.Errorf("生の入力 = %q, 通知 = %v, want %q と [false true]", raw.String(), focus, "xy")
+	}
+	tm.SetRawInput(false)
+
+	if err := tm.Restore(); err != nil {
+		t.Fatal(err)
+	}
+	out.WaitForString(t, seqLeave)
+}
+
 // TestOpenNotTerminal は、端末でないファイルでは ErrNotTerminal を返し、何も書かないことを確かめる。
 func TestOpenNotTerminal(t *testing.T) {
 	r, w, err := os.Pipe()

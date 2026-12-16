@@ -26,11 +26,18 @@ const DefaultEscTimeout = 50 * time.Millisecond
 // 端末を開くときと戻すときに出す制御シーケンス。
 const (
 	// seqEnter は、代替画面に切り替え（DECSET 1049）、bracketed paste を有効にし（DECSET 2004）、
-	// 行末での折り返しを止める（DECRST 7。右下のセルに書いても画面が上へずれないようにする）。
-	seqEnter = "\x1b[?1049h\x1b[?2004h\x1b[?7l"
+	// フォーカスの通知を求め（DECSET 1004。FR-415）、行末での折り返しを止める（DECRST 7。右下のセルに書いても画面が上へずれないようにする）。
+	seqEnter = "\x1b[?1049h\x1b[?2004h" + seqFocusOn + "\x1b[?7l"
 	// seqLeave は、seqEnter と、描画が変えた状態（文字の属性、カーソルの形と表示、マウスの報告）を戻す。
 	// カーソルの形は、端末の既定の形（DECSCUSR 0）に戻す。マウスの報告（ui.Screen.Mouse。FR-180）は、求めていなくても止める列を出す。
-	seqLeave = "\x1b[0m\x1b[0 q\x1b[?25h" + seqMouseOff + "\x1b[?7h\x1b[?2004l\x1b[?1049l"
+	// フォーカスの通知も止める。端末を子プロセスへ渡すとき（Release。:!）と一時停止のときもこの列を出すので、
+	// 子プロセスとシェルに CSI I と CSI O が届かない（Vim 9.1 も :! の前に止め、戻ってから求め直す）。
+	//
+	// req: FR-415
+	seqLeave = "\x1b[0m\x1b[0 q\x1b[?25h" + seqMouseOff + "\x1b[?7h" + seqFocusOff + "\x1b[?2004l\x1b[?1049l"
+	// seqFocusOn と seqFocusOff は、フォーカスの通知（DECSET 1004）を求める列と止める列である。
+	seqFocusOn  = "\x1b[?1004h"
+	seqFocusOff = "\x1b[?1004l"
 )
 
 // Event は、端末からのイベント 1 件である。internal/protocol の Event と同じ形で、型の変換で渡せる。
@@ -48,6 +55,10 @@ type Event struct {
 	// Key、Paste、Resize は読まない（herdr app の :terminal.popup の中継へ届ける。#517）。
 	// UTF-8 とは限らないバイト列を string に入れる（Event を比べられる型に保つため）。
 	Raw string
+	// Focus は、このイベントがキーではなく、端末のフォーカスの通知（CSI I と CSI O。Decoded.Focus）であることを表す（FR-415）。
+	// true なら Key、Paste、Resize、Raw は読まない。Focused は、フォーカスを得たなら true、失ったなら false である。
+	// 生の入力の間（SetRawInput）に届いた通知も、生のバイトに残さずにこのイベントで送る。
+	Focus, Focused bool
 }
 
 // Options は、Terminal の設定である。ゼロ値の項目は既定値を使う。
@@ -171,7 +182,7 @@ func Open(in, out *os.File, opts Options) (*Terminal, error) {
 	return t, nil
 }
 
-// Input は、キー、貼り付け、リサイズのイベントを届いた順に送るチャネルを返す。
+// Input は、キー、貼り付け、リサイズ、フォーカスの通知のイベントを届いた順に送るチャネルを返す。
 // 入力が終わる（in の読み取りの誤り、Close）と閉じる。
 func (t *Terminal) Input() <-chan Event { return t.events }
 
@@ -359,6 +370,7 @@ func (t *Terminal) read(chunks chan<- []byte) {
 // 貼り付けの途中で切り替えたら、それまでに読んだ貼り付けの中身は捨て、残りを生のバイトとして送る。
 // 端末の大きさの変化（Resize）は、生の入力の間もイベントとして送る。どの goroutine から呼んでもよく、待たない。
 // 生の入力の間に届いたマウスの報告（SGR の形）は送らずに捨てる（mouseStripper。下の端末の座標の報告を中継の先へ届けない）。
+// フォーカスの通知（CSI I と CSI O）も生のバイトから除き、Event.Focus のイベントで送る（FR-415。中継の先のコマンドは通知を求めていない）。
 // ESC [ < まで読めて途中で切れた報告だけ、続きを Options.EscTimeout だけ待ち、届かなければそのまま送る。
 // ほかのバイト（<Esc> の単独を含む）は待たずに送る。
 func (t *Terminal) SetRawInput(on bool) {
@@ -380,6 +392,20 @@ func (t *Terminal) loop(chunks <-chan []byte) {
 	// emitRaw は、生の入力 b があれば送る。Close で止められたら false を返す。
 	emitRaw := func(b []byte) bool {
 		return len(b) == 0 || t.emit(Event{Raw: string(b)})
+	}
+	// emitStripped は、生の入力 b からマウスの報告とフォーカスの通知を除いて送り、除いたフォーカスの通知を Event.Focus で送る。
+	// Close で止められたら false を返す。
+	emitStripped := func(b []byte) bool {
+		out, focus := strip.feed(b)
+		if !emitRaw(out) {
+			return false
+		}
+		for _, f := range focus {
+			if !t.emit(Event{Focus: true, Focused: f}) {
+				return false
+			}
+		}
+		return true
 	}
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
@@ -404,7 +430,7 @@ func (t *Terminal) loop(chunks <-chan []byte) {
 			b := dec.TakePending()
 			// 貼り付けの途中なら、読んだ所までの中身は捨てて、解読の状態を初めに戻す（生の入力から戻ったときに、貼り付けの続きと読まない）。
 			dec = Decoder{}
-			if !emitRaw(strip.feed(b)) {
+			if !emitStripped(b) {
 				return
 			}
 			if strip.hasPending() {
@@ -423,8 +449,8 @@ func (t *Terminal) loop(chunks <-chan []byte) {
 				return
 			}
 			if raw {
-				// マウスの報告は除く（mouseStripper）。報告の途中で切れていれば、続きを EscTimeout だけ待つ。
-				if !emitRaw(strip.feed(b)) {
+				// マウスの報告とフォーカスの通知は除く（mouseStripper）。報告の途中で切れていれば、続きを EscTimeout だけ待つ。
+				if !emitStripped(b) {
 					return
 				}
 				if strip.hasPending() {
@@ -489,7 +515,7 @@ func (t *Terminal) loop(chunks <-chan []byte) {
 func (t *Terminal) send(ds []Decoded) bool {
 	for _, d := range ds {
 		d = t.clicks.count(d, time.Now())
-		if !t.emit(Event{Key: d.Key, Paste: d.Paste, MouseRow: d.MouseRow, MouseCol: d.MouseCol}) {
+		if !t.emit(Event{Key: d.Key, Paste: d.Paste, MouseRow: d.MouseRow, MouseCol: d.MouseCol, Focus: d.Focus, Focused: d.Focused}) {
 			return false
 		}
 	}

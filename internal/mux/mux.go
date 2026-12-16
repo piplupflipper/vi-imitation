@@ -215,6 +215,13 @@ type Mux interface {
 	PaneFocused(ctx context.Context, pane string) (bool, error)
 }
 
+// FocusEventer は、中のペインへフォーカスの通知（DECSET 1004 の CSI I と CSI O）を送る設定かを読める端末多重化ソフトの層である
+// （tmux の focus-events。#669。herdr と herdr app は持たない）。設定は読むだけで変えない。
+type FocusEventer interface {
+	// FocusEvents は、中のペインへフォーカスの通知を送る設定なら true を返す。
+	FocusEvents(ctx context.Context) (bool, error)
+}
+
 // ScreenWidther は、ポップアップを出す端末の幅を返せる端末多重化ソフトの層である（tmux。herdr は持たない）。
 // PopupOptions.Width の百分率は端末の幅に対するものなので、開くポップアップの幅を前もって知るのに使う（FR-149）。
 type ScreenWidther interface {

@@ -200,9 +200,9 @@ func (h *handover) ask(ho Handover, out io.Writer, status int, errText string) {
 // answer は、「続けるには ENTER」の問いの間に端末から届いたイベント ev を、問いの答えにする。答えにしたら true を返す。
 // <CR>、<Space>、<Esc> は捨て、それ以外のキーと貼り付けは server へ送る（Vim の hit-enter と同じく、コマンドとして使う）。
 // server は、TerminalDone を受けるまでこの client のキーを処理しないので、送ったキーは端末を戻した後に処理される。
-// 大きさの変化は答えにしない。
+// 大きさの変化とフォーカスの通知（FR-415）は答えにしない。
 func (h *handover) answer(ev term.Event) bool {
-	if ev.Resize || ev.Raw != "" {
+	if ev.Resize || ev.Raw != "" || ev.Focus {
 		return false
 	}
 	h.mu.Lock()

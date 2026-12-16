@@ -227,6 +227,10 @@ func (s *Server) withMux(cfg editor.Config) editor.Config {
 	if cfg.PopupScreenWidth == nil {
 		cfg.PopupScreenWidth = s.popupScreenWidth
 	}
+	if cfg.PaneFocusEvents == nil {
+		// herdr app では入れない（上で戻る。中の端末へ通知を渡すかを確かめていない）。CLI の herdr は読めないので false を返す。
+		cfg.PaneFocusEvents = s.paneFocusEvents
+	}
 	if cfg.RunPopup == nil {
 		cfg.RunPopup = s.runPopup
 	}
@@ -953,6 +957,8 @@ func (t *clientTerm) termEvent(ev protocol.Event) editor.TermEvent {
 		MouseRow: ev.MouseRow,
 		MouseCol: ev.MouseCol,
 		Raw:      ev.Raw,
+		Focus:    ev.Focus,
+		Focused:  ev.Focused,
 		Client:   t.id,
 	}
 }

@@ -114,6 +114,8 @@ type component struct {
 	r       *ui.Renderer
 	// size は、部品の client の端末から届いた最新の大きさ（[2]int）である。入力を読む goroutine が置き、イベントループが読む。
 	size atomic.Value
+	// focus は、部品の client の端末のフォーカスの状態である（focus.go。FR-417）。入力を読む goroutine が置き、イベントループが読む。
+	focus termFocus
 	// mouseDown は、この部品の client の端末でマウスのボタンを最後に押した位置の部品の種類である（mouse.go）。イベントループだけが使う。
 	mouseDown ui.HitArea
 }
@@ -187,6 +189,9 @@ func (e *Editor) attachComponent(term Terminal, info ComponentInfo) error {
 		comp := &component{f: f, term: term, r: e.newRenderer(), muxPane: info.MuxPane}
 		w, h := term.Size()
 		comp.r.Width, comp.r.Height = max(w, 0), max(h, 0)
+		if f.startUnfocused.Load() {
+			comp.focus.set(false) // フォーカスを移さずに開いたペイン（focus.go。FR-417）
+		}
 		f.remote = comp
 		e.log.Info("部品の client を繋いだ", "view", view, "client", c.info.ID, "pane", f.pane)
 		go e.forwardInput(c, term, comp)
@@ -580,8 +585,10 @@ func (e *Editor) later(f func()) {
 // 元の client は変えない（部品のキーと view/tabChange は元の client のもの）。Focus が false なら、フォーカスを元の client のペインに残させる
 // （PaneOptions.Keep）。
 // Cells（#642）があれば、割るペインの client の端末の大きさと併せて、新しいペインの桁数（行数）を渡す（paneSize）。
+// Focus が false で、端末多重化ソフトが中のペインへフォーカスの通知を送る設定（Config.PaneFocusEvents）なら、
+// 部品の client の初めの状態を「フォーカスを失った」にさせる（floatState.startUnfocused。#669）。
 //
-// req: FR-115, FR-123, FR-147, FR-354, FR-392, FR-393, FR-411
+// req: FR-115, FR-123, FR-147, FR-354, FR-392, FR-393, FR-411, FR-417
 func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 	p := ev.Params
 	if e.cur == nil {
@@ -634,7 +641,7 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 		reply = func() {}
 	}
 
-	open, dir, c := e.cfg.OpenPane, e.workDir(), e.view
+	open, dir, c, focusEvents := e.cfg.OpenPane, e.workDir(), e.view, e.cfg.PaneFocusEvents
 	opts := PaneOptions{Direction: p.Direction, Size: p.Size, Focus: p.Focus, Keep: keep}
 	opts.Cells, opts.Whole = e.paneSize(p, split)
 	if p.Focus {
@@ -644,6 +651,11 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 	}
 	go func() {
 		defer e.recoverPanic()
+		// フォーカスを移さずに開くペインは、端末多重化ソフトが通知を送る設定なら、部品の client の初めの状態を「失った」にする
+		// （focus.go。FR-417）。設定は、部品の client を起動する前に、ここで 1 回だけ読む。
+		if !opts.Focus && focusEvents != nil && focusEvents() {
+			f.startUnfocused.Store(true)
+		}
 		err := open(pane, f.id, dir, opts)
 		if err == nil {
 			if p.Wait {
@@ -660,6 +672,8 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 			e.withView(c, func() {
 				e.panes = slices.DeleteFunc(e.panes, func(o *floatState) bool { return o == f })
 				f.pane = false
+				// 中央のポップアップは利用者が打つ所なので、フォーカスなしで始める印を下ろす（#669。PR #675 の再レビューの必須 1）。
+				f.startUnfocused.Store(false)
 				f.center, f.focused = true, true
 				e.openFloat(f)
 				e.showError(fmt.Errorf("ペインを開けないので、中央のポップアップに出します: %w", err))
@@ -774,6 +788,8 @@ func (e *Editor) renderComponents() {
 }
 
 // drawComponent は、部品の client c の画面に fr を描く。
+//
+// req: FR-417
 func (e *Editor) drawComponent(c *component, fr *ui.Frame) {
 	if c.r.Width <= 0 || c.r.Height <= 0 {
 		return
@@ -782,6 +798,8 @@ func (e *Editor) drawComponent(c *component, fr *ui.Frame) {
 	if c.f != nil && c.f.stats != nil {
 		start = e.now()
 	}
+	// フォーカスの有無は、この部品の client の端末の状態で決める（元の編集の client の状態を引き継がない。focus.go。FR-417）。
+	fr.Unfocused = c.focus.lost()
 	scr := c.r.Render(fr)
 	scr.Mouse = e.mouseEnabled() // 部品の client の端末にも、編集の client と同じくマウスの報告を求める（FR-180、FR-185）
 	if err := e.drawListFrame(c.term, scr, c.f, start); err != nil {

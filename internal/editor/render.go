@@ -446,6 +446,10 @@ func (e *Editor) render() {
 }
 
 // renderView は、読み込んでいる client の画面を描いて端末へ出す。
+// 端末のフォーカスを失ったと知らされた client なら、ステータス行をフォーカスの無いものとして描く（focus.go。
+// 通知を受けていなければ今までどおり）。
+//
+// req: FR-415, FR-416
 func (e *Editor) renderView() {
 	if e.cur == nil || e.quit || e.renderer.Width <= 0 || e.renderer.Height <= 0 {
 		return
@@ -456,7 +460,10 @@ func (e *Editor) renderView() {
 	if f := e.float; f != nil && f.remote == nil && f.stats != nil {
 		listF, start = f, e.now()
 	}
-	scr := e.renderer.Render(e.bufferFrame())
+	f := e.bufferFrame()
+	// 端末のフォーカスを失ったと知らされた client の画面は、ステータス行を statuslinenc の色にし、モードの名前を出さない（focus.go。FR-415）。
+	f.Unfocused = e.view != nil && e.view.focus.lost()
+	scr := e.renderer.Render(f)
 	// 端末にマウスの報告を求めるかは、描くたびに設定の今の値で決める（FR-180。:option.set の後の次の描画から効く）。
 	// herdr app の :terminal.popup の中継へ生の入力を回している間は、この client の端末のマウスの報告を止める（#517。FR-356）。
 	// 下のペインの座標の報告が、中継の先のコマンドに届かないようにする。中継が切れたら、設定どおりに戻る。

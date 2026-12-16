@@ -184,6 +184,30 @@ func TestTerminalRunPromptEnter(t *testing.T) {
 	}
 }
 
+// フォーカスの通知は、「続けるには ENTER」の問いの答えにしない。server へそのまま送り、問いは次のキーで答える。
+//
+// req: FR-415
+func TestTerminalRunPromptFocus(t *testing.T) {
+	tm, s := startHandoverClient(t)
+	if err := s.Send(protocol.TerminalRun{ID: 2, Commands: []protocol.TerminalCommand{{Shell: "true"}}, Prompt: true}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(tm.written(t), promptText) {
+		if time.Now().After(deadline) {
+			t.Fatal("問いが出ない")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	tm.in <- term.Event{Focus: true}
+	tm.in <- term.Event{Key: editcmd.Rune('x')}
+	done, before := recvUntil[protocol.TerminalDone](t, s)
+	want := []protocol.ClientMessage{protocol.Event{Focus: true}, protocol.Event{Key: editcmd.Rune('x')}}
+	if done != (protocol.TerminalDone{ID: 2}) || !reflect.DeepEqual(before, want) {
+		t.Errorf("TerminalDone = %+v, before = %#v, want %#v", done, before, want)
+	}
+}
+
 // 権限を上げた保存のコマンドは、シェルを通さずに順に動かし、Input を標準入力へ渡し、標準出力を捨てる（FR-79、FR-116）。
 // 0 でない終了コードのコマンドで止める。Prompt でなければ問わない。
 //
