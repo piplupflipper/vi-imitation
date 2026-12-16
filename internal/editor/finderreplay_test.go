@@ -2,6 +2,10 @@ package editor
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,11 +14,12 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
 	"github.com/piplupflipper/vi-imitation/internal/rpc"
+	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
-// setRegister は、レジスター name にキーの列 keys を入れる。
-func (h *harness) setRegister(name rune, keys string) {
-	h.e.do(func() { h.e.cur.state.Registers().Set(name, command.Register{Text: keys}) })
+// setMacro は、レジスター a にキーの列 keys を入れる（@a で再生する）。
+func (h *harness) setMacro(keys string) {
+	h.e.do(func() { h.e.cur.state.Registers().Set('a', command.Register{Text: keys}) })
 }
 
 // waitReplayStopped は、再生が待ちを含めて止まるまで待つ（上限 60 秒）。
@@ -43,7 +48,7 @@ func TestFinderSelectRecursiveMacroStops(t *testing.T) {
 	spec := buildFinder(t)
 	dir := writeFiles(t, map[string]string{"a.txt": "one\nbeta line\nafter\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: []exthost.Spec{spec}, Options: noIcons}, "a.txt")
-	h.setRegister('a', " flbeta\rj@a")
+	h.setMacro(" flbeta\rj@a")
 	var before, after uint64
 	h.e.do(func() { before = h.e.floatSeq })
 	h.keys("@a")
@@ -69,46 +74,116 @@ func TestFinderSelectRecursiveMacroStops(t *testing.T) {
 }
 
 // 再生中のファインダーの <CR> が、答えた一覧を待つ間に再生の期限（Config.ReplayTimeout）を超えたら、その位置で再生を止めて知らせる。
-// 空の一覧（入力に一致する項目が無い）は答えた一覧として選ばないので、期限まで待つ。続くキー（j）は働かない（#676）。
-// <C-c> は、一覧を待つ間でも再生を止める。
+// 続くキー（j）は働かず、待つ間に打ったキーは捨てる（開いたままのファインダーの入力の行に入れない）。止めた後に今の入力に答えた一覧が
+// 届いても選ばない。<C-c> は、一覧を待つ間でもすぐに再生を止める（#676。PR #694 のレビューの必須 2 と推奨 2）。
 //
 // req: FR-19, FR-106
 func TestFinderSelectReplayListTimeout(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "a1\nb2\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), ReplayTimeout: 2 * time.Second}, "a.txt")
-	h.setRegister('a', ":fake.syncfinder\rzz\rj")
+	// fake は、入力 f:hold に一覧を返さない。
+	h.setMacro(":fake.syncfinder\rhold\rj")
 	h.keys("@a")
+	h.eventually("一覧の待ち", func() bool { return h.e.replayPending() })
+	h.keysQueued("xy")
 	h.waitReplayStopped(t)
 	var shown bool
 	var base int
+	var input string
+	var selections uint64
 	h.e.do(func() {
 		shown = h.shownPrefix("再生の途中で拡張機能 fake のファインダーの一覧を 2s 待ったので、再生を止めました")
 		if f := h.e.float; f != nil {
-			base = f.base.state.Cursor().Line
+			base, input = f.base.state.Cursor().Line, f.bs.buf.Line(0)
 		}
+		selections = h.e.selectionSeq
 	})
 	if !shown {
 		t.Errorf("期限で止めた知らせが無い（message %q）", h.message())
 	}
-	if base != 0 {
-		t.Errorf("期限の後の行 = %d（j は働かないはず）", base+1)
+	if base != 0 || input != "f:hold" {
+		t.Errorf("期限の後: 行 %d、入力の行 %q（j は働かず、待つ間の xy は捨てるはず）", base+1, input)
 	}
-	// 止めた後に一覧が届いても選ばない。<Esc> で閉じて元のタブへ戻る。
+	// 止めた後に今の入力に答えた一覧が届いても選ばない。
+	h.e.do(func() {
+		f := h.e.float
+		h.e.viewUpdate(&exthost.ViewUpdate{Extension: "fake", Params: ext.ViewUpdateParams{
+			View: ext.ViewID(f.id), Seq: f.inputSeq, Component: ext.ViewComponent{Kind: ext.ViewFinder, Items: []ext.ViewItem{{ID: "a", Label: "apple"}}},
+		}})
+	})
+	h.settle()
+	h.e.do(func() {
+		if h.e.selectionSeq != selections {
+			t.Errorf("止めた後に届いた一覧で選んだ")
+		}
+	})
 	h.keys("<Esc>")
 	h.eventually("閉じたファインダー", func() bool { return h.e.float == nil })
 	if line := h.cursor().Line; line != 0 {
 		t.Errorf("閉じた後の行 = %d", line+1)
 	}
 
-	h.setRegister('b', ":fake.syncfinder\rzz\rj")
 	h.e.do(func() { h.e.cfg.ReplayTimeout = time.Minute })
-	h.keys("@b")
+	h.keys("@a")
 	h.eventually("一覧の待ち", func() bool { return h.e.replayPending() })
+	t0 := time.Now()
 	h.keys("<C-c>")
 	h.waitReplayStopped(t)
+	if d := time.Since(t0); d > 10*time.Second {
+		t.Errorf("<C-c> から止まるまで %v かかった（すぐに止まるはず）", d)
+	}
 	if msg := h.message(); msg != "中断しました" {
 		t.Errorf("<C-c> の後: message = %q", msg)
 	}
+}
+
+// 再生中のファインダーの <CR> は、拡張機能が候補を足している途中（view/update の Loading）の空の一覧では確定せず、
+// 足し終えた一覧が届いてから選ぶ（rg の検索のように、最初に空の一覧が届いた後に項目が届く入力。PR #694 のレビューの裁定要 1）。
+//
+// req: FR-19, FR-106
+func TestFinderSelectReplayWaitsLoading(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "a1\nb2\n"})
+	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), ReplayTimeout: 30 * time.Second}, "a.txt")
+	h.setMacro(":fake.syncfinder\rprog\r")
+	h.keys("@a")
+	h.waitReplayStopped(t)
+	shown := func(s string) bool {
+		return slices.ContainsFunc(h.e.msgHistory, func(m ui.Message) bool { return strings.Contains(m.Text, s) })
+	}
+	h.eventually("足し終えた一覧の項目の選択", func() bool { return shown("kind=1 item=c key= seq=0 input=f:prog") })
+	h.e.do(func() {
+		if shown("kind=1 item= key=") {
+			t.Errorf("途中の空の一覧で選んだ")
+		}
+	})
+}
+
+// pane/open の中央のポップアップ（選んだら本体が閉じる closeOnSelect）のファインダーでも、再生中の <CR> は、拡張機能が選んだ項目を
+// 開き終えるまで待ってから、続くキー（j）を開いた先で働かせる。閉じてバッファが替わっても、待ちを State へ返すためである（#676）。
+//
+// req: FR-19, FR-106
+func TestFinderSelectReplayCloseOnSelect(t *testing.T) {
+	opened := fakeOpenedPath(os.Getpid())
+	if err := os.WriteFile(opened, []byte("o1\no2\no3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(opened) })
+	dir := writeFiles(t, map[string]string{"a.txt": "a1\nb2\nc3\n"})
+	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), ReplayTimeout: 30 * time.Second}, "a.txt")
+	// fake は、banana（b）を選ぶと opened を開き終えてから応答する。入力を変えずに <C-n> で banana へ移って <CR> を打つので、
+	// 一覧は今の入力に答えていて、<CR> の処理の中で選んで閉じる（バッファが替わる）。
+	h.setMacro(":fake.syncfinder pane\r\x0e\rj")
+	h.keys("@a")
+	h.waitReplayStopped(t)
+	h.eventually("開いた先", func() bool { return h.e.float == nil && h.e.cur.path == opened })
+	if line := h.cursor().Line; line != 1 {
+		t.Errorf("開いた先の行 = %d（開いた後に j が働いて 2 行目のはず）", line+1)
+	}
+	h.e.do(func() {
+		if got := h.e.findPath(filepath.Join(dir, "a.txt")).state.Cursor().Line; got != 0 {
+			t.Errorf("a.txt の行 = %d（j は開く前の a.txt で働かないはず）", got+1)
+		}
+	})
 }
 
 // 再生中のファインダーの <CR> で送った view/selectSync に拡張機能が応答しなければ、再生の期限で止めて知らせる。
@@ -120,7 +195,7 @@ func TestFinderSelectReplayNoAnswer(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "a1\nb2\nc3\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), ReplayTimeout: 2 * time.Second}, "a.txt")
 	// fake は、入力 f:ch で cherry を選ぶと応答しない。
-	h.setRegister('a', ":fake.syncfinder\rch\rj")
+	h.setMacro(":fake.syncfinder\rch\rj")
 	h.keys("@a")
 	h.waitReplayStopped(t)
 	h.e.do(func() {
@@ -135,7 +210,7 @@ func TestFinderSelectReplayNoAnswer(t *testing.T) {
 	}
 
 	// 入力 f:cherr で cherry を選ぶと、応答せずに終わる。
-	h.setRegister('a', ":fake.syncfinder\rcherr\rj")
+	h.setMacro(":fake.syncfinder\rcherr\rj")
 	h.keys("@a")
 	h.waitReplayStopped(t)
 	h.eventually("終わった拡張機能の知らせ", func() bool {
@@ -154,7 +229,7 @@ func TestFinderSelectReplayExtDiesWhileListing(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "a1\nb2\nc3\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), ReplayTimeout: 30 * time.Second}, "a.txt")
 	// fake は、<CR> の input/change（f:die）で、一覧を返さずに終わる。
-	h.setRegister('a', ":fake.syncfinder\rdie\rj")
+	h.setMacro(":fake.syncfinder\rdie\rj")
 	h.keys("@a")
 	h.waitReplayStopped(t)
 	h.eventually("一覧を待つ間に閉じた知らせ", func() bool {

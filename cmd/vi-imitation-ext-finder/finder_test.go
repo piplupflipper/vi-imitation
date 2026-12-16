@@ -200,6 +200,42 @@ func TestGrepGenerationOrder(t *testing.T) {
 	}
 }
 
+// 検索（rg）の一覧は、検索の途中の間、view/update の Loading を真にして送り、終えたら偽にする。空の入力は検索しないので偽である。
+// ファイルの一覧も、読み込みの途中の間は真で、読めなかったら偽にする。本体は、再生中の <CR> を Loading が偽の一覧で確定させる（#676）。
+//
+// req: FR-19, FR-106
+func TestListLoadingState(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := lookPath("rg"); err == nil {
+		dir := writeTree(t, map[string]string{"a.go": "func Needle() {}\n"})
+		p := newFinder(ctx).newPicker("grep", "検索", dir, "")
+		p.grep = true
+		in := inputState{text: "needle", seq: 3}
+		gen := p.beginGrep(in)
+		if c, seq, loading := p.componentState(); !loading || seq != 3 || len(c.Items) != 0 {
+			t.Errorf("検索の途中: loading=%v seq=%d items=%d", loading, seq, len(c.Items))
+		}
+		p.runGrep(ctx, in, gen)
+		if c, seq, loading := p.componentState(); loading || seq != 3 || len(c.Items) != 1 {
+			t.Errorf("検索の後: loading=%v seq=%d items=%d", loading, seq, len(c.Items))
+		}
+		p.beginGrep(inputState{text: "", seq: 4})
+		if _, seq, loading := p.componentState(); loading || seq != 4 {
+			t.Errorf("空の入力: loading=%v seq=%d", loading, seq)
+		}
+	}
+	p := newFinder(ctx).newPicker("files", "ファイル", "", "")
+	p.loading = true
+	if _, _, loading := p.componentState(); !loading {
+		t.Errorf("ファイルの読み込みの途中が偽")
+	}
+	p.err = errors.New("読めない")
+	if _, _, loading := p.componentState(); loading {
+		t.Errorf("読めなかった一覧が真")
+	}
+}
+
 // waitClosed は、ch が閉じるのを待つ。10 秒待っても閉じなければ、what を書いて落とす。
 func waitClosed(t *testing.T, ch <-chan struct{}, what string) {
 	t.Helper()

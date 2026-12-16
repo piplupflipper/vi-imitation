@@ -95,12 +95,14 @@ func (e *Editor) editorExecuteRequest(ev *exthost.EditorExecuteRequest) {
 	}
 	delete(e.execGrants, ev.Extension)
 	var refuse error
+	var held bool
 	e.withView(g.client, func() {
+		// 再生中にファインダーで選んだ項目の実行は、その応答（view/selectSync）を待つ間に届くので受け付ける（finderreplay.go。#676）。
+		held = e.selectWaitFor(ev.Extension)
 		switch {
 		case p.Command != "" && !e.knownCommand(p.Command):
 			refuse = fmt.Errorf("コマンド %q はコマンドの一覧にありません（範囲と引数は付けられません）", p.Command)
-		case (e.suspension() != nil && !e.selectWaitFor(ev.Extension)) || !e.viewIdle():
-			// 再生中にファインダーで選んだ項目の実行は、その応答（view/selectSync）を待つ間に届くので受け付ける（finderreplay.go。#676）。
+		case (e.suspension() != nil && !held) || !e.viewIdle():
 			refuse = errors.New("入力の途中か待っている間なので、ファインダーで選んだものを実行しませんでした")
 		}
 		if refuse != nil {
@@ -112,6 +114,12 @@ func (e *Editor) editorExecuteRequest(ev *exthost.EditorExecuteRequest) {
 		return
 	}
 	_ = ev.Reply()
+	if held {
+		// 待ちの中で実行すると、キーマップの展開の残りが待ちに預けられて再生の残りの後に回るなど、再生の残りと混ざる。
+		// 実行は待ちに預け、応答を受けた keyReplayAnswered が、待ちの外で実行してから再生の残りを続ける（PR #694 のレビューの必須 1）。
+		g.client.replay.exec = &p
+		return
+	}
 	// 実行は操作中の client として行う（キーを打ったのと同じ）。終わった後も、その client を操作中のままにする。
 	e.useClient(g.client)
 	e.editorExecute(p)

@@ -107,6 +107,9 @@ type floatContent struct {
 	listSeq uint64
 	// pendingSelect は、今の入力に答えた一覧が届く前に <CR> を打ったので、届いたら選ぶことを表す（finderKey）。
 	pendingSelect bool
+	// listLoading は、いま出している一覧が、拡張機能がまだ候補を足している途中のもの（ext.ViewUpdateParams.Loading）であることを表す。
+	// 再生中の <CR>（finderreplay.go）は、これが偽の一覧で確定し、空なら空の項目で選ぶ（#676）。
+	listLoading bool
 	// hasPreview は、部品がプレビューの欄を持つこと（ext.ViewComponent.HasPreview。FR-149）を表す。
 	// 開いたときと view/update のたびに決め直す。preview は、カーソルの項目のプレビューの状態である（preview.go）。
 	hasPreview bool
@@ -699,12 +702,14 @@ func (e *Editor) finderKey(f *floatState, k editcmd.Key, insert bool) bool {
 		// 一覧がまだ今の入力に答えていなければ（打ってすぐの <CR>、マクロの再生）、答えた一覧が届いてから選ぶ（finderUpdate）。
 		// 届く前の一覧の項目を選ぶと、記録したときと違う項目を選ぶためである（PR #249 のレビューの必須 2）。
 		e.notifyInputChange(f)
-		if f.ext != "" && f.bs.state.Replaying() {
+		replaying := f.ext != "" && f.bs.state.Replaying()
+		if replaying {
 			// 再生中は、選んで拡張機能が処理し終えるまで再生を止める（finderreplay.go。#676）。止めないと、続くキーが
 			// 答えた一覧の届く前の入力の行に入るか、拡張機能が開く前の位置で働く。再生でなければ待たない。
 			f.keyErr = e.startSelectReplay(f)
 		}
-		if f.listSeq < f.inputSeq {
+		// 再生中は、今の入力に答えていても、拡張機能がまだ候補を足している途中の空の一覧なら、足し終えるのを待つ。
+		if f.listSeq < f.inputSeq || (replaying && f.listLoading && len(f.rows) == 0) {
 			f.pendingSelect = true
 			break
 		}
@@ -1499,9 +1504,12 @@ func (e *Editor) finderUpdate(f *floatState, p ext.ViewUpdateParams) {
 	}
 	f.hasPreview = p.Component.HasPreview()
 	e.setFinderList(f, p.Component.Items, top)
+	f.listLoading = p.Loading
 	// 空の一覧では選ばずに待ち続ける。拡張機能が候補を読みながら同じ番号の一覧を送り直す（ファイルの読み込み中）ので、
 	// 読み終える前の空の一覧で選ぶと、記録したときと違って何も選ばないためである。
-	if f.pendingSelect && f.listSeq >= f.inputSeq && len(f.rows) > 0 {
+	// ただし再生中の <CR>（finderreplay.go）は、拡張機能が足し終えた（Loading が偽の）一覧なら、空でも空の項目で選ぶ。
+	// 記録のときの空の一覧の <CR> と同じく、閉じるかどうかは拡張機能が決める（#676）。
+	if f.pendingSelect && f.listSeq >= f.inputSeq && (len(f.rows) > 0 || (!f.listLoading && e.selectWaitOf(f) != nil)) {
 		f.pendingSelect = false
 		e.selectFloat(f)
 	}

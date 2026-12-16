@@ -143,13 +143,22 @@ func runFakeExt(mode string) int {
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
 		// fake.syncfinder は、fakePopup の finder を開く。再生中（sync）は、標準のファインダーと同じく、開いてから応答する（#676）。
+		// 引数が pane なら、pane/open の中央のポップアップ（選んだら本体が閉じる closeOnSelect）に開く。
 		s.CommandAsync("fake.syncfinder", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams, reply func(ext.CommandExecuteResult, error)) {
+			var a struct{ Text string }
+			_ = json.Unmarshal(p.Args, &a)
 			sync := p.Sync
 			if !sync {
 				reply(ext.CommandExecuteResult{OK: true}, nil)
 			}
 			go func() {
-				_, _ = s.OpenPopup(hostCtx, fakePopup("finder"))
+				if a.Text == "pane" {
+					_, _ = s.OpenPane(hostCtx, ext.PaneOpenParams{
+						Component: fakePopup("finder").Component, Placement: ext.PaneCenter, CloseOnSelect: true, Direction: ext.PaneDown, Size: 30,
+					})
+				} else {
+					_, _ = s.OpenPopup(hostCtx, fakePopup("finder"))
+				}
 				if sync {
 					reply(ext.CommandExecuteResult{OK: true}, nil)
 				}
@@ -395,15 +404,37 @@ func runFakeExt(mode string) int {
 		})
 		s.OnView(func(_ context.Context, e *server.ViewEvent) {
 			// 再生中のファインダーの選択（view/selectSync。#676）。cherry（c）を入力 f:ch で選んだら応答しない（再生の期限で止まる）。
-			// 入力 f:cherr で選んだら、応答せずに拡張機能のプロセスを終わらせる。
+			// 入力 f:cherr で選んだら、応答せずに拡張機能のプロセスを終わらせる。banana（b）を選んだら、fakeOpenedPath のファイルを
+			// editor/open で開き終えてから応答する。
 			// 入力が f:die になったら（<CR> が送る input/change）、一覧を返さずに終わらせる（答えた一覧を待つ間に終わる）。
+			// 入力 f:hold には一覧を返さない。入力 f:prog には、候補を足している途中（Loading）の空の一覧を送り、少し後に
+			// 足し終えた cherry の一覧を送る（rg の検索の代役）。
 			switch {
 			case e.Kind == server.ViewSelected && e.Sync && e.Item == "c" && e.Input == "f:ch":
 				_ = e.Defer()
 			case e.Kind == server.ViewSelected && e.Sync && e.Item == "c" && e.Input == "f:cherr":
 				os.Exit(3)
+			case e.Kind == server.ViewSelected && e.Sync && e.Item == "b":
+				reply := e.Defer()
+				go func() {
+					_, err := s.OpenEditor(hostCtx, ext.EditorOpenParams{Path: fakeOpenedPath(os.Getppid()), Focus: true})
+					_ = s.ShowMessage(ext.MessageInfo, fmt.Sprintf("synced b err=%v", err))
+					_ = reply(ext.ViewKeyResult{})
+				}()
 			case e.Kind == server.ViewInputChanged && e.Item == "f:die":
 				os.Exit(3)
+			case e.Kind == server.ViewInputChanged && e.Item == "f:hold":
+				return
+			case e.Kind == server.ViewInputChanged && e.Item == "f:prog":
+				view, seq := e.View, e.Seq
+				_ = s.UpdateView(ext.ViewUpdateParams{View: view, Seq: seq, Loading: true, Component: ext.ViewComponent{Kind: ext.ViewFinder, Title: "finder 0"}})
+				go func() {
+					time.Sleep(300 * time.Millisecond)
+					_ = s.UpdateView(ext.ViewUpdateParams{View: view, Seq: seq, Component: ext.ViewComponent{
+						Kind: ext.ViewFinder, Title: "finder 1", Items: []ext.ViewItem{{ID: "c", Label: "cherry"}},
+					}})
+				}()
+				return
 			}
 			msg := fmt.Sprintf("view %d kind=%d item=%s key=%s", e.View, e.Kind, e.Item, e.Key)
 			if _, ok := paneKnown.Load(e.View); !ok && paneWaiting.Load() > 0 {

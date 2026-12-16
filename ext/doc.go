@@ -197,4 +197,6 @@ package ext
 // （MethodViewSelectSync）を足した（#676。FR-19、FR-106）。拡張機能は、選んだ項目への処理を終えてから応答する。
 // 古い本体は送らない。古い ext/server で作った拡張機能は MethodNotFound の誤りで答え、本体は view/select を送って待たずに再生を続ける
 // （0.43.0 までと同じ振る舞い）。ext/server は、これを Sync を真にした ViewSelected の ViewEvent にしてフックへ渡す。
+// 同じ版で、ファインダーの view/update に、候補をまだ足している途中であることを表す ViewUpdateParams.Loading を足した。
+// 再生中の <CR> は、今の入力に答えて Loading が偽の一覧で確定し、空なら空の Item で選ぶ。古い本体は読まずに捨てる。
 const APIVersion = "0.44.0"

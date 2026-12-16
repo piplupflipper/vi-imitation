@@ -21,9 +21,11 @@ import (
 //     続くキー（j）は、移る前の位置で働いた
 //
 // そこで、再生中の <CR> は再生を止め（command.ErrQueryPending）、Sync の popupKeys のキー（keysync.go）と同じ replayWait で待つ。
-// 一覧が答えていれば、すぐに view/select の代わりに view/selectSync を送る。答えていなければ、答えた空でない一覧が届いた時点
-// （finderUpdate）で送る。応答が届いたら、keyReplayAnswered が再生の残りをその時点のカーソルのあるバッファ（ふつうは、拡張機能が
-// 選んだ項目の処理の中でファインダーを閉じた後の元のタブ）で続ける。
+// 一覧が答えていれば、すぐに view/select の代わりに view/selectSync を送る。答えていなければ、答えた一覧が届いた時点
+// （finderUpdate）で送る。拡張機能が候補を足し終えた（view/update の Loading が偽の）一覧なら、空でも空の項目で送り、
+// 閉じるかどうかは記録のときと同じく拡張機能に任せる。
+// 応答が届いたら、keyReplayAnswered が再生の残りをその時点のカーソルのあるバッファ（ふつうは、拡張機能が選んだ項目の処理の中で
+// ファインダーを閉じた後の元のタブ）で続ける。
 // 待つ前の入れ子の深さは、再生の残り（command.ReplaySegment.Depth）が持つので、続きもその深さで再生する。
 
 // startSelectReplay は、再生中にファインダー f で <CR> を打ったときに、選んだ項目への拡張機能の処理を待つ replayWait を置き、
@@ -45,6 +47,12 @@ func (e *Editor) startSelectReplay(f *floatState) error {
 	timeout := e.replayTimeout()
 	w.stopTimer = e.afterFunc(timeout, func() {
 		e.later(func() {
+			if c.replay != w || w.q != nil {
+				return
+			}
+			// 待つ間に打ったキーは、止めた後に開いたままのファインダーの入力の行へ入らないように捨てる（<C-c> で止めたときに、
+			// <C-c> より前の先打ちを捨てるのと同じ）。
+			e.keys.drop(c)
 			e.finishSelectWait(c, w, fmt.Errorf("再生の途中で拡張機能 %s のファインダーの一覧を %s 待ったので、再生を止めました", f.ext, timeout))
 		})
 	})
@@ -117,6 +125,32 @@ func (e *Editor) selectClosed(f *floatState) {
 	// 閉じたので、続き（ここでは止めること）はカーソルのあるバッファで行う。
 	w.bs = e.cur
 	e.finishSelectWait(e.view, w, fmt.Errorf("拡張機能 %s のファインダーが、選ぶ前に閉じたので、再生を止めました", f.ext))
+}
+
+// runSelectedExec は、待ち w の間に届いた editor/execute（キーとコマンドのファインダーで選んだもの。w.exec）を、待ちの外で実行する
+// （keyReplayAnswered が、再生の残りを続ける前に呼ぶ）。待ちの中で実行すると、キーマップの展開の残り（:delete<CR> の delete<CR>）が
+// 待ちに預けられて再生の残りの後に回り、2 つ目からのキー（gJ の J）は捨てられた（PR #694 のレビューの必須 1）。
+// 実行が新しい待ちを始めたら（外部のコマンドなど）、再生の残りをその待ちに預けて true を返す。預けられない待ちなら再生を止めて true を返す。
+// 待ちを始めなければ false を返し、呼び出し側が残りを続ける。
+//
+// req: FR-19, FR-107
+func (e *Editor) runSelectedExec(c *clientView, w *replayWait) bool {
+	e.editorExecute(*w.exec)
+	if e.suspension() == nil {
+		return false
+	}
+	switch {
+	case e.shell != nil && e.shell.client == c && !e.shell.reclaimed:
+		e.shell.replay = append(e.shell.replay, w.rest...)
+	case c.replay != nil && c.replay.held:
+		c.replay.rest = append(c.replay.rest, w.rest...)
+	default:
+		next := e.cur
+		_ = e.handleResult(next, next.state.AbortReplay(w.rest, errors.New("ファインダーで選んだものの実行が入力を待っているので、再生を止めました")))
+		return true
+	}
+	e.resumeInput(w.heldInput)
+	return true
 }
 
 // selectAnswerErr は、view/selectSync の待ち w への結果の誤り rerr を、利用者に知らせる誤りにする（keyReplayAnswered）。

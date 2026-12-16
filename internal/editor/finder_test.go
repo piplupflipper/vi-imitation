@@ -372,6 +372,114 @@ func TestFinderMacroKeysAfterSelect(t *testing.T) {
 	}
 }
 
+// キーとコマンドのファインダー（<Space>fk、<Space>fc）で選んだものは、再生でも、その実行（editor/execute）を終えてから続くキーを働かせる。
+// 2 つのキーのキー（gJ）の 2 つ目を捨てたり、コマンド（:delete）のコマンドラインに続くキーが混ざったりしない（PR #694 のレビューの必須 1）。
+// 回数付きの再生（3@a）も、1 回ごとに実行してから続ける。
+//
+// req: FR-19, FR-107
+func TestFinderMacroExecuteThenKeys(t *testing.T) {
+	spec := buildFinder(t)
+	lines := "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve"
+	dir := writeFiles(t, map[string]string{"a.txt": lines + "\n"})
+	h := start(t, Config{WorkDir: dir, Extensions: []exthost.Spec{spec}, Options: noIcons}, "a.txt")
+	replayed := func(what string) {
+		t.Helper()
+		h.eventually(what, func() bool { return h.e.float == nil && !h.e.replayPending() })
+		h.settle()
+	}
+	record := func(name, open, query string) {
+		t.Helper()
+		h.keys("gg")
+		h.keys("q" + name + open)
+		h.eventually("記録中のファインダー", func() bool { return finderText(h.e) != "" })
+		h.keys(query)
+		h.eventually("絞った一覧", func() bool { f := h.e.float; return f != nil && f.listSeq >= f.inputSeq && len(f.rows) > 0 })
+		h.keys("<CR>")
+		h.eventually("選んだものの実行", func() bool { return h.e.float == nil })
+		h.keys("jq")
+		h.settle()
+	}
+	type state struct {
+		text string
+		line int
+	}
+	now := func() state { return state{h.text(), h.cursor().Line} }
+
+	// コマンド :delete（1 行目を消して、j で 2 行目へ）。
+	record("b", "<Space>fc", "delete")
+	rec := now()
+	if rec != (state{strings.TrimPrefix(lines, "one\n"), 1}) {
+		t.Fatalf(":delete の記録の後 = %+v", rec)
+	}
+	h.keys("ugg@b")
+	replayed("@b（:delete）の後")
+	if got := now(); got != rec {
+		t.Errorf("@b（:delete）の後 = %+v、記録の後 = %+v", got, rec)
+	}
+	h.keys("ugg3@b")
+	replayed("3@b（:delete）の後")
+	if got := now(); got != (state{"two\nfour\nsix\nseven\neight\nnine\nten\neleven\ntwelve", 3}) {
+		t.Errorf("3@b（:delete）の後 = %+v", got)
+	}
+	h.keys("uuu")
+	h.settle()
+
+	// キー gJ（1 行目と 2 行目をつないで、j で 2 行目へ）。
+	record("a", "<Space>fk", "gJ")
+	rec = now()
+	if !strings.HasPrefix(rec.text, "onetwo\nthree\n") || rec.line != 1 {
+		t.Fatalf("gJ の記録の後 = %+v", rec)
+	}
+	h.keys("ugg@a")
+	replayed("@a（gJ）の後")
+	if got := now(); got != rec {
+		t.Errorf("@a（gJ）の後 = %+v、記録の後 = %+v", got, rec)
+	}
+	h.keys("ugg3@a")
+	replayed("3@a（gJ）の後")
+	if got := now(); !strings.HasPrefix(got.text, "onetwo\nthreefour\nfivesix\nseven\n") || got.line != 3 {
+		t.Errorf("3@a（gJ）の後 = %+v", got)
+	}
+}
+
+// 標準のファインダーで一致する項目の無い入力の <CR> は、記録のときと同じく空の項目で選び、ファインダーは開いたまま残る。
+// 再生でも、拡張機能が足し終えた空の一覧で確定するので、期限まで待たずに続くキー（<Esc> で閉じた後の j）を働かせる
+// （PR #694 のレビューの必須 2）。
+//
+// req: FR-19, FR-106
+func TestFinderMacroEmptyList(t *testing.T) {
+	spec := buildFinder(t)
+	dir := writeFiles(t, map[string]string{"a.txt": "one\ntwo\nthree\n"})
+	h := start(t, Config{WorkDir: dir, Extensions: []exthost.Spec{spec}, Options: noIcons, ReplayTimeout: time.Minute}, "a.txt")
+	h.keys("qa<Space>fl")
+	h.eventually("記録中のファインダー", func() bool { return finderText(h.e) != "" })
+	h.keys("zzz")
+	h.eventually("空の一覧", func() bool { f := h.e.float; return f != nil && f.listSeq >= f.inputSeq && len(f.rows) == 0 })
+	h.keys("<CR>")
+	h.settle()
+	var open bool
+	h.e.do(func() { open = h.e.float != nil })
+	if !open {
+		t.Fatal("記録のときに、空の一覧の <CR> でファインダーが閉じた")
+	}
+	h.keys("<Esc>jq")
+	h.settle()
+	if line, mode := h.cursor().Line, h.mode(); line != 1 || mode != command.ModeNormal {
+		t.Fatalf("記録の後: 行 %d、モード %v", line+1, mode)
+	}
+	h.keys("gg")
+	t0 := time.Now()
+	h.keys("@a")
+	h.eventually("再生の後", func() bool { return h.e.float == nil && !h.e.replayPending() })
+	h.settle()
+	if d := time.Since(t0); d > 10*time.Second {
+		t.Errorf("再生に %v かかった（期限まで待たないはず）", d)
+	}
+	if line, mode := h.cursor().Line, h.mode(); line != 1 || mode != command.ModeNormal {
+		t.Errorf("@a の後: 行 %d、モード %v（2 行目のノーマルモードのはず）", line+1, mode)
+	}
+}
+
 // ファインダーを開く再帰のマクロ（qa<Space>ff<Esc>@aq の後の @a）は、待ちを挟まない再帰と同じく入れ子の上限（maxPlayDepth）で止まる。
 // <C-c> を打てば、上限より前に止まる（PR #249 の 4 回目の確認の必須）。
 //

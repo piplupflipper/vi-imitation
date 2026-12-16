@@ -119,6 +119,10 @@ func (e *Editor) keyReplayAnswered(c *clientView, w *replayWait, r *exthost.Quer
 			err = e.writeRegister(p)
 		}
 	}
+	if err == nil && w.exec != nil && e.runSelectedExec(c, w) {
+		// ファインダーで選んだキーかコマンドの実行が待ちを始めたので、再生の残りはその待ちに預けた（finderreplay.go）。
+		return
+	}
 	// 分割したペインで打ったキーなら、続きもそのペインで再生する。ペインのキーは、処理する間だけペインを元の client のフォーカスのある
 	// ポップアップにし、処理し終えたら元のタブへ戻す（paneInput）ので、待つ間にカーソルのあるバッファは元のタブに戻っている。
 	// 戻したまま続けると、残りのキー（qqj"Azykq の k）を元のタブで再生し、ペインのキーが効かなかった。

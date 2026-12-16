@@ -432,15 +432,24 @@ func (p *picker) loop() {
 var grepHook func(in inputState) (done func())
 
 // send は、今の候補を今の入力で絞り込み、view/update で送る。
+// 候補をまだ足している途中（ファイルの一覧の読み込み、rg の検索）なら、Loading を真にして送る。本体は、再生中の <CR> を、
+// Loading が偽の一覧が届くまで確定させない（#676）。
 func (p *picker) send() {
-	c, seq := p.component()
-	if err := p.f.srv.UpdateView(ext.ViewUpdateParams{View: p.view, Seq: seq, Component: c}); err != nil {
+	c, seq, loading := p.componentState()
+	if err := p.f.srv.UpdateView(ext.ViewUpdateParams{View: p.view, Seq: seq, Component: c, Loading: loading}); err != nil {
 		fmt.Fprintf(os.Stderr, "view/update: %v\n", err)
 	}
 }
 
 // component は、今の候補を今の入力で絞り込んだ部品と、その入力の番号を返す。検索（grep）では候補を絞らずに並べる。
 func (p *picker) component() (ext.ViewComponent, uint64) {
+	c, seq, _ := p.componentState()
+	return c, seq
+}
+
+// componentState は、component と同じものに加えて、その一覧が候補をまだ足している途中か（読めなかったときは偽）を返す。
+// 部品と同じ鍵の中で読むので、足し終えた後の一覧に途中の印が付くことも、途中の一覧に足し終えた印が付くことも無い。
+func (p *picker) componentState() (ext.ViewComponent, uint64, bool) {
 	p.f.mu.Lock()
 	limit := p.f.limit
 	p.f.mu.Unlock()
@@ -480,7 +489,7 @@ func (p *picker) component() (ext.ViewComponent, uint64) {
 	}
 	// プレビューを付ける種類では、候補が届く前（検索の入力が空のとき）から欄を持たせ、最初の候補で窓の幅が変わらないようにする。
 	c := ext.ViewComponent{Kind: ext.ViewFinder, Title: title, Text: in.text, Items: out, Preview: previewKinds[p.kind]}
-	return c, in.seq
+	return c, in.seq, loading && perr == nil
 }
 
 // add は、候補を足す。
