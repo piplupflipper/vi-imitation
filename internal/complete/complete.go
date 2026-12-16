@@ -2,7 +2,8 @@
 //
 // 問い合わせるか閉じるかの判定、答えの当て方と捨て方、打ち足した文字での絞り込み、選んだ候補を保つこと、補完のキーの振り分け、
 // 候補を入れるキーの列と記録する列（ReplaceKeys）を受け持つ。書き足すテキストと入力の行の組の入力の行の補完（FR-297。
-// internal/editor の consolecomplete.go）が使い、後にインサートモードの補完（FR-420）が同じ規則をバッファのカーソルの行に使う。
+// internal/editor の consolecomplete.go）と、インサートモードの補完（FR-420。internal/editor の insertcomplete.go）が、
+// 同じ規則をそれぞれ入力の行とバッファのカーソルの行に使う。
 // 入力の先（入力の行か、バッファのカーソルの行か）と問い合わせの先（console/complete か、提供者の completion か）は持たず、
 // 違う点（基本設計 6.3 の「REPL とバッファの違い」の表のうち「引数」のもの）は Options と ReplaceKeys の Units で差し替える。
 //
@@ -36,6 +37,10 @@ type Item struct {
 	Start, End int
 	// Kind は、種類の名前である。省ける。
 	Kind string
+	// Index は、呼び出し側が、答えの中の元の候補へ戻るための添字である（バッファの補完が、解決と追加の編集のために
+	// ext.CompletionItem を引く。PR #681 のレビューの推奨 2）。このパッケージは読まず、Apply で受けた値をそのまま
+	// Menu、Accept、Selected で返す。REPL は使わない。
+	Index int
 }
 
 // InsertText は、入れる文字列を返す。
@@ -247,6 +252,20 @@ func (s *State) selectedItem() *Item {
 	return &it
 }
 
+// Selected は、選んでいる候補を返す。選んでいなければ ok が false である。
+// バッファの補完は、選んだ時点で候補の解決（completion/resolve）を送るのに使う（基本設計 6.3 の 2/2 の「説明の表示」）。
+func (s *State) Selected() (it Item, ok bool) {
+	p := s.selectedItem()
+	if p == nil {
+		return Item{}, false
+	}
+	return *p, true
+}
+
+// TypedAfter は、中身 text とカーソル at が、中身 base のカーソル baseAt の位置へ文字を打ち足しただけのもの（同じ中身は含まない）かを返す。
+// バッファの補完が、確定のときに、答えを求めた後の行の変わり方が自分の打ち足しだけかを確かめるのに使う（FR-424）。
+func TypedAfter(base string, baseAt int, text string, at int) bool { return typedAfter(base, baseAt, text, at) }
+
 // typedAfter は、中身 text とカーソル at が、中身 base のカーソル baseAt の位置へ文字を打ち足しただけのものかを返す。
 func typedAfter(base string, baseAt int, text string, at int) bool {
 	n := at - baseAt
@@ -443,6 +462,9 @@ type Trigger struct {
 // ただし、前の答えが「候補はすべて」で、待っている問い合わせが無く、その答えを求めた後にカーソルの位置へ語の文字（文字、数字、_）を
 // 打ち足しただけなら、問い合わせない（FollowFiltered）。中身が変わらずにカーソルだけが動いたときと、カーソルの前が空白か先頭なら、
 // 一覧を閉じる（FollowClosed）。
+// 「候補はすべて」で候補が 0 個の答えの後は、打ち足しても問い合わせ直す（FollowRequest）。候補の無い答えは一覧を出さないので、
+// 絞り込みに使うものが無く、言語サーバーが答えを作り終える前の空の答え（読み込みの途中など）で補完が止まったままにならないようにする
+// ためである（PR #681 のレビューの推奨 4 への決め。#683）。
 //
 // 中身が変わったかは、最後に見た中身（1 行の文字列）と text を比べて決めるので、同じ行のうちの変化だけを渡す前提である。
 // 入力の先の行が替わったとき（バッファで別の行へ移った、ほかの client の編集で行が変わった）は、呼ぶ側が AfterKey の前に
