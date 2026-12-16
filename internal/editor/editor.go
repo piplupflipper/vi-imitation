@@ -467,6 +467,9 @@ type Editor struct {
 	// resolveSent は、送れた候補の解決（completion/resolve）の数である（テストが、選ぶ候補を替え続けたときに読む）。
 	// docSeq は、補完の候補の説明の窓の本文に最後に振った番号である（insertdoc.go の setInsertDoc。ui.CompletionDoc.ID）。
 	resolveSent, docSeq uint64
+	// sigSeq は、シグネチャの問い合わせ（signatureHelp/request）に最後に振った番号で、エディタ全体で 1 つの数を増やす（insertsig.go）。
+	// sigSent は、送れた問い合わせの数である（テストが、再生と設定で問い合わせないことを確かめるのに読む）。
+	sigSeq, sigSent uint64
 	// afterFunc は、時間が来たら f を別の goroutine で呼ぶタイマーを掛け、止める関数を返す（flash.go）。既定は time.AfterFunc で、
 	// テストが時間を待たずに確かめるために差し替える。
 	afterFunc func(d time.Duration, f func()) (stop func() bool)

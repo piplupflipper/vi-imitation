@@ -145,6 +145,8 @@ type viewFields struct {
 	wild *wildMenu
 	// icomp は、インサートモードの補完の状態である（insertcomplete.go。FR-420）。補完を受けたことが無ければ nil。
 	icomp *insertCompletion
+	// isig は、インサートモードのシグネチャの窓の状態である（insertsig.go。FR-428）。インサートモードで問い合わせを受ける場面でなければ nil。
+	isig *insertSignature
 	// quit は、client の最後のタブを閉じたので、この client を終えることを表す（reapClients が外す）。
 	quit bool
 }
