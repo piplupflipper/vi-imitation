@@ -319,8 +319,8 @@ func TestSignatureHelpServe(t *testing.T) {
 		t.Errorf("signature = %+v (active %+v)", s, s.Active)
 	}
 	// "a" は triggerCharacters に無いので、送らずに無いと答える。
-	if s := h.signature(at, ext.SignatureHelpTrigger{Kind: ext.SignatureHelpTriggerCharacter, Character: "a"}); !s.OK || s.Label != "" {
-		t.Errorf("non-trigger character = %+v", s)
+	if none := h.signature(at, ext.SignatureHelpTrigger{Kind: ext.SignatureHelpTriggerCharacter, Character: "a"}); !none.OK || none.Label != "" {
+		t.Errorf("non-trigger character = %+v", none)
 	}
 	h.signature(at, ext.SignatureHelpTrigger{Kind: ext.SignatureHelpRetrigger, Character: ")"})
 	h.signature(at, ext.SignatureHelpTrigger{Kind: ext.SignatureHelpRetrigger, Character: "x"})
@@ -367,8 +367,9 @@ func TestCompletionCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.waitLog("textDocument/completion", func(e logEntry) bool { return e.Kind == lspCompletion })
+	// 言語サーバーの答えを待つ間も、ping に 500 ms で答える（応答を待つ処理が、メッセージを処理する goroutine を塞がない）。
 	for range 3 {
-		h.ping(time.Second)
+		h.ping(500 * time.Millisecond)
 	}
 	if err := f.Cancel(); err != nil {
 		t.Fatal(err)
