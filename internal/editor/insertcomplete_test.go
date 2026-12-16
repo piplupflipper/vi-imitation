@@ -92,6 +92,10 @@ func fakeCompletionAnswer(b *server.Buffer, p *ext.CompletionRequestParams) ext.
 		}
 		res := ext.CompletionRequestResult{OK: true}
 		switch {
+		case strings.HasSuffix(line[:cur], `"ke`) && strings.HasPrefix(line[cur:], `"`):
+			// pyright の辞書のキーと同じく、範囲は開きの引用符から閉じの引用符の後ろまでである（カーソルの後ろの " を <Del> で消す）。
+			res.Items = []ext.CompletionItem{{Label: `"keyname"`, Start: cur - 3, End: cur + 1, Kind: "constant"}}
+			return res
 		case start > 0 && line[start-1] == '.':
 			// vtsls と同じく、"." の直後の候補は、範囲が "." を含み、入れる文字列と絞り込みの文字列が "." で始まる（同 申し送り）。
 			if ok, _ := ext.MatchCompletion("."+word, ".member"); ok {
@@ -695,6 +699,34 @@ func TestInsertCompleteRealServerShapes(t *testing.T) {
 	h.settleInsert()
 	if got := h.message(); got != "候補の追加の編集（import など）を当てられなかった" {
 		t.Errorf("解決が OK を偽で答えたときの知らせ = %q", got)
+	}
+}
+
+// 範囲がカーソルの後ろの閉じの引用符まである候補（pyright の辞書のキー）は、x = d["ke|"] で "keyname" を確定すると
+// x = d["keyname"] になり、引用符は二重にならない。マクロとドットリピートの記録は、カーソルの前の "ke を消す <BS> 3 つと、
+// 後ろの " を消す <Del> 1 つと、入れた文字列で、@a と . も同じ結果になる（#683 の再レビューの必須）。
+//
+// req: FR-424, FR-426
+func TestInsertCompleteRangeAfterCursorRecord(t *testing.T) {
+	h := startInsertComplete(t, "x = d[\"k\"]\nx = d[\"k\"]\nx = d[\"k\"]\n", Config{})
+	h.keys("qa0fkae")
+	h.waitIMenu(`"keyname"`)
+	h.keys("<Tab><CR><Esc>q")
+	h.settleInsert()
+	if got := strings.Split(h.text(), "\n")[0]; got != `x = d["keyname"]` {
+		t.Fatalf("確定の後 = %q", got)
+	}
+	if got, want := h.regOf('a').Text, "0fkae\b\b\b\x80kD\"keyname\"\x1b"; got != want {
+		t.Errorf("記録 = %q, want %q", got, want)
+	}
+	h.keys("j@a")
+	h.settleInsert()
+	h.keys("j0fk.")
+	h.settleInsert()
+	for i, got := range strings.Split(h.text(), "\n") {
+		if got != `x = d["keyname"]` {
+			t.Errorf("%d 行目 = %q（@a と . の後）", i+1, got)
+		}
 	}
 }
 

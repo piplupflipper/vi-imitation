@@ -55,6 +55,47 @@ func TestCompletionPrefixOnly(t *testing.T) {
 	}
 }
 
+// TestCompletionTrimAfterCursor は、ふつうの範囲のうちカーソルより後ろの部分が語の文字だけのときに限って終わりをカーソルに切り詰め、
+// 語の文字でない文字（閉じの引用符など）を含むときは言語サーバーの範囲のまま使うことを確かめる（#683 の再レビューの必須への決め）。
+// InsertReplaceEdit の insert と、一覧の既定の { insert, replace } は insert のまま使う。
+//
+// req: FR-431
+func TestCompletionTrimAfterCursor(t *testing.T) {
+	edit := func(s, e int, text string) string {
+		return fmt.Sprintf(`{"label": %q, "textEdit": {"range": {"start": {"line": 0, "character": %d}, "end": {"line": 0, "character": %d}}, "newText": %q}}`, text, s, e, text)
+	}
+	for _, tc := range []struct {
+		name, line  string
+		cursor      int
+		item, extra string
+		start, end  int
+	}{
+		// os.pa|getcwd() の path: 後ろの getcwd は語の文字だけなので切る。
+		{name: "word after the cursor", line: "os.pagetcwd()", cursor: 5, item: edit(3, 11, "path"), start: 3, end: 5},
+		// d["ke|"] の "keyname": 後ろは閉じの引用符なので範囲のまま（切ると引用符が二重になる）。
+		{name: "closing quote", line: `d["ke"]`, cursor: 5, item: edit(2, 6, `"keyname"`), start: 2, end: 6},
+		// d["k|e"] の "keyname": 後ろは e と引用符の混ざりなので範囲のまま。
+		{name: "word and quote", line: `d["ke"]`, cursor: 4, item: edit(2, 6, `"keyname"`), start: 2, end: 6},
+		{
+			name: "InsertReplaceEdit", line: "fmt.SpPrintln", cursor: 6, start: 4, end: 6,
+			item: `{"label": "Sprint", "textEdit": {"newText": "Sprint", "insert": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 6}}, "replace": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 13}}}}`,
+		},
+		{
+			name: "default insert and replace", line: `d["ke"]`, cursor: 5, start: 2, end: 5, item: `{"label": "\"keyname\""}`,
+			extra: `, "itemDefaults": {"editRange": {"insert": {"start": {"line": 0, "character": 2}, "end": {"line": 0, "character": 5}}, "replace": {"start": {"line": 0, "character": 2}, "end": {"line": 0, "character": 6}}}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &request{enc: encUTF16, lines: lines{tc.line}, version: 1, languageID: "python"}
+			raw := json.RawMessage(`{"items": [` + tc.item + `]` + tc.extra + `}`)
+			res, _ := completionResult(raw, r, ext.Position{Byte: tc.cursor}, false, func(string, ...any) {})
+			if len(res.Items) != 1 || res.Items[0].Start != tc.start || res.Items[0].End != tc.end {
+				t.Errorf("items = %+v, want [%d, %d)", res.Items, tc.start, tc.end)
+			}
+		})
+	}
+}
+
 // textEditItem は、範囲を 1 行目の文字の位置 [s, e) にした textEdit を持つ候補の JSON を返す。
 func textEditItem(label string, s, e int, newText string) string {
 	return fmt.Sprintf(`{"label": %q, "textEdit": {"range": {"start": {"line": 1, "character": %d}, "end": {"line": 1, "character": %d}}, "newText": %q}}`,
