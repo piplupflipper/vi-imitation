@@ -349,6 +349,54 @@ func TestInsertDocSameCandidateAcrossAnswers(t *testing.T) {
 	}
 }
 
+// 説明の無い候補を選んだら、窓を閉じた扱いにする。次に説明のある候補を選んだら、completion.documentationDelayMs を待ってから出し、
+// completion.documentation が偽なら自動では出さない。<C-@> で出した窓も、説明の無い候補で閉じた後は自動の設定に戻る（blink.cmp と同じ）。
+// <C-@> で出し直した窓は、説明の先頭から出す（#687 のレビュー。gopls の fa → <Tab><Tab> → <S-Tab> で false → <Tab> の再現）。
+//
+// req: FR-427, FR-434
+func TestInsertDocClosedByNoDoc(t *testing.T) {
+	// dqo に合う候補は dqslow、dqnone（説明が無い）、dqlong の順である。
+	h := startInsertComplete(t, "\n", Config{Options: map[string]option.Value{option.CompletionDocumentationDelayMs: option.IntValue(600)}})
+	h.keys("idqo")
+	h.waitIMenu("dqslow,dqnone,dqlong")
+	h.keys("<Tab>")
+	h.waitIDoc("dqslow の説明")
+	h.keys("<Tab>")
+	h.waitIDoc("")
+	h.keys("<Tab>")
+	start := time.Now()
+	if d := h.idoc(); d != nil && time.Since(start) < 500*time.Millisecond {
+		t.Fatalf("説明の無い候補の後に、遅れを待たずに出した: %.20q", d.Text)
+	}
+	h.waitIDoc(dqlongDoc)
+
+	// completion.documentation が偽なら、<C-@> で出した窓も、説明の無い候補で閉じた後は自動では出さない。
+	h = startInsertComplete(t, "\n", Config{Options: map[string]option.Value{
+		option.CompletionDocumentation: option.BoolValue(false), option.CompletionDocumentationDelayMs: option.IntValue(0),
+	}})
+	h.keys("idqo")
+	h.waitIMenu("dqslow,dqnone,dqlong")
+	h.keys("<Tab><C-@>")
+	h.waitIDoc("dqslow の説明")
+	h.keys("<Tab>") // dqnone
+	h.waitIDoc("")
+	h.keys("<Tab>") // dqlong
+	time.Sleep(300 * time.Millisecond)
+	if d := h.idoc(); d != nil {
+		t.Fatalf("completion.documentation が偽なのに、説明の無い候補の後に出した: %.20q", d.Text)
+	}
+	// <C-@> で出し、送ってから閉じて出し直すと、説明の先頭から出す。
+	h.keys("<C-@>")
+	h.waitIDoc(dqlongDoc)
+	h.keys("<C-f><C-@>")
+	h.waitIDoc("")
+	h.keys("<C-@>")
+	h.waitIDoc(dqlongDoc)
+	if d := h.idoc(); d == nil || d.Scroll != 0 {
+		t.Errorf("出し直した窓の位置 = %+v", d)
+	}
+}
+
 // 説明の窓は client ごとに持ち、選んだ client の画面にだけ出す。フォーカスを失った client でも、遅れの後に出す。
 // ほかの client がキーを打っている間に遅れが過ぎても、選んだ client の窓に出す（FR-427）。
 //

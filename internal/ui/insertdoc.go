@@ -71,6 +71,16 @@ func (r *Renderer) docLines(d *CompletionDoc, width int) []string {
 	return c.lines
 }
 
+// menuSide は、置いた一覧 menu がカーソルの行（curRow）の下にあるか（below）と、一覧の側で、一覧の端から取れる行の数（space）を返す
+// （基本設計 6.3 の 2/2 の「窓の置き場所」）。一覧が下なら一覧の上端から表示領域（rows 行）の下の端まで、上なら表示領域の上の端から
+// 一覧の下端までの行の数で、どちらもカーソルの行を含まない。説明の窓と、一覧の側を数えるほかの窓が使う。
+func menuSide(menu rect, curRow, rows int) (below bool, space int) {
+	if menu.top > curRow {
+		return true, rows - menu.top
+	}
+	return false, menu.top + menu.h
+}
+
 // drawInsertDoc は、説明 d の窓を、置いた一覧 menu（左の空白とスクロールバーを含む矩形）の横に描く（FR-427）。
 // curRow はカーソルの行、rows はバッファの表示領域の行の数である。置き方はパッケージの上の節にある。
 // 枠線の記号（SymbolPopupBorder）があれば枠線を描く（色は StylePopupBorder。ホバーと同じ）。窓の中は StylePopup である。
@@ -100,11 +110,7 @@ func (r *Renderer) drawInsertDoc(g *Grid, theme Theme, d *CompletionDoc, menu re
 	if len(lines) == 0 {
 		return
 	}
-	below := menu.top > curRow
-	space := menu.top + menu.h
-	if below {
-		space = rows - menu.top
-	}
+	below, space := menuSide(menu, curRow, rows)
 	h := min(len(lines), docMaxRows, space-2*b)
 	if h < 1 {
 		return

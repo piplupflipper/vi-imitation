@@ -18,9 +18,11 @@ import (
 //
 //   - 窓を出していないときに候補を選んだら、completion.documentationDelayMs の後に出す（completion.documentation が偽なら出さない）
 //   - 窓を出している間に選ぶ候補を替えたら、待たずに替える。新しい候補の答えが届くまでは前の説明を出したままにする
-//   - 説明の無い候補（解決ができないか、答えの説明が空か、解決が失敗した）を選んだら、出さない
-//   - 一覧を出している間の <C-@> は、窓を出していれば閉じ、出していなければ待たずに出す（blink.cmp の preset の enter の
-//     <C-space> の show_documentation と hide_documentation）。閉じた後も、次に選ぶ候補を替えたら、上の規則で出す
+//   - 説明の無い候補（解決ができないか、答えの説明が空か、解決が失敗した）を選んだら、窓を閉じた扱いにする（closeNoDoc）。
+//     次に説明のある候補を選んだら、窓を出していないときと同じく、遅れの後に出す（completion.documentation が偽なら出さない）
+//   - 一覧を出している間の <C-@> は、窓を出していれば閉じ、出していなければ待たずに、説明の先頭から出す（blink.cmp の preset の
+//     enter の <C-space> の show_documentation と hide_documentation）。<C-@> で出した窓は、説明のある候補を選び替えている間は
+//     出し続ける。閉じた後も、次に選ぶ候補を替えたら、上の規則で出す
 //   - 窓を出している間の <C-f> と <C-b> は、説明を docScrollLines 行ずつ送る。出していないときは元のキーとして働く
 //
 // 窓の状態は client ごとの補完の状態（insertCompletion.doc）に持つ。窓の置き場所は internal/ui が描くときに決める（ui.drawInsertDoc）。
@@ -92,7 +94,7 @@ func (e *Editor) syncInsertDoc(c *clientView, ic *insertCompletion) {
 	}
 	item := ic.ans.items[it.Index]
 	if !item.Resolve {
-		e.setInsertDoc(d, nil)
+		d.closeNoDoc()
 		return
 	}
 	entry := ic.resolves[resolveKey{seq: ic.ans.seq, id: item.ID}]
@@ -102,8 +104,18 @@ func (e *Editor) syncInsertDoc(c *clientView, ic *insertCompletion) {
 	case entry.ok && entry.res.Documentation != "":
 		e.setInsertDoc(d, &ui.CompletionDoc{Text: entry.res.Documentation, Markdown: entry.res.Format == ext.PopupMarkdown})
 	default:
-		e.setInsertDoc(d, nil)
+		d.closeNoDoc()
 	}
+}
+
+// closeNoDoc は、説明の無い候補を選んだときに、窓を閉じた扱いにする（#687 のレビューの裁定要へのオーケストレータの決め）。
+// <C-@> で出していた窓も閉じ、次に説明のある候補を選んだら、自動の設定（completion.documentation と
+// completion.documentationDelayMs）に従って出す。blink.cmp も、説明の無い候補で窓を閉じ（docs.close）、次に選んだ候補では
+// 窓が開いていないので auto_show の遅れのタイマーを掛ける（コミット 78336bc の lua/blink/cmp/completion/windows/documentation.lua の
+// show_item と auto_show_item を読んで確かめた）。
+func (d *insertDoc) closeNoDoc() {
+	d.stopTimer()
+	d.on, d.shown, d.scroll = false, nil, 0
 }
 
 // setInsertDoc は、窓に出す本文を doc にする。本文が前と同じなら、送った位置を保つ。替われば、新しい ID を振り、最初の行から出す。
@@ -203,7 +215,7 @@ func (e *Editor) toggleInsertDoc(ic *insertCompletion) {
 		return
 	}
 	d.stopTimer()
-	d.on = true
+	d.on, d.scroll = true, 0 // 出し直した窓は、説明の先頭から出す
 }
 
 // uiInsertDoc は、読み込んでいる client の、補完の候補の説明の窓の描画の入力を作る。出さなければ nil である。
