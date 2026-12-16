@@ -47,9 +47,13 @@ func (h *host) noProgress(what string) {
 
 // endingHost は、debugpy 1.8.22 のように disconnect に応答した後も自分では終わらないアダプターで、2 行目で止まってから
 // 続けてデバッグ対象を終わらせ、後始末を待っている間の本体の役と、そのセッションを返す。
-// eof なら、アダプターは標準入力の終わりで終わる（debugpy と同じ）。でなければ、シグナルを受けるまで終わらない。
+// eof なら、アダプターは標準入力の終わりで終わる（debugpy と同じ）。でなければ、シグナルを受けるまで終わらないので、
+// 拡張機能は timeouts.hurry（このときは 3 秒に延ばす）の後に強制終了する。その間に待ちの間の操作を確かめる。
 func endingHost(t *testing.T, eof bool) (*host, *session) {
 	t.Helper()
+	if !eof {
+		withHurry(t, 3*time.Second)
+	}
 	h := paneHost(t, nil, map[string]any{"lingerAfterDisconnect": true, "exitOnEOF": eof}, nil)
 	// 2 行目だけで止まり、続けると終わる。
 	h.mustExec(cmdToggleBreakpoint, 5)
@@ -86,6 +90,19 @@ func (h *host) waitAfterEnd() {
 		time.Sleep(5 * time.Millisecond)
 	}
 	h.t.Fatal("the next debugging did not start waiting for the cleanup")
+}
+
+// TestCleanupHurriedAfterDisconnect は、何も打たなくても、disconnect の応答を受けた後はアダプターへの接続を閉じ、
+// 標準入力の終わりで終わるアダプター（debugpy の代役）の後始末を timeouts.stop まで待たないことを確かめる（#677）。
+//
+// req: FR-440, FR-284
+func TestCleanupHurriedAfterDisconnect(t *testing.T) {
+	h, _ := endingHost(t, true)
+	begin := time.Now()
+	h.waitEnded()
+	if elapsed := time.Since(begin); elapsed >= h.d.timeouts.stop {
+		t.Errorf("the cleanup took %v after the debuggee exited; want it before timeouts.stop (%v)", elapsed, h.d.timeouts.stop)
+	}
 }
 
 // TestContinueWhileEndingStartsAfterCleanup は、デバッグ対象が終わってからアダプターの後始末が終わるまでの間に
@@ -196,4 +213,151 @@ func TestContinueWhileEndingReplayInterrupted(t *testing.T) {
 	if n := len(h.sessionsNow()); n != 0 {
 		t.Fatalf("sessions after the interrupted wait = %d, want 0", n)
 	}
+}
+
+// twoConfigHost は、構成が 2 つ（one と two。どちらも fake の launch の引数）あり、2 行目にブレークポイントを置いた本体の役を返す。
+// ui が nil でなければ、設定の ui にする。
+func twoConfigHost(t *testing.T, fake, ui map[string]any) *host {
+	t.Helper()
+	cfg := func(name string) map[string]any {
+		return map[string]any{"name": name, "type": "fake", "request": "launch", "fake": fake}
+	}
+	s := map[string]any{
+		"adapters":       map[string]any{"fake": fakeDef(transportStdio)},
+		"configurations": map[string]any{"go": []any{cfg("one"), cfg("two")}},
+	}
+	if ui != nil {
+		s["ui"] = ui
+	}
+	h := newHost(t, mustJSON(t, s))
+	h.openFT(srcPath, "go")
+	h.mustExec(cmdToggleBreakpoint, 2)
+	h.waitSigns(bp2)
+	return h
+}
+
+// pickFirst は、構成の一覧が開くのを待ち、先頭の構成を選ぶ。
+func (h *host) pickFirst() {
+	h.t.Helper()
+	p := h.waitPane()
+	h.selectItem(p.id, p.params.Component.Items[0].ID)
+}
+
+// noClose は、部品 view の view/close が wait の間に届かないことを確かめる。ほかの部品の view/close は読み捨てる。
+func (h *host) noClose(view ext.ViewID, wait time.Duration, what string) {
+	h.t.Helper()
+	deadline := time.After(wait)
+	for {
+		select {
+		case id := <-h.closes:
+			if id == view {
+				h.t.Fatalf("%s: view/close %d was sent", what, view)
+			}
+		case <-deadline:
+			return
+		}
+	}
+}
+
+// waitClose は、部品 view の view/close が届くまで待つ。
+func (h *host) waitClose(view ext.ViewID) {
+	h.t.Helper()
+	deadline := time.After(testTimeout)
+	for {
+		select {
+		case id := <-h.closes:
+			if id == view {
+				return
+			}
+		case <-deadline:
+			h.t.Fatalf("view/close %d did not arrive", view)
+			return
+		}
+	}
+}
+
+// TestPaneKeptWhilePickingAfterCleanup は、ui.autoClose が真でも、後始末の間の debug.continue で出した構成の一覧を選んでいる間に
+// 前のデバッグの後始末が終わったら、ペインを閉じず（選んだら次のデバッグがそのまま使う）、一覧をやめたら今までの規則で閉じることを
+// 確かめる（#677。PR #701 のレビューの必須 1）。
+//
+// req: FR-440, FR-277
+func TestPaneKeptWhilePickingAfterCleanup(t *testing.T) {
+	withHurry(t, 3*time.Second)
+	h := twoConfigHost(t, map[string]any{"lingerAfterDisconnect": true}, map[string]any{"autoOpen": true, "autoClose": true})
+	h.mustExec(cmdStart, 0)
+	h.pickFirst()
+	pane := h.waitPane()
+	h.waitOpen()
+
+	// 一覧を選ぶ間に後始末が終わっても閉じない。選ぶと次のデバッグが始まる。
+	h.mustExec(cmdContinue, 0)
+	h.waitMessage("デバッグ対象が終了した（終了コード 0）")
+	h.mustExec(cmdContinue, 0)
+	picker := h.waitPane()
+	h.waitEnded()
+	h.noClose(pane.id, 300*time.Millisecond, "the cleanup ended while picking")
+	h.selectItem(picker.id, picker.params.Component.Items[0].ID)
+	h.waitOpen()
+	h.noClose(pane.id, 100*time.Millisecond, "the next debugging started")
+
+	// 一覧をやめたら、後始末が終わっているので閉じる。
+	h.mustExec(cmdContinue, 0)
+	h.waitMessage("デバッグ対象が終了した（終了コード 0）")
+	h.mustExec(cmdContinue, 0)
+	picker = h.waitPane()
+	h.waitEnded()
+	h.noClose(pane.id, 300*time.Millisecond, "the cleanup ended while picking (2)")
+	h.closeView(picker.id)
+	h.waitMessage("デバッグの開始を取り消した")
+	h.waitClose(pane.id)
+}
+
+// TestContinueWhileEndingCancelledByRestartedSession は、後始末を待つ間に終わりかけのセッションが動き直したら（clearEnding）、
+// 次のデバッグを始めないことを確かめる（#677。PR #701 のレビューの推奨 2）。
+//
+// req: FR-440
+func TestContinueWhileEndingCancelledByRestartedSession(t *testing.T) {
+	h := paneHost(t, nil, nil, nil)
+	h.mustExec(cmdToggleBreakpoint, 5)
+	h.waitSigns(bp2)
+	h.mustExec(cmdStart, 0)
+	s := h.waitSessions(1)[0]
+	h.waitOpen()
+	// exited の event を受けた代わりに、終わりかけにする（restart の後に exited を送るアダプター）。
+	s.markEnding()
+	h.mustExec(cmdContinue, 0)
+	h.waitAfterEnd()
+	// 動き直した（restart の後の initialized か stopped を受けた）代わりに、終わりかけを下ろす。
+	s.clearEnding()
+	h.waitMessage("デバッグ対象が動き直したので、次のデバッグを始めない")
+	h.d.mu.Lock()
+	waiting := h.d.afterEnd != nil
+	h.d.mu.Unlock()
+	if waiting {
+		t.Error("the next debugging still waits after the session ran again")
+	}
+	h.stopAndWait()
+	time.Sleep(300 * time.Millisecond)
+	if n := len(h.sessionsNow()); n != 0 {
+		t.Fatalf("sessions after the session ran again and ended = %d, want 0", n)
+	}
+}
+
+// TestTerminateWhilePickingAfterExited は、exited だけを受けて terminated の来ないセッションの間に debug.continue で構成の一覧を出し、
+// debug.terminate を打つと、一覧をやめ、前のセッションも今までどおり終わらせることを確かめる（#677。PR #701 のレビューの推奨 4）。
+//
+// req: FR-440, FR-282
+func TestTerminateWhilePickingAfterExited(t *testing.T) {
+	h := twoConfigHost(t, nil, nil)
+	h.mustExec(cmdStart, 0)
+	h.pickFirst()
+	s := h.waitSessions(1)[0]
+	h.waitOpen()
+	// exited だけを受けた代わりに、終わりかけにする。
+	s.markEnding()
+	h.mustExec(cmdContinue, 0)
+	h.waitPane()
+	h.mustExec(cmdStop, 0)
+	h.waitMessage("デバッグの開始を取り消した")
+	h.waitEnded()
 }

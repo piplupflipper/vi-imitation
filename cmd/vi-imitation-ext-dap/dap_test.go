@@ -103,6 +103,18 @@ type openedPane struct {
 	params ext.PaneOpenParams
 }
 
+// testHurry は、newHost が拡張機能に与える timeouts.hurry である。後始末を待つ間の操作を確かめるテストは、
+// 待ちを延ばすために一時的に変える（withHurry）。テストは並べて走らせない。
+var testHurry = time.Second
+
+// withHurry は、このテストの間だけ testHurry を d にする。newHost より前に呼ぶ。
+func withHurry(t *testing.T, d time.Duration) {
+	t.Helper()
+	prev := testHurry
+	testHurry = d
+	t.Cleanup(func() { testHurry = prev })
+}
+
 // newHost は、settings（JSON。空なら設定無し）で拡張機能を初期化した本体の役を返す。
 func newHost(t *testing.T, settings string) *host {
 	t.Helper()
@@ -111,7 +123,7 @@ func newHost(t *testing.T, settings string) *host {
 		// デバッグアダプターの標準エラー出力などのログは、-v のときだけ出す。
 		d.logger.SetOutput(io.Discard)
 	}
-	d.timeouts = timeouts{initialize: testTimeout, launch: testTimeout, stop: 2 * time.Second, request: testTimeout}
+	d.timeouts = timeouts{initialize: testTimeout, launch: testTimeout, stop: 2 * time.Second, hurry: testHurry, request: testTimeout}
 	h := newHostState(t)
 	h.d = d
 	// デバッグ対象の出力は、セッションの写しに足したものを受け取る（output/append の欄には書かない）。

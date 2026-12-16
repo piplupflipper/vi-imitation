@@ -41,8 +41,12 @@ type timeouts struct {
 	initialize time.Duration
 	// launch は、launch の応答を待つ時間である。delve は launch でデバッグ対象をビルドするので長く取る。
 	launch time.Duration
-	// stop は、disconnect の応答と子プロセスの終了を待つ時間である。
+	// stop は、disconnect の応答と子プロセスの終了を待つ時間である。disconnect の応答を受けた後（応答の前に接続が終わった後も）の
+	// 子プロセスの終了は、stop でなく hurry まで待つ（session.hurryEnd。#677）。
 	stop time.Duration
+	// hurry は、後始末を早めるとき（session.hurryEnd）に、アダプターへの接続を閉じてから、アダプターが自分で終わるのを待つ時間である。
+	// 過ぎたら、拡張機能が起動したアダプターを強制終了する（#677。値は仮）。
+	hurry time.Duration
 	// request は、その他の request（本体への editor/open、DAP の stackTrace など）の応答を待つ時間である。
 	request time.Duration
 }
@@ -58,7 +62,7 @@ const (
 )
 
 func defaultTimeouts() timeouts {
-	return timeouts{initialize: 10 * time.Second, launch: 120 * time.Second, stop: 5 * time.Second, request: 10 * time.Second}
+	return timeouts{initialize: 10 * time.Second, launch: 120 * time.Second, stop: 5 * time.Second, hurry: time.Second, request: 10 * time.Second}
 }
 
 // bpState は、ブレークポイントがデバッグアダプターに検証されたかどうかである。
@@ -85,6 +89,9 @@ type bp struct {
 // debug.terminate と shutdown で cancel を呼んで取り消す（FR-282 の取り消し）。
 type prepJob struct {
 	cancel context.CancelFunc
+	// afterCleanup は、すべてのセッションが終わりかけの間の debug.continue で始めた準備（startAfterCleanup）であることを表す（#677）。
+	// この準備がある間は、前のデバッグの後始末が終わってもペインを閉じない（sessionEnded）。作った後は変えない。
+	afterCleanup bool
 }
 
 // afterEndJob は、前のデバッグの後始末を待ってから始める次のデバッグである（#677。基本設計 6.4 の「終わりかけのセッション」）。
@@ -1043,7 +1050,7 @@ func (d *debugger) startAfterCleanup(b *server.Buffer, p *ext.ProviderInvokePara
 	}
 	inv := newInvocation(b, p)
 	ctx, cancel := context.WithCancel(context.Background())
-	job := &prepJob{cancel: cancel}
+	job := &prepJob{cancel: cancel, afterCleanup: true}
 	d.preparing = job
 	d.mu.Unlock()
 	go d.prepareAndStart(ctx, job, inv)
@@ -1350,6 +1357,11 @@ func (d *debugger) prepareAndStart(ctx context.Context, job *prepJob, inv invoca
 			d.startLocked(spec, false)
 		}
 	}
+	// 後始末の間に始めた準備（#677）が、始めずに終わった（一覧をやめた、debug.terminate、始められなかった）。前のデバッグの
+	// 後始末が既に終わっていれば、sessionEnded がこの準備のために閉じずにおいたペインを、今までの自動で閉じる規則（FR-277）で閉じる。
+	if job.afterCleanup && len(d.sessions) == 0 && d.preparing == nil && d.afterEnd == nil && d.settings.ui.autoClose {
+		d.pane.requestClose()
+	}
 	d.mu.Unlock()
 	if err == nil {
 		return
@@ -1410,9 +1422,12 @@ func (d *debugger) stop(_ context.Context, _ *server.Buffer, p *ext.ProviderInvo
 	d.mu.Unlock()
 	if job != nil {
 		// 始める準備の途中（一覧、問い、resolveCommand）なら、取り消して始めない（FR-282）。知らせは prepareAndStart が出す。
-		// 前のデバッグの後始末を待つ間の準備（#677）も同じで、前のデバッグは後始末を続ける。
 		job.cancel()
-		return ok()
+		if !job.afterCleanup || s == nil || s.stopping.Load() {
+			return ok()
+		}
+		// 前のデバッグの後始末の間に始めた準備（#677）なら、前のデバッグも今までどおり終わらせる（exited だけを受けて
+		// terminated の来ないアダプターで、終わりかけのまま残さない。PR #701 のレビューの推奨 4）。
 	}
 	if after != nil {
 		// 前のデバッグの後始末を待っていた（#677）。次のデバッグを始めない。
@@ -1881,7 +1896,10 @@ func (d *debugger) sessionEnded(s *session, abnormal, quiet bool) {
 		d.afterEnd = nil
 	}
 	d.pane.markDirty(secThreads, secScopes, secWatches, secExceptions, secConsole)
-	if last && !restart && next == nil && d.settings.ui.autoClose {
+	// 後始末の間の debug.continue で始めた準備（構成の一覧など）がまだ途中なら、次のデバッグを始めるか、利用者が一覧をやめるまで
+	// 閉じない（#677。やめたら prepareAndStart が閉じる）。
+	preparingNext := d.preparing != nil && d.preparing.afterCleanup
+	if last && !restart && next == nil && !preparingNext && d.settings.ui.autoClose {
 		// すべてのセッションが終わったら閉じる（FR-277）。debug.restart で始め直すときと、後始末を待っていた次のデバッグを
 		// 始めるとき（#677）は閉じない。
 		d.pane.requestClose()

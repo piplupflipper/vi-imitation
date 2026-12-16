@@ -419,48 +419,49 @@ func (s *session) procDoneOrTimeout() <-chan struct{} {
 		case <-s.procDone():
 		case <-time.After(s.d.timeouts.stop):
 		case <-s.hurryCh:
-			s.hurryEnd()
+			s.hurryEnd(killGrace)
 		}
 		close(ch)
 	}()
 	return ch
 }
 
-// hurry は、後始末（disconnect の後のアダプターの終わりの待ち）を timeouts.stop まで待たずに早めることを頼む（#677）。
-// すべてのセッションが終わりかけの間に、利用者が次のデバッグを始める操作を打ったときに呼ぶ（startAfterCleanup）。
+// hurry は、後始末（アダプターの終わりの待ち）を timeouts.stop まで待たずに早めることを頼む（#677）。
+// disconnect の応答を受けた（応答の前に接続が終わった）とき（session.disconnect）と、すべてのセッションが終わりかけの間に
+// 利用者が次のデバッグを始める操作を打ったとき（startAfterCleanup）に呼ぶ。
 // 早めるのは disconnect の応答を待った後（または接続が終わった後）の待ちだけで、終わらせる手順（terminate と disconnect）は省かない。
 // 2 回目からは何もしない。どこから呼んでもよい。
 func (s *session) hurry() {
 	s.hurryOnce.Do(func() { close(s.hurryCh) })
 }
 
-// hurryWait は、後始末を早めるときに、接続を閉じてからアダプターが自分で終わるのを待つ時間である（#677。値は仮）。
-// 過ぎたら、拡張機能が起動したアダプターを強制終了する（killWithin）。
-const hurryWait = time.Second
-
 // hurryEnd は、後始末を早める（hurry の後に、アダプターの終わりを待つ所から呼ぶ）。
-// アダプターへの接続を閉じ（標準入出力なら標準入力の終わりを届ける）、アダプターが hurryWait までに自分で終わらなければ、
-// 拡張機能が起動したアダプターを強制終了する。既に動いていたアダプター（attach の繋ぎ先など）は止めず、接続を閉じるだけである。
-// デバッグ対象のプロセスには触らない（拡張機能が起動したアダプターの子孫は、見張りがアダプターと一緒に止める。基本設計 6.4）。
+// アダプターへの接続を閉じ（標準入出力なら標準入力の終わりを届ける）、アダプターが timeouts.hurry までに自分で終わらなければ、
+// 拡張機能が起動したアダプターを猶予 grace で強制終了する。既に動いていたアダプター（attach の繋ぎ先など）は止めず、接続を閉じるだけである。
+// 拡張機能からデバッグ対象のプロセスへ直に送るものは無い（拡張機能が起動したアダプターの子孫は、見張りがアダプターと一緒に止める。
+// 基本設計 6.4）。
+//
+// 応答の後に閉じてよいのは、debugpy 1.8.22、dlv 1.27.2 が、disconnect への応答の前にデバッグ対象の終了か切り離しを済ませているから
+// である（PR #701 のレビューでソースを読んで確かめた。nvim-dap も terminated と disconnect の応答の後に接続を閉じる）。
 //
 // debugpy 1.8.22 のアダプターは、disconnect に応答した後、読み取りの輪が標準入力の読み取り（readline）で止まったまま、
 // 次のメッセージか標準入力の終わりが届くまで終わらない（2026-12-17 にアダプターのログで確かめた。PR #701）。
 // 接続を閉じると readline が終わり、アダプターは「All debug sessions have ended; exiting.」で終わる。
 // 早めるのは disconnect の応答を待った後か、接続が終わった後の待ち（disconnect と procDoneOrTimeout）だけである。
-func (s *session) hurryEnd() {
+func (s *session) hurryEnd(grace time.Duration) {
 	if c := s.getConn(); c != nil {
 		c.close()
 	}
 	if !s.owned() {
-		s.killWithin(killGrace)
+		s.killWithin(grace)
 		return
 	}
-	t := time.NewTimer(hurryWait)
+	t := time.NewTimer(s.d.timeouts.hurry)
 	defer t.Stop()
 	select {
 	case <-s.procDone():
 	case <-t.C:
-		s.killWithin(killGrace)
+		s.killWithin(grace)
 	}
 }
 
@@ -771,6 +772,7 @@ func (s *session) terminate(ctx context.Context) {
 
 // disconnect は、disconnect を送る。terminateDebuggee は launch で始めたときだけ true にする（FR-284）。
 // 拡張機能が起動したアダプターなら、子プロセスが終わるのを timeouts.stop と ctx の早い方まで待ち、終わらなければ猶予 grace で強制終了する。
+// ただし disconnect の応答を受けた（応答の前に接続が終わった）なら、接続を閉じて timeouts.hurry まで待つ（hurryEnd。#677）。
 // serverPort のアダプターは次の接続を待ち続けるので、待たずに止める（ほかのセッションが同じアダプターに繋いでいれば止めない）。
 // 既に動いていたアダプターなら、接続を閉じるだけで止めない。
 //
@@ -792,6 +794,11 @@ func (s *session) disconnect(ctx context.Context, grace time.Duration) {
 		if err != nil && !errors.Is(err, errDAPClosed) && !s.exited() {
 			s.d.logf("disconnect: %v", err)
 		}
+		if err == nil || errors.Is(err, errDAPClosed) {
+			// 応答を受けた（か、応答の前に接続が終わった）。アダプターはデバッグ対象の終了か切り離しを済ませたので、
+			// 終わりを timeouts.stop まで待たずに早める（hurryEnd。#677）。応答が来ずに期限を過ぎたときは、今までどおり待つ。
+			s.hurry()
+		}
 		if !s.owned() {
 			c.close()
 			return
@@ -810,8 +817,9 @@ func (s *session) disconnect(ctx context.Context, grace time.Duration) {
 	case <-ctx.Done():
 		s.killWithin(grace)
 	case <-s.hurryCh:
-		// 利用者が次のデバッグを始める操作を打った（#677）。disconnect の応答は待ったので、アダプターの終わりを早める。
-		s.hurryEnd()
+		// disconnect の応答を受けたか、利用者が次のデバッグを始める操作を打った（#677）。disconnect の応答は待ったので、
+		// アダプターの終わりを早める。
+		s.hurryEnd(grace)
 	}
 }
 
