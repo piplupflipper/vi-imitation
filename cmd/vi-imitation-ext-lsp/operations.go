@@ -16,7 +16,7 @@ import (
 )
 
 // 段階 3 で足した本体の操作（基本設計 5.5）のうち、参照の一覧、シンボルの一覧、名前の変更を処理する。
-// 一覧は、一覧の部品（FR-105）ができるまで choice/ask で選ばせ、選んだ項目へ editor/open で移る（仮）。
+// 一覧は、ファジーファインダーの部品で選ばせ、選んだ項目へ editor/open で移る（FR-418。finder.go）。候補が 1 つなら一覧を出さずに移る（FR-419）。
 
 // documentRangeFormattingParams は、textDocument/rangeFormatting の params である（LSP 3.17）。
 type documentRangeFormattingParams struct {
@@ -110,19 +110,25 @@ func symbolKindName(k int) string {
 
 // listResult は、一覧の操作の結果である。
 type listResult struct {
-	// title は、choice/ask の見出しである。none は、候補が無いときの知らせである。
+	// title は、ファインダーの見出しである。none は、候補が無いときの知らせである。
 	title, none string
 	targets     []target
+	// labels は、ファインダーの項目の表示である（targets と同じ添字）。絞り込みもこの文字列で行う。
+	labels []string
 }
 
-// runList は、一覧の操作の結果を collect で集め、choice/ask で選ばせ、選んだ候補へ移る（基本設計 5.5）。
+// runList は、一覧の操作の結果を collect で集め、ファインダーで選ばせ、選んだ候補へ移る（基本設計 5.5、6.3）。
 // 集めるのに失敗したら、failText に理由を付けて知らせる。
+// 候補が無ければ none を知らせ、1 つなら一覧を出さずにその候補へ移り（FR-419）、2 つ以上ならファインダーを開く（FR-418）。
 //
 // sync が false なら、受け付けたことだけを ok で応答し、集めて選ばせるのは後から行う。
-// sync が true（マクロとドットリピートの再生中）なら、集め終えてから応答する（FR-19）。
-// 記録したときに選んだ候補はマクロに入らない（choice/ask への答えはマクロに記録されない）ので、選ばせない。
-// 候補が 1 つなら、その候補への移動を応答の open で返す。候補が無いか複数なら、そのことを知らせて ok を false にし、再生を止める。
-// 記録したときに選んだ候補を再生では決められないので、別の候補へ移って再生を続けるより、止めて利用者に任せる。
+// sync が true（マクロの再生中）なら、集め終えてから応答する（FR-19）。
+// 候補が 1 つなら、その候補への移動を応答の open で返す。候補が無ければ、そのことを知らせて ok を false にし、再生を止める。
+// 2 つ以上なら、ファインダーを開いてから ok で応答する。本体は応答を待つ間に popup/open を処理してポップアップへフォーカスを移し、
+// 再生の残りのキー（記録したときにファインダーへ打った絞り込みの文字と <CR>）をポップアップへ渡す（ファジーファインダーの拡張機能と同じ。#246）。
+// 開けなければ ok を false にする。
+//
+// req: FR-418, FR-419, FR-19
 func (x *extension) runList(ctx context.Context, sync bool, reply func(ext.ProviderInvokeResult, error), method, failText string,
 	collect func(ctx context.Context) (listResult, error),
 ) {
@@ -143,8 +149,7 @@ func (x *extension) runList(ctx context.Context, sync bool, reply func(ext.Provi
 				open := res.targets[0].open
 				reply(ext.ProviderInvokeResult{OK: true, Open: &open}, nil)
 			default:
-				x.showMessage(ext.MessageWarning, fmt.Sprintf("%s: 再生中は候補を選べないので、再生を止めた", res.title))
-				reply(ext.ProviderInvokeResult{OK: false}, nil)
+				reply(ext.ProviderInvokeResult{OK: x.openList(res)}, nil)
 			}
 		}()
 		return
@@ -159,28 +164,23 @@ func (x *extension) runList(ctx context.Context, sync bool, reply func(ext.Provi
 			x.showMessage(ext.MessageError, fmt.Sprintf("%s: %v", failText, err))
 			return
 		}
-		x.listTargets(res.title, res.none, res.targets)
+		switch len(res.targets) {
+		case 0:
+			x.showMessage(ext.MessageInfo, res.none)
+		case 1:
+			x.open(res.targets[0].open, res.title+"の項目へ移れない")
+		default:
+			x.openList(res)
+		}
 	}()
-}
-
-// listTargets は、一覧の候補を choice/ask で選ばせ、選んだ候補へ移る。候補が無ければ none を知らせる。
-func (x *extension) listTargets(title, none string, targets []target) {
-	if len(targets) == 0 {
-		x.showMessage(ext.MessageInfo, none)
-		return
-	}
-	t, ok := x.pick(title, targets)
-	if !ok {
-		return
-	}
-	x.open(t.open, title+"の項目へ移れない")
 }
 
 // references は、本体の操作 references を処理する（基本設計 5.5）。
 // カーソル位置で textDocument/references を送り、受け付けたことだけを ok で応答する。
-// 結果の場所を choice/ask で選ばせ、選んだ場所へ移る。再生中（sync）の扱いは runList にある。
+// 結果の場所をファインダーで選ばせ、選んだ場所へ移る。項目は「根からのパス:行:列: 行の中身」である。
+// 候補が 1 つなら一覧を出さずに移る。再生中（sync）の扱いは runList にある。
 //
-// req: FR-94, FR-19
+// req: FR-94, FR-19, FR-418, FR-419
 func (x *extension) references(ctx context.Context, _ *server.Buffer, p *ext.ProviderInvokeParams, reply func(ext.ProviderInvokeResult, error)) {
 	cursor := p.Cursor
 	r, err := x.sendFor(p, "参照の一覧", lspReferences,
@@ -199,20 +199,23 @@ func (x *extension) references(ctx context.Context, _ *server.Buffer, p *ext.Pro
 		if err != nil {
 			return listResult{}, err
 		}
-		for i := range targets {
-			if len(targets[i].lines) > 0 {
-				targets[i].label += ": " + strings.TrimSpace(targets[i].lines[0])
+		labels := make([]string, len(targets))
+		for i, t := range targets {
+			labels[i] = r.c.relPath(t.file) + t.where
+			if len(t.lines) > 0 {
+				labels[i] += ": " + strings.TrimSpace(t.lines[0])
 			}
 		}
-		return listResult{title: fmt.Sprintf("参照（%d 件）", len(targets)), none: "参照が見つからない", targets: targets}, nil
+		return listResult{title: "参照", none: "参照が見つからない", targets: targets, labels: labels}, nil
 	})
 }
 
 // documentSymbols は、本体の操作 documentSymbols を処理する（基本設計 5.5）。
 // textDocument/documentSymbol の結果（DocumentSymbol の木か SymbolInformation の列）を、
-// 「親.名前 (種類) 行」の列にして choice/ask で選ばせ、選んだシンボルへ移る。再生中（sync）の扱いは runList にある。
+// 「親.名前 (種類) 行」の列にしてファインダーで選ばせ、選んだシンボルへ移る。候補が 1 つなら一覧を出さずに移る。
+// 再生中（sync）の扱いは runList にある。
 //
-// req: FR-94, FR-19
+// req: FR-94, FR-19, FR-418, FR-419
 func (x *extension) documentSymbols(ctx context.Context, _ *server.Buffer, p *ext.ProviderInvokeParams, reply func(ext.ProviderInvokeResult, error)) {
 	r, err := x.sendFor(p, "シンボルの一覧", lspDocumentSymbol,
 		func(c *serverCapabilities) bool { return provides(c.DocumentSymbolProvider) },
@@ -257,6 +260,7 @@ func symbolTargets(r *request, syms []documentSymbol) []target {
 				out = append(out, target{
 					open:  ext.EditorOpenParams{Buffer: &id, Version: &v, Position: &at, Focus: true},
 					label: fmt.Sprintf("%s (%s) %d", name, symbolKindName(s.Kind), at.Line+1),
+					file:  r.path, where: fmt.Sprintf(":%d:%d", at.Line+1, at.Byte+1),
 				})
 			}
 			walk(name+".", s.Children)
@@ -268,9 +272,14 @@ func symbolTargets(r *request, syms []documentSymbol) []target {
 
 // workspaceSymbols は、本体の操作 workspaceSymbols を処理する（基本設計 5.5）。
 // 問い合わせの文字列は、コマンドラインの引数（:workspaceSymbols 名前）か、無ければカーソルの位置の単語にする。
-// workspace/symbol の結果を choice/ask で選ばせ、選んだシンボルへ移る。再生中（sync）の扱いは runList にある。
+// workspace/symbol の結果を「親.名前 (種類) 根からのパス:行:列」の列にしてファインダーで選ばせ、選んだシンボルへ移る。
+// 候補が 1 つなら一覧を出さずに移る。再生中（sync）の扱いは runList にある。
 //
-// req: FR-94, FR-19
+// ファインダーの入力の行は、言語サーバーへ問い合わせ直さず、最初の問い合わせの結果を絞り込むだけにする（#670 の決め）。
+// 入力のたびに問い合わせ直すと、結果の並びと件数が言語サーバーの探し方（gopls と pyright で違う）で変わり、
+// 参照と文書のシンボルの一覧と絞り込み方がそろわないためである。
+//
+// req: FR-94, FR-19, FR-418, FR-419
 func (x *extension) workspaceSymbols(ctx context.Context, b *server.Buffer, p *ext.ProviderInvokeParams, reply func(ext.ProviderInvokeResult, error)) {
 	query := strings.TrimSpace(providerArgs(p).Text)
 	if query == "" && b != nil {
@@ -289,6 +298,7 @@ func (x *extension) workspaceSymbols(ctx context.Context, b *server.Buffer, p *e
 			return listResult{}, err
 		}
 		var targets []target
+		var labels []string
 		for _, s := range syms {
 			if s.Location == nil {
 				continue
@@ -306,10 +316,13 @@ func (x *extension) workspaceSymbols(ctx context.Context, b *server.Buffer, p *e
 			if s.ContainerName != "" {
 				name = s.ContainerName + "." + name
 			}
+			labels = append(labels, fmt.Sprintf("%s (%s) %s%s", name, symbolKindName(s.Kind), r.c.relPath(t.file), t.where))
 			t.label = fmt.Sprintf("%s (%s) %s", name, symbolKindName(s.Kind), t.label)
 			targets = append(targets, t)
 		}
-		return listResult{title: fmt.Sprintf("シンボル %q", query), none: fmt.Sprintf("シンボル %q が見つからない", query), targets: targets}, nil
+		return listResult{
+			title: fmt.Sprintf("シンボル %q", query), none: fmt.Sprintf("シンボル %q が見つからない", query), targets: targets, labels: labels,
+		}, nil
 	})
 }
 
