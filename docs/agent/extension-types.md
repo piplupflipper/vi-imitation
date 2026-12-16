@@ -355,10 +355,18 @@ completion/request の result である。
 - `edits`（`[]Edit`、省ける）: 確定したときに、候補の挿入と一緒に当てる追加の編集（import 文の自動追加など。LSP の additionalTextEdits）である。省ける。
   位置の数え方は、Transaction.Edits の逐次の数え方と違う。どの編集の位置も、問い合わせた時点の版
   （CompletionRequestParams.Version）の中身を指し、行をまたいでよい。編集どうしと置き換える範囲 [Start, End) を重ねず、
-  開始の位置の降順に並べる。Validate がこれを確かめる。
+  開始の位置の降順、同じ始まりなら終わりの位置の降順（空でない範囲を先、挿入を後）に並べる（SortCompletionEdits で並べられる）。
+  Validate がこれを確かめる。
+  置き換える範囲が空（Start == End）のときは、その位置への挿入も置き換える範囲と重なるとして弾かれる（空の行の先頭で <C-@> を打ち、
+  言語サーバーがファイルの先頭への import を返したときなど）。本体は空の範囲の位置にある点を挿入の後ろへずらすので、弾かないと
+  import が候補の後ろに入るためである。拡張機能は、そうした候補の Edits を空にし、EditsDropped を真にする。
   本体は、確定の時点までの編集でずらしてから当て、ずらせないか、置き換える範囲と重なるか、バッファの外を指せば、
   1 つも当てずに候補だけを入れる。候補の挿入と同じアンドゥの単位に入り、マクロとドットリピートには記録しない。
   解決の答えが CompletionResolveResult.Edits を持てば、そちらに替わる。
+- `editsDropped`（`bool`、省ける）: 拡張機能が、言語サーバーの返した追加の編集を、検査（ValidateCompletionEdits）を通らないなどの理由で捨てたことを
+  表す（捨てた後の Edits は空にする）。省ける。本体は、この候補を確定したとき、確定の時点で追加の編集を当てられなかったときと同じ
+  「追加の編集を当てられなかった」の知らせを出す。
+  解決の答えが CompletionResolveResult.Edits を持てば、そちらの CompletionResolveResult.EditsDropped に替わる。
 
 #### `CompletionResolveParams`
 
@@ -387,9 +395,17 @@ completion/resolve の result である。
 - `format`（`PopupFormat`、省ける）: Documentation の形式（popup/show と同じ PopupPlainText（plaintext） か PopupMarkdown（markdown））である。空なら PopupPlainText（plaintext） として扱う。
 - `edits`（`*[]Edit`、省ける）: 追加の編集である。どの編集の位置も params の Version の中身を指し、数え方と並べ方は CompletionItem.Edits と同じである
   （ValidateCompletionEdits）。
-  欄を省いたとき（JSON に "edits" が無いか null。Go では nil）は、一覧の候補の Edits のまま使う。
-  空の配列のとき（JSON の []。Go では空のスライスへのポインタ）は、追加の編集を当てない（一覧の候補の Edits も当てない）。
+  本体の読み方は次の 3 通りである。
+    - 欄が無い（Go では Edits が nil）: 一覧の候補の Edits のまま使う
+    - null（"edits": null）: 欄が無いのと同じに読む
+    - 空の配列（"edits": []）: 追加の編集を当てない（一覧の候補の Edits も当てない）
+  Go で空の配列にするときは NoCompletionEdits() を使う。nil のスライスへのポインタ（var eds []Edit; r.Edits = &eds）は、
+  encoding/json が null に書くので、空の配列でなく「一覧のまま」になる。
+  LSP の拡張機能は、言語サーバーの解決の答えの additionalTextEdits の「欄が無い」と「[]」を区別して読み（LSP の側の型もポインタか
+  json.RawMessage にする）、前者なら Edits を省き、後者なら NoCompletionEdits() にする。
   置き換える範囲との重なりは、本体が確定の時点の位置にずらしてから確かめる。
+- `editsDropped`（`bool`、省ける）: 拡張機能が、解決の答えの追加の編集を捨てたことを表す（CompletionItem.EditsDropped と同じ。捨てたときは
+  Edits を NoCompletionEdits() にする）。省ける。
 
 #### `PopupFormat`
 

@@ -25,7 +25,8 @@ import (
 // reply してよい。Server は、取り消された ctx の誤り（ctx.Err() を包んだものを含む）を、処理する前に取り消された問い合わせと同じ
 // RequestCancelled（-32800、LSP と同じ値）の誤りにして応答する。本体は、取り消した問い合わせの応答を、誤りでも記録せずに捨てる。
 //
-// 写しの版が違って OK を false で答えたことは、拡張機能の記録（ErrorLog）に、バッファごとに最初の 1 回だけ書く。
+// 写しの版が違って OK を false で答えたことは、拡張機能の記録（ErrorLog）に、バッファごとに、違いが続く間は最初の 1 回だけ書く。
+// そのバッファへの問い合わせが写しの版と合ったら（違いが解けたら）、次の違いをまた 1 回書く。
 
 // CompletionHandler は、completion/request に答えるハンドラーである（FR-430）。
 // b は p.Buffer の写しで、その版は p.Version と一致する。候補を求められないとき（言語サーバーが補完を持たないなど）は、
@@ -111,7 +112,7 @@ func answerAt[P, R any](
 	bufID, version := meta(&p)
 	b, err := s.bufferAt(bufID, version)
 	if err != nil {
-		// 版の違いは、写しの送り直しの間などに起きうる。問い合わせのたびに書かないよう、バッファごとに最初の 1 回だけ書く。
+		// 版の違いは、写しの送り直しの間などに起きうる。問い合わせのたびに書かないよう、違いが続く間は最初の 1 回だけ書く。
 		if !s.completionStaleLogged[bufID] {
 			s.completionStaleLogged[bufID] = true
 			msg := err.Error()
@@ -119,11 +120,13 @@ func answerAt[P, R any](
 			if errors.As(err, &rerr) {
 				msg = rerr.Message
 			}
-			s.logf("%s: %s; answering ok=false (logged once per buffer)", req.Method, msg)
+			s.logf("%s: %s; answering ok=false (logged once until a query matches the replica)", req.Method, msg)
 		}
 		s.reply(req.Method, reply, zero, nil)
 		return
 	}
+	// 版が合ったので、違いは解けた。次に違いが起きたら、また 1 回書く。
+	delete(s.completionStaleLogged, bufID)
 	var replied atomic.Bool
 	respond := func(res R, err error) {
 		if !replied.CompareAndSwap(false, true) {

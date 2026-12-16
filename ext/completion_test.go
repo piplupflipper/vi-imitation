@@ -3,6 +3,7 @@ package ext
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -192,9 +193,57 @@ func TestValidateCompletionEdits(t *testing.T) {
 			t.Errorf("%s: err = %v, want %q", tt.name, err, tt.want)
 		}
 	}
+	// 同じ始まりの削除と挿入は、終わりの位置の降順（削除が先、挿入が後）だけを通す（PR #680 の再レビューの必須 1）。
+	del, add := rep(1, 0, 1, 5, ""), ins(1, 0, "x")
+	if err := ValidateCompletionEdits([]Edit{del, add}, nil); err != nil {
+		t.Errorf("削除、挿入の順: %v", err)
+	}
+	if err := ValidateCompletionEdits([]Edit{add, del}, nil); err == nil || !strings.Contains(err.Error(), "終わりの位置の降順") {
+		t.Errorf("挿入、削除の順: err = %v", err)
+	}
 	// 解決の答えは置き換える範囲を見ない。
 	if err := ValidateCompletionEdits([]Edit{ins(2, 12, "x")}, nil); err != nil {
 		t.Errorf("置き換える範囲なし: %v", err)
+	}
+}
+
+// SortCompletionEdits は、開始の位置の降順、同じ始まりなら終わりの位置の降順に並べ、並べた列は入力の順に依らず検査を通る。
+// 同じ位置への 2 つの挿入は、並べても弾く。
+func TestSortCompletionEdits(t *testing.T) {
+	del, add := rep(1, 0, 1, 5, ""), ins(1, 0, "x")
+	far := ins(3, 2, "y")
+	near := ins(0, 0, "import \"a\"\n")
+	want := []Edit{far, del, add, near}
+	for _, in := range [][]Edit{
+		{del, add, far, near},
+		{add, del, near, far},
+		{near, add, far, del},
+		{near, far, del, add},
+	} {
+		got := slices.Clone(in)
+		SortCompletionEdits(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("SortCompletionEdits(%v) = %v, want %v", in, got, want)
+		}
+		if err := ValidateCompletionEdits(got, nil); err != nil {
+			t.Errorf("並べた後の %v: %v", got, err)
+		}
+	}
+	// gopls の形: 同じ行の 2 つの挿入を昇順で返す。
+	gopls := []Edit{ins(2, 7, "(\n\t\"crypto/rand\"\n\t"), ins(2, 12, "\n)")}
+	SortCompletionEdits(gopls)
+	if gopls[0].Range.Start.Byte != 12 || ValidateCompletionEdits(gopls, nil) != nil {
+		t.Errorf("gopls の形: %v", gopls)
+	}
+	same := []Edit{ins(1, 0, "a"), ins(1, 0, "b")}
+	SortCompletionEdits(same)
+	if same[0].Text != "a" || ValidateCompletionEdits(same, nil) == nil {
+		t.Errorf("同じ位置への 2 つの挿入: %v", same)
+	}
+	// 置き換える範囲が空なら、同じ位置への挿入は弾く（空の行の先頭の <C-@> と、ファイルの先頭への import）。
+	empty := Range{}
+	if err := ValidateCompletionEdits([]Edit{ins(0, 0, "import os\n")}, &empty); err == nil {
+		t.Error("空の置き換える範囲と同じ位置への挿入: err = nil")
 	}
 }
 
@@ -222,6 +271,14 @@ func TestCompletionResolveEditsOmittedOrEmpty(t *testing.T) {
 			t.Errorf("%s: Edits = %v", tt.in, r.Edits)
 		}
 	}
+	// NoCompletionEdits は空の配列に書く。nil のスライスへのポインタは null になり、省いたのと同じに読まれる（落とし穴）。
+	roundTrip(t, CompletionResolveResult{OK: true, Edits: NoCompletionEdits(), EditsDropped: true}, `{"ok":true,"edits":[],"editsDropped":true}`)
+	var nilEdits []Edit
+	roundTripNull := CompletionResolveResult{OK: true, Edits: &nilEdits}
+	if data, err := json.Marshal(roundTripNull); err != nil || string(data) != `{"ok":true,"edits":null}` {
+		t.Errorf("nil のスライスへのポインタ: %s, %v", data, err)
+	}
+	roundTrip(t, CompletionItem{Label: "rand", Start: 0, End: 3, EditsDropped: true}, `{"label":"rand","start":0,"end":3,"editsDropped":true}`)
 	bad := []Edit{ins(0, 0, "a"), ins(1, 0, "b")}
 	if err := (&CompletionResolveResult{OK: true, Edits: &bad}).Validate(); err == nil || !strings.Contains(err.Error(), "降順") {
 		t.Errorf("昇順の edits: err = %v", err)

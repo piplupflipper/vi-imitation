@@ -251,7 +251,8 @@ func TestCompletionCancelled(t *testing.T) {
 	}
 }
 
-// 版の違いで OK を false にしたことは、バッファごとに最初の 1 回だけ、rpc の誤りの包みを付けずに記録へ書く。
+// 版の違いで OK を false にしたことは、違いが続く間は最初の 1 回だけ、rpc の誤りの包みを付けずに記録へ書く。
+// 版の合った問い合わせで違いが解けたら、次の違いをまた 1 回書く。
 func TestCompletionStaleLoggedOnce(t *testing.T) {
 	s := server.New()
 	s.Completion(func(context.Context, *server.Buffer, *ext.CompletionRequestParams) (ext.CompletionRequestResult, error) {
@@ -259,14 +260,24 @@ func TestCompletionStaleLoggedOnce(t *testing.T) {
 	})
 	h := start(t, s)
 	h.notify(t, ext.MethodBufferOpen, ext.BufferOpenParams{Buffer: 1, Version: 1, Text: "a"})
-	for i := range 3 {
+	ask := func(v ext.Version, wantOK bool) {
+		t.Helper()
 		var res ext.CompletionRequestResult
-		if err := h.call(t, ext.MethodCompletionRequest, ext.CompletionRequestParams{Buffer: 1, Version: 99, Seq: uint64(i + 1)}, &res); err != nil || res.OK {
-			t.Fatalf("result = %+v, %v", res, err)
+		if err := h.call(t, ext.MethodCompletionRequest, ext.CompletionRequestParams{Buffer: 1, Version: v, Seq: 1}, &res); err != nil || res.OK != wantOK {
+			t.Fatalf("version %d: result = %+v, %v", v, res, err)
 		}
+	}
+	for range 3 {
+		ask(99, false)
 	}
 	out := h.log.String()
 	if strings.Count(out, "does not match the replica") != 1 || strings.Contains(out, "remote error") {
 		t.Errorf("ErrorLog = %q", out)
+	}
+	ask(1, true)
+	ask(98, false)
+	ask(97, false)
+	if out := h.log.String(); strings.Count(out, "does not match the replica") != 2 {
+		t.Errorf("違いが解けた後の ErrorLog = %q", out)
 	}
 }

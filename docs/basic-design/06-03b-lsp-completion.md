@@ -127,8 +127,8 @@ REPL の補完の契機（1.4 の「#427 の入力の行の補完」の「問い
 |---|---|
 | params | `buffer`、`version`（問い合わせた時点のバージョン番号）、`position`（カーソル。`ext.Position`）、`seq`（1 から増やす番号。同じ拡張機能へ送る `completion/request` の間で重ならない。client ごとの番号では、2 つの client が同じバッファで同じ `seq` を使い、拡張機能が解決で別の client の候補を引きうるため。#679）、`trigger`（`kind` は `invoked`、`character`、`incomplete` のどれか。`character` なら `character` にその文字） |
 | result | `ok`（候補を求められたか。偽なら一覧を出さない）、`incomplete`（真なら「候補は途中まで」。FR-422）、`items`（候補の列。並べた順に出す） |
-| 候補（`ext.CompletionItem`） | `id`（拡張機能が決める文字列。解決で使う）、`label`（一覧に出す名前。改行を含めない）、`labelDetail`（名前のすぐ後ろに空白なしで出す補足。引数の形など。省ける）、`description`（補足の欄に出す短い補足。import 先など。省ける）、`filter`（絞り込みの文字列。空なら `label`）、`text`（入れる文字列。空なら `label`）、`start` と `end`（置き換える範囲。カーソルの行の中のバイトの位置で、`start` ≦ カーソル ≦ `end`）、`kind`（種類の名前。省ける。一覧の右の欄に出す）、`resolve`（解決で説明か追加の編集を得られうるなら真）、`edits`（追加の編集。`ext.Edit` の列で、どの編集の位置も `version` の中身を指す。`ext.Transaction` の逐次の数え方とは違う。開始の位置の降順に並べ、編集どうしと置き換える範囲を重ねない。`ext.ValidateCompletionEdits` で確かめる。#679 の PR #680 のレビューの必須 1。本体が追加の編集を 1 つずつ `version` の位置からずらして当てる（下の「確定と追加の編集」）ので、どの位置も同じ版を指す必要がある） |
-| 検査 | 本体は `ext.CompletionItem.Validate` で、`label` が空でないこと、`label`、`labelDetail`、`description`、`kind` が改行を含まないこと、範囲がカーソルの行の文字の境目にありカーソルを含むこと、範囲が空白とタブ文字を含まないこと、`resolve` が真なら `id` が空でないこと、`edits` が `ext.ValidateCompletionEdits` を通ること（#679）を確かめ、通らない候補をログに残して捨てる（`ext.ConsoleCompletionItem.Validate` と同じ扱い）。空白を含む範囲を除くのは、範囲を消す `<BS>` が字下げの幅で消す（`internal/command` の `softBackspace`。位置の前が空白だけのとき）と、消す文字の数がずれるためである。範囲が空白を含まなければ、範囲を消す `<BS>` の前の文字はいつも空白でない文字なので、`softBackspace` は働かない |
+| 候補（`ext.CompletionItem`） | `id`（拡張機能が決める文字列。解決で使う）、`label`（一覧に出す名前。改行を含めない）、`labelDetail`（名前のすぐ後ろに空白なしで出す補足。引数の形など。省ける）、`description`（補足の欄に出す短い補足。import 先など。省ける）、`filter`（絞り込みの文字列。空なら `label`）、`text`（入れる文字列。空なら `label`）、`start` と `end`（置き換える範囲。カーソルの行の中のバイトの位置で、`start` ≦ カーソル ≦ `end`）、`kind`（種類の名前。省ける。一覧の右の欄に出す）、`resolve`（解決で説明か追加の編集を得られうるなら真）、`edits`（追加の編集。`ext.Edit` の列で、どの編集の位置も `version` の中身を指す。`ext.Transaction` の逐次の数え方とは違う。開始の位置の降順、同じ始まりなら終わりの位置の降順（空でない範囲を先、挿入を後。`ext.SortCompletionEdits` で並べられる）に並べ、編集どうしと置き換える範囲を重ねない。同じ位置への 2 つの挿入は重なりとして弾く。`ext.ValidateCompletionEdits` で確かめる。#679 の PR #680 のレビューの必須 1 と再レビューの必須 1。本体が追加の編集を 1 つずつ `version` の位置からずらして当てる（下の「確定と追加の編集」）ので、どの位置も同じ版を指す必要がある）、`editsDropped`（拡張機能が言語サーバーの追加の編集を捨てたなら真。省ける。下の「LSP の拡張機能の側」） |
+| 検査 | 本体は `ext.CompletionItem.Validate` で、`label` が空でないこと、`label`、`labelDetail`、`description`、`kind` が改行を含まないこと、範囲がカーソルの行の文字の境目にありカーソルを含むこと、範囲が空白とタブ文字を含まないこと、`resolve` が真なら `id` が空でないこと、`edits` が `ext.ValidateCompletionEdits` を通ること（#679）を確かめ、通らない候補をログに残して捨てる（`ext.ConsoleCompletionItem.Validate` と同じ扱い）。置き換える範囲が空なら、その位置への追加の編集の挿入も重なりとして弾く（空の行の先頭で `<C-@>` を打ち、言語サーバーがファイルの先頭への import を返したときなど。本体は空の範囲の位置にある点を挿入の後ろへずらすので、弾かないと import が候補の後ろに入る。LSP の拡張機能は、この場面で候補の `edits` を空にし `editsDropped` を真にする）。空白を含む範囲を除くのは、範囲を消す `<BS>` が字下げの幅で消す（`internal/command` の `softBackspace`。位置の前が空白だけのとき）と、消す文字の数がずれるためである。範囲が空白を含まなければ、範囲を消す `<BS>` の前の文字はいつも空白でない文字なので、`softBackspace` は働かない |
 | 版 | 本体は、params の `version` を、候補の範囲と追加の編集の位置を数えた版として、答えと一緒に覚える |
 
 置き換える範囲をカーソルの行の中のバイトの位置で持つのは、`console/complete` の候補と同じ 1 行の数え方にして、`internal/complete` が両方を同じに扱えるようにするためである。
@@ -144,6 +144,9 @@ LSP 3.17 は、補完の候補の `textEdit` の範囲を 1 行で、問い合�
 
 `signatureHelp/request` は、params が `buffer`、`version`、`position`、`seq`、`trigger`（`kind` は `character`、`retrigger`、`invoked` のどれか。`character` と `retrigger` なら打った文字）で、result が `ok`、`label`（有効なシグネチャ。改行を含めない）、`active`（いま入力している引数の、`label` の中のバイトの範囲 `start` と `end`。無ければ省く）、`count` と `index`（シグネチャの数と、有効なものの番号。1 つなら省く）である。
 `ok` が偽か `label` が空なら、本体はシグネチャを閉じる。
+答えが `ext.SignatureHelpResult.Validate` を通らなければ、本体はシグネチャを出さず（出していれば閉じ）、ログに書く（#679）。
+解決の答えが `ext.CompletionResolveResult.Validate` を通らなければ、本体は `ok` が偽の答えと同じに扱い（説明を出さず、一覧のときの候補のまま確定する）、その候補を確定したときは「追加の編集を当てられなかった」の知らせ（下の「1 回の確定で出す知らせ」の順 2）を出し、ログに書く（#679）。
+解決の答えの `edits` は、JSON の欄なしと `null` を「一覧のまま」、`[]` を「追加の編集なし」に読む。Go の拡張機能は空の配列を `ext.NoCompletionEdits()` で作る（nil のスライスへのポインタは `null` になる）。
 
 `ext/server` の口は、`Server.Completion`、`Server.CompletionAsync`、`Server.CompletionResolve`、`Server.CompletionResolveAsync`、`Server.SignatureHelp`、`Server.SignatureHelpAsync` の 6 つで（#679。言語サーバーの答えを待つ間にメッセージを処理する goroutine を塞がないよう、3 つのリクエストのどれも非同期で受けられる）、`console/complete` と同じく、登録していなければ `ok` を偽にした結果を答える。
 ハンドラーは params の `version` の写しを受け取り、写しが無いか版が違えば、`ext/server` がハンドラーを呼ばずに `ok` を偽で答える。
@@ -260,7 +263,7 @@ REPL の判定は、今のまま表示の文字列と入れる文字列にする
 | 順 | 知らせ | 利用者がすること |
 |---|---|---|
 | 1 | 確定をやめた（手順 2） | 候補を入れ直す。このときは候補も追加の編集も入らないので、ほかの知らせは出さない |
-| 2 | 追加の編集を当てられなかった（手順 3） | import などを手で足す |
+| 2 | 追加の編集を当てられなかった（手順 3。拡張機能が候補か解決の答えで `editsDropped` を真にしたとき、解決の答えが検査を通らなかったときも同じ。#679） | import などを手で足す |
 | 3 | 解決の期限を過ぎて、解決の答えを待たずに入れた（下の「解決の待ち」） | import などが足りないかを確かめる。2 と重なったときは 2 だけを出す（どちらも import が足りないことを知らせる） |
 | 4 | 画面の外に追加の編集を当てた（FR-436） | 何もしなくてよい（気づくための知らせ） |
 
@@ -495,7 +498,7 @@ blink.cmp の preset の `enter` の `<C-k>`（シグネチャを出すか閉じ
 | 名前、補足、種類 | 名前は `label`。`labelDetail` は `labelDetails.detail`（LSP 3.17 の `CompletionItemLabelDetails` の doc は、名前のすぐ後ろに空白なしで目立たなく出すとする）、`description` は `labelDetails.description`（同じ doc は、その後ろに目立たなく出し、完全な名前やファイルのパスに使うとする）。`labelDetails` が無ければ、`detail` の最初の行を 40 列（仮）までに切って `description` にする。どれも改行を空白に替える。種類は `CompletionItemKind` の名前の先頭を小文字にしたもの（`function`、`enumMember` など。`ext.CompletionKinds` の表。#679） |
 | 並び | `sortText`（無ければ `label`）の昇順で、同じものは答えの順（LSP 3.17 の `sortText` は、候補をほかの候補と比べるときに使う文字列で、省けば `label` を使う） |
 | 答える前の絞り込み | `textEdit` の範囲の始まりからカーソルまでの文字で `ext.MatchCompletion` の照合をし、合わない候補を除く。残りが 1000 個（`ext.MaxCompletionItems`）を超えたら、並べた後の先頭の 1000 個を答え、`incomplete` を真にする |
-| 追加の編集 | `additionalTextEdits` を、範囲の開始の位置の降順に並べて `edits` にする。どの位置も問い合わせの版の中身を指したまま（逐次の数え方に直さない）にし、`ext.ValidateCompletionEdits` を通らない（重なる）ときは、その候補の `edits` を空にする |
+| 追加の編集 | `additionalTextEdits` を `ext.SortCompletionEdits` で並べ直して（開始の位置の降順、同じ始まりなら終わりの位置の降順。gopls は昇順で返す）`edits` にする。どの位置も問い合わせの版の中身を指したまま（逐次の数え方に直さない）にし、`ext.ValidateCompletionEdits` を通らない（重なる。置き換える範囲が空で同じ位置への挿入を含む場面を含む）ときは、その候補の `edits` を空にし、`editsDropped` を真にして、拡張機能の記録に書く。本体は確定のときに「追加の編集を当てられなかった」を出す |
 | 説明 | 一覧には入れない（答えを小さく保つ）。候補が `documentation` か `detail` を持つか、言語サーバーが `resolveProvider` を持てば `resolve` を真にする |
 | 範囲の空白 | 置き換える範囲が空白かタブ文字を含む候補は捨てる（本体の `Validate` と同じ規則。上の「候補の形と拡張機能 API」） |
 | 覚えるもの | バッファごとに、直近の 8 個（仮）の答えについて、問い合わせの `seq` と版と、`id` から元の LSP の候補への表を持つ。それより古い表は捨てる（上の「候補の形と拡張機能 API」。PR #674 のレビューの推奨 2） |
@@ -508,7 +511,9 @@ blink.cmp の preset の `enter` の `<C-k>`（シグネチャを出すか閉じ
 `additionalTextEdits` は、解決の params の `version` の位置で、一覧の候補と同じ並べ方で `edits` にする。写しの版が params の `version` と違えば、言語サーバーへ送らずに `ok` を偽で答える（`ext/server` の口が行う。言語サーバーは今の中身で計算するので、版が違うと位置を数え直せないため。PR #674 のレビューの推奨 3）。
 本体は、解決の答えの `edits` を、解決を送った版から、確定の時点までの編集でずらす（上の「確定と追加の編集」の「位置のずらし方」）。
 言語サーバーが解決の答えで `additionalTextEdits` を返さなければ、`edits` を省き、本体は一覧の候補の `edits` を使う。
-空の配列で返せば、`edits` を空の配列にし、本体は追加の編集を当てない（#679）。
+空の配列で返せば、`edits` を空の配列（`ext.NoCompletionEdits()`）にし、本体は追加の編集を当てない（#679）。
+この 2 つを区別するため、言語サーバーの答えの `additionalTextEdits` は、欄が無いのと `[]` を区別して読む（LSP の側の型もポインタか `json.RawMessage` にする）。
+解決の `additionalTextEdits` が `ext.ValidateCompletionEdits` を通らなければ、一覧の候補と同じく `edits` を空の配列にし、`editsDropped` を真にして、拡張機能の記録に書く。
 
 `signatureHelp/request` は、言語サーバーが `signatureHelpProvider` を持たなければ `ok` を偽で答える（FR-433）。
 `character` は、その文字が `triggerCharacters` にあるときだけ `TriggerCharacter` で送り、無ければ送らずに無いと答える。

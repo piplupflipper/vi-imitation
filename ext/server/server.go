@@ -132,7 +132,8 @@ type Server struct {
 	completion        entry[ext.CompletionRequestParams, ext.CompletionRequestResult]
 	completionResolve entry[ext.CompletionResolveParams, ext.CompletionResolveResult]
 	signatureHelp     entry[ext.SignatureHelpParams, ext.SignatureHelpResult]
-	// completionStaleLogged は、補完とシグネチャの問い合わせで写しの版の違いを記録に書いたバッファである（completion.go の answerAt）。
+	// completionStaleLogged は、補完とシグネチャの問い合わせで写しの版の違いを記録に書き、まだ版の合った問い合わせが来ていない
+	// バッファである（completion.go の answerAt）。
 	// ループだけが触る。
 	completionStaleLogged map[ext.BufferID]bool
 	// registers は、本体へ送る register/set の列である（register.go の SetRegisterAsync）。どの goroutine からも触る。

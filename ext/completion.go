@@ -2,6 +2,7 @@ package ext
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -224,11 +225,20 @@ type CompletionItem struct {
 	// Edits は、確定したときに、候補の挿入と一緒に当てる追加の編集（import 文の自動追加など。LSP の additionalTextEdits）である。省ける。
 	// 位置の数え方は、Transaction.Edits の逐次の数え方と違う（ValidateCompletionEdits の doc）。どの編集の位置も、問い合わせた時点の版
 	// （CompletionRequestParams.Version）の中身を指し、行をまたいでよい。編集どうしと置き換える範囲 [Start, End) を重ねず、
-	// 開始の位置の降順に並べる。Validate がこれを確かめる。
+	// 開始の位置の降順、同じ始まりなら終わりの位置の降順（空でない範囲を先、挿入を後）に並べる（SortCompletionEdits で並べられる）。
+	// Validate がこれを確かめる。
+	// 置き換える範囲が空（Start == End）のときは、その位置への挿入も置き換える範囲と重なるとして弾かれる（空の行の先頭で <C-@> を打ち、
+	// 言語サーバーがファイルの先頭への import を返したときなど）。本体は空の範囲の位置にある点を挿入の後ろへずらすので、弾かないと
+	// import が候補の後ろに入るためである。拡張機能は、そうした候補の Edits を空にし、EditsDropped を真にする。
 	// 本体は、確定の時点までの編集でずらしてから当て、ずらせないか、置き換える範囲と重なるか、バッファの外を指せば、
 	// 1 つも当てずに候補だけを入れる（FR-424）。候補の挿入と同じアンドゥの単位に入り、マクロとドットリピートには記録しない（FR-426）。
 	// 解決の答えが CompletionResolveResult.Edits を持てば、そちらに替わる。
 	Edits []Edit `json:"edits,omitempty"`
+	// EditsDropped は、拡張機能が、言語サーバーの返した追加の編集を、検査（ValidateCompletionEdits）を通らないなどの理由で捨てたことを
+	// 表す（捨てた後の Edits は空にする）。省ける。本体は、この候補を確定したとき、確定の時点で追加の編集を当てられなかったときと同じ
+	// 「追加の編集を当てられなかった」の知らせ（基本設計 6.3 の 2/2 の「1 回の確定で出す知らせ」の順 2）を出す。
+	// 解決の答えが CompletionResolveResult.Edits を持てば、そちらの CompletionResolveResult.EditsDropped に替わる。
+	EditsDropped bool `json:"editsDropped,omitempty"`
 }
 
 // Insert は、候補 it を確定したときに入れる文字列（Text、空なら Label）を返す。
@@ -290,12 +300,15 @@ func (it *CompletionItem) Validate(line string, cursor Position) error {
 // ValidateCompletionEdits は、補完の追加の編集の列 edits（CompletionItem.Edits、CompletionResolveResult.Edits）を検査する。
 // どの編集の範囲も負の位置を含まず始まりが終わりより後ろにないこと、開始の位置の降順に並ぶこと、編集どうしが重ならないことを
 // 確かめる。replace が nil でなければ、どの編集も replace（候補の置き換える範囲）と重ならないことも確かめる。
+// 並びは、開始の位置の降順、同じ始まりなら終わりの位置の降順（空でない範囲を先、挿入を後）でなければならない。
+// 言語サーバーの答え（gopls は昇順で返す）は、SortCompletionEdits で並べ直してから確かめる。
 //
 // 追加の編集の位置の数え方は、拡張機能 API のほかの編集の列（Transaction.Edits、buffer/change の Edits。直前の編集までを当てた後の
 // 位置で数える逐次の数え方）と違い、どの編集の位置も、同じ版（候補なら問い合わせの版、解決の答えなら解決の版）の中身を指す。
 // 本体は、その版から確定の時点までに入った編集で、追加の編集を 1 つずつその版の位置からずらして当てる（基本設計 6.3 の 2/2 の
 // 「確定と追加の編集」）ので、どの位置も同じ版を指していないと、ずらし方が決まらないためである。
-// 開始の位置の降順に並べ、重ねないので、この列を先頭から逐次に当てても、同じ版の位置として当てた結果と同じになる。
+// この順に並べ、重ねないので、この列を先頭から逐次に当てても、同じ版の位置として当てた結果と同じになる（同じ始まりの削除と挿入は、
+// 削除を先に当てるので、挿入した文字を消さない）。
 //
 // 重なりは、次のとおりに判定する。空でない 2 つの範囲は、共通の部分があれば重なる（端が接するだけなら重ならない）。
 // 空の範囲（挿入）は、空でない範囲の内側（始まりより後ろで終わりより前）にあれば重なり、端にあれば重ならない。
@@ -316,6 +329,8 @@ func ValidateCompletionEdits(edits []Edit, replace *Range) error {
 			switch {
 			case posLess(prev.Start, r.Start):
 				return fmt.Errorf("[%d] が開始の位置の降順に並んでいない", i)
+			case prev.Start == r.Start && posLess(prev.End, r.End):
+				return fmt.Errorf("[%d] が同じ始まりの [%d] より後ろに並んでいる（同じ始まりは終わりの位置の降順）", i, i-1)
 			case rangesOverlap(r, prev):
 				return fmt.Errorf("[%d] の範囲が [%d] と重なる", i, i-1)
 			case posLess(prev.Start, r.End):
@@ -326,6 +341,27 @@ func ValidateCompletionEdits(edits []Edit, replace *Range) error {
 		prev = r
 	}
 	return nil
+}
+
+// SortCompletionEdits は、追加の編集の列 edits を、ValidateCompletionEdits の求める順（開始の位置の降順、同じ始まりなら終わりの位置の
+// 降順）にその場で並べ替える。始まりも終わりも同じ編集は元の順を保つ（同じ位置への 2 つの挿入は、並べ替えても検査で弾かれる）。
+// 拡張機能が、言語サーバーの答え（LSP の additionalTextEdits。gopls は昇順で返す）を本体へ送る前に使う。
+func SortCompletionEdits(edits []Edit) {
+	slices.SortStableFunc(edits, func(a, b Edit) int {
+		switch {
+		case a.Range.Start != b.Range.Start:
+			if posLess(a.Range.Start, b.Range.Start) {
+				return 1
+			}
+			return -1
+		case a.Range.End != b.Range.End:
+			if posLess(a.Range.End, b.Range.End) {
+				return 1
+			}
+			return -1
+		}
+		return 0
+	})
 }
 
 // posLess は、位置 a が b より前にあるかを返す。
@@ -377,14 +413,35 @@ type CompletionResolveResult struct {
 	Format PopupFormat `json:"format,omitempty"`
 	// Edits は、追加の編集である。どの編集の位置も params の Version の中身を指し、数え方と並べ方は CompletionItem.Edits と同じである
 	// （ValidateCompletionEdits）。
-	// 欄を省いたとき（JSON に "edits" が無いか null。Go では nil）は、一覧の候補の Edits のまま使う。
-	// 空の配列のとき（JSON の []。Go では空のスライスへのポインタ）は、追加の編集を当てない（一覧の候補の Edits も当てない）。
+	// 本体の読み方は次の 3 通りである。
+	//
+	//   - 欄が無い（Go では Edits が nil）: 一覧の候補の Edits のまま使う
+	//   - null（"edits": null）: 欄が無いのと同じに読む
+	//   - 空の配列（"edits": []）: 追加の編集を当てない（一覧の候補の Edits も当てない）
+	//
+	// Go で空の配列にするときは NoCompletionEdits() を使う。nil のスライスへのポインタ（var eds []Edit; r.Edits = &eds）は、
+	// encoding/json が null に書くので、空の配列でなく「一覧のまま」になる。
+	// LSP の拡張機能は、言語サーバーの解決の答えの additionalTextEdits の「欄が無い」と「[]」を区別して読み（LSP の側の型もポインタか
+	// json.RawMessage にする）、前者なら Edits を省き、後者なら NoCompletionEdits() にする。
 	// 置き換える範囲との重なりは、本体が確定の時点の位置にずらしてから確かめる。
 	Edits *[]Edit `json:"edits,omitempty"`
+	// EditsDropped は、拡張機能が、解決の答えの追加の編集を捨てたことを表す（CompletionItem.EditsDropped と同じ。捨てたときは
+	// Edits を NoCompletionEdits() にする）。省ける。
+	EditsDropped bool `json:"editsDropped,omitempty"`
+}
+
+// NoCompletionEdits は、CompletionResolveResult.Edits に入れる「追加の編集なし」（JSON の空の配列 []）を返す。
+// 返すのは、長さ 0 の nil でないスライスへのポインタである。
+func NoCompletionEdits() *[]Edit {
+	edits := []Edit{}
+	return &edits
 }
 
 // Validate は、解決の答え r の Format が、空か PopupPlainText か PopupMarkdown であることと、Edits があれば
 // ValidateCompletionEdits を通ること（置き換える範囲との重なりは見ない）を確かめる。
+// 本体は、OK が真でも通らない答えを OK が偽の答えと同じに扱い（説明を出さず、確定するときは一覧のときの候補のまま入れる）、
+// その候補を確定したときは、確定の時点で追加の編集を当てられなかったときと同じ「追加の編集を当てられなかった」の知らせ
+// （基本設計 6.3 の 2/2 の「1 回の確定で出す知らせ」の順 2）を出し、ログに書く。
 func (r *CompletionResolveResult) Validate() error {
 	switch r.Format {
 	case "", PopupPlainText, PopupMarkdown:
@@ -462,6 +519,7 @@ type SignatureParameter struct {
 
 // Validate は、シグネチャの答え r を検査する。Label が改行を含まないこと、Active が Label の中の文字の境目を指す範囲であること、
 // 0 <= Index で、Count が 1 以上なら Index < Count、Count が 0（省いた）なら Index も 0 であることを確かめる。
+// 本体は、通らない答えではシグネチャを出さず（出していれば閉じ）、ログに書く。
 func (r *SignatureHelpResult) Validate() error {
 	switch {
 	case containsNewline(r.Label):
