@@ -230,6 +230,8 @@ type ViewEvent struct {
 	Origin uint64
 	// Sync は、本体がマクロとドットリピートの再生中に view/keySync で送り、応答を待っている ViewKey であることを表す
 	// （宣言ファイルの popupKeys の Sync。API 0.25.0 で足した）。フックは Defer で応答を後に回し、結果を応答で返す。
+	// ViewSelected では、本体が再生中に view/selectSync で送り、応答を待っていることを表す（API 0.44.0 で足した。#676）。
+	// フックは Defer で応答を後に回し、選んだ項目への処理を終えてから応答する。
 	Sync bool
 	// Cursor は、ViewKey のときの、テキストの部品（ext.ViewText。切り替えの部品の子を含む）の中で打ったキーの、打った時点の
 	// カーソルの位置（Highlights と同じく、元の Text の行と、行の中のバイト）である（ext.ViewKeyParams.Cursor。FR-412。API 0.41.0 で足した）。

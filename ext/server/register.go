@@ -167,8 +167,39 @@ func (s *Server) viewKeySync(ctx context.Context, req *rpc.Request, reply rpc.Re
 	}
 }
 
-// Defer は、Sync の ViewKey（view/keySync）の応答を後に回し、応答する関数を返す。フックの中で呼ぶ。
+// viewSelectSync は、view/selectSync（ext.MethodViewSelectSync。API 0.44.0）を、Sync を真にした ViewSelected の ViewEvent にして
+// OnView のフックへ渡す。フックが ViewEvent.Defer を呼ばずに戻ったら、空の結果で応答する。Defer を呼んだら、返した関数が応答する
+// （ViewSelected では、関数に渡す結果を読まずに空の結果で応答する）。本体は応答を受けてから再生を続ける（#676）。
+func (s *Server) viewSelectSync(ctx context.Context, req *rpc.Request, reply rpc.Replier) {
+	var p ext.ViewSelectParams
+	if err := decodeParams(req, &p); err != nil {
+		s.reply(req.Method, reply, nil, err)
+		return
+	}
+	var replied atomic.Bool
+	respond := func(ext.ViewKeyResult) error {
+		if !replied.CompareAndSwap(false, true) {
+			s.logf("%s: reply called more than once", req.Method)
+			return nil
+		}
+		s.reply(req.Method, reply, struct{}{}, nil)
+		return nil
+	}
+	e := &ViewEvent{
+		Kind: ViewSelected, View: p.View, Item: p.Item, Input: p.Input, Selection: p.Selection, Child: p.Child,
+		Sync: true, respond: respond,
+	}
+	if s.onView != nil {
+		s.hook("view hook", func() { s.onView(ctx, e) })
+	}
+	if !e.deferred {
+		_ = respond(ext.ViewKeyResult{})
+	}
+}
+
+// Defer は、Sync の ViewKey（view/keySync）か ViewSelected（view/selectSync）の応答を後に回し、応答する関数を返す。フックの中で呼ぶ。
 // Sync でない知らせでは nil を返す（拡張機能は、そのときは SetRegisterAsync で入れる）。
+// ViewSelected では、返した関数に渡す結果を読まない。選んだ項目への処理（editor/open など）を終えてから呼ぶ。
 // 返した関数は必ず 1 回呼ぶ。呼ばないと、本体は再生の期限まで待ち、その位置で再生を止める。
 func (e *ViewEvent) Defer() ViewKeyReply {
 	if !e.Sync || e.respond == nil {

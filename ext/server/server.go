@@ -70,6 +70,8 @@ const codeRequestCancelled = -32800
 //   - console/complete: ConsoleComplete で登録したハンドラーを呼ぶ。登録していなければ、OK を false にした結果を応答する
 //   - view/keySync: OnView で登録したフックに、Sync を真にした ViewKey の ViewEvent を渡す。フックが ViewEvent.Defer を呼ばなければ、
 //     空の結果を応答する（register.go）
+//   - view/selectSync: OnView で登録したフックに、Sync を真にした ViewSelected の ViewEvent を渡す。フックが ViewEvent.Defer を
+//     呼ばなければ、フックが戻った後に空の結果を応答する（register.go。API 0.44.0）
 //   - window/change: OnWindowChange で登録したフックを呼ぶ
 //   - shutdown: OnShutdown で登録したフックを呼び、送信の列を書き出してから接続を閉じ、Serve から nil を返す
 //
@@ -419,6 +421,8 @@ func (s *Server) handleRequest(ctx context.Context, req *rpc.Request, reply rpc.
 		})
 	case ext.MethodViewKeySync:
 		s.viewKeySync(ctx, req, reply)
+	case ext.MethodViewSelectSync:
+		s.viewSelectSync(ctx, req, reply)
 	default:
 		s.reply(req.Method, reply, nil, &rpc.Error{Code: rpc.CodeMethodNotFound, Message: "method not found: " + req.Method})
 	}

@@ -1,11 +1,13 @@
 package editor
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"time"
 
+	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
@@ -53,6 +55,40 @@ type replayWait struct {
 	float *floatState
 	// held は、State が止まったことを返し、holdReplay が rest（と d）を結びつけたことを表す。
 	held bool
+	// selecting は、key の待ちのうち、ファインダー（float）の <CR> で選んだ項目への拡張機能の処理の待ちであることを表す
+	// （finderreplay.go。FR-19、FR-106。#676）。一覧がまだ今の入力に答えていなければ、答えた一覧が届くまで view/selectSync を送らない。
+	// その間は q が nil で、期限は stopTimer のタイマーが受け持つ。
+	selecting bool
+	// params は、selecting の待ちで送った view/selectSync の params である。送る前は nil である。
+	// 拡張機能が view/selectSync を知らなければ（MethodNotFound）、これを view/select で送り直す（keyReplayAnswered）。
+	params *ext.ViewSelectParams
+	// stopTimer は、selecting の待ちで、view/selectSync を送る前の期限のタイマーを止める関数である。無ければ nil。
+	stopTimer func() bool
+	// exec は、selecting の待ちの間に届いた、その拡張機能の editor/execute（キーとコマンドのファインダーで選んだもの）である。
+	// 応答を受けた keyReplayAnswered が、再生の残りの先頭にキーの列として差し込んで続ける（selectedReplayRest）。無ければ nil。
+	exec *ext.EditorExecuteParams
+}
+
+// drop は、待ちを結果を受けずに捨てる。送った問い合わせは取り消し（届く結果は replayFor が引けずに捨てる）、
+// view/selectSync を送る前の期限のタイマーは止める。
+func (w *replayWait) drop() {
+	if w.q != nil {
+		w.q.Cancel()
+	}
+	if w.stopTimer != nil {
+		w.stopTimer()
+		w.stopTimer = nil
+	}
+}
+
+// cancelReplay は、client c の待ち w を取り消し、取り消しの結果で止めた再生を終えさせる（replayAnswered）。
+// 送った問い合わせは取り消し、結果は後から届く。view/selectSync を送る前（q が nil）なら、ここで取り消しの結果を渡す。
+func (e *Editor) cancelReplay(c *clientView, w *replayWait) {
+	if w.q != nil {
+		w.q.Cancel()
+		return
+	}
+	e.finishSelectWait(c, w, context.Canceled)
 }
 
 // replayAnswers は、再生の途中で止めた操作を実行し直す間に、届いた結果を問い合わせた順に返す（extQuery.call）。
@@ -95,7 +131,7 @@ func (e *Editor) sendReplay(bs *bufferState, ref editcmd.Ref, method string, par
 	}
 	if old := c.replay; old != nil {
 		// 1 つの client が待つのは 1 つだけである。ここに来るのは、前の待ちを State が返さなかった（holdReplay の前に失敗した）ときである。
-		old.q.Cancel()
+		old.drop()
 	}
 	c.replay = &replayWait{q: q, tag: tag, bs: bs, client: c, ref: ref, answers: prev.consumed()}
 	return command.ErrQueryPending
@@ -119,7 +155,7 @@ func (e *Editor) holdReplay(res command.Result) error {
 func (e *Editor) dropOrphanReplay() {
 	if c := e.view; c != nil && c.replay != nil && !c.replay.held {
 		e.log.Warn("再生中の問い合わせの結果を待たずに捨てる", "ext", c.replay.ref.Extension, "id", c.replay.ref.ID)
-		c.replay.q.Cancel()
+		c.replay.drop()
 		c.replay = nil
 	}
 }
@@ -156,7 +192,7 @@ func (e *Editor) interruptReplay() {
 	for _, c := range e.clients {
 		if w := c.replay; w != nil && c.intr.Load() && !w.interrupted {
 			w.interrupted = true
-			w.q.Cancel()
+			e.cancelReplay(c, w)
 		}
 	}
 }

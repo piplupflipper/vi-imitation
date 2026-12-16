@@ -79,7 +79,7 @@ func (e *Editor) sendKeyReplay(f *floatState, id string, p ext.ViewKeyParams) er
 		return errExtension(ref, err)
 	}
 	if old := c.replay; old != nil {
-		old.q.Cancel()
+		old.drop()
 	}
 	c.replay = &replayWait{q: q, tag: tag, bs: e.cur, client: c, ref: ref, key: true, float: f}
 	return command.ErrQueryPending
@@ -100,6 +100,9 @@ func (e *Editor) keyReplayAnswered(c *clientView, w *replayWait, r *exthost.Quer
 		err = command.ErrInterrupted
 	case c.inputClosed:
 		err = errors.New("端末が閉じたので、再生を止めました")
+	case w.selecting && r.Err != nil && !errors.Is(r.Err, exthost.ErrTimeout):
+		// ファインダーの <CR> の待ち（finderreplay.go。#676）。
+		err = e.selectAnswerErr(w, r.Err)
 	case errors.Is(r.Err, exthost.ErrTimeout):
 		err = fmt.Errorf("再生の途中で拡張機能 %s の %s の結果を %s 待ったので、再生を止めました", w.ref.Extension, w.ref.ID, e.replayTimeout())
 	case r.Err != nil:
@@ -116,6 +119,14 @@ func (e *Editor) keyReplayAnswered(c *clientView, w *replayWait, r *exthost.Quer
 			err = e.writeRegister(p)
 		}
 	}
+	rest := w.rest
+	if err == nil && w.exec != nil {
+		// ファインダーで選んだキーかコマンドを、再生の残りの先頭に差し込む（finderreplay.go）。
+		rest, err = e.selectedReplayRest(w)
+		if err != nil {
+			rest = w.rest
+		}
+	}
 	// 分割したペインで打ったキーなら、続きもそのペインで再生する。ペインのキーは、処理する間だけペインを元の client のフォーカスのある
 	// ポップアップにし、処理し終えたら元のタブへ戻す（paneInput）ので、待つ間にカーソルのあるバッファは元のタブに戻っている。
 	// 戻したまま続けると、残りのキー（qqj"Azykq の k）を元のタブで再生し、ペインのキーが効かなかった。
@@ -127,9 +138,9 @@ func (e *Editor) keyReplayAnswered(c *clientView, w *replayWait, r *exthost.Quer
 	next := e.cur
 	var out command.Result
 	if err != nil {
-		out = next.state.AbortReplay(w.rest, err)
+		out = next.state.AbortReplay(rest, err)
 	} else {
-		out = next.state.ContinueReplay(w.rest)
+		out = next.state.ContinueReplay(rest)
 	}
 	failed := e.handleResult(next, out) != nil && e.suspension() == nil
 	e.afterFloatKey()

@@ -7,7 +7,7 @@
 拡張機能の標準エラー出力は、本体の記録（`--log` のファイル）に 1 行ずつ残る（`vi-imitation --docs debugging`）。
 
 <!-- generated:api-version:begin -->
-この本体の拡張機能 API の版は `0.43.0` である（`initialize` の `apiVersion`）。
+この本体の拡張機能 API の版は `0.44.0` である（`initialize` の `apiVersion`）。
 <!-- generated:api-version:end -->
 
 Go で書くときは、Go のモジュール `github.com/piplupflipper/vi-imitation` の公開パッケージ `ext`（メッセージの型）と `ext/server`（メッセージのループ、バッファの写し、ハンドラーの登録。`vi-imitation --docs script` に一覧がある）を使える。
@@ -345,6 +345,7 @@ params と result の型の項目は、`vi-imitation --docs extension-types <型
 - `view/key`: 通知。params は `ViewKeyParams`。
 - `view/keySync`: リクエスト。params は `ViewKeyParams`、result は `ViewKeyResult`。宣言ファイルの contributes.popupKeys の項目に Sync を書いたキーを、マクロとドットリピートの再生中に打ったとき、本体は view/key の代わりにこれを送り、応答を待ってから再生の次のキーへ進む（API 0.25.0 で足した）。再生中でなければ view/key を送る。本体は応答を待つ間、再生の次のキーを処理しないので、拡張機能はそのキーの結果（レジスターへ入れる中身）を、register/set でなく応答の ViewKeyResult に入れて返す。本体は応答を受けてから書き、再生を続ける。期限（本体の再生の期限）までに応答が無いか、誤りで応答したら、本体はその位置で再生を止める。
 - `view/select`: 通知。params は `ViewSelectParams`。
+- `view/selectSync`: リクエスト。params は `ViewSelectParams`。マクロとドットリピートの再生中に、ファインダー（ViewFinder（finder））の項目を <CR> で選んだとき、本体は view/select の代わりにこれを送り、応答を待ってから再生の次のキーへ進む（API 0.44.0 で足した）。再生中でなければ view/select を送る。拡張機能は、選んだ項目への処理（editor/open、editor/execute、buffer/edit など）を終えてから応答する。本体は応答を待つ間も拡張機能からのリクエストを処理するので、処理の中で本体へのリクエストを待ってよい。期限（本体の再生の期限）までに応答が無いか、誤りで応答したら、本体はその位置で再生を止める。MethodNotFound の誤りで応答した（このメソッドを知らない古い拡張機能）ら、本体は view/select を送り、待たずに再生を続ける。
 - `view/tabChange`: 通知。params は `ViewTabChangeParams`。
 - `window/change`: 通知。params は `WindowChangeParams`。窓の見えている行の範囲、カーソルの位置、モード、表示領域の大きさが変わったことを知らせる（Neovim の WinScrolled と CursorMoved に当たる）。本体が送るのは、宣言ファイルの windowEvents が true で、稼働中の拡張機能だけである。起動の契機にはならない（未起動の拡張機能は起動しない）。稼働中になった拡張機能には、その時点のすべての窓の状態を送る。キーを打つたびには送らない。本体は、画面を描いた後に、窓ごとに前に送った中身と比べ、違う窓だけを送る。前に送ってから WindowNotifyIntervalMs（150） のミリ秒が経っていなければ、その間は送らずに、時間が来た時点の最後の中身を 1 回だけ送る（nvim-treesitter-context の throttle_by_id と同じく、続けて変わっても、その時間のうちに 2 回までにする）。このため、拡張機能が受け取る中身は、途中の中身を飛ばすことがある。ext/server は、さらに、フックが前の知らせを処理している間に同じ窓の知らせが続けて届いたら、最後の 1 件だけをフックへ渡す（拡張機能の処理が間隔より遅くても、知らせが溜まって ping の応答が遅れないようにする）。窓が無くなった（client が終わった）ときは、Closed を true にした知らせを 1 回送る。その WindowID は使い回さない。古い本体（0.16.0 まで）は送らない。
 

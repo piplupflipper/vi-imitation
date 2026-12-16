@@ -984,7 +984,7 @@ func (e *Editor) removeClient(c *clientView) {
 	}
 	if c.replay != nil {
 		// 再生の続きを入れる先の画面が無いので、問い合わせを取り消す（結果は replayAnswered が捨てる）。
-		c.replay.q.Cancel()
+		e.cancelReplay(c, c.replay)
 	}
 	e.keys.drop(c)
 	if len(e.clients) == 0 {

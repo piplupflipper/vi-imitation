@@ -142,6 +142,48 @@ func runFakeExt(mode string) int {
 			}()
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
+		// fake.syncfinder は、fakePopup の finder を開く。再生中（sync）は、標準のファインダーと同じく、開いてから応答する（#676）。
+		// 引数が pane なら、pane/open の中央のポップアップ（選んだら本体が閉じる closeOnSelect）に開く。
+		s.CommandAsync("fake.syncfinder", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams, reply func(ext.CommandExecuteResult, error)) {
+			var a struct{ Text string }
+			_ = json.Unmarshal(p.Args, &a)
+			sync := p.Sync
+			if !sync {
+				reply(ext.CommandExecuteResult{OK: true}, nil)
+			}
+			go func() {
+				switch a.Text {
+				case "pane":
+					_, _ = s.OpenPane(hostCtx, ext.PaneOpenParams{
+						Component: fakePopup("finder").Component, Placement: ext.PaneCenter, CloseOnSelect: true, Direction: ext.PaneDown, Size: 30,
+					})
+				case "loading", "loadingitems":
+					// 開いた直後の入力（番号 0）に、候補を足している途中の一覧（loading は空、loadingitems は apple だけ）を送ってから
+					// 応答し、少し後に足し終えた一覧（cherry だけ）を送る。
+					p := fakePopup("finder")
+					p.Component.Items = nil
+					r, err := s.OpenPopup(hostCtx, p)
+					if err == nil {
+						var partial []ext.ViewItem
+						if a.Text == "loadingitems" {
+							partial = []ext.ViewItem{{ID: "a", Label: "apple"}}
+						}
+						_ = s.UpdateView(ext.ViewUpdateParams{View: r.View, Loading: true, Component: ext.ViewComponent{Kind: ext.ViewFinder, Title: "finder 0", Items: partial}})
+						go func() {
+							time.Sleep(300 * time.Millisecond)
+							_ = s.UpdateView(ext.ViewUpdateParams{View: r.View, Component: ext.ViewComponent{
+								Kind: ext.ViewFinder, Title: "finder 1", Items: []ext.ViewItem{{ID: "c", Label: "cherry"}},
+							}})
+						}()
+					}
+				default:
+					_, _ = s.OpenPopup(hostCtx, fakePopup("finder"))
+				}
+				if sync {
+					reply(ext.CommandExecuteResult{OK: true}, nil)
+				}
+			}()
+		})
 		// fake.headdiff は、buffer/create で編集を禁止した "HEAD:x" のバッファ（中身は one と TWO の 2 行）を作り、
 		// diff/start でカーソルのあるバッファ（A）と見比べさせる（#245。git 連携の拡張機能の代役）。
 		// 引数が数なら、作らずにその番号のバッファを B にし、notab なら、作った 2 つのバッファを見比べさせる。
@@ -381,6 +423,42 @@ func runFakeExt(mode string) int {
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
 		s.OnView(func(_ context.Context, e *server.ViewEvent) {
+			// 再生中のファインダーの選択（view/selectSync。#676）。cherry（c）を入力 f:ch で選んだら応答しない（再生の期限で止まる）。
+			// 入力 f:cherr で選んだら、応答せずに拡張機能のプロセスを終わらせる。banana（b）を選んだら、fakeOpenedPath のファイルを
+			// editor/open で開き終えてから応答する。
+			// 入力が f:die になったら（<CR> が送る input/change）、一覧を返さずに終わらせる（答えた一覧を待つ間に終わる）。
+			// 入力 f:hold には一覧を返さない。入力 f:prog には、候補を足している途中（Loading）の空の一覧を送り、少し後に
+			// 足し終えた cherry の一覧を送る（rg の検索の代役）。
+			switch {
+			case e.Kind == server.ViewSelected && e.Sync && e.Item == "c" && e.Input == "f:ch":
+				_ = e.Defer()
+			case e.Kind == server.ViewSelected && e.Sync && e.Item == "c" && e.Input == "f:cherr":
+				os.Exit(3)
+			case e.Kind == server.ViewSelected && e.Sync && e.Item == "b":
+				reply := e.Defer()
+				go func() {
+					_, err := s.OpenEditor(hostCtx, ext.EditorOpenParams{Path: fakeOpenedPath(os.Getppid()), Focus: true})
+					_ = s.ShowMessage(ext.MessageInfo, fmt.Sprintf("synced b err=%v", err))
+					_ = reply(ext.ViewKeyResult{})
+				}()
+			case e.Kind == server.ViewInputChanged && e.Item == "f:die":
+				os.Exit(3)
+			case e.Kind == server.ViewInputChanged && e.Item == "f:hold":
+				return
+			case e.Kind == server.ViewInputChanged && e.Item == "f:prog":
+				// 途中の一覧には apple を入れ、足し終えた一覧には入れない（途中の一覧で選ばないことを確かめる）。
+				view, seq := e.View, e.Seq
+				_ = s.UpdateView(ext.ViewUpdateParams{View: view, Seq: seq, Loading: true, Component: ext.ViewComponent{
+					Kind: ext.ViewFinder, Title: "finder 1", Items: []ext.ViewItem{{ID: "a", Label: "apple"}},
+				}})
+				go func() {
+					time.Sleep(300 * time.Millisecond)
+					_ = s.UpdateView(ext.ViewUpdateParams{View: view, Seq: seq, Component: ext.ViewComponent{
+						Kind: ext.ViewFinder, Title: "finder 1", Items: []ext.ViewItem{{ID: "c", Label: "cherry"}},
+					}})
+				}()
+				return
+			}
 			msg := fmt.Sprintf("view %d kind=%d item=%s key=%s", e.View, e.Kind, e.Item, e.Key)
 			if _, ok := paneKnown.Load(e.View); !ok && paneWaiting.Load() > 0 {
 				// Wait の pane/open の応答の ID を覚える前に届いた知らせ（#575）。
@@ -1154,7 +1232,7 @@ func fakeSpecs(t *testing.T) []exthost.Spec {
 				act(ext.ActivationCommand, "fake.input"), act(ext.ActivationCommand, "fake.inputcancel"),
 				act(ext.ActivationCommand, "fake.inputseq"), act(ext.ActivationCommand, "fake.setreg"),
 				act(ext.ActivationCommand, "fake.opentabs"), act(ext.ActivationCommand, "fake.openp"),
-				act(ext.ActivationCommand, "fake.opentab"),
+				act(ext.ActivationCommand, "fake.opentab"), act(ext.ActivationCommand, "fake.syncfinder"),
 			},
 			Contributes: ext.Contributes{
 				TextObjects: []ext.Contribution{contrib("fake.line", "il"), contrib("fake.slow", "is"), contrib("fake.hang", "ih")},
@@ -1169,7 +1247,7 @@ func fakeSpecs(t *testing.T) []exthost.Spec {
 					contrib("fake.popup", ""), contrib("fake.headdiff", ""), contrib("fake.pane", ""), contrib("fake.list", ""),
 					contrib("fake.exec", ""), contrib("fake.input", `\i`), contrib("fake.mixed", `\m`), contrib("fake.inputexit", `\x`),
 					contrib("fake.inputcancel", ""), contrib("fake.inputseq", ""), contrib("fake.setreg", ""),
-					contrib("fake.opentabs", ""), contrib("fake.openp", ""), contrib("fake.opentab", ""),
+					contrib("fake.opentabs", ""), contrib("fake.openp", ""), contrib("fake.opentab", ""), contrib("fake.syncfinder", ""),
 				},
 				// ポップアップの中だけで効くキー（FR-69）。x は本体では文字を消すキーで、ポップアップの中ではこちらが先に効く。
 				// gx は g で始まるので、gg はキーの列が当たらずに本体の gg として動く。

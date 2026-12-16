@@ -68,7 +68,9 @@ type earlyEvents struct {
 	input     *inputState
 	selected  *string
 	selection uint64
-	closed    bool
+	// reply は、再生中の選択（view/selectSync）の応答の関数である。それ以外の選択では nil である（choose）。
+	reply  server.ViewKeyReply
+	closed bool
 }
 
 // resumeState は、finder.resume で開き直すための、最後のファインダーの種類と場所と入力である。
@@ -205,7 +207,11 @@ func (f *finder) onView(_ context.Context, e *server.ViewEvent) {
 			}
 		case server.ViewSelected:
 			item := e.Item
-			ev.selected, ev.selection = &item, e.Selection
+			if ev.reply != nil {
+				// 前の再生中の選択に、選び直しで答えないまま残さない。
+				_ = ev.reply(ext.ViewKeyResult{})
+			}
+			ev.selected, ev.selection, ev.reply = &item, e.Selection, e.Defer()
 		case server.ViewClosed:
 			ev.closed = true
 		case server.ViewKey, server.ViewExpanded, server.ViewTabChanged, server.ViewChildSelected:
@@ -221,7 +227,8 @@ func (f *finder) onView(_ context.Context, e *server.ViewEvent) {
 	case server.ViewInputChanged:
 		p.setInput(inputState{text: e.Item, seq: e.Seq})
 	case server.ViewSelected:
-		go p.choose(e.Item, e.Selection)
+		// 再生中（view/selectSync）は、選んだ項目への処理を終えてから応答する（Defer。#676）。
+		go p.choose(e.Item, e.Selection, e.Defer())
 	case server.ViewClosed:
 		p.cancel()
 	case server.ViewKey, server.ViewExpanded, server.ViewTabChanged, server.ViewChildSelected:
@@ -337,6 +344,9 @@ func (p *picker) show(done func()) error {
 		// 開いた応答より先に閉じた知らせが届いた。goroutine と子プロセスを始めない（PR #249 のレビューの推奨 5）。
 		p.f.mu.Unlock()
 		p.cancel()
+		if early.reply != nil {
+			_ = early.reply(ext.ViewKeyResult{})
+		}
 		return nil
 	}
 	p.f.pickers[r.View] = p
@@ -347,7 +357,7 @@ func (p *picker) show(done func()) error {
 	go p.loop()
 	p.poke()
 	if early != nil && early.selected != nil {
-		go p.choose(*early.selected, early.selection)
+		go p.choose(*early.selected, early.selection, early.reply)
 	}
 	return nil
 }
@@ -422,15 +432,24 @@ func (p *picker) loop() {
 var grepHook func(in inputState) (done func())
 
 // send は、今の候補を今の入力で絞り込み、view/update で送る。
+// 候補をまだ足している途中（ファイルの一覧の読み込み、rg の検索）なら、Loading を真にして送る。本体は、再生中の <CR> を、
+// Loading が偽の一覧が届くまで確定させない（#676）。
 func (p *picker) send() {
-	c, seq := p.component()
-	if err := p.f.srv.UpdateView(ext.ViewUpdateParams{View: p.view, Seq: seq, Component: c}); err != nil {
+	c, seq, loading := p.componentState()
+	if err := p.f.srv.UpdateView(ext.ViewUpdateParams{View: p.view, Seq: seq, Component: c, Loading: loading}); err != nil {
 		fmt.Fprintf(os.Stderr, "view/update: %v\n", err)
 	}
 }
 
 // component は、今の候補を今の入力で絞り込んだ部品と、その入力の番号を返す。検索（grep）では候補を絞らずに並べる。
 func (p *picker) component() (ext.ViewComponent, uint64) {
+	c, seq, _ := p.componentState()
+	return c, seq
+}
+
+// componentState は、component と同じものに加えて、その一覧が候補をまだ足している途中か（読めなかったときは偽）を返す。
+// 部品と同じ鍵の中で読むので、足し終えた後の一覧に途中の印が付くことも、途中の一覧に足し終えた印が付くことも無い。
+func (p *picker) componentState() (ext.ViewComponent, uint64, bool) {
 	p.f.mu.Lock()
 	limit := p.f.limit
 	p.f.mu.Unlock()
@@ -470,7 +489,7 @@ func (p *picker) component() (ext.ViewComponent, uint64) {
 	}
 	// プレビューを付ける種類では、候補が届く前（検索の入力が空のとき）から欄を持たせ、最初の候補で窓の幅が変わらないようにする。
 	c := ext.ViewComponent{Kind: ext.ViewFinder, Title: title, Text: in.text, Items: out, Preview: previewKinds[p.kind]}
-	return c, in.seq
+	return c, in.seq, loading && perr == nil
 }
 
 // add は、候補を足す。
@@ -504,7 +523,12 @@ func cleanLabel(s string) string {
 
 // choose は、一覧で選ばれた項目 id を開く。ポップアップを閉じてから開く（開いた先のタブへカーソルを移すため）。
 // selection は view/select の選択の番号で、キーとコマンドの実行（editor/execute）に付けて返す。ループの外で呼ぶ。
-func (p *picker) choose(id string, selection uint64) {
+// reply は、再生中の選択（view/selectSync）の応答の関数で、ほかでは nil である。開き終えてから（開けなかったときも）応答する。
+// 本体は応答を受けてから再生の次のキーへ進む（#676）。
+func (p *picker) choose(id string, selection uint64, reply server.ViewKeyReply) {
+	if reply != nil {
+		defer func() { _ = reply(ext.ViewKeyResult{}) }()
+	}
 	p.mu.Lock()
 	it, ok := p.shown[id]
 	p.mu.Unlock()

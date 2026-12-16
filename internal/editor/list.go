@@ -79,7 +79,8 @@ var errExecuteNotSelected = errors.New("editor/execute は、拡張機能が開�
 // 次をすべて満たすときだけ、選んだ client を操作中の client にして実行する。満たさなければ実行せずに誤りで応答する。
 //
 //   - params の selection が、その拡張機能のポップアップで利用者が最後に選んだ（view/select）ときの番号と一致する。1 回の選択に 1 回だけ
-//   - 選んだ client が、ノーマルモードで入力の途中でない（viewIdle。FR-63 の focusOwner と同じ判定）。外部のコマンドか再生中の拡張機能の結果を待っていない
+//   - 選んだ client が、ノーマルモードで入力の途中でない（viewIdle。FR-63 の focusOwner と同じ判定）。外部のコマンドか再生中の拡張機能の結果を待っていない。
+//     ただし、再生中にその拡張機能のファインダーで選んだ項目への応答（view/selectSync）を待っている間は受け付ける（#676）
 //   - command なら、コマンドの一覧（listCommands）の名前か最短の形と完全に一致する（範囲、引数、| を含む行は断る）
 //
 // 実行は editorExecute が行う。
@@ -94,11 +95,14 @@ func (e *Editor) editorExecuteRequest(ev *exthost.EditorExecuteRequest) {
 	}
 	delete(e.execGrants, ev.Extension)
 	var refuse error
+	var held bool
 	e.withView(g.client, func() {
+		// 再生中にファインダーで選んだ項目の実行は、その応答（view/selectSync）を待つ間に届くので受け付ける（finderreplay.go。#676）。
+		held = e.selectWaitFor(ev.Extension)
 		switch {
 		case p.Command != "" && !e.knownCommand(p.Command):
 			refuse = fmt.Errorf("コマンド %q はコマンドの一覧にありません（範囲と引数は付けられません）", p.Command)
-		case e.suspension() != nil || !e.viewIdle():
+		case (e.suspension() != nil && !held) || !e.viewIdle():
 			refuse = errors.New("入力の途中か待っている間なので、ファインダーで選んだものを実行しませんでした")
 		}
 		if refuse != nil {
@@ -110,6 +114,13 @@ func (e *Editor) editorExecuteRequest(ev *exthost.EditorExecuteRequest) {
 		return
 	}
 	_ = ev.Reply()
+	if held {
+		// 待ちの中で実行すると、キーマップの展開の残りが待ちに預けられて再生の残りの後に回るなど、再生の残りと混ざる（PR #694 のレビューの必須 1）。
+		// 再生の外で実行すると、入れ子の深さと再生中の問い合わせの待ちを失う（再レビューの必須 1、必須 2）。
+		// 実行は待ちに預け、応答を受けた keyReplayAnswered が、再生の残りの先頭にキーの列として差し込み、再生と同じ経路で解釈させる。
+		g.client.replay.exec = &p
+		return
+	}
 	// 実行は操作中の client として行う（キーを打ったのと同じ）。終わった後も、その client を操作中のままにする。
 	e.useClient(g.client)
 	e.editorExecute(p)
@@ -119,6 +130,29 @@ func (e *Editor) editorExecuteRequest(ev *exthost.EditorExecuteRequest) {
 // knownCommand は、name がコマンドの一覧（listCommands）の名前か最短の形と完全に一致するかを返す。
 func (e *Editor) knownCommand(name string) bool {
 	return slices.ContainsFunc(e.listCommands(), func(c ext.ListCommand) bool { return c.Name == name || (c.Short != "" && c.Short == name) })
+}
+
+// keyRowOf は、キーの一覧（keyRows）から表記 label の行を引く。同じ表記の行が複数あれば（< の n と v など）、ノーマルモードの行を選ぶ。
+// 無ければ誤りを返す。
+func (e *Editor) keyRowOf(label string) (keyRow, error) {
+	rows := e.keyRows("", nil)
+	pick := -1
+	for i, r := range rows {
+		if r.Label != label {
+			continue
+		}
+		if pick < 0 {
+			pick = i
+		}
+		if r.Modes&input.MapNormal != 0 && !r.CommandLine {
+			pick = i
+			break
+		}
+	}
+	if pick < 0 {
+		return keyRow{}, fmt.Errorf("キー %s はキーの一覧にありません", label)
+	}
+	return rows[pick], nil
 }
 
 // editorExecute は、editor/execute を、読み込んでいる client（操作中の client にしてある）で行う。editorExecuteRequest が確かめた後に呼ぶ。
@@ -140,25 +174,12 @@ func (e *Editor) editorExecute(p ext.EditorExecuteParams) {
 		return
 	}
 	if p.Keys != "" {
-		rows := e.keyRows("", nil)
-		pick := -1
-		for i, r := range rows {
-			if r.Label != p.Keys {
-				continue
-			}
-			if pick < 0 {
-				pick = i
-			}
-			if r.Modes&input.MapNormal != 0 && !r.CommandLine {
-				pick = i
-				break
-			}
-		}
-		if pick < 0 {
-			e.showError(fmt.Errorf("キー %s はキーの一覧にありません", p.Keys))
+		r, err := e.keyRowOf(p.Keys)
+		if err != nil {
+			e.showError(err)
 			return
 		}
-		e.selectKeyRow(rows[pick])
+		e.selectKeyRow(r)
 		return
 	}
 	keys := []editcmd.Key{editcmd.Rune(':')}
