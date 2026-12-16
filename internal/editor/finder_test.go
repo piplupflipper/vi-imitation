@@ -317,6 +317,61 @@ func TestFinderMacro(t *testing.T) {
 	}
 }
 
+// ファインダーの <CR> の後にキーが続くマクロ（qa<Space>fl で語を打って <CR> の後に j）を再生すると、<CR> は答えた一覧が届いてから選び、
+// 拡張機能が選んだ行へ移し終えてから j を働かせる。j がファインダーの入力の行に入って、ファインダーが開いたまま残ることは無い（#676）。
+// 回数付きの再生（3@a）も、1 回ごとに待つ。
+//
+// req: FR-19, FR-106
+func TestFinderMacroKeysAfterSelect(t *testing.T) {
+	spec := buildFinder(t)
+	dir := writeFiles(t, map[string]string{"a.txt": "one\ntwo\nalpha line\nafter alpha\nbeta line\nafter b\nx1\nx2\nx3\nx4\n"})
+	h := start(t, Config{WorkDir: dir, Extensions: []exthost.Spec{spec}, Options: noIcons}, "a.txt")
+	h.keys("qa<Space>fl")
+	h.eventually("記録中のファインダー", func() bool { return strings.Contains(finderText(h.e), "beta line") })
+	h.keys("beta")
+	h.eventually("絞った一覧", func() bool { return finderText(h.e) == "5: beta line" })
+	h.keys("<CR>")
+	h.eventually("選んだ行", func() bool { return h.e.float == nil && h.e.cur.state.Cursor().Line == 4 })
+	h.keys("jq")
+	h.settle()
+	if got := h.cursor().Line; got != 5 {
+		t.Fatalf("記録の後の行 = %d", got)
+	}
+	// 記録の中身は、打ったキーのままである。
+	var rec string
+	h.e.do(func() { r, _ := h.e.cur.state.Registers().Get('a'); rec = r.Text })
+	if rec != " flbeta\rj" {
+		t.Errorf("記録 = %q", rec)
+	}
+	replayed := func(what string) {
+		t.Helper()
+		h.eventually(what, func() bool { return h.e.float == nil && !h.e.replayPending() })
+		h.settle()
+	}
+	h.keys("gg@a")
+	replayed("@a の後")
+	if got, mode := h.cursor().Line, h.mode(); got != 5 || mode != command.ModeNormal {
+		t.Errorf("@a の後: 行 %d、モード %v（6 行目のノーマルモードのはず）", got+1, mode)
+	}
+
+	// <CR> の後に dd、ix<Esc> が続くマクロも、選んだ行で働く。3@a は 1 回ごとに選んでから続ける。
+	set := func(keys string) {
+		h.e.do(func() { h.e.cur.state.Registers().Set('a', command.Register{Text: keys}) })
+	}
+	set(" flbeta\rix\x1b")
+	h.keys("gg3@a")
+	replayed("3@a（ix<Esc>）の後")
+	if got := h.text(); got != "one\ntwo\nalpha line\nafter alpha\nxxxbeta line\nafter b\nx1\nx2\nx3\nx4" {
+		t.Errorf("3@a（ix<Esc>）の後: %q", got)
+	}
+	set(" flxxxbeta\rdd")
+	h.keys("gg@a")
+	replayed("@a（dd）の後")
+	if got, line := h.text(), h.cursor().Line; got != "one\ntwo\nalpha line\nafter alpha\nafter b\nx1\nx2\nx3\nx4" || line != 4 {
+		t.Errorf("@a（dd）の後: %q、行 %d", got, line+1)
+	}
+}
+
 // ファインダーを開く再帰のマクロ（qa<Space>ff<Esc>@aq の後の @a）は、待ちを挟まない再帰と同じく入れ子の上限（maxPlayDepth）で止まる。
 // <C-c> を打てば、上限より前に止まる（PR #249 の 4 回目の確認の必須）。
 //

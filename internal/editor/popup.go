@@ -472,6 +472,8 @@ func (e *Editor) closeFloat(notify bool) {
 		e.noteViewClient(f, viewActOther)
 		e.sendViewNotify(f, ext.MethodViewClosed, ext.ViewClosedParams{View: ext.ViewID(f.id)})
 	}
+	// 再生中の <CR> が答えた一覧を待っていたなら、選べないので再生を止める（finderreplay.go。#676）。
+	e.selectClosed(f)
 }
 
 // firstTab は、読み込んでいる client の最初のタブを返す。タブが無ければ nil である。
@@ -601,10 +603,15 @@ func (e *Editor) popupStateKey(bs *bufferState, k editcmd.Key, insert bool) (boo
 	if !done {
 		return false, held, nil
 	}
+	// 再生中のファインダーの <CR>（finderreplay.go）は、閉じてバッファが替わっても、待ち（ErrQueryPending）か送れなかった誤りを返す。
+	// 続きは、待ちが終わった後に keyReplayAnswered が替わった先のバッファで再生する。
+	if err := f.takeKeyErr(); err != nil {
+		return true, nil, err
+	}
 	if e.cur != bs {
 		return true, nil, command.ErrBufferSwitched
 	}
-	return true, nil, f.takeKeyErr()
+	return true, nil, nil
 }
 
 // takeKeyErr は、popupKey が残した操作の失敗（keyErr）を返して消す。
@@ -692,6 +699,11 @@ func (e *Editor) finderKey(f *floatState, k editcmd.Key, insert bool) bool {
 		// 一覧がまだ今の入力に答えていなければ（打ってすぐの <CR>、マクロの再生）、答えた一覧が届いてから選ぶ（finderUpdate）。
 		// 届く前の一覧の項目を選ぶと、記録したときと違う項目を選ぶためである（PR #249 のレビューの必須 2）。
 		e.notifyInputChange(f)
+		if f.ext != "" && f.bs.state.Replaying() {
+			// 再生中は、選んで拡張機能が処理し終えるまで再生を止める（finderreplay.go。#676）。止めないと、続くキーが
+			// 答えた一覧の届く前の入力の行に入るか、拡張機能が開く前の位置で働く。再生でなければ待たない。
+			f.keyErr = e.startSelectReplay(f)
+		}
 		if f.listSeq < f.inputSeq {
 			f.pendingSelect = true
 			break
@@ -923,9 +935,13 @@ func (e *Editor) selectFloat(f *floatState) {
 	}
 	if f.kind == floatFinder {
 		// 一覧が空でも送る（Item は空）。入力の中身で何かをする拡張機能（入力をそのまま検索に使うなど）のためである。
-		e.notifyView(f, ext.MethodViewSelect, ext.ViewSelectParams{
-			View: ext.ViewID(f.id), Item: floatItem(f), Input: f.bs.buf.Line(0), Selection: e.selectionFor(f),
-		})
+		p := ext.ViewSelectParams{View: ext.ViewID(f.id), Item: floatItem(f), Input: f.bs.buf.Line(0), Selection: e.selectionFor(f)}
+		if w := e.selectWaitOf(f); w != nil {
+			// 再生中の <CR>（finderKey）。view/selectSync を送り、応答を待ってから再生を続ける（finderreplay.go。#676）。
+			e.sendSelectReplay(w, f, p)
+			return
+		}
+		e.notifyView(f, ext.MethodViewSelect, p)
 		e.closeSelected(f)
 		return
 	}

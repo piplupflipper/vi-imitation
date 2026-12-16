@@ -43,7 +43,9 @@ type changesPicker struct {
 type earlyEvents struct {
 	input    *inputState
 	selected *string
-	closed   bool
+	// reply は、再生中の選択（view/selectSync）の応答の関数である。それ以外の選択では nil である（choose）。
+	reply  server.ViewKeyReply
+	closed bool
 }
 
 // inputState は、入力の行の中身と番号（ext.InputChangeParams.Seq）である。
@@ -169,13 +171,16 @@ func (x *extension) openChanges(ctx context.Context, dir, spec string) bool {
 		x.pickers[r.View] = p
 	}
 	x.mu.Unlock()
-	if early != nil && !early.closed {
+	switch {
+	case early != nil && !early.closed:
 		if early.input != nil {
 			go p.send(*early.input)
 		}
 		if early.selected != nil {
-			go p.choose(*early.selected)
+			go p.choose(*early.selected, early.reply)
 		}
+	case early != nil && early.reply != nil:
+		_ = early.reply(ext.ViewKeyResult{})
 	}
 	return true
 }
@@ -197,7 +202,11 @@ func (x *extension) onView(_ context.Context, e *server.ViewEvent) {
 			}
 		case server.ViewSelected:
 			item := e.Item
-			ev.selected = &item
+			if ev.reply != nil {
+				// 前の再生中の選択に、選び直しで答えないまま残さない。
+				_ = ev.reply(ext.ViewKeyResult{})
+			}
+			ev.selected, ev.reply = &item, e.Defer()
 		case server.ViewClosed:
 			ev.closed = true
 		case server.ViewKey, server.ViewExpanded, server.ViewTabChanged, server.ViewChildSelected:
@@ -214,7 +223,8 @@ func (x *extension) onView(_ context.Context, e *server.ViewEvent) {
 		// 本体は、最後に送った input/change より古い Seq の一覧を捨てるので、goroutine の終わる順が前後してもよい。
 		go p.send(inputState{text: e.Item, seq: e.Seq})
 	case server.ViewSelected:
-		go p.choose(e.Item)
+		// 再生中（view/selectSync）は、開き終えてから応答する（Defer。#676）。
+		go p.choose(e.Item, e.Defer())
 	case server.ViewClosed, server.ViewKey, server.ViewExpanded, server.ViewTabChanged, server.ViewChildSelected:
 	}
 }
@@ -255,7 +265,11 @@ func (p *changesPicker) component(query string) ext.ViewComponent {
 
 // choose は、一覧で選ばれた項目 id のファイルを開いて見比べる。ポップアップを閉じてから開く（開いた先のタブへカーソルを移すため）。
 // ループの外で呼ぶ。一覧が空のときの <CR>（id が空）は、ポップアップを閉じるだけにする。
-func (p *changesPicker) choose(id string) {
+// reply は、再生中の選択（view/selectSync）の応答の関数で、ほかでは nil である。開き終えてから（開けなかったときも）応答する（#676）。
+func (p *changesPicker) choose(id string, reply server.ViewKeyReply) {
+	if reply != nil {
+		defer func() { _ = reply(ext.ViewKeyResult{}) }()
+	}
 	_ = p.x.server.CloseView(p.view)
 	p.x.mu.Lock()
 	delete(p.x.pickers, p.view)

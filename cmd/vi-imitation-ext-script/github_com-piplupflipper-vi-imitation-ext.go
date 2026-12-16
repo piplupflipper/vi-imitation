@@ -12,7 +12,7 @@ import (
 func init() {
 	Symbols["github.com/piplupflipper/vi-imitation/ext/ext"] = map[string]reflect.Value{
 		// function, constant and variable definitions
-		"APIVersion":                    reflect.ValueOf(constant.MakeFromLiteral("\"0.43.0\"", token.STRING, 0)),
+		"APIVersion":                    reflect.ValueOf(constant.MakeFromLiteral("\"0.44.0\"", token.STRING, 0)),
 		"ActivationCommand":             reflect.ValueOf(ext.ActivationCommand),
 		"ActivationFileType":            reflect.ValueOf(ext.ActivationFileType),
 		"ActivationMotion":              reflect.ValueOf(ext.ActivationMotion),
@@ -139,6 +139,7 @@ func init() {
 		"MethodViewKey":                 reflect.ValueOf(constant.MakeFromLiteral("\"view/key\"", token.STRING, 0)),
 		"MethodViewKeySync":             reflect.ValueOf(constant.MakeFromLiteral("\"view/keySync\"", token.STRING, 0)),
 		"MethodViewSelect":              reflect.ValueOf(constant.MakeFromLiteral("\"view/select\"", token.STRING, 0)),
+		"MethodViewSelectSync":          reflect.ValueOf(constant.MakeFromLiteral("\"view/selectSync\"", token.STRING, 0)),
 		"MethodViewTabChange":           reflect.ValueOf(constant.MakeFromLiteral("\"view/tabChange\"", token.STRING, 0)),
 		"MethodViewUpdate":              reflect.ValueOf(constant.MakeFromLiteral("\"view/update\"", token.STRING, 0)),
 		"MethodVirtualTextSet":          reflect.ValueOf(constant.MakeFromLiteral("\"virtualText/set\"", token.STRING, 0)),

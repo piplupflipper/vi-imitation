@@ -81,7 +81,8 @@ func (x *extension) onView(_ context.Context, e *server.ViewEvent) {
 		// 本体は、最後に送った input/change より古い Seq の一覧を捨てるので、goroutine の終わる順が前後してもよい。
 		go p.send(e.Item, e.Seq)
 	case server.ViewSelected:
-		go p.choose(e.Item)
+		// 再生中（view/selectSync）は、移り終えてから応答する（Defer。#676）。
+		go p.choose(e.Item, e.Defer())
 	case server.ViewClosed, server.ViewKey, server.ViewExpanded, server.ViewTabChanged, server.ViewChildSelected:
 	}
 }
@@ -138,9 +139,14 @@ func targetPreview(op ext.EditorOpenParams) *ext.ViewPreview {
 
 // choose は、一覧で選ばれた項目 id の場所へ移る。ポップアップを閉じてから移る（移る前の位置をジャンプリストに残すのは本体の editor/open）。
 // ループの外で呼ぶ。一覧が空のときの <CR>（id が空）は、ポップアップを閉じるだけにする。
+// reply は、再生中の選択（view/selectSync）の応答の関数で、ほかでは nil である。移り終えてから（移れなかったときも）応答する。
+// 本体は応答を受けてから再生の次のキーへ進む（#676）。
 //
 // req: FR-418
-func (p *listPicker) choose(id string) {
+func (p *listPicker) choose(id string, reply server.ViewKeyReply) {
+	if reply != nil {
+		defer func() { _ = reply(ext.ViewKeyResult{}) }()
+	}
 	// 閉じる前に外し、閉じた後に届く知らせ（先打ちの入力）で view/update を送らないようにする。
 	p.x.listMu.Lock()
 	delete(p.x.lists, p.view)

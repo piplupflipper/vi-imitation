@@ -79,7 +79,8 @@ var errExecuteNotSelected = errors.New("editor/execute は、拡張機能が開�
 // 次をすべて満たすときだけ、選んだ client を操作中の client にして実行する。満たさなければ実行せずに誤りで応答する。
 //
 //   - params の selection が、その拡張機能のポップアップで利用者が最後に選んだ（view/select）ときの番号と一致する。1 回の選択に 1 回だけ
-//   - 選んだ client が、ノーマルモードで入力の途中でない（viewIdle。FR-63 の focusOwner と同じ判定）。外部のコマンドか再生中の拡張機能の結果を待っていない
+//   - 選んだ client が、ノーマルモードで入力の途中でない（viewIdle。FR-63 の focusOwner と同じ判定）。外部のコマンドか再生中の拡張機能の結果を待っていない。
+//     ただし、再生中にその拡張機能のファインダーで選んだ項目への応答（view/selectSync）を待っている間は受け付ける（#676）
 //   - command なら、コマンドの一覧（listCommands）の名前か最短の形と完全に一致する（範囲、引数、| を含む行は断る）
 //
 // 実行は editorExecute が行う。
@@ -98,7 +99,8 @@ func (e *Editor) editorExecuteRequest(ev *exthost.EditorExecuteRequest) {
 		switch {
 		case p.Command != "" && !e.knownCommand(p.Command):
 			refuse = fmt.Errorf("コマンド %q はコマンドの一覧にありません（範囲と引数は付けられません）", p.Command)
-		case e.suspension() != nil || !e.viewIdle():
+		case (e.suspension() != nil && !e.selectWaitFor(ev.Extension)) || !e.viewIdle():
+			// 再生中にファインダーで選んだ項目の実行は、その応答（view/selectSync）を待つ間に届くので受け付ける（finderreplay.go。#676）。
 			refuse = errors.New("入力の途中か待っている間なので、ファインダーで選んだものを実行しませんでした")
 		}
 		if refuse != nil {

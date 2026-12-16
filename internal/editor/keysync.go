@@ -79,7 +79,7 @@ func (e *Editor) sendKeyReplay(f *floatState, id string, p ext.ViewKeyParams) er
 		return errExtension(ref, err)
 	}
 	if old := c.replay; old != nil {
-		old.q.Cancel()
+		old.drop()
 	}
 	c.replay = &replayWait{q: q, tag: tag, bs: e.cur, client: c, ref: ref, key: true, float: f}
 	return command.ErrQueryPending
@@ -100,6 +100,9 @@ func (e *Editor) keyReplayAnswered(c *clientView, w *replayWait, r *exthost.Quer
 		err = command.ErrInterrupted
 	case c.inputClosed:
 		err = errors.New("端末が閉じたので、再生を止めました")
+	case w.selecting && r.Err != nil && !errors.Is(r.Err, exthost.ErrTimeout):
+		// ファインダーの <CR> の待ち（finderreplay.go。#676）。
+		err = e.selectAnswerErr(w, r.Err)
 	case errors.Is(r.Err, exthost.ErrTimeout):
 		err = fmt.Errorf("再生の途中で拡張機能 %s の %s の結果を %s 待ったので、再生を止めました", w.ref.Extension, w.ref.ID, e.replayTimeout())
 	case r.Err != nil:

@@ -142,6 +142,19 @@ func runFakeExt(mode string) int {
 			}()
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
+		// fake.syncfinder は、fakePopup の finder を開く。再生中（sync）は、標準のファインダーと同じく、開いてから応答する（#676）。
+		s.CommandAsync("fake.syncfinder", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams, reply func(ext.CommandExecuteResult, error)) {
+			sync := p.Sync
+			if !sync {
+				reply(ext.CommandExecuteResult{OK: true}, nil)
+			}
+			go func() {
+				_, _ = s.OpenPopup(hostCtx, fakePopup("finder"))
+				if sync {
+					reply(ext.CommandExecuteResult{OK: true}, nil)
+				}
+			}()
+		})
 		// fake.headdiff は、buffer/create で編集を禁止した "HEAD:x" のバッファ（中身は one と TWO の 2 行）を作り、
 		// diff/start でカーソルのあるバッファ（A）と見比べさせる（#245。git 連携の拡張機能の代役）。
 		// 引数が数なら、作らずにその番号のバッファを B にし、notab なら、作った 2 つのバッファを見比べさせる。
@@ -381,6 +394,17 @@ func runFakeExt(mode string) int {
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
 		s.OnView(func(_ context.Context, e *server.ViewEvent) {
+			// 再生中のファインダーの選択（view/selectSync。#676）。cherry（c）を入力 f:ch で選んだら応答しない（再生の期限で止まる）。
+			// 入力 f:cherr で選んだら、応答せずに拡張機能のプロセスを終わらせる。
+			// 入力が f:die になったら（<CR> が送る input/change）、一覧を返さずに終わらせる（答えた一覧を待つ間に終わる）。
+			switch {
+			case e.Kind == server.ViewSelected && e.Sync && e.Item == "c" && e.Input == "f:ch":
+				_ = e.Defer()
+			case e.Kind == server.ViewSelected && e.Sync && e.Item == "c" && e.Input == "f:cherr":
+				os.Exit(3)
+			case e.Kind == server.ViewInputChanged && e.Item == "f:die":
+				os.Exit(3)
+			}
 			msg := fmt.Sprintf("view %d kind=%d item=%s key=%s", e.View, e.Kind, e.Item, e.Key)
 			if _, ok := paneKnown.Load(e.View); !ok && paneWaiting.Load() > 0 {
 				// Wait の pane/open の応答の ID を覚える前に届いた知らせ（#575）。
@@ -1154,7 +1178,7 @@ func fakeSpecs(t *testing.T) []exthost.Spec {
 				act(ext.ActivationCommand, "fake.input"), act(ext.ActivationCommand, "fake.inputcancel"),
 				act(ext.ActivationCommand, "fake.inputseq"), act(ext.ActivationCommand, "fake.setreg"),
 				act(ext.ActivationCommand, "fake.opentabs"), act(ext.ActivationCommand, "fake.openp"),
-				act(ext.ActivationCommand, "fake.opentab"),
+				act(ext.ActivationCommand, "fake.opentab"), act(ext.ActivationCommand, "fake.syncfinder"),
 			},
 			Contributes: ext.Contributes{
 				TextObjects: []ext.Contribution{contrib("fake.line", "il"), contrib("fake.slow", "is"), contrib("fake.hang", "ih")},
@@ -1169,7 +1193,7 @@ func fakeSpecs(t *testing.T) []exthost.Spec {
 					contrib("fake.popup", ""), contrib("fake.headdiff", ""), contrib("fake.pane", ""), contrib("fake.list", ""),
 					contrib("fake.exec", ""), contrib("fake.input", `\i`), contrib("fake.mixed", `\m`), contrib("fake.inputexit", `\x`),
 					contrib("fake.inputcancel", ""), contrib("fake.inputseq", ""), contrib("fake.setreg", ""),
-					contrib("fake.opentabs", ""), contrib("fake.openp", ""), contrib("fake.opentab", ""),
+					contrib("fake.opentabs", ""), contrib("fake.openp", ""), contrib("fake.opentab", ""), contrib("fake.syncfinder", ""),
 				},
 				// ポップアップの中だけで効くキー（FR-69）。x は本体では文字を消すキーで、ポップアップの中ではこちらが先に効く。
 				// gx は g で始まるので、gg はキーの列が当たらずに本体の gg として動く。

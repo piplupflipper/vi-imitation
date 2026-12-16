@@ -68,7 +68,9 @@ type earlyEvents struct {
 	input     *inputState
 	selected  *string
 	selection uint64
-	closed    bool
+	// reply は、再生中の選択（view/selectSync）の応答の関数である。それ以外の選択では nil である（choose）。
+	reply  server.ViewKeyReply
+	closed bool
 }
 
 // resumeState は、finder.resume で開き直すための、最後のファインダーの種類と場所と入力である。
@@ -205,7 +207,11 @@ func (f *finder) onView(_ context.Context, e *server.ViewEvent) {
 			}
 		case server.ViewSelected:
 			item := e.Item
-			ev.selected, ev.selection = &item, e.Selection
+			if ev.reply != nil {
+				// 前の再生中の選択に、選び直しで答えないまま残さない。
+				_ = ev.reply(ext.ViewKeyResult{})
+			}
+			ev.selected, ev.selection, ev.reply = &item, e.Selection, e.Defer()
 		case server.ViewClosed:
 			ev.closed = true
 		case server.ViewKey, server.ViewExpanded, server.ViewTabChanged, server.ViewChildSelected:
@@ -221,7 +227,8 @@ func (f *finder) onView(_ context.Context, e *server.ViewEvent) {
 	case server.ViewInputChanged:
 		p.setInput(inputState{text: e.Item, seq: e.Seq})
 	case server.ViewSelected:
-		go p.choose(e.Item, e.Selection)
+		// 再生中（view/selectSync）は、選んだ項目への処理を終えてから応答する（Defer。#676）。
+		go p.choose(e.Item, e.Selection, e.Defer())
 	case server.ViewClosed:
 		p.cancel()
 	case server.ViewKey, server.ViewExpanded, server.ViewTabChanged, server.ViewChildSelected:
@@ -337,6 +344,9 @@ func (p *picker) show(done func()) error {
 		// 開いた応答より先に閉じた知らせが届いた。goroutine と子プロセスを始めない（PR #249 のレビューの推奨 5）。
 		p.f.mu.Unlock()
 		p.cancel()
+		if early.reply != nil {
+			_ = early.reply(ext.ViewKeyResult{})
+		}
 		return nil
 	}
 	p.f.pickers[r.View] = p
@@ -347,7 +357,7 @@ func (p *picker) show(done func()) error {
 	go p.loop()
 	p.poke()
 	if early != nil && early.selected != nil {
-		go p.choose(*early.selected, early.selection)
+		go p.choose(*early.selected, early.selection, early.reply)
 	}
 	return nil
 }
@@ -504,7 +514,12 @@ func cleanLabel(s string) string {
 
 // choose は、一覧で選ばれた項目 id を開く。ポップアップを閉じてから開く（開いた先のタブへカーソルを移すため）。
 // selection は view/select の選択の番号で、キーとコマンドの実行（editor/execute）に付けて返す。ループの外で呼ぶ。
-func (p *picker) choose(id string, selection uint64) {
+// reply は、再生中の選択（view/selectSync）の応答の関数で、ほかでは nil である。開き終えてから（開けなかったときも）応答する。
+// 本体は応答を受けてから再生の次のキーへ進む（#676）。
+func (p *picker) choose(id string, selection uint64, reply server.ViewKeyReply) {
+	if reply != nil {
+		defer func() { _ = reply(ext.ViewKeyResult{}) }()
+	}
 	p.mu.Lock()
 	it, ok := p.shown[id]
 	p.mu.Unlock()
