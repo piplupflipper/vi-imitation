@@ -36,6 +36,25 @@ func runCompletion(t *testing.T, enc encoding, extra string, items ...string) (e
 	return completionResult(json.RawMessage(raw), compRequest(enc), compCursor, false, func(string, ...any) {})
 }
 
+// TestCompletionPrefixOnly は、語の途中（"a 𝄞日f|o" の f の後ろ）の候補の置き換える範囲の終わりを、カーソルに切り詰めることを確かめる
+// （カーソルの後ろの文字を消さない。#683 のレビューの裁定要 2 への決め）。ふつうの TextEdit でカーソルの後ろまで返した候補（gopls）も、
+// InsertReplaceEdit の replace がカーソルの後ろまでの候補（insert を使う）も、カーソルまでになる。
+//
+// req: FR-431
+func TestCompletionPrefixOnly(t *testing.T) {
+	cursor := ext.Position{Line: 1, Byte: 10}
+	for _, item := range []string{
+		textEditItem("foo", 5, 7, "foo"),
+		`{"label": "foo", "textEdit": {"newText": "foo", "insert": {"start": {"line": 1, "character": 5}, "end": {"line": 1, "character": 6}}, "replace": {"start": {"line": 1, "character": 5}, "end": {"line": 1, "character": 7}}}}`,
+	} {
+		raw := json.RawMessage(`{"items": [` + item + `]}`)
+		res, _ := completionResult(raw, compRequest(encUTF16), cursor, false, func(string, ...any) {})
+		if len(res.Items) != 1 || res.Items[0].Start != 9 || res.Items[0].End != 10 {
+			t.Errorf("%s: items = %+v, want [9, 10)", item, res.Items)
+		}
+	}
+}
+
 // textEditItem は、範囲を 1 行目の文字の位置 [s, e) にした textEdit を持つ候補の JSON を返す。
 func textEditItem(label string, s, e int, newText string) string {
 	return fmt.Sprintf(`{"label": %q, "textEdit": {"range": {"start": {"line": 1, "character": %d}, "end": {"line": 1, "character": %d}}, "newText": %q}}`,

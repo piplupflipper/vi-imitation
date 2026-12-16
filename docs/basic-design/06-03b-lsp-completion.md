@@ -451,7 +451,7 @@ blink.cmp の preset の `enter` の `<C-k>`（シグネチャを出すか閉じ
 | `completion.signature` | 真偽 | エディタ全体 | `true` | 偽なら、シグネチャを出さない |
 
 一覧の行の数の上限は、コマンドラインの補完と同じ `completionMenu.height`（既定は 0 で画面に収まるだけ。同梱の設定の例は 12）を使う。
-`completion.enabled` をバッファごとにしたのは、ファイルの種類ごとに切れるようにするためである（本体のファイルの種類ごとの既定 `option.FileTypeDefaults` か `:set` で）。
+`completion.enabled` をバッファごとにしたのは、ファイルの種類ごとに切れるようにするためである（本体のファイルの種類ごとの既定 `option.FileTypeDefaults`、設定ファイルの `fileTypeOptions`、`:option.set` で。`:set` の Vim の名前の表には無いので `:set` では切れない。#683 のレビューの必須 1）。
 
 既定は、どれも出す側（オーナーの nvim の値）にした。
 本体の設定は、Vim の既定に合わせ、オーナーの値を同梱の設定の例に書くことが多い（FR-197 の `completionMenu.height`、FR-215 の `commandLine.popup`、インレイヒント）。
@@ -477,7 +477,7 @@ blink.cmp の preset の `enter` の `<C-k>`（シグネチャを出すか閉じ
 | `textDocument.completion.completionItem.documentationFormat` | `["markdown", "plaintext"]` | ホバーと同じ |
 | `textDocument.completion.completionItem.resolveSupport.properties` | `["documentation", "detail", "additionalTextEdits"]` | 解決で後から得るもの。blink.cmp は加えて `command` と `data` を名乗るが、`command` は実行せず、`data` は一覧の既定（`itemDefaults`）で受ける |
 | `textDocument.completion.completionItem.labelDetailsSupport` | `true` | `labelDetails` を候補の補足（`labelDetail`、`description`）にする |
-| `textDocument.completion.completionItem.insertReplaceSupport` | `false` | 置き換える範囲を 1 つ（`TextEdit`）で受ける。`InsertReplaceEdit` の 2 つの範囲から選ぶ規則を持たない |
+| `textDocument.completion.completionItem.insertReplaceSupport` | `true` | `InsertReplaceEdit` を受け、`insert` の範囲（カーソルの前だけ）を使う。カーソルの後ろの語を消さないため（#683 のレビューの裁定要 2 へのオーケストレータの決め。下の「範囲」の行）。#682 の時点では `false` だった |
 | `textDocument.completion.completionItem.insertTextModeSupport.valueSet` | `[1]`（`asIs`） | 改行を含む候補の字下げを変えない |
 | `textDocument.completion.completionItem.commitCharactersSupport`、`preselectSupport`、`deprecatedSupport` | `false` | 使わない |
 | `textDocument.completion.completionList.itemDefaults` | `["editRange", "insertTextFormat", "data"]` | 一覧の既定を読む |
@@ -493,7 +493,7 @@ blink.cmp の preset の `enter` の `<C-k>`（シグネチャを出すか閉じ
 | 送るかどうか | 言語サーバーが `completionProvider` を持たなければ `ok` を偽で答える。`trigger.kind` が `character` で、その文字が `completionProvider.triggerCharacters` に無ければ、言語サーバーへ送らずに候補 0 件で答える（`ok` は真）。`incomplete` は `TriggerForIncompleteCompletions`、ほかは `Invoked` か `TriggerCharacter` で送る |
 | 版 | 写しの版が params の `version` と違えば、`ext/server` の口がハンドラーを呼ばずに `ok` を偽で答える（#679）。本体は `buffer/change` を問い合わせより先に送るので、ふつうは一致する |
 | 取り消し | 本体の `$/cancel` で、言語サーバーへ `$/cancelRequest` を送る。同じバッファの前の問い合わせを待たずに次を送る（DAP の REPL の補完のように 1 つに限らない。言語サーバーは取り消しと並行の問い合わせを扱えるためである） |
-| 範囲 | `textEdit`（`TextEdit`）の範囲、無ければ一覧の `itemDefaults.editRange`（`Range` か、`insert` と `replace` の組なら `insert`）、それも無ければカーソルの前の語（文字、数字、`_`。`ext.CompletionWordStart`）の始まりからカーソルまでにする（DAP の REPL の補完の「置き換える範囲」の最後の段と同じ語。blink.cmp の語は `-` も含むが、多くの言語で演算子なので含めない）。`insertReplaceSupport` を偽と名乗っても `textEdit` に `InsertReplaceEdit` を返されたら、`itemDefaults.editRange` と同じく `insert` を使う（#682）。位置は `fromChar` で UTF-16 などの文字の位置をカーソルの行のバイトに直す（サロゲートペアの間を指す位置は文字の先頭へ、行末より後ろは行末へ寄せる）。始まりか終わりがカーソルの行に無い（行をまたぐか別の行の）範囲と、カーソルを含まない範囲の候補は、捨てて記録に件数を書く |
+| 範囲 | `textEdit`（`TextEdit`）の範囲、無ければ一覧の `itemDefaults.editRange`（`Range` か、`insert` と `replace` の組なら `insert`）、それも無ければカーソルの前の語（文字、数字、`_`。`ext.CompletionWordStart`）の始まりからカーソルまでにする（DAP の REPL の補完の「置き換える範囲」の最後の段と同じ語。blink.cmp の語は `-` も含むが、多くの言語で演算子なので含めない）。`textEdit` が `InsertReplaceEdit` なら、`itemDefaults.editRange` と同じく `insert` を使う。どの形でも、範囲の終わりはカーソルに切り詰め、カーソルの後ろの文字を置き換えない（#683。gopls は `TextEdit` で語の終わりまでの範囲を返し、`fmt.|Println` の前で `Sp` と打って `Sprint` を入れると `Println` が消えていた。blink.cmp の既定の `completion.keyword.range` の `prefix` に合わせた。既定の値は、上のコミットの `lua/blink/cmp/config/completion/keyword.lua` の `default = { range = 'prefix' }` を読んで確かめた）。位置は `fromChar` で UTF-16 などの文字の位置をカーソルの行のバイトに直す（サロゲートペアの間を指す位置は文字の先頭へ、行末より後ろは行末へ寄せる）。始まりか終わりがカーソルの行に無い（行をまたぐか別の行の）範囲と、カーソルを含まない範囲の候補は、捨てて記録に件数を書く |
 | 入れる文字列 | `textEdit.newText`、無ければ `insertText`、それも無ければ `label`。空なら候補を捨てる（本体の形で空の文字列を入れる候補は表せないため。#682） |
 | スニペット | `insertTextFormat`（無ければ一覧の既定）が 2（`Snippet`）の候補は捨て、ログに書く。`snippetSupport` を偽と名乗っても返す言語サーバーへの備えである（下の測りの 3 つは返さなかった） |
 | 名前、補足、種類 | 名前は `label`。`labelDetail` は `labelDetails.detail`（LSP 3.17 の `CompletionItemLabelDetails` の doc は、名前のすぐ後ろに空白なしで目立たなく出すとする）、`description` は `labelDetails.description`（同じ doc は、その後ろに目立たなく出し、完全な名前やファイルのパスに使うとする）。`labelDetails` が無ければ、`detail` の最初の行を 40 文字（仮。符号位置で数え、超えたら 39 文字と `…` にする。表示の幅は本体が一覧を描くときに測る。#682）までに切って `description` にする。どれも改行を空白に替える。種類は `CompletionItemKind` の名前の先頭を小文字にしたもの（`function`、`enumMember` など。`ext.CompletionKinds` の表。#679） |

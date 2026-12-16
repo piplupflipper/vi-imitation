@@ -107,8 +107,8 @@ type lspEditRange struct {
 // span は、置き換える範囲を返す。TextEdit なら range、InsertReplaceEdit と { insert, replace } なら insert、Range なら自身である。
 // 無ければ ok は false である。
 //
-// insertReplaceSupport を偽と名乗るので、言語サーバーは textEdit に InsertReplaceEdit を返さないはずだが、返されたら
-// itemDefaults.editRange の { insert, replace } と同じく insert を使う（カーソルの後ろの語を消さない、blink.cmp と Neovim の既定の側）。
+// insertReplaceSupport を真と名乗るので、言語サーバーは textEdit に InsertReplaceEdit を返しうる。そのときは itemDefaults.editRange の
+// { insert, replace } と同じく insert を使う（カーソルの後ろの語を消さない、blink.cmp の既定の側。#683）。
 func (r *lspEditRange) span() (lspRange, bool) {
 	switch {
 	case r.Range != nil:
@@ -417,7 +417,7 @@ type completionCandidate struct {
 //     editRange、それも無ければカーソルの前の語（ext.CompletionWordStart）の始まりからカーソルまで（lspEditRange.span）
 //   - 範囲は、問い合わせた版の行（r.lines）で UTF-16 などの文字の位置からバイトの位置に直す（fromChar。サロゲートペアの間は文字の先頭へ、
 //     行末より後ろは行末へ寄せる）。始まりと終わりがカーソルの行に無い（行をまたぐか別の行の）範囲、カーソルを含まない範囲、
-//     空白かタブ文字を含む範囲の候補は捨てる
+//     空白かタブ文字を含む範囲の候補は捨てる。残した候補の範囲の終わりはカーソルに切り詰める（カーソルの後ろの文字を消さない。#683）
 //   - スニペットの書式の候補と、入れる文字列が空の候補（本体の形で表せない）は捨てる
 //   - 打った語（範囲の始まりからカーソルまで）と filterText（無ければ label）を ext.MatchCompletion で照合し、合わない候補を捨てる
 //   - sortText（無ければ label）の昇順に並べ（同じものは答えの順）、ext.MaxCompletionItems 個を超えたら先頭のそれだけを
@@ -501,6 +501,10 @@ func completionResult(
 			badRange++
 			continue
 		}
+		// 置き換えるのはカーソルの前だけにし、カーソルの後ろの文字は消さない（blink.cmp の既定の completion.keyword.range の
+		// prefix と同じ。#683 のレビューの裁定要 2 へのオーケストレータの決め）。InsertReplaceEdit なら insert の範囲（span）を使い、
+		// ふつうの TextEdit でカーソルの後ろまで返した候補（gopls の語の途中）は、終わりをカーソルに切り詰める。
+		end = cursor.Byte
 		filter := it.FilterText
 		if ok, _ := ext.MatchCompletion(line[start:cursor.Byte], cmp.Or(filter, it.Label)); !ok {
 			continue
