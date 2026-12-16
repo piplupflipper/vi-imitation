@@ -59,7 +59,7 @@ func registerFakeCompletion(s *server.Server) {
 	})
 	// 打った語が slo で始まれば、答えを slowDelay だけ遅らせる（答えを待っている間のキーを確かめるため。取り消されたら誤りで答える）。
 	s.CompletionAsync(func(ctx context.Context, b *server.Buffer, p *ext.CompletionRequestParams, reply func(ext.CompletionRequestResult, error)) {
-		res, _ := fakeCompletionAnswer(b, p)
+		res := fakeCompletionAnswer(b, p)
 		before := b.Line(p.Position.Line)[:p.Position.Byte]
 		if !strings.HasPrefix(before[strings.LastIndexAny(before, " \t.")+1:], "slo") {
 			reply(res, nil)
@@ -78,7 +78,7 @@ func registerFakeCompletion(s *server.Server) {
 }
 
 // fakeCompletionAnswer は、偽の補完の提供者の completion/request の答えである（registerFakeCompletion の doc）。
-func fakeCompletionAnswer(b *server.Buffer, p *ext.CompletionRequestParams) (ext.CompletionRequestResult, error) {
+func fakeCompletionAnswer(b *server.Buffer, p *ext.CompletionRequestParams) ext.CompletionRequestResult {
 	{
 		line := b.Line(p.Position.Line)
 		cur := p.Position.Byte
@@ -97,14 +97,14 @@ func fakeCompletionAnswer(b *server.Buffer, p *ext.CompletionRequestParams) (ext
 			if ok, _ := ext.MatchCompletion("."+word, ".member"); ok {
 				res.Items = []ext.CompletionItem{{Label: "member", Text: ".member", Filter: ".member", Start: start - 1, End: end, Kind: "field"}}
 			}
-			return res, nil
+			return res
 		case strings.HasPrefix(word, "big"):
 			for i := range 1000 {
 				res.Items = append(res.Items, ext.CompletionItem{
 					Label: fmt.Sprintf("big%04d", i), Start: start, End: cur, Kind: "variable", Description: "pkg/big",
 				})
 			}
-			return res, nil
+			return res
 		}
 		for i, c := range fakeCands {
 			if ok, _ := ext.MatchCompletion(word, c.label); !ok {
@@ -119,7 +119,7 @@ func fakeCompletionAnswer(b *server.Buffer, p *ext.CompletionRequestParams) (ext
 			}
 			res.Items = append(res.Items, it)
 		}
-		return res, nil
+		return res
 	}
 }
 
