@@ -1,6 +1,7 @@
 package ext
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -55,6 +56,12 @@ func TestMatchCompletion(t *testing.T) {
 		{"__m", "__main__", true, true},
 		{"m_", "my_func", true, false},
 		{"a1", "arg_1", true, false},
+		// 不正な UTF-8 のバイトは、どの文字とも（同じバイトとも）合わない。
+		{"\xff", "\xfe", false, false},
+		{"\xff", "�", false, false},
+		{"\xff", "\xff", false, false},
+		{"a\xff", "a\xffb", false, false},
+		{"ab", "a\xffb", true, false},
 	}
 	for _, tt := range tests {
 		match, prefix := MatchCompletion(tt.typed, tt.filter)
@@ -92,9 +99,16 @@ func TestCompletionItemValidate(t *testing.T) {
 		{"補足の欄の改行", CompletionItem{Label: "a", Description: "x\r", Start: 14, End: 14}, 14, "description が改行"},
 		{"種類の改行", CompletionItem{Label: "a", Kind: "f\r", Start: 14, End: 14}, 14, "kind が改行"},
 		{"解決の ID が空", CompletionItem{Label: "a", Resolve: true, Start: 14, End: 14}, 14, "id が空"},
+		{"空の名前", CompletionItem{Text: "a", Start: 14, End: 14}, 14, "label が空"},
+		{"追加の編集", CompletionItem{Label: "a", Start: 13, End: 14, Edits: []Edit{ins(3, 13, "x"), ins(0, 0, "y")}}, 14, ""},
+		{"追加の編集が置き換える範囲と重なる", CompletionItem{
+			Label: "a", Start: 12, End: 14,
+			Edits: []Edit{ins(3, 13, "x")},
+		}, 14, "置き換える範囲と重なる"},
+		{"追加の編集が昇順", CompletionItem{Label: "a", Start: 13, End: 14, Edits: []Edit{ins(0, 0, "y"), ins(1, 0, "x")}}, 14, "降順"},
 	}
 	for _, tt := range tests {
-		err := tt.it.Validate(line, tt.cursor)
+		err := tt.it.Validate(line, Position{Line: 3, Byte: tt.cursor})
 		switch {
 		case tt.want == "" && err != nil:
 			t.Errorf("%s: %v", tt.name, err)
@@ -103,7 +117,7 @@ func TestCompletionItemValidate(t *testing.T) {
 		}
 	}
 	// 入れる文字列は改行を含んでよい（本体がそのまま入れる）。
-	if err := (&CompletionItem{Label: "f", Text: "f(\n)", Start: 14, End: 14}).Validate(line, 14); err != nil {
+	if err := (&CompletionItem{Label: "f", Text: "f(\n)", Start: 14, End: 14}).Validate(line, Position{Line: 3, Byte: 14}); err != nil {
 		t.Errorf("改行を含む入れる文字列: %v", err)
 	}
 }
@@ -132,6 +146,127 @@ func TestCompletionResolveResultValidate(t *testing.T) {
 	}
 }
 
+// ins は、行 line のバイト b への挿入の編集である。
+func ins(line, b int, text string) Edit {
+	p := Position{Line: line, Byte: b}
+	return Edit{Range: Range{Start: p, End: p}, Text: text}
+}
+
+// rep は、[(l1, b1), (l2, b2)) を text で置き換える編集である。
+func rep(l1, b1, l2, b2 int, text string) Edit {
+	return Edit{Range: Range{Start: Position{Line: l1, Byte: b1}, End: Position{Line: l2, Byte: b2}}, Text: text}
+}
+
+// 追加の編集は、どれも同じ版の中身を指し、開始の位置の降順に並び、互いと置き換える範囲に重ならない（PR #680 のレビューの必須 1）。
+func TestValidateCompletionEdits(t *testing.T) {
+	replace := Range{Start: Position{Line: 2, Byte: 11}, End: Position{Line: 2, Byte: 14}}
+	tests := []struct {
+		name  string
+		edits []Edit
+		want  string
+	}{
+		{"無い", nil, ""},
+		// レビューの例。版の中身は "package main" / 空行 / "func f() { ran }" で、空行を挟む 2 つの挿入。
+		// どちらも版の中身の位置（1 行目の頭と 2 行目の頭）を指すので、降順（2 行目、1 行目）に並べる。
+		{"空行を挟む 2 つの挿入（降順）", []Edit{ins(2, 0, "import \"b\"\n"), ins(1, 0, "import \"a\"\n")}, ""},
+		{"空行を挟む 2 つの挿入（昇順）", []Edit{ins(1, 0, "import \"a\"\n"), ins(2, 0, "import \"b\"\n")}, "降順"},
+		{"端で接する置き換え", []Edit{rep(1, 5, 1, 9, "x"), rep(1, 0, 1, 5, "y")}, ""},
+		{"置き換えの端への挿入", []Edit{rep(1, 5, 1, 9, "x"), ins(1, 5, "y")}, ""},
+		{"挿入の後ろの置き換え", []Edit{ins(1, 9, "y"), rep(1, 5, 1, 9, "x")}, ""},
+		{"重なる置き換え", []Edit{rep(1, 5, 1, 9, "x"), rep(1, 0, 1, 6, "y")}, "重なる"},
+		{"置き換えの内側への挿入", []Edit{ins(1, 6, "y"), rep(1, 5, 1, 9, "x")}, "重なる"},
+		{"内に含む置き換え", []Edit{rep(1, 5, 1, 6, "x"), rep(1, 0, 1, 9, "y")}, "重なる"},
+		{"同じ位置への 2 つの挿入", []Edit{ins(1, 0, "a"), ins(1, 0, "b")}, "重なる"},
+		{"終わりが始まりより前", []Edit{rep(1, 5, 1, 2, "x")}, "終わりが始まりより前"},
+		{"負の位置", []Edit{ins(-1, 0, "x")}, "負の位置"},
+		{"置き換える範囲と重なる", []Edit{rep(2, 13, 2, 15, "x")}, "置き換える範囲"},
+		{"置き換える範囲の内側への挿入", []Edit{ins(2, 12, "x")}, "置き換える範囲"},
+		{"置き換える範囲の端への挿入", []Edit{ins(2, 14, "x"), ins(2, 11, "y")}, ""},
+	}
+	for _, tt := range tests {
+		err := ValidateCompletionEdits(tt.edits, &replace)
+		switch {
+		case tt.want == "" && err != nil:
+			t.Errorf("%s: %v", tt.name, err)
+		case tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)):
+			t.Errorf("%s: err = %v, want %q", tt.name, err, tt.want)
+		}
+	}
+	// 解決の答えは置き換える範囲を見ない。
+	if err := ValidateCompletionEdits([]Edit{ins(2, 12, "x")}, nil); err != nil {
+		t.Errorf("置き換える範囲なし: %v", err)
+	}
+}
+
+// 解決の答えの edits は、欄を省いた（一覧の候補の編集のまま）と、空の配列（追加の編集なし）を区別し、JSON の往復で保つ（裁定）。
+func TestCompletionResolveEditsOmittedOrEmpty(t *testing.T) {
+	empty := []Edit{}
+	roundTrip(t, CompletionResolveResult{OK: true}, `{"ok":true}`)
+	roundTrip(t, CompletionResolveResult{OK: true, Edits: &empty}, `{"ok":true,"edits":[]}`)
+	one := []Edit{ins(0, 0, "x")}
+	roundTrip(t, CompletionResolveResult{OK: true, Edits: &one},
+		`{"ok":true,"edits":[{"range":{"start":{"line":0,"byte":0},"end":{"line":0,"byte":0}},"text":"x"}]}`)
+	for _, tt := range []struct {
+		in        string
+		nil, zero bool
+	}{
+		{`{"ok":true}`, true, false},
+		{`{"ok":true,"edits":null}`, true, false},
+		{`{"ok":true,"edits":[]}`, false, true},
+	} {
+		var r CompletionResolveResult
+		if err := json.Unmarshal([]byte(tt.in), &r); err != nil {
+			t.Fatal(err)
+		}
+		if (r.Edits == nil) != tt.nil || (r.Edits != nil && (len(*r.Edits) == 0) != tt.zero) {
+			t.Errorf("%s: Edits = %v", tt.in, r.Edits)
+		}
+	}
+	bad := []Edit{ins(0, 0, "a"), ins(1, 0, "b")}
+	if err := (&CompletionResolveResult{OK: true, Edits: &bad}).Validate(); err == nil || !strings.Contains(err.Error(), "降順") {
+		t.Errorf("昇順の edits: err = %v", err)
+	}
+}
+
+// 語の文字は、文字、10 進の数字、_ である。語の始まりは、カーソルの前の語の文字の続きの始まりである。
+func TestCompletionWord(t *testing.T) {
+	for _, r := range []rune{'a', 'Z', '_', '0', '9', 'あ', 'é', '٣'} {
+		if !IsCompletionWordRune(r) {
+			t.Errorf("IsCompletionWordRune(%q) = false", r)
+		}
+	}
+	for _, r := range []rune{'.', '(', ' ', '\t', '-', '$', 'Ⅳ', '́'} {
+		if IsCompletionWordRune(r) {
+			t.Errorf("IsCompletionWordRune(%q) = true", r)
+		}
+	}
+	for _, tt := range []struct {
+		line   string
+		cursor int
+		want   int
+	}{
+		{"fmt.Pri", 7, 4},
+		{"fmt.", 4, 4},
+		{"x := あい", 11, 5},
+		{"foo_bar1", 8, 0},
+		{"foo bar", 5, 4},
+		{"", 0, 0},
+		{"a\xffb", 3, 2},
+	} {
+		if got := CompletionWordStart(tt.line, tt.cursor); got != tt.want {
+			t.Errorf("CompletionWordStart(%q, %d) = %d, want %d", tt.line, tt.cursor, got, tt.want)
+		}
+	}
+}
+
+// 種類の名前の表は、LSP 3.17 の CompletionItemKind の 25 個の値の順で、綴りは lowerCamelCase である。
+func TestCompletionKinds(t *testing.T) {
+	if len(CompletionKinds) != 25 || CompletionKinds[0] != "text" || CompletionKinds[2] != "function" ||
+		CompletionKinds[19] != "enumMember" || CompletionKinds[24] != "typeParameter" {
+		t.Errorf("CompletionKinds = %v", CompletionKinds)
+	}
+}
+
 // シグネチャの答えの検査。引数の範囲は名前の中の文字の境目を指し、番号は数の中にある。
 func TestSignatureHelpResultValidate(t *testing.T) {
 	const label = "f(あ int, b string)" // f(0) ((1) あ(2-5)
@@ -150,6 +285,7 @@ func TestSignatureHelpResultValidate(t *testing.T) {
 		{"逆", SignatureHelpResult{OK: true, Label: label, Active: &SignatureParameter{Start: 5, End: 2}}, "外を指す"},
 		{"番号が数の外", SignatureHelpResult{OK: true, Label: label, Count: 2, Index: 2}, "index"},
 		{"負の番号", SignatureHelpResult{OK: true, Label: label, Index: -1}, "index"},
+		{"数を省いた番号", SignatureHelpResult{OK: true, Label: label, Index: 3}, "index"},
 	}
 	for _, tt := range tests {
 		err := tt.r.Validate()

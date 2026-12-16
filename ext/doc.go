@@ -182,8 +182,11 @@ package ext
 // フォーカスは部品のペインに残る。使う拡張機能は、版を比べずに付けて送ってよい。
 // 0.43.0 で、インサートモードの補完とシグネチャのリクエスト completion/request、completion/resolve、signatureHelp/request
 // （CompletionRequestParams、CompletionResolveParams、SignatureHelpParams。completion.go）と、provides の操作 OpSignatureHelp、
-// 照合の関数 MatchCompletion を足した（#679。FR-420〜FR-433）。本体は OpCompletion と OpSignatureHelp をコマンドラインの操作の名前に
-// 足さなくなった（Operation.Invokable）。古い本体はこれらのリクエストを送らず、provides の signatureHelp を知らない操作として
-// 警告にして無視する。古い ext/server で作った拡張機能は、これらのリクエストに MethodNotFound の誤りで答え、本体は候補が無いものとして
-// 扱う。拡張機能は、版を比べずに completion と signatureHelp を名乗ってよい（古い本体と古い拡張機能の組の詳しい振る舞いは completion.go）。
+// 本体と拡張機能が共有する照合の関数 MatchCompletion、追加の編集の検査 ValidateCompletionEdits、候補の数の上限 MaxCompletionItems、
+// 語の文字の判定 IsCompletionWordRune と CompletionWordStart、種類の名前 CompletionKinds を足した（#679。FR-420〜FR-433）。
+// 補完の追加の編集（CompletionItem.Edits）は、ほかの編集の列と違い、どの位置も同じ版の中身を指す（逐次の数え方でない）。
+// 本体は OpCompletion と OpSignatureHelp をコマンドラインの操作の名前に足さなくなった（Operation.Invokable）。
+// 古い本体はこれらのリクエストを送らず、provides の signatureHelp を知らない操作として警告にして無視する。
+// 古い ext/server で作った拡張機能は、これらのリクエストに MethodNotFound の誤りで答え、本体は候補が無いものとして扱う。
+// 拡張機能は、版を比べずに completion と signatureHelp を名乗ってよい（古い本体と古い拡張機能の組の詳しい振る舞いは completion.go）。
 const APIVersion = "0.43.0"

@@ -132,6 +132,9 @@ type Server struct {
 	completion        entry[ext.CompletionRequestParams, ext.CompletionRequestResult]
 	completionResolve entry[ext.CompletionResolveParams, ext.CompletionResolveResult]
 	signatureHelp     entry[ext.SignatureHelpParams, ext.SignatureHelpResult]
+	// completionStaleLogged は、補完とシグネチャの問い合わせで写しの版の違いを記録に書いたバッファである（completion.go の answerAt）。
+	// ループだけが触る。
+	completionStaleLogged map[ext.BufferID]bool
 	// registers は、本体へ送る register/set の列である（register.go の SetRegisterAsync）。どの goroutine からも触る。
 	registers registerQueue
 
@@ -176,6 +179,8 @@ func New() *Server {
 		stale:       make(map[ext.BufferID]bool),
 		waiters:     make(map[ext.BufferID][]*bufWaiter),
 		closed:      make(map[ext.BufferID]bool),
+
+		completionStaleLogged: make(map[ext.BufferID]bool),
 	}
 }
 

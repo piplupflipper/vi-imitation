@@ -101,10 +101,78 @@ type CompletionRequestResult struct {
 	Incomplete bool `json:"incomplete,omitempty"`
 	// Items は、候補である。並べた順に出す（本体は、打った語に前方一致する候補を先にするほかは、並びを変えない）。
 	// 本体は、CompletionItem.Validate を通らない候補をログに残して捨て、残りを使う。
-	// 本体が持つ候補は 1000 個（仮）までで、それより多い答えは先頭の 1000 個を使う。数千個になりうる言語サーバーの答えは、
-	// 拡張機能が、打った語で MatchCompletion の照合をして絞り込み、残りが 1000 個を超えたら先頭の 1000 個を Incomplete を真にして
-	// 答える（FR-431）。
+	// 本体が持つ候補は MaxCompletionItems 個までで、それより多い答えは先頭の MaxCompletionItems 個を使い、Incomplete が偽でも
+	// 「候補は途中まで」として扱う（中身が変わるたびに問い合わせ直し、残りの候補が届くようにする）。
+	// 数千個になりうる言語サーバーの答えは、拡張機能が、打った語で MatchCompletion の照合をして絞り込み、残りが MaxCompletionItems 個を
+	// 超えたら先頭の MaxCompletionItems 個を Incomplete を真にして答える（FR-431）。
 	Items []CompletionItem `json:"items,omitempty"`
+}
+
+// MaxCompletionItems は、本体が 1 つの completion/request の答えから持つ候補の数の上限である（仮。FR-431）。
+// 本体と拡張機能が同じ値を使い、拡張機能が切った数と本体が切る数を食い違わせない。
+const MaxCompletionItems = 1000
+
+// IsCompletionWordRune は、r が補完の「語の文字」（文字、数字、_）かを返す。文字は unicode.IsLetter、数字は unicode.IsDigit
+// （10 進の数字。Nd）で判定する。
+// 本体は、カーソルの前の文字がこれなら CompletionInvoked で問い合わせ、そうでなく空白でもなければ CompletionTriggerCharacter で
+// 問い合わせ、「候補はすべて」の答えの後にこれを打ち足すだけなら問い合わせ直さない（FR-420、FR-422）。
+// 拡張機能は、言語サーバーが置き換える範囲を返さない候補の範囲の始まりを CompletionWordStart で決める（FR-431）。
+// 本体と拡張機能が同じ判定を使い、問い合わせの契機と範囲の始まりを食い違わせない。
+func IsCompletionWordRune(r rune) bool {
+	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+// CompletionWordStart は、行の中身 line のバイトの位置 cursor の前の語（IsCompletionWordRune の文字の続き）の始まりの位置を返す。
+// カーソルの前が語の文字でなければ cursor を返す。不正な UTF-8 のバイトは語の文字でないものとして扱う。
+func CompletionWordStart(line string, cursor int) int {
+	i := cursor
+	for i > 0 {
+		r, n := utf8.DecodeLastRuneInString(line[:i])
+		if (r == utf8.RuneError && n <= 1) || !IsCompletionWordRune(r) {
+			break
+		}
+		i -= n
+	}
+	return i
+}
+
+// 候補の種類の名前（CompletionItem.Kind）。LSP 3.17 の CompletionItemKind の名前の先頭を小文字にした綴り（lowerCamelCase）である。
+// 拡張機能は、この表に無い名前を送ってもよい（本体は表示するだけで、意味を持たせない）。
+const (
+	CompletionKindText          = "text"
+	CompletionKindMethod        = "method"
+	CompletionKindFunction      = "function"
+	CompletionKindConstructor   = "constructor"
+	CompletionKindField         = "field"
+	CompletionKindVariable      = "variable"
+	CompletionKindClass         = "class"
+	CompletionKindInterface     = "interface"
+	CompletionKindModule        = "module"
+	CompletionKindProperty      = "property"
+	CompletionKindUnit          = "unit"
+	CompletionKindValue         = "value"
+	CompletionKindEnum          = "enum"
+	CompletionKindKeyword       = "keyword"
+	CompletionKindSnippet       = "snippet"
+	CompletionKindColor         = "color"
+	CompletionKindFile          = "file"
+	CompletionKindReference     = "reference"
+	CompletionKindFolder        = "folder"
+	CompletionKindEnumMember    = "enumMember"
+	CompletionKindConstant      = "constant"
+	CompletionKindStruct        = "struct"
+	CompletionKindEvent         = "event"
+	CompletionKindOperator      = "operator"
+	CompletionKindTypeParameter = "typeParameter"
+)
+
+// CompletionKinds は、LSP 3.17 の CompletionItemKind の値の順の種類の名前である（CompletionKinds[k-1] が値 k の名前）。
+var CompletionKinds = []string{
+	CompletionKindText, CompletionKindMethod, CompletionKindFunction, CompletionKindConstructor, CompletionKindField,
+	CompletionKindVariable, CompletionKindClass, CompletionKindInterface, CompletionKindModule, CompletionKindProperty,
+	CompletionKindUnit, CompletionKindValue, CompletionKindEnum, CompletionKindKeyword, CompletionKindSnippet,
+	CompletionKindColor, CompletionKindFile, CompletionKindReference, CompletionKindFolder, CompletionKindEnumMember,
+	CompletionKindConstant, CompletionKindStruct, CompletionKindEvent, CompletionKindOperator, CompletionKindTypeParameter,
 }
 
 // CompletionItem は、インサートモードの補完の候補 1 つである。言語に依らない形で、LSP の型は拡張機能の中に閉じる。
@@ -121,8 +189,10 @@ type CompletionRequestResult struct {
 type CompletionItem struct {
 	// ID は、拡張機能が決める、この候補の名前である。completion/resolve の CompletionResolveParams.ID で使う。
 	// 同じ答えの中で重ならないようにする。Resolve が真なら空にしない。
+	// 別の答え（問い直しの後の答え）では、同じ ID が別の候補を指しうる。本体は、解決の答えを、候補を受け取った問い合わせの Seq と ID の
+	// 組で覚え、ID だけで引かない。
 	ID string `json:"id,omitempty"`
-	// Label は、一覧に出す名前である。改行を含めない。
+	// Label は、一覧に出す名前である。空にせず、改行を含めない。
 	Label string `json:"label"`
 	// LabelDetail は、名前のすぐ後ろに空白なしで、名前より目立たない色で出す補足である（引数の形 "(s string)" など。
 	// LSP の labelDetails.detail）。省ける。改行を含めない。
@@ -134,6 +204,7 @@ type CompletionItem struct {
 	Filter string `json:"filter,omitempty"`
 	// Text は、確定したときに入れる文字列である。空なら Label を入れる。改行を含めてよく、本体は改行をそのまま入れて字下げを足さない。
 	// タブ文字の他の制御文字は捨てる。スニペットの書式（$1 など）は解釈しない。
+	// 空の文字列を入れる（範囲を消すだけの）候補は表せない（空の Text は「Label を入れる」と同じになる）。
 	// 解決（completion/resolve）で変わらない。
 	Text string `json:"text,omitempty"`
 	// Start と End は、確定したときに Text で置き換える範囲 [Start, End) である（範囲の数え方は型の doc）。
@@ -143,17 +214,17 @@ type CompletionItem struct {
 	// 解決で変わらない。
 	Start int `json:"start"`
 	End   int `json:"end"`
-	// Kind は、候補の種類の名前（"function"、"variable" など。LSP の CompletionItemKind を小文字の語にしたもの）である。
-	// 省ける。一覧の右の欄に出す。改行を含めない。
+	// Kind は、候補の種類の名前（CompletionKindFunction の "function"、CompletionKindEnumMember の "enumMember" など。
+	// 綴りは CompletionKinds の表）である。省ける。一覧の右の欄に出す。改行を含めない。
 	Kind string `json:"kind,omitempty"`
 	// Resolve は、completion/resolve で説明か追加の編集を得られうるなら真である。
 	// 本体は、偽の候補には completion/resolve を送らない（説明は無く、追加の編集は Edits のまま）。
 	// 真の候補は、一覧で選んだ時点で送り、解決の答えが届く前に確定したら答えを 100 ms（仮）まで待つ（FR-425）。
 	Resolve bool `json:"resolve,omitempty"`
 	// Edits は、確定したときに、候補の挿入と一緒に当てる追加の編集（import 文の自動追加など。LSP の additionalTextEdits）である。省ける。
-	// 位置は、問い合わせた時点の版（CompletionRequestParams.Version）の中身を指し、行をまたいでよい。
-	// 列は逐次の数え方（Transaction.Edits と同じ。先頭から順に当て、各編集の範囲は直前の編集までを当てた後の位置で数える）で並べる。
-	// 置き換える範囲 [Start, End) とも互いとも重ねない。
+	// 位置の数え方は、Transaction.Edits の逐次の数え方と違う（ValidateCompletionEdits の doc）。どの編集の位置も、問い合わせた時点の版
+	// （CompletionRequestParams.Version）の中身を指し、行をまたいでよい。編集どうしと置き換える範囲 [Start, End) を重ねず、
+	// 開始の位置の降順に並べる。Validate がこれを確かめる。
 	// 本体は、確定の時点までの編集でずらしてから当て、ずらせないか、置き換える範囲と重なるか、バッファの外を指せば、
 	// 1 つも当てずに候補だけを入れる（FR-424）。候補の挿入と同じアンドゥの単位に入り、マクロとドットリピートには記録しない（FR-426）。
 	// 解決の答えが CompletionResolveResult.Edits を持てば、そちらに替わる。
@@ -176,12 +247,20 @@ func (it *CompletionItem) FilterText() string {
 	return it.Label
 }
 
-// Validate は、候補 it が、カーソルの行の中身 line と、その行の中のカーソル cursor（バイトの位置）への問い合わせの答えとして使えるかを
-// 検査する。Label、LabelDetail、Description、Kind が改行を含まないこと、範囲が 0 <= Start <= cursor <= End <= len(line) で、
-// 両端が UTF-8 の文字の境目にあること、範囲が空白とタブ文字を含まないこと、Resolve が真なら ID が空でないことを確かめる。
-// Edits の位置は、確定の時点にずらしてから本体が確かめるので、ここでは見ない。
-func (it *CompletionItem) Validate(line string, cursor int) error {
+// Replace は、候補 it の置き換える範囲 [Start, End) を、カーソルの行の番号 line のバッファの範囲にして返す。
+func (it *CompletionItem) Replace(line int) Range {
+	return Range{Start: Position{Line: line, Byte: it.Start}, End: Position{Line: line, Byte: it.End}}
+}
+
+// Validate は、候補 it が、カーソルの行の中身 line と、カーソル cursor（問い合わせの Position）への問い合わせの答えとして使えるかを
+// 検査する。Label が空でなく、Label、LabelDetail、Description、Kind が改行を含まないこと、範囲が
+// 0 <= Start <= cursor.Byte <= End <= len(line) で、両端が UTF-8 の文字の境目にあること、範囲が空白とタブ文字を含まないこと、
+// Resolve が真なら ID が空でないこと、Edits が ValidateCompletionEdits を通ることを確かめる。
+// Edits がバッファの外を指さないかは、確定の時点にずらしてから本体が確かめるので、ここでは見ない。
+func (it *CompletionItem) Validate(line string, cursor Position) error {
 	switch {
+	case it.Label == "":
+		return fmt.Errorf("label が空である")
 	case containsNewline(it.Label):
 		return fmt.Errorf("label が改行を含む")
 	case containsNewline(it.LabelDetail):
@@ -194,14 +273,78 @@ func (it *CompletionItem) Validate(line string, cursor int) error {
 		return fmt.Errorf("resolve が真なのに id が空である")
 	case it.Start < 0 || it.End < it.Start || it.End > len(line):
 		return fmt.Errorf("範囲 [%d, %d) が行の外を指す", it.Start, it.End)
-	case it.Start > cursor || cursor > it.End:
-		return fmt.Errorf("範囲 [%d, %d) がカーソル %d を含まない", it.Start, it.End, cursor)
+	case it.Start > cursor.Byte || cursor.Byte > it.End:
+		return fmt.Errorf("範囲 [%d, %d) がカーソル %d を含まない", it.Start, it.End, cursor.Byte)
 	case !runeBoundary(line, it.Start) || !runeBoundary(line, it.End):
 		return fmt.Errorf("範囲 [%d, %d) が文字の途中を指す", it.Start, it.End)
 	case strings.ContainsAny(line[it.Start:it.End], " \t"):
 		return fmt.Errorf("範囲 [%d, %d) が空白かタブ文字を含む", it.Start, it.End)
 	}
+	r := it.Replace(cursor.Line)
+	if err := ValidateCompletionEdits(it.Edits, &r); err != nil {
+		return fmt.Errorf("edits: %w", err)
+	}
 	return nil
+}
+
+// ValidateCompletionEdits は、補完の追加の編集の列 edits（CompletionItem.Edits、CompletionResolveResult.Edits）を検査する。
+// どの編集の範囲も負の位置を含まず始まりが終わりより後ろにないこと、開始の位置の降順に並ぶこと、編集どうしが重ならないことを
+// 確かめる。replace が nil でなければ、どの編集も replace（候補の置き換える範囲）と重ならないことも確かめる。
+//
+// 追加の編集の位置の数え方は、拡張機能 API のほかの編集の列（Transaction.Edits、buffer/change の Edits。直前の編集までを当てた後の
+// 位置で数える逐次の数え方）と違い、どの編集の位置も、同じ版（候補なら問い合わせの版、解決の答えなら解決の版）の中身を指す。
+// 本体は、その版から確定の時点までに入った編集で、追加の編集を 1 つずつその版の位置からずらして当てる（基本設計 6.3 の 2/2 の
+// 「確定と追加の編集」）ので、どの位置も同じ版を指していないと、ずらし方が決まらないためである。
+// 開始の位置の降順に並べ、重ねないので、この列を先頭から逐次に当てても、同じ版の位置として当てた結果と同じになる。
+//
+// 重なりは、次のとおりに判定する。空でない 2 つの範囲は、共通の部分があれば重なる（端が接するだけなら重ならない）。
+// 空の範囲（挿入）は、空でない範囲の内側（始まりより後ろで終わりより前）にあれば重なり、端にあれば重ならない。
+// 空の範囲どうしは、同じ位置なら重なる（同じ位置への 2 つの挿入は、当てる順で結果が変わるため）。
+func ValidateCompletionEdits(edits []Edit, replace *Range) error {
+	var prev Range
+	for i, e := range edits {
+		r := e.Range
+		switch {
+		case r.Start.Line < 0 || r.Start.Byte < 0 || r.End.Line < 0 || r.End.Byte < 0:
+			return fmt.Errorf("[%d] の範囲が負の位置を含む", i)
+		case posLess(r.End, r.Start):
+			return fmt.Errorf("[%d] の範囲の終わりが始まりより前にある", i)
+		case replace != nil && rangesOverlap(r, *replace):
+			return fmt.Errorf("[%d] の範囲が置き換える範囲と重なる", i)
+		}
+		if i > 0 {
+			switch {
+			case posLess(prev.Start, r.Start):
+				return fmt.Errorf("[%d] が開始の位置の降順に並んでいない", i)
+			case rangesOverlap(r, prev):
+				return fmt.Errorf("[%d] の範囲が [%d] と重なる", i, i-1)
+			case posLess(prev.Start, r.End):
+				// 降順で前の編集の始まりより後ろまで伸びる（前の編集を内に含む）。
+				return fmt.Errorf("[%d] の範囲が [%d] と重なる", i, i-1)
+			}
+		}
+		prev = r
+	}
+	return nil
+}
+
+// posLess は、位置 a が b より前にあるかを返す。
+func posLess(a, b Position) bool {
+	return a.Line < b.Line || (a.Line == b.Line && a.Byte < b.Byte)
+}
+
+// rangesOverlap は、範囲 a と b が重なるかを返す（判定の規則は ValidateCompletionEdits の doc）。
+func rangesOverlap(a, b Range) bool {
+	aEmpty, bEmpty := a.Start == a.End, b.Start == b.End
+	switch {
+	case aEmpty && bEmpty:
+		return a.Start == b.Start
+	case aEmpty:
+		return posLess(b.Start, a.Start) && posLess(a.Start, b.End)
+	case bEmpty:
+		return posLess(a.Start, b.Start) && posLess(b.Start, a.End)
+	}
+	return posLess(a.Start, b.End) && posLess(b.Start, a.End)
 }
 
 // CompletionResolveParams は、completion/resolve の params である。
@@ -232,18 +375,28 @@ type CompletionResolveResult struct {
 	Documentation string `json:"documentation,omitempty"`
 	// Format は、Documentation の形式（popup/show と同じ PopupPlainText か PopupMarkdown）である。空なら PopupPlainText として扱う。
 	Format PopupFormat `json:"format,omitempty"`
-	// Edits は、追加の編集である。位置は params の Version の中身を指し、並べ方は CompletionItem.Edits と同じである。
-	// 省けば（空なら）、一覧の候補の Edits のまま使う。
-	Edits []Edit `json:"edits,omitempty"`
+	// Edits は、追加の編集である。どの編集の位置も params の Version の中身を指し、数え方と並べ方は CompletionItem.Edits と同じである
+	// （ValidateCompletionEdits）。
+	// 欄を省いたとき（JSON に "edits" が無いか null。Go では nil）は、一覧の候補の Edits のまま使う。
+	// 空の配列のとき（JSON の []。Go では空のスライスへのポインタ）は、追加の編集を当てない（一覧の候補の Edits も当てない）。
+	// 置き換える範囲との重なりは、本体が確定の時点の位置にずらしてから確かめる。
+	Edits *[]Edit `json:"edits,omitempty"`
 }
 
-// Validate は、解決の答え r の Format が、空か PopupPlainText か PopupMarkdown であることを確かめる。
+// Validate は、解決の答え r の Format が、空か PopupPlainText か PopupMarkdown であることと、Edits があれば
+// ValidateCompletionEdits を通ること（置き換える範囲との重なりは見ない）を確かめる。
 func (r *CompletionResolveResult) Validate() error {
 	switch r.Format {
 	case "", PopupPlainText, PopupMarkdown:
-		return nil
+	default:
+		return fmt.Errorf("format %q は未知の形式である", r.Format)
 	}
-	return fmt.Errorf("format %q は未知の形式である", r.Format)
+	if r.Edits != nil {
+		if err := ValidateCompletionEdits(*r.Edits, nil); err != nil {
+			return fmt.Errorf("edits: %w", err)
+		}
+	}
+	return nil
 }
 
 // SignatureHelpTriggerKind は、signatureHelp/request を送った契機の種類である。
@@ -308,12 +461,12 @@ type SignatureParameter struct {
 }
 
 // Validate は、シグネチャの答え r を検査する。Label が改行を含まないこと、Active が Label の中の文字の境目を指す範囲であること、
-// 0 <= Index で、Count が 1 以上なら Index < Count であることを確かめる。
+// 0 <= Index で、Count が 1 以上なら Index < Count、Count が 0（省いた）なら Index も 0 であることを確かめる。
 func (r *SignatureHelpResult) Validate() error {
 	switch {
 	case containsNewline(r.Label):
 		return fmt.Errorf("label が改行を含む")
-	case r.Count < 0 || r.Index < 0 || (r.Count > 0 && r.Index >= r.Count):
+	case r.Count < 0 || r.Index < 0 || (r.Count > 0 && r.Index >= r.Count) || (r.Count == 0 && r.Index != 0):
 		return fmt.Errorf("index %d が count %d の外を指す", r.Index, r.Count)
 	}
 	if a := r.Active; a != nil {
@@ -334,6 +487,8 @@ func (r *SignatureHelpResult) Validate() error {
 //
 // 文字は Unicode の符号位置で数え、大文字と小文字は unicode.SimpleFold でたどれる文字どうしを同じとみなす（"É" と "é"、"K" と
 // ケルビンの記号 U+212A）。結合文字は前の文字と別の 1 文字として照合する。
+// 不正な UTF-8 のバイトは、どの文字とも（同じバイトとも）合わない文字として扱う（"\xff" と "\xfe" を同じ U+FFFD として合わせない）。
+// 本体は不正な UTF-8 のバッファを拡張機能へ送らず、encoding/json は不正なバイトを U+FFFD に替えるので、ふつうは届かない。
 // 本体の絞り込みと、拡張機能の答える前の絞り込み（FR-431）が同じ関数を使い、拡張機能が除いた候補と本体が出す候補を食い違わせない。
 // この規則を変えるときは、拡張機能 API の版を上げる（古い拡張機能が古い規則で除いた候補は本体に届かないため）。
 func MatchCompletion(typed, filter string) (match, prefix bool) {
@@ -343,8 +498,8 @@ func MatchCompletion(typed, filter string) (match, prefix bool) {
 	t, f := typed, filter
 	// 前方一致を先に見る。合えば、照合も合う。
 	for t != "" && f != "" {
-		tr, tn := utf8.DecodeRuneInString(t)
-		fr, fn := utf8.DecodeRuneInString(f)
+		tr, tn := decodeMatchRune(t, invalidTyped)
+		fr, fn := decodeMatchRune(f, invalidFilter)
 		if !foldEqual(tr, fr) {
 			break
 		}
@@ -359,12 +514,12 @@ func MatchCompletion(typed, filter string) (match, prefix bool) {
 	}
 	// 前方一致の続かなかった所から、残りの文字を順に探す。貪欲に最初に現れる所で合わせても、合う並びがあれば必ず見つかる。
 	for t != "" {
-		tr, tn := utf8.DecodeRuneInString(t)
+		tr, tn := decodeMatchRune(t, invalidTyped)
 		for {
 			if f == "" {
 				return false, false
 			}
-			fr, fn := utf8.DecodeRuneInString(f)
+			fr, fn := decodeMatchRune(f, invalidFilter)
 			f = f[fn:]
 			if foldEqual(tr, fr) {
 				break
@@ -373,6 +528,22 @@ func MatchCompletion(typed, filter string) (match, prefix bool) {
 		t = t[tn:]
 	}
 	return true, false
+}
+
+// invalidTyped と invalidFilter は、打った語と絞り込みの文字列の不正な UTF-8 のバイトを表す、符号位置でない値である。
+// 2 つを違う値にして、不正なバイトどうしを合わせない。
+const (
+	invalidTyped  rune = -1
+	invalidFilter rune = -2
+)
+
+// decodeMatchRune は、s の先頭の文字とそのバイト数を返す。不正な UTF-8 のバイトなら invalid と 1 を返す。
+func decodeMatchRune(s string, invalid rune) (rune, int) {
+	r, n := utf8.DecodeRuneInString(s)
+	if r == utf8.RuneError && n == 1 {
+		return invalid, 1
+	}
+	return r, n
 }
 
 // foldEqual は、a と b が、大文字と小文字を区別せずに同じ文字かを返す（strings.EqualFold の 1 文字分）。

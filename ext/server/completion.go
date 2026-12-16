@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 
 	"github.com/piplupflipper/vi-imitation/ext"
@@ -21,7 +22,10 @@ import (
 // 本体の生存確認の期限切れで強制終了されるため）。守ることは他の非同期のハンドラー（AsyncMotionHandler の上の doc）と同じで、
 // reply を必ず 1 回呼び、b を戻った後に読むなら戻る前に b.Clone() を取る。
 // 本体は、次の問い合わせを送るときと一覧を閉じるときに、前の問い合わせを $/cancel で取り消すので、ctx が取り消されたら ctx.Err() で
-// reply してよい（本体はその答えを捨てる）。
+// reply してよい。Server は、取り消された ctx の誤り（ctx.Err() を包んだものを含む）を、処理する前に取り消された問い合わせと同じ
+// RequestCancelled（-32800、LSP と同じ値）の誤りにして応答する。本体は、取り消した問い合わせの応答を、誤りでも記録せずに捨てる。
+//
+// 写しの版が違って OK を false で答えたことは、拡張機能の記録（ErrorLog）に、バッファごとに最初の 1 回だけ書く。
 
 // CompletionHandler は、completion/request に答えるハンドラーである（FR-430）。
 // b は p.Buffer の写しで、その版は p.Version と一致する。候補を求められないとき（言語サーバーが補完を持たないなど）は、
@@ -107,7 +111,16 @@ func answerAt[P, R any](
 	bufID, version := meta(&p)
 	b, err := s.bufferAt(bufID, version)
 	if err != nil {
-		s.logf("%s: %v", req.Method, err)
+		// 版の違いは、写しの送り直しの間などに起きうる。問い合わせのたびに書かないよう、バッファごとに最初の 1 回だけ書く。
+		if !s.completionStaleLogged[bufID] {
+			s.completionStaleLogged[bufID] = true
+			msg := err.Error()
+			var rerr *rpc.Error
+			if errors.As(err, &rerr) {
+				msg = rerr.Message
+			}
+			s.logf("%s: %s; answering ok=false (logged once per buffer)", req.Method, msg)
+		}
 		s.reply(req.Method, reply, zero, nil)
 		return
 	}
@@ -116,6 +129,10 @@ func answerAt[P, R any](
 		if !replied.CompareAndSwap(false, true) {
 			s.logf("%s: reply called more than once", req.Method)
 			return
+		}
+		if err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			// 取り消された問い合わせは、処理する前に取り消されたものと同じ形（RequestCancelled）で答える。
+			err = &rpc.Error{Code: codeRequestCancelled, Message: "request cancelled: " + req.Method}
 		}
 		if err != nil {
 			s.reply(req.Method, reply, nil, err)

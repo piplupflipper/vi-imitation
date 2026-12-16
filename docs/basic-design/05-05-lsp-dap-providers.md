@@ -37,7 +37,7 @@ nvim の作りを調べた結果（#177 の「参考」。nvim v0.12.5 の runti
 
 - 操作の名前 `signatureHelp`（`ext.OpSignatureHelp`。仮）を足す。表の「表示」の種類に当たる
 - `completion` と `signatureHelp` は、キーで呼ぶ操作でなく、インサートモードの入力ごとに本体が問い合わせる操作である。`provider/invoke` を使わず、`completion/request`、`completion/resolve`、`signatureHelp/request`（5.3。拡張機能 API の版 0.43.0）で問い合わせ、答えを応答で受け取る。提供者の選び方は、ほかの操作と同じ（`exthost.Host.Provider`）である
-- どちらも、ノーマルモードのキーとコマンドラインからは呼ばない。`provides` で名乗っても、コマンドラインの操作の名前（`:completion`、`:signatureHelp`）には足さない（`providerExCommands` で除く）。足すと `provider/invoke` が送られ、拡張機能が答える形を持たないためである。この除き方は、LSP の拡張機能が `provides` に `completion` を足すより前にマージする（拡張機能 API を足す PR に入れる。PR #674 のレビューの推奨 7）。インサートモードで手で出すキーは、補完の `<C-@>`（FR-420）だけである
+- どちらも、ノーマルモードのキーとコマンドラインからは呼ばない。`provides` で名乗っても、コマンドラインの操作の名前（`:completion`、`:signatureHelp`）には足さない（`providerExCommands` と、`docs/agent/commands.md` の一覧を作る `cmd/docgen` が、`ext.Operation.Invokable` の偽の操作として除く。#679）。足すと `provider/invoke` が送られ、拡張機能が答える形を持たないためである。この除き方は、LSP の拡張機能が `provides` に `completion` を足すより前にマージする（拡張機能 API を足す PR に入れる。PR #674 のレビューの推奨 7）。インサートモードで手で出すキーは、補完の `<C-@>`（FR-420）だけである
 - `completion` と `signatureHelp` の提供者が無いバッファでは、打つたびの問い合わせを送らず、「提供者がありません」も出さない（打つたびに出るため）
 
 #203 で、次のとおり実装した。

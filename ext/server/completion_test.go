@@ -3,12 +3,14 @@ package server_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/ext/server"
+	"github.com/piplupflipper/vi-imitation/internal/rpc"
 )
 
 // completion/request は、登録したハンドラーへ、params の版の写しと一緒に届き、その結果を応答する。
@@ -152,7 +154,7 @@ func TestCompletionResolveAndSignatureHelp(t *testing.T) {
 		doc := p.ID + ":" + b.Line(0)
 		go reply(ext.CompletionResolveResult{
 			OK: true, Documentation: doc, Format: ext.PopupMarkdown,
-			Edits: []ext.Edit{{Text: "import x\n"}},
+			Edits: &[]ext.Edit{{Text: "import x\n"}},
 		}, nil)
 	})
 	s.SignatureHelp(func(_ context.Context, b *server.Buffer, p *ext.SignatureHelpParams) (ext.SignatureHelpResult, error) {
@@ -168,7 +170,7 @@ func TestCompletionResolveAndSignatureHelp(t *testing.T) {
 	if err := h.call(t, ext.MethodCompletionResolve, ext.CompletionResolveParams{Buffer: 1, Version: 5, Seq: 2, ID: "7"}, &rr); err != nil {
 		t.Fatal(err)
 	}
-	if !rr.OK || rr.Documentation != "7:f(a, b)" || rr.Format != ext.PopupMarkdown || len(rr.Edits) != 1 {
+	if !rr.OK || rr.Documentation != "7:f(a, b)" || rr.Format != ext.PopupMarkdown || rr.Edits == nil || len(*rr.Edits) != 1 {
 		t.Errorf("resolve = %+v", rr)
 	}
 	rr = ext.CompletionResolveResult{OK: true}
@@ -220,4 +222,51 @@ func TestCompletionRegisterPanics(t *testing.T) {
 			return ext.SignatureHelpResult{}, nil
 		})
 	})
+}
+
+// 取り消した問い合わせに ctx.Err() で答えると、処理する前に取り消したものと同じ RequestCancelled（-32800）の誤りになる。
+// ハンドラーのほかの誤りは、今までどおり内部の誤りになる。
+func TestCompletionCancelled(t *testing.T) {
+	s := server.New()
+	started := make(chan struct{}, 1)
+	s.CompletionAsync(func(ctx context.Context, _ *server.Buffer, _ *ext.CompletionRequestParams, reply func(ext.CompletionRequestResult, error)) {
+		started <- struct{}{}
+		go func() {
+			<-ctx.Done()
+			reply(ext.CompletionRequestResult{}, fmt.Errorf("lsp: %w", ctx.Err()))
+		}()
+	})
+	h := start(t, s)
+	h.notify(t, ext.MethodBufferOpen, ext.BufferOpenParams{Buffer: 1, Version: 1, Text: "a"})
+	// 本体の役は、取り消した後も応答を受け取るため、取り消しの通知を Future.Cancel でなく直に送る。
+	f, err := h.conn.Go(ext.MethodCompletionRequest, ext.CompletionRequestParams{Buffer: 1, Version: 1, Position: ext.Position{Byte: 1}, Seq: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	h.notify(t, rpc.CancelMethod, rpc.CancelParams{ID: f.ID()})
+	var rerr *rpc.Error
+	if err := f.Result(nil); !errors.As(err, &rerr) || rerr.Code != -32800 || !strings.Contains(rerr.Message, "request cancelled") {
+		t.Errorf("err = %v, want RequestCancelled", err)
+	}
+}
+
+// 版の違いで OK を false にしたことは、バッファごとに最初の 1 回だけ、rpc の誤りの包みを付けずに記録へ書く。
+func TestCompletionStaleLoggedOnce(t *testing.T) {
+	s := server.New()
+	s.Completion(func(context.Context, *server.Buffer, *ext.CompletionRequestParams) (ext.CompletionRequestResult, error) {
+		return ext.CompletionRequestResult{OK: true}, nil
+	})
+	h := start(t, s)
+	h.notify(t, ext.MethodBufferOpen, ext.BufferOpenParams{Buffer: 1, Version: 1, Text: "a"})
+	for i := range 3 {
+		var res ext.CompletionRequestResult
+		if err := h.call(t, ext.MethodCompletionRequest, ext.CompletionRequestParams{Buffer: 1, Version: 99, Seq: uint64(i + 1)}, &res); err != nil || res.OK {
+			t.Fatalf("result = %+v, %v", res, err)
+		}
+	}
+	out := h.log.String()
+	if strings.Count(out, "does not match the replica") != 1 || strings.Contains(out, "remote error") {
+		t.Errorf("ErrorLog = %q", out)
+	}
 }

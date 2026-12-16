@@ -308,9 +308,10 @@ completion/request の result である。
   打ち足すだけの間は問い合わせ直さず、この答えを絞り込んで出す。
 - `items`（`[]CompletionItem`、省ける）: 候補である。並べた順に出す（本体は、打った語に前方一致する候補を先にするほかは、並びを変えない）。
   本体は、CompletionItem.Validate を通らない候補をログに残して捨て、残りを使う。
-  本体が持つ候補は 1000 個（仮）までで、それより多い答えは先頭の 1000 個を使う。数千個になりうる言語サーバーの答えは、
-  拡張機能が、打った語で MatchCompletion の照合をして絞り込み、残りが 1000 個を超えたら先頭の 1000 個を Incomplete を真にして
-  答える。
+  本体が持つ候補は MaxCompletionItems（1000） 個までで、それより多い答えは先頭の MaxCompletionItems（1000） 個を使い、Incomplete が偽でも
+  「候補は途中まで」として扱う（中身が変わるたびに問い合わせ直し、残りの候補が届くようにする）。
+  数千個になりうる言語サーバーの答えは、拡張機能が、打った語で MatchCompletion の照合をして絞り込み、残りが MaxCompletionItems（1000） 個を
+  超えたら先頭の MaxCompletionItems（1000） 個を Incomplete を真にして答える。
 
 #### `CompletionItem`
 
@@ -328,7 +329,9 @@ completion/request の result である。
 
 - `id`（Go では `ID`、`string`、省ける）: 拡張機能が決める、この候補の名前である。completion/resolve の CompletionResolveParams.ID で使う。
   同じ答えの中で重ならないようにする。Resolve が真なら空にしない。
-- `label`（`string`）: 一覧に出す名前である。改行を含めない。
+  別の答え（問い直しの後の答え）では、同じ ID が別の候補を指しうる。本体は、解決の答えを、候補を受け取った問い合わせの Seq と ID の
+  組で覚え、ID だけで引かない。
+- `label`（`string`）: 一覧に出す名前である。空にせず、改行を含めない。
 - `labelDetail`（`string`、省ける）: 名前のすぐ後ろに空白なしで、名前より目立たない色で出す補足である（引数の形 "(s string)" など。
   LSP の labelDetails.detail）。省ける。改行を含めない。
 - `description`（`string`、省ける）: 補足の欄に名前より目立たない色で出す短い補足である（import 先 "math/rand"、完全な名前など。
@@ -336,6 +339,7 @@ completion/request の result である。
 - `filter`（`string`、省ける）: 打った語と照合する絞り込みの文字列である（MatchCompletion の filter。LSP の filterText）。空なら Label を使う。
 - `text`（`string`、省ける）: 確定したときに入れる文字列である。空なら Label を入れる。改行を含めてよく、本体は改行をそのまま入れて字下げを足さない。
   タブ文字の他の制御文字は捨てる。スニペットの書式（$1 など）は解釈しない。
+  空の文字列を入れる（範囲を消すだけの）候補は表せない（空の Text は「Label を入れる」と同じになる）。
   解決（completion/resolve）で変わらない。
 - `start`（`int`）: Start と End は、確定したときに Text で置き換える範囲 [Start, End) である。
   Start <= カーソルの Byte <= End で、両端は UTF-8 の文字の境目にあり、範囲は空白とタブ文字を含まない
@@ -343,15 +347,15 @@ completion/request の result である。
   一覧は、出す候補の Start の最小の文字の列から並べる。
   解決で変わらない。
 - `end`（`int`）
-- `kind`（`string`、省ける）: 候補の種類の名前（"function"、"variable" など。LSP の CompletionItemKind を小文字の語にしたもの）である。
-  省ける。一覧の右の欄に出す。改行を含めない。
+- `kind`（`string`、省ける）: 候補の種類の名前（CompletionKindFunction（function） の "function"、CompletionKindEnumMember（enumMember） の "enumMember" など。
+  綴りは CompletionKinds の表）である。省ける。一覧の右の欄に出す。改行を含めない。
 - `resolve`（`bool`、省ける）: completion/resolve で説明か追加の編集を得られうるなら真である。
   本体は、偽の候補には completion/resolve を送らない（説明は無く、追加の編集は Edits のまま）。
   真の候補は、一覧で選んだ時点で送り、解決の答えが届く前に確定したら答えを 100 ms（仮）まで待つ。
 - `edits`（`[]Edit`、省ける）: 確定したときに、候補の挿入と一緒に当てる追加の編集（import 文の自動追加など。LSP の additionalTextEdits）である。省ける。
-  位置は、問い合わせた時点の版（CompletionRequestParams.Version）の中身を指し、行をまたいでよい。
-  列は逐次の数え方（Transaction.Edits と同じ。先頭から順に当て、各編集の範囲は直前の編集までを当てた後の位置で数える）で並べる。
-  置き換える範囲 [Start, End) とも互いとも重ねない。
+  位置の数え方は、Transaction.Edits の逐次の数え方と違う。どの編集の位置も、問い合わせた時点の版
+  （CompletionRequestParams.Version）の中身を指し、行をまたいでよい。編集どうしと置き換える範囲 [Start, End) を重ねず、
+  開始の位置の降順に並べる。Validate がこれを確かめる。
   本体は、確定の時点までの編集でずらしてから当て、ずらせないか、置き換える範囲と重なるか、バッファの外を指せば、
   1 つも当てずに候補だけを入れる。候補の挿入と同じアンドゥの単位に入り、マクロとドットリピートには記録しない。
   解決の答えが CompletionResolveResult.Edits を持てば、そちらに替わる。
@@ -381,8 +385,11 @@ completion/resolve の result である。
 - `documentation`（`string`、省ける）: 説明の本文である。空なら説明は無い。本体は、一覧の横の窓に、ホバーと同じ整え方
   （Markdown ならコードの囲みの行を除き、窓の幅で空白の位置で折り返す）で出す。
 - `format`（`PopupFormat`、省ける）: Documentation の形式（popup/show と同じ PopupPlainText（plaintext） か PopupMarkdown（markdown））である。空なら PopupPlainText（plaintext） として扱う。
-- `edits`（`[]Edit`、省ける）: 追加の編集である。位置は params の Version の中身を指し、並べ方は CompletionItem.Edits と同じである。
-  省けば（空なら）、一覧の候補の Edits のまま使う。
+- `edits`（`*[]Edit`、省ける）: 追加の編集である。どの編集の位置も params の Version の中身を指し、数え方と並べ方は CompletionItem.Edits と同じである
+  （ValidateCompletionEdits）。
+  欄を省いたとき（JSON に "edits" が無いか null。Go では nil）は、一覧の候補の Edits のまま使う。
+  空の配列のとき（JSON の []。Go では空のスライスへのポインタ）は、追加の編集を当てない（一覧の候補の Edits も当てない）。
+  置き換える範囲との重なりは、本体が確定の時点の位置にずらしてから確かめる。
 
 #### `PopupFormat`
 
@@ -2015,6 +2022,33 @@ JSON の文字列である。
 
 #### その他の定数
 
+- `1000`（MaxCompletionItems）: 本体が 1 つの completion/request の答えから持つ候補の数の上限である（仮）。
+  本体と拡張機能が同じ値を使い、拡張機能が切った数と本体が切る数を食い違わせない。
+- `text`（CompletionKindText）
+- `method`（CompletionKindMethod）
+- `function`（CompletionKindFunction）
+- `constructor`（CompletionKindConstructor）
+- `field`（CompletionKindField）
+- `variable`（CompletionKindVariable）
+- `class`（CompletionKindClass）
+- `interface`（CompletionKindInterface）
+- `module`（CompletionKindModule）
+- `property`（CompletionKindProperty）
+- `unit`（CompletionKindUnit）
+- `value`（CompletionKindValue）
+- `enum`（CompletionKindEnum）
+- `keyword`（CompletionKindKeyword）
+- `snippet`（CompletionKindSnippet）
+- `color`（CompletionKindColor）
+- `file`（CompletionKindFile）
+- `reference`（CompletionKindReference）
+- `folder`（CompletionKindFolder）
+- `enumMember`（CompletionKindEnumMember）
+- `constant`（CompletionKindConstant）
+- `struct`（CompletionKindStruct）
+- `event`（CompletionKindEvent）
+- `operator`（CompletionKindOperator）
+- `typeParameter`（CompletionKindTypeParameter）
 - `key`（HelpKindKey）
 - `command`（HelpKindCommand）
 - `option`（HelpKindOption）
