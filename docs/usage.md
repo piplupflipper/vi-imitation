@@ -676,7 +676,7 @@ Vim の `mapleader` は、マッピングを定義した時点の値で置き換
 | `visual` | ビジュアルモードの選択の範囲 | 反転 |
 | `statusline` | ステータス行 | 反転と太字 |
 | `statuslinenc` | 出力の欄の下の行。端末のフォーカスの無いペインのステータス行（[フォーカスの無いペインのステータス行](#フォーカスの無いペインのステータス行)） | 反転 |
-| `statusline.<部品の ID>` | ステータス行の部品（`statusline.mode`、`statusline.name`、`statusline.modified`、`statusline.readonly`、`statusline.filetype`、`statusline.recording`、`statusline.ruler`、`statusline.position`）。`statusline` の上に重ねる | なし |
+| `statusline.<部品の ID>` | ステータス行の部品（`statusline.mode`、`statusline.name`、`statusline.modified`、`statusline.readonly`、`statusline.filetype`、`statusline.recording`、`statusline.ruler`、`statusline.position`）。`statusline` の上に重ねる。フォーカスの無いペインのステータス行では重ねない | なし |
 | `statusline.mode.normal`、`statusline.mode.insert`、`statusline.mode.visual`、`statusline.mode.commandline` | モードごとのモードの部品。`statusline.mode` の上に重ねる。`visual` は文字単位と行単位の両方 | なし |
 | `statusline.ext` | 拡張機能が足した部品。`statusline`（タブの行では `tabline.fill`）の上に重ね、その上に拡張機能が部品ごとに選んだ色を重ねる | なし |
 | `nontext` | バッファの最終行より後の `~`。長い行を折り返したときの `>`、`@@@`、`<<<` と続きの行の記号（[長い行の折り返し](#長い行の折り返し)）。行末の記号 `whitespace.eol`（[空白の記号](#空白の記号)） | 端末の 16 色の 12 |
@@ -884,9 +884,10 @@ Nerd Font のグリフは 1 列と数える（記号と同じく Vim の `'ambiw
 
 本体は、端末にフォーカスの通知を求める。
 端末がフォーカスを失ったと知らせたペインでは、ステータス行を `statuslinenc` の色（[配色](#配色)）で描き、モードの名前（`NORMAL`、`INSERT` など）を出さない。
-名前、未保存の印、カーソルの位置などのほかの部品は、そのまま出す。
+名前、未保存の印、カーソルの位置などのほかの部品は出すが、部品ごとの色（`statusline.` で始まる名前と、拡張機能の部品の色）は付けず、行全体を `statuslinenc` の色にする。
 フォーカスが戻ると、`statusline` の色とモードの名前に戻る。
 デバッグの情報のペインやファイラのペインのように、拡張機能が分割したペインに開いた部品も、同じく描き分ける。
+tmux の `focus-events` が `on` なら、デバッグの情報のペインのようにフォーカスを移さずに開いたペインは、開いたときからフォーカスの無い描き方になる（tmux は、そのペインに入るまで通知を送らないため）。
 
 ```text
 フォーカスのあるペイン:  NORMAL  /work/main.go [+]                    12,5  Top
@@ -905,7 +906,6 @@ set -g focus-events on
 
 既定の色では、`statusline` は反転と太字、`statuslinenc` は反転だけなので、違いは太字とモードの名前の有無である。
 見分けにくければ、`colors` で `statuslinenc` の色を変える（[配色](#配色)）。
-ステータス行の部品の色（`statusline.` で始まる名前）は、フォーカスの無いペインでは `statuslinenc` の属性の上に重ねる。
 
 ```jsonc
 {
@@ -921,6 +921,7 @@ set -g focus-events on
 `:!` の間にペインを移ったときは、本体の画面は戻った後も、次にペインを移るまで前の状態のまま描く（tmux 3.4 は、通知を求め直したときに今のフォーカスを知らせないため）。
 最後にキーを打った client で決める表示（[スクロールバー](#スクロールバー)の `scrollbar.currentOnly`）は、フォーカスの通知では変わらない。
 herdr と herdr app の中で通知が届くかは確かめていない。
+本体の client が `kill -9` で止まると、通知を止める列を出せないので、そのペインのシェルで `printf '\e[?1004l'` か `reset` を打って戻す。
 
 ### タブの行
 

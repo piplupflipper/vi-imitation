@@ -244,6 +244,11 @@ type Config struct {
 	// プレビュー（FR-149）を出すかと、ポップアップの幅を、同じ列数から決めるのに使う（requestPopup）。
 	// 別の goroutine で呼ぶ。nil か誤りなら、元の client の画面（ペイン）の幅で代える（herdr は端末の幅を返す口を持たない）。
 	PopupScreenWidth func(from string) (int, error)
+	// PaneFocusEvents は、端末多重化ソフトが中のペインへフォーカスの通知を送る設定（tmux の focus-events が on）かを返す関数である
+	// （internal/mux の FocusEventer を包んだもの。#669。FR-417）。設定は読むだけで変えない。
+	// pane/open でフォーカスを移さずにペインを開くときに、OpenPane を呼ぶ goroutine で 1 回だけ呼ぶ（打鍵と描画の経路では呼ばない）。
+	// true なら、そのペインの部品の client の端末の初めの状態を「フォーカスを失った」にする（focus.go）。nil なら呼ばず、初めの状態を変えない。
+	PaneFocusEvents func() bool
 	// OpenPane は、拡張機能の pane/open（FR-115）で、from のペインを分割し、新しいペインで部品 view を描くペインの部品の client を
 	// 起動する関数である（internal/mux の Mux.SplitPane を包んだもの。component.go）。使い方は OpenPopup と同じである。
 	// nil か、元の client のペインを知らないときは、ペインに代えて中央のポップアップに出す（FR-123）。

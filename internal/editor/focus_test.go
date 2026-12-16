@@ -3,6 +3,7 @@ package editor
 import (
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -177,6 +178,54 @@ func TestTermFocusIsNotKey(t *testing.T) {
 	h.settle()
 	if got := h.text(); got != "onex\ntwoy\nthreey\nfoury" {
 		t.Errorf("マクロとドットリピートの後 = %q", got)
+	}
+}
+
+// フォーカスを移さずに開いたペインの部品の client は、端末多重化ソフトが通知を送る設定（Config.PaneFocusEvents が true）なら、
+// 通知を受ける前からフォーカスの無いものとして描く（tmux は、フォーカスの無いペインのプログラムが通知を求めても、失った通知を送らない）。
+// 設定が off（false）か、フォーカスを移して開いたペインなら、今までどおり通知を受けるまでフォーカスのあるものとして描く（FR-416）。
+// 設定は、フォーカスを移さずに開くときに 1 回だけ読む。
+//
+// req: FR-416, FR-417
+func TestTermFocusPaneOpenedWithoutFocus(t *testing.T) {
+	tests := []struct {
+		name      string
+		on        bool
+		cmd       string
+		unfocused bool
+		reads     int32
+	}{
+		{"focus-events が on でフォーカスを移さない", true, ":fake.pane tree<CR>", true, 1},
+		{"focus-events が off", false, ":fake.pane tree<CR>", false, 1},
+		{"フォーカスを移して開く", true, ":fake.pane closing focus tree<CR>", false, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls muxCalls
+			var reads atomic.Int32
+			cfg := Config{Extensions: fakeSpecs(t), PaneFocusEvents: func() bool { reads.Add(1); return tt.on }}
+			calls.config(&cfg)
+			h := start(t, cfg)
+			peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
+			peer.keys(tt.cmd)
+			h.eventually("OpenPane", func() bool { _, ok := calls.last(true); return ok })
+			call, _ := calls.last(true)
+			h.waitPaneOpened(call.view)
+			comp := h.attachComponent(call.view, true)
+			comp.waitScreen("dir")
+			h.waitUnfocused(comp.term.fakeTerm, tt.unfocused)
+			if got := reads.Load(); got != tt.reads {
+				t.Errorf("PaneFocusEvents を呼んだ回数 = %d, want %d", got, tt.reads)
+			}
+			// 通知が届けば、その通知で描く。
+			focusEvent(comp.term.fakeTerm, true)
+			h.waitUnfocused(comp.term.fakeTerm, false)
+			comp.keys("j")
+			h.settle()
+			if got := reads.Load(); got != tt.reads {
+				t.Errorf("キーの後に PaneFocusEvents を呼んだ: %d", got)
+			}
+		})
 	}
 }
 

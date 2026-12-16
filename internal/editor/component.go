@@ -189,6 +189,9 @@ func (e *Editor) attachComponent(term Terminal, info ComponentInfo) error {
 		comp := &component{f: f, term: term, r: e.newRenderer(), muxPane: info.MuxPane}
 		w, h := term.Size()
 		comp.r.Width, comp.r.Height = max(w, 0), max(h, 0)
+		if f.startUnfocused.Load() {
+			comp.focus.set(false) // フォーカスを移さずに開いたペイン（focus.go。FR-417）
+		}
 		f.remote = comp
 		e.log.Info("部品の client を繋いだ", "view", view, "client", c.info.ID, "pane", f.pane)
 		go e.forwardInput(c, term, comp)
@@ -582,8 +585,10 @@ func (e *Editor) later(f func()) {
 // 元の client は変えない（部品のキーと view/tabChange は元の client のもの）。Focus が false なら、フォーカスを元の client のペインに残させる
 // （PaneOptions.Keep）。
 // Cells（#642）があれば、割るペインの client の端末の大きさと併せて、新しいペインの桁数（行数）を渡す（paneSize）。
+// Focus が false で、端末多重化ソフトが中のペインへフォーカスの通知を送る設定（Config.PaneFocusEvents）なら、
+// 部品の client の初めの状態を「フォーカスを失った」にさせる（floatState.startUnfocused。#669）。
 //
-// req: FR-115, FR-123, FR-147, FR-354, FR-392, FR-393, FR-411
+// req: FR-115, FR-123, FR-147, FR-354, FR-392, FR-393, FR-411, FR-417
 func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 	p := ev.Params
 	if e.cur == nil {
@@ -636,7 +641,7 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 		reply = func() {}
 	}
 
-	open, dir, c := e.cfg.OpenPane, e.workDir(), e.view
+	open, dir, c, focusEvents := e.cfg.OpenPane, e.workDir(), e.view, e.cfg.PaneFocusEvents
 	opts := PaneOptions{Direction: p.Direction, Size: p.Size, Focus: p.Focus, Keep: keep}
 	opts.Cells, opts.Whole = e.paneSize(p, split)
 	if p.Focus {
@@ -646,6 +651,11 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest) {
 	}
 	go func() {
 		defer e.recoverPanic()
+		// フォーカスを移さずに開くペインは、端末多重化ソフトが通知を送る設定なら、部品の client の初めの状態を「失った」にする
+		// （focus.go。FR-417）。設定は、部品の client を起動する前に、ここで 1 回だけ読む。
+		if !opts.Focus && focusEvents != nil && focusEvents() {
+			f.startUnfocused.Store(true)
+		}
 		err := open(pane, f.id, dir, opts)
 		if err == nil {
 			if p.Wait {

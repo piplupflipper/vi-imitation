@@ -150,6 +150,10 @@ func (r *Renderer) statusSegs(ids []string, theme Theme, base Attr, text Text, f
 			continue
 		}
 		a := base
+		if f.Unfocused {
+			// フォーカスの無い端末の画面では、部品の色を重ねず、行全体を statuslinenc の色にする（FR-415。Vim の StatusLineNC と同じ）。
+			styles = nil
+		}
 		for _, st := range styles {
 			o := theme.attr(st)
 			if o.Fg != ColorDefault || o.Bg != ColorDefault {
@@ -263,8 +267,9 @@ func (r *Renderer) fitName(segs []statusSeg, width int) {
 // 編集を禁止したバッファでは、編集の禁止の印（既定は [RO]）を出す（FR-87）。
 //
 // 端末がフォーカスを失ったと知らされた画面（Frame.Unfocused）では、地の色を StyleStatusLineNC（Vim の StatusLineNC）にし、
-// モードの名前の部品を出さない（FR-415）。ほかの部品の色は、地の色の上に今までどおり重ねる
-// （Vim 9.1 も、カーソルの無い窓のステータス行では、User1〜User9 の色の StatusLine との差を StatusLineNC に当てて、部品の色を残す）。
+// モードの名前の部品を出さない（FR-415）。ほかの部品は出すが、部品の色（statusline.<部品の ID>、拡張機能の部品の色）は重ねず、
+// 行全体を StyleStatusLineNC の色にする（Vim の StatusLineNC と同じく行全体で見分けるため。部品の色を残すと、部品に背景の色を付けた
+// 設定では、フォーカスの有無がモードの部品の有無でしか分からない。PR #675 のレビューへのオーケストレータの決め）。
 //
 // req: FR-87, FR-92, FR-415
 func (r *Renderer) drawStatus(g *Grid, theme Theme, text Text, f *Frame, cur cursorPlace, row int) {

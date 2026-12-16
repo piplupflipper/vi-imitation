@@ -797,6 +797,18 @@ func (t *Tmux) ScreenWidth(ctx context.Context, target string) (int, error) {
 	return c.width, nil
 }
 
+// FocusEvents は、tmux のサーバーの設定 focus-events が on かを返す（mux.FocusEventer。#669）。設定は読むだけで変えない。
+// focus-events はサーバーの設定なので、show-options -s で読む（set -g で書いても同じ値が読める。2026-12-16 に tmux 3.4 で確かめた）。
+//
+// req: FR-417
+func (t *Tmux) FocusEvents(ctx context.Context) (bool, error) {
+	out, err := t.run(ctx, "show-options", "-sv", "focus-events")
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(out) == "on", nil
+}
+
 // client は、target のペインを表示している tmux の client を返す（ポップアップを出す先と、FocusPane で切り替える先）。
 // target のペインの window を表示している client を優先し、無ければ同じセッションの client を使う。
 // window の ID は tmux のサーバーの中で一意なので、window はセッションの ID に依らずに比べる。

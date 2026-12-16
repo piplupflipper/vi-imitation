@@ -340,7 +340,8 @@ server 側で `Hello.Pane` を読む箇所のうち、herdr app の mod への�
 - client から server へ: キーのイベント（`client/event`）と別の通知 `client/focus`（引数は `focused` の真偽）で送る。版の古い server は知らないメソッドを読み飛ばすので、キーの無いイベントとして受けて空のキーを処理することが無い。版の古い client は通知を求めないので送らない。「続けるには ENTER」の問いの答え（`client` の `handover.answer`）にはしない
 - イベントループ: 入力を読む goroutine（`forwardInput`）が、通知をキーの列に積まずに、届いた端末のフォーカスの状態（`termFocus`）だけを変え、変わったら `focusCh` でイベントループに描き直させる。キーの列を通らないので、マクロの記録、ドットリピート、キーの待ち、キーマップの並びの時間切れの待ち（`armKeyTimer`）、カーソルが止まった契機（6.7）、`clientView.focusAway`、「最後にキーを打った client」（`scrollbar.currentOnly`。6.7 の「スクロールバー」）のどれにも触らない
 - 状態を持つ場所: 端末ごとに 1 つで、編集の client の端末は `clientView.focus`、部品の client の端末は `component.focus` に置く。値は「通知を受けていない」「得た」「失った」の 3 つで、「失った」のときだけ描き分ける（FR-416）。後から「最後にキーを打った client」で決めている表示をフォーカスで決め直すときは、この状態を読む
-- 描き方: 画面の Frame に `Unfocused` を立て、`ui` の `drawStatus` が、地の色を `statuslinenc` にし、モードの部品（`mode`）を飛ばす。ほかの部品の色（`statusline.<部品の ID>`、拡張機能の部品の色）は、地の色の上に今までどおり重ねる（Vim 9.1 も、カーソルの無い窓のステータス行の `User1`〜`User9` の色を、`StatusLine` との差として `StatusLineNC` に当てる）。カーソルの形と、コマンドラインとメッセージの行は変えない
+- 描き方: 画面の Frame に `Unfocused` を立て、`ui` の `drawStatus` が、地の色を `statuslinenc` にし、モードの部品（`mode`）を飛ばす。ほかの部品は出すが、部品ごとの色（`statusline.<部品の ID>`、拡張機能の部品の色）は重ねず、行全体を `statuslinenc` の色にする（Vim の `StatusLineNC` と同じく行全体で見分ける。PR #675 のレビューへのオーケストレータの決め。部品に背景の色を付けた `config.example.jsonc` では、部品の色を残すとモードの部品の有無でしか見分けられなかった）。カーソルの形と、コマンドラインとメッセージの行は変えない
+- フォーカスを移さずに開いたペイン（FR-417 のただし書き）: tmux は、フォーカスの無いペインのプログラムが `CSI ? 1004 h` を出しても、失った通知を送らない（PR #675 のレビューで、デバッグを始めた直後の DAP の区画で確かめた）。そこで、`pane/open` をフォーカスを移さずに開くときは、ペインを分ける goroutine が、部品の client を起動する前に `editor.Config.PaneFocusEvents`（server の `paneFocusEvents`、`mux.FocusEventer`、tmux の `show-options -sv focus-events`）を 1 回読み、`on` なら `floatState.startUnfocused` を立てる。部品の client が繋いだら（`attachComponent`）、その端末の初めの状態を「失った」にする。打鍵と描画の経路では読まない。`off`、フォーカスを移して開いたペイン、herdr（`FocusEventer` でない）、herdr app（`PaneFocusEvents` を入れない）、中央のポップアップ、利用者が起動した client は、初めの状態を変えない
 - 部品の client（FR-417）: 部品の client の画面（`drawComponent`）は、その部品の client の端末の状態だけで `Unfocused` を決め、元の編集の client の状態を引き継がない。中央のポップアップの部品の client の画面は元の client の Frame を写して作る（`popupComponentFrame`）が、`Unfocused` は写した後に部品の client の状態で置き直す。どの種類の部品の client の画面も、高さが 2 行以上ならステータス行を持つので、同じ規則で見分けられる。1 行の画面にはステータス行が無く、編集の client と同じく見分けられない
 - herdr app の待たせた部品の client（`herdrStandby`）が待つ間に受けた通知は捨てる。部品に繋いだ後の通知から描き分ける
 
@@ -348,4 +349,5 @@ server 側で `Hello.Pane` を読む箇所のうち、herdr app の mod への�
 
 - tmux 3.4 は、`CSI ? 1004 h` を受けたときに、その時点のフォーカスを知らせない（2026-12-16 に、`:!sleep 1` の間に別のペインへ移り、戻った後の画面を見て確かめた）。外部のコマンドの間か一時停止の間にフォーカスが変わると、次に変わるまで前の状態のまま描く
 - tmux は、client が 1 つも繋いでいないセッション（`new-session -d` だけ）のペインには通知を送らない（2026-12-16 の確かめで、`attach` した client を置くまで届かなかった）
+- client のプロセスが SIGKILL で止まると、`seqLeave` を出せないので、ペインに通知の求めが残る（PR #675 のレビュー。Vim も同じ）。戻し方を使い方の文書に書いた
 - herdr と herdr app が中の端末へ通知を渡すかは、手元に実物が無いので確かめていない（#669 の PR の未確認事項）

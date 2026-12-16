@@ -32,6 +32,8 @@ const (
 	// カーソルの形は、端末の既定の形（DECSCUSR 0）に戻す。マウスの報告（ui.Screen.Mouse。FR-180）は、求めていなくても止める列を出す。
 	// フォーカスの通知も止める。端末を子プロセスへ渡すとき（Release。:!）と一時停止のときもこの列を出すので、
 	// 子プロセスとシェルに CSI I と CSI O が届かない（Vim 9.1 も :! の前に止め、戻ってから求め直す）。
+	//
+	// req: FR-415
 	seqLeave = "\x1b[0m\x1b[0 q\x1b[?25h" + seqMouseOff + "\x1b[?7h" + seqFocusOff + "\x1b[?2004l\x1b[?1049l"
 	// seqFocusOn と seqFocusOff は、フォーカスの通知（DECSET 1004）を求める列と止める列である。
 	seqFocusOn  = "\x1b[?1004h"

@@ -12,6 +12,8 @@ import "sync/atomic"
 // 状態は端末ごとに 1 つで、編集の client の端末は clientView.focus に、部品の client の端末は component.focus に置く。
 // 描くときは、その画面を出す端末の状態だけを見る（部品の client の画面は、元の編集の client の状態を引き継がない）。
 // 通知を 1 回も受けていない端末（端末か端末多重化ソフトが通知を送らない）は、フォーカスがあるものとして今までどおりに描く（FR-416）。
+// ただし、pane/open でフォーカスを移さずに開いたペインの部品の client は、tmux が通知を送る設定なら、初めの状態を「失った」にする
+// （floatState.startUnfocused。FR-417。tmux は、フォーカスの無いペインのプログラムが通知を求めても、失った通知を送らない）。
 // 「最後にキーを打った client」で決める表示（scrollbar.currentOnly など）は、この状態を使わない（#669 では変えない）。
 
 // termFocus は、1 つの端末のフォーカスの状態である。入力を読む goroutine（forwardInput）が書き、イベントループが読む。ゼロ値は「通知を受けていない」である。
