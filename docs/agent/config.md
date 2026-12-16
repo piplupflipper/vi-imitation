@@ -107,6 +107,8 @@
 | `commandLine.completeIgnoreCase` | 真偽 | エディタ全体 | `false` |  |
 | `commandLine.popup` | 真偽 | エディタ全体 | `false` |  |
 | `completionMenu.height` | 整数 | エディタ全体 | `0` | 0 から 9999 |
+| `completion.enabled` | 真偽 | バッファごと | `true` |  |
+| `completion.auto` | 真偽 | エディタ全体 | `true` |  |
 | `intro.show` | 真偽 | エディタ全体 | `true` |  |
 | `quitAll.allClients` | 真偽 | エディタ全体 | `false` |  |
 <!-- generated:options:end -->

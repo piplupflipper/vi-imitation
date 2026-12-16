@@ -205,6 +205,10 @@
   // 説明は docs/usage.md の「コマンドラインを画面の上に出す」にある
   "commandLine": { "completeMode": "longest:full,full", "completeIgnoreCase": true, "popup": true },
   "completionMenu": { "height": 12 },
+  // インサートモードの補完（言語サーバーの候補）。打つたびに問い合わせ、カーソルの行の下に候補の一覧を出す（本体の既定も同じ）。
+  // auto を false にすると <C-@>（Ctrl-Space）で出したときだけ出し、enabled を false にすると補完しない（fileTypeOptions でファイルの種類ごとにも書ける）。
+  // 説明は docs/usage.md の「インサートモードの補完」にある
+  "completion": { "enabled": true, "auto": true },
 
   // 直前の検索のパターンに一致する範囲に色を付ける（:set hlsearch に当たる。本体の既定は Vim と同じく付けない）。
   // 色は :nohlsearch で次の検索まで消せる。<C-l> で消すには、keymap の normal に "<C-l>": { "command": "search.clearHighlight" } と書く
