@@ -675,7 +675,7 @@ Vim の `mapleader` は、マッピングを定義した時点の値で置き換
 | `label` | ラベル（C の `goto` の飛び先、Rust のライフタイム、YAML のアンカーなど）の名前（構文の色。基本設計 6.1） | 書いていなければ、`keyword` の今の色を引き継ぐ（Vim の `Label` と同じ対応）。同梱の iceberg は `#b4be82` を書いている |
 | `visual` | ビジュアルモードの選択の範囲 | 反転 |
 | `statusline` | ステータス行 | 反転と太字 |
-| `statuslinenc` | 出力の欄の下の行。端末のフォーカスの無いペインのステータス行（[フォーカスの無いペインのステータス行](#フォーカスの無いペインのステータス行)） | 反転 |
+| `statuslinenc` | 出力の欄の下の行。端末のフォーカスの無いペインのステータス行（[フォーカスの無いペインのステータス行](#フォーカスの無いペインのステータス行)） | 文字の色が端末の 16 色の 8 で、反転（帯が 8 番の灰色になる） |
 | `statusline.<部品の ID>` | ステータス行の部品（`statusline.mode`、`statusline.name`、`statusline.modified`、`statusline.readonly`、`statusline.filetype`、`statusline.recording`、`statusline.ruler`、`statusline.position`）。`statusline` の上に重ねる。フォーカスの無いペインのステータス行では重ねない | なし |
 | `statusline.mode.normal`、`statusline.mode.insert`、`statusline.mode.visual`、`statusline.mode.commandline` | モードごとのモードの部品。`statusline.mode` の上に重ねる。`visual` は文字単位と行単位の両方 | なし |
 | `statusline.ext` | 拡張機能が足した部品。`statusline`（タブの行では `tabline.fill`）の上に重ね、その上に拡張機能が部品ごとに選んだ色を重ねる | なし |
@@ -905,13 +905,17 @@ tmux の `focus-events` が `on` なら、デバッグの情報のペインの�
 set -g focus-events on
 ```
 
-既定の色では、`statusline` は反転と太字、`statuslinenc` は反転だけなので、違いは太字とモードの名前の有無である。
+既定の色では、`statusline` は反転と太字、`statuslinenc` は文字の色を端末の 16 色の 8 番にした反転である。
+フォーカスのあるペインの帯は端末の文字の色、無いペインの帯は端末の 8 番の色（多くの配色で灰色）になり、帯の色で見分けられる。
+8 番の色は端末の配色で決まるので、明るい背景の配色では、8 番が端末の文字の色に近く、2 つの帯の差が小さいことがある。
+16 色を出せない端末（`TERM` の色数が 8）の中の tmux は、8 番を 0 番の色と太字に置き換えて送る。
 見分けにくければ、`colors` で `statuslinenc` の色を変える（[配色](#配色)）。
+次の例は、反転を外して帯を無くし、太字と下線の文字にする。
 
 ```jsonc
 {
   "colors": {
-    "statuslinenc": { "fg": 8, "reverse": true },
+    "statuslinenc": { "bold": true, "underline": true },
   },
 }
 ```
