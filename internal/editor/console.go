@@ -75,8 +75,7 @@ func (e *Editor) newConsoleFloat(c ext.ViewComponent, extID string) *floatState 
 	}
 	con := &consoleState{prompt: c.Prompt, history: slices.Clone(h), complete: c.Complete}
 	con.histPos = len(con.history)
-	con.comp.selected = -1
-	con.comp.last, con.comp.lastAt = c.Input, len(c.Input)
+	con.comp = newConsoleCompletion(c.Input)
 	f.con = con
 	f.bs = e.newPopupBuffer(consoleInputName, c.Input, "", false)
 	f.bs.state.SetCursor(buffer.Position{Byte: len(c.Input)})

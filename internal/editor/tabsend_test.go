@@ -291,7 +291,7 @@ func TestTabSendRefused(t *testing.T) {
 	h.settle()
 	h.e.do(func() {
 		w := h.e.viewOf(h.e.clients[0]).wild
-		if w == nil || !slices.Equal(w.items, []string{"2", "3"}) {
+		if w == nil || !slices.Equal(w.Items, []string{"2", "3"}) {
 			t.Errorf("補完の候補 = %+v, want 2 と 3", w)
 		}
 	})

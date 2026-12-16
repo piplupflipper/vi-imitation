@@ -10,6 +10,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/ext/server"
 	"github.com/piplupflipper/vi-imitation/internal/command"
+	"github.com/piplupflipper/vi-imitation/internal/complete"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
@@ -249,7 +250,7 @@ func TestConsoleCompleteEmpty(t *testing.T) {
 // completeSeq は、中央のポップアップの組の、最後に送った補完の問い合わせの番号を返す。
 func (h *harness) completeSeq() (seq uint64) {
 	h.settle()
-	h.e.do(func() { seq = h.e.float.con.comp.seq })
+	h.e.do(func() { seq = h.e.float.con.comp.Seq() })
 	return seq
 }
 
@@ -393,11 +394,15 @@ func TestConsoleCompleteReplayCombining(t *testing.T) {
 	}
 }
 
-// replaceKeys は、範囲の始まりが 1 文字の途中（結合文字の前）なら、その文字の始まりまで消してから消しすぎた分を入れ直す。
-// その場で解釈する列（符号位置の単位）と、記録する列（結合文字を前の文字と一緒にした単位）が同じ中身を作る。
+// 組の入力の行の記録の単位（consoleCompleteUnits）の complete.ReplaceKeys は、範囲の始まりが 1 文字の途中（結合文字の前）なら、
+// その文字の始まりまで消してから消しすぎた分を入れ直す。その場で解釈する列（符号位置の単位）と、記録する列（結合文字を前の文字と
+// 一緒にした単位）が同じ中身を作る。
 //
 // req: FR-297
 func TestReplaceKeys(t *testing.T) {
+	replaceKeys := func(text string, start, at, end int, ins string) (record, keys []editcmd.Key) {
+		return complete.ReplaceKeys(text, start, at, end, ins, consoleCompleteUnits)
+	}
 	text := "x" + testEAcute
 	record, keys := replaceKeys(text, 2, len(text), len(text), "Z")
 	if got, want := editcmd.KeysString(record), "<BS>eZ"; got != want {
@@ -433,7 +438,7 @@ func TestConsoleCompleteKeepSelection(t *testing.T) {
 			if wait {
 				seq := h.completeSeq()
 				h.waitShown(fmt.Sprintf("complete seq=%d text=slow alp cursor=8", seq))
-				h.eventually("答え", func() bool { return h.e.float.con.comp.pending == 0 })
+				h.eventually("答え", func() bool { return h.e.float.con.comp.Pending() == 0 })
 				if mi := h.cmenu(); mi.items != "alpha,alps" || mi.selected != 0 {
 					t.Fatalf("答えの後: %+v", mi)
 				}
@@ -571,7 +576,7 @@ func TestConsoleCompletePane(t *testing.T) {
 // completePending は、中央のポップアップの組の、答えを待っている補完の問い合わせの番号（待っていなければ 0）を返す。
 func (h *harness) completePending() (seq uint64) {
 	h.settle()
-	h.e.do(func() { seq = h.e.float.con.comp.pending })
+	h.e.do(func() { seq = h.e.float.con.comp.Pending() })
 	return seq
 }
 
@@ -608,7 +613,7 @@ func TestConsoleCompleteNarrowWhilePending(t *testing.T) {
 	if mi := h.cmenu(); mi.items != "alpha,alps" {
 		t.Fatalf("消して戻した後: %+v", mi)
 	}
-	h.eventually("答え", func() bool { return h.e.float.con.comp.pending == 0 })
+	h.eventually("答え", func() bool { return h.e.float.con.comp.Pending() == 0 })
 	if mi := h.cmenu(); mi.items != "" {
 		t.Errorf("答えの後: %+v", mi)
 	}
@@ -630,7 +635,7 @@ func TestConsoleCompleteKeepSelectionMoves(t *testing.T) {
 	if mi := h.cmenu(); mi.items != "beta" || mi.selected != 0 {
 		t.Fatalf("b を打ち足した直後: %+v", mi)
 	}
-	h.eventually("答え", func() bool { return h.e.float.con.comp.pending == 0 })
+	h.eventually("答え", func() bool { return h.e.float.con.comp.Pending() == 0 })
 	if mi := h.cmenu(); mi.items != "beta" || mi.selected != 0 {
 		t.Fatalf("答えの後: %+v", mi)
 	}
@@ -640,7 +645,7 @@ func TestConsoleCompleteKeepSelectionMoves(t *testing.T) {
 	if mi := h.cmenu(); mi.items != "alpha,alps" || mi.selected != -1 {
 		t.Fatalf("外れる文字を打ち足した直後: %+v", mi)
 	}
-	h.eventually("答え", func() bool { return h.e.float.con.comp.pending == 0 })
+	h.eventually("答え", func() bool { return h.e.float.con.comp.Pending() == 0 })
 	if mi := h.cmenu(); mi.items != "alpha,alps" || mi.selected != -1 {
 		t.Fatalf("答えの後: %+v", mi)
 	}
