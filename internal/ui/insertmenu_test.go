@@ -77,6 +77,39 @@ func TestRenderInsertMenu(t *testing.T) {
 	}
 }
 
+// 名前の欄に上限（MaxItemWidth）を置くと、長い名前（gopls の rand.Int の引数の形）が 1 つあっても、名前の末尾を … で切って、
+// どの行にも補足と種類の欄を出す（100 列）。40 列でも、3 つの rand の import 先を見分けられる（#683 のレビューの裁定要 1）。
+//
+// req: FR-420
+func TestRenderInsertMenuLongName(t *testing.T) {
+	long := "(rand io.Reader, max *big.Int) (n *big.Int, err error)"
+	m := &CompletionMenu{
+		ID: 1, Items: []string{"rand.Int", "rand", "rand", "rand"}, LabelDetails: []string{long, "", "", ""},
+		Details: []string{"crypto/rand", "math/rand", "crypto/rand", "math/rand/v2"}, Kinds: []string{"function", "module", "module", "module"},
+		Selected: -1, Start: 4, Match: "ran", MaxItemWidth: 40,
+	}
+	s := renderInsertMenu(100, "a\nx = ran\n", buffer.Position{Line: 1, Byte: 7}, m)
+	got := rowTexts(s, 10)
+	if !strings.Contains(got[2], "rand.Int(rand io.Reader, max *big.Int) …") || !strings.Contains(got[2], "crypto/rand") || !strings.Contains(got[2], "function") {
+		t.Errorf("長い名前の行 = %q", got[2])
+	}
+	for i, want := range []string{"math/rand", "crypto/rand", "math/rand/v2"} {
+		if row := got[3+i]; !strings.Contains(row, want) || !strings.Contains(row, "module") {
+			t.Errorf("%d 行目 = %q, want %s と module", 3+i, row, want)
+		}
+	}
+	s = renderInsertMenu(40, "a\nx = ran\n", buffer.Position{Line: 1, Byte: 7}, m)
+	got = rowTexts(s, 10)
+	for i, want := range []string{"math/rand ", "crypto/rand ", "math/rand/v2 "} {
+		if row := got[3+i]; !strings.Contains(row, want) {
+			t.Errorf("40 列の %d 行目 = %q, want %q", 3+i, row, want)
+		}
+	}
+	if !strings.Contains(got[2], "…") {
+		t.Errorf("40 列の長い名前の行 = %q", got[2])
+	}
+}
+
 // 上にも下にも 1 行しか取れず、候補が 2 つ以上なら出さない。候補が 1 つなら 1 行で出す。
 //
 // req: FR-420

@@ -834,6 +834,12 @@ func (e *Editor) offscreenEdits(edits []buffer.Edit) string {
 	return fmt.Sprintf("候補の追加の編集: %d 行目を書き換えた", first+1)
 }
 
+// insertMenuMaxItemWidth は、インサートモードの補完の一覧の名前の欄（名前とすぐ後ろの補足）の幅の上限である（仮）。
+// 100 列の画面で、40 列の名前、1 列の空白、30 列までの補足（ui の fitDetailMax）、種類が 1 行に収まる値にした。
+// blink.cmp の既定（コミット 78336bc の lua/blink/cmp/config/completion/menu.lua）は、名前の欄（label と label_detail）が 60 列、
+// 補足の欄（label_description）が 30 列までだが、100 列の画面に種類の欄まで収めるため、名前の欄を狭くした。
+const insertMenuMaxItemWidth = 40
+
 // uiInsertMenu は、読み込んでいる client のインサートモードの補完の一覧の描画の入力を作る。出していなければ nil である。
 func (e *Editor) uiInsertMenu() *ui.CompletionMenu {
 	ic := e.icomp
@@ -848,6 +854,9 @@ func (e *Editor) uiInsertMenu() *ui.CompletionMenu {
 		Start:     cm.Start,
 		MaxHeight: e.options.Get(option.CompletionMenuHeight).Int(),
 		Match:     cm.Typed,
+		// 長い名前（gopls の rand.Int(rand io.Reader, max *big.Int) (n *big.Int, err error) など）で補足と種類の欄が消えないよう、
+		// 名前の欄の幅に上限を置く（#683 のレビューの裁定要 1 へのオーケストレータの決め）。
+		MaxItemWidth: insertMenuMaxItemWidth,
 	}
 	hasKind, hasDetail, hasLabelDetail := false, false, false
 	for _, it := range cm.Items {

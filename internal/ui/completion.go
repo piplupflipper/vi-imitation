@@ -40,6 +40,10 @@ type CompletionMenu struct {
 	// 置くときは、項目の文字列の欄の右に 1 列を空けて、種類の欄の前に並べ、StylePopupDetail で描く。
 	// 幅が足りなければ、種類の欄、補足の欄の順に省く（基本設計 6.3 の 2/2 の「絞り込みとキーの応答」）。
 	Details []string
+	// MaxItemWidth は、0 でなければ、名前の欄（名前とすぐ後ろの補足）の幅の上限である（インサートモードの補完の一覧）。
+	// 長い名前は末尾を "…" で切り、画面が狭ければ補足の欄も "…" で切って、補足と種類の欄を残す（fitColumns）。
+	// 0 なら上限を置かず、収まらない欄を省く（コマンドラインと書き足すテキストと入力の行の組の一覧）。
+	MaxItemWidth int
 }
 
 // completionMinWidth は、一覧の項目の欄の最小の列数である（Vim と Neovim の 'pumwidth' の既定の 15）。
@@ -78,6 +82,8 @@ type completionPlace struct {
 	kindAt int
 	// detailAt は、補足の欄（CompletionMenu.Details）の最初の列の、col からの差である。0 なら補足の欄を置かない。
 	detailAt int
+	// ellipsis は、欄に収まらない名前と補足の末尾を completionEllipsis にするかである（偽なら名前の右の端を completionTrunc にする）。
+	ellipsis bool
 }
 
 // itemWidth は、項目 i の項目の文字列の欄の表示幅（項目の文字列と、すぐ後ろの補足 LabelDetails の和）を返す。
@@ -146,12 +152,19 @@ func (r *Renderer) placeCompletionColumns(m *CompletionMenu, p completionPlace, 
 		base = max(base, m.itemWidth(i, tabStop))
 	}
 	detailW := columnWidth(m.Details, tabStop)
+	kindW := columnWidth(m.Kinds, tabStop)
+	if m.MaxItemWidth > 0 {
+		// インサートモードの補完の一覧は、名前の欄の幅を上限で切り、画面の幅に合わせて補足の欄も切って、欄を残す（fitColumns）。
+		p.ellipsis = true
+		base = min(base, m.MaxItemWidth)
+		detailW = min(detailW, fitDetailMax)
+		base, detailW, kindW = fitColumns(right-left-1-sb, base, detailW, kindW)
+	}
 	if detailW > 0 {
 		// 項目の文字列の欄の後に 1 列を空けて補足の欄を置く（blink.cmp の既定の label と label_description の欄）。
 		p.detailAt = base + 1
 		base += 1 + detailW
 	}
-	kindW := columnWidth(m.Kinds, tabStop)
 	if kindW > 0 {
 		// 項目の文字列の欄（補足の欄があればその後）の後に 1 列を空けて種類の欄を置く（Neovim の pum の abbr と kind の欄）。
 		p.kindAt = base + 1
@@ -168,6 +181,9 @@ func (r *Renderer) placeCompletionColumns(m *CompletionMenu, p completionPlace, 
 	avail := right - col - sb
 	switch {
 	case avail >= width:
+	case p.ellipsis && width <= right-left-sb:
+		// インサートモードの補完の一覧は、欄を縮めずに左へ寄せて収める（縮める幅は fitColumns で決めてある）。
+		p.col = right - width - sb
 	case avail > completionMinWidth:
 		p.width = avail
 	case avail+col-left > completionMinWidth:
@@ -189,6 +205,51 @@ func (r *Renderer) placeCompletionColumns(m *CompletionMenu, p completionPlace, 
 	}
 	return p, true
 }
+
+// 欄を切り詰めるときの最小の幅（fitColumns）。
+// fitDetailMax は、補足の欄の幅の上限である（blink.cmp の既定の label_description の max の 30 と同じ）。
+const (
+	fitMinItem   = 16
+	fitMinDetail = 8
+	fitDetailMax = 30
+)
+
+// fitColumns は、名前の欄 item、補足の欄 detail、種類の欄 kind の幅（0 なら欄が無い）を、欄の間の空白と後ろの 1 列を含めて room 列に
+// 収まるように縮めて返す（インサートモードの補完の一覧。CompletionMenu.MaxItemWidth）。縮める順は、名前の欄を fitMinItem まで、
+// 補足の欄を fitMinDetail まで、種類の欄を省く、補足の欄を省く、名前の欄を room まで、である（名前を先に縮めるのは、40 列の画面で
+// 同じ名前の rand の import 先 math/rand/v2 と math/rand を見分けられるようにするため）（列ごと省くのは最後。#683 のレビューの
+// 裁定要 1 へのオーケストレータの決め）。切った欄の文字は、描くときに末尾を completionEllipsis にする。
+func fitColumns(room, item, detail, kind int) (int, int, int) {
+	need := func() int {
+		n := item + 1
+		if detail > 0 {
+			n += 1 + detail
+		}
+		if kind > 0 {
+			n += 1 + kind
+		}
+		return n
+	}
+	if over := need() - room; over > 0 && item > fitMinItem {
+		item = max(item-over, fitMinItem)
+	}
+	if over := need() - room; over > 0 && detail > fitMinDetail {
+		detail = max(detail-over, fitMinDetail)
+	}
+	if need() > room {
+		kind = 0
+	}
+	if need() > room {
+		detail = 0
+	}
+	if over := need() - room; over > 0 {
+		item = max(item-over, 1)
+	}
+	return item, detail, kind
+}
+
+// completionEllipsis は、インサートモードの補完の一覧で、欄に収まらない名前と補足の末尾に描く記号である。
+const completionEllipsis = "…"
 
 // itemLimit は、場所 p の項目の文字列の欄の列数（補足の欄か種類の欄の手前の空白まで）を返す。
 func (p completionPlace) itemLimit() int {
@@ -316,7 +377,11 @@ func (r *Renderer) drawCompletionRows(g *Grid, theme Theme, m *CompletionMenu, p
 			if p.kindAt > 0 {
 				end = p.col + p.kindAt - 1
 			}
-			r.drawText(g, y, p.col+p.detailAt, end, m.Details[idx], da)
+			if p.ellipsis {
+				r.drawClipped(g, y, p.col+p.detailAt, end, m.Details[idx], da)
+			} else {
+				r.drawText(g, y, p.col+p.detailAt, end, m.Details[idx], da)
+			}
 		}
 		ld := ""
 		if idx < len(m.LabelDetails) {
@@ -352,10 +417,33 @@ func (r *Renderer) drawCompletionItem(g *Grid, row int, p completionPlace, text,
 		}
 	}
 	if trunc && p.width > 0 {
-		x := limit - 1
-		if p.width > 1 && g.At(row, x).Width == 0 {
-			g.set(row, x-1, blank(a))
+		mark, ma := completionTrunc, a
+		if p.ellipsis {
+			mark = completionEllipsis
+			if detail != "" && StringWidth(text, tabStop) < p.width {
+				ma = da // 切ったのが名前の後ろの補足なら、補足の色で描く
+			}
 		}
-		g.set(row, x, Cell{Text: completionTrunc, Width: 1, Attr: a})
+		setTruncMark(g, row, limit-1, p.width > 1, mark, ma)
+	}
+}
+
+// setTruncMark は、欄の右の端の列 x に、収まらないことの印 mark を描く。x が全角文字の右半分で、左にも列があれば（wide）、左半分を空白にする。
+func setTruncMark(g *Grid, row, x int, wide bool, mark string, a Attr) {
+	if wide && g.At(row, x).Width == 0 {
+		g.set(row, x-1, blank(a))
+	}
+	g.set(row, x, Cell{Text: mark, Width: 1, Attr: a})
+}
+
+// drawClipped は、s を row 行目の col 列から limit 列の手前までに描き、収まらなければ右の端の列を completionEllipsis にする
+// （インサートモードの補完の一覧の補足の欄）。
+func (r *Renderer) drawClipped(g *Grid, row, col, limit int, s string, a Attr) {
+	if limit <= col {
+		return
+	}
+	r.drawText(g, row, col, limit, s, a)
+	if StringWidth(s, tabStopOr(r.tabStop)) > limit-col {
+		setTruncMark(g, row, limit-1, limit-col > 1, completionEllipsis, a)
 	}
 }

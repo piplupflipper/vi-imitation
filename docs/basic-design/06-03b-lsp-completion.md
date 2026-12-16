@@ -195,7 +195,9 @@ blink.cmp の preset の `enter` の `<C-n>` と `<C-p>` が `fallback_to_mappin
 縦と横の決め方は、Neovim 0.12.5 の `pum_compute_vertical_placement` と `pum_compute_horizontal_placement` の、カーソルの行に置くときのものに合わせる（コマンドラインの一覧で写した決め方の、置く行だけが違う）。
 一覧の 1 行は、名前（`label`）、そのすぐ後ろの `labelDetail`、1 列空けた補足の欄（`description`）、1 列空けた種類の欄（`kind`。`ui.CompletionMenu.Kinds`）の順に並べる（PR #674 のレビューの必須 4）。
 補足の欄は、`ui.CompletionMenu` に足す（仮に `Details`）。`labelDetail` と補足の欄は、名前より目立たない色（仮に `popup.detail`。既定は `popup` の文字を暗くしたもの）で描く。
-幅が足りなければ、種類の欄、補足の欄の順に省き、名前を残す。
+名前の欄（名前と `labelDetail`）の幅は 40 列（仮。`internal/editor` の `insertMenuMaxItemWidth`）、補足の欄は 30 列（blink.cmp の既定の `label_description` の `max` と同じ）までにし、長いものは末尾を `…` で切る。
+画面の幅が足りなければ、名前の欄を 16 列まで、補足の欄を 8 列まで `…` で切って縮め、それでも入らなければ種類の欄、補足の欄の順に省き、名前を残す（#683 のレビューの裁定要 1 へのオーケストレータの決め。最も広い候補 1 つのために、一覧の全体から補足と種類の欄が消えないようにする。gopls の `rand.Int(rand io.Reader, max *big.Int) (n *big.Int, err error)` は 60 列を超える）。
+blink.cmp の既定は、名前の欄（`label` と `label_detail`）が 60 列までである（上のコミットの `menu.lua`）。本体は 100 列の画面に種類の欄まで収めるため、狭くした。
 オーナーの blink.cmp も、既定の一覧の列（`completion.menu.draw.columns` の `{ 'label', 'label_description', gap = 1 }`。上のコミットの `lua/blink/cmp/config/completion/menu.lua`）で `labelDetails.description` を名前の右に出している。
 長い説明（LSP の `detail` が型の全体のとき）は一覧に出さず、説明の窓に出す。
 
