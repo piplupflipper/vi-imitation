@@ -64,13 +64,7 @@ func (r *Renderer) drawSignature(g *Grid, theme Theme, s *Signature, menu rect, 
 	lines := wrapWords(0, text, textW, tabStop)
 	// カーソルの行を折り返しているときは、その行の見た目の行の全部を避ける（上に置くなら最初の見た目の行の上、下に置くなら
 	// 最後の見た目の行の下）。
-	lineTop, lineBot := curRow, curRow
-	if curRow < len(r.view) {
-		lineTop = max(curRow-r.view[curRow].k, 0)
-		for lineBot+1 < rows && lineBot+1 < len(r.view) && r.view[lineBot+1].line == r.view[curRow].line && r.view[lineBot+1].k > 0 {
-			lineBot++
-		}
-	}
+	lineTop, lineBot := r.cursorLineRows(curRow, rows)
 	above, below := lineTop, rows-lineBot-1
 	var up bool
 	switch {
