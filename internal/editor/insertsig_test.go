@@ -135,7 +135,7 @@ func fakeSignature(s *server.Server) server.AsyncSignatureHelpHandler {
 			}
 			id, version := b.ID(), b.Version()
 			go func() {
-				_, _ = s.Edit(context.Background(), ext.BufferEditParams{
+				_, _ = s.Edit(context.WithoutCancel(ctx), ext.BufferEditParams{
 					Buffer: id, Transaction: ext.Transaction{BaseVersion: version, Edits: []ext.Edit{{Text: "# edited\n"}}},
 				})
 				reply(ext.SignatureHelpResult{}, nil)
