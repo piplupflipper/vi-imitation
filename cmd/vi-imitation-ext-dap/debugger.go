@@ -173,6 +173,8 @@ type debugger struct {
 	// afterEnd は、すべてのセッションが終わりかけの間に debug.continue で頼まれ、前のデバッグの後始末（sessionEnded）の後に
 	// 始める次のデバッグである（#677）。無ければ nil。
 	afterEnd *afterEndJob
+	// lingering は、アダプターが終わった後も、デバッグ対象が置いていった子孫を止めずに残している見張り（lingerAdapter）である（#677）。
+	lingering map[*adapterProc]struct{}
 	// pickers は、開いている一覧（picker.go）の知らせの受け口である。
 	pickers pickers
 	// apiVersion は、本体の拡張機能 API の版（initialize の apiVersion）である。apiWarned は、古いことを知らせたことを表す。
@@ -399,6 +401,7 @@ func newDebugger() *debugger {
 			early:   make(map[ext.ViewID][]server.ViewEvent),
 		},
 		compoundsShown: make(map[string]bool),
+		lingering:      make(map[*adapterProc]struct{}),
 	}
 	d.srv = d.newServer()
 	d.pane = newPane(d)
@@ -460,6 +463,8 @@ func (d *debugger) shutdown() {
 		}
 		after := d.afterEnd
 		d.afterEnd = nil
+		// 拡張機能が終わるので、対象が置いていった子孫も残さない（main でも、本体の終了で拡張機能が終わり、子孫も止まった。#677）。
+		d.stopLingeringLocked()
 		d.mu.Unlock()
 		d.endAfterEnd(after, "")
 		if s == nil {
@@ -988,6 +993,57 @@ func (d *debugger) continueOrStart(ctx context.Context, b *server.Buffer, p *ext
 	return d.resume(ctx, b, p)
 }
 
+// lingerAdapter は、s のアダプター（p）が終わった後も見張りが残っていれば（デバッグ対象が置いていった子孫がいる）、その子孫を
+// #677 の前にアダプターが終わっていた時点まで残し、その時点で見張りへ SIGTERM を送って止めさせる（PR #701 の再レビューの必須 1）。
+// 時点は、disconnect の応答を受けた時刻（無ければ今）から timeouts.stop の後である。
+// それまでに子孫が自分で終われば、見張りも終わる。利用者が次のデバッグを始めたか始め直した（noLinger）なら、すぐ止めさせる。
+// 残している間は lingering に置き、次のデバッグを始めるとき（stopLingeringLocked）にも止めさせる。mu を持たずに呼ぶ。
+//
+// req: FR-284
+func (d *debugger) lingerAdapter(s *session, p *adapterProc) {
+	if p.guardExited() {
+		return
+	}
+	d.mu.Lock()
+	if s.noLinger.Load() {
+		d.mu.Unlock()
+		p.stopDescendants()
+		return
+	}
+	d.lingering[p] = struct{}{}
+	d.mu.Unlock()
+	base := time.Now()
+	if at := s.disconnectedAt.Load(); at != 0 {
+		base = time.Unix(0, at)
+	}
+	wait := time.Until(base.Add(d.timeouts.stop))
+	go func() {
+		t := time.NewTimer(wait)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			p.stopDescendants()
+		case <-p.guardDone:
+		}
+		d.mu.Lock()
+		delete(d.lingering, p)
+		d.mu.Unlock()
+	}()
+}
+
+// stopLingeringLocked は、利用者が次のデバッグを始めるか、始め直すか、拡張機能が終わるときに、前のデバッグの見張りが残している
+// 子孫をすぐ止めさせる（#677）。今のセッションには noLinger を立て、アダプターが終わったらすぐ止めさせる。
+// 次のデバッグと、ポートやファイルを取り合わないためである。mu を持って呼ぶ。
+func (d *debugger) stopLingeringLocked() {
+	for _, s := range d.sessions {
+		s.noLinger.Store(true)
+	}
+	for p := range d.lingering {
+		p.stopDescendants()
+	}
+	clear(d.lingering)
+}
+
 // allEndingLocked は、セッションがあり、そのすべてが終わりかけ（ending）かを返す。mu を持って呼ぶ。
 func (d *debugger) allEndingLocked() bool {
 	if len(d.sessions) == 0 {
@@ -1041,6 +1097,8 @@ func (d *debugger) startAfterCleanup(b *server.Buffer, p *ext.ProviderInvokePara
 	for _, s := range d.sessions {
 		s.hurry()
 	}
+	// 前のデバッグの対象が置いていった子孫は、次のデバッグと取り合わないよう、残さずに止める（#677）。
+	d.stopLingeringLocked()
 	if p.Sync {
 		job := &afterEndJob{spec: d.last, w: newWaiter()}
 		d.afterEnd = job
@@ -1166,6 +1224,8 @@ func (d *debugger) restart(ctx context.Context, b *server.Buffer, p *ext.Provide
 		return d.runLast(ctx, b, p)
 	}
 	byRequest := s.supports(func(c *capabilities) bool { return c.SupportsRestartRequest })
+	// 始め直すので、前のデバッグの対象が置いていった子孫は残さずに止める（#677。main でも、始め直しは子孫を止めてから始まっていた）。
+	d.stopLingeringLocked()
 	var w *waiter
 	switch {
 	case byRequest && p.Sync:
@@ -1329,6 +1389,8 @@ func (d *debugger) start(_ context.Context, b *server.Buffer, p *ext.ProviderInv
 	if d.preparing != nil || len(d.sessions) > 0 {
 		return d.fail("デバッグは既に始まっている")
 	}
+	// 前のデバッグの対象が置いていった子孫は、次のデバッグと取り合わないよう、残さずに止める（#677）。
+	d.stopLingeringLocked()
 	// 本体が不正な UTF-8 のためにバッファを送っていない（p.Withheld）なら b は nil で、ファイルに対応しないバッファと同じに扱う。
 	inv := newInvocation(b, p)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1382,6 +1444,7 @@ func (d *debugger) startLocked(spec *runSpec, sync bool) (ext.ProviderInvokeResu
 	if len(d.sessions) > 0 {
 		return d.fail("デバッグは既に始まっている")
 	}
+	d.stopLingeringLocked()
 	s, err := spawn(d, spec)
 	if err != nil {
 		return d.fail(fmt.Sprintf("デバッグアダプター %s を起動できない: %v", spec.adapter.name, err))
@@ -1936,9 +1999,11 @@ func (d *debugger) sessionEnded(s *session, abnormal, quiet bool) {
 	case abnormal:
 		d.showError("デバッグアダプターが異常終了した" + suffix)
 	case suffix != "":
-		d.showError("デバッグを終了した" + suffix)
+		d.showError("デバッグを終了した" + s.exitCodeText() + suffix)
 	default:
-		d.showInfo("デバッグを終了した")
+		// 後始末を早めたので、exited の知らせ（終了コード）はすぐこの知らせで上書きされる。終了コードを添えて 1 行で読めるようにする
+		// （#677。PR #701 の再レビューの推奨 1）。
+		d.showInfo("デバッグを終了した" + s.exitCodeText())
 	}
 	switch {
 	case next != nil && restart:

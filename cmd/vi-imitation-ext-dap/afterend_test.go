@@ -1,11 +1,20 @@
+//go:build linux
+
 package main
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/internal/rpc"
 )
 
 // waitProgress は、後始末を待つ間の進み具合（afterEndToken）のうち、種類が kind のものが届くまで待つ。
@@ -103,6 +112,8 @@ func TestCleanupHurriedAfterDisconnect(t *testing.T) {
 	if elapsed := time.Since(begin); elapsed >= h.d.timeouts.stop {
 		t.Errorf("the cleanup took %v after the debuggee exited; want it before timeouts.stop (%v)", elapsed, h.d.timeouts.stop)
 	}
+	// 終了コードの知らせはすぐ上書きされるので、終わりの知らせに添える（PR #701 の再レビューの推奨 1）。
+	h.waitMessage("デバッグを終了した（終了コード 0）")
 }
 
 // TestContinueWhileEndingStartsAfterCleanup は、デバッグ対象が終わってからアダプターの後始末が終わるまでの間に
@@ -360,4 +371,203 @@ func TestTerminateWhilePickingAfterExited(t *testing.T) {
 	h.mustExec(cmdStop, 0)
 	h.waitMessage("デバッグの開始を取り消した")
 	h.waitEnded()
+}
+
+// procsWithArg は、コマンド行に arg を含むプロセスの pid を返す（デバッグ対象が置いていった sh を、書くファイルのパスで探す）。
+func procsWithArg(arg string) []int {
+	var out []int
+	entries, _ := os.ReadDir("/proc")
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || gone(pid) {
+			continue
+		}
+		cmdline, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		if err == nil && strings.Contains(string(cmdline), arg) {
+			out = append(out, pid)
+		}
+	}
+	return out
+}
+
+// waitProcs は、コマンド行に arg を含むプロセスが n 個になるまで待ち、その pid を返す。
+func waitProcs(t *testing.T, arg string, n int) []int {
+	t.Helper()
+	deadline := time.Now().Add(testTimeout)
+	var got []int
+	for time.Now().Before(deadline) {
+		if got = procsWithArg(arg); len(got) == n {
+			return got
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("processes with %q = %v, want %d", arg, got, n)
+	return nil
+}
+
+// leftHost は、デバッグ対象が終わる前に、delay の後にファイルを書く子を 2 つ（片方は別のセッション）置いていく偽のアダプター
+// （標準入力の終わりで終わる。debugpy の代役）で、2 行目で止まってから続けて終わらせた本体の役と、書くファイルのパスの頭を返す。
+// 置いていった子は、終わったときに残っていれば止める。
+func leftHost(t *testing.T, delay time.Duration) (*host, string) {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "left")
+	h := paneHost(t, nil, map[string]any{
+		"lingerAfterDisconnect": true, "exitOnEOF": true, "leaveChildren": out, "leaveDelayMs": delay.Milliseconds(),
+	}, nil)
+	t.Cleanup(func() {
+		for _, pid := range procsWithArg(out) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	h.mustExec(cmdToggleBreakpoint, 5)
+	h.waitSigns(bp2)
+	h.mustExec(cmdStart, 0)
+	h.waitOpen()
+	h.mustExec(cmdContinue, 0)
+	h.waitMessage("デバッグ対象が終了した（終了コード 0）")
+	return h, out
+}
+
+// TestLeftChildrenKeptUntilStopTimeout は、何も打たずに後始末を早めて終えても、デバッグ対象が置いていった子孫を、
+// #677 の前にアダプターが終わっていた時点（disconnect の応答から timeouts.stop の後）まで止めないことを確かめる
+// （PR #701 の再レビューの必須 1）。timeouts.stop より短い仕事は終わり（ファイルを書く）、長い仕事はその時点で止まる。
+//
+// req: FR-284, FR-440
+func TestLeftChildrenKeptUntilStopTimeout(t *testing.T) {
+	t.Run("short", func(t *testing.T) {
+		h, out := leftHost(t, time.Second)
+		pids := waitProcs(t, out, 2)
+		h.waitEnded()
+		for _, suffix := range []string{"-same", "-new"} {
+			deadline := time.Now().Add(testTimeout)
+			for {
+				if _, err := os.Stat(out + suffix); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("the left child did not write %s", filepath.Base(out+suffix))
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+		for _, pid := range pids {
+			waitGone(t, "left child", pid)
+		}
+	})
+	t.Run("long", func(t *testing.T) {
+		h, out := leftHost(t, 4*time.Second)
+		pids := waitProcs(t, out, 2)
+		begin := time.Now()
+		h.waitEnded()
+		if elapsed := time.Since(begin); elapsed >= h.d.timeouts.stop {
+			t.Errorf("the cleanup took %v; want it before timeouts.stop (%v)", elapsed, h.d.timeouts.stop)
+		}
+		// 後始末が終わった時点では、置いていった子はまだ動いている。
+		for _, pid := range pids {
+			if gone(pid) {
+				t.Errorf("the left child (pid %d) was stopped when the adapter ended; want it kept until timeouts.stop", pid)
+			}
+		}
+		// timeouts.stop の後に止まる。
+		for _, pid := range pids {
+			waitGone(t, "left child", pid)
+		}
+		if since := time.Since(begin); since < h.d.timeouts.stop-300*time.Millisecond {
+			t.Errorf("the left children were stopped %v after the debuggee exited; want about timeouts.stop (%v)", since, h.d.timeouts.stop)
+		}
+		for _, suffix := range []string{"-same", "-new"} {
+			if _, err := os.Stat(out + suffix); err == nil {
+				t.Errorf("the left child wrote %s; want it stopped at timeouts.stop", filepath.Base(out+suffix))
+			}
+		}
+	})
+}
+
+// TestLeftChildrenStoppedOnNextStart は、置いていった子孫が残っている間に debug.continue で次のデバッグを始めると、
+// 子孫をその時点で止め、次のデバッグを始めることを確かめる（#677。次のデバッグとポートやファイルを取り合わないため）。
+//
+// req: FR-440
+func TestLeftChildrenStoppedOnNextStart(t *testing.T) {
+	h, out := leftHost(t, 4*time.Second)
+	pids := waitProcs(t, out, 2)
+	h.waitEnded()
+	h.drainOpens()
+	begin := time.Now()
+	h.mustExec(cmdContinue, 0)
+	for _, pid := range pids {
+		waitGone(t, "left child", pid)
+	}
+	if since := time.Since(begin); since >= h.d.timeouts.stop {
+		t.Errorf("the left children were stopped %v after debug.continue; want them stopped at once", since)
+	}
+	h.waitOpen()
+	h.stopAndWait()
+}
+
+// TestLeftChildrenExtensionKilled は、置いていった子孫を残している間に拡張機能が SIGKILL で終わっても、
+// 見張りが子孫を止めて残さないことを確かめる（#677。Pdeathsig の SIGTERM）。
+//
+// req: FR-31
+func TestLeftChildrenExtensionKilled(t *testing.T) {
+	h := newHostState(t)
+	cmd := exec.Command(extBinary)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "left")
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = h.conn.Close()
+		_ = cmd.Wait()
+		for _, pid := range procsWithArg(out) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	h.conn = rpc.NewConn(stdout, stdin, rpc.HandlerFuncs{Notification: h.notification, Request: h.request})
+	h.initialize(fakeSettings(t, nil, map[string]any{
+		"lingerAfterDisconnect": true, "exitOnEOF": true, "leaveChildren": out, "leaveDelayMs": 60000,
+	}))
+	h.open(1, srcPath, srcText)
+	h.mustExec(cmdToggleBreakpoint, 2)
+	h.mustExec(cmdStart, 0)
+	h.waitSigns(bp2, exec2)
+	h.mustExec(cmdContinue, 0)
+	pids := waitProcs(t, out, 2)
+	// アダプターが終わり、見張りが子孫を残している間に、拡張機能のプロセスグループへ SIGKILL を送る。
+	waitFakePIDs(t, cmd.Process.Pid, 0)
+	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	for _, pid := range pids {
+		waitGone(t, "left child", pid)
+	}
+}
+
+// TestCleanupWaitsWithoutDisconnectReply は、disconnect の応答が来ないときは後始末を早めず、応答の期限（timeouts.stop）の後も、
+// 今までどおりアダプターの終わりを timeouts.stop まで待つことを確かめる（#677。PR #701 の再レビューの推奨 3。
+// アダプターがデバッグ対象を切り離す前に接続を閉じないため）。
+//
+// req: FR-284
+func TestCleanupWaitsWithoutDisconnectReply(t *testing.T) {
+	h := paneHost(t, nil, map[string]any{"noDisconnectReply": true, "exitOnEOF": true}, nil)
+	h.mustExec(cmdToggleBreakpoint, 5)
+	h.waitSigns(bp2)
+	h.mustExec(cmdStart, 0)
+	h.waitOpen()
+	h.mustExec(cmdContinue, 0)
+	h.waitMessage("デバッグ対象が終了した（終了コード 0）")
+	begin := time.Now()
+	h.waitEnded()
+	if elapsed, want := time.Since(begin), 2*h.d.timeouts.stop-300*time.Millisecond; elapsed < want {
+		t.Errorf("the cleanup took %v without a disconnect reply; want at least %v (the reply and the adapter waited for timeouts.stop each)", elapsed, want)
+	}
 }

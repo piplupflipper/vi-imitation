@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"os"
 	"os/exec"
 )
 
@@ -18,3 +19,6 @@ func guardCommand(adapterProcess) (*exec.Cmd, error) {
 
 // maybeRunGuard は、Linux 以外では何もしない。
 func maybeRunGuard() {}
+
+// stopAdapterOnly は、Linux 以外では見張りが無いので、アダプターのプロセス p を止める。
+func stopAdapterOnly(p *os.Process) error { return p.Kill() }

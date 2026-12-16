@@ -31,8 +31,24 @@ import (
 // その後に、残った子孫へ SIGKILL を送る。
 // attach の相手（アダプターの子孫でないプロセス）は止めない。
 
-// guardArg は、見張りとして起動するときの最初の引数である。続けて -- とアダプターのコマンドと引数を渡す。
+// guardArg は、見張りとして起動するときの最初の引数である。続けて（guardNotifyArg と）-- とアダプターのコマンドと引数を渡す。
 const guardArg = "--vi-imitation-ext-dap-guard"
+
+// guardNotifyArg は、見張りに、ファイル記述子 3 を知らせの口として渡したことを表す引数である（#677）。
+// 見張りは、アダプターが（SIGTERM などで止められずに）終わったら口を閉じて拡張機能へ知らせ、残った子孫（デバッグ対象が置いていった
+// プロセス）は、すぐに止めずに、拡張機能が SIGTERM を送るか、子孫が無くなるまで残す。拡張機能は、口が閉じたらアダプターが終わったと
+// 見て後始末を進め、#677 の前にアダプターが終わっていた時点（後始末の timeouts.stop の後）か、次のデバッグを始めるときに
+// 見張りへ SIGTERM を送る（debugger.lingerAdapter）。アダプターを早く終わらせても、子孫を止める時点を前と同じにするためである。
+const guardNotifyArg = "--notify"
+
+// guardNotifyFD は、知らせの口のファイル記述子である（exec.Cmd の ExtraFiles の最初）。
+const guardNotifyFD = 3
+
+// guardStopAdapterSignal は、見張りに、子孫を残してアダプターだけを止めさせるシグナルである（#677。session.hurryEnd）。
+const guardStopAdapterSignal = syscall.SIGUSR1
+
+// stopAdapterOnly は、見張り guard に、デバッグ対象が置いていった子孫を残してアダプターだけを止めさせる（#677）。
+func stopAdapterOnly(guard *os.Process) error { return guard.Signal(guardStopAdapterSignal) }
 
 // guardGrace は、見張りがアダプターへ SIGTERM を送ってから、子孫へ SIGKILL を送るまでの猶予である（仮）。
 // 拡張機能が見張りを強制終了する猶予（killGrace、shutdownKillGrace）より短くする。
@@ -63,26 +79,41 @@ func guardCommand(p adapterProcess) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	args := append([]string{guardArg, "--", command}, p.args...)
+	args := append([]string{guardArg, guardNotifyArg, "--", command}, p.args...)
 	return exec.Command(self, args...), nil //nolint:gosec // 拡張機能の実行ファイルを見張りとして起動する
 }
 
 // maybeRunGuard は、引数が見張りの起動（guardArg）なら、見張りとして動いて終了する。そうでなければ何もしない。
 // main と、テストの TestMain の最初に呼ぶ。
 func maybeRunGuard() {
-	if len(os.Args) >= 4 && os.Args[1] == guardArg && os.Args[2] == "--" {
-		os.Exit(runGuard(os.Args[3:]))
+	if len(os.Args) < 4 || os.Args[1] != guardArg {
+		return
+	}
+	rest := os.Args[2:]
+	notify := rest[0] == guardNotifyArg
+	if notify {
+		rest = rest[1:]
+	}
+	if len(rest) >= 2 && rest[0] == "--" {
+		os.Exit(runGuard(rest[1:], notify))
 	}
 }
 
 // runGuard は、argv のアダプターを起動して見張り、終了コードを返す。
-func runGuard(argv []string) int {
+// notify なら、ファイル記述子 guardNotifyFD を知らせの口として使う（guardNotifyArg の doc）。
+func runGuard(argv []string, notify bool) int {
 	runtime.LockOSThread()
+	var notifyW *os.File
+	if notify {
+		// アダプターとその子孫へ口を引き継がない。引き継ぐと、見張りが閉じても口が閉じない。
+		syscall.CloseOnExec(guardNotifyFD)
+		notifyW = os.NewFile(guardNotifyFD, "notify")
+	}
 	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, prSetChildSubreaper, 1, 0); errno != 0 {
 		fmt.Fprintf(os.Stderr, "guard: PR_SET_CHILD_SUBREAPER: %v\n", errno)
 	}
 	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, guardStopAdapterSignal)
 	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec // 利用者が設定したデバッグアダプターを起動する
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	// アダプターは見張りと別のプロセスグループにし、見張りが SIGKILL で終わったら SIGTERM を受ける（startAdapter と同じ組）。
@@ -96,16 +127,28 @@ func runGuard(argv []string) int {
 		_ = cmd.Wait()
 		close(done)
 	}()
+	stopAll := false
 	select {
 	case <-done:
-	case <-sigs:
+	case sig := <-sigs:
 		_ = syscall.Kill(cmd.Process.Pid, syscall.SIGTERM)
 		select {
 		case <-done:
 		case <-time.After(guardGrace):
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			if sig == guardStopAdapterSignal {
+				// アダプターだけを止める。アダプターのプロセスグループの子孫は、下の残す規則に従う。
+				_ = syscall.Kill(cmd.Process.Pid, syscall.SIGKILL)
+			} else {
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			}
 			<-done
 		}
+		stopAll = sig != guardStopAdapterSignal
+	}
+	if notifyW != nil && !stopAll {
+		// アダプターが終わったことを拡張機能へ知らせ、残った子孫は、SIGTERM などを受けるか、自分で終わるまで残す（#677）。
+		_ = notifyW.Close()
+		lingerDescendants(sigs)
 	}
 	killDescendants(os.Getpid())
 	code := 1
@@ -113,6 +156,31 @@ func runGuard(argv []string) int {
 		code = cmd.ProcessState.ExitCode()
 	}
 	return code
+}
+
+// lingerDescendants は、見張りの子孫（アダプターが終わった後に残った、デバッグ対象が置いていったプロセス）が無くなるか、
+// SIGTERM などを受けるまで待つ。見張りの子になって終わったものは回収する。guardStopAdapterSignal は読み捨てる（#677）。
+func lingerDescendants(sigs <-chan os.Signal) {
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		for {
+			var ws syscall.WaitStatus
+			if p, err := syscall.Wait4(-1, &ws, syscall.WNOHANG, nil); err != nil || p == 0 {
+				break
+			}
+		}
+		if len(descendants(os.Getpid())) == 0 {
+			return
+		}
+		select {
+		case sig := <-sigs:
+			if sig != guardStopAdapterSignal {
+				return
+			}
+		case <-tick.C:
+		}
+	}
 }
 
 // killDescendants は、pid の子孫のプロセスへ SIGKILL を送り、見張りの子になったものを回収する。

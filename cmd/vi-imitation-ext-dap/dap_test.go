@@ -103,6 +103,19 @@ type openedPane struct {
 	params ext.PaneOpenParams
 }
 
+// guardState は、s の起動したプロセス（見張り）が終わるのを待ち、その終わりの状態を返す。
+// アダプターが終わった（procDone）後も、見張りはデバッグ対象が置いていった子孫を止めるまで残りうる（#677）ので、見張りの終わりを待つ。
+func guardState(t *testing.T, s *session) *os.ProcessState {
+	t.Helper()
+	p := s.getProc()
+	select {
+	case <-p.guardDone:
+	case <-time.After(testTimeout):
+		t.Fatal("the guard did not exit")
+	}
+	return p.cmd.ProcessState
+}
+
 // testHurry は、newHost が拡張機能に与える timeouts.hurry である。後始末を待つ間の操作を確かめるテストは、
 // 待ちを延ばすために一時的に変える（withHurry）。テストは並べて走らせない。
 var testHurry = time.Second
@@ -1055,8 +1068,8 @@ func TestStop(t *testing.T) {
 	case <-time.After(testTimeout):
 		t.Fatal("adapter process did not exit")
 	}
-	if !s.getProc().cmd.ProcessState.Success() {
-		t.Errorf("adapter exit = %v, want success (exited by disconnect, not killed)", s.getProc().cmd.ProcessState)
+	if !guardState(t, s).Success() {
+		t.Errorf("adapter exit = %v, want success (exited by disconnect, not killed)", guardState(t, s))
 	}
 }
 
@@ -1077,8 +1090,8 @@ func TestStopWithTerminate(t *testing.T) {
 	h.waitOutput("terminate requested")
 	h.waitMessage("デバッグを終了した")
 	h.waitEnded()
-	if !s.getProc().cmd.ProcessState.Success() {
-		t.Errorf("adapter exit = %v, want success (exited by disconnect)", s.getProc().cmd.ProcessState)
+	if !guardState(t, s).Success() {
+		t.Errorf("adapter exit = %v, want success (exited by disconnect)", guardState(t, s))
 	}
 }
 

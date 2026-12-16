@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext/expand"
@@ -320,6 +322,19 @@ func (s *session) startProcess(p adapterProcess) error {
 		// 標準入出力で話すときは、標準エラー出力はデバッグアダプターのログなので、拡張機能のログ（本体が記録する）へ書く。
 		go s.forward(errR, func(text string) { d.logf("adapter: %s", strings.TrimRight(text, "\n")) })
 	}
+	// 見張りの下で起動するときは、アダプターが終わったことを知らせる口を渡す（guardNotifyArg。#677）。
+	// 見張りは、アダプターが終わった後も、デバッグ対象が置いていった子孫を止めるまで残りうるので、見張りの終わりでなく口の終わりで、
+	// アダプターが終わったと見る。
+	var notifyR *os.File
+	if guardAvailable {
+		r, w, err := os.Pipe()
+		if err != nil {
+			return fail(err)
+		}
+		parentEnds, childEnds = append(parentEnds, r), append(childEnds, w)
+		cmd.ExtraFiles = []*os.File{w}
+		notifyR = r
+	}
 	if err := startAdapter(cmd); err != nil {
 		return fail(err)
 	}
@@ -328,18 +343,37 @@ func (s *session) startProcess(p adapterProcess) error {
 	s.proc = proc
 	s.procMu.Unlock()
 	closeAll(childEnds)
+	var doneOnce sync.Once
+	adapterDone := func() {
+		doneOnce.Do(func() {
+			if s.getProc() != proc {
+				// ポートを選び直して起動し直した後の、前のプロセスの終わりである。
+				proc.markDone()
+				proc.stopDescendants()
+				return
+			}
+			// 見張りが残っていれば、デバッグ対象が置いていった子孫を、前と同じ時点まで残す（#677）。
+			// 後始末（sessionEnded）が次のデバッグを始める前に lingering に置くため、done を閉じる前に呼ぶ。
+			d.lingerAdapter(s, proc)
+			proc.markDone()
+			// 子プロセスが終わったら、接続とソケットを閉じ、読み取りと Accept を終わらせる。
+			s.closeSocket()
+			if c := s.getConn(); c != nil {
+				c.close()
+			}
+		})
+	}
+	if notifyR != nil {
+		go func() {
+			_, _ = io.Copy(io.Discard, notifyR)
+			_ = notifyR.Close()
+			adapterDone()
+		}()
+	}
 	go func() {
 		_ = cmd.Wait()
-		proc.markDone()
-		if s.getProc() != proc {
-			// ポートを選び直して起動し直した後の、前のプロセスの終わりである。
-			return
-		}
-		// 子プロセスが終わったら、接続とソケットを閉じ、読み取りと Accept を終わらせる。
-		s.closeSocket()
-		if c := s.getConn(); c != nil {
-			c.close()
-		}
+		proc.markGuardDone()
+		adapterDone()
 	}()
 	return nil
 }
