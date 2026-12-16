@@ -49,10 +49,22 @@ type sessionSnap struct {
 }
 
 // snapshot は、動いているセッションの状態を始めた順に、今のセッションと、デバッグを一度でも始めたか（出力の写しがあるか）と一緒に返す。
+// 終わると分かって後始末を待っているセッション（ending）は、終わったものとして含めない（#668）。今のセッションがそれなら、
+// 後始末の終わり（sessionEnded）で選び直すのと同じ規則で、残ったセッションから選んだものを返す。
 func (d *debugger) snapshot() (ss []sessionSnap, cur *session, started bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	live := make([]*session, 0, len(d.sessions))
 	for _, s := range d.sessions {
+		if !s.ending.Load() {
+			live = append(live, s)
+		}
+	}
+	cur = d.cur
+	if cur != nil && cur.ending.Load() {
+		cur = pickCurrent(live, cur)
+	}
+	for _, s := range live {
 		ss = append(ss, sessionSnap{
 			s: s, halted: s.halted, configured: s.configured, thread: s.thread, hasThread: s.hasThread,
 			frame: s.frame, hasFrame: s.hasFrame, stoppedThread: s.stoppedThread, hasStoppedThread: s.hasStoppedThread,
@@ -63,7 +75,7 @@ func (d *debugger) snapshot() (ss []sessionSnap, cur *session, started bool) {
 			supportsClipboard:     s.supports(func(c *capabilities) bool { return c.SupportsClipboardContext }),
 		})
 	}
-	return ss, d.cur, len(d.outLogs) > 0
+	return ss, cur, len(d.outLogs) > 0
 }
 
 // stoppingAny は、止まった位置を出し終える前のセッションがあるかを返す。その間、ペインはスレッドとスコープの区画を読まない
@@ -109,6 +121,10 @@ func (d *debugger) runningHold() time.Duration {
 	defer d.mu.Unlock()
 	var hold time.Duration
 	for _, s := range d.sessions {
+		if s.ending.Load() {
+			// 終わると分かったセッションの区画は「動いている」にしないので、待たずに作り直す（#668）。
+			continue
+		}
 		var left time.Duration
 		switch {
 		case !s.halted && !s.resumedAt.IsZero():
