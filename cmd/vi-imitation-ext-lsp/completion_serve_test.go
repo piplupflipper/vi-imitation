@@ -1,0 +1,378 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/piplupflipper/vi-imitation/ext"
+)
+
+// 補完とシグネチャの答えのテストデータ（testdata/completion-*.json。fakels の -completion）は、2026-12-16 に、この拡張機能と同じ能力を
+// 名乗って実物の言語サーバー（gopls v0.25.0、pyright 1.1.410、vtsls 0.3.0）から得た答えを写し、候補を減らしたものである。
+// 問い合わせた文書の中身は、次の *Text である。手元のパスは /work に替えた。
+
+// goplsText は、completion-gopls.json を得た Go のファイルである。補完は 7 行目の ran の後ろ、シグネチャは 9 行目の ( の後ろで求めた。
+const goplsText = "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tx := \"𝄞日\"; fmt.Pr\n\tran\n\tstrin\n\tfmt.Println(\n}"
+
+// pyrightText は、completion-pyright.json を得た Python のファイルである。補完は 6 行目の defaultd の後ろ、シグネチャは 8 行目の ( の後ろで求めた。
+const pyrightText = "import os\n\n\ndef f():\n    os.pa\n    defaultd\n    my_fun\n    print(\n    s = \"日本\"; os.pa"
+
+// vtslsText は、completion-vtsls.json を得た TypeScript のファイルである。補完は 2 行目の helperF の後ろ、シグネチャは 3 行目の ( の後ろで求めた。
+const vtslsText = "const s = \"日本𝄞\";\nhelperF\nMath.max(1, \ndocument.\nexport {};"
+
+// startCompletionHost は、fakels にテストデータ name（testdata の completion-<name>.json）で答えさせる本体の役を起動し、
+// text をバッファ 1 として開いて、言語サーバーが文書を受け取るまで待つ。
+func startCompletionHost(t *testing.T, name, text string, args ...string) *host {
+	t.Helper()
+	file, err := filepath.Abs(filepath.Join("testdata", "completion-"+name+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := startHost(t, hostOptions{args: append([]string{"-completion", file}, args...), maxRestarts: -1})
+	h.open(1, "a.go", text)
+	h.diagnosticsAt(1, 1)
+	return h
+}
+
+// call は、本体の役からリクエストを送り、結果を out に読む。
+func (h *host) call(method string, params, out any) {
+	h.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	if err := h.conn.Call(ctx, method, params, out); err != nil {
+		h.t.Fatalf("%s: %v", method, err)
+	}
+}
+
+// complete は、バッファ 1 の版 1 の位置 at で completion/request を送る。
+func (h *host) complete(at ext.Position, seq uint64, trigger ext.CompletionTrigger) ext.CompletionRequestResult {
+	h.t.Helper()
+	var res ext.CompletionRequestResult
+	h.call(ext.MethodCompletionRequest, ext.CompletionRequestParams{Buffer: 1, Version: 1, Position: at, Seq: seq, Trigger: trigger}, &res)
+	return res
+}
+
+// resolve は、バッファ 1 の版 1 で completion/resolve を送る。
+func (h *host) resolve(seq uint64, id string) ext.CompletionResolveResult {
+	h.t.Helper()
+	var res ext.CompletionResolveResult
+	h.call(ext.MethodCompletionResolve, ext.CompletionResolveParams{Buffer: 1, Version: 1, Seq: seq, ID: id}, &res)
+	return res
+}
+
+// signature は、バッファ 1 の版 1 の位置 at で signatureHelp/request を送る。
+func (h *host) signature(at ext.Position, trigger ext.SignatureHelpTrigger) ext.SignatureHelpResult {
+	h.t.Helper()
+	var res ext.SignatureHelpResult
+	h.call(ext.MethodSignatureHelpRequest, ext.SignatureHelpParams{Buffer: 1, Version: 1, Position: at, Seq: 1, Trigger: trigger}, &res)
+	return res
+}
+
+// lspRequests は、fakels が受け取った method のリクエストの params を、受け取った順に返す。
+func (h *host) lspRequests(method string) []json.RawMessage {
+	var out []json.RawMessage
+	for _, e := range h.readLog() {
+		if e.Kind == method {
+			out = append(out, e.Value)
+		}
+	}
+	return out
+}
+
+// TestCompletionCapabilities は、言語サーバーへ、補完とシグネチャの能力を基本設計のとおりに名乗ることを確かめる（snippetSupport は偽）。
+//
+// req: FR-430
+func TestCompletionCapabilities(t *testing.T) {
+	h := startCompletionHost(t, "gopls", goplsText)
+	e := h.waitLog("initialize", func(e logEntry) bool { return e.Kind == "initialize" })
+	var p struct {
+		Capabilities struct {
+			TextDocument struct {
+				Completion struct {
+					ContextSupport bool `json:"contextSupport"`
+					CompletionItem struct {
+						SnippetSupport       *bool    `json:"snippetSupport"`
+						InsertReplaceSupport *bool    `json:"insertReplaceSupport"`
+						LabelDetailsSupport  bool     `json:"labelDetailsSupport"`
+						DocumentationFormat  []string `json:"documentationFormat"`
+						ResolveSupport       struct {
+							Properties []string `json:"properties"`
+						} `json:"resolveSupport"`
+						InsertTextModeSupport struct {
+							ValueSet []int `json:"valueSet"`
+						} `json:"insertTextModeSupport"`
+					} `json:"completionItem"`
+					CompletionList struct {
+						ItemDefaults []string `json:"itemDefaults"`
+					} `json:"completionList"`
+				} `json:"completion"`
+				SignatureHelp struct {
+					ContextSupport       bool `json:"contextSupport"`
+					SignatureInformation struct {
+						ParameterInformation struct {
+							LabelOffsetSupport bool `json:"labelOffsetSupport"`
+						} `json:"parameterInformation"`
+						ActiveParameterSupport bool `json:"activeParameterSupport"`
+					} `json:"signatureInformation"`
+				} `json:"signatureHelp"`
+			} `json:"textDocument"`
+		} `json:"capabilities"`
+	}
+	if err := json.Unmarshal(e.Value, &p); err != nil {
+		t.Fatal(err)
+	}
+	c := p.Capabilities.TextDocument.Completion
+	ci := c.CompletionItem
+	if ci.SnippetSupport == nil || *ci.SnippetSupport || ci.InsertReplaceSupport == nil || *ci.InsertReplaceSupport || !ci.LabelDetailsSupport ||
+		!c.ContextSupport || !slices.Equal(ci.ResolveSupport.Properties, []string{"documentation", "detail", "additionalTextEdits"}) ||
+		!slices.Equal(ci.InsertTextModeSupport.ValueSet, []int{1}) || !slices.Equal(ci.DocumentationFormat, []string{"markdown", "plaintext"}) ||
+		!slices.Equal(c.CompletionList.ItemDefaults, []string{"editRange", "insertTextFormat", "data"}) {
+		t.Errorf("completion capabilities = %+v", c)
+	}
+	s := p.Capabilities.TextDocument.SignatureHelp
+	if !s.ContextSupport || !s.SignatureInformation.ParameterInformation.LabelOffsetSupport || !s.SignatureInformation.ActiveParameterSupport {
+		t.Errorf("signatureHelp capabilities = %+v", s)
+	}
+}
+
+// TestCompletionGopls は、gopls の答え（import していないパッケージの候補 2 つ。追加の編集は昇順）を、本体の候補の形にして答えることと、
+// 契機の種類を言語サーバーへ伝えることを確かめる。言語サーバーの triggerCharacters に無い文字の後は、言語サーバーへ送らずに
+// 候補 0 件で答える。gopls は解決を持たないので、解決は言語サーバーへ送らずに一覧の候補の detail で答える。
+//
+// req: FR-430, FR-431, FR-432
+func TestCompletionGopls(t *testing.T) {
+	h := startCompletionHost(t, "gopls", goplsText)
+	at := pos(6, 4)
+	res := h.complete(at, 1, ext.CompletionTrigger{Kind: ext.CompletionInvoked})
+	want := []ext.CompletionItem{
+		{
+			ID: "0", Label: "rand", Description: "crypto/rand", Filter: "rand", Start: 1, End: 4, Kind: "module", Resolve: true,
+			Edits: []ext.Edit{
+				{Range: ext.Range{Start: pos(2, 12), End: pos(2, 12)}, Text: "\n)"},
+				{Range: ext.Range{Start: pos(2, 7), End: pos(2, 7)}, Text: "(\n\t\"crypto/rand\"\n\t"},
+			},
+		},
+		{
+			ID: "1", Label: "rand", Description: "math/rand", Filter: "rand", Start: 1, End: 4, Kind: "module", Resolve: true,
+			Edits: []ext.Edit{
+				{Range: ext.Range{Start: pos(3, 0), End: pos(3, 0)}, Text: "\t\"math/rand\"\n)\n"},
+				{Range: ext.Range{Start: pos(2, 7), End: pos(2, 7)}, Text: "(\n\t"},
+			},
+		},
+	}
+	if !res.OK || !res.Incomplete || len(res.Items) != len(want) {
+		t.Fatalf("result = %+v", res)
+	}
+	lines := strings.Split(goplsText, "\n")
+	for i, it := range res.Items {
+		if it.ID != want[i].ID || it.Label != want[i].Label || it.Description != want[i].Description || it.Start != want[i].Start ||
+			it.End != want[i].End || it.Kind != want[i].Kind || it.Resolve != want[i].Resolve || !slices.Equal(it.Edits, want[i].Edits) {
+			t.Errorf("item %d = %+v, want %+v", i, it, want[i])
+		}
+		if err := it.Validate(lines[at.Line], at); err != nil {
+			t.Errorf("item %d: Validate: %v", i, err)
+		}
+		// 追加の編集を当てると、import の宣言が括弧の形になる。
+		got := applyEdits(goplsText, it.Edits)
+		if !strings.Contains(got, "import (\n\t\""+it.Description+"\"\n\t\"fmt\"\n)") &&
+			!strings.Contains(got, "import (\n\t\"fmt\"\n\t\""+it.Description+"\"\n)") {
+			t.Errorf("item %d: text after the edits = %q", i, got)
+		}
+	}
+	type sentContext struct {
+		Position lspPosition       `json:"position"`
+		Context  completionContext `json:"context"`
+	}
+	sent := h.lspRequests(lspCompletion)
+	if len(sent) != 1 {
+		t.Fatalf("textDocument/completion sent %d times", len(sent))
+	}
+	if c := decode[sentContext](t, sent[0]); c.Position != (lspPosition{Line: 6, Character: 4}) || c.Context != (completionContext{TriggerKind: 1}) {
+		t.Errorf("sent = %+v", c)
+	}
+	// "." は triggerCharacters にある。"(" は無いので送らない。
+	if res := h.complete(at, 2, ext.CompletionTrigger{Kind: ext.CompletionTriggerCharacter, Character: "."}); !res.OK {
+		t.Errorf("trigger character: %+v", res)
+	}
+	if res := h.complete(at, 3, ext.CompletionTrigger{Kind: ext.CompletionTriggerCharacter, Character: "("}); !res.OK || len(res.Items) != 0 {
+		t.Errorf("non-trigger character: %+v", res)
+	}
+	if res := h.complete(at, 4, ext.CompletionTrigger{Kind: ext.CompletionTriggerIncomplete}); !res.OK {
+		t.Errorf("incomplete: %+v", res)
+	}
+	sent = h.lspRequests(lspCompletion)
+	var kinds []completionContext
+	for _, s := range sent {
+		kinds = append(kinds, decode[sentContext](t, s).Context)
+	}
+	wantKinds := []completionContext{{TriggerKind: 1}, {TriggerKind: 2, TriggerCharacter: "."}, {TriggerKind: 3}}
+	if !slices.Equal(kinds, wantKinds) {
+		t.Errorf("contexts = %+v, want %+v", kinds, wantKinds)
+	}
+	// 解決を持たない言語サーバーでは、一覧の detail で説明を作り、追加の編集は省く（一覧の候補のまま）。
+	r := h.resolve(1, "1")
+	if !r.OK || r.Documentation != "```go\n\"math/rand\"\n```" || r.Format != ext.PopupMarkdown || r.Edits != nil {
+		t.Errorf("resolve = %+v", r)
+	}
+	if n := len(h.lspRequests(lspCompletionResolve)); n != 0 {
+		t.Errorf("completionItem/resolve sent %d times", n)
+	}
+	// 覚えていない Seq と ID。
+	if r := h.resolve(99, "0"); r.OK {
+		t.Errorf("resolve of an unknown seq = %+v", r)
+	}
+	if r := h.resolve(1, "7"); r.OK {
+		t.Errorf("resolve of an unknown id = %+v", r)
+	}
+}
+
+// TestCompletionPyright は、pyright の答え（自動の import の追加の編集が一覧の候補に入る）を本体の候補にし、解決で
+// completionItem/resolve を送って、その答えの説明と追加の編集を答えることを確かめる。
+//
+// req: FR-431, FR-432
+func TestCompletionPyright(t *testing.T) {
+	h := startCompletionHost(t, "pyright", pyrightText)
+	res := h.complete(pos(5, 12), 1, ext.CompletionTrigger{Kind: ext.CompletionInvoked})
+	if !res.OK || !res.Incomplete || len(res.Items) != 2 {
+		t.Fatalf("result = %+v", res)
+	}
+	importEdit := func(module string) []ext.Edit {
+		return []ext.Edit{{Range: ext.Range{Start: pos(0, 9), End: pos(0, 9)}, Text: "\nfrom " + module + " import DefaultDict"}}
+	}
+	for i, module := range []string{"typing", "typing_extensions"} {
+		it := res.Items[i]
+		if it.Label != "DefaultDict" || it.Description != module || it.Start != 4 || it.End != 12 || it.Kind != "variable" ||
+			!it.Resolve || !slices.Equal(it.Edits, importEdit(module)) {
+			t.Errorf("item %d = %+v", i, it)
+		}
+	}
+	r := h.resolve(1, "0")
+	if !r.OK || r.Edits == nil || !slices.Equal(*r.Edits, importEdit("typing")) || r.Format != ext.PopupMarkdown ||
+		r.Documentation != "```go\nAuto-import\n```\n\n```\nfrom typing import DefaultDict\n```" {
+		t.Errorf("resolve = %+v", r)
+	}
+	sent := h.lspRequests(lspCompletionResolve)
+	if len(sent) != 1 {
+		t.Fatalf("completionItem/resolve sent %d times", len(sent))
+	}
+	// 一覧の候補をそのまま返す（data を含む）。
+	var item struct {
+		Label string `json:"label"`
+		Data  struct {
+			SymbolLabel string `json:"symbolLabel"`
+		} `json:"data"`
+		SortText string `json:"sortText"`
+	}
+	if err := json.Unmarshal(sent[0], &item); err != nil || item.Label != "DefaultDict" || item.Data.SymbolLabel != "DefaultDict" ||
+		item.SortText != "12.9999.DefaultDict.06.typing" {
+		t.Errorf("resolve request = %s", sent[0])
+	}
+}
+
+// TestCompletionVtsls は、vtsls の答え（自動の import の追加の編集が一覧に無く、解決の答えにだけ入る）で、打った語に合わない候補を
+// 除いて答えることと、解決の答えの追加の編集と説明を答えることを確かめる。
+//
+// req: FR-431, FR-432
+func TestCompletionVtsls(t *testing.T) {
+	h := startCompletionHost(t, "vtsls", vtslsText)
+	res := h.complete(pos(1, 7), 1, ext.CompletionTrigger{Kind: ext.CompletionInvoked})
+	// HTMLAllCollection は helperF に合わないので除く。
+	if !res.OK || res.Incomplete || len(res.Items) != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	it := res.Items[0]
+	if it.ID != "0" || it.Label != "helperFunc" || it.Description != "./util" || it.Start != 0 || it.End != 7 || it.Kind != "function" ||
+		!it.Resolve || it.Edits != nil {
+		t.Errorf("item = %+v", it)
+	}
+	r := h.resolve(1, "0")
+	wantEdits := []ext.Edit{{Range: ext.Range{Start: pos(0, 0), End: pos(0, 0)}, Text: "import { helperFunc } from \"./util\";\n\n"}}
+	wantDoc := "```go\nAdd import from \"./util\"\n\nfunction helperFunc(a: number, b: string): number\n```\n\nDoubles a."
+	if !r.OK || r.Edits == nil || !slices.Equal(*r.Edits, wantEdits) || r.Documentation != wantDoc || r.Format != ext.PopupMarkdown {
+		t.Errorf("resolve = %+v", r)
+	}
+	var item struct {
+		Data struct {
+			Index int `json:"index"`
+		} `json:"data"`
+	}
+	if sent := h.lspRequests(lspCompletionResolve); len(sent) != 1 || json.Unmarshal(sent[0], &item) != nil || item.Data.Index != 959 {
+		t.Errorf("resolve requests = %s", sent)
+	}
+}
+
+// TestSignatureHelpServe は、シグネチャの問い合わせに、言語サーバーの答えの有効なシグネチャと引数の範囲で答えることと、
+// 契機を言語サーバーの triggerCharacters と retriggerCharacters で振り分けることを確かめる。
+//
+// req: FR-433
+func TestSignatureHelpServe(t *testing.T) {
+	h := startCompletionHost(t, "gopls", goplsText)
+	at := pos(8, 13)
+	s := h.signature(at, ext.SignatureHelpTrigger{Kind: ext.SignatureHelpTriggerCharacter, Character: "("})
+	if !s.OK || s.Label != "Println(a ...any) (n int, err error)" || s.Active == nil || *s.Active != (ext.SignatureParameter{Start: 8, End: 16}) ||
+		s.Count != 0 {
+		t.Errorf("signature = %+v (active %+v)", s, s.Active)
+	}
+	// "a" は triggerCharacters に無いので、送らずに無いと答える。
+	if s := h.signature(at, ext.SignatureHelpTrigger{Kind: ext.SignatureHelpTriggerCharacter, Character: "a"}); !s.OK || s.Label != "" {
+		t.Errorf("non-trigger character = %+v", s)
+	}
+	h.signature(at, ext.SignatureHelpTrigger{Kind: ext.SignatureHelpRetrigger, Character: ")"})
+	h.signature(at, ext.SignatureHelpTrigger{Kind: ext.SignatureHelpRetrigger, Character: "x"})
+	var got []signatureHelpContext
+	for _, raw := range h.lspRequests(lspSignatureHelp) {
+		got = append(got, decode[struct {
+			Context signatureHelpContext `json:"context"`
+		}](t, raw).Context)
+	}
+	want := []signatureHelpContext{
+		{TriggerKind: 2, TriggerCharacter: "("},
+		{TriggerKind: 2, TriggerCharacter: ")", IsRetrigger: true},
+		{TriggerKind: 3, IsRetrigger: true},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("contexts = %+v, want %+v", got, want)
+	}
+
+	// pyright の print( は、シグネチャが 2 つで、activeParameter が引数の数の外（5）。
+	hp := startCompletionHost(t, "pyright", pyrightText)
+	s = hp.signature(pos(7, 10), ext.SignatureHelpTrigger{Kind: ext.SignatureHelpTriggerCharacter, Character: "("})
+	if !s.OK || !strings.HasPrefix(s.Label, "(*values: object, sep: str | None = \" \", end: str | None = \"\\n\", file: SupportsWrite[str]") ||
+		s.Active != nil || s.Count != 2 || s.Index != 0 {
+		t.Errorf("pyright signature = %+v (active %+v)", s, s.Active)
+	}
+	// vtsls の Math.max( は、引数の範囲を UTF-16 のオフセットで返す。
+	hv := startCompletionHost(t, "vtsls", vtslsText)
+	s = hv.signature(pos(2, 9), ext.SignatureHelpTrigger{Kind: ext.SignatureHelpTriggerCharacter, Character: "("})
+	if !s.OK || s.Label != "max(...values: number[]): number" || s.Active == nil || *s.Active != (ext.SignatureParameter{Start: 4, End: 23}) {
+		t.Errorf("vtsls signature = %+v (active %+v)", s, s.Active)
+	}
+}
+
+// TestCompletionCancel は、言語サーバーの答えを待つ間も ping に答えることと、本体の $/cancel を言語サーバーへの $/cancelRequest に
+// 伝えることを確かめる。
+//
+// req: FR-430
+func TestCompletionCancel(t *testing.T) {
+	h := startCompletionHost(t, "gopls", goplsText, "-completion-delay", "1m")
+	f, err := h.conn.Go(ext.MethodCompletionRequest, ext.CompletionRequestParams{
+		Buffer: 1, Version: 1, Position: pos(6, 4), Seq: 1, Trigger: ext.CompletionTrigger{Kind: ext.CompletionInvoked},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitLog("textDocument/completion", func(e logEntry) bool { return e.Kind == lspCompletion })
+	for range 3 {
+		h.ping(time.Second)
+	}
+	if err := f.Cancel(); err != nil {
+		t.Fatal(err)
+	}
+	h.waitLog("completion cancelled", func(e logEntry) bool { return e.Kind == "completion cancelled" })
+	h.ping(time.Second)
+}

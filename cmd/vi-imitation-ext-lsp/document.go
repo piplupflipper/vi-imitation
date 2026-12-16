@@ -199,26 +199,11 @@ func formattingTransaction(ls lines, finalNewline bool, v ext.Version, edits []t
 	}
 	items := make([]item, 0, len(edits))
 	for i, te := range edits {
-		s, sv := ls.fromLSP(te.Range.Start, enc)
-		e, ev := ls.fromLSP(te.Range.End, enc)
-		if e.Line < s.Line || (e.Line == s.Line && e.Byte < s.Byte) {
-			e = s
+		e, ok := editFromLSP(ls, finalNewline, te, enc)
+		if !ok {
+			continue
 		}
-		text := te.NewText
-		if ev && finalNewline {
-			switch {
-			case sv:
-				if text == "" {
-					continue
-				}
-				text = "\n" + strings.TrimSuffix(text, "\n")
-			case strings.HasSuffix(text, "\n"):
-				text = strings.TrimSuffix(text, "\n")
-			case text == "" && s.Byte == 0 && s.Line > 0:
-				s = ext.Position{Line: s.Line - 1, Byte: len(ls[s.Line-1])}
-			}
-		}
-		items = append(items, item{index: i, start: te.Range.Start, edit: ext.Edit{Range: ext.Range{Start: s, End: e}, Text: text}})
+		items = append(items, item{index: i, start: te.Range.Start, edit: e})
 	}
 	slices.SortStableFunc(items, func(a, b item) int {
 		if a.start.Line != b.start.Line {
@@ -240,4 +225,30 @@ func formattingTransaction(ls lines, finalNewline bool, v ext.Version, edits []t
 		return nil
 	}
 	return t
+}
+
+// editFromLSP は、ls の版の LSP の編集 te を本体の編集にする。位置の直し方と仮想の行の扱いは formattingTransaction の doc のとおりである。
+// 何もしない編集（仮想の行の後ろへの空の挿入）なら ok は false である。
+// 整形（formattingTransaction）と補完の追加の編集（completion.go）が使う。
+func editFromLSP(ls lines, finalNewline bool, te textEdit, enc encoding) (ext.Edit, bool) {
+	s, sv := ls.fromLSP(te.Range.Start, enc)
+	e, ev := ls.fromLSP(te.Range.End, enc)
+	if e.Line < s.Line || (e.Line == s.Line && e.Byte < s.Byte) {
+		e = s
+	}
+	text := te.NewText
+	if ev && finalNewline {
+		switch {
+		case sv:
+			if text == "" {
+				return ext.Edit{}, false
+			}
+			text = "\n" + strings.TrimSuffix(text, "\n")
+		case strings.HasSuffix(text, "\n"):
+			text = strings.TrimSuffix(text, "\n")
+		case text == "" && s.Byte == 0 && s.Line > 0:
+			s = ext.Position{Line: s.Line - 1, Byte: len(ls[s.Line-1])}
+		}
+	}
+	return ext.Edit{Range: ext.Range{Start: s, End: e}, Text: text}, true
 }

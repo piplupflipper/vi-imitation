@@ -8,7 +8,7 @@
   "provides": [
     "definition", "implementation", "typeDefinition", "hover",
     "references", "documentSymbols", "workspaceSymbols",
-    "format", "rename"
+    "format", "rename", "completion", "signatureHelp"
   ],
   "contributes": {
     "commands": [

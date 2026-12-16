@@ -23,7 +23,7 @@ import (
 var providedOps = []ext.Operation{
 	ext.OpDefinition, ext.OpImplementation, ext.OpTypeDefinition, ext.OpHover,
 	ext.OpReferences, ext.OpDocumentSymbols, ext.OpWorkspaceSymbols,
-	ext.OpFormat, ext.OpRename,
+	ext.OpFormat, ext.OpRename, ext.OpCompletion, ext.OpSignatureHelp,
 }
 
 // stopTimeout は、拡張機能が終わるときに、言語サーバーの shutdown と exit を待つ時間の上限である。
@@ -81,6 +81,9 @@ type extension struct {
 	// 開いた応答を受けたとき（ループ）に足し、閉じた知らせ（ループ）と選んだ後（ループの外）に外す。
 	listMu sync.Mutex
 	lists  map[ext.ViewID]*listPicker
+
+	// completions は、補完の問い合わせに答えた一覧である。解決（completion/resolve）で引く（completion.go）。
+	completions completionStore
 }
 
 // newExtension は、ハンドラーを登録した extension を作る。ctx は、拡張機能の寿命の ctx である。
@@ -104,6 +107,7 @@ func newExtension(ctx context.Context) *extension {
 		}
 	})
 	x.srv.OnBufferClose(func(_ context.Context, e *server.BufferCloseEvent) {
+		x.completions.forget(e.Buffer)
 		if c := x.byBuffer[e.Buffer]; c != nil {
 			c.close(e.Buffer)
 			delete(x.byBuffer, e.Buffer)
@@ -124,6 +128,9 @@ func newExtension(ctx context.Context) *extension {
 	x.srv.ProviderAsync(ext.OpWorkspaceSymbols, x.workspaceSymbols)
 	x.srv.ProviderAsync(ext.OpFormat, x.format)
 	x.srv.ProviderAsync(ext.OpRename, x.rename)
+	x.srv.CompletionAsync(x.completion)
+	x.srv.CompletionResolveAsync(x.completionResolve)
+	x.srv.SignatureHelpAsync(x.signatureHelp)
 	x.srv.BufferWillSaveAsync(x.willSave)
 	x.srv.Command(cmdInlayHintsToggle, x.toggleInlayHints)
 	x.srv.Command(cmdRoot, x.rootCommand)
@@ -285,6 +292,7 @@ func (x *extension) bufferOpen(_ context.Context, e *server.BufferOpenEvent) {
 	if old != nil && (old != c || !old.syncs(b.ID(), b.Path(), b.FileType())) {
 		old.detach(b)
 		delete(x.byBuffer, b.ID())
+		x.completions.forget(b.ID())
 		if old != c {
 			x.scheduleIdleStop(old)
 		}

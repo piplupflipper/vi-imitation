@@ -47,6 +47,9 @@ const (
 	lspInlayHintRefresh     = "workspace/inlayHint/refresh"
 	lspDocumentDiagnostic   = "textDocument/diagnostic"
 	lspDiagnosticRefresh    = "workspace/diagnostic/refresh"
+	lspCompletion           = "textDocument/completion"
+	lspCompletionResolve    = "completionItem/resolve"
+	lspSignatureHelp        = "textDocument/signatureHelp"
 )
 
 // LSP の TextDocumentSyncKind。
@@ -97,6 +100,12 @@ type workspaceFolder struct {
 // textDocument.diagnostic と workspace.diagnostics.refreshSupport を申し出て、pull 型の診断を問い合わせ、
 // workspace/diagnostic/refresh に答える（diagnostics.go。FR-398）。ほかの文書の診断（relatedDocuments）は捨てるので、
 // relatedDocumentSupport は申し出ない。動的な登録には対応しないので dynamicRegistration は false にする。
+// textDocument.completion と textDocument.signatureHelp は、インサートモードの補完とシグネチャ（completion.go、signature.go。FR-430〜FR-433）
+// のために申し出る。値と理由は基本設計 6.3 の 2/2 の「LSP の拡張機能の側」の表のとおりで、スニペットは名乗らず（snippetSupport が false）、
+// 置き換える範囲は 1 つ（insertReplaceSupport が false）で受け、改行を含む候補の字下げは変えさせない（insertTextMode の asIs だけ）。
+// 解決で後から得るのは説明と追加の編集だけにする（resolveSupport.properties に textEdit と insertText を入れない）。
+//
+// req: FR-430
 const clientCapabilities = `{
   "general": {"positionEncodings": ["utf-8", "utf-16"]},
   "window": {"workDoneProgress": true},
@@ -118,7 +127,32 @@ const clientCapabilities = `{
     "formatting": {},
     "rangeFormatting": {},
     "inlayHint": {"dynamicRegistration": false},
-    "diagnostic": {"dynamicRegistration": false, "relatedDocumentSupport": false}
+    "diagnostic": {"dynamicRegistration": false, "relatedDocumentSupport": false},
+    "completion": {
+      "dynamicRegistration": false,
+      "contextSupport": true,
+      "completionItem": {
+        "snippetSupport": false,
+        "commitCharactersSupport": false,
+        "documentationFormat": ["markdown", "plaintext"],
+        "deprecatedSupport": false,
+        "preselectSupport": false,
+        "insertReplaceSupport": false,
+        "resolveSupport": {"properties": ["documentation", "detail", "additionalTextEdits"]},
+        "insertTextModeSupport": {"valueSet": [1]},
+        "labelDetailsSupport": true
+      },
+      "completionList": {"itemDefaults": ["editRange", "insertTextFormat", "data"]}
+    },
+    "signatureHelp": {
+      "dynamicRegistration": false,
+      "contextSupport": true,
+      "signatureInformation": {
+        "documentationFormat": ["markdown", "plaintext"],
+        "parameterInformation": {"labelOffsetSupport": true},
+        "activeParameterSupport": true
+      }
+    }
   }
 }`
 
@@ -144,6 +178,9 @@ type serverCapabilities struct {
 	InlayHintProvider json.RawMessage `json:"inlayHintProvider"`
 	// DiagnosticProvider は、textDocument/diagnostic（pull 型の診断）の能力である（diagnostics.go）。
 	DiagnosticProvider json.RawMessage `json:"diagnosticProvider"`
+	// CompletionProvider と SignatureHelpProvider は、補完とシグネチャの能力である（completion.go、signature.go）。
+	CompletionProvider    json.RawMessage `json:"completionProvider"`
+	SignatureHelpProvider json.RawMessage `json:"signatureHelpProvider"`
 }
 
 // textDocumentSyncOptions は、textDocumentSync を読んだ結果である。
