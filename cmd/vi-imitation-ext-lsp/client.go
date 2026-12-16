@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
@@ -125,6 +126,11 @@ type client struct {
 	interSources map[ext.BufferID]bool
 	interQueue   []ext.BufferID
 	interActive  int
+
+	// listEdits は、この言語サーバーが補完の一覧の候補に追加の編集を入れたことがあるかである。resolveAddsEdits は、一覧の候補が
+	// 追加の編集を持たないのに、解決の答えで追加の編集を足したことがあるかである。どちらも一度真になったら戻さない（再起動の後も、
+	// 同じ言語サーバーの振る舞いとして使う）。解決できない候補の答え方に使う（completion.go の staleResolve）。
+	listEdits, resolveAddsEdits atomic.Bool
 }
 
 // newClient は、言語サーバー server（設定 cfg）の、根 root の client を作る。言語サーバーは、最初の文書を開いたときに起動する。

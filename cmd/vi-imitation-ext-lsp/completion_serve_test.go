@@ -29,6 +29,10 @@ const pyrightText = "import os\n\n\ndef f():\n    os.pa\n    defaultd\n    my_fu
 // vtslsText は、completion-vtsls.json を得た TypeScript のファイルである。補完は 2 行目の helperF の後ろ、シグネチャは 3 行目の ( の後ろで求めた。
 const vtslsText = "const s = \"日本𝄞\";\nhelperF\nMath.max(1, \ndocument.\nexport {};"
 
+// pyrightPriText は、completion-pyright-pri.json を得た Python のファイルである。補完は 5 行目の pri の後ろで求めた。
+// os を import してあるので、PRIO_PGRP の候補は os.PRIO_PGRP を入れ、追加の編集は空の配列である。
+const pyrightPriText = "import os\n\n\ndef f():\n    pri"
+
 // startCompletionHost は、fakels にテストデータ name（testdata の completion-<name>.json）で答えさせる本体の役を起動し、
 // text をバッファ 1 として開いて、言語サーバーが文書を受け取るまで待つ。
 func startCompletionHost(t *testing.T, name, text string, args ...string) *host {
@@ -428,7 +432,7 @@ func TestCompletionClosedWhileWaiting(t *testing.T) {
 }
 
 // TestCompletionDefaultData は、解決で言語サーバーへ送り返す候補に、一覧の既定（itemDefaults）の data を補い、
-// 解決に使わない項目（command、commitCharacters、documentation）を除くことを確かめる。
+// 解決の答えを変えない項目（command、commitCharacters）だけを除くことを確かめる。
 //
 // req: FR-432
 func TestCompletionDefaultData(t *testing.T) {
@@ -449,7 +453,7 @@ func TestCompletionDefaultData(t *testing.T) {
 	h.resolve(1, "0")
 	h.resolve(1, "1")
 	sent := h.lspRequests(lspCompletionResolve)
-	want := []string{`{"data":{"cache":9},"kind":3,"label":"rand"}`, `{"data":{"own":1},"label":"range"}`}
+	want := []string{`{"data":{"cache":9},"documentation":"d","kind":3,"label":"rand"}`, `{"data":{"own":1},"label":"range"}`}
 	if len(sent) != 2 {
 		t.Fatalf("resolve requests = %s", sent)
 	}
@@ -484,29 +488,99 @@ func TestCompletionResolveAfterRestart(t *testing.T) {
 	}
 }
 
+// TestCompletionResolveSendsItem は、解決で言語サーバーへ送り返す候補が、一覧の候補から command と commitCharacters だけを
+// 除いたものであることを、実物の答えのテストデータで確かめる（PR #684 の再レビューの必須）。
+// pyright 1.1.410 は、送られた候補の additionalTextEdits から解決の答えの追加の編集を作り、欄が無いと label から作り直す
+// （typing_extensions の DefaultDict に from typing import DefaultDict を返した）。このため、typing_extensions の DefaultDict と、
+// 追加の編集が空の配列の PRIO_PGRP が、additionalTextEdits を持ったまま送られることを見る。
+//
+// req: FR-432
+func TestCompletionResolveSendsItem(t *testing.T) {
+	for _, tc := range []struct {
+		name, data, text string
+		at               ext.Position
+		id, label        string
+	}{
+		{"pyright typing_extensions", "pyright", pyrightText, pos(5, 12), "1", "DefaultDict"},
+		{"pyright PRIO_PGRP", "pyright-pri", pyrightPriText, pos(4, 7), "1", "PRIO_PGRP"},
+		{"vtsls", "vtsls", vtslsText, pos(1, 7), "0", "helperFunc"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startCompletionHost(t, tc.data, tc.text)
+			h.complete(tc.at, 1, ext.CompletionTrigger{Kind: ext.CompletionInvoked})
+			h.resolve(1, tc.id)
+			sent := h.lspRequests(lspCompletionResolve)
+			if len(sent) != 1 {
+				t.Fatalf("resolve requests = %s", sent)
+			}
+			// テストデータの一覧の候補のうち、ID の候補（並べた後の添字）を探して、送った候補と比べる。
+			raw, err := os.ReadFile(filepath.Join("testdata", "completion-"+tc.data+".json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var file struct {
+				Completion struct {
+					Items []map[string]any `json:"items"`
+				} `json:"completion"`
+			}
+			if err := json.Unmarshal(raw, &file); err != nil {
+				t.Fatal(err)
+			}
+			var got map[string]any
+			if err := json.Unmarshal(sent[0], &got); err != nil {
+				t.Fatal(err)
+			}
+			if got["label"] != tc.label {
+				t.Fatalf("sent label %v, want %s", got["label"], tc.label)
+			}
+			var want map[string]any
+			for _, it := range file.Completion.Items {
+				if it["label"] == tc.label && reflect.DeepEqual(it["labelDetails"], got["labelDetails"]) {
+					want = it
+				}
+			}
+			delete(want, "command")
+			delete(want, "commitCharacters")
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("sent %s,\nwant %v", sent[0], want)
+			}
+			if tc.data != "vtsls" {
+				if _, ok := got["additionalTextEdits"]; !ok {
+					t.Error("additionalTextEdits was not sent back")
+				}
+			}
+		})
+	}
+}
+
 // TestCompletionResolveEvicted は、同じ起点で maxAnswersPerAnchor を超えて押し出された答えの候補の解決に、言語サーバーへ送らず、
 // 再起動の後と同じ規則で答えることを確かめる。一覧の候補が追加の編集を持たない vtsls の候補は editsDropped を立て、
 // 持つ pyright の候補と、解決を持たない gopls の候補は ok を偽で答える（本体は一覧の候補の edits のまま入れる）。
+// pyright の、一覧が追加の編集を持たない候補（print と、追加の編集が [] の PRIO_PGRP）も、pyright は自動の import を一覧に入れる
+// 言語サーバーなので ok を偽で答え、「追加の編集を当てられなかった」を知らせさせない（PR #684 の再レビューの推奨）。
 //
 // req: FR-432
 func TestCompletionResolveEvicted(t *testing.T) {
 	for _, tc := range []struct {
-		name, text string
-		at         ext.Position
-		dropped    bool
+		name, data, text string
+		at               ext.Position
+		id               string
+		dropped          bool
 	}{
-		{"vtsls", vtslsText, pos(1, 7), true},
-		{"pyright", pyrightText, pos(5, 12), false},
-		{"gopls", goplsText, pos(6, 4), false},
+		{"vtsls", "vtsls", vtslsText, pos(1, 7), "0", true},
+		{"pyright", "pyright", pyrightText, pos(5, 12), "0", false},
+		{"pyright print", "pyright-pri", pyrightPriText, pos(4, 7), "0", false},
+		{"pyright PRIO_PGRP", "pyright-pri", pyrightPriText, pos(4, 7), "1", false},
+		{"gopls", "gopls", goplsText, pos(6, 4), "0", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := startCompletionHost(t, tc.name, tc.text)
+			h := startCompletionHost(t, tc.data, tc.text)
 			for seq := uint64(1); seq <= maxAnswersPerAnchor+1; seq++ {
 				if res := h.complete(tc.at, seq, ext.CompletionTrigger{Kind: ext.CompletionInvoked}); len(res.Items) == 0 {
 					t.Fatalf("seq %d: no items", seq)
 				}
 			}
-			r := h.resolve(1, "0")
+			r := h.resolve(1, tc.id)
 			if tc.dropped {
 				if !r.OK || !r.EditsDropped || r.Edits == nil || len(*r.Edits) != 0 {
 					t.Errorf("resolve of a pushed-out answer = %+v, want editsDropped", r)

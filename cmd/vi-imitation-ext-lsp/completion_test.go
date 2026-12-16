@@ -252,11 +252,12 @@ func TestCompletionNull(t *testing.T) {
 	}
 }
 
-// TestResolveItem は、解決に送る候補に、解決に要る項目だけを残し、一覧の既定の data を補うことを確かめる。
+// TestResolveItem は、解決に送る候補から command と commitCharacters だけを除き（additionalTextEdits、documentation、知らない項目は残す）、
+// 一覧の既定の data を補うことを確かめる。
 func TestResolveItem(t *testing.T) {
-	got := string(resolveItem(json.RawMessage(`{"label":"a","command":{"command":"x"},"commitCharacters":["."],"documentation":"d"}`),
-		json.RawMessage(`{"k":1}`)))
-	if got != `{"data":{"k":1},"label":"a"}` {
+	got := string(resolveItem(json.RawMessage(`{"label":"a","command":{"command":"x"},"commitCharacters":["."],"documentation":"d",`+
+		`"additionalTextEdits":[],"x":1}`), json.RawMessage(`{"k":1}`)))
+	if got != `{"additionalTextEdits":[],"data":{"k":1},"documentation":"d","label":"a","x":1}` {
 		t.Errorf("filled = %s", got)
 	}
 	if got := string(resolveItem(json.RawMessage(`{"label":"a","data":2,"kind":3}`), json.RawMessage(`{"k":1}`))); got != `{"data":2,"kind":3,"label":"a"}` {
@@ -267,20 +268,38 @@ func TestResolveItem(t *testing.T) {
 	}
 }
 
-// TestStaleResolve は、答えた言語サーバーのプロセスが終わった後の解決が、一覧の候補が追加の編集を持っていれば ok を偽で
-// （本体は一覧の edits のまま入れる）、持っていなければ edits を空にして editsDropped を立てて（本体が知らせる）答えることを確かめる。
+// TestStaleResolve は、解決できない候補（言語サーバーのプロセスが終わった後か、押し出した答え）の答え方を確かめる。
+// 一覧の候補が追加の編集を持っていれば ok を偽で（本体は一覧の edits のまま入れる）答える。持っていなければ、一覧に追加の編集を入れ、
+// 解決で足したことの無い言語サーバー（pyright）なら ok を偽で、それ以外（vtsls、まだ何も見ていない言語サーバー）なら edits を空にして
+// editsDropped を立てて（本体が知らせる）答える。
 //
 // req: FR-432
 func TestStaleResolve(t *testing.T) {
-	if r := staleResolve("go", keptItem{hasEdits: true, detail: "d"}); r.OK {
-		t.Errorf("with list edits = %+v, want ok false", r)
-	}
-	r := staleResolve("ts", keptItem{detail: "d"})
-	if !r.OK || !r.EditsDropped || r.Edits == nil || len(*r.Edits) != 0 || r.Documentation != "```ts\nd\n```" {
-		t.Errorf("without list edits = %+v", r)
-	}
-	if err := r.Validate(); err != nil {
-		t.Error(err)
+	for _, tc := range []struct {
+		name               string
+		hasEdits           bool
+		lists, adds, wantD bool
+	}{
+		{"list edits", true, false, false, false},
+		{"list edits, adds", true, true, true, false},
+		{"no list edits, pyright-like", false, true, false, false},
+		{"no list edits, vtsls-like", false, false, true, true},
+		{"no list edits, both seen", false, true, true, true},
+		{"no list edits, nothing seen yet", false, false, false, true},
+	} {
+		r := staleResolve("ts", keptItem{hasEdits: tc.hasEdits, detail: "d"}, tc.lists, tc.adds)
+		if !tc.wantD {
+			if r.OK {
+				t.Errorf("%s: %+v, want ok false", tc.name, r)
+			}
+			continue
+		}
+		if !r.OK || !r.EditsDropped || r.Edits == nil || len(*r.Edits) != 0 || r.Documentation != "```ts\nd\n```" {
+			t.Errorf("%s: %+v, want editsDropped", tc.name, r)
+		}
+		if err := r.Validate(); err != nil {
+			t.Error(err)
+		}
 	}
 }
 

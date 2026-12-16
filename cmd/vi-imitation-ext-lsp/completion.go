@@ -389,6 +389,10 @@ func (x *extension) completion(ctx context.Context, b *server.Buffer, p *ext.Com
 			return
 		}
 		res, kept := completionResult(raw, r, cursor, opts.ResolveProvider, x.logf)
+		if slices.ContainsFunc(kept, func(k keptItem) bool { return k.hasEdits }) {
+			// 一覧に追加の編集を入れる言語サーバーである（gopls、pyright。staleResolve）。
+			r.c.listEdits.Store(true)
+		}
 		// 答えを待つ間にバッファを閉じたか別の client へ移したなら、覚えない（completionStore の doc）。本体への答えは返す
 		// （本体は閉じたバッファの答えを捨てる）。
 		x.completions.put(r.buffer, gen, anchor, &completionAnswer{
@@ -590,29 +594,31 @@ func completionEdits(r *request, edits []textEdit) []ext.Edit {
 	return out
 }
 
-// resolveFields は、completionItem/resolve へ送り返す候補に残す項目である。
-// 解決の答えを作るのに言語サーバーが使う項目（名前、種類、入れる文字列と範囲、並びと絞り込みの文字列、detail、data）だけを残し、
-// 解決で後から得る documentation と additionalTextEdits と、使わない command、commitCharacters、preselect、tags などを除く
-// （覚える答えを小さくするため。PR #684 のレビュー）。
-// 2026-12-16 に、vtsls 0.3.0 と pyright 1.1.410 が、label と data だけを送っても、元の候補を送ったときと同じ追加の編集を返すことを
-// 確かめた（gopls は解決を持たない）。
-var resolveFields = []string{
-	"label", "labelDetails", "kind", "detail", "sortText", "filterText", "insertText", "insertTextFormat", "insertTextMode", "textEdit",
-	"textEditText", "data",
-}
+// resolveDropFields は、completionItem/resolve へ送り返す候補から除く項目である（覚える答えを小さくするため。PR #684 のレビュー）。
+// ほかの項目（label、data、additionalTextEdits、textEdit、kind、detail、labelDetails、sortText、filterText、insertText、documentation、
+// 知らない項目）は残す。言語サーバーは送られた候補から解決の答えを作り、どの項目を使うかは言語サーバーによるためである。
+// pyright 1.1.410 は、additionalTextEdits の無い候補を送られると label から自動の import を作り直し、typing_extensions の DefaultDict に
+// from typing import DefaultDict を返した（2026-12-16 の PR #684 の再レビュー）。
+// 除く項目は、実物で、除いても解決の答えが変わらないことを確かめたものだけである（2026-12-16。元の候補を送った答えと、項目を除いた候補を
+// 送った答えを比べた。pyright 1.1.410 の defaultd と、import os のあるファイルの pri の候補 17 個、vtsls 0.3.0 の helperF と
+// document.getEl の候補 62 個）。
+//
+//   - commitCharacters: vtsls の 62 個の答えがすべて同じだった（pyright の候補は持たない）
+//   - command: vtsls の 62 個の答えは、送った候補をそのまま返す command の欄だけが無くなり、ほかの欄（detail、documentation、
+//     additionalTextEdits を含む）は同じだった。この拡張機能は解決の答えの command を使わない（基本設計 6.3 の 2/2 の「確定と追加の編集」）
+//
+// documentation も大きいが、pyright は送られた documentation をそのまま答えに入れ、除くと答えの documentation が空になったので残す。
+var resolveDropFields = []string{"command", "commitCharacters"}
 
-// resolveItem は、候補 raw から resolveFields の項目だけを残し、data が無く一覧の既定の data があればそれを補った候補を返す
+// resolveItem は、候補 raw から resolveDropFields の項目を除き、data が無く一覧の既定の data があればそれを補った候補を返す
 // （LSP 3.17 の itemDefaults の doc）。読めなければ raw をそのまま返す。
 func resolveItem(raw, data json.RawMessage) json.RawMessage {
-	var m map[string]json.RawMessage
-	if json.Unmarshal(raw, &m) != nil {
+	var out map[string]json.RawMessage
+	if json.Unmarshal(raw, &out) != nil {
 		return raw
 	}
-	out := make(map[string]json.RawMessage, len(resolveFields))
-	for _, k := range resolveFields {
-		if v, ok := m[k]; ok {
-			out[k] = v
-		}
+	for _, k := range resolveDropFields {
+		delete(out, k)
 	}
 	if _, ok := out["data"]; !ok && len(bytes.TrimSpace(data)) > 0 {
 		out["data"] = data
@@ -697,7 +703,7 @@ func (x *extension) completionResolve(
 	_, cur, ready := c.readyCaps()
 	if stale || !ready || cur != a.p || it.raw == nil {
 		x.logf("%s: the language server process that answered seq %d has exited; not resolving", lspCompletionResolve, p.Seq)
-		reply(staleResolve(a.languageID, it), nil)
+		reply(staleResolve(a.languageID, it, c.listEdits.Load(), c.resolveAddsEdits.Load()), nil)
 		return
 	}
 	r, err := c.send(p.Buffer, p.Version, lspCompletionResolve, hasCompletionResolve, func(string, lines, encoding) any { return it.raw })
@@ -711,7 +717,7 @@ func (x *extension) completionResolve(
 	if r.proc != a.p {
 		// readyCaps の後に再起動した。
 		_ = r.future.Cancel()
-		reply(staleResolve(a.languageID, it), nil)
+		reply(staleResolve(a.languageID, it, c.listEdits.Load(), c.resolveAddsEdits.Load()), nil)
 		return
 	}
 	go func() {
@@ -729,7 +735,12 @@ func (x *extension) completionResolve(
 			reply(ext.CompletionResolveResult{}, nil)
 			return
 		}
-		reply(resolveResult(r, a.languageID, it, res, x.logf), nil)
+		out := resolveResult(r, a.languageID, it, res, x.logf)
+		if !it.hasEdits && out.Edits != nil && len(*out.Edits) > 0 {
+			// 一覧に無い追加の編集を解決で足す言語サーバーである（vtsls）。
+			r.c.resolveAddsEdits.Store(true)
+		}
+		reply(out, nil)
 	}()
 }
 
@@ -741,15 +752,19 @@ func (x *extension) completionResolve(
 //
 //   - 一覧の候補が追加の編集を持っていた（gopls、pyright の自動の import）: ok を偽で答える。本体は一覧の候補の edits のまま入れる
 //     （ext.CompletionResolveResult.OK の doc）ので、import は入る
-//   - 持っていなかった（vtsls の自動の import は解決の答えにだけある）: ok を真にし、一覧の説明と、edits を空の配列、editsDropped を真で
-//     答える。本体は、追加の編集を当てずに候補を入れ、「追加の編集を当てられなかった」を知らせる（ext.CompletionItem.EditsDropped の doc）。
+//   - 持っていなかったが、この言語サーバーが一覧に追加の編集を入れる言語サーバーで（lists）、解決で一覧に無い追加の編集を足したことが無い
+//     （!adds）: ok を偽で答える。pyright は自動の import を一覧に入れ、解決でも同じものしか返さないので、一覧に無い候補（def、print など）は
+//     追加の編集を要らない（PR #684 の再レビューの推奨。知らせを出すと誤りになる）
+//   - それ以外（vtsls の自動の import は解決の答えにだけある）: ok を真にし、一覧の説明と、edits を空の配列、editsDropped を真で答える。
+//     本体は、追加の編集を当てずに候補を入れ、「追加の編集を当てられなかった」を知らせる（ext.CompletionItem.EditsDropped の doc）。
 //     追加の編集が本当は要らない候補でも知らせが出るが、解決できなかった候補を、import が足りないかもしれないと知らせずに入れるよりよい
 //
-// ok を偽で答えるだけでは、後者で知らせが出ないので、2 つに分けた。
+// ok を偽で答えるだけでは、最後の場合に知らせが出ないので、分けた。
+// lists と adds は、その client の言語サーバーについて、これまでの答えで見たこと（client.listEdits、client.resolveAddsEdits）である。
 //
 // req: FR-432
-func staleResolve(languageID string, it keptItem) ext.CompletionResolveResult {
-	if it.hasEdits {
+func staleResolve(languageID string, it keptItem, lists, adds bool) ext.CompletionResolveResult {
+	if it.hasEdits || (lists && !adds) {
 		return ext.CompletionResolveResult{}
 	}
 	text, format := resolveDocumentation(languageID, it.detail, it.documentation)
