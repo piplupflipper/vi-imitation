@@ -41,9 +41,10 @@ func (r *Renderer) placeInsertMenu(m *CompletionMenu, curRow, col, rows int) (co
 
 // drawInsertMenu は、インサートモードの補完の一覧 m を、カーソルの画面の位置（curRow 行目、curCol 列目）に合わせて描く。
 // 項目を並べ始める列は、カーソルの列から、カーソルの行の m.Start からカーソルまでの文字の表示幅を引いた列である。
+// 置いた一覧の矩形（左の空白とスクロールバーを含む）を返す。置けなければ ok が false である。
 //
 // req: FR-420
-func (r *Renderer) drawInsertMenu(g *Grid, theme Theme, m *CompletionMenu, text Text, f *Frame, curRow, curCol, rows int) {
+func (r *Renderer) drawInsertMenu(g *Grid, theme Theme, m *CompletionMenu, text Text, f *Frame, curRow, curCol, rows int) (rect, bool) {
 	col := curCol
 	if text != nil && f.Cursor.Line >= 0 && f.Cursor.Line < text.LineCount() {
 		line, at := text.Line(f.Cursor.Line), f.Cursor.Byte
@@ -54,7 +55,7 @@ func (r *Renderer) drawInsertMenu(g *Grid, theme Theme, m *CompletionMenu, text 
 	p, ok := r.placeInsertMenu(m, curRow, max(col, 0), rows)
 	if !ok {
 		r.pum.valid = false
-		return
+		return rect{}, false
 	}
 	l := p.col
 	if p.col > 0 {
@@ -70,4 +71,5 @@ func (r *Renderer) drawInsertMenu(g *Grid, theme Theme, m *CompletionMenu, text 
 		g.set(p.top+i, l, Cell{Text: consoleMenuMark, Width: 1, Attr: theme.attr(StylePopupSelected)})
 	}
 	r.hits.cover(p.top, l, p.height, rt-l)
+	return rect{top: p.top, left: l, h: p.height, w: rt - l}, true
 }

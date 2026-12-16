@@ -688,11 +688,11 @@ Vim の `mapleader` は、マッピングを定義した時点の値で置き換
 | `yank` | `y` でヤンクした範囲に一時的に付ける色（[ヤンクした範囲の色付け](#ヤンクした範囲の色付け)）。`search` の上、`visual` の下に重ねる。`visual` と重なったところで選択の色を上に見せたいときは、反転でなく背景の色で書く | 背景が端末の 16 色の 6（Vim の暗い背景の `MatchParen` の既定と同じ番号）。同梱の iceberg では iceberg.vim の `PmenuSel` の色 |
 | `message.info`、`message.warning`、`message.error` | コマンドラインの行のメッセージ | 順に色なし、黄色、赤の背景 |
 | `diagnostic.error`、`diagnostic.warning`、`diagnostic.info`、`diagnostic.hint` | 診断の範囲 | 波線か下線 |
-| `popup` | 浮かべる窓（ホバーの説明、`:registers` の一覧）と、コマンドラインの補完の候補の一覧（[コマンドラインの補完](#コマンドラインの補完)） | 灰色の背景 |
+| `popup` | 浮かべる窓（ホバーの説明、`:registers` の一覧、インサートモードの補完の候補の説明の窓）と、コマンドラインの補完の候補の一覧（[コマンドラインの補完](#コマンドラインの補完)） | 灰色の背景 |
 | `popup.selected` | `:registers` の一覧と補完の候補の一覧の選んでいる項目 | 水色の背景 |
 | `popup.border` | 浮かべる窓の枠線。書かなければ `popup` の色 | なし |
 | `popup.match` | 補完の候補の一覧の項目の、打った語に当たる先頭の文字（Neovim の `PmenuMatch`）。`popup` か `popup.selected` の上に重ねる | 太字 |
-| `popup.scrollbar`、`popup.thumb` | 補完の候補の一覧のスクロールバーの溝とつまみ（Vim の `PmenuSbar` と `PmenuThumb`） | 順に灰色（`popup` と同じ）、明るい灰色の背景 |
+| `popup.scrollbar`、`popup.thumb` | 補完の候補の一覧と、候補の説明の窓のスクロールバーの溝とつまみ（Vim の `PmenuSbar` と `PmenuThumb`） | 順に灰色（`popup` と同じ）、明るい灰色の背景 |
 | `popup.detail` | インサートモードの補完の候補の一覧の、名前の後ろの補足と補足の欄（blink.cmp の `BlinkCmpLabelDetail` と `BlinkCmpLabelDescription`）。選んでいない項目の `popup` の上に重ねる | 明るい灰色の文字 |
 | `commandLine.popup` | コマンドラインを画面の上に出すとき（[コマンドラインを画面の上に出す](#コマンドラインを画面の上に出す)）の、入力の枠の中と、その下の候補の一覧の項目（noice.nvim の `NoiceCmdlinePopup`）。一覧の選んでいる項目と打った語に当たる文字は `popup.selected` と `popup.match` で描く | なし（端末の既定の文字と背景の色。noice.nvim の既定のリンク先の `Normal` と同じ） |
 | `commandLine.popup.border`、`commandLine.popup.border.search` | コマンドラインを画面の上に出すときの枠線と題の、コマンドライン（`:`。候補の一覧の枠線も）と検索（`/`、`?`）（noice.nvim の `NoiceCmdlinePopupBorder` と `NoiceCmdlinePopupBorderSearch`） | 順に端末の 16 色の 12、11（noice.nvim の既定のリンク先の `DiagnosticSignInfo` と `DiagnosticSignWarn` に当たる `sign.diagnostic.info` と `sign.diagnostic.warning` と同じ番号）。同梱の iceberg では iceberg.vim の `DiagnosticSignInfo` と `DiagnosticSignWarn` の文字の色 |
@@ -1225,6 +1225,8 @@ Vim の短い名前（`ft`）、`inv` の接頭辞、`+=`、`-=`、`^=`、`&`（
 | `completionMenu.height` | 整数 | エディタ全体 | `pumheight` | 補完の候補の一覧に出す行の数の上限。既定は `0`（画面に収まるだけ出す。Vim と同じ）、範囲は 0 から 9999。同梱の `config.example.jsonc` は `12` にしている |
 | `completion.enabled` | 真偽 | バッファごと | 無し | そのバッファでインサートモードの補完（[インサートモードの補完](#インサートモードの補完)）をするか。既定は `true`。`false` なら問い合わせず、`<C-@>` もいつものキーとして働く。ファイルの種類ごとに切るなら `fileTypeOptions` に書く。REPL の入力の行の補完には効かない |
 | `completion.auto` | 真偽 | エディタ全体 | 無し | インサートモードで打つたびに補完の候補を問い合わせるか。既定は `true`。`false` なら、`<C-@>` で一覧を出した後だけ、打つたびに絞り込む（Neovim の `vim.lsp.completion.enable` の `autotrigger` に当たる） |
+| `completion.documentation` | 真偽 | エディタ全体 | 無し | インサートモードの補完の一覧で候補を選んだら、その候補の説明を一覧の横の窓に自動で出すか（[インサートモードの補完](#インサートモードの補完)）。既定は `true`（blink.cmp の `completion.documentation.auto_show` に当たる）。`false` でも、一覧を出している間の `<C-@>` で出せる |
+| `completion.documentationDelayMs` | 整数 | エディタ全体 | 無し | 候補を選んでから説明の窓を出すまでのミリ秒。既定は `200`、範囲は 0 から 10000（blink.cmp の `completion.documentation.auto_show_delay_ms` に当たる）。窓を出している間に選ぶ候補を替えたときは待たない |
 | `intro.show` | 真偽 | エディタ全体 | 無し | 引数なしで起動したときに、画面の中央に起動の案内を出すか（[起動の案内](#起動の案内)）。既定は `true`（出す。Vim と Neovim と同じ）。Vim の `'shortmess'` の `I` に当たるが、`:set shortmess` の別名は無いので、設定ファイルに `"intro": { "show": false }` と書く。実行中に `false` にすると案内が消え、`true` に戻しても出ない |
 | `quitAll.allClients` | 真偽 | エディタ全体 | 無し | `:qa`、`:wqa`、`:xa` の範囲を、同じ server に繋いだすべての client に広げるか（[タブとジャンプ](#タブとジャンプ)）。既定は `false`（打った client のタブだけ）。打つたびに読む |
 
@@ -1873,7 +1875,8 @@ LSP と DAP の操作（定義へ移動、ホバー、ブレークポイント�
 | `<C-y>` | 選んだ候補を入れる。何も選んでいなければ一覧を閉じる | 同上 |
 | `<C-e>` | 一覧を閉じ、答えを待っている問い合わせを取り消す | 同上（答えを待っている間も、いつものキー） |
 | `<Esc>` | 一覧を閉じてノーマルモードへ戻る | いつものキー |
-| `<C-@>`（端末の Ctrl-Space） | 何もしない（候補の説明を出すキーにする予定） | カーソルの前の文字によらず問い合わせる |
+| `<C-@>`（端末の Ctrl-Space） | 選んでいる候補の説明の窓を出していれば閉じ、出していなければすぐに出す | カーソルの前の文字によらず問い合わせる |
+| `<C-f>`、`<C-b>` | 説明の窓を出していれば、説明を 4 行ずつ下へ、上へ送る。出していなければいつものキー | いつものキー |
 
 候補を入れると、打った語（言語サーバーが返した置き換える範囲）を候補で置き換え、言語サーバーが一緒に返した追加の編集（import 文の追加など）も当てる。
 カーソルの後ろの語は消さない（blink.cmp の既定に近い形）。`fmt.Sp|Println` の `|` の位置で `Sprint` を入れると `fmt.SprintPrintln` になる。
@@ -1900,7 +1903,20 @@ LSP と DAP の操作（定義へ移動、ホバー、ブレークポイント�
 `completion.auto` を `false` にすると、打つたびには問い合わせず、`<C-@>` で一覧を出した後だけ、打つたびに絞り込む。
 一覧の行の数の上限は、コマンドラインの補完と同じ `completionMenu.height` である。
 マクロとドットリピートの再生中、ビジュアルモードの `I` と `A` で複数の行に打っている間、編集を禁止したバッファ、拡張機能が働かないバッファ（下の節）では補完しない。
-候補の説明の窓と、関数の引数の表示（シグネチャ）は、まだ無い。
+
+一覧で候補を選んで 200 ms（`completion.documentationDelayMs`）が経つと、その候補の説明（関数の宣言と doc コメントなど）を、一覧の右の窓に出す。
+右に 20 列が空いていなければ左に出し、どちらにも空いていなければ出さない。窓は一覧と同じ側（一覧が下なら下）に伸び、カーソルの行には重ならない。
+窓は枠線と余白を含めて 80 列、本文は 20 行までで、長い行は窓の幅で空白の位置で折り返す。Markdown の説明はコードの囲みの行（```` ``` ````）を除いて出す（ホバーと同じ）。
+窓に収まらない説明は、右の端にスクロールバーを出し、`<C-f>` と `<C-b>` で 4 行ずつ送って読む。
+窓を出している間に選ぶ候補を替えると、待たずに新しい候補の説明に替える（届くまでは前の説明を出しておく）。
+説明の無い候補（gopls のキーワードの `for` など）を選んだときと、一覧を閉じたときは、窓を閉じる。
+説明の無い候補で閉じた後に説明のある候補を選ぶと、窓を出していないときと同じく、`completion.documentationDelayMs` だけ待ってから出す（`<C-@>` で出していた窓も同じ。blink.cmp と同じ）。
+説明は、候補を選んだ時点で言語サーバーへ求める。候補を速く選び替えたときは、前の候補の求めを取り消すので、言語サーバーが遅くても求めが溜まらない。
+一度届いた説明は、一覧を閉じるか、言語サーバーの答え（候補の一覧）が替わるまで覚え、候補を入れるときの追加の編集にも同じ答えを使う。
+`completion.documentation` を `false` にすると自動では出さず、一覧を出している間の `<C-@>` でだけ出す。`<C-@>` で出した窓は、説明のある候補を選び替えている間は出し続け、説明の無い候補を選ぶと閉じる。
+`<C-@>` で閉じてから出し直すと、説明の先頭から出す。
+
+関数の引数の表示（シグネチャ）は、まだ無い。
 
 ### 拡張機能が働かないバッファ
 

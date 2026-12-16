@@ -102,6 +102,17 @@ func fakeCompletionAnswer(b *server.Buffer, p *ext.CompletionRequestParams) ext.
 				res.Items = []ext.CompletionItem{{Label: "member", Text: ".member", Filter: ".member", Start: start - 1, End: end, Kind: "field"}}
 			}
 			return res
+		case strings.HasPrefix(word, "dq"):
+			// 説明の窓の試験の候補（insertdoc_test.go の docCands）。gopls と同じく「候補は途中まで」と答え、打つたびに問い直させる。
+			res.Incomplete = true
+			for i, c := range docCands {
+				if ok, _ := ext.MatchCompletion(word, c.label); ok {
+					res.Items = append(res.Items, ext.CompletionItem{
+						ID: fmt.Sprintf("d%d", i), Label: c.label, Start: start, End: end, Kind: "function", Resolve: c.resolve,
+					})
+				}
+			}
+			return res
 		case strings.HasPrefix(word, "big"):
 			for i := range 1000 {
 				res.Items = append(res.Items, ext.CompletionItem{
@@ -129,7 +140,11 @@ func fakeCompletionAnswer(b *server.Buffer, p *ext.CompletionRequestParams) ext.
 
 // fakeResolve は、偽の補完の提供者の completion/resolve のハンドラーである（registerFakeCompletion の doc）。
 func fakeResolve(s *server.Server) server.AsyncCompletionResolveHandler {
-	return func(_ context.Context, b *server.Buffer, p *ext.CompletionResolveParams, reply func(ext.CompletionResolveResult, error)) {
+	return func(ctx context.Context, b *server.Buffer, p *ext.CompletionResolveParams, reply func(ext.CompletionResolveResult, error)) {
+		if strings.HasPrefix(p.ID, "d") {
+			docResolve(ctx, p, reply)
+			return
+		}
 		var i int
 		_, _ = fmt.Sscan(p.ID, &i)
 		if i < 0 || i >= len(fakeCands) {

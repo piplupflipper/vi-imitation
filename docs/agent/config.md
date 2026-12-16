@@ -109,6 +109,8 @@
 | `completionMenu.height` | 整数 | エディタ全体 | `0` | 0 から 9999 |
 | `completion.enabled` | 真偽 | バッファごと | `true` |  |
 | `completion.auto` | 真偽 | エディタ全体 | `true` |  |
+| `completion.documentation` | 真偽 | エディタ全体 | `true` |  |
+| `completion.documentationDelayMs` | 整数 | エディタ全体 | `200` | 0 から 10000 |
 | `intro.show` | 真偽 | エディタ全体 | `true` |  |
 | `quitAll.allClients` | 真偽 | エディタ全体 | `false` |  |
 <!-- generated:options:end -->
