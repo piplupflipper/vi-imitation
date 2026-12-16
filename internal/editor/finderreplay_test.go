@@ -180,6 +180,28 @@ func TestFinderSelectReplayLoadingAtEnter(t *testing.T) {
 	})
 }
 
+// <CR> の時点で、今の入力に答えた一覧が既に届いていて、それが候補を足している途中（loading）の空でない一覧なら、再生中の <CR> は
+// 途中の項目を選ばずに、loading が偽の一覧が届いてから選ぶ（PR #694 の 3 回目のレビューの推奨。finderKey の側の、空でない途中の一覧の条件）。
+//
+// req: FR-19, FR-106
+func TestFinderSelectReplayLoadingItemsAtEnter(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "a1\nb2\n"})
+	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), ReplayTimeout: 30 * time.Second}, "a.txt")
+	// fake は、開いた直後の入力に apple だけの loading の一覧を送ってから応答し、300 ms 後に cherry だけの一覧を送る。
+	h.setMacro(":fake.syncfinder loadingitems\r\r")
+	h.keys("@a")
+	h.waitReplayStopped(t)
+	shown := func(s string) bool {
+		return slices.ContainsFunc(h.e.msgHistory, func(m ui.Message) bool { return strings.Contains(m.Text, s) })
+	}
+	h.eventually("足し終えた一覧の項目の選択", func() bool { return shown("kind=1 item=c key= seq=0 input=f:") })
+	h.e.do(func() {
+		if shown("kind=1 item=a key=") {
+			t.Errorf("足している途中の一覧の項目を選んだ")
+		}
+	})
+}
+
 // pane/open の中央のポップアップ（選んだら本体が閉じる closeOnSelect）のファインダーでも、再生中の <CR> は、拡張機能が選んだ項目を
 // 開き終えるまで待ってから、続くキー（j）を開いた先で働かせる。閉じてバッファが替わっても、待ちを State へ返すためである（#676）。
 //

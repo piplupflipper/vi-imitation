@@ -157,13 +157,18 @@ func runFakeExt(mode string) int {
 					_, _ = s.OpenPane(hostCtx, ext.PaneOpenParams{
 						Component: fakePopup("finder").Component, Placement: ext.PaneCenter, CloseOnSelect: true, Direction: ext.PaneDown, Size: 30,
 					})
-				case "loading":
-					// 開いた直後の入力（番号 0）に、候補を足している途中の空の一覧を送ってから応答し、少し後に足し終えた一覧を送る。
+				case "loading", "loadingitems":
+					// 開いた直後の入力（番号 0）に、候補を足している途中の一覧（loading は空、loadingitems は apple だけ）を送ってから
+					// 応答し、少し後に足し終えた一覧（cherry だけ）を送る。
 					p := fakePopup("finder")
 					p.Component.Items = nil
 					r, err := s.OpenPopup(hostCtx, p)
 					if err == nil {
-						_ = s.UpdateView(ext.ViewUpdateParams{View: r.View, Loading: true, Component: ext.ViewComponent{Kind: ext.ViewFinder, Title: "finder 0"}})
+						var partial []ext.ViewItem
+						if a.Text == "loadingitems" {
+							partial = []ext.ViewItem{{ID: "a", Label: "apple"}}
+						}
+						_ = s.UpdateView(ext.ViewUpdateParams{View: r.View, Loading: true, Component: ext.ViewComponent{Kind: ext.ViewFinder, Title: "finder 0", Items: partial}})
 						go func() {
 							time.Sleep(300 * time.Millisecond)
 							_ = s.UpdateView(ext.ViewUpdateParams{View: r.View, Component: ext.ViewComponent{
