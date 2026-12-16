@@ -59,6 +59,16 @@ func TestRenderSignatureNoMenu(t *testing.T) {
 	if got[1] != "b       foo(a int, b string) (2/3)" {
 		t.Errorf("下に置いた窓 = %q", got)
 	}
+	// カーソルの行を折り返しているときは、カーソルのある見た目の行でなく、その行の最初の見た目の行の上に置く。
+	long := strings.Repeat("x", 70) + "foo(x, "
+	s = r.Render(&Frame{
+		Text: buffer.New("a\nb\n" + long + "\n"), Mode: ModeInsert, Cursor: buffer.Position{Line: 2, Byte: len(long)}, Wrap: true,
+		Signature: fooSig(),
+	})
+	got = rowTexts(s, 12)
+	if !strings.Contains(got[1], "foo(a int, b string)") || got[2] != strings.Repeat("x", 60) || got[3] != "xxxxxxxxxxfoo(x," {
+		t.Errorf("折り返したカーソルの行の上の窓 = %q", got)
+	}
 	// 枠線があるときは、上に枠線と本文の 3 行が取れなければ下に置く。
 	r = docRenderer(60, 12, "┌─┐│┘─└│")
 	s = renderSig(r, "a\nfoo(x, \n", buffer.Position{Line: 1, Byte: 7}, nil, nil, fooSig())

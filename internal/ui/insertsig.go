@@ -62,7 +62,16 @@ func (r *Renderer) drawSignature(g *Grid, theme Theme, s *Signature, menu rect, 
 	text := s.text()
 	tabStop := tabStopOr(r.tabStop)
 	lines := wrapWords(0, text, textW, tabStop)
-	above, below := curRow, rows-curRow-1
+	// カーソルの行を折り返しているときは、その行の見た目の行の全部を避ける（上に置くなら最初の見た目の行の上、下に置くなら
+	// 最後の見た目の行の下）。
+	lineTop, lineBot := curRow, curRow
+	if curRow < len(r.view) {
+		lineTop = max(curRow-r.view[curRow].k, 0)
+		for lineBot+1 < rows && lineBot+1 < len(r.view) && r.view[lineBot+1].line == r.view[curRow].line && r.view[lineBot+1].k > 0 {
+			lineBot++
+		}
+	}
+	above, below := lineTop, rows-lineBot-1
 	var up bool
 	switch {
 	case hasMenu:
@@ -97,9 +106,9 @@ func (r *Renderer) drawSignature(g *Grid, theme Theme, s *Signature, menu rect, 
 	w = min(w, textW)
 	boxW := w + 2
 	x0 := max(min(curCol, r.Width-boxW-b), b) // 窓の中の左の端（枠線を除く）
-	top := curRow + 1 + b
+	top := lineBot + 1 + b
 	if up {
-		top = curRow - h - b
+		top = lineTop - h - b
 	}
 	a := theme.attr(StylePopup)
 	am := a.Over(theme.attr(StylePopupMatch))

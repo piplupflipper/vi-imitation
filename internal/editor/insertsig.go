@@ -19,8 +19,8 @@ import (
 //   - 窓を出していないときは、利用者のキーで中身が変わり、カーソルの前が語の文字でも空白でもない文字（( や , など）なら、
 //     その文字を添えて character で問い合わせる。言語サーバーへ送るかは拡張機能が triggerCharacters で決める（FR-433）
 //   - 窓を出している間は、中身かカーソルが変わるたびに retrigger で問い合わせ直す。カーソルの位置へ打ち足した文字があれば添える
-//   - 窓を出す前の問い合わせの答えを待っている間に中身かカーソルが変わったら、その問い合わせと同じ契機（( などの character）のまま、
-//     今の中身で問い合わせ直す（print(" と速く打っても、" の character で窓を出す機会を失わない）
+//   - 窓を出す前の問い合わせの答えを待っている間に中身かカーソルが変わったら、窓を出している間と同じく retrigger で問い合わせ直す
+//     （print(" と速く打っても、" の character で窓を出す機会を失わない）
 //   - 答えが ok の偽で、送った後に中身が変わっていたら、同じ契機で問い合わせ直す（拡張機能の写しの版が違ったときの ok の偽と
 //     見分けられないため）
 //   - 問い合わせは答えを待たずにキーの処理を続け、次を送るときと窓を閉じるときに、答えを待っている前の問い合わせを取り消す（$/cancel）。
@@ -47,10 +47,9 @@ type insertSignature struct {
 	// text と at は、最後に見たカーソルの行の中身とカーソル（バイトの位置）である。
 	text string
 	at   int
-	// pending は、答えを待っている問い合わせの番号（0 なら無い）で、cancel はそれを取り消す関数、pendingTrig はその契機である。
-	pending     uint64
-	cancel      func()
-	pendingTrig ext.SignatureHelpTrigger
+	// pending は、答えを待っている問い合わせの番号（0 なら無い）で、cancel はそれを取り消す関数である。
+	pending uint64
+	cancel  func()
 	// shown は、窓に出しているシグネチャである。nil なら出していない。
 	shown *ext.SignatureHelpResult
 }
@@ -138,19 +137,17 @@ func (e *Editor) insertSignatureAfterKey() {
 	if cur.Byte > 0 {
 		r, _ = utf8.DecodeLastRuneInString(text[:cur.Byte])
 	}
-	switch {
-	case s.shown != nil:
+	if s.shown != nil || s.pending != 0 {
+		// 窓を出している間か、窓を出す前の問い合わせ（( などの後）の答えを待っている間に変わった。retrigger で問い合わせ直す。
+		// 答えを待っている間に打った文字で character を送り直すと、言語サーバーの triggerCharacters に無い文字（引用符など）の
+		// 問い合わせになり、拡張機能が言語サーバーへ送らずに無いと答えるので、print(" と速く打つと窓が出ない。
+		// 待っている問い合わせの契機の文字で送り直すと、fmt.Printf( と速く打ったときに . の契機のまま ( を打った位置を問い合わせ、
+		// 拡張機能が . を言語サーバーの triggerCharacters に無いとして無いと答える。
 		trig := ext.SignatureHelpTrigger{Kind: ext.SignatureHelpRetrigger}
 		if typed {
 			trig.Character = string(r)
 		}
 		e.requestSignature(s, bs, trig)
-		return
-	case s.pending != 0:
-		// 窓を出す前の問い合わせ（( などの後）の答えを待っている間に変わった。同じ契機のまま、今の中身で問い合わせ直す。
-		// 打った文字で character を送り直すと、言語サーバーの triggerCharacters に無い文字（引用符など）の問い合わせになり、
-		// 拡張機能が言語サーバーへ送らずに無いと答えるので、print(" と速く打つと窓が出ない。
-		e.requestSignature(s, bs, s.pendingTrig)
 		return
 	}
 	if changed && cur.Byte > 0 && !ext.IsCompletionWordRune(r) && !unicode.IsSpace(r) {
@@ -182,7 +179,7 @@ func (e *Editor) requestSignature(s *insertSignature, bs *bufferState, trig ext.
 		s.close()
 		return
 	}
-	s.pending, s.cancel, s.pendingTrig = seq, q.Cancel, trig
+	s.pending, s.cancel = seq, q.Cancel
 	e.sigSent++
 }
 

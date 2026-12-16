@@ -248,6 +248,10 @@ func TestInsertSignatureShowAndMove(t *testing.T) {
 		t.Errorf("複数のシグネチャ = %+v", si)
 	}
 	h.waitScreen("番号と数", func(scr string) bool { return strings.Contains(scr, "over(s string, n int) (2/3)") })
+	// 言語サーバーの triggerCharacters に無い文字（.）の問い合わせの答えを待つ間に ( まで続けて打っても、( の位置のシグネチャを出す
+	// （fmt.Printf( と速く打ったとき。. の契機のまま問い直すと、拡張機能が無いと答える）。
+	h.keys(")<CR>x.bar(")
+	h.waitSig("bar(x float64) int", "x float64")
 }
 
 // 窓を閉じる契機（FR-428）: 関数の呼び出しを打ち終えた（閉じの )）、<Esc> でインサートモードを抜けた、別の行へ移った（<CR>、<Up>）、
