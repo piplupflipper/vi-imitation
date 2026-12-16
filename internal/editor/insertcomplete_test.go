@@ -57,7 +57,29 @@ func registerFakeCompletion(s *server.Server) {
 	s.OnBufferOpen(func(context.Context, *server.BufferOpenEvent) {
 		_ = s.ShowMessage(ext.MessageInfo, "compx open")
 	})
-	s.Completion(func(_ context.Context, b *server.Buffer, p *ext.CompletionRequestParams) (ext.CompletionRequestResult, error) {
+	// 打った語が slo で始まれば、答えを slowDelay だけ遅らせる（答えを待っている間のキーを確かめるため。取り消されたら誤りで答える）。
+	s.CompletionAsync(func(ctx context.Context, b *server.Buffer, p *ext.CompletionRequestParams, reply func(ext.CompletionRequestResult, error)) {
+		res, _ := fakeCompletionAnswer(b, p)
+		before := b.Line(p.Position.Line)[:p.Position.Byte]
+		if !strings.HasPrefix(before[strings.LastIndexAny(before, " \t.")+1:], "slo") {
+			reply(res, nil)
+			return
+		}
+		go func() {
+			select {
+			case <-time.After(slowDelay):
+				reply(res, nil)
+			case <-ctx.Done():
+				reply(ext.CompletionRequestResult{}, ctx.Err())
+			}
+		}()
+	})
+	s.CompletionResolveAsync(fakeResolve(s))
+}
+
+// fakeCompletionAnswer は、偽の補完の提供者の completion/request の答えである（registerFakeCompletion の doc）。
+func fakeCompletionAnswer(b *server.Buffer, p *ext.CompletionRequestParams) (ext.CompletionRequestResult, error) {
+	{
 		line := b.Line(p.Position.Line)
 		cur := p.Position.Byte
 		// 打った語は、空白か "." の後ろからカーソルまでにする（結合文字も語に含める。LSP の拡張機能は ext.CompletionWordStart を使う）。
@@ -98,8 +120,12 @@ func registerFakeCompletion(s *server.Server) {
 			res.Items = append(res.Items, it)
 		}
 		return res, nil
-	})
-	s.CompletionResolveAsync(func(_ context.Context, b *server.Buffer, p *ext.CompletionResolveParams, reply func(ext.CompletionResolveResult, error)) {
+	}
+}
+
+// fakeResolve は、偽の補完の提供者の completion/resolve のハンドラーである（registerFakeCompletion の doc）。
+func fakeResolve(s *server.Server) server.AsyncCompletionResolveHandler {
+	return func(_ context.Context, b *server.Buffer, p *ext.CompletionResolveParams, reply func(ext.CompletionResolveResult, error)) {
 		var i int
 		_, _ = fmt.Sscan(p.ID, &i)
 		if i < 0 || i >= len(fakeCands) {
@@ -137,7 +163,7 @@ func registerFakeCompletion(s *server.Server) {
 			}
 			reply(res, nil)
 		}()
-	})
+	}
 }
 
 // completionSpecs は、ファイルの種類 compft の補完の提供者 compx の定義を返す。
@@ -285,20 +311,27 @@ func TestInsertCompleteKeysWithoutMenu(t *testing.T) {
 	h := startInsertComplete(t, "abc\ndef\n", Config{KeymapActions: map[string]map[string]string{
 		"insert": {"<C-e>": "insert.line-end", "<C-n>": "insert.down"},
 	}})
-	h.keys("i")
-	h.keys("<C-e>")
+	// slo で始まる語の答えは slowDelay だけ遅れるので、slo の直後に打つ <C-e> と <C-n> は、答えを待っている間のキーである。
+	before := h.completeSentCount()
+	h.keys("islo<C-e>")
 	h.settleInsert()
-	if c := h.cursor(); c.Byte != 3 {
-		t.Fatalf("一覧の無い <C-e> の後のカーソル = %+v", c)
+	if c := h.cursor(); c.Line != 0 || c.Byte != len("sloabc") {
+		t.Fatalf("答えを待つ間の <C-e> の後のカーソル = %+v（行末へ動くはず）", c)
 	}
-	h.keys("<C-n>")
+	h.keys("slo<C-n>")
 	h.settleInsert()
 	if c := h.cursor(); c.Line != 1 {
-		t.Fatalf("一覧の無い <C-n> の後のカーソル = %+v", c)
+		t.Fatalf("答えを待つ間の <C-n> の後のカーソル = %+v（下の行へ移るはず）", c)
 	}
-	h.keys("<Tab><C-y><CR>")
+	if n := h.completeSentCount(); n < before+2 {
+		t.Fatalf("slo で問い合わせていない（試験の前提が崩れた）: %d → %d", before, n)
+	}
+	if got := h.text(); got != "sloabcslo\ndef" {
+		t.Fatalf("答えを待つ間のキーの後 = %q", got)
+	}
+	h.keys("<Esc>A<Tab><C-y><CR>")
 	h.settleInsert()
-	if got := h.text(); got != "abc\ndef\t\n" {
+	if got := h.text(); got != "sloabcslo\ndef\t\n" {
 		t.Fatalf("一覧の無い <Tab><C-y><CR> の後 = %q", got)
 	}
 	h.keys("fo")
@@ -558,12 +591,24 @@ func TestInsertCompleteWhenAndSettings(t *testing.T) {
 	}
 	h.keys("<Esc>ox.")
 	h.waitIMenu("member")
-	h.keys("<Esc>:set completion.enabled=false<CR>ofo")
+	// completion.enabled は :set の Vim の名前の表に無いので、:option.set で切る（#683 のレビューの必須 1）。
+	h.keys("<Esc>:option.set completion.enabled false<CR>")
 	h.settleInsert()
+	var enabled bool
+	h.e.do(func() { enabled = h.e.cur.option(option.CompletionEnabled).Bool() })
+	if enabled {
+		t.Fatalf(":option.set の後も completion.enabled が真（%q）", h.message())
+	}
 	before := h.completeSentCount()
-	h.keys("o<C-@>")
+	h.keys("ofo")
+	h.settleInsert()
+	h.keys("<C-@>")
+	h.settleInsert()
 	if n := h.completeSentCount(); n != before {
 		t.Errorf("completion.enabled が偽で問い合わせた: %d → %d", before, n)
+	}
+	if mi := h.imenu(); mi.items != "" {
+		t.Errorf("completion.enabled が偽で一覧を出した: %+v", mi)
 	}
 
 	h = startInsertComplete(t, "\n", Config{Options: map[string]option.Value{option.CompletionAuto: option.BoolValue(false)}})
@@ -576,6 +621,16 @@ func TestInsertCompleteWhenAndSettings(t *testing.T) {
 	h.waitIMenu("foobar,fooqux")
 	h.keys("q")
 	h.waitIMenu("fooqux")
+
+	// :option.set で completion.auto を切っても同じく、打つたびには問い合わせない。
+	h = startInsertComplete(t, "\n", Config{})
+	h.keys(":option.set completion.auto false<CR>")
+	h.settleInsert()
+	h.keys("ifo")
+	h.settleInsert()
+	if n := h.completeSentCount(); n != 0 {
+		t.Fatalf(":option.set の completion.auto が偽で打つたびに問い合わせた: %d", n)
+	}
 }
 
 // 候補 1000 個の答えも一覧に出し、打ち足した文字で絞り込む（FR-422。答えの JSON は応答を受けた goroutine で読む）。
