@@ -39,7 +39,7 @@
 | 部品 | 置き場所 | 内容 |
 |---|---|---|
 | 補完の状態と規則 | 新しいパッケージ `internal/complete`（機能の層。2 章） | 1 行の中身とカーソル（バイトの位置）の上で働く、補完の状態（問い合わせの番号、答えを待っている問い合わせ、答えの候補、答えを求めた中身、絞り込んだ候補、選んでいる候補、一覧の番号、最後に見た中身）と、それを動かす規則（キーの後に問い合わせるか閉じるか、答えを当てるか捨てるか、絞り込み、選んだ候補を保つこと、キーの振り分け、候補を入れるキーの列と記録する列の組 `replaceKeys`）。今の `internal/editor` の `consolecomplete.go` の `consoleCompletion`、`refreshCompletion`、`typedAfter`、`replaceKeys` と、`completion.go` の `completionChoice` の選び方を移す。`ext` と `internal/editcmd` だけを import する |
-| 照合の関数 | `ext`（`ext.MatchCompletion`） | FR-422 の照合（大文字と小文字を区別しない、最初の文字が同じで残りが順に現れる）と、前方一致かどうか。本体の絞り込みと、LSP の拡張機能の答える前の絞り込み（FR-431）が同じ関数を使い、拡張機能が除いた候補と本体が出す候補が食い違わないようにする |
+| 照合の関数 | `ext`（`ext.MatchCompletion`） | FR-422 の照合（大文字と小文字を区別しない、最初の文字が同じで残りが順に現れる。先頭の、語の文字でない文字の同じ並びは除いて比べる。#686）と、前方一致かどうか。本体の絞り込みと、LSP の拡張機能の答える前の絞り込み（FR-431）が同じ関数を使い、拡張機能が除いた候補と本体が出す候補が食い違わないようにする |
 | 入力の先と問い合わせの先 | `internal/editor` | `console` の部品の入力の行（今の `consolecomplete.go` を、`internal/complete` を使う形に書き直す）と、バッファのカーソルの行（新しく `insertcomplete.go`）。入力の先は、1 行の中身とカーソルを渡し、候補を入れるキーの列を `command.State.SubstituteKey` で解釈させる。問い合わせの先は、問い合わせを送り（`exthost.Host.Send`）、答えを `internal/complete` の候補にする |
 | 描き方 | `internal/ui` | 一覧（`ui.CompletionMenu`。カーソルの行の下に置く向きを `placeCompletion` に足す。7.4）、説明の窓、シグネチャの窓 |
 | 答えの読み込み | `internal/exthost` | 答えの JSON を、イベントループの外で型に読み込んでからイベントにする（下の「絞り込みとキーの応答」） |

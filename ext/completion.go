@@ -544,17 +544,38 @@ func (r *SignatureHelpResult) Validate() error {
 // filter のその後ろに同じ順で現れる（間に別の文字を挟んでよい）ときである。prefix は、filter が typed で始まる
 // （大文字と小文字を区別しない）かで、合うときだけ真になりうる。本体は、合う候補のうち prefix が真のものを先に出す。
 //
+// ただし、typed と filter の先頭に、語の文字（IsCompletionWordRune）でない文字の同じ並びがあれば、その並びを除いた残りで照合する
+// （除いた残りの typed が空なら合う）。「最初の文字」は、その並びの後ろの文字になる。vtsls は "document." の直後の問い合わせに、
+// 置き換える範囲が "." を含み、filter が ".body" や ".ATTRIBUTE_NODE" の候補を答える。並びを除かないと、"document.bo" の
+// 打った語 ".bo" が、最初の "." で合い、残りの "b" と "o" が ATTRIBUTE_NODE の中に順に現れるだけで合っていた（#686）。
+// 並びが食い違う（typed が ".bo" で filter が "body"）ときは、除かずに比べる（最初の文字が違うので合わない）。
+//
 // 文字は Unicode の符号位置で数え、大文字と小文字は unicode.SimpleFold でたどれる文字どうしを同じとみなす（"É" と "é"、"K" と
 // ケルビンの記号 U+212A）。結合文字は前の文字と別の 1 文字として照合する。
 // 不正な UTF-8 のバイトは、どの文字とも（同じバイトとも）合わない文字として扱う（"\xff" と "\xfe" を同じ U+FFFD として合わせない）。
 // 本体は不正な UTF-8 のバッファを拡張機能へ送らず、encoding/json は不正なバイトを U+FFFD に替えるので、ふつうは届かない。
 // 本体の絞り込みと、拡張機能の答える前の絞り込み（FR-431）が同じ関数を使い、拡張機能が除いた候補と本体が出す候補を食い違わせない。
-// この規則を変えるときは、拡張機能 API の版を上げる（古い拡張機能が古い規則で除いた候補は本体に届かないため）。
+// この規則を、前に合わなかった組が合うように変えるときは、拡張機能 API の版を上げる（古い拡張機能が古い規則で除いた候補は本体に
+// 届かないため）。前に合った組の一部だけが合うように狭める変更（#686）は、古い拡張機能が残した候補を本体が新しい規則で
+// 絞り込み直すので、版を上げなくてよい。
 func MatchCompletion(typed, filter string) (match, prefix bool) {
 	if typed == "" {
 		return true, true
 	}
 	t, f := typed, filter
+	// 先頭の、語の文字でない文字の同じ並びを除く（#686）。
+	for t != "" && f != "" {
+		tr, tn := decodeMatchRune(t, invalidTyped)
+		fr, fn := decodeMatchRune(f, invalidFilter)
+		if IsCompletionWordRune(tr) || !foldEqual(tr, fr) {
+			break
+		}
+		t, f = t[tn:], f[fn:]
+	}
+	if t == "" {
+		return true, true
+	}
+	head := len(t)
 	// 前方一致を先に見る。合えば、照合も合う。
 	for t != "" && f != "" {
 		tr, tn := decodeMatchRune(t, invalidTyped)
@@ -567,7 +588,7 @@ func MatchCompletion(typed, filter string) (match, prefix bool) {
 	if t == "" {
 		return true, true
 	}
-	if len(t) == len(typed) {
+	if len(t) == head {
 		// 最初の文字が違う。
 		return false, false
 	}
