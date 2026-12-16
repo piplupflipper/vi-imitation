@@ -52,8 +52,96 @@ func TestParseSettings(t *testing.T) {
 	}
 }
 
-// 同梱する設定の例（config.example.jsonc）の formatter の部分は、この拡張機能の設定として誤り無く読め、
-// オーナーの nvim の conform.nvim の表（#339 の本文）のファイルの種類に整形ツールを当てる。
+// uncommentFormatters は、設定の例の formatter の formatters の列の中で、コメントにした行の先頭の "// " を 1 つずつ外す。
+// 利用者が整形ツールの項目のコメントを外した設定に当たる（#657）。
+func uncommentFormatters(t *testing.T, data []byte) []byte {
+	t.Helper()
+	lines := strings.Split(string(data), "\n")
+	start := -1
+	for i, l := range lines {
+		if strings.TrimSpace(l) == `"formatters": [` {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		t.Fatal(`設定の例に "formatters": [ の行が無い`)
+	}
+	indent := lines[start][:len(lines[start])-len(strings.TrimLeft(lines[start], " "))]
+	n := 0
+	for i := start + 1; i < len(lines); i++ {
+		if lines[i] == indent+"]," {
+			if n == 0 {
+				t.Fatal("formatters の列にコメントにした行が無い")
+			}
+			return []byte(strings.Join(lines, "\n"))
+		}
+		body := strings.TrimLeft(lines[i], " ")
+		if rest, ok := strings.CutPrefix(body, "// "); ok {
+			lines[i] = lines[i][:len(lines[i])-len(body)] + rest
+			n++
+		}
+	}
+	t.Fatal("formatters の列の終わりが無い")
+	return nil
+}
+
+// 同梱する設定の例（config.example.jsonc）の formatter の整形ツールの項目は、すべてコメントにしてあるので（#657）、
+// そのまま使うと、整形ツールを入れていない環境で Python、JSON、TypeScript のファイルを保存しても、
+// 整形ツールが見つからない知らせは出ない（formatter の拡張機能が、どのファイルの種類でも起動しない）。
+func TestConfigExampleCommented(t *testing.T) {
+	data, err := os.ReadFile("../../config.example.jsonc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ucfg, errs := userconfig.Parse("config.example.jsonc", data)
+	if len(errs) != 0 {
+		t.Fatalf("設定の例の誤り: %v", errs)
+	}
+	cfg, err := parseSettings(ucfg.ExtensionSettings["formatter"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.formatters) != 0 {
+		t.Errorf("formatters = %+v, want 空（項目はコメントにしてある）", cfg.formatters)
+	}
+	exts, problems := userconfig.LoadExtensions([]string{exampleExtensionsDir(t)}, ucfg)
+	if len(problems) != 0 || len(exts) != 6 || exts[2].Manifest.ID != "formatter" {
+		t.Fatalf("拡張機能 = %+v, 誤り = %v", exts, problems)
+	}
+	for _, ft := range []string{"python", "json", "typescript"} {
+		if exts[2].Manifest.HandlesFileType(ft) {
+			t.Errorf("formatter が %s で起動する", ft)
+		}
+	}
+}
+
+// exampleExtensionsDir は、同梱の宣言ファイルを、配布物と同じ extensions/<名前>/ の並びに置いたディレクトリを返す。
+// 設定の例は treesitter の設定（見出しの帯。#380）と colorizer の設定（色コードの着色。#388）も持つので、
+// その宣言ファイルも置く（置かないと、設定の先の拡張機能が無い誤りになる）。DAP の設定（アダプターと構成。#408）と markdown の描画の設定（#522）も同じ。
+func exampleExtensionsDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"colorizer": "../vi-imitation-ext-colorizer", "dap": "../vi-imitation-ext-dap", "formatter": ".", "lsp": "../vi-imitation-ext-lsp",
+		"markdown": "../vi-imitation-ext-markdown", "treesitter": "../vi-imitation-ext-treesitter",
+	} {
+		m, err := os.ReadFile(filepath.Join(src, "manifest.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.MkdirAll(filepath.Join(dir, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(dir, name, "manifest.json"), m, 0o600); err != nil { //nolint:gosec // G703: テストの一時ディレクトリの中に、テストが決めた名前で書く
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// 同梱する設定の例（config.example.jsonc）の formatter の部分は、整形ツールの項目のコメントを外すと、
+// この拡張機能の設定として誤り無く読め、オーナーの nvim の conform.nvim の表（#339 の本文）のファイルの種類に整形ツールを当てる。
 // 同梱の宣言ファイルと合わせて読むと、formatter の拡張機能は lsp より先に並び（ディレクトリの名前の順）、
 // 設定に書いたファイルの種類（python）でだけ format の提供者の候補になる。Go は LSP の拡張機能が整形する。
 //
@@ -63,6 +151,7 @@ func TestConfigExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	data = uncommentFormatters(t, data)
 	ucfg, errs := userconfig.Parse("config.example.jsonc", data)
 	if len(errs) != 0 {
 		t.Fatalf("設定の例の誤り: %v", errs)
@@ -90,25 +179,7 @@ func TestConfigExample(t *testing.T) {
 	}
 
 	// 同梱の宣言ファイルを、配布物と同じ extensions/<名前>/ の並びに置いて読む。
-	// 設定の例は treesitter の設定（見出しの帯。#380）と colorizer の設定（色コードの着色。#388）も持つので、
-	// その宣言ファイルも置く（置かないと、設定の先の拡張機能が無い誤りになる）。DAP の設定（アダプターと構成。#408）と markdown の描画の設定（#522）も同じ。
-	dir := t.TempDir()
-	for name, src := range map[string]string{
-		"colorizer": "../vi-imitation-ext-colorizer", "dap": "../vi-imitation-ext-dap", "formatter": ".", "lsp": "../vi-imitation-ext-lsp",
-		"markdown": "../vi-imitation-ext-markdown", "treesitter": "../vi-imitation-ext-treesitter",
-	} {
-		m, err := os.ReadFile(filepath.Join(src, "manifest.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = os.MkdirAll(filepath.Join(dir, name), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err = os.WriteFile(filepath.Join(dir, name, "manifest.json"), m, 0o600); err != nil { //nolint:gosec // G703: テストの一時ディレクトリの中に、テストが決めた名前で書く
-			t.Fatal(err)
-		}
-	}
-	exts, problems := userconfig.LoadExtensions([]string{dir}, ucfg)
+	exts, problems := userconfig.LoadExtensions([]string{exampleExtensionsDir(t)}, ucfg)
 	if len(problems) != 0 {
 		t.Fatalf("宣言ファイルの誤り: %v", problems)
 	}
