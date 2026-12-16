@@ -708,8 +708,9 @@ func (e *Editor) finderKey(f *floatState, k editcmd.Key, insert bool) bool {
 			// 答えた一覧の届く前の入力の行に入るか、拡張機能が開く前の位置で働く。再生でなければ待たない。
 			f.keyErr = e.startSelectReplay(f)
 		}
-		// 再生中は、今の入力に答えていても、拡張機能がまだ候補を足している途中の空の一覧なら、足し終えるのを待つ。
-		if f.listSeq < f.inputSeq || (replaying && f.listLoading && len(f.rows) == 0) {
+		// 再生中は、今の入力に答えていても、拡張機能がまだ候補を足している途中の一覧なら（空でなくても）、足し終えるのを待つ。
+		// 途中の一覧の項目を選ぶと、足し終えた後の並びと違う項目を選びうるためである（PR #694 の再レビューの推奨 2）。
+		if f.listSeq < f.inputSeq || (replaying && f.listLoading) {
 			f.pendingSelect = true
 			break
 		}
@@ -1507,9 +1508,13 @@ func (e *Editor) finderUpdate(f *floatState, p ext.ViewUpdateParams) {
 	f.listLoading = p.Loading
 	// 空の一覧では選ばずに待ち続ける。拡張機能が候補を読みながら同じ番号の一覧を送り直す（ファイルの読み込み中）ので、
 	// 読み終える前の空の一覧で選ぶと、記録したときと違って何も選ばないためである。
-	// ただし再生中の <CR>（finderreplay.go）は、拡張機能が足し終えた（Loading が偽の）一覧なら、空でも空の項目で選ぶ。
-	// 記録のときの空の一覧の <CR> と同じく、閉じるかどうかは拡張機能が決める（#676）。
-	if f.pendingSelect && f.listSeq >= f.inputSeq && (len(f.rows) > 0 || (!f.listLoading && e.selectWaitOf(f) != nil)) {
+	// ただし再生中の <CR>（finderreplay.go）は、拡張機能が足し終えた（Loading が偽の）一覧で選び、空なら空の項目で選ぶ。
+	// 記録のときの空の一覧の <CR> と同じく、閉じるかどうかは拡張機能が決める（#676）。足している途中の一覧では、空でなくても選ばない。
+	ready := len(f.rows) > 0
+	if e.selectWaitOf(f) != nil {
+		ready = !f.listLoading
+	}
+	if f.pendingSelect && f.listSeq >= f.inputSeq && ready {
 		f.pendingSelect = false
 		e.selectFloat(f)
 	}

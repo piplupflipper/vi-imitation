@@ -8,6 +8,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
+	"github.com/piplupflipper/vi-imitation/internal/input"
 	"github.com/piplupflipper/vi-imitation/internal/rpc"
 )
 
@@ -127,30 +128,69 @@ func (e *Editor) selectClosed(f *floatState) {
 	e.finishSelectWait(e.view, w, fmt.Errorf("拡張機能 %s のファインダーが、選ぶ前に閉じたので、再生を止めました", f.ext))
 }
 
-// runSelectedExec は、待ち w の間に届いた editor/execute（キーとコマンドのファインダーで選んだもの。w.exec）を、待ちの外で実行する
-// （keyReplayAnswered が、再生の残りを続ける前に呼ぶ）。待ちの中で実行すると、キーマップの展開の残り（:delete<CR> の delete<CR>）が
-// 待ちに預けられて再生の残りの後に回り、2 つ目からのキー（gJ の J）は捨てられた（PR #694 のレビューの必須 1）。
-// 実行が新しい待ちを始めたら（外部のコマンドなど）、再生の残りをその待ちに預けて true を返す。預けられない待ちなら再生を止めて true を返す。
-// 待ちを始めなければ false を返し、呼び出し側が残りを続ける。
+// selectedReplayRest は、待ち w の間に届いた editor/execute（キーとコマンドのファインダーで選んだもの。w.exec）を、
+// 再生の残り w.rest の先頭に差し込んだ残りを返す（keyReplayAnswered が ContinueReplay に渡す）。
+// 選んだものを再生の外で実行せず、再生の中で打ったキーとして、残りと同じ経路で解釈させる。このため、選んだものの中の
+// 拡張機能のコマンド（別のファインダーを開く）は再生中の問い合わせとして待ち、選んだキーの中のマクロ（@b）は待つ前の入れ子の深さから
+// 数えて上限で止まり、誤り（E492）は再生を止める（PR #694 の再レビューの必須 1、必須 2、推奨 1）。
+//
+//   - キー: キーの一覧の行のキーを、利用者のキーマップで展開した列（打ったときに State へ渡る列。selectKeyRow と同じ）
+//   - コマンド: :Command<CR>（editorExecute と同じく、キーマップを通さない）
+//   - ヘルプ: キーの列に当たらないので、ここで開き、残りはそのまま返す（続きは開いたヘルプで再生する。記録のときと同じ）
+//
+// 差し込む区切りの深さは、残りの最初の区切りの深さ（<CR> を再生していた深さ）である。
+// ノーマルモードのキーでない行など、記録のときも実行しなかった行は、記録のときと同じく知らせて残りを続ける。
+// キーの一覧に無い行は、再生を止める誤りを返す。
 //
 // req: FR-19, FR-107
-func (e *Editor) runSelectedExec(c *clientView, w *replayWait) bool {
-	e.editorExecute(*w.exec)
-	if e.suspension() == nil {
-		return false
-	}
+func (e *Editor) selectedReplayRest(w *replayWait) ([]command.ReplaySegment, error) {
+	p := *w.exec
+	var keys []editcmd.Key
 	switch {
-	case e.shell != nil && e.shell.client == c && !e.shell.reclaimed:
-		e.shell.replay = append(e.shell.replay, w.rest...)
-	case c.replay != nil && c.replay.held:
-		c.replay.rest = append(c.replay.rest, w.rest...)
+	case p.Help != "":
+		if err := e.openHelp(p.Help); err != nil {
+			return nil, err
+		}
+		return w.rest, nil
+	case p.Keys != "":
+		r, err := e.keyRowOf(p.Keys)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case len(r.Keys) == 0:
+			e.message = infoMessage(fmt.Sprintf("%s は操作の表に無いキー（回数、レジスター、マクロなど）なので、一覧からは実行できません", r.Label))
+			return w.rest, nil
+		case r.CommandLine || r.Modes&input.MapNormal == 0:
+			e.message = infoMessage(fmt.Sprintf("%s はノーマルモードのキーではないので、一覧からは実行できません", r.Label))
+			return w.rest, nil
+		}
+		// 選んだキーは、キーマップの展開を始めたモード（ノーマルモード）で、行のキーを続けて展開する。
+		mode := e.mapMode()
+		e.remap.reset()
+		for _, k := range r.Keys {
+			keys = append(keys, e.remap.feed(mode, k)...)
+		}
+		keys = append(keys, e.remap.flush()...)
 	default:
-		next := e.cur
-		_ = e.handleResult(next, next.state.AbortReplay(w.rest, errors.New("ファインダーで選んだものの実行が入力を待っているので、再生を止めました")))
-		return true
+		keys = append(keys, editcmd.Rune(':'))
+		for _, r := range p.Command {
+			keys = append(keys, editcmd.Rune(r))
+		}
+		keys = append(keys, editcmd.Special(editcmd.CodeEnter))
 	}
-	e.resumeInput(w.heldInput)
-	return true
+	head := command.ReplaySegment{Keys: keys, Count: 1, Depth: replayDepth(w.rest)}
+	return append([]command.ReplaySegment{head}, w.rest...), nil
+}
+
+// replayDepth は、再生の残り segs の最初のキーの区切りの深さを返す（区切りが無ければ 1）。command の segmentsDepth と同じ。
+func replayDepth(segs []command.ReplaySegment) int {
+	for _, s := range segs {
+		if s.Dot == nil {
+			return max(s.Depth, 1)
+		}
+	}
+	return 1
 }
 
 // selectAnswerErr は、view/selectSync の待ち w への結果の誤り rerr を、利用者に知らせる誤りにする（keyReplayAnswered）。

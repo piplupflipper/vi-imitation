@@ -721,7 +721,7 @@ type ViewUpdateParams struct {
 	// Loading は、ViewFinder の一覧で、拡張機能が Seq の入力への候補をまだ足している途中（ファイルの一覧の読み込み、rg の検索）
 	// であることを表す（API 0.44.0 で足した。#676）。足し終えた一覧では省く。
 	// 本体は、マクロとドットリピートの再生中の <CR> を、Seq が今の入力に答え、Loading が偽の一覧が届いた時点で確定させ、
-	// その一覧が空でも、空の Item の view/selectSync を送る。真の間は、空の一覧では選ばずに待つ。
+	// その一覧が空でも、空の Item の view/selectSync を送る。真の間は、一覧が空でなくても選ばずに待つ。
 	// 省く拡張機能（0.43.0 まで）の一覧は、今の入力に答えた時点で足し終えたものとして扱う。
 	Loading bool `json:"loading,omitempty"`
 }

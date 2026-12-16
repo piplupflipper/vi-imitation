@@ -152,8 +152,30 @@ func TestFinderSelectReplayWaitsLoading(t *testing.T) {
 	}
 	h.eventually("足し終えた一覧の項目の選択", func() bool { return shown("kind=1 item=c key= seq=0 input=f:prog") })
 	h.e.do(func() {
+		if shown("kind=1 item=a key=") || shown("kind=1 item= key=") {
+			t.Errorf("足している途中の一覧で選んだ")
+		}
+	})
+}
+
+// <CR> の時点で、今の入力に答えた一覧が既に届いていても、それが候補を足している途中（loading）の空の一覧なら、再生中の <CR> は
+// 確定せずに、足し終えた一覧が届いてから選ぶ（PR #694 の再レビューで、finderKey の側の条件を外しても落ちるテストが無かった）。
+//
+// req: FR-19, FR-106
+func TestFinderSelectReplayLoadingAtEnter(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "a1\nb2\n"})
+	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), ReplayTimeout: 30 * time.Second}, "a.txt")
+	// fake は、開いた直後の入力に loading の空の一覧を送ってから応答し、300 ms 後に cherry の一覧を送る。入力は変えずに <CR> を打つ。
+	h.setMacro(":fake.syncfinder loading\r\r")
+	h.keys("@a")
+	h.waitReplayStopped(t)
+	shown := func(s string) bool {
+		return slices.ContainsFunc(h.e.msgHistory, func(m ui.Message) bool { return strings.Contains(m.Text, s) })
+	}
+	h.eventually("足し終えた一覧の項目の選択", func() bool { return shown("kind=1 item=c key= seq=0 input=f:") })
+	h.e.do(func() {
 		if shown("kind=1 item= key=") {
-			t.Errorf("途中の空の一覧で選んだ")
+			t.Errorf("足している途中の空の一覧で選んだ")
 		}
 	})
 }

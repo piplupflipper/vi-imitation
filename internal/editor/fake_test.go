@@ -152,11 +152,26 @@ func runFakeExt(mode string) int {
 				reply(ext.CommandExecuteResult{OK: true}, nil)
 			}
 			go func() {
-				if a.Text == "pane" {
+				switch a.Text {
+				case "pane":
 					_, _ = s.OpenPane(hostCtx, ext.PaneOpenParams{
 						Component: fakePopup("finder").Component, Placement: ext.PaneCenter, CloseOnSelect: true, Direction: ext.PaneDown, Size: 30,
 					})
-				} else {
+				case "loading":
+					// 開いた直後の入力（番号 0）に、候補を足している途中の空の一覧を送ってから応答し、少し後に足し終えた一覧を送る。
+					p := fakePopup("finder")
+					p.Component.Items = nil
+					r, err := s.OpenPopup(hostCtx, p)
+					if err == nil {
+						_ = s.UpdateView(ext.ViewUpdateParams{View: r.View, Loading: true, Component: ext.ViewComponent{Kind: ext.ViewFinder, Title: "finder 0"}})
+						go func() {
+							time.Sleep(300 * time.Millisecond)
+							_ = s.UpdateView(ext.ViewUpdateParams{View: r.View, Component: ext.ViewComponent{
+								Kind: ext.ViewFinder, Title: "finder 1", Items: []ext.ViewItem{{ID: "c", Label: "cherry"}},
+							}})
+						}()
+					}
+				default:
 					_, _ = s.OpenPopup(hostCtx, fakePopup("finder"))
 				}
 				if sync {
@@ -426,8 +441,11 @@ func runFakeExt(mode string) int {
 			case e.Kind == server.ViewInputChanged && e.Item == "f:hold":
 				return
 			case e.Kind == server.ViewInputChanged && e.Item == "f:prog":
+				// 途中の一覧には apple を入れ、足し終えた一覧には入れない（途中の一覧で選ばないことを確かめる）。
 				view, seq := e.View, e.Seq
-				_ = s.UpdateView(ext.ViewUpdateParams{View: view, Seq: seq, Loading: true, Component: ext.ViewComponent{Kind: ext.ViewFinder, Title: "finder 0"}})
+				_ = s.UpdateView(ext.ViewUpdateParams{View: view, Seq: seq, Loading: true, Component: ext.ViewComponent{
+					Kind: ext.ViewFinder, Title: "finder 1", Items: []ext.ViewItem{{ID: "a", Label: "apple"}},
+				}})
 				go func() {
 					time.Sleep(300 * time.Millisecond)
 					_ = s.UpdateView(ext.ViewUpdateParams{View: view, Seq: seq, Component: ext.ViewComponent{

@@ -115,8 +115,9 @@ func (e *Editor) editorExecuteRequest(ev *exthost.EditorExecuteRequest) {
 	}
 	_ = ev.Reply()
 	if held {
-		// 待ちの中で実行すると、キーマップの展開の残りが待ちに預けられて再生の残りの後に回るなど、再生の残りと混ざる。
-		// 実行は待ちに預け、応答を受けた keyReplayAnswered が、待ちの外で実行してから再生の残りを続ける（PR #694 のレビューの必須 1）。
+		// 待ちの中で実行すると、キーマップの展開の残りが待ちに預けられて再生の残りの後に回るなど、再生の残りと混ざる（PR #694 のレビューの必須 1）。
+		// 再生の外で実行すると、入れ子の深さと再生中の問い合わせの待ちを失う（再レビューの必須 1、必須 2）。
+		// 実行は待ちに預け、応答を受けた keyReplayAnswered が、再生の残りの先頭にキーの列として差し込み、再生と同じ経路で解釈させる。
 		g.client.replay.exec = &p
 		return
 	}
@@ -129,6 +130,29 @@ func (e *Editor) editorExecuteRequest(ev *exthost.EditorExecuteRequest) {
 // knownCommand は、name がコマンドの一覧（listCommands）の名前か最短の形と完全に一致するかを返す。
 func (e *Editor) knownCommand(name string) bool {
 	return slices.ContainsFunc(e.listCommands(), func(c ext.ListCommand) bool { return c.Name == name || (c.Short != "" && c.Short == name) })
+}
+
+// keyRowOf は、キーの一覧（keyRows）から表記 label の行を引く。同じ表記の行が複数あれば（< の n と v など）、ノーマルモードの行を選ぶ。
+// 無ければ誤りを返す。
+func (e *Editor) keyRowOf(label string) (keyRow, error) {
+	rows := e.keyRows("", nil)
+	pick := -1
+	for i, r := range rows {
+		if r.Label != label {
+			continue
+		}
+		if pick < 0 {
+			pick = i
+		}
+		if r.Modes&input.MapNormal != 0 && !r.CommandLine {
+			pick = i
+			break
+		}
+	}
+	if pick < 0 {
+		return keyRow{}, fmt.Errorf("キー %s はキーの一覧にありません", label)
+	}
+	return rows[pick], nil
 }
 
 // editorExecute は、editor/execute を、読み込んでいる client（操作中の client にしてある）で行う。editorExecuteRequest が確かめた後に呼ぶ。
@@ -150,25 +174,12 @@ func (e *Editor) editorExecute(p ext.EditorExecuteParams) {
 		return
 	}
 	if p.Keys != "" {
-		rows := e.keyRows("", nil)
-		pick := -1
-		for i, r := range rows {
-			if r.Label != p.Keys {
-				continue
-			}
-			if pick < 0 {
-				pick = i
-			}
-			if r.Modes&input.MapNormal != 0 && !r.CommandLine {
-				pick = i
-				break
-			}
-		}
-		if pick < 0 {
-			e.showError(fmt.Errorf("キー %s はキーの一覧にありません", p.Keys))
+		r, err := e.keyRowOf(p.Keys)
+		if err != nil {
+			e.showError(err)
 			return
 		}
-		e.selectKeyRow(rows[pick])
+		e.selectKeyRow(r)
 		return
 	}
 	keys := []editcmd.Key{editcmd.Rune(':')}

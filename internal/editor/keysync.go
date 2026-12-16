@@ -119,9 +119,13 @@ func (e *Editor) keyReplayAnswered(c *clientView, w *replayWait, r *exthost.Quer
 			err = e.writeRegister(p)
 		}
 	}
-	if err == nil && w.exec != nil && e.runSelectedExec(c, w) {
-		// ファインダーで選んだキーかコマンドの実行が待ちを始めたので、再生の残りはその待ちに預けた（finderreplay.go）。
-		return
+	rest := w.rest
+	if err == nil && w.exec != nil {
+		// ファインダーで選んだキーかコマンドを、再生の残りの先頭に差し込む（finderreplay.go）。
+		rest, err = e.selectedReplayRest(w)
+		if err != nil {
+			rest = w.rest
+		}
 	}
 	// 分割したペインで打ったキーなら、続きもそのペインで再生する。ペインのキーは、処理する間だけペインを元の client のフォーカスのある
 	// ポップアップにし、処理し終えたら元のタブへ戻す（paneInput）ので、待つ間にカーソルのあるバッファは元のタブに戻っている。
@@ -134,9 +138,9 @@ func (e *Editor) keyReplayAnswered(c *clientView, w *replayWait, r *exthost.Quer
 	next := e.cur
 	var out command.Result
 	if err != nil {
-		out = next.state.AbortReplay(w.rest, err)
+		out = next.state.AbortReplay(rest, err)
 	} else {
-		out = next.state.ContinueReplay(w.rest)
+		out = next.state.ContinueReplay(rest)
 	}
 	failed := e.handleResult(next, out) != nil && e.suspension() == nil
 	e.afterFloatKey()

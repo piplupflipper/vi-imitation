@@ -65,7 +65,7 @@ type replayWait struct {
 	// stopTimer は、selecting の待ちで、view/selectSync を送る前の期限のタイマーを止める関数である。無ければ nil。
 	stopTimer func() bool
 	// exec は、selecting の待ちの間に届いた、その拡張機能の editor/execute（キーとコマンドのファインダーで選んだもの）である。
-	// 応答を受けた keyReplayAnswered が、待ちの外で実行してから再生の残りを続ける（editorExecuteRequest）。無ければ nil。
+	// 応答を受けた keyReplayAnswered が、再生の残りの先頭にキーの列として差し込んで続ける（selectedReplayRest）。無ければ nil。
 	exec *ext.EditorExecuteParams
 }
 
