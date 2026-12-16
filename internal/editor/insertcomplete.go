@@ -70,6 +70,8 @@ type insertCompletion struct {
 	resolves map[resolveKey]*resolveEntry
 	// waiting は、確定した候補の解決の答えを待っている間である（resolveWait）。
 	waiting bool
+	// doc は、選んでいる候補の説明の窓の状態である（insertdoc.go。FR-427）。
+	doc insertDoc
 }
 
 // insertAnswer は、completion/request の答えである。
@@ -185,10 +187,11 @@ func (e *Editor) insertState(bs *bufferState) *insertCompletion {
 	return ic
 }
 
-// close は、一覧を閉じ、答えを待っている問い合わせと解決を取り消す。
+// close は、一覧と説明の窓を閉じ、答えを待っている問い合わせと解決を取り消す。
 func (ic *insertCompletion) close() {
 	ic.comp.Close()
 	ic.dropResolves()
+	ic.doc.reset()
 }
 
 // dropResolves は、覚えた解決を捨て、答えを待っている解決を取り消す。
@@ -385,8 +388,9 @@ func (e *Editor) insertMenuShown(ic *insertCompletion, bs *bufferState) bool {
 // true を返す（FR-423）。キーの振り分けは complete.State.Key である。一覧を出していないときは、<C-@>（<C-Space>）のほかは扱わず、
 // 答えを待っている間の <C-e> も元のキーとして働く。マクロとドットリピートの再生中は扱わない（記録に補完のキーが残っていないため）。
 // 扱ったキーはマクロの記録から外し、候補を入れたキーは入れた文字列のキーの列に置き換える（acceptInsertCompletion）。
+// 一覧を出している間の <C-@> は説明の窓を出すか閉じ、説明の窓を出している間の <C-f> と <C-b> は説明を送る（insertdoc.go。FR-427）。
 //
-// req: FR-420, FR-423, FR-426
+// req: FR-420, FR-423, FR-426, FR-427
 func (e *Editor) insertCompleteKey(bs *bufferState, k editcmd.Key) bool {
 	st := bs.state
 	if st.Replaying() || !e.insertCompleteActive(bs) {
@@ -397,6 +401,11 @@ func (e *Editor) insertCompleteKey(bs *bufferState, k editcmd.Key) bool {
 		return false
 	}
 	menu := e.insertMenuShown(ic, bs)
+	if menu && e.insertDocKey(ic, k) {
+		// 説明の窓を出している間の <C-f> と <C-b>（FR-427）。
+		st.SubstituteKey(nil, nil)
+		return true
+	}
 	switch ic.comp.Key(k, menu) {
 	case complete.ActionPass:
 		if menu && !ic.comp.Open() {
@@ -422,26 +431,41 @@ func (e *Editor) insertCompleteKey(bs *bufferState, k editcmd.Key) bool {
 			ic.dropResolves()
 		}
 	case complete.ActionDoc:
-		// 説明の窓（FR-427）は、この版では出さない。キーは補完の操作として消費する。
+		// 一覧を出している間の <C-@> は、説明の窓を出すか閉じる（FR-427）。
+		e.toggleInsertDoc(ic)
 	}
 	st.SubstituteKey(nil, nil)
 	return true
 }
 
 // resolveSelected は、選んでいる候補が解決のできる候補（Resolve が真）で、まだ解決を送っていなければ completion/resolve を送る
-// （基本設計 6.3 の 2/2 の「説明の表示」。答えは確定のときの追加の編集に使う。FR-425）。
+// （基本設計 6.3 の 2/2 の「説明の表示」。答えは説明の窓と、確定のときの追加の編集に使う。FR-425、FR-427）。
+// 選んでいる候補のほかの、答えを待っている解決は取り消して忘れる。選ぶ候補を替え続けても（<Tab> を押し続ける）答えを待つ解決は
+// 1 つまでで、取り消した解決の答えが後から届いても使わない（insertResolved）。答えの届いた解決は、一覧を閉じるか答えが替わるまで覚え、
+// 同じ候補を選び直しても送り直さない。最後に、説明の窓を決め直す（syncInsertDoc）。読み込んでいる client で呼ぶ。
 //
-// req: FR-425
+// req: FR-425, FR-427
 func (e *Editor) resolveSelected(ic *insertCompletion) {
-	it, ok := ic.comp.Selected()
-	if !ok || ic.ans == nil || it.Index >= len(ic.ans.items) {
+	defer e.syncInsertDoc(e.view, ic)
+	var key resolveKey
+	want := false
+	if it, ok := ic.comp.Selected(); ok && ic.ans != nil && it.Index < len(ic.ans.items) {
+		if item := ic.ans.items[it.Index]; item.Resolve {
+			key, want = resolveKey{seq: ic.ans.seq, id: item.ID}, true
+		}
+	}
+	for k, r := range ic.resolves {
+		if r.done || (want && k == key) {
+			continue
+		}
+		if r.q != nil {
+			r.q.Cancel()
+		}
+		delete(ic.resolves, k)
+	}
+	if !want {
 		return
 	}
-	item := ic.ans.items[it.Index]
-	if !item.Resolve {
-		return
-	}
-	key := resolveKey{seq: ic.ans.seq, id: item.ID}
 	if _, ok := ic.resolves[key]; ok {
 		return
 	}
@@ -465,14 +489,16 @@ func (e *Editor) sendResolve(ic *insertCompletion, key resolveKey) *resolveEntry
 		return entry
 	}
 	entry.q = q
+	e.resolveSent++
 	return entry
 }
 
 // insertResolved は、completion/resolve の答え r を、問い合わせた候補に覚える（FR-425）。覚えた解決がもう捨てたものなら捨てる。
 // 確定した候補の答えを待っていれば、候補を入れる（finishResolveWait）。答えが ext.CompletionResolveResult.Validate を通らなければ、
 // OK が偽の答えと同じに扱い、その候補の確定では「追加の編集を当てられなかった」を知らせる（#679）。
+// 確定を待っていなければ、説明の窓を決め直す（選んでいる候補の答えなら出す。syncInsertDoc）。
 //
-// req: FR-425
+// req: FR-425, FR-427
 func (e *Editor) insertResolved(t insertResolveTag, r *exthost.QueryResult) {
 	if t.ic.resolves[t.key] != t.entry || t.entry.done {
 		return
@@ -494,6 +520,10 @@ func (e *Editor) insertResolved(t insertResolveTag, r *exthost.QueryResult) {
 	}
 	if w := t.c.resolveWait; w != nil && w.ic == t.ic && w.plan.ans.seq == t.key.seq && w.plan.item.ID == t.key.id {
 		e.finishResolveWait(w, false)
+		return
+	}
+	if t.c.attached() {
+		e.syncInsertDoc(t.c, t.ic) // 選んでいる候補の答えなら、説明の窓に出す（FR-427）
 	}
 }
 
@@ -504,6 +534,7 @@ func (e *Editor) insertResolved(t insertResolveTag, r *exthost.QueryResult) {
 // req: FR-424, FR-425, FR-426
 func (e *Editor) acceptInsertCompletion(ic *insertCompletion, bs *bufferState) {
 	ans := ic.ans
+	ic.doc.reset()
 	p := ic.comp.Accept()
 	item := ans.items[p.Item.Index]
 	plan := acceptPlan{ans: ans, item: item, pick: p, ins: completionInsertText(item.Insert())}

@@ -378,6 +378,15 @@ const (
 	// 偽なら、一覧を出していないときの <C-@> でだけ問い合わせを始める（Neovim の vim.lsp.completion.enable の autotrigger に当たる）。
 	// キーの処理のたびに読む。
 	CompletionAuto = "completion.auto"
+	// CompletionDocumentation は、インサートモードの補完の一覧で候補を選んでから CompletionDocumentationDelayMs が経ったら、
+	// その候補の説明を一覧の横の窓に自動で出すかである（FR-434）。範囲はエディタ全体で、既定は真（オーナーの nvim の blink.cmp の
+	// completion.documentation.auto_show と同じ。基本設計 6.3 の 2/2 の「設定」）。偽でも、一覧を出している間の <C-@> では出せる。
+	// 候補を選ぶたびに読む。
+	CompletionDocumentation = "completion.documentation"
+	// CompletionDocumentationDelayMs は、候補を選んでから説明を自動で出すまでのミリ秒である（FR-434）。範囲はエディタ全体で、
+	// 既定は 200（オーナーの blink.cmp の auto_show_delay_ms と同じ）、範囲は 0 から 10000 である。説明の窓を出している間に
+	// 選ぶ候補を替えたときは待たない（基本設計 6.3 の 2/2 の「説明の表示」）。候補を選ぶたびに読む。
+	CompletionDocumentationDelayMs = "completion.documentationDelayMs"
 	// IntroShow は、引数なしで起動して名前の無い空のバッファだけを開いているときに、編集の client の画面の中央に起動の案内を出すかである
 	// （FR-206。Vim と Neovim の 'shortmess' に I が無いとき）。範囲はエディタ全体で、既定は Vim と Neovim と同じく出す。
 	// 描くたびに読み、偽を読んだら、その後に真へ戻しても起動の案内は出さない（Neovim 0.12.5 の :set shortmess+=I の後の :set shortmess-=I と同じ）。
@@ -443,6 +452,8 @@ var defs = []Def{
 	{Name: CompletionMenuHeight, Type: Int, Scope: ScopeEditor, Default: IntValue(0), Range: &IntRange{Min: 0, Max: 9999}},
 	{Name: CompletionEnabled, Type: Bool, Scope: ScopeBuffer, Default: BoolValue(true)},
 	{Name: CompletionAuto, Type: Bool, Scope: ScopeEditor, Default: BoolValue(true)},
+	{Name: CompletionDocumentation, Type: Bool, Scope: ScopeEditor, Default: BoolValue(true)},
+	{Name: CompletionDocumentationDelayMs, Type: Int, Scope: ScopeEditor, Default: IntValue(200), Range: &IntRange{Min: 0, Max: 10000}},
 	{Name: IntroShow, Type: Bool, Scope: ScopeEditor, Default: BoolValue(true)},
 	{Name: QuitAllAllClients, Type: Bool, Scope: ScopeEditor, Default: BoolValue(false)},
 }

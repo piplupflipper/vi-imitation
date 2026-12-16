@@ -147,6 +147,9 @@ type Renderer struct {
 	hits hitState
 	// pum は、補完の候補の一覧（Frame.Completion。FR-197）の、描画をまたいで保つスクロールの位置である（completion.go）。
 	pum pumState
+	// idoc は、インサートモードの補完の候補の説明の窓（Frame.InsertCompletionDoc。FR-427）の、折り返した本文と、直前の描画で
+	// 置いた窓の大きさである（insertdoc.go）。
+	idoc docState
 }
 
 // fractionMult は、fraction の単位である（Vim の FRACTION_MULT と同じ値）。
@@ -368,9 +371,13 @@ func (r *Renderer) render(f *Frame) Screen {
 	default:
 		r.float, r.floatList, r.floatPreview, r.floatKids = nil, nil, nil, nil
 	}
+	r.idoc.view = docView{}
 	if m := f.InsertCompletion; m != nil && rows > 0 && listCursor == nil && f.List == nil {
 		// インサートモードの補完の一覧（FR-420）。フォーカスの無いポップアップ（ホバーなど）の上にも重ねる。
-		r.drawInsertMenu(g, theme, m, text, f, curRow, curCol, rows)
+		// 説明の窓（FR-427）は、一覧を置けたときだけ、その横に置く。
+		if menu, ok := r.drawInsertMenu(g, theme, m, text, f, curRow, curCol, rows); ok && f.InsertCompletionDoc != nil {
+			r.drawInsertDoc(g, theme, f.InsertCompletionDoc, menu, curRow, rows)
+		}
 	}
 	screen := Screen{Grid: g, Cursor: Cursor{
 		Row: curRow, Col: curCol, Shape: CursorBlock,
