@@ -444,6 +444,10 @@ type Trigger struct {
 // 打ち足しただけなら、問い合わせない（FollowFiltered）。中身が変わらずにカーソルだけが動いたときと、カーソルの前が空白か先頭なら、
 // 一覧を閉じる（FollowClosed）。
 //
+// 中身が変わったかは、最後に見た中身（1 行の文字列）と text を比べて決めるので、同じ行のうちの変化だけを渡す前提である。
+// 入力の先の行が替わったとき（バッファで別の行へ移った、ほかの client の編集で行が変わった）は、呼ぶ側が AfterKey の前に
+// Reset か Seen を呼ぶ。呼ばないと、行を移っただけで中身が変わったものとして問い合わせる。REPL の入力の行は 1 行なので当たらない。
+//
 // req: FR-297
 func (s *State) AfterKey(text string, at int, active bool) (Follow, Trigger) {
 	if !active {

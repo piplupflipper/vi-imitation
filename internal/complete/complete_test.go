@@ -69,8 +69,7 @@ func TestChoice(t *testing.T) {
 
 // 1 符号位置の単位（バッファのインサートモード）では、記録する列とその場で解釈させる列が同じになる。結合文字の語を置き換えた記録は、
 // 結合文字を含めた符号位置の数だけ <BS> を持ち、再生で前の空白を消さない（基本設計 6.3 の「アンドゥの単位と記録」の x é の例）。
-//
-// req: FR-297
+// バッファの側だけの振る舞いなので、FR-297（REPL の補完）の注釈は付けない。
 func TestReplaceKeysCodePoints(t *testing.T) {
 	ea := "e" + string(rune(0x301))
 	text := "x " + ea
@@ -170,9 +169,8 @@ func TestStateREPL(t *testing.T) {
 
 // バッファの側の差し替えの口: 答えを当てたときにも打った語で絞り込み、照合の関数の前方一致を先にし、同じ候補を補足で見分ける。
 // 答えを待つ間の <C-e> は元のキーにし、一覧の <C-@> は説明のキーにする。「候補はすべて」の答えの後に語の文字を打ち足しただけなら
-// 問い合わせない。
-//
-// req: FR-297
+// 問い合わせない。ただし、答えを待っている問い合わせがあれば問い合わせ直す（待っている答えは中身が変わったので捨てられるため）。
+// バッファの側だけの振る舞いなので、FR-297（REPL の補完）の注釈は付けない。
 func TestStateBufferOptions(t *testing.T) {
 	opts := Options{
 		DocKey:         true,
@@ -215,6 +213,17 @@ func TestStateBufferOptions(t *testing.T) {
 	}
 	if f, tr := s.AfterKey("rand.", 5, true); f != FollowRequest || tr.Kind != TriggerCharacter || tr.Char != '.' {
 		t.Errorf(". の後: %v %+v", f, tr)
+	}
+
+	// 「候補はすべて」の後でも、答えを待っている問い合わせ（<C-@> などで送ったもの）があれば、語の文字の打ち足しで問い合わせ直す。
+	s = New(opts, "", 0)
+	ask(t, &s, "ra", 0, false, "rand")
+	if f, _ := s.AfterKey("ran", 3, true); f != FollowFiltered {
+		t.Fatalf("待っていないときの打ち足し: %v", f)
+	}
+	s.Request("ran", 3, func(uint64) (func(), bool) { return nil, true })
+	if f, tr := s.AfterKey("rand", 4, true); f != FollowRequest || tr.Kind != TriggerInvoked {
+		t.Errorf("待っているときの打ち足し: %v %+v", f, tr)
 	}
 
 	// 一覧の <C-@> は説明。待つ間の <C-e> は元のキー。
