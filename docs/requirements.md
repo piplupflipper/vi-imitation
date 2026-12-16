@@ -45,6 +45,7 @@
   - [4.14 段階 3 の標準の拡張機能](requirements/04-14-stage3-extensions.md)
   - [4.15 マウス](requirements/04-15-mouse.md)
   - [4.16 コマンドラインの補完](requirements/04-16-cmdline-completion.md)
+  - [4.17 インサートモードの補完](requirements/04-17-insert-completion.md)
 - [5. 非機能要件](requirements/05-non-functional.md)
 - [6. 決定事項](requirements/06-decisions.md)
 - [7. 未決事項](requirements/07-open-items.md)

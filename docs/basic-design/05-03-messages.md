@@ -644,3 +644,24 @@ mrreview-vi は、`:MrReview` を始めたときに、変更ファイルを木�
 | 出す場所 | 分割したペイン（`pane/open`）、中央のポップアップ（`popup/open` の `center` と `pane/open` の `center`）、カーソルの近くのポップアップのどれでも入れる。ペインの部品の client のキーも、`enterPane` で部品を元の client のフォーカスのあるポップアップにしてから `popupKey` を通るので、同じ値を読む。カーソルの近くのポップアップは、`focus` を真にして開いたときだけ部品の中でキーを打てる（偽なら、キーは元のタブへ行き、カーソルが動くとポップアップは閉じる） |
 | `item` | テキストの部品では今までどおり空である |
 | 古い本体 | 0.40.0 までの本体は `cursor` と `seq` を送らない。拡張機能は、`cursor` が無ければ位置が分からないものとして扱うか、`initialize` の `apiVersion` を `VersionLess` で比べる |
+
+#### #671 のインサートモードの補完のメッセージ
+
+#671 の書き起こしで、インサートモードの補完（FR-420〜FR-436）のために次を足すことにした（名前はどれも仮）。
+版は、実装する PR で 0.43.0 に上げる（#670 は拡張機能 API を変えずにマージされ、0.43.0 を使わなかった）。
+形と、送る契機と、拡張機能の答え方は、6.3 の 2/2 の「#671 のインサートモードの補完」の「候補の形と拡張機能 API」にある。
+
+| 向き | メソッド（仮） | 種類 | 内容 | 関係する要件 |
+|---|---|---|---|---|
+| 宣言ファイル | `provides` の `signatureHelp` | 項目 | シグネチャの操作（`ext.OpSignatureHelp`）を引き受ける。`completion` は前からある名前を使う | FR-428、FR-430 |
+| 本体 → 拡張機能 | `completion/request` | リクエスト | カーソルの位置の補完の候補を問い合わせる（`ext.CompletionRequestParams`。`buffer`、`version`、`position`、`seq`、`trigger`）。result は `ok`、`incomplete`、候補の列 `items`（`ext.CompletionItem`。`id`、`label`、名前の後ろに出す補足 `labelDetail` と `description`、`filter`、`text`、カーソルの行の中のバイトの範囲 `start` と `end`、`kind`、`resolve`、追加の編集 `edits`）。本体は、params の `version` を候補の位置を数えた版として覚える | FR-420、FR-422〜FR-424、FR-430、FR-431 |
+| 本体 → 拡張機能 | `completion/resolve` | リクエスト | 1 つの候補の説明と追加の編集を問い合わせる（`ext.CompletionResolveParams`。`buffer`、`version`、`seq`、`id`）。result は `ok`、`documentation`、`format`、`edits` | FR-425、FR-427、FR-432 |
+| 本体 → 拡張機能 | `signatureHelp/request` | リクエスト | カーソルの位置のシグネチャを問い合わせる（`ext.SignatureHelpParams`。`buffer`、`version`、`position`、`seq`、`trigger`）。result は `ok`、`label`、いま入力している引数の範囲 `active`、`count`、`index` | FR-428、FR-433 |
+| 共有 | `ext.MatchCompletion` | 関数 | 補完の照合（FR-422）。本体の絞り込みと、拡張機能の答える前の絞り込みが同じ関数を使う。規則を変えるときは拡張機能 API の版を上げる（古い拡張機能が古い規則で除いた候補は、本体に届かないため） | FR-422、FR-431 |
+
+3 つのリクエストは、`console/complete` と同じく、本体がキーの処理を止めずに送り、答えを待たない（FR-17 の期限で待たない）。
+次を送るときに前のものを `$/cancel` で取り消し、最後に送った `seq` でない答えを捨てる。
+ただし、確定のときの `completion/resolve` だけは、答えを 100 ms まで待つ（FR-425）。
+`ext/server` の口は `Server.Completion`、`Server.CompletionAsync`、`Server.CompletionResolve`、`Server.SignatureHelp`（どれも仮）で、ハンドラーを登録していなければ `ok` を偽にした結果を答える。
+0.42.0 までの本体は、これらのリクエストを送らず、`provides` の `signatureHelp` を知らない操作として警告にして無視する。
+拡張機能は、版を比べずに名乗ってよい。
