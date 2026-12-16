@@ -36,8 +36,13 @@ const (
 	OpFormat           Operation = "format"
 	OpRename           Operation = "rename"
 	OpCodeAction       Operation = "codeAction"
-	// OpCompletion は、名前だけを決めた操作である。補完の取り決めは未決（基本設計 10 章）で、本体はまだ問い合わせない。
+	// OpCompletion は、インサートモードの補完である（FR-420）。キーとコマンドラインから provider/invoke で呼ぶ操作でなく、
+	// 本体がインサートモードの入力ごとに completion/request と completion/resolve で問い合わせる（API 0.43.0 から。completion.go）。
+	// 0.42.0 までの本体は問い合わせない。
 	OpCompletion Operation = "completion"
+	// OpSignatureHelp は、関数の呼び出しのシグネチャの表示である（FR-428）。OpCompletion と同じく、本体がインサートモードの入力ごとに
+	// signatureHelp/request で問い合わせる（API 0.43.0 から。completion.go）。0.42.0 までの本体は知らない操作として警告にして無視する。
+	OpSignatureHelp Operation = "signatureHelp"
 
 	OpBreakpointToggle      Operation = "breakpoint.toggle"
 	OpBreakpointConditional Operation = "breakpoint.conditional"
@@ -57,7 +62,7 @@ const (
 var Operations = []Operation{
 	OpDefinition, OpImplementation, OpTypeDefinition, OpHover,
 	OpReferences, OpDocumentSymbols, OpWorkspaceSymbols,
-	OpFormat, OpRename, OpCodeAction, OpCompletion,
+	OpFormat, OpRename, OpCodeAction, OpCompletion, OpSignatureHelp,
 	OpBreakpointToggle, OpBreakpointConditional, OpBreakpointClear,
 	OpDebugContinue, OpDebugPause, OpDebugTerminate, OpDebugRestart, OpDebugRunLast,
 	OpDebugStepOver, OpDebugStepIn, OpDebugStepOut, OpDebugToggleUI,
@@ -71,6 +76,14 @@ func (o Operation) Known() bool {
 		}
 	}
 	return false
+}
+
+// Invokable は、o を provider/invoke で呼ぶ操作か（キーとコマンドラインの操作の名前から呼べるか）を返す。
+// この版の API の知らない操作と、本体がインサートモードの入力ごとに専用のリクエストで問い合わせる OpCompletion と OpSignatureHelp は
+// 偽である。本体は、provides で名乗った操作のうち、これが真のものだけをコマンドラインの操作の名前（:hover など）に足す
+// （OpCompletion と OpSignatureHelp を足すと provider/invoke が送られ、拡張機能が答える形を持たないため。基本設計 5.5）。
+func (o Operation) Invokable() bool {
+	return o.Known() && o != OpCompletion && o != OpSignatureHelp
 }
 
 // ProviderInvokeParams は、provider/invoke の params である。

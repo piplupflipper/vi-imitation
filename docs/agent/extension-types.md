@@ -260,6 +260,139 @@ ext/server の WaitBuffer で、応答のバージョン番号以降の複製が
   端末多重化ソフトの外と、ポップアップの中の client では何もしない。command/execute の結果の Open では読まない。
   API 0.41.0 までの本体は LeavePane を読まずに捨て、フォーカスは部品のペインに残る。
 
+#### `CompletionRequestParams`
+
+completion/request の params である。
+
+- `buffer`（`BufferID`）
+- `version`（`Version`）: 問い合わせた時点のバッファのバージョン番号である。
+  本体は、答えの候補の範囲（CompletionItem の Start と End）と追加の編集（CompletionItem.Edits）を、この版の中身の位置として覚え、
+  確定の時点までの編集でずらしてから当てる。
+- `position`（`Position`）: カーソルの位置である。
+- `seq`（`uint64`）: 本体が補完の問い合わせごとに 1 から増やす番号である。本体は、最後に送った Seq の答えだけを使う。
+  同じ拡張機能へ送る completion/request の間で重ならない（client が違っても、同じバッファへの問い合わせで同じ値を使わない）。
+  拡張機能は、答えた候補を Seq と一緒に覚え、completion/resolve の Seq と CompletionItem.ID で引く。
+- `trigger`（`CompletionTrigger`）: 問い合わせた契機である。
+
+#### `CompletionTrigger`
+
+completion/request を送った契機である。
+
+- `kind`（`CompletionTriggerKind`）
+- `character`（`string`、省ける）: Kind が CompletionTriggerCharacter（character） のときの、カーソルの直前の文字（1 文字）である。ほかの種類では省く。
+
+#### `CompletionTriggerKind`
+
+JSON の文字列である。
+
+completion/request を送った契機の種類である。
+拡張機能は、知らない種類を CompletionInvoked（invoked） と同じに扱う（後の版で種類が増えても、問い合わせに答えられるようにするため）。
+
+- `"invoked"`（CompletionInvoked）: カーソルの前が語の文字（文字、数字、_）のときに打った（貼り付けを含む）か、
+  一覧を出していないときの <C-@> で、カーソルの前に依らずに求めたことを表す（LSP の Invoked）。
+- `"character"`（CompletionTriggerCharacter）: カーソルの前が語の文字でも空白でもない文字（.、( など）になったことを表す。
+  その文字は CompletionTrigger.Character にある。言語サーバーへ送るかは、拡張機能が言語サーバーの triggerCharacters で決める。
+  送らないときは、OK を true にして Items を空にして答える。
+- `"incomplete"`（CompletionTriggerIncomplete）: 前の答えが「候補は途中まで」（CompletionRequestResult.Incomplete）で、
+  カーソルの位置へ語の文字を打ち足したことを表す（LSP の TriggerForIncompleteCompletions）。
+
+#### `CompletionRequestResult`
+
+completion/request の result である。
+
+- `ok`（Go では `OK`、`bool`）: 候補を求められたかである。求められなかった（提供者が補完を持たない、写しの版が params の Version と違う、
+  言語サーバーが失敗した）なら false にする。本体は、false の答えでは一覧を出さない。
+  候補が 0 件のときは、OK を true にして Items を空にする。
+- `incomplete`（`bool`、省ける）: 真なら「候補は途中まで」である（LSP の isIncomplete）。本体は、中身が変わるたびに問い合わせ直し、
+  次の答えが届くまでは、この答えを今の打った語で絞り込んで出す。偽（「候補はすべて」）なら、本体はカーソルの位置へ語の文字を
+  打ち足すだけの間は問い合わせ直さず、この答えを絞り込んで出す。
+- `items`（`[]CompletionItem`、省ける）: 候補である。並べた順に出す（本体は、打った語に前方一致する候補を先にするほかは、並びを変えない）。
+  本体は、CompletionItem.Validate を通らない候補をログに残して捨て、残りを使う。
+  本体が持つ候補は 1000 個（仮）までで、それより多い答えは先頭の 1000 個を使う。数千個になりうる言語サーバーの答えは、
+  拡張機能が、打った語で MatchCompletion の照合をして絞り込み、残りが 1000 個を超えたら先頭の 1000 個を Incomplete を真にして
+  答える。
+
+#### `CompletionItem`
+
+インサートモードの補完の候補 1 つである。言語に依らない形で、LSP の型は拡張機能の中に閉じる。
+
+範囲（Start と End）は、問い合わせの Position の行（カーソルの行）の中の、行の先頭から数えたバイトの位置である
+（Position.Byte と同じ数え方。行をまたぐ範囲は表せない）。問い合わせた時点の版（CompletionRequestParams.Version）の中身を指す。
+確定すると、本体は、[Start, End) を Insert() で置き換え、カーソルを入れた文字列の後ろに置く。
+カーソルより前の部分は <BS> で、後ろの部分は <Del> で消してから入れた文字列のキーを打つ形で入れる（マクロとドットリピートの記録も
+その列になる）。
+
+一覧の 1 行は、Label、そのすぐ後ろに空白なしで LabelDetail、1 列空けて Description、1 列空けて Kind の順に並ぶ
+（幅が足りなければ Kind、Description の順に省く）。本体は、一覧で選んでいた候補を、Label、LabelDetail、Description、Insert() の
+4 つが同じ候補として、絞り込みの後と次の答えの後も選んだままにする。
+
+- `id`（Go では `ID`、`string`、省ける）: 拡張機能が決める、この候補の名前である。completion/resolve の CompletionResolveParams.ID で使う。
+  同じ答えの中で重ならないようにする。Resolve が真なら空にしない。
+- `label`（`string`）: 一覧に出す名前である。改行を含めない。
+- `labelDetail`（`string`、省ける）: 名前のすぐ後ろに空白なしで、名前より目立たない色で出す補足である（引数の形 "(s string)" など。
+  LSP の labelDetails.detail）。省ける。改行を含めない。
+- `description`（`string`、省ける）: 補足の欄に名前より目立たない色で出す短い補足である（import 先 "math/rand"、完全な名前など。
+  LSP の labelDetails.description）。省ける。改行を含めない。長い説明（型の全体など）はここに入れず、解決の説明に入れる。
+- `filter`（`string`、省ける）: 打った語と照合する絞り込みの文字列である（MatchCompletion の filter。LSP の filterText）。空なら Label を使う。
+- `text`（`string`、省ける）: 確定したときに入れる文字列である。空なら Label を入れる。改行を含めてよく、本体は改行をそのまま入れて字下げを足さない。
+  タブ文字の他の制御文字は捨てる。スニペットの書式（$1 など）は解釈しない。
+  解決（completion/resolve）で変わらない。
+- `start`（`int`）: Start と End は、確定したときに Text で置き換える範囲 [Start, End) である。
+  Start <= カーソルの Byte <= End で、両端は UTF-8 の文字の境目にあり、範囲は空白とタブ文字を含まない
+  （字下げの幅で消す <BS> が働かないようにするため）。Start からカーソルまでの文字が、打った語として MatchCompletion で照合される。
+  一覧は、出す候補の Start の最小の文字の列から並べる。
+  解決で変わらない。
+- `end`（`int`）
+- `kind`（`string`、省ける）: 候補の種類の名前（"function"、"variable" など。LSP の CompletionItemKind を小文字の語にしたもの）である。
+  省ける。一覧の右の欄に出す。改行を含めない。
+- `resolve`（`bool`、省ける）: completion/resolve で説明か追加の編集を得られうるなら真である。
+  本体は、偽の候補には completion/resolve を送らない（説明は無く、追加の編集は Edits のまま）。
+  真の候補は、一覧で選んだ時点で送り、解決の答えが届く前に確定したら答えを 100 ms（仮）まで待つ。
+- `edits`（`[]Edit`、省ける）: 確定したときに、候補の挿入と一緒に当てる追加の編集（import 文の自動追加など。LSP の additionalTextEdits）である。省ける。
+  位置は、問い合わせた時点の版（CompletionRequestParams.Version）の中身を指し、行をまたいでよい。
+  列は逐次の数え方（Transaction.Edits と同じ。先頭から順に当て、各編集の範囲は直前の編集までを当てた後の位置で数える）で並べる。
+  置き換える範囲 [Start, End) とも互いとも重ねない。
+  本体は、確定の時点までの編集でずらしてから当て、ずらせないか、置き換える範囲と重なるか、バッファの外を指せば、
+  1 つも当てずに候補だけを入れる。候補の挿入と同じアンドゥの単位に入り、マクロとドットリピートには記録しない。
+  解決の答えが CompletionResolveResult.Edits を持てば、そちらに替わる。
+
+#### `CompletionResolveParams`
+
+completion/resolve の params である。
+
+- `buffer`（`BufferID`）
+- `version`（`Version`）: 解決を送った時点のバッファのバージョン番号である（候補を受け取った問い合わせの版とは限らない）。
+  答えの Edits は、この版の中身の位置で数える。拡張機能は、写しの版がこれと違えば OK を false で答える
+  （ext/server の口は、ハンドラーを呼ばずにそう答える）。
+- `seq`（`uint64`）: 候補を受け取った completion/request の Seq である。本体は、途中までの答えの後に前の答えの候補を出し続けるので、
+  最後の問い合わせより古い Seq の候補の解決を求めることがある。拡張機能は、バッファごとに直近の 8 個（仮）の答えを覚え、
+  それより古い Seq には OK を false で答えてよい。
+- `id`（Go では `ID`、`string`）: 解決する候補の CompletionItem.ID である。
+
+#### `CompletionResolveResult`
+
+completion/resolve の result である。
+
+解決で変わるのは、説明（Documentation、Format）と追加の編集（Edits）だけである。候補の名前、補足、入れる文字列（Text）、
+置き換える範囲（Start、End）は変わらない。言語サーバーが解決の答えで入れる文字列や範囲を変えてきても、拡張機能は本体へ送らない
+（本体は、記録した文字列と入れる文字列を食い違わせないため、一覧のときのものを入れる）。
+
+- `ok`（Go では `OK`、`bool`）: 解決できたかである。false なら、本体は説明を出さず、追加の編集は一覧の候補の Edits のままにする。
+- `documentation`（`string`、省ける）: 説明の本文である。空なら説明は無い。本体は、一覧の横の窓に、ホバーと同じ整え方
+  （Markdown ならコードの囲みの行を除き、窓の幅で空白の位置で折り返す）で出す。
+- `format`（`PopupFormat`、省ける）: Documentation の形式（popup/show と同じ PopupPlainText（plaintext） か PopupMarkdown（markdown））である。空なら PopupPlainText（plaintext） として扱う。
+- `edits`（`[]Edit`、省ける）: 追加の編集である。位置は params の Version の中身を指し、並べ方は CompletionItem.Edits と同じである。
+  省けば（空なら）、一覧の候補の Edits のまま使う。
+
+#### `PopupFormat`
+
+JSON の文字列である。
+
+popup/show の本文の形式である。
+
+- `"plaintext"`（PopupPlainText）
+- `"markdown"`（PopupMarkdown）: Markdown である。
+
 #### `ConsoleCompleteParams`
 
 console/complete の params である。
@@ -420,6 +553,59 @@ shutdown の params である。中身は無い。
 拡張機能は、終わるまでの間に本体へ通知を送ってよいが、本体がそれを処理する保証は無い。
 
 項目は無い（`{}`）。
+
+#### `SignatureHelpParams`
+
+signatureHelp/request の params である。
+
+- `buffer`（`BufferID`）
+- `version`（`Version`）: 問い合わせた時点のバッファのバージョン番号である。
+- `position`（`Position`）: カーソルの位置である。
+- `seq`（`uint64`）: 本体がシグネチャの問い合わせごとに 1 から増やす番号である。本体は、最後に送った Seq の答えだけを使う
+  （送った後に中身が変わっていても出し、カーソルの行が替わった後に届いた答えは捨てる）。拡張機能は使わなくてよい。
+- `trigger`（`SignatureHelpTrigger`）: 問い合わせた契機である。
+
+#### `SignatureHelpTrigger`
+
+signatureHelp/request を送った契機である。
+
+- `kind`（`SignatureHelpTriggerKind`）
+- `character`（`string`、省ける）: Kind が SignatureHelpTriggerCharacter（character） か SignatureHelpRetrigger（retrigger） のときの、カーソルの直前に打った文字（1 文字）である。
+  無ければ省く。
+
+#### `SignatureHelpTriggerKind`
+
+JSON の文字列である。
+
+signatureHelp/request を送った契機の種類である。
+拡張機能は、知らない種類を SignatureHelpInvoked（invoked） と同じに扱う。
+
+- `"character"`（SignatureHelpTriggerCharacter）: シグネチャを出していないときに、カーソルの前が語の文字でも空白でもない文字になったことを表す。
+  その文字は SignatureHelpTrigger.Character にある。拡張機能は、言語サーバーの signatureHelpProvider の triggerCharacters に
+  その文字があるときだけ言語サーバーへ送り、無ければ OK を true にして Label を空にして答える。
+- `"retrigger"`（SignatureHelpRetrigger）: シグネチャを出している間に、中身かカーソルが変わったことを表す（LSP の isRetrigger）。
+  打った文字があれば SignatureHelpTrigger.Character にある（カーソルだけが動いたときは空）。
+- `"invoked"`（SignatureHelpInvoked）: 利用者が求めたことを表す（LSP の Invoked。0.43.0 の本体は送らない）。
+
+#### `SignatureHelpResult`
+
+signatureHelp/request の result である。
+OK が false か Label が空なら、本体はシグネチャの窓を閉じる。
+
+- `ok`（Go では `OK`、`bool`）: シグネチャを求められたかである。
+- `label`（`string`、省ける）: 有効なシグネチャ（"func Println(a ...any) (n int, err error)" など）である。改行を含めない。
+  本体は 1 行で出し、窓の幅で折り返す。
+- `active`（`*SignatureParameter`、省ける）: いま入力している引数の、Label の中のバイトの範囲である。本体は popup.match の色を付ける。無ければ省く。
+- `count`（`int`、省ける）: Count と Index は、シグネチャの数と、Label のシグネチャの 0 から数えた番号である。
+  Count が 2 以上なら、本体は Index+1 と Count を "(2/3)" の形で右に添える。1 つなら省く。
+- `index`（`int`、省ける）
+
+#### `SignatureParameter`
+
+シグネチャの Label の中の、1 つの引数のバイトの範囲 [Start, End) である。
+
+- `start`（`int`）
+- `end`（`int`）
 
 #### `TextObjectResolveParams`
 
@@ -1479,15 +1665,6 @@ JSON の文字列である。
   子の Key、見出しの行の子の名前のクリック、contributes.popupKeys の子を切り替える action でも切り替える。
   利用者が切り替えたら view/childSelect で知らせる。拡張機能が view/update の Selected で替えたときは知らせない。
   置き場所は pane/open の split と center、popup/open の center で、popup/open の cursor は断る。
-
-#### `PopupFormat`
-
-JSON の文字列である。
-
-popup/show の本文の形式である。
-
-- `"plaintext"`（PopupPlainText）
-- `"markdown"`（PopupMarkdown）: Markdown である。
 
 #### `ViewItem`
 

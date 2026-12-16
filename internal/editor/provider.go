@@ -251,10 +251,12 @@ func removedCommandWarnings(keymap map[string]map[string]string, cmds map[string
 
 // providerExCommands は、拡張機能が provides で名乗った操作を、コマンドラインから操作の名前で呼ぶための表に足す（:rename 新しい名前）。
 // 拡張機能のコマンド（contributes.commands）と同じ名前の操作は足さない（拡張機能のコマンドを優先する）。
+// インサートモードの入力ごとに問い合わせる操作（completion、signatureHelp）は、provider/invoke で呼ぶ操作でないので足さない
+// （ext.Operation.Invokable。基本設計 5.5）。
 func providerExCommands(cmds map[string]string, specs []ext.Manifest) {
 	for _, m := range specs {
 		for _, op := range m.Provides {
-			if !op.Known() {
+			if !op.Invokable() {
 				continue
 			}
 			if _, ok := cmds[string(op)]; !ok {

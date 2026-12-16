@@ -127,6 +127,11 @@ type Server struct {
 	willSave map[string]entry[ext.BufferWillSaveParams, ext.BufferWillSaveResult]
 	// consoleComplete は、console/complete のハンドラーである（consolecomplete.go）。nil なら登録していない。
 	consoleComplete AsyncConsoleCompleteHandler
+	// completion、completionResolve、signatureHelp は、インサートモードの補完とシグネチャのハンドラーである（completion.go）。
+	// nil なら登録していない。
+	completion        entry[ext.CompletionRequestParams, ext.CompletionRequestResult]
+	completionResolve entry[ext.CompletionResolveParams, ext.CompletionResolveResult]
+	signatureHelp     entry[ext.SignatureHelpParams, ext.SignatureHelpResult]
 	// registers は、本体へ送る register/set の列である（register.go の SetRegisterAsync）。どの goroutine からも触る。
 	registers registerQueue
 
@@ -394,6 +399,18 @@ func (s *Server) handleRequest(ctx context.Context, req *rpc.Request, reply rpc.
 		})
 	case ext.MethodConsoleComplete:
 		s.consoleCompleteRequest(ctx, req, reply)
+	case ext.MethodCompletionRequest:
+		answerAt(ctx, s, req, reply, s.completion, func(p *ext.CompletionRequestParams) (ext.BufferID, ext.Version) {
+			return p.Buffer, p.Version
+		})
+	case ext.MethodCompletionResolve:
+		answerAt(ctx, s, req, reply, s.completionResolve, func(p *ext.CompletionResolveParams) (ext.BufferID, ext.Version) {
+			return p.Buffer, p.Version
+		})
+	case ext.MethodSignatureHelpRequest:
+		answerAt(ctx, s, req, reply, s.signatureHelp, func(p *ext.SignatureHelpParams) (ext.BufferID, ext.Version) {
+			return p.Buffer, p.Version
+		})
 	case ext.MethodViewKeySync:
 		s.viewKeySync(ctx, req, reply)
 	default:
