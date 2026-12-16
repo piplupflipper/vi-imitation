@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
@@ -125,6 +126,11 @@ type client struct {
 	interSources map[ext.BufferID]bool
 	interQueue   []ext.BufferID
 	interActive  int
+
+	// listEdits は、この言語サーバーが補完の一覧の候補に追加の編集を入れたことがあるかである。resolveAddsEdits は、一覧の候補が
+	// 追加の編集を持たないのに、解決の答えで追加の編集を足したことがあるかである。どちらも一度真になったら戻さない（再起動の後も、
+	// 同じ言語サーバーの振る舞いとして使う）。解決できない候補の答え方に使う（completion.go の staleResolve）。
+	listEdits, resolveAddsEdits atomic.Bool
 }
 
 // newClient は、言語サーバー server（設定 cfg）の、根 root の client を作る。言語サーバーは、最初の文書を開いたときに起動する。
@@ -591,6 +597,8 @@ func (c *client) watch(p *proc) {
 	err := p.cmd.Wait()
 	_ = p.conn.Close()
 	close(p.exited)
+	// このプロセスの補完の答えは、もう解決に使えない（completion.go の staleResolve）。
+	c.x.completions.dropProc(p)
 
 	c.mu.Lock()
 	c.endProgress(p)
@@ -842,6 +850,21 @@ type request struct {
 	lines   lines
 	// finalNewline は、lines を言語サーバーへ送ったときに末尾に "\n" を足したかどうか（document の finalNewline）である。
 	finalNewline bool
+	// languageID は、文書の languageId である（補完の説明のコードの囲みの言語。completion.go）。
+	languageID string
+	// proc は、送った言語サーバーのプロセスである（補完の解決で、答えたプロセスと比べる。completion.go）。
+	proc *proc
+}
+
+// readyCaps は、稼働中の言語サーバーの能力とプロセスを返す。稼働中でなければ ok は false である。
+func (c *client) readyCaps() (caps serverCapabilities, p *proc, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p = c.readyProc()
+	if p == nil {
+		return serverCapabilities{}, nil, false
+	}
+	return p.caps, p, true
 }
 
 // send は、バッファ id の版 version の文書について、言語サーバーへリクエスト method を送る。ループから呼ぶ。
@@ -873,7 +896,10 @@ func (c *client) send(
 	if err != nil {
 		return nil, err
 	}
-	return &request{c: c, future: f, enc: p.enc, buffer: id, version: version, path: d.path, lines: cur.lines, finalNewline: d.finalNewline}, nil
+	return &request{
+		c: c, future: f, enc: p.enc, buffer: id, version: version, path: d.path, lines: cur.lines, finalNewline: d.finalNewline,
+		languageID: d.languageID, proc: p,
+	}, nil
 }
 
 // errUnsupported は、言語サーバーがその機能を持たないことを表す。

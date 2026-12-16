@@ -27,6 +27,11 @@
 //     -pull-inter なら interFileDependencies を true にし、ほかの開いている文書が "BROKEN" を含むとき、"USE" の出現ごとに
 //     エラーの診断（message "dep"）を足す
 //   - -no-push なら、textDocument/publishDiagnostics を送らない（pull 型でしか診断を返さない言語サーバーの代役）
+//   - -completion なら、そのファイルの JSON（answersFile の形）の completionProvider と signatureHelpProvider を能力に入れ、
+//     textDocument/completion、completionItem/resolve、textDocument/signatureHelp に、同じファイルの completion、resolve、signature を
+//     そのまま答える（resolve が無ければ params をそのまま返す）。ファイルの答えは、実物の言語サーバーの答えを写したもの（testdata の
+//     completion-*.json）である。-completion-delay の分だけ textDocument/completion の応答を遅らせ、取り消されたら
+//     "completion cancelled" の行を書く
 //
 // 受け取ったメッセージと、各時点の文書の全文は、-log のファイルへ JSON の行で書き足す。
 // 起動したときに、自分と親（拡張機能）のプロセス ID を "start" の行で、環境変数 VIRTUAL_ENV と起動されたパス（os.Args[0]）を "env" の行で書く。
@@ -81,8 +86,22 @@ var (
 	crashStderr  = flag.String("crash-stderr", "", "CRASH で終わる前に、標準エラー出力へ書く文字列")
 	crashRepeat  = flag.Int("crash-stderr-repeat", 1, "-crash-stderr の文字列を書く回数")
 	crashCount   = flag.String("crash-count", "", "CRASH で終わった回数を数えるファイル。-crash-stderr の %n を、この回を含めた回数に替える")
-	sections     = flag.String("config-sections", "fake,other", "initialized の後に workspace/configuration で問い合わせる section（, で区切る。空は空の section、"+noSection+" は section の無い項目）")
+	completionFile  = flag.String("completion", "", "補完とシグネチャの答えのファイル（answersFile の形の JSON）")
+	completionDelay = flag.Duration("completion-delay", 0, "textDocument/completion の応答を遅らせる時間")
+	sections        = flag.String("config-sections","fake,other", "initialized の後に workspace/configuration で問い合わせる section（, で区切る。空は空の section、"+noSection+" は section の無い項目）")
 )
+
+// answersFile は、-completion のファイルの形である。どの項目も、言語サーバーの能力か答えの JSON をそのまま持つ。
+type answersFile struct {
+	CompletionProvider    json.RawMessage `json:"completionProvider"`
+	SignatureHelpProvider json.RawMessage `json:"signatureHelpProvider"`
+	Completion            json.RawMessage `json:"completion"`
+	Resolve               json.RawMessage `json:"resolve"`
+	Signature             json.RawMessage `json:"signature"`
+}
+
+// answers は、-completion のファイルを読んだものである。-completion が無ければ nil である。
+var answers *answersFile
 
 // noSection は、-config-sections で section の無い項目を表す名前である。
 const noSection = "<none>"
@@ -305,6 +324,18 @@ func main() {
 		}
 		logFile = f
 	}
+	if *completionFile != "" {
+		data, err := os.ReadFile(*completionFile)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		answers = &answersFile{}
+		if err := json.Unmarshal(data, answers); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	logEntry("start", map[string]int{"pid": os.Getpid(), "ppid": os.Getppid()})
 	logEntry("env", map[string]string{"virtualEnv": os.Getenv("VIRTUAL_ENV"), "exe": os.Args[0]})
 	conn = rpc.NewConn(os.Stdin, os.Stdout, rpc.HandlerFuncs{
@@ -354,6 +385,14 @@ func request(ctx context.Context, req *rpc.Request, reply rpc.Replier) {
 		}
 		if *pullFlag {
 			caps["diagnosticProvider"] = map[string]any{"identifier": "fake", "interFileDependencies": *pullInter, "workspaceDiagnostics": false}
+		}
+		if answers != nil {
+			if answers.CompletionProvider != nil {
+				caps["completionProvider"] = answers.CompletionProvider
+			}
+			if answers.SignatureHelpProvider != nil {
+				caps["signatureHelpProvider"] = answers.SignatureHelpProvider
+			}
 		}
 		go func() {
 			time.Sleep(*initDelay)
@@ -561,9 +600,38 @@ func request(ctx context.Context, req *rpc.Request, reply rpc.Replier) {
 			}
 			_ = reply(pullReport(p.TextDocument.URI, text, p.PreviousResultID), nil)
 		}()
+	case "textDocument/completion":
+		go func() {
+			if *completionDelay > 0 {
+				select {
+				case <-time.After(*completionDelay):
+				case <-ctx.Done():
+					logEntry("completion cancelled", nil)
+					_ = reply(nil, &rpc.Error{Code: -32800, Message: "cancelled"})
+					return
+				}
+			}
+			_ = reply(answerOf(func(a *answersFile) json.RawMessage { return a.Completion }), nil)
+		}()
+	case "completionItem/resolve":
+		res := answerOf(func(a *answersFile) json.RawMessage { return a.Resolve })
+		if res == nil {
+			res = req.Params
+		}
+		_ = reply(res, nil)
+	case "textDocument/signatureHelp":
+		_ = reply(answerOf(func(a *answersFile) json.RawMessage { return a.Signature }), nil)
 	default:
 		_ = reply(nil, &rpc.Error{Code: rpc.CodeMethodNotFound, Message: req.Method})
 	}
+}
+
+// answerOf は、-completion のファイルの項目を返す。ファイルが無いか項目が無ければ nil（null）である。
+func answerOf(get func(*answersFile) json.RawMessage) json.RawMessage {
+	if answers == nil {
+		return nil
+	}
+	return get(answers)
 }
 
 func formatEdits(text string) []map[string]any {

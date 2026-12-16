@@ -138,7 +138,7 @@ LSP 3.17 は、補完の候補の `textEdit` の範囲を 1 行で、問い合�
 `completion/resolve` は、params が `buffer`、`version`（今のバージョン番号）、`seq`（候補を受け取った問い合わせの番号）、`id` で、result が `ok`、`documentation`（説明の本文。空なら説明は無い）、`format`（`plaintext` か `markdown`。`popup/show` の `ext.PopupFormat` と同じ）、`edits`（追加の編集。どの編集の位置も params の `version` の中身を指し、数え方と並べ方は候補の `edits` と同じ。欄を省けば（JSON に無いか `null`）一覧の候補の `edits` のまま、空の配列なら追加の編集を当てない。#679 のオーケストレータの決め）である。
 候補の `text` の空は「`label` を入れる」なので、空の文字列を入れる候補は表せない（同じ決め）。
 本体は、途中までの答えの後は、次の答えが届くまで前の答えを絞り込んで出し続けるので、利用者は最後の答えより古い答えの候補を選んで解決を求めうる。
-拡張機能は、答えた一覧を、バッファごとに直近の 8 個（仮）まで `seq` と一緒に持ち、それより古い `seq` の解決にだけ `ok` を偽で答える（PR #674 のレビューの推奨 2。vtsls 0.3.0 も、解決のための一覧を直近の 12 個まで持つ。`@vtsls/language-service` の `CompletionCache` の `RestrictedCache(12)`）。
+拡張機能は、答えた一覧を、バッファごとに、問い合わせたカーソルの前の語の始まり（起点）ごとに直近の 4 個（仮）まで `seq` と一緒に持ち（起点もバッファごとに直近の 8 個（仮）。下の「LSP の拡張機能の側」の「覚えるもの」。#682）、それより古い `seq` の解決には、言語サーバーへ送らずに、再起動の後と同じ規則で答える（`ok` を偽か、`editsDropped` を真。下の「LSP の拡張機能の側」）（PR #674 のレビューの推奨 2。vtsls 0.3.0 も、解決のための一覧を直近の 12 個まで持つ。`@vtsls/language-service` の `CompletionCache` の `RestrictedCache(12)`）。
 本体は、解決の答えを、候補を受け取った問い合わせの `seq` と `id` の組で覚える（`id` は同じ答えの中でだけ重ならない）。
 写しの版が解決の params の `version` と違えば、`ok` を偽で答える（追加の編集をその版の位置で数えられないため）。
 この確かめは `ext/server` の口が行い、ハンドラーを呼ばずに答える（3 つのリクエストのどれも同じ。#679）。
@@ -493,22 +493,30 @@ blink.cmp の preset の `enter` の `<C-k>`（シグネチャを出すか閉じ
 | 送るかどうか | 言語サーバーが `completionProvider` を持たなければ `ok` を偽で答える。`trigger.kind` が `character` で、その文字が `completionProvider.triggerCharacters` に無ければ、言語サーバーへ送らずに候補 0 件で答える（`ok` は真）。`incomplete` は `TriggerForIncompleteCompletions`、ほかは `Invoked` か `TriggerCharacter` で送る |
 | 版 | 写しの版が params の `version` と違えば、`ext/server` の口がハンドラーを呼ばずに `ok` を偽で答える（#679）。本体は `buffer/change` を問い合わせより先に送るので、ふつうは一致する |
 | 取り消し | 本体の `$/cancel` で、言語サーバーへ `$/cancelRequest` を送る。同じバッファの前の問い合わせを待たずに次を送る（DAP の REPL の補完のように 1 つに限らない。言語サーバーは取り消しと並行の問い合わせを扱えるためである） |
-| 範囲 | `textEdit`（`TextEdit`）の範囲、無ければ一覧の `itemDefaults.editRange`（`Range` か、`insert` と `replace` の組なら `insert`）、それも無ければカーソルの前の語（文字、数字、`_`。`ext.CompletionWordStart`）の始まりからカーソルまでにする（DAP の REPL の補完の「置き換える範囲」の最後の段と同じ語。blink.cmp の語は `-` も含むが、多くの言語で演算子なので含めない）。位置は今の `fromLSP` で UTF-16 と UTF-8 をバイトに直す。カーソルの行に無いか、カーソルを含まない範囲の候補は捨てる |
-| 入れる文字列 | `textEdit.newText`、無ければ `insertText`、それも無ければ `label` |
+| 範囲 | `textEdit`（`TextEdit`）の範囲、無ければ一覧の `itemDefaults.editRange`（`Range` か、`insert` と `replace` の組なら `insert`）、それも無ければカーソルの前の語（文字、数字、`_`。`ext.CompletionWordStart`）の始まりからカーソルまでにする（DAP の REPL の補完の「置き換える範囲」の最後の段と同じ語。blink.cmp の語は `-` も含むが、多くの言語で演算子なので含めない）。`insertReplaceSupport` を偽と名乗っても `textEdit` に `InsertReplaceEdit` を返されたら、`itemDefaults.editRange` と同じく `insert` を使う（#682）。位置は `fromChar` で UTF-16 などの文字の位置をカーソルの行のバイトに直す（サロゲートペアの間を指す位置は文字の先頭へ、行末より後ろは行末へ寄せる）。始まりか終わりがカーソルの行に無い（行をまたぐか別の行の）範囲と、カーソルを含まない範囲の候補は、捨てて記録に件数を書く |
+| 入れる文字列 | `textEdit.newText`、無ければ `insertText`、それも無ければ `label`。空なら候補を捨てる（本体の形で空の文字列を入れる候補は表せないため。#682） |
 | スニペット | `insertTextFormat`（無ければ一覧の既定）が 2（`Snippet`）の候補は捨て、ログに書く。`snippetSupport` を偽と名乗っても返す言語サーバーへの備えである（下の測りの 3 つは返さなかった） |
-| 名前、補足、種類 | 名前は `label`。`labelDetail` は `labelDetails.detail`（LSP 3.17 の `CompletionItemLabelDetails` の doc は、名前のすぐ後ろに空白なしで目立たなく出すとする）、`description` は `labelDetails.description`（同じ doc は、その後ろに目立たなく出し、完全な名前やファイルのパスに使うとする）。`labelDetails` が無ければ、`detail` の最初の行を 40 列（仮）までに切って `description` にする。どれも改行を空白に替える。種類は `CompletionItemKind` の名前の先頭を小文字にしたもの（`function`、`enumMember` など。`ext.CompletionKinds` の表。#679） |
+| 名前、補足、種類 | 名前は `label`。`labelDetail` は `labelDetails.detail`（LSP 3.17 の `CompletionItemLabelDetails` の doc は、名前のすぐ後ろに空白なしで目立たなく出すとする）、`description` は `labelDetails.description`（同じ doc は、その後ろに目立たなく出し、完全な名前やファイルのパスに使うとする）。`labelDetails` が無ければ、`detail` の最初の行を 40 文字（仮。符号位置で数え、超えたら 39 文字と `…` にする。表示の幅は本体が一覧を描くときに測る。#682）までに切って `description` にする。どれも改行を空白に替える。種類は `CompletionItemKind` の名前の先頭を小文字にしたもの（`function`、`enumMember` など。`ext.CompletionKinds` の表。#679） |
 | 並び | `sortText`（無ければ `label`）の昇順で、同じものは答えの順（LSP 3.17 の `sortText` は、候補をほかの候補と比べるときに使う文字列で、省けば `label` を使う） |
 | 答える前の絞り込み | `textEdit` の範囲の始まりからカーソルまでの文字で `ext.MatchCompletion` の照合をし、合わない候補を除く。残りが 1000 個（`ext.MaxCompletionItems`）を超えたら、並べた後の先頭の 1000 個を答え、`incomplete` を真にする |
 | 追加の編集 | `additionalTextEdits` を `ext.SortCompletionEdits` で並べ直して（開始の位置の降順、同じ始まりなら終わりの位置の降順。gopls は昇順で返す）`edits` にする。どの位置も問い合わせの版の中身を指したまま（逐次の数え方に直さない）にし、`ext.ValidateCompletionEdits` を通らない（重なる。置き換える範囲が空で同じ位置への挿入を含む場面を含む）ときは、その候補の `edits` を空にし、`editsDropped` を真にして、拡張機能の記録に書く。本体は確定のときに「追加の編集を当てられなかった」を出す |
 | 説明 | 一覧には入れない（答えを小さく保つ）。候補が `documentation` か `detail` を持つか、言語サーバーが `resolveProvider` を持てば `resolve` を真にする |
 | 範囲の空白 | 置き換える範囲が空白かタブ文字を含む候補は捨てる（本体の `Validate` と同じ規則。上の「候補の形と拡張機能 API」） |
-| 覚えるもの | バッファごとに、直近の 8 個（仮）の答えについて、問い合わせの `seq` と版と、`id` から元の LSP の候補への表を持つ。それより古い表は捨てる（上の「候補の形と拡張機能 API」。PR #674 のレビューの推奨 2） |
+| 覚えるもの | 答えごとに、問い合わせの `seq`、答えた言語サーバーのプロセスと、`id`（答えの中の添字）から候補への表を持つ。候補は、一覧の `detail` と `documentation`、追加の編集を持っていたか、言語サーバーが解決を持つときだけ `completionItem/resolve` へ送り返す候補を覚える。送り返す候補は、一覧の候補から `command` と `commitCharacters` だけを除き（`additionalTextEdits`、`documentation`、知らない項目を含め、ほかは残す）、一覧の既定の `data` を補う。除くのは、実物で除いても解決の答えが変わらないことを確かめた項目だけである（2026-12-16 に、pyright 1.1.410 の候補 17 個と vtsls 0.3.0 の候補 62 個で、元の候補と除いた候補を送った答えを比べた。`commitCharacters` は答えが同じ、`command` は送った候補を返すだけの `command` の欄が無くなるだけだった）。`additionalTextEdits` を除くと、pyright 1.1.410 は `label` から自動の import を作り直し、`typing_extensions` の `DefaultDict` に `from typing import DefaultDict` を返した（PR #684 の再レビュー）。`documentation` を除くと、pyright は答えの `documentation` を空にした。vtsls の 1000 個の答え（空の行で手で出した補完）を 8 起点で問い合わせた後の拡張機能の RSS は、起点ごとに 8 回問い合わせて 31〜32 MB、4 回で 25〜26 MB だった（同じ起点に 4 個を超えて問い合わせると、押し出した答えの分を Go のヒープがしばらく持つので、覚えている数が同じ 4 個でも大きく出る。#682）。バッファを閉じたときと同期する client から外したときは、そのバッファの答えを捨て、答えを待つ間に閉じたなら、後から届いた答えを覚えない。答えは、バッファごとに、問い合わせたカーソルの前の語の始まりの位置（起点）で分けて持ち、起点ごとに `seq` の大きい直近の 4 個（仮）を、起点はバッファごとに最後に答えを足した順で直近の 8 個（仮）を持つ（上の「候補の形と拡張機能 API」。PR #674 のレビューの推奨 2）。起点ごとの数を 4 個にしたのは、解決に要るのは利用者がいま見ている一覧の答えで、問い合わせ直しを数回挟んでも 4 個で足りるためである（PR #684 のオーケストレータの決め）。4 個を超えて押し出した答えは、候補ごとに追加の編集を持っていたかだけを控えとして起点ごとに 16 個（仮）まで残し、その候補の解決には、言語サーバーへ送らずに再起動の後と同じ規則で答える（下の段落。控えを残さずに `ok` を偽で答えると、vtsls の候補が import の無いまま知らせなしに入る）。言語サーバーが解決を持たず、押し出した答えなら `ok` を偽で答える（本体は一覧の候補の `edits` のまま入れる）。控えより古い答えの解決は `ok` を偽で答える。バッファごとの直近の 8 個だけにすると、2 つの client が同じバッファで打つときに互いの答えを押し出す（PR #680 のレビュー）。本体が前の答えの候補を出し続けるのは同じ語を打ち続ける間（同じ起点）なので、起点で分ければ、別の所で打つ client の答えに押し出されない（#682） |
 | 使わないもの | `command`（上の「確定と追加の編集」）、`commitCharacters`、`preselect`、`deprecated` と `tags` |
 
 `completion/resolve` は、言語サーバーが `resolveProvider` を持てば `completionItem/resolve` を送り、その答えの `detail`、`documentation`、`additionalTextEdits` を使う（FR-432）。
 持たなければ、覚えた一覧の候補のものを使う。
+`completionItem/resolve` の答えに `detail` か `documentation` が無いときも、その項目は覚えた一覧の候補のものを使う（#682）。
+解決のときに、答えた client がもうそのバッファを同期していなければ（ファイルの種類を変えて別の言語サーバーになったなど）、`ok` を偽で答える。
+答えた言語サーバーのプロセスが終わったか、再起動して替わったときは、言語サーバーへ送らない（候補の `data` は前のプロセスの状態を指し、vtsls 0.3.0 の新しいプロセスは説明も追加の編集も無い答えを返した。PR #684 のレビュー）。
+言語サーバーのプロセスが終わった時点で、そのプロセスの答えの送り返す候補を捨てる。
+このときは、一覧の候補が追加の編集を持っていれば `ok` を偽で答え（本体は一覧の候補の `edits` のまま入れる）、持っていなければ一覧の説明と、`edits` を空の配列、`editsDropped` を真で答える（本体が「追加の編集を当てられなかった」を知らせる。vtsls の自動の import は解決の答えにだけあるので、`ok` を偽で答えると、import の無いまま知らせなしに入る）。
+ただし、その言語サーバーが一覧の候補に追加の編集を入れたことがあり、解決で一覧に無い追加の編集を足したことが無ければ（pyright）、一覧が追加の編集を持たない候補にも `ok` を偽で答える（pyright は自動の import を一覧に入れ、解決でも同じものしか返さないので、`def` や `print` に知らせを出すと誤りになる。PR #684 の再レビュー）。
+どちらを見たかは、client ごとに、これまでの答えから覚える（一度見たら戻さない）。
 説明の本文は、`detail` があれば、ファイルの種類の名前（`languageId`）を言語に書いたコードの囲みにして先頭に置き、空行を挟んで `documentation` をつなぐ。
 `documentation` が平文なら、全体を平文にする（`detail` を囲まずに先頭の行に置く）。
+`documentation` が文字列なら平文として扱う（LSP 3.17 の `CompletionItem.documentation` の文字列は平文で、ホバーの `MarkedString` の文字列（Markdown）と違う。#682）。
 `additionalTextEdits` は、解決の params の `version` の位置で、一覧の候補と同じ並べ方で `edits` にする。写しの版が params の `version` と違えば、言語サーバーへ送らずに `ok` を偽で答える（`ext/server` の口が行う。言語サーバーは今の中身で計算するので、版が違うと位置を数え直せないため。PR #674 のレビューの推奨 3）。
 本体は、解決の答えの `edits` を、解決を送った版から、確定の時点までの編集でずらす（上の「確定と追加の編集」の「位置のずらし方」）。
 言語サーバーが解決の答えで `additionalTextEdits` を返さなければ、`edits` を省き、本体は一覧の候補の `edits` を使う。
@@ -520,8 +528,12 @@ blink.cmp の preset の `enter` の `<C-k>`（シグネチャを出すか閉じ
 `character` は、その文字が `triggerCharacters` にあるときだけ `TriggerCharacter` で送り、無ければ送らずに無いと答える。
 `retrigger` は、`isRetrigger` を真にして、文字が `triggerCharacters` か `retriggerCharacters` にあれば `TriggerCharacter`、無ければ `ContentChange` で送る。
 `activeSignatureHelp`（前の答え）は送らない。
-答えの `activeSignature`（無ければ 0）のシグネチャの `label` を返し、引数は、シグネチャの `activeParameter`、無ければ答えの `activeParameter` の番号の引数の `label` で範囲を決める。
-引数の `label` が文字列なら、シグネチャの `label` の中で最初に現れる位置、`[start, end]` なら UTF-16 のオフセットとしてバイトに直す。
+答えの `activeSignature`（無いか範囲の外なら 0）のシグネチャの `label` を返し、引数は、シグネチャの `activeParameter`、無ければ答えの `activeParameter` の番号の引数の `label` で範囲を決める。
+どちらも無いか、番号が引数の数の外なら、範囲を付けない（#682）。
+LSP 3.17 はどちらも 0 番とみなすとするが、Neovim 0.12.5（`runtime/lua/vim/lsp/util.lua` の `convert_signature_help_to_markdown_lines`）は付けない側を採る。
+pyright 1.1.410 は、引数を 1 つも打っていない `print(` に `activeParameter` を 5（引数は 5 つ）で答えた（2026-12-16 に確かめた）。
+答えが `ext.SignatureHelpResult.Validate` を通らなければ、`ok` を偽で答えて記録に書く。
+引数の `label` が文字列なら、シグネチャの `label` の中で最初に現れる位置、`[start, end]` なら言語サーバーと決めた位置の数え方（ふつうは UTF-16）のオフセットとしてバイトに直す。
 シグネチャの `label` の改行は空白に替える。
 
 ##### 実物で確かめたこと

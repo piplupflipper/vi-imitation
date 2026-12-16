@@ -364,7 +364,9 @@
         // 色は、上の colors に markdown. で始まる名前（markdown.heading1 など）で書く
       },
       // LSP の言語サーバーを足す例（Python の pyright と ty、TypeScript の vtsls と TypeScript 7）。説明は docs/usage.md の「LSP」にある。
-      // 既定の言語サーバーは Go の gopls だけで、ほかの言語は servers と activation の両方に書く
+      // 既定の言語サーバーは Go の gopls だけで、ほかの言語は servers と activation の両方に書く。
+      // LSP の拡張機能は、インサートモードの補完と、その説明（解決）と、関数の引数の表示（シグネチャ）にも答える（設定は要らない。
+      // スニペットは言語サーバーへ名乗らない）。本体のインサートモードの補完はまだ無いので、今は問い合わせが来ない
       "lsp": {
         // 言語サーバーが対応していれば、インレイヒント（型や引数の名前）を本文の間に出す（本体の既定は出さない。nvim の
         // vim.lsp.inlay_hint.enable に当たる）。実行中は :lsp.inlayHints.toggle で切り替える。色は colors の inlayHint
