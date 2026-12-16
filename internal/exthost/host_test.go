@@ -659,6 +659,31 @@ func TestSendDeliversResultLater(t *testing.T) {
 	}
 }
 
+// SendOptions.Into を渡すと、応答を受け取った goroutine で結果を読み込み、QueryResult.Value で渡す（基本設計 6.3 の 2/2 の
+// 「絞り込みとキーの応答」）。読み込めない結果は Err にし、Value は nil である。
+func TestSendDecodesInto(t *testing.T) {
+	hs := newHarness(t, []Spec{fakeSpec(t, "x", modeNormal, "")}, nil, true)
+	p := ext.MotionResolveParams{Version: 4, Cursor: ext.Position{Line: 2, Byte: 1}, Count: 2}
+	into := &ext.MotionResolveResult{}
+	if _, err := hs.h.Send("x", ext.MethodMotionResolve, p, SendOptions{Tag: "into", Into: into}); err != nil {
+		t.Fatal(err)
+	}
+	qr := hs.waitEvent("query result", func(ev Event) bool { q, ok := ev.(*QueryResult); return ok && q.Tag == "into" }).(*QueryResult)
+	res, ok := qr.Value().(*ext.MotionResolveResult)
+	if qr.Err != nil || !ok || res != into || !res.OK || res.Position != (ext.Position{Line: 2, Byte: 3}) {
+		t.Fatalf("Value = %+v, %v (err %v)", qr.Value(), ok, qr.Err)
+	}
+	// 読み込めない型（結果はオブジェクト）なら誤りにする。
+	var bad []int
+	if _, err := hs.h.Send("x", ext.MethodMotionResolve, p, SendOptions{Tag: "bad", Into: &bad}); err != nil {
+		t.Fatal(err)
+	}
+	qr = hs.waitEvent("bad result", func(ev Event) bool { q, ok := ev.(*QueryResult); return ok && q.Tag == "bad" }).(*QueryResult)
+	if qr.Err == nil || qr.Value() != nil {
+		t.Fatalf("読み込めない結果: err %v, value %v", qr.Err, qr.Value())
+	}
+}
+
 // 拡張機能からの buffer/edit をイベントループへ渡し、その応答を拡張機能へ返す。
 // decoration/set と message/show もイベントとして渡す。
 func TestRequestsFromExtension(t *testing.T) {

@@ -21,7 +21,9 @@ func TestApplyInInsertJoinsUndo(t *testing.T) {
 	if got := s.PendingChanges(); len(got) != 1 || got[0].After != ch.After {
 		t.Errorf("PendingChanges = %+v", got)
 	}
-	s.ShiftPositions(func(p buffer.Position) (buffer.Position, bool) { return buffer.Position{Line: p.Line + 1, Byte: p.Byte}, false })
+	s.ShiftPositions(func(p buffer.Position) (buffer.Position, bool) {
+		return buffer.Position{Line: p.Line + 1, Byte: p.Byte}, false
+	})
 	feedKeys(s, "bar<Esc>q")
 	if got := s.buf.Text(); got != "import\none\nfoobar" {
 		t.Fatalf("text = %q", got)

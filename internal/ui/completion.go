@@ -33,6 +33,13 @@ type CompletionMenu struct {
 	// 置くときは、項目の文字列の欄の右に 1 列を空けて並べる（書き足すテキストと入力の行の組の補完。FR-297）。
 	// 欄に収まらなければ、種類の欄を省いて項目の文字列だけを出す。
 	Kinds []string
+	// LabelDetails は、項目ごとの、項目の文字列のすぐ後ろに空白なしで続ける補足（引数の形など。LSP の labelDetails.detail）である。
+	// nil か空なら続けない。StylePopupDetail で描く（インサートモードの補完。FR-420、FR-423）。項目の文字列の欄の幅に含める。
+	LabelDetails []string
+	// Details は、項目ごとの補足の欄（import 先など。LSP の labelDetails.description）である。nil か、どれも空なら欄を置かない。
+	// 置くときは、項目の文字列の欄の右に 1 列を空けて、種類の欄の前に並べ、StylePopupDetail で描く。
+	// 幅が足りなければ、種類の欄、補足の欄の順に省く（基本設計 6.3 の 2/2 の「絞り込みとキーの応答」）。
+	Details []string
 }
 
 // completionMinWidth は、一覧の項目の欄の最小の列数である（Vim と Neovim の 'pumwidth' の既定の 15）。
@@ -69,6 +76,26 @@ type completionPlace struct {
 	scrollbar   bool
 	// kindAt は、種類の欄（CompletionMenu.Kinds）の最初の列の、col からの差である。0 なら種類の欄を置かない。
 	kindAt int
+	// detailAt は、補足の欄（CompletionMenu.Details）の最初の列の、col からの差である。0 なら補足の欄を置かない。
+	detailAt int
+}
+
+// itemWidth は、項目 i の項目の文字列の欄の表示幅（項目の文字列と、すぐ後ろの補足 LabelDetails の和）を返す。
+func (m *CompletionMenu) itemWidth(i, tabStop int) int {
+	w := StringWidth(m.Items[i], tabStop)
+	if i < len(m.LabelDetails) {
+		w += StringWidth(m.LabelDetails[i], tabStop)
+	}
+	return w
+}
+
+// columnWidth は、欄の文字列 cols の表示幅の最大を返す。
+func columnWidth(cols []string, tabStop int) int {
+	w := 0
+	for _, s := range cols {
+		w = max(w, StringWidth(s, tabStop))
+	}
+	return w
 }
 
 // placeCompletion は、一覧の場所を決める。row は一覧の真下の行（コマンドラインの行）、col は項目を並べ始める列である。
@@ -100,6 +127,14 @@ func (r *Renderer) placeCompletionIn(m *CompletionMenu, row, col, minRow, left, 
 	if p.height < 1 || (p.height == 1 && size > 1) {
 		return p, false
 	}
+	return r.placeCompletionColumns(m, p, col, left, right)
+}
+
+// placeCompletionColumns は、縦の場所（p.top と p.height）を決めた一覧 m の、横の場所と欄を決める。col は項目を並べ始める列で、
+// 一覧は left 列から right 列の手前までに収める。決め方は Neovim 0.12.5 の pum_compute_horizontal_placement と同じである。
+// 幅が足りなければ、種類の欄、補足の欄の順に省く。
+func (r *Renderer) placeCompletionColumns(m *CompletionMenu, p completionPlace, col, left, right int) (completionPlace, bool) {
+	size := len(m.Items)
 	p.scrollbar = p.height < size
 	sb := 0
 	if p.scrollbar {
@@ -107,15 +142,18 @@ func (r *Renderer) placeCompletionIn(m *CompletionMenu, row, col, minRow, left, 
 	}
 	tabStop := tabStopOr(r.tabStop)
 	base := 0
-	for _, it := range m.Items {
-		base = max(base, StringWidth(it, tabStop))
+	for i := range m.Items {
+		base = max(base, m.itemWidth(i, tabStop))
 	}
-	kindW := 0
-	for _, k := range m.Kinds {
-		kindW = max(kindW, StringWidth(k, tabStop))
+	detailW := columnWidth(m.Details, tabStop)
+	if detailW > 0 {
+		// 項目の文字列の欄の後に 1 列を空けて補足の欄を置く（blink.cmp の既定の label と label_description の欄）。
+		p.detailAt = base + 1
+		base += 1 + detailW
 	}
+	kindW := columnWidth(m.Kinds, tabStop)
 	if kindW > 0 {
-		// 項目の文字列の欄の後に 1 列を空けて種類の欄を置く（Neovim の pum の abbr と kind の欄）。
+		// 項目の文字列の欄（補足の欄があればその後）の後に 1 列を空けて種類の欄を置く（Neovim の pum の abbr と kind の欄）。
 		p.kindAt = base + 1
 		base += 1 + kindW
 	}
@@ -145,7 +183,22 @@ func (r *Renderer) placeCompletionIn(m *CompletionMenu, row, col, minRow, left, 
 		// 種類の欄が入らなければ省き、項目の文字列だけを出す。
 		p.kindAt = 0
 	}
+	if p.detailAt > 0 && p.kindAt == 0 && p.detailAt+detailW > p.width {
+		// 種類の欄を省いても補足の欄が入らなければ、補足の欄も省く。
+		p.detailAt = 0
+	}
 	return p, true
+}
+
+// itemLimit は、場所 p の項目の文字列の欄の列数（補足の欄か種類の欄の手前の空白まで）を返す。
+func (p completionPlace) itemLimit() int {
+	switch {
+	case p.detailAt > 0:
+		return p.detailAt - 1
+	case p.kindAt > 0:
+		return p.kindAt - 1
+	}
+	return p.width
 }
 
 // scrollCompletion は、選んでいる項目 sel が見えるように、一番上の行の項目 first を決め直して返す。
@@ -248,14 +301,28 @@ func (r *Renderer) drawCompletionRows(g *Grid, theme Theme, m *CompletionMenu, p
 			g.set(y, x, blank(a))
 		}
 		ip := p
-		if p.kindAt > 0 {
-			// 項目の文字列は種類の欄の手前の空白までに収め、種類は欄の位置から描く。
-			ip.width = p.kindAt - 1
-			if idx < len(m.Kinds) {
-				r.drawText(g, y, p.col+p.kindAt, p.col+p.width, m.Kinds[idx], a)
-			}
+		// 項目の文字列は補足の欄か種類の欄の手前の空白までに収め、補足と種類は欄の位置から描く。
+		ip.width = p.itemLimit()
+		if p.kindAt > 0 && idx < len(m.Kinds) {
+			r.drawText(g, y, p.col+p.kindAt, p.col+p.width, m.Kinds[idx], a)
 		}
-		r.drawCompletionItem(g, y, ip, m.Items[idx], m.Match, a, a.Over(match))
+		da := a
+		if idx != m.Selected {
+			// 補足は名前より目立たない色で描く。選んでいる項目は、選んだ色のまま描く（背景を選んだ色から変えない）。
+			da = a.Over(theme.attr(StylePopupDetail))
+		}
+		if p.detailAt > 0 && idx < len(m.Details) {
+			end := p.col + p.width
+			if p.kindAt > 0 {
+				end = p.col + p.kindAt - 1
+			}
+			r.drawText(g, y, p.col+p.detailAt, end, m.Details[idx], da)
+		}
+		ld := ""
+		if idx < len(m.LabelDetails) {
+			ld = m.LabelDetails[idx]
+		}
+		r.drawCompletionItem(g, y, ip, m.Items[idx], ld, m.Match, a, a.Over(match), da)
 		if p.scrollbar {
 			sa := theme.attr(StylePopupScrollbar)
 			if i >= thumbPos && i < thumbPos+thumbHeight {
@@ -266,19 +333,23 @@ func (r *Renderer) drawCompletionRows(g *Grid, theme Theme, m *CompletionMenu, p
 	}
 }
 
-// drawCompletionItem は、項目 text を row 行目の欄 p に描く。先頭が leader と大文字と小文字を区別せずに同じなら、その部分を ma で描く。
+// drawCompletionItem は、項目 text と、そのすぐ後ろの補足 detail（空なら無い）を row 行目の欄 p に描く。
+// text の先頭が leader と大文字と小文字を区別せずに同じなら、その部分を ma で描く。補足は da で描く。
 // 欄に収まらなければ、右の端の列を completionTrunc にする（右の端が全角文字の右半分なら、左半分を空白にする）。
-func (r *Renderer) drawCompletionItem(g *Grid, row int, p completionPlace, text, leader string, a, ma Attr) {
+func (r *Renderer) drawCompletionItem(g *Grid, row int, p completionPlace, text, detail, leader string, a, ma, da Attr) {
 	tabStop := tabStopOr(r.tabStop)
 	limit := p.col + p.width
 	matched := 0
 	if leader != "" && len(text) >= len(leader) && strings.EqualFold(text[:len(leader)], leader) && utf8.ValidString(text[:len(leader)]) {
 		matched = len(leader)
 	}
-	trunc := StringWidth(text, tabStop) > p.width
+	trunc := StringWidth(text, tabStop)+StringWidth(detail, tabStop) > p.width
 	end := r.drawText(g, row, p.col, limit, text[:matched], ma)
 	if end == p.col+StringWidth(text[:matched], tabStop) {
-		r.drawText(g, row, end, limit, text[matched:], a)
+		end = r.drawText(g, row, end, limit, text[matched:], a)
+		if detail != "" && end == p.col+StringWidth(text, tabStop) {
+			r.drawText(g, row, end, limit, detail, da)
+		}
 	}
 	if trunc && p.width > 0 {
 		x := limit - 1

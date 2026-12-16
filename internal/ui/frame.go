@@ -327,6 +327,10 @@ type Frame struct {
 	// Completion は、コマンドラインの補完の候補の一覧である（FR-197）。nil なら出さない。コマンドラインモードのときだけ、
 	// コマンドラインの行の真上に描く（drawCompletion）。CommandLinePopup なら、入力の枠のすぐ下に描く（drawPaletteMenu。FR-217）。
 	Completion *CompletionMenu
+	// InsertCompletion は、インサートモードの補完の候補の一覧である（FR-420）。nil なら出さない。Start は、カーソルの行の中の、
+	// 項目を並べ始めるバイトの位置である。カーソルの行の下に、入らなければ上に描く（drawInsertMenu）。
+	// フォーカスのあるポップアップ（Float.Focused）か一覧（List）を出していれば描かない。
+	InsertCompletion *CompletionMenu
 	// CommandLinePopup は、コマンドラインモードの入力（CommandLine と CommandLineType）を、最後の行の代わりに、
 	// 画面の上の中央のポップアップの枠の中に描くかである（設定の commandLine.popup。FR-215。drawCommandLinePopup）。
 	// 枠を置けないほど画面が狭いか低いときは、false のときと同じく最後の行に描く。1 行の入力の問い（Input）も、同じく枠に描く
