@@ -146,6 +146,8 @@ type completionAnswer struct {
 	stale bool
 	// resolveProvider は、答えた時点で言語サーバーが completionItem/resolve を持っていたかである。
 	resolveProvider bool
+	// evicted は、押し出した答えの控え（anchorAnswers の doc）であることを表す。stale も真である。
+	evicted bool
 	// languageID は、説明のコードの囲みの言語である。
 	languageID string
 	// items は、ID（添字の 10 進）から候補への表である。
@@ -155,7 +157,11 @@ type completionAnswer struct {
 // 解決のために覚える答えの数（仮）。
 const (
 	// maxAnswersPerAnchor は、1 つの起点（completionStore の doc）で覚える答えの数である。
-	maxAnswersPerAnchor = 8
+	// 解決に要るのは利用者がいま見ている一覧の答えで、問い合わせ直しを数回挟んでも 4 個で足りる（PR #684 のオーケストレータの決め）。
+	// vtsls の 1000 個の答えを 8 起点ぶん覚えた拡張機能の RSS は、8 個で約 39 MB、4 個で約 26 MB だった。
+	maxAnswersPerAnchor = 4
+	// maxEvictedPerAnchor は、1 つの起点で、押し出した答えの控え（evicted）を覚える数である。
+	maxEvictedPerAnchor = 16
 	// maxAnchors は、1 つのバッファで覚える起点の数である。
 	maxAnchors = 8
 )
@@ -188,9 +194,26 @@ func (s *completionStore) gen(id ext.BufferID) uint64 {
 }
 
 // anchorAnswers は、1 つの起点の答えである。answers は Seq の昇順である。
+//
+// evicted は、maxAnswersPerAnchor を超えて押し出した答えの控えで、Seq の昇順に maxEvictedPerAnchor 個まで持つ。
+// 控えは、候補ごとに一覧の候補が追加の編集を持っていたか（keptItem.hasEdits）だけを残し、送り返す候補と説明を捨てたものである。
+// 押し出した答えの候補の解決には、再起動の後と同じ規則（staleResolve）で答える。控えを持たずに ok を偽で答えると、vtsls の候補
+// （自動の import は解決の答えにだけある）が import の無いまま知らせなしに入るためである。
 type anchorAnswers struct {
 	at      ext.Position
 	answers []*completionAnswer
+	evicted []*completionAnswer
+}
+
+// evict は、答え a を、押し出した答えの控えにする。
+func evict(a *completionAnswer) *completionAnswer {
+	items := make([]keptItem, len(a.items))
+	for i, it := range a.items {
+		items[i] = keptItem{hasEdits: it.hasEdits}
+	}
+	return &completionAnswer{
+		seq: a.seq, c: a.c, p: a.p, stale: true, evicted: true, resolveProvider: a.resolveProvider, languageID: a.languageID, items: items,
+	}
 }
 
 // put は、バッファ id の起点 at の答え a を覚え、数の上限を超えた古いものを捨てる。
@@ -222,8 +245,16 @@ func (s *completionStore) put(id ext.BufferID, gen uint64, at ext.Position, a *c
 	// 応答は送った順に届くとは限らないので、Seq の順に差し込む。
 	j, _ := slices.BinarySearchFunc(aa.answers, a.seq, func(x *completionAnswer, seq uint64) int { return cmp.Compare(x.seq, seq) })
 	aa.answers = slices.Insert(aa.answers, j, a)
-	if len(aa.answers) > maxAnswersPerAnchor {
-		aa.answers = slices.Delete(aa.answers, 0, len(aa.answers)-maxAnswersPerAnchor)
+	if n := len(aa.answers) - maxAnswersPerAnchor; n > 0 {
+		for _, old := range aa.answers[:n] {
+			e := evict(old)
+			k, _ := slices.BinarySearchFunc(aa.evicted, e.seq, func(x *completionAnswer, seq uint64) int { return cmp.Compare(x.seq, seq) })
+			aa.evicted = slices.Insert(aa.evicted, k, e)
+		}
+		aa.answers = slices.Delete(aa.answers, 0, n)
+		if len(aa.evicted) > maxEvictedPerAnchor {
+			aa.evicted = slices.Delete(aa.evicted, 0, len(aa.evicted)-maxEvictedPerAnchor)
+		}
 	}
 	return true
 }
@@ -238,9 +269,11 @@ func (s *completionStore) lookup(id ext.BufferID, seq uint64, itemID string) (a 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, aa := range s.bufs[id] {
-		for _, a := range aa.answers {
-			if a.seq == seq && n >= 0 && n < len(a.items) {
-				return a, a.items[n], a.stale, true
+		for _, list := range [][]*completionAnswer{aa.answers, aa.evicted} {
+			for _, a := range list {
+				if a.seq == seq && n >= 0 && n < len(a.items) {
+					return a, a.items[n], a.stale, true
+				}
 			}
 		}
 	}
@@ -637,7 +670,9 @@ func completionKindName(k int) string {
 // 解決の答えの additionalTextEdits は、欄が無いか null なら edits を省き、[] なら ext.NoCompletionEdits() にし、
 // 編集があれば解決の版（params の Version）の位置にする。ext.ValidateCompletionEdits を通らなければ、空の配列にして editsDropped を立てる。
 // 解決の答えの textEdit と insertText は本体へ送らない（ext.CompletionResolveResult の doc）。
-// 答えた言語サーバーのプロセスが終わったか、稼働しているプロセスが替わった（再起動した）なら、言語サーバーへ送らずに staleResolve で答える。
+// 答えた言語サーバーのプロセスが終わったか、稼働しているプロセスが替わった（再起動した）か、答えを maxAnswersPerAnchor を超えて
+// 押し出した（控えだけが残る）なら、言語サーバーへ送らずに staleResolve で答える。言語サーバーが解決を持たず、押し出した答えなら、
+// ok を偽で答える。
 //
 // req: FR-432
 func (x *extension) completionResolve(
@@ -650,6 +685,11 @@ func (x *extension) completionResolve(
 		return
 	}
 	if !a.resolveProvider {
+		if a.evicted {
+			// 説明は捨てた。追加の編集は一覧の候補のまま本体が持っている（解決で変わらない）ので、ok を偽で答えてよい。
+			reply(ext.CompletionResolveResult{}, nil)
+			return
+		}
 		text, format := resolveDocumentation(a.languageID, it.detail, it.documentation)
 		reply(ext.CompletionResolveResult{OK: true, Documentation: text, Format: format}, nil)
 		return

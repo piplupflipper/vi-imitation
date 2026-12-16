@@ -484,6 +484,47 @@ func TestCompletionResolveAfterRestart(t *testing.T) {
 	}
 }
 
+// TestCompletionResolveEvicted は、同じ起点で maxAnswersPerAnchor を超えて押し出された答えの候補の解決に、言語サーバーへ送らず、
+// 再起動の後と同じ規則で答えることを確かめる。一覧の候補が追加の編集を持たない vtsls の候補は editsDropped を立て、
+// 持つ pyright の候補と、解決を持たない gopls の候補は ok を偽で答える（本体は一覧の候補の edits のまま入れる）。
+//
+// req: FR-432
+func TestCompletionResolveEvicted(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		at         ext.Position
+		dropped    bool
+	}{
+		{"vtsls", vtslsText, pos(1, 7), true},
+		{"pyright", pyrightText, pos(5, 12), false},
+		{"gopls", goplsText, pos(6, 4), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startCompletionHost(t, tc.name, tc.text)
+			for seq := uint64(1); seq <= maxAnswersPerAnchor+1; seq++ {
+				if res := h.complete(tc.at, seq, ext.CompletionTrigger{Kind: ext.CompletionInvoked}); len(res.Items) == 0 {
+					t.Fatalf("seq %d: no items", seq)
+				}
+			}
+			r := h.resolve(1, "0")
+			if tc.dropped {
+				if !r.OK || !r.EditsDropped || r.Edits == nil || len(*r.Edits) != 0 {
+					t.Errorf("resolve of a pushed-out answer = %+v, want editsDropped", r)
+				}
+			} else if r.OK {
+				t.Errorf("resolve of a pushed-out answer = %+v, want ok false", r)
+			}
+			if n := len(h.lspRequests(lspCompletionResolve)); n != 0 {
+				t.Errorf("completionItem/resolve sent %d times", n)
+			}
+			// 押し出されていない答えは、ふつうに解決する。
+			if r := h.resolve(maxAnswersPerAnchor+1, "0"); !r.OK || r.EditsDropped {
+				t.Errorf("resolve of the latest answer = %+v", r)
+			}
+		})
+	}
+}
+
 // TestCompletionCancel は、言語サーバーの答えを待つ間も ping に答えることと、本体の $/cancel を言語サーバーへの $/cancelRequest に
 // 伝えること、取り消した問い合わせに RequestCancelled（-32800）で答えることを確かめる。
 //

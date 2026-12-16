@@ -382,9 +382,15 @@ func TestCompletionStore(t *testing.T) {
 	answer := func(seq uint64) *completionAnswer {
 		return &completionAnswer{seq: seq, items: []keptItem{{detail: fmt.Sprint(seq)}}}
 	}
+	// has は、Seq の答えを（押し出した控えでなく）そのまま覚えているかを返す。
 	has := func(seq uint64, id string) bool {
-		_, _, _, ok := s.lookup(1, seq, id)
-		return ok
+		_, _, stale, ok := s.lookup(1, seq, id)
+		return ok && !stale
+	}
+	// evicted は、Seq の答えを押し出した控えとして覚えているかを返す。
+	evicted := func(seq uint64) bool {
+		a, _, stale, ok := s.lookup(1, seq, "0")
+		return ok && stale && a.evicted
 	}
 	// client A の起点 a に 1 つ答えた後、client B が起点 b で 20 回打った。
 	s.put(1, 0, a, answer(1))
@@ -394,18 +400,34 @@ func TestCompletionStore(t *testing.T) {
 	if _, it, _, ok := s.lookup(1, 1, "0"); !ok || it.detail != "1" {
 		t.Error("the answer at anchor a was pushed out by anchor b")
 	}
+	// 起点 b の 20 個のうち、直近の maxAnswersPerAnchor（4）個をそのまま、残りの 16 個を控えとして覚える。
 	for seq := uint64(2); seq < 22; seq++ {
-		if want := seq >= 22-maxAnswersPerAnchor; has(seq, "0") != want {
-			t.Errorf("seq %d kept = %v, want %v", seq, !want, want)
+		if want := seq >= 22-maxAnswersPerAnchor; has(seq, "0") != want || evicted(seq) == want {
+			t.Errorf("seq %d: kept %v evicted %v, want kept %v", seq, has(seq, "0"), evicted(seq), want)
 		}
+	}
+	if _, it, _, _ := s.lookup(1, 2, "0"); it.detail != "" {
+		t.Errorf("an evicted answer kept its detail %q", it.detail)
 	}
 	// 応答が送った順に届かなくても、Seq の大きいものを残す。
 	s.put(1, 0, b, answer(5))
 	if has(5, "0") {
 		t.Error("an older answer delivered late pushed out a newer one")
 	}
+	for seq := uint64(22 - maxAnswersPerAnchor); seq < 22; seq++ {
+		if !has(seq, "0") {
+			t.Errorf("seq %d was pushed out by a late older answer", seq)
+		}
+	}
 	if has(1, "1") || has(1, "x") {
 		t.Error("lookup of an unknown or non-numeric id succeeded")
+	}
+	// 控えは起点ごとに maxEvictedPerAnchor 個まで。
+	for seq := uint64(22); seq < 22+maxEvictedPerAnchor; seq++ {
+		s.put(1, 0, b, answer(seq))
+	}
+	if evicted(3) {
+		t.Error("an evicted answer was kept beyond maxEvictedPerAnchor")
 	}
 	// 起点は直近の maxAnchors 個まで。
 	for i := range maxAnchors {
