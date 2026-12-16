@@ -355,11 +355,16 @@ func TestConsoleCompleteReplay(t *testing.T) {
 //
 // req: FR-297
 func TestConsoleCompleteReplayCombining(t *testing.T) {
-	for _, tt := range []struct{ name, typed, want string }{
-		{"結合文字", testEAcute, testEAcute + "clair"},
-		{"全角文字", "あ", "あいう"},
-		{"異体字セレクター", testHeart, testHeart + "ok"},
-		{"ZWJ の絵文字", testFamily2, testFamily3},
+	for _, tt := range []struct {
+		name, typed, want string
+		// bs は、記録する <BS> の数（打った語を、結合文字を前の文字と一緒にした 1 文字ずつ数えたもの）である。
+		// ZWJ（U+200D）は結合文字でないので、ZWJ でつないだ 2 人の絵文字は 3 文字に数える。
+		bs int
+	}{
+		{"結合文字", testEAcute, testEAcute + "clair", 1},
+		{"全角文字", "あ", "あいう", 1},
+		{"異体字セレクター", testHeart, testHeart + "ok", 1},
+		{"ZWJ の絵文字", testFamily2, testFamily3, 3},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			h := startComplete(t)
@@ -374,6 +379,10 @@ func TestConsoleCompleteReplayCombining(t *testing.T) {
 			once := "x " + tt.want
 			if mi := h.cmenu(); mi.input != once {
 				t.Fatalf("記録した後: %q, want %q", mi.input, once)
+			}
+			// 記録は、<C-n> を外し、<CR> を <BS> と入れた文字列に置き換えたものである（<BS> は "\x08"、<Esc> は "\x1b"）。
+			if got, want := h.regOf('q').Text, "Ax "+tt.typed+strings.Repeat("\x08", tt.bs)+tt.want+"\x1b"; got != want {
+				t.Errorf("記録 = %q, want %q", got, want)
 			}
 			h.keys("@q")
 			h.settle()
@@ -557,4 +566,160 @@ func TestConsoleCompletePane(t *testing.T) {
 	if mi.input != "x.alps" || mi.items != "" {
 		t.Errorf("ペインで入れた後: %+v", mi)
 	}
+}
+
+// completePending は、中央のポップアップの組の、答えを待っている補完の問い合わせの番号（待っていなければ 0）を返す。
+func (h *harness) completePending() (seq uint64) {
+	h.settle()
+	h.e.do(func() { seq = h.e.float.con.comp.pending })
+	return seq
+}
+
+// allCompleteWords は、fakeCompleteWords のすべての語を , でつないだもの（"(" の後の一覧）である。
+func allCompleteWords() string {
+	var all []string
+	for _, w := range fakeCompleteWords {
+		all = append(all, w.word)
+	}
+	return strings.Join(all, ",")
+}
+
+// 答えを待つ間に打ち足した文字では、次の答えを待たずに、前の答えの候補を、置き換える範囲の始まりからカーソルまでの文字で
+// 始まるもの（大文字と小文字を区別しない）に絞り込んで出す。絞り込んで候補が無くなれば一覧を出さない。
+//
+// req: FR-297
+func TestConsoleCompleteNarrowWhilePending(t *testing.T) {
+	h := startComplete(t)
+	h.keys("slow (")
+	h.waitMenu(allCompleteWords())
+	h.keys("AL")
+	if mi := h.cmenu(); mi.items != "alpha,alps" || mi.input != "slow (AL" {
+		t.Fatalf("打ち足した直後: %+v", mi)
+	}
+	// 偽の拡張機能は大文字の AL で始まる語を返さないので、答えが届いていれば一覧は空になっている。
+	if h.completePending() == 0 {
+		t.Fatal("打ち足した直後に答えが届いていた（試験の前提が崩れた）")
+	}
+	h.keys("Z")
+	if mi := h.cmenu(); mi.items != "" || mi.input != "slow (ALZ" {
+		t.Fatalf("候補の無い文字を打ち足した後: %+v", mi)
+	}
+	h.keys("<BS>")
+	if mi := h.cmenu(); mi.items != "alpha,alps" {
+		t.Fatalf("消して戻した後: %+v", mi)
+	}
+	h.eventually("答え", func() bool { return h.e.float.con.comp.pending == 0 })
+	if mi := h.cmenu(); mi.items != "" {
+		t.Errorf("答えの後: %+v", mi)
+	}
+}
+
+// 選んでいた候補は、絞り込んで添字が変わっても、同じ候補を選んだままにする。絞り込んで外れた候補を選んでいたなら、
+// 選んでいない状態に戻し、答えが届いても選び直さない。<CR> は一覧を閉じて中身を送る（PR #428 のレビューの必須 2）。
+//
+// req: FR-297
+func TestConsoleCompleteKeepSelectionMoves(t *testing.T) {
+	h := startComplete(t)
+	h.keys("slow (")
+	h.waitMenu(allCompleteWords())
+	h.keys("<C-n><C-n><C-n>")
+	if mi := h.cmenu(); mi.selected != 2 {
+		t.Fatalf("beta を選んだ: %+v", mi)
+	}
+	h.keys("b")
+	if mi := h.cmenu(); mi.items != "beta" || mi.selected != 0 {
+		t.Fatalf("b を打ち足した直後: %+v", mi)
+	}
+	h.eventually("答え", func() bool { return h.e.float.con.comp.pending == 0 })
+	if mi := h.cmenu(); mi.items != "beta" || mi.selected != 0 {
+		t.Fatalf("答えの後: %+v", mi)
+	}
+	h.keys("<C-u>slow (")
+	h.waitMenu(allCompleteWords())
+	h.keys("<C-n><C-n><C-n>a")
+	if mi := h.cmenu(); mi.items != "alpha,alps" || mi.selected != -1 {
+		t.Fatalf("外れる文字を打ち足した直後: %+v", mi)
+	}
+	h.eventually("答え", func() bool { return h.e.float.con.comp.pending == 0 })
+	if mi := h.cmenu(); mi.items != "alpha,alps" || mi.selected != -1 {
+		t.Fatalf("答えの後: %+v", mi)
+	}
+	h.keys("<CR>")
+	h.waitSeen("kind=1 item=slow (a key=")
+}
+
+// マクロの記録は、補完のキー（一覧を閉じる <C-e>、問い合わせる <C-@>、選ぶ <C-n>、<Tab>、<C-p>、答えを待つ間の <C-e>）を外し、
+// 候補を入れた <CR> を、打った語を消す <BS> と入れた文字列に置き換える。答えを待つ間の <C-e> の後は、遅れて答えが届いても
+// 一覧を出さない。
+//
+// req: FR-297
+func TestConsoleCompleteRecord(t *testing.T) {
+	h := startComplete(t)
+	h.keys("<Esc>qqA")
+	h.keys("al")
+	h.waitMenu("alpha,alps")
+	h.keys("<C-e>")
+	if mi := h.cmenu(); mi.items != "" {
+		t.Fatalf("<C-e> の後: %+v", mi)
+	}
+	h.keys("<C-@>")
+	h.waitMenu("alpha,alps")
+	h.keys("<C-n><Tab><C-p><CR>")
+	h.keys(" slow b<C-e>")
+	time.Sleep(2 * slowDelay)
+	if mi := h.cmenu(); mi.items != "" || mi.input != "alpha slow b" {
+		t.Fatalf("答えを待つ間の <C-e> の後: %+v", mi)
+	}
+	h.keys("<Esc>q")
+	h.settle()
+	if got, want := h.regOf('q').Text, "Aal\x08\x08alpha slow b\x1b"; got != want {
+		t.Errorf("記録 = %q, want %q", got, want)
+	}
+}
+
+// 補完で入れた候補を記録した、自分を呼ぶマクロ（qqA al<C-n><CR><Esc>@qq の後の @q）は、再生で問い合わせず、入れ子の上限で止まる。
+// 大きな回数の再生は <C-c> で止まり、その後の打鍵では今までどおり問い合わせて一覧を出す。
+//
+// req: FR-297
+func TestConsoleCompleteMacroLimitAndInterrupt(t *testing.T) {
+	h := startComplete(t)
+	h.keys("<Esc>qqA al")
+	h.waitMenu("alpha,alps")
+	h.keys("<C-n><CR><Esc>@qq")
+	h.settle()
+	if mi := h.cmenu(); mi.input != " alpha" {
+		t.Fatalf("記録した後: %+v", mi)
+	}
+	before := h.completeSeq()
+	h.keys("@q")
+	h.settle()
+	// 記録した 1 回と、@q から入れ子の上限（internal/command の maxPlayDepth の 100）までの再生の 100 回である。
+	if mi := h.cmenu(); mi.input != strings.Repeat(" alpha", 101) || mi.mode != command.ModeNormal {
+		t.Fatalf("再帰の再生の後: %d 回, mode %v", strings.Count(mi.input, "alpha"), mi.mode)
+	}
+	if seq := h.completeSeq(); seq != before {
+		t.Errorf("再生で問い合わせた: %d → %d", before, seq)
+	}
+
+	h.keys("qwA al")
+	h.waitMenu("alpha,alps")
+	h.keys("<C-n><CR><Esc>q")
+	h.settle()
+	h.keys("999999999@w")
+	deadline := time.Now().Add(10 * time.Second)
+	for h.e.forwarded.Load() != h.sent || !h.e.keys.empty() {
+		if time.Now().After(deadline) {
+			t.Fatal("再生が始まらない")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	h.keys("<C-c>")
+	// 組は中身の変化を拡張機能へ知らせ、偽の拡張機能の知らせがメッセージとその履歴を埋めるので、「中断しました」は見ない。
+	// 999999999 回の再生は、止まらなければ settle の期限（10 秒）に収まらない。
+	h.settle()
+	if mi := h.cmenu(); mi.mode != command.ModeNormal || mi.items != "" {
+		t.Fatalf("中断の後: mode %v, items %q", mi.mode, mi.items)
+	}
+	h.keys("A be")
+	h.waitMenu("beta")
 }
