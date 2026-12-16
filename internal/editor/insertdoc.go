@@ -34,7 +34,7 @@ var docScrollKeys = editcmd.MustParseKeys("<C-f><C-b>")
 
 // insertDoc は、1 つの client の、補完の候補の説明の窓の状態である（insertCompletion.doc）。
 type insertDoc struct {
-	// sel は、窓が追っている選んだ候補（答えの番号と、答えの中の添字）で、hasSel が偽なら何も選んでいない。
+	// sel は、窓が追っている選んだ候補で、hasSel が偽なら何も選んでいない。
 	sel    docKey
 	hasSel bool
 	// on は、窓を出すことである（選んでから completion.documentationDelayMs が経ったか、<C-@> で出した）。
@@ -48,11 +48,11 @@ type insertDoc struct {
 	scroll int
 }
 
-// docKey は、選んだ候補を見分ける鍵（候補を受け取った問い合わせの番号と、答えの中の添字）である。
-// 解決のできない候補は ID を持たないことがあるので、resolveKey でなく添字で見分ける。
+// docKey は、選んだ候補を見分ける鍵（名前、補足、入れる文字列。選んだ候補を保つ「同じ候補」の判定 insertCompleteOptions.Same と同じ）
+// である。「候補は途中まで」の問い直し（gopls は打つたびに問い直す）で答えが替わっても、同じ候補を選んだままなら、選び替えたとして
+// 扱わない（<C-@> で閉じた窓が、打ち足すたびに遅れの後に出直さないため）。
 type docKey struct {
-	seq   uint64
-	index int
+	label, labelDetail, description, text string
 }
 
 // stopTimer は、出すまでの遅れのタイマーを止める。
@@ -82,7 +82,7 @@ func (e *Editor) syncInsertDoc(c *clientView, ic *insertCompletion) {
 		d.reset()
 		return
 	}
-	key := docKey{seq: ic.ans.seq, index: it.Index}
+	key := docKey{label: it.Label, labelDetail: it.LabelDetail, description: it.Description, text: it.InsertText()}
 	if !d.hasSel || d.sel != key {
 		d.sel, d.hasSel = key, true
 		if !d.on {
@@ -95,7 +95,7 @@ func (e *Editor) syncInsertDoc(c *clientView, ic *insertCompletion) {
 		e.setInsertDoc(d, nil)
 		return
 	}
-	entry := ic.resolves[resolveKey{seq: key.seq, id: item.ID}]
+	entry := ic.resolves[resolveKey{seq: ic.ans.seq, id: item.ID}]
 	switch {
 	case entry == nil || !entry.done:
 		// 答えを待っている。前の説明を出したままにする。

@@ -318,6 +318,37 @@ func TestInsertDocKeys(t *testing.T) {
 	}
 }
 
+// <C-@> で閉じた窓は、「候補は途中まで」の問い直しで答えが替わっても、同じ候補を選んだままなら出し直さない。
+// 打ち足しの間も、同じ候補の説明は送った位置を保つ（FR-427）。
+//
+// req: FR-427
+func TestInsertDocSameCandidateAcrossAnswers(t *testing.T) {
+	h := startInsertComplete(t, "\n", Config{Options: map[string]option.Value{option.CompletionDocumentationDelayMs: option.IntValue(0)}})
+	h.keys("idql")
+	h.waitIMenu("dqlong,dqslow,dqfail")
+	h.keys("<Tab>")
+	h.waitIDoc(dqlongDoc)
+	h.keys("<C-f>")
+	before := h.completeSentCount()
+	h.keys("o")
+	h.waitIMenu("dqlong,dqslow")
+	if n := h.completeSentCount(); n == before {
+		t.Fatal("打ち足しで問い直していない（試験の前提が崩れた）")
+	}
+	h.waitIDoc(dqlongDoc)
+	if d := h.idoc(); d == nil || d.Scroll != docScrollLines {
+		t.Errorf("問い直した後の窓 = %+v", d)
+	}
+	h.keys("<C-@>")
+	h.waitIDoc("")
+	h.keys("n")
+	h.waitIMenu("dqlong")
+	time.Sleep(100 * time.Millisecond)
+	if d := h.idoc(); d != nil {
+		t.Errorf("閉じた窓が問い直しの後に出直した")
+	}
+}
+
 // 説明の窓は client ごとに持ち、選んだ client の画面にだけ出す。フォーカスを失った client でも、遅れの後に出す。
 // ほかの client がキーを打っている間に遅れが過ぎても、選んだ client の窓に出す（FR-427）。
 //

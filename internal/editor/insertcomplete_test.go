@@ -103,7 +103,8 @@ func fakeCompletionAnswer(b *server.Buffer, p *ext.CompletionRequestParams) ext.
 			}
 			return res
 		case strings.HasPrefix(word, "dq"):
-			// 説明の窓の試験の候補（insertdoc_test.go の docCands）。
+			// 説明の窓の試験の候補（insertdoc_test.go の docCands）。gopls と同じく「候補は途中まで」と答え、打つたびに問い直させる。
+			res.Incomplete = true
 			for i, c := range docCands {
 				if ok, _ := ext.MatchCompletion(word, c.label); ok {
 					res.Items = append(res.Items, ext.CompletionItem{
