@@ -390,18 +390,18 @@ func procsWithArg(arg string) []int {
 	return out
 }
 
-// waitProcs は、コマンド行に arg を含むプロセスが n 個になるまで待ち、その pid を返す。
-func waitProcs(t *testing.T, arg string, n int) []int {
+// waitLeft は、置いていった 2 つの子（コマンド行に書くファイルのパスの頭 out を含むプロセス）が揃うまで待ち、その pid を返す。
+func waitLeft(t *testing.T, out string) []int {
 	t.Helper()
 	deadline := time.Now().Add(testTimeout)
 	var got []int
 	for time.Now().Before(deadline) {
-		if got = procsWithArg(arg); len(got) == n {
+		if got = procsWithArg(out); len(got) == 2 {
 			return got
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("processes with %q = %v, want %d", arg, got, n)
+	t.Fatalf("left children with %q = %v, want 2", out, got)
 	return nil
 }
 
@@ -436,7 +436,7 @@ func leftHost(t *testing.T, delay time.Duration) (*host, string) {
 func TestLeftChildrenKeptUntilStopTimeout(t *testing.T) {
 	t.Run("short", func(t *testing.T) {
 		h, out := leftHost(t, time.Second)
-		pids := waitProcs(t, out, 2)
+		pids := waitLeft(t, out)
 		h.waitEnded()
 		for _, suffix := range []string{"-same", "-new"} {
 			deadline := time.Now().Add(testTimeout)
@@ -456,7 +456,7 @@ func TestLeftChildrenKeptUntilStopTimeout(t *testing.T) {
 	})
 	t.Run("long", func(t *testing.T) {
 		h, out := leftHost(t, 4*time.Second)
-		pids := waitProcs(t, out, 2)
+		pids := waitLeft(t, out)
 		begin := time.Now()
 		h.waitEnded()
 		if elapsed := time.Since(begin); elapsed >= h.d.timeouts.stop {
@@ -489,7 +489,7 @@ func TestLeftChildrenKeptUntilStopTimeout(t *testing.T) {
 // req: FR-440
 func TestLeftChildrenStoppedOnNextStart(t *testing.T) {
 	h, out := leftHost(t, 4*time.Second)
-	pids := waitProcs(t, out, 2)
+	pids := waitLeft(t, out)
 	h.waitEnded()
 	h.drainOpens()
 	begin := time.Now()
@@ -541,7 +541,7 @@ func TestLeftChildrenExtensionKilled(t *testing.T) {
 	h.mustExec(cmdStart, 0)
 	h.waitSigns(bp2, exec2)
 	h.mustExec(cmdContinue, 0)
-	pids := waitProcs(t, out, 2)
+	pids := waitLeft(t, out)
 	// アダプターが終わり、見張りが子孫を残している間に、拡張機能のプロセスグループへ SIGKILL を送る。
 	waitFakePIDs(t, cmd.Process.Pid, 0)
 	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
