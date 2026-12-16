@@ -675,7 +675,7 @@ Vim の `mapleader` は、マッピングを定義した時点の値で置き換
 | `label` | ラベル（C の `goto` の飛び先、Rust のライフタイム、YAML のアンカーなど）の名前（構文の色。基本設計 6.1） | 書いていなければ、`keyword` の今の色を引き継ぐ（Vim の `Label` と同じ対応）。同梱の iceberg は `#b4be82` を書いている |
 | `visual` | ビジュアルモードの選択の範囲 | 反転 |
 | `statusline` | ステータス行 | 反転と太字 |
-| `statuslinenc` | 出力の欄の下の行 | 反転 |
+| `statuslinenc` | 出力の欄の下の行。端末のフォーカスの無いペインのステータス行（[フォーカスの無いペインのステータス行](#フォーカスの無いペインのステータス行)） | 反転 |
 | `statusline.<部品の ID>` | ステータス行の部品（`statusline.mode`、`statusline.name`、`statusline.modified`、`statusline.readonly`、`statusline.filetype`、`statusline.recording`、`statusline.ruler`、`statusline.position`）。`statusline` の上に重ねる | なし |
 | `statusline.mode.normal`、`statusline.mode.insert`、`statusline.mode.visual`、`statusline.mode.commandline` | モードごとのモードの部品。`statusline.mode` の上に重ねる。`visual` は文字単位と行単位の両方 | なし |
 | `statusline.ext` | 拡張機能が足した部品。`statusline`（タブの行では `tabline.fill`）の上に重ね、その上に拡張機能が部品ごとに選んだ色を重ねる | なし |
@@ -879,6 +879,48 @@ Nerd Font のグリフは 1 列と数える（記号と同じく Vim の `'ambiw
 幅が足りなければ、本体の部品（モード、名前の末尾の 20 列、位置など）より先に、拡張機能の部品を幅の広いものから切り詰め（末尾を `>` にする）、それでも足りなければ落とす。
 1 つの部品の中身は 256 文字までで、超えた分は捨てる。
 `.` を含む ID を、どの拡張機能も足していなければ、起動時に設定の誤りとして知らせて出さない。
+
+### フォーカスの無いペインのステータス行
+
+本体は、端末にフォーカスの通知を求める。
+端末がフォーカスを失ったと知らせたペインでは、ステータス行を `statuslinenc` の色（[配色](#配色)）で描き、モードの名前（`NORMAL`、`INSERT` など）を出さない。
+名前、未保存の印、カーソルの位置などのほかの部品は、そのまま出す。
+フォーカスが戻ると、`statusline` の色とモードの名前に戻る。
+デバッグの情報のペインやファイラのペインのように、拡張機能が分割したペインに開いた部品も、同じく描き分ける。
+
+```text
+フォーカスのあるペイン:  NORMAL  /work/main.go [+]                    12,5  Top
+フォーカスの無いペイン:  /work/main.go [+]                            12,5  Top
+```
+
+通知を 1 回も受けていないペイン（通知を送らない端末の中、tmux の `focus-events` が `off`）は、今までどおり、いつもフォーカスのあるペインとして描く。
+本体は tmux の設定を変えないので、tmux の中で使うときは `~/.tmux.conf` で `focus-events` を `on` にする（tmux 3.4 の既定は `off`）。
+`on` にすると、通知を求めるほかのプログラム（Vim など）にも通知が届くようになる。
+外側の端末が通知を送らなくても、tmux の中のペインを移ったときの通知は届く。
+
+```sh
+# ~/.tmux.conf
+set -g focus-events on
+```
+
+既定の色では、`statusline` は反転と太字、`statuslinenc` は反転だけなので、違いは太字とモードの名前の有無である。
+見分けにくければ、`colors` で `statuslinenc` の色を変える（[配色](#配色)）。
+ステータス行の部品の色（`statusline.` で始まる名前）は、フォーカスの無いペインでは `statuslinenc` の属性の上に重ねる。
+
+```jsonc
+{
+  "colors": {
+    "statuslinenc": { "fg": 8, "reverse": true },
+  },
+}
+```
+
+フォーカスの通知はキーとして扱わない。
+インサートモードで文字にならず、マクロの記録とドットリピートに残らず、`g` の後や `d` の後のキーの待ちも取り消さない（Vim 9.1 と Neovim 0.12.5 と同じ）。
+`:!` で端末を外部のコマンドへ渡している間は通知を止め、コマンドへ届けない。
+`:!` の間にペインを移ったときは、本体の画面は戻った後も、次にペインを移るまで前の状態のまま描く（tmux 3.4 は、通知を求め直したときに今のフォーカスを知らせないため）。
+最後にキーを打った client で決める表示（[スクロールバー](#スクロールバー)の `scrollbar.currentOnly`）は、フォーカスの通知では変わらない。
+herdr と herdr app の中で通知が届くかは確かめていない。
 
 ### タブの行
 

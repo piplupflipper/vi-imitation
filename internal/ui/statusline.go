@@ -142,6 +142,9 @@ func modeStyle(m Mode) string {
 func (r *Renderer) statusSegs(ids []string, theme Theme, base Attr, text Text, f *Frame, cur cursorPlace) []statusSeg {
 	var segs []statusSeg
 	for _, id := range ids {
+		if f.Unfocused && id == StatusPartMode {
+			continue // フォーカスの無い端末の画面には、モードの名前を出さない（FR-415）
+		}
 		s, styles := r.statusPart(id, text, f, cur)
 		if s == "" {
 			continue
@@ -259,9 +262,16 @@ func (r *Renderer) fitName(segs []statusSeg, width int) {
 // 2 つの列が同じなら表示の列を省き、空の行では "0-1" と出す。範囲の位置は Vim と同じく All、Top、Bot、または上に隠れた行の割合である。
 // 編集を禁止したバッファでは、編集の禁止の印（既定は [RO]）を出す（FR-87）。
 //
-// req: FR-87, FR-92
+// 端末がフォーカスを失ったと知らされた画面（Frame.Unfocused）では、地の色を StyleStatusLineNC（Vim の StatusLineNC）にし、
+// モードの名前の部品を出さない（FR-415）。ほかの部品の色は、地の色の上に今までどおり重ねる
+// （Vim 9.1 も、カーソルの無い窓のステータス行では、User1〜User9 の色の StatusLine との差を StatusLineNC に当てて、部品の色を残す）。
+//
+// req: FR-87, FR-92, FR-415
 func (r *Renderer) drawStatus(g *Grid, theme Theme, text Text, f *Frame, cur cursorPlace, row int) {
 	a := theme.attr(StyleStatusLine)
+	if f.Unfocused {
+		a = theme.attr(StyleStatusLineNC)
+	}
 	for c := range r.Width {
 		g.set(row, c, blank(a))
 	}

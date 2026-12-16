@@ -19,6 +19,9 @@ type Decoded struct {
 	// MouseRow と MouseCol は、Key がマウスの出来事（editcmd.Key.IsMouse）のときの、端末の画面の行と列（0 から数える）である。
 	// それ以外のキーでは 0 である。
 	MouseRow, MouseCol int
+	// Focus は、この 1 件がキーではなく、端末のフォーカスの通知（DECSET 1004 で求めた CSI I と CSI O）であることを表す。
+	// true なら Key と Paste は読まない。Focused は、フォーカスを得た（CSI I）なら true、失った（CSI O）なら false である。
+	Focus, Focused bool
 }
 
 // 制御のバイトと、bracketed paste の始まりと終わりの印。
@@ -46,7 +49,8 @@ var pasteEnd = []byte("\x1b[201~")
 //   - CSI（ESC [）と SS3（ESC O）の列は、矢印、Home、End、PageUp、PageDown、Delete、Shift-Tab、修飾キーの付いたそれらと、
 //     Insert、F1〜F20、CSI u と CSI 27 ; 修飾 ; 文字 ~ の形の文字のキーを解読する。
 //     SGR の形（DECSET 1006）のマウスの報告（CSI < ボタン ; 列 ; 行 M と m）は、マウスの出来事のキー（<LeftMouse> など。FR-184）と
-//     その位置にする（mouseKey）。それ以外の列（ほかの形のマウスの報告、フォーカスの通知など）は捨てる
+//     その位置にする（mouseKey）。引数の無い CSI I と CSI O は、フォーカスの通知（Decoded.Focus）にする（FR-415）。
+//     それ以外の列（ほかの形のマウスの報告、端末の属性の応答など）は捨てる
 //   - bracketed paste（ESC [ 200 ~ から ESC [ 201 ~ まで）の中身は、キーにせず、終わりの印までをまとめて 1 件の Decoded.Paste にする
 //     （#114。Vim と同じく、ノーマルモードで貼った文字列をコマンドとして実行しないため）。
 //     "\r\n"、"\r"、"\n" は "\n" 1 つにし、"\t" は残し、それ以外の制御文字は捨てる（貼り付けた ^C で中断しないため）。
@@ -301,6 +305,11 @@ func parseCSI(b []byte) (Decoded, csiKind, int) {
 		return dec, csiKey, n
 	case '~':
 		return tildeKey(ps, param, mod, n)
+	case 'I', 'O':
+		// フォーカスの通知（DECSET 1004）。キーではないので、Key を持たない 1 件にする（FR-415）。
+		if params == "" {
+			return Decoded{Focus: true, Focused: final == 'I'}, csiKey, n
+		}
 	}
 	return Decoded{}, csiIgnored, n
 }

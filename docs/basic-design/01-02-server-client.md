@@ -318,3 +318,34 @@ tmux と herdr の中ではペインを、外では中央のポップアップ�
 | server のプロセスの環境 | 中の client が server を起動したときは、印を server の環境から外す（`startServerProcess` の `serverEnv`）。server の環境は拡張機能と他の client の外部のコマンドへ引き継がれるためである |
 
 server 側で `Hello.Pane` を読む箇所のうち、herdr app の mod への問い（`herdrPopups.prime`）と調べるための記録は、ペインを番地として使うだけなので変えていない。
+
+#### 端末のフォーカス（#669）
+
+#669 で、端末のフォーカスの通知（DECSET 1004）を受け、フォーカスの無い client の画面のステータス行を描き分けるようにした（FR-415〜FR-417。`internal/term` の `terminal.go`、`decode.go`、`mousestrip.go`、`internal/protocol` の `socket.go`、`internal/editor` の `focus.go`、`internal/ui` の `statusline.go`）。
+設計の前に、2026-12-16 に tmux 3.4（`focus-events on`、client を 1 つ `attach` し、ペインを `select-pane` で移る）の中で Vim 9.1 と Neovim 0.12.5 の振る舞いを確かめた。
+通知が届いたことは、`FocusLost` と `FocusGained` の自動コマンドで数えて確かめた。
+
+| 項目 | Vim 9.1（`TERM=xterm-256color vim -Nu NONE`） | Neovim 0.12.5（`nvim --clean`） |
+|---|---|---|
+| 求める時機 | 起動で `CSI ? 1004 h` を出す（`TERM=tmux-256color` では出さない。`t_fe` が空になる） | 起動で出す（`TERM=tmux-256color` でも出す） |
+| 止める時機 | `:!` の前に `CSI ? 1004 l` を出し、戻ってから求め直す。終わるときに止める | 終わるときに止める。`:!` は端末を渡さないので止めない |
+| `g`、`2`（回数）、`d` の後に通知 | 待ちを取り消さない（`g` 通知 `g` で 1 行目へ、`2` 通知 `k` で 2 行上へ、`d` 通知 `j` で 2 行を消す） | 同じ |
+| インサートモードで通知 | 文字にならない | 同じ |
+| マクロの記録とドットリピート | 記録に残らない（`qaA` 通知 `y<Esc>q` の `@a` は `Ay^[`）。`.` は通知の無いキーを繰り返す | 同じ |
+
+本体は次のとおりにした（どれも仮）。
+
+- 求める列と止める列: 端末を開く列（`seqEnter`）に `CSI ? 1004 h` を、戻す列（`seqLeave`）に `CSI ? 1004 l` を足した。`seqLeave` は、終わるとき（`Restore`）、一時停止（SIGTSTP）、端末を子プロセスへ渡すとき（`Release`。`:!`。4.9）に出し、`seqEnter` は再開と取り戻すとき（`Reacquire(true)`）に出すので、どの経路でも対になる。「続けるには ENTER」の問いの間（`Reacquire(false)`）は求めない。Vim 9.1 と同じく、子プロセスとシェルに `CSI I` と `CSI O` が届かない
+- 解読: 引数の無い `CSI I` と `CSI O` を、キーでない `Decoded.Focus` にする（引数のある `CSI 2 I` などは今までどおり捨てる）。列が読んだ塊の境目で切れても、ほかの CSI の列と同じく続きを待つ。生の入力の間（herdr app の `:terminal.popup` の中継へ回している間。#517）は、マウスの報告と同じく生のバイトから除き（`mouseStripper`）、`Event.Focus` のイベントで送る。中継の先のコマンドは、本体の端末に通知を求めていないためである
+- client から server へ: キーのイベント（`client/event`）と別の通知 `client/focus`（引数は `focused` の真偽）で送る。版の古い server は知らないメソッドを読み飛ばすので、キーの無いイベントとして受けて空のキーを処理することが無い。版の古い client は通知を求めないので送らない。「続けるには ENTER」の問いの答え（`client` の `handover.answer`）にはしない
+- イベントループ: 入力を読む goroutine（`forwardInput`）が、通知をキーの列に積まずに、届いた端末のフォーカスの状態（`termFocus`）だけを変え、変わったら `focusCh` でイベントループに描き直させる。キーの列を通らないので、マクロの記録、ドットリピート、キーの待ち、キーマップの並びの時間切れの待ち（`armKeyTimer`）、カーソルが止まった契機（6.7）、`clientView.focusAway`、「最後にキーを打った client」（`scrollbar.currentOnly`。6.7 の「スクロールバー」）のどれにも触らない
+- 状態を持つ場所: 端末ごとに 1 つで、編集の client の端末は `clientView.focus`、部品の client の端末は `component.focus` に置く。値は「通知を受けていない」「得た」「失った」の 3 つで、「失った」のときだけ描き分ける（FR-416）。後から「最後にキーを打った client」で決めている表示をフォーカスで決め直すときは、この状態を読む
+- 描き方: 画面の Frame に `Unfocused` を立て、`ui` の `drawStatus` が、地の色を `statuslinenc` にし、モードの部品（`mode`）を飛ばす。ほかの部品の色（`statusline.<部品の ID>`、拡張機能の部品の色）は、地の色の上に今までどおり重ねる（Vim 9.1 も、カーソルの無い窓のステータス行の `User1`〜`User9` の色を、`StatusLine` との差として `StatusLineNC` に当てる）。カーソルの形と、コマンドラインとメッセージの行は変えない
+- 部品の client（FR-417）: 部品の client の画面（`drawComponent`）は、その部品の client の端末の状態だけで `Unfocused` を決め、元の編集の client の状態を引き継がない。中央のポップアップの部品の client の画面は元の client の Frame を写して作る（`popupComponentFrame`）が、`Unfocused` は写した後に部品の client の状態で置き直す。どの種類の部品の client の画面も、高さが 2 行以上ならステータス行を持つので、同じ規則で見分けられる。1 行の画面にはステータス行が無く、編集の client と同じく見分けられない
+- herdr app の待たせた部品の client（`herdrStandby`）が待つ間に受けた通知は捨てる。部品に繋いだ後の通知から描き分ける
+
+確かめた限界は次のとおりである。
+
+- tmux 3.4 は、`CSI ? 1004 h` を受けたときに、その時点のフォーカスを知らせない（2026-12-16 に、`:!sleep 1` の間に別のペインへ移り、戻った後の画面を見て確かめた）。外部のコマンドの間か一時停止の間にフォーカスが変わると、次に変わるまで前の状態のまま描く
+- tmux は、client が 1 つも繋いでいないセッション（`new-session -d` だけ）のペインには通知を送らない（2026-12-16 の確かめで、`attach` した client を置くまで届かなかった）
+- herdr と herdr app が中の端末へ通知を渡すかは、手元に実物が無いので確かめていない（#669 の PR の未確認事項）

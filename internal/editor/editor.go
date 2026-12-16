@@ -95,6 +95,10 @@ type TermEvent struct {
 	// 空でなければ、このイベントは生の入力で、Key、Paste、Resize は読まない。herdr app の :terminal.popup の中継へ届ける（terminalpopup.go）。
 	// UTF-8 とは限らないバイト列を string に入れる。
 	Raw string
+	// Focus は、このイベントがキーではなく、端末のフォーカスの通知（DECSET 1004 の CSI I と CSI O）であることを表す（FR-415）。
+	// true なら Key、Paste、Resize、Raw は読まない。Focused は、フォーカスを得たなら true、失ったなら false である。
+	// キーの列には積まず、端末ごとのフォーカスの状態（termFocus）だけを変える（focus.go）。
+	Focus, Focused bool
 }
 
 // RawInputter は、端末から読んだ入力を解読せずに届けさせられる端末である（internal/server の client の端末。#517）。
@@ -445,6 +449,8 @@ type Editor struct {
 	// extStopped は、:ext sync が削除の後に Disable で止めた拡張機能の ID である。無効になった知らせを異常として出さない（stateChange）。
 	extStopped map[string]bool
 	resizeCh   chan struct{}
+	// focusCh は、どれかの端末のフォーカスの状態が変わったことを、イベントループに知らせて描き直させる（focus.go）。溜めは 1。
+	focusCh chan struct{}
 	// inspect は、別の goroutine から関数をイベントループの goroutine で実行させる。テストが状態を読むのと（do）、
 	// :ext sync の進み具合と結果を渡すのと（extsync.go）、一時的な色付けの時間が来たタイマーが色を外すのに使う（flash.go の addFlash）。
 	// 受け取った関数を実行した後に描き直す（Run）ので、外した色は次の描画で画面から消える。
@@ -737,6 +743,7 @@ func New(term Terminal, cfg Config) (*Editor, error) {
 		waitCh:     make(chan waitRequest),
 		waitGoneCh: make(chan *waiter),
 		resizeCh:   make(chan struct{}, 1),
+		focusCh:    make(chan struct{}, 1),
 		inspect:    make(chan func()),
 		afterFunc:  afterFunc,
 		// listFlushKeys は、キーの集計の途中の書き出しの数の既定である（listkeystats.go）。
@@ -1066,6 +1073,8 @@ func (e *Editor) Run(ctx context.Context) error {
 			e.handleKeys()
 		case <-e.resizeCh:
 			e.applySize()
+		case <-e.focusCh:
+			// 端末のフォーカスの状態が変わった（focus.go）。この周回の終わりの描画で、ステータス行を描き直す。
 		case <-e.questionGone:
 			// 取り下げた問いを列から外して知らせる（activeChoice の noteWithdrawn）。この後の描画で問いを画面から消す。
 			e.activeChoice()

@@ -336,6 +336,10 @@ type Frame struct {
 	OperatorPending bool
 	// Recording は、記録中のマクロのレジスターの名前である。0 なら記録していない。
 	Recording rune
+	// Unfocused は、この画面を出す端末がフォーカスを失ったと知らされていることを表す（FR-415、FR-417）。
+	// true なら、ステータス行の地の色を StyleStatusLineNC にし、モードの名前の部品（StatusPartMode）を出さない（drawStatus）。
+	// 知らされていない（通知を受けていない）端末では false にする（FR-416）。
+	Unfocused bool
 	// Message は、コマンドラインモードでないときにコマンドラインの行に出すメッセージである。
 	Message Message
 	// HitEnter が true で、Message が改行を含むなら、メッセージの下の最後の行に、続けるためのキーを促す問い（HitEnterPrompt）を出し、

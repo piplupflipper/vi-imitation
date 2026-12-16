@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"bufio"
 	"errors"
 	"io"
 	"net"
@@ -329,6 +330,38 @@ func TestSocketRelayMessages(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("client Recv = %#v, %v; want %#v", got, err, want)
 		}
+	}
+}
+
+// フォーカスの通知（Event の Focus）は、キーのイベント（client/event）と別の client/focus の通知で送り、server は同じ値で受ける。
+// 版の古い server は client/focus を読み飛ばすので、キーの無いイベントとして受けて空のキーを処理することが無い。
+//
+// req: FR-415
+func TestSocketFocus(t *testing.T) {
+	c, s := socketPair(t)
+	sent := []ClientMessage{Event{Focus: true}, Event{Key: editcmd.Rune('a')}, Event{Focus: true, Focused: true}}
+	for _, m := range sent {
+		if err := c.Send(m); err != nil {
+			t.Fatalf("client Send %#v: %v", m, err)
+		}
+	}
+	for _, want := range sent {
+		got, err := s.Recv()
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("server Recv = %#v, %v; want %#v", got, err, want)
+		}
+	}
+
+	a, b := net.Pipe()
+	cs := NewClientSocket(a)
+	defer func() { _ = cs.Close() }()
+	go func() { _ = cs.Send(Event{Focus: true, Focused: true}) }()
+	body, err := rpc.ReadMessage(bufio.NewReader(b), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"jsonrpc":"2.0","method":"client/focus","params":{"focused":true}}`; string(body) != want {
+		t.Errorf("フォーカスの通知の本文 = %s, want %s", body, want)
 	}
 }
 

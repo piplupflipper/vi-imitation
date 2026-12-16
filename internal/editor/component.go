@@ -114,6 +114,8 @@ type component struct {
 	r       *ui.Renderer
 	// size は、部品の client の端末から届いた最新の大きさ（[2]int）である。入力を読む goroutine が置き、イベントループが読む。
 	size atomic.Value
+	// focus は、部品の client の端末のフォーカスの状態である（focus.go。FR-417）。入力を読む goroutine が置き、イベントループが読む。
+	focus termFocus
 	// mouseDown は、この部品の client の端末でマウスのボタンを最後に押した位置の部品の種類である（mouse.go）。イベントループだけが使う。
 	mouseDown ui.HitArea
 }
@@ -774,6 +776,8 @@ func (e *Editor) renderComponents() {
 }
 
 // drawComponent は、部品の client c の画面に fr を描く。
+//
+// req: FR-417
 func (e *Editor) drawComponent(c *component, fr *ui.Frame) {
 	if c.r.Width <= 0 || c.r.Height <= 0 {
 		return
@@ -782,6 +786,8 @@ func (e *Editor) drawComponent(c *component, fr *ui.Frame) {
 	if c.f != nil && c.f.stats != nil {
 		start = e.now()
 	}
+	// フォーカスの有無は、この部品の client の端末の状態で決める（元の編集の client の状態を引き継がない。focus.go。FR-417）。
+	fr.Unfocused = c.focus.lost()
 	scr := c.r.Render(fr)
 	scr.Mouse = e.mouseEnabled() // 部品の client の端末にも、編集の client と同じくマウスの報告を求める（FR-180、FR-185）
 	if err := e.drawListFrame(c.term, scr, c.f, start); err != nil {

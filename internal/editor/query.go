@@ -199,6 +199,8 @@ func (e *Editor) wait(q *exthost.Query, tag queryTag) *exthost.QueryResult {
 		case <-e.resizeCh:
 			e.applySize()
 			e.render()
+		case <-e.focusCh:
+			e.render() // 端末のフォーカスの状態が変わった（focus.go）
 		case <-e.intrCh:
 		}
 	}

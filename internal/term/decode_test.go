@@ -20,10 +20,21 @@ func decodeAll(in string) string {
 	return decodedString(out)
 }
 
-// decodedString は、解読した列をキーの表記にする。貼り付けは [paste "テキスト"] と書く。
+// decodedString は、解読した列をキーの表記にする。貼り付けは [paste "テキスト"]、フォーカスの通知は [focus in] と [focus out] と書く。
 func decodedString(ds []Decoded) string {
 	var b strings.Builder
 	for _, x := range ds {
+		if x.Focus {
+			if x.Key != (editcmd.Key{}) {
+				fmt.Fprintf(&b, "[focus with key %v]", x.Key)
+			}
+			if x.Focused {
+				b.WriteString("[focus in]")
+			} else {
+				b.WriteString("[focus out]")
+			}
+			continue
+		}
 		if x.Paste != "" {
 			fmt.Fprintf(&b, "[paste %q]", x.Paste)
 			continue
@@ -108,7 +119,8 @@ func TestDecodeSequences(t *testing.T) {
 
 		{"マウスの SGR の報告はマウスの出来事のキー", "\x1b[<0;10;5Ma", "<LeftMouse>a"},
 		{"端末の属性の応答は捨てる", "\x1b[>0;95;0cb", "b"},
-		{"フォーカスの通知は捨てる", "\x1b[I\x1b[Ob", "b"},
+		{"フォーカスの通知はキーにしない", "\x1b[I\x1b[Ob", "[focus in][focus out]b"},
+		{"引数のある CSI I と CSI O は捨てる", "\x1b[2I\x1b[1Ob", "b"},
 		{"知らない CSI は捨てる", "\x1b[99~\x1b[5xc", "c"},
 		{"CSI の途中の制御文字は壊れた列として捨てる", "\x1b[1\ra", "<CR>a"},
 		{"不正な UTF-8 は捨てる", "a\xffb\xc3", "ab"},

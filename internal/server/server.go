@@ -953,6 +953,8 @@ func (t *clientTerm) termEvent(ev protocol.Event) editor.TermEvent {
 		MouseRow: ev.MouseRow,
 		MouseCol: ev.MouseCol,
 		Raw:      ev.Raw,
+		Focus:    ev.Focus,
+		Focused:  ev.Focused,
 		Client:   t.id,
 	}
 }
