@@ -8,6 +8,7 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
+	"github.com/piplupflipper/vi-imitation/internal/complete"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/option"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
@@ -19,7 +20,7 @@ import (
 // ポップアップの一覧（ui.Frame.Completion）に出す。どこから何を補うかは internal/command/ex の Complete が決め、
 // 候補はここで集める（コマンドの名前、ファイル、バッファ、:help の語、:ext の引数）。補い方は Neovim 0.12.5 の
 // command_line_wildchar_complete と nextwild（src/nvim/ex_getln.c、src/nvim/cmdexpand.c）に倣い、設定の
-// commandLine.completeMode（Vim の 'wildmode'）の部分を <Tab> を打った回数で選ぶ。候補の選び方は completion.go の completionChoice である。
+// commandLine.completeMode（Vim の 'wildmode'）の部分を <Tab> を打った回数で選ぶ。候補の選び方は internal/complete の Choice である。
 //
 // 補ったテキストは、<BS> と文字のキーを State に渡して、コマンドラインの語を置き換える（wildSetWord）。
 // このため、マクロを記録している間に補ったときは、補った後の文字が記録に入り、再生では同じコマンドラインになる
@@ -35,9 +36,9 @@ import (
 // <Tab> の直後に届いた <CR> も、補った後のコマンドラインと一覧で働く（候補を選んでいれば決めるだけ、候補が 1 つなら実行する。wildKey）。
 
 // wildMenu は、1 つの client の、コマンドラインの補完の状態である（viewFields.wild）。Neovim の expand_T と
-// CommandLineState の wim_index に当たる。候補と選んでいる候補は completionChoice に持つ。
+// CommandLineState の wim_index に当たる。候補と選んでいる候補は complete.Choice に持つ。
 type wildMenu struct {
-	completionChoice
+	complete.Choice
 	// bs は、補っているコマンドラインを持つバッファである。
 	bs *bufferState
 	// line は、最後に補った後のコマンドラインである。今のコマンドラインと違えば、外で変わったので捨てる。
@@ -165,23 +166,23 @@ func (e *Editor) wildKey(k editcmd.Key) bool {
 	switch {
 	case k == wildTabKey:
 		return e.wildTab(w)
-	case k == wildShiftTabKey && (w == nil || len(w.items) == 0):
+	case k == wildShiftTabKey && (w == nil || len(w.Items) == 0):
 		return e.wildStart(true)
-	case w == nil || len(w.items) == 0:
+	case w == nil || len(w.Items) == 0:
 	case k == wildNextKey || (w.menu && (k == editcmd.Special(editcmd.CodeDown) || k == editcmd.Special(editcmd.CodeRight))):
-		e.wildSelect(w, w.step(1))
+		e.wildSelect(w, w.Step(1))
 		return true
 	case k == wildPrevKey || k == wildShiftTabKey || (w.menu && (k == editcmd.Special(editcmd.CodeUp) || k == editcmd.Special(editcmd.CodeLeft))):
-		e.wildSelect(w, w.step(-1))
+		e.wildSelect(w, w.Step(-1))
 		return true
 	case w.menu && (k == editcmd.Special(editcmd.CodePageDown) || k == editcmd.Special(editcmd.CodePageUp)):
-		e.wildSelect(w, w.page(k.Code == editcmd.CodePageDown, e.renderer.CompletionRows()))
+		e.wildSelect(w, w.Page(k.Code == editcmd.CodePageDown, e.renderer.CompletionRows()))
 		return true
 	case w.menu && k == wildCancelKey:
-		e.wildSetWord(w, w.orig)
+		e.wildSetWord(w, w.Orig)
 		e.endWild()
 		return true
-	case w.menu && (k == wildAcceptKey || (k == wildEnterKey && w.selected >= 0)):
+	case w.menu && (k == wildAcceptKey || (k == wildEnterKey && w.Selected >= 0)):
 		e.endWild()
 		return true
 	case w.menu && k.IsMouse():
@@ -212,7 +213,7 @@ func (e *Editor) wildDirectoryArg(line string) bool {
 //
 // req: FR-195, FR-196
 func (e *Editor) wildTab(w *wildMenu) bool {
-	if w == nil || len(w.items) == 0 {
+	if w == nil || len(w.Items) == 0 {
 		return e.wildStart(false)
 	}
 	f := e.wildFlags()[w.index]
@@ -220,7 +221,7 @@ func (e *Editor) wildTab(w *wildMenu) bool {
 	case f.longest:
 		e.wildLongest(w)
 	case f.full:
-		e.wildSelect(w, w.step(1))
+		e.wildSelect(w, w.Step(1))
 	}
 	if w.index < 3 {
 		w.index++
@@ -235,7 +236,7 @@ func (e *Editor) wildStart(reverse bool) bool {
 	line := bs.state.CommandLine()
 	c := ex.Complete(&bs.state.Ex, line)
 	w := &wildMenu{bs: bs, line: line, start: c.Start}
-	w.orig, w.selected = line[c.Start:], -1
+	w.Orig, w.Selected = line[c.Start:], -1
 	switch c.Kind {
 	case ex.CompleteNothing:
 		return false
@@ -245,21 +246,21 @@ func (e *Editor) wildStart(reverse bool) bool {
 		e.startWildFiles(w, reverse)
 		return true
 	case ex.CompleteCommand:
-		w.items = withPrefix(e.completionCommandNames(), w.orig)
+		w.Items = withPrefix(e.completionCommandNames(), w.Orig)
 	case ex.CompleteList:
-		w.items = c.Candidates
+		w.Items = c.Candidates
 	case ex.CompleteBuffer:
-		w.items = e.completionBuffers(ex.UnescapeBufferArg(w.orig))
+		w.Items = e.completionBuffers(ex.UnescapeBufferArg(w.Orig))
 	case ex.CompleteClient:
-		w.items = withPrefix(e.sendTargets(), w.orig)
+		w.Items = withPrefix(e.sendTargets(), w.Orig)
 	case ex.CompleteExtCommand:
-		items, ok := e.completionExtArgs(c.Command, w.orig)
+		items, ok := e.completionExtArgs(c.Command, w.Orig)
 		if !ok {
 			return false
 		}
-		w.items = items
+		w.Items = items
 	}
-	w.shown = w.items
+	w.Shown = w.Items
 	e.endWild()
 	e.wild = w
 	e.wildBegin(w, reverse)
@@ -268,10 +269,10 @@ func (e *Editor) wildStart(reverse bool) bool {
 
 // startWildFiles は、ファイルの候補を集める仕事を始める（FR-199）。集め終えたら補う（completionJob の done）。
 func (e *Editor) startWildFiles(w *wildMenu, reverse bool) {
-	w.tail = strings.Contains(w.orig, "/")
+	w.tail = strings.Contains(w.Orig, "/")
 	w.pending = true
 	q := fileQuery{
-		word: w.orig, workDir: e.workDir(), env: e.fileEnvSnapshot(),
+		word: w.Orig, workDir: e.workDir(), env: e.fileEnvSnapshot(),
 		ignoreCase: e.options.Get(option.CommandLineCompleteIgnoreCase).Bool(),
 	}
 	collect := e.wildCollect
@@ -290,7 +291,7 @@ func (e *Editor) startWildFiles(w *wildMenu, reverse bool) {
 				e.endWild()
 				return
 			}
-			w.items, w.shown = items, shown
+			w.Items, w.Shown = items, shown
 			e.wildBegin(w, reverse)
 		})
 }
@@ -306,7 +307,7 @@ func (e *Editor) startWildFiles(w *wildMenu, reverse bool) {
 //
 // req: FR-195, FR-196
 func (e *Editor) wildBegin(w *wildMenu, reverse bool) {
-	n := len(w.items)
+	n := len(w.Items)
 	if n == 0 {
 		// 候補が無い（Neovim は音を鳴らす）。打った語のまま、補う状態を終える。
 		e.endWild()
@@ -315,15 +316,15 @@ func (e *Editor) wildBegin(w *wildMenu, reverse bool) {
 	flags := e.wildFlags()
 	if reverse {
 		// <S-Tab>: 最初の候補を入れてから一覧を出し、2 回戻して最後の候補にする（Neovim の "<S-Tab> goes to last match"）。
-		e.wildSetWord(w, w.items[0])
-		w.selected = 0
+		e.wildSetWord(w, w.Items[0])
+		w.Selected = 0
 		if n == 1 {
 			e.endWild()
 			return
 		}
 		e.wildShowMenu(w, flags[0].noselect)
-		e.wildSelect(w, w.step(-1))
-		e.wildSelect(w, w.step(-1))
+		e.wildSelect(w, w.Step(-1))
+		e.wildSelect(w, w.Step(-1))
 		return
 	}
 	f0 := flags[0]
@@ -333,8 +334,8 @@ func (e *Editor) wildBegin(w *wildMenu, reverse bool) {
 		e.wildLongest(w)
 	case f0.noselect:
 	default:
-		e.wildSetWord(w, w.items[0])
-		w.selected = 0
+		e.wildSetWord(w, w.Items[0])
+		w.Selected = 0
 	}
 	if n == 1 && (f0.longest || !f0.noselect) {
 		e.endWild()
@@ -346,7 +347,7 @@ func (e *Editor) wildBegin(w *wildMenu, reverse bool) {
 			e.wildShowMenu(w, true)
 		case f0.longest && len(w.bs.state.CommandLine()) == before:
 			if f1 := flags[1]; f1.full && !f1.noselect {
-				e.wildSelect(w, w.step(1))
+				e.wildSelect(w, w.Step(1))
 			} else if f1.full || f1.noselect {
 				e.wildShowMenu(w, true)
 			}
@@ -362,8 +363,8 @@ func (e *Editor) wildBegin(w *wildMenu, reverse bool) {
 // wildLongest は、候補の共通の先頭を入れ、候補を選んでいない状態にする（Neovim の find_longest_match）。
 // 共通の先頭が今の語より短ければ入れない（Neovim の nextwild の WILD_LONGEST）。
 func (e *Editor) wildLongest(w *wildMenu) {
-	p := longestCommonPrefix(w.items)
-	w.selected = -1
+	p := longestCommonPrefix(w.Items)
+	w.Selected = -1
 	if len(p) >= len(w.bs.state.CommandLine())-w.start {
 		e.wildSetWord(w, p)
 	}
@@ -377,8 +378,8 @@ func (e *Editor) wildSelect(w *wildMenu, i int) {
 	if !w.menu {
 		e.wildShowMenu(w, false)
 	}
-	w.selected = i
-	e.wildSetWord(w, w.text(i))
+	w.Selected = i
+	e.wildSetWord(w, w.Text(i))
 }
 
 // wildShowMenu は、候補の一覧を出す。一覧の項目は、ファイルの候補なら今のコマンドラインの語のパスの最後の部分（pathTail）から、
@@ -392,7 +393,7 @@ func (e *Editor) wildShowMenu(w *wildMenu, noselect bool) {
 		w.menuStart += pathTail(w.bs.state.CommandLine()[w.start:], noselect)
 	}
 	if noselect {
-		w.selected = -1
+		w.Selected = -1
 	}
 }
 
@@ -447,7 +448,7 @@ func (e *Editor) wildMenuFrame(bs *bufferState) *ui.CompletionMenu {
 		return nil
 	}
 	return &ui.CompletionMenu{
-		ID: w.id, Items: w.shown, Selected: w.selected, Start: w.menuStart, Match: w.orig,
+		ID: w.id, Items: w.Shown, Selected: w.Selected, Start: w.menuStart, Match: w.Orig,
 		MaxHeight: e.options.Get(option.CompletionMenuHeight).Int(),
 	}
 }

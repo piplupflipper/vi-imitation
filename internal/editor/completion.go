@@ -5,75 +5,10 @@ import (
 	"unicode/utf8"
 )
 
-// 補完の候補の選び方と、候補をイベントループの外で集める仕事（基本設計 7.4。FR-198、FR-199）。
+// コマンドラインの補完（cmdcomplete.go）の、共通の先頭と、候補をイベントループの外で集める仕事（基本設計 7.4。FR-198、FR-199）。
 //
-// コマンドラインの補完（cmdcomplete.go）が使う。後に作るインサートモードの補完（6.3 の未決）と、拡張機能に引数を補わせる口も、
-// 候補をどこへ入れるか（コマンドラインの語の置き換えか、バッファの編集か）と、一覧をどこに置くかだけを変えて、
-// ここの選び方（completionChoice）と集める仕事（completionJob）をそのまま使う想定である。
-
-// completionChoice は、候補の列と、選んでいる候補である（Neovim の expand_T の xp_files、xp_orig、xp_selected）。
-// 選び方は Neovim 0.12.5 の get_next_or_prev_match と同じで、最後の候補の次と最初の候補の前は、補い始めたときの語（orig）に戻る。
-type completionChoice struct {
-	// items は、候補を入れる形で並べたものである。shown は、一覧に出す形である。
-	items, shown []string
-	// orig は、補い始めたときの語である。
-	orig string
-	// selected は、入れている候補の添字である。-1 なら orig を入れている。
-	selected int
-}
-
-// text は、i 番目の候補（-1 なら補い始めたときの語）を返す。
-func (c *completionChoice) text(i int) string {
-	if i < 0 {
-		return c.orig
-	}
-	return c.items[i]
-}
-
-// step は、選んでいる候補から delta が正なら次へ、負なら前へ動いた先の添字を返す（-1 は補い始めたときの語）。
-// 補い始めたときの語の前は、最後の候補である。
-//
-// req: FR-198
-func (c *completionChoice) step(delta int) int {
-	n := len(c.items)
-	i := c.selected
-	if delta < 0 {
-		if i == -1 {
-			i = n
-		}
-		i--
-	} else {
-		i++
-	}
-	if i < 0 || i >= n {
-		return -1
-	}
-	return i
-}
-
-// page は、一覧の高さ height（2 行を残す）だけ先（down なら）か前へ動いた先の添字を返す（Neovim の WILD_PAGEDOWN と WILD_PAGEUP）。
-// 最後の候補で先へ、最初の候補で前へ送ると補い始めたときの語に戻り、その語からは最初か最後の候補へ移る。
-//
-// req: FR-198
-func (c *completionChoice) page(down bool, height int) int {
-	n := len(c.items)
-	if height > 3 {
-		height -= 2
-	}
-	height = max(height, 1)
-	i := c.selected
-	switch {
-	case down && i == n-1, !down && i == 0:
-		return -1
-	case down && i < 0:
-		return 0
-	case !down && i < 0:
-		return n - 1
-	case down:
-		return min(i+height, n-1)
-	}
-	return max(i-height, 0)
-}
+// 候補の選び方は internal/complete の Choice にあり、コマンドラインの補完と、組の入力の行の補完（consolecomplete.go）が使う。
+// 拡張機能に引数を補わせる口も、ここの集める仕事（completionJob）をそのまま使う想定である。
 
 // longestCommonPrefix は、items の共通の先頭を返す。文字の単位で比べ、大文字と小文字を区別する（Neovim の find_longest_match）。
 func longestCommonPrefix(items []string) string {
