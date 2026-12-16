@@ -501,7 +501,12 @@ type cursorMemo struct {
 func (r *Renderer) placeColumn(text Text, f *Frame) cursorPlace {
 	line := min(max(f.Cursor.Line, 0), text.LineCount()-1)
 	s := text.Line(line)
-	b := min(max(f.Cursor.Byte, 0), len(s))
+	return r.placeColumnAt(line, s, min(max(f.Cursor.Byte, 0), len(s)), f.Mode == ModeInsert)
+}
+
+// placeColumnAt は、placeColumn の、line 行目（テキスト s）のバイトの位置 b にカーソルを置く部分である。insert ならインサートモードの
+// 置き方にする。補完の一覧の左の端（startColumn）も、ノーマルモードの置き方で使う。
+func (r *Renderer) placeColumnAt(line int, s string, b int, insert bool) cursorPlace {
 	col, gap := 0, -1
 	wk := r.rule.walk(line, s)
 	for wk.more() {
@@ -519,9 +524,9 @@ func (r *Renderer) placeColumn(text Text, f *Frame) cursorPlace {
 		if b < gl.off+gl.size {
 			p := cursorPlace{line: line, byte: gl.off, col: gl.col, end: gl.col + 1, start: gl.col}
 			switch {
-			case f.Mode == ModeInsert && gap >= 0:
+			case insert && gap >= 0:
 				p.col, p.start, p.end = gap, gap, gap+1
-			case gl.kind == glyphTab && f.Mode != ModeInsert:
+			case gl.kind == glyphTab && !insert:
 				p.col = gl.col + gl.width - 1
 				p.end = p.col + 1
 			case gl.kind == glyphText && gl.width == 2:
