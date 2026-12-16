@@ -676,6 +676,106 @@ func TestPaneStopOrder(t *testing.T) {
 	h.stopAndWait()
 }
 
+// TestPaneEndedBeforeCleanup は、デバッグ対象が終わった（exited と terminated を受けた）か、debug.terminate で終わらせ始めたら、
+// アダプターの終わりを待つ後始末（timeouts.stop まで）を待たずに、スコープ、スレッド、ウォッチ式の区画を「デバッグは終わった」に
+// 作り直すことを確かめる（#668。debugpy のアダプターは disconnect に応答した後も自分では終わらない）。
+// 待っている間に REPL に打った式は、終わりかけのセッションへ送らない。後始末はアダプターを残さずに終える。
+//
+// req: FR-289, FR-290, FR-292
+func TestPaneEndedBeforeCleanup(t *testing.T) {
+	cases := []struct {
+		name, sec, halted, ended string
+		terminate                bool
+	}{
+		{"scopes", secScopes, "x: int = 1", "デバッグは終わった", false},
+		{"threads", secThreads, "main（止まっている）", "デバッグは終わった", false},
+		{"watches", secWatches, "x = 1", "x  （デバッグは終わった）", false},
+		{"terminate", secScopes, "x: int = 1", "デバッグは終わった", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := paneHost(t, nil, map[string]any{"lingerAfterDisconnect": true}, map[string]any{"defaultSection": tc.sec})
+			// 2 行目だけで止まり、続けると終わる。
+			h.mustExec(cmdToggleBreakpoint, 5)
+			h.waitSigns(bp2)
+			h.toggleUI()
+			p := h.waitPane()
+			if tc.sec == secWatches {
+				h.addWatch(p.id, keyWatchesAppend, "none", "x")
+			}
+			h.mustExec(cmdStart, 0)
+			adapter := int(argsLines(t, h.outputsUntil(`"_pid"`), "launch")["parent"]["_pid"].(float64))
+			h.waitLabel(tc.sec, tc.halted)
+			if tc.terminate {
+				h.mustExec(cmdStop, 0)
+			} else {
+				h.mustExec(cmdContinue, 0)
+				h.waitMessage("デバッグ対象が終了した（終了コード 0）")
+			}
+			var seen []ext.ViewComponent
+			h.waitUpdate(tc.sec, func(c ext.ViewComponent) bool { return strings.Contains(labels(c.Items), tc.ended) }, &seen)
+			h.d.mu.Lock()
+			n := len(h.d.sessions)
+			h.d.mu.Unlock()
+			if n != 1 {
+				t.Errorf("the section showed the end after the cleanup (sessions = %d); want it before the adapter ends", n)
+			}
+			if tc.terminate {
+				// 打ち切ったときも、終わりを出すまでに前の停止の中身を「動いている」の印と一緒に出さない。
+				for _, c := range seen {
+					if find(c.Items, runningID) != nil {
+						t.Errorf("the section showed running after debug.terminate: %q", labels(c.Items))
+					}
+				}
+			} else {
+				// 後始末を待つ間に REPL に打った式は、終わりかけのセッションへ送らない。
+				h.submit(p.id, "x")
+				h.waitRepl("デバッグしていない")
+			}
+			h.waitEnded()
+			waitGone(t, "adapter", adapter)
+		})
+	}
+}
+
+// TestPaneChildEndedBeforeCleanup は、子のセッションのデバッグ対象が終わったら、子の後始末を待たずに、スコープの区画を
+// 残った親のセッションの中身に替え、親のセッションは止まったまま変えないことを確かめる（#668）。
+//
+// req: FR-289, FR-285
+func TestPaneChildEndedBeforeCleanup(t *testing.T) {
+	fake := map[string]any{
+		"startDebugging": true, "parentRuns": true,
+		"childConfig": map[string]any{"name": "child", "type": "fake", "fake": map[string]any{"lingerAfterDisconnect": true}},
+	}
+	h := paneHost(t, nil, fake, map[string]any{"defaultSection": "scopes"})
+	h.toggleUI()
+	h.waitPane()
+	h.mustExec(cmdStart, 0)
+	ss := h.waitSessions(2)
+	root, child := ss[0], ss[1]
+	h.waitHalted(root)
+	h.waitHalted(child)
+	h.d.selectSession(child)
+	h.waitCurrent(child)
+	// 子を 5 行目まで続けてから（x は 2）、最後まで続ける。
+	h.mustExec(cmdContinue, 0)
+	h.waitLabel(secScopes, "x: int = 2")
+	h.mustExec(cmdContinue, 0)
+	h.waitMessage("デバッグ対象が終了した（child、終了コード 0）")
+	c := h.waitLabel(secScopes, "x: int = 1")
+	h.d.mu.Lock()
+	n, halted := len(h.d.sessions), root.halted
+	h.d.mu.Unlock()
+	if n != 2 {
+		t.Errorf("the scopes showed the parent after the child's cleanup (sessions = %d); want it before the child's adapter ends", n)
+	}
+	if !halted || find(c.Items, runningID) != nil {
+		t.Errorf("the parent session changed: halted = %v, scopes = %q", halted, labels(c.Items))
+	}
+	h.waitSessions(1)
+	h.stopAndWait()
+}
+
 // TestStripEscapeSeqs は、出力から端末の制御の並びを取り除き、末尾で途切れた並びを残りとして返すことを確かめる。
 //
 // req: FR-291

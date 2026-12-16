@@ -89,6 +89,10 @@ type session struct {
 	stopping atomic.Bool
 	// terminated は、terminated の event を受け取ったことを表す。
 	terminated atomic.Bool
+	// ending は、セッションが終わると分かった（exited か terminated の event を受けた、stop で終わらせ始めた）が、
+	// 後始末（disconnect とアダプターの終わりの待ち。最長で timeouts.stop）がまだ終わっていないことを表す。
+	// ペインは、この間のセッションを終わったものとして区画を作る（snapshot。#668）。markEnding と clearEnding だけが変える。
+	ending atomic.Bool
 	// ended は、後始末が終わると閉じる。
 	ended chan struct{}
 	// eventCtx は、event の処理（stopped）と接続の試し直しが本体とデバッグアダプターへ送る request の ctx の親である。
@@ -669,6 +673,7 @@ func (s *session) pause(ctx context.Context, tid int) error {
 // req: FR-284, FR-285
 func (s *session) stop(ctx context.Context, grace time.Duration) {
 	s.stopping.Store(true)
+	s.markEnding()
 	s.cancelEvents()
 	s.stopChildren(ctx, grace)
 	s.terminate(ctx)
@@ -856,6 +861,26 @@ func (s *session) handleEvents() {
 	}
 }
 
+// markEnding は、s が終わると分かったこと（ending）を立て、スレッド、スコープ、ウォッチ式の区画に作り直しの印を付ける。
+// 後始末（sessionEnded）を待たずに、区画を「デバッグは終わった」か、残ったセッションの中身に替えるためである。
+// debugpy 1.8.22 のアダプターは、disconnect に応答した後も自分では終わらず、後始末が timeouts.stop まで待つ間、
+// 区画に「動いている」と前の停止の中身が残っていた（#668）。2 回目からは何もしない。どこから呼んでもよい。
+func (s *session) markEnding() {
+	if s.ending.Swap(true) {
+		return
+	}
+	s.d.pane.markDirty(secThreads, secScopes, secWatches)
+}
+
+// clearEnding は、exited の後にデバッグ対象が動き直した（restart の後の initialized か stopped を受けた）ときに、ending を下ろす。
+// terminated を受けたか、stop で終わらせているなら、セッションは終わるので下ろさない。
+func (s *session) clearEnding() {
+	if s.terminated.Load() || s.stopping.Load() || !s.ending.Swap(false) {
+		return
+	}
+	s.d.pane.markDirty(secThreads, secScopes, secWatches)
+}
+
 func (s *session) handleEvent(e dapEvent) {
 	switch e.name {
 	case "initialized":
@@ -863,6 +888,7 @@ func (s *session) handleEvent(e dapEvent) {
 		case <-s.initialized:
 			// 2 回目の initialized は、restart の後にアダプターが設定を求め直したもの（dlv 1.27.2 の onRestartRequest は、
 			// 始め直した後に initialized を送る）。ブレークポイントと configurationDone を送り直す。
+			s.clearEnding()
 			go s.reconfigure()
 		default:
 			s.initializedOnce.Do(func() { close(s.initialized) })
@@ -873,6 +899,7 @@ func (s *session) handleEvent(e dapEvent) {
 			s.d.logf("stopped event: %v", err)
 			return
 		}
+		s.clearEnding()
 		s.stopped(&body)
 	case "continued":
 		s.d.continued(s)
@@ -893,6 +920,7 @@ func (s *session) handleEvent(e dapEvent) {
 		}
 		s.d.pane.threadEvent(s, body)
 	case "exited":
+		s.markEnding()
 		var body exitedEvent
 		if err := json.Unmarshal(e.body, &body); err == nil {
 			if s.parent != nil {
@@ -904,6 +932,7 @@ func (s *session) handleEvent(e dapEvent) {
 	case "terminated":
 		s.terminated.Store(true)
 		s.terminatedOnce.Do(func() { close(s.terminatedCh) })
+		s.markEnding()
 		s.d.clearExecution(s)
 		// デバッグアダプターがセッションを終えた。子のセッションを終えてから、disconnect を送ってデバッグアダプターを終わらせる。
 		// debug.terminate で終わらせている最中なら、stop が disconnect を送るので、ここでは送らない（二重に送ると、閉じた接続への書き込みになる）。

@@ -1763,16 +1763,21 @@ func (d *debugger) publishLocked(path string) {
 // pickCurrentLocked は、今のセッション ended が終わったときに、次の今のセッションを選ぶ。
 // 止まっているセッション（始めた順）、ended の親、最初のセッションの順で、無ければ nil。mu を持って呼ぶ。
 func (d *debugger) pickCurrentLocked(ended *session) *session {
-	for _, s := range d.sessions {
+	return pickCurrent(d.sessions, ended)
+}
+
+// pickCurrent は、pickCurrentLocked の規則で、ended の代わりの今のセッションを sessions から選ぶ。mu を持って呼ぶ。
+func pickCurrent(sessions []*session, ended *session) *session {
+	for _, s := range sessions {
 		if s.halted {
 			return s
 		}
 	}
-	if p := ended.parent; p != nil && slices.Contains(d.sessions, p) {
+	if p := ended.parent; p != nil && slices.Contains(sessions, p) {
 		return p
 	}
-	if len(d.sessions) > 0 {
-		return d.sessions[0]
+	if len(sessions) > 0 {
+		return sessions[0]
 	}
 	return nil
 }

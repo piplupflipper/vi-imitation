@@ -114,6 +114,9 @@ type fakeOptions struct {
 	StopOnExceptionRefusal bool `json:"stopOnExceptionRefusal"`
 	// CompletionsDelayMs は、completions の応答を遅らせる時間（ミリ秒）である。0 でなければ、受け取ったら "completions requested" を出す。
 	CompletionsDelayMs int `json:"completionsDelayMs"`
+	// LingerAfterDisconnect は、disconnect に応答した後も終わらずに残る（debugpy 1.8.22 のアダプターの代役。#668）。
+	// 拡張機能は timeouts.stop まで待ってから強制終了する。
+	LingerAfterDisconnect bool `json:"lingerAfterDisconnect"`
 }
 
 type message struct {
@@ -812,6 +815,9 @@ func (a *adapter) handle(m *message) {
 		if a.conn != nil {
 			// 待ち受けたアダプターは終わらずに、次の接続を待つ。
 			_ = a.conn.Close()
+			return
+		}
+		if a.opts.LingerAfterDisconnect {
 			return
 		}
 		os.Exit(0)
