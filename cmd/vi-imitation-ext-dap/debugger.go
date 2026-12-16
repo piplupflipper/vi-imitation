@@ -649,7 +649,8 @@ func (d *debugger) targetLocked() (s *session, changed bool) {
 		return d.cur, false
 	}
 	for _, x := range d.sessions {
-		if x.halted {
+		// 終わりかけのセッション（ending）は、止まったまま終わりかけても送り先に選ばない（#668）。
+		if x.halted && !x.ending.Load() {
 			d.cur = x
 			x.redirected = true
 			return x, true

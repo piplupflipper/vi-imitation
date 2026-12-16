@@ -117,6 +117,9 @@ type fakeOptions struct {
 	// LingerAfterDisconnect は、disconnect に応答した後も終わらずに残る（debugpy 1.8.22 のアダプターの代役。#668）。
 	// 拡張機能は timeouts.stop まで待ってから強制終了する。
 	LingerAfterDisconnect bool `json:"lingerAfterDisconnect"`
+	// ExitedOnRestart は、restart に応答した後、始め直す前に exited の event を送る（デバッグ対象を起こし直すアダプターの代役。
+	// 実物では見つかっていない。PR #673 のレビューの推奨 2）。
+	ExitedOnRestart bool `json:"exitedOnRestart"`
 }
 
 type message struct {
@@ -425,6 +428,9 @@ func (a *adapter) handle(m *message) {
 			a.respondError(m, "Failed to restart: build error in main.go")
 			a.event("terminated", nil)
 			return
+		}
+		if a.opts.ExitedOnRestart {
+			a.event("exited", map[string]any{"exitCode": 0})
 		}
 		a.stateMu.Lock()
 		a.stops, a.cur, a.running = nil, -1, false

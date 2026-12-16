@@ -864,12 +864,30 @@ func (s *session) handleEvents() {
 // markEnding は、s が終わると分かったこと（ending）を立て、スレッド、スコープ、ウォッチ式の区画に作り直しの印を付ける。
 // 後始末（sessionEnded）を待たずに、区画を「デバッグは終わった」か、残ったセッションの中身に替えるためである。
 // debugpy 1.8.22 のアダプターは、disconnect に応答した後も自分では終わらず、後始末が timeouts.stop まで待つ間、
-// 区画に「動いている」と前の停止の中身が残っていた（#668）。2 回目からは何もしない。どこから呼んでもよい。
+// 区画に「動いている」と前の停止の中身が残っていた（#668）。
+// s が今のセッションなら、後始末の終わり（sessionEnded）と同じ規則で、終わりかけでないセッションから今のセッションを選び直す。
+// ペインが出すセッションと、続行とステップ実行の送り先を分けないためである（基本設計 6.4 の #421 のペインの「フレームを選ぶ」の案 A。PR #673 のレビューの推奨 1）。
+// 選び直したら知らせ（notifySelect）、出力と例外の区画も作り直させる。残ったセッションがすべて終わりかけなら替えない。
+// 2 回目からは何もしない。debugger.mu を持たずに呼ぶ。
 func (s *session) markEnding() {
 	if s.ending.Swap(true) {
 		return
 	}
-	s.d.pane.markDirty(secThreads, secScopes, secWatches)
+	d := s.d
+	d.mu.Lock()
+	changed := false
+	if d.cur == s {
+		live := slices.DeleteFunc(slices.Clone(d.sessions), func(x *session) bool { return x.ending.Load() })
+		if next := pickCurrent(live, s); next != nil {
+			d.cur, changed = next, true
+		}
+	}
+	sel := d.selectionLocked()
+	d.mu.Unlock()
+	d.pane.markDirty(secThreads, secScopes, secWatches)
+	if changed {
+		d.notifySelect(sel)
+	}
 }
 
 // clearEnding は、exited の後にデバッグ対象が動き直した（restart の後の initialized か stopped を受けた）ときに、ending を下ろす。
