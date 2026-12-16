@@ -9,7 +9,7 @@ import (
 )
 
 // 補完の照合（FR-422）。大文字と小文字を区別せず、最初の文字が同じで、残りの文字が後ろに同じ順で現れれば合う。
-// 前方一致かどうかも返す。
+// 先頭の、語の文字でない文字の同じ並びは除いて比べる（#686）。前方一致かどうかも返す。
 func TestMatchCompletion(t *testing.T) {
 	tests := []struct {
 		typed, filter string
@@ -63,6 +63,33 @@ func TestMatchCompletion(t *testing.T) {
 		{"\xff", "\xff", false, false},
 		{"a\xff", "a\xffb", false, false},
 		{"ab", "a\xffb", true, false},
+		// 先頭の、語の文字でない文字の同じ並びは除いて比べる（#686）。vtsls の "document." の直後の候補は、
+		// filterText が "." で始まる。"." の後ろの最初の文字が違えば合わない。
+		{".bo", ".ATTRIBUTE_NODE", false, false},
+		{".ch", ".match", false, false},
+		{".bo", ".body", true, true},
+		{".BO", ".body", true, true},
+		{".bd", ".body", true, false},
+		{".ch", ".charAt", true, true},
+		{".cat", ".charAt", true, false},
+		{".", ".body", true, true},
+		{".", ".", true, true},
+		// 並びが 2 文字以上でも、全部を除く。並びの続きが食い違えば、食い違った文字を最初の文字として比べる。
+		{"?.na", "?.name", true, true},
+		{"?.ae", "?.name", false, false},
+		{".#p", ".#priv", true, true},
+		{".p", ".#priv", false, false},
+		{"..", ".body", false, false},
+		// 引用符も語の文字でない（pyright の辞書のキー d["ke の "ke と "key"）。
+		{`"ke`, `"key"`, true, true},
+		{`"ky`, `"key"`, true, false},
+		{`"e`, `"key"`, false, false},
+		// 並びが絞り込みの文字列に無ければ、除かずに比べる（最初の文字が違うので合わない）。
+		{".bo", "body", false, false},
+		{"bo", ".body", false, false},
+		// 語の文字（"_" を含む）は除かない。
+		{"_x", "__x", true, false},
+		{"_y", "__x", false, false},
 	}
 	for _, tt := range tests {
 		match, prefix := MatchCompletion(tt.typed, tt.filter)

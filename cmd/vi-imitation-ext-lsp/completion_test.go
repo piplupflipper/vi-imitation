@@ -225,6 +225,29 @@ func TestCompletionFields(t *testing.T) {
 	}
 }
 
+// TestCompletionFilterAfterDot は、vtsls の "." の直後の形（置き換える範囲が "." を含み、filterText が "." で始まる）の候補を、
+// "." を除いた残りで照合して絞り込むことを確かめる。"document.bo" で、ATTRIBUTE_NODE を答えに残さない（#686）。
+//
+// req: FR-431
+func TestCompletionFilterAfterDot(t *testing.T) {
+	const line = "document.bo"
+	r := &request{enc: encUTF16, lines: lines{"x", line}, finalNewline: true, version: 1, languageID: "typescript"}
+	var items []string
+	for _, name := range []string{"activeElement", "ATTRIBUTE_NODE", "body", "bgColor"} {
+		items = append(items, fmt.Sprintf(`{"label": %q, "filterText": ".%s", "sortText": "11", "textEdit": {"range": {"start": {"line": 1, "character": 8}, "end": {"line": 1, "character": 11}}, "newText": ".%s"}}`,
+			name, name, name))
+	}
+	raw := json.RawMessage(`{"items": [` + strings.Join(items, ",") + `]}`)
+	res, _ := completionResult(raw, r, ext.Position{Line: 1, Byte: len(line)}, false, func(string, ...any) {})
+	var got []string
+	for _, it := range res.Items {
+		got = append(got, it.Label)
+	}
+	if want := []string{"body", "bgColor"}; !slices.Equal(got, want) {
+		t.Errorf("items = %v, want %v", got, want)
+	}
+}
+
 // TestCompletionLimit は、絞り込んだ後の候補が ext.MaxCompletionItems を超えたら、並べた後の先頭のそれだけを「候補は途中まで」として
 // 答えることを確かめる。
 //
