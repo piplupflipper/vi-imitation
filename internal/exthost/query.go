@@ -129,6 +129,11 @@ type SendOptions struct {
 	// Timeout（0 以下なら [Config.SendTimeout]）より短いか 0 以下なら使わない。
 	// 稼働中の拡張機能への問い合わせには使わない。
 	StartTimeout time.Duration
+	// Into は、nil でなければ、成功した結果の JSON を読み込む先（ポインター）である。応答を受け取った goroutine で読み込んでから
+	// [QueryResult] にするので、大きな結果（数千個の補完の候補）を読む時間がイベントループに掛からない（基本設計 6.3 の 2/2 の
+	// 「絞り込みとキーの応答」）。読み込めなければ、QueryResult.Err にその誤りを入れる。結果は [QueryResult.Value] で受け取る。
+	// 送った後に、呼び出し側は Into を読み書きしない（QueryResult を受け取るまで、別の goroutine が書く）。
+	Into any
 }
 
 // Query は、[Host.Send] で送った問い合わせである。
@@ -192,6 +197,12 @@ func (h *Host) send(id, method string, params any, opts SendOptions, defaultTime
 		qr.Err = h.sendAndWait(ctx, id, method, params, &qr.result)
 		if qr.Err != nil {
 			qr.Err = fmt.Errorf("exthost: send %s to %q: %w", method, id, qr.Err)
+		} else if opts.Into != nil {
+			if err := json.Unmarshal(qr.result, opts.Into); err != nil {
+				qr.Err = fmt.Errorf("exthost: decode %s result: %w", method, err)
+			} else {
+				qr.value = opts.Into
+			}
 		}
 		h.mu.Lock()
 		defer h.mu.Unlock()

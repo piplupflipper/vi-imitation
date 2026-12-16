@@ -136,7 +136,7 @@ func TestCompletionCapabilities(t *testing.T) {
 	}
 	c := p.Capabilities.TextDocument.Completion
 	ci := c.CompletionItem
-	if ci.SnippetSupport == nil || *ci.SnippetSupport || ci.InsertReplaceSupport == nil || *ci.InsertReplaceSupport || !ci.LabelDetailsSupport ||
+	if ci.SnippetSupport == nil || *ci.SnippetSupport || ci.InsertReplaceSupport == nil || !*ci.InsertReplaceSupport || !ci.LabelDetailsSupport ||
 		!c.ContextSupport || !slices.Equal(ci.ResolveSupport.Properties, []string{"documentation", "detail", "additionalTextEdits"}) ||
 		!slices.Equal(ci.InsertTextModeSupport.ValueSet, []int{1}) || !slices.Equal(ci.DocumentationFormat, []string{"markdown", "plaintext"}) ||
 		!slices.Equal(c.CompletionList.ItemDefaults, []string{"editRange", "insertTextFormat", "data"}) {

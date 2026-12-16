@@ -244,3 +244,42 @@ func TestStateBufferOptions(t *testing.T) {
 		t.Errorf("受けていない入力の先: %v, pending %d, 取り消し %v", f, s.Pending(), cancelled)
 	}
 }
+
+// 候補の Index は、絞り込みと選び直しの後も、Menu、Selected、Accept でそのまま返る（PR #681 のレビューの推奨 2）。
+// 「候補はすべて」で 0 個の答えの後は、語の文字を打ち足しても問い合わせ直す（同 推奨 4 への決め）。
+func TestItemIndexAndEmptyComplete(t *testing.T) {
+	s := New(Options{FilterOnAnswer: true}, "", 0)
+	s.Request("a", 1, func(uint64) (func(), bool) { return nil, true })
+	s.Settle(s.Seq())
+	s.Apply("a", 1, []Item{{Label: "ab", End: 1, Index: 7}, {Label: "ac", End: 1, Index: 9}}, false)
+	s.AfterKey("a", 1, true)
+	s.Key(key("<Tab>"), true)
+	s.Key(key("<Tab>"), true)
+	if it, ok := s.Selected(); !ok || it.Index != 9 {
+		t.Fatalf("Selected = %+v, %v", it, ok)
+	}
+	if f, _ := s.AfterKey("ac", 2, true); f != FollowFiltered {
+		t.Fatalf("打ち足した後: %v", f)
+	}
+	if m := s.Menu(); len(m.Items) != 1 || m.Items[0].Index != 9 || m.Selected != 0 {
+		t.Fatalf("絞り込んだ後: %+v", m)
+	}
+	if p := s.Accept(); p.Item.Index != 9 || p.Start != 0 || p.End != 2 {
+		t.Fatalf("Accept = %+v", p)
+	}
+	if _, ok := s.Selected(); ok {
+		t.Error("確定の後も選んでいる")
+	}
+
+	s = New(Options{FilterOnAnswer: true}, "", 0)
+	s.Request("z", 1, func(uint64) (func(), bool) { return nil, true })
+	s.Settle(s.Seq())
+	s.Apply("z", 1, nil, false)
+	s.AfterKey("z", 1, true)
+	if f, tr := s.AfterKey("zz", 2, true); f != FollowRequest || tr.Kind != TriggerInvoked {
+		t.Errorf("0 個の答えの後の打ち足し: %v, %+v", f, tr)
+	}
+	if !TypedAfter("ab", 1, "axb", 2) || TypedAfter("ab", 1, "ab", 1) || TypedAfter("ab", 1, "xab", 2) {
+		t.Error("TypedAfter")
+	}
+}

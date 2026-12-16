@@ -72,6 +72,9 @@ const (
 	// StylePopupScrollbar と StylePopupThumb は、補完の候補の一覧のスクロールバーの溝とつまみである（Vim の PmenuSbar と PmenuThumb）。
 	StylePopupScrollbar = "popup.scrollbar"
 	StylePopupThumb     = "popup.thumb"
+	// StylePopupDetail は、インサートモードの補完の候補の一覧の、名前の後ろの補足（引数の形）と補足の欄（import 先など）である
+	// （FR-420。blink.cmp の BlinkCmpLabelDetail と BlinkCmpLabelDescription に当たる）。選んでいない項目の StylePopup の上に重ねる。
+	StylePopupDetail = "popup.detail"
 	// StyleCommandLinePopup は、コマンドラインと検索の入力を画面の上のポップアップに出すとき（Frame.CommandLinePopup。FR-215）の、
 	// 入力の枠の中と、その下の補完の候補の一覧の項目である（noice.nvim の NoiceCmdlinePopup。既定のリンク先の Normal と同じく、
 	// 既定の対応には無い）。一覧の選んでいる項目と打った語に当たる文字は、下の端の一覧と同じ StylePopupSelected と StylePopupMatch で描く。
@@ -225,7 +228,8 @@ var styleNames = []string{
 	StyleVisual, StyleStatusLine, StyleStatusLineNC, StyleNonText, StyleSpecialKey, StyleWhitespace, StyleLineNr, StyleSearch, StyleIncSearch, StyleYank,
 	StyleMessageInfo, StyleMessageWarning, StyleMessageError,
 	StyleDiagnosticError, StyleDiagnosticWarning, StyleDiagnosticInfo, StyleDiagnosticHint,
-	StylePopup, StylePopupSelected, StylePopupBorder, StylePopupMatch, StylePopupScrollbar, StylePopupThumb, StyleFinderMatch, StylePreviewLine,
+	StylePopup, StylePopupSelected, StylePopupBorder, StylePopupMatch, StylePopupScrollbar, StylePopupThumb, StylePopupDetail,
+	StyleFinderMatch, StylePreviewLine,
 	StyleCommandLinePopup, StyleCommandLinePopupBorder, StyleCommandLinePopupBorderSearch,
 	StyleProgress, StyleProgressTitle, StyleProgressDone, StyleProgressFailed,
 	StyleScrollbar, StyleScrollbarDiagnosticError, StyleScrollbarDiagnosticWarning, StyleScrollbarDiagnosticInfo, StyleScrollbarDiagnosticHint,
@@ -396,7 +400,9 @@ func DefaultTheme() Theme {
 		StylePopupMatch:     {Bold: true},
 		StylePopupScrollbar: {Bg: Indexed(8)},
 		StylePopupThumb:     {Bg: Indexed(7)},
-		StyleFinderMatch:    {Bold: true, Underline: true},
+		// 補完の候補の補足は、popup の文字（15 番の白）を暗くした 7 番の明るい灰色にする（背景は重ねる popup のまま）。
+		StylePopupDetail: {Fg: Indexed(7)},
+		StyleFinderMatch: {Bold: true, Underline: true},
 		// プレビューの項目の指す行は、窓の色（StylePopup の背景の 8 番）の上で見分けられ、構文の色（文字の色）を消さないよう、
 		// 背景の色だけを持つ。
 		StylePreviewLine: {Bg: Indexed(0)},

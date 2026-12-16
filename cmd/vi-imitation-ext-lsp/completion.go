@@ -107,8 +107,8 @@ type lspEditRange struct {
 // span は、置き換える範囲を返す。TextEdit なら range、InsertReplaceEdit と { insert, replace } なら insert、Range なら自身である。
 // 無ければ ok は false である。
 //
-// insertReplaceSupport を偽と名乗るので、言語サーバーは textEdit に InsertReplaceEdit を返さないはずだが、返されたら
-// itemDefaults.editRange の { insert, replace } と同じく insert を使う（カーソルの後ろの語を消さない、blink.cmp と Neovim の既定の側）。
+// insertReplaceSupport を真と名乗るので、言語サーバーは textEdit に InsertReplaceEdit を返しうる。そのときは itemDefaults.editRange の
+// { insert, replace } と同じく insert を使う（カーソルの後ろの語を消さない、blink.cmp の既定の側。#683）。
 func (r *lspEditRange) span() (lspRange, bool) {
 	switch {
 	case r.Range != nil:
@@ -119,6 +119,14 @@ func (r *lspEditRange) span() (lspRange, bool) {
 		return lspRange{Start: *r.Start, End: *r.End}, true
 	}
 	return lspRange{}, false
+}
+
+// isInsert は、span が InsertReplaceEdit か { insert, replace } の組の insert の範囲を返すかを返す。
+func (r *lspEditRange) isInsert() bool { return r.Range == nil && r.Insert != nil }
+
+// wordOnly は、s が語の文字（ext.IsCompletionWordRune）だけでできているかを返す。空なら真である。
+func wordOnly(s string) bool {
+	return strings.IndexFunc(s, func(r rune) bool { return !ext.IsCompletionWordRune(r) }) < 0
 }
 
 // keptItem は、答えた候補 1 つについて、解決のために覚えるものである。
@@ -417,7 +425,8 @@ type completionCandidate struct {
 //     editRange、それも無ければカーソルの前の語（ext.CompletionWordStart）の始まりからカーソルまで（lspEditRange.span）
 //   - 範囲は、問い合わせた版の行（r.lines）で UTF-16 などの文字の位置からバイトの位置に直す（fromChar。サロゲートペアの間は文字の先頭へ、
 //     行末より後ろは行末へ寄せる）。始まりと終わりがカーソルの行に無い（行をまたぐか別の行の）範囲、カーソルを含まない範囲、
-//     空白かタブ文字を含む範囲の候補は捨てる
+//     空白かタブ文字を含む範囲の候補は捨てる。InsertReplaceEdit の insert でない範囲は、カーソルより後ろの部分が語の文字だけなら
+//     終わりをカーソルに切り詰める（カーソルの後ろの語を消さない。語の文字でない文字を含むなら範囲のまま。#683）
 //   - スニペットの書式の候補と、入れる文字列が空の候補（本体の形で表せない）は捨てる
 //   - 打った語（範囲の始まりからカーソルまで）と filterText（無ければ label）を ext.MatchCompletion で照合し、合わない候補を捨てる
 //   - sortText（無ければ label）の昇順に並べ（同じものは答えの順）、ext.MaxCompletionItems 個を超えたら先頭のそれだけを
@@ -445,11 +454,12 @@ func completionResult(
 		defaults = &completionItemDefaults{}
 	}
 	var defaultRange *lspRange
+	var defaultInsert bool
 	if len(defaults.EditRange) > 0 {
 		var er lspEditRange
 		if json.Unmarshal(defaults.EditRange, &er) == nil {
 			if rg, ok := er.span(); ok {
-				defaultRange = &rg
+				defaultRange, defaultInsert = &rg, er.isInsert()
 			}
 		}
 	}
@@ -475,6 +485,7 @@ func completionResult(
 			text = it.Label
 		}
 		var span *lspRange
+		insertRange := false
 		if len(it.TextEdit) > 0 && string(it.TextEdit) != "null" {
 			var te lspEditRange
 			if json.Unmarshal(it.TextEdit, &te) != nil {
@@ -486,9 +497,9 @@ func completionResult(
 				badRange++
 				continue
 			}
-			span, text = &rg, *te.NewText
+			span, text, insertRange = &rg, *te.NewText, te.isInsert()
 		} else if defaultRange != nil {
-			span = defaultRange
+			span, insertRange = defaultRange, defaultInsert
 		}
 		if span != nil {
 			if span.Start.Line != cursor.Line || span.End.Line != cursor.Line {
@@ -500,6 +511,13 @@ func completionResult(
 		if start > cursor.Byte || cursor.Byte > end || strings.ContainsAny(line[start:end], " \t") || text == "" {
 			badRange++
 			continue
+		}
+		// カーソルの後ろの語を消さない（blink.cmp の既定の completion.keyword.range の prefix に近い形。#683 のレビューの裁定要 2 と
+		// 再レビューの必須へのオーケストレータの決め）。InsertReplaceEdit なら insert の範囲（span）をそのまま使う。ふつうの範囲は、
+		// カーソルより後ろの部分が語の文字だけ（gopls の語の途中の os.pa|getcwd）なら終わりをカーソルに切り詰め、語の文字でない文字を
+		// 含む（pyright の辞書のキーの d["ke|"] の閉じの引用符）なら言語サーバーの範囲のまま使う（切ると引用符が二重になる）。
+		if !insertRange && wordOnly(line[cursor.Byte:end]) {
+			end = cursor.Byte
 		}
 		filter := it.FilterText
 		if ok, _ := ext.MatchCompletion(line[start:cursor.Byte], cmp.Or(filter, it.Label)); !ok {

@@ -60,6 +60,7 @@ func (e *Editor) frame() *ui.Frame {
 		CommandLine:      st.CommandLine(),
 		CommandLineType:  st.CommandLineType(),
 		Completion:       e.wildMenuFrame(cur),
+		InsertCompletion: e.uiInsertMenu(),
 		CommandLinePopup: e.cmdlinePopup(),
 		Recording:        st.Recording(),
 		Message:          e.message,

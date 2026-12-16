@@ -568,6 +568,10 @@ var ctrlW = editcmd.MustParseKeys("<C-w>")[0]
 // true を返す。State がキーを解釈する前に呼ぶので、扱ったキーもマクロに記録され、再生でも同じく扱う（PR #242 のレビューの必須 1）。
 // ポップアップを閉じてキーを受けるバッファが替わったら command.ErrBufferSwitched を返し、再生の残りを移った先で続けさせる。
 func (e *Editor) popupStateKey(bs *bufferState, k editcmd.Key, insert bool) (bool, []editcmd.Key, error) {
+	if insert && e.insertCompleteKey(bs, k) {
+		// インサートモードの補完のキー（insertcomplete.go。FR-423）。一覧を出していないときは <C-@> のほかは扱わない。
+		return true, nil, nil
+	}
 	f := e.float
 	_, regPending := bs.state.PendingRegister()
 	if f != nil && f.focused && f.preview.bs == bs && f.preview.focus {

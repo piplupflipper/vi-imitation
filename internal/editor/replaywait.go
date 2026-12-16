@@ -241,6 +241,10 @@ func (e *Editor) suspension() *heldInput {
 		// 補完の候補を集めている（completion.go。FR-199）。
 		return &c.completionJob.heldInput
 	}
+	if c != nil && c.resolveWait != nil {
+		// インサートモードの補完で確定した候補の解決の答えを待っている（insertcomplete.go。FR-425）。
+		return &c.resolveWait.heldInput
+	}
 	return nil
 }
 

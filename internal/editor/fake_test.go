@@ -39,6 +39,8 @@ const (
 	fakeSlowInit = "slowinit"
 	// fakeProvider は、本体の操作の提供者（provides）である拡張機能である（provider_test.go）。
 	fakeProvider = "provider"
+	// fakeCompletion は、インサートモードの補完の提供者（provides の completion）である拡張機能である（insertcomplete_test.go）。
+	fakeCompletion = "completion"
 	// fakeChatty は、バッファを開くたびに message/show を続けて送る拡張機能である（gopls の進み具合の知らせの代役。messages_test.go）。
 	fakeChatty = "chatty"
 	// fakeWindow は、window/change を受けて、窓の上端にバッファの最初の行の帯を置く拡張機能である（window_test.go）。
@@ -935,6 +937,8 @@ func runFakeExt(mode string) int {
 		})
 	case fakeProvider:
 		registerFakeProvider(s)
+	case fakeCompletion:
+		registerFakeCompletion(s)
 	case fakeChatty:
 		s.OnBufferOpen(func(context.Context, *server.BufferOpenEvent) {
 			for i := range 3 {

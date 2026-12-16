@@ -195,7 +195,9 @@ blink.cmp の preset の `enter` の `<C-n>` と `<C-p>` が `fallback_to_mappin
 縦と横の決め方は、Neovim 0.12.5 の `pum_compute_vertical_placement` と `pum_compute_horizontal_placement` の、カーソルの行に置くときのものに合わせる（コマンドラインの一覧で写した決め方の、置く行だけが違う）。
 一覧の 1 行は、名前（`label`）、そのすぐ後ろの `labelDetail`、1 列空けた補足の欄（`description`）、1 列空けた種類の欄（`kind`。`ui.CompletionMenu.Kinds`）の順に並べる（PR #674 のレビューの必須 4）。
 補足の欄は、`ui.CompletionMenu` に足す（仮に `Details`）。`labelDetail` と補足の欄は、名前より目立たない色（仮に `popup.detail`。既定は `popup` の文字を暗くしたもの）で描く。
-幅が足りなければ、種類の欄、補足の欄の順に省き、名前を残す。
+名前の欄（名前と `labelDetail`）の幅は 40 列（仮。`internal/editor` の `insertMenuMaxItemWidth`）、補足の欄は 30 列（blink.cmp の既定の `label_description` の `max` と同じ）までにし、長いものは末尾を `…` で切る。
+画面の幅が足りなければ、名前の欄を 16 列まで、補足の欄を 8 列まで `…` で切って縮め、それでも入らなければ種類の欄、補足の欄の順に省き、名前を残す（#683 のレビューの裁定要 1 へのオーケストレータの決め。最も広い候補 1 つのために、一覧の全体から補足と種類の欄が消えないようにする。gopls の `rand.Int(rand io.Reader, max *big.Int) (n *big.Int, err error)` は 60 列を超える）。
+blink.cmp の既定は、名前の欄（`label` と `label_detail`）が 60 列までである（上のコミットの `menu.lua`）。本体は 100 列の画面に種類の欄まで収めるため、狭くした。
 オーナーの blink.cmp も、既定の一覧の列（`completion.menu.draw.columns` の `{ 'label', 'label_description', gap = 1 }`。上のコミットの `lua/blink/cmp/config/completion/menu.lua`）で `labelDetails.description` を名前の右に出している。
 長い説明（LSP の `detail` が型の全体のとき）は一覧に出さず、説明の窓に出す。
 
@@ -451,7 +453,7 @@ blink.cmp の preset の `enter` の `<C-k>`（シグネチャを出すか閉じ
 | `completion.signature` | 真偽 | エディタ全体 | `true` | 偽なら、シグネチャを出さない |
 
 一覧の行の数の上限は、コマンドラインの補完と同じ `completionMenu.height`（既定は 0 で画面に収まるだけ。同梱の設定の例は 12）を使う。
-`completion.enabled` をバッファごとにしたのは、ファイルの種類ごとに切れるようにするためである（本体のファイルの種類ごとの既定 `option.FileTypeDefaults` か `:set` で）。
+`completion.enabled` をバッファごとにしたのは、ファイルの種類ごとに切れるようにするためである（本体のファイルの種類ごとの既定 `option.FileTypeDefaults`、設定ファイルの `fileTypeOptions`、`:option.set` で。`:set` の Vim の名前の表には無いので `:set` では切れない。#683 のレビューの必須 1）。
 
 既定は、どれも出す側（オーナーの nvim の値）にした。
 本体の設定は、Vim の既定に合わせ、オーナーの値を同梱の設定の例に書くことが多い（FR-197 の `completionMenu.height`、FR-215 の `commandLine.popup`、インレイヒント）。
@@ -477,7 +479,7 @@ blink.cmp の preset の `enter` の `<C-k>`（シグネチャを出すか閉じ
 | `textDocument.completion.completionItem.documentationFormat` | `["markdown", "plaintext"]` | ホバーと同じ |
 | `textDocument.completion.completionItem.resolveSupport.properties` | `["documentation", "detail", "additionalTextEdits"]` | 解決で後から得るもの。blink.cmp は加えて `command` と `data` を名乗るが、`command` は実行せず、`data` は一覧の既定（`itemDefaults`）で受ける |
 | `textDocument.completion.completionItem.labelDetailsSupport` | `true` | `labelDetails` を候補の補足（`labelDetail`、`description`）にする |
-| `textDocument.completion.completionItem.insertReplaceSupport` | `false` | 置き換える範囲を 1 つ（`TextEdit`）で受ける。`InsertReplaceEdit` の 2 つの範囲から選ぶ規則を持たない |
+| `textDocument.completion.completionItem.insertReplaceSupport` | `true` | `InsertReplaceEdit` を受け、`insert` の範囲（カーソルの前だけ）を使う。カーソルの後ろの語を消さないため（#683 のレビューの裁定要 2 へのオーケストレータの決め。下の「範囲」の行）。#682 の時点では `false` だった |
 | `textDocument.completion.completionItem.insertTextModeSupport.valueSet` | `[1]`（`asIs`） | 改行を含む候補の字下げを変えない |
 | `textDocument.completion.completionItem.commitCharactersSupport`、`preselectSupport`、`deprecatedSupport` | `false` | 使わない |
 | `textDocument.completion.completionList.itemDefaults` | `["editRange", "insertTextFormat", "data"]` | 一覧の既定を読む |
@@ -493,7 +495,7 @@ blink.cmp の preset の `enter` の `<C-k>`（シグネチャを出すか閉じ
 | 送るかどうか | 言語サーバーが `completionProvider` を持たなければ `ok` を偽で答える。`trigger.kind` が `character` で、その文字が `completionProvider.triggerCharacters` に無ければ、言語サーバーへ送らずに候補 0 件で答える（`ok` は真）。`incomplete` は `TriggerForIncompleteCompletions`、ほかは `Invoked` か `TriggerCharacter` で送る |
 | 版 | 写しの版が params の `version` と違えば、`ext/server` の口がハンドラーを呼ばずに `ok` を偽で答える（#679）。本体は `buffer/change` を問い合わせより先に送るので、ふつうは一致する |
 | 取り消し | 本体の `$/cancel` で、言語サーバーへ `$/cancelRequest` を送る。同じバッファの前の問い合わせを待たずに次を送る（DAP の REPL の補完のように 1 つに限らない。言語サーバーは取り消しと並行の問い合わせを扱えるためである） |
-| 範囲 | `textEdit`（`TextEdit`）の範囲、無ければ一覧の `itemDefaults.editRange`（`Range` か、`insert` と `replace` の組なら `insert`）、それも無ければカーソルの前の語（文字、数字、`_`。`ext.CompletionWordStart`）の始まりからカーソルまでにする（DAP の REPL の補完の「置き換える範囲」の最後の段と同じ語。blink.cmp の語は `-` も含むが、多くの言語で演算子なので含めない）。`insertReplaceSupport` を偽と名乗っても `textEdit` に `InsertReplaceEdit` を返されたら、`itemDefaults.editRange` と同じく `insert` を使う（#682）。位置は `fromChar` で UTF-16 などの文字の位置をカーソルの行のバイトに直す（サロゲートペアの間を指す位置は文字の先頭へ、行末より後ろは行末へ寄せる）。始まりか終わりがカーソルの行に無い（行をまたぐか別の行の）範囲と、カーソルを含まない範囲の候補は、捨てて記録に件数を書く |
+| 範囲 | `textEdit`（`TextEdit`）の範囲、無ければ一覧の `itemDefaults.editRange`（`Range` か、`insert` と `replace` の組なら `insert`）、それも無ければカーソルの前の語（文字、数字、`_`。`ext.CompletionWordStart`）の始まりからカーソルまでにする（DAP の REPL の補完の「置き換える範囲」の最後の段と同じ語。blink.cmp の語は `-` も含むが、多くの言語で演算子なので含めない）。`textEdit` が `InsertReplaceEdit` なら、`itemDefaults.editRange` と同じく `insert` を使う。`insert` でない範囲は、カーソルより後ろの部分が語の文字（`ext.IsCompletionWordRune`）だけなら終わりをカーソルに切り詰め、カーソルの後ろの語を置き換えない（#683。gopls は `TextEdit` で語の終わりまでの範囲を返し、`fmt.|Println` の前で `Sp` と打って `Sprint` を入れると `Println` が消えていた。blink.cmp の既定の `completion.keyword.range` の `prefix` に近い形にした。既定の値は、上のコミットの `lua/blink/cmp/config/completion/keyword.lua` の `default = { range = 'prefix' }` を読んで確かめた）。カーソルより後ろの部分が語の文字でない文字（引用符、括弧など）を含むなら、範囲のまま使い、本体がカーソルの後ろを `<Del>` で消す（#683 の再レビューの必須。pyright は辞書のキーの `d["ke|"]` に閉じの引用符まで置き換える `"keyname"` を返し、切り詰めると `d["keyname""]` になっていた）。位置は `fromChar` で UTF-16 などの文字の位置をカーソルの行のバイトに直す（サロゲートペアの間を指す位置は文字の先頭へ、行末より後ろは行末へ寄せる）。始まりか終わりがカーソルの行に無い（行をまたぐか別の行の）範囲と、カーソルを含まない範囲の候補は、捨てて記録に件数を書く |
 | 入れる文字列 | `textEdit.newText`、無ければ `insertText`、それも無ければ `label`。空なら候補を捨てる（本体の形で空の文字列を入れる候補は表せないため。#682） |
 | スニペット | `insertTextFormat`（無ければ一覧の既定）が 2（`Snippet`）の候補は捨て、ログに書く。`snippetSupport` を偽と名乗っても返す言語サーバーへの備えである（下の測りの 3 つは返さなかった） |
 | 名前、補足、種類 | 名前は `label`。`labelDetail` は `labelDetails.detail`（LSP 3.17 の `CompletionItemLabelDetails` の doc は、名前のすぐ後ろに空白なしで目立たなく出すとする）、`description` は `labelDetails.description`（同じ doc は、その後ろに目立たなく出し、完全な名前やファイルのパスに使うとする）。`labelDetails` が無ければ、`detail` の最初の行を 40 文字（仮。符号位置で数え、超えたら 39 文字と `…` にする。表示の幅は本体が一覧を描くときに測る。#682）までに切って `description` にする。どれも改行を空白に替える。種類は `CompletionItemKind` の名前の先頭を小文字にしたもの（`function`、`enumMember` など。`ext.CompletionKinds` の表。#679） |
@@ -570,6 +572,28 @@ pyright 1.1.410 は、引数を 1 つも打っていない `print(` に `activeP
 
 pyright は、`workspace/configuration` の `python.pythonPath` に Python 3.14 の仮想環境を答えて測った。
 件数は、言語サーバーの版、プロジェクトの依存、`settings` で変わる。
+
+##### 本体の側の実装で決めたこと（#683）
+
+本体の側（`internal/editor` の `insertcomplete.go`）は #683 で作った。
+説明の窓（FR-427、FR-434）とシグネチャの窓（FR-428、FR-435）は、まだ作っていない。
+上の節に無い点と、上の節から変えた点を次に書く。
+
+| 点 | 決めたこと |
+|---|---|
+| 解決が `ok` を偽で答えた、または送れなかった | 一覧の候補の `edits` は当て、「追加の編集を当てられなかった」（知らせの順 2）を出す。vtsls の自動の import は解決の答えにだけあり、拡張機能が覚えていない `seq` や言語サーバーの停止で `ok` が偽になると import の無いまま入るためである（PR #684 のレビューの申し送り） |
+| 知らせの履歴 | 1 回の確定の知らせは、メッセージの行に出すほか、`:messages` の履歴にも残す。解決を待つ間に打った `<Esc>` が、入れた直後にメッセージの行を消すためである |
+| `completion.auto` が偽 | 打つたびには問い合わせないが、`<C-@>` で始めた補完の続き（一覧を出しているか、答えを待っている間）は、打つたびの絞り込みと「候補は途中まで」の問い直しを続ける |
+| 「候補はすべて」で 0 個の答え | 打ち足しても問い合わせ直す（`internal/complete` の `AfterKey`）。0 個の答えは一覧を出さず絞り込むものが無いので、言語サーバーが読み込みの途中で返した空の答えで補完が止まったままにならないようにする（PR #681 のレビューの推奨 4） |
+| カーソルの行を追う | 補完が見ている行は、覚えた版から今までの編集で行の番号をずらして追う。拡張機能の `buffer/edit` で上に行が増えても一覧を閉じない。カーソルが別の行へ移ったら一覧を閉じ、その行の中身を最後に見た中身として覚える（PR #681 のレビューの推奨 3） |
+| 改行を含む貼り付け | カーソルが別の行へ移るので、上の「カーソルの行を追う」のとおり、その行を最後に見た中身として覚え、次に打つまで問い合わせない（1 行の中への貼り付けは打ったのと同じく問い合わせる）。#683 のレビューの推奨 2 で、この動きのままにすると決めた |
+| 一覧を出している間の `<C-@>` | 説明の窓が無いので、補完の操作として消費するだけにした（説明の窓を作るときに働かせる） |
+| ほかの client の編集 | 本体のバッファはどれか 1 つの client のタブなので（4.4）、答えを待つ間に同じバッファを書き換えるのは、拡張機能の `buffer/edit`（整形を含む）である。確定の手順 1〜3 は編集の出どころを区別しないので、テストは `buffer/edit` で上に 1 行足す場面と、範囲の内側へ挿入する場面を確かめた |
+| 解決を待つ間の `<C-c>` | 特に扱わない。待つのは 100 ms までで、`<C-c>` は待ちの後に、ほかのキーと同じくインサートモードの `<Esc>` として働く |
+| 回数付きの `3i` | 補完を受ける。`<Esc>` で繰り返すのは入力の記録（候補を入れたキーの列を含む）で、追加の編集は 1 回だけ当てる（ドットリピートと同じく、追加の編集は記録しない） |
+| ビジュアルモードの `I` と `A` | 行ごとの同時の入力（FR-421）なので受けない。本体には矩形選択（`<C-v>`）が無い |
+| 置換モード（`R`）、インサートモードの `<C-o>` | 本体に無い。`<C-o>` はノーマルモードのジャンプリストのキーで、インサートモードでは割り当てが無い |
+| 一覧の名前の後ろの補足と補足の欄の色 | 色の名前 `popup.detail`（既定は 7 番の文字の色を `popup` に重ねる）。選んでいる項目の補足は `popup.selected` のまま描く |
 
 ##### blink.cmp と違うところ
 

@@ -370,6 +370,14 @@ const (
 	// 0 なら画面に収まるだけ出す（Vim と同じ）。範囲は 0 から 9999 である（scroll.margin と同じ上限）。描くたびに読む。
 	// 名前をコマンドラインの下に置かないのは、後に作るインサートモードの補完の一覧も同じ上限を使うためである（Vim の 'pumheight' と同じ）。
 	CompletionMenuHeight = "completionMenu.height"
+	// CompletionEnabled は、そのバッファでインサートモードの補完（FR-420〜FR-426）を行うかである（FR-429）。範囲はバッファごとで、
+	// 既定は真（オーナーの nvim の blink.cmp と同じく出す。基本設計 6.3 の 2/2 の「設定」）。偽なら、問い合わせず一覧を出さず、
+	// 補完のキー（<C-@> など）は元のキーとして働く。書き足すテキストと入力の行の組の補完（FR-297）には効かない。キーの処理のたびに読む。
+	CompletionEnabled = "completion.enabled"
+	// CompletionAuto は、インサートモードで打つたびに補完の候補を問い合わせるかである（FR-429）。範囲はエディタ全体で、既定は真。
+	// 偽なら、一覧を出していないときの <C-@> でだけ問い合わせを始める（Neovim の vim.lsp.completion.enable の autotrigger に当たる）。
+	// キーの処理のたびに読む。
+	CompletionAuto = "completion.auto"
 	// IntroShow は、引数なしで起動して名前の無い空のバッファだけを開いているときに、編集の client の画面の中央に起動の案内を出すかである
 	// （FR-206。Vim と Neovim の 'shortmess' に I が無いとき）。範囲はエディタ全体で、既定は Vim と Neovim と同じく出す。
 	// 描くたびに読み、偽を読んだら、その後に真へ戻しても起動の案内は出さない（Neovim 0.12.5 の :set shortmess+=I の後の :set shortmess-=I と同じ）。
@@ -433,6 +441,8 @@ var defs = []Def{
 	{Name: CommandLineCompleteIgnoreCase, Type: Bool, Scope: ScopeEditor, Default: BoolValue(false)},
 	{Name: CommandLinePopup, Type: Bool, Scope: ScopeEditor, Default: BoolValue(false)},
 	{Name: CompletionMenuHeight, Type: Int, Scope: ScopeEditor, Default: IntValue(0), Range: &IntRange{Min: 0, Max: 9999}},
+	{Name: CompletionEnabled, Type: Bool, Scope: ScopeBuffer, Default: BoolValue(true)},
+	{Name: CompletionAuto, Type: Bool, Scope: ScopeEditor, Default: BoolValue(true)},
 	{Name: IntroShow, Type: Bool, Scope: ScopeEditor, Default: BoolValue(true)},
 	{Name: QuitAllAllClients, Type: Bool, Scope: ScopeEditor, Default: BoolValue(false)},
 }

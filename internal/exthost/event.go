@@ -531,6 +531,17 @@ type QueryResult struct {
 	Err error
 
 	result json.RawMessage
+	// value は、[SendOptions.Into] に読み込んだ結果である。
+	value any
+}
+
+// Value は、[SendOptions.Into] を渡して送った問い合わせの、読み込んだ結果（Into に渡したポインター）を返す。
+// 失敗した問い合わせ（Err が nil でない）と、Into を渡さなかった問い合わせでは nil である。
+func (r *QueryResult) Value() any {
+	if r.Err != nil {
+		return nil
+	}
+	return r.value
 }
 
 // Decode は、成功した結果の JSON を v（ポインター）へ読み込む。失敗した問い合わせなら Err を返す。

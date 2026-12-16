@@ -460,6 +460,10 @@ type Editor struct {
 	// :ext sync の進み具合と結果を渡すのと（extsync.go）、一時的な色付けの時間が来たタイマーが色を外すのに使う（flash.go の addFlash）。
 	// 受け取った関数を実行した後に描き直す（Run）ので、外した色は次の描画で画面から消える。
 	inspect chan func()
+	// completeSeq は、インサートモードの補完の問い合わせ（completion/request）に最後に振った番号である。エディタ全体で 1 つの数を増やし、
+	// 同じ拡張機能へ送る問い合わせの間で重ならないようにする（insertcomplete.go。#679）。completeSent は、送れた問い合わせの数である
+	// （テストが、再生で問い合わせないことを確かめるのに読む）。
+	completeSeq, completeSent uint64
 	// afterFunc は、時間が来たら f を別の goroutine で呼ぶタイマーを掛け、止める関数を返す（flash.go）。既定は time.AfterFunc で、
 	// テストが時間を待たずに確かめるために差し替える。
 	afterFunc func(d time.Duration, f func()) (stop func() bool)

@@ -368,6 +368,10 @@ func (r *Renderer) render(f *Frame) Screen {
 	default:
 		r.float, r.floatList, r.floatPreview, r.floatKids = nil, nil, nil, nil
 	}
+	if m := f.InsertCompletion; m != nil && rows > 0 && listCursor == nil && f.List == nil {
+		// インサートモードの補完の一覧（FR-420）。フォーカスの無いポップアップ（ホバーなど）の上にも重ねる。
+		r.drawInsertMenu(g, theme, m, text, f, curRow, curCol, rows)
+	}
 	screen := Screen{Grid: g, Cursor: Cursor{
 		Row: curRow, Col: curCol, Shape: CursorBlock,
 		Visible: rows > 0 && r.textWidth() > 0,
