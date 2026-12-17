@@ -333,9 +333,9 @@ var repoEnvVars = map[string]bool{
 //   - そうでなければ、取り出してビルドし、入れ替える（ActionInstalled、ActionUpdated。FR-102、FR-121）。
 //     ビルドまでを WorkDir で行い、成功してから ExtensionsDir の <名前>/ をディレクトリの名前の変更で入れ替える。
 //     途中で失敗したら、入れてあったものを元のまま残す（ActionFailed）
-//   - 取得したソースに目的のコミットはあるのに、その根のツリーのオブジェクトが無ければ（受信の途中で止まった跡。rootTreeMissing）、
-//     取り出しを試さずに、1 回だけ別のディレクトリに clone し直し、取り出せたらソースと入れ替える（refetchAll）。
-//     ほかの理由の取り出しの失敗（git のロックのファイルが残っている、書き込めないなど）では、ソースに触らずに失敗にする
+//   - 取り出しの前に、目的のコミットの根のツリーが読めることを確かめる。読めなければ（受信の途中で止まった跡など）、
+//     ソースに触らずに失敗にし、ソースのディレクトリを消してからやり直すよう誤りで案内する（checkRootTree）。
+//     取り出しが失敗したときも、ソースに触らずに失敗にする
 //
 // git には、取得したソースの .git だけをリポジトリとして使わせる（環境変数 GIT_DIR）。
 // .git がリポジトリとして読めなくても、WorkDir を含む利用者のリポジトリには触らず、ソースを消して clone し直す（#614）。
@@ -667,26 +667,13 @@ func (s *syncer) install(ctx context.Context, t *target) Outcome {
 	if err != nil {
 		return fail(err)
 	}
-	unchanged := func() bool {
-		return t.installed != nil && t.installed.Commit == commit && t.installed.Repo == t.spec.Repo
-	}
-	if unchanged() {
+	if t.installed != nil && t.installed.Commit == commit && t.installed.Repo == t.spec.Repo {
 		return Outcome{Name: name, Action: ActionUnchanged, Commit: commit}
 	}
-	missing, err := s.rootTreeMissing(ctx, src, commit)
-	if err != nil {
+	if err = s.checkRootTree(ctx, src, commit); err != nil {
 		return fail(err)
 	}
-	if missing {
-		if commit, err = s.refetchAll(ctx, src, t, commit); err != nil {
-			return fail(err)
-		}
-		if unchanged() {
-			return Outcome{Name: name, Action: ActionUnchanged, Commit: commit}
-		}
-	} else if err = s.checkout(ctx, src, commit); err != nil {
-		// ロックのファイルが残っている、書き込めないなど、欠け以外の理由の失敗では、ソースに触らない。
-		// ソースには、利用者が作ったブランチやコミットがあるかもしれない（PR #716 のレビューの必須 1）。
+	if err = s.checkout(ctx, src, commit); err != nil {
 		return fail(err)
 	}
 
@@ -718,106 +705,23 @@ func (s *syncer) checkout(ctx context.Context, src, commit string) error {
 	return err
 }
 
-// rootTreeMissing は、src のリポジトリで、コミット commit の指す根のツリーのオブジェクトが無いと確かめられたら true を返す。
+// checkRootTree は、src のリポジトリで、コミット commit の指す根のツリーが読めることを確かめる。
+// 読めなければ、src に触らずに、src を消してから :ext sync をやり直すよう案内する誤りを返す。
+//
 // :ext sync の git fetch は、受信したオブジェクトが少ないと 1 つずつ書く（fetch.unpackLimit）ので、その途中で止まると、
-// コミットはあるが根のツリーが無いソースが残る。git 2.43.0 の git checkout は、このソースで何も取り出さずに終了コード 0 を返す（checkoutWhole）。
+// コミットはあるが根のツリーが無いソースが残る。git 2.43.0 の git checkout は、このソースで何も取り出さずに終了コード 0 を返し、
+// 作業ツリーを空にする（checkoutWhole、#623）。取り出しの前に確かめて、これを止める。
 //
-// 無いと言えるのは、git cat-file -e が根のツリーを見つけず（終了コード 1）、かつ、そのツリーのばらのオブジェクトの置き場所を
-// 権限の誤りなしに調べられて、無いと分かったときだけである。git cat-file -e は、オブジェクトのディレクトリを読めないときも
-// 終了コード 1 を返す（2026-12-17 に git 2.43.0 で確かめた）ので、ディレクトリを読めなければ、無いとは言わずに誤りを返す。
-// コミットが読めないときも誤りを返す。
-func (s *syncer) rootTreeMissing(ctx context.Context, src, commit string) (bool, error) {
-	// <commit>^{tree} の書き方は、ツリーのオブジェクトを読みに行き、無いときと読めないときを同じ終了コード 128 にするので、
-	// コミットの中身からツリーのハッシュを取り出す。
-	body, err := s.git(ctx, src, "cat-file", "commit", commit)
-	if err != nil {
-		return false, err
+// ツリーが無いのか、あるのに読めない（パックのファイルが読めない、objects/info/alternates の先が無いなど）のかは区別しない。
+// 利用者がソースで作ったブランチやコミットを消しうるので、Checkout と違い、自分で取得し直してソースを入れ替えることはしない（PR #716 のレビュー）。
+// ロックファイルのコミットがソースにあれば Sync は取得しないので、利用者がソースを消すまで、この誤りで失敗し続ける。
+func (s *syncer) checkRootTree(ctx context.Context, src, commit string) error {
+	_, err := s.git(ctx, src, "cat-file", "-e", commit+"^{tree}")
+	if err == nil || ctx.Err() != nil {
+		return err
 	}
-	first, _, _ := strings.Cut(body, "\n")
-	tree, ok := strings.CutPrefix(first, "tree ")
-	if !ok || !fullHash.MatchString(tree) {
-		return false, fmt.Errorf("コミット %s のツリーが分からない: %q", commit, first)
-	}
-	_, err = s.git(ctx, src, "cat-file", "-e", tree)
-	var exit *exec.ExitError
-	if err == nil || !errors.As(err, &exit) || exit.ExitCode() != 1 {
-		return false, err
-	}
-	objects := filepath.Join(src, ".git", "objects")
-	if _, derr := os.ReadDir(filepath.Join(objects, "pack")); derr != nil && !errors.Is(derr, fs.ErrNotExist) {
-		return false, fmt.Errorf("コミット %s のツリー %s を調べられない: %w", commit, tree, derr)
-	}
-	_, lerr := os.Lstat(filepath.Join(objects, tree[:2], tree[2:]))
-	switch {
-	case lerr == nil:
-		// ファイルはあるのに git が見つけない。欠けとは言えない。
-		return false, fmt.Errorf("コミット %s のツリー %s を調べられない: %w", commit, tree, err)
-	case !errors.Is(lerr, fs.ErrNotExist):
-		return false, fmt.Errorf("コミット %s のツリー %s を調べられない: %w", commit, tree, lerr)
-	}
-	return true, nil
-}
-
-// replacedDir は、refetchAll が src を入れ替える間、前の src を退けておくディレクトリである。
-func replacedDir(src string) string {
-	return filepath.Join(filepath.Dir(src), ".replaced-"+filepath.Base(src))
-}
-
-// refetchAll は、コミット cause の根のツリーが無い src（rootTreeMissing）から戻るのに、Sync が使う。
-// 別のディレクトリ（refetchDir）に clone し直して版を解決し、取り出せたら src と入れ替え、そのハッシュを返す。
-// Checkout の refetch と同じ形で、取得は Sync と同じ全履歴の clone である。
-// ロックファイルのコミットがソースにあれば Sync は取得しないので、取得し直さないと、ソースを手で消すまで失敗し続ける。
-//
-// 入れ替えは、前の src を replacedDir に名前の変更で退け、新しいものを src に名前の変更で置き、最後に退けたものを消す順にする。
-// 置けなければ、退けたものを src に戻す。
-// clone、版の解決、取り出し、退けることのどれに失敗しても、src を変えずに誤りを返す。
-// 戻すことにも失敗したときだけは、前の src を replacedDir に残し、誤りにそのパスを書く。
-// 退けたものを消せなければ、replacedDir に残る（次の取得し直しの始めに消す）。
-func (s *syncer) refetchAll(ctx context.Context, src string, t *target, cause string) (string, error) {
-	commit, err := s.refetchAllTo(ctx, src, t)
-	if err != nil {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		// 利用者への知らせは誤りの 1 行目を先に読むので、取得し直せない理由を先に書く。
-		return "", fmt.Errorf("取得し直せない: %w\n取得し直そうとした理由: コミット %s のツリーがソースに無い", err, cause)
-	}
-	return commit, nil
-}
-
-func (s *syncer) refetchAllTo(ctx context.Context, src string, t *target) (string, error) {
-	if ctx.Err() != nil {
-		return "", ctx.Err()
-	}
-	dir, old := refetchDir(src), replacedDir(src)
-	// 前の取得し直しが途中で強制終了した跡を消す。refetchDir の跡を残すと、fetchTo が clone せずに使ってしまう。
-	for _, d := range []string{dir, old} {
-		if err := os.RemoveAll(d); err != nil {
-			return "", err
-		}
-	}
-	defer os.RemoveAll(dir) //nolint:errcheck // 失敗したときの後始末。残っても次の取得し直しの始めに消す
-	if _, err := s.fetchTo(ctx, dir, t); err != nil {
-		return "", err
-	}
-	commit, err := s.resolve(ctx, dir, t)
-	if err != nil {
-		return "", err
-	}
-	if err := s.checkoutWhole(ctx, dir, commit); err != nil {
-		return "", err
-	}
-	if err := s.rename(src, old); err != nil {
-		return "", err
-	}
-	if err := s.rename(dir, src); err != nil {
-		if rerr := s.rename(old, src); rerr != nil {
-			return "", fmt.Errorf("新しいソースを置けず（%w）、前のソースを %s に残した（%w）", err, old, rerr)
-		}
-		return "", err
-	}
-	_ = os.RemoveAll(old)
-	return commit, nil
+	// 利用者への知らせは誤りの 1 行目を先に読むので、次にすることを 1 行目に書く。取得元の URL は書かない（認証の情報を含みうる）。
+	return fmt.Errorf("ソース %s のコミット %s のツリーを読めない（受信の途中で止まったなど）。このディレクトリを消してから :ext sync をやり直すと取得し直す\n%w", src, commit, err)
 }
 
 // srcDir は、name のソースを取得するディレクトリである。
