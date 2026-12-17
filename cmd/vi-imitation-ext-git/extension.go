@@ -23,6 +23,8 @@ const (
 	cmdChangesHead = "git.changesHead"
 	// cmdBlameLine は、カーソル行を最後に変えたコミットをポップアップに出すコマンドである（FR-441）。
 	cmdBlameLine = "git.blameLine"
+	// cmdFileHistory は、カーソルのあるバッファのファイルを変えたコミットの一覧から、選んだコミットの版と見比べるコマンドである（FR-442）。
+	cmdFileHistory = "git.fileHistory"
 )
 
 // extension は、git 連携の拡張機能である。
@@ -34,8 +36,8 @@ type extension struct {
 
 	// mu は、pickers と early を守る。
 	mu sync.Mutex
-	// pickers は、開いている差分の一覧である（ポップアップの ID から）。
-	pickers map[ext.ViewID]*changesPicker
+	// pickers は、開いている一覧（差分の一覧と更新履歴の一覧）である（ポップアップの ID から）。
+	pickers map[ext.ViewID]*openPicker
 	// early は、OpenPopup の応答より先に届いたポップアップの知らせである。
 	early map[ext.ViewID]*earlyEvents
 
@@ -43,18 +45,21 @@ type extension struct {
 	openMu sync.Mutex
 	// lastBase は、前に一覧から開いた比べる元の版のバッファである。無ければ 0 である。
 	lastBase ext.BufferID
+	// lastFile は、lastBase と見比べている作業ツリーのファイルの絶対パスである。見比べていなければ（作業ツリーに無いファイルの版だけを開いた）空である。
+	lastFile string
 }
 
 // newExtension は、コマンドを登録した拡張機能を作る。
 func newExtension() *extension {
 	x := &extension{
 		server: server.New(), ctx: context.Background(),
-		pickers: map[ext.ViewID]*changesPicker{}, early: map[ext.ViewID]*earlyEvents{},
+		pickers: map[ext.ViewID]*openPicker{}, early: map[ext.ViewID]*earlyEvents{},
 	}
 	x.server.Command(cmdDiffHead, x.diffHead)
 	x.server.CommandAsync(cmdChanges, x.changesCommand(cmdChanges, ""))
 	x.server.CommandAsync(cmdChangesHead, x.changesCommand(cmdChangesHead, "HEAD"))
 	x.server.Command(cmdBlameLine, x.blameLineCommand)
+	x.server.CommandAsync(cmdFileHistory, x.fileHistoryCommand)
 	x.server.OnView(x.onView)
 	return x
 }
