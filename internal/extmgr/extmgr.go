@@ -333,6 +333,11 @@ var repoEnvVars = map[string]bool{
 //   - そうでなければ、取り出してビルドし、入れ替える（ActionInstalled、ActionUpdated。FR-102、FR-121）。
 //     ビルドまでを WorkDir で行い、成功してから ExtensionsDir の <名前>/ をディレクトリの名前の変更で入れ替える。
 //     途中で失敗したら、入れてあったものを元のまま残す（ActionFailed）
+//   - 取得したソースに目的のコミットはあるのに、指すツリーが読めないか取り出せなければ（中身の欠けたソース）、
+//     1 回だけ別のディレクトリに clone し直し、取り出せたらソースと入れ替える（refetchAll）
+//
+// git には、取得したソースの .git だけをリポジトリとして使わせる（環境変数 GIT_DIR）。
+// .git がリポジトリとして読めなくても、WorkDir を含む利用者のリポジトリには触らず、ソースを消して clone し直す（#614）。
 //
 // その後、ロックファイルに記録があり specs に無い名前を削除する（FR-122）。
 // 削除するのは、Sync が入れた印のあるディレクトリだけで、印の無いもの（利用者が手で置いたもの）は残す（ActionKept）。
@@ -364,9 +369,7 @@ type syncer struct {
 	// index と total は、Event.Index と Event.Total である。
 	index, total int
 	// checkoutOpts は、Checkout のときの設定である。Sync では nil である。
-	// nil でなければ、git を動かすディレクトリの .git だけをリポジトリとして使わせ（環境変数 GIT_DIR。run）、
-	// 取得元からの受信の進み具合を読む（receive）。
-	// nil なら、.git がリポジトリとして読めないとき、git は親のディレクトリのリポジトリを探して使う。
+	// nil でなければ、取得元からの受信の進み具合を読む（receive）。
 	checkoutOpts *CheckoutOptions
 }
 
@@ -663,11 +666,19 @@ func (s *syncer) install(ctx context.Context, t *target) Outcome {
 	if err != nil {
 		return fail(err)
 	}
-	if t.installed != nil && t.installed.Commit == commit && t.installed.Repo == t.spec.Repo {
+	unchanged := func() bool {
+		return t.installed != nil && t.installed.Commit == commit && t.installed.Repo == t.spec.Repo
+	}
+	if unchanged() {
 		return Outcome{Name: name, Action: ActionUnchanged, Commit: commit}
 	}
-	if err = s.checkout(ctx, src, commit); err != nil {
-		return fail(err)
+	if cerr := s.checkoutWhole(ctx, src, commit); cerr != nil {
+		if commit, err = s.refetchAll(ctx, src, t, cerr); err != nil {
+			return fail(err)
+		}
+		if unchanged() {
+			return Outcome{Name: name, Action: ActionUnchanged, Commit: commit}
+		}
 	}
 
 	s.progress(name, PhaseBuild)
@@ -696,6 +707,47 @@ func (s *syncer) checkout(ctx context.Context, src, commit string) error {
 	}
 	_, err := s.git(ctx, src, "clean", "-ffdxq")
 	return err
+}
+
+// refetchAll は、目的のコミットはあるのに取り出せない src（コミットの指すツリーかファイルの中身が欠けたもの）から戻るのに、
+// Sync が使う。cause は、取り出せなかった理由である（checkoutWhole の誤り）。
+// 別のディレクトリ（refetchDir）に clone し直して版を解決し、取り出せたら src と入れ替え、そのハッシュを返す。
+// Checkout の refetch と同じ形で、取得は Sync と同じ全履歴の clone である。
+//
+// :ext sync の git fetch は受信したオブジェクトが少ないと 1 つずつ書く（fetch.unpackLimit）ので、その途中で止まると欠けたソースが残る。
+// ロックファイルのコミットがソースにあれば Sync は取得しないので、取得し直さないと、ソースを手で消すまで失敗し続ける。
+// 取得し直せなければ、src を変えずに、取得し直せない理由と cause を誤りで返す。
+func (s *syncer) refetchAll(ctx context.Context, src string, t *target, cause error) (string, error) {
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	dir := refetchDir(src)
+	// 前の取得し直しが途中で強制終了した跡があれば、fetchTo が clone せずに使ってしまうので、先に消す。
+	if err := os.RemoveAll(dir); err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir) //nolint:errcheck // 失敗したときの後始末。残っても次の取得し直しの始めに消す
+	var commit string
+	_, err := s.fetchTo(ctx, dir, t)
+	if err == nil {
+		commit, err = s.resolve(ctx, dir, t)
+	}
+	if err == nil {
+		err = s.checkoutWhole(ctx, dir, commit)
+	}
+	if err == nil {
+		if err = os.RemoveAll(src); err == nil {
+			err = os.Rename(dir, src)
+		}
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		// 利用者への知らせは誤りの 1 行目を先に読むので、取得し直せない理由を先に書く。
+		return "", fmt.Errorf("取得し直せない: %w\n取得し直す前にコミットを取り出せなかった理由: %w", err, cause)
+	}
+	return commit, nil
 }
 
 // srcDir は、name のソースを取得するディレクトリである。
@@ -735,6 +787,7 @@ func (s *syncer) fetchTo(ctx context.Context, src string, t *target) (string, er
 
 // update は、既にある src の取得元を t の repo にそろえ、要るなら git fetch する。
 // src が git のリポジトリとして読めない（git remote get-url か git remote set-url が失敗した）ときは、broken を true で返す。
+// git は src の .git だけを見る（runTo の GIT_DIR）ので、.git が読めないときに親のディレクトリのリポジトリを使うことはない。
 func (s *syncer) update(ctx context.Context, src string, t *target) (broken bool, err error) {
 	url, err := s.git(ctx, src, "remote", "get-url", "origin")
 	if err != nil {
@@ -984,7 +1037,11 @@ func (s *syncer) runTo(ctx context.Context, dir string, env []string, stderr std
 	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // G204: 起動するのは git と go で、引数は Sync が組み立てたもの（repo と version は - で始まらないことを検査済み）
 	cmd.Dir = dir
 	cmd.Env = append(s.childEnv(), env...)
-	if s.checkoutOpts != nil && dir != "" {
+	if name == s.opts.Git && dir != "" {
+		// git には dir の .git だけをリポジトリとして使わせる。.git がリポジトリとして読めないとき、
+		// git は親のディレクトリのリポジトリを探して使うので、置き場所が利用者のリポジトリ（dotfiles など）の中にあると、
+		// そちらの取得元と作業ツリーを書き換えてしまう（PR #613 のレビュー、#614）。
+		// go には渡さない。go build が VCS の情報を読むのは、取り出しの済んだ dir である。
 		cmd.Env = append(cmd.Env, "GIT_DIR=.git")
 	}
 	cmd.WaitDelay = waitDelay

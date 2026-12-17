@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -175,5 +176,128 @@ func TestSyncDuplicateID(t *testing.T) {
 	}
 	if out[1].Warning != nil || out[0].Warning == nil || !strings.Contains(out[0].Warning.Error(), "本体は b を使わない") {
 		t.Errorf("Warning = %v, %v; want b にだけ", out[0].Warning, out[1].Warning)
+	}
+}
+
+// 取得したソースの .git が git のリポジトリとして読めなくても、置き場所を含む利用者のリポジトリ（dotfiles など）を変えず、
+// ソースを消して取得し直す（#614。Checkout の TestCheckoutLeavesOuterRepoAlone と同じ形）。
+func TestSyncLeavesOuterRepoAlone(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	c1 := r.commitExt("v1")
+	r.git("tag", "v1")
+	for _, tt := range []struct {
+		name      string
+		emptyHead bool
+	}{
+		{"空の .git", false},
+		{"空の HEAD", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			outer := newRepo(t)
+			head := outer.commit(map[string]string{"work.txt": "committed"})
+			outer.git("remote", "add", "origin", "/outer/origin")
+			work := filepath.Join(outer.dir, "work.txt")
+			if err := os.WriteFile(work, []byte("uncommitted"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			e := newEnv(t)
+			e.opts.ExtensionsDir = filepath.Join(outer.dir, "data", "extensions")
+			src := source{t: t, dir: filepath.Join(outer.dir, "data", "extmgr", "src", "hello")}
+			if err := os.MkdirAll(filepath.Join(src.dir, ".git"), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if tt.emptyHead {
+				src.git("init", "--quiet")
+				if err := os.WriteFile(filepath.Join(src.dir, ".git", "HEAD"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := Sync(context.Background(), []Spec{{Name: "hello", Repo: r.dir, Version: "v1"}}, e.opts)
+			if b, rerr := os.ReadFile(work); rerr != nil || string(b) != "uncommitted" {
+				t.Errorf("未コミットの変更 = %q, %v", b, rerr)
+			}
+			if url, now := outer.git("remote", "get-url", "origin"), outer.git("rev-parse", "HEAD"); url != "/outer/origin" || now != head {
+				t.Errorf("外のリポジトリの origin = %s、HEAD = %s, want /outer/origin と %s", url, now, head)
+			}
+			if branch := outer.git("symbolic-ref", "--short", "HEAD"); branch != "main" {
+				t.Errorf("外のリポジトリのブランチ = %s, want main", branch)
+			}
+			if err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+			wantOutcomes(t, got, Outcome{Name: "hello", Action: ActionInstalled, Commit: c1})
+			e.wantRuns(t, "hello", "v1")
+			if now := src.git("rev-parse", "HEAD"); now != c1 {
+				t.Errorf("ソースの HEAD = %s, want %s", now, c1)
+			}
+		})
+	}
+}
+
+// 取得したソースに、使うコミットはあるが、その根のツリーが欠けていれば（受信の途中で止まった git fetch の跡）、
+// 取り出しの前に気づき、ソースを消して取得し直す（PR #711 のレビューの推奨 3）。
+// git 2.43.0 の git checkout は、根のツリーが無いと何も取り出さずに成功を返すので、取り出した後では気づけない。
+// git の版に依らずに確かめるため、取得し直す（clone）より前に、そのコミットを取り出そうとしていないことを見る。
+func TestSyncRecoversMissingTree(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	r.commitExt("v1")
+	r.git("tag", "v1")
+	c2 := r.commitExt("v2")
+	r.git("tag", "v2")
+	e := newEnv(t)
+	git, log := loggingGit(t)
+	e.opts.Git = git
+	e.sync(t, Spec{Name: "hello", Repo: r.dir, Version: "v1"})
+
+	// 別の環境で v2 に上げたロックファイルを受け取り、手元のソースには v2 のコミットを受信する途中で止まった跡がある形にする。
+	// ロックファイルのコミットがソースにあるので、Sync は取得しない。
+	src := source{t: t, dir: filepath.Join(filepath.Dir(e.opts.ExtensionsDir), "extmgr", "src", "hello")}
+	src.git("fetch", "--quiet", "--no-tags", r.dir, c2)
+	src.removeObject(c2 + "^{tree}")
+	lock := e.lock(t)
+	lock.Extensions["hello"] = LockEntry{Repo: r.dir, Version: "v2", Commit: c2}
+	if err := writeLock(e.opts.LockPath, &lock); err != nil {
+		t.Fatal(err)
+	}
+
+	// 取得元に届かなければ、ソースを変えずに失敗にし、取得し直せない理由を誤りの 1 行目に書く。
+	moved := r.dir + "-moved"
+	if err := os.Rename(r.dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	out := e.sync(t, Spec{Name: "hello", Repo: r.dir, Version: "v2"})
+	wantOutcomes(t, out, Outcome{Name: "hello", Action: ActionFailed})
+	if first := strings.SplitN(out[0].Err.Error(), "\n", 2)[0]; !strings.Contains(first, "取得し直せない") {
+		t.Errorf("誤りの 1 行目 = %q, want 取得し直せない理由", first)
+	}
+	src.git("cat-file", "-e", c2+"^{commit}")
+	if _, err := os.Stat(refetchDir(src.dir)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("%s が残った: %v", refetchDir(src.dir), err)
+	}
+	e.wantRuns(t, "hello", "v1")
+	if err := os.Rename(moved, r.dir); err != nil {
+		t.Fatal(err)
+	}
+	log()
+
+	wantOutcomes(t, e.sync(t, Spec{Name: "hello", Repo: r.dir, Version: "v2"}), Outcome{Name: "hello", Action: ActionUpdated, Commit: c2})
+	e.wantRuns(t, "hello", "v2")
+	calls := log()
+	cloned := false
+	for _, line := range calls {
+		f := strings.Fields(line)
+		cloned = cloned || slices.Contains(f, "clone")
+		if !cloned && slices.Contains(f, "checkout") {
+			t.Errorf("取得し直す前に取り出した: git %s\n記録: %q", line, calls)
+		}
+	}
+	if !cloned {
+		t.Errorf("取得し直していない: %q", calls)
+	}
+	if _, err := os.Stat(refetchDir(src.dir)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("%s が残った: %v", refetchDir(src.dir), err)
 	}
 }
