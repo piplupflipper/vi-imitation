@@ -132,7 +132,22 @@ type Server struct {
 	// attachGate は、attachLoop が後から繋いだ編集の client を一覧に足した後、イベントループへ足す（editor.Editor.Attach）前に呼ぶ関数である。
 	// nil なら呼ばない。テストが、イベントループへ足す前に server が終わる順を作るために入れる（#625）。Serve の前に決める。
 	attachGate func()
+	// admitGate は、admit が受け付けた接続の Hello を待ち始める前（stage が admitAccepted）と、Hello を受けて種類を確かめた後
+	// （stage が admitHello）に呼ぶ関数である。endGate は、Serve の終わりが一覧の client へ終わりの知らせを送った後、戻る（ソケットを閉じる）前に呼ぶ。
+	// どちらも nil なら呼ばない。attachGate と同じく、テストが終わる途中の server に繋ぐ順を作るために入れる（#625）。Serve の前に決める。
+	admitGate func(stage admitStage)
+	endGate   func()
 }
+
+// admitStage は、admitGate を呼ぶ admit の段階である。
+type admitStage int
+
+const (
+	// admitAccepted は、接続を受け付け、Hello を待ち始める前である。
+	admitAccepted admitStage = iota
+	// admitHello は、編集の client の Hello を受け、attachLoop へ渡す前である。
+	admitHello
+)
 
 // errServerClosed は、server が終わった後に端末多重化ソフトの層の操作を頼まれたことを表す。
 var errServerClosed = errors.New("server が終わった")
@@ -383,6 +398,9 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, first protocol.Serv
 		}
 		t.end(reason)
 	}
+	if s.endGate != nil {
+		s.endGate()
+	}
 	return err
 }
 
@@ -583,6 +601,9 @@ func (s *Server) startAccept(ln net.Listener) *acceptor {
 // 1 つの接続の Hello を待つ間も、他の接続を受け付けられるように、接続ごとの goroutine で呼ぶ。
 func (s *Server) admit(a *acceptor, conn protocol.ServerConn, pc *progressConn) {
 	defer s.client.recoverPanic()
+	if s.admitGate != nil {
+		s.admitGate(admitAccepted)
+	}
 	ctx, cancel := helloContext(pc, helloTimeout, a.done)
 	h, err := handshakeKinds(ctx, conn, protocol.KindEdit, protocol.KindWait, protocol.KindPopup, protocol.KindPane, protocol.KindRelay)
 	cancel()
@@ -616,6 +637,9 @@ func (s *Server) admit(a *acceptor, conn protocol.ServerConn, pc *progressConn) 
 			// 最初のポップアップの前に、herdr app の mod がポップアップを知っているかを問うておく（#452）。
 			s.herdrPopups.prime(h.Pane)
 		}
+	}
+	if s.admitGate != nil {
+		s.admitGate(admitHello)
 	}
 	select {
 	case a.joined <- joined{conn: conn, hello: h}:

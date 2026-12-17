@@ -226,6 +226,8 @@ func connectOrStart(ctx context.Context, path string, start func(path string) (*
 // 最初のメッセージが理由 server.EndingReason の終わりの知らせ（終わる途中の server に繋いだ。#625）なら、接続を閉じ、
 // dialPoll の後に connect からやり直す。終わる途中の server がソケットを閉じてロックを外せば、connect は server を起動し直して繋ぐ。
 // deadline を過ぎても断られ続けたら、その終わりの知らせを first として返す（呼び出し側の client.Continue が理由を出して終わる）。
+// deadline は断られたときにだけ見て、connect へは渡さない。deadline の直前に始めたやり直しの connect は、自身の待ちの上限
+// （window を引く unitTimeout と、server の起動を待つ startTimeout）まで続きうる。
 //
 // connect が接続を返さなければ、その problem をそのまま返す。start が problem を返したら、接続を閉じて problem を返す。
 // ほかの最初のメッセージ（画面、ほかの理由の終わりの知らせ）は、そのまま返す。
