@@ -236,6 +236,121 @@ func TestSyncLeavesOuterRepoAlone(t *testing.T) {
 	}
 }
 
+// 取り出しが、根のツリーの欠けでない理由（前の git が強制終了して残したロックのファイル、書き込めないディレクトリ）で失敗したら、
+// ソースに触らずに失敗にする。利用者がソースで作ったブランチとコミット、未コミットの変更、追跡していないファイルを残す（PR #716 のレビューの必須 1）。
+func TestSyncKeepsSourceOnCheckoutFailure(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root では書き込み不可のディレクトリを作れない")
+	}
+	for _, tt := range []struct {
+		name     string
+		lock     string
+		readOnly bool
+	}{
+		{"index.lock", "index.lock", false},
+		{"HEAD.lock", "HEAD.lock", false},
+		{"index.lock と書き込み不可のソース", "index.lock", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t)
+			r.commitExt("v1")
+			r.git("tag", "v1")
+			r.commitExt("v2")
+			r.git("tag", "v2")
+			e := newEnv(t)
+			e.sync(t, Spec{Name: "hello", Repo: r.dir, Version: "v1"})
+
+			src := source{t: t, dir: filepath.Join(filepath.Dir(e.opts.ExtensionsDir), "extmgr", "src", "hello")}
+			srcRepo := &repo{t: t, dir: src.dir}
+			src.git("checkout", "--quiet", "-b", "dev")
+			dev := srcRepo.commit(map[string]string{"mine.txt": "mine"})
+			for name, body := range map[string]string{"main.go": "edited", "note.txt": "untracked"} {
+				if err := os.WriteFile(filepath.Join(src.dir, name), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(src.dir, ".git", tt.lock), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tt.readOnly {
+				if err := os.Chmod(src.dir, 0o555); err != nil { //nolint:gosec // G302: 書き込めないディレクトリを作るテスト
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(src.dir, 0o755) }) //nolint:gosec // G302: t.TempDir の後始末のために戻す
+			}
+
+			wantOutcomes(t, e.sync(t, Spec{Name: "hello", Repo: r.dir, Version: "v2"}), Outcome{Name: "hello", Action: ActionFailed})
+			e.wantRuns(t, "hello", "v1")
+			if got := src.git("rev-parse", "dev"); got != dev {
+				t.Errorf("ブランチ dev = %s, want %s", got, dev)
+			}
+			if got := src.git("symbolic-ref", "--short", "HEAD"); got != "dev" {
+				t.Errorf("ソースのブランチ = %s, want dev", got)
+			}
+			for _, d := range []string{refetchDir(src.dir), replacedDir(src.dir)} {
+				if _, err := os.Stat(d); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("%s がある: %v", d, err)
+				}
+			}
+			if tt.lock == "HEAD.lock" {
+				// git checkout は、作業ツリーを書き換えてから HEAD を書けずに失敗する（main と同じ git の振る舞い）。
+				// ブランチとコミットが残ることだけを見る。
+				return
+			}
+			for name, want := range map[string]string{"main.go": "edited", "note.txt": "untracked", "mine.txt": "mine"} {
+				if b, err := os.ReadFile(filepath.Join(src.dir, name)); err != nil || string(b) != want {
+					t.Errorf("%s = %q, %v; want %q", name, b, err, want)
+				}
+			}
+		})
+	}
+}
+
+// 根のツリーのオブジェクトの置き場所を読めないときは、git cat-file -e が「無い」と同じ終了コードを返すが、欠けとはみなさず、
+// ソースを入れ替えずに失敗にする。
+func TestSyncUnreadableTreeKeepsSource(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root では読めないディレクトリを作れない")
+	}
+	r := newRepo(t)
+	r.commitExt("v1")
+	r.git("tag", "v1")
+	c2 := r.commitExt("v2")
+	r.git("tag", "v2")
+	e := newEnv(t)
+	e.sync(t, Spec{Name: "hello", Repo: r.dir, Version: "v1"})
+	src := source{t: t, dir: filepath.Join(filepath.Dir(e.opts.ExtensionsDir), "extmgr", "src", "hello")}
+	src.git("fetch", "--quiet", "--no-tags", r.dir, c2)
+	marker := filepath.Join(src.dir, ".git", "marker")
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tree := src.git("rev-parse", c2+"^{tree}")
+	objDir := filepath.Join(src.dir, ".git", "objects", tree[:2])
+	if err := os.Chmod(objDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(objDir, 0o755) }) //nolint:gosec // G302: t.TempDir の後始末のために戻す
+	lock := e.lock(t)
+	lock.Extensions["hello"] = LockEntry{Repo: r.dir, Version: "v2", Commit: c2}
+	if err := writeLock(e.opts.LockPath, &lock); err != nil {
+		t.Fatal(err)
+	}
+
+	out := e.sync(t, Spec{Name: "hello", Repo: r.dir, Version: "v2"})
+	wantOutcomes(t, out, Outcome{Name: "hello", Action: ActionFailed})
+	if !strings.Contains(out[0].Err.Error(), "調べられない") {
+		t.Errorf("誤り = %v, want ツリーを調べられない", out[0].Err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("ソースを入れ替えた: %v", err)
+	}
+	e.wantRuns(t, "hello", "v1")
+}
+
 // 取得したソースに、使うコミットはあるが、その根のツリーが欠けていれば（受信の途中で止まった git fetch の跡）、
 // 取り出しの前に気づき、ソースを消して取得し直す（PR #711 のレビューの推奨 3）。
 // git 2.43.0 の git checkout は、根のツリーが無いと何も取り出さずに成功を返すので、取り出した後では気づけない。
@@ -280,6 +395,32 @@ func TestSyncRecoversMissingTree(t *testing.T) {
 	e.wantRuns(t, "hello", "v1")
 	if err := os.Rename(moved, r.dir); err != nil {
 		t.Fatal(err)
+	}
+
+	// 取得し直したものを置けなければ、退けたソースを元の場所に戻す。
+	marker := filepath.Join(src.dir, ".git", "marker")
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newSyncer(e.opts)
+	s.rename = func(oldpath, newpath string) error {
+		if oldpath == refetchDir(src.dir) {
+			return errors.New("injected")
+		}
+		return os.Rename(oldpath, newpath)
+	}
+	out, err := s.sync(context.Background(), []Spec{{Name: "hello", Repo: r.dir, Version: "v2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOutcomes(t, out, Outcome{Name: "hello", Action: ActionFailed})
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("退けたソースを戻していない: %v", err)
+	}
+	for _, d := range []string{refetchDir(src.dir), replacedDir(src.dir)} {
+		if _, err := os.Stat(d); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s が残った: %v", d, err)
+		}
 	}
 	log()
 
