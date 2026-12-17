@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,8 +24,9 @@ func historySummary(cs []historyCommit) []string {
 }
 
 // 更新履歴は、ファイルを変えたコミットを新しい順に、名前を変える前まで辿って読み、コミットごとに当時のパスを覚える。
-// マージコミットは入らず、マージした側のコミットが入る。消して足し直したファイルは、消したコミットとその前の履歴も続けて入る。
-// 他のファイルだけを変えたコミットは入らない。
+// マージコミットは入らない。このテストの履歴は、マージした両側の枝が同じ名前（new.txt）のまま変えているので、両側のコミットが入る
+// （名前の変更が片方の枝にあるときは TestReadFileHistoryRenameOnBranch）。
+// 消して足し直したファイルは、消したコミットとその前の履歴も続けて入る。他のファイルだけを変えたコミットは入らない。
 //
 // req: FR-442
 func TestReadFileHistory(t *testing.T) {
@@ -105,6 +107,59 @@ func TestReadFileHistoryPathspecAndEnv(t *testing.T) {
 	}
 	if want := []string{"in worktree d/ab.txt", "ab only d/ab.txt", "init d/ab.txt"}; h.Root != wt || !slices.Equal(historySummary(h.Commits), want) {
 		t.Errorf("worktree の履歴 = %s %q, want %s %q", h.Root, historySummary(h.Commits), wt, want)
+	}
+}
+
+// 名前の変更が片方の枝にあるマージでは、もう片方の枝で元の名前のまま変えたコミットは一覧に入らない（PR #709 のレビューの必須 1 の再現）。
+// これは仕様として選んだ出方ではなく、git log --follow が 1 本の名前の列しか辿らない限界である。git blame はそのコミットを出すので、
+// blame で見つけたコミットが一覧に無いことがある。ここでは今の出方を固定し、一覧に出す範囲を広げたら、このテストを直す。
+//
+// req: FR-442
+func TestReadFileHistoryRenameOnBranch(t *testing.T) {
+	isolateGit(t)
+	dir := newRepo(t, map[string]string{"notes.txt": "a\nb\nc\n"})
+	runGit(t, dir, "checkout", "-q", "-b", "side")
+	runGit(t, dir, "mv", "notes.txt", "memo.txt")
+	commitAs(t, dir, "A", "2026-12-02T00:00:00+0000", "rename on side\n")
+	runGit(t, dir, "checkout", "-q", "main")
+	writeTestFiles(t, dir, map[string]string{"notes.txt": "a\nB\nc\n"})
+	modify := commitAs(t, dir, "C", "2026-12-03T00:00:00+0000", "modify old name on main\n")
+	runGit(t, dir, "merge", "-q", "--no-edit", "side")
+	if b, err := os.ReadFile(filepath.Join(dir, "memo.txt")); err != nil || string(b) != "a\nB\nc\n" {
+		t.Fatalf("マージした memo.txt = %q, %v", b, err)
+	}
+	h, err := readFileHistory(context.Background(), filepath.Join(dir, "memo.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := historySummary(h.Commits), []string{"rename on side memo.txt", "init notes.txt"}; !slices.Equal(got, want) {
+		t.Errorf("履歴 = %q, want %q（--follow の今の出方）", got, want)
+	}
+	// 同じ行の blame は、一覧に無い main の側のコミットを出す。
+	if b := mustBlame(t, filepath.Join(dir, "memo.txt"), "a\nB\nc\n", 1); b.Commit != modify {
+		t.Errorf("2 行目の blame = %s, want %s", b.Commit, modify)
+	}
+}
+
+// 利用者の git の設定 i18n.logOutputEncoding があっても、作者と件名を UTF-8 で読む（PR #709 のレビューの推奨 3）。
+// 名前が空白で始まるディレクトリのファイルも、パスの空白を削らずに履歴を読む（推奨 4）。
+//
+// req: FR-442
+func TestReadFileHistoryEncodingAndSpaces(t *testing.T) {
+	isolateGit(t)
+	dir := newRepo(t, map[string]string{" sp/f.txt": "one\n"})
+	writeTestFiles(t, dir, map[string]string{" sp/f.txt": "two\n"})
+	commitAs(t, dir, "全角の名前の人", "2026-12-17T00:00:00+0900", "日本語の件名\n")
+	runGit(t, dir, "config", "i18n.logOutputEncoding", "SHIFT_JIS")
+	h, err := readFileHistory(context.Background(), filepath.Join(dir, " sp", "f.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Name != " sp/f.txt" || len(h.Commits) != 2 {
+		t.Fatalf("履歴 = %q %q", h.Name, historySummary(h.Commits))
+	}
+	if c := h.Commits[0]; c.Author != "全角の名前の人" || c.Subject != "日本語の件名" || c.Path != " sp/f.txt" {
+		t.Errorf("最初のコミット = %+v", c)
 	}
 }
 

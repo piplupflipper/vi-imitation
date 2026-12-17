@@ -217,6 +217,8 @@ func (x *extension) openHistoryVersion(ctx context.Context, path string, h fileH
 		_ = x.server.ShowMessage(ext.MessageWarning, fmt.Sprintf("%s は %s を消したコミットなので、その時点の版はありません", c.Short, cleanText(c.Path)))
 		return
 	}
+	// 左の版のペインから選んだら、ファイルを開く前に版を閉じる。ファイルがどの client のタブでもないとき（右のペインで別のファイルに移って
+	// 閉じた）に、ファイルが左のペインの client のタブになってペインが増えないためである（TestFileHistoryFromBasePaneInTmux）。
 	x.disposeFocusedBase(ctx)
 	cmp := comparison{root: h.Root, rev: c.Hash, label: c.Short}
 	text, err := readBlob(ctx, cmp, c.Path)

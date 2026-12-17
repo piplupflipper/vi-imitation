@@ -136,6 +136,97 @@ func TestFileHistoryInTmux(t *testing.T) {
 	ts.waitPanes(1)
 }
 
+// TestFileHistoryFromBasePaneInTmux は、右のペインで別のファイルに移って見比べていたファイルのバッファを閉じた（どの client のタブでもない）後に、
+// 左の版のペインから一覧を開いて選んでも、ペインが増えないことを確かめる（PR #709 のレビューの推奨 5）。
+// 左の版のペインから選ぶと、版を閉じてからファイルを開く（disposeFocusedBase）。開いた後に閉じると、ファイルが左のペインの client のタブになり、
+// そのペインがもう一度分割されてペインが増える（git.changes の PR #382 のレビューの必須 1 と同じ場面）。
+//
+// req: FR-442
+func TestFileHistoryFromBasePaneInTmux(t *testing.T) {
+	if testing.Short() {
+		t.Skip("-short では実物の tmux を使うテストを飛ばす")
+	}
+	isolateGit(t)
+	tmuxBin, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Skip("tmux が無い")
+	}
+	editor := buildDist(t)
+	repo := newRepo(t, map[string]string{"memo.txt": "one\ntwo\n", "other.txt": "other line\n"})
+	writeTestFiles(t, repo, map[string]string{"memo.txt": "one\nTWO\n"})
+	commitAs(t, repo, "Alice", "2026-12-01T10:00:00+0900", "second\n")
+	writeTestFiles(t, repo, map[string]string{"memo.txt": "one\nTWO\nthree\n"})
+
+	ts := &testTmux{t: t, bin: tmuxBin, name: fmt.Sprintf("vi-imitation-git-test-%d-%d", os.Getpid(), time.Now().UnixNano()), env: testEnv(t)}
+	t.Cleanup(func() {
+		k := exec.Command(tmuxBin, "-L", ts.name, "kill-server") //nolint:gosec // テスト用の tmux
+		k.Env = ts.env
+		_ = k.Run()
+	})
+	p0 := ts.run("new-session", "-d", "-s", "t", "-x", "200", "-y", "30", "-c", repo, "-P", "-F", "#{pane_id}", "sleep 600")
+	p1 := ts.run("split-window", "-h", "-t", p0, "-c", repo, "-P", "-F", "#{pane_id}", fmt.Sprintf("'%s' memo.txt", editor))
+	ts.waitPane(p1, "memo.txt を開いた画面", func(s string) bool { return strings.Contains(s, "three") })
+	pick := func(pane, query string) {
+		t.Helper()
+		ts.run("send-keys", "-t", pane, "-l", " gh")
+		ts.waitPane(pane, "更新履歴の一覧", func(s string) bool { return strings.Contains(s, "git の履歴 memo.txt  2/2") })
+		ts.run("send-keys", "-t", pane, "-l", query)
+		ts.waitPane(pane, "絞り込んだ一覧", func(s string) bool { return strings.Contains(s, "1/2") })
+		ts.run("send-keys", "-t", pane, "Enter")
+	}
+	pick(p1, "second")
+	ts.waitPanes(3)
+	var p2 string
+	for _, p := range ts.panes() {
+		if p != p0 && p != p1 {
+			p2 = p
+		}
+	}
+	ts.waitPane(p2, "second の版", func(s string) bool {
+		return strings.Contains(s, ":memo.txt") && strings.Contains(s, "（client 1）を")
+	})
+
+	// 右のペインで別のファイルに移り、memo.txt のバッファを閉じる。memo.txt はどの client のタブでもなくなる。
+	ts.run("send-keys", "-t", p1, ":e other.txt", "Enter")
+	ts.waitPane(p1, "other.txt を開いた画面", func(s string) bool { return strings.Contains(s, "other line") })
+	ts.run("send-keys", "-t", p1, ":bd! memo.txt", "Enter")
+	ts.run("send-keys", "-t", p1, ":ls", "Enter")
+	ts.waitPane(p1, "memo.txt を閉じた :ls", func(s string) bool { return strings.Contains(s, `"other.txt"`) && !strings.Contains(s, `"memo.txt"`) })
+	ts.run("send-keys", "-t", p1, "Enter")
+
+	// 左の版のペインから、見比べていた memo.txt の履歴を開いて選ぶ。memo.txt は右のペインに開き、新しい版が左に開いて、ペインは 3 つのまま。
+	ts.run("select-pane", "-t", p2)
+	pick(p2, "init")
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		panes := ts.panes()
+		var base string
+		for _, p := range panes {
+			if p != p0 && p != p1 {
+				base = p
+			}
+		}
+		if len(panes) == 3 && base != p2 {
+			if s, ok := ts.tryCapture(base); ok && strings.Contains(s, "two") && strings.Contains(s, "（client 1）を") {
+				ts.waitPane(p1, "右のペインの memo.txt", func(s string) bool { return strings.Contains(s, "three") })
+				ts.checkBaseLeft(base, p1)
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			var screens strings.Builder
+			for _, p := range panes {
+				s, _ := ts.tryCapture(p)
+				fmt.Fprintf(&screens, "== %s\n%s\n", p, s)
+			}
+			t.Fatalf("ペインが 3 つの左右の並びにならない: %v\n%s", panes, screens.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	ts.run("send-keys", "-t", p1, ":qa!", "Enter")
+	ts.waitPanes(1)
+}
+
 // TestFileHistoryUnavailableInTmux は、使えないとき（引数を付けた、git が追跡していないファイル、ファイルでないバッファ、
 // 端末多重化ソフトの外）に <Leader>gh を打つと、一覧を開かずに、理由がメッセージの行に出ることを確かめる。
 //

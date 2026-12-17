@@ -50,9 +50,14 @@ const historyFormat = "--format=" + "%x1e%H%x00%h%x00%as%x00%an%x00%s"
 // 誤りの文言は、画面のメッセージの行に出せる日本語である。履歴が無い（追跡していない、まだコミットしていない）ファイルは、
 // 誤りでなく Commits が空の結果を返す。
 //
-// マージコミットは一覧に入らない。git log --follow は、マージコミットで入った変更をマージした側のコミットとして出し、
-// マージコミット自体は出さない（衝突を手で解いたマージでも出さない。2026-12-17 に git 2.43.0 で確かめた）。
-// ファイルを消して足し直した履歴は、足し直したコミット、消したコミット、その前の履歴の順に続けて出る（同じく確かめた）。
+// 一覧に入るのは、git log --follow が辿る 1 本の名前の列（今の名前から、名前の変更を見つけるたびに元の名前へ移る）に載るコミットだけである。
+// このため、次のコミットは入らない（どれも 2026-12-17 に git 2.43.0 で確かめた。仕様として選んだのではなく、--follow の限界である）。
+//
+//   - マージコミット。衝突を手で解いたマージで足した変更も入らない（git blame はそのマージコミットを出す）
+//   - 名前の変更が片方の枝にあるマージで、もう片方の枝で元の名前のまま変えたコミット（git blame はそのコミットを出す。PR #709 のレビューの必須 1）
+//
+// 名前の変更が無い履歴では、マージした両側の枝のコミットが入る。
+// ファイルを消して足し直した履歴は、足し直したコミット、消したコミット、その前の履歴の順に続けて出る。
 //
 // req: FR-442
 func readFileHistory(ctx context.Context, path string) (fileHistory, error) {
@@ -72,19 +77,23 @@ func readFileHistory(ctx context.Context, path string) (fileHistory, error) {
 	if err != nil {
 		return fileHistory{}, fmt.Errorf("%s は git の作業ツリーの中のファイルではありません（%w）", path, err)
 	}
+	// 出力は 1 行に 1 つで、行の区切りの改行だけを除く。パスの前後の空白（名前が空白で始まるディレクトリ）は、パスの一部なので残す
+	// （TrimSpace で削ると、無いパスで git log を打って履歴が空になった。PR #709 のレビューの推奨 4）。
 	lines := strings.Split(string(out), "\n")
-	if len(lines) < 3 || strings.TrimSpace(lines[0]) != "true" {
+	if len(lines) < 3 || lines[0] != "true" {
 		return fileHistory{}, fmt.Errorf("%s は git の作業ツリーの中のファイルではありません", path)
 	}
-	h := fileHistory{Root: strings.TrimSpace(lines[1]), Name: strings.TrimSpace(lines[2]) + base}
+	h := fileHistory{Root: lines[1], Name: lines[2] + base}
 	if _, herr := revParse(ctx, h.Root, "HEAD"); herr != nil {
 		return fileHistory{}, fmt.Errorf("まだコミットの無いリポジトリなので、%s の履歴はありません", h.Name)
 	}
 	// --literal-pathspecs は、パスの * や : を pathspec の記法として読まないためである。
 	// --no-relative、--no-color、--no-show-signature は、利用者の git の設定（diff.relative、color.ui、log.showSignature）で
 	// 出力の形が変わらないためである。名前の変更は --follow が見つける（diff.renames を false にしても辿る。2026-12-17 に確かめた）。
+	// --encoding=UTF-8 は、利用者の i18n.logOutputEncoding（SHIFT_JIS など）で作者と件名が別の符号化で出ないためである
+	// （PR #709 のレビューの推奨 3）。
 	raw, err := git(ctx, h.Root, "--literal-pathspecs", "log", "--follow", "--name-status", "-z",
-		"--no-relative", "--no-color", "--no-show-signature", historyFormat, "HEAD", "--", h.Name)
+		"--no-relative", "--no-color", "--no-show-signature", "--encoding=UTF-8", historyFormat, "HEAD", "--", h.Name)
 	if errors.Is(err, errGitTimeout) {
 		return fileHistory{}, fmt.Errorf("git log が %s 以内に終わらないので、%s の履歴を読めません", timeoutText(), h.Name)
 	}
