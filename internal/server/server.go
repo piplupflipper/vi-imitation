@@ -311,7 +311,8 @@ func (s *Server) Run(ctx context.Context, conn protocol.ServerConn) error {
 // first が nil でなければ、それを最初の編集の client にする（1 つのプロセスの構成）。
 // first が nil なら、ln で受け付けた接続のうち、最初に編集の client の Hello を送ったものを最初の編集の client にする（server だけのプロセス）。
 // FirstClientTimeout の間に来なければ ErrNoClient で戻る。
-// 最初の編集の client を繋いだら、その Hello の Stdin（FR-158）と Files を Hello.ReadOnly に従って開いてから（OpenStdin、OpenArgs と同じ順）、イベントループを動かす。
+// 最初の編集の client を繋いだら、その Hello の Stdin（FR-158）と Files を Hello.ReadOnly に従って開き（OpenStdin、OpenArgs と同じ順）、
+// Hello.Line（FR-344）があればカーソルのあるバッファのカーソルをその行に置いてから（StartLine）、イベントループを動かす。
 // 開けなければ、その理由の終わりの知らせを送り、誤りで戻る。
 // ln が nil でなければ、Serve の間 ln で待ち受け、後から編集の client の Hello を送った接続を、イベントループへ足す（editor.Editor.Attach。FR-62）。
 // その client の Files を開けなければ、その理由の終わりの知らせを送って閉じる。編集の client でない接続は、理由付きの終わりの知らせを送って閉じる。
@@ -356,6 +357,8 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, first protocol.Serv
 		s.client.end(err.Error())
 		return err
 	}
+	// tmux と herdr の中で client が起動した server では、起動の引数の +{行番号} は Hello で届く（#639）。
+	s.ed.StartLine(hello.Line) // req: FR-344
 	if a != nil {
 		go s.attachLoop(a)
 	}
