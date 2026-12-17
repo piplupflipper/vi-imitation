@@ -135,8 +135,8 @@ func TestKillTerminatesDebuggee(t *testing.T) {
 	h.d.mu.Unlock()
 	s.kill()
 	waitGone(t, "debuggee", child)
-	if ws, ok := s.getProc().cmd.ProcessState.Sys().(syscall.WaitStatus); !ok || ws.Signaled() {
-		t.Errorf("adapter exit = %v, want exit by itself on SIGTERM", s.getProc().cmd.ProcessState)
+	if ws, ok := guardState(t, s).Sys().(syscall.WaitStatus); !ok || ws.Signaled() {
+		t.Errorf("adapter exit = %v, want exit by itself on SIGTERM", guardState(t, s))
 	}
 }
 
@@ -314,8 +314,8 @@ func TestShutdownStopsSession(t *testing.T) {
 	default:
 		t.Fatal("the session has not ended when the connection is closed")
 	}
-	if !s.getProc().cmd.ProcessState.Success() {
-		t.Errorf("adapter exit = %v, want success (exited by disconnect, not killed)", s.getProc().cmd.ProcessState)
+	if !guardState(t, s).Success() {
+		t.Errorf("adapter exit = %v, want success (exited by disconnect, not killed)", guardState(t, s))
 	}
 	if !gone(child) {
 		t.Errorf("debuggee (pid %d) remains", child)

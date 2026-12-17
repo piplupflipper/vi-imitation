@@ -95,6 +95,19 @@ type session struct {
 	ending atomic.Bool
 	// ended は、後始末が終わると閉じる。
 	ended chan struct{}
+	// hurryCh は、後始末を早めることを頼まれる（hurry）と閉じる（#677）。hurryOnce で 1 回だけ閉じる。
+	hurryCh   chan struct{}
+	hurryOnce sync.Once
+	// disconnectedAt は、disconnect の応答を受けた（応答の前に接続が終わった）時刻（UnixNano）である。0 なら受けていない。
+	// デバッグ対象が置いていった子孫を止める時点（debugger.lingerAdapter）の起点にする（#677）。
+	disconnectedAt atomic.Int64
+	// noLinger は、アダプターが終わった後に、デバッグ対象が置いていった子孫を残さずにすぐ止めることを表す（#677）。
+	// 利用者が次のデバッグを始めた（startAfterCleanup）か、始め直した（restart）か、拡張機能が終わる（shutdown）ときに、
+	// debugger.mu を持って立てる。
+	noLinger atomic.Bool
+	// exitCode は、exited の event の終了コードである。hasExitCode が false なら受けていない（終わりの知らせに添える。exitCodeText）。
+	exitCode    atomic.Int64
+	hasExitCode atomic.Bool
 	// eventCtx は、event の処理（stopped）と接続の試し直しが本体とデバッグアダプターへ送る request の ctx の親である。
 	// stop の始めと後始末の終わりに cancelEvents で取り消す。止める間に event の処理が本体の応答を待ち続けると、
 	// その後ろに並んだ terminated の event を処理できず、stop が期限まで待つからである。
@@ -178,6 +191,7 @@ func newSession(d *debugger, spec *runSpec) *session {
 		initialized:  make(chan struct{}),
 		terminatedCh: make(chan struct{}),
 		ended:        make(chan struct{}),
+		hurryCh:      make(chan struct{}),
 		proc:         newAdapterProc(nil),
 		output:       server.NewTextLog(d.srv),
 	}
@@ -192,9 +206,13 @@ func (s *session) label() string { return s.spec.name }
 type adapterProc struct {
 	// cmd は、拡張機能が起動したプロセス（見張り。guard_linux.go）である。既に動いているアダプターへ繋ぐときは nil。
 	cmd *exec.Cmd
-	// done は、プロセスが終わると閉じる。cmd が nil なら、接続が終わると閉じる。
+	// done は、プロセス（見張りの下なら、アダプター。見張りの知らせの口が閉じた時点）が終わると閉じる。cmd が nil なら、接続が終わると閉じる。
 	done chan struct{}
 	once sync.Once
+	// guardDone は、cmd のプロセス（見張り）が終わると閉じる（markGuardDone）。見張りは、アダプターが終わった後も、デバッグ対象が
+	// 置いていった子孫を止めるまで残りうる（#677。guard_linux.go の guardNotifyArg）。
+	guardDone     chan struct{}
+	guardDoneOnce sync.Once
 	// users は、このプロセスを使うセッションの数である。serverPort の子のセッションは、親のプロセスに繋ぐので増える。
 	// 最後の使い手が抜けたときに止める（基本設計 6.4 の「serverPort のアダプターは、そのアダプターに繋いだすべてのセッションを終えた後に止める」）。
 	mu    sync.Mutex
@@ -202,11 +220,36 @@ type adapterProc struct {
 }
 
 func newAdapterProc(cmd *exec.Cmd) *adapterProc {
-	return &adapterProc{cmd: cmd, done: make(chan struct{}), users: 1}
+	return &adapterProc{cmd: cmd, done: make(chan struct{}), guardDone: make(chan struct{}), users: 1}
 }
 
 // markDone は、done を閉じる。2 回目からは何もしない。
 func (p *adapterProc) markDone() { p.once.Do(func() { close(p.done) }) }
+
+// markGuardDone は、guardDone を閉じる。2 回目からは何もしない。
+func (p *adapterProc) markGuardDone() { p.guardDoneOnce.Do(func() { close(p.guardDone) }) }
+
+// guardExited は、cmd のプロセス（見張り）が終わったかを返す。cmd が nil なら true。
+func (p *adapterProc) guardExited() bool {
+	if p.cmd == nil {
+		return true
+	}
+	select {
+	case <-p.guardDone:
+		return true
+	default:
+		return false
+	}
+}
+
+// stopDescendants は、アダプターが終わった後も残っている見張りへ SIGTERM を送り、デバッグ対象が置いていった子孫を止めさせる（#677）。
+// 見張りが終わっていれば何もしない。
+func (p *adapterProc) stopDescendants() {
+	if p.guardExited() || p.cmd.Process == nil {
+		return
+	}
+	_ = p.cmd.Process.Signal(syscall.SIGTERM)
+}
 
 // acquire は、使い手を 1 つ足す。
 func (p *adapterProc) acquire() {
@@ -414,10 +457,72 @@ func (s *session) procDoneOrTimeout() <-chan struct{} {
 		select {
 		case <-s.procDone():
 		case <-time.After(s.d.timeouts.stop):
+		case <-s.hurryCh:
+			s.hurryEnd(killGrace)
 		}
 		close(ch)
 	}()
 	return ch
+}
+
+// exitCodeText は、exited の event を受けていれば「（終了コード N）」を、受けていなければ空を返す（終わりの知らせに添える。#677）。
+// 利用者が止めた（debug.terminate、debug.restart の終え直し、拡張機能の終わりなど、stop で終わらせた）セッションは、空を返す。
+// debugpy は、止めた対象の終了コードを 247（SIGKILL）のような数で送り、異常に見えるためである（PR #701 の 3 回目のレビューの推奨 1）。
+func (s *session) exitCodeText() string {
+	if !s.hasExitCode.Load() || s.stopping.Load() {
+		return ""
+	}
+	return fmt.Sprintf("（終了コード %d）", s.exitCode.Load())
+}
+
+// hurry は、後始末（アダプターの終わりの待ち）を timeouts.stop まで待たずに早めることを頼む（#677）。
+// disconnect の応答を受けた（応答の前に接続が終わった）とき（session.disconnect）と、すべてのセッションが終わりかけの間に
+// 利用者が次のデバッグを始める操作を打ったとき（startAfterCleanup）に呼ぶ。
+// 早めるのは disconnect の応答を待った後（または接続が終わった後）の待ちだけで、終わらせる手順（terminate と disconnect）は省かない。
+// 2 回目からは何もしない。どこから呼んでもよい。
+func (s *session) hurry() {
+	s.hurryOnce.Do(func() { close(s.hurryCh) })
+}
+
+// hurryEnd は、後始末を早める（hurry の後に、アダプターの終わりを待つ所から呼ぶ）。
+// アダプターへの接続を閉じ（標準入出力なら標準入力の終わりを届ける）、アダプターが timeouts.hurry までに自分で終わらなければ、
+// 拡張機能が起動したアダプターを猶予 grace で強制終了する。既に動いていたアダプター（attach の繋ぎ先など）は止めず、接続を閉じるだけである。
+// 拡張機能からデバッグ対象のプロセスへ直に送るものは無い（拡張機能が起動したアダプターの子孫は、見張りがアダプターと一緒に止める。
+// 基本設計 6.4）。
+//
+// 応答の後に閉じてよいのは、debugpy 1.8.22、dlv 1.27.2 が、disconnect への応答の前にデバッグ対象の終了か切り離しを済ませているから
+// である（PR #701 のレビューでソースを読んで確かめた。nvim-dap も terminated と disconnect の応答の後に接続を閉じる）。
+//
+// debugpy 1.8.22 のアダプターは、disconnect に応答した後、読み取りの輪が標準入力の読み取り（readline）で止まったまま、
+// 次のメッセージか標準入力の終わりが届くまで終わらない（2026-12-17 にアダプターのログで確かめた。PR #701）。
+// 接続を閉じると readline が終わり、アダプターは「All debug sessions have ended; exiting.」で終わる。
+// 早めるのは disconnect の応答を待った後か、接続が終わった後の待ち（disconnect と procDoneOrTimeout）だけである。
+func (s *session) hurryEnd(grace time.Duration) {
+	if c := s.getConn(); c != nil {
+		c.close()
+	}
+	if !s.owned() {
+		s.killWithin(grace)
+		return
+	}
+	t := time.NewTimer(s.d.timeouts.hurry)
+	defer t.Stop()
+	select {
+	case <-s.procDone():
+	case <-t.C:
+		// アダプターだけを止め、デバッグ対象が置いていった子孫は、見張りに前と同じ時点まで残させる（lingerAdapter）。
+		// 止まらなければ、見張りごと止める（killWithin）。
+		if p := s.getProc(); p.cmd != nil && p.cmd.Process != nil {
+			_ = stopAdapterOnly(p.cmd.Process)
+			g := time.NewTimer(grace)
+			select {
+			case <-s.procDone():
+			case <-g.C:
+			}
+			g.Stop()
+		}
+		s.killWithin(grace)
+	}
 }
 
 // start は、DAP の初期化の手順を行う。
@@ -727,6 +832,7 @@ func (s *session) terminate(ctx context.Context) {
 
 // disconnect は、disconnect を送る。terminateDebuggee は launch で始めたときだけ true にする（FR-284）。
 // 拡張機能が起動したアダプターなら、子プロセスが終わるのを timeouts.stop と ctx の早い方まで待ち、終わらなければ猶予 grace で強制終了する。
+// ただし disconnect の応答を受けた（応答の前に接続が終わった）なら、接続を閉じて timeouts.hurry まで待つ（hurryEnd。#677）。
 // serverPort のアダプターは次の接続を待ち続けるので、待たずに止める（ほかのセッションが同じアダプターに繋いでいれば止めない）。
 // 既に動いていたアダプターなら、接続を閉じるだけで止めない。
 //
@@ -748,6 +854,12 @@ func (s *session) disconnect(ctx context.Context, grace time.Duration) {
 		if err != nil && !errors.Is(err, errDAPClosed) && !s.exited() {
 			s.d.logf("disconnect: %v", err)
 		}
+		if err == nil || errors.Is(err, errDAPClosed) {
+			// 応答を受けた（か、応答の前に接続が終わった）。アダプターはデバッグ対象の終了か切り離しを済ませたので、
+			// 終わりを timeouts.stop まで待たずに早める（hurryEnd。#677）。応答が来ずに期限を過ぎたときは、今までどおり待つ。
+			s.disconnectedAt.CompareAndSwap(0, time.Now().UnixNano())
+			s.hurry()
+		}
 		if !s.owned() {
 			c.close()
 			return
@@ -765,6 +877,10 @@ func (s *session) disconnect(ctx context.Context, grace time.Duration) {
 		s.killWithin(grace)
 	case <-ctx.Done():
 		s.killWithin(grace)
+	case <-s.hurryCh:
+		// disconnect の応答を受けたか、利用者が次のデバッグを始める操作を打った（#677）。disconnect の応答は待ったので、
+		// アダプターの終わりを早める。
+		s.hurryEnd(grace)
 	}
 }
 
@@ -897,6 +1013,15 @@ func (s *session) clearEnding() {
 		return
 	}
 	s.d.pane.markDirty(secThreads, secScopes, secWatches)
+	// 動き直したので、前の終了コードは終わりの知らせに添えない。
+	s.hasExitCode.Store(false)
+	// 後始末を待って次のデバッグを始めようとしていた（#677）なら、セッションが動き直したので始めない。
+	d := s.d
+	d.mu.Lock()
+	job := d.afterEnd
+	d.afterEnd = nil
+	d.mu.Unlock()
+	d.endAfterEnd(job, "デバッグ対象が動き直したので、次のデバッグを始めない")
 }
 
 func (s *session) handleEvent(e dapEvent) {
@@ -941,6 +1066,8 @@ func (s *session) handleEvent(e dapEvent) {
 		s.markEnding()
 		var body exitedEvent
 		if err := json.Unmarshal(e.body, &body); err == nil {
+			s.exitCode.Store(int64(body.ExitCode))
+			s.hasExitCode.Store(true)
 			if s.parent != nil {
 				s.d.showInfo(fmt.Sprintf("デバッグ対象が終了した（%s、終了コード %d）", s.label(), body.ExitCode))
 			} else {

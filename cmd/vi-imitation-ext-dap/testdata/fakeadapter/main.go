@@ -117,6 +117,19 @@ type fakeOptions struct {
 	// LingerAfterDisconnect は、disconnect に応答した後も終わらずに残る（debugpy 1.8.22 のアダプターの代役。#668）。
 	// 拡張機能は timeouts.stop まで待ってから強制終了する。
 	LingerAfterDisconnect bool `json:"lingerAfterDisconnect"`
+	// ExitOnEOF は、標準入力が終わったら終わる（debugpy 1.8.22 のアダプターは、disconnect の後も標準入力の終わりで終わる。#677）。
+	// 無ければ、標準入力が終わってもシグナルを待つ。
+	ExitOnEOF bool `json:"exitOnEOF"`
+	// LeaveChildren は、空でなければ、デバッグ対象が終わる（exited を送る）前に、LeaveDelayMs ミリ秒眠ってから
+	// LeaveChildren に "-same" と "-new" を足したファイルへ書く 2 つの sh を起こして置いていく（デバッグ対象が置いていった子孫の代役。
+	// #677 の再レビューの必須 1）。"-new" の方は別のセッション（setsid）で起こす。
+	LeaveChildren string `json:"leaveChildren"`
+	LeaveDelayMs  int    `json:"leaveDelayMs"`
+	// NoDisconnectReply は、disconnect に応答せず、終わらない（応答の来ないアダプターの代役。#677）。
+	NoDisconnectReply bool `json:"noDisconnectReply"`
+	// ExitCodeOnStop は、0 でなければ、terminateDebuggee を true にした disconnect で、応答の前に、この終了コードの exited の event を
+	// 送る（debugpy が、止めた対象の終了コードを 247 のような数で送る代役。#677）。
+	ExitCodeOnStop int `json:"exitCodeOnStop"`
 	// ExitedOnRestart は、restart に応答した後、始め直す前に exited の event を送る（デバッグ対象を起こし直すアダプターの代役。
 	// 実物では見つかっていない。PR #673 のレビューの推奨 2）。
 	ExitedOnRestart bool `json:"exitedOnRestart"`
@@ -251,6 +264,10 @@ func main() {
 	for {
 		m, err := a.read()
 		if err != nil {
+			if a.opts.ExitOnEOF {
+				a.killChild()
+				os.Exit(0)
+			}
 			// 接続が切れても自分では終わらず、シグナルを待つ。拡張機能が子プロセスを終わらせる経路（SIGTERM）を試すためである。
 			select {}
 		}
@@ -809,11 +826,18 @@ func (a *adapter) handle(m *message) {
 		a.killChild()
 		a.event("terminated", nil)
 	case "disconnect":
+		if a.opts.NoDisconnectReply {
+			a.output("console", "disconnect ignored\n")
+			return
+		}
 		var args struct {
 			TerminateDebuggee bool `json:"terminateDebuggee"`
 		}
 		_ = json.Unmarshal(m.Arguments, &args)
 		a.output("console", fmt.Sprintf("disconnect terminateDebuggee=%v after %s\n", args.TerminateDebuggee, a.command))
+		if args.TerminateDebuggee && a.opts.ExitCodeOnStop != 0 {
+			a.event("exited", map[string]any{"exitCode": a.opts.ExitCodeOnStop})
+		}
 		a.respond(m, nil)
 		if args.TerminateDebuggee {
 			a.killChild()
@@ -877,6 +901,23 @@ func (a *adapter) startChild() error {
 	return nil
 }
 
+// leaveChildren は、LeaveChildren の 2 つの sh を起こして置いていく（待たない）。
+func (a *adapter) leaveChildren() {
+	script := fmt.Sprintf("sleep %.3f; echo done > \"$0\"", float64(a.opts.LeaveDelayMs)/1000)
+	for _, suffix := range []string{"-same", "-new"} {
+		cmd := exec.Command("sh", "-c", script, a.opts.LeaveChildren+suffix)
+		if suffix == "-new" {
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		}
+		if err := cmd.Start(); err != nil {
+			a.output("stderr", fmt.Sprintf("leave child: %v\n", err))
+			continue
+		}
+		a.output("console", fmt.Sprintf("left %s %d\n", suffix, cmd.Process.Pid))
+		go func() { _ = cmd.Wait() }()
+	}
+}
+
 // killChild は、子プロセスを終わらせて待つ。
 func (a *adapter) killChild() {
 	a.childMu.Lock()
@@ -936,6 +977,9 @@ func (a *adapter) next(reason string) {
 	done := a.cur >= len(a.stops)
 	a.stateMu.Unlock()
 	if done {
+		if a.opts.LeaveChildren != "" {
+			a.leaveChildren()
+		}
 		a.event("exited", map[string]any{"exitCode": 0})
 		a.event("terminated", nil)
 		return

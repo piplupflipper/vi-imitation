@@ -41,8 +41,12 @@ type timeouts struct {
 	initialize time.Duration
 	// launch は、launch の応答を待つ時間である。delve は launch でデバッグ対象をビルドするので長く取る。
 	launch time.Duration
-	// stop は、disconnect の応答と子プロセスの終了を待つ時間である。
+	// stop は、disconnect の応答と子プロセスの終了を待つ時間である。disconnect の応答を受けた後（応答の前に接続が終わった後も）の
+	// 子プロセスの終了は、stop でなく hurry まで待つ（session.hurryEnd。#677）。
 	stop time.Duration
+	// hurry は、後始末を早めるとき（session.hurryEnd）に、アダプターへの接続を閉じてから、アダプターが自分で終わるのを待つ時間である。
+	// 過ぎたら、拡張機能が起動したアダプターを強制終了する（#677。値は仮）。
+	hurry time.Duration
 	// request は、その他の request（本体への editor/open、DAP の stackTrace など）の応答を待つ時間である。
 	request time.Duration
 }
@@ -58,7 +62,7 @@ const (
 )
 
 func defaultTimeouts() timeouts {
-	return timeouts{initialize: 10 * time.Second, launch: 120 * time.Second, stop: 5 * time.Second, request: 10 * time.Second}
+	return timeouts{initialize: 10 * time.Second, launch: 120 * time.Second, stop: 5 * time.Second, hurry: time.Second, request: 10 * time.Second}
 }
 
 // bpState は、ブレークポイントがデバッグアダプターに検証されたかどうかである。
@@ -85,7 +89,30 @@ type bp struct {
 // debug.terminate と shutdown で cancel を呼んで取り消す（FR-282 の取り消し）。
 type prepJob struct {
 	cancel context.CancelFunc
+	// afterCleanup は、すべてのセッションが終わりかけの間の debug.continue で始めた準備（startAfterCleanup）であることを表す（#677）。
+	// この準備がある間は、前のデバッグの後始末が終わってもペインを閉じない（sessionEnded）。作った後は変えない。
+	afterCleanup bool
 }
+
+// afterEndJob は、前のデバッグの後始末を待ってから始める次のデバッグである（#677。基本設計 6.4 の「終わりかけのセッション」）。
+type afterEndJob struct {
+	// spec は、値を決め終えた構成とアダプターの起動の方法である。
+	spec *runSpec
+	// w は、再生中（sync）に頼まれたときの応答の受け口である。始めた後は、始めたデバッグの最初の停止か終わりで結果を届ける
+	// （startAfterEnd）。再生中でなければ nil。
+	w *waiter
+	// shown は、待つ間の進み具合の始め（ProgressBegin）を送ったことを表す（watchAfterEnd）。debugger.mu で守る。
+	// afterEnd から外した後は変わらないので、外した側は mu を持たずに読んでよい。
+	shown bool
+}
+
+// afterEndToken は、後始末を待つ間の進み具合（progress/report。FR-178）の識別子である。
+const afterEndToken = "dap.afterEnd"
+
+// afterEndProgressDelay は、後始末を待ち始めてから進み具合を出すまでの時間である（#677。値は仮）。
+// 後始末を早める（session.hurry）と、debugpy の待ちは 1 秒に満たないので、進み具合が一瞬出て消えるだけにならないよう、
+// これより短い待ちでは出さない。
+const afterEndProgressDelay = 500 * time.Millisecond
 
 // bufState は、開いているバッファの番号と、複製のバージョン番号である。
 type bufState struct {
@@ -141,7 +168,13 @@ type debugger struct {
 	// last は、最後に始めたデバッグの、値を決め終えた構成とアダプターの起動の方法である。まだ始めていなければ nil。
 	last *runSpec
 	// preparing は、デバッグを始める準備の途中の仕事である。無ければ nil。
+	// すべてのセッションが終わりかけ（ending）の間に debug.continue を受けたときは、セッションが残ったまま準備を始める（#677）。
 	preparing *prepJob
+	// afterEnd は、すべてのセッションが終わりかけの間に debug.continue で頼まれ、前のデバッグの後始末（sessionEnded）の後に
+	// 始める次のデバッグである（#677）。無ければ nil。
+	afterEnd *afterEndJob
+	// lingering は、アダプターが終わった後も、デバッグ対象が置いていった子孫を止めずに残している見張り（lingerAdapter）である（#677）。
+	lingering map[*adapterProc]struct{}
 	// pickers は、開いている一覧（picker.go）の知らせの受け口である。
 	pickers pickers
 	// apiVersion は、本体の拡張機能 API の版（initialize の apiVersion）である。apiWarned は、古いことを知らせたことを表す。
@@ -270,6 +303,8 @@ func (d *debugger) asyncProvider(h opHandler) server.AsyncProviderHandler {
 				d.openLater(r.Open)
 			case <-ctx.Done():
 				d.dropStopWaiter(w)
+				// 前のデバッグの後始末を待っている（#677）なら、待つのをやめて始めない（再生中の <C-c> と期限切れ）。
+				d.dropAfterEnd(w)
 				if r, ok := w.abandon(); ok {
 					d.openLater(r.Open)
 				}
@@ -366,6 +401,7 @@ func newDebugger() *debugger {
 			early:   make(map[ext.ViewID][]server.ViewEvent),
 		},
 		compoundsShown: make(map[string]bool),
+		lingering:      make(map[*adapterProc]struct{}),
 	}
 	d.srv = d.newServer()
 	d.pane = newPane(d)
@@ -425,7 +461,12 @@ func (d *debugger) shutdown() {
 			d.preparing.cancel()
 			d.preparing = nil
 		}
+		after := d.afterEnd
+		d.afterEnd = nil
+		// 拡張機能が終わるので、対象が置いていった子孫も残さない（main でも、本体の終了で拡張機能が終わり、子孫も止まった。#677）。
+		d.stopLingeringLocked()
 		d.mu.Unlock()
+		d.endAfterEnd(after, "")
 		if s == nil {
 			return
 		}
@@ -930,11 +971,15 @@ func (d *debugger) clearBreakpoints(_ context.Context, _ *server.Buffer, p *ext.
 
 // continueOrStart は、本体の操作 debug.continue を処理する。デバッグ中なら続行し、始まっていなければ始める（要件定義 4.11）。
 //
-// req: FR-31, FR-94
+// すべてのセッションが終わりかけ（ending。デバッグ対象が終わり、アダプターの後始末を待っている）なら、
+// 後始末を早めて終わらせてから次のデバッグを始める（startAfterCleanup。#677）。
+//
+// req: FR-31, FR-94, FR-440
 func (d *debugger) continueOrStart(ctx context.Context, b *server.Buffer, p *ext.ProviderInvokeParams) (ext.ProviderInvokeResult, *waiter) {
 	d.mu.Lock()
 	running := len(d.sessions) > 0
 	preparing := d.preparing != nil
+	ending := d.allEndingLocked()
 	d.mu.Unlock()
 	if preparing {
 		return d.fail("デバッグを始める準備の途中（やめるときは debug.terminate）")
@@ -942,7 +987,209 @@ func (d *debugger) continueOrStart(ctx context.Context, b *server.Buffer, p *ext
 	if !running {
 		return d.start(ctx, b, p)
 	}
+	if ending {
+		return d.startAfterCleanup(b, p)
+	}
 	return d.resume(ctx, b, p)
+}
+
+// lingerAdapter は、s のアダプター（p）が終わった後も見張りが残っていれば（デバッグ対象が置いていった子孫がいる）、その子孫を
+// #677 の前にアダプターが終わっていた時点まで残し、その時点で見張りへ SIGTERM を送って止めさせる（PR #701 の再レビューの必須 1）。
+// 時点は、disconnect の応答を受けた時刻（無ければ今）から timeouts.stop の後である。
+// それまでに子孫が自分で終われば、見張りも終わる。利用者が次のデバッグを始めたか始め直した（noLinger）なら、すぐ止めさせる。
+// 残している間は lingering に置き、次のデバッグを始めるとき（stopLingeringLocked）にも止めさせる。mu を持たずに呼ぶ。
+//
+// req: FR-284
+func (d *debugger) lingerAdapter(s *session, p *adapterProc) {
+	if p.guardExited() {
+		return
+	}
+	d.mu.Lock()
+	if s.noLinger.Load() {
+		d.mu.Unlock()
+		p.stopDescendants()
+		return
+	}
+	d.lingering[p] = struct{}{}
+	d.mu.Unlock()
+	base := time.Now()
+	if at := s.disconnectedAt.Load(); at != 0 {
+		base = time.Unix(0, at)
+	}
+	wait := time.Until(base.Add(d.timeouts.stop))
+	go func() {
+		t := time.NewTimer(wait)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			p.stopDescendants()
+		case <-p.guardDone:
+		}
+		d.mu.Lock()
+		delete(d.lingering, p)
+		d.mu.Unlock()
+	}()
+}
+
+// stopLingeringLocked は、利用者が次のデバッグを始めるか、始め直すか、拡張機能が終わるときに、前のデバッグの見張りが残している
+// 子孫をすぐ止めさせる（#677）。今のセッションには noLinger を立て、アダプターが終わったらすぐ止めさせる。
+// 次のデバッグと、ポートやファイルを取り合わないためである。mu を持って呼ぶ。
+func (d *debugger) stopLingeringLocked() {
+	for _, s := range d.sessions {
+		s.noLinger.Store(true)
+	}
+	for p := range d.lingering {
+		p.stopDescendants()
+	}
+	clear(d.lingering)
+}
+
+// allEndingLocked は、セッションがあり、そのすべてが終わりかけ（ending）かを返す。mu を持って呼ぶ。
+func (d *debugger) allEndingLocked() bool {
+	if len(d.sessions) == 0 {
+		return false
+	}
+	for _, s := range d.sessions {
+		if !s.ending.Load() {
+			return false
+		}
+	}
+	return true
+}
+
+// startAfterCleanup は、すべてのセッションが終わりかけの間の debug.continue を処理する（#677。オーナーの裁定の案 B）。
+// デバッグ対象は終わっているので、前のデバッグの後始末を timeouts.stop まで待たずに早め（session.hurry）、
+// 後始末の終わり（最後のセッションの sessionEnded）の後に、次のデバッグを 1 回で始める。
+//
+// 再生中でなければ、待つ前に、デバッグを始めていないときと同じく構成を選んで値を決める（start。一覧と問いは待つ間に出る）。
+// 決め終えた時点でまだ後始末の途中なら、afterEnd に置く（prepareAndStart）。待ちが afterEndProgressDelay を超えたら、
+// 進み具合（FR-178）を出す（watchAfterEndLocked）。
+// 再生中（sync）なら、前回の構成で始め、始めたデバッグ対象が最初に止まるか終わるまで応答を遅らせる（start の再生中と同じ）。
+//
+// 既に待っているなら、重ねて始めずに知らせる。debug.restart で始め直している途中なら断る。
+// やめるのは debug.terminate（stop）か、再生中の <C-c>（asyncProvider の dropAfterEnd）である。
+// 待つのは Server のループの外である（応答を先に返すか、waiter で遅らせる）。
+//
+// req: FR-440
+func (d *debugger) startAfterCleanup(b *server.Buffer, p *ext.ProviderInvokeParams) (ext.ProviderInvokeResult, *waiter) {
+	d.mu.Lock()
+	switch {
+	case !d.allEndingLocked():
+		// 確かめた後に後始末が終わったか、セッションが動き直した。呼び直して、そのときの状態で決める。
+		d.mu.Unlock()
+		return d.continueOrStart(context.Background(), b, p)
+	case d.afterEnd != nil && !p.Sync:
+		d.mu.Unlock()
+		d.showInfo("前のデバッグの後始末を待っている。終わったら次のデバッグを始める（やめるときは debug.terminate）")
+		return ok()
+	case d.afterEnd != nil, d.preparing != nil:
+		d.mu.Unlock()
+		return d.fail("前のデバッグの後始末を待っている（やめるときは debug.terminate）")
+	case d.restartPending:
+		d.mu.Unlock()
+		return d.fail("デバッグを始め直している途中")
+	}
+	if p.Sync && d.last == nil {
+		d.mu.Unlock()
+		return d.fail("再生の中では構成を選べない（前回のデバッグが無い）")
+	}
+	// デバッグ対象は終わっているので、アダプターの後始末を timeouts.stop まで待たずに早める（session.hurry）。
+	for _, s := range d.sessions {
+		s.hurry()
+	}
+	// 前のデバッグの対象が置いていった子孫は、次のデバッグと取り合わないよう、残さずに止める（#677）。
+	d.stopLingeringLocked()
+	if p.Sync {
+		job := &afterEndJob{spec: d.last, w: newWaiter()}
+		d.afterEnd = job
+		d.watchAfterEndLocked(job)
+		d.mu.Unlock()
+		return ext.ProviderInvokeResult{}, job.w
+	}
+	inv := newInvocation(b, p)
+	ctx, cancel := context.WithCancel(context.Background())
+	job := &prepJob{cancel: cancel, afterCleanup: true}
+	d.preparing = job
+	d.mu.Unlock()
+	go d.prepareAndStart(ctx, job, inv)
+	return ok()
+}
+
+// reportAfterEnd は、後始末を待つ間の進み具合（FR-178）を知らせる。kind が ProgressEnd のときだけ failed を読む。
+func (d *debugger) reportAfterEnd(kind ext.ProgressKind, failed bool) {
+	p := ext.ProgressReportParams{Token: afterEndToken, Kind: kind}
+	switch kind {
+	case ext.ProgressBegin:
+		p.Title = "前のデバッグの後始末を待っています"
+	case ext.ProgressEnd:
+		p.Failed = failed
+	case ext.ProgressReport:
+	}
+	if err := d.srv.ReportProgress(p); err != nil {
+		d.logf("progress/report: %v", err)
+	}
+}
+
+// watchAfterEndLocked は、job を待ち始めてから afterEndProgressDelay が過ぎてもまだ待っていれば、進み具合の始めを送る。
+// 始めは mu を持ったまま送るので、afterEnd から外した側が送る終わりより先に届く。mu を持って呼ぶ。
+func (d *debugger) watchAfterEndLocked(job *afterEndJob) {
+	time.AfterFunc(afterEndProgressDelay, func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.afterEnd != job || job.shown {
+			return
+		}
+		job.shown = true
+		d.reportAfterEnd(ext.ProgressBegin, false)
+	})
+}
+
+// endAfterEnd は、後始末を待っていた次のデバッグ job を始めずに終える。進み具合を出していれば失敗で終え、再生中の応答を失敗にし、
+// msg が空でなければ知らせる。job が nil なら何もしない。job を afterEnd から外した後に、mu を持たずに呼ぶ。
+func (d *debugger) endAfterEnd(job *afterEndJob, msg string) {
+	if job == nil {
+		return
+	}
+	if job.shown {
+		d.reportAfterEnd(ext.ProgressEnd, true)
+	}
+	job.w.resolve(ext.ProviderInvokeResult{OK: false})
+	if msg != "" {
+		d.showInfo(msg)
+	}
+}
+
+// dropAfterEnd は、後始末を待っている次のデバッグが、再生中に頼まれて w で応答を待たせているものなら、始めずに終える。
+// 本体が待つのをやめた（再生中の <C-c> か期限切れの $/cancel）ときに呼ぶ。
+func (d *debugger) dropAfterEnd(w *waiter) {
+	d.mu.Lock()
+	job := d.afterEnd
+	if job == nil || job.w != w {
+		d.mu.Unlock()
+		return
+	}
+	d.afterEnd = nil
+	d.mu.Unlock()
+	d.endAfterEnd(job, "次のデバッグの開始をやめた")
+}
+
+// startAfterEnd は、前のデバッグの後始末が終わった（最後のセッションの sessionEnded）後に、待っていた次のデバッグ job を始める。
+// 再生中に頼まれたものなら、job.w を、始めたデバッグの最初の停止か終わりで結果を届ける waiter として置く
+// （debug.restart の再生中と同じく、startLocked が始めたセッションとその子孫の停止を待たせる）。
+// 始められなければ（startLocked が知らせる）、再生中の応答を失敗にする。mu を持たずに呼ぶ。
+func (d *debugger) startAfterEnd(job *afterEndJob) {
+	if job.shown {
+		d.reportAfterEnd(ext.ProgressEnd, false)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if job.w != nil {
+		d.stopWaiter.resolve(ext.ProviderInvokeResult{OK: false})
+		d.stopWaiter, d.waitScope, d.waitTree = job.w, nil, true
+	}
+	if res, _ := d.startLocked(job.spec, false); !res.OK && job.w != nil && d.stopWaiter == job.w {
+		d.takeStopWaiterLocked().resolve(ext.ProviderInvokeResult{OK: false})
+	}
 }
 
 // runLast は、前回と同じ launch の引数とデバッグアダプターで、デバッグを始める（本体の操作 debug.runLast）。
@@ -977,6 +1224,8 @@ func (d *debugger) restart(ctx context.Context, b *server.Buffer, p *ext.Provide
 		return d.runLast(ctx, b, p)
 	}
 	byRequest := s.supports(func(c *capabilities) bool { return c.SupportsRestartRequest })
+	// 始め直すので、前のデバッグの対象が置いていった子孫は残さずに止める（#677。main でも、始め直しは子孫を止めてから始まっていた）。
+	d.stopLingeringLocked()
 	var w *waiter
 	switch {
 	case byRequest && p.Sync:
@@ -1140,6 +1389,8 @@ func (d *debugger) start(_ context.Context, b *server.Buffer, p *ext.ProviderInv
 	if d.preparing != nil || len(d.sessions) > 0 {
 		return d.fail("デバッグは既に始まっている")
 	}
+	// 前のデバッグの対象が置いていった子孫は、次のデバッグと取り合わないよう、残さずに止める（#677）。
+	d.stopLingeringLocked()
 	// 本体が不正な UTF-8 のためにバッファを送っていない（p.Withheld）なら b は nil で、ファイルに対応しないバッファと同じに扱う。
 	inv := newInvocation(b, p)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1159,7 +1410,19 @@ func (d *debugger) prepareAndStart(ctx context.Context, job *prepJob, inv invoca
 		d.preparing = nil
 	}
 	if err == nil && current {
-		d.startLocked(spec, false)
+		if d.allEndingLocked() && d.afterEnd == nil {
+			// 前のデバッグの後始末がまだ終わっていない（startAfterCleanup）。終わったら sessionEnded が始める（#677）。
+			job := &afterEndJob{spec: spec}
+			d.afterEnd = job
+			d.watchAfterEndLocked(job)
+		} else {
+			d.startLocked(spec, false)
+		}
+	}
+	// 後始末の間に始めた準備（#677）が、始めずに終わった（一覧をやめた、debug.terminate、始められなかった）。前のデバッグの
+	// 後始末が既に終わっていれば、sessionEnded がこの準備のために閉じずにおいたペインを、今までの自動で閉じる規則（FR-277）で閉じる。
+	if job.afterCleanup && len(d.sessions) == 0 && d.preparing == nil && d.afterEnd == nil && d.settings.ui.autoClose {
+		d.pane.requestClose()
 	}
 	d.mu.Unlock()
 	if err == nil {
@@ -1181,6 +1444,7 @@ func (d *debugger) startLocked(spec *runSpec, sync bool) (ext.ProviderInvokeResu
 	if len(d.sessions) > 0 {
 		return d.fail("デバッグは既に始まっている")
 	}
+	d.stopLingeringLocked()
 	s, err := spawn(d, spec)
 	if err != nil {
 		return d.fail(fmt.Sprintf("デバッグアダプター %s を起動できない: %v", spec.adapter.name, err))
@@ -1216,11 +1480,25 @@ func (d *debugger) stop(_ context.Context, _ *server.Buffer, p *ext.ProviderInvo
 	d.restartPending = false
 	job := d.preparing
 	d.preparing = nil
+	after := d.afterEnd
+	d.afterEnd = nil
 	d.mu.Unlock()
 	if job != nil {
 		// 始める準備の途中（一覧、問い、resolveCommand）なら、取り消して始めない（FR-282）。知らせは prepareAndStart が出す。
 		job.cancel()
-		return ok()
+		if !job.afterCleanup || s == nil || s.stopping.Load() {
+			return ok()
+		}
+		// 前のデバッグの後始末の間に始めた準備（#677）なら、前のデバッグも今までどおり終わらせる（exited だけを受けて
+		// terminated の来ないアダプターで、終わりかけのまま残さない。PR #701 のレビューの推奨 4）。
+	}
+	if after != nil {
+		// 前のデバッグの後始末を待っていた（#677）。次のデバッグを始めない。
+		d.endAfterEnd(after, "次のデバッグの開始をやめた")
+		if s != nil && s.stopping.Load() {
+			// 前のデバッグは既に終わらせている途中なので、重ねて終わらせない。
+			return ok()
+		}
 	}
 	if s == nil {
 		return d.fail("デバッグを始めていない")
@@ -1673,12 +1951,20 @@ func (d *debugger) sessionEnded(s *session, abnormal, quiet bool) {
 	}
 	sel := d.selectionLocked()
 	restart := last && s.parent == nil && d.restartPending && d.last != nil
+	// 後始末を待っていた次のデバッグ（#677）は、最後のセッションが終わったら始める。debug.restart で始め直すなら、そちらを採る。
+	var next *afterEndJob
 	if last {
 		d.restartPending = false
+		next = d.afterEnd
+		d.afterEnd = nil
 	}
 	d.pane.markDirty(secThreads, secScopes, secWatches, secExceptions, secConsole)
-	if last && !restart && d.settings.ui.autoClose {
-		// すべてのセッションが終わったら閉じる（FR-277）。debug.restart で始め直すときは閉じない。
+	// 後始末の間の debug.continue で始めた準備（構成の一覧など）がまだ途中なら、次のデバッグを始めるか、利用者が一覧をやめるまで
+	// 閉じない（#677。やめたら prepareAndStart が閉じる）。
+	preparingNext := d.preparing != nil && d.preparing.afterCleanup
+	if last && !restart && next == nil && !preparingNext && d.settings.ui.autoClose {
+		// すべてのセッションが終わったら閉じる（FR-277）。debug.restart で始め直すときと、後始末を待っていた次のデバッグを
+		// 始めるとき（#677）は閉じない。
 		d.pane.requestClose()
 	}
 	// 再生中の操作が停止を待っていれば、止まらずに終わったので、カーソルを動かさずに応答させる。
@@ -1713,9 +1999,17 @@ func (d *debugger) sessionEnded(s *session, abnormal, quiet bool) {
 	case abnormal:
 		d.showError("デバッグアダプターが異常終了した" + suffix)
 	case suffix != "":
-		d.showError("デバッグを終了した" + suffix)
+		d.showError("デバッグを終了した" + s.exitCodeText() + suffix)
 	default:
-		d.showInfo("デバッグを終了した")
+		// 後始末を早めたので、exited の知らせ（終了コード）はすぐこの知らせで上書きされる。終了コードを添えて 1 行で読めるようにする
+		// （#677。PR #701 の再レビューの推奨 1）。
+		d.showInfo("デバッグを終了した" + s.exitCodeText())
+	}
+	switch {
+	case next != nil && restart:
+		d.endAfterEnd(next, "")
+	case next != nil:
+		d.startAfterEnd(next)
 	}
 	if restart {
 		// debug.restart で止めたので、前回の設定で始め直す。失敗は startLocked が知らせる。

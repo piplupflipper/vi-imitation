@@ -31,6 +31,12 @@ var extBinary string
 func TestMain(m *testing.M) {
 	// テストの中の拡張機能は、アダプターの見張りに、このテストの実行ファイルを使う（os.Executable）。
 	maybeRunGuard()
+	// -race のテストでは、見張り（このテストの実行ファイル）も race の検出器を持ち、既定では終わるときに 1 秒眠る
+	// （GORACE の atexit_sleep_ms）。アダプターが終わってから見張りが終わるまでが 1 秒延び、後始末を早める（#677）時間を測れないので、
+	// 見張りには眠らせない。
+	if !strings.Contains(os.Getenv("GORACE"), "atexit_sleep_ms") {
+		_ = os.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
+	}
 	dir, err := os.MkdirTemp("", "ext-dap-test-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -80,6 +86,8 @@ type host struct {
 	popups chan ext.PopupOpenParams
 	// registers は、拡張機能が register/set で入れた値である（ウォッチ式の区画の c。FR-311）。
 	registers chan ext.RegisterSetParams
+	// progress は、拡張機能が progress/report で知らせた進み具合である（後始末を待つ間。#677）。溢れたら捨てる。
+	progress chan ext.ProgressReportParams
 
 	mu       sync.Mutex
 	versions map[ext.BufferID]ext.Version
@@ -95,6 +103,31 @@ type openedPane struct {
 	params ext.PaneOpenParams
 }
 
+// guardState は、s の起動したプロセス（見張り）が終わるのを待ち、その終わりの状態を返す。
+// アダプターが終わった（procDone）後も、見張りはデバッグ対象が置いていった子孫を止めるまで残りうる（#677）ので、見張りの終わりを待つ。
+func guardState(t *testing.T, s *session) *os.ProcessState {
+	t.Helper()
+	p := s.getProc()
+	select {
+	case <-p.guardDone:
+	case <-time.After(testTimeout):
+		t.Fatal("the guard did not exit")
+	}
+	return p.cmd.ProcessState
+}
+
+// testHurry は、newHost が拡張機能に与える timeouts.hurry である。後始末を待つ間の操作を確かめるテストは、
+// 待ちを延ばすために一時的に変える（withHurry）。テストは並べて走らせない。
+var testHurry = time.Second
+
+// withHurry は、このテストの間だけ testHurry を d にする。newHost より前に呼ぶ。
+func withHurry(t *testing.T, d time.Duration) {
+	t.Helper()
+	prev := testHurry
+	testHurry = d
+	t.Cleanup(func() { testHurry = prev })
+}
+
 // newHost は、settings（JSON。空なら設定無し）で拡張機能を初期化した本体の役を返す。
 func newHost(t *testing.T, settings string) *host {
 	t.Helper()
@@ -103,7 +136,7 @@ func newHost(t *testing.T, settings string) *host {
 		// デバッグアダプターの標準エラー出力などのログは、-v のときだけ出す。
 		d.logger.SetOutput(io.Discard)
 	}
-	d.timeouts = timeouts{initialize: testTimeout, launch: testTimeout, stop: 2 * time.Second, request: testTimeout}
+	d.timeouts = timeouts{initialize: testTimeout, launch: testTimeout, stop: 2 * time.Second, hurry: testHurry, request: testTimeout}
 	h := newHostState(t)
 	h.d = d
 	// デバッグ対象の出力は、セッションの写しに足したものを受け取る（output/append の欄には書かない）。
@@ -155,6 +188,7 @@ func newHostState(t *testing.T) *host {
 		appends:      make(chan ext.ViewAppendParams, 4096),
 		popups:       make(chan ext.PopupOpenParams, 16),
 		registers:    make(chan ext.RegisterSetParams, 1024),
+		progress:     make(chan ext.ProgressReportParams, 1024),
 		versions:     map[ext.BufferID]ext.Version{},
 		ids:          map[string]ext.BufferID{},
 		workDir:      t.TempDir(),
@@ -202,6 +236,11 @@ func (h *host) notification(_ context.Context, n *rpc.Notification) {
 		h.appends <- decode[ext.ViewAppendParams](h.t, n.Params)
 	case ext.MethodViewClose:
 		h.closes <- decode[ext.ViewCloseParams](h.t, n.Params).View
+	case ext.MethodProgressReport:
+		select {
+		case h.progress <- decode[ext.ProgressReportParams](h.t, n.Params):
+		default:
+		}
 	}
 }
 
@@ -1029,8 +1068,8 @@ func TestStop(t *testing.T) {
 	case <-time.After(testTimeout):
 		t.Fatal("adapter process did not exit")
 	}
-	if !s.getProc().cmd.ProcessState.Success() {
-		t.Errorf("adapter exit = %v, want success (exited by disconnect, not killed)", s.getProc().cmd.ProcessState)
+	if !guardState(t, s).Success() {
+		t.Errorf("adapter exit = %v, want success (exited by disconnect, not killed)", guardState(t, s))
 	}
 }
 
@@ -1051,8 +1090,8 @@ func TestStopWithTerminate(t *testing.T) {
 	h.waitOutput("terminate requested")
 	h.waitMessage("デバッグを終了した")
 	h.waitEnded()
-	if !s.getProc().cmd.ProcessState.Success() {
-		t.Errorf("adapter exit = %v, want success (exited by disconnect)", s.getProc().cmd.ProcessState)
+	if !guardState(t, s).Success() {
+		t.Errorf("adapter exit = %v, want success (exited by disconnect)", guardState(t, s))
 	}
 }
 
