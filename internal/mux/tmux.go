@@ -2,6 +2,7 @@ package mux
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -292,7 +293,7 @@ type tmuxPaneBox struct {
 // （200 列の端末で、左隣が 60 列のとき、元のペインは 69、34、16 列になった）。
 // pane/open で左に開いた木そのものを閉じたときも同じで、木の幅はその左隣（シェルなど）へ行き、開き直した木は狭まった元のペインを割るので狭くなった（#579）。
 // そこで、Left で開いたら、開く前の元のペインの左に並ぶペイン（左隣、その左隣、…。leftChain）と幅を元のペインのユーザーオプション（leftMemoOption）に覚えておき、
-// 次に Left で開く前に、今の左の並びのうち覚えたペインが覚えた幅より広くなっていれば、resize-pane -x で覚えた幅に戻す。
+// 次に Left で開く前に、今の左の並びのうち覚えたペインが覚えた幅より広くなっていれば、覚えた幅に戻す（restoreLeftBorders。左の列が入れ子の分割でも戻す。#583）。
 // 縮んだ分は、そのペインの右隣が受け取る。左端のペインから順に戻すので、閉じたペインの幅は元のペインまで送られる。
 // 閉じたペインの幅が元のペインに戻り、それを前と同じく割るので、元のペインの幅は前に開いたときと同じになる。
 // 左隣より左のペインも覚えるのは、「シェル | 木 | 版 | ファイル」で木を閉じた後に左に開くとき、左隣はシェルになり、
@@ -342,25 +343,11 @@ func (t *Tmux) restoreLeftNeighbor(ctx context.Context, target string) (leftMemo
 		return leftMemo{window: l.window}, false
 	}
 	if l.memoOK {
-		// 左端から戻す。縮めたペインの幅は右隣が受け取るので、右隣の幅は読み直してから比べる。
-		for i := len(l.chain) - 1; i >= 0; i-- {
-			p := l.chain[i]
-			w, found := l.memo.width(p.id, l.window)
-			if !found || w >= p.width {
-				continue
-			}
-			if _, err := t.run(ctx, "resize-pane", "-t", p.id, "-x", strconv.Itoa(w)); err != nil {
-				continue
-			}
-			if i == 0 {
-				l.chain[0].width = w
-				continue
-			}
-			next, read := t.leftLayout(ctx, target)
-			if !read || len(next.chain) != len(l.chain) {
+		if next, moved := t.restoreLeftBorders(ctx, target, l); moved {
+			if len(next.chain) != len(l.chain) {
 				return leftMemo{}, false
 			}
-			l.chain = next.chain
+			l = next
 		}
 	}
 	m := leftMemo{window: l.window}
@@ -368,6 +355,238 @@ func (t *Tmux) restoreLeftNeighbor(ctx context.Context, target string) (leftMemo
 		m.widths = append(m.widths, leftWidth{id: p.id, width: p.width})
 	}
 	return m, true
+}
+
+// restoreLeftBorders は、l.chain のペインのうち覚えた幅より広いものを、左端のペインから順に覚えた幅へ戻す（restoreLeftNeighbor。#439、#583）。
+// 戻した後の並び（読み直したもの）と、幅を変えたかを返す。読み直せなければ、並びの空の値と true を返す。
+//
+// ペインの幅ではなく、ペインの右の境目の位置で戻す。左端のペインの左端から、覚えた幅（覚えていないか、今の幅の方が狭ければ今の幅）を順に足して、
+// 各ペインの右の境目の位置を決め、境目を tmux の layout の木（window_layout）の浅いものから順にその位置へ動かす。
+// resize-pane は、ペインから根へたどって最初に出会う左右の分割の中で、そのペインを含む子の右の境目（最後の子なら左の境目）しか動かさない。
+// 左の列が入れ子の分割（「[A | B] / C | ファイル」）だと、B の -x は A と B の間の境目を動かすだけで、列とファイルのペインの間の境目は動かず、
+// 閉じた木の幅（tmux は列に渡し、列の中では上の段の A と B に等分する）がファイルのペインへ戻らなかった（#583。200 列でファイルのペインが 109、85、66、51 列）。
+// そこで境目ごとに、その境目を動かせるペイン（tmuxCell.rightBorderPane）を選び、resize-pane -L（-R）で列数を指して動かす。
+// 外側の境目を動かすと、tmux は入れ子の中の子に幅を分け直し、内側の境目もずれるので、外側（浅いもの）から動かし、内側は後で決めた位置へ合わせ直す。
+// 入れ子でない並びでは、境目はどれも同じ深さで、左端から順に動かすので、#439 と #579 の「左端から resize-pane -x で戻す」と同じ結果になる。
+// 動かせるペインが無い境目（同じ向きの分割が入れ子になり、境目の右の子が最後でないとき）は動かさない。
+func (t *Tmux) restoreLeftBorders(ctx context.Context, target string, l tmuxLeftLayout) (tmuxLeftLayout, bool) {
+	want := map[string]int{}
+	changed := false
+	left := l.chain[len(l.chain)-1].left
+	for i := len(l.chain) - 1; i >= 0; i-- {
+		p := l.chain[i]
+		right := p.right
+		if w, found := l.memo.width(p.id, l.window); found {
+			right = min(right, left+w-1)
+		}
+		want[p.id] = right
+		changed = changed || right != p.right
+		left = right + 2
+	}
+	if !changed {
+		return l, false
+	}
+	root, err := t.layoutTree(ctx, target)
+	if err != nil {
+		return l, false
+	}
+	type border struct {
+		id, pane string
+		depth    int
+	}
+	var borders []border
+	for i := len(l.chain) - 1; i >= 0; i-- {
+		if pane, depth, ok := root.rightBorderPane(l.chain[i].id); ok {
+			borders = append(borders, border{id: l.chain[i].id, pane: pane, depth: depth})
+		}
+	}
+	slices.SortStableFunc(borders, func(a, b border) int { return cmp.Compare(a.depth, b.depth) })
+	moved := false
+	for _, b := range borders {
+		i := slices.IndexFunc(l.panes, func(p tmuxPaneBox) bool { return p.id == b.id })
+		if i < 0 {
+			return tmuxLeftLayout{}, true
+		}
+		d := l.panes[i].right - want[b.id]
+		if d == 0 {
+			continue
+		}
+		flag := "-L"
+		if d < 0 {
+			flag, d = "-R", -d
+		}
+		if _, err := t.run(ctx, "resize-pane", "-t", b.pane, flag, strconv.Itoa(d)); err != nil {
+			continue
+		}
+		moved = true
+		next, ok := t.leftLayout(ctx, target)
+		if !ok {
+			return tmuxLeftLayout{}, true
+		}
+		l = next
+	}
+	return l, moved
+}
+
+// layoutTree は、ペイン target の window の layout（window_layout）を読んで木にする（#583）。
+func (t *Tmux) layoutTree(ctx context.Context, target string) (*tmuxCell, error) {
+	out, err := t.run(ctx, "display-message", "-p", "-t", target, "#{window_layout}")
+	if err != nil {
+		return nil, err
+	}
+	return parseTmuxLayout(strings.TrimSpace(out))
+}
+
+// tmuxCell は、tmux の layout の木の 1 つの枠である（#583）。葉ならペインで、そうでなければ子を左右（{}）か上下（[]）に並べた分割である。
+type tmuxCell struct {
+	parent   *tmuxCell
+	children []*tmuxCell
+	// horizontal は、子を左右に並べる分割か（layout の文字列の {}）である。
+	horizontal bool
+	// pane は、葉のペインの ID（% で始まる）である。分割なら空である。
+	pane string
+}
+
+// parseTmuxLayout は、window_layout の値（「チェックサム,枠」。枠は「幅x高さ,左端,上端」に「,ペインの番号」か「{枠,…}」か「[枠,…]」が続く）を読む。
+func parseTmuxLayout(s string) (*tmuxCell, error) {
+	_, rest, ok := strings.Cut(s, ",")
+	if !ok {
+		return nil, fmt.Errorf("mux: unexpected window_layout %q", s)
+	}
+	c, rest, err := parseTmuxCell(rest, nil)
+	if err != nil || rest != "" {
+		return nil, fmt.Errorf("mux: unexpected window_layout %q", s)
+	}
+	return c, nil
+}
+
+// layoutToken は、s の先頭の、数字と x だけの並びと、その後の残りを返す。
+func layoutToken(s string) (tok, rest string) {
+	n := strings.IndexFunc(s, func(r rune) bool { return (r < '0' || r > '9') && r != 'x' })
+	if n < 0 {
+		n = len(s)
+	}
+	return s[:n], s[n:]
+}
+
+// parseTmuxCell は、s の先頭の枠を読み、枠と残りを返す。
+func parseTmuxCell(s string, parent *tmuxCell) (*tmuxCell, string, error) {
+	bad := errors.New("mux: unexpected layout cell")
+	size, s := layoutToken(s)
+	if !strings.Contains(size, "x") {
+		return nil, "", bad
+	}
+	for range 2 { // 左端と上端
+		if !strings.HasPrefix(s, ",") {
+			return nil, "", bad
+		}
+		var n string
+		if n, s = layoutToken(s[1:]); n == "" || strings.Contains(n, "x") {
+			return nil, "", bad
+		}
+	}
+	c := &tmuxCell{parent: parent}
+	switch {
+	case strings.HasPrefix(s, ","):
+		id, rest := layoutToken(s[1:])
+		if id == "" || strings.Contains(id, "x") {
+			return nil, "", bad
+		}
+		c.pane = "%" + id
+		return c, rest, nil
+	case strings.HasPrefix(s, "{"), strings.HasPrefix(s, "["):
+		c.horizontal = s[0] == '{'
+		end := "]"
+		if c.horizontal {
+			end = "}"
+		}
+		s = s[1:]
+		for {
+			child, rest, err := parseTmuxCell(s, c)
+			if err != nil {
+				return nil, "", err
+			}
+			c.children = append(c.children, child)
+			switch {
+			case strings.HasPrefix(rest, ","):
+				s = rest[1:]
+			case strings.HasPrefix(rest, end):
+				return c, rest[len(end):], nil
+			default:
+				return nil, "", bad
+			}
+		}
+	}
+	return nil, "", bad
+}
+
+// find は、c の中のペイン id の葉を返す。無ければ nil を返す。
+func (c *tmuxCell) find(id string) *tmuxCell {
+	if c.pane == id {
+		return c
+	}
+	for _, ch := range c.children {
+		if f := ch.find(id); f != nil {
+			return f
+		}
+	}
+	return nil
+}
+
+// last は、c が親の最後の子かを返す。
+func (c *tmuxCell) last() bool {
+	return c.parent != nil && c.parent.children[len(c.parent.children)-1] == c
+}
+
+// columnLeaf は、c から上下の分割だけをたどって行ける葉を返す（c が葉なら c）。無ければ nil を返す。
+// この葉から根へたどって最初に出会う左右の分割は、c の親の左右の分割である。
+func (c *tmuxCell) columnLeaf() *tmuxCell {
+	if c.pane != "" {
+		return c
+	}
+	if c.horizontal {
+		return nil
+	}
+	for _, ch := range c.children {
+		if l := ch.columnLeaf(); l != nil {
+			return l
+		}
+	}
+	return nil
+}
+
+// rightBorderPane は、ペイン id の右の境目を resize-pane -L（-R）で動かせるペインと、境目の深さ（境目を持つ左右の分割の、根からの深さ）を返す（#583）。
+// 動かせるペインが無いか、右の境目が無い（window の右端に接する）か、id が無ければ ok は false である。
+//
+// tmux 3.4 の resize-pane は、ペインから根へたどって最初に出会う左右の分割の子（そのペインを含むもの）を選び、
+// それが最後の子なら 1 つ前の子に替えて、その子の右の境目を動かす。
+// id の右の境目は、id の葉から根へたどって、左右の分割の最後でない子になった枠 c の右の境目である。
+// c から上下の分割だけをたどって行ける葉（columnLeaf）があれば、それを指す。無ければ、c の次の子が最後の子なら、その中の columnLeaf を指す。
+func (c *tmuxCell) rightBorderPane(id string) (pane string, depth int, ok bool) {
+	cell := c.find(id)
+	if cell == nil {
+		return "", 0, false
+	}
+	for cell.parent != nil && (!cell.parent.horizontal || cell.last()) {
+		cell = cell.parent
+	}
+	if cell.parent == nil {
+		return "", 0, false
+	}
+	for p := cell.parent.parent; p != nil; p = p.parent {
+		depth++
+	}
+	if l := cell.columnLeaf(); l != nil {
+		return l.pane, depth, true
+	}
+	siblings := cell.parent.children
+	next := siblings[slices.Index(siblings, cell)+1]
+	if next.last() {
+		if l := next.columnLeaf(); l != nil {
+			return l.pane, depth, true
+		}
+	}
+	return "", 0, false
 }
 
 // tmuxLeftLayout は、leftLayout が読んだ、元のペインの左の並びと覚えた値である。

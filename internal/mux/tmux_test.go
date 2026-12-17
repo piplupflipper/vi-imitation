@@ -919,6 +919,131 @@ func TestTmuxSplitPaneLeftRestoresChain(t *testing.T) {
 	}
 }
 
+// nestedLeft は、元のペイン（ファイル）の左に、入れ子の分割の列を作る（#583）。
+// 200 列で「シェル | ファイル（140 列）」にした後、シェルを上下に割り（下の段が 20 行）、上の段をさらに左右に割る（右が 30 列）。
+// 並びは「[シェル | 右上] / 下の段 | ファイル」になる。シェル、右上、下の段のペインの ID を返す。
+func (tt *testTmux) nestedLeft(t *testing.T) (shell, upper, lower string) {
+	t.Helper()
+	ctx := testCtx(t)
+	split := func(args ...string) string {
+		t.Helper()
+		out, err := tt.run(ctx, append([]string{"split-window", "-d", "-P", "-F", "#{pane_id}"}, append(args, "sleep 600")...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(out)
+	}
+	shell = split("-h", "-b", "-t", tt.Pane, "-l", "59")
+	lower = split("-v", "-t", shell, "-l", "20")
+	upper = split("-h", "-t", shell, "-l", "30")
+	if w := tt.paneWidths(t); w[tt.Pane] != 140 {
+		t.Fatalf("ファイルのペインの幅 = %d, want 140（%v）", w[tt.Pane], w)
+	}
+	return shell, upper, lower
+}
+
+// TestTmuxSplitPaneLeftNested は、元のペインの左の列が入れ子の分割（「[A | B] / C」）でも、木と版を左に開いて閉じるのをくり返したときに、
+// ファイルのペインと左の列のペインの幅が 1 回目と同じであることを確かめる（#583）。
+// 直す前は、左端から resize-pane -x で戻すと、入れ子の最後の子（右上）が縮めた幅を入れ子の中の左隣へ渡すだけで、ファイルのペインまで届かず、
+// 木だけの開閉でファイルのペインが 109、85、66、51 列、版を挟むと 92、35、13、4 列と狭まった。
+//
+// req: FR-393
+func TestTmuxSplitPaneLeftNested(t *testing.T) {
+	sleep := Command{Args: []string{"sleep", "600"}}
+	for _, tc := range []struct {
+		name string
+		// dropLower は、下の段を閉じて、上の段だけの入れ子（同じ向きの分割の中の左右の分割）にするかである。
+		dropLower bool
+		// diff は、木を開いている間に版を開いて閉じるかである。
+		diff bool
+	}{
+		{"木だけを開閉する", false, false},
+		{"版の開閉を挟む", false, true},
+		{"下の段を閉じた後に木だけを開閉する", true, false},
+		{"下の段を閉じた後に版の開閉を挟む", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := newTestTmux(t)
+			ctx := testCtx(t)
+			shell, upper, lower := tt.nestedLeft(t)
+			if tc.dropLower {
+				if err := tt.ClosePane(ctx, lower); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var first map[string]int
+			for i := range 4 {
+				tree, err := tt.SplitPane(ctx, SplitOptions{Target: tt.Pane, Direction: Left, Size: 22, Command: sleep})
+				if err != nil {
+					t.Fatal(err)
+				}
+				w := tt.paneWidths(t)
+				got := map[string]int{"shell": w[shell], "upper": w[upper], "tree": w[tree], "file": w[tt.Pane]}
+				if i == 0 {
+					first = got
+				} else if !maps.Equal(got, first) {
+					t.Errorf("%d 回目に木を開いた幅 = %v, want 1 回目と同じ %v", i+1, got, first)
+				}
+				if tc.diff {
+					tt.openCloseDiff(t)
+				}
+				if err := tt.ClosePane(ctx, tree); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// TestTmuxLayoutRightBorderPane は、window_layout を木にして、ペインの右の境目を動かせるペインと境目の深さを選べることを確かめる（#583）。
+// layout の文字列は、tmux 3.4 で nestedLeft と同じ並びを作り、木を開いたものと、下の段を閉じたものである。
+func TestTmuxLayoutRightBorderPane(t *testing.T) {
+	for _, tc := range []struct {
+		name, layout string
+		// want は、ペインの ID ごとの「動かせるペイン 深さ」である。動かせなければ空である。
+		want map[string]string
+	}{
+		{
+			"入れ子でない", "bb62,200x50,0,0{59x50,0,0,1,30x50,60,0,4,109x50,91,0,0}",
+			map[string]string{"%1": "%1 0", "%4": "%4 0", "%0": ""},
+		},
+		{
+			"左の列が上下に割れ、上の段が左右に割れる", "5215,200x50,0,0{59x50,0,0[59x29,0,0{28x29,0,0,1,30x29,29,0,3},59x20,0,30,2],30x50,60,0,4,109x50,91,0,0}",
+			// 右上（%3）の右の境目は列の境目で、列の中の上下の分割だけをたどって行ける下の段（%2）で動かす。
+			map[string]string{"%1": "%1 2", "%3": "%2 0", "%2": "%2 0", "%4": "%4 0"},
+		},
+		{
+			"下の段を閉じた後で、木を開いていない", "5ac2,200x50,0,0{64x50,0,0{31x50,0,0,1,32x50,32,0,3},135x50,65,0,0}",
+			// 列の中に上下の分割だけで行ける葉が無いので、列の次の子（最後の子）のファイルのペイン（%0）で動かす。
+			map[string]string{"%1": "%1 1", "%3": "%0 0"},
+		},
+		{
+			"下の段を閉じた後で、木を開いている", "0000,200x50,0,0{64x50,0,0{31x50,0,0,1,32x50,32,0,3},30x50,65,0,4,104x50,96,0,0}",
+			// 列の次の子（木）が最後の子でないので、列の境目を動かせるペインが無い。
+			map[string]string{"%3": "", "%4": "%4 0"},
+		},
+	} {
+		root, err := parseTmuxLayout(tc.layout)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		for id, want := range tc.want {
+			got := ""
+			if pane, depth, ok := root.rightBorderPane(id); ok {
+				got = fmt.Sprintf("%s %d", pane, depth)
+			}
+			if got != want {
+				t.Errorf("%s: rightBorderPane(%s) = %q, want %q", tc.name, id, got, want)
+			}
+		}
+	}
+	for _, bad := range []string{"", "bb62", "bb62,200x50,0,0", "bb62,200x50,0,0{59x50,0,0,1", "bb62,200x50,0,0{59x50,0,0,1]", "bb62,200x50,0,0,1,"} {
+		if _, err := parseTmuxLayout(bad); err == nil {
+			t.Errorf("parseTmuxLayout(%q) が形の違う値を読んだ", bad)
+		}
+	}
+}
+
 func TestLeftMemo(t *testing.T) {
 	m := leftMemo{window: 200, opened: "%5", widths: []leftWidth{{"%3", 44}, {"%1", 59}}}
 	s := m.String()
