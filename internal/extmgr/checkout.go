@@ -85,13 +85,14 @@ func Checkout(ctx context.Context, src, repo, version, pinned string, opts Check
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		s.logf("取り出しに失敗したので、ソースの中身が欠けているとみなして取得し直す: %s", reason(cerr))
+		// cerr は、取り出しの前にツリーが読めないと気づいたもの（checkoutWhole）か、取り出しの失敗である。
+		s.logf("ソースのコミットを取り出せないので、中身が欠けているとみなして取得し直す: %s", reason(cerr))
 		if commit, err = s.refetch(ctx, src, t, opts.Local); err != nil {
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
 			// 利用者への知らせは誤りの 1 行目だけを出すので、取得し直せない理由を先に書く。
-			return "", fmt.Errorf("%w\n取得し直す前の取り出しの失敗: %w", err, cerr)
+			return "", fmt.Errorf("%w\n取得し直す前にコミットを取り出せなかった理由: %w", err, cerr)
 		}
 	}
 	return commit, nil
