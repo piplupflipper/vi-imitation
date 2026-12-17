@@ -333,6 +333,12 @@ var repoEnvVars = map[string]bool{
 //   - そうでなければ、取り出してビルドし、入れ替える（ActionInstalled、ActionUpdated。FR-102、FR-121）。
 //     ビルドまでを WorkDir で行い、成功してから ExtensionsDir の <名前>/ をディレクトリの名前の変更で入れ替える。
 //     途中で失敗したら、入れてあったものを元のまま残す（ActionFailed）
+//   - 取り出しの前に、目的のコミットの根のツリーが読めることを確かめる。読めなければ（受信の途中で止まった跡など）、
+//     ソースに触らずに失敗にし、ソースのディレクトリを消してからやり直すよう誤りで案内する（checkRootTree）。
+//     取り出しが失敗したときも、ソースに触らずに失敗にする
+//
+// git には、取得したソースの .git だけをリポジトリとして使わせる（環境変数 GIT_DIR）。
+// .git がリポジトリとして読めなくても、WorkDir を含む利用者のリポジトリには触らず、ソースを消して clone し直す（#614）。
 //
 // その後、ロックファイルに記録があり specs に無い名前を削除する（FR-122）。
 // 削除するのは、Sync が入れた印のあるディレクトリだけで、印の無いもの（利用者が手で置いたもの）は残す（ActionKept）。
@@ -364,9 +370,7 @@ type syncer struct {
 	// index と total は、Event.Index と Event.Total である。
 	index, total int
 	// checkoutOpts は、Checkout のときの設定である。Sync では nil である。
-	// nil でなければ、git を動かすディレクトリの .git だけをリポジトリとして使わせ（環境変数 GIT_DIR。run）、
-	// 取得元からの受信の進み具合を読む（receive）。
-	// nil なら、.git がリポジトリとして読めないとき、git は親のディレクトリのリポジトリを探して使う。
+	// nil でなければ、取得元からの受信の進み具合を読む（receive）。
 	checkoutOpts *CheckoutOptions
 }
 
@@ -666,6 +670,9 @@ func (s *syncer) install(ctx context.Context, t *target) Outcome {
 	if t.installed != nil && t.installed.Commit == commit && t.installed.Repo == t.spec.Repo {
 		return Outcome{Name: name, Action: ActionUnchanged, Commit: commit}
 	}
+	if err = s.checkRootTree(ctx, src, commit); err != nil {
+		return fail(err)
+	}
 	if err = s.checkout(ctx, src, commit); err != nil {
 		return fail(err)
 	}
@@ -696,6 +703,25 @@ func (s *syncer) checkout(ctx context.Context, src, commit string) error {
 	}
 	_, err := s.git(ctx, src, "clean", "-ffdxq")
 	return err
+}
+
+// checkRootTree は、src のリポジトリで、コミット commit の指す根のツリーが読めることを確かめる。
+// 読めなければ、src に触らずに、src を消してから :ext sync をやり直すよう案内する誤りを返す。
+//
+// :ext sync の git fetch は、受信したオブジェクトが少ないと 1 つずつ書く（fetch.unpackLimit）ので、その途中で止まると、
+// コミットはあるが根のツリーが無いソースが残る。git 2.43.0 の git checkout は、このソースで何も取り出さずに終了コード 0 を返し、
+// 作業ツリーを空にする（checkoutWhole、#623）。取り出しの前に確かめて、これを止める。
+//
+// ツリーが無いのか、あるのに読めない（パックのファイルが読めない、objects/info/alternates の先が無いなど）のかは区別しない。
+// 利用者がソースで作ったブランチやコミットを消しうるので、Checkout と違い、自分で取得し直してソースを入れ替えることはしない（PR #716 のレビュー）。
+// ロックファイルのコミットがソースにあれば Sync は取得しないので、利用者がソースを消すまで、この誤りで失敗し続ける。
+func (s *syncer) checkRootTree(ctx context.Context, src, commit string) error {
+	_, err := s.git(ctx, src, "cat-file", "-e", commit+"^{tree}")
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	// 利用者への知らせは誤りの 1 行目を先に読むので、次にすることを 1 行目に書く。取得元の URL は書かない（認証の情報を含みうる）。
+	return fmt.Errorf("ソース %s のコミット %s のツリーを読めない（受信の途中で止まったなど）。このディレクトリを消してから :ext sync をやり直すと取得し直す\n%w", src, commit, err)
 }
 
 // srcDir は、name のソースを取得するディレクトリである。
@@ -735,6 +761,7 @@ func (s *syncer) fetchTo(ctx context.Context, src string, t *target) (string, er
 
 // update は、既にある src の取得元を t の repo にそろえ、要るなら git fetch する。
 // src が git のリポジトリとして読めない（git remote get-url か git remote set-url が失敗した）ときは、broken を true で返す。
+// git は src の .git だけを見る（runTo の GIT_DIR）ので、.git が読めないときに親のディレクトリのリポジトリを使うことはない。
 func (s *syncer) update(ctx context.Context, src string, t *target) (broken bool, err error) {
 	url, err := s.git(ctx, src, "remote", "get-url", "origin")
 	if err != nil {
@@ -984,7 +1011,11 @@ func (s *syncer) runTo(ctx context.Context, dir string, env []string, stderr std
 	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // G204: 起動するのは git と go で、引数は Sync が組み立てたもの（repo と version は - で始まらないことを検査済み）
 	cmd.Dir = dir
 	cmd.Env = append(s.childEnv(), env...)
-	if s.checkoutOpts != nil && dir != "" {
+	if name == s.opts.Git && dir != "" {
+		// git には dir の .git だけをリポジトリとして使わせる。.git がリポジトリとして読めないとき、
+		// git は親のディレクトリのリポジトリを探して使うので、置き場所が利用者のリポジトリ（dotfiles など）の中にあると、
+		// そちらの取得元と作業ツリーを書き換えてしまう（PR #613 のレビュー、#614）。
+		// go には渡さない。go build が VCS の情報を読むのは、取り出しの済んだ dir である。
 		cmd.Env = append(cmd.Env, "GIT_DIR=.git")
 	}
 	cmd.WaitDelay = waitDelay
