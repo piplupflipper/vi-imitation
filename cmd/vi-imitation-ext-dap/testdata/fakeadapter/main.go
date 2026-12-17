@@ -127,6 +127,9 @@ type fakeOptions struct {
 	LeaveDelayMs  int    `json:"leaveDelayMs"`
 	// NoDisconnectReply は、disconnect に応答せず、終わらない（応答の来ないアダプターの代役。#677）。
 	NoDisconnectReply bool `json:"noDisconnectReply"`
+	// ExitCodeOnStop は、0 でなければ、terminateDebuggee を true にした disconnect で、応答の前に、この終了コードの exited の event を
+	// 送る（debugpy が、止めた対象の終了コードを 247 のような数で送る代役。#677）。
+	ExitCodeOnStop int `json:"exitCodeOnStop"`
 	// ExitedOnRestart は、restart に応答した後、始め直す前に exited の event を送る（デバッグ対象を起こし直すアダプターの代役。
 	// 実物では見つかっていない。PR #673 のレビューの推奨 2）。
 	ExitedOnRestart bool `json:"exitedOnRestart"`
@@ -832,6 +835,9 @@ func (a *adapter) handle(m *message) {
 		}
 		_ = json.Unmarshal(m.Arguments, &args)
 		a.output("console", fmt.Sprintf("disconnect terminateDebuggee=%v after %s\n", args.TerminateDebuggee, a.command))
+		if args.TerminateDebuggee && a.opts.ExitCodeOnStop != 0 {
+			a.event("exited", map[string]any{"exitCode": a.opts.ExitCodeOnStop})
+		}
 		a.respond(m, nil)
 		if args.TerminateDebuggee {
 			a.killChild()

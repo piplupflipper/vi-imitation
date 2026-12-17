@@ -116,6 +116,24 @@ func TestCleanupHurriedAfterDisconnect(t *testing.T) {
 	h.waitMessage("デバッグを終了した（終了コード 0）")
 }
 
+// TestEndMessageWithoutExitCodeOnTerminate は、利用者が debug.terminate で止めたときは、終わりの知らせに終了コードを添えないことを
+// 確かめる（debugpy は止めた対象の終了コードを 247 のような数で送るため。PR #701 の 3 回目のレビューの推奨 1）。
+//
+// req: FR-284
+func TestEndMessageWithoutExitCodeOnTerminate(t *testing.T) {
+	h := paneHost(t, nil, map[string]any{"exitCodeOnStop": 247}, nil)
+	h.mustExec(cmdToggleBreakpoint, 5)
+	h.waitSigns(bp2)
+	h.mustExec(cmdStart, 0)
+	h.waitOpen()
+	h.mustExec(cmdStop, 0)
+	h.waitMessage("デバッグ対象が終了した（終了コード 247）")
+	if m := h.waitMessage("デバッグを終了した"); m.Text != "デバッグを終了した" {
+		t.Errorf("end message after debug.terminate = %q, want no exit code", m.Text)
+	}
+	h.waitEnded()
+}
+
 // TestContinueWhileEndingStartsAfterCleanup は、デバッグ対象が終わってからアダプターの後始末が終わるまでの間に
 // debug.continue を打つと、後始末を早めて（接続を閉じ、アダプターは標準入力の終わりで終わる）、timeouts.stop を待たずに
 // 次のデバッグを 1 回で始めることを確かめる（#677）。待ちが短いので進み具合は出さない。

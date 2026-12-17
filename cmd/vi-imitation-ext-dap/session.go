@@ -466,8 +466,10 @@ func (s *session) procDoneOrTimeout() <-chan struct{} {
 }
 
 // exitCodeText は、exited の event を受けていれば「（終了コード N）」を、受けていなければ空を返す（終わりの知らせに添える。#677）。
+// 利用者が止めた（debug.terminate、debug.restart の終え直し、拡張機能の終わりなど、stop で終わらせた）セッションは、空を返す。
+// debugpy は、止めた対象の終了コードを 247（SIGKILL）のような数で送り、異常に見えるためである（PR #701 の 3 回目のレビューの推奨 1）。
 func (s *session) exitCodeText() string {
-	if !s.hasExitCode.Load() {
+	if !s.hasExitCode.Load() || s.stopping.Load() {
 		return ""
 	}
 	return fmt.Sprintf("（終了コード %d）", s.exitCode.Load())
