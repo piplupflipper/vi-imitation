@@ -3,18 +3,40 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
 // testParsersEnv は、同梱していない言語の文法の共有ライブラリ（<言語>.so。シンボルは tree_sitter_<言語>）を置いたディレクトリを指す環境変数である。
-// nvim-treesitter がビルドしたもの（Neovim の site/parser）をそのまま使える。
-// 設定で足したパーサ（FR-142）と同じく dlopen で読む。CI には文法を置かないので、設定しなければテストを飛ばす。
+// make test-parsers が、Makefile の TEST_PARSERS に並べた版の文法を取得してビルドし、make check と make test がこの環境変数で渡す。
+// CI も make check の前に make test-parsers を打つ（.github/workflows/ci.yml。#379）。
+// nvim-treesitter がビルドしたもの（Neovim の site/parser）も使える。
+// 設定で足したパーサ（FR-142）と同じく dlopen で読む。設定しなければテストを飛ばす。
 // 設定したのに読めない（.so が無い、ABI の版が合わない）ときは、通ったつもりで飛ばさないように、テストを落とす。
 const testParsersEnv = "VI_IMITATION_TEST_PARSERS"
 
+// testParsersMakefile は、テストに使う文法の版を並べた Makefile（TEST_PARSERS）のパスである。
+const testParsersMakefile = "../../Makefile"
+
+// requireTestParser は、name の文法が Makefile の TEST_PARSERS に並んでいることを確かめる。
+// テストに言語を足して TEST_PARSERS に足し忘れると、CI では文法が無く、testParsersEnv を設定した CI でテストが落ちる。
+// その前に、環境変数に依らず、どこでも落ちるようにする。
+func requireTestParser(t *testing.T, name string) {
+	t.Helper()
+	b, err := os.ReadFile(testParsersMakefile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "\t"+name+",https://") {
+		t.Fatalf("%s の TEST_PARSERS に %s の文法が無い。テストに使う言語は TEST_PARSERS に足す", testParsersMakefile, name)
+	}
+}
+
 // parseWith は、testParsersEnv の下の name の文法で text を解析した document を返す。環境変数が無ければテストを飛ばす。
+// name は Makefile の TEST_PARSERS に並べた言語でなければならない（requireTestParser）。
 func parseWith(t *testing.T, name, text string) *document {
 	t.Helper()
+	requireTestParser(t, name)
 	dir := os.Getenv(testParsersEnv)
 	if dir == "" {
 		t.Skipf("%s が無いので %s の文法を読まない", testParsersEnv, name)
@@ -65,6 +87,13 @@ func TestBlockObjectLanguages(t *testing.T) {
 			{name: "an: for の全体", around: true, marker: "echo \"$x\"", count: 1, ok: true, want: "  for x in *.txt; do\n    echo \"$x\"\n  done", linewise: true},
 			{name: "an: case の全体", around: true, marker: "echo a", count: 1, ok: true, want: "  case \"$1\" in\n    a) echo a ;;\n  esac", linewise: true},
 			{name: "in: case の中身", marker: "echo a", count: 1, ok: true, want: "    a) echo a ;;", linewise: true},
+		})
+		// 最後の項目に ;; が無い case では、その項目（case_item）が次の行の最初（esac の行の 0 桁）で終わる。
+		// 改行で終わるノードの次の行を中身に含めないことを確かめる（#379）。
+		d2 := parseWith(t, "bash", "case \"$1\" in\n  a)\n    echo a\n    ;;\n  b)\n    echo b\nesac\n")
+		runBlockCases(t, d2, []blockCase{
+			{name: "in: 改行で終わる最後の項目の後の esac の行を含まない", marker: "echo b", count: 1, ok: true, want: "  a)\n    echo a\n    ;;\n  b)\n    echo b", linewise: true},
+			{name: "an: 改行で終わる最後の項目を持つ case の全体", around: true, marker: "echo b", count: 1, ok: true, want: "case \"$1\" in\n  a)\n    echo a\n    ;;\n  b)\n    echo b\nesac", linewise: true},
 		})
 	})
 	t.Run("typescript", func(t *testing.T) {

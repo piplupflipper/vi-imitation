@@ -66,6 +66,26 @@ MARKDOWN_TEST_GRAMMAR_DIR    ?= $(HOME)/.cache/vi-imitation-dev/tree-sitter-mark
 ifneq ($(wildcard $(MARKDOWN_TEST_GRAMMAR_DIR)/.git),)
 export VI_IMITATION_TEST_MARKDOWN_GRAMMAR ?= $(MARKDOWN_TEST_GRAMMAR_DIR)
 endif
+# 構文のまとまりと見出しのテスト（cmd/vi-imitation-ext-treesitter の parseWith を使うテスト）が使う、同梱していない言語の文法（#379）。
+# bash と Lua の予約語で閉じる形（fi、done、end）、改行で終わるノード、複数の alternative（elif、else）は、同梱の Go と JSON の文法に出てこない。
+# 文法はリポジトリに同梱しない（#521 の 2026-12-04 の裁定）ので、make test-parsers で版を決めて取得し、C コンパイラで <名前>.so にビルドする（ネットワークを使う）。
+# すべてビルドしてあれば、make check と make test は環境変数 VI_IMITATION_TEST_PARSERS でテストに渡す。無ければ、文法の要るテストは飛ぶ。
+# 項目は「名前,取得元,コミット,文法のディレクトリ」で、コミットは各リポジトリのタグ
+# （bash v0.25.1、python v0.25.0、typescript v0.23.2、lua v0.5.0、rust v0.24.2、c v0.24.2）のものである。
+# テストに言語を足したら、ここにも足す（TestMakefileTestParsers が確かめる）。
+TEST_PARSERS := \
+	bash,https://github.com/tree-sitter/tree-sitter-bash,a06c2e4415e9bc0346c6b86d401879ffb44058f7,. \
+	python,https://github.com/tree-sitter/tree-sitter-python,293fdc02038ee2bf0e2e206711b69c90ac0d413f,. \
+	typescript,https://github.com/tree-sitter/tree-sitter-typescript,f975a621f4e7f532fe322e13c4f79495e0a7b2e7,typescript \
+	lua,https://github.com/tree-sitter-grammars/tree-sitter-lua,10fe0054734eec83049514ea2e718b2a56acd0c9,. \
+	rust,https://github.com/tree-sitter/tree-sitter-rust,77a3747266f4d621d0757825e6b11edcbf991ca5,. \
+	c,https://github.com/tree-sitter/tree-sitter-c,b780e47fc780ddc8da13afa35a3f4ed5c157823d,.
+TEST_PARSERS_DIR ?= $(HOME)/.cache/vi-imitation-dev/test-parsers
+comma := ,
+TEST_PARSERS_LIBS := $(foreach p,$(TEST_PARSERS),$(TEST_PARSERS_DIR)/$(firstword $(subst $(comma), ,$(p))).so)
+ifeq ($(words $(wildcard $(TEST_PARSERS_LIBS))),$(words $(TEST_PARSERS)))
+export VI_IMITATION_TEST_PARSERS ?= $(TEST_PARSERS_DIR)
+endif
 
 .DEFAULT_GOAL := help
 
@@ -110,6 +130,23 @@ markdown-grammar: ## markdown の描画の拡張機能のテストが使う tree
 		git init -q "$(MARKDOWN_TEST_GRAMMAR_DIR)" && \
 		git -C "$(MARKDOWN_TEST_GRAMMAR_DIR)" fetch -q --depth 1 $(MARKDOWN_TEST_GRAMMAR_REPO) $(MARKDOWN_TEST_GRAMMAR_COMMIT) && \
 		git -C "$(MARKDOWN_TEST_GRAMMAR_DIR)" checkout -q FETCH_HEAD || { rm -rf "$(MARKDOWN_TEST_GRAMMAR_DIR)"; exit 1; }; fi
+
+.PHONY: test-parsers
+test-parsers: ## tree-sitter の拡張機能のテストが使う、同梱していない言語の文法を取得してビルドする（ネットワークと C コンパイラを使う）
+	@set -e; mkdir -p "$(TEST_PARSERS_DIR)"; \
+	for p in $(TEST_PARSERS); do \
+		name=$${p%%,*}; rest=$${p#*,}; repo=$${rest%%,*}; rest=$${rest#*,}; commit=$${rest%%,*}; sub=$${rest#*,}; \
+		lib="$(TEST_PARSERS_DIR)/$$name.so"; stamp="$(TEST_PARSERS_DIR)/$$name.commit"; src="$(TEST_PARSERS_DIR)/src/$$name"; \
+		if [ -f "$$lib" ] && [ "$$(cat "$$stamp" 2>/dev/null)" = "$$commit" ]; then echo "$$name は取得済み"; continue; fi; \
+		rm -rf "$$src" "$$lib" "$$stamp"; \
+		git init -q "$$src" && \
+		git -C "$$src" fetch -q --depth 1 "$$repo" "$$commit" && \
+		git -C "$$src" checkout -q FETCH_HEAD || { rm -rf "$$src"; exit 1; }; \
+		dir="$$src/$$sub/src"; files="$$dir/parser.c"; \
+		if [ -f "$$dir/scanner.c" ]; then files="$$files $$dir/scanner.c"; fi; \
+		$(CC) -shared -fPIC -O2 -I "$$dir" -o "$$lib" $$files; \
+		echo "$$commit" > "$$stamp"; echo "$$name をビルドした"; \
+	done
 
 .PHONY: progress
 progress: ## 要件ごとの進捗（docs/progress.md）を生成する
