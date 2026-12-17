@@ -129,6 +129,9 @@ type Server struct {
 	muxMu     sync.Mutex
 	muxClosed bool
 	muxOps    sync.WaitGroup
+	// attachGate は、attachLoop が後から繋いだ編集の client を一覧に足した後、イベントループへ足す（editor.Editor.Attach）前に呼ぶ関数である。
+	// nil なら呼ばない。テストが、イベントループへ足す前に server が終わる順を作るために入れる（#625）。Serve の前に決める。
+	attachGate func()
 }
 
 // errServerClosed は、server が終わった後に端末多重化ソフトの層の操作を頼まれたことを表す。
@@ -372,6 +375,12 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, first protocol.Serv
 	terms := slices.Clone(s.terms)
 	s.mu.Unlock()
 	for _, t := range terms {
+		if t.pending.Load() {
+			// イベントループへ足す前の client（attachLoop が Attach を待つ間に、最後の client が終わった）。
+			// 終わりの理由を空にすると、client は :q で終わったものとみなして、画面を出さずに終了コード 0 で終わる（#625）。
+			t.end(EndingReason)
+			continue
+		}
 		t.end(reason)
 	}
 	return err
@@ -418,12 +427,16 @@ func (s *Server) attachLoop(a *acceptor) {
 		s.traceEnd(t, id, j.hello.Pane)
 		t.attach(id, j.conn, j.hello)
 		// Attach の直後に client が終わっても（Exit）、一覧から外せるように、先に足す。
+		t.pending.Store(true)
 		s.track(t)
+		if s.attachGate != nil {
+			s.attachGate()
+		}
 		if err := s.ed.Attach(t, clientInfo(id, j.hello)); err != nil {
 			reason := err.Error()
 			switch {
 			case errors.Is(err, editor.ErrStopped):
-				reason = "server が終わった"
+				reason = EndingReason
 			case errors.Is(err, editor.ErrSplitCanceled):
 				// 見比べの待ちを捨てた後に繋いだ、分割したペインの client。理由を出さずに終わらせ、ペインを閉じさせる（#446）。
 				reason = ""
@@ -435,6 +448,7 @@ func (s *Server) attachLoop(a *acceptor) {
 			t.end(reason)
 			continue
 		}
+		t.pending.Store(false)
 		s.log.Info("編集の client を足した", "client", id, "pane", j.hello.Pane)
 	}
 }
@@ -577,6 +591,10 @@ func (s *Server) admit(a *acceptor, conn protocol.ServerConn, pc *progressConn) 
 		s.log.Info("知らない種類の client の接続を断った", "err", err)
 		s.reject(conn, UnsupportedReason)
 		return
+	case err != nil && a.stopped():
+		// Hello を待つ間に server が終わり始めた。client が server を起動し直せるように、理由を付けて断る（#625）。
+		s.reject(conn, EndingReason)
+		return
 	case err != nil:
 		s.log.Warn("client の接続を断った", "err", err)
 		_ = conn.Close()
@@ -602,7 +620,7 @@ func (s *Server) admit(a *acceptor, conn protocol.ServerConn, pc *progressConn) 
 	select {
 	case a.joined <- joined{conn: conn, hello: h}:
 	case <-a.done:
-		s.reject(conn, "server が終わった")
+		s.reject(conn, EndingReason)
 	}
 }
 
@@ -664,6 +682,16 @@ func (s *Server) serveWait(a *acceptor, conn protocol.ServerConn, h protocol.Hel
 // UnsupportedReason は、知らない種類の client を断るときに、終わりの知らせ（protocol.Exit）の理由に載せる文言である。
 const UnsupportedReason = "この種類の client はまだ使えない"
 
+// EndingReason は、終わる途中の server が、イベントループへ足す前の編集の client を断るときに、終わりの知らせ（protocol.Exit）の理由に載せる文言である（#625）。
+//
+// server は、最後の編集の client の接続が切れてから、イベントループがそれを見て戻り、ソケットを閉じるまでの間も、接続を受け付ける。
+// この間に Hello を送った編集の client は、イベントループへ足す前に server が終わりうる（attachLoop が Attach を待つ間に、イベントループが
+// 先に最後の client の終わりを処理して戻る）。tmux の最後の window をエディタごと閉じ、すぐに開き直すと、新しい window のソケットのパスは
+// 前の window と同じになる（tmux のサーバーも終わり、window の ID が @0 に戻る）ので、新しい client はこの間の server に繋ぎうる。
+// 編集の client は、最初のメッセージがこの理由の終わりの知らせなら、server がいないときと同じく、server を起動し直してから繋ぐ
+// （cmd/vi-imitation の connectStarted）。最初のメッセージがこれになるのは、client をイベントループへ足す前（画面を 1 度も送っていない）だけである。
+const EndingReason = "server が終わる途中だった"
+
 // rejectTimeout は、断る client へ終わりの知らせを送るのを待つ上限である。超えたら送らずに閉じる。
 const rejectTimeout = time.Second
 
@@ -681,6 +709,16 @@ func (s *Server) reject(conn protocol.ServerConn, reason string) {
 func (a *acceptor) stop() {
 	close(a.done)
 	_ = a.ln.Close() // 受け付けの goroutine を止める。閉じる誤りは扱えない
+}
+
+// stopped は、stop を呼んだ（server が終わり始めた）かを返す。
+func (a *acceptor) stopped() bool {
+	select {
+	case <-a.done:
+		return true
+	default:
+		return false
+	}
 }
 
 // Close は、端末多重化ソフトの層の操作の待ちを打ち切り（muxStop）、拡張機能を止める（editor.Editor.Close）。
@@ -735,6 +773,9 @@ type clientTerm struct {
 	onResize func(width, height int)
 	// closing は、server の側から接続を閉じ始めた（end）ことを表す。read が、接続を閉じたのがどちらの側かを見分けるのに使う。
 	closing atomic.Bool
+	// pending は、後から繋いだ編集の client を一覧に足し、イベントループへ足し終える（editor.Editor.Attach が戻る）のを待っていることを表す。
+	// attachLoop が track の前に立て、Attach が誤り無く戻ったら下ろす。Serve の終わりに、足す前の client を EndingReason で断るのに使う（#625）。
+	pending atomic.Bool
 	// onClosed は、接続が閉じて read が終わるときに、閉じた側（server が終わらせたなら "server"、client の側から閉じたなら "client"）を
 	// 渡して呼ぶ関数である（調べるための記録。#651）。nil なら呼ばない。attach の前に決め、後から変えない。
 	onClosed func(by string)

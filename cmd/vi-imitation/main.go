@@ -317,15 +317,15 @@ func edit(args launch, in, out *os.File, logPath, connect string, newServer bool
 		start := func(path string) (*serverChild, error) {
 			return startServerProcess(path, startOptions{logPath: logPath})
 		}
-		conn, problem := connectAuto(ctx, os.Getenv, mux.Detect(os.Getenv), start, logger)
+		connect := func() (protocol.ClientConn, error) {
+			return connectAuto(ctx, os.Getenv, mux.Detect(os.Getenv), start, logger)
+		}
+		hello := func(c protocol.ClientConn) (protocol.ServerMessage, error) { return startClient(c, tm, args) }
+		// 終わる途中の server に繋いだら、server を起動し直して繋ぎ直す（#625）。
+		conn, first, problem := connectStarted(ctx, time.Now().Add(startTimeout), connect, hello, logger)
 		if conn != nil {
-			var first protocol.ServerMessage
-			first, problem = startClient(conn, tm, args)
-			if problem == nil {
-				args.releaseStdin()
-				return continueClient(ctx, conn, first, tm, logger)
-			}
-			_ = conn.Close() // 使わない接続。閉じる誤りは扱えない
+			args.releaseStdin()
+			return continueClient(ctx, conn, first, tm, logger)
 		}
 		if problem != nil {
 			logger.Warn("server を使えない", "err", problem)

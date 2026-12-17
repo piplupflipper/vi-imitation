@@ -222,6 +222,41 @@ func connectOrStart(ctx context.Context, path string, start func(path string) (*
 	}
 }
 
+// connectStarted は、connect（connectAuto）で server に繋ぎ、start（startClient）で Hello を送って最初のメッセージを受ける。
+// 最初のメッセージが理由 server.EndingReason の終わりの知らせ（終わる途中の server に繋いだ。#625）なら、接続を閉じ、
+// dialPoll の後に connect からやり直す。終わる途中の server がソケットを閉じてロックを外せば、connect は server を起動し直して繋ぐ。
+// deadline を過ぎても断られ続けたら、その終わりの知らせを first として返す（呼び出し側の client.Continue が理由を出して終わる）。
+//
+// connect が接続を返さなければ、その problem をそのまま返す。start が problem を返したら、接続を閉じて problem を返す。
+// ほかの最初のメッセージ（画面、ほかの理由の終わりの知らせ）は、そのまま返す。
+//
+// req: FR-59
+func connectStarted(ctx context.Context, deadline time.Time, connect func() (protocol.ClientConn, error),
+	start func(protocol.ClientConn) (protocol.ServerMessage, error), logger *slog.Logger,
+) (conn protocol.ClientConn, first protocol.ServerMessage, problem error) {
+	for {
+		conn, problem = connect()
+		if conn == nil {
+			return nil, nil, problem
+		}
+		first, problem = start(conn)
+		if problem != nil {
+			_ = conn.Close() // 使わない接続。閉じる誤りは扱えない
+			return nil, nil, problem
+		}
+		if ex, ok := first.(protocol.Exit); !ok || ex.Reason != server.EndingReason || !time.Now().Before(deadline) {
+			return conn, first, nil
+		}
+		_ = conn.Close() // 終わる途中の server の接続。閉じる誤りは扱えない
+		logger.Info("終わる途中の server に繋いだので、繋ぎ直す")
+		select {
+		case <-ctx.Done():
+			return nil, nil, fmt.Errorf("server に繋げないので 1 つのプロセスで動かす: %w", ctx.Err())
+		case <-time.After(dialPoll):
+		}
+	}
+}
+
 // dialUntil は、path の server に繋げるまで dialPoll ごとに繋ぎ直す。deadline を過ぎるか ctx が終われば nil を返す。
 func dialUntil(ctx context.Context, path string, deadline time.Time) protocol.ClientConn {
 	for {

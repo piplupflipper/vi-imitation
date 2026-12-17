@@ -651,6 +651,76 @@ func TestServeSkipsBadCandidates(t *testing.T) {
 	}
 }
 
+// 後から繋いだ編集の client をイベントループへ足す前に、最後の client が終わって server が終わり始めたら、
+// その client は理由 EndingReason の終わりの知らせで断られる（#625）。
+// 理由の無い終わりの知らせで断ると、client は :q で終わったものとみなして、画面を出さずに終了コード 0 で終わる。
+// 足す前の状態は、attachGate で Attach の前に止めて作る。
+func TestServeRejectsPendingClientWhileEnding(t *testing.T) {
+	srv := newServer(t)
+	sock := filepath.Join(privateDir(t), "s", SocketName)
+	ln, err := Listen(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	srv.attachGate = func() {
+		once.Do(func() { close(reached) })
+		<-release
+	}
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(context.Background(), ln, nil) }()
+
+	first, err := protocol.Dial(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = first.Send(protocol.Hello{Kind: protocol.KindEdit, Width: 20, Height: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if m, rerr := first.Recv(); rerr != nil {
+		t.Fatalf("first client Recv = %#v, %v; want a Draw", m, rerr)
+	}
+
+	second, err := protocol.Dial(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = second.Close() }()
+	if err = second.Send(protocol.Hello{Kind: protocol.KindEdit, Width: 20, Height: 5, Files: []string{filepath.Join(t.TempDir(), "b.txt")}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-reached:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the second client did not reach Attach")
+	}
+
+	// 最初の client の接続が切れると、イベントループは最後の client が終わったとみなして戻る（tmux の window を閉じたとき）。
+	_ = first.Close()
+	select {
+	case serr := <-done:
+		if !errors.Is(serr, editor.ErrTerminalLost) {
+			t.Fatalf("Serve = %v, want editor.ErrTerminalLost", serr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Serve did not return")
+	}
+	close(release)
+
+	m, err := second.Recv()
+	if err != nil {
+		t.Fatalf("second client Recv = %v, want an Exit", err)
+	}
+	if ex, ok := m.(protocol.Exit); !ok || ex.Reason != EndingReason {
+		t.Fatalf("second client first message = %#v, want Exit{Reason: %q}", m, EndingReason)
+	}
+	if _, err = second.Recv(); !errors.Is(err, io.EOF) {
+		t.Fatalf("second client Recv after Exit = %v, want io.EOF", err)
+	}
+}
+
 // Listen は、ソケットのディレクトリを 0700 で作り、他の利用者の権限があるディレクトリでは待ち受けない（基本設計 1.2）。
 // 繋げない古いソケットは消して待ち受け、繋げるソケットがあれば誤りにする。
 func TestListen(t *testing.T) {
