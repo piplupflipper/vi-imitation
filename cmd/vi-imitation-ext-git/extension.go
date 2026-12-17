@@ -21,6 +21,8 @@ const (
 	cmdChanges = "git.changes"
 	// cmdChangesHead は、HEAD との差分（作業ツリーの変更）があるファイルの一覧を開くコマンドである（:git.changes HEAD と同じ）。
 	cmdChangesHead = "git.changesHead"
+	// cmdBlameLine は、カーソル行を最後に変えたコミットをポップアップに出すコマンドである（FR-441）。
+	cmdBlameLine = "git.blameLine"
 )
 
 // extension は、git 連携の拡張機能である。
@@ -52,6 +54,7 @@ func newExtension() *extension {
 	x.server.Command(cmdDiffHead, x.diffHead)
 	x.server.CommandAsync(cmdChanges, x.changesCommand(cmdChanges, ""))
 	x.server.CommandAsync(cmdChangesHead, x.changesCommand(cmdChangesHead, "HEAD"))
+	x.server.Command(cmdBlameLine, x.blameLineCommand)
 	x.server.OnView(x.onView)
 	return x
 }
