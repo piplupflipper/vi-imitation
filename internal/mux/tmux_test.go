@@ -945,7 +945,7 @@ func (tt *testTmux) nestedLeft(t *testing.T) (shell, upper, lower string) {
 // TestTmuxSplitPaneLeftNested は、元のペインの左の列が入れ子の分割（「[A | B] / C」）でも、木と版を左に開いて閉じるのをくり返したときに、
 // ファイルのペインと左の列のペインの幅が 1 回目と同じであることを確かめる（#583）。
 // 直す前は、左端から resize-pane -x で戻すと、入れ子の最後の子（右上）が縮めた幅を入れ子の中の左隣へ渡すだけで、ファイルのペインまで届かず、
-// 木だけの開閉でファイルのペインが 109、85、66、51 列、版を挟むと 92、35、13、4 列と狭まった。
+// 木だけの開閉でファイルのペインが 109、85、66、51 列、版を挟むと 109、42、15、5 列と狭まった。
 //
 // req: FR-393
 func TestTmuxSplitPaneLeftNested(t *testing.T) {
