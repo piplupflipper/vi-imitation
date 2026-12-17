@@ -78,19 +78,89 @@ func TestBlameLine(t *testing.T) {
 	}
 }
 
-// 末尾の改行の無いファイルは、改行を付けずに渡せば最後の行がコミットの行になり、付けて渡すと（書き出すと改行が付くバッファ）まだコミットしていない行になる。
-// 拡張機能は、本体のバッファの finalNewline のとおりに付けて渡す（blameLineCommand）。
+// countBlames は、このテストの間の git blame の実行の回数を数える。
+func countBlames(t *testing.T) *int {
+	t.Helper()
+	n := new(int)
+	orig := runBlame
+	runBlame = func(ctx context.Context, dir, base, contents string, line int) (lineBlame, error) {
+		*n++
+		return orig(ctx, dir, base, contents, line)
+	}
+	t.Cleanup(func() { runBlame = orig })
+	return n
+}
+
+// 最後の行は、ファイルの末尾の改行の有無だけが HEAD と違っても、コミットの行になる（PR #708 のレビューの必須 1）。
+//
+//   - (a) HEAD に末尾の改行が無く、バッファは改行を足す（fixendofline が真の既定）
+//   - (b) HEAD に末尾の改行があり、バッファは改行を足さない（nofixendofline と noeol）
+//   - (c) 最後の行の文字を書き換えたか、最後に行を足したなら、まだコミットしていない行である
+//   - (d) 最後でない行は、まだコミットしていない行でも、2 回目の blame を実行しない
 //
 // req: FR-441
 func TestBlameLineFinalNewline(t *testing.T) {
 	isolateGit(t)
-	dir := newRepo(t, map[string]string{"a.txt": "x\ny"})
-	path := filepath.Join(dir, "a.txt")
-	if b := mustBlame(t, path, "x\ny", 1); b.Uncommitted() {
-		t.Errorf("改行なしの最後の行 = %+v, want コミットの行", b)
+	dir := newRepo(t, map[string]string{"noeol.txt": "x\ny", "eol.txt": "x\ny\n"})
+	noeol, eol := filepath.Join(dir, "noeol.txt"), filepath.Join(dir, "eol.txt")
+	n := countBlames(t)
+	for _, c := range []struct {
+		name, path, contents string
+		line                 int
+		uncommitted          bool
+		blames               int
+	}{
+		{"(a) 改行の無いファイルに改行を足した", noeol, "x\ny\n", 1, false, 2},
+		{"(a) 改行の無いファイルをそのまま", noeol, "x\ny", 1, false, 1},
+		{"(b) 改行のあるファイルから改行を除いた", eol, "x\ny", 1, false, 2},
+		{"(b) 改行のあるファイルをそのまま", eol, "x\ny\n", 1, false, 1},
+		{"(c) 最後の行を書き換えた（改行を足す）", noeol, "x\nY\n", 1, true, 2},
+		{"(c) 最後の行を書き換えた（改行を足さない）", eol, "x\nY", 1, true, 2},
+		{"(c) 最後に行を足した", noeol, "x\ny\nz\n", 2, true, 2},
+		{"(c) 最後に行を足した（改行を足さない）", eol, "x\ny\nz", 2, true, 2},
+		{"(d) 最後でない行を書き換えた", noeol, "X\ny\n", 0, true, 1},
+		{"(d) 最後でない行を書き換えた（改行のあるファイル）", eol, "X\ny", 0, true, 1},
+	} {
+		*n = 0
+		b := mustBlame(t, c.path, c.contents, c.line)
+		if b.Uncommitted() != c.uncommitted || (!c.uncommitted && b.Summary != "init") {
+			t.Errorf("%s: %+v, want まだコミットしていない = %v", c.name, b, c.uncommitted)
+		}
+		if *n != c.blames {
+			t.Errorf("%s: git blame の回数 = %d, want %d", c.name, *n, c.blames)
+		}
 	}
-	if b := mustBlame(t, path, "x\ny\n", 1); !b.Uncommitted() {
-		t.Errorf("改行を付けた最後の行 = %+v, want まだコミットしていない行", b)
+}
+
+// 期限を過ぎた git blame は、git の文言（signal: killed）でなく、期限を過ぎたことを知らせる（PR #708 のレビューの推奨 1）。
+// git.diffHead の HEAD の版の読み方の誤りの文は、期限を過ぎても今までと同じ git の文言である。
+//
+// req: FR-441
+func TestBlameLineTimeout(t *testing.T) {
+	isolateGit(t)
+	dir := newRepo(t, map[string]string{"a.txt": "a\n"})
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git が無い")
+	}
+	bin := t.TempDir()
+	// blame と cat-file のときだけ眠る git。exec で置き換えるので、止めると sleep が終わる。
+	script := "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in blame|cat-file) exec sleep 5;; esac; done\nexec '" + realGit + "' \"$@\"\n"
+	if err = os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil { //nolint:gosec // テストの一時ディレクトリに、偽の git を置く
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	orig := gitTimeout
+	gitTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { gitTimeout = orig })
+
+	_, err = blameLine(context.Background(), filepath.Join(dir, "a.txt"), "a\n", 0)
+	if want := "git blame が 300ms 以内に終わらないので、a.txt を blame できません"; err == nil || err.Error() != want {
+		t.Errorf("blame の期限切れ = %v, want %q", err, want)
+	}
+	_, err = readHead(context.Background(), filepath.Join(dir, "a.txt"))
+	if want := "HEAD の a.txt を読めません（signal: killed）"; err == nil || err.Error() != want {
+		t.Errorf("HEAD の版の期限切れ = %v, want %q（今までと同じ文）", err, want)
 	}
 }
 
@@ -141,12 +211,16 @@ func TestBlameLineErrors(t *testing.T) {
 	writeTestFiles(t, empty, map[string]string{"added.txt": "x\n"})
 	runGit(t, empty, "add", "added.txt")
 	outside := t.TempDir()
+	bare := filepath.Join(t.TempDir(), "bare.git")
+	runGit(t, dir, "clone", "-q", "--bare", dir, bare)
 
 	for _, c := range []struct {
 		name, path, contents, msg string
 	}{
 		{"追跡していない", filepath.Join(dir, "untracked.txt"), "u\n", "untracked.txt は git が追跡していないファイルなので、blame できません"},
-		{"リポジトリの外", filepath.Join(outside, "x.txt"), "x\n", "git のリポジトリの中のファイルではありません"},
+		{"リポジトリの外", filepath.Join(outside, "x.txt"), "x\n", "git の作業ツリーの中のファイルではありません（"},
+		{".git の中", filepath.Join(dir, ".git", "HEAD"), "ref: refs/heads/main\n", "git の作業ツリーの中のファイルではありません（.git の中か、bare のリポジトリです）"},
+		{"bare のリポジトリ", filepath.Join(bare, "HEAD"), "ref: refs/heads/main\n", "git の作業ツリーの中のファイルではありません（.git の中か、bare のリポジトリです）"},
 		{"コミットの無いリポジトリ", filepath.Join(empty, "added.txt"), "x\n", "まだコミットの無いリポジトリなので、added.txt を blame できません"},
 		{"空のファイル", filepath.Join(dir, "a.txt"), "", "1 行目は、ファイルの行ではないので blame できません"},
 	} {

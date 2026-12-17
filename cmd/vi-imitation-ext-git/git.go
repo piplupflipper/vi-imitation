@@ -14,8 +14,8 @@ import (
 	"unicode/utf8"
 )
 
-// gitTimeout は、git の 1 回の実行を待つ上限である（仮）。
-const gitTimeout = 10 * time.Second
+// gitTimeout は、git の 1 回の実行を待つ上限である（仮）。テストが短くするので変数にしてある。
+var gitTimeout = 10 * time.Second
 
 // repoEnvVars は、git の子プロセスに渡さない環境変数である。
 //
@@ -81,9 +81,34 @@ func gitInput(ctx context.Context, dir string, stdin io.Reader, args ...string) 
 		if msg == "" {
 			msg = err.Error()
 		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, &gitError{msg: msg, timedOut: true}
+		}
 		return nil, errors.New(msg)
 	}
 	return stdout.Bytes(), nil
+}
+
+// errGitTimeout は、git が期限（gitTimeout）を過ぎて止められたことを表す。gitInput の誤りは、そのとき errors.Is でこれに当たる。
+var errGitTimeout = errors.New("git timed out")
+
+// gitError は、期限を過ぎて止めた git の誤りである。文言は他の誤りと同じく、標準エラー出力の最初の行（無ければ signal: killed など）で、
+// git.diffHead と git.changes の知らせの文は変わらない。期限を過ぎたことは errors.Is(err, errGitTimeout) で見分ける。
+type gitError struct {
+	msg      string
+	timedOut bool
+}
+
+func (e *gitError) Error() string { return e.msg }
+
+func (e *gitError) Is(target error) bool { return target == errGitTimeout && e.timedOut }
+
+// timeoutText は、git の期限を画面に出す形（10 秒）にする。
+func timeoutText() string {
+	if gitTimeout < time.Second {
+		return gitTimeout.String()
+	}
+	return fmt.Sprintf("%d 秒", int(gitTimeout/time.Second))
 }
 
 // lookGit は、PATH に git が無ければ、画面に出せる日本語の誤りを返す。

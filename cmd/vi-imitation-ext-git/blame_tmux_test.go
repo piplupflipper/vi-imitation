@@ -28,6 +28,8 @@ func TestBlameLineInTmux(t *testing.T) {
 	repo := newRepo(t, map[string]string{"a.txt": "one\ntwo\nthree\n"})
 	writeTestFiles(t, repo, map[string]string{"a.txt": "one\nTWO\nthree\n"})
 	commit := commitAs(t, repo, "Bob", "2026-12-17T10:20:30+0900", "change two\n\nbody paragraph\n")
+	writeTestFiles(t, repo, map[string]string{"noeol.txt": "first\nlast"})
+	commitAs(t, repo, "Carol", "2026-12-17T11:00:00+0900", "add noeol\n")
 	writeTestFiles(t, repo, map[string]string{"u.txt": "u\n"})
 
 	ts := &testTmux{t: t, bin: tmuxBin, name: fmt.Sprintf("vi-imitation-git-test-%d-%d", os.Getpid(), time.Now().UnixNano()), env: testEnv(t)}
@@ -61,5 +63,24 @@ func TestBlameLineInTmux(t *testing.T) {
 	ts.waitPane(p, "u.txt を開いた画面", func(s string) bool { return strings.Contains(s, "/u.txt") })
 	ts.run("send-keys", "-t", p, "-l", " gb")
 	ts.waitPane(p, "追跡していないことの知らせ", func(s string) bool { return strings.Contains(s, "追跡していないファイル") })
+
+	// 末尾に改行の無いファイルを編集せずに開き（既定の fixendofline で、本体は書き出すときに改行を足す）、最後の行で打つと、
+	// まだコミットしていない行でなく、そのファイルをコミットしたコミットが出る（PR #708 のレビューの必須 1）。
+	ts.run("send-keys", "-t", p, ":e noeol.txt", "Enter")
+	ts.waitPane(p, "noeol.txt を開いた画面", func(s string) bool { return strings.Contains(s, "/noeol.txt") })
+	ts.run("send-keys", "-t", p, "-l", "G gb")
+	ts.waitPane(p, "改行の無いファイルの最後の行の blame", func(s string) bool { return strings.Contains(s, "add noeol") })
+	ts.run("send-keys", "-t", p, "-l", "gg")
+	ts.waitPane(p, "ポップアップが消えた画面", func(s string) bool { return !strings.Contains(s, "add noeol") })
+
+	// 引数を付けたときと、ファイルでないバッファでは、理由がメッセージの行に出る。
+	ts.run("send-keys", "-t", p, ":git.blameLine foo", "Enter")
+	ts.waitPane(p, "引数を断った知らせ", func(s string) bool { return strings.Contains(s, "git.blameLine: 引数を取らない") })
+	ts.run("send-keys", "-t", p, ":help", "Enter")
+	ts.waitPane(p, "ヘルプ", func(s string) bool { return !strings.Contains(s, "/noeol.txt") })
+	ts.run("send-keys", "-t", p, "-l", " gb")
+	ts.waitPane(p, "ファイルでないバッファの知らせ", func(s string) bool {
+		return strings.Contains(s, "ファイルでないバッファは、blame できません")
+	})
 	ts.run("send-keys", "-t", p, ":qa!", "Enter")
 }
