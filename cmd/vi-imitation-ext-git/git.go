@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -63,9 +64,15 @@ func gitEnv(env []string) []string {
 //
 // git は拡張機能と同じプロセスグループで起動する。本体が拡張機能を強制終了するとき（プロセスグループへの SIGKILL）に、git も一緒に終わる。
 func git(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	return gitInput(ctx, dir, nil, args...)
+}
+
+// gitInput は、git の標準入力を stdin にする git である。stdin が nil なら、標準入力は空である。
+func gitInput(ctx context.Context, dir string, stdin io.Reader, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...) //nolint:gosec // 実行するのは git で、引数は拡張機能が組み立てたもの（dir はバッファのファイルのディレクトリ）
+	cmd.Stdin = stdin
 	cmd.Env = gitEnv(os.Environ())
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
