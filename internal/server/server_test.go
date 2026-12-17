@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -793,6 +794,59 @@ func TestServeOpensHelloFiles(t *testing.T) {
 	m, err := c2.Recv()
 	if ex, ok := m.(protocol.Exit); err != nil || !ok || !strings.Contains(ex.Reason, "を開けない") {
 		t.Errorf("Recv = %#v, %v; want 開けない理由の Exit", m, err)
+	}
+}
+
+// ソケットで待つ Serve（tmux と herdr の中で client が起動した server）は、最初の編集の client の Hello の Line（起動の引数の +{行番号}）で、
+// 開いた最初のファイルのカーソルをその行の最初の空白でない文字に置く。行数より大きい行（+ だけの起動）は最後の行にし、-R と一緒でも置く（#639）。
+//
+// req: FR-344
+func TestServeFirstClientStartLine(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "g.txt")
+	var text strings.Builder
+	for i := 1; i <= 100; i++ {
+		fmt.Fprintf(&text, "  line %d\n", i)
+	}
+	if err := os.WriteFile(path, []byte(text.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		line     int
+		readOnly bool
+		want     string
+	}{
+		{"+50", 50, false, "50,3"},
+		{"-R +", math.MaxInt32, true, "100,3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newServer(t)
+			sock := filepath.Join(privateDir(t), "s", SocketName)
+			ln, err := Listen(sock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- srv.Serve(context.Background(), ln, nil) }()
+			c, err := protocol.Dial(sock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = c.Close() }()
+			hello := protocol.Hello{Kind: protocol.KindEdit, Width: 60, Height: 10, Files: []string{path}, ReadOnly: tc.readOnly, Line: tc.line}
+			if err = c.Send(hello); err != nil {
+				t.Fatal(err)
+			}
+			recvScreen(t, c, tc.want)
+			msgs := collect(c)
+			sendKeys(t, c, ":qa!<CR>")
+			if err := <-done; err != nil {
+				t.Fatalf("Serve = %v", err)
+			}
+			_ = c.Close()
+			<-msgs
+		})
 	}
 }
 
