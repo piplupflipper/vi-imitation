@@ -17,17 +17,37 @@ import (
 	"github.com/piplupflipper/vi-imitation/ext/server"
 )
 
-// 差分があるファイルの一覧のファインダーと、選んだファイルの見比べ（FR-250、FR-251。基本設計 6.9）。
+// 中央のポップアップのファインダー（差分があるファイルの一覧と、ファイルの更新履歴の一覧）と、選んだ版の見比べ
+// （FR-250、FR-251、FR-442。基本設計 6.9）。
 //
 // 一覧は、ファジーファインダーの拡張機能と同じ部品（ext.ViewFinder）を中央のポップアップに出す。
 // 本体からの知らせ（OnView）は ext/server のループの上で呼ばれるので、そこでは picker を引いて goroutine を起こすだけにし、
 // 絞り込みと、選んだファイルを開く本体へのリクエストは、ループの外で行う（dev-cycle 2.2）。
 
 // pickerLimit は、一覧に送る項目の数の上限である（ファジーファインダーの既定の limit と同じ。仮）。
+// 絞り込みは候補の全体から行い、一致した行のうち先頭からこの数までを送る。
 const pickerLimit = 300
 
 // matchStyle は、一覧の、入力に一致した文字に付ける色の名前である（本体の ui.StyleFinderMatch）。
 const matchStyle = "finder.match"
+
+// picker は、ファインダーに出す候補の一覧 1 つである（差分の一覧 changesPicker と、更新履歴の一覧 historyPicker）。
+// 候補は開いた後に変えない。
+type picker interface {
+	// component は、入力 query で絞り込んだ一覧の部品である。項目の ID は候補の添字である。
+	component(query string) ext.ViewComponent
+	// size は、候補の数である。
+	size() int
+	// open は、候補 i（0 以上 size 未満）を選んだときの処理である。ポップアップを閉じた後に、ループの外で呼ぶ。
+	open(i int)
+}
+
+// openPicker は、ポップアップに出している一覧である。
+type openPicker struct {
+	x    *extension
+	p    picker
+	view ext.ViewID
+}
 
 // changesPicker は、開いた差分の一覧 1 つである。changes と labels は開いた後に変えない。
 type changesPicker struct {
@@ -35,8 +55,11 @@ type changesPicker struct {
 	cmp     comparison
 	changes []change
 	labels  []string
-	view    ext.ViewID
 }
+
+func (p *changesPicker) size() int { return len(p.changes) }
+
+func (p *changesPicker) open(i int) { p.x.openChange(p.x.ctx, p.cmp, p.changes[i]) }
 
 // earlyEvents は、OpenPopup の応答より先に届いた、まだ picker に結び付けていないポップアップの知らせである。
 // ext/server は応答を待っている goroutine へ応答を渡し、知らせはループで処理するので、応答と知らせの順は保たれない。
@@ -158,12 +181,18 @@ func (x *extension) openChanges(ctx context.Context, dir, spec string) bool {
 	for _, c := range changes {
 		p.labels = append(p.labels, cleanLabel(c.label()))
 	}
-	r, err := x.server.OpenPopup(ctx, ext.PopupOpenParams{Placement: ext.PopupCenter, Component: p.component("")})
+	return x.showPicker(ctx, p, "差分の一覧")
+}
+
+// showPicker は、一覧 p を中央のポップアップのファインダーに出す。開けたら true を返す。開けなければ、what（一覧の名前）を含む
+// 理由を message/show で知らせる。ループの外で呼ぶ。
+func (x *extension) showPicker(ctx context.Context, pk picker, what string) bool {
+	r, err := x.server.OpenPopup(ctx, ext.PopupOpenParams{Placement: ext.PopupCenter, Component: pk.component("")})
 	if err != nil {
-		_ = x.server.ShowMessage(ext.MessageError, fmt.Sprintf("差分の一覧を開けません: %s", remoteMessage(err)))
+		_ = x.server.ShowMessage(ext.MessageError, fmt.Sprintf("%sを開けません: %s", what, remoteMessage(err)))
 		return false
 	}
-	p.view = r.View
+	p := &openPicker{x: x, p: pk, view: r.View}
 	x.mu.Lock()
 	early := x.early[r.View]
 	delete(x.early, r.View)
@@ -230,8 +259,8 @@ func (x *extension) onView(_ context.Context, e *server.ViewEvent) {
 }
 
 // send は、入力 in で絞り込んだ一覧を view/update で送る。
-func (p *changesPicker) send(in inputState) {
-	if err := p.x.server.UpdateView(ext.ViewUpdateParams{View: p.view, Seq: in.seq, Component: p.component(in.text)}); err != nil {
+func (p *openPicker) send(in inputState) {
+	if err := p.x.server.UpdateView(ext.ViewUpdateParams{View: p.view, Seq: in.seq, Component: p.p.component(in.text)}); err != nil {
 		fmt.Fprintf(os.Stderr, "view/update: %v\n", err)
 	}
 }
@@ -263,10 +292,10 @@ func (p *changesPicker) component(query string) ext.ViewComponent {
 	return ext.ViewComponent{Kind: ext.ViewFinder, Title: title, Text: query, Items: items, Preview: true}
 }
 
-// choose は、一覧で選ばれた項目 id のファイルを開いて見比べる。ポップアップを閉じてから開く（開いた先のタブへカーソルを移すため）。
+// choose は、一覧で選ばれた項目 id を開く（picker の open）。ポップアップを閉じてから開く（開いた先のタブへカーソルを移すため）。
 // ループの外で呼ぶ。一覧が空のときの <CR>（id が空）は、ポップアップを閉じるだけにする。
 // reply は、再生中の選択（view/selectSync）の応答の関数で、ほかでは nil である。開き終えてから（開けなかったときも）応答する（#676）。
-func (p *changesPicker) choose(id string, reply server.ViewKeyReply) {
+func (p *openPicker) choose(id string, reply server.ViewKeyReply) {
 	if reply != nil {
 		defer func() { _ = reply(ext.ViewKeyResult{}) }()
 	}
@@ -275,10 +304,10 @@ func (p *changesPicker) choose(id string, reply server.ViewKeyReply) {
 	delete(p.x.pickers, p.view)
 	p.x.mu.Unlock()
 	i, err := strconv.Atoi(id)
-	if err != nil || i < 0 || i >= len(p.changes) {
+	if err != nil || i < 0 || i >= p.p.size() {
 		return
 	}
-	p.x.openChange(p.x.ctx, p.cmp, p.changes[i])
+	p.p.open(i)
 }
 
 // openChange は、変更 c のファイルを操作中の client のタブに開き、比べる元の版を編集を禁止したファイルでないバッファにして見比べる。
@@ -313,11 +342,7 @@ func (x *extension) openChange(ctx context.Context, cmp comparison, c change) {
 		_ = x.server.ShowMessage(ext.MessageWarning, c.path+" はシンボリックリンクなので見比べられません")
 		return
 	}
-	if x.lastBase != 0 {
-		if st, err := x.server.EditorState(ctx); err == nil && st.Buffer == x.lastBase {
-			x.disposeLastBase(ctx)
-		}
-	}
+	x.disposeFocusedBase(ctx)
 	base, name := "", c.path
 	if c.old != "" {
 		name = c.old
@@ -345,9 +370,29 @@ func (x *extension) openChange(ctx context.Context, cmp comparison, c change) {
 		_ = x.server.ShowMessage(ext.MessageInfo, fmt.Sprintf("%s は作業ツリーに無いので、%s の版だけを開きました", c.path, cmp.label))
 		return
 	}
-	opened, err := x.server.OpenEditor(ctx, ext.EditorOpenParams{Path: cmp.absPath(c.path), Focus: true})
+	x.openVersion(ctx, cmp.absPath(c.path), c.path, title, base, cmp.label)
+}
+
+// disposeFocusedBase は、操作中の client のカーソルのあるバッファが、前に一覧から開いた版のバッファなら、それを閉じる
+// （openChange の doc の「閉じる時機」の前のほう）。openMu を持って、ファイルを開く前に呼ぶ。
+func (x *extension) disposeFocusedBase(ctx context.Context) {
+	if x.lastBase == 0 {
+		return
+	}
+	if st, err := x.server.EditorState(ctx); err == nil && st.Buffer == x.lastBase {
+		x.disposeLastBase(ctx)
+	}
+}
+
+// openVersion は、作業ツリーのファイル path（表示の名前は name）を操作中の client のタブに開き、版の中身 text を
+// 名前が title の編集を禁止したファイルでないバッファにして、左に版、右にファイルを置いて見比べる。label は版の表示の名前で、誤りの文言に使う。
+// 前に一覧から開いた版のバッファは、ファイルを開いた後に閉じる（openChange の doc）。openMu を持って、disposeFocusedBase の後に呼ぶ。
+//
+// req: FR-251, FR-442
+func (x *extension) openVersion(ctx context.Context, path, name, title, text, label string) {
+	opened, err := x.server.OpenEditor(ctx, ext.EditorOpenParams{Path: path, Focus: true})
 	if err != nil {
-		_ = x.server.ShowMessage(ext.MessageError, fmt.Sprintf("%s を開けません: %s", c.path, remoteMessage(err)))
+		_ = x.server.ShowMessage(ext.MessageError, fmt.Sprintf("%s を開けません: %s", name, remoteMessage(err)))
 		return
 	}
 	fileType := ""
@@ -359,12 +404,12 @@ func (x *extension) openChange(ctx context.Context, cmp comparison, c change) {
 		}
 	}
 	x.disposeLastBase(ctx)
-	created, err := x.server.CreateBuffer(ctx, ext.BufferCreateParams{Title: title, Text: base, FileType: fileType})
+	created, err := x.server.CreateBuffer(ctx, ext.BufferCreateParams{Title: title, Text: text, FileType: fileType})
 	if err != nil {
-		_ = x.server.ShowMessage(ext.MessageError, fmt.Sprintf("%s の版のバッファを作れません: %s", cmp.label, remoteMessage(err)))
+		_ = x.server.ShowMessage(ext.MessageError, fmt.Sprintf("%s の版のバッファを作れません: %s", label, remoteMessage(err)))
 		return
 	}
-	x.lastBase = created.Buffer
+	x.lastBase, x.lastFile = created.Buffer, path
 	// ファイルのバッファは操作中の client のタブで、比べる元の版はタブでないので、本体はファイルのタブの client のペインを分割する。
 	// diffview.nvim と同じく、比べる元の版を左の側（A）、ファイルを右の側（B）にする（#437）。本体は版のペインを左に開き、
 	// フォーカスを右のファイルのペインに残す。見比べが始まらなければ、本体がまだタブでない比べる元の版を閉じる（ext.DiffStartParams の doc）。
@@ -382,7 +427,7 @@ func (x *extension) disposeLastBase(ctx context.Context) {
 		return
 	}
 	_ = x.server.DisposeBuffer(ctx, x.lastBase)
-	x.lastBase = 0
+	x.lastBase, x.lastFile = 0, ""
 }
 
 // cleanLabel は、一覧の表示の文字列から、部品に入れられない改行を除き（\r と \n を空白にする）、不正な UTF-8 を置き換える。
@@ -434,10 +479,19 @@ func parseQuery(q string) []term {
 //
 // req: FR-250
 func matchLabel(label string, terms []term) ([]ext.ViewSpan, bool) {
+	return matchFrom(label, labelPrefix, terms)
+}
+
+// matchFrom は、一覧の行 label の、先頭の from バイトより後の部分が、語の列 terms のすべてに一致するかを返す（matchLabel の doc）。
+// 更新履歴の一覧（FR-442）は from を 0 にし、行の全体（日付、ハッシュ、作者、件名）を対象にする。
+//
+// req: FR-250, FR-442
+func matchFrom(label string, from int, terms []term) ([]ext.ViewSpan, bool) {
 	if len(terms) == 0 {
 		return nil, true
 	}
-	path := label[min(labelPrefix, len(label)):]
+	start := min(from, len(label))
+	path := label[start:]
 	hit := make([]bool, len(path))
 	for _, t := range terms {
 		k := 0
@@ -470,7 +524,7 @@ func matchLabel(label string, terms []term) ([]ext.ViewSpan, bool) {
 		for j < len(hit) && hit[j] {
 			j++
 		}
-		spans = append(spans, ext.ViewSpan{Start: labelPrefix + i, End: labelPrefix + j, Style: matchStyle})
+		spans = append(spans, ext.ViewSpan{Start: start + i, End: start + j, Style: matchStyle})
 		i = j
 	}
 	return spans, true
