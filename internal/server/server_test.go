@@ -651,6 +651,191 @@ func TestServeSkipsBadCandidates(t *testing.T) {
 	}
 }
 
+// 後から繋いだ編集の client をイベントループへ足す前に、最後の client が終わって server が終わり始めたら、
+// その client は理由 EndingReason の終わりの知らせで断られる（#625）。
+// 理由の無い終わりの知らせで断ると、client は :q で終わったものとみなして、画面を出さずに終了コード 0 で終わる。
+// 足す前の状態は、attachGate で Attach の前に止めて作る。
+//
+// 同じ間に繋いだ、Hello をまだ送っていない接続（admit が Hello を待つ間に server が終わり始めた）と、
+// Hello を送ったが attachLoop へ渡せていない接続（attachLoop が前の client の Attach を待っている）も、同じ理由で断られる。
+// 前者を理由を送らずに閉じると、client は最初のメッセージの前に接続が切れたとみなし、server を使わずに 1 つのプロセスで動く。
+// 後者を別の理由で断ると、client は server を起動し直さずに、その理由を出して終わる。どちらも admitGate で段階を待って作る。
+func TestServeRejectsPendingClientWhileEnding(t *testing.T) {
+	srv := newServer(t)
+	sock := filepath.Join(privateDir(t), "s", SocketName)
+	ln, err := Listen(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	srv.attachGate = func() {
+		once.Do(func() { close(reached) })
+		<-release
+	}
+	stages := make(chan admitStage, 16)
+	srv.admitGate = func(st admitStage) { stages <- st }
+	waitStage := func(name string, want admitStage) {
+		t.Helper()
+		select {
+		case got := <-stages:
+			if got != want {
+				t.Fatalf("%s: admit stage = %v, want %v", name, got, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: admit did not reach stage %v", name, want)
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(context.Background(), ln, nil) }()
+
+	first, err := protocol.Dial(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = first.Send(protocol.Hello{Kind: protocol.KindEdit, Width: 20, Height: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if m, rerr := first.Recv(); rerr != nil {
+		t.Fatalf("first client Recv = %#v, %v; want a Draw", m, rerr)
+	}
+	waitStage("first", admitAccepted)
+	waitStage("first", admitHello)
+
+	second, err := protocol.Dial(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = second.Close() }()
+	if err = second.Send(protocol.Hello{Kind: protocol.KindEdit, Width: 20, Height: 5, Files: []string{filepath.Join(t.TempDir(), "b.txt")}}); err != nil {
+		t.Fatal(err)
+	}
+	waitStage("second", admitAccepted)
+	waitStage("second", admitHello)
+	select {
+	case <-reached:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the second client did not reach Attach")
+	}
+
+	// Hello を送らないまま待つ接続。
+	silent, err := protocol.Dial(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = silent.Close() }()
+	waitStage("silent", admitAccepted)
+
+	// Hello を送ったが、attachLoop が 2 つ目の client で止まっているので渡せない接続。
+	queued, err := protocol.Dial(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = queued.Close() }()
+	if err = queued.Send(protocol.Hello{Kind: protocol.KindEdit, Width: 20, Height: 5}); err != nil {
+		t.Fatal(err)
+	}
+	waitStage("queued", admitAccepted)
+	waitStage("queued", admitHello)
+
+	// 最初の client の接続が切れると、イベントループは最後の client が終わったとみなして戻る（tmux の window を閉じたとき）。
+	_ = first.Close()
+	select {
+	case serr := <-done:
+		if !errors.Is(serr, editor.ErrTerminalLost) {
+			t.Fatalf("Serve = %v, want editor.ErrTerminalLost", serr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Serve did not return")
+	}
+	close(release)
+
+	for _, c := range []struct {
+		name string
+		conn protocol.ClientConn
+	}{{"second", second}, {"silent", silent}, {"queued", queued}} {
+		m, rerr := c.conn.Recv()
+		if rerr != nil {
+			t.Fatalf("%s client Recv = %v, want an Exit", c.name, rerr)
+		}
+		if ex, ok := m.(protocol.Exit); !ok || ex.Reason != EndingReason {
+			t.Fatalf("%s client first message = %#v, want Exit{Reason: %q}", c.name, m, EndingReason)
+		}
+		if _, rerr = c.conn.Recv(); !errors.Is(rerr, io.EOF) {
+			t.Fatalf("%s client Recv after Exit = %v, want io.EOF", c.name, rerr)
+		}
+	}
+}
+
+// Serve の終わりが一覧の client へ終わりの知らせを送った後、ソケットを閉じる前に Hello を送った編集の client は、
+// attachLoop が一覧に足し、Attach が ErrStopped を返すので、attachLoop が理由 EndingReason で断る（#625）。
+// この client は Serve が写した一覧に入らないので、Serve の終わりの分岐では断られない。この順は endGate で Serve を止めて作る。
+func TestServeRejectsClientAfterEndLoop(t *testing.T) {
+	srv := newServer(t)
+	sock := filepath.Join(privateDir(t), "s", SocketName)
+	ln, err := Listen(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	srv.endGate = func() {
+		close(reached)
+		<-release
+	}
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(context.Background(), ln, nil) }()
+
+	first, err := protocol.Dial(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = first.Send(protocol.Hello{Kind: protocol.KindEdit, Width: 20, Height: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if m, rerr := first.Recv(); rerr != nil {
+		t.Fatalf("first client Recv = %#v, %v; want a Draw", m, rerr)
+	}
+	_ = first.Close()
+	select {
+	case <-reached:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Serve did not reach the end")
+	}
+
+	late, err := protocol.Dial(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = late.Close() }()
+	if err = late.Send(protocol.Hello{Kind: protocol.KindEdit, Width: 20, Height: 5}); err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan protocol.ServerMessage, 1)
+	go func() {
+		m, _ := late.Recv()
+		got <- m
+	}()
+	select {
+	case m := <-got:
+		if ex, ok := m.(protocol.Exit); !ok || ex.Reason != EndingReason {
+			t.Errorf("late client first message = %#v, want Exit{Reason: %q}", m, EndingReason)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("late client got no message while Serve was ending")
+	}
+	close(release)
+	select {
+	case serr := <-done:
+		if !errors.Is(serr, editor.ErrTerminalLost) {
+			t.Fatalf("Serve = %v, want editor.ErrTerminalLost", serr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Serve did not return")
+	}
+}
+
 // Listen は、ソケットのディレクトリを 0700 で作り、他の利用者の権限があるディレクトリでは待ち受けない（基本設計 1.2）。
 // 繋げない古いソケットは消して待ち受け、繋げるソケットがあれば誤りにする。
 func TestListen(t *testing.T) {
