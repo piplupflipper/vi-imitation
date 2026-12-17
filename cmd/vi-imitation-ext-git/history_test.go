@@ -24,7 +24,7 @@ func historySummary(cs []historyCommit) []string {
 }
 
 // 更新履歴は、ファイルを変えたコミットを新しい順に、名前を変える前まで辿って読み、コミットごとに当時のパスを覚える。
-// マージコミットは入らない。このテストの履歴は、マージした両側の枝が同じ名前（new.txt）のまま変えているので、両側のコミットが入る
+// マージコミットは入らない（git 2.43.0 と、2026-12-17 の CI の git 2.56.1 で通った。git log --follow の出方による）。このテストの履歴は、マージした両側の枝が同じ名前（new.txt）のまま変えているので、両側のコミットが入る
 // （名前の変更が片方の枝にあるときは TestReadFileHistoryRenameOnBranch）。
 // 消して足し直したファイルは、消したコミットとその前の履歴も続けて入る。他のファイルだけを変えたコミットは入らない。
 //
@@ -110,9 +110,12 @@ func TestReadFileHistoryPathspecAndEnv(t *testing.T) {
 	}
 }
 
-// 名前の変更が片方の枝にあるマージでは、もう片方の枝で元の名前のまま変えたコミットは一覧に入らない（PR #709 のレビューの必須 1 の再現）。
-// これは仕様として選んだ出方ではなく、git log --follow が 1 本の名前の列しか辿らない限界である。git blame はそのコミットを出すので、
-// blame で見つけたコミットが一覧に無いことがある。ここでは今の出方を固定し、一覧に出す範囲を広げたら、このテストを直す。
+// 名前の変更が片方の枝にあるマージ（PR #709 のレビューの必須 1 の再現）。一覧は git log --follow の出方に従い、
+// もう片方の枝で元の名前のまま変えたコミットは、git 2.43.0 では出ず、git 2.56.1（2026-12-17 の CI）では出た。
+// これは仕様として選んだ出方ではなく --follow の限界で、git のバージョンで変わる。このテストは git のバージョンで分岐せず、
+// 必ず出るコミット（名前を変えたコミットと最初のコミット）がこの順で当時のパスと一緒に出ることと、元の名前のまま変えたコミットが
+// 出たときは当時のパス（元の名前）が付いてその版を読めることを確かめ、出たかどうかを t.Log に出す。
+// git blame はそのコミットを出すので、git によっては blame で見つけたコミットが一覧に無いことがある。
 //
 // req: FR-442
 func TestReadFileHistoryRenameOnBranch(t *testing.T) {
@@ -132,10 +135,29 @@ func TestReadFileHistoryRenameOnBranch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := historySummary(h.Commits), []string{"rename on side memo.txt", "init notes.txt"}; !slices.Equal(got, want) {
-		t.Errorf("履歴 = %q, want %q（--follow の今の出方）", got, want)
+	// 元の名前のまま変えたコミットを除くと、名前を変えたコミット、最初のコミットの順に、当時のパスと一緒に出る。
+	var rest []string
+	shown := false
+	for _, c := range h.Commits {
+		if c.Hash != modify {
+			rest = append(rest, c.Subject+" "+c.Path)
+			continue
+		}
+		shown = true
+		// 出たときは、当時のパス（元の名前）が付き、その版を読める。
+		if c.Path != "notes.txt" || c.Deleted {
+			t.Errorf("元の名前のまま変えたコミット = %+v, want 当時のパス notes.txt", c)
+		}
+		text, rerr := readBlob(context.Background(), comparison{root: h.Root, rev: c.Hash, label: c.Short}, c.Path)
+		if rerr != nil || text != "a\nB\nc" {
+			t.Errorf("元の名前のまま変えたコミットの版 = %q, %v", text, rerr)
+		}
 	}
-	// 同じ行の blame は、一覧に無い main の側のコミットを出す。
+	if want := []string{"rename on side memo.txt", "init notes.txt"}; !slices.Equal(rest, want) {
+		t.Errorf("履歴 = %q, want 元の名前のまま変えたコミットを除いて %q", historySummary(h.Commits), want)
+	}
+	t.Logf("元の名前のまま変えたコミットは一覧に出た: %v（履歴 %q）", shown, historySummary(h.Commits))
+	// 同じ行の blame は、main の側のコミットを出す。
 	if b := mustBlame(t, filepath.Join(dir, "memo.txt"), "a\nB\nc\n", 1); b.Commit != modify {
 		t.Errorf("2 行目の blame = %s, want %s", b.Commit, modify)
 	}
