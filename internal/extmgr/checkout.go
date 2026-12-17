@@ -44,7 +44,7 @@ type CheckoutOptions struct {
 //     pinned のコミットが src か opts.Local にあれば、取得元に届かなくてもよい
 //   - 1 コミットだけの取得ができなければ、Sync と同じ全履歴の取得と版の解決に切り替える（fetchAll）。
 //     取得元に届かないときは、切り替えずに誤りを返す（同じ待ちを 2 回しないため）
-//   - 作業ツリーをそのコミットにし、追跡していないファイルを消す。コミットはあるのに取り出せなければ（中身の欠けたソース）、
+//   - 作業ツリーをそのコミットにし、追跡していないファイルを消す。コミットはあるのに、指すツリーが読めないか取り出せなければ（中身の欠けたソース）、
 //     1 回だけ別のディレクトリに取得し直し、成り立ったら src と入れ替える（refetch）。取得し直せなければ、src を残して誤りを返す
 //
 // git には src の .git だけを使わせる。src の .git がリポジトリとして読めなくても、src を含む利用者のリポジトリには触らない。
@@ -81,17 +81,18 @@ func Checkout(ctx context.Context, src, repo, version, pinned string, opts Check
 	if err != nil {
 		return "", err
 	}
-	if cerr := s.checkout(ctx, src, commit); cerr != nil {
+	if cerr := s.checkoutWhole(ctx, src, commit); cerr != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		s.logf("取り出しに失敗したので、ソースの中身が欠けているとみなして取得し直す: %s", reason(cerr))
+		// cerr は、取り出しの前にツリーが読めないと気づいたもの（checkoutWhole）か、取り出しの失敗である。
+		s.logf("ソースのコミットを取り出せないので、中身が欠けているとみなして取得し直す: %s", reason(cerr))
 		if commit, err = s.refetch(ctx, src, t, opts.Local); err != nil {
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
 			// 利用者への知らせは誤りの 1 行目だけを出すので、取得し直せない理由を先に書く。
-			return "", fmt.Errorf("%w\n取得し直す前の取り出しの失敗: %w", err, cerr)
+			return "", fmt.Errorf("%w\n取得し直す前にコミットを取り出せなかった理由: %w", err, cerr)
 		}
 	}
 	return commit, nil
@@ -116,13 +117,27 @@ func (s *syncer) refetch(ctx context.Context, src string, t *target, local []str
 	if err != nil {
 		return "", err
 	}
-	if err := s.checkout(ctx, dir, commit); err != nil {
+	if err := s.checkoutWhole(ctx, dir, commit); err != nil {
 		return "", err
 	}
 	if err := os.RemoveAll(src); err != nil {
 		return "", err
 	}
 	return commit, os.Rename(dir, src)
+}
+
+// checkoutWhole は、commit の指すツリーが src のリポジトリで読めることを確かめてから、作業ツリーを commit にする（checkout）。
+// ツリーが読めなければ、作業ツリーを変えずに誤りを返す。
+//
+// 取り出しの失敗だけでは、中身の欠けたソースに気づけない git の版がある。
+// git 2.43.0 の git checkout は、コミットの指すツリー（根のツリー）のオブジェクトが無いと、
+// "Could not read" を出して何も取り出さず、終了コードは 0 である。git 2.53.0 では 128 になる（#623、#638）。
+// 下のディレクトリのツリーとファイルの中身が無いときは、どちらの版でも失敗を返すので、根のツリーだけを確かめる。
+func (s *syncer) checkoutWhole(ctx context.Context, src, commit string) error {
+	if _, err := s.git(ctx, src, "cat-file", "-e", commit+"^{tree}"); err != nil {
+		return fmt.Errorf("コミット %s のツリーが読めない: %w", commit, err)
+	}
+	return s.checkout(ctx, src, commit)
 }
 
 // fetchOne は、t の目的のコミットを src に 1 コミットだけ取得し、そのハッシュを返す（Checkout の doc の手順）。

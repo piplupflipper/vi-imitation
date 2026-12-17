@@ -356,11 +356,17 @@ func (s source) wantNoRefetchDir() {
 
 // Checkout は、コミットはあるが中身の欠けたソースを、1 回だけ取得し直す。
 // 取得し直せなければ、その理由を誤りの 1 行目に書き、ソースを残す。
+// 根のツリーの欠けには、取り出しの前に気づく（git の版によっては、取り出しが失敗を返さない。#623）。
 func TestCheckoutRecoversPartialSource(t *testing.T) {
 	t.Parallel()
-	for _, tt := range []struct{ name, missing string }{
-		{"ツリーが無い", "^{tree}"},
-		{"ファイルの中身が無い", ":a.txt"},
+	const treeUnreadable = "ツリーが読めない"
+	for _, tt := range []struct {
+		name, missing string
+		// beforeCheckout は、取り出しの前に欠けに気づき、取得し直す理由のログに treeUnreadable が出ることである。
+		beforeCheckout bool
+	}{
+		{"ツリーが無い", "^{tree}", true},
+		{"ファイルの中身が無い", ":a.txt", false},
 	} {
 		for _, pin := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/記録=%v", tt.name, pin), func(t *testing.T) {
@@ -368,7 +374,9 @@ func TestCheckoutRecoversPartialSource(t *testing.T) {
 				ctx := context.Background()
 				r, c := historyRepo(t)
 				git, log := loggingGit(t)
-				opts := CheckoutOptions{Git: git, Env: testEnv}
+				// Log は Checkout が返った後には呼ばれないので、返った後に読む。
+				var logged []string
+				opts := CheckoutOptions{Git: git, Env: testEnv, Log: func(line string) { logged = append(logged, line) }}
 				pinned := ""
 				if pin {
 					pinned = c[2]
@@ -380,6 +388,11 @@ func TestCheckoutRecoversPartialSource(t *testing.T) {
 				if n := len(slices.DeleteFunc(networkCalls(log()), func(c string) bool { return c != "fetch" })); n != 1 {
 					t.Errorf("取得の回数 = %d, want 1", n)
 				}
+				found := slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, treeUnreadable) })
+				if found != tt.beforeCheckout {
+					t.Errorf("ログに %q がある = %v, want %v\nログ: %q", treeUnreadable, found, tt.beforeCheckout, logged)
+				}
+				opts.Log = nil
 
 				// Local のソースに揃ったコミットがあれば、取得元に届かなくても、記録のコミットはそこから写す。
 				broken := partialSource(t, r, c[2], c[2]+tt.missing)
