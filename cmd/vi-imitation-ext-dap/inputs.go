@@ -182,6 +182,8 @@ func parseInput(id string, m map[string]any, allowSplit bool) inputDef {
 
 // check は、項目を利用者に聞けるかを、聞かずに確かめる（expand.Entry の Check）。
 // command の種類と、password が真の promptString は扱えない（入力を隠して聞く口が無いため。基本設計 6.4）。
+// 誤りの文には、項目の名前（default、type など）だけを入れ、書かれた値は入れない（#730。default には認証の情報を書きうる）。
+// どの項目かは、呼ぶ側の文の ${input:ID} で分かる。
 //
 // req: FR-298
 func (in inputDef) check() error {
@@ -201,14 +203,14 @@ func (in inputDef) check() error {
 			return errors.New("pickString に options が無い")
 		}
 		if in.hasDefault && !slices.ContainsFunc(in.options, func(o inputOption) bool { return o.value == in.def }) {
-			return fmt.Errorf("default %q が options の値に無い", in.def)
+			return errors.New("default が options の値に無い")
 		}
 	case inputCommand:
 		return errors.New("command の種類は扱えない")
 	case "":
 		return errors.New("type が無い")
 	default:
-		return fmt.Errorf("type %q は扱えない", in.kind)
+		return errors.New("type が promptString でも pickString でもない")
 	}
 	return nil
 }

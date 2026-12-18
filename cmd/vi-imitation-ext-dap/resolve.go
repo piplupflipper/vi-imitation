@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net"
 	"os"
@@ -239,6 +240,9 @@ func workspaceFolder(inv invocation, workDir string) string {
 }
 
 // resolveCandidate は、選んだ候補 cand の値を、構成に書いた値、linux の上書き、変数の展開、envFile、resolveCommand の順に当てて決める（FR-283）。
+//
+// 始めない理由の文には、構成と inputs の中の値を入れない（構成の env などに認証の情報を書きうるため。#730）。
+// 入れるのは、構成の名前（一覧にも出る）、項目の名前（キー）、変数の書き方（${input:ID} など）と、固定の文だけである。
 func (d *debugger) resolveCandidate(ctx context.Context, inv invocation, workDir string, cand candidate) (*runSpec, error) {
 	d.mu.Lock()
 	s := d.settings
@@ -250,7 +254,7 @@ func (d *debugger) resolveCandidate(ctx context.Context, inv invocation, workDir
 	cfg := deepCopy(cand.config).(map[string]any)
 	request, _ := cfg["request"].(string)
 	if request != "launch" && request != "attach" {
-		return nil, failStart("構成 %s の request が launch か attach でない: %v", cand.name, cfg["request"])
+		return nil, failStart("構成 %s の request が launch か attach でない", cand.name)
 	}
 	// 2. linux の上書き（.vscode/launch.json の構成だけ）。
 	linuxType := false
@@ -347,7 +351,7 @@ func (d *debugger) resolveCandidate(ctx context.Context, inv invocation, workDir
 		overlay(cfg, c2)
 		// 外部のコマンドが request を返したら、その値で launch か attach か（送る request と終え方）を決める。
 		if r, ok := cfg["request"]; !ok || (r != "launch" && r != "attach") {
-			return nil, failStart("構成 %s を始めない: resolveCommand が返した request が launch か attach でない: %v", cand.name, r)
+			return nil, failStart("構成 %s を始めない: resolveCommand が返した request が launch か attach でない", cand.name)
 		}
 		request = cfg["request"].(string)
 	}
@@ -513,6 +517,7 @@ func parseEndpoint(raw any) (endpoint, error) {
 }
 
 // parsePort は、ポートの値（数か、数として読める文字列）を読む。
+// 誤りの文には、書かれた値を入れない（#730。構成と設定の中の値と、${input:ID} の答えが入りうる）。
 func parsePort(v any) (int, error) {
 	var s string
 	switch x := expand.Plain(v).(type) {
@@ -525,11 +530,11 @@ func parsePort(v any) (int, error) {
 	case nil:
 		return 0, errors.New("port が無い")
 	default:
-		return 0, fmt.Errorf("port が数でない: %v", x)
+		return 0, errors.New("port が数でも文字列でもない")
 	}
 	n, err := strconv.Atoi(s)
 	if err != nil || n <= 0 || n > 65535 {
-		return 0, fmt.Errorf("port が 1〜65535 の数でない: %q", s)
+		return 0, errors.New("port が 1〜65535 の数でない")
 	}
 	return n, nil
 }
@@ -538,6 +543,9 @@ func parsePort(v any) (int, error) {
 // 1 行に 1 つの 名前=値 を読み、# で始まる行と空の行を読み飛ばし、値の前後の " か ' を外す。
 // export の前置き、値の中の変数の展開、複数の行の値は扱わない（仮。基本設計 6.4）。相対パスはワークスペースの根から解く。
 // 読めなければ誤りを返す（始めない）。
+//
+// 誤りの文には、envFile のパス（構成の中の値）と、envFile の行の中身を入れない（#730）。
+// 入れるのは、項目の名前（envFile）、OS が返した理由（パスを除いたもの。envFileReason）と、行の番号だけである。
 //
 // req: FR-281
 func applyEnvFile(cfg map[string]any, folder string) error {
@@ -554,7 +562,7 @@ func applyEnvFile(cfg map[string]any, folder string) error {
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return fmt.Errorf("envFile を読めない: %w", err)
+		return envFileReason(err)
 	}
 	defer f.Close() //nolint:errcheck // 読むだけのファイルを閉じる
 	env := map[string]any{}
@@ -576,7 +584,7 @@ func applyEnvFile(cfg map[string]any, folder string) error {
 		name, value, ok := strings.Cut(line, "=")
 		name = strings.TrimSpace(name)
 		if !ok || name == "" {
-			return fmt.Errorf("envFile %s の %d 行目が 名前=値 でない", path, n)
+			return fmt.Errorf("envFile の %d 行目が 名前=値 でない", n)
 		}
 		value = strings.TrimSpace(value)
 		if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
@@ -587,10 +595,21 @@ func applyEnvFile(cfg map[string]any, folder string) error {
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return fmt.Errorf("envFile を読めない: %w", err)
+		return envFileReason(err)
 	}
 	cfg["env"] = env
 	return nil
+}
+
+// envFileReason は、envFile を開くか読むときの誤り err を、パスを除いた理由だけの誤りにする。
+// os の誤り（*fs.PathError）の文は「open <パス>: <理由>」の形で、パスは構成の envFile の値なので、理由（Err）だけを取り出す（#730）。
+// 相対パスの解き方は文に添える（パスを出さない代わりに、利用者が場所を確かめられるように）。
+func envFileReason(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		err = pe.Err
+	}
+	return fmt.Errorf("envFile を読めない（相対パスはワークスペースの根から解く）: %w", err)
 }
 
 // resolver は、構成の展開（基本設計 6.4 の値の当て方の 3）の変数の意味である（基本設計 6.4 の「変数」の表）。

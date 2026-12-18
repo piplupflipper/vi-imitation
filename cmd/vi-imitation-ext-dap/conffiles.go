@@ -183,10 +183,11 @@ func readConfigFile(path string) (*configFile, error) {
 	return cf, nil
 }
 
-// errInvalidJSONC は、構成のファイルが JSONC として不正なことを表す。文はファイルの中身に由来しない固定の文である。
+// errInvalidJSONC は、構成のファイルか .vscode/launch.json が JSONC として不正なことを表す。文はファイルの中身に由来しない固定の文である。
 var errInvalidJSONC = errors.New("JSONC として不正")
 
 // jsoncError は、JSONC として読めなかった誤り err を、行と桁だけを添えた errInvalidJSONC にする。
+// 構成のファイル（readConfigFile）と .vscode/launch.json（readLaunchJSON。#730）で使う。
 // err の文は使わない。hujson は読めなかった字句（不正なエスケープを含む文字列、引用符の無い値）を、
 // encoding/json は読めなかった文字を、誤りの文にそのまま入れるため（PR #729 のレビューの必須 1）。
 //
