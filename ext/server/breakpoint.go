@@ -18,6 +18,9 @@ import (
 // Edit と同じく、ループの上から呼ぶと ErrEditInHandler を返す。
 //
 // 置いた結果（デバッグアダプターが検証したか）は返らない。
+// 消すもの（p.Remove）は、今の行か、口で足したときに指定した行が一致するものを消す（デバッグアダプターが行を移したものも、
+// 足したときの行で消せる）。一致するものが無かった要素は、結果の NotFound に入る（OK は true のまま）。
+// 自分が置いた行を後で消すときは、足したときの一覧をそのまま Remove に渡し、NotFound が空かを見る。
 func (s *Server) EditBreakpoints(ctx context.Context, p ext.BreakpointEditParams) (ext.BreakpointEditResult, error) {
 	if err := p.Check(); err != nil {
 		return ext.BreakpointEditResult{OK: false, Reason: err.Error()}, nil //nolint:nilerr // 本体と同じく、params の誤りは OK が false の結果で返す
@@ -29,6 +32,7 @@ func (s *Server) EditBreakpoints(ctx context.Context, p ext.BreakpointEditParams
 // breakpoint.toggle を provides で名乗った提供者が登録する。ループの上で呼ばれるので、速やかに戻る
 // （デバッグアダプターへの送信と応答待ちは別の goroutine で行う）。
 // 当てられないときは、誤りでなく OK を false にした結果と Reason を返す。
+// p.Remove のうち一致するものが無かった要素は、結果の NotFound に入れる（ext.BreakpointEditResult の doc）。
 type BreakpointApplyHandler func(ctx context.Context, p *ext.BreakpointEditParams) ext.BreakpointEditResult
 
 // OnBreakpointApply は、breakpoint/apply のハンドラーを登録する。2 回登録するか、Serve の後に呼ぶと panic する。

@@ -177,3 +177,115 @@ func TestBreakpointApplyUnopenedFile(t *testing.T) {
 	h.mustExec(cmdStop, 0)
 	h.waitEnded()
 }
+
+// applyNotFound は、apply の結果の OK が true であることを確かめ、NotFound を返す。
+func (h *host) applyNotFound(p ext.BreakpointEditParams) []ext.BreakpointLocation {
+	h.t.Helper()
+	res := h.apply(p)
+	if !res.OK {
+		h.t.Fatalf("breakpoint/apply %+v: ok = false (%s)", p, res.Reason)
+	}
+	return res.NotFound
+}
+
+// TestBreakpointApplyMovedByAdapter は、口で足したブレークポイントをデバッグアダプターが別の行へ移した後も、足したときの行で
+// 消せることを確かめる（PR #723 のレビューの必須 1）。2 つの行に足して 1 つの行にまとまったものは、両方の行を消して消える。
+// 利用者が手で置いたものは、足したときの行を持たないので、今の行が一致しない消す要求では消えない。
+// 一致するものが無かった消すものは NotFound で返る。
+//
+// req: FR-443
+func TestBreakpointApplyMovedByAdapter(t *testing.T) {
+	// DAP の行 2 と 3（本体の行 1 と 2）に置いたものを、DAP の行 1（本体の行 0）へ移す（debugpy が docstring の行の
+	// ブレークポイントを def の行へ移すのに当たる）。
+	h := newHost(t, fakeSettings(t, nil, map[string]any{"moveLines": map[string]int{"2": 1, "3": 1}}))
+	h.open(1, srcPath, srcText)
+	// 利用者が手で置いたもの（本体の行 4。DAP の行 5 は移らない）。
+	h.mustExec(cmdToggleBreakpoint, 4)
+	h.mustApply(ext.BreakpointEditParams{Add: []ext.BreakpointLocation{{Path: srcPath, Line: 2}, {Path: srcPath, Line: 3}}})
+	h.mustExec(cmdStart, 0)
+	bp0 := ext.Sign{Line: 0, Kind: ext.SignBreakpoint}
+	bp4 := ext.Sign{Line: 4, Kind: ext.SignBreakpoint}
+	exec0 := ext.Sign{Line: 0, Kind: ext.SignExecutionPoint}
+	h.waitSigns(bp0, bp4, exec0)
+	if got := h.bpsOf(srcPath); len(got) != 2 || got[0].line != 0 || !slices.Equal(got[0].asked, []int{1, 2}) || len(got[1].asked) != 0 {
+		t.Fatalf("bps after the move = %+v, want line 0 asked [1 2] and the manual line 4", got)
+	}
+
+	// 移った先の行でも、手で置いたものの行でもない行を消しても、何も消えずに NotFound で返る。
+	// 手で置いたもの（今の行 4。ファイルの行 5）は、ファイルの行 4 を消す要求では消えない。
+	if nf := h.applyNotFound(ext.BreakpointEditParams{Remove: []ext.BreakpointLocation{{Path: srcPath, Line: 4}}}); len(nf) != 1 || nf[0].Line != 4 {
+		t.Errorf("NotFound for line 4 = %+v", nf)
+	}
+	// 2 つの行のうち 1 つを消しても、もう 1 つの行のためにまだ残る。
+	if nf := h.applyNotFound(ext.BreakpointEditParams{Remove: []ext.BreakpointLocation{{Path: srcPath, Line: 3}}}); len(nf) != 0 {
+		t.Errorf("NotFound for line 3 = %+v", nf)
+	}
+	if got := h.bpsOf(srcPath); len(got) != 2 || !slices.Equal(got[0].asked, []int{1}) {
+		t.Errorf("bps after removing line 3 = %+v", got)
+	}
+	// 足したときの行 2 で消すと、移った行 0 のものが消える。
+	if nf := h.applyNotFound(ext.BreakpointEditParams{Remove: []ext.BreakpointLocation{{Path: srcPath, Line: 2}}}); len(nf) != 0 {
+		t.Errorf("NotFound for line 2 = %+v", nf)
+	}
+	h.waitOutput("setBreakpoints main.go [5]")
+	h.waitSigns(bp4, exec0)
+	if got := h.bpsOf(srcPath); len(got) != 1 || got[0].line != 4 {
+		t.Errorf("bps after removing line 2 = %+v, want only the manual line 4", got)
+	}
+	h.mustExec(cmdStop, 0)
+	h.waitEnded()
+}
+
+// TestBreakpointApplyMovedOntoManual は、口で足したものが、利用者が手で置いたものの行へ移ったとき、1 つにまとめて手で置いたものを
+// 残し、足したときの行で消しても手で置いたものは消えない（NotFound で返る）ことを確かめる。
+//
+// req: FR-443
+func TestBreakpointApplyMovedOntoManual(t *testing.T) {
+	// 口で足した DAP の行 2（本体の行 1）を、利用者が手で置いた DAP の行 3（本体の行 2）へ移す。
+	// 並びで前にある口のものが、後ろの手で置いたものへ重なる（前のほうを残す規則では、口のものが残ってしまう順）。
+	h := newHost(t, fakeSettings(t, nil, map[string]any{"moveLines": map[string]int{"2": 3}}))
+	h.open(1, srcPath, srcText)
+	h.mustExec(cmdToggleBreakpoint, 2)
+	h.mustApply(ext.BreakpointEditParams{Add: []ext.BreakpointLocation{{Path: srcPath, Line: 2}}})
+	h.mustExec(cmdStart, 0)
+	h.waitSigns(ext.Sign{Line: 2, Kind: ext.SignBreakpoint}, ext.Sign{Line: 2, Kind: ext.SignExecutionPoint})
+	if got := h.bpsOf(srcPath); len(got) != 1 || got[0].line != 2 || len(got[0].asked) != 0 {
+		t.Fatalf("bps after the move = %+v, want only the manual line 2", got)
+	}
+	nf := h.applyNotFound(ext.BreakpointEditParams{Remove: []ext.BreakpointLocation{{Path: srcPath, Line: 2}}})
+	if len(nf) != 1 || nf[0].Path != srcPath || nf[0].Line != 2 {
+		t.Errorf("NotFound = %+v, want line 2", nf)
+	}
+	if got := h.bpsOf(srcPath); len(got) != 1 || got[0].line != 2 {
+		t.Errorf("bps after the remove = %+v, want the manual line 2 kept", got)
+	}
+	h.mustExec(cmdStop, 0)
+	h.waitEnded()
+}
+
+// TestBreakpointApplyDropsStaleResponse は、口で列を変えたら世代を進め、変える前の列へ送った setBreakpoints の応答が後から届いても
+// 印に使わないことを確かめる（応答の並びが今の列と合わないため）。
+//
+// req: FR-443
+func TestBreakpointApplyDropsStaleResponse(t *testing.T) {
+	h := newHost(t, "")
+	h.open(1, srcPath, srcText)
+	h.mustApply(ext.BreakpointEditParams{Add: []ext.BreakpointLocation{{Path: srcPath, Line: 3}}})
+	// setBreakpoints を送った後のセッションの代役。応答は applyBreakpoints へ直に渡す。
+	s := &session{d: h.d}
+	h.d.mu.Lock()
+	h.d.sessions = append(h.d.sessions, s)
+	gen := h.d.gens[srcPath]
+	h.d.mu.Unlock()
+	defer func() {
+		h.d.mu.Lock()
+		h.d.sessions = slices.DeleteFunc(h.d.sessions, func(x *session) bool { return x == s })
+		h.d.mu.Unlock()
+	}()
+	h.mustApply(ext.BreakpointEditParams{Add: []ext.BreakpointLocation{{Path: srcPath, Line: 6}}})
+	// 行 3 だけの列へ送った応答（確かめられなかった）が、行 6 を足した後に届いた。
+	h.d.applyBreakpoints(s, srcPath, gen, []breakpoint{{Verified: false, Line: 3}})
+	if got := h.bpsOf(srcPath); len(got) != 2 || got[0].state != bpPending || got[1].state != bpPending {
+		t.Errorf("bps after the stale response = %+v, want both pending", got)
+	}
+}

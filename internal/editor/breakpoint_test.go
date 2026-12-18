@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,7 +11,59 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
+	"github.com/piplupflipper/vi-imitation/internal/rpc"
 )
+
+// runOldProvider は、0.44.0 までの ext/server で作った提供者の代役（fakeOldProvider）を動かす。
+// initialize に 0.44.0 で答え、ping に答え、ほかのリクエスト（breakpoint/apply を含む）には MethodNotFound で答える。
+// shutdown を受けるか、接続が閉じたら終わる。
+func runOldProvider() int {
+	done := make(chan struct{})
+	conn := rpc.NewConn(os.Stdin, os.Stdout, rpc.HandlerFuncs{
+		Request: func(_ context.Context, req *rpc.Request, reply rpc.Replier) {
+			switch req.Method {
+			case ext.MethodInitialize:
+				_ = reply(ext.InitializeResult{APIVersion: "0.44.0"}, nil)
+			case ext.MethodPing:
+				_ = reply(ext.PingResult{}, nil)
+			default:
+				_ = reply(nil, &rpc.Error{Code: rpc.CodeMethodNotFound, Message: "method not found: " + req.Method})
+			}
+		},
+		Notification: func(_ context.Context, n *rpc.Notification) {
+			if n.Method == ext.MethodShutdown {
+				close(done)
+			}
+		},
+	})
+	select {
+	case <-done:
+	case <-conn.Done():
+	}
+	_ = conn.Close()
+	return 0
+}
+
+// bpProviderSpec は、mode の動き方で breakpoint.toggle を名乗る提供者 id の定義を返す。fileType が空でなければ、
+// そのファイルの種類の契機だけを持つ（そのファイルの種類のバッファでだけ提供者になる）。
+func bpProviderSpec(t *testing.T, id, mode, fileType string) exthost.Spec {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := ext.Manifest{
+		ID: id, Command: "/bin/sh", Args: []string{"-c", fmt.Sprintf(`FAKE_PROVIDER_ID=%s exec "$0" "$@"`, id), exe, fakeExtFlag, mode},
+		Provides: []ext.Operation{ext.OpBreakpointToggle},
+	}
+	if fileType != "" {
+		m.Activation = []ext.Activation{{On: ext.ActivationFileType, Pattern: fileType}}
+	}
+	if _, err := ext.ValidateManifests([]ext.Manifest{m}); err != nil {
+		t.Fatal(err)
+	}
+	return exthost.Spec{Manifest: m, Dir: t.TempDir()}
+}
 
 // bpCallerSpec は、fake.bp で breakpoint/edit を送る拡張機能 bpcaller の定義を返す（fakeMain のハンドラーを使う）。
 func bpCallerSpec(t *testing.T) exthost.Spec {
@@ -157,5 +210,54 @@ func TestBreakpointEditNoProvider(t *testing.T) {
 	got := h.bpEdit(ext.BreakpointEditParams{Add: []ext.BreakpointLocation{{Path: filepath.Join(dir, "a.go"), Line: 1}}})
 	if !strings.Contains(got, "bp ok=false reason=add[0]: breakpoint.toggle の提供者がありません（ファイルの種類 go）") {
 		t.Errorf("result = %q", got)
+	}
+}
+
+// 開いているファイルの提供者は、名前から決めた種類でなく、バッファの今の種類（:set filetype= で変えたもの）で選ぶ。
+//
+// req: FR-443
+func TestBreakpointEditOpenBufferFileType(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"x.txt": "a\nb\n"})
+	specs := []exthost.Spec{bpCallerSpec(t), bpProviderSpec(t, "bpft", fakeProvider, "provft")}
+	h := start(t, Config{WorkDir: dir, Extensions: specs}, "x.txt")
+	p := ext.BreakpointEditParams{Add: []ext.BreakpointLocation{{Path: filepath.Join(dir, "x.txt"), Line: 2}}}
+	if got := h.bpEdit(p); !strings.Contains(got, "bp ok=false reason=add[0]: breakpoint.toggle の提供者がありません") {
+		t.Errorf("before :set filetype: %q", got)
+	}
+	h.keys(":set filetype=provft<CR>")
+	h.settle()
+	if got := h.bpEdit(p); got != "bp ok=true reason= err=<nil>" {
+		t.Errorf("after :set filetype=provft: %q", got)
+	}
+	h.waitShown(fmt.Sprintf(`bpft apply {"add":[{"path":%q,"line":2}]}`, filepath.Join(dir, "x.txt")))
+}
+
+// 0.44.0 までの ext/server で作った提供者が breakpoint/apply に MethodNotFound で答えたら、対応していないことを理由にした
+// OK が false の結果を返す（内部の誤りの連なりをそのまま返さない）。
+//
+// req: FR-443
+func TestBreakpointEditOldProvider(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.go": "x\n"})
+	specs := []exthost.Spec{bpCallerSpec(t), bpProviderSpec(t, "oldx", fakeOldProvider, "")}
+	h := start(t, Config{WorkDir: dir, Extensions: specs}, "a.go")
+	got := h.bpEdit(ext.BreakpointEditParams{Add: []ext.BreakpointLocation{{Path: filepath.Join(dir, "a.go"), Line: 1}}})
+	if got != "bp ok=false reason=拡張機能 oldx はファイルと行を指定したブレークポイントに対応していない err=<nil>" {
+		t.Errorf("result = %q", got)
+	}
+}
+
+// 提供者が、消すもので一致するものが無かったと返した要素（NotFound）は、OK を true のまま呼んだ拡張機能へ返す。
+//
+// req: FR-443
+func TestBreakpointEditNotFound(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.go": "x\n"})
+	specs := append([]exthost.Spec{bpCallerSpec(t)}, providerSpecs(t)...)
+	h := start(t, Config{WorkDir: dir, Extensions: specs}, "a.go")
+	missing := filepath.Join(dir, "missing.go")
+	got := h.bpEdit(ext.BreakpointEditParams{Remove: []ext.BreakpointLocation{
+		{Path: filepath.Join(dir, "a.go"), Line: 1}, {Path: missing, Line: 3},
+	}})
+	if want := fmt.Sprintf(`bp ok=true reason= notFound=[{"path":%q,"line":3}] err=<nil>`, missing); got != want {
+		t.Errorf("result = %q, want %q", got, want)
 	}
 }

@@ -84,6 +84,11 @@ type bp struct {
 	// cond は、条件付きのブレークポイント（breakpoint.conditional）の条件の式である。条件の無いものは空。
 	// DAP の SourceBreakpoint の condition で送る。
 	cond string
+	// asked は、ほかの拡張機能が breakpoint/apply（#721）で足したときに指定した行（0 から数える）の昇順の列である。
+	// 空なら、利用者が手で置いたもの（breakpoint.toggle、breakpoint.conditional）である。
+	// デバッグアダプターが行を移しても、編集で行がずれても変えず、breakpoint/apply の消すものをこの行でも照合する
+	// （applyBreakpointEdit。口で足した行で消せるように）。同じ行に重なったときのまとめ方は normalize にある。
+	asked []int
 }
 
 // prepJob は、デバッグを始める準備（構成の選択と値の決定。prepare）の 1 回である。
@@ -958,8 +963,16 @@ func (d *debugger) sendBreakpointsAll(targets []*session, paths []string, wait b
 // applyBreakpointEdit は、本体が中継した breakpoint/apply（ほかの拡張機能の breakpoint/edit。ext.MethodBreakpointEdit の doc）で、
 // ファイルと行を指定してブレークポイントを足し、消す（#721）。
 //
-// 消すものを先に、足すものを後に当てる。足すものは、その行に無ければ置き、あれば Condition が空でないときだけ条件を置き換える。
-// 消すものは、その行のものだけを消す。ほかの行（利用者が手で置いたもの）は変えない。
+// 消すものを先に、足すものを後に当てる。
+//
+//   - 足すもの: 今の行か、口で足したときの指定の行（bp.asked）がその行のものがあれば、それを使う。無ければ、指定の行を覚えて置く。
+//     あれば、Condition が空でなく今の条件と違うときだけ条件を置き換える。口で足したもの（asked が空でない）なら、その行を
+//     指定の行に足す。利用者が手で置いたもの（asked が空）は、手で置いたもののまま残す
+//   - 消すもの: 指定の行にその行を持つものがあれば、その指定の行を外し、指定の行が無くなったら消す（2 つの行に足したものが
+//     デバッグアダプターの移した行で 1 つにまとまったときは、両方の行を消して初めて消える）。無ければ、今の行がその行のものを消す。
+//     利用者が手で置いたものは指定の行を持たないので、今の行が一致するときだけ消える。どれにも一致しなければ、結果の NotFound に入れる
+//   - ほかの行のもの（利用者が手で置いたもの）は変えない
+//
 // 行は 1 から数えた行で、この拡張機能の行（0 から）へ直す。ファイルを開いていれば、複製の今の版の行として扱う（本体が開いている
 // バッファの行で数えて確かめた後に送るのと同じ）。開いていないファイルのブレークポイントも同じ表（bps）に持ち、印は送らない。
 // そのファイルを開いたときに onBufferOpen が印を送る（FR-444）。
@@ -972,42 +985,66 @@ func (d *debugger) applyBreakpointEdit(_ context.Context, p *ext.BreakpointEditP
 	}
 	d.mu.Lock()
 	var changed []string
-	edit := func(path string, f func([]bp) ([]bp, bool)) {
-		bps, ok := f(slices.Clone(d.bps[path]))
-		if !ok {
-			return
+	var notFound []ext.BreakpointLocation
+	// edit は、path の列の写しを f で変える。f は、変えなければ editNone、指定の行だけを変えたなら editAsked（デバッグアダプターへ
+	// 送る列は変わらない）、送る列を変えたなら editSend を返す。asked は共有している写しがあるので、f は書き換えずに作り直す。
+	edit := func(path string, f func([]bp) ([]bp, editKind)) editKind {
+		bps, kind := f(slices.Clone(d.bps[path]))
+		if kind == editNone {
+			return kind
 		}
 		if len(bps) == 0 {
 			delete(d.bps, path)
 		} else {
 			d.bps[path] = bps
 		}
-		if !slices.Contains(changed, path) {
+		if kind == editSend && !slices.Contains(changed, path) {
 			changed = append(changed, path)
 		}
+		return kind
 	}
 	for _, b := range p.Remove {
 		line := b.Line - 1
-		edit(b.Path, func(bps []bp) ([]bp, bool) {
-			i := slices.IndexFunc(bps, func(x bp) bool { return x.line == line })
-			if i < 0 {
-				return nil, false
+		kind := edit(b.Path, func(bps []bp) ([]bp, editKind) {
+			if i := slices.IndexFunc(bps, func(x bp) bool { return slices.Contains(x.asked, line) }); i >= 0 {
+				asked := slices.DeleteFunc(slices.Clone(bps[i].asked), func(l int) bool { return l == line })
+				if len(asked) > 0 {
+					bps[i].asked = asked
+					return bps, editAsked
+				}
+				return slices.Delete(bps, i, i+1), editSend
 			}
-			return slices.Delete(bps, i, i+1), true
+			if i := slices.IndexFunc(bps, func(x bp) bool { return x.line == line }); i >= 0 {
+				return slices.Delete(bps, i, i+1), editSend
+			}
+			return nil, editNone
 		})
+		if kind == editNone {
+			notFound = append(notFound, ext.BreakpointLocation{Path: b.Path, Line: b.Line})
+		}
 	}
 	for _, b := range p.Add {
 		line, cond := b.Line-1, strings.TrimSpace(b.Condition)
-		edit(b.Path, func(bps []bp) ([]bp, bool) {
-			i := slices.IndexFunc(bps, func(x bp) bool { return x.line == line })
-			switch {
-			case i < 0:
-				return normalize(append(bps, bp{line: line, state: bpPending, cond: cond})), true
-			case cond != "" && bps[i].cond != cond:
-				bps[i] = bp{line: line, state: bpPending, cond: cond}
-				return bps, true
+		edit(b.Path, func(bps []bp) ([]bp, editKind) {
+			i := slices.IndexFunc(bps, func(x bp) bool { return slices.Contains(x.asked, line) })
+			if i < 0 {
+				i = slices.IndexFunc(bps, func(x bp) bool { return x.line == line })
 			}
-			return nil, false
+			if i < 0 {
+				return normalize(append(bps, bp{line: line, state: bpPending, cond: cond, asked: []int{line}})), editSend
+			}
+			kind := editNone
+			if len(bps[i].asked) > 0 && !slices.Contains(bps[i].asked, line) {
+				asked := append(slices.Clone(bps[i].asked), line)
+				slices.Sort(asked)
+				bps[i].asked = asked
+				kind = editAsked
+			}
+			if cond != "" && bps[i].cond != cond {
+				bps[i].cond, bps[i].state = cond, bpPending
+				kind = editSend
+			}
+			return bps, kind
 		})
 	}
 	for _, path := range changed {
@@ -1019,8 +1056,17 @@ func (d *debugger) applyBreakpointEdit(_ context.Context, p *ext.BreakpointEditP
 	if len(targets) > 0 && len(changed) > 0 {
 		d.sendBreakpointsAll(targets, changed, false)
 	}
-	return ext.BreakpointEditResult{OK: true}
+	return ext.BreakpointEditResult{OK: true, NotFound: notFound}
 }
+
+// editKind は、applyBreakpointEdit が 1 つの要素で列をどう変えたかである。
+type editKind int
+
+const (
+	editNone  editKind = iota // 変えない
+	editAsked                 // 口で足したときの指定の行（bp.asked）だけを変えた。デバッグアダプターへ送る列は変わらない
+	editSend                  // デバッグアダプターへ送る列（行か条件）を変えた
+)
 
 // clearBreakpoints は、すべてのファイルのブレークポイントを消す（本体の操作 breakpoint.clear）。
 // 印を消し、デバッグ中なら、消したファイルごとに空の setBreakpoints を送る。

@@ -40,6 +40,9 @@ breakpoint/edit と breakpoint/apply の result である。
 
 - `ok`（Go では `OK`、`bool`）: すべての要素を当てたかである。
 - `reason`（`string`、省ける）: OK が false のときの理由である。利用者に見せてよい文である。
+- `notFound`（`[]BreakpointLocation`、省ける）: Remove の要素のうち、今の行も、口で足したときに指定した行も一致するブレークポイントが無かったものである
+  （Path は本体が整えた形、Condition は空）。消すものがすべて当たったか、Remove が空なら省く。
+  当たらなかったことは失敗にしない（OK は true のまま）。呼んだ拡張機能は、消したつもりのものが残ったかをこれで知る。
 
 #### `BufferChangeParams`
 

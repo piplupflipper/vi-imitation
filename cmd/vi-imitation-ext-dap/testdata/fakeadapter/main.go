@@ -31,6 +31,9 @@ type fakeOptions struct {
 	Unverified []int `json:"unverified"`
 	// MoveBy は、ブレークポイントを実際に置く行を、求められた行からずらす行数である。
 	MoveBy int `json:"moveBy"`
+	// MoveLines は、求められた行（DAP の行）から、実際に置く行への対応である。MoveBy より先に引く
+	// （Python の docstring の行に置くと def の行へ移す debugpy の代役）。
+	MoveLines map[int]int `json:"moveLines"`
 	// CrashOn は、この request を受け取ったら応答せずに終了するコマンドの名前である。
 	CrashOn string `json:"crashOn"`
 	// FailLaunch は、launch に失敗の応答を返す。
@@ -513,6 +516,9 @@ func (a *adapter) handle(m *message) {
 		var res []map[string]any
 		for _, b := range args.Breakpoints {
 			line := b.Line + a.opts.MoveBy
+			if to, ok := a.opts.MoveLines[b.Line]; ok {
+				line = to
+			}
 			lines = append(lines, line)
 			if b.Condition != "" {
 				a.output("console", fmt.Sprintf("condition %d %q\n", line, b.Condition))

@@ -58,6 +58,8 @@ func TestMessageJSON(t *testing.T) {
 		}, `{"add":[{"path":"/a/b.py","line":3,"condition":"i == 2"}],"remove":[{"path":"/a/c.py","line":1}]}`)
 		roundTrip(t, BreakpointEditResult{OK: true}, `{"ok":true}`)
 		roundTrip(t, BreakpointEditResult{Reason: "x"}, `{"ok":false,"reason":"x"}`)
+		roundTrip(t, BreakpointEditResult{OK: true, NotFound: []BreakpointLocation{{Path: "/a/b.py", Line: 2}}},
+			`{"ok":true,"notFound":[{"path":"/a/b.py","line":2}]}`)
 	})
 	t.Run("register/set", func(t *testing.T) {
 		roundTrip(t, RegisterSetParams{Text: ""}, `{"text":""}`)

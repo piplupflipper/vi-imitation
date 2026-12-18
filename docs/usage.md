@@ -5417,6 +5417,9 @@ s.OnView(func(_ context.Context, e *server.ViewEvent) {
 
 - 足すものは、その行に無ければ置き、あれば変えない（切り替えない）。`Condition` を書けば、その行の条件を置き換える
 - 消すものは、その行のものだけを消す。利用者が手で置いたほかの行のものは変わらない
+- `EditBreakpoints` で足したものは、足したときの行で消せる。デバッグアダプターが行を移しても（debugpy は関数の docstring の行に置いたものを `def` の行へ移す）、利用者の編集で行がずれても同じである
+- 利用者が手で置いたものは、今の行が一致するときだけ消える。足したものが手で置いたものの行へ移ったときは、1 つにまとめて手で置いたものを残すので、足したときの行で消しても消えない
+- 消すもので、一致するものが無かったものは、結果の `NotFound` に入る（`OK` は `true` のまま）。消したつもりのものが残ったかは、これで見る
 - 1 回の呼び出しの中では、消すものを先に、足すものを後に当てる
 - 開いていないファイルにも置ける。そのファイルを開いたときに `B` が出る。デバッグを始めると、開いていなくてもそこで止まる
 - 行は、そのファイルを開いていれば、開いているバッファの行（保存していない編集を含む）で数える
@@ -5444,7 +5447,8 @@ case err != nil:
 case !res.OK:
 	_ = s.ShowMessage(ext.MessageError, "ブレークポイントを置けない: "+res.Reason)
 }
-// 後で: s.EditBreakpoints(ctx, ext.BreakpointEditParams{Remove: locs})
+// 後で: 足したときの一覧をそのまま渡す。res.NotFound が空でなければ、その行は消えずに残っているか、既に無い。
+// res, err = s.EditBreakpoints(ctx, ext.BreakpointEditParams{Remove: locs})
 ```
 
 拡張機能 API が 0.45.0 より古い本体は、`EditBreakpoints` に誤り（method not found）を返す。

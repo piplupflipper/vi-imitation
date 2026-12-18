@@ -158,6 +158,7 @@ breakpoint/applyに答えるハンドラーである。
 breakpoint.toggle を provides で名乗った提供者が登録する。ループの上で呼ばれるので、速やかに戻る
 （デバッグアダプターへの送信と応答待ちは別の goroutine で行う）。
 当てられないときは、誤りでなく OK を false にした結果と Reason を返す。
+p.Remove のうち一致するものが無かった要素は、結果の NotFound に入れる（ext.`vi-imitation --docs extension-types BreakpointEditResult`）。
 
 `type BreakpointApplyHandler func(ctx context.Context, p *ext.BreakpointEditParams) ext.BreakpointEditResult`
 

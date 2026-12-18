@@ -26,6 +26,8 @@ type breakpointJob struct {
 	pending int
 	// reasons は、失敗した提供者の理由である。空なら成功である。
 	reasons []string
+	// notFound は、提供者が、一致するものが無かったと返した消すものである（ext.BreakpointEditResult.NotFound）。
+	notFound []ext.BreakpointLocation
 }
 
 // breakpointTag は、breakpoint/apply の問い合わせの Tag（exthost.SendOptions.Tag）である。
@@ -141,7 +143,11 @@ func (e *Editor) breakpointApplied(t breakpointTag, qr *exthost.QueryResult) {
 	case qr.Err != nil:
 		job.reasons = append(job.reasons, fmt.Sprintf("拡張機能 %s: %v", t.ext, qr.Err))
 	default:
-		if res, ok := qr.Value().(*ext.BreakpointEditResult); ok && !res.OK {
+		res, ok := qr.Value().(*ext.BreakpointEditResult)
+		if ok {
+			job.notFound = append(job.notFound, res.NotFound...)
+		}
+		if ok && !res.OK {
 			reason := res.Reason
 			if reason == "" {
 				reason = "失敗した"
@@ -154,13 +160,14 @@ func (e *Editor) breakpointApplied(t breakpointTag, qr *exthost.QueryResult) {
 	}
 }
 
-// finish は、集めた結果で breakpoint/edit に答える。呼んだ拡張機能が取り消していれば、答えても届かない（害は無い）。
+// finish は、集めた結果で breakpoint/edit に答える。提供者が返した NotFound は、失敗した提供者があっても、すべてつないで返す。
+// 呼んだ拡張機能が取り消していれば、答えても届かない（害は無い）。
 func (j *breakpointJob) finish() {
+	res := ext.BreakpointEditResult{OK: true, NotFound: j.notFound}
 	if len(j.reasons) > 0 {
-		_ = j.req.Reply(ext.BreakpointEditResult{OK: false, Reason: strings.Join(j.reasons, "; ")})
-		return
+		res.OK, res.Reason = false, strings.Join(j.reasons, "; ")
 	}
-	_ = j.req.Reply(ext.BreakpointEditResult{OK: true})
+	_ = j.req.Reply(res)
 }
 
 // openBufferOfPath は、パスが path（filepath.Clean で整えた絶対パス）のバッファを返す。開いていなければ nil。
