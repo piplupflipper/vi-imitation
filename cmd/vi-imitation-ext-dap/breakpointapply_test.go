@@ -79,14 +79,18 @@ func TestBreakpointApply(t *testing.T) {
 
 	h.mustApply(ext.BreakpointEditParams{Add: []ext.BreakpointLocation{{Path: srcPath, Line: 6}}})
 	h.waitSigns(bp2, bp5)
-	// 既にある行に足しても、切り替えずに残す。条件を書けば置き換える。
-	h.mustApply(ext.BreakpointEditParams{Add: []ext.BreakpointLocation{{Path: srcPath, Line: 6}, {Path: srcPath, Line: 3, Condition: " i > 2 "}}})
-	if got := h.bpsOf(srcPath); len(got) != 2 || got[0].line != 2 || got[0].cond != "i > 2" || got[1].line != 5 || got[1].cond != "" {
-		t.Errorf("bps after add = %+v, want line 2 with i > 2 and line 5", got)
+	// 口で足したものがある行に足しても、切り替えずに残す。条件を書けば置き換える。
+	// 利用者が手で置いたものがある行に足しても、条件を含めて何も変えず、口で足した印（asked）も付けない。
+	h.mustApply(ext.BreakpointEditParams{Add: []ext.BreakpointLocation{
+		{Path: srcPath, Line: 6}, {Path: srcPath, Line: 6, Condition: " i > 2 "}, {Path: srcPath, Line: 3, Condition: "x"},
+	}})
+	if got := h.bpsOf(srcPath); len(got) != 2 || got[0].line != 2 || got[0].cond != "" || len(got[0].asked) != 0 ||
+		got[1].line != 5 || got[1].cond != "i > 2" {
+		t.Errorf("bps after add = %+v, want the manual line 2 unchanged and line 5 with i > 2", got)
 	}
 	// 条件を書かずに足しても、ある条件は変えない。
-	h.mustApply(ext.BreakpointEditParams{Add: []ext.BreakpointLocation{{Path: srcPath, Line: 3}}})
-	if got := h.bpsOf(srcPath); len(got) != 2 || got[0].cond != "i > 2" {
+	h.mustApply(ext.BreakpointEditParams{Add: []ext.BreakpointLocation{{Path: srcPath, Line: 6}}})
+	if got := h.bpsOf(srcPath); len(got) != 2 || got[1].cond != "i > 2" {
 		t.Errorf("bps after add without condition = %+v, want the condition kept", got)
 	}
 
@@ -288,4 +292,94 @@ func TestBreakpointApplyDropsStaleResponse(t *testing.T) {
 	if got := h.bpsOf(srcPath); len(got) != 2 || got[0].state != bpPending || got[1].state != bpPending {
 		t.Errorf("bps after the stale response = %+v, want both pending", got)
 	}
+}
+
+// TestBreakpointApplyKeepsManual は、口の消す要求が口で足したものだけを消し、利用者が手で置いたものは行が一致しても消さずに
+// NotFound で返すことを確かめる（PR #723 の再レビューの必須 1 へのオーケストレータの決め）。
+// 口で足したものを、利用者が breakpoint.toggle と breakpoint.clear で消すのは、今までどおりできる。
+//
+// req: FR-443
+func TestBreakpointApplyKeepsManual(t *testing.T) {
+	h := newHost(t, "")
+	h.open(1, srcPath, srcText)
+	loc := func(line int) ext.BreakpointEditParams {
+		return ext.BreakpointEditParams{Remove: []ext.BreakpointLocation{{Path: srcPath, Line: line}}}
+	}
+	add := func(line int) ext.BreakpointEditParams {
+		return ext.BreakpointEditParams{Add: []ext.BreakpointLocation{{Path: srcPath, Line: line}}}
+	}
+
+	// 当たる場面: 口で 5 行目に足して、口で 5 行目を消すと消える。
+	h.mustApply(add(5))
+	if nf := h.applyNotFound(loc(5)); len(nf) != 0 || len(h.bpsOf(srcPath)) != 0 {
+		t.Errorf("remove what the extension added: NotFound = %+v, bps = %+v", nf, h.bpsOf(srcPath))
+	}
+
+	// 当たってはいけない場面 1: 手で 5 行目（本体の行 4）に置いた後に口で足しても、手で置いたもののまま変えない。
+	// 口で 5 行目を消しても残り、NotFound に出る。
+	h.mustExec(cmdToggleBreakpoint, 4)
+	h.mustApply(add(5))
+	if got := h.bpsOf(srcPath); len(got) != 1 || len(got[0].asked) != 0 {
+		t.Errorf("bps after adding onto the manual one = %+v, want it kept manual", got)
+	}
+	if nf := h.applyNotFound(loc(5)); len(nf) != 1 || nf[0].Line != 5 {
+		t.Errorf("NotFound for the manual line 5 = %+v", nf)
+	}
+	if got := h.bpsOf(srcPath); len(got) != 1 || got[0].line != 4 {
+		t.Errorf("bps after removing the manual line = %+v, want it kept", got)
+	}
+
+	// 当たってはいけない場面 2: 口で 7 行目（本体の行 6）に足した後、利用者が <leader>db で消して置き直すと、手で置いたものになり、
+	// 口で 7 行目を消しても残る。
+	h.mustApply(add(7))
+	h.mustExec(cmdToggleBreakpoint, 6)
+	if got := h.bpsOf(srcPath); len(got) != 1 {
+		t.Fatalf("bps after the user toggled off the added one = %+v, want only line 4", got)
+	}
+	h.mustExec(cmdToggleBreakpoint, 6)
+	if nf := h.applyNotFound(loc(7)); len(nf) != 1 || nf[0].Line != 7 {
+		t.Errorf("NotFound for the re-placed line 7 = %+v", nf)
+	}
+	if got := h.bpsOf(srcPath); len(got) != 2 || got[1].line != 6 || len(got[1].asked) != 0 {
+		t.Errorf("bps after removing the re-placed line = %+v, want lines 4 and 6 kept", got)
+	}
+
+	// 口で足したものも、breakpoint.clear で消える。
+	h.mustApply(add(8))
+	h.mustExec(ext.OpBreakpointClear, 0)
+	if got := h.bpsOf(srcPath); len(got) != 0 {
+		t.Errorf("bps after breakpoint.clear = %+v", got)
+	}
+}
+
+// TestBreakpointApplyReAddAtMovedLine は、口で足してデバッグアダプターが移したものに、口で移った先の行へ足し直すと、
+// その行も足したときの行に加わり、両方の行を消して初めて消えることを確かめる（足し直した行の求めを、前の行の消す要求で消さない）。
+//
+// req: FR-443
+func TestBreakpointApplyReAddAtMovedLine(t *testing.T) {
+	h := newHost(t, fakeSettings(t, nil, map[string]any{"moveLines": map[string]int{"2": 1}}))
+	h.open(1, srcPath, srcText)
+	h.mustApply(ext.BreakpointEditParams{Add: []ext.BreakpointLocation{{Path: srcPath, Line: 2}}})
+	h.mustExec(cmdStart, 0)
+	h.waitSigns(ext.Sign{Line: 0, Kind: ext.SignBreakpoint}, ext.Sign{Line: 0, Kind: ext.SignExecutionPoint})
+	// 移った先の 1 行目へ足し直す。重ねずに、足したときの行に加える。
+	h.mustApply(ext.BreakpointEditParams{Add: []ext.BreakpointLocation{{Path: srcPath, Line: 1}}})
+	if got := h.bpsOf(srcPath); len(got) != 1 || !slices.Equal(got[0].asked, []int{0, 1}) {
+		t.Fatalf("bps after re-adding = %+v, want one with asked [0 1]", got)
+	}
+	// 前の 2 行目を消しても、1 行目の求めのために残る。
+	if nf := h.applyNotFound(ext.BreakpointEditParams{Remove: []ext.BreakpointLocation{{Path: srcPath, Line: 2}}}); len(nf) != 0 {
+		t.Errorf("NotFound for line 2 = %+v", nf)
+	}
+	if got := h.bpsOf(srcPath); len(got) != 1 {
+		t.Errorf("bps after removing line 2 = %+v, want it kept for line 1", got)
+	}
+	if nf := h.applyNotFound(ext.BreakpointEditParams{Remove: []ext.BreakpointLocation{{Path: srcPath, Line: 1}}}); len(nf) != 0 {
+		t.Errorf("NotFound for line 1 = %+v", nf)
+	}
+	if got := h.bpsOf(srcPath); len(got) != 0 {
+		t.Errorf("bps after removing line 1 = %+v", got)
+	}
+	h.mustExec(cmdStop, 0)
+	h.waitEnded()
 }

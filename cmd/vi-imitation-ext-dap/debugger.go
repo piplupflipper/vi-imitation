@@ -87,7 +87,8 @@ type bp struct {
 	// asked は、ほかの拡張機能が breakpoint/apply（#721）で足したときに指定した行（0 から数える）の昇順の列である。
 	// 空なら、利用者が手で置いたもの（breakpoint.toggle、breakpoint.conditional）である。
 	// デバッグアダプターが行を移しても、編集で行がずれても変えず、breakpoint/apply の消すものをこの行でも照合する
-	// （applyBreakpointEdit。口で足した行で消せるように）。同じ行に重なったときのまとめ方は normalize にある。
+	// （applyBreakpointEdit。口で足した行で消せるように）。breakpoint/apply の消すものは、asked が空でないものだけを消す
+	// （利用者が手で置いたものを消さない）。同じ行に重なったときのまとめ方は normalize にある。
 	asked []int
 }
 
@@ -966,12 +967,18 @@ func (d *debugger) sendBreakpointsAll(targets []*session, paths []string, wait b
 // 消すものを先に、足すものを後に当てる。
 //
 //   - 足すもの: 今の行か、口で足したときの指定の行（bp.asked）がその行のものがあれば、それを使う。無ければ、指定の行を覚えて置く。
-//     あれば、Condition が空でなく今の条件と違うときだけ条件を置き換える。口で足したもの（asked が空でない）なら、その行を
-//     指定の行に足す。利用者が手で置いたもの（asked が空）は、手で置いたもののまま残す
-//   - 消すもの: 指定の行にその行を持つものがあれば、その指定の行を外し、指定の行が無くなったら消す（2 つの行に足したものが
-//     デバッグアダプターの移した行で 1 つにまとまったときは、両方の行を消して初めて消える）。無ければ、今の行がその行のものを消す。
-//     利用者が手で置いたものは指定の行を持たないので、今の行が一致するときだけ消える。どれにも一致しなければ、結果の NotFound に入れる
-//   - ほかの行のもの（利用者が手で置いたもの）は変えない
+//     あるものが口で足したもの（asked が空でない）なら、その行を指定の行に加え、Condition が空でなく今の条件と違うときだけ
+//     条件を置き換える。利用者が手で置いたもの（asked が空）なら、何も変えない。指定の行も条件も付けず、手で置いたもののまま
+//     残す（口の消す要求で消えないように。PR #723 の再レビューの必須 1 へのオーケストレータの決め）
+//   - 消すもの: 口で足したものだけを照合する。指定の行にその行を持つものがあれば、その指定の行を外し、指定の行が無くなったら消す
+//     （2 つの行に足したものがデバッグアダプターの移した行で 1 つにまとまったときは、両方の行を消して初めて消える）。無ければ、
+//     今の行がその行の、口で足したものを消す。利用者が手で置いたものは、行が一致しても消さない。どれにも一致しなければ、
+//     結果の NotFound に入れる
+//   - ほかの行のものと、利用者が手で置いたもの（breakpoint.toggle、breakpoint.conditional）は変えない。口で足したものを利用者が
+//     breakpoint.toggle、breakpoint.clear、区画の d で消すのは、今までどおりできる
+//
+// 制約（#724）: asked は編集でずらさないので、口で足したものが編集で別の行へずれた後に、同じ行へ足し直しても、指定の行で
+// 「既にある」と扱い、その行には置かない。
 //
 // 行は 1 から数えた行で、この拡張機能の行（0 から）へ直す。ファイルを開いていれば、複製の今の版の行として扱う（本体が開いている
 // バッファの行で数えて確かめた後に送るのと同じ）。開いていないファイルのブレークポイントも同じ表（bps）に持ち、印は送らない。
@@ -1014,7 +1021,7 @@ func (d *debugger) applyBreakpointEdit(_ context.Context, p *ext.BreakpointEditP
 				}
 				return slices.Delete(bps, i, i+1), editSend
 			}
-			if i := slices.IndexFunc(bps, func(x bp) bool { return x.line == line }); i >= 0 {
+			if i := slices.IndexFunc(bps, func(x bp) bool { return x.line == line && len(x.asked) > 0 }); i >= 0 {
 				return slices.Delete(bps, i, i+1), editSend
 			}
 			return nil, editNone
@@ -1033,8 +1040,12 @@ func (d *debugger) applyBreakpointEdit(_ context.Context, p *ext.BreakpointEditP
 			if i < 0 {
 				return normalize(append(bps, bp{line: line, state: bpPending, cond: cond, asked: []int{line}})), editSend
 			}
+			if len(bps[i].asked) == 0 {
+				// 利用者が手で置いたもの。条件も含めて変えない。
+				return nil, editNone
+			}
 			kind := editNone
-			if len(bps[i].asked) > 0 && !slices.Contains(bps[i].asked, line) {
+			if !slices.Contains(bps[i].asked, line) {
 				asked := append(slices.Clone(bps[i].asked), line)
 				slices.Sort(asked)
 				bps[i].asked = asked

@@ -18,8 +18,10 @@ import (
 // Edit と同じく、ループの上から呼ぶと ErrEditInHandler を返す。
 //
 // 置いた結果（デバッグアダプターが検証したか）は返らない。
-// 消すもの（p.Remove）は、今の行か、口で足したときに指定した行が一致するものを消す（デバッグアダプターが行を移したものも、
-// 足したときの行で消せる）。一致するものが無かった要素は、結果の NotFound に入る（OK は true のまま）。
+// 消すもの（p.Remove）は、口で足したもののうち、今の行か、足したときに指定した行が一致するものを消す（デバッグアダプターが
+// 行を移したものも、足したときの行で消せる）。利用者が手で置いたものは、行が一致しても消さない。
+// 一致するものが無かった要素は、結果の NotFound に入る（OK は true のまま）。
+// 足すもの（p.Add）の行に利用者が手で置いたものがあれば、Condition を書いても何も変えない（ext の breakpoint.go の doc）。
 // 自分が置いた行を後で消すときは、足したときの一覧をそのまま Remove に渡し、NotFound が空かを見る。
 func (s *Server) EditBreakpoints(ctx context.Context, p ext.BreakpointEditParams) (ext.BreakpointEditResult, error) {
 	if err := p.Check(); err != nil {
