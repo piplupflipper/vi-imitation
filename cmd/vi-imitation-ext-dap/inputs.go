@@ -18,6 +18,7 @@ import (
 // inputs は、.vscode/launch.json と利用者の設定（DAP の拡張機能の設定の inputs）に書ける。
 // .vscode/launch.json の構成の ${input:ID} は、その launch.json の inputs を先に引き、無ければ設定の inputs を引く。
 // 設定の構成と、アダプターの起動の方法の ${input:ID} は、設定の inputs だけを引く。
+// 構成のファイル（FR-445）の構成の ${input:ID} は、そのファイルの inputs を先に引き、無ければ設定の inputs を引く（.vscode/launch.json と同じ）。
 // 1 つの表の中に同じ id が 2 つあれば、後のものを使う（VS Code と同じ）。
 //
 // 項目の形は VS Code と同じで、id、type（promptString、pickString、command）、description、default、password、options を読む。
@@ -236,7 +237,7 @@ var (
 type inputAsker struct {
 	d   *debugger
 	ctx context.Context
-	// launch は .vscode/launch.json の inputs（設定の構成では nil）、settings は設定の inputs である。
+	// launch は .vscode/launch.json の inputs か、構成のファイル（FR-445）の inputs（設定の構成では nil）、settings は設定の inputs である。
 	launch, settings inputTable
 	answers          map[expand.Var]string
 }
@@ -286,7 +287,7 @@ func (a *inputAsker) checkAdapter(adapter any) error {
 		}
 	}
 	if len(bad) > 0 {
-		return fmt.Errorf("アダプターの起動の方法の %s は、設定の inputs で引くが、.vscode/launch.json の inputs にも同じ ID がある", strings.Join(bad, "、"))
+		return fmt.Errorf("アダプターの起動の方法の %s は、設定の inputs で引くが、構成の出どころ（.vscode/launch.json か構成のファイル）の inputs にも同じ ID がある", strings.Join(bad, "、"))
 	}
 	return nil
 }

@@ -25,9 +25,11 @@ import (
 //	  },
 //	  "configurations": {
 //	    "go": [{ "name": "パッケージ", "type": "go", "request": "launch", "mode": "debug", "program": "${fileDirname}" }]
-//	  }
+//	  },
+//	  "configurationFiles": ["~/work-dotfiles/dap-configurations.jsonc"]
 //	}
 //
+// configurationFiles は、構成と inputs を書いた別のファイルのパスの列である（FR-445。conffiles.go）。
 // 今までの 1 組の設定（adapter、adapterID、launch）も読み続ける（legacySettings）。
 // ${input:ID} の問いの表 inputs（FR-298）は、.vscode/launch.json の inputs と同じ形で読む（inputs.go）。
 // ペインと区画の項目 ui（FR-108、FR-277、FR-278）は uiSettings で読む（pane.go）。
@@ -73,6 +75,9 @@ type settings struct {
 	written map[string][][]expand.Var
 	// inputs は、設定の ${input:ID} の問いの表である（FR-298）。
 	inputs inputTable
+	// configurationFiles は、構成のファイルのパスの列である（FR-445）。書いたまま（~/ と ${userHome} を展開する前）の文字列を、書いた順に並べる。
+	// 読むのはデバッグを始めるたび（candidates）である。
+	configurationFiles []string
 	// legacy は、今までの 1 組の設定の構成である。adapters か configurations を書き、1 組の設定を書かなければ nil。
 	legacy *legacySettings
 	// ui は、ペインと区画の設定である（FR-108、FR-277、FR-278）。
@@ -187,22 +192,8 @@ func parseSettings(data []byte) (settings, error) {
 		}
 	}
 	if raw, ok := top["configurations"]; ok {
-		obj, ok := raw.(map[string]any)
-		if !ok {
-			return s, errors.New("configurations is not an object")
-		}
-		for ft, list := range obj {
-			arr, ok := list.([]any)
-			if !ok {
-				return s, fmt.Errorf("configurations.%s is not an array", ft)
-			}
-			for i, c := range arr {
-				m, ok := c.(map[string]any)
-				if !ok {
-					return s, fmt.Errorf("configurations.%s[%d] is not an object", ft, i)
-				}
-				s.configurations[ft] = append(s.configurations[ft], m)
-			}
+		if s.configurations, err = parseConfigurations(raw); err != nil {
+			return s, err
 		}
 	}
 	inputs, ierr := parseInputs(top["inputs"], true)
@@ -210,6 +201,11 @@ func parseSettings(data []byte) (settings, error) {
 		return s, ierr
 	}
 	s.inputs = inputs
+	if raw, ok := top["configurationFiles"]; ok && raw != nil {
+		if s.configurationFiles, err = parseConfigurationFiles(raw); err != nil {
+			return s, err
+		}
+	}
 	if raw, ok := top["ui"]; ok && raw != nil {
 		ui, err := parseUISettings(raw)
 		if err != nil {
@@ -217,17 +213,49 @@ func parseSettings(data []byte) (settings, error) {
 		}
 		s.ui = ui
 	}
+	s.written = configurationsWritten(data)
+	return s, nil
+}
+
+// parseConfigurations は、構成の一覧 configurations の値 raw（ファイルの種類から、構成のオブジェクトの配列への対応）を読む。
+// 設定と構成のファイル（FR-445）で同じ形を読む。
+func parseConfigurations(raw any) (map[string][]map[string]any, error) {
+	obj, ok := raw.(map[string]any)
+	if !ok {
+		return nil, errors.New("configurations is not an object")
+	}
+	out := map[string][]map[string]any{}
+	for ft, list := range obj {
+		arr, ok := list.([]any)
+		if !ok {
+			return nil, fmt.Errorf("configurations.%s is not an array", ft)
+		}
+		for i, c := range arr {
+			m, ok := c.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("configurations.%s[%d] is not an object", ft, i)
+			}
+			out[ft] = append(out[ft], m)
+		}
+	}
+	return out, nil
+}
+
+// configurationsWritten は、JSON の data の最上位の configurations の構成ごとに、利用者に聞く変数の書かれた順（writtenVars）を返す。
+// 並びは parseConfigurations の結果と同じである。読めなければ空の対応を返す（聞く順は展開の口の順になる）。
+func configurationsWritten(data []byte) map[string][][]expand.Var {
+	out := map[string][][]expand.Var{}
 	var raws struct {
 		Configurations map[string][]json.RawMessage `json:"configurations"`
 	}
 	if json.Unmarshal(data, &raws) == nil {
 		for ft, list := range raws.Configurations {
 			for _, r := range list {
-				s.written[ft] = append(s.written[ft], writtenVars(r))
+				out[ft] = append(out[ft], writtenVars(r))
 			}
 		}
 	}
-	return s, nil
+	return out
 }
 
 // parseLegacy は、今までの 1 組の設定を読む。省いた項目は defaultLegacy の値にする。
@@ -387,7 +415,8 @@ const (
 type candidate struct {
 	// name は、構成の name である。
 	name string
-	// source は、出どころ（sourceLaunchJSON など）である。
+	// source は、出どころ（sourceLaunchJSON など）である。構成のファイル（FR-445）の構成では、設定に書いたままのそのファイルのパスである。
+	// 構成のファイルのパスは絶対パスか ~/ か ${userHome}/ で始まる（parseConfigurationFiles）ので、ほかの出どころの名前と重ならない。
 	source string
 	// config は、構成（JSON のオブジェクト）である。書き換えない（使うときは deepCopy する）。
 	config map[string]any
@@ -397,7 +426,8 @@ type candidate struct {
 	legacy bool
 	// folder は、.vscode/launch.json の構成のときの ${workspaceFolder}（.vscode のあるディレクトリ）である。ほかの出どころでは空。
 	folder string
-	// inputs は、.vscode/launch.json の構成のときの、その launch.json の inputs である。ほかの出どころでは nil。
+	// inputs は、.vscode/launch.json の構成のときの、その launch.json の inputs と、構成のファイルの構成のときの、そのファイルの inputs である。
+	// ほかの出どころでは nil。${input:ID} は、これを先に引き、無ければ設定の inputs を引く。
 	inputs inputTable
 	// written は、構成に利用者に聞く変数が書かれた順である（聞く順。FR-298）。1 組の設定の構成では nil。
 	written []expand.Var
