@@ -3978,11 +3978,12 @@ Go 以外の言語と、`attach` を使うときは、`extensions.settings.dap` 
 `type`、`request`、`name` もアダプターへ送る。
 
 `<leader>dc` でデバッグを始めると、次の順に構成の候補を集め、1 つならそれで始め、2 つ以上なら中央のポップアップの一覧で選ばせる。
-一覧の項目には、出どころ（`launch.json`、`設定`、`既定`）が付く。
+一覧の項目には、出どころ（`launch.json`、`設定`、`既定`、構成のファイルのパス）が付く。
 
 1. ワークスペースの根の `.vscode/launch.json` の構成。カーソルのあるファイルのディレクトリから上へたどって見つけ、Git の根より上へはたどらない。始めるたびに読み直す
 2. 設定の `configurations` の、カーソルのあるバッファのファイルの種類の構成
-3. 今までの 1 組の設定（`adapter`、`adapterID`、`launch`）。どれも書かず、`adapters` と `configurations` も書かなければ、`dlv dap` の構成 1 つになる
+3. 設定の `configurationFiles` に書いた構成のファイルの、カーソルのあるバッファのファイルの種類の構成（下の「構成を別のファイルに書く」）。ファイルを書いた順に並べ、始めるたびに読み直す
+4. 今までの 1 組の設定（`adapter`、`adapterID`、`launch`）。どれも書かず、`adapters` と `configurations` も書かなければ、`dlv dap` の構成 1 つになる
 
 構成の値は、書いた値、`linux` の上書き（`.vscode/launch.json` だけ）、変数の展開、`envFile`、`resolveCommand` の順に当てる。
 
@@ -3994,16 +3995,64 @@ Go 以外の言語と、`attach` を使うときは、`extensions.settings.dap` 
 - `preLaunchTask`、`postDebugTask`、`serverReadyAction` を含む構成は、無視して続けるかを聞く。`compounds` は候補に出さない
 - `${pickProcess}` は、値の全体がその変数だけなら、プロセス ID を数にして送る（dlv の `attach` は数でしか受けない）
 - `resolveCommand` に書いた外部のコマンド（`{ "command": ["コマンド", "引数"], "timeoutMs": 10000 }`）は、標準入力に構成と文脈の JSON を受け、標準出力に `{"configuration": {...}}` を返す。返した値で、構成の同じ名前の項目を置き換える（`null` は消す。値の中の `${…}` は展開し直さずに文字のまま送る）。`type` は返せない（アダプターを差し替えることになるため）。`request` を返すと、その値で `launch` か `attach` か（終え方を含む）を決める。venv の python や作業ディレクトリを、始めるたびに決めるのに使う。失敗したとき、期限を超えたとき、JSON が不正なときは始めない。動いている間の `<leader>dt` で止める
-- `resolveCommand` は、利用者の設定の構成にだけ書ける。`.vscode/launch.json` の構成に書かれていれば、動かさずに知らせて始めない（リポジトリのファイルが、構成を選んだだけでコマンドを動かさないため）。アダプターの起動の方法（`adapters` の `command`、`args`、`env`、`cwd`、`transport`）は、利用者の設定だけが決め、外部のコマンドの出力と `.vscode/launch.json` からは変えられない
+- `resolveCommand` は、利用者の設定の構成（設定に書いた構成のファイルの構成を含む）にだけ書ける。`.vscode/launch.json` の構成に書かれていれば、動かさずに知らせて始めない（リポジトリのファイルが、構成を選んだだけでコマンドを動かさないため）。アダプターの起動の方法（`adapters` の `command`、`args`、`env`、`cwd`、`transport`）は、利用者の設定だけが決め、外部のコマンドの出力と `.vscode/launch.json` からは変えられない
 - 外部のコマンドが背景に子プロセスを残して終わっても、0 で終わっていれば、それまでに出した JSON を使う
 
 `<leader>dl`（`debug.runLast`）と `<leader>dr`（`debug.restart`）は、前回に選んで値を決め終えた構成を、聞き直さず、`resolveCommand` も動かし直さずに使う。
 マクロの再生の中の `<leader>dc` も、一覧を出さずに前回の構成で始める（前回が無ければ失敗する）。
 
+#### 構成を別のファイルに書く
+
+設定ファイルを公開の dotfiles で管理していて、仕事用の構成だけを別の場所に置きたいときは、構成を別のファイル（構成のファイル）に書き、そのパスを `configurationFiles` に書く。
+
+```jsonc
+// 設定ファイルの extensions.settings.dap
+"dap": {
+  "adapters": {
+    "python": { "transport": "stdio", "command": "debugpy-adapter", "aliases": ["debugpy"], "connectFrom": "connect" },
+  },
+  "configurationFiles": ["~/work-dotfiles/dap-configurations.jsonc"],
+}
+```
+
+```jsonc
+// ~/work-dotfiles/dap-configurations.jsonc
+{
+  "configurations": {
+    "python": [
+      {
+        "name": "サービスを起動",
+        "type": "python",
+        "request": "launch",
+        "module": "my_service",
+        "args": ["--port", "${input:port}"],
+        "console": "internalConsole",
+        "resolveCommand": { "command": ["my-debug-tool", "resolve", "${file}"] },
+      },
+    ],
+  },
+  "inputs": [
+    { "id": "port", "type": "promptString", "description": "ポート", "default": "8000" },
+  ],
+}
+```
+
+- パスは、絶対パスか、`~/` か `${userHome}/` で始まるパスで書く。相対パスと、ほかの変数（`${env:…}`、`${workspaceFolder}` など）は、設定の誤りになる（相対パスを受けないのは、ワークスペースや作業ディレクトリを基準にすると、開いたリポジトリの中のファイルが読まれ、その `resolveCommand` が動きうるため）
+- 構成のファイルは JSONC で、`configurations`（設定の `configurations` と同じ形）と `inputs`（設定の `inputs` と同じ形。`split` も書ける）だけを書ける
+- 構成のファイルの構成は、設定の構成と同じに扱う。`resolveCommand` を書ける。`${input:ID}` は、そのファイルの `inputs` を先に引き、無ければ設定の `inputs` を引く
+- アダプターは、構成の `type` で設定の `adapters` から引く。構成のファイルに `adapters` は書けない（アダプターの起動の方法は、設定だけが決める）
+- 一覧の項目の出どころには、設定に書いたままのパスが付く（`サービスを起動  (~/work-dotfiles/dap-configurations.jsonc)`）
+- デバッグを始めるたびに読み直す。書き換えた後に、エディタや拡張機能を起動し直さなくてよい
+- 無いファイルは、何も知らせずに読み飛ばす。同じ設定ファイルを、そのファイルが無い機械でも使える
+- 読めないファイル、JSONC として不正なファイル、形が違うファイル（`adapters` や知らない項目がある、`configurations` が配列の対応でないなど）は、そのファイルの構成を一覧に出さず、始める前にメッセージの行に「構成のファイルを読めない（そのファイルの構成を候補に出さない）: <パス>: <理由>」と出す。理由には、ファイルの中の値を入れない（JSONC の誤りでは「JSONC として不正（3 行目の 41 桁目）」のように行と桁だけを出す。桁は行の頭からのバイトで数える）。ディレクトリ、FIFO、デバイスは読まずに「通常のファイルでない」と出す。ほかに候補が無ければ、始めない。ほかの候補が 1 つだけでも、すぐには始めずに一覧で選ばせる（知らせが開始の知らせで消えないように）
+- symlink のファイルも読める（dotfiles のリポジトリから symlink で置ける）
+- `.vscode/launch.json` には `configurationFiles` を書けない。構成のファイルの中にも書けない（構成のファイルから別のファイルは足せない）
+
 #### 始めるときに聞く値
 
 構成の値に `${input:ID}` を書くと、始めるときに利用者に聞いた値に置き換える（VS Code の `launch.json` の `inputs` と同じ書き方）。
-問いの表 `inputs` は、`.vscode/launch.json` と設定の `dap` に書ける。
+問いの表 `inputs` は、`.vscode/launch.json` と設定の `dap` と、構成のファイル（上の「構成を別のファイルに書く」）に書ける。
+構成のファイルの構成は、そのファイルの `inputs` を先に引き、無ければ設定の `inputs` を引く（`.vscode/launch.json` と同じ引き方）。
 `.vscode/launch.json` の構成は、その `launch.json` の `inputs` を先に引き、無ければ設定の `inputs` を引く。
 設定の構成と、アダプターの起動の方法（`adapters` の `command`、`args` など）は、設定の `inputs` だけを引く。
 1 つの `inputs` の中に同じ `id` が 2 つあれば、後のものを使う（VS Code と同じ）。
@@ -4032,7 +4081,7 @@ Go 以外の言語と、`attach` を使うときは、`extensions.settings.dap` 
 | `default` | `promptString` では入力の初めの中身、`pickString` では先頭に置く選択肢の値 |
 | `options` | `pickString` の選択肢。文字列か、`label` と `value` の組。9 つまでは番号のキーで選ぶ問いで、10 から上は中央のポップアップの一覧で選ぶ |
 | `password` | 真なら扱えない（入力を隠して聞けないため） |
-| `split` | VS Code に無い項目で、設定の `inputs` にだけ書ける（下の「答えを分けて複数の引数にする」） |
+| `split` | VS Code に無い項目で、設定と構成のファイルの `inputs` にだけ書ける（下の「答えを分けて複数の引数にする」） |
 
 - 1 回の開始で、同じ `ID` は 1 回だけ聞く。聞く順は、構成に書いた順である（`${pickProcess}` も同じ順に並べて聞く。VS Code と同じ）。アダプターの起動の方法にだけ書いた `${input:…}` は、その後に聞く
 - 問いを `<Esc>` か `<C-c>` で取り消すと、残りを聞かずに始めない。聞いている間の `<leader>dt` でも始めない

@@ -652,7 +652,7 @@
         },
         // ${input:ID} で、始めるときに聞く値（.vscode/launch.json の inputs と同じ形）。同じ ID は 1 回の開始で 1 回だけ、構成に書いた順に聞く。
         // promptString は 1 行の入力（default は初めの中身）、pickString は options から選ばせる。command の種類と password は扱えない。
-        // split（VS Code に無い項目。この設定にだけ書け、.vscode/launch.json には書けない）が真なら、配列の要素の全体が ${input:ID} だけのとき、
+        // split（VS Code に無い項目。この設定と下の構成のファイルにだけ書け、.vscode/launch.json には書けない）が真なら、配列の要素の全体が ${input:ID} だけのとき、
         // 答えを ASCII の空白で分けた複数の要素にする（全角の空白では分けず、引用符は解かない。空白を含む引数は split の無い別の変数にする）。
         // debug.runLast（<leader>dl）と debug.restart は、前回の答えを使い、聞き直さない
         "inputs": [
@@ -662,6 +662,12 @@
           { "id": "debugpyPort", "type": "promptString", "description": "debugpy のポート", "default": "5678" },
           { "id": "remoteRoot", "type": "promptString", "description": "remoteRoot", "default": "/app" },
         ],
+        // 構成を別のファイル（構成のファイル）にも書ける。中身は {"configurations": {...}, "inputs": [...]} の JSONC で、上の configurations と
+        // inputs と同じ形。仕事用の構成だけを別のリポジトリに置き、symlink で置いたファイルを指すのに使う。
+        // パスは絶対パスか、~/ か ${userHome}/ で始める（相対パスは書けない）。デバッグを始めるたびに読み直し、無いファイルは黙って読み飛ばす。
+        // 構成のファイルの構成は resolveCommand を書けるが、adapters は書けない（アダプターはこの設定の adapters から引く）。
+        // 一覧の項目には、出どころとしてここに書いたパスが付く
+        "configurationFiles": ["~/.config/vi-imitation/dap-configurations.jsonc"],
         // デバッグの情報のペイン（<leader>du で開け閉めする）。既定は nvim-dap-view の既定（開け閉めは手で、最初は watches、下に 25%）で、
         // ここはオーナーの nvim の値（始めたら開き、すべて終わったら閉じ、最初は scopes）にした。
         // ペインの中では <Tab> と <S-Tab>（と ]v、[v）で区画を回し、区画の名前の後の [S] などのキーで直に移る

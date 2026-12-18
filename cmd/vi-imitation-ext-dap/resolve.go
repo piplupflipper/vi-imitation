@@ -115,14 +115,24 @@ var ignorableKeys = []string{"preLaunchTask", "postDebugTask", "serverReadyActio
 // req: FR-280, FR-281, FR-283, FR-288, FR-298
 func (d *debugger) prepare(ctx context.Context, inv invocation) (*runSpec, error) {
 	workDir := d.workDir(ctx)
-	cands := d.candidates(inv, workDir)
+	cands, problems := d.candidates(inv, workDir)
+	if len(problems) > 0 {
+		// 構成のファイルの誤りは、始める前に知らせる（FR-445）。候補が残らなければ、「構成が無い」の代わりにこれを理由にする。
+		msg := configFileError + ": " + strings.Join(problems, "。")
+		if len(cands) == 0 {
+			return nil, failStart("%s", msg)
+		}
+		d.showError(msg)
+	}
 	var cand candidate
-	switch len(cands) {
-	case 0:
+	switch {
+	case len(cands) == 0:
 		return nil, failStart("デバッグの構成が無い（ファイルの種類 %q。設定の configurations か .vscode/launch.json に書く）", inv.fileType)
-	case 1:
+	case len(cands) == 1 && len(problems) == 0:
 		cand = cands[0]
 	default:
+		// 構成のファイルの誤りを知らせたときは、候補が 1 つでも一覧で選ばせる。すぐに始めると、知らせが開始の知らせで消え、
+		// 利用者が誤りに気づかないまま、意図と違う構成で始まるため（#722 の実装者の決め）。
 		items := make([]ext.ViewItem, len(cands))
 		for i, c := range cands {
 			items[i] = ext.ViewItem{ID: strconv.Itoa(i), Label: c.label()}
@@ -166,12 +176,12 @@ func (d *debugger) workDir(ctx context.Context) string {
 }
 
 // candidates は、構成の候補を、.vscode/launch.json の構成（書いた順）、設定のファイルの種類の構成（書いた順）、
-// 今までの 1 組の設定の順に並べる（FR-283）。
+// 構成のファイルのファイルの種類の構成（ファイルを書いた順、その中は書いた順。FR-445）、今までの 1 組の設定の順に並べる（FR-283）。
 // launch.json は始めるたびに読み直す。読めなければ、その誤りを知らせて、設定の構成だけを候補にする。
+// 構成のファイルも始めるたびに読み直す。読めないファイルの理由は problems に返し、呼ぶ側が始める前に知らせる。
 //
-// req: FR-280, FR-281, FR-283
-func (d *debugger) candidates(inv invocation, workDir string) []candidate {
-	var out []candidate
+// req: FR-280, FR-281, FR-283, FR-445
+func (d *debugger) candidates(inv invocation, workDir string) (out []candidate, problems []string) {
 	start := inv.file
 	if start == "" {
 		start = workDir
@@ -206,10 +216,12 @@ func (d *debugger) candidates(inv invocation, workDir string) []candidate {
 	s := d.settings
 	d.mu.Unlock()
 	out = append(out, s.settingsCandidates(inv.fileType)...)
+	files, problems := d.fileCandidates(s.configurationFiles, inv.fileType)
+	out = append(out, files...)
 	if s.legacy != nil {
 		out = append(out, s.legacy.candidate())
 	}
-	return out
+	return out, problems
 }
 
 // workspaceFolder は、設定の構成と 1 組の設定の構成の ${workspaceFolder} を決める。
@@ -246,6 +258,7 @@ func (d *debugger) resolveCandidate(ctx context.Context, inv invocation, workDir
 		linuxType = applyPlatform(cfg)
 		// resolveCommand は利用者の設定の構成にだけ書ける。リポジトリの launch.json に書かれた外部のコマンドは、
 		// 構成を選んだだけで動くので、動かさずに始めない（#408 のレビューの裁定要 1 へのオーケストレータの決め）。
+		// 構成のファイル（FR-445）の構成は、利用者の設定に書いたパスのファイルなので、利用者の設定の構成として扱い、ここに当たらない。
 		if _, ok := cfg["resolveCommand"]; ok {
 			return nil, failStart("構成 %s を始めない: resolveCommand は .vscode/launch.json では扱えない（利用者の設定の構成にだけ書ける）", cand.name)
 		}
