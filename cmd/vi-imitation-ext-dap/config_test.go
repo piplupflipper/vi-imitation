@@ -772,6 +772,10 @@ func TestConfigExample(t *testing.T) {
 	if s.legacy != nil {
 		t.Error("the example keeps the default dlv dap")
 	}
+	// 構成のファイルの例（FR-445）は、パスの形の確かめを通る（ファイルは無くてよい）。
+	if len(s.configurationFiles) == 0 {
+		t.Error("the example has no configurationFiles")
+	}
 	// ペインはオーナーの nvim の値（始めたら開き、終わったら閉じ、最初はスコープ、7 つの区画）にする。
 	if u := s.ui; !u.autoOpen || !u.autoClose || u.defaultSection != secScopes || !slices.Equal(u.sections, allSections) {
 		t.Errorf("ui = %+v", u)

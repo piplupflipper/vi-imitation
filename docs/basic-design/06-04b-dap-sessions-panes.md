@@ -280,3 +280,53 @@ REPL の区画の `console` の部品を、補完を引き受けると宣言し�
 - **確かめ**: 本体が確かめた後に届くが、パスが絶対パスで行が 1 以上かは、拡張機能の側でも `Check` で確かめる（本体を通さずに届いたときのため）。ファイルがあるかと行数は見ない
 
 閉じたバッファに保存していない編集があったときは、表の行が編集の後の行のまま残り、開き直したファイルの行とずれる。#721 の前からの振る舞いで、#721 では変えていない。
+
+#### #722 の構成のファイル
+
+#722 で、DAP の拡張機能の設定に `configurationFiles`（構成のファイルのパスの列）を足した（`cmd/vi-imitation-ext-dap` の `conffiles.go`。FR-445）。
+設定ファイルを公開の dotfiles で管理し、仕事用の構成だけを別のリポジトリから symlink したファイルに置くためである（2026-12-18 のオーナーとの相談）。
+
+```jsonc
+// 設定（本体の設定ファイルの extensions.settings.dap）
+"configurationFiles": ["~/work-dotfiles/dap-configurations.jsonc"]
+
+// ~/work-dotfiles/dap-configurations.jsonc
+{
+  "configurations": {
+    "python": [
+      {
+        "name": "サービスを起動",
+        "type": "python",
+        "request": "launch",
+        "module": "my_service",
+        "console": "internalConsole",
+        "resolveCommand": { "command": ["my-debug-tool", "resolve", "${file}"] }
+      }
+    ]
+  },
+  "inputs": [{ "id": "port", "type": "promptString", "default": "8000" }]
+}
+```
+
+| 項目 | 扱い |
+|---|---|
+| パス | 絶対パスか、`~/` か `${userHome}/` で始まるパスだけを受ける。先頭の `~/` と `${userHome}` はホームディレクトリにする。相対パスと、ほかの変数（`${env:…}`、`${workspaceFolder}` など）は設定の誤りにし、今までの設定の形の誤りと同じく `initialize` を失敗させる |
+| 書ける場所 | 利用者の設定だけ。`.vscode/launch.json` は `configurationFiles` を読まない。構成のファイルの最上位には `configurations` と `inputs` しか書けないので、構成のファイルからほかのファイルを足すこともできない |
+| 形式 | JSONC（`.vscode/launch.json` と同じく `hujson` で読む）。最上位は `configurations`（設定の `configurations` と同じ形）と `inputs`（設定の `inputs` と同じ形。`split` も書ける）だけを持つオブジェクト |
+| 読む時機 | デバッグを始めるたびに読み直す（`.vscode/launch.json` と同じ）。`debug.runLast` と `debug.restart` は、前回に値を決め終えた構成を使い、読み直さない |
+| 構成の扱い | 利用者の設定の構成として扱う。`resolveCommand` を書け、`linux` の上書きは当てない。`${workspaceFolder}` は設定の構成と同じ（Git の根）。`${input:ID}` は、そのファイルの `inputs` を先に引き、無ければ設定の `inputs` を引く（`.vscode/launch.json` と同じ引き方）。アダプターは、構成の `type` で設定の `adapters` から引く |
+| `adapters` | 書けない。書かれていれば、形が違うファイルとして扱う（黙って読み捨てると、書いた人が効いていると思うため） |
+| 候補の並びと出どころ | 設定の `configurations` の後、今までの 1 組の設定の前に、ファイルを書いた順に、その中の書いた順に並べる。出どころは、設定に書いたままのパス（`サービスを起動  (~/work-dotfiles/dap-configurations.jsonc)`）。パスは `~/`、`${userHome}/`、`/` で始まるので、`launch.json`、`設定`、`既定` と重ならない |
+| 無いファイル | 誤りにせず読み飛ばし、拡張機能のログにだけ書く。壊れた symlink も無いファイルとして扱う。同じ設定ファイルを、そのファイルが無い機械でも使うためである |
+| 不正なファイル | 読めない（権限、ディレクトリ）、JSONC として不正、形が違う（最上位がオブジェクトでない、`adapters` か知らない項目がある、`configurations` と `inputs` の形が違う）ファイルは、そのファイルの構成を候補に出さない。始める前に、ファイルごとの理由を 1 つのメッセージにまとめて出す。ほかに候補が残らなければ、「構成が無い」の代わりにそのメッセージを理由にして始めない |
+| symlink | たどって読む（dotfiles から symlink で置くため） |
+
+相対パスを受けない理由は次のとおりである。
+
+- 拡張機能は、本体の設定ファイルの置き場を受け取らない（`initialize` の `settings` は、設定の値だけである）。設定ファイルのディレクトリを基準にするには、拡張機能 API を変える必要がある
+- 基準をワークスペース（`${workspaceFolder}`）か作業ディレクトリにすると、開いたリポジトリの中のファイルが読まれうる。構成のファイルの構成は `resolveCommand` で外部のコマンドを動かせるので、`.vscode/launch.json` の `resolveCommand` を断る理由（FR-282）と同じく、リポジトリの中のファイルが、構成を選んだだけでコマンドを動かせることになる
+- 絶対パスと `~/` で、dotfiles から symlink で置く使い方は足りる
+
+`configurationFiles` を書いても、今までの 1 組の設定の既定（`dlv dap`）は消さない（`adapters` か `configurations` を書いたときだけ消す。今までどおり）。
+構成のファイルの構成のアダプターは設定の `adapters` に要るので、`configurationFiles` だけを書く設定は、ふつうは作らない。
+`resolveCommand` の実行ファイルは、設定の構成と同じく解き（作業ディレクトリはワークスペースの根）、構成のファイルのディレクトリからは解かない。構成のファイルの近くに置いたスクリプトは、`~/` ではなく `${userHome}/` で書く（`resolveCommand` の `command` の要素は変数を展開するが、`~/` は展開しない）。

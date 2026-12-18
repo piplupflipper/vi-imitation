@@ -192,9 +192,11 @@ func parseSettings(data []byte) (settings, error) {
 		}
 	}
 	if raw, ok := top["configurations"]; ok {
-		if s.configurations, err = parseConfigurations(raw); err != nil {
-			return s, err
+		configs, cerr := parseConfigurations(raw)
+		if cerr != nil {
+			return s, cerr
 		}
+		s.configurations = configs
 	}
 	inputs, ierr := parseInputs(top["inputs"], true)
 	if ierr != nil {
@@ -202,9 +204,11 @@ func parseSettings(data []byte) (settings, error) {
 	}
 	s.inputs = inputs
 	if raw, ok := top["configurationFiles"]; ok && raw != nil {
-		if s.configurationFiles, err = parseConfigurationFiles(raw); err != nil {
-			return s, err
+		files, ferr := parseConfigurationFiles(raw)
+		if ferr != nil {
+			return s, ferr
 		}
+		s.configurationFiles = files
 	}
 	if raw, ok := top["ui"]; ok && raw != nil {
 		ui, err := parseUISettings(raw)
