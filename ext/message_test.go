@@ -46,9 +46,20 @@ func TestMessageJSON(t *testing.T) {
 
 	t.Run("initialize", func(t *testing.T) {
 		roundTrip(t, InitializeParams{APIVersion: APIVersion, Settings: json.RawMessage(`{"a":1}`)},
-			`{"apiVersion":"0.44.0","settings":{"a":1}}`)
-		roundTrip(t, InitializeParams{APIVersion: APIVersion}, `{"apiVersion":"0.44.0"}`)
-		roundTrip(t, InitializeResult{APIVersion: APIVersion}, `{"apiVersion":"0.44.0"}`)
+			`{"apiVersion":"0.45.0","settings":{"a":1}}`)
+		roundTrip(t, InitializeParams{APIVersion: APIVersion}, `{"apiVersion":"0.45.0"}`)
+		roundTrip(t, InitializeResult{APIVersion: APIVersion}, `{"apiVersion":"0.45.0"}`)
+	})
+	t.Run("breakpoint/edit", func(t *testing.T) {
+		roundTrip(t, BreakpointEditParams{}, `{}`)
+		roundTrip(t, BreakpointEditParams{
+			Add:    []BreakpointLocation{{Path: "/a/b.py", Line: 3, Condition: "i == 2"}},
+			Remove: []BreakpointLocation{{Path: "/a/c.py", Line: 1}},
+		}, `{"add":[{"path":"/a/b.py","line":3,"condition":"i == 2"}],"remove":[{"path":"/a/c.py","line":1}]}`)
+		roundTrip(t, BreakpointEditResult{OK: true}, `{"ok":true}`)
+		roundTrip(t, BreakpointEditResult{Reason: "x"}, `{"ok":false,"reason":"x"}`)
+		roundTrip(t, BreakpointEditResult{OK: true, NotFound: []BreakpointLocation{{Path: "/a/b.py", Line: 2}}},
+			`{"ok":true,"notFound":[{"path":"/a/b.py","line":2}]}`)
 	})
 	t.Run("register/set", func(t *testing.T) {
 		roundTrip(t, RegisterSetParams{Text: ""}, `{"text":""}`)

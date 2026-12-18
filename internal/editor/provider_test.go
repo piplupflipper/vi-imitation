@@ -2,9 +2,11 @@ package editor
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -45,6 +47,24 @@ func registerFakeProvider(s *server.Server) {
 	for _, op := range []ext.Operation{ext.OpRename, ext.OpDebugContinue, ext.OpBreakpointToggle} {
 		s.Provider(op, echo)
 	}
+	// breakpoint/apply（FR-443）は、受け取った params を JSON で "<ID> apply <JSON>" と出す。パスに reject を含めば失敗にする。
+	// 消すもののうち、パスに missing を含むものは、一致するものが無かったものとして NotFound で返す。
+	s.OnBreakpointApply(func(_ context.Context, p *ext.BreakpointEditParams) ext.BreakpointEditResult {
+		b, _ := json.Marshal(p)
+		_ = s.ShowMessage(ext.MessageInfo, fmt.Sprintf("%s apply %s", os.Getenv("FAKE_PROVIDER_ID"), b))
+		for _, l := range append(slices.Clone(p.Add), p.Remove...) {
+			if strings.Contains(l.Path, "reject") {
+				return ext.BreakpointEditResult{OK: false, Reason: "rejected"}
+			}
+		}
+		var nf []ext.BreakpointLocation
+		for _, l := range p.Remove {
+			if strings.Contains(l.Path, "missing") {
+				nf = append(nf, l)
+			}
+		}
+		return ext.BreakpointEditResult{OK: true, NotFound: nf}
+	})
 	// hover は、LSP の拡張機能と同じく、本文を問い合わせた位置の popup/show で出す。
 	s.Provider(ext.OpHover, func(_ context.Context, _ *server.Buffer, p *ext.ProviderInvokeParams) (ext.ProviderInvokeResult, error) {
 		show(p)

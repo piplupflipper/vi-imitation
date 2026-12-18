@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1199,7 +1200,7 @@ func TestShiftBreakpointsMerges(t *testing.T) {
 	bps := []bp{{line: 4, state: bpVerified}, {line: 5, state: bpUnverified}}
 	got := shiftBreakpoints(bps, []ext.Edit{{Range: ext.Range{Start: ext.Position{Line: 4}, End: ext.Position{Line: 5}}}})
 	want := []bp{{line: 4, state: bpVerified}}
-	if !slices.Equal(got, want) {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("shiftBreakpoints = %v, want %v", got, want)
 	}
 	if bps[1].line != 5 {

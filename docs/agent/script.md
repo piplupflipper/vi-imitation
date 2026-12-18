@@ -152,6 +152,17 @@ textObject/resolve に後から答えるハンドラーである。
 `type AsyncTextObjectHandler func(ctx context.Context, b *Buffer, p *ext.TextObjectResolveParams, reply func(ext.TextObjectResolveResult, error))`
 
 
+#### `server.BreakpointApplyHandler`
+
+breakpoint/applyに答えるハンドラーである。
+breakpoint.toggle を provides で名乗った提供者が登録する。ループの上で呼ばれるので、速やかに戻る
+（デバッグアダプターへの送信と応答待ちは別の goroutine で行う）。
+当てられないときは、誤りでなく OK を false にした結果と Reason を返す。
+p.Remove のうち一致するものが無かった要素は、結果の NotFound に入れる（ext.`vi-imitation --docs extension-types BreakpointEditResult`）。
+
+`type BreakpointApplyHandler func(ctx context.Context, p *ext.BreakpointEditParams) ext.BreakpointEditResult`
+
+
 #### `server.Buffer`
 
 本体のバッファの複製である。
@@ -345,6 +356,12 @@ b が nil になる場合と、結果の Transaction の BaseVersion の扱い�
   補完の確定や整形のように、拡張機能の側から始める編集に使う。
   編集を禁止したバッファへの要求は、本体が誤りの応答で断るので、IsReadOnly が true を返す誤りになる。作り直しても通らない。
   適用されると、本体は buffer/change を送り、複製はループがそれを処理した時点で更新される（Edit が戻った時点ではまだ古いことがある）。
+- `func (s *Server) EditBreakpoints(ctx context.Context, p ext.BreakpointEditParams) (ext.BreakpointEditResult, error)`: 本体へ breakpoint/edit を送り、ファイルと行を指定してブレークポイントを足し、消す。
+  本体は、breakpoint.toggle の提供者（標準では DAP の拡張機能）へ中継し、その結果を返す。
+  失敗（提供者が無い、パスが絶対パスでない、行が 1 未満など）は、誤りでなく OK を false にした結果と Reason で返る。
+  p が ext.BreakpointEditParams.Check を通らなければ、送らずに OK を false にした結果を返す。
+  古い本体（0.44.0 まで）は MethodNotFound の誤りで答える（誤りとして返る）。
+  Edit と同じく、ループの上から呼ぶと ErrEditInHandler を返す。
 - `func (s *Server) EditorState(ctx context.Context) (ext.EditorStateResult, error)`: 本体へ editor/state を送り、編集の状態（カーソルのあるバッファ、カーソル位置、モード、選択範囲、
   開いているバッファの一覧）を問い合わせる。
   Edit と同じく、ループの上から呼ぶと ErrEditInHandler を返す。
@@ -361,6 +378,8 @@ b が nil になる場合と、結果の Transaction の BaseVersion の扱い�
 - `func (s *Server) Motion(id string, h MotionHandler)`: 宣言ファイルの contributes.motions に書いた id のモーションのハンドラーを登録する。
   同じ id を 2 回登録するか（MotionAsync との重複を含む）、Serve の後に呼ぶと panic する。
 - `func (s *Server) MotionAsync(id string, h AsyncMotionHandler)`: Motion の非同期版である。
+- `func (s *Server) OnBreakpointApply(h BreakpointApplyHandler)`: breakpoint/apply のハンドラーを登録する。2 回登録するか、Serve の後に呼ぶと panic する。
+  登録していなければ、Server は OK を false にした結果と、対応していないことを表す Reason を応答する。
 - `func (s *Server) OnBufferChange(f func(ctx context.Context, e *BufferChangeEvent))`: buffer/change の差分を複製に適用したときに呼ぶ関数を登録する。Serve の後に呼ぶと panic する。
 - `func (s *Server) OnBufferClose(f func(ctx context.Context, e *BufferCloseEvent))`: buffer/close を受け取って複製を捨てたときに呼ぶ関数を登録する。Serve の後に呼ぶと panic する。
 - `func (s *Server) OnBufferDidSave(f func(ctx context.Context, e *BufferDidSaveEvent))`: buffer/didSave を受け取ったときに呼ぶ関数を登録する。Serve の後に呼ぶと panic する。

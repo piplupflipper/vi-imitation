@@ -12,7 +12,7 @@ import (
 func init() {
 	Symbols["github.com/piplupflipper/vi-imitation/ext/ext"] = map[string]reflect.Value{
 		// function, constant and variable definitions
-		"APIVersion":                    reflect.ValueOf(constant.MakeFromLiteral("\"0.44.0\"", token.STRING, 0)),
+		"APIVersion":                    reflect.ValueOf(constant.MakeFromLiteral("\"0.45.0\"", token.STRING, 0)),
 		"ActivationCommand":             reflect.ValueOf(ext.ActivationCommand),
 		"ActivationFileType":            reflect.ValueOf(ext.ActivationFileType),
 		"ActivationMotion":              reflect.ValueOf(ext.ActivationMotion),
@@ -82,6 +82,8 @@ func init() {
 		"MessageInfo":                   reflect.ValueOf(ext.MessageInfo),
 		"MessageWarning":                reflect.ValueOf(ext.MessageWarning),
 		"MethodBandSet":                 reflect.ValueOf(constant.MakeFromLiteral("\"band/set\"", token.STRING, 0)),
+		"MethodBreakpointApply":         reflect.ValueOf(constant.MakeFromLiteral("\"breakpoint/apply\"", token.STRING, 0)),
+		"MethodBreakpointEdit":          reflect.ValueOf(constant.MakeFromLiteral("\"breakpoint/edit\"", token.STRING, 0)),
 		"MethodBufferChange":            reflect.ValueOf(constant.MakeFromLiteral("\"buffer/change\"", token.STRING, 0)),
 		"MethodBufferClose":             reflect.ValueOf(constant.MakeFromLiteral("\"buffer/close\"", token.STRING, 0)),
 		"MethodBufferCreate":            reflect.ValueOf(constant.MakeFromLiteral("\"buffer/create\"", token.STRING, 0)),
@@ -238,6 +240,9 @@ func init() {
 		"BandHighlight":            reflect.ValueOf((*ext.BandHighlight)(nil)),
 		"BandLine":                 reflect.ValueOf((*ext.BandLine)(nil)),
 		"BandSetParams":            reflect.ValueOf((*ext.BandSetParams)(nil)),
+		"BreakpointEditParams":     reflect.ValueOf((*ext.BreakpointEditParams)(nil)),
+		"BreakpointEditResult":     reflect.ValueOf((*ext.BreakpointEditResult)(nil)),
+		"BreakpointLocation":       reflect.ValueOf((*ext.BreakpointLocation)(nil)),
 		"BufferChangeParams":       reflect.ValueOf((*ext.BufferChangeParams)(nil)),
 		"BufferCloseParams":        reflect.ValueOf((*ext.BufferCloseParams)(nil)),
 		"BufferCreateParams":       reflect.ValueOf((*ext.BufferCreateParams)(nil)),

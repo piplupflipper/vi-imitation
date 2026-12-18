@@ -15,7 +15,7 @@ import (
 //   - 拡張機能からのリクエスト: [EditRequest]、[EditorStateRequest]、[EditorOpenRequest]、[BufferSaveRequest]、
 //     [DiagnosticListRequest]、[ChoiceAskRequest]、[InputAskRequest]、[PopupOpenRequest]、[BufferCreateRequest]、[BufferUpdateRequest]、
 //     [BufferDisposeRequest]、[DiffStartRequest]、[PaneOpenRequest]、[EditorListRequest]、[EditorExecuteRequest]、
-//     [OptionSetRequest]、[OptionGetRequest]、[RegisterSetRequest]
+//     [OptionSetRequest]、[OptionGetRequest]、[RegisterSetRequest]、[BreakpointEditRequest]
 //   - 拡張機能からの通知: [DecorationSet]、[MessageShow]、[DiagnosticSet]、[SignSet]、[PopupShow]、[OutputAppend]、
 //     [ViewUpdate]、[ViewClose]、[ViewAppend]、[BandSet]、[VirtualTextSet]、[GutterSet]、[ConcealSet]、[NoWrapSet]
 //   - Host が作るもの: [StateChange]、[QueryResult]
@@ -413,6 +413,20 @@ func (r *RegisterSetRequest) Reply() error {
 	return r.reply(ext.RegisterSetResult{}, nil)
 }
 
+// BreakpointEditRequest は、拡張機能からの breakpoint/edit のリクエストである（ext.MethodBreakpointEdit の doc。#721。FR-443）。
+// Params は読み込んだだけで、パスと行は確かめていない（ext.BreakpointEditParams.Check の誤りは、誤りの応答でなく OK が false の
+// 結果で返すので、イベントループが確かめる）。
+type BreakpointEditRequest struct {
+	Extension string
+	Params    ext.BreakpointEditParams
+	replyOnce
+}
+
+// Reply は、拡張機能へ breakpoint/edit の結果を返す。
+func (r *BreakpointEditRequest) Reply(result ext.BreakpointEditResult) error {
+	return r.reply(result, nil)
+}
+
 // ViewUpdate は、拡張機能からの view/update の通知である。読めない部品（ext.ViewComponent.Validate の誤り）は Host が捨てる。
 type ViewUpdate struct {
 	Extension string
@@ -586,6 +600,7 @@ func (*EditorExecuteRequest) isEvent()  {}
 func (*OptionSetRequest) isEvent()      {}
 func (*OptionGetRequest) isEvent()      {}
 func (*RegisterSetRequest) isEvent()    {}
+func (*BreakpointEditRequest) isEvent() {}
 func (*ViewUpdate) isEvent()            {}
 func (*ViewClose) isEvent()             {}
 func (*ViewAppend) isEvent()            {}

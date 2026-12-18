@@ -47,6 +47,8 @@ const (
 	fakeWindow = "window"
 	// fakeSlowWindow は、fakeWindow と同じだが、知らせのたびに slowWindowDelay だけループを止める拡張機能である（window_test.go）。
 	fakeSlowWindow = "slowwindow"
+	// fakeOldProvider は、0.44.0 までの ext/server で作った breakpoint.toggle の提供者の代役である（breakpoint_test.go）。
+	fakeOldProvider = "oldprovider"
 )
 
 const (
@@ -97,6 +99,9 @@ func fakeWrite(ctx context.Context, s *server.Server, path, content string) erro
 }
 
 func runFakeExt(mode string) int {
+	if mode == fakeOldProvider {
+		return runOldProvider()
+	}
 	s := server.New()
 	// hostCtx は、ハンドラーから起こした goroutine が本体へリクエストを送るときの ctx である。
 	// ハンドラーの ctx で送ると ErrEditInHandler になる（ext/server の Edit の doc）。
@@ -408,6 +413,26 @@ func runFakeExt(mode string) int {
 				if err := s.SetRegister(hostCtx, ext.RegisterSetParams{Register: name, Text: text, Linewise: kind == "l"}); err != nil {
 					_ = s.ShowMessage(ext.MessageInfo, "setreg err="+err.Error())
 				}
+			}()
+			return ext.CommandExecuteResult{OK: true}, nil
+		})
+		// fake.bp は、引数の JSON（ext.BreakpointEditParams）で breakpoint/edit を送り、"bp ok=<OK> reason=<Reason> err=<誤り>" を出す（FR-443）。
+		// NotFound があれば、reason の後に " notFound=<JSON>" を挟む。
+		s.Command("fake.bp", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
+			var a struct{ Text string }
+			_ = json.Unmarshal(p.Args, &a)
+			var bp ext.BreakpointEditParams
+			if err := json.Unmarshal([]byte(a.Text), &bp); err != nil {
+				return ext.CommandExecuteResult{}, err
+			}
+			go func() {
+				r, err := s.EditBreakpoints(hostCtx, bp)
+				nf := ""
+				if len(r.NotFound) > 0 {
+					b, _ := json.Marshal(r.NotFound)
+					nf = " notFound=" + string(b)
+				}
+				_ = s.ShowMessage(ext.MessageInfo, fmt.Sprintf("bp ok=%v reason=%s%s err=%v", r.OK, r.Reason, nf, err))
 			}()
 			return ext.CommandExecuteResult{OK: true}, nil
 		})

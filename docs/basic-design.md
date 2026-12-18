@@ -75,6 +75,7 @@
     - [#421 のペイン](basic-design/06-04b-dap-sessions-panes.md#421-のペイン)
     - [#424 のウォッチ式、REPL、例外](basic-design/06-04b-dap-sessions-panes.md#424-のウォッチ式repl例外)
     - [#430 の REPL の補完](basic-design/06-04b-dap-sessions-panes.md#430-の-repl-の補完)
+    - [#721 のほかの拡張機能から置くブレークポイント](basic-design/06-04b-dap-sessions-panes.md#721-のほかの拡張機能から置くブレークポイント)
   - [6.5 ACP](basic-design/06-05-acp.md)
   - [6.6 スクリプト](basic-design/06-06-script.md)
   - [6.7 拡張機能をまたぐ取り決め](basic-design/06-07a-files-display-data.md)

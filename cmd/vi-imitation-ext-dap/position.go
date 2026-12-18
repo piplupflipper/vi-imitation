@@ -89,8 +89,36 @@ func shiftBreakpoints(bps []bp, edits []ext.Edit) []bp {
 	return normalize(out)
 }
 
-// normalize は、bps を行の昇順に並べ、同じ行のものを 1 つにまとめる。並べ替えは安定で、まとめるときは前のほうを残す。
+// normalize は、bps を行の昇順に並べ、同じ行のものを 1 つにまとめる（mergeBP）。並べ替えは安定である。
+// bps の中身を書き換えるので、呼び出し側は写しを渡す。
 func normalize(bps []bp) []bp {
 	slices.SortStableFunc(bps, func(a, b bp) int { return a.line - b.line })
-	return slices.CompactFunc(bps, func(a, b bp) bool { return a.line == b.line })
+	out := bps[:0]
+	for _, b := range bps {
+		if n := len(out); n > 0 && out[n-1].line == b.line {
+			out[n-1] = mergeBP(out[n-1], b)
+			continue
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+// mergeBP は、同じ行に重なった a（並びの前のほう）と b を 1 つにする。
+//
+// 利用者が手で置いたもの（asked が空）があれば、それを残し、口で足したものの指定の行（asked）は忘れる。
+// まとめた後は手で置いたものなので、口の消すもの（breakpoint/apply の Remove）では消えない（#721 の PR #723 のレビューの
+// 必須 1 と再レビューの必須 1 へのオーケストレータの決め）。忘れた指定の行で消すと、一致するものが無いものとして NotFound で返る。
+// どちらも手で置いたものなら、今までどおり前のほうを残す。どちらも口で足したものなら、前のほうを残し、指定の行を合わせる。
+func mergeBP(a, b bp) bp {
+	switch {
+	case len(a.asked) == 0:
+		return a
+	case len(b.asked) == 0:
+		return b
+	}
+	asked := slices.Concat(a.asked, b.asked)
+	slices.Sort(asked)
+	a.asked = slices.Compact(asked)
+	return a
 }

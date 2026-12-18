@@ -40,6 +40,11 @@ nvim の作りを調べた結果（#177 の「参考」。nvim v0.12.5 の runti
 - どちらも、ノーマルモードのキーとコマンドラインからは呼ばない。`provides` で名乗っても、コマンドラインの操作の名前（`:completion`、`:signatureHelp`）には足さない（`providerExCommands` と、`docs/agent/commands.md` の一覧を作る `cmd/docgen` が、`ext.Operation.Invokable` の偽の操作として除く。#679）。足すと `provider/invoke` が送られ、拡張機能が答える形を持たないためである。この除き方は、LSP の拡張機能が `provides` に `completion` を足すより前にマージする（拡張機能 API を足す PR に入れる。PR #674 のレビューの推奨 7）。インサートモードで手で出すキーは、補完の `<C-@>`（FR-420）だけである
 - `completion` と `signatureHelp` の提供者が無いバッファでは、打つたびの問い合わせを送らず、「提供者がありません」も出さない（打つたびに出るため）
 
+#721 で、ほかの拡張機能がファイルと行を指定してブレークポイントを足し、消す口（`breakpoint/edit`。5.3 の「#721 のブレークポイントを足し、消す口」。FR-443）を足した。
+本体は、`breakpoint.toggle` を名乗った提供者を、ほかの操作と同じ選び方（`exthost.Host.Provider`）で選び、`provider/invoke` でなく `breakpoint/apply` で中継する。
+選ぶときのファイルの種類は、カーソルのあるバッファでなく、置く先のファイルの種類（開いていればバッファの種類、開いていなければ名前から決めた種類）である。
+新しい操作の名前は足していないので、`provides` もコマンドラインの操作の名前も変わらない。
+
 #203 で、次のとおり実装した。
 
 - 操作の名前は `ext.Operation` の定数で、この版の API の知らない名前の `provides` は警告にして無視する（`ext.Manifest.Validate`）。`provides` だけを持つ拡張機能は `activation` を空にしてよく、操作が呼ばれた時点で起動する（`exthost.Host.Send`）
