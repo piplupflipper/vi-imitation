@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -139,6 +140,96 @@ func TestReadConfigFile(t *testing.T) {
 	}
 }
 
+// TestReadConfigFileNoValueInError は、JSONC として不正な構成のファイルの誤りの文に、ファイルの中の値のどの部分も入らず、
+// 行と桁は入ることを確かめる（PR #729 のレビューの必須 1。env に認証の情報を書きうるため）。
+// 形の違いの知らせは、項目の名前は出すが値は出さない。
+//
+// req: FR-445
+func TestReadConfigFileNoValueInError(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "secret.jsonc")
+	cases := map[string]struct{ text, pos string }{
+		"bad escape": {"{\n  \"configurations\": {\"python\": [{\"name\": \"p\", \"env\": {\"RV_TOKEN\": \"sk-SECRET\\q-999\"}}]}\n}", "2 行目"},
+		"unquoted":   {"{\"configurations\": {\"python\": [{\"env\": {\"RV_TOKEN\": sk-SECRET-UNQUOTED}}]}}", "1 行目"},
+		"tab":        {"{\"configurations\": {\"python\": [{\"env\": {\"RV_TOKEN\": \"sk-SECRET\tTAB\"}}]}}", "1 行目"},
+		"newline":    {"{\"configurations\": {\"python\": [{\"env\": {\"RV_TOKEN\": \"sk-SECRET\nNL\"}}]}}", "1 行目"},
+		"unclosed":   {"{\"env\": \"sk-SECRET-OPEN", ""},
+	}
+	for name, c := range cases {
+		writeFile(t, p, c.text)
+		_, err := readConfigFile(p)
+		if err == nil {
+			t.Errorf("%s: readConfigFile = nil error", name)
+			continue
+		}
+		msg := err.Error()
+		for _, part := range []string{"SECRET", "sk-", "999", "UNQUOTED", "TAB", "NL", "OPEN", "RV_TOKEN"} {
+			if strings.Contains(msg, part) {
+				t.Errorf("%s: error %q contains %q from the file", name, msg, part)
+			}
+		}
+		if !strings.Contains(msg, "JSONC として不正") || !strings.Contains(msg, c.pos) {
+			t.Errorf("%s: error = %q, want JSONC として不正 with %q", name, msg, c.pos)
+		}
+	}
+
+	// 形の違いは、項目の名前を出し、値は出さない。
+	writeFile(t, p, `{"oops": "sk-SECRET-VALUE", "configurations": {"python": [{"name": "x"}]}}`)
+	if _, err := readConfigFile(p); err == nil || !strings.Contains(err.Error(), `"oops"`) || strings.Contains(err.Error(), "SECRET") {
+		t.Errorf("unknown key: error = %v", err)
+	}
+	writeFile(t, p, `{"adapters": {"py": {"command": "sk-SECRET-CMD"}}}`)
+	if _, err := readConfigFile(p); err == nil || strings.Contains(err.Error(), "SECRET") {
+		t.Errorf("adapters: error = %v", err)
+	}
+	writeFile(t, p, `{"configurations": {"python": "sk-SECRET-STR"}, "inputs": [{"id": "a", "default": "sk-SECRET-DEF"}, 1]}`)
+	if _, err := readConfigFile(p); err == nil || strings.Contains(err.Error(), "SECRET") {
+		t.Errorf("shape: error = %v", err)
+	}
+	writeFile(t, p, `{"inputs": [{"id": "a", "default": "sk-SECRET-DEF"}, "sk-SECRET-ITEM"]}`)
+	if _, err := readConfigFile(p); err == nil || strings.Contains(err.Error(), "SECRET") {
+		t.Errorf("inputs: error = %v", err)
+	}
+}
+
+// TestReadConfigFileSpecial は、通常のファイルでないもの（FIFO、symlink の先の FIFO、デバイス）を、開いて読まずに誤りにすることを確かめる
+// （PR #729 のレビューの推奨 1。FIFO を読むと始める準備が終わらない）。symlink の先が通常のファイルなら読む（TestReadConfigFile）。
+//
+// req: FR-445
+func TestReadConfigFileSpecial(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "fifo.jsonc")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.jsonc")
+	if err := os.Symlink(fifo, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{fifo, link, os.DevNull} {
+		done := make(chan error, 1)
+		go func() {
+			_, err := readConfigFile(p)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "通常のファイルでない") {
+				t.Errorf("readConfigFile(%s) = %v, want not a regular file", p, err)
+			}
+		case <-time.After(2 * time.Second):
+			// 読みに入って止まった。テストの終わりに書き手を開いて解く。
+			t.Errorf("readConfigFile(%s) blocked", p)
+			if f, err := os.OpenFile(fifo, os.O_WRONLY, 0); err == nil {
+				_ = f.Close()
+			}
+			if err := <-done; err != nil {
+				t.Logf("readConfigFile(%s) after unblocking: %v", p, err)
+			}
+		}
+	}
+}
+
 // noMessage は、しばらくの間、text を含む message/show が届かないことを確かめる。
 func (h *host) noMessage(text string) {
 	h.t.Helper()
@@ -228,7 +319,7 @@ func TestConfigurationFiles(t *testing.T) {
 	h.stopAndWait()
 
 	// 不正なファイルと形の違うファイルは、そのファイルの構成を出さずに、始める前に知らせる。
-	writeFile(t, work, `{"configurations": {`)
+	writeFile(t, work, `{"configurations": {"python": [{"env": {"RV_TOKEN": "sk-SECRET\q-999"}}]}}`)
 	writeFile(t, linked, `{"adapters": {"fake": {"command": "/bin/sh"}}, "configurations": {"python": [{"name": "X", "type": "fake", "request": "launch"}]}}`)
 	h.mustExec(cmdStart, 0)
 	m := h.waitMessage(configFileError)
@@ -239,6 +330,10 @@ func TestConfigurationFiles(t *testing.T) {
 	}
 	if strings.Contains(m.Text, "missing") {
 		t.Errorf("message = %q, mentions the missing file", m.Text)
+	}
+	// 誤りの文に、ファイルの中の値を入れない（PR #729 のレビューの必須 1）。
+	if strings.Contains(m.Text, "SECRET") || strings.Contains(m.Text, "/bin/sh") || !strings.Contains(m.Text, "1 行目") {
+		t.Errorf("message = %q, want the position without values", m.Text)
 	}
 	// 知らせたときは、候補が 1 つ（設定の S）でも一覧で選ばせる（知らせが開始の知らせで消えないように）。
 	p = h.waitPane()
@@ -265,7 +360,7 @@ func TestConfigurationFilesNoCandidate(t *testing.T) {
 	h.openFT(srcPath, "python")
 	h.mustExec(cmdStart, 0)
 	m := h.waitMessage(configFileError)
-	if !strings.Contains(m.Text, "知らない項目 oops") {
+	if !strings.Contains(m.Text, `知らない項目 "oops"`) {
 		t.Errorf("message = %q", m.Text)
 	}
 	select {

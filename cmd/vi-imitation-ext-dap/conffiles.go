@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -120,11 +122,27 @@ type configFile struct {
 
 // readConfigFile は、path の構成のファイルを JSONC として読む（hujson で JSON に直してから UseNumber で読む）。
 // ファイルが無ければ（壊れた symlink を含む）nil と nil を返す。symlink はたどって読む。
-// 読めない、JSONC として不正、最上位がオブジェクトでない、configurations と inputs のほかの項目がある、
+// 読めない、通常のファイルでない、JSONC として不正、最上位がオブジェクトでない、configurations と inputs のほかの項目がある、
 // configurations と inputs の形が違うときは誤りを返す。
+//
+// 誤りの文には、ファイルの中の値を入れない（構成の env に認証の情報を書きうるため。PR #729 のレビューの必須 1）。
+// 入れるのは、行と桁、ファイルの中身に由来しない固定の文と、項目の名前（キー）と配列の位置だけである（jsoncError）。
+//
+// 通常のファイルでないもの（ディレクトリ、FIFO、デバイス）は、開かずに誤りにする。
+// FIFO を開いて読むと、書き手が来るまで始める準備が終わらず、debug.terminate でも取り消せないため（同じレビューの推奨 1）。
 //
 // req: FR-445
 func readConfigFile(path string) (*configFile, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, errors.New("通常のファイルでない（ディレクトリ、FIFO、デバイスは読まない）")
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -134,11 +152,11 @@ func readConfigFile(path string) (*configFile, error) {
 	}
 	std, err := hujson.Standardize(data)
 	if err != nil {
-		return nil, fmt.Errorf("JSONC として不正: %w", err)
+		return nil, jsoncError(err, nil)
 	}
 	v, err := decodeJSON(std)
 	if err != nil {
-		return nil, fmt.Errorf("JSONC として不正: %w", err)
+		return nil, jsoncError(err, std)
 	}
 	top, ok := v.(map[string]any)
 	if !ok {
@@ -149,7 +167,7 @@ func readConfigFile(path string) (*configFile, error) {
 		case k == "adapters":
 			return nil, errors.New("adapters は書けない（アダプターの起動の方法は、設定の adapters だけが決める）")
 		case !slices.Contains(configFileKeys, k):
-			return nil, fmt.Errorf("知らない項目 %s がある（configurations と inputs だけを書ける）", k)
+			return nil, fmt.Errorf("知らない項目 %q がある（configurations と inputs だけを書ける）", k)
 		}
 	}
 	cf := &configFile{configurations: map[string][]map[string]any{}}
@@ -163,6 +181,35 @@ func readConfigFile(path string) (*configFile, error) {
 	}
 	cf.written = configurationsWritten(std)
 	return cf, nil
+}
+
+// errInvalidJSONC は、構成のファイルが JSONC として不正なことを表す。文はファイルの中身に由来しない固定の文である。
+var errInvalidJSONC = errors.New("JSONC として不正")
+
+// jsoncError は、JSONC として読めなかった誤り err を、行と桁だけを添えた errInvalidJSONC にする。
+// err の文は使わない。hujson は読めなかった字句（不正なエスケープを含む文字列、引用符の無い値）を、
+// encoding/json は読めなかった文字を、誤りの文にそのまま入れるため（PR #729 のレビューの必須 1）。
+//
+// hujson の誤りは文の頭の「hujson: line L, column C:」から行と桁を取る（hujson の Parse の書式。桁は行の頭からのバイトで数える）。
+// encoding/json の構文の誤りは、std（hujson が標準の JSON に直したもの）の中のバイトの位置から行と桁を数える。
+// 位置が分からなければ、行と桁を添えない。
+func jsoncError(err error, std []byte) error {
+	line, column := 0, 0
+	var se *json.SyntaxError
+	switch {
+	case errors.As(err, &se) && std != nil && se.Offset >= 0 && int(se.Offset) <= len(std):
+		n := int(se.Offset)
+		line = 1 + bytes.Count(std[:n], []byte("\n"))
+		column = 1 + n - (bytes.LastIndexByte(std[:n], '\n') + 1)
+	default:
+		if _, serr := fmt.Sscanf(err.Error(), "hujson: line %d, column %d:", &line, &column); serr != nil {
+			line, column = 0, 0
+		}
+	}
+	if line <= 0 || column <= 0 {
+		return errInvalidJSONC
+	}
+	return fmt.Errorf("%w（%d 行目の %d 桁目）", errInvalidJSONC, line, column)
 }
 
 // candidates は、構成のファイルのうち、ファイルの種類 fileType の構成を、書いた順に候補にする。source は設定に書いたままのパスである。
