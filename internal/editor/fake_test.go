@@ -411,6 +411,20 @@ func runFakeExt(mode string) int {
 			}()
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
+		// fake.bp は、引数の JSON（ext.BreakpointEditParams）で breakpoint/edit を送り、"bp ok=<OK> reason=<Reason> err=<誤り>" を出す（FR-443）。
+		s.Command("fake.bp", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
+			var a struct{ Text string }
+			_ = json.Unmarshal(p.Args, &a)
+			var bp ext.BreakpointEditParams
+			if err := json.Unmarshal([]byte(a.Text), &bp); err != nil {
+				return ext.CommandExecuteResult{}, err
+			}
+			go func() {
+				r, err := s.EditBreakpoints(hostCtx, bp)
+				_ = s.ShowMessage(ext.MessageInfo, fmt.Sprintf("bp ok=%v reason=%s err=%v", r.OK, r.Reason, err))
+			}()
+			return ext.CommandExecuteResult{OK: true}, nil
+		})
 		// fake.list は、引数の一覧（tabs、commands、keys、registers、jumps）を editor/list で問い合わせ、結果の JSON を出す（FR-107）。
 		s.Command("fake.list", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
 			var a struct{ Text string }

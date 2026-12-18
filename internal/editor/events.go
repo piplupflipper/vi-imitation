@@ -66,6 +66,8 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 			}
 		} else if t, ok := ev.Tag.(insertResolveTag); ok {
 			e.insertResolved(t, ev) // インサートモードの補完の候補の解決（insertcomplete.go。FR-425）
+		} else if t, ok := ev.Tag.(breakpointTag); ok {
+			e.breakpointApplied(t, ev) // ブレークポイントを足し、消す口の中継（breakpoint.go。FR-443）
 		} else if t, ok := ev.Tag.(insertSigTag); ok {
 			// インサートモードのシグネチャ（insertsig.go。FR-428）。問い合わせた client で当てる。
 			if t.c.attached() {
@@ -128,6 +130,8 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 		e.optionGetRequest(ev)
 	case *exthost.RegisterSetRequest:
 		e.registerSetRequest(ev) // 拡張機能がレジスターへ入れる口（regset.go。FR-315）
+	case *exthost.BreakpointEditRequest:
+		e.breakpointEditRequest(ev) // ブレークポイントを足し、消す口（breakpoint.go。FR-443）
 	case *exthost.ViewUpdate:
 		e.viewUpdate(ev)
 	case *exthost.ViewClose:

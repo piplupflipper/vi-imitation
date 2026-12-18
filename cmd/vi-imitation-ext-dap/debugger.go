@@ -78,6 +78,7 @@ const (
 // bp は、1 つのブレークポイントである。
 type bp struct {
 	// line は、0 から数えた行で、拡張機能の持つバッファの複製の現在のバージョン番号の位置を指す。
+	// バッファを開いていないファイル（breakpoint/apply で置いたもの、閉じたバッファのもの）では、ファイルの行を指す。
 	line  int
 	state bpState
 	// cond は、条件付きのブレークポイント（breakpoint.conditional）の条件の式である。条件の無いものは空。
@@ -129,7 +130,8 @@ type execPoint struct {
 // debugger は、DAP の拡張機能の状態である。
 //
 // ブレークポイントは、ファイルの絶対パスごとに持つ（基本設計 6.4、6.7 のバッファのパス）。
-// バッファを閉じても、デバッグを終えても消さない。
+// バッファを閉じても、デバッグを終えても消さない。開いていないファイルのもの（ほかの拡張機能が breakpoint/edit で置いたもの。#721）も
+// 同じく持ち、デバッグ中なら setBreakpoints で送る。印（sign/set）は開いているバッファにだけ送り、開いたときに送る（onBufferOpen。FR-444）。
 //
 // 状態は mu で守る。Server のループ（コマンドのハンドラーとフック）と、デバッグの goroutine（session）の両方から触る。
 // mu を持ったまま待つ処理（DAP や本体への request）を行わない。
@@ -436,6 +438,7 @@ func (d *debugger) newServer() *server.Server {
 	}
 	s.ProviderAsync(ext.OpDebugToggleUI, d.asyncProvider(d.noArgs(d.toggleUI)))
 	s.ConsoleCompleteAsync(d.onConsoleComplete)
+	s.OnBreakpointApply(d.applyBreakpointEdit)
 	s.OnShutdown(func(context.Context, *server.ShutdownEvent) { d.shutdown() })
 	return s
 }
@@ -767,6 +770,10 @@ func (d *debugger) onInitialize(_ context.Context, e *server.InitializeEvent) er
 	return nil
 }
 
+// onBufferOpen は、開いたバッファのパスを覚え、そのファイルにブレークポイントか実行位置があれば印を送る。
+// 開いていない間に置いたもの（breakpoint/apply。#721）と、閉じた後も持ち続けたものの印は、ここで出る。
+//
+// req: FR-444
 func (d *debugger) onBufferOpen(_ context.Context, e *server.BufferOpenEvent) {
 	path := e.Buffer.Path()
 	if path == "" {
@@ -946,6 +953,73 @@ func (d *debugger) sendBreakpointsAll(targets []*session, paths []string, wait b
 		w.resolve(ext.ProviderInvokeResult{OK: true})
 	}()
 	return ext.ProviderInvokeResult{}, w
+}
+
+// applyBreakpointEdit は、本体が中継した breakpoint/apply（ほかの拡張機能の breakpoint/edit。ext.MethodBreakpointEdit の doc）で、
+// ファイルと行を指定してブレークポイントを足し、消す（#721）。
+//
+// 消すものを先に、足すものを後に当てる。足すものは、その行に無ければ置き、あれば Condition が空でないときだけ条件を置き換える。
+// 消すものは、その行のものだけを消す。ほかの行（利用者が手で置いたもの）は変えない。
+// 行は 1 から数えた行で、この拡張機能の行（0 から）へ直す。ファイルを開いていれば、複製の今の版の行として扱う（本体が開いている
+// バッファの行で数えて確かめた後に送るのと同じ）。開いていないファイルのブレークポイントも同じ表（bps）に持ち、印は送らない。
+// そのファイルを開いたときに onBufferOpen が印を送る（FR-444）。
+// 列が変わったファイルだけ、印を送り（開いていれば）、デバッグ中なら setBreakpoints を送る。デバッグアダプターの応答は待たない。
+//
+// req: FR-443, FR-444
+func (d *debugger) applyBreakpointEdit(_ context.Context, p *ext.BreakpointEditParams) ext.BreakpointEditResult {
+	if err := p.Check(); err != nil {
+		return ext.BreakpointEditResult{OK: false, Reason: err.Error()}
+	}
+	d.mu.Lock()
+	var changed []string
+	edit := func(path string, f func([]bp) ([]bp, bool)) {
+		bps, ok := f(slices.Clone(d.bps[path]))
+		if !ok {
+			return
+		}
+		if len(bps) == 0 {
+			delete(d.bps, path)
+		} else {
+			d.bps[path] = bps
+		}
+		if !slices.Contains(changed, path) {
+			changed = append(changed, path)
+		}
+	}
+	for _, b := range p.Remove {
+		line := b.Line - 1
+		edit(b.Path, func(bps []bp) ([]bp, bool) {
+			i := slices.IndexFunc(bps, func(x bp) bool { return x.line == line })
+			if i < 0 {
+				return nil, false
+			}
+			return slices.Delete(bps, i, i+1), true
+		})
+	}
+	for _, b := range p.Add {
+		line, cond := b.Line-1, strings.TrimSpace(b.Condition)
+		edit(b.Path, func(bps []bp) ([]bp, bool) {
+			i := slices.IndexFunc(bps, func(x bp) bool { return x.line == line })
+			switch {
+			case i < 0:
+				return normalize(append(bps, bp{line: line, state: bpPending, cond: cond})), true
+			case cond != "" && bps[i].cond != cond:
+				bps[i] = bp{line: line, state: bpPending, cond: cond}
+				return bps, true
+			}
+			return nil, false
+		})
+	}
+	for _, path := range changed {
+		d.gens[path]++
+		d.publishLocked(path)
+	}
+	targets := d.configuredLocked()
+	d.mu.Unlock()
+	if len(targets) > 0 && len(changed) > 0 {
+		d.sendBreakpointsAll(targets, changed, false)
+	}
+	return ext.BreakpointEditResult{OK: true}
 }
 
 // clearBreakpoints は、すべてのファイルのブレークポイントを消す（本体の操作 breakpoint.clear）。

@@ -17,6 +17,30 @@ $/cancel の params である。
 - `id`（Go では `ID`、`json.RawMessage`）: 取り消すリクエストの JSON-RPC の id である。
   id は数値と文字列のどちらでもよいので、受け取った形のまま持つ。
 
+#### `BreakpointEditParams`
+
+breakpoint/edit と breakpoint/apply の params である。
+
+- `add`（`[]BreakpointLocation`、省ける）: 足すブレークポイントである。
+- `remove`（`[]BreakpointLocation`、省ける）: 消すブレークポイントである。Condition は読まない。
+
+#### `BreakpointLocation`
+
+ファイルの 1 つの行のブレークポイントである（breakpoint/edit と breakpoint/apply の要素）。
+
+- `path`（`string`）: ファイルの絶対パスである。本体はバッファのパスと同じく filepath.Clean で整え、シンボリックリンクは解決しない
+  。
+- `line`（`int`）: 1 から数えた行である（Vim と同じ数え方。Position.Line の 0 から数える行とは違う）。
+- `condition`（`string`、省ける）: 条件付きのブレークポイントの条件の式である。前後の空白は除く。BreakpointEditParams.Add でだけ読み、
+  空なら、新しく置くものは条件の無いものになり、既にあるものの条件は変えない。Remove では読まない。
+
+#### `BreakpointEditResult`
+
+breakpoint/edit と breakpoint/apply の result である。
+
+- `ok`（Go では `OK`、`bool`）: すべての要素を当てたかである。
+- `reason`（`string`、省ける）: OK が false のときの理由である。利用者に見せてよい文である。
+
 #### `BufferChangeParams`
 
 buffer/change の params である。

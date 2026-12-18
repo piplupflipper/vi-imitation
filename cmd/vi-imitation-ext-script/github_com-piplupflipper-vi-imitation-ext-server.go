@@ -48,6 +48,7 @@ func init() {
 		"AsyncProviderHandler":          reflect.ValueOf((*server.AsyncProviderHandler)(nil)),
 		"AsyncSignatureHelpHandler":     reflect.ValueOf((*server.AsyncSignatureHelpHandler)(nil)),
 		"AsyncTextObjectHandler":        reflect.ValueOf((*server.AsyncTextObjectHandler)(nil)),
+		"BreakpointApplyHandler":        reflect.ValueOf((*server.BreakpointApplyHandler)(nil)),
 		"Buffer":                        reflect.ValueOf((*server.Buffer)(nil)),
 		"BufferChangeEvent":             reflect.ValueOf((*server.BufferChangeEvent)(nil)),
 		"BufferCloseEvent":              reflect.ValueOf((*server.BufferCloseEvent)(nil)),

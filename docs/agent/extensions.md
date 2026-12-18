@@ -7,7 +7,7 @@
 拡張機能の標準エラー出力は、本体の記録（`--log` のファイル）に 1 行ずつ残る（`vi-imitation --docs debugging`）。
 
 <!-- generated:api-version:begin -->
-この本体の拡張機能 API の版は `0.44.0` である（`initialize` の `apiVersion`）。
+この本体の拡張機能 API の版は `0.45.0` である（`initialize` の `apiVersion`）。
 <!-- generated:api-version:end -->
 
 Go で書くときは、Go のモジュール `github.com/piplupflipper/vi-imitation` の公開パッケージ `ext`（メッセージの型）と `ext/server`（メッセージのループ、バッファの写し、ハンドラーの登録。`vi-imitation --docs script` に一覧がある）を使える。
@@ -321,6 +321,7 @@ params と result の型の項目は、`vi-imitation --docs extension-types <型
 #### 本体から拡張機能へ
 
 - `$/cancel`: 通知。params は `CancelParams`。
+- `breakpoint/apply`: リクエスト。params は `BreakpointEditParams`、result は `BreakpointEditResult`。本体が、拡張機能から受けた breakpoint/edit を、breakpoint.toggle を provides で名乗った提供者へ中継する（API 0.45.0 で足した）。本体はパスを filepath.Clean で整え、行と足すファイルを確かめてから送る。提供者は、ブレークポイントの列を変えて印を送り（開いているバッファだけ）、デバッグ中なら setBreakpoints を送り、デバッグアダプターの応答を待たずに答える。
 - `buffer/change`: 通知。params は `BufferChangeParams`。
 - `buffer/close`: 通知。params は `BufferCloseParams`。
 - `buffer/didSave`: 通知。params は `BufferDidSaveParams`。
@@ -352,6 +353,7 @@ params と result の型の項目は、`vi-imitation --docs extension-types <型
 #### 拡張機能から本体へ
 
 - `band/set`: 通知。params は `BandSetParams`。窓の表示領域の上の端に、何行かを重ねて描く帯を置く（nvim-treesitter-context の窓に当たる）。本体は、拡張機能と窓の組ごとに最後に届いた帯を持ち、窓のバッファが Buffer のときだけ描く。行の無い帯（Lines が空）は、その組の帯を消す。拡張機能が異常で終わるか止まったら、その拡張機能の帯をすべて消す。1 つの窓に複数の拡張機能の帯があれば、拡張機能の ID の順に上から並べる。帯はカーソルの行を隠さない。本体は、帯の行数がカーソルの表示領域の中の行（上から数えた行数）を超えるとき、帯の上の行から削って、カーソルの行より上に収める（nvim-treesitter-context の calc_max_lines と trim_scope の既定の outer と同じ）。帯の下に隠れた本文の行のために、スクロールの余白は足さない（nvim-treesitter-context と同じ）。古い本体（0.16.0 まで）は、知らない通知として捨てる（ログに残すだけ）。
+- `breakpoint/edit`: リクエスト。params は `BreakpointEditParams`、result は `BreakpointEditResult`。拡張機能が、ファイルのパスと行を指定してブレークポイントを足し、消す（API 0.45.0 で足した）。本体は、パスと行を確かめた後、ファイルの種類ごとに breakpoint.toggle の提供者を選び、breakpoint/apply で中継する。提供者が無い、パスが絶対パスでない、行が 1 未満、足すファイルが無い、足す行がファイルの行数を超える、のどれかなら、提供者へ送らずに OK を false にした結果と理由を返す。
 - `buffer/create`: リクエスト。params は `BufferCreateParams`、result は `BufferCreateResult`。
 - `buffer/dispose`: リクエスト。params は `BufferDisposeParams`、result は `BufferDisposeResult`。
 - `buffer/edit`: リクエスト。params は `BufferEditParams`、result は `BufferEditResult`。編集を禁止したバッファへの要求は、result ではなく、code が ErrorCodeReadOnly（-32001） の誤りの応答で断る。
