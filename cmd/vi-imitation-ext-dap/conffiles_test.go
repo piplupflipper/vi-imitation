@@ -240,7 +240,12 @@ func TestConfigurationFiles(t *testing.T) {
 	if strings.Contains(m.Text, "missing") {
 		t.Errorf("message = %q, mentions the missing file", m.Text)
 	}
-	// 候補が 1 つ（設定の S）なら、知らせた後にそれで始める。
+	// 知らせたときは、候補が 1 つ（設定の S）でも一覧で選ばせる（知らせが開始の知らせで消えないように）。
+	p = h.waitPane()
+	if want := []string{"S  (設定)"}; !slices.Equal(p.labels(), want) {
+		t.Fatalf("items with broken files = %q, want %q", p.labels(), want)
+	}
+	h.selectItem(p.id, p.itemID(t, "S  (設定)"))
 	h.waitArgs("launch")
 	h.waitSigns(bp2, exec2)
 	h.stopAndWait()

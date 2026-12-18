@@ -125,12 +125,14 @@ func (d *debugger) prepare(ctx context.Context, inv invocation) (*runSpec, error
 		d.showError(msg)
 	}
 	var cand candidate
-	switch len(cands) {
-	case 0:
+	switch {
+	case len(cands) == 0:
 		return nil, failStart("デバッグの構成が無い（ファイルの種類 %q。設定の configurations か .vscode/launch.json に書く）", inv.fileType)
-	case 1:
+	case len(cands) == 1 && len(problems) == 0:
 		cand = cands[0]
 	default:
+		// 構成のファイルの誤りを知らせたときは、候補が 1 つでも一覧で選ばせる。すぐに始めると、知らせが開始の知らせで消え、
+		// 利用者が誤りに気づかないまま、意図と違う構成で始まるため（#722 の実装者の決め）。
 		items := make([]ext.ViewItem, len(cands))
 		for i, c := range cands {
 			items[i] = ext.ViewItem{ID: strconv.Itoa(i), Label: c.label()}
