@@ -65,6 +65,9 @@ type launchFile struct {
 // readLaunchJSON は、folder の .vscode/launch.json を JSONC として読む（hujson で JSON に直してから UseNumber で読む）。
 // version は読まない。compounds は候補にしない。presentation.hidden が真の構成は候補から外す。inputs は ${input:ID} の問いの表にする。
 //
+// 誤りの文には、ファイルの中の値を入れない（構成の env に認証の情報を書きうるため。#730。構成のファイルの readConfigFile と同じ）。
+// 入れるのは、ファイルのパス、行と桁、ファイルの中身に由来しない固定の文と、項目の名前（キー）と配列の位置だけである（jsoncError）。
+//
 // req: FR-281, FR-298
 func readLaunchJSON(folder string) (*launchFile, error) {
 	path := filepath.Join(folder, launchJSONPath)
@@ -77,11 +80,11 @@ func readLaunchJSON(folder string) (*launchFile, error) {
 	}
 	std, err := hujson.Standardize(data)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, fmt.Errorf("%s: %w", path, jsoncError(err, nil))
 	}
 	v, err := decodeJSON(std)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, fmt.Errorf("%s: %w", path, jsoncError(err, std))
 	}
 	top, ok := v.(map[string]any)
 	if !ok {

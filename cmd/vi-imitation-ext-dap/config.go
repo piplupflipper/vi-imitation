@@ -465,6 +465,7 @@ func (s *settings) settingsCandidates(fileType string) []candidate {
 
 // lookupAdapter は、構成の候補 c のアダプターを返す。1 組の設定の構成なら、そのアダプターである。
 // ほかの構成は、type で設定の adapters（aliases を含む）から引く。
+// 誤りの文には、構成の名前と項目の名前だけを入れ、type の値は入れない（#730。構成の中の値を誤りの文に入れない）。
 func (s *settings) lookupAdapter(c candidate) (*adapterDef, error) {
 	if c.adapter != nil {
 		return c.adapter, nil
@@ -475,7 +476,7 @@ func (s *settings) lookupAdapter(c candidate) (*adapterDef, error) {
 	}
 	a, ok := s.adapters[t]
 	if !ok {
-		return nil, fmt.Errorf("構成 %s の type %s のアダプターが設定の adapters に無い", c.name, t)
+		return nil, fmt.Errorf("構成 %s の type に合うアダプターが設定の adapters に無い（type には adapters のキーか aliases の名前を書く）", c.name)
 	}
 	return a, nil
 }
