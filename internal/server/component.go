@@ -358,7 +358,7 @@ func (s *Server) openPane(from string, view uint64, dir string, opts editor.Pane
 	}
 	ctx, cancel := context.WithTimeout(s.muxContext(), splitWait(m))
 	defer cancel()
-	ctx, done := s.traceSplit(ctx, m, from)
+	ctx, done, _ := s.traceSplit(ctx, m, from)
 	_, err = m.SplitPane(ctx, mux.SplitOptions{
 		Target: from, Direction: paneDirection(opts.Direction), Size: opts.Size, Cells: opts.Cells, Whole: opts.Whole,
 		Command: cmd, Focus: opts.Focus, Keep: opts.Keep,
@@ -392,19 +392,22 @@ func paneDirection(d ext.PaneDirection) mux.Direction {
 // traceSplit は、herdr app の中なら、mod への分割の依頼の各段の長さを ctx に書かせ（mux.WithHerdrAppTiming）、
 // 戻り値の done で調べるための記録（split）に書く（#465）。herdr app の外なら ctx をそのまま返し、done は何もしない。
 // 記録には、traceSplit を呼んだときと done を呼んだときの本体の動くマシンの負荷（/proc/loadavg）も添える（#585。loadKV）。
+// done の extra は、行に足す名前と値の組である（見比べの版の幅を戻す狙い。#735）。
+// 3 つ目の戻り値は、依頼の各段の長さと mod の材料（done の後に読む。herdr app の外では nil）である（幅を戻す分割の結果を読むため。#735）。
 //
 // req: FR-335
-func (s *Server) traceSplit(ctx context.Context, m mux.Mux, from string) (context.Context, func(error)) {
+func (s *Server) traceSplit(ctx context.Context, m mux.Mux, from string) (context.Context, func(error, ...any), *mux.HerdrAppTiming) {
 	if m.Kind() != mux.KindHerdrApp {
-		return ctx, func(error) {}
+		return ctx, func(error, ...any) {}, nil
 	}
 	tm := new(mux.HerdrAppTiming)
 	load := readLoad()
 	started := time.Now()
-	return mux.WithHerdrAppTiming(ctx, tm), func(err error) {
+	return mux.WithHerdrAppTiming(ctx, tm), func(err error, extra ...any) {
 		kv := append([]any{"target", from, "err", err, "ms", time.Since(started).Milliseconds()}, timingKV(*tm)...)
+		kv = append(kv, extra...)
 		s.trace("split", append(kv, loadKV(load, readLoad())...)...)
-	}
+	}, tm
 }
 
 // timingKV は、mod への依頼の各段の長さ tm を、調べるための記録の名前と値の組（ミリ秒）にする（#465）。
@@ -462,6 +465,20 @@ func herdrHint(err error) error {
 	return err
 }
 
+// newComponentTerm は、Hello が h の部品の client の接続の口と番号を作る。分割したペインの部品（KindPane。変更ファイルの木など）なら、
+// その幅も覚えさせる（watchWidth）。見比べの版を開き直すときに、閉じた版の幅を受け取ったペインを mod が確かめるのに使う（#735。leftWidths）。
+// 口の attach の前に呼ぶ。
+//
+// req: FR-450
+func (s *Server) newComponentTerm(h protocol.Hello) (*clientTerm, editor.ClientID) {
+	t := s.newTerm()
+	id := editor.ClientID(s.nextID.Add(1))
+	if h.Kind == protocol.KindPane {
+		s.watchWidth(t, id, h)
+	}
+	return t, id
+}
+
 // serveComponent は、部品の client の接続 conn を、Hello の View の部品を開いた元の client に繋ぐ（editor.Editor.AttachComponent）。
 // 部品が無ければ（部品の client が繋ぐ前に閉じた）、理由の無い終わりの知らせで断る（部品の client は黙って終わり、
 // 端末多重化ソフトのポップアップかペインが閉じる）。
@@ -474,8 +491,7 @@ func (s *Server) serveComponent(a *acceptor, conn protocol.ServerConn, h protoco
 		return
 	default:
 	}
-	t := s.newTerm()
-	id := editor.ClientID(s.nextID.Add(1))
+	t, id := s.newComponentTerm(h)
 	if s.herdrPopups != nil && h.Kind == protocol.KindPopup {
 		// herdr app の窓の中の部品の client の桁と行を、調べるための記録に書く（#473。窓の大きさと、中で描く桁と行を突き合わせるため）。
 		// 待たせた client（#459）は、窓に出る前の大きさで繋ぎ、窓に出た後に大きさの変化を知らせる。view は Hello の View（待たせた client では待ちの番号）である。

@@ -199,6 +199,16 @@ type Request struct {
 	Focus     bool     `json:"focus"`
 	Terminal  string   `json:"terminal,omitempty"`
 	Keep      string   `json:"keep,omitempty"`
+	// Restore は、split の left で、割った後の新しいペインと元のペインの桁数を合わせる狙いである（#735）。
+	Restore *Restore `json:"restore,omitempty"`
+}
+
+// Restore は、split の依頼の restore である（internal/mux の herdrAppRestore と同じ形。#735）。
+type Restore struct {
+	New    int            `json:"new"`
+	From   int            `json:"from"`
+	Gone   string         `json:"gone,omitempty"`
+	Others map[string]int `json:"others,omitempty"`
 }
 
 // Reply は、mod が書き返す結果である（internal/mux の herdrAppReply と同じ形）。

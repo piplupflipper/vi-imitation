@@ -124,6 +124,9 @@ type Server struct {
 	relaySeq atomic.Uint64
 	// tracer は、herdr app の調べるための記録の書き手である（herdrpopup.go）。Close の後は書かない。
 	tracer herdrTracer
+	// leftWidths は、herdr app の中で、見比べの版のペインを開き直すときに戻す幅を覚える（#735。leftwidth.go）。
+	// herdr app の中で withMux が作る。ほかは nil で、どの操作も何もしない。
+	leftWidths *leftWidths
 	// muxMu は muxClosed を守る。muxOps は、端末多重化ソフトの層の操作（muxEnter から muxLeave まで）の途中のものである。
 	// Close は muxClosed を立ててから muxOps を待ち、Close が戻った後に hc などを呼ばない（PR #462 のレビューの必須 1）。
 	muxMu     sync.Mutex
@@ -215,6 +218,8 @@ func (s *Server) withMux(cfg editor.Config) editor.Config {
 		cfg.OpenPane = s.openPane
 	}
 	if a, ok := mux.Detect(os.Getenv).(*mux.HerdrApp); ok {
+		// 見比べの版のペインを開き直すときに戻す幅を覚える（#735）。
+		s.leftWidths = newLeftWidths()
 		if cfg.OpenPopup == nil && cfg.RunPopup == nil && cfg.PopupReady == nil {
 			s.herdrPopups = newHerdrPopups(s.log, s.muxContext, herdrPopupProbe)
 			s.herdrPopups.trace = s.trace
@@ -363,6 +368,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, first protocol.Serv
 	}
 	id := editor.ClientID(s.nextID.Add(1))
 	s.traceEnd(s.client, id, hello.Pane)
+	s.watchWidth(s.client, id, hello)
 	s.client.attach(id, conn, hello)
 	s.track(s.client)
 	s.ed.SetClientInfo(clientInfo(id, hello))
@@ -423,6 +429,21 @@ func (s *Server) traceEnd(t *clientTerm, id editor.ClientID, pane string) {
 	t.onClosed = func(by string) { s.trace("client_end", "client", id, "pane", pane, "by", by) }
 }
 
+// watchWidth は、herdr app の中なら（leftWidths がある）、編集の client か分割したペインの部品の client t（番号 id）のペインと端末の幅を
+// leftWidths に覚えさせ、幅の変化と接続の終わりを知らせさせる（#735）。ポップアップの中の client（Hello.InPopup）は、Pane が下のペインを
+// 指すので数えない。
+// t の attach の前に呼ぶ。
+func (s *Server) watchWidth(t *clientTerm, id editor.ClientID, hello protocol.Hello) {
+	w := s.leftWidths
+	if w == nil || hello.Pane == "" || hello.InPopup {
+		return
+	}
+	w.join(id, hello.Pane, hello.Width)
+	t.onWidth = func(cols int) { w.resize(id, cols) }
+	t.onGone = func() { w.leave(id) }
+	t.onEnding = func() { w.ending(id) }
+}
+
 // untrack は、終わった client の t を一覧から外す。
 func (s *Server) untrack(t *clientTerm) {
 	s.mu.Lock()
@@ -443,6 +464,7 @@ func (s *Server) attachLoop(a *acceptor) {
 		id := editor.ClientID(s.nextID.Add(1))
 		t := s.newTerm()
 		s.traceEnd(t, id, j.hello.Pane)
+		s.watchWidth(t, id, j.hello)
 		t.attach(id, j.conn, j.hello)
 		// Attach の直後に client が終わっても（Exit）、一覧から外せるように、先に足す。
 		t.pending.Store(true)
@@ -803,11 +825,22 @@ type clientTerm struct {
 	// onClosed は、接続が閉じて read が終わるときに、閉じた側（server が終わらせたなら "server"、client の側から閉じたなら "client"）を
 	// 渡して呼ぶ関数である（調べるための記録。#651）。nil なら呼ばない。attach の前に決め、後から変えない。
 	onClosed func(by string)
+	// onWidth は、編集の client が端末の大きさの変化を知らせたときに、読み取りの goroutine から幅（桁）を渡して呼ぶ関数である。
+	// onGone は、接続が閉じて read が終わるときに、onClosed の後に呼ぶ関数である。どちらも、見比べの版のペインを開き直すときに戻す幅を
+	// 覚えるため（#735。Server.watchWidth）で、nil なら呼ばない。attach の前に決め、後から変えない。
+	onWidth func(width int)
+	onGone  func()
+	// onEnding は、server の側から接続を終わらせ始めるとき（Exit と end）に呼ぶ関数である（見比べの版の閉じる直前の幅をその時点で
+	// 決めるため。#735。Server.watchWidth）。nil なら呼ばない。attach の前に決め、後から変えない。
+	onEnding func()
 }
 
 // end は、まだ送っていないクリップボードへの書き込みと、終わりの知らせ（理由 reason）を送り（finish）、接続を閉じる。
 // 2 回目からは何もしない。attach の前に呼んだら、接続を閉じるだけにする。
 func (t *clientTerm) end(reason string) {
+	if t.onEnding != nil {
+		t.onEnding()
+	}
 	t.closing.Store(true)
 	t.ended.Do(func() {
 		if t.conn == nil {
@@ -826,6 +859,10 @@ func (t *clientTerm) end(reason string) {
 // Exit は、editor.ClientExiter である。client が :q で最後のタブを閉じ、他の client が残るときに、イベントループが呼ぶ。
 // 送り終えるのを待つとイベントループが止まるので、別の goroutine で end を行う。
 func (t *clientTerm) Exit(reason string) {
+	if t.onEnding != nil {
+		// 終わらせると決めた時点の幅を、見比べの版の閉じる直前の幅にする（#735。送り終えるのを待つ end より前）。
+		t.onEnding()
+	}
 	go func() {
 		defer t.recoverPanic()
 		t.end(reason)
@@ -915,6 +952,9 @@ func (t *clientTerm) read() {
 				}
 				t.onClosed(by)
 			}
+			if t.onGone != nil {
+				t.onGone()
+			}
 			return
 		}
 		var ev protocol.Event
@@ -940,6 +980,9 @@ func (t *clientTerm) read() {
 			ev.Width, ev.Height = protocol.ClampSize(ev.Width, ev.Height)
 			if t.onResize != nil {
 				t.onResize(ev.Width, ev.Height)
+			}
+			if t.onWidth != nil {
+				t.onWidth(ev.Width)
 			}
 		}
 		t.events <- t.termEvent(ev)

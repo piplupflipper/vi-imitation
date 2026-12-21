@@ -3186,7 +3186,425 @@ async function caseSplitSizeBornStuck() {
   check("born-stuck: 次の split は仮の 1 桁から始める", r2.body?.diag?.unit?.from === "default", JSON.stringify(r2.body));
 }
 
+// rowScene は、左右に 1 列に並ぶペインを px で持つ偽の herdr app を用意する（#735）。row は左から { id, term, cols } の列で、各ペインの幅は
+// cols × cw に端数 3 px を足した px から始める（境目の位置に 1 桁に満たない端数を持たせる）。ペインとペインの間は div px で、herdr app の
+// 境目が 1 桁でない（2026-12-21 のオーナーの記録で 4 桁ほど）ことを真似る。端末の桁は floor(px / cw)、行は 60 である。
+//   pane.split {direction: right, pane}: pane の右に新しいペインを足し、pane の px から div を引いた残りを半分ずつにする（新しいペインが切り捨て）
+//   pane.swap {pane, target}: 2 つのペインの場所を入れ替える（px は場所に付いたまま）
+//   pane.resize {direction, pane, px}: pane の direction の側の境目を direction へ px 動かし、pane を広げて隣を狭める（mod の読み）。
+//     その側に隣が無ければ誤りを返す。隣は cw まで狭める
+// 戻り値の close(term, toLeft) は、term のペインを閉じ、その px と境目の div を、左隣へ toLeft の割合、右隣へ残りを渡す（隣が片方だけなら
+// そちらへ全部）。widths() は、端末ごとの今の桁を返す。drag(pane, direction, cells) は、利用者が境目を cells 桁ぶん動かしたことにする。
+// scale(r) は、すべてのペインの px を r 倍する（画面の幅が変わったことにする）。
+function rowScene({ cw = 8, div = 32, row = [], first = 9 } = {}) {
+  const gen = H;
+  let next = first;
+  const panes = row.map((p) => ({ id: p.id, term: p.term, px: p.cols * cw + 3 }));
+  const sync = () => {
+    gen.panes = panes.map((p) => ({ id: p.id, terminal: `m1/${p.term}` }));
+    for (const p of panes) gen.sizes.set(p.term, { cols: Math.floor(p.px / cw), rows: 60 });
+  };
+  const at = (id) => panes.findIndex((p) => p.id === id);
+  sync();
+  gen.runImpl = {
+    "pane.split": (args) => {
+      const i = at(args.pane);
+      if (i < 0) return { error: "fake split: no such pane" };
+      const n = next++;
+      const room = panes[i].px - div;
+      const px = Math.floor(room / 2);
+      panes[i].px = room - px;
+      panes.splice(i + 1, 0, { id: `p${n}`, term: `t${n}`, px });
+      sync();
+      return { pane: `p${n}`, terminal: `m1/t${n}` };
+    },
+    "pane.swap": (args) => {
+      const i = at(args.pane);
+      const j = at(args.target);
+      if (i < 0 || j < 0) return { error: "fake swap: no such panes" };
+      const [a, b] = [panes[i], panes[j]];
+      [panes[i], panes[j]] = [{ ...b, px: a.px }, { ...a, px: b.px }];
+      sync();
+      return {};
+    },
+    "pane.resize": (args) => {
+      const i = at(args.pane);
+      const j = args.direction === "left" ? i - 1 : args.direction === "right" ? i + 1 : -1;
+      if (i < 0 || j < 0 || j >= panes.length) return { error: `fake resize: no border on the ${args.direction} of ${args.pane}` };
+      const d = Math.min(args.px, panes[j].px - cw);
+      panes[i].px += d;
+      panes[j].px -= d;
+      sync();
+      return {};
+    },
+  };
+  return {
+    close(term, toLeft) {
+      const i = panes.findIndex((p) => p.term === term);
+      if (i < 0) return;
+      const give = panes[i].px + div;
+      const l = panes[i - 1];
+      const r = panes[i + 1];
+      if (l && r) {
+        const a = Math.round(give * toLeft);
+        l.px += a;
+        r.px += give - a;
+      } else if (l) {
+        l.px += give;
+      } else if (r) {
+        r.px += give;
+      }
+      panes.splice(i, 1);
+      gen.sizes.delete(term);
+      sync();
+    },
+    widths() {
+      return Object.fromEntries(panes.map((p) => [p.term, Math.floor(p.px / cw)]));
+    },
+    paneOf(term) {
+      return panes.find((p) => p.term === term)?.id ?? null;
+    },
+    drag(pane, direction, cells) {
+      gen.runImpl["pane.resize"]({ pane, direction, px: cells * cw });
+    },
+    scale(r) {
+      for (const p of panes) p.px = Math.floor(p.px * r);
+      sync();
+    },
+  };
+}
+
+// restoreOpen は、ファイルの端末 t1 から左に版を開く依頼を書き、結果を待って { r, term（新しい端末）, d（diag） } を返す（#735）。
+// restore があれば依頼に入れる（本体の server が、前の版が閉じる直前の幅から作る）。
+async function restoreOpen(id, restore, limit = 15000) {
+  const r = await splitAsk("t1", id, restore ? { direction: "left", restore } : { direction: "left" }, limit);
+  return { r, term: r.body?.terminal ?? null, d: r.body?.diag ?? null };
+}
+
+// restoreOf は、桁 w（端末ごと）の並びで版 ver が閉じる直前に、本体の server が作る restore を返す（版とファイル t1 の桁、閉じる版、
+// ほかのペインの桁。木 t2 は server に繋いだ部品の client なので、server が幅を知っている）。
+function restoreOf(w, ver) {
+  const others = {};
+  for (const [t, c] of Object.entries(w)) if (t !== ver && t !== "t1") others[t] = c;
+  return { new: w[ver], from: w.t1, gone: ver, others };
+}
+
+// restoreCycles は、左から「木 t2、版、ファイル t1」の並びで、版を閉じて開き直すことを 3 回くり返し、ファイルと木の桁が変わらず、
+// 開き直した版が閉じる直前の版の桁と 1 桁の内になることを確かめる（#735 の受入条件 1）。toLeft は、閉じた版の幅を木へ渡す割合である
+// （1 なら全部が木へ、0.6 なら木とファイルに分かれる。2026-12-21 のオーナーの記録の 11:20:29 と 11:20:15 に当たる）。
+// 最初の版は restore 無しで開く（本体が前の版を知らない）。木が無い（tree が false）なら「版、ファイル」の並びで同じことをする。
+// cw は偽の herdr app の本当の 1 桁の px で、mod の 1 桁の見込み（仮の 8 px）と違ってもよい。hcMs は偽の hc の 1 回にかかる長さである。
+// late があれば、版のペインを依頼を書いてから late ms 後に閉じる（本体は版の client が終わったのを見て依頼を書くが、ペインはその後に閉じる）。
+function restoreCyclesCase(name, { toLeft = 1, tree = true, cw = 8, hcMs = 0, late = 0, drag = null }) {
+  return named(name, async () => {
+    reset({ sizes: {}, hcMs });
+    const row = tree ? [{ id: "p2", term: "t2", cols: 39 }, { id: "p1", term: "t1", cols: 348 }] : [{ id: "p1", term: "t1", cols: 300 }];
+    const s = rowScene({ cw, row });
+    await start();
+    const o = await restoreOpen("v0", null);
+    check(`${name}: 最初の版が開く`, o.r.t1 !== null && o.term && !o.r.body?.error, JSON.stringify(o.r.body));
+    if (!o.term) return;
+    let ver = o.term;
+    if (drag) {
+      // 利用者が、版を開いている間に、版とファイルの境目と、木と版の境目を動かす（受入条件 2）。
+      s.drag(s.paneOf(ver), "right", drag.mid);
+      if (tree) s.drag(s.paneOf(ver), "left", drag.left);
+    }
+    // 偽の herdr app は、本物と同じくペインの px に 1 桁に満たない端数を持ち、閉じたペインの px を端数ごと渡す。mod はファイルと木の桁を
+    // 読んで合わせ、版はその残りなので、版は閉じる直前と 1 桁違うことがある。木とファイルは閉じる直前の桁のままであることを見る。
+    const tree0 = s.widths().t2;
+    for (let i = 1; i <= 3; i++) {
+      const before = s.widths();
+      const restore = restoreOf(before, ver);
+      if (late > 0) {
+        const v = ver;
+        setTimeout(() => H.alive && s.close(v, toLeft), late);
+      } else {
+        s.close(ver, toLeft);
+      }
+      const x = await restoreOpen(`v${i}`, restore);
+      const after = s.widths();
+      const ok = x.term && !x.r.body?.error && after.t1 === before.t1 && Math.abs(after[x.term] - before[ver]) <= 1 && (!tree || after.t2 === tree0);
+      check(
+        `${name}: ${i} 回目に開き直しても、ファイル ${before.t1} 桁${tree ? `、木 ${tree0} 桁` : ""}のままで、版は ${before[ver]} 桁と 1 桁の内`,
+        ok,
+        `before ${JSON.stringify(before)} after ${JSON.stringify(after)} diag ${JSON.stringify(x.d)}`,
+      );
+      check(`${name}: ${i} 回目の diag に狙いと結果がある`, x.d?.why === "done" && x.d?.restore?.new === before[ver] && x.d?.f_end === after.t1 && (x.d?.l_end === undefined || x.d.l_end === after.t2), JSON.stringify(x.d));
+      if (!x.term) return;
+      ver = x.term;
+    }
+  });
+}
+
+const RESTORE_CASES = [
+  restoreCyclesCase("caseRestoreToTree", { toLeft: 1 }),
+  restoreCyclesCase("caseRestoreShared", { toLeft: 0.6 }),
+  restoreCyclesCase("caseRestoreToFile", { toLeft: 0 }),
+  restoreCyclesCase("caseRestoreNoTree", { tree: false }),
+  // 偽の hc の 1 回を実物に近い 90 ms（行きと戻りの 20 ms ずつと処理の 50 ms）にし、本当の 1 桁を mod の仮の 8 px より小さい 7 px にする
+  // （見込みが大きすぎても、木を狙いより狭めない）。版のペインは依頼の 200 ms 後に閉じる（mod は閉じ切るのを待ってから割る）。
+  restoreCyclesCase("caseRestoreSlowHc", { toLeft: 1, cw: 7, hcMs: 50, late: 200 }),
+  restoreCyclesCase("caseRestoreCell9", { toLeft: 0.6, cw: 9 }),
+  // 版を開いている間に、版とファイルの境目を右へ 20 桁、木と版の境目を左へ 10 桁動かす。開き直すと動かした後の幅になる（受入条件 2）。
+  restoreCyclesCase("caseRestoreDragged", { toLeft: 1, drag: { mid: 20, left: 10 } }),
+  restoreCyclesCase("caseRestoreDraggedShared", { toLeft: 0.6, drag: { mid: -15, left: 10 } }),
+];
+
+// 版を閉じた後に画面の幅が変わる（すべてのペインを 0.7 倍にする）と、和が閉じたペインの幅の内に収まらないので、左の境目（木）は
+// 動かさず、真ん中の境目を版とファイルの比で分ける（mode "ratio"。#735）。誤りにはしない。
+async function caseRestoreRatio() {
+  reset({ sizes: {} });
+  const s = rowScene({ row: [{ id: "p2", term: "t2", cols: 39 }, { id: "p1", term: "t1", cols: 348 }] });
+  await start();
+  const o = await restoreOpen("v0", null);
+  if (!o.term) return check("ratio: 最初の版が開く", false, JSON.stringify(o.r.body));
+  const before = s.widths();
+  s.close(o.term, 1);
+  s.scale(0.7);
+  const mid = s.widths();
+  const x = await restoreOpen("v1", restoreOf(before, o.term));
+  const after = s.widths();
+  checkRatio("ratio", s, x, before, mid, after, o.term);
+}
+
+// checkRatio は、開き直した結果 x が、誤りにせず、左の境目を動かさず（木 t2 は割る前 mid のまま）、版とファイルを閉じる前 before の比で
+// 分けた（mode "ratio"）ことを確かめる（#735。PR #739 のレビューの必須 1）。
+function checkRatio(name, s, x, before, mid, after, ver) {
+  const rs = resizesSince(x.r.t0);
+  const sum = after[x.term] + after.t1;
+  const want = Math.round((sum * before.t1) / (before[ver] + before.t1));
+  check(
+    `${name}: 誤りにせず、木は動かさず、版とファイルを閉じる前の比で分ける`,
+    x.term && !x.r.body?.error && x.d?.mode === "ratio" && after.t2 === mid.t2 && rs.every((a) => a.pane !== "p2" && (a.direction !== "left" || a.pane === "p1")) &&
+      Math.abs(after.t1 - want) <= 1,
+    `before ${JSON.stringify(before)} mid ${JSON.stringify(mid)} after ${JSON.stringify(after)} want t1 ${want} diag ${JSON.stringify(x.d)}`,
+  );
+}
+
+// 版を閉じた後、開き直す前に画面の幅が変わる（PR #739 のレビューの必須 1 の場面。木 39 桁とファイル 348 桁から版を開き、閉じた幅を toLeft の
+// 割合で木へ渡し、画面を scale 倍にする）。ペインが受け取った桁の和が閉じた版の幅と合わないので、木を動かさずに比で分ける。
+// 直す前の mod は、和の不足を木が受け取った分とみて左の境目を動かし、木を 1 桁まで潰した（0.85 倍）か、19 桁にした（0.95 倍）。
+function shrinkCase(name, toLeft, scale) {
+  return named(name, async () => {
+    reset({ sizes: {} });
+    const s = rowScene({ row: [{ id: "p2", term: "t2", cols: 39 }, { id: "p1", term: "t1", cols: 348 }] });
+    await start();
+    const o = await restoreOpen("v0", null);
+    if (!o.term) return check(`${name}: 最初の版が開く`, false, JSON.stringify(o.r.body));
+    const before = s.widths();
+    s.close(o.term, toLeft);
+    s.scale(scale);
+    const mid = s.widths();
+    const x = await restoreOpen("v1", restoreOf(before, o.term));
+    checkRatio(name, s, x, before, mid, s.widths(), o.term);
+  });
+}
+
+// 利用者が herdr app で版のペインを直接閉じた（PR #739 のレビューの必須 1 の 2 つ目の場面）。本体の server は版の client が生きている間の
+// 幅を覚える（leftWidths。規則 3）ので、restore は閉じる直前の幅で、閉じた幅を木へ 6 割渡したなら木から戻る（stale が偽）。
+// stale が真なら、server が閉じた後の広がった幅（ファイル、木）を覚えてしまった場合を真似る。和が合わないので、木を動かさずに比で分ける
+// （直す前の mod は、木を 1 桁まで潰した）。
+function userClosedCase(name, stale) {
+  return named(name, async () => {
+    reset({ sizes: {} });
+    const s = rowScene({ row: [{ id: "p2", term: "t2", cols: 39 }, { id: "p1", term: "t1", cols: 348 }] });
+    await start();
+    const o = await restoreOpen("v0", null);
+    if (!o.term) return check(`${name}: 最初の版が開く`, false, JSON.stringify(o.r.body));
+    const before = s.widths();
+    s.close(o.term, 0.6);
+    const mid = s.widths();
+    const restore = restoreOf(before, o.term);
+    if (stale) Object.assign(restore, { from: mid.t1, others: { t2: mid.t2 } });
+    const x = await restoreOpen("v1", restore);
+    const after = s.widths();
+    if (stale) {
+      checkRatio(name, s, x, { ...before, t1: mid.t1 }, mid, after, o.term);
+      return;
+    }
+    check(
+      `${name}: 木 ${before.t2} 桁とファイル ${before.t1} 桁に戻る`,
+      x.term && !x.r.body?.error && after.t1 === before.t1 && after.t2 === before.t2 && x.d?.mode === "exact",
+      `before ${JSON.stringify(before)} mid ${JSON.stringify(mid)} after ${JSON.stringify(after)} diag ${JSON.stringify(x.d)}`,
+    );
+  });
+}
+
+// 前の版のペインが、依頼を書いた 300 ms 後（mod が引き受けて割るより後）に閉じる（PR #739 のレビューの推奨 2）。mod は閉じ切るのを待って
+// から割るので、木とファイルが閉じる直前の桁に戻る。待たずに割ると、閉じたペインの幅が割った後のペインへ渡り、合わない（waitGone を
+// すぐ戻す写しで落ちることを確かめた）。
+async function caseRestoreLateClose() {
+  reset({ sizes: {} });
+  const s = rowScene({ row: [{ id: "p2", term: "t2", cols: 39 }, { id: "p1", term: "t1", cols: 348 }] });
+  await start();
+  const o = await restoreOpen("v0", null);
+  if (!o.term) return check("late-close: 最初の版が開く", false, JSON.stringify(o.r.body));
+  const before = s.widths();
+  setTimeout(() => H.alive && s.close(o.term, 1), 300);
+  const x = await restoreOpen("v1", restoreOf(before, o.term));
+  const after = s.widths();
+  check(
+    "late-close: 前の版が閉じ切るのを待って割り、木とファイルが閉じる直前の桁に戻る",
+    x.term && !x.r.body?.error && x.d?.gone?.state === "gone" && x.d?.gone?.ms >= 200 && after.t1 === before.t1 && after.t2 === before.t2,
+    `before ${JSON.stringify(before)} after ${JSON.stringify(after)} diag ${JSON.stringify(x.d)}`,
+  );
+}
+
+// 前の版のペインが閉じないまま（gone の端末を出すペインが残る）なら、mod は 500 ms まで待ってから、幅を合わせずに半分のまま割る（#735）。
+// 誤りにはしない。
+async function caseRestoreStillOpen() {
+  reset({ sizes: {} });
+  const s = rowScene({ row: [{ id: "p2", term: "t2", cols: 39 }, { id: "p1", term: "t1", cols: 348 }] });
+  await start();
+  const o = await restoreOpen("v0", null);
+  if (!o.term) return check("still-open: 最初の版が開く", false, JSON.stringify(o.r.body));
+  const w = s.widths();
+  const x = await restoreOpen("v1", restoreOf(w, o.term));
+  check(
+    "still-open: 待った後に、合わせずに割り、誤りにしない",
+    x.term && !x.r.body?.error && x.d?.why === "still-open" && x.d?.gone?.state === "open" && x.d?.gone?.ms >= 450 && resizesSince(x.r.t0).length === 0,
+    JSON.stringify(x.r.body),
+  );
+}
+
+// restore を読まない古い mod（restore を無いものとして扱う写し）は、restore のある依頼でも、今までどおり半分のまま割り、誤りにしない（#735）。
+// mod を写し直す前に、新しい本体が restore を送る組に当たる。
+async function caseRestoreOldMod() {
+  const src = await readFile(join(tmp, "main.js"), "utf8");
+  const old = src.replace(/const restore = req\.direction === "left" && req\.restore[^;]*;/, "const restore = null;");
+  if (old === src) return check("old-mod: main.js から restore を外せる", false, "形が変わった");
+  await writeFile(join(tmp, "main_norestore.js"), old);
+  reset({ sizes: {} });
+  const s = rowScene({ row: [{ id: "p2", term: "t2", cols: 39 }, { id: "p1", term: "t1", cols: 348 }] });
+  await start("main_norestore.js");
+  const o = await restoreOpen("v0", null);
+  if (!o.term) return check("old-mod: 最初の版が開く", false, JSON.stringify(o.r.body));
+  const w = s.widths();
+  s.close(o.term, 1);
+  const x = await restoreOpen("v1", restoreOf(w, o.term));
+  check(
+    "old-mod: 半分のまま割り、誤りにせず、境目を動かさない",
+    x.term && !x.r.body?.error && x.r.body?.diag === undefined && resizesSince(x.r.t0).length === 0,
+    JSON.stringify(x.r.body),
+  );
+}
+
+// 版を開き直し、0.3 秒後に版が閉じ、また開き直す、を 5 回くり返す（#735。PR #739 の再レビューの必須 1）。本体の server は、開き直してから
+// 1 秒の内に閉じた版では、client の大きさの知らせ（mod の合わせの途中の桁）でなく、mod が結果に書いた合わせた後の桁（diag の f_end と
+// n_est）を閉じる直前の幅として覚える。ここでは server の代わりに、前の回の結果の diag から次の restore を作る（木 t2 は server が部品の
+// client の知らせで知る今の桁）。ファイルと木は最初の閉じる直前の桁のまま、版は 1 桁の内であることを見る。n_est が無ければ落ちる。
+function quickCyclesCase(name, toLeft) {
+  return named(name, async () => {
+    reset({ sizes: {} });
+    const s = rowScene({ row: [{ id: "p2", term: "t2", cols: 39 }, { id: "p1", term: "t1", cols: 348 }] });
+    await start();
+    const o = await restoreOpen("v0", null);
+    if (!o.term) return check(`${name}: 最初の版が開く`, false, JSON.stringify(o.r.body));
+    const first = s.widths();
+    let ver = o.term;
+    let restore = restoreOf(first, ver);
+    for (let i = 1; i <= 5; i++) {
+      s.close(ver, toLeft);
+      const x = await restoreOpen(`v${i}`, restore);
+      const after = s.widths();
+      check(
+        `${name}: ${i} 回目に開き直しても、ファイル ${first.t1} 桁、木 ${first.t2} 桁のままで、版は ${first[o.term]} 桁と 1 桁の内`,
+        x.term && !x.r.body?.error && after.t1 === first.t1 && after.t2 === first.t2 && Math.abs(after[x.term] - first[o.term]) <= 1,
+        `after ${JSON.stringify(after)} restore ${JSON.stringify(restore)} diag ${JSON.stringify(x.d)}`,
+      );
+      if (!x.term) return;
+      check(`${name}: ${i} 回目の結果に f_end と n_est がある`, Number.isInteger(x.d?.f_end) && Number.isInteger(x.d?.n_est), JSON.stringify(x.d));
+      ver = x.term;
+      restore = { new: x.d?.n_est, from: x.d?.f_end, gone: ver, others: { t2: s.widths().t2 } };
+      await sleep(300);
+    }
+  });
+}
+
+// 本当の 1 桁が 6 px（mod の仮の見込みは 8 px）で、左隣を狭める 1 回目が行き過ぎる（#735。PR #739 の再レビューの推奨 1）。mod は左隣の
+// 桁を読み、左隣のペインの右の境目を右へ動かして戻すので、木は閉じる直前の 39 桁に戻る。戻す向き（grow）を外した写しでは、木が狭まったまま
+// 残る。境目は 24 px（4 桁）にする（32 px では約 5 桁で、割った直後の桁が半分の見込みを外れる。推奨 2）。
+async function caseRestoreOvershoot() {
+  reset({ sizes: {} });
+  const s = rowScene({ cw: 6, div: 24, row: [{ id: "p2", term: "t2", cols: 39 }, { id: "p1", term: "t1", cols: 348 }] });
+  await start();
+  const o = await restoreOpen("v0", null);
+  if (!o.term) return check("overshoot: 最初の版が開く", false, JSON.stringify(o.r.body));
+  const before = s.widths();
+  s.close(o.term, 1);
+  const x = await restoreOpen("v1", restoreOf(before, o.term));
+  const after = s.widths();
+  const back = (x.d?.steps ?? []).some((st) => st.border === "left" && st.pane === "left");
+  check(
+    "overshoot: 行き過ぎた左隣を戻し、木とファイルが閉じる直前の桁に戻る",
+    x.term && !x.r.body?.error && back && after.t2 === before.t2 && after.t1 === before.t1,
+    `before ${JSON.stringify(before)} after ${JSON.stringify(after)} diag ${JSON.stringify(x.d)}`,
+  );
+}
+
+// 版を開いた後に利用者が境目を動かし、0.3 秒後に拡張機能が版を閉じる（#735。PR #739 の 3 回目のレビューの必須 1 の場面 A）。
+// 本体の server は、版の client を終わらせ始めた時点の幅（動かした後の幅）を覚える（規則 1。server の側は TestLeftWidthsServerEndAfterDrag）
+// ので、ここでは server の代わりに、閉じる直前の今の桁を restore にする（偽の herdr app に server は無く、待つ長さは振る舞いに効かない）。閉じた幅は木へ全部渡す。開き直すと、木は閉じる直前の桁、版とファイルは動かした後の桁になる。その後、開き直して 0.3 秒後に
+// 閉じることを 5 回くり返しても（場面 B。restore は前の回の結果の diag から作る）、ファイルと木は狭まり続けない。
+// drag は、境目を動かすペインと向きと桁 [pane, direction, cells] である。
+function dragCloseCase(name, drag) {
+  return named(name, async () => {
+    reset({ sizes: {} });
+    const s = rowScene({ row: [{ id: "p2", term: "t2", cols: 39 }, { id: "p1", term: "t1", cols: 348 }] });
+    await start();
+    const o = await restoreOpen("v0", null);
+    if (!o.term) return check(`${name}: 最初の版が開く`, false, JSON.stringify(o.r.body));
+    await sleep(200);
+    const [pane, direction, cells] = drag;
+    s.drag(pane === "ver" ? s.paneOf(o.term) : pane, direction, cells);
+    await sleep(300);
+    const before = s.widths();
+    s.close(o.term, 1);
+    const x = await restoreOpen("v1", restoreOf(before, o.term));
+    const after = s.widths();
+    check(
+      `${name}: 開き直すと、木 ${before.t2} 桁、ファイル ${before.t1} 桁、版 ${before[o.term]} 桁（1 桁の内）になる`,
+      x.term && !x.r.body?.error && after.t2 === before.t2 && after.t1 === before.t1 && Math.abs(after[x.term] - before[o.term]) <= 1,
+      `before ${JSON.stringify(before)} after ${JSON.stringify(after)} diag ${JSON.stringify(x.d)}`,
+    );
+    if (!x.term) return;
+    let ver = x.term;
+    let restore = { new: x.d?.n_est, from: x.d?.f_end, gone: ver, others: { t2: s.widths().t2 } };
+    for (let i = 2; i <= 6; i++) {
+      await sleep(300);
+      s.close(ver, 1);
+      const y = await restoreOpen(`v${i}`, restore);
+      const w = s.widths();
+      check(
+        `${name}: ${i} 回目に 0.3 秒で開き直しても、木 ${before.t2} 桁、ファイル ${before.t1} 桁のまま`,
+        y.term && !y.r.body?.error && w.t2 === before.t2 && w.t1 === before.t1,
+        `after ${JSON.stringify(w)} restore ${JSON.stringify(restore)} diag ${JSON.stringify(y.d)}`,
+      );
+      if (!y.term) return;
+      ver = y.term;
+      restore = { new: y.d?.n_est, from: y.d?.f_end, gone: ver, others: { t2: s.widths().t2 } };
+    }
+  });
+}
+
 const CASES = [
+  ...RESTORE_CASES,
+  dragCloseCase("caseRestoreDragMidClose", ["p1", "left", 20]),
+  dragCloseCase("caseRestoreDragLeftClose", ["ver", "left", 10]),
+  quickCyclesCase("caseRestoreQuickToTree", 1),
+  quickCyclesCase("caseRestoreQuickShared", 0.6),
+  caseRestoreOvershoot,
+  shrinkCase("caseRestoreShrinkShared85", 0.6, 0.85),
+  shrinkCase("caseRestoreShrinkToFile85", 0, 0.85),
+  shrinkCase("caseRestoreShrinkToFile95", 0, 0.95),
+  shrinkCase("caseRestoreShrinkShared95", 0.6, 0.95),
+  userClosedCase("caseRestoreUserClosed", false),
+  userClosedCase("caseRestoreStaleFrom", true),
+  caseRestoreLateClose,
+  caseRestoreRatio,
+  caseRestoreStillOpen,
+  caseRestoreOldMod,
   named("caseSplitSizeBorn200", () => bornCase(200, 120)),
   named("caseSplitSizeBorn80", () => bornCase(80, 24)),
   caseSplitSizeBornStuck,
