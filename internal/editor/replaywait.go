@@ -18,7 +18,7 @@ import (
 // 実行できなかった、中断したときは捨てる（Vim の再生とキーマップが誤りで止まるのと同じ）。
 type heldInput struct {
 	// mapped は、キーマップの展開の途中で待ちを始めたときの、展開の残りのキーである（feedMapped）。
-	mapped []editcmd.Key
+	mapped []remapKey
 	// paste は、貼り付けの前に確定させたキーで待ちを始めたときの、貼り付けのテキストである（handlePaste）。
 	paste string
 }

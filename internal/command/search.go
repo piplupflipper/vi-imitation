@@ -220,6 +220,7 @@ func (s *State) startSearch(cmd editcmd.Command, delim rune) {
 	s.search = &pendingSearch{cmd: cmd, back: s.mode, delim: delim, gen: s.searchGen}
 	s.cmdline = s.cmdline[:0]
 	s.mode = ModeCommandLine
+	s.beginHistory()
 }
 
 // cancelSearch は、パターンの入力を取り消し、入力を始めたモードへ戻る（<Esc> と、空の行の <BS>）。

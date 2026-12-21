@@ -25,12 +25,12 @@ func (s *State) TakeOver(prev *State) {
 }
 
 // TakeOverShared は、TakeOver のうち、マクロの記録を除いたもの（レジスター、直前の検索、直前の :s、直前の f、ドットリピートの値、
-// @@ のレジスター）を prev から引き継ぐ。記録の状態は、この State と prev のそれぞれに残す。
+// @@ のレジスター、コマンドラインと検索の入力の履歴）を prev から引き継ぐ。記録の状態は、この State と prev のそれぞれに残す。
 //
 // 段階 3 の server で、キーを打つ編集の client が替わるときに呼ぶ（基本設計 1.2、4.4）。
 // レジスターなどは client の間で共有し（FR-58）、マクロの記録は記録を始めた client のキーだけを記録する（基本設計 10 章の仮の扱い）。
 //
-// req: FR-58
+// req: FR-58, FR-447
 func (s *State) TakeOverShared(prev *State) {
 	if prev == nil || prev == s {
 		return
@@ -39,6 +39,9 @@ func (s *State) TakeOverShared(prev *State) {
 	// 切り替えの後も、prev の State には保留した拡張機能の結果（ApplyDeferred）が書き込みうる（PR #166 の再レビュー）。
 	s.registers = prev.registers
 	s.registers.history = slices.Clone(prev.registers.history)
+	// コマンドラインと検索の入力の履歴（FR-447）も、pushHistory がその場で書き換えるので、複製して引き継ぐ。
+	// 入力している行のたどる状態（walk）は引き継がない。
+	s.hist = prev.hist.clone()
 	// 一致の色を消した状態（FR-138）は、直前の検索と組で引き継ぐ。値は消したときに作り、後から書き換えないので共有してよい。
 	s.Ex.LastPattern, s.searchBackward, s.Ex.ClearedHighlight = prev.Ex.LastPattern, prev.searchBackward, prev.Ex.ClearedHighlight
 	s.Ex.LastSubstitute = prev.Ex.LastSubstitute

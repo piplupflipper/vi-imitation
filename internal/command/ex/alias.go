@@ -242,6 +242,9 @@ var vimOptionNames = map[string]string{
 	"wildmode":       option.CommandLineCompleteMode,
 	"wildignorecase": option.CommandLineCompleteIgnoreCase,
 	"pumheight":      option.CompletionMenuHeight,
+	// 入力の履歴の件数（#733）。
+	"history": option.CommandLineHistorySize,
+	"hi":      option.CommandLineHistorySize,
 }
 
 // vimOption は、:set の Vim の名前 name の項目を返す。無ければ ok は false である。

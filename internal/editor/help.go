@@ -725,12 +725,12 @@ func (e *Editor) selectKeyRow(r keyRow) {
 	e.noRecord = true
 	defer func() { e.noRecord = false }()
 	for _, k := range r.Keys {
-		e.feedMapped(e.remap.feed(e.mapMode(), k))
+		e.feedMapped(e.remap.feedTagged(e.mapMode(), k))
 		if e.suspension() != nil {
 			return
 		}
 	}
-	e.feedMapped(e.remap.flush())
+	e.feedMapped(e.remap.flushTagged())
 }
 
 // keyRows は、接頭辞 prefix で始まるキーと、分類 group の操作のキーの一覧の行を返す（基本設計 7.2）。

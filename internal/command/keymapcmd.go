@@ -20,7 +20,7 @@ func isKeymapCommand(ref editcmd.Ref) bool { return ref.Extension == ExCommandEx
 //
 // コマンドラインで打ったときと同じ口（runCommandLine。ex.Execute と applyExResult）を通す。
 // 違うのは、コマンドラインモードへ移らず（コマンドラインを出さない）、打った行として残さないことだけである
-// （本体にはまだコマンドの履歴が無いので、残す先も無い）。
+// （コマンドラインの履歴にも積まない。Vim 9.1 の <Cmd> の割り当てと同じ。cmdhistory.go）。
 // 誤りは、: で打ったときと同じ文言で Result.Err に入り、メッセージの行に出る。
 //
 // モードは変えずに実行する（Vim 9.1 の <Cmd> の割り当てと同じ）。
