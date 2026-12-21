@@ -469,7 +469,7 @@ func herdrHint(err error) error {
 // その幅も覚えさせる（watchWidth）。見比べの版を開き直すときに、閉じた版の幅を受け取ったペインを mod が確かめるのに使う（#735。leftWidths）。
 // 口の attach の前に呼ぶ。
 //
-// req: FR-449
+// req: FR-450
 func (s *Server) newComponentTerm(h protocol.Hello) (*clientTerm, editor.ClientID) {
 	t := s.newTerm()
 	id := editor.ClientID(s.nextID.Add(1))

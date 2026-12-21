@@ -32,7 +32,7 @@ func fakeClock(w *leftWidths) *time.Time {
 // 版の client が終わった後にファイルのペインの幅が変わっても（閉じた版の幅を受け取った）、覚えた幅は変わらない。
 // 前に開いていないペイン、版の client が繋ぐ前に終わったペイン、ファイルのペインの client が先に終わったペインからは、戻す幅を返さない。
 //
-// req: FR-449
+// req: FR-450
 func TestLeftWidths(t *testing.T) {
 	ctx := context.Background()
 	w := newLeftWidths()
@@ -85,7 +85,7 @@ func TestLeftWidths(t *testing.T) {
 // 届くことがある。server は、版の client が生きている間の幅（終わる前の leftWidthRecent の内に広がったものは、広がる前の幅）を覚える
 // （#735。PR #739 のレビューの必須 1。規則 3）。leftWidthRecent より前に広がった幅（利用者が版を開いている間に境目を動かした）は、そのまま覚える。
 //
-// req: FR-449
+// req: FR-450
 func TestLeftWidthsUserClosed(t *testing.T) {
 	ctx := context.Background()
 	w := newLeftWidths()
@@ -120,7 +120,7 @@ func TestLeftWidthsUserClosed(t *testing.T) {
 
 // 版の client がまだ繋いでいれば、take は終わるのを待つ。期限までに終わればその幅を返し、終わらなければ戻す幅を返さない（#735）。
 //
-// req: FR-449
+// req: FR-450
 func TestLeftWidthsTakeWaits(t *testing.T) {
 	w := newLeftWidths()
 	now := fakeClock(w)
@@ -153,7 +153,7 @@ func TestLeftWidthsTakeWaits(t *testing.T) {
 // 5 回くり返しても、戻す幅はファイル 172 桁、版 172 桁のままである（直す前は、広がる前の 84 桁を覚え、ファイルが狭まり続けた）。
 // 初めての分割（幅を戻さない）の後 1 秒の内に版が閉じたら、幅を覚えない（次は半分に割る）。
 //
-// req: FR-449
+// req: FR-450
 func TestLeftWidthsQuickReopen(t *testing.T) {
 	ctx := context.Background()
 	w := newLeftWidths()
@@ -204,7 +204,7 @@ func TestLeftWidthsQuickReopen(t *testing.T) {
 // 開き直してから 2 秒後に利用者が境目を動かし（ファイルを 150 桁、版を 194 桁）、その後に版が閉じたら、動かした後の幅を覚える
 // （#735。分割の結果を使うのは、分割が終わってから 1 秒の内に閉じたときだけ）。
 //
-// req: FR-449
+// req: FR-450
 func TestLeftWidthsDragAfterReopen(t *testing.T) {
 	w := newLeftWidths()
 	now := fakeClock(w)
@@ -226,7 +226,7 @@ func TestLeftWidthsDragAfterReopen(t *testing.T) {
 // 時点の幅（動かした後の幅）を覚え、その後に届く広がりの知らせでは覚え直さない（#735。PR #739 の 3 回目のレビューの必須 1。規則 1）。
 // 直す前は、1 秒の内の広がり（動かしたファイルや木）を広がる前の幅に戻し、閉じた版の幅が木に残った。
 //
-// req: FR-449
+// req: FR-450
 func TestLeftWidthsServerEndAfterDrag(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -269,7 +269,7 @@ func TestLeftWidthsServerEndAfterDrag(t *testing.T) {
 // （#735。PR #739 の 3 回目のレビューの必須 1 の場面 B。規則 2）。server が終わらせた（ending）ときも、今の幅のままである。
 // 版の client 自身の幅も同じ 1 秒の内に変わっていれば（利用者が境目を動かした）、ファイルの広がりも戻さない。
 //
-// req: FR-449
+// req: FR-450
 func TestLeftWidthsNoRevertBeforeOpen(t *testing.T) {
 	for _, byServer := range []bool{false, true} {
 		w := newLeftWidths()
@@ -311,7 +311,7 @@ func TestLeftWidthsNoRevertBeforeOpen(t *testing.T) {
 // restoreResult は、mod の結果の diag の f_end と n_est を、幅を戻す分割の結果にする。diag が無い、読めない、合わせを諦めた
 // （why が done でない）ときは、狙いの桁にする（#735）。
 //
-// req: FR-449
+// req: FR-450
 func TestRestoreResult(t *testing.T) {
 	r := mux.SplitRestore{New: 172, Target: 172}
 	for _, tc := range []struct {
@@ -333,7 +333,7 @@ func TestRestoreResult(t *testing.T) {
 // 分割したペインの部品の client（KindPane。変更ファイルの木）は、幅を覚える（閉じた版の幅を受け取ったペインとして others に入る）。
 // 中央のポップアップの部品の client は覚えない（#735。PR #739 の再レビューの推奨 1）。
 //
-// req: FR-449
+// req: FR-450
 func TestNewComponentTermWatchesPane(t *testing.T) {
 	s := &Server{leftWidths: newLeftWidths(), log: slog.New(slog.DiscardHandler)}
 	pane, pid := s.newComponentTerm(protocol.Hello{Kind: protocol.KindPane, Pane: "t8", Width: 39, View: 1})
@@ -394,7 +394,7 @@ func waitCols(t *testing.T, srv *Server, pane string, cols int) {
 // 調べるための記録の split の行に、狙った幅を残す（mod が古く、結果の diag が無いときも狙いが分かるように）。
 // 開き直した版の client が 1 秒の内に終わったら、その開き直しの mod の結果（diag の f_end と n_est）を、次の開き直しの restore に入れる。
 //
-// req: FR-449
+// req: FR-450
 func TestDiffSplitHerdrAppRestore(t *testing.T) {
 	old := herdrTraceDir.Load()
 	traceDir := t.TempDir()

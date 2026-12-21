@@ -123,7 +123,7 @@ func TestHerdrAppSplitPaneKeep(t *testing.T) {
 // restore を読まない mod（偽の係は restore を見ずに番地だけを返す。古い mod に当たる）でも、分割は誤りにならない。
 // 偽の hc の 1 回の呼び出しに 80〜100 ms を持たせ、実物に近い長さでも 1 回の依頼で済むことを見る。
 //
-// req: FR-449
+// req: FR-450
 func TestHerdrAppSplitPaneRestore(t *testing.T) {
 	keep := SplitRestore{New: 84, Target: 172, Gone: "t9", Others: map[string]int{"t8": 39}}
 	for _, tc := range []struct {

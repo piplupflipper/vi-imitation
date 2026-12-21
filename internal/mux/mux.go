@@ -142,13 +142,13 @@ type SplitOptions struct {
 	// herdr app の層は読まない。herdr app では、呼び出し側（server）が Restore を埋める（#735）。
 	Transient bool
 	// Restore は、Left で開くときに、新しいペインと元のペインの幅を、前に同じ元のペインの左に開いた Transient のペインが閉じる直前の
-	// 幅に戻す指定である（#735。FR-449）。零値なら戻さない。
+	// 幅に戻す指定である（#735。FR-450）。零値なら戻さない。
 	// herdr app の層だけが読み、依頼の restore に入れる（mod が割った後に境目を動かして合わせる）。tmux は restoreLeftNeighbor で
 	// 左隣の幅を戻すので読まず、herdr（CLI）は大きさを受け付けないので読まない。
 	Restore SplitRestore
 }
 
-// SplitRestore は、SplitOptions.Restore の幅である（#735。FR-449）。
+// SplitRestore は、SplitOptions.Restore の幅である（#735。FR-450）。
 // herdr app は、閉じたペインの幅を左隣と元のペインのどちらへ渡すかの規則が分かっていない（#735 の issue の表）。どちらへ渡っても合うように、
 // 割った後の新しいペインと元のペインの桁数を、閉じる直前の桁数に合わせる。新しいペインと元のペインの和が足りない分は、閉じた幅を受け取った
 // 左隣（Others に閉じる直前の桁があり、その分だけ広がったペイン）から取り戻す。受け取ったペインを確かめられなければ、左隣は動かさない。

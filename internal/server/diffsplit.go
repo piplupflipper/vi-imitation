@@ -33,7 +33,7 @@ const splitTimeout = 2 * time.Second
 // （restoreResult）を覚える。
 // tmux と herdr（CLI）の中では、今までどおり Restore を入れない（tmux は層の中で左隣の幅を戻す）。
 //
-// req: FR-449
+// req: FR-450
 func (s *Server) splitPane(from, file, dir, token string, opts editor.SplitOptions) error {
 	if !s.muxEnter() {
 		return errServerClosed
@@ -103,7 +103,7 @@ func (s *Server) splitPane(from, file, dir, token string, opts editor.SplitOptio
 // mod が結果の diag に合わせた後の桁（why が done のときの f_end と n_est）を書いていればそれを、書いていなければ（古い mod、合わせを
 // 諦めた、diag が読めない）狙いの桁を使う（オーケストレータの規則）。n_est は、mod が割った直後の桁と動かした桁から見積もった版の桁である。
 //
-// req: FR-449
+// req: FR-450
 func restoreResult(diag json.RawMessage, r mux.SplitRestore) *splitResult {
 	res := &splitResult{newCols: r.New, fromCols: r.Target}
 	var d struct {

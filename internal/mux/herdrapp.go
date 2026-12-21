@@ -137,7 +137,7 @@ type herdrAppRequest struct {
 	Restore *herdrAppRestore `json:"restore,omitempty"`
 }
 
-// herdrAppRestore は、split の依頼の restore である（#735。FR-449）。
+// herdrAppRestore は、split の依頼の restore である（#735。FR-450）。
 type herdrAppRestore struct {
 	// New と From は、新しいペインと元のペインの狙いの桁数である（SplitRestore の New と Target）。
 	New  int `json:"new"`
@@ -231,7 +231,7 @@ func (a *HerdrApp) Unit(ctx context.Context) (string, error) {
 // Left で opts.Restore があれば、依頼の restore に入れる（#735）。mod は、割った後に新しいペインと元のペインの桁数をその狙いに合わせる
 // （herdr-app-mod/main.js の fitRestore）。restore を読まない古い mod では半分のまま開き、誤りにしない。
 //
-// req: FR-316, FR-393, FR-411, FR-449
+// req: FR-316, FR-393, FR-411, FR-450
 func (a *HerdrApp) SplitPane(ctx context.Context, opts SplitOptions) (string, error) {
 	if err := checkCommand(opts.Target, opts.Command); err != nil {
 		return "", err

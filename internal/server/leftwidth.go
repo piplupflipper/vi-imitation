@@ -17,7 +17,7 @@ import (
 const leftWidthWait = 500 * time.Millisecond
 
 // leftWidths は、herdr app の中で、見比べの版のペイン（左に開く SplitOptions.Transient のペイン。diff/start）を開き直すときに戻す幅を
-// 覚える（#735。FR-449）。
+// 覚える（#735。FR-450）。
 //
 // herdr app は、閉じたペインの幅を左隣（変更ファイルの木など）へ渡すことがあり、版を開き直すたびにファイルのペインを半分に割るので、
 // ファイルのペインが狭まり続けた（2026-12-21 のオーナーの記録で、割り直した後のファイルのペインが 84、94、45 桁）。
@@ -134,7 +134,7 @@ func (w *leftWidths) resize(id editor.ClientID, cols int) {
 // 届く大きさの知らせでは覚え直さない。server が終わらせるとき、版のペインが閉じて幅が渡るのは client が終わって端末が終わった後なので、
 // この時点の幅は版が閉じる前の幅である（PR #739 の 3 回目のレビューの必須 1 へのオーケストレータの規則 1）。2 回目からは何もしない。
 //
-// req: FR-449
+// req: FR-450
 func (w *leftWidths) ending(id editor.ClientID) {
 	if w == nil {
 		return
@@ -154,7 +154,7 @@ func (w *leftWidths) ending(id editor.ClientID) {
 // 版の client が終わった。利用者が版のペインを直接閉じた）、ここで決める（freezeLocked）。
 // そのペインがファイルのペインで、同じペインのほかの client が無ければ、そのペインに覚えた値を捨てる。2 回目からは何もしない。
 //
-// req: FR-449
+// req: FR-450
 func (w *leftWidths) leave(id editor.ClientID) {
 	if w == nil {
 		return
@@ -253,7 +253,7 @@ func (w *leftWidths) paneLiveLocked(pane string) bool {
 // 分割が終わってから leftWidthRecent の内に版が閉じたら、client の大きさの知らせでなく result を閉じる直前の幅にする（leave。
 // PR #739 の再レビューの必須 1。開き直してすぐ版が閉じると、mod の合わせで広がる前の半分の桁を覚え、ファイルのペインが狭まり続けた）。
 //
-// req: FR-449
+// req: FR-450
 func (w *leftWidths) opened(from, version string, result *splitResult) {
 	if w == nil || from == "" {
 		return
@@ -274,7 +274,7 @@ func (w *leftWidths) opened(from, version string, result *splitResult) {
 // 戻す幅があれば、それ（ほかの client のペインの閉じる直前の幅 Others を含む）と "restore" を返す。覚えた値は消さない
 // （次の版を開いたら opened が置き換える）。
 //
-// req: FR-449
+// req: FR-450
 func (w *leftWidths) take(ctx context.Context, from string, wait time.Duration) (mux.SplitRestore, string) {
 	if w == nil || from == "" {
 		return mux.SplitRestore{}, "none"

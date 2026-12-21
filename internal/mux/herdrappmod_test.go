@@ -59,7 +59,7 @@ const modTestCaseTimeout = 120 * time.Second
 // 順に流すと、CI で約 280 秒かかっていた）。確かめごとのサブテストになるので、-run TestHerdrAppModNode/<確かめの名前> で 1 つだけ流せる。
 // node が無ければ飛ばす。CI（環境変数 CI がある）では、飛ばさずに失敗にする（GitHub Actions の ubuntu-latest には node がある）。
 //
-// req: FR-334, FR-325, FR-449
+// req: FR-334, FR-325, FR-450
 func TestHerdrAppModNode(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
