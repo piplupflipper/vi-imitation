@@ -199,6 +199,201 @@ func (t *Tmux) refreshRightMemos(ctx context.Context, target, pane string) {
 	}
 }
 
+var _ Resizer = (*Tmux)(nil)
+
+// ResizePanes は、panes のペイン（左から右へ隣り合う並び）の幅を、resizeTargets の狙いにし、動かした後の各ペインの桁数を返す
+// （拡張機能の pane/resize。#736。FR-451）。
+//
+// 最初のペインの window のペインの並び（list-panes）を読み、各ペインが window にあり、隣のペインの左端が前のペインの右端から境目の 1 列を
+// 挟んだ位置で、縦の範囲が重なることを確かめる（違えば ErrResizeLayout）。並びの中の境目ごとに、狙いの右端の位置（最も左のペインの
+// 左端から狙いの桁と境目の 1 列を足したもの）を決め、restoreLeftBorders と同じく、その境目を動かせるペイン（tmuxCell.rightBorderPane）を
+// resize-pane -L（-R）で動かす。動かす順は、境目の深さの浅いものから、同じ深さでは左へ動かす境目を左から、右へ動かす境目を右から
+// にする。こうすると、どのペインも途中で狙いと今の幅の小さい方より狭くならず、tmux が最小の幅で止めて並びの外のペインを動かさない。
+// 1 つ動かすたびに並びを読み直し、残りの差だけを動かす。並びの外側の境目は動かさないので、並びの外のペイン（左のシェルなど）の幅は変わらない。
+//
+// 動かした後、window のペインのうち左隣の幅を覚えた値（leftMemoOption）を持ち、その左の並び（leftChain）に幅が変わったペインを含むものの
+// 並びと幅を、今の並びと幅で覚え直す（覚えた値の opened はそのまま残す。refreshRightMemos と同じ）。覚え直さないと、次に見比べの版を
+// 左に開き直すとき（restoreLeftNeighbor）に、木などの幅が動かす前の幅へ戻った（#736 の issue の最後の「やること」）。
+//
+// req: FR-451
+func (t *Tmux) ResizePanes(ctx context.Context, panes []ResizePane) ([]int, error) {
+	if len(panes) < 2 {
+		return nil, fmt.Errorf("%w: %d panes", ErrResizeLayout, len(panes))
+	}
+	l, ok := t.leftLayout(ctx, panes[0].Pane)
+	if !ok {
+		return nil, fmt.Errorf("mux: cannot read the panes of the window of %s", panes[0].Pane)
+	}
+	boxes, err := resizeBoxes(l.panes, panes)
+	if err != nil {
+		// ズーム中の window は、ズームしたペインだけが window の全体に見え、ほかのペインの並びを読めない（PR #743 のレビューの推奨 3）。
+		// 並んでいないと答えると、拡張機能と利用者には並びが違うように見えるので、ズーム中であることを誤りの文に書く。ズームは解かない。
+		if out, zerr := t.run(ctx, "display-message", "-p", "-t", panes[0].Pane, "#{window_zoomed_flag}"); zerr == nil && strings.TrimSpace(out) == "1" {
+			return nil, fmt.Errorf("%w: the window of %s is zoomed; unzoom it to resize the panes", ErrResizeLayout, panes[0].Pane)
+		}
+		return nil, err
+	}
+	widths := make([]int, len(boxes))
+	for i, b := range boxes {
+		widths[i] = b.width
+	}
+	// before は、動かす前の window のペインごとの幅である（覚えた値を覚え直す相手を選ぶ。refreshResizedMemos）。
+	before := map[string]int{}
+	for _, p := range l.panes {
+		before[p.id] = p.width
+	}
+	targets, err := resizeTargets(widths, panes)
+	if err != nil {
+		return nil, err
+	}
+	// want は、境目 i（ペイン i とペイン i+1 の間）の左のペインの、狙いの右端の列である。
+	want := make([]int, len(boxes)-1)
+	right := boxes[0].left - 2
+	for i := range want {
+		right += targets[i] + 1
+		want[i] = right
+	}
+	root, err := t.layoutTree(ctx, panes[0].Pane)
+	if err != nil {
+		return nil, err
+	}
+	if err = rowSiblings(root, panes); err != nil {
+		return nil, err
+	}
+	type border struct {
+		i, depth int
+		pane     string
+		delta    int
+	}
+	borders := make([]border, 0, len(want))
+	for i := range want {
+		pane, depth, found := root.rightBorderPane(boxes[i].id)
+		if !found {
+			return nil, fmt.Errorf("%w: the border on the right of %s cannot be moved", ErrResizeLayout, boxes[i].id)
+		}
+		borders = append(borders, border{i: i, depth: depth, pane: pane, delta: boxes[i].right - want[i]})
+	}
+	slices.SortStableFunc(borders, func(a, b border) int {
+		if c := cmp.Compare(a.depth, b.depth); c != 0 {
+			return c
+		}
+		// 左へ動かす境目（delta > 0）を先に左から、右へ動かす境目を後に右から動かす。
+		ga, gb := cmp.Compare(0, a.delta), cmp.Compare(0, b.delta)
+		if c := cmp.Compare(ga, gb); c != 0 {
+			return c
+		}
+		if a.delta > 0 {
+			return cmp.Compare(a.i, b.i)
+		}
+		return cmp.Compare(b.i, a.i)
+	})
+	for _, b := range borders {
+		l, ok = t.leftLayout(ctx, panes[0].Pane)
+		if !ok {
+			return nil, fmt.Errorf("mux: cannot read the panes of the window of %s", panes[0].Pane)
+		}
+		cur, cerr := resizeBoxes(l.panes, panes)
+		if cerr != nil {
+			return nil, cerr
+		}
+		d := cur[b.i].right - want[b.i]
+		if d == 0 {
+			continue
+		}
+		flag := "-L"
+		if d < 0 {
+			flag, d = "-R", -d
+		}
+		if _, err = t.run(ctx, "resize-pane", "-t", b.pane, flag, strconv.Itoa(d)); err != nil {
+			return nil, err
+		}
+	}
+	l, ok = t.leftLayout(ctx, panes[0].Pane)
+	if !ok {
+		return nil, fmt.Errorf("mux: cannot read the panes of the window of %s", panes[0].Pane)
+	}
+	after, err := resizeBoxes(l.panes, panes)
+	if err != nil {
+		return nil, err
+	}
+	cells := make([]int, len(after))
+	for i, b := range after {
+		cells[i] = b.width
+	}
+	t.refreshResizedMemos(ctx, l, before)
+	return cells, nil
+}
+
+// resizeBoxes は、window のペインの並び all から、panes のペインの位置と大きさを panes の順に引く。無いペインがあるか、隣のペインの左端が
+// 前のペインの右端から境目の 1 列を挟んだ位置でないか、縦の範囲が重ならなければ、ErrResizeLayout を包んだ誤りを返す（#736）。
+func resizeBoxes(all []tmuxPaneBox, panes []ResizePane) ([]tmuxPaneBox, error) {
+	boxes := make([]tmuxPaneBox, len(panes))
+	for i, p := range panes {
+		j := slices.IndexFunc(all, func(b tmuxPaneBox) bool { return b.id == p.Pane })
+		if j < 0 {
+			return nil, fmt.Errorf("%w: pane %s is not in the window of %s", ErrResizeLayout, p.Pane, panes[0].Pane)
+		}
+		boxes[i] = all[j]
+		if i == 0 {
+			continue
+		}
+		prev, cur := boxes[i-1], boxes[i]
+		if cur.left != prev.right+2 || cur.top > prev.bottom || cur.bottom < prev.top {
+			return nil, fmt.Errorf("%w: pane %s is not next to the right of %s", ErrResizeLayout, cur.id, prev.id)
+		}
+	}
+	return boxes, nil
+}
+
+// rowSiblings は、panes のペインが、layout の木（root）の同じ左右の分割の、左から順に隣り合う子（葉）であるかを確かめ、違えば
+// ErrResizeLayout を包んだ誤りを返す（#736。PR #743 の再レビューの必須 2）。
+// 上下に割った列の中の 1 段のペインを指すと、その境目を動かしたときに同じ列のほかの段のペイン（指していないペイン）の幅も変わる。
+// 指していないペインの幅は変えない規則（herdr app の mod と同じ）なので、動かす前に断る。
+// ウィンドウ全体が上下に割れていても、指したペインがどれも上の段の同じ左右の分割の子なら、下の段の幅は変わらないので通す。
+//
+// req: FR-451
+func rowSiblings(root *tmuxCell, panes []ResizePane) error {
+	var row *tmuxCell
+	start := -1
+	for i, p := range panes {
+		c := root.find(p.Pane)
+		switch {
+		case c == nil:
+			return fmt.Errorf("%w: pane %s is not in the layout", ErrResizeLayout, p.Pane)
+		case c.parent == nil || !c.parent.horizontal:
+			return fmt.Errorf("%w: pane %s is stacked in a column with other panes, which would be resized too", ErrResizeLayout, p.Pane)
+		case i == 0:
+			row, start = c.parent, slices.Index(c.parent.children, c)
+		case c.parent != row || slices.Index(row.children, c) != start+i:
+			return fmt.Errorf("%w: panes %s and %s are not next to each other in one row", ErrResizeLayout, panes[i-1].Pane, p.Pane)
+		}
+	}
+	return nil
+}
+
+// refreshResizedMemos は、ResizePanes で境目を動かした後の並び l で、覚えた値（leftMemoOption）のあるペインのうち、左の並びに
+// 幅が変わった（動かす前の幅 before と違う）ペインを含むものの並びと幅を、今の並びと幅で覚え直す（#736）。覚えた値の opened はそのまま残す。
+// 動かした後の手当てなので、tmux の誤りは無視する。
+//
+// req: FR-451
+func (t *Tmux) refreshResizedMemos(ctx context.Context, l tmuxLeftLayout, before map[string]int) {
+	for _, p := range l.panes {
+		m, found := l.memos[p.id]
+		if !found {
+			continue
+		}
+		chain := leftChain(l.panes, p)
+		if !slices.ContainsFunc(chain, func(c tmuxPaneBox) bool { w, ok := before[c.id]; return ok && w != c.width }) {
+			continue
+		}
+		next := leftMemo{window: l.window, opened: m.opened}
+		for _, c := range chain {
+			next.widths = append(next.widths, leftWidth{id: c.id, width: c.width})
+		}
+		_, _ = t.run(ctx, "set-option", "-p", "-t", p.id, leftMemoOption, next.String())
+	}
+}
+
 // leftMemoOption は、Left で開く前の、元のペインの左に並ぶペインと幅を覚えておく、元のペインのユーザーオプション（set-option -p）の名前である（#439、#579）。
 // 値は leftMemo.String の形である。
 // Tmux は server が分割のたびに Detect で作り直すので、覚えた値を tmux の側に置く。元のペインが閉じれば値も消える。

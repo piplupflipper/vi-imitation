@@ -106,7 +106,8 @@ type herdrAppRequest struct {
 	// Op は、操作である。split（ペインを割る）、focus（Terminal の端末のペインへフォーカスを移す）、
 	// focused（Terminal の端末のペインにフォーカスがあるかを問う）、popup（中央の窓でコマンドを動かす。#452）、
 	// popup_show（既に動いている Terminal の端末を中央の窓に出す。#459）、
-	// popup_close（依頼を書いた端末から開いた窓を閉じる）、hello（mod の知っている操作を問う）のどれかである。
+	// popup_close（依頼を書いた端末から開いた窓を閉じる）、hello（mod の知っている操作を問う）、
+	// resize（Panes の端末の幅を変える。#736）のどれかである。
 	Op string `json:"op"`
 	// Direction は、split の向き（right、down、left）である。left は、mod が右に割ってから元のペインと入れ替える。
 	Direction string `json:"direction,omitempty"`
@@ -135,6 +136,18 @@ type herdrAppRequest struct {
 	// nil なら書かない。mod は、あれば Size より先にこれで合わせる（herdr-app-mod/main.js の fitRestore）。
 	// restore を読まない古い mod は、このフィールドを無視して半分のまま開く（今までどおり。誤りにしない）。
 	Restore *herdrAppRestore `json:"restore,omitempty"`
+	// Panes は、resize で幅を変える端末を、左から右への並びの順に並べたものである（ResizePanes。#736）。
+	Panes []herdrAppResizePane `json:"panes,omitempty"`
+}
+
+// herdrAppResizePane は、resize の依頼の 1 つの端末である（#736。FR-451）。
+type herdrAppResizePane struct {
+	// Terminal は、端末の番地である。
+	Terminal string `json:"terminal"`
+	// Cells は、狙いの桁数である（本体が resizeTargets で決めたもの）。
+	Cells int `json:"cells"`
+	// Now は、依頼を書く前に本体が hc get で読んだ今の桁数である（mod は最初の読み直しを省き、これから動かし始める）。
+	Now int `json:"now"`
 }
 
 // herdrAppRestore は、split の依頼の restore である（#735。FR-450）。
@@ -164,6 +177,11 @@ type herdrAppReply struct {
 	Busy bool `json:"busy,omitempty"`
 	// Ops は、hello の答えで、mod の知っている操作である。
 	Ops []string `json:"ops,omitempty"`
+	// Cells は、resize で、動かした後の各端末の桁数である（依頼の panes と同じ順。読めなければ 0。#736）。
+	Cells []int `json:"cells,omitempty"`
+	// Layout は、resize で、端末が左から右へ隣り合って並んでいない（境目を動かしても隣の端末の桁が変わらない）か、
+	// 依頼の panes の形が違うことを表す（Error も書く。#736）。
+	Layout bool `json:"layout,omitempty"`
 	// Diag は、popup と popup_show で、mod が窓を出したときに集めた、窓の大きさを決めるための材料（window() の値の形、元の端末と窓の端末の
 	// 桁と行など。#473）と、Size のある split で、mod が新しいペインの大きさを合わせた材料と結果（#570）と、Restore のある split で、
 	// mod が狙った桁数と合わせた後の桁数（#735）である。
@@ -530,6 +548,85 @@ func (a *HerdrApp) ShowPopupTerminal(ctx context.Context, opts PopupOptions, ter
 		return fmt.Errorf("%w: %w", ErrPopupClosed, err)
 	}
 	return err
+}
+
+var _ Resizer = (*HerdrApp)(nil)
+
+// ResizePanes は、panes の端末のペイン（左から右へ隣り合う並び）の幅を、resizeTargets の狙いにし、動かした後の各端末の桁数を返す
+// （拡張機能の pane/resize。#736。FR-451）。
+//
+// まず、各端末の今の桁数を、このホストの hc get で並べて読み（mod を待たずに読める）、resizeTargets で狙いを決める（狙いが 1 桁に
+// 満たなければ、mod に頼まずに ErrResizeLayout を包んだ誤りを返す）。次に、最初の端末に resize の依頼（各端末の番地、狙い、今の桁数）を
+// 書き、mod に並びの中の境目を pane.resize で動かさせる（herdr-app-mod/main.js の resizePanes。境目ごとに fitBorder で桁を読みながら
+// 合わせる）。mod は動かし終えてから、動かした後の各端末の桁数を結果に書く。
+// mod が resize を知らなければ（古い mod）、ErrHerdrAppModOutdated を包んだ誤りを返す（呼び出し側は対応していない誤りにする）。
+// mod は、境目ごとに先に 1〜2 桁だけ動かして、指した 2 つの端末だけが変わることを確かめ、違えば（間に別のペインがある、順が違う、
+// 上下に割った列をまたぐ）、それまでに動かした境目をすべて戻してから、結果の layout を真にした誤りを書く。このとき ErrResizeLayout を
+// 包んだ誤りを返す。戻せなかったときは、mod の誤りの文に "could not restore" が入る（PR #743 のレビューの必須 1）。
+//
+// req: FR-451
+func (a *HerdrApp) ResizePanes(ctx context.Context, panes []ResizePane) ([]int, error) {
+	if len(panes) < 2 {
+		return nil, fmt.Errorf("%w: %d panes", ErrResizeLayout, len(panes))
+	}
+	widths, err := a.terminalCols(ctx, panes)
+	if err != nil {
+		return nil, err
+	}
+	targets, err := resizeTargets(widths, panes)
+	if err != nil {
+		return nil, err
+	}
+	req := herdrAppRequest{Op: "resize"}
+	for i, p := range panes {
+		req.Panes = append(req.Panes, herdrAppResizePane{Terminal: p.Pane, Cells: targets[i], Now: widths[i]})
+	}
+	rep, err := a.ask(ctx, panes[0].Pane, req)
+	switch {
+	case err == nil:
+	case strings.HasPrefix(rep.Error, herdrAppUnknownOp):
+		return nil, fmt.Errorf("%w: %w", ErrHerdrAppModOutdated, err)
+	case rep.Layout:
+		return nil, fmt.Errorf("%w: %w", ErrResizeLayout, err)
+	default:
+		return nil, err
+	}
+	if len(rep.Cells) != len(panes) {
+		return nil, fmt.Errorf("mux: the herdr app mod replied %d widths for %d panes", len(rep.Cells), len(panes))
+	}
+	return rep.Cells, nil
+}
+
+// terminalCols は、panes の各端末の桁数を、このホストの hc get で並べて読む（ResizePanes。#736）。読めない端末があれば誤りを返す。
+func (a *HerdrApp) terminalCols(ctx context.Context, panes []ResizePane) ([]int, error) {
+	cols := make([]int, len(panes))
+	errs := make([]error, len(panes))
+	done := make(chan struct{}, len(panes))
+	for i, p := range panes {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			out, err := a.run(ctx, "get", p.Pane, "--json")
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			var t struct {
+				Cols int `json:"cols"`
+			}
+			if err := json.Unmarshal([]byte(out), &t); err != nil || t.Cols <= 0 {
+				errs[i] = fmt.Errorf("hc get %s: no cols in the output", p.Pane)
+				return
+			}
+			cols[i] = t.Cols
+		}()
+	}
+	for range panes {
+		<-done
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return cols, nil
 }
 
 // herdrAppEnvArgv は、c を、環境変数を env で足してから c.Args を起動する argv にする（hc run に渡す。作業ディレクトリは渡さない）。

@@ -23,6 +23,7 @@ package mux
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -246,6 +247,78 @@ type Mux interface {
 type FocusEventer interface {
 	// FocusEvents は、中のペインへフォーカスの通知を送る設定なら true を返す。
 	FocusEvents(ctx context.Context) (bool, error)
+}
+
+// Resizer は、左から右へ隣り合って並ぶペインの幅を変えられる端末多重化ソフトの層である（拡張機能の pane/resize。#736。FR-451）。
+// tmux と herdr app が持つ。herdr（CLI）と端末多重化ソフトの外は持たない（呼び出し側は対応していない誤りにする）。
+type Resizer interface {
+	// ResizePanes は、panes のペイン（左から右へ、間に境目の線だけを挟んで隣り合う並び）の幅を、各要素の指定（resizeTargets）にし、
+	// 動かした後の各ペインの桁数を panes と同じ順で返す。並びの中の境目だけを動かし、並びの外側の境目は動かさない。
+	// 境目を動かし終えてから戻る。並んでいない、狙いが 1 桁に満たないときは ErrResizeLayout を包んだ誤りを返す。
+	ResizePanes(ctx context.Context, panes []ResizePane) ([]int, error)
+}
+
+// ResizePane は、Resizer.ResizePanes の 1 つのペインと、その幅の指定である（#736）。
+type ResizePane struct {
+	// Pane は、ペインの識別子（tmux のペインの ID、herdr app の端末の番地）である。
+	Pane string
+	// Cells は、狙いの桁数（境目の線を含まない）である。0 なら Percent か残りで決める。
+	Cells int
+	// Percent は、狙いの、並びの合計の桁数に対する百分率である。0 なら Cells か残りで決める。
+	Percent int
+}
+
+// ErrResizeLayout は、Resizer.ResizePanes のペインが左から右へ隣り合って並んでいないか、狙いの幅が 1 桁に満たないことを表す（#736）。
+var ErrResizeLayout = errors.New("mux: the panes cannot be resized as requested")
+
+// resizeTargets は、今の桁数 widths のペインの並びの、各ペインの狙いの桁数を返す（#736。決め方は ext の paneresize.go の doc と同じ）。
+// 並びの合計 T は widths の和で、変わらない。Cells があれば Cells、Percent があれば (T × Percent + 50) / 100、どちらも無いペインは
+// 残りを floor(R × (i + 1) / k) − floor(R × i / k) で等分する。どちらも無いペインが無ければ、最も右のペインを残りにする。
+// 狙いのどれかが 1 桁に満たなければ、ErrResizeLayout を包んだ誤りを返す。
+//
+// req: FR-451
+func resizeTargets(widths []int, panes []ResizePane) ([]int, error) {
+	if len(widths) != len(panes) || len(panes) < 2 {
+		return nil, fmt.Errorf("%w: %d panes for %d widths", ErrResizeLayout, len(panes), len(widths))
+	}
+	total := 0
+	for _, w := range widths {
+		total += w
+	}
+	targets := make([]int, len(panes))
+	var share []int
+	fixed := 0
+	for i, p := range panes {
+		switch {
+		case p.Cells > 0:
+			targets[i] = p.Cells
+		case p.Percent > 0:
+			targets[i] = (total*p.Percent + 50) / 100
+		default:
+			share = append(share, i)
+			continue
+		}
+		fixed += targets[i]
+	}
+	if len(share) == 0 {
+		last := len(panes) - 1
+		fixed -= targets[last]
+		share = []int{last}
+	}
+	rest := total - fixed
+	if rest < len(share) {
+		return nil, fmt.Errorf("%w: the panes are %d cells in all, and %d cells are left for %d panes", ErrResizeLayout, total, rest, len(share))
+	}
+	k := len(share)
+	for j, i := range share {
+		targets[i] = rest*(j+1)/k - rest*j/k
+	}
+	for i, t := range targets {
+		if t < 1 {
+			return nil, fmt.Errorf("%w: pane %d would be %d cells", ErrResizeLayout, i, t)
+		}
+	}
+	return targets, nil
 }
 
 // ScreenWidther は、ポップアップを出す端末の幅を返せる端末多重化ソフトの層である（tmux。herdr は持たない）。

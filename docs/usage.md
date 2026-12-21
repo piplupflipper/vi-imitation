@@ -5548,6 +5548,37 @@ case !res.OK:
 
 拡張機能 API が 0.45.0 より古い本体は、`EditBreakpoints` に誤り（method not found）を返す。
 
+### ペインの幅を変える
+
+開いているペインの幅を変えるには、`ResizePanes` を使う（拡張機能 API の 0.46.0 から。FR-451）。
+左から右へ隣り合って並ぶ 2 つ以上のペインを `Panes` に左から並べ、それぞれの幅を 1 回で渡す。
+ペインは、`OpenPane` で開いた部品の ID（`View`）か、そのバッファをタブに持つ client のペイン（`Buffer`。`OpenPane` の `Anchor` と同じ）で指す。
+幅は、境目の線を含まない桁数（`Cells`）か、指したペインの桁数の和に対する百分率（`Percent`）で書き、どちらも書かないペインは残りを等分する。
+並びの外のペイン（左のシェルなど）の幅は変わらない。
+境目を動かす順は本体が決めるので、呼ぶ順を考えなくてよい。
+
+```go
+// 木を、木と版とファイルの合計の 25% にし、版とファイルを残りの半分ずつにする。ループの上からは呼べないので、goroutine から呼ぶ。
+res, err := s.ResizePanes(ctx, ext.PaneResizeParams{Panes: []ext.PaneSize{
+	{View: tree, Percent: 25},
+	{Buffer: version},
+	{Buffer: file},
+}})
+switch {
+case server.IsPaneUnsupported(err):
+	// 端末多重化ソフトの外、herdr（CLI）、古い herdr app の mod。
+case err != nil:
+	// 本体が古い（0.45.0 まで）か、ペインを指せない、隣り合っていない、など。
+default:
+	_ = res.Cells // 動かした後の桁数
+}
+```
+
+- 本体は境目を動かし終えてから答える。herdr app では mod に頼むので、1 秒ほどかかることがある
+- herdr app では、ペインの幅の端数のため、狙いと 1 桁違うペインがあることがある
+- 動かした後の幅は、見比べの版を開き直しても残る
+- herdr app で mod が古い（この本体より前の配布物の mod）と、対応していない誤りになる。配布物の mod を入れ直す（「herdr app に mod を入れる」）
+
 ### yaegi の制限
 
 同じソースは `go build` でも通るが、yaegi v0.16.3 では次の点が Go と違う（2026-11-16 に確かめた）。

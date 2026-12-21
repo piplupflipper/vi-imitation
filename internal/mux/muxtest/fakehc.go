@@ -94,6 +94,22 @@ func Install(t *testing.T) *HC {
 	return h
 }
 
+// ScrubMultiplexerEnv は、端末多重化ソフトの判定（mux.Detect）に使う環境変数（TMUX、TMUX_PANE、HERDR_ENV、HERDR_PANE_ID、
+// HERDR_SOCKET_PATH と、HC_ で始まるもの）を、このプロセスの環境から外す（#736。PR #743 のレビュー）。
+// テストのパッケージの TestMain で、m.Run の前に呼ぶ。テストを流す端末が tmux、herdr、herdr app の中でも、偽物を入れないテストや、
+// 偽物を入れたテストの後に残った goroutine が、利用者の本物の端末多重化ソフト（本物の hc）を判定して呼ばないためである。
+// 偽物を使うテストは、t.Setenv で自分で値を入れる。
+func ScrubMultiplexerEnv() {
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		switch {
+		case name == "TMUX", name == "TMUX_PANE", name == "HERDR_ENV", name == "HERDR_PANE_ID", name == "HERDR_SOCKET_PATH",
+			strings.HasPrefix(name, "HC_"):
+			_ = os.Unsetenv(name)
+		}
+	}
+}
+
 // RunIfHC は、このプロセスが hc という名前で起動されていれば、偽の hc として動いて os.Exit で終わる。
 // そうでなければ何もしない。テストのパッケージの TestMain の最初で呼ぶ。
 func RunIfHC() {
@@ -201,6 +217,15 @@ type Request struct {
 	Keep      string   `json:"keep,omitempty"`
 	// Restore は、split の left で、割った後の新しいペインと元のペインの桁数を合わせる狙いである（#735）。
 	Restore *Restore `json:"restore,omitempty"`
+	// Panes は、resize で幅を変える端末と狙いの桁数である（#736）。
+	Panes []ResizePane `json:"panes,omitempty"`
+}
+
+// ResizePane は、resize の依頼の 1 つの端末である（internal/mux の herdrAppResizePane と同じ形。#736）。
+type ResizePane struct {
+	Terminal string `json:"terminal"`
+	Cells    int    `json:"cells"`
+	Now      int    `json:"now"`
 }
 
 // Restore は、split の依頼の restore である（internal/mux の herdrAppRestore と同じ形。#735）。
@@ -220,6 +245,9 @@ type Reply struct {
 	Focused    bool     `json:"focused,omitempty"`
 	Busy       bool     `json:"busy,omitempty"`
 	Ops        []string `json:"ops,omitempty"`
+	// Cells と Layout は、resize の結果の、動かした後の各端末の桁数と、並びの誤りの印である（#736）。
+	Cells  []int `json:"cells,omitempty"`
+	Layout bool  `json:"layout,omitempty"`
 	// Diag は、mod が popup と popup_show の結果に書く窓の大きさの材料である（#473）。
 	Diag json.RawMessage `json:"diag,omitempty"`
 }
@@ -357,6 +385,20 @@ type store struct {
 	Runs []Run `json:"runs"`
 	// FailRun は、run を誤りにすることを表す（FailRun）。
 	FailRun bool `json:"fail_run"`
+	// Cols は、端末の番地ごとの桁数である（SetCols。#736）。get は、あれば cols に入れて返す。
+	Cols map[string]int `json:"cols,omitempty"`
+}
+
+// SetCols は、端末 terminal の桁数を cols にする（get が cols に入れて返す。#736 の pane/resize の偽の係が、動かした後の桁にする）。
+// 偽の係の goroutine からも呼べるように、*testing.T を取らずに誤りを返す。
+func (h *HC) SetCols(terminal string, cols int) error {
+	return withStore(h.Dir, func(s *store) error {
+		if s.Cols == nil {
+			s.Cols = map[string]int{}
+		}
+		s.Cols[terminal] = cols
+		return nil
+	})
 }
 
 // NoEvents は、以後の events を使えなくするか（off が true）、戻すかを決める（#465。hc events の無い hc を真似る）。
@@ -641,7 +683,11 @@ func runHC(dir string, args []string, out io.Writer) error {
 			if slices.Contains(s.Finished, args[1]) {
 				state = "finished"
 			}
-			res = map[string]any{"address": args[1], "labels": s.terminal(args[1]), "state": state}
+			m := map[string]any{"address": args[1], "labels": s.terminal(args[1]), "state": state}
+			if c, ok := s.Cols[args[1]]; ok {
+				m["cols"], m["rows"] = c, 40
+			}
+			res = m
 			return nil
 		case "ls":
 			var want []string
