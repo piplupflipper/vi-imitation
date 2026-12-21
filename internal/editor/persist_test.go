@@ -246,13 +246,15 @@ func TestPersistDisabled(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "one\ntwo\n"})
 	stateDir := filepath.Join(t.TempDir(), "vi-imitation")
 	path := filepath.Join(dir, "a.txt")
-	h := start(t, Config{WorkDir: dir, StateDir: stateDir}, path)
+	// 入力の履歴（commandLine.historyPersist）は既定で残すので、この試験では偽にする（TestHistoryPersistDisabled）。
+	noHistory := map[string]option.Value{option.CommandLineHistoryPersist: option.BoolValue(false)}
+	h := start(t, Config{WorkDir: dir, StateDir: stateDir, Options: noHistory}, path)
 	h.quit("jx:wq<CR>")
 	if _, err := os.Stat(stateDir); !os.IsNotExist(err) {
 		t.Fatalf("設定が false なのに置き場がある: %v", err)
 	}
 
-	h2 := start(t, Config{WorkDir: dir, StateDir: stateDir}, path)
+	h2 := start(t, Config{WorkDir: dir, StateDir: stateDir, Options: noHistory}, path)
 	h2.keys("x:set udf<CR>:w<CR>")
 	h2.settle()
 	if _, err := os.Stat(persist.UndoPath(stateDir, path)); err != nil {
@@ -438,7 +440,7 @@ func TestCursorRestoreNewerItem(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "a\nb\nc\n", "b.txt": "1\n"})
 	stateDir := t.TempDir()
 	path := filepath.Join(stateDir, persist.StateFileName)
-	newer := `{"cursors": {"version": 99, "data": {"shape": "new"}}, "history": {"version": 1, "data": ["ls"]}}`
+	newer := `{"cursors": {"version": 99, "data": {"shape": "new"}}, "jumps": {"version": 1, "data": ["ls"]}}`
 	if err := os.WriteFile(path, []byte(newer), 0o600); err != nil {
 		t.Fatal(err)
 	}

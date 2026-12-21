@@ -16,8 +16,8 @@
 | 候補を集めることと補う状態 | `internal/editor` の `cmdcomplete.go` | コマンドの名前（`ex.Names` と `exCommands`）、バッファ、`:help` の語（`listHelpWords`）、`:ext` の引数を集め、`<Tab>` を打った回数と `commandLine.completeMode` で補う。状態は client ごとに持つ（`viewFields.wild`） |
 | ファイルの候補 | `internal/editor` の `filecomplete.go` | ファイルとディレクトリの候補を集める（`collectFiles`）。`completionJob` の上で動く |
 | 一覧の描画 | `internal/ui` の `completion.go`（`ui.Frame.Completion`） | 項目、選んでいる項目、項目を並べ始めるコマンドラインの中の位置を受け取り、位置と大きさとスクロールの位置を決めて描く。窓の重なりの表（`layers.go`）の「補完の候補の一覧」の行（`drawCompletion`）である |
-| 入力の履歴 | `internal/command` の `cmdhistory.go` | コマンドライン（`:`）と検索（`/`、`?`）の入力の履歴と、`<Up>` と `<Down>` でたどる状態。`State` に持ち、`TakeOverShared` で引き継ぐ（下の「入力の履歴」。FR-446〜FR-448） |
-| 設定 | `internal/option` の表（7.3） | `commandLine.completeMode`、`commandLine.completeIgnoreCase`、`completionMenu.height`、`commandLine.historySize` |
+| 入力の履歴 | `internal/command` の `cmdhistory.go` | コマンドライン（`:`）と検索（`/`、`?`）の入力の履歴と、`<Up>` と `<Down>` でたどる状態。`State` に持ち、`TakeOverShared` で引き継ぐ（下の「入力の履歴」。FR-446〜FR-448）。エディタを終えた後も残す読み書きは `internal/editor` の `persist.go` と `internal/persist` の `history.go`（FR-449） |
+| 設定 | `internal/option` の表（7.3） | `commandLine.completeMode`、`commandLine.completeIgnoreCase`、`completionMenu.height`、`commandLine.historySize`、`commandLine.historyPersist` |
 
 一覧の中身（`wildMenu`）を描く位置から分けて持つのは、コマンドラインと検索の入力を画面の上の中央のポップアップに出す表示（noice.nvim の `command_palette`。下の「画面の上のポップアップ」。#359）が、同じ中身を別の場所に描けるようにするためである。
 インサートモードの補完（6.3 の未決）は、`completionChoice` で候補を選び、選んだ候補をバッファの編集で入れる（コマンドラインの `wildSetWord` の代わり）。
@@ -186,7 +186,7 @@ PR #353 のレビューの必須 1 による。それまでは、集めている
 | 項目 | 決め |
 |---|---|
 | 持つ場所 | `command.State` の `hist`（`histories`。コマンドラインと検索の 2 つの並びで、どちらも古い順）。レジスターと同じく `State.TakeOverShared` で複製して引き継ぎ、server に 1 つとして client の間で共有する（FR-58）。`internal/editor` に持たせないのは、マクロに記録した `:<Up><CR>` の再生が `State` の中だけで進むためである。並びは積むたびにその場で書き換えるので、`State` の間で配列を共有しない |
-| 1 件の形 | `command.HistoryEntry`（打ったままの行と、入力を始めたキー `:`、`/`、`?`）。検索の履歴は、オフセットを含めて打ったままの文字列を持つ |
+| 1 件の形 | `command.HistoryEntry`（打ったままの行と、入力を始めたキー `:`、`/`、`?` と、積んだ時刻）。検索の履歴は、オフセットを含めて打ったままの文字列を持つ。同じ中身かは、行と入力を始めたキーで決め、時刻は比べない（`sameEntry`）。時刻は、残した履歴を複数の server の間で合わせるのに使う（#734。FR-449） |
 | 積む時 | `cmdlineKey` が `<CR>` と `<Esc>` で入力を終えるとき。`<CR>` は実行する前に積むので、`:e` で別のバッファへ移っても、移った先の `State` へ引き継がれる |
 | 打ったキーかの見分け | `State` は、マクロの再生とドットリピートの中（`Replaying`）と、`State.SetKeyMapped` で知らされたキーを、打ったキーでないとする。`internal/editor` の `remapper` が、展開した右辺のキーに印（`remapKey.mapped`）を付け、`feedMapped` が 1 個ずつ知らせる。一覧から実行するコマンドライン（`:finder.commands` などで選んだもの）も、展開と同じく打ったキーでないとする |
 | たどる状態 | `State` の `walk`（`histWalk`）。打った行にいるか、呼び出している行の位置と中身、絞り込む文字列、打ったキーが入ったか。入力を始めるたびに作り直し、引き継がない。入力している間にも、別の client が積んだ並びを `TakeOverShared` で引き継ぐので、打った行にいることを並びの長さで表さず、呼び出している行の位置は、たどる前に中身で引き直す（`histWalk.walkStart`。PR #738 のレビューの必須 1）。入力の途中に積まれた行も、最も新しい行としてたどれる |
@@ -194,5 +194,12 @@ PR #353 のレビューの必須 1 による。それまでは、集めている
 | 補完との分け方 | 一覧を出している間の `<Up>` と `<Down>` は、`State` へ渡す前に `wildKey` が候補を選ぶのに使う（FR-198）。一覧を出していなければ `State` へ渡り、履歴をたどる。呼び出した行は補完の状態（`wildMenu.line`）と違うので、補う状態は捨てる |
 | 上限 | 設定の `commandLine.historySize`（7.3）。積むたびとたどるたびに読み、溢れた分を古いほうから捨てる |
 
-永続化（#734。FR-449）は、`state.json`（4.10）に 2 つの並びを書き、起動のときに読み戻す。
-読み戻した並びを `State` に入れる口と、今の並びを取り出す口は、#734 で足す。
+エディタを終えた後も履歴を残す（#734。FR-449）。
+`state.json`（4.10）の項目 `history` に 2 つの並びを書き、server の起動のときに読み戻す。形式と、複数の server の履歴の合わせ方は 4.10 の「入力の履歴」にある。
+
+| 項目 | 決め |
+|---|---|
+| 設定 | `commandLine.historyPersist`（7.3）。既定は残す。読むときと書くときのそれぞれで、その時点の値を読む |
+| 読む時 | server の起動のあと、最初のバッファの `State` を作り、`Editor.shared` を初めて決めるとき（`newBuffer` から `Editor.loadHistory`）。`State.SetHistories` で入れる。動いている間に、ほかの server が残した履歴は読み直さない（Vim 9.1 と Neovim 0.12.5 と同じ） |
+| 書く時 | server を終えるとき（`Editor.Close`。カーソルの位置を残した後）。`Editor.shared`（client の間で共有する状態の最新を持つ `State`）から `State.Histories` で取り出し、`persist.SaveHistory` で書く。積むたびには書かない（Vim 9.1 と Neovim 0.12.5 と同じ） |
+| 書けないとき | 終えることは止めず、ログに記録する。端末を戻した後なので、メッセージの行には出さない。新しい版の本体が書いた項目（`persist.ErrNewerItem`）のときは、利用者に直せないので Info で記録する |

@@ -1,4 +1,5 @@
-// Package persist は、エディタを終えた後も残す状態のファイル（アンドゥの履歴とカーソルの位置。FR-165、FR-166）を読み書きする
+// Package persist は、エディタを終えた後も残す状態のファイル（アンドゥの履歴、カーソルの位置、コマンドラインと検索の入力の履歴。
+// FR-165、FR-166、FR-449）を読み書きする
 // （基本設計 4.10）。
 //
 // 置き場のディレクトリ（$XDG_STATE_HOME/vi-imitation。internal/config の StateDir）は呼び出し側が渡す。
@@ -12,7 +13,7 @@
 //	<dir>/              0700 で作る
 //	  undo/             0700。ファイルごとのアンドゥの履歴（UndoPath）
 //	    %home%u%a.txt   0600
-//	  state.json        0600。項目ごとの状態（今はカーソルの位置の項目 cursors だけ。State）
+//	  state.json        0600。項目ごとの状態（カーソルの位置の項目 cursors と、入力の履歴の項目 history。State）
 //	  state.json.lock   0600。state.json を書き換える間に掛ける排他のロック
 //
 // ディレクトリとファイルは、残すときに初めて作る。設定で残さないとき（呼び出し側が呼ばないとき）は何も作らない。
@@ -23,7 +24,7 @@
 // # state.json の項目と版
 //
 // state.json は、項目の名前から項目への JSON のオブジェクトで、項目は {"version": 版, "data": 中身} である。
-// 形式の版は項目ごとに持つ（ファイル全体の版は無い）。後でコマンドラインと検索の履歴、レジスター、ジャンプの一覧（Neovim の shada に
+// 形式の版は項目ごとに持つ（ファイル全体の版は無い）。後でレジスター、ジャンプの一覧（Neovim の shada に
 // 当たるもの）を残すときは、項目を足し、読み書きは UpdateState と ReadState、State.Item と State.SetItem を通す。
 //
 // tmux の window ごとの server は、本体を build し直した後も古い版のまま動き続ける（基本設計 1.2）ので、同じ state.json を

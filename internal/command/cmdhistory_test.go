@@ -3,6 +3,7 @@ package command
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/option"
@@ -85,7 +86,7 @@ func TestHistoryWalk(t *testing.T) {
 		got := lineAfter(s, tt.keys)
 		feedKeys(s, "<Esc>")
 		// 行は <Esc> で積まれるので、表の後の行に効かないよう履歴を元に戻す。
-		s.hist.cmd = []HistoryEntry{{"echo 1", ':'}, {"eval 2", ':'}, {"echo 3", ':'}}
+		s.hist.cmd = []HistoryEntry{{Text: "echo 1", Delim: ':'}, {Text: "eval 2", Delim: ':'}, {Text: "echo 3", Delim: ':'}}
 		if got != tt.want {
 			t.Errorf("%s = %q, want %q", tt.keys, got, tt.want)
 		}
@@ -102,7 +103,7 @@ func TestHistoryWalkPrefix(t *testing.T) {
 		t.Errorf("多バイト = %q", got)
 	}
 	feedKeys(s, "<Esc>")
-	s.hist.cmd = []HistoryEntry{{"echo 22", ':'}, {"echo 2", ':'}}
+	s.hist.cmd = []HistoryEntry{{Text: "echo 22", Delim: ':'}, {Text: "echo 2", Delim: ':'}}
 	if got := lineAfter(s, ":echo 2<Up>"); got != "echo 2" {
 		t.Errorf("同じ中身の <Up> = %q", got)
 	}
@@ -167,7 +168,7 @@ func TestHistoryMacro(t *testing.T) {
 
 	// :<Up><CR> を記録し、別の行を積んでから再生すると、再生の時点の最新の行を実行する。
 	feedKeys(s, "u")
-	s.hist.cmd = []HistoryEntry{{"s/a/X/", ':'}}
+	s.hist.cmd = []HistoryEntry{{Text: "s/a/X/", Delim: ':'}}
 	feedKeys(s, "qc:<Up><CR>q")
 	if got := s.buf.Text(); got != "Xbc" {
 		t.Fatalf("記録した :<Up><CR> の後 = %q", got)
@@ -352,6 +353,70 @@ func TestHistorySearchWord(t *testing.T) {
 	feedKeys(s, "<CR>")
 	if got := len(histTexts(s, '/')); got != 2 {
 		t.Errorf("? で打った同じパターンの後の件数 = %d, want 2", got)
+	}
+}
+
+// 積んだ行には積んだ時刻を付け、同じ中身の行を積み直すと、古い時刻の行を消して新しい時刻で最も新しい位置へ移す。
+// 呼び出している行が、時刻だけ違う同じ中身の行に替わっても、その位置からたどる（時刻は同じ中身かの判定に使わない）。
+//
+// req: FR-446, FR-449
+func TestHistoryTime(t *testing.T) {
+	now := time.Unix(100, 0)
+	historyNow = func() time.Time { return now }
+	t.Cleanup(func() { historyNow = time.Now })
+	s := setup(t, "|abc")
+	addHistory(t, s, ':', "one", "two")
+	now = time.Unix(200, 0)
+	addHistory(t, s, ':', "one")
+	if got := s.hist.cmd; len(got) != 2 || got[0].Text != "two" || !got[0].Time.Equal(time.Unix(100, 0)) ||
+		got[1].Text != "one" || !got[1].Time.Equal(time.Unix(200, 0)) {
+		t.Errorf("積み直した後 = %+v", got)
+	}
+	if got := lineAfter(s, ":<Up>"); got != "one" {
+		t.Fatalf(":<Up> = %q", got)
+	}
+	s.hist.cmd[1].Time = time.Unix(300, 0)
+	if got := lineAfter(s, "<Up>"); got != "two" {
+		t.Errorf("時刻が替わった後の <Up> = %q, want two", got)
+	}
+	feedKeys(s, "<Esc>")
+}
+
+// SetHistories は、残した履歴を入れる。コマンドラインの行の区切りの文字を ':' にそろえ、同じ中身の行は最も新しいものだけを残し、
+// 上限を超えた分を古いほうから捨てる。Histories は写しを返し、上限を下げた後の溢れた分を除く。
+//
+// req: FR-449
+func TestSetHistories(t *testing.T) {
+	s := setup(t, "|abc")
+	s.SetHistories(
+		[]HistoryEntry{{Text: "a", Time: time.Unix(1, 0)}, {Text: "b"}, {Text: ""}, {Text: "a", Time: time.Unix(3, 0)}},
+		[]HistoryEntry{{Text: "x", Delim: '/'}, {Text: "x", Delim: '?'}, {Text: `\bw\b`}},
+	)
+	if got, want := histTexts(s, ':'), []string{"b", "a"}; !slices.Equal(got, want) {
+		t.Errorf("コマンドラインの履歴 = %q, want %q", got, want)
+	}
+	if got := s.hist.cmd; got[0].Delim != ':' || !got[1].Time.Equal(time.Unix(3, 0)) {
+		t.Errorf("コマンドラインの履歴の行 = %+v", got)
+	}
+	if got, want := histTexts(s, '/'), []string{"x", "x", `\bw\b`}; !slices.Equal(got, want) {
+		t.Errorf("検索の履歴 = %q, want %q", got, want)
+	}
+	if got := lineAfter(s, ":<Up><Up>"); got != "b" {
+		t.Errorf(":<Up><Up> = %q", got)
+	}
+	feedKeys(s, "<Esc>")
+
+	o := fakeOptions{vs: &option.Values{}}
+	s.Ex.Options = o
+	o.set(t, option.CommandLineHistorySize, option.IntValue(1))
+	cmd, search := s.Histories()
+	// 上の :<Up><Up> の後の <Esc> が、呼び出した b を積み直したので、最も新しい行は b である。
+	if len(cmd) != 1 || cmd[0].Text != "b" || len(search) != 1 || search[0].Text != `\bw\b` {
+		t.Errorf("Histories = %+v, %+v", cmd, search)
+	}
+	cmd[0].Text = "changed"
+	if got := histTexts(s, ':'); got[len(got)-1] != "b" {
+		t.Errorf("Histories の写しを書き換えると State の並びが変わった: %q", got)
 	}
 }
 
