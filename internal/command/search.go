@@ -184,7 +184,9 @@ func (s *State) HighlightPattern(rev uint64) string {
 // 単語の先頭へ移ったときと同じ番号になる（2 行目の "baz foo" の空白で [2/4]、"  foo"、"foo" の先頭の空白で [1/2]。
 // 2026-11-21 に nvim 0.12.5 の *N で確かめた。PR #322 のレビューの推奨 5）。カーソルは動かさない。
 //
-// req: FR-139, FR-167
+// パターンは検索の履歴にも積む（pushSearchWord。FR-446）。
+//
+// req: FR-139, FR-167, FR-446
 func actSearchWord(backward bool) actionFunc {
 	return func(s *State, _ editcmd.Command) error {
 		pat, start, err := target.WordPatternAt(s.buf, s.cursor)
@@ -192,6 +194,8 @@ func actSearchWord(backward bool) actionFunc {
 			return &ex.Error{Code: "E348", Msg: "カーソルの位置に文字列がありません"}
 		}
 		s.SetLastSearch(target.Search{Pattern: pat, Backward: backward})
+		// / と同じく、決めたパターンを検索の履歴に積む（Vim 9.1 と Neovim 0.12.5 と同じ。FR-446）。
+		s.pushSearchWord(pat)
 		delim := "/"
 		if backward {
 			delim = "?"

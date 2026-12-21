@@ -247,6 +247,72 @@ func TestHistorySize(t *testing.T) {
 	}
 }
 
+// 入力している間に、別の State（別の client）が積んだ並びを TakeOverShared で引き継いでも、<Up> は今の並びの最も新しい行からたどる。
+// たどっている途中に引き継いだときは、呼び出している行の位置を中身で引き直す（PR #738 のレビューの必須 1）。
+//
+// req: FR-447
+func TestHistoryTakeOverWhileWalking(t *testing.T) {
+	a, b := setup(t, "|abc"), setup(t, "|def")
+	addHistory(t, a, ':', "echo 1")
+	b.TakeOverShared(a)
+	feedKeys(a, ":")
+	addHistory(t, b, ':', "echo 2")
+	a.TakeOverShared(b)
+	if got := lineAfter(a, "<Up>"); got != "echo 2" {
+		t.Errorf("引き継いだ後の <Up> = %q, want echo 2", got)
+	}
+	if got := lineAfter(a, "<Up>"); got != "echo 1" {
+		t.Errorf("続く <Up> = %q, want echo 1", got)
+	}
+	if got := lineAfter(a, "<Down><Down>"); got != "" {
+		t.Errorf("<Down><Down> = %q, want 打った行", got)
+	}
+	feedKeys(a, "<Esc>")
+
+	// たどっている途中（<Up> を 1 回打った後）に、別の State が新しい行と、呼び出している行より古い行の重複を積む。
+	a, b = setup(t, "|abc"), setup(t, "|def")
+	addHistory(t, a, ':', "echo 1", "echo 2", "echo 3")
+	b.TakeOverShared(a)
+	if got := lineAfter(a, ":<Up><Up>"); got != "echo 2" {
+		t.Fatalf(":<Up><Up> = %q", got)
+	}
+	addHistory(t, b, ':', "echo 4", "echo 1") // 並びは echo 2、echo 3、echo 4、echo 1 になる
+	a.TakeOverShared(b)
+	if got := lineAfter(a, "<Up>"); got != "echo 2" {
+		t.Errorf("引き継いだ後の <Up> = %q, want echo 2 に留まる", got)
+	}
+	for _, want := range []string{"echo 3", "echo 4", "echo 1", ""} {
+		if got := lineAfter(a, "<Down>"); got != want {
+			t.Errorf("<Down> = %q, want %q", got, want)
+		}
+	}
+	feedKeys(a, "<Esc>")
+}
+
+// * と # は、決めたパターンを、区切りの文字を持たない行として検索の履歴に積む（Vim 9.1 と Neovim 0.12.5。Vim は \<foo\> を積む）。
+// 同じ単語の * と # は 1 件にまとまり、/ で打った同じパターンとは別の行になる（Vim 9.1 で確かめた）。
+//
+// req: FR-446
+func TestHistorySearchWord(t *testing.T) {
+	s := setup(t, "|foo bar foo")
+	feedKeys(s, "*")
+	pat := s.LastSearch().Pattern
+	if got, want := histTexts(s, '/'), []string{pat}; !slices.Equal(got, want) {
+		t.Fatalf("* の後の検索の履歴 = %q, want %q", got, want)
+	}
+	feedKeys(s, "#")
+	if got := histTexts(s, '/'); len(got) != 1 {
+		t.Errorf("# の後の検索の履歴 = %q, want 1 件", got)
+	}
+	if got := lineAfter(s, "?<Up>"); got != pat {
+		t.Errorf("?<Up> = %q, want %q", got, pat)
+	}
+	feedKeys(s, "<CR>")
+	if got := len(histTexts(s, '/')); got != 2 {
+		t.Errorf("? で打った同じパターンの後の件数 = %d, want 2", got)
+	}
+}
+
 // 履歴は TakeOverShared で引き継ぎ、引き継いだ後に片方で積んでも、もう片方の並びは変わらない（配列を共有しない）。
 //
 // req: FR-447

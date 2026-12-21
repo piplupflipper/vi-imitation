@@ -21,6 +21,7 @@ type HistoryEntry struct {
 	// Text は、入力した行の全体（先頭の :、/、? を除く）である。検索では、オフセット（/foo/e の e）を含めて打ったままの文字列である。
 	Text string
 	// Delim は、検索の履歴で、入力を始めたキー（'/' か '?'）である。コマンドラインの履歴では ':' である。
+	// * と # が積んだパターンは 0 である（区切りの文字を持たない。pushSearchWord）。
 	// 検索の履歴を別の向きの入力で呼び出すときに、区切りの文字を書き換えるのに使う（recallText）。
 	Delim rune
 }
@@ -40,9 +41,16 @@ func (h histories) clone() histories {
 }
 
 // histWalk は、入力している 1 行の、<Up> と <Down> でたどっている状態である。入力を始めるたびに作り直す（beginHistory）。
+//
+// 並びは、入力している間にも、別の client が積んで替わりうる（キーを打つ client が替わるたびの TakeOverShared）。
+// このため、打った行にいることを並びの長さで表さず（recalled が false）、呼び出した行にいるときは、位置と一緒にその行の中身を持ち、
+// たどる前に今の並びの中で位置を引き直す（walkStart）。入力の途中に積まれた行も、最も新しい行としてたどれる。
 type histWalk struct {
-	// idx は、今たどっている履歴の位置である。履歴の長さと同じなら、打った行（履歴のどれでもない）にいる。
-	idx int
+	// recalled は、履歴の行を呼び出しているかである。false なら、打った行（履歴のどれでもない、最も新しい行の次）にいる。
+	recalled bool
+	// idx と entry は、呼び出している履歴の位置と、その行である。recalled が false なら使わない。
+	idx   int
+	entry HistoryEntry
 	// look は、前方一致で絞り込む文字列である。looking が false なら決めておらず、次の <Up> か <Down> で今の行にする。
 	look    string
 	looking bool
@@ -94,7 +102,20 @@ func (s *State) keyTyped() bool { return !s.keyMapped && !s.Replaying() }
 
 // beginHistory は、コマンドラインか検索の入力を始めたときに、たどる状態を作り直す。
 func (s *State) beginHistory() {
-	s.walk = histWalk{idx: len(*s.hist.list(s.CommandLineType()))}
+	s.walk = histWalk{}
+}
+
+// walkStart は、今の並び l の中で、たどり始める位置を返す。打った行にいれば len(l)（最も新しい行の次）である。
+// 呼び出している行の位置が、別の client が積んで（重複を消して、上限で捨てて）ずれていれば、行の中身で引き直す
+// （並びの中の行は、重複を消すので 1 つしか無い）。行が並びから捨てられていれば -1（最も古い行の前）を返す。
+func (w *histWalk) walkStart(l []HistoryEntry) int {
+	if !w.recalled {
+		return len(l)
+	}
+	if w.idx < len(l) && l[w.idx] == w.entry {
+		return w.idx
+	}
+	return slices.Index(l, w.entry)
 }
 
 // noteHistoryKey は、入力している行で処理するキーを記録する。利用者が打ったキーなら、行を積んでよい印（histWalk.typed）を立てる。
@@ -124,8 +145,13 @@ func (s *State) pushHistory(typ rune, line string) {
 	if line == "" || (typ == ':' && !s.walk.typed) {
 		return
 	}
+	s.addHistory(typ, HistoryEntry{Text: line, Delim: typ})
+}
+
+// addHistory は、履歴の 1 件 e を、入力の種類 typ の履歴の最も新しい位置に積む。同じ中身（Text と Delim）があれば古いほうを消し、
+// 上限（commandLine.historySize）を超えた分を古いほうから捨てる（pushHistory と pushSearchWord）。
+func (s *State) addHistory(typ rune, e HistoryEntry) {
 	l := s.hist.list(typ)
-	e := HistoryEntry{Text: line, Delim: typ}
 	if i := slices.Index(*l, e); i >= 0 {
 		*l = slices.Delete(*l, i, i+1)
 	}
@@ -133,11 +159,22 @@ func (s *State) pushHistory(typ rune, line string) {
 	trimHistory(l, s.historySize())
 }
 
+// pushSearchWord は、* と # が決めたパターン pat を、検索の履歴に積む（FR-139、FR-446）。
+// Vim 9.1 と Neovim 0.12.5 の * は、パターン（\<foo\>）を検索の履歴に積む（2026-12-21 に確かめた）。Vim 9.1 では、* の後に
+// /\<foo\><CR> か ?\<foo\><CR> を打つと 2 件になり、* の後の # は 1 件のままだった（/ とも ? とも違う区切りで積む）。
+// 本体も、区切りを 0 にして積む。
+// 本体のパターンは Go の regexp の文法（\bfoo\b）なので、/ か ? で呼び出すと、そのまま同じ単語を探す。
+//
+// req: FR-446
+func (s *State) pushSearchWord(pat string) {
+	s.addHistory('/', HistoryEntry{Text: pat})
+}
+
 // walkHistory は、<Up>（older が true）か <Down> で、入力の種類の履歴をたどる（FR-447）。
 //
 // 絞り込む文字列は、最初の <Up> か <Down> の時点の行の全体である（前方一致）。本体のコマンドラインはカーソルを動かせず、カーソルは
 // 常に行末にあるので、Vim の「カーソルより前の文字列で絞り込む」と同じになる。呼び出した行を直した後は、直した後の行で絞り込み直し、
-// 探す位置は今たどっている位置から続ける（noteHistoryEdit）。
+// 探す位置は今たどっている位置から続ける（noteHistoryKey）。入力の途中に別の client が積んだ行も、今の並びでたどる（walkStart）。
 //
 //   - <Up>: 今の位置より古い、絞り込む文字列で始まる最も新しい履歴を入れる。無ければ何もしない（最古の履歴に留まる）
 //   - <Down>: 今の位置より新しい、絞り込む文字列で始まる最も古い履歴を入れる。無ければ、絞り込む文字列（打った行）に戻る。
@@ -151,11 +188,10 @@ func (s *State) walkHistory(older bool) {
 	l := s.hist.list(typ)
 	trimHistory(l, s.historySize())
 	w := &s.walk
-	w.idx = min(w.idx, len(*l))
 	if !w.looking {
 		w.look, w.looking = string(s.cmdline), true
 	}
-	j := w.idx
+	j := w.walkStart(*l)
 	for {
 		if older {
 			j--
@@ -166,10 +202,10 @@ func (s *State) walkHistory(older bool) {
 			return
 		}
 		if j >= len(*l) {
-			if older || w.idx == len(*l) {
+			if !w.recalled {
 				return
 			}
-			w.idx = len(*l)
+			w.recalled = false
 			s.cmdline = append(s.cmdline[:0], []rune(w.look)...)
 			return
 		}
@@ -177,7 +213,7 @@ func (s *State) walkHistory(older bool) {
 			break
 		}
 	}
-	w.idx = j
+	w.recalled, w.idx, w.entry = true, j, (*l)[j]
 	s.cmdline = append(s.cmdline[:0], []rune(recallText((*l)[j], typ))...)
 }
 

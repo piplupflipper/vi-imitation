@@ -45,6 +45,50 @@ func TestCmdlineHistoryClientsAndKeymap(t *testing.T) {
 	h.settle()
 }
 
+// A が : を開いている間に B が積んだ行も、A の <Up> で最も新しい行としてたどれる（PR #738 のレビューの必須 1 の再現の手順）。
+// A がたどっている途中（<Up> を 1 回打った後）に B が積んだ行も、<Down> でたどれる。
+//
+// req: FR-447
+func TestCmdlineHistoryClientsWhileOpen(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "one\n", "b.txt": "beta\n"})
+	h := start(t, Config{WorkDir: dir}, "a.txt")
+	b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
+
+	h.keys(":echo 1<CR>:")
+	h.settle()
+	b.keys(":echo 2<CR>")
+	h.settle()
+	for _, tt := range []struct{ keys, want string }{
+		{"<Up>", "echo 2"},
+		{"<Up>", "echo 1"},
+		{"<Down>", "echo 2"},
+		{"<Down>", ""},
+	} {
+		h.keys(tt.keys)
+		h.settle()
+		if got := h.cmdline(); got != tt.want {
+			t.Errorf("A の %s = %q, want %q", tt.keys, got, tt.want)
+		}
+	}
+	h.keys("<Up>")
+	h.settle()
+	b.keys(":echo 3<CR>")
+	h.settle()
+	for _, tt := range []struct{ keys, want string }{
+		{"<Down>", "echo 3"},
+		{"<Up>", "echo 2"},
+		{"<Up>", "echo 1"},
+	} {
+		h.keys(tt.keys)
+		h.settle()
+		if got := h.cmdline(); got != tt.want {
+			t.Errorf("たどっている途中に B が積んだ後の A の %s = %q, want %q", tt.keys, got, tt.want)
+		}
+	}
+	h.keys("<Esc>")
+	h.settle()
+}
+
 // 補完の候補の一覧を出している間の <Up> と <Down> は、今までどおり候補を選ぶ（FR-198）。
 // 一覧を閉じた後の <Up> は、入力の履歴をたどる（FR-447）。
 //
