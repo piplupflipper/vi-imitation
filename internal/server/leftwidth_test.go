@@ -1,0 +1,241 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/piplupflipper/vi-imitation/internal/mux"
+	"github.com/piplupflipper/vi-imitation/internal/mux/muxtest"
+	"github.com/piplupflipper/vi-imitation/internal/protocol"
+)
+
+// leftWidths は、版のペイン（t9）の client が終わったときの、版とファイルのペイン（t7）の client の幅を、閉じる直前の幅として返す（#735）。
+// 版の client が終わった後にファイルのペインの幅が変わっても（閉じた版の幅を受け取った）、覚えた幅は変わらない。
+// 前に開いていないペイン、版の client が繋ぐ前に終わったペイン、ファイルのペインの client が先に終わったペインからは、戻す幅を返さない。
+//
+// req: FR-449
+func TestLeftWidths(t *testing.T) {
+	ctx := context.Background()
+	w := newLeftWidths()
+	if r, why := w.take(ctx, "t7", time.Second); why != "none" || r != (mux.SplitRestore{}) {
+		t.Errorf("覚える前の take = %+v, %q, want 零値, none", r, why)
+	}
+	w.join(1, "t7", 200)
+	w.opened("t7", "t9")
+	w.join(2, "t9", 100)
+	w.resize(2, 90)
+	w.resize(1, 150)
+	w.leave(2)
+	w.resize(1, 240)
+	want := mux.SplitRestore{New: 90, Target: 150, Gone: "t9"}
+	if r, why := w.take(ctx, "t7", time.Second); why != "restore" || r != want {
+		t.Errorf("take = %+v, %q, want %+v, restore", r, why, want)
+	}
+	// 次の版を開いたら置き換える。版の client が繋ぐ前なら、待たずに分からないと答える。
+	w.opened("t7", "t10")
+	start := time.Now()
+	if r, why := w.take(ctx, "t7", time.Second); why != "unknown" || r != (mux.SplitRestore{}) || time.Since(start) > 200*time.Millisecond {
+		t.Errorf("版の client が繋ぐ前の take = %+v, %q（%v）, want 零値, unknown, 待たない", r, why, time.Since(start))
+	}
+	// ファイルのペインの client が先に終わったら、そのペインに覚えた値を捨てる。
+	w.join(3, "t10", 80)
+	w.leave(1)
+	w.leave(3)
+	if r, why := w.take(ctx, "t7", time.Second); why != "none" || r != (mux.SplitRestore{}) {
+		t.Errorf("ファイルのペインの client が終わった後の take = %+v, %q, want 零値, none", r, why)
+	}
+	// 2 回目の leave と、知らない client の resize は何もしない。nil でも呼べる。
+	w.leave(3)
+	w.resize(42, 10)
+	var none *leftWidths
+	none.join(1, "t7", 1)
+	none.resize(1, 1)
+	none.leave(1)
+	none.opened("t7", "t9")
+	if _, why := none.take(ctx, "t7", time.Second); why != "none" {
+		t.Errorf("nil の take = %q, want none", why)
+	}
+}
+
+// 版の client がまだ繋いでいれば、take は終わるのを待つ。期限までに終わればその幅を返し、終わらなければ戻す幅を返さない（#735）。
+//
+// req: FR-449
+func TestLeftWidthsTakeWaits(t *testing.T) {
+	w := newLeftWidths()
+	w.join(1, "t7", 150)
+	w.opened("t7", "t9")
+	w.join(2, "t9", 90)
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		w.leave(2)
+	}()
+	if r, why := w.take(context.Background(), "t7", 2*time.Second); why != "restore" || r != (mux.SplitRestore{New: 90, Target: 150, Gone: "t9"}) {
+		t.Errorf("take = %+v, %q, want 90 と 150, restore", r, why)
+	}
+	w.opened("t7", "t10")
+	w.join(3, "t10", 90)
+	start := time.Now()
+	if r, why := w.take(context.Background(), "t7", 100*time.Millisecond); why != "open" || r != (mux.SplitRestore{}) {
+		t.Errorf("終わらない版の take = %+v, %q, want 零値, open", r, why)
+	}
+	if d := time.Since(start); d < 100*time.Millisecond || d > time.Second {
+		t.Errorf("待った長さ = %v, want 100 ms ほど", d)
+	}
+}
+
+// ポップアップの中の client（Hello.InPopup）は、Pane が下のペインを指すので、幅を覚えない（#735）。herdr app の外（leftWidths が無い）では
+// 何もしない。
+func TestWatchWidthSkips(t *testing.T) {
+	s := &Server{leftWidths: newLeftWidths()}
+	s.watchWidth(&clientTerm{}, 1, protocol.Hello{Kind: protocol.KindEdit, Pane: "t7", Width: 50, InPopup: true})
+	s.watchWidth(&clientTerm{}, 2, protocol.Hello{Kind: protocol.KindEdit, Width: 50})
+	if len(s.leftWidths.clients) != 0 {
+		t.Errorf("覚えた client = %v, want なし", s.leftWidths.clients)
+	}
+	ct := &clientTerm{}
+	(&Server{}).watchWidth(ct, 3, protocol.Hello{Kind: protocol.KindEdit, Pane: "t7", Width: 50})
+	if ct.onWidth != nil || ct.onGone != nil {
+		t.Error("herdr app の外で onWidth か onGone を入れた")
+	}
+}
+
+// waitCols は、server の leftWidths が、ペイン pane の client の幅を cols と覚えるまで待つ（client の知らせは別の goroutine で読むため）。
+func waitCols(t *testing.T, srv *Server, pane string, cols int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		w := srv.leftWidths
+		w.mu.Lock()
+		got := w.colsLocked(pane, 0)
+		w.mu.Unlock()
+		if got == cols {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("ペイン %s の幅 = %d, want %d", pane, got, cols)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// herdr app の中で見比べの版（diff/start の左。Transient）を開き直すと、server は、前の版のペイン（t9）の client が終わったときの版と
+// ファイルのペイン（t7）の幅を、mod への依頼の restore に入れる（#735）。版の client が終わった後に届いたファイルのペインの幅
+// （閉じた版の幅を受け取った）は使わない。最初の版と、右に開く見比べ（:diffsplit）には入れない。
+// 開き直しを始めた時点で前の版の client がまだ繋いでいれば、終わるのを待ってから依頼を書く（拡張機能は前の版を閉じた直後に次を開く）。
+// 調べるための記録の split の行に、狙った幅を残す（mod が古く、結果の diag が無いときも狙いが分かるように）。
+//
+// req: FR-449
+func TestDiffSplitHerdrAppRestore(t *testing.T) {
+	old := herdrTraceDir.Load()
+	traceDir := t.TempDir()
+	herdrTraceDir.Store(&traceDir)
+	t.Cleanup(func() { herdrTraceDir.Store(old) })
+	if err := os.WriteFile(filepath.Join(traceDir, "herdr-app-mod.debug"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hc := inHerdrApp(t)
+	var mu sync.Mutex
+	var splits []muxtest.Request
+	hc.ServeMod(t, func(_ string, req muxtest.Request) muxtest.Reply {
+		if req.Op != "split" {
+			return muxtest.Reply{Error: "unknown op " + req.Op}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		splits = append(splits, req)
+		return muxtest.Reply{Terminal: []string{"t9", "t10", "t11"}[min(len(splits)-1, 2)]}
+	})
+	first, _, srv, wd := startHerdrAppServerAt(t)
+	sock, _ := srv.sock.Load().(string)
+	split := func(left bool) {
+		t.Helper()
+		if err := srv.splitPane("t7", "", wd, "1", diffSplitOpts(left)); err != nil {
+			t.Fatalf("splitPane = %v", err)
+		}
+	}
+	// 最初の版を開く。前の版を知らないので restore は無い。
+	split(true)
+	// 版のペイン t9 の client（ここでは、繋いだまま残る編集の client で真似る）が繋ぎ、幅を知らせる。ファイルのペインの幅も変わる。
+	ver, err := protocol.Dial(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ver.Close() })
+	if err := ver.Send(protocol.Hello{Kind: protocol.KindEdit, Width: 100, Height: 10, Pane: "t9", WorkDir: wd, Files: []string{filepath.Join(wd, "b.txt")}}); err != nil {
+		t.Fatal(err)
+	}
+	waitScreenText(t, screens(ver), "b.txt")
+	for _, ev := range []struct {
+		c    protocol.ClientConn
+		pane string
+		w    int
+	}{{ver, "t9", 90}, {first, "t7", 150}} {
+		if err := ev.c.Send(protocol.Event{Resize: true, Width: ev.w, Height: 10}); err != nil {
+			t.Fatal(err)
+		}
+		waitCols(t, srv, ev.pane, ev.w)
+	}
+	// 版を開き直す。前の版の client は、開き直しを始めた後に終わる。
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		time.Sleep(100 * time.Millisecond)
+		_ = ver.Close()
+		// 閉じた版の幅をファイルのペインが受け取る（版の client が終わった後の知らせ）。
+		time.Sleep(20 * time.Millisecond)
+		_ = first.Send(protocol.Event{Resize: true, Width: 243, Height: 10})
+	}()
+	split(true)
+	<-done
+	waitCols(t, srv, "t7", 243)
+	// 右に開く見比べには入れない。
+	split(false)
+
+	mu.Lock()
+	got := slices.Clone(splits)
+	mu.Unlock()
+	if len(got) != 3 {
+		t.Fatalf("split の依頼 = %+v, want 3 つ", got)
+	}
+	if got[0].Restore != nil || got[0].Direction != "left" {
+		t.Errorf("最初の版の依頼 = %+v, want 左で restore なし", got[0])
+	}
+	if want := (&muxtest.Restore{New: 90, From: 150, Gone: "t9"}); got[1].Direction != "left" || got[1].Restore == nil || *got[1].Restore != *want {
+		t.Errorf("開き直しの依頼 = %+v（restore %+v）, want 左で restore %+v", got[1], got[1].Restore, want)
+	}
+	if got[2].Restore != nil || got[2].Direction != "right" {
+		t.Errorf("右の依頼 = %+v, want restore なし", got[2])
+	}
+
+	log := filepath.Join(traceDir, "herdr-app-server.log")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var restores []map[string]any
+		b, _ := os.ReadFile(log)
+		for line := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
+			var m map[string]any
+			if json.Unmarshal([]byte(line), &m) == nil && m["event"] == "split" {
+				restores = append(restores, m)
+			}
+		}
+		if len(restores) == 3 {
+			r0, r1 := restores[0], restores[1]
+			if r0["restore"] != "none" || r1["restore"] != "restore" || r1["restore_new"] != float64(90) || r1["restore_from"] != float64(150) ||
+				r1["restore_gone"] != "t9" || restores[2]["restore"] != nil {
+				t.Errorf("記録の split の行 = %v, want 1 行目は none、2 行目は 90 と 150 と t9、3 行目は restore なし", restores)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("記録の split の行が 3 つにならない:\n%s", b)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

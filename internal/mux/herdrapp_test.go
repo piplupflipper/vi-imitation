@@ -118,6 +118,48 @@ func TestHerdrAppSplitPaneKeep(t *testing.T) {
 	}
 }
 
+// Restore（#735）があれば、Left のときだけ依頼の restore に新しいペインと元のペインの桁と、閉じたペインの端末を入れる。
+// 右と下、New か Target が 0 のときは入れない（mod は今までどおり半分のまま開くか size で合わせる）。
+// restore を読まない mod（偽の係は restore を見ずに番地だけを返す。古い mod に当たる）でも、分割は誤りにならない。
+// 偽の hc の 1 回の呼び出しに 80〜100 ms を持たせ、実物に近い長さでも 1 回の依頼で済むことを見る。
+//
+// req: FR-449
+func TestHerdrAppSplitPaneRestore(t *testing.T) {
+	keep := SplitRestore{New: 84, Target: 172, Gone: "t9"}
+	for _, tc := range []struct {
+		name    string
+		dir     Direction
+		restore SplitRestore
+		want    *muxtest.Restore
+	}{
+		{"left", Left, keep, &muxtest.Restore{New: 84, From: 172, Gone: "t9"}},
+		{"left-no-gone", Left, SplitRestore{New: 84, Target: 172}, &muxtest.Restore{New: 84, From: 172}},
+		{"right", Right, keep, nil},
+		{"down", Down, keep, nil},
+		{"zero-new", Left, SplitRestore{Target: 172, Gone: "t9"}, nil},
+		{"zero-target", Left, SplitRestore{New: 84, Gone: "t9"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, hc := newHerdrApp(t)
+			hc.Delay(t, 80*time.Millisecond, 100*time.Millisecond)
+			hc.ServeMod(t, func(string, muxtest.Request) muxtest.Reply { return muxtest.Reply{Terminal: "t10"} })
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			opts := SplitOptions{Target: "t8", Direction: tc.dir, Transient: true, Restore: tc.restore, Command: Command{Args: []string{"true"}}}
+			if pane, err := a.SplitPane(ctx, opts); err != nil || pane != "t10" {
+				t.Fatalf("SplitPane = %q, %v; want t10, nil", pane, err)
+			}
+			got := hc.Served()
+			if len(got) != 1 || got[0].Terminal != "t8" {
+				t.Fatalf("依頼 = %+v, want 端末 t8 の依頼 1 つ", got)
+			}
+			if !reflect.DeepEqual(got[0].Request.Restore, tc.want) || got[0].Request.Size != 0 {
+				t.Errorf("依頼の restore = %+v、size = %v, want %+v、0", got[0].Request.Restore, got[0].Request.Size, tc.want)
+			}
+		})
+	}
+}
+
 // Cells（#642）があれば、依頼の size に、mod に狙わせる桁数（行数。herdrAppSplitTarget）を Whole に対する百分率に直した値を入れる。
 // mod（fitSplit）が元の端末の桁 Whole から作る狙い round(Whole × size / 100) が、その桁数（行数）になることも確かめる。
 // 狙いは、上限に収めた桁数 c に 1 足した c + 1 で、c + 1 が上限を超えるときだけ c である（PR #646 のレビューの推奨 1 と再レビューの必須 1）。

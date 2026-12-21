@@ -131,6 +131,19 @@ type herdrAppRequest struct {
 	// Keep は、split で Focus が false のときにフォーカスを戻す端末の番地である（SplitOptions.Keep。#584）。
 	// 空なら、mod は依頼を書いた端末（割ったペイン）へ戻す。keep を読まない古い mod も、依頼を書いた端末へ戻す。
 	Keep string `json:"keep,omitempty"`
+	// Restore は、split の left で、割った後の新しいペインと元のペインの桁数を合わせる狙いである（SplitOptions.Restore。#735）。
+	// nil なら書かない。mod は、あれば Size より先にこれで合わせる（herdr-app-mod/main.js の fitRestore）。
+	// restore を読まない古い mod は、このフィールドを無視して半分のまま開く（今までどおり。誤りにしない）。
+	Restore *herdrAppRestore `json:"restore,omitempty"`
+}
+
+// herdrAppRestore は、split の依頼の restore である（#735。FR-449）。
+type herdrAppRestore struct {
+	// New と From は、新しいペインと元のペインの狙いの桁数である（SplitRestore の New と Target）。
+	New  int `json:"new"`
+	From int `json:"from"`
+	// Gone は、前に開いて閉じたペインの端末の番地である（SplitRestore.Gone）。mod は、その端末を出すペインがあれば、無くなるまで待ってから割る。
+	Gone string `json:"gone,omitempty"`
 }
 
 // herdrAppReply は、mod が書き返す結果である（結果のラベルの値）。
@@ -150,7 +163,8 @@ type herdrAppReply struct {
 	// Ops は、hello の答えで、mod の知っている操作である。
 	Ops []string `json:"ops,omitempty"`
 	// Diag は、popup と popup_show で、mod が窓を出したときに集めた、窓の大きさを決めるための材料（window() の値の形、元の端末と窓の端末の
-	// 桁と行など。#473）と、Size のある split で、mod が新しいペインの大きさを合わせた材料と結果（#570）である。
+	// 桁と行など。#473）と、Size のある split で、mod が新しいペインの大きさを合わせた材料と結果（#570）と、Restore のある split で、
+	// mod が狙った桁数と合わせた後の桁数（#735）である。
 	// 本体は読まずに、調べるための記録に写す（HerdrAppTiming.Diag）。
 	Diag json.RawMessage `json:"diag,omitempty"`
 }
@@ -212,8 +226,10 @@ func (a *HerdrApp) Unit(ctx context.Context) (string, error) {
 // opts.Cells があれば、mod に狙わせる桁数（行数。herdrAppSplitTarget。上限に収めた桁数か、それに 1 足したもの）を opts.Whole に対する
 // 百分率に直して size に入れる（#642。herdrAppSplitPercent）。
 // mod は今までどおり百分率から狙いの桁数を作るので、mod を変えずに済む。
+// Left で opts.Restore があれば、依頼の restore に入れる（#735）。mod は、割った後に新しいペインと元のペインの桁数をその狙いに合わせる
+// （herdr-app-mod/main.js の fitRestore）。restore を読まない古い mod では半分のまま開き、誤りにしない。
 //
-// req: FR-316, FR-393, FR-411
+// req: FR-316, FR-393, FR-411, FR-449
 func (a *HerdrApp) SplitPane(ctx context.Context, opts SplitOptions) (string, error) {
 	if err := checkCommand(opts.Target, opts.Command); err != nil {
 		return "", err
@@ -233,6 +249,9 @@ func (a *HerdrApp) SplitPane(ctx context.Context, opts SplitOptions) (string, er
 		req.Direction = "down"
 	case Left:
 		req.Direction = "left"
+		if opts.Restore.ok() {
+			req.Restore = &herdrAppRestore{New: opts.Restore.New, From: opts.Restore.Target, Gone: opts.Restore.Gone}
+		}
 	}
 	rep, err := a.ask(ctx, opts.Target, req)
 	if err != nil {

@@ -25,6 +25,13 @@ const splitTimeout = 2 * time.Second
 // 待つだけの client（FR-83）になり、ファイルを from の client のタブに開いて新しいペインに何も出さなかった（#245 で見つけた）。
 // ソケットのパスの規則（基本設計 1.2）に頼らずに -connect で繋ぐので、from の client が別の window へ動いた後（FR-112）も、
 // herdr のペインに HERDR_PANE_ID が入らないときも、この server に繋ぐ。
+//
+// herdr app の中で、見比べの版のペイン（opts.Transient）を左に開くときは、同じ from のペインの左に前に開いた版のペインが閉じる直前の、
+// 版と from のペインの幅（leftWidths。#735）を mux.SplitOptions.Restore に入れ、mod に割った後の幅をそれに合わせさせる。
+// 前の版のペインの client がまだ終わっていなければ、leftWidthWait まで待つ。開けたら、開いた版のペインを覚える。
+// tmux と herdr（CLI）の中では、今までどおり Restore を入れない（tmux は層の中で左隣の幅を戻す）。
+//
+// req: FR-449
 func (s *Server) splitPane(from, file, dir, token string, opts editor.SplitOptions) error {
 	if !s.muxEnter() {
 		return errServerClosed
@@ -49,14 +56,30 @@ func (s *Server) splitPane(from, file, dir, token string, opts editor.SplitOptio
 	ctx, cancel := context.WithTimeout(s.muxContext(), splitWait(m))
 	defer cancel()
 	ctx, done := s.traceSplit(ctx, m, from)
-	_, err = m.SplitPane(ctx, mux.SplitOptions{
+	mopts := mux.SplitOptions{
 		Target:    from,
 		Direction: splitDirection(opts.Direction),
 		Command:   mux.Command{Args: args, Env: map[string]string{editor.EnvSplit: token}, Dir: dir},
 		Focus:     opts.Focus,
 		Transient: opts.Transient,
-	})
-	done(err)
+	}
+	// herdr app で見比べの版を左に開き直すなら、前の版のペインが閉じる直前の幅に戻させる（#735）。
+	keep := s.leftWidths != nil && m.Kind() == mux.KindHerdrApp && opts.Transient && mopts.Direction == mux.Left
+	var traced []any
+	if keep {
+		var why string
+		mopts.Restore, why = s.leftWidths.take(ctx, from, leftWidthWait)
+		traced = []any{"restore", why}
+		if why == "restore" {
+			// 狙った幅を記録に残す（mod が古く、結果の diag が無いときも、狙いが分かるように）。桁数と端末の番地だけで、利用者の設定やパスは書かない。
+			traced = append(traced, "restore_new", mopts.Restore.New, "restore_from", mopts.Restore.Target, "restore_gone", mopts.Restore.Gone)
+		}
+	}
+	pane, err := m.SplitPane(ctx, mopts)
+	done(err, traced...)
+	if keep && (err == nil || errors.Is(err, mux.ErrFocusAfterSplit)) {
+		s.leftWidths.opened(from, pane)
+	}
 	if errors.Is(err, mux.ErrFocusAfterSplit) {
 		// ペインは開いて client も起動しているので、見比べ（とタブの引き取り）は続ける。フォーカスの位置だけが違う（PR #438 のレビューの推奨 2）。
 		s.log.Warn("分割したペインを開いた後にフォーカスを移せない", "from", from, "err", err)

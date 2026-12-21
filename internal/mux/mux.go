@@ -139,8 +139,31 @@ type SplitOptions struct {
 	// Transient は、新しいペインが、閉じては同じ元のペインから開き直されるペインであることを表す（diff/start の版のペイン。#439）。
 	// tmux で Left に開くときだけ使う。次に Left で開くときに、このペインがまだ左隣にあれば、閉じかけとみて閉じるのを待ってから
 	// 左隣のペインの幅を戻す（Tmux.SplitPane）。pane/open で開くペイン（木など。開いたまま残す）では false にする。
+	// herdr app の層は読まない。herdr app では、呼び出し側（server）が Restore を埋める（#735）。
 	Transient bool
+	// Restore は、Left で開くときに、新しいペインと元のペインの幅を、前に同じ元のペインの左に開いた Transient のペインが閉じる直前の
+	// 幅に戻す指定である（#735。FR-449）。零値なら戻さない。
+	// herdr app の層だけが読み、依頼の restore に入れる（mod が割った後に境目を動かして合わせる）。tmux は restoreLeftNeighbor で
+	// 左隣の幅を戻すので読まず、herdr（CLI）は大きさを受け付けないので読まない。
+	Restore SplitRestore
 }
+
+// SplitRestore は、SplitOptions.Restore の幅である（#735。FR-449）。
+// herdr app は、閉じたペインの幅を左隣と元のペインのどちらへ渡すかの規則が分かっていない（#735 の issue の表）。どちらへ渡っても合うように、
+// 幅を「渡った先」で直すのでなく、割った後の新しいペインと元のペインの桁数を、閉じる直前の桁数に合わせる。
+// 新しいペインと元のペインの和が足りない分は左隣（木など）から取り戻すので、左隣も結果として閉じる直前の幅になる。
+type SplitRestore struct {
+	// New は、新しいペインの桁数（前に開いたペインが閉じる直前の桁数）である。0 なら戻さない。
+	New int
+	// Target は、元のペインの桁数（前に開いたペインが閉じる直前の元のペインの桁数）である。0 なら戻さない。
+	Target int
+	// Gone は、前に開いて閉じたペインの識別子（herdr app の端末の番地）である。mod は、このペインがまだ画面にあれば、
+	// 閉じ切るのを待ってから割る。空なら待たない。
+	Gone string
+}
+
+// ok は、r が戻す指定を持つか（New と Target がどちらも 1 以上か）を返す。
+func (r SplitRestore) ok() bool { return r.New > 0 && r.Target > 0 }
 
 // PopupOptions は、画面の中央のポップアップを開くときの指定である（FR-67）。
 type PopupOptions struct {

@@ -7,7 +7,7 @@
 //
 // ラベル（値は JSON。internal/mux/herdrapp.go と合わせる）:
 //   vi-imitation.pending=1        依頼のある端末の印。hc ls --label で探す（hc ls はラベルを返さない）
-//   vi-imitation.req.<番号>       依頼 {id, op, direction, argv, cwd, width, height, size, focus, terminal, keep}
+//   vi-imitation.req.<番号>       依頼 {id, op, direction, argv, cwd, width, height, size, focus, terminal, keep, restore}
 //   vi-imitation.res.<番号>       結果 {id, error, terminal, focus_error, focused, busy, ops, diag}
 //   vi-imitation.claim.<番号>     この mod の写しが依頼を引き受けた印（同じ依頼を 2 つの写しが処理しないため）
 //   vi-imitation.split=<番号>     split で開いた新しい端末に、その中で動く本体の包んだスクリプトが付ける印。
@@ -21,6 +21,9 @@
 //                （keep があれば、元のペインでなく keep の端末のペインへ戻す。本体が、カーソルのあるペインと別のペインを割らせたとき。#584）
 //                size（元のペインに対する新しいペインの大きさの百分率）があれば、割った後に pane.resize で境目を動かして合わせる
 //                （fitSplit。#570）。合わせられなくても、割ったペインを使う。合わせ方の材料と結果を、結果の diag と記録の diag の行に書く
+//                left で restore（{new, from, gone}。前に同じペインの左に開いた見比べの版のペインが閉じる直前の、版とこのペインの桁）が
+//                あれば、size より先に、割った後の新しいペインと元のペインの桁をその桁に合わせる（fitRestore。#735）。gone の端末を出す
+//                ペインがまだあれば、閉じ切るのを待ってから割る
 //   focus        terminal の端末のペインへフォーカスを移す
 //   focused      terminal の端末のペインにフォーカスがあるかを答える
 //   popup        argv を、herdr.* のラベルの無い端末として hc run で cwd に起動し、その端末を画面の中央の窓（openOverlay の kind window）に出して、
@@ -92,6 +95,22 @@ const FIT_LEARN_MIN = 4;
 // FIT_CELL は、1 桁の幅と 1 行の高さ（px）の仮の値である（fitSplit の最初の pane.resize。窓の測り（cell）も、前の pane.resize の
 // 測り（splitCell）も、settings() の font_size も無いとき）。最初の pane.resize で動いた桁から測り直して、もう 1 回だけ合わせ直す。
 const FIT_CELL = { w: 8, h: 18 };
+// FIT_BORDER_MOVES は、fitBorder が 1 つの境目を動かす回数の上限である（1 回目の動いた桁から 1 桁の px を測り直し、2 回目で合わせ、
+// 境目の位置の端数で 1 桁ずれたら 3 回目で直す）。
+const FIT_BORDER_MOVES = 3;
+// FIT_CAUTION は、fitBorder の cautious で、1 回目に見込みの何倍だけ動かすかである（仮）。戻せない向きの境目（restore の左の境目）を、
+// 1 桁の px の見込みが大きすぎるときに動かしすぎないためである（足りない分は 2 回目に測った 1 桁で動かす）。
+const FIT_CAUTION = 0.8;
+// RESTORE_GONE_MS と RESTORE_GONE_POLLS は、restore の gone（前に開いた版の端末）を出すペインが無くなるのを待つ長さと回数の上限である
+// （waitGone。#735）。本体の tmux の層の閉じかけの待ち（internal/mux の leftCloseWait）と同じ 500 ms にした（仮）。
+const RESTORE_GONE_MS = 500;
+const RESTORE_GONE_POLLS = 10;
+// RESTORE_SLACK は、restore で、新しいペインと元のペインの和の足りない分 g を、閉じたペインの幅（版の桁と境目の分）の内と見るのに
+// 足す余裕の桁である（fitRestore。桁の切り捨ての分）。
+const RESTORE_SLACK = 2;
+// RESTORE_MARGIN は、restore の左の境目を、最初は狙いのこの桁だけ手前に止める桁である（fitRestore）。真ん中の境目を動かすと、境目の
+// 位置の端数で 2 つのペインの桁の和が 1 桁変わることがあるので、その後に新しいペインを手前から合わせられるように残しておく。
+const RESTORE_MARGIN = 1;
 // splitCell は、pane.resize の px と、それで動いた新しいペインの桁と行から測った、1 桁の幅と 1 行の高さ（px）である（fitSplit）。
 // 測るまでは null である。この mod が読み込まれている間だけ覚え、写しの間で共有する。
 const splitCell = { w: null, h: null };
@@ -808,6 +827,11 @@ export default class ViImitation extends View {
         // 見つからなければ割らない（利用者の別のペインを割らない。PR #441 のレビューの推奨 1）。
         const from = await paneOf(on, address, cur);
         if (!from) return { error: `no pane shows terminal ${qual(address)}` };
+        // restore（#735）があれば、前に開いた版のペインが閉じ切るのを待つ（閉じかけのペインの隣で割ると、後で閉じたペインの幅が
+        // 合わせた後のペインへ渡る）。待ったら、元の端末の桁を読み直す（閉じたペインの幅を受け取った後の桁にする）。
+        const restore = req.direction === "left" && req.restore && typeof req.restore === "object" ? req.restore : null;
+        const gone = restore ? await waitGone(on, restore.gone, cur) : null;
+        if (restore) await hcRun(["get", address, "--json"], on, cur).then((out) => noteSize(on, address, out)).catch(() => {});
         // 割る前の元の端末の桁と行（引き受けの hc label の結果。noteSize）を控える（大きさを合わせる材料。fitSplit）。
         const src = termSizes.get(sizeKey(on, address)) ?? null;
         const direction = req.direction === "down" ? "down" : "right";
@@ -857,7 +881,10 @@ export default class ViImitation extends View {
           reply.focus_error = errorText(e);
         }
         // 大きさの依頼があれば、入れ替えの後（最後の並び）で境目を動かす。どこで失敗しても、割ったペインはそのまま使う（#570）。
-        const fit = await fitSplit(on, req, src, from, address, newPane, newTerm, cur);
+        // restore があれば、size より先にそれで合わせる（#735）。restore の形が違えば（fitRestore が null）、size で合わせる。
+        const fit =
+          (restore ? await fitRestore(on, req, src, from, address, newPane, newTerm, cur, gone) : null) ??
+          (await fitSplit(on, req, src, from, address, newPane, newTerm, cur));
         if (fit) {
           reply.diag = fit;
           record(cur, on, "diag", "split", undefined, fit, undefined);
@@ -1062,24 +1089,17 @@ async function fitSteps(on, req, src, from, newPane, newTerm, cur, diag, axis, f
       const shrink = now > target;
       const toward = { right: "right", left: "left", down: "down" }[req.direction] ?? "right";
       const back = { right: "left", left: "right", down: "up" }[req.direction] ?? "left";
-      const step = {
+      const step = await moveBorder(on, cur, {
+        pane: shrink ? from : newPane,
+        label: shrink ? "from" : "new",
         direction: shrink ? toward : back,
-        pane: shrink ? "from" : "new",
         px: Math.round(Math.abs(now - target) * u),
-        n: null,
-      };
+        term: newTerm,
+        axis,
+        now,
+      });
       diag.steps.push(step);
-      const t0 = Date.now();
-      try {
-        await command("pane.resize", { direction: step.direction, pane: shrink ? from : newPane, px: step.px }, cur);
-      } catch (e) {
-        step.error = errorText(e).slice(0, 200);
-        step.ms = Date.now() - t0;
-        return null;
-      }
-      step.n = await readCells(on, newTerm, axis, cur, (n) => n > 0 && n !== now);
-      step.ms = Date.now() - t0;
-      return step.n;
+      return step.error ? null : step.n;
     };
     if (Math.abs(n1 - target) <= FIT_TOL_CELLS) {
       diag.why = "close";
@@ -1172,6 +1192,263 @@ async function readCells(on, address, axis, cur, ok, seen = null) {
     if (n != null && ok(n)) return n;
   }
   return null;
+}
+
+// moveBorder は、境目を 1 回動かす（pane.resize {direction, pane, px}）。動かした後に、端末 term の桁（axis が c）か行（r）が now から
+// 変わるまで読み直し（readCells。FIT_WAIT_MS まで）、記録の 1 歩 { direction, pane（label。無ければペインの ID）, px, n（動かした後の
+// 桁か行。読めなければ null）, ms, error（pane.resize の誤り。あれば n は null） } を返す。border があれば、記録の 1 歩に border として書く
+// （fitRestore がどの境目を動かしたか）。投げない。
+// どの境目が動くかは、fitSplit の「動かす境目」の読み（pane の direction の側の境目を direction へ動かし、pane を広げる）に従う。
+// fitSplit、fitRestore（#735）と、拡張機能が境目を動かす依頼（#736 の pane/resize）が使う。
+async function moveBorder(on, cur, { pane, label, direction, px, term, axis, now, border }) {
+  const step = { direction, pane: label ?? pane, px, n: null };
+  if (border) step.border = border;
+  const t0 = Date.now();
+  try {
+    await command("pane.resize", { direction, pane, px }, cur);
+  } catch (e) {
+    step.error = errorText(e).slice(0, 200);
+    step.ms = Date.now() - t0;
+    return step;
+  }
+  step.n = await readCells(on, term, axis, cur, (n) => n > 0 && n !== now).catch(() => null);
+  step.ms = Date.now() - t0;
+  return step;
+}
+
+// fitBorder は、1 つの境目を動かして、端末 term の桁（axis が c）か行（r）を now から target にする（#735。#736 の pane/resize からも
+// 呼べる形にした）。grow は term の桁を増やす動かし方 { pane, label, direction, border }、shrink は減らす動かし方で、null ならその向きへは
+// 動かさない（戻せない向きの境目。why "one-way"）。u は 1 桁（1 行）の px の見込みである。
+// 最大 moves 回（既定は FIT_BORDER_MOVES）動かす。動かした px と動いた桁を learn（{ px, cells }。呼び出し側が続けて使う）に足し、
+// 足した桁が FIT_LEARN_MIN 以上なら、その比から 1 桁の px を測り直して（CELL_W、CELL_H の範囲なら splitCell にも覚える）次の回に使う。
+// 1 回ごとの比でなく足した比にするのは、境目の位置の端数（1 桁に満たない px）で、少し動かした回の比が大きくぶれるためである。
+// 狙いと逆の向きに動かし方が無いとき（行き過ぎたら戻せない）は、半桁ぶん控えて狙い（d 桁）の手前に止める（d − 0.5 桁ぶんの px。d が 1 なら
+// 1 桁ぶん）。止まった手前の分は次の回か、呼び出し側が動かす。cautious なら、1 回目はさらに見込みの FIT_CAUTION 倍だけ動かす
+// （1 桁の px が測ったものでないときに、見込みが大きすぎても行き過ぎない）。
+// 動かした各回を steps に足し、{ n（最後に読んだ桁か行）, u（最後の 1 桁の px）, why } を返す。why は、"done" 狙いになった、
+// "one-way" 狙いへの向きに動かせない、"error" pane.resize の誤り、"unmeasured" 動かした後に桁が変わらない、"wrong-way" 逆へ動いた、
+// "left" 回数を使い切った、のどれかである。投げない。
+async function fitBorder(on, cur, { term, axis, now, target, grow, shrink, u, steps, learn = { px: 0, cells: 0 }, moves = FIT_BORDER_MOVES, cautious = false }) {
+  const k = axis === "c" ? "w" : "h";
+  let n = now;
+  for (let i = 0; i < moves; i++) {
+    if (n === target) return { n, u, why: "done" };
+    const way = n < target ? grow : shrink;
+    if (!way) return { n, u, why: "one-way" };
+    const back = n < target ? shrink : grow;
+    const d = Math.abs(target - n);
+    const f = cautious && i === 0 && d >= FIT_LEARN_MIN ? FIT_CAUTION : 1;
+    const cells = back || d === 1 ? d : d - 0.5;
+    const px = Math.max(1, Math.round(cells * u * f));
+    const step = await moveBorder(on, cur, { ...way, px, term, axis, now: n });
+    steps.push(step);
+    if (step.error) return { n, u, why: "error" };
+    if (step.n == null) return { n, u, why: "unmeasured" };
+    if (Math.sign(step.n - n) !== Math.sign(target - n)) return { n: step.n, u, why: "wrong-way" };
+    learn.px += px;
+    learn.cells += Math.abs(step.n - n);
+    if (learn.cells >= FIT_LEARN_MIN) {
+      const v = learn.px / learn.cells;
+      const [lo, hi] = k === "w" ? CELL_W : CELL_H;
+      if (v >= lo && v <= hi) {
+        u = v;
+        splitCell[k] = v;
+      }
+    }
+    n = step.n;
+  }
+  return { n, u, why: n === target ? "done" : "left" };
+}
+
+// fitRestore は、split の left の依頼 req に restore（{ new, from, gone }。internal/mux の SplitOptions.Restore。#735）があれば、割って
+// 入れ替えた後の新しいペイン（左）と元のペイン（右）の桁を、前に同じペインの左に開いた見比べの版のペインが閉じる直前の桁 new と from に
+// 合わせる。restore が無いか形が違えば null を返す（呼び出し側は今までどおり fitSplit で size を見る）。
+// 合わせたら材料と結果（下の diag）を返す。投げない（合わせられなくても、割ったペインを使う）。
+//
+// 閉じた版のペインの幅を herdr app が左隣（変更ファイルの木など）と元のペインのどちらへ渡すかは分かっていない（#735 の issue の表）。
+// そこで、渡った先を当てて戻すのでなく、割った後に見える 2 つの端末（新しいペインと元のペイン）の桁を狙いに合わせる。
+//   1. 左の境目（左隣と新しいペインの間）: 新しいペインと元のペインの桁の和が new + from に足りない分 g が RESTORE_MARGIN を超えれば、
+//      新しいペインを g − RESTORE_MARGIN 桁だけ左へ広げる（左隣が受け取った幅を取り戻す）。この境目は新しいペインを狭める向きには
+//      動かせない（左隣のペインを知らない）ので、手前に止める（fitBorder の控え。1 回目は cautious）
+//   2. 真ん中の境目（新しいペインと元のペインの間）: 元のペインを from にする（両向きに動かせるので、行き過ぎても戻す）
+//   3. 1 で左の境目を動かしたなら、新しいペインが new に足りない分を、左の境目で手前から new まで広げる
+// 元のペインは 2 で、新しいペインは 3 で、どちらも桁で狙いに合わせる。左隣は残りになる。
+// herdr app の端末の桁はペインの px の切り捨てで、境目の位置には 1 桁に満たない端数がある（2026-12-21 のオーナーの記録で、同じ 393 桁の
+// 画面の 2 つのペインの和が 387 桁のときと 388 桁のときがあった）。このため、桁しか読めない mod は左隣を 1 桁の内でしか戻せない。
+// 新しいペインを手前から合わせるのは、行き過ぎた 1 桁を左隣から取ったままにすると、次に閉じる直前の版の桁が 1 大きくなり、開き直すたびに
+// 左隣が 1 桁ずつ狭まっていくためである（偽の herdr app で、2 の後に新しいペインを合わせない形では、3 回の開き直しで木が 29 桁から 27 桁へ狭まった）。
+// 新しいペインと元のペインの桁を毎回同じ狙いに合わせれば、左隣の px は 1 桁の内で行き来するだけで、離れていかない。
+// g が RESTORE_MARGIN 以下なら、左の境目は動かさない（左隣が無いときに、無い境目を動かさない。新しいペインは new より最大 RESTORE_MARGIN 桁
+// 小さく開くことがある）。
+//
+// g は、閉じたペインの幅（版の桁 new と、割ったときに消える境目の分 ov）を超えないはずである。ov は、割る前の元の端末の桁 src から、割った後の
+// 2 つの端末の桁を引いたもの（herdr app の境目は 1 桁でなく、2026-12-21 のオーナーの記録では 4 桁ほどだった）である。g が −RESTORE_SLACK より
+// 小さいか、new + ov + RESTORE_SLACK を超えるときは、閉じた後に画面の幅が変わったか、利用者が境目を動かしたとみて（どちらかは分からない）、
+// 左の境目は動かさず、真ん中の境目だけを、今の和を new と from の比で分ける位置へ動かす（mode "ratio"。tmux の層が window の幅の比で直すのに
+// 当たる）。左隣の幅は変えない。
+//
+// 1 桁の px は cellUnit の見込みから始め、動かすたびに測り直す（fitBorder）。
+// gone の端末を出すペインが待っても無くならなかったとき（why "still-open"）、元の端末の桁を知らないとき（"no-src"）、新しい端末の桁が
+// 半分の見込みに入らないとき（"no-new"。fitSplit と同じ）、元の端末の桁を読めないとき（"no-from"）は動かさない（半分のまま）。
+//
+// diag（結果の diag と、記録の diag の行。本体は server の記録の split の行に写す）:
+//   restore 狙い { new, from }、gone 待った結果（waitGone）、src、n1 割った後の新しい端末の桁、f1 割った後の元の端末の桁、ov、g、
+//   mode（"exact" か "ratio"）、from_target 真ん中の境目で狙った元の端末の桁、unit 最初の 1 桁の px と出どころ、
+//   steps 動かした各回（moveBorder の 1 歩。border に "left" か "mid"）、left と mid と fix 各境目の fitBorder の why、
+//   n_end と f_end 合わせた後の新しい端末と元の端末の桁（読めなければ null）、learned 測った 1 桁の px（測れたとき）、why 終わり方
+//   （"done"、上の動かさない理由、"throw"）
+async function fitRestore(on, req, src, from, fromTerm, newPane, newTerm, cur, gone) {
+  const r = req?.restore;
+  const V = Number(r?.new);
+  const F = Number(r?.from);
+  if (!Number.isInteger(V) || !Number.isInteger(F) || V <= 0 || F <= 0) return null;
+  const diag = { restore: { new: V, from: F }, gone, src: null, n1: null, f1: null, ov: null, g: null, mode: null, unit: null, steps: [], why: null };
+  const cellBefore = splitCell.w;
+  try {
+    if (gone?.state === "open") {
+      diag.why = "still-open";
+      return diag;
+    }
+    const total = src ? src.c : null;
+    if (!(total > 0)) {
+      diag.why = "no-src";
+      return diag;
+    }
+    diag.src = total;
+    const [lo, hi] = splitHalf(total);
+    const seen = {};
+    const n1 = await readCells(on, newTerm, "c", cur, (n) => n >= lo && n <= hi && n < total, seen);
+    if (n1 == null) {
+      diag.why = "no-new";
+      diag.n1_seen = seen.last ?? null;
+      return diag;
+    }
+    diag.n1 = n1;
+    const f1 = await readCells(on, fromTerm, "c", cur, (n) => n > 0);
+    if (f1 == null) {
+      diag.why = "no-from";
+      return diag;
+    }
+    diag.f1 = f1;
+    const ov = Math.max(0, total - n1 - f1);
+    const g = V + F - (n1 + f1);
+    diag.ov = ov;
+    diag.g = g;
+    const unit = cellUnit("w");
+    diag.unit = { px: Math.round(unit.px * 100) / 100, from: unit.from };
+    let u = unit.px;
+    // learn は、この合わせで動かした px と動いた桁の和である（fitBorder が 1 桁の px を測り直すのに使う）。
+    const learn = { px: 0, cells: 0 };
+    const exact = g >= -RESTORE_SLACK && g <= V + ov + RESTORE_SLACK;
+    diag.mode = exact ? "exact" : "ratio";
+    const leftGrow = { pane: newPane, label: "new", direction: "left", border: "left" };
+    let n = n1;
+    let grew = false;
+    let leftOk = true;
+    if (exact && g > RESTORE_MARGIN) {
+      const a = await fitBorder(on, cur, {
+        term: newTerm,
+        axis: "c",
+        now: n1,
+        target: n1 + g - RESTORE_MARGIN,
+        grow: leftGrow,
+        shrink: null,
+        u,
+        steps: diag.steps,
+        learn,
+        cautious: unit.from !== "split",
+      });
+      diag.left = a.why;
+      u = a.u;
+      n = a.n;
+      grew = true;
+      // 動かせなかった（左隣が無い、誤り、逆に動いた、桁が変わらない）ときは、和が戻らないので、真ん中の境目は今の和を比で分け、3 もしない。
+      // 回数を使い切っただけ（"left"）なら、3 で残りを取り戻す。行き過ぎた（"one-way"）なら、和は足りているので真ん中の境目は from に合わせる。
+      leftOk = a.why === "done" || a.why === "left" || a.why === "one-way";
+    }
+    const useF = exact && leftOk;
+    if (!useF) diag.mode = "ratio";
+    const fromTarget = useF ? F : Math.max(1, Math.round(((n + f1) * F) / (V + F)));
+    diag.from_target = fromTarget;
+    const b = await fitBorder(on, cur, {
+      term: fromTerm,
+      axis: "c",
+      now: f1,
+      target: fromTarget,
+      grow: { pane: from, label: "from", direction: "left", border: "mid" },
+      shrink: { pane: newPane, label: "new", direction: "right", border: "mid" },
+      u,
+      steps: diag.steps,
+      learn,
+    });
+    diag.mid = b.why;
+    u = b.u;
+    diag.f_end = b.n;
+    let nEnd = await readCells(on, newTerm, "c", cur, (x) => x > 0);
+    if (grew && useF && nEnd != null && nEnd < V) {
+      const c = await fitBorder(on, cur, {
+        term: newTerm,
+        axis: "c",
+        now: nEnd,
+        target: V,
+        grow: leftGrow,
+        shrink: null,
+        u,
+        steps: diag.steps,
+        learn,
+      });
+      diag.fix = c.why;
+      nEnd = c.n;
+    }
+    diag.n_end = nEnd;
+    if (splitCell.w > 0 && splitCell.w !== cellBefore) diag.learned = Math.round(splitCell.w * 100) / 100;
+    diag.why = "done";
+    return diag;
+  } catch (e) {
+    diag.why = "throw";
+    diag.error = errorText(e).slice(0, 200);
+    return diag;
+  }
+}
+
+// paneShown は、マシン on の端末 address を出すペインがあるかを返す（waitGone）。panes() の項目に terminal が 1 つも無いか、読めなければ
+// 分からないので null を返す（paneGone と同じ読み）。
+function paneShown(on, address) {
+  const names = on ? [`${on}/${address}`, address] : [address];
+  let list = [];
+  try {
+    list = panes() ?? [];
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(list)) return null;
+  const known = list.filter((x) => x && typeof x.terminal === "string");
+  if (known.length === 0) return null;
+  return known.some((x) => names.includes(x.terminal));
+}
+
+// waitGone は、restore の gone（前に開いた版のペインの端末。#735）を出すペインが無くなるまで、RESTORE_GONE_MS か RESTORE_GONE_POLLS 回まで
+// 待つ。本体は、版の client が終わったのを見てから依頼を書くが、ペインが閉じるのはその後に端末が終わってからなので、閉じかけのペインの
+// 隣で割らないためである。間は exec の sleep で取る（paneOf と同じ。sleep が無いマシンでは回数で止まる）。
+// { state, ms } を返す。state は、"none" gone が無い、"gone" 無い（無くなった）、"open" 待っても残った、"unknown" panes() から分からない、
+// のどれかである。投げない。
+async function waitGone(on, address, cur) {
+  if (typeof address !== "string" || address === "") return { state: "none", ms: 0 };
+  const t0 = Date.now();
+  for (let i = 0; i < RESTORE_GONE_POLLS; i++) {
+    const shown = paneShown(on, address);
+    if (shown === null) return { state: "unknown", ms: Date.now() - t0 };
+    if (!shown) return { state: "gone", ms: Date.now() - t0 };
+    if (Date.now() - t0 >= RESTORE_GONE_MS) break;
+    const opts = { timeout: HC_TIMEOUT_MS };
+    if (on) opts.on = on;
+    await exec("sleep", [FOCUS_PAUSE_S], opts).catch(() => {});
+  }
+  const shown = paneShown(on, address);
+  const ms = Date.now() - t0;
+  if (shown === false) return { state: "gone", ms };
+  record(cur, on, "diag", "waitGone", { terminal: address }, { ms }, undefined);
+  return { state: shown === null ? "unknown" : "open", ms };
 }
 
 // openPopup は、マシン on の端末 address からの popup の依頼 req を処理する（#452）。

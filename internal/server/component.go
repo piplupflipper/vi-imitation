@@ -392,17 +392,19 @@ func paneDirection(d ext.PaneDirection) mux.Direction {
 // traceSplit は、herdr app の中なら、mod への分割の依頼の各段の長さを ctx に書かせ（mux.WithHerdrAppTiming）、
 // 戻り値の done で調べるための記録（split）に書く（#465）。herdr app の外なら ctx をそのまま返し、done は何もしない。
 // 記録には、traceSplit を呼んだときと done を呼んだときの本体の動くマシンの負荷（/proc/loadavg）も添える（#585。loadKV）。
+// done の extra は、行に足す名前と値の組である（見比べの版の幅を戻す狙い。#735）。
 //
 // req: FR-335
-func (s *Server) traceSplit(ctx context.Context, m mux.Mux, from string) (context.Context, func(error)) {
+func (s *Server) traceSplit(ctx context.Context, m mux.Mux, from string) (context.Context, func(error, ...any)) {
 	if m.Kind() != mux.KindHerdrApp {
-		return ctx, func(error) {}
+		return ctx, func(error, ...any) {}
 	}
 	tm := new(mux.HerdrAppTiming)
 	load := readLoad()
 	started := time.Now()
-	return mux.WithHerdrAppTiming(ctx, tm), func(err error) {
+	return mux.WithHerdrAppTiming(ctx, tm), func(err error, extra ...any) {
 		kv := append([]any{"target", from, "err", err, "ms", time.Since(started).Milliseconds()}, timingKV(*tm)...)
+		kv = append(kv, extra...)
 		s.trace("split", append(kv, loadKV(load, readLoad())...)...)
 	}
 }
