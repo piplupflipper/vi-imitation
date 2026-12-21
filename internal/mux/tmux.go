@@ -257,6 +257,9 @@ func (t *Tmux) ResizePanes(ctx context.Context, panes []ResizePane) ([]int, erro
 	if err != nil {
 		return nil, err
 	}
+	if err = rowSiblings(root, panes); err != nil {
+		return nil, err
+	}
 	type border struct {
 		i, depth int
 		pane     string
@@ -340,6 +343,32 @@ func resizeBoxes(all []tmuxPaneBox, panes []ResizePane) ([]tmuxPaneBox, error) {
 		}
 	}
 	return boxes, nil
+}
+
+// rowSiblings は、panes のペインが、layout の木（root）の同じ左右の分割の、左から順に隣り合う子（葉）であるかを確かめ、違えば
+// ErrResizeLayout を包んだ誤りを返す（#736。PR #743 の再レビューの必須 2）。
+// 上下に割った列の中の 1 段のペインを指すと、その境目を動かしたときに同じ列のほかの段のペイン（指していないペイン）の幅も変わる。
+// 指していないペインの幅は変えない規則（herdr app の mod と同じ）なので、動かす前に断る。
+// ウィンドウ全体が上下に割れていても、指したペインがどれも上の段の同じ左右の分割の子なら、下の段の幅は変わらないので通す。
+//
+// req: FR-451
+func rowSiblings(root *tmuxCell, panes []ResizePane) error {
+	var row *tmuxCell
+	start := -1
+	for i, p := range panes {
+		c := root.find(p.Pane)
+		switch {
+		case c == nil:
+			return fmt.Errorf("%w: pane %s is not in the layout", ErrResizeLayout, p.Pane)
+		case c.parent == nil || !c.parent.horizontal:
+			return fmt.Errorf("%w: pane %s is stacked in a column with other panes, which would be resized too", ErrResizeLayout, p.Pane)
+		case i == 0:
+			row, start = c.parent, slices.Index(c.parent.children, c)
+		case c.parent != row || slices.Index(row.children, c) != start+i:
+			return fmt.Errorf("%w: panes %s and %s are not next to each other in one row", ErrResizeLayout, panes[i-1].Pane, p.Pane)
+		}
+	}
+	return nil
 }
 
 // refreshResizedMemos は、ResizePanes で境目を動かした後の並び l で、覚えた値（leftMemoOption）のあるペインのうち、左の並びに

@@ -295,6 +295,54 @@ func TestTmuxResizePanesZoomed(t *testing.T) {
 	}
 }
 
+// TestTmuxResizePanesColumn は、木の列を上下に割った（木の下にシェル）並びで、木、版、ファイルを指すと、指していないシェルの幅が
+// 変わるので、動かす前に ErrResizeLayout で断ることを確かめる（#736。PR #743 の再レビューの必須 2。直す前は、シェルが 60 列から 50 列に
+// 変わった）。ウィンドウ全体が上下に割れていて、上の段に木、版、ファイルが並ぶときは、3 つが同じ左右の分割の子なので動かせ、
+// 下の段のペインの幅は変わらない。
+//
+// req: FR-451
+func TestTmuxResizePanesColumn(t *testing.T) {
+	t.Run("木の列を上下に割った", func(t *testing.T) {
+		tt := newTestTmux(t)
+		ctx := testCtx(t)
+		_, tree, version := tt.mrreviewLayout(t, false)
+		if _, err := tt.run(ctx, "split-window", "-v", "-d", "-t", tree, "sleep 600"); err != nil {
+			t.Fatal(err)
+		}
+		tt.resizeBy(t, tree, 60)
+		before := tt.paneWidths(t)
+		_, err := tt.ResizePanes(ctx, []ResizePane{{Pane: tree, Percent: 25}, {Pane: version}, {Pane: tt.Pane}})
+		if !errors.Is(err, ErrResizeLayout) {
+			t.Errorf("ResizePanes = %v, want ErrResizeLayout", err)
+		}
+		if w := tt.paneWidths(t); !maps.Equal(w, before) {
+			t.Errorf("断った後の幅 = %v, want 変わらない %v", w, before)
+		}
+	})
+	t.Run("上の段に並ぶ", func(t *testing.T) {
+		tt := newTestTmux(t)
+		ctx := testCtx(t)
+		out, err := tt.run(ctx, "split-window", "-v", "-f", "-d", "-l", "10", "-P", "-F", "#{pane_id}", "-t", tt.Pane, "sleep 600")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bottom := stripSpace(out)
+		_, tree, version := tt.mrreviewLayout(t, false)
+		tt.resizeBy(t, tree, 60)
+		before := tt.paneWidths(t)
+		total := before[tree] + before[version] + before[tt.Pane]
+		if _, err := tt.ResizePanes(ctx, []ResizePane{{Pane: tree, Percent: 25}, {Pane: version}, {Pane: tt.Pane}}); err != nil {
+			t.Fatal(err)
+		}
+		w := tt.paneWidths(t)
+		wantTree := (total*25 + 50) / 100
+		rest := total - wantTree
+		if got, want := []int{w[tree], w[version], w[tt.Pane], w[bottom]}, []int{wantTree, rest / 2, rest - rest/2, before[bottom]}; !slices.Equal(got, want) {
+			t.Errorf("木、版、ファイル、下の段 = %v, want %v（前 %v）", got, want, before)
+		}
+	})
+}
+
 // stripSpace は、tmux の出力の末尾の改行を除く。
 func stripSpace(s string) string {
 	for len(s) > 0 && (s[len(s)-1] == '\n' || s[len(s)-1] == ' ') {

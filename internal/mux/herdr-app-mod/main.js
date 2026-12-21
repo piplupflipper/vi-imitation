@@ -1487,18 +1487,22 @@ function paneIdOf(on, address) {
 // 指した相手でないペインの幅は、誤りで終わるときを含めて変えない（PR #743 のレビューの必須 1 へのオーケストレータの規則）。
 // herdr app の panes() にはペインの位置と大きさが無く、隣り合っていることを動かす前に確かめる手段が無いので、次のようにする。
 //   1. 最初に、panes() のほかのペイン（指した端末でない端末を出すもの）の桁を並べて読んで控える
-//   2. 境目ごとに、先に 1〜2 桁ぶんだけ動かし（probe）、指した端末とほかの端末を並べて読み直す。その境目の左右の 2 つの端末だけが
-//      逆向きに変わっていれば、隣り合っているとみて残りを動かす。ほかの端末か、ほかの指した端末が変わった（間に別のペインがある、
-//      上下に割った列をまたぐ、順が逆）か、どれも変わらなければ、動いた境目をその分だけ戻し、why "not-adjacent"（layout）にする
+//   2. 境目ごとに、先に 1〜2 桁ぶんだけ動かし（probe）、指した端末とほかの端末を並べて読み直す。herdr app は端末の桁を遅れて変える
+//      ことがあり、端末ごとに遅れが違いうるので、境目の左右の 2 つの端末がどちらも変わるか、ほかの端末が変わるまで、readCells と同じ
+//      上限（FIT_WAIT_MS、FIT_POLLS）で読み直してから決める（片側だけ変わった時点で決めない。PR #743 の再レビューの必須 1）。
+//      左右の 2 つの端末だけが逆向きに変わっていれば、隣り合っているとみて残りを動かす。ほかの端末か、ほかの指した端末が変わった
+//      （間に別のペインがある、上下に割った列をまたぐ、順が逆）か、どれも変わらなければ、動いた境目をその分だけ戻し、why "not-adjacent"
+//      （layout）にする
 //   3. 誤りで終わるとき（not-adjacent、pane.resize の誤り、逆に動いた、桁が変わらない）は、それまでに動かした境目を、逆の順に
-//      動かした px の和だけ戻してから（abort）、指した端末とほかの端末が動かす前の桁に戻ったかを読み直す。戻らなければ、誤りの文に
-//      "could not restore" と書く
+//      動かした px の和だけ戻してから（abort）、指した端末とほかの端末が動かす前の桁に戻るのを同じ上限で待つ。戻らなければ、残った
+//      差の分だけもう 1 回だけ戻し、それでも戻らなければ、誤りの文に "could not restore" と書く。2 の確かめの 1〜2 桁を戻すときも同じである
 //
 // diag（結果の diag と、記録の diag の行。本体は server の記録の resize の行に写す）:
 //   target 狙いの桁、now 本体が読んだ今の桁、others 控えたほかのペインの数、ms_snap 控えるのにかかった長さ、unit 最初の 1 桁の px と出どころ、
 //   order 動かした境目の順、borders 境目ごとの { i, d（動かす桁の見込み）, probe（{ px, grow と part（広がるはずの端末とその相手の変化）, strays
 //   （変わったほかの端末） }）, watch（読みながら合わせた端末の添字）, why, l, r（動かした後の左と右の桁） }、
-//   steps 動かした各回（moveBorder の 1 歩。border に境目の添字。確かめの歩は pane が probe- で、戻した歩は unprobe- と undo- で始まる）、
+//   steps 動かした各回（moveBorder の 1 歩。border に境目の添字。確かめの歩は pane が probe- で、戻した歩は unprobe- と undo- で、もう 1 回戻した歩は reunprobe- と reundo- で始まる。
+//   確かめの歩と戻した歩は、端末の桁を読まないので n が null）、
 //   restored（誤りで戻したときに、動かす前の桁に戻ったか）、learned 測った 1 桁の px、cells 動かした後の各端末の桁、
 //   ms 段ごとの長さ { move, read }、why 終わり方（"done"、"no-pane"、"error"、"wrong-way"、"unmeasured"、"not-adjacent"、"throw"）
 async function resizePanes(on, req, cur) {
@@ -1581,23 +1585,63 @@ async function resizePanes(on, req, cur) {
       });
       return { ls, changed };
     };
+    // waitState は、readState を、pred を満たすまで FIT_PAUSE_S 秒の sleep を挟んで FIT_WAIT_MS か FIT_POLLS 回まで読み直す
+    // （readCells と同じ上限）。{ st（最後に読んだもの）, ok } を返す。herdr app は、境目を動かした後に端末の桁を遅れて変えることがあり
+    // （#570。端末ごとに遅れが違うこともありうる）、1 回だけ読むと、隣り合っているのに片側だけ変わったように見える（PR #743 の再レビューの必須 1）。
+    const waitState = async (pred) => {
+      const deadline = Date.now() + FIT_WAIT_MS;
+      let st = null;
+      for (let k = 0; k < FIT_POLLS && (k === 0 || Date.now() < deadline); k++) {
+        if (k > 0) {
+          const opts = { timeout: HC_TIMEOUT_MS };
+          if (on) opts.on = on;
+          await exec("sleep", [FIT_PAUSE_S], opts).catch(() => {});
+        }
+        st = await readState();
+        if (pred(st)) return { st, ok: true };
+      }
+      return { st, ok: false };
+    };
+    // resizeOnce は、境目を 1 回動かし（pane.resize）、記録の 1 歩を steps に足す。投げない。誤りの文を返す（無ければ null）。
+    const resizeOnce = async (op, label, px) => {
+      const step = { direction: op.direction, pane: label, px, border: op.border, n: null };
+      const t1 = Date.now();
+      try {
+        await command("pane.resize", { direction: op.direction, pane: op.pane, px }, cur);
+      } catch (e) {
+        step.error = errorText(e).slice(0, 200);
+      }
+      step.ms = Date.now() - t1;
+      diag.steps.push(step);
+      return step.error ?? null;
+    };
+    // allBack は、指した端末が桁 want に、ほかの端末が動かす前の桁に戻ったかを返す。
+    const allBack = (want) => (st) => st.ls.every((n, k) => n === want[k]) && st.changed.length === 0;
     // abort は、動かした境目を逆の順に、動かした px だけ戻してから、誤りの結果を返す（PR #743 のレビューの必須 1）。
-    // 戻した後に、指した端末が動かす前の桁に、ほかの端末が動かす前の桁になったかを読み直し、なっていなければ誤りの文にそう書く。
+    // 戻した後に、指した端末とほかの端末が動かす前の桁になるのを waitState で待つ。戻らなければ、境目ごとに残った桁の差を 1 桁の px で
+    // 動かして、もう 1 回だけ戻す。それでも戻らなければ、誤りの文にそう書く（PR #743 の再レビューの必須 1 へのオーケストレータの規則）。
     const abort = async (why, error, layout) => {
       for (const i of moved.slice().reverse()) {
         const px = net.get(i) ?? 0;
         if (px === 0) continue;
         const op = px > 0 ? shrinkLeft(i) : growLeft(i);
-        const watch = px > 0 ? i : i - 1;
-        const step = await moveBorder(on, cur, { ...op, label: `undo-${op.label}`, px: Math.abs(px), term: terms[watch], axis: "c", now: w[watch] });
-        diag.steps.push(step);
-        if (step.n != null) w[watch] = step.n;
+        await resizeOnce(op, `undo-${op.label}`, Math.abs(px));
       }
-      const st = await readState();
-      const restored = st.ls.every((n, k) => n === orig[k]) && st.changed.length === 0;
-      diag.restored = restored;
-      if (!restored) {
-        diag.after = { listed: st.ls, others: st.changed.map((c) => ({ term: c.term, now: c.now })) };
+      let r = await waitState(allBack(orig));
+      if (!r.ok && r.st) {
+        for (const i of moved.slice().reverse()) {
+          // 境目 i の位置の、動かす前からのずれ（右へ正）。
+          let off = 0;
+          for (let j = 0; j < i; j++) off += (r.st.ls[j] ?? orig[j]) - orig[j];
+          if (off === 0) continue;
+          const op = off > 0 ? shrinkLeft(i) : growLeft(i);
+          await resizeOnce(op, `reundo-${op.label}`, Math.max(1, Math.round(Math.abs(off) * u)));
+        }
+        r = await waitState(allBack(orig));
+      }
+      diag.restored = r.ok;
+      if (!r.ok) {
+        diag.after = { listed: r.st?.ls ?? null, others: (r.st?.changed ?? []).map((c) => ({ term: c.term, now: c.now })) };
         error += " (could not restore the widths before resizing)";
       }
       return await finish(why, { error, ...(layout ? { layout: true } : {}) });
@@ -1614,23 +1658,33 @@ async function resizePanes(on, req, cur) {
       // grow は、動かし方で広がるはずの端末（d が正なら左、負なら右）の添字、part はその相手の添字である。
       const grow = d < 0 ? i : i - 1;
       const part = d < 0 ? i - 1 : i;
-      const step = await moveBorder(on, cur, { ...way, label: `probe-${way.label}`, px, term: terms[grow], axis: "c", now: w[grow] });
-      diag.steps.push(step);
-      if (step.error) return { ok: false, why: "error", error: `resize: border ${i} (${pair(i)}): ${step.error}` };
-      const st = await readState();
-      const dg = st.ls[grow] == null ? 0 : st.ls[grow] - w[grow];
-      const dp = st.ls[part] == null ? 0 : st.ls[part] - w[part];
-      // 指した端末のうち、この境目の 2 つでないものが変わったか（順が逆のときなど）。
-      const listedOthers = st.ls
-        .map((n, k) => ({ k, n }))
-        .filter(({ k, n }) => k !== grow && k !== part && n != null && n !== w[k])
-        .map(({ k, n }) => ({ id: ids[k], term: terms[k], now: n, d: n - w[k] }));
-      const strays = [...st.changed, ...listedOthers];
-      b.probe = { px, grow: dg, part: dp, strays: strays.map((s) => ({ term: s.term, d: s.d })) };
+      const perr = await resizeOnce(way, `probe-${way.label}`, px);
+      if (perr) return { ok: false, why: "error", error: `resize: border ${i} (${pair(i)}): ${perr}` };
+      const before = w.slice();
+      // evalState は、読んだ桁 st から、広がるはずの端末と相手の変化（dg、dp）と、ほかに変わった端末（strays）を返す。
+      const evalState = (st) => {
+        const dg = st.ls[grow] == null ? 0 : st.ls[grow] - before[grow];
+        const dp = st.ls[part] == null ? 0 : st.ls[part] - before[part];
+        // 指した端末のうち、この境目の 2 つでないものが変わったか（順が逆のときなど）。
+        const listedOthers = st.ls
+          .map((n, k) => ({ k, n }))
+          .filter(({ k, n }) => k !== grow && k !== part && n != null && n !== before[k])
+          .map(({ k, n }) => ({ id: ids[k], term: terms[k], now: n, d: n - before[k] }));
+        return { dg, dp, strays: [...st.changed, ...listedOthers] };
+      };
+      // 境目の両側がどちらも変わるか、ほかの端末が変わるまで待ってから決める（片側だけ変わった時点で決めない。PR #743 の再レビューの必須 1）。
+      const tp = Date.now();
+      const wr = await waitState((st) => {
+        const e = evalState(st);
+        return (e.dg !== 0 && e.dp !== 0) || e.strays.length > 0;
+      });
+      const st = wr.st;
+      const { dg, dp, strays } = evalState(st);
+      b.probe = { px, grow: dg, part: dp, strays: strays.map((s) => ({ term: s.term, d: s.d })), ms: Date.now() - tp };
       if (dg > 0 && dp < 0 && strays.length === 0) {
         w[grow] = st.ls[grow];
         w[part] = st.ls[part];
-        addNet(i, step, d < 0 ? -1 : 1);
+        addNet(i, { px }, d < 0 ? -1 : 1);
         moved.push(i);
         learn.px += px;
         learn.cells += dg;
@@ -1645,21 +1699,40 @@ async function resizePanes(on, req, cur) {
       }
       // 戻す。指した相手が逆向きに変わっていれば（境目は合っていて、上下に割った列をまたぐか、読みと逆に動いた）、同じ境目を逆の動かし方で戻す。
       // そうでなければ、動いたのは grow の端末と、その隣のほかの端末 y の境目なので、y を grow の側へ広げて戻す。
-      let undo = null;
-      if (dp !== 0 && Math.sign(dp) === -Math.sign(dg || -dp)) {
-        undo = { ...back, label: `unprobe-${back.label}` };
+      // 動いた境目で grow の端末を狭める動かし方 shrinkG と、広げる動かし方 growG。
+      let shrinkG = null;
+      let growG = way;
+      const wrongWay = dg < 0 && dp > 0 && strays.length === 0;
+      if (wrongWay) {
+        // 読みと逆に動いた。同じ境目のどちらの動かし方も逆に動くとみる。
+        shrinkG = way;
+        growG = back;
+      } else if (dp !== 0 && Math.sign(dp) === -Math.sign(dg || -dp)) {
+        shrinkG = back;
       } else {
         const y = strays.find((s) => (dg !== 0 ? Math.sign(s.d) === -Math.sign(dg) : s.d !== 0));
-        if (y) undo = { pane: y.id, label: "unprobe-other", direction: way.direction === "right" ? "left" : "right", border: i };
+        if (y) shrinkG = { pane: y.id, label: "other", direction: way.direction === "right" ? "left" : "right", border: i };
       }
-      if (undo && (dg !== 0 || dp !== 0 || strays.length > 0)) {
-        const s2 = await moveBorder(on, cur, { ...undo, px, term: terms[grow], axis: "c", now: st.ls[grow] ?? w[grow] });
-        diag.steps.push(s2);
+      let restored = dg === 0 && dp === 0 && strays.length === 0;
+      if (shrinkG && !restored) {
+        // 戻した後も、両側が動かす前の桁になるのを同じ待ち方で確かめる。戻らなければ、残った差の分だけもう 1 回だけ戻す。
+        const first = dg >= 0 ? shrinkG : growG;
+        await resizeOnce(first, `unprobe-${first.label}`, px);
+        let r = await waitState(allBack(before));
+        if (!r.ok && r.st && r.st.ls[grow] != null) {
+          const off = r.st.ls[grow] - before[grow];
+          const op = off > 0 ? shrinkG : growG;
+          if (off !== 0) await resizeOnce(op, `reunprobe-${op.label}`, Math.max(1, Math.round(Math.abs(off) * u)));
+          r = await waitState(allBack(before));
+        }
+        restored = r.ok;
       }
+      b.probe.restored = restored;
+      const tail = restored ? "" : " (could not restore the widths before resizing)";
       if (dg < 0 && dp > 0 && strays.length === 0) {
-        return { ok: false, why: "wrong-way", error: `resize: border ${i} (${pair(i)}): wrong-way` };
+        return { ok: false, why: "wrong-way", error: `resize: border ${i} (${pair(i)}): wrong-way${tail}` };
       }
-      return { ok: false, why: "not-adjacent", error: `terminals ${pair(i)} are not side by side`, layout: true };
+      return { ok: false, why: "not-adjacent", error: `terminals ${pair(i)} are not side by side${tail}`, layout: true };
     };
     const lefts = [];
     const rights = [];

@@ -19,7 +19,7 @@
 | `:terminal.popup` のポップアップを閉じる | コマンドが 0 で終わると閉じる。0 でなければ、包んだスクリプト（`mux.PopupOptions.KeepOnFailure`）が終了コードと案内を出してキーを 1 つ待ち、キーで閉じる（下の「任意のコマンドのポップアップ（#321）」） | tmux と同じ |
 | フォーカスを移す | 元の client のペインの window を表示している tmux の client が、移る先のペインの window を表示していれば `select-pane`、そうでなければ `switch-client -c <tmux の client> -t <ペイン>` | `pane.focus`。ペインが別のタブにあれば、そのタブへ移る |
 | ペインを閉じる | `kill-pane` | `pane.close` |
-| 隣り合うペインの幅を変える（#736。拡張機能の `pane/resize`） | `list-panes` で並びを確かめ、並びの中の境目ごとに、その境目を動かせるペインを `resize-pane -L`（`-R`）で動かす（`@vi_imitation_left` の幅の戻しと同じ動かし方）。動かした後に、左の並びに幅が変わったペインを含むペインの `@vi_imitation_left` を覚え直す。詳しくは 5.3 の「#736 のペインの幅を変える pane/resize」（FR-451） | 大きさを受け付けないので、対応していない誤りを返す（`mux.Resizer` でない） |
+| 隣り合うペインの幅を変える（#736。拡張機能の `pane/resize`） | `list-panes` で並びを、`window_layout` の木で指したペインが同じ左右の分割の隣り合う子であること（上下に割った列の 1 段でないこと）を確かめ、並びの中の境目ごとに、その境目を動かせるペインを `resize-pane -L`（`-R`）で動かす（`@vi_imitation_left` の幅の戻しと同じ動かし方）。動かした後に、左の並びに幅が変わったペインを含むペインの `@vi_imitation_left` を覚え直す。詳しくは 5.3 の「#736 のペインの幅を変える pane/resize」（FR-451） | 大きさを受け付けないので、対応していない誤りを返す（`mux.Resizer` でない） |
 | ペインがアクティブか（#244） | `list-panes -a` の `pane_active` と、その window を表示している tmux の client があること | `pane.get` の `focused` |
 | 自分のペイン | `TMUX_PANE` | `HERDR_PANE_ID` を `pane.get` で引いた今の ID |
 | server の単位の識別子 | `display -p -t "$TMUX_PANE" '#{socket_path}:#{window_id}'` | `HERDR_SOCKET_PATH` と、`pane.get` で引いた自分のペインの `tab_id` |

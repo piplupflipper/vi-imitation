@@ -3732,11 +3732,19 @@ async function caseResizeThenReopen() {
 // columnScene は、左右に並ぶ列 cols（[{ px（列の幅の px）, panes: [{ id, term }]（上から積んだペイン） }]）の偽の herdr app を作る（#736）。
 // 同じ列のペインは同じ幅で、pane.resize {pane, direction, px} は、pane の列の direction の側の境目を direction へ動かす（列ごと広がる）。
 // 隣の列は cw まで狭める。widths() は端末ごとの桁を返す。
-function columnScene({ cw = 8, cols = [] } = {}) {
+// lag は、端末ごとの、境目を動かしてから hc get が返す桁が変わるまでの遅れ（ms）である（PR #743 の再レビューの必須 1。herdr app は
+// 端末の桁を遅れて変える。#570）。
+function columnScene({ cw = 8, cols = [], lag = {} } = {}) {
   const gen = H;
-  const sync = () => {
+  const sync = (delayed = false) => {
     gen.panes = cols.flatMap((c) => c.panes.map((p) => ({ id: p.id, terminal: `m1/${p.term}` })));
-    for (const c of cols) for (const p of c.panes) gen.sizes.set(p.term, { cols: Math.floor(c.px / cw), rows: 30 });
+    for (const c of cols) {
+      for (const p of c.panes) {
+        const v = { cols: Math.floor(c.px / cw), rows: 30 };
+        if (delayed && lag[p.term] > 0) setTimeout(() => gen.alive && gen.sizes.set(p.term, v), lag[p.term]);
+        else gen.sizes.set(p.term, v);
+      }
+    }
   };
   sync();
   gen.runImpl = {
@@ -3747,7 +3755,7 @@ function columnScene({ cw = 8, cols = [] } = {}) {
       const d = Math.min(args.px, cols[j].px - cw);
       cols[i].px += d;
       cols[j].px -= d;
-      sync();
+      sync(true);
       return {};
     },
   };
@@ -3761,10 +3769,10 @@ function columnScene({ cw = 8, cols = [] } = {}) {
 // refuseCase は、指した並びが隣り合っていない（間に別のペインがある、順が逆、上下に割った列をまたぐ）依頼を、layout の誤りで断り、
 // どのペインも動かす前の桁のままであることを確かめる（#736。PR #743 のレビューの必須 1 と推奨 1）。
 // cols は columnScene の列（1 列 1 ペインなら左右の並び）、terms は指す端末、cells は狙いの桁（本体の resizeTargets が決めたもの）である。
-function refuseCase(name, { cw = 8, hcMs = 0, cols, terms, cells }) {
+function refuseCase(name, { cw = 8, hcMs = 0, lag = {}, cols, terms, cells }) {
   return named(name, async () => {
     reset({ sizes: {}, hcMs });
-    const s = columnScene({ cw, cols: cols.map((c) => ({ px: c.cols * cw + 3, panes: c.panes })) });
+    const s = columnScene({ cw, lag, cols: cols.map((c) => ({ px: c.cols * cw + 3, panes: c.panes })) });
     await start();
     const before = s.widths();
     const r = await resizeAsk(terms[0], "z1", terms.map((t, i) => ({ terminal: t, cells: cells[i], now: before[t] })));
@@ -3782,10 +3790,10 @@ function refuseCase(name, { cw = 8, hcMs = 0, cols, terms, cells }) {
 const col = (id, term, cols) => ({ cols, panes: [{ id, term }] });
 
 // passCase は、columnScene の並びで、指した端末の幅を狙いにでき（狙いと 1 桁の内）、ほかのペインの幅は変わらないことを確かめる（#736）。
-function passCase(name, { cw = 8, cols, terms, cells }) {
+function passCase(name, { cw = 8, hcMs = 0, lag = {}, cols, terms, cells }) {
   return named(name, async () => {
-    reset({ sizes: {} });
-    const s = columnScene({ cw, cols: cols.map((c) => ({ px: c.cols * cw + 3, panes: c.panes })) });
+    reset({ sizes: {}, hcMs });
+    const s = columnScene({ cw, lag, cols: cols.map((c) => ({ px: c.cols * cw + 3, panes: c.panes })) });
     await start();
     const before = s.widths();
     const r = await resizeAsk(terms[0], "z1", terms.map((t, i) => ({ terminal: t, cells: cells[i], now: before[t] })));
@@ -3796,10 +3804,45 @@ function passCase(name, { cw = 8, cols, terms, cells }) {
       r.t1 !== null && !r.body?.error && terms.every((t, i) => Math.abs(after[t] - cells[i]) <= 1) && othersSame,
       `before ${JSON.stringify(before)} after ${JSON.stringify(after)} body ${JSON.stringify(r.body)}`,
     );
+    console.log(`     ${name}: 依頼から結果まで ${r.t1 - r.t0} ms（hcMs ${hcMs}、遅れ ${JSON.stringify(lag)}）`);
   });
 }
 
+// SGVF は、シェル 30、木 50、版 30、ファイル 250 の並びである（狙いは、木 25% で [83, 123, 124]）。
+const SGVF = [col("p5", "t5", 30), col("p2", "t2", 50), col("p3", "t3", 30), col("p1", "t1", 250)];
+
+// 端末の桁の知らせが端末ごとに遅れても、隣り合っていれば断らずに狙いの桁にする（PR #743 の再レビューの必須 1。直す前は、ファイルの
+// 桁を 150 ms 遅らせると、隣り合っているのに断り、版 32、ファイル 248 のまま残った）。間にシェルがあれば、遅れがあっても断って元のまま。
+const RESIZE_LAG_CASES = [
+  passCase("caseResizeLagFile150", { lag: { t1: 150 }, cols: SGVF, terms: ["t2", "t3", "t1"], cells: [83, 123, 124] }),
+  passCase("caseResizeLagFile400", { lag: { t1: 400 }, cols: SGVF, terms: ["t2", "t3", "t1"], cells: [83, 123, 124] }),
+  passCase("caseResizeLagVersion150", { lag: { t3: 150 }, cols: SGVF, terms: ["t2", "t3", "t1"], cells: [83, 123, 124] }),
+  passCase("caseResizeLagFile300SlowHc", { hcMs: 50, lag: { t1: 300 }, cols: SGVF, terms: ["t2", "t3", "t1"], cells: [83, 123, 124] }),
+  // 遅れが無いときの長さ（並べて比べるため）。
+  passCase("caseResizeNoLagSlowHc", { hcMs: 50, cols: SGVF, terms: ["t2", "t3", "t1"], cells: [83, 123, 124] }),
+  refuseCase("caseResizeRefuseGapLagFile150", {
+    lag: { t1: 150 },
+    cols: [col("p2", "t2", 50), col("p5", "t5", 30), col("p3", "t3", 30), col("p1", "t1", 220)],
+    terms: ["t2", "t3", "t1"],
+    cells: [75, 112, 113],
+  }),
+  // 版の桁が遅れる。版とファイルの境目を戻した後、版が元の桁に戻るのを待ってから確かめる（待たずに読むと、戻しすぎる）。
+  refuseCase("caseResizeRefuseGapLagVersion150", {
+    lag: { t3: 150 },
+    cols: [col("p2", "t2", 50), col("p5", "t5", 30), col("p3", "t3", 30), col("p1", "t1", 220)],
+    terms: ["t2", "t3", "t1"],
+    cells: [75, 112, 113],
+  }),
+  refuseCase("caseResizeRefuseGapLagShell400", {
+    lag: { t5: 400 },
+    cols: [col("p2", "t2", 50), col("p5", "t5", 30), col("p3", "t3", 30), col("p1", "t1", 220)],
+    terms: ["t2", "t3", "t1"],
+    cells: [75, 112, 113],
+  }),
+];
+
 const RESIZE_REFUSE_CASES = [
+  ...RESIZE_LAG_CASES,
   // 木 50、シェル 30、版 30、ファイル 220 で、木、版、ファイルを指す（木を 25%）。直す前は、シェルを 5 桁に潰した。
   refuseCase("caseResizeRefuseGap", {
     cols: [col("p2", "t2", 50), col("p5", "t5", 30), col("p3", "t3", 30), col("p1", "t1", 220)],
