@@ -3281,8 +3281,16 @@ async function restoreOpen(id, restore, limit = 15000) {
   return { r, term: r.body?.terminal ?? null, d: r.body?.diag ?? null };
 }
 
+// restoreOf は、桁 w（端末ごと）の並びで版 ver が閉じる直前に、本体の server が作る restore を返す（版とファイル t1 の桁、閉じる版、
+// ほかのペインの桁。木 t2 は server に繋いだ部品の client なので、server が幅を知っている）。
+function restoreOf(w, ver) {
+  const others = {};
+  for (const [t, c] of Object.entries(w)) if (t !== ver && t !== "t1") others[t] = c;
+  return { new: w[ver], from: w.t1, gone: ver, others };
+}
+
 // restoreCycles は、左から「木 t2、版、ファイル t1」の並びで、版を閉じて開き直すことを 3 回くり返し、ファイルと木の桁が変わらず、
-// 開き直した版が閉じる直前の版の桁になることを確かめる（#735 の受入条件 1）。toLeft は、閉じた版の幅を木へ渡す割合である
+// 開き直した版が閉じる直前の版の桁と 1 桁の内になることを確かめる（#735 の受入条件 1）。toLeft は、閉じた版の幅を木へ渡す割合である
 // （1 なら全部が木へ、0.6 なら木とファイルに分かれる。2026-12-21 のオーナーの記録の 11:20:29 と 11:20:15 に当たる）。
 // 最初の版は restore 無しで開く（本体が前の版を知らない）。木が無い（tree が false）なら「版、ファイル」の並びで同じことをする。
 // cw は偽の herdr app の本当の 1 桁の px で、mod の 1 桁の見込み（仮の 8 px）と違ってもよい。hcMs は偽の hc の 1 回にかかる長さである。
@@ -3302,13 +3310,12 @@ function restoreCyclesCase(name, { toLeft = 1, tree = true, cw = 8, hcMs = 0, la
       s.drag(s.paneOf(ver), "right", drag.mid);
       if (tree) s.drag(s.paneOf(ver), "left", drag.left);
     }
-    // tree0 は、くり返す前の木の桁である。偽の herdr app は、本物と同じくペインの px に 1 桁に満たない端数を持ち、閉じたペインの px を
-    // 端数ごと渡すので、桁しか読めない mod は木の px を 1 桁の内でしか戻せない（版とファイルの桁は合わせ、木はその残り）。木は tree0 と
-    // 1 桁しか違わず、くり返しても離れていかない（積み重ならない）ことを見る。
+    // 偽の herdr app は、本物と同じくペインの px に 1 桁に満たない端数を持ち、閉じたペインの px を端数ごと渡す。mod はファイルと木の桁を
+    // 読んで合わせ、版はその残りなので、版は閉じる直前と 1 桁違うことがある。木とファイルは閉じる直前の桁のままであることを見る。
     const tree0 = s.widths().t2;
     for (let i = 1; i <= 3; i++) {
       const before = s.widths();
-      const restore = { new: before[ver], from: before.t1, gone: ver };
+      const restore = restoreOf(before, ver);
       if (late > 0) {
         const v = ver;
         setTimeout(() => H.alive && s.close(v, toLeft), late);
@@ -3317,13 +3324,13 @@ function restoreCyclesCase(name, { toLeft = 1, tree = true, cw = 8, hcMs = 0, la
       }
       const x = await restoreOpen(`v${i}`, restore);
       const after = s.widths();
-      const ok = x.term && !x.r.body?.error && after.t1 === before.t1 && after[x.term] === before[ver] && (!tree || Math.abs(after.t2 - tree0) <= 1);
+      const ok = x.term && !x.r.body?.error && after.t1 === before.t1 && Math.abs(after[x.term] - before[ver]) <= 1 && (!tree || after.t2 === tree0);
       check(
-        `${name}: ${i} 回目に開き直しても、ファイル ${before.t1} 桁、版 ${before[ver]} 桁のまま${tree ? `で、木は ${tree0} 桁と 1 桁の内` : ""}`,
+        `${name}: ${i} 回目に開き直しても、ファイル ${before.t1} 桁${tree ? `、木 ${tree0} 桁` : ""}のままで、版は ${before[ver]} 桁と 1 桁の内`,
         ok,
         `before ${JSON.stringify(before)} after ${JSON.stringify(after)} diag ${JSON.stringify(x.d)}`,
       );
-      check(`${name}: ${i} 回目の diag に狙いと結果がある`, x.d?.why === "done" && x.d?.restore?.new === before[ver] && x.d?.n_end === after[x.term] && x.d?.f_end === after.t1, JSON.stringify(x.d));
+      check(`${name}: ${i} 回目の diag に狙いと結果がある`, x.d?.why === "done" && x.d?.restore?.new === before[ver] && x.d?.f_end === after.t1 && (x.d?.l_end === undefined || x.d.l_end === after.t2), JSON.stringify(x.d));
       if (!x.term) return;
       ver = x.term;
     }
@@ -3336,7 +3343,7 @@ const RESTORE_CASES = [
   restoreCyclesCase("caseRestoreToFile", { toLeft: 0 }),
   restoreCyclesCase("caseRestoreNoTree", { tree: false }),
   // 偽の hc の 1 回を実物に近い 90 ms（行きと戻りの 20 ms ずつと処理の 50 ms）にし、本当の 1 桁を mod の仮の 8 px より小さい 7 px にする
-  // （見込みが大きすぎても、戻せない左の境目を行き過ぎない）。版のペインは依頼の 200 ms 後に閉じる（mod は閉じ切るのを待ってから割る）。
+  // （見込みが大きすぎても、木を狙いより狭めない）。版のペインは依頼の 200 ms 後に閉じる（mod は閉じ切るのを待ってから割る）。
   restoreCyclesCase("caseRestoreSlowHc", { toLeft: 1, cw: 7, hcMs: 50, late: 200 }),
   restoreCyclesCase("caseRestoreCell9", { toLeft: 0.6, cw: 9 }),
   // 版を開いている間に、版とファイルの境目を右へ 20 桁、木と版の境目を左へ 10 桁動かす。開き直すと動かした後の幅になる（受入条件 2）。
@@ -3356,16 +3363,91 @@ async function caseRestoreRatio() {
   s.close(o.term, 1);
   s.scale(0.7);
   const mid = s.widths();
-  const x = await restoreOpen("v1", { new: before[o.term], from: before.t1, gone: o.term });
+  const x = await restoreOpen("v1", restoreOf(before, o.term));
   const after = s.widths();
+  checkRatio("ratio", s, x, before, mid, after, o.term);
+}
+
+// checkRatio は、開き直した結果 x が、誤りにせず、左の境目を動かさず（木 t2 は割る前 mid のまま）、版とファイルを閉じる前 before の比で
+// 分けた（mode "ratio"）ことを確かめる（#735。PR #739 のレビューの必須 1）。
+function checkRatio(name, s, x, before, mid, after, ver) {
   const rs = resizesSince(x.r.t0);
   const sum = after[x.term] + after.t1;
-  const want = Math.round((sum * before.t1) / (before[o.term] + before.t1));
+  const want = Math.round((sum * before.t1) / (before[ver] + before.t1));
   check(
-    "ratio: 誤りにせず、木は動かさず、版とファイルを閉じる前の比で分ける",
-    x.term && !x.r.body?.error && x.d?.mode === "ratio" && after.t2 === mid.t2 && rs.every((a) => a.pane !== s.paneOf(x.term) || a.direction !== "left") &&
+    `${name}: 誤りにせず、木は動かさず、版とファイルを閉じる前の比で分ける`,
+    x.term && !x.r.body?.error && x.d?.mode === "ratio" && after.t2 === mid.t2 && rs.every((a) => a.pane !== "p2" && (a.direction !== "left" || a.pane === "p1")) &&
       Math.abs(after.t1 - want) <= 1,
     `before ${JSON.stringify(before)} mid ${JSON.stringify(mid)} after ${JSON.stringify(after)} want t1 ${want} diag ${JSON.stringify(x.d)}`,
+  );
+}
+
+// 版を閉じた後、開き直す前に画面の幅が変わる（PR #739 のレビューの必須 1 の場面。木 39 桁とファイル 348 桁から版を開き、閉じた幅を toLeft の
+// 割合で木へ渡し、画面を scale 倍にする）。ペインが受け取った桁の和が閉じた版の幅と合わないので、木を動かさずに比で分ける。
+// 直す前の mod は、和の不足を木が受け取った分とみて左の境目を動かし、木を 1 桁まで潰した（0.85 倍）か、19 桁にした（0.95 倍）。
+function shrinkCase(name, toLeft, scale) {
+  return named(name, async () => {
+    reset({ sizes: {} });
+    const s = rowScene({ row: [{ id: "p2", term: "t2", cols: 39 }, { id: "p1", term: "t1", cols: 348 }] });
+    await start();
+    const o = await restoreOpen("v0", null);
+    if (!o.term) return check(`${name}: 最初の版が開く`, false, JSON.stringify(o.r.body));
+    const before = s.widths();
+    s.close(o.term, toLeft);
+    s.scale(scale);
+    const mid = s.widths();
+    const x = await restoreOpen("v1", restoreOf(before, o.term));
+    checkRatio(name, s, x, before, mid, s.widths(), o.term);
+  });
+}
+
+// 利用者が herdr app で版のペインを直接閉じた（PR #739 のレビューの必須 1 の 2 つ目の場面）。本体の server は版の client が生きている間の
+// 幅を覚える（leftWidths。規則 3）ので、restore は閉じる直前の幅で、閉じた幅を木へ 6 割渡したなら木から戻る（stale が偽）。
+// stale が真なら、server が閉じた後の広がった幅（ファイル、木）を覚えてしまった場合を真似る。和が合わないので、木を動かさずに比で分ける
+// （直す前の mod は、木を 1 桁まで潰した）。
+function userClosedCase(name, stale) {
+  return named(name, async () => {
+    reset({ sizes: {} });
+    const s = rowScene({ row: [{ id: "p2", term: "t2", cols: 39 }, { id: "p1", term: "t1", cols: 348 }] });
+    await start();
+    const o = await restoreOpen("v0", null);
+    if (!o.term) return check(`${name}: 最初の版が開く`, false, JSON.stringify(o.r.body));
+    const before = s.widths();
+    s.close(o.term, 0.6);
+    const mid = s.widths();
+    const restore = restoreOf(before, o.term);
+    if (stale) Object.assign(restore, { from: mid.t1, others: { t2: mid.t2 } });
+    const x = await restoreOpen("v1", restore);
+    const after = s.widths();
+    if (stale) {
+      checkRatio(name, s, x, { ...before, t1: mid.t1 }, mid, after, o.term);
+      return;
+    }
+    check(
+      `${name}: 木 ${before.t2} 桁とファイル ${before.t1} 桁に戻る`,
+      x.term && !x.r.body?.error && after.t1 === before.t1 && after.t2 === before.t2 && x.d?.mode === "exact",
+      `before ${JSON.stringify(before)} mid ${JSON.stringify(mid)} after ${JSON.stringify(after)} diag ${JSON.stringify(x.d)}`,
+    );
+  });
+}
+
+// 前の版のペインが、依頼を書いた 300 ms 後（mod が引き受けて割るより後）に閉じる（PR #739 のレビューの推奨 2）。mod は閉じ切るのを待って
+// から割るので、木とファイルが閉じる直前の桁に戻る。待たずに割ると、閉じたペインの幅が割った後のペインへ渡り、合わない（waitGone を
+// すぐ戻す写しで落ちることを確かめた）。
+async function caseRestoreLateClose() {
+  reset({ sizes: {} });
+  const s = rowScene({ row: [{ id: "p2", term: "t2", cols: 39 }, { id: "p1", term: "t1", cols: 348 }] });
+  await start();
+  const o = await restoreOpen("v0", null);
+  if (!o.term) return check("late-close: 最初の版が開く", false, JSON.stringify(o.r.body));
+  const before = s.widths();
+  setTimeout(() => H.alive && s.close(o.term, 1), 300);
+  const x = await restoreOpen("v1", restoreOf(before, o.term));
+  const after = s.widths();
+  check(
+    "late-close: 前の版が閉じ切るのを待って割り、木とファイルが閉じる直前の桁に戻る",
+    x.term && !x.r.body?.error && x.d?.gone?.state === "gone" && x.d?.gone?.ms >= 200 && after.t1 === before.t1 && after.t2 === before.t2,
+    `before ${JSON.stringify(before)} after ${JSON.stringify(after)} diag ${JSON.stringify(x.d)}`,
   );
 }
 
@@ -3378,7 +3460,7 @@ async function caseRestoreStillOpen() {
   const o = await restoreOpen("v0", null);
   if (!o.term) return check("still-open: 最初の版が開く", false, JSON.stringify(o.r.body));
   const w = s.widths();
-  const x = await restoreOpen("v1", { new: w[o.term], from: w.t1, gone: o.term });
+  const x = await restoreOpen("v1", restoreOf(w, o.term));
   check(
     "still-open: 待った後に、合わせずに割り、誤りにしない",
     x.term && !x.r.body?.error && x.d?.why === "still-open" && x.d?.gone?.state === "open" && x.d?.gone?.ms >= 450 && resizesSince(x.r.t0).length === 0,
@@ -3400,7 +3482,7 @@ async function caseRestoreOldMod() {
   if (!o.term) return check("old-mod: 最初の版が開く", false, JSON.stringify(o.r.body));
   const w = s.widths();
   s.close(o.term, 1);
-  const x = await restoreOpen("v1", { new: w[o.term], from: w.t1, gone: o.term });
+  const x = await restoreOpen("v1", restoreOf(w, o.term));
   check(
     "old-mod: 半分のまま割り、誤りにせず、境目を動かさない",
     x.term && !x.r.body?.error && x.r.body?.diag === undefined && resizesSince(x.r.t0).length === 0,
@@ -3410,6 +3492,13 @@ async function caseRestoreOldMod() {
 
 const CASES = [
   ...RESTORE_CASES,
+  shrinkCase("caseRestoreShrinkShared85", 0.6, 0.85),
+  shrinkCase("caseRestoreShrinkToFile85", 0, 0.85),
+  shrinkCase("caseRestoreShrinkToFile95", 0, 0.95),
+  shrinkCase("caseRestoreShrinkShared95", 0.6, 0.95),
+  userClosedCase("caseRestoreUserClosed", false),
+  userClosedCase("caseRestoreStaleFrom", true),
+  caseRestoreLateClose,
   caseRestoreRatio,
   caseRestoreStillOpen,
   caseRestoreOldMod,

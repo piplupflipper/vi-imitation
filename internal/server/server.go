@@ -429,8 +429,9 @@ func (s *Server) traceEnd(t *clientTerm, id editor.ClientID, pane string) {
 	t.onClosed = func(by string) { s.trace("client_end", "client", id, "pane", pane, "by", by) }
 }
 
-// watchWidth は、herdr app の中なら（leftWidths がある）、編集の client t（番号 id）のペインと端末の幅を leftWidths に覚えさせ、
-// 幅の変化と接続の終わりを知らせさせる（#735）。ポップアップの中の client（Hello.InPopup）は、Pane が下のペインを指すので数えない。
+// watchWidth は、herdr app の中なら（leftWidths がある）、編集の client か分割したペインの部品の client t（番号 id）のペインと端末の幅を
+// leftWidths に覚えさせ、幅の変化と接続の終わりを知らせさせる（#735）。ポップアップの中の client（Hello.InPopup）は、Pane が下のペインを
+// 指すので数えない。
 // t の attach の前に呼ぶ。
 func (s *Server) watchWidth(t *clientTerm, id editor.ClientID, hello protocol.Hello) {
 	w := s.leftWidths

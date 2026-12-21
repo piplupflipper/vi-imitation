@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -16,7 +17,15 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/protocol"
 )
 
-// leftWidths は、版のペイン（t9）の client が終わったときの、版とファイルのペイン（t7）の client の幅を、閉じる直前の幅として返す（#735）。
+// fakeClock は、leftWidths の時計を、テストが進める時刻に替える。
+func fakeClock(w *leftWidths) *time.Time {
+	now := time.Unix(1_000_000, 0)
+	w.now = func() time.Time { return now }
+	return &now
+}
+
+// leftWidths は、版のペイン（t9）の client が終わったときの、版とファイルのペイン（t7）の client の幅と、ほかの client（木の部品 t8）の
+// 幅を、閉じる直前の幅として返す（#735）。
 // 版の client が終わった後にファイルのペインの幅が変わっても（閉じた版の幅を受け取った）、覚えた幅は変わらない。
 // 前に開いていないペイン、版の client が繋ぐ前に終わったペイン、ファイルのペインの client が先に終わったペインからは、戻す幅を返さない。
 //
@@ -24,31 +33,36 @@ import (
 func TestLeftWidths(t *testing.T) {
 	ctx := context.Background()
 	w := newLeftWidths()
-	if r, why := w.take(ctx, "t7", time.Second); why != "none" || r != (mux.SplitRestore{}) {
+	now := fakeClock(w)
+	if r, why := w.take(ctx, "t7", time.Second); why != "none" || !reflect.DeepEqual(r, mux.SplitRestore{}) {
 		t.Errorf("覚える前の take = %+v, %q, want 零値, none", r, why)
 	}
 	w.join(1, "t7", 200)
+	w.join(4, "t8", 30)
 	w.opened("t7", "t9")
 	w.join(2, "t9", 100)
 	w.resize(2, 90)
 	w.resize(1, 150)
+	w.resize(4, 39)
+	*now = now.Add(5 * time.Second)
 	w.leave(2)
 	w.resize(1, 240)
-	want := mux.SplitRestore{New: 90, Target: 150, Gone: "t9"}
-	if r, why := w.take(ctx, "t7", time.Second); why != "restore" || r != want {
+	w.resize(4, 80)
+	want := mux.SplitRestore{New: 90, Target: 150, Gone: "t9", Others: map[string]int{"t8": 39}}
+	if r, why := w.take(ctx, "t7", time.Second); why != "restore" || !reflect.DeepEqual(r, want) {
 		t.Errorf("take = %+v, %q, want %+v, restore", r, why, want)
 	}
 	// 次の版を開いたら置き換える。版の client が繋ぐ前なら、待たずに分からないと答える。
 	w.opened("t7", "t10")
 	start := time.Now()
-	if r, why := w.take(ctx, "t7", time.Second); why != "unknown" || r != (mux.SplitRestore{}) || time.Since(start) > 200*time.Millisecond {
+	if r, why := w.take(ctx, "t7", time.Second); why != "unknown" || !reflect.DeepEqual(r, mux.SplitRestore{}) || time.Since(start) > 200*time.Millisecond {
 		t.Errorf("版の client が繋ぐ前の take = %+v, %q（%v）, want 零値, unknown, 待たない", r, why, time.Since(start))
 	}
 	// ファイルのペインの client が先に終わったら、そのペインに覚えた値を捨てる。
 	w.join(3, "t10", 80)
 	w.leave(1)
 	w.leave(3)
-	if r, why := w.take(ctx, "t7", time.Second); why != "none" || r != (mux.SplitRestore{}) {
+	if r, why := w.take(ctx, "t7", time.Second); why != "none" || !reflect.DeepEqual(r, mux.SplitRestore{}) {
 		t.Errorf("ファイルのペインの client が終わった後の take = %+v, %q, want 零値, none", r, why)
 	}
 	// 2 回目の leave と、知らない client の resize は何もしない。nil でも呼べる。
@@ -64,6 +78,43 @@ func TestLeftWidths(t *testing.T) {
 	}
 }
 
+// 利用者が herdr app で版のペインを直接閉じると、閉じた版の幅を受け取ったファイルのペインと木の幅の知らせが、版の client の終わりより先に
+// 届くことがある。server は、版の client が生きている間の幅（終わる前の leftWidthRecent の内に広がったものは、広がる前の幅）を覚える
+// （#735。PR #739 のレビューの必須 1。規則 3）。leftWidthRecent より前に広がった幅（利用者が版を開いている間に境目を動かした）は、そのまま覚える。
+//
+// req: FR-449
+func TestLeftWidthsUserClosed(t *testing.T) {
+	ctx := context.Background()
+	w := newLeftWidths()
+	now := fakeClock(w)
+	w.join(1, "t7", 172)
+	w.join(4, "t8", 39)
+	w.opened("t7", "t9")
+	w.join(2, "t9", 172)
+	// 開いている間に、利用者が木と版の境目を動かす（木が 49 桁に広がる）。
+	w.resize(4, 49)
+	*now = now.Add(10 * time.Second)
+	// 版のペインを閉じる。ファイルと木が広がった知らせが、版の client の終わりの 50 ms 前に届く。
+	w.resize(1, 242)
+	w.resize(4, 145)
+	*now = now.Add(50 * time.Millisecond)
+	w.leave(2)
+	want := mux.SplitRestore{New: 172, Target: 172, Gone: "t9", Others: map[string]int{"t8": 49}}
+	if r, why := w.take(ctx, "t7", time.Second); why != "restore" || !reflect.DeepEqual(r, want) {
+		t.Errorf("take = %+v, %q, want %+v（広がる前の幅）, restore", r, why, want)
+	}
+	// 狭まった知らせ（閉じた版の幅を受け取ったのではない）は、そのまま覚える。
+	w.opened("t7", "t10")
+	w.join(3, "t10", 100)
+	*now = now.Add(10 * time.Second)
+	w.resize(1, 160)
+	*now = now.Add(50 * time.Millisecond)
+	w.leave(3)
+	if r, _ := w.take(ctx, "t7", time.Second); r.Target != 160 {
+		t.Errorf("狭まった後の take の Target = %d, want 160", r.Target)
+	}
+}
+
 // 版の client がまだ繋いでいれば、take は終わるのを待つ。期限までに終わればその幅を返し、終わらなければ戻す幅を返さない（#735）。
 //
 // req: FR-449
@@ -76,13 +127,14 @@ func TestLeftWidthsTakeWaits(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 		w.leave(2)
 	}()
-	if r, why := w.take(context.Background(), "t7", 2*time.Second); why != "restore" || r != (mux.SplitRestore{New: 90, Target: 150, Gone: "t9"}) {
+	if r, why := w.take(context.Background(), "t7", 2*time.Second); why != "restore" ||
+		!reflect.DeepEqual(r, mux.SplitRestore{New: 90, Target: 150, Gone: "t9", Others: map[string]int{}}) {
 		t.Errorf("take = %+v, %q, want 90 と 150, restore", r, why)
 	}
 	w.opened("t7", "t10")
 	w.join(3, "t10", 90)
 	start := time.Now()
-	if r, why := w.take(context.Background(), "t7", 100*time.Millisecond); why != "open" || r != (mux.SplitRestore{}) {
+	if r, why := w.take(context.Background(), "t7", 100*time.Millisecond); why != "open" || !reflect.DeepEqual(r, mux.SplitRestore{}) {
 		t.Errorf("終わらない版の take = %+v, %q, want 零値, open", r, why)
 	}
 	if d := time.Since(start); d < 100*time.Millisecond || d > time.Second {
@@ -113,7 +165,12 @@ func waitCols(t *testing.T, srv *Server, pane string, cols int) {
 	for {
 		w := srv.leftWidths
 		w.mu.Lock()
-		got := w.colsLocked(pane, 0)
+		got := 0
+		for _, c := range w.clients {
+			if c.pane == pane {
+				got = c.cols
+			}
+		}
 		w.mu.Unlock()
 		if got == cols {
 			return
@@ -168,10 +225,20 @@ func TestDiffSplitHerdrAppRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ver.Close() })
-	if err := ver.Send(protocol.Hello{Kind: protocol.KindEdit, Width: 100, Height: 10, Pane: "t9", WorkDir: wd, Files: []string{filepath.Join(wd, "b.txt")}}); err != nil {
+	if err = ver.Send(protocol.Hello{Kind: protocol.KindEdit, Width: 100, Height: 10, Pane: "t9", WorkDir: wd, Files: []string{filepath.Join(wd, "b.txt")}}); err != nil {
 		t.Fatal(err)
 	}
 	waitScreenText(t, screens(ver), "b.txt")
+	// 左隣のペイン t8（木の部品の client に当たる。ここでは編集の client で真似る）も繋ぐ。閉じる直前の幅が restore の others に入る。
+	tree, err := protocol.Dial(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tree.Close() })
+	if err = tree.Send(protocol.Hello{Kind: protocol.KindEdit, Width: 39, Height: 10, Pane: "t8", WorkDir: wd}); err != nil {
+		t.Fatal(err)
+	}
+	waitCols(t, srv, "t8", 39)
 	for _, ev := range []struct {
 		c    protocol.ClientConn
 		pane string
@@ -207,7 +274,7 @@ func TestDiffSplitHerdrAppRestore(t *testing.T) {
 	if got[0].Restore != nil || got[0].Direction != "left" {
 		t.Errorf("最初の版の依頼 = %+v, want 左で restore なし", got[0])
 	}
-	if want := (&muxtest.Restore{New: 90, From: 150, Gone: "t9"}); got[1].Direction != "left" || got[1].Restore == nil || *got[1].Restore != *want {
+	if want := (&muxtest.Restore{New: 90, From: 150, Gone: "t9", Others: map[string]int{"t8": 39}}); got[1].Direction != "left" || !reflect.DeepEqual(got[1].Restore, want) {
 		t.Errorf("開き直しの依頼 = %+v（restore %+v）, want 左で restore %+v", got[1], got[1].Restore, want)
 	}
 	if got[2].Restore != nil || got[2].Direction != "right" {

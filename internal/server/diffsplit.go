@@ -72,7 +72,8 @@ func (s *Server) splitPane(from, file, dir, token string, opts editor.SplitOptio
 		traced = []any{"restore", why}
 		if why == "restore" {
 			// 狙った幅を記録に残す（mod が古く、結果の diag が無いときも、狙いが分かるように）。桁数と端末の番地だけで、利用者の設定やパスは書かない。
-			traced = append(traced, "restore_new", mopts.Restore.New, "restore_from", mopts.Restore.Target, "restore_gone", mopts.Restore.Gone)
+			traced = append(traced, "restore_new", mopts.Restore.New, "restore_from", mopts.Restore.Target, "restore_gone", mopts.Restore.Gone,
+				"restore_others", mopts.Restore.Others)
 		}
 	}
 	pane, err := m.SplitPane(ctx, mopts)

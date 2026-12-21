@@ -118,21 +118,21 @@ func TestHerdrAppSplitPaneKeep(t *testing.T) {
 	}
 }
 
-// Restore（#735）があれば、Left のときだけ依頼の restore に新しいペインと元のペインの桁と、閉じたペインの端末を入れる。
+// Restore（#735）があれば、Left のときだけ依頼の restore に新しいペインと元のペインの桁と、閉じたペインの端末と、ほかのペインの桁を入れる。
 // 右と下、New か Target が 0 のときは入れない（mod は今までどおり半分のまま開くか size で合わせる）。
 // restore を読まない mod（偽の係は restore を見ずに番地だけを返す。古い mod に当たる）でも、分割は誤りにならない。
 // 偽の hc の 1 回の呼び出しに 80〜100 ms を持たせ、実物に近い長さでも 1 回の依頼で済むことを見る。
 //
 // req: FR-449
 func TestHerdrAppSplitPaneRestore(t *testing.T) {
-	keep := SplitRestore{New: 84, Target: 172, Gone: "t9"}
+	keep := SplitRestore{New: 84, Target: 172, Gone: "t9", Others: map[string]int{"t8": 39}}
 	for _, tc := range []struct {
 		name    string
 		dir     Direction
 		restore SplitRestore
 		want    *muxtest.Restore
 	}{
-		{"left", Left, keep, &muxtest.Restore{New: 84, From: 172, Gone: "t9"}},
+		{"left", Left, keep, &muxtest.Restore{New: 84, From: 172, Gone: "t9", Others: map[string]int{"t8": 39}}},
 		{"left-no-gone", Left, SplitRestore{New: 84, Target: 172}, &muxtest.Restore{New: 84, From: 172}},
 		{"right", Right, keep, nil},
 		{"down", Down, keep, nil},

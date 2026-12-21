@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"maps"
 	"sync"
 	"time"
 
@@ -25,29 +26,49 @@ const leftWidthWait = 500 * time.Millisecond
 // その桁へ合わせさせる（mux.SplitOptions.Restore。mod の fitRestore）。利用者が版を開いている間に手で境目を動かした幅は、閉じる直前の幅に
 // 入るので残る。
 //
-// 桁は、server に繋いだ編集の client が Hello と端末の大きさの変化で知らせる端末の幅である（client の端末は herdr app のペインの端末なので、
-// mod が hc で読む桁と同じである）。hc を呼ばずに済み、版のペインが閉じるまでの時間を延ばさない。
-// 版のペインの client が終わったとき（接続が閉じたとき）を閉じる直前とみなし、そのときの版とファイルのペインの client の幅を決める。
-// ペインが閉じて幅がファイルのペインへ戻るのは、client が終わって端末が終わった後なので、ファイルのペインの幅はまだ変わっていない。
-// ただし、利用者が herdr app で版のペインを閉じた（client が端末の終わりで切れた）ときは、ファイルのペインの幅の知らせが先に届くことがあり、
-// そのときは広がった後の幅を覚える（mod は和が合わないので比で分ける）。
+// 桁は、server に繋いだ client（編集の client と、pane/open の部品の client）が Hello と端末の大きさの変化で知らせる端末の幅である
+// （client の端末は herdr app のペインの端末なので、mod が hc で読む桁と同じである）。hc を呼ばずに済み、版のペインが閉じるまでの時間を延ばさない。
+// 版のペインの client が終わったとき（接続が閉じたとき）を閉じる直前とみなし、そのときの版とファイルのペインの client の幅と、ほかの client
+// （木など）の幅を決める。ほかの client の幅は、mod が、閉じた版の幅をどのペインが受け取ったかを確かめるのに使う（mux.SplitRestore.Others）。
+// 拡張機能が版を閉じたときは、ペインが閉じて幅がファイルのペインや木へ渡るのは、client が終わって端末が終わった後なので、幅はまだ変わっていない。
+// 利用者が herdr app で版のペインを直接閉じた（client が端末の終わりで切れた）ときは、閉じた版の幅を受け取ったファイルのペインや木の
+// 幅の知らせが、版の client の終わりより先に届くことがある。版の client が生きている間の幅だけを覚えるため、終わる前の
+// leftWidthRecent の内に広がった client は、広がる前の幅を覚える（PR #739 のレビューの必須 1。オーケストレータの規則 3）。
 //
 // 覚えた幅は server のプロセスの中だけに持つ。server を起動し直したら忘れ、次に版を閉じるまでは今までどおり半分に割る。
 // ポップアップの中の client（Hello.InPopup）の Pane は下のペインを指すので、数えない。
 type leftWidths struct {
 	mu sync.Mutex
-	// clients は、繋いでいる編集の client ごとの、ペインの識別子と端末の幅（桁。知らなければ 0）である。
+	// clients は、繋いでいる client ごとの、ペインの識別子と端末の幅（桁。知らなければ 0）である。
 	clients map[editor.ClientID]paneCols
 	// memos は、版を開いた元のペイン（ファイルのペイン）ごとの、開いた版のペインと、閉じる直前の幅である。
 	memos map[string]*leftWidthMemo
 	// changed は、client が終わるたびに閉じて作り直す（take が、版の client が終わるのを待つ）。
 	changed chan struct{}
+	// now は、今の時刻を返す。テストは差し替える。
+	now func() time.Time
 }
 
-// paneCols は、編集の client のペインと端末の幅である。
+// leftWidthRecent は、版の client が終わる前のこの長さの内に広がった client の幅を、閉じた版の幅を受け取った後の幅とみて、
+// 広がる前の幅を覚える長さである（仮。#735）。利用者が版のペインを直接閉じたとき、herdr app がペインを閉じてから隣の端末の大きさを
+// 変え、その知らせが届くまでと、版の client が端末の終わりで切れるまでの差を見込んだ。
+const leftWidthRecent = time.Second
+
+// paneCols は、client のペインと端末の幅である。prev と at は、幅が最後に変わる前の幅と、変わった時刻である（変わっていなければ 0 と零値）。
 type paneCols struct {
 	pane string
 	cols int
+	prev int
+	at   time.Time
+}
+
+// settled は、c の幅のうち、時刻 now に終わった版の client が生きている間の幅を返す。now の前の leftWidthRecent の内に広がっていれば、
+// 広がる前の幅である。
+func (c paneCols) settled(now time.Time) int {
+	if c.prev > 0 && c.cols > c.prev && now.Sub(c.at) < leftWidthRecent {
+		return c.prev
+	}
+	return c.cols
 }
 
 // leftWidthMemo は、leftWidths が元のペインごとに覚える値である。
@@ -58,13 +79,15 @@ type leftWidthMemo struct {
 	closed bool
 	// newCols と fromCols は、版のペインの client が終わったときの、版とファイルのペインの client の幅である。
 	newCols, fromCols int
+	// others は、版のペインの client が終わったときの、ほかの client のペインごとの幅である。
+	others map[string]int
 }
 
 func newLeftWidths() *leftWidths {
-	return &leftWidths{clients: map[editor.ClientID]paneCols{}, memos: map[string]*leftWidthMemo{}, changed: make(chan struct{})}
+	return &leftWidths{clients: map[editor.ClientID]paneCols{}, memos: map[string]*leftWidthMemo{}, changed: make(chan struct{}), now: time.Now}
 }
 
-// join は、編集の client id（ペイン pane、端末の幅 cols。知らなければ 0）が繋いだことを覚える。pane が空なら覚えない。
+// join は、client id（ペイン pane、端末の幅 cols。知らなければ 0）が繋いだことを覚える。pane が空なら覚えない。
 func (w *leftWidths) join(id editor.ClientID, pane string, cols int) {
 	if w == nil || pane == "" {
 		return
@@ -74,21 +97,22 @@ func (w *leftWidths) join(id editor.ClientID, pane string, cols int) {
 	w.clients[id] = paneCols{pane: pane, cols: max(cols, 0)}
 }
 
-// resize は、編集の client id の端末の幅が cols に変わったことを覚える。
+// resize は、client id の端末の幅が cols に変わったことを覚える（変わる前の幅と時刻も覚える）。
 func (w *leftWidths) resize(id editor.ClientID, cols int) {
 	if w == nil || cols <= 0 {
 		return
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if c, ok := w.clients[id]; ok {
-		c.cols = cols
+	if c, ok := w.clients[id]; ok && c.cols != cols {
+		c.prev, c.at, c.cols = c.cols, w.now(), cols
 		w.clients[id] = c
 	}
 }
 
-// leave は、編集の client id が終わったことを覚える。そのペインが、覚えた版のペインなら、そのときの版とファイルのペインの幅を
-// 閉じる直前の幅に決める。ファイルのペインの幅を知らなければ（ファイルのペインの client が先に終わった）、覚えた値を捨てる。
+// leave は、client id が終わったことを覚える。そのペインが、覚えた版のペインなら、そのときの版とファイルのペインの幅と、ほかの client の
+// ペインの幅を、閉じる直前の幅に決める（ファイルのペインとほかの client は、版の client が生きている間の幅。paneCols.settled）。
+// ファイルのペインの幅を知らなければ（ファイルのペインの client が先に終わった）、覚えた値を捨てる。
 // そのペインがファイルのペインで、同じペインのほかの client が無ければ、そのペインに覚えた値を捨てる。2 回目からは何もしない。
 //
 // req: FR-449
@@ -102,16 +126,24 @@ func (w *leftWidths) leave(id editor.ClientID) {
 	if !ok {
 		return
 	}
+	now := w.now()
 	for from, m := range w.memos {
 		if m.closed || m.version != c.pane {
 			continue
 		}
-		f := w.colsLocked(from, id)
+		f := w.colsLocked(from, id, now)
 		if c.cols <= 0 || f <= 0 {
 			delete(w.memos, from)
 			continue
 		}
 		m.closed, m.newCols, m.fromCols = true, c.cols, f
+		m.others = map[string]int{}
+		for oid, o := range w.clients {
+			if oid == id || o.pane == c.pane || o.pane == from || o.cols <= 0 {
+				continue
+			}
+			m.others[o.pane] = o.settled(now)
+		}
 	}
 	delete(w.clients, id)
 	if !w.paneLiveLocked(c.pane) {
@@ -121,11 +153,12 @@ func (w *leftWidths) leave(id editor.ClientID) {
 	w.changed = make(chan struct{})
 }
 
-// colsLocked は、ペイン pane の編集の client（except を除く）の幅を返す。無いか知らなければ 0 を返す。w.mu を持って呼ぶ。
-func (w *leftWidths) colsLocked(pane string, except editor.ClientID) int {
+// colsLocked は、ペイン pane の client（except を除く）の、時刻 now に終わった版の client が生きている間の幅（paneCols.settled）を返す。
+// 無いか知らなければ 0 を返す。w.mu を持って呼ぶ。
+func (w *leftWidths) colsLocked(pane string, except editor.ClientID, now time.Time) int {
 	for id, c := range w.clients {
 		if id != except && c.pane == pane && c.cols > 0 {
-			return c.cols
+			return c.settled(now)
 		}
 	}
 	return 0
@@ -159,7 +192,8 @@ func (w *leftWidths) opened(from, version string) {
 // 戻す幅が無ければ（前に開いていない、閉じる直前の幅を知らない）、零値と、"none" か "unknown" を返す。
 // 前の版のペインの client がまだ繋いでいれば、wait まで終わるのを待ち（ctx が終わればやめる）、終わらなければ零値と "open" を返す。
 // 前の版のペインの client が繋いでおらず、終わったことも知らない（client が繋ぐ前に終わったなど）ときは、待たずに "unknown" を返す。
-// 戻す幅があれば、それと "restore" を返す。覚えた値は消さない（次の版を開いたら opened が置き換える）。
+// 戻す幅があれば、それ（ほかの client のペインの閉じる直前の幅 Others を含む）と "restore" を返す。覚えた値は消さない
+// （次の版を開いたら opened が置き換える）。
 //
 // req: FR-449
 func (w *leftWidths) take(ctx context.Context, from string, wait time.Duration) (mux.SplitRestore, string) {
@@ -176,7 +210,7 @@ func (w *leftWidths) take(ctx context.Context, from string, wait time.Duration) 
 			return mux.SplitRestore{}, "none"
 		}
 		if m.closed {
-			r := mux.SplitRestore{New: m.newCols, Target: m.fromCols, Gone: m.version}
+			r := mux.SplitRestore{New: m.newCols, Target: m.fromCols, Gone: m.version, Others: maps.Clone(m.others)}
 			w.mu.Unlock()
 			return r, "restore"
 		}

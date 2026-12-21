@@ -144,6 +144,8 @@ type herdrAppRestore struct {
 	From int `json:"from"`
 	// Gone は、前に開いて閉じたペインの端末の番地である（SplitRestore.Gone）。mod は、その端末を出すペインがあれば、無くなるまで待ってから割る。
 	Gone string `json:"gone,omitempty"`
+	// Others は、閉じる直前のほかのペインの端末の番地ごとの桁である（SplitRestore.Others）。
+	Others map[string]int `json:"others,omitempty"`
 }
 
 // herdrAppReply は、mod が書き返す結果である（結果のラベルの値）。
@@ -250,7 +252,7 @@ func (a *HerdrApp) SplitPane(ctx context.Context, opts SplitOptions) (string, er
 	case Left:
 		req.Direction = "left"
 		if opts.Restore.ok() {
-			req.Restore = &herdrAppRestore{New: opts.Restore.New, From: opts.Restore.Target, Gone: opts.Restore.Gone}
+			req.Restore = &herdrAppRestore{New: opts.Restore.New, From: opts.Restore.Target, Gone: opts.Restore.Gone, Others: opts.Restore.Others}
 		}
 	}
 	rep, err := a.ask(ctx, opts.Target, req)

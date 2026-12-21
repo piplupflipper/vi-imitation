@@ -494,6 +494,11 @@ func (s *Server) serveComponent(a *acceptor, conn protocol.ServerConn, h protoco
 			}
 		}
 	}
+	if h.Kind == protocol.KindPane {
+		// 分割したペインの部品（変更ファイルの木など）の幅も覚える。見比べの版を開き直すときに、閉じた版の幅を受け取ったペインを
+		// mod が確かめるのに使う（#735。leftWidths）。
+		s.watchWidth(t, id, h)
+	}
 	t.attach(id, conn, h)
 	s.track(t)
 	if s.herdrStandby != nil && h.Kind == protocol.KindPopup && s.herdrStandby.offer(h.View, t) {
