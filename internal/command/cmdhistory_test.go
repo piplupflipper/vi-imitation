@@ -289,6 +289,48 @@ func TestHistoryTakeOverWhileWalking(t *testing.T) {
 	feedKeys(a, "<Esc>")
 }
 
+// たどっている途中に、別の State が積んで呼び出している行の位置がずれても、次の <Up> と <Down> は、呼び出している行の位置から続ける
+// （walkStart が中身で位置を引き直す。PR #738 の再レビューの推奨）。
+// (a) echo 3 を呼び出している間に、別の State が echo 1 を積む（echo 1 が最新へ移り、echo 3 の位置が 1 つ前へずれる）。
+// (b) 上限で古い行が捨てられる（呼び出している c2 の位置が 1 つ前へずれる）。
+//
+// req: FR-447
+func TestHistoryTakeOverShiftedPosition(t *testing.T) {
+	a, b := setup(t, "|abc"), setup(t, "|def")
+	addHistory(t, a, ':', "echo 1", "echo 2", "echo 3")
+	b.TakeOverShared(a)
+	if got := lineAfter(a, ":<Up>"); got != "echo 3" {
+		t.Fatalf(":<Up> = %q", got)
+	}
+	addHistory(t, b, ':', "echo 1") // 並びは echo 2、echo 3、echo 1 になる
+	a.TakeOverShared(b)
+	if got := lineAfter(a, "<Up>"); got != "echo 2" {
+		t.Errorf("(a) 引き継いだ後の <Up> = %q, want echo 2", got)
+	}
+	feedKeys(a, "<Esc>")
+
+	a, b = setup(t, "|abc"), setup(t, "|def")
+	for _, s := range []*State{a, b} {
+		o := fakeOptions{vs: &option.Values{}}
+		o.set(t, option.CommandLineHistorySize, option.IntValue(3))
+		s.Ex.Options = o
+	}
+	addHistory(t, a, ':', "c1", "c2", "c3")
+	b.TakeOverShared(a)
+	if got := lineAfter(a, ":<Up><Up>"); got != "c2" {
+		t.Fatalf(":<Up><Up> = %q", got)
+	}
+	addHistory(t, b, ':', "c4") // 上限 3 で c1 が捨てられ、並びは c2、c3、c4 になる
+	a.TakeOverShared(b)
+	if got := lineAfter(a, "<Down>"); got != "c3" {
+		t.Errorf("(b) 引き継いだ後の <Down> = %q, want c3", got)
+	}
+	if got := lineAfter(a, "<Down>"); got != "c4" {
+		t.Errorf("(b) 続く <Down> = %q, want c4", got)
+	}
+	feedKeys(a, "<Esc>")
+}
+
 // * と # は、決めたパターンを、区切りの文字を持たない行として検索の履歴に積む（Vim 9.1 と Neovim 0.12.5。Vim は \<foo\> を積む）。
 // 同じ単語の * と # は 1 件にまとまり、/ で打った同じパターンとは別の行になる（Vim 9.1 で確かめた）。
 //
