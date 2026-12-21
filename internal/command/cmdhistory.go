@@ -3,6 +3,7 @@ package command
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/piplupflipper/vi-imitation/internal/option"
 )
@@ -24,15 +25,75 @@ type HistoryEntry struct {
 	// * と # が積んだパターンは 0 である（区切りの文字を持たない。pushSearchWord）。
 	// 検索の履歴を別の向きの入力で呼び出すときに、区切りの文字を書き換えるのに使う（recallText）。
 	Delim rune
+	// Time は、その行を積んだ時刻である。エディタを終えた後も履歴を残すとき（FR-449）に、複数の server の履歴を時刻の順に
+	// 合わせるのに使う（internal/persist の MergeHistory）。同じ中身かの判定（sameEntry）には使わない。
+	Time time.Time
 }
+
+// sameEntry は、履歴の 2 件が同じ中身（Text と Delim）かを返す。積んだ時刻（Time）は比べない。
+// 同じ中身の行を積み直すと、古いほうを消して新しい時刻で最も新しい位置へ移す（addHistory）。
+func sameEntry(a, b HistoryEntry) bool { return a.Text == b.Text && a.Delim == b.Delim }
+
+// historyNow は、履歴に積む行の時刻（HistoryEntry.Time）を返す。テストが替える。
+var historyNow = time.Now
 
 // histories は、コマンドラインと検索の入力の履歴である。
 //
 // 2 つの並びは、どちらも古い順に並べる（最後が最も新しい）。push と trim はその場で書き換えるので、State の間で共有しない
 // （TakeOverShared は複製を渡す。レジスターの履歴と同じ）。
-// 永続化（#734）は、この 2 つの並びを読み書きする。
+// エディタを終えた後も残すとき（FR-449）は、internal/editor が State.Histories と State.SetHistories で 2 つの並びを出し入れする。
 type histories struct {
 	cmd, search []HistoryEntry
+}
+
+// Histories は、コマンドライン（:）と検索（/、?）の入力の履歴の写しを、どちらも古い順で返す（FR-449）。
+// internal/editor が、server を終えるときに状態のファイルへ残すのに使う。返す並びは State と共有しない。
+// 上限（commandLine.historySize）を下げた後にまだ捨てていない分は、ここで捨てた並びを返す。
+func (s *State) Histories() (cmd, search []HistoryEntry) {
+	n := s.historySize()
+	cmd, search = slices.Clone(s.hist.cmd), slices.Clone(s.hist.search)
+	trimHistory(&cmd, n)
+	trimHistory(&search, n)
+	return cmd, search
+}
+
+// SetHistories は、コマンドラインと検索の入力の履歴を、cmd と search（どちらも古い順）にする（FR-449）。
+// internal/editor が、server の起動のときに状態のファイルから読んだ履歴を入れるのに使う。並びは複製して持つ。
+// コマンドラインの行の区切りの文字（Delim）は ':' にそろえ、上限（commandLine.historySize）を超えた分は古いほうから捨てる。
+// 同じ中身の行が複数あれば、最も新しい 1 件だけを残す（addHistory が前提にする、並びの中で中身が 1 つずつであることを保つ）。
+//
+// req: FR-449
+func (s *State) SetHistories(cmd, search []HistoryEntry) {
+	cmd = slices.Clone(cmd)
+	for i := range cmd {
+		cmd[i].Delim = ':'
+	}
+	s.hist = histories{cmd: uniqueHistory(cmd), search: uniqueHistory(slices.Clone(search))}
+	n := s.historySize()
+	trimHistory(&s.hist.cmd, n)
+	trimHistory(&s.hist.search, n)
+}
+
+// uniqueHistory は、古い順の並び l から、同じ中身（sameEntry）の行のうち最も新しいもの（後ろのもの）以外を除いた並びを返す。
+// 空の行も除く。起動のときに上限（10000）までの件数にかけるので、各行の最後の位置を map で 1 回で求め、線形の時間で除く
+// （PR #740 のレビューの必須 1。後ろの全部を探す形は件数の 2 乗の時間で、10000 件で起動が約 0.37 秒延びた）。
+func uniqueHistory(l []HistoryEntry) []HistoryEntry {
+	type key struct {
+		text  string
+		delim rune
+	}
+	last := make(map[key]int, len(l))
+	for i, e := range l {
+		last[key{e.Text, e.Delim}] = i
+	}
+	out := make([]HistoryEntry, 0, len(last))
+	for i, e := range l {
+		if e.Text == "" || last[key{e.Text, e.Delim}] != i {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // clone は、並びを複製した histories を返す。
@@ -112,10 +173,10 @@ func (w *histWalk) walkStart(l []HistoryEntry) int {
 	if !w.recalled {
 		return len(l)
 	}
-	if w.idx < len(l) && l[w.idx] == w.entry {
+	if w.idx < len(l) && sameEntry(l[w.idx], w.entry) {
 		return w.idx
 	}
-	return slices.Index(l, w.entry)
+	return slices.IndexFunc(l, func(e HistoryEntry) bool { return sameEntry(e, w.entry) })
 }
 
 // noteHistoryKey は、入力している行で処理するキーを記録する。利用者が打ったキーなら、行を積んでよい印（histWalk.typed）を立てる。
@@ -148,13 +209,15 @@ func (s *State) pushHistory(typ rune, line string) {
 	s.addHistory(typ, HistoryEntry{Text: line, Delim: typ})
 }
 
-// addHistory は、履歴の 1 件 e を、入力の種類 typ の履歴の最も新しい位置に積む。同じ中身（Text と Delim）があれば古いほうを消し、
-// 上限（commandLine.historySize）を超えた分を古いほうから捨てる（pushHistory と pushSearchWord）。
+// addHistory は、履歴の 1 件 e を、今の時刻を付けて、入力の種類 typ の履歴の最も新しい位置に積む。
+// 同じ中身（Text と Delim。sameEntry）があれば古いほうを消し、上限（commandLine.historySize）を超えた分を古いほうから捨てる
+// （pushHistory と pushSearchWord）。
 func (s *State) addHistory(typ rune, e HistoryEntry) {
 	l := s.hist.list(typ)
-	if i := slices.Index(*l, e); i >= 0 {
+	if i := slices.IndexFunc(*l, func(x HistoryEntry) bool { return sameEntry(x, e) }); i >= 0 {
 		*l = slices.Delete(*l, i, i+1)
 	}
+	e.Time = historyNow()
 	*l = append(*l, e)
 	trimHistory(l, s.historySize())
 }

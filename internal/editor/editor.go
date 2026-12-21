@@ -986,6 +986,8 @@ func (e *Editor) Close(ctx context.Context) error {
 	// タブを閉じずに終わった（端末が無くなった、ctx が終わった）ときも、開いていたファイルのカーソルの位置を残す（FR-166）。
 	// Run が戻った後なので、イベントループと同時には触らない。状態のファイルは、バッファの数によらず 1 回だけ書き換える。
 	e.saveCursors(e.bufs)
+	// コマンドラインと検索の入力の履歴も、server を終えるときに残す（FR-449）。
+	e.saveHistory()
 	err := e.host.CloseContext(ctx)
 	if rerr := e.mcpSocket.Remove(); rerr != nil {
 		e.log.Warn("MCP のソケットのディレクトリを消せない", "err", rerr)
@@ -1214,6 +1216,8 @@ func (e *Editor) newBuffer(b *buffer.Buffer, path, fileType string) *bufferState
 		e.cur = bs
 		if e.shared == nil {
 			e.shared = bs.state
+			// 最初のバッファの State が、client の間で共有する状態の最初の持ち主になるので、ここで残した入力の履歴を読む（FR-449）。
+			e.loadHistory(bs.state)
 		}
 	}
 	return bs

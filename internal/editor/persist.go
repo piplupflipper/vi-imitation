@@ -9,12 +9,14 @@ import (
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/option"
 	"github.com/piplupflipper/vi-imitation/internal/persist"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
-// アンドゥの履歴とカーソルの位置を、エディタを終えた後も残す（FR-165、FR-166。基本設計 4.10）。
+// アンドゥの履歴とカーソルの位置と、コマンドラインと検索の入力の履歴を、エディタを終えた後も残す（FR-165、FR-166、FR-449。
+// 基本設計 4.10）。
 // 置き場は Config.StateDir で、ファイルの読み書きは internal/persist が、履歴のバイト列は internal/buffer が受け持つ。
 // ここでは、いつ読み、いつ書くかと、どのバッファを残すかを決める。
 
@@ -79,6 +81,70 @@ func (e *Editor) saveUndo(bs *bufferState) string {
 		return "アンドゥの履歴を残せません: " + err.Error()
 	}
 	return ""
+}
+
+// historyPersist は、コマンドラインと検索の入力の履歴を残すか（設定の commandLine.historyPersist。置き場が決まっているときだけ）を
+// 返す。
+func (e *Editor) historyPersist() bool {
+	return e.cfg.StateDir != "" && e.options.Get(option.CommandLineHistoryPersist).Bool()
+}
+
+// loadHistory は、状態のファイルに残したコマンドラインと検索の入力の履歴を、st へ入れる（FR-449）。
+// server の起動のあと、最初のバッファの State（client の間で共有する状態の最初の持ち主。e.shared）を作ったときに 1 回だけ呼ぶ。
+// Vim 9.1 と Neovim 0.12.5 と同じく、起動のときだけ読み、動いている間にほかの server が残した履歴は読み直さない。
+// 読めなくても起動は止めず、空の履歴で始める（ログに記録する）。
+//
+// req: FR-449
+func (e *Editor) loadHistory(st *command.State) {
+	if !e.historyPersist() {
+		return
+	}
+	h, err := persist.LoadHistory(e.cfg.StateDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		e.log.Info("入力の履歴を読めない", "err", err)
+	}
+	st.SetHistories(fromPersistHistory(h.Cmd), fromPersistHistory(h.Search))
+}
+
+// saveHistory は、server の入力の履歴（e.shared が持つ最新のもの）を、状態のファイルへ、ほかの server が残した履歴と合わせて残す
+// （FR-449）。server を終えるとき（Close）に呼ぶ。
+// Vim 9.1 と Neovim 0.12.5 と同じく、終えるときだけ書く（積むたびには書かない）。
+// 書けなくても終えることは止めず、ログに記録する（端末を戻した後なので、メッセージの行には出せない）。
+// 新しい版の本体が書いた項目（persist.ErrNewerItem）で書けないときは、ログの記録を Info にする。
+//
+// req: FR-449
+func (e *Editor) saveHistory() {
+	if !e.historyPersist() || e.shared == nil {
+		return
+	}
+	cmd, search := e.shared.Histories()
+	h := persist.Histories{Cmd: toPersistHistory(cmd), Search: toPersistHistory(search)}
+	err := persist.SaveHistory(e.cfg.StateDir, h, e.options.Get(option.CommandLineHistorySize).Int())
+	switch {
+	case err == nil:
+	case errors.Is(err, persist.ErrNewerItem):
+		e.log.Info("新しい版の本体が書いた入力の履歴の項目なので、残さない", "err", err)
+	default:
+		e.log.Warn("入力の履歴を残せない", "err", err)
+	}
+}
+
+// fromPersistHistory は、状態のファイルから読んだ履歴の行を、command.State の履歴の行にする。
+func fromPersistHistory(l []persist.HistoryEntry) []command.HistoryEntry {
+	out := make([]command.HistoryEntry, len(l))
+	for i, x := range l {
+		out[i] = command.HistoryEntry{Text: x.Text, Delim: x.Delim, Time: x.Time}
+	}
+	return out
+}
+
+// toPersistHistory は、command.State の履歴の行を、状態のファイルへ残す行にする。
+func toPersistHistory(l []command.HistoryEntry) []persist.HistoryEntry {
+	out := make([]persist.HistoryEntry, len(l))
+	for i, x := range l {
+		out[i] = persist.HistoryEntry{Text: x.Text, Delim: x.Delim, Time: x.Time}
+	}
+	return out
 }
 
 // cursorExcludedFileTypes は、カーソルの位置を戻さないファイルの種類である。Vim 9.1 の defaults.vim の BufReadPost の自動コマンドが
