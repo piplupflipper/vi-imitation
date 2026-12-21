@@ -12,7 +12,7 @@ import (
 func init() {
 	Symbols["github.com/piplupflipper/vi-imitation/ext/ext"] = map[string]reflect.Value{
 		// function, constant and variable definitions
-		"APIVersion":                    reflect.ValueOf(constant.MakeFromLiteral("\"0.45.0\"", token.STRING, 0)),
+		"APIVersion":                    reflect.ValueOf(constant.MakeFromLiteral("\"0.46.0\"", token.STRING, 0)),
 		"ActivationCommand":             reflect.ValueOf(ext.ActivationCommand),
 		"ActivationFileType":            reflect.ValueOf(ext.ActivationFileType),
 		"ActivationMotion":              reflect.ValueOf(ext.ActivationMotion),
@@ -59,6 +59,7 @@ func init() {
 		"EnvExtensionDir":               reflect.ValueOf(constant.MakeFromLiteral("\"VI_IMITATION_EXTENSION_DIR\"", token.STRING, 0)),
 		"EnvMCPSocket":                  reflect.ValueOf(constant.MakeFromLiteral("\"VI_IMITATION_MCP_SOCKET\"", token.STRING, 0)),
 		"EnvSocketFDs":                  reflect.ValueOf(constant.MakeFromLiteral("\"VI_IMITATION_SOCKET_FDS\"", token.STRING, 0)),
+		"ErrorCodePaneUnsupported":      reflect.ValueOf(ext.ErrorCodePaneUnsupported),
 		"ErrorCodeReadOnly":             reflect.ValueOf(ext.ErrorCodeReadOnly),
 		"HelpKindAction":                reflect.ValueOf(constant.MakeFromLiteral("\"action\"", token.STRING, 0)),
 		"HelpKindCommand":               reflect.ValueOf(constant.MakeFromLiteral("\"command\"", token.STRING, 0)),
@@ -122,6 +123,7 @@ func init() {
 		"MethodOptionSet":               reflect.ValueOf(constant.MakeFromLiteral("\"option/set\"", token.STRING, 0)),
 		"MethodOutputAppend":            reflect.ValueOf(constant.MakeFromLiteral("\"output/append\"", token.STRING, 0)),
 		"MethodPaneOpen":                reflect.ValueOf(constant.MakeFromLiteral("\"pane/open\"", token.STRING, 0)),
+		"MethodPaneResize":              reflect.ValueOf(constant.MakeFromLiteral("\"pane/resize\"", token.STRING, 0)),
 		"MethodPing":                    reflect.ValueOf(constant.MakeFromLiteral("\"ping\"", token.STRING, 0)),
 		"MethodPopupOpen":               reflect.ValueOf(constant.MakeFromLiteral("\"popup/open\"", token.STRING, 0)),
 		"MethodPopupShow":               reflect.ValueOf(constant.MakeFromLiteral("\"popup/show\"", token.STRING, 0)),
@@ -336,6 +338,9 @@ func init() {
 		"PaneOpenParams":           reflect.ValueOf((*ext.PaneOpenParams)(nil)),
 		"PaneOpenResult":           reflect.ValueOf((*ext.PaneOpenResult)(nil)),
 		"PanePlacement":            reflect.ValueOf((*ext.PanePlacement)(nil)),
+		"PaneResizeParams":         reflect.ValueOf((*ext.PaneResizeParams)(nil)),
+		"PaneResizeResult":         reflect.ValueOf((*ext.PaneResizeResult)(nil)),
+		"PaneSize":                 reflect.ValueOf((*ext.PaneSize)(nil)),
 		"PingParams":               reflect.ValueOf((*ext.PingParams)(nil)),
 		"PingResult":               reflect.ValueOf((*ext.PingResult)(nil)),
 		"PopupFormat":              reflect.ValueOf((*ext.PopupFormat)(nil)),

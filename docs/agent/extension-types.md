@@ -1826,6 +1826,28 @@ pane/open の result である。
   後からペインを開けずに中央のポップアップへ移ることがある。続けて別のペインを開く拡張機能は、Wait を付けて、
   PaneCenter（center） なら続く分割を止めるなどを選べる。API 0.35.0 までの本体は送らない（空）。
 
+#### `PaneResizeParams`
+
+pane/resize の params である。
+
+- `panes`（`[]PaneSize`）: 幅を変えるペインを、左から右への並びの順に並べたものである（2 つ以上）。隣り合うペインは、間に境目の線だけを挟んで
+  接していなければならない（間に別のペインがあれば断る）。
+
+#### `PaneSize`
+
+pane/resize の 1 つのペインと、その幅の指定である。
+
+- `view`（`ViewID`、省ける）: ペインを、その拡張機能が pane/open で開いた部品の ID で指す。Buffer と併せない。
+- `buffer`（`BufferID`、省ける）: ペインを、そのバッファをタブに持つ編集の client のペインで指す（PaneOpenParams.Anchor と同じ）。View と併せない。
+- `cells`（`int`、省ける）: 狙いの幅の桁数（境目の線を含まない）である。0（省く）なら Percent か残りで決める。Percent と併せない。
+- `percent`（`int`、省ける）: 狙いの幅の、並びの合計（指したペインの桁数の和）に対する百分率（1〜100）である。0（省く）なら Cells か残りで決める。
+
+#### `PaneResizeResult`
+
+pane/resize の result である。
+
+- `cells`（`[]int`）: 動かした後の各ペインの桁数である（PaneResizeParams.Panes と同じ順）。herdr app では、狙いと 1 桁違うことがある。
+
 #### `PopupOpenParams`
 
 popup/open の params である。
@@ -2114,6 +2136,10 @@ JSON の文字列である。
   Neovim 0.12.5 の vim.hl.priorities の treesitter（100）と同じにし、構文の色を送る tree-sitter の拡張機能は省いて送る。
   0.29.0 までの拡張機能の範囲もこの値になるので、前と同じく拡張機能の ID の順に重なる。
 - `65535`（MaxDecorationPriority）: Priority の最大の値である（Neovim の extmark の priority の最大と同じ）。
+- `-32002`（ErrorCodePaneUnsupported）: 端末多重化ソフトがペインの大きさを変えられないときに、本体が pane/resize を断る誤りの応答の code である
+  （API 0.46.0 で足した）。JSON-RPC 2.0 で実装が定める誤りの範囲（-32000〜-32099）の値である。
+  端末多重化ソフトの外、herdr（CLI）、resize を知らない古い herdr app の mod のときに返す。同じ環境で繰り返しても通らない。
+  ext/server を使う拡張機能は、server.IsPaneUnsupported で見分けられる。
 - `1000`（ConsoleHistoryMax）: ViewConsole（console） の入力の履歴の件数の上限である（仮）。超えたら古いものから捨てる。
 - `4194304`（ViewAppendJoinMaxBytes）: つないだ 1 件の大きさ（ViewAppendSize）の上限（仮に 4 MiB）である。
   改行の無い出力は行数の上限で捨てられないので、上限を置かないと 1 件が際限なく大きくなる。

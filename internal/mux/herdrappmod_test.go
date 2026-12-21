@@ -54,12 +54,16 @@ const modTestCaseTimeout = 120 * time.Second
 // 待ってから割ること（推奨 2）、開き直して 0.3 秒後に閉じることを 5 回くり返しても結果の diag から作った幅で合うこと（再レビューの必須 1）、
 // 1 桁が見込みより小さく左隣を狭めすぎたら戻すこと（再レビューの推奨 1）、前の版のペインが閉じなければ待った後に合わせずに割ること、restore を読まない mod では今までどおり半分で割ることを
 // 足した。
+// #736 で、resize の依頼で、「シェル、木、版、ファイル」の並びの木、版、ファイルを、木を合計の百分率、版とファイルを残りの半分ずつにでき
+// （木は狙いの桁、版とファイルは 1 桁の内、シェルの幅とシェルと木の間の境目は変わらない。1 桁が見込みと違う、偽の hc の 1 回が約 90 ms、
+// 版の幅より多く動かす、の場面を含む）、隣り合っていない端末と、ペインの無い端末を誤りにし、resize を知らない mod は unknown op をすぐ返し、
+// resize の後に版を閉じて開き直しても resize の後の幅に戻ることを足した。
 //
 // 確かめ（mod_test.mjs の CASES）ごとに、別の node と一時ディレクトリで、modTestParallel 個ずつ並べて流す（#479。1 つの node で
 // 順に流すと、CI で約 280 秒かかっていた）。確かめごとのサブテストになるので、-run TestHerdrAppModNode/<確かめの名前> で 1 つだけ流せる。
 // node が無ければ飛ばす。CI（環境変数 CI がある）では、飛ばさずに失敗にする（GitHub Actions の ubuntu-latest には node がある）。
 //
-// req: FR-334, FR-325, FR-450
+// req: FR-334, FR-325, FR-450, FR-451
 func TestHerdrAppModNode(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {

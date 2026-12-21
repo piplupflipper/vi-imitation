@@ -203,4 +203,8 @@ package ext
 // 本体がそれを breakpoint.toggle の提供者へ中継するリクエスト breakpoint/apply（MethodBreakpointApply）を足した
 // （#721。FR-443、FR-444。breakpoint.go）。古い本体は breakpoint/edit に MethodNotFound の誤りで答える。
 // 古い ext/server で作った提供者は breakpoint/apply に MethodNotFound の誤りで答え、本体は OK が false の結果にして返す。
-const APIVersion = "0.45.0"
+// 0.46.0 で、左から右へ隣り合って並ぶペインの幅を 1 回で変えるリクエスト pane/resize（MethodPaneResize、PaneResizeParams、
+// PaneResizeResult）と、端末多重化ソフトが大きさを変えられないことを表す誤りのコード ErrorCodePaneUnsupported を足した
+// （#736。FR-451。paneresize.go）。古い本体は pane/resize に MethodNotFound の誤りで答える。使う拡張機能は、要る版を VersionLess で
+// apiVersion と比べるか、誤りの応答を見る。
+const APIVersion = "0.46.0"

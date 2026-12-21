@@ -24,6 +24,7 @@ func init() {
 		"ErrOpening":          reflect.ValueOf(&server.ErrOpening).Elem(),
 		"ErrRegisterTooLarge": reflect.ValueOf(&server.ErrRegisterTooLarge).Elem(),
 		"InheritedSocket":     reflect.ValueOf(server.InheritedSocket),
+		"IsPaneUnsupported":   reflect.ValueOf(server.IsPaneUnsupported),
 		"IsReadOnly":          reflect.ValueOf(server.IsReadOnly),
 		"MaxRegisterSetBytes": reflect.ValueOf(constant.MakeFromLiteral("67104768", token.INT, 0)),
 		"New":                 reflect.ValueOf(server.New),

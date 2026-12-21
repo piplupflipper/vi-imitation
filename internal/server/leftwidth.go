@@ -267,6 +267,53 @@ func (w *leftWidths) opened(from, version string, result *splitResult) {
 	w.memos[from] = &leftWidthMemo{version: version, openedAt: w.now(), result: result}
 }
 
+// resized は、拡張機能の pane/resize が、ペイン（識別子ごとの桁 cols）の幅を変え終えたことを覚える（#736。FR-451）。
+//
+//   - そのペインの client の幅を cols にし、「広がる前の幅」（paneCols の prev と at）を消す。動かした後の幅は利用者の頼んだ幅で、
+//     閉じた版の幅を受け取った広がりではないので、この後に利用者が版を直接閉じても、広がる前の幅へ戻さない
+//   - 版が開いている覚えた値（closed でない）で、版かファイルのペインを動かしたなら、分割の結果（result）を動かした後の桁に置き換える。
+//     版を開く分割が終わってから leftWidthRecent の内に版が閉じたときも、動かす前の分割の結果へは戻さない
+//   - 版が閉じている覚えた値で、ファイルのペインかほかのペイン（others）を動かしたなら、覚えた値を捨てる。閉じる直前の幅は動かす前の並びの
+//     ものなので、次に版を開くときは今までどおり半分に割る（版とファイルが同じ幅になる。拡張機能が頼んだ並びを崩さない）
+//
+// req: FR-451
+func (w *leftWidths) resized(cols map[string]int) {
+	if w == nil || len(cols) == 0 {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for id, c := range w.clients {
+		if n := cols[c.pane]; n > 0 {
+			c.cols, c.prev, c.at = n, 0, time.Time{}
+			w.clients[id] = c
+		}
+	}
+	plain := func(c paneCols) int { return c.cols }
+	for from, m := range w.memos {
+		touched := cols[from] > 0 || cols[m.version] > 0
+		for p := range m.others {
+			touched = touched || cols[p] > 0
+		}
+		switch {
+		case !touched:
+		case m.closed:
+			delete(w.memos, from)
+		default:
+			n, f := cols[m.version], cols[from]
+			if n <= 0 {
+				n = w.colsLocked(m.version, 0, plain)
+			}
+			if f <= 0 {
+				f = w.colsLocked(from, 0, plain)
+			}
+			if n > 0 && f > 0 {
+				m.result = &splitResult{newCols: n, fromCols: f}
+			}
+		}
+	}
+}
+
 // take は、ペイン from の左に版を開き直すときに戻す幅を返す。why は、記録に書く、戻すかどうかの理由である。
 // 戻す幅が無ければ（前に開いていない、閉じる直前の幅を知らない）、零値と、"none" か "unknown" を返す。
 // 前の版のペインの client がまだ繋いでいれば、wait まで終わるのを待ち（ctx が終わればやめる）、終わらなければ零値と "open" を返す。

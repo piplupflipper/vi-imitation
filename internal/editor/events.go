@@ -132,6 +132,8 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 		e.registerSetRequest(ev) // 拡張機能がレジスターへ入れる口（regset.go。FR-315）
 	case *exthost.BreakpointEditRequest:
 		e.breakpointEditRequest(ev) // ブレークポイントを足し、消す口（breakpoint.go。FR-443）
+	case *exthost.PaneResizeRequest:
+		e.paneResizeRequest(ev) // 開いているペインの幅を変える口（paneresize.go。FR-451）
 	case *exthost.ViewUpdate:
 		e.viewUpdate(ev)
 	case *exthost.ViewClose:

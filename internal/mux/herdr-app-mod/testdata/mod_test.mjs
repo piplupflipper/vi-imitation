@@ -3588,7 +3588,163 @@ function dragCloseCase(name, drag) {
   });
 }
 
+// resizeAsk は、端末 from から resize を頼み（#736。本体の HerdrApp.ResizePanes と同じく、panes は端末、狙いの桁、今の桁）、
+// { t0, t1, body } を返す。
+async function resizeAsk(from, id, panes, limit = 15000) {
+  const t0 = ask(from, id, { op: "resize", focus: false, panes });
+  const t1 = await waitReply(from, id, limit);
+  return { t0, t1, body: H.bodies.get(id) ?? null };
+}
+
+// layoutTargets は、今の桁 w の端末 terms の並びで、最初の端末を合計の pct % にし、残りを等分する狙いを、本体の resizeTargets と同じ
+// 規則で返す（#736。mrreview-vi の :MrReviewLayout の形）。
+function layoutTargets(w, terms, pct) {
+  const total = terms.reduce((s, t) => s + w[t], 0);
+  const first = Math.floor((total * pct + 50) / 100);
+  const rest = total - first;
+  const k = terms.length - 1;
+  return [first, ...Array.from({ length: k }, (_, j) => Math.floor((rest * (j + 1)) / k) - Math.floor((rest * j) / k))];
+}
+
+// resizeCase は、左から「シェル t5、木 t2、版 t3、ファイル t1」の並びで、木と版の幅を手で崩した後、木、版、ファイルを resize で
+// 木を合計の pct %、版とファイルを残りの半分ずつにできることを確かめる（#736 の受入条件 2）。最初のペイン（木）は狙いの桁、版とファイルは
+// 狙いと 1 桁の内で、シェルの幅は変わらず、シェルと木の間の境目を動かさない。cw は本当の 1 桁の px（mod の仮の見込みは 8 px）、
+// hcMs は偽の hc の 1 回の長さ、tree は崩した後の木の桁である。結果の cells は動かした後の桁で、diag に狙いと各境目の結果がある。
+function resizeCase(name, { cw = 8, hcMs = 0, tree = 50, pct = 25 } = {}) {
+  return named(name, async () => {
+    reset({ sizes: {}, hcMs });
+    const row = [
+      { id: "p5", term: "t5", cols: 30 },
+      { id: "p2", term: "t2", cols: tree },
+      { id: "p3", term: "t3", cols: 30 },
+      { id: "p1", term: "t1", cols: 300 - tree },
+    ];
+    const s = rowScene({ cw, row });
+    await start();
+    const before = s.widths();
+    const terms = ["t2", "t3", "t1"];
+    const want = layoutTargets(before, terms, pct);
+    const r = await resizeAsk("t2", "z1", terms.map((t, i) => ({ terminal: t, cells: want[i], now: before[t] })));
+    const after = s.widths();
+    const got = terms.map((t) => after[t]);
+    const rs = resizesSince(r.t0);
+    check(
+      `${name}: 木は ${want[0]} 桁、版とファイルは ${want[1]}、${want[2]} 桁と 1 桁の内になり、シェルは ${before.t5} 桁のまま`,
+      r.t1 !== null && !r.body?.error && got[0] === want[0] && Math.abs(got[1] - want[1]) <= 1 && Math.abs(got[2] - want[2]) <= 1 && after.t5 === before.t5,
+      `before ${JSON.stringify(before)} after ${JSON.stringify(after)} want ${JSON.stringify(want)} body ${JSON.stringify(r.body)}`,
+    );
+    check(
+      `${name}: シェルと木の間の境目を動かさない`,
+      rs.length > 0 && rs.every((a) => a.pane !== "p5" && !(a.pane === "p2" && a.direction === "left")),
+      JSON.stringify(rs),
+    );
+    check(`${name}: 結果の cells は動かした後の桁`, JSON.stringify(r.body?.cells) === JSON.stringify(got), JSON.stringify(r.body));
+    check(
+      `${name}: diag に狙い、境目ごとの結果、段ごとの長さがある`,
+      r.body?.diag?.why === "done" && JSON.stringify(r.body.diag.target) === JSON.stringify(want) && r.body.diag.borders?.length === 2 && r.body.diag.ms?.move >= 0,
+      JSON.stringify(r.body?.diag),
+    );
+    console.log(`     ${name}: 依頼から結果まで ${r.t1 - r.t0} ms（hcMs ${hcMs}、境目を動かした回数 ${r.body?.diag?.steps?.length}）`);
+  });
+}
+
+// 端末が隣り合っていない（シェルと版の間に木がある）と、境目を動かしても版の桁が変わらないので、layout を真にして誤りを返す（#736）。
+async function caseResizeNotAdjacent() {
+  reset({ sizes: {} });
+  const s = rowScene({ row: [{ id: "p5", term: "t5", cols: 30 }, { id: "p2", term: "t2", cols: 50 }, { id: "p3", term: "t3", cols: 30 }, { id: "p1", term: "t1", cols: 186 }] });
+  await start();
+  const w = s.widths();
+  const r = await resizeAsk("t5", "z1", [
+    { terminal: "t5", cells: 50, now: w.t5 },
+    { terminal: "t3", cells: 10, now: w.t3 },
+  ]);
+  check(
+    "not-adjacent: 隣り合っていない端末は layout の誤りにする",
+    r.t1 !== null && r.body?.layout === true && /not side by side/.test(r.body?.error ?? "") && r.body?.diag?.why === "not-adjacent",
+    JSON.stringify(r.body),
+  );
+}
+
+// 端末を出すペインが無い（閉じた）と、境目を動かさずに誤りを返す（#736）。
+async function caseResizeNoPane() {
+  reset({ sizes: {} });
+  const s = rowScene({ row: [{ id: "p2", term: "t2", cols: 50 }, { id: "p1", term: "t1", cols: 186 }] });
+  await start();
+  const w = s.widths();
+  const r = await resizeAsk("t2", "z1", [
+    { terminal: "t2", cells: 40, now: w.t2 },
+    { terminal: "t7", cells: 196, now: 186 },
+  ]);
+  check(
+    "no-pane: 端末を出すペインが無ければ動かさずに誤りにする",
+    r.t1 !== null && /no pane shows terminal m1\/t7/.test(r.body?.error ?? "") && resizesSince(r.t0).length === 0,
+    JSON.stringify(r.body),
+  );
+}
+
+// resize を知らない古い mod（resize の分岐を外した写し）は、unknown op の誤りをすぐ返す（#736）。本体はこれで、拡張機能に対応していない
+// 誤りを返す（固まらない）。
+async function caseResizeOldMod() {
+  const src = await readFile(join(tmp, "main.js"), "utf8");
+  const old = src.replace('case "resize":\n        return await resizePanes(on, req, cur);', "");
+  if (old === src) return check("resize-old-mod: main.js から resize を外せる", false, "形が変わった");
+  await writeFile(join(tmp, "main_noresize.js"), old);
+  reset({ sizes: {} });
+  const s = rowScene({ row: [{ id: "p2", term: "t2", cols: 50 }, { id: "p1", term: "t1", cols: 186 }] });
+  await start("main_noresize.js");
+  const w = s.widths();
+  const r = await resizeAsk("t2", "z1", [
+    { terminal: "t2", cells: 40, now: w.t2 },
+    { terminal: "t1", cells: 196, now: w.t1 },
+  ]);
+  check(
+    "resize-old-mod: unknown op の誤りを返し、境目を動かさない",
+    r.t1 !== null && r.body?.error === "unknown op resize" && resizesSince(r.t0).length === 0,
+    JSON.stringify(r.body),
+  );
+}
+
+// resize で木、版、ファイルを合わせた後に、版を閉じて開き直す（#736 と #735）。本体の server は、閉じる直前の幅（resize の後の幅）を
+// restore に入れるので、開き直しても、木は resize の後の桁、版とファイルは resize の後の桁（版は 1 桁の内）になる。
+async function caseResizeThenReopen() {
+  reset({ sizes: {} });
+  const s = rowScene({ row: [{ id: "p2", term: "t2", cols: 39 }, { id: "p1", term: "t1", cols: 348 }] });
+  await start();
+  const o = await restoreOpen("v0", null);
+  if (!o.term) return check("resize-reopen: 最初の版が開く", false, JSON.stringify(o.r.body));
+  s.drag(s.paneOf(o.term), "left", 25);
+  const before = s.widths();
+  const terms = ["t2", o.term, "t1"];
+  const want = layoutTargets(before, terms, 20);
+  const r = await resizeAsk("t2", "z1", terms.map((t, i) => ({ terminal: t, cells: want[i], now: before[t] })));
+  const resized = s.widths();
+  if (r.body?.error || resized.t2 !== want[0]) return check("resize-reopen: resize で合わせられる", false, JSON.stringify(r.body));
+  s.close(o.term, 1);
+  const x = await restoreOpen("v1", restoreOf(resized, o.term));
+  const after = s.widths();
+  check(
+    `resize-reopen: 開き直しても木 ${resized.t2} 桁、ファイル ${resized.t1} 桁のままで、版は ${resized[o.term]} 桁と 1 桁の内`,
+    x.term && !x.r.body?.error && after.t2 === resized.t2 && after.t1 === resized.t1 && Math.abs(after[x.term] - resized[o.term]) <= 1,
+    `before ${JSON.stringify(before)} resized ${JSON.stringify(resized)} after ${JSON.stringify(after)} diag ${JSON.stringify(x.d)}`,
+  );
+}
+
+const RESIZE_CASES = [
+  resizeCase("caseResizeLayout"),
+  // 偽の hc の 1 回を実物に近い 90 ms（行きと戻りの 20 ms ずつと処理の 50 ms）にし、本当の 1 桁を 7 px にする（mod の見込みは 8 px）。
+  resizeCase("caseResizeSlowHc", { cw: 7, hcMs: 50 }),
+  resizeCase("caseResizeCell9", { cw: 9 }),
+  // 狭い木を 80% にする（版の幅より多く動かす。版の右の境目を先に右へ動かす）と、広い木を 10% にする。
+  resizeCase("caseResizeGrowTree", { tree: 10, pct: 80 }),
+  resizeCase("caseResizeShrinkTree", { tree: 200, pct: 10 }),
+  caseResizeNotAdjacent,
+  caseResizeNoPane,
+  caseResizeOldMod,
+  caseResizeThenReopen,
+];
+
 const CASES = [
+  ...RESIZE_CASES,
   ...RESTORE_CASES,
   dragCloseCase("caseRestoreDragMidClose", ["p1", "left", 20]),
   dragCloseCase("caseRestoreDragLeftClose", ["ver", "left", 10]),

@@ -253,6 +253,11 @@ type Config struct {
 	// 起動する関数である（internal/mux の Mux.SplitPane を包んだもの。component.go）。使い方は OpenPopup と同じである。
 	// nil か、元の client のペインを知らないときは、ペインに代えて中央のポップアップに出す（FR-123）。
 	OpenPane func(from string, view uint64, dir string, opts PaneOptions) error
+	// ResizePanes は、拡張機能の pane/resize（#736。FR-451）で、左から右へ隣り合って並ぶペイン panes の幅を変え、動かした後の各ペインの
+	// 桁数を panes と同じ順で返す関数である（internal/mux の Resizer を包んだもの。paneresize.go）。境目を動かし終えてから戻るので、
+	// 別の goroutine で呼ぶ。端末多重化ソフトが大きさを変えられなければ ErrResizeUnsupported を、並びや狙いが合わなければ
+	// ErrResizeLayout を包んだ誤りを返す。nil なら、pane/resize を ext.ErrorCodePaneUnsupported の誤りで断る。
+	ResizePanes func(panes []PaneResize) ([]int, error)
 	// RunPopup は、:terminal.popup（FR-168）で、元の client のペイン from の上に端末多重化ソフトのポップアップを開き、
 	// その中で argv を作業ディレクトリ dir で起動する関数である（internal/mux の Mux.OpenPopup を包んだもの。terminalpopup.go）。
 	// コマンドが 0 で終わったらポップアップを閉じ、0 でなければ開いたまま残す（mux.PopupOptions.KeepOnFailure）。

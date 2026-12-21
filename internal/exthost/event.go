@@ -15,7 +15,7 @@ import (
 //   - 拡張機能からのリクエスト: [EditRequest]、[EditorStateRequest]、[EditorOpenRequest]、[BufferSaveRequest]、
 //     [DiagnosticListRequest]、[ChoiceAskRequest]、[InputAskRequest]、[PopupOpenRequest]、[BufferCreateRequest]、[BufferUpdateRequest]、
 //     [BufferDisposeRequest]、[DiffStartRequest]、[PaneOpenRequest]、[EditorListRequest]、[EditorExecuteRequest]、
-//     [OptionSetRequest]、[OptionGetRequest]、[RegisterSetRequest]、[BreakpointEditRequest]
+//     [OptionSetRequest]、[OptionGetRequest]、[RegisterSetRequest]、[BreakpointEditRequest]、[PaneResizeRequest]
 //   - 拡張機能からの通知: [DecorationSet]、[MessageShow]、[DiagnosticSet]、[SignSet]、[PopupShow]、[OutputAppend]、
 //     [ViewUpdate]、[ViewClose]、[ViewAppend]、[BandSet]、[VirtualTextSet]、[GutterSet]、[ConcealSet]、[NoWrapSet]
 //   - Host が作るもの: [StateChange]、[QueryResult]
@@ -427,6 +427,20 @@ func (r *BreakpointEditRequest) Reply(result ext.BreakpointEditResult) error {
 	return r.reply(result, nil)
 }
 
+// PaneResizeRequest は、拡張機能からの pane/resize のリクエストである（ext.MethodPaneResize の doc。#736。FR-451）。
+// Params は ext.PaneResizeParams.Validate を通したものである。
+// イベントループは、ペインを引いて端末多重化ソフトの層へ渡し、境目を動かし終えてから [PaneResizeRequest.Reply] か ReplyError で返す。
+type PaneResizeRequest struct {
+	Extension string
+	Params    ext.PaneResizeParams
+	replyOnce
+}
+
+// Reply は、拡張機能へ pane/resize の結果を返す。どの goroutine から呼んでもよい。
+func (r *PaneResizeRequest) Reply(result ext.PaneResizeResult) error {
+	return r.reply(result, nil)
+}
+
 // ViewUpdate は、拡張機能からの view/update の通知である。読めない部品（ext.ViewComponent.Validate の誤り）は Host が捨てる。
 type ViewUpdate struct {
 	Extension string
@@ -601,6 +615,7 @@ func (*OptionSetRequest) isEvent()      {}
 func (*OptionGetRequest) isEvent()      {}
 func (*RegisterSetRequest) isEvent()    {}
 func (*BreakpointEditRequest) isEvent() {}
+func (*PaneResizeRequest) isEvent()     {}
 func (*ViewUpdate) isEvent()            {}
 func (*ViewClose) isEvent()             {}
 func (*ViewAppend) isEvent()            {}

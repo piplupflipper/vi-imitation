@@ -217,6 +217,10 @@ func (s *Server) withMux(cfg editor.Config) editor.Config {
 	if cfg.OpenPane == nil {
 		cfg.OpenPane = s.openPane
 	}
+	if cfg.ResizePanes == nil {
+		// 拡張機能の pane/resize（#736）。端末多重化ソフトの外と herdr（CLI）では、対応していない誤りを返す。
+		cfg.ResizePanes = s.resizePanes
+	}
 	if a, ok := mux.Detect(os.Getenv).(*mux.HerdrApp); ok {
 		// 見比べの版のペインを開き直すときに戻す幅を覚える（#735）。
 		s.leftWidths = newLeftWidths()

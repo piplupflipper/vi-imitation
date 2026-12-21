@@ -348,6 +348,40 @@ func runFakeExt(mode string) int {
 			}()
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
+		// fake.resize は、引数の空白で区切った要素を pane/resize の panes にして送る（#736）。要素は "v<部品の ID>" か "b<バッファの ID>" で、
+		// 後に ":c<桁数>" か ":p<百分率>" を付けられる。結果を "resize cells=<桁数の列> code=<誤りのコード> err=<誤り>" と出す
+		// （code は誤りの応答の code で、誤りでなければ 0）。
+		s.Command("fake.resize", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
+			var a struct{ Text string }
+			_ = json.Unmarshal(p.Args, &a)
+			var params ext.PaneResizeParams
+			for f := range strings.FieldsSeq(a.Text) {
+				var ps ext.PaneSize
+				head, size, _ := strings.Cut(f, ":")
+				n, _ := strconv.ParseUint(head[1:], 10, 64)
+				if head[0] == 'v' {
+					ps.View = ext.ViewID(n)
+				} else {
+					ps.Buffer = ext.BufferID(n)
+				}
+				if v, ok := strings.CutPrefix(size, "c"); ok {
+					ps.Cells, _ = strconv.Atoi(v)
+				} else if v, ok := strings.CutPrefix(size, "p"); ok {
+					ps.Percent, _ = strconv.Atoi(v)
+				}
+				params.Panes = append(params.Panes, ps)
+			}
+			go func() {
+				r, err := s.ResizePanes(hostCtx, params)
+				var code int64
+				var re *rpc.Error
+				if errors.As(err, &re) {
+					code = re.Code
+				}
+				_ = s.ShowMessage(ext.MessageInfo, fmt.Sprintf("resize cells=%v code=%d err=%v", r.Cells, code, err))
+			}()
+			return ext.CommandExecuteResult{OK: true}, nil
+		})
 		// fake.exec は、引数の JSON（ext.EditorExecuteParams と、テストが送らせるまで待つかの "hold"、すぐ送るかの "now"、
 		// 2 回送るかの "twice"）を覚え、次の view/select の後に、その選択の番号で editor/execute を送る（selection を書けばその番号で送る）。
 		// hold なら、テストが fakeReleasePath(本体のプロセス ID, "exec") のファイルを作るまで送らない。時間で遅らせると、
@@ -1258,6 +1292,7 @@ func fakeSpecs(t *testing.T) []exthost.Spec {
 				act(ext.ActivationCommand, "fake.inputseq"), act(ext.ActivationCommand, "fake.setreg"),
 				act(ext.ActivationCommand, "fake.opentabs"), act(ext.ActivationCommand, "fake.openp"),
 				act(ext.ActivationCommand, "fake.opentab"), act(ext.ActivationCommand, "fake.syncfinder"),
+				act(ext.ActivationCommand, "fake.resize"),
 			},
 			Contributes: ext.Contributes{
 				TextObjects: []ext.Contribution{contrib("fake.line", "il"), contrib("fake.slow", "is"), contrib("fake.hang", "ih")},
@@ -1273,6 +1308,7 @@ func fakeSpecs(t *testing.T) []exthost.Spec {
 					contrib("fake.exec", ""), contrib("fake.input", `\i`), contrib("fake.mixed", `\m`), contrib("fake.inputexit", `\x`),
 					contrib("fake.inputcancel", ""), contrib("fake.inputseq", ""), contrib("fake.setreg", ""),
 					contrib("fake.opentabs", ""), contrib("fake.openp", ""), contrib("fake.opentab", ""), contrib("fake.syncfinder", ""),
+					contrib("fake.resize", ""),
 				},
 				// ポップアップの中だけで効くキー（FR-69）。x は本体では文字を消すキーで、ポップアップの中ではこちらが先に効く。
 				// gx は g で始まるので、gg はキーの列が当たらずに本体の gg として動く。

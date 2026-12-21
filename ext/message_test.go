@@ -46,9 +46,14 @@ func TestMessageJSON(t *testing.T) {
 
 	t.Run("initialize", func(t *testing.T) {
 		roundTrip(t, InitializeParams{APIVersion: APIVersion, Settings: json.RawMessage(`{"a":1}`)},
-			`{"apiVersion":"0.45.0","settings":{"a":1}}`)
-		roundTrip(t, InitializeParams{APIVersion: APIVersion}, `{"apiVersion":"0.45.0"}`)
-		roundTrip(t, InitializeResult{APIVersion: APIVersion}, `{"apiVersion":"0.45.0"}`)
+			`{"apiVersion":"0.46.0","settings":{"a":1}}`)
+		roundTrip(t, InitializeParams{APIVersion: APIVersion}, `{"apiVersion":"0.46.0"}`)
+		roundTrip(t, InitializeResult{APIVersion: APIVersion}, `{"apiVersion":"0.46.0"}`)
+	})
+	t.Run("pane/resize", func(t *testing.T) {
+		roundTrip(t, PaneResizeParams{Panes: []PaneSize{{View: 3, Percent: 30}, {Buffer: 5}, {Buffer: 6, Cells: 40}}},
+			`{"panes":[{"view":3,"percent":30},{"buffer":5},{"buffer":6,"cells":40}]}`)
+		roundTrip(t, PaneResizeResult{Cells: []int{39, 80, 80}}, `{"cells":[39,80,80]}`)
 	})
 	t.Run("breakpoint/edit", func(t *testing.T) {
 		roundTrip(t, BreakpointEditParams{}, `{}`)
