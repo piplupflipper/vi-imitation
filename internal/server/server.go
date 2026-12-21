@@ -441,6 +441,7 @@ func (s *Server) watchWidth(t *clientTerm, id editor.ClientID, hello protocol.He
 	w.join(id, hello.Pane, hello.Width)
 	t.onWidth = func(cols int) { w.resize(id, cols) }
 	t.onGone = func() { w.leave(id) }
+	t.onEnding = func() { w.ending(id) }
 }
 
 // untrack は、終わった client の t を一覧から外す。
@@ -829,11 +830,17 @@ type clientTerm struct {
 	// 覚えるため（#735。Server.watchWidth）で、nil なら呼ばない。attach の前に決め、後から変えない。
 	onWidth func(width int)
 	onGone  func()
+	// onEnding は、server の側から接続を終わらせ始めるとき（Exit と end）に呼ぶ関数である（見比べの版の閉じる直前の幅をその時点で
+	// 決めるため。#735。Server.watchWidth）。nil なら呼ばない。attach の前に決め、後から変えない。
+	onEnding func()
 }
 
 // end は、まだ送っていないクリップボードへの書き込みと、終わりの知らせ（理由 reason）を送り（finish）、接続を閉じる。
 // 2 回目からは何もしない。attach の前に呼んだら、接続を閉じるだけにする。
 func (t *clientTerm) end(reason string) {
+	if t.onEnding != nil {
+		t.onEnding()
+	}
 	t.closing.Store(true)
 	t.ended.Do(func() {
 		if t.conn == nil {
@@ -852,6 +859,10 @@ func (t *clientTerm) end(reason string) {
 // Exit は、editor.ClientExiter である。client が :q で最後のタブを閉じ、他の client が残るときに、イベントループが呼ぶ。
 // 送り終えるのを待つとイベントループが止まるので、別の goroutine で end を行う。
 func (t *clientTerm) Exit(reason string) {
+	if t.onEnding != nil {
+		// 終わらせると決めた時点の幅を、見比べの版の閉じる直前の幅にする（#735。送り終えるのを待つ end より前）。
+		t.onEnding()
+	}
 	go func() {
 		defer t.recoverPanic()
 		t.end(reason)

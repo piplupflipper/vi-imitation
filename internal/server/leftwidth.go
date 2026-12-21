@@ -28,14 +28,16 @@ const leftWidthWait = 500 * time.Millisecond
 //
 // 桁は、server に繋いだ client（編集の client と、pane/open の部品の client）が Hello と端末の大きさの変化で知らせる端末の幅である
 // （client の端末は herdr app のペインの端末なので、mod が hc で読む桁と同じである）。hc を呼ばずに済み、版のペインが閉じるまでの時間を延ばさない。
-// 版のペインの client が終わったとき（接続が閉じたとき）を閉じる直前とみなし、そのときの版とファイルのペインの client の幅と、ほかの client
-// （木など）の幅を決める。ほかの client の幅は、mod が、閉じた版の幅をどのペインが受け取ったかを確かめるのに使う（mux.SplitRestore.Others）。
-// 拡張機能が版を閉じたときは、ペインが閉じて幅がファイルのペインや木へ渡るのは、client が終わって端末が終わった後なので、幅はまだ変わっていない。
-// 利用者が herdr app で版のペインを直接閉じた（client が端末の終わりで切れた）ときは、閉じた版の幅を受け取ったファイルのペインや木の
-// 幅の知らせが、版の client の終わりより先に届くことがある。版の client が生きている間の幅だけを覚えるため、終わる前の
-// leftWidthRecent の内に広がった client は、広がる前の幅を覚える（PR #739 のレビューの必須 1。オーケストレータの規則 3）。
-// ただし、版を開く分割が終わってから leftWidthRecent の内に版が閉じたときは、知らせ（分割と mod の合わせの途中の桁）を使わず、
-// 幅を戻す分割ならその結果の桁を覚え、戻さなかった分割なら覚えない（opened、leave。PR #739 の再レビューの必須 1）。
+// 版のペインの client が終わるときを閉じる直前とみなし、そのときの版とファイルのペインの client の幅と、ほかの client（木など）の幅を決める
+// （freezeLocked）。ほかの client の幅は、mod が、閉じた版の幅をどのペインが受け取ったかを確かめるのに使う（mux.SplitRestore.Others）。
+// 拡張機能が版を閉じたとき（server が版の client を終わらせる。ふつうの経路）は、server が終わらせ始めた時点（ending）の幅をそのまま使う。
+// ペインが閉じて幅がファイルのペインや木へ渡るのは、client が終わって端末が終わった後なので、この時点の幅は版が閉じる前の幅である。
+// 利用者が herdr app で版のペインを直接閉じた（client が端末の終わりで切れた。leave だけが来る）ときは、閉じた版の幅を受け取ったファイルの
+// ペインや木の幅の知らせが、版の client の終わりより先に届くことがある。このときだけ、終わる前の leftWidthRecent の内に、今の版を開いた
+// 後で広がった client は、広がる前の幅を覚える。同じ間に版の client 自身の幅も変わっていれば、利用者が境目を動かしたとみて戻さない
+// （PR #739 のレビューの必須 1 と 3 回目のレビューの必須 1 へのオーケストレータの規則）。
+// 版を開く分割が終わってから leftWidthRecent の内に版が閉じたときは、どちらの経路でも、知らせ（分割と mod の合わせの途中の桁）を使わず、
+// 幅を戻す分割ならその結果の桁を覚え、戻さなかった分割なら覚えない（opened。PR #739 の再レビューの必須 1）。
 //
 // 覚えた幅は server のプロセスの中だけに持つ。server を起動し直したら忘れ、次に版を閉じるまでは今までどおり半分に割る。
 // ポップアップの中の client（Hello.InPopup）の Pane は下のペインを指すので、数えない。
@@ -64,10 +66,16 @@ type paneCols struct {
 	at   time.Time
 }
 
-// settled は、c の幅のうち、時刻 now に終わった版の client が生きている間の幅を返す。now の前の leftWidthRecent の内に広がっていれば、
-// 広がる前の幅である。
-func (c paneCols) settled(now time.Time) int {
-	if c.prev > 0 && c.cols > c.prev && now.Sub(c.at) < leftWidthRecent {
+// recent は、c の幅が、時刻 now の前の leftWidthRecent の内に、時刻 since より後で変わったかを返す。
+func (c paneCols) recent(now, since time.Time) bool {
+	return c.prev > 0 && c.at.After(since) && now.Sub(c.at) < leftWidthRecent
+}
+
+// settled は、c の幅のうち、版の client が server の外で終わった（利用者が版のペインを直接閉じた）時刻 now に、版が閉じる前の幅を返す。
+// 今の版を開く分割が終わった時刻 since より後で、now の前の leftWidthRecent の内に広がっていれば、広がる前の幅である（閉じた版の幅を
+// 受け取った広がり）。since より前の広がり（前の回に閉じた版の幅を受け取った広がり）は戻さない（PR #739 の 3 回目のレビューの必須 1）。
+func (c paneCols) settled(now, since time.Time) int {
+	if c.recent(now, since) && c.cols > c.prev {
 		return c.prev
 	}
 	return c.cols
@@ -121,9 +129,29 @@ func (w *leftWidths) resize(id editor.ClientID, cols int) {
 	}
 }
 
-// leave は、client id が終わったことを覚える。そのペインが、覚えた版のペインなら、そのときの版とファイルのペインの幅と、ほかの client の
-// ペインの幅を、閉じる直前の幅に決める（ファイルのペインとほかの client は、版の client が生きている間の幅。paneCols.settled）。
-// ファイルのペインの幅を知らなければ（ファイルのペインの client が先に終わった）、覚えた値を捨てる。
+// ending は、server が client id を終わらせ始めたことを覚える（拡張機能の buffer/dispose などで版の client を終わらせる、ふつうの経路。
+// clientTerm.Exit と end）。そのペインが覚えた版のペインなら、この時点の幅で閉じる直前の幅を決め（freezeLocked の byServer）、その後に
+// 届く大きさの知らせでは覚え直さない。server が終わらせるとき、版のペインが閉じて幅が渡るのは client が終わって端末が終わった後なので、
+// この時点の幅は版が閉じる前の幅である（PR #739 の 3 回目のレビューの必須 1 へのオーケストレータの規則 1）。2 回目からは何もしない。
+//
+// req: FR-449
+func (w *leftWidths) ending(id editor.ClientID) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, ok := w.clients[id]; !ok {
+		return
+	}
+	if w.freezeLocked(id, true) {
+		close(w.changed)
+		w.changed = make(chan struct{})
+	}
+}
+
+// leave は、client id が終わったことを覚える。そのペインが覚えた版のペインで、まだ閉じる直前の幅を決めていなければ（server の外で
+// 版の client が終わった。利用者が版のペインを直接閉じた）、ここで決める（freezeLocked）。
 // そのペインがファイルのペインで、同じペインのほかの client が無ければ、そのペインに覚えた値を捨てる。2 回目からは何もしない。
 //
 // req: FR-449
@@ -137,12 +165,42 @@ func (w *leftWidths) leave(id editor.ClientID) {
 	if !ok {
 		return
 	}
+	w.freezeLocked(id, false)
+	delete(w.clients, id)
+	if !w.paneLiveLocked(c.pane) {
+		delete(w.memos, c.pane)
+	}
+	close(w.changed)
+	w.changed = make(chan struct{})
+}
+
+// freezeLocked は、client id のペインが覚えた版のペインなら、版とファイルのペインの幅と、ほかの client のペインの幅を、閉じる直前の幅に
+// 決め、決めたら true を返す。ファイルのペインの幅を知らなければ（ファイルのペインの client が先に終わった）、覚えた値を捨てる。
+// w.mu を持って呼ぶ。
+//
+// 幅の選び方は次のとおりである。
+//   - 版を開く分割が終わってから leftWidthRecent の内に閉じたら、知らせ（分割と mod の合わせの途中の桁）を使わず、幅を戻す分割ならその
+//     結果の桁にし、戻さなかった分割なら覚えない（PR #739 の再レビューの必須 1。オーケストレータの規則 3）
+//   - byServer（server が版の client を終わらせ始めた。ending）なら、今の幅をそのまま使う（規則 1）
+//   - server の外で終わったなら、閉じた版の幅を受け取った後の幅を避けるため、ファイルのペインとほかの client は paneCols.settled の幅にする。
+//     ただし、同じ leftWidthRecent の内に版の client 自身の幅が変わっていれば（利用者が境目を動かした。版のペインを直接閉じるときは、
+//     版の端末は大きさを変えずに終わる）、今の幅をそのまま使う（規則 2）
+func (w *leftWidths) freezeLocked(id editor.ClientID, byServer bool) bool {
+	c := w.clients[id]
 	now := w.now()
+	frozen := false
 	for from, m := range w.memos {
 		if m.closed || m.version != c.pane {
 			continue
 		}
-		n, f := c.cols, w.colsLocked(from, id, now)
+		plain := byServer || c.recent(now, time.Time{})
+		pick := func(o paneCols) int {
+			if plain {
+				return o.cols
+			}
+			return o.settled(now, m.openedAt)
+		}
+		n, f := c.cols, w.colsLocked(from, id, pick)
 		if now.Sub(m.openedAt) < leftWidthRecent {
 			// 版を開く分割が終わってから leftWidthRecent の内に版が閉じた。この間に届く大きさの知らせは、分割と mod の合わせの途中の桁
 			// （半分に割った直後の桁など）でありうるので使わない。幅を戻す分割なら、その結果の桁を覚え、戻さなかった分割（初めての
@@ -163,23 +221,18 @@ func (w *leftWidths) leave(id editor.ClientID) {
 			if oid == id || o.pane == c.pane || o.pane == from || o.cols <= 0 {
 				continue
 			}
-			m.others[o.pane] = o.settled(now)
+			m.others[o.pane] = pick(o)
 		}
+		frozen = true
 	}
-	delete(w.clients, id)
-	if !w.paneLiveLocked(c.pane) {
-		delete(w.memos, c.pane)
-	}
-	close(w.changed)
-	w.changed = make(chan struct{})
+	return frozen
 }
 
-// colsLocked は、ペイン pane の client（except を除く）の、時刻 now に終わった版の client が生きている間の幅（paneCols.settled）を返す。
-// 無いか知らなければ 0 を返す。w.mu を持って呼ぶ。
-func (w *leftWidths) colsLocked(pane string, except editor.ClientID, now time.Time) int {
+// colsLocked は、ペイン pane の client（except を除く）の幅を pick で選んで返す。無いか知らなければ 0 を返す。w.mu を持って呼ぶ。
+func (w *leftWidths) colsLocked(pane string, except editor.ClientID, pick func(paneCols) int) int {
 	for id, c := range w.clients {
 		if id != except && c.pane == pane && c.cols > 0 {
-			return c.settled(now)
+			return pick(c)
 		}
 	}
 	return 0

@@ -3543,8 +3543,55 @@ async function caseRestoreOvershoot() {
   );
 }
 
+// 版を開いた後に利用者が境目を動かし、0.3 秒後に拡張機能が版を閉じる（#735。PR #739 の 3 回目のレビューの必須 1 の場面 A）。
+// 本体の server は、版の client を終わらせ始めた時点の幅（動かした後の幅）を覚える（規則 1。server の側は TestLeftWidthsServerEndAfterDrag）
+// ので、ここでは server の代わりに、閉じる直前の今の桁を restore にする（偽の herdr app に server は無く、待つ長さは振る舞いに効かない）。閉じた幅は木へ全部渡す。開き直すと、木は閉じる直前の桁、版とファイルは動かした後の桁になる。その後、開き直して 0.3 秒後に
+// 閉じることを 5 回くり返しても（場面 B。restore は前の回の結果の diag から作る）、ファイルと木は狭まり続けない。
+// drag は、境目を動かすペインと向きと桁 [pane, direction, cells] である。
+function dragCloseCase(name, drag) {
+  return named(name, async () => {
+    reset({ sizes: {} });
+    const s = rowScene({ row: [{ id: "p2", term: "t2", cols: 39 }, { id: "p1", term: "t1", cols: 348 }] });
+    await start();
+    const o = await restoreOpen("v0", null);
+    if (!o.term) return check(`${name}: 最初の版が開く`, false, JSON.stringify(o.r.body));
+    await sleep(200);
+    const [pane, direction, cells] = drag;
+    s.drag(pane === "ver" ? s.paneOf(o.term) : pane, direction, cells);
+    await sleep(300);
+    const before = s.widths();
+    s.close(o.term, 1);
+    const x = await restoreOpen("v1", restoreOf(before, o.term));
+    const after = s.widths();
+    check(
+      `${name}: 開き直すと、木 ${before.t2} 桁、ファイル ${before.t1} 桁、版 ${before[o.term]} 桁（1 桁の内）になる`,
+      x.term && !x.r.body?.error && after.t2 === before.t2 && after.t1 === before.t1 && Math.abs(after[x.term] - before[o.term]) <= 1,
+      `before ${JSON.stringify(before)} after ${JSON.stringify(after)} diag ${JSON.stringify(x.d)}`,
+    );
+    if (!x.term) return;
+    let ver = x.term;
+    let restore = { new: x.d?.n_est, from: x.d?.f_end, gone: ver, others: { t2: s.widths().t2 } };
+    for (let i = 2; i <= 6; i++) {
+      await sleep(300);
+      s.close(ver, 1);
+      const y = await restoreOpen(`v${i}`, restore);
+      const w = s.widths();
+      check(
+        `${name}: ${i} 回目に 0.3 秒で開き直しても、木 ${before.t2} 桁、ファイル ${before.t1} 桁のまま`,
+        y.term && !y.r.body?.error && w.t2 === before.t2 && w.t1 === before.t1,
+        `after ${JSON.stringify(w)} restore ${JSON.stringify(restore)} diag ${JSON.stringify(y.d)}`,
+      );
+      if (!y.term) return;
+      ver = y.term;
+      restore = { new: y.d?.n_est, from: y.d?.f_end, gone: ver, others: { t2: s.widths().t2 } };
+    }
+  });
+}
+
 const CASES = [
   ...RESTORE_CASES,
+  dragCloseCase("caseRestoreDragMidClose", ["p1", "left", 20]),
+  dragCloseCase("caseRestoreDragLeftClose", ["ver", "left", 10]),
   quickCyclesCase("caseRestoreQuickToTree", 1),
   quickCyclesCase("caseRestoreQuickShared", 0.6),
   caseRestoreOvershoot,
