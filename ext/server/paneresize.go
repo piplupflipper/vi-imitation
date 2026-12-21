@@ -15,7 +15,8 @@ import (
 // p が ext.PaneResizeParams.Validate を通らなければ、送らずにその誤りを返す。
 // Edit と同じく、ループの上から呼ぶと ErrEditInHandler を返す。
 //
-// herdr app では mod に頼むので、応答は秒の単位になり、mod が終えるのを待つ期限（40 秒）まで遅れうる。それより短い期限の ctx を渡さない。
+// herdr app では mod に頼むので、応答は秒の単位になり、mod が終えるのを待つ期限（40 秒）まで遅れうる。40 秒より短い期限の ctx を渡さない。
+// 処理中のペインの分割があれば、本体はその終わりを待ってから動かすので、その分さらに遅れうる。
 // 端末多重化ソフトが大きさを変えられない（外、herdr、古い herdr app の mod）ときは、IsPaneUnsupported が真になる誤りが返る。
 // 古い本体（0.45.0 まで）は MethodNotFound の誤りで答える（ext.MethodPaneResize の doc）。
 func (s *Server) ResizePanes(ctx context.Context, p ext.PaneResizeParams) (ext.PaneResizeResult, error) {

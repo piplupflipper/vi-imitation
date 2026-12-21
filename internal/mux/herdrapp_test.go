@@ -19,8 +19,10 @@ import (
 )
 
 // TestMain は、このテストの実行ファイルが偽の hc として起動されたら、偽の hc として動いて終わる（muxtest.RunIfHC）。
+// テストを流す前に、端末多重化ソフトの判定に使う環境変数を外す（muxtest.ScrubMultiplexerEnv。本物の hc、tmux、herdr を呼ばない）。
 func TestMain(m *testing.M) {
 	muxtest.RunIfHC()
+	muxtest.ScrubMultiplexerEnv()
 	os.Exit(m.Run())
 }
 

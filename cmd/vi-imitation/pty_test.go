@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/piplupflipper/vi-imitation/internal/mux"
+	"github.com/piplupflipper/vi-imitation/internal/mux/muxtest"
 	"github.com/piplupflipper/vi-imitation/internal/term/ptytest"
 )
 
@@ -41,6 +42,9 @@ func TestMain(m *testing.M) {
 		main()
 		os.Exit(0)
 	}
+	// テストを流す前に、端末多重化ソフトの判定に使う環境変数を外す（本物の hc、tmux、herdr を呼ばない。#736）。
+	// エディタとして起動する子のプロセスには、テストが渡した環境がそのまま入る（上の分岐は外さない）。
+	muxtest.ScrubMultiplexerEnv()
 	os.Exit(m.Run())
 }
 

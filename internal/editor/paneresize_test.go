@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
@@ -132,6 +133,46 @@ func (h *harness) waitResizeError(code int64, substr string) {
 			return strings.HasPrefix(m.Text, prefix) && strings.Contains(m.Text, substr)
 		})
 	})
+}
+
+// Config.ResizePanes が戻らない（herdr app の mod が境目を動かしている）間も、イベントループは止まらず、キーを処理して画面を描く
+// （#736。PR #743 のレビューの推奨 4）。Config.ResizePanes が戻ったら応答する。
+//
+// req: FR-451
+func TestPaneResizeDoesNotBlock(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "one\n", "b.txt": "two\n"})
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	// 落ちたときも、止まった偽物を戻してから後片付けする。
+	t.Cleanup(unblock)
+	called := make(chan struct{}, 1)
+	cfg := Config{WorkDir: dir, Extensions: fakeSpecs(t)}
+	cfg.ResizePanes = func([]PaneResize) ([]int, error) {
+		called <- struct{}{}
+		<-release
+		return []int{30, 30}, nil
+	}
+	h := start(t, cfg, "a.txt")
+	var a, b ext.BufferID
+	h.e.do(func() {
+		h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir}
+		a = h.e.clients[0].tabs[0].id
+	})
+	peer := h.attach(ClientInfo{ID: 2, Pane: "%9", WorkDir: dir, Files: []string{filepath.Join(dir, "b.txt")}})
+	h.e.do(func() { b = h.clientOf(peer.term).tabs[0].id })
+	peer.keys(fmt.Sprintf(":fake.resize b%d b%d<CR>", a, b))
+	select {
+	case <-called:
+	case <-time.After(time.Minute):
+		t.Fatal("ResizePanes が呼ばれない")
+	}
+	// ResizePanes が戻らない間に打ったキーが、編集されて画面に出る。
+	peer.keys("Iwhile resizing <Esc>")
+	// イベントループを通さずに画面を見る（止まっていたら、待ちきれずに落ちる）。
+	h.eventuallyOff("ResizePanes の間の編集", func() bool { return strings.Contains(peer.term.screen(), "while resizing two") })
+	unblock()
+	h.waitShown("resize cells=[30 30] code=0 err=<nil>")
 }
 
 // 端末多重化ソフトの外（どの client もペインを知らせていない）と、Config.ResizePanes が無いときは、pane/resize を

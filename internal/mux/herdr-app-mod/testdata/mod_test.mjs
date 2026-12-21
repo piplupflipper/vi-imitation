@@ -3729,7 +3729,144 @@ async function caseResizeThenReopen() {
   );
 }
 
+// columnScene は、左右に並ぶ列 cols（[{ px（列の幅の px）, panes: [{ id, term }]（上から積んだペイン） }]）の偽の herdr app を作る（#736）。
+// 同じ列のペインは同じ幅で、pane.resize {pane, direction, px} は、pane の列の direction の側の境目を direction へ動かす（列ごと広がる）。
+// 隣の列は cw まで狭める。widths() は端末ごとの桁を返す。
+function columnScene({ cw = 8, cols = [] } = {}) {
+  const gen = H;
+  const sync = () => {
+    gen.panes = cols.flatMap((c) => c.panes.map((p) => ({ id: p.id, terminal: `m1/${p.term}` })));
+    for (const c of cols) for (const p of c.panes) gen.sizes.set(p.term, { cols: Math.floor(c.px / cw), rows: 30 });
+  };
+  sync();
+  gen.runImpl = {
+    "pane.resize": (args) => {
+      const i = cols.findIndex((c) => c.panes.some((p) => p.id === args.pane));
+      const j = args.direction === "left" ? i - 1 : args.direction === "right" ? i + 1 : -1;
+      if (i < 0 || j < 0 || j >= cols.length) return { error: `fake resize: no border on the ${args.direction} of ${args.pane}` };
+      const d = Math.min(args.px, cols[j].px - cw);
+      cols[i].px += d;
+      cols[j].px -= d;
+      sync();
+      return {};
+    },
+  };
+  return {
+    widths() {
+      return Object.fromEntries(cols.flatMap((c) => c.panes.map((p) => [p.term, Math.floor(c.px / cw)])));
+    },
+  };
+}
+
+// refuseCase は、指した並びが隣り合っていない（間に別のペインがある、順が逆、上下に割った列をまたぐ）依頼を、layout の誤りで断り、
+// どのペインも動かす前の桁のままであることを確かめる（#736。PR #743 のレビューの必須 1 と推奨 1）。
+// cols は columnScene の列（1 列 1 ペインなら左右の並び）、terms は指す端末、cells は狙いの桁（本体の resizeTargets が決めたもの）である。
+function refuseCase(name, { cw = 8, hcMs = 0, cols, terms, cells }) {
+  return named(name, async () => {
+    reset({ sizes: {}, hcMs });
+    const s = columnScene({ cw, cols: cols.map((c) => ({ px: c.cols * cw + 3, panes: c.panes })) });
+    await start();
+    const before = s.widths();
+    const r = await resizeAsk(terms[0], "z1", terms.map((t, i) => ({ terminal: t, cells: cells[i], now: before[t] })));
+    const after = s.widths();
+    check(
+      `${name}: layout の誤りで断り、どのペインも動かす前の桁のまま`,
+      r.t1 !== null && r.body?.layout === true && /not side by side/.test(r.body?.error ?? "") && !/could not restore/.test(r.body?.error ?? "") &&
+        JSON.stringify(after) === JSON.stringify(before),
+      `before ${JSON.stringify(before)} after ${JSON.stringify(after)} body ${JSON.stringify(r.body)}`,
+    );
+  });
+}
+
+// col は、1 つのペインだけの列である。
+const col = (id, term, cols) => ({ cols, panes: [{ id, term }] });
+
+// passCase は、columnScene の並びで、指した端末の幅を狙いにでき（狙いと 1 桁の内）、ほかのペインの幅は変わらないことを確かめる（#736）。
+function passCase(name, { cw = 8, cols, terms, cells }) {
+  return named(name, async () => {
+    reset({ sizes: {} });
+    const s = columnScene({ cw, cols: cols.map((c) => ({ px: c.cols * cw + 3, panes: c.panes })) });
+    await start();
+    const before = s.widths();
+    const r = await resizeAsk(terms[0], "z1", terms.map((t, i) => ({ terminal: t, cells: cells[i], now: before[t] })));
+    const after = s.widths();
+    const othersSame = Object.keys(before).filter((t) => !terms.includes(t)).every((t) => after[t] === before[t]);
+    check(
+      `${name}: 狙い ${JSON.stringify(cells)} と 1 桁の内になり、ほかのペインは変わらない`,
+      r.t1 !== null && !r.body?.error && terms.every((t, i) => Math.abs(after[t] - cells[i]) <= 1) && othersSame,
+      `before ${JSON.stringify(before)} after ${JSON.stringify(after)} body ${JSON.stringify(r.body)}`,
+    );
+  });
+}
+
+const RESIZE_REFUSE_CASES = [
+  // 木 50、シェル 30、版 30、ファイル 220 で、木、版、ファイルを指す（木を 25%）。直す前は、シェルを 5 桁に潰した。
+  refuseCase("caseResizeRefuseGap", {
+    cols: [col("p2", "t2", 50), col("p5", "t5", 30), col("p3", "t3", 30), col("p1", "t1", 220)],
+    terms: ["t2", "t3", "t1"],
+    cells: [75, 112, 113],
+  }),
+  // 木 120、シェル 30、版 30、ファイル 150 で、木を 10%。直す前は、シェルを 1 桁に潰した。
+  refuseCase("caseResizeRefuseGapShrink", {
+    cols: [col("p2", "t2", 120), col("p5", "t5", 30), col("p3", "t3", 30), col("p1", "t1", 150)],
+    terms: ["t2", "t3", "t1"],
+    cells: [30, 120, 150],
+  }),
+  // 実際の並びはシェル、木、版、ファイルで、逆の順（ファイル、版、木）に指す。直す前は、木を 1 桁に潰した。
+  refuseCase("caseResizeRefuseReversed", {
+    cols: [col("p5", "t5", 30), col("p2", "t2", 50), col("p3", "t3", 30), col("p1", "t1", 250)],
+    terms: ["t1", "t3", "t2"],
+    cells: [83, 123, 124],
+  }),
+  // 版、木の順に指す（実際の並びは木、版）。
+  refuseCase("caseResizeRefuseSwapped", {
+    cols: [col("p2", "t2", 50), col("p3", "t3", 30), col("p1", "t1", 250)],
+    terms: ["t3", "t2"],
+    cells: [40, 40],
+  }),
+  // 木の列を上下に割り（木の下にシェル）、木、版、ファイルを指す。木の右の境目を動かすと、シェルの幅も変わる。
+  refuseCase("caseResizeRefuseColumn", {
+    cols: [{ cols: 50, panes: [{ id: "p2", term: "t2" }, { id: "p6", term: "t6" }] }, col("p3", "t3", 30), col("p1", "t1", 250)],
+    terms: ["t2", "t3", "t1"],
+    cells: [83, 123, 124],
+  }),
+  // 木を 1 桁だけ広げる（シェル、木、版、ファイルで、木とファイルを指す）。直す前は Internal error の unmeasured だった（推奨 1）。
+  refuseCase("caseResizeRefuseSmall", {
+    cols: [col("p5", "t5", 30), col("p2", "t2", 50), col("p3", "t3", 30), col("p1", "t1", 250)],
+    terms: ["t2", "t1"],
+    cells: [51, 249],
+  }),
+  // 偽の hc の 1 回を約 90 ms にしても、断って元のまま。
+  refuseCase("caseResizeRefuseGapSlowHc", {
+    hcMs: 50,
+    cols: [col("p2", "t2", 50), col("p5", "t5", 30), col("p3", "t3", 30), col("p1", "t1", 220)],
+    terms: ["t2", "t3", "t1"],
+    cells: [75, 112, 113],
+  }),
+  // 当たらない場面: 版とファイル、木とファイル（版が閉じている）。
+  passCase("caseResizeVersionFile", {
+    cols: [col("p5", "t5", 30), col("p2", "t2", 50), col("p3", "t3", 30), col("p1", "t1", 250)],
+    terms: ["t3", "t1"],
+    cells: [140, 140],
+  }),
+  passCase("caseResizeTreeFile", {
+    cols: [col("p5", "t5", 30), col("p2", "t2", 70), col("p1", "t1", 250)],
+    terms: ["t2", "t1"],
+    cells: [64, 256],
+  }),
+  // 木、版、ファイル（左に何も無い）。
+  passCase("caseResizeTreeVersionFile", {
+    cols: [col("p2", "t2", 50), col("p3", "t3", 30), col("p1", "t1", 250)],
+    terms: ["t2", "t3", "t1"],
+    cells: [83, 123, 124],
+  }),
+];
+
 const RESIZE_CASES = [
+  ...RESIZE_REFUSE_CASES,
+  resizeCase("caseResizeCell4", { cw: 4 }),
+  resizeCase("caseResizeCell5", { cw: 5 }),
+  resizeCase("caseResizeCell6", { cw: 6 }),
   resizeCase("caseResizeLayout"),
   // 偽の hc の 1 回を実物に近い 90 ms（行きと戻りの 20 ms ずつと処理の 50 ms）にし、本当の 1 桁を 7 px にする（mod の見込みは 8 px）。
   resizeCase("caseResizeSlowHc", { cw: 7, hcMs: 50 }),

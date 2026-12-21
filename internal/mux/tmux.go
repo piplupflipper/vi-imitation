@@ -226,6 +226,11 @@ func (t *Tmux) ResizePanes(ctx context.Context, panes []ResizePane) ([]int, erro
 	}
 	boxes, err := resizeBoxes(l.panes, panes)
 	if err != nil {
+		// ズーム中の window は、ズームしたペインだけが window の全体に見え、ほかのペインの並びを読めない（PR #743 のレビューの推奨 3）。
+		// 並んでいないと答えると、拡張機能と利用者には並びが違うように見えるので、ズーム中であることを誤りの文に書く。ズームは解かない。
+		if out, zerr := t.run(ctx, "display-message", "-p", "-t", panes[0].Pane, "#{window_zoomed_flag}"); zerr == nil && strings.TrimSpace(out) == "1" {
+			return nil, fmt.Errorf("%w: the window of %s is zoomed; unzoom it to resize the panes", ErrResizeLayout, panes[0].Pane)
+		}
 		return nil, err
 	}
 	widths := make([]int, len(boxes))

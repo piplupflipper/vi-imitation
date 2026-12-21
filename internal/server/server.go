@@ -127,6 +127,10 @@ type Server struct {
 	// leftWidths は、herdr app の中で、見比べの版のペインを開き直すときに戻す幅を覚える（#735。leftwidth.go）。
 	// herdr app の中で withMux が作る。ほかは nil で、どの操作も何もしない。
 	leftWidths *leftWidths
+	// layoutMu は、ペインの分割（splitPane と openPane。読む側）と、拡張機能の pane/resize（resizePanes。書く側）を分ける（#736。
+	// PR #743 のレビューの推奨 2）。分割どうしは今までどおり並んで動き、pane/resize は処理中の分割の終わりを待ってから 1 つずつ動き、
+	// pane/resize の間に頼まれた分割はその終わりを待つ。pane/resize が無いときの分割は待たない。
+	layoutMu sync.RWMutex
 	// muxMu は muxClosed を守る。muxOps は、端末多重化ソフトの層の操作（muxEnter から muxLeave まで）の途中のものである。
 	// Close は muxClosed を立ててから muxOps を待ち、Close が戻った後に hc などを呼ばない（PR #462 のレビューの必須 1）。
 	muxMu     sync.Mutex

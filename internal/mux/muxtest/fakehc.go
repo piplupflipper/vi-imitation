@@ -94,6 +94,22 @@ func Install(t *testing.T) *HC {
 	return h
 }
 
+// ScrubMultiplexerEnv は、端末多重化ソフトの判定（mux.Detect）に使う環境変数（TMUX、TMUX_PANE、HERDR_ENV、HERDR_PANE_ID、
+// HERDR_SOCKET_PATH と、HC_ で始まるもの）を、このプロセスの環境から外す（#736。PR #743 のレビュー）。
+// テストのパッケージの TestMain で、m.Run の前に呼ぶ。テストを流す端末が tmux、herdr、herdr app の中でも、偽物を入れないテストや、
+// 偽物を入れたテストの後に残った goroutine が、利用者の本物の端末多重化ソフト（本物の hc）を判定して呼ばないためである。
+// 偽物を使うテストは、t.Setenv で自分で値を入れる。
+func ScrubMultiplexerEnv() {
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		switch {
+		case name == "TMUX", name == "TMUX_PANE", name == "HERDR_ENV", name == "HERDR_PANE_ID", name == "HERDR_SOCKET_PATH",
+			strings.HasPrefix(name, "HC_"):
+			_ = os.Unsetenv(name)
+		}
+	}
+}
+
 // RunIfHC は、このプロセスが hc という名前で起動されていれば、偽の hc として動いて os.Exit で終わる。
 // そうでなければ何もしない。テストのパッケージの TestMain の最初で呼ぶ。
 func RunIfHC() {

@@ -356,6 +356,9 @@ func (s *Server) openPane(from string, view uint64, dir string, opts editor.Pane
 	if err != nil {
 		return err
 	}
+	// 拡張機能の pane/resize が境目を動かしている間は、その終わりを待ってから割る（#736。layoutMu）。
+	s.layoutMu.RLock()
+	defer s.layoutMu.RUnlock()
 	ctx, cancel := context.WithTimeout(s.muxContext(), splitWait(m))
 	defer cancel()
 	ctx, done, _ := s.traceSplit(ctx, m, from)

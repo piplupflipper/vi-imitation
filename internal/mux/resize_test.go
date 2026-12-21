@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -264,6 +265,33 @@ func TestHerdrAppResizePanes(t *testing.T) {
 	}
 	if len(hc.Served()) != n {
 		t.Error("収まらない ResizePanes で mod に頼んだ")
+	}
+}
+
+// TestTmuxResizePanesZoomed は、window をズームしているときは、ズーム中であることが分かる誤り（ErrResizeLayout）で断り、ズームを解かず、
+// 幅も変えないことを確かめる（#736。PR #743 のレビューの推奨 3。直す前は「並んでいない」と答えた）。
+//
+// req: FR-451
+func TestTmuxResizePanesZoomed(t *testing.T) {
+	tt := newTestTmux(t)
+	ctx := testCtx(t)
+	_, tree, version := tt.mrreviewLayout(t, true)
+	before := tt.paneWidths(t)
+	if _, err := tt.run(ctx, "resize-pane", "-Z", "-t", tt.Pane); err != nil {
+		t.Fatal(err)
+	}
+	_, err := tt.ResizePanes(ctx, []ResizePane{{Pane: tree, Percent: 25}, {Pane: version}, {Pane: tt.Pane}})
+	if !errors.Is(err, ErrResizeLayout) || !strings.Contains(err.Error(), "zoomed") {
+		t.Errorf("ズーム中の ResizePanes = %v, want ズーム中と分かる ErrResizeLayout", err)
+	}
+	if got := tt.query(t, tt.Pane, "#{window_zoomed_flag}"); got != "1" {
+		t.Errorf("window_zoomed_flag = %s, want 1（ズームを解かない）", got)
+	}
+	if _, err := tt.run(ctx, "resize-pane", "-Z", "-t", tt.Pane); err != nil {
+		t.Fatal(err)
+	}
+	if w := tt.paneWidths(t); !maps.Equal(w, before) {
+		t.Errorf("ズームを解いた後の幅 = %v, want 変わらない %v", w, before)
 	}
 }
 

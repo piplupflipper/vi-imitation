@@ -39,6 +39,10 @@ func (s *Server) resizePanes(panes []editor.PaneResize) ([]int, error) {
 	for i, p := range panes {
 		list[i] = mux.ResizePane{Pane: p.Pane, Cells: p.Cells, Percent: p.Percent}
 	}
+	// 処理中のペインの分割と、ほかの pane/resize の終わりを待ってから動かす（layoutMu。PR #743 のレビューの推奨 2）。
+	// 動かしている間に頼まれた分割は、この終わりを待つ。待った分は、層の操作の期限（splitWait）に含めない。
+	s.layoutMu.Lock()
+	defer s.layoutMu.Unlock()
 	ctx, cancel := context.WithTimeout(s.muxContext(), splitWait(m))
 	defer cancel()
 	var tm *mux.HerdrAppTiming

@@ -560,7 +560,9 @@ var _ Resizer = (*HerdrApp)(nil)
 // 書き、mod に並びの中の境目を pane.resize で動かさせる（herdr-app-mod/main.js の resizePanes。境目ごとに fitBorder で桁を読みながら
 // 合わせる）。mod は動かし終えてから、動かした後の各端末の桁数を結果に書く。
 // mod が resize を知らなければ（古い mod）、ErrHerdrAppModOutdated を包んだ誤りを返す（呼び出し側は対応していない誤りにする）。
-// mod が、端末が隣り合って並んでいないと分かったとき（結果の layout）は、ErrResizeLayout を包んだ誤りを返す。それまでに動かした境目は戻さない。
+// mod は、境目ごとに先に 1〜2 桁だけ動かして、指した 2 つの端末だけが変わることを確かめ、違えば（間に別のペインがある、順が違う、
+// 上下に割った列をまたぐ）、それまでに動かした境目をすべて戻してから、結果の layout を真にした誤りを書く。このとき ErrResizeLayout を
+// 包んだ誤りを返す。戻せなかったときは、mod の誤りの文に "could not restore" が入る（PR #743 のレビューの必須 1）。
 //
 // req: FR-451
 func (a *HerdrApp) ResizePanes(ctx context.Context, panes []ResizePane) ([]int, error) {

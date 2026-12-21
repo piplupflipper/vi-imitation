@@ -21,8 +21,10 @@ import (
 
 // TestMain は、このテストの実行ファイルが偽の hc として起動されたら、偽の hc として動いて終わる（muxtest.RunIfHC）。
 // 調べるための記録（herdrTrace）は、利用者の ~/.local/state/vi-imitation でなく、空の一時ディレクトリに向ける（目印が無いので書かない）。
+// テストを流す前に、端末多重化ソフトの判定に使う環境変数を外す（muxtest.ScrubMultiplexerEnv。本物の hc、tmux、herdr を呼ばない）。
 func TestMain(m *testing.M) {
 	muxtest.RunIfHC()
+	muxtest.ScrubMultiplexerEnv()
 	dir, err := os.MkdirTemp("", "server-trace-")
 	if err != nil {
 		panic(err)
