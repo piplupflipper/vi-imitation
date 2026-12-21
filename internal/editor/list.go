@@ -189,7 +189,8 @@ func (e *Editor) editorExecute(p ext.EditorExecuteParams) {
 	keys = append(keys, editcmd.Special(editcmd.CodeEnter))
 	e.noRecord = true
 	defer func() { e.noRecord = false }()
-	e.feedMapped(keys)
+	// 一覧から実行するコマンドラインは、利用者が打った行ではないので、キーマップの展開と同じく入力の履歴に積まない（FR-446）。
+	e.feedMapped(tagKeys(keys, true))
 }
 
 // listTabs は、すべての編集の client のタブを、client の古い順に、タブの並びの順で返す。

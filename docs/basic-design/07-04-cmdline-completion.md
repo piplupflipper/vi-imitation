@@ -16,7 +16,8 @@
 | 候補を集めることと補う状態 | `internal/editor` の `cmdcomplete.go` | コマンドの名前（`ex.Names` と `exCommands`）、バッファ、`:help` の語（`listHelpWords`）、`:ext` の引数を集め、`<Tab>` を打った回数と `commandLine.completeMode` で補う。状態は client ごとに持つ（`viewFields.wild`） |
 | ファイルの候補 | `internal/editor` の `filecomplete.go` | ファイルとディレクトリの候補を集める（`collectFiles`）。`completionJob` の上で動く |
 | 一覧の描画 | `internal/ui` の `completion.go`（`ui.Frame.Completion`） | 項目、選んでいる項目、項目を並べ始めるコマンドラインの中の位置を受け取り、位置と大きさとスクロールの位置を決めて描く。窓の重なりの表（`layers.go`）の「補完の候補の一覧」の行（`drawCompletion`）である |
-| 設定 | `internal/option` の表（7.3） | `commandLine.completeMode`、`commandLine.completeIgnoreCase`、`completionMenu.height` |
+| 入力の履歴 | `internal/command` の `cmdhistory.go` | コマンドライン（`:`）と検索（`/`、`?`）の入力の履歴と、`<Up>` と `<Down>` でたどる状態。`State` に持ち、`TakeOverShared` で引き継ぐ（下の「入力の履歴」。FR-446〜FR-448） |
+| 設定 | `internal/option` の表（7.3） | `commandLine.completeMode`、`commandLine.completeIgnoreCase`、`completionMenu.height`、`commandLine.historySize` |
 
 一覧の中身（`wildMenu`）を描く位置から分けて持つのは、コマンドラインと検索の入力を画面の上の中央のポップアップに出す表示（noice.nvim の `command_palette`。下の「画面の上のポップアップ」。#359）が、同じ中身を別の場所に描けるようにするためである。
 インサートモードの補完（6.3 の未決）は、`completionChoice` で候補を選び、選んだ候補をバッファの編集で入れる（コマンドラインの `wildSetWord` の代わり）。
@@ -123,7 +124,7 @@ Vim 9.1 と Neovim 0.12.5 は、どの場合も `<CR>` で実行する（2026-11
 記録している間に読んで実行しなかった `<CR>` は、State へ渡さないので記録にも入らない。
 今の形に戻す設定は作っていない（#363 の実装の決め）。
 Neovim 0.12.5 の既定では、ファイルの補完の間の `<Up>` と `<Down>` は親と子のディレクトリへ移り、一覧を出していない間は履歴を辿る（2026-11-22 に確かめた）。
-本体のコマンドラインには履歴とカーソルの移動が無いので、補完のキーでないときの `<C-n>`、`<C-p>`、矢印のキーは、これまでどおり何もしない。
+補完のキーでないときの `<Up>` と `<Down>` は、State へ渡り、入力の履歴をたどる（下の「入力の履歴」。FR-447）。`<C-n>`、`<C-p>`、`<Left>`、`<Right>` は、これまでどおり何もしない（本体のコマンドラインにはカーソルの移動が無い）。
 
 補った文字は、語と候補の共通の先頭を残し、残りを `<BS>` で消して、候補の残りを文字のキーで `State` に渡す（`wildSetWord`）。
 このため、マクロを記録している間に補うと、補った後の文字が記録に入り、再生すると同じコマンドラインになる（Vim は `<Tab>` を記録し、再生の `<Tab>` は補わずにタブ文字を入れる）。
@@ -176,3 +177,22 @@ PR #353 のレビューの必須 1 による。それまでは、集めている
 | 色 | 項目は `popup`、選んでいる項目は `popup.selected`。項目の先頭が補い始めたときの語と大文字と小文字を区別せずに同じなら、その部分に `popup.match` を重ねる（Neovim の `PmenuMatch`。既定は太字） |
 
 `popup.scrollbar` の既定は `popup` と同じ背景の色（Neovim の `PmenuSbar` は `Pmenu` へのリンク）、`popup.thumb` の既定は 7 番の背景の色（Vim 9.1 の暗い背景の `PmenuSbar` の `ctermbg=248` に近い明るい灰色）にした。
+
+#### 入力の履歴
+
+#733 で、コマンドライン（`:`）と検索（`/`、`?`）の入力に、`<Up>` と `<Down>` でたどる履歴を作った（FR-446〜FR-448）。
+積む規則とたどる規則は Vim 9.1 に合わせた（#733 の表と、2026-12-21 に手元の Vim 9.1 で確かめた境界）。
+
+| 項目 | 決め |
+|---|---|
+| 持つ場所 | `command.State` の `hist`（`histories`。コマンドラインと検索の 2 つの並びで、どちらも古い順）。レジスターと同じく `State.TakeOverShared` で複製して引き継ぎ、server に 1 つとして client の間で共有する（FR-58）。`internal/editor` に持たせないのは、マクロに記録した `:<Up><CR>` の再生が `State` の中だけで進むためである。並びは積むたびにその場で書き換えるので、`State` の間で配列を共有しない |
+| 1 件の形 | `command.HistoryEntry`（打ったままの行と、入力を始めたキー `:`、`/`、`?`）。検索の履歴は、オフセットを含めて打ったままの文字列を持つ |
+| 積む時 | `cmdlineKey` が `<CR>` と `<Esc>` で入力を終えるとき。`<CR>` は実行する前に積むので、`:e` で別のバッファへ移っても、移った先の `State` へ引き継がれる |
+| 打ったキーかの見分け | `State` は、マクロの再生とドットリピートの中（`Replaying`）と、`State.SetKeyMapped` で知らされたキーを、打ったキーでないとする。`internal/editor` の `remapper` が、展開した右辺のキーに印（`remapKey.mapped`）を付け、`feedMapped` が 1 個ずつ知らせる。一覧から実行するコマンドライン（`:finder.commands` などで選んだもの）も、展開と同じく打ったキーでないとする |
+| たどる状態 | `State` の `walk`（`histWalk`）。打った行にいるか、呼び出している行の位置と中身、絞り込む文字列、打ったキーが入ったか。入力を始めるたびに作り直し、引き継がない。入力している間にも、別の client が積んだ並びを `TakeOverShared` で引き継ぐので、打った行にいることを並びの長さで表さず、呼び出している行の位置は、たどる前に中身で引き直す（`histWalk.walkStart`。PR #738 のレビューの必須 1）。入力の途中に積まれた行も、最も新しい行としてたどれる |
+| `*` と `#` | `actSearchWord` が、決めたパターンを区切りの文字を持たない行（`HistoryEntry.Delim` が 0）として検索の履歴に積む（`pushSearchWord`）。Vim 9.1 で、`*` の行は `/` と `?` で打った同じパターンの行と別の行になり、`#` の行とは 1 つになったのに合わせた |
+| 補完との分け方 | 一覧を出している間の `<Up>` と `<Down>` は、`State` へ渡す前に `wildKey` が候補を選ぶのに使う（FR-198）。一覧を出していなければ `State` へ渡り、履歴をたどる。呼び出した行は補完の状態（`wildMenu.line`）と違うので、補う状態は捨てる |
+| 上限 | 設定の `commandLine.historySize`（7.3）。積むたびとたどるたびに読み、溢れた分を古いほうから捨てる |
+
+永続化（#734。FR-449）は、`state.json`（4.10）に 2 つの並びを書き、起動のときに読み戻す。
+読み戻した並びを `State` に入れる口と、今の並びを取り出す口は、#734 で足す。

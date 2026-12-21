@@ -633,6 +633,7 @@ func actCommandLine(s *State, _ editcmd.Command) error {
 		s.cmdline = append(s.cmdline, []rune("'<,'>")...)
 	}
 	s.mode = ModeCommandLine
+	s.beginHistory()
 	return nil
 }
 
@@ -655,5 +656,6 @@ func (s *State) startCommandLine(text string) error {
 	}
 	s.cmdline = append(s.cmdline[:0], []rune(text)...)
 	s.mode = ModeCommandLine
+	s.beginHistory()
 	return nil
 }

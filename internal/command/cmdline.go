@@ -25,22 +25,30 @@ func (s *State) CommandLine() string { return string(s.cmdline) }
 
 // cmdlineKey は、コマンドラインモードのキーを 1 個処理する。
 //
-// 文字の追加、<BS>（空なら抜ける）、<CR>（実行）、<Esc>（取り消し）だけを扱う最小の行の編集である。
-// カーソルの移動や履歴といった行の編集は、表示と一緒に呼び出し側（internal/editor）が持つ想定で、
-// その場合は確定した文字列を ExecuteCommandLine へ渡す。
-// ここで最小の編集を持つのは、マクロの再生（@a）で記録した :s/a/b/<CR> のようなキーを、State の中だけで再生するためである。
+// 文字の追加、<BS>（空なら抜ける）、<CR>（実行）、<Esc>（取り消し）、<Up> と <Down>（入力の履歴をたどる。FR-447）だけを扱う
+// 最小の行の編集である。カーソルの移動は持たない（カーソルは常に行末にある）。
+// ここで行の編集を持つのは、マクロの再生（@a）で記録した :s/a/b/<CR> や :<Up><CR> のようなキーを、State の中だけで再生するためである。
+// 入力の履歴も、同じ理由でこの State が持つ（cmdhistory.go）。
+// 補完の候補の一覧を出している間の <Up> と <Down> は、呼び出し側（internal/editor の wildKey）が候補を選ぶのに使い、ここへは渡さない。
+//
+// <CR> と <Esc> で入力を終えた行は、入力の履歴に積む（pushHistory。FR-446）。空の行の <BS> で抜けたときは積まない。
 //
 // 検索（/ と ?）のパターンの入力も、同じ行の編集を使う。<CR> で検索を実行し、<Esc> と空の行の <BS> で、
 // 入力を始めたモード（ノーマルモードかビジュアルモード）へ戻る（startSearch）。
 // 検索のパターンの入力では、<C-g> と <C-t> で、打つたびの検索で出す一致を次と前の一致へ動かす（stepSearch。FR-153）。
 //
-// req: FR-01
+// req: FR-01, FR-446, FR-447
 func (s *State) cmdlineKey(k editcmd.Key) {
+	walk := k.Mod == 0 && (k.Code == editcmd.CodeUp || k.Code == editcmd.CodeDown)
+	s.noteHistoryKey(!walk)
 	switch {
 	case s.search != nil && k.Mod == editcmd.ModCtrl && k.Code == editcmd.CodeRune && (k.Rune == 'g' || k.Rune == 't'):
 		s.stepSearch(k.Rune == 'g')
 	case k.Mod != 0:
+	case walk:
+		s.walkHistory(k.Code == editcmd.CodeUp)
 	case k.Code == editcmd.CodeEsc:
+		s.pushHistory(s.CommandLineType(), string(s.cmdline))
 		if s.search != nil {
 			s.cancelSearch()
 			return
@@ -50,6 +58,8 @@ func (s *State) cmdlineKey(k editcmd.Key) {
 	case k.Code == editcmd.CodeEnter:
 		line := string(s.cmdline)
 		s.cmdline = s.cmdline[:0]
+		// 実行する前に積む（Vim と同じ）。:e のように別のバッファへ移るコマンドでも、移った先の State へ引き継ぐ（TakeOver）。
+		s.pushHistory(s.CommandLineType(), line)
 		if s.search != nil {
 			s.finishSearch(line)
 			return

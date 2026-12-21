@@ -136,14 +136,52 @@ func (r *remapper) lookup(mode mapMode, keys []editcmd.Key) (exact *mapping, lon
 	return exact, longer
 }
 
+// remapKey は、remapper が command.State へ渡すキーの 1 個である。
+type remapKey struct {
+	key editcmd.Key
+	// mapped は、キーマップの展開（登録の右辺）から入ったキーかである。false なら、利用者が打ったキーをそのまま渡す。
+	// コマンドラインの行を入力の履歴に積むかを決めるのに使う（command.State.SetKeyMapped。FR-446）。
+	mapped bool
+}
+
+// tagKeys は、キーの列 keys を、どれも mapped の値の remapKey の列にする。
+func tagKeys(keys []editcmd.Key, mapped bool) []remapKey {
+	out := make([]remapKey, len(keys))
+	for i, k := range keys {
+		out[i] = remapKey{key: k, mapped: mapped}
+	}
+	return out
+}
+
+// untagKeys は、remapKey の列からキーの列を取り出す。
+func untagKeys(keys []remapKey) []editcmd.Key {
+	out := make([]editcmd.Key, len(keys))
+	for i, k := range keys {
+		out[i] = k.key
+	}
+	return out
+}
+
 // feed は、キーを 1 個受け取り、command.State へ渡すキーの列を返す。登録の途中なら空を返す。
 func (r *remapper) feed(mode mapMode, k editcmd.Key) []editcmd.Key {
-	var out []editcmd.Key
+	return untagKeys(r.feedTagged(mode, k))
+}
+
+// flush は、溜めた列を確定させる（時間切れ、または続くキーで登録に進めなくなったとき）。
+func (r *remapper) flush() []editcmd.Key {
+	return untagKeys(r.flushTagged())
+}
+
+// feedTagged は、feed と同じく、キーを 1 個受け取り、command.State へ渡すキーの列を返す。
+// 各キーに、キーマップの展開から入ったかの印（remapKey.mapped）を付ける。
+func (r *remapper) feedTagged(mode mapMode, k editcmd.Key) []remapKey {
+	var out []remapKey
 	if len(r.pending) > 0 && mode != r.mode {
-		out = r.flush()
+		out = r.flushTagged()
 	}
+	typed := remapKey{key: k}
 	if mode == mapNone || len(r.maps[mode]) == 0 {
-		return append(out, k)
+		return append(out, typed)
 	}
 	r.mode = mode
 	seq := append(slices.Clone(r.pending), k)
@@ -154,35 +192,33 @@ func (r *remapper) feed(mode mapMode, k editcmd.Key) []editcmd.Key {
 		return out
 	case exact != nil:
 		r.pending = nil
-		return append(out, exact.rhs...)
+		return append(out, tagKeys(exact.rhs, true)...)
 	case len(r.pending) == 0:
-		return append(out, k)
+		return append(out, typed)
 	}
 	// 溜めた列は登録の接頭辞だったが、k で進めなくなった。溜めた列を確定させてから k を読み直す。
-	out = append(out, r.flush()...)
-	return append(out, r.feed(mode, k)...)
+	out = append(out, r.flushTagged()...)
+	return append(out, r.feedTagged(mode, k)...)
 }
 
-// flush は、溜めた列を確定させる（時間切れ、または続くキーで登録に進めなくなったとき）。
+// flushTagged は、flush と同じく溜めた列を確定させ、各キーに印（remapKey.mapped）を付けて返す。
 // 溜めた列の最も長い接頭辞が登録と一致すれば展開し、残りを読み直す。一致しなければ先頭の 1 個をそのまま渡し、残りを読み直す。
-func (r *remapper) flush() []editcmd.Key {
+func (r *remapper) flushTagged() []remapKey {
 	p := r.pending
 	r.pending = nil
 	if len(p) == 0 {
 		return nil
 	}
-	var out []editcmd.Key
 	rest := p[1:]
-	head := p[:1]
+	out := tagKeys(p[:1], false)
 	for i := len(p); i > 0; i-- {
 		if m, _ := r.lookup(r.mode, p[:i]); m != nil {
-			head, rest = m.rhs, p[i:]
+			out, rest = tagKeys(m.rhs, true), p[i:]
 			break
 		}
 	}
-	out = append(out, head...)
 	for _, k := range rest {
-		out = append(out, r.feed(r.mode, k)...)
+		out = append(out, r.feedTagged(r.mode, k)...)
 	}
 	return out
 }

@@ -54,6 +54,8 @@ func (s *State) Paste(text string) Result {
 		}
 	case ModeCommandLine:
 		s.record(pasteKeys(text, true)...)
+		// 貼り付けは利用者の入力なので、打ったキーと同じく、行を履歴に積む印を立て、次の <Up> は貼った後の行で絞り込む（FR-446、FR-447）。
+		s.noteHistoryKey(true)
 		for _, r := range text {
 			if r == '\n' {
 				r = '\r'

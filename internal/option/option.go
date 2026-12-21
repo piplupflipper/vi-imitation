@@ -366,6 +366,11 @@ const (
 	// 最後の行に描く。補完の候補の一覧は、入力の枠のすぐ下に、枠と同じ幅で描く（FR-217）。描くたびに読む。
 	// Vim と Neovim に対応する設定は無いので、:set の別名は作らない。
 	CommandLinePopup = "commandLine.popup"
+	// CommandLineHistorySize は、コマンドライン（:）と検索（/、?）の入力の履歴に残す件数の上限である（FR-448。Vim の 'history'）。
+	// 範囲はエディタ全体で、コマンドラインと検索の履歴のそれぞれに効く。既定は Vim に同梱の defaults.vim と同じ 200、範囲は Vim と同じ
+	// 0 から 10000 で、0 なら履歴を残さない。履歴に積むたびと、<Up> と <Down> でたどるたびに読み、上限を下げたときに溢れた分は
+	// 古いほうから捨てる。
+	CommandLineHistorySize = "commandLine.historySize"
 	// CompletionMenuHeight は、補完の候補の一覧（ポップアップの一覧）に出す行の数の上限である（FR-197。Vim の 'pumheight'）。
 	// 0 なら画面に収まるだけ出す（Vim と同じ）。範囲は 0 から 9999 である（scroll.margin と同じ上限）。描くたびに読む。
 	// 名前をコマンドラインの下に置かないのは、後に作るインサートモードの補完の一覧も同じ上限を使うためである（Vim の 'pumheight' と同じ）。
@@ -453,6 +458,8 @@ var defs = []Def{
 	{Name: CommandLineCompleteMode, Type: String, Scope: ScopeEditor, Default: StringValue("full"), Words: CompleteModeWords},
 	{Name: CommandLineCompleteIgnoreCase, Type: Bool, Scope: ScopeEditor, Default: BoolValue(false)},
 	{Name: CommandLinePopup, Type: Bool, Scope: ScopeEditor, Default: BoolValue(false)},
+	// 既定はオーナーの決め（#733）で、Vim に同梱の defaults.vim の値。Vim 9.1 の -u NONE は 50、Neovim 0.12.5 は 10000 である。
+	{Name: CommandLineHistorySize, Type: Int, Scope: ScopeEditor, Default: IntValue(200), Range: &IntRange{Min: 0, Max: 10000}},
 	{Name: CompletionMenuHeight, Type: Int, Scope: ScopeEditor, Default: IntValue(0), Range: &IntRange{Min: 0, Max: 9999}},
 	{Name: CompletionEnabled, Type: Bool, Scope: ScopeBuffer, Default: BoolValue(true)},
 	{Name: CompletionAuto, Type: Bool, Scope: ScopeEditor, Default: BoolValue(true)},

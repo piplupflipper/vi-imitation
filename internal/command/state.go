@@ -241,7 +241,13 @@ type State struct {
 	insert      insertState
 	visual      visualState
 	cmdline     []rune
-	search      *pendingSearch // / か ? でパターンを入力している間の値。Ex コマンドの入力中は nil
+	// hist は、コマンドラインと検索の入力の履歴である（cmdhistory.go。FR-446）。TakeOverShared で引き継ぐ。
+	hist histories
+	// walk は、入力している行の、履歴をたどる状態である（cmdhistory.go。FR-447）。引き継がない。
+	walk histWalk
+	// keyMapped は、処理しているキーが、利用者のキーマップの展開から入ったキーかである（SetKeyMapped）。
+	keyMapped bool
+	search    *pendingSearch // / か ? でパターンを入力している間の値。Ex コマンドの入力中は nil
 	// searchGen は、/ か ? の入力を始めた回数である（pendingSearch.gen）。
 	searchGen uint64
 	// searchSteps は、<CR> で決めた / と ? を実行している間だけ、<C-g> と <C-t> で動かした数を持つ（finishSearch。request が読む）。

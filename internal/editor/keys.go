@@ -316,19 +316,26 @@ func (e *Editor) handleKey(k editcmd.Key) {
 	// 利用者がコマンドラインで打ったキー（:acp.prompt ...<CR> の <CR>）かを覚える。afterKey が、拡張機能のコマンドの後に
 	// 記録した問いを出してよいかを決めるのに使う。キーマップの展開で入ったコマンドラインは、利用者のキーがノーマルモードなので数えない。
 	e.fromCmdline = e.cur.state.Mode() == command.ModeCommandLine
-	e.feedMapped(e.remap.feed(e.mapMode(), k))
+	e.feedMapped(e.remap.feedTagged(e.mapMode(), k))
 }
 
 // feedMapped は、キーマップを通した後のキーの列を、1 個ずつ command.State へ渡す。キーが失敗したら残りを捨てる。
 // 途中のキーで外部のコマンド（:{range}! と :r !）を始めたか、再生中の拡張機能の結果を待ち始めたら、残りのキーを待ちに持たせ、
 // 終わった後に、再び展開せずに続ける（Vim はコマンドが終わってから展開の残りを実行する）。
-func (e *Editor) feedMapped(keys []editcmd.Key) {
+// キーマップの展開から入ったキー（remapKey.mapped）は、そのことを State へ知らせる（command.State.SetKeyMapped。FR-446）。
+//
+// req: FR-446
+func (e *Editor) feedMapped(keys []remapKey) {
 	for i, k := range keys {
 		if e.dismissIntro() {
 			// 展開の途中の :intro の案内は、展開の次のキーで消し、そのキーは使わない（Neovim の plain_vgetc が先行入力から読むのと同じ。intro.go）。
 			continue
 		}
-		ok := e.feedKey(k)
+		// キーで別のバッファへ移っても、知らせた State の印を戻す。
+		st := e.cur.state
+		st.SetKeyMapped(k.mapped)
+		ok := e.feedKey(k.key)
+		st.SetKeyMapped(false)
 		if h := e.suspension(); h != nil {
 			h.mapped = append(h.mapped, keys[i+1:]...)
 			return
@@ -370,7 +377,7 @@ func (e *Editor) handlePaste(text string) {
 		return
 	}
 	e.message = noMessage
-	e.feedMapped(e.remap.flush())
+	e.feedMapped(e.remap.flushTagged())
 	if h := e.suspension(); h != nil {
 		// 貼り付けの前に確定させたキーで外部のコマンドか再生中の拡張機能の待ちを始めたら、貼り付けは終わった後に入れる。
 		h.paste = text
@@ -384,7 +391,7 @@ func (e *Editor) handlePaste(text string) {
 
 // flushKeys は、曖昧なキーの列を、時間切れとして確定させて実行する。
 func (e *Editor) flushKeys() {
-	e.feedMapped(e.remap.flush())
+	e.feedMapped(e.remap.flushTagged())
 	if e.suspension() == nil {
 		_ = e.handleResult(e.cur, e.cur.state.Flush()) // 失敗は handleResult が知らせる
 	}
