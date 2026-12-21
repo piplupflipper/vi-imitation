@@ -1145,6 +1145,7 @@ Vim の `<C-p>`、`<C-n>`（絞り込まずにたどる）、`q:`、`:history` �
 server を終えるときに状態の置き場の `state.json`（[アンドゥの履歴とカーソルの位置を残す](#アンドゥの履歴とカーソルの位置を残す)と同じ置き場）へ書き、次に起動したときに読む。
 動いている間は書かず、ほかの server が残した履歴も読み直さない。
 tmux の window ごとの server が別々に終えても、互いの履歴は消えず、次の起動では積んだ時刻の順に並ぶ。
+ただし、残す件数は終える server の `commandLine.historySize` で切るので、`:set history=0` の server が終えると、ほかの server が残した履歴も消え、上限を下げた server が終えると、全体がその件数に切られる（Vim と Neovim と同じ）。
 残さないときは、設定の `commandLine.historyPersist` を `false` にする（読みも書きもしない）。
 
 ### コマンドラインを画面の上に出す

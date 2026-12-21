@@ -75,11 +75,20 @@ func (s *State) SetHistories(cmd, search []HistoryEntry) {
 }
 
 // uniqueHistory は、古い順の並び l から、同じ中身（sameEntry）の行のうち最も新しいもの（後ろのもの）以外を除いた並びを返す。
-// 空の行も除く。
+// 空の行も除く。起動のときに上限（10000）までの件数にかけるので、各行の最後の位置を map で 1 回で求め、線形の時間で除く
+// （PR #740 のレビューの必須 1。後ろの全部を探す形は件数の 2 乗の時間で、10000 件で起動が約 0.37 秒延びた）。
 func uniqueHistory(l []HistoryEntry) []HistoryEntry {
-	out := make([]HistoryEntry, 0, len(l))
+	type key struct {
+		text  string
+		delim rune
+	}
+	last := make(map[key]int, len(l))
 	for i, e := range l {
-		if e.Text == "" || slices.ContainsFunc(l[i+1:], func(x HistoryEntry) bool { return sameEntry(x, e) }) {
+		last[key{e.Text, e.Delim}] = i
+	}
+	out := make([]HistoryEntry, 0, len(last))
+	for i, e := range l {
+		if e.Text == "" || last[key{e.Text, e.Delim}] != i {
 			continue
 		}
 		out = append(out, e)

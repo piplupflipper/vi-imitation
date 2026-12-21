@@ -50,6 +50,14 @@ type historyData struct {
 	Search []historyRecord `json:"search"`
 }
 
+// historyRaw は、historyData を読むときの形である。記録を 1 件ずつ読み、形の違う記録（欄の型が違うなど）だけを読み飛ばすために、
+// 記録を JSON のまま受ける（readHistoryItem）。項目の data がオブジェクトでないか、cmd と search が配列でなければ、項目全体を
+// 壊れたもの（State.Item の ok が偽）として、読むときは無いものとし、書くときは捨てて書き直す。
+type historyRaw struct {
+	Cmd    []json.RawMessage `json:"cmd"`
+	Search []json.RawMessage `json:"search"`
+}
+
 // historyRecord は、historyData の 1 件である。
 type historyRecord struct {
 	Text   string `json:"text"`
@@ -60,7 +68,8 @@ type historyRecord struct {
 // LoadHistory は、置き場 dir の state.json から、コマンドラインと検索の入力の履歴を読む（FR-449）。
 // state.json が無い、読めない、壊れている、項目が無い、項目が新しい版のもの（ErrNewerItem）であるときは、空の履歴を返し、
 // 無い以外の誤りを err で返す（呼び出し側は、起動を止めずに、空の履歴で始める）。
-// 壊れた記録（区切りの文字が / と ? と空のどれでもない、text が空）は読み飛ばす。
+// 壊れた記録（オブジェクトでない、欄の型が違う、区切りの文字が / と ? と空のどれでもない、text が空）は読み飛ばす
+// （SaveHistory も同じ記録を読み飛ばし、書き戻さない）。
 //
 // req: FR-449
 func LoadHistory(dir string) (Histories, error) {
@@ -68,11 +77,36 @@ func LoadHistory(dir string) (Histories, error) {
 	if err != nil {
 		return Histories{}, err
 	}
-	var d historyData
-	if ok, err := st.Item(HistoryItem, HistoryFormat, &d); !ok {
+	cmd, search, err := readHistoryItem(st)
+	if err != nil {
 		return Histories{}, err
 	}
-	return Histories{Cmd: fromRecords(d.Cmd, false), Search: fromRecords(d.Search, true)}, nil
+	return Histories{Cmd: fromRecords(cmd, false), Search: fromRecords(search, true)}, nil
+}
+
+// readHistoryItem は、st の HistoryItem の項目の記録を読む。LoadHistory と SaveHistory が同じ扱いで読むためにまとめた。
+//
+//   - 項目が新しい版なら ErrNewerItem を返す
+//   - 項目が無いか、壊れた項目（data がオブジェクトでない、cmd か search が配列でない）なら、記録は無いものとする
+//   - 記録は 1 件ずつ読み、形の違う記録（オブジェクトでない、欄の型が違う）だけを読み飛ばす
+func readHistoryItem(st *State) (cmd, search []historyRecord, err error) {
+	var raw historyRaw
+	if ok, err := st.Item(HistoryItem, HistoryFormat, &raw); !ok {
+		return nil, nil, err
+	}
+	return decodeRecords(raw.Cmd), decodeRecords(raw.Search), nil
+}
+
+// decodeRecords は、記録を 1 件ずつ読み、形の違う記録を読み飛ばす。
+func decodeRecords(raws []json.RawMessage) []historyRecord {
+	out := make([]historyRecord, 0, len(raws))
+	for _, raw := range raws {
+		var r historyRecord
+		if json.Unmarshal(raw, &r) == nil {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // SaveHistory は、server の入力の履歴 h を、置き場 dir の state.json へ、読み直した履歴と合わせて残す（FR-449）。
@@ -81,17 +115,18 @@ func LoadHistory(dir string) (Histories, error) {
 // 同じ state.json を、tmux の window ごとの server が書く。後から書いた server が先に書いた server の履歴を消さないよう、
 // UpdateState の中で、読み直した履歴と h を MergeHistory で合わせて書く。ほかの項目は消さない。
 // 項目が新しい版で書かれていれば、書かずに ErrNewerItem を返す（呼び出し側は警告にしない）。
+// 読み直した履歴の扱いは LoadHistory と同じで、壊れた記録は読み飛ばして書き戻さず、壊れた項目は無いものとして書き直す。
 //
 // req: FR-449
 func SaveHistory(dir string, h Histories, limit int) error {
 	return UpdateState(dir, func(st *State) error {
-		var old historyData
-		if _, err := st.Item(HistoryItem, HistoryFormat, &old); err != nil {
+		oldCmd, oldSearch, err := readHistoryItem(st)
+		if err != nil {
 			return err
 		}
 		d := historyData{
-			Cmd:    toRecords(MergeHistory(fromRecords(old.Cmd, false), h.Cmd, limit), false),
-			Search: toRecords(MergeHistory(fromRecords(old.Search, true), h.Search, limit), true),
+			Cmd:    toRecords(MergeHistory(fromRecords(oldCmd, false), h.Cmd, limit), false),
+			Search: toRecords(MergeHistory(fromRecords(oldSearch, true), h.Search, limit), true),
 		}
 		return st.SetItem(HistoryItem, HistoryFormat, d)
 	})
@@ -144,7 +179,7 @@ func MergeHistory(file, mine []HistoryEntry, limit int) []HistoryEntry {
 }
 
 // fromRecords は、state.json の記録を履歴の行にする。search が false（コマンドラインの履歴）なら、区切りの文字を ':' にする。
-// 壊れた記録は読み飛ばす。
+// 壊れた記録（text が空、区切りの文字が違う）は読み飛ばす。形の違う記録は readHistoryItem が読み飛ばしている。
 func fromRecords(recs []historyRecord, search bool) []HistoryEntry {
 	out := make([]HistoryEntry, 0, len(recs))
 	for _, r := range recs {

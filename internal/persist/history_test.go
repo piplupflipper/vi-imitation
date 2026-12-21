@@ -222,6 +222,36 @@ func TestHistoryBadRecords(t *testing.T) {
 		t.Errorf("正しくない UTF-8 の後の検索の履歴 = %q, want %q", histTexts(got.Search), want)
 	}
 
+	// 欄の型が違う記録は、読むときも書くときも読み飛ばす（PR #740 のレビューの推奨 1。読むと項目全体を捨て、書くと残していた）。
+	typed := `{"history": {"version": 1, "data": {"cmd": [{"text": "echo keep1", "timeMs": 1},` +
+		` {"text": "echo bad", "timeMs": "x"}, 5, {"text": "echo keep2", "timeMs": 3}], "search": []}}}`
+	if err := os.WriteFile(filepath.Join(dir, StateFileName), []byte(typed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := histTexts(mustLoadHistory(t, dir).Cmd), []string{":echo keep1", ":echo keep2"}; !slices.Equal(got, want) {
+		t.Errorf("型の違う記録の後の LoadHistory = %q, want %q", got, want)
+	}
+	mustSaveHistory(t, dir, Histories{Cmd: []HistoryEntry{hist("echo new", ':', 4)}})
+	if got, want := histTexts(mustLoadHistory(t, dir).Cmd), []string{":echo keep1", ":echo keep2", ":echo new"}; !slices.Equal(got, want) {
+		t.Errorf("型の違う記録の後の SaveHistory = %q, want %q", got, want)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, StateFileName)); err != nil || strings.Contains(string(data), "echo bad") {
+		t.Errorf("型の違う記録を書き戻した: %s, %v", data, err)
+	}
+
+	// 項目の形が違う（cmd が配列でない）ときは、項目全体を無いものとし、書くときは途中まで読めた記録も使わずに書き直す。
+	broken := `{"history": {"version": 1, "data": {"search": [{"text": "s1", "delim": "/", "timeMs": 1}], "cmd": "x"}}}`
+	if err := os.WriteFile(filepath.Join(dir, StateFileName), []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustLoadHistory(t, dir); len(got.Cmd) != 0 || len(got.Search) != 0 {
+		t.Errorf("壊れた項目の LoadHistory = %+v", got)
+	}
+	mustSaveHistory(t, dir, Histories{Cmd: []HistoryEntry{hist("echo new", ':', 4)}})
+	if got := mustLoadHistory(t, dir); !slices.Equal(histTexts(got.Cmd), []string{":echo new"}) || len(got.Search) != 0 {
+		t.Errorf("壊れた項目の後の SaveHistory = %q %q", histTexts(got.Cmd), histTexts(got.Search))
+	}
+
 	newer := `{"history": {"version": 99, "data": {"future": true}}}`
 	if err := os.WriteFile(filepath.Join(dir, StateFileName), []byte(newer), 0o600); err != nil {
 		t.Fatal(err)

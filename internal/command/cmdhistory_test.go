@@ -1,6 +1,8 @@
 package command
 
 import (
+	"fmt"
+	"math/rand/v2"
 	"slices"
 	"testing"
 	"time"
@@ -417,6 +419,66 @@ func TestSetHistories(t *testing.T) {
 	cmd[0].Text = "changed"
 	if got := histTexts(s, ':'); got[len(got)-1] != "b" {
 		t.Errorf("Histories の写しを書き換えると State の並びが変わった: %q", got)
+	}
+}
+
+// uniqueHistoryRef は、uniqueHistory の元の形（行ごとに後ろの全部を探す、件数の 2 乗の時間の形）である。
+// 線形の時間にした uniqueHistory と結果が同じかを確かめるのに使う。
+func uniqueHistoryRef(l []HistoryEntry) []HistoryEntry {
+	out := make([]HistoryEntry, 0, len(l))
+	for i, e := range l {
+		if e.Text == "" || slices.ContainsFunc(l[i+1:], func(x HistoryEntry) bool { return sameEntry(x, e) }) {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// uniqueHistory を線形の時間にしても、重複と空の行を含む並びで、元の形と同じ結果になる。
+// SetHistories の結果（重複を除いてから上限で切る）も、元の形で除いてから切ったものと同じになる。
+// 10000 件ずつの並びでも、SetHistories は件数の 2 乗の時間にならない（元の形は 10000 件で約 0.37 秒かかった）。
+//
+// req: FR-449
+func TestSetHistoriesUnique(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // テストの入力を作るだけで、暗号には使わない
+	for round := range 200 {
+		n := rng.IntN(60)
+		var l []HistoryEntry
+		for i := range n {
+			e := HistoryEntry{Text: fmt.Sprint(rng.IntN(15)), Time: time.Unix(int64(i), 0)}
+			if rng.IntN(10) == 0 {
+				e.Text = ""
+			}
+			e.Delim = []rune{'/', '?', 0}[rng.IntN(3)]
+			l = append(l, e)
+		}
+		if got, want := uniqueHistory(l), uniqueHistoryRef(l); !slices.Equal(got, want) {
+			t.Fatalf("%d 回目: uniqueHistory = %v, want %v", round, got, want)
+		}
+		s := setup(t, "|abc")
+		o := fakeOptions{vs: &option.Values{}}
+		s.Ex.Options = o
+		limit := rng.IntN(20)
+		o.set(t, option.CommandLineHistorySize, option.IntValue(limit))
+		s.SetHistories(nil, l)
+		want := uniqueHistoryRef(l)
+		trimHistory(&want, limit)
+		if !slices.Equal(s.hist.search, want) {
+			t.Fatalf("%d 回目: SetHistories（上限 %d）= %v, want %v", round, limit, s.hist.search, want)
+		}
+	}
+
+	big := make([]HistoryEntry, 10000)
+	for i := range big {
+		big[i] = HistoryEntry{Text: fmt.Sprint("echo ", i), Time: time.Unix(int64(i), 0)}
+	}
+	s := setup(t, "|abc")
+	start := time.Now()
+	s.SetHistories(big, slices.Clone(big))
+	// 上限は、-race と make check の負荷の下でも線形の形が収まり、2 乗の形（-race の無い本体の起動で約 0.37 秒）が収まらない値にした。
+	if d := time.Since(start); d > 250*time.Millisecond {
+		t.Errorf("10000 件ずつの SetHistories に %v かかった", d)
 	}
 }
 
