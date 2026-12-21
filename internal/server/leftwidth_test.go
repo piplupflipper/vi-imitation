@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/piplupflipper/vi-imitation/internal/editor"
 	"github.com/piplupflipper/vi-imitation/internal/mux"
 	"github.com/piplupflipper/vi-imitation/internal/mux/muxtest"
 	"github.com/piplupflipper/vi-imitation/internal/protocol"
@@ -39,7 +42,7 @@ func TestLeftWidths(t *testing.T) {
 	}
 	w.join(1, "t7", 200)
 	w.join(4, "t8", 30)
-	w.opened("t7", "t9")
+	w.opened("t7", "t9", nil)
 	w.join(2, "t9", 100)
 	w.resize(2, 90)
 	w.resize(1, 150)
@@ -53,7 +56,7 @@ func TestLeftWidths(t *testing.T) {
 		t.Errorf("take = %+v, %q, want %+v, restore", r, why, want)
 	}
 	// 次の版を開いたら置き換える。版の client が繋ぐ前なら、待たずに分からないと答える。
-	w.opened("t7", "t10")
+	w.opened("t7", "t10", nil)
 	start := time.Now()
 	if r, why := w.take(ctx, "t7", time.Second); why != "unknown" || !reflect.DeepEqual(r, mux.SplitRestore{}) || time.Since(start) > 200*time.Millisecond {
 		t.Errorf("版の client が繋ぐ前の take = %+v, %q（%v）, want 零値, unknown, 待たない", r, why, time.Since(start))
@@ -72,7 +75,7 @@ func TestLeftWidths(t *testing.T) {
 	none.join(1, "t7", 1)
 	none.resize(1, 1)
 	none.leave(1)
-	none.opened("t7", "t9")
+	none.opened("t7", "t9", nil)
 	if _, why := none.take(ctx, "t7", time.Second); why != "none" {
 		t.Errorf("nil の take = %q, want none", why)
 	}
@@ -89,7 +92,7 @@ func TestLeftWidthsUserClosed(t *testing.T) {
 	now := fakeClock(w)
 	w.join(1, "t7", 172)
 	w.join(4, "t8", 39)
-	w.opened("t7", "t9")
+	w.opened("t7", "t9", nil)
 	w.join(2, "t9", 172)
 	// 開いている間に、利用者が木と版の境目を動かす（木が 49 桁に広がる）。
 	w.resize(4, 49)
@@ -104,7 +107,7 @@ func TestLeftWidthsUserClosed(t *testing.T) {
 		t.Errorf("take = %+v, %q, want %+v（広がる前の幅）, restore", r, why, want)
 	}
 	// 狭まった知らせ（閉じた版の幅を受け取ったのではない）は、そのまま覚える。
-	w.opened("t7", "t10")
+	w.opened("t7", "t10", nil)
 	w.join(3, "t10", 100)
 	*now = now.Add(10 * time.Second)
 	w.resize(1, 160)
@@ -120,9 +123,12 @@ func TestLeftWidthsUserClosed(t *testing.T) {
 // req: FR-449
 func TestLeftWidthsTakeWaits(t *testing.T) {
 	w := newLeftWidths()
+	now := fakeClock(w)
 	w.join(1, "t7", 150)
-	w.opened("t7", "t9")
+	w.opened("t7", "t9", nil)
 	w.join(2, "t9", 90)
+	// 分割が終わってから leftWidthRecent より後に閉じる（すぐ閉じた初めての分割は覚えない。TestLeftWidthsQuickReopen）。
+	*now = now.Add(5 * time.Second)
 	go func() {
 		time.Sleep(50 * time.Millisecond)
 		w.leave(2)
@@ -131,7 +137,7 @@ func TestLeftWidthsTakeWaits(t *testing.T) {
 		!reflect.DeepEqual(r, mux.SplitRestore{New: 90, Target: 150, Gone: "t9", Others: map[string]int{}}) {
 		t.Errorf("take = %+v, %q, want 90 と 150, restore", r, why)
 	}
-	w.opened("t7", "t10")
+	w.opened("t7", "t10", nil)
 	w.join(3, "t10", 90)
 	start := time.Now()
 	if r, why := w.take(context.Background(), "t7", 100*time.Millisecond); why != "open" || !reflect.DeepEqual(r, mux.SplitRestore{}) {
@@ -139,6 +145,119 @@ func TestLeftWidthsTakeWaits(t *testing.T) {
 	}
 	if d := time.Since(start); d < 100*time.Millisecond || d > time.Second {
 		t.Errorf("待った長さ = %v, want 100 ms ほど", d)
+	}
+}
+
+// 版を開き直す（幅を戻す分割）と、0.3 秒後に版が閉じる、をくり返す（#735。PR #739 の再レビューの必須 1）。分割の途中と mod の合わせの
+// 知らせ（半分に割った 84 桁、合わせた後の 172 桁）は、版が閉じる直前の 1 秒の内に届くが、覚えるのはその分割の結果の桁である。
+// 5 回くり返しても、戻す幅はファイル 172 桁、版 172 桁のままである（直す前は、広がる前の 84 桁を覚え、ファイルが狭まり続けた）。
+// 初めての分割（幅を戻さない）の後 1 秒の内に版が閉じたら、幅を覚えない（次は半分に割る）。
+//
+// req: FR-449
+func TestLeftWidthsQuickReopen(t *testing.T) {
+	ctx := context.Background()
+	w := newLeftWidths()
+	now := fakeClock(w)
+	w.join(1, "t1", 172)
+	w.join(2, "t2", 39)
+	// 初めての分割の後、すぐ版が閉じる。
+	w.opened("t1", "t9", nil)
+	w.join(9, "t9", 172)
+	*now = now.Add(300 * time.Millisecond)
+	w.leave(9)
+	if r, why := w.take(ctx, "t1", time.Second); why != "none" {
+		t.Fatalf("すぐ閉じた初めての分割の後の take = %+v, %q, want none", r, why)
+	}
+	// 初めての分割の後、2 秒後に閉じる。閉じる直前の幅を覚える。
+	*now = now.Add(5 * time.Second)
+	w.opened("t1", "t10", nil)
+	w.join(10, "t10", 172)
+	*now = now.Add(2 * time.Second)
+	w.leave(10)
+	want := mux.SplitRestore{New: 172, Target: 172, Gone: "t10", Others: map[string]int{"t2": 39}}
+	if r, why := w.take(ctx, "t1", time.Second); why != "restore" || !reflect.DeepEqual(r, want) {
+		t.Fatalf("take = %+v, %q, want %+v", r, why, want)
+	}
+	for i := range 5 {
+		ver := fmt.Sprintf("t%d", 11+i)
+		id := editor.ClientID(11 + i)
+		r, _ := w.take(ctx, "t1", time.Second)
+		// 開き直す分割の途中の知らせ: 半分に割った直後の桁。
+		w.join(id, ver, 84)
+		w.resize(1, 84)
+		*now = now.Add(100 * time.Millisecond)
+		// 分割が終わる（mod の合わせの結果はファイル 172 桁、版 172 桁）。
+		w.opened("t1", ver, &splitResult{newCols: r.New, fromCols: r.Target})
+		// 合わせた後の知らせが、分割の後に遅れて届く。
+		*now = now.Add(50 * time.Millisecond)
+		w.resize(1, 172)
+		w.resize(id, 172)
+		*now = now.Add(300 * time.Millisecond)
+		w.leave(id)
+		want := mux.SplitRestore{New: 172, Target: 172, Gone: ver, Others: map[string]int{"t2": 39}}
+		if got, why := w.take(ctx, "t1", time.Second); why != "restore" || !reflect.DeepEqual(got, want) {
+			t.Fatalf("%d 回目の後の take = %+v, %q, want %+v", i+1, got, why, want)
+		}
+	}
+}
+
+// 開き直してから 2 秒後に利用者が境目を動かし（ファイルを 150 桁、版を 194 桁）、その後に版が閉じたら、動かした後の幅を覚える
+// （#735。分割の結果を使うのは、分割が終わってから 1 秒の内に閉じたときだけ）。
+//
+// req: FR-449
+func TestLeftWidthsDragAfterReopen(t *testing.T) {
+	w := newLeftWidths()
+	now := fakeClock(w)
+	w.join(1, "t1", 172)
+	w.opened("t1", "t9", &splitResult{newCols: 172, fromCols: 172})
+	w.join(9, "t9", 172)
+	*now = now.Add(2 * time.Second)
+	w.resize(1, 150)
+	w.resize(9, 194)
+	*now = now.Add(2 * time.Second)
+	w.leave(9)
+	want := mux.SplitRestore{New: 194, Target: 150, Gone: "t9", Others: map[string]int{}}
+	if r, why := w.take(context.Background(), "t1", time.Second); why != "restore" || !reflect.DeepEqual(r, want) {
+		t.Errorf("take = %+v, %q, want %+v", r, why, want)
+	}
+}
+
+// restoreResult は、mod の結果の diag の f_end と n_est を、幅を戻す分割の結果にする。diag が無い、読めない、合わせを諦めた
+// （why が done でない）ときは、狙いの桁にする（#735）。
+//
+// req: FR-449
+func TestRestoreResult(t *testing.T) {
+	r := mux.SplitRestore{New: 172, Target: 172}
+	for _, tc := range []struct {
+		diag string
+		want splitResult
+	}{
+		{`{"why":"done","f_end":171,"n_est":173}`, splitResult{newCols: 173, fromCols: 171}},
+		{`{"why":"done","f_end":171}`, splitResult{newCols: 172, fromCols: 171}},
+		{`{"why":"no-new","f_end":84,"n_est":84}`, splitResult{newCols: 172, fromCols: 172}},
+		{`not json`, splitResult{newCols: 172, fromCols: 172}},
+		{``, splitResult{newCols: 172, fromCols: 172}},
+	} {
+		if got := restoreResult(json.RawMessage(tc.diag), r); *got != tc.want {
+			t.Errorf("restoreResult(%s) = %+v, want %+v", tc.diag, *got, tc.want)
+		}
+	}
+}
+
+// 分割したペインの部品の client（KindPane。変更ファイルの木）は、幅を覚える（閉じた版の幅を受け取ったペインとして others に入る）。
+// 中央のポップアップの部品の client は覚えない（#735。PR #739 の再レビューの推奨 1）。
+//
+// req: FR-449
+func TestNewComponentTermWatchesPane(t *testing.T) {
+	s := &Server{leftWidths: newLeftWidths(), log: slog.New(slog.DiscardHandler)}
+	pane, pid := s.newComponentTerm(protocol.Hello{Kind: protocol.KindPane, Pane: "t8", Width: 39, View: 1})
+	popup, _ := s.newComponentTerm(protocol.Hello{Kind: protocol.KindPopup, Pane: "t7", Width: 80, View: 2})
+	if pane.onWidth == nil || pane.onGone == nil || popup.onWidth != nil {
+		t.Fatalf("onWidth と onGone = %v %v、ポップアップ %v, want ペインだけ入れる", pane.onWidth != nil, pane.onGone != nil, popup.onWidth != nil)
+	}
+	pane.onWidth(45)
+	if c := s.leftWidths.clients[pid]; c.pane != "t8" || c.cols != 45 || len(s.leftWidths.clients) != 1 {
+		t.Errorf("覚えた client = %+v, want t8 の 45 桁だけ", s.leftWidths.clients)
 	}
 }
 
@@ -217,8 +336,9 @@ func TestDiffSplitHerdrAppRestore(t *testing.T) {
 			t.Fatalf("splitPane = %v", err)
 		}
 	}
-	// 最初の版を開く。前の版を知らないので restore は無い。
+	// 最初の版を開く。前の版を知らないので restore は無い。初めての分割の後 1 秒の内に閉じた版の幅は覚えないので、それより長く開いておく。
 	split(true)
+	time.Sleep(leftWidthRecent + 100*time.Millisecond)
 	// 版のペイン t9 の client（ここでは、繋いだまま残る編集の client で真似る）が繋ぎ、幅を知らせる。ファイルのペインの幅も変わる。
 	ver, err := protocol.Dial(sock)
 	if err != nil {

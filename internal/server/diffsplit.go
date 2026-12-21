@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -28,7 +29,8 @@ const splitTimeout = 2 * time.Second
 //
 // herdr app の中で、見比べの版のペイン（opts.Transient）を左に開くときは、同じ from のペインの左に前に開いた版のペインが閉じる直前の、
 // 版と from のペインの幅（leftWidths。#735）を mux.SplitOptions.Restore に入れ、mod に割った後の幅をそれに合わせさせる。
-// 前の版のペインの client がまだ終わっていなければ、leftWidthWait まで待つ。開けたら、開いた版のペインを覚える。
+// 前の版のペインの client がまだ終わっていなければ、leftWidthWait まで待つ。開けたら、開いた版のペインと、幅を戻したならその結果の桁
+// （restoreResult）を覚える。
 // tmux と herdr（CLI）の中では、今までどおり Restore を入れない（tmux は層の中で左隣の幅を戻す）。
 //
 // req: FR-449
@@ -55,7 +57,7 @@ func (s *Server) splitPane(from, file, dir, token string, opts editor.SplitOptio
 	}
 	ctx, cancel := context.WithTimeout(s.muxContext(), splitWait(m))
 	defer cancel()
-	ctx, done := s.traceSplit(ctx, m, from)
+	ctx, done, tm := s.traceSplit(ctx, m, from)
 	mopts := mux.SplitOptions{
 		Target:    from,
 		Direction: splitDirection(opts.Direction),
@@ -79,7 +81,15 @@ func (s *Server) splitPane(from, file, dir, token string, opts editor.SplitOptio
 	pane, err := m.SplitPane(ctx, mopts)
 	done(err, traced...)
 	if keep && (err == nil || errors.Is(err, mux.ErrFocusAfterSplit)) {
-		s.leftWidths.opened(from, pane)
+		var result *splitResult
+		if mopts.Restore.New > 0 && mopts.Restore.Target > 0 {
+			var diag json.RawMessage
+			if tm != nil {
+				diag = tm.Diag
+			}
+			result = restoreResult(diag, mopts.Restore)
+		}
+		s.leftWidths.opened(from, pane, result)
 	}
 	if errors.Is(err, mux.ErrFocusAfterSplit) {
 		// ペインは開いて client も起動しているので、見比べ（とタブの引き取り）は続ける。フォーカスの位置だけが違う（PR #438 のレビューの推奨 2）。
@@ -87,6 +97,30 @@ func (s *Server) splitPane(from, file, dir, token string, opts editor.SplitOptio
 		return nil
 	}
 	return herdrHint(err)
+}
+
+// restoreResult は、幅を戻す分割（狙い r）が終わったときの、版とファイルのペインの桁を返す（#735。PR #739 の再レビューの必須 1）。
+// mod が結果の diag に合わせた後の桁（why が done のときの f_end と n_est）を書いていればそれを、書いていなければ（古い mod、合わせを
+// 諦めた、diag が読めない）狙いの桁を使う（オーケストレータの規則）。n_est は、mod が割った直後の桁と動かした桁から見積もった版の桁である。
+//
+// req: FR-449
+func restoreResult(diag json.RawMessage, r mux.SplitRestore) *splitResult {
+	res := &splitResult{newCols: r.New, fromCols: r.Target}
+	var d struct {
+		Why  string `json:"why"`
+		FEnd int    `json:"f_end"`
+		NEst int    `json:"n_est"`
+	}
+	if len(diag) == 0 || json.Unmarshal(diag, &d) != nil || d.Why != "done" {
+		return res
+	}
+	if d.FEnd > 0 {
+		res.fromCols = d.FEnd
+	}
+	if d.NEst > 0 {
+		res.newCols = d.NEst
+	}
+	return res
 }
 
 // splitDirection は、editor の分割の向き d を、端末多重化ソフトの層の向きにする。

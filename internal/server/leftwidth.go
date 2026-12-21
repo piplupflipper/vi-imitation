@@ -34,6 +34,8 @@ const leftWidthWait = 500 * time.Millisecond
 // 利用者が herdr app で版のペインを直接閉じた（client が端末の終わりで切れた）ときは、閉じた版の幅を受け取ったファイルのペインや木の
 // 幅の知らせが、版の client の終わりより先に届くことがある。版の client が生きている間の幅だけを覚えるため、終わる前の
 // leftWidthRecent の内に広がった client は、広がる前の幅を覚える（PR #739 のレビューの必須 1。オーケストレータの規則 3）。
+// ただし、版を開く分割が終わってから leftWidthRecent の内に版が閉じたときは、知らせ（分割と mod の合わせの途中の桁）を使わず、
+// 幅を戻す分割ならその結果の桁を覚え、戻さなかった分割なら覚えない（opened、leave。PR #739 の再レビューの必須 1）。
 //
 // 覚えた幅は server のプロセスの中だけに持つ。server を起動し直したら忘れ、次に版を閉じるまでは今までどおり半分に割る。
 // ポップアップの中の client（Hello.InPopup）の Pane は下のペインを指すので、数えない。
@@ -81,6 +83,15 @@ type leftWidthMemo struct {
 	newCols, fromCols int
 	// others は、版のペインの client が終わったときの、ほかの client のペインごとの幅である。
 	others map[string]int
+	// openedAt は、版を開く分割が終わった時刻である（opened）。result は、幅を戻す分割（Restore 付き）の結果の、版とファイルのペインの桁で、
+	// 幅を戻さなかった分割（初めての分割など）では nil である。
+	openedAt time.Time
+	result   *splitResult
+}
+
+// splitResult は、幅を戻す分割の結果の、版とファイルのペインの桁である（#735。PR #739 の再レビューの必須 1）。
+type splitResult struct {
+	newCols, fromCols int
 }
 
 func newLeftWidths() *leftWidths {
@@ -131,12 +142,22 @@ func (w *leftWidths) leave(id editor.ClientID) {
 		if m.closed || m.version != c.pane {
 			continue
 		}
-		f := w.colsLocked(from, id, now)
-		if c.cols <= 0 || f <= 0 {
+		n, f := c.cols, w.colsLocked(from, id, now)
+		if now.Sub(m.openedAt) < leftWidthRecent {
+			// 版を開く分割が終わってから leftWidthRecent の内に版が閉じた。この間に届く大きさの知らせは、分割と mod の合わせの途中の桁
+			// （半分に割った直後の桁など）でありうるので使わない。幅を戻す分割なら、その結果の桁を覚え、戻さなかった分割（初めての
+			// 分割など）なら覚えない（次は今までどおり半分に割る。オーケストレータの規則）。
+			if m.result == nil {
+				delete(w.memos, from)
+				continue
+			}
+			n, f = m.result.newCols, m.result.fromCols
+		}
+		if n <= 0 || f <= 0 {
 			delete(w.memos, from)
 			continue
 		}
-		m.closed, m.newCols, m.fromCols = true, c.cols, f
+		m.closed, m.newCols, m.fromCols = true, n, f
 		m.others = map[string]int{}
 		for oid, o := range w.clients {
 			if oid == id || o.pane == c.pane || o.pane == from || o.cols <= 0 {
@@ -174,8 +195,13 @@ func (w *leftWidths) paneLiveLocked(pane string) bool {
 	return false
 }
 
-// opened は、ペイン from の左に版のペイン version を開いたことを覚える（前に覚えた値は置き換える）。version が空なら、覚えた値を捨てる。
-func (w *leftWidths) opened(from, version string) {
+// opened は、ペイン from の左に版のペイン version を開く分割が終わったことを覚える（前に覚えた値は置き換える）。version が空なら、
+// 覚えた値を捨てる。result は、幅を戻す分割の結果の版とファイルのペインの桁で、戻さなかった分割では nil である。
+// 分割が終わってから leftWidthRecent の内に版が閉じたら、client の大きさの知らせでなく result を閉じる直前の幅にする（leave。
+// PR #739 の再レビューの必須 1。開き直してすぐ版が閉じると、mod の合わせで広がる前の半分の桁を覚え、ファイルのペインが狭まり続けた）。
+//
+// req: FR-449
+func (w *leftWidths) opened(from, version string, result *splitResult) {
 	if w == nil || from == "" {
 		return
 	}
@@ -185,7 +211,7 @@ func (w *leftWidths) opened(from, version string) {
 		delete(w.memos, from)
 		return
 	}
-	w.memos[from] = &leftWidthMemo{version: version}
+	w.memos[from] = &leftWidthMemo{version: version, openedAt: w.now(), result: result}
 }
 
 // take は、ペイン from の左に版を開き直すときに戻す幅を返す。why は、記録に書く、戻すかどうかの理由である。

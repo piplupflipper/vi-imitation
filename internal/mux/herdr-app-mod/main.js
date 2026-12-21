@@ -1306,7 +1306,8 @@ async function fitBorder(on, cur, { term, axis, now, target, grow, shrink, u, st
 //   got ほかのペインの { 端末: 受け取った桁 } と元のペインの file、sum 受け取った分の和、left_term 左隣とみた端末、left_target 左隣の狙い、
 //   mode（"exact" か "ratio"）、from_target 真ん中の境目で狙った元の端末の桁、unit 最初の 1 桁の px と出どころ、
 //   steps 動かした各回（moveBorder の 1 歩。border に "left" か "mid"。left の n は左隣の桁、mid の n は元の端末の桁）、left と mid 各境目の
-//   fitBorder の why、f_end と l_end 合わせた後の元の端末と左隣の桁（左隣は動かしたときだけ）、learned 測った 1 桁の px（測れたとき）、
+//   fitBorder の why、f_end と l_end 合わせた後の元の端末と左隣の桁（左隣は動かしたときだけ）、n_est 合わせた後の新しい端末の桁の見積もり
+//   （読まずに、割った直後の桁に左隣と元の端末から取った桁を足したもの。端数で 1 桁ずれうる）、learned 測った 1 桁の px（測れたとき）、
 //   ms 段ごとの長さ { read 割った後の読み取り, left, mid }（waitGone の待ちと元の端末の読み直しは gone の ms と src_ms）、
 //   why 終わり方（"done"、上の動かさない理由、"throw"）。
 // 合わせた後の新しい端末の桁は、結果を書いた後に読み、mod の記録の split_end の行の n_end に書く（handle）。
@@ -1439,6 +1440,9 @@ async function fitRestore(on, req, src, from, fromTerm, newPane, newTerm, cur, g
     diag.ms.mid = Date.now() - t0;
     diag.mid = b.why;
     diag.f_end = b.n;
+    // 合わせた後の版の桁の見積もり（割った直後の桁 + 左隣から取った桁 + 元のペインから取った桁）。本体の server は、開き直した版がすぐ
+    // 閉じたときに、これと f_end を閉じる直前の幅として覚える（PR #739 の再レビューの必須 1）。版の桁は読まない（結果の前に hc を待たせない）。
+    if (b.n != null) diag.n_est = n1 + (diag.l_end != null && left ? left.now - diag.l_end : 0) + (f1 - b.n);
     if (splitCell.w > 0 && splitCell.w !== cellBefore) diag.learned = Math.round(splitCell.w * 100) / 100;
     diag.why = "done";
     return diag;

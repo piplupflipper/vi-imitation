@@ -3490,8 +3490,64 @@ async function caseRestoreOldMod() {
   );
 }
 
+// 版を開き直し、0.3 秒後に版が閉じ、また開き直す、を 5 回くり返す（#735。PR #739 の再レビューの必須 1）。本体の server は、開き直してから
+// 1 秒の内に閉じた版では、client の大きさの知らせ（mod の合わせの途中の桁）でなく、mod が結果に書いた合わせた後の桁（diag の f_end と
+// n_est）を閉じる直前の幅として覚える。ここでは server の代わりに、前の回の結果の diag から次の restore を作る（木 t2 は server が部品の
+// client の知らせで知る今の桁）。ファイルと木は最初の閉じる直前の桁のまま、版は 1 桁の内であることを見る。n_est が無ければ落ちる。
+function quickCyclesCase(name, toLeft) {
+  return named(name, async () => {
+    reset({ sizes: {} });
+    const s = rowScene({ row: [{ id: "p2", term: "t2", cols: 39 }, { id: "p1", term: "t1", cols: 348 }] });
+    await start();
+    const o = await restoreOpen("v0", null);
+    if (!o.term) return check(`${name}: 最初の版が開く`, false, JSON.stringify(o.r.body));
+    const first = s.widths();
+    let ver = o.term;
+    let restore = restoreOf(first, ver);
+    for (let i = 1; i <= 5; i++) {
+      s.close(ver, toLeft);
+      const x = await restoreOpen(`v${i}`, restore);
+      const after = s.widths();
+      check(
+        `${name}: ${i} 回目に開き直しても、ファイル ${first.t1} 桁、木 ${first.t2} 桁のままで、版は ${first[o.term]} 桁と 1 桁の内`,
+        x.term && !x.r.body?.error && after.t1 === first.t1 && after.t2 === first.t2 && Math.abs(after[x.term] - first[o.term]) <= 1,
+        `after ${JSON.stringify(after)} restore ${JSON.stringify(restore)} diag ${JSON.stringify(x.d)}`,
+      );
+      if (!x.term) return;
+      check(`${name}: ${i} 回目の結果に f_end と n_est がある`, Number.isInteger(x.d?.f_end) && Number.isInteger(x.d?.n_est), JSON.stringify(x.d));
+      ver = x.term;
+      restore = { new: x.d?.n_est, from: x.d?.f_end, gone: ver, others: { t2: s.widths().t2 } };
+      await sleep(300);
+    }
+  });
+}
+
+// 本当の 1 桁が 6 px（mod の仮の見込みは 8 px）で、左隣を狭める 1 回目が行き過ぎる（#735。PR #739 の再レビューの推奨 1）。mod は左隣の
+// 桁を読み、左隣のペインの右の境目を右へ動かして戻すので、木は閉じる直前の 39 桁に戻る。戻す向き（grow）を外した写しでは、木が狭まったまま
+// 残る。境目は 24 px（4 桁）にする（32 px では約 5 桁で、割った直後の桁が半分の見込みを外れる。推奨 2）。
+async function caseRestoreOvershoot() {
+  reset({ sizes: {} });
+  const s = rowScene({ cw: 6, div: 24, row: [{ id: "p2", term: "t2", cols: 39 }, { id: "p1", term: "t1", cols: 348 }] });
+  await start();
+  const o = await restoreOpen("v0", null);
+  if (!o.term) return check("overshoot: 最初の版が開く", false, JSON.stringify(o.r.body));
+  const before = s.widths();
+  s.close(o.term, 1);
+  const x = await restoreOpen("v1", restoreOf(before, o.term));
+  const after = s.widths();
+  const back = (x.d?.steps ?? []).some((st) => st.border === "left" && st.pane === "left");
+  check(
+    "overshoot: 行き過ぎた左隣を戻し、木とファイルが閉じる直前の桁に戻る",
+    x.term && !x.r.body?.error && back && after.t2 === before.t2 && after.t1 === before.t1,
+    `before ${JSON.stringify(before)} after ${JSON.stringify(after)} diag ${JSON.stringify(x.d)}`,
+  );
+}
+
 const CASES = [
   ...RESTORE_CASES,
+  quickCyclesCase("caseRestoreQuickToTree", 1),
+  quickCyclesCase("caseRestoreQuickShared", 0.6),
+  caseRestoreOvershoot,
   shrinkCase("caseRestoreShrinkShared85", 0.6, 0.85),
   shrinkCase("caseRestoreShrinkToFile85", 0, 0.85),
   shrinkCase("caseRestoreShrinkToFile95", 0, 0.95),
