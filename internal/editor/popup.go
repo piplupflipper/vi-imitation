@@ -1248,8 +1248,9 @@ func floatLines(c ext.ViewComponent, expanded map[string]bool, icons *itemIcons)
 	return lines, rows, decs
 }
 
-// markdownLines は、Markdown の本文 text からコードの囲みの行を除いた行（ui.StripCodeFences と同じ規則）と、
+// markdownLines は、Markdown の本文 text からコードの囲みの行を除いた行（除く行の規則は ui.MarkdownText と同じ）と、
 // 色を付ける範囲 decs を除いた後の行の位置へずらしたものを返す（ext.ViewComponent.Highlights の契約。PR #242 のレビューの必須 3）。
+// ui.MarkdownText と違い、エスケープと文字参照は解かない。decs が元の本文のバイトの位置を指すので、文字を除くと色がずれる（#748）。
 // 始まりか終わりが除いた行にある範囲は捨てる。
 // from は、除いた後の行ごとの元の行の番号である（view/key の Cursor を元の行へ戻す。FR-412）。囲みの行しか無く、本体が空の行を
 // 1 つ置いたときは、その行の値を -1（元の行が無い）にする。
@@ -1673,7 +1674,8 @@ func (e *Editor) openLinesFloat(title string, lines []string, center bool) *floa
 // マクロの再生の途中のホバー（FR-19。#210）は、再生を止めて結果を待つ間に届いて出る（replayWait）。
 // 再生の残りのキーも command.State.KeysFed が数えるので、記録したときと同じく次のキーで消え、再生の後に残らない（#217、#224）。
 // <C-w>w でフォーカスを入れると、スクロールして読め、<Esc> で閉じる。
-// Markdown は、コードの囲みの行を除き、他の記法は整形しない（#151）。長い行は窓の幅で空白の位置で折り返す（#155）。
+// Markdown は、コードの囲みの行を除き、コードの外のエスケープと文字参照を解き、他の記法は整形しない（ui.MarkdownText。#151、#748）。
+// 長い行は窓の幅で空白の位置で折り返す（#155）。
 // 段階 3 では、バッファをカーソルのあるタブに持つ client の画面に出す（応答が届くまでに、別の client がキーを打っていてもよい。#215）。
 //
 // req: FR-30, FR-19, FR-68
@@ -1695,7 +1697,7 @@ func (e *Editor) showPopup(p ext.PopupShowParams) {
 		}
 		text := p.Text
 		if p.Format == ext.PopupMarkdown {
-			text = ui.StripCodeFences(text)
+			text = ui.MarkdownText(text)
 		}
 		if f := e.openTextFloat("", text, false); f != nil {
 			f.keys, f.trackKeys = bs.state.KeysFed(), true

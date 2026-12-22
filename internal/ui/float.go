@@ -58,24 +58,6 @@ func clearSplit(g *Grid, row, x0, x1 int) {
 	}
 }
 
-// StripCodeFences は、Markdown の本文から、コードの囲みの行（行頭の 3 つまでの空白の後に ``` か ~~~ が続く行。
-// CommonMark の fenced code block の開きと閉じ）を除き、囲みの中身の行は残す（#151）。
-// gopls のホバーは、宣言を ```go の囲みに入れて返すので、囲みの行がそのまま窓に出ていた。
-// 囲みの開きと閉じの対応は追わない。4 つ以上の ` で開いた囲みの中の ``` の行も除くが、ホバーの本文の宣言の囲みでは使われないと見て、簡単な方を選んだ。
-// ホバーの本文をテキストのバッファにする前に、internal/editor が呼ぶ。
-func StripCodeFences(s string) string {
-	lines := strings.Split(s, "\n")
-	out := lines[:0:0]
-	for _, l := range lines {
-		t := strings.TrimLeft(l, " ")
-		if len(l)-len(t) <= 3 && (strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~")) {
-			continue
-		}
-		out = append(out, l)
-	}
-	return strings.Join(out, "\n")
-}
-
 // drawFloat は、ポップアップ（Frame.Float）を、バッファの表示領域の上に浮かべて描く（基本設計 1.4。FR-68、FR-72）。
 // 窓の中のテキストは、窓の大きさの子の Renderer（Renderer.float）で描くので、バッファの表示領域と同じく、構文の色、選択、
 // 横と縦のスクロールが効く。子の Renderer は窓（Float.ID）ごとに作り直し、同じ窓の間はスクロールの位置を保つ。

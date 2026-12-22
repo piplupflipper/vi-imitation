@@ -5,8 +5,8 @@ package ui
 //
 // 窓は、一覧と同じカーソルの行の側に、一覧の右に置く。右に docMinWidth 列が取れなければ左に置き、どちらにも取れなければ出さない。
 // 縦は、一覧が下なら一覧の上端から下へ、一覧が上なら一覧の下端から上へ伸ばすので、カーソルの行に重ならない。
-// 本文は、ホバー（internal/editor の showPopup）と同じく、Markdown ならコードの囲みの行を除き（StripCodeFences）、窓の幅で
-// 空白の位置で折り返す（WrapText）。折り返しは窓の幅が決まる描画のときに行い、同じ本文と幅の間は覚えた行を使い回す。
+// 本文は、ホバー（internal/editor の showPopup）と同じく、Markdown ならコードの囲みの行を除いてコードの外のエスケープと文字参照を
+// 解き（MarkdownText）、窓の幅で空白の位置で折り返す（WrapText）。折り返しは窓の幅が決まる描画のときに行い、同じ本文と幅の間は覚えた行を使い回す。
 
 // 説明の窓の大きさ（仮。FR-427）。
 const (
@@ -23,7 +23,7 @@ const (
 type CompletionDoc struct {
 	// ID は、本文を見分ける番号である。本文が替わるたびに替わる（折り返した行を覚え直す鍵）。
 	ID uint64
-	// Text は、説明の本文である。Markdown なら、描くときにコードの囲みの行を除く。
+	// Text は、説明の本文である。Markdown なら、描くときに MarkdownText で窓に出す本文にする。
 	Text     string
 	Markdown bool
 	// Scroll は、窓の最初の行に出す、折り返した行の番号である。窓に収まる範囲に詰めて描く。
@@ -64,7 +64,7 @@ func (r *Renderer) docLines(d *CompletionDoc, width int) []string {
 	}
 	text := d.Text
 	if d.Markdown {
-		text = StripCodeFences(text)
+		text = MarkdownText(text)
 	}
 	c.id, c.width, c.tabStop, c.valid = d.ID, width, tabStop, true
 	c.lines = WrapText(text, width, tabStop)

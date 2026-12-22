@@ -41,11 +41,12 @@ const docCandNames = "dqfast,dqslow,dqhang,dqnone,dqfail,dqempty,dqlong"
 const docSlowDelay = 300 * time.Millisecond
 
 // dqlongDoc は、dqlong の説明の本文である（LSP の拡張機能と同じく、detail をコードの囲みにして先頭に置いた Markdown）。
+// 説明の行の _ は、言語サーバーと同じくエスケープする（#748）。
 var dqlongDoc = func() string {
 	var b strings.Builder
 	b.WriteString("```go\nfunc dqlong(x int) string\n```\n\n")
 	for i := range 40 {
-		fmt.Fprintf(&b, "説明の%02d行目。日本語の説明が続く。\n", i)
+		fmt.Fprintf(&b, "説明の%02d行目。my\\_valueの説明が続く。\n", i)
 	}
 	return b.String()
 }()
@@ -146,7 +147,8 @@ func (h *harness) resolveSentCount() (n uint64) {
 
 // 候補を選んでから completion.documentationDelayMs が経ったら、その候補の説明を一覧の右の窓に出す。窓を出している間に選ぶ候補を
 // 替えたら、待たずに、新しい候補の答えが届くまで前の説明を出したままにし、届いたら替える。説明の無い候補（解決ができない、
-// 解決が失敗した、説明が空）では出さない。Markdown の説明は、コードの囲みの行を除いて出す。一覧を閉じたら閉じる（FR-427、FR-434）。
+// 解決が失敗した、説明が空）では出さない。Markdown の説明は、コードの囲みの行を除き、エスケープを解いて出す（#748）。
+// 一覧を閉じたら閉じる（FR-427、FR-434）。
 //
 // req: FR-427, FR-434
 func TestInsertDocAutoShow(t *testing.T) {
@@ -186,7 +188,7 @@ func TestInsertDocAutoShow(t *testing.T) {
 	h.keys("<Tab>")
 	h.waitIDoc(dqlongDoc)
 	h.waitScreen("Markdown の説明", func(scr string) bool {
-		return strings.Contains(scr, "func dqlong(x int) string") && !strings.Contains(scr, "```") && strings.Contains(scr, "説明の00行目。")
+		return strings.Contains(scr, "func dqlong(x int) string") && !strings.Contains(scr, "```") && strings.Contains(scr, "説明の00行目。my_valueの説明")
 	})
 	// 選んでいない状態へ戻ったら閉じる。
 	h.keys("<Tab>")

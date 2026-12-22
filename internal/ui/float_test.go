@@ -164,22 +164,6 @@ func TestWrapWords(t *testing.T) {
 	}
 }
 
-// stripCodeFences は、行頭の 3 つまでの空白の後に ``` か ~~~ が続く行だけを除く（#151）。
-func TestStripCodeFences(t *testing.T) {
-	for _, tc := range []struct{ in, want string }{
-		{"```go\nfunc add(a, b int) int\n```", "func add(a, b int) int"},
-		{"```go\nfunc f()\n```\n\n---\n\ndoc `x`", "func f()\n\n---\n\ndoc `x`"},
-		{"~~~\nx\n~~~", "x"},
-		{"   ```\nx\n    ```", "x\n    ```"},
-		{"a ``` b", "a ``` b"},
-		{"", ""},
-	} {
-		if got := StripCodeFences(tc.in); got != tc.want {
-			t.Errorf("StripCodeFences(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-}
-
 // 改行を含むメッセージは、コマンドラインの行から上へ広げて描き、画面の半分を超える行は省いたことを書く。
 func TestGoldenMessageLines(t *testing.T) {
 	b := buffer.New("x\n")
