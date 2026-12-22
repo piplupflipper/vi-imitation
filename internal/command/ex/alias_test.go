@@ -297,6 +297,45 @@ func TestTabSplit(t *testing.T) {
 	}
 }
 
+// :buffer.saveWithoutFormat は、引数の無い :w と同じ書き出しに、保存の前の整形を飛ばす印を付けて返す。
+// 引数と範囲は取らず、名前は省略できない。"|" で続けた :q は、:w|q と同じく E37 にしない。:w には印を付けない。
+//
+// req: FR-452
+func TestSaveWithoutFormat(t *testing.T) {
+	tests := []struct {
+		cmdline  string
+		want     []Action
+		wantCode string
+	}{
+		{cmdline: "buffer.saveWithoutFormat", want: []Action{{Kind: ActionWrite, SkipHooks: true}}},
+		{cmdline: "buffer.saveWithoutFormat!", want: []Action{{Kind: ActionWrite, Force: true, SkipHooks: true}}},
+		{cmdline: "buffer.saveWithoutFormat|q", want: []Action{{Kind: ActionWrite, SkipHooks: true}, {Kind: ActionQuit}}},
+		{cmdline: "buffer.saveWithoutFormat|w", want: []Action{{Kind: ActionWrite, SkipHooks: true}, {Kind: ActionWrite}}},
+		{cmdline: "buffer.saveWithoutFormat b.txt", wantCode: "E488"},
+		{cmdline: "%buffer.saveWithoutFormat", wantCode: "E481"},
+		// 途中までの名前は、Vim の :buffer.name と同じく :buffer の引数として読む（書き出さない）。
+		{cmdline: "buffer.saveWithoutForma", want: []Action{{Kind: ActionBuffer, Buffer: BufferGo, Text: ".saveWithoutForma"}}},
+		{cmdline: "g/b/buffer.saveWithoutFormat", wantCode: "E319"},
+	}
+	for _, tt := range tests {
+		b := buffer.New("a\n")
+		if _, err := Execute(b, nil, 0, "s/a/b/"); err != nil {
+			t.Fatal(err)
+		}
+		res, err := Execute(b, nil, 0, tt.cmdline)
+		if code := errCode(t, err); code != tt.wantCode {
+			t.Errorf("%s: code = %q, want %q (err = %v)", tt.cmdline, code, tt.wantCode, err)
+			continue
+		}
+		if err == nil && !reflect.DeepEqual(res.Actions, tt.want) {
+			t.Errorf("%s: actions = %+v, want %+v", tt.cmdline, res.Actions, tt.want)
+		}
+	}
+	if !slices.Contains(Names(nil), Name{Full: saveWithoutFormatName, Short: saveWithoutFormatName}) {
+		t.Errorf("Names に %s が無い", saveWithoutFormatName)
+	}
+}
+
 // :tab.new は、引数が無ければ空のタブを開く動作を、ファイルがあれば :e と同じ動作を返す。名前は省略できない。
 //
 // req: FR-151

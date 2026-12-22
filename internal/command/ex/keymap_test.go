@@ -105,6 +105,7 @@ func TestKeymapCommandLine(t *testing.T) {
 		{name: "tab.new", args: `a\|b`, want: `tab.new a\|b`},
 		{name: "acp.prompt", args: "a | b", want: "acp.prompt a | b"},
 		{name: "tab.new", want: "tab.new"},
+		{name: "buffer.saveWithoutFormat", want: "buffer.saveWithoutFormat"},
 		{name: "finder.files", want: "finder.files"},
 		{name: "acp.prompt", args: "説明して", want: "acp.prompt 説明して"},
 		{name: "hover", want: "hover"},

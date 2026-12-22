@@ -131,6 +131,23 @@ func TestCmdlineCompleteFull(t *testing.T) {
 	h.keys("<Esc>")
 }
 
+// 点の前がほかのコマンドの名前と同じ buffer.saveWithoutFormat は、buffer と buffers の後ろに並ぶので、:buf<Tab><Tab> は :buffers になる。
+// 点の前がコマンドの名前でないもの（tab.new など）は、名前のバイトの順のままである。
+//
+// req: FR-195
+func TestCmdlineCompleteDottedName(t *testing.T) {
+	h := startCompletion(t, nil, nil)
+	h.keys(":buf<Tab>")
+	h.waitCmdline(":buf<Tab>", "buffer", "[buffer] buffers buffer.saveWithoutFormat")
+	h.keys("<Tab>")
+	h.waitCmdline(":buf<Tab><Tab>", "buffers", "buffer [buffers] buffer.saveWithoutFormat")
+	h.keys("<Tab>")
+	h.waitCmdline(":buf<Tab><Tab><Tab>", "buffer.saveWithoutFormat", "buffer buffers [buffer.saveWithoutFormat]")
+	h.keys("<Esc>:tab<Tab>")
+	h.waitCmdline(":tab<Tab>", "tab.new", "[tab.new] tab.send tab.sendall tab.split tabmove tabopen")
+	h.keys("<Esc>")
+}
+
 // オーナーの nvim の設定（longest:full,full と、大文字と小文字を区別しない）では、1 回目の <Tab> で共通の先頭まで入れて、
 // 何も選んでいない一覧を出し、2 回目からの <Tab> で候補を順に入れる。共通の先頭は大文字と小文字を区別して数えるので、
 // a に Alpha.txt と alpha2.go が当たると、語は伸びない（Neovim 0.12.5 と同じ）。

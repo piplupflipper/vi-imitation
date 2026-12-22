@@ -39,6 +39,7 @@
 | `:xall` | `:xa` |
 | `:bdelete` | `:bd` |
 | `:tabmove` | `:tabm` |
+| `:buffer.saveWithoutFormat` | 省略できない |
 | `:tab.new` | 省略できない |
 | `:tab.send` | 省略できない |
 | `:tab.sendall` | 省略できない |

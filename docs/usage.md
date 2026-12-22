@@ -527,7 +527,7 @@ Vim の `ggVG` と違い、カーソルは動かず、画面もスクロール�
 
 `command` に書けるのは次の名前で、省略形は書けない。
 
-- 本体の Ex コマンドの正規の名前（点を含む名前。`option.set`、`option.get`、`option.toggle`、`search.clearHighlight`、`tab.new`、`tab.send`、`tab.sendall`、`tab.split`、`terminal.popup`）
+- 本体の Ex コマンドの正規の名前（点を含む名前。`option.set`、`option.get`、`option.toggle`、`search.clearHighlight`、`buffer.saveWithoutFormat`、`tab.new`、`tab.send`、`tab.sendall`、`tab.split`、`terminal.popup`）
 - 拡張機能のコマンドの ID（`finder.files`、`acp.prompt`）と、LSP と DAP の操作の名前（`hover` など。[LSP と DAP の既定のキー](#lsp-と-dap-の既定のキー)の表の ID）
 
 別名（`set`、`nohlsearch`、`commandAliases` で足した別名）は書けない。別名は、コマンドラインで打つための入口である。
@@ -960,6 +960,7 @@ herdr と herdr app の中で通知が届くかは確かめていない。
 | コマンド | 動作 |
 |---|---|
 | `:w`、`:write`（`:w`） | バッファを書き出す。`:w ファイル` は別のファイルへ書く。`:w!` は既にあるファイルへも書く。範囲はバッファの全体（`:%w`）だけを書ける |
+| `:buffer.saveWithoutFormat`（省略できない） | 保存の前の整形をせずに、バッファを書き出す。`!` と、書き出す前の問いは `:w` と同じで、引数と範囲は取らない（[整形せずに保存する](#整形せずに保存する)） |
 | `:wq`（`:wq`） | 書き出してタブを閉じる |
 | `:x`、`:xit`（`:x`） | 変更があるか、ファイルを書いたときだけ書き出し、タブを閉じる |
 | `:q`、`:quit`（`:q`） | タブを閉じる。未保存の変更があれば E37 で断り、`:q!` は変更を捨てる。client の最後のタブを閉じると、その client が終わる |
@@ -3838,6 +3839,34 @@ pnpm の `node_modules/.bin/tsc` は、PATH の `node` を呼ぶシェルのス�
 | `willSaveTimeoutMs` を超えた | 待たずに書き換えずに書き出し、`拡張機能 formatter の整形が期限（1000 ms）を超えたので、整形を待たずに保存しました（期限は extensions.willSaveTimeoutMs）` と出す。括弧の中の値は設定した期限 |
 
 2026-11-21 に、同梱の `config.example.jsonc` の設定（当時は項目をコメントにしていなかった）で、biome 2.4.15、taplo 0.10.0、ruff 0.15.16、stylua 2.5.2、shfmt v3.12.0、fish_indent 4.9.3、rustfmt 1.9.0 を tmux の中で使い、`:w` で整形されることを確かめた。
+
+#### 整形せずに保存する
+
+1 回だけ整形せずに保存するには、`:buffer.saveWithoutFormat` を打つ（FR-452）。
+次の `:w` は、いつもどおり整形する。
+以後の保存をどれも整形しないなら、上の表の `formatOnSave` を `false` にする。
+
+同梱の `config.example.jsonc` は、`:SaveWithoutFormat` の別名を付けている（[Ex コマンドの別名を足す](#ex-コマンドの別名を足す)）。
+キーには、正規の名前で割り当てる。
+
+```jsonc
+{
+  "commandAliases": {
+    "SaveWithoutFormat": { "command": "buffer.saveWithoutFormat" },
+  },
+  "keymap": {
+    "normal": {
+      "<Leader>W": { "command": "buffer.saveWithoutFormat" },
+    },
+  },
+}
+```
+
+- 飛ばすのは整形だけではない。保存の前にバッファを書き換える拡張機能（宣言ファイルの `saveHook` が `true` のもの。整形ツール、LSP、自作の拡張機能）の編集を、すべて飛ばす
+- `!`、名前の無いバッファ（E32）、ファイルが外で変わっていたときの問いは、引数の無い `:w` と同じである。問いに `y` と答えた後の書き出しでも、権限を上げた書き出しでも、整形しない
+- 引数を書くと E488、範囲を書くと E481 になる。名前のあるバッファから別のファイルへ書く `:w ファイル` は、もともと整形しない
+- 名前の無いバッファの最初の保存だけを、整形せずに行う方法は無い（名前を付ける `:w ファイル` は整形する）
+- `|` で次のコマンドへ続けられる（`:SaveWithoutFormat|q`）
 
 #### 整形ツールの設定からのインデント
 

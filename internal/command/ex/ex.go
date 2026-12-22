@@ -15,6 +15,8 @@
 //	:[range]x[it][!] [file]    変更があるか file を指定したときだけ ActionWrite を返し、続けて ActionQuit を返す
 //	:e[dit][!] [file]    Action の ActionEdit を返す。file が無く（読み直し）、! が無く、未保存の変更があれば E37 で失敗する。
 //	                     file を開くのは新しいタブなので（FR-113）、file があれば未保存の変更を確かめない
+//	:buffer.saveWithoutFormat[!]  引数の無い :w と同じ ActionWrite に、保存の前の整形を飛ばす印（SkipHooks）を付けて返す（FR-452）。
+//	                     名前は省略できない
 //	:tab.new[!] [file]   file が無ければ、名前の無い空のバッファを新しいタブで開く ActionTabNew を返す（FR-151）。
 //	                     file があれば :e file と同じ ActionEdit を返す。名前は省略できない
 //	:tabm[ove] [N|+N|-N|$]  カーソルのあるタブを動かす ActionTabMove を返す（FR-65）
@@ -298,6 +300,9 @@ type Action struct {
 	// Force は、コマンドに "!" が付いていたかどうかである。
 	// ActionWrite では既存のファイルや読み取り専用のファイルへの上書き、ActionQuit と ActionEdit では未保存の変更の破棄を表す。
 	Force bool
+	// SkipHooks は、ActionWrite で、保存の前の拡張機能の編集（buffer/willSave。整形など）を飛ばすことを表す（:buffer.saveWithoutFormat。FR-452）。
+	// 書き込むかの問いの後に動作をやり直すときも、この印を付けたまま行う。
+	SkipHooks bool
 	// Extension と Command は、ActionExtCommand で、コマンドを宣言した拡張機能の ID と、コマンドの ID である。
 	Extension string
 	Command   string

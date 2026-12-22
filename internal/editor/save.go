@@ -270,7 +270,11 @@ func (e *Editor) doAction(bs *bufferState, a ex.Action) error {
 // バッファのファイルへ書くときは、! が無ければ、読み込んだ後にファイルが外で変わっていないかを先に確かめる（writeConflict）。
 // 変わっていれば errChangedOnDisk を返し、呼び出し側が書き込むかを問う。
 //
-// req: FR-08
+// a.SkipHooks（:buffer.saveWithoutFormat）なら、保存の流れのうち、拡張機能の保存の前の編集を飛ばす。
+// 書き込むかの問い（askWrite）に y と答えた後は、同じ a でここをやり直すので、そのときも飛ばす。
+// 権限を上げる問い（askElevate）に y と答えた後は、ここを通らずに、そのときのバッファの中身を書く（startElevatedSave）。
+//
+// req: FR-08, FR-452
 func (e *Editor) write(bs *bufferState, a ex.Action) error {
 	path := bs.path
 	if a.File != "" {
@@ -310,7 +314,7 @@ func (e *Editor) write(bs *bufferState, a ex.Action) error {
 			return err
 		}
 	}
-	return e.save(bs, path, false)
+	return e.save(bs, path, a.SkipHooks)
 }
 
 // save は、バッファを保存の流れ（基本設計 6.7）で path へ書き出す。path はバッファのファイルである。
