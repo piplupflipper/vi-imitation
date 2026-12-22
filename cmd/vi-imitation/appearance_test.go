@@ -16,7 +16,7 @@ import (
 
 // 同梱する設定の例（config.example.jsonc）は、誤り無く読め、見た目の項目がすべて描画に渡る。
 // keymap.insert の Emacs 風のキーは、本体の操作の ID として使える。
-// commandAliases の :tabedit（:tabe）と :tabnew は、拡張機能が無くても Ex コマンドの別名の表に足せる。
+// commandAliases の :tabedit（:tabe）と :tabnew と :SaveWithoutFormat は、拡張機能が無くても Ex コマンドの別名の表に足せる。
 //
 // req: FR-91, FR-92, FR-93, FR-126, FR-150
 func TestConfigExample(t *testing.T) {
@@ -33,7 +33,11 @@ func TestConfigExample(t *testing.T) {
 	if len(errs) != 0 {
 		t.Fatalf("設定の例の誤り: %v", errs)
 	}
-	if got, want := aliases.Added(), []ex.RenameAlias{{Name: "tabedit", Min: 4, Target: "tab.new"}, {Name: "tabnew", Min: 6, Target: "tab.new"}}; !reflect.DeepEqual(got, want) {
+	if got, want := aliases.Added(), []ex.RenameAlias{
+		{Name: "tabedit", Min: 4, Target: "tab.new"},
+		{Name: "tabnew", Min: 6, Target: "tab.new"},
+		{Name: "SaveWithoutFormat", Min: 17, Target: "buffer.saveWithoutFormat"},
+	}; !reflect.DeepEqual(got, want) {
 		t.Errorf("commandAliases = %+v, want %+v", got, want)
 	}
 	// インサートモードの Emacs 風のキー（#257）。Ctrl-H は <BS> として届くので、<C-h> は書かない（PR #258 のレビューの推奨 4）。

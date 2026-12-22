@@ -291,6 +291,8 @@
     "tabedit": { "command": "tab.new", "min": 4 },
     // :tabnew は名前の無い空のタブを開く。:tabnew ファイル は :e ファイル と同じ
     "tabnew": { "command": "tab.new" },
+    // :SaveWithoutFormat は、保存の前の整形をせずに、いまのファイルを書き出す（整形するのは :w）。Vim に無い名前である
+    "SaveWithoutFormat": { "command": "buffer.saveWithoutFormat" },
   },
 
   // 本体の既定の表に無い拡張子のファイルの種類（下の整形ツールと色コードの着色の fileTypes に使う）。名前は nvim の filetype にそろえた

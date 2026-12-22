@@ -108,7 +108,7 @@ func runFakeExt(mode string) int {
 	hostCtx := context.Background()
 	var mu sync.Mutex
 	opened := map[ext.BufferID]bool{}
-	var bufLog []string
+	var bufLog, saveLog []string
 	switch mode {
 	case fakeMain:
 		s.TextObject("fake.line", func(_ context.Context, b *server.Buffer, p *ext.TextObjectResolveParams) (ext.TextObjectResolveResult, error) {
@@ -1044,6 +1044,18 @@ func runFakeExt(mode string) int {
 			delete(opened, ev.Buffer)
 			bufLog = append(bufLog, fmt.Sprintf("close %d", ev.Buffer))
 		})
+		s.OnBufferDidSave(func(_ context.Context, ev *server.BufferDidSaveEvent) {
+			mu.Lock()
+			defer mu.Unlock()
+			saveLog = append(saveLog, fmt.Sprintf("save %d", ev.Params.Buffer))
+		})
+		// fake.saves は、届いた buffer/didSave の記録を、届いた順に表示する。
+		s.Command("fake.saves", func(context.Context, *server.Buffer, *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			_ = s.ShowMessage(ext.MessageInfo, "saves: "+strings.Join(saveLog, ", "))
+			return ext.CommandExecuteResult{OK: true}, nil
+		})
 		s.BufferWillSave(func(_ context.Context, b *server.Buffer, _ *ext.BufferWillSaveParams) (ext.BufferWillSaveResult, error) {
 			if b.LineCount() > 0 && strings.Contains(b.Line(0), "willSaveFail") {
 				// 保存の前の処理が失敗したときのメッセージを確かめるテスト（TestUndoPersistWriteFailsWithExtError）のため。
@@ -1308,7 +1320,7 @@ func fakeSpecs(t *testing.T) []exthost.Spec {
 					contrib("fake.exec", ""), contrib("fake.input", `\i`), contrib("fake.mixed", `\m`), contrib("fake.inputexit", `\x`),
 					contrib("fake.inputcancel", ""), contrib("fake.inputseq", ""), contrib("fake.setreg", ""),
 					contrib("fake.opentabs", ""), contrib("fake.openp", ""), contrib("fake.opentab", ""), contrib("fake.syncfinder", ""),
-					contrib("fake.resize", ""),
+					contrib("fake.resize", ""), contrib("fake.saves", ""),
 				},
 				// ポップアップの中だけで効くキー（FR-69）。x は本体では文字を消すキーで、ポップアップの中ではこちらが先に効く。
 				// gx は g で始まるので、gg はキーの列が当たらずに本体の gg として動く。

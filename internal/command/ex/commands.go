@@ -100,6 +100,8 @@ func init() {
 		{name: "xall", min: 2, bang: true, rng: rangeNone, run: runAll(true, true)},
 		{name: "bdelete", min: 2, bang: true, rng: rangeNone, complete: argBuffer, run: runBufferDelete},
 		{name: "tabmove", min: 4, rng: rangeNone, run: runTabMove},
+		// 保存の前の整形をせずに書き出す（FR-452）。点を含む正規の名前で、省略できない。:SaveWithoutFormat などの短い名前は、設定ファイルの別名で付ける（FR-150）。
+		{name: saveWithoutFormatName, min: len(saveWithoutFormatName), bang: true, rng: rangeNone, run: runSaveWithoutFormat},
 		// 空のタブを開く（FR-151）。点を含む正規の名前で、省略できない。Vim の :tabnew に当たる名前は、設定ファイルの別名で付ける（FR-150）。
 		{name: tabNewName, min: len(tabNewName), bang: true, rng: rangeNone, complete: argFile, run: runTabNew},
 		// タブを同じ server の別の編集の client へ送る（FR-408、FR-409）。点を含む正規の名前で、省略できない。
@@ -525,6 +527,23 @@ func runWrite(c *execCtx, inv *invocation) error {
 		return err
 	}
 	c.addWrite(file, inv.bang)
+	return nil
+}
+
+// saveWithoutFormatName は、保存の前の整形をせずに書き出す正規の Ex コマンドの名前である（FR-452）。
+const saveWithoutFormatName = "buffer.saveWithoutFormat"
+
+// runSaveWithoutFormat は :buffer.saveWithoutFormat[!] を実行する（FR-452）。
+// 引数の無い :w[!] と同じ ActionWrite に、保存の前の拡張機能の編集を飛ばす印（SkipHooks）を付けて返す。
+// 別のファイルへの書き出し（:w file）はもともと整形しないので、引数は取らず、書けば E488 にする。範囲も取らない（E481）。
+//
+// req: FR-452
+func runSaveWithoutFormat(c *execCtx, inv *invocation) error {
+	if err := noArg(inv); err != nil {
+		return err
+	}
+	c.addWrite("", inv.bang)
+	c.actions[len(c.actions)-1].SkipHooks = true
 	return nil
 }
 

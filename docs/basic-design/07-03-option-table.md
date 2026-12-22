@@ -299,9 +299,12 @@ Vim の名前の `:tabe`（`:tabedit`）と `:tabnew` は本体に書かず、�
 ```jsonc
 "commandAliases": {
   "tabedit": { "command": "tab.new", "min": 4 },
-  "tabnew": { "command": "tab.new" }
+  "tabnew": { "command": "tab.new" },
+  "SaveWithoutFormat": { "command": "buffer.saveWithoutFormat" }
 }
 ```
+
+`SaveWithoutFormat` は Vim に無い名前で、整形せずに保存するコマンド（6.7 の「保存の流れ」。FR-452）に付ける（2026-12-22 のオーナーとの相談。#746）。
 
 - 足せるのは、名前を付け替えるだけの項目（上の表の `target`）である。変換を持つ項目は本体にだけ書ける
 - キーは別名の名前で、英字だけで書く（コマンドラインは英字の列をコマンドの名前として読む。`ex.readName`）
