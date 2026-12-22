@@ -268,6 +268,8 @@ var (
 		// client の中の次と前のタブへ移る（FR-98。基本設計 4.4 の段階 3 のタブとバッファ）。
 		{keys: "<Tab>", id: "tab-next", modes: MapNormal, desc: "次のタブへ移る"},
 		{keys: "<S-Tab>", id: "tab-prev", modes: MapNormal, desc: "前のタブへ移る"},
+		// シェルの背面へ移す（FR-453）。インサートモードでは Vim と同じく文字の入力なので置かない。
+		{keys: "<C-z>", id: "suspend", modes: MapNormal | MapVisual, desc: "シェルの背面へ移す（シェルの fg で戻る）"},
 		// 貼り付けの直後に、貼ったテキストを履歴の古いほう（<C-p>）、新しいほう（<C-n>）の項目に置き換える（FR-55。キーは仮。基本設計 4.5）。
 		// Vim のノーマルモードの CTRL-P と CTRL-N は k と j と同じ移動で、ここでは移動に割り当てていない。
 		{keys: "<C-p>", id: "put-older", modes: MapNormal, desc: "貼った直後に、履歴の古い項目に貼り直す"},

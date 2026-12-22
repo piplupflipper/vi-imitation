@@ -207,6 +207,9 @@ type clientView struct {
 	// フォーカスの移動の頼みの数である（tabsend.go の showSent。FR-408、FR-409）。0 でない間は reapClients が外さず、
 	// この client のキーも処理しない（keyAllowed。外すときに捨てる）。イベントループだけが触る。
 	focusHold int
+	// suspendID は、この client にシェルの背面へ移るよう頼んでから、返事が届くまでの間の、頼みの ID である（suspend.go）。
+	// 0 なら頼んでいない。0 でない間は、止まっているとみなす（FR-455）。イベントループだけが触る。
+	suspendID uint64
 }
 
 // attached は、c が Editor に繋がっているかを返す。
@@ -340,7 +343,7 @@ func (e *Editor) openClientFiles(stdin *string, files []string, readOnly bool, l
 	for _, f := range files {
 		abs := e.absPath(f)
 		if o := e.findPath(abs); o != nil && o.owner != nil && o.owner != e.view {
-			e.message = infoMessage(fmt.Sprintf("%s は client %d のタブなので、このタブには開きません", e.bufferName(o), o.owner.info.ID))
+			e.message = infoMessage(fmt.Sprintf("%s は client %d のタブなので、このタブには開きません", e.bufferName(o), o.owner.info.ID) + suspendedNote(o.owner))
 			continue
 		}
 		bs, err := e.openFile(f, true)

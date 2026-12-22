@@ -44,6 +44,8 @@
 | `:tab.send` | 省略できない |
 | `:tab.sendall` | 省略できない |
 | `:tab.split` | 省略できない |
+| `:suspend` | `:sus` |
+| `:stop` | `:st` |
 | `:popup` | `:popu` |
 | `:tabopen` | `:tabop` |
 | `:diffsplit` | `:diffs` |

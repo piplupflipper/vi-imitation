@@ -20,6 +20,8 @@
 // :! と権限を上げた保存（FR-79、FR-80、FR-117）では、イベントループが clientTerm の editor.TerminalHandover を呼び、
 // client へ protocol.TerminalRun などを送る。client の返事（protocol.TerminalDone、TerminalReleased）は、キーと同じ列で
 // editor.TermEvent の Terminal としてイベントループへ渡す。
+// シェルの背面へ移すこと（<C-z>、:suspend。FR-453）も同じ形で、editor.TerminalSuspender が protocol.TerminalSuspend を送り、
+// client は続いた後に TerminalSuspended を返す。
 //
 // client ごとに識別子（editor.ClientID）を割り当て、接続 1 つを editor.Terminal の口（clientTerm）にする。
 // イベントループは client ごとの画面の大きさで描き、client ごとの clientTerm へ渡す（internal/editor の clients.go）。
@@ -815,6 +817,8 @@ type clientTerm struct {
 	terminal bool
 	// rawInput は、client が Hello で生の入力（protocol.FeatureRawInput。#517）を宣言したことを表す。attach の後は変えない。
 	rawInput bool
+	// suspend は、client が Hello でシェルの背面へ移すこと（protocol.FeatureSuspend。#751）を宣言したことを表す。attach の後は変えない。
+	suspend bool
 
 	out outbox
 	// ended は、end を 1 回だけ行うためのものである。
@@ -909,6 +913,7 @@ func (t *clientTerm) attach(id editor.ClientID, conn protocol.ServerConn, hello 
 	t.width, t.height = defaultSize(hello.Width, hello.Height)
 	t.terminal = hello.HasFeature(protocol.FeatureTerminal)
 	t.rawInput = hello.Kind == protocol.KindEdit && hello.HasFeature(protocol.FeatureRawInput)
+	t.suspend = hello.Kind == protocol.KindEdit && hello.HasFeature(protocol.FeatureSuspend)
 	t.out.wake = make(chan struct{}, 1)
 	t.out.stop = make(chan struct{})
 	t.out.done = make(chan struct{})
@@ -974,6 +979,9 @@ func (t *clientTerm) read() {
 			continue
 		case protocol.TerminalReleased:
 			t.events <- editor.TermEvent{Client: t.id, Terminal: &editor.TerminalResult{ID: m.ID, Released: true}}
+			continue
+		case protocol.TerminalSuspended:
+			t.events <- editor.TermEvent{Client: t.id, Terminal: &editor.TerminalResult{ID: m.ID, Suspended: true, Err: m.Err}}
 			continue
 		default:
 			t.log.Warn("client から 2 回目の Hello が届いた。無視する")
@@ -1152,6 +1160,12 @@ func (t *clientTerm) ReclaimTerminal(id uint64) { t.control(protocol.TerminalRec
 
 // ReleaseTerminal は、editor.TerminalHandover である。取り戻した端末を子プロセスへ渡し直すよう client に頼む（FR-117）。
 func (t *clientTerm) ReleaseTerminal(id uint64) { t.control(protocol.TerminalRelease{ID: id}) }
+
+// SuspendsTerminal は、editor.TerminalSuspender である。client が Hello でシェルの背面へ移すことを宣言したかを返す（FR-453）。
+func (t *clientTerm) SuspendsTerminal() bool { return t.suspend }
+
+// SuspendTerminal は、editor.TerminalSuspender である。端末を戻してから止まるよう client に頼む（FR-453）。
+func (t *clientTerm) SuspendTerminal(id uint64) { t.control(protocol.TerminalSuspend{ID: id}) }
 
 // control は、端末の受け渡しの頼み m を、送る置き場の列に入れる。送り終えるのを待たない（outbox の doc）。
 func (t *clientTerm) control(m protocol.ServerMessage) {

@@ -661,6 +661,15 @@ func TestExecuteActions(t *testing.T) {
 		{name: ":re は :registers にならない", cmdline: "re", wantCode: "E319"},
 		{name: ":reg の余分な文字", cmdline: "reg a", wantCode: "E488"},
 		{name: ":2reg は範囲を取らない", cmdline: "2reg", wantCode: "E481"},
+		// 省略形、範囲、余分な文字の扱いは、2026-12-22 に vim -Nu NONE -n -es で確かめた Vim 9.1 と同じ。
+		// req: FR-453
+		{name: ":suspend", cmdline: "suspend", want: []Action{{Kind: ActionSuspend}}},
+		{name: ":sus!", modified: true, cmdline: "sus!", want: []Action{{Kind: ActionSuspend}}},
+		{name: ":stop", cmdline: "stop", want: []Action{{Kind: ActionSuspend}}},
+		{name: ":st!", cmdline: "st!", want: []Action{{Kind: ActionSuspend}}},
+		{name: ":suspend の余分な文字", cmdline: "suspend 3", wantCode: "E488"},
+		{name: ":3suspend は範囲を取らない", cmdline: "3suspend", wantCode: "E481"},
+		{name: ":1,2stop は範囲を取らない", cmdline: "1,2stop", wantCode: "E481"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -201,6 +201,8 @@ func takeForeground(fd int) int {
 // そのプロセス（ふつうはシェル）が fg で再開させられるので、孤立していない。そうでなければ孤立している。
 // 同じプロセスグループの他のプロセス（:! の子プロセス）は本体の子孫なので、それらの親は本体のプロセスグループにいて、判断を変えない。
 // 親をたどれないときは、孤立していないとみなす（従来どおり止まる）。
+// PID 1 の親も同じに調べる。ホストの init は別のセッションにいるので孤立になり、コンテナで PID 1 として動く対話のシェルは
+// 同じセッションの別のプロセスグループにいるので、孤立にならない。
 func orphanedPgrp() bool {
 	own, sid := unix.Getpgrp(), 0
 	if s, err := unix.Getsid(0); err == nil {
@@ -211,8 +213,11 @@ func orphanedPgrp() bool {
 	pid := os.Getpid()
 	for range 64 {
 		ppid, err := parentOf(pid)
-		if err != nil || ppid <= 1 {
-			return ppid <= 1 && err == nil
+		if err != nil {
+			return false
+		}
+		if ppid < 1 {
+			return true // 親が無い（PID 1 か、親が PID の名前空間の外にいる）
 		}
 		pg, err := unix.Getpgid(ppid)
 		if err != nil {

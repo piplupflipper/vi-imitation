@@ -35,6 +35,10 @@ const (
 	methodTerminalDone     = "terminal/done"     // client → server。TerminalDone
 	methodTerminalReleased = "terminal/released" // client → server。TerminalReleased
 
+	// シェルの背面へ移すこと（FR-453）。
+	methodTerminalSuspend   = "terminal/suspend"   // server → client。TerminalSuspend
+	methodTerminalSuspended = "terminal/suspended" // client → server。TerminalSuspended
+
 	// herdr app の :terminal.popup の中継（#517。FR-356）。
 	methodInputMode  = "input/mode"  // server → client。InputMode
 	methodRelayInput = "relay/input" // server → 中継。RelayInput
@@ -195,6 +199,8 @@ func (ss *serverSocket) Send(m ServerMessage) error {
 		return ss.s.send(methodTerminalReclaim, wireID(m))
 	case TerminalRelease:
 		return ss.s.send(methodTerminalRelease, wireID(m))
+	case TerminalSuspend:
+		return ss.s.send(methodTerminalSuspend, wireID(m))
 	case InputMode:
 		return ss.s.send(methodInputMode, wireInputMode(m))
 	case RelayInput:
@@ -250,6 +256,12 @@ func (ss *serverSocket) Recv() (ClientMessage, error) {
 				return nil, err
 			}
 			return TerminalReleased(d), nil
+		case methodTerminalSuspended:
+			var d wireSuspended
+			if err := decodeParams(m, &d); err != nil {
+				return nil, err
+			}
+			return TerminalSuspended(d), nil
 		}
 		// 知らないメソッドの通知は読み飛ばす（JSON-RPC 2.0 の通知と同じく応答しない）。
 		// 新しい client が古い server に繋いでも、接続を切らずに編集を続けられるようにする。
@@ -299,6 +311,8 @@ func (cs *clientSocket) Send(m ClientMessage) error {
 		return cs.s.send(methodTerminalDone, wireDone(m))
 	case TerminalReleased:
 		return cs.s.send(methodTerminalReleased, wireID(m))
+	case TerminalSuspended:
+		return cs.s.send(methodTerminalSuspended, wireSuspended(m))
 	}
 	return fmt.Errorf("protocol: unknown client message %T", m)
 }
@@ -352,6 +366,12 @@ func (cs *clientSocket) Recv() (ServerMessage, error) {
 				return nil, err
 			}
 			return TerminalRelease(d), nil
+		case methodTerminalSuspend:
+			var d wireID
+			if err := decodeParams(m, &d); err != nil {
+				return nil, err
+			}
+			return TerminalSuspend(d), nil
 		case methodInputMode:
 			var d wireInputMode
 			if err := decodeParams(m, &d); err != nil {
@@ -455,6 +475,11 @@ func (s *socket) recvStdin() (string, error) {
 
 type wireID struct {
 	ID uint64 `json:"id"`
+}
+
+type wireSuspended struct {
+	ID  uint64 `json:"id"`
+	Err string `json:"err,omitempty"`
 }
 
 type wireDone struct {

@@ -263,6 +263,8 @@ func TestSocketTerminalMessages(t *testing.T) {
 		TerminalDone{ID: 7, Status: 1},
 		TerminalDone{ID: 8, Err: "signal: killed"},
 		TerminalReleased{ID: 7},
+		TerminalSuspended{ID: 9},
+		TerminalSuspended{ID: 10, Err: "no shell"},
 	}
 	for _, m := range sent {
 		if err := c.Send(m); err != nil {
@@ -283,6 +285,7 @@ func TestSocketTerminalMessages(t *testing.T) {
 		}},
 		TerminalReclaim{ID: 7},
 		TerminalRelease{ID: 7},
+		TerminalSuspend{ID: 9},
 	}
 	for _, m := range back {
 		if err := s.Send(m); err != nil {

@@ -144,6 +144,8 @@ recv:
 			h.reclaim(m.ID)
 		case protocol.TerminalRelease:
 			h.release(m.ID)
+		case protocol.TerminalSuspend:
+			h.suspend(m.ID)
 		case protocol.InputMode:
 			// herdr app の :terminal.popup の中継へ、端末から読んだバイト列をそのまま届ける間（#517。FR-356）。
 			if r, ok := tm.(RawInputter); ok {

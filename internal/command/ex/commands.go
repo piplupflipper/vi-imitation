@@ -109,6 +109,9 @@ func init() {
 		{name: tabSendAllName, min: len(tabSendAllName), rng: rangeNone, complete: argClient, run: runTabSend(true)},
 		// いまのペインを分割し、新しい client にタブを引き取らせる（FR-410）。点を含む正規の名前で、省略できない。
 		{name: tabSplitName, min: len(tabSplitName), rng: rangeNone, complete: argSplitDir, run: runTabSplit},
+		// シェルの背面へ移す（FR-453）。省略形は Vim 9.1 と同じ。
+		{name: "suspend", min: 3, bang: true, rng: rangeNone, run: runSuspend},
+		{name: "stop", min: 2, bang: true, rng: rangeNone, run: runSuspend},
 		// ポップアップとタブの間でバッファを移す（基本設計 1.4。FR-70。名前は仮）。
 		{name: "popup", min: 4, rng: rangeNone, run: runPopup(PopupShrink)},
 		{name: "tabopen", min: 5, rng: rangeNone, run: runPopup(PopupExpand)},
@@ -323,6 +326,17 @@ func runRegisters(c *execCtx, inv *invocation) error {
 		return err
 	}
 	c.actions = append(c.actions, Action{Kind: ActionRegisterList})
+	return nil
+}
+
+// runSuspend は :suspend と :stop を実行する。! は、書き出しの有無を変える 'autowrite' が無いので、有無で動作を変えない。
+//
+// req: FR-453
+func runSuspend(c *execCtx, inv *invocation) error {
+	if err := noArg(inv); err != nil {
+		return err
+	}
+	c.actions = append(c.actions, Action{Kind: ActionSuspend})
 	return nil
 }
 

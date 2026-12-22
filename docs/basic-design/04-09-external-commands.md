@@ -74,6 +74,24 @@ server は、待つだけの client の接続が `:!` の子孫かどうかを�
 - タブを開いた client が外部のコマンドの実行中なら、その client のキーを処理するようにし、`:!` なら `terminal/reclaim` で端末を取り戻させる。端末を取り戻させるのは、待つだけの client の `parent` がその client を指すときだけにした（`:!` の外で起動した待つだけの client のために、`:!` のコマンドが使っている端末を取り上げない）。その client の待つだけの client がすべて終わるとき、`terminal/release` で端末を渡し直させ、`terminal/released` を受けてから待つだけの client を終わらせる。子プロセスが先に終わったら（`terminal/done`）、渡し直しを待たずに終わらせる
 - `--new` は、1 つのプロセスの構成（FR-60）で起動する。端末多重化ソフトの中でも、同じ window の server を探さない
 
+#### シェルの背面へ移す（#751）
+
+`<C-z>`（操作の ID は `suspend`）、`:suspend`、`:stop` は、打った編集の client をシェルの背面へ移す（FR-453〜FR-455）。
+端末を持つのも、シェルのジョブなのも client なので、server は頼むだけで止まらない。
+raw モードの間の `<C-z>` はシグナルにならず、キーとして server に届く。
+
+1. server が `terminal/suspend`（1.2）を送る。`suspend` を宣言しない client（版の違う client）と、部品の client で打ったときは、送らずに誤りにする
+2. client（`term` の `Suspend`）は、プロセスグループが孤立しているか（`orphanedPgrp`）を、端末に触る前に確かめる。孤立していれば、止まらずに理由を `terminal/suspended` の `err` で返し、server がその client のメッセージの行に出す
+3. 端末を戻し終えてから、プロセスグループの全体（`kill(0, SIGSTOP)`）を止める。先に止めると、シェルが前面を取った後に client が端末の設定を変えうる
+4. シェルの `fg` の SIGCONT で、`kill -TSTP` からの再開と同じく raw モードと代替画面に入り直し、全体を描き直す。入り直した後に `terminal/suspended` を返す
+
+- 止めるシグナルは SIGTSTP でなく SIGSTOP にした。SIGTSTP を無視するか捕まえる親がグループにいても、全体が止まる。止まり方は、外から `kill -TSTP` を受けたときの既存の処理と同じになる
+- `bg` で背面のまま続けると、client は端末の設定を変えるところで SIGTTOU によりまた止まる。`terminal/suspended` は端末に入り直した後に返すので、この間も server は止まっているとみなす
+- `orphanedPgrp` は、親が PID 1 でも、ほかの親と同じくプロセスグループとセッションで判定する。ホストの init は別のセッションなので孤立になり、コンテナで PID 1 として動く対話のシェルは同じセッションなので孤立にならない（2026-12-22 に、`docker run -it` の bash の中で `<C-z>` と `fg` が働くことを確かめた）
+- server は、頼みを送ってから返事が届くまで、その client を止まっているとみなす（`clientView` の `suspendID`）。FR-455 の文はこの間だけ足す。この間に同じ client で打った `<C-z>` は無視する。外から `kill -TSTP` で止めたときは server に知らせないので、FR-455 の対象にしない
+- 止まっている client への画面は、client ごとの送る置き場（1.2 の `outbox`）に最新のものだけが残るので、ほかの client の編集と終了を待たせない
+- 1 つのプロセスの構成（FR-60）では、server も client と一緒に止まる。拡張機能は自分のプロセスグループで動くので止まらない。続いた直後に、止まっていた時間で生存確認の期限が切れて拡張機能を強制終了しないように、期限は本体が動いている間だけで測る（5.2 の `deadline`）
+
 #### ポップアップの中のエディタ（#325）
 
 `:terminal.popup`（FR-168）のポップアップの中で起動した `vi-imitation` は、下のペインのエディタと同じ server に編集の client として繋ぐ（1.3 の「下のペインを知らせる」）。

@@ -52,6 +52,7 @@ type Handover interface {
 // Features は、端末 tm の client が Hello で宣言する機能（protocol.Hello.Features）を返す。
 // tm が Handover を満たせば、端末の受け渡し（protocol.FeatureTerminal）を宣言する。
 // tm が RawInputter を満たせば、生の入力（protocol.FeatureRawInput。#517）を宣言する。
+// tm が Suspender を満たせば、シェルの背面へ移すこと（protocol.FeatureSuspend。#751）を宣言する。
 func Features(tm Terminal) []string {
 	var fs []string
 	if _, ok := tm.(Handover); ok {
@@ -60,7 +61,18 @@ func Features(tm Terminal) []string {
 	if _, ok := tm.(RawInputter); ok {
 		fs = append(fs, protocol.FeatureRawInput)
 	}
+	if _, ok := tm.(Suspender); ok {
+		fs = append(fs, protocol.FeatureSuspend)
+	}
 	return fs
+}
+
+// Suspender は、端末を戻してから、本体のプロセスグループの全体を止められる端末である（*term.Terminal。#751）。
+// server の protocol.TerminalSuspend を受けて止める。
+type Suspender interface {
+	// Suspend は、端末を戻してからプロセスグループの全体を止め、続けられたら戻る。
+	// fg で続けさせるシェルが無ければ、何もせずに term.ErrNoJobControl を返す。
+	Suspend() error
 }
 
 // RawInputter は、端末から読んだバイト列を解読せずに送る形へ切り替えられる端末である（*term.Terminal。#517）。
@@ -265,6 +277,34 @@ func (h *handover) release(id uint64) {
 		}
 	}
 	h.send(protocol.TerminalReleased{ID: id})
+}
+
+// suspend は、端末を戻してからプロセスグループの全体を止め、fg で続いたら（止まれなければすぐに）TerminalSuspended を返す（FR-453）。
+// 受信の goroutine で呼ぶ。止まる前に届いた画面は描き終えていて、止まった後に届いた画面は、続いて端末に入り直した後に描く。
+func (h *handover) suspend(id uint64) {
+	r := protocol.TerminalSuspended{ID: id}
+	s, ok := h.tm.(Suspender)
+	if !ok {
+		r.Err = "この client の端末は、シェルの背面へ移せません"
+	} else if err := s.Suspend(); err != nil {
+		h.logger.Info("シェルの背面へ移せない", "err", err)
+		r.Err = suspendErrText(err)
+	}
+	h.send(r)
+}
+
+// suspendErrText は、止まれなかった理由 err を、利用者に見せる文にする。
+//
+// req: FR-454
+func suspendErrText(err error) string {
+	switch {
+	case errors.Is(err, term.ErrNoJobControl):
+		return "背面へ移せません: fg で続けさせるシェルがありません"
+	case errors.Is(err, term.ErrNotHeld):
+		return "背面へ移せません: 端末を子プロセスへ渡しています"
+	default:
+		return fmt.Sprintf("背面へ移せません: %v", err)
+	}
 }
 
 // finish は、server との接続が切れたときに呼ぶ。問いの待ちを戻し、子プロセスが終わるのを待つ。

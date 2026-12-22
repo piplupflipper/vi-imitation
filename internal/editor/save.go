@@ -209,7 +209,7 @@ func (e *Editor) doAction(bs *bufferState, a ex.Action) error {
 				bs = e.cur
 			}
 		case ex.ActionWrite, ex.ActionWriteAll, ex.ActionOutput, ex.ActionCheckTime, ex.ActionBuffer,
-			ex.ActionJump, ex.ActionJumpList, ex.ActionRegisterList, ex.ActionExtCommand, ex.ActionPopup:
+			ex.ActionJump, ex.ActionJumpList, ex.ActionRegisterList, ex.ActionExtCommand, ex.ActionPopup, ex.ActionSuspend:
 		}
 	}
 	switch a.Kind {
@@ -239,6 +239,8 @@ func (e *Editor) doAction(bs *bufferState, a ex.Action) error {
 		return e.tabSend(bs, a)
 	case ex.ActionTabSplit:
 		return e.tabSplit(bs, a)
+	case ex.ActionSuspend:
+		return e.suspendClient()
 	case ex.ActionOutput:
 		return e.outputAction(a)
 	case ex.ActionCheckTime:
