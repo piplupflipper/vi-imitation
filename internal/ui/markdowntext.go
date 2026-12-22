@@ -4,6 +4,7 @@ import (
 	"html"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // ホバー（popup/show）と補完の候補の説明の Markdown を、窓に出す本文にする処理（#151、#748。基本設計 6.7、6.3 の 2/2）。
@@ -15,6 +16,7 @@ import (
 // 開いているリストの項目の字下げの幅を引かないと見分けられないためである。
 // 追うのは、引用、リストの項目、囲み、字下げのコード、見出し、区切りの線、段落である。HTML のブロックと表は段落として扱う。
 // 記号だけの空の項目は、CommonMark では直後の空行で終わるが、ここでは終わらせず、その後の字下げの行を項目の続きとする。
+// 引用とリストの項目の入れ子は、CommonMark には段数の上限が無いが、ここでは markdownMaxNest 段までとする。
 
 // MarkdownText は、Markdown の本文 s を、窓に出す本文にして返す。
 //
@@ -49,6 +51,10 @@ func isFenceLine(l string) bool {
 // markdownQuote は、markdownParser.containers の中の引用を表す値である。リストの項目の幅は 2 以上なので重ならない。
 const markdownQuote = 0
 
+// markdownMaxNest は、引用とリストの項目を合わせた入れ子の段数の上限である（仮）。上限の段の中にある引用とリストの記号は、
+// 新しい入れ子を開かず、段落の文として読む。段ごとに行の残りを読むので、記号が長く並ぶ本文で、時間が長さの 2 乗で伸びないようにする。
+const markdownMaxNest = 20
+
 // markdownParser は、MarkdownText が行を順に読む間の状態である。
 type markdownParser struct {
 	// lines は、本文の行である。段落と見出しの行は、読み終えたときに、エスケープと文字参照を解いたものに替える（flush）。
@@ -67,7 +73,7 @@ type markdownPiece struct{ line, start int }
 
 // line は、i 行目を読む。
 func (p *markdownParser) line(i int) {
-	c := markdownCursor{text: p.lines[i]}
+	c := markdownCursor{text: p.lines[i], end: len(strings.TrimRightFunc(p.lines[i], unicode.IsSpace))}
 	c.skip()
 	matched := 0
 	for matched < len(p.containers) && c.enter(p.containers[matched]) {
@@ -94,7 +100,7 @@ func (p *markdownParser) line(i int) {
 		// 段落の直後の行にだけ効く規則（下線の見出しと、リストの始まりの制限）は、段落と同じ引用と項目の中にある行だけに当てる。
 		after := inPara && matched == len(p.containers)
 		switch {
-		case rest[0] == '>':
+		case rest[0] == '>' && matched < markdownMaxNest:
 			p.closeTo(matched)
 			p.containers = append(p.containers, markdownQuote)
 			c.enter(markdownQuote)
@@ -112,7 +118,7 @@ func (p *markdownParser) line(i int) {
 			return
 		default:
 			marker := listMarker(rest, after)
-			if marker == 0 {
+			if marker == 0 || matched == markdownMaxNest {
 				p.text(i, c.pos, matched, inPara)
 				return
 			}
@@ -167,6 +173,8 @@ func (p *markdownParser) flush() {
 // markdownCursor は、1 行の中の読む位置である。
 type markdownCursor struct {
 	text string
+	// end は、text の末尾の空白を除いた長さである（blank が、呼ばれるたびに残りを読み直さないため）。
+	end int
 	// pos と col は、次の空白でない文字のバイトの位置と列（タブ文字は 4 列ごと）である。
 	pos, col int
 	// start は、入っている引用とリストの項目の、中身の始まりの列である。
@@ -191,7 +199,7 @@ func (c *markdownCursor) skip() {
 func (c *markdownCursor) rest() string { return c.text[c.pos:] }
 
 // blank は、残りが空白だけかを返す。
-func (c *markdownCursor) blank() bool { return strings.TrimSpace(c.rest()) == "" }
+func (c *markdownCursor) blank() bool { return c.pos >= c.end }
 
 // indent は、入っている引用とリストの項目の中での、字下げの列数を返す。
 func (c *markdownCursor) indent() int { return c.col - c.start }
@@ -277,12 +285,13 @@ func unescapeInline(s string) string {
 	if !strings.ContainsAny(s, `\&`) {
 		return s
 	}
+	last := lastBackticks(s)
 	var b strings.Builder
 	for i := 0; i < len(s); {
 		n := 1
 		switch s[i] {
 		case '`':
-			n = codeSpan(s[i:])
+			n = codeSpan(s, i, last)
 		case '\\':
 			if i+1 < len(s) && isASCIIPunct(s[i+1]) {
 				b.WriteByte(s[i+1])
@@ -302,18 +311,33 @@ func unescapeInline(s string) string {
 	return b.String()
 }
 
-// codeSpan は、` で始まる s の先頭のインラインコードの長さを返す。閉じが無ければ、先頭に並ぶ ` の数を返す。
-func codeSpan(s string) int {
-	_, open, rest := fenceRun(s)
-	for {
-		i := strings.IndexByte(rest, '`')
-		if i < 0 {
-			return open
+// lastBackticks は、s の中の ` の並びの、数ごとの最後の位置を返す。codeSpan が、閉じの無い開きのたびに s の末尾まで探さないために使う。
+func lastBackticks(s string) map[int]int {
+	last := map[int]int{}
+	for i := 0; ; {
+		j := strings.IndexByte(s[i:], '`')
+		if j < 0 {
+			return last
 		}
+		i += j
+		_, n, _ := fenceRun(s[i:])
+		last[n] = i
+		i += n
+	}
+}
+
+// codeSpan は、s の位置 i の ` で始まるインラインコードの長さを返す。閉じが無ければ、i から並ぶ ` の数を返す。
+// last は lastBackticks(s) である。閉じのあるときだけ探し、探した範囲はインラインコードとして読み終えるので、全体で s を 1 回読む手間で済む。
+func codeSpan(s string, i int, last map[int]int) int {
+	_, open, rest := fenceRun(s[i:])
+	if last[open] <= i {
+		return open
+	}
+	for {
 		var n int
-		_, n, rest = fenceRun(rest[i:])
+		_, n, rest = fenceRun(rest[strings.IndexByte(rest, '`'):])
 		if n == open {
-			return len(s) - len(rest)
+			return len(s) - i - len(rest)
 		}
 	}
 }

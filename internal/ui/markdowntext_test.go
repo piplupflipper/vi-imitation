@@ -3,6 +3,7 @@ package ui
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // MarkdownText は、コードの囲みの行を除き（#151）、コードの外のエスケープと文字参照だけを解く（#748）。
@@ -54,7 +55,14 @@ func TestMarkdownText(t *testing.T) {
 		{"閉じの無いバッククォート", "`a\\_b\n\nc\\_d ``e\\_f`", "`a_b\n\nc_d ``e_f`"},
 		{"エスケープしたバッククォートは開かない", "\\`a\\_b\\` `c\\_d\\`", "`a_b` `c\\_d\\`"},
 
+		{"閉じの無い数の後の、別の数", "`a\\_x ``b\\_c`` d\\_e", "`a_x ``b\\_c`` d_e"},
+		{"閉じの無い数が続いた後の、別の数", "`` a\\_b ``` c\\_d `e\\_f` g\\_h", "`` a_b ``` c_d `e\\_f` g_h"},
+		{"エスケープで数の減った開き", "\\``a\\_b`` `c\\_d", "``a\\_b`` `c_d"},
+
 		// 字下げのコードブロックと、リストの項目の続き
+		{"項目の字下げが足りない段落の続き", "- x `a\\_b\nc\\_d` e", "- x `a\\_b\nc\\_d` e"},
+		{"下線の見出しの後のコード", "a\n===\n    b\\_c", "a\n===\n    b\\_c"},
+		{"記号の後の空白が 5 列以上の項目", "-      a\\_b", "-      a\\_b"},
 		{"タブの字下げ（gopls）", "Path:\n\n\tx := \"a\\_b\" // &lt;\n\n\ty\\_z\n\nc\\_d", "Path:\n\n\tx := \"a\\_b\" // &lt;\n\n\ty\\_z\n\nc_d"},
 		{"4 つの空白の字下げ", "a\n\n    b\\_c\n   d\\_e", "a\n\n    b\\_c\n   d_e"},
 		{"本文の先頭と見出しの後", "\ta\\_b\n# h\n\tc\\_d", "\ta\\_b\n# h\n\tc\\_d"},
@@ -71,10 +79,45 @@ func TestMarkdownText(t *testing.T) {
 		// 引用
 		{"引用", "> a\\_b `c\\_d\n> e\\_f`\n>\n>     g\\_h\n\ni\\_j", "> a_b `c\\_d\n> e\\_f`\n>\n>     g\\_h\n\ni_j"},
 		{"引用の中の囲み", "> ```\n> a\\_b\n> ```\n> c\\_d", "> ```\n> a\\_b\n> ```\n> c_d"},
+
+		// 入れ子の上限。上限の段の中のコードは残し、上限を超える記号は段落の文にするので、その後の字下げはコードにならない
+		{"上限の段の項目の中のコード", nest("- ", 0) + "     a\\_b", nest("- ", 0) + "     a\\_b"},
+		{"上限を超える項目", nest("- ", 0) + "-      a\\_b", nest("- ", 0) + "-      a_b"},
+		{"上限の段の引用の中のコード", nest(">", 0) + "     a\\_b", nest(">", 0) + "     a\\_b"},
+		{"上限を超える引用", nest(">", 0) + ">     a\\_b", nest(">", 0) + ">     a_b"},
+		{"上限の段から戻った後の項目", nest("- ", 5) + "x\n\n-      a\\_b", nest("- ", 5) + "x\n\n-      a\\_b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := MarkdownText(tc.in); got != tc.want {
 				t.Errorf("MarkdownText(%q)\n got %q\nwant %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+// nest は、引用かリストの記号 marker を、入れ子の上限より over 個多く並べたものである。
+func nest(marker string, over int) string { return strings.Repeat(marker, markdownMaxNest+over) }
+
+// 記号が長く並ぶ本文でも、時間が長さの 2 乗で伸びない（PR #749 のレビューの必須 1）。
+// 2 乗で伸びると 1 MiB で数分から 1 時間ほどかかり、長さに比例すれば数秒で終わるので、間に余裕を取った上限の時間で見分ける。
+func TestMarkdownTextLongInput(t *testing.T) {
+	const size, limit = 1 << 20, time.Minute
+	for name, s := range map[string]string{
+		"1 行に並ぶリストの記号":   strings.Repeat("- ", size/2) + "x",
+		"閉じの無いバッククォート":   strings.Repeat("\\``", size/3),
+		"リストの記号の後の多くの空行": strings.Repeat("+ ", size/4) + "x" + strings.Repeat("\n", size/2),
+		"1 行に並ぶ引用の記号と空白": strings.Repeat(">", size/2) + strings.Repeat(" ", size/2),
+	} {
+		t.Run(name, func(t *testing.T) {
+			done := make(chan struct{})
+			go func() {
+				MarkdownText(s)
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(limit):
+				t.Fatalf("%d バイトの本文が %v で終わらない", len(s), limit)
 			}
 		})
 	}
