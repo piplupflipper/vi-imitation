@@ -99,11 +99,12 @@ func TestMarkdownText(t *testing.T) {
 func nest(marker string, over int) string { return strings.Repeat(marker, markdownMaxNest+over) }
 
 // 記号が長く並ぶ本文でも、時間が長さの 2 乗で伸びない（PR #749 のレビューの必須 1）。
-// 2 乗で伸びると 1 MiB で数分から 1 時間ほどかかり、長さに比例すれば数秒で終わるので、間に余裕を取った上限の時間で見分ける。
+// 2 乗で伸びると数分かかり、長さに比例すれば 1 秒ほどで終わる大きさにして、間に余裕を取った上限の時間で見分ける。
+// 1 行に並ぶリストの記号は、段ごとに行の残りを読むので長さに比例しても遅く、負荷が高いと上限に近づくため、ほかより短くする。
 func TestMarkdownTextLongInput(t *testing.T) {
 	const size, limit = 1 << 20, time.Minute
 	for name, s := range map[string]string{
-		"1 行に並ぶリストの記号":   strings.Repeat("- ", size/2) + "x",
+		"1 行に並ぶリストの記号":   strings.Repeat("- ", size/8) + "x",
 		"閉じの無いバッククォート":   strings.Repeat("\\``", size/3),
 		"リストの記号の後の多くの空行": strings.Repeat("+ ", size/4) + "x" + strings.Repeat("\n", size/2),
 		"1 行に並ぶ引用の記号と空白": strings.Repeat(">", size/2) + strings.Repeat(" ", size/2),

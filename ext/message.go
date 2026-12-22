@@ -794,7 +794,8 @@ type PopupFormat string
 // 本文の形式。
 const (
 	PopupPlainText PopupFormat = "plaintext"
-	// PopupMarkdown は、Markdown である。本体が整形して表示するかどうかは internal/ui が決め、整形しなければそのまま表示する。
+	// PopupMarkdown は、Markdown である。popup/show の本文では、本体はコードの囲みの行を除き、コードの外のエスケープ（`\_` など）と
+	// 文字参照（`&nbsp;` など）を解き、強調や見出しなど他の記法はそのまま出す。表示の部品（ViewComponent.Format）では、囲みの行だけを除く。
 	PopupMarkdown PopupFormat = "markdown"
 )
 
