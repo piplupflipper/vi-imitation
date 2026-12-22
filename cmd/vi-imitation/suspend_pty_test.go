@@ -126,8 +126,10 @@ func (p *editorProc) waitEditor(t *testing.T, mark int, want string) {
 }
 
 // suspendAndResume は、keys で前面のジョブの全体が止まってシェルに戻り、シェルでコマンドを使え、fg で続いて want を描き直すことを確かめる。
-// before は、エディタを起動する前の端末の設定である。
-func (p *editorProc) suspendAndResume(t *testing.T, keys, want string, before unix.Termios) {
+//
+// 止まっている間の端末の設定は比べない。bash は、ジョブが止まると自分で端末の設定を戻すので、本体が戻さなくても同じになる。
+// 本体が戻すことは、同じ処理（term.Terminal の suspend）をシェルを通さずに動かす TestSuspendResumeInPTY が確かめる。
+func (p *editorProc) suspendAndResume(t *testing.T, keys, want string) {
 	t.Helper()
 	job := p.foregroundJob(t)
 	mark := len(p.out.String())
@@ -140,9 +142,6 @@ func (p *editorProc) suspendAndResume(t *testing.T, keys, want string, before un
 		i := strings.LastIndex(rest, "\x1b[?1049l")
 		return i >= 0 && strings.Contains(rest[i:], shellPrompt)
 	})
-	if got := ptytest.Termios(t, p.tty); got != before {
-		t.Errorf("%q で止まっている間の端末の設定が戻っていない:\n before %+v\n got    %+v", keys, before, got)
-	}
 	mid := len(p.out.String())
 	p.write(t, "echo mid-$((40+2))\n")
 	p.out.WaitFor(t, "止まっている間のシェルのコマンド", func(out string) bool {
@@ -196,7 +195,6 @@ func TestSuspendFromShellInPTY(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := startShell(t, t.TempDir())
-	before := ptytest.Termios(t, p.tty)
 	mark := len(p.out.String())
 	p.write(t, shellQuoteArgs([]string{os.Args[0], path})+"\n")
 	p.waitEditor(t, mark, "unchanged")
@@ -204,7 +202,7 @@ func TestSuspendFromShellInPTY(t *testing.T) {
 	// 打った文字は、描く時機によって分かれて出るので、yy がクリップボードへ送る列（"hello\n" の base64）を待つ。
 	p.out.WaitForString(t, "\x1b]52;c;aGVsbG8K")
 	for _, keys := range []string{"\x1a", ":suspend\r", ":sus!\r", ":stop\r", ":st!\r", "v\x1a", "V\x1a"} {
-		p.suspendAndResume(t, keys, "unchanged", before)
+		p.suspendAndResume(t, keys, "unchanged")
 	}
 	if got := readFile(t, path); got != text {
 		t.Errorf("止めただけで保存した: %q", got)
@@ -228,14 +226,13 @@ func TestSuspendInScriptInPTY(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := startShell(t, t.TempDir())
-	before := ptytest.Termios(t, p.tty)
 	mark := len(p.out.String())
 	p.write(t, shellQuoteArgs([]string{"sh", script, os.Args[0], path})+"\n")
 	p.waitEditor(t, mark, "a.txt")
 	if job := p.foregroundJob(t); len(job) < 2 {
 		t.Fatalf("前面のジョブ = %v, want スクリプトとエディタ（テストの前提）", job)
 	}
-	p.suspendAndResume(t, "\x1a", "a.txt", before)
+	p.suspendAndResume(t, "\x1a", "a.txt")
 	p.write(t, "iscript\x1b:wq\r")
 	p.out.WaitForString(t, "script-0-end")
 	if got := readFile(t, path); got != "script\n" {
@@ -254,13 +251,12 @@ func TestSuspendInGitCommitInPTY(t *testing.T) {
 	repo := t.TempDir()
 	ed := shellQuoteArgs([]string{os.Args[0]})
 	p := startShell(t, t.TempDir(), append(gitEnv(), "EDITOR="+ed, "VISUAL="+ed, "GIT_EDITOR="+ed)...)
-	before := ptytest.Termios(t, p.tty)
 	p.write(t, "cd "+shellQuoteArgs([]string{repo})+" && git init -q && echo hi >a.txt && git add a.txt && echo ready-$((1+1))\n")
 	p.out.WaitForString(t, "ready-2")
 	mark := len(p.out.String())
 	p.write(t, "git commit\n")
 	p.waitEditor(t, mark, "COMMIT_EDITMSG")
-	p.suspendAndResume(t, "\x1a", "COMMIT_EDITMSG", before)
+	p.suspendAndResume(t, "\x1a", "COMMIT_EDITMSG")
 	p.write(t, "ggOafter the suspend\x1b:wq\r")
 	p.out.WaitFor(t, "コミットの後のプロンプト", func(out string) bool {
 		return strings.Contains(out, "1 file changed") && strings.HasSuffix(out, shellPrompt)
