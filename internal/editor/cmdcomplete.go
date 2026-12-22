@@ -479,6 +479,9 @@ func withPrefix(words []string, prefix string) []string {
 // :ext、:messages、:intro）である。本体が同じコマンドのために足した短い名前（:h、:mes から :message まで、:int と :intr）は出さない
 // （Vim の補完も省略形を出さない）。
 //
+// 点の前までがほかのコマンドの名前と同じもの（buffer.saveWithoutFormat）は、その名前で始まる点の無い名前（buffer、buffers）の後ろに並べる。
+// 名前の順のままだと buffer と buffers の間に入り、:buf<Tab><Tab> が一覧（:buffers）でなく書き出しのコマンドになるためである（#746）。
+//
 // req: FR-195
 func (e *Editor) completionCommandNames() []string {
 	seen := map[string]bool{}
@@ -501,7 +504,14 @@ func (e *Editor) completionCommandNames() []string {
 			add(name)
 		}
 	}
-	slices.Sort(out)
+	// 並べる鍵では、上の点を、名前に使うどの文字よりも後ろのバイトに替える。
+	key := func(name string) string {
+		if head, rest, ok := strings.Cut(name, "."); ok && seen[head] {
+			return head + "\xff" + rest
+		}
+		return name
+	}
+	slices.SortFunc(out, func(a, b string) int { return strings.Compare(key(a), key(b)) })
 	return out
 }
 

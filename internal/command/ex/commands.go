@@ -535,7 +535,8 @@ const saveWithoutFormatName = "buffer.saveWithoutFormat"
 
 // runSaveWithoutFormat は :buffer.saveWithoutFormat[!] を実行する（FR-452）。
 // 引数の無い :w[!] と同じ ActionWrite に、保存の前の拡張機能の編集を飛ばす印（SkipHooks）を付けて返す。
-// 別のファイルへの書き出し（:w file）はもともと整形しないので、引数は取らず、書けば E488 にする。範囲も取らない（E481）。
+// 引数は取らず、書けば E488 にする。範囲も取らない（E481）。
+// 名前のあるバッファから別のファイルへ書く :w file は、もともと整形しない。名前の無いバッファに名前を付ける :w file は整形する。
 //
 // req: FR-452
 func runSaveWithoutFormat(c *execCtx, inv *invocation) error {
