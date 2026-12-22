@@ -178,6 +178,7 @@ LSP と DAP の操作（`hover`、`debug.continue` など）は、その操作�
 | `alternate-buffer` | 操作 | normal | `<C-^>` | 裏のタブへ移る |
 | `tab-next` | 操作 | normal | `<Tab>` | 次のタブへ移る |
 | `tab-prev` | 操作 | normal | `<S-Tab>` | 前のタブへ移る |
+| `suspend` | 操作 | normal、visual | `<C-z>` | シェルの背面へ移す（シェルの fg で戻る） |
 | `put-older` | 操作 | normal | `<C-p>` | 貼った直後に、履歴の古い項目に貼り直す |
 | `put-newer` | 操作 | normal | `<C-n>` | 貼った直後に、履歴の新しい項目に貼り直す |
 | `diff-next` | 操作 | normal | `]c` | 見比べで、次の差分へ |

@@ -201,28 +201,67 @@ func takeForeground(fd int) int {
 // そのプロセス（ふつうはシェル）が fg で再開させられるので、孤立していない。そうでなければ孤立している。
 // 同じプロセスグループの他のプロセス（:! の子プロセス）は本体の子孫なので、それらの親は本体のプロセスグループにいて、判断を変えない。
 // 親をたどれないときは、孤立していないとみなす（従来どおり止まる）。
+//
+// 最初の祖先が PID 1 のときは、PID 1 が SIGTSTP を無視しているときだけ、孤立していないとする。
+// コンテナでは、PID 1 が対話のシェル（docker run -it … bash）のことも、fg で再開させないもの（docker run --init の docker-init）の
+// こともあり、どちらも本体と同じセッションの別のプロセスグループにいて、POSIX の定義では区別できない。
+// ジョブ制御をする対話のシェルは自分が止まらないように SIGTSTP を無視するので、それで見分ける。
+// 無視していないか、調べられなければ、止まって戻れなくなるのを避けるために、孤立しているとみなす。
 func orphanedPgrp() bool {
-	own, sid := unix.Getpgrp(), 0
-	if s, err := unix.Getsid(0); err == nil {
-		sid = s
-	} else {
+	return orphanedFrom(os.Getpid(), procTable{parent: parentOf, pgid: unix.Getpgid, sid: unix.Getsid, ignoresTSTP: ignoresTSTP})
+}
+
+// procTable は、orphanedFrom がプロセスの情報を読む口である。テストでは、コンテナの中のプロセスの並びを渡す。
+type procTable struct {
+	parent, pgid, sid func(pid int) (int, error)
+	// ignoresTSTP は、プロセスが SIGTSTP を無視しているかを返す。調べられなければ false を返す。
+	ignoresTSTP func(pid int) bool
+}
+
+// orphanedFrom は、プロセス pid のプロセスグループについて、orphanedPgrp の判定をする。
+func orphanedFrom(pid int, p procTable) bool {
+	own, err := p.pgid(pid)
+	if err != nil {
 		return false
 	}
-	pid := os.Getpid()
+	sid, err := p.sid(pid)
+	if err != nil {
+		return false
+	}
 	for range 64 {
-		ppid, err := parentOf(pid)
-		if err != nil || ppid <= 1 {
-			return ppid <= 1 && err == nil
-		}
-		pg, err := unix.Getpgid(ppid)
+		ppid, err := p.parent(pid)
 		if err != nil {
 			return false
 		}
+		if ppid < 1 {
+			return true // 親が無い（PID 1 か、親が PID の名前空間の外にいる）
+		}
+		pg, err := p.pgid(ppid)
+		if err != nil {
+			return ppid == 1
+		}
 		if pg != own {
-			psid, err := unix.Getsid(ppid)
-			return err != nil || psid != sid
+			psid, err := p.sid(ppid)
+			return err != nil || psid != sid || (ppid == 1 && !p.ignoresTSTP(ppid))
 		}
 		pid = ppid
+	}
+	return false
+}
+
+// ignoresTSTP は、プロセス pid が SIGTSTP を無視しているかを、/proc/<pid>/status から読む。読めなければ false を返す。
+func ignoresTSTP(pid int) bool {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	return err == nil && statusIgnores(string(b), syscall.SIGTSTP)
+}
+
+// statusIgnores は、/proc/<pid>/status の中身 status の SigIgn（16 進の集合。シグナル n は下から n 番目のビット）に sig があるかを返す。
+func statusIgnores(status string, sig syscall.Signal) bool {
+	for line := range strings.Lines(status) {
+		if v, ok := strings.CutPrefix(line, "SigIgn:"); ok {
+			set, err := strconv.ParseUint(strings.TrimSpace(v), 16, 64)
+			return err == nil && set&(1<<(uint(sig)-1)) != 0
+		}
 	}
 	return false
 }

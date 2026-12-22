@@ -104,6 +104,7 @@ func init() {
 		"diff-obtain":                         actDiff(ex.DiffObtain),
 		"diff-put":                            actDiff(ex.DiffPut),
 		"popup-focus":                         actPopupFocus,
+		"suspend":                             actSuspend,
 		// * と # は、移らずに検索のパターンと向きを決める（FR-139。search.go）。
 		"search-word-forward":  actSearchWord(false),
 		"search-word-backward": actSearchWord(true),
@@ -124,6 +125,18 @@ func init() {
 // マクロの再生の途中なら、残りのキーは移った先のバッファで続く（:b と同じ。command.ErrBufferSwitched）。
 func actPopupFocus(s *State, _ editcmd.Command) error {
 	return s.navigate(ex.Action{Kind: ex.ActionPopup, Popup: ex.PopupFocus})
+}
+
+// actSuspend は、<C-z> で、シェルの背面へ移す動作を Result.Actions で返す（:suspend と同じ）。
+// ビジュアルモードでは、ノーマルモードに戻してから移す。回数は使わない。
+//
+// req: FR-453
+func actSuspend(s *State, _ editcmd.Command) error {
+	if s.mode.visual() {
+		s.exitVisual()
+	}
+	s.res.Actions = append(s.res.Actions, ex.Action{Kind: ex.ActionSuspend})
+	return nil
 }
 
 // action は、対象を取らない操作を実行する。拡張機能の操作なら問い合わせる（FR-12）。

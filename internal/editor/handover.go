@@ -92,6 +92,9 @@ type TerminalResult struct {
 	ID uint64
 	// Released は、ReleaseTerminal を受けて端末を渡し直したこと（TerminalReleased）を表す。false なら実行が終わったこと（TerminalDone）である。
 	Released bool
+	// Suspended は、シェルの背面へ移す頼み（protocol.TerminalSuspend）の返事（protocol.TerminalSuspended）であることを表す（suspend.go）。
+	// Err が空なら、止まって続いた。空でなければ、止まれなかった理由である。
+	Suspended bool
 	// Status は、最後に動かしたコマンドの終了コード、Err は起動できなかったかシグナルで終わったときの理由である。
 	Status int
 	Err    string
@@ -146,6 +149,10 @@ func (e *Editor) startTerminalShell(bs *bufferState, req *ex.ShellRequest, repla
 
 // terminalResult は、client の端末から届いた、端末を渡した実行の結果を扱う。
 func (e *Editor) terminalResult(tr termResult) {
+	if tr.r.Suspended {
+		e.suspendResult(tr.c, tr.r)
+		return
+	}
 	job, r := e.shell, tr.r
 	if job == nil || !job.terminal || job.id != r.ID || job.client != tr.c {
 		return // 忘れた実行（client が終わった）か、知らない実行の結果
@@ -349,7 +356,7 @@ func (e *Editor) openWaiterFiles(w *waiter, info WaitInfo) error {
 		e.escapeInput()
 		startLine(first, info.Line)
 	} else {
-		e.message = infoMessage(fmt.Sprintf("%s は %s のタブです（閉じるまで待ちます）", e.bufferName(first), ownerName(first)))
+		e.message = infoMessage(fmt.Sprintf("%s は %s のタブです（閉じるまで待ちます）", e.bufferName(first), ownerName(first)) + suspendedNote(first.owner))
 	}
 	return nil
 }

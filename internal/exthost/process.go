@@ -272,23 +272,28 @@ func (h *Host) initialize(e *extension, r *run, p *process, stop <-chan struct{}
 	if err != nil {
 		return fmt.Errorf("%w: %w", errConnClosed, err)
 	}
-	t := time.NewTimer(h.cfg.InitTimeout)
-	defer t.Stop()
-	select {
-	case <-f.Ready():
-	case <-t.C:
-		_ = f.Cancel()
-		return fmt.Errorf("%w after %s", errInitTimeout, h.cfg.InitTimeout)
-	case <-p.exited:
-		return p.exitError()
-	case <-r.conn.Done():
-		return connEnded(r, p)
-	case <-r.failed:
-		return r.failErr
-	case <-h.ctx.Done():
-		return ErrClosed
-	case <-stop:
-		return errStopped
+	t := newDeadline(h.cfg.InitTimeout)
+	defer t.stop()
+	for ready := false; !ready; {
+		select {
+		case <-f.Ready():
+			ready = true
+		case <-t.tick.C:
+			if t.expired(time.Now()) {
+				_ = f.Cancel()
+				return fmt.Errorf("%w after %s", errInitTimeout, h.cfg.InitTimeout)
+			}
+		case <-p.exited:
+			return p.exitError()
+		case <-r.conn.Done():
+			return connEnded(r, p)
+		case <-r.failed:
+			return r.failErr
+		case <-h.ctx.Done():
+			return ErrClosed
+		case <-stop:
+			return errStopped
+		}
 	}
 	var res ext.InitializeResult
 	if err := f.Result(&res); err != nil {
@@ -357,27 +362,31 @@ func (h *Host) ping(r *run, p *process, stop <-chan struct{}) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", errConnClosed, err)
 	}
-	t := time.NewTimer(h.cfg.PingTimeout)
-	defer t.Stop()
-	select {
-	case <-f.Ready():
-		if err := f.Result(nil); err != nil && errors.Is(err, rpc.ErrClosed) {
-			return fmt.Errorf("%w: %w", errConnClosed, err)
+	t := newDeadline(h.cfg.PingTimeout)
+	defer t.stop()
+	for {
+		select {
+		case <-f.Ready():
+			if err := f.Result(nil); err != nil && errors.Is(err, rpc.ErrClosed) {
+				return fmt.Errorf("%w: %w", errConnClosed, err)
+			}
+			return nil
+		case <-t.tick.C:
+			if t.expired(time.Now()) {
+				_ = f.Cancel()
+				return fmt.Errorf("%w after %s", errPingTimeout, h.cfg.PingTimeout)
+			}
+		case <-p.exited:
+			return p.exitError()
+		case <-r.conn.Done():
+			return connEnded(r, p)
+		case <-r.failed:
+			return r.failErr
+		case <-h.ctx.Done():
+			return ErrClosed
+		case <-stop:
+			return errStopped
 		}
-		return nil
-	case <-t.C:
-		_ = f.Cancel()
-		return fmt.Errorf("%w after %s", errPingTimeout, h.cfg.PingTimeout)
-	case <-p.exited:
-		return p.exitError()
-	case <-r.conn.Done():
-		return connEnded(r, p)
-	case <-r.failed:
-		return r.failErr
-	case <-h.ctx.Done():
-		return ErrClosed
-	case <-stop:
-		return errStopped
 	}
 }
 

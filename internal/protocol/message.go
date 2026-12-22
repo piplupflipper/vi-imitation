@@ -9,7 +9,7 @@ import (
 // ErrClosed は、相手か自分が接続を閉じた後に Send を呼んだことを表す。
 var ErrClosed = errors.New("protocol: connection closed")
 
-// ClientMessage は、client から server へ送るメッセージである。Hello、Event、TerminalDone、TerminalReleased のどれかである。
+// ClientMessage は、client から server へ送るメッセージである。Hello、Event、TerminalDone、TerminalReleased、TerminalSuspended のどれかである。
 type ClientMessage interface {
 	clientMessage()
 }
@@ -136,6 +136,10 @@ const FeatureTerminal = "terminal"
 // Hello.Features の名前である（#517）。server は、宣言した client にだけ InputMode を送り、herdr app の :terminal.popup の中継を挟む。
 const FeatureRawInput = "rawInput"
 
+// FeatureSuspend は、TerminalSuspend に応えること（端末を戻してからプロセスグループの全体を止めること）を扱えることを表す
+// Hello.Features の名前である（#751）。server は、宣言した client にだけ TerminalSuspend を送る。
+const FeatureSuspend = "suspend"
+
 // HasFeature は、h が機能 name を宣言しているかを返す。
 func (h Hello) HasFeature(name string) bool {
 	for _, f := range h.Features {
@@ -170,6 +174,17 @@ type TerminalReleased struct {
 
 func (TerminalReleased) clientMessage() {}
 
+// TerminalSuspended は、TerminalSuspend を受けて止まった client が fg で続いたか、止まれなかったことを、client から server へ知らせる
+// （FR-453、FR-454）。server は、TerminalSuspend を送ってからこれを受けるまで、その client を止まっているとみなす（FR-455）。
+type TerminalSuspended struct {
+	// ID は、TerminalSuspend の ID である。
+	ID uint64
+	// Err は、止まれなかった理由である。空なら、止まって続いた。
+	Err string
+}
+
+func (TerminalSuspended) clientMessage() {}
+
 // Event は、client が端末から受けたイベント 1 件で、client から server へ送る。
 // internal/term の Event と同じ形で、型の変換で作れる。
 type Event struct {
@@ -195,7 +210,7 @@ type Event struct {
 func (Event) clientMessage() {}
 
 // ServerMessage は、server から client へ送るメッセージである。Draw、SetClipboard、Exit、TerminalRun、TerminalReclaim、TerminalRelease、
-// InputMode、RelayInput のどれかである。
+// TerminalSuspend、InputMode、RelayInput のどれかである。
 type ServerMessage interface {
 	serverMessage()
 }
@@ -264,6 +279,15 @@ type TerminalRelease struct {
 }
 
 func (TerminalRelease) serverMessage() {}
+
+// TerminalSuspend は、端末を戻してから client のプロセスグループの全体を止める（シェルの背面へ移す）よう、server から編集の client へ頼む
+// （<C-z>、:suspend。FR-453）。client は、続いたか、止まれなかったら TerminalSuspended を返す。
+// FeatureSuspend を宣言した client にだけ送る。
+type TerminalSuspend struct {
+	ID uint64
+}
+
+func (TerminalSuspend) serverMessage() {}
 
 // InputMode は、端末から読んだ入力を解読して送るか、解読せずに送るかを、server から編集の client へ頼む（#517。FR-356）。
 // Raw なら、client は以後に読んだバイト列を Event.Raw でそのまま送り、そうでなければ解読したキーで送る（既定）。

@@ -93,10 +93,10 @@ func (e *Editor) focusOwner(bs *bufferState) bool {
 	})
 	to := o.info.layoutPane()
 	if e.cfg.FocusPane == nil || from == "" || to == "" {
-		e.message = infoMessage(fmt.Sprintf("%s は %s のタブです", name, ownerName(bs)))
+		e.message = infoMessage(fmt.Sprintf("%s は %s のタブです", name, ownerName(bs)) + suspendedNote(o))
 		return switched
 	}
-	e.message = infoMessage(fmt.Sprintf("%s は %s のタブです（そのペインへ移ります）", name, ownerName(bs)))
+	e.message = infoMessage(fmt.Sprintf("%s は %s のタブです（そのペインへ移ります）", name, ownerName(bs)) + suspendedNote(o))
 	// フォーカスはこの client のペインから離れるので、診断のポップアップを閉じ、カーソルが止まった契機を知らせない（cursorhold.go の leaveFocus）。
 	e.leaveFocus()
 	// スクロールバーを今の client だけに出す設定（scrollbar.currentOnly。FR-186）では、フォーカスを移す先の client にバーを移す。

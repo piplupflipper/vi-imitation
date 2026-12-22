@@ -41,6 +41,7 @@ var keepsTextActions = map[string]bool{
 	"tab-next":                            true,
 	"tab-prev":                            true,
 	"popup-focus":                         true,
+	"suspend":                             true,
 	// * と # は、検索のパターンを決めるだけである（FR-139）。
 	"search-word-forward":  true,
 	"search-word-backward": true,

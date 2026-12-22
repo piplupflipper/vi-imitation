@@ -84,6 +84,7 @@ func IsTerminal(f *os.File) bool {
 // 一時停止（SIGTSTP）を受けたら、端末を戻してから SIGSTOP で止まり、再開（SIGCONT）で raw モードと代替画面に入り直して、
 // Resize のイベント（大きさは今の端末のもの）を送ってエディタに全体を描き直させる。
 // 一時停止を受けるのは、kill -TSTP など外から送られたときである。raw モードでは <C-z> はキーとして届き、シグナルにならない。
+// 利用者の <C-z> と :suspend では、server に頼まれた client が Suspend を呼ぶ（suspend.go。FR-453）。
 // Draw、SetClipboard、Size は、1 つの goroutine（エディタのイベントループ）から呼ぶ。
 // Restore は、どの goroutine からも何度でも呼べ、2 回目以降は何もしない。
 //
@@ -122,6 +123,9 @@ type Terminal struct {
 	closeOnce  sync.Once
 	// winch は、SIGWINCH、SIGTSTP、SIGCONT を受ける。
 	winch chan os.Signal
+	// resumed は、loop が再開（SIGCONT）を処理し終えたことを Suspend へ知らせる（溜めは 1）。loopDone は、loop が終わると閉じる。
+	resumed  chan struct{}
+	loopDone chan struct{}
 	// rawMode は、SetRawInput の切り替えを loop へ渡す。
 	rawMode chan bool
 
@@ -164,6 +168,8 @@ func Open(in, out *os.File, opts Options) (*Terminal, error) {
 		stop:       make(chan struct{}),
 		readerDone: make(chan struct{}),
 		winch:      make(chan os.Signal, 4),
+		resumed:    make(chan struct{}, 1),
+		loopDone:   make(chan struct{}),
 		rawMode:    make(chan bool, 4),
 	}
 	if err := t.gate.init(); err != nil {
@@ -269,15 +275,17 @@ func (t *Terminal) Restore() error {
 
 // suspend は、一時停止（SIGTSTP）の前に、端末を Open の前の状態に戻す。Restore と違い、resume で入り直せる。
 // 端末を子プロセスへ渡している間（Release の後）は、端末に触らない（子プロセスと一緒に止まるだけにする）。
-func (t *Terminal) suspend() {
+// 端末を戻したかを返す。
+func (t *Terminal) suspend() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.restored || t.suspended || t.away {
-		return
+		return false
 	}
 	t.suspended = true
 	_, _ = t.out.WriteString(seqLeave) // 書けなくても止まる
 	_ = xterm.Restore(t.inFd, t.state) // 戻せなくても止まる
+	return true
 }
 
 // resume は、一時停止からの再開（SIGCONT）で、raw モードと代替画面に入り直し、次の Draw で全体を書き直させる。
@@ -385,6 +393,7 @@ func (t *Terminal) SetRawInput(on bool) {
 // SetRawInput(true) の間は、読んだバイト列を解読せずに Event.Raw で送る。
 func (t *Terminal) loop(chunks <-chan []byte) {
 	defer close(t.events)
+	defer close(t.loopDone)
 	defer t.RestoreOnPanic()
 	var dec Decoder
 	var strip mouseStripper
@@ -489,6 +498,10 @@ func (t *Terminal) loop(chunks <-chan []byte) {
 				continue
 			case syscall.SIGCONT:
 				t.resume()
+				select {
+				case t.resumed <- struct{}{}:
+				default:
+				}
 			}
 			// 大きさの変化と再開の後は、リサイズのイベントでエディタに描き直させる。
 			w, h := t.Size()

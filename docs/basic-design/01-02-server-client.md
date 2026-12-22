@@ -74,6 +74,8 @@ server と client は、server のソケット（Unix ドメインソケット�
 | server → client | `terminal/run` | 端末を子プロセスへ渡してコマンドを動かす頼み（`:!` と権限を上げた保存。4.7、4.9。#226） |
 | server → client | `terminal/reclaim`、`terminal/release` | `:!` の実行中に端末を取り戻す頼みと、子プロセスへ渡し直す頼み（FR-117。#226） |
 | client → server | `terminal/done`、`terminal/released` | コマンドが終わったことと、渡し直したことの知らせ（#226） |
+| server → client | `terminal/suspend` | 端末を戻してから、client のプロセスグループの全体を止める頼み（`<C-z>`、`:suspend`。FR-453。#751。4.9 の「シェルの背面へ移す」）。`client/hello` の `features` に `suspend` を宣言した編集の client にだけ送る |
+| client → server | `terminal/suspended` | `fg` で続いたことの知らせ。止まれなかったら、理由を `err` に載せてすぐに返す（FR-454。#751） |
 
 server は、最初のメッセージが `client/hello` でない接続と、まだ受け付けない種類の client の接続を閉じる。
 画面の格子の大きさには、メモリを使い切る値を防ぐ上限を置く（1 辺 10000、セルの数 200 万。`protocol.MaxWidth`、`protocol.MaxHeight`、`protocol.MaxCells`。根拠は doc コメント。仮）。

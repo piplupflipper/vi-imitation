@@ -24,6 +24,7 @@
 //	:tab.sendall [N]     client のすべてのタブを client N へ送る ActionTabSend（All）を返す（FR-409）。名前は省略できない
 //	:tab.split [right|down|left]  いまのペインを分割し、新しい client にカーソルのあるタブを引き取らせる ActionTabSplit を返す（FR-410）。
 //	                     向きを省けば右。名前は省略できない
+//	:sus[pend][!]、:st[op][!]  シェルの背面へ移す ActionSuspend を返す（FR-453）。'autowrite' が無いので、! の有無で動作は同じ
 //	:popu[p]             カーソルのあるタブをポップアップへ縮める ActionPopup（PopupShrink）を返す（FR-70。名前は仮）
 //	:tabop[en]           ポップアップをタブへ広げる ActionPopup（PopupExpand）を返す（FR-70。名前は仮。:tabo は Vim の :tabonly なので 5 文字）
 //	:diffs[plit] {file}  file を別のペインの client で開いて見比べる ActionDiff（DiffSplit）を返す（FR-99。名前は仮）
@@ -206,6 +207,8 @@ const (
 	// ActionTabSplit は、いまのペインを分割し、そこで起動した編集の client に、カーソルのあるタブを引き取らせる動作である
 	// （:tab.split。FR-410）。Split に分割の向きを入れる。ペインを分割するのと、引き取らせるのは呼び出し側である。
 	ActionTabSplit
+	// ActionSuspend は、操作した編集の client をシェルの背面へ移す動作である（<C-z>、:suspend、:stop。FR-453）。
+	ActionSuspend
 )
 
 // SplitDir は、ActionTabSplit の分割の向きである。
