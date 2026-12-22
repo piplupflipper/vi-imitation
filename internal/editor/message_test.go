@@ -32,6 +32,30 @@ func TestPopupLines(t *testing.T) {
 	h.eventually("キーで消える", func() bool { return !strings.Contains(h.term.screen(), "説明の") })
 }
 
+// popup/show の Markdown は、コードの外のエスケープと文字参照を解いて出し、囲みの中と plaintext の本文はそのまま出す（#748）。
+// popup/open の Markdown の部品は、色の範囲が元の本文の位置を指すので、解かずに出す。
+//
+// req: FR-30
+func TestPopupMarkdownEscape(t *testing.T) {
+	h := start(t, Config{TabLine: ui.TabLineMultiple})
+	h.keys("iabc<Esc>gg0")
+	h.settle()
+	const text = "```go\nc\\_d &lt;\n```\nmy\\_value\n&nbsp;&nbsp;x"
+	show := func(text string, f ext.PopupFormat) {
+		h.e.do(func() {
+			bs := h.e.cur
+			h.e.showPopup(ext.PopupShowParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Position: toExtPos(bs.state.Cursor()), Text: text, Format: f})
+		})
+	}
+	show(text, ext.PopupMarkdown)
+	h.screenHas("解いた本文", "\n c\\_d &lt;\n my_value\n   x")
+	show("my\\_value\n&nbsp;&nbsp;x", ext.PopupPlainText) // 偽の端末は 6 行なので、短い本文にする
+	h.screenHas("plaintext の本文", "\n my\\_value\n &nbsp;&nbsp;x")
+	if lines, _, _ := markdownLines(text, nil); strings.Join(lines, "\n") != "c\\_d &lt;\nmy\\_value\n&nbsp;&nbsp;x" {
+		t.Errorf("Markdown の部品の行 = %q", lines)
+	}
+}
+
 // カーソルの行に診断があれば、他に出すメッセージが無いときに、その本文をメッセージの行に出す。
 // 行に複数あれば、カーソルの位置を含むものを先に、その中で重いものを選ぶ。メッセージがあれば、そちらを出す。
 //

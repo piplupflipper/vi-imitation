@@ -373,7 +373,7 @@ blink.cmp の説明の窓は、一覧が下にあるときは右、左、下、�
 
 窓の幅は、ホバーと同じく枠線と余白を含めて 80 列までにし、行は 20 行（blink.cmp の `max_height` の既定）までにする。
 本文の整え方は、ホバー（`showPopup`）と同じ関数を使う。
-Markdown はコードの囲みの行を除き（`ui.StripCodeFences`）、窓の幅で空白の位置で折り返す（`ui.WrapText`）。
+Markdown はコードの囲みの行を除いてコードの外のエスケープと文字参照を解き（`ui.MarkdownText`。規則は [6.7](06-07a-files-display-data.md) の `popup/show` の本文と同じ。#748）、窓の幅で空白の位置で折り返す（`ui.WrapText`）。
 LSP の拡張機能は、`documentation`（`MarkupContent` か文字列）をホバーの `contents` と同じ関数（`hoverText`）で本文にする。
 
 ホバーの部品（テキストのバッファの部品のポップアップ。`openTextFloat`）は使わない。
@@ -626,7 +626,7 @@ pyright は、`workspace/configuration` の `python.pythonPath` に Python 3.14 
 | `<C-@>` で出し直した窓 | 説明の先頭から出す（送った位置を覚えない） |
 | 選び替えの判定 | 選んだ候補が替わったかは、選んだ候補を保つ「同じ候補」の判定（名前、補足、入れる文字列）で見る。gopls のように打つたびに問い直して答えが替わっても、同じ候補を選んだままなら選び替えとして扱わず、`<C-@>` で閉じた窓を遅れの後に出し直さない |
 | 送るキーを扱う条件 | 窓を直前の描画で置けたとき（`ui.Renderer.CompletionDocView`）だけ扱う。狭いペインで置けなかったときは、`<C-f>` と `<C-b>` を元のキーとして働かせる |
-| 説明の本文の形式 | 解決の答えの `format` が `markdown` ならコードの囲みの行を除く。空と `plaintext` はそのまま出す |
+| 説明の本文の形式 | 解決の答えの `format` が `markdown` なら `ui.MarkdownText` で整える（囲みの行を除き、コードの外のエスケープと文字参照を解く）。空と `plaintext` はそのまま出す |
 | 窓を出すまでの遅れのタイマー | client ごとに持ち、タイマーの知らせは世代で突き合わせて古いものを捨てる（カーソルが止まった契機の `cursorhold.go` と同じ形）。ほかの client がキーを打っている間に過ぎても、選んだ client の窓に出す |
 | マクロとドットリピート | `<C-@>` と、窓を送った `<C-f>` と `<C-b>` は記録しない（`SubstituteKey(nil, nil)`）。窓を出していないときの `<C-f>` と `<C-b>` は元のキーとして記録する |
 

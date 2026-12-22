@@ -408,7 +408,7 @@ type CompletionResolveResult struct {
 	// OK は、解決できたかである。false なら、本体は説明を出さず、追加の編集は一覧の候補の Edits のままにする。
 	OK bool `json:"ok"`
 	// Documentation は、説明の本文である。空なら説明は無い。本体は、一覧の横の窓に、ホバーと同じ整え方
-	// （Markdown ならコードの囲みの行を除き、窓の幅で空白の位置で折り返す）で出す。
+	// （Markdown ならコードの囲みの行を除き、コードの外のエスケープと文字参照を解く。長い行は窓の幅で空白の位置で折り返す）で出す。
 	Documentation string `json:"documentation,omitempty"`
 	// Format は、Documentation の形式（popup/show と同じ PopupPlainText か PopupMarkdown）である。空なら PopupPlainText として扱う。
 	Format PopupFormat `json:"format,omitempty"`

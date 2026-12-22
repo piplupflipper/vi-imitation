@@ -419,7 +419,7 @@ completion/resolve の result である。
 
 - `ok`（Go では `OK`、`bool`）: 解決できたかである。false なら、本体は説明を出さず、追加の編集は一覧の候補の Edits のままにする。
 - `documentation`（`string`、省ける）: 説明の本文である。空なら説明は無い。本体は、一覧の横の窓に、ホバーと同じ整え方
-  （Markdown ならコードの囲みの行を除き、窓の幅で空白の位置で折り返す）で出す。
+  （Markdown ならコードの囲みの行を除き、コードの外のエスケープと文字参照を解く。長い行は窓の幅で空白の位置で折り返す）で出す。
 - `format`（`PopupFormat`、省ける）: Documentation の形式（popup/show と同じ PopupPlainText（plaintext） か PopupMarkdown（markdown））である。空なら PopupPlainText（plaintext） として扱う。
 - `edits`（`*[]Edit`、省ける）: 追加の編集である。どの編集の位置も params の Version の中身を指し、数え方と並べ方は CompletionItem.Edits と同じである
   （ValidateCompletionEdits）。
@@ -442,7 +442,8 @@ JSON の文字列である。
 popup/show の本文の形式である。
 
 - `"plaintext"`（PopupPlainText）
-- `"markdown"`（PopupMarkdown）: Markdown である。
+- `"markdown"`（PopupMarkdown）: Markdown である。popup/show の本文では、本体はコードの囲みの行を除き、コードの外のエスケープ（`\_` など）と
+  文字参照（`&nbsp;` など）を解き、強調や見出しなど他の記法はそのまま出す。表示の部品（ViewComponent.Format）では、囲みの行だけを除く。
 
 #### `ConsoleCompleteParams`
 
@@ -1648,7 +1649,9 @@ Placement が PaneCenter（center） のときと、端末多重化ソフトの�
 - `title`（`string`、省ける）: ポップアップの枠の上に出す見出しである。空なら出さない。
 - `text`（`string`、省ける）: ViewText（text） の本文と、ViewConsole（console） の出力の最初の中身と、ViewInput（input） と ViewFinder（finder） の入力の行の最初の中身である。
   ViewInput（input） と ViewFinder（finder） では改行を含めない。
-- `format`（`PopupFormat`、省ける）: ViewText（text） の本文の形式である。PopupMarkdown（markdown） なら、本体はコードの囲みの行を除いて出す（popup/show と同じ）。
+- `format`（`PopupFormat`、省ける）: ViewText（text） の本文の形式である。PopupMarkdown（markdown） なら、本体はコードの囲みの行だけを除いて出す。
+  popup/show と違い、エスケープ（`\_` など）と文字参照（`&nbsp;` など）は解かずにそのまま出す。Highlights が元の Text の位置を指すので、
+  文字を除くと色がずれるためである。
 - `highlights`（`[]Decoration`、省ける）: ViewText（text） の本文と ViewConsole（console） の出力に色を付ける範囲である。位置は Format の整形の前の Text を指す（4.1 の位置）。
   Markdown で本体が除くコードの囲みの行の中の範囲（始まりか終わりがその行にあるもの）は捨てる。
   Style は 7.1 の色の名前（"keyword"、"diagnostic.error" など）で、知らない名前には色を付けない。

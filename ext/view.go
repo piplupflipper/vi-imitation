@@ -195,7 +195,9 @@ type ViewComponent struct {
 	// Text は、ViewText の本文と、ViewConsole の出力の最初の中身と、ViewInput と ViewFinder の入力の行の最初の中身である。
 	// ViewInput と ViewFinder では改行を含めない。
 	Text string `json:"text,omitempty"`
-	// Format は、ViewText の本文の形式である。PopupMarkdown なら、本体はコードの囲みの行を除いて出す（popup/show と同じ）。
+	// Format は、ViewText の本文の形式である。PopupMarkdown なら、本体はコードの囲みの行だけを除いて出す。
+	// popup/show と違い、エスケープ（`\_` など）と文字参照（`&nbsp;` など）は解かずにそのまま出す。Highlights が元の Text の位置を指すので、
+	// 文字を除くと色がずれるためである。
 	Format PopupFormat `json:"format,omitempty"`
 	// Highlights は、ViewText の本文と ViewConsole の出力に色を付ける範囲である。位置は Format の整形の前の Text を指す（4.1 の位置）。
 	// Markdown で本体が除くコードの囲みの行の中の範囲（始まりか終わりがその行にあるもの）は捨てる。
