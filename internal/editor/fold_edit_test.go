@@ -249,11 +249,20 @@ var foldEditTests = []struct {
 	{1, "Vd.", `m|g {|3|}|e .#--. 1,0 "f {|1 a|2 b|}|"`},
 	{1, "Vjd.", `e . 1,0 "m|g {|3|}|"`},
 	{2, "Vdj.", `t|m|e ... 3,0 "g {|3|}|"`},
+	// 行ごとに入力する I と A も同じである。行の数の違う閉じた範囲でも、範囲の全体に入れる。
+	{7, "VAx<Esc>kk.", `t|f {x|1 ax|2 bx|}x|m|g {x|3x|}x|e .......... 2,3 ""`},
+	{7, "VIx<Esc>kk.", `t|xf {|x1 a|x2 b|x}|m|xg {|x3|x}|e .......... 2,0 ""`},
+	{6, "VAx<Esc>k.", `t|f {x|1 ax|2 bx|}x|mx|g {|3|}|e ......#--. 2,3 ""`},
+	{6, "VjAx<Esc>kk.", `tx|f {x|1 ax|2 bx|}x|mx|g {x|3x|}x|e .......... 1,1 ""`},
+	{6, "vkAx<Esc>jj.", `t|f {x|1 ax|2 bxx|}xx|mxx|g {x|3x|}|e .......... 4,4 ""`}, // 文字単位の選択は、開いて、隠した行も数える
+	{6, "VAx<Esc>j3.", `t|f {|1 a|2 b|}|mx|g {xxx|3xxx|}xxx|e .#---..... 7,5 ""`},
+	{6, "VAx<Esc>ggj.u", `t|f {|1 a|2 b|}|mx|g {|3|}|e ......#--. 2,2 ""`},
 	{1, "xj.", `| {|1 a|2 b|}|m|g {|3|}|e ......#--. 2,0 "f"`},
 	{1, "dwj.", `|{|1 a|2 b|}|m|g {|3|}|e ......#--. 2,0 "f "`},
 	{1, "rZj.", `Z|Z {|1 a|2 b|}|m|g {|3|}|e ......#--. 2,0 ""`},
 	{1, "Ax<Esc>j.", `tx|f {x|1 a|2 b|}|m|g {|3|}|e ......#--. 2,3 ""`},
 	{1, "onew<Esc>j.", `t|new|f {|1 a|2 b|}|new|m|g {|3|}|e ..#---..#--. 7,2 ""`},
+	{10, "i<BS>x<Esc>6G.", `t|f {|1 a|2 b|}xm|g {|3|}xe ........ 5,1 ""`}, // 入力の途中で、上の閉じた範囲に入る
 	{1, "Jj.", `t f {|1 a 2 b|}|m|g {|3|}|e ....#--. 2,3 ""`},
 	// マクロの再生は、打ったときと同じく範囲を開く（Neovim は開かないので、記録では 1 行を消した dd が、再生では f の全体を消す）。
 	{1, "qaj/2<CR>ddquzMgg@a", `t|f {|1 a|}|m|g {|3|}|e .....#--. 4,0 "2 b|"`},
@@ -329,5 +338,35 @@ func TestFoldOpensOnMove(t *testing.T) {
 		if got := fmt.Sprintf("%s %d,%d", r.mask, r.cursor.Line+1, r.cursor.Byte); got != tc.want {
 			t.Errorf("%s = %s, want %s", tc.keys, got, tc.want)
 		}
+	}
+	// % は、別の行へ移ったときだけ開く。
+	for _, tc := range []struct {
+		byteOff int
+		want    string
+	}{
+		{1, "#-- 1,3"}, // ( から同じ行の ) へ
+		{5, "... 3,0"}, // { から隠れた } へ
+	} {
+		c := foldCase{lines: []string{"f(a) {", "1", "}"}, folds: []ext.FoldRange{{StartLine: 0, EndLine: 3}}, closed: []int{0}, cursor: buffer.Position{Byte: tc.byteOff}}
+		r := h.foldRun(c, "%", nil)
+		if got := fmt.Sprintf("%s %d,%d", r.mask, r.cursor.Line+1, r.cursor.Byte); got != tc.want {
+			t.Errorf("%d バイト目の %% = %s, want %s", tc.byteOff, got, tc.want)
+		}
+	}
+}
+
+// 閉じた範囲が編集で 1 行に減り、使える範囲が 1 つも無くなった後に、入力で行が増えて範囲が戻るときも、打っている行を隠さない。
+//
+// req: FR-468
+func TestFoldRegrowsWhileTyping(t *testing.T) {
+	h := startFoldRun(t)
+	c := foldCase{lines: []string{"t", "fg", "1", "e"}, folds: []ext.FoldRange{{StartLine: 1, EndLine: 3}}, closed: []int{0}, cursor: buffer.Position{Line: 1}}
+	// :g の cmd の中では範囲の全体に広げないので、隠した行だけを消せる。
+	if r := h.foldRun(c, ":g/1/d<CR>", nil); r.text != "t\nfg\ne" || r.mask != "..." {
+		t.Fatalf(":g/1/d = %v", r)
+	}
+	r := h.foldRun(c, ":g/1/d<CR>2G0a<CR>", nil)
+	if r.text != "t\nf\ng\ne" || r.mask != "...." || r.cursor != (buffer.Position{Line: 2}) || r.mode != command.ModeInsert {
+		t.Errorf("a<CR> の後 = %v %v, want 開いた範囲の 3 行目のインサートモード", r, r.mode)
 	}
 }

@@ -239,11 +239,11 @@ type State struct {
 	// State.dot が再生ではない値の間は、dot より古いことがある（再生の始まりと終わりの noteChange で追いつく）。
 	lastChange *editcmd.Command
 	dotVisual  visualExtent
-	// dotLines は、インサートモードの入力の記録をドットリピートの対象にしたときの、入力の位置を置いた行の数である（FR-141）。
+	// dotLines は、インサートモードの入力の記録をドットリピートの対象にしたときの、入力の位置を置いた行の範囲の大きさである（FR-141）。
 	dotLines dotLines
-	// repeatLines は、. が行ごとに入力の位置を置く操作（I と A）を繰り返している間の、位置を置く行の数である（repeat）。
-	// 0 なら繰り返しの中ではない。actInsert が読む。
-	repeatLines int
+	// repeatLines は、. が行ごとに入力の位置を置く操作（I と A）を繰り返している間の、位置を置く行の範囲の大きさである（repeat）。
+	// lines が 0 なら繰り返しの中ではない。actInsert が読む。
+	repeatLines visualExtent
 	replaying   bool // ドットリピートの再実行中
 	insert      insertState
 	visual      visualState
@@ -492,8 +492,6 @@ func (s *State) FeedUnrecorded(k editcmd.Key) Result {
 //
 // req: FR-370
 func (s *State) feed(k editcmd.Key) {
-	// 折りたたみを使わない画面（見比べ、ポップアップ）から戻って、カーソルの行が隠れていれば、キーが働く行を見せてから解釈する。
-	s.ShowCursorLine()
 	before, want, version, mode := s.cursor, s.want, s.buf.Version(), s.mode
 	s.concealAhead, s.concealMoved = false, false
 	if !s.concealActive() {

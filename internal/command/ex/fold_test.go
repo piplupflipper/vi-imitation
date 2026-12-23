@@ -67,7 +67,7 @@ func TestClosedFoldRange(t *testing.T) {
 		}
 	}
 
-	// 1 行目からの範囲を閉じていても、:0r は範囲の前に入れる。
+	// 1 行目からの範囲を閉じていても、:0r は範囲の前に入れ、アンドゥの後のカーソルを 1 行目にする。
 	b := buffer.New("1\n2\n3\n")
 	st := &State{ClosedFold: func(line int, _ []buffer.Change) (int, int, bool) { return 0, 1, line <= 1 }}
 	res, err := Execute(b, st, 0, "0r !x")
@@ -79,6 +79,28 @@ func TestClosedFoldRange(t *testing.T) {
 	}
 	if got := b.Text(); got != "o\n1\n2\n3" {
 		t.Errorf(":0r !x = %q", got)
+	}
+	if _, ok := b.Undo(); !ok {
+		t.Fatal(":0r !x を取り消せない")
+	}
+	if u := b.LastUndo(); !u.HasCursor || u.Cursor.Line != 0 {
+		t.Errorf(":0r !x のアンドゥのカーソル = %+v, want 0 行目", u)
+	}
+
+	// :g の cmd の中では、結果を使わないので、閉じた範囲を引かない。引くたびに、それまでの変更の数に比例した時間がかかる。
+	b = buffer.New("1\n2\n3\n4\n5\n6\n")
+	asked := 0
+	st = &State{ClosedFold: func(line int, chs []buffer.Change) (int, int, bool) {
+		if len(chs) > 0 {
+			asked++
+		}
+		return line, line, false
+	}}
+	if _, err := Execute(b, st, 0, "g/[1-4]/.,/[56]/+1-1s/$/x/"); err != nil {
+		t.Fatal(err)
+	}
+	if asked != 0 {
+		t.Errorf(":g の cmd の中で、閉じた範囲を %d 回引いた", asked)
 	}
 
 	// 2 つ目のコマンドの範囲を引くときは、1 つ目が適用した変更を渡す。

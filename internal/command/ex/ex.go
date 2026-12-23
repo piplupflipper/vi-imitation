@@ -688,7 +688,7 @@ func (c *execCtx) runOne(src string, base int) (next string, nextPos int, more b
 			inv.zero = r.count > 0 && r.line2 == 0
 			// 行番号 0 は、範囲を取るコマンドでは 1 行目として扱う（Vim と同じ）。
 			r.line1, r.line2 = max(r.line1, 1)-1, max(r.line2, 1)-1
-			if !inv.zero || cmd.name != "read" { // :0r は 1 行目の前に入れるので、1 行目からの閉じた範囲の後へ動かさない
+			if !inv.zero || cmd.name != "read" { // :0r は 1 行目の前に入れ、アンドゥの後は 1 行目へ戻る（finishRead）ので、1 行目からの閉じた範囲の最後の行へ動かさない
 				r.line1, r.line2 = c.wholeFolds(r.line1, r.line2)
 			}
 		}

@@ -295,10 +295,12 @@ func (c *execCtx) search(pat string, from int, forward bool, pos int) (int, erro
 	if err != nil {
 		return 0, err
 	}
-	if first, last, ok := c.closedFold(from - 1); ok && !c.inGlobal {
-		from = first + 1
-		if forward {
-			from = last + 1
+	if !c.inGlobal { // 先に見る。閉じた範囲を引くと、:g がそれまでに適用した変更の数に比例した時間がかかる（command.State の PendingChanges）
+		if first, last, ok := c.closedFold(from - 1); ok {
+			from = first + 1
+			if forward {
+				from = last + 1
+			}
 		}
 	}
 	n := c.b.LineCount()

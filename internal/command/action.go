@@ -590,7 +590,7 @@ var linePlacements = map[string]func(line string) int{
 //
 // req: FR-141
 func actInsert(s *State, cmd editcmd.Command) error {
-	first, last := s.insertLines()
+	first, last, size := s.insertLines()
 	place, perLine := linePlacements[cmd.Action.ID]
 	if !perLine {
 		if cmd.Action.ID == "append" {
@@ -600,22 +600,38 @@ func actInsert(s *State, cmd editcmd.Command) error {
 		return nil
 	}
 	s.startInsertAt(cmd, max(cmd.Count, 1), s.lineSites(first, last, place))
+	if s.repeatLines.lines == 0 { // . の中では、もう入力を終えて、繰り返した大きさを記録している
+		s.insert.lines = size
+	}
 	return nil
 }
 
-// insertLines は、インサートモードへ移る操作が入力の位置を置く行の範囲を返す（FR-141）。
+// insertLines は、インサートモードへ移る操作が入力の位置を置く行の範囲と、. のために記録するその大きさを返す（FR-141）。
 //
 //   - ビジュアルモードなら、選んだ行である（文字単位と行単位で同じ）。ビジュアルモードを抜け、選択をマーク '< と '> に残す
-//   - ドットリピートの中（repeatLines が 0 でない）なら、カーソルの行から記録した数の行である。バッファの最後の行で止める。
+//   - ドットリピートの中（repeatLines の lines が 0 でない）なら、カーソルの行から記録した数の行である。バッファの最後の行で止める。
 //     Vim 9.1 の矩形選択の I の後の . と同じく、マーク '< と '> は変えない
 //   - それ以外は、カーソルの行だけである
-func (s *State) insertLines() (first, last int) {
-	if start, end, _, ok := s.Selection(); ok {
+//
+// 行単位の選択の大きさは、オペレーターの . と同じく見えている行で数え、繰り返す先では閉じた範囲の全体まで広げる（regionFromExtent）。
+//
+// req: FR-141, FR-469
+func (s *State) insertLines() (first, last int, size visualExtent) {
+	if start, end, linewise, ok := s.Selection(); ok {
 		s.exitVisual()
-		return start.Line, end.Line
+		size = visualExtent{linewise: linewise, lines: end.Line - start.Line + 1}
+		if linewise {
+			size.lines = s.visibleLines(start.Line, end.Line)
+		}
+		return start.Line, end.Line, size
 	}
-	first = s.cursor.Line
-	return first, min(first+max(s.repeatLines, 1)-1, s.lastLine())
+	size = s.repeatLines
+	if size.linewise {
+		rg := s.regionFromExtent(size)
+		return rg.r.Start.Line, rg.endLine, size
+	}
+	first, size.lines = s.cursor.Line, max(size.lines, 1)
+	return first, min(first+size.lines-1, s.lastLine()), size
 }
 
 // actUndo は、u（redo が false）と <C-r> である。回数の単位を取り消すかやり直す（FR-07）。

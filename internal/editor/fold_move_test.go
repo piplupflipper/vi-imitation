@@ -42,6 +42,10 @@ func TestFoldOpensOnExtensionMove(t *testing.T) {
 			})
 			h.keys("<Space>lj")
 		}},
+		{"起動の引数の +{行番号}", func(h *harness) {
+			h.e.do(func() { startLine(h.e.cur, 4) })
+			h.keys("ll")
+		}},
 		{"別のバッファからの <C-o>", func(h *harness) {
 			h.keys("/2 b<CR>ll")
 			h.settle()
@@ -60,6 +64,34 @@ func TestFoldOpensOnExtensionMove(t *testing.T) {
 			h.checkFold("移動の後", "......#--.")
 			if got := h.cursor(); got != (buffer.Position{Line: 3, Byte: 2}) {
 				t.Errorf("カーソル = %+v, want 3:2", got)
+			}
+		})
+	}
+}
+
+// :popup で縮めたタブの中では、閉じた範囲もすべて見せる。タブへ戻して（:tabopen で広げるか、<Esc> で閉じる）カーソルの行が隠れるときは、
+// 見えるまで開く。残る行にあれば閉じたままである。
+//
+// req: FR-468
+func TestFoldBackFromPopup(t *testing.T) {
+	for _, tc := range []struct{ move, back, want string }{
+		{"4G", ":tabopen<CR>", "......#--."},
+		{"4G", "<Esc>", "......#--."},
+		{"2G", ":tabopen<CR>", ".#---.#--."},
+		{"2G", "<Esc>", ".#---.#--."},
+	} {
+		h := startFoldMove(t)
+		h.settle()
+		var a *bufferState
+		h.e.do(func() { a = h.e.cur })
+		h.keys(":e " + strings.Replace(a.path, "a.txt", "b.txt", 1) + "<CR><C-^>:popup<CR>" + tc.move + tc.back)
+		h.settle()
+		h.e.do(func() {
+			if h.e.float != nil {
+				t.Errorf("%s%s: ポップアップが残っている", tc.move, tc.back)
+			}
+			if got := maskOf(a); got != tc.want {
+				t.Errorf("%s%s: %s, want %s", tc.move, tc.back, got, tc.want)
 			}
 		})
 	}

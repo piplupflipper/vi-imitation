@@ -431,8 +431,7 @@ func (s *State) charRegion(start, end buffer.Position, eol bool) region {
 func (s *State) extentOf(rg region) visualExtent {
 	ex := visualExtent{linewise: rg.linewise}
 	if rg.linewise {
-		t := s.folds()
-		ex.lines = t.Index(rg.r.End.Line) - t.Index(rg.r.Start.Line) + 1
+		ex.lines = s.visibleLines(rg.r.Start.Line, rg.r.End.Line)
 		return ex
 	}
 	start, end, _, _ := s.Selection()
@@ -449,6 +448,12 @@ func (s *State) extentOf(rg region) visualExtent {
 		ex.endByte = end.Byte
 	}
 	return ex
+}
+
+// visibleLines は、行 first から last まで（両端を含む）を、閉じた範囲を 1 行と数えた行の数を返す。
+func (s *State) visibleLines(first, last int) int {
+	t := s.folds()
+	return t.Index(last) - t.Index(first) + 1
 }
 
 // regionFromExtent は、ドットリピートのために、カーソルから記録した大きさの範囲を作る。

@@ -543,7 +543,7 @@ func TestFoldHorizontal(t *testing.T) {
 func TestFoldNotInDiff(t *testing.T) {
 	term := newFakeTerm()
 	term.w, term.h = 40, 12
-	h, _, _, _ := startDiffPairTerm(t, term, map[string]string{"a.txt": "a\nf {\n1\n}\nb\n", "b.txt": "a\nf {\n1\n}\nc\n"})
+	h, p, _, _ := startDiffPairTerm(t, term, map[string]string{"a.txt": "a\nf {\n1\n}\nb\n", "b.txt": "a\nf {\n1\n}\nc\n"})
 	h.keys(":diffoff<CR>j")
 	h.settle()
 	h.setFold(h.version(), ext.FoldRange{StartLine: 1, EndLine: 4})
@@ -569,6 +569,21 @@ func TestFoldNotInDiff(t *testing.T) {
 	h.e.do(func() { h.e.startDiff(a, b) })
 	h.keys("j:diffoff<CR>")
 	h.screenHas("隠れる行にカーソルを置いて終えた後", "a\nf {\n1\n}\nb\n~")
+
+	// 相手の client が終えたときも、こちらの隠れる行のカーソルを見せる。
+	h.settle()
+	h.e.do(func() {
+		a.folds.CloseAll()
+		h.e.startDiff(a, b)
+		a.state.SetCursor(buffer.Position{Line: 2})
+	})
+	p.keys(":diffoff<CR>")
+	h.settle()
+	h.e.do(func() {
+		if got := maskOf(a); got != "....." || a.state.Cursor().Line != 2 {
+			t.Errorf("相手が見比べを終えた後 = %s %+v, want 開いた範囲の 2 行目", got, a.state.Cursor())
+		}
+	})
 }
 
 // フォーカスを入れたプレビューの中のバッファは、閉じた範囲も開いているものとして描く。

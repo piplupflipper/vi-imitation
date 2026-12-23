@@ -131,6 +131,27 @@ func TestFoldSetCursor(t *testing.T) {
 	}
 }
 
+// スクロールバーの印と上端の帯のクリックは、着いた行の閉じた範囲を開く。
+//
+// req: FR-468
+func TestFoldMouseJump(t *testing.T) {
+	const opened = ".......#--...#--.. 5,0 normal"
+	for _, tc := range []struct {
+		name string
+		jump func(s *State)
+	}{
+		{"印", func(s *State) { s.mouseMarkJump([]int{4}) }},
+		{"帯", func(s *State) { s.mouseBandJump(4) }},
+	} {
+		s, tb := foldState()
+		feedKeys(s, "zMgg")
+		tc.jump(s)
+		if got := foldView(s, tb); got != opened {
+			t.Errorf("%s: %s, want %s", tc.name, got, opened)
+		}
+	}
+}
+
 // 打つたびの検索は、<CR> で決めたときと同じ位置から探す。閉じた範囲の行からは範囲の外から、オペレーターの後（文字単位の対象）では
 // カーソルから探す。
 //

@@ -23,10 +23,10 @@ import (
 // setFolds は、fold/set の一覧を、diagnostic/set と同じ規則で、バージョン番号に応じてずらすか捨てて持つ（displayEdits）。
 // 空の一覧はその組の範囲を消す。拡張機能へ送っていないバッファの一覧は捨てる（withheldBuffer）。
 //
-// 閉じている範囲は、新しい一覧で最後の行が下へ動くと広がる。見えていたカーソルの行がそれで隠れるときは、その範囲を開く
-// （入力の途中で構文木が崩れて範囲が広がっても、打っている行を隠さないため）。
+// 閉じている範囲は、新しい一覧で最後の行が下へ動くと広がる。カーソルの行がそれで隠れるときは、見えるまで開く（command.State の
+// ShowCursorLine。入力の途中で構文木が崩れて範囲が広がっても、打っている行を隠さないため）。カーソルの行から始まる範囲は閉じたまま残す。
 //
-// req: FR-464
+// req: FR-464, FR-468
 func (e *Editor) setFolds(extID string, p ext.FoldSetParams) {
 	bs := e.findBuffer(p.Buffer)
 	if bs == nil || e.withheldBuffer(p.Buffer) {
@@ -47,12 +47,8 @@ func (e *Editor) setFolds(extID string, p ext.FoldSetParams) {
 	for _, r := range p.Folds {
 		spans = append(spans, fold.Span{Start: r.StartLine, End: r.EndLine})
 	}
-	line := bs.state.Cursor().Line
-	_, hidden := bs.folds.ClosedAt(line)
 	bs.folds.Set(extID, fold.ShiftSpans(spans, foldEdits(chs...)), bs.buf.LineCount())
-	if !hidden {
-		bs.folds.Reveal(line)
-	}
+	bs.state.ShowCursorLine()
 }
 
 // foldEdits は、変更 chs の編集を、折りたためる範囲をずらす形（fold.Edit）に直して、適用した順に並べる。

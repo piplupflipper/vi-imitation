@@ -28,9 +28,10 @@ type insertState struct {
 	// others は、同時の入力（FR-141）で、カーソルの他に入力を入れる位置である。1 行に 1 つで、カーソルの行には置かない。
 	// 空なら、カーソルの位置だけに入力する（普段のインサートモード）。入力の扱いは typeAtSites にある。
 	others []buffer.Position
-	// lines は、入力の位置を置いた行の数である（ビジュアルモードの I と A なら選んだ行の数、それ以外は 1）。
-	// ドットリピートで同じ数の行に位置を置き直すために、記録と組で残す（recordInsertDot）。
-	lines int
+	// lines は、入力の位置を置いた行の範囲の大きさである（ビジュアルモードの I と A なら選んだ行の数、それ以外は 1 行）。
+	// 行単位の選択なら、オペレーターの . と同じく見えている行で数える。使うのは linewise と lines だけである。
+	// ドットリピートで同じ大きさの範囲に位置を置き直すために、記録と組で残す（recordInsertDot）。
+	lines visualExtent
 	// typedSpace は、このインサートでスペースを打ったかである（Vim の inserted_space。softBackspace）。
 	// <Tab> と、字下げの幅の単位で消した <BS> で戻す。
 	typedSpace bool
@@ -40,12 +41,12 @@ type insertState struct {
 	autoIndent bool
 }
 
-// dotLines は、インサートモードの入力の記録 cmd と、その入力の位置を置いた行の数 lines の組である（FR-141。recordInsertDot）。
-// ドットリピートの対象は値（editcmd.Command）だけなので、行の数を値の外で持ち、どの値の行の数かを cmd で照らす。
+// dotLines は、インサートモードの入力の記録 cmd と、その入力の位置を置いた行の範囲の大きさ lines の組である（FR-141。recordInsertDot）。
+// ドットリピートの対象は値（editcmd.Command）だけなので、大きさを値の外で持ち、どの値の大きさかを cmd で照らす。
 // 対象がマクロの再生の置き場（lastChange）へ移って戻っても、同じ値を指すので組は崩れない。
 type dotLines struct {
 	cmd   *editcmd.Command
-	lines int
+	lines visualExtent
 }
 
 // startInsert は、カーソルの位置から入力するインサートモードへ移る（startInsertAt の位置がカーソルだけのもの）。
@@ -88,7 +89,10 @@ func (s *State) beginInsert(cmd editcmd.Command, repeat int, sites []buffer.Posi
 	}
 	// . の中では、バッファの最後の行で位置が足りなくても、記録した行の数を保つ（Vim 9.1 の矩形選択の I の後の . と同じく、
 	// 次の . は記録した数の行に置く）。
-	lines := max(len(sites), s.repeatLines)
+	lines := s.repeatLines
+	if lines.lines == 0 {
+		lines.lines = len(sites)
+	}
 	s.insert = insertState{cmd: cmd, repeat: repeat, others: slices.Clone(sites[1:]), lines: lines, autoIndent: autoIndent}
 	if s.replaying {
 		// 記録は、打ったときに記録したものをそのまま残す。再実行の位置で何もしない削除の操作があっても落とさない（insertInput と違う）。
@@ -313,9 +317,9 @@ func (s *State) breakInsert() {
 	s.recordInsertDot(cmd, s.insert.lines)
 }
 
-// recordInsertDot は、インサートモードの入力の記録 cmd をドットリピートの対象にし、入力の位置を置いた行の数 lines を組で残す（FR-141）。
-// . は、cmd がまだ対象のときだけ lines を使う（repeat）。
-func (s *State) recordInsertDot(cmd editcmd.Command, lines int) {
+// recordInsertDot は、インサートモードの入力の記録 cmd をドットリピートの対象にし、入力の位置を置いた行の範囲の大きさ lines を組で残す
+// （FR-141）。. は、cmd がまだ対象のときだけ lines を使う（repeat）。
+func (s *State) recordInsertDot(cmd editcmd.Command, lines visualExtent) {
 	s.dot = &cmd
 	s.dotLines = dotLines{cmd: s.dot, lines: lines}
 }
@@ -335,7 +339,7 @@ func (s *State) resumeInsert() {
 	s.insert.moved = false
 	s.insert.text = nil
 	s.insert.repeat = 1
-	s.insert.lines = 1
+	s.insert.lines = visualExtent{lines: 1}
 	s.insert.typedSpace = false
 	s.insert.cmd = editcmd.Command{Kind: editcmd.KindAction, Action: editcmd.Ref{ID: "insert"}, Count: 1, Mode: editcmd.ModeInsert}
 }

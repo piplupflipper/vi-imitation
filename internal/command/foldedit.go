@@ -93,13 +93,16 @@ func (s *State) settleFold(open bool) {
 	}
 }
 
-// ShowCursorLine は、カーソルが隠した行にあれば、その行が見えるまで範囲を開く。残る行にあれば何もしない。
-// 操作によらずに範囲がカーソルの行を隠したとき（外からの編集で範囲が広がった、見比べを終えて閉じた範囲が戻った）に使う。
+// ShowCursorLine は、カーソルが隠した行にあれば、その行が見えるまで、範囲を外側から 1 段ずつ開く。残る行にあれば何もしない。
+// 操作によらずに範囲がカーソルの行を隠したとき（新しい一覧や外からの編集で範囲が広がった、見比べを終えて閉じた範囲が戻った）に使う。
 //
-// req: FR-468
+// カーソルの行から始まる範囲は、閉じたまま残す。閉じた 1 行と見て打っている行単位の操作（V> の後の d など）が、開いた範囲の最初の行だけに
+// 働くのを避けるためである。
+//
+// req: FR-468, FR-469
 func (s *State) ShowCursorLine() {
-	if t := s.folds(); t.Head(s.cursor.Line) != s.cursor.Line {
-		t.Reveal(s.cursor.Line)
+	for t := s.folds(); t.Head(s.cursor.Line) != s.cursor.Line; {
+		t.Open(s.cursor.Line, 1)
 	}
 }
 
