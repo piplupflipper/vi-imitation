@@ -92,12 +92,13 @@ func (t *Table) Set(owner string, spans []Span, lines int) {
 	}
 	var kept []*item
 	for _, old := range t.owners[owner] {
-		if !old.closed || !old.foldable() {
+		if !old.closed {
 			continue
 		}
+		// 中の行をまとめて置き換える編集で 2 行に満たなくなった範囲も、始まりの行が同じ範囲があれば引き継ぐ。
 		if it := byStart[old.Start]; it != nil {
 			it.closed = true
-		} else {
+		} else if old.foldable() {
 			kept = append(kept, old)
 		}
 	}

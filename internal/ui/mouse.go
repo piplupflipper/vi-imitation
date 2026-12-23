@@ -403,7 +403,7 @@ func (r *Renderer) hitText(row, col int, clamp bool) Hit {
 	x := max(col-r.textLeft(), 0)
 	h := Hit{Area: HitText, Line: vr.line, Tab: -1, Over: over}
 	if vr.line >= r.hits.lines {
-		h.Line, h.Below = r.hits.lines-1, true
+		h.Line, h.Below = r.folds.Head(r.hits.lines-1), true
 		vr.k = 0
 	}
 	switch {

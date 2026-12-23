@@ -103,13 +103,19 @@ func TestShiftKeepsState(t *testing.T) {
 	if s, ok := tb.ClosedAt(4); !ok || s != (Span{3, 7}) {
 		t.Errorf("行が戻った範囲 = %v, %v", s, ok)
 	}
+	// 1 行になっている間に、中の行を置き換えた後の一覧が届いても、閉じたままにする。
+	tb.Shift(func(s, e int) (int, int) { return s, min(e, 4) })
+	tb.Set("x", []Span{{3, 9}}, 20)
+	if s, ok := tb.ClosedAt(4); !ok || s != (Span{3, 9}) {
+		t.Errorf("中の行を置き換えた後の範囲 = %v, %v", s, ok)
+	}
 }
 
 // 見えている行の番号（Index、Line、Count、Next、Prev）が、隠した行を 1 行ずつ数えた結果と同じになる。
 //
 // req: FR-465
 func TestIndexMatchesCounting(t *testing.T) {
-	rng := rand.New(rand.NewPCG(763, 1))
+	rng := rand.New(rand.NewPCG(763, 1)) //nolint:gosec // テストの入力を作るだけで、暗号には使わない
 	for range 300 {
 		lines := 1 + rng.IntN(60)
 		var spans []Span
