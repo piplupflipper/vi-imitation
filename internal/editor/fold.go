@@ -23,10 +23,15 @@ import (
 // setFolds は、fold/set の一覧を、diagnostic/set と同じ規則で、バージョン番号に応じてずらすか捨てて持つ（displayEdits）。
 // 空の一覧はその組の範囲を消す。拡張機能へ送っていないバッファの一覧は捨てる（withheldBuffer）。
 //
-// 閉じている範囲は、新しい一覧で最後の行が下へ動くと広がる。見えていたカーソルの行がそれで隠れるときは、その範囲を開く
-// （入力の途中で構文木が崩れて範囲が広がっても、打っている行を隠さないため）。
+// 閉じている範囲は、新しい一覧で最後の行が下へ動くと広がる。カーソルの行が閉じた範囲に入るときは、一覧の前の状態で分ける。
 //
-// req: FR-464
+//   - 閉じた範囲に入っていなかったなら、カーソルの行から始まる範囲も含めて開く。入力の途中で構文木が崩れて範囲が広がっても、打っている行と
+//     その後ろの行を隠さないためである。閉じた関数を cc で 1 行に書き直すと、表には閉じた印だけが残る。閉じ括弧の無い関数の範囲が
+//     ファイルの最後まで伸びた一覧が届くと、利用者が閉じていない後ろの行まで、印を引き継いで閉じてしまう
+//   - 閉じた範囲に入っていたなら、見えるまで外側から 1 段ずつ開き、カーソルの行から始まる範囲は閉じたまま残す（command.State の
+//     ShowCursorLine）
+//
+// req: FR-464, FR-468
 func (e *Editor) setFolds(extID string, p ext.FoldSetParams) {
 	bs := e.findBuffer(p.Buffer)
 	if bs == nil || e.withheldBuffer(p.Buffer) {
@@ -48,11 +53,12 @@ func (e *Editor) setFolds(extID string, p ext.FoldSetParams) {
 		spans = append(spans, fold.Span{Start: r.StartLine, End: r.EndLine})
 	}
 	line := bs.state.Cursor().Line
-	_, hidden := bs.folds.ClosedAt(line)
+	_, closed := bs.folds.ClosedAt(line)
 	bs.folds.Set(extID, fold.ShiftSpans(spans, foldEdits(chs...)), bs.buf.LineCount())
-	if !hidden {
+	if !closed {
 		bs.folds.Reveal(line)
 	}
+	bs.state.ShowCursorLine()
 }
 
 // foldEdits は、変更 chs の編集を、折りたためる範囲をずらす形（fold.Edit）に直して、適用した順に並べる。
@@ -119,9 +125,10 @@ func (e *Editor) shownFolds(bs *bufferState) *fold.Table {
 // stateFolds は、State st のバッファ bs の折りたたみの表を返す口（command.State.Folds）を返す。
 // 表示領域が client の画面のバッファでない State（ポップアップとプレビューの中）では nil を返す。
 // 処理中の Feed がバッファへ適用した変更（State.PendingChanges）で、範囲を先にずらしてから返す（shiftAllFolds）。
+// 使える範囲が 1 つも無い（Empty）間もずらす。編集で 2 行に満たなくなった閉じた範囲は、続く編集で行が増えると、閉じたまま戻るためである。
 func (e *Editor) stateFolds(bs *bufferState, st *command.State) func() *fold.Table {
 	return func() *fold.Table {
-		if bs.folds.Empty() || !onScreen(st) {
+		if bs.folds == nil || !onScreen(st) {
 			return nil
 		}
 		// マクロの再生はキーのたびにここを呼ぶ。ずらし終えた変更を先頭から見直すと、変更の数の 2 乗の時間がかかるので、後ろから探す。

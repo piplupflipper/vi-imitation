@@ -117,6 +117,7 @@ func actSurroundDelete(s *State, cmd editcmd.Command) error {
 	if err != nil {
 		return err
 	}
+	s.openSurround(open, closing)
 	// アンドゥの後のカーソルは、Vim と同じく変更の始まり（開きの位置）へ戻す。
 	s.markUndoCursor(open.Start)
 	defer s.clearUndoCursor()
@@ -150,6 +151,7 @@ func actSurroundReplace(s *State, cmd editcmd.Command) error {
 		return err
 	}
 	newOpen, newClose, _ := surroundPair(cmd.Char2)
+	s.openSurround(open, closing)
 	s.markUndoCursor(open.Start)
 	defer s.clearUndoCursor()
 	if err := s.apply(buffer.Edit{Range: closing, Text: newClose}, buffer.Edit{Range: open, Text: newOpen}); err != nil {
@@ -162,6 +164,15 @@ func actSurroundReplace(s *State, cmd editcmd.Command) error {
 	}
 	s.setCursorNormal(at)
 	return nil
+}
+
+// openSurround は、sd と sr が変える開きと閉じの文字の行を隠している閉じた範囲を開く。閉じた関数の上の sd{ は、残る行の { と隠れた } を消す。
+//
+// req: FR-469
+func (s *State) openSurround(open, closing buffer.Range) {
+	t := s.folds()
+	t.Reveal(open.Start.Line)
+	t.Reveal(closing.Start.Line)
 }
 
 // findSurround は、カーソルを含む、内側から n 番目の c の囲みの、開きと閉じの範囲を返す。

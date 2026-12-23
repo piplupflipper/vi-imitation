@@ -98,6 +98,7 @@
     - [タブ文字の表示幅](basic-design/06-07b-window-rendering.md#タブ文字の表示幅)
     - [空白の記号](basic-design/06-07b-window-rendering.md#空白の記号)
     - [折りたたみ](basic-design/06-07b-window-rendering.md#折りたたみ)
+    - [閉じた範囲の上の移動と編集](basic-design/06-07b-window-rendering.md#閉じた範囲の上の移動と編集)
     - [スクロールと余白](basic-design/06-07b-window-rendering.md#スクロールと余白)
     - [検索の一致の色付け](basic-design/06-07c-search-state-expansion.md)
     - [打つたびの検索](basic-design/06-07c-search-state-expansion.md#打つたびの検索)

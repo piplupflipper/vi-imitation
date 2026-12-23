@@ -428,7 +428,7 @@ func (s *State) repeat(cmd editcmd.Command) error {
 		return s.change(d, func() error { return s.regionOperator(d, rg) })
 	}
 	if s.dotLines.cmd == s.dot {
-		// 選んだ行ごとに同時に入力した操作（FR-141）は、カーソルの行から同じ数の行に位置を置き直す（insertLines）。
+		// 選んだ行ごとに同時に入力した操作（FR-141）は、カーソルの行から同じ大きさの範囲に位置を置き直す（insertLines）。
 		lines := s.repeatLines
 		s.repeatLines = s.dotLines.lines
 		defer func() { s.repeatLines = lines }()

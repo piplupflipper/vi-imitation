@@ -120,6 +120,8 @@
 // 検索は Vim の既定（wrapscan）と同じく、バッファの端で反対の端へ折り返す。
 // マーク（"'a"、"'<,'>" など）は State.Mark で行に解決する。
 //
+// 範囲の端が閉じた範囲（折りたたみ。State.ClosedFold）の行なら、範囲をその全体まで広げる（Vim の `:help fold-behavior`。execCtx.wholeFolds）。
+//
 // # 正規表現
 //
 // パターンは Go の regexp（RE2）の文法で解釈する（FR-09）。Vim の正規表現の文法（\v、\< など）には変換しない。
@@ -382,6 +384,11 @@ type State struct {
 	// Mark は、マークの名前（'a の a、'< の <）を行（0 始まり）に解決する。
 	// nil か、ok が false を返したときは、そのマークのアドレスを E20 にする。
 	Mark func(name rune) (line int, ok bool)
+	// ClosedFold は、行 line（0 始まり）を含む、画面に 1 行で出す閉じた範囲（折りたたみ。FR-465）の最初と最後の行を返す。
+	// 閉じた範囲の行でなければ ok が false である。nil なら閉じた範囲は無い。
+	// pending は、この Execute がここまでに適用した変更である。呼び出し側は、範囲をこの変更に合わせてずらしてから答える。
+	// 行の範囲を取るコマンドは、範囲をこの端まで広げる（execCtx.wholeFolds。FR-469）。
+	ClosedFold func(line int, pending []buffer.Change) (first, last int, ok bool)
 	// ExtCommand は、コマンドの ID が拡張機能のコマンド（宣言ファイルの contributes.commands）であれば、
 	// それを宣言した拡張機能の ID と true を返す。nil なら、拡張機能のコマンドは呼べない（E492 にする）。
 	ExtCommand func(id string) (extension string, ok bool)
@@ -681,6 +688,9 @@ func (c *execCtx) runOne(src string, base int) (next string, nextPos int, more b
 			inv.zero = r.count > 0 && r.line2 == 0
 			// 行番号 0 は、範囲を取るコマンドでは 1 行目として扱う（Vim と同じ）。
 			r.line1, r.line2 = max(r.line1, 1)-1, max(r.line2, 1)-1
+			if !inv.zero || cmd.name != "read" { // :0r は 1 行目の前に入れ、アンドゥの後は 1 行目へ戻る（finishRead）ので、1 行目からの閉じた範囲の最後の行へ動かさない
+				r.line1, r.line2 = c.wholeFolds(r.line1, r.line2)
+			}
 		}
 	}
 	inv.line1, inv.line2, inv.rangeCount, inv.rangePos = r.line1, r.line2, r.count, r.pos
@@ -698,6 +708,33 @@ func (c *execCtx) runOne(src string, base int) (next string, nextPos int, more b
 		return "", 0, false, err
 	}
 	return inv.next, inv.nextPos, inv.hasNext, nil
+}
+
+// closedFold は、行 line（0 始まり）を含む閉じた範囲の最初と最後の行を返す（State.ClosedFold）。
+func (c *execCtx) closedFold(line int) (first, last int, ok bool) {
+	if c.st.ClosedFold == nil {
+		return line, line, false
+	}
+	return c.st.ClosedFold(line, c.changes)
+}
+
+// wholeFolds は、範囲の始まりと終わりの行（0 始まり）を、それぞれの行を含む閉じた範囲の最初の行と最後の行まで広げて返す
+// （Vim の `:help fold-behavior`。閉じた関数の上の :s/foo/bar/g は、関数の全体の foo を置き換える）。
+// アドレスを省いたときも、1 つだけのときも、2 つのときも同じである（2026-12-23 に Neovim 0.12.5 の :d、:s、:!、:r で確かめた）。
+// :g の cmd の中では広げない。cmd は印を付けた行の 1 行ずつに働く（Vim の global_busy の間と同じ）。
+//
+// req: FR-469
+func (c *execCtx) wholeFolds(line1, line2 int) (int, int) {
+	if c.inGlobal {
+		return line1, line2
+	}
+	if first, _, ok := c.closedFold(line1); ok {
+		line1 = first
+	}
+	if _, last, ok := c.closedFold(line2); ok {
+		line2 = last
+	}
+	return line1, line2
 }
 
 // readName は、s の位置から本体のコマンドの名前を読む（runOne と addrKindAt）。

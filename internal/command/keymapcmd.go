@@ -107,7 +107,7 @@ func (s *State) ResumeMode(c ModeCarry) {
 	}
 	s.mode = ModeInsert
 	s.cursor = s.clampPos(s.cursor)
-	s.insert = insertState{cmd: c.cmd, text: c.text, repeat: c.repeat, moved: c.moved, lines: 1}
+	s.insert = insertState{cmd: c.cmd, text: c.text, repeat: c.repeat, moved: c.moved, lines: visualExtent{lines: 1}}
 	if !c.moved {
 		s.buf.BeginUndoGroup()
 	}

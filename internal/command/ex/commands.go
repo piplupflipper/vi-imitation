@@ -663,12 +663,15 @@ func runTabMove(c *execCtx, inv *invocation) error {
 }
 
 // applyCount は、引数の回数 count を範囲に適用する。Vim と同じく、範囲の最後の行から count 行を対象にし、最後の行で止める。
+//
+// 範囲の最後の行が閉じた範囲の最後の行なら、そこから数えた後に、もう一度範囲の全体まで広げる（wholeFolds）。
+// 閉じた関数の上の :d 1 は関数の全体を、:d 3 は関数と次の 2 行を消す。Neovim 0.12.5 は広げず、:d 1 は隠れた最後の行だけを消す。
+// 見えていない行だけが消えるので、ここは合わせていない（docs/vim-differences.md）。
 func (c *execCtx) applyCount(inv *invocation, count int, pos int) error {
 	if count <= 0 {
 		return errAt(pos, codeInvalidRange, "回数は 1 以上にします")
 	}
-	inv.line1 = inv.line2
-	inv.line2 = min(inv.line1+count-1, c.b.LineCount()-1)
+	inv.line1, inv.line2 = c.wholeFolds(inv.line2, min(inv.line2+count-1, c.b.LineCount()-1))
 	return nil
 }
 

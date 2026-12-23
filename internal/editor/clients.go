@@ -373,6 +373,7 @@ func (e *Editor) openClientFiles(stdin *string, files []string, readOnly bool, l
 // startLine は、起動の引数の +{行番号}（FR-344）で、bs のカーソルを line 行目（1 から数える）の最初の空白でない文字に置く。
 // 行数より大きければ最後の行に置く（Vim 9.1 の +N と同じ。2026-12-02 に Vim 9.1 で、3 行のファイルの +2 が 2 行目の最初の空白でない文字、
 // +9 が 3 行目になることを確かめた）。line が 0 以下なら何もしない。
+// 別の client が開いているタブを見せるとき（handOver）は、その行を隠している閉じた範囲を開く。
 //
 // req: FR-344
 func startLine(bs *bufferState, line int) {
@@ -385,7 +386,7 @@ func startLine(bs *bufferState, line int) {
 	if b < 0 {
 		b = len(text)
 	}
-	bs.state.SetCursor(buffer.Position{Line: l, Byte: b})
+	bs.state.JumpTo(buffer.Position{Line: l, Byte: b})
 }
 
 // handOver は、-remote（FR-342）の編集の client info が開こうとしたファイルが、すべて別の編集の client のタブなら、

@@ -218,9 +218,14 @@ func displayPosition(req Request, line int, text string, width, want int) buffer
 // オペレーターが無い場合、バッファの末尾に着いて進めなければ失敗する。
 // 回数の途中で末尾に着いたときは、Vim と同じく、着いた位置へ移って成功する（Vim はビープを鳴らす）。
 // オペレーターがある場合は失敗せず、dw はバッファの最後の単語も消せる。
+//
+// 閉じた範囲（req.Folds）の行からは、範囲の後の単語へ進む（cursor.leaveFold）。e、b も同じく、範囲の中では止まらない。
+// 範囲の外から来て着いた単語が閉じた範囲の中なら、そこに着く（呼び出し側が範囲を開く）。
+//
+// req: FR-468
 func wordForward(big bool) MotionFunc {
 	return func(b *buffer.Buffer, req Request) (Result, error) {
-		c := cursor{b: b, Position: req.Cursor}
+		c := cursor{b: b, Position: req.Cursor, folds: req.Folds}
 		kind := Exclusive
 		var ok bool
 		if req.Operator == ChangeOperator && !c.atEOL() && !isBlank(c.char()) {
@@ -232,11 +237,18 @@ func wordForward(big bool) MotionFunc {
 		if req.Cursor.Less(c.Position) && adjustEOL(&c) {
 			kind = Inclusive
 		}
-		if !ok && req.Operator == NoOperator && c.Position == req.Cursor {
+		if !ok && req.Operator == NoOperator && stayed(req, c.Position) {
 			return Result{}, ErrNoTarget
 		}
 		return at(b, req, c.Position, kind), nil
 	}
+}
+
+// stayed は、p がカーソルの位置のままか、カーソルと同じ閉じた範囲の中かを返す。後ろに単語の無い閉じた範囲から w と e で進めなかったときに、
+// 範囲の中へ入らずに失敗するために使う。
+func stayed(req Request, p buffer.Position) bool {
+	s, ok := req.Folds.ClosedAt(req.Cursor.Line)
+	return p == req.Cursor || ok && s.Start <= p.Line && p.Line < s.End
 }
 
 // wordEnd は、e（big が true なら E）を返す。
@@ -244,12 +256,12 @@ func wordForward(big bool) MotionFunc {
 // オペレーターが無い場合、バッファの末尾に着いて進めなければ失敗する（w と同じ）。
 func wordEnd(big bool) MotionFunc {
 	return func(b *buffer.Buffer, req Request) (Result, error) {
-		c := cursor{b: b, Position: req.Cursor}
+		c := cursor{b: b, Position: req.Cursor, folds: req.Folds}
 		ok := endWord(&c, req.count1(), big, false, false)
 		if req.Cursor.Less(c.Position) {
 			adjustEOL(&c)
 		}
-		if !ok && req.Operator == NoOperator && c.Position == req.Cursor {
+		if !ok && req.Operator == NoOperator && stayed(req, c.Position) {
 			return Result{}, ErrNoTarget
 		}
 		return at(b, req, c.Position, Inclusive), nil
@@ -260,7 +272,7 @@ func wordEnd(big bool) MotionFunc {
 // 単語の先頭へ戻る。空の行にも止まる。Exclusive である。バッファの先頭にいれば失敗する。
 func wordBackward(big bool) MotionFunc {
 	return func(b *buffer.Buffer, req Request) (Result, error) {
-		c := cursor{b: b, Position: req.Cursor}
+		c := cursor{b: b, Position: req.Cursor, folds: req.Folds}
 		if !bckWord(&c, req.count1(), big) {
 			return Result{}, ErrNoTarget
 		}
@@ -283,6 +295,7 @@ func adjustEOL(c *cursor) bool {
 func fwdWord(c *cursor, count int, big, eol bool) bool {
 	for count > 0 {
 		count--
+		c.leaveFold(true)
 		sclass := c.cls(big)
 		lastLine := c.Line == c.b.LineCount()-1
 		i := c.inc()
@@ -321,6 +334,7 @@ func fwdWord(c *cursor, count int, big, eol bool) bool {
 // バッファの末尾に着いて終わりが決まらなければ、false を返す。
 func endWord(c *cursor, count int, big, stop, empty bool) bool {
 	for ; count > 0; count-- {
+		c.leaveFold(true)
 		sclass := c.cls(big)
 		if c.inc() == stuck {
 			return false
@@ -368,6 +382,7 @@ func skipBlankForward(c *cursor, big, empty bool) bool {
 // 最初からバッファの先頭にいれば false を返す。途中でバッファの先頭に着いたときは、そこで止まって true を返す。
 func bckWord(c *cursor, count int, big bool) bool {
 	for ; count > 0; count-- {
+		c.leaveFold(false)
 		if c.dec() == stuck {
 			return false
 		}
@@ -422,6 +437,9 @@ func lineEnd(b *buffer.Buffer, req Request) (Result, error) {
 // gotoLine は、gg（last が true なら G）を返す。
 // 回数を明示すればその行（1 から数える。行数を超えれば最後の行）、省略すれば最初の行（G は最後の行）の、
 // 最初の空白でない文字へ、行単位で移る。失敗しない。
+// その行が閉じた範囲（req.Folds）の隠した行なら、残る行へ移る（範囲は開かない。Neovim 0.12.5 と同じ見え方）。
+//
+// req: FR-468
 func gotoLine(last bool) MotionFunc {
 	return func(b *buffer.Buffer, req Request) (Result, error) {
 		line := 0
@@ -431,7 +449,7 @@ func gotoLine(last bool) MotionFunc {
 		case last:
 			line = b.LineCount() - 1
 		}
-		return lineFirstNonBlank(b, req, line), nil
+		return lineFirstNonBlank(b, req, req.Folds.Head(line)), nil
 	}
 }
 
@@ -605,6 +623,9 @@ func isEscaped(line string, i int) bool {
 // 空白だけの行は境界にしない（Vim と同じ）。
 // 最後の回でバッファの端に着いたら、そこで止まる。} で最後の行に止まったときは、その行の最後の文字で Inclusive にする。
 // 最後の回より前にバッファの端に着いたら失敗する。
+// 回の始めに閉じた範囲（req.Folds）の行にいれば、範囲の全体を空でない 1 行として越える（Vim の findpar()。範囲の中の空の行には止まらない）。
+//
+// req: FR-468
 func paragraph(forward bool) MotionFunc {
 	return func(b *buffer.Buffer, req Request) (Result, error) {
 		dir := -1
@@ -619,6 +640,12 @@ func paragraph(forward bool) MotionFunc {
 			for first := true; ; first = false {
 				if b.Line(curr) != "" {
 					didSkip = true
+				}
+				if s, ok := req.Folds.ClosedAt(curr); first && ok {
+					curr = s.Start
+					if forward {
+						curr = min(s.End, n) - 1
+					}
 				}
 				if !first && didSkip && b.Line(curr) == "" {
 					break

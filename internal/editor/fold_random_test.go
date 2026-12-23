@@ -206,11 +206,18 @@ func (p *foldPair) step(rng *rand.Rand, height int) string {
 		p.keys(k)
 		return k
 	case 6:
-		k := pick("<C-f>", "<C-b>", "2<C-f>", "zt", "zz", "zb", "z<CR>", "z.", "z-", "Vj<Esc>", "i<Down><Down><Up><Esc>", "3$", "$")
+		// $ は閉じた範囲を開く（FR-468）ので、閉じた範囲の上では打たない。
+		k := pick("<C-f>", "<C-b>", "2<C-f>", "zt", "zz", "zb", "z<CR>", "z.", "z-", "Vj<Esc>", "$")
+		if k == "$" && p.heads[p.folded.cursor().Line] {
+			k = "j"
+		}
 		p.keys(k)
 		return k
 	case 7:
 		i, k := rng.IntN(len(p.lines)), pick("G", "zt", "zz", "zb", "G$")
+		if p.heads[p.lines[i]] {
+			k = strings.TrimSuffix(k, "$")
+		}
 		p.send(p.folded, fmt.Sprint(p.lines[i]+1)+k, 0, 0)
 		p.send(p.plain, fmt.Sprint(i+1)+k, 0, 0)
 		return fmt.Sprintf("%d%s", i+1, k)

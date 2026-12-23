@@ -313,6 +313,7 @@ func (e *Editor) startDiff(a, b *bufferState) {
 
 // endDiff は、bs が入っている組を終える。入っていなければ何もしない。終えたかを返す。
 // why が空でなければ、組の相手のタブ（bs でない側）の client のメッセージの行に、終わったことと why を出す。
+// 見比べの間は閉じた範囲もすべて見せている（shownFolds）。終えて閉じた範囲が戻ると、カーソルの行が隠れることがあるので、その範囲は開く。
 func (e *Editor) endDiff(bs *bufferState, why string) bool {
 	s, side := e.diffOf(bs)
 	if s == nil {
@@ -320,6 +321,9 @@ func (e *Editor) endDiff(bs *bufferState, why string) bool {
 	}
 	s.gen++
 	e.diff.sessions = slices.DeleteFunc(e.diff.sessions, func(o *diffSession) bool { return o == s })
+	for _, b := range s.bs {
+		b.state.ShowCursorLine()
+	}
 	if o := s.bs[side.Other()]; why != "" && o.owner != nil && o.owner.attached() {
 		text := fmt.Sprintf("%s の見比べが終わりました（%s）", e.bufferName(o), why)
 		e.withView(o.owner, func() { e.showLaterMessage(infoMessage(text)) })

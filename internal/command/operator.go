@@ -113,23 +113,28 @@ func isYank(ref editcmd.Ref) bool { return ref.Builtin() && ref.ID == "yank" }
 // operatorSpan は、オペレーターの対象を範囲に解決する。
 // モーションは、拡張機能が隠した文字（FR-367）も本文の文字として数え、隠した文字を飛ばす繰り返し（concealMotion）を使わない。
 //
-// req: FR-372
+// 行単位の対象は、両端の閉じた範囲の全体まで広げ（wholeSpan）、dd の回数は閉じた範囲を 1 行として数える。
+// 行単位でない対象では、一部だけが掛かる閉じた範囲を開く（foldSpan）。規則は foldedit.go の冒頭にある。
+//
+// req: FR-372, FR-469
 func (s *State) operatorSpan(cmd editcmd.Command) (target.Span, error) {
 	switch cmd.Target.Kind {
 	case editcmd.TargetLine:
 		// dd は d と (count-1)j の組に当たる。最後の行で回数が 2 以上なら j が失敗するので、全体が失敗する。
 		n := max(cmd.Count, 1)
-		if n > 1 && s.cursor.Line == s.lastLine() {
+		t := s.folds()
+		at, last := t.Index(s.cursor.Line), t.Count(s.buf.LineCount())-1
+		if n > 1 && at == last {
 			return target.Span{}, failf("count exceeds the last line")
 		}
-		end := min(s.cursor.Line+n-1, s.lastLine())
+		end := t.Line(min(at+n-1, last))
 		start := s.cursor
 		if fnb := s.firstNonBlankPos(start.Line); n == 1 && !isYank(cmd.Operator) && fnb.Less(start) {
 			// Vim の nv_lineop は、回数が 1 なら y 以外でカーソルを最初の空白でない文字へ移してから働く（g~~ の後のカーソル）。
 			// 範囲の始まりは、動かす前と後のカーソルの前の方である（do_pending_operator）。0g~~ のカーソルは行頭に残る。
 			start = fnb
 		}
-		return target.Span{Start: start, End: pos(end, 0), Kind: target.Linewise}, nil
+		return s.wholeSpan(target.Span{Start: start, End: pos(end, 0), Kind: target.Linewise}), nil
 	case editcmd.TargetMotion:
 		op := target.AnyOperator
 		if cmd.Operator.Builtin() && cmd.Operator.ID == "change" {
@@ -139,13 +144,20 @@ func (s *State) operatorSpan(cmd editcmd.Command) (target.Span, error) {
 		if err != nil {
 			return target.Span{}, err
 		}
-		return target.OperatorSpan(s.buf, s.cursor, res), nil
+		sp := target.OperatorSpan(s.buf, s.cursor, res)
+		if res.Kind == target.Linewise {
+			return s.wholeSpan(sp), nil
+		}
+		return s.foldSpan(cmd, sp), nil
 	case editcmd.TargetTextObject:
 		sp, err := s.resolveTextObject(cmd.Target, cmd, s.cursor, nil)
 		if err != nil {
 			return target.Span{}, err
 		}
-		return target.AdjustExclusive(s.buf, sp), nil
+		if sp.Kind == target.Linewise {
+			return s.wholeSpan(sp), nil
+		}
+		return s.foldSpan(cmd, target.AdjustExclusive(s.buf, sp)), nil
 	case editcmd.TargetNone:
 	}
 	return target.Span{}, failf("operator without target")
@@ -323,7 +335,10 @@ func opYank(s *State, cmd editcmd.Command, rg region, _ opOptions) error {
 // そうでなければタブ文字を使えるだけ使って端数をスペースで埋めて作り直す（makeIndent。Vim の 'shiftround' と 'preserveindent' がオフの動き）。
 // カーソルは最初の行の、最初の空白でない文字へ移る。
 //
-// req: FR-160
+// ずらした後のカーソルの行が閉じた範囲なら開く（Neovim 0.12.5 の op_shift と同じ。ほかの行単位のオペレーターは閉じたままにする）。
+// ビジュアルモードの > と < は、選択を残して続けてずらせる（FR-77）ので、選んだ行の見え方を変えないように閉じたままにする。
+//
+// req: FR-160, FR-469
 func opShift(dir int) operatorFunc {
 	return func(s *State, _ editcmd.Command, rg region, o opOptions) error {
 		c := s.indentConfig()
@@ -351,6 +366,9 @@ func opShift(dir int) operatorFunc {
 			return err
 		}
 		s.setCursorNormal(s.firstNonBlankPos(rg.r.Start.Line))
+		if !o.visual || s.replaying { // ビジュアルモードの > の後の . は、選択を残さない
+			s.openCursorFold()
+		}
 		return nil
 	}
 }

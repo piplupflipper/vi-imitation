@@ -503,6 +503,9 @@ func (e *Editor) firstTab() *bufferState {
 
 // restoreTab は、:popup で縮めたバッファ bs を、読み込んでいる client のタブの並びの at 番目（縮める前の位置。並びに収まる範囲）へ戻す。
 // カーソルのあるタブは変えない。
+// ポップアップの中では閉じた範囲もすべて見せている（stateFolds）ので、戻してカーソルの行が隠れるときは、見えるまで開く。
+//
+// req: FR-468
 func (e *Editor) restoreTab(bs *bufferState, at int) {
 	c := e.view
 	if slices.Contains(c.tabs, bs) || !slices.Contains(e.bufs, bs) {
@@ -511,6 +514,7 @@ func (e *Editor) restoreTab(bs *bufferState, at int) {
 	c.tabs = slices.Insert(c.tabs, min(max(at, 0), len(c.tabs)), bs)
 	bs.owner = c
 	bs.state.Viewport = viewport{r: e.renderer}
+	bs.state.ShowCursorLine()
 }
 
 // closeFloatsOf は、すべての client のポップアップのうち、バッファ bs を出しているか、bs のタブの上に開いたものを閉じる。

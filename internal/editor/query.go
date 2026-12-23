@@ -658,6 +658,9 @@ func (e *Editor) openFromCommand(extID string, bs *bufferState, p ext.EditorOpen
 
 // moveCursor は、editor/open の Position と Version に従って bs のカーソルを動かし、動かしたかを返す。
 // jump が true なら、動かす前の位置をジャンプリストに足す（Vim でタグや定義へ移るときと同じ）。
+// 動かした先の行を隠している閉じた範囲は開く（command.State.JumpTo。Vim の 'foldopen' の tag と quickfix に当たる）。
+//
+// req: FR-468
 func (e *Editor) moveCursor(bs *bufferState, p ext.EditorOpenParams, jump bool) bool {
 	if p.Position == nil {
 		return false
@@ -668,7 +671,7 @@ func (e *Editor) moveCursor(bs *bufferState, p ext.EditorOpenParams, jump bool) 
 	if jump {
 		e.markJumpAt(bs, bs.state.Cursor())
 	}
-	bs.state.SetCursor(fromExtPos(*p.Position))
+	bs.state.JumpTo(fromExtPos(*p.Position))
 	return true
 }
 

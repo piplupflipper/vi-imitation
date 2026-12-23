@@ -299,7 +299,7 @@ func (e *Editor) jumpBy(bs *bufferState, cursor buffer.Position, count int) (buf
 	if target.owner != nil && target.owner != e.view {
 		// その client が入力の途中なら、タブもカーソルも替えない（focusOwner）。
 		if e.focusOwner(target) {
-			target.state.SetCursor(j.pos)
+			target.state.JumpTo(j.pos)
 		}
 		return buffer.Position{}, false, nil
 	}
@@ -308,7 +308,7 @@ func (e *Editor) jumpBy(bs *bufferState, cursor buffer.Position, count int) (buf
 	}
 	e.alt = bs
 	e.switchTo(target)
-	target.state.SetCursor(j.pos)
+	target.state.JumpTo(j.pos)
 	return buffer.Position{}, false, command.ErrBufferSwitched
 }
 

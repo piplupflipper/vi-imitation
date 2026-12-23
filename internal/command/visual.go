@@ -35,6 +35,8 @@ type visualState struct {
 
 // visualExtent は、ドットリピートでビジュアルモードのオペレーターを繰り返すための、選択の大きさである（Vim と同じ）。
 // 行単位なら行の数、1 行の文字単位なら文字の数、複数の行の文字単位なら行の数と終わりの位置のバイト数を記録する。
+// 行単位の行の数は、閉じた範囲を 1 行と数えた、見えている行の数である。閉じた関数の Vd の後の . は、dd の後の . と同じく、行の数の違う
+// 次の閉じた関数の全体を消す（Neovim 0.12.5 は隠した行も数え、繰り返す先では広げないので、残る行から同じ数の行だけを消す）。
 type visualExtent struct {
 	linewise bool
 	lines    int
@@ -49,6 +51,13 @@ type visualExtent struct {
 // 選択は anchor と head から作り、カーソルの位置には依らない（visualState の doc）。カーソルは選択の端に無いことがある（select-all の後）。
 // 両端はバッファの中に丸めて返す。外からの編集の後に ShiftPositions を通らずにバッファが縮んでも（読み直しなど）、
 // 呼び出し側（描画、editor/state、オペレーターの範囲）がバッファの外の行を読まない。
+//
+// 行単位の選択は、両端の閉じた範囲の全体まで広げて返す（wholeFolds）。描画は閉じた行の全体に色を付けるので、色の付いた行、
+// オペレーターの範囲、editor/state の選択、マーク '< と '> と gv の範囲が、どれも同じになる。
+// Neovim 0.12.5 は、閉じた範囲の上で V を打ったときだけ広げ、V の後の j で入った閉じた範囲は、残る行だけを対象にする。
+// 文字単位の選択は広げない。オペレーターが、一部だけが掛かる閉じた範囲を開いてから働く（foldRegion）。
+//
+// req: FR-469
 func (s *State) Selection() (start, end buffer.Position, linewise, ok bool) {
 	if !s.mode.visual() {
 		return buffer.Position{}, buffer.Position{}, false, false
@@ -57,7 +66,17 @@ func (s *State) Selection() (start, end buffer.Position, linewise, ok bool) {
 	if end.Less(start) {
 		start, end = end, start
 	}
-	return start, end, s.mode == ModeVisualLine, true
+	linewise = s.mode == ModeVisualLine
+	if linewise {
+		first, last := s.wholeFolds(start.Line, end.Line)
+		if first != start.Line {
+			start = pos(first, 0)
+		}
+		if last != end.Line {
+			end = s.lineEnd(last)
+		}
+	}
+	return start, end, linewise, true
 }
 
 // followCursor は、ビジュアルモードなら、選択の動く側の端（head）をカーソルに合わせる。
@@ -70,6 +89,9 @@ func (s *State) followCursor() {
 
 // actVisual は、v と V である。ノーマルモードではビジュアルモードへ入り、
 // ビジュアルモードでは、同じ種類なら抜け、違う種類なら切り替える（選択の端はそのまま）。
+// 文字単位にするときは、選択の両端の閉じた範囲を開く（openVisualEnds）。行単位では開かず、閉じた範囲の全体を選ぶ（Selection）。
+//
+// req: FR-469
 func actVisual(m Mode) actionFunc {
 	return func(s *State, _ editcmd.Command) error {
 		switch {
@@ -82,8 +104,23 @@ func actVisual(m Mode) actionFunc {
 			s.visual.anchor, s.visual.head = s.cursor, s.cursor
 			s.parser.SetVisual(true)
 		}
+		s.openVisualEnds()
 		return nil
 	}
+}
+
+// openVisualEnds は、文字単位のビジュアルモードなら、選択の両端の行が見えるまで閉じた範囲を開く。
+// 閉じた行ではカーソルを行の先頭に描くので、どの文字から選んでいるかが見えないためである。v と gv が呼ぶ。
+// 選んでいる途中で j などで入った閉じた範囲と、マウスで選んだ範囲（ドラッグの途中で行が動かないように）では開かない。
+//
+// req: FR-469
+func (s *State) openVisualEnds() {
+	if s.mode != ModeVisual {
+		return
+	}
+	t := s.folds()
+	t.Reveal(s.clampPos(s.visual.anchor).Line)
+	t.Reveal(s.clampPos(s.visual.head).Line)
 }
 
 // actSelectAll は、select-all である。文字単位のビジュアルモードに入り（行単位のビジュアルモードの中なら文字単位に切り替え）、
@@ -176,6 +213,7 @@ func actVisualReselect(s *State, _ editcmd.Command) error {
 	}
 	s.visual.anchor, s.visual.head = anchor, head
 	s.cursor = head
+	s.openVisualEnds()
 	if prev.eol {
 		s.want = target.WantEOL
 	} else {
@@ -350,8 +388,8 @@ func (s *State) visualRegion() region {
 		// アンドゥの後のカーソルがこの位置になる（y の後のカーソルは FR-129 で動かさない。visualOperator）。
 		// head が行末の後（NUL の位置）にあれば、その列を残す（vkC のアンドゥの後のカーソル。#86）。
 		at := pos(start.Line, 0)
-		if s.visual.head.Less(s.visual.anchor) {
-			at = s.clampPos(s.visual.head)
+		if head := s.clampPos(s.visual.head); s.visual.head.Less(s.visual.anchor) && head.Line == start.Line {
+			at = head
 		}
 		return region{
 			start:    at,
@@ -391,8 +429,9 @@ func (s *State) charRegion(start, end buffer.Position, eol bool) region {
 
 // extentOf は、選択の大きさを記録する。
 func (s *State) extentOf(rg region) visualExtent {
-	ex := visualExtent{linewise: rg.linewise, lines: rg.r.End.Line - rg.r.Start.Line + 1}
+	ex := visualExtent{linewise: rg.linewise}
 	if rg.linewise {
+		ex.lines = s.visibleLines(rg.r.Start.Line, rg.r.End.Line)
 		return ex
 	}
 	start, end, _, _ := s.Selection()
@@ -411,14 +450,26 @@ func (s *State) extentOf(rg region) visualExtent {
 	return ex
 }
 
+// visibleLines は、行 first から last まで（両端を含む）を、閉じた範囲を 1 行と数えた行の数を返す。
+func (s *State) visibleLines(first, last int) int {
+	t := s.folds()
+	return t.Index(last) - t.Index(first) + 1
+}
+
 // regionFromExtent は、ドットリピートのために、カーソルから記録した大きさの範囲を作る。
 // 行や文字が足りなければ、バッファの終わりや行末で止める。
+// 行単位なら、見えている行で数えて（visualExtent）、両端の閉じた範囲の全体まで広げる。文字単位では、隠した行も数える。
+//
+// req: FR-469
 func (s *State) regionFromExtent(ex visualExtent) region {
 	start := s.cursor
-	lastL := min(start.Line+ex.lines-1, s.lastLine())
 	if ex.linewise {
-		return region{start: start, r: buffer.Range{Start: pos(start.Line, 0), End: s.lineEnd(lastL)}, linewise: true, endLine: lastL}
+		t := s.folds()
+		end := t.Line(min(t.Index(start.Line)+ex.lines, t.Count(s.buf.LineCount())) - 1)
+		first, last := s.wholeFolds(start.Line, end)
+		return region{start: start, r: buffer.Range{Start: pos(first, 0), End: s.lineEnd(last)}, linewise: true, endLine: last}
 	}
+	lastL := min(start.Line+ex.lines-1, s.lastLine())
 	var end buffer.Position
 	eol := ex.eol
 	if ex.lines == 1 {
@@ -489,7 +540,9 @@ func (s *State) visualOperator(cmd editcmd.Command) error {
 }
 
 // regionOperator は、ビジュアルモードの選択（またはその繰り返し）の範囲に対してオペレーターを実行する。
+// 閉じた範囲に掛かる文字単位の範囲は、広げるか、範囲を開いてから働かせる（foldRegion）。
 func (s *State) regionOperator(cmd editcmd.Command, rg region) error {
+	rg = s.foldRegion(cmd, rg)
 	sp := target.Span{Start: rg.r.Start, End: rg.r.End, Kind: target.Exclusive}
 	if rg.linewise {
 		sp.Kind = target.Linewise

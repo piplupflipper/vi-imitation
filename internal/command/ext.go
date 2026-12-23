@@ -111,7 +111,7 @@ func (s *State) extCommand(a ex.Action) error {
 	}
 	if len(tx.Edits) > 0 {
 		s.buf.BeginUndoGroup()
-		err = s.applyTx(tx)
+		err = s.applyAction(tx)
 		s.buf.EndUndoGroup()
 		if err != nil {
 			return err
@@ -215,7 +215,7 @@ func (s *State) request(cmd editcmd.Command, op target.Operator) target.Request 
 		Want:       s.want,
 		Columns:    s.Columns,
 		Screen:     s.ScreenLines,
-		Folds:      s.folds(),
+		Folds:      s.motionFolds(cmd),
 		Last:       s.lastFind,
 		Operator:   op,
 		Search:     target.Search{Pattern: cmp.Or(cmd.Target.Pattern, s.Ex.LastPattern), Backward: s.searchBackward},

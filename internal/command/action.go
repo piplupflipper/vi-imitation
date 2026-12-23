@@ -171,10 +171,8 @@ func (s *State) extAction(cmd editcmd.Command) error {
 	if err != nil {
 		return err
 	}
-	if len(tx.Edits) > 0 {
-		if err := s.applyTx(tx); err != nil {
-			return err
-		}
+	if err := s.applyAction(tx); err != nil {
+		return err
 	}
 	if cmd.Mode == editcmd.ModeInsert {
 		s.cursor = s.clampPos(s.cursor)
@@ -183,6 +181,21 @@ func (s *State) extAction(cmd editcmd.Command) error {
 	}
 	s.setCursorNormal(s.cursor)
 	return nil
+}
+
+// applyAction は、拡張機能の操作（extAction、extCommand）が返した編集を適用する。編集が無ければ何もしない。
+// 編集が、カーソルのある閉じた範囲の一部だけを変えるなら、適用する前に範囲を開く（見えていない行だけが変わった結果にしない）。
+// ほかの閉じた範囲は開かない。どこを変えるかは拡張機能が決めるもので、利用者が指した範囲ではないためである。
+//
+// req: FR-469
+func (s *State) applyAction(tx buffer.Transaction) error {
+	if len(tx.Edits) == 0 {
+		return nil
+	}
+	if s.editsCursorFold(tx.Edits) {
+		s.openCursorFold()
+	}
+	return s.applyTx(tx)
 }
 
 // actShorthand は、省略形のコマンドである。D は d$、C は c$、S は cc、Y は yy、ノーマルモードの > と < は >> と << に当たる
@@ -215,6 +228,7 @@ func actDeleteChar(s *State, cmd editcmd.Command) error {
 	if line == "" {
 		return nil
 	}
+	s.openCursorFold()
 	end, _ := advanceChars(line, s.cursor.Byte, max(cmd.Count, 1))
 	return s.deleteInLine(cmd, s.cursor.Byte, end)
 }
@@ -227,6 +241,7 @@ func actDeleteCharBefore(s *State, cmd editcmd.Command) error {
 	if s.cursor.Byte == 0 {
 		return failf("at the start of the line")
 	}
+	s.openCursorFold()
 	line := s.line(s.cursor.Line)
 	start := s.cursor.Byte
 	for range max(cmd.Count, 1) {
@@ -267,6 +282,7 @@ func actReplaceChar(s *State, cmd editcmd.Command) error {
 	if moved < n {
 		return failf("not enough characters")
 	}
+	s.openCursorFold()
 	rng := buffer.Range{Start: s.cursor, End: pos(l, end)}
 	if cmd.Char == '\n' {
 		if err := s.apply(buffer.Edit{Range: rng, Text: "\n"}); err != nil {
@@ -290,6 +306,7 @@ func actToggleCase(s *State, cmd editcmd.Command) error {
 	if line == "" {
 		return nil
 	}
+	s.openCursorFold()
 	end, _ := advanceChars(line, s.cursor.Byte, max(cmd.Count, 1))
 	if err := s.apply(caseEdits(s.cursor, line[s.cursor.Byte:end], toggleCase)...); err != nil {
 		return err
@@ -336,12 +353,20 @@ func opJoin(spaces bool) operatorFunc {
 // 行の全体を 1 つの編集で置き換えると、行の中の拡張機能の仮想テキスト、診断、印の位置が、ずらすときに範囲の端へ寄るためである
 // （PR #378 のレビューの推奨 1）。編集は前から順に適用するので、どの箇所も、それまでにつないだ 1 行の行末と、その次の行の間になる。
 //
-// req: FR-340
+// つなぐ行は、閉じた範囲があっても隠した行を 1 行ずつ数える（閉じた行の J は、残る行と隠れた次の行をつなぐ。Neovim 0.12.5 と同じ）。
+// つなぐ行のある閉じた範囲は、先に開く。Neovim は閉じたままにするので、何をつないだかが見えない。
+//
+// req: FR-340, FR-469
 func (s *State) join(l, n int, addSpaces bool) error {
 	if l >= s.lastLine() {
 		return failf("cannot join the last line")
 	}
 	joins := min(max(n, 2)-1, s.lastLine()-l)
+	if t := s.folds(); t.Folded() {
+		for i := range joins + 1 {
+			t.Reveal(l + i)
+		}
+	}
 	first := s.line(l)
 	joined := len(first) // それまでにつないだ 1 行の長さ
 	end1, end2 := lastTwo(first)
@@ -434,6 +459,11 @@ func actPut(after bool) actionFunc {
 
 // putText は、p（after が true）と P と同じく、reg のテキストを n 回続けてカーソルの位置に入れ、カーソルを動かす（actPut の doc）。
 // 入れた範囲を返す。空のテキストが入ったレジスターは、何も入れずに put を false で返す。
+//
+// 閉じた範囲の行では、行単位のテキストを範囲の後（P は前）に入れ、範囲は閉じたままにする（Neovim 0.12.5 と同じ）。
+// 文字単位のテキストは、範囲を開いてから、カーソルの文字の後（前）に入れる。
+//
+// req: FR-469
 func (s *State) putText(reg Register, after bool, n int) (rg buffer.Range, put bool, err error) {
 	if reg.Text == "" && !reg.Linewise {
 		// 空のテキストが入ったレジスター（空の行の C の後など）は、Vim と同じく何も入れず、カーソルも動かさない。
@@ -451,6 +481,8 @@ func (s *State) putText(reg Register, after bool, n int) (rg buffer.Range, put b
 	if reg.Linewise {
 		text = strings.TrimSuffix(text, "\n")
 		if after {
+			l = s.belowFold(l)
+			defer s.clearUndoCursor()
 			at := s.lineEnd(l)
 			if err := s.apply(buffer.Edit{Range: emptyRange(at), Text: "\n" + text}); err != nil {
 				return buffer.Range{}, false, err
@@ -465,6 +497,7 @@ func (s *State) putText(reg Register, after bool, n int) (rg buffer.Range, put b
 		s.setCursorNormal(s.firstNonBlankPos(l))
 		return buffer.Range{Start: at, End: textEnd(at, text+"\n")}, true, nil
 	}
+	s.openCursorFold()
 	at := s.cursor
 	if after {
 		at.Byte = nextChar(s.line(l), at.Byte)
@@ -506,11 +539,17 @@ func emptyRange(p buffer.Position) buffer.Range { return buffer.Range{Start: p, 
 
 // actOpen は、o（below が true）と O である。下か上に空の行を開いてインサートモードへ移る。
 // 設定 indent.auto が true なら、開いた行にカーソルの行の字下げを入れる。何も入力せずに抜けると、字下げを消す（FR-162）。
+// 閉じた範囲の行では、範囲の後（O は前）に行を開き、範囲は閉じたままにする。o の字下げは、範囲の最後の行のものである
+// （どれも Neovim 0.12.5 と同じ）。
 //
-// req: FR-162
+// req: FR-162, FR-469
 func actOpen(below bool) actionFunc {
 	return func(s *State, cmd editcmd.Command) error {
 		l := s.cursor.Line
+		if below {
+			l = s.belowFold(l)
+			defer s.clearUndoCursor()
+		}
 		// 設定 indent.auto が true なら、開いた行に、カーソルの行（O では下へずれる行）の字下げを写す（FR-162。Vim の open_line）。
 		indent := ""
 		c := s.indentConfig()
@@ -551,7 +590,7 @@ var linePlacements = map[string]func(line string) int{
 //
 // req: FR-141
 func actInsert(s *State, cmd editcmd.Command) error {
-	first, last := s.insertLines()
+	first, last, size := s.insertLines()
 	place, perLine := linePlacements[cmd.Action.ID]
 	if !perLine {
 		if cmd.Action.ID == "append" {
@@ -561,22 +600,38 @@ func actInsert(s *State, cmd editcmd.Command) error {
 		return nil
 	}
 	s.startInsertAt(cmd, max(cmd.Count, 1), s.lineSites(first, last, place))
+	if s.repeatLines.lines == 0 { // . の中では、もう入力を終えて、繰り返した大きさを記録している
+		s.insert.lines = size
+	}
 	return nil
 }
 
-// insertLines は、インサートモードへ移る操作が入力の位置を置く行の範囲を返す（FR-141）。
+// insertLines は、インサートモードへ移る操作が入力の位置を置く行の範囲と、. のために記録するその大きさを返す（FR-141）。
 //
 //   - ビジュアルモードなら、選んだ行である（文字単位と行単位で同じ）。ビジュアルモードを抜け、選択をマーク '< と '> に残す
-//   - ドットリピートの中（repeatLines が 0 でない）なら、カーソルの行から記録した数の行である。バッファの最後の行で止める。
+//   - ドットリピートの中（repeatLines の lines が 0 でない）なら、カーソルの行から記録した数の行である。バッファの最後の行で止める。
 //     Vim 9.1 の矩形選択の I の後の . と同じく、マーク '< と '> は変えない
 //   - それ以外は、カーソルの行だけである
-func (s *State) insertLines() (first, last int) {
-	if start, end, _, ok := s.Selection(); ok {
+//
+// 行単位の選択の大きさは、オペレーターの . と同じく見えている行で数え、繰り返す先では閉じた範囲の全体まで広げる（regionFromExtent）。
+//
+// req: FR-141, FR-469
+func (s *State) insertLines() (first, last int, size visualExtent) {
+	if start, end, linewise, ok := s.Selection(); ok {
 		s.exitVisual()
-		return start.Line, end.Line
+		size = visualExtent{linewise: linewise, lines: end.Line - start.Line + 1}
+		if linewise {
+			size.lines = s.visibleLines(start.Line, end.Line)
+		}
+		return start.Line, end.Line, size
 	}
-	first = s.cursor.Line
-	return first, min(first+max(s.repeatLines, 1)-1, s.lastLine())
+	size = s.repeatLines
+	if size.linewise {
+		rg := s.regionFromExtent(size)
+		return rg.r.Start.Line, rg.endLine, size
+	}
+	first, size.lines = s.cursor.Line, max(size.lines, 1)
+	return first, min(first+size.lines-1, s.lastLine()), size
 }
 
 // actUndo は、u（redo が false）と <C-r> である。回数の単位を取り消すかやり直す（FR-07）。

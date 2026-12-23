@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/fold"
 )
 
 // Search は、検索のパターンと向きである。
@@ -166,9 +167,11 @@ func isASCIIWord(r rune) bool {
 // どこにも無ければ ErrPatternNotFound を返す。返す Result.Search は s である。
 // 一致を決める規則は、打っている間の打つたびの検索（FR-153）と同じ FindMatch である。時間の上限は付けない。
 //
+// from が閉じた範囲（req.Folds）の行なら、範囲の中の一致を飛ばして、範囲の外から探す（SearchFrom）。
+//
 // req: FR-09
 func search(b *buffer.Buffer, req Request, from buffer.Position, s Search, steps int) (Result, error) {
-	m, err := FindMatch(context.Background(), b, from, s, req.count1(), steps)
+	m, err := FindMatch(context.Background(), b, SearchFrom(b, req.Folds, from, s.Backward), s, req.count1(), steps)
 	switch {
 	case errors.Is(err, ErrPatternNotFound):
 		return Result{Search: s}, err
@@ -178,6 +181,24 @@ func search(b *buffer.Buffer, req Request, from buffer.Position, s Search, steps
 	res := at(b, req, m.Range.Start, Exclusive)
 	res.Search, res.Wrapped = s, m.Wrapped
 	return res, nil
+}
+
+// SearchFrom は、カーソルの位置 at から検索を始める位置を返す。at が閉じた範囲の行なら、前向きの検索では範囲の最後の行の行末、
+// 後ろ向き（backward が true）の検索では範囲の最初の行の先頭にする。閉じた範囲から検索すると、その範囲の中の一致では止まらない
+// （Vim の do_search() と同じ）。端で折り返して戻ってきたときは、範囲の中の一致にも着く。
+// 打つたびの検索（FR-153）も、この位置から探して、<CR> で決めたときと同じ一致を出す。
+//
+// req: FR-468
+func SearchFrom(src Lines, folds *fold.Table, at buffer.Position, backward bool) buffer.Position {
+	s, ok := folds.ClosedAt(at.Line)
+	switch {
+	case !ok:
+		return at
+	case backward:
+		return buffer.Position{Line: s.Start}
+	}
+	last := min(s.End, src.LineCount()) - 1
+	return buffer.Position{Line: last, Byte: len(src.Line(last))}
 }
 
 // Lines は、検索が読む行の並びである。*buffer.Buffer と、イベントループの外で検索するために写した行（LineSnapshot）が満たす。

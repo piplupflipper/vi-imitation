@@ -118,8 +118,9 @@ func (x *extQuery) providerOperator(ref editcmd.Ref, b *buffer.Buffer, q command
 //
 // 一覧は、一覧の部品（FR-105）ができるまで、カーソルの近くのポップアップ（popup/show と同じ表示）にテキストで出す（仮）。
 // 次と前の診断への移動は、診断の範囲の開始の位置の順で、カーソルより後（前）の最初の位置へ移る。端で折り返す（nvim の vim.diagnostic.jump の既定と同じ）。
+// 移った先の行を隠している閉じた範囲は開く。
 //
-// req: FR-94
+// req: FR-94, FR-468
 func (x *extQuery) diagnosticAction(id string, b *buffer.Buffer) (done bool, err error) {
 	switch id {
 	case input.ProviderDiagnosticList:
@@ -135,7 +136,7 @@ func (x *extQuery) diagnosticAction(id string, b *buffer.Buffer) (done bool, err
 			// 受け取った後の編集でずらした位置は境界にあるはずなので、ここに来るのは内部の誤りである。
 			return true, fmt.Errorf("%w: diagnostic position %v is outside the buffer", command.ErrFailed, pos)
 		}
-		x.bs.state.SetCursor(pos)
+		x.bs.state.JumpTo(pos)
 	default:
 		return false, nil
 	}
