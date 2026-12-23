@@ -169,6 +169,12 @@ func TestGenFollowsClosedLines(t *testing.T) {
 	if tb.Gen() == gen {
 		t.Error("別の範囲を閉じても Gen が変わらない")
 	}
+	gen = tb.Gen()
+	tb.Open(12, 1)
+	if tb.Gen() == gen || tb.Gen() == 0 {
+		t.Error("後ろの範囲だけを開いても Gen が変わらない")
+	}
+	tb.Close(12, 1)
 	// 同じ描画の間に開いて別の範囲を閉じても、前の並びと見分ける。
 	gen = tb.Gen()
 	tb.OpenAll()
