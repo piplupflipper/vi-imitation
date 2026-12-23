@@ -211,9 +211,10 @@ var (
 		// req: FR-340
 		{keys: "gJ", id: "join-lines-keep-spaces", modes: MapNormal, desc: "空白を足さず消さずに行をつなげる（gJ）"},
 		// カーソルの下か、行の右側で最も近い数値、日付、語を増減する（Vim の CTRL-A と CTRL-X。FR-477〜FR-479）。
+		// ID は、ビジュアルモードの increment-lines、設定の項目の increment と分ける。
 		// req: FR-477
-		{keys: "<C-a>", id: "increment", modes: MapNormal, desc: "カーソルか右側の数値か日付を増やす（true と false などの語は次の語にする）"},
-		{keys: "<C-x>", id: "decrement", modes: MapNormal, desc: "カーソルか右側の数値か日付を減らす（true と false などの語は前の語にする）"},
+		{keys: "<C-a>", id: "increment-at-cursor", modes: MapNormal, desc: "カーソルか右側の数値か日付を増やす（true と false などの語は次の語にする）"},
+		{keys: "<C-x>", id: "decrement-at-cursor", modes: MapNormal, desc: "カーソルか右側の数値か日付を減らす（true と false などの語は前の語にする）"},
 		{keys: "o", id: "open-below", next: editcmd.ModeInsert, desc: "下に行を足して入力する"},
 		{keys: "O", id: "open-above", next: editcmd.ModeInsert, desc: "上に行を足して入力する"},
 		{keys: "i", id: "insert", next: editcmd.ModeInsert, desc: "カーソルの前から入力する"},

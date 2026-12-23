@@ -298,6 +298,10 @@
     "SaveWithoutFormat": { "command": "buffer.saveWithoutFormat" },
   },
 
+  // <C-a> で次の語に、<C-x> で前の語に替える語の組。書いた組は、本体の既定の組（true と false）を置き換える。
+  // 大文字と小文字の形は保つ（True は False）。説明は docs/usage.md の「数値、日付、語の増減」にある
+  "increment": { "words": [["true", "false"], ["yes", "no"], ["on", "off"]] },
+
   // 本体の既定の表に無い拡張子のファイルの種類（下の整形ツールと色コードの着色の fileTypes に使う）。名前は nvim の filetype にそろえた
   "fileTypes": {
     ".tsx": "typescriptreact",

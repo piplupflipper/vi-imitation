@@ -42,7 +42,7 @@
 設定の項目（下の表）のほかに、最上位に次の項目を書ける。
 
 <!-- generated:config-keys:begin -->
-`keymap`、`leader`、`fixendofline`、`autoread`、`checkIntervalMs`、`fileTypes`、`extensions`、`registers`、`readonlyPaths`、`colors`、`colorscheme`、`symbols`、`icons`、`statusline`、`tabline`、`elevateCommand`、`commandAliases`、`fileTypeOptions`
+`keymap`、`leader`、`fixendofline`、`autoread`、`checkIntervalMs`、`fileTypes`、`extensions`、`registers`、`readonlyPaths`、`colors`、`colorscheme`、`symbols`、`icons`、`statusline`、`tabline`、`elevateCommand`、`commandAliases`、`fileTypeOptions`、`increment`
 <!-- generated:config-keys:end -->
 
 | 知りたいこと | 読む節 |
@@ -55,6 +55,7 @@
 | `elevateCommand` | `vi-imitation --docs usage 権限の足りないファイルの保存` |
 | `commandAliases` | `vi-imitation --docs usage Ex コマンドの別名を足す` |
 | `fileTypeOptions` と値の決まり方 | `vi-imitation --docs usage 値の決まり方` |
+| `increment`（`<C-a>` と `<C-x>` で切り替える語の組） | `vi-imitation --docs usage 数値、日付、語の増減` |
 | `extensions.install` | `vi-imitation --docs usage 拡張機能の取得（:ext sync）` |
 | `extensions.disabled`（使わない拡張機能の ID の列） | `vi-imitation --docs usage 拡張機能を使わない` |
 

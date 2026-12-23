@@ -91,6 +91,7 @@ func TestLoadConfig(t *testing.T) {
   "registers": { "historySize": 7, "maxEntryBytes": 64, "deleteToHistory": false, "clipboard": "off" },
   "typo": 1,
   "commandAliases": { "tabedit": { "command": "edit", "min": 4 }, "tabx": { "command": "nosuch" } },
+  "increment": { "words": [["yes", "no"]] },
 }`
 	if err := os.WriteFile(filepath.Join(dir, "config.jsonc"), []byte(text), 0o600); err != nil {
 		t.Fatal(err)
@@ -116,6 +117,9 @@ func TestLoadConfig(t *testing.T) {
 	}
 	if r := cfg.Registers; r.HistorySize != 7 || r.MaxEntryBytes != 64 || r.DeleteToHistory == nil || *r.DeleteToHistory {
 		t.Errorf("Registers = %+v, want historySize 7, maxEntryBytes 64, deleteToHistory false", r)
+	}
+	if w := cfg.IncrementWords; len(w) != 1 || strings.Join(w[0], " ") != "yes no" {
+		t.Errorf("IncrementWords = %q, want yes と no の組だけ", w)
 	}
 	if !cfg.NoClipboard {
 		t.Error(`clipboard が "off" なのに NoClipboard = false`)

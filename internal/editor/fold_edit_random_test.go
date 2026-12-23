@@ -102,6 +102,8 @@ var foldLineOps = []struct {
 	{[]string{"V%d:s/a/Z/e<CR>"}, func(first, last int) string { return fmt.Sprintf(":%d,%ds/a/Z/e<CR>", first+1, last+1) }},
 	{[]string{"V%dAx<Esc>"}, func(_, last int) string { return fmt.Sprintf("V%dGAx<Esc>", last+1) }},
 	{[]string{"V%dIx<Esc>"}, func(_, last int) string { return fmt.Sprintf("V%dGIx<Esc>", last+1) }},
+	{[]string{"V%d2<C-a>"}, func(_, last int) string { return fmt.Sprintf("V%dG2<C-a>", last+1) }},
+	{[]string{"V%dg<C-x>"}, func(_, last int) string { return fmt.Sprintf("V%dGg<C-x>", last+1) }},
 }
 
 // lineKeys は、キーの形 form を、カーソルのまとまりから n 個のまとまりに働くキーにする。V で始まるものは、下（up なら上）へ動いて選ぶ。
@@ -175,6 +177,7 @@ var (
 		"diw", "daw", "di(", "da{", "d%", "cwX<Esc>", "ciwX<Esc>", "yw", "yiw", "Y", "ylp", "ylP", "ywP", "gUw", "g~iw", "saiw)", "sd{", "sr{(",
 		"d/foo<CR>", "d?ab<CR>", "y/n<CR>", "c/Cd<CR>X<Esc>", "ix<Esc>", "ax<Esc>", "Ix<Esc>", "Ax<Esc>", "3ix<Esc>", "i<BS>x<Esc>", "A<Del>x<Esc>",
 		"i<Up>x<Esc>", "i<Down>x<Esc>", "ix<CR>y<Esc>", "vd", "vly", "vled", "vlhcX<Esc>", "vU", "v$d", "v0d", "J", "3J", "gJ",
+		"<C-a>", "3<C-x>", "v$<C-a>", "vjg<C-a>",
 	}
 	foldCharNext = []string{"", "", "", "u", "u<C-r>", ".", "w.", "u.", "xu"}
 )

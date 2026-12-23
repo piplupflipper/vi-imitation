@@ -35,6 +35,7 @@
   - [3.2 字下げと自動インデント](basic-design/03-key-input.md#32-字下げと自動インデント)
   - [3.3 コメントの切り替え](basic-design/03-key-input.md#33-コメントの切り替え)
   - [3.4 マウス](basic-design/03-key-input.md#34-マウス)
+  - [3.5 数値、日付、語の増減](basic-design/03-key-input.md#35-数値日付語の増減)
 - [4. バッファと編集](basic-design/04-01-positions.md)
   - [4.1 位置の表し方](basic-design/04-01-positions.md#41-位置の表し方)
   - [4.2 編集とバージョン番号](basic-design/04-02-edits-versions.md)

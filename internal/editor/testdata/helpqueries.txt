@@ -155,8 +155,8 @@ wrpa	:workspaceSymbols
 フォーマット	gq
 行の結合	J
 行をつなげる	J
-数字を増やす	>
-日付	-
+数字を増やす	<C-a>
+日付	<C-a>
 並べ替え	:tabmove
 ソート	-
 重複	-
@@ -451,9 +451,9 @@ wrpa	:workspaceSymbols
 行を上に移動	k
 行を分割	:tab.split
 行を隠す	範囲を隠す
-行を増やす	>
-数を増やす	>
-文字を増やす	>
+行を増やす	<C-a>
+数を増やす	<C-a>
+文字を増やす	<C-a>
 単語をコピー	yiw
 切り取って貼り付け	-
 コピーしたものを貼る	<C-p>
@@ -507,6 +507,17 @@ wrpa	:workspaceSymbols
 すべて閉じる	:qall
 全部折りたたむ	zM
 閉じる	:quit
+
+# 数値、日付、語の増減
+増やす	<C-a>
+減らす	<C-x>
+数値を増やす	<C-a>
+数字を減らす	<C-x>
+日付を増やす	<C-a>
+連番	g<C-a>
+インクリメント	<C-a>
+increment	increment
+true と false を切り替える	<C-a>
 
 # 困りごと
 間違えた	u

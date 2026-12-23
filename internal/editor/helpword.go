@@ -1039,6 +1039,8 @@ var helpGroups = [][]string{
 	{"put-older", "put-newer"},
 	{"indent-line", "dedent-line"},
 	{"indent", "dedent"},
+	{"increment-at-cursor", "decrement-at-cursor"},
+	{"increment-lines", "decrement-lines", "increment-sequence", "decrement-sequence"},
 	{"till-forward", "till-backward", "find-repeat", "find-repeat-reverse"},
 	{"hover", "definition", "references"},
 	{"definition", "peek.definition"},
