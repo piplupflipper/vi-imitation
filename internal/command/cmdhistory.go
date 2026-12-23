@@ -158,6 +158,10 @@ func trimHistory(l *[]HistoryEntry, n int) {
 // の行と同じ）。呼び出し側は、キーを渡すたびに呼ぶ。呼ばなければ、利用者が打ったキーとして扱う。
 func (s *State) SetKeyMapped(mapped bool) { s.keyMapped = mapped }
 
+// KeyMapped は、処理しているキーが、利用者のキーマップの展開から入ったキーかを返す（SetKeyMapped）。マクロの再生の中のキーでは
+// false である。KeyHook が、利用者が打ったキーだけを扱うのに使う（internal/editor のヘルプの中の移動。FR-460）。
+func (s *State) KeyMapped() bool { return s.keyMapped && !s.Replaying() }
+
 // keyTyped は、処理しているキーが、利用者が打ったキーかを返す。キーマップの展開から入ったキー（SetKeyMapped）と、マクロの再生と
 // ドットリピートの中のキー（Replaying）は、打ったキーではない。
 func (s *State) keyTyped() bool { return !s.keyMapped && !s.Replaying() }

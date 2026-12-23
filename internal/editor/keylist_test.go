@@ -37,7 +37,7 @@ func TestKeyListGroups(t *testing.T) {
 	var groups []keyGroup
 	h.e.do(func() {
 		all = h.e.keyRows("", nil)
-		groups = groupKeyRows(append(h.e.collectKeyRows("", nil), parserKeyRows()...))
+		groups = groupKeyRows(append(h.e.collectKeyRows("", nil), h.e.parserKeyRows()...))
 	})
 	type id struct {
 		label, desc string
@@ -307,7 +307,7 @@ func TestKeyListNoShortLastLine(t *testing.T) {
 	h.keys(":keys<CR>")
 	h.settle()
 	var groups []keyGroup
-	h.e.do(func() { groups = groupKeyRows(append(h.e.collectKeyRows("", nil), parserKeyRows()...)) })
+	h.e.do(func() { groups = groupKeyRows(append(h.e.collectKeyRows("", nil), h.e.parserKeyRows()...)) })
 	lines, at, _ := groupedKeyLines(groups, 76, 8)
 	for i := 1; i < len(lines); i++ {
 		if at[i] == nil || at[i] != at[i-1] || (i+1 < len(at) && at[i+1] == at[i]) {

@@ -264,9 +264,11 @@ func (f *markdownFormatter) paragraph(containers []int, lines []string, para []m
 			f.text(containers, parseInline(strings.Join(texts[start:end], "\n")), para[start:end])
 		}
 	}
+	comments := commentEnds(texts)
 	for i := 0; i < len(texts); {
-		n := commentLines(texts[i:])
-		if n > 0 {
+		n := 0
+		if strings.HasPrefix(texts[i], "<!--") && comments[i] > 0 {
+			n = comments[i] - i
 			text(i)
 		} else if n = tableLines(texts[i:]); n > 0 {
 			text(i)
@@ -283,13 +285,14 @@ func (f *markdownFormatter) paragraph(containers []int, lines []string, para []m
 
 // text は、段落の中の記法を読んだ t を、改行で分けて足す。t の行は para と同じ数である（parseInline は改行の数を変えない）。
 func (f *markdownFormatter) text(containers []int, t richText, para []markdownPiece) {
+	c := richCutter{t: t}
 	start := 0
 	for i, q := range para {
 		end := len(t.text)
 		if n := strings.IndexByte(t.text[start:], '\n'); n >= 0 && i < len(para)-1 {
 			end = start + n
 		}
-		f.emit(containers, q.line, 0, t.slice(start, end), true)
+		f.emit(containers, q.line, 0, c.cut(start, end), true)
 		start = min(end+1, len(t.text))
 	}
 }
@@ -332,21 +335,21 @@ func headingAnchor(s string) string {
 	}, strings.ToLower(s))
 }
 
-// commentLines は、lines が HTML のコメントだけの行で始まれば、コメントの終わりまでの行の数を返す（始まらなければ 0）。
-// コメントの後に本文が続くものと、段落の中で閉じないものは、本文を隠さないようにコメントとみなさない。
-func commentLines(lines []string) int {
-	if !strings.HasPrefix(lines[0], "<!--") {
-		return 0
-	}
-	for i, l := range lines {
-		if n := strings.Index(l, "-->"); n >= 0 {
-			if n+len("-->") == len(l) {
-				return i + 1
+// commentEnds は、段落の行ごとに、その行から HTML のコメントが始まるときの、コメントの終わりの次の行の番号を返す。
+// コメントの後に本文が続くものと、段落の中で閉じないものは、本文を隠さないようにコメントとみなさず、0 にする。
+// 始まりのたびに終わりを探すと、<!-- だけの行の並びで時間が長さの 2 乗で伸びるので、先に後ろから 1 回で求める（#768）。
+func commentEnds(lines []string) []int {
+	out := make([]int, len(lines))
+	end := 0
+	for i := len(lines) - 1; i >= 0; i-- {
+		if n := strings.Index(lines[i], "-->"); n >= 0 {
+			if end = 0; n+len("-->") == len(lines[i]) {
+				end = i + 1
 			}
-			return 0
 		}
+		out[i] = end
 	}
-	return 0
+	return out
 }
 
 // room は、引用とリストの項目 containers の中で、本文に使える列数を返す。

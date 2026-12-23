@@ -128,6 +128,9 @@ type fakeOptions struct {
 	// #677 の再レビューの必須 1）。"-new" の方は別のセッション（setsid）で起こす。
 	LeaveChildren string `json:"leaveChildren"`
 	LeaveDelayMs  int    `json:"leaveDelayMs"`
+	// LeaveStdout は、LeaveChildren の sh に、アダプターの標準出力（stdio では DAP の接続の書き込み口）を引き継がせる（#781）。
+	// 無ければ、sh の標準入出力は /dev/null である。
+	LeaveStdout bool `json:"leaveStdout"`
 	// NoDisconnectReply は、disconnect に応答せず、終わらない（応答の来ないアダプターの代役。#677）。
 	NoDisconnectReply bool `json:"noDisconnectReply"`
 	// ExitCodeOnStop は、0 でなければ、terminateDebuggee を true にした disconnect で、応答の前に、この終了コードの exited の event を
@@ -136,6 +139,9 @@ type fakeOptions struct {
 	// ExitedOnRestart は、restart に応答した後、始め直す前に exited の event を送る（デバッグ対象を起こし直すアダプターの代役。
 	// 実物では見つかっていない。PR #673 のレビューの推奨 2）。
 	ExitedOnRestart bool `json:"exitedOnRestart"`
+	// ExitAtEnd は、デバッグ対象が終わったら、"last words"、16 KiB の埋め草と "final output" の出力、exited、terminated を続けて送り、
+	// disconnect を待たずにすぐ終わる（#781）。埋め草は、読む側の先読みに exited と terminated が入らないようにするためである。
+	ExitAtEnd bool `json:"exitAtEnd"`
 }
 
 type message struct {
@@ -915,6 +921,9 @@ func (a *adapter) leaveChildren() {
 		if suffix == "-new" {
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		}
+		if a.opts.LeaveStdout {
+			cmd.Stdout = os.Stdout
+		}
 		if err := cmd.Start(); err != nil {
 			a.output("stderr", fmt.Sprintf("leave child: %v\n", err))
 			continue
@@ -986,8 +995,15 @@ func (a *adapter) next(reason string) {
 		if a.opts.LeaveChildren != "" {
 			a.leaveChildren()
 		}
+		if a.opts.ExitAtEnd {
+			a.output("stdout", "last words\n")
+			a.output("stdout", strings.Repeat("x", 16<<10)+"\nfinal output\n")
+		}
 		a.event("exited", map[string]any{"exitCode": 0})
 		a.event("terminated", nil)
+		if a.opts.ExitAtEnd {
+			os.Exit(0)
+		}
 		return
 	}
 	a.stopped(reason)

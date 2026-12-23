@@ -139,14 +139,14 @@ func TestConfigCommandAliases(t *testing.T) {
 	h.settle()
 
 	for _, tt := range []struct{ word, want string }{
-		{"tabedit", "- `:tabedit`: `:edit` の別名（`:tabe`）"},
-		{":tabnew", "- `:tabnew`: `:tab.new` の別名（`:tabnew`）"},
-		{"echo", "- `:echo`: `:fake.echo` の別名（`:ec`）"},
+		{"tabedit", ":edit の別名"},
+		{":tabnew", ":tab.new の別名"},
+		{"echo", ":fake.echo の別名"},
 	} {
 		h.keys(":h " + tt.word + "<CR>")
 		h.settle()
-		if got := h.cursorLine(); !strings.Contains(got, tt.want) {
-			t.Errorf(":h %s: cursor line %q does not contain %q (message %q)", tt.word, got, tt.want, h.message())
+		if kind, desc := h.helpHead(tt.word); kind != "コマンド（設定の別名）" || desc != tt.want || !strings.Contains(h.text(), "\n"+tt.want+"\n") {
+			t.Errorf(":h %s = %q, %q, want %q (message %q):\n%s", tt.word, kind, desc, tt.want, h.message(), h.text())
 		}
 	}
 	h.keys(":q<CR>")

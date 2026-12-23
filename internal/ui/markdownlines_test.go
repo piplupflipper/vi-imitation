@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -482,24 +482,61 @@ func TestPairLooksLinear(t *testing.T) {
 	}
 }
 
-// 記号が長く並ぶ本文でも、整形の時間が長さの 2 乗で伸びない。
+// longInput は、同じ文字列が長く並ぶ本文の形である。head の後に、before を並べ、同じ数だけ after を並べ、tail で終わる。
+type longInput struct {
+	name, head, before, after, tail string
+	// times は、TestFormatMarkdownGrowth で測る長さの倍率である（0 なら 1）。並ぶ数の 2 乗の処理でも 1 回が速く、短いと見分けられないものを長くする。
+	times int
+}
+
+// text は、n バイトほどの本文を返す。
+func (in longInput) text(n int) string {
+	k := n / (len(in.before) + len(in.after))
+	return in.head + strings.Repeat(in.before, k) + strings.Repeat(in.after, k) + in.tail
+}
+
+// longInputs は、読み方によっては、整形の時間が長さの 2 乗で伸びる本文である。
+var longInputs = []longInput{
+	{name: "閉じの無い [", before: "["},
+	{name: "[ と ]", before: "[", after: "]"},
+	{name: "閉じの無いリンク", before: "[a]("},
+	{name: "入れ子の画像", before: "![", after: "](a)"},
+	{name: "` の数の違い", before: "` `` ``` "},
+	{name: "入れ子の強調", before: "*a ", after: "a* "},
+	{name: "組にならない強調", before: "_a ", after: "a* "},
+	{name: "閉じの無いコメント", before: "<!--\n"},
+	{name: "後ろに本文のあるコメント", before: "<!--\n", tail: "--> a"},
+	{name: "URL の後の閉じ括弧", head: "https://a", before: ")", times: 4},
+	{name: "行ごとの色の範囲", before: "`a`\n"},
+	{name: "行ごとのリンク", before: "[a](b)\n"},
+	{name: "1 行の色の範囲", before: "**a** `b` "},
+	{name: "表", head: "a | b\n-|-\n", before: "`c` | *d*\n"},
+	{name: "コードのタブ", before: "\ta"},
+}
+
+// 記号が長く並ぶ本文でも、行が幅を超えず、範囲と行の対応が正しい。
+// 時間が長さに比例することは、TestFormatMarkdownGrowth（markdowngrowth_linux_test.go）で確かめる。
 func TestFormatMarkdownLongInput(t *testing.T) {
-	for name, s := range map[string]string{
-		"[":     strings.Repeat("[", 50000),
-		"[a](":  strings.Repeat("[a](", 20000),
-		"`の数違い": strings.Repeat("` `` ``` ", 10000),
-		"*":     strings.Repeat("*a ", 20000) + strings.Repeat("a* ", 20000),
-		"_ と *": strings.Repeat("_a ", 5000) + strings.Repeat("a* ", 5000),
-		"![":    strings.Repeat("![", 5000) + strings.Repeat("](a)", 5000),
-		"|":     strings.Repeat("|", 20000) + "\n" + strings.Repeat("|-", 20000) + "|",
-		"タブ":    "```\n" + strings.Repeat("\ta", 20000),
-	} {
-		start := time.Now()
-		v := FormatMarkdown(s, 78)
-		if d := time.Since(start); d > 10*time.Second {
-			t.Errorf("%s: %v かかった", name, d)
-		}
-		checkView(t, name, s, v, 78)
+	for _, in := range longInputs {
+		s := in.text(20000)
+		checkView(t, in.name, s, FormatMarkdown(s, 78), 78)
+	}
+}
+
+// 列の多い表に短い行が並んでも、足りないセルを作らない（作ると、使うメモリが長さの 2 乗で増える。#768）。
+func TestTableShortRowsMemory(t *testing.T) {
+	const n = 2000
+	s := strings.Repeat("|a", n) + "|\n" + strings.Repeat("|-", n) + "|\n" + strings.Repeat("|b\n", n)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	v := FormatMarkdown(s, 78)
+	runtime.ReadMemStats(&after)
+	// 足りないセルを作ると、n × n 個のセル（1 個 64 バイト）で 256 MB を超える。
+	if got := (after.TotalAlloc - before.TotalAlloc) >> 20; got > 64 {
+		t.Errorf("%d 列 %d 行の表に %d MB 使った, want 64 MB 以下", n, n, got)
+	}
+	if last := v.Lines[len(v.Lines)-1]; last.Text != "b" {
+		t.Errorf("最後の行 = %q", last.Text)
 	}
 }
 

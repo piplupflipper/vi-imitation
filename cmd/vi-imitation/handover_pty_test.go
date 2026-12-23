@@ -210,7 +210,7 @@ func TestElevatedSaveInPTY(t *testing.T) {
 	before := ptytest.Termios(t, p.tty)
 	p.out.WaitForString(t, "f.txt")
 	p.write(t, "ccnew\x1b:w\r")
-	p.out.WaitForString(t, "権限を上げて書き込みますか (y/n)?")
+	p.waitScreen(t, "権限を上げて書き込みますか (y/n)?")
 	p.write(t, "y")
 	p.out.WaitForString(t, "fake password: ")
 	mark := len(p.out.String())

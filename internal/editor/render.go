@@ -441,6 +441,7 @@ func (e *Editor) render() {
 		e.expireFloat()
 		e.notifyPaneTabs()
 		e.syncPreviews()
+		e.syncHelp()
 		// 打つたびの検索（FR-153）は、描く前に問いを読んで検索を始め、画面の位置を決め直す。
 		e.syncIncSearch()
 		e.renderView()

@@ -87,6 +87,35 @@ func TestPopupCenter(t *testing.T) {
 	}
 }
 
+// 案内（Footer）は、枠線があれば下の枠線の右に重ね、無ければ窓の最後の行に描く。収まらなければ右を切る。
+func TestPopupFooter(t *testing.T) {
+	border := Symbols{SymbolPopupBorder: "┌─┐│┘─└│"}
+	for _, tt := range []struct {
+		name    string
+		symbols Symbols
+		fill    bool
+		width   int
+		want    []string
+	}{
+		{"枠線", border, false, 16, []string{"┌─t────────────┐", "│ xy           │", "│ zw           │", "└─────────q 閉─┘"}},
+		{"枠線なし", nil, false, 16, []string{" t", " xy", " zw", "           q 閉"}},
+		{"全体", border, true, 16, []string{" t", " xy", " zw", " ~", " ~", "           q 閉"}},
+		{"狭い", border, false, 6, []string{"┌─t──┐", "│ xy │", "│ zw │", "└─q ─┘"}},
+	} {
+		fl := textFloat("xy\nzw")
+		fl.Title, fl.Footer, fl.Center, fl.Wide, fl.Fill, fl.Focused = "t", "q 閉", true, true, tt.fill, true
+		height := len(tt.want) + 2
+		r := &Renderer{Width: tt.width, Height: height, Theme: testTheme(), Symbols: tt.symbols}
+		s := r.Render(&Frame{Text: buffer.New("a\n"), Float: fl})
+		got := strings.Split(s.Grid.String(), "\n")
+		for i, want := range tt.want {
+			if strings.TrimRight(got[i], " ") != want {
+				t.Errorf("%s: 行 %d = %q, want %q", tt.name, i, got[i], want)
+			}
+		}
+	}
+}
+
 // Fill の窓（部品の client の画面）は、枠線の記号があっても枠線を描かず、見出しを最初の行に描き、
 // 中身が短くても表示領域の全体を窓の色で埋める（バッファの行の後ろは、バッファの表示領域と同じく ~ の行）。
 func TestPopupFill(t *testing.T) {

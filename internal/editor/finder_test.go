@@ -205,17 +205,13 @@ func TestStandardFinderHelp(t *testing.T) {
 	h.eventually("ヘルプの語の一覧", func() bool { f := h.e.float; return f != nil && strings.HasPrefix(f.title, "ヘルプ") })
 	// ファインダーが送るのは上位 300 件なので、語の一覧は本体の一覧（editor/list の help）で確かめる。
 	var words []ext.ListHelpWord
-	var lines []string
-	h.e.do(func() { words, lines = h.e.listHelpWords(), strings.Split(h.e.helpText(), "\n") })
+	h.e.do(func() { words = h.e.listHelpWords() })
 	kinds := map[string]string{}
 	for _, w := range words {
 		if _, dup := kinds[w.Word]; dup {
 			t.Errorf("help word %q appears twice", w.Word)
 		}
 		kinds[w.Word] = w.Kind
-		if _, ok := h.e.helpLine(lines, w.Word); !ok {
-			t.Errorf("help word %q is not found by :help", w.Word)
-		}
 	}
 	for w, kind := range map[string]string{
 		"<C-o>": ext.HelpKindKey, "<C-p>": ext.HelpKindKey, "<Space>ff": ext.HelpKindKey, ":tabmove": ext.HelpKindCommand,
@@ -238,8 +234,8 @@ func TestStandardFinderHelp(t *testing.T) {
 		"peek3p.to":      "拡張機能 peek3p のテキストオブジェクト",
 		"visual":         "文字単位のビジュアルモード",
 		// 設定ファイルの最上位の名前は、docs/usage.md の「設定ファイルの項目」の表の行に当たる（:registers のコマンドの行ではない）。
-		"registers":       "レジスターの履歴の件数（historySize）、1 件の最大のバイト数（maxEntryBytes）、削除を履歴に積むか（deleteToHistory）、ホストのクリップボードへ送る手段（clipboard）（レジスターと履歴）",
-		"checkIntervalMs": "開いているバッファのファイルが外で変わっていないかを確かめる間隔のミリ秒。既定は 1000。0 は定期的に確かめない",
+		"registers":       "レジスターの履歴の件数（historySize）、1 件の最大のバイト数（maxEntryBytes）、削除を履歴に積むか（deleteToHistory）、ホストのクリップボードへ送る手段（clipboard）",
+		"checkIntervalMs": "開いているバッファのファイルが外で変わっていないかを確かめる間隔のミリ秒",
 	}
 	// 設定ファイルの最上位の名前は、すべて一覧に出る（docs/usage.md に書き忘れると落ちる）。
 	for _, n := range config.TopLevelNames() {
@@ -256,24 +252,20 @@ func TestStandardFinderHelp(t *testing.T) {
 	h.keys("peek3p.list")
 	h.eventually("絞った第三者のコマンド", func() bool { return strings.HasPrefix(finderText(h.e), ":peek3p.list ") })
 	h.keys("<CR>")
-	h.eventually(":help :peek3p.list", func() bool { f := h.e.float; return f != nil && f.kind == floatText && f.title == helpTitle })
-	var at string
-	h.e.do(func() { at = h.e.cur.buf.Line(h.e.cur.state.Cursor().Line) })
-	if !strings.HasPrefix(at, "- `:peek3p.list`（拡張機能 peek3p のコマンド）") {
-		t.Errorf(":help :peek3p.list の行 = %q", at)
+	h.eventually(":help :peek3p.list", func() bool { f := h.e.float; return f != nil && f.title == "ヘルプ: :peek3p.list" })
+	if text := h.text(); !strings.Contains(text, "\n3p list\n") || !strings.Contains(text, "拡張機能 peek3p") {
+		t.Errorf(":help :peek3p.list:\n%s", text)
 	}
-	if i, ok := h.e.helpLine(lines, "peek3p.list"); !ok || lines[i] != at {
-		t.Errorf(":help peek3p.list = %q, %v", lines[i], ok)
+	if kind, desc := h.helpHead("peek3p.list"); kind != "コマンド" || desc != "3p list" {
+		t.Errorf(":help peek3p.list = %q, %q", kind, desc)
 	}
 	h.keys("<Esc><Space>fh")
-	h.eventually("ヘルプの語の一覧", func() bool { f := h.e.float; return f != nil && strings.HasPrefix(f.title, "ヘルプ") })
+	h.eventually("ヘルプの語の一覧", func() bool { f := h.e.float; return f != nil && f.kind == floatFinder })
 	h.keys("tabmove")
 	h.eventually("絞ったヘルプの語", func() bool { return strings.HasPrefix(finderText(h.e), ":tabmove ") })
 	h.keys("<CR>")
-	h.eventually(":help :tabmove", func() bool { f := h.e.float; return f != nil && f.kind == floatText && f.title == helpTitle })
-	var line string
-	h.e.do(func() { line = h.e.cur.buf.Line(h.e.cur.state.Cursor().Line) })
-	if !strings.Contains(line, "`:tabmove") {
+	h.eventually(":help :tabmove", func() bool { f := h.e.float; return f != nil && f.title == "ヘルプ: :tabmove" })
+	if line := h.cursorLine(); !strings.HasPrefix(line, ":tabmove ") {
 		t.Errorf(":help :tabmove の行 = %q", line)
 	}
 }

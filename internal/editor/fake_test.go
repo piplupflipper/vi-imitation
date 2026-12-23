@@ -64,6 +64,16 @@ func TestMain(m *testing.M) {
 			os.Exit(runFakeExt(os.Args[i+1]))
 		}
 	}
+	// -race で作った実行ファイルは、終わるときに、残りの goroutine の競合の報告を待って既定で 1 秒眠る（GORACE の atexit_sleep_ms）。
+	// テスト用の拡張機能もこの実行ファイルなので、拡張機能を起動するテストの後始末が 1 秒ずつ延びていた（#790）。
+	// 拡張機能の側の競合の報告（標準エラー出力）を確かめるテストは無いので、子のプロセスでは眠らせない。
+	// このプロセスの値は起動のときに決まっていて、変わらない（エディタの側の競合は、今までどおり見つける）。
+	if !strings.Contains(os.Getenv("GORACE"), "atexit_sleep_ms") {
+		if err := os.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0")); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	os.Exit(testenv.Run(m))
 }
 

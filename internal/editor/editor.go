@@ -508,6 +508,10 @@ type Editor struct {
 	wildMenuID uint64
 	// helpWordCache は、:help の語の補完の候補（cmdcomplete.go の helpWords）である。最初に補うときに作る。
 	helpWordCache []string
+	// help は、ヘルプの語の説明の材料（helpword.go の helpSource）である。最初に使うときに作る。
+	help *helpSource
+	// effects は、設定の keymap の下でキーが元の操作になるかの判定（keyeffect.go）である。最初に使うときに作る。
+	effects *keyEffects
 	// wildCollect は、ファイルの補完の候補を集める関数である。nil なら collectFiles を使う。テストが、集め終えない関数に差し替える。
 	wildCollect func(ctx context.Context, q fileQuery) (items, shown []string, err error)
 	// statFn は、外での変更の確認で使う stat である。テストが、戻らない stat に差し替える。

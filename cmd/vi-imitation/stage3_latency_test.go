@@ -18,6 +18,7 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/internal/server"
 	"github.com/piplupflipper/vi-imitation/internal/term/ptytest"
+	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
 // envLatency は、段階 3 の応答の計測（TestStage3Latency）を動かす環境変数である。1 のときだけ動かす（段階 1 の計測と同じ）。
@@ -510,7 +511,28 @@ func (v *vscreen) clear() {
 	}
 }
 
-func (v *vscreen) row(r int) string { return string(v.cells[r]) }
+// row は、r 行目（0 から）の文字を返す。全角文字の右の半分は飛ばすので、全角文字の並びは空白を挟まずに続く。
+func (v *vscreen) row(r int) string {
+	return strings.ReplaceAll(string(v.cells[r]), string(wideCont), "")
+}
+
+// wideCont は、全角文字の右の半分のセルに入れる印である。
+const wideCont rune = 0
+
+// set は、カーソルの行の c 列目のセルを r にする。前にあった全角文字の片側だけを上書きするなら、残りの半分を空白にする。
+func (v *vscreen) set(c int, r rune) {
+	if v.rowCur < 0 || v.rowCur >= v.h || c < 0 || c >= v.w {
+		return
+	}
+	row := v.cells[v.rowCur]
+	if row[c] == wideCont && c > 0 && r != wideCont {
+		row[c-1] = ' '
+	}
+	if c+1 < v.w && row[c+1] == wideCont {
+		row[c+1] = ' '
+	}
+	row[c] = r
+}
 
 func (v *vscreen) String() string {
 	rows := make([]string, v.h)
@@ -535,10 +557,15 @@ func (v *vscreen) feed(data []byte) {
 			if r < 0x20 {
 				continue
 			}
-			if v.rowCur >= 0 && v.rowCur < v.h && v.col >= 0 && v.col < v.w {
-				v.cells[v.rowCur][v.col] = r
+			w := ui.StringWidth(string(r), 0)
+			if w == 0 {
+				continue // 結合文字は捨てる
 			}
-			v.col++
+			v.set(v.col, r)
+			if w == 2 {
+				v.set(v.col+1, wideCont)
+			}
+			v.col += w
 			continue
 		}
 		n := v.escape(b)
@@ -580,10 +607,8 @@ func (v *vscreen) escape(b []byte) int {
 							n = 1
 						}
 					}
-					if v.rowCur >= 0 && v.rowCur < v.h {
-						for c := max(v.col, 0); c < min(v.col+n, v.w); c++ {
-							v.cells[v.rowCur][c] = ' '
-						}
+					for c := v.col; c < min(v.col+n, v.w); c++ {
+						v.set(c, ' ')
 					}
 				}
 				return i + 1
