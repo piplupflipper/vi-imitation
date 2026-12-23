@@ -30,11 +30,20 @@ const (
 	// ノーマルモードで左のボタンを押すと、その行（BandLine）へ移る。ほかのモードと、ほかの出来事（ドラッグ、2 回目のクリック、ホイール）は、
 	// 帯の下に隠れた本文の位置（Line と Col。MouseText と同じ）として扱う（nvim-treesitter-context と同じ）。
 	MouseBand
+	// MouseFoldMark は、この State の表示領域の行番号の列に描いた折りたたみの印（FR-466）の上である。Line は閉じた範囲の残る行で、
+	// Col は MouseText と同じである。左のボタンを押すと、範囲を 1 段開く（OpenFoldMark）。ホイールはこの表示領域を送る。
+	// ほかの位置でボタンを押した後のドラッグ（Target の drag が true）は、印の上でも MouseText になる。
+	MouseFoldMark
 )
 
 // scrollable は、t の位置のホイールでこの State の表示領域を送るかを返す。
 func (t MouseTarget) scrollable() bool {
-	return t.Kind == MouseText || t.Kind == MouseWindow || t.Kind == MouseScrollbar || t.Kind == MouseBand
+	switch t.Kind {
+	case MouseText, MouseWindow, MouseScrollbar, MouseBand, MouseFoldMark:
+		return true
+	case MouseNone, MouseElsewhere:
+	}
+	return false
 }
 
 // MouseTarget は、マウスの出来事の位置を、この State のバッファの位置に解いたものである（Mouse.Target）。
@@ -133,8 +142,9 @@ func insertMouse(id string) func(*State) {
 //   - タブの行のタブの見出しは、そのタブへ移る（Mouse.Activate）
 //   - 右端のスクロールバーのつまみは、つまみのドラッグを始め、印はその印の行へ移る（mouseBarPress。FR-210、FR-211）
 //   - 上の端の帯の行は、ノーマルモードならその行へ移り（mouseBandJump。FR-238）、ほかのモードでは帯の下の本文の位置へ移る
+//   - 折りたたみの印は、カーソルもモードも変えずに、範囲を 1 段開く（OpenFoldMark。FR-466）
 //
-// 押した位置は、続くドラッグ（mouse.drag）の選択の始まりとして覚える。
+// 押した位置は、続くドラッグ（mouse.drag）の選択の始まりとして覚える（折りたたみの印とスクロールバーを除く）。
 //
 // req: FR-181
 func (s *State) mouseClick() error {
@@ -157,6 +167,9 @@ func (s *State) mouseClick() error {
 			return nil
 		}
 		t.Kind = MouseText
+	case MouseFoldMark:
+		s.OpenFoldMark(t.Line)
+		return nil
 	case MouseText:
 	}
 	if s.mode.visual() {
@@ -167,6 +180,18 @@ func (s *State) mouseClick() error {
 	s.mouseAnchor = &at
 	return nil
 }
+
+// OpenFoldMark は、閉じた範囲の残る行 line の、折りたたみの印を押したことである（FR-466）。範囲を、中の範囲は閉じたまま 1 段開く。
+//
+//   - カーソル、望みの列、モードは変えない。ビジュアルモードの選択もそのまま残し、インサートモードの入力も区切らない。
+//     カーソルが閉じた範囲の隠した行にあれば、その行のまま見えるようになる（zo と違い、残る行へ移さない）
+//   - 押した位置を、続くドラッグの選択の始まりとして覚えない。離すまでに動かしても、何も選ばない
+//   - 縦の位置は、次の描画が決め直す（zo と同じ）。カーソルが表示領域の外へ押し出されるときだけ、カーソルが入るまで送る
+//
+// 描画の後に範囲が開いていれば（キーで開いた、新しい一覧が届いた）、何もしない。
+//
+// req: FR-466
+func (s *State) OpenFoldMark(line int) { s.folds().Open(line, 1) }
 
 // MoveToMouse は、マウスのボタンを押したほかの部品から移ってきたバッファで、カーソルを t の位置（Kind は MouseText）へ移す
 // （フォーカスのあるポップアップの外を押して、元のタブへ戻ったとき。internal/editor の mouseLocator.Activate）。
@@ -458,7 +483,7 @@ func (s *State) mouseBandJump(line int) {
 // （Neovim は単語と行の単位で広げる。docs/vim-differences.md）。
 // 4 回目のクリック（Neovim の矩形の選択）は、本体に矩形のビジュアルモードが無いので、1 回目と同じ操作（mouse.click）にした。
 // 右端のスクロールバーのつまみと印の上では、もう 1 回の 1 回目のクリックとして扱う（mouseBarPress。印をすばやく続けて押して、
-// 同じセルの印の行を順に回れるようにする。docs/vim-differences.md）。
+// 同じセルの印の行を順に回れるようにする。docs/vim-differences.md）。折りたたみの印の上も、1 回目のクリックとして扱う（FR-466）。
 //
 // req: FR-183, FR-211
 func (s *State) mouseSelect(line bool) error {
@@ -475,6 +500,11 @@ func (s *State) mouseSelect(line bool) error {
 		return nil
 	case MouseElsewhere:
 		return s.Mouse.Activate()
+	case MouseFoldMark:
+		// 印を押した後の 2 回目からのクリックは、呼び出し側（internal/editor の mouseLocator.Target）が MouseNone にする。
+		// ここに来るのは、1 回目のクリックで表示領域が動き、2 回目に印が来たときだけなので、1 回目のクリックとして扱う。
+		s.OpenFoldMark(t.Line)
+		return nil
 	case MouseBand:
 		// 帯の上の 2 回目と 3 回目のクリックは、帯の下の本文の位置で選ぶ（nvim-treesitter-context は <LeftMouse> だけを扱い、
 		// <2-LeftMouse> は Neovim が帯の下の本文の窓で扱う）。

@@ -19,12 +19,44 @@ import (
 //   - カーソルが閉じた範囲にあれば、本文の 0 列目に描き、窓を横にスクロールさせない（同上）
 //   - 表示の位置は、隠した行を除いて数えた行の番号（fold.Table の Index）で数える。縦の位置の数え方（internal/scroll）とスクロールバーは、
 //     範囲の 2 行目からを除いたバッファと同じ結果になる
+//   - 行番号の列を出していれば、閉じた行の、行番号の列の右の端の 1 列（ほかの行では空けている列）に印（SymbolFoldMark）を描く（FR-466）。
+//     本文が長くて「⋯ N 行」が右の端で切れても、印で閉じていると分かる。開いている範囲の行には描かない。
+//     印を押すと範囲を開く（HitTest の HitFoldMark）
 //
 // 表示領域の行ごとの色と印（診断、範囲の色、選択、印の列、行番号の列の色）は、表示領域の最初の行から下へ並ぶ見える行の番号
 // （drawer.lines）で引く。バッファの行の番号の差では引けないためである。
 
-// foldMark は、閉じた行の、最初の行の後に出す、隠した行の数の文字列の始まりである。
-const foldMark = "⋯"
+// foldEllipsis は、閉じた行の、最初の行の後に出す、隠した行の数の文字列の始まりである。
+const foldEllipsis = "⋯"
+
+// foldMarkColumn は、折りたたみの印（FR-466）を描く画面の列（行番号の列の右の端）と、印の文字列を返す。
+// 行番号の列を出していないか、画面の幅に収まらないか、記号が空（CheckSymbol を通っていない、幅が 1 でない値を含む）なら ok は false である。
+func (r *Renderer) foldMarkColumn() (col int, mark string, ok bool) {
+	col, mark = r.signWidth()+r.numWidth-1, r.symbol(SymbolFoldMark)
+	return col, mark, r.numWidth > 0 && col < r.Width && StringWidth(mark, DefaultTabStop) == 1
+}
+
+// drawFoldMark は、閉じた行を描く表示領域の row 行目の行番号の列に、折りたたみの印を描く。
+// 色は、行番号の列の色 a（StyleLineNr と拡張機能の色）の上に StyleFoldMark を重ねる。
+//
+// req: FR-466
+func (d *drawer) drawFoldMark(row int, a Attr) {
+	if col, mark, ok := d.r.foldMarkColumn(); ok {
+		d.g.set(row, col, Cell{Text: mark, Width: 1, Attr: a.Over(d.theme.attr(StyleFoldMark))})
+	}
+}
+
+// onFoldMark は、表示領域の row 行目の col 列目が、直前の Render が描いた折りたたみの印の上かを返す。
+// 上の端の帯（FR-237）に隠れた印は、押せないので false にする。
+//
+// req: FR-466
+func (r *Renderer) onFoldMark(row, col int) bool {
+	if row < 0 || row >= min(r.textRows(), len(r.view)) || !r.view[row].fold || r.hits.band.contains(row, col) {
+		return false
+	}
+	x, _, ok := r.foldMarkColumn()
+	return ok && col == x
+}
 
 // foldEndWords は、閉じた範囲の最後の行の始まりにあれば閉じの行とみなす予約語である（shell、Lua、Ruby、Vim script、CMake など）。
 // どれも小文字にして比べる。
@@ -131,7 +163,7 @@ func (d *drawer) drawFold(row int, s fold.Span) {
 		}
 	}
 	put(" ", Attr{})
-	put(fmt.Sprintf("%s %d 行", foldMark, s.End-s.Start-1), d.theme.attr(StyleFold))
+	put(fmt.Sprintf("%s %d 行", foldEllipsis, s.End-s.Start-1), d.theme.attr(StyleFold))
 	last := s.End - 1
 	if last >= d.text.LineCount() {
 		return

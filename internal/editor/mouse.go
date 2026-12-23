@@ -27,18 +27,27 @@ type mouseEvent struct {
 	row, col int
 	// comp は、出来事を受けた部品の client である。nil なら、その client 自身の端末で受けた。
 	comp *component
+	// foldRepeat は、折りたたみの印（FR-466）を押した後の、同じ位置での 2 回目から 4 回目のクリックであることを表す。
+	foldRepeat bool
 }
 
 // noteMouse は、client c（部品の client なら comp）の端末で受けたマウスの出来事のキー k の位置を、c の最後の位置として覚える。
 // ボタンを押したことのキーなら、押した位置の部品の種類を、続くドラッグを寄せる部品として覚える（mouseDown）。
 //
-// req: FR-185
+// 折りたたみの印は、1 回目に押すと消える。同じ位置を続けて押すと、2 回目は開いた行の行番号の列に当たり、カーソルを動かして単語を
+// 選んでしまうので、回数の付いたクリックは、押した位置に今あるものでなく、印を押した続き（foldRepeat）として覚える。
+//
+// req: FR-185, FR-466
 func (e *Editor) noteMouse(c *clientView, comp *component, k editcmd.Key, row, col int) {
 	c.mouse = mouseEvent{ok: true, row: row, col: col, comp: comp}
 	if !k.IsMousePress() {
 		return
 	}
 	r, down := e.mouseScreen(c)
+	if k.Clicks() > 1 && *down == ui.HitFoldMark {
+		c.mouse.foldRepeat = true
+		return
+	}
 	*down = r.HitTest(row, col, ui.HitNone).Area
 }
 
@@ -81,7 +90,7 @@ func (m mouseLocator) hit(drag bool) (ui.Hit, *ui.Renderer, bool) {
 		case ui.HitBand:
 			// 帯の上で押したボタンのドラッグは、帯の下の本文の位置として解く（FR-238）。
 			clamp = ui.HitText
-		case ui.HitNone, ui.HitTabLine, ui.HitStatusLine, ui.HitCommandLine, ui.HitChild, ui.HitConsoleSeparator:
+		case ui.HitNone, ui.HitTabLine, ui.HitStatusLine, ui.HitCommandLine, ui.HitChild, ui.HitConsoleSeparator, ui.HitFoldMark:
 			return ui.Hit{}, nil, false
 		}
 	}
@@ -124,13 +133,15 @@ func (e *Editor) mouseFloat() *floatState {
 //   - 書き足すテキストと入力の行の組の出力と入力の行（ui.HitConsoleOutput、ui.HitConsoleInput）は、それぞれのバッファのテキストである。
 //     フォーカスのある方のバッファから見ると、もう一方はほかの部品（MouseElsewhere。Activate でフォーカスを移す）である（FR-472）。
 //     ホイールは、Wheel が先に扱う
+//   - 行番号の列の折りたたみの印（ui.HitFoldMark）は、タブのバッファなら、その印（MouseFoldMark）である（FR-466）。フォーカスのある
+//     ポップアップから見ると、本文と同じくほかの部品である。印を押した後の同じ位置の 2 回目から 4 回目のクリックは MouseNone にする
 //   - ほか（枠線、組の区切りの行、ファインダー、閉じた窓の跡など）は MouseNone である
 //
-// req: FR-189, FR-210, FR-211, FR-238, FR-472
+// req: FR-189, FR-210, FR-211, FR-238, FR-472, FR-466
 func (m mouseLocator) Target(drag bool) command.MouseTarget {
 	none := command.MouseTarget{Kind: command.MouseNone}
 	h, r, ok := m.hit(drag)
-	if !ok {
+	if !ok || m.e.view.mouse.foldRepeat {
 		return none
 	}
 	e := m.e
@@ -140,9 +151,12 @@ func (m mouseLocator) Target(drag bool) command.MouseTarget {
 		if e.cur == m.bs && !drag {
 			return command.MouseTarget{Kind: command.MouseWindow}
 		}
-	case ui.HitText, ui.HitBand:
+	case ui.HitText, ui.HitBand, ui.HitFoldMark:
 		if e.mouseComp() != nil {
 			return none
+		}
+		if h.Area == ui.HitFoldMark {
+			text.Kind = command.MouseFoldMark
 		}
 		if e.tab() == m.bs {
 			if h.Area == ui.HitBand && e.cur == m.bs {
@@ -276,8 +290,9 @@ func (m mouseLocator) barRenderer() *ui.Renderer {
 // フォーカスのあるカーソルの近くのポップアップの外のバッファの表示領域なら、フォーカスを元のタブへ戻し、その位置へカーソルを移す
 // （Neovim でほかの窓を押したときと同じ）。中央のポップアップは、開いている間はそれだけを操作する（FR-68）ので、Target が外を返さない。
 // 書き足すテキストと入力の行の組のフォーカスの無い方（出力か入力の行）なら、フォーカスを移し、その位置へカーソルを移す（focusConsole）。
+// フォーカスのあるカーソルの近くのポップアップの外の、折りたたみの印なら、フォーカスを元のタブへ戻し、カーソルを動かさずに範囲を開く。
 //
-// req: FR-181, FR-269, FR-472
+// req: FR-181, FR-269, FR-472, FR-466
 func (m mouseLocator) Activate() error {
 	h, r, ok := m.hit(false)
 	if !ok {
@@ -297,14 +312,16 @@ func (m mouseLocator) Activate() error {
 		if f := e.mouseFloat(); f != nil && f.sw != nil {
 			e.selectChild(f, h.Child, true)
 		}
-	case ui.HitText, ui.HitBand:
+	case ui.HitText, ui.HitBand, ui.HitFoldMark:
 		// フォーカスのあるポップアップの外の帯は、帯の下の本文と同じく、元のタブへ戻ってその位置へ移る。
 		f := e.float
 		if f == nil || !f.focused || f.center || f.bs != m.bs {
 			return nil
 		}
 		e.unfocusFloat()
-		if base := e.cur; base != m.bs {
+		if base := e.cur; base != m.bs && h.Area == ui.HitFoldMark {
+			base.state.OpenFoldMark(h.Line)
+		} else if base != m.bs {
 			base.state.MoveToMouse(command.MouseTarget{Kind: command.MouseText, Line: h.Line, Col: h.Col})
 		}
 	case ui.HitConsoleOutput, ui.HitConsoleInput:

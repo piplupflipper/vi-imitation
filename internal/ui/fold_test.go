@@ -70,7 +70,7 @@ func TestFoldRenderColors(t *testing.T) {
 	s := r.Render(f)
 	x := r.textLeft()
 	rows := rowTexts(s, 5)
-	want := []string{"  1 a", "  2 fn { ⋯ 3 行 }", rows[2], "  7 efg", "~"}
+	want := []string{"  1 a", "  2▸fn { ⋯ 3 行 }", rows[2], "  7 efg", "~"}
 	for i := range want {
 		if rows[i] != want[i] {
 			t.Errorf("%d 行目 = %q, want %q", i, rows[i], want[i])
@@ -151,6 +151,115 @@ func TestFoldHitAndPosition(t *testing.T) {
 	}
 	if r.Botline() != 9 {
 		t.Errorf("Botline = %d, want 9", r.Botline())
+	}
+}
+
+// 閉じた範囲の残る行だけに、行番号の列の右の端の 1 列に印を描く。開いている範囲の行、行番号の列を出していないとき、記号が空のときは描かない。
+// 本文の幅は変わらない。本文が長くて「⋯ N 行」が切れても、印は出る。
+//
+// req: FR-466
+func TestFoldMark(t *testing.T) {
+	b := buffer.New("a {\n1\n}\nあいうえおかきくけこ {\n1\n}\nb {\n1\n}\n")
+	folds := &fold.Table{}
+	folds.Set("x", []fold.Span{{Start: 0, End: 3}, {Start: 3, End: 6}, {Start: 6, End: 9}}, 9)
+	folds.CloseAll()
+	folds.Open(6, 1)
+	show := LineNumbers{Show: true, MinWidth: 4}
+	for _, tc := range []struct {
+		what    string
+		numbers LineNumbers
+		symbols Symbols
+		want    []string
+	}{
+		{"既定", show, nil, []string{"  1▸a { ⋯ 2 行 }", "  4▸あいうえおかきく", "  7 b {", "  8 1"}},
+		{"行番号の列を出さない", LineNumbers{}, nil, []string{"a { ⋯ 2 行 }", "あいうえおかきくけこ", "b {", "1"}},
+		{"別の記号", show, Symbols{SymbolFoldMark: "+"}, []string{"  1+a { ⋯ 2 行 }", "  4+あいうえおかきく", "  7 b {", "  8 1"}},
+		{"空の記号", show, Symbols{SymbolFoldMark: ""}, []string{"  1 a { ⋯ 2 行 }", "  4 あいうえおかきく", "  7 b {", "  8 1"}},
+		{"検査を通らない 2 列の記号", show, Symbols{SymbolFoldMark: "全"}, []string{"  1 a { ⋯ 2 行 }", "  4 あいうえおかきく", "  7 b {", "  8 1"}},
+	} {
+		for _, wrap := range []bool{false, true} {
+			r := &Renderer{Width: 20, Height: 8, Symbols: tc.symbols}
+			s := r.Render(&Frame{Text: b, Folds: folds, LineNumbers: tc.numbers, Wrap: wrap})
+			for i, want := range tc.want {
+				if got := rowTexts(s, 4)[i]; got != want {
+					t.Errorf("%s wrap=%v: %d 行目 = %q, want %q", tc.what, wrap, i, got, want)
+				}
+			}
+			mark := tc.numbers.Show && (tc.symbols == nil || tc.symbols[SymbolFoldMark] == "+")
+			for row := range 4 {
+				for col := range 20 {
+					want := HitText
+					if mark && row < 2 && col == 3 {
+						want = HitFoldMark
+					}
+					if h := r.HitTest(row, col, HitNone); h.Area != want {
+						t.Errorf("%s wrap=%v: (%d,%d) = %+v, want 種類 %d", tc.what, wrap, row, col, h, want)
+					}
+				}
+			}
+		}
+	}
+
+	r := &Renderer{Width: 20, Height: 8}
+	r.Render(&Frame{Text: b, Folds: folds, LineNumbers: show})
+	if h := r.HitTest(1, 3, HitNone); h != (Hit{Area: HitFoldMark, Line: 3, Tab: -1}) {
+		t.Errorf("印の位置 = %+v, want 3 行目の印", h)
+	}
+	if h := r.HitTest(1, 3, HitText); h != (Hit{Area: HitText, Line: 3, Tab: -1}) {
+		t.Errorf("ドラッグの間の印の位置 = %+v, want 3 行目の本文", h)
+	}
+	// 上の端の帯に隠れた印は、帯の行に当たる行が無くても押せない。
+	r.Render(&Frame{Text: b, Folds: folds, LineNumbers: show, Cursor: pos(6, 0), Band: &Band{Lines: []BandLine{{Text: "band", Line: -1}}}})
+	if h := r.HitTest(0, 3, HitNone); h.Area != HitText {
+		t.Errorf("帯の下の印 = %+v, want 本文", h)
+	}
+}
+
+// 印の色は fold.mark で、書いていなければ fold、comment の順に引き継ぐ。行番号の列の色と、拡張機能の色（gutter/set）の上に重ね、背景は残す。
+// 印を描いても、ほかのセルの文字と色（番号、拡張機能の色、診断とブレークポイントの印、本文）は変わらない。
+//
+// req: FR-466
+func TestFoldMarkColors(t *testing.T) {
+	b := buffer.New("a {\n1\n}\nb {\n1\n}\nc\n")
+	f := &Frame{
+		Text: b, Folds: closedFolds(7, fold.Span{Start: 0, End: 3}, fold.Span{Start: 3, End: 6}), LineNumbers: LineNumbers{Show: true, MinWidth: 4},
+		Signs:       []Sign{{Line: 0, Kind: SignBreakpoint}},
+		Diagnostics: []Diagnostic{{Range: buffer.Range{Start: pos(3, 0), End: pos(3, 1)}, Severity: SeverityError}},
+		Gutter:      []GutterHighlight{{StartLine: 3, EndLine: 7, Number: &GutterStyle{Style: StyleChunkLineNr}}},
+	}
+	base := Theme{
+		StyleLineNr: {Fg: Indexed(1), Bg: Indexed(2)}, StyleChunkLineNr: {Fg: Indexed(3), Bg: Indexed(4)}, StyleComment: {Fg: Indexed(5)},
+		StyleSignBreakpoint: {Fg: Indexed(6)}, StyleSignDiagnosticError: {Fg: Indexed(7)},
+	}
+	for _, tc := range []struct {
+		what string
+		add  map[string]Attr
+		fg   Color
+	}{
+		{"comment を引き継ぐ", nil, Indexed(5)},
+		{"fold を引き継ぐ", map[string]Attr{StyleFold: {Fg: Indexed(8)}}, Indexed(8)},
+		{"fold.mark を書く", map[string]Attr{StyleFold: {Fg: Indexed(8)}, StyleFoldMark: {Fg: Indexed(9)}}, Indexed(9)},
+	} {
+		theme := base.WithColors(tc.add)
+		s := (&Renderer{Width: 30, Height: 6, Theme: theme}).Render(f)
+		plain := (&Renderer{Width: 30, Height: 6, Theme: theme, Symbols: Symbols{SymbolFoldMark: ""}}).Render(f)
+		for row := range 6 {
+			for col := range 30 {
+				got, want := s.Grid.At(row, col), plain.Grid.At(row, col)
+				if row < 2 && col == 5 {
+					want.Text, want.Attr.Fg = "▸", tc.fg
+				}
+				if got != want {
+					t.Errorf("%s: (%d,%d) = %+v, want %+v", tc.what, row, col, got, want)
+				}
+			}
+		}
+		if a, c := plain.Grid.At(0, 5).Attr.Bg, plain.Grid.At(1, 5).Attr.Bg; a != Indexed(2) || c != Indexed(4) {
+			t.Errorf("%s: 印の無いときの背景 = %+v %+v", tc.what, a, c)
+		}
+		if a, c := plain.Grid.At(0, 0).Text, plain.Grid.At(1, 0).Text; a != "B" || c != "E" {
+			t.Errorf("%s: 印の列 = %q %q, want B E", tc.what, a, c)
+		}
 	}
 }
 

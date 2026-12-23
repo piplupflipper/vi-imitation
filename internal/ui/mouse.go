@@ -39,6 +39,9 @@ const (
 	// HitConsoleInput は、組の入力の行の上である。Line は 0 で、Col は入力の行の表示の列（横のスクロールの位置を足したもの）である。
 	// 前置き（Console.Prompt）と左の余白の列の上は、入力の行の先頭（Col が 0）にする。
 	HitConsoleInput
+	// HitFoldMark は、行番号の列の右の端に描いた折りたたみの印（FR-466）の 1 つのセルの上である。Line は閉じた範囲の残る行で、
+	// Line、Col、Below は HitText と同じである。同じ列でも、印を描いていない行は HitText である。
+	HitFoldMark
 )
 
 // Console は、a が書き足すテキストと入力の行の組の行（出力、区切りの行、入力の行）の上かを返す。
@@ -49,7 +52,7 @@ func (a HitArea) Console() bool {
 // Hit は、画面の位置にあるもの（Renderer.HitTest の結果）である。
 type Hit struct {
 	Area HitArea
-	// Line は、Area が HitText か HitFloat か HitBand か HitConsoleOutput か HitConsoleInput のときの、バッファの行（0 から数える）である。
+	// Line は、Area が HitText か HitFloat か HitBand か HitConsoleOutput か HitConsoleInput か HitFoldMark のときの、バッファの行（0 から数える）である。
 	// HitBand では、帯の下に隠れた本文の行である。
 	// 最後の行より下の "~" の行は最後の行に、見比べの詰め物の行はその下の行（無ければ上の行）にする。
 	// Area が HitScrollbar のときは、その行のセルに割り付けたバッファの行の範囲の最初の行である（drawScrollbar の割り付け。
@@ -173,8 +176,10 @@ func (h *hitState) cover(row, x, n, w int) {
 // 直前の Render が描いた書き足すテキストと入力の行の組の出力、区切りの行、入力の行は、上に重ねた窓（補完の一覧など）の下でなければ
 // HitConsoleOutput、HitConsoleSeparator、HitConsoleInput にする（FR-472）。clamp が HitConsoleOutput か HitConsoleInput なら、
 // HitFloat と同じく、位置をその中へ寄せて解く。
+// 直前の Render が描いた折りたたみの印のセルは、ほかの部品の下でなければ HitFoldMark にする（FR-466）。clamp が HitText なら、
+// 印の上も本文として解く（ほかの位置から始めたドラッグは、印の上でも選択を続ける）。
 //
-// req: FR-181, FR-182, FR-185, FR-189, FR-210, FR-238, FR-472
+// req: FR-181, FR-182, FR-185, FR-189, FR-210, FR-238, FR-472, FR-466
 func (r *Renderer) HitTest(row, col int, clamp HitArea) Hit {
 	none := Hit{Area: HitNone, Tab: -1}
 	if !r.rendered || r.Width <= 0 || r.Height <= 0 {
@@ -202,7 +207,7 @@ func (r *Renderer) HitTest(row, col int, clamp HitArea) Hit {
 		return Hit{Area: HitScrollbar, Tab: -1, Mark: -1, MarkFirst: -1, MarkLast: -1, Row: row - r.hits.bar.top, ThumbRow: r.hits.barThumb}
 	case HitConsoleOutput, HitConsoleInput:
 		return r.hitConsoleText(clamp, row, col)
-	case HitNone, HitTabLine, HitStatusLine, HitCommandLine, HitBand, HitChild, HitConsoleSeparator:
+	case HitNone, HitTabLine, HitStatusLine, HitCommandLine, HitBand, HitChild, HitConsoleSeparator, HitFoldMark:
 	}
 	if h, ok := r.hitFloat(row, col, false); ok {
 		return h
@@ -243,7 +248,11 @@ func (r *Renderer) HitTest(row, col int, clamp HitArea) Hit {
 			return Hit{Area: HitStatusLine, Tab: -1}
 		}
 	}
-	return r.hitText(row, col, false)
+	h := r.hitText(row, col, false)
+	if h.Area == HitText && r.onFoldMark(row, col) {
+		h.Area = HitFoldMark
+	}
+	return h
 }
 
 // hitScrollbar は、直前の Render が描いたスクロールバーの i 行目（表示領域の行）のセルが、つまみか印のセルなら、

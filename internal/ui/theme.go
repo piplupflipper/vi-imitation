@@ -44,6 +44,10 @@ const (
 	// StyleFold は、折りたたんだ行に出す、隠した行の数（「⋯ 23 行」。FR-465）である（Vim の Folded。行の残りの部分には付けない）。
 	// 既定の対応には無く、書いていなければ StyleComment の色を引き継ぐ（styleLinks）。
 	StyleFold = "fold"
+	// StyleFoldMark は、閉じた範囲の残る行の、行番号の列の右の端の 1 列に出す印（SymbolFoldMark。FR-466）である。
+	// 行番号の列の色（StyleLineNr と、拡張機能の gutter/set の色）の上に重ねる。
+	// 既定の対応には無く、書いていなければ StyleFold の色を引き継ぐ（styleLinks）。
+	StyleFoldMark = "fold.mark"
 	// StyleLineNr は、行番号の列（Frame.LineNumbers。FR-135）である。数字と、右の空けた 1 列を含む列の全体に付ける（Vim の LineNr）。
 	StyleLineNr = "linenr"
 	// StyleSearch は、直前の検索のパターンに一致する範囲（Frame.Search。FR-137）である（Vim の Search）。
@@ -245,7 +249,7 @@ const (
 var styleNames = []string{
 	StyleComment, StyleKeyword, StyleString, StyleNumber, StyleConstant, StyleFunction, StyleType, StyleVariable,
 	StyleOperator, StylePunctuation, StyleTag, StyleAttribute, StyleLabel,
-	StyleVisual, StyleStatusLine, StyleStatusLineNC, StyleNonText, StyleSpecialKey, StyleWhitespace, StyleFold, StyleLineNr, StyleSearch, StyleIncSearch, StyleYank,
+	StyleVisual, StyleStatusLine, StyleStatusLineNC, StyleNonText, StyleSpecialKey, StyleWhitespace, StyleFold, StyleFoldMark, StyleLineNr, StyleSearch, StyleIncSearch, StyleYank,
 	StyleMessageInfo, StyleMessageWarning, StyleMessageError,
 	StyleDiagnosticError, StyleDiagnosticWarning, StyleDiagnosticInfo, StyleDiagnosticHint,
 	StylePopup, StylePopupSelected, StylePopupBorder, StylePopupMatch, StylePopupScrollbar, StylePopupThumb, StylePopupDetail,
@@ -534,6 +538,7 @@ func DefaultTheme() Theme {
 //   - StyleBandLineNr は StyleLineNr（TreesitterContextLineNumber は LineNr へのリンク）
 //   - StyleInlayHint は StyleNonText（Neovim 0.12.5 の LspInlayHint は NonText へのリンク。2026-11-22 に nvim --clean の :hi LspInlayHint で確かめた）
 //   - StyleFold は StyleComment（隠した行の数は本文でないので、コメントと同じく薄く見せる。#763 より前に書いた利用者の配色は fold を持たない）
+//   - StyleFoldMark は StyleFold（印と隠した行の数は、どちらも閉じた範囲を示す。StyleFold も書いていなければ、StyleComment まで続けて引き継ぐ）
 //   - StyleViewChild は StyleTabLine、StyleViewChildSelected は StyleTabLineSelected（切り替えの部品の見出しの行は、
 //     タブの行の見出しの色を引き継ぐ。基本設計 1.4。nvim-dap-view の見出しの行も Tab と TabSelected を使う）
 //   - StyleTag は StyleKeyword、StyleAttribute は StyleType（Vim 9.1 の syntax/html.vim のリンク。htmlTagName は htmlStatement を経て
@@ -558,6 +563,7 @@ var styleLinks = map[string]string{
 	StyleBandLineNr:                StyleLineNr,
 	StyleInlayHint:                 StyleNonText,
 	StyleFold:                      StyleComment,
+	StyleFoldMark:                  StyleFold,
 	StyleViewChild:                 StyleTabLine,
 	StyleViewChildSelected:         StyleTabLineSelected,
 	StyleMarkdownQuote:             StyleComment,
@@ -569,13 +575,17 @@ var styleLinks = map[string]string{
 	StyleHelpTableHead:             StyleHelpHeading,
 }
 
-// attr は、名前 name の属性を返す。表に無い名前なら、引き継ぐ先（styleLinks）があればその属性を、無ければゼロ値（飾りなし）を返す。
+// attr は、名前 name の属性を返す。表に無い名前なら、引き継ぐ先（styleLinks）を表にある名前まで順にたどってその属性を返し、
+// 無ければゼロ値（飾りなし）を返す。
 func (t Theme) attr(name string) Attr {
-	if a, ok := t[name]; ok {
-		return a
+	for {
+		if a, ok := t[name]; ok {
+			return a
+		}
+		to, ok := styleLinks[name]
+		if !ok {
+			return Attr{}
+		}
+		name = to
 	}
-	if to, ok := styleLinks[name]; ok {
-		return t[to]
-	}
-	return Attr{}
 }
