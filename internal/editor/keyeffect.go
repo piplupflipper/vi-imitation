@@ -290,10 +290,10 @@ func (t *keyEffects) combo(keys []editcmd.Key, x input.OperatorSplit) (works boo
 // 打つと元の説明のとおりにも動くためである。
 func overriddenNote(over, modes input.MapMode) string {
 	const note = "設定の keymap が優先"
-	switch over {
-	case 0:
+	if over == 0 {
 		return ""
-	case modes:
+	}
+	if over == modes {
 		return note
 	}
 	return modeLetters(over) + " では" + note
