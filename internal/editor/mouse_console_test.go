@@ -103,7 +103,8 @@ func (h *harness) outView() (v outView) {
 }
 
 // フォーカスが入力の行にあるときのホイールは、出力、区切りの行、入力の行のどの上でも出力を送り、入力の行の中身、カーソル、モードと
-// フォーカスを変えない。最後の行が見えなくなったら書き足しに追従せず、見ている行も動かさない。下へ送って最後の行が見えたら、また追従する。
+// フォーカスを変えない。ステータス行とコマンドラインの行の上でも同じである。最後の行が見えなくなったら書き足しに追従せず、
+// 見ている行も動かさない。下へ送って最後の行が見えたら、また追従する。下へは、最後の行が一番下の行に見える位置までしか送らない。
 //
 // req: FR-472
 func TestConsoleWheel(t *testing.T) {
@@ -123,7 +124,9 @@ func TestConsoleWheel(t *testing.T) {
 						t.Fatalf("送る前: %+v\n%s", start, h.term.screen())
 					}
 					top := start.top
-					for _, area := range []ui.HitArea{ui.HitConsoleOutput, ui.HitConsoleSeparator, ui.HitConsoleInput} {
+					for _, area := range []ui.HitArea{
+						ui.HitConsoleOutput, ui.HitConsoleSeparator, ui.HitConsoleInput, ui.HitStatusLine, ui.HitCommandLine,
+					} {
 						row, col := h.areaCell(area, 0, 4)
 						h.mouse("<ScrollWheelUp>", row, col)
 						top -= 3
@@ -144,13 +147,14 @@ func TestConsoleWheel(t *testing.T) {
 						t.Errorf("上へ送った後の書き足し: %+v, want top %d", v, top)
 					}
 					row, col := h.areaCell(ui.HitConsoleOutput, 0, 4)
-					for range 5 {
+					for range 8 {
 						h.mouse("<ScrollWheelDown>", row, col)
-						if v := h.outView(); (v.top+v.rows-1 >= v.last) != (v.cursor.Line == v.last) {
+						if v := h.outView(); (v.top+v.rows-1 >= v.last) != (v.cursor.Line == v.last) || v.top+v.rows-1 > v.last {
 							t.Fatalf("下へ送る途中: %+v", v)
 						}
 					}
-					if v := h.outView(); v.cursor.Line != v.last {
+					// 送りすぎても、最後の行が一番下の行にある位置で止まる。
+					if v := h.outView(); v.cursor.Line != v.last || v.top+v.rows-1 != v.last {
 						t.Fatalf("下へ送った後: %+v", v)
 					}
 					h.appendOutput(numbered(30))
@@ -319,9 +323,9 @@ func TestConsoleWheelOutputFocused(t *testing.T) {
 	if v := h.outView(); v.top != start.top-3 || v.cursor.Line != start.last-3 {
 		t.Fatalf("上へ送った後: %+v, 前 %+v", v, start)
 	}
-	h.mouse("<ScrollWheelDown>", row, col)
+	h.mouse("<ScrollWheelDown><ScrollWheelDown><ScrollWheelDown>", row, col)
 	if v := h.outView(); v.top != start.top || v.cursor.Line != start.last-3 {
-		t.Errorf("最後の行が見えるまで戻した後: %+v, want カーソルは %d 行目のまま", v, start.last-3)
+		t.Errorf("最後の行が見えるまで戻した後: %+v, want 最初の行 %d、カーソルは %d 行目のまま", v, start.top, start.last-3)
 	}
 	h.appendOutput("more\n")
 	if v := h.outView(); v.top != start.top || v.cursor.Line != start.last-3 {
@@ -329,6 +333,96 @@ func TestConsoleWheelOutputFocused(t *testing.T) {
 	}
 	if ci, _ := h.console(); !ci.outFocus {
 		t.Errorf("フォーカスが移った: %+v", ci)
+	}
+}
+
+// キーで、最後の行が一番下の行より上に来るまで送ってあるときは、下へのホイールで何も動かさない（引き戻さない）。上へは今までどおり送り、
+// 最後の行が見えている間は追従を止めない。上下の余白（scroll.margin）があっても、送った後の描画で表示領域を動かさない。
+//
+// req: FR-472
+func TestConsoleWheelPastTail(t *testing.T) {
+	for _, margin := range []int{0, 5} {
+		for _, outFocus := range []bool{false, true} {
+			t.Run(fmt.Sprintf("margin=%d,outFocus=%v", margin, outFocus), func(t *testing.T) {
+				h := startConsole(t, 60, 24, margin, "console")
+				h.appendOutput(numbered(60))
+				h.keys("<Esc><C-w>w14<C-e>")
+				if !outFocus {
+					h.keys("<C-w>w")
+				}
+				start := h.outView()
+				if start.top+start.rows-1 != start.last+14 || start.cursor.Line != start.last {
+					t.Fatalf("キーで送った後: %+v\n%s", start, h.term.screen())
+				}
+				row, col := h.areaCell(ui.HitConsoleOutput, 0, 4)
+				h.mouse("<ScrollWheelDown><ScrollWheelDown>", row, col)
+				h.keys("<F1>")
+				if v := h.outView(); v != start {
+					t.Errorf("下へのホイールの後: %+v, want %+v", v, start)
+				}
+				h.mouse("<ScrollWheelUp>", row, col)
+				h.keys("<F1>")
+				if v := h.outView(); v.top != start.top-3 || v.cursor.Line != start.last {
+					t.Errorf("上へのホイールの後: %+v, 前 %+v", v, start)
+				}
+			})
+		}
+	}
+}
+
+// 出力にフォーカスが無く、読んでいたカーソルが最後の行より上にあるときは、上へのホイールで追従を始めない（カーソルを最後の行へ飛ばさない）。
+// 下へのホイールは、表示領域が動かなくても、最後の行が見えているので追従を始める。
+//
+// req: FR-472
+func TestConsoleWheelParkedCursor(t *testing.T) {
+	h := startConsole(t, 60, 16, 0, "console")
+	h.appendOutput("a\nb\nc\nd\n")
+	h.keys("<Esc><C-w>w2k<C-w>w")
+	start := h.outView()
+	if start.cursor.Line != start.last-2 || start.top != 0 {
+		t.Fatalf("送る前: %+v", start)
+	}
+	row, col := h.areaCell(ui.HitConsoleOutput, 0, 4)
+	h.mouse("<ScrollWheelUp>", row, col)
+	if v := h.outView(); v != start {
+		t.Errorf("上へのホイールの後: %+v, want %+v", v, start)
+	}
+	h.mouse("<ScrollWheelDown>", row, col)
+	if v := h.outView(); v.top != 0 || v.cursor.Line != v.last {
+		t.Errorf("下へのホイールの後: %+v", v)
+	}
+}
+
+// 押した部品の外へドラッグしても、押した部品の中の選択のままである。出力の途中の行から入力の行までドラッグすると、はみ出した行の分だけ
+// 出力を送って、見えている最後の行まで選ぶ。入力の行から出力までドラッグすると、入力の行の中を選ぶ。
+//
+// req: FR-472
+func TestConsoleDragOutside(t *testing.T) {
+	h := startConsole(t, 60, 16, 0, "console")
+	h.appendOutput(numbered(60))
+	h.keys("typed text")
+	outRow, col := h.areaCell(ui.HitConsoleOutput, 2, 1+3)
+	inRow, _ := h.areaCell(ui.HitConsoleInput, 0, 0)
+	h.mouse("<ScrollWheelUp><ScrollWheelUp><ScrollWheelUp>", outRow, col)
+	start := h.outView()
+	h.mouse("<LeftMouse>", outRow, col)
+	h.mouse("<LeftDrag>", inRow, col)
+	// 出力の下の端から入力の行までは、区切りの行を含めて 2 行はみ出している。
+	want := outView{
+		top: start.top + 2, rows: start.rows, last: start.last, mode: command.ModeVisual,
+		cursor: buffer.Position{Line: start.top + 2 + start.rows - 1, Byte: 3},
+	}
+	if v := h.outView(); v != want {
+		t.Errorf("入力の行までドラッグした後: %+v, want %+v", v, want)
+	}
+	h.mouse("<LeftRelease>", inRow, col)
+
+	inRow, col = h.areaCell(ui.HitConsoleInput, 0, 1+2+6)
+	h.mouse("<LeftMouse>", inRow, col)
+	h.mouse("<LeftDrag>", outRow, col-3)
+	h.mouse("<LeftRelease>", outRow, col-3)
+	if ci := h.conInput(); ci.outFocus || ci.mode != command.ModeVisual || ci.cursor != 3 || ci.input != "typed text" {
+		t.Errorf("入力の行から出力までドラッグした後: %+v", ci)
 	}
 }
 
@@ -351,6 +445,10 @@ func TestConsoleMouseSmall(t *testing.T) {
 		h.mouse("<ScrollWheelUp>", row, col)
 		if v := h.outView(); v.top != 0 || v.cursor.Line != v.last {
 			t.Errorf("収まっている出力の上のホイール（余白 %d）: %+v", margin, v)
+		}
+		h.mouse("<ScrollWheelDown>", row, col)
+		if v := h.outView(); v.top != 0 || v.cursor.Line != v.last {
+			t.Errorf("収まっている出力の下へのホイール（余白 %d）: %+v", margin, v)
 		}
 	}
 
@@ -448,6 +546,12 @@ func TestConsoleMousePane(t *testing.T) {
 	mouse("<ScrollWheelUp>", ui.HitConsoleInput)
 	if ci, got := state(); got != top-3 || ci.input != "typing" || ci.mode != command.ModeInsert || ci.outFocus {
 		t.Errorf("ペインのホイールの後: top %d（前 %d）、%+v", got, top, ci)
+	}
+	// ステータス行とコマンドラインの行の上でも、入力の行にいるまま出力を送る。
+	mouse("<ScrollWheelUp>", ui.HitStatusLine)
+	mouse("<ScrollWheelUp>", ui.HitCommandLine)
+	if ci, got := state(); got != top-9 || ci.input != "typing" || ci.mode != command.ModeInsert || ci.outFocus {
+		t.Errorf("ペインのステータス行とコマンドラインの行の上のホイールの後: top %d（前 %d）、%+v", got, top, ci)
 	}
 	mouse("<LeftMouse><LeftRelease>", ui.HitConsoleOutput)
 	if ci, got := state(); !ci.outFocus || ci.mode != command.ModeNormal || ci.outLine != got {

@@ -210,29 +210,28 @@ func (m mouseLocator) console(r *ui.Renderer) *floatState {
 	return f
 }
 
-// Wheel は、command.Mouse の Wheel である（FR-472）。縦のホイールを、書き足すテキストと入力の行の組の出力、区切りの行、入力の行の上で
-// 回したら、フォーカスがどちらにあっても出力を送る。フォーカス、入力の行の中身とカーソル、モード、補完の一覧は変えない。
+// Wheel は、command.Mouse の Wheel である（FR-472）。縦のホイールを、書き足すテキストと入力の行の組の出力、区切りの行、入力の行か、
+// その画面のステータス行とコマンドラインの行の上で回したら、フォーカスが組のどちらにあっても出力を送る。
+// フォーカス、入力の行の中身とカーソル、モード、補完の一覧は変えない。
 //
 // 出力にフォーカスがあれば、読んでいるカーソルを今までどおりに動かし、末尾の追従はカーソルの行で決まる（FR-272）。
-// フォーカスが無ければ、最後の行が見えているかで追従を決める（command.State.ScrollWheelTail）。
+// フォーカスが無ければ、最後の行が見えているかで追従を決める（どちらも command.State.ScrollWheelTail）。
 // 窓が低くて出力の行が無ければ、何も送らない。
 //
 // req: FR-472
 func (m mouseLocator) Wheel(down bool) bool {
 	h, r, ok := m.hit(false)
-	if !ok || !h.Area.Console() {
+	if !ok || (!h.Area.Console() && h.Area != ui.HitStatusLine && h.Area != ui.HitCommandLine) {
 		return false
 	}
 	f := m.console(r)
-	if f == nil || r.ConsoleOutputRows() == 0 {
+	if f == nil {
+		return false
+	}
+	if r.ConsoleOutputRows() == 0 {
 		return true
 	}
-	out := f.con.out.state
-	scroll := out.ScrollWheelTail
-	if f.con.outFocus {
-		scroll = out.ScrollWheel
-	}
-	if err := scroll(down); err != nil {
+	if err := f.con.out.state.ScrollWheelTail(down, f.con.outFocus); err != nil {
 		m.e.log.Error("組の出力をホイールで送れない", "err", err)
 	}
 	return true
