@@ -15,13 +15,17 @@ import (
 // 折りたためる範囲は、文書の全体の、2 行以上の構文のまとまり（block.go）である。解析が終わるたびに列挙し、fold/set で本体へ渡す
 // （基本設計 6.1 の「折りたためる範囲」。FR-470）。開閉の状態は本体が持ち、拡張機能は知らない（ext.MethodFoldSet）。
 //
-// 入力の途中では構文木が崩れる。崩れた木から求めた範囲をそのまま送ると、閉じている範囲が下へ広がって、見えていた行を隠すか、
-// 別の範囲と重なって開いてしまう。閉じている範囲は、一覧に無ければ本体が閉じたまま残すので、疑わしい範囲は送らない（trustedFolds）。
+// 入力の途中では構文木が崩れる。崩れた木から求めた範囲をそのまま送ると、閉じている範囲が下へ広がって見えていた行を隠すか、
+// 縮んで隠れていた行を見せるか、別の範囲と重なって開いてしまう。閉じている範囲は、一覧に無ければ本体が閉じたまま残すので、
+// 疑わしい範囲は送らない（trustedFolds）。疑わしいかは、前の範囲を編集に合わせてずらしたもの（予想。foldGuess）と比べて決める。
 //
-//   - 構文の誤りを含まない範囲は送る
-//   - 構文の誤りを含む範囲は、前の一覧の範囲を編集に合わせてずらしたもの（予想）と、始まりと終わりの行が同じときだけ送る。
-//     開いたときから誤りのある範囲（C のマクロを含む関数）は、編集しても予想と同じなので、送り続ける
-//   - 全文を受け取った直後は、閉じた範囲がまだ無いので、すべて送る
+//   - 構文木に誤りが無いか、全文を受け取った直後なら、求めた範囲をすべて送る
+//   - 誤りがある間は、予想と食い違う範囲（同じ行から始まって終わりが違うか、入れ子にならずに重なる）を送らず、予想を残す。
+//     離れた行で "function f(" や引用符を打ちかけただけで、閉じた関数の範囲が変わるのを防ぐ
+//   - ただし、食い違う予想の行に、予想を最後に確かめた後の編集が触れていれば、予想を捨てて、求めた範囲を送る。
+//     誤りの残るファイルでも、関数の中に行を足すか "}" を動かせば、新しい終わりを送る
+//   - 誤りのある構文木から初めて求めた範囲は、次からの予想にはするが、食い違う範囲を止めない（foldGuess.weak）
+//   - 予想と食い違わない範囲は、範囲の中に誤りがあっても送る。新しい範囲は開いているので、何も隠さない
 //
 // 送る範囲が 1 つも無いときに空の一覧を送ると、本体は閉じた範囲も消す。空を送るのは、範囲が無いのが確かなとき（foldSet.certain）だけである。
 
@@ -30,20 +34,13 @@ import (
 // 列挙の間に編集が進んで捨てられていても、続く入力で一覧が届くように、それより短い間隔で送り直す。
 const foldResendVersions = 50
 
-// foldBlock は、折りたためる範囲の 1 つである。
-type foldBlock struct {
-	ext.FoldRange
-	// hasError は、範囲のもとになったまとまりが、構文の誤りを含むかである。
-	hasError bool
-}
-
 // foldSet は、文書の全体の折りたためる範囲である。
 type foldSet struct {
-	// blocks は、始まりの行の順に並ぶ。
-	blocks []foldBlock
+	// ranges は、始まりの行の順に並ぶ。
+	ranges []ext.FoldRange
 	// broken は、構文木に誤りがあるかである。
 	broken bool
-	// certain は、blocks が空のとき、範囲が無いのが確かかである。構文木に誤りが無く、2 行以上にわたる葉（コメント、文字列）も無ければ真である。
+	// certain は、ranges が空のとき、範囲が無いのが確かかである。構文木に誤りが無く、2 行以上にわたる葉（コメント、文字列）も無ければ真である。
 	// 閉じていない /* や ` が、後ろにある */ や ` と組になると、誤りの無いまま、間のコードがすべてコメントか文字列になるためである。
 	certain bool
 }
@@ -60,11 +57,11 @@ type foldSet struct {
 //
 // req: FR-470
 func (d *document) folds() (set foldSet, ok bool) {
-	byStart := map[int]foldBlock{}
+	byStart := map[int]ext.FoldRange{}
 	longLeaf, ok := multilineBlocks(d.tree, d.src, d.cancel, func(n *sitter.Node) {
 		start, end := blockRows(n)
 		if start < end && end+1 > byStart[start].EndLine {
-			byStart[start] = foldBlock{ext.FoldRange{StartLine: start, EndLine: end + 1}, n.HasError()}
+			byStart[start] = ext.FoldRange{StartLine: start, EndLine: end + 1}
 		}
 	})
 	if !ok {
@@ -72,22 +69,22 @@ func (d *document) folds() (set foldSet, ok bool) {
 	}
 	set.broken = d.tree.RootNode().HasError()
 	set.certain = !set.broken && !longLeaf
-	for _, b := range byStart {
-		if _, shared := byStart[b.EndLine-1]; shared {
-			b.EndLine--
+	for _, r := range byStart {
+		if _, shared := byStart[r.EndLine-1]; shared {
+			r.EndLine--
 		}
-		if foldable(b.FoldRange) {
-			set.blocks = append(set.blocks, b)
+		if foldable(r) {
+			set.ranges = append(set.ranges, r)
 		}
 	}
-	slices.SortFunc(set.blocks, func(a, b foldBlock) int { return cmp.Compare(a.StartLine, b.StartLine) })
+	slices.SortFunc(set.ranges, func(a, b ext.FoldRange) int { return cmp.Compare(a.StartLine, b.StartLine) })
 	return set, true
 }
 
 // foldable は、範囲が 2 行以上かを返す。
 func foldable(r ext.FoldRange) bool { return r.EndLine-r.StartLine >= 2 }
 
-// lineEdit は、行の数を変えた 1 つの編集である。位置は、前の編集を適用した後のテキストで数える（ext.Edit と同じ）。
+// lineEdit は、適用した 1 つの編集の、行に関わる部分である。位置は、前の編集を適用した後のテキストで数える（ext.Edit と同じ）。
 type lineEdit struct {
 	// start と end は置き換えた範囲、newEnd は置き換えた後のテキストの終わりである。
 	start, end, newEnd ext.Position
@@ -97,6 +94,24 @@ type lineEdit struct {
 
 // before は、位置 p が q より前かを返す。
 func before(p, q ext.Position) bool { return p.Line < q.Line || p.Line == q.Line && p.Byte < q.Byte }
+
+// movesLines は、編集が行の数を変えるかを返す。
+func (e *lineEdit) movesLines() bool {
+	return e.start.Line != e.end.Line || e.newEnd.Line != e.end.Line
+}
+
+// appendsTo は、編集が、範囲 r の最後の行の行末への挿入（最後の行の上の o）かを返す。本体は、足した行を範囲に入れない。
+func (e *lineEdit) appendsTo(r ext.FoldRange) bool {
+	return e.start == e.end && e.atLineEnd && e.movesLines() && r.EndLine == e.start.Line+1
+}
+
+// touches は、編集が、適用する前の範囲 r の行に触れるかを返す。
+// 範囲の最初の行の前への挿入と、最後の行の行末へ行を足す挿入は、範囲の行を変えないので、触れないとする。
+func (e *lineEdit) touches(r ext.FoldRange) bool {
+	return before(ext.Position{Line: r.StartLine}, e.end) && before(e.start, ext.Position{Line: r.EndLine}) && !e.appendsTo(r) ||
+		// 最初の行の行頭への、改行を含まない挿入は、最初の行を変える。
+		!e.movesLines() && e.start.Line == r.StartLine
+}
 
 // shift は、範囲 r を編集に合わせてずらす。最初の行が行ごと置き換わったか、2 行に満たなくなれば ok は false である。
 // 規則は、本体が持っている範囲をずらすもの（ext.MethodFoldSet の「一覧の扱い」）と同じである。
@@ -112,9 +127,8 @@ func (e *lineEdit) shift(r ext.FoldRange) (_ ext.FoldRange, ok bool) {
 		r.StartLine = e.newEnd.Line
 	}
 	end := ext.Position{Line: r.EndLine}
-	appended := e.start == e.end && e.atLineEnd && r.EndLine == e.start.Line+1
 	switch {
-	case !before(e.start, end) || appended:
+	case !before(e.start, end) || e.appendsTo(r):
 	case before(end, e.end):
 		// 終わりが置き換えた中にある。編集の始まりの行までにする。
 		r.EndLine = e.start.Line
@@ -129,18 +143,112 @@ func (e *lineEdit) shift(r ext.FoldRange) (_ ext.FoldRange, ok bool) {
 	return r, foldable(r)
 }
 
-// trustedFolds は、範囲 blocks のうち、本体へ送るものを返す（この節の初めのコメント）。
-// known は、前に求めた範囲を今の行にずらしたもの（始まりの行から終わりの次の行への表）である。
-//
-// req: FR-470
-func trustedFolds(blocks []foldBlock, known map[int]int) []ext.FoldRange {
-	var out []ext.FoldRange
-	for _, b := range blocks {
-		if !b.hasError || known[b.StartLine] == b.EndLine {
-			out = append(out, b.FoldRange)
+// foldGuess は、範囲の予想である。前に求めた範囲を、その後の編集に合わせてずらしたものである。
+type foldGuess struct {
+	ext.FoldRange
+	// touched は、予想を最後に確かめた（求めた範囲と同じだった）後の編集が、範囲の行に触れたかである（lineEdit.touches）。
+	touched bool
+	// weak は、誤りのある構文木から初めて求めた範囲であることを表す。食い違っても、求めた範囲を止めない。
+	// 見出しの行を消すか打ち直している間の木には、関数の本体の断片から作った範囲が、何回も続けて現れる。それを確かな予想とすると、
+	// 誤りの残るファイルでは、見出しを戻した後の本物の範囲をずっと止めてしまう。
+	weak bool
+}
+
+// shiftGuesses は、予想 guesses（始まりの行の順で、どの 2 つも入れ子になるか重ならない）を編集に合わせてずらしたものを、同じ形で返す。
+// 最初の行が置き換わった予想は除く。複数の予想が同じ行から始まるようになったら、いちばん外のものを残す。
+func shiftGuesses(guesses []foldGuess, edits []lineEdit) []foldGuess {
+	var out []foldGuess
+	for _, g := range guesses {
+		ok := true
+		for i := 0; i < len(edits) && ok; i++ {
+			e := &edits[i]
+			g.touched = g.touched || e.touches(g.FoldRange)
+			if e.movesLines() {
+				g.FoldRange, ok = e.shift(g.FoldRange)
+			}
+		}
+		switch n := len(out); {
+		case !ok:
+		case n > 0 && out[n-1].StartLine == g.StartLine:
+			if g.EndLine > out[n-1].EndLine {
+				out[n-1] = g
+			}
+		default:
+			out = append(out, g)
 		}
 	}
 	return out
+}
+
+// trustedFolds は、求めた範囲 ranges のうち本体へ送るものと、次に比べる予想を返す（この節の初めのコメント）。
+// guesses は、前の範囲を今の行にずらした予想である。どちらの引数も始まりの行の順で、それぞれの中では入れ子になるか重ならない。
+//
+// broken が偽（構文木に誤りが無いか、全文を受け取った直後）なら、すべて送り、食い違う予想を捨てる。
+//
+// 送らない範囲と食い違う予想は残す。求めた範囲に現れず、送る範囲とも食い違わない予想も、誤りの無い木でも残す。本体が、一覧に無い閉じた範囲を
+// 残すのと同じである。打ちかけのコードは、誤りの有る木と無い木を行き来しながら、離れた関数を一時的に消すことがある。
+//
+// req: FR-470
+func trustedFolds(ranges []ext.FoldRange, guesses []foldGuess, broken bool) (send []ext.FoldRange, next []foldGuess) {
+	// parent は、予想を直に含む予想の添字（無ければ -1）である。
+	parent := make([]int, len(guesses))
+	top := -1
+	for i, g := range guesses {
+		for top >= 0 && guesses[top].EndLine <= g.StartLine {
+			top = parent[top]
+		}
+		parent[i], top = top, i
+	}
+	drop := make([]bool, len(guesses))
+	for _, r := range ranges {
+		// 食い違いうる予想は、範囲の最初の行か最後の行を含むものだけである。それぞれの行を含む予想を、内側から外側へたどる。
+		var conflicts []int
+		trusted := true
+		for _, line := range []int{r.StartLine, r.EndLine - 1} {
+			i, _ := slices.BinarySearchFunc(guesses, line+1, compareGuess)
+			for i--; i >= 0; i = parent[i] {
+				g := guesses[i]
+				if g.StartLine < r.StartLine && g.EndLine >= r.EndLine {
+					break // この予想と、その外の予想は、範囲を含む。
+				}
+				if !drop[i] && g.EndLine > line && conflictingFolds(r, g.FoldRange) {
+					conflicts = append(conflicts, i)
+					trusted = trusted && (!broken || g.touched || g.weak)
+				}
+			}
+		}
+		if !trusted {
+			continue
+		}
+		at, known := slices.BinarySearchFunc(guesses, r.StartLine, compareGuess)
+		send = append(send, r)
+		next = append(next, foldGuess{FoldRange: r, weak: broken && (!known || guesses[at].FoldRange != r || guesses[at].weak)})
+		for _, i := range conflicts {
+			drop[i] = true
+		}
+	}
+	for i, g := range guesses {
+		// 送る範囲と同じ予想は、確かめたので、送る範囲のほうを残す。
+		if _, sent := slices.BinarySearchFunc(send, g.StartLine, func(r ext.FoldRange, line int) int { return cmp.Compare(r.StartLine, line) }); !drop[i] && !sent {
+			next = append(next, g)
+		}
+	}
+	slices.SortFunc(next, func(a, b foldGuess) int { return cmp.Compare(a.StartLine, b.StartLine) })
+	return send, next
+}
+
+// compareGuess は、予想の始まりの行を line と比べる（二分探索に使う）。
+func compareGuess(g foldGuess, line int) int { return cmp.Compare(g.StartLine, line) }
+
+// conflictingFolds は、範囲 a と b が食い違う（同じ行から始まって終わりが違うか、入れ子にならずに重なる）かを返す。
+func conflictingFolds(a, b ext.FoldRange) bool {
+	if a.StartLine == b.StartLine {
+		return a.EndLine != b.EndLine
+	}
+	if a.StartLine > b.StartLine {
+		a, b = b, a
+	}
+	return b.StartLine < a.EndLine && a.EndLine < b.EndLine
 }
 
 // foldBuffer は、1 つのバッファの、折りたためる範囲を送る仕事と、送った一覧の状態である。
@@ -150,7 +258,7 @@ type foldBuffer struct {
 	pending bool
 	// version は、最後の解析のバージョン番号である。
 	version ext.Version
-	// edits は、最後の列挙の後に解析した編集のうち、行の数を変えたものである。
+	// edits は、最後の列挙の後に解析した編集である。
 	edits []lineEdit
 	// fresh は、最後の列挙の後に、全文から解析し直したことを表す。前の範囲を使わず、求めた範囲をすべて送る。
 	fresh bool
@@ -158,8 +266,8 @@ type foldBuffer struct {
 	erase bool
 
 	// 残りは、範囲を求める goroutine だけが触る。
-	// known は、最後に求めたか、ずらして残した範囲である（trustedFolds）。
-	known map[int]int
+	// guesses は、次に求める範囲と比べる予想である（trustedFolds）。
+	guesses []foldGuess
 	// sent は、最後に送った一覧、sentVersion は、そのバージョン番号である。
 	sent        []ext.FoldRange
 	sentVersion ext.Version
@@ -214,7 +322,7 @@ func (f *folder) close() {
 }
 
 // parsed は、バッファ id の version を解析し終え、構文木を trees に置いたことを知らせる。解析の goroutine で呼ぶ。
-// edits は、前の解析の後の編集のうち、行の数を変えたものである。whole は、編集を当てずに全文から解析したことを表す。
+// edits は、前の解析の後の編集である。whole は、編集を当てずに全文から解析したことを表す。
 func (f *folder) parsed(id ext.BufferID, version ext.Version, edits []lineEdit, whole bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -310,7 +418,7 @@ func (f *folder) update(id ext.BufferID) {
 	f.mu.Unlock()
 
 	if erase {
-		b.known, b.moved = nil, true
+		b.guesses, b.moved = nil, true
 		if len(b.sent) > 0 {
 			f.publish(id, b, version, nil)
 		}
@@ -320,7 +428,7 @@ func (f *folder) update(id ext.BufferID) {
 	if !ok {
 		return
 	}
-	b.moved = b.moved || fresh || len(edits) > 0
+	b.moved = b.moved || fresh || slices.ContainsFunc(edits, func(e lineEdit) bool { return e.movesLines() })
 	list := b.accept(set, edits, fresh)
 	switch {
 	case len(list) == 0 && (len(b.sent) == 0 || !set.certain):
@@ -332,34 +440,14 @@ func (f *folder) update(id ext.BufferID) {
 	f.publish(id, b, version, list)
 }
 
-// accept は、求めた範囲 set から送る一覧を作り、次に比べるための範囲（known）を今のものにする。
-// edits は、前に求めた後の、行の数を変えた編集である。fresh なら、前の範囲を使わず、すべて送る。
-//
-// 送らなかった範囲も、予想を known に残す。崩れている間に抜けた範囲が、直った後も誤りを含むとき（C のマクロを含む関数）に、また送れるようにする。
-// 誤りの無い文書では、前の範囲は要らないので残さない。
+// accept は、求めた範囲 set から送る一覧を作り、予想を今のものにする。
+// edits は、前に求めた後の編集である。fresh（全文から解析し直した）か、構文木に誤りが無ければ、前の予想と比べずに、すべて送る。
 func (b *foldBuffer) accept(set foldSet, edits []lineEdit, fresh bool) []ext.FoldRange {
-	known := map[int]int{}
-	if !fresh && set.broken {
-		for start, end := range b.known {
-			r, ok := ext.FoldRange{StartLine: start, EndLine: end}, true
-			for i := 0; i < len(edits) && ok; i++ {
-				r, ok = edits[i].shift(r)
-			}
-			if ok {
-				known[r.StartLine] = max(known[r.StartLine], r.EndLine)
-			}
-		}
-	}
 	if fresh {
-		for _, k := range set.blocks {
-			known[k.StartLine] = k.EndLine
-		}
+		b.guesses, edits = nil, nil
 	}
-	list := trustedFolds(set.blocks, known)
-	for _, r := range list {
-		known[r.StartLine] = r.EndLine
-	}
-	b.known = known
+	var list []ext.FoldRange
+	list, b.guesses = trustedFolds(set.ranges, shiftGuesses(b.guesses, edits), set.broken && !fresh)
 	return list
 }
 

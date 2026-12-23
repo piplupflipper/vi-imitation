@@ -36,7 +36,7 @@ type document struct {
 	// 溜まった編集の適用と大きい全文の計算は数秒から数十秒かかることがあり、終わりを待つと、本体が終わった後も拡張機能が残る（#556）。
 	// tree-sitter の解析そのものは、cancel ではなく、パーサーの取り消しの印で途中でやめる（parse の doc）。
 	cancel func() bool
-	// lineEdits は、applyEdits が適用した編集のうち、行の数を変えたものを、適用した順に並べたものである。
+	// lineEdits は、applyEdits が適用した編集の、行に関わる部分を、適用した順に並べたものである。
 	// 折りたためる範囲（fold.go）が使う。解析の goroutine が、解析のたびに取り出して空にする。
 	lineEdits []lineEdit
 }
@@ -136,10 +136,9 @@ func (d *document) applyEdit(e ext.Edit) error {
 	if err != nil {
 		return err
 	}
-	newEnd := endPosition(e.Range.Start, e.Text)
-	if e.Range.Start.Line != e.Range.End.Line || newEnd.Line != e.Range.End.Line {
-		d.lineEdits = append(d.lineEdits, lineEdit{start: e.Range.Start, end: e.Range.End, newEnd: newEnd, atLineEnd: e.Range.End.Byte == d.lineLen(e.Range.End.Line)})
-	}
+	d.lineEdits = append(d.lineEdits, lineEdit{
+		start: e.Range.Start, end: e.Range.End, newEnd: endPosition(e.Range.Start, e.Text), atLineEnd: e.Range.End.Byte == d.lineLen(e.Range.End.Line),
+	})
 	d.tree.Edit(&ie)
 	d.splice(e, int(ie.StartByte), int(ie.OldEndByte))
 	return nil

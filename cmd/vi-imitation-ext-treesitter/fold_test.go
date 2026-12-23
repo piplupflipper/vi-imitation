@@ -32,11 +32,7 @@ func allFolds(t *testing.T, d *document) []ext.FoldRange {
 	if !ok {
 		t.Fatal("folds が途中でやめた")
 	}
-	var out []ext.FoldRange
-	for _, b := range set.blocks {
-		out = append(out, b.FoldRange)
-	}
-	return out
+	return set.ranges
 }
 
 const foldGoSource = `package p
@@ -394,6 +390,7 @@ func TestFoldsLongLists(t *testing.T) {
 type foldDriver struct {
 	t       *testing.T
 	h       *highlighter
+	lang    *language
 	text    string
 	version ext.Version
 	sent    []ext.FoldSetParams
@@ -402,7 +399,20 @@ type foldDriver struct {
 // newFoldDriver は、バッファ 1 に Go の text を開いた foldDriver を返す。
 func newFoldDriver(t *testing.T, text string) *foldDriver {
 	t.Helper()
-	f := &foldDriver{t: t, h: newTestHighlighter(t)}
+	return newFoldDriverIn(t, "go", text)
+}
+
+// newFoldDriverIn は、バッファ 1 に言語 name の text を開いた foldDriver を返す。
+func newFoldDriverIn(t *testing.T, name, text string) *foldDriver {
+	t.Helper()
+	var lang *language
+	if name != "go" {
+		lang = parseWith(t, name, "").lang
+	}
+	f := &foldDriver{t: t, h: newTestHighlighter(t), lang: lang}
+	if lang == nil {
+		f.lang = f.h.langs[name]
+	}
 	f.h.log = log.New(io.Discard, "", 0)
 	f.h.send = func(ext.DecorationSetParams) error { return nil }
 	f.h.folds.send = func(p ext.FoldSetParams) error {
@@ -425,7 +435,7 @@ func (f *foldDriver) open(text string) {
 	if d, ok := f.h.docs[1]; ok {
 		d.close()
 	}
-	d := newDocument(f.h.langs["go"], text, nil)
+	d := newDocument(f.lang, text, nil)
 	f.h.docs[1] = d
 	f.h.trees.put(1, f.version, d)
 	f.h.folds.parsed(1, f.version, nil, true)
@@ -468,6 +478,45 @@ func (f *foldDriver) insert(marker, text string) {
 func (f *foldDriver) remove(marker string) {
 	f.t.Helper()
 	f.edit(ext.Edit{Range: ext.Range{Start: f.at(marker, 0), End: f.at(marker, len(marker))}})
+}
+
+// typing は、行 line の前に text を 1 文字ずつ打ち、1 文字ごとに解析と一覧を通す。| で囲んだ部分（1 か所まで）は、まとめて打つ。その間に送った一覧が、最初の行の中身が heads の
+// どれかである範囲（打つ前の行の数で数える）と食い違わないことを確かめる。食い違う範囲を送ると、閉じてあったその範囲が、開くか、縮むか、広がる。
+func (f *foldDriver) typing(line int, text string, heads ...string) {
+	f.t.Helper()
+	rows := map[string]int{} // 最初の行の中身から、範囲の行の数
+	lines := strings.Split(f.text, "\n")
+	for _, r := range f.sent[len(f.sent)-1].Folds {
+		rows[lines[r.StartLine]] = r.EndLine - r.StartLine
+	}
+	f.sent = nil
+	p := ext.Position{Line: line}
+	chars := strings.Split(text, "")
+	if parts := strings.Split(text, "|"); len(parts) == 3 {
+		chars = slices.Concat(strings.Split(parts[0], ""), parts[1:2], strings.Split(parts[2], ""))
+	}
+	typed := ""
+	for _, c := range chars {
+		f.edit(ext.Edit{Range: ext.Range{Start: p, End: p}, Text: c})
+		p = endPosition(p, c)
+		typed += c
+		lines = strings.Split(f.text, "\n")
+		for _, s := range f.sent {
+			for _, head := range heads {
+				start := slices.Index(lines, head)
+				if rows[head] == 0 || start < 0 {
+					f.t.Fatalf("%q から始まる範囲が無い", head)
+				}
+				want := ext.FoldRange{StartLine: start, EndLine: start + rows[head]}
+				for _, r := range s.Folds {
+					if conflictingFolds(want, r) {
+						f.t.Errorf("%q まで打つと、%q の範囲 %v と食い違う %v を送った", typed, head, want, r)
+					}
+				}
+			}
+		}
+		f.sent = nil
+	}
 }
 
 // take は、前の take の後に送った一覧の、範囲の行（1 から数える「最初-最後」）を返す。送っていなければ「送らない」である。
@@ -525,37 +574,116 @@ func TestFoldUpdates(t *testing.T) {
 	f.want("全文を受け取り直した", "[3-6 8-10 12-14]")
 }
 
-// TestFoldBroken は、入力の途中で構文木が崩れたときに、広がった範囲と、範囲の無い空の一覧を送らず、直ったら送ることを確かめる。
+// TestFoldTyping は、正しいコードを 1 文字ずつ打つ間に、上と下にある、打った行を含まない範囲が変わらないことを確かめる
+// （PR #806 のレビューの必須 1 の再現 1〜3 と、引用符が下の関数を飲み込む例）。
+//
+// req: FR-470
+func TestFoldTyping(t *testing.T) {
+	const card = "export function Card({\n  a,\n  b,\n}: Props) {\n  const c = a + b;\n  use(c);\n  return c;\n}"
+	const load = "def load(\n    a,\n    b,\n) -> str:\n    x = a\n    y = b\n    return x + y"
+	const loop = "for f in a b; do\n  [ -z \"$f\" ] && continue\n  echo \"$f\"\n  echo 1\ndone"
+	for _, tt := range []struct {
+		name, lang, src string
+		line            int
+		text            string
+		heads           []string
+	}{
+		{"複数行の引数の上", "typescript", "import { x } from \"y\";\n\n" + card, 1, "function f(a: string) {\n  return { a: [1] };\n}\n", []string{"export function Card({"}},
+		{"複数行の引数の下", "typescript", card + "\n\n" + strings.ReplaceAll(card, "Card", "Last"), 8, "function f(a: string) {\n  return { a: [1] };\n}\n", []string{"export function Card({", "export function Last({"}},
+		{"python の関数の上", "python", "import os\n\n\n" + load, 1, "def new(a):\n    return a\n", []string{"def load("}},
+		{"python の引用符が下の関数を飲み込む", "python", "def a():\n    x()\n    return 1\n\n\n" + load + "\n\n\n@dec\ndef z():\n    y()\n    return 'b'\n", 3, "Z = f'{a!r}'\n", []string{"def a():", "def load(", "def z():"}},
+		{"bash の関数の上", "bash", "x=1\n\n" + loop, 1, "f() {\n  if [ -n \"$1\" ]; then\n    echo 'a'\n  fi\n}\n", []string{"for f in a b; do"}},
+		// "cat <" までの木は、次の行の for を読み込み先のファイルの名前とみて、誤りを持たない。このときは範囲が本当に変わるので、
+		// << を 1 文字ずつ打つと、for の範囲が変わる（docs/usage.md に書いた残る場面）。
+		{"bash のヒアドキュメントの上", "bash", "x=1\n\n" + loop, 1, "cat |<<|EOF\na\nEOF\n", []string{"for f in a b; do"}},
+		{"go", "go", foldEditSource, 1, "func n(a int) error {\n\tif a > 0 {\n\t\treturn nil\n\t}\n\treturn e(\"a\")\n}\n", []string{"func a() {", "func b() {", "func c() {"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFoldDriverIn(t, tt.lang, tt.src)
+			f.typing(tt.line, tt.text, tt.heads...)
+			if f.h.docs[1].tree.RootNode().HasError() {
+				t.Errorf("打ち終えたコードに誤りがある。確かめになっていない\n%s", f.text)
+			}
+		})
+	}
+}
+
+// TestFoldGuesses は、構文木に誤りがある間に求めた範囲を、予想と比べて送るかを決める規則を確かめる。
+// 段ごとに、求めた範囲（1 から数える「最初-最後」。前に ok を書いた段は構文木に誤りが無く、new を書いた段と最初の段は全文を受け取った直後である）と、その前の編集の行（1 から数える。0 は編集なし）を与える。
+//
+// req: FR-470
+func TestFoldGuesses(t *testing.T) {
+	type step struct {
+		edited     int
+		found, out string
+	}
+	for _, tt := range []struct {
+		name  string
+		steps []step
+	}{
+		{"同じ範囲と、食い違わない新しい範囲は送る", []step{{0, "5-20", "5-20"}, {30, "5-20 7-9 22-25", "5-20 7-9 22-25"}}},
+		{"縮んだ範囲を送らない", []step{{0, "5-20", "5-20"}, {30, "5-8", ""}, {30, "5-20", "5-20"}}},
+		{"広がった範囲を送らない", []step{{0, "5-20", "5-20"}, {30, "5-60", ""}}},
+		{"入れ子にならずに重なる範囲を送らない", []step{{0, "5-20", "5-20"}, {30, "3-10", ""}, {30, "10-25", ""}, {30, "3-25", "3-25"}}},
+		// 消えていた範囲の予想を残さないと、2 段目の後の、縮んだ範囲を送ってしまう。
+		{"消えた範囲の予想を残す", []step{{0, "5-20 30-40", "5-20 30-40"}, {50, "30-40", "30-40"}, {50, "5-8 30-40", "30-40"}, {50, "5-20 30-40", "5-20 30-40"}}},
+		{"送らなかった範囲の予想を残す", []step{{0, "5-20", "5-20"}, {30, "5-8", ""}, {30, "5-9", ""}}},
+		{"範囲の中を編集したら、新しい終わりを送る", []step{{0, "5-20", "5-20"}, {6, "5-12", "5-12"}}},
+		// 見出しの行を打ち直す間に現れた断片（7-25）は、何回続けて現れても、戻った範囲を止めない。
+		{"誤りのある木で初めて現れた範囲は、ほかの範囲を止めない", []step{{0, "30-40", "30-40"}, {5, "7-25 30-40", "7-25 30-40"}, {5, "7-25 30-40", "7-25 30-40"}, {5, "5-20 30-35", "5-20"}}},
+		{"誤りの無い木では、触れていない予想と食い違う範囲も送り、予想を替える", []step{{0, "5-20", "5-20"}, {30, "ok 5-8", "5-8"}, {30, "5-20", ""}}},
+		{"誤りの無い木に現れない範囲の予想を残す", []step{{0, "5-20", "5-20"}, {30, "ok 30-40", "30-40"}, {30, "5-20 30-40", "5-20 30-40"}, {30, "5-8 30-40", "30-40"}}},
+		{"全文を受け取り直したら、前の予想を捨て、すべて送る", []step{{0, "5-20", "5-20"}, {0, "new 5-8 30-40", "5-8 30-40"}, {50, "5-8 30-35", "5-8"}, {0, "new 50-60", "50-60"}, {50, "30-45", "30-45"}}},
+		{"見出しの行の編集も、範囲に触れる", []step{{0, "5-20", "5-20"}, {5, "5-12", "5-12"}}},
+		{"最後の行の編集も、範囲に触れる", []step{{0, "5-20", "5-20"}, {20, "5-30", "5-30"}}},
+		{"すぐ下の行の編集は、範囲に触れない", []step{{0, "5-20", "5-20"}, {21, "5-30", ""}}},
+		{"確かめた後は、前の編集を忘れる", []step{{0, "5-20", "5-20"}, {6, "5-20", "5-20"}, {30, "5-12", ""}}},
+		{"触れたことは、確かめるまで忘れない", []step{{0, "5-20", "5-20"}, {6, "", ""}, {30, "5-12", "5-12"}}},
+		{"触れた外側の範囲は変え、触れていない中の範囲は残す", []step{{0, "2-40 5-20 25-30", "2-40 5-20 25-30"}, {22, "2-60 5-8 25-30", "2-60 25-30"}, {22, "2-60 5-20 25-30", "2-60 5-20 25-30"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := &foldBuffer{}
+			for i, s := range tt.steps {
+				found, clean := strings.CutPrefix(s.found, "ok ")
+				found, fresh := strings.CutPrefix(found, "new ")
+				set := foldSet{broken: !clean}
+				for _, x := range strings.Fields(found) {
+					var r ext.FoldRange
+					if _, err := fmt.Sscanf(x, "%d-%d", &r.StartLine, &r.EndLine); err != nil {
+						t.Fatal(err)
+					}
+					r.StartLine--
+					set.ranges = append(set.ranges, r)
+				}
+				var edits []lineEdit
+				if s.edited > 0 {
+					p := ext.Position{Line: s.edited - 1, Byte: 1}
+					edits = append(edits, lineEdit{start: p, end: p, newEnd: ext.Position{Line: p.Line, Byte: 2}})
+				}
+				var got []string
+				for _, r := range b.accept(set, edits, i == 0 || fresh) {
+					got = append(got, fmt.Sprintf("%d-%d", r.StartLine+1, r.EndLine))
+				}
+				if out := strings.Join(got, " "); out != s.out {
+					t.Errorf("%d 段目: 送る範囲 = %q, want %q", i+1, out, s.out)
+				}
+			}
+			if list := b.accept(foldSet{ranges: []ext.FoldRange{{StartLine: 4, EndLine: 7}}}, nil, false); len(list) != 1 {
+				t.Errorf("構文木に誤りが無いのに、範囲を送らない: %v", list)
+			}
+		})
+	}
+}
+
+// TestFoldBroken は、入力の途中で構文木が崩れたときに、ほかの関数の範囲を変えず、範囲の無い空の一覧を送らず、直ったら送ることを確かめる。
 //
 // req: FR-470
 func TestFoldBroken(t *testing.T) {
 	t.Run("閉じていない関数を足す", func(t *testing.T) {
 		f := newFoldDriver(t, foldEditSource)
-		f.take()
-		f.insert("package p\n", "func n() {\n")
-		for _, p := range f.sent {
-			for _, r := range p.Folds {
-				if r.EndLine-r.StartLine != 3 {
-					t.Errorf("広がった範囲 %v を送った", r)
-				}
-			}
-		}
-		f.sent = nil
+		f.typing(1, "func n() {\n", "func a() {", "func b() {", "func c() {")
 		f.insert("func n() {", "\n}")
 		f.want("閉じた", "[2-3 5-7 9-11 13-15]")
-	})
-	t.Run("閉じ括弧を消す", func(t *testing.T) {
-		f := newFoldDriver(t, foldEditSource)
-		f.take()
-		f.remove("\n}\n\nfunc b")
-		f.insert("x()", "\n\n\nfunc b")
-		for _, p := range f.sent {
-			for _, r := range p.Folds {
-				if r.StartLine == 2 {
-					t.Errorf("閉じ括弧の無い関数の範囲 %v を送った", r)
-				}
-			}
-		}
 	})
 	t.Run("範囲が 1 つも取れない", func(t *testing.T) {
 		f := newFoldDriver(t, foldEditSource)
@@ -582,6 +710,19 @@ func TestFoldBroken(t *testing.T) {
 		f.want("中に行を足した", "[4-8 10-12]")
 		f.insert("w()\n\ty()\n}", "\n// c")
 		f.want("最後の行の下に行を足した", "[4-8 11-13]")
+		f.insert("y()", "\n}\n\nfunc n() {")
+		f.want("中に閉じ括弧を足した", "[4-8 10-11 14-16]")
+	})
+	t.Run("誤りのある範囲を消して戻す", func(t *testing.T) {
+		const fn = "func a() {\n\tx(]\n\ty()\n}\n"
+		f := newFoldDriver(t, "package p\n\n"+fn+"\nfunc b() {\n\ty()\n}")
+		f.want("開いた直後", "[3-6 8-10]")
+		for _, text := range []string{fn, "func a() {\n"} {
+			f.remove(text)
+			f.sent = nil
+			f.insert("package p\n\n", text)
+			f.want("消して戻した", "[3-6 8-10]")
+		}
 	})
 }
 
@@ -721,6 +862,33 @@ func TestLineEditShift(t *testing.T) {
 		}
 		if got != tt.want {
 			t.Errorf("%s: %s, want %s", tt.name, got, tt.want)
+		}
+	}
+}
+
+// TestLineEditTouches は、編集が範囲の行に触れたとみなす規則を確かめる。範囲の前への挿入と、最後の行の下へ行を足す挿入は、触れたとしない。
+func TestLineEditTouches(t *testing.T) {
+	pos := func(line, b int) ext.Position { return ext.Position{Line: line, Byte: b} }
+	r := ext.FoldRange{StartLine: 5, EndLine: 9}
+	for _, tt := range []struct {
+		name string
+		e    lineEdit
+		want bool
+	}{
+		{"上の行の中", lineEdit{pos(4, 0), pos(4, 3), pos(4, 1), true}, false},
+		{"最初の行の前に行を足す", lineEdit{pos(5, 0), pos(5, 0), pos(6, 0), false}, false},
+		{"最初の行の行頭に字を足す", lineEdit{pos(5, 0), pos(5, 0), pos(5, 4), false}, true},
+		{"最初の行の中", lineEdit{pos(5, 2), pos(5, 3), pos(5, 2), false}, true},
+		{"中の行", lineEdit{pos(7, 0), pos(7, 0), pos(7, 1), false}, true},
+		{"最後の行の行末に字を足す", lineEdit{pos(8, 1), pos(8, 1), pos(8, 2), true}, true},
+		{"最後の行の行末に行を足す", lineEdit{pos(8, 1), pos(8, 1), pos(9, 4), true}, false},
+		{"最後の行の途中で行を分ける", lineEdit{pos(8, 1), pos(8, 1), pos(9, 0), false}, true},
+		{"下の行の行頭", lineEdit{pos(9, 0), pos(9, 0), pos(9, 1), false}, false},
+		{"上から範囲の中まで消す", lineEdit{pos(3, 0), pos(7, 0), pos(3, 0), false}, true},
+		{"上の行だけを消す", lineEdit{pos(3, 0), pos(5, 0), pos(3, 0), false}, false},
+	} {
+		if got := tt.e.touches(r); got != tt.want {
+			t.Errorf("%s: touches = %v, want %v", tt.name, got, tt.want)
 		}
 	}
 }
