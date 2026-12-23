@@ -641,6 +641,7 @@ func (f *floatState) takeKeyErr() error {
 //     打ったときと同じく閉じ、残りを閉じた先で続ける。fq や "q や 3q の q は、State がキーの列の途中なのでここへ来ない
 //   - 一覧と木のノーマルモードの <CR>: カーソルの行の項目を選ぶ。木で子を持つ項目なら開閉する
 //   - 入力の行のノーマルモードかインサートモードの <CR>: 中身を選んだものとして知らせる
+//   - 書き足すテキストと入力の行の組の入力の行の、ノーマルモードの <Up>、<Down>、k、j: 入力の履歴をたどる（consoleNormalKey。FR-471）
 //
 // req: FR-68, FR-457
 func (e *Editor) floatKey(f *floatState, k editcmd.Key, insert bool) (bool, []editcmd.Key) {
@@ -686,6 +687,8 @@ func (e *Editor) floatKey(f *floatState, k editcmd.Key, insert bool) (bool, []ed
 	case k == editcmd.Special(editcmd.CodeEnter) && f.kind != floatText:
 		e.selectFloat(f)
 		return true, nil
+	case f.kind == floatConsole:
+		return e.consoleNormalKey(f, k), nil
 	}
 	return false, nil
 }

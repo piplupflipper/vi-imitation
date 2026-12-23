@@ -207,4 +207,7 @@ package ext
 // PaneResizeResult）と、端末多重化ソフトが大きさを変えられないことを表す誤りのコード ErrorCodePaneUnsupported を足した
 // （#736。FR-451。paneresize.go）。古い本体は pane/resize に MethodNotFound の誤りで答える。使う拡張機能は、要る版を VersionLess で
 // apiVersion と比べるか、誤りの応答を見る。
+// #769 で AppendConsoleHistory が、直前と同じ中身を積まない規則から、同じ中身の古いほうを消して最も新しい位置へ移す規則に変わったが
+// （FR-471）、バージョンは上げていない。関数の形もメッセージの形も変えていない。古い規則で積んだ履歴を渡されても、本体は開くときに
+// 新しい規則を当てるので、拡張機能の新旧で本体の持つ履歴は変わらない。古い本体は、新しい規則で積んだ履歴をそのまま受け取る。
 const APIVersion = "0.46.0"

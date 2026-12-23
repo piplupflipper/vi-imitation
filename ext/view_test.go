@@ -1,6 +1,7 @@
 package ext
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -196,24 +197,36 @@ func TestViewSwitcherValidate(t *testing.T) {
 	roundTrip(t, InputChangeParams{View: 3, Text: "x", Seq: 1, Child: "a"}, `{"view":3,"text":"x","seq":1,"child":"a"}`)
 }
 
-// 書き足すテキストと入力の行の組の履歴は、空の中身と直前と同じ中身を積まず、上限を超えたら古いものから捨てる。
+// 書き足すテキストと入力の行の組の履歴は、空の中身を積まず、同じ中身があれば古いほうを消して最も新しい位置へ移し、
+// 上限を超えたら古いものから捨てる。渡した履歴の要素は書き換えない。
 // 本体と拡張機能が同じ関数で積むので、開き直したときの履歴は、本体が閉じる前に持っていた履歴と同じになる。
+//
+// req: FR-471
 func TestAppendConsoleHistory(t *testing.T) {
 	var h []string
-	for _, s := range []string{"a", "", "a", "b", "a"} {
+	for _, s := range []string{"a", "", "a", "b", "c", "a", " "} {
 		h = AppendConsoleHistory(h, s)
 	}
-	if strings.Join(h, ",") != "a,b,a" {
-		t.Fatalf("history = %q", h)
+	if got := strings.Join(h, ","); got != "b,c,a, " {
+		t.Fatalf("history = %q", got)
 	}
+	old := []string{"a", "b", "a", "c"}
+	if got := strings.Join(AppendConsoleHistory(old, "a"), ","); got != "b,c,a" {
+		t.Errorf("重複のある履歴へ積んだ後 = %q", got)
+	}
+	if got := strings.Join(old, ","); got != "a,b,a,c" {
+		t.Errorf("渡した履歴を書き換えた: %q", got)
+	}
+	h = nil
 	for i := range ConsoleHistoryMax + 5 {
-		h = AppendConsoleHistory(h, strings.Repeat("x", i%7+1)+string(rune('A'+i%26)))
+		h = AppendConsoleHistory(h, fmt.Sprint(i))
 	}
-	if len(h) != ConsoleHistoryMax {
-		t.Fatalf("len = %d, want %d", len(h), ConsoleHistoryMax)
+	if first, last := h[0], h[len(h)-1]; len(h) != ConsoleHistoryMax || first != "5" || last != fmt.Sprint(ConsoleHistoryMax+4) {
+		t.Fatalf("上限の後 = %d 件, 最初 %q, 最後 %q", len(h), first, last)
 	}
-	if want := strings.Repeat("x", (ConsoleHistoryMax+4)%7+1) + string(rune('A'+(ConsoleHistoryMax+4)%26)); h[len(h)-1] != want {
-		t.Errorf("last = %q, want %q", h[len(h)-1], want)
+	// 上限まで積んだ履歴の中の中身を積み直しても、ほかの中身を捨てない。
+	if h = AppendConsoleHistory(h, "7"); len(h) != ConsoleHistoryMax || h[0] != "5" || h[len(h)-1] != "7" {
+		t.Errorf("上限で積み直した後 = %d 件, 最初 %q, 最後 %q", len(h), h[0], h[len(h)-1])
 	}
 }
 

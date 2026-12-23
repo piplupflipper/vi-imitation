@@ -15,7 +15,8 @@ import (
 // 再生するときに、再生が State の中だけで進む（playKeys）ためである。再生の <Up> は、再生の時点の履歴を引く。
 //
 // 積む規則とたどる規則は Vim 9.1 と Neovim 0.12.5 に合わせた（#733 の表と、2026-12-21 に手元の Vim 9.1 と Neovim 0.12.5 で確かめた境界）。
-// FR-274 の部品の入力の行（internal/editor の console.go）のような、たどっている途中で直した中身を位置ごとに覚える動きは持たない。
+// FR-274 の部品の入力の行の履歴（internal/editor の console.go の consoleHistory。FR-471）も、同じ規則で積み、たどる。
+// 履歴が部品ごとで State に無いので、処理は別に持つ。片方の規則を変えるときは、もう片方も見る。
 
 // HistoryEntry は、入力の履歴の 1 件である。
 type HistoryEntry struct {
