@@ -119,7 +119,13 @@ func (s *State) runCommandLine(line string) {
 
 // applyExResult は、Ex コマンドの結果を、カーソルとレジスターと Result に反映する。
 // 確認が要る結果（Result.Confirm）は、Result.Confirm へ渡す。
+//
+// カーソルを移す行が閉じた範囲の隠した行なら、残る行へ移し、範囲は開かない（:5、:/pat/、閉じた範囲の中を置き換えた :s など。
+// Neovim 0.12.5 も開かない）。
+//
+// req: FR-468
 func (s *State) applyExResult(res ex.Result, err error) {
+	defer s.settleFold(false)
 	if res.Confirm != nil {
 		s.res.Confirm = res.Confirm
 	}
@@ -165,13 +171,14 @@ func (s *State) applyExResult(res ex.Result, err error) {
 		}
 	}
 	// インサートモードで実行するのは、設定の keymap に書いた Ex コマンドだけである（keymapCommand。FR-154）。
+	line := s.folds().Head(min(res.Cursor, s.lastLine()))
 	switch res.Move {
 	case ex.CursorFirstNonBlank:
-		s.setCursorAfterEx(s.firstNonBlankPos(min(res.Cursor, s.lastLine())))
+		s.setCursorAfterEx(s.firstNonBlankPos(line))
 	case ex.CursorLineStart:
-		s.setCursorAfterEx(pos(min(res.Cursor, s.lastLine()), 0))
+		s.setCursorAfterEx(pos(line, 0))
 	case ex.CursorKeepColumn:
-		s.setCursorAfterEx(pos(min(res.Cursor, s.lastLine()), s.cursor.Byte))
+		s.setCursorAfterEx(pos(line, s.cursor.Byte))
 	case ex.CursorUnchanged:
 		s.setCursorAfterEx(s.cursor)
 	}

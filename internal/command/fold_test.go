@@ -59,8 +59,9 @@ func TestFoldKeysVim(t *testing.T) {
 		{"zMzo", "...#--.#--...#--.. 3,6 normal"},
 		{"zMzO", ".............#--.. 3,6 normal"},
 		{"zMzR", ".................. 3,6 normal"},
-		{"zMzo5Gzo", ".......#--...#--.. 5,0 normal"},
-		{"zM5G2zo", ".......#--...#--.. 5,0 normal"},
+		// 5G は、隠した行でなく残る行へ移る（FR-468）。Neovim のカーソルは 5 行目のままで、2zo は 5 行目を含む内側の範囲まで開く。
+		{"zMzo5Gzo", ".......#--...#--.. 4,0 normal"},
+		{"zM5G2zo", "...#--.#--...#--.. 3,0 normal"},
 		{"Vjjzc", "..#---------...... 3,0 normal"},
 		{"vjjzc", "..#---------...... 3,6 normal"},
 		{"VGzc", "..#---------.#--.. 3,0 normal"},
@@ -127,10 +128,12 @@ func TestFoldKeysKeepText(t *testing.T) {
 	}
 }
 
-// 上下の移動は、閉じた範囲を 1 行として数える。5G は、隠した行も数えた行の番号である。インサートモードの <Up> と <Down> も同じである。
-// 期待値の行は、インサートモードのもの（Neovim は範囲を開く）を除いて、2026-12-23 に Neovim 0.12.5 で取った。
+// 上下の移動は、閉じた範囲を 1 行として数える。5G は、隠した行も数えた行の番号で、隠した行なら残る行へ移る。
+// インサートモードの <Up> と <Down> は、隣の行へ 1 行だけ動いて、入った範囲を開く。
+// 期待値の行は、2026-12-23 に Neovim 0.12.5 で取った。5G は、Neovim のカーソル（5 行目のまま）を画面に描く行である。
+// インサートモードの 2 つ目からの <Up> と <Down> は、Neovim では範囲を飛び越える（文字を打つまで開かない）ので、違う。
 //
-// req: FR-465
+// req: FR-465, FR-468
 func TestFoldVertical(t *testing.T) {
 	for _, tc := range []struct {
 		keys string
@@ -149,14 +152,15 @@ func TestFoldVertical(t *testing.T) {
 		{"G3k", 13},
 		{"G9k", 1},
 		{"G4gk", 3},
-		{"5G", 5},
+		{"5G", 3},
 		{"5Gj", 13},
 		{"5Gk", 2},
 		{"10Gj", 13},
 		{"3$", 3},
 		{"4$", 13},
-		{"i<Down><Down><Down><Esc>", 13},
-		{"13Gi<Up><Up><Esc>", 2},
+		{"i<Down><Down><Down><Esc>", 4},
+		{"13Gi<Up><Esc>", 12},
+		{"13Gi<Up><Up><Esc>", 11},
 	} {
 		s, _ := foldState()
 		feedKeys(s, "zMgg")

@@ -5,6 +5,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/fold"
 )
 
 // cursor は、バッファの上を 1 文字ずつ進み戻りする位置である。
@@ -13,6 +14,24 @@ import (
 type cursor struct {
 	b *buffer.Buffer
 	buffer.Position
+	// folds は、単語のモーション（w、b、e など）が閉じた範囲を飛ばす（leaveFold）のに使う折りたたみの表である。nil なら飛ばさない。
+	folds *fold.Table
+}
+
+// leaveFold は、閉じた範囲の行にいれば、範囲の最後の行の最後の文字（forward が false なら、最初の行の先頭）へ移る。
+// Vim の fwd_word()、end_word()、bck_word() が、回数の 1 回ごとに初めに行う（2026-12-23 に Neovim 0.12.5 で確かめた）。
+//
+// req: FR-468
+func (c *cursor) leaveFold(forward bool) {
+	s, ok := c.folds.ClosedAt(c.Line)
+	switch {
+	case !ok:
+	case forward:
+		c.Line = min(s.End, c.b.LineCount()) - 1
+		c.Byte = lastCharByte(c.line())
+	default:
+		c.Position = buffer.Position{Line: s.Start}
+	}
 }
 
 // inc と dec の戻り値。Vim の inc()、dec() の戻り値に合わせる。

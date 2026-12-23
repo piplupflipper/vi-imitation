@@ -406,8 +406,9 @@ func (s *State) mouseBarMove() {
 // 最初の行へ移り、無ければ最初の行へ回る（nvim-scrollview の handle_mouse の subsequent(props.lines, current, 1, true)）。
 // nvim-scrollview はその行へ normal! {行}G で移るので、本体も G と同じく、移る前の位置をジャンプリストに記録し（<C-o> で戻れる）、
 // 行の最初の空白でない文字へ移る。インサートモードでは、インサートモードのまま移り、入力を区切る。
+// 印の行を隠している閉じた範囲は開く。印は検索の一致や診断の行なので、検索と診断への移動と同じ扱いにした（G では開かない）。
 //
-// req: FR-211
+// req: FR-211, FR-468
 func (s *State) mouseMarkJump(lines []int) {
 	if len(lines) == 0 {
 		return
@@ -428,6 +429,7 @@ func (s *State) mouseMarkJump(lines []int) {
 	}
 	s.updateWant()
 	s.followCursor()
+	s.settleFold(true)
 	if s.mode == ModeInsert {
 		s.afterInsertMove(old)
 	}
@@ -438,6 +440,7 @@ func (s *State) mouseMarkJump(lines []int) {
 // nvim-treesitter-context（コミット 8decd73460d26ef0a0befb745d022dd1fc2c38b8 の lua/treesitter-context.lua の on_key）が、
 // ノーマルモードの <LeftMouse> を受けて normal! m' と nvim_win_set_cursor(winid, { line, 0 }) で移り、押下を捨てるのと同じにした。
 // 押した位置を、続くドラッグの選択の始まりとしては覚えない（nvim-treesitter-context も押下を捨てる）。
+// 拡張機能が示した行を見せるための移動なので、その行の閉じた範囲は開く。
 //
 // req: FR-238
 func (s *State) mouseBandJump(line int) {
@@ -445,6 +448,7 @@ func (s *State) mouseBandJump(line int) {
 	s.cursor = s.clampNormal(s.clampPos(pos(min(max(line, 0), s.lastLine()), 0)))
 	s.updateWant()
 	s.followCursor()
+	s.settleFold(true)
 }
 
 // mouseSelect は、<2-LeftMouse>（line が false。mouse.select-word）と <3-LeftMouse>（line が true。mouse.select-line）である

@@ -1913,6 +1913,7 @@ func (e *Editor) expandFloat() error {
 		e.closeFloat(true)
 		e.restoreTab(f.bs, f.tabIndex)
 		e.enter(f.bs)
+		f.bs.state.ShowCursorLine() // ポップアップの中では閉じた範囲も見せているので、戻して隠れたら開く
 		return nil
 	}
 	f.scratch = false

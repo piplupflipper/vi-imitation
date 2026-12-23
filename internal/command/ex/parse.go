@@ -164,7 +164,7 @@ func (c *execCtx) parseRange(s *scanner, kind addrKind) (lineRange, error) {
 	}
 	for {
 		start := s.pos()
-		lnum, has, err := c.parseAddress(s, cur, kind)
+		lnum, has, err := c.parseAddress(s, cur, kind, r.count > 0)
 		if err != nil {
 			return lineRange{}, err
 		}
@@ -215,8 +215,14 @@ func (c *execCtx) parseRange(s *scanner, kind addrKind) (lineRange, error) {
 // 行が負になれば E16 で失敗する。行数を超えた行は誤りにせず、そのまま返す（扱いは lineRange.check の呼び出し側が決める）。
 // "+n" と "-n" の途中で範囲の外に出ても、最後の値が範囲の中なら誤りにしない（3 行のバッファで "4-2" は 2 行目。Vim と同じ）。
 //
-// req: FR-08
-func (c *execCtx) parseAddress(s *scanner, cur int, kind addrKind) (lnum int, has bool, err error) {
+// second（2 つ目からのアドレス）の "+n" は、基点が閉じた範囲（折りたたみ）の行なら、範囲の最後の行から数える。閉じた関数の上の
+// ":.,.+1d" は、関数と次の行を消す（Neovim 0.12.5 と同じ）。次の 2 つは Neovim と違い、閉じた範囲が無いときと同じに数える（docs/vim-differences.md）。
+//
+//   - "-n"。Neovim は "-n" も範囲の最後の行から数えるので、閉じた関数の上の ":1,.-1d" が、手前の行までと書いた関数の全体を消す
+//   - :g の cmd の中。Neovim は隠した行に付いた印でも範囲の最後の行から数えるので、":g/pat/.,.+1d" が印の行から範囲の終わりの次までを消す
+//
+// req: FR-08, FR-469
+func (c *execCtx) parseAddress(s *scanner, cur int, kind addrKind, second bool) (lnum int, has bool, err error) {
 	start := s.pos()
 	switch ch := s.peek(); {
 	case kind == addrWindows && (ch == '/' || ch == '?' || ch == '\''):
@@ -266,6 +272,11 @@ func (c *execCtx) parseAddress(s *scanner, cur int, kind addrKind) (lnum int, ha
 		if !ok {
 			n = 1
 		}
+		if second && sign > 0 && kind == addrLines && !c.inGlobal {
+			if _, last, ok := c.closedFold(lnum - 1); ok {
+				lnum = last + 1
+			}
+		}
 		lnum += sign * n
 	}
 	if has && lnum < 0 {
@@ -276,12 +287,19 @@ func (c *execCtx) parseAddress(s *scanner, cur int, kind addrKind) (lnum int, ha
 
 // search は、パターン pat に一致する行を、from 行目（1 始まり）の次の行から探し、その行（1 始まり）を返す。
 // forward が false なら前の行から後ろへ探す。バッファの端では反対の端へ折り返し、from 行目自身は最後に調べる。
+// from 行目が閉じた範囲（折りたたみ）の行なら、/ と ? と同じく（target.SearchFrom）、範囲の外から探す（Neovim 0.12.5 と同じ）。
 //
-// req: FR-09
+// req: FR-09, FR-469
 func (c *execCtx) search(pat string, from int, forward bool, pos int) (int, error) {
 	re, err := c.compile(pat, false, pos)
 	if err != nil {
 		return 0, err
+	}
+	if first, last, ok := c.closedFold(from - 1); ok && !c.inGlobal {
+		from = first + 1
+		if forward {
+			from = last + 1
+		}
 	}
 	n := c.b.LineCount()
 	for k := 1; k <= n; k++ {

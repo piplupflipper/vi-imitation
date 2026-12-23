@@ -24,6 +24,7 @@ package command
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
@@ -224,6 +225,8 @@ type State struct {
 
 	// res は、処理中の Feed などの結果を溜める。
 	res Result
+	// exChanges は、実行中の Ex コマンドラインが適用し、まだ res に入れていない変更である（closedFoldInEx が引く間だけ入れる）。
+	exChanges []buffer.Change
 
 	// undoAt は、次の apply が新しいアンドゥの単位を作るときに、変更の前のカーソルとして記録する位置である。
 	// undoAtSet が false なら、apply の時点のカーソルを記録する。apply が使うと undoAtSet を戻す（markUndoCursor）。
@@ -311,6 +314,7 @@ type KeyParser interface {
 func New(b *buffer.Buffer, p KeyParser) *State {
 	s := &State{buf: b, parser: p}
 	s.Ex.Mark = s.mark
+	s.Ex.ClosedFold = s.closedFoldInEx
 	return s
 }
 
@@ -330,7 +334,17 @@ func (s *State) Cursor() buffer.Position { return s.cursor }
 // （visualState の doc）。動かなければ head に触れないので、呼び出し側が同じ位置へ置き直しても select-all の選択は残る。
 // インサートモードの同時の入力（FR-141）の間にカーソルが動いたなら、カーソルキーで動いたときと同じく同時の入力を終える（endSites）。
 // 外からの編集に合わせてカーソルをずらすときは、SetCursor ではなく ShiftPositions を使う。
-func (s *State) SetCursor(pos buffer.Position) {
+// 閉じた範囲は開かず、隠した行なら残る行へ移す（読み直しの後にカーソルを戻すときなど）。その位置を見せるときは JumpTo を使う。
+func (s *State) SetCursor(pos buffer.Position) { s.setCursor(pos, false) }
+
+// JumpTo は、SetCursor と同じくカーソルを pos へ移し、その行を隠している閉じた範囲を開く。
+// 定義への移動、診断への移動、別のバッファへのジャンプのように、その位置を見せるための移動に使う。
+//
+// req: FR-468
+func (s *State) JumpTo(pos buffer.Position) { s.setCursor(pos, true) }
+
+// setCursor は、SetCursor と JumpTo（open が true）である。
+func (s *State) setCursor(pos buffer.Position, open bool) {
 	old := s.cursor
 	s.placeCursor(pos)
 	if s.cursor != old {
@@ -338,6 +352,7 @@ func (s *State) SetCursor(pos buffer.Position) {
 		s.endSites()
 	}
 	s.updateWant()
+	s.settleFold(open)
 }
 
 // ShiftPositions は、利用者の操作でない編集（拡張機能の buffer/edit など）をバッファへ適用した後に、
@@ -351,6 +366,7 @@ func (s *State) SetCursor(pos buffer.Position) {
 // カーソルと選択の両端は、内側にあっても寄せた位置に置く。
 // 同時の入力の位置も自分の位置のずれで動き、内側にあった位置、バッファの外へ出た位置、ほかの位置と同じ行へ寄った位置は落とす（shiftSites）。
 // 望みの列は、ずらした後のカーソルの列にする（SetCursor と同じ）。
+// 編集で閉じた範囲が広がってカーソルの行を隠したら、範囲を開く（ShowCursorLine）。
 //
 // req: FR-141
 func (s *State) ShiftPositions(shift func(buffer.Position) (p buffer.Position, inside bool)) {
@@ -365,6 +381,7 @@ func (s *State) ShiftPositions(shift func(buffer.Position) (p buffer.Position, i
 	s.placeCursor(to(s.cursor))
 	s.shiftSites(shift)
 	s.updateWant()
+	s.ShowCursorLine()
 }
 
 // placeCursor は、カーソルを pos へ置き、モードに合わせて丸める（SetCursor の doc）。head と望みの列には触れない。
@@ -406,8 +423,13 @@ func (s *State) Flush() Result {
 // PendingChanges は、処理中の Feed、Execute、ApplyDeferred などが、その呼び出しの中でここまでに適用した変更を、適用した順に返す。
 // 呼び出しが戻ると Result.Changes として渡す変更と同じものである。
 // Extensions の実装は、マクロの再生の途中で問い合わせる前に、ここまでの差分を拡張機能へ送る（FR-16）ためにこれを読む。
-// 返したスライスは書き換えない。
-func (s *State) PendingChanges() []buffer.Change { return s.res.Changes }
+// Ex コマンドの途中では、そのコマンドラインがここまでに適用した変更（exChanges）も含める。返したスライスは書き換えない。
+func (s *State) PendingChanges() []buffer.Change {
+	if len(s.exChanges) == 0 {
+		return s.res.Changes
+	}
+	return slices.Concat(s.res.Changes, s.exChanges)
+}
 
 // take は、溜めた結果を返し、溜める場所を空にする。
 func (s *State) take() Result {
@@ -470,6 +492,8 @@ func (s *State) FeedUnrecorded(k editcmd.Key) Result {
 //
 // req: FR-370
 func (s *State) feed(k editcmd.Key) {
+	// 折りたたみを使わない画面（見比べ、ポップアップ）から戻って、カーソルの行が隠れていれば、キーが働く行を見せてから解釈する。
+	s.ShowCursorLine()
 	before, want, version, mode := s.cursor, s.want, s.buf.Version(), s.mode
 	s.concealAhead, s.concealMoved = false, false
 	if !s.concealActive() {
@@ -555,6 +579,7 @@ func (s *State) dispatch(k editcmd.Key) {
 	switch s.mode {
 	case ModeInsert:
 		s.insertKey(k)
+		s.settleFold(false) // カーソルキーや <BS> で閉じた範囲に入ったら開く（FR-468）
 		return
 	case ModeCommandLine:
 		s.cmdlineKey(k)
@@ -638,10 +663,20 @@ func (s *State) suspendQuery(d Deferred, err error) {
 	s.fail(err)
 }
 
-// execute は、編集コマンドの値を 1 つ実行する。
+// execute は、編集コマンドの値を 1 つ実行し、成り立ったら、カーソルのある閉じた範囲を開くか、カーソルを残る行へ移す（settleFold）。
 //
-// req: FR-02
+// req: FR-02, FR-468
 func (s *State) execute(cmd editcmd.Command) error {
+	before := s.cursor
+	err := s.executeCommand(cmd)
+	if err == nil && s.mode != ModeCommandLine { // / と ? は、パターンを決めて実行し直したとき（finishSearch）に開く
+		s.settleFold(s.opensFold(cmd, before))
+	}
+	return err
+}
+
+// executeCommand は、execute の、折りたたみの扱いを除いた部分である。
+func (s *State) executeCommand(cmd editcmd.Command) error {
 	// 貼り付けの置き換え（FR-55）の対象は、直前の値の貼り付けだけである。
 	s.prevPut, s.lastPut = s.lastPut, nil
 	if t := cmd.Target; (cmd.Kind == editcmd.KindMotion || cmd.Kind == editcmd.KindOperator) &&

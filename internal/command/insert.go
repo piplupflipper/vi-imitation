@@ -72,10 +72,20 @@ func (s *State) startInsertAt(cmd editcmd.Command, repeat int, sites []buffer.Po
 // A の後も、行末の位置の列であり、target.WantEOL（<End> の後）ではない。
 // Vim 9.1 の edit() は、カーソルキーを使っていない間（arrow_used が偽）は毎回 w_set_curswant を立て、次の <Up> と <Down> の前に
 // カーソルの列から curswant を数え直す。Neovim 0.12.5 では、"abc" と "abcdef" の 1 行目の A<Down> は 2 行目の 4 列目へ移る（#347）。
+//
+// 入力する位置のある閉じた範囲は、すべて開く。カーソルの行（Neovim のインサートモードと同じ）だけでなく、同時の入力（FR-141）の位置のある行も
+// 見せてから入力する。
+//
+// req: FR-468
 func (s *State) beginInsert(cmd editcmd.Command, repeat int, sites []buffer.Position, autoIndent bool) {
 	s.mode = ModeInsert
 	s.cursor = sites[0]
 	s.updateWant()
+	if t := s.folds(); t.Folded() {
+		for _, p := range sites {
+			t.Reveal(p.Line)
+		}
+	}
 	// . の中では、バッファの最後の行で位置が足りなくても、記録した行の数を保つ（Vim 9.1 の矩形選択の I の後の . と同じく、
 	// 次の . は記録した数の行に置く）。
 	lines := max(len(sites), s.repeatLines)
@@ -180,7 +190,8 @@ func InsertActionIDs() []string {
 //
 //   - <Left> と <Right> は 1 文字動く。行の先頭と行末の位置を越えない（'whichwrap' の既定）
 //   - <Up> と <Down> は、望みの列を保って 1 行動く。行の幅が望みの列に届かなければ行末の位置へ移る。
-//     望みの列は、インサートモードに入った位置か、最後に入力した後の位置の列である（beginInsert と typeInput）
+//     望みの列は、インサートモードに入った位置か、最後に入力した後の位置の列である（beginInsert と typeInput）。
+//     カーソルの行はいつも開いているので、隣の行が閉じた範囲の中でも 1 行だけ動き、着いた行を開く
 //   - <Home> は行の先頭へ、<End> は行末の位置へ移る。<End> の後の <Up> と <Down> も行末の位置へ移る
 //   - <PageUp> と <PageDown> は、ノーマルモードと同じく 1 ページスクロールする（scrollPage）
 //
@@ -205,10 +216,11 @@ func (s *State) insertMove(c editcmd.Code) {
 		}
 		p.Byte = nextChar(line, p.Byte)
 	case editcmd.CodeUp, editcmd.CodeDown:
-		// 閉じた範囲は 1 行として動き、残る行に置く（FR-465。fold.go）。
-		l := s.folds().Prev(p.Line)
+		// 閉じた範囲へは、<Down> は最初の行、<Up> は最後の行に着いて、その行を開く（FR-468。dispatch の settleFold）。
+		// 着く行は Neovim 0.12.5 と同じである。Neovim は、文字を打つまで範囲を開かず、続く <Up> と <Down> で範囲を飛び越える。
+		l := p.Line - 1
 		if c == editcmd.CodeDown {
-			l = s.folds().Next(p.Line)
+			l = p.Line + 1
 		}
 		if l < 0 || l > s.lastLine() {
 			return

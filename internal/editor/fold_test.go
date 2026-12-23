@@ -98,29 +98,35 @@ func TestFoldEditor(t *testing.T) {
 }
 
 // 編集に合わせて範囲をずらし、開閉の状態を保つ。範囲の前、中、後、境目の編集と、そのアンドゥで確かめる。
+// 範囲の中の行の編集は、範囲を開いてから行う（opened。閉じたままの編集の対象は fold_edit_test.go で確かめる）。どの場合も、最後に zM で
+// 閉じて、ずらした範囲を見る。
 //
 // req: FR-464
 func TestFoldShiftsWithEdits(t *testing.T) {
 	const text = "a\nb\nf {\n1\n2\n}\nc\nd\n"
-	for _, tc := range []struct{ name, keys, want, undo string }{
-		{"前に行を足す", "ggOx<Esc>", "...#---..", "..#---.."},
-		{"前の行を消す", "ggdd", ".#---..", "..#---.."},
-		{"すぐ上に行を足す", "2Gox<Esc>", "...#---..", "..#---.."},
-		{"残る行の上に行を足す", "3GOx<Esc>", "...#---..", "..#---.."},
-		{"残る行に文字を足す", "3GAx<Esc>", "..#---..", "..#---.."},
-		{"中に行を足す", ":4s/1/1\\r1/<CR>", "..#----..", "..#---.."},
-		{"中の行を消す", ":4d<CR>", "..#--..", "..#---.."},
+	const closed, opened = false, true
+	for _, tc := range []struct {
+		name, keys, want, undo string
+		opened                 bool
+	}{
+		{"前に行を足す", "ggOx<Esc>", "...#---..", "..#---..", closed},
+		{"前の行を消す", "ggdd", ".#---..", "..#---..", closed},
+		{"すぐ上に行を足す", "2Gox<Esc>", "...#---..", "..#---..", closed},
+		{"残る行の上に行を足す", "3GOx<Esc>", "...#---..", "..#---..", closed},
+		{"残る行に文字を足す", "3GAx<Esc>", "..#---..", "..#---..", opened},
+		{"中に行を足す", ":4s/1/1\\r1/<CR>", "..#----..", "..#---..", closed},
+		{"中の行を消す", "zR:4d<CR>", "..#--..", "..#---..", opened},
 		// 範囲の終わりへの挿入では広げないので、範囲の終わりまで消した行を戻しても、次の一覧が届くまで範囲は戻らない（折り返さない塊と同じ）。
-		{"中の行をすべて消す", ":4,6d<CR>", ".....", ""},
-		{"最後の行を消す", ":6d<CR>", "..#--..", ""},
-		{"すぐ下に行を足す", "7GOx<Esc>", "..#---...", "..#---.."},
-		{"最後の行の行末から行を足す", "6Gox<Esc>", "..#---...", "..#---.."},
-		{"最後の行の下に貼る", "6Gp", "..#---...", "..#---.."},
-		{"最後の行の途中で行を分ける", "6Gi<CR><Esc>", "..#----..", "..#---.."},
-		{"最後の行の前の行の行末から行を足す", "5Gox<Esc>", "..#----..", "..#---.."},
-		{"後の行を消す", "7Gdd", "..#---.", "..#---.."},
-		{"範囲の全体を消す", ":3,6d<CR>", "....", ""},
-		{"範囲を含む行を消す", ":2,7d<CR>", "..", ""},
+		{"中の行をすべて消す", "zR:4,6d<CR>", ".....", "", opened},
+		{"最後の行を消す", "zR:6d<CR>", "..#--..", "", opened},
+		{"すぐ下に行を足す", "7GOx<Esc>", "..#---...", "..#---..", closed},
+		{"最後の行の行末から行を足す", "6Gox<Esc>", "..#---...", "..#---..", closed},
+		{"最後の行の下に貼る", "6Gp", "..#---...", "..#---..", closed},
+		{"最後の行の途中で行を分ける", "zR6Gi<CR><Esc>", "..#----..", "..#---..", opened},
+		{"最後の行の前の行の行末から行を足す", "zR5Gox<Esc>", "..#----..", "..#---..", opened},
+		{"後の行を消す", "7Gdd", "..#---.", "..#---..", closed},
+		{"範囲の全体を消す", ":3,6d<CR>", "....", "", closed},
+		{"範囲を含む行を消す", ":2,7d<CR>", "..", "", closed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := mouseStart(t, Config{}, map[string]string{"a.txt": text}, "a.txt")
@@ -130,8 +136,12 @@ func TestFoldShiftsWithEdits(t *testing.T) {
 			h.keys("3Gzcgg")
 			h.checkFold("閉じた後", "..#---..")
 			h.keys(tc.keys)
+			if tc.opened {
+				h.checkFold("編集の直後", strings.Repeat(".", len(tc.want)))
+				h.keys("zM")
+			}
 			h.checkFold("編集の後", tc.want)
-			h.keys("u")
+			h.keys("uzM")
 			h.settle()
 			if got := h.foldMask(); tc.undo != "" && got != tc.undo {
 				t.Errorf("アンドゥの後: %s, want %s", got, tc.undo)
@@ -522,14 +532,14 @@ func TestFoldHorizontal(t *testing.T) {
 	if left != 39 || cur.Row != 2 || cur.Col != 0 {
 		t.Errorf("閉じた行へ移った後: 横の位置 %d カーソル %d,%d, want 39, 2,0", left, cur.Row, cur.Col)
 	}
-	h.keys("0:set wrap<CR>")
+	h.keys("0zc:set wrap<CR>") // 0 は範囲を開く（FR-468）
 	h.screenHas("折り返す窓", long[:40]+"\n"+long[40:]+"\nf("+long[:38]+"\n"+long[:40]+"\n"+long[40:])
 }
 
 // 見比べの間は、閉じた範囲もすべて開いているものとして描き、上下の移動も 1 行ずつ数える。zc は E490 になる。
-// 見比べを終えると、閉じた範囲に戻る。
+// 見比べを終えると、閉じた範囲に戻る。カーソルが隠れる行にあれば、その範囲は開く。
 //
-// req: FR-465
+// req: FR-465, FR-468
 func TestFoldNotInDiff(t *testing.T) {
 	term := newFakeTerm()
 	term.w, term.h = 40, 12
@@ -553,8 +563,12 @@ func TestFoldNotInDiff(t *testing.T) {
 	if m := h.message(); !strings.Contains(m, "E490") {
 		t.Errorf("見比べの間の zc = %q, want E490", m)
 	}
-	h.keys(":diffoff<CR>")
+	h.keys("k:diffoff<CR>")
 	h.screenHas("見比べの後", "a\nf { ⋯ 2 行 }\nb\n~")
+	h.settle()
+	h.e.do(func() { h.e.startDiff(a, b) })
+	h.keys("j:diffoff<CR>")
+	h.screenHas("隠れる行にカーソルを置いて終えた後", "a\nf {\n1\n}\nb\n~")
 }
 
 // フォーカスを入れたプレビューの中のバッファは、閉じた範囲も開いているものとして描く。

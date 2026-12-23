@@ -10,11 +10,10 @@ import (
 // 範囲と開閉の状態の表（fold.Table）は呼び出し側（internal/editor）が持ち、State.Folds で引く。閉じた範囲は、最初の行だけが残る 1 行になる。
 //
 //   - za、zc、zo、zC、zO、zM、zR（actFold、actFoldAll）が開閉する。閉じて隠れた行にいるカーソルは、残る行へ移す（leaveHidden）
-//   - j、k、gj、gk、回数を付けた $ は、閉じた範囲を 1 行として動く（target の Request.Folds）。インサートモードの <Up> と <Down> も同じである
+//   - j、k、gj、gk、回数を付けた $ は、閉じた範囲を 1 行として動く（target の Request.Folds）
 //   - スクロールの操作は、隠した行を除いて数えた行の番号（見えている行の番号。fold.Table の Index）の上で、internal/scroll を使う
 //     （scrollView、setView、viewLine）
-//
-// G や検索などのモーションは、隠した行にもカーソルを置く。画面では、カーソルを残る行に描く。
+//   - 閉じた範囲に着いたときに開くか（FR-468）と、閉じた範囲の上の編集の対象（FR-469）は、foldedit.go にある
 
 // NoFoldError は、za などで、カーソルの位置に折りたためる範囲が無いことを表す（Neovim の E490）。
 // ErrFailed を包まないので、呼び出し側（internal/editor）はメッセージの行に出す。

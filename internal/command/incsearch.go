@@ -18,7 +18,7 @@ type IncSearch struct {
 	Gen uint64
 	// Search は、打っている途中のパターン（オフセットを除いたもの。target.SplitSearch）と向き（? なら後ろ向き）である。
 	Search target.Search
-	// From は、検索を始める位置（入力を始めたときのカーソル）である。
+	// From は、検索を始める位置（入力を始めたときのカーソル。閉じた範囲の行なら範囲の端。target.SearchFrom）である。
 	From buffer.Position
 	// Count は、/ の前の回数である。省いたときは 1 である。
 	Count int
@@ -51,10 +51,11 @@ func (s *State) IncSearch() (IncSearch, bool) {
 	if pat == "" {
 		return IncSearch{}, false
 	}
+	backward := ps.delim == '?'
 	return IncSearch{
 		Gen:    ps.gen,
-		Search: target.Search{Pattern: pat, Backward: ps.delim == '?'},
-		From:   s.cursor,
+		Search: target.Search{Pattern: pat, Backward: backward},
+		From:   target.SearchFrom(s.buf, s.motionFolds(ps.cmd), s.cursor, backward),
 		Count:  max(ps.cmd.Count, 1),
 		Steps:  ps.steps,
 	}, true
