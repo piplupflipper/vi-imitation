@@ -189,7 +189,7 @@ undo. で始まる設定
 	}
 }
 
-// 設定が割り当てたキーは、実際に効く方を先に出し、効かない方にそのことを書く。右辺がキーの列の設定と、操作の ID の設定の両方で確かめる。
+// 設定が割り当てたキーは、設定の側を先に出し、元の説明に、設定が優先することを書く。右辺がキーの列の設定と、操作の ID の設定の両方で確かめる。
 //
 // req: FR-459
 func TestHelpPageOverridden(t *testing.T) {
@@ -197,10 +197,10 @@ func TestHelpPageOverridden(t *testing.T) {
 		Keymap:        map[string]map[string]string{"normal": {"c": "x", "<Leader>w": ":w<CR>", "s": "cl"}},
 		KeymapActions: map[string]map[string]string{"normal": {"yy": "undo"}, "visual": {"u": "yank"}},
 	})
-	const dead = "効かない"
+	const dead = "設定の keymap が優先"
 	for _, tt := range []struct {
 		word string
-		// want は、説明ごとの 1 行の説明と、効かないことを書いてあるかである。
+		// want は、説明ごとの 1 行の説明と、設定が優先することを書いてあるかである。
 		want []string
 	}{
 		{"c", []string{"x と打つのと同じ", "消して入力する " + dead}},
@@ -303,7 +303,7 @@ func TestHelpKeyNotes(t *testing.T) {
 					via := slices.ContainsFunc(es, func(en helpEntry) bool {
 						return fieldText(en, "設定") == "keymap の "+tt.word+" を通って、この操作になる"
 					})
-					if same && (last.warning != "" || !via) || !same && (!strings.HasSuffix(last.warning, overriddenKey) || via) {
+					if same && (last.warning != "" || !via) || !same && (!strings.HasSuffix(last.warning, "設定の keymap が優先") || via) {
 						t.Errorf("既定の説明の知らせ = %q、設定を通る説明 = %v", last.warning, via)
 					}
 				}
@@ -312,7 +312,7 @@ func TestHelpKeyNotes(t *testing.T) {
 	}
 }
 
-// Parser が先に読むキー（q、@、.、"、do、dp、回数）を設定が割り当てたら、既定の説明に効かないことを、効かないモードだけ書く。
+// Parser が先に読むキー（q、@、.、"、do、dp、回数）を設定が割り当てたら、既定の説明に、設定が優先することを、優先するモードだけ書く。
 // 効くかは、実際に打って確かめる。キーの一覧（:keys）の印も同じになる。
 //
 // req: FR-459, FR-90
@@ -374,9 +374,9 @@ func TestHelpParserKeysOverridden(t *testing.T) {
 				want := ""
 				switch {
 				case tt.dead != 0 && tt.dead == row.Modes:
-					want = overriddenKey
+					want = "設定の keymap が優先"
 				case tt.dead != 0:
-					want = modeNames(tt.dead, false) + "モードでは、" + overriddenKey
+					want = modeLetters(tt.dead) + " では設定の keymap が優先"
 				}
 				i := slices.IndexFunc(h.e.helpEntries(tt.word), func(en helpEntry) bool { return en.desc == row.Description })
 				if i < 0 {
@@ -390,7 +390,65 @@ func TestHelpParserKeysOverridden(t *testing.T) {
 	}
 }
 
-// 設定が手前のキーを割り当てていても、打つと元と同じ操作になるキーには、効かないと書かない（PR #780 の再レビューの必須 1）。
+// 設定の右辺が、元の操作に何かを足した列か、同じ働きの別の書き方なら、打つと元の説明のとおりにも動く。「効かない」とは書かず、
+// キーの一覧の印と同じ文にする（PR #780 の 3 回目のレビューの必須 1）。右辺が空の項目は「何もしない」と出す（同じく推奨 1）。
+//
+// req: FR-459, FR-90
+func TestHelpOverriddenNote(t *testing.T) {
+	h := start(t, Config{Keymap: map[string]map[string]string{
+		"normal": {"Y": "y$", "D": "d$", "n": "nzz", "c": "x", "q": ""},
+		"visual": {">": ">gv"},
+	}})
+	const all = "設定の keymap が優先"
+	for _, tt := range []struct {
+		word string
+		// user は設定の側、builtin は元の側の 1 行の説明、note は元の側の知らせである。
+		user, builtin, note string
+	}{
+		{"Y", "y$ と打つのと同じ", "行の末尾までヤンクする（y$）", all},
+		{"D", "d$ と打つのと同じ", "行の末尾まで消す（d$）", all},
+		{"n", "nzz と打つのと同じ", "直前の検索を同じ向きに繰り返す", "n では" + all},
+		{">", ">gv と打つのと同じ", "選んだ行を右へずらす（選択は残す）", all},
+		{"ciw", "", "消して入力する。対象は iw（単語）", all},
+		{"q", "何もしない", "マクロの記録を始める（記録中の q で終える）", all},
+	} {
+		h.e.do(func() {
+			p, ok := h.e.helpPage(tt.word)
+			if !ok {
+				t.Fatalf(":help %s が無い", tt.word)
+			}
+			text := pageText(p, 76)
+			if strings.Contains(text, "効かない") {
+				t.Errorf(":help %s に「効かない」がある:\n%s", tt.word, text)
+			}
+			lines := strings.Split(text, "\n")
+			for i := range lines {
+				lines[i] = strings.TrimSpace(lines[i])
+			}
+			user, builtin := slices.Index(lines, tt.user), slices.Index(lines, tt.builtin)
+			if tt.user != "" && (user < 0 || user > builtin) || builtin < 0 || lines[builtin+1] != tt.note {
+				t.Errorf(":help %s, want %q、%q、%q:\n%s", tt.word, tt.user, tt.builtin, tt.note, text)
+			}
+			if tt.user == "" {
+				return // 組み合わせのキーは、一覧に行が無い
+			}
+			var listed []string
+			for _, r := range h.e.keyRows("", nil) {
+				if r.Label == tt.word || len(r.Keys) == 0 && helpArgCut(r.Label) == tt.word {
+					listed = append(listed, r.describe())
+				}
+			}
+			if !slices.Contains(listed, tt.builtin+"（"+tt.note+"）") {
+				t.Errorf(":keys の %s = %q に、%q の印が無い", tt.word, listed, tt.note)
+			}
+			if tt.word == "q" && !slices.Contains(listed, "何もしない") {
+				t.Errorf(":keys の q = %q", listed)
+			}
+		})
+	}
+}
+
+// 設定が手前のキーを割り当てていても、打つと元と同じ操作になるキーには、設定が優先すると書かない（PR #780 の再レビューの必須 1）。
 // 設定のある本体と無い本体で同じキーを打ち、結果が同じかどうかが、ヘルプとキーの一覧の判定と一致することを確かめる。
 //
 // req: FR-459, FR-90
@@ -594,7 +652,8 @@ func TestHelpKeyWords(t *testing.T) {
 	}
 	h.e.do(func() {
 		// 働きのあるキーと、キーとは読めない 1 文字には、「無いキー」と書かない。
-		for _, w := range []string{"<Esc>", "式", "あ"} {
+		// gt は、割り当てが無いのに、文書の注記へ着くと、割り当てがあるように読める（PR #780 の 3 回目のレビューの推奨 2）。
+		for _, w := range []string{"<Esc>", "式", "あ", "gt", "gT"} {
 			if err := h.e.openHelp(w); err == nil || err.Error() != "E149: "+w+" のヘルプがありません" {
 				t.Errorf(":help %s: %v", w, err)
 			}

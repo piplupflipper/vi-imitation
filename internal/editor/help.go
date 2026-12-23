@@ -528,6 +528,9 @@ func (t *keyEffects) collectRows() []keyRow {
 				Keys: m.lhs, Label: editcmd.KeysString(m.lhs), Source: sourceUser, RHS: m.rhs,
 				Description: "→ " + editcmd.KeysString(m.rhs), CommandLine: mode == mapCommandLine,
 			}
+			if len(m.rhs) == 0 {
+				row.Description = "何もしない"
+			}
 			switch mode {
 			case mapNormal:
 				row.Modes = input.MapNormal
@@ -602,12 +605,8 @@ func (r keyRow) fullyOverridden() bool { return r.Modes != 0 && r.Overridden == 
 // describe は、行の説明文に、設定の keymap が上書きした行と、設定の keymap の項目を通って効く行なら、その印を付けて返す。
 func (r keyRow) describe() string {
 	var notes []string
-	switch {
-	case r.fullyOverridden():
-		notes = append(notes, "設定の keymap が優先")
-	case r.Overridden != 0:
-		// 一部のモードだけを上書きしたとき（{"normal": {"gq": …}} の gq の n）は、上書きしたモードを書く（#233）。
-		notes = append(notes, modeLetters(r.Overridden)+" では設定の keymap が優先")
+	if n := overriddenNote(r.Overridden, r.Modes); n != "" {
+		notes = append(notes, n)
 	}
 	for _, v := range r.Via {
 		notes = append(notes, viaNote(v, r.Modes))

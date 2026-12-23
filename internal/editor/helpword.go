@@ -347,7 +347,7 @@ func (s *helpSource) op(id string) (helpOp, bool) {
 type helpEntry struct {
 	// name は見出しの語、kind は種類とモード（キー（ノーマル））である。
 	name, kind string
-	// desc は 1 行の説明、warning は効かないことなどの知らせである。
+	// desc は 1 行の説明、warning は設定の keymap が優先することの知らせ（overriddenNote）である。
 	desc, warning string
 	fields        []helpField
 }
@@ -497,19 +497,11 @@ func modeNames(m input.MapMode, commandLine bool) string {
 	return strings.Join(out, "、")
 }
 
-// overriddenKey は、設定の keymap が割り当てたために効かないことの知らせである。
-const overriddenKey = "設定の `keymap` がこのキーを割り当てているので、効かない"
-
 // keyEntry は、キーの一覧の行 r の説明を作る。
 func (e *Editor) keyEntry(s *helpSource, label string, r keyRow) helpEntry {
 	h := helpEntry{name: keyText(label), kind: "キー（" + modeNames(r.Modes, r.CommandLine) + "）", desc: s.describe(r.Ref, r.Description)}
+	h.warning = overriddenNote(r.Overridden, r.Modes)
 	id := helpRowID(r)
-	switch {
-	case r.Overridden != 0 && r.Overridden == r.Modes:
-		h.warning = overriddenKey
-	case r.Overridden != 0:
-		h.warning = modeNames(r.Overridden, false) + "モードでは、" + overriddenKey
-	}
 	switch {
 	case len(r.RHS) > 0:
 		rhs := editcmd.KeysString(r.RHS)
@@ -788,7 +780,7 @@ func (e *Editor) comboEntry(s *helpSource, label string) (helpEntry, bool) {
 	}
 	h.desc = fmt.Sprintf("%s。対象は %s（%s）", opDesc, keyCode(target), reach)
 	if x.Overridden {
-		h.warning = "設定の `keymap` がこのキーの全体か初めの部分を割り当てているので、効かない"
+		h.warning = overriddenNote(input.MapNormal, input.MapNormal)
 	}
 	parts := helpWords([]string{op, target})
 	parts[0].note, parts[1].note = opDesc, targetDesc

@@ -283,6 +283,22 @@ func (t *keyEffects) combo(keys []editcmd.Key, x input.OperatorSplit) (works boo
 	return true, via
 }
 
+// overriddenNote は、モード modes のキーのうち、over で設定の keymap が優先することの知らせである。over が 0 なら空を返す。
+// 一部のモードだけなら、そのモードを書く（#233）。キーの一覧の印と、ヘルプの知らせの両方に使う。
+//
+// 「効かない」とは書かない。設定の右辺が、元の操作に何かを足した列（"n": "nzz"）か、同じ働きの別の書き方（"Y": "y$"）なら、
+// 打つと元の説明のとおりにも動くためである。
+func overriddenNote(over, modes input.MapMode) string {
+	const note = "設定の keymap が優先"
+	switch over {
+	case 0:
+		return ""
+	case modes:
+		return note
+	}
+	return modeLetters(over) + " では" + note
+}
+
 // viaNote は、設定の項目を通って効く行の、キーの一覧に添える印である。モードの一部だけなら、そのモードを書く。
 func viaNote(v keyVia, modes input.MapMode) string {
 	s := "設定の " + editcmd.KeysString(v.LHS) + " を通る"
