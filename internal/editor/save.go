@@ -12,6 +12,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
+	"github.com/piplupflipper/vi-imitation/internal/diff"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
 	"github.com/piplupflipper/vi-imitation/internal/option"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
@@ -470,17 +471,80 @@ func (e *Editor) edit(bs *bufferState, a ex.Action) error {
 	return nil
 }
 
-// reload は、バッファ bs の内容を、読み直した b の内容にする。バッファの番号は変えない（Vim の :e と同じ）。
+// reloadFromDisk は、バッファ bs の内容を、読み直したファイル b の内容にする。バッファの番号は変えない（Vim の :e と同じ）。
 //
-// 読み直しは、前後の共通の行を除いた、変わった行の範囲だけを置き換える 1 つの編集（reloadEdits）として適用する（#143）。
-// アンドゥの単位と拡張機能へ送る差分（buffer/change）の大きさは変わった行の数に比例し、変わっていない行の印と診断は動かない。
+// 読み直しは、変わった行の塊ごとに 1 つの編集（reloadHunks）として適用する（#143、#808）。
+// アンドゥの単位と拡張機能へ送る差分（buffer/change）の大きさは変わった行の数に比例し、変わっていない行の印と診断と折りたたみは、その行に付いて動く。
 // 末尾の改行の有無の記録も同じ単位で変える（buffer.Buffer.ApplyReload）ので、アンドゥ 1 回で、末尾の改行も含めて読み直す前へ戻れる
 // （Vim 9.1 の 'undoreload' の範囲の読み直しと同じ）。
 // 外での変更を問わずに読み直す（autoread）ときに毎秒呼ばれても、ログの追記のような変更ならアンドゥの履歴は追記した行の分しか増えない。
+// カーソルは、Vim と同じく行の番号を保つ。
+//
+// 塊が閉じた折りたたみの最初の行を別の関数の見出しに替えるときは、先に開く（openMovedFolds）。
+func (e *Editor) reloadFromDisk(bs *bufferState, b *buffer.Buffer) {
+	hunks := reloadHunks(bs.buf, b)
+	bs.openMovedFolds(b, hunks)
+	e.applyReload(bs, b, hunkEdits(bs.buf, b, hunks))
+}
+
+// openMovedFolds は、読み直しの塊 hunks が最初の行を書き換える閉じた範囲のうち、書き換えた後の最初の行が、読み直しの前のバッファの
+// どこかにあった行であるものを開く。編集を当てる前に呼ぶ。
+//
+// 本体の似た関数 a と b を入れ替えた変更は、行の差分では、a の見出しを b の見出しに、b の見出しを a の見出しに書き換える 2 つの塊になる。
+// a だけを閉じていると、閉じた印が b へ移り、利用者が閉じていない関数が閉じる。前からあった行が見出しに来たら、ほかの範囲が動いてきたと
+// みて、開く側に倒す（折りたたみの引き継ぎと同じ決め。fold.Table の Set）。
+// 外で関数の名前や引数を書き換えたときは、新しい見出しが前のバッファに無いので、閉じたまま残る。
+// 最初の行を消す塊では、残りの行が最初の行になるので開く。閉じた範囲の中の閉じた範囲も、それぞれ同じ規則で見る。
+//
+// req: FR-464
+func (bs *bufferState) openMovedFolds(b *buffer.Buffer, hunks []diff.Hunk) {
+	heads := map[string][]int{} // 書き換えた後の最初の行ごとの、範囲の今の最初の行
+	open := map[int]bool{}
+	i := 0
+	for _, start := range bs.folds.ClosedStarts() {
+		for i < len(hunks) && hunks[i].A.End <= start {
+			i++
+		}
+		if i == len(hunks) {
+			break
+		}
+		h := hunks[i]
+		if start < h.A.Start {
+			continue
+		}
+		// 範囲の最初の行は、塊の最初の行へ寄る。塊の最後の行から始まる範囲だけは、入れた行の最後の行へ動く（fold.Edit の shiftStart）。
+		line := h.B.Start
+		if start > h.A.Start && start == h.A.End-1 {
+			line = h.B.End - 1
+		}
+		if h.B.Len() == 0 {
+			open[start] = true
+		} else {
+			heads[b.Line(line)] = append(heads[b.Line(line)], start)
+		}
+	}
+	for l := 0; l < bs.buf.LineCount() && len(heads) > 0; l++ {
+		line := bs.buf.Line(l)
+		for _, start := range heads[line] {
+			open[start] = true
+		}
+		delete(heads, line) // 同じ行が繰り返すファイルで、行の数と範囲の数の積の時間がかからないようにする
+	}
+	bs.folds.OpenAt(open)
+}
+
+// reload は、ファイルでないバッファ（ポップアップの中身、入力の行、拡張機能の buffer/update など）bs の内容を、b の内容にする。
+// reloadFromDisk と違い、行の差分は取らず、前後の共通の行を除いた範囲を 1 つの編集（reloadEdits）で置き換える。
+// 部品の中身は打鍵のたびに替わりうるので、差分の計算の時間を足さないためである。
 func (e *Editor) reload(bs *bufferState, b *buffer.Buffer) {
+	e.applyReload(bs, b, reloadEdits(bs.buf, b))
+}
+
+// applyReload は、reloadFromDisk と reload の本体である。edits は、bs の行を b の行にする編集である。
+func (e *Editor) applyReload(bs *bufferState, b *buffer.Buffer, edits []buffer.Edit) {
 	cur := bs.buf
 	cursor := bs.state.Cursor()
-	ch, err := cur.ApplyReload(buffer.Transaction{BaseVersion: cur.Version(), Edits: reloadEdits(cur, b)}, b.HasTrailingNewline())
+	ch, err := cur.ApplyReload(buffer.Transaction{BaseVersion: cur.Version(), Edits: edits}, b.HasTrailingNewline())
 	if err != nil {
 		e.showError(err)
 		return
@@ -501,9 +565,120 @@ func (e *Editor) reload(bs *bufferState, b *buffer.Buffer) {
 	bs.state.SetCursor(cursor)
 }
 
-// reloadEdits は、バッファ cur の行を、読み直した b の行にする最小の編集を返す。
-// 先頭と末尾から同じ行を数えて除き、残った行の範囲を 1 つの編集で置き換える。行が同じなら空を返す。
+// maxReloadHunks は、reloadHunks が塊ごとの編集に分ける、塊の数の上限（仮）である。
+// 編集 1 つの適用には、本体でも拡張機能でも、行の数か全文の長さに比例する時間がかかる。1 万行の Go のファイルでは、
+// tree-sitter の拡張機能が編集を 1 つずつ適用する時間が、およそ 1000 個で、全文から解析し直す時間に並ぶ（基本設計 6.1 の表）。
+const maxReloadHunks = 1000
+
+// maxReloadMoves は、reloadHunks が塊ごとの編集に分ける、塊の後ろにある行の数の、すべての塊での和の上限（仮）である。
+// 行の数が変わる編集は、本体の 2 つの写しと拡張機能の写しで、後ろの行をすべて動かす。
+// 読み直しがイベントループを止める時間を 100 ms 以内にする値である。2026-12-24 の実測では、和が約 2,000 万行になる、100 万行の
+// ファイルの先頭 4 万行の 20 か所への挿入に、66 ms かかった。
+const maxReloadMoves = 20_000_000
+
+// maxReloadDiffLines は、reloadHunks が行の差分を計算する、両側の行の数の和の上限（仮）である。前後の共通の行は数えない。
+// 差分の計算はイベントループの上で行うので、最も遅い形でも読み直しの全体が 100 ms を超えない値にする。2026-12-24 の実測では、
+// 種類の少ない行を無作為に並べた両側 49,900 行ずつで、行の種類が 5、20、100、300、1000 のうち、最も遅い 100 種類に 66 ms かかった。
+const maxReloadDiffLines = 100_000
+
+// reloadHunks は、バッファ cur（A の側）と、読み直した b（B の側）の、変わった行の塊を、上から順に返す。行が同じなら空を返す。
+// 間の変わっていない行を編集の範囲に入れないので、その行の折りたたみ、印、診断は、読み直しの後も残る（#808）。
+//
+// 塊の数が maxReloadHunks を、動かす行の数が maxReloadMoves を、差分を計算する行の数が maxReloadDiffLines を超えたら、
+// reloadEdits と同じく、前後の共通の行を除いた範囲の全体を 1 つの塊にする。
+// 足すだけか消すだけの変更（ログの追記など）では、差分を計算しない。
+func reloadHunks(cur, b *buffer.Buffer) []diff.Hunk {
+	h := changedLines(cur, b)
+	if h.A.Len()+h.B.Len() == 0 {
+		return nil
+	}
+	hunks := []diff.Hunk{h}
+	if h.A.Len() > 0 && h.B.Len() > 0 && h.A.Len()+h.B.Len() <= maxReloadDiffLines {
+		hs := diff.Compute(diff.Text{Lines: linesOf(cur, h.A)}, diff.Text{Lines: linesOf(b, h.B)}).Hunks
+		moves := 0
+		for i := range hs {
+			hs[i].A = diff.Span{Start: hs[i].A.Start + h.A.Start, End: hs[i].A.End + h.A.Start}
+			hs[i].B = diff.Span{Start: hs[i].B.Start + h.B.Start, End: hs[i].B.End + h.B.Start}
+			moves += cur.LineCount() - hs[i].A.End
+		}
+		if len(hs) <= maxReloadHunks && moves <= maxReloadMoves {
+			hunks = hs
+		}
+	}
+	slideHunks(cur, b, hunks)
+	return hunks
+}
+
+// hunkEdits は、cur の行を b の行にする塊 hunks を、塊ごとの編集にして返す。
+//
+// 編集は、後ろの塊から順に並べる。編集の位置は逐次の数え方（buffer.Transaction）だが、後ろから適用すれば、前の塊の位置は cur の位置のままになる。
+func hunkEdits(cur, b *buffer.Buffer, hunks []diff.Hunk) []buffer.Edit {
+	edits := make([]buffer.Edit, 0, len(hunks))
+	for _, h := range slices.Backward(hunks) {
+		edits = append(edits, replaceLines(cur, b, h))
+	}
+	return edits
+}
+
+// slideHunks は、行を足すだけか消すだけの塊の位置を、関数などの区切りに合わせてずらす。
+//
+// 塊の前後に同じ行があると、同じ変更を違う位置の塊で表せる。"}" で終わる関数 f の後ろに関数を足した変更は、f の "}" の前に
+// "}" から始まる行を足した変更とも読める。後のほうで編集すると、変わっていない f の範囲が、足した関数まで広がる。
+// そこで、すぐ前の行が空行になる位置（無ければ、最も後ろの位置）を選ぶ。空行を見るのは、同じデコレーターや注釈で始まる関数が並ぶときに、
+// 塊をデコレーターと関数の間に置かないためである。
+//
+// 隣の塊との間には、同じ行を 1 行以上残す（replaceLines が、塊の前の行の行末を編集の始まりに使うため）。
+// 末尾に足すだけの塊は動かさない。
+func slideHunks(cur, b *buffer.Buffer, hunks []diff.Hunk) {
+	for i := range hunks {
+		h := &hunks[i]
+		if h.A.Len() > 0 && h.B.Len() > 0 || h.A.Start == cur.LineCount() {
+			continue
+		}
+		lo, hi := 0, cur.LineCount()
+		if i > 0 {
+			lo = hunks[i-1].A.End + 1
+		}
+		if i+1 < len(hunks) {
+			hi = hunks[i+1].A.Start - 1
+		}
+		text, s := b, h.B
+		if h.B.Len() == 0 {
+			text, s = cur, h.A
+		}
+		d := slideOffset(text, s, h.A.Start-lo, hi-h.A.End)
+		h.A.Start, h.A.End, h.B.Start, h.B.End = h.A.Start+d, h.A.End+d, h.B.Start+d, h.B.End+d
+	}
+}
+
+// slideOffset は、text の行の範囲 s を、中身の同じ変更のまま動かす行数を返す（規則は slideHunks）。上へ up 行、下へ down 行まで動かせる。
+func slideOffset(text *buffer.Buffer, s diff.Span, up, down int) int {
+	last := 0
+	for last < down && text.Line(s.Start+last) == text.Line(s.End+last) {
+		last++
+	}
+	for d := last; ; d-- {
+		if s.Start+d == 0 || strings.TrimSpace(text.Line(s.Start+d-1)) == "" {
+			return d
+		}
+		if d == -up || text.Line(s.Start+d-1) != text.Line(s.End+d-1) {
+			return last
+		}
+	}
+}
+
+// reloadEdits は、バッファ cur の行を b の行にする 1 つの編集を返す。
+// 先頭と末尾から同じ行を数えて除き、残った行の範囲を置き換える。行が同じなら空を返す。
 func reloadEdits(cur, b *buffer.Buffer) []buffer.Edit {
+	h := changedLines(cur, b)
+	if h.A.Len()+h.B.Len() == 0 {
+		return nil
+	}
+	return []buffer.Edit{replaceLines(cur, b, h)}
+}
+
+// changedLines は、cur（A の側）と b（B の側）の、前後の共通の行を除いた行の範囲を返す。行が同じなら、両側とも空である。
+func changedLines(cur, b *buffer.Buffer) diff.Hunk {
 	n, m := cur.LineCount(), b.LineCount()
 	p := 0
 	for p < n && p < m && cur.Line(p) == b.Line(p) {
@@ -513,32 +688,39 @@ func reloadEdits(cur, b *buffer.Buffer) []buffer.Edit {
 	for s < n-p && s < m-p && cur.Line(n-1-s) == b.Line(m-1-s) {
 		s++
 	}
-	if n == m && p == n {
-		return nil
-	}
-	lines := make([]string, 0, m-p-s)
-	for i := p; i < m-s; i++ {
+	return diff.Hunk{A: diff.Span{Start: p, End: n - s}, B: diff.Span{Start: p, End: m - s}}
+}
+
+// linesOf は、バッファ b の範囲 s の行を返す。
+func linesOf(b *buffer.Buffer, s diff.Span) []string {
+	lines := make([]string, 0, s.Len())
+	for i := s.Start; i < s.End; i++ {
 		lines = append(lines, b.Line(i))
 	}
-	text := strings.Join(lines, "\n")
+	return lines
+}
+
+// replaceLines は、cur の行 h.A を b の行 h.B で置き換える編集を返す。h.A と h.B の両方が空であってはならない。
+func replaceLines(cur, b *buffer.Buffer, h diff.Hunk) buffer.Edit {
+	n := cur.LineCount()
+	text := strings.Join(linesOf(b, h.B), "\n")
 	endOf := func(i int) buffer.Position { return buffer.Position{Line: i, Byte: len(cur.Line(i))} }
+	start := buffer.Position{Line: h.A.Start}
 	switch {
-	case n-s > p && m-s > p:
-		// 両方に違う行がある: cur の p〜n-s-1 行を置き換える。
-		return []buffer.Edit{{Range: buffer.Range{Start: buffer.Position{Line: p}, End: endOf(n - s - 1)}, Text: text}}
-	case m-s > p && p < n:
-		// 行を足すだけ（p 行目の前）。
-		at := buffer.Position{Line: p}
-		return []buffer.Edit{{Range: buffer.Range{Start: at, End: at}, Text: text + "\n"}}
-	case m-s > p:
+	case h.A.Len() > 0 && h.B.Len() > 0:
+		// 両方に行がある。
+		return buffer.Edit{Range: buffer.Range{Start: start, End: endOf(h.A.End - 1)}, Text: text}
+	case h.B.Len() > 0 && h.A.Start < n:
+		// 行を足すだけ（h.A.Start 行目の前）。
+		return buffer.Edit{Range: buffer.Range{Start: start, End: start}, Text: text + "\n"}
+	case h.B.Len() > 0:
 		// 末尾に行を足すだけ。
-		at := endOf(n - 1)
-		return []buffer.Edit{{Range: buffer.Range{Start: at, End: at}, Text: "\n" + text}}
-	case n-s < n:
+		return buffer.Edit{Range: buffer.Range{Start: endOf(n - 1), End: endOf(n - 1)}, Text: "\n" + text}
+	case h.A.End < n:
 		// 行を消すだけ（後ろに行が残る）。
-		return []buffer.Edit{{Range: buffer.Range{Start: buffer.Position{Line: p}, End: buffer.Position{Line: n - s}}}}
+		return buffer.Edit{Range: buffer.Range{Start: start, End: buffer.Position{Line: h.A.End}}}
 	default:
-		// 末尾の行を消すだけ（p > 0。行は少なくとも 1 つ残る）。
-		return []buffer.Edit{{Range: buffer.Range{Start: endOf(p - 1), End: endOf(n - 1)}}}
+		// 末尾の行を消すだけ（h.A.Start > 0。b にも行が 1 つ以上あるので、行は少なくとも 1 つ残る）。
+		return buffer.Edit{Range: buffer.Range{Start: endOf(h.A.Start - 1), End: endOf(n - 1)}}
 	}
 }

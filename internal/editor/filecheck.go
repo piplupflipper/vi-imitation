@@ -304,7 +304,7 @@ func (e *Editor) checkFile(r fileResult) {
 		}
 		if e.autoRead() {
 			r.b.SetFixEndOfLine(bs.buf.FixEndOfLine())
-			e.reload(bs, r.b)
+			e.reloadFromDisk(bs, r.b)
 			bs.setDisk(now)
 			e.message = infoMessage(fmt.Sprintf("\"%s\" は外で変更されたので読み直しました", name))
 			return
@@ -437,7 +437,7 @@ func (e *Editor) reloadFile(bs *bufferState) error {
 	case err != nil:
 		return fmt.Errorf("%s を読めません: %w", filepath.Base(bs.path), err)
 	}
-	e.reload(bs, b)
+	e.reloadFromDisk(bs, b)
 	bs.setDisk(st)
 	return nil
 }
