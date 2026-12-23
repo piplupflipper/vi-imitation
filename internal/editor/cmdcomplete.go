@@ -555,12 +555,12 @@ func (e *Editor) completionExtArgs(id, word string) (items []string, ok bool) {
 		}
 		var head, rest []string
 		lw := strings.ToLower(word)
-		for _, w := range e.helpWords() {
+		for _, w := range e.helpWordList() {
 			switch {
-			case strings.HasPrefix(w, word):
-				head = append(head, w)
-			case strings.Contains(strings.ToLower(w), lw):
-				rest = append(rest, w)
+			case strings.HasPrefix(w.Word, word):
+				head = append(head, w.Word)
+			case strings.Contains(strings.ToLower(w.Word), lw):
+				rest = append(rest, w.Word)
 			}
 		}
 		slices.Sort(head)
@@ -571,16 +571,4 @@ func (e *Editor) completionExtArgs(id, word string) (items []string, ok bool) {
 		return withPrefix([]string{"sync", "update"}, word), true
 	}
 	return nil, false
-}
-
-// helpWords は、:help で引ける語の一覧（listHelpWords の語）を返す。語は起動した後に変わらないので、最初に求めたものを使い回す。
-func (e *Editor) helpWords() []string {
-	if e.helpWordCache == nil {
-		ws := e.listHelpWords()
-		e.helpWordCache = make([]string, len(ws))
-		for i, w := range ws {
-			e.helpWordCache[i] = w.Word
-		}
-	}
-	return e.helpWordCache
 }

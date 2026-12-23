@@ -148,7 +148,7 @@ func (e *Editor) selectedReplayRest(w *replayWait) ([]command.ReplaySegment, err
 	var keys []editcmd.Key
 	switch {
 	case p.Help != "":
-		if err := e.openHelp(p.Help); err != nil {
+		if err := e.openListedHelp(p.Help); err != nil {
 			return nil, err
 		}
 		return w.rest, nil

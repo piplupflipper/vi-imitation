@@ -212,4 +212,8 @@ package ext
 // 新しい規則を当てるので、拡張機能の新旧で本体の持つ履歴は変わらない。古い本体は、新しい規則で積んだ履歴をそのまま受け取る。
 // 0.47.0 で、バッファの折りたためる行の範囲の一覧を渡す通知 fold/set（MethodFoldSet、FoldSetParams、FoldRange。fold.go）を足した
 // （#763。FR-464）。古い本体は fold/set を知らない通知として捨て、折りたたみは使えない。
-const APIVersion = "0.47.0"
+// 0.48.0 で、項目のプレビューに、ヘルプの語の説明を出す ViewPreview.Help と、ヘルプの語の別の言い方 ListHelpWord.Keywords と、
+// 本体と拡張機能が共有する絞り込みの関数 MatchHelpWords（helpmatch.go）を足した（#759。FR-461、FR-462）。
+// 古い本体は、Path も Buffer も無いプレビューを持つ項目のある部品を断る。使う拡張機能は、要る版を VersionLess で apiVersion と比べ、
+// 古い本体では Help を付けない。古い本体は Keywords を送らないので、古い本体の一覧は語と説明だけで絞り込む。
+const APIVersion = "0.48.0"

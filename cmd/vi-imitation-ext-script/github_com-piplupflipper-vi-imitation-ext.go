@@ -12,7 +12,7 @@ import (
 func init() {
 	Symbols["github.com/piplupflipper/vi-imitation/ext/ext"] = map[string]reflect.Value{
 		// function, constant and variable definitions
-		"APIVersion":                    reflect.ValueOf(constant.MakeFromLiteral("\"0.47.0\"", token.STRING, 0)),
+		"APIVersion":                    reflect.ValueOf(constant.MakeFromLiteral("\"0.48.0\"", token.STRING, 0)),
 		"ActivationCommand":             reflect.ValueOf(ext.ActivationCommand),
 		"ActivationFileType":            reflect.ValueOf(ext.ActivationFileType),
 		"ActivationMotion":              reflect.ValueOf(ext.ActivationMotion),
@@ -76,6 +76,7 @@ func init() {
 		"ListRegisters":                 reflect.ValueOf(ext.ListRegisters),
 		"ListTabs":                      reflect.ValueOf(ext.ListTabs),
 		"MatchCompletion":               reflect.ValueOf(ext.MatchCompletion),
+		"MatchHelpWords":                reflect.ValueOf(ext.MatchHelpWords),
 		"MaxBandLines":                  reflect.ValueOf(constant.MakeFromLiteral("64", token.INT, 0)),
 		"MaxCompletionItems":            reflect.ValueOf(constant.MakeFromLiteral("1000", token.INT, 0)),
 		"MaxDecorationPriority":         reflect.ValueOf(constant.MakeFromLiteral("65535", token.INT, 0)),
@@ -310,6 +311,8 @@ func init() {
 		"GutterHighlight":          reflect.ValueOf((*ext.GutterHighlight)(nil)),
 		"GutterSetParams":          reflect.ValueOf((*ext.GutterSetParams)(nil)),
 		"GutterStyle":              reflect.ValueOf((*ext.GutterStyle)(nil)),
+		"HelpWordMatch":            reflect.ValueOf((*ext.HelpWordMatch)(nil)),
+		"HelpWordSpan":             reflect.ValueOf((*ext.HelpWordSpan)(nil)),
 		"InitializeParams":         reflect.ValueOf((*ext.InitializeParams)(nil)),
 		"InitializeResult":         reflect.ValueOf((*ext.InitializeResult)(nil)),
 		"InputAskParams":           reflect.ValueOf((*ext.InputAskParams)(nil)),

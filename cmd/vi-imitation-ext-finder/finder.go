@@ -51,6 +51,8 @@ type finder struct {
 	hidden  bool
 	limit   int
 	pickers map[ext.ViewID]*picker
+	// helpPreview は、本体が、ヘルプの語のプレビュー（ext.ViewPreview.Help）を出せる版（helpPreviewAPIVersion 以降）かである。
+	helpPreview bool
 	// early は、OpenPopup の応答より先に届いた、まだ picker に結び付けていないポップアップの知らせである。
 	// ext/server は応答を待っている goroutine へ、知らせをループへ渡すので、応答と知らせの順は保たれない。
 	early map[ext.ViewID]*earlyEvents
@@ -90,6 +92,9 @@ func newFinder(ctx context.Context) *finder {
 		pickers: map[ext.ViewID]*picker{}, early: map[ext.ViewID]*earlyEvents{},
 	}
 	f.srv.OnInitialize(func(_ context.Context, e *server.InitializeEvent) error {
+		f.mu.Lock()
+		f.helpPreview = !ext.VersionLess(e.APIVersion, helpPreviewAPIVersion)
+		f.mu.Unlock()
 		var s settings
 		if len(e.Settings) > 0 {
 			if err := json.Unmarshal(e.Settings, &s); err != nil {
@@ -121,12 +126,12 @@ func newFinder(ctx context.Context) *finder {
 		"finder.commands":  f.editorListCommand(ext.ListCommands),
 		"finder.registers": f.editorListCommand(ext.ListRegisters),
 		"finder.jumps":     f.editorListCommand(ext.ListJumps),
-		"finder.help":      f.editorListCommand(ext.ListHelp),
+		"finder.help":      f.help,
 		"finder.lines":     f.lines,
 		"finder.resume":    func(_ *server.Buffer, _ *ext.CommandExecuteParams, done func()) error { return f.resume(done) },
 	} {
 		f.srv.CommandAsync(id, func(_ context.Context, b *server.Buffer, p *ext.CommandExecuteParams, reply func(ext.CommandExecuteResult, error)) {
-			if err := noArgs(p); err != nil {
+			if err := noArgs(p); err != nil && id != "finder.help" {
 				_ = f.srv.ShowMessage(ext.MessageError, err.Error())
 				reply(ext.CommandExecuteResult{}, nil)
 				return
@@ -159,14 +164,19 @@ type commandFunc func(b *server.Buffer, p *ext.CommandExecuteParams, done func()
 
 // noArgs は、コマンドラインから引数を付けて呼ばれたら誤りを返す（ext の doc の「引数を取らないコマンド」）。
 func noArgs(p *ext.CommandExecuteParams) error {
-	if len(p.Args) == 0 {
-		return nil
-	}
-	var a struct{ Text string }
-	if err := json.Unmarshal(p.Args, &a); err == nil && a.Text != "" {
+	if argText(p) != "" {
 		return fmt.Errorf("%s は引数を取りません", p.ID)
 	}
 	return nil
+}
+
+// argText は、コマンドラインから付けた引数を返す。無ければ空である。
+func argText(p *ext.CommandExecuteParams) string {
+	var a struct{ Text string }
+	if len(p.Args) == 0 || json.Unmarshal(p.Args, &a) != nil {
+		return ""
+	}
+	return strings.TrimSpace(a.Text)
 }
 
 // workDir は、操作中の client の作業ディレクトリ（editor/state の workDir）を返す。
@@ -252,6 +262,8 @@ type item struct {
 	preview *ext.ViewPreview
 	// file は、候補が指すファイル（FR-152）である。本体がファイルの種類のアイコンを付ける。ファイルを指さない候補では nil。
 	file *ext.ViewFile
+	// help は、候補が指すヘルプの語である。ほかの候補では nil である。label と spans は、絞り込むたびに作る（helpLabel）。
+	help *ext.ListHelpWord
 }
 
 // openFile は、選んだときに開く先 op が指すファイル（FR-152 のアイコンを付けるもの）を返す。
@@ -452,7 +464,7 @@ func (p *picker) component() (ext.ViewComponent, uint64) {
 // 部品と同じ鍵の中で読むので、足し終えた後の一覧に途中の印が付くことも、途中の一覧に足し終えた印が付くことも無い。
 func (p *picker) componentState() (ext.ViewComponent, uint64, bool) {
 	p.f.mu.Lock()
-	limit := p.f.limit
+	limit, helpPreview := p.f.limit, p.f.helpPreview
 	p.f.mu.Unlock()
 	p.mu.Lock()
 	in, labels, items, loading, perr := p.input, p.labels, p.items, p.loading, p.err
@@ -464,12 +476,20 @@ func (p *picker) componentState() (ext.ViewComponent, uint64, bool) {
 	var out []ext.ViewItem
 	shown := map[string]item{}
 	matched := len(items)
-	if p.grep {
+	switch {
+	case p.grep:
 		for _, it := range items[:min(len(items), limit)] {
 			out = append(out, ext.ViewItem{ID: it.id, Label: it.label, Highlights: it.spans, Preview: it.preview, File: it.file})
 			shown[it.id] = it
 		}
-	} else {
+	case p.kind == string(ext.ListHelp):
+		var its []item
+		its, matched = filterHelp(items, in.text, limit)
+		for _, it := range its {
+			out = append(out, ext.ViewItem{ID: it.id, Label: it.label, Highlights: it.spans, Preview: it.preview})
+			shown[it.id] = it
+		}
+	default:
 		var rs []result
 		rs, matched = filter(labels, in.text, limit)
 		for _, r := range rs {
@@ -489,7 +509,9 @@ func (p *picker) componentState() (ext.ViewComponent, uint64, bool) {
 		title += "（読み込み中）"
 	}
 	// プレビューを付ける種類では、候補が届く前（検索の入力が空のとき）から欄を持たせ、最初の候補で窓の幅が変わらないようにする。
-	c := ext.ViewComponent{Kind: ext.ViewFinder, Title: title, Text: in.text, Items: out, Preview: previewKinds[p.kind]}
+	// ヘルプの語の種類は、本体がその語の説明を出せるときだけ、項目がプレビューを持つ（openEditorList）。
+	preview := previewKinds[p.kind] || p.kind == string(ext.ListHelp) && helpPreview
+	c := ext.ViewComponent{Kind: ext.ViewFinder, Title: title, Text: in.text, Items: out, Preview: preview}
 	return c, in.seq, loading && perr == nil
 }
 
@@ -821,6 +843,17 @@ func (f *finder) openEditorList(kind ext.EditorListKind, query string, done func
 		return fmt.Errorf("本体の一覧 %s を読めません: %w", kind, err)
 	}
 	title, its := listItems(kind, r)
+	f.mu.Lock()
+	helpPreview := f.helpPreview
+	f.mu.Unlock()
+	if !helpPreview {
+		// 古い本体は、知らないプレビューを持つ項目のある一覧を開かない。
+		for i := range its {
+			if its[i].help != nil {
+				its[i].preview = nil
+			}
+		}
+	}
 	p := f.newPicker(string(kind), title, "", query)
 	p.add(its...)
 	return p.show(done)
@@ -838,26 +871,6 @@ func keyOrigin(k ext.ListKey) string {
 		return "拡張機能 " + k.Extension
 	}
 	return k.Source
-}
-
-// helpKindWidth は、ヘルプの語の種類の列の表示幅である（いちばん長い「拡張機能の操作」の幅）。
-const helpKindWidth = 14
-
-// helpKind は、ヘルプの語の種類（ext.ListHelpWord の Kind）の表示である。知らない値は、そのまま出す。
-func helpKind(kind string) string {
-	switch kind {
-	case ext.HelpKindKey:
-		return "キー"
-	case ext.HelpKindCommand:
-		return "コマンド"
-	case ext.HelpKindOption:
-		return "設定"
-	case ext.HelpKindAction:
-		return "操作"
-	case ext.HelpKindOperation:
-		return "拡張機能の操作"
-	}
-	return kind
 }
 
 // padWidth は、s の後に空白を足して、表示幅を width にそろえる。全角の文字は 2 列で数える。
@@ -954,13 +967,15 @@ func listItems(kind ext.EditorListKind, r ext.EditorListResult) (string, []item)
 		}
 		return "ジャンプ", its
 	case ext.ListHelp:
-		// 語、種類、説明の順に並べる（finder.keys と同じく、語の列を空白でそろえる）。選ぶと本体がその語の :help を開く（FR-148）。
-		// プレビューは付けない（#288 のオーナーの決めの表。ヘルプは一覧が窓の幅を全部使う）。
+		// 選ぶと本体がその語の :help を開き（FR-148）、選ぶ前にその語の説明をプレビューに出す（FR-462）。
 		//
-		// req: FR-148
+		// req: FR-148, FR-462
 		for i, w := range r.Help {
-			label := strings.TrimRight(fmt.Sprintf("%s %s %s", padWidth(w.Word, 24), padWidth(helpKind(w.Kind), helpKindWidth), w.Description), " ")
-			its = append(its, item{id: strconv.Itoa(i), label: label, exec: &ext.EditorExecuteParams{Help: w.Word}})
+			label, spans := helpLabel(w, nil)
+			its = append(its, item{
+				id: strconv.Itoa(i), label: label, spans: spans, help: &w,
+				exec: &ext.EditorExecuteParams{Help: w.Word}, preview: &ext.ViewPreview{Help: w.Word},
+			})
 		}
 		return "ヘルプ", its
 	}

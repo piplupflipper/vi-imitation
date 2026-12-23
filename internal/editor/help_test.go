@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/piplupflipper/vi-imitation/docs"
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
@@ -18,7 +17,7 @@ func (h *harness) cursorLine() string {
 	return s
 }
 
-// :help は docs/usage.md を、:help {語} は語の説明を、編集を禁止したファイルでないバッファの部品で、画面の中央のポップアップに
+// ファインダーの拡張機能が無いときの :help は docs/usage.md の目次を、:help {語} は語の説明を、編集を禁止したファイルでないバッファの部品で、画面の中央のポップアップに
 // フォーカスを入れて出す。タブは増やさない。見つからない語は E149 にする。
 //
 // req: FR-88, FR-89
@@ -39,9 +38,9 @@ func TestHelp(t *testing.T) {
 	if title != helpTitle || !readOnly || tabs != 1 || !focused || !center {
 		t.Fatalf(":help: title %q, read-only %v, tabs %d, focused %v, center %v, message %q", title, readOnly, tabs, focused, center, h.message())
 	}
-	first, _, _ := strings.Cut(strings.TrimPrefix(docs.Usage, "# "), "\n")
-	if got := h.text(); !strings.HasPrefix(got, first+"\n") {
-		t.Errorf(":help text does not start with docs/usage.md: %.80q", got)
+	first := "キー、コマンド、設定の説明は :help {語} で出る。"
+	if got := h.text(); !strings.HasPrefix(got, first+"\n") || !strings.Contains(got, "\n設定ファイル\n") {
+		t.Errorf(":help text is not the contents: %.200q", got)
 	}
 	if got := h.cursorLine(); got != first {
 		t.Errorf(":help cursor line = %q", got)

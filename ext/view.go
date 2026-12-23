@@ -271,6 +271,8 @@ func (c *ViewComponent) ChildIndex(id string) int {
 //   - Buffer があれば、その開いているバッファ（ファイルでないバッファを含む）の今の中身を出す。Path は読まない
 //   - Path がファイルなら、その中身を出す。開いているバッファのファイルなら、ファイルでなくバッファの今の中身を出す
 //   - Path がディレクトリなら、その中身の一覧を出す
+//   - Help があれば、その語の :help の説明を、プレビューの幅に合わせて出す（FR-462。API 0.48.0 で足した）。Path、Buffer、Line は読まない。
+//     古い本体は、Path も Buffer も無い項目のある部品を断るので、0.48.0 より古い本体（VersionLess で apiVersion と比べる）には付けない
 //
 // Line は、出す行（0 から数える）である。あればその行を窓の真ん中に置いて色を付け、無ければ先頭から出す。
 // 本体は、中身を編集を禁止したバッファとして開き、ファイルの種類で構文の色を付ける。大きなファイル、読めないファイル、
@@ -282,6 +284,8 @@ type ViewPreview struct {
 	Buffer *BufferID `json:"buffer,omitempty"`
 	// Line は、出す行の番号（0 から数える）である。
 	Line *int `json:"line,omitempty"`
+	// Help は、ヘルプの語（ListHelpWord.Word）である。本体に無い語なら、中身を出さずに理由を出す。
+	Help string `json:"help,omitempty"`
 }
 
 // ViewFile は、一覧、木、ファインダーの項目 1 つが指すファイルかディレクトリである（FR-152。API 0.12.0 で足した）。
@@ -445,8 +449,10 @@ func (c *ViewComponent) Validate() error {
 			seen[it.ID] = true
 			if pv := it.Preview; pv != nil {
 				switch {
-				case pv.Path == "" && pv.Buffer == nil:
-					return fmt.Errorf("%s.preview に path も buffer も無い", p)
+				case pv.Path == "" && pv.Buffer == nil && pv.Help == "":
+					return fmt.Errorf("%s.preview に path も buffer も help も無い", p)
+				case containsNewline(pv.Help):
+					return fmt.Errorf("%s.preview.help が改行を含む", p)
 				case pv.Line != nil && *pv.Line < 0:
 					return fmt.Errorf("%s.preview.line %d が負である", p, *pv.Line)
 				}

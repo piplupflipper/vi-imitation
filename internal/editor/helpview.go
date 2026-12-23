@@ -28,13 +28,16 @@ type helpRef struct {
 	line int
 	// whole は、節でなく文書の全体を開くことを表す。
 	whole bool
+	// contents は目次を、listed は、語の一覧の行が指す種類の説明を先頭にした語の説明を開くことを表す（helplist.go）。
+	contents, listed bool
 }
 
-// helpPage は、ヘルプの 1 画面の中身である。entries（語の説明）か doc（節）のどちらかを持つ。
+// helpPage は、ヘルプの 1 画面の中身である。entries（語の説明）、doc（節）、contents（目次）のどれかを持つ。
 type helpPage struct {
-	ref     helpRef
-	title   string
-	entries []helpEntry
+	ref      helpRef
+	title    string
+	entries  []helpEntry
+	contents []helpContent
 	// doc と from、to は、出す文書と、その行の範囲 [from, to) である。
 	doc      *helpDoc
 	from, to int
@@ -81,6 +84,10 @@ func (p *helpPage) layout(width int) []helpLine {
 	b := &helpLines{width: width}
 	if p.doc != nil {
 		b.markdown(strings.Join(p.doc.lines[p.from:p.to], "\n"), 0, p.from)
+		return b.lines
+	}
+	if len(p.contents) > 0 {
+		b.contents(p.contents)
 		return b.lines
 	}
 	for i := range p.entries {

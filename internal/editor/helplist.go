@@ -1,0 +1,495 @@
+package editor
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/command"
+	"github.com/piplupflipper/vi-imitation/internal/editcmd"
+	"github.com/piplupflipper/vi-imitation/internal/ui"
+)
+
+// ヘルプの入口（#759。FR-461、FR-462。基本設計 7.2）。
+//
+// 語を付けない :help と、説明が見つからない語の :help は、ヘルプの語の一覧を開く。一覧はファジーファインダーの拡張機能の
+// finder.help で、本体はそのコマンドを、利用者が :finder.help {語} と打ったのと同じ経路で呼ぶ。拡張機能が無いか、呼べなければ、
+// 目次（docs/usage.md の見出しの一覧）を出す。
+//
+// 一覧の並び（sortHelpWords）と別の言い方（helpKeywords）は本体が持ち、editor/list の help で渡す。絞り込みの規則
+// （ext.MatchHelpWords）は、一覧を開くかを決める本体と、一覧を出す拡張機能で共有する。
+
+// finderHelpCommand は、ヘルプの語の一覧を開く拡張機能のコマンドである。
+const finderHelpCommand = "finder.help"
+
+// helpContentsWord は、目次を開く語である。
+const helpContentsWord = "目次"
+
+// helpListAction は、ref が :help で、引数の語 q.Text が一覧を開くもの（wantsHelpList）なら、一覧を開き、done を true にして返す。
+// 一覧を開けなければ done を false で返す。呼び出し側は、語の説明か目次を出す（helpAction）。
+//
+// 再生中は、ほかの拡張機能のコマンドと同じく応答を待ち、残りのキーを一覧の入力へ渡す。<C-c> で待ちを止めたときは、目次も出さない。
+//
+// req: FR-461
+func (x *extQuery) helpListAction(ref editcmd.Ref, b *buffer.Buffer, q command.ActionQuery, info command.QueryInfo) (tx buffer.Transaction, done bool, err error) {
+	if ref.Extension != helpExtension || !slices.Contains(helpCommandNames, ref.ID) {
+		return tx, false, nil
+	}
+	word := strings.TrimSpace(q.Text)
+	owner, ok := x.e.exCommands[finderHelpCommand]
+	if !ok || !x.e.wantsHelpList(word) {
+		return tx, false, nil
+	}
+	p := ext.CommandExecuteParams{
+		Buffer: x.bs.id, Version: ext.Version(b.Version()), ID: finderHelpCommand,
+		Cursor: toExtPos(q.Cursor), Args: commandArgs(command.ActionQuery{Text: word}), Sync: info.Replaying,
+	}
+	tx, err = x.invokeResult(editcmd.Ref{ID: finderHelpCommand, Extension: owner}, ext.MethodCommandExecute, p, b, q, info)
+	switch {
+	case errors.Is(err, command.ErrDeferred):
+		x.e.deferred.help = &word
+		return tx, true, err
+	case err == nil, errors.Is(err, command.ErrBufferSwitched), errors.Is(err, command.ErrQueryPending), errors.Is(err, context.Canceled):
+		return tx, true, err
+	}
+	x.e.noteHelpListFailed(word, err)
+	return buffer.Transaction{}, false, nil
+}
+
+// noteHelpListFailed は、語 word の一覧を開けなかった理由 err をログに書き、代わりに目次を出すなら、そのことをメッセージの行で知らせる。
+func (e *Editor) noteHelpListFailed(word string, err error) {
+	e.log.Warn("ヘルプの語の一覧を開けない", "word", word, "err", err)
+	if word == "" {
+		e.message = ui.Message{Text: "語の一覧（" + finderHelpCommand + "）を開けないので、目次を出しました", Level: ui.MessageWarning}
+	}
+}
+
+// wantsHelpList は、:help の語 word で一覧を開くかを返す。
+//
+//   - 空なら開く
+//   - ヘルプの語、節の印の語、節の名前なら、その説明を出すので開かない。キーとしてしか読めない語（keyWord）は、割り当てが無いことを
+//     知らせるので開かない
+//   - ASCII だけの語で、文書の中に見つかるもの（registers.historySize）も開かない。日本語の語は目的を書いたものなので、見出しの一部に
+//     含まれるだけの節（「保存」に対する「権限の足りないファイルの保存」）でなく、一覧を開く
+//   - 残りは、その語で絞り込んで候補があれば開く
+func (e *Editor) wantsHelpList(word string) bool {
+	switch {
+	case word == "":
+		return true
+	case word == helpContentsWord || e.keyWord(word) || e.helpNamed(word):
+		return false
+	case !strings.ContainsFunc(word, func(r rune) bool { return r >= utf8.RuneSelf }):
+		if _, ok := e.helpPage(word); ok {
+			return false
+		}
+	}
+	return len(ext.MatchHelpWords(e.helpWordList(), word)) > 0
+}
+
+// helpNamed は、語 word が、ヘルプの語か、節の印の語か、節の名前であるかを返す（helpPage の 1 と 2）。
+func (e *Editor) helpNamed(word string) bool {
+	s := e.helpSource()
+	_, heading := s.usage.headingNamed(word)
+	return heading || len(s.marks[word]) > 0 || len(e.helpEntries(word)) > 0
+}
+
+// helpWordList は、ヘルプの語の一覧（listHelpWords）を返す。語は起動した後に変わらないので、最初に求めたものを使い回す。
+func (e *Editor) helpWordList() []ext.ListHelpWord {
+	if e.helpWordCache == nil {
+		e.helpWordCache = e.listHelpWords()
+	}
+	return e.helpWordCache
+}
+
+// listedHelpPage は、ヘルプの語の一覧で選んだ語 word の 1 画面を作る。helpPage と同じ説明を、一覧の行が指す種類の説明を先頭にして並べる。
+// 一覧で操作の ID を選んだとき（undo）に、同じ名前の設定やコマンドの説明が先に出て、一覧の説明と食い違うことが無いようにする。
+//
+// req: FR-462
+func (e *Editor) listedHelpPage(word string) (*helpPage, bool) {
+	p, ok := e.helpPage(word)
+	if !ok || len(p.entries) < 2 {
+		return p, ok
+	}
+	ws := e.helpWordList()
+	i := slices.IndexFunc(ws, func(w ext.ListHelpWord) bool { return w.Word == word })
+	if i >= 0 && (ws[i].Kind == ext.HelpKindAction || ws[i].Kind == ext.HelpKindOperation) {
+		// 操作の説明は、最後に並ぶ（helpEntries）。
+		n := len(p.entries) - 1
+		p.entries = append([]helpEntry{p.entries[n]}, p.entries[:n]...)
+		p.title = p.entries[0].name
+		p.ref.listed = true
+	}
+	return p, true
+}
+
+// openListedHelp は、ヘルプの語の一覧で選んだ語 word の説明を出す。見つからなければ openHelp と同じ誤りを返す。
+func (e *Editor) openListedHelp(word string) error {
+	if p, ok := e.listedHelpPage(word); ok {
+		e.showHelp(p)
+		return nil
+	}
+	return e.openHelp(word)
+}
+
+// helpPreview は、一覧の項目のヘルプの語 word の説明を、幅 width のプレビューの中身にする。
+//
+// req: FR-462
+func (e *Editor) helpPreview(word string, width int) previewContent {
+	p, ok := e.listedHelpPage(word)
+	if !ok {
+		return previewContent{note: word + " のヘルプがありません", line: -1}
+	}
+	text, decs := helpBuffer(p.layout(min(width, helpMaxWidth)))
+	return previewContent{title: "ヘルプ: " + p.title, text: text, decorations: decs, line: -1}
+}
+
+// contentsPage は、目次の 1 画面を作る。docs/usage.md の 2 段目と 3 段目の見出しを、節へのリンクにして並べる。
+//
+// req: FR-461
+func (e *Editor) contentsPage() *helpPage {
+	d := e.helpSource().usage
+	p := &helpPage{ref: helpRef{contents: true}, title: helpContentsWord}
+	for i, h := range d.headings {
+		if h.Level == 2 || h.Level == 3 {
+			p.contents = append(p.contents, helpContent{
+				indent: 2 * (h.Level - 2), item: helpItem{text: d.title(i), ref: helpRef{doc: d.path, line: h.Line}},
+			})
+		}
+	}
+	p.contents = append(p.contents, helpContent{item: helpItem{text: "この文書の全体", ref: helpRef{doc: d.path, whole: true}}})
+	return p
+}
+
+// helpContent は、目次の行 1 つである。
+type helpContent struct {
+	indent int
+	item   helpItem
+}
+
+// helpContentsLead は、目次の前に出す案内（Markdown）である。
+const helpContentsLead = "キー、コマンド、設定の説明は `:help {語}` で出る。\n" +
+	"例: `:help dd`、`:help :w`、`:help wrap`\n" +
+	"下の節の名前の上で `<CR>` を打つと、その節を開く。"
+
+// contents は、目次の行 cs を足す。幅に収まらない見出しは、字下げをそろえて折り返す。
+func (b *helpLines) contents(cs []helpContent) {
+	b.markdown(helpContentsLead, 0, 0)
+	for _, c := range cs {
+		if c.indent == 0 {
+			b.lines = append(b.lines, helpLine{})
+		}
+		for i, t := range wrapPhrases(c.item.text, b.width-c.indent, 8) {
+			start := c.indent
+			l := helpLine{text: strings.Repeat(" ", start) + t}
+			l.links = []helpLink{{start: start, end: len(l.text), ref: c.item.ref, cont: i > 0}}
+			l.spans = []ui.MarkdownSpan{{Start: start, End: len(l.text), Style: ui.StyleHelpLink}}
+			b.lines = append(b.lines, l)
+		}
+	}
+}
+
+// sortHelpWords は、ヘルプの語の一覧 ws を、一覧に出す順に並べ替える。使い始めに要る語（helpFirstWords）を先に、キーは :keys の
+// 用途ごとの並び（groupKeyRows）の順に置く。続きを待つだけのキー（g、<Space>l）は、キーの最後に置く。ほかの語の順は変えない。
+//
+// req: FR-461
+func (e *Editor) sortHelpWords(ws []ext.ListHelpWord) {
+	place := map[string]int{}
+	add := func(word string) {
+		if _, ok := place[word]; !ok {
+			place[word] = len(place)
+		}
+	}
+	for _, w := range helpFirstWords {
+		add(e.helpTableWord(w))
+	}
+	for _, g := range groupKeyRows(append(e.collectKeyRows("", nil), e.parserKeyRows()...)) {
+		for _, rows := range g.entries {
+			for _, r := range rows {
+				if w := helpArgCut(r.Label); w != "" {
+					add(w)
+				} else {
+					add(r.Label) // {回数}
+				}
+			}
+		}
+	}
+	rest := len(place)
+	of := func(w ext.ListHelpWord) int {
+		if i, ok := place[w.Word]; ok && (w.Kind == ext.HelpKindKey || i < len(helpFirstWords)) {
+			return i
+		}
+		if w.Kind == ext.HelpKindKey {
+			return rest
+		}
+		return rest + 1
+	}
+	slices.SortStableFunc(ws, func(a, b ext.ListHelpWord) int { return of(a) - of(b) })
+}
+
+// remapHelpWords は、ヘルプの語の一覧 ws のキーを、設定の keymap が割り当てたとおりに直す。目的で探した語を打って、
+// 違う操作が動くことが無いようにするためである。
+//
+//   - 設定が上書きしたキーの説明は、実際に効くものだけにする。どのモードでも効かなければ、そのことを説明に書く
+//   - 設定が割り当てたキーで一覧に無いものを足す
+//   - 別の言い方（helpKeywords）は、操作に付いて回る。u を別の操作に割り当て、U に undo を割り当てれば、「元に戻す」は U に当たる
+//
+// req: FR-461
+func (e *Editor) remapHelpWords(ws []ext.ListHelpWord) []ext.ListHelpWord {
+	s := e.helpSource()
+	rows := e.collectKeyRows("", nil)
+	if !slices.ContainsFunc(rows, func(r keyRow) bool { return r.Source == sourceUser }) {
+		return ws
+	}
+	at := map[string]int{}
+	for i, w := range ws {
+		if w.Kind == ext.HelpKindKey {
+			at[w.Word] = i
+		}
+	}
+	// purposes は、操作の別の言い方である。dd のように重ねたキーは、オペレーターのキー（d）と操作が同じなので、分けて持つ。
+	type operation struct {
+		ref  editcmd.Ref
+		line bool
+	}
+	purposes := map[operation][]string{}
+	for _, r := range rows {
+		o := operation{r.Ref, r.Line}
+		if i, ok := at[r.Label]; ok && r.Source != sourceUser && len(ws[i].Keywords) > 0 && purposes[o] == nil {
+			purposes[o] = ws[i].Keywords
+		}
+		if _, ok := at[r.Label]; !ok && r.Source == sourceUser {
+			at[r.Label] = len(ws)
+			ws = append(ws, ext.ListHelpWord{Word: r.Label, Kind: ext.HelpKindKey})
+		}
+	}
+	for label, i := range at {
+		keys := s.keys[label]
+		if !slices.ContainsFunc(keys, func(r keyRow) bool { return r.Source == sourceUser || r.Overridden != 0 }) {
+			continue
+		}
+		w := &ws[i]
+		var descs []string
+		for _, r := range keys {
+			modes := modeLetters(r.Modes &^ r.Overridden)
+			if r.CommandLine {
+				modes += "c"
+			}
+			if modes == "" {
+				continue
+			}
+			if r.Source == sourceUser {
+				modes += "、設定"
+			}
+			descs = append(descs, helpPlain(s.describe(r.Ref, r.Description))+"（"+modes+"）")
+		}
+		if len(descs) == 0 {
+			w.Description += "（設定の keymap が優先で、効かない）"
+			w.Keywords = nil
+			continue
+		}
+		w.Description = strings.Join(descs, "。")
+		// 並びの最初は、ノーマルモードで効くものである（helpSource.addKeys）。
+		if keys[0].Source == sourceUser {
+			w.Keywords = nil
+			if keys[0].RHS == nil {
+				w.Keywords = purposes[operation{keys[0].Ref, keys[0].Line}]
+			}
+		}
+	}
+	return ws
+}
+
+// helpTableWord は、下の表に書いた語 w を、一覧の語の表記にする。キーの <Leader> は、設定の leader に置き換える。
+func (e *Editor) helpTableWord(w string) string {
+	if strings.HasPrefix(w, "<") {
+		return e.normalizeHelpKey(w)
+	}
+	return w
+}
+
+// helpFirstWords は、一覧の先頭に置く、使い始めに要る語である。保存と終了、入力、取り消し、消す・写す・貼る、選択、移動、検索、
+// ファイルとタブ、コードの操作の順に並べる。読み込んでいない拡張機能の語は、一覧に無いので出ない。
+var helpFirstWords = []string{
+	":write", ":quit", ":wq", ":qall",
+	"i", "a", "o", "A",
+	"u", "<C-r>", ".",
+	"dd", "yy", "p", "x", "cc", "d", "y", "c",
+	"v", "V", "<Leader>a",
+	"w", "b", "0", "$", "gg", "G", "<C-d>", "<C-u>", "<C-o>",
+	"/", "n", "N", ":substitute",
+	":edit", "<Leader>ff", "<Leader>fg", "<Leader>e", "<Tab>", "<S-Tab>",
+	"gcc", ">", "<lt>", "<C-]>", "K", "gq",
+	":help", ":keys",
+}
+
+// helpCombos は、一覧に出す、オペレーターと対象の組み合わせである。組み合わせは数が多いので、「単語を消す」のように、
+// 1 つのキーの説明では着けない目的のものだけを挙げる。ほかの組み合わせは :help {語} で引ける。
+var helpCombos = []string{"diw", "ciw", "yiw", `ci"`, "ci(", "dip"}
+
+// helpKeywords は、語の説明に無い、目的の別の言い方である。一覧の絞り込みで探す（FR-461）。
+// 一覧は、当たった言い方と、当たったものが無ければ最初の言い方を行に出すので、最もふつうの言い方を最初に書く。
+// 説明に書いてある言い方は、別の言い方の全体と一致させて上に出したいものだけを書く。
+var helpKeywords = map[string][]string{
+	// 保存、終了、ファイル
+	":write":   {"保存", "ファイルを保存", "上書き保存", "名前を付けて保存", "セーブ", "save"},
+	":wall":    {"すべて保存", "全部保存"},
+	":wq":      {"保存して閉じる", "保存して終了"},
+	":quit":    {"閉じる", "終了", "終わる", "保存せずに閉じる", "ファイルを閉じる"},
+	":qall":    {"エディタを終了", "すべて閉じる", "全部閉じる", "終了"},
+	":wqall":   {"すべて保存して終了"},
+	":edit":    {"ファイルを開く", "開く", "読み直す"},
+	":tab.new": {"新しいタブ", "新しいファイル", "新規作成"},
+	":checktime": {
+		"読み直す", "再読み込み",
+	},
+	":readonly":                 {"読み取り専用"},
+	":buffer.saveWithoutFormat": {"整形せずに保存"},
+
+	// 入力、取り消し
+	"i":     {"文字を入力", "入力", "挿入", "インサートモード"},
+	"a":     {"文字を入力", "入力", "追加"},
+	"A":     {"行末に追加"},
+	"o":     {"新しい行", "行を追加", "改行"},
+	"O":     {"上に行を追加"},
+	"u":     {"元に戻す", "取り消す", "取り消し", "戻す"},
+	"<C-r>": {"やり直す", "やり直し", "取り消しを戻す"},
+	"U":     {"やり直す", "やり直し"},
+	".":     {"もう一度", "同じ操作を繰り返す"},
+	"q":     {"操作を記録"},
+	"@":     {"記録した操作を実行"},
+
+	// 消す、写す、貼る
+	"dd":         {"行を削除", "行を切り取る", "削除", "カット", "行を移動する（dd の後に p）", "行を入れ替える（dd の後に p）"},
+	"d":          {"削除", "切り取り", "カット"},
+	"x":          {"文字を消す", "文字を削除", "1 文字消す"},
+	":delete":    {"行を消す", "行を削除"},
+	"diw":        {"単語を消す", "単語を削除"},
+	"ciw":        {"単語を書き換える", "単語を置き換える"},
+	"yiw":        {"単語をコピー"},
+	`ci"`:        {"引用符の中を書き換える"},
+	"ci(":        {"括弧の中を書き換える"},
+	"dip":        {"段落を消す", "段落を削除"},
+	"D":          {"行末まで消す", "行末まで削除"},
+	"yy":         {"行をコピー", "コピー", "copy"},
+	"y":          {"コピー", "選択をコピー"},
+	"Y":          {"行末までコピー"},
+	"p":          {"貼り付け", "貼る", "ペースト", "paste"},
+	"P":          {"貼り付け", "ペースト"},
+	"<C-p>":      {"前にコピーしたものを貼る", "コピーの履歴"},
+	`"`:          {"クリップボード"},
+	":registers": {"コピーの履歴", "クリップボードの履歴"},
+	"cc":         {"行を書き換える", "行を置き換える"},
+	"c":          {"書き換える", "変更する"},
+	"r":          {"1 文字置き換える", "文字を置き換える"},
+	"J":          {"行を連結", "行を結合", "改行を消す"},
+	">":          {"インデント", "字下げ", "インデントを増やす"},
+	"<lt>":       {"インデントを戻す", "字下げを戻す", "インデントを減らす"},
+	"gU":         {"大文字", "大文字に変換"},
+	"gu":         {"小文字", "小文字に変換"},
+	"gcc":        {"コメント", "コメントアウト", "コメントにする", "コメントを外す"},
+	"gc":         {"コメント", "コメントアウト", "選んだ行をコメントにする"},
+	"sa":         {"括弧で囲む", "引用符で囲む", "カッコで囲む"},
+	"sd":         {"括弧を消す", "引用符を消す"},
+	"sr":         {"括弧を替える", "引用符を替える"},
+
+	// 選択、移動
+	"v":         {"選択", "範囲選択", "文字を選ぶ"},
+	"V":         {"行を選ぶ", "行を選択", "選択"},
+	"<Leader>a": {"全選択", "すべて選択", "全部選ぶ"},
+	"h":         {"左へ移動"},
+	"j":         {"下へ移動"},
+	"k":         {"上へ移動"},
+	"l":         {"右へ移動"},
+	"w":         {"次の単語", "単語ごとに移動"},
+	"b":         {"前の単語"},
+	"0":         {"行頭", "行の最初"},
+	"$":         {"行末", "行の最後"},
+	"%":         {"対応するカッコ"},
+	"gg":        {"ファイルの先頭", "先頭へ移動"},
+	"G":         {"ファイルの末尾", "末尾へ移動", "行番号へ移動", "指定した行へ"},
+	"<C-d>":     {"スクロール", "半ページ下へ"},
+	"<C-u>":     {"スクロール", "半ページ上へ"},
+	"<C-f>":     {"次のページ"},
+	"<C-b>":     {"前のページ"},
+	"zz":        {"画面の中央に置く"},
+	"<C-o>":     {"前の場所に戻る", "元の場所に戻る", "戻る"},
+	"<C-i>":     {"次の場所に進む", "進む"},
+
+	// 検索、置換
+	"/":                      {"検索", "探す", "文字を探す"},
+	"?":                      {"検索"},
+	"n":                      {"次の検索結果", "次の一致"},
+	"N":                      {"前の検索結果", "前の一致"},
+	"*":                      {"カーソルの単語を検索"},
+	":substitute":            {"置換", "置き換え", "一括置換", "文字を置き換える"},
+	":nohlsearch":            {"検索の色を消す", "ハイライトを消す"},
+	":search.clearHighlight": {"ハイライトを消す"},
+	"<Leader>fg":             {"全体を検索", "プロジェクトを検索", "ファイルの中を検索"},
+	"<Leader>ff":             {"ファイルを開く", "ファイルを探す"},
+	"<Leader>e":              {"ファイルツリー", "ファイルの一覧", "フォルダー", "ディレクトリ"},
+
+	// タブ、ペイン、ほかの画面
+	"<Tab>":           {"タブを切り替える", "次のタブ"},
+	"<S-Tab>":         {"タブを切り替える", "前のタブ"},
+	"<C-^>":           {"直前のタブ", "さっきのファイル"},
+	"<Leader>fb":      {"タブの一覧", "開いているファイルの一覧"},
+	":tabmove":        {"タブを並べ替える"},
+	":tab.split":      {"画面を分割", "分割"},
+	":diffsplit":      {"ファイルを比べる", "比較", "差分"},
+	":terminal.popup": {"ターミナル", "端末を開く"},
+	":!":              {"シェルのコマンド"},
+	"<C-z>":           {"中断", "シェルに戻る"},
+
+	// コードの操作
+	"<C-]>":      {"定義へジャンプ", "定義に飛ぶ", "宣言"},
+	"K":          {"型を見る", "ドキュメントを見る", "説明を見る"},
+	"<Leader>lr": {"使っている場所", "呼び出し元", "参照"},
+	"<Leader>ln": {"リネーム", "名前の変更", "変数名を変える"},
+	"<Leader>la": {"修正の候補", "自動修正"},
+	"<Leader>lj": {"次のエラー"},
+	"<Leader>lk": {"前のエラー"},
+	"<Leader>le": {"エラーの一覧"},
+	"<Leader>ls": {"関数の一覧", "アウトライン"},
+	"gq":         {"整形", "フォーマット"},
+	":format":    {"整形", "フォーマット"},
+	":rename":    {"リネーム"},
+	"<Leader>db": {"止める場所を置く"},
+	"<Leader>dc": {"デバッグ", "実行する"},
+	"<Leader>gd": {"差分", "変更を見る", "git の差分"},
+	"<Leader>gv": {"変更したファイルの一覧"},
+	"<Leader>gb": {"誰が変えたか"},
+	"<Leader>gh": {"ファイルの履歴"},
+	"]c":         {"次の変更"},
+	"[c":         {"前の変更"},
+
+	// 設定、ヘルプ
+	"lineWrap.enabled": {"折り返し", "行の折り返し", "折り返す"},
+	"lineNumber.show":  {"行番号", "行番号を出す"},
+	"colorscheme":      {"配色を変える", "テーマ", "色を変える"},
+	"indent.width":     {"インデントの幅"},
+	"indent.useSpaces": {"タブをスペースにする"},
+	"indent.auto":      {"自動字下げ"},
+	"tab.width":        {"タブの幅"},
+	"whitespace.show":  {"空白を見えるようにする", "空白文字"},
+	"mouse.enabled":    {"マウスを切る"},
+	"search.highlight": {"検索の色", "ハイライト"},
+	"completion.auto":  {"自動補完"},
+	"completion.enabled": {
+		"補完",
+	},
+	"keymap":         {"キーの割り当て", "ショートカット", "キーを変える"},
+	"statusline":     {"ステータスライン"},
+	"commandAliases": {"短縮コマンド"},
+	":option.set":    {"設定を変える"},
+	":option.toggle": {"設定を切り替える"},
+	":set":           {"設定を変える"},
+	":keys":          {"キーの割り当て", "ショートカット"},
+	":help":          {"使い方", "ヘルプ"},
+	":messages":      {"エラーを見直す", "エラーの履歴"},
+	":ext":           {"プラグイン", "拡張機能を入れる"},
+	":acp.prompt":    {"AI に頼む"},
+}

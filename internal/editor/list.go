@@ -36,7 +36,7 @@ func (e *Editor) editorList(kind ext.EditorListKind) ext.EditorListResult {
 	case ext.ListJumps:
 		r.Jumps = e.listJumps()
 	case ext.ListHelp:
-		r.Help = e.listHelpWords()
+		r.Help = e.helpWordList()
 	}
 	return r
 }
@@ -168,7 +168,7 @@ func (e *Editor) keyRowOf(label string) (keyRow, error) {
 // req: FR-107, FR-148
 func (e *Editor) editorExecute(p ext.EditorExecuteParams) {
 	if p.Help != "" {
-		if err := e.openHelp(p.Help); err != nil {
+		if err := e.openListedHelp(p.Help); err != nil {
 			e.showError(err)
 		}
 		return

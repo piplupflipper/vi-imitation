@@ -33,6 +33,8 @@ type pendingQuery struct {
 	d *command.Deferred
 	// client は、問い合わせを始めた client である。結果はこの client の状態で扱う（applyDeferred。基本設計 1.2）。
 	client *clientView
+	// help は、語の一覧を開く :help（helpListAction）の語である。ほかの問い合わせでは nil である。
+	help *string
 }
 
 // openRequest は、command/execute の結果の Open のうち、Feed が戻ってから行うものである。
@@ -330,12 +332,18 @@ func (e *Editor) applyDeferred(p *pendingQuery, r *exthost.QueryResult) {
 		return
 	}
 	if r.Err != nil {
-		if !errors.Is(r.Err, context.Canceled) {
-			if e.host.Withheld(p.bs.id) {
-				e.showError(e.errWithheld(p.bs.id, editcmd.Ref{Extension: r.Extension, ID: r.Method}))
-			} else {
-				e.showError(errExtension(editcmd.Ref{Extension: r.Extension, ID: r.Method}, r.Err))
+		switch {
+		case errors.Is(r.Err, context.Canceled):
+		case p.help != nil:
+			// 語の一覧を開けなかった :help は、代わりに目次か語の説明を出す（helpListAction と同じ）。
+			e.noteHelpListFailed(*p.help, r.Err)
+			if err := e.openHelp(*p.help); err != nil {
+				e.showError(err)
 			}
+		case e.host.Withheld(p.bs.id):
+			e.showError(e.errWithheld(p.bs.id, editcmd.Ref{Extension: r.Extension, ID: r.Method}))
+		default:
+			e.showError(errExtension(editcmd.Ref{Extension: r.Extension, ID: r.Method}, r.Err))
 		}
 		return
 	}
@@ -539,6 +547,9 @@ func (x *extQuery) Operator(ref editcmd.Ref, b *buffer.Buffer, q command.Operato
 // Action は、command/execute を問い合わせる。
 // 再生中（FR-19）は params の Sync を true にし、結果の Open（カーソルの移動）も、次の操作の前に行う。
 func (x *extQuery) Action(ref editcmd.Ref, b *buffer.Buffer, q command.ActionQuery, info command.QueryInfo) (buffer.Transaction, error) {
+	if tx, done, err := x.helpListAction(ref, b, q, info); done {
+		return tx, err
+	}
 	if done, err := x.e.helpAction(x.bs, ref, q.Text); done {
 		return buffer.Transaction{BaseVersion: b.Version()}, err
 	}

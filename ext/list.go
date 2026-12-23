@@ -130,7 +130,8 @@ const (
 )
 
 // ListHelpWord は、:help で引ける語 1 つである（FR-148）。本体は、:help でその語の説明を出せる語だけを返す。
-// 並びは、種類の順（キー、Ex コマンド、設定の名前、操作の ID）で、同じ種類の中は本体の一覧の順である。同じ語は 1 つにまとめる。
+// 並びは、使い始めに要る語が先で、残りは種類の順（キー、Ex コマンド、設定の名前、操作の ID）である（API 0.48.0。前の版は種類の順だけ）。
+// 同じ語は 1 つにまとめる。絞り込むときは MatchHelpWords を使うと、本体が一覧を開くかを決める規則と合う。
 type ListHelpWord struct {
 	// Word は、:help に渡す語（"w"、"<C-o>"、":write"、"lineNumber.show"、"page-down"）である。
 	// editor/execute の help に渡すと、その語の :help を開く。
@@ -144,6 +145,9 @@ type ListHelpWord struct {
 	// それが無い語（本体の Ex コマンド、設定の名前）は、:help でその語を引いたときの 1 行の説明から
 	// Markdown の記号を除いたものである。無ければ空。
 	Description string `json:"description,omitempty"`
+	// Keywords は、説明に無い、目的の別の言い方（u の「元に戻す」、yy の「行をコピー」）である。絞り込みで探すために使う
+	// （API 0.48.0。FR-461）。無ければ空。
+	Keywords []string `json:"keywords,omitempty"`
 }
 
 // ListTab は、タブ 1 つである。並びは、client の古い順に、各 client のタブの並びの順である。

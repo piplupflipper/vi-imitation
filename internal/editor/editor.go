@@ -506,8 +506,8 @@ type Editor struct {
 	fromCmdline bool
 	// wildMenuID は、コマンドラインの補完の候補の一覧を出すたびに進める番号である（cmdcomplete.go の wildShowMenu）。
 	wildMenuID uint64
-	// helpWordCache は、:help の語の補完の候補（cmdcomplete.go の helpWords）である。最初に補うときに作る。
-	helpWordCache []string
+	// helpWordCache は、ヘルプの語の一覧（helplist.go の helpWordList）である。最初に使うときに作る。
+	helpWordCache []ext.ListHelpWord
 	// help は、ヘルプの語の説明の材料（helpword.go の helpSource）である。最初に使うときに作る。
 	help *helpSource
 	// effects は、設定の keymap の下でキーが元の操作になるかの判定（keyeffect.go）である。最初に使うときに作る。
