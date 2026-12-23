@@ -3,6 +3,7 @@ package ex
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -246,6 +247,9 @@ var vimOptionNames = map[string]string{
 	"history": option.CommandLineHistorySize,
 	"hi":      option.CommandLineHistorySize,
 }
+
+// VimOptionNames は、:set で受け付ける Vim の名前から、設定の正規の名前への対応を返す（ヘルプの説明。FR-459）。返す値は写しである。
+func VimOptionNames() map[string]string { return maps.Clone(vimOptionNames) }
 
 // vimOption は、:set の Vim の名前 name の項目を返す。無ければ ok は false である。
 func vimOption(name string) (option.Def, bool) {

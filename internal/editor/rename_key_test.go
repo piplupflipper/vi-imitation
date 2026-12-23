@@ -103,7 +103,9 @@ func TestRenameKeyListAndHelp(t *testing.T) {
 
 	h.keys(":help <lt>Space>ln<CR>")
 	h.settle()
-	if got := h.cursorLine(); !strings.Contains(got, "<Space>ln") || !strings.Contains(got, "名前を変える（LSP）。コマンドラインに :rename を入れる") {
-		t.Errorf(":help <Space>ln: cursor line %q, message %q", got, h.message())
+	for _, want := range []string{"<Space>ln ", "\n名前を変える（LSP）。コマンドラインに :rename を入れる\n", "\n操作の ID  rename\n"} {
+		if got := h.text(); !strings.Contains(got, want) {
+			t.Errorf(":help <Space>ln lacks %q, message %q:\n%s", want, h.message(), got)
+		}
 	}
 }
