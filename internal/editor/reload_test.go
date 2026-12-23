@@ -87,7 +87,7 @@ func TestReloadHunksRandom(t *testing.T) {
 	split := 0
 	randomRewrites(20000, func(old, next string) {
 		b, single, want := buffer.New(old), buffer.New(old), buffer.New(next)
-		eds := reloadHunks(b, want)
+		eds := hunkEdits(b, want, reloadHunks(b, want))
 		if len(eds) > 1 {
 			split++
 		}
@@ -194,6 +194,10 @@ func TestReloadHunksLimits(t *testing.T) {
 	}
 	small, limit := numbered(3*maxReloadHunks), numbered(maxReloadDiffLines/2)
 	over := append(slices.Clone(limit), "over")
+	// 先頭の k 行を 1 行おきに変えた塊の後ろの行の数の和は、k*n - k*k である（i 番目の塊の後ろは n-2i-1 行）。
+	const k = maxReloadHunks / 2
+	moves := numbered(maxReloadMoves/k + k)
+	tooManyMoves := append(slices.Clone(moves), "over")
 	for _, tc := range []struct {
 		name      string
 		cur, next []string
@@ -201,12 +205,14 @@ func TestReloadHunksLimits(t *testing.T) {
 	}{
 		{"塊の数が上限", small, alter(small, maxReloadHunks), maxReloadHunks},
 		{"塊の数が上限を超える", small, alter(small, maxReloadHunks+1), 1},
+		{"動かす行の数が上限", moves, alter(moves, k), k},
+		{"動かす行の数が上限を超える", tooManyMoves, alter(tooManyMoves, k), 1},
 		{"行の数が上限", limit, ends(limit), 2},
 		{"行の数が上限を超える", over, ends(over), 1},
 		{"追記", over, append(slices.Clone(over), "new"), 1},
 	} {
 		cur, next := buffer.New(strings.Join(tc.cur, "\n")), buffer.New(strings.Join(tc.next, "\n"))
-		eds := reloadHunks(cur, next)
+		eds := hunkEdits(cur, next, reloadHunks(cur, next))
 		if len(eds) != tc.want {
 			t.Errorf("%s: 編集が %d 個, want %d", tc.name, len(eds), tc.want)
 		}
@@ -281,6 +287,153 @@ func TestReloadKeepsUnchangedFolds(t *testing.T) {
 			})
 		}
 	}
+}
+
+// braceFolds は、"{" で終わる行から、対応する "}" の行までの範囲を、今の版の一覧にして送る（入れ子を含む）。
+func (h *harness) braceFolds() {
+	h.settle()
+	h.e.do(func() { sendBraceFolds(h.e, h.e.cur) })
+}
+
+func sendBraceFolds(e *Editor, bs *bufferState) {
+	var rs []ext.FoldRange
+	var open []int
+	for l := range bs.buf.LineCount() {
+		t := strings.TrimSpace(bs.buf.Line(l))
+		if strings.HasPrefix(t, "}") && len(open) > 0 {
+			rs = append(rs, ext.FoldRange{StartLine: open[len(open)-1], EndLine: l + 1})
+			open = open[:len(open)-1]
+		}
+		if strings.HasSuffix(t, "{") {
+			open = append(open, l)
+		}
+	}
+	e.setFolds("x", ext.FoldSetParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Folds: rs})
+}
+
+// 本体の似た関数を外で入れ替えて読み直しても、閉じた印は別の関数へ移らない（PR #809 のレビューの必須 1）。
+// 見出しを外で書き換えた関数と、中だけが変わった関数は、閉じたまま残る。
+//
+// req: FR-464
+func TestReloadDoesNotMoveClosedMark(t *testing.T) {
+	fn := func(name string, n int) string {
+		return fmt.Sprintf("func %s() error {\n\tprintln(%d)\n\treturn nil\n}\n\n", name, n)
+	}
+	a, b, c := fn("a", 1), fn("b", 2), fn("c", 3)
+	class := func(name string, methods ...string) string {
+		s := "class " + name + " {\n"
+		for _, m := range methods {
+			s += "\tdef " + m + " {\n\t\treturn nil\n\t}\n"
+		}
+		return s + "}\n\n"
+	}
+	const head, end = "package main\n\n", "var end int\n"
+	for _, tc := range []struct {
+		name, closeKeys, old, next string
+		// closed は、一覧が届いた後に閉じている範囲の最初の行を、上から並べたものである。
+		closed []string
+	}{
+		{"a を閉じて入れ替える", "3Gzc", a + b, b + a, nil},
+		{"b を閉じて入れ替える", "8Gzc", a + b, b + a, nil},
+		{"両方を閉じて入れ替える", "3Gzc8Gzc", a + b, b + a, nil},
+		{"3 つの関数を回す", "3Gzc", a + b + c, b + c + a, nil},
+		{"3 つの関数の両端を入れ替える（端を閉じる）", "3Gzc", a + b + c, c + b + a, nil},
+		{"3 つの関数の両端を入れ替える（間を閉じる）", "8Gzc", a + b + c, c + b + a, []string{"func b() error {"}},
+		{"名前を書き換える", "3Gzc", a + b, strings.Replace(a, "a()", "renamed()", 1) + b, []string{"func renamed() error {"}},
+		{"引数を足し、次の関数も変える", "3Gzc", a + b, strings.Replace(a, "a()", "a(x int)", 1) + fn("b", 9), []string{"func a(x int) error {"}},
+		{"本体だけを変える", "3Gzc", a + b, fn("a", 9) + strings.Replace(b, "b()", "z()", 1), []string{"func a() error {"}},
+		{
+			// 外側のクラスは変わらないので閉じたまま残り、中の閉じたメソッドだけが開く。
+			"閉じたクラスの中で、見出しだけが違うメソッドを入れ替える", "4Gzc3Gzc",
+			class("K", "m1", "m2"), class("K", "m2", "m1"),
+			[]string{"class K {"},
+		},
+		{
+			// 外側の見出しが入れ替わったので開き、中の変わらない閉じたメソッドは閉じたまま残る。
+			"中に閉じたメソッドのある閉じたクラスの見出しを入れ替える", "4Gzc3Gzc",
+			class("K", "m1") + class("L", "m1"), class("L", "m1") + class("K", "m1"),
+			[]string{"\tdef m1 {"},
+		},
+		{
+			"中に閉じたメソッドのある閉じたクラスの名前を書き換える", "4Gzc3Gzc",
+			class("K", "m1") + a, class("New", "m1") + a,
+			[]string{"class New {", "\tdef m1 {"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{"a.txt": head + tc.old + end})
+			h := start(t, Config{WorkDir: dir, CheckInterval: 10 * time.Millisecond}, "a.txt")
+			h.braceFolds()
+			h.keys(tc.closeKeys + "G")
+			h.settle()
+			h.e.do(func() {
+				if n := len(h.e.cur.folds.ClosedStarts()); n != strings.Count(tc.closeKeys, "zc") {
+					t.Fatalf("閉じた範囲が %d 個", n)
+				}
+			})
+			writeExternal(t, filepath.Join(dir, "a.txt"), head+tc.next+end)
+			h.eventually("自動の読み直し", func() bool { return h.e.cur.buf.Text()+"\n" == head+tc.next+end })
+			h.braceFolds()
+			h.e.do(func() {
+				var got []string
+				for _, l := range h.e.cur.folds.ClosedStarts() {
+					got = append(got, h.e.cur.buf.Line(l))
+				}
+				if !slices.Equal(got, tc.closed) {
+					t.Errorf("閉じた範囲 = %q, want %q", got, tc.closed)
+				}
+			})
+		})
+	}
+}
+
+// 本体の似た関数の入れ替えと移動を無作為に行っても、利用者が開いていた関数はほとんど閉じない。
+// 上限は、読み直しを 1 つの編集で行っていたときの件数（PR #809 のレビューの測り方で、3,000 件の入れ替えに 21 件）である。
+//
+// req: FR-464
+func TestReloadMovesNoClosedMarkRandom(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "start\n"})
+	h := start(t, Config{WorkDir: dir}, "a.txt")
+	r := rand.New(rand.NewPCG(809, 1)) //nolint:gosec // 再現できる乱数でよい
+	stmts := []string{"\tx := 1\n", "\treturn nil\n", "\tif err != nil {\n\t\treturn err\n\t}\n", "\n", "\tfoo()\n"}
+	wrong := 0
+	h.e.do(func() {
+		e, bs := h.e, h.e.cur
+		for range 3000 {
+			fs := make([]string, 2+r.IntN(5))
+			for i := range fs {
+				fs[i] = fmt.Sprintf("func f%d() {\n", i)
+				for range 1 + r.IntN(4) {
+					fs[i] += stmts[r.IntN(len(stmts))]
+				}
+				fs[i] += "}\n\n"
+			}
+			file := func() string { return "package p\n\n" + strings.Join(fs, "") + "end\n" }
+			e.replaceBuffer(bs, buffer.New(file()))
+			sendBraceFolds(e, bs)
+			closed := map[string]bool{}
+			for l := range bs.buf.LineCount() {
+				if s := bs.buf.Line(l); strings.HasPrefix(s, "func ") && r.IntN(2) == 0 {
+					bs.folds.Close(l, 1)
+					closed[s] = true
+				}
+			}
+			i := r.IntN(len(fs) - 1)
+			fs[i], fs[i+1] = fs[i+1], fs[i]
+			e.reloadFromDisk(bs, buffer.New(file()))
+			sendBraceFolds(e, bs)
+			for _, l := range bs.folds.ClosedStarts() {
+				if s := bs.buf.Line(l); strings.HasPrefix(s, "func ") && !closed[s] {
+					wrong++
+					break
+				}
+			}
+		}
+	})
+	if wrong > 21 {
+		t.Errorf("開いていた関数が閉じた入れ替えが、3000 件のうち %d 件ある", wrong)
+	}
+	t.Logf("開いていた関数が閉じた入れ替え: %d 件", wrong)
 }
 
 // 離れた 2 か所が変わった読み直しで、間の行の印、診断、ジャンプリストの項目は、その行に付いて動く。カーソルは行の番号を保つ。

@@ -1,5 +1,7 @@
 package fold
 
+import "slices"
+
 // 開閉の操作である。動きは Neovim 0.12.5 の src/nvim/fold.c（setManualFoldWin、setFoldRepeat、opFoldRange、foldOpenNested）に合わせた。
 // 本体は 'foldlevel' を持たないので、zM と zR は、すべての範囲を閉じる、開く、とする（Neovim で zM と zR だけを使ったときと同じ見え方になる）。
 //
@@ -150,6 +152,42 @@ func (t *Table) setAll(closed bool) {
 	for _, items := range t.owners {
 		for _, it := range items {
 			it.closed = closed
+		}
+	}
+	t.refresh()
+}
+
+// ClosedStarts は、閉じた範囲の最初の行を、上から順に、重ねずに返す。閉じた範囲の中の閉じた範囲と、編集で使えなくなって items に
+// 入っていない範囲も含める。
+func (t *Table) ClosedStarts() []int {
+	if t == nil || len(t.owners) == 0 {
+		return nil
+	}
+	t.sync()
+	var out []int
+	for _, items := range t.owners {
+		for _, it := range items {
+			if it.closed {
+				out = append(out, it.Start)
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// OpenAt は、最初の行が starts のどれかである範囲を開く。それを含む範囲と、その中の範囲の状態は変えない。ClosedStarts と同じく、
+// 使えなくなった範囲も含める。
+func (t *Table) OpenAt(starts map[int]bool) {
+	if t == nil || len(starts) == 0 {
+		return
+	}
+	t.sync()
+	for _, items := range t.owners {
+		for _, it := range items {
+			if starts[it.Start] {
+				it.closed = false
+			}
 		}
 	}
 	t.refresh()

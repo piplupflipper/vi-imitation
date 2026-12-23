@@ -479,8 +479,58 @@ func (e *Editor) edit(bs *bufferState, a ex.Action) error {
 // （Vim 9.1 の 'undoreload' の範囲の読み直しと同じ）。
 // 外での変更を問わずに読み直す（autoread）ときに毎秒呼ばれても、ログの追記のような変更ならアンドゥの履歴は追記した行の分しか増えない。
 // カーソルは、Vim と同じく行の番号を保つ。
+//
+// 塊が閉じた折りたたみの最初の行を別の関数の見出しに替えるときは、先に開く（openMovedFolds）。
 func (e *Editor) reloadFromDisk(bs *bufferState, b *buffer.Buffer) {
-	e.applyReload(bs, b, reloadHunks(bs.buf, b))
+	hunks := reloadHunks(bs.buf, b)
+	bs.openMovedFolds(b, hunks)
+	e.applyReload(bs, b, hunkEdits(bs.buf, b, hunks))
+}
+
+// openMovedFolds は、読み直しの塊 hunks が最初の行を書き換える閉じた範囲のうち、書き換えた後の最初の行が、読み直しの前のバッファの
+// どこかにあった行であるものを開く。編集を当てる前に呼ぶ。
+//
+// 本体の似た関数 a と b を入れ替えた変更は、行の差分では、a の見出しを b の見出しに、b の見出しを a の見出しに書き換える 2 つの塊になる。
+// a だけを閉じていると、閉じた印が b へ移り、利用者が閉じていない関数が閉じる。前からあった行が見出しに来たら、ほかの範囲が動いてきたと
+// みて、開く側に倒す（折りたたみの引き継ぎと同じ決め。fold.Table の Set）。
+// 外で関数の名前や引数を書き換えたときは、新しい見出しが前のバッファに無いので、閉じたまま残る。
+// 最初の行を消す塊では、残りの行が最初の行になるので開く。閉じた範囲の中の閉じた範囲も、それぞれ同じ規則で見る。
+//
+// req: FR-464
+func (bs *bufferState) openMovedFolds(b *buffer.Buffer, hunks []diff.Hunk) {
+	heads := map[string][]int{} // 書き換えた後の最初の行ごとの、範囲の今の最初の行
+	open := map[int]bool{}
+	i := 0
+	for _, start := range bs.folds.ClosedStarts() {
+		for i < len(hunks) && hunks[i].A.End <= start {
+			i++
+		}
+		if i == len(hunks) {
+			break
+		}
+		h := hunks[i]
+		if start < h.A.Start {
+			continue
+		}
+		// 範囲の最初の行は、塊の最初の行へ寄る。塊の最後の行から始まる範囲だけは、入れた行の最後の行へ動く（fold.Edit の shiftStart）。
+		line := h.B.Start
+		if start > h.A.Start && start == h.A.End-1 {
+			line = h.B.End - 1
+		}
+		if h.B.Len() == 0 {
+			open[start] = true
+		} else {
+			heads[b.Line(line)] = append(heads[b.Line(line)], start)
+		}
+	}
+	for l := 0; l < bs.buf.LineCount() && len(heads) > 0; l++ {
+		line := bs.buf.Line(l)
+		for _, start := range heads[line] {
+			open[start] = true
+		}
+		delete(heads, line) // 同じ行が繰り返すファイルで、行の数と範囲の数の積の時間がかからないようにする
+	}
+	bs.folds.OpenAt(open)
 }
 
 // reload は、ファイルでないバッファ（ポップアップの中身、入力の行、拡張機能の buffer/update など）bs の内容を、b の内容にする。
@@ -520,19 +570,24 @@ func (e *Editor) applyReload(bs *bufferState, b *buffer.Buffer, edits []buffer.E
 // tree-sitter の拡張機能が編集を 1 つずつ適用する時間が、およそ 1000 個で、全文から解析し直す時間に並ぶ（基本設計 6.1 の表）。
 const maxReloadHunks = 1000
 
-// maxReloadDiffLines は、reloadHunks が行の差分を計算する、両側の行の数の和の上限（仮）である。前後の共通の行は数えない。
-// 差分の計算はイベントループの上で行う。2026-12-24 の実測では、両側 20 万行ずつで、離れた 2 か所の変更に 1 ms、
-// 最も遅かった形（6 行のうち 2 行だけが同じ、全体の書き換え）に 183 ms かかった。
-const maxReloadDiffLines = 400_000
+// maxReloadMoves は、reloadHunks が塊ごとの編集に分ける、塊の後ろにある行の数の、すべての塊での和の上限（仮）である。
+// 行の数が変わる編集は、本体の 2 つの写しと拡張機能の写しで、後ろの行をすべて動かす。
+// 読み直しがイベントループを止める時間を 100 ms 以内にする値である。2026-12-24 の実測では、和が約 2,000 万行になる、100 万行の
+// ファイルの先頭 4 万行の 20 か所への挿入に、66 ms かかった。
+const maxReloadMoves = 20_000_000
 
-// reloadHunks は、バッファ cur の行を、読み直した b の行にする編集を、変わった行の塊ごとに分けて返す。行が同じなら空を返す。
+// maxReloadDiffLines は、reloadHunks が行の差分を計算する、両側の行の数の和の上限（仮）である。前後の共通の行は数えない。
+// 差分の計算はイベントループの上で行うので、最も遅い形でも読み直しの全体が 100 ms を超えない値にする。2026-12-24 の実測では、
+// 種類の少ない行を無作為に並べた両側 49,900 行ずつで、行の種類が 5、20、100、300、1000 のうち、最も遅い 100 種類に 66 ms かかった。
+const maxReloadDiffLines = 100_000
+
+// reloadHunks は、バッファ cur（A の側）と、読み直した b（B の側）の、変わった行の塊を、上から順に返す。行が同じなら空を返す。
 // 間の変わっていない行を編集の範囲に入れないので、その行の折りたたみ、印、診断は、読み直しの後も残る（#808）。
 //
-// 塊の数が maxReloadHunks を、差分を計算する行の数が maxReloadDiffLines を超えたら、reloadEdits と同じ 1 つの編集にする。
+// 塊の数が maxReloadHunks を、動かす行の数が maxReloadMoves を、差分を計算する行の数が maxReloadDiffLines を超えたら、
+// reloadEdits と同じく、前後の共通の行を除いた範囲の全体を 1 つの塊にする。
 // 足すだけか消すだけの変更（ログの追記など）では、差分を計算しない。
-//
-// 編集は、後ろの塊から順に並べる。編集の位置は逐次の数え方（buffer.Transaction）だが、後ろから適用すれば、前の塊の位置は cur の位置のままになる。
-func reloadHunks(cur, b *buffer.Buffer) []buffer.Edit {
+func reloadHunks(cur, b *buffer.Buffer) []diff.Hunk {
 	h := changedLines(cur, b)
 	if h.A.Len()+h.B.Len() == 0 {
 		return nil
@@ -540,15 +595,24 @@ func reloadHunks(cur, b *buffer.Buffer) []buffer.Edit {
 	hunks := []diff.Hunk{h}
 	if h.A.Len() > 0 && h.B.Len() > 0 && h.A.Len()+h.B.Len() <= maxReloadDiffLines {
 		hs := diff.Compute(diff.Text{Lines: linesOf(cur, h.A)}, diff.Text{Lines: linesOf(b, h.B)}).Hunks
-		if len(hs) <= maxReloadHunks {
-			for i := range hs {
-				hs[i].A = diff.Span{Start: hs[i].A.Start + h.A.Start, End: hs[i].A.End + h.A.Start}
-				hs[i].B = diff.Span{Start: hs[i].B.Start + h.B.Start, End: hs[i].B.End + h.B.Start}
-			}
+		moves := 0
+		for i := range hs {
+			hs[i].A = diff.Span{Start: hs[i].A.Start + h.A.Start, End: hs[i].A.End + h.A.Start}
+			hs[i].B = diff.Span{Start: hs[i].B.Start + h.B.Start, End: hs[i].B.End + h.B.Start}
+			moves += cur.LineCount() - hs[i].A.End
+		}
+		if len(hs) <= maxReloadHunks && moves <= maxReloadMoves {
 			hunks = hs
 		}
 	}
 	slideHunks(cur, b, hunks)
+	return hunks
+}
+
+// hunkEdits は、cur の行を b の行にする塊 hunks を、塊ごとの編集にして返す。
+//
+// 編集は、後ろの塊から順に並べる。編集の位置は逐次の数え方（buffer.Transaction）だが、後ろから適用すれば、前の塊の位置は cur の位置のままになる。
+func hunkEdits(cur, b *buffer.Buffer, hunks []diff.Hunk) []buffer.Edit {
 	edits := make([]buffer.Edit, 0, len(hunks))
 	for _, h := range slices.Backward(hunks) {
 		edits = append(edits, replaceLines(cur, b, h))
