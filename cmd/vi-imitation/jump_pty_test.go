@@ -48,17 +48,14 @@ func TestDefinitionJumpBackInPTY(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 	// <C-o> で a.go の g へ戻り、x で g を消して書き出す。
-	written := func(n int) func(string) bool {
-		return func(out string) bool { return strings.Count(out, "を書き込みました") >= n }
-	}
 	p.write(t, "\x0fx:w\r")
-	p.out.WaitFor(t, "a.go の書き出し", written(1))
+	p.waitScreen(t, `a.go" を書き込みました`)
 	// :ls の一覧の 2 行目に、裏のタブ（#h）として b.go が出る。
 	p.write(t, ":ls\r")
-	p.out.WaitForString(t, `#h   "`)
+	p.waitScreen(t, `#h   "`)
 	// <C-^> で b.go の TARGET へ移り、x で T を消して書き出し、<C-^> で a.go へ戻り、:qa で 2 つのタブを閉じて終わる（FR-114）。
 	p.write(t, "\r\x1ex:w\r")
-	p.out.WaitFor(t, "b.go の書き出し", written(2))
+	p.waitScreen(t, `b.go" を書き込みました`)
 	p.write(t, "\x1e:qa\r")
 	if err := p.wait(t); err != nil {
 		t.Fatalf("エディタの終了 = %v。出力: %q", err, p.out.String())
