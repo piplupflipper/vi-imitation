@@ -172,6 +172,66 @@ func (p *editorProc) wait(t *testing.T) error {
 	return nil
 }
 
+// waitScreen は、エディタの今の画面（80 列 24 行）に want が出るまで待つ。5 秒で出なければテストを失敗させる。
+//
+// 前に別の文字を描いた行に出る語は、ptytest.Capture の WaitForString でなく、これで待つ。
+// 本体は、前の画面と同じ文字のセルを書かずにカーソルを飛ばすので、生の出力では語が分かれうる。
+// どの画面との差分になるかは、続けて変わった画面をまとめて送るかどうか（時機）で変わる（#785）。
+// 今の画面だけを見るので、すぐ次の画面で消える語を待つのには使えない。
+func (p *editorProc) waitScreen(t *testing.T, want string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		out := p.out.String()
+		v := editorScreen(out)
+		if v != nil && screenHas(want)(v) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("画面に %q が出ない。画面:\n%v\n出力: %q", want, v, out)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// editorScreen は、端末への出力 out のうち、最後に代替画面に入った後のものを当てた画面を返す。代替画面に入っていなければ nil を返す。
+func editorScreen(out string) *vscreen {
+	i := strings.LastIndex(out, "\x1b[?1049h")
+	if i < 0 || strings.Contains(out[i:], "\x1b[?1049l") {
+		return nil
+	}
+	v := newVScreen(80, 24)
+	v.feed([]byte(out[i:]))
+	return v
+}
+
+// 前の画面の問いの文の "(edit)" の i と、答えの "optionId" の i が同じ列に重なると、本体は i を書かずにカーソルを飛ばす。
+// 生の出力では "optionId" が分かれても、組み立てた画面では続けて読める（#785 の CI の出力の該当の行）。
+func TestEditorScreenJoinsDiff(t *testing.T) {
+	const want = `"optionId":"allow-once"`
+	question := "\x1b[?1049h\x1b[0m\x1b[H\x1b[2J\x1b[21;1Hエージェントが権限を求めている:\x1b[21;33HEdit\x1b[21;38Hmain.go\x1b[21;46H(edit)" +
+		"\x1b[24;1H1〜2\x1b[24;6Hで選ぶか\x1b[24;15H<Esc>\x1b[24;21Hで取り消し"
+	answer := "\x1b[21;1Hpermission={\"outcome\":{\"outcome\":\"selected\",\"opt\x1b[21;50HonId\":\"allow-once\"}}" +
+		"\x1b[24;1H問いに「Allow\x1b[24;15Honce」と答えま\x1b[24;31Hた"
+	if strings.Contains(question+answer, want) {
+		t.Fatal("生の出力に続けて出ている（テストの前提）")
+	}
+	v := editorScreen(question)
+	if got, w := strings.TrimRight(v.row(20), " "), "エージェントが権限を求めている: Edit main.go (edit)"; got != w {
+		t.Errorf("問いの行 = %q, want %q", got, w)
+	}
+	v = editorScreen(question + answer)
+	if got, w := strings.TrimRight(v.row(20), " "), `permission={"outcome":{"outcome":"selected",`+want+`}}`; got != w {
+		t.Errorf("答えの行 = %q, want %q", got, w)
+	}
+	if got, w := strings.TrimRight(v.row(23), " "), "問いに「Allow once」と答えました"; got != w {
+		t.Errorf("メッセージの行 = %q, want %q", got, w)
+	}
+	if v := editorScreen(question + "\x1b[?1049l"); v != nil {
+		t.Errorf("代替画面から戻った後の画面 = %q, want nil", v)
+	}
+}
+
 // checkRestored は、エディタの終了の後に、端末の設定が起動の前と同じで、代替画面から戻る列が出たことを確かめる。
 func (p *editorProc) checkRestored(t *testing.T, before unix.Termios) {
 	t.Helper()

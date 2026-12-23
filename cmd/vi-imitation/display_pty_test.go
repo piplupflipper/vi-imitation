@@ -104,9 +104,9 @@ func TestChoiceInPTY(t *testing.T) {
 		p.out.WaitFor(t, re.String(), func(out string) bool { return re.MatchString(out) })
 	}
 	p.write(t, "1")
-	p.out.WaitForString(t, `"optionId":"allow-once"`)
+	p.waitScreen(t, `"optionId":"allow-once"`)
 	// 答えを受け付けたことを、メッセージの行に 1 行で出す（#151）。
-	p.out.WaitForString(t, "問いに「Allow")
+	p.waitScreen(t, "問いに「Allow once」と答えました")
 	p.write(t, ":q\r")
 	if err := p.wait(t); err != nil {
 		t.Fatalf("エディタの終了 = %v。出力: %q", err, p.out.String())

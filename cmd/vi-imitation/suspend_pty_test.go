@@ -277,7 +277,7 @@ func TestSuspendWithoutShellInPTY(t *testing.T) {
 		before := ptytest.Termios(t, p.tty)
 		p.out.WaitForString(t, "NORMAL")
 		p.write(t, keys)
-		p.out.WaitForString(t, "続けさせるシェルがありません")
+		p.waitScreen(t, "続けさせるシェルがありません")
 		p.write(t, "iab\x1b:w\r")
 		p.out.WaitFor(t, "続けて編集した内容の保存", func(string) bool { b, _ := os.ReadFile(path); return string(b) == "ab\n" })
 		if out := p.out.String(); strings.Contains(out, "\x1b[?1049l") {
@@ -325,9 +325,9 @@ func TestSuspendKeepsExtensionInPTY(t *testing.T) {
 		t.Errorf("続いた後の拡張機能のプロセス = %v, want %v のまま", got, ext)
 	}
 	p.write(t, `:acp.prompt {"op":"permission"}`+"\r")
-	p.out.WaitForString(t, "エージェントが権限を求めている")
+	p.waitScreen(t, "エージェントが権限を求めている")
 	p.write(t, "1")
-	p.out.WaitForString(t, `"optionId":"allow-once"`)
+	p.waitScreen(t, `"optionId":"allow-once"`) // 問いの文と同じ行に出る
 	p.write(t, ":q\r")
 	p.out.WaitFor(t, "エディタの終わり", func(out string) bool {
 		return strings.LastIndex(out, "\x1b[?1049l") > strings.LastIndex(out, "\x1b[?1049h")
