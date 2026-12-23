@@ -383,7 +383,8 @@ func (d *document) bodySpan(c *sitter.Node) span {
 	if isBracketed(c) {
 		return d.innerSpan(c)
 	}
-	keyword, clause := isKeywordDelimited(c, d.src), isClause(c, d.src)
+	n := newBlockNode(c)
+	keyword, clause := n.isKeywordDelimited(d.src), n.isClause(d.src)
 	if keyword || clause {
 		first, last, ok := ownLineChildren(c, d.src, keyword)
 		if !ok {

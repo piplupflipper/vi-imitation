@@ -708,7 +708,8 @@ func connectWith(t *testing.T, setup func(*highlighter), settings json.RawMessag
 }
 
 // connectWithProgress は、connectWith に加えて、受け取った progress/report の通り道を返す。
-func connectWithProgress(t *testing.T, setup func(*highlighter), settings json.RawMessage) (
+// others には、受け取ったすべての通知を渡す（ほかの種類の通知を確かめるテストが使う）。
+func connectWithProgress(t *testing.T, setup func(*highlighter), settings json.RawMessage, others ...func(*rpc.Notification)) (
 	*rpc.Conn, <-chan ext.DecorationSetParams, <-chan ext.MessageShowParams, <-chan ext.ProgressReportParams,
 ) {
 	t.Helper()
@@ -727,6 +728,9 @@ func connectWithProgress(t *testing.T, setup func(*highlighter), settings json.R
 	progress := make(chan ext.ProgressReportParams, 1024)
 	conn := rpc.NewConn(hostR, hostW, rpc.HandlerFuncs{
 		Notification: func(_ context.Context, n *rpc.Notification) {
+			for _, f := range others {
+				f(n)
+			}
 			if n.Method == ext.MethodProgressReport {
 				var p ext.ProgressReportParams
 				if err := json.Unmarshal(n.Params, &p); err != nil {

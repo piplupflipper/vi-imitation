@@ -105,6 +105,8 @@ type highlighter struct {
 	sticky *sticky
 	// chunk は、ブロックの範囲の罫線（chunk.go）を作って送る。trees の構文木を使う。
 	chunk *chunker
+	// folds は、折りたためる範囲（fold.go）を求めて送る。trees の構文木を使う。
+	folds *folder
 
 	// cancelFlag は、色付けのパーサー（langs と userLangs の言語の parser）の取り消しの印である（Parser.SetCancellationFlag）。
 	// halt が 1 にすると、解析中のパーサーは途中でやめる（document.parse）。C の側が解析の間に読むので、pin で動かないようにしておく。
@@ -172,6 +174,7 @@ func newHighlighter() (*highlighter, error) {
 	})
 	h.sticky = newSticky(h.trees, h.log)
 	h.chunk = newChunker(h.trees, h.log)
+	h.folds = newFolder(h.trees, h.log)
 	return h, nil
 }
 
@@ -182,7 +185,10 @@ func (h *highlighter) close() {
 	if h.objects != nil {
 		h.objects.close()
 	}
-	// 帯と罫線を作る goroutine は trees の構文木を使うので、trees より先に止める。
+	// 帯と罫線を作る goroutine と、折りたためる範囲を求める goroutine は trees の構文木を使うので、trees より先に止める。
+	if h.folds != nil {
+		h.folds.close()
+	}
 	if h.sticky != nil {
 		h.sticky.close()
 	}
@@ -218,7 +224,7 @@ func (h *highlighter) close() {
 // 拡張機能のプロセスが終わるとき（main.run）は、close ではなくこれだけを呼ぶ。
 // 構文木とパーサーの C のメモリはプロセスが終われば返るので、解放を待たない。20 万行（14 MB）の JSON では、
 // 構文木の解放（ts_tree_delete）だけで 0.6 秒かかり、本体が終わってから拡張機能が終わるまでを延ばしていた（#556 のレビュー。SIGQUIT のダンプで確かめた）。
-// 見出しの帯、罫線、テキストオブジェクトの goroutine も待たない。どれも永続の状態を持たず、テキストオブジェクトの問い合わせの goroutine は
+// 見出しの帯、罫線、折りたためる範囲、テキストオブジェクトの goroutine も待たない。どれも永続の状態を持たず、テキストオブジェクトの問い合わせの goroutine は
 // 全文の解析の途中で止まれないためである。
 // パーサの用意の goroutine は待つ。取得とビルドの途中で切ると、ロックファイルと置き場所の後始末が走らないためである（userparser.go）。
 //
@@ -254,6 +260,7 @@ func (h *highlighter) server() *server.Server {
 	h.objects.register(s)
 	h.sticky.register(s)
 	h.chunk.register(s)
+	h.folds.register(s)
 	// Server の window/change のフックは 1 つなので、見出しの帯と罫線の両方へ渡す。どちらもループの上で知らせを覚えるだけである。
 	s.OnWindowChange(func(_ context.Context, e *server.WindowChangeEvent) {
 		h.sticky.windowChanged(e.Params)
@@ -467,6 +474,7 @@ func (h *highlighter) process(id ext.BufferID, j *job) {
 		h.trees.drop(id)
 		h.sticky.parsed(id)
 		h.chunk.parsed(id)
+		h.folds.dropped(id, j.version, j.clear)
 		if j.clear {
 			h.publish(id, j.version, []ext.Decoration{})
 		}
@@ -480,8 +488,10 @@ func (h *highlighter) process(id ext.BufferID, j *job) {
 	// 編集が多いと、1 つずつ適用するより全文から解析し直すほうが速い（maxIncrementalEdits の doc）。色の結果は同じである。
 	// 全文の送り直し（reset）の後の編集が多いときも、送り直しの全文は解析せずに、最後の全文から 1 回だけ解析する。
 	full := len(j.edits) > maxIncrementalEdits
+	// whole は、全文から解析し直したので、前の構文木からの編集が分からないことを表す（folder.parsed）。
+	whole := j.reset != nil || full
 	var err error
-	if j.reset != nil || full {
+	if whole {
 		src, lang := j.reset, j.lang
 		if full {
 			src = j.latest
@@ -507,6 +517,7 @@ func (h *highlighter) process(id ext.BufferID, j *job) {
 			h.log.Printf("buffer %d: %v; reparsing the whole text", id, err)
 			h.wholeParses.Add(1)
 			err = d.reset(j.latest.Text())
+			whole, d.lineEdits = true, nil
 		}
 	}
 	if err != nil || d.tree == nil {
@@ -518,6 +529,8 @@ func (h *highlighter) process(id ext.BufferID, j *job) {
 	h.trees.put(id, j.version, d)
 	h.sticky.parsed(id)
 	h.chunk.parsed(id)
+	h.folds.parsed(id, j.version, d.lineEdits, whole)
+	d.lineEdits = nil
 	if h.stopping() {
 		return
 	}

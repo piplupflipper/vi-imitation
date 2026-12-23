@@ -61,29 +61,80 @@ var joinFields = []string{"body", "consequence", "alternative"}
 // isRoot は、n が構文木の根のノードかどうかを返す。
 func isRoot(n *sitter.Node) bool { return n.Parent() == nil }
 
-// isContainer は、n が容れ物かどうかを返す（この節の初めのコメント）。src は全文である。
-func isContainer(n *sitter.Node, src []byte) bool {
-	if !n.IsNamed() || n.IsExtra() || isRoot(n) {
-		return false
+// blockNode は、まとまりの規則（isContainer、isClause、joins）で見るノードと、その親である。
+//
+// tree-sitter のノードは親を持たず、Node.Parent は呼ぶたびに根から降り直す。規則は親とその親を何度も見るので、
+// たどった親と、親について 1 回求めた答えを覚える。覚えないと、深い入れ子と長い並びの列挙（multilineBlocks）が、深さと並びの長さの 2 乗の時間になる。
+type blockNode struct {
+	sitter.Node
+	// up は親である。upKnown が false なら、まだ求めていない（parent が求める）。根では nil である。
+	up      *blockNode
+	upKnown bool
+	// container、bracketed、keyword は、isContainer、isBracketed、isKeywordDelimited の答えである。nil なら、まだ求めていない。
+	container, bracketed, keyword *bool
+}
+
+// newBlockNode は、親を求めていない n の blockNode を返す。
+func newBlockNode(n *sitter.Node) *blockNode { return &blockNode{Node: *n} }
+
+// child は、n の子 c の blockNode を返す。
+func (n *blockNode) child(c *sitter.Node) *blockNode {
+	return &blockNode{Node: *c, up: n, upKnown: true}
+}
+
+// parent は、n の親を返す。根なら nil である。
+func (n *blockNode) parent() *blockNode {
+	if !n.upKnown {
+		if p := n.Parent(); p != nil {
+			n.up = newBlockNode(p)
+		}
+		n.upKnown = true
 	}
-	return isBracketed(n) || inField(n, bodyFields) || isKeywordDelimited(n, src) || isClause(n, src)
+	return n.up
+}
+
+// isBracketed は、関数 isBracketed の答えを覚えて返す。
+func (n *blockNode) isBracketed() bool {
+	if n.bracketed == nil {
+		v := isBracketed(&n.Node)
+		n.bracketed = &v
+	}
+	return *n.bracketed
+}
+
+// isKeywordDelimited は、関数 isKeywordDelimited の答えを覚えて返す。
+func (n *blockNode) isKeywordDelimited(src []byte) bool {
+	if n.keyword == nil {
+		v := isKeywordDelimited(&n.Node, src)
+		n.keyword = &v
+	}
+	return *n.keyword
+}
+
+// isContainer は、n が容れ物かどうかを返す（この節の初めのコメント）。src は全文である。
+func (n *blockNode) isContainer(src []byte) bool {
+	if n.container == nil {
+		v := n.IsNamed() && !n.IsExtra() && n.parent() != nil &&
+			(n.isBracketed() || n.inField(bodyFields) || n.isKeywordDelimited(src) || n.isClause(src))
+		n.container = &v
+	}
+	return *n.container
 }
 
 // isClause は、n が予約語で閉じる容れ物の中の節（bash の elif と else、Lua の elseif と else）かどうかを返す（この節の初めのコメントの 4）。
 // 親が予約語で閉じる容れ物（括弧の容れ物を除く）で、n が行の最初から予約語で始まり、n の最初の行の後に、行の最初から始まる名前を持つ子があるものである。
 // 節は、親の if の全体のまとまりに入り（joins）、中身はその節の本体の行だけである（bodySpan）。
 // 括弧の容れ物（Go の switch { ... }）の中の case は節にしない（switch の中身を選ぶ。PR #377 のレビューの必須 1）。
-func isClause(n *sitter.Node, src []byte) bool {
-	p := n.Parent()
-	if p == nil || !n.IsNamed() || n.IsExtra() || !startsLine(n, src) || isBracketed(p) || !isKeywordDelimited(p, src) || isKeywordDelimited(n, src) {
+func (n *blockNode) isClause(src []byte) bool {
+	p := n.parent()
+	if p == nil || !n.IsNamed() || n.IsExtra() || !startsLine(&n.Node, src) || p.isBracketed() || !p.isKeywordDelimited(src) || n.isKeywordDelimited(src) {
 		return false
 	}
-	first := firstNonExtraChild(n)
+	first := firstNonExtraChild(&n.Node)
 	if first == nil || first.IsNamed() {
 		return false
 	}
-	_, _, ok := ownLineChildren(n, src, false)
-	return ok
+	return hasOwnLineChild(&n.Node, src)
 }
 
 // isBracketed は、n が括弧の容れ物の形（最初の子が名前を持たず、開き括弧があり、最後の子が対応する閉じ括弧）かどうかを返す。
@@ -92,13 +143,20 @@ func isBracketed(n *sitter.Node) bool {
 	if first == nil || last == nil || first.IsNamed() || last.IsNamed() || first.Id() == last.Id() {
 		return false
 	}
-	for i := range n.ChildCount() {
-		c := n.Child(i)
+	closer := last.Kind()
+	if closer != "}" && closer != "]" {
+		// 子の多い並び（1 万行の呼び出しの引数）で、開き括弧を最後の子まで探さない。
+		return false
+	}
+	cursor := n.Walk()
+	defer cursor.Close()
+	for ok := cursor.GotoFirstChild(); ok; ok = cursor.GotoNextSibling() {
+		c := cursor.Node()
 		if c.IsExtra() || c.IsNamed() {
 			continue
 		}
 		if want, ok := openers[c.Kind()]; ok {
-			return last.Kind() == want && c.Id() != last.Id()
+			return closer == want && c.Id() != last.Id()
 		}
 	}
 	return false
@@ -113,8 +171,25 @@ func isKeywordDelimited(n *sitter.Node, src []byte) bool {
 	if last.StartPosition().Row <= n.StartPosition().Row || !startsLine(last, src) {
 		return false
 	}
-	_, _, ok := ownLineChildren(n, src, false)
-	return ok
+	return hasOwnLineChild(n, src)
+}
+
+// startsOwnLine は、n の子 c が、n の最初の行の後で行の最初から始まるかを返す。
+func startsOwnLine(n, c *sitter.Node, src []byte) bool {
+	return c.StartPosition().Row != n.StartPosition().Row && startsLine(c, src)
+}
+
+// hasOwnLineChild は、n の最初の行の後に、行の最初から始まる名前を持つ子（コメントのような extra を除く）があるかを返す。
+// 見つけたらやめるので、子の多いノードでも、すべての子は見ない。
+func hasOwnLineChild(n *sitter.Node, src []byte) bool {
+	cursor := n.Walk()
+	defer cursor.Close()
+	for ok := cursor.GotoFirstChild(); ok; ok = cursor.GotoNextSibling() {
+		if c := cursor.Node(); c.IsNamed() && !c.IsExtra() && startsOwnLine(n, c, src) {
+			return true
+		}
+	}
+	return false
 }
 
 // ownLineChildren は、予約語で閉じる容れ物か節 n の中身の行（最初と最後の行）を返す。
@@ -124,16 +199,17 @@ func ownLineChildren(n *sitter.Node, src []byte, stopAtClause bool) (first, last
 	cursor := n.Walk()
 	defer cursor.Close()
 	children := n.NamedChildren(cursor)
+	parent := newBlockNode(n)
 	for i := range children {
 		c := &children[i]
 		if c.IsExtra() {
 			continue
 		}
-		if stopAtClause && isClause(c, src) {
+		if stopAtClause && parent.child(c).isClause(src) {
 			break
 		}
 		if !ok {
-			if !startsLine(c, src) || c.StartPosition().Row == n.StartPosition().Row {
+			if !startsOwnLine(n, c, src) {
 				continue
 			}
 			first, ok = c.StartPosition().Row, true
@@ -149,8 +225,8 @@ func ownLineChildren(n *sitter.Node, src []byte, stopAtClause bool) (first, last
 
 // inField は、n が親の fields のどれかのフィールドの子かどうかを返す。
 // 同じフィールドの子が複数ありうる（Python の elif と else の alternative）ので、最初の子が n でなければ、そのフィールドの子をすべて見る。
-func inField(n *sitter.Node, fields []string) bool {
-	p := n.Parent()
+func (n *blockNode) inField(fields []string) bool {
+	p := n.parent()
 	if p == nil {
 		return false
 	}
@@ -192,26 +268,27 @@ func lastNonExtraChild(n *sitter.Node) *sitter.Node {
 	return nil
 }
 
-// joins は、ノード cur から親 p へたどって、まとまりの全体を広げてよいかを返す（この節の初めのコメント）。src は全文である。
-// 同じ行で始まる親のうち、cur と同じ位置で始まって cur の後の行へ続く親（Go の statement_list のような、cur を最初の要素に持つ並び）には広げない。
-// cur と同じ位置で始まり、cur と同じ行で終わる親（defer func() {...}() の呼び出し）には広げる。
-func joins(p, cur *sitter.Node, src []byte) bool {
-	if isRoot(p) {
+// joins は、ノード n から親へたどって、まとまりの全体を広げてよいかを返す（この節の初めのコメント）。src は全文である。
+// 同じ行で始まる親のうち、n と同じ位置で始まって n の後の行へ続く親（Go の statement_list のような、n を最初の要素に持つ並び）には広げない。
+// n と同じ位置で始まり、n と同じ行で終わる親（defer func() {...}() の呼び出し）には広げる。
+func (n *blockNode) joins(src []byte) bool {
+	p := n.parent()
+	if p == nil || p.parent() == nil {
 		return false
 	}
-	if inField(cur, joinFields) || isClause(cur, src) {
+	if n.inField(joinFields) || n.isClause(src) {
 		return true
 	}
-	if isContainer(p, src) {
+	if p.isContainer(src) {
 		return false
 	}
-	if p.EndByte() == cur.EndByte() && !startsLine(cur, src) {
+	if p.EndByte() == n.EndByte() && !startsLine(&n.Node, src) {
 		return true
 	}
-	if p.StartPosition().Row != cur.StartPosition().Row {
+	if p.StartPosition().Row != n.StartPosition().Row {
 		return false
 	}
-	return p.StartByte() < cur.StartByte() || p.EndPosition().Row == cur.EndPosition().Row
+	return p.StartByte() < n.StartByte() || p.EndPosition().Row == n.EndPosition().Row
 }
 
 // startsLine は、n がその行の最初の文字（字下げの空白とタブの後）から始まるかどうかを返す。
@@ -230,12 +307,11 @@ func startsLine(n *sitter.Node, src []byte) bool {
 }
 
 // blockNodeOf は、容れ物 c を持つまとまりの全体のノードを返す。
-func blockNodeOf(c *sitter.Node, src []byte) sitter.Node {
-	cur := *c
-	for p := cur.Parent(); p != nil && joins(p, &cur, src); p = cur.Parent() {
-		cur = *p
+func blockNodeOf(c *blockNode, src []byte) *blockNode {
+	for c.joins(src) {
+		c = c.parent()
 	}
-	return cur
+	return c
 }
 
 // blocksAt は、全文 src の構文木 tree で範囲 q を全体に含むまとまりを、内側から外側の順に返す。
@@ -247,26 +323,29 @@ func blockNodeOf(c *sitter.Node, src []byte) sitter.Node {
 func blocksAt(tree *sitter.Tree, src []byte, q span) []block {
 	root := tree.RootNode()
 	leaf := root.DescendantForByteRange(uint(q.start), uint(q.end))
+	if leaf == nil {
+		return nil
+	}
 	var blocks []block
 	index := map[uintptr]int{}
-	add := func(c *sitter.Node) {
+	add := func(c *blockNode) {
 		u := blockNodeOf(c, src)
-		if s := nodeSpan(&u); s.start > q.start || s.end < q.end {
+		if s := nodeSpan(&u.Node); s.start > q.start || s.end < q.end {
 			return
 		}
 		i, ok := index[u.Id()]
 		if !ok {
 			i = len(blocks)
 			index[u.Id()] = i
-			blocks = append(blocks, block{node: u})
+			blocks = append(blocks, block{node: u.Node})
 		}
 		if !slices.ContainsFunc(blocks[i].bodies, func(b sitter.Node) bool { return b.Id() == c.Id() }) {
-			blocks[i].bodies = append(blocks[i].bodies, *c)
+			blocks[i].bodies = append(blocks[i].bodies, c.Node)
 		}
 	}
-	var prev *sitter.Node
-	for n := leaf; n != nil && !isRoot(n); prev, n = n, n.Parent() {
-		if isContainer(n, src) {
+	var prev *blockNode
+	for n := newBlockNode(leaf); n.parent() != nil; prev, n = n, n.parent() {
+		if n.isContainer(src) {
 			add(n)
 		}
 		containersUnder(n, prev, src, add)
@@ -281,12 +360,66 @@ func blocksAt(tree *sitter.Tree, src []byte, q span) []block {
 	return blocks
 }
 
+// multilineBlocks は、全文 src の構文木 tree の、2 行以上にわたるまとまりの全体のノードを、文書の全体から集めて visit に渡す。
+// 折りたためる範囲（fold.go）が使う。同じノードを 2 回渡すことがある。
+//
+// まとまりは、blocksAt と同じ関数（isContainer、joins、blockNodeOf、containersUnder）で決める。文書のどの位置で blocksAt を呼んでも、
+// 返るまとまりのうち 2 行以上のものは、ここで渡すものに含まれ、その逆も成り立つ。
+//
+// 2 行以上のまとまりは 2 行以上のノードなので、1 行に収まるノードの中へは降りない（1 行の要素が並ぶ大きい JSON で、葉まで見ないため）。
+// 1 行に収まる容れ物が 2 行以上のまとまりに広がるもの（引数が複数行で、本体が { return } の関数）は、まとまりの側から containersUnder で探す。
+// 親へ広がるノードでは探さない。広がった先の親で探すためである。
+//
+// longLeaf は、2 行以上にわたる、子を持たないノード（コメント、文字列の中身）があるかである。
+// cancel が真を返したら途中でやめ、ok が false になる。cancel は nil でもよい。
+//
+// req: FR-470
+func multilineBlocks(tree *sitter.Tree, src []byte, cancel func() bool, visit func(*sitter.Node)) (longLeaf, ok bool) {
+	root := &blockNode{Node: *tree.RootNode(), upKnown: true}
+	cursor := root.Walk()
+	defer cursor.Close()
+	// walk は、cursor の指すノード parent の子を順に見る。戻るとき、cursor は parent を指す。
+	var walk func(parent *blockNode) bool
+	walk = func(parent *blockNode) bool {
+		if cancel != nil && cancel() {
+			return false
+		}
+		if !cursor.GotoFirstChild() {
+			longLeaf = longLeaf || parent != root
+			return true
+		}
+		defer cursor.GotoParent()
+		for {
+			if c := cursor.Node(); c.EndPosition().Row > c.StartPosition().Row {
+				n := parent.child(c)
+				if n.isContainer(src) {
+					visit(&blockNodeOf(n, src).Node)
+				} else if !n.joins(src) {
+					found := false
+					containersUnder(n, nil, src, func(*blockNode) { found = true })
+					if found {
+						visit(&n.Node)
+					}
+				}
+				if !walk(n) {
+					return false
+				}
+			}
+			if !cursor.GotoNextSibling() {
+				return true
+			}
+		}
+	}
+	ok = walk(root)
+	return longLeaf, ok
+}
+
 // containersUnder は、ノード n を全体に含みうる容れ物（n から子へ、joins の逆にたどって着く容れ物）を add に渡す。
 // skip は、n の子のうち、祖先として別にたどる子で、たどらない。nil なら全部の子をたどる。src は全文である。
 //
 // 子の多いノード（文の並び）で全部の子を見ないように、joins の当たりうる子だけを見る。
 // n と同じ行で始まる子（子は始まりの順に並ぶので先頭から続く）と、最後の子（n と同じ位置で終わりうる）と、joinFields のフィールドの子である。
-func containersUnder(n, skip *sitter.Node, src []byte, add func(*sitter.Node)) {
+func containersUnder(n, skip *blockNode, src []byte, add func(*blockNode)) {
 	var cands []*sitter.Node
 	count := n.ChildCount()
 	row := n.StartPosition().Row
@@ -313,12 +446,13 @@ func containersUnder(n, skip *sitter.Node, src []byte, add func(*sitter.Node)) {
 		cursor.Close()
 	}
 	seen := map[uintptr]bool{}
-	for _, c := range cands {
-		if seen[c.Id()] || c.IsExtra() || skip != nil && c.Id() == skip.Id() || !joins(n, c, src) {
+	for _, cand := range cands {
+		c := n.child(cand)
+		if seen[c.Id()] || c.IsExtra() || skip != nil && c.Id() == skip.Id() || !c.joins(src) {
 			continue
 		}
 		seen[c.Id()] = true
-		if isContainer(c, src) {
+		if c.isContainer(src) {
 			add(c)
 			continue
 		}

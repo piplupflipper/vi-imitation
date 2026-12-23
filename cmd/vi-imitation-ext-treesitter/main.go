@@ -29,6 +29,9 @@
 // 設定の chunk で有効にすると、同じ window/change で、カーソルを含むブロックの範囲を、行頭の字下げに重ねる罫線
 // （virtualText/set の overlay）で示す（chunk.go。hlchunk.nvim に当たる）。罫線は、罫線を作る goroutine で決めて送る。
 //
+// 解析が終わるたびに、文書の全体の複数行の構文のまとまりを、折りたためる範囲として fold/set で送る（fold.go。FR-470）。
+// 範囲は、範囲を求める goroutine で求める。開閉の状態は本体が持つ。
+//
 // ほかの言語は、利用者の設定（extensions.settings.treesitter.parsers。settings.go の parserSpec）に並べたパーサを、
 // そのファイルの種類のバッファを初めて開いたときに git で取得し、C コンパイラで共有ライブラリにビルドし、dlopen で読み込む（FR-142。parsers.go と internal/tsparser）。
 // 取得したコミットはロックファイルに記録し、次からは同じコミットとビルドしたものを使う。
