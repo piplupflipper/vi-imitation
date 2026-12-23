@@ -31,12 +31,26 @@ const (
 	// HitChild は、切り替えの部品（Float.Switcher。FR-269）の見出しの行の、子の見出しの上である。Child はその子の添字である。
 	// 見出しの行の見出しの無い列は HitNone である（FR-185 の例外は子の見出しだけ）。
 	HitChild
+	// HitConsoleOutput は、書き足すテキストと入力の行の組（Float.Console。FR-472）の出力の行の上である。Line、Col、Below は出力の位置
+	// （HitText と同じ）である。窓の左右の余白の列は、本文の端の列として数える。
+	HitConsoleOutput
+	// HitConsoleSeparator は、組の出力と入力の行の間の区切りの行の上である（ホイールで出力を送るだけの場所）。
+	HitConsoleSeparator
+	// HitConsoleInput は、組の入力の行の上である。Line は 0 で、Col は入力の行の表示の列（横のスクロールの位置を足したもの）である。
+	// 前置き（Console.Prompt）と左の余白の列の上は、入力の行の先頭（Col が 0）にする。
+	HitConsoleInput
 )
+
+// Console は、a が書き足すテキストと入力の行の組の行（出力、区切りの行、入力の行）の上かを返す。
+func (a HitArea) Console() bool {
+	return a == HitConsoleOutput || a == HitConsoleSeparator || a == HitConsoleInput
+}
 
 // Hit は、画面の位置にあるもの（Renderer.HitTest の結果）である。
 type Hit struct {
 	Area HitArea
-	// Line は、Area が HitText か HitFloat か HitBand のときの、バッファの行（0 から数える）である。HitBand では、帯の下に隠れた本文の行である。
+	// Line は、Area が HitText か HitFloat か HitBand か HitConsoleOutput か HitConsoleInput のときの、バッファの行（0 から数える）である。
+	// HitBand では、帯の下に隠れた本文の行である。
 	// 最後の行より下の "~" の行は最後の行に、見比べの詰め物の行はその下の行（無ければ上の行）にする。
 	// Area が HitScrollbar のときは、その行のセルに割り付けたバッファの行の範囲の最初の行である（drawScrollbar の割り付け。
 	// 範囲は [Line, LineEnd)）。
@@ -60,7 +74,7 @@ type Hit struct {
 	// ThumbRow は、Area が HitScrollbar のときの、直前の Render が描いたつまみの最初の行（表示領域の中の行）である。
 	// つまみを押した位置とつまみの最初の行の差を、ドラッグの間に保つために使う（FR-210）。
 	ThumbRow int
-	// Col は、Area が HitText か HitFloat か HitBand のときの、行の表示の列（0 から数える）である。
+	// Col は、Area が Line と同じ種類のときの、行の表示の列（0 から数える）である。
 	// 行を折り返さないときは行の先頭からの列（横のスクロールの位置を足したもの）、折り返すときは WrapLines の列
 	// （見た目の行の番号 × 本文の幅 + 見た目の行の中の列）で、どちらも望みの列（internal/command の State の want）と同じ数え方である。
 	// 印の列と行番号の列は、本文の左の端の列として数える。
@@ -114,10 +128,24 @@ type hitState struct {
 	bandLines []int
 	// children は、切り替えの部品の見出しの行に描いた子の見出しの場所である（drawSwitcher）。
 	children []childSpan
+	// console は、書き足すテキストと入力の行の組の行の場所である（drawConsole）。
+	console consoleHits
+}
+
+// consoleHits は、直前の Render が描いた書き足すテキストと入力の行の組の行の場所である（hitState.console）。
+// どの矩形も窓の左右の余白の列を含む。描いていない行の矩形は高さが 0 である。
+type consoleHits struct {
+	// out、sep、in は、出力、区切りの行、入力の行の場所である。
+	out, sep, in rect
+	// outLeft と inLeft は、出力と入力の行の本文の左の端の列（余白と前置きの次の列）である。
+	outLeft, inLeft int
+	// covers は、組の窓までの hitState.covers の数である。これより後の窓（補完の一覧など）は、組の上に重なっている。
+	covers int
 }
 
 // reset は、h を空にする。
 func (h *hitState) reset() {
+	h.console = consoleHits{}
 	h.band, h.bandLines = rect{}, h.bandLines[:0]
 	h.lines, h.floatOK, h.barOK = 0, false, false
 	h.covers, h.tabs, h.children = h.covers[:0], h.tabs[:0], h.children[:0]
@@ -142,14 +170,17 @@ func (h *hitState) cover(row, x, n, w int) {
 // 直前の Render が描いた帯（FR-237）の、バッファの行に当たる行は、浮かべた窓とスクロールバーのつまみと印の下でなければ
 // HitBand にする（FR-238）。clamp が HitText なら、帯の上も本文として解く。
 // 直前の Render が描いた切り替えの部品の見出しの行の子の見出しは、窓の中でも HitChild にする（FR-269。FR-185 の例外）。
+// 直前の Render が描いた書き足すテキストと入力の行の組の出力、区切りの行、入力の行は、上に重ねた窓（補完の一覧など）の下でなければ
+// HitConsoleOutput、HitConsoleSeparator、HitConsoleInput にする（FR-472）。clamp が HitConsoleOutput か HitConsoleInput なら、
+// HitFloat と同じく、位置をその中へ寄せて解く。
 //
-// req: FR-181, FR-182, FR-185, FR-189, FR-210, FR-238
+// req: FR-181, FR-182, FR-185, FR-189, FR-210, FR-238, FR-472
 func (r *Renderer) HitTest(row, col int, clamp HitArea) Hit {
 	none := Hit{Area: HitNone, Tab: -1}
 	if !r.rendered || r.Width <= 0 || r.Height <= 0 {
 		return none
 	}
-	if clamp == HitText || clamp == HitFloat || clamp == HitScrollbar {
+	if clamp == HitText || clamp == HitFloat || clamp == HitScrollbar || clamp == HitConsoleOutput || clamp == HitConsoleInput {
 		row, col = min(max(row, 0), r.Height-1), min(max(col, 0), r.Width-1)
 	}
 	if r.tabRows > 0 && row >= 0 && row < r.tabRows && clamp == HitNone {
@@ -169,16 +200,24 @@ func (r *Renderer) HitTest(row, col int, clamp HitArea) Hit {
 			return none
 		}
 		return Hit{Area: HitScrollbar, Tab: -1, Mark: -1, MarkFirst: -1, MarkLast: -1, Row: row - r.hits.bar.top, ThumbRow: r.hits.barThumb}
-	case HitNone, HitTabLine, HitStatusLine, HitCommandLine, HitBand, HitChild:
+	case HitConsoleOutput, HitConsoleInput:
+		return r.hitConsoleText(clamp, row, col)
+	case HitNone, HitTabLine, HitStatusLine, HitCommandLine, HitBand, HitChild, HitConsoleSeparator:
 	}
 	if h, ok := r.hitFloat(row, col, false); ok {
 		return h
+	}
+	if r.hits.overConsole(row, col) {
+		return none
 	}
 	for _, s := range r.hits.children {
 		// 切り替えの部品の見出しの行の子の見出しは、窓（covers）の中でも、押すとその子に切り替える場所として返す（FR-185 の例外）。
 		if row == s.row && col >= s.from && col < s.to {
 			return Hit{Area: HitChild, Tab: -1, Child: s.index}
 		}
+	}
+	if h, ok := r.hitConsole(row, col); ok {
+		return h
 	}
 	for _, b := range r.hits.covers {
 		if b.contains(row, col) {
@@ -264,6 +303,65 @@ func (r *Renderer) hitFloat(row, col int, clamp bool) (Hit, bool) {
 	h.Area, h.Over = HitFloat, over
 	return h, true
 }
+
+// overConsole は、row 行目の col 列目が、書き足すテキストと入力の行の組の窓より後に重ねて描いた窓（入力の行の補完の一覧など）の上かを返す。
+// 補完の一覧は、組の出力のほかに、切り替えの部品の見出しの行にも重なる（drawConsoleMenu）。組を描いていなければ false である。
+func (h *hitState) overConsole(row, col int) bool {
+	if h.console.in.h == 0 {
+		return false
+	}
+	for _, b := range h.covers[h.console.covers:] {
+		if b.contains(row, col) {
+			return true
+		}
+	}
+	return false
+}
+
+// hitConsole は、row 行目の col 列目（タブの行を除いた座標）が、書き足すテキストと入力の行の組の出力、区切りの行、入力の行の上なら、
+// その位置を ok を true にして返す。組の上に重ねて描いた窓の上（overConsole）は、先に除いてから呼ぶ。
+//
+// req: FR-472
+func (r *Renderer) hitConsole(row, col int) (Hit, bool) {
+	c := &r.hits.console
+	switch {
+	case c.out.contains(row, col):
+		return r.hitConsoleText(HitConsoleOutput, row, col), true
+	case c.sep.contains(row, col):
+		return Hit{Area: HitConsoleSeparator, Tab: -1}, true
+	case c.in.contains(row, col):
+		return r.hitConsoleText(HitConsoleInput, row, col), true
+	}
+	return Hit{}, false
+}
+
+// hitConsoleText は、row 行目の col 列目を、組の出力（area が HitConsoleOutput）か入力の行（HitConsoleInput）の中へ寄せて解く。
+// 描いていなければ HitNone を返す。
+func (r *Renderer) hitConsoleText(area HitArea, row, col int) Hit {
+	none := Hit{Area: HitNone, Tab: -1}
+	c := &r.hits.console
+	b, left, sub := c.out, c.outLeft, r.floatList
+	if area == HitConsoleInput {
+		b, left, sub = c.in, c.inLeft, r.float
+	}
+	if b.h <= 0 || sub == nil {
+		return none
+	}
+	at := min(max(row, b.top), b.top+b.h-1)
+	h := sub.hitText(at-b.top, min(max(col-left, 0), sub.Width-1), false)
+	if h.Area != HitText {
+		return none
+	}
+	if area == HitConsoleInput && col < left {
+		h.Col = 0 // 前置きの上は、横にスクロールしていても入力の行の先頭にする
+	}
+	h.Area, h.Over = area, row-at
+	return h
+}
+
+// ConsoleOutputRows は、直前の Render が描いた書き足すテキストと入力の行の組の、出力の行数を返す。
+// 組を描いていないか、窓が低くて出力の行が無ければ 0 である（ホイールで出力を送るかを決めるのに使う。internal/editor。FR-472）。
+func (r *Renderer) ConsoleOutputRows() int { return r.hits.console.out.h }
 
 // hitText は、表示領域の row 行目の col 列目にあるバッファの位置を返す。clamp なら、位置を表示領域の中へ寄せる。
 func (r *Renderer) hitText(row, col int, clamp bool) Hit {

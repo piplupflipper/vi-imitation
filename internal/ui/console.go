@@ -15,8 +15,9 @@ package ui
 // 狭い画面では、まず区切りの行を、次に出力を、次に見出しの行を減らし、入力の行は 1 列でも残す。前置きが入力の行の幅を超えるときは、
 // 入力の 1 列を残して前置きの右を切る。入力の行を置けないほど狭いときは描かない。
 // 端末のカーソルは、Float.Focused なら、Console.OutputFocused に従って出力か入力の行のカーソルに置く。
+// マウスの出来事の位置を解くために、出力、区切りの行、入力の行の場所を残す（hitState.console。FR-472）。
 //
-// req: FR-274
+// req: FR-274, FR-472
 func (r *Renderer) drawConsole(g *Grid, theme Theme, fl *Float) (Cursor, bool) {
 	con := fl.Console
 	chars, bordered := r.border()
@@ -65,8 +66,15 @@ func (r *Renderer) drawConsole(g *Grid, theme Theme, fl *Float) (Cursor, bool) {
 	top := (textRows-boxH-2*b)/2 + b
 	x0 := max((r.Width-boxW-2*b)/2, 0) + b
 	r.useFloatSubs(fl)
-	// 窓の中は、マウスで操作しない（mouse.go。窓の場所だけを残す。ファインダーと同じ）。
+	// 枠線と見出しの行は、マウスで操作しない。出力、区切りの行、入力の行の場所は、下で残す（mouse.go の hitConsole。FR-472）。
 	r.hits.cover(top-b, x0-b, boxH+2*b, boxW+2*b)
+	outTop := top + head
+	r.hits.console = consoleHits{
+		out:     rect{top: outTop, left: x0, h: outRows, w: boxW},
+		sep:     rect{top: outTop + outRows, left: x0, h: sep, w: boxW},
+		in:      rect{top: outTop + outRows + sep, left: x0, h: 1, w: boxW},
+		outLeft: x0 + 1, inLeft: x0 + 1 + promptW, covers: len(r.hits.covers),
+	}
 	in, out := r.float, r.floatList
 	in.Width, in.Height = innerW-promptW, 1+2
 	out.Width, out.Height = innerW, outRows+2
@@ -122,7 +130,6 @@ func (r *Renderer) drawConsole(g *Grid, theme Theme, fl *Float) (Cursor, bool) {
 		r.drawSwitcher(g, theme, fl.Switcher, row, x0, x0+boxW, a)
 		row++
 	}
-	outTop := row
 	lines := 1
 	if outView.Text != nil {
 		lines = outView.Text.LineCount()
@@ -211,6 +218,8 @@ func (r *Renderer) drawConsoleMenu(g *Grid, theme Theme, m *CompletionMenu, view
 	if p.scrollbar {
 		rt++
 	}
+	// 一覧の上は、コマンドラインの補完の一覧と同じく、マウスで操作しない（下の出力と見出しの行にも解かない。mouse.go の overConsole。FR-472）。
+	r.hits.cover(p.top, l, p.height, rt-l)
 	r.drawCompletionRows(g, theme, m, p, l, rt, Attr{})
 	// 選んでいる候補は、色だけでなく、項目の左の空白の列の印 consoleMenuMark でも示す（色を出せない端末でも見分けるため。
 	// PR #428 のレビューの推奨 4）。項目が窓の左の端から始まり、左の空白の列が無ければ印を置かない。

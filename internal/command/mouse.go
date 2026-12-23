@@ -5,6 +5,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/command/target"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/option"
+	"github.com/piplupflipper/vi-imitation/internal/scroll"
 )
 
 // MouseKind は、マウスの出来事の位置にあるものの種類である（Mouse.Target）。
@@ -74,6 +75,9 @@ type Mouse interface {
 	// HoldScrollbarThumb は、表示領域の最初の行が line の間、次からの描画がつまみの最初の行を row 行目に描くようにする
 	// （ドラッグの間に、つまみをマウスの行に置く。FR-210）。
 	HoldScrollbarThumb(row, line int)
+	// Wheel は、縦のホイールを回した位置が、呼び出し側が送る先を決める部品（書き足すテキストと入力の行の組。FR-472）の上なら、
+	// 送る先の State の ScrollWheelTail を呼び、true を返す。そうでなければ何もせずに false を返す。
+	Wheel(down bool) bool
 }
 
 // HorizontalViewport は、行を折り返さないときに横の位置も動かせる表示領域である（ホイールの横のスクロール。FR-182）。
@@ -505,11 +509,22 @@ func (s *State) mouseSelect(line bool) error {
 // （Neovim 0.12.5 の mousescroll=ver:3 の既定と同じく、カーソルが表示領域から出たら、余白を残した端の行へ移す）、
 // ビジュアルモードでは選択の端も動き、インサートモードではインサートモードのまま、カーソルが動いたときだけ入力を区切る。
 // 0 行の設定と、ほかの部品の位置（タブの行、枠線など）では何もしない。
+// 書き足すテキストと入力の行の組の上では、送る先（出力）が、キーを受けたこの State と違うことがあるので、呼び出し側に送らせる（Mouse.Wheel）。
 //
 // req: FR-182
 func (s *State) mouseScroll(down bool) error {
-	n := s.optionInt(option.MouseScrollLines)
-	if s.Mouse == nil || n <= 0 || !s.Mouse.Target(false).scrollable() {
+	if s.Mouse == nil || s.Mouse.Wheel(down) || !s.Mouse.Target(false).scrollable() {
+		return nil
+	}
+	return s.scrollWheel(down, s.optionInt(option.MouseScrollLines))
+}
+
+// scrollWheel は、この State の表示領域を、ホイールで n 行だけ下（down が true）か上へ送る（mouseScroll の送る部分）。
+// マウスの位置は見ない。n が 0 以下なら何もしない。
+//
+// req: FR-182
+func (s *State) scrollWheel(down bool, n int) error {
+	if n <= 0 {
 		return nil
 	}
 	old := s.cursor
@@ -520,6 +535,64 @@ func (s *State) mouseScroll(down bool) error {
 		s.afterInsertMove(old)
 	}
 	return nil
+}
+
+// ScrollWheelTail は、末尾を見続ける表示領域（カーソルが最後の行にある間だけ、書き足しに追従する。FR-272）を、ホイール 1 回の分だけ
+// 下（down が true）か上へ送る（FR-472）。送り方はほかのバッファのホイール（scrollWheel）と同じだが、下へは、最後の行が表示領域の
+// 一番下の行に見える位置までしか送らない（linesToTail）。既にその位置より下まで送ってあれば、下へのホイールで表示領域を動かさない
+// （引き戻さない）。0 行の設定では何もしない。
+//
+// focused は、キーのフォーカスがこの State にあるかである。フォーカスがあれば、読んでいるカーソルを最後の行へ飛ばさない。
+// フォーカスが無ければ、送った後に最後の行が見えているかでカーソルの行を決める。
+//
+//   - 下へ送って最後の行が見えたら、カーソルを最後の行へ置く（追従を続ける）
+//   - 上へ送っても最後の行が見えていれば、最後の行にあったカーソルを最後の行に残す（余白の分だけ上へ動かさない）
+//   - 最後の行が見えなくなったら、カーソルは scrollWheel が表示領域の中の行へ動かしている（追従を止める）
+//
+// 置き直しても表示領域は動かさない。カーソルの列は、望みの列で決める。
+//
+// req: FR-472
+func (s *State) ScrollWheelTail(down, focused bool) error {
+	n := s.optionInt(option.MouseScrollLines)
+	if n <= 0 {
+		return nil
+	}
+	atTail := s.cursor.Line >= s.lastLine()
+	if down {
+		n = s.linesToTail(n)
+	}
+	if err := s.scrollWheel(down, n); err != nil {
+		return err
+	}
+	if focused || (!down && !atTail) {
+		return nil
+	}
+	if v, ok := s.scrollView(); ok && s.tailShown(&v) {
+		s.cursorToLine(s.lastLine())
+		s.setView(v, true)
+	}
+	return nil
+}
+
+// linesToTail は、表示領域を下へ何行送ると最後の行が見えるかを、limit までの数で返す。既に見えていれば 0 である。
+func (s *State) linesToTail(limit int) int {
+	v, ok := s.scrollView()
+	if !ok {
+		return limit
+	}
+	n := 0
+	for n < limit && !s.tailShown(&v) {
+		v.Top, v.Skip = v.Top+1, 0
+		n++
+	}
+	return n
+}
+
+// tailShown は、表示領域 v に、最後の行が最後まで見えているかを返す。
+// 表示領域より高い最後の行は、最初の行になったときを見えているとする（最後までは見えないので Botline では分からない）。
+func (s *State) tailShown(v *scroll.View) bool {
+	bot, _ := v.Botline()
+	return bot > s.lastLine() || v.Top >= s.lastLine()
 }
 
 // NoWrapViewport は、行を折り返すときに、拡張機能が指定した折り返さない塊（noWrap/set。FR-388）の横の位置を動かせる表示領域である
