@@ -295,14 +295,23 @@ func TestHelpItems(t *testing.T) {
 	r := ext.EditorListResult{Help: []ext.ListHelpWord{
 		{Word: "w", Kind: ext.HelpKindKey, Description: "次の単語の先頭へ（n、v、o）"},
 		{Word: ":write", Kind: ext.HelpKindCommand},
+		{Word: "leader", Kind: ext.HelpKindOption, Description: "説明"},
+		{Word: "undo", Kind: ext.HelpKindAction, Description: "説明"},
+		{Word: "x.obj", Kind: ext.HelpKindOperation, Description: "説明"},
+		{Word: "z", Kind: "future", Description: "説明"},
 	}}
 	title, its := listItems(ext.ListHelp, r)
-	if title != "ヘルプ" || len(its) != 2 {
-		t.Fatalf("listItems = %q %d", title, len(its))
-	}
+	// 種類は日本語で出し（#755）、全角の文字を 2 列と数えて説明の列をそろえる。知らない種類はそのまま出す。
 	want := []string{
-		fmt.Sprintf("%-24s %-8s %s", "w", "key", "次の単語の先頭へ（n、v、o）"),
-		fmt.Sprintf("%-24s %s", ":write", "command"),
+		"w                        キー           次の単語の先頭へ（n、v、o）",
+		":write                   コマンド",
+		"leader                   設定           説明",
+		"undo                     操作           説明",
+		"x.obj                    拡張機能の操作 説明",
+		"z                        future         説明",
+	}
+	if title != "ヘルプ" || len(its) != len(want) {
+		t.Fatalf("listItems = %q %d", title, len(its))
 	}
 	for i, it := range its {
 		if it.label != want[i] {
@@ -313,6 +322,25 @@ func TestHelpItems(t *testing.T) {
 		}
 		if it.preview != nil || it.file != nil || it.open != nil {
 			t.Errorf("item[%d] has a preview, a file or an open: %+v", i, it)
+		}
+	}
+}
+
+// キーの候補の出どころは、本体の :keys と同じ「本体」「設定」「拡張機能 <ID>」で、いちばん長い出どころに合わせて説明の列をそろえる（#755）。
+func TestKeyItems(t *testing.T) {
+	_, its := listItems(ext.ListKeys, ext.EditorListResult{Keys: []ext.ListKey{
+		{Keys: "dd", Modes: "n", Source: "builtin", Description: "行を消す", Overridden: "n"},
+		{Keys: "<Space>w", Modes: "n", Source: "user", Description: "→ :w<CR>"},
+		{Keys: "gz", Modes: "nv", Source: "extension", Extension: "fake", Description: "説明"},
+	}})
+	want := []string{
+		"dd             n    本体          行を消す（n では設定の keymap が優先）",
+		"<Space>w       n    設定          → :w<CR>",
+		"gz             nv   拡張機能 fake 説明",
+	}
+	for i, it := range its {
+		if it.label != want[i] || it.exec == nil {
+			t.Errorf("label[%d] = %q, want %q (exec %+v)", i, it.label, want[i], it.exec)
 		}
 	}
 }

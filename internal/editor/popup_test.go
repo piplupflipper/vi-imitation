@@ -250,14 +250,15 @@ func TestPopupMacro(t *testing.T) {
 	h.settle()
 	h.eventually("再生の後", func() bool { return h.e.float == nil && h.e.cur.state.Cursor().Line == 1 })
 
-	// ヘルプも同じく、<Esc> で閉じるところまで再生する。
-	h.keys(":help<CR>qdjj<Esc>q")
+	// ヘルプも同じく、<Esc> で閉じるところまで再生する。ヘルプの中の q は閉じる操作なので（FR-457）、記録は開く前に始める。
+	h.keys("qd:help<CR>jj<Esc>jq")
 	h.settle()
-	h.keys(":help<CR>@d")
-	h.settle()
-	if _, ok := h.float(); ok {
-		t.Errorf("@d left the help open")
+	if got := reg('d'); got != ":help\rjj\x1bj" {
+		t.Errorf(`"d = %q`, got)
 	}
+	h.keys("gg@d")
+	h.settle()
+	h.eventually("ヘルプの再生の後", func() bool { return h.e.float == nil && h.e.cur.state.Cursor().Line == 1 })
 
 	// キーの一覧の <CR> も記録し、再生で選んだキーを 1 回だけ実行する。
 	h.keys("ggqe<Space>z?<CR>q")

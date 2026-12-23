@@ -16,6 +16,7 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/ext/server"
+	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
 // 拡張機能の状態と、本体とのやり取り。
@@ -825,6 +826,45 @@ func (f *finder) openEditorList(kind ext.EditorListKind, query string, done func
 	return p.show(done)
 }
 
+// keyOrigin は、キーの一覧の行 k の出どころの表示である。本体の :keys と同じ「本体」「設定」「拡張機能 <ID>」にする。
+// 知らない値（新しい本体が足したもの）は、そのまま出す。
+func keyOrigin(k ext.ListKey) string {
+	switch k.Source {
+	case "builtin":
+		return "本体"
+	case "user":
+		return "設定"
+	case "extension":
+		return "拡張機能 " + k.Extension
+	}
+	return k.Source
+}
+
+// helpKindWidth は、ヘルプの語の種類の列の表示幅である（いちばん長い「拡張機能の操作」の幅）。
+const helpKindWidth = 14
+
+// helpKind は、ヘルプの語の種類（ext.ListHelpWord の Kind）の表示である。知らない値は、そのまま出す。
+func helpKind(kind string) string {
+	switch kind {
+	case ext.HelpKindKey:
+		return "キー"
+	case ext.HelpKindCommand:
+		return "コマンド"
+	case ext.HelpKindOption:
+		return "設定"
+	case ext.HelpKindAction:
+		return "操作"
+	case ext.HelpKindOperation:
+		return "拡張機能の操作"
+	}
+	return kind
+}
+
+// padWidth は、s の後に空白を足して、表示幅を width にそろえる。全角の文字は 2 列で数える。
+func padWidth(s string, width int) string {
+	return s + strings.Repeat(" ", max(width-ui.StringWidth(s, 1), 0))
+}
+
 // listItems は、editor/list の結果 r を候補にし、見出しと一緒に返す。
 func listItems(kind ext.EditorListKind, r ext.EditorListResult) (string, []item) {
 	var its []item
@@ -866,12 +906,12 @@ func listItems(kind ext.EditorListKind, r ext.EditorListResult) (string, []item)
 		}
 		return "コマンド", its
 	case ext.ListKeys:
+		width := 0
+		for _, k := range r.Keys {
+			width = max(width, ui.StringWidth(keyOrigin(k), 1))
+		}
 		for i, k := range r.Keys {
-			origin := k.Source
-			if k.Extension != "" {
-				origin = k.Extension
-			}
-			label := fmt.Sprintf("%-14s %-4s %-10s %s", k.Keys, k.Modes, origin, k.Description)
+			label := fmt.Sprintf("%s %-4s %s %s", padWidth(k.Keys, 14), k.Modes, padWidth(keyOrigin(k), width), k.Description)
 			if k.Overridden != "" {
 				label += fmt.Sprintf("（%s では設定の keymap が優先）", k.Overridden)
 			}
@@ -919,7 +959,7 @@ func listItems(kind ext.EditorListKind, r ext.EditorListResult) (string, []item)
 		//
 		// req: FR-148
 		for i, w := range r.Help {
-			label := strings.TrimRight(fmt.Sprintf("%-24s %-8s %s", w.Word, w.Kind, w.Description), " ")
+			label := strings.TrimRight(fmt.Sprintf("%s %s %s", padWidth(w.Word, 24), padWidth(helpKind(w.Kind), helpKindWidth), w.Description), " ")
 			its = append(its, item{id: strconv.Itoa(i), label: label, exec: &ext.EditorExecuteParams{Help: w.Word}})
 		}
 		return "ヘルプ", its

@@ -156,6 +156,8 @@ type floatState struct {
 	transient bool
 	// scratch は、bs をこのポップアップのために作ったことを表す。閉じたら bs も閉じる。
 	scratch bool
+	// closeOnQ は、ノーマルモードの q でも閉じること（ヘルプとキーの一覧。FR-457）を表す（floatKey）。
+	closeOnQ bool
 	// diagnostic は、カーソルが止まったときに出した診断のポップアップ（diagpopup.go。FR-171）であることを表す。
 	// ペインの部品の client のキーで閉じる（paneInput）。
 	diagnostic bool
@@ -630,10 +632,13 @@ func (f *floatState) takeKeyErr() error {
 //
 //   - contributes.popupKeys のキー（拡張機能のポップアップの、ノーマルモード）: 持ち主へ view/key を送る（FR-69）
 //   - ノーマルモードの <Esc>: ポップアップを閉じる（FR-68）
+//   - ヘルプとキーの一覧（closeOnQ）のノーマルモードの q: <Esc> と同じく閉じる（FR-457）。マクロを記録している間は扱わず、
+//     今までどおり記録を終える。このため、記録したマクロの中に閉じる q は入らない。q を含む列をレジスターへ書いて再生したときは、
+//     打ったときと同じく閉じ、残りを閉じた先で続ける。fq や "q や 3q の q は、State がキーの列の途中なのでここへ来ない
 //   - 一覧と木のノーマルモードの <CR>: カーソルの行の項目を選ぶ。木で子を持つ項目なら開閉する
 //   - 入力の行のノーマルモードかインサートモードの <CR>: 中身を選んだものとして知らせる
 //
-// req: FR-68
+// req: FR-68, FR-457
 func (e *Editor) floatKey(f *floatState, k editcmd.Key, insert bool) (bool, []editcmd.Key) {
 	if _, ok := f.bs.state.PendingRegister(); ok {
 		// "a の後は、popupKeys のキーだけを引く（FR-315）。<Esc>、<CR> などは通常のキーとして " と名前に続けて解釈する。
@@ -669,6 +674,9 @@ func (e *Editor) floatKey(f *floatState, k editcmd.Key, insert bool) (bool, []ed
 	switch {
 	case k == editcmd.Esc && !f.pane:
 		// ペインの部品は <Esc> で閉じない（端末多重化ソフトでペインを閉じるか、:q で閉じる。component.go）。
+		e.closeFloat(true)
+		return true, nil
+	case k == editcmd.Rune('q') && f.closeOnQ && f.bs.state.Recording() == 0:
 		e.closeFloat(true)
 		return true, nil
 	case k == editcmd.Special(editcmd.CodeEnter) && f.kind != floatText:

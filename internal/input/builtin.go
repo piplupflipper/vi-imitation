@@ -19,6 +19,9 @@ type spec struct {
 	modes      MapMode      // 有効なモード。0 なら種類ごとの既定（defaultModes）
 	// desc は、キーの一覧（FR-90）に出す説明文である（Binding.Description）。
 	desc string
+	// line は、オペレーターを重ねて行を対象にするキー（dd）の説明文である（Binding.LineDescription）。
+	// ノーマルモードのオペレーターの行にはどれも書く（テストが確かめる）。
+	line string
 }
 
 // 本体の操作の一覧。
@@ -86,22 +89,22 @@ var (
 	}
 
 	builtinOperators = []spec{
-		{keys: "d", id: "delete", desc: "消す"},
-		{keys: "c", id: "change", next: editcmd.ModeInsert, desc: "消して入力する"},
-		{keys: "y", id: "yank", desc: "ヤンクする"},
-		{keys: "g~", id: "toggle-case", desc: "大文字と小文字を入れ替える"},
-		{keys: "gu", id: "lowercase", desc: "小文字にする"},
-		{keys: "gU", id: "uppercase", desc: "大文字にする"},
+		{keys: "d", id: "delete", desc: "消す", line: "行を消す"},
+		{keys: "c", id: "change", next: editcmd.ModeInsert, desc: "消して入力する", line: "行を消して入力する"},
+		{keys: "y", id: "yank", desc: "ヤンクする", line: "行をヤンクする"},
+		{keys: "g~", id: "toggle-case", desc: "大文字と小文字を入れ替える", line: "行の大文字と小文字を入れ替える"},
+		{keys: "gu", id: "lowercase", desc: "小文字にする", line: "行を小文字にする"},
+		{keys: "gU", id: "uppercase", desc: "大文字にする", line: "行を大文字にする"},
 		// 行のコメントを切り替える（Neovim 0.12.5 の gc。FR-169）。ビジュアルモードでは選んだ行を切り替える。
 		// ビジュアルモードの <C-_> と <C-/> は、オーナーの nvim の割り当て（ビジュアルモードでは gc）に合わせた。
 		// 端末は Ctrl-/ を多くの場合 0x1f で送り、internal/term は <C-_> と読む。<C-/> は CSI u で区別して送る端末のための登録である。
 		// req: FR-169
-		{keys: "gc", id: "comment", desc: "行のコメントを切り替える"},
+		{keys: "gc", id: "comment", desc: "行のコメントを切り替える", line: "行のコメントを切り替える"},
 		{keys: "<C-_>", id: "comment", modes: MapVisual, desc: "選んだ行のコメントを切り替える（gc）"},
 		{keys: "<C-/>", id: "comment", modes: MapVisual, desc: "選んだ行のコメントを切り替える（gc）"},
 		// 囲みを足す（vim-sandwich の sa。FR-73、基本設計 4.8）。対象の後に囲みの文字を 1 つ取る。
 		// 囲みのキーはノーマルモードだけに置く。ビジュアルモードの s は、選択を消して入力するオペレーターのまま残す。
-		{keys: "sa", id: "surround-add", takesChar: true, modes: MapNormal, desc: "対象を {文字} で囲む（sa{対象}{文字}）"},
+		{keys: "sa", id: "surround-add", takesChar: true, modes: MapNormal, desc: "対象を {文字} で囲む（sa{対象}{文字}）", line: "行を、続けて打つ {文字} で囲む"},
 		// > と < は、ビジュアルモードだけのオペレーターである。ノーマルモードの > と < は、モーションを待たずに
 		// 行をずらす操作（操作の表の indent-line と dedent-line。FR-76、要件定義 1.1）にする。
 		{keys: ">", id: "indent", modes: MapVisual, desc: "選んだ行を右へずらす（選択は残す）"},
@@ -389,6 +392,8 @@ type providerSpec struct {
 	modes MapMode
 	// desc は、キーの一覧（FR-90）に出す説明文である。
 	desc string
+	// line は、オペレーターを重ねて行を対象にするキー（gqq）の説明文である（Binding.LineDescription）。
+	line string
 	// cmdline が空でなければ、既定のキーは操作 id を呼ばずに、コマンドラインに cmdline を入れて止まる
 	// （editcmd.CommandLineExtension の操作。#659）。id は設定の keymap に書ける操作の ID（Actions）として残る。
 	cmdline string
@@ -420,7 +425,7 @@ var providerKeys = []providerSpec{
 	{keys: "<Leader>lj", id: ProviderDiagnosticNext, kind: BindAction, desc: "次の診断へ移る"},
 	{keys: "<Leader>lk", id: ProviderDiagnosticPrev, kind: BindAction, desc: "前の診断へ移る"},
 	// gq はオペレーターで、範囲を format の引数にする（基本設計 5.5）。ビジュアルモードでは選択を範囲にする。
-	{keys: "gq", id: "format", kind: BindOperator, desc: "整形する（LSP）"},
+	{keys: "gq", id: "format", kind: BindOperator, desc: "整形する（LSP）", line: "行を整形する（LSP）"},
 
 	{keys: "<Leader>dc", id: "debug.continue", kind: BindAction, desc: "デバッグを始める、続行する（DAP）"},
 	{keys: "<Leader>dp", id: "debug.pause", kind: BindAction, desc: "一時停止する（DAP）"},
@@ -609,7 +614,10 @@ func DefaultKeymapLeader(leader []editcmd.Key) (m *Keymap, errs []error) {
 // req: FR-95
 func providerBinding(s providerSpec, keys []editcmd.Key) Binding {
 	if s.cmdline == "" {
-		return Binding{Kind: s.kind, Modes: s.modes, Keys: keys, Ref: editcmd.Ref{ID: s.id, Extension: ProviderExtension}, Description: s.desc}
+		return Binding{
+			Kind: s.kind, Modes: s.modes, Keys: keys, Ref: editcmd.Ref{ID: s.id, Extension: ProviderExtension},
+			Description: s.desc, LineDescription: s.line,
+		}
 	}
 	return Binding{
 		Kind: s.kind, Modes: s.modes, Keys: keys, Ref: editcmd.Ref{ID: s.cmdline, Extension: editcmd.CommandLineExtension},
@@ -668,6 +676,7 @@ func builtinKeymap(leader []editcmd.Key) (m *Keymap, errs []error) {
 					TakesSecondChar: s.takesChar2,
 					NextMode:        s.next,
 					Description:     s.desc,
+					LineDescription: s.line,
 				})
 			}
 			if err != nil {

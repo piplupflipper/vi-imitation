@@ -51,6 +51,14 @@ const (
 	keyListTitle = "[キーの一覧]"
 )
 
+// :help の文書に本体が足す節（helpText）の見出しと、拡張機能の操作の行でキーを書く所の前の文である。
+// 登録のあるキーの説明の行を引くとき（newHelpIndex）に、同じ見出しと文で行を読む。
+const (
+	helpKeysSection = "## 本体のキー"
+	helpExtSection  = "## 読み込んだ拡張機能の操作"
+	helpExtKeyMark  = "。キーは "
+)
+
 // addHelpCommands は、コマンドラインの表に :help、:h、:keys を足す。
 // 拡張機能が同じ ID のコマンドを宣言していれば、本体のコマンドを優先し、誤りを返す（addExtManagerCommand と同じ）。
 func addHelpCommands(cmds map[string]string) []error {
@@ -113,7 +121,7 @@ func (e *Editor) openHelpFloat(text string, line int) {
 		}
 		lines = append(lines, w...)
 	}
-	f := &floatState{floatContent: &floatContent{kind: floatText}, title: helpTitle, scratch: true, center: true, focused: true}
+	f := &floatState{floatContent: &floatContent{kind: floatText}, title: helpTitle, scratch: true, center: true, focused: true, closeOnQ: true}
 	f.bs = e.newPopupBuffer(helpTitle, strings.Join(lines, "\n"), "", true)
 	f.bs.state.SetCursor(buffer.Position{Line: min(at, f.bs.buf.LineCount()-1)})
 	e.openFloat(f)
@@ -136,7 +144,7 @@ func (e *Editor) openHelp(word string) error {
 	text := e.helpText()
 	line := 0
 	if w := strings.TrimSpace(word); w != "" {
-		l, ok := helpLine(strings.Split(text, "\n"), w)
+		l, ok := e.helpLine(strings.Split(text, "\n"), w)
 		if !ok {
 			return fmt.Errorf("E149: %s のヘルプがありません", w)
 		}
@@ -155,7 +163,7 @@ func (e *Editor) openHelp(word string) error {
 func (e *Editor) helpText() string {
 	var sb strings.Builder
 	sb.WriteString(strings.TrimRight(docs.Usage, "\n"))
-	sb.WriteString("\n\n## 本体のキー\n\n")
+	sb.WriteString("\n\n" + helpKeysSection + "\n\n")
 	sb.WriteString("本体の既定のキーと、LSP と DAP の操作の既定のキーの一覧である（キーの一覧の説明文と同じ）。")
 	sb.WriteString("括弧の中はモード（n はノーマル、v はビジュアル、o はオペレーターの後）である。\n\n")
 	sb.WriteString(strings.Join(helpKeyLines(e.keymap), "\n"))
@@ -168,6 +176,7 @@ func (e *Editor) helpText() string {
 		}
 	}
 	var lines []string
+	doubled := e.extensionLineKeys()
 	for _, s := range e.cfg.Extensions {
 		m := s.Manifest
 		groups := []struct {
@@ -190,7 +199,14 @@ func (e *Editor) helpText() string {
 					if ks, err := editcmd.ParseKeysLeader(c.Keys, e.leader); err == nil {
 						keys = editcmd.KeysString(ks)
 					}
-					line += fmt.Sprintf("。キーは `%s`", keys)
+					line += fmt.Sprintf("%s`%s`", helpExtKeyMark, keys)
+				}
+				if ds := doubled[editcmd.Ref{ID: c.ID, Extension: m.ID}]; len(ds) > 0 {
+					var labels []string
+					for _, d := range ds {
+						labels = append(labels, editcmd.KeysString(d.Keys))
+					}
+					line += fmt.Sprintf("、行を対象にするキーは `%s`", strings.Join(labels, "`、`"))
 				}
 				line += "）"
 				if c.Description != "" {
@@ -201,7 +217,7 @@ func (e *Editor) helpText() string {
 		}
 	}
 	if len(lines) > 0 {
-		sb.WriteString("\n## 読み込んだ拡張機能の操作\n\n")
+		sb.WriteString("\n" + helpExtSection + "\n\n")
 		sb.WriteString("本体が起動したときに読んだ宣言ファイルの contributes の一覧である。説明は宣言ファイルの description による。\n\n")
 		sb.WriteString(strings.Join(lines, "\n"))
 		sb.WriteString("\n")
@@ -209,22 +225,49 @@ func (e *Editor) helpText() string {
 	return sb.String()
 }
 
+// extensionLineKeys は、拡張機能のオペレーターを重ねて行を対象にするキー（input.Keymap.LineBindings）を、操作ごとに返す。
+// 設定の keymap が上書きしたものも含める（宣言のキーと同じく、上書きの有無によらず出す）。
+//
+// req: FR-456
+func (e *Editor) extensionLineKeys() map[editcmd.Ref][]input.Binding {
+	out := map[editcmd.Ref][]input.Binding{}
+	active, overridden := e.keymap.LineBindings()
+	for _, b := range append(active, overridden...) {
+		if !b.User && !b.Ref.Builtin() && !b.Ref.Provider() {
+			out[b.Ref] = append(out[b.Ref], b)
+		}
+	}
+	return out
+}
+
 // helpKeyLines は、:help の「本体のキー」の節の行を、キーの表記の順（compareKeyLabels）に返す。
 // 1 つのキーの表記に 1 行で、モードごとの説明を並べる（- `x`: 選択を消す（v）。カーソルの文字を消す（n））。
+// オペレーターを重ねて行を対象にするキー（dd。input.Keymap.LineBindings）も 1 行にする（FR-456）。
 // 他のキーの接頭辞になるノーマルモードのキー（s、g、<Space>）には、続くキーと、その一覧を出すキー（s?）を添える。
 // :help s が、囲みの sa、sd、sr へ案内する行に当たるようにするためである。
+//
+// req: FR-456
 func helpKeyLines(km *input.Keymap) []string {
 	descs := map[string][]string{}
 	next := map[string][]string{}
-	// 設定の keymap の操作が取り除いた既定のキー（Overridden）も、本体のキーとして出す。
-	for _, b := range append(km.Bindings(), km.Overridden()...) {
+	// add は、本体のキーの登録 b の説明を足す。本体のキーでなければ false を返す。
+	add := func(b input.Binding) bool {
 		// 設定の keymap に操作の ID で書いた割り当て（b.User）は、本体のキーではないので出さない。
 		if b.User || !b.Ref.Builtin() && !b.Ref.Provider() && !b.Ref.CommandLine() || strings.HasPrefix(b.Ref.ID, input.KeyListPrefix) {
-			continue
+			return false
 		}
 		label := editcmd.KeysString(b.Keys)
 		descs[label] = append(descs[label], fmt.Sprintf("%s（%s）", b.Description, modeLetters(b.Modes)))
-		if b.Modes&input.MapNormal == 0 {
+		return true
+	}
+	// オペレーターを重ねたキー（dd）。Keymap の登録ではなく、続くキーの一覧（d?）を出す接頭辞も作らないので、下の続くキーには足さない。
+	active, overridden := km.LineBindings()
+	for _, b := range append(active, overridden...) {
+		add(b)
+	}
+	// 設定の keymap の操作が取り除いた既定のキー（Overridden）も、本体のキーとして出す。
+	for _, b := range append(km.Bindings(), km.Overridden()...) {
+		if !add(b) || b.Modes&input.MapNormal == 0 {
 			continue
 		}
 		for n := 1; n < len(b.Keys); n++ {
@@ -272,11 +315,16 @@ func helpKeyLines(km *input.Keymap) []string {
 // 語は、キーの列（w、<C-o>）、Ex コマンドの名前（:w、:readonly）、設定の項目の名前（registers.historySize）である。
 // Vim の :help と同じく、: の無い語はまずキーや設定の名前として、次に : を足した Ex コマンドとして引く。
 // : で始まる語は Ex コマンドとしてだけ引く。
-// 文書の中の `…`（コードの区画の外）を語の候補とし、次の順に探す。各段で、語の形の順に、最初に当たった行を返す（仮。#227）。
+// 語が登録のあるキー（本体のキー、オペレーターを重ねた dd、拡張機能の宣言ファイルのキー）なら、文書のほかの行を探さずに、
+// 「本体のキー」の節か「読み込んだ拡張機能の操作」の節の、そのキーの説明の行に当てる（FR-456）。文書の表の最初の列には、
+// キーでない記号（git の変更一覧の `A`）や、ペインの中だけで効くキー（ファイラの `h`）もあるためである。
+//
+// ほかの語は、文書の中の `…`（コードの区画の外）を候補とし、次の順に探す。各段で、語の形の順に、最初に当たった行を返す（仮。#227）。
 //
 //  1. 定義の行（見出し、表の最初の列、「- `…`: 」で始まる箇条書き）のうち、`語` が完全に一致する行。
 //     語の後に空白が続く形（`:acp.prompt <プロンプト>`）も完全な一致とみなす
-//  2. `語` が完全に一致する行
+//  2. `語` が完全に一致する行。ただし、語がオペレーターとモーションかテキストオブジェクトを組み合わせた列（ciw）なら、
+//     この段の前に、対象（iw）のキーの説明の行に当てる（helpTarget。FR-456）
 //  3. 設定の例の JSON のキー（"語"）を含む行。点で区切った名前は、最後の部分（"historySize"）でも探す
 //  4. 定義の行のうち、語で始まる `…` を含む行（:help reg で `:registers`）
 //  5. 語が 2 文字以上なら、語を含む見出し
@@ -291,8 +339,23 @@ func helpKeyLines(km *input.Keymap) []string {
 // （rename、hover、delete、left など、main で説明の行に当たっていた語）は、その行に当てる（PR #258 の再レビューの推奨 2）。
 //
 // 語の一部だけを含む見出し（:help w が「同じ window の…」）には当てない（PR #230 のレビュー）。
-func helpLine(lines []string, word string) (int, bool) {
-	return newHelpIndex(lines).find(word)
+//
+// req: FR-456
+func (e *Editor) helpLine(lines []string, word string) (int, bool) {
+	return newHelpIndex(lines, e.helpTarget).find(word)
+}
+
+// helpTarget は、語 word が、オペレーターとモーションかテキストオブジェクトを組み合わせたキーの列（ciw、d$）なら、
+// 対象のキーの表記（iw、$）と true を返す（input.Keymap.SplitOperator）。
+//
+// req: FR-456
+func (e *Editor) helpTarget(word string) (string, bool) {
+	keys, err := editcmd.ParseKeysLeader(word, e.leader)
+	if err != nil {
+		return "", false
+	}
+	s, ok := e.keymap.SplitOperator(keys)
+	return editcmd.KeysString(s.Target.Keys), ok
 }
 
 // helpMDLine は、:help の文書の 1 行を、語を探すために読んだもの（helpIndex）である。
@@ -313,10 +376,24 @@ type helpIndex struct {
 	idRows map[int][]string
 	// idSection は、操作の ID の節（actionIDsSection の見出しの次から一覧の終わりの印まで）の、見出しでない行である。
 	idSection map[int]bool
+	// keys は、登録のあるキーの表記から、その説明の行（「本体のキー」と「読み込んだ拡張機能の操作」の節の行）の番号を引く表である。
+	// 同じキーが両方にあれば、本体の行にする。
+	keys map[string]int
+	// target は、オペレーターと対象を組み合わせた語から、対象のキーの表記を返す関数である（Editor.helpTarget）。
+	target func(word string) (string, bool)
 }
 
 // newHelpIndex は、:help の文書の行 lines を読む。コードの区画の中の行は、語の候補にしない。
-func newHelpIndex(lines []string) *helpIndex {
+func newHelpIndex(lines []string, target func(string) (string, bool)) *helpIndex {
+	keys := map[string]int{}
+	addKeys := func(i int, labels []string) {
+		for _, l := range labels {
+			if _, ok := keys[l]; !ok {
+				keys[l] = i
+			}
+		}
+	}
+	section := ""
 	parsed := make([]helpMDLine, len(lines))
 	idRows := map[int][]string{}
 	idSection := map[int]bool{}
@@ -361,13 +438,30 @@ func newHelpIndex(lines []string) *helpIndex {
 			// （- `sa` の前の回数は…）を定義として扱わないためである（#233）。
 			p.defs = p.spans[:1]
 		}
+		if strings.HasPrefix(l, "## ") {
+			section = l
+		}
+		switch section {
+		case helpKeysSection:
+			addKeys(i, p.defs)
+		case helpExtSection:
+			// - `ID`（拡張機能 X のオペレーター。キーは `gz`、行を対象にするキーは `gzz`、`gzgz`）: 説明
+			// 説明（description）の中の文を読まないように、括弧の中だけを見る。
+			head, _, _ := strings.Cut(l, "）")
+			if _, rest, ok := strings.Cut(head, helpExtKeyMark); ok {
+				addKeys(i, codeSpans(rest))
+			}
+		}
 		parsed[i] = p
 	}
-	return &helpIndex{lines: lines, parsed: parsed, idRows: idRows, idSection: idSection}
+	return &helpIndex{lines: lines, parsed: parsed, idRows: idRows, idSection: idSection, keys: keys, target: target}
 }
 
 // find は、語 word の説明の行の行番号を返す（helpLine の 1〜6 の段）。
 func (h *helpIndex) find(word string) (int, bool) {
+	if i, ok := h.keys[word]; ok {
+		return i, true
+	}
 	lines := h.lines
 	forms := []string{word}
 	if !strings.HasPrefix(word, ":") {
@@ -405,6 +499,13 @@ func (h *helpIndex) find(word string) (int, bool) {
 	spans := func(p helpMDLine) []string { return p.spans }
 	if i, ok := find(defs, exact); ok {
 		return i, true
+	}
+	if !isID {
+		if t, ok := h.target(word); ok {
+			if i, ok := h.keys[t]; ok {
+				return i, true
+			}
+		}
 	}
 	if i, ok := find(spans, exact); ok {
 		return i, true
@@ -456,8 +557,9 @@ func (h *helpIndex) find(word string) (int, bool) {
 //
 // 語は、次の順に集め、:help でその語の説明の行が見つかる（helpLine）ものだけを残す。同じ語は最初の 1 つだけにする。
 //
-//   - キー: :help の「本体のキー」の節のキー（helpKeyLines。LSP と DAP の操作の既定のキーと、回数などの Parser が先に読むキーを含む）と、
-//     読み込んだ拡張機能の宣言ファイルの操作の既定のキー（keys。<Leader> は設定の leader にする）
+//   - キー: :help の「本体のキー」の節のキー（helpKeyLines。LSP と DAP の操作の既定のキーと、オペレーターを重ねた dd など、
+//     回数などの Parser が先に読むキーを含む）と、読み込んだ拡張機能の宣言ファイルの操作の既定のキー
+//     （keys。<Leader> は設定の leader にする）と、そのオペレーターを重ねたキー
 //   - Ex コマンド: コマンドの一覧（listCommands。本体の Ex コマンド、別名、拡張機能のコマンド）の名前に : を付けたもの。
 //     拡張機能のコマンドは、:help の「読み込んだ拡張機能の操作」の節に :ID の形で書く（helpText）ので、同梱でない拡張機能のものも引ける
 //   - 設定の名前: 実行中に変えられる設定の表（internal/option）の名前と、設定ファイルの最上位の項目の名前（config.TopLevelNames）
@@ -471,10 +573,10 @@ func (h *helpIndex) find(word string) (int, bool) {
 // :help で見つかった行は、語の説明でない行（プレビューの表の行など）のことがあるためである（PR #309 のレビューの推奨 3）。
 // 文書は :help と同じもの（helpText）を 1 回だけ読む。
 //
-// req: FR-148
+// req: FR-148, FR-456
 func (e *Editor) listHelpWords() []ext.ListHelpWord {
 	lines := strings.Split(e.helpText(), "\n")
-	idx := newHelpIndex(lines)
+	idx := newHelpIndex(lines, e.helpTarget)
 	var out []ext.ListHelpWord
 	seen := map[string]bool{}
 	// add は、語 word を、説明 desc（空なら :help で見つかった行の要約）で一覧に足す。
@@ -502,10 +604,12 @@ func (e *Editor) listHelpWords() []ext.ListHelpWord {
 	// （:help の「読み込んだ拡張機能の操作」の節の括弧の中と同じ。語そのものを説明に残さない。PR #309 の再レビューの推奨 4）。
 	type contribution struct {
 		c       ext.Contribution
+		ext     string
 		desc    string
 		command bool
 	}
 	var contribs []contribution
+	doubled := e.extensionLineKeys()
 	for _, s := range e.cfg.Extensions {
 		m := s.Manifest
 		for _, g := range []struct {
@@ -522,13 +626,16 @@ func (e *Editor) listHelpWords() []ext.ListHelpWord {
 				if desc == "" {
 					desc = fmt.Sprintf("拡張機能 %s の%s", m.ID, g.kind)
 				}
-				contribs = append(contribs, contribution{c: x, desc: desc, command: g.kind == "コマンド"})
+				contribs = append(contribs, contribution{c: x, ext: m.ID, desc: desc, command: g.kind == "コマンド"})
 			}
 		}
 	}
 	for _, x := range contribs {
 		if ks, err := editcmd.ParseKeysLeader(x.c.Keys, e.leader); err == nil && len(ks) > 0 {
 			add(editcmd.KeysString(ks), ext.HelpKindKey, x.desc)
+		}
+		for _, b := range doubled[editcmd.Ref{ID: x.c.ID, Extension: x.ext}] {
+			add(editcmd.KeysString(b.Keys), ext.HelpKindKey, b.Description)
 		}
 	}
 	for _, c := range e.listCommands() {
@@ -677,6 +784,9 @@ type keyRow struct {
 	// Kind と Ref は、キーマップの登録の操作である。利用者のキーマップの行では使わない。
 	Kind input.BindingKind
 	Ref  editcmd.Ref
+	// Line は、オペレーターを重ねて行を対象にするキー（dd）の行であることを表す（input.Binding.Line）。
+	// Kind と Ref はオペレーターの行（d）と同じなので、同じ操作の行をまとめるときは、これも比べて見分ける。
+	Line bool
 	// RHS は、利用者のキーマップの展開先のキーの列である。
 	RHS []editcmd.Key
 	// Description は、説明文である。
@@ -697,7 +807,7 @@ func (e *Editor) openKeyList(group string, prefix []editcmd.Key) error {
 		return fmt.Errorf("%s で始まるキーはありません", editcmd.KeysString(prefix))
 	}
 	head, lines := keyListLines(group, prefix, rows)
-	f := &floatState{floatContent: &floatContent{kind: floatList}, title: head, scratch: true, center: true, focused: true}
+	f := &floatState{floatContent: &floatContent{kind: floatList}, title: head, scratch: true, center: true, focused: true, closeOnQ: true}
 	f.bs = e.newPopupBuffer(keyListTitle, strings.Join(lines, "\n"), "", true)
 	f.rows = make([]floatRow, len(rows))
 	f.onSelect = func(i int) { e.selectKeyRow(rows[i]) }
@@ -737,7 +847,8 @@ func (e *Editor) selectKeyRow(r keyRow) {
 //
 // 行は次の 3 つから作る。
 //
-//   - キーマップ（本体の既定のキー、LSP と DAP の既定のキー、拡張機能の contributes のキー）。説明は input.Binding.Description で、
+//   - キーマップ（本体の既定のキー、LSP と DAP の既定のキー、拡張機能の contributes のキー）と、オペレーターを重ねて行を対象にするキー
+//     （dd、guu、gugu。input.Keymap.LineBindings。出どころはオペレーターの登録と同じ。FR-456）。説明は input.Binding.Description で、
 //     拡張機能の項目に説明文が無ければ操作の ID を出す。group が空でなければ、その分類の LSP か DAP の操作のキー（K、gq、<C-]> など）も、
 //     接頭辞で始まらなくても出す（input.ProviderGroup。#227 のオーケストレータの決定）
 //   - 利用者のキーマップ（設定の keymap）。右辺をキーの列で書いた項目の説明は展開先のキーの列である。説明文を書く項目は設定に足していない（仮）。
@@ -749,6 +860,8 @@ func (e *Editor) selectKeyRow(r keyRow) {
 // そのモードを入れる（効くのは利用者のキーマップ。#233）。
 // 並びは、キーの表記を大文字と小文字を区別せずに比べた順（同じなら小文字が先）で、キーの一覧の操作（? の行）は末尾に回す。
 // Parser が先に読むキーは、さらにその後に置く。
+//
+// req: FR-90, FR-456
 func (e *Editor) keyRows(group string, prefix []editcmd.Key) []keyRow {
 	var rows []keyRow
 	user := map[input.MapMode][][]editcmd.Key{}
@@ -759,8 +872,9 @@ func (e *Editor) keyRows(group string, prefix []editcmd.Key) []keyRow {
 			}
 		}
 	}
-	overridden := e.keymap.Overridden()
-	bindings := append(e.keymap.Bindings(), overridden...)
+	lineActive, lineOverridden := e.keymap.LineBindings()
+	overridden := append(e.keymap.Overridden(), lineOverridden...)
+	bindings := slices.Concat(e.keymap.Bindings(), lineActive, overridden)
 	for i, b := range bindings {
 		inGroup := group != "" && b.Ref.Provider() && input.ProviderGroup(b.Ref.ID) == group
 		if !hasKeyPrefix(b.Keys, prefix) && !inGroup {
@@ -768,7 +882,7 @@ func (e *Editor) keyRows(group string, prefix []editcmd.Key) []keyRow {
 		}
 		row := keyRow{
 			Keys: b.Keys, Label: editcmd.KeysString(b.Keys), Modes: b.Modes,
-			Kind: b.Kind, Ref: b.Ref, Description: b.Description,
+			Kind: b.Kind, Ref: b.Ref, Line: b.Line, Description: b.Description,
 		}
 		switch {
 		case b.User:
@@ -851,7 +965,7 @@ func keyListLines(group string, prefix []editcmd.Key, rows []keyRow) (head strin
 	default:
 		head = fmt.Sprintf("キーの一覧（すべて。%d 件）", len(rows))
 	}
-	head += "。<CR> で実行、<Esc> で閉じる"
+	head += "。<CR> で実行、q か <Esc> で閉じる"
 	cells := make([][3]string, len(rows))
 	width := [3]int{}
 	for i, r := range rows {
