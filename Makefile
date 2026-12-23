@@ -112,9 +112,13 @@ typecheck: ## 型チェックをする（テストコードを含む全パッケ
 lint: ## リントを実行する
 	$(GOLANGCI_LINT) run
 
+# パッケージごとのテストの時間の上限。go test の既定（10 分）では、CI の遅さで internal/editor が届きそうになった（#790）。
+# CI で一番遅いパッケージが、この半分に近づいたら、延ばす前に遅いテストを測る（go test -json の Elapsed）。
+TEST_TIMEOUT := 20m
+
 .PHONY: test
 test: ## テストを実行する（データ競合の検出つき）
-	go test -race -cover ./...
+	go test -race -cover -timeout $(TEST_TIMEOUT) ./...
 
 .PHONY: tidy-check
 tidy-check: ## go.mod と go.sum が整理済みでなければ失敗する
