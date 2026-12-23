@@ -22,29 +22,24 @@ func markStart(t *testing.T) *harness {
 	return h
 }
 
-// 印を押すと、カーソルを動かさずに範囲を 1 段だけ開く。カーソルが、範囲の外、残る行、隠した行のどこにあっても同じである。
+// 印を押すと、カーソルを動かさずに範囲を 1 段だけ開く。カーソルが、範囲の外、押した範囲の残る行、別の閉じた範囲の残る行のどこにあっても
+// 同じである（隠した行には、カーソルは残らない。FR-468）。
 // 行番号の数字の上と、印の無い行の同じ列を押すと、今までどおりその行へ移り、範囲は開かない。
 //
 // req: FR-466
 func TestFoldMarkClick(t *testing.T) {
 	for _, tc := range []struct {
-		what, keys string
-		want       buffer.Position
+		what string
+		row  int // カーソルを置くために押す、本文の画面の行
+		want buffer.Position
 	}{
-		{"範囲の外", "ggl", buffer.Position{Line: 0, Byte: 1}},
-		{"印より下の行", "9G", buffer.Position{Line: 8}},
-		{"残る行", "3Gll", buffer.Position{Line: 2, Byte: 2}},
-		{"隠した行", "7Gl", buffer.Position{Line: 6, Byte: 2}},
-		{"中の範囲の隠した行", "5G", buffer.Position{Line: 4, Byte: 2}},
+		{"範囲の外", 1, buffer.Position{Line: 0, Byte: 2}},
+		{"印より下の行", 4, buffer.Position{Line: 8}},
+		{"残る行", 3, buffer.Position{Line: 2, Byte: 2}},
+		{"別の閉じた範囲の残る行", 5, buffer.Position{Line: 9, Byte: 2}},
 	} {
 		h := markStart(t)
-		h.keys("zR" + tc.keys)
-		h.settle()
-		// カーソルを残る行へ移さずに閉じる（zM は移す）。
-		h.e.do(func() {
-			h.e.cur.folds.CloseAll()
-			h.e.render()
-		})
+		h.click(tc.row, 6)
 		h.screenHas(tc.what, "  1 package a\n  2\n  3▸func Load(path string) error { ⋯ 5\n  9\n 10▸func open(p string) error { ⋯ 2 行 }")
 		if got := h.cursor(); got != tc.want {
 			t.Fatalf("%s: 押す前のカーソル = %+v, want %+v", tc.what, got, tc.want)
@@ -71,6 +66,77 @@ func TestFoldMarkClick(t *testing.T) {
 		t.Errorf("閉じた行の本文を押した後のカーソル = %+v, want 2:0", got)
 	}
 	h.checkFold("印でない所を押した後", "..#-----.#--")
+}
+
+// 印を押した後に、操作の後の折りたたみの扱い（settleFold。FR-468）が、カーソルの行の範囲やほかの範囲を余分に開くことも、カーソルを
+// 動かすことも無い。見えているすべての行にカーソルを置き、4 つのモードで、見えているすべての印を 1 つずつ押して確かめる。
+//
+// req: FR-466, FR-468
+func TestFoldMarkOpensOnlyPressed(t *testing.T) {
+	// opened は、印を押した範囲の残る行ごとの、開いた後のその範囲の見え方である（中の if は閉じたまま）。
+	opened := map[int]string{2: ".#--..", 3: "...", 9: "..."}
+	pressed := 0
+	h := markStart(t)
+	for _, state := range []string{"zM", "zM3Gzo"} {
+		for _, mode := range []string{"", "v", "V", "i"} {
+			for row := 1; row <= 8; row++ {
+				for line := range opened {
+					h.keys("<Esc>" + state)
+					h.settle()
+					if strings.HasPrefix(h.screenRow(row), "~") {
+						break
+					}
+					h.click(row, 4)
+					h.keys(mode)
+					h.settle()
+					mark := 1
+					for mark <= 9 && !strings.HasPrefix(h.screenRow(mark), fmt.Sprintf("%3d▸", line+1)) {
+						mark++
+					}
+					if mark > 9 {
+						continue // 中の範囲で見えていないか、モードに入ったときに開いた
+					}
+					what := fmt.Sprintf("%s、画面の %d 行目で %q、%d 行目の印", state, row, mode, line+1)
+					cur, m, mask := h.cursor(), h.mode(), h.foldMask()
+					h.click(mark, 3)
+					h.checkFold(what, mask[:line]+opened[line]+mask[line+len(opened[line]):])
+					if h.cursor() != cur || h.mode() != m {
+						t.Errorf("%s: 押した後 = %+v %v, want %+v %v", what, h.cursor(), h.mode(), cur, m)
+					}
+					pressed++
+				}
+			}
+		}
+	}
+	if pressed < 80 {
+		t.Errorf("印を押した組 = %d, want 80 以上", pressed)
+	}
+}
+
+// 行単位の選択の端にある閉じた範囲は、全体を選んだものとして見せる（FR-469）。印を押して開くと、za と同じく、選択は残る行だけになる。
+// 選択に入っていない範囲の印を押しても、選択は変わらない。
+//
+// req: FR-466, FR-469
+func TestFoldMarkLinewiseSelection(t *testing.T) {
+	for _, tc := range []struct {
+		what string
+		open func(h *harness)
+		want string
+	}{
+		{"選んだ範囲の印", func(h *harness) { h.click(3, 3) }, strings.Replace(foldGo, "func Load(path string) error {\n", "", 1)},
+		{"za", func(h *harness) { h.keys("za") }, strings.Replace(foldGo, "func Load(path string) error {\n", "", 1)},
+		{"別の範囲の印", func(h *harness) { h.click(5, 3) }, "package a\n\n\nfunc open(p string) error {\n\treturn nil\n}\n"},
+	} {
+		h := markStart(t)
+		h.keys("3GV")
+		h.settle()
+		tc.open(h)
+		h.keys("d")
+		h.settle()
+		if got := strings.TrimSuffix(h.text(), "\n"); got != strings.TrimSuffix(tc.want, "\n") {
+			t.Errorf("%s: d の後 = %q, want %q", tc.what, got, tc.want)
+		}
+	}
 }
 
 // 印を押しても、ビジュアルモードの選択と、インサートモードの入力（アンドゥの単位）は続く。
