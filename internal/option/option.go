@@ -247,6 +247,12 @@ const (
 	// SearchHighlight は、直前の検索のパターンに一致する範囲に色を付けるかである（FR-137。Vim の 'hlsearch'）。
 	// 描画が、描くたびにこの値と直前の検索のパターンを読む。
 	SearchHighlight = "search.highlight"
+	// SearchIgnoreCase は、検索のパターンの一致で大文字と小文字を区別しないかである（FR-474。Vim の 'ignorecase'）。
+	// パターンを使うすべての操作と表示（/、n、:s、:g、一致の色など。FR-475）が、使うたびに今の値を読む。既定は Vim と同じく区別する。
+	SearchIgnoreCase = "search.ignoreCase"
+	// SearchSmartCase は、SearchIgnoreCase が真のとき、パターンに大文字があれば区別するかである（FR-474。Vim の 'smartcase'）。
+	// SearchIgnoreCase が偽なら、値によらず区別する。* と # が決めたパターンでは見ない（FR-476）。
+	SearchSmartCase = "search.smartCase"
 	// SearchIncrementalTimeoutMs は、/ と ? でパターンを打っている間の、打つたびの検索の時間の上限のミリ秒である（FR-153）。
 	// 上限を超えたら、その回は一致を出さない。<CR> で決めたときの検索には上限を付けない。範囲は 1 から 10000 である。
 	// 既定の 500 は、Vim 9.1 の 'incsearch' が検索を約 0.5 秒で打ち切るのと同じである（:help 'incsearch'。'redrawtime' の既定の 2000 は
@@ -430,6 +436,8 @@ var defs = []Def{
 	{Name: ScrollMargin, Type: Int, Scope: ScopeEditor, Default: IntValue(0), Range: &IntRange{Min: 0, Max: 9999}},
 	{Name: ScrollSideMargin, Type: Int, Scope: ScopeEditor, Default: IntValue(0), Range: &IntRange{Min: 0, Max: 9999}},
 	{Name: SearchHighlight, Type: Bool, Scope: ScopeEditor, Default: BoolValue(false)},
+	{Name: SearchIgnoreCase, Type: Bool, Scope: ScopeEditor, Default: BoolValue(false)},
+	{Name: SearchSmartCase, Type: Bool, Scope: ScopeEditor, Default: BoolValue(false)},
 	// 下限は、打つたびの検索をしない値（0）を作らないため 1 にした。上限は yank.highlightMs と同じ 10 秒にした。
 	{Name: SearchIncrementalTimeoutMs, Type: Int, Scope: ScopeEditor, Default: IntValue(500), Range: &IntRange{Min: 1, Max: 10000}},
 	{Name: SearchShowCount, Type: Bool, Scope: ScopeEditor, Default: BoolValue(false)},

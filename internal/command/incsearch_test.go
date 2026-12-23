@@ -71,8 +71,8 @@ func TestIncSearchShow(t *testing.T) {
 	}
 	feedKeys(s, "o")
 	q2, _ := s.IncSearch()
-	if pat, m, ok := s.IncSearchMatch(); !ok || pat != "f" || m != m1 {
-		t.Errorf("打ち足した後の一致 = %q %v %v（次の結果までは前のものを出す）", pat, m, ok)
+	if sr, m, ok := s.IncSearchMatch(); !ok || sr.Pattern != "f" || m != m1 {
+		t.Errorf("打ち足した後の一致 = %+v %v %v（次の結果までは前のものを出す）", sr, m, ok)
 	}
 	if s.ShowIncSearch(q1, m1, true) {
 		t.Error("前の問いの結果を受け取った")

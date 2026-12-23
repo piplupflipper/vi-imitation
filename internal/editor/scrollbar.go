@@ -152,6 +152,7 @@ type scrollSearch struct {
 }
 
 // searchKey は、一致のある行を集めたときのパターンとバッファとバージョン番号である。
+// pattern は、コンパイルした正規表現の文字列である。大文字と小文字を区別しないためのフラグを含むので、区別が変わったときも別のパターンになる。
 type searchKey struct {
 	pattern string
 	buf     *buffer.Buffer

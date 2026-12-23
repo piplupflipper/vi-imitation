@@ -72,6 +72,17 @@ func TestSearchHighlightDef(t *testing.T) {
 	}
 }
 
+// 検索の大文字と小文字の区別の 2 つの項目は、範囲がエディタ全体の真偽で、既定はどちらも偽（Vim の 'ignorecase' と 'smartcase' と同じ）。
+//
+// req: FR-474
+func TestSearchCaseDefs(t *testing.T) {
+	for _, name := range []string{SearchIgnoreCase, SearchSmartCase} {
+		if d, ok := Lookup(name); !ok || d.Type != Bool || d.Scope != ScopeEditor || d.Default != BoolValue(false) || d.Range != nil {
+			t.Errorf("Lookup(%s) = %+v, %v", name, d, ok)
+		}
+	}
+}
+
 // ヤンクした範囲の色付けの項目は、範囲がエディタ全体の整数で、既定は 0（付けない）、範囲は 0 から 10000 である。
 // 範囲の外の値は、項目の名前によらない範囲の検査（Check）で断る。
 //

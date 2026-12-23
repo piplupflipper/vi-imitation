@@ -7,6 +7,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
 	"github.com/piplupflipper/vi-imitation/internal/command/target"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
+	"github.com/piplupflipper/vi-imitation/internal/pattern"
 )
 
 // ErrStale は、保留した操作（Deferred）を適用しようとしたが、問い合わせたときからバッファかカーソルかモードが変わっていたので、
@@ -47,7 +48,7 @@ type replaySnapshot struct {
 // 再生を止めている間に別の client の操作で替わっても、再生の続きは止めたときの値で続ける（ResumeReplay）。
 // レジスターは、client の間で共有するもの（FR-58）として引き継いだ値のまま使う。
 type repeatState struct {
-	lastPattern    string
+	lastPattern    pattern.Pattern
 	searchBackward bool
 	cleared        *ex.ClearedHighlight
 	lastSubstitute *ex.Substitution

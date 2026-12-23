@@ -1,6 +1,9 @@
 package ex
 
-import "github.com/piplupflipper/vi-imitation/internal/option"
+import (
+	"github.com/piplupflipper/vi-imitation/internal/option"
+	"github.com/piplupflipper/vi-imitation/internal/pattern"
+)
 
 // 検索の一致の色付け（FR-137、FR-138。基本設計 6.7 の「検索の一致の色付け」）。
 //
@@ -25,9 +28,22 @@ type ClearedHighlight struct {
 // v:hlsearch が 1 になることを確かめた）。n と N は、パターンを変えずにこれを通る。
 //
 // req: FR-138
-func (st *State) UsePattern(pat string) {
+func (st *State) UsePattern(pat pattern.Pattern) {
 	st.LastPattern = pat
 	st.ClearedHighlight = nil
+}
+
+// IgnoresCase は、パターン pat の一致で大文字と小文字を区別しないかを、設定の search.ignoreCase と search.smartCase の今の値で返す
+// （pattern.Case）。設定の値を読む口が無ければ区別する。
+// 決めた結果は覚えず、パターンを使うたびに呼ぶ。設定を変えた後の n と :s//x/ と一致の色は、新しい値に従う（Vim と同じ）。
+//
+// req: FR-475
+func (st *State) IgnoresCase(pat pattern.Pattern) bool {
+	get := func(name string) bool {
+		d, ok := optionLookup(name)
+		return ok && st.Options != nil && st.Options.Get(d).Bool()
+	}
+	return pattern.Case{Ignore: get(option.SearchIgnoreCase), Smart: get(option.SearchSmartCase)}.Ignores(pat)
 }
 
 // HighlightPattern は、一致の色を付けるパターンを返す。色を消していれば空を返す。
@@ -36,9 +52,9 @@ func (st *State) UsePattern(pat string) {
 // search.highlight の値そのものは見ない（呼び出し側が読む）。
 //
 // req: FR-137, FR-138
-func (st *State) HighlightPattern(rev uint64) string {
+func (st *State) HighlightPattern(rev uint64) pattern.Pattern {
 	if c := st.ClearedHighlight; c != nil && c.Revision == rev {
-		return ""
+		return pattern.Pattern{}
 	}
 	return st.LastPattern
 }

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/pattern"
 )
 
 // lines10 は、"l1" から "l10" までの 10 行のテキストである。
@@ -103,8 +104,8 @@ func TestParseRange(t *testing.T) {
 			if s.rest() != tt.wantRest {
 				t.Errorf("rest = %q, want %q", s.rest(), tt.wantRest)
 			}
-			if tt.wantSaved != "" && c.st.LastPattern != tt.wantSaved {
-				t.Errorf("LastPattern = %q, want %q", c.st.LastPattern, tt.wantSaved)
+			if tt.wantSaved != "" && c.st.LastPattern.Text != tt.wantSaved {
+				t.Errorf("LastPattern = %q, want %q", c.st.LastPattern.Text, tt.wantSaved)
 			}
 		})
 	}
@@ -826,7 +827,7 @@ func TestCursorMove(t *testing.T) {
 // req: FR-08, FR-09
 func TestStateAcrossCalls(t *testing.T) {
 	b := buffer.New("foo bar\nfoo baz\n")
-	st := &State{LastPattern: "foo"} // ノーマルモードの / で foo を探した後
+	st := &State{LastPattern: pattern.Pattern{Text: "foo"}} // ノーマルモードの / で foo を探した後
 
 	// 空のパターンは、呼び出し側が渡した直前のパターンを使う。
 	if _, err := Execute(b, st, 0, "s//X/"); err != nil {
@@ -835,7 +836,7 @@ func TestStateAcrossCalls(t *testing.T) {
 	if got := b.Line(0); got != "X bar" {
 		t.Errorf("line 0 = %q", got)
 	}
-	want := &Substitution{Pattern: "foo", Replacement: "X"}
+	want := &Substitution{Pattern: pattern.Pattern{Text: "foo"}, Replacement: "X"}
 	if !reflect.DeepEqual(st.LastSubstitute, want) {
 		t.Errorf("LastSubstitute = %+v, want %+v", st.LastSubstitute, want)
 	}
@@ -844,8 +845,8 @@ func TestStateAcrossCalls(t *testing.T) {
 	if _, err := Execute(b, st, 0, "s/a(/x/"); errCode(t, err) != "E383" {
 		t.Fatalf("err = %v", err)
 	}
-	if st.LastPattern != "foo" {
-		t.Errorf("LastPattern = %q after invalid pattern", st.LastPattern)
+	if st.LastPattern.Text != "foo" {
+		t.Errorf("LastPattern = %q after invalid pattern", st.LastPattern.Text)
 	}
 
 	// ~ は直前の置換の文字列、\~ は ~ そのもの。
@@ -855,7 +856,7 @@ func TestStateAcrossCalls(t *testing.T) {
 	if got := b.Line(1); got != "foo XX~" {
 		t.Errorf("line 1 = %q", got)
 	}
-	want = &Substitution{Pattern: "b(a)z", Replacement: `XX\~`, Global: true, IgnoreCase: true}
+	want = &Substitution{Pattern: pattern.Pattern{Text: "b(a)z"}, Replacement: `XX\~`, Global: true, Case: CaseIgnore}
 	if !reflect.DeepEqual(st.LastSubstitute, want) {
 		t.Errorf("LastSubstitute = %+v, want %+v", st.LastSubstitute, want)
 	}
@@ -864,13 +865,13 @@ func TestStateAcrossCalls(t *testing.T) {
 	if _, err := Execute(b, st, 0, "g/bar/"); err != nil {
 		t.Fatal(err)
 	}
-	if st.LastPattern != "bar" {
-		t.Errorf("LastPattern = %q after :g", st.LastPattern)
+	if st.LastPattern.Text != "bar" {
+		t.Errorf("LastPattern = %q after :g", st.LastPattern.Text)
 	}
 	if _, err := Execute(b, st, 0, "/XX/"); err != nil {
 		t.Fatal(err)
 	}
-	if st.LastPattern != "XX" {
-		t.Errorf("LastPattern = %q after address", st.LastPattern)
+	if st.LastPattern.Text != "XX" {
+		t.Errorf("LastPattern = %q after address", st.LastPattern.Text)
 	}
 }

@@ -8,8 +8,8 @@ import (
 
 // runSubstitute は :[range]s/pat/rep/[flags] [count] を実行する。
 //
-// フラグは g（行の中の全ての一致を置き換える）、i（大文字と小文字を区別しない）、I（区別する。既定と同じ）、
-// e（一致が無くても誤りにしない）を受け付ける。c（確認）などは未対応で、E319 を返す。
+// フラグは g（行の中の全ての一致を置き換える）、i（大文字と小文字を区別しない）、I（区別する）、
+// e（一致が無くても誤りにしない）を受け付ける。i と I は設定（search.ignoreCase と search.smartCase）より優先し、両方あれば後のものが勝つ。c（確認）などは未対応で、E319 を返す。
 // 閉じる区切り文字を省いてもよく、置換の文字列を省くと一致した部分を消す。
 //
 // 置換は行ごとに行い、範囲の全ての行の置き換えを 1 つのトランザクションにする。
@@ -18,7 +18,7 @@ import (
 // フラグと回数の後の "|" で、次のコマンドへ続ける。
 // 置換の文字列の "~" は直前の置換の文字列に展開し、パターン、展開した置換の文字列、フラグを State.LastSubstitute に記録する。
 //
-// req: FR-08, FR-09
+// req: FR-08, FR-09, FR-474
 func runSubstitute(c *execCtx, inv *invocation) error {
 	delim, err := checkDelimiter(inv.arg, inv.argPos)
 	if err != nil {
@@ -36,15 +36,15 @@ func runSubstitute(c *execCtx, inv *invocation) error {
 	}
 
 	s := &scanner{src: rest, base: inv.argPos + len(inv.arg) - len(rest)}
-	all, ignoreCase, noErr := false, false, false
+	all, noErr, caseFlag := false, false, CaseByOption
 	for isLetter(s.peek()) || s.peek() == '&' {
 		switch s.peek() {
 		case 'g':
 			all = true
 		case 'i':
-			ignoreCase = true
+			caseFlag = CaseIgnore
 		case 'I':
-			ignoreCase = false
+			caseFlag = CaseMatch
 		case 'e':
 			noErr = true
 		default:
@@ -69,7 +69,7 @@ func runSubstitute(c *execCtx, inv *invocation) error {
 		return errAt(s.pos(), codeTrailing, "余分な文字があります: %s", s.rest())
 	}
 
-	re, err := c.compile(pat, ignoreCase, patPos)
+	re, err := c.compile(pat, caseFlag, patPos)
 	if err != nil {
 		return err
 	}
@@ -82,7 +82,7 @@ func runSubstitute(c *execCtx, inv *invocation) error {
 	if err != nil {
 		return err
 	}
-	c.st.LastSubstitute = &Substitution{Pattern: c.st.LastPattern, Replacement: rep, Global: all, IgnoreCase: ignoreCase}
+	c.st.LastSubstitute = &Substitution{Pattern: c.st.LastPattern, Replacement: rep, Global: all, Case: caseFlag}
 
 	limit := 1
 	if all {
@@ -121,7 +121,7 @@ func runSubstitute(c *execCtx, inv *invocation) error {
 		if noErr || c.inGlobal {
 			return nil
 		}
-		return errAt(patPos, codeNotFound, "パターンが見つかりません: %s", c.st.LastPattern)
+		return errAt(patPos, codeNotFound, "パターンが見つかりません: %s", c.st.LastPattern.Text)
 	}
 	// 一致があれば、Vim 9.1 と同じくジャンプとして記録する（置き換えた後のテキストが同じでも記録する）。
 	c.markJump()
@@ -245,7 +245,7 @@ func execGlobal(c *execCtx, inv *invocation, invert bool) error {
 	sub := inv.arg[1+n:]
 	subPos := inv.argPos + 1 + n
 
-	re, err := c.compile(pat, false, patPos)
+	re, err := c.compile(pat, CaseByOption, patPos)
 	if err != nil {
 		return err
 	}
@@ -257,9 +257,9 @@ func execGlobal(c *execCtx, inv *invocation, invert bool) error {
 	}
 	if len(marks) == 0 {
 		if invert {
-			return &Error{Pos: patPos, Msg: "全ての行でパターンが見つかりました: " + c.st.LastPattern}
+			return &Error{Pos: patPos, Msg: "全ての行でパターンが見つかりました: " + c.st.LastPattern.Text}
 		}
-		return errAt(patPos, codeNotFound, "パターンが見つかりません: %s", c.st.LastPattern)
+		return errAt(patPos, codeNotFound, "パターンが見つかりません: %s", c.st.LastPattern.Text)
 	}
 
 	// 印を付けた行があれば、Vim 9.1 と同じくジャンプとして記録する（cmd の中のコマンドは記録しない）。

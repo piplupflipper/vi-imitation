@@ -490,6 +490,8 @@ wrpa	:workspaceSymbols
 行番号を隠す	範囲を隠す
 タブをスペースに変換	indent.useSpaces
 検索の履歴	コマンドラインと検索の入力の履歴
+大文字と小文字を区別しない	search.ignoreCase
+大文字小文字を区別しない	search.ignoreCase
 設定を戻す	undo.persist
 設定を開く	:edit
 

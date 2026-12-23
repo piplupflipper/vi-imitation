@@ -74,6 +74,13 @@
 |---|---|---|
 | `internal/fold` | 1 つのバッファの折りたためる範囲と開閉の状態の表（`fold.Table`）。拡張機能ごとの一覧の置き換えと開閉の引き継ぎ、開閉の操作（`za` など）、隠した行を除いた行の数え方、編集で位置をずらす規則（#778 で `internal/editor` から移した） | 版の番号の扱い（`internal/editor`）、閉じた行の描き方（`internal/ui`）、カーソル（`internal/command`） |
 
+#812 で、次のパッケージを土台の層に足した（6.7 の「大文字と小文字の区別」）。標準ライブラリだけを import する。図 2 にはまだ描いていない。
+検索（`internal/command/target`）、Ex コマンド（`internal/command/ex`）、一致の色付け（`internal/editor`）が同じ判定でパターンをコンパイルするために、土台の層に置いた。
+
+| パッケージ | 責務 | 持たないもの |
+|---|---|---|
+| `internal/pattern` | 検索のパターンと、それを `*` か `#` が決めたかの組（`pattern.Pattern`）。大文字と小文字を区別するかの判定（`pattern.Case`）、パターンの中の大文字の数え方（`pattern.HasUpper`）、コンパイル（`pattern.Compile`） | 設定の値の読み取り（`internal/command/ex` の `State.IgnoresCase`）、直前のパターンの保持（`ex.State.LastPattern`）、一致の探し方（`internal/command/target`） |
+
 #403 で、次のパッケージを土台の層（`ext` と同じ層）に足した（6.7 の「設定の文字列の変数の展開」）。標準ライブラリだけを import し、`ext` も import しない。図 2 にはまだ描いていない。
 拡張機能の作者に見せる補助なので、`internal` の下でなく `ext` の下に置いた。本体（server）は使わない。
 

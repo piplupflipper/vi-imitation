@@ -215,11 +215,16 @@ func (x *aliasCtx) call(line string, pos int) error {
 // アンドゥの履歴を残す設定も、#319 の決めで短い名前（udf）を受け付ける。
 // コメントの形（#327）も、issue の決めで短い名前（cms）を受け付ける。
 // カーソルの上下と左右の余白（#337）も、issue の決めで短い名前（so、siso）を受け付ける。
+// 検索の大文字と小文字の区別（#812）も、issue の決めで短い名前（ic、scs）を受け付ける。
 var vimOptionNames = map[string]string{
 	"filetype":      option.FileType,
 	"number":        option.LineNumberShow,
 	"numberwidth":   option.LineNumberMinWidth,
 	"hlsearch":      option.SearchHighlight,
+	"ignorecase":    option.SearchIgnoreCase,
+	"ic":            option.SearchIgnoreCase,
+	"smartcase":     option.SearchSmartCase,
+	"scs":           option.SearchSmartCase,
 	"wrap":          option.LineWrapEnabled,
 	"linebreak":     option.LineWrapWordBreak,
 	"list":          option.WhitespaceShow,

@@ -185,15 +185,15 @@ func TestClearHighlightByKeys(t *testing.T) {
 		t.Run(tt.keys, func(t *testing.T) {
 			s := setup(t, "|foo bar\nbar foo\n  ")
 			feedKeys(s, "/foo<CR>gg0")
-			if got := s.HighlightPattern(0); got != "foo" {
+			if got := s.HighlightPattern(0).Pattern; got != "foo" {
 				t.Fatalf("/foo の後の HighlightPattern = %q", got)
 			}
 			feedKeys(s, ":nohlsearch<CR>")
-			if got := s.HighlightPattern(0); got != "" || s.LastSearch().Pattern != "foo" {
+			if got := s.HighlightPattern(0).Pattern; got != "" || s.LastSearch().Pattern != "foo" {
 				t.Fatalf(":nohlsearch の後の HighlightPattern = %q, last search = %+v", got, s.LastSearch())
 			}
 			feedKeys(s, tt.keys)
-			if got := s.HighlightPattern(0); (got != "") != tt.shown || s.LastSearch().Pattern != tt.pattern {
+			if got := s.HighlightPattern(0).Pattern; (got != "") != tt.shown || s.LastSearch().Pattern != tt.pattern {
 				t.Errorf("HighlightPattern = %q（色を付ける=%v）, last search = %q, want 色を付ける=%v, %q",
 					got, got != "", s.LastSearch().Pattern, tt.shown, tt.pattern)
 			}
@@ -202,7 +202,7 @@ func TestClearHighlightByKeys(t *testing.T) {
 	// 見つからない n も戻す。
 	s := setup(t, "|abc")
 	feedKeys(s, "/zzz<CR>:noh<CR>n")
-	if got := s.HighlightPattern(0); got != "zzz" {
+	if got := s.HighlightPattern(0).Pattern; got != "zzz" {
 		t.Errorf("見つからない n の後の HighlightPattern = %q", got)
 	}
 }
@@ -214,12 +214,12 @@ func TestClearHighlightTakeOver(t *testing.T) {
 	a, b := setup(t, "|foo"), setup(t, "|bar")
 	feedKeys(a, "/foo<CR>:noh<CR>")
 	b.TakeOverShared(a)
-	if got := b.HighlightPattern(0); got != "" || b.LastSearch().Pattern != "foo" {
+	if got := b.HighlightPattern(0).Pattern; got != "" || b.LastSearch().Pattern != "foo" {
 		t.Errorf("引き継いだ HighlightPattern = %q, last search = %+v", got, b.LastSearch())
 	}
 	feedKeys(b, "n")
 	a.TakeOverShared(b)
-	if got := a.HighlightPattern(0); got != "foo" {
+	if got := a.HighlightPattern(0).Pattern; got != "foo" {
 		t.Errorf("n の後に引き継いだ HighlightPattern = %q", got)
 	}
 }

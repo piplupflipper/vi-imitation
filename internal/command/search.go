@@ -12,6 +12,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/command/target"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/option"
+	"github.com/piplupflipper/vi-imitation/internal/pattern"
 )
 
 // Message は、操作が利用者に知らせる 1 行の通知である。
@@ -38,40 +39,46 @@ const (
 // 45 ms のファイルでは "[?/??]" になり、この値と合う。テストが差し替える。
 var searchCountTimeout = 40 * time.Millisecond
 
-// matchCache は、集めた一致の一覧（target.Matches）と、集めたときのバッファ、バージョン番号、パターン、件数の上限である（SearchMatches）。
+// matchCache は、集めた一致の一覧（target.Matches）と、集めたときのバッファ、バージョン番号、パターン、大文字と小文字を区別したか、
+// 件数の上限である（SearchMatches）。
 // バッファが変わらず、同じパターンで n を続けて押したときに、集め直さずに件数を出すために持つ。
 type matchCache struct {
-	buf     *buffer.Buffer
-	version uint64
-	pattern string
-	limit   int
-	matches target.Matches
+	buf        *buffer.Buffer
+	version    uint64
+	pattern    string
+	ignoreCase bool
+	limit      int
+	matches    target.Matches
 }
 
-// SearchMatches は、このバッファの、パターン pat の一致の一覧を、バッファの先頭から limit+1 件まで返す（target.FindMatches）。
+// SearchMatches は、このバッファの、sr のパターンの一致の一覧を、バッファの先頭から limit+1 件まで返す（target.FindMatches）。
 // 検索の一致の件数（FR-167）が使う。後に作る右端の列の一致の印も、この口か target.FindMatches で一覧を読める。
 //
-// 集めた一覧は、バッファ、バージョン番号、パターン、上限と組で 1 つだけ覚え、どれも同じ間は集め直さない。
+// 集めた一覧は、バッファ、バージョン番号、パターン、大文字と小文字を区別するか、上限と組で 1 つだけ覚え、どれも同じ間は集め直さない。
 // バッファを変えるとバージョン番号が進むので、編集、外からの編集、アンドゥの後は集め直す。
+// search.ignoreCase などを変えて区別が変わったときも、区別の違う同じ文字列のパターン（* と打ったパターン）に替わったときも集め直す。
 // 集めるのはイベントループの上で、時間の上限は timeout である。超えたら context.DeadlineExceeded を返し、覚えない。
 // パターンが空なら target.ErrNoPattern、正しくなければ *target.PatternError を返す。
 //
-// req: FR-167
-func (s *State) SearchMatches(pat string, limit int, timeout time.Duration) (target.Matches, error) {
-	if c := s.matchCache; c != nil && c.buf == s.buf && c.version == s.buf.Version() && c.pattern == pat && c.limit == limit {
+// req: FR-167, FR-475
+func (s *State) SearchMatches(sr target.Search, limit int, timeout time.Duration) (target.Matches, error) {
+	if c := s.matchCache; c != nil && c.buf == s.buf && c.version == s.buf.Version() &&
+		c.pattern == sr.Pattern && c.ignoreCase == sr.IgnoreCase && c.limit == limit {
 		return c.matches, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	ms, err := target.FindMatches(ctx, s.buf, pat, limit)
+	ms, err := target.FindMatches(ctx, s.buf, sr, limit)
 	if err != nil {
 		return target.Matches{}, err
 	}
-	s.matchCache = &matchCache{buf: s.buf, version: s.buf.Version(), pattern: pat, limit: limit, matches: ms}
+	s.matchCache = &matchCache{
+		buf: s.buf, version: s.buf.Version(), pattern: sr.Pattern, ignoreCase: sr.IgnoreCase, limit: limit, matches: ms,
+	}
 	return ms, nil
 }
 
-// searchCount は、設定の search.showCount が真なら、パターン pat の一致のうち at が何件目かと件数を、メッセージの行の右に出す形
+// searchCount は、設定の search.showCount が真なら、sr のパターンの一致のうち at が何件目かと件数を、メッセージの行の右に出す形
 // （"[2/5]"。wrapped なら "W [1/5]"）で返す（FR-167）。偽か、設定を読めないなら空を返す。
 //
 // 形は Neovim 0.12.5 の既定（'shortmess' に S が無い）の検索の件数に合わせる（2026-11-21 に nvim --clean を tmux で動かして確かめた）。
@@ -84,7 +91,7 @@ func (s *State) SearchMatches(pat string, limit int, timeout time.Duration) (tar
 // 時間の上限を超えたときは覚えないので、次の検索で数え直す。
 //
 // req: FR-167
-func (s *State) searchCount(pat string, at buffer.Position, wrapped bool) string {
+func (s *State) searchCount(sr target.Search, at buffer.Position, wrapped bool) string {
 	if s.Ex.Options == nil {
 		return ""
 	}
@@ -92,7 +99,7 @@ func (s *State) searchCount(pat string, at buffer.Position, wrapped bool) string
 	if !ok || !s.Ex.Options.Get(d).Bool() {
 		return ""
 	}
-	ms, err := s.SearchMatches(pat, searchCountLimit, searchCountTimeout)
+	ms, err := s.SearchMatches(sr, searchCountLimit, searchCountTimeout)
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return wrapMark(wrapped) + "[?/??]"
@@ -152,7 +159,15 @@ var searchMotionIDs = map[string]bool{
 // LastSearch は、n と N が繰り返す直前の検索のパターンと向きを返す。
 // パターンは Ex の :s や :g と共有する（State.Ex.LastPattern）。向きは / と * の後は前向き、? と # の後は後ろ向きである。
 func (s *State) LastSearch() target.Search {
-	return target.Search{Pattern: s.Ex.LastPattern, Backward: s.searchBackward}
+	return s.searchFor(s.Ex.LastPattern, s.searchBackward)
+}
+
+// searchFor は、パターン pat を backward の向きに検索する値を作る。
+// 大文字と小文字を区別するかを、設定の今の値で決めて入れる（ex.State.IgnoresCase）。検索の値はどれもこれで作り、使うたびに作り直す。
+//
+// req: FR-475, FR-476
+func (s *State) searchFor(pat pattern.Pattern, backward bool) target.Search {
+	return target.Search{Pattern: pat.Text, Backward: backward, Word: pat.Word, IgnoreCase: s.Ex.IgnoresCase(pat)}
 }
 
 // SetLastSearch は、n と N が繰り返す直前の検索を sr にする。検索のパターンと向きを決める操作（/、?、*、#）は、どれもこれで記録する。
@@ -161,17 +176,18 @@ func (s *State) LastSearch() target.Search {
 //
 // req: FR-138, FR-139
 func (s *State) SetLastSearch(sr target.Search) {
-	s.Ex.UsePattern(sr.Pattern)
+	s.Ex.UsePattern(pattern.Pattern{Text: sr.Pattern, Word: sr.Word})
 	s.searchBackward = sr.Backward
 }
 
-// HighlightPattern は、一致の色を付けるパターンを返す。色を消している（:search.clearHighlight）か、パターンが無ければ空を返す。
+// HighlightPattern は、一致の色を付けるパターンと、大文字と小文字を区別するかを返す。
+// 色を消している（:search.clearHighlight）か、パターンが無ければ、パターンが空の値を返す。
 // rev は、設定の search.highlight を設定した回数（option.Values.Revision）である（ex.State.HighlightPattern）。
 // 設定の search.highlight の値は見ない。描画（internal/editor）が、描くたびに設定の値と合わせて読む（FR-137）。
 //
 // req: FR-137
-func (s *State) HighlightPattern(rev uint64) string {
-	return s.Ex.HighlightPattern(rev)
+func (s *State) HighlightPattern(rev uint64) target.Search {
+	return s.searchFor(s.Ex.HighlightPattern(rev), s.searchBackward)
 }
 
 // actSearchWord は、*（backward が true なら #）である（FR-139）。
@@ -186,21 +202,25 @@ func (s *State) HighlightPattern(rev uint64) string {
 //
 // パターンは検索の履歴にも積む（pushSearchWord。FR-446）。
 //
-// req: FR-139, FR-167, FR-446
+// * と # が決めたことをパターンと一緒に記録するので、続く n、N、空のパターンは search.smartCase を見ない（FR-476）。
+// 履歴には文字列だけを積むので、/<Up> で呼び出して決めたパターンは、打ったパターンと同じ扱いになる（Vim 9.1 と Neovim 0.12.5 と同じ）。
+//
+// req: FR-139, FR-167, FR-446, FR-476
 func actSearchWord(backward bool) actionFunc {
 	return func(s *State, _ editcmd.Command) error {
 		pat, start, err := target.WordPatternAt(s.buf, s.cursor)
 		if err != nil {
 			return &ex.Error{Code: "E348", Msg: "カーソルの位置に文字列がありません"}
 		}
-		s.SetLastSearch(target.Search{Pattern: pat, Backward: backward})
+		sr := s.searchFor(pattern.Pattern{Text: pat, Word: true}, backward)
+		s.SetLastSearch(sr)
 		// / と同じく、決めたパターンを検索の履歴に積む（Vim 9.1 と Neovim 0.12.5 と同じ。FR-446）。
 		s.pushSearchWord(pat)
 		delim := "/"
 		if backward {
 			delim = "?"
 		}
-		s.res.Message = Message{Text: delim + pat, Count: s.searchCount(pat, start, false)}
+		s.res.Message = Message{Text: delim + pat, Count: s.searchCount(sr, start, false)}
 		return nil
 	}
 }
@@ -236,7 +256,8 @@ func (s *State) cancelSearch() {
 }
 
 // finishSearch は、<CR> で確定したパターン text を、取っておいた値に埋めて実行する。
-// text が空なら（/<CR>）、直前のパターンを使う。直前のパターンも無ければ E35 で失敗する。
+// text が空なら（/<CR>）、直前のパターンを使う。* と # が決めたパターンなら、その扱いも引き継ぐ（FR-476）。
+// 直前のパターンも無ければ E35 で失敗する。
 // オフセット（/foo/e の e）は未対応で、空でないオフセットは E319 で失敗する。空のオフセット（/foo/）は無いものとして扱う。
 //
 // 打っている間に <C-g> と <C-t> で一致を動かしていれば、その数（pendingSearch.steps）だけ動かした一致へ移る（target.Request.SearchSteps）。
@@ -244,25 +265,26 @@ func (s *State) cancelSearch() {
 // ジャンプリスト、直前の検索、消した一致の色を戻すことは、ここから実行する値（s.run）だけが行う。打つたびの検索は、どれも変えない。
 // 動かした数は、実行する値には残さない。ドットリピートは、パターンと回数だけを繰り返す。
 //
-// req: FR-03, FR-09, FR-153
+// req: FR-03, FR-09, FR-153, FR-476
 func (s *State) finishSearch(text string) {
 	ps := s.search
 	s.mode = ps.back
 	s.search = nil
-	pat, offset, _ := target.SplitSearch(text, ps.delim)
+	typed, offset, _ := target.SplitSearch(text, ps.delim)
 	if offset != "" {
 		s.fail(&ex.Error{Code: "E319", Msg: "検索のオフセットは使えません: " + offset})
 		return
 	}
-	if pat == "" {
+	pat := pattern.Pattern{Text: typed}
+	if typed == "" {
 		pat = s.Ex.LastPattern
 	}
-	if pat == "" {
+	if pat.Text == "" {
 		s.fail(&ex.Error{Code: "E35", Msg: "直前の正規表現がありません"})
 		return
 	}
 	cmd := ps.cmd
-	cmd.Target.Pattern = pat
+	cmd.Target.Pattern, cmd.Target.WordPattern = pat.Text, pat.Word
 	s.searchSteps = ps.steps
 	defer func() { s.searchSteps = 0 }()
 	s.run(cmd)
@@ -330,7 +352,7 @@ func (s *State) searchResult(t editcmd.Target, res target.Result, err error) err
 	if res.Search.Backward {
 		delim = "?"
 	}
-	if count := s.searchCount(res.Search.Pattern, res.Pos, res.Wrapped); count != "" {
+	if count := s.searchCount(res.Search, res.Pos, res.Wrapped); count != "" {
 		s.res.Message = Message{Text: delim + res.Search.Pattern, Count: count}
 		return nil
 	}

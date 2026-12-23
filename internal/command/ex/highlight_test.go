@@ -5,6 +5,7 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/option"
+	"github.com/piplupflipper/vi-imitation/internal/pattern"
 )
 
 // :search.clearHighlight と、その別名の :noh[lsearch] は、一致の色を消した状態にする。設定の値と直前のパターンは変えない。
@@ -32,7 +33,7 @@ func TestClearHighlight(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.cmdline, func(t *testing.T) {
 			opts := &fakeOptions{}
-			st := &State{LastPattern: "foo", Options: opts}
+			st := &State{LastPattern: pattern.Pattern{Text: "foo"}, Options: opts}
 			_, err := Execute(buffer.New("a\nb\nc\n"), st, 0, tt.cmdline)
 			if code := errCode(t, err); code != tt.wantCode {
 				t.Fatalf("code = %q, want %q (err = %v)", code, tt.wantCode, err)
@@ -40,10 +41,10 @@ func TestClearHighlight(t *testing.T) {
 			if cleared := st.ClearedHighlight != nil; cleared != (tt.wantCode == "") {
 				t.Errorf("ClearedHighlight = %+v", st.ClearedHighlight)
 			}
-			if st.LastPattern != "foo" {
-				t.Errorf("LastPattern = %q", st.LastPattern)
+			if st.LastPattern.Text != "foo" {
+				t.Errorf("LastPattern = %q", st.LastPattern.Text)
 			}
-			if got := st.HighlightPattern(0); (got == "") != (tt.wantCode == "") {
+			if got := st.HighlightPattern(0).Text; (got == "") != (tt.wantCode == "") {
 				t.Errorf("HighlightPattern = %q", got)
 			}
 			for _, s := range opts.sets {
@@ -54,9 +55,9 @@ func TestClearHighlight(t *testing.T) {
 		})
 	}
 	// 設定の値を読み書きする口が無くても消せる（回数は 0 として覚える）。
-	st := &State{LastPattern: "foo"}
-	if _, err := Execute(buffer.New("a\n"), st, 0, "noh"); err != nil || st.HighlightPattern(0) != "" {
-		t.Errorf("口の無い :noh = %v, %q", err, st.HighlightPattern(0))
+	st := &State{LastPattern: pattern.Pattern{Text: "foo"}}
+	if _, err := Execute(buffer.New("a\n"), st, 0, "noh"); err != nil || st.HighlightPattern(0).Text != "" {
+		t.Errorf("口の無い :noh = %v, %q", err, st.HighlightPattern(0).Text)
 	}
 }
 
@@ -93,21 +94,21 @@ func TestClearHighlightRestore(t *testing.T) {
 		t.Run(tt.cmdline, func(t *testing.T) {
 			opts := &fakeOptions{vals: map[string]option.Value{option.SearchHighlight: option.BoolValue(true)}}
 			d, _ := option.Lookup(option.SearchHighlight)
-			st := &State{LastPattern: "foo", Options: opts}
+			st := &State{LastPattern: pattern.Pattern{Text: "foo"}, Options: opts}
 			b := buffer.New("foo a\nb\nc\n")
 			if _, err := Execute(b, st, 0, "noh"); err != nil {
 				t.Fatal(err)
 			}
-			if got := st.HighlightPattern(opts.Revision(d)); got != "" {
+			if got := st.HighlightPattern(opts.Revision(d)).Text; got != "" {
 				t.Fatalf(":noh の後の HighlightPattern = %q", got)
 			}
 			_, _ = Execute(b, st, 0, tt.cmdline) // 見つからない :s と :g は誤りを返す
-			got := st.HighlightPattern(opts.Revision(d))
+			got := st.HighlightPattern(opts.Revision(d)).Text
 			if (got != "") != tt.shown {
 				t.Errorf("HighlightPattern = %q, want 色を付ける=%v", got, tt.shown)
 			}
-			if st.LastPattern != tt.pattern {
-				t.Errorf("LastPattern = %q, want %q", st.LastPattern, tt.pattern)
+			if st.LastPattern.Text != tt.pattern {
+				t.Errorf("LastPattern = %q, want %q", st.LastPattern.Text, tt.pattern)
 			}
 		})
 	}
