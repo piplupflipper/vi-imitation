@@ -730,7 +730,7 @@ Vim の `mapleader` は、マッピングを定義した時点の値で置き換
 | `markdown.bold`、`markdown.italic` | 強調 | 順に太字、斜体 |
 | `markdown.strikethrough` | 打ち消し。本体に打ち消し線の飾りが無いので色で見せる | 書かなければ `comment` の今の色を引き継ぐ。同梱の iceberg は `#6b7089` |
 | `markdown.link`、`markdown.url` | リンクの文字列とリンクのアイコン、URL | `markdown.link` は端末の 16 色の 12 と下線、`markdown.url` は書かなければ `number` の今の色を引き継ぐ。同梱の iceberg はどちらも `#84a0c6` と下線 |
-| `help.heading`、`help.table.head` | 本体がポップアップに合わせて整形した文書の、見出しと、表の見出し。`popup` の上に重ねる。`help.` で始まる名前は設定に書けるが、いまの `:help` は文書を整形せずに出すので、まだ見え方は変わらない | `help.heading` は端末の 16 色の 11 と太字、`help.table.head` は書かなければ `help.heading` の今の色を引き継ぐ。同梱の iceberg は `#e2a478` と太字 |
+| `help.heading`、`help.table.head` | 本体がポップアップに合わせて整形した文書の、見出しと、表の見出し。`popup` の上に重ねる。`help.heading` は、接頭辞を省いた `:keys` の見出し（[用途ごとの一覧](#用途ごとの一覧)）にも付ける。ほかの `help.` で始まる名前は設定に書けるが、いまの `:help` は文書を整形せずに出すので、まだ見え方は変わらない | `help.heading` は端末の 16 色の 11 と太字、`help.table.head` は書かなければ `help.heading` の今の色を引き継ぐ。同梱の iceberg は `#e2a478` と太字 |
 | `help.code`、`help.code.block` | 整形した文書の、`` ` `` で囲んだ語と、コードブロックの中身 | `help.code` は端末の 16 色の 14、`help.code.block` は書かなければ `help.code` の今の色を引き継ぐ。同梱の iceberg は `#b4be82` |
 | `help.link` | 整形した文書のリンクの文字列 | 下線。同梱の iceberg は `#89b8c2` と下線 |
 | `help.strong`、`help.emphasis` | 整形した文書の強調 | 順に太字、斜体 |
@@ -2942,6 +2942,7 @@ Vim と同じく、`:` の無い語はまずキーや設定の名前として引
 各行は、キー、モード、説明である。
 同じ操作のキーは 1 行にまとめ、空白で区切って並べる（`h <Left>`）。
 `<CR>` は、まとめた行では最初のキーを実行する。
+設定の `keymap` が上書きしたキーは、ほかのキーとまとめずに 1 行ずつ出す。
 見出しの行と空の行の `<CR>` では何も起きず、一覧は開いたままである。
 窓の幅に収まらない説明は折り返す。
 設定の `keymap` の右辺に操作の ID を書いたキーは、その操作の見出しの下に、説明の後に `（設定）` を付けて出す。

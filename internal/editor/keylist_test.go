@@ -118,7 +118,7 @@ func TestKeyListGroups(t *testing.T) {
 	}
 	// どのモードでも効かないキーは最後の見出しにまとめ、拡張機能のキーなら ID を添える。一部のモードだけで効かないキーは元の見出しに残す。
 	_, last, _ := strings.Cut(text, "\n設定の keymap が優先で、効かないキー\n")
-	for _, want := range []string{"  Y ", "行の末尾までヤンクする（y$）\n", "  sa ", "  gzz gzgz ", "包む（行が対象）（拡張機能 fake）\n"} {
+	for _, want := range []string{"  Y ", "行の末尾までヤンクする（y$）\n", "  sa ", "  gzz ", "  gzgz ", "包む（行が対象）（拡張機能 fake）\n"} {
 		if !strings.Contains(last, want) {
 			t.Errorf("効かないキーに %q が無い:\n%s", want, last)
 		}
@@ -205,7 +205,122 @@ func TestKeyListHeadingVisible(t *testing.T) {
 	}
 }
 
+// 設定の keymap が上書きしたキーは、ほかのキーと 1 行にまとめず、<CR> はそのキーの上書きした先を実行する（PR #773 のレビューの必須 1）。
+//
+// req: FR-463
+func TestKeyListGroupOverridden(t *testing.T) {
+	// groups は、設定 normal の一覧の、見出しごとの行（キーの表記を空白でつないだもの）を返す。
+	groups := func(h *harness) map[string][]string {
+		out := map[string][]string{}
+		h.e.do(func() {
+			for _, g := range groupKeyRows(h.e.collectKeyRows("", nil)) {
+				for _, rs := range g.entries {
+					var ls []string
+					for _, r := range rs {
+						ls = append(ls, r.Label)
+					}
+					out[g.title] = append(out[g.title], strings.Join(ls, " "))
+				}
+			}
+		})
+		return out
+	}
+	const motion, undo, dead = "移動", "アンドゥ、繰り返し、マクロ", "設定の keymap が優先で、効かないキー"
+	for _, tt := range []struct {
+		name    string
+		normal  map[string]string
+		actions map[string]string
+		want    map[string][]string // 見出しに、1 行で出るキー
+		not     map[string][]string // 見出しに無い行
+	}{
+		{name: "上書きなし", want: map[string][]string{motion: {"h <Left>"}, undo: {"U <C-r>"}}},
+		// h はオペレーターの後（dh）では効くので、キーの列で上書きしても元の見出しに残る。
+		{
+			name: "h だけ", normal: map[string]string{"h": "3l"},
+			want: map[string][]string{motion: {"h", "<Left>"}}, not: map[string][]string{motion: {"h <Left>"}},
+		},
+		// 操作の ID での上書きは、上書きしたモード（n）と残りのモード（vo）の行に分かれ、n の行は効かない。
+		{
+			name: "h だけを操作の ID で", actions: map[string]string{"h": "right"},
+			want: map[string][]string{motion: {"h", "<Left>"}, dead: {"h"}}, not: map[string][]string{motion: {"h <Left>"}},
+		},
+		{
+			name: "U だけ", normal: map[string]string{"U": "gg"},
+			want: map[string][]string{undo: {"<C-r>"}, dead: {"U"}}, not: map[string][]string{undo: {"U <C-r>", "U"}, dead: {"<C-r>"}},
+		},
+		{
+			name: "両方", normal: map[string]string{"h": "3l", "<Left>": "2j", "U": "gg", "<C-r>": "G"},
+			want: map[string][]string{motion: {"h", "<Left>"}, dead: {"U", "<C-r>"}},
+			not:  map[string][]string{motion: {"h <Left>"}, dead: {"U <C-r>"}},
+		},
+	} {
+		h := start(t, Config{Keymap: map[string]map[string]string{"normal": tt.normal}, KeymapActions: map[string]map[string]string{"normal": tt.actions}})
+		got := groups(h)
+		for title, ls := range tt.want {
+			for _, l := range ls {
+				if !slices.Contains(got[title], l) {
+					t.Errorf("%s: 見出し %s に行 %q が無い: %q", tt.name, title, l, got[title])
+				}
+			}
+		}
+		for title, ls := range tt.not {
+			for _, l := range ls {
+				if slices.Contains(got[title], l) {
+					t.Errorf("%s: 見出し %s に行 %q がある: %q", tt.name, title, l, got[title])
+				}
+			}
+		}
+	}
+
+	h := start(t, Config{
+		WorkDir: writeFiles(t, map[string]string{"a.txt": "abcdef\nb\nc\nd\ne\n"}),
+		Keymap:  map[string]map[string]string{"normal": {"h": "3l", "<Left>": "2j", "U": "gg", "<C-r>": "G"}},
+	}, "a.txt")
+	for _, tt := range []struct {
+		search     string
+		line, byte int
+	}{
+		{"^  h  ", 0, 3}, {"^  <lt>Left>  .*nvo", 2, 0}, {"^  U  .*リドゥ", 0, 0}, {"^  <lt>C-r>  .*リドゥ", 4, 0},
+	} {
+		// U は gg なので、2 行目から始めて動きを見分ける。ほかは 1 行目から始める。
+		h.keys(":1<CR>0")
+		if strings.Contains(tt.search, "U") {
+			h.keys("j")
+		}
+		h.keys(":keys<CR>/" + tt.search + "<CR><CR>")
+		h.settle()
+		var open bool
+		var line, col int
+		h.e.do(func() {
+			c := h.e.cur.state.Cursor()
+			open, line, col = h.e.float != nil, c.Line, c.Byte
+		})
+		if open || line != tt.line || col != tt.byte {
+			t.Errorf("%q の行の <CR>: 開いている = %v、カーソル %d 行 %d バイト, want %d 行 %d バイト（メッセージ %q）", tt.search, open, line, col, tt.line, tt.byte, h.message())
+		}
+	}
+}
+
+// 設定なしの一覧に、最後の行が全角の 4 文字より短い折り返しは無い（「く」だけの行など。PR #773 のレビューの推奨 1）。
+func TestKeyListNoShortLastLine(t *testing.T) {
+	h := start(t, Config{})
+	h.keys(":keys<CR>")
+	h.settle()
+	var groups []keyGroup
+	h.e.do(func() { groups = groupKeyRows(append(h.e.collectKeyRows("", nil), parserKeyRows()...)) })
+	lines, at, _ := groupedKeyLines(groups, 76, 8)
+	for i := 1; i < len(lines); i++ {
+		if at[i] == nil || at[i] != at[i-1] || (i+1 < len(at) && at[i+1] == at[i]) {
+			continue // 続きの行のうち、最後の行だけを見る
+		}
+		if w := ui.StringWidth(strings.TrimSpace(lines[i]), 8); w < minLastLine {
+			t.Errorf("%q の続きの行 %q が %d 列しか無い", lines[i-1], lines[i], w)
+		}
+	}
+}
+
 // wrapPhrases は、欧文の単語の途中で切らず、句読点を行の頭に置かずに、幅に収まる行に分ける。文字は落とさない。
+// 最後の行が短ければ、行の数を増やさずに前の行の文字を送る。
 func TestWrapPhrases(t *testing.T) {
 	for _, tt := range []struct {
 		s     string
@@ -215,7 +330,8 @@ func TestWrapPhrases(t *testing.T) {
 		{"", 10, []string{""}},
 		{"左へ", 10, []string{"左へ"}},
 		{"HEAD との差分を見る", 10, []string{"HEAD との", "差分を見る"}},
-		{"いろはに、ほへと", 8, []string{"いろは", "に、ほへ", "と"}},
+		{"いろはに、ほへと", 8, []string{"いろは", "に、ほ", "へと"}},
+		{"画面の中ほどに置く", 16, []string{"画面の中ほ", "どに置く"}},
 		{"表示を mouse.lines だけ", 14, []string{"表示を mouse.", "lines だけ"}},
 	} {
 		if got := wrapPhrases(tt.s, tt.width, 8); !slices.Equal(got, tt.want) {

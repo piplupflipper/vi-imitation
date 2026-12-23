@@ -90,7 +90,9 @@ func keyPurpose(r keyRow) (purpose, order int, ok bool) {
 // groupKeyRows は、キーの一覧の行 rows（collectKeyRows の順）を、用途ごとの見出しに分ける。どの行も、どれか 1 つの組に入る。
 //
 // 用途の分類の中は input.PurposeOf の順、ほかの見出しの中は rows の順（拡張機能なら宣言ファイルに書いた順）に並べ、同じ操作の行は隣に置く。
-// 同じ操作を同じモードで行う行（h と <Left>、guu と gugu）は 1 つの組にまとめる。出どころ、説明文、上書きの印の違う行はまとめない。
+// 同じ操作を同じモードで行う行（h と <Left>、guu と gugu）は 1 つの組にまとめる。出どころと説明文の違う行はまとめない。
+// 設定の keymap が上書きした行は、一部のモードだけの上書きでも、ほかの行とまとめない。<CR> は設定の keymap を通すので（selectKeyRow）、
+// 上書きした先がキーごとに違うと、組の最初のキーでは、選んだキーと違う動きになるためである。
 //
 // req: FR-463
 func groupKeyRows(rows []keyRow) []keyGroup {
@@ -141,30 +143,32 @@ func groupKeyRows(rows []keyRow) []keyGroup {
 			groups, merged = append(groups, keyGroup{title: title}), map[keyMergeKey]int{}
 		}
 		g := &groups[len(groups)-1]
-		k := mergeKeyOf(p.row)
-		if i, ok := merged[k]; ok && len(p.row.Keys) > 0 {
-			g.entries[i] = append(g.entries[i], p.row)
-			continue
+		if p.row.Overridden == 0 && len(p.row.Keys) > 0 {
+			k := mergeKeyOf(p.row)
+			if i, ok := merged[k]; ok {
+				g.entries[i] = append(g.entries[i], p.row)
+				continue
+			}
+			merged[k] = len(g.entries)
 		}
-		merged[k] = len(g.entries)
 		g.entries = append(g.entries, []keyRow{p.row})
 	}
 	return groups
 }
 
-// keyMergeKey は、1 行にまとめられる行（同じ操作を同じモードで行い、同じ説明の行）で等しくなる値である。
+// keyMergeKey は、1 行にまとめられる行（同じ操作を同じモードで行い、同じ説明の行）で等しくなる値である。上書きの無い行だけを比べる。
 // dd と d は Kind と Ref が同じなので、Line も比べる。設定の keymap の右辺のキーの列は、Description に入っている。
 type keyMergeKey struct {
 	kind              input.BindingKind
 	ref               editcmd.Ref
 	line, commandLine bool
-	modes, overridden input.MapMode
+	modes             input.MapMode
 	source            keySource
 	description       string
 }
 
 func mergeKeyOf(r keyRow) keyMergeKey {
-	return keyMergeKey{r.Kind, r.Ref, r.Line, r.CommandLine, r.Modes, r.Overridden, r.Source, r.Description}
+	return keyMergeKey{r.Kind, r.Ref, r.Line, r.CommandLine, r.Modes, r.Source, r.Description}
 }
 
 // keyLineIndent は、見出しの下の行の字下げである。
@@ -225,7 +229,28 @@ func groupedKeyLines(groups []keyGroup, width, tabStop int) (lines []string, at 
 // wrapPhrases は、s を、列数 width に収まる行に折り返す。切る位置は、lineWrap.wordBreak の折り返し（FR-385。欧文の単語の途中で切らず、
 // 句読点と閉じ括弧を行の頭に置かない）と同じである。空白の位置でだけ切る ui.WrapText は、空白の少ない日本語の文を
 // 「HEAD」だけの行のような短い行に切ることがあるので使わない。空の s は 1 行にする。
+//
+// 最後の行が minLastLine 列より短く（「く」だけなど）なるときは、行の数が増えない範囲で幅を狭め、前の行の文字を最後の行へ送る。
 func wrapPhrases(s string, width, tabStop int) []string {
+	out := breakPhrases(s, width, tabStop)
+	last := func(ls []string) int { return ui.StringWidth(ls[len(ls)-1], tabStop) }
+	for w := width - 1; len(out) > 1 && last(out) < minLastLine && w > 0; w-- {
+		ls := breakPhrases(s, w, tabStop)
+		if len(ls) > len(out) {
+			break
+		}
+		if last(ls) > last(out) {
+			out = ls
+		}
+	}
+	return out
+}
+
+// minLastLine は、折り返した説明の最後の行に置きたい列数（全角の 4 文字）である。
+const minLastLine = 8
+
+// breakPhrases は、wrapPhrases の、最後の行の長さを見ずに幅 width で切る形である。
+func breakPhrases(s string, width, tabStop int) []string {
 	w := (&ui.Renderer{Width: width}).WrapLines(ui.LineLayout{TabStop: tabStop, WordBreak: true})
 	var out []string
 	from := 0
@@ -274,7 +299,7 @@ func headingDecorations(lines []string, headings []int) []ext.Decoration {
 	for i, n := range headings {
 		out[i] = ext.Decoration{
 			Range: ext.Range{Start: ext.Position{Line: n}, End: ext.Position{Line: n, Byte: len(lines[n])}},
-			Style: ui.StyleKeyword,
+			Style: ui.StyleHelpHeading,
 		}
 	}
 	return out
