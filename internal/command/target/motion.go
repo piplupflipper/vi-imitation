@@ -58,21 +58,41 @@ func right(b *buffer.Buffer, req Request) (Result, error) {
 
 // down は j である。回数の行だけ下へ、行単位で移る。
 // 最後の行を越える回数は最後の行で止める。最後の行にいれば失敗する。
+// 閉じた範囲は 1 行として数え、範囲に着いたら残る行（範囲の最初の行）に置く（FR-465。Neovim 0.12.5 と同じ。lineStep）。
+//
+// req: FR-465
 func down(b *buffer.Buffer, req Request) (Result, error) {
-	last := b.LineCount() - 1
-	if req.Cursor.Line >= last {
+	line, ok := lineStep(b, req, req.count1())
+	if !ok {
 		return Result{}, ErrNoTarget
 	}
-	return vertical(b, req, min(req.Cursor.Line+req.count1(), last)), nil
+	return vertical(b, req, line), nil
 }
 
 // up は k である。回数の行だけ上へ、行単位で移る。
-// 最初の行を越える回数は最初の行で止める。最初の行にいれば失敗する。
+// 最初の行を越える回数は最初の行で止める。最初の行にいれば失敗する。閉じた範囲の数え方は down と同じである。
+//
+// req: FR-465
 func up(b *buffer.Buffer, req Request) (Result, error) {
-	if req.Cursor.Line == 0 {
+	line, ok := lineStep(b, req, -req.count1())
+	if !ok {
 		return Result{}, ErrNoTarget
 	}
-	return vertical(b, req, max(req.Cursor.Line-req.count1(), 0)), nil
+	return vertical(b, req, line), nil
+}
+
+// lineStep は、カーソルの行から、見えている行（折りたたんで隠した行を除く）で n 行だけ下（負なら上）の行を返す。
+// バッファの端を越えるなら端の見えている行にし、カーソルがその端の行にいれば ok は false である。
+func lineStep(b *buffer.Buffer, req Request, n int) (line int, ok bool) {
+	f := req.Folds
+	at, last := f.Index(req.Cursor.Line), f.Count(b.LineCount())-1
+	if n > 0 && at >= last || n < 0 && at == 0 {
+		return 0, false
+	}
+	if n > last-at { // 回数が大きくても、足してあふれないようにする
+		n = last - at
+	}
+	return f.Line(max(at+n, 0)), true
 }
 
 // vertical は、line 行の、望みの列に当たる文字へ移った結果を返す。望みの列は変えない。
@@ -97,6 +117,8 @@ func vertical(b *buffer.Buffer, req Request, line int) Result {
 //     （nv_screengo の末尾の補正。送った全角文字の ">" の列に着いたときに、その見た目の行に留まる）。続きの行の記号の列は引いて比べる
 //   - 望みの列は、動いた後の望みの列にする（文字より右でもそのまま保つ）。WantEOL は WantEOL のまま
 //   - 範囲は文字単位の Exclusive で、WantEOL なら Inclusive である（Vim と同じ）
+//   - 閉じた範囲（req.Folds）は 1 行として動く。閉じた範囲の行の上では、残る行が長くても行の中を動かず、上下の行へ移る。望みの列の数え方は
+//     折り返した行と同じままにする（FR-465。2026-12-23 に Neovim 0.12.5 で、長い行から始まる範囲を閉じて確かめた）
 //
 // nv_screengo の、表示できない全角の文字（c > 255）に着いたときに 1 つ右へ移す補正は写していない（本体はその文字を <200b> の形で描く）。
 //
@@ -142,19 +164,23 @@ func moveDisplayLines(b *buffer.Buffer, req Request, width int, forward bool) (l
 		column := cols.Column(line, b.Line(line), req.Cursor.Byte)
 		want = column/width*width + width - 1
 	}
+	_, folded := req.Folds.ClosedAt(line)
+	enter := func(l int) {
+		line, last = l, lastRowStart(l)
+		_, folded = req.Folds.ClosedAt(l)
+	}
 	for range req.count1() {
+		next, prev := req.Folds.Next(line), req.Folds.Prev(line)
 		switch {
-		case forward && want < last:
+		case forward && want < last && !folded:
 			want += width
-		case !forward && want >= width:
+		case !forward && want >= width && !folded:
 			want -= width
-		case forward && line+1 < b.LineCount():
-			line++
-			last = lastRowStart(line)
+		case forward && next < b.LineCount():
+			enter(next)
 			want %= width
-		case !forward && line > 0:
-			line--
-			last = lastRowStart(line)
+		case !forward && prev >= 0:
+			enter(prev)
 			want += last
 		default:
 			return line, want, moved
@@ -379,14 +405,16 @@ func firstNonBlank(b *buffer.Buffer, req Request) (Result, error) {
 }
 
 // lineEnd は $ である。回数から 1 を引いた行だけ下の行の、最後の文字へ移る。Inclusive で、望みの列を WantEOL にする。
-// j と同じく、最後の行を越える回数は最後の行で止め、回数が 2 以上で最後の行にいれば失敗する。
+// j と同じく、最後の行を越える回数は最後の行で止め、回数が 2 以上で最後の行にいれば失敗する。閉じた範囲も j と同じく 1 行として数える
+// （Neovim 0.12.5 の 3$ と同じ。FR-465）。
 func lineEnd(b *buffer.Buffer, req Request) (Result, error) {
-	last := b.LineCount() - 1
-	n := req.count1() - 1
-	if n > 0 && req.Cursor.Line >= last {
-		return Result{}, ErrNoTarget
+	line := req.Cursor.Line
+	if n := req.count1() - 1; n > 0 {
+		var ok bool
+		if line, ok = lineStep(b, req, n); !ok {
+			return Result{}, ErrNoTarget
+		}
 	}
-	line := min(req.Cursor.Line+n, last)
 	p := buffer.Position{Line: line, Byte: lastCharByte(b.Line(line))}
 	return Result{Pos: p, Kind: Inclusive, Want: WantEOL}, nil
 }

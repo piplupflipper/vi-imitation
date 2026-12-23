@@ -25,6 +25,8 @@ type Viewport interface {
 }
 
 // stateLines は、State のバッファの行の高さを、縦の位置の数え方（internal/scroll）の Lines にしたものである。
+// 行の番号は、折りたたんで隠した行を除いて数えた、見えている行の番号（fold.Table の Index）である。閉じた範囲が無ければ、バッファの行の番号と
+// 同じである。
 type stateLines struct {
 	n      int
 	height func(int) int
@@ -36,14 +38,23 @@ func (l stateLines) LineCount() int { return l.n }
 // Rows は、scroll.Lines の Rows である。
 func (l stateLines) Rows(line int) int { return l.height(line) }
 
-// lineHeight は、行の高さ（表示領域の何行を使うか）を返す関数を返す。行を折り返して描くとき（s.ScreenLines）は見た目の行の数で、
-// そうでなければ 1 である。
-func (s *State) lineHeight() func(int) int {
-	sl := s.ScreenLines
-	if sl == nil || !sl.Wrap() {
-		return func(int) int { return 1 }
+// scrollLines は、見えている行の並びを返す。行の高さ（表示領域の何行を使うか）は、行を折り返して描くとき（s.ScreenLines）は見た目の行の数で、
+// そうでなければ 1 である。閉じた範囲は、折り返すときも 1 である。
+//
+// req: FR-465
+func (s *State) scrollLines() stateLines {
+	t := s.folds()
+	lines := stateLines{n: t.Count(s.buf.LineCount()), height: func(int) int { return 1 }}
+	if sl := s.ScreenLines; sl != nil && sl.Wrap() {
+		lines.height = func(i int) int {
+			l := t.Line(i)
+			if _, ok := t.ClosedAt(l); ok {
+				return 1
+			}
+			return sl.Rows(l, s.buf.Line(l))
+		}
 	}
-	return func(l int) int { return sl.Rows(l, s.buf.Line(l)) }
+	return lines
 }
 
 // scrollMargin は、カーソルの上下に残す余白の行数（設定の scroll.margin。FR-174）を返す。設定の口が無ければ（テスト）表の既定値である。
@@ -65,30 +76,41 @@ func (s *State) scrollMargin() int {
 // scrollView は、表示領域の今の位置から、縦の位置の数え方を作る。表示領域が無ければ ok は false である。
 // 描画の前に続けて動いたとき（マクロの再生など）に、カーソルが表示領域の外にあれば、描画と同じくカーソルを表示領域に入れた位置から数える
 // （Vim では、このときの w_topline は描画を待たずに update_topline で直される）。
+// View の行の番号は、見えている行の番号（scrollLines）である。呼び出し側は、カーソルの行を viewCursor で渡し、View が返した行を viewLine で戻す。
 func (s *State) scrollView() (v scroll.View, ok bool) {
 	vp := s.Viewport
 	if vp == nil {
 		return v, false
 	}
-	n := s.buf.LineCount()
 	v = scroll.View{
-		Lines:  stateLines{n: n, height: s.lineHeight()},
+		Lines:  s.scrollLines(),
 		Height: max(vp.Rows(), 1),
 		Width:  s.screenWidth(),
 		Margin: s.scrollMargin(),
-		Top:    min(max(vp.Top(), 0), n-1),
+		Top:    s.folds().Index(min(max(vp.Top(), 0), s.lastLine())),
 		Skip:   max(vp.Skip(), 0),
 	}
-	cur := s.cursor.Line
+	cur := s.viewCursor()
 	if bot, _ := v.Botline(); cur < v.Top || (cur >= bot && cur != v.Top) {
 		if w := v.Width; w > 0 && s.ScreenLines.BreakWidth() == 0 {
 			// 印の列と行番号の列の幅は分からないので、"<<<" が本文に重なるとして数える（描画は、その幅を引いて数え直す）。
 			v.Marker = 3
 		}
-		row := s.cursorRow()
-		v.Follow(cur, row, s.cursorColumn()-row*max(v.Width, 1))
+		v.Follow(cur, s.cursorRow(), s.cursorX())
 	}
 	return v, true
+}
+
+// viewCursor は、カーソルの行の、見えている行の番号を返す（scrollView の View に渡す）。カーソルが隠した行にあれば、残る行の番号である。
+func (s *State) viewCursor() int { return s.folds().Index(s.cursor.Line) }
+
+// viewLine は、scrollView の View が返した、見えている行の番号 i の、バッファの行の番号を返す。
+func (s *State) viewLine(i int) int { return s.folds().Line(i) }
+
+// cursorFolded は、カーソルが閉じた範囲（1 行に描く）にあるかを返す。
+func (s *State) cursorFolded() bool {
+	_, ok := s.folds().ClosedAt(s.cursor.Line)
+	return ok
 }
 
 // cursorColumn は、カーソルの表示の列（行を折り返すときは、見た目の行の番号 × 本文の幅を足した列）を返す。
@@ -104,22 +126,30 @@ func (s *State) screenWidth() int {
 	return 0
 }
 
-// cursorRow は、カーソルが行の中の何番目の見た目の行にあるかを返す。折り返さないなら 0 である。
+// cursorRow は、カーソルが行の中の何番目の見た目の行にあるかを返す。折り返さないときと、カーソルが閉じた範囲にあるときは 0 である。
 func (s *State) cursorRow() int {
 	w := s.screenWidth()
-	if w == 0 {
+	if w == 0 || s.cursorFolded() {
 		return 0
 	}
-	return s.columns().Column(s.cursor.Line, s.line(s.cursor.Line), s.cursor.Byte) / w
+	return s.cursorColumn() / w
+}
+
+// cursorX は、カーソルの、見た目の行の左の端からの列を返す。カーソルが閉じた範囲にあるときは、画面と同じく 0 である。
+func (s *State) cursorX() int {
+	if s.cursorFolded() {
+		return 0
+	}
+	return s.cursorColumn() - s.cursorRow()*max(s.screenWidth(), 1)
 }
 
 // setView は、数え方が決めた位置を表示領域に戻す。hold なら、カーソルがその行にある間は描画で決め直させない（Viewport.SetView）。
 func (s *State) setView(v scroll.View, hold bool) {
 	h := -1
 	if hold {
-		h = s.cursor.Line
+		h = s.folds().Head(s.cursor.Line)
 	}
-	s.Viewport.SetView(v.Top, v.Skip, h)
+	s.Viewport.SetView(s.viewLine(v.Top), v.Skip, h)
 }
 
 // cursorToLine は、カーソルを行 l の望みの列へ移す（Vim の coladvance(curswant)）。望みの列は変えない。
@@ -139,22 +169,23 @@ func (s *State) cursorToLine(l int) {
 
 // actScrollLine は、<C-e>（down が true）と <C-y> である。表示領域を回数の行だけバッファの下（上）へ送る（FR-173）。
 // Neovim 0.12.5 の scroll_redraw を写した（internal/scroll の View.ScrollRedraw）。行を折り返していても、バッファの行で数える。
+// 閉じた範囲は 1 行として送る（FR-465）。
 //
 //   - カーソルが表示領域から出たら、表示領域の端の行へ移す。余白（scroll.margin）があれば、余白の外の行へ移す
 //   - 余白があってバッファの端で表示領域が動かなければ、カーソルを送る向きへ 1 行動かす
 //   - カーソルの列は、j と k と同じく望みの列で決め、望みの列は変えない
 //   - バッファの端で動けなくても失敗しない（Vim と同じ）
 //
-// req: FR-173, FR-174
+// req: FR-173, FR-174, FR-465
 func actScrollLine(down bool) actionFunc {
 	return func(s *State, cmd editcmd.Command) error {
 		v, ok := s.scrollView()
 		if !ok {
 			return failf("no viewport")
 		}
-		cur := v.ScrollRedraw(down, max(cmd.Count, 1), s.cursor.Line, false)
-		if cur != s.cursor.Line {
-			s.cursorToLine(cur)
+		at := s.viewCursor()
+		if cur := v.ScrollRedraw(down, max(cmd.Count, 1), at, false); cur != at {
+			s.cursorToLine(s.viewLine(cur))
 		}
 		s.setView(v, v.Margin > 0)
 		return nil
@@ -208,15 +239,18 @@ func (s *State) halfAmount(rows int) int {
 //   - 余白（scroll.margin）があれば、カーソルを余白の外の行へ移す（View.CursorCorrect）
 //   - 表示領域もカーソルも動かなければ失敗する。動けば、カーソルの列を望みの列で決める（Neovim の既定の 'nostartofline'）。望みの列は変えない
 //
-// req: FR-03, FR-156, FR-173, FR-174
+// 行の番号と数（n と cur）は、どれも見えている行のもの（scrollView の doc）である。閉じた範囲は 1 行として送る。
+//
+// req: FR-03, FR-156, FR-173, FR-174, FR-465
 func (s *State) pageScroll(forward bool, count int, half bool) error {
 	v, ok := s.scrollView()
 	if !ok {
 		return failf("no viewport")
 	}
-	n := s.buf.LineCount()
+	n := v.Lines.LineCount()
 	prev, prevWant := s.cursor, s.want
-	cur := prev.Line
+	start := s.viewCursor()
+	cur := start
 	moved := false
 	at := prev // カーソルを動かした先（列を含む）。列が変わるのは、折り返すときの half だけである
 	v.SmoothCursor = s.smoothCursor(prev)
@@ -245,7 +279,7 @@ func (s *State) pageScroll(forward bool, count int, half bool) error {
 			s.want = prevWant
 		}
 		at = s.halfPageCursor(forward, cs)
-		cur = at.Line
+		cur = s.folds().Index(at.Line)
 	} else {
 		c := count * v.Overlap(forward)
 		moved, _, cur = v.ScrollSmooth(forward, c, cur)
@@ -262,11 +296,11 @@ func (s *State) pageScroll(forward bool, count int, half bool) error {
 	if v.Margin > 0 {
 		cur = v.CursorCorrect(cur)
 	}
-	if !moved && at.Byte == prev.Byte && cur == prev.Line {
+	if !moved && at.Byte == prev.Byte && cur == start {
 		return failf("cannot scroll further")
 	}
 	// 列は望みの列で決める（Neovim の beginline(BL_SOL | BL_FIX) の 'nostartofline'）。
-	s.cursorToLine(cur)
+	s.cursorToLine(s.viewLine(cur))
 	s.setView(v, v.Margin > 0)
 	return nil
 }
@@ -277,19 +311,24 @@ func (s *State) pageScroll(forward bool, count int, half bool) error {
 // 動かした列に行が届かず、最初の行の途中から見せているときは、カーソルを次の行へ移して望みの列を 0 にする。
 // start は送る前のカーソルで、カーソルの行が start の行のままならその列を、そうでなければ望みの列の文字の列を、カーソルの列とする。
 // <C-f> と <C-b> では、ここで変えた望みの列で、送った後のカーソルの列が決まる（Neovim も、行の短いバッファの末尾の近くで <C-b> の列が変わる）。
+// 受け取るカーソルの行と返す行は、見えている行の番号である。最初の行が閉じた範囲なら、高さが 1 なので何もしない。
 func (s *State) smoothCursor(start buffer.Position) func(v *scroll.View, cur int) int {
 	return func(v *scroll.View, cur int) int {
 		w := s.screenWidth()
 		if w == 0 || cur != v.Top {
 			return cur
 		}
+		l := s.viewLine(cur)
+		if _, ok := s.folds().ClosedAt(l); ok {
+			return cur
+		}
 		cols := s.columns()
 		so, h := max(v.Margin, 0), v.Height
-		line := s.line(cur)
+		line := s.line(l)
 		soCols, size := 0, 0
 		if so != 0 {
 			soCols = w + (so-1)*w
-			size = cols.Column(cur, line, len(line))
+			size = cols.Column(l, line, len(line))
 		}
 		switch spaceCols := (h - 1) * w; {
 		case v.Top == 0 && v.Skip == 0:
@@ -314,10 +353,10 @@ func (s *State) smoothCursor(start buffer.Position) func(v *scroll.View, cur int
 		}
 		bot := skipcol + w + (h-1)*w - soCols
 		b := start.Byte
-		if cur != start.Line {
-			b = cols.ByteAt(cur, line, s.want)
+		if l != start.Line {
+			b = cols.ByteAt(l, line, s.want)
 		}
-		vc := cols.Column(cur, line, b)
+		vc := cols.Column(l, line, b)
 		col := vc
 		if col < top {
 			if col < w {
@@ -335,9 +374,9 @@ func (s *State) smoothCursor(start buffer.Position) func(v *scroll.View, cur int
 			return cur
 		}
 		s.want = col
-		if end := cols.Column(cur, line, len(line)); end <= col && skipcol > 0 && cur < s.lastLine() {
+		if end := cols.Column(l, line, len(line)); end <= col && skipcol > 0 && cur < v.Lines.LineCount()-1 {
 			// 望みの列に届かず、カーソルが最初の行の見えている部分に入らないときは、次の行へ移す。
-			if nb := cols.ByteAt(cur, line, col); cols.Column(cur, line, nb) < skipcol+overlap {
+			if nb := cols.ByteAt(l, line, col); cols.Column(l, line, nb) < skipcol+overlap {
 				s.want = 0
 				return cur + 1
 			}
@@ -359,7 +398,7 @@ func (s *State) halfPageCursor(forward bool, cs int) buffer.Position {
 			id = "display-down"
 		}
 		if f, ok := target.LookupMotion(id); ok {
-			res, err := f(s.buf, target.Request{Cursor: s.cursor, Count: cs, Want: s.want, Columns: s.Columns, Screen: s.ScreenLines})
+			res, err := f(s.buf, target.Request{Cursor: s.cursor, Count: cs, Want: s.want, Columns: s.Columns, Screen: s.ScreenLines, Folds: s.folds()})
 			if err == nil {
 				s.want = res.Want
 				return res.Pos
@@ -367,11 +406,11 @@ func (s *State) halfPageCursor(forward bool, cs int) buffer.Position {
 		}
 		return s.cursor
 	}
-	l := s.cursor.Line - cs
+	l := s.viewCursor() - cs
 	if forward {
-		l = s.cursor.Line + cs
+		l += 2 * cs
 	}
-	return pos(min(max(l, 0), s.lastLine()), s.cursor.Byte)
+	return pos(s.viewLine(min(max(l, 0), s.folds().Count(s.buf.LineCount())-1)), s.cursor.Byte)
 }
 
 // scrollCursorKind は、z で始まるスクロールの操作（zt、zz、zb と、z<CR>、z.、z-）のどれかである。
@@ -415,15 +454,14 @@ func actScrollCursor(kind scrollCursorKind, firstNonBlank bool) actionFunc {
 			s.followCursor()
 			s.updateWant()
 		}
-		cur := s.cursor.Line
+		cur := s.viewCursor()
 		// oldBot は、Neovim が描く前に持っている w_botline に当たる行である。zt と zz は w_botline を数え直さないので、
 		// 動かす前の表示領域のものになる。zb は、最初の行を変えたときだけ、カーソルの行の次の行にする（scroll_cursor_bot の set_topbot）。
 		oldBot, _ := v.Botline()
 		oldTop := v.Top
 		switch kind {
 		case scrollCursorTop:
-			row := s.cursorRow()
-			v.CursorTop(cur, row, s.cursorColumn()-row*max(v.Width, 1), 0, true)
+			v.CursorTop(cur, s.cursorRow(), s.cursorX(), 0, true)
 		case scrollCursorCenter:
 			v.CursorHalfway(cur, true, false)
 		case scrollCursorBottom:

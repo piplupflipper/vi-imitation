@@ -129,14 +129,16 @@ func (e *Editor) frame() *ui.Frame {
 // 行番号の列と同じく、空白の記号を描くのは client の画面のバッファの表示領域だけである（ポップアップとプレビューの中には描かない）。
 // 拡張機能の進み具合（uiProgress。FR-178）と、右端のスクロールバーと印（uiScrollbar。FR-186、FR-187）と、
 // 起動の案内（uiIntro。FR-205、FR-207）と、拡張機能の窓の上端の帯（uiBand。FR-237）も、この画面にだけ重ねる。
+// 折りたたみ（shownFolds。FR-465）も、この画面でだけ使う。
 //
-// req: FR-135, FR-140, FR-153, FR-156, FR-170, FR-178, FR-186, FR-205, FR-237
+// req: FR-135, FR-140, FR-153, FR-156, FR-170, FR-178, FR-186, FR-205, FR-237, FR-465
 func (e *Editor) bufferFrame() *ui.Frame {
 	f := e.frame()
 	f.LineNumbers = e.uiLineNumbers()
 	f.Wrap = e.lineWrap()
 	bs := e.tab()
 	f.LineLayout = e.lineLayout(bs, true)
+	f.Folds = e.shownFolds(bs)
 	f.Search = e.uiSearch()
 	f.Highlights = e.flashHighlights(e.tab())
 	f.Progress = e.uiProgress()

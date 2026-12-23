@@ -41,6 +41,9 @@ const (
 	// 行末の記号は StyleNonText で描く（Neovim と同じ）。Vim 9.1 は空白の記号に SpecialKey を使うが、^A などの表記と分けて色を付けられるよう、
 	// Neovim に合わせて名前を分けた。^A などの表記と同じく下地の色にし、構文、診断、検索の一致、範囲の色、選択の色をこの上に重ねる（layers.go）。
 	StyleWhitespace = "whitespace"
+	// StyleFold は、折りたたんだ行に出す、隠した行の数（「⋯ 23 行」。FR-465）である（Vim の Folded。行の残りの部分には付けない）。
+	// 既定の対応には無く、書いていなければ StyleComment の色を引き継ぐ（styleLinks）。
+	StyleFold = "fold"
 	// StyleLineNr は、行番号の列（Frame.LineNumbers。FR-135）である。数字と、右の空けた 1 列を含む列の全体に付ける（Vim の LineNr）。
 	StyleLineNr = "linenr"
 	// StyleSearch は、直前の検索のパターンに一致する範囲（Frame.Search。FR-137）である（Vim の Search）。
@@ -242,7 +245,7 @@ const (
 var styleNames = []string{
 	StyleComment, StyleKeyword, StyleString, StyleNumber, StyleConstant, StyleFunction, StyleType, StyleVariable,
 	StyleOperator, StylePunctuation, StyleTag, StyleAttribute, StyleLabel,
-	StyleVisual, StyleStatusLine, StyleStatusLineNC, StyleNonText, StyleSpecialKey, StyleWhitespace, StyleLineNr, StyleSearch, StyleIncSearch, StyleYank,
+	StyleVisual, StyleStatusLine, StyleStatusLineNC, StyleNonText, StyleSpecialKey, StyleWhitespace, StyleFold, StyleLineNr, StyleSearch, StyleIncSearch, StyleYank,
 	StyleMessageInfo, StyleMessageWarning, StyleMessageError,
 	StyleDiagnosticError, StyleDiagnosticWarning, StyleDiagnosticInfo, StyleDiagnosticHint,
 	StylePopup, StylePopupSelected, StylePopupBorder, StylePopupMatch, StylePopupScrollbar, StylePopupThumb, StylePopupDetail,
@@ -530,6 +533,7 @@ func DefaultTheme() Theme {
 //     本体の浮かべた窓（ホバーなど）の色の名前は StylePopup である）
 //   - StyleBandLineNr は StyleLineNr（TreesitterContextLineNumber は LineNr へのリンク）
 //   - StyleInlayHint は StyleNonText（Neovim 0.12.5 の LspInlayHint は NonText へのリンク。2026-11-22 に nvim --clean の :hi LspInlayHint で確かめた）
+//   - StyleFold は StyleComment（隠した行の数は本文でないので、コメントと同じく薄く見せる。#763 より前に書いた利用者の配色は fold を持たない）
 //   - StyleViewChild は StyleTabLine、StyleViewChildSelected は StyleTabLineSelected（切り替えの部品の見出しの行は、
 //     タブの行の見出しの色を引き継ぐ。基本設計 1.4。nvim-dap-view の見出しの行も Tab と TabSelected を使う）
 //   - StyleTag は StyleKeyword、StyleAttribute は StyleType（Vim 9.1 の syntax/html.vim のリンク。htmlTagName は htmlStatement を経て
@@ -553,6 +557,7 @@ var styleLinks = map[string]string{
 	StyleBand:                      StylePopup,
 	StyleBandLineNr:                StyleLineNr,
 	StyleInlayHint:                 StyleNonText,
+	StyleFold:                      StyleComment,
 	StyleViewChild:                 StyleTabLine,
 	StyleViewChildSelected:         StyleTabLineSelected,
 	StyleMarkdownQuote:             StyleComment,

@@ -205,9 +205,10 @@ func (s *State) insertMove(c editcmd.Code) {
 		}
 		p.Byte = nextChar(line, p.Byte)
 	case editcmd.CodeUp, editcmd.CodeDown:
-		l := p.Line - 1
+		// 閉じた範囲は 1 行として動き、残る行に置く（FR-465。fold.go）。
+		l := s.folds().Prev(p.Line)
 		if c == editcmd.CodeDown {
-			l = p.Line + 1
+			l = s.folds().Next(p.Line)
 		}
 		if l < 0 || l > s.lastLine() {
 			return

@@ -65,6 +65,7 @@ func (e *Editor) commitChange(bs *bufferState, ch buffer.Change) {
 	bs.shiftAllVirtualTexts(ch)
 	bs.shiftAllConceals(ch)
 	bs.shiftAllNoWraps(ch.Edits)
+	bs.shiftAllFolds(ch)
 	e.shiftJumps(bs, ch)
 	bs.history = append(bs.history, ch)
 	if n := len(bs.history); n > maxHistory {
@@ -195,6 +196,7 @@ func (e *Editor) clearWithheld(bs *bufferState) {
 	bs.clearVirtualTexts()
 	bs.clearConceals()
 	bs.clearNoWraps()
+	bs.clearFolds()
 	bs.clearDecorations()
 }
 
@@ -277,6 +279,7 @@ func (e *Editor) clearExtension(extID string) {
 		bs.removeVirtualTexts(extID)
 		bs.removeConceals(extID)
 		bs.removeNoWraps(extID)
+		bs.removeFolds(extID)
 		bs.removeDecorations(extID)
 	}
 }

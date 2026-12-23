@@ -17,7 +17,7 @@ import (
 //     [BufferDisposeRequest]、[DiffStartRequest]、[PaneOpenRequest]、[EditorListRequest]、[EditorExecuteRequest]、
 //     [OptionSetRequest]、[OptionGetRequest]、[RegisterSetRequest]、[BreakpointEditRequest]、[PaneResizeRequest]
 //   - 拡張機能からの通知: [DecorationSet]、[MessageShow]、[DiagnosticSet]、[SignSet]、[PopupShow]、[OutputAppend]、
-//     [ViewUpdate]、[ViewClose]、[ViewAppend]、[BandSet]、[VirtualTextSet]、[GutterSet]、[ConcealSet]、[NoWrapSet]
+//     [ViewUpdate]、[ViewClose]、[ViewAppend]、[BandSet]、[VirtualTextSet]、[GutterSet]、[ConcealSet]、[NoWrapSet]、[FoldSet]
 //   - Host が作るもの: [StateChange]、[QueryResult]
 //
 // # 拡張機能からのリクエストの扱い
@@ -235,6 +235,14 @@ type ConcealSet struct {
 type NoWrapSet struct {
 	Extension string
 	Params    ext.NoWrapSetParams
+}
+
+// FoldSet は、拡張機能からの fold/set の通知である（基本設計 6.7 の「折りたたみ」。FR-464）。
+// 範囲は Validate で確かめてある。イベントループは、拡張機能とバッファの組ごとに一覧を持ち、Params.Version に応じてずらすか捨てる
+// （[ext.FoldSetParams]）。
+type FoldSet struct {
+	Extension string
+	Params    ext.FoldSetParams
 }
 
 // PopupShow は、拡張機能からの popup/show の通知である（基本設計 6.7 の表示のデータ）。
@@ -598,6 +606,7 @@ func (*VirtualTextSet) isEvent()        {}
 func (*GutterSet) isEvent()             {}
 func (*ConcealSet) isEvent()            {}
 func (*NoWrapSet) isEvent()             {}
+func (*FoldSet) isEvent()               {}
 func (*PopupShow) isEvent()             {}
 func (*OutputAppend) isEvent()          {}
 func (*StatusLineSet) isEvent()         {}

@@ -4,6 +4,7 @@ import (
 	"regexp"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/fold"
 )
 
 // Text は、描画するバッファの内容を読むためのインターフェースである。*buffer.Buffer がこれを満たす。
@@ -165,7 +166,7 @@ type Float struct {
 	// ID は、窓を見分ける番号である。替わったら窓の中のスクロールの位置を決め直す。0 も 1 つの窓として扱う。
 	ID uint64
 	// View は、窓の中に描くバッファの Frame である。Text、Cursor、Mode、Selection、Decorations、Diagnostics、Wrap を読み、
-	// Tabs、Output、List、Choice、Input、Float、Diff、Message、LineNumbers、Search、Highlights、Progress、Scrollbar、Intro、Band は読まない
+	// Tabs、Output、List、Choice、Input、Float、Diff、Message、LineNumbers、Search、Highlights、Progress、Scrollbar、Intro、Band は読まない。Folds は nil にする
 	// （窓の中に行番号と検索の一致の色とヤンクした範囲の色とスクロールバーと起動の案内は出さない）。
 	// Text が nil なら窓を出さない。
 	View *Frame
@@ -386,6 +387,9 @@ type Frame struct {
 	// 描画の中のほかのタブ幅も TabStop を使う（Renderer.tabStop）。空白の記号は、client の画面のバッファの表示領域の Frame でだけ描く。
 	// ポップアップとプレビューの中身（Float.View、Preview.View）は、それぞれの Frame の値で描く。
 	LineLayout
+	// Folds は、Text の折りたためる範囲と開閉の状態（拡張機能の fold/set と、za などの開閉。FR-465。fold.go）である。nil なら折りたたまない。
+	// internal/editor が、client の画面のバッファ（bufferFrame）にだけ詰める。Diff が nil でなければ読まない（すべて開いているとして描く）。
+	Folds *fold.Table
 	// Margins は、カーソルの上下と左右に残す余白である（FR-174。Vim の 'scrolloff' と 'sidescrolloff'）。ゼロ値は残さない。
 	// internal/editor が、描くたびに設定の今の値（scroll.margin、scroll.sideMargin）を詰める。数え方は internal/scroll にある。
 	Margins Margins

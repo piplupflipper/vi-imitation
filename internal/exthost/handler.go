@@ -119,6 +119,9 @@ func (h *Host) notificationEvent(id string, n *rpc.Notification) Event {
 	case ext.MethodNoWrapSet:
 		ev := &NoWrapSet{Extension: id}
 		return decode(ev, &ev.Params)
+	case ext.MethodFoldSet:
+		ev := &FoldSet{Extension: id}
+		return decode(ev, &ev.Params)
 	case ext.MethodViewUpdate:
 		ev := &ViewUpdate{Extension: id}
 		return decode(ev, &ev.Params)

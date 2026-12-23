@@ -38,7 +38,7 @@ type gutterAttr struct {
 	hasNumber bool
 }
 
-// gutterByLine は、行 top から top+rows まで（rows+1 行。見比べの詰め物の行は表示領域の下の行に付くことがある）の、
+// gutterByLine は、d.lines の行（rows+1 行。見比べの詰め物の行は表示領域の下の行に付くことがある）ごとの、
 // 行番号の列に重ねる属性を返す。Frame.Gutter の範囲を一覧の順に重ね、後のものほど上にする。色が無いか、行番号の列を出していなければ nil を返す。
 // 時間は、範囲の数と、表示領域に掛かる行の数の積に比例する。
 //
@@ -47,17 +47,15 @@ func (d *drawer) gutterByLine(rows int) []gutterAttr {
 	if len(d.f.Gutter) == 0 || d.r.numWidth == 0 {
 		return nil
 	}
-	top := d.r.top
 	out := make([]gutterAttr, rows+1)
 	for i := range d.f.Gutter {
 		h := &d.f.Gutter[i]
-		lo, hi := max(h.StartLine, top), min(h.EndLine, top+rows+1)
-		if lo >= hi || h.Number == nil {
+		if h.Number == nil || h.EndLine <= d.lines[0] || h.StartLine > d.lines[rows] {
 			continue
 		}
 		num := h.Number.attr(d.theme)
-		for n := lo; n < hi; n++ {
-			g := &out[n-top]
+		for k := d.slotFrom(h.StartLine); k < d.slotFrom(h.EndLine); k++ {
+			g := &out[k]
 			g.number, g.hasNumber = g.number.Over(num), true
 		}
 	}
@@ -66,7 +64,7 @@ func (d *drawer) gutterByLine(rows int) []gutterAttr {
 
 // gutterAt は、gutterByLine の結果 gs から、バッファの line 行目の属性を返す。範囲の外か gs が nil ならゼロ値である。
 func (d *drawer) gutterAt(gs []gutterAttr, line int) gutterAttr {
-	if i := line - d.r.top; i >= 0 && i < len(gs) {
+	if i := d.slot(line); i >= 0 && i < len(gs) {
 		return gs[i]
 	}
 	return gutterAttr{}

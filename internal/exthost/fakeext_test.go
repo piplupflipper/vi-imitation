@@ -319,6 +319,9 @@ func (f *fakeExt) request(ctx context.Context, req *rpc.Request, reply rpc.Repli
 		// 終わりが始まりより前の塊の noWrap/set も本体が捨てる。
 		_ = f.conn.Notify(ext.MethodNoWrapSet, ext.NoWrapSetParams{Buffer: 1, Version: 8, Regions: []ext.NoWrapRegion{{StartLine: 3, EndLine: 1}}})
 		_ = f.conn.Notify(ext.MethodNoWrapSet, ext.NoWrapSetParams{Buffer: 1, Version: 9, Regions: []ext.NoWrapRegion{{StartLine: 1, EndLine: 3}}})
+		// 終わりが始まりより前の範囲の fold/set も本体が捨てる。
+		_ = f.conn.Notify(ext.MethodFoldSet, ext.FoldSetParams{Buffer: 1, Version: 8, Folds: []ext.FoldRange{{StartLine: 3, EndLine: 1}}})
+		_ = f.conn.Notify(ext.MethodFoldSet, ext.FoldSetParams{Buffer: 1, Version: 9, Folds: []ext.FoldRange{{StartLine: 1, EndLine: 3}}})
 		_ = reply(nil, nil)
 	case methodGarbage:
 		_, _ = os.Stdout.WriteString("Content-Length: 5\r\n\r\nhello")

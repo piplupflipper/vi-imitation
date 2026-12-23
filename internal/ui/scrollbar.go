@@ -32,7 +32,8 @@ const scrollbarMinTextWidth = 2
 // 重ねる順は layers.go の「窓の重なり」の表にある。text は描いているバッファで、表示の範囲は直前の buildView の値（top、bot、skip、view）を使う。
 //
 //   - 表示領域にバッファの全体が収まる（最初の行が先頭で、最後の行まで描き、途中から描いた行も描ききれなかった行も無い）ときは描かない
-//   - 行は、見た目の行でなく本文の行で数える。行 l は表示領域の floor(l×行数÷バッファの行数) 行目に当てる
+//   - 行は、見た目の行でなく本文の行で数える。行 l は表示領域の floor(l×行数÷バッファの行数) 行目に当てる。
+//     折りたたんで隠した行（FR-465）は数えず、見えている行の番号と数（fold.Table の Index と Count）を使う。隠した行の印は、残る行の印として出す
 //   - つまみは、最初の行（top）を当てた行から、最後まで見えている行の次の行（bot。Vim の w_botline）を当てた行の手前（端数は切り上げ）
 //     までで、少なくとも 1 行にする。最後の行まで見えていれば、表示領域の最後の行まで伸ばす
 //   - つまみのセルは、下に描いた文字と色を残し、背景の色などを StyleScrollbar で上書きする（端末のセルでは透かせないので、
@@ -48,7 +49,7 @@ func (r *Renderer) drawScrollbar(g *Grid, theme Theme, sb *Scrollbar, text Text,
 	if sb == nil || area.rows <= 0 || r.textWidth() < scrollbarMinTextWidth || !r.overflows(text, area.rows) {
 		return
 	}
-	n, h := text.LineCount(), area.rows
+	n, h := r.folds.Count(text.LineCount()), area.rows
 	start, end := r.scrollbarThumb(n, h)
 	if p := r.hits.pin; p.ok && p.top == r.top && p.lines == n && p.rows == h {
 		// つまみのドラッグの間（HoldScrollbarThumb）は、つまみの最初の行をマウスの行に置く。長さは変えず、
@@ -108,12 +109,13 @@ type scrollbarCell struct {
 	lines []int
 }
 
-// scrollbarCellAt は、表示領域の i 行目（h 行のうち。バッファは n 行。つまみは [start, end) 行）のセルに割り付けたものと、出す印を返す。
-// i 行目に当たる行は、floor(l×h÷n) が i になる行 l で、[ceil(i×n÷h), ceil((i+1)×n÷h)) である。
+// scrollbarCellAt は、表示領域の i 行目（h 行のうち。見えている行は n 行。つまみは [start, end) 行）のセルに割り付けたものと、出す印を返す。
+// i 行目に当たる行は、floor(l×h÷n) が i になる見えている行の番号 l で、[ceil(i×n÷h), ceil((i+1)×n÷h)) である。
+// 返す範囲は、それをバッファの行の番号に直したもので、閉じた範囲の隠した行を含む。
 // 印は、その範囲に行がある種類のうち、Priority の最も大きいもの（同じなら Marks の前のもの）で、記号の表示幅が 1 でない種類は選ばない。
 func (r *Renderer) scrollbarCellAt(sb *Scrollbar, i, n, h, start, end int) scrollbarCell {
 	n = max(n, 1)
-	c := scrollbarCell{lo: min((i*n+h-1)/h, n), hi: min(((i+1)*n+h-1)/h, n), thumb: i >= start && i < end, mark: -1}
+	c := scrollbarCell{lo: r.folds.Line(min((i*n+h-1)/h, n)), hi: r.folds.Line(min(((i+1)*n+h-1)/h, n)), thumb: i >= start && i < end, mark: -1}
 	for idx, k := range sb.Marks {
 		if c.mark >= 0 && k.Priority <= sb.Marks[c.mark].Priority {
 			continue
@@ -149,7 +151,7 @@ func (r *Renderer) ScrollbarMarkLines(i int) []int {
 // 表示領域の中へ寄せた行 row と、表示領域の最初の行 line（0 から数える）を返す（つまみのドラッグ。FR-210）。
 // スクロールバーを描いていなければ ok は false である。
 //
-// i は表示領域の行の範囲 [0, h) へ寄せ、行 round(i×(n−1)÷(h−1)) を返す（h は表示領域の行数、n はバッファの行数）。
+// i は表示領域の行の範囲 [0, h) へ寄せ、行 round(i×(n−1)÷(h−1)) を返す（h は表示領域の行数、n はバッファの見えている行の数。行も見えている行の番号で決め、バッファの行の番号に直す）。
 // 0 行目は最初の行、最後の行は最後の行（表示領域にはその行と "~" の行だけが見える）になる。
 // nvim-scrollview（コミット ce007c654e6af5f9dc5a8c92ea300e623fface1a）の simple の数え方の対応表（lua/scrollview.lua の
 // simple_topline_lookup）と同じである。本体のつまみの数え方（scrollbarThumb の floor(最初の行×h÷n)）で描き直すと、
@@ -167,7 +169,7 @@ func (r *Renderer) ScrollbarTop(i int) (row, line int, ok bool) {
 		return 0, 0, true
 	}
 	// 四捨五入する（nvim-scrollview の round と同じ）。
-	return row, (2*row*(n-1) + (h - 1)) / (2 * (h - 1)), true
+	return row, r.folds.Line((2*row*(n-1) + (h - 1)) / (2 * (h - 1))), true
 }
 
 // HoldScrollbarThumb は、次からの Render が、表示領域の最初の行が line の間（バッファの行の数と表示領域の行数も変わらない間）、
@@ -204,12 +206,13 @@ func (r *Renderer) overflows(text Text, rows int) bool {
 	return false
 }
 
-// scrollbarThumb は、行数 n のバッファを h 行の表示領域に当てたときの、つまみの行の範囲 [start, end) を返す（drawScrollbar の doc）。
+// scrollbarThumb は、見えている行の数 n のバッファを h 行の表示領域に当てたときの、つまみの行の範囲 [start, end) を返す（drawScrollbar の doc）。
 func (r *Renderer) scrollbarThumb(n, h int) (start, end int) {
 	n = max(n, 1)
-	start = min(r.top*h/n, h-1)
-	end = (r.bot*h + n - 1) / n
-	if r.bot >= n {
+	top, bot := r.folds.Index(r.top), r.folds.Index(r.bot)
+	start = min(top*h/n, h-1)
+	end = (bot*h + n - 1) / n
+	if bot >= n {
 		end = h
 	}
 	end = min(max(end, start+1), h)

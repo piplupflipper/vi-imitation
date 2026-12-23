@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+
+	"github.com/piplupflipper/vi-imitation/internal/fold"
 )
 
 // CursorShape は、カーソルの形である。
@@ -79,8 +81,12 @@ type Renderer struct {
 	// nowrap は、render が描いている Frame の折り返さない塊（LineLayout.NoWrap。nowrap.go）である。行を折り返すときだけ読む（block）。
 	// 次の render までは、直前の描画の塊として、マウスの横のホイール（NoWrapBlock、SetNoWrapLeft）が読む。
 	nowrap *NoWraps
+	// folds は、render が描いている Frame の折りたたみの表（Frame.Folds。fold.go）である。見比べている間は nil にする。
+	// 次の render までは、スクロールバーのつまみの位置（ScrollbarTop）を数えるのに使う。
+	folds *fold.Table
 
-	top int // 表示領域の最初の行の番号（0 から数える）
+	// top は、表示領域の最初の行の番号（0 から数える）である。閉じた範囲の中の行にはならない（残る行にする。setView）。
+	top int
 	// topFill は、見比べている間（Frame.Diff）に、最初の行の上に見せる詰め物の行の数である（diff.go。Vim の w_topfill）。
 	topFill int
 	// diffOn は、直前の Render が見比べている間（Frame.Diff が nil でない）だったかである。
@@ -102,7 +108,7 @@ type Renderer struct {
 
 	// wrap は、直前の layout の Frame.Wrap（行を折り返すか）である。
 	wrap bool
-	// center は、EnterBuffer の後の次の Render で、行を折り返すなら、カーソルの行を表示領域の中ほどに置き直すことを表す。
+	// center は、EnterBuffer の後の次の Render で、行を折り返すか、閉じた範囲があるなら、カーソルの行を表示領域の中ほどに置き直すことを表す。
 	center bool
 	// view は、直前の Render の表示領域の行ごとの中身（見た目の行）である（buildView）。
 	view []viewRow
@@ -205,13 +211,30 @@ func (r *Renderer) SetScrollPos(p ScrollPos) {
 //
 // 行を折り返して描いていたら（直前の Render の Frame.Wrap）、行の高さはここでは分からないので、次の Render で、
 // 見た目の行の数でカーソルの行を中ほどに置き直す（scroll.View.CursorHalfway。Vim の scroll_cursor_halfway）。
+// 替えた先のバッファの閉じた範囲（Frame.Folds）もここでは分からないので、あれば次の Render で、見えている行の番号で決め直す（centerCursor）。
 func (r *Renderer) EnterBuffer(lineCount, line int) {
-	h := r.textRows()
-	r.top = max(min(line-(h-1)/2, lineCount-h), 0)
+	r.top = enterTop(lineCount, line, r.textRows())
 	r.left = 0
 	r.topFill, r.skip = 0, 0
-	r.center = r.wrap
+	r.center = true
 	r.valid = topKey{}
+}
+
+// enterTop は、行の数が lineCount のバッファの行 line を、h 行の表示領域の中ほどに置く最初の行を返す（EnterBuffer の doc）。
+func enterTop(lineCount, line, h int) int { return max(min(line-(h-1)/2, lineCount-h), 0) }
+
+// centerCursor は、EnterBuffer の後の最初の Render で、カーソルの行を表示領域の中ほどに置き直す。行を折り返さず、閉じた範囲も無ければ、
+// EnterBuffer が決めた位置のままにする。
+func (r *Renderer) centerCursor(text Text, cur cursorPlace) {
+	h := r.textRows()
+	switch {
+	case r.wrap && h > 0:
+		v := r.scrollView(text, h)
+		v.CursorHalfway(r.folds.Index(cur.line), false, false)
+		r.setView(v)
+	case !r.wrap && r.folds.Folded():
+		r.top = r.folds.Line(enterTop(r.folds.Count(text.LineCount()), r.folds.Index(cur.line), h))
+	}
 }
 
 // textRows は、バッファの表示領域の行数を返す。
@@ -266,6 +289,9 @@ type cursorPlace struct {
 	// blank は、nowrap のときに、カーソルの行が空の行（行末のセルしか無い行）であることを表す。塊の位置を動かさず（followBlock）、
 	// カーソルを本文の 0 列目に描く（cursorScreen。FR-389）。
 	blank bool
+	// fold は、line が閉じた範囲に入っていることを表す（fold.go）。カーソルは残る行（fold.Table の Head）の、本文の 0 列目に描く。
+	// line、byte、at、col は、ルーラーのためにカーソルの実際の位置のままにし、row と x は 0 にする。
+	fold bool
 }
 
 // Render は、f を描いた画面を返す。
@@ -289,6 +315,10 @@ func (r *Renderer) render(f *Frame) Screen {
 	r.tabStop = f.TabStop
 	r.rule = newLineRule(f.LineLayout, r.symbol)
 	r.nowrap = f.NoWrap
+	r.folds = f.Folds
+	if f.Diff != nil {
+		r.folds = nil // 見比べの間は、すべて開いているものとして描く
+	}
 	r.margins = f.Margins
 	text := f.Text
 	if text == nil {
@@ -307,13 +337,8 @@ func (r *Renderer) render(f *Frame) Screen {
 	prevTop := r.top
 	resized := r.fitHeight(text, cur)
 	if r.center {
-		// EnterBuffer の後は、見た目の行の数でカーソルの行を中ほどに置き直す（折り返すときだけ。EnterBuffer の doc）。
 		r.center = false
-		if r.wrap && r.textRows() > 0 {
-			v := r.scrollView(text, r.textRows())
-			v.CursorHalfway(cur.line, false, false)
-			r.setView(v)
-		}
+		r.centerCursor(text, cur)
 	}
 	r.scroll(text, cur)
 	r.fitDiff(f, text, cur, prevTop)
@@ -325,6 +350,11 @@ func (r *Renderer) render(f *Frame) Screen {
 	rows := r.textRows()
 	r.buildView(text, f, rows)
 	d := drawer{r: r, g: g, theme: theme, text: text, f: f, cur: cur}
+	if cur.fold {
+		// 閉じた範囲のカーソルは、残る行の先頭の文字に描く（cursorScreen）。
+		d.cur.line, d.cur.byte = r.folds.Head(cur.line), 0
+	}
+	d.collectLines(rows)
 	d.collectSpans(rows)
 	signs := d.signsByLine(rows)
 	gs := d.gutterByLine(rows)
@@ -347,7 +377,12 @@ func (r *Renderer) render(f *Frame) Screen {
 			for i := row; i < end; i++ {
 				d.drawGutter(i, r.view[i], signs, gs)
 			}
-			d.drawLine(row, vr.line, vr.k, end-row)
+			if vr.fold {
+				s, _ := r.folds.ClosedAt(vr.line)
+				d.drawFold(row, s)
+			} else {
+				d.drawLine(row, vr.line, vr.k, end-row)
+			}
 			row = end
 		}
 	}
@@ -479,6 +514,9 @@ func (r *Renderer) placeCursor(text Text, f *Frame) cursorPlace {
 		// 隠した文字の上のカーソルは、後ろの見える文字のセルに描き、ルーラーには実際の位置を出す（FR-369）。
 		p.at = f.Cursor.Byte
 	}
+	if r.folded(p.line) {
+		p.fold, p.row, p.x = true, 0, 0
+	}
 	key.p = p
 	r.curMemo = key
 	return p
@@ -555,16 +593,17 @@ func (r *Renderer) placeColumnAt(line int, s string, b int, insert bool) cursorP
 //
 // 行を折り返すときは、行と画面の行の代わりに見た目の行で数える（Vim の scroll_to_fraction も、行の高さを足して最初の行を決める）。
 // 最初の行は、カーソルの行から上へ、見た目の行の数が割合の位置に収まるところまで戻した行にし、行の途中からは見せない。
-// 折り返さないときは、どの行の高さも 1 なので、数え方は変わらない。
+// 折り返さないときは、どの行の高さも 1 なので、数え方は変わらない。閉じた範囲（fold.go）は、見えている行の番号で 1 行として数える。
 func (r *Renderer) fitHeight(text Text, cur cursorPlace) bool {
 	h, prev := r.textRows(), r.rows
 	if !r.rendered || h == prev {
 		return false
 	}
 	r.valid = topKey{}
+	at := r.folds.Index(cur.line)
 	if prev > 0 {
 		v := r.scrollView(text, prev)
-		v.Follow(cur.line, cur.row, cur.x)
+		v.Follow(at, cur.row, cur.x)
 		r.setView(v)
 		if wrow := r.cursorRow(text, cur); prev > 1 && wrow+1 != r.fracRow {
 			// 最初の行と最後の行のカーソルは、その行の真ん中にあるとして数える（Vim の set_fraction）。
@@ -573,22 +612,27 @@ func (r *Renderer) fitHeight(text Text, cur cursorPlace) bool {
 	}
 	if h > 0 && (h < r.contentRows(text, h) || r.top > 0) {
 		wrow := (r.fraction*h - 1) / fractionMult
-		top, above := cur.line, cur.row
-		for top > 0 && above+r.height(text, top-1) <= wrow {
+		top, above := at, cur.row
+		for top > 0 {
+			h := r.height(text, r.folds.Line(top-1))
+			if above+h > wrow {
+				break
+			}
 			top--
-			above += r.height(text, top)
+			above += h
 		}
-		r.top, r.skip = top, 0
+		r.top, r.skip = r.folds.Line(top), 0
 	}
 	return prev > 0
 }
 
 // height は、行 n を描く表示領域の行数を返す。折り返さなければ 1 で、折り返すなら見た目の行の数である（1 回の Render の中で覚える）。
-// 折り返すときも、折り返さない塊の行（FR-388）は 1 である。
+// 折り返すときも、折り返さない塊の行（FR-388）と、閉じた範囲の残る行（FR-465）は 1 である。隠した行では呼ばない
+// （行をたどる側が fold.Table の Next と Index で飛ばす）。
 //
-// req: FR-388
+// req: FR-388, FR-465
 func (r *Renderer) height(text Text, n int) int {
-	if !r.wrap || n < 0 || n >= text.LineCount() || r.block(n) != nil {
+	if !r.wrap || n < 0 || n >= text.LineCount() || r.folded(n) || r.block(n) != nil {
 		return 1
 	}
 	if h, ok := r.heights[n]; ok {
@@ -602,15 +646,15 @@ func (r *Renderer) height(text Text, n int) int {
 }
 
 // contentRows は、バッファの全体を描く表示領域の行数を返す。limit より多いと分かったら、数えるのをやめて limit+1 を返す。
-// 折り返さなければ行数である。
+// 折り返さなければ、見えている行（隠した行を除く）の数である。
 func (r *Renderer) contentRows(text Text, limit int) int {
-	n := text.LineCount()
+	n := r.folds.Count(text.LineCount())
 	if !r.wrap || n > limit {
 		return n
 	}
 	sum := 0
 	for i := range n {
-		sum += r.height(text, i)
+		sum += r.height(text, r.folds.Line(i))
 		if sum > limit {
 			return limit + 1
 		}
@@ -619,13 +663,14 @@ func (r *Renderer) contentRows(text Text, limit int) int {
 }
 
 // cursorRow は、カーソルを置く見た目の行の、表示の最初の行（top の skip 番目の見た目の行）からの行数を返す。見比べの詰め物の行は数えない。
-// 折り返さなければ、カーソルの行と最初の行の差である。
+// 折り返さなければ、カーソルの行と最初の行の、見えている行の番号の差である。
 func (r *Renderer) cursorRow(text Text, cur cursorPlace) int {
-	if !r.wrap || cur.line < r.top {
-		return cur.line - r.top
+	line := r.folds.Head(cur.line)
+	if !r.wrap || line < r.top {
+		return r.folds.Index(line) - r.folds.Index(r.top)
 	}
 	row := cur.row - r.skip
-	for n := r.top; n < cur.line; n++ {
+	for n := r.top; n < line; n = r.folds.Next(n) {
 		row += r.height(text, n)
 	}
 	return row
@@ -647,9 +692,12 @@ type drawer struct {
 	text  Text
 	f     *Frame
 	cur   cursorPlace
-	diags [][]span // 表示領域の行ごとの診断の範囲
-	hls   [][]span // 表示領域の行ごとの、Frame.Highlights の範囲
-	sel   []span   // 表示領域の行ごとの、選択の範囲（end が 0 なら選択なし）
+	// lines は、表示領域の最初の行から下へ並ぶ、見えるバッファの行の番号である（collectLines。fold.go）。
+	// diags、hls、sel と、印と行番号の列の色（signsByLine、gutterByLine）は、この並びの何番目か（slot）で引く。
+	lines []int
+	diags [][]span // lines の行ごとの診断の範囲
+	hls   [][]span // lines の行ごとの、Frame.Highlights の範囲
+	sel   []span   // lines の行ごとの、選択の範囲（end が 0 なら選択なし）
 	sweep sweep    // 行ごとに使い回す作業の領域
 	// spaces は、描いている行の行頭の空白と行末の空白の範囲である。空白の記号を描くとき（FR-170）だけ、prepare が行ごとに求める（look が読む）。
 	spaces lineSpaces
@@ -665,7 +713,6 @@ func (d *drawer) collectSpans(rows int) {
 	d.diags = make([][]span, rows)
 	d.sel = make([]span, rows)
 	d.highlightSpans(rows)
-	top := d.r.top
 	for i, dg := range d.f.Diagnostics {
 		a := d.theme.attr("diagnostic." + string(dg.Severity))
 		if a == (Attr{}) {
@@ -675,7 +722,9 @@ func (d *drawer) collectSpans(rows int) {
 		if e.Less(s) {
 			s, e = e, s
 		}
-		for n := max(s.Line, top); n <= e.Line && n < top+rows && n < d.text.LineCount(); n++ {
+		lo, hi := d.slots(s.Line, e.Line, rows)
+		for k := lo; k < hi; k++ {
+			n := d.lines[k]
 			ln := len(d.text.Line(n))
 			b0, b1 := 0, ln
 			if n == s.Line {
@@ -688,33 +737,41 @@ func (d *drawer) collectSpans(rows int) {
 				b1 = b0 + 1
 			}
 			if b0 < b1 {
-				d.diags[n-top] = append(d.diags[n-top], span{start: b0, end: b1, order: diagnosticOrder + i, attr: a})
+				d.diags[k] = append(d.diags[k], span{start: b0, end: b1, order: diagnosticOrder + i, attr: a})
 			}
 		}
 	}
 
-	sel := d.f.Selection
-	if !sel.Active {
-		return
+	if sel := d.f.Selection; sel.Active {
+		first, last := min(sel.Start.Line, sel.End.Line), max(sel.Start.Line, sel.End.Line)
+		lo, hi := d.slots(first, last, rows)
+		for k := lo; k < hi; k++ {
+			d.sel[k] = d.selSpan(d.lines[k])
+		}
 	}
+}
+
+// selSpan は、バッファの行 n の選択の範囲を返す。選択が掛かっていなければ、end が 0 の範囲である。
+func (d *drawer) selSpan(n int) span {
+	sel := d.f.Selection
 	s, e := sel.Start, sel.End
 	if e.Less(s) {
 		s, e = e, s
 	}
-	a := d.theme.attr(StyleVisual)
-	for n := max(s.Line, top); n <= e.Line && n < top+rows && n < d.text.LineCount(); n++ {
-		ln := len(d.text.Line(n))
-		b0, b1 := 0, ln+1
-		if !sel.Linewise {
-			if n == s.Line {
-				b0 = s.Byte
-			}
-			if n == e.Line && e.Byte < ln {
-				b1 = e.Byte + 1
-			}
-		}
-		d.sel[n-top] = span{start: b0, end: b1, attr: a}
+	if !sel.Active || n < s.Line || n > e.Line {
+		return span{}
 	}
+	ln := len(d.text.Line(n))
+	b0, b1 := 0, ln+1
+	if !sel.Linewise {
+		if n == s.Line {
+			b0 = s.Byte
+		}
+		if n == e.Line && e.Byte < ln {
+			b1 = e.Byte + 1
+		}
+	}
+	return span{start: b0, end: b1, attr: d.theme.attr(StyleVisual)}
 }
 
 // sweep は、1 行の範囲を左から順に重ねるための作業の領域である。
@@ -773,12 +830,12 @@ func (w *sweep) attr(mark Attr) Attr {
 	return a
 }
 
-// prepare は、表示領域の row 行目（バッファの line 行目、テキスト s）の構文の色、見比べの色、診断、検索の一致、
-// 範囲の色（Frame.Highlights）の範囲を sweep に詰める。
+// prepare は、バッファの line 行目（テキスト s。d.lines の idx 番目）の構文の色、見比べの色、診断、検索の一致、
+// 範囲の色（Frame.Highlights）の範囲を sweep に詰める。idx が負（閉じた範囲の最後の行。drawFold）なら、診断と範囲の色は詰めない。
 // visible は、その行で表示の範囲に掛かる文字のバイトの範囲を返す関数で、検索の一致を集めるとき（searchSpans）だけ呼ぶ。
 //
 // req: FR-35, FR-137, FR-140
-func (d *drawer) prepare(row, line int, s string, visible func() (from, to int)) {
+func (d *drawer) prepare(idx, line int, s string, visible func() (from, to int)) {
 	ln := len(s)
 	if d.r.rule.list {
 		d.spaces = spacesOf(s)
@@ -795,24 +852,28 @@ func (d *drawer) prepare(row, line int, s string, visible func() (from, to int))
 		w.spans = append(w.spans, span{start: start, end: end, order: ds.order, attr: a})
 	}
 	n := len(w.spans)
-	w.spans = append(append(w.spans, d.diags[row]...), d.diffSpans(line, ln)...)
+	if idx >= 0 {
+		w.spans = append(w.spans, d.diags[idx]...)
+	}
+	w.spans = append(w.spans, d.diffSpans(line, ln)...)
 	if d.f.Search != nil {
 		from, to := visible()
 		w.spans = d.searchSpans(w.spans, s, from, to)
 	}
-	w.spans = append(w.spans, d.hls[row]...)
+	if idx >= 0 {
+		w.spans = append(w.spans, d.hls[idx]...)
+	}
 	if len(w.spans) > n {
 		slices.SortStableFunc(w.spans, func(a, b span) int { return cmp.Compare(a.start, b.start) })
 	}
 }
 
-// attrAt は、バッファの line 行目の、バイトの範囲 [off, off+size) の文字の属性を返す。size が 0 なら行末のセルを表す。
+// attrAt は、バッファの line 行目（選択の範囲は sp）の、バイトの範囲 [off, off+size) の文字の属性を返す。size が 0 なら行末のセルを表す。
 // mark は、その文字の表記の色（drawer.look。^A などの表記と空白の記号）で、構文の色の上、診断の下に重ねる（layers.go）。
 // 同じ行の中では、off の小さい順に呼ぶ必要がある。
-func (d *drawer) attrAt(row, line, off, size int, mark Attr) Attr {
+func (d *drawer) attrAt(sp span, line, off, size int, mark Attr) Attr {
 	d.sweep.advance(off, size)
 	a := d.sweep.attr(mark)
-	sp := d.sel[row]
 	covers := sp.start < off+max(size, 1) && sp.end > off
 	// カーソルの文字は反転しない。端末のカーソルが反転で描かれても文字が読めるようにするためで、Vim と同じ。
 	// コマンドラインモード（ビジュアルモードから / を打っている間）は、端末のカーソルがコマンドラインの行にあるので、カーソルの文字にも重ねる
@@ -829,7 +890,7 @@ func (d *drawer) attrAt(row, line, off, size int, mark Attr) Attr {
 //
 // 行の先頭から文字の列を数え直すので、時間は行の長さ（表示の左の端より左の部分を含む）に比例する。
 // 文字ごとの割り当ては、^A などの表記を作るときと、行頭の結合文字だけである。
-// 見比べている間は、詰め物の行の分だけ row が line - top より大きくなる。診断と選択の範囲は line - top で引く。
+// 見比べている間は、詰め物の行の分だけ row が d.lines の添字より大きくなる。診断と選択の範囲は d.lines の添字（slot）で引く。
 func (d *drawer) drawLine(row, line, k, n int) {
 	if d.r.wrap {
 		if g := d.r.block(line); g != nil {
@@ -848,24 +909,50 @@ func (d *drawer) drawLine(row, line, k, n int) {
 //
 // req: FR-388
 func (d *drawer) drawUnwrapped(row, line, left int) {
+	d.drawPart(row, linePart{line: line, idx: d.slot(line), left: left})
+}
+
+// linePart は、drawPart が 1 つの表示領域の行に描く、バッファの行の部分である。
+type linePart struct {
+	// line は、バッファの行の番号、idx は、d.lines の何番目か（無ければ負。閉じた範囲の最後の行）である。
+	line, idx int
+	// left は、本文の左の端に描く、行の先頭からの表示の列である。負なら、行の先頭を左の端より右に描く。
+	left int
+	// clip は、これより左の本文の列に描かない列である（閉じた行につなぐ、最後の行の閉じの部分。fold.go）。
+	clip int
+	// fold は、閉じた行の一部であることを表す。行末のセルと行末の仮想テキストを描かない（後ろに続けて描くため）。
+	fold bool
+}
+
+// drawPart は、行の部分 p を、折り返さずに表示領域の row 行目へ描き、最後の文字の次の、本文の左の端からの列（右の端より右のこともある）を返す。
+func (d *drawer) drawPart(row int, p linePart) int {
+	line, left, idx := p.line, p.left, p.idx
 	s := d.text.Line(line)
 	w, x0 := d.r.textWidth(), d.r.textLeft()
-	idx := line - d.r.top
+	sel := d.selSpan(line)
+	if idx >= 0 {
+		sel = d.sel[idx]
+	}
 	d.prepare(idx, line, s, func() (int, int) { return d.visibleBytes(line, s, left) })
 	put := func(x int, c Cell) {
-		if x >= 0 && x < w {
+		if x >= p.clip && x < w {
 			d.g.set(row, x0+x, c)
 		}
 	}
 	// 仮想テキスト（virtual.go）の inline は行の文字と一緒に並べ、overlay は重ねる文字の列を覚えて、行の文字を描いた後に重ねる。
+	// 閉じた範囲の最後の行の一部だけを描くときは、overlay を重ねない（字下げの罫線など、描かない部分に重ねるものがあるため）。
 	lv := d.r.rule.virt.line(line)
+	ov := lv
+	if idx < 0 {
+		ov = nil
+	}
 	anchors, oi := d.anchors[:0], 0
 	col := 0
 	wk := d.r.rule.walk(line, s)
 	for wk.more() && col < left+w {
 		gl := wk.next(col)
 		col += gl.width
-		anchors, oi = overlayAnchors(anchors, lv, oi, gl, gl.col, wrapPos{})
+		anchors, oi = overlayAnchors(anchors, ov, oi, gl, gl.col, wrapPos{})
 		if gl.col+gl.width <= left {
 			if gl.virt == 0 {
 				d.sweep.advance(gl.off, gl.size)
@@ -878,7 +965,7 @@ func (d *drawer) drawUnwrapped(row, line, left int) {
 		} else {
 			var base Attr
 			gl, base = d.look(gl)
-			a = d.attrAt(idx, line, gl.off, gl.size, base)
+			a = d.attrAt(sel, line, gl.off, gl.size, base)
 		}
 		x := gl.col - left
 		switch gl.kind {
@@ -906,29 +993,30 @@ func (d *drawer) drawUnwrapped(row, line, left int) {
 	// その行の 0 列目に行末の記号と、行末に掛かる選択の色を描く（2026-11-21 に tmux で、'list' の有無の両方で確かめた。PR #334 のレビューの必須 2）。
 	// 見比べの行の色は行末のセルの次から埋める。0 列目に行末のセルを描いたときは、そのセルを残す。
 	fill := col + 1 - left
-	ended := col < left+w
+	ended := !p.fold && col < left+w
 	if ended {
-		if c, ok := d.eolCell(idx, line, len(s)); ok {
+		if c, ok := d.eolCell(sel, line, len(s)); ok {
 			put(max(col-left, 0), c)
 			fill = max(fill, 1)
 		}
 		// 行末の位置の overlay は、行末のセルに重ねる。
-		for ; lv != nil && oi < len(lv.overlay); oi++ {
+		for ; ov != nil && oi < len(ov.overlay); oi++ {
 			anchors = append(anchors, virtAnchor{group: oi, col: col})
 		}
 	}
 	d.diffFillRest(row, line, fill)
-	if lv != nil {
+	if ov != nil {
 		// eol は overlay の上に描く（Neovim 0.12.5 と同じ。PR #378 のレビューの推奨 3）。
 		for _, an := range anchors {
-			g := lv.overlay[an.group]
+			g := ov.overlay[an.group]
 			d.drawVirtual(row, an.col-left+g.offset, w, g.pieces, g.combine)
 		}
 		if ended {
-			d.drawEOLVirtual(row, max(col-left, 0)+1, w, lv)
+			d.drawEOLVirtual(row, max(col-left, 0)+1, w, ov)
 		}
 	}
 	d.anchors = anchors
+	return col - left
 }
 
 // drawWrapped は、行を折り返すとき（FR-156）の drawLine である。バッファの line 行目の見た目の行のうち、k 番目から n 行を、
@@ -941,7 +1029,8 @@ func (d *drawer) drawWrapped(row, line, k, n int) {
 	s := d.text.Line(line)
 	w := d.r.wrapper()
 	x0 := d.r.textLeft()
-	idx := line - d.r.top
+	idx := d.slot(line)
+	sel := d.sel[idx]
 	d.prepare(idx, line, s, func() (int, int) { return w.span(line, s, k, k+n) })
 	nonText := d.theme.attr(StyleNonText)
 	put := func(p wrapPos, c Cell) {
@@ -988,7 +1077,7 @@ func (d *drawer) drawWrapped(row, line, k, n int) {
 		} else {
 			var base Attr
 			gl, base = d.look(gl)
-			a = d.attrAt(idx, line, gl.off, gl.size, base)
+			a = d.attrAt(sel, line, gl.off, gl.size, base)
 		}
 		if padded {
 			put(pad, Cell{Text: ">", Width: 1, Attr: nonText})
@@ -1021,7 +1110,7 @@ func (d *drawer) drawWrapped(row, line, k, n int) {
 	var e wrapPos
 	if done {
 		e = w.eol(p)
-		if c, ok := d.eolCell(idx, line, len(s)); ok {
+		if c, ok := d.eolCell(sel, line, len(s)); ok {
 			put(e, c)
 		}
 		if i := e.row - k; i >= 0 && i < n {
@@ -1118,11 +1207,11 @@ func (r *Renderer) drawGlyphs(g *Grid, row, origin, col, limit int, s string, a 
 }
 
 // position は、表示している範囲の位置を、Vim のルーラーと同じ形（All、Top、Bot、NN%）で返す。
-// 行を折り返すときは、表示領域に最後まで描いた行の次の行（r.bot。Vim の w_botline）から下の行数を数える。
+// 行を折り返すときと、閉じた範囲があるときは、表示領域に最後まで描いた行の次の行（r.bot。Vim の w_botline）から下の行数を数える。
 func (r *Renderer) position(lineCount int) string {
 	above := r.top
 	below := max(lineCount-(r.top+r.textRows()), 0)
-	if r.wrap {
+	if r.wrap || r.folds.Folded() {
 		below = max(lineCount-r.bot, 0)
 	}
 	switch {

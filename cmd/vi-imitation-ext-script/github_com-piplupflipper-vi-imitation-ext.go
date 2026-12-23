@@ -12,7 +12,7 @@ import (
 func init() {
 	Symbols["github.com/piplupflipper/vi-imitation/ext/ext"] = map[string]reflect.Value{
 		// function, constant and variable definitions
-		"APIVersion":                    reflect.ValueOf(constant.MakeFromLiteral("\"0.46.0\"", token.STRING, 0)),
+		"APIVersion":                    reflect.ValueOf(constant.MakeFromLiteral("\"0.47.0\"", token.STRING, 0)),
 		"ActivationCommand":             reflect.ValueOf(ext.ActivationCommand),
 		"ActivationFileType":            reflect.ValueOf(ext.ActivationFileType),
 		"ActivationMotion":              reflect.ValueOf(ext.ActivationMotion),
@@ -111,6 +111,7 @@ func init() {
 		"MethodEditorList":              reflect.ValueOf(constant.MakeFromLiteral("\"editor/list\"", token.STRING, 0)),
 		"MethodEditorOpen":              reflect.ValueOf(constant.MakeFromLiteral("\"editor/open\"", token.STRING, 0)),
 		"MethodEditorState":             reflect.ValueOf(constant.MakeFromLiteral("\"editor/state\"", token.STRING, 0)),
+		"MethodFoldSet":                 reflect.ValueOf(constant.MakeFromLiteral("\"fold/set\"", token.STRING, 0)),
 		"MethodGutterSet":               reflect.ValueOf(constant.MakeFromLiteral("\"gutter/set\"", token.STRING, 0)),
 		"MethodInitialize":              reflect.ValueOf(constant.MakeFromLiteral("\"initialize\"", token.STRING, 0)),
 		"MethodInputAsk":                reflect.ValueOf(constant.MakeFromLiteral("\"input/ask\"", token.STRING, 0)),
@@ -304,6 +305,8 @@ func init() {
 		"EditorOpenResult":         reflect.ValueOf((*ext.EditorOpenResult)(nil)),
 		"EditorStateParams":        reflect.ValueOf((*ext.EditorStateParams)(nil)),
 		"EditorStateResult":        reflect.ValueOf((*ext.EditorStateResult)(nil)),
+		"FoldRange":                reflect.ValueOf((*ext.FoldRange)(nil)),
+		"FoldSetParams":            reflect.ValueOf((*ext.FoldSetParams)(nil)),
 		"GutterHighlight":          reflect.ValueOf((*ext.GutterHighlight)(nil)),
 		"GutterSetParams":          reflect.ValueOf((*ext.GutterSetParams)(nil)),
 		"GutterStyle":              reflect.ValueOf((*ext.GutterStyle)(nil)),

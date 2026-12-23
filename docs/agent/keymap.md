@@ -168,6 +168,13 @@ LSP と DAP の操作（`hover`、`debug.continue` など）は、その操作�
 | `scroll-cursor-center-first-nonblank` | 操作 | normal、visual | `z.` | zz の後に、行の最初の空白でない文字へ移る |
 | `scroll-cursor-bottom` | 操作 | normal、visual | `zb` | カーソルの行（回数があればその行）を画面の下の端に置く |
 | `scroll-cursor-bottom-first-nonblank` | 操作 | normal、visual | `z-` | zb の後に、行の最初の空白でない文字へ移る |
+| `fold-toggle` | 操作 | normal、visual | `za` | 折りたたみを開閉する（閉じていれば zo、開いていれば zc） |
+| `fold-close` | 操作 | normal、visual | `zc` | 折りたたみを 1 段（回数の段）閉じる |
+| `fold-open` | 操作 | normal、visual | `zo` | 折りたたみを 1 段（回数の段）開く |
+| `fold-close-recursive` | 操作 | normal、visual | `zC` | カーソルの行を含む折りたたみをすべて閉じる |
+| `fold-open-recursive` | 操作 | normal、visual | `zO` | カーソルの行の折りたたみを、中のものも含めてすべて開く |
+| `fold-close-all` | 操作 | normal、visual | `zM` | バッファの折りたたみをすべて閉じる |
+| `fold-open-all` | 操作 | normal、visual | `zR` | バッファの折りたたみをすべて開く |
 | `output-next` | 操作 | normal | `<C-w>P` | 出力の欄を開く、次の欄へ切り替える |
 | `output-close` | 操作 | normal | `<C-w>z` | 出力の欄を閉じる |
 | `output-scroll-up` | 操作 | normal | `<C-w><PageUp>` | 出力の欄を上へスクロールする |

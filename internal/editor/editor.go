@@ -20,6 +20,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/editorconfig"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
+	"github.com/piplupflipper/vi-imitation/internal/fold"
 	"github.com/piplupflipper/vi-imitation/internal/input"
 	"github.com/piplupflipper/vi-imitation/internal/option"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
@@ -685,6 +686,10 @@ type bufferState struct {
 	noWrapView   *ui.NoWraps
 	noWrapHide   map[string]bool
 	noWrapInsert *ui.NoWraps
+	// folds は、折りたためる範囲と開閉の状態（fold/set と za など。行は今の版のもの。fold.go）である。一覧が届くまでは nil である。
+	// foldVersion は、folds を編集に合わせてずらし終えたバージョン番号である（shiftAllFolds）。
+	folds       *fold.Table
+	foldVersion uint64
 
 	// decoBuilds は、拡張機能ごとの、別の goroutine で作っている途中の層の記録である（startDecoBuild）。
 	// 色を消すとき（removeDecorations、clearDecorations）に記録も消すので、消す前の一覧から作った層は、届いても記録と違うので使わない。
@@ -1243,6 +1248,7 @@ func (e *Editor) initState(bs *bufferState) {
 	bs.state.Navigator = navigator{e: e, bs: bs, st: bs.state}
 	bs.state.Mouse = mouseLocator{e: e, bs: bs}
 	bs.state.Conceal = concealQuery{bs: bs, st: bs.state}
+	bs.state.Folds = e.stateFolds(bs, bs.state)
 	bs.state.Ex.ExtCommand = e.extCommand
 	bs.state.Ex.Options = optionAccess{e: e, bs: bs}
 	bs.state.Ex.Aliases = e.aliases
@@ -1400,6 +1406,7 @@ func (e *Editor) replaceBuffer(bs *bufferState, b *buffer.Buffer) {
 	bs.clearVirtualTexts()
 	bs.clearConceals()
 	bs.clearNoWraps()
+	bs.clearFolds()
 	bs.toldTooLarge = false
 	e.initState(bs)
 	bs.state.TakeOver(old)

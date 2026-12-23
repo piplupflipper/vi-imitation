@@ -455,6 +455,9 @@ b が nil になる場合と、結果の Transaction の BaseVersion の扱い�
   p が ext.DecorationSetParams.Validate を通らなければ（範囲の外の重ねる順や、"#rrggbb" でない直の色）、送らずにその誤りを返す
   （SetGutter と同じ）。本体は通知の全体を捨てて前の色を残すので、送ってしまうと拡張機能は気づけない。
 - `func (s *Server) SetDiagnostics(p ext.DiagnosticSetParams) error`: 本体へ diagnostic/set を送る。応答は待たない。どこから呼んでもよい。
+- `func (s *Server) SetFolds(p ext.FoldSetParams) error`: 本体へ fold/set を送り、バッファの折りたためる行の範囲の一覧を渡す。
+  一覧はバッファ全体の分で、同じ拡張機能とバッファの前の一覧を置き換える。空の一覧で、その組の範囲を、閉じたものも含めて消す。
+  応答は待たない。どこから呼んでもよい。
 - `func (s *Server) SetGutter(p ext.GutterSetParams) error`: 本体へ gutter/set を送り、行の範囲（半開）ごとに行番号の列に色を付けさせる。
   一覧はバッファ全体の分で、同じ拡張機能とバッファの前の一覧を置き換える。空の一覧で、その組の色を消す。応答は待たない。どこから呼んでもよい。
   範囲が負の行を指すか、終わりが始まりより前か、色が "#rrggbb" でない params（ext.GutterSetParams.Validate に通らないもの）は、送らずに誤りを返す。
