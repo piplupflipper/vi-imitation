@@ -38,7 +38,7 @@ func TestFindMatchesCount(t *testing.T) {
 		{"行末の空の一致の x*", "ab", "x*", pos(0, 1), 2, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ms, err := FindMatches(context.Background(), buffer.New(tc.text), tc.pattern, 999)
+			ms, err := FindMatches(context.Background(), buffer.New(tc.text), Search{Pattern: tc.pattern}, 999)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -56,7 +56,7 @@ func TestFindMatchesCount(t *testing.T) {
 // req: FR-167
 func TestFindMatchesLimit(t *testing.T) {
 	b := buffer.New(strings.Repeat("x\n", 20))
-	ms, err := FindMatches(context.Background(), b, "x", 5)
+	ms, err := FindMatches(context.Background(), b, Search{Pattern: "x"}, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,14 +68,14 @@ func TestFindMatchesLimit(t *testing.T) {
 			t.Errorf("Count(%d 行目) = %d, %d, %v, want %d, 6, true", tc.line, cur, total, over, tc.cur)
 		}
 	}
-	ms, err = FindMatches(context.Background(), buffer.New(strings.Repeat("x", 100)), "x", 5)
+	ms, err = FindMatches(context.Background(), buffer.New(strings.Repeat("x", 100)), Search{Pattern: "x"}, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, total, over := ms.Count(buffer.Position{Byte: 99}); total != 6 || !over {
 		t.Errorf("1 行の一致: total = %d, over = %v, want 6, true", total, over)
 	}
-	ms, err = FindMatches(context.Background(), b, "x", 20)
+	ms, err = FindMatches(context.Background(), b, Search{Pattern: "x"}, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestFindMatchesLimit(t *testing.T) {
 		t.Errorf("上限と同じ件数: %d, %d, %v, want 20, 20, false", cur, total, over)
 	}
 	// 上限は重なりを除いた数で数える。"a b" の \b は 4 つの一致のうち 2 つが重なるので、3 行で 9 件である。
-	ms, err = FindMatches(context.Background(), buffer.New(strings.Repeat("a b\n", 3)), `\b`, 9)
+	ms, err = FindMatches(context.Background(), buffer.New(strings.Repeat("a b\n", 3)), Search{Pattern: `\b`}, 9)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestFindMatchesLimit(t *testing.T) {
 //
 // req: FR-167
 func TestFindMatchesAt(t *testing.T) {
-	ms, err := FindMatches(context.Background(), buffer.New("ab\n\nfoo ab\n"), "b|$", 999)
+	ms, err := FindMatches(context.Background(), buffer.New("ab\n\nfoo ab\n"), Search{Pattern: "b|$"}, 999)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,20 +116,20 @@ func TestFindMatchesAt(t *testing.T) {
 // req: FR-167
 func TestFindMatchesErrors(t *testing.T) {
 	b := buffer.New("foo")
-	if _, err := FindMatches(context.Background(), b, "", 999); !errors.Is(err, ErrNoPattern) {
+	if _, err := FindMatches(context.Background(), b, Search{}, 999); !errors.Is(err, ErrNoPattern) {
 		t.Errorf("空のパターン: err = %v", err)
 	}
 	var pe *PatternError
-	if _, err := FindMatches(context.Background(), b, "foo(", 999); !errors.As(err, &pe) {
+	if _, err := FindMatches(context.Background(), b, Search{Pattern: "foo("}, 999); !errors.As(err, &pe) {
 		t.Errorf("正しくないパターン: err = %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	big := buffer.New(strings.Repeat("abcdefghij\n", 2*checkBytes/11) + "foo\n")
-	if _, err := FindMatches(ctx, big, "foo", 999); !errors.Is(err, context.Canceled) {
+	if _, err := FindMatches(ctx, big, Search{Pattern: "foo"}, 999); !errors.Is(err, context.Canceled) {
 		t.Errorf("終わった ctx: err = %v", err)
 	}
-	if _, err := FindMatches(ctx, b, "foo", 999); err != nil {
+	if _, err := FindMatches(ctx, b, Search{Pattern: "foo"}, 999); err != nil {
 		t.Errorf("checkBytes に達しない量は ctx を調べない: err = %v", err)
 	}
 }

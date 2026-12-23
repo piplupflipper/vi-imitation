@@ -1,6 +1,6 @@
 // Package ex は、コマンドラインモードで確定した Ex コマンドの文字列を解析し、実行する（FR-08、FR-09）。
 //
-// 基本設計 2 章の internal/command の下にあり、土台の層の internal/buffer と internal/option だけを import する。
+// 基本設計 2 章の internal/command の下にあり、土台の層の internal/buffer、internal/option、internal/pattern だけを import する。
 // バッファを編集するコマンド（:s、:g、:v、:d）は、バッファへ直接トランザクションを適用する。
 // 保存、終了、ファイルを開くといったエディタの状態に関わるコマンド（:w、:q、:wq、:x、:e）は、
 // Action の値として呼び出し側へ返し、このパッケージではファイルを読み書きしない。
@@ -131,6 +131,7 @@
 // パターンの中の "\" と区切り文字の組は、区切り文字そのものとして扱う。
 // 照合は行ごとに行い、パターンが行をまたいで一致することは無い。
 // パターンを空にすると、State.LastPattern（直前に使ったパターン）を使う（:g/pat/s//rep/ など）。
+// 大文字と小文字を区別するかは、設定の search.ignoreCase と search.smartCase で決める（State.IgnoresCase。FR-474）。
 //
 // # 誤り
 //
@@ -143,6 +144,7 @@ import (
 	"strings"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/pattern"
 )
 
 // ActionKind は、呼び出し側が行うエディタの動作の種類を表す。
@@ -372,7 +374,8 @@ type State struct {
 	// :s、:g、"/pat/" のアドレスで使ったものを記録し、空のパターン（:s//x/）はこれを使う。
 	// ノーマルモードの / と n と共有する前提で、呼び出し側が書き換えてもよい。
 	// コンパイルに失敗したパターンは記録しない。
-	LastPattern string
+	// * と # が決めたパターンであること（pattern.Pattern.Word）も一緒に持つので、写すときは値のまま写す（FR-476）。
+	LastPattern pattern.Pattern
 	// ClearedHighlight は、:search.clearHighlight（別名 :nohlsearch）で一致の色を消した状態である（FR-138）。
 	// nil なら消していない。パターンを使う操作（UsePattern）が nil に戻す。
 	// 値は、消したときの設定の search.highlight の回数で、設定し直せば回数が変わって消した状態が効かなくなる（HighlightPattern）。
@@ -412,12 +415,24 @@ type Notice struct {
 
 // Substitution は、:s の 1 回分のパターン、置換の文字列、フラグである。
 type Substitution struct {
-	Pattern string
+	Pattern pattern.Pattern
 	// Replacement は、~ を直前の置換の文字列に展開した後の、Vim の書き方の置換の文字列である。
 	Replacement string
 	Global      bool // g フラグ
-	IgnoreCase  bool // i フラグ（I で打ち消す）
+	Case        CaseFlag
 }
+
+// CaseFlag は、:s の大文字と小文字のフラグである。設定（search.ignoreCase と search.smartCase）より優先し、その :s だけに効く（FR-474）。
+type CaseFlag int
+
+const (
+	// CaseByOption は、フラグが無く、設定で決めることを表す。
+	CaseByOption CaseFlag = iota
+	// CaseIgnore は、i フラグで、区別しないことを表す。
+	CaseIgnore
+	// CaseMatch は、I フラグで、区別することを表す。
+	CaseMatch
+)
 
 // Result は、Execute の結果である。
 // Execute が誤りを返した場合も、誤りまでに行った変更と動作を保持する。

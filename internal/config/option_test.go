@@ -277,6 +277,20 @@ func TestParseCompletionOptions(t *testing.T) {
 	}
 }
 
+// 検索の大文字と小文字の区別の 2 項目は、"search" の下に書ける。
+//
+// req: FR-474
+func TestParseSearchCaseOptions(t *testing.T) {
+	cfg, errs := Parse("config.jsonc", []byte(`{ "search": { "ignoreCase": true, "smartCase": true } }`))
+	if len(errs) != 0 {
+		t.Fatalf("errs = %v", errs)
+	}
+	want := map[string]option.Value{option.SearchIgnoreCase: option.BoolValue(true), option.SearchSmartCase: option.BoolValue(true)}
+	if !reflect.DeepEqual(cfg.Options, want) {
+		t.Errorf("Options = %+v, want %+v", cfg.Options, want)
+	}
+}
+
 // 本体の表の filetype はバッファごとの項目なので、設定ファイルに書けば誤りとして知らせる。
 //
 // req: FR-131

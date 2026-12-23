@@ -10,15 +10,33 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/fold"
+	"github.com/piplupflipper/vi-imitation/internal/pattern"
 )
 
-// Search は、検索のパターンと向きである。
+// Search は、検索のパターンと向きと、大文字と小文字を区別するかである。
 // Pattern が空のゼロ値は「検索していない」を表す。
 type Search struct {
 	// Pattern は、Go の regexp（RE2）の文法のパターンである（FR-09）。
 	Pattern string
 	// Backward は、後ろ向き（? と #）の検索であることを表す。
 	Backward bool
+	// Word は、* か # が決めたパターンであることを表す（pattern.Pattern.Word）。検索はこの値を見ない。
+	// 呼び出し側が、検索したパターンを直前の検索として記録するときに使う。
+	Word bool
+	// IgnoreCase は、大文字と小文字を区別しないことを表す。呼び出し側が、設定の今の値とパターンから決める（pattern.Case）。
+	IgnoreCase bool
+}
+
+// compile は、s のパターンをコンパイルする。パターンが空なら ErrNoPattern、正しくなければ *PatternError を返す。
+func (s Search) compile() (*regexp.Regexp, error) {
+	if s.Pattern == "" {
+		return nil, ErrNoPattern
+	}
+	re, err := pattern.Compile(s.Pattern, s.IgnoreCase)
+	if err != nil {
+		return nil, &PatternError{Pattern: s.Pattern, Err: err}
+	}
+	return re, nil
 }
 
 // ErrPatternNotFound は、検索のパターンがバッファのどこにも見つからないことを表す（Vim の E486）。
@@ -50,7 +68,9 @@ func (e *PatternError) Unwrap() error { return e.Err }
 // req: FR-03, FR-09
 func searchMotion(backward bool) MotionFunc {
 	return func(b *buffer.Buffer, req Request) (Result, error) {
-		return search(b, req, req.Cursor, Search{Pattern: req.Search.Pattern, Backward: backward}, req.SearchSteps)
+		s := req.Search
+		s.Backward = backward
+		return search(b, req, req.Cursor, s, req.SearchSteps)
 	}
 }
 
@@ -153,7 +173,8 @@ func isASCIIWord(r rune) bool {
 
 // search は、from から s のパターンを s の向きに回数だけ検索し、見つけた一致の先頭へ移る結果を返す。Exclusive である。
 //
-// 振る舞いは Vim 9.1 の既定（'wrapscan' がオン、'ignorecase' がオフ、'cpoptions' に c を含む）の searchit() に合わせる。
+// 振る舞いは Vim 9.1 の既定（'wrapscan' がオン、'cpoptions' に c を含む）の searchit() に合わせる。
+// 大文字と小文字を区別するかは s.IgnoreCase で決まる。
 //
 //   - 前向きの検索は、from の文字の次から探す。同じ行の一致は、行の先頭から重ならないように並べた一致（regexp の FindAll）のうち、
 //     先頭が from の文字の次以降のものである。ただし、行末の位置での一致（/$ など）は 1 つ前の位置にあるものとして比べる
@@ -258,12 +279,9 @@ const checkBytes = 64 << 10
 //
 // req: FR-153
 func FindMatch(ctx context.Context, src Lines, from buffer.Position, s Search, count, steps int) (Match, error) {
-	if s.Pattern == "" {
-		return Match{}, ErrNoPattern
-	}
-	re, err := regexp.Compile(s.Pattern)
+	re, err := s.compile()
 	if err != nil {
-		return Match{}, &PatternError{Pattern: s.Pattern, Err: err}
+		return Match{}, err
 	}
 	n := src.LineCount()
 	if n == 0 {
@@ -309,7 +327,7 @@ type Matches struct {
 	limit  int
 }
 
-// FindMatches は、src の全体から pattern の一致を、バッファの先頭から limit+1 件まで集める。limit が 1 未満なら 1 にする。
+// FindMatches は、src の全体から s のパターンの一致を、バッファの先頭から limit+1 件まで集める。向きは見ない。limit が 1 未満なら 1 にする。
 //
 // 一致の並べ方は、n と N の検索（search の doc）と検索の一致の色付け（FR-137。internal/ui の drawer.searchSpans）と同じく、
 // 行ごとに、行の先頭から重ならないように並べた一致（regexp の FindAllStringIndex）である。行をまたぐ一致は無い。
@@ -325,13 +343,10 @@ type Matches struct {
 // src を読むだけで変えないので、src が LineSnapshot ならイベントループの外の goroutine で呼んでよい。
 //
 // req: FR-167
-func FindMatches(ctx context.Context, src Lines, pattern string, limit int) (Matches, error) {
-	if pattern == "" {
-		return Matches{}, ErrNoPattern
-	}
-	re, err := regexp.Compile(pattern)
+func FindMatches(ctx context.Context, src Lines, s Search, limit int) (Matches, error) {
+	re, err := s.compile()
 	if err != nil {
-		return Matches{}, &PatternError{Pattern: pattern, Err: err}
+		return Matches{}, err
 	}
 	limit = max(limit, 1)
 	sc := scanner{ctx: ctx, src: src, re: re}

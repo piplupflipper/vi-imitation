@@ -77,6 +77,8 @@
 | `scroll.margin` | 整数 | エディタ全体 | `0` | 0 から 9999 |
 | `scroll.sideMargin` | 整数 | エディタ全体 | `0` | 0 から 9999 |
 | `search.highlight` | 真偽 | エディタ全体 | `false` |  |
+| `search.ignoreCase` | 真偽 | エディタ全体 | `false` |  |
+| `search.smartCase` | 真偽 | エディタ全体 | `false` |  |
 | `search.incrementalTimeoutMs` | 整数 | エディタ全体 | `500` | 1 から 10000 |
 | `search.showCount` | 真偽 | エディタ全体 | `false` |  |
 | `yank.highlightMs` | 整数 | エディタ全体 | `0` | 0 から 10000 |

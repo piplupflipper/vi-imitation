@@ -159,15 +159,15 @@ func (e *Editor) incSearchDone(c *clientView, inc *incSearch, seq uint64, q comm
 // :nohlsearch の後でも打っている間はほかの一致に色が付くことを確かめた）。ok が false なら打っていない。
 //
 // req: FR-153
-func (e *Editor) incSearchPattern() (pattern string, ok bool) {
+func (e *Editor) incSearchPattern() (sr target.Search, ok bool) {
 	if e.inc == nil || e.inc.bs != e.cur {
-		return "", false
+		return target.Search{}, false
 	}
-	pat, _, found := e.cur.state.IncSearchMatch()
+	sr, _, found := e.cur.state.IncSearchMatch()
 	if !found {
-		return "", true
+		return target.Search{}, true
 	}
-	return pat, true
+	return sr, true
 }
 
 // incSearchFrame は、打つたびの検索で出す一致を、描画の入力 f に足す。一致を出していなければ何もしない。

@@ -221,7 +221,10 @@
   // / と ? は、打つたびに次の一致へ画面を動かして色を付ける（:set incsearch に当たり、常に行う）。
   // 1 回の検索の時間の上限は incrementalTimeoutMs（既定は 500）で、超えたらその回は一致を出さない。
   // showCount は、検索で動いたときにメッセージの行の右に一致の件数（[2/5]）を出す（Neovim の既定の表示。本体の既定は Vim と同じく出さない）
-  "search": { "highlight": true, "showCount": true },
+  // ignoreCase と smartCase は、小文字だけのパターンでは大文字と小文字を区別せず、大文字を含むパターンでは区別する
+  // （:set ignorecase smartcase に当たる。本体の既定は Vim と同じく常に区別する）。/、n、:s、:g と一致の色と件数のどれにも使う。
+  // 1 つのパターンだけ区別するには、(?-i)foo と書く
+  "search": { "highlight": true, "showCount": true, "ignoreCase": true, "smartCase": true },
 
   // y でヤンクした範囲に、300 ミリ秒だけ色を付ける（nvim の vim.hl.on_yank({ timeout = 300 }) に当たる。本体の既定は 0 で付けない）。
   // マクロの再生と . の繰り返しの中のヤンクには付けない。色の名前は yank

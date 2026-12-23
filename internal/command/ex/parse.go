@@ -3,6 +3,8 @@ package ex
 import (
 	"regexp"
 	"strings"
+
+	"github.com/piplupflipper/vi-imitation/internal/pattern"
 )
 
 // scanner は、コマンドラインを先頭から 1 バイトずつ読む。
@@ -291,7 +293,7 @@ func (c *execCtx) parseAddress(s *scanner, cur int, kind addrKind, second bool) 
 //
 // req: FR-09, FR-469
 func (c *execCtx) search(pat string, from int, forward bool, pos int) (int, error) {
-	re, err := c.compile(pat, false, pos)
+	re, err := c.compile(pat, CaseByOption, pos)
 	if err != nil {
 		return 0, err
 	}
@@ -315,7 +317,7 @@ func (c *execCtx) search(pat string, from int, forward bool, pos int) (int, erro
 			return l + 1, nil
 		}
 	}
-	return 0, errAt(pos, codeNotFound, "パターンが見つかりません: %s", c.st.LastPattern)
+	return 0, errAt(pos, codeNotFound, "パターンが見つかりません: %s", c.st.LastPattern.Text)
 }
 
 // markLine は、"'" の後のマークの名前を読み、State.Mark で行（1 始まり）に解決する。
@@ -336,25 +338,27 @@ func (c *execCtx) markLine(s *scanner, pos int) (int, error) {
 }
 
 // compile は、パターンを Go の regexp（RE2）の文法でコンパイルする（FR-09）。
-// pat が空なら直前のパターン（State.LastPattern）を使う。ignoreCase なら大文字と小文字を区別しない。
+// text が空なら直前のパターン（State.LastPattern）を使う。* と # が決めたパターンなら、その扱いも引き継ぐ（FR-476）。
+// 大文字と小文字を区別するかは、flag が CaseByOption なら設定の今の値で（State.IgnoresCase）、そうでなければ flag で決める。
 // コンパイルに成功したら、使ったパターンを直前のパターンとして記録し、一致の色を消した状態を解く（State.UsePattern。FR-138）。
-// 一致が無くても解く。失敗したパターンは記録しない（Vim と同じ）。
+// 一致が無くても解く。失敗したパターンは記録しない（Vim と同じ）。flag は記録しない（Vim と同じ。:s/foo/x/i の後の n には効かない）。
 //
-// req: FR-09, FR-138
-func (c *execCtx) compile(pat string, ignoreCase bool, pos int) (*regexp.Regexp, error) {
-	if pat == "" {
-		if c.st.LastPattern == "" {
-			return nil, errAt(pos, codeNoPrevRegexp, "直前の正規表現がありません")
-		}
+// req: FR-09, FR-138, FR-474, FR-475, FR-476
+func (c *execCtx) compile(text string, flag CaseFlag, pos int) (*regexp.Regexp, error) {
+	pat := pattern.Pattern{Text: text}
+	if text == "" {
 		pat = c.st.LastPattern
 	}
-	src := pat
-	if ignoreCase {
-		src = "(?i)" + src
+	if pat.Text == "" {
+		return nil, errAt(pos, codeNoPrevRegexp, "直前の正規表現がありません")
 	}
-	re, err := regexp.Compile(src)
+	ignoreCase := flag == CaseIgnore
+	if flag == CaseByOption {
+		ignoreCase = c.st.IgnoresCase(pat)
+	}
+	re, err := pattern.Compile(pat.Text, ignoreCase)
 	if err != nil {
-		return nil, errAt(pos, codeInvalidPattern, "正規表現が正しくありません（Go の regexp の文法で書きます）: %s: %v", pat, err)
+		return nil, errAt(pos, codeInvalidPattern, "正規表現が正しくありません（Go の regexp の文法で書きます）: %s: %v", pat.Text, err)
 	}
 	c.st.UsePattern(pat)
 	return re, nil

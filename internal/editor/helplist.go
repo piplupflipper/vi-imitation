@@ -592,7 +592,10 @@ var helpKeywords = map[string][]string{
 	"whitespace.show":  {"空白を見えるようにする", "空白文字"},
 	"mouse.enabled":    {"マウスを切る", "マウスを無効にする"},
 	"search.highlight": {"検索の色", "ハイライト"},
-	"completion.auto":  {"自動補完"},
+	"search.ignoreCase": {
+		"大文字と小文字を区別しない", "大文字小文字を区別しない", "大文字と小文字を区別する",
+	},
+	"completion.auto": {"自動補完"},
 	"completion.enabled": {
 		"補完", "補完を止める",
 	},

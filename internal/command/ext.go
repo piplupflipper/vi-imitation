@@ -1,13 +1,13 @@
 package command
 
 import (
-	"cmp"
 	"errors"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
 	"github.com/piplupflipper/vi-imitation/internal/command/target"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
+	"github.com/piplupflipper/vi-imitation/internal/pattern"
 )
 
 // ErrNoExtensions は、拡張機能の操作を実行しようとしたが、State.Extensions が nil であることを表す。
@@ -207,6 +207,10 @@ func (s *State) resolveTextObject(t editcmd.Target, cmd editcmd.Command, from bu
 
 // request は、モーションとテキストオブジェクトへの入力を作る。
 func (s *State) request(cmd editcmd.Command, op target.Operator) target.Request {
+	last := s.Ex.LastPattern
+	if t := cmd.Target; t.Pattern != "" {
+		last = pattern.Pattern{Text: t.Pattern, Word: t.WordPattern}
+	}
 	return target.Request{
 		Cursor:     s.cursor,
 		Count:      cmd.Count,
@@ -218,7 +222,7 @@ func (s *State) request(cmd editcmd.Command, op target.Operator) target.Request 
 		Folds:      s.motionFolds(cmd),
 		Last:       s.lastFind,
 		Operator:   op,
-		Search:     target.Search{Pattern: cmp.Or(cmd.Target.Pattern, s.Ex.LastPattern), Backward: s.searchBackward},
+		Search:     s.searchFor(last, s.searchBackward),
 		// / と ? を <CR> で決めたときだけ 0 でない（finishSearch）。
 		SearchSteps: s.searchSteps,
 		// コメントのまとまりのテキストオブジェクト（gc）だけが呼ぶ（FR-169）。

@@ -3,6 +3,7 @@ package command
 import (
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/command/target"
+	"github.com/piplupflipper/vi-imitation/internal/pattern"
 )
 
 // 打つたびの検索（FR-153。基本設計 6.7 の「打つたびの検索」）の、State の側の部品。
@@ -17,6 +18,7 @@ type IncSearch struct {
 	// Gen は、/ か ? の入力を始めるたびに進む番号である。別の入力の問いと見分ける。
 	Gen uint64
 	// Search は、打っている途中のパターン（オフセットを除いたもの。target.SplitSearch）と向き（? なら後ろ向き）である。
+	// 大文字と小文字を区別するかも、打った分のパターンと設定の今の値で決まる。/fo から /foO へ打ち足すと区別するようになる。
 	Search target.Search
 	// From は、検索を始める位置（入力を始めたときのカーソル。閉じた範囲の行なら範囲の端。target.SearchFrom）である。
 	From buffer.Position
@@ -54,7 +56,7 @@ func (s *State) IncSearch() (IncSearch, bool) {
 	backward := ps.delim == '?'
 	return IncSearch{
 		Gen:    ps.gen,
-		Search: target.Search{Pattern: pat, Backward: backward},
+		Search: s.searchFor(pattern.Pattern{Text: pat}, backward),
 		From:   target.SearchFrom(s.buf, s.motionFolds(ps.cmd), s.cursor, backward),
 		Count:  max(ps.cmd.Count, 1),
 		Steps:  ps.steps,
@@ -76,20 +78,20 @@ func (s *State) ShowIncSearch(q IncSearch, m target.Match, found bool) bool {
 	return true
 }
 
-// IncSearchMatch は、打つたびの検索で出す一致と、その一致を見つけたパターンを返す。
+// IncSearchMatch は、打つたびの検索で出す一致と、その一致を見つけた検索（パターンと、大文字と小文字を区別したか）を返す。
 // / か ? でパターンを打っていない、打ったパターンが空、まだ結果を受け取っていない、受け取った結果に一致が無いときは、ok が false である。
 // 結果は、パターンを打ち足して次の結果を受け取るまでの間は、前の問いのものを返す（受け取るまで画面を空にしないため）。
 //
 // req: FR-153
-func (s *State) IncSearchMatch() (pattern string, m target.Match, ok bool) {
+func (s *State) IncSearchMatch() (sr target.Search, m target.Match, ok bool) {
 	if _, cur := s.IncSearch(); !cur {
-		return "", target.Match{}, false
+		return target.Search{}, target.Match{}, false
 	}
 	sh := s.search.shown
 	if sh == nil || !sh.found {
-		return "", target.Match{}, false
+		return target.Search{}, target.Match{}, false
 	}
-	return sh.q.Search.Pattern, sh.match, true
+	return sh.q.Search, sh.match, true
 }
 
 // stepSearch は、打っている間の <C-g>（next が true）と <C-t> である。打つたびの検索で出す一致を、回数の数だけ次（前）の一致へ動かす。

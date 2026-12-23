@@ -9,6 +9,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/command/target"
 	"github.com/piplupflipper/vi-imitation/internal/option"
+	"github.com/piplupflipper/vi-imitation/internal/pattern"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
@@ -158,7 +159,10 @@ func (e *Editor) bufferFrame() *ui.Frame {
 // 別の client で検索した直後でも、この client の画面に同じパターンの色が付く（Vim で窓をまたいで同じ色が付くのと同じ）。
 // この client で / か ? を打っている間は、直前の検索のパターンの代わりに、打つたびの検索のパターンを使う（incSearchPattern。FR-153）。
 //
-// req: FR-137, FR-138, FR-153
+// 大文字と小文字を区別するかも、描くたびに設定の今の値で決まる（command.State.HighlightPattern）。
+// スクロールバーの印（searchScrollbarMarks）も、ここで返した正規表現で作る。
+//
+// req: FR-137, FR-138, FR-153, FR-475
 func (e *Editor) uiSearch() *regexp.Regexp {
 	if !e.options.Get(option.SearchHighlight).Bool() {
 		return nil
@@ -170,28 +174,29 @@ func (e *Editor) uiSearch() *regexp.Regexp {
 	if st == nil {
 		return nil
 	}
-	pat := st.HighlightPattern(e.options.Revision(option.SearchHighlight))
-	if p, ok := e.incSearchPattern(); ok {
-		pat = p
+	sr := st.HighlightPattern(e.options.Revision(option.SearchHighlight))
+	if inc, ok := e.incSearchPattern(); ok {
+		sr = inc
 	}
-	if pat == "" {
+	if sr.Pattern == "" {
 		return nil
 	}
-	if c := &e.searchRegexp; c.pattern != pat {
+	if c := &e.searchRegexp; c.pattern != sr.Pattern || c.ignoreCase != sr.IgnoreCase {
 		// 描くたびにコンパイルしないよう、直前のパターンの結果を覚えておく。正しくないパターンは nil を覚える。
-		re, err := regexp.Compile(pat)
+		re, err := pattern.Compile(sr.Pattern, sr.IgnoreCase)
 		if err != nil {
 			re = nil
 		}
-		c.pattern, c.re = pat, re
+		c.pattern, c.ignoreCase, c.re = sr.Pattern, sr.IgnoreCase, re
 	}
 	return e.searchRegexp.re
 }
 
-// searchRegexp は、uiSearch がコンパイルした直前のパターンと、その結果である。
+// searchRegexp は、uiSearch がコンパイルした直前のパターンと、大文字と小文字を区別しなかったかと、その結果である。
 type searchRegexp struct {
-	pattern string
-	re      *regexp.Regexp
+	pattern    string
+	ignoreCase bool
+	re         *regexp.Regexp
 }
 
 // uiLineNumbers は、行番号の列の出し方を、エディタ全体の設定の今の値（lineNumber.show と lineNumber.minWidth）から作る（FR-135、FR-136）。
