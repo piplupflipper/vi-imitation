@@ -1931,7 +1931,7 @@ func (e *Editor) floatFrame(f *floatState) *ui.Float {
 	}
 	if f.help != nil {
 		// 画面を差し替えるたびに窓の幅が変わらないように、上限の幅にする。
-		fl.Wide, fl.Footer = true, helpFooter
+		fl.Wide, fl.Footer = true, helpFooter(f.help.width)
 	}
 	if f.kind == floatFinder {
 		fl.List = &ui.Frame{Text: f.list.buf, LineLayout: e.lineLayout(f.list, false), Cursor: f.list.state.Cursor(), Decorations: f.list.decoView}

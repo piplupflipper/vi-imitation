@@ -5,8 +5,10 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/command/ex"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
@@ -20,8 +22,27 @@ import (
 //
 // :tabopen でタブへ広げると、出していた 1 画面を中身に持つふつうのバッファになる。窓の中のキー（helpKey）は効かない。
 
-// helpFooter は、ヘルプの窓の下に出す、使えるキーである。枠線と文字がくっつかないように、両端に空白を置く。
-const helpFooter = " <CR> 開く  <Tab> 次のリンク  <C-o> 戻る  q 閉じる "
+// helpHints は、ヘルプの窓の下に出す、使えるキーである。並べる順で、drop の小さいものほど先に、幅が足りないときに省く。
+var helpHints = []struct {
+	text string
+	drop int
+}{{"<CR> 開く", 2}, {"<Tab> 次のリンク", 1}, {"<C-o> 戻る", 3}, {"q 閉じる", 4}}
+
+// helpFooter は、ヘルプの窓の下に出す案内を、幅 width に収まるだけ並べて返す。閉じるキーは最後まで残す。
+// 枠線と文字がくっつかないように、両端に空白を置く。
+func helpFooter(width int) string {
+	for least := 1; ; least++ {
+		var hints []string
+		for _, h := range helpHints {
+			if h.drop >= least {
+				hints = append(hints, h.text)
+			}
+		}
+		if s := " " + strings.Join(hints, "  ") + " "; len(hints) <= 1 || ui.StringWidth(s, 8) <= width {
+			return s
+		}
+	}
+}
 
 // helpState は、ヘルプの窓が出しているものである（floatState.help）。
 type helpState struct {
@@ -36,12 +57,46 @@ type helpState struct {
 // helpVisit は、見ていたところ 1 つである。
 type helpVisit struct {
 	ref helpRef
-	// cursor と top は、離れたときのカーソルと、窓の最初の行である。width の幅で作った行の位置で、幅が変わっていれば使わず、
-	// 節では、カーソルの行の元の文書の行 source に当たる行へ戻る。
+	// cursor と top は、離れたときのカーソルと、窓の最初の行である。width の幅で作った行の位置で、幅が変わっていれば、
+	// 代わりに place で戻る。
 	cursor buffer.Position
 	top    int
 	width  int
+	place  helpPlace
+}
+
+// helpPlace は、画面の中のカーソルの位置を、行の幅に依らずに表したものである。
+type helpPlace struct {
+	// stop は、カーソルの下にある、開けるもの（helpStops）の番号である。無ければ -1 である。
+	stop int
+	// source は、カーソルの行の、元の文書の行（helpLine.source）である。語の説明では 0 である。
 	source int
+}
+
+// helpPlaceOf は、画面の行 lines の中のカーソル c の位置を返す。
+func helpPlaceOf(lines []helpLine, c buffer.Position) helpPlace {
+	p := helpPlace{stop: -1}
+	if c.Line >= len(lines) {
+		return p
+	}
+	p.source = lines[c.Line].source
+	if _, ok := lines[c.Line].linkAt(c.Byte); ok {
+		// カーソルの下のリンク（折り返した続きなら、その初めの行のリンク）は、始まりがカーソルより後でない最後のものである。
+		stops := helpStops(lines)
+		p.stop = len(stops) - 1
+		if i := slices.IndexFunc(stops, c.Less); i >= 0 {
+			p.stop = i - 1
+		}
+	}
+	return p
+}
+
+// in は、位置 p に当たる、別の幅で作った同じ画面の行 lines の中の位置を返す。折り返しの位置が替わっても、開けるものの数と順は替わらない。
+func (p helpPlace) in(lines []helpLine) buffer.Position {
+	if stops := helpStops(lines); p.stop >= 0 && p.stop < len(stops) {
+		return stops[p.stop]
+	}
+	return buffer.Position{Line: helpLineOf(lines, p.source)}
 }
 
 // openHelp は、:help の引数 word の説明を出す。word が空なら、文書（docs/usage.md）の先頭を出す。
@@ -51,16 +106,34 @@ type helpVisit struct {
 func (e *Editor) openHelp(word string) error {
 	word = strings.TrimSpace(word)
 	p, ok := e.helpPage(word)
-	if !ok {
-		return fmt.Errorf("E149: %s のヘルプがありません", word)
+	switch {
+	case ok:
+		e.showHelp(p)
+		return nil
+	case e.keyWord(word):
+		return fmt.Errorf("E149: %s のヘルプがありません（割り当てのあるキーの一覧に無いキーです）", word)
 	}
-	e.showHelp(p)
-	return nil
+	return fmt.Errorf("E149: %s のヘルプがありません", word)
+}
+
+// keyWord は、語 word が、キーとしてしか読めない語（1 文字の L か、<F5>、<leader>zz のように <…> で始まるもの）かを返す。
+// 登録の無いこれらの語を文書から探すと、無関係な記号の説明（アイコンの設定の例の "L"）に当たる。2 文字以上の語（lsp、gt）は、
+// キーの列とも読めるが、拡張機能や節の名前のことがあるので、文書から探す。
+func (e *Editor) keyWord(word string) bool {
+	switch {
+	case utf8.RuneCountInString(word) == 1:
+		return true
+	case strings.ContainsAny(word, " 　"):
+		return false // 節の名前（<Leader> と leader）
+	}
+	// 読めない <…>（<パス>）は、< の文字から始まる列として読まれる。
+	label := e.normalizeHelpKey(word)
+	return strings.HasPrefix(word, "<") && strings.HasPrefix(label, "<") && !strings.HasPrefix(label, "<lt>")
 }
 
 // helpPage は、語 word の 1 画面を作る。窓には触らない。次の順に探し、無ければ false を返す。
 //
-//  1. ヘルプの語（helpEntries）: 語の説明
+//  1. ヘルプの語（helpEntries）: 語の説明。キーとしてしか読めない語（keyWord）は、ここに無ければ、2 と 3 を探さない
 //  2. 文書の節の印の語（helpWordsMark。dap、>>）と、節の名前: その節
 //  3. 文書の中の語（helpDoc.find）: 語のある節の、その行。語で始まるヘルプの語（:help reg）が見つかれば、その語の説明
 //
@@ -72,6 +145,9 @@ func (e *Editor) helpPage(word string) (*helpPage, bool) {
 	}
 	if es := e.helpEntries(word); len(es) > 0 {
 		return &helpPage{ref: helpRef{word: word}, title: es[0].name, entries: es}, true
+	}
+	if e.keyWord(word) {
+		return nil, false
 	}
 	if is := s.marks[word]; len(is) > 0 {
 		return e.pageOf(helpRef{doc: usagePath, line: s.usage.headings[is[0]].Line})
@@ -136,11 +212,10 @@ func (e *Editor) showHelp(p *helpPage) {
 
 // helpVisit は、窓 f で今見ているところを返す。
 func (e *Editor) helpVisit(f *floatState) helpVisit {
-	v := helpVisit{ref: f.help.page.ref, cursor: f.bs.state.Cursor(), top: e.helpViewport(f).Top(), width: f.help.width}
-	if v.cursor.Line < len(f.help.lines) {
-		v.source = f.help.lines[v.cursor.Line].source
+	c := f.bs.state.Cursor()
+	return helpVisit{
+		ref: f.help.page.ref, cursor: c, top: e.helpViewport(f).Top(), width: f.help.width, place: helpPlaceOf(f.help.lines, c),
 	}
-	return v
 }
 
 // helpViewport は、窓 f の縦のスクロールの口である。
@@ -194,18 +269,9 @@ func (e *Editor) syncHelp() {
 	if f == nil || f.help == nil || f.help.width == e.helpWidth(f) {
 		return
 	}
-	old, c := f.help.lines, f.bs.state.Cursor()
+	place := helpPlaceOf(f.help.lines, f.bs.state.Cursor())
 	e.layoutHelp(f)
-	to := buffer.Position{}
-	if at := slices.Index(helpStops(old), c); at >= 0 {
-		// 折り返しの位置が替わっても、開けるものの数と順は替わらない。
-		if stops := helpStops(f.help.lines); at < len(stops) {
-			to = stops[at]
-		}
-	} else if f.help.page.doc != nil && c.Line < len(old) {
-		to.Line = helpLineOf(f.help.lines, old[c.Line].source)
-	}
-	f.bs.state.SetCursor(to)
+	f.bs.state.SetCursor(place.in(f.help.lines))
 }
 
 // helpStops は、画面の行の中の、開けるものの始まりの位置を、上から順に返す。折り返したリンクの続きは含めない。
@@ -238,37 +304,80 @@ var (
 //
 // req: FR-460
 func (e *Editor) helpKey(f *floatState, k editcmd.Key) bool {
-	h := f.help
 	switch {
 	case slices.Contains(helpOpenKeys, k):
 		e.followHelp(f)
 	case k == helpBackKey:
-		e.revisitHelp(f, &h.back, &h.fwd, "前に見ていたところはありません")
+		e.travelHelp(f, -1)
 	case k == helpForwardKey:
-		e.revisitHelp(f, &h.fwd, &h.back, "次に見ていたところはありません")
-	case k == helpNextLinkKey, k == helpPrevLinkKey:
-		stops := helpStops(h.lines)
-		if len(stops) == 0 {
-			e.message = infoMessage("この画面にリンクはありません")
-			return true
-		}
-		c := f.bs.state.Cursor()
-		// at は、カーソルより後の最初のリンクである。
-		at := slices.IndexFunc(stops, c.Less)
-		if at < 0 {
-			at = len(stops)
-		}
-		if k == helpPrevLinkKey {
-			at--
-			if at >= 0 && stops[at] == c {
-				at--
-			}
-		}
-		f.bs.state.SetCursor(stops[(at+len(stops))%len(stops)])
+		e.travelHelp(f, 1)
+	case k == helpNextLinkKey:
+		e.moveHelpLink(f, 1)
+	case k == helpPrevLinkKey:
+		e.moveHelpLink(f, -1)
 	default:
 		return false
 	}
 	return true
+}
+
+// navigateHelp は、ヘルプの窓のバッファ bs で、State が解釈した移動 a（回数を付けた 3<Tab> と 2<C-o>。navigator.Navigate）を、
+// ヘルプの中の移動として行い、移った後のカーソルと true を返す。ヘルプの窓でないか、ヘルプの中の移動でなければ false を返す。
+// 回数の後のキーは State がキーの列の途中として読むので、helpKey へは来ない。ここで受けないと、次のタブへ移ってヘルプが閉じるか、
+// ジャンプリストを戻る。
+//
+// req: FR-460
+func (e *Editor) navigateHelp(bs *bufferState, a ex.Action) (buffer.Position, bool) {
+	f := e.helpFloat()
+	if f == nil || f.bs != bs {
+		return buffer.Position{}, false
+	}
+	switch {
+	case a.Kind == ex.ActionJump:
+		e.travelHelp(f, a.Count)
+	case a.Kind == ex.ActionBuffer && a.Buffer == ex.BufferNext:
+		e.moveHelpLink(f, a.Count)
+	case a.Kind == ex.ActionBuffer && a.Buffer == ex.BufferPrev:
+		e.moveHelpLink(f, -a.Count)
+	default:
+		return buffer.Position{}, false
+	}
+	return f.bs.state.Cursor(), true
+}
+
+// moveHelpLink は、窓 f のカーソルを、n 個先（負なら前）のリンクか語へ移す。端では反対の端へ回る。
+func (e *Editor) moveHelpLink(f *floatState, n int) {
+	stops := helpStops(f.help.lines)
+	if len(stops) == 0 {
+		e.message = infoMessage("この画面にリンクはありません")
+		return
+	}
+	c := f.bs.state.Cursor()
+	// at は、カーソルより後の最初のリンクである。1 つ先は at、1 つ前は、カーソルより前の最後のリンクである。
+	at := slices.IndexFunc(stops, c.Less)
+	if at < 0 {
+		at = len(stops)
+	}
+	if n > 0 {
+		at += n - 1
+	} else {
+		if at > 0 && stops[at-1] == c {
+			at--
+		}
+		at += n
+	}
+	f.bs.state.SetCursor(stops[(at%len(stops)+len(stops))%len(stops)])
+}
+
+// travelHelp は、窓 f で、次に見ていたところへ n 回進む（負なら、前に見ていたところへ戻る）。足りなければ、端まで移って知らせる。
+func (e *Editor) travelHelp(f *floatState, n int) {
+	from, to, none := &f.help.fwd, &f.help.back, "次に見ていたところはありません"
+	if n < 0 {
+		from, to, none, n = &f.help.back, &f.help.fwd, "前に見ていたところはありません", -n
+	}
+	for range min(n, len(*from)+1) {
+		e.revisitHelp(f, from, to, none)
+	}
 }
 
 // revisitHelp は、並び from の最も近いところへ移り、今見ているところを並び to に足す。無ければ none をメッセージの行に出す。
@@ -285,13 +394,12 @@ func (e *Editor) revisitHelp(f *floatState, from, to *[]helpVisit, none string) 
 		return // 開けたところなので、起きない
 	}
 	e.setHelpPage(f, p)
-	switch {
-	case v.width == f.help.width:
+	if v.width == f.help.width {
 		e.helpViewport(f).SetView(v.top, 0, -1)
 		f.bs.state.SetCursor(v.cursor)
-	case p.doc != nil:
-		f.bs.state.SetCursor(buffer.Position{Line: helpLineOf(f.help.lines, v.source)})
+		return
 	}
+	f.bs.state.SetCursor(v.place.in(f.help.lines))
 }
 
 // followHelp は、窓 f のカーソルの下のリンクを開く。リンクの無いところでは、カーソルの下の ` で囲んだ語が、

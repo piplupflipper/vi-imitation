@@ -4,12 +4,15 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/docs"
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
+	"github.com/piplupflipper/vi-imitation/internal/input"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
@@ -115,7 +118,7 @@ u                                       キー（ノーマル）
 アンドゥ
 
 操作の ID  undo
-関連       U  .  q  @
+関連       U  .
 詳しく     アンドゥの履歴とカーソルの位置を残す` + rule + `u                                     キー（ビジュアル）
 選択を小文字にする
 
@@ -168,7 +171,7 @@ undo. で始まる設定
            り当てる
 設定の例   "<F5>": { "action": "undo" }
 モード     normal
-関連       U  .  q  @
+関連       U  .
 詳しく     アンドゥの履歴とカーソルの位置を残す
            操作の ID`,
 	} {
@@ -225,6 +228,305 @@ func TestHelpPageOverridden(t *testing.T) {
 				t.Errorf(":help %s = %q, want %q", tt.word, got, tt.want)
 			}
 		})
+	}
+}
+
+// fieldText は、説明 h の欄 label の中身を、記号を外して 1 行につないだものを返す。欄が無ければ空である。
+func fieldText(h helpEntry, label string) string {
+	var out []string
+	for _, f := range h.fields {
+		if f.label == label {
+			for _, t := range f.text {
+				out = append(out, helpPlain(t))
+			}
+			for _, it := range f.items {
+				out = append(out, it.text)
+			}
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+// キーの補足と「詳しく」は、キーの表記でなく、実際に効く操作のものである。設定が別の操作を割り当てたキーに、元の操作の補足を付けない。
+// 同じ操作を割り当て直したキーと、別のキーに割り当てた操作には、その操作の補足を付ける。効かなくなった既定の側には、元の補足を付ける。
+//
+// req: FR-459
+func TestHelpKeyNotes(t *testing.T) {
+	const (
+		down, up   = "見た目の行で 1 行下へ", "見た目の行で 1 行上へ"
+		obtain     = "カーソルの差分を、相手の内容で置き換える"
+		hover, def = "識別子の説明をポップアップで出す", "定義へ移動する"
+		diffs      = "2 つのファイルを見比べる"
+	)
+	action := func(lhs, id string) Config {
+		return Config{KeymapActions: map[string]map[string]string{"normal": {lhs: id}}}
+	}
+	for _, tt := range []struct {
+		name, word string
+		cfg        Config
+		// live と dead は、効く説明（設定）と、効かなくなった既定の説明の補足が含む文である。空なら、補足が無い。
+		live, dead string
+		// more は、効く説明の「詳しく」に並んではいけない節である。
+		more string
+	}{
+		{"逆の操作", "gj", action("gj", "display-up"), up, down, ""},
+		{"同じ操作", "gj", action("gj", "display-down"), down, down, ""},
+		{"別のキー", "X", action("X", "display-down"), down, "", ""},
+		{"キーの列", "gj", Config{Keymap: map[string]map[string]string{"normal": {"gj": "x"}}}, "", down, "長い行の折り返し"},
+		{"do に操作", "do", action("do", "undo"), "", obtain, diffs},
+		{"do にキーの列", "do", Config{Keymap: map[string]map[string]string{"normal": {"do": "x"}}}, "", obtain, diffs},
+		{"K に操作", "K", action("K", "definition"), def, hover, ""},
+		{"既定のまま", "gj", Config{}, down, "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := start(t, tt.cfg)
+			h.e.do(func() {
+				es := slices.DeleteFunc(h.e.helpEntries(tt.word), func(en helpEntry) bool { return !strings.HasPrefix(en.kind, "キー（") })
+				check := func(what string, en helpEntry, want string) {
+					if got := fieldText(en, "補足"); want == "" && got != "" || !strings.Contains(got, want) {
+						t.Errorf("%s（%s）の補足 = %q, want %q", what, en.desc, got, want)
+					}
+				}
+				check("効く説明", es[0], tt.live)
+				if es[0].warning != "" {
+					t.Errorf("効く説明に知らせがある: %q", es[0].warning)
+				}
+				if got := fieldText(es[0], "詳しく"); tt.more != "" && strings.Contains(got, tt.more) {
+					t.Errorf("効く説明の「詳しく」 = %q", got)
+				}
+				last := es[len(es)-1]
+				if tt.dead != "" {
+					check("既定の説明", last, tt.dead)
+					if !strings.HasSuffix(last.warning, overriddenKey) {
+						t.Errorf("既定の説明の知らせ = %q", last.warning)
+					}
+				}
+			})
+		})
+	}
+}
+
+// Parser が先に読むキー（q、@、.、"、do、dp、回数）を設定が割り当てたら、既定の説明に効かないことを、効かないモードだけ書く。
+// 効くかは、実際に打って確かめる。キーの一覧（:keys）の印も同じになる。
+//
+// req: FR-459, FR-90
+func TestHelpParserKeysOverridden(t *testing.T) {
+	keys := func(mode, lhs, rhs string) Config {
+		return Config{Keymap: map[string]map[string]string{mode: {lhs: rhs}}}
+	}
+	action := func(lhs, id string) Config {
+		return Config{KeymapActions: map[string]map[string]string{"normal": {lhs: id}}}
+	}
+	const n, v = input.MapNormal, input.MapVisual
+	for _, tt := range []struct {
+		name string
+		cfg  Config
+		// word は引く語、dead は、既定の働きが効かないモードである。
+		word string
+		dead input.MapMode
+		// typed を打った後のテキストが want になる。既定の働きが効くかどうかで変わる列にする。
+		typed, want string
+	}{
+		{"q", keys("normal", "q", "x"), "q", n, "q", "bc def"},
+		{"q は設定なしで効く", Config{}, "q", 0, "qaxq@a", "c def"},
+		{"qa だけ", keys("normal", "qa", "x"), "q", 0, "qbxq@b", "c def"},
+		{"@", keys("normal", "@", "x"), "@", n, "@", "bc def"},
+		{".", keys("normal", ".", "dw"), ".", n, "x.", "def"},
+		{`" をノーマルモードで`, keys("normal", `"`, "x"), `"`, n, `"`, "bc def"},
+		{`" をノーマルモードで、ビジュアルモードは効く`, keys("normal", `"`, "x"), `"`, n, `v"_d`, "bc def"},
+		{`" をビジュアルモードで`, keys("visual", `"`, "d"), `"`, v, `v"`, "bc def"},
+		{`" をビジュアルモードで、ノーマルモードは効く`, keys("visual", `"`, "d"), `"`, v, `"_x`, "bc def"},
+		{"do", keys("normal", "do", "x"), "do", n, "do", "bc def"},
+		{"do の設定で dp は効く", keys("normal", "do", "x"), "dp", 0, "dp", "abc def"},
+		{"dp", keys("normal", "dp", "x"), "dp", n, "dp", "bc def"},
+		{"d の設定で do", keys("normal", "d", "x"), "do", n, "d", "bc def"},
+		{"do に操作", action("do", "delete-char"), "do", n, "do", "bc def"},
+		{"d に別の操作", action("d", "delete-char"), "dp", n, "d", "bc def"},
+		{"d に同じ操作", action("d", "delete"), "do", 0, "do", "abc def"},
+		{"別のキーに delete", action("X", "delete"), "do", 0, "do", "abc def"},
+		{"1 だけ", keys("normal", "1", "x"), "2", 0, "2x", "c def"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{"a.txt": "abc def\n"})
+			tt.cfg.WorkDir = dir
+			h := start(t, tt.cfg, "a.txt")
+			h.keys(tt.typed)
+			h.settle()
+			if got := h.text(); got != tt.want {
+				t.Errorf("%s を打った後 = %q, want %q（message %q）", tt.typed, got, tt.want, h.message())
+			}
+			h.e.do(func() {
+				var row keyRow
+				for _, r := range h.e.keyRows("", nil) {
+					if len(r.Keys) == 0 && (helpArgCut(r.Label) == tt.word || r.Label == "{回数}" && tt.word == "2") {
+						row = r
+					}
+				}
+				if row.Label == "" || row.Overridden != tt.dead {
+					t.Errorf("一覧の行 = %+v, want overridden %v", row, tt.dead)
+				}
+				want := ""
+				switch {
+				case tt.dead != 0 && tt.dead == row.Modes:
+					want = overriddenKey
+				case tt.dead != 0:
+					want = modeNames(tt.dead, false) + "モードでは、" + overriddenKey
+				}
+				i := slices.IndexFunc(h.e.helpEntries(tt.word), func(en helpEntry) bool { return en.desc == row.Description })
+				if i < 0 {
+					t.Fatalf(":help %s に既定の説明が無い", tt.word)
+				}
+				if got := h.e.helpEntries(tt.word)[i].warning; got != want {
+					t.Errorf(":help %s の知らせ = %q, want %q", tt.word, got, want)
+				}
+			})
+		})
+	}
+}
+
+// docs/usage.md の「Ex コマンドの一覧」の 1 行は、1 つの働きだけを書く。向きや働きの違うコマンドを 1 行にまとめると、
+// どちらを引いても同じ説明が出て、その語が何かが分からない。
+//
+// req: FR-459
+func TestHelpCommandRows(t *testing.T) {
+	h := start(t, Config{Extensions: standardManifests(t)})
+	// synonyms は、働きが同じで、1 行にまとめてよいコマンドの組である。
+	synonyms := map[string]bool{"bNext bprevious": true, "buffers ls": true, "stop suspend": true, "wqall xall": true}
+	h.e.do(func() {
+		s := h.e.helpSource()
+		shared := map[string][]string{}
+		for _, c := range s.commands {
+			row, ok := s.commandRows[":"+c.Name]
+			if !ok {
+				row, ok = s.commandRows[":"+c.Short]
+			}
+			if ok {
+				shared[row.cell] = append(shared[row.cell], c.Name)
+			}
+		}
+		for cell, names := range shared {
+			slices.Sort(names)
+			if len(names) > 1 && !synonyms[strings.Join(names, " ")] {
+				t.Errorf("表の行 %q を、%v が共有している", cell, names)
+			}
+		}
+		for word, want := range map[string]string{
+			":bnext":     "番号の順に次のバッファのタブへ移る",
+			":bprevious": "番号の順に前のバッファのタブへ移る",
+			":bN":        "番号の順に前のバッファのタブへ移る",
+			":output":    "出力の欄を開く",
+			":outclose":  "出力の欄を閉じる",
+			":global":    ":[範囲]g/パターン/コマンド で、パターンに一致する行ごとにコマンドを実行する",
+			":vglobal":   ":[範囲]v/パターン/コマンド で、パターンに一致しない行ごとにコマンドを実行する",
+			":write":     "バッファを書き出す",
+			":w":         "バッファを書き出す",
+		} {
+			if es := h.e.helpEntries(word); len(es) != 1 || helpPlain(es[0].desc) != want {
+				t.Errorf(":help %s = %+v, want %q", word, es, want)
+			}
+		}
+	})
+}
+
+// 「関連」は、綴りの一部や一覧の並びが近いだけの語を出さない。候補の無い語には欄を出さない。
+func TestHelpRelated(t *testing.T) {
+	h := start(t, Config{Extensions: standardManifests(t)})
+	h.e.do(func() {
+		for word, want := range map[string]string{
+			"S": "c C", "gU": "gUU gu g~", "G": "gg", "}": "{", "gj": "gk", "gk": "gj", "<Space>lS": "<Space>ls",
+			"<Space>la": "", ":": "/", "%": "", "r": "", "dd": "d c y p P D X :delete", ">": "<", "w": "W b e",
+			"u": "U .", "<C-o>": "<C-i> <C-^> :jumps", "an": "in aa ia",
+		} {
+			if got := fieldText(h.e.helpEntries(word)[0], "関連"); got != want {
+				t.Errorf(":help %s の関連 = %q, want %q", word, got, want)
+			}
+		}
+	})
+}
+
+// キーとしてしか読めない語は、登録が無ければ、文書の無関係な記号へ着地させずに E149 にする。2 文字以上の語は、今までどおり文書からも引く。
+// < のキーは、画面では <lt> でなく < と出す。
+func TestHelpKeyWords(t *testing.T) {
+	h := start(t, Config{Extensions: standardManifests(t)})
+	for _, tt := range []struct{ word, title string }{
+		{"L", ""},
+		{"H", ""},
+		{"M", ""},
+		{"R", ""},
+		{"<Esc>", ""},
+		{"<F5>", ""},
+		{"<leader>zz", ""},
+		{"lsp", "LSP"},
+		{"git", "標準の拡張機能"},
+		{"dap", "dap"},
+		{"3", "{回数}"},
+		{"<", "<"},
+		{"<lt>", "<"},
+	} {
+		h.e.do(func() {
+			err := h.e.openHelp(tt.word)
+			if tt.title == "" {
+				if want := "E149: " + tt.word + " のヘルプがありません（割り当てのあるキーの一覧に無いキーです）"; err == nil || err.Error() != want {
+					t.Errorf(":help %s: %v, want %q", tt.word, err, want)
+				}
+				return
+			}
+			if err != nil || h.e.float.title != "ヘルプ: "+tt.title {
+				t.Errorf(":help %s: %v, title %q, want %q", tt.word, err, h.e.float.title, tt.title)
+			}
+		})
+	}
+	h.e.do(func() {
+		p, _ := h.e.helpPage("<")
+		if text := pageText(p, 76); strings.Contains(text, "<lt>") || !strings.HasPrefix(text, "<  ") {
+			t.Errorf(":help <:\n%s", text)
+		}
+	})
+}
+
+// 窓の下の案内は、幅に収まるだけ出し、閉じるキーを最後まで残す。
+func TestHelpFooter(t *testing.T) {
+	for width, want := range map[int]string{
+		76: " <CR> 開く  <Tab> 次のリンク  <C-o> 戻る  q 閉じる ",
+		51: " <CR> 開く  <Tab> 次のリンク  <C-o> 戻る  q 閉じる ",
+		50: " <CR> 開く  <C-o> 戻る  q 閉じる ",
+		33: " <CR> 開く  <C-o> 戻る  q 閉じる ",
+		32: " <C-o> 戻る  q 閉じる ",
+		22: " <C-o> 戻る  q 閉じる ",
+		21: " q 閉じる ",
+		5:  " q 閉じる ",
+	} {
+		if got := helpFooter(width); got != want {
+			t.Errorf("helpFooter(%d) = %q (%d 列), want %q", width, got, ui.StringWidth(got, 8), want)
+		}
+	}
+}
+
+// 節の印の綴りを誤ると、印として読まれずに「詳しく」が黙って消えるので、似た綴りのコメントがどれも印として読めることを確かめる。
+func TestHelpWordMarkSpelling(t *testing.T) {
+	like := regexp.MustCompile(`(?i)<!--.*help.?words?`)
+	ok := regexp.MustCompile(`^` + regexp.QuoteMeta(helpWordsMark) + `\S.* -->$`)
+	n := 0
+	fence := false
+	for i, l := range strings.Split(docs.Usage, "\n") {
+		if strings.HasPrefix(l, "```") {
+			fence = !fence
+		}
+		if fence || !like.MatchString(l) {
+			continue
+		}
+		n++
+		if !ok.MatchString(l) {
+			t.Errorf("%d 行目の印 %q は %q の形でない", i+1, l, helpWordsMark+"語 -->")
+		}
+	}
+	if n == 0 {
+		t.Error("印が 1 つも無い")
+	}
+	for _, bad := range []string{"<!-- help-word: dd -->", "<!--help-words: dd -->", "<!-- help_words: dd -->", "<!-- help-words:dd -->", "<!-- help-words: dd-->", "  <!-- help-words: dd -->"} {
+		if !like.MatchString(bad) || ok.MatchString(bad) {
+			t.Errorf("誤った印 %q に気づかない", bad)
+		}
 	}
 }
 
@@ -291,7 +593,7 @@ func TestHelpFallback(t *testing.T) {
 		d := h.e.helpSource().usage
 		for i, p := range d.parsed {
 			for _, w := range p.spans {
-				if _, ok := h.e.helpPage(w); !ok && w != "" {
+				if _, ok := h.e.helpPage(w); !ok && w != "" && !h.e.keyWord(w) {
 					t.Errorf("%d 行目の %q を引けない", i+1, w)
 				}
 			}
@@ -360,6 +662,33 @@ func TestHelpNavigation(t *testing.T) {
 		{"<C-o>", "dd", at(5, more)}, // 前は無い
 		{"0<CR>", "dd", at(5, 0)},    // リンクの無いところ
 		{":help zzzz<CR>", "dd", at(5, 0)},
+	} {
+		h.keys(tt.keys)
+		title, c, now := h.helpAt()
+		if title != tt.title || c != tt.cursor || now != id {
+			t.Fatalf("%s: %q %v (window %d), want %q %v (window %d); message %q\n%s", tt.keys, title, c, now, tt.title, tt.cursor, id, h.message(), h.text())
+		}
+	}
+	// 回数を付けると、その回数だけ移る。足りなければ端で止まる（リンクは回り込む）。ヘルプは閉じず、元のタブも動かない。
+	h.keys("q:help dd<CR>")
+	_, _, id = h.helpAt()
+	col := func(n int) buffer.Position { return at(4, related+3*n) }
+	for _, tt := range []struct {
+		keys, title string
+		cursor      buffer.Position
+	}{
+		{"3<Tab>", "dd", col(2)},
+		{"2<Tab>", "dd", col(4)},
+		{"3<S-Tab>", "dd", col(1)},
+		{"9<Tab>", "dd", col(1)}, // リンクは 9 個
+		{"900<Tab>", "dd", col(1)},
+		{"<CR>:help u<CR>:help x<CR>", "x", at(0, 0)},
+		{"2<C-o>", "c", at(0, 0)},
+		{"2<C-i>", "x", at(0, 0)},
+		{"3<C-o>", "dd", col(1)},
+		{"9<C-i>", "x", at(0, 0)},
+		{"9<C-o>", "dd", col(1)},
+		{"2<C-o>", "dd", col(1)},
 	} {
 		h.keys(tt.keys)
 		title, c, now := h.helpAt()
@@ -491,7 +820,23 @@ func TestHelpResize(t *testing.T) {
 	if got := h.cursorLine(); !strings.HasPrefix(got, "構文の色") {
 		t.Errorf("<C-o> after a resize: cursor line %q", got)
 	}
-	h.keys(":help dd<CR><S-Tab><S-Tab>")
+	// 語の説明では、カーソルの下にあった関連の語か節へ戻る。折り返しで行が変わっても同じ項目である。
+	for _, back := range []struct{ keys, item string }{{"<S-Tab>", "長い行の折り返し"}, {"<S-Tab><S-Tab>", "lineWrap.wordBreak"}} {
+		resize(50)
+		h.keys(":help lineWrap.enabled<CR>" + back.keys + "<CR>")
+		h.settle()
+		resize(100)
+		h.keys("<C-o>")
+		h.settle()
+		h.e.do(func() {
+			f := h.e.float
+			c := f.bs.state.Cursor()
+			if k, ok := f.help.lines[c.Line].linkAt(c.Byte); !ok || f.help.lines[c.Line].text[k.start:k.end] != back.item {
+				t.Errorf("<C-o> after a resize: cursor %v on %+v, want %s", c, k, back.item)
+			}
+		})
+	}
+	h.keys(":help dd<CR>2<S-Tab>")
 	h.settle()
 	for _, w := range []int{40, 100} {
 		resize(w)

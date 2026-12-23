@@ -379,7 +379,7 @@ func (e *Editor) openKeyList(group string, prefix []editcmd.Key) error {
 	var at []*keyRow // 行ごとの、<CR> で実行するキー。見出しと空の行では nil
 	var headings []int
 	if group == "" && len(prefix) == 0 {
-		rows := append(e.collectKeyRows("", nil), parserKeyRows()...)
+		rows := append(e.collectKeyRows("", nil), e.parserKeyRows()...)
 		head = fmt.Sprintf("キーの一覧（すべて。%d 件）。<CR> で実行、{ } で見出しへ、q で閉じる", len(rows))
 		lines, at, headings = groupedKeyLines(groupKeyRows(rows), ui.PopupTextWidth(e.renderer.Width), e.scratchTabWidth())
 	} else {
@@ -456,18 +456,68 @@ func (e *Editor) keyRows(group string, prefix []editcmd.Key) []keyRow {
 		return compareKeyLabels(a.Label, b.Label)
 	})
 	if len(prefix) == 0 && group == "" {
-		rows = append(rows, parserKeyRows()...)
+		rows = append(rows, e.parserKeyRows()...)
 	}
 	return rows
 }
 
 // parserKeyRows は、Parser が表を引く前に読むキー（回数、レジスター、マクロ、ドットリピート。input.ParserKeys）の行を返す。
-func parserKeyRows() []keyRow {
+//
+// これらのキーも、設定の keymap が割り当てれば効かなくなるので、効かないモードを Overridden に入れる（ほかの行と同じ。collectKeyRows）。
+//
+//   - 右辺をキーの列で書いた設定は、Parser より前に展開するので、同じキーか、その手前の部分（do に対する d）を割り当てたモードで効かない。
+//     qa のような長い列を割り当てても、qb は記録を始めるので、q は効くとみなす。{回数} は、1 から 9 のすべてを割り当てたときだけ効かない
+//   - 右辺に操作の ID を書いた設定は、do と dp と、その手前の d に割り当てたときに効かない（q や " には割り当てられない。
+//     input.Keymap.Bind）。d に元と同じ delete を割り当て直したときは、続く o と p を今までどおり読むので効く
+//
+// req: FR-90
+func (e *Editor) parserKeyRows() []keyRow {
 	var rows []keyRow
 	for _, k := range input.ParserKeys() {
-		rows = append(rows, keyRow{Label: k.Keys, Modes: k.Modes, Description: k.Description})
+		row := keyRow{Label: k.Keys, Modes: k.Modes, Description: k.Description}
+		seqs := []string{helpArgCut(k.Keys)}
+		if seqs[0] == "" {
+			seqs = strings.Split("123456789", "")
+		}
+		for mode, mm := range map[mapMode]input.MapMode{mapNormal: input.MapNormal, mapVisual: input.MapVisual} {
+			// works は、どれかのキーの列が、今も Parser に届くことを表す。
+			works := slices.ContainsFunc(seqs, func(s string) bool {
+				keys := editcmd.MustParseKeys(s)
+				return !slices.ContainsFunc(e.userLHS(mode), func(lhs []editcmd.Key) bool { return hasKeyPrefix(keys, lhs) }) &&
+					(mm != input.MapNormal || !e.userAction(keys))
+			})
+			if !works {
+				row.Overridden |= k.Modes & mm
+			}
+		}
+		rows = append(rows, row)
 	}
 	return rows
+}
+
+// userLHS は、設定の keymap のうち、右辺をキーの列で書いた項目の、モード mode の左辺を返す。
+func (e *Editor) userLHS(mode mapMode) [][]editcmd.Key {
+	if e.remap == nil {
+		return nil
+	}
+	var out [][]editcmd.Key
+	for _, m := range e.remap.maps[mode] {
+		out = append(out, m.lhs)
+	}
+	return out
+}
+
+// userAction は、設定の keymap が、ノーマルモードの 2 つのキーの列 keys（do、dp）か、その最初のキー（d）に別の操作か Ex コマンドを
+// 割り当てたために、keys が元の操作にならないかを返す。
+func (e *Editor) userAction(keys []editcmd.Key) bool {
+	if len(keys) != 2 {
+		return false
+	}
+	if b, ok := e.keymap.Lookup(input.MapNormal, keys); ok && b.User {
+		return true
+	}
+	b, ok := e.keymap.Lookup(input.MapNormal, keys[:1])
+	return ok && b.User && (!b.Ref.Builtin() || b.Ref.ID != "delete")
 }
 
 // collectKeyRows は、接頭辞 prefix で始まるキーと、分類 group の操作のキーの行を、登録した順
@@ -489,13 +539,8 @@ func parserKeyRows() []keyRow {
 // req: FR-90, FR-456
 func (e *Editor) collectKeyRows(group string, prefix []editcmd.Key) []keyRow {
 	var rows []keyRow
-	user := map[input.MapMode][][]editcmd.Key{}
-	if r := e.remap; r != nil {
-		for mode, mm := range map[mapMode]input.MapMode{mapNormal: input.MapNormal, mapVisual: input.MapVisual, mapInsert: input.MapInsert} {
-			for _, m := range r.maps[mode] {
-				user[mm] = append(user[mm], m.lhs)
-			}
-		}
+	user := map[input.MapMode][][]editcmd.Key{
+		input.MapNormal: e.userLHS(mapNormal), input.MapVisual: e.userLHS(mapVisual), input.MapInsert: e.userLHS(mapInsert),
 	}
 	lineActive, lineOverridden := e.keymap.LineBindings()
 	overridden := append(e.keymap.Overridden(), lineOverridden...)

@@ -46,8 +46,9 @@ type helpSource struct {
 	commandRows, optionRows, settingRows map[string]helpRow
 	// vimOptions は、設定の正規の名前から、:set の Vim の名前を、長い順に引く表である。
 	vimOptions map[string][]string
-	// purposes は、用途の分類ごとの操作の並び（purposeOrder）である。
-	purposes [][]string
+	// defaults は、既定のキー（本体と拡張機能の登録と、Parser が先に読むキー。設定が上書きしたものを含む）の表記から、
+	// その操作（helpRowID。Parser が先に読むキーでは、その表記）を引く表である。
+	defaults map[string][]string
 }
 
 // helpOp は、キーで呼べる操作 1 つ（本体の操作、拡張機能の contributes の項目）である。
@@ -94,7 +95,7 @@ func (e *Editor) helpSource() *helpSource {
 	s := &helpSource{
 		usage: newHelpDoc(usagePath, e.helpText()), docs: map[string]*helpDoc{},
 		keys: map[string][]keyRow{}, next: map[string][]string{}, chars: map[editcmd.Ref]bool{}, vimOptions: map[string][]string{},
-		purposes: purposeOrder(),
+		defaults: map[string][]string{},
 	}
 	s.usage.parse()
 	s.docs[usagePath] = s.usage
@@ -136,6 +137,9 @@ func (s *helpSource) addKeys(e *Editor) {
 			label = cmp.Or(helpArgCut(label), label)
 		}
 		s.keys[label] = append(s.keys[label], r)
+		if r.Source != sourceUser && !r.Line {
+			s.defaults[label] = append(s.defaults[label], helpRowID(r))
+		}
 		if r.Modes&input.MapNormal == 0 || r.CommandLine || strings.HasPrefix(r.Ref.ID, input.KeyListPrefix) || r.Line {
 			continue
 		}
@@ -375,10 +379,17 @@ func (h *helpEntry) addItems(label string, items []helpItem) {
 func helpWords(words []string) []helpItem {
 	out := make([]helpItem, len(words))
 	for i, w := range words {
-		out[i] = helpItem{text: w, ref: helpRef{word: w}}
+		out[i] = helpItem{text: keyText(w), ref: helpRef{word: w}}
 	}
 	return out
 }
+
+// keyText は、キーの表記 label を、画面に出す形にする。< のキーは、設定とキーの一覧では <C-o> などの表記の始まりと
+// 紛れないように <lt> と書くが、ヘルプでは < と出す（:help < でも引ける）。
+func keyText(label string) string { return strings.ReplaceAll(label, "<lt>", "<") }
+
+// keyCode は、キーの表記 label を、画面に出す形（keyText）の Markdown のコードにする。
+func keyCode(label string) string { return code(keyText(label)) }
 
 // normalizeHelpKey は、語 word がキーの列なら、一覧と同じ表記にする（<c-O> は <C-o>、<leader>ff は <Space>ff）。読めなければ word のまま返す。
 func (e *Editor) normalizeHelpKey(word string) string {
@@ -430,6 +441,9 @@ func (e *Editor) helpEntries(word string) []helpEntry {
 // keyEntries は、語 word をキーの列として読んだ説明を返す。
 func (e *Editor) keyEntries(s *helpSource, word string) []helpEntry {
 	label := e.normalizeHelpKey(word)
+	if len(word) == 1 && word >= "1" && word <= "9" {
+		label = "{回数}"
+	}
 	var out []helpEntry
 	rows := s.keys[label]
 	// 1 つの操作として割り当ててあるキーなら、組み合わせとして読むより先に、その操作が効く。
@@ -484,7 +498,7 @@ const overriddenKey = "設定の `keymap` がこのキーを割り当ててい�
 
 // keyEntry は、キーの一覧の行 r の説明を作る。
 func (e *Editor) keyEntry(s *helpSource, label string, r keyRow) helpEntry {
-	h := helpEntry{name: label, kind: "キー（" + modeNames(r.Modes, r.CommandLine) + "）", desc: s.describe(r.Ref, r.Description)}
+	h := helpEntry{name: keyText(label), kind: "キー（" + modeNames(r.Modes, r.CommandLine) + "）", desc: s.describe(r.Ref, r.Description)}
 	id := helpRowID(r)
 	switch {
 	case r.Overridden != 0 && r.Overridden == r.Modes:
@@ -505,9 +519,8 @@ func (e *Editor) keyEntry(s *helpSource, label string, r keyRow) helpEntry {
 		}
 	}
 	h.add("使い方", e.keyUsage(s, label, r)...)
-	row, hasRow := s.markedRow(label, id)
-	if hasRow && helpPlain(row.text) != h.desc {
-		h.add("補足", helpSentences(row.text)...)
+	if text := e.keyNote(s, label, r); helpPlain(text) != h.desc {
+		h.add("補足", helpSentences(text)...)
 	}
 	switch r.Source {
 	case sourceUser:
@@ -531,17 +544,51 @@ func (e *Editor) keyEntry(s *helpSource, label string, r keyRow) helpEntry {
 	if len(r.RHS) == 0 {
 		h.addItems("関連", helpWords(e.related(s, label, id, r)))
 	}
-	words := []string{label, id}
-	if r.Source == sourceExtension {
-		words = append(words, r.Extension)
+	words := []string{id}
+	switch r.Source {
+	case sourceBuiltin:
+		words = append(words, label)
+	case sourceExtension:
+		words = append(words, label, r.Extension)
+	case sourceUser:
+		// 印に書いたキーの表記（do）は既定の操作のものなので、設定が割り当てたキーでは、操作の ID だけで引く。
 	}
 	h.addItems("詳しく", s.sections("", words...))
 	return h
 }
 
+// keyNote は、キーの一覧の行 r の操作の補足を、その操作を扱うと印を付けた節（helpWordsMark）の、キーの表の行から返す（Markdown）。無ければ空である。
+//
+// 行は、キーの表記でなく、既定のキーの操作で選ぶ。設定が gj に別の操作を割り当てても、gj の行の説明は元の操作のものであるためである。
+// 別のキーに割り当てた操作には、その操作の既定のキーの行を使う。
+// 働きの違うキーを並べた行（`<leader>ld` / `<leader>lD`）は、どのキーの説明かを分けられないので使わない。
+// 印の無い節の表は読まない。キーでない記号（git の変更一覧の A）や、ペインの中だけのキーの表もあるためである（#755）。
+func (e *Editor) keyNote(s *helpSource, label string, r keyRow) string {
+	id := helpRowID(r)
+	if id == "" || r.Line || r.Source == sourceExtension {
+		return ""
+	}
+	words := []string{id}
+	if r.Source == sourceBuiltin {
+		words = append(words, label)
+	}
+	for _, i := range s.marked(words...) {
+		for _, row := range s.usage.tableRows(i) {
+			other := func(n string) bool { return !slices.Contains(s.defaults[e.normalizeHelpKey(n)], id) }
+			if namesOnly(row.cell) && !slices.ContainsFunc(row.names, other) {
+				return row.text
+			}
+		}
+	}
+	return ""
+}
+
 // helpRowID は、キーの一覧の行 r の操作の ID を返す。コマンドラインに入れて止まる操作（<Leader>ln の "rename "）は、代わりに受け持つ操作の ID にする。
-// 操作の無い行（設定の右辺がキーの列か Ex コマンド、Parser が先に読むキー）では空である。
+// Parser が先に読むキーでは、その表記（q{レジスター}）である。操作の無い行（設定の右辺がキーの列か Ex コマンド）では空である。
 func helpRowID(r keyRow) string {
+	if len(r.Keys) == 0 {
+		return r.Label
+	}
 	if r.Ref.CommandLine() {
 		id, _ := input.CommandLineAction(r.Ref.ID)
 		return id
@@ -594,7 +641,7 @@ func (e *Editor) keyUsage(s *helpSource, label string, r keyRow) []string {
 		var ex []string
 		for _, t := range targets {
 			if x, ok := e.splitOperator(op + t); ok && !x.Overridden {
-				ex = append(ex, code(op+t))
+				ex = append(ex, keyCode(op+t))
 			}
 		}
 		return strings.Join(ex, "、")
@@ -608,7 +655,7 @@ func (e *Editor) keyUsage(s *helpSource, label string, r keyRow) []string {
 	switch r.Kind {
 	case input.BindOperator:
 		if r.Line {
-			return []string{code("3"+label) + " のように回数を付けると、その行数が対象"}
+			return []string{keyCode("3"+label) + " のように回数を付けると、その行数が対象"}
 		}
 		if r.Modes&input.MapNormal != 0 {
 			targets, ok := helpTargets[r.Ref.ID]
@@ -621,7 +668,7 @@ func (e *Editor) keyUsage(s *helpSource, label string, r keyRow) []string {
 			}
 			out = append(out, usage+paren(combos(label, targets)))
 			if lines := s.lineKeys(r.Ref); len(lines) > 0 {
-				out = append(out, code(lines[0])+" は、カーソルの行が対象")
+				out = append(out, keyCode(lines[0])+" は、カーソルの行が対象")
 			}
 		}
 		if r.Modes == input.MapNormal|input.MapVisual {
@@ -631,7 +678,7 @@ func (e *Editor) keyUsage(s *helpSource, label string, r keyRow) []string {
 		char := ""
 		if takesChar {
 			char = "x"
-			out = append(out, "文字を 1 つ続けて打つ"+paren(code(label+char)))
+			out = append(out, "文字を 1 つ続けて打つ"+paren(keyCode(label+char)))
 		}
 		if ex := combos("d", []string{label + char}); ex != "" && r.Modes&input.MapOperatorPending != 0 {
 			out = append(out, "オペレーターの後に打つと、移る先までが対象になる"+paren(ex))
@@ -642,14 +689,14 @@ func (e *Editor) keyUsage(s *helpSource, label string, r keyRow) []string {
 			if ex != "" {
 				ex += "、"
 			}
-			ex += code("v" + label)
+			ex += keyCode("v" + label)
 			out = append(out, "オペレーターの後か、ビジュアルモードで打つ"+paren(ex))
 		} else {
 			out = append(out, "オペレーターの後に打つ"+paren(ex))
 		}
 	case input.BindAction:
 		if takesChar && !strings.Contains(r.Description, label+"{") {
-			out = append(out, "文字を 1 つ続けて打つ"+paren(code(label+"x")))
+			out = append(out, "文字を 1 つ続けて打つ"+paren(keyCode(label+"x")))
 		}
 	}
 	return out
@@ -669,7 +716,7 @@ func (s *helpSource) lineKeys(ref editcmd.Ref) []string {
 
 // prefixEntry は、それ自体は操作でない、キーの列の途中まで（s、g、<Space>l）の説明を作る。
 func (e *Editor) prefixEntry(s *helpSource, label string, next []string) helpEntry {
-	h := helpEntry{name: label, kind: "キー（ノーマル）", desc: "続くキーを待つ"}
+	h := helpEntry{name: keyText(label), kind: "キー（ノーマル）", desc: "続くキーを待つ"}
 	next = slices.Clone(next)
 	slices.SortFunc(next, compareKeyLabels)
 	items := helpWords(next)
@@ -683,7 +730,7 @@ func (e *Editor) prefixEntry(s *helpSource, label string, next []string) helpEnt
 	}
 	h.addItems("続くキー", items)
 	if list := label + "?"; e.isKeyList(list) {
-		h.add("一覧", code(list)+" で、続くキーをすべて出し、選んで実行する")
+		h.add("一覧", keyCode(list)+" で、続くキーをすべて出し、選んで実行する")
 	}
 	h.addItems("詳しく", s.sections("", label))
 	return h
@@ -725,12 +772,12 @@ func (e *Editor) comboEntry(s *helpSource, label string) (helpEntry, bool) {
 	}
 	op, target := editcmd.KeysString(x.Operator.Keys), editcmd.KeysString(x.Target.Keys)
 	opDesc, targetDesc := s.describe(x.Operator.Ref, x.Operator.Description), s.describe(x.Target.Ref, x.Target.Description)
-	h := helpEntry{name: label, kind: "キーの組み合わせ（ノーマル）"}
+	h := helpEntry{name: keyText(label), kind: "キーの組み合わせ（ノーマル）"}
 	reach := targetDesc
 	if x.Target.Kind == input.BindMotion {
 		reach = "移る先まで"
 	}
-	h.desc = fmt.Sprintf("%s。対象は %s（%s）", opDesc, code(target), reach)
+	h.desc = fmt.Sprintf("%s。対象は %s（%s）", opDesc, keyCode(target), reach)
 	if x.Overridden {
 		h.warning = "設定の `keymap` がこのキーの全体か初めの部分を割り当てているので、効かない"
 	}
@@ -757,9 +804,6 @@ func (e *Editor) commandEntry(s *helpSource, c helpCommand) helpEntry {
 	row, hasRow := s.commandRows[word]
 	if !hasRow {
 		row, hasRow = s.commandRows[":"+c.Short]
-	}
-	if !hasRow {
-		row, hasRow = s.markedRow(word, "")
 	}
 	o, isOp := s.op(c.Name)
 	if isOp = isOp && (c.provider || o.extension != ""); !isOp {
@@ -973,33 +1017,83 @@ func (s *helpSource) opEntry(o helpOp) helpEntry {
 	return h
 }
 
-// helpGroups は、続けて知りたい操作とコマンドの組である。操作の ID と : で始まるコマンドを書く。先に書いた組と語ほど、先に出す。
-// 同じ用途の隣り合う操作（input.PurposeOf）と、ID の初めの語が同じ操作は、書かなくても関連する語になる（siblings）。
-// 書くのは、用途の分類をまたぐ組と、分類の無いコマンドの組だけである。
+// helpGroups は、互いに関連する操作とコマンドの組である。操作の ID、Parser が先に読むキーの表記、: で始まるコマンドを書く。
+// 逆向きの操作（next と prev）と、同じ用途で ID の初めの語が同じ操作（delete と delete-char）は、書かなくても関連する語になる（siblings）。
+// 綴りと並びだけからは関連を決められないので、ほかの組はここに書く。書いていない操作には、関連の欄を出さない。
 var helpGroups = [][]string{
 	{"delete", "change", "yank", "put-after", "put-before"},
-	{`"{レジスター}`, "yank", "put-after", ":registers"},
-	{"jump-older", "jump-newer", "alternate-buffer", ":jumps"},
-	{"tab-next", "tab-prev", ":tabmove", ":tab.new"},
-	{"search-next", "search-prev", "search-word-forward", ":nohlsearch"},
-	{"put-older", "put-newer", ":registers"},
-	{"definition", "peek.definition", "references", "jump-older"},
-	{"popup-focus", ":popup", ":tabopen"},
-	{"output-next", "output-close", ":output"},
-	{"suspend", ":suspend"},
-	{"format", ":buffer.saveWithoutFormat"},
-	{":write", ":wq", ":xit", ":wall", ":buffer.saveWithoutFormat"},
+	{"change", "change-to-line-end", "substitute-line"},
+	{"undo", "redo", "."},
+	{"q{レジスター}", "@{レジスター}", "."},
+	{"insert", "append", "insert-line-start", "append-line-end", "open-below", "open-above"},
+	{"lowercase", "uppercase", "toggle-case"},
+	{"search-forward", "search-backward", "search-next", "search-prev", "search-word-forward", "search-word-backward"},
+	{"diff-next", "diff-prev", "do", "dp"},
+	{"jump-older", "jump-newer", "alternate-buffer"},
+	{"visual", "visual-line", "visual-reselect", "select-all"},
+	{"page-down", "page-up", "half-page-down", "half-page-up"},
+	{"put-older", "put-newer"},
+	{"indent-line", "dedent-line"},
+	{"indent", "dedent"},
+	{"till-forward", "till-backward", "find-repeat", "find-repeat-reverse"},
+	{"hover", "definition", "references"},
+	{"definition", "peek.definition"},
+	{"implementation", "peek.implementation"},
+	{"typeDefinition", "peek.typeDefinition"},
+	{"definition", "implementation", "typeDefinition"},
+	{"documentSymbols", "workspaceSymbols"},
+	{"breakpoint.toggle", "debug.continue"},
+	{":write", ":wq", ":xit", ":wall"},
 	{":quit", ":wq", ":qall", ":bdelete"},
-	{":edit", ":tab.new", ":buffer", ":write"},
+	{":wqall", ":wall", ":qall"},
+	{":xall", ":wall", ":qall"},
+	{":edit", ":tab.new", ":buffer"},
 	{":buffer", ":buffers", ":bnext", ":bprevious", ":bdelete"},
+	{":buffer", ":ls", ":bNext"},
 	{":substitute", ":global", ":vglobal"},
-	{":delete", "delete"},
-	{":registers", "put-after", "put-older"},
 	{":option.set", ":option.get", ":option.toggle", ":set"},
-	{":set", ":option.set", ":option.get"},
 	{":help", ":keys"},
-	{":!", ":read", ":terminal.popup", "suspend"},
-	{":read", ":!"},
+	{":!", ":read", ":terminal.popup"},
+	{":popup", ":tabopen"},
+	{":output", ":outclose"},
+	{":suspend", ":stop"},
+	{":diffsplit", ":diffthis", ":diffoff", ":diffupdate"},
+	{":search.clearHighlight", ":nohlsearch"},
+}
+
+// helpLinks は、操作かコマンドから、続けて知りたいものへの一方向の関連である。
+var helpLinks = map[string][]string{
+	"delete":                    {":delete"},
+	":delete":                   {"delete"},
+	`"{レジスター}`:                  {"yank", "put-after", ":registers"},
+	":registers":                {"put-after", "put-older", `"{レジスター}`},
+	"put-after":                 {"put-older"},
+	"put-before":                {"put-older"},
+	"put-older":                 {":registers"},
+	"put-newer":                 {":registers"},
+	"jump-older":                {":jumps"},
+	"jump-newer":                {":jumps"},
+	":jumps":                    {"jump-older", "jump-newer"},
+	"tab-next":                  {":tabmove", ":tab.new"},
+	"tab-prev":                  {":tabmove", ":tab.new"},
+	":tabmove":                  {"tab-next", "tab-prev"},
+	":bnext":                    {"tab-next"},
+	":bprevious":                {"tab-prev"},
+	"search-next":               {":nohlsearch"},
+	"search-prev":               {":nohlsearch"},
+	"definition":                {"jump-older"},
+	"popup-focus":               {":popup", ":tabopen"},
+	"output-next":               {":output"},
+	"output-close":              {":outclose"},
+	":output":                   {"output-next"},
+	":outclose":                 {"output-close"},
+	"suspend":                   {":suspend"},
+	"format":                    {":buffer.saveWithoutFormat"},
+	":write":                    {":buffer.saveWithoutFormat"},
+	"diff-next":                 {":diffthis"},
+	":diffthis":                 {"diff-next"},
+	"command-line":              {"search-forward"},
+	":buffer.saveWithoutFormat": {":write", "format"},
 }
 
 // helpOpposites は、操作の ID とコマンドの名前の中で、逆向きの操作を表す語の組である。
@@ -1017,13 +1111,11 @@ var helpOpposites = [][2]string{
 	{"next", "previous"},
 }
 
-// helpRelatedMax は、関連する語の数の上限である（仮）。helpRelatedMin は、これより少なければ、同じ用途の隣の操作で補う数である（仮）。
-const (
-	helpRelatedMax = 8
-	helpRelatedMin = 2
-)
+// helpRelatedMax は、関連する語の数の上限である（仮）。
+const helpRelatedMax = 8
 
-// siblings は、操作かコマンドか設定 id に関連する語を、組（helpGroups）、逆向きの操作、初めの語が同じもの、同じ用途の操作の順に返す。
+// siblings は、操作かコマンドか設定 id に関連する語を、組（helpGroups）、逆向きの操作、初めの語と用途（input.PurposeOf）か
+// 種類が同じもの、一方向の関連（helpLinks）の順に返す。綴りだけが同じもの（substitute-line と :substitute）は返さない。無ければ空である。
 // id は、Parser が先に読むキーでは、その表記（q{レジスター}）である。
 // 操作は、キーがあればキーで表す。prefer があれば、キーのうち prefer が true を返すものを選び、無ければその操作を外す。
 func (s *helpSource) siblings(id string, prefer func(label string) bool) []string {
@@ -1060,16 +1152,10 @@ func (s *helpSource) siblings(id string, prefer func(label string) bool) []strin
 			out = append(out, other)
 		}
 	}
-	// id で始まる組を先に、無ければ id を含む最初の組を使う。
-	for _, match := range []func(g []string) bool{
-		func(g []string) bool { return g[0] == id },
-		func(g []string) bool { return len(out) == 0 && slices.Contains(g, id) },
-	} {
-		for _, g := range helpGroups {
-			if match(g) {
-				for _, w := range g {
-					add(w)
-				}
+	for _, g := range helpGroups {
+		if slices.Contains(g, id) {
+			for _, w := range g {
+				add(w)
 			}
 		}
 	}
@@ -1082,8 +1168,13 @@ func (s *helpSource) siblings(id string, prefer func(label string) bool) []strin
 		}
 	}
 	stem := helpStem(id)
+	purpose, _, _ := input.PurposeOf(id)
 	for _, o := range s.ops {
-		if self.id != "" && o.extension == self.extension && helpStem(o.id) == stem {
+		if self.id == "" || o.extension != self.extension || helpStem(o.id) != stem {
+			continue
+		}
+		// 拡張機能の操作は、種類（コマンド、テキストオブジェクト）でそろえる。
+		if p, _, _ := input.PurposeOf(o.id); p == purpose && (o.extension == "" || o.kind == self.kind) {
 			add(o.id)
 		}
 	}
@@ -1093,50 +1184,15 @@ func (s *helpSource) siblings(id string, prefer func(label string) bool) []strin
 		}
 	}
 	for _, c := range s.commands {
-		// 点のある名前（:tab.new と :tab.send）は、点の前が同じものを、操作（delete-char）は、初めの語と同じ名前のコマンド（:delete）を足す。
-		if strings.HasSuffix(stem, ".") && helpStem(":"+c.Name) == stem || self.id != "" && !c.provider && c.Name+"-" == stem {
+		// 点のあるコマンドの名前（:tab.new と :tab.send）は、点の前が同じものを足す。
+		if strings.HasSuffix(stem, ".") && helpStem(":"+c.Name) == stem {
 			add(":" + c.Name)
 		}
 	}
-	// キーの一覧（FR-463）で同じ見出しの下の操作。見出しの下が少なければ全部を、多ければ、足りない分だけ前後 2 つまでを近い順に足す。
-	if purpose, order, ok := input.PurposeOf(id); ok {
-		same := s.purposes[purpose]
-		if len(same) <= helpRelatedMax {
-			for _, other := range same {
-				add(other)
-			}
-		}
-		for _, d := range []int{1, -1, 2, -2} {
-			if i := order + d; len(out) < helpRelatedMin && i >= 0 && i < len(same) {
-				add(same[i])
-			}
-		}
+	for _, w := range helpLinks[id] {
+		add(w)
 	}
 	return out[:min(len(out), helpRelatedMax)]
-}
-
-// purposeOrder は、本体の操作の ID と Parser が先に読むキーを、用途の分類（input.PurposeNames）ごとに、キーの一覧の順に並べて返す。
-func purposeOrder() [][]string {
-	type place struct{ purpose, order int }
-	at := map[place]string{}
-	add := func(id string) {
-		if purpose, order, ok := input.PurposeOf(id); ok {
-			at[place{purpose, order}] = id
-		}
-	}
-	for _, a := range input.Actions() {
-		add(a.ID)
-	}
-	for _, k := range input.ParserKeys() {
-		add(k.Keys)
-	}
-	out := make([][]string, len(input.PurposeNames()))
-	for p := range out {
-		for i := 0; at[place{p, i}] != ""; i++ {
-			out[p] = append(out[p], at[place{p, i}])
-		}
-	}
-	return out
 }
 
 // helpStem は、操作の ID かコマンドか設定の名前の、初めの区切りまで（delete-char の delete-、mouse.click の mouse.）を返す。
@@ -1191,18 +1247,16 @@ func (e *Editor) related(s *helpSource, word, id string, r keyRow) []string {
 			out = append(out, lines[:min(len(lines), 1)]...)
 		}
 		// J（行をつなげる）と K（ホバー）は、小文字のキーと関係が無い（FR-144）。
-		if ks := []rune(word); len(ks) == 1 && unicode.IsLetter(ks[0]) && !strings.ContainsAny(word, "jkJK") {
+		// 設定が割り当てたキーでは、対になるとは限らない。
+		if ks := []rune(word); r.Source == sourceBuiltin && len(ks) == 1 && unicode.IsLetter(ks[0]) && !strings.ContainsAny(word, "jkJK") {
 			other := string(unicode.ToUpper(ks[0]))
 			if other == word {
 				other = string(unicode.ToLower(ks[0]))
 			}
-			if usable(other) {
+			if usable(other) && len(s.defaults[other]) > 0 {
 				out = append(out, other)
 			}
 		}
-	}
-	if len(r.Keys) == 0 && id == "" {
-		id = r.Label // Parser が先に読むキー
 	}
 	for _, w := range s.siblings(id, prefer) {
 		if w != word && !slices.Contains(out, w) {
@@ -1210,23 +1264,6 @@ func (e *Editor) related(s *helpSource, word, id string, r keyRow) []string {
 		}
 	}
 	return out[:min(len(out), helpRelatedMax)]
-}
-
-// markedRow は、キー label か、操作かコマンド id を扱うと印を付けた節（helpWordsMark）の表から、label の行を返す。
-// 印の無い節の表は読まない。キーでない記号（git の変更一覧の A）や、ペインの中だけのキーの表もあるためである（#755）。
-func (s *helpSource) markedRow(label, id string) (helpRow, bool) {
-	for _, i := range s.marked(label, id) {
-		for _, r := range s.usage.tableRows(i) {
-			// 「`<leader>ld` / `<leader>lD`」のように、2 つの説明をまとめた行は、どちらの説明かを分けられないので使わない。
-			if !namesOnly(r.cell) || strings.Contains(r.cell, "` / `") {
-				continue
-			}
-			if slices.ContainsFunc(r.names, func(n string) bool { return n == label || helpArg(n) == label && strings.HasPrefix(label, ":") }) {
-				return r, true
-			}
-		}
-	}
-	return helpRow{}, false
 }
 
 // marked は、語 words のどれかを扱うと印を付けた節の見出しの添字を、文書の順に返す。
