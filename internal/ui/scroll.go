@@ -3,23 +3,27 @@ package ui
 import "github.com/piplupflipper/vi-imitation/internal/scroll"
 
 // renderLines は、描画の行の高さ（Renderer.height）を、縦の位置の数え方（internal/scroll）の Lines にしたものである。
+// 行の番号は、隠した行を除いて数えた、見えている行の番号（fold.Table の Index）である。閉じた範囲が無ければ、バッファの行の番号と同じである。
 type renderLines struct {
 	r    *Renderer
 	text Text
 }
 
 // LineCount は、scroll.Lines の LineCount である。
-func (l renderLines) LineCount() int { return l.text.LineCount() }
+func (l renderLines) LineCount() int { return l.r.folds.Count(l.text.LineCount()) }
 
 // Rows は、scroll.Lines の Rows である。行を折り返さなければ 1 である。
-func (l renderLines) Rows(n int) int { return l.r.height(l.text, n) }
+func (l renderLines) Rows(n int) int { return l.r.height(l.text, l.r.folds.Line(n)) }
 
 // scrollView は、表示領域を h 行として、今の縦の位置と余白から、縦の位置の数え方（scroll.View）を作る。
 // 数え方が決めた位置は、呼び出し側が Top と Skip を Renderer に戻す（setView）。
+// 行の番号は、見えている行の番号（renderLines）なので、呼び出し側は、カーソルの行も fold.Table の Index で直して渡す。
+//
+// req: FR-465
 func (r *Renderer) scrollView(text Text, h int) scroll.View {
 	return scroll.View{
 		Lines: renderLines{r: r, text: text}, Height: h, Width: r.textWidth(),
-		Margin: r.margins.Rows, Top: r.top, Skip: r.skip, Marker: r.markerOverlap(),
+		Margin: r.margins.Rows, Top: r.folds.Index(r.top), Skip: r.skip, Marker: r.markerOverlap(),
 	}
 }
 
@@ -33,9 +37,9 @@ func (r *Renderer) markerOverlap() int {
 	return max(3-r.textLeft(), 0)
 }
 
-// setView は、縦の位置の数え方が決めた最初の行と隠す見た目の行を、Renderer に戻す。
+// setView は、縦の位置の数え方が決めた最初の行（見えている行の番号）と隠す見た目の行を、Renderer に戻す。
 func (r *Renderer) setView(v scroll.View) {
-	r.top, r.skip = max(v.Top, 0), max(v.Skip, 0)
+	r.top, r.skip = r.folds.Line(max(v.Top, 0)), max(v.Skip, 0)
 }
 
 // topKey は、縦の位置をカーソルに合わせて決めたときの入力である（Renderer.valid）。次の描画でどれかが変わっていれば、決め直す。
@@ -57,6 +61,8 @@ type topKey struct {
 	concealGen uint64
 	// nowrapGen は、折り返さない塊（r.nowrap。行の高さを変える）の世代の番号である（NoWraps.Gen）。塊の横の位置は数えない。
 	nowrapGen uint64
+	// foldGen は、折りたたみの表（r.folds。範囲を閉じると行の高さが変わる）の世代の番号である（fold.Table の Gen）。
+	foldGen uint64
 }
 
 // versioned は、バージョン番号を持つ Text（buffer.Buffer）である。
@@ -67,6 +73,7 @@ func (r *Renderer) topKeyOf(text Text, line int) topKey {
 	k := topKey{
 		ok: true, line: line, lines: text.LineCount(), rows: r.textRows(), width: r.textWidth(),
 		wrap: r.wrap, rule: r.rule, virtGen: r.rule.virt.Gen(), concealGen: r.rule.conceal.Gen(), nowrapGen: r.nowrap.Gen(),
+		foldGen: r.folds.Gen(),
 	}
 	if v, ok := text.(versioned); ok {
 		k.version = v.Version()
@@ -112,14 +119,16 @@ func (r *Renderer) Botline() int { return r.bot }
 // 横は、行を折り返さないときだけ動かす。'sidescroll' が 0 の既定に合わせ、カーソルの文字が、左右に余白の列（Margins.Columns）を
 // 残した範囲から出たら、カーソルを画面の幅の半分の位置に置く（Neovim の curs_columns。followLeft）。行を折り返すときは窓の全体は横に
 // スクロールせず、カーソルが折り返さない塊（FR-388）の行にあれば、その塊の横の位置だけを同じ規則で動かす（followBlock。FR-389）。
+// カーソルが閉じた範囲にあるときは、横の位置を動かさない（Neovim 0.12.5 と同じ。fold.go）。
 //
 // req: FR-174
 func (r *Renderer) scroll(text Text, cur cursorPlace) {
 	v := r.scrollView(text, r.textRows())
-	if k := r.topKeyOf(text, cur.line); r.valid == k {
-		v.KeepTop(cur.line, cur.row)
+	at := r.folds.Index(cur.line)
+	if k := r.topKeyOf(text, r.folds.Head(cur.line)); r.valid == k {
+		v.KeepTop(at, cur.row)
 	} else {
-		v.Follow(cur.line, cur.row, cur.x)
+		v.Follow(at, cur.row, cur.x)
 		r.valid = k
 	}
 	r.setView(v)
@@ -129,7 +138,7 @@ func (r *Renderer) scroll(text Text, cur cursorPlace) {
 		return
 	}
 	w := r.textWidth()
-	if w <= 0 {
+	if w <= 0 || cur.fold {
 		return
 	}
 	r.left = followLeft(r.left, cur.start, cur.col, cur.end, w, r.margins.Columns)

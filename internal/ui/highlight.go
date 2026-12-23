@@ -13,7 +13,6 @@ package ui
 // req: FR-140
 func (d *drawer) highlightSpans(rows int) {
 	d.hls = make([][]span, rows)
-	top := d.r.top
 	for i, hl := range d.f.Highlights {
 		a := d.theme.attr(hl.Style)
 		if hl.Attr != nil {
@@ -26,7 +25,9 @@ func (d *drawer) highlightSpans(rows int) {
 		if e.Less(s) {
 			s, e = e, s
 		}
-		for n := max(s.Line, top); n <= e.Line && n < top+rows && n < d.text.LineCount(); n++ {
+		lo, hi := d.slots(s.Line, e.Line, rows)
+		for k := lo; k < hi; k++ {
+			n := d.lines[k]
 			ln := len(d.text.Line(n))
 			b0, b1 := 0, ln
 			if n == s.Line {
@@ -36,7 +37,7 @@ func (d *drawer) highlightSpans(rows int) {
 				b1 = min(max(e.Byte, 0), ln)
 			}
 			if b0 < b1 {
-				d.hls[n-top] = append(d.hls[n-top], span{start: b0, end: b1, order: highlightOrder + i, attr: a})
+				d.hls[k] = append(d.hls[k], span{start: b0, end: b1, order: highlightOrder + i, attr: a})
 			}
 		}
 	}

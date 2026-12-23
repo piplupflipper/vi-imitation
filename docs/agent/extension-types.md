@@ -1426,6 +1426,23 @@ editor/state で返す、開いているバッファ 1 つの情報である。
   複数のバッファへの編集を、全部か何もしないかで適用する拡張機能（LSP の名前の変更）が、前もって確かめるのに使う。
 - `changedOnDisk`（`bool`、省ける）: 読み込んだ後にファイルが外で変わった（buffer/save が断られる）かどうかである。
 
+#### `FoldSetParams`
+
+fold/set の params である。
+
+- `buffer`（`BufferID`）
+- `version`（`Version`）: 一覧を計算するもとにしたバージョン番号である。
+- `folds`（`[]FoldRange`）: バッファ全体の折りたためる範囲の一覧である。順は問わない。空（nil を含む）なら、その組の範囲を消す。
+
+#### `FoldRange`
+
+折りたためる行の範囲の 1 つである。
+
+- `startLine`（`int`）: StartLine は範囲の最初の行（閉じたときに残る行）、EndLine は最後の行の次の行である（0 から数える。[StartLine, EndLine) の半開の範囲。
+  NoWrapRegion と同じ数え方）。2 行以上なので、EndLine は StartLine+2 以上にする。1 行の範囲と空の範囲は捨てる。
+  EndLine が StartLine より小さい範囲と、負の行は、Validate が誤りにする。バッファの外の行は切る。
+- `endLine`（`int`）
+
 #### `GutterSetParams`
 
 gutter/set の params である。

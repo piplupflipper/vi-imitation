@@ -215,6 +215,7 @@ func (s *State) request(cmd editcmd.Command, op target.Operator) target.Request 
 		Want:       s.want,
 		Columns:    s.Columns,
 		Screen:     s.ScreenLines,
+		Folds:      s.folds(),
 		Last:       s.lastFind,
 		Operator:   op,
 		Search:     target.Search{Pattern: cmp.Or(cmd.Target.Pattern, s.Ex.LastPattern), Backward: s.searchBackward},

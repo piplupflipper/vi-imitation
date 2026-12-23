@@ -65,6 +65,7 @@ func (e *Editor) commitChange(bs *bufferState, ch buffer.Change) {
 	bs.shiftAllVirtualTexts(ch)
 	bs.shiftAllConceals(ch)
 	bs.shiftAllNoWraps(ch.Edits)
+	bs.shiftAllFolds(ch)
 	e.shiftJumps(bs, ch)
 	bs.history = append(bs.history, ch)
 	if n := len(bs.history); n > maxHistory {
@@ -75,6 +76,15 @@ func (e *Editor) commitChange(bs *bufferState, ch buffer.Change) {
 // editsSince は、バージョン番号 v から現在までの編集を、適用した順に返す。
 // v が覚えている変更の範囲より古いか、現在より新しければ ok が false である。
 func (bs *bufferState) editsSince(v uint64) (eds []buffer.Edit, ok bool) {
+	chs, ok := bs.changesSince(v)
+	for _, c := range chs {
+		eds = append(eds, c.Edits...)
+	}
+	return eds, ok
+}
+
+// changesSince は、editsSince の編集を、適用した変更の並びのまま返す。返したスライスは書き換えない。
+func (bs *bufferState) changesSince(v uint64) (chs []buffer.Change, ok bool) {
 	cur := bs.buf.Version()
 	switch {
 	case v == cur:
@@ -84,10 +94,7 @@ func (bs *bufferState) editsSince(v uint64) (eds []buffer.Edit, ok bool) {
 	}
 	for i, ch := range bs.history {
 		if ch.Before == v {
-			for _, c := range bs.history[i:] {
-				eds = append(eds, c.Edits...)
-			}
-			return eds, true
+			return bs.history[i:], true
 		}
 	}
 	return nil, false
@@ -195,6 +202,7 @@ func (e *Editor) clearWithheld(bs *bufferState) {
 	bs.clearVirtualTexts()
 	bs.clearConceals()
 	bs.clearNoWraps()
+	bs.clearFolds()
 	bs.clearDecorations()
 }
 
@@ -277,6 +285,7 @@ func (e *Editor) clearExtension(extID string) {
 		bs.removeVirtualTexts(extID)
 		bs.removeConceals(extID)
 		bs.removeNoWraps(extID)
+		bs.removeFolds(extID)
 		bs.removeDecorations(extID)
 	}
 }

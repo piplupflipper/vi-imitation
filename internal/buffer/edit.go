@@ -66,7 +66,14 @@ type Change struct {
 	Before uint64
 	After  uint64
 	Edits  []Edit
+	// EndsLine は、Edits の各編集（同じ添字）の範囲の終わりが、その編集を適用する直前のテキストで行末だったかである。
+	// 編集の後のテキストからは分からないので、適用したときに記録する。行末への挿入を見分けるのに使う（折りたたむ範囲のずらし方。#763）。
+	// 拡張機能へは送らない。手で組み立てた値では省いてよく、省いた編集は行末でないとして扱う（AtLineEnd）。
+	EndsLine []bool
 }
+
+// AtLineEnd は、Edits の i 番目の編集の範囲の終わりが、適用する直前のテキストで行末だったかを返す（EndsLine の doc）。
+func (c Change) AtLineEnd(i int) bool { return i < len(c.EndsLine) && c.EndsLine[i] }
 
 // ErrVersionMismatch は、トランザクションの元にしたバージョン番号が、バッファの現在の番号と一致しないことを表す。
 var ErrVersionMismatch = errors.New("buffer: version mismatch")

@@ -848,10 +848,11 @@ func (e *Editor) offscreenEdits(edits []buffer.Edit) string {
 		return ""
 	}
 	top, bot := e.renderer.Top(), e.renderer.Botline()
+	folds := e.shownFolds(e.tab()) // 閉じた範囲の隠した行も、見えていないものとして数える（FR-465）
 	first, delta, outside := -1, 0, false
 	for _, ed := range edits {
 		l := ed.Range.Start.Line
-		if l < top || l >= bot {
+		if l < top || l >= bot || folds.Head(l) != l {
 			outside = true
 		}
 		if first < 0 || l < first {

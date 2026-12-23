@@ -29,6 +29,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
 	"github.com/piplupflipper/vi-imitation/internal/command/target"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
+	"github.com/piplupflipper/vi-imitation/internal/fold"
 )
 
 // Mode は、エディタのモードである（FR-01）。
@@ -162,6 +163,9 @@ type State struct {
 	// Conceal は、拡張機能が隠した文字の問い合わせ先である（FR-370〜FR-373。conceal.go）。nil なら隠した文字は無い。
 	// ノーマルモードとビジュアルモードのカーソルを、隠した文字の上に置かないのに使う。
 	Conceal Conceal
+	// Folds は、折りたたみの表（範囲と開閉の状態。FR-465、FR-467。fold.go）を返す関数である。関数が nil か、nil を返せば、
+	// 折りたためる範囲は無い。返した表は、処理中のキーが変えたテキストに合わせてずらしてあるものにする。za などは、この表を書き換える。
+	Folds func() *fold.Table
 	// KeyHook は、ノーマルモードでキーの列の途中でないとき（回数の無い " と名前の後を含む。PendingRegister）と、
 	// インサートモードのときに、キーを解釈する前に呼ぶ関数である。
 	// done が true のキーは、この State では解釈しない。返した誤りは操作の失敗として結果に入れる（ErrBufferSwitched なら、

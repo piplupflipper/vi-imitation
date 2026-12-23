@@ -260,6 +260,11 @@ func TestStdExtNotifications(t *testing.T) {
 			t.Errorf("SetNoWraps(%+v) succeeded", bad)
 		}
 	}
+	folds := ext.FoldSetParams{Buffer: 1, Version: 2, Folds: []ext.FoldRange{{StartLine: 3, EndLine: 6}}}
+	// 終わりが始まりより前の範囲の fold/set は、送らずに誤りを返す（送れば本体が捨てる）。
+	if err := s.SetFolds(ext.FoldSetParams{Buffer: 1, Folds: []ext.FoldRange{{StartLine: 5, EndLine: 3}}}); err == nil {
+		t.Error("SetFolds with a reversed range succeeded")
+	}
 	// 範囲の外の重ねる順の decoration/set も送らずに誤りを返す（PR #511 のレビューの推奨 2）。0 と省いた値は区別して送る。
 	r := ext.Range{End: ext.Position{Byte: 1}}
 	for _, n := range []int{-1, ext.MaxDecorationPriority + 1, 70000} {
@@ -283,6 +288,7 @@ func TestStdExtNotifications(t *testing.T) {
 		func() error { return s.SetGutter(gutter) },
 		func() error { return s.SetConceals(conceals) },
 		func() error { return s.SetNoWraps(noWraps) },
+		func() error { return s.SetFolds(folds) },
 		func() error { return s.ShowPopup(popup) },
 		func() error { return s.AppendOutput("dap", "line\n") },
 	} {
@@ -295,6 +301,7 @@ func TestStdExtNotifications(t *testing.T) {
 	checkNote(t, h.nextNote(t), ext.MethodGutterSet, &ext.GutterSetParams{}, &gutter)
 	checkNote(t, h.nextNote(t), ext.MethodConcealSet, &ext.ConcealSetParams{}, &conceals)
 	checkNote(t, h.nextNote(t), ext.MethodNoWrapSet, &ext.NoWrapSetParams{}, &noWraps)
+	checkNote(t, h.nextNote(t), ext.MethodFoldSet, &ext.FoldSetParams{}, &folds)
 	checkNote(t, h.nextNote(t), ext.MethodPopupShow, &ext.PopupShowParams{}, &popup)
 	checkNote(t, h.nextNote(t), ext.MethodOutputAppend, &ext.OutputAppendParams{}, &ext.OutputAppendParams{Channel: "dap", Text: "line\n"})
 }

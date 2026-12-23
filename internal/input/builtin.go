@@ -250,6 +250,15 @@ var (
 		{keys: "z.", id: "scroll-cursor-center-first-nonblank", modes: MapNormal | MapVisual, desc: "zz の後に、行の最初の空白でない文字へ移る"},
 		{keys: "zb", id: "scroll-cursor-bottom", modes: MapNormal | MapVisual, desc: "カーソルの行（回数があればその行）を画面の下の端に置く"},
 		{keys: "z-", id: "scroll-cursor-bottom-first-nonblank", modes: MapNormal | MapVisual, desc: "zb の後に、行の最初の空白でない文字へ移る"},
+		// 折りたたみの開閉（FR-467。基本設計 6.7 の「折りたたみ」）。範囲は拡張機能が fold/set で渡す。キーと動きは Vim と同じである。
+		// req: FR-467
+		{keys: "za", id: "fold-toggle", modes: MapNormal | MapVisual, desc: "折りたたみを開閉する（閉じていれば zo、開いていれば zc）"},
+		{keys: "zc", id: "fold-close", modes: MapNormal | MapVisual, desc: "折りたたみを 1 段（回数の段）閉じる"},
+		{keys: "zo", id: "fold-open", modes: MapNormal | MapVisual, desc: "折りたたみを 1 段（回数の段）開く"},
+		{keys: "zC", id: "fold-close-recursive", modes: MapNormal | MapVisual, desc: "カーソルの行を含む折りたたみをすべて閉じる"},
+		{keys: "zO", id: "fold-open-recursive", modes: MapNormal | MapVisual, desc: "カーソルの行の折りたたみを、中のものも含めてすべて開く"},
+		{keys: "zM", id: "fold-close-all", modes: MapNormal | MapVisual, desc: "バッファの折りたたみをすべて閉じる"},
+		{keys: "zR", id: "fold-open-all", modes: MapNormal | MapVisual, desc: "バッファの折りたたみをすべて開く"},
 		// 出力の欄（拡張機能の output/append の行）の操作（名前とキーは仮。基本設計 6.7）。欄にカーソルは入らない。
 		// <C-w>P は、閉じていれば開き、開いていれば次の欄へ切り替える（Vim ではプレビューの窓へ移るキー）。
 		// <C-w>z は閉じる（Vim でもプレビューの窓を閉じるキー）。<C-w><PageUp> と <C-w><PageDown> は、欄を半分の高さずつスクロールする。

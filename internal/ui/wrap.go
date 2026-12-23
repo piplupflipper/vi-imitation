@@ -399,6 +399,8 @@ type viewRow struct {
 	line int
 	// k は、行を折り返した見た目の行のうち何番目か（0 から数える）である。折り返さないときは 0 である。
 	k int
+	// fold は、line が、閉じた範囲の残る行（drawFold で 1 行に描く行）であることを表す。
+	fold bool
 	// owner は、見比べの詰め物の行（line が -1）が上に付く行（詰め物の下のバッファの行）の番号である。ほかの行では読まない。
 	// 詰め物の行の行番号の列に、その行の行番号の列の色（Frame.Gutter）を付けるのに使う（Neovim 0.12.5 と同じ。#397）。
 	owner int
@@ -407,6 +409,9 @@ type viewRow struct {
 // buildView は、スクロールの位置（top、topFill、skip）から、表示領域の rows 行の中身を決めて r.view に入れ、
 // 最後まで描いた行の次の行を r.bot に入れる（最初の行を最後まで描けなくても、最初の行の次の行にする。nvim 0.12.5 のルーラーと同じ）。
 // 見比べている間は、表示の最初の行の上に topFill 行、ほかの行の上にその行の詰め物の行（Diff.fill）を置く。
+// 閉じた範囲の隠した行は、高さ 0 として範囲ごとに飛ばす（FR-465）。閉じた範囲が最後まで描いた行なら、r.bot は範囲の次の行である。
+//
+// req: FR-465
 func (r *Renderer) buildView(text Text, f *Frame, rows int) {
 	r.view = r.view[:0]
 	n := text.LineCount()
@@ -414,7 +419,7 @@ func (r *Renderer) buildView(text Text, f *Frame, rows int) {
 		r.view = append(r.view, viewRow{line: -1, owner: r.top})
 	}
 	r.bot = r.top
-	for line := r.top; len(r.view) < rows; line++ {
+	for line := r.top; len(r.view) < rows; line = r.folds.Next(line) {
 		if line > r.top {
 			for k := f.Diff.fill(line); k > 0 && len(r.view) < rows; k-- {
 				r.view = append(r.view, viewRow{line: -1, owner: line})
@@ -427,19 +432,19 @@ func (r *Renderer) buildView(text Text, f *Frame, rows int) {
 			r.view = append(r.view, viewRow{line: line})
 			continue
 		}
-		h := r.height(text, line)
+		h, folded := r.height(text, line), r.folded(line)
 		k := 0
 		if line == r.top {
 			k = min(r.skip, h-1)
 		}
 		for ; k < h && len(r.view) < rows; k++ {
-			r.view = append(r.view, viewRow{line: line, k: k})
+			r.view = append(r.view, viewRow{line: line, k: k, fold: folded})
 		}
 		if k == h {
-			r.bot = line + 1
+			r.bot = r.folds.Next(line)
 		}
 	}
-	r.bot = max(r.bot, r.top+1)
+	r.bot = max(r.bot, r.folds.Next(r.top))
 }
 
 // rowLine は、直前の Render で、表示領域の i 行目に描いたバッファの行の番号を返す。詰め物の行なら -1 で、
@@ -452,7 +457,11 @@ func (r *Renderer) rowLine(i int) int {
 }
 
 // cursorScreen は、カーソルを置く画面の行と列を返す。行を折り返すときは、カーソルの見た目の行と、その行の中の列から数える。
+// カーソルが閉じた範囲にあれば、残る行の、本文の 0 列目である（Neovim 0.12.5 と同じ。fold.go）。
 func (r *Renderer) cursorScreen(text Text, f *Frame, cur cursorPlace) (row, col int) {
+	if cur.fold {
+		return r.screenRow(text, f, cur.line), r.textLeft()
+	}
 	if !r.wrap {
 		return r.screenRow(text, f, cur.line), r.textLeft() + cur.col - r.left
 	}

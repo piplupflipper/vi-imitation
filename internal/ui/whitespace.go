@@ -171,17 +171,17 @@ func (d *drawer) look(gl glyph) (glyph, Attr) {
 	return gl, Attr{}
 }
 
-// eolCell は、表示領域の idx 行目（バッファの line 行目、長さ n）の行末のセル（行の区切りを表すセル）に描くセルを返す。描かなければ ok は false である。
+// eolCell は、バッファの line 行目（長さ n。選択の範囲は sel）の行末のセル（行の区切りを表すセル）に描くセルを返す。描かなければ ok は false である。
 // 行末に掛かる範囲（選択、検索の一致）があれば、その色の空白を描く。空白の記号を描くときは、行末の記号（whitespace.eol）を、
 // nontext を文字の表記の色（layers.go の glyphOrder）にして描く。
 //
 // req: FR-170
-func (d *drawer) eolCell(idx, line, n int) (Cell, bool) {
+func (d *drawer) eolCell(sel *span, line, n int) (Cell, bool) {
 	text, mark := " ", Attr{}
 	if eol := d.r.rule.eol; eol != "" {
 		text, mark = eol, d.theme.attr(StyleNonText)
 	}
-	a := d.attrAt(idx, line, n, 0, mark)
+	a := d.attrAt(sel, line, n, 0, mark)
 	if text == " " && a == (Attr{}) {
 		return Cell{}, false
 	}

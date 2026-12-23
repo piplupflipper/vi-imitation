@@ -102,7 +102,8 @@ func (r *Renderer) ConsoleOutputRenderer() *Renderer {
 // プレビューにフォーカスを入れたときのページ単位のスクロールを、プレビューの表示領域につなぐのに使う（internal/editor）。
 func (r *Renderer) PreviewRenderer() *Renderer { return r.floatPreview }
 
-// signsByLine は、表示領域の行ごとに、優先順位の最も高い印を返す。印の無い行はゼロ値である。
+// signsByLine は、表示領域に描きうる行（d.lines の先頭から rows 行）ごとに、優先順位の最も高い印を返す。印の無い行はゼロ値である。
+// 閉じた範囲では、残る行の印だけを出す（Neovim 0.12.5 と同じく、隠した行の印は出さない）。
 // DAP のブレークポイントと止まった位置（基本設計 6.4）は、この印で見る。
 //
 // req: FR-31
@@ -111,9 +112,8 @@ func (d *drawer) signsByLine(rows int) []signMark {
 		return nil
 	}
 	out := make([]signMark, rows)
-	top := d.r.top
 	put := func(line int, m signMark) {
-		if i := line - top; i >= 0 && i < rows && m.rank > out[i].rank {
+		if i := d.slot(line); i >= 0 && i < rows && m.rank > out[i].rank {
 			out[i] = m
 		}
 	}
@@ -156,7 +156,7 @@ func (d *drawer) drawGutter(row int, vr viewRow, signs []signMark, gs []gutterAt
 	if signs != nil {
 		var m signMark
 		if vr.k == 0 {
-			m = signs[vr.line-d.r.top]
+			m = signs[d.slot(vr.line)]
 		}
 		d.drawSign(row, m)
 	}

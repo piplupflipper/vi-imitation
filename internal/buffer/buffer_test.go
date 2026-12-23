@@ -440,6 +440,39 @@ func TestChangeIsIndependentOfHistory(t *testing.T) {
 	}
 }
 
+// 変更の記録は、編集ごとに、範囲の終わりが適用する直前のテキストで行末だったかを持つ。アンドゥ、リドゥ、失敗した適用の後も正しい。
+func TestChangeAtLineEnd(t *testing.T) {
+	b := New("ab\ncd\n")
+	apply := func(edits ...Edit) Change {
+		t.Helper()
+		ch, err := b.Apply(Transaction{BaseVersion: b.Version(), Edits: edits})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ch
+	}
+	check := func(what string, ch Change, want ...bool) {
+		t.Helper()
+		if !slices.Equal(ch.EndsLine, want) {
+			t.Errorf("%s: EndsLine = %v, want %v", what, ch.EndsLine, want)
+		}
+	}
+	// 2 つ目の編集の位置は、1 つ目を適用した後のテキストで数える。
+	first := []Edit{{Range: rng(0, 2, 0, 2), Text: "\nx"}, {Range: rng(1, 0, 1, 1), Text: "yz"}, {Range: rng(1, 1, 1, 1), Text: "-"}}
+	check("適用", apply(first...), true, true, false)
+	if _, err := b.Apply(Transaction{BaseVersion: b.Version(), Edits: []Edit{first[0], {Range: rng(9, 0, 9, 0)}}}); err == nil {
+		t.Fatal("バッファの外の編集が通った")
+	}
+	ch, _ := b.Undo()
+	check("アンドゥ", ch, false, true, true)
+	ch, _ = b.Redo()
+	check("リドゥ", ch, true, true, false)
+	check("空の行", apply(Edit{Range: rng(0, 0, 0, 2)}, Edit{Range: rng(0, 0, 0, 0), Text: "q"}), true, true)
+	if ch.AtLineEnd(2) || !ch.AtLineEnd(0) || ch.AtLineEnd(3) || (Change{Edits: first}).AtLineEnd(0) {
+		t.Error("AtLineEnd の答えが違う")
+	}
+}
+
 func TestSlice(t *testing.T) {
 	b := New("one\nあいう\nthree\n\n")
 	tests := []struct {

@@ -272,13 +272,13 @@ func (s *State) mouseDragScroll(over int) (line int, ok bool) {
 		return 0, false
 	}
 	down := over > 0
-	v.ScrollRedraw(down, max(over, -over), s.cursor.Line, false)
+	v.ScrollRedraw(down, max(over, -over), s.viewCursor(), false)
 	s.setView(v, false)
 	if !down {
-		return v.Top, true
+		return s.viewLine(v.Top), true
 	}
 	bot, _ := v.Botline()
-	return max(bot-1, v.Top), true
+	return s.viewLine(max(bot-1, v.Top)), true
 }
 
 // mouseRelease は、<LeftRelease>（mouse.release）である。ドラッグを終える。選択はそのまま残す（Neovim と同じ）。
@@ -335,10 +335,9 @@ func (s *State) mouseBarPress(t MouseTarget) {
 	}
 	d := &mouseBarDrag{offset: t.ThumbRow - t.Row, prev: t.ThumbRow, marks: t.Marks}
 	// カーソルの見た目の行の、表示領域の最初の行からの行数。
-	height := s.lineHeight()
 	d.cursorRow = -v.Skip + s.cursorRow()
-	for l := v.Top; l < s.cursor.Line; l++ {
-		d.cursorRow += height(l)
+	for l := v.Top; l < s.viewCursor(); l++ {
+		d.cursorRow += v.Lines.Rows(l)
 	}
 	d.cursorCol = s.cursorColumn()
 	if w := s.screenWidth(); w > 0 {
@@ -378,16 +377,15 @@ func (s *State) mouseBarMove() {
 		return
 	}
 	d.prev, d.moved = at, true
-	v.Top, v.Skip = min(max(top, 0), s.lastLine()), 0
-	s.Mouse.HoldScrollbarThumb(at, v.Top)
-	// 押したときのカーソルの見た目の行に当たる、新しい表示領域の行と、その行の中の見た目の行。
-	height := s.lineHeight()
-	line, k := v.Top, max(d.cursorRow, 0)
-	for line < s.lastLine() && k >= height(line) {
-		k -= height(line)
+	v.Top, v.Skip = s.folds().Index(min(max(top, 0), s.lastLine())), 0
+	s.Mouse.HoldScrollbarThumb(at, s.viewLine(v.Top))
+	// 押したときのカーソルの見た目の行に当たる、新しい表示領域の行（見えている行の番号）と、その行の中の見た目の行。
+	line, k, last := v.Top, max(d.cursorRow, 0), v.Lines.LineCount()-1
+	for line < last && k >= v.Lines.Rows(line) {
+		k -= v.Lines.Rows(line)
 		line++
 	}
-	k = min(k, height(line)-1)
+	k = min(k, v.Lines.Rows(line)-1)
 	if c := v.CursorCorrect(line); c != line {
 		line, k = c, 0
 	}
@@ -396,7 +394,7 @@ func (s *State) mouseBarMove() {
 		col += k * w
 	}
 	old := s.cursor
-	s.cursor = s.mousePos(MouseTarget{Kind: MouseText, Line: line, Col: col})
+	s.cursor = s.mousePos(MouseTarget{Kind: MouseText, Line: s.viewLine(line), Col: col})
 	s.updateWant()
 	s.setView(v, true)
 	if s.mode == ModeInsert && s.cursor != old {
@@ -639,7 +637,8 @@ func (s *State) mouseScrollHorizontal(right bool) error {
 	}
 	top := min(max(hv.Top(), 0), s.lastLine())
 	h := hscroll{
-		left: hv.Left(), width: hv.Columns(), first: top, last: min(top+max(hv.Rows(), 1)-1, s.lastLine()),
+		left: hv.Left(), width: hv.Columns(), first: top,
+		last: min(s.viewLine(s.folds().Index(top)+max(hv.Rows(), 1)-1), s.lastLine()),
 		cols: s.columns(), set: hv.SetLeft, cursorIn: true,
 	}
 	return s.scrollColumns(h, right, n)
@@ -699,7 +698,11 @@ func (s *State) scrollColumns(h hscroll, right bool, n int) error {
 		return cols.Column(l, line, len(line))
 	}
 	longest, widest := s.cursor.Line, 0
-	for l := h.first; l <= h.last; l++ {
+	for l := h.first; l <= h.last; l = s.folds().Next(l) {
+		// 閉じた範囲の行は、横の位置によらず行の先頭から描くので、長さを見ない（FR-465）。
+		if _, ok := s.folds().ClosedAt(l); ok {
+			continue
+		}
 		if lw := width(l); lw > widest {
 			longest, widest = l, lw
 		}

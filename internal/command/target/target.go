@@ -1,7 +1,7 @@
 // Package target は、編集コマンドの「対象」（基本設計 3 章）であるモーションとテキストオブジェクトを、
 // バッファの上の位置と範囲に解決する。
 //
-// 基本設計 2 章の internal/command の一部で、internal/buffer を読むだけの純粋な関数の集まりである。
+// 基本設計 2 章の internal/command の一部で、internal/buffer と、折りたたみの表（internal/fold）を読むだけの純粋な関数の集まりである。
 // バッファを変更せず、カーソル、望みの列、直前の f の検索などの状態も持たない。
 // 状態は呼び出し側（コマンドの実行）が持ち、Request で渡して Result で受け取る。
 //
@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/fold"
 )
 
 // Kind は、範囲の端の扱い（Vim の exclusive、inclusive、linewise。`:help exclusive`、`:help linewise`）を表す。
@@ -143,6 +144,9 @@ type Request struct {
 	Columns Columns
 	// Screen は、見た目の行の数え方である（gj と gk）。nil なら行を折り返さないとして扱う。
 	Screen ScreenLines
+	// Folds は、折りたたみの表である（FR-465）。nil なら閉じた範囲は無い。j と k、gj と gk、回数を付けた $ が、閉じた範囲を 1 行として数える。
+	// 移る先は、閉じた範囲なら残る行（範囲の最初の行）である。ほかのモーションは見ない（隠した行に着きうる）。
+	Folds *fold.Table
 	// Last は、; と , が繰り返す直前の検索である。
 	Last Find
 	// Operator は、このモーションの前に入力されたオペレーターである。テキストオブジェクトは見ない。

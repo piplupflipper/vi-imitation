@@ -114,7 +114,7 @@ type hitState struct {
 	tabs []tabSpan
 	// bar は、描いたスクロールバーの列の場所（幅は 1 列）である。barOK が false なら描いていない。
 	// barCells は、bar の行ごとのセルに割り付けたものと描いたもの（drawScrollbar が残す）である。
-	// barThumb は描いたつまみの最初の行（表示領域の中の行）、barLines はスクロールバーを描いたバッファの行の数である。
+	// barThumb は描いたつまみの最初の行（表示領域の中の行）、barLines はスクロールバーを描いたバッファの見えている行（折りたたんで隠した行を除く）の数である。
 	bar      rect
 	barOK    bool
 	barCells []scrollbarCell
@@ -364,6 +364,9 @@ func (r *Renderer) hitConsoleText(area HitArea, row, col int) Hit {
 func (r *Renderer) ConsoleOutputRows() int { return r.hits.console.out.h }
 
 // hitText は、表示領域の row 行目の col 列目にあるバッファの位置を返す。clamp なら、位置を表示領域の中へ寄せる。
+// 閉じた範囲の行は、残る行（範囲の最初の行）の位置として解く。
+//
+// req: FR-465
 func (r *Renderer) hitText(row, col int, clamp bool) Hit {
 	none := Hit{Area: HitNone, Tab: -1}
 	rows := min(r.textRows(), len(r.view))
@@ -400,12 +403,15 @@ func (r *Renderer) hitText(row, col int, clamp bool) Hit {
 	x := max(col-r.textLeft(), 0)
 	h := Hit{Area: HitText, Line: vr.line, Tab: -1, Over: over}
 	if vr.line >= r.hits.lines {
-		h.Line, h.Below = r.hits.lines-1, true
+		h.Line, h.Below = r.folds.Head(r.hits.lines-1), true
 		vr.k = 0
 	}
-	if r.wrap {
+	switch {
+	case vr.fold:
+		h.Col = x // 閉じた行は、窓の横の位置によらず行の先頭から描く（fold.go）
+	case r.wrap:
 		h.Col = vr.k*r.wrapper().width + x
-	} else {
+	default:
 		h.Col = r.left + x
 	}
 	return h

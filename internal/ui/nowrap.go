@@ -168,7 +168,7 @@ func (r *Renderer) block(n int) *noWrapGroup {
 // req: FR-389
 func (r *Renderer) followBlock(cur cursorPlace) {
 	g := r.block(cur.line)
-	if g == nil || !cur.nowrap || cur.blank {
+	if g == nil || !cur.nowrap || cur.blank || cur.fold {
 		return
 	}
 	if w := r.textWidth(); w > 0 {

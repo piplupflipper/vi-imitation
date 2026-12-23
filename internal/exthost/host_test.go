@@ -742,6 +742,10 @@ func TestRequestsFromExtension(t *testing.T) {
 	if nw.Extension != "x" || nw.Params.Version != 9 || len(nw.Params.Regions) != 1 {
 		t.Fatalf("NoWrapSet = %+v（終わりが始まりより前の塊のものを捨てていない）", nw)
 	}
+	fs := hs.waitEvent("fold", func(ev Event) bool { _, ok := ev.(*FoldSet); return ok }).(*FoldSet)
+	if fs.Extension != "x" || fs.Params.Version != 9 || len(fs.Params.Folds) != 1 {
+		t.Fatalf("FoldSet = %+v（終わりが始まりより前の範囲のものを捨てていない）", fs)
+	}
 }
 
 // window/change を受け取ると名乗った（宣言ファイルの windowEvents）稼働中の拡張機能だけを返す。未起動のものは起動しない（FR-235）。

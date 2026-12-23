@@ -65,12 +65,14 @@ func (r *Renderer) SetDiffTop(line, fill int) {
 
 // screenRow は、行 line（表示の最初の行より後ろ）の最初の見た目の行を描く、表示領域の中の行の番号を返す。詰め物の行を数に入れる。
 // 行を折り返すときは、行の高さ（見た目の行の数）を足す。最初の行の途中から描いていれば、隠した見た目の行を引く。
+// line が閉じた範囲に入っていれば、残る行を描く行の番号である。
 func (r *Renderer) screenRow(text Text, f *Frame, line int) int {
+	line = r.folds.Head(line)
 	if f.Diff == nil && !r.wrap {
-		return line - r.top
+		return r.folds.Index(line) - r.folds.Index(r.top)
 	}
 	row := r.topFill - r.skip
-	for n := r.top; n < line; n++ {
+	for n := r.top; n < line; n = r.folds.Next(n) {
 		row += r.height(text, n) + f.Diff.fill(n+1)
 	}
 	return row
