@@ -154,6 +154,9 @@ type inlineParser struct {
 	// brackets は、対応する ] のある [ の位置から、] の位置への対応である。
 	brackets map[int]int
 	tokens   []inlineToken
+	// looked は、pair が、組になるかを調べた始まりの数の合計である。時間は計る機械と負荷で揺れるので、テストはこの数が
+	// 記号の並びの数に比例することを確かめる。整形には使わない。
+	looked int
 	// lit は、まだ tokens に入れていない、そのまま出す本文である。
 	lit strings.Builder
 }
@@ -363,8 +366,14 @@ func (p *inlineParser) emphasis(i int) int {
 func isMarkdownPunct(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) }
 
 // pair は、強調の記号の始まりと終わりを組にする（CommonMark の process emphasis）。
+//
+// 組になる始まりが見つからなかった終わりのたびに、前の始まりを全部見ると、組にならない記号の並ぶ本文で、時間が長さの 2 乗で伸びる（#768）。
+// 始まりが終わり t と組になるか（opensFor）は、t については bottomKey だけで決まるので、見つからなかったときに、その bottomKey では
+// t より前の始まりが組にならないことを bottom に覚え、次からは見ない（cmark 67e0430 の src/inlines.c の process_emphasis の openers_bottom と同じ）。
+// 見つかったときに飛ばした始まりは open から除くので、調べる回数（looked）は、全体で記号の並びの数に比例する。
 func (p *inlineParser) pair() {
-	var open []int // 組になっていない、強調を始められる記号の並びの添字
+	var open []int             // 組になっていない、強調を始められる記号の並びの添字
+	var bottom [bottomKeys]int // bottomKey ごとの、これより前の添字の始まりが組にならないと分かっている添字
 	for i := range p.tokens {
 		t := &p.tokens[i]
 		if t.mark == 0 {
@@ -372,10 +381,16 @@ func (p *inlineParser) pair() {
 		}
 		for t.canClose && t.left > 0 {
 			k := len(open) - 1
-			for k >= 0 && !p.tokens[open[k]].opensFor(t) {
+			key := t.bottomKey()
+			for k >= 0 && open[k] >= bottom[key] {
+				p.looked++
+				if p.tokens[open[k]].opensFor(t) {
+					break
+				}
 				k--
 			}
-			if k < 0 {
+			if k < 0 || open[k] < bottom[key] {
+				bottom[key] = i
 				break
 			}
 			o := &p.tokens[open[k]]
@@ -393,6 +408,22 @@ func (p *inlineParser) pair() {
 			open = append(open, i)
 		}
 	}
+}
+
+// bottomKeys は、bottomKey の値の数である（記号の種類の 2 通り、始められるかの 2 通り、数を 3 で割った余りの 3 通り）。
+const bottomKeys = 2 * 2 * 3
+
+// bottomKey は、opensFor が、終わりの側の記号の並び（opensFor の t）について見るもの（記号の種類、始められるか、数を 3 で割った余り）を
+// 1 つの数にする。この数が同じ並びは、同じ始まりと組になる。opensFor の条件を変えるときは、ここも合わせる。
+func (o *inlineToken) bottomKey() int {
+	key := o.size % 3
+	if o.canOpen {
+		key += 3
+	}
+	if o.mark == '_' {
+		key += 6
+	}
+	return key
 }
 
 // opensFor は、記号の並び o で始まる強調を、並び t で終えられるかを返す。両側で始めも終わりもできる並びは、数の和が 3 の倍数だと
