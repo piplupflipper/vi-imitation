@@ -99,7 +99,8 @@ func splitCells(s string, skipCode bool) []string {
 	return out
 }
 
-// tableCells は、表の行 s を cols 個のセルに分ける。
+// tableCells は、表の行 s を cols 個までのセルに分ける。セルの足りない行は、足りないまま返す（空のセルで埋めると、列の多い表に
+// 短い行が並ぶ本文で、セルの数が長さの 2 乗で増える。#768）。
 // GitHub はコードの中の | でもセルを分ける（書くなら \| とする）が、| をそのまま書いた行も読めるように、GitHub の分け方で数が
 // 合わなければ、コードの中の | で分けない分け方を試す。それでも多ければ、本文を落とさないように、余ったセルを最後のセルにつなげる。
 func tableCells(s string, cols int) []string {
@@ -109,9 +110,6 @@ func tableCells(s string, cols int) []string {
 	}
 	if len(cells) > cols {
 		cells = append(cells[:cols-1:cols-1], strings.Join(cells[cols-1:], " | "))
-	}
-	for len(cells) < cols {
-		cells = append(cells, "")
 	}
 	return cells
 }
@@ -124,8 +122,13 @@ func (f *markdownFormatter) table(containers []int, lines []string, para []markd
 		if i == 1 {
 			continue
 		}
-		rows[i] = make([]richText, len(widths))
-		for j, c := range tableCells(l, len(widths)) {
+		cells := tableCells(l, len(widths))
+		if i == 0 {
+			rows[i] = make([]richText, len(widths)) // stackedTable が、どの列の見出しも引けるようにする
+		} else {
+			rows[i] = make([]richText, len(cells))
+		}
+		for j, c := range cells {
 			t := parseInline(c)
 			if i == 0 {
 				t = t.styled(StyleHelpTableHead)
@@ -181,7 +184,7 @@ func (f *markdownFormatter) stackedTable(containers []int, rows [][]richText, pa
 				f.emitHanging(containers, source, 0, markdownKeyHang, t, true)
 				continue
 			}
-			if head := rows[0][j]; len(row) > 2 && head.text != "" {
+			if head := rows[0][j]; len(rows[0]) > 2 && head.text != "" {
 				var b richBuilder
 				b.add(head)
 				b.plain(": ")
