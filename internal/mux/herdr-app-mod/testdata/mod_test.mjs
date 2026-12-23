@@ -137,9 +137,11 @@ function reset(opts = {}) {
     focusLag: opts.focusLag ?? null,
     // sideMs は、台（"a" と "b"）ごとの hcMs である（#793）。無い台は hcMs を使う。
     sideMs: opts.sideMs ?? {},
-    // labelLag は、hc label がラベルを書いてから、返すラベルを読むまでの長さを、引数と台から決める関数である（#793）。本物の hc label は、
-    // ロックの中で書き、ロックを放した後に端末の記録を読んで返すので、その間にほかの mod が書いたラベルも返る。既定は 0 である。
+    // labelLag は、hc label がラベルを書いてから、返すラベルを読むまでの長さを、引数と台から決める関数である（#793）。0 でなければ、その間に
+    // ほかの mod が書いたラベルも返る。herdr-core v0.1.22 のソースでは起きない見込みで（main.js の claim）、hc の実装が変わった場合に当たる。
     labelLag: opts.labelLag ?? (() => 0),
+    // labelFail は、hc label がラベルを書いた後に応答だけを失って 1 で終わるかを、引数と台から決める関数である（#793）。
+    labelFail: opts.labelFail ?? (() => false),
   };
   return H;
 }
@@ -360,6 +362,11 @@ async function execOne(gen, cmd, args, opts, side) {
     }
     stdout = fakeHC(args);
     if (args[0] === "label") {
+      if (gen.labelFail(args, side)) {
+        call.failed = now();
+        await sleep(ONE_WAY_MS);
+        return { code: 1, stdout: "", stderr: "fake hc: the operation may already have completed" };
+      }
       const lag = gen.labelLag(args, side);
       if (lag > 0) {
         await sleep(lag);
@@ -4149,6 +4156,97 @@ async function casePairYieldLimit() {
   check("pair-limit: 依頼と本体が読む印は残り、mod ごとの印は残らない", JSON.stringify(keys) === JSON.stringify([`${CLAIM}l1`, PENDING, `${REQ}l1`]), JSON.stringify(keys));
 }
 
+// failOnce は、台 side の、pred に合う最初の hc label だけを「書けたのに誤り」にする labelFail を返す。
+function failOnce(side, pred) {
+  let done = false;
+  return (args, s) => {
+    if (done || s !== side || !pred(args)) return false;
+    done = true;
+    return true;
+  };
+}
+
+// 2 台目の引き受けの hc label が書けたのに誤りになり、1 台目がその印を見て降りても、2 台目が次の探索で引き受け直して処理する
+// （PR #796 のレビューの推奨 1）。vi-imitation.claim.<番号> は後に書いた 1 台目のものなので、自分だけの印が残っていることで拾う。
+async function casePairLostClaimReply() {
+  const labelFail = failOnce("b", (args) => args.some((a) => a.startsWith(`${CLAIM}e1.`) && a.endsWith("=1")));
+  reset({ sideMs: { a: 80, b: 40 }, labelFail });
+  pairSplits(60);
+  await startPair();
+  pairAsk("e1");
+  const t1 = await waitReply("t1", "e1", 5000);
+  await sleep(600);
+  const mine = claimsOf("e1").filter((c) => c.side === "b");
+  const first = claimsOf("e1").find((c) => c.side === "a");
+  check(
+    "pair-lost: 場面を作る（2 台目の応答が失われ、1 台目が 2 台目の印を見て降りる）",
+    mine[0]?.failed !== undefined && marksIn(first?.after, "e1") === 2 && unclaimsOf("e1").some((c) => c.side === "a"),
+    JSON.stringify([mine[0]?.failed, first?.after]),
+  );
+  const sides = splitsFor("e1").map((c) => c.side);
+  check("pair-lost: 2 台目だけが引き受け直して処理する", t1 !== null && JSON.stringify(sides) === '["b"]' && repliesOf("e1").length === 1, `結果 ${t1}、${JSON.stringify(sides)}`);
+  if (mine.length > 1) console.log(`info pair-lost: 誤りから引き受け直しの hc label の始まりまで ${mine[1].start - mine[0].failed} ms（1 往復は 80 ms）`);
+  check("pair-lost: 依頼と印が残らない", Object.keys(labelsOf("t1")).length === 0, JSON.stringify(labelsOf("t1")));
+}
+
+// 同じく 2 台目の応答が失われても、1 台目が先に印を書いて処理していれば、2 台目は引き受け直しで 1 台目の印を見て降り、処理しない。
+async function casePairLostClaimReplyWhileServing() {
+  const labelFail = failOnce("b", (args) => args.some((a) => a.startsWith(`${CLAIM}e2.`) && a.endsWith("=1")));
+  reset({ sideMs: { a: 40, b: 60 }, labelFail });
+  pairSplits(1500);
+  await startPair();
+  pairAsk("e2");
+  const t1 = await waitReply("t1", "e2", 6000);
+  await sleep(500);
+  const mine = claimsOf("e2").filter((c) => c.side === "b");
+  const yields = unclaimsOf("e2").filter((c) => c.side === "b");
+  const reply = repliesOf("e2")[0];
+  check(
+    "pair-lost-busy: 場面を作る（1 台目の処理の間に、2 台目の応答が失われ、引き受け直して降りる）",
+    mine.length === 2 && mine[0].failed !== undefined && yields.length === 1 && reply && yields[0].t < reply.t && marksIn(yields[0].after, "e2") === 1,
+    JSON.stringify([mine.map((c) => [c.t, c.failed]), yields.map((c) => c.after), reply?.t]),
+  );
+  const sides = splitsFor("e2").map((c) => c.side);
+  check("pair-lost-busy: 1 台目だけが処理する", t1 !== null && JSON.stringify(sides) === '["a"]' && repliesOf("e2").length === 1, JSON.stringify(sides));
+  check("pair-lost-busy: 依頼と印が残らない", Object.keys(labelsOf("t1")).length === 0, JSON.stringify(labelsOf("t1")));
+}
+
+// 降りる hc label が誤りになった mod は、ほかの mod の様子が分からないので、引き受け直さない（PR #796 のレビューの推奨 3）。
+async function casePairYieldFails() {
+  const labelFail = failOnce("b", (args) => args.length === 3 && args[2].startsWith(`${CLAIM}g1.`) && args[2].endsWith("="));
+  reset({ sideMs: { a: 40, b: 60 }, labelFail });
+  pairSplits(1500);
+  await startPair();
+  pairAsk("g1");
+  const t1 = await waitReply("t1", "g1", 6000);
+  await sleep(500);
+  const yields = unclaimsOf("g1");
+  check("pair-yield-fails: 場面を作る（降りる hc label が誤りになる）", yields.length === 1 && yields[0].side === "b" && yields[0].failed !== undefined, JSON.stringify(yields));
+  const claims = claimsOf("g1").map((c) => c.side).sort();
+  check("pair-yield-fails: 降りた mod は引き受けの印を書き直さない", JSON.stringify(claims) === '["a","b"]', JSON.stringify(claims));
+  check("pair-yield-fails: 1 つだけが処理する", t1 !== null && splitsFor("g1").length === 1, `${splitsFor("g1").length} 回`);
+}
+
+// 新しい mod が印を書いてから読むまでの間に、mod ごとの印を書かない古い mod が vi-imitation.claim.<番号> を上書きしたら、新しい mod は降り、
+// 古い mod だけが処理する（PR #796 のレビューの推奨 3）。
+async function casePairOldModOverwrites() {
+  await sharedCopy();
+  const labelLag = (args, side) => (side === "a" && args.some((a) => a.startsWith(`${CLAIM}o1.`) && a.endsWith("=1")) ? 60 : 0);
+  reset({ sideMs: { a: 40, b: 60 }, labelLag });
+  pairSplits(60);
+  await startPair("main.js", "main_shared.js");
+  pairAsk("o1");
+  const t1 = await waitReply("t1", "o1", 5000);
+  await sleep(600);
+  const mine = claimsOf("o1").filter((c) => c.side === "a");
+  const own = mine[0]?.args.find((a) => a.startsWith(`${CLAIM}o1=`))?.split("=")[1];
+  const seen = mine[0]?.after?.[`${CLAIM}o1`];
+  check("pair-old: 場面を作る（新しい mod が、古い mod に上書きされた印を読む）", !!seen && seen !== own && marksIn(mine[0].after, "o1") === 1, JSON.stringify(mine[0]?.after));
+  const sides = splitsFor("o1").map((c) => c.side);
+  check("pair-old: 古い mod だけが処理し、新しい mod は引き受け直さない", t1 !== null && JSON.stringify(sides) === '["b"]' && mine.length === 1, `${JSON.stringify(sides)}、引き受け ${mine.length} 回`);
+  check("pair-old: 印が残らない", claimKeys("t1").length === 0, JSON.stringify(labelsOf("t1")));
+}
+
 // withdrawAs は、本体の待ちの打ち切り（internal/mux の withdraw）と同じラベルを消す。依頼、結果、引き受けの印と、mod ごとの印である。
 function withdrawAs(term, id) {
   const marks = Object.keys(labelsOf(term)).filter((k) => k.startsWith(`${CLAIM}${id}.`));
@@ -4254,6 +4352,10 @@ const PAIR_CASES = [
   pairYieldCase("casePairYieldBothTwice", true),
   casePairYieldWhileServing,
   casePairYieldLimit,
+  casePairLostClaimReply,
+  casePairLostClaimReplyWhileServing,
+  casePairYieldFails,
+  casePairOldModOverwrites,
   casePairWithdraw,
   casePairPopupUnchanged,
   casePairMixed,

@@ -80,8 +80,8 @@ const CLAIM = "vi-imitation.claim.";
 // この 2 つは、すべての画面が共有するペインの配置を変えるので、2 回行うと壊れる。窓（popup、popup_show、popup_close）とフォーカスは
 // 画面ごとのもので、1 つだけが処理すると、使っていない PC の画面にだけ窓が出ることがあるので、入れない。
 const EXCLUSIVE = new Set(["split", "resize"]);
-// CLAIM_ROUNDS は、EXCLUSIVE の依頼 1 つに、1 つの mod が引き受けの印を書く回数の上限である（claim）。引き受け直すのは、互いの印を見て
-// 全員が降りたときだけで、それには hc label が書いてから読むまでのごく短い間に、ほかの mod の hc label が重なる必要がある（仮の値）。
+// CLAIM_ROUNDS は、EXCLUSIVE の依頼 1 つに、1 つの mod が続けて引き受けの印を書く回数の上限である（claim。仮の値）。引き受け直すのは、
+// 互いの印を見て全員が降りたときだけで、herdr-core v0.1.22 では起きない見込みである（claim）。hc の実装が変わったときの備えとして置く。
 const CLAIM_ROUNDS = 5;
 // SPLIT は、新しい端末で動く本体の包んだスクリプトが自分に付けるラベルの名前である（値は依頼の番号。internal/mux の HerdrAppSplitLabel）。
 const SPLIT = "vi-imitation.split";
@@ -760,8 +760,11 @@ export default class ViImitation extends View {
       const mark = `${on ?? ""}/${address}/${id}`;
       if (this.handled.has(mark) || inFlight.has(mark)) continue;
       // ほかの mod の引き受けの印が付いている依頼には手を出さない（退く。PR #441 の再レビューの推奨 B）。
+      // 自分だけの名前の印（claim）が残っていれば退かない。前の引き受けの hc label が、書けたのに誤りになった（応答だけが失われた）場合で、
+      // 後から書いたほかの mod はその印を見て降りており、この mod が引き受け直さないと誰も処理しない（PR #796 のレビューの推奨 1）。
+      // ほかの mod が処理していれば、claim がその印を見て降りる。
       const owner = labels[CLAIM + id];
-      if (owner && owner !== this.nonce) continue;
+      if (owner && owner !== this.nonce && labels[`${CLAIM}${id}.${this.nonce}`] === undefined) continue;
       inFlight.add(mark);
       try {
         // 別の herdr app（別の PC からつないだ画面）の mod と取り合わないように、引き受けの印を書いて確かめる（claim）。
@@ -834,10 +837,16 @@ export default class ViImitation extends View {
   //   - 返ったラベルに、ほかの mod のこの印が無ければ処理する。印は消し合わないので、2 つの mod が書けば、後に書いた側には必ず相手の印が
   //     見え、両方が処理することは無い
   //   - ほかの mod の印があれば降りる（自分だけの印を消す）。vi-imitation.claim.<番号> は消さない（本体が引き受けを見失い、mod が無いとみなす）
-  //   - hc label は、ロックの中で書き、ロックを放した後にラベルを読んで返す（herdr-core v0.1.22 の terminal_label）ので、互いの印を見て
-  //     両方が降りることがある。降りる hc label が返したラベルに、依頼が残っていて、結果も、ほかの mod の印も無ければ、全員が降りたとみなして
-  //     引き受け直す。最後に印を消した mod には、必ずそう見える。処理している mod の印は結果を書くまで残るので、その最中には引き受け直さない
-  //   - 引き受けの印を書くのは CLAIM_ROUNDS 回までで、使い切ったら、降りたまま二度と引き受けない。ほかの mod も引き受けなければ依頼は残り、
+  //   - 降りる hc label が返したラベルに、依頼が残っていて、結果も、ほかの mod の印も無ければ、全員が降りたとみなして引き受け直す。
+  //     処理している mod の印は結果を書くまで残るので、その最中には引き受け直さない。
+  //     全員が降りるのは、hc label が書いてから読むまでの間に、ほかの mod の hc label が割り込んだときである。herdr-core v0.1.22 では
+  //     起きない見込みで、引き受け直しは hc の実装が変わったときの備えである。terminal_label は、書いた後にロックを放して読み直すが、
+  //     その間に await が無く、server.rs は接続を 1 つのスレッドの runtime（new_current_thread）で処理する（ソースを読んだだけで、動かして
+  //     確かめてはいない）。
+  //     割り込むとしても、互いの印を見て降りたなら、最後に印を消した mod にはほかの印が見えず、引き受け直す。ただし、A が書く、B が書く、
+  //     B が A の印を見て降りる、A が読む、の順では、A には B の vi-imitation.claim.<番号> だけが見える。A は次に書く古い mod の場合と
+  //     区別できずに降り、誰も処理しない（A の読みが B の 1 往復より遅れたときに限る）
+  //   - 続けて引き受けの印を書くのは CLAIM_ROUNDS 回までで、使い切ったら、降りたまま二度と引き受けない。ほかの mod も引き受けなければ依頼は残り、
   //     本体が待つ上限（mux.HerdrAppSplitWait など）で待ちを打ち切って取り下げ、誤り（ErrHerdrAppSlow）を出す
   //   - 自分だけの印を持つ mod が無いのに vi-imitation.claim.<番号> がほかの mod のものなら、自分だけの印を書かない古い mod が引き受けている。
   //     降りて、引き受け直さない。古い mod が先に自分の印を読み終えていれば、両方が処理しうる（使い方に、両方に新しい mod を入れると書いた）
