@@ -140,4 +140,12 @@
   "markdown.strikethrough": { "fg": "#6b7089" }, // @markup.strikethrough、Comment
   "markdown.link": { "fg": "#84a0c6", "underline": true }, // @markup.link.label
   "markdown.url": { "fg": "#84a0c6", "underline": true }, // @markup.link.url
+
+  // 本体が整形した Markdown の文書の色（ヘルプ。#756）。popup の背景（#3d425b）の上に出すので、その背景で読める色を iceberg.vim から選んだ
+  // （行の末尾の数は、popup の背景とのコントラスト比。WCAG の相対輝度で計算した）。リンクは、markdown.link の #84a0c6 では比が 3.68 なので、
+  // 比の大きい String の色にした。help.code.block と help.table.head は、書かなければ help.code と help.heading の色を引き継ぐ。
+  // help.strong と help.emphasis は、本体の既定（太字と斜体）と同じなので書いていない
+  "help.heading": { "fg": "#e2a478", "bold": true }, // Title（4.61）
+  "help.code": { "fg": "#b4be82" }, // Special（4.99）
+  "help.link": { "fg": "#89b8c2", "underline": true }, // String（4.56）
 }

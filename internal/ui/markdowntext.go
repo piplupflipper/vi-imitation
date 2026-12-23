@@ -55,10 +55,15 @@ const markdownQuote = 0
 // 新しい入れ子を開かず、段落の文として読む。段ごとに行の残りを読むので、記号が長く並ぶ本文で、時間が長さの 2 乗で伸びないようにする。
 const markdownMaxNest = 20
 
-// markdownParser は、MarkdownText が行を順に読む間の状態である。
+// markdownParser は、MarkdownText と FormatMarkdown が行を順に読む間の状態である。
 type markdownParser struct {
 	// lines は、本文の行である。段落と見出しの行は、読み終えたときに、エスケープと文字参照を解いたものに替える（flush）。
+	// out があれば替えない。
 	lines []string
+	// out は、読んだブロックを順に渡す先（FormatMarkdown。markdownlines.go）である。MarkdownText では nil で、渡さない。
+	out *markdownFormatter
+	// heading は、次の flush で終える段落が見出しなら、その段（1 から 6）で、見出しでなければ 0 である。out に渡すためだけに持つ。
+	heading int
 	// containers は、開いている引用（markdownQuote）と、リストの項目（中身の字下げの幅）を、外側から並べたものである。
 	containers []int
 	// para は、読んでいる段落の行である。インラインコードは行をまたぐので、段落の終わりまでためてから解く。
@@ -83,6 +88,8 @@ func (p *markdownParser) line(i int) {
 		if matched == len(p.containers) {
 			if ch, n, rest := fenceRun(c.rest()); c.indent() <= 3 && ch == p.fence && n >= p.fenceLen && strings.TrimSpace(rest) == "" {
 				p.fenceLen = 0
+			} else {
+				p.out.code(p.containers, i, c.indent(), c.rest())
 			}
 			return
 		}
@@ -90,6 +97,7 @@ func (p *markdownParser) line(i int) {
 	}
 	if c.blank() {
 		p.closeTo(matched)
+		p.out.blank(p.containers, i)
 		return
 	}
 	// 新しく始まるブロックを、外側から順に開く。inPara は、この行が段落の続きになりうることである。
@@ -104,17 +112,28 @@ func (p *markdownParser) line(i int) {
 			p.closeTo(matched)
 			p.containers = append(p.containers, markdownQuote)
 			c.enter(markdownQuote)
+			p.out.open(matched, "")
 		case n >= 3 && (ch == '~' || !strings.Contains(info, "`")):
 			p.closeTo(matched)
 			p.fence, p.fenceLen = ch, n
+			p.out.marker(p.containers, i)
 			return
 		case markdownHeading.MatchString(rest):
 			p.closeTo(matched)
 			p.para = append(p.para, markdownPiece{i, c.pos})
+			p.heading = len(rest) - len(strings.TrimLeft(rest, "#"))
 			p.flush()
 			return
-		case after && markdownUnderline.MatchString(rest), markdownRule.MatchString(rest):
+		case after && markdownUnderline.MatchString(rest):
+			p.heading = 1
+			if rest[0] == '-' {
+				p.heading = 2
+			}
 			p.closeTo(matched)
+			return
+		case markdownRule.MatchString(rest):
+			p.closeTo(matched)
+			p.out.rule(p.containers, i)
 			return
 		default:
 			marker := listMarker(rest, after)
@@ -123,11 +142,15 @@ func (p *markdownParser) line(i int) {
 				return
 			}
 			p.closeTo(matched)
+			p.out.open(matched, strings.Repeat(" ", c.indent())+rest[:marker])
 			p.containers = append(p.containers, c.enterItem(marker))
 		}
 		matched++
 		inPara = false
 		if c.blank() {
+			if !p.out.marker(p.containers, i) {
+				p.out.blank(p.containers, i)
+			}
 			return
 		}
 	}
@@ -136,6 +159,7 @@ func (p *markdownParser) line(i int) {
 		return
 	}
 	p.closeTo(matched)
+	p.out.code(p.containers, i, c.indent()-4, c.rest())
 }
 
 // text は、i 行目のバイトの位置 start からを、段落の行として加える。段落の続き（inPara）なら、引用やリストの項目の字下げが
@@ -153,9 +177,14 @@ func (p *markdownParser) closeTo(n int) {
 	p.containers = p.containers[:n]
 }
 
-// flush は、読んでいる段落を終え、その行のエスケープと文字参照を解く。
+// flush は、読んでいる段落を終え、その行のエスケープと文字参照を解く。out があれば、解かずに段落を渡す。
 func (p *markdownParser) flush() {
 	if len(p.para) == 0 {
+		return
+	}
+	if p.out != nil {
+		p.out.paragraph(p.containers, p.lines, p.para, p.heading)
+		p.para, p.heading = p.para[:0], 0
 		return
 	}
 	texts := make([]string, len(p.para))

@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -107,6 +108,40 @@ func TestLoadColorScheme(t *testing.T) {
 	var cfg Config
 	if errs := cfg.LoadColorScheme(dir, AppearanceCheck{}); errs != nil || cfg.SchemeColors != nil {
 		t.Errorf("colorscheme なし: %v, %v", errs, cfg.SchemeColors)
+	}
+}
+
+// 同梱の配色の、整形した Markdown の文書の色（help. で始まる名前。#756）は、popup の背景の上で読める（コントラスト比が 4.5 以上）。
+//
+// req: FR-458
+func TestBundledHelpColors(t *testing.T) {
+	luminance := func(c Color) float64 {
+		f := func(x uint8) float64 {
+			v := float64(x) / 255
+			if v <= 0.03928 {
+				return v / 12.92
+			}
+			return math.Pow((v+0.055)/1.055, 2.4)
+		}
+		return 0.2126*f(c.R) + 0.7152*f(c.G) + 0.0722*f(c.B)
+	}
+	for _, scheme := range BundledColorSchemes() {
+		cfg := Config{ColorScheme: scheme}
+		if errs := cfg.LoadColorScheme("", AppearanceCheck{}); len(errs) != 0 {
+			t.Fatalf("%s の誤り: %v", scheme, errs)
+		}
+		bg := luminance(cfg.SchemeColors["popup"].Bg)
+		for _, name := range []string{"help.heading", "help.code", "help.link"} {
+			s, ok := cfg.SchemeColors[name]
+			if !ok || s.Fg.Kind != ColorRGB || s.Bg != (Color{}) {
+				t.Errorf("%s の %s = %+v, %v", scheme, name, s, ok)
+				continue
+			}
+			fg := luminance(s.Fg)
+			if r := (max(fg, bg) + 0.05) / (min(fg, bg) + 0.05); r < 4.5 {
+				t.Errorf("%s の %s と popup の背景のコントラスト比 = %.2f", scheme, name, r)
+			}
+		}
 	}
 }
 
