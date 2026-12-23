@@ -486,9 +486,13 @@ func TestKeyListLineKeys(t *testing.T) {
 		"gzz": {Source: sourceExtension, Extension: "fake", Description: "包む（行が対象）"},
 	} {
 		r := got[label]
-		if r.Source != want.Source || r.Extension != want.Extension || r.Description != want.Description || r.Overridden != want.Overridden || r.Modes != input.MapNormal {
+		if r.Source != want.Source || r.Extension != want.Extension || r.Description != want.Description || r.Overridden != want.Overridden || r.Modes != input.MapNormal || !r.Line {
 			t.Errorf("row %s = %+v, want %+v", label, r, want)
 		}
+	}
+	// 重ねていないオペレーターの行と、登録のある gcc の行には、行を対象にするキーの印を付けない。
+	if got["d"].Line || got["gcc"].Line {
+		t.Errorf("Line of d = %v, gcc = %v", got["d"].Line, got["gcc"].Line)
 	}
 
 	h.keys(":keys dd<CR>")
@@ -506,6 +510,36 @@ func TestKeyListLineKeys(t *testing.T) {
 	h.settle()
 	if got := h.text(); got != "two\nthree" {
 		t.Errorf(".P after dd: text %q, message %q", got, h.message())
+	}
+}
+
+// 設定で d と gq に元と同じ操作を割り当て直すと、本体の dd、gqq、gqgq の行にも、d と gq の行と同じ上書きの印が付く。
+// 別のキー（X）に delete を割り当てただけなら、本体の dd は効いたままなので付かない（PR #760 のレビューの推奨 1）。
+//
+// req: FR-456
+func TestKeyListLineKeysSameAction(t *testing.T) {
+	list := func(actions map[string]string, prefix string) string {
+		h := start(t, Config{KeymapActions: map[string]map[string]string{"normal": actions}})
+		h.keys(":keys " + prefix + "<CR>")
+		h.settle()
+		_, text := h.listText()
+		return text
+	}
+	const mark = "（設定の keymap が優先）"
+	text := list(map[string]string{"d": "delete", "gq": "format"}, "d")
+	for _, want := range []string{"\ndd  n  本体  行を消す" + mark, "\ndd  n  設定  行を消す"} {
+		if !strings.Contains(text+"\n", want+"\n") {
+			t.Errorf("d = delete: list lacks %q:\n%s", want, text)
+		}
+	}
+	text = list(map[string]string{"d": "delete", "gq": "format"}, "gq")
+	for _, want := range []string{"\ngqq   n  本体  行を整形する（LSP）" + mark, "\ngqgq  n  本体  行を整形する（LSP）" + mark, "\ngqq   n  設定  行を整形する（LSP）"} {
+		if !strings.Contains(text+"\n", want+"\n") {
+			t.Errorf("gq = format: list lacks %q:\n%s", want, text)
+		}
+	}
+	if text = list(map[string]string{"X": "delete"}, "d"); text != "\nd   nv  本体  消す\ndd  n   本体  行を消す" {
+		t.Errorf("X = delete: list = %s", text)
 	}
 }
 

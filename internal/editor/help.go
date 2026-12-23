@@ -346,7 +346,7 @@ func (e *Editor) helpLine(lines []string, word string) (int, bool) {
 }
 
 // helpTarget は、語 word が、オペレーターとモーションかテキストオブジェクトを組み合わせたキーの列（ciw、d$）なら、
-// 対象のキーの表記（iw、$）と true を返す（input.Keymap.OperatorTarget）。
+// 対象のキーの表記（iw、$）と true を返す（input.Keymap.SplitOperator）。
 //
 // req: FR-456
 func (e *Editor) helpTarget(word string) (string, bool) {
@@ -354,8 +354,8 @@ func (e *Editor) helpTarget(word string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	b, ok := e.keymap.OperatorTarget(keys)
-	return editcmd.KeysString(b.Keys), ok
+	s, ok := e.keymap.SplitOperator(keys)
+	return editcmd.KeysString(s.Target.Keys), ok
 }
 
 // helpMDLine は、:help の文書の 1 行を、語を探すために読んだもの（helpIndex）である。
@@ -784,6 +784,9 @@ type keyRow struct {
 	// Kind と Ref は、キーマップの登録の操作である。利用者のキーマップの行では使わない。
 	Kind input.BindingKind
 	Ref  editcmd.Ref
+	// Line は、オペレーターを重ねて行を対象にするキー（dd）の行であることを表す（input.Binding.Line）。
+	// Kind と Ref はオペレーターの行（d）と同じなので、同じ操作の行をまとめるときは、これも比べて見分ける。
+	Line bool
 	// RHS は、利用者のキーマップの展開先のキーの列である。
 	RHS []editcmd.Key
 	// Description は、説明文である。
@@ -879,7 +882,7 @@ func (e *Editor) keyRows(group string, prefix []editcmd.Key) []keyRow {
 		}
 		row := keyRow{
 			Keys: b.Keys, Label: editcmd.KeysString(b.Keys), Modes: b.Modes,
-			Kind: b.Kind, Ref: b.Ref, Description: b.Description,
+			Kind: b.Kind, Ref: b.Ref, Line: b.Line, Description: b.Description,
 		}
 		switch {
 		case b.User:

@@ -19,23 +19,28 @@ import (
 //   - saa: 続けて打つ文字が " や ( のとき、a" や a( のテキストオブジェクトとして読まれる（行を囲むのは sasa）
 //
 // 返す値は一覧に出すためのもので、Kind と Ref はオペレーターのもの、Keys は重ねた列、Modes は MapNormal、
-// Description は Binding.LineDescription（無ければオペレーターの説明か ID から作る）である。Bind には渡せるが、登録しなくても効く。
+// Description は Binding.LineDescription（無ければオペレーターの説明か ID から作る）、Line は true である。
+// Bind には渡せるが、登録しなくても効く。
 //
 // overridden は、利用者の設定が操作を割り当てた（Override）ために効かなくなった、本体と拡張機能の列である
-// （d を別の操作にしたときと、dd そのものに操作を割り当てたとき）。
+// （d に操作を割り当てたときと、dd そのものに操作を割り当てたとき）。d に元と同じ delete を割り当て直したときも、効くのは設定の
+// 登録なので、d の登録（Overridden）と同じく、本体の dd は overridden に、設定の dd は active に入れる。
+// 別のキー（X）に delete を割り当てただけなら、本体の dd は active のままである。
 //
 // req: FR-456
 func (m *Keymap) LineBindings() (active, overridden []Binding) {
 	add := func(b Binding, keys []editcmd.Key, dst *[]Binding) {
-		b.Keys, b.Modes, b.Description = keys, MapNormal, lineDescription(b)
+		b.Keys, b.Modes, b.Description, b.Line = keys, MapNormal, lineDescription(b), true
 		*dst = append(*dst, b)
 	}
 	base := m.withoutUser()
 	for _, b := range base.bindings {
+		// 設定が同じ操作を割り当て直したオペレーターは、読んだ結果（readsAsLine）では元の登録と見分けられないので、登録で見る。
+		op, _ := m.Lookup(MapNormal, b.Keys)
 		for _, keys := range doubledKeys(b) {
 			switch {
 			case !base.readsAsLine(keys, b):
-			case m.readsAsLine(keys, b):
+			case !op.User && m.readsAsLine(keys, b):
 				add(b, keys, &active)
 			default:
 				add(b, keys, &overridden)
@@ -55,25 +60,49 @@ func (m *Keymap) LineBindings() (active, overridden []Binding) {
 	return active, overridden
 }
 
-// OperatorTarget は、keys が、ノーマルモードのオペレーターと、モーションかテキストオブジェクトを組み合わせた列（ciw、d$、gUiw）なら、
-// 対象の登録と true を返す。文字の引数（dfx の x、saiw" の "）は、書いても省いてもよい。回数とレジスターを含む列は false である。
-// 利用者の設定がオペレーターのキーを別の操作にしていても、既定のキーとして読めれば返す
-// （キーの一覧とヘルプは、上書きされた既定のキーも出すため）。
+// OperatorSplit は、オペレーターとモーションかテキストオブジェクトを組み合わせたキーの列（ciw）を、2 つの登録に分けたものである（SplitOperator）。
+type OperatorSplit struct {
+	// Operator はオペレーター（c）の登録、Target は対象（iw）の登録である。
+	Operator, Target Binding
+	// Overridden は、利用者の設定が操作の表に登録した割り当て（UserBinding）のために今は効かず、
+	// 上書きされた既定のキー（本体と拡張機能の登録）として読んだことを表す。
+	// 右辺をキーの列で書いた設定（internal/editor の remapper）はこの表に無いので、ここには入らない。
+	Overridden bool
+}
+
+// SplitOperator は、keys が、ノーマルモードのオペレーターと、モーションかテキストオブジェクトを組み合わせた列（ciw、d$、gUiw）なら、
+// 2 つの登録に分けて返す。文字の引数（dfx の x、saiw" の "）は、書いても省いてもよい。回数とレジスターを含む列は false である。
+// 今のキーマップで読めなければ、利用者の設定が上書きした既定のキーとして読む（Overridden。キーの一覧とヘルプは、
+// 上書きされた既定のキーも出すため）。c を別の操作にしたときと、ciw そのものや途中の ci に操作を割り当てたときである。
 //
 // req: FR-456
-func (m *Keymap) OperatorTarget(keys []editcmd.Key) (Binding, bool) {
-	for _, km := range []*Keymap{m, m.withoutUser()} {
-		for n := len(keys) - 1; n > 0; n-- {
-			op, ok := km.Lookup(MapNormal, keys[:n])
-			if !ok || op.Kind != BindOperator {
-				continue
-			}
-			if t, ok := km.targetOf(op, keys[n:]); ok {
-				return t, true
-			}
-		}
+func (m *Keymap) SplitOperator(keys []editcmd.Key) (OperatorSplit, bool) {
+	if s, ok := m.splitOperator(keys); ok {
+		return s, true
 	}
-	return Binding{}, false
+	s, ok := m.withoutUser().splitOperator(keys)
+	s.Overridden = ok
+	return s, ok
+}
+
+// splitOperator は、m の登録だけで keys を分ける。Parser と同じく、keys の先頭に一致する最も長い登録に決め、
+// それがオペレーターでなければ false を返す。
+func (m *Keymap) splitOperator(keys []editcmd.Key) (OperatorSplit, bool) {
+	for n := len(keys); n > 0; n-- {
+		op, ok := m.Lookup(MapNormal, keys[:n])
+		if !ok {
+			continue
+		}
+		if op.Kind != BindOperator {
+			break
+		}
+		t, ok := m.targetOf(op, keys[n:])
+		if !ok {
+			break
+		}
+		return OperatorSplit{Operator: op, Target: t}, true
+	}
+	return OperatorSplit{}, false
 }
 
 // targetOf は、オペレーター op の後のキーの列 rest が対象（と、対象と op が取る文字の引数）なら、対象の登録を返す。

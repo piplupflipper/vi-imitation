@@ -94,26 +94,95 @@ func TestLineBindingsUserAndExtension(t *testing.T) {
 			t.Errorf("%s: User = %v", editcmd.KeysString(b.Keys), b.User)
 		}
 	}
-	// 上書きした c でも、既定のキーとして ciw を読む。
-	if b, ok := km.OperatorTarget(editcmd.MustParseKeys("ciw")); !ok || b.Ref.ID != "inner-word" {
-		t.Errorf("OperatorTarget(ciw) = %+v, %v", b, ok)
+}
+
+// overrideAll は、既定のキーマップに、設定の keymap の normal の割り当て（キーから操作の ID）を登録したものを返す。
+func overrideAll(t *testing.T, actions map[string]string) *Keymap {
+	t.Helper()
+	km := DefaultKeymap()
+	for keys, id := range actions {
+		b, err := UserBinding(MapNormal, editcmd.MustParseKeys(keys), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := km.Override(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return km
+}
+
+// 設定が同じキーに同じ操作を割り当て直したら、効くのは設定の登録なので、本体の重ねた列は overridden に入れる。
+// 別のキーに同じ操作を割り当てただけなら、本体の重ねた列は効いたままである。
+//
+// req: FR-456
+func TestLineBindingsSameAction(t *testing.T) {
+	origins := func(bs []Binding) map[string]string {
+		out := map[string]string{}
+		for _, b := range bs {
+			from := "本体"
+			if b.User {
+				from = "設定"
+			}
+			out[editcmd.KeysString(b.Keys)] += from
+			if !b.Line {
+				t.Errorf("%s: Line is not set", editcmd.KeysString(b.Keys))
+			}
+		}
+		return out
+	}
+	active, overridden := overrideAll(t, map[string]string{"d": "delete", "gq": "format"}).LineBindings()
+	act, over := origins(active), origins(overridden)
+	for _, k := range []string{"dd", "gqq", "gqgq"} {
+		if act[k] != "設定" || over[k] != "本体" {
+			t.Errorf("same key: %s active %q, overridden %q", k, act[k], over[k])
+		}
+	}
+	if act["yy"] != "本体" || len(over) != 3 {
+		t.Errorf("same key: yy %q, overridden %v", act["yy"], over)
+	}
+	active, overridden = overrideAll(t, map[string]string{"X": "delete"}).LineBindings()
+	if act = origins(active); act["dd"] != "本体" || act["XX"] != "設定" || len(overridden) != 0 {
+		t.Errorf("another key: active %v, overridden %q", act, lineLabels(overridden))
 	}
 }
 
-// オペレーターとモーションかテキストオブジェクトを組み合わせた列から、対象の登録を引く。
+// オペレーターとモーションかテキストオブジェクトを組み合わせた列を、2 つの登録に分ける。
 //
 // req: FR-456
-func TestOperatorTarget(t *testing.T) {
+func TestSplitOperator(t *testing.T) {
 	km := DefaultKeymap()
-	for keys, want := range map[string]string{
-		"ciw": "iw", "d$": "$", "dgg": "gg", "gUiw": "iw", "yap": "ap", "gqip": "ip", "gcgc": "gc",
-		"df": "f", "dfx": "f", "saiw": "iw", `saiw"`: "iw", `saf,"`: "f",
+	for keys, want := range map[string][2]string{
+		"ciw": {"c", "iw"}, "d$": {"d", "$"}, "dgg": {"d", "gg"}, "gUiw": {"gU", "iw"}, "yap": {"y", "ap"}, "gqip": {"gq", "ip"}, "gcgc": {"gc", "gc"},
+		"df": {"d", "f"}, "dfx": {"d", "f"}, "saiw": {"sa", "iw"}, `saiw"`: {"sa", "iw"}, `saf,"`: {"sa", "f"},
 		// 対象でない列（登録のあるキー、重ね押し、取らない文字の余り、オペレーターだけ、回数）。
-		"x": "", "dd": "", "dwx": "", "ciwx": "", "d": "", "gu": "", "d2w": "", "viw": "", "zz": "", "dx": "",
+		"x": {}, "dd": {}, "dwx": {}, "ciwx": {}, "d": {}, "gu": {}, "d2w": {}, "viw": {}, "zz": {}, "dx": {},
 	} {
-		b, ok := km.OperatorTarget(editcmd.MustParseKeys(keys))
-		if got := editcmd.KeysString(b.Keys); got != want || ok != (want != "") {
-			t.Errorf("OperatorTarget(%s) = %q, %v, want %q", keys, got, ok, want)
+		s, ok := km.SplitOperator(editcmd.MustParseKeys(keys))
+		got := [2]string{editcmd.KeysString(s.Operator.Keys), editcmd.KeysString(s.Target.Keys)}
+		if got != want || ok != (want[1] != "") || s.Overridden {
+			t.Errorf("SplitOperator(%s) = %q, %v, overridden %v, want %q", keys, got, ok, s.Overridden, want)
+		}
+	}
+}
+
+// 設定が上書きした既定のキーとして読んだ列は、Overridden にする。同じ操作を割り当て直したときは、効いている設定の登録で読む。
+//
+// req: FR-456
+func TestSplitOperatorOverridden(t *testing.T) {
+	for _, tt := range []struct {
+		keys, id         string
+		user, overridden bool
+	}{
+		{"c", "undo", false, true},
+		{"ci", "undo", false, true},
+		{"ciw", "undo", false, true},
+		{"c", "change", true, false},
+		{"X", "change", false, false},
+	} {
+		s, ok := overrideAll(t, map[string]string{tt.keys: tt.id}).SplitOperator(editcmd.MustParseKeys("ciw"))
+		if !ok || s.Operator.Ref.ID != "change" || s.Target.Ref.ID != "inner-word" || s.Operator.User != tt.user || s.Overridden != tt.overridden {
+			t.Errorf("%s = %s: SplitOperator(ciw) = %+v, %v", tt.keys, tt.id, s, ok)
 		}
 	}
 }
