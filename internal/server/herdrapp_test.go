@@ -17,6 +17,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/mux"
 	"github.com/piplupflipper/vi-imitation/internal/mux/muxtest"
 	"github.com/piplupflipper/vi-imitation/internal/protocol"
+	"github.com/piplupflipper/vi-imitation/internal/testenv"
 )
 
 // TestMain は、このテストの実行ファイルが偽の hc として起動されたら、偽の hc として動いて終わる（muxtest.RunIfHC）。
@@ -30,7 +31,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	herdrTraceDir.Store(&dir)
-	code := m.Run()
+	code := testenv.Run(m)
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
 }

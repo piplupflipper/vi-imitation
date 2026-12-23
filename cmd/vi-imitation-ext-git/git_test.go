@@ -8,7 +8,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/piplupflipper/vi-imitation/internal/testenv"
 )
+
+func TestMain(m *testing.M) { os.Exit(testenv.Run(m)) }
 
 // testGitEnv は、テストの git の環境である。利用者の環境の GIT_DIR などと、利用者の git の設定を使わない。
 func testGitEnv() []string {

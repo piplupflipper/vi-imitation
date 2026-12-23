@@ -18,6 +18,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/mux"
 	"github.com/piplupflipper/vi-imitation/internal/mux/muxtest"
 	"github.com/piplupflipper/vi-imitation/internal/term/ptytest"
+	"github.com/piplupflipper/vi-imitation/internal/testenv"
 )
 
 // envRunMain は、テストの実行ファイルを、エディタ本体として起動させる環境変数である。
@@ -45,7 +46,8 @@ func TestMain(m *testing.M) {
 	// テストを流す前に、端末多重化ソフトの判定に使う環境変数を外す（本物の hc、tmux、herdr を呼ばない。#736）。
 	// エディタとして起動する子のプロセスには、テストが渡した環境がそのまま入る（上の分岐は外さない）。
 	muxtest.ScrubMultiplexerEnv()
-	os.Exit(m.Run())
+	// 起動するエディタは、テストのプロセスの XDG_STATE_HOME を引き継ぐ。利用者の state.json に、テストのコマンドを残さない（#761）。
+	os.Exit(testenv.Run(m))
 }
 
 // muxFreeEnv は、テストを動かす環境から、tmux、herdr、herdr app の中であることを表す環境変数と VI_IMITATION_SOCKET を除いたものを返す。
@@ -217,6 +219,26 @@ func TestEditInPTY(t *testing.T) {
 		t.Errorf("保存した内容 = %q, want %q", got, "hello あ\n")
 	}
 	p.checkRestored(t, before)
+}
+
+// TestStateIsolatedInPTY は、テストが起動したエディタが、入力の履歴を、利用者の置き場でなく testenv.Run の置き場に書くことを確かめる（#761）。
+func TestStateIsolatedInPTY(t *testing.T) {
+	if testenv.StateHome() == "" {
+		t.Fatal("TestMain が testenv.Run を呼んでいない。エディタが利用者の state.json に書く")
+	}
+	p := startEditor(t)
+	p.out.WaitForString(t, "[No Name]")
+	p.write(t, ":let isolated761=1\r:q\r")
+	if err := p.wait(t); err != nil {
+		t.Fatalf("エディタの終了 = %v。出力: %q", err, p.out.String())
+	}
+	got, err := os.ReadFile(filepath.Join(testenv.StateHome(), "vi-imitation", "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "isolated761") {
+		t.Errorf("testenv の state.json に、打ったコマンドが無い: %s", got)
+	}
 }
 
 // TestEscThenKeyInPTY は、<Esc> の直後のキーが 1 回の読み取りで届いても、<Esc> とそのキーとして処理することを確かめる

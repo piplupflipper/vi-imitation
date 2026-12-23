@@ -7,10 +7,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/piplupflipper/vi-imitation/internal/testenv"
 )
 
 // root は、このパッケージのテストから見たリポジトリのルートである。
 const root = "../.."
+
+func TestMain(m *testing.M) { os.Exit(testenv.Run(m)) }
 
 // docs/agent の文書の印の間が、コードの表から生成したものと同じである。
 // 表（設定、操作、Ex コマンド、拡張機能 API）を変えて make docs を打ち忘れると、ここと make docs-check が落ちる。
