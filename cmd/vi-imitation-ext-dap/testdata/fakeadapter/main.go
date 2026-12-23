@@ -128,6 +128,9 @@ type fakeOptions struct {
 	// #677 の再レビューの必須 1）。"-new" の方は別のセッション（setsid）で起こす。
 	LeaveChildren string `json:"leaveChildren"`
 	LeaveDelayMs  int    `json:"leaveDelayMs"`
+	// LeaveStdout は、LeaveChildren の sh に、アダプターの標準出力（stdio では DAP の接続の書き込み口）を引き継がせる（#781）。
+	// 無ければ、sh の標準入出力は /dev/null である。
+	LeaveStdout bool `json:"leaveStdout"`
 	// NoDisconnectReply は、disconnect に応答せず、終わらない（応答の来ないアダプターの代役。#677）。
 	NoDisconnectReply bool `json:"noDisconnectReply"`
 	// ExitCodeOnStop は、0 でなければ、terminateDebuggee を true にした disconnect で、応答の前に、この終了コードの exited の event を
@@ -917,6 +920,9 @@ func (a *adapter) leaveChildren() {
 		cmd := exec.Command("sh", "-c", script, a.opts.LeaveChildren+suffix)
 		if suffix == "-new" {
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		}
+		if a.opts.LeaveStdout {
+			cmd.Stdout = os.Stdout
 		}
 		if err := cmd.Start(); err != nil {
 			a.output("stderr", fmt.Sprintf("leave child: %v\n", err))

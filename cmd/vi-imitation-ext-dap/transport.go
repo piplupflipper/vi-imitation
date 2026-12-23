@@ -32,7 +32,8 @@ import (
 const dialRetryInterval = 50 * time.Millisecond
 
 // eofGrace は、アダプターが終わった後、接続に届いているメッセージを読み終える（EOF に着く）のを待つ上限である（仮。dapConn.closeAfterEOF）。
-// アダプターの子孫が書き込み口を引き継いで開いたままにしているときだけ、ここまで待つ。
+// アダプターの子孫が書き込み口を引き継いで開いたままにしていると、ここまで待つ。見張りも同じ口を持つが、アダプターの終わりを
+// 知らせる前に手放す（guard_linux.go の releaseStdio）ので、子孫が引き継いでいなければ待たない。
 const eofGrace = time.Second
 
 // adapterProcess は、つなぐ段階の展開を終えたアダプターの起動の方法である。

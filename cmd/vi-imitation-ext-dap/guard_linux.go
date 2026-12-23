@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -149,6 +150,8 @@ func runGuard(argv []string, notify bool) int {
 	}
 	if notifyW != nil && !stopAll {
 		// アダプターが終わったことを拡張機能へ知らせ、残った子孫は、SIGTERM などを受けるか、自分で終わるまで残す（#677）。
+		// 知らせを受けた拡張機能は、接続の EOF を待つので、知らせる前に標準入出力を手放す（#781）。
+		releaseStdio()
 		_ = notifyW.Close()
 		lingerDescendants(sigs)
 	}
@@ -158,6 +161,26 @@ func runGuard(argv []string, notify bool) int {
 		code = cmd.ProcessState.ExitCode()
 	}
 	return code
+}
+
+// releaseStdio は、見張りがアダプターと共に持つ標準入出力（stdio のアダプターでは DAP の接続）を手放す（#781）。
+// 見張りは、アダプターが終わった後も子孫がいる間は残るので、開いたままだと、拡張機能の読み取りが EOF に着かない。
+// 閉じずに /dev/null へ付け替えるのは、空いた 0〜2 の番号を後から開いたファイルが使い、見張りの標準エラー出力への書き込みが
+// そこへ入るのを防ぐためである。付け替えられなければ、開いたまま続ける（拡張機能は eofGrace で打ち切る）。
+func releaseStdio() {
+	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "guard: %v\n", err)
+		return
+	}
+	defer null.Close() //nolint:errcheck // 付け替えた後の元の口を閉じるだけで、失うデータが無い
+	for fd := range 3 {
+		for {
+			if err := syscall.Dup3(int(null.Fd()), fd, 0); !errors.Is(err, syscall.EINTR) {
+				break
+			}
+		}
+	}
 }
 
 // lingerDescendants は、見張りの子孫（アダプターが終わった後に残った、デバッグ対象が置いていったプロセス）が無くなるか、
