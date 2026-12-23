@@ -9,7 +9,10 @@
 //   vi-imitation.pending=1        依頼のある端末の印。hc ls --label で探す（hc ls はラベルを返さない）
 //   vi-imitation.req.<番号>       依頼 {id, op, direction, argv, cwd, width, height, size, focus, terminal, keep, restore}
 //   vi-imitation.res.<番号>       結果 {id, error, terminal, focus_error, focused, busy, ops, diag}
-//   vi-imitation.claim.<番号>     この mod の写しが依頼を引き受けた印（同じ依頼を 2 つの写しが処理しないため）
+//   vi-imitation.claim.<番号>     この mod の写しが依頼を引き受けた印（同じ依頼を 2 つの写しが処理しないため）。値は最後に書いた写しの nonce
+//   vi-imitation.claim.<番号>.<nonce>=1
+//                                 split と resize の依頼を、写し <nonce> が引き受けようとしているか処理している印（#793。claim）。
+//                                 写しごとに名前が違うので、2 台の PC の mod がほぼ同時に書いても上書きし合わない
 //   vi-imitation.split=<番号>     split で開いた新しい端末に、その中で動く本体の包んだスクリプトが付ける印。
 //                                 run("pane.split") が番地を返さないときに、新しい端末を探すのに使う（#444）
 //   vi-imitation.popup=<番号>     popup で起動した窓の端末と、popup_show で窓に出した端末に付ける印。
@@ -73,6 +76,13 @@ const PENDING = "vi-imitation.pending";
 const REQ = "vi-imitation.req.";
 const RES = "vi-imitation.res.";
 const CLAIM = "vi-imitation.claim.";
+// EXCLUSIVE は、同じマシンにつないだすべての herdr app の mod のうち、1 つだけが処理する op である（#793。FR-473。claim）。
+// この 2 つは、すべての画面が共有するペインの配置を変えるので、2 回行うと壊れる。窓（popup、popup_show、popup_close）とフォーカスは
+// 画面ごとのもので、1 つだけが処理すると、使っていない PC の画面にだけ窓が出ることがあるので、入れない。
+const EXCLUSIVE = new Set(["split", "resize"]);
+// CLAIM_ROUNDS は、EXCLUSIVE の依頼 1 つに、1 つの mod が続けて引き受けの印を書く回数の上限である（claim。仮の値）。引き受け直すのは、
+// 互いの印を見て全員が降りたときだけで、herdr-core v0.1.22 では起きない見込みである（claim）。hc の実装が変わったときの備えとして置く。
+const CLAIM_ROUNDS = 5;
 // SPLIT は、新しい端末で動く本体の包んだスクリプトが自分に付けるラベルの名前である（値は依頼の番号。internal/mux の HerdrAppSplitLabel）。
 const SPLIT = "vi-imitation.split";
 // pane.split の後に、SPLIT のラベルの付いた端末とそのペインを探す上限。探しても見つからなかった依頼の端末は、ORPHAN_MS の間、
@@ -750,26 +760,19 @@ export default class ViImitation extends View {
       const mark = `${on ?? ""}/${address}/${id}`;
       if (this.handled.has(mark) || inFlight.has(mark)) continue;
       // ほかの mod の引き受けの印が付いている依頼には手を出さない（退く。PR #441 の再レビューの推奨 B）。
+      // 自分だけの名前の印（claim）が残っていれば退かない。前の引き受けの hc label が、書けたのに誤りになった（応答だけが失われた）場合で、
+      // 後から書いたほかの mod はその印を見て降りており、この mod が引き受け直さないと誰も処理しない（PR #796 のレビューの推奨 1）。
+      // ほかの mod が処理していれば、claim がその印を見て降りる。
       const owner = labels[CLAIM + id];
-      if (owner && owner !== this.nonce) continue;
+      if (owner && owner !== this.nonce && labels[`${CLAIM}${id}.${this.nonce}`] === undefined) continue;
       inFlight.add(mark);
       try {
-        // 別の herdr app（別の PC からつないだ画面）の mod と取り合わないように、引き受けの印を書いて読み直し、自分の印が残っていれば処理する。
-        // hc label は比べてから書く操作を持たないので、2 つの mod がほぼ同時に書いて読むと両方が処理しうる（使い方に、mod は 1 つの画面に入れると書いた）。
-        // 読み直しで依頼のラベルが消えていれば（本体が待ちを打ち切った）、ペインを割らない。
-        // hc label は、書いた後の端末（ラベルを含む）を返すので、読み直しの hc get を省く（窓を出すまでの往復を 1 回減らす。#452）。
-        const again = await hcLabelSet(address, on, [`${CLAIM}${id}=${this.nonce}`], cur);
-        if (again[CLAIM + id] !== this.nonce || !(key in again)) {
-          // 引き受けに負けた（ほかの mod の印に書き替わった）か、本体が取り下げた。この依頼は二度と引き受けない。
+        // 別の herdr app（別の PC からつないだ画面）の mod と取り合わないように、引き受けの印を書いて確かめる（claim）。
+        const { won, labels: again, own } = await this.claim(on, address, id, labels[key], cur);
+        if (!won) {
+          // 引き受けに負けたか、本体が取り下げた。この依頼は二度と引き受けない。
           this.handled.add(mark);
-          // 本体の取り下げ（依頼、結果、印を消す）が引き受けより先に着くと、自分の印だけが残る。残すと、印だけを持つ端末になるので消す
-          // （#476。PR #484 の再レビュー）。依頼の番号は本体のプロセスの ID と連番で、同じ番号で頼み直されることは無い
-          // （internal/mux の newHerdrAppID）。ほかの mod の印は、自分の印に書き替わっていなければ触らない。
-          if (again[CLAIM + id] === this.nonce && !(key in again)) {
-            setRest(await hcLabelSet(address, on, [`${CLAIM}${id}=`], cur).catch(() => again));
-          } else {
-            setRest(again);
-          }
+          setRest(again);
           continue;
         }
         if (this.handled.size > 1000) this.handled.clear();
@@ -794,6 +797,7 @@ export default class ViImitation extends View {
         // 引き受けたときにほかの依頼が無ければ、依頼の印も同じ hc label で消す（印を消すだけの往復を省く。#465）。
         // 処理の間に本体が次の依頼を書いていれば、書いた後のラベルに現れるので、serveTerminal が続けて処理する。
         const kvs = [`${RES}${id}=${JSON.stringify(reply)}`, `${key}=`, `${CLAIM}${id}=`];
+        if (own) kvs.push(`${own}=`);
         if (!Object.keys(again).some((k) => k.startsWith(REQ) && k !== key)) kvs.push(`${PENDING}=`);
         try {
           setRest(await hcLabelSet(address, on, kvs, rcur));
@@ -816,6 +820,70 @@ export default class ViImitation extends View {
       }
     }
     return wrote;
+  }
+
+  // claim は、端末 address の依頼 id（中身の JSON は raw）を引き受け、{ won, labels, own } を返す。won が true なら、この mod が処理する。
+  // labels は、最後に書いた hc label が返したラベルである。own は、この mod だけの印の名前で、処理した後に結果と一緒に消す（無ければ null）。
+  // hc label は、書いた後の端末（ラベルを含む）を返すので、読み直しの hc get を省く（窓を出すまでの往復を 1 回減らす。#452）。
+  // 引き受けの hc label が誤りなら投げる（依頼は引き受けていない扱いで、次の探索が拾う）。
+  //
+  // どの op でも、引き受けの印 vi-imitation.claim.<番号> に自分の nonce を書く。本体（internal/mux の ask）と先回りの待ち（WAKE_SCRIPT）は、
+  // この印で引き受けられたかを見る。返ったラベルに依頼が無ければ（本体が待ちを打ち切った、ほかの mod が処理し終えた）処理しない。
+  //
+  // EXCLUSIVE でない op と、JSON を読めない依頼は、書いた印が自分のもののままなら処理する。hc label は比べてから書く操作を持たないので、
+  // 2 つの mod がほぼ同時に書いて読むと、両方が処理しうる。
+  //
+  // EXCLUSIVE の op は、同じ hc label で、自分だけの名前の印 vi-imitation.claim.<番号>.<nonce> も書く（#793。FR-473。書く回数は増えない）。
+  //   - 返ったラベルに、ほかの mod のこの印が無ければ処理する。印は消し合わないので、2 つの mod が書けば、後に書いた側には必ず相手の印が
+  //     見え、両方が処理することは無い
+  //   - ほかの mod の印があれば降りる（自分だけの印を消す）。vi-imitation.claim.<番号> は消さない（本体が引き受けを見失い、mod が無いとみなす）
+  //   - 降りる hc label が返したラベルに、依頼が残っていて、結果も、ほかの mod の印も無ければ、全員が降りたとみなして引き受け直す。
+  //     処理している mod の印は結果を書くまで残るので、その最中には引き受け直さない。
+  //     全員が降りるのは、hc label が書いてから読むまでの間に、ほかの mod の hc label が割り込んだときである。herdr-core v0.1.22 では
+  //     起きない見込みで、引き受け直しは hc の実装が変わったときの備えである。terminal_label は、書いた後にロックを放して読み直すが、
+  //     その間に await が無く、server.rs は接続を 1 つのスレッドの runtime（new_current_thread）で処理する（ソースを読んだだけで、動かして
+  //     確かめてはいない）。
+  //     割り込むとしても、互いの印を見て降りたなら、最後に印を消した mod にはほかの印が見えず、引き受け直す。ただし、A が書く、B が書く、
+  //     B が A の印を見て降りる、A が読む、の順では、A には B の vi-imitation.claim.<番号> だけが見える。A は次に書く古い mod の場合と
+  //     区別できずに降り、誰も処理しない（A の読みが B の 1 往復より遅れたときに限る）
+  //   - 続けて引き受けの印を書くのは CLAIM_ROUNDS 回までで、使い切ったら、降りたまま二度と引き受けない。ほかの mod も引き受けなければ依頼は残り、
+  //     本体が待つ上限（mux.HerdrAppSplitWait など）で待ちを打ち切って取り下げ、誤り（ErrHerdrAppSlow）を出す
+  //   - 自分だけの印を持つ mod が無いのに vi-imitation.claim.<番号> がほかの mod のものなら、自分だけの印を書かない古い mod が引き受けている。
+  //     降りて、引き受け直さない。古い mod が先に自分の印を読み終えていれば、両方が処理しうる（使い方に、両方に新しい mod を入れると書いた）
+  // 処理の途中で終わった mod の印は、その依頼が残る間だけ、ほかの mod に手を出させない。本体が待ちを打ち切るときに消す（withdraw）。
+  // 依頼の番号は使い回されないので（internal/mux の newHerdrAppID）、残っても後の依頼に影響しない。
+  async claim(on, address, id, raw, cur) {
+    const key = REQ + id;
+    let op = null;
+    try {
+      op = JSON.parse(raw)?.op;
+    } catch {
+      // 読めない依頼は、今までどおり引き受けて誤りを返す。
+    }
+    const own = EXCLUSIVE.has(op) ? `${CLAIM}${id}.${this.nonce}` : null;
+    const kvs = [`${CLAIM}${id}=${this.nonce}`];
+    if (own) kvs.push(`${own}=1`);
+    // rival は、ラベル l に、ほかの mod だけの印があるかを返す。
+    const rival = (l) => Object.keys(l).some((k) => k.startsWith(`${CLAIM}${id}.`) && k !== own);
+    for (let round = 1; ; round++) {
+      const again = await hcLabelSet(address, on, kvs, cur);
+      const mine = again[CLAIM + id] === this.nonce;
+      if (!(key in again)) {
+        // 本体の取り下げか、ほかの mod の結果（どちらも依頼と印を消す）が引き受けより先に着くと、自分の印だけが残る。残すと、印だけを持つ
+        // 端末になるので消す（#476。PR #484 の再レビュー）。ほかの mod の印は触らない。
+        const drop = [mine ? `${CLAIM}${id}=` : null, own ? `${own}=` : null].filter(Boolean);
+        if (drop.length === 0) return { won: false, labels: again, own };
+        return { won: false, labels: await hcLabelSet(address, on, drop, cur).catch(() => again), own };
+      }
+      if (!own) return { won: mine, labels: again, own };
+      const others = rival(again);
+      if (mine && !others) return { won: true, labels: again, own };
+      const left = await hcLabelSet(address, on, [`${own}=`], cur).catch(() => null);
+      // 降りる hc label が誤りなら、ほかの mod の様子が分からないので引き受け直さない。
+      if (left === null) return { won: false, labels: again, own };
+      // others が無ければ、自分だけの印を書かない古い mod が後から引き受けている。
+      if (!others || !(key in left) || RES + id in left || rival(left) || round >= CLAIM_ROUNDS) return { won: false, labels: left, own };
+    }
   }
 
   // handle は、端末 address からの依頼 req を、herdr app の命令で行い、結果を返す。cur は記録の行の文脈である。

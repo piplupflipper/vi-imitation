@@ -923,20 +923,30 @@ func hcErrorLine(line []byte) bool {
 // 依頼と結果のラベルを消す。打ち切る直前に mod が処理を終えていて、結果に新しいペインの端末があれば、そのペインを hc kill で閉じる
 // （待つ人のいない新しいペインを残さない。PR #441 のレビューの推奨 3）。
 // mod が処理の途中なら、その後に書く結果とペインは残りうる（mod は pane.split の直前に依頼のラベルを読み直して、この窓を狭める）。
+// 引き受けの印は、mod ごとの印（herdrAppClaimPrefix）も、読んだラベルにあるものをすべて消す（#793）。読んだ後に書かれた印は、書いた mod が
+// 依頼の無いことに気づくか、処理を終えたときに消す。
 func (a *HerdrApp) withdraw(ctx context.Context, target, reqKey, repKey string) {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), herdrAppMark)
 	defer cancel()
+	claimKey := herdrAppClaimPrefix + strings.TrimPrefix(reqKey, HerdrAppRequestPrefix)
+	args := []string{"label", target, reqKey + "=", repKey + "=", claimKey + "="}
 	if labels, err := a.labels(cctx, target); err == nil {
 		var rep herdrAppReply
 		if v, ok := labels[repKey]; ok && json.Unmarshal([]byte(v), &rep) == nil && rep.Terminal != "" && rep.Terminal != target {
 			_, _ = a.run(cctx, "kill", rep.Terminal)
 		}
+		for _, k := range slices.Sorted(maps.Keys(labels)) {
+			if strings.HasPrefix(k, claimKey+".") {
+				args = append(args, k+"=")
+			}
+		}
 	}
-	claimKey := herdrAppClaimPrefix + strings.TrimPrefix(reqKey, HerdrAppRequestPrefix)
-	_, _ = a.run(cctx, "label", target, reqKey+"=", repKey+"=", claimKey+"=")
+	_, _ = a.run(cctx, args...)
 }
 
 // herdrAppClaimPrefix は、mod が依頼を引き受けた印のラベルの名前の前置きである（後ろに依頼の番号）。
+// split と resize では、mod はほかに、後ろに「.」と mod ごとの値を足した名前の印も書く（2 台の PC の mod のうち 1 つだけが処理するため。
+// #793。herdr-app-mod/main.js の claim）。
 // 本体は書かず、待ちを打ち切るときに依頼と一緒に消す（引き受けた mod が途中で止まっても印を残さない）。
 const herdrAppClaimPrefix = "vi-imitation.claim."
 

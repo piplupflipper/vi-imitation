@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"os"
 	"os/exec"
@@ -320,6 +321,24 @@ func TestHerdrAppWithdrawClosesLatePane(t *testing.T) {
 	}
 	if labels := hc.Labels(t, "t8"); !reflect.DeepEqual(labels, map[string]string{"x": "1"}) {
 		t.Errorf("ラベル = %v, want x だけ", labels)
+	}
+}
+
+// 待ちを打ち切って取り下げるときに、mod ごとの引き受けの印もすべて消す（#793）。番号の前が同じだけの、ほかの依頼の印は消さない。
+func TestHerdrAppWithdrawClearsModClaims(t *testing.T) {
+	a, hc := newHerdrApp(t)
+	other := map[string]string{
+		HerdrAppRequestPrefix + "1-10": "{}", herdrAppClaimPrefix + "1-10": "aaa", herdrAppClaimPrefix + "1-10.aaa": "1",
+	}
+	labels := maps.Clone(other)
+	maps.Copy(labels, map[string]string{
+		HerdrAppRequestPrefix + "1-1": "{}", herdrAppClaimPrefix + "1-1": "bbb",
+		herdrAppClaimPrefix + "1-1.aaa": "1", herdrAppClaimPrefix + "1-1.bbb": "1",
+	})
+	hc.SetLabels(t, "t8", labels)
+	a.withdraw(t.Context(), "t8", HerdrAppRequestPrefix+"1-1", HerdrAppReplyPrefix+"1-1")
+	if got := hc.Labels(t, "t8"); !reflect.DeepEqual(got, other) {
+		t.Errorf("ラベル = %v, want %v", got, other)
 	}
 }
 

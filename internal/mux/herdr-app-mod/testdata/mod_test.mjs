@@ -19,6 +19,9 @@
 //     focusLag を与えると、pane.focus は focusLag ms 後に focused() をそのペインへ移す（#589）。noPaneIds なら panes() の項目に id が無い
 //   - openOverlay と closeOverlay は、呼ばれた時刻と引数を hc の呼び出しと同じ列（calls）に、on を "overlay" として記録する
 //   - gone の端末への hc label は、端末が無いものとして 1 で終わる
+//   - 2 台の PC の herdr app から同じマシンにつないだ場面（#793）では、2 台目の mod を一時ディレクトリの b/ に別のモジュールとして置き、
+//     b/ の偽の herdr（__herdrFnsB）を読ませる。ラベルとペインは 1 台目と共有し、hc、run、openOverlay の記録の side が "b" になる
+//     （1 台目は "a"）。sideMs で、台ごとの hcMs を決める。hc label の記録の after は、その呼び出しが返したラベルである
 // 本体の側（依頼を書いて結果を読む）は、テストがラベルを直接書いて読む（hc の往復の長さをかけない）。
 
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
@@ -132,6 +135,13 @@ function reset(opts = {}) {
     // focused() は focusLag ms 後にそのペインと端末へ変わる（本物の herdr app で、pane.focus の直後の focused() がまだ前の端末を返した
     // 遅れを真似る）。null なら、今までどおり pane.focus は focused() を変えない。
     focusLag: opts.focusLag ?? null,
+    // sideMs は、台（"a" と "b"）ごとの hcMs である（#793）。無い台は hcMs を使う。
+    sideMs: opts.sideMs ?? {},
+    // labelLag は、hc label がラベルを書いてから、返すラベルを読むまでの長さを、引数と台から決める関数である（#793）。0 でなければ、その間に
+    // ほかの mod が書いたラベルも返る。herdr-core v0.1.22 のソースでは起きない見込みで（main.js の claim）、hc の実装が変わった場合に当たる。
+    labelLag: opts.labelLag ?? (() => 0),
+    // labelFail は、hc label がラベルを書いた後に応答だけを失って 1 で終わるかを、引数と台から決める関数である（#793）。
+    labelFail: opts.labelFail ?? (() => false),
   };
   return H;
 }
@@ -305,19 +315,20 @@ function fakeHC(args) {
   }
 }
 
-// exec は、偽の herdr の exec である。返っていない呼び出しを inflight に数える（知らせを待つ sh は数えない）。
-async function exec(cmd, args, opts = {}) {
+// exec は、偽の herdr の exec である。返っていない呼び出しを inflight に数える（知らせを待つ sh は数えない）。side は呼んだ台である（#793）。
+async function exec(cmd, args, opts = {}, side = "a") {
   const gen = H;
-  if (cmd === "sh" && String(args[1]).includes("hc events")) return execOne(gen, cmd, args, opts);
+  if (cmd === "sh" && String(args[1]).includes("hc events")) return execOne(gen, cmd, args, opts, side);
   gen.inflight++;
   try {
-    return await execOne(gen, cmd, args, opts);
+    return await execOne(gen, cmd, args, opts, side);
   } finally {
     gen.inflight--;
   }
 }
 
-async function execOne(gen, cmd, args, opts) {
+async function execOne(gen, cmd, args, opts, side) {
+  const hcMs = gen.sideMs[side] ?? gen.hcMs;
   const on = opts.on ?? null;
   const start = now();
   await sleep(ONE_WAY_MS);
@@ -335,8 +346,9 @@ async function execOne(gen, cmd, args, opts) {
   }
   let stdout = "";
   if (cmd === "hc") {
-    gen.calls.push({ t: now(), start, on, args });
-    const ms = gen.hcMs + (args[0] === "label" ? (gen.labelMs[args[1]] ?? 0) : 0);
+    const call = { t: now(), start, on, args, side };
+    gen.calls.push(call);
+    const ms = hcMs + (args[0] === "label" ? (gen.labelMs[args[1]] ?? 0) : 0);
     if (ms > 0) await sleep(ms);
     if (!gen.alive) return new Promise(() => {});
     if (args[0] === "label" && gen.labelMax > 0 && args.some((a) => a.length > gen.labelMax)) {
@@ -349,6 +361,20 @@ async function execOne(gen, cmd, args, opts) {
       return { code: 1, stdout: "", stderr: `no terminal "${args[1]}"` };
     }
     stdout = fakeHC(args);
+    if (args[0] === "label") {
+      if (gen.labelFail(args, side)) {
+        call.failed = now();
+        await sleep(ONE_WAY_MS);
+        return { code: 1, stdout: "", stderr: "fake hc: the operation may already have completed" };
+      }
+      const lag = gen.labelLag(args, side);
+      if (lag > 0) {
+        await sleep(lag);
+        if (!gen.alive) return new Promise(() => {});
+        stdout = JSON.stringify({ ...JSON.parse(stdout), labels: labelsOf(args[1]) });
+      }
+      call.after = JSON.parse(stdout).labels;
+    }
   } else if (cmd === "sh") {
     const script = args[1];
     if (script.includes("hc events")) {
@@ -357,7 +383,7 @@ async function execOne(gen, cmd, args, opts) {
         stdout = "2\n";
       } else {
         // hc events も hc の 1 回なので、ほかの hc と同じく hcMs かけてから今の様子を出し、変化を待ち始める（PR #484 のレビューの推奨 1）。
-        if (gen.hcMs > 0) await sleep(gen.hcMs);
+        if (hcMs > 0) await sleep(hcMs);
         if (!gen.alive) return new Promise(() => {});
         stdout = await waitEvents(gen, args[4], String(args[5] ?? "").split(" ").filter(Boolean), args[1]);
         if (!gen.alive) return new Promise(() => {});
@@ -378,8 +404,8 @@ async function execOne(gen, cmd, args, opts) {
   return { code: 0, stdout, stderr: "" };
 }
 
-async function run(name, args) {
-  H.calls.push({ t: now(), on: "run", args: [name, args] });
+async function run(name, args, side = "a") {
+  H.calls.push({ t: now(), on: "run", args: [name, args], side });
   if (name === "pane.focus" && H.focusLag !== null) moveFocusLater(args);
   await sleep(H.runDelay[name] ?? 0);
   // runImpl に名前があれば、その戻り値を返す（#570。pane.split、pane.swap、pane.resize でペインの大きさを真似る。splitScene）。
@@ -518,6 +544,26 @@ async function setup() {
     spaces: () => H.spaces(),
     theme: () => ({}),
     window: () => H.window(),
+  };
+  // 2 台目の herdr app（#793）。exec、run、openOverlay のほかは 1 台目と同じ偽物で、ペインの配置と focused() も共有する。
+  await mkdir(join(tmp, "b", "node_modules", "herdr"), { recursive: true });
+  await writeFile(join(tmp, "b", "package.json"), JSON.stringify({ type: "module" }));
+  await writeFile(join(tmp, "b", "node_modules", "herdr", "package.json"), pkg("herdr"));
+  const herdr = await readFile(join(tmp, "node_modules", "herdr", "index.js"), "utf8");
+  await writeFile(join(tmp, "b", "node_modules", "herdr", "index.js"), herdr.replaceAll(g, `${g}B`));
+  await copyFile(mainPath, join(tmp, "b", "main.js"));
+  globalThis.__herdrFnsB = {
+    ...globalThis.__herdrFns,
+    exec: (cmd, args, opts) => exec(cmd, args, opts, "b"),
+    run: (name, args) => run(name, args, "b"),
+    openOverlay: async (spec) => {
+      const id = H.nextOverlay++;
+      H.calls.push({ t: now(), on: "overlay", args: ["openOverlay", spec, id], side: "b" });
+      return id;
+    },
+    closeOverlay: (id) => {
+      H.calls.push({ t: now(), on: "overlay", args: ["closeOverlay", id], side: "b" });
+    },
   };
 }
 
@@ -3923,7 +3969,401 @@ const RESIZE_CASES = [
   caseResizeThenReopen,
 ];
 
+// 2 台の PC の herdr app から同じマシンにつなぎ、両方に mod を入れた場面の確かめ（#793。FR-473）。
+//
+// PAIR_ROUNDS は、1 つの確かめで依頼をくり返す回数である。CI の時間を延ばさないように少なくし、環境変数 MOD_TEST_PAIR_ROUNDS で増やす。
+const PAIR_ROUNDS = Number(process.env.MOD_TEST_PAIR_ROUNDS ?? 6);
+// PAIR_CLAIMS は、1 つの mod が 1 つの依頼に引き受けの印を書く回数の上限である（main.js の CLAIM_ROUNDS と同じ）。
+const PAIR_CLAIMS = 5;
+
+// startPair は、1 台目の mod（fileA）と、別のモジュールとして読み込んだ 2 台目の mod（fileB）を同じマシンに向けて始める。
+// 両方が知らせを待ち始めるまで待つ。
+async function startPair(fileA = "main.js", fileB = "main.js") {
+  const a = await start(fileA);
+  const b = await start(join("b", fileB));
+  H.mod = a;
+  await waitFor(() => H.watchers.length >= 2 && H.inflight === 0);
+  return [a, b];
+}
+
+// sharedCopy は、引き受けの印を mod ごとに分けない写し（#793 より前の形。どの op も絞らない）を main_shared.js として両方の台に置く。
+async function sharedCopy() {
+  const src = await readFile(join(tmp, "main.js"), "utf8");
+  const shared = src.replace('const EXCLUSIVE = new Set(["split", "resize"]);', "const EXCLUSIVE = new Set();");
+  if (shared === src) throw new Error("main.js の EXCLUSIVE を外せない（形が変わった）");
+  await writeFile(join(tmp, "main_shared.js"), shared);
+  await writeFile(join(tmp, "b", "main_shared.js"), shared);
+}
+
+// claimKeys は、端末 term に残っている引き受けの印のラベルの名前を返す。marksIn は、ラベル labels にある依頼 id の mod ごとの印の数である。
+const claimKeys = (term) => Object.keys(labelsOf(term)).filter((k) => k.startsWith(CLAIM));
+const marksIn = (labels, id) => Object.keys(labels ?? {}).filter((k) => k.startsWith(`${CLAIM}${id}.`)).length;
+
+// runsOf は、時刻 from より後の、herdr app の命令 name の記録を返す。repliesOf は、依頼 id の結果を書いた hc label の記録を返す。
+// unclaimsOf は、依頼 id から降りた（自分の印だけを消した）hc label の記録を返す。
+const runsOf = (name, from = 0) => H.calls.filter((c) => c.on === "run" && c.t >= from && c.args[0] === name);
+const repliesOf = (id) => H.calls.filter((c) => c.on === "m1" && c.args[0] === "label" && c.args.some((a) => a.startsWith(`${RES}${id}=`)));
+const unclaimsOf = (id) =>
+  H.calls.filter((c) => c.on === "m1" && c.args[0] === "label" && c.args.length === 3 && c.args[2].startsWith(`${CLAIM}${id}.`) && c.args[2].endsWith("="));
+
+// pairSplits は、pane.split に ms かけ、新しいペインと端末の番地を返す偽物を入れる。
+function pairSplits(ms) {
+  let n = 100;
+  H.runDelay["pane.split"] = ms;
+  H.runImpl["pane.split"] = () => {
+    n++;
+    return { pane: `p${n}`, terminal: `m1/t${n}` };
+  };
+}
+
+// splitsFor は、依頼 id の pane.split の記録を返す（pairAsk が argv に番号を入れる）。
+const splitsFor = (id) => runsOf("pane.split").filter((c) => c.args[1].argv?.[0] === id);
+const pairAsk = (id) => ask("t1", id, { op: "split", direction: "right", argv: [id], focus: false });
+
+// pairSplitCase は、2 つの mod に split を PAIR_ROUNDS 回頼み、どの回も pane.split が 1 回、結果が 1 回で、印が残らないことを確かめる。
+// sideMs は台ごとの hcMs で、hc の 1 往復はそれに 40 ms を足した長さである。
+function pairSplitCase(name, sideMs) {
+  return named(name, async () => {
+    reset({ sideMs });
+    pairSplits(60);
+    await startPair();
+    const ids = [];
+    let left = 0;
+    for (let i = 0; i < PAIR_ROUNDS; i++) {
+      const id = `s${i}`;
+      ids.push(id);
+      pairAsk(id);
+      if ((await waitReply("t1", id, 5000)) === null) return check(`${name}: 結果が返る`, false, `${id} の結果が 5 秒待っても無い`);
+      if (!(await waitFor(() => claimKeys("t1").length === 0, 2000))) left++;
+      // 探索と待ちの掛け直しのいろいろな段で次の依頼が届くように、間を変える。
+      await sleep((i * 37) % 150);
+    }
+    await sleep(600);
+    const counts = ids.map((id) => [splitsFor(id).length, repliesOf(id).length]);
+    check(`${name}: どの依頼も pane.split が 1 回、結果が 1 回`, counts.every(([s, r]) => s === 1 && r === 1), JSON.stringify(counts));
+    check(`${name}: 終わった後に引き受けの印が残らない`, left === 0 && claimKeys("t1").length === 0, `${left} 回、${JSON.stringify(labelsOf("t1"))}`);
+  });
+}
+
+// pairResizeCase は、pairSplitCase と同じことを resize で確かめる。1 つの依頼の pane.resize がどれも同じ台からで、狙いの桁になる。
+function pairResizeCase(name, sideMs) {
+  return named(name, async () => {
+    reset({ sizes: {}, sideMs });
+    const s = rowScene({ row: ["t2", "t3", "t1"].map((t, i) => ({ id: `p${[2, 3, 1][i]}`, term: t, cols: 90 })) });
+    await startPair();
+    const terms = ["t2", "t3", "t1"];
+    const bad = [];
+    for (let i = 0; i < PAIR_ROUNDS; i++) {
+      const id = `z${i}`;
+      const w = s.widths();
+      const want = i % 2 === 0 ? [60, 105, 105] : [90, 90, 90];
+      const r = await resizeAsk("t2", id, terms.map((t, j) => ({ terminal: t, cells: want[j], now: w[t] })));
+      await waitFor(() => claimKeys("t2").length === 0, 2000);
+      await sleep(200 + ((i * 37) % 150));
+      const sides = [...new Set(runsOf("pane.resize", r.t0).map((c) => c.side))];
+      const got = terms.map((t) => s.widths()[t]);
+      const ok = r.t1 !== null && !r.body?.error && sides.length === 1 && repliesOf(id).length === 1 && got.every((c, j) => Math.abs(c - want[j]) <= 1);
+      if (!ok) bad.push({ id, sides, replies: repliesOf(id).length, want, got, error: r.body?.error });
+    }
+    check(`${name}: どの依頼も 1 つの mod だけが境目を動かし、結果が 1 回で、狙いの桁になる`, bad.length === 0, JSON.stringify(bad));
+    check(`${name}: 終わった後に引き受けの印が残らない`, claimKeys("t2").length === 0, JSON.stringify(labelsOf("t2")));
+  });
+}
+
+// 引き受けの印を mod ごとに分けない写しでは、同じ場面で 1 つの依頼を両方が処理する（上の確かめが取り合いの場面を作れていること）。
+async function casePairSharedClaimDoubles() {
+  await sharedCopy();
+  reset({ sideMs: { a: 40, b: 40 } });
+  pairSplits(60);
+  await startPair("main_shared.js", "main_shared.js");
+  let most = 0;
+  for (let i = 0; i < 5 && most < 2; i++) {
+    pairAsk(`s${i}`);
+    await waitReply("t1", `s${i}`, 5000);
+    await sleep(500);
+    most = Math.max(most, splitsFor(`s${i}`).length);
+  }
+  check("pair-shared: 印を分けない写しは、1 つの split を両方が処理する", most === 2, `最大 ${most} 回`);
+}
+
+// pairYieldCase は、2 つの mod が互いの印を見て両方が降りる場面を作る。最初の引き受けの hc label が、書いてから 60 ms 後のラベルを返すように
+// する（両方が書いた後に読む）。lagYield なら、最初の降りる hc label も同じにし、両方が「全員が降りた」と読んで引き受け直す場面にする。
+function pairYieldCase(name, lagYield) {
+  return named(name, async () => {
+    const seen = new Map();
+    const once = (key) => {
+      const n = seen.get(key) ?? 0;
+      seen.set(key, n + 1);
+      return n === 0 ? 60 : 0;
+    };
+    const labelLag = (args, side) => {
+      if (args.some((a) => a.startsWith(`${CLAIM}y1.`) && a.endsWith("=1"))) return once(`claim-${side}`);
+      if (lagYield && args.length === 3 && args[2].startsWith(`${CLAIM}y1.`)) return once(`yield-${side}`);
+      return 0;
+    };
+    reset({ sideMs: { a: 40, b: 40 }, labelLag });
+    pairSplits(60);
+    await startPair();
+    pairAsk("y1");
+    const t1 = await waitReply("t1", "y1", 5000);
+    await sleep(600);
+    const first = ["a", "b"].map((side) => claimsOf("y1").find((c) => c.side === side));
+    check(`${name}: 場面を作る（両方が互いの印を見る）`, first.every((c) => marksIn(c?.after, "y1") === 2), JSON.stringify(first.map((c) => c?.after)));
+    const yields = unclaimsOf("y1").slice(0, 2);
+    const none = yields.filter((c) => marksIn(c.after, "y1") === 0).length;
+    check(`${name}: 場面を作る（降りた後に印を見なかった mod の数）`, yields.length === 2 && none === (lagYield ? 2 : 1), JSON.stringify(yields.map((c) => c.after)));
+    check(
+      `${name}: どちらか 1 つだけが処理する`,
+      t1 !== null && splitsFor("y1").length === 1 && repliesOf("y1").length === 1,
+      `結果 ${t1}、pane.split ${splitsFor("y1").length} 回、結果 ${repliesOf("y1").length} 回`,
+    );
+    const rest = Object.keys(labelsOf("t1"));
+    check(`${name}: 依頼と印が残らない`, rest.length === 0, JSON.stringify(rest));
+  });
+}
+
+// 1 つが処理している最中（pane.split に 700 ms）に降りた mod は、処理中の mod の印を見て、引き受け直さない。
+async function casePairYieldWhileServing() {
+  reset({ sideMs: { a: 40, b: 80 } });
+  pairSplits(700);
+  await startPair();
+  const t0 = pairAsk("b1");
+  const t1 = await waitReply("t1", "b1", 5000);
+  await sleep(500);
+  const yields = unclaimsOf("b1");
+  const reply = repliesOf("b1")[0];
+  check("pair-busy: 1 つが処理している間に、もう 1 つが降りる", yields.length === 1 && reply && yields[0].t < reply.t, JSON.stringify(yields));
+  check("pair-busy: 降りた mod は、処理中の mod の印を見る", marksIn(yields[0]?.after, "b1") === 1, JSON.stringify(yields[0]?.after));
+  const claims = claimsOf("b1").map((c) => c.side).sort();
+  check("pair-busy: どちらも引き受けの印を 1 回だけ書く", JSON.stringify(claims) === '["a","b"]', JSON.stringify(claims));
+  check("pair-busy: pane.split は 1 回", t1 !== null && splitsFor("b1").length === 1, `${t1 - t0} ms、${splitsFor("b1").length} 回`);
+  check("pair-busy: 印が残らない", claimKeys("t1").length === 0, JSON.stringify(labelsOf("t1")));
+}
+
+// 引き受け直しが重なり続けても、上限の回数で止まる。どちらも処理せず、自分の印を残さない。依頼は残り、本体が待ちを打ち切って取り下げる。
+async function casePairYieldLimit() {
+  const labelLag = (args) => (args.some((a) => a.startsWith(`${CLAIM}l1.`)) ? 60 : 0);
+  reset({ sideMs: { a: 40, b: 40 }, labelLag });
+  pairSplits(60);
+  await startPair();
+  pairAsk("l1");
+  const done = await waitFor(() => unclaimsOf("l1").filter((c) => c.after).length >= PAIR_CLAIMS * 2, 6000);
+  await sleep(2500); // 次の定期の探索も、引き受け直さない
+  const counts = ["a", "b"].map((side) => claimsOf("l1").filter((c) => c.side === side).length);
+  check(`pair-limit: 引き受けの印を書くのは、どちらも ${PAIR_CLAIMS} 回まで`, done && counts.every((n) => n === PAIR_CLAIMS), JSON.stringify(counts));
+  check("pair-limit: どちらも処理しない", splitsFor("l1").length === 0 && repliesOf("l1").length === 0, `${splitsFor("l1").length} 回`);
+  const keys = Object.keys(labelsOf("t1")).sort();
+  check("pair-limit: 依頼と本体が読む印は残り、mod ごとの印は残らない", JSON.stringify(keys) === JSON.stringify([`${CLAIM}l1`, PENDING, `${REQ}l1`]), JSON.stringify(keys));
+}
+
+// failOnce は、台 side の、pred に合う最初の hc label だけを「書けたのに誤り」にする labelFail を返す。
+function failOnce(side, pred) {
+  let done = false;
+  return (args, s) => {
+    if (done || s !== side || !pred(args)) return false;
+    done = true;
+    return true;
+  };
+}
+
+// 2 台目の引き受けの hc label が書けたのに誤りになり、1 台目がその印を見て降りても、2 台目が次の探索で引き受け直して処理する
+// （PR #796 のレビューの推奨 1）。vi-imitation.claim.<番号> は後に書いた 1 台目のものなので、自分だけの印が残っていることで拾う。
+async function casePairLostClaimReply() {
+  const labelFail = failOnce("b", (args) => args.some((a) => a.startsWith(`${CLAIM}e1.`) && a.endsWith("=1")));
+  reset({ sideMs: { a: 80, b: 40 }, labelFail });
+  pairSplits(60);
+  await startPair();
+  pairAsk("e1");
+  const t1 = await waitReply("t1", "e1", 5000);
+  await sleep(600);
+  const mine = claimsOf("e1").filter((c) => c.side === "b");
+  const first = claimsOf("e1").find((c) => c.side === "a");
+  check(
+    "pair-lost: 場面を作る（2 台目の応答が失われ、1 台目が 2 台目の印を見て降りる）",
+    mine[0]?.failed !== undefined && marksIn(first?.after, "e1") === 2 && unclaimsOf("e1").some((c) => c.side === "a"),
+    JSON.stringify([mine[0]?.failed, first?.after]),
+  );
+  const sides = splitsFor("e1").map((c) => c.side);
+  check("pair-lost: 2 台目だけが引き受け直して処理する", t1 !== null && JSON.stringify(sides) === '["b"]' && repliesOf("e1").length === 1, `結果 ${t1}、${JSON.stringify(sides)}`);
+  if (mine.length > 1) console.log(`info pair-lost: 誤りから引き受け直しの hc label の始まりまで ${mine[1].start - mine[0].failed} ms（1 往復は 80 ms）`);
+  check("pair-lost: 依頼と印が残らない", Object.keys(labelsOf("t1")).length === 0, JSON.stringify(labelsOf("t1")));
+}
+
+// 同じく 2 台目の応答が失われても、1 台目が先に印を書いて処理していれば、2 台目は引き受け直しで 1 台目の印を見て降り、処理しない。
+async function casePairLostClaimReplyWhileServing() {
+  const labelFail = failOnce("b", (args) => args.some((a) => a.startsWith(`${CLAIM}e2.`) && a.endsWith("=1")));
+  reset({ sideMs: { a: 40, b: 60 }, labelFail });
+  pairSplits(1500);
+  await startPair();
+  pairAsk("e2");
+  const t1 = await waitReply("t1", "e2", 6000);
+  await sleep(500);
+  const mine = claimsOf("e2").filter((c) => c.side === "b");
+  const yields = unclaimsOf("e2").filter((c) => c.side === "b");
+  const reply = repliesOf("e2")[0];
+  check(
+    "pair-lost-busy: 場面を作る（1 台目の処理の間に、2 台目の応答が失われ、引き受け直して降りる）",
+    mine.length === 2 && mine[0].failed !== undefined && yields.length === 1 && reply && yields[0].t < reply.t && marksIn(yields[0].after, "e2") === 1,
+    JSON.stringify([mine.map((c) => [c.t, c.failed]), yields.map((c) => c.after), reply?.t]),
+  );
+  const sides = splitsFor("e2").map((c) => c.side);
+  check("pair-lost-busy: 1 台目だけが処理する", t1 !== null && JSON.stringify(sides) === '["a"]' && repliesOf("e2").length === 1, JSON.stringify(sides));
+  check("pair-lost-busy: 依頼と印が残らない", Object.keys(labelsOf("t1")).length === 0, JSON.stringify(labelsOf("t1")));
+}
+
+// 降りる hc label が誤りになった mod は、ほかの mod の様子が分からないので、引き受け直さない（PR #796 のレビューの推奨 3）。
+async function casePairYieldFails() {
+  const labelFail = failOnce("b", (args) => args.length === 3 && args[2].startsWith(`${CLAIM}g1.`) && args[2].endsWith("="));
+  reset({ sideMs: { a: 40, b: 60 }, labelFail });
+  pairSplits(1500);
+  await startPair();
+  pairAsk("g1");
+  const t1 = await waitReply("t1", "g1", 6000);
+  await sleep(500);
+  const yields = unclaimsOf("g1");
+  check("pair-yield-fails: 場面を作る（降りる hc label が誤りになる）", yields.length === 1 && yields[0].side === "b" && yields[0].failed !== undefined, JSON.stringify(yields));
+  const claims = claimsOf("g1").map((c) => c.side).sort();
+  check("pair-yield-fails: 降りた mod は引き受けの印を書き直さない", JSON.stringify(claims) === '["a","b"]', JSON.stringify(claims));
+  check("pair-yield-fails: 1 つだけが処理する", t1 !== null && splitsFor("g1").length === 1, `${splitsFor("g1").length} 回`);
+}
+
+// 新しい mod が印を書いてから読むまでの間に、mod ごとの印を書かない古い mod が vi-imitation.claim.<番号> を上書きしたら、新しい mod は降り、
+// 古い mod だけが処理する（PR #796 のレビューの推奨 3）。
+async function casePairOldModOverwrites() {
+  await sharedCopy();
+  const labelLag = (args, side) => (side === "a" && args.some((a) => a.startsWith(`${CLAIM}o1.`) && a.endsWith("=1")) ? 60 : 0);
+  reset({ sideMs: { a: 40, b: 60 }, labelLag });
+  pairSplits(60);
+  await startPair("main.js", "main_shared.js");
+  pairAsk("o1");
+  const t1 = await waitReply("t1", "o1", 5000);
+  await sleep(600);
+  const mine = claimsOf("o1").filter((c) => c.side === "a");
+  const own = mine[0]?.args.find((a) => a.startsWith(`${CLAIM}o1=`))?.split("=")[1];
+  const seen = mine[0]?.after?.[`${CLAIM}o1`];
+  check("pair-old: 場面を作る（新しい mod が、古い mod に上書きされた印を読む）", !!seen && seen !== own && marksIn(mine[0].after, "o1") === 1, JSON.stringify(mine[0]?.after));
+  const sides = splitsFor("o1").map((c) => c.side);
+  check("pair-old: 古い mod だけが処理し、新しい mod は引き受け直さない", t1 !== null && JSON.stringify(sides) === '["b"]' && mine.length === 1, `${JSON.stringify(sides)}、引き受け ${mine.length} 回`);
+  check("pair-old: 印が残らない", claimKeys("t1").length === 0, JSON.stringify(labelsOf("t1")));
+}
+
+// withdrawAs は、本体の待ちの打ち切り（internal/mux の withdraw）と同じラベルを消す。依頼、結果、引き受けの印と、mod ごとの印である。
+function withdrawAs(term, id) {
+  const marks = Object.keys(labelsOf(term)).filter((k) => k.startsWith(`${CLAIM}${id}.`));
+  setLabels(term, [`${REQ}${id}=`, `${RES}${id}=`, `${CLAIM}${id}=`, ...marks.map((k) => `${k}=`)]);
+}
+
+// 本体が待ちを打ち切った後に、引き受けの印が残らない。打ち切りが引き受けの hc label より先に着く場面と、処理の途中に着く場面を見る。
+async function casePairWithdraw() {
+  reset({ sideMs: { a: 40, b: 60 } });
+  pairSplits(500);
+  await startPair();
+  pairAsk("w1");
+  await waitFor(() => claimsOf("w1").length === 2, 2000); // 引き受けの hc label が着く前
+  check("pair-withdraw: 場面を作る（引き受けの印がまだ書かれていない）", claimKeys("t1").length === 0, JSON.stringify(labelsOf("t1")));
+  withdrawAs("t1", "w1");
+  await sleep(800);
+  check("pair-withdraw: 引き受けより先に打ち切ったら割らない", splitsFor("w1").length === 0, `${splitsFor("w1").length} 回`);
+  check("pair-withdraw: 引き受けより先に打ち切っても印が残らない", claimKeys("t1").length === 0, JSON.stringify(labelsOf("t1")));
+
+  pairAsk("w2");
+  await waitFor(() => splitsFor("w2").length > 0, 3000);
+  withdrawAs("t1", "w2");
+  await waitFor(() => H.replies.has("w2"), 3000);
+  await sleep(500);
+  check("pair-withdraw: 処理の途中に打ち切っても、割るのは 1 回で印が残らない", splitsFor("w2").length === 1 && claimKeys("t1").length === 0, JSON.stringify(labelsOf("t1")));
+}
+
+// 中央のポップアップは今までどおり、両方の mod が引き受けて、それぞれの画面に窓を出す。mod ごとの印を書かない。
+async function casePairPopupUnchanged() {
+  reset({ sideMs: { a: 40, b: 40 } });
+  await startPair();
+  ask("t1", "p1", { op: "popup_show", terminal: "m1/t9" });
+  const t1 = await waitReply("t1", "p1", 5000);
+  await sleep(500);
+  const sides = H.calls.filter((c) => c.args[0] === "openOverlay").map((c) => c.side ?? "a").sort();
+  check("pair-popup: 両方の画面に窓が出る", t1 !== null && JSON.stringify(sides) === '["a","b"]', JSON.stringify(sides));
+  check("pair-popup: mod ごとの印を書かない", claimsOf("p1").every((c) => c.args.length === 3), JSON.stringify(claimsOf("p1").map((c) => c.args)));
+}
+
+// 片方が、印を分けない古い mod でも、結果が返り、印が残らない（二重の処理は残りうる。使い方に、両方に新しい mod を入れると書いた）。
+async function casePairMixed() {
+  await sharedCopy();
+  for (const [fileA, fileB, a, b] of [
+    ["main.js", "main_shared.js", 40, 60],
+    ["main.js", "main_shared.js", 60, 40],
+  ]) {
+    reset({ sideMs: { a, b } });
+    pairSplits(60);
+    await startPair(fileA, fileB);
+    pairAsk("m1");
+    const t1 = await waitReply("t1", "m1", 5000);
+    await sleep(600);
+    check(`pair-mixed ${a}/${b}: 結果が返り、印が残らない`, t1 !== null && splitsFor("m1").length >= 1 && claimKeys("t1").length === 0, JSON.stringify(labelsOf("t1")));
+  }
+}
+
+// mod が 1 つのとき、1 つの依頼の hc の呼び出しの回数と順は、印を分けない写しと同じである。split と resize だけが、引き受けと結果の
+// hc label に自分の印を足し、ほかの op と読めない依頼は、引き受けの印だけを書く。
+async function caseSingleSameCalls() {
+  await sharedCopy();
+  const names = {};
+  for (const file of ["main_shared.js", "main.js"]) {
+    names[file] = {};
+    for (const [id, req] of [
+      ["s1", { op: "split", direction: "right", argv: ["s1"], focus: false }],
+      ["z1", { op: "resize", focus: false, panes: [{ terminal: "t2", cells: 60, now: 90 }, { terminal: "t1", cells: 120, now: 90 }] }],
+      ["f1", { op: "focus", terminal: "t2" }],
+      ["p1", { op: "popup_show", terminal: "m1/t9" }],
+      ["h1", { op: "hello" }],
+      ["x1", null],
+    ]) {
+      reset({ sizes: {}, hcMs: 40 });
+      rowScene({ row: [{ id: "p2", term: "t2", cols: 90 }, { id: "p1", term: "t1", cols: 90 }] });
+      await start(file);
+      const t0 = req ? ask("t1", id, req) : (setLabels("t1", [`${REQ}${id}={`, `${PENDING}=1`]), now());
+      const t1 = await waitReply("t1", id, 5000);
+      if (t1 === null) return check(`single ${file} ${id}: 結果が返る`, false, "5 秒待っても結果が無い");
+      const calls = modCalls(t0, H.replies.get(id));
+      const marks = calls.filter((c) => c.args[0] === "label" && c.args.some((a) => String(a).startsWith(`${CLAIM}${id}.`))).length;
+      names[file][id] = calls.map((c) => callName(c).split(" ").filter((k) => !k.startsWith(`${CLAIM}${id}.`)).join(" "));
+      const want = file === "main.js" && (id === "s1" || id === "z1") ? 2 : 0;
+      check(`single ${file} ${id}: mod ごとの印を書く hc label は ${want} 回`, marks === want, JSON.stringify(calls.map(callName)));
+      check(`single ${file} ${id}: 印が残らない`, claimKeys("t1").length === 0, JSON.stringify(labelsOf("t1")));
+      if (id === "x1") check(`single ${file} x1: 読めない依頼は invalid request`, H.bodies.get(id).error === "invalid request", JSON.stringify(H.bodies.get(id)));
+    }
+  }
+  for (const id of Object.keys(names["main.js"])) {
+    const [was, is] = [names["main_shared.js"][id], names["main.js"][id]];
+    check(`single ${id}: hc の呼び出しの回数と順が同じ`, was.length > 0 && JSON.stringify(was) === JSON.stringify(is), `${JSON.stringify(was)} と ${JSON.stringify(is)}`);
+  }
+}
+
+const PAIR_CASES = [
+  // hc の 1 往復が、両方 80 ms、両方 160 ms、80 ms と 160 ms、160 ms と 80 ms の場面である。
+  pairSplitCase("casePairSplit80", { a: 40, b: 40 }),
+  pairSplitCase("casePairSplit160", { a: 120, b: 120 }),
+  pairSplitCase("casePairSplit80-160", { a: 40, b: 120 }),
+  pairSplitCase("casePairSplit160-80", { a: 120, b: 40 }),
+  pairResizeCase("casePairResize80", { a: 40, b: 40 }),
+  pairResizeCase("casePairResize80-160", { a: 40, b: 120 }),
+  casePairSharedClaimDoubles,
+  pairYieldCase("casePairYieldBoth", false),
+  pairYieldCase("casePairYieldBothTwice", true),
+  casePairYieldWhileServing,
+  casePairYieldLimit,
+  casePairLostClaimReply,
+  casePairLostClaimReplyWhileServing,
+  casePairYieldFails,
+  casePairOldModOverwrites,
+  casePairWithdraw,
+  casePairPopupUnchanged,
+  casePairMixed,
+  caseSingleSameCalls,
+];
+
 const CASES = [
+  ...PAIR_CASES,
   ...RESIZE_CASES,
   ...RESTORE_CASES,
   dragCloseCase("caseRestoreDragMidClose", ["p1", "left", 20]),
