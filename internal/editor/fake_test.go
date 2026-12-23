@@ -22,6 +22,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
 	"github.com/piplupflipper/vi-imitation/internal/rpc"
+	"github.com/piplupflipper/vi-imitation/internal/testenv"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
@@ -63,7 +64,7 @@ func TestMain(m *testing.M) {
 			os.Exit(runFakeExt(os.Args[i+1]))
 		}
 	}
-	os.Exit(m.Run())
+	os.Exit(testenv.Run(m))
 }
 
 // lineRange は、カーソルの行の全体の範囲を返す。
