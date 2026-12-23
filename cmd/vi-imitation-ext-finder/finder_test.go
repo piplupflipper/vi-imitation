@@ -327,7 +327,7 @@ func TestHelpItems(t *testing.T) {
 }
 
 // ヘルプの語の行は、一致した別の言い方を説明の前に出し、一致した文字に色を付ける。別の言い方に一致が無ければ、最初の 1 つを
-// 説明の後に出す。
+// 説明の後に出す。入力の一部だけで探したときは、どの部分で探したかの知らせを返す。
 //
 // req: FR-461
 func TestHelpLabels(t *testing.T) {
@@ -339,15 +339,18 @@ func TestHelpLabels(t *testing.T) {
 		query, want string
 		n           int
 		matched     []string
+		note        string
 	}{
-		{"", "u             アンドゥ（n）  元に戻す  キー", 2, nil},
-		{"取り消", "u             取り消す  アンドゥ（n）  キー", 1, []string{"取り消"}},
-		{"アンドゥ キー", "u             アンドゥ（n）  元に戻す  キー", 1, []string{"アンドゥ", "キー"}},
-		{"minwidth", "lineNumber.minWidth  列の数  設定", 1, []string{"minWidth"}},
+		{"", "u             アンドゥ（n）  元に戻す  キー", 2, nil, ""},
+		{"取り消", "u             取り消す  アンドゥ（n）  キー", 1, []string{"取り消"}, ""},
+		{"アンドゥ キー", "u             アンドゥ（n）  元に戻す  キー", 1, []string{"アンドゥ", "キー"}, ""},
+		{"minwidth", "lineNumber.minWidth  列の数  設定", 1, []string{"minWidth"}, ""},
+		{"変更を取り消す", "u             取り消す  アンドゥ（n）  キー", 1, []string{"取り消す"}, "「取り消す」だけで探した"},
+		{"列数を取り消す", "u             取り消す  アンドゥ（n）  キー", 2, []string{"取り消す"}, "「取り消す」か「列数」だけで探した"},
 	} {
-		out, n := filterHelp(its, tt.query, 1)
-		if n != tt.n || len(out) != 1 || out[0].label != tt.want {
-			t.Errorf("filterHelp(%q) = %d, %+v, want %d, %q", tt.query, n, out, tt.n, tt.want)
+		out, n, note := filterHelp(its, tt.query, 1)
+		if n != tt.n || len(out) != 1 || out[0].label != tt.want || note != tt.note {
+			t.Errorf("filterHelp(%q) = %d, %+v, %q, want %d, %q, %q", tt.query, n, out, note, tt.n, tt.want, tt.note)
 			continue
 		}
 		var matched []string

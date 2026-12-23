@@ -227,6 +227,12 @@ func TestHelpPurposes(t *testing.T) {
 			"定義に移動": "<C-]>", "定義へ移動": "<C-]>", "エラーに移動": "<Space>lj", "変更箇所に移動": "]c",
 			// 打ち消し
 			"保存しない": ":quit", "折り返さない": "lineWrap.enabled",
+			// 止める、切り替える
+			"折り返しをやめる": "lineWrap.enabled", "折り返しを切る": "lineWrap.enabled", "折り返しをオフにする": "lineWrap.enabled",
+			"デバッグを終了": "<Space>dt", "デバッグを止める": "<Space>dt", "補完を止める": "completion.enabled", "補完を無効にする": "completion.enabled",
+			"マクロを止める": "q", "検索を解除": ":nohlsearch", "行番号を切り替える": "lineNumber.show",
+			// 基本の移動
+			"前の行へ": "k", "次の行へ": "j", "コマンドの履歴": "コマンドラインと検索の入力の履歴",
 		} {
 			var top []string
 			for _, m := range ext.MatchHelpWords(ws, query) {
@@ -354,7 +360,7 @@ func TestHelpListRemapped(t *testing.T) {
 			}
 		}
 		for query, want := range map[string]string{
-			"元に戻す": "U", "括弧で囲む": "sa sasa surround-add", "行を切り取る": "dd XX", "切り取り": "d X", "書き換える": "c cc ciw ci( ci\"",
+			"元に戻す": "U", "括弧で囲む": "sa sasa surround-add % di( ci( match-pair", "行を切り取る": "dd XX", "切り取り": "d X", "書き換える": "c cc ciw ci( ci\"",
 			// D と o の言い方は、ノーマルモードの操作のものなので、ビジュアルモードの操作を割り当てたキーには付けない。
 			"行末まで削除": "D", "新しい行": "o",
 		} {

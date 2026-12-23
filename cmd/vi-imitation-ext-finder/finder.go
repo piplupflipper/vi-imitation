@@ -476,6 +476,7 @@ func (p *picker) componentState() (ext.ViewComponent, uint64, bool) {
 	var out []ext.ViewItem
 	shown := map[string]item{}
 	matched := len(items)
+	var note string
 	switch {
 	case p.grep:
 		for _, it := range items[:min(len(items), limit)] {
@@ -484,7 +485,7 @@ func (p *picker) componentState() (ext.ViewComponent, uint64, bool) {
 		}
 	case p.kind == string(ext.ListHelp):
 		var its []item
-		its, matched = filterHelp(items, in.text, limit)
+		its, matched, note = filterHelp(items, in.text, limit)
 		for _, it := range its {
 			out = append(out, ext.ViewItem{ID: it.id, Label: it.label, Highlights: it.spans, Preview: it.preview})
 			shown[it.id] = it
@@ -509,6 +510,8 @@ func (p *picker) componentState() (ext.ViewComponent, uint64, bool) {
 		title += "（読み込み中）"
 	case p.kind == string(ext.ListHelp) && matched == 0:
 		title += "  短い語で試すか、:help 目次"
+	case note != "":
+		title += "  " + note
 	}
 	// プレビューを付ける種類では、候補が届く前（検索の入力が空のとき）から欄を持たせ、最初の候補で窓の幅が変わらないようにする。
 	// ヘルプの語の種類は、本体がその語の説明を出せるときだけ、項目がプレビューを持つ（openEditorList）。

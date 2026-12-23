@@ -29,14 +29,14 @@ func (f *finder) help(_ *server.Buffer, p *ext.CommandExecuteParams, done func()
 }
 
 // filterHelp は、ヘルプの語の候補 items を入力 q で絞り、上位 limit 件を、一致した文字に色を付けて返す。
-// 2 つ目の戻り値は、一致した候補の数である。
-func filterHelp(items []item, q string, limit int) ([]item, int) {
+// 2 つ目の戻り値は、一致した候補の数、3 つ目は、入力の一部だけで探したときに見出しに足す知らせである。
+func filterHelp(items []item, q string, limit int) ([]item, int, string) {
 	words := make([]ext.ListHelpWord, len(items))
 	for i, it := range items {
 		words[i] = *it.help
 	}
 	ms := ext.MatchHelpWords(words, q)
-	n := len(ms)
+	n, note := len(ms), helpPartNote(ms)
 	if limit > 0 && n > limit {
 		ms = ms[:limit]
 	}
@@ -45,7 +45,24 @@ func filterHelp(items []item, q string, limit int) ([]item, int) {
 		out[i] = items[m.Index]
 		out[i].label, out[i].spans = helpLabel(words[m.Index], m.Spans)
 	}
-	return out, n
+	return out, n, note
+}
+
+// helpPartNote は、一致した語 ms が、入力の全体でなく一部だけに一致したもの（ext.HelpWordMatch.Part）で始まるなら、どの部分で探したかの
+// 知らせを返す。「ファイル名を変更」のように対応する操作の無い文で、「変更」だけに一致した語を、目当てと取り違えないようにするためである。
+//
+// req: FR-461
+func helpPartNote(ms []ext.HelpWordMatch) string {
+	if len(ms) == 0 || ms[0].Part == "" {
+		return ""
+	}
+	var parts []string
+	for _, m := range ms {
+		if p := "「" + cleanLabel(m.Part) + "」"; !slices.Contains(parts, p) {
+			parts = append(parts, p)
+		}
+	}
+	return strings.Join(parts, "か") + "だけで探した"
 }
 
 // helpLabel は、ヘルプの語 w の行の表示と、色の範囲を返す。語、一致した別の言い方、説明、種類の順に並べる。

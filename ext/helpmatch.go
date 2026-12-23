@@ -21,6 +21,9 @@ type HelpWordMatch struct {
 	Index int
 	// Spans は、一致した文字の範囲である。
 	Spans []HelpWordSpan
+	// Part は、入力の一部だけに一致したときの、その部分（「ファイル名を変更」の「変更」）である。入力の全体に一致したなら空である。
+	// 一覧を出す側は、最初の語の Part が空でなければ、入力の一部だけで探したことを利用者に知らせる。
+	Part string
 }
 
 // HelpWordSpan は、ヘルプの語の、一致した文字の範囲 1 つである。
@@ -83,7 +86,11 @@ const (
 //  1. 区切った部分のすべてに一致した語
 //  2. 最後の部分（「変更を取り消す」の「取り消す」）だけに一致した語。何をするかは動詞が決めるので、「変更」に一致する c を、
 //     「取り消す」に一致する u より前に出さない
-//  3. 1 と 2 が無ければ、最後の部分を除いた残りに一致した語（「単語を数える」で「単語」）
+//  3. 最後の部分を除いた残り（目的語）だけに一致した語（「単語を数える」で「単語」）。残りが 1 文字（行、字）なら、無関係な語が
+//     並ぶので探さない
+//
+// 最後の部分が、止める、切り替えるという意味の一般の動詞（helpSwitchVerbs）なら、3 を 2 より先にする。「デバッグを止める」の目当ては、
+// 止める物の名前が決めるためである。2 と 3 で足した語は、Part に、一致した部分を持つ。
 //
 // 入力が空白だけなら、すべての語を words の順に返す。
 func MatchHelpWords(words []ListHelpWord, query string) []HelpWordMatch {
@@ -101,16 +108,21 @@ func MatchHelpWords(words []ListHelpWord, query string) []HelpWordMatch {
 	if last == 0 {
 		return found
 	}
-	for _, m := range matchHelpTerms(words, parts[last:]) {
-		if !slices.ContainsFunc(found, func(o HelpWordMatch) bool { return o.Index == m.Index }) {
-			found = append(found, m)
+	halves := [][]string{parts[last:], parts[:last]}
+	if last == 1 && utf8.RuneCountInString(parts[0]) < 2 {
+		halves = halves[:1]
+	} else if helpVerbIn(parts[last], helpSwitchVerbs) {
+		slices.Reverse(halves)
+	}
+	for _, half := range halves {
+		for _, m := range matchHelpTerms(words, half) {
+			if !slices.ContainsFunc(found, func(o HelpWordMatch) bool { return o.Index == m.Index }) {
+				m.Part = strings.Join(half, " ")
+				found = append(found, m)
+			}
 		}
 	}
-	if len(found) > 0 || last == 1 && utf8.RuneCountInString(parts[0]) < 2 {
-		// 1 文字の目的語（行、字）だけでは、無関係な語が並ぶ。
-		return found
-	}
-	return matchHelpTerms(words, parts[:last])
+	return found
 }
 
 // helpParticles は、文を区切る助詞である（helpParts）。
@@ -118,6 +130,18 @@ const helpParticles = "をのにへでが"
 
 // helpWeakVerbs は、何をするかを決めない動詞の、語尾を外した形である。「マクロを使いたい」は「マクロ」だけで探す。
 var helpWeakVerbs = []string{"使う", "使", "使い", "する", "したい", "見る", "見", "やる", "やり", "行う", "行い"}
+
+// helpSwitchVerbs は、止める、切り替えるという意味の一般の動詞の、語尾を外した形である。何を止めるかは、目的語が決める。
+// 「オフにする」「無効にする」は、区切ると「オフ」「無効」になる。
+var helpSwitchVerbs = []string{
+	"止める", "止め", "停止", "中止", "やめる", "やめ", "終了", "終える", "終え", "終わる", "終わ", "切る", "切り", "切",
+	"オフ", "オン", "無効", "有効", "切り替える", "切り替え", "切替", "解除",
+}
+
+// helpVerbIn は、部分 part か、その語尾を外した形が、verbs にあるかを返す。
+func helpVerbIn(part string, verbs []string) bool {
+	return slices.Contains(verbs, part) || slices.ContainsFunc(helpStems(part), func(s string) bool { return slices.Contains(verbs, s) })
+}
 
 // helpParts は、入力の語の列 terms を助詞で区切った部分を返す。やり方を尋ねる終わり（helpUnasked）は、区切る前に外し、
 // 何をするかを決めない動詞（helpWeakVerbs）で終わるなら、それも除く。区切れる語が無ければ空である。
@@ -144,11 +168,8 @@ func helpParts(terms []string) []string {
 	if !split {
 		return nil
 	}
-	if last := parts[len(parts)-1]; len(parts) > 1 {
-		weak := func(s string) bool { return slices.Contains(helpWeakVerbs, s) }
-		if weak(last) || slices.ContainsFunc(helpStems(last), weak) {
-			parts = parts[:len(parts)-1]
-		}
+	if last := len(parts) - 1; last > 0 && helpVerbIn(parts[last], helpWeakVerbs) {
+		parts = parts[:last]
 	}
 	return parts
 }

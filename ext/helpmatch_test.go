@@ -21,6 +21,7 @@ func TestMatchHelpWords(t *testing.T) {
 		{Word: "w", Kind: HelpKindKey, Description: "次の単語の先頭へ（nvo）"},
 		{Word: "W", Kind: HelpKindKey, Description: "次の空白区切りの単語の先頭へ（nvo）"},
 		{Word: "undo.persist", Kind: HelpKindOption, Description: "履歴を、保護した置き場に残し、存続させるか"},
+		{Word: "<Esc>", Kind: HelpKindKey, Description: "ノーマルモードに戻る（vi）", Keywords: []string{"選択を解除"}},
 		{Word: "保存する節", Kind: HelpKindSection, Description: "行を消す入力"},
 	}
 	for _, tt := range []struct{ query, want string }{
@@ -46,12 +47,17 @@ func TestMatchHelpWords(t *testing.T) {
 		{"閉じない", ""},
 		// 助詞の「へ」と「に」は同じである。
 		{"単語の先頭に", "w W"},
-		// 全体の一致が無ければ、助詞で区切り、部分のすべて、最後の部分だけ、最後を除いた残りの順に探す。
+		// 全体の一致が無ければ、助詞で区切り、部分のすべて、最後の部分だけ、最後を除いた残りの順に並べる。
 		{"バッファを保存", ":write :wq 保存する節"},
-		{"タブを消す", "D dd"},
-		{"タブの消し方", "cc"},
+		{"タブを消す", "D dd :wq"},
+		{"タブの消し方", "cc :wq"},
 		{"単語を数えたい", "w W"},
 		{"行を数える", ""},
+		// 止める、切り替えるという意味の動詞なら、残りを先にする。動詞に一致した語も、その後ろに残す。
+		{"履歴を解除", "undo.persist <Esc>"},
+		{"履歴を解除したい", "undo.persist <Esc>"},
+		{"入力をオフにする", "cc"},
+		{"行を解除", "<Esc>"},
 		// 何をするかを決めない動詞は、区切った部分に数えない。
 		{"バッファを使いたい", ":write"},
 		// ひらがな 1 文字が余るところは、助詞でない。
@@ -75,6 +81,18 @@ func TestMatchHelpWords(t *testing.T) {
 		}
 		if s := strings.Join(got, " "); s != tt.want {
 			t.Errorf("MatchHelpWords(%q) = %q, want %q", tt.query, s, tt.want)
+		}
+	}
+	// 入力の一部だけに一致した語は、その部分を持つ。
+	for query, want := range map[string]string{
+		"行を消す": "dd= D= cc=", "タブを閉じる": ":wq=", "タブを消す": "D=消す dd=消す :wq=タブ", "履歴を解除": "undo.persist=履歴 <Esc>=解除",
+	} {
+		var got []string
+		for _, m := range MatchHelpWords(words, query) {
+			got = append(got, words[m.Index].Word+"="+m.Part)
+		}
+		if s := strings.Join(got, " "); s != want {
+			t.Errorf("%s の一致した部分 = %q, want %q", query, s, want)
 		}
 	}
 	// 空の入力では、渡した順のまま返す。
