@@ -453,6 +453,35 @@ func TestFormatMarkdownUsageLinks(t *testing.T) {
 	}
 }
 
+// 強調の記号を組にするときに調べる始まりの数が、記号の並びの数に比例する（#768）。
+// 時間で見ると、遅い機械や負荷のある機械で落ちるので、数で見る。前の始まりを全部調べる実装では、
+// 組にならない記号の並ぶ本文（_a の後に b* など）で、並びの数の 2 乗に比例する数になる。
+func TestPairLooksLinear(t *testing.T) {
+	const n = 5000
+	for name, s := range map[string]string{
+		"_a と b*":    strings.Repeat("_a ", n) + strings.Repeat("b* ", n),
+		"*a と b_":    strings.Repeat("*a ", n) + strings.Repeat("b_ ", n),
+		"3 の倍数の規則":   strings.Repeat("**a ", n) + strings.Repeat("b*c", n),
+		"始まりと終わりの両方": strings.Repeat("a*b**c***d_ _e__ ", n),
+		"組になるもの":     strings.Repeat("*a ", n) + strings.Repeat("a* ", n),
+		"飛ばすもの":      strings.Repeat("*a _b _c d* ", n),
+	} {
+		p := inlineParser{src: s, last: lastBackticks(s)}
+		p.parse()
+		p.pair()
+		marks := 0
+		for _, k := range p.tokens {
+			if k.mark != 0 {
+				marks++
+			}
+		}
+		// 1 つの始まりは、bottomKey ごとに 1 回と、組になるか open から除かれるまでに 1 回しか調べない。
+		if limit := (bottomKeys + 2) * marks; marks < n || p.looked > limit {
+			t.Errorf("%s: 記号の並び %d 個に対して %d 回調べた, want %d 回以下", name, marks, p.looked, limit)
+		}
+	}
+}
+
 // 記号が長く並ぶ本文でも、整形の時間が長さの 2 乗で伸びない。
 func TestFormatMarkdownLongInput(t *testing.T) {
 	for name, s := range map[string]string{
