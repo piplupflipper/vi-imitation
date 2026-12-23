@@ -117,7 +117,9 @@ const (
 	// （Prompt の後に Input）を置く。開いた時点で入力の行にフォーカスを置いてインサートモードにし、出力は最後の行から見せて末尾に追従する。
 	// 入力の行の <CR>（ノーマルモードとインサートモード）で view/select（Item は入力の行の中身。空でも送る）を送り、
 	// 空でない中身を入力の履歴に積んで入力の行を空にする（モードは変えない）。送ったときは出力を末尾へ戻して追従を続ける。
-	// 入力の行は改行を持たず、貼り付けた改行は空白になる。インサートモードの <Up> と <Down> で履歴をたどる。
+	// 入力の行は改行を持たず、貼り付けた改行は空白になる。
+	// 入力の行の <Up> と <Down>（ノーマルモードでは k と j も）で、入力の行の中身で始まる履歴をたどる（FR-471）。ノーマルモードの
+	// これらのキーは、contributes.popupKeys と子の Key（ViewChild.Key）に同じキーがあれば、そちらを先に引く。
 	// 履歴は部品ごとに本体が持ち、閉じたら捨てる。拡張機能は、開き直すときに受けた中身を History で渡す（AppendConsoleHistory）。
 	// インサートモードの <Esc> はノーマルモードへ戻り、閉じない。<C-w>w で出力と入力の行の間でフォーカスを移す。
 	// view/update は出力（Text、Highlights）と Prompt だけを置き換え、Input と History は読まない（利用者が打っているため）。
@@ -164,12 +166,26 @@ func (k ViewKind) ChildKind() bool {
 const ConsoleHistoryMax = 1000
 
 // AppendConsoleHistory は、ViewConsole の入力の履歴 h の末尾に、送った中身 s を積んだ履歴を返す（基本設計 1.4 の「書き足すテキストと
-// 入力の行の組」）。s が空か、直前に積んだものと同じなら積まない。件数が ConsoleHistoryMax を超えたら古いものから捨てる。
+// 入力の行の組」）。s が空なら積まない。h に s と同じ中身があれば、古いほうを消して最も新しい位置へ移す（コマンドラインの履歴と同じ。#769）。
+// 件数が ConsoleHistoryMax を超えたら古いものから捨てる。
 // 本体は view/select を送るたびにこの規則で積む。拡張機能は、view/select で受けた中身を同じ関数で積んでおき、開き直すときに
-// ViewComponent.History で渡すと、本体が閉じる前に持っていた履歴と同じになる。h の後ろの容量を使うことがある（append と同じ）。
+// ViewComponent.History で渡すと、本体が閉じる前に持っていた履歴と同じになる。
+// h の今の要素は書き換えない（同じ中身を消すときは複製する）ので、h を渡した先が読んでいる間に呼んでもよい。
+// h の後ろの容量を使うことはある（append と同じ）。
+//
+// req: FR-471
 func AppendConsoleHistory(h []string, s string) []string {
-	if s == "" || (len(h) > 0 && h[len(h)-1] == s) {
+	if s == "" {
 		return h
+	}
+	if slices.Contains(h, s) {
+		kept := make([]string, 0, len(h))
+		for _, x := range h {
+			if x != s {
+				kept = append(kept, x)
+			}
+		}
+		h = kept
 	}
 	h = append(h, s)
 	if d := len(h) - ConsoleHistoryMax; d > 0 {
@@ -227,7 +243,8 @@ type ViewComponent struct {
 	// view/update で置き換える。
 	Prompt string `json:"prompt,omitempty"`
 	// History は、ViewConsole の入力の履歴の最初の中身（古い順）である（API 0.22.0 で足した）。どの項目も改行を含めない。
-	// ConsoleHistoryMax を超える分は、本体が古いものから捨てる。view/update では読まない。
+	// 本体は AppendConsoleHistory と同じ規則を当て、空の項目と、同じ中身の古いほうと、ConsoleHistoryMax を超える古いものを捨てる。
+	// view/update では読まない。
 	History []string `json:"history,omitempty"`
 	// Complete は、ViewConsole で、入力の行の補完を拡張機能が引き受けることを表す（FR-297。API 0.24.0 で足した）。
 	// 真なら、本体はインサートモードで入力の行が変わるたびと補完のキーで console/complete（ConsoleCompleteParams）を問い合わせ、

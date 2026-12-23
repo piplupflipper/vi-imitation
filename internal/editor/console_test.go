@@ -9,6 +9,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/command"
+	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
@@ -71,10 +72,10 @@ func openConsole(t *testing.T, h *harness) {
 
 // 書き足すテキストと入力の行の組は、開いたら入力の行のインサートモードで始める。<CR> で中身を view/select で知らせ、
 // 空でない中身を履歴に積んで入力の行を空にし、モードを変えない。空の中身の <CR> も知らせる（履歴には積まない）。
-// インサートモードの <Up> と <Down> で履歴をたどり、最後より後へ進むと打ちかけの中身に戻す。
+// インサートモードの <Up> と <Down> で、送った中身と開くときに渡された履歴をたどる。
 // インサートモードの <Esc> はノーマルモードへ戻るだけで閉じない。ノーマルモードの <CR> も送り、中央のポップアップはノーマルモードの <Esc> で閉じる。
 //
-// req: FR-274
+// req: FR-274, FR-471
 func TestConsoleSubmitAndHistory(t *testing.T) {
 	h := start(t, Config{Extensions: fakeSpecs(t)})
 	openConsole(t, h)
@@ -104,26 +105,21 @@ func TestConsoleSubmitAndHistory(t *testing.T) {
 		t.Errorf("空の送信の後の履歴: %q", ci.history)
 	}
 
-	// 打ちかけの中身から履歴をたどり、戻ると打ちかけの中身に戻る。最初より前へは進まない。
-	h.keys("ab<Up>")
+	// 送った中身と、開くときに渡された履歴（h1）をたどり、打った行へ戻る。
+	h.keys("<Up>")
 	h.settle()
 	if ci, _ := h.console(); ci.input != "say hi" || ci.cursor != len("say hi") {
 		t.Errorf("<Up>: %+v", ci)
 	}
-	h.keys("<Up><Up><Up>")
+	h.keys("<Up>")
 	h.settle()
 	if ci, _ := h.console(); ci.input != "h1" {
-		t.Errorf("<Up> の端: %+v", ci)
+		t.Errorf("<Up><Up>: %+v", ci)
 	}
-	h.keys("<Down><Down>")
+	h.keys("<Down><Down>ab")
 	h.settle()
 	if ci, _ := h.console(); ci.input != "ab" {
-		t.Errorf("<Down> で打ちかけの中身へ: %+v", ci)
-	}
-	h.keys("<Down>")
-	h.settle()
-	if ci, _ := h.console(); ci.input != "ab" {
-		t.Errorf("たどっていないときの <Down>: %+v", ci)
+		t.Errorf("<Down> で打った行へ戻って打つ: %+v", ci)
 	}
 
 	// インサートモードの <Esc> は閉じない。ノーマルモードの <CR> も送る。
@@ -321,43 +317,254 @@ func TestConsoleNewlines(t *testing.T) {
 	}
 }
 
-// 履歴から出して直した中身と打ちかけの中身は、さらにたどって戻っても残る。送ったら捨てる（シェルの履歴と同じ）。
-//
-// req: FR-274
-func TestConsoleHistoryEdits(t *testing.T) {
-	h := start(t, Config{})
+// openHistoryConsole は、履歴 hist を持つ組を、拡張機能を使わずに中央のポップアップに開き直す。入力の行のインサートモードで始まる。
+func (h *harness) openHistoryConsole(hist ...string) {
+	h.t.Helper()
 	h.e.do(func() {
-		e := h.e
-		f := e.newComponentFloat(ext.ViewComponent{Kind: ext.ViewConsole, History: []string{"a", "b"}}, "fake")
+		if h.e.float != nil {
+			h.e.closeFloat(false)
+		}
+		f := h.e.newComponentFloat(ext.ViewComponent{Kind: ext.ViewConsole, Text: "1\n2\n3", History: hist}, "")
 		f.center, f.focused = true, true
-		e.openFloat(f)
-		e.startConsoleInsert(f)
-		e.setConsoleInput(f, "draft")
-		e.consoleHistory(f, -1) // b
-		e.setConsoleInput(f, "bX")
-		e.consoleHistory(f, -1) // a
-		if got := f.bs.buf.Line(0); got != "a" {
-			t.Errorf("1 つ前 = %q", got)
-		}
-		e.consoleHistory(f, 1)
-		if got := f.bs.buf.Line(0); got != "bX" {
-			t.Errorf("直した中身へ戻る = %q", got)
-		}
-		e.consoleHistory(f, 1)
-		if got := f.bs.buf.Line(0); got != "draft" {
-			t.Errorf("打ちかけの中身へ戻る = %q", got)
-		}
-		e.consoleHistory(f, -1)
-		e.submitConsole(f)
-		if got := strings.Join(f.con.history, ","); got != "a,b,bX" {
-			t.Errorf("送った後の履歴 = %q", got)
-		}
-		e.consoleHistory(f, -2)
-		if got := f.bs.buf.Line(0); got != "b" {
-			t.Errorf("送った後は直しを捨てる = %q", got)
-		}
-		e.closeFloat(false)
+		h.e.openFloat(f)
+		h.e.startConsoleInsert(f)
 	})
+}
+
+// 入力の行の履歴は、コマンドラインの履歴（internal/command の TestHistoryWalk）と同じ規則で、打った行で始まるものだけをたどる。
+// インサートモードの <Up> と <Down>、ノーマルモードの <Up>、<Down>、k、j のどれでも同じで、たどってもモードを変えない。
+// カーソルの位置では絞り込みを変えない。
+//
+// req: FR-471
+func TestConsoleHistoryWalk(t *testing.T) {
+	h := start(t, Config{})
+	tests := []struct {
+		keys string
+		want string
+		mode command.Mode
+	}{
+		{"ec<Up>", "echo 3", command.ModeInsert},
+		{"ec<Up><Up>", "echo 1", command.ModeInsert},
+		{"ec<Up><Up><Up>", "echo 1", command.ModeInsert}, // 最古で留まる
+		{"ec<Up><Down>", "ec", command.ModeInsert},       // 最新の次は打った行
+		{"ec<Down>", "ec", command.ModeInsert},           // 打った行では何もしない
+		{"<Up><Up>", "eval 2", command.ModeInsert},
+		{"zz<Up>", "zz", command.ModeInsert},
+		{"echo<Left><Left><Up>", "echo 3", command.ModeInsert},
+		// eval 2 を出してから ec に直し、<Up> は eval 2 より古いほうから ec で探す。<Down> は echo 3。
+		{"ev<Up><C-u>ec<Up>", "echo 1", command.ModeInsert},
+		{"ev<Up><C-u>ec<Up><Down>", "echo 3", command.ModeInsert},
+		{"ev<Up><C-u>ec<Up><Down><Down>", "ec", command.ModeInsert},
+		// 直した中身は、離れたら残さない。
+		{"<Up>X<C-u><Up><Down>", "echo 3", command.ModeInsert},
+
+		{"<Esc>k", "echo 3", command.ModeNormal},
+		{"<Esc><Up><Up>", "eval 2", command.ModeNormal},
+		{"ec<Esc>k", "echo 3", command.ModeNormal},
+		{"ec<Esc>kk", "echo 1", command.ModeNormal},
+		{"ec<Esc>kkk", "echo 1", command.ModeNormal},
+		{"ec<Esc>kj", "ec", command.ModeNormal},
+		{"ec<Esc>j", "ec", command.ModeNormal},
+		{"ec<Esc><Up><Up><Down>", "echo 3", command.ModeNormal},
+		{"ec<Esc>0k", "echo 3", command.ModeNormal},
+		// たどる間にカーソルとモードだけを変えても、絞り込みを決め直さない。
+		{"ec<Esc>k0k", "echo 1", command.ModeNormal},
+		{"ec<Up><Esc>k", "echo 1", command.ModeNormal},
+		{"ec<Esc>kA<Up>", "echo 1", command.ModeInsert},
+		{"ev<Esc>kccec<Esc>k", "echo 1", command.ModeNormal},
+		{"ec<Esc>ku", "ec", command.ModeNormal},
+	}
+	for _, tt := range tests {
+		h.openHistoryConsole("echo 1", "eval 2", "echo 3")
+		h.keys(tt.keys)
+		h.settle()
+		ci, _ := h.console()
+		if ci.input != tt.want || ci.mode != tt.mode {
+			t.Errorf("%s = %q（%v）, want %q（%v）", tt.keys, ci.input, ci.mode, tt.want, tt.mode)
+		}
+	}
+	// カーソルは中身の末尾（ノーマルモードなら最後の文字の上）に置く。
+	h.openHistoryConsole("xあ")
+	h.keys("<Up>")
+	h.settle()
+	if ci, _ := h.console(); ci.cursor != len("xあ") {
+		t.Errorf("インサートモードのカーソル = %d", ci.cursor)
+	}
+	h.openHistoryConsole("xあ")
+	h.keys("<Esc>k")
+	h.settle()
+	if ci, _ := h.console(); ci.cursor != len("x") {
+		t.Errorf("ノーマルモードのカーソル = %d", ci.cursor)
+	}
+}
+
+// オペレーター、回数、レジスターの名前の後と、ビジュアルモードと、出力にフォーカスがあるときの k、j、<Up>、<Down> は、履歴をたどらない。
+//
+// req: FR-471
+func TestConsoleHistoryOtherKeys(t *testing.T) {
+	h := start(t, Config{})
+	for _, keys := range []string{"dk", "dj", "d<Up>", "3k", "3j", "2<Up>", `"ak`, "vk", "Vj", "v<Up>", "rk", "<C-w>wk", "<C-w>w<Up>"} {
+		h.openHistoryConsole("one", "two")
+		h.keys("ab<Esc>" + keys)
+		h.settle()
+		ci, _ := h.console()
+		want := "ab"
+		if keys == "rk" {
+			want = "ak"
+		}
+		if ci.input != want {
+			t.Errorf("%s の後の入力の行 = %q, want %q", keys, ci.input, want)
+		}
+		if ci.outFocus && ci.outLine != 1 {
+			t.Errorf("%s の後の出力のカーソルの行 = %d, want 1", keys, ci.outLine)
+		}
+	}
+}
+
+// 設定の keymap で j と k に別の操作を割り当てていても、入力の行では打ったキーのまま届いて履歴をたどる。出力では割り当てた操作が働く。
+// 右辺をキーの列で書いた割り当て（"k": "gk"）は、展開した後の g と k が届くので、たどらない。
+//
+// req: FR-471
+func TestConsoleHistoryKeymap(t *testing.T) {
+	h := start(t, Config{KeymapActions: map[string]map[string]string{
+		"normal": {"j": "display-down", "k": "display-up", "<Down>": "display-down", "<Up>": "display-up"},
+	}})
+	for _, tt := range []struct{ keys, want string }{
+		{"<Esc>k", "two"},
+		{"<Esc>kk", "one"},
+		{"<Esc>kkj", "two"},
+		{"<Esc><Up><Up><Down>", "two"},
+		{"o<Esc>kj", "o"},
+	} {
+		h.openHistoryConsole("one", "two")
+		h.keys(tt.keys)
+		h.settle()
+		if ci, _ := h.console(); ci.input != tt.want {
+			t.Errorf("%s = %q, want %q", tt.keys, ci.input, tt.want)
+		}
+	}
+	h.keys("<C-w>wkk")
+	h.settle()
+	if ci, _ := h.console(); !ci.outFocus || ci.outLine != 0 || ci.input != "o" {
+		t.Errorf("出力の k: %+v", ci)
+	}
+
+	h = start(t, Config{Keymap: map[string]map[string]string{"normal": {"j": "gj", "k": "gk"}}})
+	h.openHistoryConsole("one", "two")
+	h.keys("ab<Esc>kj")
+	h.settle()
+	if ci, _ := h.console(); ci.input != "ab" || ci.mode != command.ModeNormal {
+		t.Errorf("展開した k: %+v", ci)
+	}
+	// <Up> は展開しないので、たどれる。
+	h.keys("0D<Up>")
+	h.settle()
+	if ci, _ := h.console(); ci.input != "two" {
+		t.Errorf("k を展開する設定の <Up>: %+v", ci)
+	}
+}
+
+// 送った中身は、同じ中身があれば最も新しい位置へ移す。送ったら、次は最も新しい履歴からたどり直す。
+// 開くときに渡された履歴にも同じ規則を当てる（1 件ずつ積んだのと同じ並びになる）。
+//
+// req: FR-471
+func TestConsoleHistoryPush(t *testing.T) {
+	h := start(t, Config{})
+	h.openHistoryConsole("a", "", "b", "a", "c")
+	history := func() string {
+		ci, _ := h.console()
+		return strings.Join(ci.history, ",")
+	}
+	if got := history(); got != "b,a,c" {
+		t.Fatalf("開いたときの履歴 = %q", got)
+	}
+	h.keys("<Up><Up><Up><CR>")
+	h.settle()
+	if got := history(); got != "a,c,b" {
+		t.Errorf("古い履歴を送った後 = %q", got)
+	}
+	h.keys("<Up><Up>")
+	h.settle()
+	if ci, _ := h.console(); ci.input != "c" {
+		t.Errorf("送った後の <Up><Up> = %q", ci.input)
+	}
+
+	var many, want []string
+	for i := range 3 * ext.ConsoleHistoryMax {
+		s := fmt.Sprint(i * i % 2503)
+		if i%10 == 0 {
+			s = ""
+		}
+		many = append(many, s)
+		want = ext.AppendConsoleHistory(want, s)
+	}
+	if got := initialConsoleHistory(many); len(got) != ext.ConsoleHistoryMax || !slices.Equal(got, want) {
+		t.Errorf("開くときの規則が、1 件ずつ積んだときと違う: %d 件と %d 件", len(got), len(want))
+	}
+}
+
+// マクロに記録した履歴のキーは、ノーマルモードでもインサートモードでも、再生した時点の履歴をたどる。
+//
+// req: FR-471
+func TestConsoleHistoryMacro(t *testing.T) {
+	for _, macro := range []string{"k<CR>", "<Up><CR>", "i<Up><CR><Esc>"} {
+		h := start(t, Config{})
+		h.openHistoryConsole("a", "b")
+		h.keys("<Esc>qq" + macro + "q")
+		h.keys("inew<CR>a<CR><Esc>")
+		h.settle()
+		if ci, _ := h.console(); strings.Join(ci.history, ",") != "b,new,a" {
+			t.Fatalf("%s: 再生の前の履歴 = %q", macro, ci.history)
+		}
+		// 記録したときの b ではなく、今の最も新しい a を送る（並びは変わらない）。次に k で 1 つ前を呼び出す。
+		h.keys("@qkk")
+		h.settle()
+		if ci, _ := h.console(); strings.Join(ci.history, ",") != "b,new,a" || ci.input != "new" {
+			t.Errorf("%s: 再生の後 = %+v", macro, ci)
+		}
+	}
+}
+
+// 拡張機能が contributes.popupKeys で宣言したキーは、履歴をたどるキーより先に引く。
+//
+// req: FR-471
+func TestConsoleHistoryPopupKeys(t *testing.T) {
+	h := start(t, Config{Extensions: fakeSpecs(t)})
+	openConsole(t, h)
+	h.e.do(func() {
+		h.e.popupKeys["fake"] = append(h.e.popupKeys["fake"], popupKeyBinding{keys: []editcmd.Key{editcmd.Rune('k')}, id: "fake.k"})
+	})
+	h.keys("<Esc>k")
+	h.waitSeen("key=fake.k")
+	if ci, _ := h.console(); ci.input != "" {
+		t.Errorf("popupKeys の k の後の入力の行 = %q", ci.input)
+	}
+	h.keys("<Up>")
+	h.settle()
+	if ci, _ := h.console(); ci.input != "h1" {
+		t.Errorf("<Up> の後の入力の行 = %q", ci.input)
+	}
+}
+
+// 補完の一覧を出している間の <Up> と <Down> は候補を選び、一覧を閉じた後は履歴をたどる。
+//
+// req: FR-471, FR-297
+func TestConsoleHistoryWithMenu(t *testing.T) {
+	h := startComplete(t)
+	h.keys("al old<CR>al")
+	h.waitMenu("alpha,alps")
+	h.keys("<Up>")
+	if mi := h.cmenu(); mi.input != "al" || mi.items == "" || mi.selected < 0 {
+		t.Fatalf("一覧を出している間の <Up>: %+v", mi)
+	}
+	h.keys("<C-e><Up>")
+	if mi := h.cmenu(); mi.input != "al old" || mi.items != "" {
+		t.Errorf("一覧を閉じた後の <Up>: %+v", mi)
+	}
+	h.keys("<Down>")
+	if mi := h.cmenu(); mi.input != "al" || mi.items != "" {
+		t.Errorf("続く <Down>: %+v", mi)
+	}
 }
 
 // 出力を上へ動かして読み返した後でも、入力の行で送ると出力を末尾へ戻して追従を続ける（PR #415 のレビューの裁定要 2）。

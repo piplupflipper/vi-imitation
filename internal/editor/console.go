@@ -43,16 +43,25 @@ type consoleState struct {
 	outFocus bool
 	// prompt は、入力の行の前置きである。
 	prompt string
-	// history は、入力の履歴（古い順）である。histPos はたどっている位置で、len(history) ならたどっていない（打ちかけの中身）。
+	// history は、入力の履歴（古い順）である。同じ中身は 1 つだけ持つ（ext.AppendConsoleHistory）。walk は、それをたどっている状態である。
 	history []string
-	histPos int
-	// histEdits は、たどっている間に直した中身を、履歴の位置ごとに覚えたものである。len(history) の位置は打ちかけの中身である。
-	// 送るまで保ち、送ったら捨てる（シェルの履歴と同じ。PR #415 のレビューの推奨 3）。履歴そのものは書き換えない。
-	histEdits map[int]string
+	walk    consoleWalk
 	// complete は、入力の行の補完を持ち主の拡張機能が引き受けること（ext.ViewComponent.Complete。FR-297）を表す。開いたときに決める。
 	// comp は、その補完の状態である（consolecomplete.go）。
 	complete bool
 	comp     consoleCompletion
+}
+
+// consoleWalk は、組の入力の行で履歴をたどっている状態である（consoleHistory。FR-471）。
+// 履歴は送ったときにだけ変わり、送ったら作り直すので（submitConsole）、位置はたどっている間ずれない。
+type consoleWalk struct {
+	// pos は、呼び出している履歴の位置である。len(history) なら、打った行にいる。
+	pos int
+	// look は、前方一致で絞り込む文字列である。looking が false なら決めておらず、次にたどるときの入力の行にする。
+	look    string
+	looking bool
+	// shown は、最後にたどった後の入力の行である。次にたどるときの入力の行がこれと違えば、利用者が直したとして、絞り込みを決め直す。
+	shown string
 }
 
 // consoleInputName と consoleOutputName は、書き足すテキストと入力の行の組の入力の行と出力のバッファの名前（ステータス行に出る）である（仮）。
@@ -64,17 +73,13 @@ const (
 
 // newConsoleFloat は、書き足すテキストと入力の行の組 c を中身にした部品を作る（FR-274）。開くのは呼び出し側である。
 // 出力のカーソルは最後の行に置き、末尾から見せて追従させる。入力の行のカーソルは中身の末尾に置く。
-// 履歴は c.History の新しい方から ext.ConsoleHistoryMax 件を持つ。
+// 履歴は c.History に積む規則を当てたもの（initialConsoleHistory）を持つ。
 //
 // req: FR-274
 func (e *Editor) newConsoleFloat(c ext.ViewComponent, extID string) *floatState {
 	f := &floatState{floatContent: &floatContent{kind: floatConsole, input: c.Input}, ext: extID, title: c.Title, scratch: true}
-	h := c.History
-	if d := len(h) - ext.ConsoleHistoryMax; d > 0 {
-		h = h[d:]
-	}
-	con := &consoleState{prompt: c.Prompt, history: slices.Clone(h), complete: c.Complete}
-	con.histPos = len(con.history)
+	con := &consoleState{prompt: c.Prompt, history: initialConsoleHistory(c.History), complete: c.Complete}
+	con.walk.pos = len(con.history)
 	con.comp = newConsoleCompletion(c.Input)
 	f.con = con
 	f.bs = e.newPopupBuffer(consoleInputName, c.Input, "", false)
@@ -88,6 +93,28 @@ func (e *Editor) newConsoleFloat(c ext.ViewComponent, extID string) *floatState 
 	con.out.state.SetCursor(buffer.Position{Line: con.out.buf.LineCount() - 1})
 	f.textEOL = len(c.Text) > 0 && c.Text[len(c.Text)-1] == '\n'
 	return f
+}
+
+// initialConsoleHistory は、組を開くときに拡張機能が渡した履歴 h（古い順）を、1 件ずつ ext.AppendConsoleHistory で積んだときと同じ
+// 並びにして返す（FR-471）。空の項目を除き、同じ中身は最も新しいものだけを残し、新しい方から ext.ConsoleHistoryMax 件を持つ。
+// 渡される件数に上限が無いので、1 件ずつ積まずに、新しい方から 1 回で選ぶ。
+//
+// req: FR-471
+func initialConsoleHistory(h []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range slices.Backward(h) {
+		if s == "" || seen[s] {
+			continue
+		}
+		if len(out) == ext.ConsoleHistoryMax {
+			break
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	slices.Reverse(out)
+	return out
 }
 
 // setConsoleContent は、書き足すテキストと入力の行の組 f への view/update（部品 c）を当てる（FR-274）。
@@ -143,7 +170,8 @@ var (
 // consoleKey は、書き足すテキストと入力の行の組 f の入力の行で受けたキー k を、組の操作として扱えれば扱い、true を返す（FR-274）。
 //
 //   - <CR>（ノーマルモードとインサートモード）: 入力の行の中身を送る（submitConsole）
-//   - インサートモードの <Up>、<Down>: 入力の履歴の前と後の中身を入力の行に入れる（consoleHistory。nvim-dap の REPL の既定のキー）
+//   - インサートモードの <Up>、<Down>: 入力の履歴をたどる（consoleHistory。FR-471。nvim-dap の REPL の既定のキー）。
+//     ノーマルモードでたどるキーは、拡張機能のキーを先に引いた後に扱う（consoleNormalKey）
 //   - インサートモードの <BS>、<Del>、<Left>、<Right>: 結合文字を前の文字と一緒に 1 文字として扱う（input/ask の問いの入力と同じ）。
 //     State は 1 つのキーで 1 つの符号位置を消すか動くので、結合文字の分だけ同じキーを held で前に足し、State に続けて解釈させる。
 //     held は KeyHook の取り決めで、k と一緒にマクロに記録したキーではないので、再生でも同じく足す
@@ -195,6 +223,27 @@ func (e *Editor) consoleKey(f *floatState, k editcmd.Key, insert bool) (bool, []
 	return false, slices.Repeat([]editcmd.Key{k}, n-1)
 }
 
+// consoleNormalKey は、書き足すテキストと入力の行の組 f の入力の行の、ノーマルモードのキー k が履歴をたどるキー（<Up> と k で前、
+// <Down> と j で後）ならたどり、true を返す（FR-471）。入力の行は 1 行なので、これらのキーの上下の移動は使わない。
+//
+// 打ったキーそのもので見分けるので、設定の keymap で j と k に別の操作（display-down と display-up）を割り当てていても同じくたどる。
+// 右辺をキーの列で書いた割り当て（"j": "gj"）は、ここへ来る前に展開されて g から始まる列になるので、たどらない。
+// オペレーターと回数の後（dk、3k）とビジュアルモードでは State がここを呼ばず（command.State.KeyHook）、"a の後では呼び出し側
+// （floatKey）が呼ばない。拡張機能の popupKeys と子の Key に同じキーがあれば、呼び出し側がそちらを先に引く。
+//
+// req: FR-471
+func (e *Editor) consoleNormalKey(f *floatState, k editcmd.Key) bool {
+	switch k {
+	case consoleUp, editcmd.Rune('k'):
+		e.consoleHistory(f, -1)
+	case consoleDown, editcmd.Rune('j'):
+		e.consoleHistory(f, 1)
+	default:
+		return false
+	}
+	return true
+}
+
 // consoleOutputKey は、書き足すテキストと入力の行の組 f の出力（フォーカスを移したとき）で受けたキー k を扱い、扱ったら true を返す。
 // ノーマルモードの contributes.popupKeys のキー（view/key の Item は入力の行の中身）と、ノーマルモードの <Esc>（中央のポップアップなら閉じ、
 // 分割したペインでは閉じない）だけを扱い、ほかのキー（移動、検索、ヤンク、ビジュアルモード）は出力のバッファの State が解釈する（FR-71）。
@@ -220,20 +269,21 @@ func (e *Editor) consoleOutputKey(f *floatState, k editcmd.Key, insert bool) (bo
 
 // submitConsole は、書き足すテキストと入力の行の組 f の入力の行の中身を送る（FR-274）。
 // 中身が変わっていれば先に input/change で知らせてから、view/select（Item は中身。空でも送る）を送る。
-// 空でない中身を履歴の末尾に積み（直前と同じなら積まない。ext.AppendConsoleHistory）、履歴をたどる位置を戻し、入力の行を空にする。
+// 空でない中身を履歴に積み（同じ中身があれば最も新しい位置へ移す。ext.AppendConsoleHistory）、履歴をたどる状態を作り直し、
+// 入力の行を空にする。
 // モードは変えない（インサートモードなら続けて打てる）。
 // 出力のカーソルを最後の行へ戻して末尾への追従を続ける。出力を上へ動かして読み返した後に送っても、送った結果（返事）が見えるように
 // するためである（PR #415 のレビューの裁定要 2 へのオーケストレータの決め。FR-272 の、利用者が上へ動かしている間は追従しない規則の例外）。
 // 改行を持たない入力の行の中身をそのまま送る（consoleInputText の取り決め。改行を保つ形にするときは、ここで戻す）。
 //
-// req: FR-274
+// req: FR-274, FR-471
 func (e *Editor) submitConsole(f *floatState) {
 	e.notifyInputChange(f)
 	text := f.bs.buf.Line(0)
 	e.notifyView(f, ext.MethodViewSelect, ext.ViewSelectParams{View: ext.ViewID(f.id), Item: text, Child: f.child})
 	con := f.con
 	con.history = ext.AppendConsoleHistory(con.history, text)
-	con.histPos, con.histEdits = len(con.history), nil
+	con.walk = consoleWalk{pos: len(con.history)}
 	e.setConsoleInput(f, "")
 	out := con.out
 	last := out.buf.LineCount() - 1
@@ -241,33 +291,40 @@ func (e *Editor) submitConsole(f *floatState) {
 	f.followHeld = false
 }
 
-// consoleHistory は、書き足すテキストと入力の行の組 f の入力の行に、入力の履歴の d 件先（-1 は前、1 は後）の中身を入れる（FR-274）。
-// 離れる位置の今の中身を覚えておき（打ちかけの中身と、履歴から出して直した中身。consoleState.histEdits）、その位置へ戻ると覚えた中身を出す。
-// 送るまで覚え、履歴そのものは書き換えない（シェルの履歴と同じ）。最初より前と、たどっていないときの後へは進まない。
-// カーソルは中身の末尾に置く。
+// consoleHistory は、書き足すテキストと入力の行の組 f の入力の行で、履歴を d の向き（-1 は古いほう、1 は新しいほう）へ 1 つたどる
+// （FR-471）。規則はコマンドラインの履歴（command.State の walkHistory。FR-447）と同じである。
 //
-// req: FR-274
+// 絞り込む文字列は、最初にたどるときの入力の行の全体である（前方一致）。カーソルの位置では変えない（ノーマルモードのカーソルは最後の
+// 文字の上にあり、カーソルより前で絞ると最後の文字が落ちるため）。呼び出した行を直した後は、直した後の行で絞り込み直し、探す位置は
+// 今たどっている位置から続ける。直したかは、最後にたどった後の中身と比べて決める（カーソルとモードだけを変えたときと、直して元の
+// 中身に戻したときは、直していないとする）。
+//
+//   - 古いほう: 絞り込む文字列で始まる、今の位置より古い最も新しい履歴を入れる。無ければ何もしない（最古の履歴に留まる）
+//   - 新しいほう: 絞り込む文字列で始まる、今の位置より新しい最も古い履歴を入れる。無ければ、絞り込む文字列（打った行）に戻る。
+//     打った行にいるときは何もしない
+//
+// モードは変えず、カーソルは中身の末尾に置く（ノーマルモードなら最後の文字の上）。
+//
+// req: FR-471
 func (e *Editor) consoleHistory(f *floatState, d int) {
 	con := f.con
+	w := &con.walk
+	if cur := f.bs.buf.Line(0); !w.looking || cur != w.shown {
+		w.look, w.looking, w.shown = cur, true, cur
+	}
 	n := len(con.history)
-	pos := con.histPos + d
-	if pos < 0 || pos > n || pos == con.histPos {
+	pos := w.pos + d
+	for pos >= 0 && pos < n && !strings.HasPrefix(con.history[pos], w.look) {
+		pos += d
+	}
+	if pos < 0 || pos > n {
 		return
 	}
-	cur := f.bs.buf.Line(0)
-	if con.histPos >= n || cur != con.history[con.histPos] {
-		if con.histEdits == nil {
-			con.histEdits = map[int]string{}
-		}
-		con.histEdits[con.histPos] = cur
-	} else {
-		delete(con.histEdits, con.histPos)
-	}
-	con.histPos = pos
-	text, ok := con.histEdits[pos]
-	if !ok && pos < n {
+	text := w.look
+	if pos < n {
 		text = con.history[pos]
 	}
+	w.pos, w.shown = pos, text
 	e.setConsoleInput(f, text)
 }
 

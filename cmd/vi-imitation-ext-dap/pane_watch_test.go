@@ -515,7 +515,7 @@ func TestPaneRepl(t *testing.T) {
 	h.toggleUI()
 	p = h.waitPane()
 	c := childOf(t, p.params.Component, secRepl)
-	if !slices.Equal(c.History, []string{"x", "multi", "bad", "big", "x = 5", "x"}) || !strings.Contains(c.Text, "> x = 5\n5\n") {
+	if !slices.Equal(c.History, []string{"multi", "bad", "big", "x = 5", "x"}) || !strings.Contains(c.Text, "> x = 5\n5\n") {
 		t.Errorf("reopened repl = history %q, text %q", c.History, c.Text)
 	}
 	h.stopAndWait()

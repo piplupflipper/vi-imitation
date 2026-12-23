@@ -1673,7 +1673,8 @@ Placement が PaneCenter（center） のときと、端末多重化ソフトの�
 - `prompt`（`string`、省ける）: ViewConsole（console） の入力の行の前に置く前置き（"> " など）である（API 0.22.0 で足した）。改行を含めない。空なら置かない。
   view/update で置き換える。
 - `history`（`[]string`、省ける）: ViewConsole（console） の入力の履歴の最初の中身（古い順）である（API 0.22.0 で足した）。どの項目も改行を含めない。
-  ConsoleHistoryMax（1000） を超える分は、本体が古いものから捨てる。view/update では読まない。
+  本体は AppendConsoleHistory と同じ規則を当て、空の項目と、同じ中身の古いほうと、ConsoleHistoryMax（1000） を超える古いものを捨てる。
+  view/update では読まない。
 - `complete`（`bool`、省ける）: ViewConsole（console） で、入力の行の補完を拡張機能が引き受けることを表す（API 0.24.0 で足した）。
   真なら、本体はインサートモードで入力の行が変わるたびと補完のキーで console/complete（ConsoleCompleteParams）を問い合わせ、
   返った候補を補完の候補の一覧に出す。開いたとき（popup/open、pane/open、切り替えの部品の新しい子）だけ読み、
@@ -1706,7 +1707,9 @@ JSON の文字列である。
   （Prompt の後に Input）を置く。開いた時点で入力の行にフォーカスを置いてインサートモードにし、出力は最後の行から見せて末尾に追従する。
   入力の行の <CR>（ノーマルモードとインサートモード）で view/select（Item は入力の行の中身。空でも送る）を送り、
   空でない中身を入力の履歴に積んで入力の行を空にする（モードは変えない）。送ったときは出力を末尾へ戻して追従を続ける。
-  入力の行は改行を持たず、貼り付けた改行は空白になる。インサートモードの <Up> と <Down> で履歴をたどる。
+  入力の行は改行を持たず、貼り付けた改行は空白になる。
+  入力の行の <Up> と <Down>（ノーマルモードでは k と j も）で、入力の行の中身で始まる履歴をたどる。ノーマルモードの
+  これらのキーは、contributes.popupKeys と子の Key（ViewChild.Key）に同じキーがあれば、そちらを先に引く。
   履歴は部品ごとに本体が持ち、閉じたら捨てる。拡張機能は、開き直すときに受けた中身を History で渡す（AppendConsoleHistory）。
   インサートモードの <Esc> はノーマルモードへ戻り、閉じない。<C-w>w で出力と入力の行の間でフォーカスを移す。
   view/update は出力（Text、Highlights）と Prompt だけを置き換え、Input と History は読まない（利用者が打っているため）。
