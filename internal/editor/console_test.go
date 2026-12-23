@@ -399,18 +399,27 @@ func TestConsoleHistoryWalk(t *testing.T) {
 }
 
 // オペレーター、回数、レジスターの名前の後と、ビジュアルモードと、出力にフォーカスがあるときの k、j、<Up>、<Down> は、履歴をたどらない。
+// 絞り込みに当たる履歴が前にも後にもある位置（ab 2）で打つので、どちらの向きにたどっても入力の行が変わる。
 //
 // req: FR-471
 func TestConsoleHistoryOtherKeys(t *testing.T) {
 	h := start(t, Config{})
-	for _, keys := range []string{"dk", "dj", "d<Up>", "3k", "3j", "2<Up>", `"ak`, "vk", "Vj", "v<Up>", "rk", "<C-w>wk", "<C-w>w<Up>"} {
-		h.openHistoryConsole("one", "two")
-		h.keys("ab<Esc>" + keys)
+	for _, keys := range []string{
+		"dk", "dj", "d<Up>", "d<Down>", "3k", "3j", "2<Up>", "2<Down>", `"ak`, `"aj`, `"a<Up>`, `"a<Down>`,
+		"vk", "vj", "v<Up>", "v<Down>", "Vk", "Vj", "rk", "<C-w>wk", "<C-w>w<Up>",
+	} {
+		h.openHistoryConsole("ab 1", "ab 2", "ab 3")
+		h.keys("ab<Esc>kk")
+		h.settle()
+		if ci, _ := h.console(); ci.input != "ab 2" {
+			t.Fatalf("%s の前の入力の行 = %q, want %q", keys, ci.input, "ab 2")
+		}
+		h.keys(keys)
 		h.settle()
 		ci, _ := h.console()
-		want := "ab"
+		want := "ab 2"
 		if keys == "rk" {
-			want = "ak"
+			want = "ab k"
 		}
 		if ci.input != want {
 			t.Errorf("%s の後の入力の行 = %q, want %q", keys, ci.input, want)
@@ -450,17 +459,22 @@ func TestConsoleHistoryKeymap(t *testing.T) {
 	}
 
 	h = start(t, Config{Keymap: map[string]map[string]string{"normal": {"j": "gj", "k": "gk"}}})
-	h.openHistoryConsole("one", "two")
-	h.keys("ab<Esc>kj")
+	h.openHistoryConsole("ab one", "ab two")
+	h.keys("ab<Esc>k")
 	h.settle()
 	if ci, _ := h.console(); ci.input != "ab" || ci.mode != command.ModeNormal {
 		t.Errorf("展開した k: %+v", ci)
 	}
 	// <Up> は展開しないので、たどれる。
-	h.keys("0D<Up>")
+	h.keys("<Up><Up>")
 	h.settle()
-	if ci, _ := h.console(); ci.input != "two" {
-		t.Errorf("k を展開する設定の <Up>: %+v", ci)
+	if ci, _ := h.console(); ci.input != "ab one" {
+		t.Errorf("k を展開する設定の <Up><Up>: %+v", ci)
+	}
+	h.keys("j")
+	h.settle()
+	if ci, _ := h.console(); ci.input != "ab one" || ci.mode != command.ModeNormal {
+		t.Errorf("展開した j: %+v", ci)
 	}
 }
 
