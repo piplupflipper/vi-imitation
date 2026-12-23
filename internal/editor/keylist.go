@@ -93,6 +93,7 @@ func keyPurpose(r keyRow) (purpose, order int, ok bool) {
 // 同じ操作を同じモードで行う行（h と <Left>、guu と gugu）は 1 つの組にまとめる。出どころと説明文の違う行はまとめない。
 // 設定の keymap が上書きした行は、一部のモードだけの上書きでも、ほかの行とまとめない。<CR> は設定の keymap を通すので（selectKeyRow）、
 // 上書きした先がキーごとに違うと、組の最初のキーでは、選んだキーと違う動きになるためである。
+// 設定の keymap の項目を通って元の操作になる行（keyRow.Via）も、項目がキーごとに違うのでまとめない。
 //
 // req: FR-463
 func groupKeyRows(rows []keyRow) []keyGroup {
@@ -143,7 +144,7 @@ func groupKeyRows(rows []keyRow) []keyGroup {
 			groups, merged = append(groups, keyGroup{title: title}), map[keyMergeKey]int{}
 		}
 		g := &groups[len(groups)-1]
-		if p.row.Overridden == 0 && len(p.row.Keys) > 0 {
+		if p.row.Overridden == 0 && len(p.row.Via) == 0 && len(p.row.Keys) > 0 {
 			k := mergeKeyOf(p.row)
 			if i, ok := merged[k]; ok {
 				g.entries[i] = append(g.entries[i], p.row)
@@ -156,7 +157,7 @@ func groupKeyRows(rows []keyRow) []keyGroup {
 	return groups
 }
 
-// keyMergeKey は、1 行にまとめられる行（同じ操作を同じモードで行い、同じ説明の行）で等しくなる値である。上書きの無い行だけを比べる。
+// keyMergeKey は、1 行にまとめられる行（同じ操作を同じモードで行い、同じ説明の行）で等しくなる値である。設定の keymap が関わらない行だけを比べる。
 // dd と d は Kind と Ref が同じなので、Line も比べる。設定の keymap の右辺のキーの列は、Description に入っている。
 type keyMergeKey struct {
 	kind              input.BindingKind

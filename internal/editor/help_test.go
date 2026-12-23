@@ -482,8 +482,9 @@ func TestKeyListLineKeys(t *testing.T) {
 	}
 }
 
-// 設定で d と gq に元と同じ操作を割り当て直すと、本体の dd、gqq、gqgq の行にも、d と gq の行と同じ上書きの印が付く。
-// 別のキー（X）に delete を割り当てただけなら、本体の dd は効いたままなので付かない（PR #760 のレビューの推奨 1）。
+// 設定で d と gq に元と同じ操作を割り当て直すと、本体の dd、gqq、gqgq の行にも、d と gq の行と同じ印が付く。
+// 打つと元と同じ操作になるので、「優先」ではなく、設定の項目を通ることを書く（PR #780 の再レビューの必須 1）。
+// 別のキー（X）に delete を割り当てただけなら、本体の dd は設定を通らないので付かない（PR #760 のレビューの推奨 1）。
 //
 // req: FR-456
 func TestKeyListLineKeysSameAction(t *testing.T) {
@@ -494,9 +495,11 @@ func TestKeyListLineKeysSameAction(t *testing.T) {
 		_, text := h.listText()
 		return text
 	}
-	const mark = "（設定の keymap が優先）"
+	const mark = "（設定の gq を通る）"
 	text := list(map[string]string{"d": "delete", "gq": "format"}, "d")
-	for _, want := range []string{"\ndd  n  本体  行を消す" + mark, "\ndd  n  設定  行を消す"} {
+	for _, want := range []string{
+		"\nd   n  本体  消す（設定の d を通る）", "\nd   n  設定  消す", "\ndd  n  本体  行を消す（設定の d を通る）", "\ndd  n  設定  行を消す",
+	} {
 		if !strings.Contains(text+"\n", want+"\n") {
 			t.Errorf("d = delete: list lacks %q:\n%s", want, text)
 		}

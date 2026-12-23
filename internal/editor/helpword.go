@@ -151,15 +151,19 @@ func (s *helpSource) addKeys(e *Editor) {
 		}
 	}
 	rank := func(r keyRow) int {
+		n := 3 // どのモードでも、設定が上書きした
 		switch works := r.Modes &^ r.Overridden; {
 		case works&input.MapNormal != 0:
-			return 0
+			n = 0
 		case works&input.MapVisual != 0:
-			return 1
+			n = 1
 		case works != 0 || r.Modes == 0:
-			return 2
+			n = 2
 		}
-		return 3 // どのモードでも、設定が上書きした
+		if n *= 2; len(r.Via) > 0 {
+			n++ // 通る設定の行を先に置く
+		}
+		return n
 	}
 	for _, rows := range s.keys {
 		slices.SortStableFunc(rows, func(a, b keyRow) int { return rank(a) - rank(b) })
@@ -519,9 +523,8 @@ func (e *Editor) keyEntry(s *helpSource, label string, r keyRow) helpEntry {
 		}
 	}
 	h.add("使い方", e.keyUsage(s, label, r)...)
-	if text := e.keyNote(s, label, r); helpPlain(text) != h.desc {
-		h.add("補足", helpSentences(text)...)
-	}
+	h.add("補足", newSentences(helpSentences(e.keyNote(s, label, r)), h.desc)...)
+	h.add("設定", viaText(r.Via, r.Modes))
 	switch r.Source {
 	case sourceUser:
 		h.add("出どころ", "設定の `keymap`")
@@ -747,19 +750,25 @@ func (e *Editor) isKeyList(label string) bool {
 }
 
 // splitOperator は、キーの列の表記 label が、オペレーターと対象を組み合わせた列（ciw）なら、2 つの登録に分けて返す（input.Keymap.SplitOperator）。
-func (e *Editor) splitOperator(label string) (input.OperatorSplit, bool) {
+func (e *Editor) splitOperator(label string) (keyCombo, bool) {
 	ks, err := editcmd.ParseKeysLeader(label, e.leader)
 	if err != nil {
-		return input.OperatorSplit{}, false
+		return keyCombo{}, false
 	}
 	x, ok := e.keymap.SplitOperator(ks)
-	if ok && e.remap != nil {
-		// 右辺をキーの列で書いた設定（"c": "x"、"ciw": "…"）は、操作の表に無いので、別に見る。
-		for _, m := range e.remap.maps[mapNormal] {
-			x.Overridden = x.Overridden || hasKeyPrefix(ks, m.lhs)
-		}
+	if !ok {
+		return keyCombo{}, false
 	}
-	return x, ok
+	works, via := e.keyEffects().combo(ks, x)
+	x.Overridden = !works
+	return keyCombo{OperatorSplit: x, via: via}, true
+}
+
+// keyCombo は、オペレーターと対象を組み合わせた列である。Overridden は、設定の keymap のために、打ってもそのとおりの操作に
+// ならないことを表す。via は、通ってその操作になる、設定の項目である。
+type keyCombo struct {
+	input.OperatorSplit
+	via *keyVia
 }
 
 // comboEntry は、オペレーターと対象を組み合わせた列（ciw、d$）の説明を、2 つのキーの説明を合わせて作る。
@@ -784,6 +793,9 @@ func (e *Editor) comboEntry(s *helpSource, label string) (helpEntry, bool) {
 	parts := helpWords([]string{op, target})
 	parts[0].note, parts[1].note = opDesc, targetDesc
 	h.addItems("組み合わせ", parts)
+	if x.via != nil {
+		h.add("設定", viaText([]keyVia{*x.via}, input.MapNormal))
+	}
 	// 同じ対象を取る、ほかのよく使うオペレーター。
 	var others []string
 	for _, o := range []string{"d", "c", "y", "gu"} {
@@ -1350,6 +1362,19 @@ func helpSentences(md string) []string {
 func helpPlain(md string) string {
 	md = strings.ReplaceAll(mdLink.ReplaceAllString(md, "$1"), "`` ", "")
 	return strings.ReplaceAll(strings.ReplaceAll(md, " ``", ""), "`", "")
+}
+
+// newSentences は、補足の文 ss（Markdown）から、1 行の説明 desc を繰り返すだけの文を除く。
+// 説明の一部を抜き出した文（「出力の欄を閉じる」に対する「欄を閉じる」）と、末尾の（LSP）、（DAP）だけが違う文も、繰り返しとみなす。
+func newSentences(ss []string, desc string) []string {
+	bare := func(s string) string {
+		s = helpPlain(s)
+		for _, kind := range []string{"（LSP）", "（DAP）"} {
+			s = strings.TrimSuffix(s, kind)
+		}
+		return s
+	}
+	return slices.DeleteFunc(slices.Clone(ss), func(s string) bool { return strings.Contains(bare(desc), bare(s)) })
 }
 
 // listHelpWords は、:help で引ける語の一覧（editor/list の help。FR-148）を返す。同じ語は最初の 1 つだけにする。

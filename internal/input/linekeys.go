@@ -33,7 +33,7 @@ func (m *Keymap) LineBindings() (active, overridden []Binding) {
 		b.Keys, b.Modes, b.Description, b.Line = keys, MapNormal, lineDescription(b), true
 		*dst = append(*dst, b)
 	}
-	base := m.withoutUser()
+	base := m.Defaults()
 	for _, b := range base.bindings {
 		// 設定が同じ操作を割り当て直したオペレーターは、読んだ結果（readsAsLine）では元の登録と見分けられないので、登録で見る。
 		op, _ := m.Lookup(MapNormal, b.Keys)
@@ -80,7 +80,7 @@ func (m *Keymap) SplitOperator(keys []editcmd.Key) (OperatorSplit, bool) {
 	if s, ok := m.splitOperator(keys); ok {
 		return s, true
 	}
-	s, ok := m.withoutUser().splitOperator(keys)
+	s, ok := m.Defaults().splitOperator(keys)
 	s.Overridden = ok
 	return s, ok
 }
@@ -130,8 +130,9 @@ func (m *Keymap) targetOf(op Binding, rest []editcmd.Key) (Binding, bool) {
 	return Binding{}, false
 }
 
-// withoutUser は、利用者の設定の割り当て（User）を除き、それが取り除いた登録を戻したキーマップを返す。
-func (m *Keymap) withoutUser() *Keymap {
+// Defaults は、利用者の設定の割り当て（User）を除き、それが取り除いた登録を戻したキーマップを返す。
+// 設定の下でもキーが元の操作になるかを、設定が無いときの結果と比べて決めるのに使う（internal/editor の keyEffects）。
+func (m *Keymap) Defaults() *Keymap {
 	out := NewKeymap()
 	for _, b := range slices.Concat(m.bindings, m.overridden) {
 		if !b.User {

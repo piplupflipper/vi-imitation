@@ -8,7 +8,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
-	"github.com/piplupflipper/vi-imitation/internal/command/ex"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
@@ -110,10 +109,36 @@ func (e *Editor) openHelp(word string) error {
 	case ok:
 		e.showHelp(p)
 		return nil
-	case e.keyWord(word):
+	case e.unboundKey(word):
 		return fmt.Errorf("E149: %s のヘルプがありません（割り当てのあるキーの一覧に無いキーです）", word)
 	}
 	return fmt.Errorf("E149: %s のヘルプがありません", word)
+}
+
+// unboundKey は、説明の無い語 word が、割り当ての無いキー（L、<leader>zz）だと言えるかを返す。
+// 式 のような ASCII でない 1 文字は、キーの列として書いたとは読めないので除く。<Esc> のように、操作の表に無くても決まった場面で
+// 働くキーもあるので、docs/usage.md に書いてある <…> のキーも除く。
+func (e *Editor) unboundKey(word string) bool {
+	if !e.keyWord(word) {
+		return false
+	}
+	if utf8.RuneCountInString(word) == 1 {
+		return word[0] < utf8.RuneSelf
+	}
+	d := e.helpSource().usage
+	return e.helpKeyLine(d, word, 0, len(d.lines)) < 0
+}
+
+// helpKeyLine は、文書 d の行 from から to の手前までの、キー word を ` で囲んで書いた最初の行を返す。無ければ -1 である。
+func (e *Editor) helpKeyLine(d *helpDoc, word string, from, to int) int {
+	label := e.normalizeHelpKey(word)
+	i := slices.IndexFunc(d.parsed[from:to], func(l helpMDLine) bool {
+		return slices.ContainsFunc(l.spans, func(s string) bool { return strings.HasPrefix(s, "<") && e.normalizeHelpKey(s) == label })
+	})
+	if i < 0 {
+		return -1
+	}
+	return from + i
 }
 
 // keyWord は、語 word が、キーとしてしか読めない語（1 文字の L か、<F5>、<leader>zz のように <…> で始まるもの）かを返す。
@@ -133,8 +158,9 @@ func (e *Editor) keyWord(word string) bool {
 
 // helpPage は、語 word の 1 画面を作る。窓には触らない。次の順に探し、無ければ false を返す。
 //
-//  1. ヘルプの語（helpEntries）: 語の説明。キーとしてしか読めない語（keyWord）は、ここに無ければ、2 と 3 を探さない
-//  2. 文書の節の印の語（helpWordsMark。dap、>>）と、節の名前: その節
+//  1. ヘルプの語（helpEntries）: 語の説明
+//  2. 文書の節の印の語（helpWordsMark。dap、>>）と、節の名前: その節。印の語がキー（操作の表に無いが、決まった場面で働く <C-g>）なら、
+//     節の中の、そのキーを書いた行。キーとしてしか読めない語（keyWord）は、印の語に無ければ、節の名前と 3 を探さない
 //  3. 文書の中の語（helpDoc.find）: 語のある節の、その行。語で始まるヘルプの語（:help reg）が見つかれば、その語の説明
 //
 // req: FR-459
@@ -146,11 +172,20 @@ func (e *Editor) helpPage(word string) (*helpPage, bool) {
 	if es := e.helpEntries(word); len(es) > 0 {
 		return &helpPage{ref: helpRef{word: word}, title: es[0].name, entries: es}, true
 	}
-	if e.keyWord(word) {
-		return nil, false
+	key := e.keyWord(word)
+	mark := word
+	if key {
+		mark = e.normalizeHelpKey(word)
 	}
-	if is := s.marks[word]; len(is) > 0 {
-		return e.pageOf(helpRef{doc: usagePath, line: s.usage.headings[is[0]].Line})
+	if is := s.marks[mark]; len(is) > 0 {
+		line := s.usage.headings[is[0]].Line
+		if from, to := s.usage.section(is[0]); key {
+			line = max(line, e.helpKeyLine(s.usage, word, from, to))
+		}
+		return e.pageOf(helpRef{doc: usagePath, line: line})
+	}
+	if key {
+		return nil, false
 	}
 	if i, ok := s.usage.headingNamed(word); ok {
 		return e.pageOf(helpRef{doc: usagePath, line: s.usage.headings[i].Line})
@@ -296,53 +331,61 @@ var (
 	helpPrevLinkKey = editcmd.MustParseKeys("<S-Tab>")[0]
 )
 
+// helpMoveKey は、k が、ヘルプの中の移動のキー（<Tab>、<S-Tab>、<C-o>、<C-i>）かを返す。
+func helpMoveKey(k editcmd.Key) bool {
+	return k == helpBackKey || k == helpForwardKey || k == helpNextLinkKey || k == helpPrevLinkKey
+}
+
+// helpTyped は、利用者が打ったキー k を、設定の keymap で展開せずにヘルプの窓へ渡すかを返す（handleKey）。
+// ヘルプの中の移動のキーは、設定が別の操作を割り当てていても、ヘルプの中では移動にするためである。
+// 設定の左辺の途中（g<Tab> の g の後）と、State がキーの列の途中のときは渡さない。
+//
+// req: FR-460
+func (e *Editor) helpTyped(k editcmd.Key) bool {
+	return helpMoveKey(k) && e.helpFloat() != nil && !e.remap.pendingKeys() && (e.helpCounting() || e.mapMode() == mapNormal)
+}
+
+// helpCounting は、ヘルプの窓が、移動のキーの前の回数を預かっているか（helpKey）を返す。
+func (e *Editor) helpCounting() bool {
+	f := e.helpFloat()
+	return f != nil && len(f.count) > 0
+}
+
 // helpKey は、ヘルプの窓 f のノーマルモードのキー k を、次のとおりに扱い、扱ったら true を返す（floatKey）。
 //
 //   - <CR>、<C-]>: カーソルの下のリンクか語を開く（followHelp）
 //   - <C-o>、<C-i>: 前に見ていたところ、次に見ていたところへ移る。<C-i> は、<Tab> と区別して送る端末でだけ届く
 //   - <Tab>、<S-Tab>: 次、前のリンクか語へ移る。端では反対の端へ回る
+//   - 回数の数字: 預かる。続くキーが移動のキー（<C-o>、<C-i>、<Tab>、<S-Tab>）なら、その数だけ移る。ほかのキーなら、
+//     預かった数字を 2 つ目の戻り値で返し、State が今までどおり回数として読む
+//
+// 移動のキーと回数は、利用者が打ったものだけを扱う。設定の keymap が別のキー（gt）を <Tab> に展開したときは、State に渡し、
+// ヘルプの外と同じ動き（次のタブへ移る）にする。
 //
 // req: FR-460
-func (e *Editor) helpKey(f *floatState, k editcmd.Key) bool {
+func (e *Editor) helpKey(f *floatState, k editcmd.Key) (bool, []editcmd.Key) {
+	typed := !f.bs.state.KeyMapped()
+	if typed && isCountKey(k, len(f.count) > 0) {
+		f.count = append(f.count, k)
+		return true, nil
+	}
+	held, n := f.count, popupKeyCount(f.count)
+	f.count = nil
 	switch {
-	case slices.Contains(helpOpenKeys, k):
+	case typed && k == helpBackKey:
+		e.travelHelp(f, -n)
+	case typed && k == helpForwardKey:
+		e.travelHelp(f, n)
+	case typed && k == helpNextLinkKey:
+		e.moveHelpLink(f, n)
+	case typed && k == helpPrevLinkKey:
+		e.moveHelpLink(f, -n)
+	case len(held) == 0 && slices.Contains(helpOpenKeys, k):
 		e.followHelp(f)
-	case k == helpBackKey:
-		e.travelHelp(f, -1)
-	case k == helpForwardKey:
-		e.travelHelp(f, 1)
-	case k == helpNextLinkKey:
-		e.moveHelpLink(f, 1)
-	case k == helpPrevLinkKey:
-		e.moveHelpLink(f, -1)
 	default:
-		return false
+		return false, held
 	}
-	return true
-}
-
-// navigateHelp は、ヘルプの窓のバッファ bs で、State が解釈した移動 a（回数を付けた 3<Tab> と 2<C-o>。navigator.Navigate）を、
-// ヘルプの中の移動として行い、移った後のカーソルと true を返す。ヘルプの窓でないか、ヘルプの中の移動でなければ false を返す。
-// 回数の後のキーは State がキーの列の途中として読むので、helpKey へは来ない。ここで受けないと、次のタブへ移ってヘルプが閉じるか、
-// ジャンプリストを戻る。
-//
-// req: FR-460
-func (e *Editor) navigateHelp(bs *bufferState, a ex.Action) (buffer.Position, bool) {
-	f := e.helpFloat()
-	if f == nil || f.bs != bs {
-		return buffer.Position{}, false
-	}
-	switch {
-	case a.Kind == ex.ActionJump:
-		e.travelHelp(f, a.Count)
-	case a.Kind == ex.ActionBuffer && a.Buffer == ex.BufferNext:
-		e.moveHelpLink(f, a.Count)
-	case a.Kind == ex.ActionBuffer && a.Buffer == ex.BufferPrev:
-		e.moveHelpLink(f, -a.Count)
-	default:
-		return buffer.Position{}, false
-	}
-	return f.bs.state.Cursor(), true
+	return true, nil
 }
 
 // moveHelpLink は、窓 f のカーソルを、n 個先（負なら前）のリンクか語へ移す。端では反対の端へ回る。

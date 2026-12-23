@@ -362,10 +362,12 @@ type keyRow struct {
 	RHS []editcmd.Key
 	// Description は、説明文である。
 	Description string
-	// Overridden は、利用者のキーマップが、同じキーの列かその手前の部分（s に対する sa など）を割り当てていて、
-	// この行の操作が効かないモードの集合である。0 なら上書きされていない。
-	// キーマップの展開は次のキーを待たないので、手前の部分を割り当てると、続くキーは打てなくなる（docs/usage.md。#233）。
+	// Overridden は、利用者のキーマップのために、キーを打ってもこの行の操作にならないモードの集合である（keyEffects.judge）。
+	// 0 なら、どのモードでも効く。キーマップの展開は次のキーを待たないので、手前の部分（sa に対する s）を割り当てると、
+	// 続くキーは打てなくなる（docs/usage.md。#233）。右辺がオペレーターで終わる項目（"d": "\"_d" の後の dd）では、続くキーも効く。
 	Overridden input.MapMode
+	// Via は、利用者のキーマップの項目を通って、この行の操作になるモードと、その項目である。
+	Via []keyVia
 }
 
 // openKeyList は、接頭辞 prefix で始まるキーと、分類 group（input.KeyGroupLSP など。空なら無し）の操作のキーの一覧を出す。
@@ -462,94 +464,47 @@ func (e *Editor) keyRows(group string, prefix []editcmd.Key) []keyRow {
 }
 
 // parserKeyRows は、Parser が表を引く前に読むキー（回数、レジスター、マクロ、ドットリピート。input.ParserKeys）の行を返す。
-//
-// これらのキーも、設定の keymap が割り当てれば効かなくなるので、効かないモードを Overridden に入れる（ほかの行と同じ。collectKeyRows）。
-//
-//   - 右辺をキーの列で書いた設定は、Parser より前に展開するので、同じキーか、その手前の部分（do に対する d）を割り当てたモードで効かない。
-//     qa のような長い列を割り当てても、qb は記録を始めるので、q は効くとみなす。{回数} は、1 から 9 のすべてを割り当てたときだけ効かない
-//   - 右辺に操作の ID を書いた設定は、do と dp と、その手前の d に割り当てたときに効かない（q や " には割り当てられない。
-//     input.Keymap.Bind）。d に元と同じ delete を割り当て直したときは、続く o と p を今までどおり読むので効く
+// これらのキーも、設定の keymap が割り当てれば効かなくなるので、ほかの行と同じく判定する（keyEffects.parserRows）。
 //
 // req: FR-90
-func (e *Editor) parserKeyRows() []keyRow {
+func (e *Editor) parserKeyRows() []keyRow { return slices.Clone(e.keyEffects().parser) }
+
+// collectKeyRows は、接頭辞 prefix で始まるキーと、分類 group の操作のキーの行を、登録した順（keyEffects.collectRows）に返す。
+// group が空でなければ、その分類の LSP か DAP の操作のキー（K、gq、<C-]> など）も、接頭辞で始まらなくても出す
+// （input.ProviderGroup。#227 のオーケストレータの決定）。
+//
+// req: FR-90, FR-456
+func (e *Editor) collectKeyRows(group string, prefix []editcmd.Key) []keyRow {
 	var rows []keyRow
-	for _, k := range input.ParserKeys() {
-		row := keyRow{Label: k.Keys, Modes: k.Modes, Description: k.Description}
-		seqs := []string{helpArgCut(k.Keys)}
-		if seqs[0] == "" {
-			seqs = strings.Split("123456789", "")
+	for _, r := range e.keyEffects().rows {
+		if hasKeyPrefix(r.Keys, prefix) || group != "" && r.Ref.Provider() && input.ProviderGroup(r.Ref.ID) == group {
+			rows = append(rows, r)
 		}
-		for mode, mm := range map[mapMode]input.MapMode{mapNormal: input.MapNormal, mapVisual: input.MapVisual} {
-			// works は、どれかのキーの列が、今も Parser に届くことを表す。
-			works := slices.ContainsFunc(seqs, func(s string) bool {
-				keys := editcmd.MustParseKeys(s)
-				return !slices.ContainsFunc(e.userLHS(mode), func(lhs []editcmd.Key) bool { return hasKeyPrefix(keys, lhs) }) &&
-					(mm != input.MapNormal || !e.userAction(keys))
-			})
-			if !works {
-				row.Overridden |= k.Modes & mm
-			}
-		}
-		rows = append(rows, row)
 	}
 	return rows
 }
 
-// userLHS は、設定の keymap のうち、右辺をキーの列で書いた項目の、モード mode の左辺を返す。
-func (e *Editor) userLHS(mode mapMode) [][]editcmd.Key {
-	if e.remap == nil {
-		return nil
-	}
-	var out [][]editcmd.Key
-	for _, m := range e.remap.maps[mode] {
-		out = append(out, m.lhs)
-	}
-	return out
-}
-
-// userAction は、設定の keymap が、ノーマルモードの 2 つのキーの列 keys（do、dp）か、その最初のキー（d）に別の操作か Ex コマンドを
-// 割り当てたために、keys が元の操作にならないかを返す。
-func (e *Editor) userAction(keys []editcmd.Key) bool {
-	if len(keys) != 2 {
-		return false
-	}
-	if b, ok := e.keymap.Lookup(input.MapNormal, keys); ok && b.User {
-		return true
-	}
-	b, ok := e.keymap.Lookup(input.MapNormal, keys[:1])
-	return ok && b.User && (!b.Ref.Builtin() || b.Ref.ID != "delete")
-}
-
-// collectKeyRows は、接頭辞 prefix で始まるキーと、分類 group の操作のキーの行を、登録した順
-// （本体の操作の表、拡張機能の宣言、行を対象にするキー、設定が取り除いた既定のキー、設定の keymap の順）に返す。
+// collectRows は、キーの一覧の行を、登録した順
+// （本体の操作の表、拡張機能の宣言、行を対象にするキー、設定が取り除いた既定のキー、設定の keymap の順）に作る。
 //
 // 行は次の 2 つから作る。
 //
 //   - キーマップ（本体の既定のキー、LSP と DAP の既定のキー、拡張機能の contributes のキー）と、オペレーターを重ねて行を対象にするキー
 //     （dd、guu、gugu。input.Keymap.LineBindings。出どころはオペレーターの登録と同じ。FR-456）。説明は input.Binding.Description で、
-//     拡張機能の項目に説明文が無ければ操作の ID を出す。group が空でなければ、その分類の LSP か DAP の操作のキー（K、gq、<C-]> など）も、
-//     接頭辞で始まらなくても出す（input.ProviderGroup。#227 のオーケストレータの決定）
+//     拡張機能の項目に説明文が無ければ操作の ID を出す
 //   - 利用者のキーマップ（設定の keymap）。右辺をキーの列で書いた項目の説明は展開先のキーの列である。説明文を書く項目は設定に足していない（仮）。
 //     右辺に操作の ID を書いた項目（input.Binding.User。FR-126）はキーマップに登録してあり、出どころを「設定」、説明を操作の表の説明文にする。
-//     その項目が取り除いた既定のキー（input.Keymap.Overridden）は、取り除いたモードを Overridden にして出す
+//     その項目が取り除いた既定のキー（input.Keymap.Overridden）も、取り除いたモードの行にして出す
 //
-// 利用者のキーマップが本体か拡張機能のキーと同じキーの列か、その手前の部分を同じモードで割り当てていれば、その行の Overridden に
-// そのモードを入れる（効くのは利用者のキーマップ。#233）。
+// 利用者のキーマップのために元の操作にならないモードを Overridden に、項目を通って元の操作になるモードを Via に入れる（judge。#233、#757）。
 //
 // req: FR-90, FR-456
-func (e *Editor) collectKeyRows(group string, prefix []editcmd.Key) []keyRow {
+func (t *keyEffects) collectRows() []keyRow {
 	var rows []keyRow
-	user := map[input.MapMode][][]editcmd.Key{
-		input.MapNormal: e.userLHS(mapNormal), input.MapVisual: e.userLHS(mapVisual), input.MapInsert: e.userLHS(mapInsert),
-	}
-	lineActive, lineOverridden := e.keymap.LineBindings()
-	overridden := append(e.keymap.Overridden(), lineOverridden...)
-	bindings := slices.Concat(e.keymap.Bindings(), lineActive, overridden)
+	lineActive, lineOverridden := t.current.LineBindings()
+	overridden := append(t.current.Overridden(), lineOverridden...)
+	bindings := slices.Concat(t.current.Bindings(), lineActive, overridden)
 	for i, b := range bindings {
-		inGroup := group != "" && b.Ref.Provider() && input.ProviderGroup(b.Ref.ID) == group
-		if !hasKeyPrefix(b.Keys, prefix) && !inGroup {
-			continue
-		}
 		row := keyRow{
 			Keys: b.Keys, Label: editcmd.KeysString(b.Keys), Modes: b.Modes,
 			Kind: b.Kind, Ref: b.Ref, Line: b.Line, Description: b.Description,
@@ -564,38 +519,25 @@ func (e *Editor) collectKeyRows(group string, prefix []editcmd.Key) []keyRow {
 				row.Description = b.Ref.ID
 			}
 		}
-		if i >= len(bindings)-len(overridden) {
-			// 設定の keymap の操作が取り除いた登録（input.Keymap.Overridden）。取り除いたモードでは設定が効く。
-			row.Overridden = b.Modes
-		}
-		for mm, lhss := range user {
-			if b.Modes&mm != 0 && slices.ContainsFunc(lhss, func(lhs []editcmd.Key) bool { return hasKeyPrefix(b.Keys, lhs) }) {
-				row.Overridden |= mm
-			}
-		}
+		row.Overridden, row.Via = t.judge(b, i >= len(bindings)-len(overridden))
 		rows = append(rows, row)
 	}
-	if r := e.remap; r != nil {
-		for _, mode := range []mapMode{mapNormal, mapVisual, mapInsert, mapCommandLine} {
-			for _, m := range r.maps[mode] {
-				if !hasKeyPrefix(m.lhs, prefix) {
-					continue
-				}
-				row := keyRow{
-					Keys: m.lhs, Label: editcmd.KeysString(m.lhs), Source: sourceUser, RHS: m.rhs,
-					Description: "→ " + editcmd.KeysString(m.rhs), CommandLine: mode == mapCommandLine,
-				}
-				switch mode {
-				case mapNormal:
-					row.Modes = input.MapNormal
-				case mapVisual:
-					row.Modes = input.MapVisual
-				case mapInsert:
-					row.Modes = input.MapInsert
-				case mapNone, mapCommandLine:
-				}
-				rows = append(rows, row)
+	for _, mode := range []mapMode{mapNormal, mapVisual, mapInsert, mapCommandLine} {
+		for _, m := range t.remap.maps[mode] {
+			row := keyRow{
+				Keys: m.lhs, Label: editcmd.KeysString(m.lhs), Source: sourceUser, RHS: m.rhs,
+				Description: "→ " + editcmd.KeysString(m.rhs), CommandLine: mode == mapCommandLine,
 			}
+			switch mode {
+			case mapNormal:
+				row.Modes = input.MapNormal
+			case mapVisual:
+				row.Modes = input.MapVisual
+			case mapInsert:
+				row.Modes = input.MapInsert
+			case mapNone, mapCommandLine:
+			}
+			rows = append(rows, row)
 		}
 	}
 	return rows
@@ -657,16 +599,23 @@ func (r keyRow) modeColumn() string {
 // 設定のコマンドラインモードの行は Modes が 0 で、上書きされない。
 func (r keyRow) fullyOverridden() bool { return r.Modes != 0 && r.Overridden == r.Modes }
 
-// describe は、行の説明文に、設定の keymap が上書きした行なら、その印を付けて返す。
+// describe は、行の説明文に、設定の keymap が上書きした行と、設定の keymap の項目を通って効く行なら、その印を付けて返す。
 func (r keyRow) describe() string {
+	var notes []string
 	switch {
 	case r.fullyOverridden():
-		return r.Description + "（設定の keymap が優先）"
+		notes = append(notes, "設定の keymap が優先")
 	case r.Overridden != 0:
 		// 一部のモードだけを上書きしたとき（{"normal": {"gq": …}} の gq の n）は、上書きしたモードを書く（#233）。
-		return r.Description + fmt.Sprintf("（%s では設定の keymap が優先）", modeLetters(r.Overridden))
+		notes = append(notes, modeLetters(r.Overridden)+" では設定の keymap が優先")
 	}
-	return r.Description
+	for _, v := range r.Via {
+		notes = append(notes, viaNote(v, r.Modes))
+	}
+	if len(notes) == 0 {
+		return r.Description
+	}
+	return r.Description + "（" + strings.Join(notes, "、") + "）"
 }
 
 // hasKeyPrefix は、keys が prefix で始まるかを返す。

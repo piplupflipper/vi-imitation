@@ -11,6 +11,7 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/docs"
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
 	"github.com/piplupflipper/vi-imitation/internal/input"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
@@ -253,7 +254,7 @@ func fieldText(h helpEntry, label string) string {
 // req: FR-459
 func TestHelpKeyNotes(t *testing.T) {
 	const (
-		down, up   = "見た目の行で 1 行下へ", "見た目の行で 1 行上へ"
+		down, up   = "その数の見た目の行だけ下へ", "その数の見た目の行だけ上へ"
 		obtain     = "カーソルの差分を、相手の内容で置き換える"
 		hover, def = "識別子の説明をポップアップで出す", "定義へ移動する"
 		diffs      = "2 つのファイルを見比べる"
@@ -297,8 +298,13 @@ func TestHelpKeyNotes(t *testing.T) {
 				last := es[len(es)-1]
 				if tt.dead != "" {
 					check("既定の説明", last, tt.dead)
-					if !strings.HasSuffix(last.warning, overriddenKey) {
-						t.Errorf("既定の説明の知らせ = %q", last.warning)
+					// 同じ操作の割り当て直しでは、打つと元と同じ操作になるので、効かないと書かず、設定を通ることを書く。
+					same := tt.live == tt.dead
+					via := slices.ContainsFunc(es, func(en helpEntry) bool {
+						return fieldText(en, "設定") == "keymap の "+tt.word+" を通って、この操作になる"
+					})
+					if same && (last.warning != "" || !via) || !same && (!strings.HasSuffix(last.warning, overriddenKey) || via) {
+						t.Errorf("既定の説明の知らせ = %q、設定を通る説明 = %v", last.warning, via)
 					}
 				}
 			})
@@ -384,6 +390,112 @@ func TestHelpParserKeysOverridden(t *testing.T) {
 	}
 }
 
+// 設定が手前のキーを割り当てていても、打つと元と同じ操作になるキーには、効かないと書かない（PR #780 の再レビューの必須 1）。
+// 設定のある本体と無い本体で同じキーを打ち、結果が同じかどうかが、ヘルプとキーの一覧の判定と一致することを確かめる。
+//
+// req: FR-459, FR-90
+func TestHelpKeyEffects(t *testing.T) {
+	keys := func(lhs, rhs string) Config {
+		return Config{Keymap: map[string]map[string]string{"normal": {lhs: rhs}}}
+	}
+	visual := func(lhs, rhs string) Config {
+		return Config{Keymap: map[string]map[string]string{"visual": {lhs: rhs}}}
+	}
+	action := func(lhs, id string) Config {
+		return Config{KeymapActions: map[string]map[string]string{"normal": {lhs: id}}}
+	}
+	const n, v = input.MapNormal, input.MapVisual
+	type result struct {
+		text, message string
+		cursor        buffer.Position
+		mode          command.Mode
+	}
+	typed := func(t *testing.T, cfg Config, ks string) (*harness, result) {
+		cfg.WorkDir = writeFiles(t, map[string]string{"a.txt": "abc def ghi\nsecond line\nthird line\n"})
+		h := start(t, cfg, "a.txt")
+		h.keys("w" + ks)
+		h.settle()
+		r := result{text: h.text(), message: h.message()}
+		h.e.do(func() { r.cursor, r.mode = h.e.cur.state.Cursor(), h.e.cur.state.Mode() })
+		return h, r
+	}
+	for _, tt := range []struct {
+		name string
+		cfg  Config
+		word string
+		// typed は打つ列、mode は打つモード、works は、元と同じ操作になるかである。
+		typed string
+		mode  input.MapMode
+		works bool
+		// via は、「設定」の欄の初めである。空なら、設定の項目を通らない。
+		via string
+	}{
+		{`d を "_d に`, keys("d", `"_d`), "dd", "dd", n, true, `keymap の d（"_d と打つのと同じ）`},
+		{`d を "_d に`, keys("d", `"_d`), "diw", "diw", n, true, `keymap の d（"_d と打つのと同じ）`},
+		{`d を "_d に`, keys("d", `"_d`), "dw", "dw", n, true, `keymap の d（"_d と打つのと同じ）`},
+		{`d を "_d に`, keys("d", `"_d`), "dfg", "dfg", n, true, `keymap の d（"_d と打つのと同じ）`},
+		{`d を "_d に`, keys("d", `"_d`), "d", "d$", n, true, `ノーマルモードでは、keymap の d（"_d と打つのと同じ）`},
+		{`d を "_d に`, keys("d", `"_d`), "do", "do", n, true, `keymap の d（"_d と打つのと同じ）`},
+		{`d を "_d に`, keys("d", `"_d`), "dp", "dp", n, true, `keymap の d（"_d と打つのと同じ）`},
+		{`c を "_c に`, keys("c", `"_c`), "cc", "cc", n, true, `keymap の c（"_c と打つのと同じ）`},
+		{`c を "_c に`, keys("c", `"_c`), "ciw", "ciw", n, true, `keymap の c（"_c と打つのと同じ）`},
+		{`x を "_x に`, keys("x", `"_x`), "x", "x", n, true, `keymap の x（"_x と打つのと同じ）`},
+		{`dd を "_dd に`, keys("dd", `"_dd`), "dd", "dd", n, true, `keymap の dd（"_dd と打つのと同じ）`},
+		{`dd を "_dd に`, keys("dd", `"_dd`), "dw", "dw", n, true, ""},
+		{"s を s に", keys("s", "s"), "sa", `saiw"`, n, true, "keymap の s（s と打つのと同じ）"},
+		{`ビジュアルモードの d を "_d に`, visual("d", `"_d`), "d", "vld", v, true, `ビジュアルモードでは、keymap の d（"_d と打つのと同じ）`},
+		{"d に同じ操作", action("d", "delete"), "dd", "dd", n, true, "keymap の d を通って"},
+		{"s に操作", action("s", "undo"), "sa", `saiw"`, n, true, ""},
+
+		{"d を x に", keys("d", "x"), "dd", "dd", n, false, ""},
+		{"d を x に", keys("d", "x"), "do", "do", n, false, ""},
+		{`d を "_dd に`, keys("d", `"_dd`), "dd", "dd", n, false, ""},
+		{`d を "_dd に`, keys("d", `"_dd`), "diw", "diw", n, false, ""},
+		{"c を d に", keys("c", "d"), "cc", "cc", n, false, ""},
+		{"c を d に", keys("c", "d"), "ciw", "ciw", n, false, ""},
+		{"s を cl に", keys("s", "cl"), "sa", `saiw"`, n, false, ""},
+		{"d に別の操作", action("d", "undo"), "dd", "dd", n, false, ""},
+		{"d に別の操作", action("d", "undo"), "diw", "diw", n, false, ""},
+		{"ビジュアルモードの d を y に", visual("d", "y"), "d", "vld", v, false, ""},
+	} {
+		t.Run(tt.name+"/"+tt.word, func(t *testing.T) {
+			_, want := typed(t, Config{}, tt.typed)
+			h, got := typed(t, tt.cfg, tt.typed)
+			if same := got == want; same != tt.works {
+				t.Errorf("%s を打った結果 = %+v、設定なしでは %+v、同じになるはず = %v", tt.typed, got, want, tt.works)
+			}
+			h.e.do(func() {
+				listed := false
+				for _, r := range h.e.keyRows("", nil) {
+					if r.Label != tt.word || r.Source != sourceBuiltin || r.Modes&tt.mode == 0 {
+						continue
+					}
+					listed = true
+					if works := r.Overridden&tt.mode == 0; works != tt.works {
+						t.Errorf("一覧の行 %q、効くはず = %v", r.describe(), tt.works)
+					}
+					if got := len(r.Via) > 0; got != (tt.via != "") {
+						t.Errorf("一覧の行 %q、設定を通るはず = %v", r.describe(), tt.via != "")
+					}
+				}
+				entries := slices.DeleteFunc(h.e.helpEntries(tt.word), func(en helpEntry) bool {
+					return !strings.HasPrefix(en.kind, "キー") || strings.Contains(fieldText(en, "出どころ"), "設定の keymap") ||
+						listed && !strings.Contains(en.kind, modeNames(tt.mode, false))
+				})
+				if len(entries) != 1 {
+					t.Fatalf(":help %s の既定の説明 = %+v", tt.word, entries)
+				}
+				if works := entries[0].warning == ""; works != tt.works {
+					t.Errorf(":help %s の知らせ = %q、効くはず = %v", tt.word, entries[0].warning, tt.works)
+				}
+				if got := fieldText(entries[0], "設定"); !strings.HasPrefix(got, tt.via) || (got == "") != (tt.via == "") {
+					t.Errorf(":help %s の「設定」 = %q, want %q", tt.word, got, tt.via)
+				}
+			})
+		})
+	}
+}
+
 // docs/usage.md の「Ex コマンドの一覧」の 1 行は、1 つの働きだけを書く。向きや働きの違うコマンドを 1 行にまとめると、
 // どちらを引いても同じ説明が出て、その語が何かが分からない。
 //
@@ -453,9 +565,13 @@ func TestHelpKeyWords(t *testing.T) {
 		{"H", ""},
 		{"M", ""},
 		{"R", ""},
-		{"<Esc>", ""},
-		{"<F5>", ""},
 		{"<leader>zz", ""},
+		{"<A-F9>", ""},
+		// 操作の表に無いが、決まった場面で働くキー。
+		{"<C-@>", "インサートモードの補完"},
+		{"<C-g>", "打つたびの検索"},
+		{"<c-T>", "打つたびの検索"},
+		{"<C-h>", "操作の ID"},
 		{"lsp", "LSP"},
 		{"git", "標準の拡張機能"},
 		{"dap", "dap"},
@@ -477,6 +593,19 @@ func TestHelpKeyWords(t *testing.T) {
 		})
 	}
 	h.e.do(func() {
+		// 働きのあるキーと、キーとは読めない 1 文字には、「無いキー」と書かない。
+		for _, w := range []string{"<Esc>", "式", "あ"} {
+			if err := h.e.openHelp(w); err == nil || err.Error() != "E149: "+w+" のヘルプがありません" {
+				t.Errorf(":help %s: %v", w, err)
+			}
+		}
+		// 節の中の、キーを書いた行にカーソルを置く。
+		if err := h.e.openHelp("<C-g>"); err != nil {
+			t.Fatal(err)
+		}
+		if l := h.e.cur.buf.Line(h.e.cur.state.Cursor().Line); !strings.Contains(l, "<C-g>") {
+			t.Errorf(":help <C-g> の行 = %q", l)
+		}
 		p, _ := h.e.helpPage("<")
 		if text := pageText(p, 76); strings.Contains(text, "<lt>") || !strings.HasPrefix(text, "<  ") {
 			t.Errorf(":help <:\n%s", text)
@@ -569,6 +698,10 @@ func TestHelpWordMarks(t *testing.T) {
 			ok := ids[m] || !wild && len(h.e.helpEntries(m)) > 0
 			for _, w := range words {
 				ok = ok || wild && strings.HasPrefix(w.Word, prefix)
+			}
+			// 操作の表に無いキー（<C-g>）は、印を付けた節の中に書いてあること。
+			if from, to := s.usage.section(s.marks[m][0]); !ok && h.e.keyWord(m) {
+				ok = h.e.normalizeHelpKey(m) == m && h.e.helpKeyLine(s.usage, m, from, to) >= 0
 			}
 			if !ok {
 				t.Errorf("節の印の語 %q は、ヘルプの語でない", m)
@@ -850,6 +983,70 @@ func TestHelpResize(t *testing.T) {
 	}
 }
 
+// ヘルプの中の移動にするのは、<Tab>、<S-Tab>、<C-o>、<C-i> そのものを打ったときだけである。設定がこれらのキーに別の操作を割り当てていても
+// 移動にし、設定で「次のタブへ」などを割り当てた別のキー（gt）は、ヘルプの外と同じに働く（PR #780 の再レビューの必須 2）。
+//
+// req: FR-460
+func TestHelpNavigationKeymap(t *testing.T) {
+	keys := func(m map[string]string) Config { return Config{Keymap: map[string]map[string]string{"normal": m}} }
+	actions := func(m map[string]string) Config {
+		return Config{KeymapActions: map[string]map[string]string{"normal": m}}
+	}
+	remapped := keys(map[string]string{"<Tab>": "gt", "<S-Tab>": "G", "<C-o>": "G", "<C-i>": "G", "g<Tab>": "j", "w": "3j"})
+	for _, tt := range []struct {
+		name string
+		cfg  Config
+		keys string
+		// title は、打った後のヘルプの題である。空なら、ヘルプは閉じて、text のタブにいる。
+		title, text string
+		line, link  int // カーソルの行と、その行の中のリンクの番号（-1 なら見ない）
+	}{
+		{"設定なし", Config{}, ":help dd<CR>2<Tab>", "dd", "", 4, 1},
+		{"移動のキーをキーの列に", remapped, ":help dd<CR><Tab>", "dd", "", 4, 0},
+		{"移動のキーをキーの列に、回数", remapped, ":help dd<CR>3<Tab>", "dd", "", 4, 2},
+		{"移動のキーをキーの列に、前へ", remapped, ":help dd<CR>3<Tab>2<S-Tab>", "dd", "", 4, 0},
+		{"移動のキーをキーの列に、戻る", remapped, ":help dd<CR>:help u<CR><C-o>", "dd", "", 0, -1},
+		{"移動のキーをキーの列に、進む", remapped, ":help dd<CR>:help u<CR>:help x<CR>2<C-o>2<C-i>", "x", "", 0, -1},
+		{"設定の左辺の途中の <Tab>", remapped, ":help dd<CR>g<Tab>", "dd", "", 1, -1},
+		{"回数の後は展開しない", remapped, ":help dd<CR>1w", "dd", "", 0, -1},
+		{"移動のキーに操作", actions(map[string]string{"<Tab>": "tab-prev", "<C-o>": "tab-next"}), ":help dd<CR><Tab>:help u<CR><C-o>", "dd", "", 4, 0},
+		{"gt に次のタブへ", actions(map[string]string{"gt": "tab-next"}), ":help dd<CR>gt", "", "two", 0, -1},
+		{"gt に次のタブへ、回数", actions(map[string]string{"gt": "tab-next"}), ":help dd<CR>2gt", "", "three", 0, -1},
+		{"gT に前のタブへ", actions(map[string]string{"gT": "tab-prev"}), ":help dd<CR>gT", "", "three", 0, -1},
+		{"gt を <Tab> に", keys(map[string]string{"gt": "<Tab>"}), ":help dd<CR>gt", "", "two", 0, -1},
+		{"gt を 2<Tab> に", keys(map[string]string{"gt": "2<Tab>"}), ":help dd<CR>gt", "", "three", 0, -1},
+		{"回数の後のほかのキー", Config{}, ":help dd<CR>3j", "dd", "", 3, -1},
+		{"0 は行頭", Config{}, ":help dd<CR><Tab>0", "dd", "", 4, -1},
+		{"回数の後の <Esc> は回数を捨てる", Config{}, ":help dd<CR>3<Esc><Tab>", "dd", "", 4, 0},
+		{"回数の後の q は閉じない", Config{}, ":help dd<CR>3q<Esc>", "dd", "", 0, -1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.cfg.WorkDir = writeFiles(t, map[string]string{"1.txt": "one\n", "2.txt": "two\n", "3.txt": "three\n"})
+			h := start(t, tt.cfg, "1.txt", "2.txt", "3.txt")
+			h.keys(":buffer 1<CR>")
+			h.settle()
+			if got := h.text(); got != "one" {
+				t.Fatalf("初めのタブ = %q（message %q）", got, h.message())
+			}
+			h.keys(tt.keys)
+			title, c, _ := h.helpAt()
+			if title != tt.title || title == "" && h.text() != tt.text {
+				t.Fatalf("%s の後: ヘルプ %q、テキスト %q、want %q %q（message %q）", tt.keys, title, h.text(), tt.title, tt.text, h.message())
+			}
+			if title == "" {
+				return
+			}
+			want := buffer.Position{Line: tt.line, Byte: c.Byte}
+			if tt.link >= 0 {
+				h.e.do(func() { want.Byte = h.e.float.help.lines[tt.line].links[tt.link].start })
+			}
+			if c != want {
+				t.Errorf("%s の後のカーソル = %v, want %v", tt.keys, c, want)
+			}
+		})
+	}
+}
+
 // マクロの記録と再生でも、ヘルプの中の移動は打ったときと同じに働く。
 //
 // req: FR-460, FR-05
@@ -863,6 +1060,33 @@ func TestHelpNavigationInMacro(t *testing.T) {
 	if title, _, _ := h.helpAt(); title != "d" {
 		t.Errorf("@a: %q (message %q)", title, h.message())
 	}
+	// 回数を付けた移動と、回数の後のほかのキー。
+	h.keys("<Esc>qb:help dd<CR>3<Tab>2<S-Tab><CR>3jq")
+	title, c, _ := h.helpAt()
+	if title != "d" || c.Line != 3 {
+		t.Fatalf("recording with counts: %q %v (message %q)", title, c, h.message())
+	}
+	h.keys("<Esc>@b")
+	if again, d, _ := h.helpAt(); again != title || d != c {
+		t.Errorf("@b: %q %v, want %q %v (message %q)", again, d, title, c, h.message())
+	}
+}
+
+// 1 行の説明を繰り返すだけの補足は出さない。説明に無いことを書いた文は残す。
+func TestHelpNoteRepeats(t *testing.T) {
+	h := start(t, Config{Extensions: standardManifests(t)})
+	h.e.do(func() {
+		for word, want := range map[string]string{
+			"<Space>dX": "", "<C-w>z": "",
+			"<S-Tab>":   "最初の前は最後へ回る 2<S-Tab> は 2 つ前",
+			"<Space>la": "コードアクション（標準の LSP の拡張機能はまだ引き受けない）",
+			"gj":        "回数があれば、その数の見た目の行だけ下へ",
+		} {
+			if got := fieldText(h.e.helpEntries(word)[0], "補足"); got != want {
+				t.Errorf(":help %s の補足 = %q, want %q", word, got, want)
+			}
+		}
+	})
 }
 
 // 説明の文は、括弧と ` の外の 。 で分け、見出しへの案内だけの括弧を除く。
@@ -872,6 +1096,25 @@ func TestHelpSentences(t *testing.T) {
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("helpSentences = %q, want %q", got, want)
 	}
+}
+
+// 設定が元の操作のままのキーを割り当てたときの、キーの判定（初めの 1 回だけ）と、判定した後の :keys の行を作る時間。
+func BenchmarkKeyEffects(b *testing.B) {
+	e, err := New(newFakeTerm(), Config{Keymap: map[string]map[string]string{"normal": {"d": `"_d`, "c": `"_c`, "s": "cl"}, "visual": {"p": `"_dP`}}})
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Run("判定", func(b *testing.B) {
+		for b.Loop() {
+			e.effects = nil
+			e.keyEffects()
+		}
+	})
+	b.Run("使い回し", func(b *testing.B) {
+		for b.Loop() {
+			e.keyRows("", nil)
+		}
+	})
 }
 
 // 1 語の説明と行を作る時間（一覧のプレビューは、カーソルの移動のたびに作る。FR-462）。

@@ -641,7 +641,8 @@ func (f *floatState) takeKeyErr() error {
 //   - ヘルプとキーの一覧（closeOnQ）のノーマルモードの q: <Esc> と同じく閉じる（FR-457）。マクロを記録している間は扱わず、
 //     今までどおり記録を終える。このため、記録したマクロの中に閉じる q は入らない。q を含む列をレジスターへ書いて再生したときは、
 //     打ったときと同じく閉じ、残りを閉じた先で続ける。fq や "q や 3q の q は、State がキーの列の途中なのでここへ来ない
-//   - ヘルプのノーマルモードの <CR>、<C-]>、<C-o>、<C-i>、<Tab>、<S-Tab>: ヘルプの中の移動（helpKey。FR-460）
+//     （ヘルプでは 3 を helpKey が預かり、続く q と一緒に State へ返す）
+//   - ヘルプのノーマルモードの <CR>、<C-]>、<C-o>、<C-i>、<Tab>、<S-Tab> と、その前の回数: ヘルプの中の移動（helpKey。FR-460）
 //   - 一覧と木のノーマルモードの <CR>: カーソルの行の項目を選ぶ。木で子を持つ項目なら開閉する
 //   - 入力の行のノーマルモードかインサートモードの <CR>: 中身を選んだものとして知らせる
 //   - 書き足すテキストと入力の行の組の入力の行の、ノーマルモードの <Up>、<Down>、k、j: 入力の履歴をたどる（consoleNormalKey。FR-471）
@@ -679,6 +680,11 @@ func (e *Editor) floatKey(f *floatState, k editcmd.Key, insert bool) (bool, []ed
 			return done, held
 		}
 	}
+	if f.help != nil {
+		if done, held := e.helpKey(f, k); done || len(held) > 0 {
+			return done, held
+		}
+	}
 	switch {
 	case k == editcmd.Esc && !f.pane:
 		// ペインの部品は <Esc> で閉じない（端末多重化ソフトでペインを閉じるか、:q で閉じる。component.go）。
@@ -686,8 +692,6 @@ func (e *Editor) floatKey(f *floatState, k editcmd.Key, insert bool) (bool, []ed
 		return true, nil
 	case k == editcmd.Rune('q') && f.closeOnQ && f.bs.state.Recording() == 0:
 		e.closeFloat(true)
-		return true, nil
-	case f.help != nil && e.helpKey(f, k):
 		return true, nil
 	case k == editcmd.Special(editcmd.CodeEnter) && f.kind != floatText:
 		e.selectFloat(f)

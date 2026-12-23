@@ -183,9 +183,6 @@ func (n navigator) MarkJump(from buffer.Position) { n.e.markJumpAt(n.bs, from) }
 // Navigate は、command.Navigator.Navigate である。<C-o>、<C-i>、<C-^>、<Tab>、<S-Tab> を行う。
 func (n navigator) Navigate(a ex.Action, cursor buffer.Position) (buffer.Position, bool, error) {
 	e := n.e
-	if to, ok := e.navigateHelp(n.bs, a); ok {
-		return to, true, nil
-	}
 	switch {
 	case a.Kind == ex.ActionJump:
 		return e.jumpBy(n.bs, cursor, a.Count)

@@ -316,6 +316,10 @@ func (e *Editor) handleKey(k editcmd.Key) {
 	// 利用者がコマンドラインで打ったキー（:acp.prompt ...<CR> の <CR>）かを覚える。afterKey が、拡張機能のコマンドの後に
 	// 記録した問いを出してよいかを決めるのに使う。キーマップの展開で入ったコマンドラインは、利用者のキーがノーマルモードなので数えない。
 	e.fromCmdline = e.cur.state.Mode() == command.ModeCommandLine
+	if e.helpTyped(k) {
+		e.feedMapped([]remapKey{{key: k}})
+		return
+	}
 	e.feedMapped(e.remap.feedTagged(e.mapMode(), k))
 }
 
@@ -419,7 +423,8 @@ func (e *Editor) mapMode() mapMode {
 	st := e.cur.state
 	switch st.Mode() {
 	case command.ModeNormal:
-		if !st.Pending() {
+		// ヘルプの窓が預かっている回数の後も、State が回数を読んだ後と同じく展開しない。
+		if !st.Pending() && !e.helpCounting() {
 			return mapNormal
 		}
 	case command.ModeVisual, command.ModeVisualLine:
