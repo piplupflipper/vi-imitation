@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
@@ -83,6 +84,78 @@ func TestHitTestWrap(t *testing.T) {
 				t.Errorf("列 %d のバイト = %d", got.Col, c)
 			}
 		}
+	}
+}
+
+// 書き足すテキストと入力の行の組の窓は、出力、区切りの行、入力の行に解く。左右の余白は端の列に、前置きの上は、入力の行が横に
+// スクロールしていても先頭にする。枠線、見出しの行の子の見出しの無い列、重ねた補完の一覧の上には何も無い。
+//
+// req: FR-472
+func TestHitTestConsole(t *testing.T) {
+	r := &Renderer{Width: 24, Height: 11, Theme: testTheme(), Symbols: Symbols{SymbolPopupBorder: "┌─┐│┘─└│"}, TabLine: TabLineNever}
+	long := strings.Repeat("x", 30)
+	fl := consoleFloat("o0\no1\no2\no3\no4\n日本", long, pos(5, 0), pos(0, len(long)))
+	fl.Center = true
+	fl.Switcher = &Switcher{Children: []SwitcherChild{{ID: "a", Title: "A"}, {ID: "b", Title: "B"}}, Selected: 1}
+	fr := &Frame{Text: buffer.New("one\n"), Float: fl}
+	s := r.Render(fr)
+	// 表示領域は 9 行。枠線、見出しの行、出力の 4 行（o2 から）、区切りの行、入力の行、枠線。入力の幅は 18 列で、カーソルが見えるまで送っている。
+	left := r.FloatRenderer().Left()
+	if left == 0 {
+		t.Fatalf("入力の行が横にスクロールしていない:\n%s", s.Grid.String())
+	}
+	tests := []struct {
+		row, col int
+		clamp    HitArea
+		want     Hit
+	}{
+		{0, 5, HitNone, Hit{Area: HitNone, Tab: -1}},
+		{1, 2, HitNone, Hit{Area: HitChild, Tab: -1}},
+		{1, 20, HitNone, Hit{Area: HitNone, Tab: -1}},
+		{2, 2, HitNone, Hit{Area: HitConsoleOutput, Line: 2, Tab: -1}},
+		{2, 1, HitNone, Hit{Area: HitConsoleOutput, Line: 2, Tab: -1}},
+		{2, 0, HitNone, Hit{Area: HitNone, Tab: -1}},
+		{5, 5, HitNone, Hit{Area: HitConsoleOutput, Line: 5, Col: 3, Tab: -1}},
+		{5, 22, HitNone, Hit{Area: HitConsoleOutput, Line: 5, Col: 19, Tab: -1}},
+		{6, 5, HitNone, Hit{Area: HitConsoleSeparator, Tab: -1}},
+		{7, 1, HitNone, Hit{Area: HitConsoleInput, Tab: -1}},
+		{7, 3, HitNone, Hit{Area: HitConsoleInput, Tab: -1}},
+		{7, 4, HitNone, Hit{Area: HitConsoleInput, Col: left, Tab: -1}},
+		{7, 6, HitNone, Hit{Area: HitConsoleInput, Col: left + 2, Tab: -1}},
+		{8, 5, HitNone, Hit{Area: HitNone, Tab: -1}},
+		{0, 5, HitConsoleOutput, Hit{Area: HitConsoleOutput, Line: 2, Col: 3, Over: -2, Tab: -1}},
+		{7, 5, HitConsoleOutput, Hit{Area: HitConsoleOutput, Line: 5, Col: 3, Over: 2, Tab: -1}},
+		{3, 5, HitConsoleInput, Hit{Area: HitConsoleInput, Col: left + 1, Over: -4, Tab: -1}},
+	}
+	for _, tt := range tests {
+		if got := r.HitTest(tt.row, tt.col, tt.clamp); got != tt.want {
+			t.Errorf("HitTest(%d, %d, %v) = %+v, want %+v\n%s", tt.row, tt.col, tt.clamp, got, tt.want, s.Grid.String())
+		}
+	}
+	if n := r.ConsoleOutputRows(); n != 4 {
+		t.Errorf("ConsoleOutputRows = %d", n)
+	}
+
+	// 補完の一覧は、出力と見出しの行に重なっても、下の部品に解かない。
+	fl.View = &Frame{Text: buffer.New("a"), Cursor: pos(0, 1), Mode: ModeInsert}
+	fl.Console.Menu = &CompletionMenu{ID: 1, Items: []string{"a1", "a2", "a3", "a4", "a5", "a6"}, Selected: -1}
+	s = r.Render(fr)
+	for _, row := range []int{1, 2, 6} {
+		if got := r.HitTest(row, 5, HitNone); got.Area != HitNone {
+			t.Errorf("一覧の上の %d 行目 = %+v\n%s", row, got, s.Grid.String())
+		}
+	}
+	if got := r.HitTest(2, 20, HitNone); got.Area != HitConsoleOutput {
+		t.Errorf("一覧の横の出力 = %+v", got)
+	}
+
+	// 組を描かなくなったら、組として解かない。
+	r.Render(&Frame{Text: buffer.New("one\n")})
+	if got := r.HitTest(2, 5, HitNone); got.Area != HitText {
+		t.Errorf("組を閉じた後 = %+v", got)
+	}
+	if got := r.HitTest(2, 5, HitConsoleOutput); got.Area != HitNone {
+		t.Errorf("組を閉じた後に出力へ寄せた = %+v", got)
 	}
 }
 

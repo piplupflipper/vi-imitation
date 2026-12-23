@@ -65,7 +65,7 @@ type mouseLocator struct {
 }
 
 // hit は、読み込んでいる client が最後に受けたマウスの出来事の位置にあるものと、それを解いた画面の描画の部品を返す。
-// drag なら、ボタンを押した部品（テキスト、ポップアップの窓、スクロールバー）の中へ寄せて解く。
+// drag なら、ボタンを押した部品（テキスト、ポップアップの窓、組の出力と入力の行、スクロールバー）の中へ寄せて解く。
 func (m mouseLocator) hit(drag bool) (ui.Hit, *ui.Renderer, bool) {
 	e := m.e
 	c := e.view
@@ -76,12 +76,12 @@ func (m mouseLocator) hit(drag bool) (ui.Hit, *ui.Renderer, bool) {
 	clamp := ui.HitNone
 	if drag {
 		switch *down {
-		case ui.HitText, ui.HitFloat, ui.HitScrollbar:
+		case ui.HitText, ui.HitFloat, ui.HitScrollbar, ui.HitConsoleOutput, ui.HitConsoleInput:
 			clamp = *down
 		case ui.HitBand:
 			// 帯の上で押したボタンのドラッグは、帯の下の本文の位置として解く（FR-238）。
 			clamp = ui.HitText
-		case ui.HitNone, ui.HitTabLine, ui.HitStatusLine, ui.HitCommandLine, ui.HitChild:
+		case ui.HitNone, ui.HitTabLine, ui.HitStatusLine, ui.HitCommandLine, ui.HitChild, ui.HitConsoleSeparator:
 			return ui.Hit{}, nil, false
 		}
 	}
@@ -121,9 +121,12 @@ func (e *Editor) mouseFloat() *floatState {
 //   - 表示領域の上の端の帯（FR-237）の、バッファの行に当たる行（ui.HitBand）は、キーを受けるバッファがタブのバッファなら、
 //     その帯の行（MouseBand）である。帯の行に当たるバッファの行と、帯の下の本文の位置を入れる（FR-238）。フォーカスのある
 //     ポップアップから見ると、本文と同じくほかの部品である。帯の上で押したボタンのドラッグは、帯の下の本文として解く
-//   - ほか（枠線、ファインダー、閉じた窓の跡など）は MouseNone である
+//   - 書き足すテキストと入力の行の組の出力と入力の行（ui.HitConsoleOutput、ui.HitConsoleInput）は、それぞれのバッファのテキストである。
+//     フォーカスのある方のバッファから見ると、もう一方はほかの部品（MouseElsewhere。Activate でフォーカスを移す）である（FR-472）。
+//     ホイールは、Wheel が先に扱う
+//   - ほか（枠線、組の区切りの行、ファインダー、閉じた窓の跡など）は MouseNone である
 //
-// req: FR-189, FR-210, FR-211, FR-238
+// req: FR-189, FR-210, FR-211, FR-238, FR-472
 func (m mouseLocator) Target(drag bool) command.MouseTarget {
 	none := command.MouseTarget{Kind: command.MouseNone}
 	h, r, ok := m.hit(drag)
@@ -178,9 +181,61 @@ func (m mouseLocator) Target(drag bool) command.MouseTarget {
 				Marks: r.ScrollbarMarkLines(h.Row),
 			}
 		}
-	case ui.HitNone:
+	case ui.HitConsoleOutput, ui.HitConsoleInput:
+		f := m.console(r)
+		if f == nil {
+			return none
+		}
+		if (h.Area == ui.HitConsoleOutput) == (m.bs == f.con.out) {
+			return text
+		}
+		if !drag {
+			return command.MouseTarget{Kind: command.MouseElsewhere}
+		}
+	case ui.HitNone, ui.HitConsoleSeparator:
 	}
 	return none
+}
+
+// console は、画面 r で受けたマウスの出来事の部品が、書き足すテキストと入力の行の組で、フォーカスのあるバッファが m.bs なら、
+// その部品を返す。そうでないか、r が直前に描いた組が今の中身でない（切り替えの部品で子を替えた後、まだ描いていない）なら nil である。
+func (m mouseLocator) console(r *ui.Renderer) *floatState {
+	f := m.e.mouseFloat()
+	if f == nil || !f.focused || f.con == nil || m.e.consoleFocusBuffer(f) != m.bs {
+		return nil
+	}
+	if _, out := f.childRenderers(r, f.floatContent); out == nil || out != r.ConsoleOutputRenderer() {
+		return nil
+	}
+	return f
+}
+
+// Wheel は、command.Mouse の Wheel である（FR-472）。縦のホイールを、書き足すテキストと入力の行の組の出力、区切りの行、入力の行の上で
+// 回したら、フォーカスがどちらにあっても出力を送る。フォーカス、入力の行の中身とカーソル、モード、補完の一覧は変えない。
+//
+// 出力にフォーカスがあれば、読んでいるカーソルを今までどおりに動かし、末尾の追従はカーソルの行で決まる（FR-272）。
+// フォーカスが無ければ、最後の行が見えているかで追従を決める（command.State.ScrollWheelTail）。
+// 窓が低くて出力の行が無ければ、何も送らない。
+//
+// req: FR-472
+func (m mouseLocator) Wheel(down bool) bool {
+	h, r, ok := m.hit(false)
+	if !ok || !h.Area.Console() {
+		return false
+	}
+	f := m.console(r)
+	if f == nil || r.ConsoleOutputRows() == 0 {
+		return true
+	}
+	out := f.con.out.state
+	scroll := out.ScrollWheelTail
+	if f.con.outFocus {
+		scroll = out.ScrollWheel
+	}
+	if err := scroll(down); err != nil {
+		m.e.log.Error("組の出力をホイールで送れない", "err", err)
+	}
+	return true
 }
 
 // ScrollbarTop は、command.Mouse の ScrollbarTop である（FR-210）。読み込んでいる client が最後に受けたマウスの出来事の画面の、
@@ -221,10 +276,11 @@ func (m mouseLocator) barRenderer() *ui.Renderer {
 // 切り替えの部品の見出しの行の子の名前なら、その子に切り替える（FR-269）。
 // フォーカスのあるカーソルの近くのポップアップの外のバッファの表示領域なら、フォーカスを元のタブへ戻し、その位置へカーソルを移す
 // （Neovim でほかの窓を押したときと同じ）。中央のポップアップは、開いている間はそれだけを操作する（FR-68）ので、Target が外を返さない。
+// 書き足すテキストと入力の行の組のフォーカスの無い方（出力か入力の行）なら、フォーカスを移し、その位置へカーソルを移す（focusConsole）。
 //
-// req: FR-181, FR-269
+// req: FR-181, FR-269, FR-472
 func (m mouseLocator) Activate() error {
-	h, _, ok := m.hit(false)
+	h, r, ok := m.hit(false)
 	if !ok {
 		return nil
 	}
@@ -252,10 +308,30 @@ func (m mouseLocator) Activate() error {
 		if base := e.cur; base != m.bs {
 			base.state.MoveToMouse(command.MouseTarget{Kind: command.MouseText, Line: h.Line, Col: h.Col})
 		}
-	case ui.HitFloat, ui.HitNone, ui.HitStatusLine, ui.HitCommandLine, ui.HitScrollbar:
+	case ui.HitConsoleOutput, ui.HitConsoleInput:
+		if f := m.console(r); f != nil {
+			m.focusConsole(f, command.MouseTarget{Kind: command.MouseText, Line: h.Line, Col: h.Col})
+		}
+	case ui.HitFloat, ui.HitNone, ui.HitStatusLine, ui.HitCommandLine, ui.HitScrollbar, ui.HitConsoleSeparator:
 	}
 	if e.cur != m.bs {
 		return command.ErrBufferSwitched
 	}
 	return nil
+}
+
+// focusConsole は、書き足すテキストと入力の行の組 f の、フォーカスの無い方（出力か入力の行）を位置 t で押したことである（FR-472）。
+// フォーカスを移し、押した位置へカーソルを置く。離れる方（m.bs）のインサートモードとビジュアルモードは、切り替えの部品の子を
+// 離れるとき（selectChild。FR-301）と同じく終え、入力の行の補完の一覧を閉じて問い合わせを取り消す。
+//
+// req: FR-472
+func (m mouseLocator) focusConsole(f *floatState, t command.MouseTarget) {
+	e := m.e
+	e.cancelCompletion(f.con)
+	e.toggleConsoleFocus(f)
+	if e.cur == m.bs {
+		return
+	}
+	m.bs.state.SuspendMode()
+	e.cur.state.MoveToMouse(t)
 }
