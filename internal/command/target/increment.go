@@ -140,8 +140,13 @@ func numberBase(text string) int {
 //   - 0x、0b、0o で始まる並びは、その基数の数字が続くところまでを 1 つの数値とする。前の - は符号と読まない
 //   - それ以外の並びは 10 進の数値とする。直前の - は、その前の文字が文字、数字、_ でないときだけ負の符号と読み、候補に含める
 //
-// 範囲の外の文字は見ない。範囲が数値の途中で始まるか終わるなら、範囲の中の数字だけを数値とし、範囲が - で始まるなら負の符号と読む
-// （Vim 9.1 のビジュアルモードの CTRL-A と同じ）。
+// どちらの並びも、範囲の中の日付と重なるものは候補にしない。前に符号と読める - のある日付（ -2026-12-31）で、年を負の数値として
+// 減らさないためである。
+//
+// 候補を決めるのに、範囲の外の文字は見ない。範囲が数値の途中で始まるか終わるなら、範囲の中の数字だけを数値とし、範囲が - で始まるなら
+// 負の符号と読む（Vim 9.1 のビジュアルモードの CTRL-A と同じ）。
+//
+// 符号の無い 10 進の数値の直前に - を書いても、負の符号と読み戻せない所（unsignedAt）では、結果を 0 で止める。
 //
 // Vim 9.1 は、カーソルから左へ 16 進の数字を読み戻して 0x を探すので、1920x1089 の 1089 の上の CTRL-A を、0x1089 と読んで
 // 1920x108a にする。ここでは左から読むので、数字の続きの途中の 0 からは 0x を読まない（1920x1090 になる）。
@@ -150,6 +155,7 @@ func numberBase(text string) int {
 func findNumbers(r IncRange) iter.Seq[IncTarget] {
 	return func(yield func(IncTarget) bool) {
 		text := r.Line[r.From:r.To]
+		date := nextDate(r, r.From) - r.From // 読んでいる所か、その右にある最初の日付の始まり
 		for i := 0; i < len(text); {
 			if !isDigit(text[i]) {
 				i++
@@ -162,13 +168,22 @@ func findNumbers(r IncRange) iter.Seq[IncTarget] {
 			for i < len(text) && digitsIn(text[i], base) {
 				i++
 			}
+			if date < i { // 数字の並びは日付の始まりより左で終わらないので、重なっている
+				i = max(i, date+dateLen)
+				date = nextDate(r, r.From+i) - r.From
+				continue
+			}
+			unsigned := unsignedAt(r.Line, r.From+start)
 			if base == 10 && start > 0 && text[start-1] == '-' && !wordBefore(text, start-1) {
 				start--
+				unsigned = false
 			}
 			lit := text[start:i]
 			t := IncTarget{Start: r.From + start, End: r.From + i, add: func(n int64) (string, int, bool) {
-				s := addDecimal(lit, n)
-				if base != 10 {
+				s := ""
+				if base == 10 {
+					s = addDecimal(lit, n, unsigned)
+				} else {
 					s = addPrefixed(lit, base, n)
 				}
 				return s, len(s), true
@@ -180,15 +195,26 @@ func findNumbers(r IncRange) iter.Seq[IncTarget] {
 	}
 }
 
+// unsignedAt は、行 line の位置 i から始まる数字の直前が、文字、数字、_ か、符号と読まない -（その前が文字、数字、_ のもの）かを返す。
+// そこに - を書くと port-1 や item--1 になり、元の数値の続きとして増減できない。範囲の外の文字でも見る（書いた後に読むのは行の全体である）。
+func unsignedAt(line string, i int) bool {
+	return wordBefore(line, i) || i > 0 && line[i-1] == '-' && wordBefore(line, i-1)
+}
+
 // addDecimal は、10 進の数値の表記 lit（負の符号を含みうる）に n を足した表記を返す。桁数の上限は無い。
+// unsigned なら、0 より小さくはしない（0 で止める）。
 // 先頭が 0 の数値（007）は、桁数を保つ。0 そのものは 1 桁なので、保つ桁数も 1 である。
-func addDecimal(lit string, n int64) string {
+func addDecimal(lit string, n int64, unsigned bool) string {
 	digits := strings.TrimPrefix(lit, "-")
 	v := new(big.Int)
 	v.SetString(lit, 10) // 数字だけなので失敗しない
 	v.Add(v, big.NewInt(n))
 	sign := ""
-	if v.Sign() < 0 {
+	switch {
+	case v.Sign() >= 0:
+	case unsigned:
+		v.SetInt64(0)
+	default:
 		sign = "-"
 		v.Neg(v)
 	}
@@ -235,11 +261,9 @@ const dateLen = len("2006-01-02")
 // req: FR-479
 func findDates(r IncRange) iter.Seq[IncTarget] {
 	return func(yield func(IncTarget) bool) {
-		for i := r.From; i+dateLen <= r.To; i++ {
-			y, m, d, ok := parseDate(r.Line[i : i+dateLen])
-			if !ok || digitBefore(r.Line, i) || digitAfter(r.Line, i+dateLen) {
-				continue
-			}
+		// 後ろに数字が続かないので、重なる日付は無い。
+		for i := nextDate(r, r.From); i < r.To; i = nextDate(r, i+dateLen) {
+			y, m, d, _ := parseDate(r.Line[i : i+dateLen])
 			sep, part := r.Line[i+4], partDay
 			switch at := r.Cursor - i; {
 			case at < 0 || at >= 7:
@@ -258,9 +282,18 @@ func findDates(r IncRange) iter.Seq[IncTarget] {
 			if !yield(t) {
 				return
 			}
-			i += dateLen - 1 // 後ろに数字が続かないので、重なる日付は無い
 		}
 	}
+}
+
+// nextDate は、範囲 r の中の、行の位置 i か、その右で始まる最初の日付（findDates の規則）の始まりを返す。無ければ r.To を返す。
+func nextDate(r IncRange, i int) int {
+	for ; i+dateLen <= r.To; i++ {
+		if _, _, _, ok := parseDate(r.Line[i : i+dateLen]); ok && !digitBefore(r.Line, i) && !digitAfter(r.Line, i+dateLen) {
+			return i
+		}
+	}
+	return r.To
 }
 
 // digitBefore は、行 line の位置 i の直前の文字が数字かを返す。

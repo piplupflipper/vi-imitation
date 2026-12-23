@@ -43,7 +43,7 @@ type visualExtent struct {
 	chars    int
 	endByte  int
 	eol      bool // 1 行なら、その行の改行まで選んでいた。複数の行なら、$ で行末を選んでいた
-	// toEnd は、1 行の文字単位の選択で、$ で行末を選んでいたかである。繰り返す先でも、文字の数によらず行末まで選ぶ（Vim の v$ の後の .）。
+	// toEnd は、1 行の文字単位の選択で、$ で行末を選んでいたかである。繰り返す先でも、文字の数によらず、行末の改行まで選ぶ（Vim の v$ の後の .）。
 	toEnd bool
 }
 
@@ -479,7 +479,8 @@ func (s *State) regionFromExtent(ex visualExtent) region {
 		line := s.line(start.Line)
 		b, _ := advanceChars(line, start.Byte, max(ex.chars-1, 0))
 		if ex.toEnd {
-			b = len(line)
+			// 選んだのが改行の無い最後の行でも、繰り返す先では、$ で選んだときと同じく改行まで選ぶ（Vim の最後の行の v$d の後の .）。
+			b, eol = len(line), true
 		}
 		end = s.clampNormal(pos(start.Line, b))
 	} else {

@@ -24,8 +24,9 @@ func (s *State) incWords() *target.IncWords {
 // actIncrement は、ノーマルモードの <C-a>（dir が 1）と <C-x>（dir が -1）である。
 // カーソルの下の対象、無ければ行の右側で最も近い対象を、回数だけ増減する。
 // カーソルは、数値と語では最後の文字へ、日付では変えた部分（年、月、日）の最後の文字へ移すので、続けて打った <C-a> と . は同じ部分を増減する。
-// 対象が無いか、増減できない（日付の年が 4 桁に収まらない）なら失敗し、マクロの再生を止める
-// （2026-12-24 に、Vim 9.1 の CTRL-A も、対象の無い行でマクロの再生を止めることを確かめた）。
+// 空でない行に対象が無いか、増減できない（日付の年が 4 桁に収まらない）なら失敗し、マクロの再生を止める。
+// 空の行では、何もせずに成り立つ。行ごとに増やすマクロは空の行を越えて進み、続く . は <C-a> を繰り返す
+// （どちらも、2026-12-24 に Vim 9.1 の CTRL-A で確かめた。止まるかどうかは Neovim 0.12.5 も同じである）。
 // 0x0 の <C-x> のように結果が変わらないときは失敗にせず、カーソルだけを動かす。
 //
 // 閉じた範囲の残る行では、範囲を開いてから変える（x などと同じ）。
@@ -35,6 +36,9 @@ func actIncrement(dir int64) actionFunc {
 	return func(s *State, cmd editcmd.Command) error {
 		l := s.cursor.Line
 		line := s.line(l)
+		if line == "" {
+			return nil
+		}
 		t, ok := target.FindIncrement(target.IncRange{Line: line, To: len(line), Cursor: s.cursor.Byte}, s.incWords())
 		if !ok {
 			return failf("no number, date or word to change")
@@ -56,8 +60,11 @@ func actIncrement(dir int64) actionFunc {
 // 選んだ各行の、選んだ範囲の中の最初の対象を、回数だけ増減する。serial が true なら、k 番目の対象のある行を、回数の k 倍だけ増減する
 // （対象の無い行は数えない）。カーソルは、選択の始まり（行単位では行の先頭）へ移す。
 //
+// 対象が 1 つも無くても失敗にせず、何も変えずにノーマルモードへ戻る。マクロの再生は進み、続く . は同じ操作を繰り返す
+// （2026-12-24 に Vim 9.1 で確かめた。止まらないことは Neovim 0.12.5 も同じである）。
+//
 // 日付は日を増減する。年が 4 桁に収まらない日付の行は変えないが、serial の行には数える。
-// 増減できる対象が 1 つも無ければ失敗し、マクロの再生を止める（2026-12-24 に Vim 9.1 で確かめた）。
+// 対象がそのような日付だけで、1 行も増減できなければ、ノーマルモードと同じく失敗にする。
 //
 // 行単位の選択は、閉じた範囲の全体を対象にする（Selection）。隠した行を変えるなら、範囲を先に開く。
 // 対象の無い行があるので、残る行を変えずに隠した行だけを変えることがあり、閉じたままでは何を変えたかが見えないためである。
@@ -68,7 +75,7 @@ func opIncrement(dir int64, serial bool) operatorFunc {
 		var edits []buffer.Edit
 		step := dir * int64(max(o.times, 1))
 		n := step
-		done := false
+		done, outOfRange := false, false
 		t := s.folds()
 		for l := rg.r.Start.Line; l <= rg.r.End.Line; l++ {
 			line := s.line(l)
@@ -88,6 +95,7 @@ func opIncrement(dir int64, serial bool) operatorFunc {
 				n += step
 			}
 			if !ok {
+				outOfRange = true
 				continue
 			}
 			done = true
@@ -101,8 +109,8 @@ func opIncrement(dir int64, serial bool) operatorFunc {
 			return err
 		}
 		s.setCursorNormal(rg.r.Start) // 対象が無くても移す（Vim 9.1 と同じ）
-		if !done {
-			return failf("no number, date or word to change")
+		if outOfRange && !done {
+			return failf("date out of range")
 		}
 		return nil
 	}

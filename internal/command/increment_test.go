@@ -8,6 +8,7 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/command/target"
+	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/fold"
 )
 
@@ -152,7 +153,14 @@ func TestVimVisualDotToLineEnd(t *testing.T) {
 		{"abcdefg|hi", "v$gU0.", "ABCDEFGHI", "0:0"},
 		{"abcdefg|hi\nx", "v$gU0.", "ABCDEFGHI\nx", "0:0"},
 		{"|99", "v$<C-a>..", "102", "0:0"},
+		// 改行の無い最後の行で選んでも、ほかの行では改行まで選ぶ。
+		{"abc\ndef\n|xyz", "v$dgg.", "def\n", "0:0"},
+		{"abc\nabcd\n|abc", "v$dk0.", "abc\n", "1:0"},
+		{"abc\nabcd\n|abc", "v$cX<Esc>gg0.", "Xabcd\nX", "0:0"},
+		{"abc\ndef\n|xyz", "v$gUgg.", "ABC\ndef\nXYZ", "0:0"},
 	})
+	// $ の後の select-all の選択は、$ で選んだものではないので、記録した文字の数に働く。
+	runIncCases(t, nil, []incCase{{"|abcdefgh", "4x$<Space>a~uu0.", "ABCDefgh", "0:0"}})
 }
 
 // 数値の規則のうち、Vim 9.1 と変えたもの。- の直前が文字、数字、_ なら符号と読まず、0x などは 0 より小さくせず、0o を扱い、
@@ -229,6 +237,7 @@ func TestIncrementWords(t *testing.T) {
 		{"|true", "<C-a>u", "true", "0:0"},
 		{"|true\nTrue\nx\nfalse", "VG<C-a>", "false\nFalse\nx\ntrue", "0:0"},
 		{"|xtrue", "lv$<C-a>", "xtrue", "0:1"}, // 選択の外の文字でも、語の境界を見る
+		{"|trueish", "v3l<C-a>", "trueish", "0:0"},
 		{"|true", "vl<C-a>", "true", "0:0"},
 	})
 	runIncCases(t, [][]string{{"debug", "info", "warn", "error"}, {"月", "火"}, {"Foo", "bAr"}, {"foo", "x"}, {"&&", "||"}, {"a b", "c"}}, []incCase{
@@ -278,6 +287,17 @@ func TestIncrementDates(t *testing.T) {
 		{"0001-01-|01", "<C-x>", "0001-01-01", "0:8"},
 		{"|2026-12-31", "999999999<C-a>", "2026-12-31", "0:0"},
 		{"2026-12-|31", "999999999<C-x>", "2026-12-31", "0:8"},
+		// 日付と重なる数値は対象にしない。日付の前の - は、符号と読まない。
+		{"| -2026-12-31", "<C-a>", " -2027-01-01", "0:11"},
+		{" |-2026-12-31", "<C-a>", " -2027-01-01", "0:11"},
+		{" -|2026-12-31", "<C-a>", " -2027-12-31", "0:5"},
+		{"|[x]-2026-12-31", "<C-x>", "[x]-2026-12-30", "0:13"},
+		{"| -2026-12-31\n -2026-12-31", "VGg<C-a>", " -2027-01-01\n -2027-01-02", "0:0"},
+		{"|-2026/12/31 -5", "$<C-a>", "-2026/12/31 -4", "0:13"},
+		{"|-2026-12-31-5", "$<C-a>", "-2026-12-31-6", "0:12"},
+		{"| -2026-13-31", "<C-a>", " -2025-13-31", "0:5"},
+		{" |-2026-12-31", "v4l<C-a>", " -2025-12-31", "0:1"},
+		{"|2026-12-31 -2026-12-31", "f 3<C-a>", "2026-12-31 -2027-01-03", "0:21"},
 		// 日付でないものは、数値として扱う。
 		{"2026-|13-45", "<C-a>", "2026-14-45", "0:6"},
 		{"2026-02-|29", "<C-a>", "2026-02-30", "0:9"},
@@ -294,8 +314,8 @@ func TestIncrementDates(t *testing.T) {
 	})
 }
 
-// 対象が無いか、増減できなければ失敗してマクロの再生を止め、ドットリピートの対象も変えない（Vim 9.1 もマクロを止める）。
-// 0x0 の <C-x> のように結果が同じだけなら、失敗にしない。
+// ノーマルモードの空でない行に対象が無いか、増減できなければ、失敗してマクロの再生を止め、ドットリピートの対象も変えない。
+// 空の行と、ビジュアルモードで対象が無いときは、失敗にしない（どちらも Vim 9.1 と同じ）。0x0 の <C-x> のように結果が同じだけのときも同じである。
 //
 // req: FR-477, FR-480
 func TestIncrementFails(t *testing.T) {
@@ -304,11 +324,16 @@ func TestIncrementFails(t *testing.T) {
 		fail       bool
 	}{
 		{"a 5 |b", "<C-a>", true},
-		{"|", "<C-x>", true},
-		{"|a b", "V<C-a>", true},
-		{"|a b", "Vg<C-x>", true},
+		{"|  ", "<C-a>", true},
+		{"|", "<C-x>", false},
+		{"|", "V<C-x>", false},
+		{"|a b", "V<C-a>", false},
+		{"|a b", "v<C-a>", false},
+		{"|a b", "Vg<C-x>", false},
 		{"9999-12-|31", "<C-a>", true},
 		{"|9999-12-31", "V<C-a>", true},
+		{"|9999-12-31\n1", "Vj<C-a>", false},
+		{"|port0", "<C-x>", false},
 		{"|0x0", "<C-x>", false},
 		{"|0x0", "V<C-x>", false},
 		{"|a\n1", "VG<C-a>", false},
@@ -336,6 +361,84 @@ func TestIncrementFails(t *testing.T) {
 	if got := s.buf.Text(); got != "c" {
 		t.Errorf("失敗した <C-a> の後の . の結果 = %q, want c", got)
 	}
+}
+
+// 行ごとに増やすマクロは、空の行と、ビジュアルモードでは対象の無い行も越えて進む。失敗にしなかった操作は、対象が無くても . が繰り返す。
+// 対象の無いビジュアルモードの操作の後も、カーソルは選択の始まり（行単位では行の先頭）へ移す。
+// 期待値は、2026-12-24 に vimIncrementCases と同じ方法で取った。
+//
+// req: FR-477, FR-480
+func TestVimIncrementNoTarget(t *testing.T) {
+	runIncCases(t, nil, []incCase{
+		{"|a1\n\nb1\nc1", "qa0<C-a>jq3@a", "a2\n\nb2\nc2", "3:1"},
+		{"|a1\nzz\nb1\nc1", "qa0<C-a>jq3@a", "a2\nzz\nb1\nc1", "1:0"},
+		{"|a1\n  \nb1\nc1", "qa0<C-a>jq3@a", "a2\n  \nb1\nc1", "1:0"},
+		{"|a1\n\nb1\nc1", "qaV<C-a>jq3@a", "a2\n\nb2\nc2", "3:0"},
+		{"|a1\nzz\nb1\nc1", "qaV<C-a>jq3@a", "a2\nzz\nb2\nc2", "3:0"},
+		{"|a1\nzz\nb1\nc1", "qaVg<C-x>jq3@a", "a0\nzz\nb0\nc0", "3:0"},
+		{"|abc\n\n5 a", "xj3<C-a>j.", "bc\n\n8 a", "2:0"},
+		{"|abc\n5 a\n6", "xV3<C-a>j.", "bc\n8 a\n6", "1:0"},
+		{"b\na|b", "vk<C-a>", "b\nab", "0:0"},
+		{"abc\na|b", "Vk<C-a>", "abc\nab", "0:0"},
+	})
+}
+
+// 空の行の <C-a> は失敗しないので、自分を呼ぶマクロは対象の無いことでは止まらない。入れ子の上限と、中断（<C-c>）で止まる。
+//
+// req: FR-477
+func TestIncrementEmptyLineMacroStops(t *testing.T) {
+	for _, keys := range []string{"<C-a>@a", "V<C-a>@a"} {
+		s := setup(t, "|")
+		s.registers.named[0] = Register{Text: rawText(editcmd.MustParseKeys(keys)), keys: editcmd.MustParseKeys(keys), filled: true}
+		before := s.KeysFed()
+		rs := feedKeys(s, "@a")
+		if err := rs[len(rs)-1].Err; !errors.Is(err, ErrFailed) || !strings.Contains(err.Error(), "nested") {
+			t.Errorf("%s: err = %v, want 入れ子の上限", keys, err)
+		}
+		if n := s.KeysFed() - before; n < maxPlayDepth || n > 5*maxPlayDepth {
+			t.Errorf("%s: 解釈したキー = %d", keys, n)
+		}
+		if s.Mode() != ModeNormal {
+			t.Errorf("%s: mode = %v", keys, s.Mode())
+		}
+
+		calls := 0
+		s.Interrupted = func() bool { calls++; return calls >= 20 }
+		rs = feedKeys(s, "999999999@a")
+		if err := rs[len(rs)-1].Err; !errors.Is(err, ErrInterrupted) {
+			t.Errorf("%s: err = %v, want 中断", keys, err)
+		}
+		if s.Mode() != ModeNormal || s.buf.Text() != "" {
+			t.Errorf("%s: 中断の後: mode = %v, text = %q", keys, s.Mode(), s.buf.Text())
+		}
+	}
+}
+
+// 数字の直前が、文字、数字、_ か、符号と読まない - なら、結果を 0 で止める。それ以外では負の数にする。
+//
+// req: FR-477, FR-480
+func TestIncrementStopsAtZero(t *testing.T) {
+	runIncCases(t, nil, []incCase{
+		{"|port0", "<C-x>", "port0", "0:4"},
+		{"|port0", "<C-x><C-a>", "port1", "0:4"},
+		{"|port5", "10<C-x>", "port0", "0:4"},
+		{"|port007", "9<C-x>", "port000", "0:6"},
+		{"|a_1", "2<C-x>", "a_0", "0:2"},
+		{"|日本1", "2<C-x>", "日本0", "0:6"},
+		{"|item-0", "<C-x>", "item-0", "0:5"},
+		{"|item-3", "5<C-x>", "item-0", "0:5"},
+		{"|2026-13-01", "$5<C-x>", "2026-13-00", "0:9"},
+		{"|item-3\nitem-3\nitem-3\nitem-3\nitem-3", "VGg<C-x>", "item-2\nitem-1\nitem-0\nitem-0\nitem-0", "0:0"},
+		{"a 1|2 b", "v5<C-x>", "a 10 b", "0:3"}, // 選択の外の数字も、直前の文字として見る
+		{"port|0", "v<C-x>", "port0", "0:4"},
+		// 負の符号と読み戻せる所
+		{"|x = 0", "<C-x>", "x = -1", "0:5"},
+		{"|x = -1", "<C-x>", "x = -2", "0:5"},
+		{"v1.|0", "<C-x>", "v1.-1", "0:4"},
+		{"v1.|0", "<C-x><C-a>", "v1.0", "0:3"},
+		{"|(0)", "<C-x>", "(-1)", "0:2"},
+		{"|\xff0", "<C-x>", "\xff-1", "0:2"},
+	})
 }
 
 // 1 回の操作は、アンドゥの 1 単位である。編集の範囲は、変わる部分だけである。
