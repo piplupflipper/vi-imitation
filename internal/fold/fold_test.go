@@ -269,4 +269,89 @@ func TestNilTable(t *testing.T) {
 	tb.CloseAll()
 	tb.OpenAll()
 	tb.Shift(func(s, e int) (int, int) { return s, e })
+	tb.ShiftEdits([]Edit{insertLine(0)})
+	(&Table{}).ShiftEdits([]Edit{insertLine(0)})
+}
+
+// insertLine は、行 line の先頭へ 1 行を挿入する編集である。
+func insertLine(line int) Edit {
+	return Edit{Start: Pos{Line: line}, End: Pos{Line: line}, NewEnd: Pos{Line: line + 1}}
+}
+
+// deleteLine は、行 line を消す編集である。
+func deleteLine(line int) Edit {
+	return Edit{Start: Pos{Line: line}, End: Pos{Line: line + 1}, NewEnd: Pos{Line: line}}
+}
+
+// 編集でずらした後の範囲は、並べ直しを後回しにしていても、開閉のどの操作からも最新に見える。
+//
+// req: FR-464, FR-467
+func TestShiftEditsReadsLatest(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		do   func(t *Table)
+		want string
+	}{
+		{"Close", func(t *Table) { t.Close(4, 1) }, "...#--......"},
+		{"Close の 2 段", func(t *Table) { t.Close(4, 2) }, ".#-------..."},
+		{"Toggle", func(t *Table) { t.Toggle(6, 1) }, "......#--..."},
+		{"CloseRecursive", func(t *Table) { t.CloseRecursive(7) }, ".#-------..."},
+		{"Range", func(t *Table) { t.Range(4, 8, false, false) }, "...#--#--..."},
+		{"CloseAll", (*Table).CloseAll, ".#-------..."},
+		{"一覧の置き換え", func(t *Table) { t.CloseAll(); t.Set("x", []Span{{1, 9}, {10, 12}}, 12) }, ".#-------..."},
+		{"別の一覧", func(t *Table) { t.Set("y", []Span{{3, 5}, {10, 12}}, 12); t.CloseAll(); t.Open(1, 1) }, "...#--#--.#-"},
+		{"別の一覧を消す", func(t *Table) { t.Set("y", nil, 12); t.Remove("y"); t.Close(3, 1) }, "...#--......"},
+	} {
+		tb := &Table{}
+		tb.Set("x", []Span{{0, 7}, {2, 4}, {4, 7}}, 10)
+		// 前に 1 行を足し、[2, 4) の中に 1 行を足す。
+		tb.ShiftEdits([]Edit{insertLine(0)})
+		tb.ShiftEdits([]Edit{insertLine(4)})
+		if tb.Empty() || tb.Folded() {
+			t.Errorf("%s: 開いた範囲が無いか、閉じている", tc.name)
+		}
+		tc.do(tb)
+		if got := mask(tb, 12); got != tc.want {
+			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
+		}
+	}
+	// 2 行以上の範囲が無くなると Empty になり、行が戻れば戻る。
+	tb := &Table{}
+	tb.Set("x", []Span{{2, 4}}, 10)
+	tb.ShiftEdits([]Edit{deleteLine(3)})
+	if !tb.Empty() {
+		t.Error("1 行になった範囲が Empty でない")
+	}
+	tb.ShiftEdits([]Edit{{Start: Pos{2, 1}, End: Pos{2, 1}, NewEnd: Pos{Line: 3}}})
+	if tb.Empty() {
+		t.Error("2 行に戻った範囲が Empty である")
+	}
+}
+
+// 一覧が届かないまま編集が 1 万回続いても、編集を溜めない。行の数を変える編集で、開いた範囲だけなら、メモリを新しく使わない。
+//
+// req: FR-464
+func TestShiftEditsKeepsMemory(t *testing.T) {
+	var spans []Span
+	for i := range 4000 {
+		spans = append(spans, Span{i * 5, i*5 + 4})
+	}
+	tb := &Table{}
+	tb.Set("x", spans, 20000)
+	tb.ShiftEdits([]Edit{insertLine(0)})
+	n := 0
+	eds := make([]Edit, 1)
+	allocs := testing.AllocsPerRun(10000, func() {
+		if eds[0] = insertLine(n * 7 % 20000); n%2 == 1 {
+			eds[0] = deleteLine((n - 1) * 7 % 20000)
+		}
+		n++
+		tb.ShiftEdits(eds)
+	})
+	if allocs > 0 {
+		t.Errorf("編集 1 回あたり %v 回のメモリの確保", allocs)
+	}
+	if got := len(tb.index.starts.list) + len(tb.index.ends.list); got != 2*len(spans) {
+		t.Errorf("覚えている端 = %d, want %d", got, 2*len(spans))
+	}
 }

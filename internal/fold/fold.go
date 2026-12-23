@@ -33,10 +33,15 @@ type Span struct {
 // foldable は、範囲が 2 行以上かを返す。
 func (s Span) foldable() bool { return s.Start >= 0 && s.End-s.Start >= 2 }
 
-// item は、持っている範囲の 1 つと、その開閉の状態である。
+// item は、持っている範囲の 1 つと、その開閉の状態である。Span は、ShiftEdits の後は Table.sync を呼ぶまで古い（shift.go）。
 type item struct {
 	Span
 	closed bool
+
+	// 残りは、Table.index がある間だけ使う（shift.go）。startAt と endAt は、index の starts と ends の中の番号である。
+	// usable は 2 行以上か、touched は処理中の変更の編集の行に端があったか、lost は最初の行が行ごと置き換わったかである。
+	startAt, endAt        int
+	usable, touched, lost bool
 }
 
 // head は、画面に 1 行で出す閉じた範囲（ほかの閉じた範囲の中に無いもの）である。
@@ -58,9 +63,17 @@ type Table struct {
 	// parent は、items の添字ごとの、それを直に含む範囲の添字（無ければ -1）である。
 	items  []*item
 	parent []int
-	// heads は、画面に 1 行で出す閉じた範囲を、上から並べたものである。
-	heads []head
-	gen   uint64
+	// heads は、画面に 1 行で出す閉じた範囲を、上から並べたものである。いつも最新で、headItems は、その範囲を同じ順に並べたものである。
+	heads     []head
+	headItems []*item
+	gen       uint64
+
+	// index は、ShiftEdits が範囲をずらすための、端の列である（shift.go）。範囲の集まりが変わると捨て、次の ShiftEdits で作る。
+	// moved は、範囲の Start と End が index より古いか、stale は、items と parent が古いかである。どちらも sync が直す。
+	index        *index
+	moved, stale bool
+	// open は、閉じている範囲が 1 つも無いと分かっているかである（allOpen）。
+	open bool
 }
 
 // Set は、拡張機能 owner の一覧を spans に置き換える。lines はバッファの行の数で、それより後ろの行は切る。
@@ -77,6 +90,7 @@ func (t *Table) Set(owner string, spans []Span, lines int) {
 		t.Remove(owner)
 		return
 	}
+	t.flush()
 	fresh := make([]*item, 0, len(spans))
 	for _, s := range spans {
 		s.End = min(s.End, lines)
@@ -85,7 +99,7 @@ func (t *Table) Set(owner string, spans []Span, lines int) {
 		}
 	}
 	sortItems(fresh)
-	fresh, _ = nest(fresh)
+	fresh, _ = nest(fresh, nil)
 	byStart := make(map[int]*item, len(fresh))
 	for _, it := range fresh {
 		byStart[it.Start] = it
@@ -105,6 +119,7 @@ func (t *Table) Set(owner string, spans []Span, lines int) {
 		t.owners = map[string][]*item{}
 	}
 	t.owners[owner] = mergeKept(fresh, kept)
+	t.index = nil
 	t.rebuild()
 }
 
@@ -138,18 +153,24 @@ func (t *Table) Remove(owner string) {
 	if _, ok := t.owners[owner]; !ok {
 		return
 	}
+	t.flush()
 	delete(t.owners, owner)
+	t.index = nil
 	t.rebuild()
 }
 
-// Shift は、すべての範囲を、バッファへの編集に合わせてずらす。shift は、編集の前の範囲を編集の後の範囲へ写す関数である
-// （internal/editor の shiftFoldSpan）。開閉の状態は変えない。
+// Shift は、すべての範囲を、バッファへの編集に合わせてずらす。shift は、編集の前の範囲を編集の後の範囲へ写す関数である。
+// 開閉の状態は変えない。
+//
+// すべての範囲を 1 つずつ写して並べ直すので、範囲の数だけの時間がかかる。バッファへの編集には ShiftEdits を使う。
+// テストは、この素直な形を ShiftEdits と比べる基準に使う。
 //
 // req: FR-464
 func (t *Table) Shift(shift func(start, end int) (int, int)) {
 	if t == nil || len(t.owners) == 0 {
 		return
 	}
+	t.flush()
 	changed := false
 	for _, items := range t.owners {
 		for _, it := range items {
@@ -161,6 +182,7 @@ func (t *Table) Shift(shift func(start, end int) (int, int)) {
 		}
 	}
 	if changed {
+		t.index = nil
 		t.rebuild()
 	}
 }
@@ -171,9 +193,10 @@ func sortItems(items []*item) {
 }
 
 // nest は、始まりの行の順に並んだ items から、前の範囲と始まりの行が同じ範囲と、前の範囲と入れ子にならずに行を分け合う範囲を除いて返す。
-// parent は、返す範囲ごとの、それを直に含む範囲の添字（無ければ -1）である。
-func nest(items []*item) (out []*item, parent []int) {
-	out = items[:0:0]
+// 返す範囲は items を書き換えて詰める。parent は、返す範囲ごとの、それを直に含む範囲の添字（無ければ -1）で、渡した parent の領域を使い回す。
+func nest(items []*item, parent []int) (_ []*item, _ []int) {
+	out := items[:0]
+	parent = parent[:0]
 	top := -1 // 開いている（まだ終わっていない）最も内側の範囲の添字
 	for _, it := range items {
 		for top >= 0 && out[top].End <= it.Start {
@@ -185,6 +208,7 @@ func nest(items []*item) (out []*item, parent []int) {
 		out, parent = append(out, it), append(parent, top)
 		top = len(out) - 1
 	}
+	clear(items[len(out):]) // 除いた範囲を手放す
 	return out, parent
 }
 
@@ -224,8 +248,11 @@ func mergeKept(fresh, kept []*item) []*item {
 
 // rebuild は、拡張機能ごとの範囲を 1 つに並べ直し（items と parent）、隠した行の数え方（heads）を作り直す。
 // 別の拡張機能の範囲と入れ子にならないものと、始まりの行が同じものは、始まりの行の順（同じなら拡張機能の ID の順）で後のものを使わない。
+// 範囲の Start と End は最新でなければならない（flush）。閉じた範囲があると変更のたびに呼ぶことがあるので、items と parent の領域を使い回す。
 func (t *Table) rebuild() {
-	var all []*item
+	t.stale = false
+	n := len(t.items)
+	all := t.items[:0]
 	for _, id := range slices.Sorted(maps.Keys(t.owners)) {
 		for _, it := range t.owners[id] {
 			if it.foldable() {
@@ -233,34 +260,44 @@ func (t *Table) rebuild() {
 			}
 		}
 	}
+	if len(all) < n {
+		clear(t.items[len(all):n]) // 使わなくなった範囲を手放す
+	}
 	sortItems(all)
-	t.items, t.parent = nest(all)
+	t.items, t.parent = nest(all, t.parent)
 	t.refresh()
 }
 
-// refresh は、開閉の状態から heads を作り直し、変わっていれば世代の番号を進める。
+// refresh は、開閉の状態から heads を作り直し、変わっていれば世代の番号を進める。開閉の状態を変えたら、いつも呼ぶ。
 func (t *Table) refresh() {
-	old := t.heads
-	t.heads = nil
-	defer func() {
-		if !slices.Equal(old, t.heads) {
-			t.gen++
-		}
-	}()
+	old := t.heads // 同じ領域に書くので、書く前に比べる
+	clear(t.headItems)
+	t.heads, t.headItems, t.open = old[:0], t.headItems[:0], false
+	changed := false
 	end, hidden := 0, 0
 	for _, it := range t.items {
 		if !it.closed || it.Start < end {
 			continue
 		}
 		h := head{Span: it.Span, before: hidden}
-		t.heads = append(t.heads, h)
+		i := len(t.heads)
+		changed = changed || i >= len(old) || old[i] != h
+		t.heads, t.headItems = append(t.heads, h), append(t.headItems, it)
 		hidden += h.hidden()
 		end = it.End
+	}
+	if changed || len(t.heads) != len(old) {
+		t.gen++
 	}
 }
 
 // Empty は、折りたためる範囲が 1 つも無いかを返す。
-func (t *Table) Empty() bool { return t == nil || len(t.items) == 0 }
+func (t *Table) Empty() bool {
+	if t != nil && t.stale {
+		return t.index.usable == 0 // 2 行以上の範囲があれば、少なくとも最初の 1 つは使う
+	}
+	return t == nil || len(t.items) == 0
+}
 
 // Folded は、閉じた範囲（隠した行）が 1 つでもあるかを返す。
 func (t *Table) Folded() bool { return t != nil && len(t.heads) > 0 }
@@ -360,6 +397,7 @@ func (t *Table) inner(line int) int {
 	if t == nil {
 		return -1
 	}
+	t.sync()
 	i := sort.Search(len(t.items), func(i int) bool { return t.items[i].Start > line }) - 1
 	for i >= 0 && t.items[i].End <= line {
 		i = t.parent[i]

@@ -1,6 +1,8 @@
 package editor
 
 import (
+	"slices"
+
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/command"
@@ -43,55 +45,35 @@ func (e *Editor) setFolds(extID string, p ext.FoldSetParams) {
 	}
 	spans := make([]fold.Span, 0, len(p.Folds))
 	for _, r := range p.Folds {
-		start, end := shiftFoldSpan(r.StartLine, r.EndLine, chs...)
-		spans = append(spans, fold.Span{Start: start, End: end})
+		spans = append(spans, fold.Span{Start: r.StartLine, End: r.EndLine})
 	}
 	line := bs.state.Cursor().Line
 	_, hidden := bs.folds.ClosedAt(line)
-	bs.folds.Set(extID, spans, bs.buf.LineCount())
+	bs.folds.Set(extID, fold.ShiftSpans(spans, foldEdits(chs...)), bs.buf.LineCount())
 	if !hidden {
 		bs.folds.Reveal(line)
 	}
 }
 
-// shiftFoldSpan は、折りたためる行の範囲 [start, end) を、変更 chs の編集で順にずらした範囲を返す。
-// 折り返さない塊（shiftLineSpan）と同じ規則に、折りたたみだけの次の 2 つを足す。
-//
-//   - 範囲の最後の行の行末への挿入（最後の行の上の o、最後の行の下への貼り付け、アンドゥでの行の戻し）で足した行は、範囲に入れない。
-//     Neovim 0.12.5 の折りたたみと同じである。中の行の行末と、最後の行の途中への挿入では、範囲が広がる
-//   - 範囲の最初の行が、その前から始まる編集で行ごと置き換わったら、範囲は空にする（残る行が無いため）。範囲の終わりが編集の後ろに
-//     残ると、編集の始まりの行から始まる別の範囲になり、置き換えた部分の全体を隠してしまうためである（整形で複数の関数をまとめて置き換えたとき）。
-//     最初の行の途中で終わる編集なら、残った部分の行を最初の行にする
-//
-// req: FR-464
-func shiftFoldSpan(start, end int, chs ...buffer.Change) (int, int) {
-	s, e, lost := buffer.Position{Line: start}, buffer.Position{Line: end}, false
+// foldEdits は、変更 chs の編集を、折りたためる範囲をずらす形（fold.Edit）に直して、適用した順に並べる。
+func foldEdits(chs ...buffer.Change) []fold.Edit {
+	var out []fold.Edit
 	for _, ch := range chs {
+		out = slices.Grow(out, len(ch.Edits))
 		for i, ed := range ch.Edits {
-			appended := ed.Range.Start == ed.Range.End && ch.AtLineEnd(i) && e.Byte == 0 && ed.Range.Start.Line == e.Line-1
-			if !appended {
-				e = shiftEnd(e, ed)
-			}
-			if ed.Range.Start.Less(s) && s.Less(ed.Range.End) {
-				if s.Line == ed.Range.End.Line {
-					s = ed.Range.End
-				} else {
-					lost = true
-				}
-			}
-			s = shiftPos(s, ed)
+			s, end := ed.Range.Start, ed.Range.End
+			// 編集の終わりの位置は、置き換えた後のテキストの終わりへ動く。
+			n := shiftPos(end, ed)
+			out = append(out, fold.Edit{
+				Start: fold.Pos{Line: s.Line, Byte: s.Byte}, End: fold.Pos{Line: end.Line, Byte: end.Byte},
+				NewEnd: fold.Pos{Line: n.Line, Byte: n.Byte}, AtLineEnd: ch.AtLineEnd(i),
+			})
 		}
 	}
-	if e.Byte > 0 {
-		e.Line++
-	}
-	if lost {
-		e.Line = s.Line
-	}
-	return s.Line, max(e.Line, s.Line)
+	return out
 }
 
-// shiftAllFolds は、バッファ bs の折りたためる範囲を、適用した変更 ch の編集に合わせてずらす（shiftFoldSpan）。
+// shiftAllFolds は、バッファ bs の折りたためる範囲を、適用した変更 ch の編集に合わせてずらす（ずらす規則は fold.Table の ShiftEdits）。
 // ずらし終えたバージョン番号（foldVersion）より前の変更は、もうずらしてあるので何もしない（隠した範囲の shiftAllConceals と同じ。
 // State は、処理中のキーの列が変えたテキストの上で、commitChange より先に行を数える。stateFolds）。
 //
@@ -101,7 +83,9 @@ func (bs *bufferState) shiftAllFolds(ch buffer.Change) {
 		return
 	}
 	bs.foldVersion = ch.After
-	bs.folds.Shift(func(start, end int) (int, int) { return shiftFoldSpan(start, end, ch) })
+	if bs.folds != nil {
+		bs.folds.ShiftEdits(foldEdits(ch))
+	}
 }
 
 // removeFolds は、拡張機能 extID の折りたためる範囲を消す。隠していた行は見えるようになる。
@@ -140,7 +124,13 @@ func (e *Editor) stateFolds(bs *bufferState, st *command.State) func() *fold.Tab
 		if bs.folds.Empty() || !onScreen(st) {
 			return nil
 		}
-		for _, ch := range st.PendingChanges() {
+		// マクロの再生はキーのたびにここを呼ぶ。ずらし終えた変更を先頭から見直すと、変更の数の 2 乗の時間がかかるので、後ろから探す。
+		chs := st.PendingChanges()
+		i := len(chs)
+		for i > 0 && chs[i-1].After > bs.foldVersion {
+			i--
+		}
+		for _, ch := range chs[i:] {
 			bs.shiftAllFolds(ch)
 		}
 		return e.shownFolds(bs)
