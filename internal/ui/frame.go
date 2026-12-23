@@ -171,6 +171,9 @@ type Float struct {
 	View *Frame
 	// Title は、窓の見出しである。空なら出さない。
 	Title string
+	// Footer は、窓の下に出す、使えるキーなどの案内である。空なら出さない。枠線があれば下の枠線に重ね、無ければ窓の最後の行に描く。
+	// テキストの部品（View）だけの窓で読む（Switcher、List、Preview、Console の窓では読まない）。
+	Footer string
 	// Center は、窓をカーソルの近くでなく、バッファの表示領域の中央に置くことを表す。
 	Center bool
 	// Focused は、窓にフォーカスがある（キーが窓のバッファへ入る）ことを表す。端末のカーソルを窓の中のカーソルに置く。

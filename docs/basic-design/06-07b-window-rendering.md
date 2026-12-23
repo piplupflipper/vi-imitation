@@ -211,7 +211,7 @@ markdown の描画のテーブルの行（セルの幅を空白の仮想テキ�
 | `gj` と `gk`、スクロールの操作（`command.State.ScreenLines`） | `ui.Renderer.WrapLines` の引数の `ui.LineLayout`（#328 で、タブ文字の幅と空白の記号を描くかを 1 つの値にした。次の節）。`internal/editor` の `screenLines` が State のバッファの今の値を渡す。次の描画の前に `:set tabstop=` で変えても、今の値で数える |
 | 望みの列（`command.State.Columns`） | `internal/editor` の `wrapColumns` が、そのつど `ui.Columns{LineLayout: …}` を作る。それまでは State を作るときに `Renderer.Columns()` で写した値を使い続けていた |
 | 字下げの幅（3.2） | `command.State.TextWidth`（`ui.StringWidth`）の引数 |
-| ホバーとヘルプのポップアップの中身を窓の幅で折り返すとき（`ui.WrapText`） | 名前もファイルの種類も無いバッファの初めの値（`Editor.scratchTabWidth`。設定ファイルの最上位の `tab.width`）。そのバッファを描くときと同じ幅で数える |
+| ホバーのポップアップの中身を窓の幅で折り返すとき（`ui.WrapText`。ヘルプの行にはタブ文字が無い） | 名前もファイルの種類も無いバッファの初めの値（`Editor.scratchTabWidth`。設定ファイルの最上位の `tab.width`）。そのバッファを描くときと同じ幅で数える |
 
 記号、アイコン、続きの行の記号の幅のように、バッファのテキストでない文字列は、今までどおり `DefaultTabStop` で数える。
 

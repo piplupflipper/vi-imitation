@@ -18,21 +18,8 @@ func (h *harness) cursorLine() string {
 	return s
 }
 
-// wrappedLine は、カーソルの行から、窓の幅で折り返した続きの行をつないだ元の行を返す（ヘルプのポップアップは長い行を折り返す）。
-// 折り返しは空白を行末に残すので、続きの行を区切りなしでつなぐと元の行に戻る。最大で n 行をつなぐ。
-func (h *harness) wrappedLine(n int) string {
-	var s string
-	h.e.do(func() {
-		b, l := h.e.cur.buf, h.e.cur.state.Cursor().Line
-		for i := l; i < min(l+n, b.LineCount()); i++ {
-			s += b.Line(i)
-		}
-	})
-	return s
-}
-
-// :help は docs/usage.md を、編集を禁止したファイルでないバッファの部品で、画面の中央のポップアップにフォーカスを入れて出し、
-// 語の説明の行へカーソルを置く。タブは増やさない。見つからない語は E149 にする。
+// :help は docs/usage.md を、:help {語} は語の説明を、編集を禁止したファイルでないバッファの部品で、画面の中央のポップアップに
+// フォーカスを入れて出す。タブは増やさない。見つからない語は E149 にする。
 //
 // req: FR-88, FR-89
 func TestHelp(t *testing.T) {
@@ -52,14 +39,14 @@ func TestHelp(t *testing.T) {
 	if title != helpTitle || !readOnly || tabs != 1 || !focused || !center {
 		t.Fatalf(":help: title %q, read-only %v, tabs %d, focused %v, center %v, message %q", title, readOnly, tabs, focused, center, h.message())
 	}
-	first, _, _ := strings.Cut(docs.Usage, "\n")
+	first, _, _ := strings.Cut(strings.TrimPrefix(docs.Usage, "# "), "\n")
 	if got := h.text(); !strings.HasPrefix(got, first+"\n") {
 		t.Errorf(":help text does not start with docs/usage.md: %.80q", got)
 	}
-	if got := h.cursorLine(); got != "# 設定と標準の拡張機能の使い方" {
+	if got := h.cursorLine(); got != first {
 		t.Errorf(":help cursor line = %q", got)
 	}
-	if !strings.Contains(h.term.screen(), "# 設定と標準の拡張機能の使い方") {
+	if !strings.Contains(h.term.screen(), first) || !strings.Contains(h.term.screen(), "q 閉じる") {
 		t.Errorf("screen does not show the help:\n%s", h.term.screen())
 	}
 
@@ -70,63 +57,47 @@ func TestHelp(t *testing.T) {
 		t.Errorf("x in the help: message %q", msg)
 	}
 
-	// PR #230 のレビューの入力（w、e、d、x、:e、s）は、語を含む別の単語の見出しへ飛ばず、そのキーかコマンドの行へ移る。
+	// 語の一覧にある語は、その語の説明を出す。語の一覧に無い語（registers.historySize、dap のペインの区画など）は、
+	// 文書のその語のある節の、その行へ移る。
 	for _, tt := range []struct{ word, want string }{
-		{"w", "- `w`: 次の単語の先頭へ"},
-		{"e", "- `e`: 単語の末尾へ"},
-		{"d", "- `d`: 消す"},
-		{"x", "- `x`: "},
-		{"s", "`sa`、`sd`、`sr`"},
-		{":e", "| `:e`、`:edit`"},
-		{":w", "| `:w`、`:write`"},
-		{":s", "| `:s`、`:substitute`"},
-		{"readonly", "| `readonly` |"},
-		{":readonly", "`:readonly`"},
-		{":tabmove", "`:tabmove"},
-		{"reg", "`:registers`"},
-		{"registers.historySize", "historySize"},
-		{"leader", "`leader`"},
-		{"<lt>C-o>", "`<C-o>`"},
-		{"K", "`K`"},
-		// Parser が先に読むキーと、注記の箇条書きに当たっていた語（#233）。
-		{"q", "- `q`: マクロの記録を始める"},
-		{".", "- `.`: 直前の変更を繰り返す"},
-		{"@", "- `@`: マクロを再生する"},
-		{"sa", "- `sa`: "},
-		{":!", "`:!`"},
-		{":wqall", "`:wqall`"},
-		// 操作の ID と同じ語は、説明の節があればそこに当たり、操作の ID の一覧の行には他に当たる所が無いときだけ当たる（#257 のレビューの推奨 2）。
-		{"rename", "| `:rename 新しい名前` |"},
-		{"references", "| `<leader>lr` | `references` |"},
-		{"definition", "| `definition` |"},
-		{"hover", "`hover` を打って"},
-		{"undo", "| `undo` | 操作 |"},
-		// 操作の ID で始まる設定の名前は、設定の名前の一覧の行に当たる（操作の ID の undo は、前方一致でこの行に当たらない。#319）。
-		{"undo.persist", "| `undo.persist` | 真偽 |"},
-		// 点で区切った ID は、最後の部分の JSON のキー（statusline の "right"）より一覧の行を先に当てる。
-		{"insert.right", "| `insert.right` | 操作 |"},
-		// ID の語は、操作の ID の節の本文（tmux の prefix の注記、書き方の規則）と、"action": "語" の行より一覧の行を先に当てる
-		// （PR #258 の再レビューの推奨 2）。
-		{"insert.left", "| `insert.left` | 操作 |"},
-		{"toggle-case", "| `toggle-case` | オペレーター |"},
-		{"toggle-case-char", "| `toggle-case-char` | 操作 |"},
-		{"line-start", "| `line-start` | モーション |"},
-		// page-down は、#337 でスクロールの節（docs/usage.md の「スクロール」）に説明の表ができたので、その行に当たる。
-		{"page-down", "| `<C-f>` か `<PageDown>` / `<C-b>` か `<PageUp>` | `page-down` / `page-up`"},
-		{"line-end", "| `line-end` | モーション |"},
-		// main と同じ行に当たる語（再レビューで main と比べた 11 語。rename、references、definition、hover は上にある）。
-		{"delete", "| `:d`、`:delete`（`:d`） |"},
-		{"insert", "モードの名前は `normal`、`visual`、`insert`"},
-		{"visual", "| `visual` | ビジュアルモードの選択の範囲 |"},
-		{"format", "| `gq{モーション}` | `format` |"},
-		{"debug.continue", "| `<leader>dc` | `debug.continue` |"},
-		{"codeAction", "| `<leader>la` | `codeAction` |"},
-		{"left", "`statusline` は、`left` と `right`"},
+		{"w", "w  キー（ノーマル、ビジュアル）"},
+		{"s", "s  キー（ノーマル）"},
+		{":e", ":edit  コマンド"},
+		{":wri", ":write  コマンド"},
+		{":w!", ":write  コマンド"},
+		{":%s", ":substitute  コマンド"},
+		{":3,5d", ":delete  コマンド"},
+		{":'<lt>,'>s", ":substitute  コマンド"},
+		{":!", ":!  コマンド"},
+		{":r", ":read  コマンド"},
+		{":mess", ":messages  コマンド"},
+		{"reg", ":registers  コマンド"},
+		{"leader", "leader  設定ファイルの項目"},
+		{"wrap", "lineWrap.enabled  設定（真偽、エディタ全体）"},
+		{"'number'", "lineNumber.show  設定（真偽、エディタ全体）"},
+		// キーの表記は、一覧と同じ形にそろえてから引く。
+		{"<lt>C-o>", "<C-o>  キー（ノーマル）"},
+		{"<lt>c-O>", "<C-o>  キー（ノーマル）"},
+		{"<lt>leader>lr", "<Space>lr  キー（ノーマル）"},
+		// Parser が先に読むキー（#233）。
+		{"q", "q  キー（ノーマル）"},
+		{"\"", "\"  キー（ノーマル、ビジュアル）"},
+		{"rename", "rename  操作の ID（操作）"},
+		{"undo", "undo  設定の名前の始まり"},
+		{"undo.persist", "undo.persist  設定（真偽、エディタ全体）"},
+		{"insert.right", "insert.right  操作の ID（操作）"},
+		{"line-start", "line-start  操作の ID（モーション）"},
+		{"delete", ":delete  コマンド"},
+		// 文書の節と、その中の行。
+		{"長い行の折り返し", "長い行の折り返し"},
+		{"lsp", "LSP"},
+		{">>", "囲みと行のずらし"},
+		{"registers.historySize", `    "historySize": 100,`},
 	} {
 		h.keys(":h " + tt.word + "<CR>")
 		h.settle()
-		if got := h.cursorLine(); !strings.Contains(got, tt.want) {
-			t.Errorf(":h %s: cursor line %q does not contain %q (message %q)", tt.word, got, tt.want, h.message())
+		if got := strings.Join(strings.Fields(h.cursorLine()), " "); got != strings.Join(strings.Fields(tt.want), " ") {
+			t.Errorf(":h %s: cursor line %q, want %q (message %q)", tt.word, got, tt.want, h.message())
 		}
 	}
 	h.e.do(func() { tabs = len(h.e.view.tabs) })
@@ -157,7 +128,7 @@ func TestHelp(t *testing.T) {
 	h.keys(":help :readonly<CR>")
 	h.settle()
 	h.e.do(func() { title = h.e.cur.title })
-	if title != helpTitle || !strings.Contains(h.cursorLine(), "`:readonly`") {
+	if title != helpTitle || !strings.HasPrefix(h.cursorLine(), ":readonly ") {
 		t.Errorf(":help from a file tab: title %q, line %q", title, h.cursorLine())
 	}
 	// :tabopen でタブへ広げる（FR-70）。
@@ -169,7 +140,7 @@ func TestHelp(t *testing.T) {
 	}
 }
 
-// :help の文書の後には、読み込んだ拡張機能の操作の説明文（宣言ファイルの description）の節が付く。
+// 読み込んだ拡張機能の操作の説明は、宣言ファイルの description から作る。
 //
 // req: FR-89
 func TestHelpExtensions(t *testing.T) {
@@ -178,22 +149,24 @@ func TestHelpExtensions(t *testing.T) {
 	c := &specs[0].Manifest.Contributes
 	c.Commands = append(c.Commands, ext.Contribution{ID: "fake.leader", Keys: "<Leader>z"})
 	h := start(t, Config{Extensions: specs, Leader: ","})
-	h.keys(":help fake.line<CR>")
-	h.settle()
-	if got, want := h.wrappedLine(2), "- `fake.line`（拡張機能 fake のテキストオブジェクト。キーは `il`）: 行のテスト用の説明"; !strings.HasPrefix(got, want) {
-		t.Errorf(":help fake.line: cursor line %q (message %q)", got, h.message())
-	}
-	// 宣言の <Leader> は、キーの一覧と同じく設定の leader に置き換えて出す。
-	h.keys(":help fake.leader<CR>")
-	h.settle()
-	if got, want := h.wrappedLine(2), "- `:fake.leader`（拡張機能 fake のコマンド。キーは `,z`）"; !strings.HasPrefix(got, want) {
-		t.Errorf(":help fake.leader: cursor line %q (message %q)", got, h.message())
-	}
-	// コマンドは :ID の形で書くので、本体の Ex コマンドと同じく :help :ID でも引ける（PR #309 のレビューの必須 1）。
-	h.keys("<Esc>:help :fake.leader<CR>")
-	h.settle()
-	if got, want := h.wrappedLine(2), "- `:fake.leader`（拡張機能 fake のコマンド。キーは `,z`）"; !strings.HasPrefix(got, want) {
-		t.Errorf(":help :fake.leader: cursor line %q (message %q)", got, h.message())
+	for _, tt := range []struct {
+		word string
+		want []string
+	}{
+		{"fake.line", []string{"拡張機能の操作（テキストオブジェクト）\n行のテスト用の説明\n", "キー       il\n", "出どころ   拡張機能 fake\n"}},
+		{"il", []string{"キー（ビジュアル、オペレーターの後）\n行のテスト用の説明\n", "（dil、vil）\n", "出どころ   拡張機能 fake\n"}},
+		// 宣言の <Leader> は、キーの一覧と同じく設定の leader に置き換えて出す。コマンドは : の有無のどちらでも引ける（PR #309 のレビューの必須 1）。
+		{"fake.leader", []string{"コマンド\n拡張機能 fake のコマンド\n", "キー       ,z\n"}},
+		{":fake.leader", []string{"コマンド\n拡張機能 fake のコマンド\n", "キー       ,z\n"}},
+		{"<lt>leader>z", []string{"キー（ノーマル）\n拡張機能 fake のコマンド\n", "コマンド   :fake.leader\n"}},
+	} {
+		h.keys(":help " + tt.word + "<CR>")
+		h.settle()
+		for _, want := range tt.want {
+			if got := h.text() + "\n"; !strings.Contains(got, want) {
+				t.Errorf(":help %s lacks %q (message %q):\n%s", tt.word, want, h.message(), got)
+			}
+		}
 	}
 }
 
@@ -391,8 +364,18 @@ func TestKeyListInMacro(t *testing.T) {
 	}
 }
 
-// よく使う語の :help は、その語の説明の行に着地する。登録のあるキーは、文書の無関係な表や文（git の変更一覧の A、C コンパイラの cc）でなく、
-// 「本体のキー」か「読み込んだ拡張機能の操作」の節の行に当て、オペレーターと対象を組み合わせた列は、対象のキーの行に当てる（#755）。
+// helpHead は、語 word の説明の画面の最初の説明の、種類と 1 行の説明（記号を外したもの）を返す。説明の画面が無ければ空である。
+func (h *harness) helpHead(word string) (kind, desc string) {
+	h.e.do(func() {
+		if p, ok := h.e.helpPage(word); ok && len(p.entries) > 0 {
+			kind, desc = p.entries[0].kind, helpPlain(p.entries[0].desc)
+		}
+	})
+	return kind, desc
+}
+
+// よく使う語の :help は、文書の無関係な表や文（git の変更一覧の A、C コンパイラの cc）でなく、その語の説明を出す。
+// オペレーターと対象を組み合わせた列は、2 つのキーの説明を合わせて出す（#755、#757）。
 //
 // req: FR-456
 func TestHelpWordLines(t *testing.T) {
@@ -400,44 +383,30 @@ func TestHelpWordLines(t *testing.T) {
 	c := &specs[0].Manifest.Contributes
 	c.Operators = append(c.Operators, ext.Contribution{ID: "fake.wrap", Keys: "gz", Description: "包む"})
 	h := start(t, Config{Extensions: specs})
-	var lines []string
-	h.e.do(func() { lines = strings.Split(h.e.helpText(), "\n") })
-	const wrap = "- `fake.wrap`（拡張機能 fake のオペレーター。キーは `gz`、行を対象にするキーは `gzz`、`gzgz`）: 包む"
-	for _, tt := range []struct{ word, want string }{
-		{"dd", "- `dd`: 行を消す（n）"},
-		{"yy", "- `yy`: 行をヤンクする（n）"},
-		{"cc", "- `cc`: 行を消して入力する（n）"},
-		{"guu", "- `guu`: 行を小文字にする（n）"},
-		{"gcc", "- `gcc`: 行のコメントを切り替える"},
-		{"p", "- `p`: カーソルの後に貼る（n）"},
-		{"x", "- `x`: 選択を消す（v）。カーソルの文字を消す（n）"},
-		{"A", "- `A`: 行の末尾から入力する"},
-		{"D", "- `D`: "},
-		{"h", "- `h`: 左へ"},
-		{"ciw", "- `iw`: 単語（vo）"},
-		{"d$", "- `$`: 行の末尾へ"},
-		{"yiw", "- `iw`: 単語（vo）"},
-		{"dfx", "- `f`: 行の中で右の {文字} へ"},
-		// ノーマルモードの > は対象を待たない操作で、>> は 2 回ずれる。そのことを書いた行に当たる。
-		{">>", "ノーマルモードの `>` と `<` は、次のキーを待たずに"},
-		{"<<", "ノーマルモードの `>` と `<` は、次のキーを待たずに"},
-		{"gz", wrap},
-		{"gzz", wrap},
-		{"gzgz", wrap},
-		{"fake.wrap", wrap},
-		{"gzil", "- `fake.line`（拡張機能 fake のテキストオブジェクト。キーは `il`）"},
-		{":w", "| `:w`、`:write`（`:w`） |"},
-		{":q", "| `:q`、`:quit`（`:q`） |"},
+	for _, tt := range []struct{ word, kind, desc string }{
+		{"dd", "キー（ノーマル）", "行を消す"},
+		{"yy", "キー（ノーマル）", "行をヤンクする"},
+		{"cc", "キー（ノーマル）", "行を消して入力する"},
+		{"guu", "キー（ノーマル）", "行を小文字にする"},
+		{"gcc", "キー（ノーマル）", "行のコメントを切り替える（gcc。回数は行数）"},
+		{"p", "キー（ノーマル）", "カーソルの後に貼る"},
+		{"x", "キー（ノーマル）", "カーソルの文字を消す"},
+		{"D", "キー（ノーマル）", "行の末尾まで消す（d$）"},
+		{"h", "キー（ノーマル、ビジュアル）", "左へ"},
+		{"ciw", "キーの組み合わせ（ノーマル）", "消して入力する。対象は iw（単語）"},
+		{"d$", "キーの組み合わせ（ノーマル）", "消す。対象は $（移る先まで）"},
+		{"dfx", "キーの組み合わせ（ノーマル）", "消す。対象は f（移る先まで）"},
+		{"gz", "キー（ノーマル、ビジュアル）", "包む"},
+		{"gzz", "キー（ノーマル）", "包む（行が対象）"},
+		{"gzgz", "キー（ノーマル）", "包む（行が対象）"},
+		{"fake.wrap", "拡張機能の操作（オペレーター）", "包む"},
+		{"gzil", "キーの組み合わせ（ノーマル）", "包む。対象は il（拡張機能 fake のテキストオブジェクト）"},
+		{":w", "コマンド", "バッファを書き出す"},
+		{":q", "コマンド", "タブを閉じる"},
 	} {
-		i, ok := h.e.helpLine(lines, tt.word)
-		if !ok || !strings.HasPrefix(lines[i], tt.want) {
-			t.Errorf(":help %s = %q, %v, want %q", tt.word, lines[i], ok, tt.want)
+		if kind, desc := h.helpHead(tt.word); kind != tt.kind || desc != tt.desc {
+			t.Errorf(":help %s = %q, %q, want %q, %q", tt.word, kind, desc, tt.kind, tt.desc)
 		}
-	}
-	h.keys(":help ciw<CR>")
-	h.settle()
-	if got := h.cursorLine(); got != "- `iw`: 単語（vo）" {
-		t.Errorf(":help ciw: cursor line %q (message %q)", got, h.message())
 	}
 
 	// ヘルプの語の一覧（:finder.help）にも、行を対象にするキーが目的の語の説明と一緒に出る。

@@ -1367,7 +1367,7 @@ editor/list の result である。問い合わせた List の欄だけを埋め
 
 #### `ListHelpWord`
 
-:help で引ける語 1 つである。本体は、:help でその語の説明の行が見つかる語だけを返す。
+:help で引ける語 1 つである。本体は、:help でその語の説明を出せる語だけを返す。
 並びは、種類の順（キー、Ex コマンド、設定の名前、操作の ID）で、同じ種類の中は本体の一覧の順である。同じ語は 1 つにまとめる。
 
 - `word`（`string`）: :help に渡す語（"w"、"<C-o>"、":write"、"lineNumber.show"、"page-down"）である。
@@ -1377,8 +1377,8 @@ editor/list の result である。問い合わせた List の欄だけを埋め
   HelpKindOperation（operation）（拡張機能のオペレーター、モーション、テキストオブジェクトの ID）のどれかである。
 - `description`（`string`、省ける）: 語の 1 行の説明である。キー、操作の ID、拡張機能のコマンドと操作は、それを定めた所の説明文
   （キーの一覧、操作の表、宣言ファイルの description。description の無い拡張機能の操作は「拡張機能 <ID> の<種類>」）で、
-  それが無い語（本体の Ex コマンド、設定の名前）は、:help でその語を引いたときの説明の行から
-  Markdown の記号と語そのものを除いた 1 行である。無ければ空。
+  それが無い語（本体の Ex コマンド、設定の名前）は、:help でその語を引いたときの 1 行の説明から
+  Markdown の記号を除いたものである。無ければ空。
 
 #### `EditorOpenResult`
 

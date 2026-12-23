@@ -105,7 +105,7 @@ func (r *Renderer) drawFloat(g *Grid, theme Theme, fl *Float, curRow, curCol int
 	head := layout.text.top - box.top
 	r.useFloatSubs(fl)
 	sub := r.float
-	sub.Width, sub.Height = layout.text.w, box.h-head+2
+	sub.Width, sub.Height = layout.text.w, box.h-head-layout.footRows+2
 	sub.Theme, sub.Symbols = theme, r.Symbols
 	view := *fl.View
 	view.Tabs, view.Output, view.List, view.Choice, view.Float, view.Diff = nil, nil, nil, nil, nil, nil
@@ -121,15 +121,16 @@ func (r *Renderer) drawFloat(g *Grid, theme Theme, fl *Float, curRow, curCol int
 	r.hits.float, r.hits.floatOK = layout.text, layout.text.h > 0
 	a := theme.attr(StylePopup)
 	sel := theme.attr(StylePopupSelected)
+	// 案内（Footer）は、右の端に寄せる。
+	footer := max(box.left+box.w-1-StringWidth(fl.Footer, DefaultTabStop), layout.text.left)
 	if bordered {
 		r.drawBorder(g, theme, chars, box.top, box.left, box.h, layout.covered.w-2)
-		if fl.Title != "" {
-			ba, ok := theme[StylePopupBorder]
-			if !ok {
-				ba = a
-			}
-			r.drawText(g, box.top-1, layout.text.left, box.left+box.w-1, fl.Title, ba.Over(Attr{Bold: true}))
+		ba, ok := theme[StylePopupBorder]
+		if !ok {
+			ba = a
 		}
+		r.drawText(g, box.top-1, layout.text.left, box.left+box.w-1, fl.Title, ba.Over(Attr{Bold: true}))
+		r.drawText(g, box.top+box.h, footer, box.left+box.w-1, fl.Footer, ba)
 	}
 	for i := range box.h {
 		row := box.top + i
@@ -146,6 +147,8 @@ func (r *Renderer) drawFloat(g *Grid, theme Theme, fl *Float, curRow, curCol int
 			r.drawText(g, row, layout.text.left, box.left+box.w-1, fl.Title, a.Over(Attr{Bold: true}))
 		case i < head:
 			r.drawSwitcher(g, theme, fl.Switcher, row, box.left, box.left+box.w, a)
+		case i >= box.h-layout.footRows:
+			r.drawText(g, row, footer, box.left+box.w-1, fl.Footer, a)
 		case layout.note != "" && row == layout.text.top+layout.text.h:
 			r.drawText(g, row, layout.text.left, box.left+box.w-1, layout.note, a)
 		case preview && sub.Top()+i-head >= n:
@@ -181,6 +184,7 @@ type floatLayout struct {
 	preview   rect // 区切り線の右側。プレビューが無ければ幅 0
 	covered   rect // 枠線とプレビューを含め、背後のクリックを遮る範囲
 	titleRows int
+	footRows  int // 窓の最後に置く案内（Float.Footer）の行数。枠線に重ねるなら 0
 	note      string
 }
 
@@ -220,9 +224,13 @@ func (r *Renderer) layoutFloat(fl *Float, n, curRow, curCol int, bordered bool, 
 	if fl.Switcher != nil {
 		head++
 	}
-	textRows := r.textRows()
-	// 上と下に本文を置ける行数は、枠線の 2 行と見出しの行を除いて数える（PR #206 のレビュー）。
-	below, above := textRows-curRow-1-2*b-head, curRow-2*b-head
+	footRows := 0
+	if fl.Footer != "" && !bordered {
+		footRows = 1
+	}
+	textRows := r.textRows() - footRows
+	// 上と下に本文を置ける行数は、枠線の 2 行と見出しの行と案内の行を除いて数える（PR #206 のレビュー）。
+	below, above := textRows-curRow-1-2*b-head, curRow-2*b-head-footRows
 	useAbove := !fl.Center && n > below && above > below
 	space := below
 	switch {
@@ -242,7 +250,7 @@ func (r *Renderer) layoutFloat(fl *Float, n, curRow, curCol int, bordered bool, 
 	if h <= 0 {
 		return floatLayout{}, false
 	}
-	boxH := h + head
+	boxH := h + head + footRows
 	note := ""
 	if !fl.Focused && h < n {
 		note = fmt.Sprintf("（残り %d 行）", n-h+1)
@@ -255,7 +263,7 @@ func (r *Renderer) layoutFloat(fl *Float, n, curRow, curCol int, bordered bool, 
 	case fl.Fill:
 		top, x0 = 0, 0
 	case fl.Center:
-		top = (textRows-boxH-2*b)/2 + b
+		top = (r.textRows()-boxH-2*b)/2 + b
 		x0 = max((r.Width-boxW-2*b)/2, 0) + b
 		if preview {
 			x0 = max((r.Width-window)/2, 0) + b
@@ -278,6 +286,7 @@ func (r *Renderer) layoutFloat(fl *Float, n, curRow, curCol int, bordered bool, 
 		preview:   rect{top: top, left: x0 + boxW + 1, h: boxH, w: pw},
 		covered:   rect{top: top - b, left: x0 - b, h: boxH + 2*b, w: outerW + 2*b},
 		titleRows: titleRows,
+		footRows:  footRows,
 		note:      note,
 	}, true
 }
