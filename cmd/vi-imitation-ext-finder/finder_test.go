@@ -287,10 +287,10 @@ func TestItemPreviews(t *testing.T) {
 	}
 }
 
-// ヘルプの語の候補は、語、種類、説明を並べた表示で、選ぶと本体にその語の :help を開かせる（editor/execute の help）。
-// プレビューとアイコンは付けない。
+// ヘルプの語の候補は、語、説明、種類を並べた表示で、選ぶと本体にその語の :help を開かせる（editor/execute の help）。
+// その語の説明をプレビューに出させ（FR-462）、アイコンは付けない。
 //
-// req: FR-148
+// req: FR-148, FR-462
 func TestHelpItems(t *testing.T) {
 	r := ext.EditorListResult{Help: []ext.ListHelpWord{
 		{Word: "w", Kind: ext.HelpKindKey, Description: "次の単語の先頭へ（n、v、o）"},
@@ -301,14 +301,14 @@ func TestHelpItems(t *testing.T) {
 		{Word: "z", Kind: "future", Description: "説明"},
 	}}
 	title, its := listItems(ext.ListHelp, r)
-	// 種類は日本語で出し（#755）、全角の文字を 2 列と数えて説明の列をそろえる。知らない種類はそのまま出す。
+	// 種類は日本語で出す（#755）。説明が先に読めるように、種類は右に置く。知らない種類はそのまま出す。
 	want := []string{
-		"w                        キー           次の単語の先頭へ（n、v、o）",
-		":write                   コマンド",
-		"leader                   設定           説明",
-		"undo                     操作           説明",
-		"x.obj                    拡張機能の操作 説明",
-		"z                        future         説明",
+		"w             次の単語の先頭へ（n、v、o）  キー",
+		":write        コマンド",
+		"leader        説明  設定",
+		"undo          説明  操作",
+		"x.obj         説明  拡張機能の操作",
+		"z             説明  future",
 	}
 	if title != "ヘルプ" || len(its) != len(want) {
 		t.Fatalf("listItems = %q %d", title, len(its))
@@ -320,8 +320,47 @@ func TestHelpItems(t *testing.T) {
 		if it.exec == nil || it.exec.Help != r.Help[i].Word || it.exec.Keys != "" || it.exec.Command != "" {
 			t.Errorf("exec[%d] = %+v", i, it.exec)
 		}
-		if it.preview != nil || it.file != nil || it.open != nil {
-			t.Errorf("item[%d] has a preview, a file or an open: %+v", i, it)
+		if it.preview == nil || *it.preview != (ext.ViewPreview{Help: r.Help[i].Word}) || it.file != nil || it.open != nil {
+			t.Errorf("item[%d]: %+v (preview %+v)", i, it, it.preview)
+		}
+	}
+}
+
+// ヘルプの語の行は、一致した別の言い方を説明の前に出し、一致した文字に色を付ける。別の言い方に一致が無ければ、最初の 1 つを
+// 説明の後に出す。入力の一部だけで探したときは、どの部分で探したかの知らせを返す。
+//
+// req: FR-461
+func TestHelpLabels(t *testing.T) {
+	_, its := listItems(ext.ListHelp, ext.EditorListResult{Help: []ext.ListHelpWord{
+		{Word: "u", Kind: ext.HelpKindKey, Description: "アンドゥ（n）", Keywords: []string{"元に戻す", "取り消す"}},
+		{Word: "lineNumber.minWidth", Kind: ext.HelpKindOption, Description: "列の数", Keywords: []string{"列の数"}},
+	}})
+	for _, tt := range []struct {
+		query, want string
+		n           int
+		matched     []string
+		note        string
+	}{
+		{"", "u             アンドゥ（n）  元に戻す  キー", 2, nil, ""},
+		{"取り消", "u             取り消す  アンドゥ（n）  キー", 1, []string{"取り消"}, ""},
+		{"アンドゥ キー", "u             アンドゥ（n）  元に戻す  キー", 1, []string{"アンドゥ", "キー"}, ""},
+		{"minwidth", "lineNumber.minWidth  列の数  設定", 1, []string{"minWidth"}, ""},
+		{"変更を取り消す", "u             取り消す  アンドゥ（n）  キー", 1, []string{"取り消す"}, "「取り消す」だけで探した"},
+		{"列数を取り消す", "u             取り消す  アンドゥ（n）  キー", 2, []string{"取り消す"}, "「取り消す」か「列数」だけで探した"},
+	} {
+		out, n, note := filterHelp(its, tt.query, 1)
+		if n != tt.n || len(out) != 1 || out[0].label != tt.want || note != tt.note {
+			t.Errorf("filterHelp(%q) = %d, %+v, %q, want %d, %q, %q", tt.query, n, out, note, tt.n, tt.want, tt.note)
+			continue
+		}
+		var matched []string
+		for _, s := range out[0].spans {
+			if s.Style == matchStyle {
+				matched = append(matched, out[0].label[s.Start:s.End])
+			}
+		}
+		if !slices.Equal(matched, tt.matched) {
+			t.Errorf("filterHelp(%q): 色を付けた文字 = %q, want %q", tt.query, matched, tt.matched)
 		}
 	}
 }

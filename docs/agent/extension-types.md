@@ -218,6 +218,8 @@ command/execute の params である。
   true なら、拡張機能は結果がそろうまで応答を返さず、編集を応答の Transaction で、カーソルの移動を応答の Open で返す。
   後から buffer/edit で届けた編集は、再生の次の操作でバージョン番号が進んだ後に届いて破棄されるためである。
   再生の結果を変えない表示（popup/show、output/append、message/show）は、true でも後から届けてよい。
+  ポップアップを開くコマンドは、開いてから応答する。本体の :help が finder.help を呼ぶときは、再生中でなくても true にする
+  （窓が出るまでに打ったキーを、窓へ渡すため）。
 - `withheld`（`bool`、省ける）: 本体が Buffer を不正な UTF-8 か大きすぎるために拡張機能へ送っていない（[BufferOpenParams]）ことを表す。
   拡張機能は Buffer の複製を持っていないが、バッファを使わないコマンド（デバッグの再開など）は実行できる。
   バッファを使うコマンドは、OK を false で返す。本体は、送っていないために使えないことを利用者へ知らせる。
@@ -1368,17 +1370,21 @@ editor/list の result である。問い合わせた List の欄だけを埋め
 #### `ListHelpWord`
 
 :help で引ける語 1 つである。本体は、:help でその語の説明を出せる語だけを返す。
-並びは、種類の順（キー、Ex コマンド、設定の名前、操作の ID）で、同じ種類の中は本体の一覧の順である。同じ語は 1 つにまとめる。
+並びは、使い始めに要る語が先で、残りは種類の順（キー、Ex コマンド、設定の名前、操作の ID、文書の節）である（API 0.48.0。前の版は種類の順だけ）。
+同じ語は 1 つにまとめる。絞り込むときは MatchHelpWords を使うと、本体が一覧を開くかを決める規則と合う。
 
 - `word`（`string`）: :help に渡す語（"w"、"<C-o>"、":write"、"lineNumber.show"、"page-down"）である。
   editor/execute の help に渡すと、その語の :help を開く。
 - `kind`（`string`）: 語の種類である。HelpKindKey（key）（キー）、HelpKindCommand（command）（Ex コマンドと拡張機能のコマンド。Word は : で始まる）、
   HelpKindOption（option）（:option.set で変える設定の名前と、設定ファイルの最上位の項目の名前）、HelpKindAction（action）（設定の keymap に書く操作の ID）、
-  HelpKindOperation（operation）（拡張機能のオペレーター、モーション、テキストオブジェクトの ID）のどれかである。
+  HelpKindOperation（operation）（拡張機能のオペレーター、モーション、テキストオブジェクトの ID）、HelpKindSection（section）（使い方の文書の節の名前）の
+  どれかである。
 - `description`（`string`、省ける）: 語の 1 行の説明である。キー、操作の ID、拡張機能のコマンドと操作は、それを定めた所の説明文
   （キーの一覧、操作の表、宣言ファイルの description。description の無い拡張機能の操作は「拡張機能 <ID> の<種類>」）で、
   それが無い語（本体の Ex コマンド、設定の名前）は、:help でその語を引いたときの 1 行の説明から
-  Markdown の記号を除いたものである。無ければ空。
+  Markdown の記号を除いたものである。節では、節の最初の文である。無ければ空。
+- `keywords`（`[]string`、省ける）: 説明に無い、目的の別の言い方（u の「元に戻す」、yy の「行をコピー」）である。絞り込みで探すために使う
+  （API 0.48.0）。無ければ空。
 
 #### `EditorOpenResult`
 
@@ -1777,6 +1783,8 @@ JSON の文字列である。
   - Buffer があれば、その開いているバッファ（ファイルでないバッファを含む）の今の中身を出す。Path は読まない
   - Path がファイルなら、その中身を出す。開いているバッファのファイルなら、ファイルでなくバッファの今の中身を出す
   - Path がディレクトリなら、その中身の一覧を出す
+  - Help があれば、その語の :help の説明を、プレビューの幅に合わせて出す（API 0.48.0 で足した）。Path、Buffer、Line は読まない。
+    古い本体は、Path も Buffer も無い項目のある部品を断るので、0.48.0 より古い本体（VersionLess で apiVersion と比べる）には付けない
 
 Line は、出す行（0 から数える）である。あればその行を窓の真ん中に置いて色を付け、無ければ先頭から出す。
 本体は、中身を編集を禁止したバッファとして開き、ファイルの種類で構文の色を付ける。大きなファイル、読めないファイル、
@@ -1785,6 +1793,7 @@ Line は、出す行（0 から数える）である。あればその行を窓�
 - `path`（`string`、省ける）: ファイルかディレクトリのパスである。相対パスは、操作中の client の作業ディレクトリから数える。
 - `buffer`（`*BufferID`、省ける）: 開いているバッファの番号である。
 - `line`（`*int`、省ける）: 出す行の番号（0 から数える）である。
+- `help`（`string`、省ける）: ヘルプの語（ListHelpWord.Word）である。本体に無い語なら、中身を出さずに理由を出す。
 
 #### `ViewFile`
 
@@ -2148,6 +2157,7 @@ JSON の文字列である。
 - `option`（HelpKindOption）
 - `action`（HelpKindAction）
 - `operation`（HelpKindOperation）: 読み込んだ拡張機能のオペレーター、モーション、テキストオブジェクトの ID である（宣言ファイルの contributes）。
+- `section`（HelpKindSection）: 使い方の文書（docs/usage.md）の節の名前である（API 0.48.0 で足した）。
 - `3`（SocketFDStart）: EnvSocketFDs（VI_IMITATION_SOCKET_FDS） で引き継ぐ最初のファイル記述子の番号である。
   0〜2 は標準入出力で、本体との通信に使う。
 - `-32001`（ErrorCodeReadOnly）: 編集を禁止したバッファへの buffer/edit を本体が断るときの、誤りの応答の code である。

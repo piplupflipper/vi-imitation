@@ -108,11 +108,30 @@ func (q *keyQueue) has(c *clientView) bool {
 	return q.any(func(o *clientView) bool { return o == c })
 }
 
+// contains は、列に client c のキー k があるかを返す。
+func (q *keyQueue) contains(k editcmd.Key, c *clientView) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return slices.ContainsFunc(q.items, func(x keyInput) bool { return x.c == c && x.paste == "" && x.key == k })
+}
+
 // drop は、列から client c の入力をすべて捨てる。
 func (q *keyQueue) drop(c *clientView) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.items = slices.DeleteFunc(q.items, func(k keyInput) bool { return k.c == c })
+}
+
+// detach は、列の中の、部品の client comp で受けたキーと貼り付けを、元の client で受けたものにする。
+// マウスは、comp の画面の中の位置なので、そのまま残す。
+func (q *keyQueue) detach(comp *component) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for i, k := range q.items {
+		if k.comp == comp && !k.key.IsMouse() {
+			q.items[i].comp = nil
+		}
+	}
 }
 
 // dropThrough は、列の中の client c の入力のうち、先頭から k までのキー（k を含む）と、その間の貼り付けを捨てる。
@@ -146,6 +165,7 @@ func (q *keyQueue) dropThrough(k editcmd.Key, c *clientView) {
 // <C-c> による外部のコマンドの中断は intrCh で受ける（shell.go）。
 func (e *Editor) handleKeys() {
 	e.syncAsker()
+	e.escapeHelpWait()
 	in, ok := e.keys.popFor(e.keyAllowed)
 	if !ok || in.c.detached {
 		return
@@ -199,6 +219,7 @@ func (e *Editor) afterKey() {
 		e.interruptShell()
 		e.interruptReplay()
 		e.interruptCompletion()
+		e.interruptHelpWait()
 		// 処理の途中に <C-c> が押された。中断はもう効いたので印を下ろし、<C-c> までの先打ちを捨てる。
 		e.interrupt.Store(false)
 		c.intr.Store(false)

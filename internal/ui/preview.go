@@ -9,6 +9,9 @@ package ui
 // previewSeparator は、枠線の記号（SymbolPopupBorder）が無いときに、一覧とプレビューの間に描く縦の線である。
 const previewSeparator = "│"
 
+// PreviewPadding は、プレビューの欄（PreviewRule.Split の preview）のうち、中身を描かない左右の余白の列数である。
+const PreviewPadding = 2
+
 // PreviewRule は、プレビューを出すかと、窓とプレビューの幅を決める設定の値である（internal/option の preview.* の 3 つ）。
 type PreviewRule struct {
 	// MinWindowWidth は、窓の幅がこの列数を超えるときだけプレビューを出す境目である（fzf-lua の flip_columns）。
@@ -131,7 +134,7 @@ func (r *Renderer) drawPreview(g *Grid, theme Theme, p *Preview, top, x, w, h in
 		}
 	}
 	sub := r.floatPreview
-	sub.Width, sub.Height = w-2, rows+2
+	sub.Width, sub.Height = w-PreviewPadding, rows+2
 	sub.Theme, sub.Symbols = theme, r.Symbols
 	view := *p.View
 	view.Tabs, view.Output, view.List, view.Choice, view.Float, view.Diff = nil, nil, nil, nil, nil, nil

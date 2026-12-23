@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/docs"
+	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
@@ -56,6 +57,9 @@ func TestHelpPages(t *testing.T) {
 			t.Errorf("help words = %d", len(words))
 		}
 		for _, w := range words {
+			if w.Kind == ext.HelpKindSection {
+				continue // 語の説明でなく節を開く（TestListedHelpPage）
+			}
 			p, ok := h.e.helpPage(w.Word)
 			if !ok || len(p.entries) == 0 {
 				t.Errorf("%s: 説明の画面が無い（%+v）", w.Word, p)
@@ -312,7 +316,7 @@ func TestHelpKeyNotes(t *testing.T) {
 	}
 }
 
-// Parser が先に読むキー（q、@、.、"、do、dp、回数）を設定が割り当てたら、既定の説明に、設定が優先することを、優先するモードだけ書く。
+// 表を引く前に読むキー（q、@、.、"、do、dp、回数、<Esc>）を設定が割り当てたら、既定の説明に、設定が優先することを、優先するモードだけ書く。
 // 効くかは、実際に打って確かめる。キーの一覧（:keys）の印も同じになる。
 //
 // req: FR-459, FR-90
@@ -351,6 +355,10 @@ func TestHelpParserKeysOverridden(t *testing.T) {
 		{"d に同じ操作", action("d", "delete"), "do", 0, "do", "abc def"},
 		{"別のキーに delete", action("X", "delete"), "do", 0, "do", "abc def"},
 		{"1 だけ", keys("normal", "1", "x"), "2", 0, "2x", "c def"},
+		{"<Esc> は設定なしで効く", Config{}, "<Esc>", 0, "iy<Esc>vl<Esc>x", "ybc def"},
+		{"<Esc> をインサートモードで", keys("insert", "<Esc>", "y"), "<Esc>", input.MapInsert, "i<Esc>", "yabc def"},
+		{"<Esc> をビジュアルモードで", keys("visual", "<Esc>", "d"), "<Esc>", v, "v<Esc>", "bc def"},
+		{"jk に <Esc>", keys("insert", "jk", "<Esc>"), "<Esc>", 0, "iy<Esc>x", "abc def"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := writeFiles(t, map[string]string{"a.txt": "abc def\n"})
@@ -636,6 +644,8 @@ func TestHelpKeyWords(t *testing.T) {
 		{"3", "{回数}"},
 		{"<", "<"},
 		{"<lt>", "<"},
+		{"<Esc>", "<Esc>"},
+		{"<esc>", "<Esc>"},
 	} {
 		h.e.do(func() {
 			err := h.e.openHelp(tt.word)
@@ -653,7 +663,7 @@ func TestHelpKeyWords(t *testing.T) {
 	h.e.do(func() {
 		// 働きのあるキーと、キーとは読めない 1 文字には、「無いキー」と書かない。
 		// gt は、割り当てが無いのに、文書の注記へ着くと、割り当てがあるように読める（PR #780 の 3 回目のレビューの推奨 2）。
-		for _, w := range []string{"<Esc>", "式", "あ", "gt", "gT"} {
+		for _, w := range []string{"<C-c>", "式", "あ", "gt", "gT"} {
 			if err := h.e.openHelp(w); err == nil || err.Error() != "E149: "+w+" のヘルプがありません" {
 				t.Errorf(":help %s: %v", w, err)
 			}
@@ -750,6 +760,11 @@ func TestHelpWordMarks(t *testing.T) {
 		ids := map[string]bool{">>": true, "<<": true}
 		for _, x := range h.e.cfg.Extensions {
 			ids[x.Manifest.ID] = true
+		}
+		for _, key := range []string{"za", "zc", "zo", "zC", "zO", "zM", "zR"} {
+			if got := fieldText(h.e.helpEntries(key)[0], "詳しく"); !slices.Contains(strings.Fields(got), "折りたたみ") {
+				t.Errorf(":help %s の「詳しく」= %q", key, got)
+			}
 		}
 		words := h.e.listHelpWords()
 		for m := range s.marks {

@@ -98,8 +98,8 @@ func (p helpPlace) in(lines []helpLine) buffer.Position {
 	return buffer.Position{Line: helpLineOf(lines, p.source)}
 }
 
-// openHelp は、:help の引数 word の説明を出す。word が空なら、文書（docs/usage.md）の先頭を出す。
-// 見つからなければ E149 を返す（Vim と同じ番号）。
+// openHelp は、:help の引数 word の説明を出す。word が空なら、目次（contentsPage）を出す。
+// 見つからなければ E149 を返す（Vim と同じ番号）。語の一覧を開く語（wantsHelpList）では、一覧を開けなかったときだけ呼ばれる。
 //
 // req: FR-89
 func (e *Editor) openHelp(word string) error {
@@ -116,7 +116,7 @@ func (e *Editor) openHelp(word string) error {
 }
 
 // unboundKey は、説明の無い語 word が、割り当ての無いキー（L、<leader>zz）だと言えるかを返す。
-// 式 のような ASCII でない 1 文字は、キーの列として書いたとは読めないので除く。<Esc> のように、操作の表に無くても決まった場面で
+// 式 のような ASCII でない 1 文字は、キーの列として書いたとは読めないので除く。<C-c> のように、操作の表に無くても決まった場面で
 // 働くキーもあるので、docs/usage.md に書いてある <…> のキーも除く。
 func (e *Editor) unboundKey(word string) bool {
 	if !e.keyWord(word) {
@@ -156,7 +156,7 @@ func (e *Editor) keyWord(word string) bool {
 	return strings.HasPrefix(word, "<") && strings.HasPrefix(label, "<") && !strings.HasPrefix(label, "<lt>")
 }
 
-// helpPage は、語 word の 1 画面を作る。窓には触らない。次の順に探し、無ければ false を返す。
+// helpPage は、語 word の 1 画面を作る。窓には触らない。word が空か「目次」なら目次である。次の順に探し、無ければ false を返す。
 //
 //  1. ヘルプの語（helpEntries）: 語の説明
 //  2. 文書の節の印の語（helpWordsMark。dap、>>）と、節の名前: その節。印の語がキー（操作の表に無いが、決まった場面で働く <C-g>）なら、
@@ -166,8 +166,8 @@ func (e *Editor) keyWord(word string) bool {
 // req: FR-459
 func (e *Editor) helpPage(word string) (*helpPage, bool) {
 	s := e.helpSource()
-	if word == "" {
-		return e.pageOf(helpRef{doc: usagePath, whole: true})
+	if word == "" || word == helpContentsWord {
+		return e.contentsPage(), true
 	}
 	if es := e.helpEntries(word); len(es) > 0 {
 		return &helpPage{ref: helpRef{word: word}, title: es[0].name, entries: es}, true
@@ -202,7 +202,12 @@ func (e *Editor) helpPage(word string) (*helpPage, bool) {
 
 // pageOf は、行き先 ref の 1 画面を作る。
 func (e *Editor) pageOf(ref helpRef) (*helpPage, bool) {
-	if ref.word != "" {
+	switch {
+	case ref.contents:
+		return e.contentsPage(), true
+	case ref.listed:
+		return e.listedHelpPage(ref.word)
+	case ref.word != "":
 		return e.helpPage(ref.word)
 	}
 	d, ok := e.helpSource().doc(ref.doc)

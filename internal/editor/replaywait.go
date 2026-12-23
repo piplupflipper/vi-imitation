@@ -67,6 +67,10 @@ type replayWait struct {
 	// exec は、selecting の待ちの間に届いた、その拡張機能の editor/execute（キーとコマンドのファインダーで選んだもの）である。
 	// 応答を受けた keyReplayAnswered が、再生の残りの先頭にキーの列として差し込んで続ける（selectedReplayRest）。無ければ nil。
 	exec *ext.EditorExecuteParams
+	// help は、ヘルプの語の一覧を開く :help（helpListAction）の待ちであることを表す。一覧を開けなければ、再生を止めずに、
+	// 記録したときと同じく目次か語の説明を出して続ける。helpBack は、ヘルプの中で打ったときの、見ていたところの並びである。
+	help     bool
+	helpBack []helpVisit
 }
 
 // drop は、待ちを結果を受けずに捨てる。送った問い合わせは取り消し（届く結果は replayFor が引けずに捨てる）、
@@ -237,6 +241,11 @@ func (e *Editor) replayAnswered(c *clientView, r *exthost.QueryResult) {
 	case c.inputClosed:
 		// 端末の入力が閉じた（端末多重化ソフトのペインが消えた、client が切れた）ら、続けずに止める（PR #249 の 4 回目の確認の必須）。
 		err = errors.New("端末が閉じたので、再生を止めました")
+	case w.help:
+		// 結果の誤りも、実行し直す :help が受けて、代わりのものを出す（helpListAction）。
+		if f := e.float; f != nil && f.ext == w.ref.Extension && f.kind == floatFinder {
+			f.helpBack = w.helpBack
+		}
 	case r.Err == nil:
 	case e.host.Withheld(bs.id):
 		err = e.errWithheld(bs.id, w.ref)
@@ -280,6 +289,10 @@ func (e *Editor) suspension() *heldInput {
 	if c != nil && c.resolveWait != nil {
 		// インサートモードの補完で確定した候補の解決の答えを待っている（insertcomplete.go。FR-425）。
 		return &c.resolveWait.heldInput
+	}
+	if c != nil && c.helpWait != nil {
+		// ヘルプの語の一覧の窓を待っている（helpwait.go。FR-461）。
+		return &c.helpWait.heldInput
 	}
 	return nil
 }

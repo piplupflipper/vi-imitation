@@ -100,8 +100,9 @@ func TestViewMessageJSON(t *testing.T) {
 	roundTrip(t, EditorListResult{Jumps: []ListJump{{Buffer: 1, Name: "a", Position: Position{Line: 2}, Current: true}}},
 		`{"jumps":[{"buffer":1,"name":"a","position":{"line":2,"byte":0},"current":true}]}`)
 	roundTrip(t, EditorListParams{List: ListHelp}, `{"list":"help"}`)
-	roundTrip(t, EditorListResult{Help: []ListHelpWord{{Word: ":write", Kind: HelpKindCommand, Description: "保存する"}, {Word: "w", Kind: HelpKindKey}}},
-		`{"help":[{"word":":write","kind":"command","description":"保存する"},{"word":"w","kind":"key"}]}`)
+	roundTrip(t, EditorListResult{Help: []ListHelpWord{
+		{Word: ":write", Kind: HelpKindCommand, Description: "書き出す", Keywords: []string{"保存"}}, {Word: "w", Kind: HelpKindKey},
+	}}, `{"help":[{"word":":write","kind":"command","description":"書き出す","keywords":["保存"]},{"word":"w","kind":"key"}]}`)
 }
 
 // 切り替えの部品は、子の数、子の ID の空と重複と改行、名前の改行、キーの重複、子の種類、子の部品の検査、選ぶ子を検査する。
@@ -349,7 +350,9 @@ func TestViewItemPreview(t *testing.T) {
 		{&ViewPreview{Path: "/a"}, ""},
 		{&ViewPreview{Path: "a.go", Line: &line}, ""},
 		{&ViewPreview{Buffer: &buf}, ""},
-		{&ViewPreview{}, "path も buffer も無い"},
+		{&ViewPreview{Help: "dd"}, ""},
+		{&ViewPreview{Help: "d\nd"}, "改行"},
+		{&ViewPreview{}, "path も buffer も help も無い"},
 		{&ViewPreview{Path: "/a", Line: &neg}, "負"},
 	} {
 		c := ViewComponent{Kind: ViewTree, Items: []ViewItem{{ID: "d", Label: "D", Children: []ViewItem{{ID: "a", Label: "A", Preview: tt.pv}}}}}
@@ -364,6 +367,7 @@ func TestViewItemPreview(t *testing.T) {
 	roundTrip(t, ViewComponent{Kind: ViewFinder, Preview: true, Items: []ViewItem{{ID: "a", Label: "A", Preview: &ViewPreview{Path: "/a", Line: &line}}}},
 		`{"kind":"finder","items":[{"id":"a","label":"A","preview":{"path":"/a","line":4}}],"preview":true}`)
 	roundTrip(t, ViewPreview{Buffer: &buf}, `{"buffer":2}`)
+	roundTrip(t, ViewPreview{Help: "dd"}, `{"help":"dd"}`)
 
 	for _, tt := range []struct {
 		c    ViewComponent

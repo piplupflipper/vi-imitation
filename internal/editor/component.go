@@ -278,10 +278,18 @@ func (e *Editor) closePane(p *floatState, notify bool) {
 }
 
 // componentInput は、部品の client comp で受けたキーか貼り付け in を、元の client（読み込んで操作中にした client）の操作として処理する。
-// 部品がもう閉じたか、別の部品の client に替わっていれば捨てる。
+// 部品がもう閉じたか、別の部品の client に替わっていれば捨てる。ただし、部品の中で頼んだヘルプの一覧の窓に替わって閉じたのなら、
+// 打った利用者の操作は続いているので、その窓（floatState.next）に渡す。マウスは、閉じた画面の中の位置なので渡さない。
 func (e *Editor) componentInput(in keyInput) {
 	f := in.comp.f
+	replaced := f.next != nil
+	for f.next != nil {
+		f = f.next
+	}
 	switch {
+	case replaced && e.float == f && !in.key.IsMouse():
+		e.feedInput(in)
+		e.afterKey()
 	case f.remote != in.comp:
 		e.afterKey() // 中断の印を下ろす
 	case f.pane && slices.Contains(e.panes, f):

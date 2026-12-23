@@ -200,7 +200,7 @@ func introLines(ver string, cfg introConfigFile) []ui.IntroLine {
 	lines := []ui.IntroLine{{Text: "vi-imitation " + ver}, {}}
 	lines = append(lines, introTable([][2]string{
 		{":q<Enter>", "で終わる"},
-		{":help<Enter>", "でヘルプを開く"},
+		{":help<Enter>", "で操作を探す（ヘルプ）"},
 	})...)
 	lines = append(lines, ui.IntroLine{})
 	return append(lines, conf...)

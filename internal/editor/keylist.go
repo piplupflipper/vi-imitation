@@ -36,7 +36,8 @@ const (
 	keySectionExtension
 	// keySectionList は、接頭辞で絞ったキーの一覧を出すキー（g? など）である。
 	keySectionList
-	// keySectionOverridden は、設定の keymap が上書きして、どのモードでも効かないキーである。
+	// keySectionOverridden は、設定の keymap が、どのモードでも上書きしたキーである。右辺が元と同じ働きの書き方（"Y": "y$"）の
+	// こともあるので、見出しには「効かない」と書かない。
 	keySectionOverridden
 )
 
@@ -67,7 +68,7 @@ func (p keyPlace) title() string {
 	case keySectionList:
 		return "キーの一覧を出すキー"
 	case keySectionOverridden:
-		return "設定の keymap が優先で、効かないキー"
+		return "設定の keymap が優先するキー"
 	case keySectionOther:
 	}
 	return "その他"
@@ -209,7 +210,7 @@ func groupedKeyLines(groups []keyGroup, width, tabStop int) (lines []string, at 
 			desc := rs[0].describe()
 			switch {
 			case rs[0].fullyOverridden():
-				// 効かないことは見出しに書いてあるので、行ごとの印（describe）は付けない。
+				// 設定が優先することは見出しに書いてあるので、行ごとの印（describe）は付けない。
 				desc = rs[0].Description
 				if rs[0].Source == sourceExtension {
 					desc += "（拡張機能 " + rs[0].Extension + "）"

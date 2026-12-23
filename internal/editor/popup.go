@@ -164,6 +164,9 @@ type floatState struct {
 	groupedLine int
 	// help は、ヘルプの窓（helpnav.go）が出しているものである。ほかのポップアップでは nil である。
 	help *helpState
+	// helpBack は、ヘルプの中で打った :help が開いたヘルプの語の一覧（helpwait.go）で、打ったときに見ていたところの並びである。
+	// 一覧で選んだ語の説明から、<C-o> で戻れるようにする（FR-460）。
+	helpBack []helpVisit
 	// diagnostic は、カーソルが止まったときに出した診断のポップアップ（diagpopup.go。FR-171）であることを表す。
 	// ペインの部品の client のキーで閉じる（paneInput）。
 	diagnostic bool
@@ -195,6 +198,9 @@ type floatState struct {
 	// remote は、この部品を描いている部品の client（端末多重化ソフトのポップアップかペインの中）である。
 	// nil なら、まだ繋いでいないか、編集の client の画面の中に描く（component.go）。
 	remote *component
+	// next は、この部品の中で頼んだヘルプの一覧の窓に替わって閉じたときの、替わりに出た窓である（helpwait.go の passKeys。#759）。
+	// この部品の client が閉じる前に受けたキーは、next が受ける（componentInput）。
+	next *floatState
 	// awaitRemote は、端末多重化ソフトのポップアップを頼んで、部品の client が繋ぐのを待っている間、編集の client の画面に描かないことを表す
 	// （Config.PopupAwaitRemote。herdr app。requestPopup）。開けなかったとき、待つ上限を過ぎたときに下ろし、画面の中に描く。
 	awaitRemote bool
@@ -1024,7 +1030,11 @@ func (e *Editor) selectionFor(f *floatState) uint64 {
 	if f.ext == "" {
 		return 0
 	}
-	return e.grantExecute(f.ext)
+	n := e.grantExecute(f.ext)
+	g := e.execGrants[f.ext]
+	g.helpBack = f.helpBack
+	e.execGrants[f.ext] = g
+	return n
 }
 
 // notifyView は、拡張機能のポップアップ f の持ち主へ通知を送る。持ち主がいなければ送らない。
@@ -1571,6 +1581,9 @@ func (e *Editor) popupOpenRequest(ev *exthost.PopupOpenRequest) {
 		_ = ev.ReplyError(invalidParams("%v", err))
 		return
 	}
+	if e.refuseLateHelpList(ev) {
+		return
+	}
 	f := e.newComponentFloat(p.Component, ev.Extension)
 	f.center = center
 	f.focused = f.center || p.Focus
@@ -1584,6 +1597,7 @@ func (e *Editor) popupOpenRequest(ev *exthost.PopupOpenRequest) {
 	case floatText, floatList, floatTree, floatInput:
 	}
 	_ = ev.Reply(ext.PopupOpenResult{View: ext.ViewID(f.id)})
+	e.helpListOpened(ev.Extension, f)
 }
 
 // startFinderInsert は、開いたファインダー f の入力の行を、行末から打てるインサートモードにする（fzf と同じく開いてすぐ打てるように）。

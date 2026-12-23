@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -184,7 +185,7 @@ func (e *Editor) extensionLineKeys() map[editcmd.Ref][]input.Binding {
 }
 
 // helpKeyLines は、:help の「本体のキー」の節の行を、キーの表記の順（compareKeyLabels）に返す。
-// 1 つのキーの表記に 1 行で、モードごとの説明を並べる（- `x`: 選択を消す（v）。カーソルの文字を消す（n））。
+// 1 つのキーの表記に 1 行で、モードごとの説明を並べる（- `x`: カーソルの文字を消す（n）。選択を消す（v））。
 // オペレーターを重ねて行を対象にするキー（dd。input.Keymap.LineBindings）も 1 行にする（FR-456）。
 // 他のキーの接頭辞になるノーマルモードのキー（s、g、<Space>）には、続くキーと、一覧を出すキーがあればそれ（s?）を添える。
 //
@@ -219,11 +220,17 @@ func (k helpKeyWord) text() string {
 	return strings.Join(parts, "。")
 }
 
+// helpKeyDesc は、キーの説明 1 つと、それが効くモードである。
+type helpKeyDesc struct {
+	text  string
+	modes input.MapMode
+}
+
 // helpKeys は、本体のキーを、キーの表記の順（compareKeyLabels）に返す（helpKeyLines、listHelpWords）。
 //
 // req: FR-456
 func helpKeys(km *input.Keymap) []helpKeyWord {
-	descs := map[string][]string{}
+	descs := map[string][]helpKeyDesc{}
 	next := map[string][]string{}
 	// add は、本体のキーの登録 b の説明を足す。本体のキーでなければ false を返す。
 	add := func(b input.Binding) bool {
@@ -232,7 +239,7 @@ func helpKeys(km *input.Keymap) []helpKeyWord {
 			return false
 		}
 		label := editcmd.KeysString(b.Keys)
-		descs[label] = append(descs[label], fmt.Sprintf("%s（%s）", b.Description, modeLetters(b.Modes)))
+		descs[label] = append(descs[label], helpKeyDesc{fmt.Sprintf("%s（%s）", b.Description, modeLetters(b.Modes)), b.Modes})
 		return true
 	}
 	// オペレーターを重ねたキー（dd）。Keymap の登録ではなく、続くキーの一覧（d?）を出す接頭辞も作らないので、下の続くキーには足さない。
@@ -266,7 +273,7 @@ func helpKeys(km *input.Keymap) []helpKeyWord {
 		if short != k.Keys {
 			desc += fmt.Sprintf("。`%s` と打つ", k.Keys)
 		}
-		descs[short] = append(descs[short], desc)
+		descs[short] = append(descs[short], helpKeyDesc{desc, k.Modes})
 	}
 	labels := make([]string, 0, len(descs))
 	for l := range descs {
@@ -276,7 +283,12 @@ func helpKeys(km *input.Keymap) []helpKeyWord {
 	out := make([]helpKeyWord, len(labels))
 	for i, l := range labels {
 		slices.SortFunc(next[l], compareKeyLabels)
-		out[i] = helpKeyWord{label: l, descs: descs[l], next: next[l]}
+		// 打ち始めに効くノーマルモードの説明を先に並べる（u の「アンドゥ」を、ビジュアルモードの「選択を小文字にする」より先に）。
+		slices.SortStableFunc(descs[l], func(a, b helpKeyDesc) int { return cmp.Compare(b.modes&input.MapNormal, a.modes&input.MapNormal) })
+		out[i] = helpKeyWord{label: l, next: next[l]}
+		for _, d := range descs[l] {
+			out[i].descs = append(out[i].descs, d.text)
+		}
 		// それ自体が操作の接頭辞（d、gc）の後の ? は、検索の入力などになり、一覧は出ない。
 		if ks, err := editcmd.ParseKeys(l + "?"); err == nil {
 			b, ok := km.Lookup(input.MapNormal, ks)

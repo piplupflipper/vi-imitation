@@ -169,7 +169,7 @@ func (t *keyEffects) judge(b input.Binding, replaced bool) (dead input.MapMode, 
 		if b.Modes&mm == 0 {
 			continue
 		}
-		if mm == input.MapInsert && slices.ContainsFunc(t.remap.maps[mapInsert], func(m mapping) bool { return hasKeyPrefix(b.Keys, m.lhs) }) {
+		if mm == input.MapInsert && t.insertMapped(b.Keys) {
 			dead |= mm
 			continue
 		}
@@ -183,6 +183,11 @@ func (t *keyEffects) judge(b input.Binding, replaced bool) (dead input.MapMode, 
 		dead |= mm
 	}
 	return dead, via
+}
+
+// insertMapped は、インサートモードで keys を打つと、設定の keymap の項目が先に当たるかを返す。
+func (t *keyEffects) insertMapped(keys []editcmd.Key) bool {
+	return slices.ContainsFunc(t.remap.maps[mapInsert], func(m mapping) bool { return hasKeyPrefix(keys, m.lhs) })
 }
 
 // 判定のために続けて打つキーである。設定が一部を別の操作に替えていても比べられるように、いくつか試す。
@@ -211,7 +216,7 @@ func keyTails(b input.Binding, mode mapMode) [][]editcmd.Key {
 	return out
 }
 
-// parserRows は、Parser が表を引く前に読むキー（回数、レジスター、マクロ、ドットリピート。input.ParserKeys）の行を返す。
+// parserRows は、表を引く前に読むキー（回数、レジスター、マクロ、ドットリピート、<Esc>。input.ParserKeys）の行を返す。
 //
 // 引数を取るキーは、引数のどれかで元の働きになれば効くとする。設定が qa だけを割り当てても、qb は記録を始めるためである。
 // {回数} は、1 から 9 のどれかで効けば効くとする。
@@ -260,6 +265,9 @@ func (t *keyEffects) parserRows() []keyRow {
 			if !works {
 				row.Overridden |= x.mm
 			}
+		}
+		if k.Modes&input.MapInsert != 0 && t.insertMapped(editcmd.MustParseKeys(head)) {
+			row.Overridden |= input.MapInsert
 		}
 		rows = append(rows, row)
 	}

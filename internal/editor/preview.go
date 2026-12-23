@@ -202,13 +202,38 @@ func cursorPreview(f *floatState) *ext.ViewPreview {
 	return nil
 }
 
-// previewSource は、プレビューに出すもの pv の中身の出どころを、開いているバッファなら "b:<番号>"、それ以外は "p:<絶対パス>" で返す。
-// 相対パスは、読み込んでいる client の作業ディレクトリから数える。
+// previewSource は、プレビューに出すもの pv の中身の出どころを、ヘルプの語なら "h:<語>"、開いているバッファなら "b:<番号>"、
+// それ以外は "p:<絶対パス>" で返す。相対パスは、読み込んでいる client の作業ディレクトリから数える。
 func (e *Editor) previewSource(pv *ext.ViewPreview) string {
-	if pv.Buffer != nil {
+	switch {
+	case pv.Help != "":
+		return "h:" + pv.Help
+	case pv.Buffer != nil:
 		return "b:" + strconv.FormatUint(uint64(*pv.Buffer), 10)
 	}
 	return "p:" + e.absPath(pv.Path)
+}
+
+// previewTextWidth は、部品 f のプレビューの中身の列数を返す。ui が窓を分けるのと同じ規則（ui.PreviewRule.Split）で決める。
+func (e *Editor) previewTextWidth(f *floatState) int {
+	width, fill := e.renderer.Width, false
+	if f.remote != nil {
+		width, fill = f.remote.r.Width, true
+	}
+	_, w, _ := e.previewRule().Split(width, fill)
+	return max(w-ui.PreviewPadding, 1)
+}
+
+// floatPreviewKey は、部品 f に出すもの pv を見分ける文字列を返す。中身をプレビューの幅に合わせて作るもの（ヘルプの語の説明）では、
+// previewKey に幅を足し、幅が変わったら作り直させる。
+//
+// req: FR-462
+func (e *Editor) floatPreviewKey(f *floatState, pv *ext.ViewPreview) string {
+	key := e.previewKey(pv)
+	if pv != nil && pv.Help != "" {
+		key += "#" + strconv.Itoa(e.previewTextWidth(f))
+	}
+	return key
 }
 
 // previewKey は、プレビューに出すもの pv を見分ける文字列（出どころと行）を返す。pv が nil なら空である。
@@ -246,7 +271,7 @@ func (e *Editor) syncPreview(f *floatState) {
 		pv = cursorPreview(f)
 	}
 	e.noteListShown(f, shown)
-	want := e.previewKey(pv)
+	want := e.floatPreviewKey(f, pv)
 	if p.loading && want == p.pending {
 		return
 	}
@@ -306,6 +331,7 @@ func (e *Editor) previewAlive(c *clientView, f *floatState) bool {
 // gen が今の番号でなければ（その後にカーソルの項目が替わった）捨てる。
 //
 //   - pv が nil: プレビューを空にする
+//   - ヘルプの語: その語の説明を、プレビューの幅に合わせて作って出す（helpPreview。FR-462）
 //   - 出しているバッファと同じ出どころ: 読み直さずに行だけを移す
 //   - 開いているバッファ（Buffer か、開いているファイルの Path）: そのバッファを出す
 //   - それ以外: イベントループの外でファイルかディレクトリを読み、読み終えたらイベントループで出す（installPreview）
@@ -318,9 +344,13 @@ func (e *Editor) loadPreview(c *clientView, f *floatState, gen uint64, pv *ext.V
 	e.withView(c, func() {
 		p := &f.preview
 		p.stop = nil
-		key := e.previewKey(pv)
+		key := e.floatPreviewKey(f, pv)
 		if pv == nil {
 			e.setPreview(f, key, previewContent{}, nil, "")
+			return
+		}
+		if pv.Help != "" {
+			e.setPreview(f, key, e.helpPreview(pv.Help, e.previewTextWidth(f)), nil, e.previewSource(pv))
 			return
 		}
 		line := -1
@@ -414,6 +444,8 @@ type previewContent struct {
 	// text は、ファイルの中身かディレクトリの一覧である。note が空でなければ読まない。
 	text     string
 	fileType string
+	// decorations は、text に本体が付ける色（ヘルプの語の説明）である。
+	decorations []ext.Decoration
 	// dir は、ディレクトリの一覧であることを表す。
 	dir bool
 	// note は、中身を出さない理由（大きなファイル、読めないファイル、バイナリのファイル、空のディレクトリ）である。
@@ -445,6 +477,9 @@ func (e *Editor) setPreview(f *floatState, key string, content previewContent, o
 	case content.note == "":
 		bs := e.newPopupBuffer(previewBufferName(content.title), content.text, content.fileType, true)
 		bs.state.Viewport = previewViewport{f: f, r: e.renderer}
+		if len(content.decorations) > 0 {
+			e.setPopupDecorations(bs, content.decorations)
+		}
 		p.bs, p.owned, p.line = bs, true, content.line
 		if content.dir {
 			p.line = -1

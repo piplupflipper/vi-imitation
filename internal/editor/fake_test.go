@@ -50,6 +50,8 @@ const (
 	fakeSlowWindow = "slowwindow"
 	// fakeOldProvider は、0.44.0 までの ext/server で作った breakpoint.toggle の提供者の代役である（breakpoint_test.go）。
 	fakeOldProvider = "oldprovider"
+	// fakeHelpFinder は、finder.help だけを持つ拡張機能の動き方の名前の始まりである。後に、一覧の開き方を続ける（helpwait_test.go）。
+	fakeHelpFinder = "helpfinder-"
 )
 
 const (
@@ -112,6 +114,9 @@ func fakeWrite(ctx context.Context, s *server.Server, path, content string) erro
 func runFakeExt(mode string) int {
 	if mode == fakeOldProvider {
 		return runOldProvider()
+	}
+	if how, ok := strings.CutPrefix(mode, fakeHelpFinder); ok {
+		return runHelpFinder(how)
 	}
 	s := server.New()
 	// hostCtx は、ハンドラーから起こした goroutine が本体へリクエストを送るときの ctx である。

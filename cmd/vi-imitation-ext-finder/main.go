@@ -20,12 +20,14 @@
 //   - finder.keys（<leader>fk）: キーの一覧（editor/list の keys）。選んだキーは editor/execute で本体に実行させる
 //   - finder.commands（<leader>fc）: コマンド。選んだコマンドは editor/execute で本体に実行させる（:名前<CR> と同じ）
 //   - finder.registers（<leader>fr）、finder.jumps（<leader>fj）: レジスターと履歴、ジャンプリスト
-//   - finder.help（<leader>fh）: :help で引ける語（editor/list の help。FR-148）。選んだ語は editor/execute で本体に :help を開かせる
+//   - finder.help（<leader>fh）: :help で引ける語（editor/list の help。FR-148）。選んだ語は editor/execute で本体に :help を開かせる。
+//     本体の、語を付けない :help と、説明が見つからない語の :help も、これを開く（引数の語を入力に入れる。FR-461。help.go）
 //   - finder.resume（<leader>fp）: 最後に開いたファインダーを、最後の入力で開き直す
 //
 // ファイル、検索、行、ジャンプリストの候補には、プレビューに出すもの（ext.ViewItem.Preview。FR-149）を付ける。
 // ファイルは先頭から、検索と行とジャンプリストはその行を真ん中にして出す。中身は本体が読むので、この拡張機能は場所だけを渡す。
-// キー、コマンド、レジスター、タブ、ヘルプには付けず、窓を一覧だけにする（#288 のオーナーの決め）。
+// ヘルプの語には、その語の説明を出すものを付ける（FR-462）。
+// キー、コマンド、レジスター、タブには付けず、窓を一覧だけにする（#288 のオーナーの決め）。
 // プレビューのスクロール（<S-Down> など。FR-159）は本体の操作で、この拡張機能は何もしない。
 //
 // キー、コマンド、ヘルプの語を実行させる editor/execute には、選んだ view/select の選択の番号（selection）を付ける。

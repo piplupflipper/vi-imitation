@@ -1372,26 +1372,38 @@ func newSentences(ss []string, desc string) []string {
 // listHelpWords は、:help で引ける語の一覧（editor/list の help。FR-148）を返す。同じ語は最初の 1 つだけにする。
 //
 //   - キー: 本体の既定のキー（オペレーターを重ねた dd、続くキーを待つ s、回数などの Parser が先に読むキーを含む）と、
-//     拡張機能の宣言ファイルの既定のキー（と、そのオペレーターを重ねたキー）
+//     拡張機能の宣言ファイルの既定のキー（と、そのオペレーターを重ねたキー）と、よく使う組み合わせ（helpCombos）。
+//     設定の keymap が割り当てたキーは、remapHelpWords が、実際に効く説明に直して足す
 //   - Ex コマンド: 本体の Ex コマンド、別名、拡張機能のコマンド
 //   - 設定の名前: 実行中に変えられる設定の表（internal/option）の名前と、設定ファイルの最上位の項目の名前
 //   - 操作の ID: 設定の keymap に書ける操作の ID と、拡張機能のオペレーター、モーション、テキストオブジェクトの ID
+//   - 節: docs/usage.md の節の名前（helpSections）
 //
 // 説明は、その語の説明の画面（helpEntries）の 1 行の説明と同じである。キーでは、モードごとの説明にモードの文字を添えて 1 行に並べる。
+// 並びは sortHelpWords、目的の別の言い方は helpKeywords が決める（helplist.go）。
 //
 // req: FR-148, FR-456
 func (e *Editor) listHelpWords() []ext.ListHelpWord {
 	s := e.helpSource()
+	keywords := map[string][]string{}
+	for w, ks := range helpKeywords {
+		keywords[e.helpTableWord(w)] = ks
+	}
 	var out []ext.ListHelpWord
 	seen := map[string]bool{}
 	add := func(word, kind, desc string) {
 		if word != "" && !seen[word] {
 			seen[word] = true
-			out = append(out, ext.ListHelpWord{Word: word, Kind: kind, Description: helpPlain(desc)})
+			out = append(out, ext.ListHelpWord{Word: word, Kind: kind, Description: helpPlain(desc), Keywords: keywords[word]})
 		}
 	}
 	for _, k := range helpKeys(e.keymap) {
 		add(k.label, ext.HelpKindKey, k.text())
+	}
+	for _, w := range helpCombos {
+		if h, ok := e.comboEntry(s, w); ok && h.warning == "" {
+			add(w, ext.HelpKindKey, h.desc)
+		}
 	}
 	doubled := e.extensionLineKeys()
 	for _, o := range s.ops {
@@ -1421,5 +1433,13 @@ func (e *Editor) listHelpWords() []ext.ListHelpWord {
 			add(o.id, ext.HelpKindOperation, o.desc)
 		}
 	}
+	for _, w := range s.helpSections() {
+		if !seen[w.Word] {
+			seen[w.Word] = true
+			out = append(out, w)
+		}
+	}
+	out = e.remapHelpWords(out)
+	e.sortHelpWords(out)
 	return out
 }

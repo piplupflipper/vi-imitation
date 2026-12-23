@@ -57,6 +57,8 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 			e.withView(c, func() { e.applyDeferred(p, ev) })
 		} else if c := e.replayFor(ev.Tag); c != nil {
 			e.replayAnswered(c, ev)
+		} else if t, ok := ev.Tag.(helpListTag); ok {
+			e.helpListAnswered(t.w, ev) // ヘルプの語の一覧（helpwait.go。FR-461）
 		} else if t, ok := ev.Tag.(completeTag); ok {
 			e.consoleCompleted(t, ev) // 書き足すテキストと入力の行の組の補完（consolecomplete.go。FR-297）
 		} else if t, ok := ev.Tag.(insertCompleteTag); ok {
@@ -218,7 +220,9 @@ func (e *Editor) stateChange(ev *exthost.StateChange) {
 		e.restartStatusExtension(ev.Extension)
 		e.closeExtensionFloats(ev.Extension)
 	case exthost.StateStarting, exthost.StateRunning, exthost.StateStopping:
+		return
 	}
+	e.helpExtensionStopped(ev.Extension)
 }
 
 // editRequest は、buffer/edit を処理する。元にしたバージョン番号が現在と一致した場合だけ適用する（FR-15）。
