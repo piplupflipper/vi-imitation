@@ -146,6 +146,7 @@ func (t *Table) setAll(closed bool) {
 	if t == nil || len(t.owners) == 0 {
 		return
 	}
+	t.sync()
 	for _, items := range t.owners {
 		for _, it := range items {
 			it.closed = closed

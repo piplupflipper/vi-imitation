@@ -156,6 +156,22 @@ func TestFoldShiftsInMacro(t *testing.T) {
 	h.checkFold("マクロの後", "..#---..")
 }
 
+// マクロの中で、上下の移動を挟まずに編集が 2 つ続いた後の j も、両方の編集でずらした範囲で動く。
+//
+// req: FR-464, FR-465
+func TestFoldShiftsTwiceInMacro(t *testing.T) {
+	h := mouseStart(t, Config{}, map[string]string{"a.txt": "a\nb\nc\nf {\n1\n2\n}\nd\ne\n"}, "a.txt")
+	h.setFold(h.version(), ext.FoldRange{StartLine: 3, EndLine: 7})
+	h.keys("4GzcggyyqappjjjjquuG")
+	h.checkFold("閉じた後", "...#---..")
+	h.keys("gg@a")
+	h.settle()
+	if got := h.cursor(); got != (buffer.Position{Line: 9}) {
+		t.Errorf("カーソル = %+v, want 9:0", got)
+	}
+	h.checkFold("マクロの後", ".....#---..")
+}
+
 // foldFuncs は、閉じた範囲を消したときの引き継ぎを確かめるテキストである。f、g、h の 3 つの関数が並ぶ。
 const foldFuncs = "top\n\nf {\n1\n2\n}\n\ng {\n3\n4\n}\n\nh {\n5\n6\n}\nend\n"
 
