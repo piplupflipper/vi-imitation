@@ -21,6 +21,13 @@ import (
 //	  モード: ノーマル
 //	  説明: 行を消す
 //
+// 最初の列が折り返すときは、続きの行を 4 列字下げする。字下げの無い次の行の始まりとも、2 列の残りの列とも見分けられる。
+// 最初の行の見出しも同じである。
+//
+//	bold、italic、underline、
+//	    undercurl
+//	  飾り
+//
 // 揃えの指定（:---:）は読むだけで、どの列も左に寄せる。
 
 const (
@@ -28,6 +35,8 @@ const (
 	markdownColumnGap = "  "
 	// markdownCellIndent は、組み替えた表の、残りの列の字下げの列数である（仮）。
 	markdownCellIndent = 2
+	// markdownKeyHang は、組み替えた表の、見出しと最初の列の、折り返した続きの行の字下げの列数である（仮）。
+	markdownKeyHang = 4
 )
 
 // markdownDelimiter は、表の見出しの行の下の、区切りの行（|---|:--|）である。
@@ -160,7 +169,7 @@ func (f *markdownFormatter) stackedTable(containers []int, rows [][]richText, pa
 		heads.add(t)
 	}
 	if heads.size() > 0 {
-		f.emit(containers, para[0].line, 0, heads.done(), true)
+		f.emitHanging(containers, para[0].line, 0, markdownKeyHang, heads.done(), true)
 	}
 	for i, row := range rows[2:] {
 		source := para[i+2].line
@@ -169,7 +178,7 @@ func (f *markdownFormatter) stackedTable(containers []int, rows [][]richText, pa
 				continue
 			}
 			if j == 0 {
-				f.emit(containers, source, 0, t, true)
+				f.emitHanging(containers, source, 0, markdownKeyHang, t, true)
 				continue
 			}
 			if head := rows[0][j]; len(row) > 2 && head.text != "" {

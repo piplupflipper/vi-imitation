@@ -395,13 +395,19 @@ func (f *markdownFormatter) clip(s string) string {
 
 // emit は、文書の source 行目から作った t を、幅で折り返して表示の行に足す。wordBreak なら単語の切れ目で、偽なら文字の切れ目で折り返す。
 func (f *markdownFormatter) emit(containers []int, source, indent int, t richText, wordBreak bool) {
+	f.emitHanging(containers, source, indent, 0, t, wordBreak)
+}
+
+// emitHanging は、emit と同じく t を足し、折り返した続きの行を、最初の行よりさらに hang 列字下げする。
+// 字下げは markdownMinText を割ってもそのまま付けるので、hang は小さい値（markdownMinText-6 以下。6 は <200b> の表記の幅）にする。
+func (f *markdownFormatter) emitHanging(containers []int, source, indent, hang int, t richText, wordBreak bool) {
 	first, rest := f.prefix(containers, indent)
 	if f.view.rows[source] < 0 {
 		f.view.rows[source] = len(f.view.Lines)
 	}
 	f.blankLast = false
-	for i, row := range t.wrap(f.width-StringWidth(rest, DefaultTabStop), wordBreak) {
-		head := rest
+	for i, row := range t.wrap(f.width-StringWidth(rest, DefaultTabStop), hang, wordBreak) {
+		head := rest + strings.Repeat(" ", hang)
 		if i == 0 {
 			head = first
 		}

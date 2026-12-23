@@ -51,9 +51,10 @@ func (t richText) slice(from, to int) richText {
 	return out
 }
 
-// wrap は、t を幅 width（2 以上）の行に分ける。wordBreak なら単語の切れ目と禁則で決めた位置（lineBreaker）で、偽なら文字の切れ目で分ける。
+// wrap は、t を幅 width の行に分ける。wordBreak なら単語の切れ目と禁則で決めた位置（lineBreaker）で、偽なら文字の切れ目で分ける。
+// 続きの行は、呼び出し側が頭に hang 列（width-2 以下）の字下げを置くので、その分だけ狭くする（返す行は字下げを含まない）。
 // 行末の空白と、wordBreak のときの続きの行の頭の空白は除く。空の t は 1 行である。
-func (t richText) wrap(width int, wordBreak bool) []richText {
+func (t richText) wrap(width, hang int, wordBreak bool) []richText {
 	s := t.text
 	var out []richText
 	row := func(from, to int) {
@@ -69,7 +70,7 @@ func (t richText) wrap(width int, wordBreak bool) []richText {
 			out = append(out, t.slice(from, to))
 		}
 	}
-	w := wrapper{width: width, rule: lineRule{wordBreak: wordBreak}}
+	w := wrapper{width: width, sbw: hang, rule: lineRule{wordBreak: wordBreak}}
 	lb := w.breaker(0, s)
 	p := wrapPos{}
 	start, n := 0, 0
@@ -79,7 +80,7 @@ func (t richText) wrap(width int, wordBreak bool) []richText {
 			lb.fit(w, &p, gl, &wk)
 		}
 		// <200b> などの表記は、途中で分けられないので、収まらなければ全体を次の行へ送る。
-		if p.x > 0 && p.x+gl.width > width {
+		if p.x > w.rowStart(p.row) && p.x+gl.width > width {
 			w.nextRow(&p)
 		}
 		if p.row > n {

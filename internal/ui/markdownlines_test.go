@@ -104,6 +104,9 @@ func TestFormatMarkdown(t *testing.T) {
 			spans: []string{"help.strong:init"},
 		},
 		{name: "同じ強調の入れ子", in: "*a **b *c* d** e* **f**", want: "a b c d e f", spans: []string{"help.emphasis:a b c d e", "help.strong:b c d", "help.strong:f"}},
+		// 両側で始めも終わりもできる並び（foo と bar の間）は、数の和が 3 の倍数なら組にならず、どちらも 3 の倍数なら組になる。
+		{name: "3 の倍数の規則", in: "*foo**bar*\n\n**foo*bar**", want: "foo**bar\n\nfoo*bar", spans: []string{"help.emphasis:foo**bar", "help.strong:foo*bar"}},
+		{name: "どちらも 3 の倍数", in: "foo***bar***baz", want: "foobarbaz", spans: []string{"help.emphasis:bar", "help.strong:bar"}},
 		{name: "語の中の _", in: "my_long_name と 日本_語_ と a_ と _b", want: "my_long_name と 日本_語_ と a_ と _b"},
 		{name: "山括弧", in: "<leader>l? と <C-w>h と <パス>: <理由> と <b>", want: "<leader>l? と <C-w>h と <パス>: <理由> と <b>"},
 		{name: "エスケープと文字参照", in: `\*a\* \[b](c) \# &lt;x&gt; &nbsp;y \あ`, want: `*a* [b](c) # <x>  y \あ`},
@@ -163,6 +166,11 @@ func TestFormatMarkdown(t *testing.T) {
 				"help.table.head:名", "help.table.head:型", "help.table.head:説明", "help.table.head:型", "help.table.head:説明",
 				"help.table.head:説明",
 			},
+		},
+		{
+			name: "収まらない表の折り返した見出しと最初の列", width: 24, in: "> | 長い名前の列 | 長い説明の列 |\n> |---|---|\n> | あいうえおかきくけこさしすせそ | とても長い説明の文がここに入る |\n> | 次 | 短い |",
+			want:  "│ 長い名前の列 / 長い説\n│     明の列\n│ あいうえおかきくけこさ\n│     しすせそ\n│   とても長い説明の文が\n│   ここに入る\n│ 次\n│   短い",
+			spans: []string{"help.table.head:長い名前の列", "help.table.head:長い説", "help.table.head:明の列"},
 		},
 		{name: "空", in: "", want: ""},
 	} {
@@ -386,6 +394,31 @@ func TestFormatMarkdownUsage(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+// 組み替えた表の最初の列が折り返すと、続きの行は、次の行の始まり（字下げなし）とも、残りの列（2 列）とも違う 4 列の字下げになる。
+// docs/usage.md の「配色」の、属性の項目の表を幅 40 で整形した形で確かめる。
+//
+// req: FR-458
+func TestFormatMarkdownUsageStackedTable(t *testing.T) {
+	section, ok := docs.Section(docs.Usage, "配色")
+	if !ok {
+		t.Fatal("「配色」の節が無い")
+	}
+	start := strings.Index(section, "| 項目 | 値 |")
+	if start < 0 {
+		t.Fatal("属性の項目の表が無い")
+	}
+	table, _, _ := strings.Cut(section[start:], "\n\n")
+	got := viewText(FormatMarkdown(table, 40))
+	for _, want := range []string{
+		"項目 / 値\nfg、bg、sp\n  文字の色、",
+		"\nbold、italic、underline、undercurl、\n    reverse\n  太字、斜体、下線、波線、文字と背景の色\n  の入れ替え。真偽値",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("整形した表に無い:\n%s\n\n全体:\n%s", want, got)
 		}
 	}
 }
