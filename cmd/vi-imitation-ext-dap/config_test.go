@@ -644,6 +644,8 @@ func TestResolveCommand(t *testing.T) {
 	}
 	h.waitSigns(bp2, exec2)
 	h.stopAndWait()
+	// 終わったセッションの停止の印を読み捨てる。残すと、次のセッションの停止の待ちがそれで満たされ、止まる前に終えてしまう（#781）。
+	h.waitSigns(bp2)
 	data, err := os.ReadFile(stdin)
 	if err != nil {
 		t.Fatal(err)
@@ -678,6 +680,7 @@ func TestResolveCommand(t *testing.T) {
 	}
 	h.waitSigns(bp2, exec2)
 	h.stopAndWait()
+	h.waitSigns(bp2)
 	h.waitOutput("disconnect terminateDebuggee=false")
 	pick("timeout")
 	h.waitMessage("期限")

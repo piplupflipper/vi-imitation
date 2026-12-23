@@ -31,6 +31,11 @@ import (
 // dialRetryInterval は、serverPort でアダプターが待ち受けるまで接続を試し直す間である（仮）。
 const dialRetryInterval = 50 * time.Millisecond
 
+// eofGrace は、アダプターが終わった後、接続に届いているメッセージを読み終える（EOF に着く）のを待つ上限である（仮。dapConn.closeAfterEOF）。
+// アダプターの子孫が書き込み口を引き継いで開いたままにしていると、ここまで待つ。見張りも同じ口を持つが、アダプターの終わりを
+// 知らせる前に手放す（guard_linux.go の releaseStdio）ので、子孫が引き継いでいなければ待たない。
+const eofGrace = time.Second
+
 // adapterProcess は、つなぐ段階の展開を終えたアダプターの起動の方法である。
 type adapterProcess struct {
 	command string
@@ -356,10 +361,10 @@ func (s *session) startProcess(p adapterProcess) error {
 			// 後始末（sessionEnded）が次のデバッグを始める前に lingering に置くため、done を閉じる前に呼ぶ。
 			d.lingerAdapter(s, proc)
 			proc.markDone()
-			// 子プロセスが終わったら、接続とソケットを閉じ、読み取りと Accept を終わらせる。
+			// 子プロセスが終わったら、ソケットを閉じて Accept を終わらせ、接続は、届いているメッセージを読み終えてから閉じる（#781）。
 			s.closeSocket()
 			if c := s.getConn(); c != nil {
-				c.close()
+				go c.closeAfterEOF(eofGrace)
 			}
 		})
 	}

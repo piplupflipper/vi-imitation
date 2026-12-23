@@ -924,7 +924,10 @@ func (s *session) kill() { s.killWithin(killGrace) }
 
 // killWithin は、このセッションをアダプターの使い手から外し、ほかに使い手が無ければ、拡張機能が起動したアダプターの子プロセスに SIGTERM を送り、
 // grace までに終わらなければ SIGKILL を送る。そのうえで接続を閉じる。
-// 終わっていれば何もしない。既に動いていたアダプター（cmd が nil）は止めず、接続だけを閉じる。
+// 拡張機能が起動したアダプターが終わっていれば、届いているメッセージを読み終えてから閉じる（closeAfterEOF。閉じるのを待たずに戻る）。
+// 始める途中で debug.terminate を受けると、開始の手順の request の書き込みが、disconnect に応えて終わったアダプターへの書き込みになって
+// 失敗し、disconnect の応答を読む前に run の kill がここへ来ることがある（#781）。
+// プロセスが終わっていれば、シグナルは送らない。既に動いていたアダプター（cmd が nil）は止めず、接続だけを閉じる。
 // 使い手から外すのは 1 回だけで、2 回目からは、使い手が残っていなければ同じく止める（1 回目の猶予の後もまだ終わっていないときのため）。
 // 先に SIGTERM を送るのは、見張り（guard_linux.go）がアダプターに後始末をさせてから子孫を止めるからである
 // （dlv は SIGTERM でデバッグ対象を終わらせ、ビルドした実行ファイルを消す）。
@@ -954,7 +957,11 @@ func (s *session) killWithin(grace time.Duration) {
 		}
 	}
 	if c := s.getConn(); c != nil {
-		c.close()
+		if p.cmd != nil && s.exited() {
+			go c.closeAfterEOF(eofGrace)
+		} else {
+			c.close()
+		}
 	}
 	if p.cmd == nil {
 		p.markDone()

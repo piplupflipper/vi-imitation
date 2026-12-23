@@ -4,6 +4,9 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -497,6 +500,72 @@ func TestLeftChildrenKeptUntilStopTimeout(t *testing.T) {
 			if _, err := os.Stat(out + suffix); err == nil {
 				t.Errorf("the left child wrote %s; want it stopped at timeouts.stop", filepath.Base(out+suffix))
 			}
+		}
+	})
+}
+
+// TestAdapterExitWithLeftChildren は、アダプターが子を残して自分で終わったときの、接続の閉じ方を確かめる（#781）。
+// 子が標準出力を引き継いでいなければ、見張りが子を残していても EOF に着き、終わりをすぐ知らせる。見張りの標準入出力は、
+// 番号を空けずに /dev/null へ付け替わっている。子が引き継いでいれば EOF に着かないので、eofGrace で打ち切る。
+//
+// req: FR-284
+func TestAdapterExitWithLeftChildren(t *testing.T) {
+	// run は、子を残して終わるアダプターを動かし、続けてから終わりの知らせが届くまでの時間と、接続が終わった理由を返す。
+	run := func(t *testing.T, inherit bool) (time.Duration, error) {
+		t.Helper()
+		out := filepath.Join(t.TempDir(), "left")
+		h := paneHost(t, nil, map[string]any{
+			"exitAtEnd": true, "leaveChildren": out, "leaveDelayMs": 60000, "leaveStdout": inherit,
+		}, nil)
+		t.Cleanup(func() {
+			for _, pid := range procsWithArg(out) {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		})
+		h.mustExec(cmdToggleBreakpoint, 5)
+		h.waitSigns(bp2)
+		h.mustExec(cmdStart, 0)
+		h.waitOpen()
+		s := h.waitSessions(1)[0]
+		begin := time.Now()
+		h.mustExec(cmdContinue, 0)
+		h.waitMessage("デバッグを終了した（終了コード 0）")
+		elapsed := time.Since(begin)
+		// 終わりを知らせた時点では、見張りは子を残して動いている（止めるのは timeouts.stop の後）。
+		guard := s.getProc()
+		for fd := range 3 {
+			to, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/%d", guard.cmd.Process.Pid, fd))
+			if guard.guardExited() {
+				break // 遅い環境で、確かめる前に timeouts.stop が過ぎた
+			}
+			if err != nil || to != os.DevNull {
+				t.Errorf("fd %d of the guard = %q (%v), want %s", fd, to, err, os.DevNull)
+			}
+		}
+		c := s.getConn()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return elapsed, c.err
+	}
+	t.Run("closed", func(t *testing.T) {
+		// 遅い環境でも落ちないよう、3 回のうち 1 回でも短ければよいことにする。手放していなければ、どの回も eofGrace より長い。
+		var took []time.Duration
+		for range 3 {
+			elapsed, err := run(t, false)
+			if elapsed < eofGrace/2 {
+				if !errors.Is(err, io.EOF) {
+					t.Errorf("the connection ended with %v, want EOF", err)
+				}
+				return
+			}
+			took = append(took, elapsed)
+		}
+		t.Errorf("the end was shown after %v; want it well before eofGrace (%v)", took, eofGrace)
+	})
+	t.Run("inherited", func(t *testing.T) {
+		elapsed, err := run(t, true)
+		if elapsed < eofGrace || errors.Is(err, io.EOF) {
+			t.Errorf("the end was shown after %v with %v; want the wait cut at eofGrace (%v) without EOF", elapsed, err, eofGrace)
 		}
 	})
 }
