@@ -167,6 +167,32 @@ func TestFoldMarkDragAndClicks(t *testing.T) {
 	}
 }
 
+// 1 回目のクリックで表示領域が動き、同じ位置に印が来たら、2 回目と 3 回目のクリックは、行を選ばずに、カーソルを動かさず範囲を開く。
+//
+// req: FR-466
+func TestFoldMarkSecondClick(t *testing.T) {
+	for _, key := range []string{"<2-LeftMouse>", "<3-LeftMouse>"} {
+		h := mouseStart(t, Config{Options: map[string]option.Value{
+			option.LineNumberShow: option.BoolValue(true), option.ScrollMargin: option.IntValue(2),
+		}}, map[string]string{"a.txt": strings.Repeat("x\n", 60)}, "a.txt")
+		h.setFold(h.version(), ext.FoldRange{StartLine: 10, EndLine: 20})
+		h.keys("zM")
+		h.settle()
+		// 下の端の行を押すと、余白の 2 行のために表示領域が 2 行動き、11 行目の印が押した位置に来る。
+		h.click(9, 3)
+		if row := h.screenRow(9); !strings.HasPrefix(row, " 11▸") {
+			t.Fatalf("1 回目のクリックの後の下の端の行 = %q, want 11 行目の印", row)
+		}
+		h.mouse(key, 9, 3)
+		if mask := h.foldMask(); mask[10] != '.' {
+			t.Errorf("%s: 範囲が開いていない: %s", key, mask)
+		}
+		if h.mode() != command.ModeNormal || h.cursor() != (buffer.Position{Line: 8}) {
+			t.Errorf("%s = %v %+v, want ノーマルモードの 8:0", key, h.mode(), h.cursor())
+		}
+	}
+}
+
 // 印を押して範囲を開いた後の縦の位置は、Neovim 0.12.5 で :{行}foldopen を打った後と同じである。カーソルが表示領域に収まる間は動かさず、
 // 押し出されるときはカーソルが入るまで送る。期待値は、2026-12-23 に 9 行の窓で取った。
 //
