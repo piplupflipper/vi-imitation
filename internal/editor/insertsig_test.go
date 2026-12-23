@@ -84,6 +84,9 @@ func fakeSigCall(before string) (name string, arg int, ok bool) {
 // 前の行が ( か , で終わる間は、前の行をつないで呼び出しを探す（引数を 1 行に 1 つずつ書く呼び出し）。
 //   - ほか（呼び出しの外を含む）: 無い（ok は真で label は空）
 func fakeSignature(s *server.Server) server.AsyncSignatureHelpHandler {
+	// hostCtx は、ハンドラーから起こした goroutine が本体へリクエストを送るときの ctx である。ハンドラーの ctx から作った ctx で送ると、
+	// ハンドラーが戻る前に goroutine が進んだときに ErrEditInHandler になる（ext/server の Edit の doc。#795）。
+	hostCtx := context.Background()
 	return func(ctx context.Context, b *server.Buffer, p *ext.SignatureHelpParams, reply func(ext.SignatureHelpResult, error)) {
 		if p.Trigger.Kind == ext.SignatureHelpTriggerCharacter && p.Trigger.Character != "(" && p.Trigger.Character != "," {
 			reply(ext.SignatureHelpResult{OK: true}, nil)
@@ -135,9 +138,13 @@ func fakeSignature(s *server.Server) server.AsyncSignatureHelpHandler {
 			}
 			id, version := b.ID(), b.Version()
 			go func() {
-				_, _ = s.Edit(context.WithoutCancel(ctx), ext.BufferEditParams{
+				res, err := s.Edit(hostCtx, ext.BufferEditParams{
 					Buffer: id, Transaction: ext.Transaction{BaseVersion: version, Edits: []ext.Edit{{Text: "# edited\n"}}},
 				})
+				if err != nil || !res.Applied {
+					// 編集が適用されないと、問い直しの条件が成り立たない。理由を、待ちきれないときの message に残す。
+					_ = s.ShowMessage(ext.MessageError, fmt.Sprintf("stale edit: base=%d result=%+v err=%v", version, res, err))
+				}
 				reply(ext.SignatureHelpResult{}, nil)
 			}()
 			return
