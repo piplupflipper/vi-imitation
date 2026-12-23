@@ -119,9 +119,10 @@ func (e *Editor) shownFolds(bs *bufferState) *fold.Table {
 // stateFolds は、State st のバッファ bs の折りたたみの表を返す口（command.State.Folds）を返す。
 // 表示領域が client の画面のバッファでない State（ポップアップとプレビューの中）では nil を返す。
 // 処理中の Feed がバッファへ適用した変更（State.PendingChanges）で、範囲を先にずらしてから返す（shiftAllFolds）。
+// 使える範囲が 1 つも無い（Empty）間もずらす。編集で 2 行に満たなくなった閉じた範囲は、続く編集で行が増えると、閉じたまま戻るためである。
 func (e *Editor) stateFolds(bs *bufferState, st *command.State) func() *fold.Table {
 	return func() *fold.Table {
-		if bs.folds.Empty() || !onScreen(st) {
+		if bs.folds == nil || !onScreen(st) {
 			return nil
 		}
 		// マクロの再生はキーのたびにここを呼ぶ。ずらし終えた変更を先頭から見直すと、変更の数の 2 乗の時間がかかるので、後ろから探す。

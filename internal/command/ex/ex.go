@@ -120,6 +120,8 @@
 // 検索は Vim の既定（wrapscan）と同じく、バッファの端で反対の端へ折り返す。
 // マーク（"'a"、"'<,'>" など）は State.Mark で行に解決する。
 //
+// 範囲の端が閉じた範囲（折りたたみ。State.ClosedFold）の行なら、範囲をその全体まで広げる（Vim の `:help fold-behavior`。execCtx.wholeFolds）。
+//
 // # 正規表現
 //
 // パターンは Go の regexp（RE2）の文法で解釈する（FR-09）。Vim の正規表現の文法（\v、\< など）には変換しない。

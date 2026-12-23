@@ -335,7 +335,10 @@ func opYank(s *State, cmd editcmd.Command, rg region, _ opOptions) error {
 // そうでなければタブ文字を使えるだけ使って端数をスペースで埋めて作り直す（makeIndent。Vim の 'shiftround' と 'preserveindent' がオフの動き）。
 // カーソルは最初の行の、最初の空白でない文字へ移る。
 //
-// req: FR-160
+// ずらした後のカーソルの行が閉じた範囲なら開く（Neovim 0.12.5 の op_shift と同じ。ほかの行単位のオペレーターは閉じたままにする）。
+// ビジュアルモードの > と < は、選択を残して続けてずらせる（FR-77）ので、選んだ行の見え方を変えないように閉じたままにする。
+//
+// req: FR-160, FR-469
 func opShift(dir int) operatorFunc {
 	return func(s *State, _ editcmd.Command, rg region, o opOptions) error {
 		c := s.indentConfig()
@@ -363,6 +366,9 @@ func opShift(dir int) operatorFunc {
 			return err
 		}
 		s.setCursorNormal(s.firstNonBlankPos(rg.r.Start.Line))
+		if !o.visual || s.replaying { // ビジュアルモードの > の後の . は、選択を残さない
+			s.openCursorFold()
+		}
 		return nil
 	}
 }

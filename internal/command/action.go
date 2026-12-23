@@ -354,7 +354,7 @@ func opJoin(spaces bool) operatorFunc {
 // （PR #378 のレビューの推奨 1）。編集は前から順に適用するので、どの箇所も、それまでにつないだ 1 行の行末と、その次の行の間になる。
 //
 // つなぐ行は、閉じた範囲があっても隠した行を 1 行ずつ数える（閉じた行の J は、残る行と隠れた次の行をつなぐ。Neovim 0.12.5 と同じ）。
-// 一部の行だけをつなぐ閉じた範囲は開く。Neovim は閉じたままにするので、何をつないだかが見えない。
+// つなぐ行のある閉じた範囲は、先に開く。Neovim は閉じたままにするので、何をつないだかが見えない。
 //
 // req: FR-340, FR-469
 func (s *State) join(l, n int, addSpaces bool) error {
@@ -362,7 +362,11 @@ func (s *State) join(l, n int, addSpaces bool) error {
 		return failf("cannot join the last line")
 	}
 	joins := min(max(n, 2)-1, s.lastLine()-l)
-	s.openPartial(buffer.Range{Start: pos(l, 0), End: s.lineEnd(l + joins)}, true, true)
+	if t := s.folds(); t.Folded() {
+		for i := range joins + 1 {
+			t.Reveal(l + i)
+		}
+	}
 	first := s.line(l)
 	joined := len(first) // それまでにつないだ 1 行の長さ
 	end1, end2 := lastTwo(first)

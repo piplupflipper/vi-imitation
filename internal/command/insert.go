@@ -663,6 +663,8 @@ func (s *State) finishInsert() {
 			s.fail(err)
 		}
 	}
+	// ドットリピートと回数の分の入力は、キーごとの settleFold を通らないので、閉じた範囲へ入っていれば（<BS> で上の範囲とつないだなど）ここで開く。
+	s.settleFold(false)
 	s.mode = ModeNormal
 	if s.cursor.Byte > 0 {
 		s.cursor.Byte = prevChar(s.line(s.cursor.Line), s.cursor.Byte)
