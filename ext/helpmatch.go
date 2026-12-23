@@ -76,7 +76,15 @@ const (
 // ASCII だけの入力の語では説明を探さない。文書の節は、名前だけで探し、全体が一致しても、ほかの語の途中の一致より後ろに置く。
 //
 // 日本語の動詞は、語尾を外した形でも探す（「保存する」と「保存したい」で「保存」、「行を消したい」で「行を消す」）。
-// 1 つも一致しない「…を…」は、「を」の前と後ろに分けて探し、それでも無ければ「を」の前だけで探す（「マクロを使いたい」で「マクロ」）。
+// 助詞の「へ」と「に」は同じ文字とみなす（「定義に移動」で「定義へ移動」）。
+//
+// 1 つも一致しない文は、助詞で区切り（helpParts）、次の順に並べる。
+//
+//  1. 区切った部分のすべてに一致した語
+//  2. 最後の部分（「変更を取り消す」の「取り消す」）だけに一致した語。何をするかは動詞が決めるので、「変更」に一致する c を、
+//     「取り消す」に一致する u より前に出さない
+//  3. 1 と 2 が無ければ、最後の部分を除いた残りに一致した語（「単語を数える」で「単語」）
+//
 // 入力が空白だけなら、すべての語を words の順に返す。
 func MatchHelpWords(words []ListHelpWord, query string) []HelpWordMatch {
 	terms := strings.Fields(query)
@@ -84,27 +92,65 @@ func MatchHelpWords(words []ListHelpWord, query string) []HelpWordMatch {
 	if len(found) > 0 {
 		return found
 	}
-	var both, objects []string
+	parts := helpParts(terms)
+	if len(parts) == 0 {
+		return nil
+	}
+	found = matchHelpTerms(words, parts)
+	last := len(parts) - 1
+	if last == 0 {
+		return found
+	}
+	for _, m := range matchHelpTerms(words, parts[last:]) {
+		if !slices.ContainsFunc(found, func(o HelpWordMatch) bool { return o.Index == m.Index }) {
+			found = append(found, m)
+		}
+	}
+	if len(found) > 0 || last == 1 && utf8.RuneCountInString(parts[0]) < 2 {
+		// 1 文字の目的語（行、字）だけでは、無関係な語が並ぶ。
+		return found
+	}
+	return matchHelpTerms(words, parts[:last])
+}
+
+// helpParticles は、文を区切る助詞である（helpParts）。
+const helpParticles = "をのにへでが"
+
+// helpWeakVerbs は、何をするかを決めない動詞の、語尾を外した形である。「マクロを使いたい」は「マクロ」だけで探す。
+var helpWeakVerbs = []string{"使う", "使", "使い", "する", "したい", "見る", "見", "やる", "やり", "行う", "行い"}
+
+// helpParts は、入力の語の列 terms を助詞で区切った部分を返す。やり方を尋ねる終わり（helpUnasked）は、区切る前に外し、
+// 何をするかを決めない動詞（helpWeakVerbs）で終わるなら、それも除く。区切れる語が無ければ空である。
+//
+// ひらがな 1 文字が余るところでは区切らない（「下がる」の「が」は助詞でない）。
+func helpParts(terms []string) []string {
+	var parts []string
 	split := false
 	for _, t := range terms {
-		object, verb, ok := strings.Cut(t, "を")
-		if ok = ok && utf8.RuneCountInString(object) > 1; !ok {
-			both, objects = append(both, t), append(objects, t)
-			continue
+		rs := []rune(helpUnasked(t))
+		from := 0
+		stray := func(p []rune) bool { return len(p) == 0 || len(p) == 1 && unicode.Is(unicode.Hiragana, p[0]) }
+		for i, r := range rs {
+			if !strings.ContainsRune(helpParticles, r) || stray(rs[from:i]) || i+1 < len(rs) && stray(rs[i+1:]) {
+				continue
+			}
+			parts, split = append(parts, string(rs[from:i])), true
+			from = i + 1
 		}
-		split = true
-		both, objects = append(both, object), append(objects, object)
-		if verb != "" {
-			both = append(both, verb)
+		if from < len(rs) {
+			parts = append(parts, string(rs[from:]))
 		}
 	}
 	if !split {
 		return nil
 	}
-	if found = matchHelpTerms(words, both); len(found) > 0 {
-		return found
+	if last := parts[len(parts)-1]; len(parts) > 1 {
+		weak := func(s string) bool { return slices.Contains(helpWeakVerbs, s) }
+		if weak(last) || slices.ContainsFunc(helpStems(last), weak) {
+			parts = parts[:len(parts)-1]
+		}
 	}
-	return matchHelpTerms(words, objects)
+	return parts
 }
 
 // matchHelpTerms は、入力の語の列 terms のすべてに一致する語を、よく一致するものから順に返す。
@@ -258,15 +304,37 @@ func scatteredRunes(hay, needle []rune) []int {
 var (
 	// helpAskTails は、やり方を尋ねる形（「保存する方法」「行を消すには」「閉じ方」）と、移る先に付ける「行く」の終わりである。
 	helpAskTails = []string{"やり方", "方法", "仕方", "方", "には", "とき", "こと", "行く", "？", "?"}
-	// helpSuruTails は、名詞に「する」を付けた動詞の活用である。
-	helpSuruTails = []string{"したいです", "しました", "したい", "します", "しない", "する", "した", "して", "しろ", "せよ"}
-	// helpVerbTails は、ほかの動詞の活用である。
-	helpVerbTails = []string{"たいです", "ました", "たい", "ます", "ない", "って", "った", "んで", "んだ", "いて", "いた", "て", "た"}
+	// helpSuruTails は、名詞に「する」を付けた動詞の活用である。打ち消し（保存しない）は、反対の操作（:write）に当たるので外さない。
+	helpSuruTails = []string{"したいです", "しました", "したい", "します", "する", "した", "して", "しろ", "せよ"}
+	// helpVerbTails は、ほかの動詞の活用である。打ち消し（閉じない）は、同じ理由で外さない。
+	helpVerbTails = []string{"たいです", "ました", "たい", "ます", "って", "った", "んで", "んだ", "いて", "いた", "て", "た"}
 )
+
+// cutHelpTail は、s の終わりから、語尾 tails の最初に合ったものを外す。合うものが無ければ ok は false である。
+func cutHelpTail(s string, tails []string) (rest string, ok bool) {
+	for _, t := range tails {
+		if rest, ok = strings.CutSuffix(s, t); ok {
+			return rest, true
+		}
+	}
+	return s, false
+}
+
+// helpUnasked は、入力の語 term から、やり方を尋ねる終わり（helpAskTails）と、その前の「の」を外したものを返す
+// （「保存する方法」で「保存する」、「保存の方法」で「保存」）。
+func helpUnasked(term string) string {
+	for {
+		rest, ok := cutHelpTail(term, helpAskTails)
+		if rest = strings.TrimSuffix(rest, "の"); !ok || rest == "" {
+			return term
+		}
+		term = rest
+	}
+}
 
 // helpStems は、入力の語 term から、日本語の動詞の語尾を外した形を返す。もとの形は含めない。
 //
-//   - やり方を尋ねる終わりを外す（保存する方法 → 保存する）
+//   - やり方を尋ねる終わりを外す（保存する方法 → 保存する。helpUnasked）
 //   - 「する」の活用を外す（保存したい → 保存）
 //   - ほかの動詞の活用を外し、送り仮名を 1 文字外した形も足す（行を消したい → 行を消し、行を消）
 //   - 辞書の形の最後の 1 文字を外す（貼り付ける → 貼り付け）
@@ -280,27 +348,12 @@ func helpStems(term string) []string {
 			out = append(out, s)
 		}
 	}
-	cut := func(s string, tails []string) (string, bool) {
-		for _, t := range tails {
-			if rest, ok := strings.CutSuffix(s, t); ok {
-				return rest, true
-			}
-		}
-		return s, false
-	}
-	base := term
-	for {
-		rest, ok := cut(base, helpAskTails)
-		if !ok || rest == "" {
-			break
-		}
-		base = rest
-		add(base)
-	}
-	if rest, ok := cut(base, helpSuruTails); ok {
+	base := helpUnasked(term)
+	add(base)
+	if rest, ok := cutHelpTail(base, helpSuruTails); ok {
 		add(strings.TrimSuffix(rest, "を"))
 	}
-	if rest, ok := cut(base, helpVerbTails); ok {
+	if rest, ok := cutHelpTail(base, helpVerbTails); ok {
 		add(rest)
 		if r, size := utf8.DecodeLastRuneInString(rest); unicode.Is(unicode.Hiragana, r) {
 			add(rest[:len(rest)-size])
@@ -319,11 +372,13 @@ func helpBareVerb(s string) string {
 	return s
 }
 
-// helpRunes は、s を小文字にした文字の列を返す。文字の数は変わらない。
+// helpRunes は、s を比べるための文字の列にする。大文字は小文字に、助詞の「へ」は「に」にする。文字の数は変わらない。
 func helpRunes(s string) []rune {
 	rs := []rune(s)
 	for i, r := range rs {
-		rs[i] = unicode.ToLower(r)
+		if rs[i] = unicode.ToLower(r); r == 'へ' {
+			rs[i] = 'に'
+		}
 	}
 	return rs
 }

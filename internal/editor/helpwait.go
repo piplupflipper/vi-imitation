@@ -22,6 +22,8 @@ import (
 //   - 終わり方は、一覧の窓が出たか、出せないと決まったかの 2 つである。拡張機能の応答だけでは、出たとみなさない。
 //     拡張機能の誤り、異常終了、期限（helpListTimeout）で出せないと決まれば、目次か語の説明を出し、残したキーはその窓が受ける。
 //     出すものが無ければ（E149）、残したキーを捨てる
+//   - 端末多重化ソフトのポップアップの中で打った :help では、打った client と、出た窓の client が違う。残したキーの宛先を、
+//     出た窓へ引き継ぐ（passKeys）。部品の client の経路だけを使うので、どの端末多重化ソフトでも同じである
 //   - <C-c> と <Esc> は、列の中から見つけて、待ちをやめる
 //   - 期限を過ぎたか、やめた後に届いた一覧は、開いてすぐ閉じたことにして、画面に出さない（refuseLateHelpList）
 //
@@ -50,6 +52,8 @@ type helpWait struct {
 	ext, word string
 	// back は、ヘルプの中で :help を打ったときの、見ていたところの並びである（floatState.helpBack）。
 	back []helpVisit
+	// from は、:help を打ったポップアップかペインの部品である。タブの中で打ったなら nil である（passKeys）。
+	from *floatState
 	// float は、待つ間にその拡張機能が最後に開いたファインダーである。answered は、応答が届いたことを表す。
 	float    *floatState
 	answered bool
@@ -68,7 +72,7 @@ func (e *Editor) startHelpWait(bs *bufferState, b *buffer.Buffer, owner, word st
 	e.extClient[owner] = c
 	delete(e.extFromPane, owner)
 	e.notePane(owner, e.paneActive)
-	w := &helpWait{c: c, ext: owner, word: word, back: e.helpTrail()}
+	w := &helpWait{c: c, ext: owner, word: word, back: e.helpTrail(), from: e.float}
 	p := ext.CommandExecuteParams{
 		Buffer: bs.id, Version: ext.Version(b.Version()), ID: finderHelpCommand, Cursor: toExtPos(cursor),
 		Args: commandArgs(command.ActionQuery{Text: word}), Sync: true, Withheld: e.host.Withheld(bs.id),
@@ -150,10 +154,32 @@ func (e *Editor) helpListOpened(extID string, f *floatState) {
 	}
 }
 
+// passKeys は、待ち w を始めた部品の client で受けたキーを、出た窓に受けさせる。
+//
+// 端末多重化ソフトのポップアップとペインの中で打ったキーは、打った部品を宛先として覚えている（keyInput.comp）。一覧は新しい窓として
+// 開くので、そのままでは、残したキーを閉じたポップアップか、元のペインに渡してしまう。
+//
+//   - ポップアップは、一覧に替わって閉じる。その client が終わるまでに受けるキーも、出た窓が受ける（floatState.next）
+//   - ペインは開いたままなので、残したキーだけを移す。後から打つキーは、利用者がペインに戻って打ったものである
+func (e *Editor) passKeys(w *helpWait) {
+	from, to := w.from, e.viewOf(w.c).float
+	switch {
+	case from == nil || to == nil || from == to:
+	case !from.pane:
+		from.next = to
+	case from.remote != nil:
+		e.keys.detach(from.remote)
+	}
+}
+
 // endHelpWait は、窓が出たので待ち w を終え、残したキーを窓に受けさせる。
 func (e *Editor) endHelpWait(w *helpWait) {
 	e.clearHelpWait(w)
-	if w.c.detached || len(w.mapped) == 0 && w.paste == "" {
+	if w.c.detached {
+		return
+	}
+	e.passKeys(w)
+	if len(w.mapped) == 0 && w.paste == "" {
 		return
 	}
 	e.useClient(w.c)
@@ -187,6 +213,7 @@ func (e *Editor) failHelpWait(w *helpWait, err error) {
 		e.showError(err)
 		return
 	}
+	e.passKeys(w)
 	e.resumeInput(w.heldInput)
 }
 

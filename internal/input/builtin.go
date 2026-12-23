@@ -339,7 +339,7 @@ var (
 	}
 )
 
-// parserKeys は、Parser が表を引く前に読むキー（回数、レジスター、マクロ、ドットリピート）の、キーの一覧（FR-90）に出す説明である。
+// parserKeys は、表を引く前に読むキー（回数、レジスター、マクロ、ドットリピート、<Esc>）の、キーの一覧（FR-90）に出す説明である。
 // これらは Keymap に登録しないので（Keymap.Bind の doc）、一覧を作る側が Bindings の後に足す。
 var parserKeys = []KeyHelp{
 	{Keys: "{回数}", Modes: MapNormal | MapVisual | MapOperatorPending, Description: "1〜9 で始まる数字。続く操作を繰り返す回数"},
@@ -350,6 +350,8 @@ var parserKeys = []KeyHelp{
 	// do と dp は、d のオペレーターの後の o と p として Parser が読む（Parser.match）。
 	{Keys: "do", Modes: MapNormal, Description: "見比べで、カーソルの差分を相手の内容で置き換える"},
 	{Keys: "dp", Modes: MapNormal, Description: "見比べで、相手の差分をカーソルの差分の内容で置き換える"},
+	// <Esc> は、command.State がモードごとに読む。
+	{Keys: "<Esc>", Modes: MapVisual | MapInsert, Description: "ノーマルモードに戻る"},
 }
 
 // KeyHelp は、Keymap に登録しないキーの、キーの一覧（FR-90）に出す説明である。
@@ -362,7 +364,7 @@ type KeyHelp struct {
 	Description string
 }
 
-// ParserKeys は、Parser が表を引く前に読むキー（回数、レジスター、マクロ、ドットリピート）の説明を返す。
+// ParserKeys は、表を引く前に読むキー（回数、レジスター、マクロ、ドットリピート、<Esc>）の説明を返す。
 func ParserKeys() []KeyHelp {
 	return append([]KeyHelp(nil), parserKeys...)
 }

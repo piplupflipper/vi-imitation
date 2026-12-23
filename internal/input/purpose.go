@@ -32,7 +32,7 @@ var purposes = []struct {
 		"fold-toggle", "fold-close", "fold-open", "fold-close-recursive", "fold-open-recursive", "fold-close-all", "fold-open-all",
 	}},
 	{"入力を始める", []string{
-		"insert", "append", "insert-line-start", "append-line-end", "open-below", "open-above",
+		"insert", "append", "insert-line-start", "append-line-end", "open-below", "open-above", "<Esc>",
 	}},
 	{"編集", []string{
 		"delete-char", "delete-char-before", "replace-char",

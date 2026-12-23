@@ -198,6 +198,9 @@ type floatState struct {
 	// remote は、この部品を描いている部品の client（端末多重化ソフトのポップアップかペインの中）である。
 	// nil なら、まだ繋いでいないか、編集の client の画面の中に描く（component.go）。
 	remote *component
+	// next は、この部品の中で頼んだヘルプの一覧の窓に替わって閉じたときの、替わりに出た窓である（helpwait.go の passKeys。#759）。
+	// この部品の client が閉じる前に受けたキーは、next が受ける（componentInput）。
+	next *floatState
 	// awaitRemote は、端末多重化ソフトのポップアップを頼んで、部品の client が繋ぐのを待っている間、編集の client の画面に描かないことを表す
 	// （Config.PopupAwaitRemote。herdr app。requestPopup）。開けなかったとき、待つ上限を過ぎたときに下ろし、画面の中に描く。
 	awaitRemote bool

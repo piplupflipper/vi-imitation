@@ -15,6 +15,7 @@ import (
 
 // 偽のファインダー（fakeHelpFinder）の、finder.help の一覧の開き方。
 const (
+	helpFinderFast        = "fast"        // すぐ開いてから応答する
 	helpFinderSlow        = "slow"        // 頼まれてから少し遅れて開き、開いてから応答する
 	helpFinderSlowStart   = "slowstart"   // 起動が遅い
 	helpFinderAnswerSlow  = "answerslow"  // すぐ応答し、少し遅れて開く
@@ -44,7 +45,7 @@ func runHelpFinder(how string) int {
 			case helpFinderSlow:
 				open(300 * time.Millisecond)
 				reply(ok, nil)
-			case helpFinderSlowStart:
+			case helpFinderFast, helpFinderSlowStart:
 				open(0)
 				reply(ok, nil)
 			case helpFinderAnswerSlow:
@@ -129,6 +130,104 @@ func TestHelpHoldsKeys(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 端末多重化ソフトのポップアップの部品の client で :help を打つと、一覧は別のポップアップに出る。続けて打ったキーは、どの間隔で打っても、
+// ファインダーが速くても遅くても、出た一覧の入力へ順に渡す。一覧が出た後に元のポップアップの client から届いたキーも同じである。
+//
+// req: FR-461, FR-67
+func TestHelpHoldsKeysInComponent(t *testing.T) {
+	const typed = "xyzdd"
+	for _, how := range []string{helpFinderFast, helpFinderSlow, helpFinderAnswerSlow} {
+		for _, gap := range []time.Duration{0, 20 * time.Millisecond, 50 * time.Millisecond} {
+			for _, word := range []string{"", "保存"} {
+				t.Run(how+"、"+gap.String()+"、"+word, func(t *testing.T) {
+					t.Parallel()
+					var calls muxCalls
+					cfg := Config{Extensions: helpFinderSpecs(t, how)}
+					calls.config(&cfg)
+					h := start(t, cfg)
+					peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
+					peer.keys(":help dd<CR>")
+					h.eventually("ヘルプのポップアップ", func() bool { _, ok := calls.last(false); return ok })
+					call, _ := calls.last(false)
+					comp := h.attachComponent(call.view, false)
+					comp.waitScreen("ヘルプ: dd")
+					comp.keys(strings.TrimSuffix(":help "+word, " ") + "<CR>")
+					for _, k := range typed {
+						time.Sleep(gap)
+						comp.keys(string(k))
+					}
+					h.eventually("一覧の入力", func() bool {
+						v := h.e.viewOf(h.clientOf(peer.term))
+						return v.float != nil && v.float.kind == floatFinder && v.float.bs.buf.Text() == word+typed
+					})
+					h.eventually("元のポップアップの client の終わり", func() bool { return len(comp.term.exits()) == 1 })
+					// 出た一覧の client のキーは、続きに入る。
+					h.eventually("一覧のポップアップ", func() bool { c, _ := calls.last(false); return c.view != call.view })
+					call, _ = calls.last(false)
+					next := h.attachComponent(call.view, false)
+					next.keys("w")
+					next.waitScreen(word + typed + "w")
+				})
+			}
+		}
+	}
+}
+
+// 部品の client で打った :help で一覧を開けないときも、続けて打ったキーは、代わりに出た目次に渡す。
+// ポップアップがヘルプなら同じ窓の中身を差し替え、ほかの部品なら閉じて新しく開く。
+//
+// req: FR-461, FR-67
+func TestHelpFallbackInComponent(t *testing.T) {
+	for _, open := range []string{":help dd<CR>", ":fake.popup list<CR>"} {
+		t.Run(open, func(t *testing.T) {
+			var calls muxCalls
+			cfg := Config{Extensions: append(fakeSpecs(t), helpFinderSpecs(t, helpFinderCrash)...)}
+			calls.config(&cfg)
+			h := start(t, cfg)
+			peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
+			peer.keys(open)
+			h.eventually("ポップアップ", func() bool { _, ok := calls.last(false); return ok })
+			call, _ := calls.last(false)
+			comp := h.attachComponent(call.view, false)
+			comp.keys(":help<CR>jjj")
+			h.eventually("目次", func() bool {
+				f := h.e.viewOf(h.clientOf(peer.term)).float
+				return f != nil && f.title == "ヘルプ: 目次" && f.bs.state.Cursor().Line == 3
+			})
+		})
+	}
+}
+
+// 分割したペインの部品の client で打った :help では、続けて打ったキーは出た一覧に渡し、ペインの部品には渡さない。
+// 一覧が出た後にペインで打ったキーは、ペインが受ける。
+//
+// req: FR-461, FR-115
+func TestHelpHoldsKeysInPane(t *testing.T) {
+	var calls muxCalls
+	cfg := Config{Extensions: append(fakeSpecs(t), helpFinderSpecs(t, helpFinderSlow)...)}
+	calls.config(&cfg)
+	h := start(t, cfg)
+	peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
+	peer.keys(":fake.pane list<CR>")
+	h.eventually("OpenPane", func() bool { _, ok := calls.last(true); return ok })
+	call, _ := calls.last(true)
+	h.waitPaneOpened(call.view)
+	comp := h.attachComponent(call.view, true)
+	line := func() int { return h.e.viewOf(h.clientOf(peer.term)).panes[0].bs.state.Cursor().Line }
+	comp.keys(":help<CR>jj")
+	h.eventually("一覧の入力", func() bool {
+		f := h.e.viewOf(h.clientOf(peer.term)).float
+		return f != nil && f.kind == floatFinder && f.bs.buf.Text() == "jj"
+	})
+	h.e.do(func() {
+		if n := line(); n != 0 {
+			t.Errorf("待つ間のキーがペインに渡った: %d 行目", n)
+		}
+	})
+	comp.keys("j")
+	h.eventually("ペインの j", func() bool { return line() == 1 })
 }
 
 // 語を付けた :help で一覧を開けず、出すものも無ければ（E149）、待つ間に打ったキーを捨てる。

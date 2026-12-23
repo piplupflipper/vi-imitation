@@ -1,6 +1,8 @@
 package editor
 
 import (
+	"flag"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -216,6 +218,15 @@ func TestHelpPurposes(t *testing.T) {
 			"マクロを使いたい": "q", "タブを移動": ":tabmove", "使っている場所を探す": "<Space>lr", "閉じ方": ":quit", "最後の行へ行く": "G",
 			// 文書の節
 			"言語サーバー": "言語を足し、言語サーバーを mise で入れる",
+			// 抜けるキーは、操作の表に無い
+			"ノーマルモードに戻る": "<Esc>", "入力をやめる": "<Esc>", "選択をやめる": "<Esc>", "挿入モードを抜ける": "<Esc>",
+			// 動詞が決め手になる文と、やり方を尋ねる文
+			"変更を取り消す": "u", "変更を元に戻す": "u", "操作を取り消す": "u", "タブを増やす": ":tab.new", "マウスを使いたい": "mouse.enabled",
+			"保存の方法": ":write", "保存の仕方": ":write", "保存するには": ":write", "置換の方法": ":substitute", "削除の方法": "dd",
+			// 助詞の「へ」と「に」
+			"定義に移動": "<C-]>", "定義へ移動": "<C-]>", "エラーに移動": "<Space>lj", "変更箇所に移動": "]c",
+			// 打ち消し
+			"保存しない": ":quit", "折り返さない": "lineWrap.enabled",
 		} {
 			var top []string
 			for _, m := range ext.MatchHelpWords(ws, query) {
@@ -244,15 +255,58 @@ func TestHelpPurposes(t *testing.T) {
 	})
 }
 
+var updateHelpQueries = flag.Bool("update", false, "testdata/helpqueries.txt の先頭の候補を書き直す")
+
+// 目的の語ごとの先頭の候補は、testdata/helpqueries.txt の表のとおりである。言い方の表や絞り込みの規則を直したときに、
+// 直した語のほかの語の先頭が替わったことを、差分で見られるようにする。
+//
+// req: FR-461
+func TestHelpQueries(t *testing.T) {
+	const path = "testdata/helpqueries.txt"
+	table, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := start(t, Config{Extensions: standardManifests(t)})
+	var ws []ext.ListHelpWord
+	h.e.do(func() { ws = h.e.helpWordList() })
+	lines := strings.Split(strings.TrimSuffix(string(table), "\n"), "\n")
+	seen := map[string]bool{}
+	for i, l := range lines {
+		if l == "" || strings.HasPrefix(l, "#") {
+			continue
+		}
+		query, want, _ := strings.Cut(l, "\t")
+		if seen[query] {
+			t.Errorf("%s が 2 回ある", query)
+		}
+		seen[query] = true
+		got := "-"
+		if ms := ext.MatchHelpWords(ws, query); len(ms) > 0 {
+			got = ws[ms[0].Index].Word
+		}
+		if got != want && !*updateHelpQueries {
+			t.Errorf("%s: 先頭が %s, want %s", query, got, want)
+		}
+		lines[i] = query + "\t" + got
+	}
+	if *updateHelpQueries {
+		if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil { //nolint:gosec // 書く先は定数のパスである
+			t.Fatal(err)
+		}
+	}
+}
+
 // :help {語} は、節の名前と拡張機能の名前では節を、コマンドの名前の初めの部分では説明を直に開き、節の名前や本文の一部に含まれるだけの
-// 語では一覧を開く。候補の無い語は、文書の中を探す。
+// 語では一覧を開く。文書に `…` でそのまま書いてある語と、候補の無い語は、文書の中を探す。
 //
 // req: FR-461
 func TestWantsHelpList(t *testing.T) {
 	h := start(t, Config{Extensions: standardManifests(t)})
 	h.e.do(func() {
 		for word, want := range map[string]bool{
-			"": true, "言語サーバー": true, "close": true, "find": true, "保存する": true, "Undo": true, "デバッグ": true,
+			"": true, "言語サーバー": true, "close": true, "find": true, "保存する": true, "Undo": true, "デバッグ": true, "copy": true, "設定": true,
+			"ruff": false, ":history": false, ".git": false, "<Esc>": false,
 			"配色": false, "長い行の折り返し": false, "lsp": false, "LSP": false, "git": false, "dap": false, "finder": false,
 			"U": false, "u": false, "dd": false, "reg": false, "wrap": false, "目次": false, "registers.historySize": false, "L": false, "zzzz": false,
 		} {
@@ -263,7 +317,8 @@ func TestWantsHelpList(t *testing.T) {
 	})
 }
 
-// 設定の keymap が割り当てたキーは、一覧でも、実際に効く操作の説明と別の言い方で出る。打っても効かないキーには、その目的で着かない。
+// 設定の keymap が割り当てたキーは、一覧でも、実際に効く操作の説明と別の言い方で出る。打っても効かないキーには、その言い方では着かず、
+// 説明で当たったときは、効かないことが説明に出る。
 //
 // req: FR-461
 func TestHelpListRemapped(t *testing.T) {
@@ -299,7 +354,7 @@ func TestHelpListRemapped(t *testing.T) {
 			}
 		}
 		for query, want := range map[string]string{
-			"元に戻す": "U", "括弧で囲む": "", "行を切り取る": "dd XX", "切り取り": "d X", "書き換える": "c cc ciw ci( ci\"",
+			"元に戻す": "U", "括弧で囲む": "sa sasa surround-add", "行を切り取る": "dd XX", "切り取り": "d X", "書き換える": "c cc ciw ci( ci\"",
 			// D と o の言い方は、ノーマルモードの操作のものなので、ビジュアルモードの操作を割り当てたキーには付けない。
 			"行末まで削除": "D", "新しい行": "o",
 		} {

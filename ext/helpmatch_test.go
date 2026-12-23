@@ -40,10 +40,22 @@ func TestMatchHelpWords(t *testing.T) {
 		{"行を消すには", "dd cc D"},
 		{"閉じたい", ":wq"},
 		{"閉じ方", ":wq"},
-		// 「…を…」に一致が無ければ、「を」の前と後ろ、前だけの順に探す。
-		{"バッファを保存", ":write"},
+		{"保存の方法", ":write :wq 保存する節"},
+		// 打ち消しは、反対の操作に当てない。
+		{"保存しない", ""},
+		{"閉じない", ""},
+		// 助詞の「へ」と「に」は同じである。
+		{"単語の先頭に", "w W"},
+		// 全体の一致が無ければ、助詞で区切り、部分のすべて、最後の部分だけ、最後を除いた残りの順に探す。
+		{"バッファを保存", ":write :wq 保存する節"},
+		{"タブを消す", "D dd"},
+		{"タブの消し方", "cc"},
 		{"単語を数えたい", "w W"},
 		{"行を数える", ""},
+		// 何をするかを決めない動詞は、区切った部分に数えない。
+		{"バッファを使いたい", ":write"},
+		// ひらがな 1 文字が余るところは、助詞でない。
+		{"下がる", ""},
 		{"write", ":write"},
 		{":write", ":write"},
 		{"wrte", ":write"},
@@ -56,7 +68,7 @@ func TestMatchHelpWords(t *testing.T) {
 			got = append(got, words[m.Index].Word)
 			fields := words[m.Index].SearchFields()
 			for _, s := range m.Spans {
-				if s.Start < 0 || s.End <= s.Start || s.End > len(fields[s.Field]) || !strings.Contains(strings.ToLower(tt.query), strings.ToLower(fields[s.Field][s.Start:s.End])) {
+				if s.Start < 0 || s.End <= s.Start || s.End > len(fields[s.Field]) || !strings.Contains(string(helpRunes(tt.query)), string(helpRunes(fields[s.Field][s.Start:s.End]))) {
 					t.Errorf("%q: %s の一致の範囲 %+v（%q）", tt.query, words[m.Index].Word, s, fields[s.Field])
 				}
 			}

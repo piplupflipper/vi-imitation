@@ -116,7 +116,7 @@ func (e *Editor) openHelp(word string) error {
 }
 
 // unboundKey は、説明の無い語 word が、割り当ての無いキー（L、<leader>zz）だと言えるかを返す。
-// 式 のような ASCII でない 1 文字は、キーの列として書いたとは読めないので除く。<Esc> のように、操作の表に無くても決まった場面で
+// 式 のような ASCII でない 1 文字は、キーの列として書いたとは読めないので除く。<C-c> のように、操作の表に無くても決まった場面で
 // 働くキーもあるので、docs/usage.md に書いてある <…> のキーも除く。
 func (e *Editor) unboundKey(word string) bool {
 	if !e.keyWord(word) {

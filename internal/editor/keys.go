@@ -122,6 +122,18 @@ func (q *keyQueue) drop(c *clientView) {
 	q.items = slices.DeleteFunc(q.items, func(k keyInput) bool { return k.c == c })
 }
 
+// detach は、列の中の、部品の client comp で受けたキーと貼り付けを、元の client で受けたものにする。
+// マウスは、comp の画面の中の位置なので、そのまま残す。
+func (q *keyQueue) detach(comp *component) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for i, k := range q.items {
+		if k.comp == comp && !k.key.IsMouse() {
+			q.items[i].comp = nil
+		}
+	}
+}
+
 // dropThrough は、列の中の client c の入力のうち、先頭から k までのキー（k を含む）と、その間の貼り付けを捨てる。
 // c の k が無ければ何もしない。他の client の入力は残す。
 // 中断（<C-c>）の後に、中断の前に先打ちしたキーを実行しないために使う（Vim と同じ）。
