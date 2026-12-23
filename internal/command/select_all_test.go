@@ -92,7 +92,7 @@ func setupSelectAll(t *testing.T, text string) *State {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := km.Bind(b); err != nil {
+		if err := km.Override(b); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -351,7 +351,7 @@ func TestSelectAllExtension(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := km.Bind(b); err != nil {
+				if err := km.Override(b); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -43,6 +43,8 @@ type visualExtent struct {
 	chars    int
 	endByte  int
 	eol      bool // 1 行なら、その行の改行まで選んでいた。複数の行なら、$ で行末を選んでいた
+	// toEnd は、1 行の文字単位の選択で、$ で行末を選んでいたかである。繰り返す先でも、文字の数によらず行末まで選ぶ（Vim の v$ の後の .）。
+	toEnd bool
 }
 
 // Selection は、ビジュアルモードの選択の始まりと終わり（どちらも含む）と、行単位かどうかを返す。
@@ -438,6 +440,7 @@ func (s *State) extentOf(rg region) visualExtent {
 	ex.lines = end.Line - start.Line + 1
 	if ex.lines == 1 {
 		ex.eol = rg.r.End.Line > end.Line
+		ex.toEnd = s.want == target.WantEOL && s.visual.head == s.cursor
 		ex.chars = runeCount(s.line(start.Line)[start.Byte:nextChar(s.line(end.Line), end.Byte)])
 	} else {
 		// 複数の行では、Vim と同じく終わりの列だけを記録し、$ の後だけ行末とする（resel_VIsual_vcol が MAXCOL）。
@@ -475,6 +478,9 @@ func (s *State) regionFromExtent(ex visualExtent) region {
 	if ex.lines == 1 {
 		line := s.line(start.Line)
 		b, _ := advanceChars(line, start.Byte, max(ex.chars-1, 0))
+		if ex.toEnd {
+			b = len(line)
+		}
 		end = s.clampNormal(pos(start.Line, b))
 	} else {
 		eol = eol || ex.endByte >= len(s.line(lastL))

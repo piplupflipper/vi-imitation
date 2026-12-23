@@ -35,6 +35,9 @@ var repeatableActions = map[string]bool{
 	"comment-line":       true,
 
 	"join-lines-keep-spaces": true,
+
+	"increment": true,
+	"decrement": true,
 }
 
 func init() {
@@ -120,6 +123,9 @@ func init() {
 
 		// gJ（FR-340）。J（join-lines）と違い、空白を足さず消さずにつなぐ。
 		"join-lines-keep-spaces": actJoin(false),
+		// 数値、日付、語の増減（FR-477。increment.go）。
+		"increment": actIncrement(1),
+		"decrement": actIncrement(-1),
 	}
 	// マウスの出来事の操作（FR-181〜FR-183。mouse.go）。インサートモードでも同じ ID で引く（insertActions）。
 	for id := range mouseActions {

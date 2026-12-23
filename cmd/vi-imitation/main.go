@@ -603,6 +603,7 @@ func loadConfig(logger *slog.Logger) editor.Config {
 		Options:          cfg.Options,
 		FileTypeOptions:  cfg.FileTypeOptions,
 		CommandAliases:   aliases,
+		IncrementWords:   cfg.IncrementWords,
 		ReadOnlyPaths:    cfg.ReadOnlyPaths,
 		ColorScheme:      uiColors(cfg.SchemeColors),
 		Colors:           uiColors(cfg.Colors),

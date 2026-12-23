@@ -146,6 +146,8 @@ type State struct {
 	// TextWidth は、文字列 s を列 0 から並べたときの表示幅を、タブ文字の幅 tabStop で数える関数である（字下げの幅の数え方。FR-160）。
 	// nil なら、タブ文字は次のタブ位置まで、ほかの文字は 1 列として数える。全角文字の幅を数える実装（ui.StringWidth）は、呼び出し側が差し込む。
 	TextWidth func(s string, tabStop int) int
+	// IncWords は、<C-a> と <C-x> で切り替える語の組（設定の increment.words。FR-478）である。nil なら true と false の組だけを使う。
+	IncWords *target.IncWords
 	// Extensions は、拡張機能が提供する操作の問い合わせ先である。nil なら、拡張機能の操作は失敗する。
 	Extensions Extensions
 	// Ex は、Ex コマンドの呼び出しをまたいで保つ状態である。Mark は New が '< と '> を返す関数にする。

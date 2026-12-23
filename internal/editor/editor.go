@@ -163,6 +163,9 @@ type Config struct {
 	// 作るのは呼び出し側で、CommandAliases（この関数に Extensions と同じ定義を渡す）で作り、設定の別名を足してから入れる。
 	// nil なら本体の別名だけを使う。
 	CommandAliases *ex.Aliases
+	// IncrementWords は、<C-a> と <C-x> で切り替える語の組である（設定ファイルの increment.words。config.Config.IncrementWords。FR-478）。
+	// nil なら既定の組（true と false）を使い、空なら語を切り替えない。
+	IncrementWords [][]string
 	// Extensions は、拡張機能の定義（検査済みの宣言ファイル）の一覧である。宣言ファイルを探して読むのは呼び出し側である。
 	Extensions []exthost.Spec
 	// Host は、exthost.Host の設定である。
@@ -346,6 +349,8 @@ type Editor struct {
 	keyActions int
 	// aliases は、Ex コマンドの別名の表である（Config.CommandAliases。nil なら本体の行だけ）。バッファの ex.State.Aliases に入れる。
 	aliases *ex.Aliases
+	// incWords は、Config.IncrementWords を探せる形にしたものである（nil なら既定の組）。バッファの command.State.IncWords に入れる。
+	incWords *target.IncWords
 	// leader は、<Leader> を置き換えたキーの列（Config.Leader を読んだもの。FR-97）である。キーの一覧（FR-90）で使う。
 	leader   []editcmd.Key
 	fileType map[string]string
@@ -824,6 +829,9 @@ func New(term Terminal, cfg Config) (*Editor, error) {
 	warnings = append(warnings, w3...)
 	warnings = append(warnings, removedCommandWarnings(cfg.Keymap, e.exCommands)...)
 	e.aliases = cfg.CommandAliases
+	if cfg.IncrementWords != nil {
+		e.incWords = target.NewIncWords(cfg.IncrementWords)
+	}
 	warnings = append(warnings, e.collectStatusExtensions()...)
 	var w2 []error
 	var remap *remapper
@@ -1251,6 +1259,7 @@ func (e *Editor) initState(bs *bufferState) {
 	bs.state.ScreenLines = screenLines{e: e, bs: bs, st: bs.state}
 	bs.state.Columns = wrapColumns{sl: screenLines{e: e, bs: bs, st: bs.state}}
 	bs.state.TextWidth = ui.StringWidth
+	bs.state.IncWords = e.incWords
 	bs.state.Extensions = &extQuery{e: e, bs: bs}
 	bs.state.Navigator = navigator{e: e, bs: bs, st: bs.state}
 	bs.state.Mouse = mouseLocator{e: e, bs: bs}
