@@ -85,6 +85,33 @@ func TestFoldArriveHidesClosedFold(t *testing.T) {
 	}
 }
 
+// 閉じた範囲を cc で 1 行に書き直した後に、閉じ括弧の無い範囲がファイルの最後の "}" まで伸びた一覧だけが届いても、利用者が閉じていない後ろの
+// 行は閉じない。続く操作は、書き直した 1 行に働く。
+//
+// req: FR-468, FR-469
+func TestFoldArriveAfterRewrite(t *testing.T) {
+	const text = "a\nfunc f() {\n1\n2\n}\nm\nfunc g() {\n3\n}\ne\n"
+	for _, tc := range []struct{ typed, keys, want string }{
+		{"ccfunc f() {<Esc>", "o9<Esc>", "a|func f() {|9|m|func g() {|3|}|e"},
+		{"ccfunc f() {<Esc>", "dd", "a|m|func g() {|3|}|e"},
+		{"ccfunc f() {", "9", "a|func f() {9|m|func g() {|3|}|e"}, // インサートモードの途中に届く
+	} {
+		h := startFoldArrive(t, text)
+		h.setFold(h.version(), ext.FoldRange{StartLine: 1, EndLine: 5}, ext.FoldRange{StartLine: 6, EndLine: 9})
+		h.keys("zM2G")
+		h.checkFold("閉じた後", ".#---.#--.")
+		h.keys(tc.typed)
+		h.checkFold("書き直した後", "...#--.")
+		h.setFold(h.version(), ext.FoldRange{StartLine: 1, EndLine: 6}, ext.FoldRange{StartLine: 3, EndLine: 6})
+		h.checkFold("一覧の後", "...#--.")
+		h.keys(tc.keys)
+		h.settle()
+		if got := strings.ReplaceAll(h.text(), "\n", "|"); got != tc.want {
+			t.Errorf("%s の後の %s = %s, want %s", tc.typed, tc.keys, got, tc.want)
+		}
+	}
+}
+
 // カーソルが、外側の閉じた範囲の残る行にあるときは、新しい一覧で範囲が広がっても開かない。何段も隠れるときは、見えるまで開く。
 //
 // req: FR-468

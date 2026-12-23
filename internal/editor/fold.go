@@ -23,8 +23,13 @@ import (
 // setFolds は、fold/set の一覧を、diagnostic/set と同じ規則で、バージョン番号に応じてずらすか捨てて持つ（displayEdits）。
 // 空の一覧はその組の範囲を消す。拡張機能へ送っていないバッファの一覧は捨てる（withheldBuffer）。
 //
-// 閉じている範囲は、新しい一覧で最後の行が下へ動くと広がる。カーソルの行がそれで隠れるときは、見えるまで開く（command.State の
-// ShowCursorLine。入力の途中で構文木が崩れて範囲が広がっても、打っている行を隠さないため）。カーソルの行から始まる範囲は閉じたまま残す。
+// 閉じている範囲は、新しい一覧で最後の行が下へ動くと広がる。カーソルの行が閉じた範囲に入るときは、一覧の前の状態で分ける。
+//
+//   - 閉じた範囲に入っていなかったなら、カーソルの行から始まる範囲も含めて開く。入力の途中で構文木が崩れて範囲が広がっても、打っている行と
+//     その後ろの行を隠さないためである。閉じた関数を cc で 1 行に書き直すと、表には閉じた印だけが残る。閉じ括弧の無い関数の範囲が
+//     ファイルの最後まで伸びた一覧が届くと、利用者が閉じていない後ろの行まで、印を引き継いで閉じてしまう
+//   - 閉じた範囲に入っていたなら、見えるまで外側から 1 段ずつ開き、カーソルの行から始まる範囲は閉じたまま残す（command.State の
+//     ShowCursorLine）
 //
 // req: FR-464, FR-468
 func (e *Editor) setFolds(extID string, p ext.FoldSetParams) {
@@ -47,7 +52,12 @@ func (e *Editor) setFolds(extID string, p ext.FoldSetParams) {
 	for _, r := range p.Folds {
 		spans = append(spans, fold.Span{Start: r.StartLine, End: r.EndLine})
 	}
+	line := bs.state.Cursor().Line
+	_, closed := bs.folds.ClosedAt(line)
 	bs.folds.Set(extID, fold.ShiftSpans(spans, foldEdits(chs...)), bs.buf.LineCount())
+	if !closed {
+		bs.folds.Reveal(line)
+	}
 	bs.state.ShowCursorLine()
 }
 
