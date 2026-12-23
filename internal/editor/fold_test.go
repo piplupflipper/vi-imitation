@@ -191,26 +191,40 @@ func (h *harness) edit(start, end buffer.Position, text string) {
 	})
 }
 
-// 閉じた範囲を消すと、同じ行へ来た下の範囲には開閉を引き継がない。中の行を置き換えて空になった範囲は、次の一覧で同じ行から始まれば引き継ぐ。
-// 1 つの編集で複数の範囲をまとめて置き換えたときは、後ろの範囲の状態を先頭の範囲に引き継がない。
+// 閉じた範囲を消すと、同じ行へ来た下の範囲には開閉を引き継がない。全体を置き換えて空になった範囲は、次の一覧で同じ行から始まれば引き継ぐ。
+// 1 つの編集で開いた範囲と閉じた範囲をまとめて置き換えたときは、どれにも引き継がずに開く。
 //
 // req: FR-464
 func TestFoldInheritsOnlySameRange(t *testing.T) {
 	at := func(l, b int) buffer.Position { return buffer.Position{Line: l, Byte: b} }
+	// reload は、ファイルの old を text に外から書き換えて読み直す。
+	reload := func(old, text string) func(h *harness) {
+		return func(h *harness) {
+			h.t.Helper()
+			var path string
+			h.e.do(func() { path = h.e.cur.path })
+			if err := os.WriteFile(path, []byte(strings.Replace(foldFuncs, old, text, 1)), 0o600); err != nil {
+				h.t.Fatal(err)
+			}
+			h.keys(":e!<CR>")
+		}
+	}
 	for _, tc := range []struct {
 		name, closeKeys string
 		change          func(h *harness)
 		before, after   string // 次の一覧が届く前と後の見え方
 	}{
-		{"閉じた関数を外から消して読み直す", "3Gzc", func(h *harness) {
-			h.t.Helper()
-			var path string
-			h.e.do(func() { path = h.e.cur.path })
-			if err := os.WriteFile(path, []byte(strings.Replace(foldFuncs, "f {\n1\n2\n}\n\n", "", 1)), 0o600); err != nil {
-				h.t.Fatal(err)
-			}
-			h.keys(":e!<CR>")
-		}, "............", "............"},
+		{"閉じた関数を外から消して読み直す", "3Gzc", reload("f {\n1\n2\n}\n\n", ""), "............", "............"},
+		// 読み直しは、違う行の始めから終わりまでを 1 つの編集で置き換えるので、f も g も空になって同じ行に集まる（PR #774 の再レビューの再現）。
+		{"閉じた関数を外から消し、次の関数も変えて読み直す", "3Gzc", reload("f {\n1\n2\n}\n\ng {\n3", "g {\n9"), "............", "............"},
+		{
+			"隣り合う関数を外で入れ替えて読み直す", "3Gzc",
+			reload("f {\n1\n2\n}\n\ng {\n3\n4\n}", "g {\n3\n4\n}\n\nf {\n1\n2\n}"), ".................", ".................",
+		},
+		{
+			"隣り合う関数を外で入れ替えて読み直す（下を閉じる）", "8Gzc",
+			reload("f {\n1\n2\n}\n\ng {\n3\n4\n}", "g {\n3\n4\n}\n\nf {\n1\n2\n}"), ".................", ".................",
+		},
 		{"閉じた関数を消して戻す", "3Gzc", func(h *harness) { h.keys(":3,7d<CR>uG") }, ".................", "................."},
 		{"閉じた関数を消す", "3Gzc", func(h *harness) { h.keys(":3,7d<CR>G") }, "............", "............"},
 		{
@@ -220,6 +234,11 @@ func TestFoldInheritsOnlySameRange(t *testing.T) {
 		{
 			"閉じた関数の本体から次の関数の最初の行の途中までを消す", "3Gzc",
 			func(h *harness) { h.edit(at(2, 3), at(7, 3), "") }, "............", "............",
+		},
+		{
+			// 最初の行の途中で終わる編集では、残った部分の行（入れたテキストの最後の行）を、範囲の最初の行にする。
+			"閉じた関数の前の行から最初の行の途中までを置き換える", "8Gzc",
+			func(h *harness) { h.edit(at(1, 0), at(7, 1), "new\nx\nG") }, "...#---......", "...#---......",
 		},
 		{
 			"本体を置き換える", "3Gzc",
