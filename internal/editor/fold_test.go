@@ -176,6 +176,29 @@ func TestFoldSetReplacesList(t *testing.T) {
 	h.checkFold("拡張機能が止まった", ".............")
 }
 
+// 補完の候補の追加の編集が、表示領域の中の閉じた範囲の隠した行に当たるときも、見えていない行の編集として知らせる。
+//
+// req: FR-436, FR-465
+func TestFoldOffscreenEdits(t *testing.T) {
+	h := mouseStart(t, Config{}, map[string]string{"a.txt": "f {\n1\n}\na\n"}, "a.txt")
+	h.setFold(h.version(), ext.FoldRange{StartLine: 0, EndLine: 3})
+	h.keys("zc")
+	h.screenHas("閉じる", "f { ⋯ 2 行 }")
+	h.settle()
+	h.e.do(func() {
+		at := func(l int) []buffer.Edit {
+			p := buffer.Position{Line: l}
+			return []buffer.Edit{{Range: buffer.Range{Start: p, End: p}, Text: "x\n"}}
+		}
+		if got := h.e.offscreenEdits(at(1)); got != "候補の追加の編集: 2 行目に 1 行足した" {
+			t.Errorf("隠した行 = %q", got)
+		}
+		if got := h.e.offscreenEdits(at(0)) + h.e.offscreenEdits(at(3)); got != "" {
+			t.Errorf("見えている行 = %q", got)
+		}
+	})
+}
+
 // 閉じた範囲が新しい一覧で下へ広がって、カーソルの行を隠すことになるときは、開く。
 //
 // req: FR-464

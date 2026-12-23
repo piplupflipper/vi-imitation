@@ -176,7 +176,7 @@ func (d *drawer) look(gl glyph) (glyph, Attr) {
 // nontext を文字の表記の色（layers.go の glyphOrder）にして描く。
 //
 // req: FR-170
-func (d *drawer) eolCell(sel span, line, n int) (Cell, bool) {
+func (d *drawer) eolCell(sel *span, line, n int) (Cell, bool) {
 	text, mark := " ", Attr{}
 	if eol := d.r.rule.eol; eol != "" {
 		text, mark = eol, d.theme.attr(StyleNonText)

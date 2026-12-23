@@ -871,7 +871,7 @@ func (d *drawer) prepare(idx, line int, s string, visible func() (from, to int))
 // attrAt は、バッファの line 行目（選択の範囲は sp）の、バイトの範囲 [off, off+size) の文字の属性を返す。size が 0 なら行末のセルを表す。
 // mark は、その文字の表記の色（drawer.look。^A などの表記と空白の記号）で、構文の色の上、診断の下に重ねる（layers.go）。
 // 同じ行の中では、off の小さい順に呼ぶ必要がある。
-func (d *drawer) attrAt(sp span, line, off, size int, mark Attr) Attr {
+func (d *drawer) attrAt(sp *span, line, off, size int, mark Attr) Attr {
 	d.sweep.advance(off, size)
 	a := d.sweep.attr(mark)
 	covers := sp.start < off+max(size, 1) && sp.end > off
@@ -929,9 +929,12 @@ func (d *drawer) drawPart(row int, p linePart) int {
 	line, left, idx := p.line, p.left, p.idx
 	s := d.text.Line(line)
 	w, x0 := d.r.textWidth(), d.r.textLeft()
-	sel := d.selSpan(line)
+	var sel *span
 	if idx >= 0 {
-		sel = d.sel[idx]
+		sel = &d.sel[idx]
+	} else {
+		sp := d.selSpan(line)
+		sel = &sp
 	}
 	d.prepare(idx, line, s, func() (int, int) { return d.visibleBytes(line, s, left) })
 	put := func(x int, c Cell) {
@@ -1030,7 +1033,7 @@ func (d *drawer) drawWrapped(row, line, k, n int) {
 	w := d.r.wrapper()
 	x0 := d.r.textLeft()
 	idx := d.slot(line)
-	sel := d.sel[idx]
+	sel := &d.sel[idx]
 	d.prepare(idx, line, s, func() (int, int) { return w.span(line, s, k, k+n) })
 	nonText := d.theme.attr(StyleNonText)
 	put := func(p wrapPos, c Cell) {
