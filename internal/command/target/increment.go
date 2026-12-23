@@ -249,11 +249,11 @@ func findDates(r IncRange) iter.Seq[IncTarget] {
 				part = partYear
 			}
 			t := IncTarget{Start: i, End: i + dateLen, add: func(n int64) (string, int, bool) {
-				y, m, d, ok := addDate(y, m, d, part, n)
-				if !ok {
+				ny, nm, nd, inRange := addDate(y, m, d, part, n)
+				if !inRange {
 					return "", 0, false
 				}
-				return fmt.Sprintf("%04d%c%02d%c%02d", y, sep, m, sep, d), part.end(), true
+				return fmt.Sprintf("%04d%c%02d%c%02d", ny, sep, nm, sep, nd), part.end(), true
 			}}
 			if !yield(t) {
 				return
