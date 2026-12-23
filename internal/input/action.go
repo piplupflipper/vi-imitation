@@ -30,6 +30,7 @@ type Action struct {
 // Actions は、設定の keymap の右辺に書ける本体の操作を、ID の一覧の順（本体の操作の表の順、提供者へ振り分ける操作の表の順）に返す。
 // 同じ ID の行（0 と <Home> の line-start、d とビジュアルモードの x の delete など。同じ操作を複数のキーに載せたもの）は 1 件にまとめる。
 // ID は種類をまたいで一意である（TestActionIDUnique。#257 のレビューの必須 1 で、操作の ~ を toggle-case-char に分けた）。
+// ただし debug.evaluate と debug.watch は、ノーマルモードの操作とビジュアルモードのオペレーターの 2 件になる（モードは重ならない。#814）。
 // キーの一覧の操作（KeyListPrefix で始まる ID）は、接頭辞ごとに作るので含めない。
 //
 // req: FR-126

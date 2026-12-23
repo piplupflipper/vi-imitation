@@ -173,9 +173,13 @@ func TestInsertAction(t *testing.T) {
 
 // 操作の ID は一意である。同じ ID の行は、同じ操作を複数のキーに載せたもの（0 と <Home> の line-start、d とビジュアルモードの x の delete）
 // だけで、種類、文字の引数、実行の後のモード、提供者へ振り分けるかが一致する。本体の操作と提供者へ振り分ける操作の ID も重ならない。
+// 例外は、ノーマルモードでは対象を取らず、ビジュアルモードでは選んだ範囲を取る操作（debug.evaluate と debug.watch。#814）で、
+// 種類の違う 2 つの行のモードが重ならないので、UserBinding はモードで 1 つに決められる。
 //
 // req: FR-126
 func TestActionIDUnique(t *testing.T) {
+	// perMode は、モードごとに種類の違う ID である。
+	perMode := map[string]bool{"debug.evaluate": true, "debug.watch": true}
 	type attr struct {
 		kind                  BindingKind
 		takesChar, takesChar2 bool
@@ -195,6 +199,19 @@ func TestActionIDUnique(t *testing.T) {
 		}
 	}
 	for _, s := range providerKeys {
+		if perMode[s.id] {
+			for _, mode := range []MapMode{MapNormal, MapVisual} {
+				want := BindAction
+				if mode == MapVisual {
+					want = BindOperator
+				}
+				b, err := UserBinding(mode, editcmd.MustParseKeys("<F2>"), s.id)
+				if err != nil || b.Kind != want || b.Modes != mode {
+					t.Errorf("UserBinding(%s, %s) = %+v, %v", ModeName(mode), s.id, b, err)
+				}
+			}
+			continue
+		}
 		check(s.id, attr{kind: s.kind, provider: true})
 	}
 
@@ -216,6 +233,8 @@ func TestActionIDUnique(t *testing.T) {
 		"page-down": {"<PageDown>", "<C-f>"}, "page-up": {"<PageUp>", "<C-b>"},
 		// 4 回目のクリックは、矩形のビジュアルモードが無いので 1 回目と同じ操作である（FR-183）。
 		"mouse.click": {"<LeftMouse>", "<4-LeftMouse>"},
+		// ノーマルモードの操作と、ビジュアルモードのオペレーターである（perMode）。
+		"debug.evaluate": {"<Leader>dh", "<Leader>dh"}, "debug.watch": {"<Leader>dw", "<Leader>dw"},
 	}
 	rows := map[string][]string{}
 	for _, tb := range builtinTables {
@@ -241,12 +260,12 @@ func TestActionIDUnique(t *testing.T) {
 		}
 	}
 
-	ids := map[string]bool{}
+	ids := map[string]MapMode{}
 	for _, a := range Actions() {
-		if ids[a.ID] {
+		if old, ok := ids[a.ID]; ok && (!perMode[a.ID] || old&a.Modes != 0) {
 			t.Errorf("Actions に ID %s が 2 件ある", a.ID)
 		}
-		ids[a.ID] = true
+		ids[a.ID] |= a.Modes
 	}
 }
 

@@ -94,8 +94,11 @@ type host struct {
 	versions map[ext.BufferID]ext.Version
 	ids      map[string]ext.BufferID
 	// workDir は、editor/state で返す作業ディレクトリである。
-	workDir  string
-	nextView ext.ViewID
+	workDir string
+	// stateBuffer と stateCursor は、editor/state で返す、カーソルのあるバッファと位置である（式の評価。evaluate_test.go）。
+	stateBuffer ext.BufferID
+	stateCursor ext.Position
+	nextView    ext.ViewID
 }
 
 // openedPane は、拡張機能が pane/open で開いた部品である。
@@ -247,16 +250,16 @@ func (h *host) notification(_ context.Context, n *rpc.Notification) {
 
 // request は、editor/open、editor/state、pane/open、choice/ask、input/ask に答える。
 // editor/open は、開いているバッファだけを扱い、応答の版は本体の役が覚えている現在の版にする。
-// editor/state は、作業ディレクトリ workDir だけを返す。
+// editor/state は、作業ディレクトリ workDir と、カーソルのあるバッファと位置（stateBuffer と stateCursor）だけを返す。
 // pane/open は、部品を panes に流し、新しい部品の ID で答える。テストは選んだことを selectItem で知らせる。
 // choice/ask は、問いを asks に流し、テストが answer で渡した答えで答える。input/ask も同じく inputAsks と inputAnswers で答える。
 func (h *host) request(_ context.Context, req *rpc.Request, reply rpc.Replier) {
 	switch req.Method {
 	case ext.MethodEditorState:
 		h.mu.Lock()
-		wd := h.workDir
+		st := ext.EditorStateResult{WorkDir: h.workDir, Buffer: h.stateBuffer, Cursor: h.stateCursor}
 		h.mu.Unlock()
-		_ = reply(ext.EditorStateResult{WorkDir: wd}, nil)
+		_ = reply(st, nil)
 		return
 	case ext.MethodPaneOpen:
 		p := decode[ext.PaneOpenParams](h.t, req.Params)
@@ -582,7 +585,7 @@ func TestToggleBreakpointBeforeStart(t *testing.T) {
 	h.waitMessage("ブレークポイントを置けない")
 }
 
-// TestCommandArgs は、breakpoint.conditional を除くどの操作も引数を取らず、コマンドラインから引数を付けて呼ぶと（args の text）、
+// TestCommandArgs は、式を引数に取る操作（breakpoint.conditional、debug.evaluate、debug.watch）を除くどの操作も引数を取らず、コマンドラインから引数を付けて呼ぶと（args の text）、
 // 何もせずに ok を false で返して知らせることを確かめる。空白だけの text と、キーで取った文字（char）は引数として扱わない。
 func TestCommandArgs(t *testing.T) {
 	h := newHost(t, "")
@@ -592,7 +595,7 @@ func TestCommandArgs(t *testing.T) {
 		return h.invoke(1, op, 5, args)
 	}
 	for _, op := range providedOps {
-		if op == ext.OpBreakpointConditional {
+		if op == ext.OpBreakpointConditional || op == ext.OpDebugEvaluate || op == ext.OpDebugWatch {
 			continue
 		}
 		if res := call(op, `{"text":"foo"}`); res.OK {

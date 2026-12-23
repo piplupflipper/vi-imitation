@@ -7,7 +7,7 @@
 拡張機能の標準エラー出力は、本体の記録（`--log` のファイル）に 1 行ずつ残る（`vi-imitation --docs debugging`）。
 
 <!-- generated:api-version:begin -->
-この本体の拡張機能 API の版は `0.48.0` である（`initialize` の `apiVersion`）。
+この本体の拡張機能 API の版は `0.49.0` である（`initialize` の `apiVersion`）。
 <!-- generated:api-version:end -->
 
 Go で書くときは、Go のモジュール `github.com/piplupflipper/vi-imitation` の公開パッケージ `ext`（メッセージの型）と `ext/server`（メッセージのループ、バッファの写し、ハンドラーの登録。`vi-imitation --docs script` に一覧がある）を使える。
@@ -309,6 +309,10 @@ OpBreakpointConditional（breakpoint.conditional） は、Args の text が条�
 - `"debug.stepIn"`（OpDebugStepIn）
 - `"debug.stepOut"`（OpDebugStepOut）
 - `"debug.toggleUI"`（OpDebugToggleUI）
+- `"debug.evaluate"`（OpDebugEvaluate）: デバッグで止まっている間に式を評価し、値をカーソルの近くのポップアップに出す（API 0.49.0 で足した）。
+  式は、Args の text（:debug.evaluate 式）、ProviderInvokeParams.Range の範囲の文字列（ビジュアルモードの選択）、
+  Cursor の位置の識別子の順に、あるものから取り出す。0.48.0 までの本体は知らない操作として警告にして無視する。
+- `"debug.watch"`（OpDebugWatch）: 式をウォッチ式に足す（API 0.49.0 で足した）。式の取り出し方は OpDebugEvaluate（debug.evaluate） と同じである。
 
 <!-- generated:manifest:end -->
 

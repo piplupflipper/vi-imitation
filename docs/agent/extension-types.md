@@ -581,7 +581,8 @@ provider/invoke の params である。
 - `buffer`（`BufferID`）
 - `version`（`Version`）: 問い合わせた時点のバージョン番号である。
 - `cursor`（`Position`）: 問い合わせた時点のカーソル位置である。
-- `range`（`*Range`、省ける）: 範囲を取る操作（gq{モーション} の OpFormat（format））の範囲である。範囲の無い呼び出しでは省く。
+- `range`（`*Range`、省ける）: 範囲を取る操作（gq{モーション} の OpFormat（format）、ビジュアルモードの OpDebugEvaluate（debug.evaluate） と OpDebugWatch（debug.watch））の範囲である。
+  範囲の無い呼び出しでは省く。
 - `count`（`int`）: 回数である。0 は省略を表す。
 - `args`（`json.RawMessage`、省ける）: 操作の引数である。無ければ省く。形は `vi-imitation --docs extensions Operation` にある（{"peek":true}、{"text":"..."}）。
 - `sync`（`bool`、省ける）: CommandExecuteParams.Sync と同じく、本体がマクロかドットリピートを再生していることを表す。

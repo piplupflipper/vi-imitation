@@ -158,7 +158,7 @@ func TestPaneWatchesRunning(t *testing.T) {
 	if c.Items[0].ID != runningID {
 		t.Errorf("watches while running = %q", labels(c.Items))
 	}
-	if all := h.outputsUntil("hello from debuggee"); strings.Contains(all, "evaluate") {
+	if all := h.outputsUntil("hello from debuggee"); strings.Contains(all, "evaluate watch") {
 		t.Errorf("evaluate was sent while running: %q", all)
 	}
 	h.stopAndWait()
@@ -199,7 +199,7 @@ func TestPaneWatchesHidden(t *testing.T) {
 	h.mustExec(cmdNext, 0)
 	h.waitLabel(secScopes, "x: int = 2")
 	all := h.outputsUntil("stopped 2", "variables 1")
-	if strings.Contains(all, "evaluate") || strings.Contains(all, "threads") || strings.Contains(all, "levels=200") {
+	if strings.Contains(all, "evaluate watch") || strings.Contains(all, "threads") || strings.Contains(all, "levels=200") {
 		t.Errorf("a hidden section was read: %q", all)
 	}
 	// 止まっている間に切り替えると、まず読み直していることを出し（前の停止の値は出さない）、最新の停止（2 回目）で評価する。

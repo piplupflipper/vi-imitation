@@ -444,6 +444,24 @@ func (p *pane) putWatch(expr string, mode byte, target int) {
 	p.markDirty(secWatches)
 }
 
+// addWatch は、エディタの側から（debug.watch）、式 expr をウォッチ式の末尾に足し、足したことを知らせる。同じ式が既にあれば足さずに知らせる。
+// ペインは開かない。ペインの中で足す putWatch と違い、区画のカーソルは動かさない（利用者はエディタの側にいるため）。どこから呼んでもよい。
+//
+// req: FR-483
+func (p *pane) addWatch(expr string) {
+	p.post(func() {
+		w := &p.watches
+		if slices.ContainsFunc(w.exprs, func(e watchExpr) bool { return e.expr == expr }) {
+			p.d.showInfo("式 " + oneLine(expr) + " は既にある")
+			return
+		}
+		w.nextID++
+		w.exprs = append(w.exprs, watchExpr{id: w.nextID, expr: expr})
+		p.markDirty(secWatches)
+		p.d.showInfo("ウォッチ式に足した: " + oneLine(expr))
+	})
+}
+
 // deleteWatch は、カーソルの項目の式を消す（d）。カーソルは次の式（無ければ前の式）に置く。式の行でなければ知らせる
 // （nvim-dap-view の remove_watch_expr も、式の行でだけ消す）。
 //

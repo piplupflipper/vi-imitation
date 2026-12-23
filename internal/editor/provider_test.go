@@ -14,12 +14,17 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/ext/server"
+	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
 	"github.com/piplupflipper/vi-imitation/internal/input"
 )
 
 // hoverText は、fakeProvider の hover が popup/show で出す本文である。ポップアップの中で j を打てるように 2 行にする。
 const hoverText = "hover-popup\nsecond"
+
+// evaluateText は、fakeProvider の debug.evaluate がポップアップに出す項目である。
+const evaluateText = "x = 1"
 
 // stepDelay は、fakeProvider の debug.stepOver が止まるまでの時間である。
 const stepDelay = 150 * time.Millisecond
@@ -44,9 +49,24 @@ func registerFakeProvider(s *server.Server) {
 		show(p)
 		return ext.ProviderInvokeResult{OK: true}, nil
 	}
-	for _, op := range []ext.Operation{ext.OpRename, ext.OpDebugContinue, ext.OpBreakpointToggle} {
+	for _, op := range []ext.Operation{ext.OpRename, ext.OpDebugContinue, ext.OpBreakpointToggle, ext.OpDebugWatch} {
 		s.Provider(op, echo)
 	}
+	// debug.evaluate は、DAP の拡張機能と同じく、値の木をカーソルの近くのポップアップに出す。再生中（sync）は、開いてから応答する。
+	s.ProviderAsync(ext.OpDebugEvaluate, func(_ context.Context, _ *server.Buffer, p *ext.ProviderInvokeParams, reply func(ext.ProviderInvokeResult, error)) {
+		show(p)
+		if !p.Sync {
+			reply(ext.ProviderInvokeResult{OK: true}, nil)
+		}
+		go func() { //nolint:gosec // G118: 再生中でなければ応答した後に popup/open を送るので、ハンドラーの ctx は使わない
+			_, _ = s.OpenPopup(context.Background(), ext.PopupOpenParams{Component: ext.ViewComponent{
+				Kind: ext.ViewTree, Items: []ext.ViewItem{{ID: "value", Label: evaluateText}},
+			}})
+			if p.Sync {
+				reply(ext.ProviderInvokeResult{OK: true}, nil)
+			}
+		}()
+	})
 	// breakpoint/apply（FR-443）は、受け取った params を JSON で "<ID> apply <JSON>" と出す。パスに reject を含めば失敗にする。
 	// 消すもののうち、パスに missing を含むものは、一致するものが無かったものとして NotFound で返す。
 	s.OnBreakpointApply(func(_ context.Context, p *ext.BreakpointEditParams) ext.BreakpointEditResult {
@@ -135,7 +155,9 @@ func providerSpecs(t *testing.T) []exthost.Spec {
 		},
 		{
 			ID: "dapx", Command: "/bin/sh", Args: []string{"-c", `FAKE_PROVIDER_ID=dapx exec "$0" "$@"`, exe, fakeExtFlag, fakeProvider},
-			Provides: []ext.Operation{ext.OpDebugContinue, ext.OpHover, ext.OpBreakpointToggle, ext.OpDebugStepOver},
+			Provides: []ext.Operation{
+				ext.OpDebugContinue, ext.OpHover, ext.OpBreakpointToggle, ext.OpDebugStepOver, ext.OpDebugEvaluate, ext.OpDebugWatch,
+			},
 		},
 	}
 	if _, err := ext.ValidateManifests(ms); err != nil {
@@ -309,6 +331,103 @@ func TestReplayProviderWaits(t *testing.T) {
 		if p := popup(); p != "" {
 			t.Errorf("%s の後の @%s: popup = %q, want none", rec, reg, p)
 		}
+	}
+}
+
+// 式の評価（debug.evaluate）とウォッチ式への追加（debug.watch）は、ノーマルモードではカーソルを、ビジュアルモードでは選んだ範囲を
+// 提供者へ渡し、コマンドラインの引数を args の text で渡す。どれもテキストを変えないので、編集を禁止したバッファでも使え、
+// ドットリピートに記録せず、アンドゥの単位も作らない。閉じた範囲の行単位の選択は、色の付いた範囲の全体を渡す。
+//
+// req: FR-06, FR-481, FR-482, FR-483
+func TestDebugExpressionKeys(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "あx.y z\ndef\nghi\njkl\n"})
+	h := start(t, Config{WorkDir: dir, Extensions: providerSpecs(t)}, "a.txt")
+	waitMsg := func(what, want string) {
+		t.Helper()
+		h.eventually(what, func() bool { return h.e.message.Text == want })
+	}
+	h.keys("l<Space>dh")
+	waitMsg("<Space>dh", "dapx debug.evaluate cursor=0:3 range=- args= withheld=false")
+	h.keys("<Space>dw")
+	waitMsg("<Space>dw", "dapx debug.watch cursor=0:3 range=- args= withheld=false")
+
+	// ビジュアルモードでは、選んだ範囲（多バイト文字を含む）を渡し、ノーマルモードへ戻って範囲の始まりにカーソルを置く。
+	h.keys("0vll<Space>dh")
+	waitMsg("v の <Space>dh", "dapx debug.evaluate cursor=0:0 range=0:0-0:5 args= withheld=false")
+	h.settle()
+	h.e.do(func() {
+		if st := h.e.cur.state; st.Mode() != command.ModeNormal || st.Cursor() != (buffer.Position{}) {
+			t.Errorf("評価の後: mode = %v, cursor = %v", st.Mode(), st.Cursor())
+		}
+	})
+	h.keys("jVj<Space>dw")
+	waitMsg("V の <Space>dw", "dapx debug.watch cursor=1:0 range=1:0-2:3 args= withheld=false")
+
+	h.keys(":debug.evaluate a + b<CR>")
+	waitMsg(":debug.evaluate", `dapx debug.evaluate cursor=1:0 range=- args={"text":"a + b"} withheld=false`)
+
+	// . は、評価の前の変更（x）を繰り返す。評価はアンドゥの単位を作らない。
+	for _, keys := range []string{"<Space>dh", "v<Space>dh", "v<Space>dw"} {
+		h.keys("gg0jx" + keys)
+		h.settle()
+		h.keys(".")
+		h.eventually(keys+" の後の .", func() bool { return h.e.cur.buf.Text() == "あx.y z\nf\nghi\njkl" })
+		h.keys("uu")
+		h.eventually(keys+" の後の uu", func() bool { return h.e.cur.buf.Text() == "あx.y z\ndef\nghi\njkl" })
+	}
+
+	// 閉じた範囲の上の V は、範囲の全体を渡す。
+	h.setFold(h.version(), ext.FoldRange{StartLine: 1, EndLine: 4})
+	h.keys("2GzcV<Space>dh")
+	waitMsg("閉じた範囲の V", "dapx debug.evaluate cursor=1:0 range=1:0-3:3 args= withheld=false")
+
+	// 編集を禁止したバッファでも断らない。
+	h.keys(":readonly<CR>ggv<Space>dh")
+	waitMsg("編集を禁止したバッファの v", "dapx debug.evaluate cursor=0:0 range=0:0-0:3 args= withheld=false")
+}
+
+// 式の評価のポップアップ（フォーカスを入れない popup/open）は、ホバーと同じく、次のキーで閉じ、<C-w>w でフォーカスを入れられる。
+// マクロの再生の途中のものは、カーソルを動かさないキーが続いても、記録したときと同じく再生の後に残らず、最後のものは残る。
+//
+// req: FR-19, FR-68, FR-481
+func TestDebugEvaluatePopup(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "abc\ndef\n"})
+	h := start(t, Config{WorkDir: dir, Extensions: providerSpecs(t)}, "a.txt")
+	popup := func() string {
+		h.e.expireFloat() // 描く前と同じく、閉じる条件を確かめる
+		return strings.TrimSpace(popupText(h.e))
+	}
+	shown := func(what, want string) {
+		t.Helper()
+		h.eventually(what, func() bool { return popup() == want })
+	}
+	h.keys("<Space>dh")
+	shown("<Space>dh", evaluateText)
+	h.keys("zz")
+	shown("zz の後", "")
+	h.keys("v<Space>dh")
+	shown("v の <Space>dh", evaluateText)
+	h.keys("<C-w>w")
+	h.eventually("<C-w>w", func() bool { return h.e.float != nil && h.e.float.focused })
+	h.keys("<Esc>")
+	shown("<Esc> の後", "")
+
+	for _, op := range []string{"<Space>dh", "v<Space>dh"} {
+		h.keys("qa" + op + "zzq")
+		h.settle()
+		h.keys("jk@a")
+		h.settle()
+		h.e.do(func() {
+			if p := popup(); p != "" {
+				t.Errorf("%s zz の再生の後の popup = %q, want none", op, p)
+			}
+		})
+		h.keys("qb" + op)
+		shown("記録の中の "+op, evaluateText)
+		h.keys("qjk@b")
+		shown(op+" の再生", evaluateText)
+		h.keys("zz")
+		h.settle()
 	}
 }
 

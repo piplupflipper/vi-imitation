@@ -607,8 +607,11 @@ func (p *pane) askThreadFilter() {
 	}()
 }
 
-// varTree は、変数の木（スコープの区画とウォッチ式の区画）の状態である。run だけが触る。
+// varTree は、変数の木（スコープの区画、ウォッチ式の区画、式の値のポップアップ）の状態である。
+// 区画の木は pane.run だけが、ポップアップの木は valuePopup.run（evaluate.go）だけが触る。
 type varTree struct {
+	// fullText は、1 行に出し切れない値の全文を、項目の下に折り返して出す木（ポップアップ）であることを表す（variableItem）。
+	fullText bool
 	// expanded は、利用者が開閉した項目の ID から、開いたかへの対応である。無い項目は区画ごとの既定（open の def）。
 	expanded map[string]bool
 	// cacheFor と cacheGen は、vars を読んだセッションと世代である。セッションか世代が替われば捨てる（変数の参照はセッションごとで、
@@ -882,18 +885,9 @@ func (p *pane) variableItems(sv *varTree, x sessionSnap, parent string, ref int,
 			v.Value = val
 		}
 		sv.info[id] = varInfo{parent: parent, ref: ref, v: v}
-		label, hs := variableLabel(v)
-		item := ext.ViewItem{ID: id, Label: label, Highlights: hs, HasChildren: v.VariablesReference > 0}
-		if v.VariablesReference > 0 {
-			open := sv.open(id, false)
-			item.Expanded = &open
-			if open {
-				children, err := p.childItems(sv, x, id, v)
-				if err != nil {
-					return nil, err
-				}
-				item.Children = children
-			}
+		item, err := p.variableItem(sv, x, id, v, false)
+		if err != nil {
+			return nil, err
 		}
 		items = append(items, item)
 	}

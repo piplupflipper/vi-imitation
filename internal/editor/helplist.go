@@ -574,6 +574,8 @@ var helpKeywords = map[string][]string{
 	"<Leader>dn": {"ステップ実行", "1 行ずつ実行"},
 	"<Leader>dt": {"デバッグを終了", "デバッグを止める"},
 	"<Leader>du": {"変数の中身を見る"},
+	"<Leader>dh": {"変数の値を見る", "式を評価"},
+	"<Leader>dw": {"変数を見張る", "式を見張る"},
 	"<Leader>gd": {"差分", "変更を見る", "git の差分"},
 	"<Leader>gv": {"変更したファイルの一覧"},
 	"<Leader>gb": {"誰が変えたか", "誰が書いたか"},

@@ -243,6 +243,10 @@ LSP と DAP の操作（`hover`、`debug.continue` など）は、その操作�
 | `debug.stepOut` | 操作 | normal | `<Leader>do` | ステップアウト（DAP） |
 | `debug.runLast` | 操作 | normal | `<Leader>dl` | 前回の設定で実行する（DAP） |
 | `debug.toggleUI` | 操作 | normal | `<Leader>du` | DAP のペインを切り替える（DAP） |
+| `debug.evaluate` | 操作 | normal | `<Leader>dh` | カーソルの位置の式の値を見る（DAP） |
+| `debug.evaluate` | オペレーター | visual | `<Leader>dh` | 選んだ式の値を見る（DAP） |
+| `debug.watch` | 操作 | normal | `<Leader>dw` | カーソルの位置の式をウォッチ式に足す（DAP） |
+| `debug.watch` | オペレーター | visual | `<Leader>dw` | 選んだ式をウォッチ式に足す（DAP） |
 | `preview.page-down` | 操作 | normal、insert | `<S-Down>` | プレビューを 1 画面下へスクロールする |
 | `preview.page-up` | 操作 | normal、insert | `<S-Up>` | プレビューを 1 画面上へスクロールする |
 | `preview.down` | 操作 | normal、insert | `<A-S-Down>` | プレビューを 1 行下へスクロールする |

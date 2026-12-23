@@ -30,6 +30,8 @@ type capabilities struct {
 	SupportsSetExpression bool `json:"supportsSetExpression,omitempty"`
 	// SupportsClipboardContext は、evaluate の context に clipboard を使えるかである（ウォッチ式の区画の値のヤンク。FR-292）。
 	SupportsClipboardContext bool `json:"supportsClipboardContext,omitempty"`
+	// SupportsEvaluateForHovers は、evaluate の context に hover を使えるかである（エディタの側からの式の評価。FR-481。evaluate.go）。
+	SupportsEvaluateForHovers bool `json:"supportsEvaluateForHovers,omitempty"`
 	// SupportsExceptionInfoRequest は、exceptionInfo に対応するかである（例外で止まったときの中身。基本設計 6.4）。
 	SupportsExceptionInfoRequest bool `json:"supportsExceptionInfoRequest,omitempty"`
 	// ExceptionBreakpointFilters は、setExceptionBreakpoints の filters に使える例外のフィルターである（例外の区画。FR-294）。
@@ -54,7 +56,7 @@ type setExceptionBreakpointsArguments struct {
 }
 
 // evaluateArguments は、evaluate の引数（仕様の EvaluateArguments）である。
-// FrameID を省くと、大域の範囲で評価する（同仕様）。Context は watch、repl、clipboard などである。
+// FrameID を省くと、大域の範囲で評価する（同仕様）。Context は watch、repl、hover、clipboard などである。
 type evaluateArguments struct {
 	Expression string `json:"expression"`
 	FrameID    *int   `json:"frameId,omitempty"`

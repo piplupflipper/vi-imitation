@@ -147,8 +147,8 @@ type floatState struct {
 	startUnfocused atomic.Bool
 	// anchor は、開いたときの base のカーソルである。transient のポップアップは、base のカーソルがここから動いたら閉じる。
 	anchor buffer.Position
-	// keys と trackKeys は、popup/show（ホバー）のポップアップで、base の State が解釈したキーの数（command.State.KeysFed）が
-	// keys から進んだら閉じることを表す（マクロの再生の続きのキーで閉じるため。expireFloat）。
+	// keys と trackKeys は、popup/show（ホバー）と popup/open のフォーカスの無いポップアップで、base の State が解釈したキーの数
+	// （command.State.KeysFed）が keys から進んだら閉じることを表す（マクロの再生の続きのキーで閉じるため。expireFloat）。
 	keys      uint64
 	trackKeys bool
 	center    bool
@@ -560,7 +560,7 @@ func (e *Editor) closeExtensionFloats(extID string) {
 }
 
 // expireFloat は、読み込んでいる client のフォーカスの無い transient のポップアップを、開いたときのタブから移ったか、
-// そのカーソルが動いたか、popup/show のポップアップで State が次のキーを解釈していたら閉じる（基本設計 6.7）。
+// そのカーソルが動いたか、popup/show と popup/open のポップアップで State が次のキーを解釈していたら閉じる（基本設計 6.7）。
 // 描く前に呼ぶ。<C-w> を打った後（State がキーの列の途中）は、<C-w>w でフォーカスを入れるために閉じない。
 func (e *Editor) expireFloat() {
 	f := e.float
@@ -1592,6 +1592,10 @@ func (e *Editor) popupOpenRequest(ev *exthost.PopupOpenRequest) {
 	f.center = center
 	f.focused = f.center || p.Focus
 	f.transient = !f.focused
+	if f.transient {
+		// ホバー（showPopup）と同じく、マクロの再生の続きのキーでも閉じる（#814。カーソルを動かさないキーが続くと、再生の後に残っていた）。
+		f.keys, f.trackKeys = e.cur.state.KeysFed(), true
+	}
 	e.openFloat(f)
 	switch f.kind {
 	case floatFinder:

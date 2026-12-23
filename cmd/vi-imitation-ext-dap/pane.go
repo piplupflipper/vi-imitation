@@ -251,7 +251,9 @@ func (p *pane) signal() {
 // markDirty は、区画 secs の中身の作り直しが要る印を付ける。待たない。debugger.mu を持ったまま呼んでよい（pane.mu だけを取る）。
 // 止まった、続けた、続行とステップ実行と一時停止の送信、セッションの増減、選び直し、ブレークポイントの変化で呼ぶ
 // （PR #414 の未確認事項に並べた、表示のための変わり目の知らせ）。
+// 同じ変わり目で、開いている値のポップアップ（evaluate.go）にも、止まった状態が変わったかを確かめさせる。
 func (p *pane) markDirty(secs ...string) {
+	p.d.eval.genChanged()
 	p.mu.Lock()
 	for _, s := range secs {
 		p.dirty[s] = true

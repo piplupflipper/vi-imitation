@@ -4,7 +4,8 @@
   "provides": [
     "breakpoint.toggle", "breakpoint.conditional", "breakpoint.clear",
     "debug.continue", "debug.pause", "debug.terminate", "debug.restart", "debug.runLast",
-    "debug.stepOver", "debug.stepIn", "debug.stepOut", "debug.toggleUI"
+    "debug.stepOver", "debug.stepIn", "debug.stepOut", "debug.toggleUI",
+    "debug.evaluate", "debug.watch"
   ],
   "contributes": {
     "popupKeys": [
