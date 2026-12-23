@@ -96,7 +96,7 @@ func TestKeyListGroups(t *testing.T) {
 	for _, i := range headings {
 		titles = append(titles, lines[i])
 	}
-	want := append(input.PurposeNames(), "設定の keymap", "拡張機能 fake", "キーの一覧を出すキー", "設定の keymap が優先で、効かないキー")
+	want := append(input.PurposeNames(), "設定の keymap", "拡張機能 fake", "キーの一覧を出すキー", "設定の keymap が優先するキー")
 	if !slices.Equal(titles, want) {
 		t.Errorf("見出し = %q, want %q", titles, want)
 	}
@@ -116,11 +116,11 @@ func TestKeyListGroups(t *testing.T) {
 			t.Errorf("一覧に %q が無い:\n%s", want, text)
 		}
 	}
-	// どのモードでも効かないキーは最後の見出しにまとめ、拡張機能のキーなら ID を添える。一部のモードだけで効かないキーは元の見出しに残す。
-	_, last, _ := strings.Cut(text, "\n設定の keymap が優先で、効かないキー\n")
+	// 設定がどのモードでも優先するキーは最後の見出しにまとめ、拡張機能のキーなら ID を添える。一部のモードだけで優先するキーは元の見出しに残す。
+	_, last, _ := strings.Cut(text, "\n設定の keymap が優先するキー\n")
 	for _, want := range []string{"  Y ", "行の末尾までヤンクする（y$）\n", "  sa ", "  gzz ", "  gzgz ", "包む（行が対象）（拡張機能 fake）\n"} {
 		if !strings.Contains(last, want) {
-			t.Errorf("効かないキーに %q が無い:\n%s", want, last)
+			t.Errorf("設定が優先するキーに %q が無い:\n%s", want, last)
 		}
 	}
 	if !strings.Contains(text, "包む（n では設定の keymap が優先）") || strings.Contains(last, "包む（n では") {
@@ -225,7 +225,7 @@ func TestKeyListGroupOverridden(t *testing.T) {
 		})
 		return out
 	}
-	const motion, undo, dead = "移動", "アンドゥ、繰り返し、マクロ", "設定の keymap が優先で、効かないキー"
+	const motion, undo, dead = "移動", "アンドゥ、繰り返し、マクロ", "設定の keymap が優先するキー"
 	for _, tt := range []struct {
 		name    string
 		normal  map[string]string

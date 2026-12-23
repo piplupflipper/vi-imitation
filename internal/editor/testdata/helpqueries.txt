@@ -195,8 +195,8 @@ wrpa	:workspaceSymbols
 折返し	lineWrap.enabled
 折りかえし	lineWrap.enabled
 自動折り返し	lineWrap.enabled
-折りたたみ	-
-折り畳み	-
+折りたたみ	za
+折り畳み	za
 テーマ	colorscheme
 ダーク	-
 色	colors
@@ -492,6 +492,19 @@ wrpa	:workspaceSymbols
 検索の履歴	コマンドラインと検索の入力の履歴
 設定を戻す	undo.persist
 設定を開く	:edit
+
+# 折りたたみ。「開く」と「閉じる」だけなら、ファイルとタブの操作が先頭である
+折りたたむ	za
+たたむ	za
+畳む	za
+折りたたみを開く	zo
+折りたたみを閉じる	zc
+関数を閉じる	zc
+関数を開く	zo
+全部開く	zR
+すべて閉じる	:qall
+全部折りたたむ	zM
+閉じる	:quit
 
 # 困りごと
 間違えた	u

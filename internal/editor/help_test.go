@@ -282,8 +282,8 @@ func TestKeyList(t *testing.T) {
 	if !strings.HasPrefix(head, "キーの一覧（すべて。") {
 		t.Errorf(":keys head = %q", head)
 	}
-	// 利用者のキーマップの s は、sa、sd、sr の手前の部分なので、それらの行も効かないキーの見出しにまとめる（#233、FR-463）。
-	if _, dead, _ := strings.Cut(text, "\n設定の keymap が優先で、効かないキー\n"); !strings.Contains(dead, "囲みを替える（sr{前の文字}{後の文字}）") {
+	// 利用者のキーマップの s は、sa、sd、sr の手前の部分なので、それらの行も設定が優先するキーの見出しにまとめる（#233、FR-463）。
+	if _, dead, _ := strings.Cut(text, "\n設定の keymap が優先するキー\n"); !strings.Contains(dead, "囲みを替える（sr{前の文字}{後の文字}）") {
 		t.Errorf(":keys: sr is not marked as overridden by s:\n%s", text)
 	}
 	h.keys(":keys <lt>Leader>d<CR>")

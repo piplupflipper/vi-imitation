@@ -231,6 +231,9 @@ func TestHelpPurposes(t *testing.T) {
 			"折り返しをやめる": "lineWrap.enabled", "折り返しを切る": "lineWrap.enabled", "折り返しをオフにする": "lineWrap.enabled",
 			"デバッグを終了": "<Space>dt", "デバッグを止める": "<Space>dt", "補完を止める": "completion.enabled", "補完を無効にする": "completion.enabled",
 			"マクロを止める": "q", "検索を解除": ":nohlsearch", "行番号を切り替える": "lineNumber.show",
+			// 折りたたみ。「開く」と「閉じる」だけでは、ファイルとタブの操作に着く
+			"折りたたむ": "zc", "たたむ": "zc", "畳む": "zc", "関数を閉じる": "zc", "折りたたみを開く": "zo", "全部開く": "zR",
+			"開く": ":edit", "閉じる": ":quit",
 			// 基本の移動
 			"前の行へ": "k", "次の行へ": "j", "コマンドの履歴": "コマンドラインと検索の入力の履歴",
 		} {

@@ -761,6 +761,11 @@ func TestHelpWordMarks(t *testing.T) {
 		for _, x := range h.e.cfg.Extensions {
 			ids[x.Manifest.ID] = true
 		}
+		for _, key := range []string{"za", "zc", "zo", "zC", "zO", "zM", "zR"} {
+			if got := fieldText(h.e.helpEntries(key)[0], "詳しく"); !slices.Contains(strings.Fields(got), "折りたたみ") {
+				t.Errorf(":help %s の「詳しく」= %q", key, got)
+			}
+		}
 		words := h.e.listHelpWords()
 		for m := range s.marks {
 			prefix, wild := strings.CutSuffix(m, "*")
