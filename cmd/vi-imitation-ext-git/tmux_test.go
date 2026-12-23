@@ -8,7 +8,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -85,6 +87,12 @@ func buildDist(t *testing.T) string {
 
 // testEnv は、tmux のサーバーとエディタに渡す環境である。
 // 利用者の端末多重化ソフト、エディタの server、git のリポジトリと設定、エディタの設定と拡張機能の置き場所を引き継がない。
+//
+// テストの終わりには、この環境で起動したプロセスがすべて終わるのを待ってから、一時ディレクトリを消す（#783）。
+// 本体は、端末が閉じるか最後の client が終わった後に、HOME の下へ状態のファイルを書いてから終わる。待たずに消すと、
+// 書いている間に消し始めて directory not empty で落ちるか、消した後に置き場を作り直されて残る。
+// server はソケットを消した後に状態を書くので、ソケットでなくプロセスの終わりを見る。
+// tmux のサーバーを止める後始末は、この関数の後に登録する（後始末は、登録と逆の順に走る）。
 func testEnv(t *testing.T) []string {
 	t.Helper()
 	// XDG_RUNTIME_DIR には server のソケットを置くので、ソケットのパスの長さの上限（基本設計 1.2）に収まる短いパスにする。
@@ -95,6 +103,8 @@ func testEnv(t *testing.T) []string {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(runtime) })
 	home := t.TempDir()
+	// home の削除の後始末より後に登録し、先に走らせる。
+	t.Cleanup(func() { waitProcessesGone(t, "XDG_RUNTIME_DIR="+runtime) })
 	// herdr app の端末（HC_TERMINAL_ID、HC_TERMINAL_SOCKET）も外す。外さないと、TMUX を外して起動した本体が herdr app と判定し、
 	// テストを打った人の端末にペインを割る依頼を書く（PR #441 のレビューの必須 2）。
 	drop := []string{
@@ -108,6 +118,72 @@ func testEnv(t *testing.T) []string {
 	return append(env, "HOME="+home, "TERM=xterm-256color", "XDG_RUNTIME_DIR="+runtime,
 		"XDG_CONFIG_HOME="+filepath.Join(home, "config"), "XDG_DATA_HOME="+filepath.Join(home, "data"),
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+}
+
+// processesWithEnv は、環境変数 kv（NAME=値）を持って起動したプロセスを、/proc から探し、ID からコマンド行への表で返す。
+// /proc の無い OS では空を返す。
+func processesWithEnv(kv string) map[int]string {
+	procs := map[int]string{}
+	entries, _ := os.ReadDir("/proc")
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		// ほかの利用者のプロセスと、終わったプロセスは読めないか空になる。
+		env, err := os.ReadFile(filepath.Join("/proc", e.Name(), "environ"))
+		if err != nil || !slices.Contains(strings.Split(string(env), "\x00"), kv) {
+			continue
+		}
+		cmdline, _ := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		procs[pid] = strings.TrimSpace(strings.ReplaceAll(string(cmdline), "\x00", " "))
+	}
+	return procs
+}
+
+// waitProcessesGone は、環境変数 kv を持って起動したプロセスがすべて終わるのを待つ。
+// 本体が拡張機能の終わりを待つ上限（cmd/vi-imitation の closeTimeout。5 秒）より長く待っても残っていれば、
+// 本体が終わらない不具合なので、テストを失敗にし、SIGKILL で止める。
+func waitProcessesGone(t *testing.T, kv string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		procs := processesWithEnv(kv)
+		if len(procs) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("テストの終わりに、起動したプロセスが終わらない: %v", procs)
+			for pid := range procs {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// processesWithEnv は、環境変数の一致するプロセスを、動いている間だけ返す。
+// 見つけられないと、waitProcessesGone が何も待たずに通ってしまう。
+func TestProcessesWithEnv(t *testing.T) {
+	if _, err := os.Stat("/proc/self/environ"); err != nil {
+		t.Skip("/proc が無い")
+	}
+	kv := fmt.Sprintf("VI_IMITATION_GIT_TEST_MARK=%d-%d", os.Getpid(), time.Now().UnixNano())
+	cmd := exec.Command("sleep", "600")
+	cmd.Env = append(os.Environ(), kv)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	got := processesWithEnv(kv)
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait() // SIGKILL で終わった誤りになる
+	if len(got) != 1 || got[cmd.Process.Pid] != "sleep 600" {
+		t.Errorf("動いている間 = %v, want pid %d の sleep 600 だけ", got, cmd.Process.Pid)
+	}
+	if got := processesWithEnv(kv); len(got) != 0 {
+		t.Errorf("終わった後 = %v, want 空", got)
+	}
 }
 
 // TestDiffHeadInTmux は、tmux（tmux -L の別のサーバー）の中で、配布物と同じ並びの本体と git の拡張機能を起動し、
