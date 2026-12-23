@@ -136,6 +136,9 @@ type fakeOptions struct {
 	// ExitedOnRestart は、restart に応答した後、始め直す前に exited の event を送る（デバッグ対象を起こし直すアダプターの代役。
 	// 実物では見つかっていない。PR #673 のレビューの推奨 2）。
 	ExitedOnRestart bool `json:"exitedOnRestart"`
+	// ExitAtEnd は、デバッグ対象が終わったら、"last words"、16 KiB の埋め草と "final output" の出力、exited、terminated を続けて送り、
+	// disconnect を待たずにすぐ終わる（#781）。埋め草は、読む側の先読みに exited と terminated が入らないようにするためである。
+	ExitAtEnd bool `json:"exitAtEnd"`
 }
 
 type message struct {
@@ -986,8 +989,15 @@ func (a *adapter) next(reason string) {
 		if a.opts.LeaveChildren != "" {
 			a.leaveChildren()
 		}
+		if a.opts.ExitAtEnd {
+			a.output("stdout", "last words\n")
+			a.output("stdout", strings.Repeat("x", 16<<10)+"\nfinal output\n")
+		}
 		a.event("exited", map[string]any{"exitCode": 0})
 		a.event("terminated", nil)
+		if a.opts.ExitAtEnd {
+			os.Exit(0)
+		}
 		return
 	}
 	a.stopped(reason)

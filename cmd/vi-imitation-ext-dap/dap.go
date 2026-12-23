@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"time"
 
 	"github.com/piplupflipper/vi-imitation/internal/rpc"
 )
@@ -286,6 +287,20 @@ func (c *dapConn) close() {
 		_ = c.closer.Close()
 	}
 	c.finish(errDAPClosed)
+}
+
+// closeAfterEOF は、相手のプロセスが終わった接続を、届いているメッセージを読み終えてから閉じる（#781）。
+// すぐに close を呼ぶと、相手が終わる直前に書いた、まだ読んでいないメッセージ（最後の output、exited、terminated、disconnect の応答）を失う。
+// 相手が終われば読み取りは終わり（EOF）に着くので、ふつうは待たない。相手の子孫が書き込み口を引き継いで開いたままにしていると
+// 終わりに着かないので、grace で打ち切って閉じる。戻るまで待つので、別の goroutine で呼ぶ。
+func (c *dapConn) closeAfterEOF(grace time.Duration) {
+	t := time.NewTimer(grace)
+	defer t.Stop()
+	select {
+	case <-c.done:
+	case <-t.C:
+	}
+	c.close()
 }
 
 // doneCh は、接続が終わると閉じる。

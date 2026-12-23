@@ -1251,6 +1251,88 @@ func TestLineConversion(t *testing.T) {
 	}
 }
 
+// TestAdapterExitKeepsUnreadMessages は、アダプターが最後の出力と exited と terminated を書いてすぐ終わったとき、拡張機能が
+// まだ読んでいなくても、接続を閉じるのは読み終えてからで、出力も終わりの知らせも失わず、異常終了と見ないことを確かめる（#781）。
+// 読み取りの goroutine は event を列へ積むので、列の mu を持って、アダプターが終わるまで読み取りを止める。
+//
+// req: FR-291
+func TestAdapterExitKeepsUnreadMessages(t *testing.T) {
+	for _, transport := range []string{transportStdio, transportClientSocket} {
+		t.Run(transport, func(t *testing.T) {
+			var args []string
+			if transport == transportClientSocket {
+				args = append(args, "-client-addr="+clientAddrPlaceholder)
+			}
+			h := newHost(t, mustJSON(t, map[string]any{
+				"adapters": map[string]any{"fake": fakeDef(transport, args...)},
+				"configurations": map[string]any{"go": []any{map[string]any{
+					"name": "end", "type": "fake", "request": "launch", "fake": map[string]any{"exitAtEnd": true, "stopDelayMs": 300},
+				}}},
+			}))
+			h.openFT(srcPath, "go")
+			h.mustExec(cmdToggleBreakpoint, 2)
+			h.mustExec(cmdStart, 0)
+			h.waitSigns(bp2, exec2)
+			s := h.waitSessions(1)[0]
+			// 続行に応答してから 300 ミリ秒後に、デバッグ対象が終わる。
+			h.mustExec(cmdContinue, 0)
+			h.waitOutput("continue thread=1")
+
+			s.events.mu.Lock()
+			select {
+			case <-s.procDone():
+			case <-time.After(testTimeout):
+				s.events.mu.Unlock()
+				t.Fatal("the adapter did not exit")
+			}
+			closedSoon := func() bool {
+				select {
+				case <-s.getConn().doneCh():
+					return true
+				case <-time.After(100 * time.Millisecond):
+					return false
+				}
+			}
+			byExit := closedSoon()
+			// 始める途中で終えたときの run と同じく、終わったアダプターへ kill を呼ぶ。
+			s.kill()
+			byKill := closedSoon()
+			s.events.mu.Unlock()
+			if byExit || byKill {
+				t.Errorf("the connection was closed before the messages in it were read (by the exit: %v, by kill: %v)", byExit, byKill)
+			}
+			h.waitMessage("デバッグを終了した（終了コード 0）")
+			h.waitOutput("final output")
+		})
+	}
+}
+
+// TestDAPConnCloseAfterEOF は、相手の書き込み口が開いたまま（終わったアダプターの子孫が引き継いだ）で EOF に着かないとき、
+// closeAfterEOF が期限で打ち切って接続を閉じることを確かめる（#781）。
+func TestDAPConnCloseAfterEOF(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close() //nolint:errcheck // テストの終わりに閉じるだけ
+	c := newDAPConn(r, io.Discard, r, nil, nil)
+	returned := make(chan struct{})
+	go func() {
+		c.closeAfterEOF(50 * time.Millisecond)
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(testTimeout):
+		t.Fatal("closeAfterEOF did not return while the write end stayed open")
+	}
+	select {
+	case <-c.doneCh():
+	default:
+		t.Error("the connection is still open")
+	}
+}
+
 // TestDAPConnErrorResponse は、失敗の response の body.error.format を誤りの文に使い、接続が終わったら待っている call が戻ることを確かめる。
 func TestDAPConnErrorResponse(t *testing.T) {
 	adR, clW := io.Pipe()
