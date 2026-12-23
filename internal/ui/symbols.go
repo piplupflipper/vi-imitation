@@ -60,6 +60,11 @@ const (
 	SymbolScrollbarDiagnosticInfo    = StyleScrollbarDiagnosticInfo
 	SymbolScrollbarDiagnosticHint    = StyleScrollbarDiagnosticHint
 	SymbolScrollbarSearch            = StyleScrollbarSearch
+	// SymbolFoldMark は、閉じた範囲の残る行の、行番号の列の右の端の 1 列に出す印（FR-466）である。名前は、印の色の名前（StyleFoldMark）と
+	// 同じにした。空か、表示幅が 1 の文字 1 つで、空なら印を描かない（押す場所も無くなる）。
+	// 既定の "▸"（U+25B8）はオーナーの決め（#762）で、ASCII でない唯一の既定である。Unicode の East Asian Width が N なので、
+	// 幅が曖昧な文字を 2 列で描く端末でも 1 列になる。
+	SymbolFoldMark = StyleFoldMark
 	// SymbolCommandLineTitleCommand、SymbolCommandLineTitleSearchForward、SymbolCommandLineTitleSearchBackward は、
 	// コマンドラインと検索の入力を画面の上のポップアップに出すとき（Frame.CommandLinePopup。FR-216）の、入力の枠の題である。
 	// 順に、コマンドライン（:）、前方の検索（/）、後方の検索（?）のときに出す。空なら題を出さない。
@@ -81,6 +86,7 @@ const borderChars = 8
 type Symbols map[string]string
 
 // defaultSymbols は、既定の記号である。段階 2 までと同じく ASCII にする（基本設計 6.7、7.1。端末の文字幅の設定で列がずれないようにするため）。
+// 折りたたみの印（SymbolFoldMark）だけは、オーナーの決めた "▸" にする。
 var defaultSymbols = Symbols{
 	SymbolSignExecutionPoint:         "=>",
 	SymbolSignBreakpoint:             "B",
@@ -107,6 +113,7 @@ var defaultSymbols = Symbols{
 	SymbolScrollbarDiagnosticInfo:    "I",
 	SymbolScrollbarDiagnosticHint:    "H",
 	SymbolScrollbarSearch:            "=",
+	SymbolFoldMark:                   "▸",
 
 	SymbolCommandLineTitleCommand:        "Cmdline",
 	SymbolCommandLineTitleSearchForward:  "Search forward",
@@ -132,6 +139,7 @@ func SymbolNames() []string {
 //   - ほかの空白の記号（"whitespace." で始まる名前）: 空か、表示幅が 1 の文字 1 つ（Vim の 'listchars' と同じ。空白 1 つのセルに描くため）
 //   - スクロールバーの印（"scrollbar." で始まる名前。FR-187）: 空か、表示幅が 1 の文字 1 つ（右端の 1 列のセルに描くため）。
 //     名前は、既定の表に無くても IsScrollbarMarkName の形なら受け付ける（後に拡張機能が足す種類の記号を書けるようにするため）
+//   - 折りたたみの印（SymbolFoldMark。FR-466）: 空か、表示幅が 1 の文字 1 つ（行番号の列の右の端の 1 列に描くため）
 //   - それ以外（SymbolReadOnly、SymbolModified、SymbolShowBreak、SymbolProgressRunning、SymbolProgressDone、SymbolProgressFailed、
 //     SymbolCommandLineTitleCommand、SymbolCommandLineTitleSearchForward、SymbolCommandLineTitleSearchBackward、
 //     SymbolCommandLineTitleInput）: 任意の文字列。
@@ -139,7 +147,7 @@ func SymbolNames() []string {
 //
 // どれも、タブと制御文字を含めない（描くと ^I の形になり、幅が変わるため）。
 //
-// req: FR-93, FR-170, FR-187
+// req: FR-93, FR-170, FR-187, FR-466
 func CheckSymbol(name, value string) error {
 	// スクロールバーの印の記号は、後に拡張機能が足す種類の名前も、決まった表で確かめずに受け付ける（IsScrollbarMarkName）。
 	if _, ok := defaultSymbols[name]; !ok && !IsScrollbarMarkName(name) {
@@ -159,6 +167,9 @@ func CheckSymbol(name, value string) error {
 		}
 		if isScrollbarSymbol(name) && gl.width != 1 {
 			return fmt.Errorf("スクロールバーの印の文字 %q の表示幅が 1 でない", gl.text)
+		}
+		if name == SymbolFoldMark && gl.width != 1 {
+			return fmt.Errorf("折りたたみの印の文字 %q の表示幅が 1 でない", gl.text)
 		}
 		n++
 		w += gl.width
@@ -184,6 +195,10 @@ func CheckSymbol(name, value string) error {
 	case isScrollbarSymbol(name):
 		if n > 1 {
 			return fmt.Errorf("スクロールバーの印は空か 1 文字にする（%d 文字ある）", n)
+		}
+	case name == SymbolFoldMark:
+		if n > 1 {
+			return fmt.Errorf("折りたたみの印は空か 1 文字にする（%d 文字ある）", n)
 		}
 	}
 	return nil

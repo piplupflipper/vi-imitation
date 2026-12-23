@@ -192,6 +192,12 @@ func TestCheckSymbol(t *testing.T) {
 		{SymbolWhitespaceEOL, "↲", true},
 		{SymbolWhitespaceEOL, "全", false},
 		{SymbolWhitespaceSpace, "\t", false},
+		// 折りたたみの印は 1 列のセルに描くので、空か、幅 1 の文字 1 つにする。
+		{SymbolFoldMark, "", true},
+		{SymbolFoldMark, "+", true},
+		{SymbolFoldMark, "全", false},
+		{SymbolFoldMark, "+-", false},
+		{SymbolFoldMark, "\t", false},
 	}
 	for _, tt := range tests {
 		err := CheckSymbol(tt.name, tt.value)

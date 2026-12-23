@@ -64,6 +64,7 @@ nvim-scrollview の既定のリンク先は、`ScrollView` が `Visual`、診断
 #387 で、LSP のインレイヒント（6.3 の「インレイヒント」）の文字列の色の名前 `inlayHint` を足した（Neovim の `LspInlayHint`。FR-258）。既定の対応には置かず、`band` と同じく、書いていなければ `nontext` の今の色を引き継ぐ（`internal/ui` の `styleLinks`。Neovim 0.12.5 の `LspInlayHint` は `NonText` へのリンクで、2026-11-22 に `nvim --clean` の `:hi LspInlayHint` で確かめた）。同梱の iceberg には、iceberg.vim の `NonText`（`#242940`）が `Normal` の背景（`#161821`）とのコントラスト比 1.24 で読めないので、オーナーの nvim の設定の `LspInlayHint` の `#8b80a8`（比は 4.85。WCAG の相対輝度で計算した）を書いた。`kind`（型と引数）ごとの名前は置いていない（6.3 の「インレイヒント」の描き方）。
 
 #763 で、折りたたんだ行に出す、隠した行の数（6.7 の「折りたたみ」の `⋯ 23 行`）の色の名前 `fold` を足した（FR-465）。既定の対応にも同梱の iceberg にも置かず、書いていなければ `comment` の今の色を引き継ぐ（`internal/ui` の `styleLinks`）。
+#765 で、閉じた行の行番号の列に出す印の色の名前 `fold.mark` を足した（FR-466）。書いていなければ `fold` の今の色を、それも無ければ `comment` の今の色を引き継ぐ。このために、`styleLinks` を、表にある名前まで続けてたどるようにした。
 
 #457 で、構文の色の名前に `tag` と `attribute`（6.1 の `style` の表。FR-331）を足した。既定の対応には置かず、書いていなければ `tag` は `keyword` の、`attribute` は `type` の今の色を引き継ぐ（`internal/ui` の `styleLinks`。Vim 9.1 の `syntax/html.vim` の `htmlTagName` は `htmlStatement` を経て `Statement`、`htmlArg` は `Type` へのリンク）。#457 より前に書いた利用者の配色は 2 つを持たないので、既定の対応に固定の番号を置くと、その配色の中で 2 つだけが端末の 16 色になる（PR #458 のレビューの推奨 1）。同梱の iceberg には、オーナーの nvim で `.tsx` の JSX のタグの名前と属性の名前に出る `#b4be82` と `#a093c7` を書いた。
 
@@ -162,6 +163,7 @@ PR #345 のレビューの推奨 2 で、失敗して終わったものの印 `p
 #348 で、右端のスクロールバー（6.7 の「スクロールバー」）の印 `scrollbar.diagnostic.error`、`scrollbar.diagnostic.warning`、`scrollbar.diagnostic.info`、`scrollbar.diagnostic.hint`（既定は `E`、`W`、`I`、`H`）と `scrollbar.search`（既定は `=`）を足した。
 既定は nvim-scrollview の既定（診断は印の列の記号が無ければ `E`、`W`、`I`、`H`。検索の一致は、1 つの印に当たる行が 1 つのときの `=`）に合わせた。nvim-scrollview は印に当たる行の数で記号を替えられる（検索の一致の既定は `=`、`=`、`≡`）が、本体の記号は 1 つにした。
 値は空か表示幅が 1 の文字 1 つで、空ならその種類の印を描かない（1 列のセルに描くため。`CheckSymbol`）。同梱の `config.example.jsonc` では、診断の印を印の列と同じ記号にしている。
+#765 で、閉じた行の行番号の列に出す折りたたみの印（6.7 の「折りたたみ」。FR-466）`fold.mark` を足した。既定の `▸`（U+25B8）はオーナーの決め（#762）で、既定の記号のうち、これだけが ASCII でない。Unicode の East Asian Width が N（曖昧でない）なので、曖昧な文字を 2 列で描く端末でも列はずれない。値はスクロールバーの印と同じく、空か表示幅が 1 の文字 1 つで、空なら印を描かず、押す場所も無くなる。
 #359 で、画面の上のポップアップのコマンドライン（7.4 の「画面の上のポップアップ」）の枠の題 `commandLine.title.command`、`commandLine.title.searchForward`、`commandLine.title.searchBackward`（既定は `Cmdline`、`Search forward`、`Search backward`）を足した。
 noice.nvim の題（`Cmdline` と `Search`）と同じく入力の種類の名前を出し、noice.nvim が入力の行の頭の Nerd Font の印（下と上の矢印）で見分ける前方と後方は、題の文字で見分ける。任意の文字列を書け、空なら題を出さない。同梱の `config.example.jsonc` では、noice.nvim の印を題の前に付けている。
 枠線は、浮かべる窓と同じ `popup.border` で描き（noice.nvim は常に `rounded` の枠線を描く）、空（本体の既定）なら ASCII の枠線（`+`、`-`、`|`）で描く。

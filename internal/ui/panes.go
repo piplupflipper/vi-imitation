@@ -170,6 +170,7 @@ func (d *drawer) drawGutter(row int, vr viewRow, signs []signMark, gs []gutterAt
 // 列の全体（右寄せの前の空白と最後の 1 列を含む）に StyleLineNr を付ける（Vim の LineNr と同じ）。画面の右の端で切る。
 // 折り返した続きの見た目の行（vr.k が 0 でない）は、番号を書かずに StyleLineNr の空白で埋める（nvim 0.12.5 と同じ。FR-156）。
 // 拡張機能の色（g.number。gutter/set）があれば、StyleLineNr の上に重ねる（Neovim 0.12.5 の number_hl_group と同じ。gutter.go）。
+// 閉じた範囲の残る行（vr.fold）では、空けた最後の 1 列に折りたたみの印を描く（drawFoldMark。FR-466）。
 //
 // req: FR-135, FR-156, FR-347
 func (d *drawer) drawNumber(row int, vr viewRow, g gutterAttr) {
@@ -191,6 +192,9 @@ func (d *drawer) drawNumber(row int, vr viewRow, g gutterAttr) {
 		if x := x0 + i; x < d.r.Width {
 			d.g.set(row, x, c)
 		}
+	}
+	if vr.fold {
+		d.drawFoldMark(row, a)
 	}
 }
 
