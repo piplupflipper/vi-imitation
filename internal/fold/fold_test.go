@@ -1,6 +1,7 @@
 package fold
 
 import (
+	"math"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -331,6 +332,16 @@ func TestShiftEditsReadsLatest(t *testing.T) {
 	tb.ShiftEdits([]Edit{{Start: Pos{2, 1}, End: Pos{2, 1}, NewEnd: Pos{Line: 3}}})
 	if tb.Empty() {
 		t.Error("2 行に戻った範囲が Empty である")
+	}
+}
+
+// 前の版の一覧に「末尾まで」のつもりの大きい行の番号があっても、行を足す編集で桁があふれず、ほかの範囲も正しくずれる。
+//
+// req: FR-464
+func TestShiftSpansHugeEnd(t *testing.T) {
+	got := ShiftSpans([]Span{{2, math.MaxInt}, {3, 6}}, []Edit{insertLine(0), insertLine(0)})
+	if got[0].Start != 4 || got[0].End < 1<<40 || got[1] != (Span{5, 8}) {
+		t.Errorf("ShiftSpans = %v, want [{4 大きい行} {5 8}]", got)
 	}
 }
 

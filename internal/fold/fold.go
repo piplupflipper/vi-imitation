@@ -63,15 +63,14 @@ type Table struct {
 	// parent は、items の添字ごとの、それを直に含む範囲の添字（無ければ -1）である。
 	items  []*item
 	parent []int
-	// heads は、画面に 1 行で出す閉じた範囲を、上から並べたものである。いつも最新で、headItems は、その範囲を同じ順に並べたものである。
-	heads     []head
-	headItems []*item
-	gen       uint64
+	// heads は、画面に 1 行で出す閉じた範囲を、上から並べたものである。いつも最新である。
+	heads []head
+	gen   uint64
 
 	// index は、ShiftEdits が範囲をずらすための、端の列である（shift.go）。範囲の集まりが変わると捨て、次の ShiftEdits で作る。
-	// moved は、範囲の Start と End が index より古いか、stale は、items と parent が古いかである。どちらも sync が直す。
-	index        *index
-	moved, stale bool
+	// stale は、範囲の Start と End、items、parent が index より古いかである。sync が直す。
+	index *index
+	stale bool
 	// open は、閉じている範囲が 1 つも無いと分かっているかである（allOpen）。
 	open bool
 }
@@ -271,8 +270,7 @@ func (t *Table) rebuild() {
 // refresh は、開閉の状態から heads を作り直し、変わっていれば世代の番号を進める。開閉の状態を変えたら、いつも呼ぶ。
 func (t *Table) refresh() {
 	old := t.heads // 同じ領域に書くので、書く前に比べる
-	clear(t.headItems)
-	t.heads, t.headItems, t.open = old[:0], t.headItems[:0], false
+	t.heads, t.open = old[:0], false
 	changed := false
 	end, hidden := 0, 0
 	for _, it := range t.items {
@@ -282,7 +280,7 @@ func (t *Table) refresh() {
 		h := head{Span: it.Span, before: hidden}
 		i := len(t.heads)
 		changed = changed || i >= len(old) || old[i] != h
-		t.heads, t.headItems = append(t.heads, h), append(t.headItems, it)
+		t.heads = append(t.heads, h)
 		hidden += h.hidden()
 		end = it.End
 	}

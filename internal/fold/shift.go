@@ -17,8 +17,8 @@ import (
 //
 // 編集そのものは溜めない。覚えるのは範囲の数に比例する 2 つの列だけなので、一覧が届かないまま編集が続いても、使うメモリは増えない。
 //
-// 使う範囲の並び（Table の items と parent）を並べ直すのは、端の前後の関係が変わったときだけで、閉じた範囲が無ければ、
-// 開閉の操作が読むまで（Table.sync）後回しにする。画面に 1 行で出す閉じた範囲（heads）は、変更のたびに最新にする。
+// 使う範囲の並び（Table の items と parent）と、画面に 1 行で出す閉じた範囲（heads）は、閉じた範囲があれば、行の数を変える変更のたびに
+// 作り直す。閉じた範囲が無ければ heads は空のままなので、開閉の操作が読むまで（Table.sync）後回しにする。
 
 // Pos は、バッファの中の位置（行の番号と、行の中のバイト位置。どちらも 0 から数える）である。
 type Pos struct {
@@ -86,7 +86,7 @@ func (ed *Edit) shiftEnd(p Pos) Pos {
 //     最初の行の途中で終わる編集なら、残った部分の行を最初の行にする
 //
 // 時間は、編集ごとに、範囲の数の対数と、編集の行に端がある範囲の数と、前の編集の位置との間にある端の数である。
-// 閉じた範囲があるときは、編集の行より後ろの、画面に 1 行で出す閉じた範囲の数を足す。端の前後の関係が変わる変更では、並べ直す時間も足す。
+// 閉じた範囲があるときは、変更ごとに、すべての範囲を並べ直す時間を足す。
 //
 // req: FR-464
 func (t *Table) ShiftEdits(edits []Edit) {
@@ -100,15 +100,10 @@ func (t *Table) ShiftEdits(edits []Edit) {
 		}
 		t.index = newIndex(all)
 	}
-	same := t.index.shift(edits)
-	t.moved = true
-	t.stale = t.stale || !same
-	switch {
-	case t.allOpen(): // heads は空のままである
-	case t.stale:
+	t.index.shift(edits)
+	t.stale = true
+	if !t.allOpen() {
 		t.sync()
-	default:
-		t.moveHeads(edits[0].Start.Line)
 	}
 }
 
@@ -143,20 +138,16 @@ func movesLines(edits []Edit) bool {
 
 // sync は、ShiftEdits が後回しにした分を items に反映する。items と parent と、範囲の Start と End を読む前に呼ぶ。
 func (t *Table) sync() {
-	if t == nil {
-		return
-	}
-	t.flush()
-	if t.stale {
+	if t != nil && t.stale {
+		t.flush()
 		t.rebuild()
 	}
 }
 
 // flush は、ずらした後の端の行を、範囲の Start と End に書く。
 func (t *Table) flush() {
-	if t.moved {
+	if t.stale {
 		t.index.flush()
-		t.moved = false
 	}
 }
 
@@ -169,26 +160,6 @@ func (t *Table) allOpen() bool {
 		t.open = !slices.ContainsFunc(t.index.starts.list, func(b bound) bool { return b.it.closed })
 	}
 	return t.open
-}
-
-// moveHeads は、端の前後の関係が変わらない変更の後に、heads の行の番号を最新にする。line は、編集の始まりの行である。
-func (t *Table) moveHeads(line int) {
-	i := sort.Search(len(t.heads), func(i int) bool { return t.heads[i].End >= line })
-	hidden, changed := 0, false
-	if i > 0 {
-		hidden = t.heads[i-1].before + t.heads[i-1].hidden()
-	}
-	for ; i < len(t.heads); i++ {
-		it := t.headItems[i]
-		h := head{Span: Span{Start: t.index.starts.at(it.startAt).Line, End: t.index.ends.at(it.endAt).Line}, before: hidden}
-		if t.heads[i] != h {
-			t.heads[i], changed = h, true
-		}
-		hidden += h.hidden()
-	}
-	if changed {
-		t.gen++
-	}
 }
 
 // bound は、範囲 it の端（始まりか終わり）の位置である。Byte が 0 でないのは、1 つの変更の編集を当てている途中だけである。
@@ -254,8 +225,6 @@ type index struct {
 	usable int
 	// touched は、処理中の変更の編集の行に端があった範囲である。
 	touched []*item
-	// lines は、keeps が使う、変更の前の端の行である（毎回作り直さないために残す）。
-	lines []int
 }
 
 // newIndex は、範囲 items の端の列を作る。items の順は問わない。
@@ -290,53 +259,12 @@ func (x *index) flush() {
 	}
 }
 
-// shift は、編集の列 edits を順に当てて、端を行の境目に直す。範囲の端の前後の関係も、2 行以上かどうかも変わっていないと分かれば、
-// same を true にして返す。そのときは、使う範囲の並びと入れ子が変わらない。
-func (x *index) shift(edits []Edit) (same bool) {
-	if len(edits) != 1 {
-		// 編集が複数ある変更は、1 回の操作に 1 つなので、調べずに変わったとする。
-		for i := range edits {
-			x.apply(&edits[i])
-		}
-		x.settle()
-		return false
+// shift は、編集の列 edits を順に当てて、端を行の境目に直す。
+func (x *index) shift(edits []Edit) {
+	for i := range edits {
+		x.apply(&edits[i])
 	}
-	// 編集の行とその次の行より外の端は、互いの前後の関係を保って動くので、その中の端だけを比べる。
-	ed := &edits[0]
-	near := func(l *bounds) (lo, hi int) {
-		return l.search(Pos{Line: ed.Start.Line}), l.search(Pos{Line: ed.End.Line + 2})
-	}
-	s, sEnd := near(&x.starts)
-	e, eEnd := near(&x.ends)
-	x.lines = x.lines[:0]
-	for i := s; i < sEnd; i++ {
-		x.lines = append(x.lines, x.starts.at(i).Line)
-	}
-	for i := e; i < eEnd; i++ {
-		x.lines = append(x.lines, x.ends.at(i).Line)
-	}
-	x.apply(ed)
-	return x.settle() && x.keeps(s, e, x.lines[:sEnd-s], x.lines[sEnd-s:])
-}
-
-// keeps は、変更の前に starts と ends の行にあった、始まりの s 番目からと終わりの e 番目からの端が、互いの前後の関係を保っているかを返す。
-func (x *index) keeps(s, e int, starts, ends []int) bool {
-	first, old, now := true, 0, 0
-	for i, k := 0, 0; i < len(starts) || k < len(ends); {
-		var o, n int
-		if k == len(ends) || i < len(starts) && starts[i] <= ends[k] {
-			o, n = starts[i], x.starts.at(s+i).Line
-			i++
-		} else {
-			o, n = ends[k], x.ends.at(e+k).Line
-			k++
-		}
-		if !first && cmp.Compare(old, o) != cmp.Compare(now, n) {
-			return false
-		}
-		first, old, now = false, o, n
-	}
-	return true
+	x.settle()
 }
 
 // apply は、編集 ed を当てる。編集の行にある端は 1 つずつ写し、後ろの端は、増減した行数だけまとめて動かす。
@@ -387,8 +315,7 @@ func (x *index) touch(it *item) {
 }
 
 // settle は、変更の編集をすべて当てた後に、編集の行に端があった範囲を行の範囲に直す。
-// 終わりの並びも、2 行以上かどうかも変わらなければ、same を true にして返す。
-func (x *index) settle() (same bool) {
+func (x *index) settle() {
 	for _, it := range x.touched {
 		x.starts.set(it.startAt, Pos{Line: x.starts.at(it.startAt).Line})
 		if p := x.ends.at(it.endAt); p.Byte > 0 {
@@ -407,8 +334,7 @@ func (x *index) settle() (same bool) {
 			lo, hi = min(lo, it.endAt, i), max(hi, it.endAt+1, i)
 		}
 	}
-	same = lo >= hi
-	if !same {
+	if lo < hi {
 		for _, it := range x.touched {
 			if line, ok := empty(it); ok {
 				x.ends.set(it.endAt, Pos{Line: line})
@@ -424,7 +350,7 @@ func (x *index) settle() (same bool) {
 	for _, it := range x.touched {
 		usable := Span{Start: x.starts.at(it.startAt).Line, End: x.ends.at(it.endAt).Line}.foldable()
 		if usable != it.usable {
-			it.usable, same = usable, false
+			it.usable = usable
 			if usable {
 				x.usable++
 			} else {
@@ -435,5 +361,4 @@ func (x *index) settle() (same bool) {
 	}
 	clear(x.touched)
 	x.touched = x.touched[:0]
-	return same
 }
