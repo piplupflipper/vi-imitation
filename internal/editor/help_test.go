@@ -390,3 +390,211 @@ func TestKeyListInMacro(t *testing.T) {
 		t.Errorf("@b: title %q, cursor line %d, message %q", title, line, h.message())
 	}
 }
+
+// よく使う語の :help は、その語の説明の行に着地する。登録のあるキーは、文書の無関係な表や文（git の変更一覧の A、C コンパイラの cc）でなく、
+// 「本体のキー」か「読み込んだ拡張機能の操作」の節の行に当て、オペレーターと対象を組み合わせた列は、対象のキーの行に当てる（#755）。
+//
+// req: FR-456
+func TestHelpWordLines(t *testing.T) {
+	specs := fakeSpecs(t)
+	c := &specs[0].Manifest.Contributes
+	c.Operators = append(c.Operators, ext.Contribution{ID: "fake.wrap", Keys: "gz", Description: "包む"})
+	h := start(t, Config{Extensions: specs})
+	var lines []string
+	h.e.do(func() { lines = strings.Split(h.e.helpText(), "\n") })
+	const wrap = "- `fake.wrap`（拡張機能 fake のオペレーター。キーは `gz`、行を対象にするキーは `gzz`、`gzgz`）: 包む"
+	for _, tt := range []struct{ word, want string }{
+		{"dd", "- `dd`: 行を消す（n）"},
+		{"yy", "- `yy`: 行をヤンクする（n）"},
+		{"cc", "- `cc`: 行を消して入力する（n）"},
+		{"guu", "- `guu`: 行を小文字にする（n）"},
+		{"gcc", "- `gcc`: 行のコメントを切り替える"},
+		{"p", "- `p`: カーソルの後に貼る（n）"},
+		{"x", "- `x`: 選択を消す（v）。カーソルの文字を消す（n）"},
+		{"A", "- `A`: 行の末尾から入力する"},
+		{"D", "- `D`: "},
+		{"h", "- `h`: 左へ"},
+		{"ciw", "- `iw`: 単語（vo）"},
+		{"d$", "- `$`: 行の末尾へ"},
+		{"yiw", "- `iw`: 単語（vo）"},
+		{"dfx", "- `f`: 行の中で右の {文字} へ"},
+		// ノーマルモードの > は対象を待たない操作で、>> は 2 回ずれる。そのことを書いた行に当たる。
+		{">>", "ノーマルモードの `>` と `<` は、次のキーを待たずに"},
+		{"<<", "ノーマルモードの `>` と `<` は、次のキーを待たずに"},
+		{"gz", wrap},
+		{"gzz", wrap},
+		{"gzgz", wrap},
+		{"fake.wrap", wrap},
+		{"gzil", "- `fake.line`（拡張機能 fake のテキストオブジェクト。キーは `il`）"},
+		{":w", "| `:w`、`:write`（`:w`） |"},
+		{":q", "| `:q`、`:quit`（`:q`） |"},
+	} {
+		i, ok := h.e.helpLine(lines, tt.word)
+		if !ok || !strings.HasPrefix(lines[i], tt.want) {
+			t.Errorf(":help %s = %q, %v, want %q", tt.word, lines[i], ok, tt.want)
+		}
+	}
+	h.keys(":help ciw<CR>")
+	h.settle()
+	if got := h.cursorLine(); got != "- `iw`: 単語（vo）" {
+		t.Errorf(":help ciw: cursor line %q (message %q)", got, h.message())
+	}
+
+	// ヘルプの語の一覧（:finder.help）にも、行を対象にするキーが目的の語の説明と一緒に出る。
+	var words []ext.ListHelpWord
+	h.e.do(func() { words = h.e.listHelpWords() })
+	descs := map[string]string{}
+	for _, w := range words {
+		if w.Kind == ext.HelpKindKey {
+			descs[w.Word] = w.Description
+		}
+	}
+	for w, want := range map[string]string{"dd": "行を消す（n）", "gugu": "行を小文字にする（n）", "gzz": "包む（行が対象）"} {
+		if descs[w] != want {
+			t.Errorf("help word %q: description %q, want %q", w, descs[w], want)
+		}
+	}
+}
+
+// キーの一覧は、オペレーターを重ねて行を対象にするキーを、オペレーターと同じ出どころで出し、設定が上書きしたものには印を付ける。
+// dd の行の <CR> は、dd を打ったのと同じく動く（#755）。
+//
+// req: FR-456
+func TestKeyListLineKeys(t *testing.T) {
+	specs := fakeSpecs(t)
+	c := &specs[0].Manifest.Contributes
+	c.Operators = append(c.Operators, ext.Contribution{ID: "fake.wrap", Keys: "gz", Description: "包む"})
+	dir := writeFiles(t, map[string]string{"a.txt": "one\ntwo\nthree\n"})
+	h := start(t, Config{
+		WorkDir: dir, Extensions: specs,
+		Keymap:        map[string]map[string]string{"normal": {"yy": "yw"}},
+		KeymapActions: map[string]map[string]string{"normal": {"X": "delete", "c": "undo"}},
+	}, "a.txt")
+	var rows []keyRow
+	h.e.do(func() { rows = h.e.keyRows("", nil) })
+	got := map[string]keyRow{}
+	for _, r := range rows {
+		if r.RHS == nil {
+			got[r.Label] = r
+		}
+	}
+	for label, want := range map[string]keyRow{
+		"dd":  {Source: sourceBuiltin, Description: "行を消す"},
+		"yy":  {Source: sourceBuiltin, Description: "行をヤンクする", Overridden: input.MapNormal},
+		"cc":  {Source: sourceBuiltin, Description: "行を消して入力する", Overridden: input.MapNormal},
+		"XX":  {Source: sourceUser, Description: "行を消す"},
+		"gzz": {Source: sourceExtension, Extension: "fake", Description: "包む（行が対象）"},
+	} {
+		r := got[label]
+		if r.Source != want.Source || r.Extension != want.Extension || r.Description != want.Description || r.Overridden != want.Overridden || r.Modes != input.MapNormal {
+			t.Errorf("row %s = %+v, want %+v", label, r, want)
+		}
+	}
+
+	h.keys(":keys dd<CR>")
+	h.settle()
+	if _, text := h.listText(); text != "\ndd  n  本体  行を消す" {
+		t.Fatalf(":keys dd: %q (message %q)", text, h.message())
+	}
+	h.keys("<CR>")
+	h.settle()
+	if got := h.text(); got != "two\nthree" {
+		t.Errorf("<CR> on dd: text %q, message %q", got, h.message())
+	}
+	// ドットリピートの対象とレジスターも、dd を打ったときと同じになる。
+	h.keys(".P")
+	h.settle()
+	if got := h.text(); got != "two\nthree" {
+		t.Errorf(".P after dd: text %q, message %q", got, h.message())
+	}
+}
+
+// ヘルプとキーの一覧のポップアップは、ノーマルモードの q で閉じて元のタブへ戻る。キーの列の途中と検索の入力の中の q では閉じない（#755）。
+//
+// req: FR-457
+func TestHelpCloseKey(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "abc\n", "b.txt": "b\n"})
+	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt", "b.txt")
+	// shown は、フォーカスのあるポップアップが出ているかと、記録中のレジスターを返す。
+	shown := func() (open bool, rec rune) {
+		h.settle()
+		h.e.do(func() { open, rec = h.e.float != nil && h.e.float.focused, h.e.cur.state.Recording() })
+		return open, rec
+	}
+	for _, name := range []string{":help w<CR>", ":keys<CR>", "g?"} {
+		// 閉じない q の後に <Esc>（途中の列を捨てる）を挟まず、列が終わっているものはそのまま次へ進む。
+		for _, keys := range []string{"fq", "Tq", `"qyy`, `"aq<Esc>`, "3q<Esc>", "/q<CR>", "/q<Esc>", ":q<Esc>", "vq<Esc>"} {
+			h.keys(name + keys)
+			if open, rec := shown(); !open || rec != 0 {
+				t.Errorf("%s%s: open %v, recording %q", name, keys, open, rec)
+			}
+			h.keys("q")
+			if open, rec := shown(); open || rec != 0 {
+				t.Errorf("%s%s and q: open %v, recording %q", name, keys, open, rec)
+			}
+		}
+	}
+	var path string
+	h.e.do(func() { path = h.e.cur.path })
+	if !strings.HasSuffix(path, "b.txt") || h.text() != "b" {
+		t.Errorf("after q: buffer %q, text %q", path, h.text())
+	}
+
+	// ほかのポップアップ（拡張機能の一覧、:popup で縮めたタブ）と、:tabopen でタブへ広げたヘルプでは、q は今までどおりマクロの記録である。
+	for _, tt := range []struct{ open, end string }{
+		{":fake.popup list<CR>", "<Esc>"},
+		{":popup<CR>", "<Esc>"},
+		{":help<CR>:tabopen<CR>", ":bdelete<CR>"},
+	} {
+		var before uint64
+		h.e.do(func() { before = h.e.floatSeq })
+		h.keys(tt.open)
+		h.eventually(tt.open, func() bool { return h.e.floatSeq > before })
+		h.settle()
+		h.keys("qa")
+		if _, rec := shown(); rec != 'a' {
+			t.Errorf("%sqa: recording %q, want a (message %q)", tt.open, rec, h.message())
+		}
+		h.keys("q" + tt.end)
+		if open, rec := shown(); open || rec != 0 {
+			t.Errorf("%sqaq%s: open %v, recording %q", tt.open, tt.end, open, rec)
+		}
+	}
+}
+
+// マクロを記録している間の q は、ヘルプの中でも記録を終えるだけで閉じない。もう一度の q で閉じるが、それは記録に入らない。
+// 閉じるところまで記録するには <Esc> を使う。レジスターに書いた q を再生したときは、打ったときと同じく閉じ、残りは元のタブで続ける（#755）。
+//
+// req: FR-457, FR-05
+func TestHelpCloseKeyInMacro(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "abc\n"})
+	h := start(t, Config{WorkDir: dir}, "a.txt")
+	state := func() (open bool, rec rune, reg string) {
+		h.settle()
+		h.e.do(func() {
+			open, rec = h.e.float != nil, h.e.cur.state.Recording()
+			r, _ := h.e.cur.state.Registers().Get('a')
+			reg = r.Text
+		})
+		return open, rec, reg
+	}
+	h.keys("qa:help w<CR>jq")
+	if open, rec, reg := state(); !open || rec != 0 || reg != ":help w\rj" {
+		t.Errorf("q while recording: open %v, recording %q, register %q", open, rec, reg)
+	}
+	h.keys("q")
+	if open, rec, reg := state(); open || rec != 0 || reg != ":help w\rj" {
+		t.Errorf("q after recording: open %v, recording %q, register %q", open, rec, reg)
+	}
+	h.keys("@a")
+	if open, _, _ := state(); !open {
+		t.Errorf("@a did not leave the help open (message %q)", h.message())
+	}
+	h.keys("q")
+
+	h.e.do(func() { h.e.cur.state.Registers().Set('a', command.Register{Text: ":help w\rqx"}) })
+	h.keys("@a")
+	if open, rec, _ := state(); open || rec != 0 || h.text() != "bc" {
+		t.Errorf("@a with q: open %v, recording %q, text %q, message %q", open, rec, h.text(), h.message())
+	}
+}

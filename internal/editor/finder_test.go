@@ -213,7 +213,7 @@ func TestStandardFinderHelp(t *testing.T) {
 			t.Errorf("help word %q appears twice", w.Word)
 		}
 		kinds[w.Word] = w.Kind
-		if _, ok := helpLine(lines, w.Word); !ok {
+		if _, ok := h.e.helpLine(lines, w.Word); !ok {
 			t.Errorf("help word %q is not found by :help", w.Word)
 		}
 	}
@@ -262,7 +262,7 @@ func TestStandardFinderHelp(t *testing.T) {
 	if !strings.HasPrefix(at, "- `:peek3p.list`（拡張機能 peek3p のコマンド）") {
 		t.Errorf(":help :peek3p.list の行 = %q", at)
 	}
-	if i, ok := helpLine(lines, "peek3p.list"); !ok || lines[i] != at {
+	if i, ok := h.e.helpLine(lines, "peek3p.list"); !ok || lines[i] != at {
 		t.Errorf(":help peek3p.list = %q, %v", lines[i], ok)
 	}
 	h.keys("<Esc><Space>fh")

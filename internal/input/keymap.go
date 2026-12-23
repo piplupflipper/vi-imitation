@@ -96,6 +96,9 @@ type Binding struct {
 	// 本体の操作は表の説明文、拡張機能の操作は宣言ファイルの contributes の description（基本設計 5.1）を入れる。空でもよい。
 	// キーの解釈には使わない。
 	Description string
+	// LineDescription は、オペレーターを重ねて行を対象にするキー（dd、guu）の説明文である（LineBindings。FR-456）。
+	// 本体のオペレーターだけが持つ。空なら Description から作る。
+	LineDescription string
 	// User は、利用者の設定の keymap に操作の ID で書いた割り当て（UserBinding）であるかを表す。
 	// キーの一覧（FR-90）で出どころを「設定」にするのに使う。キーの解釈には使わない。
 	User bool
