@@ -507,6 +507,8 @@ func (p *picker) componentState() (ext.ViewComponent, uint64, bool) {
 		title += "  " + perr.Error()
 	case loading:
 		title += "（読み込み中）"
+	case p.kind == string(ext.ListHelp) && matched == 0:
+		title += "  短い語で試すか、:help 目次"
 	}
 	// プレビューを付ける種類では、候補が届く前（検索の入力が空のとき）から欄を持たせ、最初の候補で窓の幅が変わらないようにする。
 	// ヘルプの語の種類は、本体がその語の説明を出せるときだけ、項目がプレビューを持つ（openEditorList）。

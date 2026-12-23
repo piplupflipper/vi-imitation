@@ -310,6 +310,8 @@ type CommandExecuteParams struct {
 	// true なら、拡張機能は結果がそろうまで応答を返さず、編集を応答の Transaction で、カーソルの移動を応答の Open で返す。
 	// 後から buffer/edit で届けた編集は、再生の次の操作でバージョン番号が進んだ後に届いて破棄されるためである。
 	// 再生の結果を変えない表示（popup/show、output/append、message/show）は、true でも後から届けてよい。
+	// ポップアップを開くコマンドは、開いてから応答する。本体の :help が finder.help を呼ぶときは、再生中でなくても true にする
+	// （窓が出るまでに打ったキーを、窓へ渡すため。FR-461）。
 	Sync bool `json:"sync,omitempty"`
 	// Withheld は、本体が Buffer を不正な UTF-8 か大きすぎるために拡張機能へ送っていない（[BufferOpenParams]）ことを表す。
 	// 拡張機能は Buffer の複製を持っていないが、バッファを使わないコマンド（デバッグの再開など）は実行できる。

@@ -127,10 +127,12 @@ const (
 	HelpKindAction  = "action"
 	// HelpKindOperation は、読み込んだ拡張機能のオペレーター、モーション、テキストオブジェクトの ID である（宣言ファイルの contributes）。
 	HelpKindOperation = "operation"
+	// HelpKindSection は、使い方の文書（docs/usage.md）の節の名前である（API 0.48.0 で足した）。
+	HelpKindSection = "section"
 )
 
 // ListHelpWord は、:help で引ける語 1 つである（FR-148）。本体は、:help でその語の説明を出せる語だけを返す。
-// 並びは、使い始めに要る語が先で、残りは種類の順（キー、Ex コマンド、設定の名前、操作の ID）である（API 0.48.0。前の版は種類の順だけ）。
+// 並びは、使い始めに要る語が先で、残りは種類の順（キー、Ex コマンド、設定の名前、操作の ID、文書の節）である（API 0.48.0。前の版は種類の順だけ）。
 // 同じ語は 1 つにまとめる。絞り込むときは MatchHelpWords を使うと、本体が一覧を開くかを決める規則と合う。
 type ListHelpWord struct {
 	// Word は、:help に渡す語（"w"、"<C-o>"、":write"、"lineNumber.show"、"page-down"）である。
@@ -138,12 +140,13 @@ type ListHelpWord struct {
 	Word string `json:"word"`
 	// Kind は、語の種類である。HelpKindKey（キー）、HelpKindCommand（Ex コマンドと拡張機能のコマンド。Word は : で始まる）、
 	// HelpKindOption（:option.set で変える設定の名前と、設定ファイルの最上位の項目の名前）、HelpKindAction（設定の keymap に書く操作の ID）、
-	// HelpKindOperation（拡張機能のオペレーター、モーション、テキストオブジェクトの ID）のどれかである。
+	// HelpKindOperation（拡張機能のオペレーター、モーション、テキストオブジェクトの ID）、HelpKindSection（使い方の文書の節の名前）の
+	// どれかである。
 	Kind string `json:"kind"`
 	// Description は、語の 1 行の説明である。キー、操作の ID、拡張機能のコマンドと操作は、それを定めた所の説明文
 	// （キーの一覧、操作の表、宣言ファイルの description。description の無い拡張機能の操作は「拡張機能 <ID> の<種類>」）で、
 	// それが無い語（本体の Ex コマンド、設定の名前）は、:help でその語を引いたときの 1 行の説明から
-	// Markdown の記号を除いたものである。無ければ空。
+	// Markdown の記号を除いたものである。節では、節の最初の文である。無ければ空。
 	Description string `json:"description,omitempty"`
 	// Keywords は、説明に無い、目的の別の言い方（u の「元に戻す」、yy の「行をコピー」）である。絞り込みで探すために使う
 	// （API 0.48.0。FR-461）。無ければ空。

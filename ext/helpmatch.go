@@ -44,6 +44,8 @@ func (w ListHelpWord) KindLabel() string {
 		return "操作"
 	case HelpKindOperation:
 		return "拡張機能の操作"
+	case HelpKindSection:
+		return "節"
 	}
 	return w.Kind
 }
@@ -53,25 +55,65 @@ func (w ListHelpWord) SearchFields() []string {
 	return append([]string{w.Word, w.KindLabel(), w.Description}, w.Keywords...)
 }
 
-// 一致のよさ。小さいほどよい。
+// 一致のよさ。小さいほどよい。語尾を外した形（helpStems）の一致は、helpMatchStem を足す。打ったとおりの全体と先頭の一致より後ろ、
+// 途中の一致より前に、語尾を外した形の全体の一致が来る（「保存する」では、説明の途中に「保存する」のある設定より :write が先）。
 const (
-	helpMatchWord      = iota // 語そのもの
-	helpMatchWhole            // 大文字と小文字か、先頭の : だけが違う語、説明の文の 1 つ、別の言い方の 1 つの全体
-	helpMatchPrefix           // それらの先頭
-	helpMatchPart             // それらの途中か、種類
-	helpMatchScattered        // 間に他の文字を挟んだ一致
-	helpMatchNone
+	helpMatchWord      = 0 // 語そのもの
+	helpMatchWhole     = 2 // 大文字と小文字か、先頭の : だけが違う語、説明の文の 1 つ、別の言い方の 1 つの全体
+	helpMatchPrefix    = 4 // それらの先頭
+	helpMatchPart      = 6 // それらの途中か、種類
+	helpMatchScattered = 8 // 間に他の文字を挟んだ一致
+	helpMatchStem      = 3
+	helpMatchNone      = 100
 )
 
 // MatchHelpWords は、入力 query に一致する語を、よく一致するものから順に返す。
 //
-// 入力は空白で区切った語の列で、すべてに一致した語だけを残す。大文字を含む入力の語は、大文字と小文字を区別する。
+// 入力は空白で区切った語の列で、すべてに一致した語だけを残す。大文字と小文字は区別しないが、語そのものと一致するものを先にする
+// （Y では、Y のキーが y より先）。
 // 並びは、一致のよさ（語そのもの、全体、先頭、途中、間に他の文字を挟んだもの）の順で、同じなら words の順（本体が、よく使う語を
 // 先に並べる）である。間に他の文字を挟んだ一致は、文字の範囲が入力の 2 倍までのもの（「行消す」と「行を消す」）に限り、
-// ASCII だけの入力の語では説明を探さない。
+// ASCII だけの入力の語では説明を探さない。文書の節は、名前だけで探し、全体が一致しても、ほかの語の途中の一致より後ろに置く。
+//
+// 日本語の動詞は、語尾を外した形でも探す（「保存する」と「保存したい」で「保存」、「行を消したい」で「行を消す」）。
+// 1 つも一致しない「…を…」は、「を」の前と後ろに分けて探し、それでも無ければ「を」の前だけで探す（「マクロを使いたい」で「マクロ」）。
 // 入力が空白だけなら、すべての語を words の順に返す。
 func MatchHelpWords(words []ListHelpWord, query string) []HelpWordMatch {
 	terms := strings.Fields(query)
+	found := matchHelpTerms(words, terms)
+	if len(found) > 0 {
+		return found
+	}
+	var both, objects []string
+	split := false
+	for _, t := range terms {
+		object, verb, ok := strings.Cut(t, "を")
+		if ok = ok && utf8.RuneCountInString(object) > 1; !ok {
+			both, objects = append(both, t), append(objects, t)
+			continue
+		}
+		split = true
+		both, objects = append(both, object), append(objects, object)
+		if verb != "" {
+			both = append(both, verb)
+		}
+	}
+	if !split {
+		return nil
+	}
+	if found = matchHelpTerms(words, both); len(found) > 0 {
+		return found
+	}
+	return matchHelpTerms(words, objects)
+}
+
+// matchHelpTerms は、入力の語の列 terms のすべてに一致する語を、よく一致するものから順に返す。
+func matchHelpTerms(words []ListHelpWord, terms []string) []HelpWordMatch {
+	// forms は、入力の語ごとの、打ったとおりの形と、語尾を外した形である。
+	var forms [][]string
+	for _, t := range terms {
+		forms = append(forms, append([]string{t}, helpStems(t)...))
+	}
 	type scored struct {
 		HelpWordMatch
 		score int
@@ -80,14 +122,26 @@ func MatchHelpWords(words []ListHelpWord, query string) []HelpWordMatch {
 	for i, w := range words {
 		m := scored{HelpWordMatch: HelpWordMatch{Index: i}}
 		fields := w.SearchFields()
+		hays := make([][]rune, len(fields))
+		if len(forms) > 0 {
+			for f, text := range fields {
+				hays[f] = helpRunes(text)
+			}
+			if w.Kind == HelpKindSection {
+				hays[2] = nil // 節の最初の文は、目的と関係の無い語に当たりやすい
+			}
+		}
 		ok := true
-		for _, t := range terms {
-			score, spans := matchHelpTerm(fields, t)
+		for _, t := range forms {
+			score, field, at := matchHelpTerm(fields, hays, t)
 			if ok = score < helpMatchNone; !ok {
 				break
 			}
+			if w.Kind == HelpKindSection {
+				score = max(score, helpMatchPart)
+			}
 			m.score += score
-			m.Spans = append(m.Spans, spans...)
+			m.Spans = append(m.Spans, helpSpans(fields[field], field, at)...)
 		}
 		if ok {
 			found = append(found, m)
@@ -101,47 +155,55 @@ func MatchHelpWords(words []ListHelpWord, query string) []HelpWordMatch {
 	return out
 }
 
-// matchHelpTerm は、入力の語 term の、SearchFields の列 fields の中で最もよい一致と、その範囲を返す。
-func matchHelpTerm(fields []string, term string) (best int, spans []HelpWordSpan) {
+// matchHelpTerm は、入力の語の形 forms（最初が打ったとおりの形）の、文字列の列 fields（小文字にしたものが hays）の中で最もよい一致の、
+// よさと、文字列の添字と、一致した文字の添字を返す。
+func matchHelpTerm(fields []string, hays [][]rune, forms []string) (best, field int, at []int) {
 	best = helpMatchNone
-	exact := strings.ContainsFunc(term, unicode.IsUpper)
-	if fields[0] == term {
-		return helpMatchWord, []HelpWordSpan{{End: len(term)}}
-	}
-	needle := helpRunes(term, !exact)
-	for f, text := range fields {
-		hay := helpRunes(text, !exact)
-		score, from, to := helpMatchNone, 0, 0
-		// 同じ文字列の中でも、文の先頭の一致を、途中の一致より優先する。
-		for i := 0; i+len(needle) <= len(hay); i++ {
-			if !slices.Equal(hay[i:i+len(needle)], needle) {
-				continue
-			}
-			if s := helpMatchPlace(f, hay, i, i+len(needle)); s < score {
-				score, from, to = s, i, i+len(needle)
+	needles := make([][]rune, len(forms))
+	for n, form := range forms {
+		needles[n] = helpRunes(form)
+		if n == 0 && fields[0] == form {
+			return helpMatchWord, 0, helpRange(0, len(needles[0]))
+		}
+		for f, hay := range hays {
+			// 同じ文字列の中でも、文の先頭の一致を、途中の一致より優先する。
+			for i := 0; i+len(needles[n]) <= len(hay); i++ {
+				if !slices.Equal(hay[i:i+len(needles[n])], needles[n]) {
+					continue
+				}
+				score := helpMatchPlace(f, hay, i, i+len(needles[n]))
+				if n > 0 {
+					score += helpMatchStem
+				}
+				if score < best {
+					best, field, at = score, f, helpRange(i, i+len(needles[n]))
+				}
 			}
 		}
-		if score < best {
-			best, spans = score, []HelpWordSpan{{Field: f, Start: helpOffset(text, from), End: helpOffset(text, to)}}
-		}
 	}
-	if best < helpMatchNone || len(needle) < 2 {
-		return best, spans
+	if best < helpMatchNone {
+		return best, field, at
 	}
-	ascii := !strings.ContainsFunc(term, func(r rune) bool { return r >= utf8.RuneSelf })
-	for f, text := range fields {
-		if f == 2 && ascii {
-			// 説明の中に並ぶキーの名前（zb、zt、zz）を、綴りを間違えた語（zzzz）に当てない。
+	for n, needle := range needles {
+		if len(needle) < 2 || n > 0 && forms[n] == helpBareVerb(forms[0]) {
+			// 辞書の形の最後の 1 文字を外した形（元に戻）は、短くなった分だけ離れた文字に当たりやすい（元の場所に戻る）。
 			continue
 		}
-		if at := scatteredRunes(helpRunes(text, !exact), needle); at != nil {
-			for _, i := range at {
-				spans = append(spans, HelpWordSpan{Field: f, Start: helpOffset(text, i), End: helpOffset(text, i+1)})
+		ascii := !strings.ContainsFunc(forms[n], func(r rune) bool { return r >= utf8.RuneSelf })
+		for f, hay := range hays {
+			if f == 2 && ascii {
+				// 説明の中に並ぶキーの名前（zb、zt、zz）を、綴りを間違えた語（zzzz）に当てない。
+				continue
 			}
-			return helpMatchScattered, spans
+			if at := scatteredRunes(hay, needle); at != nil {
+				if n > 0 {
+					return helpMatchScattered + helpMatchStem, f, at
+				}
+				return helpMatchScattered, f, at
+			}
 		}
 	}
-	return helpMatchNone, nil
+	return helpMatchNone, 0, nil
 }
 
 // helpMatchPlace は、SearchFields の field 番目の文字列 hay の [from, to) の一致のよさを返す。
@@ -192,23 +254,107 @@ func scatteredRunes(hay, needle []rune) []int {
 	return best
 }
 
-// helpRunes は、s の文字の列を返す。fold なら小文字にする。文字の数は変わらない。
-func helpRunes(s string, fold bool) []rune {
-	rs := []rune(s)
-	if fold {
-		for i, r := range rs {
-			rs[i] = unicode.ToLower(r)
+// 語尾を外す規則（helpStems）の語尾。長いものから順に比べ、最初に合ったものだけを外す。
+var (
+	// helpAskTails は、やり方を尋ねる形（「保存する方法」「行を消すには」「閉じ方」）と、移る先に付ける「行く」の終わりである。
+	helpAskTails = []string{"やり方", "方法", "仕方", "方", "には", "とき", "こと", "行く", "？", "?"}
+	// helpSuruTails は、名詞に「する」を付けた動詞の活用である。
+	helpSuruTails = []string{"したいです", "しました", "したい", "します", "しない", "する", "した", "して", "しろ", "せよ"}
+	// helpVerbTails は、ほかの動詞の活用である。
+	helpVerbTails = []string{"たいです", "ました", "たい", "ます", "ない", "って", "った", "んで", "んだ", "いて", "いた", "て", "た"}
+)
+
+// helpStems は、入力の語 term から、日本語の動詞の語尾を外した形を返す。もとの形は含めない。
+//
+//   - やり方を尋ねる終わりを外す（保存する方法 → 保存する）
+//   - 「する」の活用を外す（保存したい → 保存）
+//   - ほかの動詞の活用を外し、送り仮名を 1 文字外した形も足す（行を消したい → 行を消し、行を消）
+//   - 辞書の形の最後の 1 文字を外す（貼り付ける → 貼り付け）
+//
+// 1 文字になる形は、漢字だけを残す（消したい → 消）。
+func helpStems(term string) []string {
+	var out []string
+	add := func(s string) {
+		rs := []rune(s)
+		if s != term && !slices.Contains(out, s) && (len(rs) > 1 || len(rs) == 1 && unicode.Is(unicode.Han, rs[0])) {
+			out = append(out, s)
 		}
+	}
+	cut := func(s string, tails []string) (string, bool) {
+		for _, t := range tails {
+			if rest, ok := strings.CutSuffix(s, t); ok {
+				return rest, true
+			}
+		}
+		return s, false
+	}
+	base := term
+	for {
+		rest, ok := cut(base, helpAskTails)
+		if !ok || rest == "" {
+			break
+		}
+		base = rest
+		add(base)
+	}
+	if rest, ok := cut(base, helpSuruTails); ok {
+		add(strings.TrimSuffix(rest, "を"))
+	}
+	if rest, ok := cut(base, helpVerbTails); ok {
+		add(rest)
+		if r, size := utf8.DecodeLastRuneInString(rest); unicode.Is(unicode.Hiragana, r) {
+			add(rest[:len(rest)-size])
+		}
+	}
+	add(helpBareVerb(base))
+	return out
+}
+
+// helpBareVerb は、辞書の形の動詞 s の最後の 1 文字を外した形を返す。動詞の終わりの文字でないか、残りが 1 文字なら、s をそのまま返す。
+func helpBareVerb(s string) string {
+	r, size := utf8.DecodeLastRuneInString(s)
+	if rest := s[:len(s)-size]; strings.ContainsRune("うくぐすつぬぶむる", r) && utf8.RuneCountInString(rest) > 1 {
+		return rest
+	}
+	return s
+}
+
+// helpRunes は、s を小文字にした文字の列を返す。文字の数は変わらない。
+func helpRunes(s string) []rune {
+	rs := []rune(s)
+	for i, r := range rs {
+		rs[i] = unicode.ToLower(r)
 	}
 	return rs
 }
 
-// helpOffset は、s の n 番目の文字のバイトの位置を返す。
-func helpOffset(s string, n int) int {
-	off := 0
-	for range n {
-		_, size := utf8.DecodeRuneInString(s[off:])
-		off += size
+// helpRange は、from から to の手前までの整数の列を返す。
+func helpRange(from, to int) []int {
+	out := make([]int, 0, to-from)
+	for i := from; i < to; i++ {
+		out = append(out, i)
 	}
-	return off
+	return out
+}
+
+// helpSpans は、SearchFields の field 番目の文字列 text の、文字の添字の列 at（昇順）を、続くものをまとめたバイトの範囲にする。
+func helpSpans(text string, field int, at []int) []HelpWordSpan {
+	var out []HelpWordSpan
+	n, k := 0, 0
+	for i, r := range text {
+		if k == len(at) {
+			break
+		}
+		if n == at[k] {
+			end := min(i+utf8.RuneLen(r), len(text))
+			if last := len(out) - 1; last >= 0 && out[last].End == i {
+				out[last].End = end
+			} else {
+				out = append(out, HelpWordSpan{Field: field, Start: i, End: end})
+			}
+			k++
+		}
+		n++
+	}
+	return out
 }

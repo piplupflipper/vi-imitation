@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
 	"github.com/piplupflipper/vi-imitation/internal/complete"
@@ -557,6 +558,8 @@ func (e *Editor) completionExtArgs(id, word string) (items []string, ok bool) {
 		lw := strings.ToLower(word)
 		for _, w := range e.helpWordList() {
 			switch {
+			case w.Kind == ext.HelpKindSection:
+				// 節の名前は空白を含むことがあり、語を 1 つずつ補う <Tab> では補えない。
 			case strings.HasPrefix(w.Word, word):
 				head = append(head, w.Word)
 			case strings.Contains(strings.ToLower(w.Word), lw):

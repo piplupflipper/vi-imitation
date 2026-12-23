@@ -1377,6 +1377,7 @@ func newSentences(ss []string, desc string) []string {
 //   - Ex コマンド: 本体の Ex コマンド、別名、拡張機能のコマンド
 //   - 設定の名前: 実行中に変えられる設定の表（internal/option）の名前と、設定ファイルの最上位の項目の名前
 //   - 操作の ID: 設定の keymap に書ける操作の ID と、拡張機能のオペレーター、モーション、テキストオブジェクトの ID
+//   - 節: docs/usage.md の節の名前（helpSections）
 //
 // 説明は、その語の説明の画面（helpEntries）の 1 行の説明と同じである。キーでは、モードごとの説明にモードの文字を添えて 1 行に並べる。
 // 並びは sortHelpWords、目的の別の言い方は helpKeywords が決める（helplist.go）。
@@ -1430,6 +1431,12 @@ func (e *Editor) listHelpWords() []ext.ListHelpWord {
 			add(o.id, ext.HelpKindAction, o.desc)
 		default:
 			add(o.id, ext.HelpKindOperation, o.desc)
+		}
+	}
+	for _, w := range s.helpSections() {
+		if !seen[w.Word] {
+			seen[w.Word] = true
+			out = append(out, w)
 		}
 	}
 	out = e.remapHelpWords(out)

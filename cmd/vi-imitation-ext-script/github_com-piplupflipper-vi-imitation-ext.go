@@ -66,6 +66,7 @@ func init() {
 		"HelpKindKey":                   reflect.ValueOf(constant.MakeFromLiteral("\"key\"", token.STRING, 0)),
 		"HelpKindOperation":             reflect.ValueOf(constant.MakeFromLiteral("\"operation\"", token.STRING, 0)),
 		"HelpKindOption":                reflect.ValueOf(constant.MakeFromLiteral("\"option\"", token.STRING, 0)),
+		"HelpKindSection":               reflect.ValueOf(constant.MakeFromLiteral("\"section\"", token.STRING, 0)),
 		"IsCompletionWordRune":          reflect.ValueOf(ext.IsCompletionWordRune),
 		"IsHexColor":                    reflect.ValueOf(ext.IsHexColor),
 		"JoinViewText":                  reflect.ValueOf(ext.JoinViewText),

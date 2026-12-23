@@ -33,8 +33,6 @@ type pendingQuery struct {
 	d *command.Deferred
 	// client は、問い合わせを始めた client である。結果はこの client の状態で扱う（applyDeferred。基本設計 1.2）。
 	client *clientView
-	// help は、語の一覧を開く :help（helpListAction）の語である。ほかの問い合わせでは nil である。
-	help *string
 }
 
 // openRequest は、command/execute の結果の Open のうち、Feed が戻ってから行うものである。
@@ -332,18 +330,12 @@ func (e *Editor) applyDeferred(p *pendingQuery, r *exthost.QueryResult) {
 		return
 	}
 	if r.Err != nil {
-		switch {
-		case errors.Is(r.Err, context.Canceled):
-		case p.help != nil:
-			// 語の一覧を開けなかった :help は、代わりに目次か語の説明を出す（helpListAction と同じ）。
-			e.noteHelpListFailed(*p.help, r.Err)
-			if err := e.openHelp(*p.help); err != nil {
-				e.showError(err)
+		if !errors.Is(r.Err, context.Canceled) {
+			if e.host.Withheld(p.bs.id) {
+				e.showError(e.errWithheld(p.bs.id, editcmd.Ref{Extension: r.Extension, ID: r.Method}))
+			} else {
+				e.showError(errExtension(editcmd.Ref{Extension: r.Extension, ID: r.Method}, r.Err))
 			}
-		case e.host.Withheld(p.bs.id):
-			e.showError(e.errWithheld(p.bs.id, editcmd.Ref{Extension: r.Extension, ID: r.Method}))
-		default:
-			e.showError(errExtension(editcmd.Ref{Extension: r.Extension, ID: r.Method}, r.Err))
 		}
 		return
 	}

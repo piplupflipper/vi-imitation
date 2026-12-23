@@ -47,6 +47,8 @@ type execGrant struct {
 	selection uint64
 	// client は、選んだ client である。実行はこの client で行う。
 	client *clientView
+	// helpBack は、選んだ一覧の floatState.helpBack である。
+	helpBack []helpVisit
 }
 
 // grantExecute は、拡張機能 extID のポップアップで利用者が項目を選んだことを覚え、view/select に付ける選択の番号を返す。
@@ -123,7 +125,7 @@ func (e *Editor) editorExecuteRequest(ev *exthost.EditorExecuteRequest) {
 	}
 	// 実行は操作中の client として行う（キーを打ったのと同じ）。終わった後も、その client を操作中のままにする。
 	e.useClient(g.client)
-	e.editorExecute(p)
+	e.editorExecute(p, g.helpBack)
 	e.afterKey()
 }
 
@@ -166,9 +168,9 @@ func (e *Editor) keyRowOf(label string) (keyRow, error) {
 // どれもマクロに記録しない（選んだ <CR> が記録されている）。ドットリピートの値は、Keys と Command では打ったときと同じく替わる。
 //
 // req: FR-107, FR-148
-func (e *Editor) editorExecute(p ext.EditorExecuteParams) {
+func (e *Editor) editorExecute(p ext.EditorExecuteParams, back []helpVisit) {
 	if p.Help != "" {
-		if err := e.openListedHelp(p.Help); err != nil {
+		if err := e.openListedHelp(p.Help, back); err != nil {
 			e.showError(err)
 		}
 		return

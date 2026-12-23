@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/docs"
+	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
@@ -56,6 +57,9 @@ func TestHelpPages(t *testing.T) {
 			t.Errorf("help words = %d", len(words))
 		}
 		for _, w := range words {
+			if w.Kind == ext.HelpKindSection {
+				continue // 語の説明でなく節を開く（TestListedHelpPage）
+			}
 			p, ok := h.e.helpPage(w.Word)
 			if !ok || len(p.entries) == 0 {
 				t.Errorf("%s: 説明の画面が無い（%+v）", w.Word, p)

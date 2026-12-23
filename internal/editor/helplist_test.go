@@ -169,7 +169,7 @@ func TestHelpListOrder(t *testing.T) {
 				t.Errorf("%d 番目の語 = %q, want %q", i, words[i], w)
 			}
 		}
-		if got := strings.Join(kinds, " "); got != "key command option action operation" {
+		if got := strings.Join(kinds, " "); got != "key command option action operation section" {
 			t.Errorf("種類の順 = %q", got)
 		}
 		for w := range helpKeywords {
@@ -199,6 +199,23 @@ func TestHelpPurposes(t *testing.T) {
 			"定義へ移る": "<C-]>", "使っている場所": "<Space>lr", "名前を変える": "<Space>ln", "整形": "gq", "コメント": "gcc", "エラーの一覧": "<Space>le",
 			"全選択": "<Space>a", "先頭へ移動": "gg", "行の最後": "$", "次のタブ": "<Tab>", "前の場所に戻る": "<C-o>", "画面を分割": ":tab.split",
 			"括弧で囲む": "sa", "大文字": "gU", "キーの割り当て": ":keys", "ブレークポイント": "<Space>db", "差分": "<Space>gd", "マクロ": "q",
+			// 動詞の活用
+			"保存する": ":write", "保存したい": ":write", "保存する方法": ":write", "削除する": "dd", "コピーする": "yy", "コピーしたい": "yy",
+			"貼り付ける": "p", "貼り付けたい": "p", "置換する": ":substitute", "終了する": ":quit", "終わりたい": ":quit", "選択する": "v",
+			"分割する": ":tab.split", "行を消したい": "dd", "行を消すには": "dd", "元に戻したい": "u", "検索したい": "/", "閉じたい": ":quit",
+			// ひらがなと、表記の揺れ
+			"もどす": "u", "もとに戻す": "u", "ほぞん": ":write", "けす": "dd", "貼りつけ": "p", "張り付け": "p", "さがす": "/", "1 行消す": "dd",
+			// ほかの言い方
+			"繰り返し": ".", "行の結合": "J", "コメント解除": "gcc", "消去": "dd", "行を複製": "yy", "強制終了": ":quit", "すべて置換": ":substitute",
+			"文字列を検索": "/", "リロード": ":edit", "再読み込み": ":edit", "定義元": "<C-]>", "関数を探す": "<Space>ls", "ステップ実行": "<Space>dn",
+			"次のファイル": "<Tab>", "挿入モード": "i", "ファイルを検索": "<Space>ff", "空行": "o",
+			// 英語。大文字と小文字は区別しない
+			"save": ":write", "Save": ":write", "exit": ":quit", "close": ":quit", "copy": "yy", "Copy": "yy", "paste": "p", "cut": "dd",
+			"replace": ":substitute", "undo": "u", "Undo": "u", "redo": "<C-r>", "search": "/", "find": "/",
+			// 全体では一致しない文
+			"マクロを使いたい": "q", "タブを移動": ":tabmove", "使っている場所を探す": "<Space>lr", "閉じ方": ":quit", "最後の行へ行く": "G",
+			// 文書の節
+			"言語サーバー": "言語を足し、言語サーバーを mise で入れる",
 		} {
 			var top []string
 			for _, m := range ext.MatchHelpWords(ws, query) {
@@ -210,6 +227,39 @@ func TestHelpPurposes(t *testing.T) {
 				t.Errorf("%s: %q, want %q", query, top, want)
 			}
 		}
+		// 節は、その名前で絞れば一覧に残るが、打つ前の一覧とほかの語の後ろに置く。
+		for query, section := range map[string]string{"デバッグ": "DAP によるデバッグ", "履歴": "コマンドラインと検索の入力の履歴"} {
+			ms := ext.MatchHelpWords(ws, query)
+			i := slices.IndexFunc(ms, func(m ext.HelpWordMatch) bool { return ws[m.Index].Word == section })
+			if i < 0 || ws[ms[0].Index].Kind == ext.HelpKindSection {
+				t.Errorf("%s: %s は %d 番目で、先頭は %s", query, section, i, ws[ms[0].Index].Word)
+			}
+		}
+		// 大文字のキーは、その大文字を打つと、小文字のキーより先に出る。
+		for _, key := range []string{"Y", "D", "U", "y"} {
+			if ms := ext.MatchHelpWords(ws, key); ws[ms[0].Index].Word != key {
+				t.Errorf("%s: 先頭が %s", key, ws[ms[0].Index].Word)
+			}
+		}
+	})
+}
+
+// :help {語} は、節の名前と拡張機能の名前では節を、コマンドの名前の初めの部分では説明を直に開き、節の名前や本文の一部に含まれるだけの
+// 語では一覧を開く。候補の無い語は、文書の中を探す。
+//
+// req: FR-461
+func TestWantsHelpList(t *testing.T) {
+	h := start(t, Config{Extensions: standardManifests(t)})
+	h.e.do(func() {
+		for word, want := range map[string]bool{
+			"": true, "言語サーバー": true, "close": true, "find": true, "保存する": true, "Undo": true, "デバッグ": true,
+			"配色": false, "長い行の折り返し": false, "lsp": false, "LSP": false, "git": false, "dap": false, "finder": false,
+			"U": false, "u": false, "dd": false, "reg": false, "wrap": false, "目次": false, "registers.historySize": false, "L": false, "zzzz": false,
+		} {
+			if got := h.e.wantsHelpList(word); got != want {
+				t.Errorf("%q: %v, want %v", word, got, want)
+			}
+		}
 	})
 }
 
@@ -218,8 +268,11 @@ func TestHelpPurposes(t *testing.T) {
 // req: FR-461
 func TestHelpListRemapped(t *testing.T) {
 	h := start(t, Config{
-		Keymap:        map[string]map[string]string{"normal": {"u": "dd", "s": "xi", ",w": ":w<CR>"}},
-		KeymapActions: map[string]map[string]string{"normal": {"U": "undo", "X": "delete"}},
+		Keymap: map[string]map[string]string{"normal": {"u": "dd", "s": "xi", ",w": ":w<CR>", "c": `"_c`}},
+		KeymapActions: map[string]map[string]string{
+			"normal": {"U": "undo", "X": "delete"},
+			"visual": {",D": "delete-lines", ",o": "visual-swap"},
+		},
 	})
 	h.e.do(func() {
 		ws := h.e.helpWordList()
@@ -234,6 +287,8 @@ func TestHelpListRemapped(t *testing.T) {
 			"XX": "行を消す（n、設定）",
 			",w": "→ :w<CR>（n、設定）",
 			"dd": "行を消す（n）",
+			"c":  "消して入力する（nv）",
+			",D": "選んだ行を消す（v、設定）",
 			"sa": "対象を {文字} で囲む（sa{対象}{文字}）（n）（設定の keymap が優先で、効かない）",
 		} {
 			if got[word].Description != want || got[word].Kind != ext.HelpKindKey {
@@ -243,7 +298,11 @@ func TestHelpListRemapped(t *testing.T) {
 				t.Errorf("%s: 説明が無い", word)
 			}
 		}
-		for query, want := range map[string]string{"元に戻す": "U", "括弧で囲む": "", "行を切り取る": "dd XX", "切り取り": "d X"} {
+		for query, want := range map[string]string{
+			"元に戻す": "U", "括弧で囲む": "", "行を切り取る": "dd XX", "切り取り": "d X", "書き換える": "c cc ciw ci( ci\"",
+			// D と o の言い方は、ノーマルモードの操作のものなので、ビジュアルモードの操作を割り当てたキーには付けない。
+			"行末まで削除": "D", "新しい行": "o",
+		} {
 			var words []string
 			for _, m := range ext.MatchHelpWords(ws, query) {
 				words = append(words, ws[m.Index].Word)
@@ -268,12 +327,18 @@ func TestListedHelpPage(t *testing.T) {
 				t.Errorf("%s: 説明が無い", w.Word)
 				continue
 			}
+			if w.Kind == ext.HelpKindSection {
+				if p.doc == nil || p.title != w.Word {
+					t.Errorf("%s: 節でなく %q が開く", w.Word, p.title)
+				}
+				continue
+			}
 			// キーの説明は、モードごとの説明を 。 でつないだものなので、画面の先頭の説明を含むことを見る。
 			if desc := helpPlain(p.entries[0].desc); !strings.Contains(w.Description, desc) && w.Kind != ext.HelpKindKey {
 				t.Errorf("%s: 一覧の説明 %q, 先頭の説明 %q", w.Word, w.Description, desc)
 			}
 		}
-		if err := h.e.openListedHelp("undo"); err != nil {
+		if err := h.e.openListedHelp("undo", nil); err != nil {
 			t.Fatal(err)
 		}
 	})
