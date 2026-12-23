@@ -158,6 +158,10 @@ type floatState struct {
 	scratch bool
 	// closeOnQ は、ノーマルモードの q でも閉じること（ヘルプとキーの一覧。FR-457）を表す（floatKey）。
 	closeOnQ bool
+	// grouped は、見出しで分けたキーの一覧（FR-463）であることを表し、groupedLine は、前のキーを処理した後のカーソルの行である
+	// （revealHeading。keylist.go）。
+	grouped     bool
+	groupedLine int
 	// diagnostic は、カーソルが止まったときに出した診断のポップアップ（diagpopup.go。FR-171）であることを表す。
 	// ペインの部品の client のキーで閉じる（paneInput）。
 	diagnostic bool
@@ -1066,10 +1070,15 @@ func (e *Editor) flushViewNotify(f *floatState) {
 // afterFloatKey は、キーを処理した後に、入力の行（ファインダーの入力の行を含む）の中身が変わっていれば、
 // 番号（floatState.inputSeq）を 1 つ進めて input/change で知らせる（FR-72、FR-106）。
 // ファインダーの一覧は後から view/update で届くので、ここでは待たない（FR-17 の期限の対象にしない）。
+// 見出しで分けたキーの一覧では、移った先の見出しを窓に入れる（revealHeading）。
 //
 // req: FR-106
 func (e *Editor) afterFloatKey() {
 	f := e.float
+	if f != nil && f.grouped && f.focused {
+		e.revealHeading(f)
+		return
+	}
 	if f == nil || (f.kind != floatInput && f.kind != floatFinder && f.kind != floatConsole) || !slices.Contains(e.bufs, f.bs) {
 		return
 	}

@@ -60,7 +60,7 @@ func TestSelectAllDefaultKey(t *testing.T) {
 	}
 	h.keys("<Esc>:keys<CR>")
 	h.settle()
-	if _, text := h.listText(); !strings.Contains(text, "\n<Space>a ") {
+	if _, text := h.listText(); !strings.Contains(text, "\n  <Space>a ") {
 		t.Errorf(":keys lacks <Space>a:\n%s", text)
 	}
 }
