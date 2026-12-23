@@ -1,11 +1,14 @@
 package editor
 
 import (
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/exthost"
+	"github.com/piplupflipper/vi-imitation/internal/fold"
 	"github.com/piplupflipper/vi-imitation/internal/option"
 )
 
@@ -111,6 +114,10 @@ func TestFoldShiftsWithEdits(t *testing.T) {
 		{"中の行をすべて消す", ":4,6d<CR>", ".....", ""},
 		{"最後の行を消す", ":6d<CR>", "..#--..", ""},
 		{"すぐ下に行を足す", "7GOx<Esc>", "..#---...", "..#---.."},
+		{"最後の行の行末から行を足す", "6Gox<Esc>", "..#---...", "..#---.."},
+		{"最後の行の下に貼る", "6Gp", "..#---...", "..#---.."},
+		{"最後の行の途中で行を分ける", "6Gi<CR><Esc>", "..#----..", "..#---.."},
+		{"最後の行の前の行の行末から行を足す", "5Gox<Esc>", "..#----..", "..#---.."},
 		{"後の行を消す", "7Gdd", "..#---.", "..#---.."},
 		{"範囲の全体を消す", ":3,6d<CR>", "....", ""},
 		{"範囲を含む行を消す", ":2,7d<CR>", "..", ""},
@@ -145,6 +152,252 @@ func TestFoldShiftsInMacro(t *testing.T) {
 	h.settle()
 	if got := h.cursor(); got != (buffer.Position{Line: 6}) {
 		t.Errorf("カーソル = %+v, want 6:0", got)
+	}
+	h.checkFold("マクロの後", "..#---..")
+}
+
+// foldFuncs は、閉じた範囲を消したときの引き継ぎを確かめるテキストである。f、g、h の 3 つの関数が並ぶ。
+const foldFuncs = "top\n\nf {\n1\n2\n}\n\ng {\n3\n4\n}\n\nh {\n5\n6\n}\nend\n"
+
+// foldBraces は、カーソルのあるバッファの "{" で終わる行から "}" の行までの範囲を、今の版の一覧にして送る。
+func (h *harness) foldBraces() {
+	h.settle()
+	h.e.do(func() {
+		b := h.e.cur.buf
+		var rs []ext.FoldRange
+		for l, start := 0, 0; l < b.LineCount(); l++ {
+			if strings.HasSuffix(b.Line(l), "{") {
+				start = l
+			} else if b.Line(l) == "}" {
+				rs = append(rs, ext.FoldRange{StartLine: start, EndLine: l + 1})
+			}
+		}
+		h.e.setFolds("x", ext.FoldSetParams{Buffer: h.e.cur.id, Version: ext.Version(b.Version()), Folds: rs})
+	})
+}
+
+// edit は、カーソルのあるバッファの start から end までを、利用者の操作でない 1 つの編集で text に置き換える。
+func (h *harness) edit(start, end buffer.Position, text string) {
+	h.t.Helper()
+	h.settle()
+	h.e.do(func() {
+		bs := h.e.cur
+		ed := buffer.Edit{Range: buffer.Range{Start: start, End: end}, Text: text}
+		ch, err := bs.buf.Apply(buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{ed}})
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		h.e.commitChange(bs, ch)
+	})
+}
+
+// 閉じた範囲を消すと、同じ行へ来た下の範囲には開閉を引き継がない。中の行を置き換えて空になった範囲は、次の一覧で同じ行から始まれば引き継ぐ。
+// 1 つの編集で複数の範囲をまとめて置き換えたときは、後ろの範囲の状態を先頭の範囲に引き継がない。
+//
+// req: FR-464
+func TestFoldInheritsOnlySameRange(t *testing.T) {
+	at := func(l, b int) buffer.Position { return buffer.Position{Line: l, Byte: b} }
+	for _, tc := range []struct {
+		name, closeKeys string
+		change          func(h *harness)
+		before, after   string // 次の一覧が届く前と後の見え方
+	}{
+		{"閉じた関数を外から消して読み直す", "3Gzc", func(h *harness) {
+			h.t.Helper()
+			var path string
+			h.e.do(func() { path = h.e.cur.path })
+			if err := os.WriteFile(path, []byte(strings.Replace(foldFuncs, "f {\n1\n2\n}\n\n", "", 1)), 0o600); err != nil {
+				h.t.Fatal(err)
+			}
+			h.keys(":e!<CR>")
+		}, "............", "............"},
+		{"閉じた関数を消して戻す", "3Gzc", func(h *harness) { h.keys(":3,7d<CR>uG") }, ".................", "................."},
+		{"閉じた関数を消す", "3Gzc", func(h *harness) { h.keys(":3,7d<CR>G") }, "............", "............"},
+		{
+			"閉じた関数の前の行から消す", "3Gzc",
+			func(h *harness) { h.edit(at(1, 0), at(7, 0), "\n") }, "............", "............",
+		},
+		{
+			"閉じた関数の本体から次の関数の最初の行の途中までを消す", "3Gzc",
+			func(h *harness) { h.edit(at(2, 3), at(7, 3), "") }, "............", "............",
+		},
+		{
+			"本体を置き換える", "3Gzc",
+			func(h *harness) { h.edit(at(2, 3), at(5, 1), "\n9\n}") }, "..#--...........", "..#--...........",
+		},
+		{
+			"関数と次の空行をまとめて置き換え、範囲が空になる", "3Gzc",
+			func(h *harness) { h.edit(at(2, 0), at(7, 0), "f {\n8\n9\n}\n\n") }, ".................", "..#---...........",
+		},
+		{
+			"f から末尾までを置き換える", "13Gzc",
+			func(h *harness) {
+				h.edit(at(2, 0), at(16, 3), strings.Replace(foldFuncs[5:len(foldFuncs)-1], "1", "9", 1))
+			},
+			".................", ".................",
+		},
+		{
+			"f の途中から末尾までを置き換える", "13Gzc",
+			func(h *harness) {
+				h.edit(at(2, 1), at(16, 3), strings.Replace(foldFuncs[6:len(foldFuncs)-1], "1", "9", 1))
+			},
+			".................", ".................",
+		},
+		{
+			"f の前から h の最後の行までを置き換える", "13Gzc",
+			func(h *harness) {
+				h.edit(at(0, 0), at(15, 1), strings.Replace(foldFuncs[:len(foldFuncs)-5], "1", "9", 1))
+			},
+			".................", ".................",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := mouseStart(t, Config{}, map[string]string{"a.txt": foldFuncs}, "a.txt")
+			h.foldBraces()
+			h.keys(tc.closeKeys + "G")
+			h.settle()
+			if !strings.Contains(h.foldMask(), "#---") {
+				t.Fatalf("閉じていない: %s", h.foldMask())
+			}
+			tc.change(h)
+			h.checkFold("一覧が届く前", tc.before)
+			h.foldBraces()
+			h.checkFold("一覧が届いた後", tc.after)
+		})
+	}
+	// 空行を挟まずに並ぶ関数で、閉じた関数を消してすぐに戻す（PR #774 のレビューの再現）。
+	h := mouseStart(t, Config{}, map[string]string{"a.txt": "a\nb\nf {\n1\n2\n}\ng {\n3\n4\n}\nc\n"}, "a.txt")
+	h.foldBraces()
+	h.keys("3GzcG:3,6d<CR>uG")
+	h.foldBraces()
+	h.checkFold(":3,6d<CR>u", "...........")
+}
+
+// 編集より前の版で作った一覧も、範囲の最後の行の行末から足した行を範囲に入れない。折り返さない塊のずらし方は変えない。
+//
+// req: FR-464, FR-388
+func TestFoldOldListAfterAppend(t *testing.T) {
+	h := mouseStart(t, Config{}, map[string]string{"a.txt": "a\nf {\n1\n}\nz\n"}, "a.txt")
+	old := h.version()
+	h.setNoWrap(old, nil, ext.NoWrapRegion{StartLine: 1, EndLine: 4})
+	h.keys("4Gonew<Esc>gg")
+	h.settle()
+	h.setFold(old, ext.FoldRange{StartLine: 1, EndLine: 4})
+	h.keys("zM")
+	h.checkFold("前の版の一覧", ".#--..")
+	h.e.do(func() {
+		if b := h.e.cur.noWrapLayers["x"][0]; b.Start != 1 || b.End != 5 {
+			t.Errorf("折り返さない塊 = [%d, %d), want [1, 5)", b.Start, b.End)
+		}
+	})
+}
+
+// カーソルの行もテキストも変わらなくても、開閉で行の高さが変われば、カーソルが表示領域に入るように最初の行を決め直す。
+//
+// req: FR-465
+func TestFoldOpenKeepsCursorVisible(t *testing.T) {
+	h := mouseStart(t, Config{}, map[string]string{"a.txt": strings.Repeat("x\n", 40)}, "a.txt")
+	h.setFold(h.version(), ext.FoldRange{StartLine: 0, EndLine: 30})
+	h.keys("zM5j")
+	h.settle()
+	h.e.do(h.e.render) // 閉じたままの画面を、カーソルが動いた後に 1 回は描く
+	h.keys("zR")
+	h.settle()
+	h.e.do(func() {
+		r, l := h.e.renderer, h.e.cur.state.Cursor().Line
+		if l != 34 || l < r.Top() || l >= r.Botline() {
+			t.Errorf("カーソルの行 %d が表示領域 [%d, %d) の外にある", l, r.Top(), r.Botline())
+		}
+	})
+}
+
+// 拡張機能へ送らなくなったバッファ（不正な UTF-8 を入れた）と、名前の無い空のバッファを :e で使い回したバッファでは、範囲を消す。
+// 送っていない間に届いた一覧は捨てる。
+//
+// req: FR-464
+func TestFoldWithheldAndReplaced(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "a\nb\nc\nd\n"})
+	empty := func(h *harness, what string) {
+		t.Helper()
+		h.e.do(func() {
+			if !h.e.cur.folds.Empty() {
+				t.Errorf("%s: 範囲が残っている", what)
+			}
+		})
+	}
+	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
+	h.settle()
+	h.setFold(h.version(), ext.FoldRange{StartLine: 0, EndLine: 3})
+	h.keys("zc")
+	h.checkFold("閉じた後", "#--.")
+	setLinewiseRegister(h, 'a', "\xff")
+	h.keys(`G"ap`)
+	h.settle()
+	empty(h, "送らなくなった後")
+	h.setFold(h.version(), ext.FoldRange{StartLine: 0, EndLine: 3})
+	empty(h, "送っていない間に届いた一覧")
+
+	r := start(t, Config{WorkDir: dir})
+	r.settle()
+	var id ext.BufferID
+	r.e.do(func() {
+		id = r.e.cur.id
+		r.e.cur.folds = &fold.Table{}
+		r.e.cur.folds.Set("x", []fold.Span{{Start: 0, End: 3}}, 4)
+	})
+	r.keys(":e a.txt<CR>")
+	r.settle()
+	r.e.do(func() {
+		if r.e.cur.id != id {
+			t.Fatalf("空のバッファを使い回していない（%d から %d）", id, r.e.cur.id)
+		}
+	})
+	empty(r, ":e で読み込んだ後")
+}
+
+// 取っておくイベントが上限を超えたら、fold/set も古いものから捨てる。
+//
+// req: FR-464
+func TestFoldHoldLimit(t *testing.T) {
+	h := start(t, Config{Host: exthost.Config{MaxQueuedEvents: 2}})
+	h.e.do(func() {
+		for v := range ext.Version(4) {
+			h.e.hold(&exthost.FoldSet{Extension: "x", Params: ext.FoldSetParams{Version: v}})
+		}
+		if len(h.e.held) != 2 || h.e.held[0].(*exthost.FoldSet).Params.Version != 2 {
+			t.Errorf("取っておいたイベント = %d 件, want 版 2 と 3 の 2 件", len(h.e.held))
+		}
+		h.e.held = nil
+	})
+}
+
+// 行を折り返さない窓の横のホイールは、見えている行のうち閉じた行を除いた最も長い行までしか送らず、閉じた範囲より下の見えている行も数える。
+//
+// req: FR-465
+func TestFoldWheelHorizontal(t *testing.T) {
+	left := func(h *harness) (l int) {
+		h.e.do(func() { l = h.e.renderer.Left() })
+		return l
+	}
+	// 残る行が最も長い。1 行目（20 文字）の最後の列までしか送らない。
+	h := mouseStart(t, Config{}, map[string]string{"a.txt": strings.Repeat("a", 20) + "\n" + strings.Repeat("f", 90) + "\n1\n}\n"}, "a.txt")
+	h.setFold(h.version(), ext.FoldRange{StartLine: 1, EndLine: 4})
+	h.keys("zM")
+	h.settle()
+	for range 20 {
+		h.mouse("<ScrollWheelRight>", 1, 3)
+	}
+	if got := left(h); got != 19 {
+		t.Errorf("閉じた行が最も長いときの左の端 = %d, want 19", got)
+	}
+	// 隠した 50 行の下の長い行（画面では 3 行目）まで数える。
+	h = mouseStart(t, Config{}, map[string]string{"a.txt": "a\nf {\n" + strings.Repeat("1\n", 50) + "}\n" + strings.Repeat("b", 60) + "\n"}, "a.txt")
+	h.setFold(h.version(), ext.FoldRange{StartLine: 1, EndLine: 53})
+	h.keys("zM")
+	h.settle()
+	h.mouse("<ScrollWheelRight>", 3, 3)
+	if got := left(h); got != 6 {
+		t.Errorf("閉じた範囲の下の長い行を見た左の端 = %d, want 6", got)
 	}
 }
 

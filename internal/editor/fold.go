@@ -30,10 +30,11 @@ func (e *Editor) setFolds(extID string, p ext.FoldSetParams) {
 	if bs == nil || e.withheldBuffer(p.Buffer) {
 		return
 	}
-	eds, ok := bs.displayEdits(p.Version, len(p.Folds) == 0)
-	if !ok {
+	if _, ok := bs.displayEdits(p.Version, len(p.Folds) == 0); !ok {
 		return
 	}
+	// 空の一覧は、覚えている変更より古くても受けるので、変更が引けなくてよい。
+	chs, _ := bs.changesSince(uint64(p.Version))
 	if bs.folds == nil {
 		if len(p.Folds) == 0 {
 			return
@@ -42,11 +43,8 @@ func (e *Editor) setFolds(extID string, p ext.FoldSetParams) {
 	}
 	spans := make([]fold.Span, 0, len(p.Folds))
 	for _, r := range p.Folds {
-		s := fold.Span{Start: r.StartLine, End: r.EndLine}
-		if len(eds) > 0 {
-			s.Start, s.End = shiftLineSpan(s.Start, s.End, eds)
-		}
-		spans = append(spans, s)
+		start, end := shiftFoldSpan(r.StartLine, r.EndLine, chs...)
+		spans = append(spans, fold.Span{Start: start, End: end})
 	}
 	line := bs.state.Cursor().Line
 	_, hidden := bs.folds.ClosedAt(line)
@@ -56,7 +54,44 @@ func (e *Editor) setFolds(extID string, p ext.FoldSetParams) {
 	}
 }
 
-// shiftAllFolds は、バッファ bs の折りたためる範囲を、適用した変更 ch の編集に合わせてずらす（shiftLineSpan）。
+// shiftFoldSpan は、折りたためる行の範囲 [start, end) を、変更 chs の編集で順にずらした範囲を返す。
+// 折り返さない塊（shiftLineSpan）と同じ規則に、折りたたみだけの次の 2 つを足す。
+//
+//   - 範囲の最後の行の行末への挿入（最後の行の上の o、最後の行の下への貼り付け、アンドゥでの行の戻し）で足した行は、範囲に入れない。
+//     Neovim 0.12.5 の折りたたみと同じである。中の行の行末と、最後の行の途中への挿入では、範囲が広がる
+//   - 範囲の最初の行が、その前から始まる編集で行ごと置き換わったら、範囲は空にする（残る行が無いため）。範囲の終わりが編集の後ろに
+//     残ると、編集の始まりの行から始まる別の範囲になり、置き換えた部分の全体を隠してしまうためである（整形で複数の関数をまとめて置き換えたとき）。
+//     最初の行の途中で終わる編集なら、残った部分の行を最初の行にする
+//
+// req: FR-464
+func shiftFoldSpan(start, end int, chs ...buffer.Change) (int, int) {
+	s, e, lost := buffer.Position{Line: start}, buffer.Position{Line: end}, false
+	for _, ch := range chs {
+		for i, ed := range ch.Edits {
+			appended := ed.Range.Start == ed.Range.End && ch.AtLineEnd(i) && e.Byte == 0 && ed.Range.Start.Line == e.Line-1
+			if !appended {
+				e = shiftEnd(e, ed)
+			}
+			if ed.Range.Start.Less(s) && s.Less(ed.Range.End) {
+				if s.Line == ed.Range.End.Line {
+					s = ed.Range.End
+				} else {
+					lost = true
+				}
+			}
+			s = shiftPos(s, ed)
+		}
+	}
+	if e.Byte > 0 {
+		e.Line++
+	}
+	if lost {
+		e.Line = s.Line
+	}
+	return s.Line, max(e.Line, s.Line)
+}
+
+// shiftAllFolds は、バッファ bs の折りたためる範囲を、適用した変更 ch の編集に合わせてずらす（shiftFoldSpan）。
 // ずらし終えたバージョン番号（foldVersion）より前の変更は、もうずらしてあるので何もしない（隠した範囲の shiftAllConceals と同じ。
 // State は、処理中のキーの列が変えたテキストの上で、commitChange より先に行を数える。stateFolds）。
 //
@@ -66,7 +101,7 @@ func (bs *bufferState) shiftAllFolds(ch buffer.Change) {
 		return
 	}
 	bs.foldVersion = ch.After
-	bs.folds.Shift(func(start, end int) (int, int) { return shiftLineSpan(start, end, ch.Edits) })
+	bs.folds.Shift(func(start, end int) (int, int) { return shiftFoldSpan(start, end, ch) })
 }
 
 // removeFolds は、拡張機能 extID の折りたためる範囲を消す。隠していた行は見えるようになる。

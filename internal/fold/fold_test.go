@@ -111,6 +111,95 @@ func TestShiftKeepsState(t *testing.T) {
 	}
 }
 
+// 編集で始まりの行が重なった範囲のうち、2 行以上の範囲があればその状態を、無ければずらす前にいちばん上にあった範囲の状態を引き継ぐ。
+//
+// req: FR-464
+func TestSetSharedStart(t *testing.T) {
+	spans := []Span{{0, 4}, {5, 9}, {10, 14}}
+	for _, tc := range []struct {
+		name   string
+		closed []int
+		to     map[int]Span // 始まりの行ごとの、ずらした後の範囲
+		want   string
+	}{
+		{"上の閉じた範囲が空で、下の開いた範囲が来た", []int{0}, map[int]Span{0: {0, 0}, 5: {0, 4}, 10: {5, 9}}, "...................."},
+		{"上の開いた範囲が空で、下の閉じた範囲が来た", []int{5}, map[int]Span{0: {0, 0}, 5: {0, 4}, 10: {5, 9}}, "#---................"},
+		{"すべて空で、いちばん上が閉じていた", []int{0}, map[int]Span{0: {0, 1}, 5: {0, 0}, 10: {0, 0}}, "#---................"},
+		{"すべて空で、下が閉じていた", []int{5, 10}, map[int]Span{0: {0, 1}, 5: {0, 0}, 10: {0, 0}}, "...................."},
+	} {
+		tb := &Table{}
+		tb.Set("x", spans, 20)
+		for _, l := range tc.closed {
+			tb.Close(l, 1)
+		}
+		tb.Shift(func(s, _ int) (int, int) { return tc.to[s].Start, tc.to[s].End })
+		tb.Set("x", []Span{{0, 4}, {5, 9}}, 20)
+		if got := mask(tb, 20); got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+// 世代の番号は、画面に 1 行で出す閉じた範囲の並びが変わったときだけ変わる。閉じた範囲が無ければ、範囲の無い表と同じ 0 である。
+//
+// req: FR-465
+func TestGenFollowsClosedLines(t *testing.T) {
+	tb := &Table{}
+	spans := []Span{{0, 10}, {2, 6}, {12, 16}}
+	tb.Set("x", spans, 20)
+	tb.Set("x", spans[:2], 20)
+	if tb.Gen() != 0 {
+		t.Errorf("開いた範囲だけの Gen = %d, want 0", tb.Gen())
+	}
+	tb.Close(0, 1)
+	gen := tb.Gen()
+	if gen == 0 {
+		t.Error("閉じた後の Gen = 0")
+	}
+	tb.Set("x", spans, 20)
+	tb.CloseRecursive(2)
+	if tb.Gen() != gen {
+		t.Error("開いた範囲と、閉じた範囲の中の範囲を変えただけで Gen が変わった")
+	}
+	tb.Close(12, 1)
+	if tb.Gen() == gen {
+		t.Error("別の範囲を閉じても Gen が変わらない")
+	}
+	// 同じ描画の間に開いて別の範囲を閉じても、前の並びと見分ける。
+	gen = tb.Gen()
+	tb.OpenAll()
+	if tb.Gen() != 0 {
+		t.Errorf("すべて開いた後の Gen = %d, want 0", tb.Gen())
+	}
+	tb.Close(12, 1)
+	if tb.Gen() == gen || tb.Gen() == 0 {
+		t.Error("違う並びの Gen が同じ")
+	}
+}
+
+// zR と zM は、編集で 2 行に満たなくなって使っていない範囲の状態も変える。アンドゥで行が戻ったときに、閉じ直したり開いたりしない。
+//
+// req: FR-464, FR-467
+func TestSetAllUnusedRange(t *testing.T) {
+	tb := &Table{}
+	tb.Set("x", []Span{{0, 4}, {8, 12}}, 20)
+	tb.Close(0, 1)
+	shrink := func(s, e int) (int, int) { return s, min(e, 1+s) }
+	grow := func(s, e int) (int, int) { return s, e + 3 }
+	tb.Shift(shrink)
+	tb.OpenAll()
+	tb.Shift(grow)
+	if got, want := mask(tb, 20), "...................."; got != want {
+		t.Errorf("zR の後に戻した範囲: %s, want %s", got, want)
+	}
+	tb.Shift(shrink)
+	tb.CloseAll()
+	tb.Shift(grow)
+	if got, want := mask(tb, 20), "#---....#---........"; got != want {
+		t.Errorf("zM の後に戻した範囲: %s, want %s", got, want)
+	}
+}
+
 // 見えている行の番号（Index、Line、Count、Next、Prev）が、隠した行を 1 行ずつ数えた結果と同じになる。
 //
 // req: FR-465

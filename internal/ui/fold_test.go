@@ -172,6 +172,30 @@ func TestFoldEnterBuffer(t *testing.T) {
 	if r.Top() != 43 {
 		t.Errorf("最初の行 = %d, want 43", r.Top())
 	}
+	// 行を折り返すときも同じである。隠した行が 2 行だけの範囲で、数え方の違いが、続く余白の決め直しで消えないようにする。
+	r = newRenderer(20, 13)
+	r.Render(&Frame{Text: b, Wrap: true})
+	r.EnterBuffer(100, 62)
+	r.Render(&Frame{Text: b, Wrap: true, Folds: closedFolds(100, fold.Span{Start: 10, End: 13}), Cursor: pos(62, 0)})
+	if r.Top() != 57 {
+		t.Errorf("折り返すときの最初の行 = %d, want 57", r.Top())
+	}
+}
+
+// 折り返さない塊の行が閉じた範囲の残る行なら、カーソルが残る行の右の端より先にあっても、塊の横の位置を動かさない。
+//
+// req: FR-465, FR-389
+func TestFoldInNoWrapBlock(t *testing.T) {
+	r := newRenderer(20, 10)
+	f := &Frame{Text: nowrapText(), Cursor: pos(1, 25), Wrap: true, LineLayout: LineLayout{NoWrap: nowraps([2]int{1, 4})}}
+	f.Folds = closedFolds(5, fold.Span{Start: 1, End: 3})
+	s := r.Render(f)
+	if got := rowTexts(s, 4); got[2] != "| aaaa | bbbb | cccc" || got[3] != "+------+------+-----" {
+		t.Errorf("画面 = %q", got)
+	}
+	if _, _, left, _ := r.NoWrapBlock(3); left != 0 || s.Cursor.Col != 0 {
+		t.Errorf("塊の横の位置 = %d、カーソルの列 = %d, want 0 と 0", left, s.Cursor.Col)
+	}
 }
 
 // 1 万行に 1,000 個の範囲がある大きいファイルの描画を、範囲が無いとき、すべて開いているとき、すべて閉じているときで測る。

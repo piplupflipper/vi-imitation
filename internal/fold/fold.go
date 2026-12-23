@@ -66,7 +66,7 @@ type Table struct {
 // Set は、拡張機能 owner の一覧を spans に置き換える。lines はバッファの行の数で、それより後ろの行は切る。
 //
 //   - 2 行に満たない範囲、一覧の前の範囲と始まりの行が同じ範囲、始まりの行が前にある範囲と入れ子にならずに行を分け合う範囲は捨てる
-//   - 始まりの行が前の一覧の範囲と同じ範囲は、開閉の状態を引き継ぐ。ほかの範囲は開いている
+//   - 始まりの行が前の一覧の範囲と同じ範囲は、開閉の状態を引き継ぐ（前の一覧に複数あるときの選び方は sources）。ほかの範囲は開いている
 //   - 前の一覧の閉じた範囲が新しい一覧に無ければ、閉じたまま残す。離れた場所の入力の途中で構文木が崩れたときに、閉じた範囲が一斉に
 //     開くのを避けるためである。利用者が開いた後の次の一覧で消える。新しい一覧の範囲と入れ子にならずに重なるものは残さない（開く）
 //   - spans が空なら、閉じた範囲も残さずに、owner の範囲をすべて消す
@@ -91,11 +91,10 @@ func (t *Table) Set(owner string, spans []Span, lines int) {
 		byStart[it.Start] = it
 	}
 	var kept []*item
-	for _, old := range t.owners[owner] {
+	for _, old := range sources(t.owners[owner]) {
 		if !old.closed {
 			continue
 		}
-		// 中の行をまとめて置き換える編集で 2 行に満たなくなった範囲も、始まりの行が同じ範囲があれば引き継ぐ。
 		if it := byStart[old.Start]; it != nil {
 			it.closed = true
 		} else if old.foldable() {
@@ -107,6 +106,27 @@ func (t *Table) Set(owner string, spans []Span, lines int) {
 	}
 	t.owners[owner] = mergeKept(fresh, kept)
 	t.rebuild()
+}
+
+// sources は、前の一覧の範囲 items（ずらす前の始まりの行の順）から、始まりの行ごとに、開閉の状態を引き継ぐ 1 つを選んで返す。
+//
+// 編集でずらすと、複数の範囲が同じ行から始まることがある。閉じた範囲の全体を消すと、空になった範囲が消した位置に残り、すぐ下の範囲が
+// 同じ行へ来る。このときは 2 行以上の範囲（来たほう）を選び、空になった範囲の状態は使わない。
+// どれも 2 行に満たなければ、ずらす前にいちばん上にあったものを選ぶ。関数の全体を 1 つの編集で置き換えると範囲が空になるが、置き換えた後の
+// 関数は同じ行から始まるためである。複数の範囲をまとめて置き換えたときに、後ろの範囲の状態を先頭の範囲に引き継ぐことも無い。
+func sources(items []*item) []*item {
+	var out []*item
+	at := map[int]int{} // 始まりの行から、out の添字
+	for _, it := range items {
+		i, ok := at[it.Start]
+		if !ok {
+			at[it.Start] = len(out)
+			out = append(out, it)
+		} else if !out[i].foldable() && it.foldable() {
+			out[i] = it
+		}
+	}
+	return out
 }
 
 // Remove は、拡張機能 owner の範囲を消す。隠していた行は見えるようになる。
@@ -121,7 +141,7 @@ func (t *Table) Remove(owner string) {
 }
 
 // Shift は、すべての範囲を、バッファへの編集に合わせてずらす。shift は、編集の前の範囲を編集の後の範囲へ写す関数である
-// （internal/editor の shiftLineSpan）。開閉の状態は変えない。
+// （internal/editor の shiftFoldSpan）。開閉の状態は変えない。
 //
 // req: FR-464
 func (t *Table) Shift(shift func(start, end int) (int, int)) {
@@ -216,10 +236,15 @@ func (t *Table) rebuild() {
 	t.refresh()
 }
 
-// refresh は、開閉の状態から heads を作り直し、世代の番号を進める。
+// refresh は、開閉の状態から heads を作り直し、変わっていれば世代の番号を進める。
 func (t *Table) refresh() {
-	t.gen++
-	t.heads = t.heads[:0]
+	old := t.heads
+	t.heads = nil
+	defer func() {
+		if !slices.Equal(old, t.heads) {
+			t.gen++
+		}
+	}()
 	end, hidden := 0, 0
 	for _, it := range t.items {
 		if !it.closed || it.Start < end {
@@ -238,9 +263,11 @@ func (t *Table) Empty() bool { return t == nil || len(t.items) == 0 }
 // Folded は、閉じた範囲（隠した行）が 1 つでもあるかを返す。
 func (t *Table) Folded() bool { return t != nil && len(t.heads) > 0 }
 
-// Gen は、中身の世代の番号である。範囲か開閉の状態を変えるたびに進む。描画が、縦の位置を決め直すかの判定に使う。
+// Gen は、画面に 1 行で出す閉じた範囲の並びの世代の番号である。並びが変わるたびに進み、閉じた範囲が無ければ 0 である。
+// 描画が、縦の位置を決め直すかの判定に使う。開いている範囲と、閉じた範囲の中の範囲は縦の位置に影響しないので、それだけが変わっても進めない。
+// 拡張機能は編集のたびに一覧を送り直すので、進めると、範囲が無いバッファなら動かない画面が、一覧の届くたびに動くためである。
 func (t *Table) Gen() uint64 {
-	if t == nil {
+	if !t.Folded() {
 		return 0
 	}
 	return t.gen

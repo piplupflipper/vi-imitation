@@ -311,7 +311,7 @@ func (s *State) pageScroll(forward bool, count int, half bool) error {
 // 動かした列に行が届かず、最初の行の途中から見せているときは、カーソルを次の行へ移して望みの列を 0 にする。
 // start は送る前のカーソルで、カーソルの行が start の行のままならその列を、そうでなければ望みの列の文字の列を、カーソルの列とする。
 // <C-f> と <C-b> では、ここで変えた望みの列で、送った後のカーソルの列が決まる（Neovim も、行の短いバッファの末尾の近くで <C-b> の列が変わる）。
-// 受け取るカーソルの行と返す行は、見えている行の番号である。最初の行が閉じた範囲なら、高さが 1 なので何もしない。
+// 受け取るカーソルの行と返す行は、見えている行の番号である。Neovim と同じく、最初の行が閉じた範囲でも分けない。
 func (s *State) smoothCursor(start buffer.Position) func(v *scroll.View, cur int) int {
 	return func(v *scroll.View, cur int) int {
 		w := s.screenWidth()
@@ -319,9 +319,6 @@ func (s *State) smoothCursor(start buffer.Position) func(v *scroll.View, cur int
 			return cur
 		}
 		l := s.viewLine(cur)
-		if _, ok := s.folds().ClosedAt(l); ok {
-			return cur
-		}
 		cols := s.columns()
 		so, h := max(v.Margin, 0), v.Height
 		line := s.line(l)

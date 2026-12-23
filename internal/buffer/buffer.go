@@ -83,6 +83,8 @@ type Buffer struct {
 
 	// readOnly は、編集を禁止しているかである（SetReadOnly。FR-85）。
 	readOnly bool
+	// endsLine は、直前の applyAll か mustApplyAll が適用した編集ごとの、Change.EndsLine の値である。commit が Change に入れて手放す。
+	endsLine []bool
 }
 
 // step は、アンドゥとリドゥの 1 単位である。
@@ -614,9 +616,10 @@ func (b *Buffer) Redo() (Change, bool) {
 // commit は、バージョン番号を 1 増やし、edits を適用した変更の記録を返す。
 // 呼び出し側が記録を書き換えても履歴に影響しないように、edits を複製する。
 func (b *Buffer) commit(edits []Edit) Change {
-	before := b.version
+	before, ends := b.version, b.endsLine
 	b.version++
-	return Change{Before: before, After: b.version, Edits: slices.Clone(edits)}
+	b.endsLine = nil
+	return Change{Before: before, After: b.version, Edits: slices.Clone(edits), EndsLine: ends}
 }
 
 // applyAll は、edits を順に適用し、各編集を取り消す逆の編集を edits と同じ順に並べて返す。
@@ -624,6 +627,7 @@ func (b *Buffer) commit(edits []Edit) Change {
 // 途中で失敗した場合は、それまでの編集を取り消してからエラーを返す。
 func (b *Buffer) applyAll(edits []Edit) ([]Edit, error) {
 	inverse := make([]Edit, 0, len(edits))
+	b.endsLine = make([]bool, 0, len(edits))
 	for i, e := range edits {
 		inv, err := b.apply(e)
 		if err != nil {
@@ -639,6 +643,7 @@ func (b *Buffer) applyAll(edits []Edit) ([]Edit, error) {
 // mustApplyAll は、適用できることが分かっている編集の列（履歴に記録した列）を順に適用する。
 // 失敗した場合は履歴とテキストが食い違っているので、panic する。
 func (b *Buffer) mustApplyAll(edits []Edit) {
+	b.endsLine = make([]bool, 0, len(edits))
 	for _, e := range edits {
 		if _, err := b.apply(e); err != nil {
 			panic(fmt.Sprintf("buffer: history is inconsistent with text: %v", err))
@@ -670,6 +675,7 @@ func (b *Buffer) apply(e Edit) (Edit, error) {
 	removed := b.slice(e.Range)
 
 	head, tail := b.lines[start.Line][:start.Byte], b.lines[end.Line][end.Byte:]
+	b.endsLine = append(b.endsLine, tail == "")
 	lines := strings.Split(e.Text, "\n")
 	if n := len(lines); n == 1 {
 		lines[0] = head + e.Text + tail

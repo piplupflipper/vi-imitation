@@ -101,6 +101,7 @@ func (p *foldPair) keys(s string) {
 // resize は、端末の行数を rows にする。
 func (p *foldPair) resize(rows int) {
 	p.t.Helper()
+	rows = max(rows, 4)
 	for _, h := range []*harness{p.folded, p.plain} {
 		h.term.in <- TermEvent{Resize: true, Width: 40, Height: rows}
 		h.eventually("大きさの変更", func() bool { return h.e.renderer.Height == rows })
@@ -255,7 +256,7 @@ func checkFoldPairs(t *testing.T, seed uint64, steps int) {
 	for i, tc := range []struct {
 		wrap           bool
 		margin, height int
-	}{{false, 0, 9}, {false, 3, 9}, {true, 0, 9}, {true, 2, 9}, {true, 5, 7}, {false, 99, 8}} {
+	}{{false, 0, 9}, {false, 3, 9}, {true, 0, 9}, {true, 2, 9}, {true, 5, 7}, {false, 99, 8}, {true, 3, 2}} {
 		t.Run(fmt.Sprintf("seed=%d,wrap=%v,margin=%d", seed, tc.wrap, tc.margin), func(t *testing.T) {
 			t.Parallel()
 			rng := rand.New(rand.NewPCG(seed, uint64(i))) //nolint:gosec // テストの入力を作るだけで、暗号には使わない
@@ -276,4 +277,84 @@ func checkFoldPairs(t *testing.T, seed uint64, steps int) {
 // req: FR-465
 func TestFoldMatchesRemovedLines(t *testing.T) {
 	checkFoldPairs(t, 763, 60)
+}
+
+// newOpenPair は、同じテキストを開いた 2 つのエディタを作る。folded だけに、resend で開いた範囲を送る。
+func newOpenPair(t *testing.T, rng *rand.Rand, wrap bool, margin, height int) (p *foldPair, resend func()) {
+	t.Helper()
+	p = &foldPair{t: t, heads: map[int]bool{}}
+	var lines []string
+	for i := range 50 {
+		n := rng.IntN(35)
+		if wrap && rng.IntN(4) == 0 {
+			n = rng.IntN(300)
+		}
+		lines = append(lines, fmt.Sprintf("%d:", i)+strings.Repeat("x", n))
+		p.lines = append(p.lines, i)
+	}
+	opts := map[string]option.Value{
+		option.LineWrapEnabled: option.BoolValue(wrap),
+		option.ScrollMargin:    option.IntValue(margin),
+		option.ScrollbarShow:   option.BoolValue(true),
+	}
+	open := func() *harness {
+		return mouseStart(t, Config{Options: opts}, map[string]string{"a.txt": strings.Join(lines, "\n") + "\n"}, "a.txt")
+	}
+	p.folded, p.plain = open(), open()
+	p.resize(height + 3)
+	return p, func() {
+		// 描いた後に一覧が届き、もう一度描くところまでを、範囲の無い側も同じ回数だけ描いて比べる。
+		n := rng.IntN(10)
+		for i, h := range []*harness{p.folded, p.plain} {
+			h.e.do(func() {
+				var rs []ext.FoldRange
+				for l := 0; l+4 < h.e.cur.buf.LineCount() && n > 0; l += 4 + n%3 {
+					rs = append(rs, ext.FoldRange{StartLine: l, EndLine: l + 3})
+				}
+				if i == 0 {
+					h.e.setFolds("x", ext.FoldSetParams{Buffer: h.e.cur.id, Version: ext.Version(h.e.cur.buf.Version()), Folds: rs})
+				}
+				h.e.render()
+			})
+		}
+	}
+}
+
+// checkOpenPairs は、すべて開いた範囲を操作のたびに送り直しても、範囲の無いバッファと画面が同じになるかを、種 seed で無作為に確かめる。
+func checkOpenPairs(t *testing.T, seed uint64, steps int) {
+	t.Helper()
+	for i, tc := range []struct {
+		wrap           bool
+		margin, height int
+	}{{false, 0, 9}, {false, 3, 10}, {true, 0, 9}, {true, 3, 10}, {true, 1, 6}} {
+		t.Run(fmt.Sprintf("seed=%d,wrap=%v,margin=%d", seed, tc.wrap, tc.margin), func(t *testing.T) {
+			t.Parallel()
+			rng := rand.New(rand.NewPCG(seed, 100+uint64(i))) //nolint:gosec // テストの入力を作るだけで、暗号には使わない
+			p, resend := newOpenPair(t, rng, tc.wrap, tc.margin, tc.height)
+			var done []string
+			for range steps {
+				if rng.IntN(5) == 0 {
+					k := []string{"x", "ox<Esc>", "dd", "u", "zR"}[rng.IntN(5)]
+					p.keys(k)
+					done = append(done, k)
+				} else {
+					done = append(done, p.step(rng, tc.height))
+				}
+				resend()
+				// ステータス行のファイルの名前は、テストの一時ディレクトリの番号だけが違う。
+				got, want := p.folded.term.screen(), strings.Replace(p.plain.term.screen(), "/002/a.txt", "/001/a.txt", 1)
+				if got != want || p.folded.cursor() != p.plain.cursor() || p.folded.viewTop() != p.plain.viewTop() {
+					t.Fatalf("%s:\n got 最初の行 %d カーソル %+v\n%s\nwant 最初の行 %d カーソル %+v\n%s", strings.Join(done, " | "),
+						p.folded.viewTop(), p.folded.cursor(), got, p.plain.viewTop(), p.plain.cursor(), want)
+				}
+			}
+		})
+	}
+}
+
+// すべて開いた範囲の一覧が、操作のたびに届き直しても、範囲の無いバッファと画面もカーソルも変わらない。空の一覧も混ぜる。
+//
+// req: FR-464, FR-465
+func TestOpenFoldsKeepScreen(t *testing.T) {
+	checkOpenPairs(t, 774, 80)
 }
