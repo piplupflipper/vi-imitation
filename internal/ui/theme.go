@@ -219,6 +219,23 @@ const (
 	StyleMarkdownStrikethrough     = "markdown.strikethrough"
 	StyleMarkdownLink              = "markdown.link"
 	StyleMarkdownURL               = "markdown.url"
+
+	// StyleHelpHeading から StyleHelpEmphasis は、本体が整形した Markdown の文書（FormatMarkdown。FR-458）に付ける色である。
+	// ポップアップ（StylePopup の背景）の上に出すので、バッファの上に描く StyleMarkdown... とは別の名前にした
+	// （既定の markdown.code.inline の 9 番と markdown.heading1 の 13 番は、既定の popup の背景の 8 番の上で読めない）。
+	//
+	//   - StyleHelpHeading は、見出しの行
+	//   - StyleHelpCode は、` で囲んだ語。StyleHelpCodeBlock は、コードの囲みの中身
+	//   - StyleHelpLink は、リンクの文字列。リンクの中の ` で囲んだ語には、この上に StyleHelpCode を重ねる
+	//   - StyleHelpTableHead は、表の見出し（組み替えた表で、列に添える見出しを含む）
+	//   - StyleHelpStrong と StyleHelpEmphasis は、強調（** と *）
+	StyleHelpHeading   = "help.heading"
+	StyleHelpCode      = "help.code"
+	StyleHelpCodeBlock = "help.code.block"
+	StyleHelpLink      = "help.link"
+	StyleHelpTableHead = "help.table.head"
+	StyleHelpStrong    = "help.strong"
+	StyleHelpEmphasis  = "help.emphasis"
 )
 
 // styleNames は、本体が色を付ける対象の名前の全部である（StyleNames）。
@@ -250,6 +267,7 @@ var styleNames = []string{
 	StyleMarkdownCode, StyleMarkdownCodeText, StyleMarkdownCodeLanguage, StyleMarkdownCodeInline,
 	StyleMarkdownQuote, StyleMarkdownDash, StyleMarkdownTableHead, StyleMarkdownTableRow,
 	StyleMarkdownBold, StyleMarkdownItalic, StyleMarkdownStrikethrough, StyleMarkdownLink, StyleMarkdownURL,
+	StyleHelpHeading, StyleHelpCode, StyleHelpCodeBlock, StyleHelpLink, StyleHelpTableHead, StyleHelpStrong, StyleHelpEmphasis,
 }
 
 // StyleNames は、本体が色を付ける対象の名前（設定の colors に書ける名前。FR-91）を、定義の順に返す。
@@ -491,6 +509,16 @@ func DefaultTheme() Theme {
 		StyleMarkdownCodeText:     {Fg: Indexed(9)},
 		StyleMarkdownCodeInline:   {Fg: Indexed(9)},
 		StyleMarkdownCodeLanguage: {Fg: Indexed(9)},
+
+		// 整形した文書の色は、popup の背景（8 番）の上に出す。xterm の既定の色で、8 番（#7f7f7f）とのコントラスト比は、11 番が 3.73、
+		// 14 番が 3.19、popup の文字の 15 番が 4.00 で、ほかの明るい色（9 番 1.00、10 番 2.92、12 番 1.18、13 番 1.28）より読みやすい
+		// （WCAG の相対輝度で計算した）。リンクは、コードと見分けられるように、文字の色を変えずに下線だけを付ける。
+		// コードの囲みと表の見出しは、styleLinks でコードと見出しの色を引き継ぐ。
+		StyleHelpHeading:  {Fg: Indexed(11), Bold: true},
+		StyleHelpCode:     {Fg: Indexed(14)},
+		StyleHelpLink:     {Underline: true},
+		StyleHelpStrong:   {Bold: true},
+		StyleHelpEmphasis: {Italic: true},
 	}
 }
 
@@ -515,6 +543,7 @@ func DefaultTheme() Theme {
 //     markdownListMarker → htmlTagName → htmlStatement → Statement）。StyleMarkdownStrikethrough は、打ち消し線（markdownStrike → htmlStrike）を
 //     本体が出せないので、同梱の iceberg と同じく StyleComment の色で薄く見せる。#548 より前に書いた利用者の配色は Markdown の名前を持たないので、
 //     その配色の色で描くために引き継ぐ（tag と attribute と同じ理由）
+//   - StyleHelpCodeBlock は StyleHelpCode、StyleHelpTableHead は StyleHelpHeading（#756）
 //
 // req: FR-258, FR-331, FR-384, FR-404
 var styleLinks = map[string]string{
@@ -531,6 +560,8 @@ var styleLinks = map[string]string{
 	StyleMarkdownCheckboxUnchecked: StyleKeyword,
 	StyleMarkdownCheckboxChecked:   StyleKeyword,
 	StyleMarkdownStrikethrough:     StyleComment,
+	StyleHelpCodeBlock:             StyleHelpCode,
+	StyleHelpTableHead:             StyleHelpHeading,
 }
 
 // attr は、名前 name の属性を返す。表に無い名前なら、引き継ぐ先（styleLinks）があればその属性を、無ければゼロ値（飾りなし）を返す。
