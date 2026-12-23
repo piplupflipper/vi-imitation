@@ -35,15 +35,45 @@ func (t richText) styled(style string) richText {
 	return t
 }
 
-// slice は、バイトの位置 from から to までの本文を、範囲を切り取って返す。
-func (t richText) slice(from, to int) richText {
-	out := richText{text: t.text[from:to]}
-	for _, s := range t.spans {
+// richCutter は、richText を、前から順に切り出す。
+//
+// 切り出すたびに全部の範囲を見ると、行と範囲の多い段落で、時間が長さの 2 乗で伸びる（#768）。
+// spans と links は Start の順に並ぶので、終わっていない範囲だけを open に残し、次の範囲は、始まりが切り出す所に入るまで見ない。
+// 重なる範囲の数は色の名前の数で決まる（同じ強調の入れ子には範囲を足さない。inlineParser.build）ので、open は長くならない。
+type richCutter struct {
+	t    richText
+	open []MarkdownSpan // 始まりを過ぎて、まだ終わっていない範囲。spans と同じ順
+	span int            // 次に見る spans の添字
+	link int            // 次に見る links の添字
+}
+
+// cut は、バイトの位置 from から to までの本文を、範囲を切り取って返す。from と to は、前の呼び出しの from と to 以上にする。
+func (c *richCutter) cut(from, to int) richText {
+	out := richText{text: c.t.text[from:to]}
+	open := c.open[:0]
+	for _, s := range c.open {
+		if s.End > from {
+			open = append(open, s)
+		}
+	}
+	for ; c.span < len(c.t.spans) && c.t.spans[c.span].Start < to; c.span++ {
+		if s := c.t.spans[c.span]; s.End > from {
+			open = append(open, s)
+		}
+	}
+	c.open = open
+	for _, s := range open {
 		if s.Start, s.End = max(s.Start, from)-from, min(s.End, to)-from; s.Start < s.End {
 			out.spans = append(out.spans, s)
 		}
 	}
-	for _, l := range t.links {
+	for c.link < len(c.t.links) && c.t.links[c.link].End <= from {
+		c.link++
+	}
+	for _, l := range c.t.links[c.link:] { // リンクは重ならないので、終わりの順にも並ぶ
+		if l.Start >= to {
+			break
+		}
 		if l.Start, l.End = max(l.Start, from)-from, min(l.End, to)-from; l.Start < l.End {
 			out.links = append(out.links, l)
 		}
@@ -56,6 +86,7 @@ func (t richText) slice(from, to int) richText {
 // 行末の空白と、wordBreak のときの続きの行の頭の空白は除く。空の t は 1 行である。
 func (t richText) wrap(width, hang int, wordBreak bool) []richText {
 	s := t.text
+	c := richCutter{t: t}
 	var out []richText
 	row := func(from, to int) {
 		if wordBreak && len(out) > 0 {
@@ -67,7 +98,7 @@ func (t richText) wrap(width, hang int, wordBreak bool) []richText {
 			from = trimmed
 		}
 		if to = from + len(strings.TrimRight(s[from:to], " ")); from < to || len(out) == 0 {
-			out = append(out, t.slice(from, to))
+			out = append(out, c.cut(from, to))
 		}
 	}
 	w := wrapper{width: width, sbw: hang, rule: lineRule{wordBreak: wordBreak}}
@@ -322,9 +353,13 @@ func (p *inlineParser) autolink(i int) int {
 	}
 	u := markdownBareURL.FindString(s)
 	// 文の終わりの記号と、URL の中に対応する ( の無い ) は、URL に含めない（GitHub と同じ）。
+	// 1 文字除くたびに括弧を数え直さないように、閉じの余りの数を持つ（除く文字に ( は無い）。
+	extra := strings.Count(u, ")") - strings.Count(u, "(")
 	for u != "" {
 		c := u[len(u)-1]
-		if !strings.ContainsRune("?!.,:;*_~'\"]", rune(c)) && (c != ')' || strings.Count(u, ")") <= strings.Count(u, "(")) {
+		if c == ')' && extra > 0 {
+			extra--
+		} else if !strings.ContainsRune("?!.,:;*_~'\"]", rune(c)) {
 			break
 		}
 		u = u[:len(u)-1]
