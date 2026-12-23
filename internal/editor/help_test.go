@@ -310,8 +310,8 @@ func TestKeyList(t *testing.T) {
 	if !strings.HasPrefix(head, "キーの一覧（すべて。") {
 		t.Errorf(":keys head = %q", head)
 	}
-	// 利用者のキーマップの s は、sa、sd、sr の手前の部分なので、それらの行にも上書きの印を付ける（#233）。
-	if !strings.Contains(text, "囲みを替える（sr{前の文字}{後の文字}）（設定の keymap が優先）") {
+	// 利用者のキーマップの s は、sa、sd、sr の手前の部分なので、それらの行も効かないキーの見出しにまとめる（#233、FR-463）。
+	if _, dead, _ := strings.Cut(text, "\n設定の keymap が優先で、効かないキー\n"); !strings.Contains(dead, "囲みを替える（sr{前の文字}{後の文字}）") {
 		t.Errorf(":keys: sr is not marked as overridden by s:\n%s", text)
 	}
 	h.keys(":keys <lt>Leader>d<CR>")
@@ -366,10 +366,10 @@ func TestKeyListSelect(t *testing.T) {
 		t.Errorf("<CR> on <Space>zz: text %q, popup closed %v, message %q", got, closed, h.message())
 	}
 
-	h.keys(":keys<CR>G<CR>")
+	h.keys(":keys<CR>/1〜9<CR><CR>")
 	h.settle()
 	if msg := h.message(); !strings.Contains(msg, "一覧からは実行できません") {
-		t.Errorf("<CR> on the last row (a parser key): message %q", msg)
+		t.Errorf("<CR> on {回数} (a parser key): message %q", msg)
 	}
 }
 

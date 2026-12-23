@@ -798,19 +798,42 @@ type keyRow struct {
 }
 
 // openKeyList は、接頭辞 prefix で始まるキーと、分類 group（input.KeyGroupLSP など。空なら無し）の操作のキーの一覧を出す。
-// どちらも空ならすべてのキーを出す。該当するキーが無ければ誤りを返す。
+// どちらも空なら、すべてのキーを用途ごとの見出しで分けて出し、カーソルを最初のキーの行に置く（keylist.go。FR-463）。
+// 見出しと空の行の <CR> では何もしない。該当するキーが無ければ誤りを返す。
 //
-// req: FR-90
+// req: FR-90, FR-463
 func (e *Editor) openKeyList(group string, prefix []editcmd.Key) error {
-	rows := e.keyRows(group, prefix)
-	if len(rows) == 0 {
-		return fmt.Errorf("%s で始まるキーはありません", editcmd.KeysString(prefix))
+	var head string
+	var lines []string
+	var at []*keyRow // 行ごとの、<CR> で実行するキー。見出しと空の行では nil
+	var headings []int
+	if group == "" && len(prefix) == 0 {
+		rows := append(e.collectKeyRows("", nil), parserKeyRows()...)
+		head = fmt.Sprintf("キーの一覧（すべて。%d 件）。<CR> で実行、{ } で見出しへ、q で閉じる", len(rows))
+		lines, at, headings = groupedKeyLines(groupKeyRows(rows), ui.PopupTextWidth(e.renderer.Width), e.scratchTabWidth())
+	} else {
+		rows := e.keyRows(group, prefix)
+		if len(rows) == 0 {
+			return fmt.Errorf("%s で始まるキーはありません", editcmd.KeysString(prefix))
+		}
+		head, lines = keyListLines(group, prefix, rows)
+		for i := range rows {
+			at = append(at, &rows[i])
+		}
 	}
-	head, lines := keyListLines(group, prefix, rows)
 	f := &floatState{floatContent: &floatContent{kind: floatList}, title: head, scratch: true, center: true, focused: true, closeOnQ: true}
 	f.bs = e.newPopupBuffer(keyListTitle, strings.Join(lines, "\n"), "", true)
-	f.rows = make([]floatRow, len(rows))
-	f.onSelect = func(i int) { e.selectKeyRow(rows[i]) }
+	f.rows = make([]floatRow, len(lines))
+	f.onSelect = func(i int) {
+		if at[i] != nil {
+			e.selectKeyRow(*at[i])
+		}
+	}
+	if len(headings) > 0 {
+		e.setPopupDecorations(f.bs, headingDecorations(lines, headings))
+		f.bs.state.SetCursor(buffer.Position{Line: headings[0] + 1})
+		f.grouped, f.groupedLine = true, headings[0]+1
+	}
 	e.openFloat(f)
 	return nil
 }
@@ -843,9 +866,43 @@ func (e *Editor) selectKeyRow(r keyRow) {
 	e.feedMapped(e.remap.flushTagged())
 }
 
-// keyRows は、接頭辞 prefix で始まるキーと、分類 group の操作のキーの一覧の行を返す（基本設計 7.2）。
+// keyRows は、接頭辞 prefix で始まるキーと、分類 group の操作のキーの一覧の行（collectKeyRows）を、キーの表記の順に並べて返す（基本設計 7.2）。
 //
-// 行は次の 3 つから作る。
+// 並びは、キーの表記を大文字と小文字を区別せずに比べた順（同じなら小文字が先）で、キーの一覧の操作（? の行）は末尾に回す。
+// prefix と group が空なら、Parser が先に読むキー（parserKeyRows）を、さらにその後に置く。
+//
+// req: FR-90
+func (e *Editor) keyRows(group string, prefix []editcmd.Key) []keyRow {
+	rows := e.collectKeyRows(group, prefix)
+	slices.SortStableFunc(rows, func(a, b keyRow) int {
+		ak, bk := strings.HasPrefix(a.Ref.ID, input.KeyListPrefix), strings.HasPrefix(b.Ref.ID, input.KeyListPrefix)
+		if ak != bk {
+			if ak {
+				return 1
+			}
+			return -1
+		}
+		return compareKeyLabels(a.Label, b.Label)
+	})
+	if len(prefix) == 0 && group == "" {
+		rows = append(rows, parserKeyRows()...)
+	}
+	return rows
+}
+
+// parserKeyRows は、Parser が表を引く前に読むキー（回数、レジスター、マクロ、ドットリピート。input.ParserKeys）の行を返す。
+func parserKeyRows() []keyRow {
+	var rows []keyRow
+	for _, k := range input.ParserKeys() {
+		rows = append(rows, keyRow{Label: k.Keys, Modes: k.Modes, Description: k.Description})
+	}
+	return rows
+}
+
+// collectKeyRows は、接頭辞 prefix で始まるキーと、分類 group の操作のキーの行を、登録した順
+// （本体の操作の表、拡張機能の宣言、行を対象にするキー、設定が取り除いた既定のキー、設定の keymap の順）に返す。
+//
+// 行は次の 2 つから作る。
 //
 //   - キーマップ（本体の既定のキー、LSP と DAP の既定のキー、拡張機能の contributes のキー）と、オペレーターを重ねて行を対象にするキー
 //     （dd、guu、gugu。input.Keymap.LineBindings。出どころはオペレーターの登録と同じ。FR-456）。説明は input.Binding.Description で、
@@ -854,15 +911,12 @@ func (e *Editor) selectKeyRow(r keyRow) {
 //   - 利用者のキーマップ（設定の keymap）。右辺をキーの列で書いた項目の説明は展開先のキーの列である。説明文を書く項目は設定に足していない（仮）。
 //     右辺に操作の ID を書いた項目（input.Binding.User。FR-126）はキーマップに登録してあり、出どころを「設定」、説明を操作の表の説明文にする。
 //     その項目が取り除いた既定のキー（input.Keymap.Overridden）は、取り除いたモードを Overridden にして出す
-//   - Parser が表を引く前に読むキー（回数、レジスター、マクロ、ドットリピート。input.ParserKeys）。prefix と group が空のときだけ出す
 //
 // 利用者のキーマップが本体か拡張機能のキーと同じキーの列か、その手前の部分を同じモードで割り当てていれば、その行の Overridden に
 // そのモードを入れる（効くのは利用者のキーマップ。#233）。
-// 並びは、キーの表記を大文字と小文字を区別せずに比べた順（同じなら小文字が先）で、キーの一覧の操作（? の行）は末尾に回す。
-// Parser が先に読むキーは、さらにその後に置く。
 //
 // req: FR-90, FR-456
-func (e *Editor) keyRows(group string, prefix []editcmd.Key) []keyRow {
+func (e *Editor) collectKeyRows(group string, prefix []editcmd.Key) []keyRow {
 	var rows []keyRow
 	user := map[input.MapMode][][]editcmd.Key{}
 	if r := e.remap; r != nil {
@@ -928,21 +982,6 @@ func (e *Editor) keyRows(group string, prefix []editcmd.Key) []keyRow {
 			}
 		}
 	}
-	slices.SortStableFunc(rows, func(a, b keyRow) int {
-		ak, bk := strings.HasPrefix(a.Ref.ID, input.KeyListPrefix), strings.HasPrefix(b.Ref.ID, input.KeyListPrefix)
-		if ak != bk {
-			if ak {
-				return 1
-			}
-			return -1
-		}
-		return compareKeyLabels(a.Label, b.Label)
-	})
-	if len(prefix) == 0 && group == "" {
-		for _, k := range input.ParserKeys() {
-			rows = append(rows, keyRow{Label: k.Keys, Modes: k.Modes, Description: k.Description})
-		}
-	}
 	return rows
 }
 
@@ -969,10 +1008,6 @@ func keyListLines(group string, prefix []editcmd.Key, rows []keyRow) (head strin
 	cells := make([][3]string, len(rows))
 	width := [3]int{}
 	for i, r := range rows {
-		modes := modeLetters(r.Modes)
-		if r.CommandLine {
-			modes += "c"
-		}
 		origin := "本体"
 		switch r.Source {
 		case sourceUser:
@@ -981,7 +1016,7 @@ func keyListLines(group string, prefix []editcmd.Key, rows []keyRow) (head strin
 			origin = "拡張機能 " + r.Extension
 		case sourceBuiltin:
 		}
-		cells[i] = [3]string{r.Label, modes, origin}
+		cells[i] = [3]string{r.Label, r.modeColumn(), origin}
 		for j, c := range cells[i] {
 			width[j] = max(width[j], ui.StringWidth(c, 8))
 		}
@@ -989,16 +1024,33 @@ func keyListLines(group string, prefix []editcmd.Key, rows []keyRow) (head strin
 	pad := func(s string, w int) string { return s + strings.Repeat(" ", w-ui.StringWidth(s, 8)+2) }
 	lines = make([]string, len(rows))
 	for i, r := range rows {
-		desc := r.Description
-		if r.Overridden == r.Modes && r.Modes != 0 {
-			desc += "（設定の keymap が優先）"
-		} else if r.Overridden != 0 {
-			// 一部のモードだけを上書きしたとき（{"normal": {"gq": …}} の gq の n）は、上書きしたモードを書く（#233）。
-			desc += fmt.Sprintf("（%s では設定の keymap が優先）", modeLetters(r.Overridden))
-		}
-		lines[i] = strings.TrimRight(pad(cells[i][0], width[0])+pad(cells[i][1], width[1])+pad(cells[i][2], width[2])+desc, " ")
+		lines[i] = strings.TrimRight(pad(cells[i][0], width[0])+pad(cells[i][1], width[1])+pad(cells[i][2], width[2])+r.describe(), " ")
 	}
 	return head, lines
+}
+
+// modeColumn は、行の効くモードを、n、v、o、i、c の文字の列にする。
+func (r keyRow) modeColumn() string {
+	if r.CommandLine {
+		return modeLetters(r.Modes) + "c"
+	}
+	return modeLetters(r.Modes)
+}
+
+// fullyOverridden は、設定の keymap が上書きして、行の操作がどのモードでも効かないかを返す。
+// 設定のコマンドラインモードの行は Modes が 0 で、上書きされない。
+func (r keyRow) fullyOverridden() bool { return r.Modes != 0 && r.Overridden == r.Modes }
+
+// describe は、行の説明文に、設定の keymap が上書きした行なら、その印を付けて返す。
+func (r keyRow) describe() string {
+	switch {
+	case r.fullyOverridden():
+		return r.Description + "（設定の keymap が優先）"
+	case r.Overridden != 0:
+		// 一部のモードだけを上書きしたとき（{"normal": {"gq": …}} の gq の n）は、上書きしたモードを書く（#233）。
+		return r.Description + fmt.Sprintf("（%s では設定の keymap が優先）", modeLetters(r.Overridden))
+	}
+	return r.Description
 }
 
 // hasKeyPrefix は、keys が prefix で始まるかを返す。
