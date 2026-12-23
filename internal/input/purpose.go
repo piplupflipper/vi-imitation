@@ -28,6 +28,9 @@ var purposes = []struct {
 		"scroll-cursor-center", "scroll-cursor-top", "scroll-cursor-bottom",
 		"scroll-cursor-center-first-nonblank", "scroll-cursor-top-first-nonblank", "scroll-cursor-bottom-first-nonblank",
 	}},
+	{"折りたたみ", []string{
+		"fold-toggle", "fold-close", "fold-open", "fold-close-recursive", "fold-open-recursive", "fold-close-all", "fold-open-all",
+	}},
 	{"入力を始める", []string{
 		"insert", "append", "insert-line-start", "append-line-end", "open-below", "open-above",
 	}},
