@@ -84,39 +84,46 @@ func newFoldPair(t *testing.T, rng *rand.Rand, wrap bool, margin, height int) *f
 	return p
 }
 
-// each は、2 つのエディタのそれぞれに f を行い、処理し終えるまで待つ。
+// each は、2 つのエディタのそれぞれに f を行う。
 func (p *foldPair) each(f func(h *harness)) {
 	p.t.Helper()
 	f(p.folded)
 	f(p.plain)
-	p.folded.settle()
-	p.plain.settle()
+}
+
+// send は、キー s を、画面の row 行目の col 列目のマウスの位置を付けて h へ 1 つずつ送る。1 つ送るたびに、処理し終えて描くまで待つ。
+// 続けて届いたキーは、間を描かずに処理されることがある。i<Down><Down><Up><Esc> のように行って戻るキーは、間を描いたかどうかで
+// 最初の行が変わる（折りたたみが無くても変わる）ので、2 つのエディタで描く回数をそろえる。
+func (p *foldPair) send(h *harness, s string, row, col int) {
+	p.t.Helper()
+	for _, k := range editcmd.MustParseKeys(s) {
+		h.term.in <- TermEvent{Key: k, MouseRow: row, MouseCol: col}
+		h.sent++
+		h.settle()
+		h.e.do(func() { h.e.render() })
+	}
 }
 
 func (p *foldPair) keys(s string) {
 	p.t.Helper()
-	p.each(func(h *harness) { h.keys(s) })
+	p.each(func(h *harness) { p.send(h, s, 0, 0) })
 }
 
-// resize は、端末の行数を rows にする。
+// resize は、端末の行数を rows にして、描くまで待つ。
 func (p *foldPair) resize(rows int) {
 	p.t.Helper()
 	rows = max(rows, 4)
-	for _, h := range []*harness{p.folded, p.plain} {
+	p.each(func(h *harness) {
 		h.term.in <- TermEvent{Resize: true, Width: 40, Height: rows}
 		h.eventually("大きさの変更", func() bool { return h.e.renderer.Height == rows })
-	}
+		h.e.do(func() { h.e.render() })
+	})
 }
 
 // mouse は、画面の row 行目の col 列目のマウスの出来事を送る。
 func (p *foldPair) mouse(key string, row, col int) {
 	p.t.Helper()
-	p.each(func(h *harness) {
-		for _, k := range editcmd.MustParseKeys(key) {
-			h.term.in <- TermEvent{Key: k, MouseRow: row, MouseCol: col}
-			h.sent++
-		}
-	})
+	p.each(func(h *harness) { p.send(h, key, row, col) })
 }
 
 // foldView は、比べる画面の状態である。行の番号は plain のものに直す。
@@ -204,9 +211,8 @@ func (p *foldPair) step(rng *rand.Rand, height int) string {
 		return k
 	case 7:
 		i, k := rng.IntN(len(p.lines)), pick("G", "zt", "zz", "zb", "G$")
-		p.folded.keys(fmt.Sprint(p.lines[i]+1) + k)
-		p.plain.keys(fmt.Sprint(i+1) + k)
-		p.each(func(*harness) {})
+		p.send(p.folded, fmt.Sprint(p.lines[i]+1)+k, 0, 0)
+		p.send(p.plain, fmt.Sprint(i+1)+k, 0, 0)
 		return fmt.Sprintf("%d%s", i+1, k)
 	case 8:
 		rows := height + 3 - rng.IntN(5)
