@@ -468,6 +468,11 @@ func TestResolveDocumentation(t *testing.T) {
 		{"", `{"kind": "markdown", "value": "*m*"}`, "*m*", ext.PopupMarkdown},
 		{"func()", `{"kind": "markdown", "value": "*m*"}`, "```python\nfunc()\n```\n\n*m*", ext.PopupMarkdown},
 		{"func()", `{"kind": "plaintext", "value": "p"}`, "func()\n\np", ext.PopupPlainText},
+		// vscode-html-language-server の説明の形。data: の URL の画像だけを除く。
+		{
+			"", `{"kind": "markdown", "value": "a\n\n![Baseline icon](data:image/svg+xml;base64,PHN2+/==) _Widely available_\n\n![x](https://example.com/x.png)"}`,
+			"a\n\n_Widely available_\n\n![x](https://example.com/x.png)", ext.PopupMarkdown,
+		},
 	} {
 		text, format := resolveDocumentation("python", tc.detail, json.RawMessage(tc.doc))
 		if text != tc.want || format != tc.format {

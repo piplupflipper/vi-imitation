@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -819,11 +820,17 @@ func resolveResult(r *request, languageID string, it keptItem, res *lspCompletio
 	return out
 }
 
+// dataImage は、中身を data: の URL に埋め込んだ Markdown の画像である。端末には出せず、本体は文字のまま出すので、説明から除く。
+// vscode-html-language-server と vscode-css-language-server は、対応するブラウザーを表す画像（約 1 KB の base64）を多くの説明に入れ、
+// 除かないと、20 行の説明の窓がそれで埋まる（#821）。
+var dataImage = regexp.MustCompile(`!\[[^\]]*\]\(data:[^)]*\) ?`)
+
 // resolveDocumentation は、候補の detail と documentation から説明の本文を作る（基本設計 6.3 の 2/2 の「LSP の拡張機能の側」。FR-432）。
 //
 // documentation は、文字列なら平文（LSP 3.17 の CompletionItem.documentation の文字列は平文）、MarkupContent なら kind の形式にする。
 // detail があれば、documentation が平文なら全体を平文にして detail を先頭の行に置き、そうでなければ detail を languageID を言語にした
 // コードの囲みにして先頭に置く。間は空行にする。どちらも無ければ空を返す。
+// Markdown の、data: の URL の画像は除く（dataImage）。
 func resolveDocumentation(languageID, detail string, documentation json.RawMessage) (string, ext.PopupFormat) {
 	var docText string
 	docFormat := ext.PopupMarkdown
@@ -834,6 +841,9 @@ func resolveDocumentation(languageID, detail string, documentation json.RawMessa
 		} else {
 			t, f := hoverText(documentation)
 			docText, docFormat = t, ext.PopupFormat(f)
+			if docFormat == ext.PopupMarkdown {
+				docText = dataImage.ReplaceAllString(docText, "")
+			}
 		}
 	}
 	docText = strings.TrimSpace(docText)
