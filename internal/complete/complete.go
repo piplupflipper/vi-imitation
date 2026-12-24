@@ -373,7 +373,7 @@ func (s *State) Menu() Menu {
 	return m
 }
 
-// 補完のキー（blink.cmp の preset の enter と、オーナーの設定の <Tab>、<S-Tab>。基本設計 1.4 の「#427 の入力の行の補完」の「キー」）。
+// 補完のキー（blink.cmp の preset の enter と、オーナーの設定の <Tab>、<S-Tab>。基本設計 1.4 の「入力の行の補完」の「キー」）。
 var (
 	nextKeys   = editcmd.MustParseKeys("<C-n><Tab><Down>")
 	prevKeys   = editcmd.MustParseKeys("<C-p><S-Tab><Up>")

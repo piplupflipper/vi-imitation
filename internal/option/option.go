@@ -391,7 +391,7 @@ const (
 	// 名前をコマンドラインの下に置かないのは、後に作るインサートモードの補完の一覧も同じ上限を使うためである（Vim の 'pumheight' と同じ）。
 	CompletionMenuHeight = "completionMenu.height"
 	// CompletionEnabled は、そのバッファでインサートモードの補完（FR-420〜FR-426）を行うかである（FR-429）。範囲はバッファごとで、
-	// 既定は真（オーナーの nvim の blink.cmp と同じく出す。基本設計 6.3 の 2/2 の「設定」）。偽なら、問い合わせず一覧を出さず、
+	// 既定は真（オーナーの nvim の blink.cmp と同じく出す。基本設計 6.3 の 2/2 の「インサートモードの補完の設定」）。偽なら、問い合わせず一覧を出さず、
 	// 補完のキー（<C-@> など）は元のキーとして働く。書き足すテキストと入力の行の組の補完（FR-297）には効かない。キーの処理のたびに読む。
 	CompletionEnabled = "completion.enabled"
 	// CompletionAuto は、インサートモードで打つたびに補完の候補を問い合わせるかである（FR-429）。範囲はエディタ全体で、既定は真。
@@ -400,7 +400,7 @@ const (
 	CompletionAuto = "completion.auto"
 	// CompletionDocumentation は、インサートモードの補完の一覧で候補を選んでから CompletionDocumentationDelayMs が経ったら、
 	// その候補の説明を一覧の横の窓に自動で出すかである（FR-434）。範囲はエディタ全体で、既定は真（オーナーの nvim の blink.cmp の
-	// completion.documentation.auto_show と同じ。基本設計 6.3 の 2/2 の「設定」）。偽でも、一覧を出している間の <C-@> では出せる。
+	// completion.documentation.auto_show と同じ。基本設計 6.3 の 2/2 の「インサートモードの補完の設定」）。偽でも、一覧を出している間の <C-@> では出せる。
 	// 候補を選ぶたびに読む。
 	CompletionDocumentation = "completion.documentation"
 	// CompletionDocumentationDelayMs は、候補を選んでから説明を自動で出すまでのミリ秒である（FR-434）。範囲はエディタ全体で、
@@ -409,7 +409,7 @@ const (
 	CompletionDocumentationDelayMs = "completion.documentationDelayMs"
 	// CompletionSignature は、インサートモードで関数の引数を打っている間に、その関数のシグネチャ（引数の並びと、いま打っている引数の
 	// 強調）を窓に出すかである（FR-428、FR-435）。範囲はエディタ全体で、既定は真（オーナーの nvim の blink.cmp の signature.enabled と
-	// 同じ。基本設計 6.3 の 2/2 の「設定」）。偽なら、シグネチャを問い合わせず、出さない。キーの処理のたびと描くたびに読む。
+	// 同じ。基本設計 6.3 の 2/2 の「インサートモードの補完の設定」）。偽なら、シグネチャを問い合わせず、出さない。キーの処理のたびと描くたびに読む。
 	CompletionSignature = "completion.signature"
 	// IntroShow は、引数なしで起動して名前の無い空のバッファだけを開いているときに、編集の client の画面の中央に起動の案内を出すかである
 	// （FR-206。Vim と Neovim の 'shortmess' に I が無いとき）。範囲はエディタ全体で、既定は Vim と Neovim と同じく出す。

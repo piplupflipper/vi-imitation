@@ -10,7 +10,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
-// 書き足すテキストと入力の行の組（ext.ViewConsole）の入力の行の補完（FR-297。基本設計 1.4 の「#427 の入力の行の補完」）。
+// 書き足すテキストと入力の行の組（ext.ViewConsole）の入力の行の補完（FR-297。基本設計 1.4 の「入力の行の補完」）。
 //
 // 補完の状態と規則（問い合わせるか閉じるか、答えの当て方と捨て方、絞り込み、選んだ候補を保つこと、キーの振り分け、候補を入れる
 // キーの列）は internal/complete にあり、ここは入力の先（組の入力の行）と問い合わせの先（持ち主の拡張機能の console/complete）を

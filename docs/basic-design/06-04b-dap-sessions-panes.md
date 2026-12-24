@@ -1,8 +1,8 @@
 [基本設計](../basic-design.md) / 6. 標準の拡張機能 / 6.4 DAP（2/2）
 
-#### デバッグの機能の範囲外の項目
+#### 作らないデバッグの機能
 
-- 行末の変数の値（FR-296）と REPL の補完（FR-297、FR-310）は第 2 弾（#399 の段 6）。REPL の補完のうち、本体の側（`console` の部品の補完の口。FR-297）は #427 で作った（1.4 の「#427 の入力の行の補完」）。DAP の拡張機能の側（FR-310）は #430 で作った（下の「REPL の補完」）
+- 行末の変数の値（FR-296）と REPL の補完（FR-297、FR-310）は第 2 弾（#399 の段 6）。REPL の補完のうち、本体の側（`console` の部品の補完の口。FR-297）は #427 で作った（1.4 の「入力の行の補完」）。DAP の拡張機能の側（FR-310）は #430 で作った（下の「REPL の補完」）
 - `runInTerminal` は作らない（FR-288）。nvim-dap-view の `console` の区画の端末と、VS Code の `integratedTerminal` には当たるものを持たない
 - `preLaunchTask` と `postDebugTask`（VS Code のタスク）と `compounds` は作らない（FR-281）
 - データのブレークポイント、関数のブレークポイント、ログの出力点（`logMessage`）、ヒットの回数の条件（`hitCondition`）、メモリの表示、逆向きのステップ実行は、#399 の範囲に入れていない
@@ -155,7 +155,7 @@ PR #418 のレビュー（推奨 1）で、2 つの問いが続く構成で、1 
 問いをまとめて先に送って本体の問いの列に並べる形は、送る順を `ext/server` の口で保てず、一覧（`pane/open`）の問いとも混ぜられないので採らなかった。
 本体の側の扱い（拡張機能の問いが続く間のキーを、FR-275 の「問いに向けて打ち続けたキーでバッファを編集しない」の考え方で扱うか）を、別の issue で決める。
 
-#### デバッグのペイン
+#### デバッグのペインとセッションの後始末
 
 #421 で、上の「区画」と「表示の更新と、表示を閉じた後の中身」のうち、スコープ、スレッド、ブレークポイント、出力の区画と、`debug.toggleUI`、設定の `ui` を実装した（`cmd/vi-imitation-ext-dap` の `pane.go`、`paneviews.go`）。
 ウォッチ式、例外、REPL の区画は、並びには入れ、中身を「まだ作っていない」と書いたテキストの子にした（#424 で中身に置き換えた。下の「ウォッチ式、REPL、例外」）。
@@ -225,7 +225,7 @@ PR #418 のレビュー（推奨 1）で、2 つの問いが続く構成で、1 
 - **式の持ち方**: 式は拡張機能のプロセスが動いている間（本体を終えるまで）持ち、ファイルには書かない（上の「セッションと状態の分離」の「拡張機能に 1 つ」）。デバッグの前にも足せ、そのときは式だけを出す（nvim-dap-view は止まっていないと足せない。`guard.expect_stopped`）。同じ式は足さず、カーソルをその式に置く（nvim-dap-view は式を鍵にして持つ）
 - **`i` と `e`**: `i` は、カーソルの項目の式（子の変数なら、その式）の前に差し込む（基本設計の表のとおり。nvim-dap-view の `insert_expression` は先頭に足す）。`e` は、式の位置を保って書き換える（nvim-dap-view の `edit_expr` は消して末尾に足し直す）。`e` と `d` は式の行でだけ効き、子の変数の行では知らせる（nvim-dap-view の `remove_watch_expr` と同じ）
 - **`s`**: 式の行は、`evaluate` の結果に `evaluateName` が無いので、式を `setExpression` で書き換え、アダプターが `supportsSetExpression` を持たなければ聞かずに知らせる（FR-309。nvim-dap-view の `set_expr` と同じく、式の行には `setVariable` を使わない）。子の変数はスコープの区画と同じ規則にする。書き換えたら、スコープとウォッチ式の両方の区画を読み直す（nvim-dap-view の `listeners.lua` も、`setExpression` と `setVariable` の後にウォッチ式を評価し直す）
-- **`c`（値のヤンク）**: #424 では、本体の拡張機能 API に拡張機能がレジスターへ値を入れる口が無かったので、値を中央のポップアップのテキストに出し、利用者がその中で `y` でヤンクする形にし、レジスターへ直に入れる振る舞いを FR-311 に分けた。#432 で、口（`register/set`。5.3 の「レジスターへテキストを入れるリクエスト」）を作り、値（`supportsClipboardContext` があり、項目に式か `evaluateName` があれば `context` を `clipboard` にした `evaluate` の結果、無ければ表示している値の切る前のもの）を、利用者がキーの前に付けたレジスター（`"ac` の `a`。`view/key` の `register`）か、付けなければ無名のレジスターへ直に入れる形に改めた（`panewatches.go` の `putRegister`）。ペインの知らせは 1 本の goroutine（`pane.run`）が順に処理し、`SetRegisterAsync` で積むので、続けて打った `c` は打った順に入る。宣言ファイルの `c` に `sync` を書き、マクロとドットリピートの再生中の `c` は、入れる中身を `view/keySync` の応答で返す（5.3 の「レジスターへテキストを入れるリクエスト」の「再生中のキー」）。JSON にして本体のメッセージの上限を超える値は、送らずに「値が大きすぎて、レジスターへ入れられない」と知らせる。改行は `\n` にそろえ、値が改行で終わるときだけ行単位で、ほかは文字単位で入れる。nvim-dap-view（コミット b4486a6e83c45db4712849c09a76ef95b41a2133）の `lua/dap-view/watches/eval.lua` の `copy_expr` は `vim.fn.setreg("+", result.result)` と型を指定せずに入れ、Vim の `setreg()` は型を指定しなければ改行で終わる文字列を行単位にするので、それに合わせた。履歴、ホストのクリップボード、知らせは本体が `y` と同じに扱うので、拡張機能は入れたことを知らせない（nvim-dap-view は `Variable ... copied to clipboard` と知らせる）。nvim-dap-view は `+` のレジスターへ入れるが、この本体には `+` が無く、履歴の先頭をホストのクリップボードへ送る（FR-56）ので、無名のレジスターへ入れればクリップボードにも入る。評価の誤りの行は、今までどおり誤りの全文をポップアップに出し、値が空の行は「コピーする値が無い」と知らせる。スコープの区画の `c` は、nvim-dap-view の既定のキー（`lua/dap-view/config.lua` の `keymaps.scopes`）に無い（`toggle`、`jump_to_parent`、`set_value` だけで、値のコピーは `keymaps.watches.copy_value` にしか無い）ので #424 では足さず、#815 で足した（下の「値の全文の表示とコピー」）。拡張機能の `minAPIVersion` は、`register/set` の版の 0.25.0 に上げた
+- **`c`（値のヤンク）**: #424 では、本体の拡張機能 API に拡張機能がレジスターへ値を入れる口が無かったので、値を中央のポップアップのテキストに出し、利用者がその中で `y` でヤンクする形にし、レジスターへ直に入れる振る舞いを FR-311 に分けた。#432 で、口（`register/set`。5.3 の「レジスターへの書き込みと部品のキーの知らせ」）を作り、値（`supportsClipboardContext` があり、項目に式か `evaluateName` があれば `context` を `clipboard` にした `evaluate` の結果、無ければ表示している値の切る前のもの）を、利用者がキーの前に付けたレジスター（`"ac` の `a`。`view/key` の `register`）か、付けなければ無名のレジスターへ直に入れる形に改めた（`panewatches.go` の `putRegister`）。ペインの知らせは 1 本の goroutine（`pane.run`）が順に処理し、`SetRegisterAsync` で積むので、続けて打った `c` は打った順に入る。宣言ファイルの `c` に `sync` を書き、マクロとドットリピートの再生中の `c` は、入れる中身を `view/keySync` の応答で返す（5.3 の「レジスターへの書き込みと部品のキーの知らせ」の「再生中のキー」）。JSON にして本体のメッセージの上限を超える値は、送らずに「値が大きすぎて、レジスターへ入れられない」と知らせる。改行は `\n` にそろえ、値が改行で終わるときだけ行単位で、ほかは文字単位で入れる。nvim-dap-view（コミット b4486a6e83c45db4712849c09a76ef95b41a2133）の `lua/dap-view/watches/eval.lua` の `copy_expr` は `vim.fn.setreg("+", result.result)` と型を指定せずに入れ、Vim の `setreg()` は型を指定しなければ改行で終わる文字列を行単位にするので、それに合わせた。履歴、ホストのクリップボード、知らせは本体が `y` と同じに扱うので、拡張機能は入れたことを知らせない（nvim-dap-view は `Variable ... copied to clipboard` と知らせる）。nvim-dap-view は `+` のレジスターへ入れるが、この本体には `+` が無く、履歴の先頭をホストのクリップボードへ送る（FR-56）ので、無名のレジスターへ入れればクリップボードにも入る。評価の誤りの行は、今までどおり誤りの全文をポップアップに出し、値が空の行は「コピーする値が無い」と知らせる。スコープの区画の `c` は、nvim-dap-view の既定のキー（`lua/dap-view/config.lua` の `keymaps.scopes`）に無い（`toggle`、`jump_to_parent`、`set_value` だけで、値のコピーは `keymaps.watches.copy_value` にしか無い）ので #424 では足さず、#815 で足した（下の「値の全文の表示とコピー」）。拡張機能の `minAPIVersion` は、`register/set` の版の 0.25.0 に上げた
 - **REPL**: 出力は `server.NewConsoleLog` の写しを拡張機能に 1 つ持ち、セッションをまたいで残す（nvim-dap の REPL のバッファと同じ）。入力の行の `<CR>`（`view/select`）で、`> 式` の行を書き足してから評価する。評価は打った順に 1 つずつ、ペインの処理とは別の goroutine で行う。空の入力は前の式を評価し直す（nvim-dap の `execute`）。デバッグしていなければ `デバッグしていない` を書く（nvim-dap の `No active debug session`）。止まっていなければ `frameId` を付けずに評価する（FR-293）。止まっている間に送った評価の応答が、世代が進んだ後に届いたら、結果を出さずにそのことを書く（FR-305）。入力の履歴は、本体と同じ規則（`ext.AppendConsoleHistory`）で拡張機能も積み、ペインを開き直すときに `history` で渡す
 - **REPL の構造を持つ結果**: 上の表は「子の展開はしない」としたが、nvim-dap の REPL の `evaluate_handler` が子を先に読んで木で出すのに合わせ、子を 1 段だけ（100 個まで）読んで `  名前: 型 = 値` の行で書き足し、残りの数を添える。REPL はテキストなので開閉はできず、深く見るときはウォッチ式に足す
 - **REPL とデバッグ対象の出力**: nvim-dap は `output` の event を REPL に書き足し、nvim-dap-view はデバッグ対象の端末（`runInTerminal`）を `console` の区画に出す。この拡張機能は `runInTerminal` を作らず（FR-288）、出力の区画が `output` の event を受け持つ（FR-291）ので、REPL には評価だけを書く
@@ -235,7 +235,7 @@ PR #418 のレビュー（推奨 1）で、2 つの問いが続く構成で、1 
 #### REPL の補完
 
 #430 で、REPL の区画の入力の行の補完（FR-310）を実装した（`cmd/vi-imitation-ext-dap` の `panecomplete.go`）。
-REPL の区画の `console` の部品を、補完を引き受けると宣言して（部品の `complete`。1.4 の「#427 の入力の行の補完」）開き、本体の `console/complete` に、今のセッションの選んでいるフレームに対するアダプターの `completions` の候補で答える。
+REPL の区画の `console` の部品を、補完を引き受けると宣言して（部品の `complete`。1.4 の「入力の行の補完」）開き、本体の `console/complete` に、今のセッションの選んでいるフレームに対するアダプターの `completions` の候補で答える。
 `console/complete` は 0.24.0 で足したものなので、拡張機能の `minAPIVersion` を 0.24.0 にした（拡張機能 API の版は上げていない）。
 読んだものは、nvim-dap（コミット cfa2d58f4537aca6ca83e2de1a0d9f1491121264）の `lua/dap/repl.lua` の `omnifunc`、オーナーの nvim の `~/.config/nvim/lua/core/blink_dap.lua`、blink.cmp（コミット 78336bc89ee5365633bcf754d93df01678b5c08f）の `lua/blink/cmp/fuzzy/rust/keyword.rs`、VS Code（コミット b58f330fbc7c7411bc55b4da947166804605ae68）の `src/vs/workbench/contrib/debug/browser/repl.ts` と `src/vs/workbench/contrib/debug/common/replCompletions.ts`、debugpy 1.8.22 の `on_completions_request` と `make_get_completions_message` である。
 上の capabilities の表の後の段落に無い点は、次のとおりに決めた（どれも仮）。
@@ -248,7 +248,7 @@ REPL の区画の `console` の部品を、補完を引き受けると宣言し�
 - **止まった直後とステップ実行**: 止まった位置を出し終えるまでと、続けて打っている間の待ち（上の「止まってから読み始めるまでの待ち」の `runningHold`）の間は、`completions` を送らずに 10 ms ごとに見直して待つ（区画の読み込みと同じく、止まった位置の `stackTrace` と次のステップ実行より先にアダプターへ積まない）。待つ間に動き出したか、続行かステップ実行を送ったか（`resumedAt` が替わった）、今のセッションが替わったら送らない。見直しの間に動いて止まり直すと止まっているかだけでは気づけず、続けて打つステップ実行の間に送っていた（PR #431 のレビューの必須 1 で足したテストで見つけた）。REPL でキーを打った直後（0〜30 ms 後）にステップ実行を打つと、送ってある `completions` 1 つ分（3000 個の候補で約 40〜50 ms）遅れる（PR #431 のレビューの測り）。この遅れは `docs/usage.md` に制約として書いた
 - **`selectionStart` を持つ候補**: vscode-js-debug は配列の後ろに `[index]`（`selectionStart` が 1、`selectionLength` が 5）を返す。VS Code は選ぶ部分をスニペットの置き場にして入れるが、本体に入れた文字列の一部を選ぶ口が無い。nvim-dap の `completions_to_items` とオーナーの `blink_dap.lua` も `selectionStart` を読まずに文字列のまま入れるので、それに合わせて文字列のまま入れ、利用者が `index` を打ち直す（PR #431 のレビューの推奨 3。`docs/usage.md` に書いた）
 - **一度に 1 つ**: アダプターへ送ってある `completions` は 1 つまでにする。送ってある間に届いた問い合わせは待ち、待つ間に新しい問い合わせが届けば、送らずに `ok` を false で答える。送ってある問い合わせを本体が取り消しても（`$/cancel`）、応答まで次を送らない。打つたびに `completions` をアダプターへ積むと、vscode-js-debug は送ってある request の応答を返してから次に応えるので、その後ろにステップ実行が並ぶためである。応答が届いたときに、送った後に止まった状態が変わっていれば（世代が進んだ）、新しい問い合わせが届いていれば、候補を捨てる
-- **`completionTriggerCharacters`**: 読まない。本体は、カーソルの前が空白でも入力の行の先頭でもなければ問い合わせる（1.4 の「#427 の入力の行の補完」の「問い合わせる契機」）ので、VS Code が既定にする `.` と、語の文字の後ろでは問い合わせる。アダプターが空白などを示しても、その後ろでは問い合わせない（`<C-Space>` で問い合わせる）
+- **`completionTriggerCharacters`**: 読まない。本体は、カーソルの前が空白でも入力の行の先頭でもなければ問い合わせる（1.4 の「入力の行の補完」の「問い合わせる契機」）ので、VS Code が既定にする `.` と、語の文字の後ろでは問い合わせる。アダプターが空白などを示しても、その後ろでは問い合わせない（`<C-Space>` で問い合わせる）
 - **並び**: `sortText`（無ければ `label`）の昇順にし、同じものは届いた順にする（nvim-dap の `completions_to_items`）。本体は答えの並びのまま出す
 - **一覧の `label`**: ほかの区画の項目と同じく、改行を空白にし、長すぎるものを切る（`oneLine`）。入れる文字列は切らない
 

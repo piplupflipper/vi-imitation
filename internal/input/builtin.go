@@ -306,7 +306,7 @@ var (
 		{keys: "<C-o>", id: "jump-older", modes: MapNormal, desc: "ジャンプリストを戻る"},
 		{keys: "<C-i>", id: "jump-newer", modes: MapNormal, desc: "ジャンプリストを進む"},
 		{keys: "<C-^>", id: "alternate-buffer", modes: MapNormal, desc: "裏のタブへ移る"},
-		// client の中の次と前のタブへ移る（FR-98。基本設計 4.4 の段階 3 のタブとバッファ）。
+		// client の中の次と前のタブへ移る（FR-98。基本設計 4.4 の「client ごとのタブとバッファ」）。
 		{keys: "<Tab>", id: "tab-next", modes: MapNormal, desc: "次のタブへ移る"},
 		{keys: "<S-Tab>", id: "tab-prev", modes: MapNormal, desc: "前のタブへ移る"},
 		// シェルの背面へ移す（FR-453）。インサートモードでは Vim と同じく文字の入力なので置かない。

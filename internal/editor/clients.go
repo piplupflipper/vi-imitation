@@ -16,7 +16,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
-// 複数の編集の client とタブ（基本設計 1.2、2.1、4.4 の段階 3 のタブとバッファ。FR-58、FR-62〜FR-65、FR-113、FR-114、FR-124）。
+// 複数の編集の client とタブ（基本設計 1.2、2.1、4.4 の「client ごとのタブとバッファ」。FR-58、FR-62〜FR-65、FR-113、FR-114、FR-124）。
 //
 // # client ごとの状態
 //
@@ -117,7 +117,7 @@ type viewFields struct {
 	cur *bufferState
 	// alt は、裏のタブ（直前にカーソルのあったタブ。<C-^> の移り先、:ls の #）のバッファである。無ければ nil。
 	alt *bufferState
-	// jumps と jumpIdx は、ジャンプリストと、<C-o> と <C-i> が次に読む位置である（buffers.go）。client ごとに持つ（基本設計 4.4 の段階 3 のジャンプリスト。仮）。
+	// jumps と jumpIdx は、ジャンプリストと、<C-o> と <C-i> が次に読む位置である（buffers.go）。client ごとに持つ（基本設計 4.4 の「client ごとのジャンプリスト」。仮）。
 	// jumpIdx が len(jumps) なら、末尾の次（最後のジャンプの後に <C-o> をまだ打っていない）を指す。
 	jumps   []jumpEntry
 	jumpIdx int

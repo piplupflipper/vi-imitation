@@ -12,7 +12,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/ext/server"
 )
 
-// この節は、インサートモードのシグネチャ（signatureHelp/request）に答える（基本設計 6.3 の 2/2 の「LSP の拡張機能の補完の処理」。FR-433）。
+// この節は、インサートモードのシグネチャ（signatureHelp/request）に答える（基本設計 6.3 の 2/2 の「LSP の拡張機能の補完とシグネチャの応答」。FR-433）。
 // 応答の待ち方と取り消しは、補完（completion.go）と同じである。
 
 // LSP の SignatureHelpTriggerKind。

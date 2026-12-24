@@ -155,7 +155,7 @@ Vim 9.1 も、`autoread` で読み直したときは `'filetype'` を残す（20
 
 2026-11-21 のオーナーとの相談（#318）で、範囲がバッファごとの項目（`filetype` を除く）の初めの値を、次の段を順に当てて決めることにした（FR-163、FR-164）。
 後に当てた段の値が勝つ。段を当てるのは `internal/editor` の `refreshOptionLayers` で、段の並びは `optionLayers` の 1 か所にある。
-利用者が `:option.set` と `:set` で変えた値は段に入れず、どの段の値よりも勝つ（下の「段の値と `:set` の値」）。
+利用者が `:option.set` と `:set` で変えた値は段に入れず、どの段の値よりも勝つ（下の「バッファごとの項目の値の優先順」）。
 
 | 順 | 段 | 置き場所 |
 |---|---|---|
@@ -202,7 +202,7 @@ Neovim は `FileType` で ftplugin を当て直すので、`'shiftwidth'` が `.
 Neovim は、`indent_size` を書くと `'softtabstop'` を `-1`（`'shiftwidth'` と同じ）にするので、`indent_style = tab` と `indent_size = 4` を書いたファイルでは、`<Tab>` と `<BS>` が `'softtabstop'` の動きをする。
 本体は `'softtabstop'` を `indent.useSpaces` に合わせて決める（3.2）ので、タブ文字のときは `'softtabstop'` が 0 の動きになる（`docs/vim-differences.md`）。
 
-##### 段の値と `:set` の値
+##### バッファごとの項目の値の優先順
 
 範囲がバッファごとの項目の値は、バッファごとに 2 つに分けて持つ（PR #324 のレビューの必須 2）。
 
@@ -349,7 +349,7 @@ Vim 9.1 の `:tabe` を引数なしで打つと、`:tabnew` と同じく空の�
 `:tab.new {ファイル}` は `:e {ファイル}` と同じなので、`tabedit` の付け替える先を `tab.new` にすれば、ファイルを書いたときの動作は変えずに、引数なしでも Vim と同じになる。
 オーナーの決め（Vim の `:tabe` を使えるようにする）の意図に合うので、PR #293 でオーケストレータがこの形に決めた。
 
-#### 設定の表に足した項目
+#### 設定の表と別名の表を使う機能
 
 - 行番号（#268）は、`lineNumber.show` と `lineNumber.minWidth` を表に足し、描画が描くたびに今の値を読む形で入った（6.7 の「行番号の列」）。`:set number` と `:set numberwidth=5` は、`vimOptionNames` に 2 行を足して使えるようにした
 - 検索の一致の色付け（#275）は、`search.highlight` を表に足し、正規の Ex コマンド `search.clearHighlight` を Ex コマンドの表に、その別名 `:nohlsearch`（`:noh` まで省略できる）を別名の表に足した（名前を付け替えるだけの項目。名前を付け替える項目は、これが最初の行である）。描画は描くたびに今の値を読む（6.7 の「検索の一致の色付け」）

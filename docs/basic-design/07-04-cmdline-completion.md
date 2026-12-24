@@ -30,7 +30,7 @@
 | 項目の文字列のほかの欄（Neovim の pum の `kind` と `menu`） | LSP の `completion` の項目の種類（`kind`）と説明（`detail`）を出す |
 | 置く向き（下の行の上に積むか、上の行の下に垂らすか。入らなければ反対へ） | インサートモードの補完はカーソルの下（入らなければ上）に出す。今の `placeCompletion` は、コマンドラインの行の上に積む向きだけを持つ |
 
-#427 で、`console` の部品の入力の行の補完（1.4 の「#427 の入力の行の補完」）のために、上の表の 1 行目のうち種類の欄（`ui.CompletionMenu.Kinds`。項目の右に 1 列空けて並べ、入らなければ省く）を足した。Neovim の pum の `menu`（LSP の `detail`）に当たる欄は足していない。
+#427 で、`console` の部品の入力の行の補完（1.4 の「入力の行の補完」）のために、上の表の 1 行目のうち種類の欄（`ui.CompletionMenu.Kinds`。項目の右に 1 列空けて並べ、入らなければ省く）を足した。Neovim の pum の `menu`（LSP の `detail`）に当たる欄は足していない。
 置く向きは足さず、入力の行（窓の最後の行）の真上に積む今の向きのまま、窓の中に収めるための範囲を `placeCompletion` に渡せるようにした（`placeCompletionIn`）。
 #359 の `command_palette`（下の「画面の上のポップアップ」）は、`placeCompletion` に向きを足さず、別の置き場所の関数（`drawPaletteMenu`）で入力の枠の下に描いた。
 一覧を入力の枠と同じ幅の枠に、決まった列から並べ、補う語の列に合わせないので、`placeCompletion` の横の位置と幅の決め方（Neovim の `pum_display`）を使わないためである。

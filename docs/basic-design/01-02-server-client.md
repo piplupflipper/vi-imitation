@@ -63,7 +63,7 @@ server と client は、server のソケット（Unix ドメインソケット�
 
 | 向き | メソッド | 内容 |
 |---|---|---|
-| client → server | `client/hello` | 接続の最初のメッセージ。client の種類（`edit`、`popup`、`pane`、`wait`。herdr app の `:terminal.popup` の中継は `relay`。#517）と端末の大きさ。編集の client の起動の引数のファイルと `-R`（#201）、ペインの ID と作業ディレクトリと環境変数（#215）。待つだけの client が開くファイルと、タブを開く先の client の識別子 `parent`、client が扱える機能の列 `features`（#226）。部品の client が描く部品の ID `view`（#244。元の client は載せず、server が部品から引く）。起動の引数の `-` で標準入力を読んだ client は `stdin` を true にし、続けて `client/stdin` を送る（#301）。起動の引数の `+{行番号}` の行番号 `line` と、`-remote` で起動したことを表す `remote` と、`-remote-tab` で起動したことを表す `remoteTab`（`remote` と一緒に立てる。古い server は `-remote` として扱う）（#325。4.9 の「ポップアップの中のエディタ」）。`:terminal.popup` のポップアップの中で起動したことを表す `inPopup`（#325。1.2 の「ポップアップの中の client」） |
+| client → server | `client/hello` | 接続の最初のメッセージ。client の種類（`edit`、`popup`、`pane`、`wait`。herdr app の `:terminal.popup` の中継は `relay`。#517）と端末の大きさ。編集の client の起動の引数のファイルと `-R`（#201）、ペインの ID と作業ディレクトリと環境変数（#215）。待つだけの client が開くファイルと、タブを開く先の client の識別子 `parent`、client が扱える機能の列 `features`（#226）。部品の client が描く部品の ID `view`（#244。元の client は載せず、server が部品から引く）。起動の引数の `-` で標準入力を読んだ client は `stdin` を true にし、続けて `client/stdin` を送る（#301）。起動の引数の `+{行番号}` の行番号 `line` と、`-remote` で起動したことを表す `remote` と、`-remote-tab` で起動したことを表す `remoteTab`（`remote` と一緒に立てる。古い server は `-remote` として扱う）（#325。4.9 の「下のペインのエディタでファイルを開く `-remote`」）。`:terminal.popup` のポップアップの中で起動したことを表す `inPopup`（#325。1.2 の「ポップアップの中の client」） |
 | client → server | `client/stdin` | `client/hello` の直後に続ける、標準入力から読んだ中身の塊（FR-158。#301。下の「標準入力から読んだ中身」） |
 | client → server | `client/event` | キー、貼り付け、端末の大きさの変化。マウスの出来事のキーには、その client の画面の位置 `mouseRow` と `mouseCol` を載せる（#343。3.4）。`input/mode` で頼まれた間は、端末から読んだバイト列を解読せずに `raw`（base64）で送る（#517） |
 | server → client | `input/mode` | 端末から読んだ入力を、解読せずに送るか（`raw` が true）、解読したキーで送るか（既定）の頼み。`client/hello` の `features` に `rawInput` を宣言した編集の client にだけ送る（#517。1.3 の「任意のコマンドのポップアップ」） |
@@ -192,7 +192,7 @@ server への送り方は、次のとおりにした（仮）。
 | `-listen` と `-connect` | 300 MiB | 619 MiB | 1273 MiB |
 | `-listen` と `-connect` | 900 MiB | 1820 MiB | 3617 MiB |
 
-#### 複数の編集の client
+#### 編集の client の接続と終了、1 つのプロセスの構成
 
 server は、編集の client を何個でも同時に繋ぐ（FR-62、#215）。
 #201 から #215 までの間の「FR-62 までの扱い」（2 つ目の編集の client に理由付きの `server/exit` を送って断り、断られた client は 1 つのプロセスの構成で動く）は外した。
@@ -259,7 +259,7 @@ server と編集の client の間の取り決めは同じにし、端末多重�
 - 1 つの拡張機能が開いたものは 1 枚のポップアップにまとめ、部品を開いた順に上から並べる。部品の間は `<C-w>w`（1.4 のフォーカスを入れるキーと同じ）で移る。`<Esc>` 1 回でその 1 枚を閉じる。DAP の 3 つのペイン（6.4）も 1 枚になり、編集に戻るのに `<Esc>` を 3 回打たずに済む
 - 別の拡張機能のポップアップが開いている間に `pane/open` が届いたら、前のポップアップの上に重ねて開き、`<Esc>` で上から順に閉じる
 
-#399 で、切り替えの部品（1.4 の「切り替えの部品と書き足し」。FR-269）を作ることにしたので、上の「1 枚のポップアップに上から並べる」規則との関係を次のとおりに決めた（#400。仮）。
+#399 で、切り替えの部品（1.4 の「切り替えの部品、書き足し、入力の行」。FR-269）を作ることにしたので、上の「1 枚のポップアップに上から並べる」規則との関係を次のとおりに決めた（#400。仮）。
 
 - DAP の拡張機能は、変数、スタック、出力を 3 つの `pane/open` で開く形をやめ、7 つの区画を子にした 1 つの切り替えの部品を 1 つの `pane/open` で開く（6.4）。外では 1 枚の中央のポップアップになり、`<Esc>` 1 回で閉じる。上の規則が DAP のために求めていたこと（編集に戻るのに `<Esc>` を何回も打たない）は、上の規則を作らずに満たす
 - 上の規則は、1 つの拡張機能が複数の `pane/open` を送る場合のために残す（未実装のまま。10 章）。作るときは、本体がその拡張機能の 2 つ目からの `pane/open` の部品を、切り替えの部品の子として 1 枚のポップアップにまとめる形を第 1 の案にする。「上から並べて `<C-w>w` で移る」形より、窓の高さを部品の数で分けずに済み、子を指す知らせ（FR-270）をそのまま使えるためである。このときは、拡張機能が開いたそれぞれの部品の ID（`ext.ViewID`）を、まとめた切り替えの部品の子として本体の中で対応づけ、拡張機能へは今までどおり部品ごとの ID で知らせる
@@ -309,7 +309,7 @@ tmux と herdr の中ではペインを、外では中央のポップアップ�
 |---|---|
 | 知る手段 | `mux.InPane` が、ポップアップのコマンドの環境変数に印 `VI_IMITATION_IN_POPUP=1`（`mux.EnvInPopup`）を足す（tmux、herdr、herdr app のどれも。外の `None` では足さない）。編集の client は、印があれば `client/hello` の `inPopup` を true にして送る（`cmd/vi-imitation` の `clientHello`）。server 側で「同じペインの編集の client が既にいる」から推し量る形は、下の client が先に終わったときや繋ぐ順が入れ替わったときに崩れるので採らない |
 | client の種類 | 増やさない。中の client は編集の client（上の 4 種類の表）のままで、`editor.ClientInfo.InPopup` の属性を持つ |
-| ペインの識別子 | `ClientInfo.Pane` には下のペインの識別子を残す。同じ server に繋ぐのと、`-remote` が閉じるポップアップを決める（`CloseRunPopup(from)`。4.9 の「ポップアップの中のエディタ」）のに使う |
+| ペインの識別子 | `ClientInfo.Pane` には下のペインの識別子を残す。同じ server に繋ぐのと、`-remote` が閉じるポップアップを決める（`CloseRunPopup(from)`。4.9 の「下のペインのエディタでファイルを開く `-remote`」）のに使う |
 | ペインを使う箇所 | ペインを分ける・フォーカスを移す・端末多重化ソフトのポップアップを開く箇所は、`Pane` を直に読まず `ClientInfo.layoutPane` を通す。印があれば空を返すので、端末多重化ソフトの外の逃げ道にそのまま乗る |
 | `pane/open`（ファイラのペインなど） | 中の client の画面の中央のポップアップに出す（FR-123 と同じ。`paneOpenRequest`） |
 | 中央のポップアップ（ファインダーなど） | 端末多重化ソフトに頼まず、中の client の画面の中央に描く（`requestPopup`） |
