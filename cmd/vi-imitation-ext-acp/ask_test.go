@@ -95,16 +95,49 @@ func TestAskSelection(t *testing.T) {
 	}
 }
 
+// TestAskLastEmptyLine は、最後の行が空のバッファで、文字単位の範囲の終わりが (最後の行, 0) のときの行の範囲を確かめる。
+// この終わりは、空の最後の行を選んだときと、その前の行の改行までを選んだときの両方で同じになる。
+//
+// req: FR-497
+func TestAskLastEmptyLine(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		text   string
+		sel    ext.Range
+		cursor ext.Position
+		want   string
+	}{
+		{"空の最後の行から上へ", "one\ntwo\n", rng(0, 0, 2, 0), ext.Position{}, "1-3"},
+		{"空の最後の行まで下へ", "one\ntwo\n", rng(0, 0, 2, 0), ext.Position{Line: 2}, "1-3"},
+		{"全体を選び、カーソルは途中", "one\ntwo\nx\n", rng(0, 0, 3, 0), ext.Position{Line: 1}, "1-4"},
+		{"前の行の改行まで下へ", "one\ntwo\n", rng(0, 0, 2, 0), ext.Position{Line: 1, Byte: 2}, "1-2"},
+		{"前の行だけを改行まで", "one\ntwo\n", rng(1, 0, 2, 0), ext.Position{Line: 1, Byte: 2}, "2"},
+		{"最後の行が空でなく、上へ", "one\ntwo\nx", rng(0, 0, 2, 0), ext.Position{}, "1-2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := askHost(t, fakeSettings(), tc.text)
+			h.selectRange(ext.ModeVisual, tc.sel)
+			h.mu.Lock()
+			h.state.Cursor = tc.cursor
+			h.mu.Unlock()
+			h.question(map[string]any{"op": "echo"})
+			if got := echoed(t, h.waitOutput("[end_turn]"), "1"); !strings.Contains(got, "行: "+tc.want+"\n") {
+				t.Errorf("prompt = %q, want the lines %s", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestAskSnapshot は、送るテキストが、入力の行を出している間の編集と選び直しに依らず、呼んだときのものであることと、
 // 選択範囲を問い合わせてから読むまでにバッファが変わったら、問い合わせ直すことを確かめる。
 //
 // req: FR-497
 func TestAskSnapshot(t *testing.T) {
-	h := askHost(t, fakeSettings(), "old\nnext")
+	h := askHost(t, fakeSettings(), "o\nnext")
 	h.mu.Lock()
 	h.stateHook = func() {
-		h.change(1, "inserted\nold\nnext")
-		h.selectRange(ext.ModeVisualLine, rng(1, 0, 1, 3))
+		h.change(1, "old\nnext")
+		h.selectRange(ext.ModeVisualLine, rng(0, 0, 0, 3))
 	}
 	h.mu.Unlock()
 	h.ask()
@@ -112,7 +145,7 @@ func TestAskSnapshot(t *testing.T) {
 	h.selectRange(ext.ModeNormal)
 	h.inputAnswers <- ext.InputAskResult{Value: `{"op":"echo"}`}
 	got := echoed(t, h.waitOutput("[end_turn]"), "1")
-	if !strings.Contains(got, "```go\nold\n```") || !strings.Contains(got, "行: 2\n") {
+	if !strings.Contains(got, "```go\nold\n```") || !strings.Contains(got, "行: 1\n") {
 		t.Errorf("prompt = %q, want the text at the time of the call", got)
 	}
 }
@@ -190,6 +223,23 @@ func TestAskRefused(t *testing.T) {
 		h.selectRange(ext.ModeNormal)
 		check(t, h, "ビジュアルモードで範囲を選んでから呼ぶ")
 	})
+	t.Run("選択範囲のあるバッファと違う所で呼んだ", func(t *testing.T) {
+		h := askHost(t, fakeSettings(), "x")
+		h.open(2, "", "a reply")
+		h.called = func(p *ext.CommandExecuteParams) { p.Buffer = 2 }
+		check(t, h, "ペインの入力の行から続けて訊ける")
+		// コードの側で選んでいなくても、同じ理由を知らせる。
+		h.selectRange(ext.ModeNormal)
+		h.mu.Lock()
+		h.msgs = nil
+		h.mu.Unlock()
+		check(t, h, "ペインの入力の行から続けて訊ける")
+	})
+	t.Run("呼んだ後にカーソルが動いた", func(t *testing.T) {
+		h := askHost(t, fakeSettings(), "x\ny")
+		h.called = func(p *ext.CommandExecuteParams) { p.Cursor = ext.Position{Line: 1} }
+		check(t, h, "呼んだ直後にカーソルが動いた")
+	})
 	t.Run("空の範囲", func(t *testing.T) {
 		check(t, askHost(t, fakeSettings(), ""), "選んだ範囲が空である")
 	})
@@ -245,7 +295,8 @@ func TestAskReadOnly(t *testing.T) {
 	line, _, _ := strings.Cut(out[strings.Index(out, "session=")+len("session="):], "\n")
 	for _, want := range []string{
 		`"mcpServers":[]`, `"readTextFile":true,"writeTextFile":false`, `"terminal":false`,
-		`"_meta":{"claudeCode":{"options":{"tools":["Read","Grep","Glob"],"strictMcpConfig":true,"allowDangerouslySkipPermissions":false}}}`,
+		`"_meta":{"claudeCode":{"options":{"tools":["Read","Grep","Glob"],"strictMcpConfig":true,"allowDangerouslySkipPermissions":false,` +
+			`"settingSources":["user"],"settings":{"disableAllHooks":true}}}}`,
 	} {
 		if !strings.Contains(line, want) {
 			t.Errorf("session = %s, want %s", line, want)
@@ -411,6 +462,46 @@ func TestCancelBoth(t *testing.T) {
 		if got := h.pane(2 + i).params.Component.Prompt; got != want {
 			t.Errorf("acp.show %d opened the pane %q, want %q", i, got, want)
 		}
+	}
+}
+
+// TestShowOpensLastFirst は、2 つのペインを両方閉じていれば、acp.show が最後に送った会話のものを先に開くことを確かめる。
+// TestCancelBoth は質問を、ここではプロンプトを最後に送る。
+//
+// req: FR-500
+func TestShowOpensLastFirst(t *testing.T) {
+	h := askHost(t, fakeSettings(), "x")
+	h.question(map[string]any{"op": "echo"})
+	h.waitOutput("echo 1=")
+	h.waitIdle()
+	h.prompt(map[string]any{"op": "hello"})
+	h.pane(1)
+	h.waitIdle()
+	h.closePane(0)
+	h.closePane(1)
+	for i, want := range []string{"> ", "質問> "} {
+		if res := h.exec(cmdShow, nil); !res.OK {
+			t.Fatalf("acp.show %d: ok = false; messages = %v", i, h.messages())
+		}
+		if got := h.pane(2 + i).params.Component.Prompt; got != want {
+			t.Errorf("acp.show %d opened the pane %q, want %q", i, got, want)
+		}
+	}
+}
+
+// TestAskWorkDir は、質問の会話の session/new の cwd が、操作中の client の作業ディレクトリであることを確かめる。
+// acp.prompt の会話の cwd は、本体の作業ディレクトリのままである（TestSessionSetup）。
+//
+// req: FR-497
+func TestAskWorkDir(t *testing.T) {
+	h := askHost(t, fakeSettings(), "x")
+	h.mu.Lock()
+	h.state.WorkDir = "/work"
+	h.mu.Unlock()
+	h.question(map[string]any{"op": "session"})
+	out := h.waitOutput("[end_turn]")
+	if !strings.Contains(out, `"cwd":"/work"`) || !strings.Contains(out, "\n  a.go:1\n") {
+		t.Errorf("output = %q, want the working directory of the client", out)
 	}
 }
 

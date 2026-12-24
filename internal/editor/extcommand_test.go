@@ -197,4 +197,62 @@ func TestACPAskFromVisual(t *testing.T) {
 	if strings.Contains(ci.output, "three") {
 		t.Errorf("選んでいない行を送った: %q", ci.output)
 	}
+
+	// 端末多重化ソフトの外のポップアップでは、出力で選んだ返答の文を送る（ペインでは断る。TestACPAskFromPane）。
+	h.keys("<Esc><C-w>wggV<Space>k")
+	h.eventually("ポップアップの出力で打った後の入力の行", func() bool { return asked() == "質問: "+question })
+	h.keys("<CR>")
+	h.eventually("ポップアップの出力についての返答", func() bool {
+		return strings.HasSuffix(consoleOutput(h.e), "[end_turn]") && strings.Contains(consoleOutput(h.e), "echo 2=")
+	})
+	ci, _ = h.console()
+	if _, second, _ := strings.Cut(ci.output, "echo 2="); !strings.Contains(ci.output, "（名前の無いバッファ）:1\necho 2=") ||
+		!strings.Contains(second, "```\\n\\u003e {\\\"op\\\":\\\"echo\\\"} 何をしている？\\n```") || strings.Contains(second, `ONE`) {
+		t.Errorf("ポップアップの出力について送ったもの = %q", ci.output)
+	}
+
+	// ビジュアルモードが残ったコードの側で選び直しても送れる。$ で行末まで選んだときも、呼んだときのカーソルと食い違わない。
+	h.keys("<Esc><Esc>")
+	h.eventually("ポップアップが閉じること", func() bool { return h.e.float == nil })
+	h.keys("<Esc>Gv$<Space>k")
+	h.eventually("選び直した後の入力の行", func() bool { return asked() == "質問: "+question })
+	h.keys("<CR>")
+	h.eventually("選び直した範囲の返答", func() bool { return strings.Contains(consoleOutput(h.e), "a.txt:3\necho 3=") })
+}
+
+// 返答のペインの出力で範囲を選んで <Leader>k を打つと、元の client のコードの側に残っている選択を送らず、入力の行も出さずに断り、
+// ペインの入力の行から訊けることを知らせる。editor/state は、ペインの中の選択でなく、元の client の選択を返すためである。
+//
+// req: FR-497
+func TestACPAskFromPane(t *testing.T) {
+	var calls muxCalls
+	cfg := Config{Extensions: []exthost.Spec{buildACP(t, `{"op":"echo"}`)}}
+	calls.config(&cfg)
+	h := start(t, cfg)
+	peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
+	peer.keys("ione<CR>two<Esc>V<Space>k")
+	h.eventually("質問の入力の行", func() bool { return h.e.activeChoice() != nil })
+	peer.keys("<CR>")
+	h.eventually("OpenPane", func() bool { _, ok := calls.last(true); return ok })
+	call, _ := calls.last(true)
+	comp := h.attachComponent(call.view, true)
+	comp.waitScreen("[end_turn]")
+	var pane *floatState
+	h.e.do(func() { pane = h.e.viewOf(h.clientOf(peer.term)).panes[0] })
+	output := func() (s string) {
+		h.e.do(func() { s = pane.con.out.buf.Text() })
+		return s
+	}
+	before := output()
+
+	comp.keys("<Esc><C-w>wggV<Space>k")
+	h.waitSeen("ペインの入力の行から続けて訊ける")
+	h.e.do(func() {
+		if h.e.activeChoice() != nil {
+			t.Error("入力の行を出した")
+		}
+	})
+	if after := output(); after != before {
+		t.Errorf("ペインに書き足した: %q", after)
+	}
 }

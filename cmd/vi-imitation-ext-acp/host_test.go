@@ -104,6 +104,8 @@ type host struct {
 	state ext.EditorStateResult
 	// stateHook は、editor/state に応答した直後に呼ぶ関数である。問い合わせてから読むまでの間の編集を試す。
 	stateHook func()
+	// called は、nil でなければ、exec が送る command/execute の params を書き換える。呼んだ所と editor/state の食い違いを試す。
+	called func(*ext.CommandExecuteParams)
 	// inputs は、届いた input/ask である。inputAnswers に積んだ応答で答える。
 	inputs       chan ext.InputAskParams
 	inputAnswers chan ext.InputAskResult
@@ -435,7 +437,12 @@ func (h *host) exec(id string, args any) ext.CommandExecuteResult {
 		b = h.bufs[1]
 		h.mu.Unlock()
 	}
-	p := ext.CommandExecuteParams{Buffer: 1, Version: b.version, ID: id}
+	h.mu.Lock()
+	p := ext.CommandExecuteParams{Buffer: 1, Version: b.version, ID: id, Cursor: h.state.Cursor}
+	h.mu.Unlock()
+	if h.called != nil {
+		h.called(&p)
+	}
 	if args != nil {
 		raw, err := json.Marshal(args)
 		if err != nil {

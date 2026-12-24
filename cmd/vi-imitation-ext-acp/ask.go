@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/ext/server"
@@ -23,8 +24,15 @@ type askSettings struct {
 // selectionAttempts は、選択範囲を問い合わせてから読むまでの間にバッファが変わったときに、問い合わせ直す回数の上限である（仮）。
 const selectionAttempts = 3
 
-// errNoSelection は、ビジュアルモードで範囲を選んでいないことを表す。
-var errNoSelection = errors.New("ビジュアルモードで範囲を選んでから呼ぶ")
+var (
+	// errNoSelection は、ビジュアルモードで範囲を選んでいないことを表す。
+	errNoSelection = errors.New("ビジュアルモードで範囲を選んでから呼ぶ")
+	// errOtherBuffer は、acp.ask を呼んだバッファと、editor/state の選択範囲のバッファが違うことを表す。返答のペインの出力で
+	// 呼ぶと、editor/state はペインを開いた client のファイルの選択範囲を返すので、そのまま送ると、選んでいない所が送られる。
+	errOtherBuffer = errors.New("ここで選んだ範囲は送れない。返答については、ペインの入力の行から続けて訊ける")
+	// errMoved は、acp.ask を呼んでから選択範囲を問い合わせるまでに、カーソルが動いたことを表す。
+	errMoved = errors.New("呼んだ直後にカーソルが動いたので送らない。選び直してから呼ぶ")
+)
 
 // ask は、acp.ask のハンドラーである。ビジュアルモードで選んだ範囲を取り、質問を入力の行で受けて、質問の会話へ送る。
 // 受け付けたことだけを ok で返し、本体の応答を待つ処理は別の goroutine（runAsk）で行う。
@@ -52,24 +60,25 @@ func (c *client) ask(_ context.Context, b *server.Buffer, p *ext.CommandExecuteP
 	if err != nil {
 		return c.fail(cmdAsk + ": " + err.Error())
 	}
-	go c.runAsk() //nolint:gosec // G118: ハンドラーの ctx は戻ると無効になるので引き継がない
+	go c.runAsk(p.Buffer, p.Cursor) //nolint:gosec // G118: ハンドラーの ctx は戻ると無効になるので引き継がない
 	return ext.CommandExecuteResult{OK: true}, nil
 }
 
 // runAsk は、選択範囲とそのテキストを取ってから、入力の行を出し、答えを質問の会話へ送る。
 // 入力の行を出している間に選択とバッファが変わっても、送るのは呼んだときの範囲とテキストである。
+// buffer と cursor は、呼んだときのバッファとカーソルである（selection）。
 //
 // 入力を待つ間に、ペインの入力の行から次の質問が始まっていると、送れない。打った質問を失わせないように覚え、
 // 次の acp.ask の入力の行に、定型文の代わりに入れる。
 //
 // req: FR-497, FR-498
-func (c *client) runAsk() {
+func (c *client) runAsk(buffer ext.BufferID, cursor ext.Position) {
 	defer func() {
 		c.mu.Lock()
 		c.asking = false
 		c.mu.Unlock()
 	}()
-	sel, err := c.selection()
+	sel, err := c.selection(buffer, cursor)
 	if err != nil {
 		c.showError(cmdAsk + ": " + err.Error())
 		return
@@ -123,8 +132,11 @@ type selection struct {
 // selection は、本体に選択範囲を問い合わせ、そのときの版のバッファの複製からテキストを読む。
 // 問い合わせてから読むまでにバッファが変わったら、範囲が指す所がずれるので、問い合わせ直す。
 //
+// 選択範囲は、呼んだときのものを command/execute で受け取れず、後から問い合わせる。その間に別の所の選択に替わっていないように、
+// 呼んだときのバッファ buffer とカーソル cursor が、問い合わせた結果と違えば断る（errOtherBuffer、errMoved）。
+//
 // req: FR-497
-func (c *client) selection() (selection, error) {
+func (c *client) selection(buffer ext.BufferID, cursor ext.Position) (selection, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), c.timeouts.request)
 	defer cancel()
 	for range selectionAttempts {
@@ -132,7 +144,10 @@ func (c *client) selection() (selection, error) {
 		if err != nil {
 			return selection{}, fmt.Errorf("選択範囲を問い合わせられない: %w", err)
 		}
-		if len(st.Selections) == 0 {
+		switch {
+		case st.Buffer != buffer:
+			return selection{}, errOtherBuffer
+		case len(st.Selections) == 0:
 			return selection{}, errNoSelection
 		}
 		var info ext.BufferInfo
@@ -148,9 +163,27 @@ func (c *client) selection() (selection, error) {
 		if b.Version() != info.Version {
 			continue
 		}
+		if !sameCursor(cursor, st.Cursor, b) {
+			return selection{}, errMoved
+		}
 		return readSelection(st, info, b)
 	}
 	return selection{}, errors.New("バッファが変わり続けているので、選んだ範囲を読めない")
+}
+
+// sameCursor は、呼んだときのカーソル called が、問い合わせたときのカーソル now と同じ所かを返す。
+// ビジュアルモードの $ の後のカーソルは行末の後ろにあり、本体は拡張機能のコマンドの後に行の最後の文字へ寄せるので、
+// この 2 つも同じ所とみなす。
+func sameCursor(called, now ext.Position, b *server.Buffer) bool {
+	if called == now {
+		return true
+	}
+	if called.Line != now.Line || called.Line >= b.LineCount() {
+		return false
+	}
+	line := b.Line(called.Line)
+	_, size := utf8.DecodeLastRuneInString(line)
+	return called.Byte == len(line) && now.Byte == len(line)-size
 }
 
 // readSelection は、st の選択範囲を b から読む。矩形の選択（行ごとの範囲）は、行ごとのテキストを改行でつなぐ。
@@ -171,16 +204,29 @@ func readSelection(st ext.EditorStateResult, info ext.BufferInfo, b *server.Buff
 	if st.Mode == ext.ModeVisualLine {
 		text += "\n" // 行単位の範囲は最後の行の改行を含まない（ext.EditorStateResult.Selections）
 	}
-	start, end := st.Selections[0].Start, st.Selections[len(st.Selections)-1].End
-	last := end.Line
-	if st.Mode == ext.ModeVisual && end.Byte == 0 && end.Line > start.Line && st.Cursor.Line != end.Line {
-		// 文字単位で行末の改行まで選ぶと、終わりは次の行の先頭になる。その行は選んでいない。
-		last--
-	}
 	return selection{
-		path: info.Path, fileType: info.FileType, first: start.Line + 1, last: last + 1,
+		path: info.Path, fileType: info.FileType, first: st.Selections[0].Start.Line + 1, last: lastSelectedLine(st, b) + 1,
 		text: text, modified: info.Modified, workDir: st.WorkDir,
 	}, nil
+}
+
+// lastSelectedLine は、st の選択範囲の最後の行（0 から数える）を返す。
+//
+// 文字単位で行末の改行まで選ぶと、範囲の終わりは次の行の先頭になり、その行は選んでいない。
+// ただし、空の最後の行を選んだときも、終わりは同じくその行の先頭になる（ext.EditorStateResult.Selections）。最後の行が空なら、
+// カーソルが前の行にあって選択の終わりの側にあるときだけ、前の行までを選んだものとする。カーソルが始まりの側にあると
+// どちらかを決められないので、最後の行を含める（届くテキストはどちらでも同じである）。
+func lastSelectedLine(st ext.EditorStateResult, b *server.Buffer) int {
+	start, end, cur := st.Selections[0].Start, st.Selections[len(st.Selections)-1].End, st.Cursor
+	if st.Mode != ext.ModeVisual || end.Byte != 0 || end.Line == start.Line {
+		return end.Line
+	}
+	if end.Line == b.LineCount()-1 && b.Line(end.Line) == "" {
+		if cur.Line != end.Line-1 || cur == start {
+			return end.Line
+		}
+	}
+	return end.Line - 1
 }
 
 // lines は、行の範囲の表記（12 か 12-20）である。
