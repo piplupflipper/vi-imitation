@@ -2,8 +2,8 @@
 //
 // 使い方:
 //
-//	go run ./cmd/docslint                    # targets に並べた文書を検査する（make docs-lint）
-//	go run ./cmd/docslint docs/usage.md …    # 引数の文書を検査する（targets に足す前に、違反の件数を見るときに使う）
+//	go run ./cmd/docslint                    # scanned の Markdown のうち、excluded のほかを検査する（make docs-lint）
+//	go run ./cmd/docslint docs/usage.md …    # 引数の文書だけを検査する。excluded の文書も指定できる
 //
 // 引数の相対パスは、-root のディレクトリから辿る。
 //
@@ -28,33 +28,36 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
 // rulesDoc は、文章の規約の文書の、リポジトリのルートからの相対パスである。
 const rulesDoc = "docs/conventions/writing-conventions.md"
 
-// targets は、引数が無いときに検査する文書の、リポジトリのルートからの相対パスである。
-// この検査で違反を検出しない文書だけを並べる。足し方は、規約の文書の「文章の検査」にある。
-var targets = []string{
-	"docs/agent/commands.md",
-	"docs/agent/config.md",
-	"docs/agent/extension-types.md",
-	"docs/agent/script-symbols.md",
-	"docs/agent/script.md",
-	"docs/basic-design.md",
-	"docs/basic-design/04-01-positions.md",
-	"docs/basic-design/04-02-edits-versions.md",
-	"docs/basic-design/04-03-text-storage.md",
-	"docs/basic-design/06-06-script.md",
-	"docs/basic-design/08-errors.md",
-	rulesDoc,
-	"docs/requirements/03-scope.md",
-	"docs/requirements/04-12-diff.md",
-	"docs/requirements/04-13-extension-management.md",
+// scanned は、引数が無いときに検査する Markdown のファイルと、Markdown を探すディレクトリの、リポジトリのルートからの相対パスである。
+// cmd/ の下のライセンスの文書のように、リポジトリの説明でない Markdown があるので、ルートの全体は走査しない。
+var scanned = []string{
+	"AGENTS.md",
+	"CLAUDE.md",
+	"README.md",
+	".claude/skills",
+	"docs",
+}
+
+// excluded は、scanned の下にあって、検査しない文書の、リポジトリのルートからの相対パスである。
+// 文書が無くなったか名前が変わったら、targets がエラーを返す。
+var excluded = []string{
+	// 作業の記録なので、規約が、経緯を書いてよいと定めている。
+	".claude/skills/dev-cycle/history.md",
+	// make progress が、要件の表とコードの注釈から生成する。
+	"docs/progress.md",
+	// 規約に合わせた書き直しが済んでいない。文書を分けるとき（#561）に書き直す。
+	"docs/usage.md",
 }
 
 // bannedWord は、規約が禁止する語の 1 つである。
@@ -131,7 +134,10 @@ func run(args []string, stderr io.Writer) error {
 	}
 	files := flags.Args()
 	if len(files) == 0 {
-		files = targets
+		var err error
+		if files, err = targets(*root); err != nil {
+			return err
+		}
 	}
 
 	var found []string
@@ -153,6 +159,43 @@ func run(args []string, stderr io.Writer) error {
 			len(found), rulesDoc, strings.Join(found, "\n"))
 	}
 	return nil
+}
+
+// targets は、引数が無いときに検査する文書の、root からの相対パスを返す。
+// scanned の項目か excluded の文書が無ければ、一覧が古くなっているのでエラーを返す。
+func targets(root string) ([]string, error) {
+	var files []string
+	skipped := map[string]bool{}
+	for _, start := range scanned {
+		err := filepath.WalkDir(filepath.Join(root, start), func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || filepath.Ext(path) != ".md" {
+				return nil
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			rel = filepath.ToSlash(rel)
+			if slices.Contains(excluded, rel) {
+				skipped[rel] = true
+				return nil
+			}
+			files = append(files, rel)
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	for _, file := range excluded {
+		if !skipped[file] {
+			return nil, fmt.Errorf("検査しない文書 %s が無い（cmd/docslint/main.go の excluded を直す）", file)
+		}
+	}
+	return files, nil
 }
 
 // finding は、検出した 1 件である。

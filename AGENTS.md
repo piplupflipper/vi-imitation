@@ -45,6 +45,7 @@
 | 設定、操作、Ex コマンド、拡張機能 API | `make docs` |
 | 操作（`internal/input` の `Actions`） | `go test ./internal/input -run TestActionIDDoc` |
 | `docs/usage.md` の見出しと説明の文 | `go test ./docs ./internal/editor ./internal/ui` |
+| 文書（`docs/`、`.claude/skills/`、ルートの Markdown）の文章 | `make docs-lint` |
 
 `make progress` か `make docs` を実行しないと、生成した内容が古いままになり、`make check` が失敗する。
 `TestActionIDDoc` は、`docs/usage.md` の「操作の ID の一覧」の表がコードと違うと失敗し、置き換える表を出力する。

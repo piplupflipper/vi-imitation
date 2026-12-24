@@ -176,7 +176,7 @@ docs-check: ## docs/agent/*.md の一覧がコードの表とずれていれば�
 	go run ./cmd/docgen -check
 
 # 行番号の参照と、文章の規約（docs/conventions/writing-conventions.md）が禁止する語を検出する（#859）。
-# 検査する文書は cmd/docslint の targets に並べる。
+# 検査しない文書は cmd/docslint の excluded に並べる。
 .PHONY: docs-lint
 docs-lint: ## 文章の規約に反する語と行番号の参照が文書にあれば失敗する
 	go run ./cmd/docslint

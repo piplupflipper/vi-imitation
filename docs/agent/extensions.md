@@ -10,7 +10,7 @@
 この本体の拡張機能 API の版は `0.51.0` である（`initialize` の `apiVersion`）。
 <!-- generated:api-version:end -->
 
-Go で書くときは、Go のモジュール `github.com/piplupflipper/vi-imitation` の公開パッケージ `ext`（メッセージの型）と `ext/server`（メッセージのループ、バッファの写し、ハンドラーの登録。`vi-imitation --docs script` に一覧がある）を使える。
+Go で書くときは、Go のモジュール `github.com/piplupflipper/vi-imitation` の公開パッケージ `ext`（メッセージの型）と `ext/server`（メッセージのループ、バッファの複製、ハンドラーの登録。`vi-imitation --docs script` に一覧がある）を使える。
 Go のソースを 1 つ置いて、コンパイルせずに動かすスクリプトの拡張機能もある（`vi-imitation --docs script`）。
 
 ## 置き場所

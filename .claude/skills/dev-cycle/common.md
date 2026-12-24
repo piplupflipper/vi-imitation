@@ -18,7 +18,7 @@
 - リポジトリのファイルの作成と編集は、Edit ツールと Write ツールで行う。Bash（`sed -i`、python、heredoc、リダイレクト）で書き換えない。Bash の書き換えで、結果が返らないまま 1 時間止まったことがある（#66）
 - 主リポジトリ（`~/ghq/github.com/piplupflipper/vi-imitation`）の作業ツリーを変えない。作業は自分の worktree で行う
 - `git checkout -- .`、`git restore .`、引数なしの `git stash`、`git reset --hard` を打たない
-- 自分で作っていないファイル、ディレクトリ、プロセスを消さない。scratchpad の中でも同じである（PR #352）
+- 自分で作っていないファイル、ディレクトリ、プロセスを消さない。scratchpad の中でも同じである（PR #352）。一時のディレクトリは、作ったときにパスを控え、片付けは控えたパスだけを 1 つずつ指定して消す。`rm -r /tmp/vi.*` のような広いパターンは、自分のものでないディレクトリにも一致するので使わない（PR #901）
 - Agent ツールで他のエージェントに委譲しない。PR をマージしない
 - コミット、PR、issue、レビュー、リポジトリのファイルに、手元のユーザー名を含むパス（ホームディレクトリの絶対パス、scratchpad のパス）と非公開の URL を書かない。リポジトリは公開している（#222）。パスは `~/` からか、リポジトリの中の相対パスで書く
 
@@ -39,11 +39,12 @@
 外し忘れると、オーナーの herdr にペインが開き、オーナーの入力の履歴に試験のコマンドが残る。
 
 - `HERDR_ENV`、`HERDR_PANE_ID`、`TMUX`、`TMUX_PANE` と、`HC_` で始まる環境変数をすべて外す。`tmux -L` で起動するときは、tmux のサーバーの環境にも残っていないことを確かめる
-- `XDG_STATE_HOME`、`XDG_CONFIG_HOME`、`XDG_RUNTIME_DIR` を一時の置き場へ向ける。`XDG_CONFIG_HOME` を替えると、mise の道具（`go`、`gopls`、`nvim`）が動かないか別の版になり、`gh` が未ログインになる。同じシェルで `MISE_CONFIG_DIR=$HOME/.config/mise` と `GH_CONFIG_DIR=$HOME/.config/gh` を設定する。`XDG_RUNTIME_DIR` は `mktemp -d /tmp/vi.XXXXXX` のような短いパスにする。ソケットのパスが 103 バイトを超えると、`tmux -L` で window を引けない（PR #351）
+- `XDG_STATE_HOME`、`XDG_CONFIG_HOME`、`XDG_RUNTIME_DIR` を一時の置き場へ向ける。`XDG_CONFIG_HOME` を替えると、mise のツール（`go`、`gopls`、`nvim`）が動かないか別の版になり、`gh` が未ログインになる。同じシェルで `MISE_CONFIG_DIR=$HOME/.config/mise` と `GH_CONFIG_DIR=$HOME/.config/gh` を設定する。`XDG_RUNTIME_DIR` は `mktemp -d /tmp/vi.XXXXXX` のような短いパスにする。ソケットのパスが 103 バイトを超えると、`tmux -L` で window を引けない（PR #351）
 - `EDITOR`、`VISUAL`、`GIT_EDITOR` を `true` などに差し替える。差し替えないと、git や lazygit がオーナーの nvim を起動する。git だけを打つシェルでも行う
 - `export GOFLAGS=-trimpath` を打つ。付けずに `go test` や `go build` を打つと、同じソースのビルドキャッシュが worktree とコピーの数だけ増え、ディスクを埋める（#846）。`make` のターゲットは自分で付ける。dlv でソースの行を追う対象をビルドするときだけ、`GOFLAGS=` で外す
+- `make lint` が、共有のビルドキャッシュに残った、削除済みの worktree のパスで失敗したら、scratchpad に作った空のディレクトリを `GOCACHE` に指定して実行し直す（PR #869）
 - `go install` の `GOBIN` は scratchpad に向ける。mise が `GOBIN` を上書きするので、入れた後に `ls ~/.local/share/mise/installs/go/*/bin/` で mise の側に入っていないことを確かめる
-- `XDG_DATA_HOME` や `HOME` を付け替えるときは、mise が道具を入れ直さないかを先に確かめる
+- `XDG_DATA_HOME` や `HOME` を付け替えるときは、mise がツールを入れ直さないかを先に確かめる
 
 #### worktree とコマンド
 
