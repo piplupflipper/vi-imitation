@@ -1,6 +1,7 @@
 // Command widthgen は、internal/ui の表示幅の表（widetable.go）と、その検査に使う Vim の値（testdata/vim-width.txt）を作り直す。
 //
 // internal/ui のディレクトリで `go generate` を打つと動く（width.go の go:generate）。
+// width.vim の場所を runtime.Caller で求めるので、go:generate は、GOFLAGS に -trimpath があっても -trimpath=false で外して動かす（#846）。
 // PATH にある vim を `vim -Nu NONE -es` で起動して width.vim を読み込ませ、
 // U+0001 から U+10FFFF までの全文字の表示幅を Vim の strdisplaywidth() で求める（数秒かかる）。
 // Vim か Unicode の版を上げたときに打ち直し、`go test ./internal/ui` で差分を確かめる。

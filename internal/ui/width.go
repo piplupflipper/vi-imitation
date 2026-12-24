@@ -1,6 +1,6 @@
 package ui
 
-//go:generate go run ./internal/widthgen
+//go:generate go run -trimpath=false ./internal/widthgen
 
 import (
 	"fmt"

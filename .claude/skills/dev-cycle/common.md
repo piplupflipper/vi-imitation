@@ -41,6 +41,7 @@
 - `HERDR_ENV`、`HERDR_PANE_ID`、`TMUX`、`TMUX_PANE` と、`HC_` で始まる環境変数をすべて外す。`tmux -L` で起動するときは、tmux のサーバーの環境にも残っていないことを確かめる
 - `XDG_STATE_HOME`、`XDG_CONFIG_HOME`、`XDG_RUNTIME_DIR` を一時の置き場へ向ける。`XDG_CONFIG_HOME` を替えると、mise の道具（`go`、`gopls`、`nvim`）が動かないか別の版になり、`gh` が未ログインになる。同じシェルで `MISE_CONFIG_DIR=$HOME/.config/mise` と `GH_CONFIG_DIR=$HOME/.config/gh` を設定する。`XDG_RUNTIME_DIR` は `mktemp -d /tmp/vi.XXXXXX` のような短いパスにする。ソケットのパスが 103 バイトを超えると、`tmux -L` で window を引けない（PR #351）
 - `EDITOR`、`VISUAL`、`GIT_EDITOR` を `true` などに差し替える。差し替えないと、git や lazygit がオーナーの nvim を起動する。git だけを打つシェルでも行う
+- `export GOFLAGS=-trimpath` を打つ。付けずに `go test` や `go build` を打つと、同じソースのビルドキャッシュが worktree とコピーの数だけ増え、ディスクを埋める（#846）。`make` のターゲットは自分で付ける。dlv でソースの行を追う対象をビルドするときだけ、`GOFLAGS=` で外す
 - `go install` の `GOBIN` は scratchpad に向ける。mise が `GOBIN` を上書きするので、入れた後に `ls ~/.local/share/mise/installs/go/*/bin/` で mise の側に入っていないことを確かめる
 - `XDG_DATA_HOME` や `HOME` を付け替えるときは、mise が道具を入れ直さないかを先に確かめる
 
