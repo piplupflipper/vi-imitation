@@ -12,12 +12,12 @@ import (
 //
 // vim-sandwich は Vim の it と at（:help tag-blocks）を呼んで探す。ここでは、同じ範囲になるように、次の規則で自前で探す。
 //
-//   - 開始タグは、< のすぐ後に名前（ASCII の英字で始まり、英数字と - _ . : が続く）があり、その後が空白、行末、/>、> のどれかで、> で終わるもの、
-//     終了タグは </名前> （> の前に空白と改行を置ける）である。どちらも行をまたげる。a < b や a<b)、<https://…> はタグではない
+//   - 開始タグは、< のすぐ後に名前（ASCII の英字で始まり、英数字と - _ . : が続く）があり、その後が空白、行末、/>、>、<?、<% のどれかで、
+//     > で終わるもの、終了タグは </名前> （> の前に空白と改行を置ける）である。どちらも行をまたげる。a < b や a<b)、<https://…> はタグではない
 //   - 属性の値（= の後の "…" と '…'）と、{…}（JSX とテンプレート）、<?…?>（PHP）、<%…%>（ERB など）の中の > と < は、タグの終わりにも
 //     始まりにもしない
 //   - 名前の大文字と小文字は区別しない。同じ名前のタグだけで入れ子を数える
-//   - 開始タグの名前の後に空白か行末が続くのに、> までを読み取れないもの（属性の並びの中の <、閉じていない引用符や {）は、
+//   - 名前がそこで終わっているのに、> までを読み取れない開始タグ（属性の並びの中の <、閉じていない引用符や {。attributes）は、
 //     タグなのか、文中の「<b && c」のような式なのかが分からない。入れ子の数が決まらないので、間に同じ名前の読み取れない開始タグが
 //     ある組は選ばない。無いものとして数えると、外側の開始タグと内側の終了タグを組にしてしまう
 //   - 終了タグの無い開始タグ（<br>、<img …>、閉じ忘れ）と、<br/> の形のタグと、開始タグの無い終了タグは、無いものとして外側を探す
@@ -43,7 +43,7 @@ const (
 	tagOpen                   // 開始タグ
 	tagClosing                // 終了タグ
 	tagEmpty                  // <br/> の形のタグ
-	tagBroken                 // 名前の後に空白か行末が続くのに、> までを読み取れない開始タグ
+	tagBroken                 // 名前がそこで終わっているのに、> までを読み取れない開始タグ
 )
 
 // TagNames は、タグの囲みの、開始タグと終了タグの中の名前の範囲である。srtt が、属性を残して名前だけを替えるのに使う。
@@ -71,11 +71,15 @@ type tagScanner struct {
 	waste int
 	// read は、タグとコメントの中として読んだバイト数の合計である。
 	read int
+	// missing は、閉じが無いと分かっている位置を、記号ごとに持つ。? と % は、その位置から後ろに ?> と %> が無いことを、
+	// 引用符は、その位置から行末までに、\ で逃がしていない同じ引用符が無いこと（{…} の中の文字列）を表す。
+	// 同じ閉じを何度も探して、読む量が本文の大きさの 2 乗になることを防ぐ。
+	missing map[byte]buffer.Position
 }
 
 // newTagScanner は、範囲 r を先頭から読む tagScanner を返す。
 func newTagScanner(b *buffer.Buffer, r buffer.Range) *tagScanner {
-	return &tagScanner{b: b, pos: r.Start, to: r.End, waste: maxTagWaste}
+	return &tagScanner{b: b, pos: r.Start, to: r.End, waste: maxTagWaste, missing: map[byte]buffer.Position{}}
 }
 
 // text は、行 l の、範囲の終わりまでのテキストを返す。
@@ -224,10 +228,20 @@ func (r *tagReader) closingEnd() tagKind {
 }
 
 // attributes は、開始タグの名前の後を > まで読み、種類（tagOpen、tagEmpty、tagBroken、tagNone）を返す。
+//
+// 引用符の値と {…} を閉じた直後は、空白、行末、/、>、{、<?、<% だけを認め、ほかの文字が続けば tagBroken にする。
+// 閉じていない引用符や { が、後ろの別の引用符や } と対になると、離れた > までを 1 つの開始タグと読み、間の本文ごと消してしまう。
+// その多くは、対になった文字の直後が属性の区切りでない（title="a>word</div><p class="q"> の 2 つ目の " の後の q）ので、ここで分かる。
+// 後ろの値が、続けてよい文字で始まるとき（href="/a"）は、見分けられない。
 func (r *tagReader) attributes() tagKind {
 	switch c, ok := r.next(); {
 	case !ok, tagSpace(c):
 		// 名前はここで終わっている。この後で > までを読み取れなければ、tagBroken である。
+	case c == '<' && r.atTemplate():
+		// <div<?= $a ?>> は、名前のすぐ後に <?…?> を書いた開始タグである。
+		if !r.skipTemplate() {
+			return tagBroken
+		}
 	case c == '>':
 		return tagOpen
 	case c == '/':
@@ -245,13 +259,17 @@ func (r *tagReader) attributes() tagKind {
 		value bool // 引用符の無い値の中か
 		slash bool // 直前が、値の中でない / か
 	)
-	for {
+	for closed := false; ; { // closed は、引用符の値か {…} を閉じた直後か
 		c, ok := r.next()
+		after := closed
+		closed = false
 		switch {
 		case !ok:
 			return tagBroken
+		case after && !tagSpace(c) && strings.IndexByte("/>{<", c) < 0:
+			return tagBroken
 		case c == '<':
-			if !r.skipTemplate() {
+			if !r.atTemplate() || !r.skipTemplate() {
 				return tagBroken
 			}
 			equal, value, slash = false, value || equal, false
@@ -264,15 +282,15 @@ func (r *tagReader) attributes() tagKind {
 			value, slash = false, false
 		case value:
 		case equal && (c == '"' || c == '\''):
-			if !r.skipPast(string(c)) {
+			if !r.skipQuoted(c) {
 				return tagBroken
 			}
-			equal, slash = false, false
+			equal, slash, closed = false, false, true
 		case c == '{':
 			if !r.skipBraces() {
 				return tagBroken
 			}
-			equal, slash = false, false
+			equal, slash, closed = false, false, true
 		case equal:
 			equal, value = false, true
 		default:
@@ -281,34 +299,85 @@ func (r *tagReader) attributes() tagKind {
 	}
 }
 
-// skipTemplate は、読んだばかりの < が <? か <% の始まりなら、対応する ?> か %> の直後まで進む。始まりでないか、閉じが無ければ false を返す。
-func (r *tagReader) skipTemplate() bool {
-	if r.i >= len(r.text) || r.text[r.i] != '?' && r.text[r.i] != '%' {
-		return false
-	}
-	mark := r.text[r.i : r.i+1]
-	r.i++
-	r.read++
-	return r.skipPast(mark + ">")
+// atTemplate は、読んだばかりの < が <? か <% の始まりかを返す。
+func (r *tagReader) atTemplate() bool {
+	return r.i < len(r.text) && (r.text[r.i] == '?' || r.text[r.i] == '%')
 }
 
-// skipPast は、次の文字列 end（1 行の中のもの）の直後まで進む。無ければ false を返す。
-func (r *tagReader) skipPast(end string) bool {
+// skipTemplate は、atTemplate の位置から、対応する ?> か %> の直後まで進む。閉じが無ければ、進まずに false を返す。
+func (r *tagReader) skipTemplate() bool {
+	mark, from := r.text[r.i], buffer.Position{Line: r.line, Byte: r.i + 1}
+	if p, ok := r.s.missing[mark]; ok && !from.Less(p) {
+		return false
+	}
+	back := *r
+	r.i++
 	for r.s.waste >= 0 {
-		if n := strings.Index(r.text[r.i:], end); n >= 0 {
-			r.i += n + len(end)
-			r.read += n + len(end)
+		if n := strings.Index(r.text[r.i:], string(mark)+">"); n >= 0 {
+			r.i += n + 2
+			r.read += n + 2
 			return true
 		}
 		r.read += len(r.text) - r.i + 1
 		if !r.nextLine() {
-			return false
+			r.s.missing[mark] = from
+			break
+		}
+	}
+	r.line, r.text, r.i = back.line, back.text, back.i
+	return false
+}
+
+// skipQuoted は、閉じの引用符 q の直後まで進む。無ければ false を返す。値の中の、閉じている <?…?> と <%…%> は、中に同じ引用符が
+// あっても読み飛ばす（class="<?php echo "a"; ?>"）。閉じていなければ、ただの文字とする。
+func (r *tagReader) skipQuoted(q byte) bool {
+	for r.s.waste >= 0 {
+		n := strings.IndexAny(r.text[r.i:], string(q)+"<")
+		if n < 0 {
+			r.read += len(r.text) - r.i + 1
+			if !r.nextLine() {
+				return false
+			}
+			continue
+		}
+		c := r.text[r.i+n]
+		r.i += n + 1
+		r.read += n + 1
+		if c == q {
+			return true
+		}
+		if r.atTemplate() {
+			r.skipTemplate()
 		}
 	}
 	return false
 }
 
+// skipString は、{…} の中で、読んだばかりの引用符 q の文字列を読み飛ばす。同じ行に閉じ（\ で逃がしていない q）が無ければ、
+// 引用符をただの文字とし、進まない（{/* don't */}）。
+//
+// 閉じが無かった位置より後ろの q は、どれも \ で逃がしたものなので、そこから探しても閉じは無い（missing）。
+func (r *tagReader) skipString(q byte) {
+	from := buffer.Position{Line: r.line, Byte: r.i}
+	if p, ok := r.s.missing[q]; ok && p.Line == from.Line && p.Byte <= from.Byte {
+		return
+	}
+	for i := r.i; i < len(r.text); i++ {
+		switch r.text[i] {
+		case '\\':
+			i++
+		case q:
+			r.read += i + 1 - r.i
+			r.i = i + 1
+			return
+		}
+	}
+	r.read += len(r.text) - r.i
+	r.s.missing[q] = from
+}
+
 // skipBraces は、読んだばかりの { に対応する } の直後まで進む。無ければ false を返す。
+// 中の "…"、'…'、`…` は読み飛ばし、その中の { と } を数えない（skipString）。
 func (r *tagReader) skipBraces() bool {
 	for depth := 1; r.s.waste >= 0; {
 		c, ok := r.next()
@@ -321,6 +390,8 @@ func (r *tagReader) skipBraces() bool {
 			if depth--; depth == 0 {
 				return true
 			}
+		case c == '"' || c == '\'' || c == '`':
+			r.skipString(c)
 		}
 	}
 	return false

@@ -200,12 +200,108 @@ func TestEnclosingTagsBroken(t *testing.T) {
 	}
 }
 
+// tornTree は、入れ子の正しい本文を作り、1 つの開始タグから、引用符か { か } を 1 文字だけ欠かせる。
+type tornTree struct {
+	r     *rand.Rand
+	sb    strings.Builder
+	pairs []tornPair
+	torn  bool
+}
+
+// tornPair は、作ったときの正しい組の、開始タグ（欠かせた後）と終了タグの位置である。
+type tornPair struct{ open, openEnd, closing, closingEnd int }
+
+func (d *tornTree) pick(s ...string) string { return s[d.r.IntN(len(s))] }
+
+func (d *tornTree) node(depth int) {
+	text := func() {
+		for range d.r.IntN(3) {
+			d.sb.WriteString(d.pick("a", " b ", "\n", "a > b ", "a => b\n", "\"q\" ", "it's ", "{x} ", "<br>", "<?php $a > 1 ?>"))
+		}
+	}
+	text()
+	if depth == 0 {
+		return
+	}
+	for range 1 + d.r.IntN(2) {
+		name := d.pick("div", "p")
+		open := "<" + name
+		for range d.r.IntN(3) {
+			open += d.pick(` a="b"`, ` a='b c'`, ` a=""`, ` a="b > c"`, "\na=\"b\"", ` a="b <?= "c > d" ?>"`, ` <?= $b ?>`, ` a=b`,
+				` a={b}`, ` a={"b{"}`, ` a={() => b}`, ` {...p}`, ` a={{b: '}'}}`)
+		}
+		open += ">"
+		if i := d.r.IntN(len(open)); !d.torn && strings.IndexByte("\"'{}", open[i]) >= 0 {
+			open, d.torn = open[:i]+open[i+1:], true
+		}
+		p := tornPair{open: d.sb.Len()}
+		d.sb.WriteString(open)
+		p.openEnd = d.sb.Len()
+		d.node(depth - 1)
+		p.closing = d.sb.Len()
+		d.sb.WriteString("</" + name + ">")
+		p.closingEnd = d.sb.Len()
+		d.pairs = append(d.pairs, p)
+		text()
+	}
+}
+
+// 開始タグの引用符か { か } が 1 つ欠けた書きかけの本文でも、選ぶ組は、作ったときの正しい組だけで、消す範囲は、その開始タグと終了タグの
+// 中に収まる（欠けた文字のために、開始タグの途中の > までになることはある）。離れた > までを開始タグと読んで、間の本文を消さない。
+//
+// 欠けた引用符が、空白か /、{、<? で始まる後ろの値の引用符と対になる形（class=" a"、href="/a"）と、欠けた } が、後ろの余った } と
+// 対になる形では、読み方から見分けられないので、この本文には入れていない（基本設計 4.8 の「タグ」）。
+//
+// req: FR-491
+func TestEnclosingTagsTorn(t *testing.T) {
+	r := rand.New(rand.NewPCG(819, 3)) //nolint:gosec // 再現できる乱数でよい
+	torn, found := 0, 0
+	for range 20000 {
+		d := &tornTree{r: r}
+		d.node(1 + r.IntN(3))
+		if !d.torn {
+			continue
+		}
+		torn++
+		text := d.sb.String()
+		b := buffer.New(text + "\n")
+		starts := []int{0}
+		for i := range text {
+			if text[i] == '\n' {
+				starts = append(starts, i+1)
+			}
+		}
+		offset := func(p buffer.Position) int { return starts[p.Line] + p.Byte }
+		l := 0
+		for at := range len(text) {
+			for l+1 < len(starts) && starts[l+1] <= at {
+				l++
+			}
+			for p := range enclosingTags(b, buffer.Position{Line: l, Byte: at - starts[l]}, allLines(b).whole(b)) {
+				found++
+				open, closing := p.open.whole, p.closing.whole
+				if !slices.ContainsFunc(d.pairs, func(w tornPair) bool {
+					return w.open == offset(open.Start) && offset(open.End) <= w.openEnd && w.closing == offset(closing.Start) && w.closingEnd == offset(closing.End)
+				}) {
+					t.Fatalf("%q の %d: %q と %q を組にした", text, at, text[offset(open.Start):offset(open.End)], text[offset(closing.Start):offset(closing.End)])
+				}
+			}
+		}
+	}
+	if torn < 1000 || found == 0 {
+		t.Errorf("欠けた本文 %d, 組 %d", torn, found)
+	}
+}
+
 // 相手の無いタグや、閉じていない引用符、{、コメントが並ぶ本文でも、タグの中として読む量は、本文の大きさに比例する。
 //
 // req: FR-491
 func TestTagScanIsLinear(t *testing.T) {
 	const size, waste = 1 << 16, 1 << 12
-	for _, piece := range []string{"<a ", "<a>", "</a>", "<a {", "<a x={ ", `<a x="`, `<a x='"`, `<a x="' `, "<!--", "<a x='<b y=\" {", "</a ", "<a\n", "<a {\n", "{<a x=\"}", "<a <? ", "<a x=<% ", "<a <?a?> "} {
+	for _, piece := range []string{
+		"<a ", "<a>", "</a>", "<a {", "<a x={ ", `<a x="`, `<a x='"`, `<a x="' `, "<!--", "<a x='<b y=\" {", "</a ", "<a\n", "<a {\n", "{<a x=\"}", "<a <? ", "<a x=<% ", "<a <?a?> ",
+		`<a x="<? `, `<a x="<?"> `, `<a x="<% <?" y='<%'> `, "<a x=\"<?\">\n", `<a {" `, `<a {'"`, `<a {\"}> `, `<a {\'\"}>`, "<a {\\`\\\"}>\n", `<a {"\"'} `, "{\"'`",
+	} {
 		b := buffer.New(strings.Repeat(piece, size/len(piece)) + "\n")
 		s := newTagScanner(b, allLines(b).whole(b))
 		s.waste = waste // 本来の上限（maxTagWaste）は本文より大きいので、上限を超えた後の読み方を小さい本文で確かめる
