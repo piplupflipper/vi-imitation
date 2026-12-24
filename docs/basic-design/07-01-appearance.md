@@ -30,6 +30,7 @@
 拡張機能は、本体の表に無い独自の名前を使えないためである。
 
 次の表は、対象と由来の説明が要る色の名前である。
+「対応するグループ」の「—」は、対応を決めていないことを表す。
 
 | 色の名前 | 色を付ける対象 | 対応するグループ | 出典 |
 |---|---|---|---|
@@ -59,13 +60,13 @@
 | `commandLine.popup.border` | コマンドラインの枠と一覧の枠の、枠線と題 | noice.nvim の `NoiceCmdlinePopupBorder` | #359 |
 | `commandLine.popup.border.search` | 検索の枠の、枠線と題 | noice.nvim の `NoiceCmdlinePopupBorderSearch` | #359 |
 | `inlayHint` | LSP のインレイヒントの文字列（FR-258、基本設計 6.3「インレイヒント」） | Neovim の `LspInlayHint` | #387 |
-| `fold` | 折りたたんだ行に出す、隠した行の数（FR-465、基本設計 6.7「折りたたみ」） | 無し | #763 |
-| `fold.mark` | 閉じた行の、行番号の列に出す印（FR-466） | 無し | #765 |
+| `fold` | 折りたたんだ行に出す、隠した行の数（FR-465、基本設計 6.7「折りたたみ」） | Vim の `Folded`。行の残りの部分には付けない点が違う | #763 |
+| `fold.mark` | 閉じた行の、行番号の列に出す印（FR-466） | — | #765 |
 | `tag`、`attribute` | マークアップのタグの名前と、タグの属性の名前（FR-331） | Vim 9.1 の `htmlTagName` と `htmlArg` | #457 |
 | `label` | ラベルの名前（FR-404） | Vim 9.1 の `Label` | #626 |
 | `markdown.` で始まる 22 個 | Markdown の要素（FR-384、基本設計 6.13「markdown の描画」） | 後の段落 | #548 |
 | `surround.add`、`surround.delete` | 囲みの操作が足した囲みと消した囲み（FR-489、基本設計 4.8「足した囲みと消した囲みの色付け」） | vim-sandwich の `OperatorSandwichAdd` と `OperatorSandwichDelete` | #818 |
-| `help.` で始まる 7 個 | 本体が整形した Markdown の文書（FR-458、基本設計 7.2「Markdown の整形」） | 無し | #756 |
+| `help.` で始まる 7 個 | 本体が整形した Markdown の文書（FR-458、基本設計 7.2「Markdown の整形」） | — | #756 |
 
 本体には、配色の iceberg を同梱している。
 同梱の iceberg の色は、特に断らない限り、iceberg.vim（コミット 23835d5ed696436f716cbfdb56a93a7850fe3b18）の dark の側の、対応するグループの色と同じである。
@@ -93,7 +94,7 @@ iceberg.vim の `IncSearch` は `gui=reverse` だけなので、`Normal` の色�
 反転だけを書くと、本体の重ね方では `search` の色を入れ替えた色になる。
 nvim 0.12.5 で iceberg を読むと、今の一致は `Normal` を入れ替えた色になる（2026-11-20 に tmux で確認）。
 
-`yank` には、`IncSearch` と同じ色を使わない。
+`yank` には、反転だけの `IncSearch` と違い、背景の色を持つ色を使う。
 `IncSearch` は、Vim 9.1 の暗い背景の既定（`cterm=reverse`）でも iceberg.vim の dark の側でも、反転だけである。
 反転だけの色では、選択と重なったところに反転が残り、選択の色が上に出ない（基本設計 6.7「一時的な色付け」の重ねる順）。
 既定は、背景が端末の 16 色の 6 である。
@@ -124,7 +125,7 @@ fidget.nvim は、表題を、続いている間は `WarningMsg`、終わった�
 同梱の iceberg では、`WarningMsg` と `Constant` の文字の色を使う。
 進み具合は本文の上に重ねるので、`WarningMsg` の背景の色は使わない。
 
-`progress.failed` に当たるものは、fidget.nvim に無い。
+`progress.failed` は、本体が独自に決めた名前で、当たるものは fidget.nvim に無い。
 既定は、印の列に出す誤りの印（`sign.diagnostic.error`）と同じ、端末の 16 色の 9 である。
 同梱の iceberg では、`ErrorMsg` の文字の色を使う。
 `WarningMsg` と同じ `#e27878` なので、続いているものとは印で見分ける。
@@ -146,8 +147,8 @@ nvim-scrollview の既定のリンク先は、`ScrollView` が `Visual`、診断
 どちらも WCAG の相対輝度で計算した。
 16 色の実際の色は端末の設定で変わるので、比は xterm の既定の色での値である。
 
+つまみの主張を抑えたいときは、配色か設定の `colors` の `scrollbar` に、端末の背景に合わせた背景の色を書く。
 反転のつまみは、透かしのように主張を抑えた見た目にはならない。
-主張を抑えたいときは、配色か設定の `colors` の `scrollbar` に、端末の背景に合わせた背景の色を書く。
 同梱の iceberg は、暗い背景を前提にした `Visual` の背景を使う。
 既定の選択の色（`visual`）も反転なので、選択の上のセルに反転を重ねても見た目は変わらず、選択の上のつまみは見分けられない。
 
@@ -170,8 +171,9 @@ nvim-scrollview の既定のリンク先は、`ScrollView` が `Visual`、診断
 拡張機能の種類の名前は、本体の種類の名前と似ないもの（`git`、`todo`、`mark`）にする。
 これらと `search` の編集距離は、4 以上である。
 
-拡張機能がスクロールバーの印の種類を足すリクエストと通知は、拡張機能 API に無い。
-拡張機能の印は、印の列に出す `sign/set` で送る。
+スクロールバーに出る印の種類は、`internal/editor` の `scrollbarKinds` にある `diagnostic` と `search` である。
+拡張機能が種類を足すリクエストと通知は、拡張機能 API に無い。
+拡張機能が行に印を付けるときは、印の列に出す `sign/set` を使う。
 拡張機能が起動した後に、どの種類にも使われていない名前を知らせるかどうかは、種類を足す API を作るときに決める。
 
 コマンドラインの補完の候補の一覧（基本設計 7.4「一覧の描き方」）では、`popup.match` を `popup` か `popup.selected` の上に重ねる。
@@ -215,7 +217,7 @@ noice.nvim（コミット 7bfd942445fb63089b59f97ca487d605e715f155）の `lua/no
 `tag`、`attribute`、`label` を既定の対応に置かないのは、これらの名前を持たない利用者の配色のためである。
 既定の対応に固定の番号を置くと、その配色の中で、これらの名前だけが端末の 16 色になる。
 
-`inlayHint` の色は、`kind`（型と引数）ごとには分けない（基本設計 6.3「インレイヒント」）。
+`inlayHint` の色は、`kind`（型と引数）によらず 1 つである（基本設計 6.3「インレイヒント」）。
 同梱の iceberg では、`inlayHint` を `#8b80a8` にした。
 オーナーの nvim の設定が、`LspInlayHint` に使っている色である。
 iceberg.vim の `NonText`（`#242940`）は、`Normal` の背景（`#161821`）とのコントラスト比が 1.24 で読めない。
@@ -241,10 +243,10 @@ iceberg.vim の `NonText`（`#242940`）は、`Normal` の背景（`#161821`）�
 - リンク: `markdown.link`、`markdown.url`
 
 コードブロックの色は、背景（`markdown.code`）と文字（`markdown.code.text`）に分けてある。
-見比べの窓で、文字の色だけを付けるためである（基本設計 6.13「markdown の描画」の「名前の色で付けられない形」）。
+見比べの窓で、文字の色だけを付けるためである（基本設計 6.13「名前の色で付けられない形」）。
 名前は公開のインターフェイスになるので、拡張機能が付けている色の分だけを置いた。
 render-markdown.nvim の callout や脚注のグループに当たる名前は、拡張機能が描かないので無い。
-callout と脚注は、本文の色のまま出る。
+拡張機能は、callout と脚注の記号を見せたままにし、`[` と `]` の中の文字列に `markdown.link` の色を付ける。
 
 `markdown.` の名前の既定は、Vim 9.1 の `syntax/markdown.vim` のリンク先の、暗い背景の 16 色の既定の番号である（2026-12-04 に `TERM=xterm-256color`、`background=dark`、`t_Co=16` の `:hi` で確認）。
 見出しは `Title` の 13 と太字、水平線は `PreProc` の 12、リンクは `Underlined` の 12 と下線である。
@@ -257,9 +259,9 @@ Vim は、コードの中身に色を付けず、区切りの `` ` `` と ```` `
 markdown の描画の拡張機能は区切りを隠すので、中身に色が無いと、コードを本文と見分けられない。
 文字の色だけなので、端末の既定の背景の上で、暗い背景と明るい背景のどちらの端末でも、端末の 9 番の文字として読める。
 
-コードブロックの背景（`markdown.code`）は、既定の対応に置かない。
+コードブロックの背景を付けるときは、配色か設定の `colors` に `markdown.code` を書く。
+`markdown.code` は、既定の対応に置かない。
 16 色の番号の背景の色は端末の配色で決まり、どの番号でも、端末によっては文字の色と同じか近い色になるためである。
-背景を付けるときは、配色か設定の `colors` に `markdown.code` を書く。
 
 利用者の配色が `markdown.` の名前を持たなければ、引き継ぐ先の無い名前（見出し、リンク、水平線、テーブルの見出しの行、コード）は、既定の 16 色の番号になる。
 本体に、`Title` と `Underlined` に当たる名前が無いためである。
@@ -283,7 +285,7 @@ markdown の描画の拡張機能は区切りを隠すので、中身に色が�
 | `help.strong` | 太字 | 4.00 |
 | `help.emphasis` | 斜体 | 4.00 |
 
-Windows Terminal の既定の配色（Campbell）では、14 と 8 の比は 2.62 で、3 に届かない。
+14 と 8 の比は、Windows Terminal の既定の配色（Campbell）では 2.62 に下がり、3 に届かない。
 Campbell で 3 以上になるのは、0（4.31）、11（3.93）、15（4.06）だけである。
 0 は One Half Light で 1.46、11 は Solarized Light で 2.92 になり、明るい背景の配色では、14（順に 3.25、4.86）より読みにくい。
 15 は `popup` の本文と同じ色なので、語を見分けられない。
@@ -368,8 +370,8 @@ lightline に近いステータス行の色は、`config.example.jsonc` の `col
 最後の `.` より前が拡張機能の ID に決まるので、拡張機能の ID が `.` を含んでも、他の拡張機能の部品と重ならない。
 この形は、宣言ファイルの検査（`ext.Manifest.Validate`）で確かめる。
 
-設定を読む時点では、宣言ファイルをまだ読んでいない。
-このため、設定は `.` を含む ID を確かめずに残し、宣言ファイルを読んだ後に `internal/editor` が、どの拡張機能も足していない ID を設定の誤りとして知らせる。
+どの拡張機能も足していない ID は、宣言ファイルを読んだ後に、`internal/editor` が設定の誤りとして知らせる。
+設定を読む時点では、宣言ファイルをまだ読んでいないので、`.` を含む ID を確かめずに残す。
 
 利用者が並べた部品の拡張機能は、起動の契機（宣言ファイルの `activation` に書く起動の条件）を待たずに、本体の起動時に起動する。
 起動するのは、最初の画面を描き終えた後である（#367、基本設計 5.2「拡張機能の状態」）。
@@ -451,6 +453,7 @@ lualine の部品のように描くたびに問い合わせる形は、キー入
 | `commandLine.title.command` | 画面の上のポップアップの、コマンドラインの枠の題（基本設計 7.4「画面の上のポップアップ」） | `Cmdline` | #359 |
 | `commandLine.title.searchForward` | 前方の検索の枠の題 | `Search forward` | #359 |
 | `commandLine.title.searchBackward` | 後方の検索の枠の題 | `Search backward` | #359 |
+| `commandLine.title.input` | 拡張機能が 1 行の入力を聞く問い（リクエスト `input/ask`）の枠の題 | `Input` | FR-275 |
 
 記号の値は `internal/ui` の `CheckSymbol` が確かめ、守らない値は設定の誤りとして使わない。
 `sign.` の印は、表示幅を 1 か 2 にする。
@@ -466,8 +469,8 @@ lualine の部品のように描くたびに問い合わせる形は、キー入
 `whitespace.tab` は空か 2 文字か 3 文字、ほかは空か 1 文字にする。
 2026-11-21 に nvim 0.12.5 で、`tab:>` と `tab:<-->` と `trail:--` が `E1511`、`eol:全` が `E1512` になることを確かめた。
 
-`'listchars'` の項目のうち、`multispace`、`leadmultispace`、`extends`、`precedes`、`conceal` に当たる記号は無い（要件定義 4.4「空白の記号と余白」）。
-連続する空白にも、`whitespace.space` と `whitespace.lead` の記号を 1 つずつ描く。
+`symbols` に無い `'listchars'` の項目は、`multispace`、`leadmultispace`、`extends`、`precedes`、`conceal` である（要件定義 4.4「空白の記号と余白」）。
+空白の並びは、`whitespace.lead`、`whitespace.trail`、`whitespace.space` の記号を、空白 1 つごとに描く。
 `'listchars'` と違い、`symbols` の値は名前ごとの上書きなので、書かない名前は既定の値のままである。
 Vim の `:set listchars=...` のように書かない項目を無くすには、空の値を書く。
 
