@@ -3,7 +3,9 @@
 Go のソースファイル 1 つを、コンパイルせずに拡張機能として動かせる。
 配布物の `vi-imitation-ext-script` が、Go のインタープリター yaegi でスクリプトを実行する。
 
-`$XDG_DATA_HOME/vi-imitation/extensions/<ID>/`（`XDG_DATA_HOME` が空なら `~/.local/share/vi-imitation/extensions/<ID>/`）に、宣言ファイルとスクリプトを置く。
+宣言ファイルとスクリプトは、`$XDG_DATA_HOME/vi-imitation/extensions/<ID>/` に置く。
+`XDG_DATA_HOME` が空なら、`~/.local/share/vi-imitation/extensions/<ID>/` に置く。
+
 次の例は、カーソルの行の前に `// hello` の行を入れるコマンド `hello.insert` である。
 
 `extensions/hello/manifest.json`:
@@ -18,7 +20,8 @@ Go のソースファイル 1 つを、コンパイルせずに拡張機能と�
 }
 ```
 
-`contributes` の各項目の `description` は、キーの一覧と `:help` に出る説明文である。省いてもよい。
+`contributes` の各項目の `description` は、キーの一覧と `:help` に出る説明文である。
+`description` は省いてもよい。
 
 `extensions/hello/hello.go`:
 
@@ -49,11 +52,11 @@ func insert(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (e
 }
 ```
 
-本体を起動し直して `:hello.insert` を打つと、カーソルの行の前に `// hello` が入る。
+本体を起動し直して `:hello.insert` を実行すると、カーソルの行の前に `// hello` が入る。
 
-`command` には、配布物の `vi-imitation-ext-script` の絶対パスを書く。
-配布物の場所を書かずに指す方法は未決である（基本設計 10 章）。
-`args` の相対パスは、宣言ファイルのディレクトリから解決される。
+宣言ファイルの `command` には、配布物の `vi-imitation-ext-script` の絶対パスを書く。
+配布物の場所を書かずに指す方法は、決まっていない（基本設計 10「未決の項目」）。
+`args` の相対パスは、宣言ファイルのディレクトリを起点に解決される。
 
 ### スクリプトから使えるもの
 
@@ -61,6 +64,13 @@ func insert(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (e
 外部のモジュールは import できない。
 `os.Getenv`、`os/exec`、`os.Exit`、`log.Fatal` は、コンパイルした Go と同じく動く。
 
-ハンドラーは、`server.New` で作った `Server` に、`Command`、`Motion`、`TextObject`、`Operator`（とその `Async` の版）で操作の ID ごとに登録し、`Run` を呼ぶ。
-拡張機能から本体へ送るもの（メッセージ、編集、ポップアップ、診断など）は `Server` のメソッド（`ShowMessage`、`Edit`、`OpenPopup`、`SetDiagnostics` など）で送る。
-`ext/server` の関数とメソッドの一覧は `vi-imitation --docs script` に、使える標準ライブラリのパッケージと記号は `vi-imitation --docs script-symbols <import のパス>`（`vi-imitation --docs script-symbols strings`）にある。
+ハンドラーは、`server.New` で作った `Server` に、操作の ID ごとに登録する。
+登録には、`Command`、`Motion`、`TextObject`、`Operator` のメソッドか、それぞれの名前の末尾に `Async` を付けたメソッド（`CommandAsync` など）を使う。
+登録した後に `Run` を呼ぶ。
+
+拡張機能から本体へは、`Server` のメソッドでメッセージ、編集、ポップアップ、診断などを送る。
+メソッドは、`ShowMessage`、`Edit`、`OpenPopup`、`SetDiagnostics` などである。
+
+`ext/server` の関数とメソッドの一覧は、`vi-imitation --docs script` で読める。
+使える標準ライブラリのパッケージと記号は、`vi-imitation --docs script-symbols <import のパス>` で読める。
+たとえば `strings` パッケージの記号は、`vi-imitation --docs script-symbols strings` で読める。
