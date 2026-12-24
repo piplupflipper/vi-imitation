@@ -101,8 +101,8 @@ type workspaceFolder struct {
 // workspace/diagnostic/refresh に答える（diagnostics.go。FR-398）。ほかの文書の診断（relatedDocuments）は捨てるので、
 // relatedDocumentSupport は申し出ない。動的な登録には対応しないので dynamicRegistration は false にする。
 // textDocument.completion と textDocument.signatureHelp は、インサートモードの補完とシグネチャ（completion.go、signature.go。FR-430〜FR-433）
-// のために申し出る。値と理由は基本設計 6.3 の 2/2 の「LSP の拡張機能の側」の表のとおりで、スニペットは名乗らず（snippetSupport が false）、
-// 置き換える範囲は InsertReplaceEdit で受けて insert の範囲（カーソルの前だけ）を使い（insertReplaceSupport が true。#683）、改行を含む候補の字下げは変えさせない（insertTextMode の asIs だけ）。
+// のために申し出る。値と理由は基本設計 6.3 の 2/2 の「LSP の拡張機能の側」の表のとおりで、スニペットは名乗らず（snippetSupport が false。
+// 言語サーバーの設定の snippetSupport が真なら capabilitiesFor が替える）、置き換える範囲は InsertReplaceEdit で受けて insert の範囲（カーソルの前だけ）を使い（insertReplaceSupport が true。#683）、改行を含む候補の字下げは変えさせない（insertTextMode の asIs だけ）。
 // 解決で後から得るのは説明と追加の編集だけにする（resolveSupport.properties に textEdit と insertText を入れない）。
 //
 // req: FR-430
@@ -155,6 +155,17 @@ const clientCapabilities = `{
     }
   }
 }`
+
+// capabilitiesFor は、言語サーバーに申し出る能力を返す。snippets が偽なら clientCapabilities のままで、真なら snippetSupport だけを
+// true に替える（vscode-html-language-server などは、true でないと補完の能力を返さない。#821）。
+//
+// req: FR-496
+func capabilitiesFor(snippets bool) json.RawMessage {
+	if !snippets {
+		return json.RawMessage(clientCapabilities)
+	}
+	return json.RawMessage(strings.Replace(clientCapabilities, `"snippetSupport": false`, `"snippetSupport": true`, 1))
+}
 
 type initializeResult struct {
 	Capabilities serverCapabilities `json:"capabilities"`

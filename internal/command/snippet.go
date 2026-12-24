@@ -112,11 +112,22 @@ func (s *State) SubstituteSnippet(ed SnippetEdit, after ...editcmd.Key) {
 //
 // req: FR-494
 func (s *State) InsertSnippet(ed SnippetEdit) Result {
+	if s.mode == ModeInsert {
+		s.record(SnippetKeys(ed)...)
+	}
+	return s.InsertSnippetUnrecorded(ed)
+}
+
+// InsertSnippetUnrecorded は、InsertSnippet と同じく変更 ed を行うが、記録中のマクロに記録しない（解決を待ってから入れるスニペットの候補。
+// FR-425、FR-496）。記録は、確定のキーの KeyHook の中で SubstituteKey(SnippetKeys(ed), nil) が置き換え済みである。
+// ドットリピートの記録とアンドゥの単位は SubstituteSnippet と同じである。
+//
+// req: FR-425, FR-496
+func (s *State) InsertSnippetUnrecorded(ed SnippetEdit) Result {
 	s.res = Result{}
 	if s.mode != ModeInsert {
 		return s.take()
 	}
-	s.record(SnippetKeys(ed)...)
 	s.insertInputs(ed.inputs())
 	s.settleFold(false)
 	return s.take()

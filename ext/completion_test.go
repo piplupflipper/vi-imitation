@@ -122,6 +122,7 @@ func TestCompletionItemValidate(t *testing.T) {
 		{"カーソルより前で終わる", CompletionItem{Label: "x", Start: 12, End: 13}, 14, "カーソル"},
 		{"空白を含む", CompletionItem{Label: "x", Start: 5, End: 9}, 9, "空白"},
 		{"タブ文字を含む", CompletionItem{Label: "x", Start: 0, End: 2}, 2, "空白"},
+		{"スニペットは空白を含んでよい", CompletionItem{Label: "x", Snippet: true, Start: 0, End: 9}, 9, ""},
 		{"名前の改行", CompletionItem{Label: "a\nb", Start: 14, End: 14}, 14, "label が改行"},
 		{"補足の改行", CompletionItem{Label: "a", LabelDetail: "(\n)", Start: 14, End: 14}, 14, "labelDetail が改行"},
 		{"補足の欄の改行", CompletionItem{Label: "a", Description: "x\r", Start: 14, End: 14}, 14, "description が改行"},

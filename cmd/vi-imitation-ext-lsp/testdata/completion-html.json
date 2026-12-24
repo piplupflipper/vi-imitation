@@ -1,0 +1,10 @@
+{
+  "completionProvider": {"resolveProvider": true, "triggerCharacters": [".", ":", "<", "\"", "=", "/"]},
+  "signatureHelpProvider": {"triggerCharacters": ["("]},
+  "completion": {"isIncomplete": false, "items": [
+    {"label": "href", "kind": 12, "documentation": {"kind": "markdown", "value": "Contains a URL or a URL fragment that the hyperlink points to."}, "textEdit": {"range": {"start": {"line": 1, "character": 14}, "end": {"line": 1, "character": 16}}, "newText": "href=\"$1\""}, "insertTextFormat": 2},
+    {"label": "hreflang", "kind": 12, "documentation": {"kind": "markdown", "value": "This attribute indicates the human language of the linked resource."}, "textEdit": {"range": {"start": {"line": 1, "character": 14}, "end": {"line": 1, "character": 16}}, "newText": "hreflang=\"$1\""}, "insertTextFormat": 2},
+    {"label": "accesskey", "kind": 12, "documentation": {"kind": "markdown", "value": "Provides a hint for generating a keyboard shortcut for the current element."}, "textEdit": {"range": {"start": {"line": 1, "character": 14}, "end": {"line": 1, "character": 16}}, "newText": "accesskey=\"$1\""}, "insertTextFormat": 2}
+  ]},
+  "resolve": {"label": "href", "kind": 12, "documentation": {"kind": "markdown", "value": "Contains a URL or a URL fragment that the hyperlink points to."}, "textEdit": {"range": {"start": {"line": 1, "character": 14}, "end": {"line": 1, "character": 16}}, "newText": "href=\"$1\""}, "insertTextFormat": 2}
+}

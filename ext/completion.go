@@ -204,13 +204,21 @@ type CompletionItem struct {
 	// Filter は、打った語と照合する絞り込みの文字列である（MatchCompletion の filter。LSP の filterText）。空なら Label を使う。
 	Filter string `json:"filter,omitempty"`
 	// Text は、確定したときに入れる文字列である。空なら Label を入れる。改行を含めてよく、本体は改行をそのまま入れて字下げを足さない。
-	// タブ文字の他の制御文字は捨てる。スニペットの書式（$1 など）は解釈しない。
+	// タブ文字の他の制御文字は捨てる。Snippet が偽なら、スニペットの書式（$1 など）を解釈せずにそのまま入れる。
 	// 空の文字列を入れる（範囲を消すだけの）候補は表せない（空の Text は「Label を入れる」と同じになる）。
 	// 解決（completion/resolve）で変わらない。
 	Text string `json:"text,omitempty"`
+	// Snippet は、Insert() が、スニペットの書式（VS Code と LSP 3.17 のスニペットの構文）の本文であることを表す（API 0.51.0 で足した。
+	// #821。FR-496）。省ける。真なら、本体は、確定したときに、設定のスニペットと同じく本文を展開して入れ、2 行目以降を確定した行の
+	// 字下げに合わせ、最初の入力位置（$1 など）へカーソルを置き、<Tab> と <S-Tab> で入力位置を移れるようにする（FR-494、FR-495）。
+	// 本体が読めない本文（閉じていない ${、変数、変換、展開すると大きすぎるもの）の候補も一覧には出し、確定したら、何も入れずに理由を知らせる。
+	// 0.50.0 までの本体はこれを読まずに捨て、本文を $1 などのまま入れるので、拡張機能は、initialize の apiVersion を VersionLess で比べ、
+	// 古い本体にはスニペットの候補を送らない。
+	Snippet bool `json:"snippet,omitempty"`
 	// Start と End は、確定したときに Text で置き換える範囲 [Start, End) である（範囲の数え方は型の doc）。
-	// Start <= カーソルの Byte <= End で、両端は UTF-8 の文字の境目にあり、範囲は空白とタブ文字を含まない
-	// （字下げの幅で消す <BS> が働かないようにするため）。Start からカーソルまでの文字が、打った語として MatchCompletion で照合される。
+	// Start <= カーソルの Byte <= End で、両端は UTF-8 の文字の境目にあり、Snippet が偽なら、範囲は空白とタブ文字を含まない
+	// （字下げの幅で消す <BS> が働かないようにするため。スニペットは文字の数で消すので、含んでよい）。
+	// Start からカーソルまでの文字が、打った語として MatchCompletion で照合される。
 	// 一覧は、出す候補の Start の最小の文字の列から並べる。
 	// 解決で変わらない。
 	Start int `json:"start"`
@@ -264,8 +272,8 @@ func (it *CompletionItem) Replace(line int) Range {
 
 // Validate は、候補 it が、カーソルの行の中身 line と、カーソル cursor（問い合わせの Position）への問い合わせの答えとして使えるかを
 // 検査する。Label が空でなく、Label、LabelDetail、Description、Kind が改行を含まないこと、範囲が
-// 0 <= Start <= cursor.Byte <= End <= len(line) で、両端が UTF-8 の文字の境目にあること、範囲が空白とタブ文字を含まないこと、
-// Resolve が真なら ID が空でないこと、Edits が ValidateCompletionEdits を通ることを確かめる。
+// 0 <= Start <= cursor.Byte <= End <= len(line) で、両端が UTF-8 の文字の境目にあること、Snippet が偽なら範囲が空白とタブ文字を
+// 含まないこと、Resolve が真なら ID が空でないこと、Edits が ValidateCompletionEdits を通ることを確かめる。
 // Edits がバッファの外を指さないかは、確定の時点にずらしてから本体が確かめるので、ここでは見ない。
 func (it *CompletionItem) Validate(line string, cursor Position) error {
 	switch {
@@ -287,7 +295,7 @@ func (it *CompletionItem) Validate(line string, cursor Position) error {
 		return fmt.Errorf("範囲 [%d, %d) がカーソル %d を含まない", it.Start, it.End, cursor.Byte)
 	case !runeBoundary(line, it.Start) || !runeBoundary(line, it.End):
 		return fmt.Errorf("範囲 [%d, %d) が文字の途中を指す", it.Start, it.End)
-	case strings.ContainsAny(line[it.Start:it.End], " \t"):
+	case !it.Snippet && strings.ContainsAny(line[it.Start:it.End], " \t"):
 		return fmt.Errorf("範囲 [%d, %d) が空白かタブ文字を含む", it.Start, it.End)
 	}
 	r := it.Replace(cursor.Line)

@@ -33,7 +33,7 @@ func runCompletion(t *testing.T, enc encoding, extra string, items ...string) (e
 		raw += "," + extra
 	}
 	raw += "}"
-	return completionResult(json.RawMessage(raw), compRequest(enc), compCursor, false, func(string, ...any) {})
+	return completionResult(json.RawMessage(raw), compRequest(enc), compCursor, false, false, func(string, ...any) {})
 }
 
 // TestCompletionPrefixOnly は、語の途中（"a 𝄞日f|o" の f の後ろ）の候補の置き換える範囲の終わりを、カーソルに切り詰めることを確かめる
@@ -48,7 +48,7 @@ func TestCompletionPrefixOnly(t *testing.T) {
 		`{"label": "foo", "textEdit": {"newText": "foo", "insert": {"start": {"line": 1, "character": 5}, "end": {"line": 1, "character": 6}}, "replace": {"start": {"line": 1, "character": 5}, "end": {"line": 1, "character": 7}}}}`,
 	} {
 		raw := json.RawMessage(`{"items": [` + item + `]}`)
-		res, _ := completionResult(raw, compRequest(encUTF16), cursor, false, func(string, ...any) {})
+		res, _ := completionResult(raw, compRequest(encUTF16), cursor, false, false, func(string, ...any) {})
 		if len(res.Items) != 1 || res.Items[0].Start != 9 || res.Items[0].End != 10 {
 			t.Errorf("%s: items = %+v, want [9, 10)", item, res.Items)
 		}
@@ -88,7 +88,7 @@ func TestCompletionTrimAfterCursor(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &request{enc: encUTF16, lines: lines{tc.line}, version: 1, languageID: "python"}
 			raw := json.RawMessage(`{"items": [` + tc.item + `]` + tc.extra + `}`)
-			res, _ := completionResult(raw, r, ext.Position{Byte: tc.cursor}, false, func(string, ...any) {})
+			res, _ := completionResult(raw, r, ext.Position{Byte: tc.cursor}, false, false, func(string, ...any) {})
 			if len(res.Items) != 1 || res.Items[0].Start != tc.start || res.Items[0].End != tc.end {
 				t.Errorf("items = %+v, want [%d, %d)", res.Items, tc.start, tc.end)
 			}
@@ -238,7 +238,7 @@ func TestCompletionFilterAfterDot(t *testing.T) {
 			name, name, name))
 	}
 	raw := json.RawMessage(`{"items": [` + strings.Join(items, ",") + `]}`)
-	res, _ := completionResult(raw, r, ext.Position{Line: 1, Byte: len(line)}, false, func(string, ...any) {})
+	res, _ := completionResult(raw, r, ext.Position{Line: 1, Byte: len(line)}, false, false, func(string, ...any) {})
 	var got []string
 	for _, it := range res.Items {
 		got = append(got, it.Label)
@@ -321,15 +321,15 @@ func TestCompletionEdits(t *testing.T) {
 //
 // req: FR-430
 func TestCompletionNull(t *testing.T) {
-	res, kept := completionResult(json.RawMessage(`null`), compRequest(encUTF16), compCursor, false, func(string, ...any) {})
+	res, kept := completionResult(json.RawMessage(`null`), compRequest(encUTF16), compCursor, false, false, func(string, ...any) {})
 	if !res.OK || len(res.Items) != 0 || len(kept) != 0 {
 		t.Errorf("null: %+v", res)
 	}
-	res, _ = completionResult(json.RawMessage(`[{"label": "日foo"}]`), compRequest(encUTF16), compCursor, true, func(string, ...any) {})
+	res, _ = completionResult(json.RawMessage(`[{"label": "日foo"}]`), compRequest(encUTF16), compCursor, true, false, func(string, ...any) {})
 	if !res.OK || res.Incomplete || len(res.Items) != 1 || !res.Items[0].Resolve {
 		t.Errorf("array: %+v", res)
 	}
-	res, _ = completionResult(json.RawMessage(`{"items": 1}`), compRequest(encUTF16), compCursor, true, func(string, ...any) {})
+	res, _ = completionResult(json.RawMessage(`{"items": 1}`), compRequest(encUTF16), compCursor, true, false, func(string, ...any) {})
 	if res.OK {
 		t.Errorf("invalid: %+v", res)
 	}
