@@ -205,6 +205,7 @@ MCP の拡張機能は、中継コマンドからの接続を Unix ドメイン�
 | `.claude/skills/` | 開発の流れ（issue、worktree、PR、レビュー、マージ）の手順 |
 | `docs/` | 要件定義などの文書。区分と読む順序は [docs/README.md](README.md) に記載 |
 | `docs/requirements/`、`docs/basic-design/` | 章と節ごとに分けた、要件定義と基本設計の本文。目次は `docs/requirements.md` と `docs/basic-design.md` |
+| `docs/usage/` | 章と節ごとに分けた、使い方の本文。つないだ文書を本体に埋め込み、`:help` で表示。目次は `docs/usage.md` |
 | `docs/conventions/` | リポジトリの文書が従う規約（文章の書き方） |
 | `docs/agent/` | 本体に埋め込み、`vi-imitation --docs` で出す AI エージェント向けの文書 |
 | `docs/measurements/` | 計測の手順と結果 |

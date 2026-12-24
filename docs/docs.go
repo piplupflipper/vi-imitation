@@ -8,17 +8,41 @@
 package docs
 
 import (
-	_ "embed" // 埋め込みのため
+	"embed"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 //go:generate go run ../cmd/docgen -root ..
 
-// Usage は、docs/usage.md の中身である。:help が、ファイルを読まずに出す（internal/editor の help.go）。
+// usageFiles は、使い方の文書の本文を章と節ごとに分けたファイルである。目次の docs/usage.md は埋め込まない。
 //
-//go:embed usage.md
-var Usage string
+//go:embed usage/*.md
+var usageFiles embed.FS
+
+// Usage は、使い方の文書の全体を返す。docs/usage/ のファイルを、名前の順に、空行を 1 つずつ挟んでつないだものである。
+// ファイルの名前は章と節の番号で始まるので、名前の順は目次の順と同じである。
+// :help が、ファイルを読まずに出す（internal/editor の help.go）。
+//
+// つなぐのは、最初に呼ばれたときの 1 回だけである。起動のたびにつなぐと、ヘルプを開かないときも時間とメモリを使う。
+func Usage() string { return joinUsage() }
+
+var joinUsage = sync.OnceValue(func() string {
+	entries, err := usageFiles.ReadDir("usage")
+	if err != nil {
+		panic(err) // 埋め込んだファイルなので、起きない
+	}
+	texts := make([]string, len(entries))
+	for i, e := range entries {
+		data, err := usageFiles.ReadFile("usage/" + e.Name())
+		if err != nil {
+			panic(err) // 埋め込んだファイルなので、起きない
+		}
+		texts[i] = string(data)
+	}
+	return strings.Join(texts, "\n")
+})
 
 var (
 	//go:embed agent/config.md
@@ -43,7 +67,8 @@ var (
 type Topic struct {
 	// Name は、話題の名前（vi-imitation --docs の引数）である。
 	Name string
-	// File は、文書のファイルの、リポジトリの docs/ からの相対パスである。
+	// File は、文書のファイルの、リポジトリの docs/ からの相対パスである。文書の中の相対のリンクは、このパスから辿る。
+	// 分けたファイルをつないだ usage では、目次の usage.md である。
 	File string
 	// Summary は、話題の一覧に出す 1 行の説明である。
 	Summary string
@@ -66,7 +91,7 @@ func Topics() []Topic {
 		{"script", "agent/script.md", "スクリプトの拡張機能の例、import できるパッケージ、ext/server の API", strip(agentScript)},
 		{"script-symbols", "agent/script-symbols.md", "スクリプトから使える標準ライブラリの記号（import のパスを節に書いて 1 つずつ読む）", strip(agentScriptSymbols)},
 		{"debugging", "debugging.md", "動かないとき、画面が崩れるときに調べる手順と、不具合の報告に添えるもの", strip(debugging)},
-		{"usage", "usage.md", ":help の文書の全体（大きいので、節の名前を書いて 1 節ずつ読む）", strip(Usage)},
+		{"usage", "usage.md", ":help の文書の全体（大きいので、節の名前を書いて 1 節ずつ読む）", strip(Usage())},
 	}
 }
 

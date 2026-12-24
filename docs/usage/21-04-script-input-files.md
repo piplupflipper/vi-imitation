@@ -1,0 +1,293 @@
+### 1 行の入力を聞く
+
+利用者に 1 行の文字列を聞くには、`AskInput` を使う（拡張機能 API の 0.21.0 から）。
+本体は、コマンドラインの行（設定 `commandLine.popup` が真なら画面の上の枠）に、`Title` を前置きにして `Default` を入力の初めの中身として出す。
+利用者は、`:` のコマンドラインと同じ文字、`<Tab>`、`<BS>`、貼り付けに加えて、`<Left>`、`<Right>`、`<Home>`、`<End>`、`<Del>` と、インサートモードと同じ `<C-w>`、`<C-u>` で編集し、`<CR>` で確定し、`<Esc>` か `<C-c>` で取り消す。
+`:` のコマンドラインには無い移動のキーがあるので、既定値の途中だけを直せる。
+中身を消し切った後の `<BS>` では取り消さないので、空の文字列でも答えられる。
+ペインの中のキー（`contributes.popupKeys`）から聞いたときは、端末多重化ソフトのペインにも問いが出る。
+答えを待つ間に `ctx` を取り消すと、本体はすぐに問いを画面から消し、取り下げたことを利用者に知らせる。
+利用者が問いに打ちかけていたなら、取り下げから 1 秒の間に打ち続けたキーを、`<Esc>` か `<CR>` まで捨てる（バッファの編集にしないため）。
+結果の `Cancelled` で、空の文字列の確定と取り消しを見分ける。
+`Title` と `Default` に改行は入れられない。
+
+`AskChoice` の問いと同じ列に並び、一度に 1 つずつ出る。
+答えを受け取ってから次の問い（`AskInput` か `AskChoice`）を続けて送ってよい。
+利用者が答えと一緒に次の答えを送ったとき（2 行の貼り付けや先打ち）、本体は、答えの後に届いていたキーを短い間（0.3 秒）処理せずに取っておき、その間に届いた次の問いの入力にする（2 つ目の答えがバッファの編集にならない）。
+一覧（`OpenPane` と `OpenPopup` の一覧と木）で項目を選んだ後に聞く問いも同じである。
+間に次の問いが届かないか、拡張機能がファイルかペインを開いたら（`OpenEditor`、`OpenPane`）、取っておいたキーをふつうのキーとして処理する。
+答えた後に手で打つキーは取っておかないので、遅れない。
+答えのキーはマクロに記録されないので、マクロの再生中の操作（`Sync` が真のコマンド）からは聞かない。
+`AskInput` は利用者の答えを待つので、コマンドのハンドラーの中からは `go` で別の goroutine を起こして呼ぶ。
+古い本体は誤りを返すので、`initialize` の `apiVersion` を `ext.VersionLess` で比べてから使う。
+
+```go
+s.Command("greet.ask", func(_ context.Context, _ *server.Buffer, _ *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
+	go func() {
+		res, err := s.AskInput(context.Background(), ext.InputAskParams{Title: "名前: ", Default: "world"})
+		if err != nil || res.Cancelled {
+			return
+		}
+		_ = s.ShowMessage(ext.MessageInfo, "hello, "+res.Value)
+	}()
+	return ext.CommandExecuteResult{OK: true}, nil
+})
+```
+
+### レジスターへ入れる
+
+本体のレジスターへテキストを入れるには、`SetRegisterAsync` を使う（拡張機能 API の 0.25.0 から）。
+`Register` に名前（`a`〜`z`、`A`〜`Z`、`_`）を書けばそのレジスターへ、省けば無名のレジスターへ入れる。
+`Linewise` を `true` にすると行単位、省くと文字単位で入る。行単位の `Text` の最後の改行は、書いても書かなくてもよい。
+入れ方は、名前を付けた `y` と同じである（`"ay` のように名前付きのレジスターに書いて履歴にも積み、大文字の名前は追記し、`_` には何も書かない）。
+履歴の先頭が変わったら、`y` と同じくホストのクリップボードへも送る（設定 `registers.clipboard` に従う）。
+入れたことは本体が知らせない（`y` と同じ）。履歴の 1 件の上限を超えた値と、クリップボードへ送るには大きすぎる値だけ、本体がメッセージの行に出す。
+使えない名前は、本体が E354 をメッセージの行に出し、誤りを返す。
+利用者が `"a` のように名前を付けてペインやポップアップの中のキー（`contributes.popupKeys`）を打つと、`OnView` の `ViewEvent` の `Register` にその名前が入る（付けなければ空）。
+それを `Register` に渡せば、利用者が指定したレジスターへ入れられる。
+`ViewEvent` の `Origin`（キーの番号）も `Origin` に渡すと、本体はメッセージとクリップボードを、そのキーを打った client へ送る。
+拡張機能がレジスターを読む口は無い。
+
+`SetRegisterAsync` は、応答を待たずに戻り、呼んだ順に 1 つずつ本体へ送る（前の応答を待ってから次を送る）。
+本体は届いた順に書くので、続けて入れるもの（`"ac` の後の `"Ac`）は、フックの中か、拡張機能が持つ 1 本の goroutine から順に呼ぶ。
+入れるたびに `go` で goroutine を起こして呼ぶと、呼ぶ順が決まらず、続けて入れたものの順が入れ替わる。
+応答を待ちたいときは `SetRegister` を使う（同じ列に積み、その応答を待つ。フックの中からは呼べない）。
+JSON にして 64 MiB（本体が読む 1 件のメッセージの上限）に近い値は、送らずに `server.ErrRegisterTooLarge` を返す。
+
+マクロとドットリピートの再生の中でも打たれるキーは、宣言ファイルの `popupKeys` の項目に `"sync": true` を書く。
+再生中にそのキーを打つと、本体は `ViewEvent` の `Sync` を真にして知らせ、応答を待ってから次のキーへ進む（`"azy<Esc>"ap` の `"ap` が、入れた後の `a` を貼る）。
+フックは `e.Defer()` で応答の関数を受け取り、入れる中身を `ext.ViewKeyResult` の `Register` に入れて返す（このときは `SetRegisterAsync` で送らない）。
+応答しないと、本体は再生の期限でその位置の再生を止める。
+
+```go
+// manifest.json: "popupKeys": [{ "id": "hello.copy", "keys": "c", "sync": true }]
+s.OnView(func(_ context.Context, e *server.ViewEvent) {
+	if e.Kind != server.ViewKey || e.Key != "hello.copy" {
+		return
+	}
+	p := ext.RegisterSetParams{Register: e.Register, Text: e.Item, Origin: e.Origin}
+	if reply := e.Defer(); reply != nil {
+		_ = reply(ext.ViewKeyResult{Register: &p}) // 再生中。後から（別の goroutine で）呼んでもよい
+		return
+	}
+	_ = s.SetRegisterAsync(p, nil)
+})
+```
+
+### ファイルをタブとして開く
+
+ファイルかバッファを開くには、`OpenEditor` を使う（`editor/open`）。
+`Focus` を `true` にするとタブにして移り、`false` にするとカーソルを移さずに開く。
+`Focus` が `false` で、まだどのタブでもないファイルは、タブを増やさずに画面に出さないバッファとして開く（FR-109。`buffer/save` で書き出したらすぐ閉じる）。
+
+カーソルを移さずにタブとして足したいときは、`Tab` を `true` にする（拡張機能 API の 0.38.0 から。FR-394）。
+タブは、`Focus` が `true` のときと同じ client の、カーソルのあるタブの右に入る。カーソルのあるタブとフォーカスは替わらない。
+既にどれかの client のタブのファイルは、タブを動かさずにそのバッファを返す。画面に出さないバッファは、そのままタブにする（保存の後に閉じなくなる）。
+`Focus` が `true` のときと `Peek` のときは、`Tab` を読まない。
+コマンドの結果の `Open`（`ext.CommandExecuteResult.Open`）でも同じく効く。
+
+続けて開いたタブは、どれもカーソルのあるタブのすぐ右に入るので、後に開いたものほど左に並ぶ。
+複数のファイルを、カーソルのあるタブの右に順に並べるときは、逆の順に開く。
+
+```go
+// paths[0] へ移り、その右に paths[1:] を順に並べる。
+if _, err := s.OpenEditor(ctx, ext.EditorOpenParams{Path: paths[0], Focus: true}); err != nil {
+	return err
+}
+for i := len(paths) - 1; i >= 1; i-- {
+	if _, err := s.OpenEditor(ctx, ext.EditorOpenParams{Path: paths[i], Tab: true}); err != nil {
+		return err
+	}
+}
+```
+
+拡張機能 API が 0.38.0 より古い本体は、`Tab` を読まずに捨て、まだ開いていないファイルを画面に出さないバッファにする。
+`InitializeEvent` の `APIVersion` を `ext.VersionLess` で比べ、古い本体では送らない形に代える。
+
+### テキストの部品の中のキーの位置
+
+テキストの部品（`ext.ViewText`）の中で `contributes.popupKeys` のキーを打つと、`OnView` の `ViewKey` の `Cursor` に、打った時点のカーソルの位置が入る（拡張機能 API の 0.41.0 から。FR-412）。
+色の範囲（`Highlights`。`ext.Decoration` の `Range`）と同じく、`Line` は渡した `Text` の行（0 から。改行で分けた行）、`Byte` は行の先頭からのバイト数で数える。
+全角の文字も UTF-8 のバイトで数える。
+`Format` が `markdown` の部品は、本体がコードの囲みの行を除いて出すが、`Line` は除く前の `Text` の行である。
+`Text` に当たる行が無い所（囲みの行しか無いときに本体が置いた空の行、`markdown` の部品へ書き足した行）では `Cursor` は `nil` である。
+カーソルは文字の先頭にあるので、行末では最後の文字の先頭、空の行では 0 になる。
+分割したペイン（`OpenPane`）、中央のポップアップ、切り替えの部品のテキストの子のどれでも入る。
+カーソルの近くのポップアップは、`Focus` を `true` にして開いたときだけ部品の中でキーを打てる。
+一覧、木、入力の行、ファインダー、出力と入力の行の組の部品では `nil` である。
+図や表をテキストで描き、カーソルを置いた所の項目を `<CR>` で開くときに使う。
+
+位置は、キーを打った時点に本体が出していた中身で数える。
+`UpdateView` は本体の応答を待たないので、描き直しを送った直後に打たれたキー（先行入力、マクロの再生）は、描き直す前の中身の位置で届く。
+どの中身の位置かは `ViewEvent.Seq` で見分ける。
+本体は、`UpdateView` の `Seq` を中身の印として覚え、その中身の中で打ったキーの `Seq` に入れる（開いたときの中身は 0）。
+描き直すたびに 1 から増やす `Seq` を付けて送り、View と `Seq` の組ごとに中身と位置の対応を残しておき、届いた `View` と `Seq` の組の対応で引く。
+`Seq` は View ごとに数える。開いたときの中身はどの View でも `Seq` が 0 なので、`Seq` だけで引くと、別の View の対応と重なる。
+描き直しが無いまま続けて打ったキーは、同じ `Seq` で届く。
+`Seq` を付けずに描き直すと、どの知らせも `Seq` が 0 になり、どの中身の位置かは見分けられない。
+`Seq` を付けたり付けなかったりする描き直しはしない。
+`Seq` を付けない描き直しを当てると本体の覚える `Seq` は 0 に戻るので、0 の対応を上書きし、その前後で打ったキーを見分けられなくなる。
+一度 `Seq` を付けた View の描き直しには、必ず付ける。
+
+```go
+// manifest.json: "popupKeys": [{ "id": "hello.open", "keys": "<CR>" }]
+var (
+	mu    sync.Mutex
+	seq   = map[ext.ViewID]uint64{}                            // View ごとの、最後に付けた Seq
+	drawn = map[ext.ViewID]map[uint64]map[ext.Position]string{} // View と Seq の組ごとの、位置から開くファイルへの対応
+)
+
+// opened は、開いた View の、開いたときの中身の対応 m を Seq 0 で覚える。
+func opened(view ext.ViewID, m map[ext.Position]string) {
+	mu.Lock()
+	defer mu.Unlock()
+	drawn[view] = map[uint64]map[ext.Position]string{0: m}
+}
+
+// redraw は、View の図を描き直す。対応 m を、その View の新しい Seq で覚えてから送る。
+func redraw(s *server.Server, view ext.ViewID, text string, m map[ext.Position]string) {
+	mu.Lock()
+	seq[view]++
+	n := seq[view]
+	drawn[view][n] = m
+	mu.Unlock()
+	_ = s.UpdateView(ext.ViewUpdateParams{View: view, Seq: n, Component: ext.ViewComponent{Kind: ext.ViewText, Text: text}})
+}
+
+s.OnView(func(_ context.Context, e *server.ViewEvent) {
+	if e.Kind == server.ViewClosed {
+		mu.Lock()
+		delete(seq, e.View)
+		delete(drawn, e.View)
+		mu.Unlock()
+		return
+	}
+	if e.Kind != server.ViewKey || e.Key != "hello.open" || e.Cursor == nil {
+		return // 古い本体（0.40.0 まで）は Cursor を送らない
+	}
+	mu.Lock()
+	path, ok := drawn[e.View][e.Seq][*e.Cursor] // 位置を数えた中身の対応で引く（実際は、行とバイトの範囲で引く）
+	mu.Unlock()
+	if ok {
+		// LeavePane は、分割したペインで打ったときに、開いたファイルのペインへフォーカスを移す（次の節）。
+		go func() {
+			_, _ = s.OpenEditor(context.Background(), ext.EditorOpenParams{Path: path, Focus: true, LeavePane: true})
+		}()
+	}
+})
+```
+
+同じ View の古い `Seq` の対応は、その View の新しい `Seq` のキーが届いた後に捨ててよい（別の View の対応は捨てない）。
+描き直した後のカーソルは、前と同じ行の同じバイトに置き、全角の文字の途中なら文字の先頭へ、短くなった行なら最後の文字の先頭へ寄せる。
+`AppendView` で書き足しても `Seq` は変わらない。
+書き足した 1 行が上限（`ext.ViewTextMaxLineBytes`）を超えて次の行へ送られたときと、古い行を捨てたときは、本体の行（`server.TextLog` の写しと同じ行）で数える。
+
+### ペインの中のキーで開いたファイルへフォーカスを移す
+
+分割したペイン（`OpenPane`）の一覧と木の項目を `<CR>` で選んだ後に `OpenEditor`（`Focus` が `true`）で開くと、本体は端末多重化ソフト（tmux、herdr、herdr app）のフォーカスを、部品のペインから、ファイルを開いた client のペインへ移す。
+`contributes.popupKeys` のキー（`OnView` の `ViewKey`）の後に開いたときは、フォーカスは部品のペインに残る。
+本体は、キーの後に届いた `OpenEditor` が、そのキーへの応答か、別の理由（デバッガーが止まった位置など）で開いたものかを見分けられないので、ペインで打ち続けている利用者からフォーカスを奪わないようにしている。
+
+`popupKeys` のキーへの応答で開いたファイルへフォーカスを移したいときは、`EditorOpenParams` の `LeavePane` を `true` にする（拡張機能 API の 0.42.0 から。FR-413）。
+テキストの部品に描いた図の中の名前を `<CR>` で開き、そのまま編集するときに使う（前の節の例）。
+`sync` を付けたキーをマクロの再生で打ったとき（`ViewKey` の `Sync` が `true`。`e.Defer()` で応答するもの）も、同じく移る。
+
+本体が移すのは、選んだ後の `OpenEditor` と同じく、次のすべてを満たすときだけである。
+満たさなければ、ファイルは開くが、フォーカスは部品のペインに残る。
+
+- その拡張機能への最後の操作が、分割したペインの中で打った `popupKeys` のキーである。中央のポップアップ（`OpenPopup`、端末多重化ソフトの外で `OpenPane` が代わりに出すもの）のキーでは移さない
+- キーの後の、その拡張機能からの最初の `OpenEditor` である。1 つのキーで 2 つのファイルを開くと、移るのは最初の 1 つだけである
+- キーの後に、利用者がどの client でもキーを打っていない。マクロの再生の中の続きのキーは数えない
+- キーから 1 秒（仮）の内に届いた。待ちの長い処理（言語サーバーへの問い合わせなど）の後に開くと移らない
+- 端末多重化ソフトのアクティブなペインが、まだ部品のペインである（キーを打たずに別の window へ移った利用者を引き戻さない）
+- `Focus` が `true` で、そのキーを打った client のタブに開いた（別の client のタブのファイルなら、`LeavePane` に依らず、今までどおりその client のペインへフォーカスが移る）
+
+本体は、その `OpenEditor` がキーへの応答かを見分けない。
+上の条件を満たせば、キーと関係の無い理由（コマンドの応答、言語サーバーからの知らせ、時間のかかる処理の後）で送った `OpenEditor` でも、`LeavePane` が付いていれば移す。
+たとえば、コマンドの応答で開く処理の途中に、利用者がペインで別の `popupKeys` のキーを打ち、その 1 秒の内に `LeavePane` 付きの `OpenEditor` が届くと、フォーカスはペインから出る。
+このため、`LeavePane` は `popupKeys` のキーへの応答の `OpenEditor` にだけ付ける。
+開く処理の共通の関数でいつも付ける形にはしない。
+ペインのキーと関係の無い `OpenEditor`（印の無いもの）に付けても、フォーカスは動かない。
+
+`Peek` と、コマンドの結果の `Open`（`ext.CommandExecuteResult.Open`）では読まない。
+拡張機能 API が 0.42.0 より古い本体は、`LeavePane` を読まずに捨て、フォーカスは部品のペインに残る。
+版を比べずに付けて送ってよい。
+
+### ブレークポイントを足し、消す
+
+ファイルと行を指定してブレークポイントを足し、消すには、`EditBreakpoints` を使う（拡張機能 API の 0.45.0 から。FR-443）。
+`Add` と `Remove` に、ファイルの絶対パス（`Path`）と 1 から数えた行（`Line`。Vim の行番号と同じ）を並べる。
+`Add` には、条件の式（`Condition`）も書ける。
+本体は、DAP の拡張機能（ブレークポイントの操作の提供者）へ渡す。
+利用者が `<leader>db` で置いたときと同じく、行の左に `B` が出て、デバッグ中ならすぐデバッグアダプターへ送られる。
+
+- 足すものは、その行に無ければ置き、あれば変えない（切り替えない）。`EditBreakpoints` で足したものがあれば、`Condition` を書くとその条件を置き換える
+- 消すものは、`EditBreakpoints` で足したもののうち、その行のものだけを消す
+- 利用者が `<leader>db` などで手で置いたものは、`EditBreakpoints` では消えない。行が一致しても消さず、`NotFound` に入る。手で置いたものがある行に足しても、`Condition` を含めて何も変えず、手で置いたもののまま残る。足したものを利用者が `<leader>db` で消して置き直したものも、手で置いたものになる
+- 足したものを、利用者が `<leader>db`、`:breakpoint.clear`、ペインのブレークポイントの区画の `d` で消すのは、今までどおりできる
+- `EditBreakpoints` で足したものは、足したときの行で消せる。デバッグアダプターが行を移しても（debugpy は関数の docstring の行に置いたものを `def` の行へ移す）、利用者の編集で行がずれても同じである。足したものが手で置いたものの行へ移ったときは、1 つにまとめて手で置いたものを残す
+- 消すもので、一致するものが無かったものは、結果の `NotFound` に入る（`OK` は `true` のまま）。消したつもりのものが残ったかは、これで見る
+- 足したものが利用者の編集で別の行へずれた後に、同じ行へ足し直しても、その行には置かれない（足したときの行で「既にある」と扱う。#724）
+- 1 回の呼び出しの中では、消すものを先に、足すものを後に当てる
+- 開いていないファイルにも置ける。そのファイルを開いたときに `B` が出る。デバッグを始めると、開いていなくてもそこで止まる
+- 行は、そのファイルを開いていれば、開いているバッファの行（保存していない編集を含む）で数える
+
+次のときは何も変わらず、結果の `OK` が `false` になり、`Reason` に理由が入る（Go の `error` は `nil` である）。
+
+- ブレークポイントの提供者が無い（DAP の拡張機能を使わない設定など）
+- パスが絶対パスでない、行が 1 未満
+- 足すファイルが無い、通常のファイルでない、足す行がファイルの行数を超える（消すものは、ファイルが無くても受け付ける）
+
+デバッグアダプターが行を確かめたか（`B` か `b` か）は、結果に入らない。印の種類で見る。
+拡張機能がブレークポイントの一覧を読む口と、デバッグを始める口は無い。
+自分が置いた行だけを後で消すときは、置いた一覧を拡張機能の側で覚えておく。
+
+```go
+// 置いた行を覚えておき、終わるときに消す。ループの上（ハンドラーの中）からは呼べないので、goroutine から呼ぶ。
+locs := []ext.BreakpointLocation{
+	{Path: "/srv/app/handler.py", Line: 12},
+	{Path: "/srv/app/usecase.py", Line: 30, Condition: "user_id == 3"},
+}
+res, err := s.EditBreakpoints(ctx, ext.BreakpointEditParams{Add: locs})
+switch {
+case err != nil:
+	// 本体が古い（0.44.0 まで）か、通信の誤り。
+case !res.OK:
+	_ = s.ShowMessage(ext.MessageError, "ブレークポイントを置けない: "+res.Reason)
+}
+// 後で: 足したときの一覧をそのまま渡す。res.NotFound が空でなければ、その行は消えずに残っているか、既に無い。
+// res, err = s.EditBreakpoints(ctx, ext.BreakpointEditParams{Remove: locs})
+```
+
+拡張機能 API が 0.45.0 より古い本体は、`EditBreakpoints` に誤り（method not found）を返す。
+
+### ペインの幅を変える
+
+開いているペインの幅を変えるには、`ResizePanes` を使う（拡張機能 API の 0.46.0 から。FR-451）。
+左から右へ隣り合って並ぶ 2 つ以上のペインを `Panes` に左から並べ、それぞれの幅を 1 回で渡す。
+ペインは、`OpenPane` で開いた部品の ID（`View`）か、そのバッファをタブに持つ client のペイン（`Buffer`。`OpenPane` の `Anchor` と同じ）で指す。
+幅は、境目の線を含まない桁数（`Cells`）か、指したペインの桁数の和に対する百分率（`Percent`）で書き、どちらも書かないペインは残りを等分する。
+並びの外のペイン（左のシェルなど）の幅は変わらない。
+境目を動かす順は本体が決めるので、呼ぶ順を考えなくてよい。
+
+```go
+// 木を、木と版とファイルの合計の 25% にし、版とファイルを残りの半分ずつにする。ループの上からは呼べないので、goroutine から呼ぶ。
+res, err := s.ResizePanes(ctx, ext.PaneResizeParams{Panes: []ext.PaneSize{
+	{View: tree, Percent: 25},
+	{Buffer: version},
+	{Buffer: file},
+}})
+switch {
+case server.IsPaneUnsupported(err):
+	// 端末多重化ソフトの外、herdr（CLI）、古い herdr app の mod。
+case err != nil:
+	// 本体が古い（0.45.0 まで）か、ペインを指せない、隣り合っていない、など。
+default:
+	_ = res.Cells // 動かした後の桁数
+}
+```
+
+- 本体は境目を動かし終えてから答える。herdr app では mod に頼むので、1 秒ほどかかることがある
+- herdr app では、ペインの幅の端数のため、狙いと 1 桁違うペインがあることがある
+- 動かした後の幅は、見比べの版を開き直しても残る
+- herdr app で mod が古い（この本体より前の配布物の mod）と、対応していない誤りになる。配布物の mod を入れ直す（「herdr app に mod を入れる」）

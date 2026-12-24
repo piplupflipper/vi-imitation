@@ -3,7 +3,7 @@
 // 使い方:
 //
 //	go run ./cmd/docslint                    # scanned の Markdown のうち、excluded のほかを検査する（make docs-lint）
-//	go run ./cmd/docslint docs/usage.md …    # 引数の文書だけを検査する。excluded の文書も指定できる
+//	go run ./cmd/docslint docs/usage/*.md    # 引数の文書だけを検査する。excluded の文書も指定できる
 //
 // 引数の相対パスは、-root のディレクトリから辿る。
 //
@@ -49,14 +49,17 @@ var scanned = []string{
 	"docs",
 }
 
-// excluded は、scanned の下にあって、検査しない文書の、リポジトリのルートからの相対パスである。
-// 文書が無くなったか名前が変わったら、targets がエラーを返す。
+// excluded は、scanned の下にあって、検査しない文書とディレクトリの、リポジトリのルートからの相対パスである。
+// ディレクトリを書くと、その下の文書をすべて検査しない。
+// 文書かディレクトリが無くなったか名前が変わったら、targets がエラーを返す。
 var excluded = []string{
 	// 作業の記録なので、規約が、経緯を書いてよいと定めている。
 	".claude/skills/dev-cycle/history.md",
 	// make progress が、要件の表とコードの注釈から生成する。
 	"docs/progress.md",
-	// 規約に合わせた書き直しが済んでいない。文書を分けるとき（#561）に書き直す。
+	// 使い方の文書の本文は、規約に合わせた書き直しが済んでいない（#561）。目次は、本文の見出しをそのまま載せる。
+	// 本文を書き直したら、2 つとも消す。
+	"docs/usage",
 	"docs/usage.md",
 }
 
@@ -162,7 +165,7 @@ func run(args []string, stderr io.Writer) error {
 }
 
 // targets は、引数が無いときに検査する文書の、root からの相対パスを返す。
-// scanned の項目か excluded の文書が無ければ、一覧が古くなっているのでエラーを返す。
+// scanned の項目か excluded の項目が無ければ、一覧が古くなっているのでエラーを返す。
 func targets(root string) ([]string, error) {
 	var files []string
 	skipped := map[string]bool{}
@@ -171,9 +174,6 @@ func targets(root string) ([]string, error) {
 			if err != nil {
 				return err
 			}
-			if d.IsDir() || filepath.Ext(path) != ".md" {
-				return nil
-			}
 			rel, err := filepath.Rel(root, path)
 			if err != nil {
 				return err
@@ -181,6 +181,12 @@ func targets(root string) ([]string, error) {
 			rel = filepath.ToSlash(rel)
 			if slices.Contains(excluded, rel) {
 				skipped[rel] = true
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() || filepath.Ext(path) != ".md" {
 				return nil
 			}
 			files = append(files, rel)

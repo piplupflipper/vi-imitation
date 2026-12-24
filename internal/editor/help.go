@@ -106,7 +106,7 @@ func bufferTitle(bs *bufferState) string {
 // req: FR-150
 func (e *Editor) helpText() string {
 	var sb strings.Builder
-	sb.WriteString(strings.TrimRight(docs.Usage, "\n"))
+	sb.WriteString(strings.TrimRight(docs.Usage(), "\n"))
 	sb.WriteString("\n\n## 本体のキー\n\n")
 	sb.WriteString("本体の既定のキーと、LSP と DAP の操作の既定のキーの一覧である（キーの一覧の説明文と同じ）。")
 	sb.WriteString("括弧の中はモード（n はノーマル、v はビジュアル、o はオペレーターの後）である。\n\n")

@@ -755,7 +755,7 @@ func TestHelpWordMarkSpelling(t *testing.T) {
 	ok := regexp.MustCompile(`^` + regexp.QuoteMeta(helpWordsMark) + `\S.* -->$`)
 	n := 0
 	fence := false
-	for i, l := range strings.Split(docs.Usage, "\n") {
+	for i, l := range strings.Split(docs.Usage(), "\n") {
 		if strings.HasPrefix(l, "```") {
 			fence = !fence
 		}
@@ -803,7 +803,7 @@ func TestHelpWordMarks(t *testing.T) {
 	h := start(t, Config{Extensions: standardManifests(t)})
 	h.e.do(func() {
 		s := h.e.helpSource()
-		if n := strings.Count(docs.Usage, helpWordsMark); n == 0 || len(s.marks) < n {
+		if n := strings.Count(docs.Usage(), helpWordsMark); n == 0 || len(s.marks) < n {
 			t.Errorf("marks = %d, words = %d", n, len(s.marks))
 		}
 		ids := map[string]bool{">>": true, "<<": true}
