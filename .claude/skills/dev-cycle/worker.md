@@ -71,6 +71,8 @@
 ### 2.4 検査
 
 - `make check`（整形、型チェック、リント、テスト、`go mod tidy`、progress の一致）を worktree で通す。整形で落ちたら `make fmt` を打つ。初回のリントはビルドに数分かかるので、フォアグラウンドで待つ
+- オーケストレータの指示が検査を絞っているときは、`make check` の代わりに、指示にある検査を通す。実行していない検査を PR 説明に書く
+- 使い方の文書（`docs/usage/`）を書き直したら、`:help` の結果を変更の前と後で比べる。比べ方は、`docs/conventions/writing-conventions.md` の「ヘルプの補足と開く先」にある（#921）
 - 手元に実物（gopls、dlv、Claude Code、opencode など）があれば、偽物のテストに加えて実物で 1 回動かす
 - リンターの `exhaustive` は、非公開の enum の switch も検査する。`default` があっても、列挙しきらないと落ちる
 - テストが出力なしで止まったら、`go test -timeout 30s -run <名前> ./<パッケージ>` で goroutine のダンプを出す
@@ -83,7 +85,7 @@
 ### 2.5 コミットと PR
 
 - コミットメッセージは日本語、件名は `<type>: <要約> (#<issue番号>)`。末尾にオーケストレータが指示した attribution の行を付ける。`Co-Authored-By` のモデル名だけは、指示と違っても、実際に動いているモデルにする
-- 大きな作業は段階ごとに commit して push する（中断したときの再開点になる）。途中の push に `make check` は要らない。PR を作る直前の push と、PR を作った後の push（差し戻しを含む）は、`make check` が最後まで通ってから行う。利用の上限の後の再開点の push だけは、PR の後でも `make check` を待たない
+- 大きな作業は段階ごとに commit して push する（中断したときの再開点になる）。途中の push に `make check` は要らない。PR を作る直前の push と、PR を作った後の push（差し戻しを含む）は、`make check`（指示が検査を絞っているときは、その検査）が最後まで通ってから行う。利用の上限の後の再開点の push だけは、PR の後でも `make check` を待たない
 - `git push -u origin <ブランチ名>` の後、`gh pr create --base main --head <ブランチ名> -t "<件名>" -F <説明ファイル> -a piplupflipper` で PR を作る
 - PR 説明は日本語で、「変更内容」「設計との差分」「検査結果」「未確認事項」の節を置き、`Closes #<issue番号>` を 1 行で含める。末尾にオーケストレータが指示した 2 行を付ける
 - 既存の振る舞いが変わるときと、再現できないまま直したときは、その範囲を PR 説明と報告に書く

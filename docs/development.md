@@ -1,7 +1,7 @@
 # 開発の手引き
 
 `vi-imitation` をソースからビルドして開発するときに必要なもの、起動の細部、`make` のターゲット、ディレクトリ構成をまとめる。
-利用者向けの設定と使い方は、[usage.md](usage.md) にある。
+利用者向けの設定と使い方は、[usage.md](usage.md) の目次から開く。
 
 ## 必要なもの
 
@@ -65,7 +65,7 @@ Vim との違いは [docs/vim-differences.md](vim-differences.md) にある。
 標準の拡張機能も使うときは、`make dist` で作る配布物の本体（`dist/vi-imitation-<コミット>-<OS>-<アーキテクチャ>/vi-imitation`）を起動する。
 配布物では、宣言ファイルと実行ファイルが本体の隣の `extensions/<名前>/` に並ぶ。
 
-設定ファイルの書き方、拡張機能のコマンドのキーへの割り当て、標準の拡張機能（LSP、DAP、ACP、MCP など）ごとのコマンドと使い方は、[docs/usage.md](usage.md) にある。
+設定ファイルの書き方、拡張機能のコマンドのキーへの割り当て、標準の拡張機能（LSP、DAP、ACP、MCP など）ごとのコマンドと使い方は、[docs/usage.md](usage.md) の目次から開く。
 
 ## 開発
 
@@ -189,7 +189,8 @@ MCP の拡張機能は、中継コマンドからの接続を Unix ドメイン�
 使い方は、`go doc ./cmd/vi-imitation-ext-mcp` で読む。
 
 スクリプトの拡張機能は、宣言ファイルの `args` でスクリプトのパスを受け取る。
-スクリプトの書き方と yaegi の制限は、[docs/usage.md](usage.md) の「スクリプトの拡張機能」にあり、`vi-imitation --docs script` でも読める。
+スクリプトの書き方と yaegi の制限は、[docs/usage.md](usage.md) の目次の「スクリプトの拡張機能」から開く。
+書き方は、`vi-imitation --docs script` でも読める。
 
 ### パッケージと文書
 
