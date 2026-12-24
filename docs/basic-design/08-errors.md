@@ -64,11 +64,13 @@ server と client を 1 つのプロセスで動かす構成（FR-60）では、
 
 次の場合は、端末を戻せない。
 
-- これらの手段を持たない goroutine の panic。`signal.NotifyContext` の中のもの、子プロセスを回収する `cmd.Wait`、`internal/exthost` の `context.AfterFunc` が取り消しの関数を呼ぶもののように、標準ライブラリの関数だけを呼ぶ goroutine がこれに当たる。`internal/server` にも、`helloContext` が起動するもののように、`recoverPanic` を defer していない goroutine がある
+- 標準ライブラリの関数だけを呼ぶ goroutine の panic。`signal.NotifyContext` の中のもの、子プロセスを回収する `cmd.Wait`、`internal/exthost` の `context.AfterFunc` が取り消しの関数を呼ぶものがある
 - SIGKILL による本体の終了
 
 これらの場合にも戻すには、親のプロセスが本体を子として起動し、終わった後に端末を戻す形が要る。
 この形は、本体のプロセスを 1 個にする構成（基本設計 1「全体の構成」）を変えるので、採用しない。
+
+`internal/server` には、`helloContext` が起動するもののように、`recoverPanic` を defer していない goroutine がある。
 
 server と client に分けた構成では、端末を持つのは client で、バッファを持つのは server である（基本設計 1.2「server と client」）。
 server が異常終了すると、client は接続が切れたことで検出し、自分の端末を戻してから、server が終わったことを出して終わる（`internal/client` の `ErrServerLost`）。
