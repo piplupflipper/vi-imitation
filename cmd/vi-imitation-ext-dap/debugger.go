@@ -764,7 +764,7 @@ const minAPIVersion = "0.25.0"
 
 // apiSupported は、本体の拡張機能 API の版が minAPIVersion 以上かを返す。
 // 足りなければ、最初の 1 回だけ要る版をメッセージの行に出す。操作は、段階 2 の取り決めだけを使うものも含めてすべて断る（基本設計 1.4）。
-// 前の形（1 つの部品のペイン、output/append）には代えない。
+// 前の形（1 つの部品のペイン）には代えない。
 //
 // req: FR-306
 func (d *debugger) apiSupported(op ext.Operation) bool {

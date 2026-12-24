@@ -85,8 +85,6 @@ const (
 	MethodSignSet = "sign/set"
 	// MethodPopupShow は、拡張機能から本体への通知である。params は PopupShowParams。
 	MethodPopupShow = "popup/show"
-	// MethodOutputAppend は、拡張機能から本体への通知である。params は OutputAppendParams。
-	MethodOutputAppend = "output/append"
 	// MethodChoiceAsk は、拡張機能から本体へのリクエストである。
 	// params は ChoiceAskParams、result は ChoiceAskResult。
 	// 利用者の応答を待つので、本体はキー入力ごとの問い合わせの期限（基本設計 5.4）を適用しない。
@@ -309,7 +307,7 @@ type CommandExecuteParams struct {
 	// Sync は、本体がマクロかドットリピートを再生している（FR-19）ことを表す（基本設計 6 章の冒頭）。
 	// true なら、拡張機能は結果がそろうまで応答を返さず、編集を応答の Transaction で、カーソルの移動を応答の Open で返す。
 	// 後から buffer/edit で届けた編集は、再生の次の操作でバージョン番号が進んだ後に届いて破棄されるためである。
-	// 再生の結果を変えない表示（popup/show、output/append、message/show）は、true でも後から届けてよい。
+	// 再生の結果を変えない表示（popup/show、message/show）は、true でも後から届けてよい。
 	// ポップアップを開くコマンドは、開いてから応答する。本体の :help が finder.help を呼ぶときは、再生中でなくても true にする
 	// （窓が出るまでに打ったキーを、窓へ渡すため。FR-461）。
 	Sync bool `json:"sync,omitempty"`
@@ -816,16 +814,6 @@ type PopupShowParams struct {
 	// Text は、本文である。
 	Text   string      `json:"text"`
 	Format PopupFormat `json:"format"`
-}
-
-// OutputAppendParams は、output/append の params である。
-// 本体は、拡張機能と欄の名前の組ごとにテキストを持ち、行数が上限（仮に 10000 行）を超えたら古い行から捨てる。
-// 欄はバッファではないので、拡張機能へ buffer/open で送らない。
-type OutputAppendParams struct {
-	// Channel は、欄の名前（"dap"、"acp" など）である。
-	Channel string `json:"channel"`
-	// Text は、書き足すテキストである。改行を含んでよい。
-	Text string `json:"text"`
 }
 
 // Choice は、choice/ask の 1 つの選択肢である。

@@ -137,7 +137,7 @@ func (r *Renderer) drawPreview(g *Grid, theme Theme, p *Preview, top, x, w, h in
 	sub.Width, sub.Height = w-PreviewPadding, rows+2
 	sub.Theme, sub.Symbols = theme, r.Symbols
 	view := *p.View
-	view.Tabs, view.Output, view.List, view.Choice, view.Float, view.Diff = nil, nil, nil, nil, nil, nil
+	view.Tabs, view.List, view.Choice, view.Float, view.Diff = nil, nil, nil, nil, nil
 	view.Message, view.HitEnter, view.LineNumbers, view.Search, view.Highlights = Message{}, false, LineNumbers{}, nil, nil
 	view.Scrollbar, view.Intro, view.Band, view.Input = nil, nil, nil, nil
 	if view.Mode == ModeCommandLine {

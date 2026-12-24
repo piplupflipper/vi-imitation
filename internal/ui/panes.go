@@ -1,18 +1,9 @@
 package ui
 
-import (
-	"fmt"
-	"strconv"
-	"strings"
-)
+import "strconv"
 
-// 画面の部品の大きさ（仮）。
-const (
-	// signColumnWidth は、印の列の列数である。Vim の 'signcolumn' の列数（2）と同じである。
-	signColumnWidth = 2
-	// outputMaxRows は、出力の欄の中身の行数の上限である。Vim の :copen の既定の高さ（10 行）と同じである。
-	outputMaxRows = 10
-)
+// signColumnWidth は、印の列の列数（仮）である。Vim の 'signcolumn' の列数（2）と同じである。
+const signColumnWidth = 2
 
 // signMark は、印の列に出す 1 つの印の色と優先順位である。
 // 表記は、色の名前と同じ名前の記号（SymbolSign...。既定は defaultSymbols。設定の symbols で変えられる。FR-93）である。
@@ -47,14 +38,10 @@ var (
 	}
 )
 
-// layout は、f に合わせて、印の列と行番号の列の幅と、出力の欄の行数を決める。Render の最初に呼ぶ。
+// layout は、f に合わせて、印の列と行番号の列の幅と、行を折り返すかを決める。Render の最初に呼ぶ。
 //
 // 印の列は、Vim の 'signcolumn' の既定（auto）と同じく、印か診断が 1 つでもあれば出し、無ければ出さない。
 // 行番号の列（f.LineNumbers）は、印の列の右に置き、幅は描くたびに f.Text の行数から決める（LineNumbers.width）。
-// 出力の欄は、画面の下（ステータス行とコマンドラインの行の間）に、欄の中身と欄の名前の行を置く。
-// 中身の行数は outputMaxRows 行と、画面の行数からステータス行、欄の名前の行、コマンドラインの行の 3 行を除いた行数の半分
-// （切り捨て）の小さい方にする。
-// 画面が低く、バッファの表示領域と欄の中身を 1 行ずつも取れないときは、欄を出さない。
 func (r *Renderer) layout(f *Frame) {
 	r.gutter = max(r.GutterWidth, 0)
 	if len(f.Signs) > 0 || len(f.Diagnostics) > 0 {
@@ -66,17 +53,7 @@ func (r *Renderer) layout(f *Frame) {
 	}
 	r.numWidth = f.LineNumbers.width(lineCount)
 	r.wrap = f.Wrap
-	r.outRows = 0
-	if f.Output != nil {
-		r.outRows = min(outputMaxRows, (r.Height-3)/2)
-		if r.outRows < 1 {
-			r.outRows = 0
-		}
-	}
 }
-
-// OutputRows は、直前の Render で出力の欄の中身に使った行数を返す。欄を出していなければ 0 である。
-func (r *Renderer) OutputRows() int { return r.outRows }
 
 // TextRows は、直前の Render でバッファの表示領域に使った行数を返す。
 func (r *Renderer) TextRows() int { return r.textRows() }
@@ -198,22 +175,21 @@ func (d *drawer) drawNumber(row int, vr viewRow, g gutterAttr) {
 	}
 }
 
-// outputRow は、出力の欄に出す 1 行の、Lines の行の番号とバイトの範囲 [start, end) である。
-type outputRow struct {
-	line, start, end int
-	col              int // start の文字の、行の先頭からの表示の列
+// rowSpan は、行を折り返した画面の 1 行の、元の行の中のバイトの範囲 [start, end) である（wrapLine、wrapWords）。
+type rowSpan struct {
+	start, end int
 }
 
 // wrapLine は、s を幅 width の行に折り返した、行ごとのバイトの範囲を返す（Vim の 'wrap'）。空の行は 1 行にする。
 // 1 文字が幅より広ければ（幅 1 の欄の全角文字）、その文字だけで 1 行にする。
-func wrapLine(line int, s string, width, tabStop int) []outputRow {
-	rows := []outputRow{{line: line}}
+func wrapLine(s string, width, tabStop int) []rowSpan {
+	rows := []rowSpan{{}}
 	col, rowCol := 0, 0
 	for off := 0; off < len(s); {
 		gl := nextGlyph(s, off, col, tabStop)
 		cur := &rows[len(rows)-1]
 		if gl.col+gl.width-rowCol > width && off > cur.start {
-			rows = append(rows, outputRow{line: line, start: off, end: off, col: gl.col})
+			rows = append(rows, rowSpan{start: off, end: off})
 			cur = &rows[len(rows)-1]
 			rowCol = gl.col
 		}
@@ -222,121 +198,4 @@ func wrapLine(line int, s string, width, tabStop int) []outputRow {
 		cur.end = off
 	}
 	return rows
-}
-
-// OutputLineRows は、出力の欄の 1 行 s を、直前の Render の画面の幅で折り返したときの画面の行数を返す（1 以上）。
-// 欄のスクロールの位置を画面の行で数えるために、internal/editor が使う。
-func (r *Renderer) OutputLineRows(s string) int {
-	return len(wrapLine(0, s, max(r.Width, 1), tabStopOr(r.tabStop)))
-}
-
-// outputRows は、出力の欄に出す行を、上から順に返す。
-// Bottom の手前の行を折り返した画面の行のうち、下から Skip 行を除いて、その上の n 行を出す。
-// 先頭の行まで集めても足りなければ（画面の幅が変わったときなど）、先頭の行から下へ欄が埋まるまで集める。
-func (r *Renderer) outputRows(o *Output, n int) []outputRow {
-	lines := o.Lines
-	// 最後の行が空なら、改行で終わったテキストの、まだ何も書かれていない行なので出さない。
-	if k := len(lines); k > 0 && lines[k-1] == "" {
-		lines = lines[:k-1]
-	}
-	bottom := len(lines)
-	if o.Bottom >= 0 && o.Bottom < bottom {
-		bottom = o.Bottom
-	}
-	tabStop := tabStopOr(r.tabStop)
-	skip := 0
-	if o.Bottom >= 0 {
-		skip = max(o.Skip, 0)
-	}
-	var rows []outputRow
-	first := bottom
-	for first > 0 && len(rows) < n+skip {
-		first--
-		rows = append(wrapLine(first, lines[first], r.Width, tabStop), rows...)
-	}
-	// 先頭の行まで集めても足りなければ、先頭の行から欄が埋まるところまでにする。
-	skip = min(skip, max(len(rows)-n, 0))
-	rows = rows[:len(rows)-skip]
-	if len(rows) > n {
-		rows = rows[len(rows)-n:]
-	}
-	for next := bottom; len(rows) < n && next < len(lines); next++ {
-		rows = append(rows, wrapLine(next, lines[next], r.Width, tabStop)...)
-	}
-	if len(rows) > n {
-		rows = rows[:n]
-	}
-	return rows
-}
-
-// drawOutput は、出力の欄を、row0 行目から outRows 行と、その下の欄の名前の行に描く。
-func (r *Renderer) drawOutput(g *Grid, theme Theme, o *Output, row0 int) {
-	rows := r.outputRows(o, r.outRows)
-	tabStop := tabStopOr(r.tabStop)
-	special := theme.attr(StyleSpecialKey)
-	for i, or := range rows {
-		r.drawSegment(g, row0+i, o.Lines[or.line], or, special)
-	}
-	status := row0 + r.outRows
-	a := theme.attr(StyleStatusLineNC)
-	for c := range r.Width {
-		g.set(status, c, blank(a))
-	}
-	total := len(o.Lines)
-	if total > 0 && o.Lines[total-1] == "" {
-		total--
-	}
-	last := 0
-	if len(rows) > 0 {
-		last = rows[len(rows)-1].line + 1
-	}
-	right := fmt.Sprintf("%d/%d ", last, total)
-	start := max(r.Width-StringWidth(right, tabStop), 0)
-	r.drawText(g, status, start, r.Width, right, a)
-	r.drawText(g, status, 0, start-1, " [出力] "+strings.TrimSpace(o.Title), a)
-}
-
-// drawSegment は、折り返した 1 行（行 s の [or.start, or.end)）を、画面の row 行目の左の端から描く。
-// タブの幅は、行の先頭からの列で決まるので、折り返した位置の列（or.col）から数え続ける。
-// 制御文字（デバッグ対象の出力の端末のエスケープシーケンスなど）は、バッファと同じく ^[ の形で出し、端末へそのまま送らない。
-func (r *Renderer) drawSegment(g *Grid, row int, s string, or outputRow, special Attr) {
-	r.drawSegmentAt(g, row, 0, r.Width, s, or, Attr{}, special)
-}
-
-// drawSegmentAt は、折り返した 1 行を、画面の row 行目の x0 列から、x0+width 列の手前までに属性 base で描く。
-// special は、^[ の形で出す文字の属性で、base の上に重ねる。
-func (r *Renderer) drawSegmentAt(g *Grid, row, x0, width int, s string, or outputRow, base, special Attr) {
-	tabStop := tabStopOr(r.tabStop)
-	col := or.col
-	put := func(x int, c Cell) {
-		if x >= 0 && x < width {
-			g.set(row, x0+x, c)
-		}
-	}
-	for off := or.start; off < or.end; {
-		gl := nextGlyph(s, off, col, tabStop)
-		x := gl.col - or.col
-		switch gl.kind {
-		case glyphTab, glyphWhitespace:
-			// 出力の欄の行は nextGlyph で並べるので glyphWhitespace にはならない（空白の記号はバッファの表示領域にだけ描く）。
-			for i := range gl.width {
-				put(x+i, Cell{Text: gl.cell(i), Width: 1, Attr: base})
-			}
-		case glyphSpecial:
-			for i := range len(gl.text) {
-				put(x+i, Cell{Text: gl.text[i : i+1], Width: 1, Attr: base.Over(special)})
-			}
-		case glyphText:
-			if gl.width == 2 && x+1 >= width {
-				put(x, Cell{Text: ">", Width: 1, Attr: base})
-				break
-			}
-			put(x, Cell{Text: gl.text, Width: gl.width, Attr: base})
-			if gl.width == 2 {
-				put(x+1, Cell{Width: 0, Attr: base})
-			}
-		}
-		col += gl.width
-		off += gl.size
-	}
 }

@@ -82,7 +82,7 @@ func (r *Renderer) drawConsole(g *Grid, theme Theme, fl *Float) (Cursor, bool) {
 		s.Theme, s.Symbols = theme, r.Symbols
 	}
 	strip := func(v *Frame) {
-		v.Tabs, v.Output, v.List, v.Choice, v.Float, v.Diff = nil, nil, nil, nil, nil, nil
+		v.Tabs, v.List, v.Choice, v.Float, v.Diff = nil, nil, nil, nil, nil
 		v.Message, v.HitEnter, v.LineNumbers, v.Search, v.Highlights = Message{}, false, LineNumbers{}, nil, nil
 		v.Scrollbar, v.Intro, v.Band, v.Input = nil, nil, nil, nil
 		if v.Mode == ModeCommandLine {

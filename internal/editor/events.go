@@ -103,8 +103,6 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 		e.setFolds(ev.Extension, ev.Params)
 	case *exthost.PopupShow:
 		e.showPopup(ev.Params)
-	case *exthost.OutputAppend:
-		e.appendOutput(ev.Extension, ev.Params)
 	case *exthost.StatusLineSet:
 		e.setStatusPart(ev.Extension, ev.Params)
 	case *exthost.ProgressReport:
@@ -619,7 +617,7 @@ func (e *Editor) answered(ack string) {
 }
 
 // dropChoiceInput は、問いの答えにならないキーか貼り付けを捨てたことを数える。数は問いの上の知らせの行に出す（#151）。
-// コマンドラインの入力（:output<CR>）を問いの間に打つと、何も起きずに捨てられたように見えるためである。
+// コマンドラインの入力（:delete<CR> など）を問いの間に打つと、何も起きずに捨てられたように見えるためである。
 func (e *Editor) dropChoiceInput() {
 	e.choiceDropped++
 }

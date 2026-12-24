@@ -1069,7 +1069,6 @@ var helpGroups = [][]string{
 	{":help", ":keys"},
 	{":!", ":read", ":terminal.popup"},
 	{":popup", ":tabopen"},
-	{":output", ":outclose"},
 	{":suspend", ":stop"},
 	{":diffsplit", ":diffthis", ":diffoff", ":diffupdate"},
 	{":search.clearHighlight", ":nohlsearch"},
@@ -1097,10 +1096,6 @@ var helpLinks = map[string][]string{
 	"search-prev":               {":nohlsearch"},
 	"definition":                {"jump-older"},
 	"popup-focus":               {":popup", ":tabopen"},
-	"output-next":               {":output"},
-	"output-close":              {":outclose"},
-	":output":                   {"output-next"},
-	":outclose":                 {"output-close"},
 	"suspend":                   {":suspend"},
 	"format":                    {":buffer.saveWithoutFormat"},
 	":write":                    {":buffer.saveWithoutFormat"},
@@ -1367,7 +1362,7 @@ func helpPlain(md string) string {
 }
 
 // newSentences は、補足の文 ss（Markdown）から、1 行の説明 desc を繰り返すだけの文を除く。
-// 説明の一部を抜き出した文（「出力の欄を閉じる」に対する「欄を閉じる」）と、末尾の（LSP）、（DAP）だけが違う文も、繰り返しとみなす。
+// 説明の一部を抜き出した文（「切り替えの部品の最後の子へ切り替える」に対する「最後の子へ」）と、末尾の（LSP）、（DAP）だけが違う文も、繰り返しとみなす。
 func newSentences(ss []string, desc string) []string {
 	bare := func(s string) string {
 		s = helpPlain(s)

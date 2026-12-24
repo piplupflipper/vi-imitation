@@ -38,35 +38,6 @@ func TestGoldenSigns(t *testing.T) {
 	}))
 }
 
-// 出力の欄は、ステータス行とコマンドラインの行の間に、中身と欄の名前の行を出す。
-// 長い行は折り返し、末尾に追従し、Bottom で上へ戻せる。最後の空の行（改行で終わった後の行）は出さない。
-func TestGoldenOutput(t *testing.T) {
-	b := buffer.New("x\ny\n")
-	theme := testTheme()
-	theme[StyleStatusLineNC] = Attr{Reverse: true}
-	r := &Renderer{Width: 12, Height: 10, Theme: theme}
-	var lines []string
-	for i := range 8 {
-		lines = append(lines, strings.Repeat(string(rune('a'+i)), 1+i*3))
-	}
-	lines = append(lines, "全角の幅を折り返す", "\x1b[0m", "")
-	golden(t, "output", renderSteps(r, []step{
-		{"末尾に追従", Frame{Text: b, Output: &Output{Title: "acp", Lines: lines, Bottom: -1}}},
-		{"上へ戻す", Frame{Text: b, Output: &Output{Title: "acp", Lines: lines, Bottom: 3}}},
-		{"先頭より上へは戻らない", Frame{Text: b, Output: &Output{Title: "acp", Lines: lines, Bottom: 0}}},
-		{"折り返した行の途中で止める（Skip）", Frame{Text: b, Output: &Output{Title: "acp", Lines: lines, Bottom: 9, Skip: 1}}},
-		{"空の欄", Frame{Text: b, Output: &Output{Title: "dap"}}},
-	}))
-	if r.OutputRows() != 3 || r.TextRows() != 4 {
-		t.Errorf("10 行の画面: OutputRows = %d, TextRows = %d, want 3, 4", r.OutputRows(), r.TextRows())
-	}
-	r = &Renderer{Width: 12, Height: 4}
-	r.Render(&Frame{Text: b, Output: &Output{Lines: lines}})
-	if r.OutputRows() != 0 || r.TextRows() != 2 {
-		t.Errorf("4 行の画面: OutputRows = %d, TextRows = %d, want 0, 2", r.OutputRows(), r.TextRows())
-	}
-}
-
 // 折り返しは表示幅で数え、全角文字が収まらなければ次の行へ送る。1 文字が幅より広ければ、その文字だけで 1 行にする。
 func TestWrapLine(t *testing.T) {
 	tests := []struct {
@@ -82,7 +53,7 @@ func TestWrapLine(t *testing.T) {
 	}
 	for _, tt := range tests {
 		var got []string
-		for _, row := range wrapLine(0, tt.s, tt.width, 8) {
+		for _, row := range wrapLine(tt.s, tt.width, 8) {
 			got = append(got, tt.s[row.start:row.end])
 		}
 		if strings.Join(got, "|") != strings.Join(tt.want, "|") {

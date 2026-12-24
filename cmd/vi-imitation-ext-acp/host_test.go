@@ -194,8 +194,6 @@ func (h *host) notification(_ context.Context, n *rpc.Notification) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	switch n.Method {
-	case ext.MethodOutputAppend:
-		h.t.Error("output/append was sent; the replies must go to the pane")
 	case ext.MethodViewAppend:
 		p := decodeJSON[ext.ViewAppendParams](h.t, n.Params)
 		for _, pn := range h.panes {

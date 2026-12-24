@@ -227,7 +227,7 @@ func TestWrapWords(t *testing.T) {
 	}
 	for _, tt := range tests {
 		var got []string
-		for _, row := range wrapWords(0, tt.s, tt.width, 8) {
+		for _, row := range wrapWords(tt.s, tt.width, 8) {
 			got = append(got, tt.s[row.start:row.end])
 		}
 		if strings.Join(got, "|") != strings.Join(tt.want, "|") {

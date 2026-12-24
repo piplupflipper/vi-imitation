@@ -112,12 +112,6 @@ func (s *Server) ShowPopup(p ext.PopupShowParams) error {
 	return s.notify(ext.MethodPopupShow, p)
 }
 
-// AppendOutput は、本体へ output/append を送り、名前が channel の出力の欄へ text を書き足させる。
-// 応答は待たない。どこから呼んでもよい。
-func (s *Server) AppendOutput(channel, text string) error {
-	return s.notify(ext.MethodOutputAppend, ext.OutputAppendParams{Channel: channel, Text: text})
-}
-
 // BufferWillSaveHandler は、buffer/willSave に答えるハンドラーである。
 // b は p.Buffer の複製で、そのバージョン番号は p.Version と一致する。
 // 返した result に Transaction があれば、その BaseVersion は、Server が p.Version で上書きする。

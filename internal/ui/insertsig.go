@@ -61,7 +61,7 @@ func (r *Renderer) drawSignature(g *Grid, theme Theme, s *Signature, menu rect, 
 	}
 	text := s.text()
 	tabStop := tabStopOr(r.tabStop)
-	lines := wrapWords(0, text, textW, tabStop)
+	lines := wrapWords(text, textW, tabStop)
 	// カーソルの行を折り返しているときは、その行の見た目の行の全部を避ける（上に置くなら最初の見た目の行の上、下に置くなら
 	// 最後の見た目の行の下）。
 	lineTop, lineBot := r.cursorLineRows(curRow, rows)

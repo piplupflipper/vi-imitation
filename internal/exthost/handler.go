@@ -95,9 +95,6 @@ func (h *Host) notificationEvent(id string, n *rpc.Notification) Event {
 	case ext.MethodPopupShow:
 		ev := &PopupShow{Extension: id}
 		return decode(ev, &ev.Params)
-	case ext.MethodOutputAppend:
-		ev := &OutputAppend{Extension: id}
-		return decode(ev, &ev.Params)
 	case ext.MethodStatusLineSet:
 		ev := &StatusLineSet{Extension: id}
 		return decode(ev, &ev.Params)

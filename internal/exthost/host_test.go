@@ -718,6 +718,10 @@ func TestRequestsFromExtension(t *testing.T) {
 	if ms.Params.Text != "hello" {
 		t.Fatalf("MessageShow = %+v", ms)
 	}
+	// 前に届いた知らないメソッドの通知は、ログに残して捨て、接続を続ける。
+	if log := hs.log.String(); !strings.Contains(log, `msg="unknown notification from extension" extension=x method=output/append`) {
+		t.Fatalf("知らない通知のログが無い:\n%s", log)
+	}
 	pr := hs.waitEvent("progress", func(ev Event) bool { _, ok := ev.(*ProgressReport); return ok }).(*ProgressReport)
 	if pr.Extension != "x" || pr.Params.Token != "t" || pr.Params.Title != "load" || pr.Params.Percentage == nil || *pr.Params.Percentage != 5 {
 		t.Fatalf("ProgressReport = %+v（識別子の無いものを捨てていない）", pr)

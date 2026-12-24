@@ -12,12 +12,12 @@ import (
 
 // editor/open の tab（ext.EditorOpenParams.Tab。FR-394）のテスト。
 
-// waitOutputDone は、拡張機能 fake の出力の欄 key に done を含む行が n 行そろうまで待ち、欄の全体を返す。
-func (h *harness) waitOutputDone(key string, n int) string {
+// waitOutputDone は、拡張機能 fake の結果 name に done を含む行が n 行そろうまで待ち、結果の全体を返す。
+func (h *harness) waitOutputDone(name string, n int) string {
 	h.t.Helper()
 	var out string
-	h.eventually("fake の出力の欄 "+key, func() bool {
-		out = strings.Join(h.e.outputs[outputKey{"fake", key}], "\n")
+	h.eventually("fake の結果 "+name, func() bool {
+		out = h.outputOf(name)
 		return strings.Count(out, "done") >= n
 	})
 	return out

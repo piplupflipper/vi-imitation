@@ -43,11 +43,6 @@ func (h *harness) waitInputHeld(what, want, row string) {
 	}
 }
 
-// outputOf は、fake の拡張機能が出力の欄 channel に書き足した中身を返す。イベントループの goroutine で呼ぶ。
-func (h *harness) outputOf(channel string) string {
-	return strings.Join(h.e.outputs[outputKey{"fake", channel}], "\n") // 行に分けて持つので、改行でつなぐと書き足した中身に戻る
-}
-
 // input/ask は、コマンドラインの行に問いの文を前置きにして初めの中身を出し、: と同じキーとインサートモードの <C-w> と <C-u> で
 // 編集させる。<BS>、<Tab>、貼り付け、多バイト文字と全角文字を入れられ、空の中身の <BS> では取り消さない。
 // <CR> で確定した中身（空の文字列を含む）と、<Esc> と <C-c> の取り消しを区別して返す。問いの間のキーでバッファを編集しない。

@@ -292,20 +292,6 @@ func digits(n int) int {
 	return d
 }
 
-// Output は、画面の下に開いた出力の欄である（output/append。基本設計 6.7）。
-type Output struct {
-	// Title は、欄の下の行に出す欄の名前である。
-	Title string
-	// Lines は、欄のテキストを行に分けたものである。描画は読むだけで変更しない。
-	Lines []string
-	// Bottom は、欄の最後の行に出す行の次の番号（Lines の添字）である。負なら最後の行まで出す（末尾に追従する）。
-	// Bottom の手前の行で欄が埋まらなければ、先頭の行から欄が埋まるまで出す。
-	Bottom int
-	// Skip は、Bottom の手前の行を折り返した画面の行のうち、欄の下の端より下に隠す行数である。
-	// スクロールの位置を画面の行で表すためのもので、Bottom が負なら使わない。
-	Skip int
-}
-
 // Frame は、1 回の描画の入力である。
 // internal/editor が、internal/command の State と、拡張機能から受け取った表示のデータから詰める。
 // 描画は Frame を読むだけで、どの欄も変更しない。
@@ -424,8 +410,6 @@ type Frame struct {
 	// Band は、バッファの表示領域の上の端に重ねて描く帯である（FR-237。拡張機能の band/set）。nil なら描かない。
 	// internal/editor が、client の画面（bufferFrame）にだけ、描くたびに今の帯から詰める。描き方は drawBand の doc にある。
 	Band *Band
-	// Output は、開いている出力の欄である。nil なら欄を開いていない。
-	Output *Output
 	// Float は、バッファの表示領域の上に浮かべて出すポップアップである（基本設計 1.4。FR-68）。nil なら出さない。
 	// 描き方は drawFloat の doc にある。
 	Float *Float

@@ -63,7 +63,11 @@ const (
 func TestMain(m *testing.M) {
 	for i, a := range os.Args {
 		if a == fakeExtFlag && i+1 < len(os.Args) {
-			os.Exit(runFakeExt(os.Args[i+1]))
+			var results fakeResults
+			if i+2 < len(os.Args) {
+				results = fakeResults(os.Args[i+2])
+			}
+			os.Exit(runFakeExt(os.Args[i+1], results))
 		}
 	}
 	// -race で作った実行ファイルは、終わるときに、残りの goroutine の競合の報告を待って既定で 1 秒眠る（GORACE の atexit_sleep_ms）。
@@ -111,7 +115,48 @@ func fakeWrite(ctx context.Context, s *server.Server, path, content string) erro
 	return nil
 }
 
-func runFakeExt(mode string) int {
+// fakeResults は、拡張機能 fake が、本体への問い合わせの結果（問いの答え、開いたファイルなど）をテストへ渡す、テスト専用の受け口である。
+// 値はディレクトリのパスで、結果は名前ごとのファイルに、受け取った順に書き足す。fakeSpecs が、テストごとの一時ディレクトリを引数で渡す。
+// 本体への通知で渡さないのは、メッセージの行や部品の中身が変わり、テストが確かめている画面に混ざるためである。
+type fakeResults string
+
+// path は、名前 name の結果のファイルのパスを返す。
+func (r fakeResults) path(name string) string { return filepath.Join(string(r), "result-"+name) }
+
+// add は、名前 name の結果の末尾に text を書き足す。1 回の書き込みで足すので、複数の goroutine から呼んでも行は混ざらない。
+func (r fakeResults) add(name, text string) {
+	f, err := os.OpenFile(r.path(name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err == nil {
+		_, err = f.WriteString(text)
+		err = errors.Join(err, f.Close())
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fake result:", err)
+	}
+}
+
+// fakeResults は、h のエディタの拡張機能 fake が結果を書く受け口を返す。
+func (h *harness) fakeResults() fakeResults {
+	for _, s := range h.e.cfg.Extensions {
+		if s.Manifest.ID == "fake" && len(s.Manifest.Args) > 2 {
+			return fakeResults(s.Manifest.Args[2])
+		}
+	}
+	h.t.Error("拡張機能 fake の結果の受け口が無い")
+	return ""
+}
+
+// outputOf は、拡張機能 fake が名前 name の結果に書き足した中身を返す。まだ無ければ空である。
+func (h *harness) outputOf(name string) string {
+	b, err := os.ReadFile(h.fakeResults().path(name))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		h.t.Error(err)
+	}
+	return string(b)
+}
+
+// runFakeExt は、動き方 mode の拡張機能として動く。results は、fakeMain が結果を書く受け口である。
+func runFakeExt(mode string, results fakeResults) int {
 	if mode == fakeOldProvider {
 		return runOldProvider()
 	}
@@ -634,7 +679,7 @@ func runFakeExt(mode string) int {
 				// ペインの中のキーから input/ask を送る（DAP のウォッチ式の追加。PR #411 の裁定要 1）。
 				go func() {
 					r, err := s.AskInput(hostCtx, ext.InputAskParams{Title: "ウォッチ式: "})
-					_ = s.AppendOutput("input", fmt.Sprintf("value=%q cancelled=%v err=%v\n", r.Value, r.Cancelled, err))
+					results.add("input", fmt.Sprintf("value=%q cancelled=%v err=%v\n", r.Value, r.Cancelled, err))
 				}()
 			}
 			switch {
@@ -677,10 +722,10 @@ func runFakeExt(mode string) int {
 				c.Items[1].Children = []ext.ViewItem{{ID: "lazy/x", Label: "lazy/x"}}
 				_ = s.UpdateView(ext.ViewUpdateParams{View: e.View, Component: c})
 			case e.Kind == server.ViewSelected && e.Item == "ask":
-				// 選んだ項目の後に input/ask で続けて聞き、答えを出力の欄 seq に書き足す（fakePopup の asklist。#420）。
+				// 選んだ項目の後に input/ask で続けて聞き、答えを結果 seq に書き足す（fakePopup の asklist。#420）。
 				go func() {
 					r, err := s.AskInput(hostCtx, ext.InputAskParams{Title: "引数: "})
-					_ = s.AppendOutput("seq", fmt.Sprintf("args value=%q cancelled=%v err=%v\n", r.Value, r.Cancelled, err))
+					results.add("seq", fmt.Sprintf("args value=%q cancelled=%v err=%v\n", r.Value, r.Cancelled, err))
 				}()
 			case e.Kind == server.ViewSelected && e.Item == "close":
 				_ = s.CloseView(e.View)
@@ -767,7 +812,7 @@ func runFakeExt(mode string) int {
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
 		// fake.write は、引数の空白で区切ったパスを順に、ACP の fs/write_text_file と同じ手順（editor/open（focus が false）、
-		// buffer/edit、skipHooks の buffer/save）で "written <名前>" にし、終わったら出力の欄 write に結果を書く（FR-109）。
+		// buffer/edit、skipHooks の buffer/save）で "written <名前>" にし、終わったら結果 write に書く（FR-109）。
 		s.Command("fake.write", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
 			var args struct{ Text string }
 			if err := json.Unmarshal(p.Args, &args); err != nil {
@@ -780,11 +825,11 @@ func runFakeExt(mode string) int {
 						errs = append(errs, err.Error())
 					}
 				}
-				_ = s.AppendOutput("write", fmt.Sprintf("done errs=%q\n", errs))
+				results.add("write", fmt.Sprintf("done errs=%q\n", errs))
 			}()
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
-		// fake.touch は、引数のパスを editor/open（focus が false）で開き、編集せずに buffer/save を送り、結果を出力の欄 write に書く。
+		// fake.touch は、引数のパスを editor/open（focus が false）で開き、編集せずに buffer/save を送り、応答を結果 write に書く。
 		// 名前の変更を取り消した LSP の拡張機能と同じく、変えていない画面に出さないバッファを閉じさせる（#237）。
 		s.Command("fake.touch", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
 			var args struct{ Text string }
@@ -800,7 +845,7 @@ func runFakeExt(mode string) int {
 						err = errors.New("not saved")
 					}
 				}
-				_ = s.AppendOutput("write", fmt.Sprintf("done err=%v\n", err))
+				results.add("write", fmt.Sprintf("done err=%v\n", err))
 			}()
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
@@ -821,7 +866,7 @@ func runFakeExt(mode string) int {
 		})
 		// fake.opentabs は、空白で区切った引数のパスのうち、最初のものを editor/open（focus）で開き、残りを逆の順に
 		// editor/open（focus が false で tab）で開く（mrreview-vi が :MrReview で変更ファイルをタブに並べる手順。#591）。
-		// 1 つ開くごとに応答を出力の欄 opentabs に書き、終わったら done を書く。
+		// 1 つ開くごとに応答を結果 opentabs に書き、終わったら done を書く。
 		s.Command("fake.opentabs", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
 			var args struct{ Text string }
 			if err := json.Unmarshal(p.Args, &args); err != nil {
@@ -831,7 +876,7 @@ func runFakeExt(mode string) int {
 			go func() {
 				open := func(op ext.EditorOpenParams) {
 					res, err := s.OpenEditor(hostCtx, op)
-					_ = s.AppendOutput("opentabs", fmt.Sprintf("%s buffer=%d moved=%v err=%v\n", filepath.Base(op.Path), res.Buffer, res.Moved, err))
+					results.add("opentabs", fmt.Sprintf("%s buffer=%d moved=%v err=%v\n", filepath.Base(op.Path), res.Buffer, res.Moved, err))
 				}
 				if len(paths) > 0 {
 					open(ext.EditorOpenParams{Path: paths[0], Focus: true})
@@ -839,11 +884,11 @@ func runFakeExt(mode string) int {
 				for i := len(paths) - 1; i >= 1; i-- {
 					open(ext.EditorOpenParams{Path: paths[i], Tab: true})
 				}
-				_ = s.AppendOutput("opentabs", "done\n")
+				results.add("opentabs", "done\n")
 			}()
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
-		// fake.openp は、引数の JSON を editor/open の params として送り、応答を出力の欄 openp に書く（#591）。
+		// fake.openp は、引数の JSON を editor/open の params として送り、応答を結果 openp に書く（#591）。
 		s.Command("fake.openp", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
 			var args struct{ Text string }
 			if err := json.Unmarshal(p.Args, &args); err != nil {
@@ -855,7 +900,7 @@ func runFakeExt(mode string) int {
 			}
 			go func() {
 				res, err := s.OpenEditor(hostCtx, op)
-				_ = s.AppendOutput("openp", fmt.Sprintf("buffer=%d moved=%v err=%v done\n", res.Buffer, res.Moved, err))
+				results.add("openp", fmt.Sprintf("buffer=%d moved=%v err=%v done\n", res.Buffer, res.Moved, err))
 			}()
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
@@ -894,14 +939,14 @@ func runFakeExt(mode string) int {
 			}()
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
-		// fake.ask3 は、choice/ask の問いを 3 つ続けて送り、それぞれの結果を出力の欄 ask に書き足す（#151）。
+		// fake.ask3 は、choice/ask の問いを 3 つ続けて送り、それぞれの答えを結果 ask に書き足す（#151）。
 		// 3 つ目は 1 つ目と 2 つ目より後に届くように、少し待ってから送る。
 		s.Command("fake.ask3", func(context.Context, *server.Buffer, *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
 			for i := range 3 {
 				go func() {
 					time.Sleep(time.Duration(i) * 30 * time.Millisecond)
 					r, err := s.AskChoice(hostCtx, ext.ChoiceAskParams{Title: "どれ?", Choices: []ext.Choice{{ID: "a", Label: "A"}, {ID: "b", Label: "B"}}})
-					_ = s.AppendOutput("ask", fmt.Sprintf("selected=%s cancelled=%v err=%v\n", r.Selected, r.Cancelled, err))
+					results.add("ask", fmt.Sprintf("selected=%s cancelled=%v err=%v\n", r.Selected, r.Cancelled, err))
 				}()
 			}
 			return ext.CommandExecuteResult{OK: true}, nil
@@ -911,12 +956,12 @@ func runFakeExt(mode string) int {
 			go func() {
 				for range 3 {
 					r, err := s.AskChoice(hostCtx, ext.ChoiceAskParams{Title: "どれ?", Choices: []ext.Choice{{ID: "a", Label: "A"}, {ID: "b", Label: "B"}}})
-					_ = s.AppendOutput("ask", fmt.Sprintf("selected=%s cancelled=%v err=%v\n", r.Selected, r.Cancelled, err))
+					results.add("ask", fmt.Sprintf("selected=%s cancelled=%v err=%v\n", r.Selected, r.Cancelled, err))
 				}
 			}()
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
-		// fake.input は、input/ask で「名前: 」を聞き、結果を出力の欄 input に書き足す（FR-275）。
+		// fake.input は、input/ask で「名前: 」を聞き、答えを結果 input に書き足す（FR-275）。
 		// コマンドラインから引数を付けて呼ぶと（:fake.input 既定）、引数を初めの中身にする。
 		s.Command("fake.input", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
 			var a struct {
@@ -925,16 +970,16 @@ func runFakeExt(mode string) int {
 			_ = json.Unmarshal(p.Args, &a)
 			go func() {
 				r, err := s.AskInput(hostCtx, ext.InputAskParams{Title: "名前: ", Default: a.Text})
-				_ = s.AppendOutput("input", fmt.Sprintf("value=%q cancelled=%v err=%v\n", r.Value, r.Cancelled, err))
+				results.add("input", fmt.Sprintf("value=%q cancelled=%v err=%v\n", r.Value, r.Cancelled, err))
 			}()
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
 		// fake.mixed は、choice/ask、input/ask（初めの中身 x）、input/ask の 3 つの問いを、この順に届くように間を置いて続けて送り、
-		// それぞれの結果を出力の欄 ask に書き足す（DAP の構成の選択の後に inputs の値を聞く順。FR-275）。
+		// それぞれの答えを結果 ask に書き足す（DAP の構成の選択の後に inputs の値を聞く順。FR-275）。
 		s.Command("fake.mixed", func(context.Context, *server.Buffer, *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
 			go func() {
 				r, err := s.AskChoice(hostCtx, ext.ChoiceAskParams{Title: "どれ?", Choices: []ext.Choice{{ID: "a", Label: "A"}, {ID: "b", Label: "B"}}})
-				_ = s.AppendOutput("ask", fmt.Sprintf("choice selected=%s cancelled=%v err=%v\n", r.Selected, r.Cancelled, err))
+				results.add("ask", fmt.Sprintf("choice selected=%s cancelled=%v err=%v\n", r.Selected, r.Cancelled, err))
 			}()
 			for i, title := range []string{"式: ", "値: "} {
 				go func() {
@@ -944,13 +989,13 @@ func runFakeExt(mode string) int {
 						def = "x"
 					}
 					r, err := s.AskInput(hostCtx, ext.InputAskParams{Title: title, Default: def})
-					_ = s.AppendOutput("ask", fmt.Sprintf("input%d value=%q cancelled=%v err=%v\n", i+1, r.Value, r.Cancelled, err))
+					results.add("ask", fmt.Sprintf("input%d value=%q cancelled=%v err=%v\n", i+1, r.Value, r.Cancelled, err))
 				}()
 			}
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
 		// fake.inputseq は、input/ask の「モジュール: 」に答えを受け取ってから 50 ms 待ち、続けて「引数: 」を聞き、
-		// それぞれの結果を出力の欄 seq に書き足す（DAP の拡張機能の inputs が、モジュールと引数を続けて聞く順。#420）。
+		// それぞれの答えを結果 seq に書き足す（DAP の拡張機能の inputs が、モジュールと引数を続けて聞く順。#420）。
 		// 引数が choice なら、2 つ目を choice/ask で聞く。50 ms は、答えから次の問いが届くまでの往復の間を、テストで確実に作るための待ちである。
 		s.Command("fake.inputseq", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
 			var a struct {
@@ -959,18 +1004,18 @@ func runFakeExt(mode string) int {
 			_ = json.Unmarshal(p.Args, &a)
 			go func() {
 				r, err := s.AskInput(hostCtx, ext.InputAskParams{Title: "モジュール: "})
-				_ = s.AppendOutput("seq", fmt.Sprintf("module value=%q cancelled=%v err=%v\n", r.Value, r.Cancelled, err))
+				results.add("seq", fmt.Sprintf("module value=%q cancelled=%v err=%v\n", r.Value, r.Cancelled, err))
 				if err != nil || r.Cancelled {
 					return
 				}
 				time.Sleep(50 * time.Millisecond)
 				if a.Text == "choice" {
 					c, cerr := s.AskChoice(hostCtx, ext.ChoiceAskParams{Title: "どれ?", Choices: []ext.Choice{{ID: "a", Label: "A"}, {ID: "b", Label: "B"}}})
-					_ = s.AppendOutput("seq", fmt.Sprintf("choice selected=%s cancelled=%v err=%v\n", c.Selected, c.Cancelled, cerr))
+					results.add("seq", fmt.Sprintf("choice selected=%s cancelled=%v err=%v\n", c.Selected, c.Cancelled, cerr))
 					return
 				}
 				r, err = s.AskInput(hostCtx, ext.InputAskParams{Title: "引数: "})
-				_ = s.AppendOutput("seq", fmt.Sprintf("args value=%q cancelled=%v err=%v\n", r.Value, r.Cancelled, err))
+				results.add("seq", fmt.Sprintf("args value=%q cancelled=%v err=%v\n", r.Value, r.Cancelled, err))
 			}()
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
@@ -1331,9 +1376,10 @@ func fakeSpecs(t *testing.T) []exthost.Spec {
 	}
 	contrib := func(id, keys string) ext.Contribution { return ext.Contribution{ID: id, Keys: keys} }
 	act := func(kind ext.ActivationKind, id string) ext.Activation { return ext.Activation{On: kind, ID: id} }
+	dir := t.TempDir() // fake の結果の受け口（fakeResults）も、この下に置く
 	ms := []ext.Manifest{
 		{
-			ID: "fake", Command: exe, Args: []string{fakeExtFlag, fakeMain}, SaveHook: true,
+			ID: "fake", Command: exe, Args: []string{fakeExtFlag, fakeMain, dir}, SaveHook: true,
 			Activation: []ext.Activation{
 				act(ext.ActivationTextObject, "fake.line"), act(ext.ActivationTextObject, "fake.slow"),
 				act(ext.ActivationTextObject, "fake.hang"), act(ext.ActivationCommand, "fake.upper"),
@@ -1393,7 +1439,6 @@ func fakeSpecs(t *testing.T) []exthost.Spec {
 	if _, err := ext.ValidateManifests(ms); err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
 	specs := make([]exthost.Spec, len(ms))
 	for i, m := range ms {
 		specs[i] = exthost.Spec{Manifest: m, Dir: dir}

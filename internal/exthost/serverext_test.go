@@ -24,9 +24,7 @@ import (
 // 標準の拡張機能のためのメッセージ（基本設計 5.3 の 2 つ目の表）の往復を確かめる。
 //
 // 拡張機能は、コマンドを受け付けると別の goroutine から本体へリクエストを送り、
-// 受け取った結果を output/append で欄 outChannel へ書き出す。テストはその通知で結果を確かめる。
-
-const outChannel = "test"
+// 受け取った結果を message/show で書き出す。テストはその通知で結果を確かめる。
 
 // サーバーの拡張機能のコマンド。Args は、コマンドごとに送るリクエストの params である。
 const (
@@ -50,7 +48,7 @@ const (
 	// argSlowShutdown を引数に渡すと、OnShutdown で、別の goroutine から buffer/edit を送って結果を書き出し、
 	// 1 秒待ってから子プロセスを片付ける（言語サーバーの shutdown と exit に時間がかかる場合の代役）。
 	argSlowShutdown = "slowshutdown"
-	// shutdownEdit は、argSlowShutdown のときに buffer/edit の結果を書き出す欄の接頭辞である。
+	// shutdownEdit は、argSlowShutdown のときに buffer/edit の結果を書き出すテキストの接頭辞である。
 	shutdownEdit = "srv.shutdownEdit"
 )
 
@@ -59,7 +57,7 @@ var serverCommands = []string{cmdState, cmdOpen, cmdSave, cmdDiag, cmdChoice, cm
 func runServerExt() int {
 	s := server.New()
 	out := func(format string, args ...any) {
-		_ = s.AppendOutput(outChannel, fmt.Sprintf(format, args...))
+		_ = s.ShowMessage(ext.MessageInfo, fmt.Sprintf(format, args...))
 	}
 	outJSON := func(name string, v any, err error) {
 		if err != nil {
@@ -229,20 +227,20 @@ func serverSpec(t *testing.T, id string, args []string) Spec {
 	return Spec{Manifest: m}
 }
 
-// waitOutput は、拡張機能 srv から欄 outChannel へ、prefix で始まるテキストが書き足されるのを待って返す。
+// waitOutput は、拡張機能 srv から、prefix で始まるテキストの message/show が届くのを待って、prefix の後を返す。
 func (hs *harness) waitOutput(prefix string) string {
 	hs.t.Helper()
 	return hs.waitOutputFrom("srv", prefix)
 }
 
-// waitOutputFrom は、拡張機能 id から欄 outChannel へ、prefix で始まるテキストが書き足されるのを待って返す。
+// waitOutputFrom は、拡張機能 id から、prefix で始まるテキストの message/show が届くのを待って、prefix の後を返す。
 func (hs *harness) waitOutputFrom(id, prefix string) string {
 	hs.t.Helper()
 	ev := hs.waitEvent("output "+prefix, func(ev Event) bool {
-		o, ok := ev.(*OutputAppend)
-		return ok && o.Extension == id && o.Params.Channel == outChannel && strings.HasPrefix(o.Params.Text, prefix+" ")
+		m, ok := ev.(*MessageShow)
+		return ok && m.Extension == id && strings.HasPrefix(m.Params.Text, prefix+" ")
 	})
-	return strings.TrimPrefix(ev.(*OutputAppend).Params.Text, prefix+" ")
+	return strings.TrimPrefix(ev.(*MessageShow).Params.Text, prefix+" ")
 }
 
 // execute は、拡張機能 srv のバッファ 1（バージョン番号 1）でコマンド id を実行する。

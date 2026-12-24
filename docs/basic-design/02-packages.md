@@ -29,7 +29,7 @@
 `internal/editcmd` の型は、`internal/input` と `internal/command` が共有する。
 編集コマンドの値の種類は、基本設計 3「キー入力の処理」の表にある。
 
-`internal/ui` が描くのは、バッファの表示領域、印の列、行番号の列、ステータス行、コマンドラインの行、出力の欄、浮かべた窓などである。
+`internal/ui` が描くのは、バッファの表示領域、印の列、行番号の列、ステータス行、コマンドラインの行、浮かべた窓などである。
 拡張機能が渡す表示のデータの描き方は基本設計 6.7「表示のデータ」、Markdown の整形は基本設計 7.2「Markdown の整形」にある。
 
 `internal/term` は、`internal/ui` を import するので、`internal/editor` と同じ層に置き、`internal/editor` を import しない。

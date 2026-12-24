@@ -28,7 +28,7 @@
 // debug.evaluate と debug.watch は、args の text があればそれを式にする（:debug.evaluate a + b）。
 // これらと breakpoint.conditional のほかは引数を取らない。本体のコマンドラインから引数を付けて呼んだ（:debug.continue foo）ら、
 // ok を false で返して知らせる（noArgs）。
-// デバッグ対象の出力は、ペインの出力の区画に出す（段階 2 の output/append の dap の欄には書かない）。
+// デバッグ対象の出力は、ペインの出力の区画に出す。
 //
 // 状態の持ち方と、本体との取り決めの詳細は debugger の doc に、DAP の手順は session の doc にある。
 // 設定（initialize の settings）の項目は settings の doc にある。

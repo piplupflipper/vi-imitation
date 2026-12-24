@@ -124,7 +124,7 @@ nui.nvim は、コミット 10fc361835c856ba4233ef5ea135b919bf3dce97 を読ん�
 | 一覧の行の数 | 15 と、`completionMenu.height`（0 でなければ）と、画面の下の端までに枠ごと収まる行の数のうち、最も小さいもの | `size.max_height = 15`、`height = "auto"` |
 | 一覧の色 | 項目は `commandLine.popup`、選んでいる項目は `popup.selected`、打った語に当たる文字は `popup.match`、枠線は `commandLine.popup.border` | `winhighlight = { Normal = "Normal", FloatBorder = "NoiceCmdlinePopupBorder" }` |
 | 最後の行 | 入力の間は空ける。入力を終えた後のメッセージは最後の行に出す | オーナーの nvim は `messages = { enabled = false }` |
-| 重なり | 浮かべる窓、進み具合、スクロールバー、ステータス行、出力の欄の上（`internal/ui` の `layers.go` の表の 8.2 と 8.3） | `zindex = 200` |
+| 重なり | 浮かべる窓、進み具合、スクロールバー、ステータス行の上（`internal/ui` の `layers.go` の表の 8.2 と 8.3） | `zindex = 200` |
 | マウス | 枠の場所を、浮かべた窓と同じく何も無い所（`HitNone`）として残す（`hitState.cover`） | — |
 
 入力の枠が画面の幅に収まらなければ、本体は枠を画面の幅まで詰め、入力の先頭を隠す。

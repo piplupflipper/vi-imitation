@@ -143,7 +143,7 @@ func newHost(t *testing.T, settings string) *host {
 	d.timeouts = timeouts{initialize: testTimeout, launch: testTimeout, stop: 2 * time.Second, hurry: testHurry, request: testTimeout}
 	h := newHostState(t)
 	h.d = d
-	// デバッグ対象の出力は、セッションの写しに足したものを受け取る（output/append の欄には書かない）。
+	// デバッグ対象の出力は、セッションの写しに足したものを受け取る。
 	d.outputTap = func(s string) {
 		select {
 		case h.outputs <- s:
@@ -232,8 +232,6 @@ func (h *host) notification(_ context.Context, n *rpc.Notification) {
 		h.signs <- decode[ext.SignSetParams](h.t, n.Params)
 	case ext.MethodMessageShow:
 		h.msgs <- decode[ext.MessageShowParams](h.t, n.Params)
-	case ext.MethodOutputAppend:
-		h.t.Errorf("output/append was sent: %s", n.Params)
 	case ext.MethodViewUpdate:
 		h.updates <- decode[ext.ViewUpdateParams](h.t, n.Params)
 	case ext.MethodViewAppend:
@@ -475,7 +473,7 @@ func (h *host) waitMessage(text string) ext.MessageShowParams {
 	}
 }
 
-// waitOutput は、text を含む output/append が届くまで待つ。途中で届いたものを返す。
+// waitOutput は、text を含むデバッグ対象の出力（debugger.outputTap）が届くまで待つ。途中で届いたものを返す。
 func (h *host) waitOutput(text string) []string {
 	h.t.Helper()
 	var seen []string
@@ -488,7 +486,7 @@ func (h *host) waitOutput(text string) []string {
 				return seen
 			}
 		case <-deadline:
-			h.t.Fatalf("output/append %q did not arrive; seen = %q", text, seen)
+			h.t.Fatalf("output %q did not arrive; seen = %q", text, seen)
 			return nil
 		}
 	}
@@ -1101,7 +1099,7 @@ func TestStopWithTerminate(t *testing.T) {
 }
 
 // TestSocketTransport は、引数に ${clientAddr} があるとき、ソケットでデバッグアダプターと話し、
-// デバッグアダプターの標準出力を出力の欄へ書き足すことを確かめる（dlv dap --client-addr の形）。
+// デバッグアダプターの標準出力を出力の区画へ書き足すことを確かめる（dlv dap --client-addr の形）。
 //
 // req: FR-31
 func TestSocketTransport(t *testing.T) {

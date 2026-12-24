@@ -21,8 +21,7 @@ import (
 //
 //   - 設定 intro.show が真である（Neovim の 'shortmess' に I が無い。FR-206）
 //   - 繋いでいる編集の client が 1 つである（Neovim の one_window。2 つ目の client のペインは、窓を分けたのに当たる）
-//   - その client が、端末多重化ソフトのペインに部品を開いておらず（pane/open。FR-115）、出力の欄も開いていない
-//     （どちらも Neovim では窓を分けることになる。出力の欄は :copen の窓に当たる）
+//   - その client が、端末多重化ソフトのペインに部品を開いていない（pane/open。FR-115。Neovim では窓を分けることになる）
 //   - カーソルのあるバッファ（フォーカスのあるポップアップを開いていれば、そのバッファ）が、エディタが最初に作ったバッファである
 //     （Neovim の curbuf->handle == 1 と、curwin が最初の窓であること）
 //   - そのバッファに名前が無く（Neovim の b_fname == NULL）、中身が空である（行が 1 つで、その行が空。Neovim の buf_is_empty）
@@ -129,7 +128,7 @@ func (e *Editor) uiIntro() *ui.Intro {
 func (e *Editor) mayShowIntro() bool {
 	bs := e.cur
 	return e.options.Get(option.IntroShow).Bool() &&
-		len(e.clients) == 1 && e.clients[0] == e.view && len(e.panes) == 0 && e.outView == nil &&
+		len(e.clients) == 1 && e.clients[0] == e.view && len(e.panes) == 0 &&
 		bs != nil && bs.id == firstBufferID && bs.path == "" && !bs.popup &&
 		bs.buf.LineCount() == 1 && bs.buf.Line(0) == ""
 }

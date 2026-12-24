@@ -79,8 +79,6 @@ func init() {
 		{name: "global", min: 1, bang: true, rng: rangeWhole, inGlobal: true, bar: barNone, run: runGlobal(false)},
 		{name: "vglobal", min: 1, rng: rangeWhole, inGlobal: true, bar: barNone, run: runGlobal(true)},
 		{name: "delete", min: 1, rng: rangeCurrent, inGlobal: true, modify: true, run: runDelete},
-		{name: "output", min: 3, rng: rangeNone, run: runOutput},
-		{name: "outclose", min: 4, rng: rangeNone, run: runOutClose},
 		{name: "checktime", min: 6, rng: rangeNone, run: runCheckTime},
 		// バッファの一覧と切り替え。"buffer" を "buffers" より前に置き、:bu などの省略形を :buffer にする（Vim と同じ）。
 		{name: "buffer", min: 1, bang: true, rng: rangeNone, complete: argBuffer, run: runBuffer},
@@ -444,22 +442,6 @@ func runReadOnly(c *execCtx, inv *invocation) error {
 	} else {
 		c.notice = Notice{Text: "編集の禁止を解きました"}
 	}
-	return nil
-}
-
-// runOutput は :output [名前] を実行する。出力の欄を開き、名前があればその欄に切り替える（基本設計 6.7）。
-// 名前の解決（欄があるか）は、欄を持つ呼び出し側が行う。
-func runOutput(c *execCtx, inv *invocation) error {
-	c.actions = append(c.actions, Action{Kind: ActionOutput, Output: OutputOpen, Text: strings.TrimSpace(inv.arg)})
-	return nil
-}
-
-// runOutClose は :outclose を実行する。出力の欄を閉じる。
-func runOutClose(c *execCtx, inv *invocation) error {
-	if err := noArg(inv); err != nil {
-		return err
-	}
-	c.actions = append(c.actions, Action{Kind: ActionOutput, Output: OutputClose})
 	return nil
 }
 

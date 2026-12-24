@@ -40,10 +40,6 @@ const (
 	DefaultKeyTimeout = time.Second
 	// maxHistory は、診断と印をずらすために、バッファごとに覚えておく直近の変更の数である（基本設計 6.7。仮に 100）。
 	maxHistory = 100
-	// maxOutputLines は、出力の欄 1 つあたりに持つ行数の上限である（基本設計 6.7。仮に 10000）。
-	maxOutputLines = 10000
-	// maxOutputLineBytes は、出力の欄の 1 行のバイト数の上限である（基本設計 6.7。仮に 4096）。超えたら次の行へ送る（NFR-03）。
-	maxOutputLineBytes = 4096
 )
 
 // interruptKey は、中断のキー（<C-c>）である。
@@ -587,8 +583,7 @@ type Editor struct {
 	confirm   *ex.Confirm
 	confirmBS *bufferState
 	// prompt は、表示中の本体の問い（外で変わったファイルへの :w の確認、W11〜W13）である。
-	prompt  *prompt
-	outputs map[outputKey][]string
+	prompt *prompt
 	// statusOwners は、拡張機能が足したステータス行の部品の ID から、足した拡張機能の ID への表である（buildStatusOwners。FR-92）。
 	statusOwners map[string]string
 	// extParts は、拡張機能が statusline/set で送った部品の中身である（setStatusPart。FR-92）。
@@ -604,10 +599,6 @@ type Editor struct {
 	windows windowNotifier
 	// bands は、拡張機能が band/set で送った帯を、窓と拡張機能の組ごとに持つ（window.go。FR-237）。
 	bands map[ext.WindowID]map[string]ext.BandSetParams
-	// outputOrder は、出力の欄を、最初に書き足された順に並べたものである（<C-w>P で切り替える順）。
-	outputOrder []outputKey
-	// outputLast は、最後に書き足された欄である。
-	outputLast outputKey
 }
 
 // bufferState は、開いているバッファ 1 つの状態である。
@@ -808,7 +799,6 @@ func New(term Terminal, cfg Config) (*Editor, error) {
 		questionGone:  make(chan struct{}, 1),
 		askGapEnd:     make(chan *askGap, 1),
 		diff:          newDiffState(),
-		outputs:       map[outputKey][]string{},
 		nextID:        1,
 		extParts:      map[string]ui.ExtPart{},
 	}

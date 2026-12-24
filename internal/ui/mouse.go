@@ -8,7 +8,7 @@ package ui
 type HitArea int
 
 const (
-	// HitNone は、マウスで操作する部品が無い位置である（出力の欄、浮かべた一覧の窓、ポップアップの枠線と見出し、プレビュー、
+	// HitNone は、マウスで操作する部品が無い位置である（浮かべた一覧の窓、ポップアップの枠線と見出し、プレビュー、
 	// ファインダーの窓、画面の外など）。
 	HitNone HitArea = iota
 	// HitText は、バッファの表示領域である。印の列、行番号の列、最後の行より下の "~" の行、見比べの詰め物の行を含む。
@@ -239,7 +239,7 @@ func (r *Renderer) HitTest(row, col int, clamp HitArea) Hit {
 		return h
 	}
 	if col >= 0 && col < r.Width {
-		// ステータス行は表示領域のすぐ下、コマンドラインの行は画面の最後の行である（render）。出力の欄の行はどちらでもない。
+		// ステータス行は表示領域のすぐ下、コマンドラインの行は画面の最後の行である（render）。
 		body := r.Height - r.tabRows
 		switch {
 		case row == body-1:

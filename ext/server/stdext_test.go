@@ -224,8 +224,8 @@ func TestStdExtRequestsInHandler(t *testing.T) {
 
 func TestStdExtNotifications(t *testing.T) {
 	s := server.New()
-	if err := s.AppendOutput("dap", "x"); !errors.Is(err, server.ErrNotRunning) {
-		t.Errorf("AppendOutput before Serve = %v, want ErrNotRunning", err)
+	if err := s.ShowMessage(ext.MessageInfo, "x"); !errors.Is(err, server.ErrNotRunning) {
+		t.Errorf("ShowMessage before Serve = %v, want ErrNotRunning", err)
 	}
 	h := start(t, s)
 	h.ping(t)
@@ -290,7 +290,6 @@ func TestStdExtNotifications(t *testing.T) {
 		func() error { return s.SetNoWraps(noWraps) },
 		func() error { return s.SetFolds(folds) },
 		func() error { return s.ShowPopup(popup) },
-		func() error { return s.AppendOutput("dap", "line\n") },
 	} {
 		if err := f(); err != nil {
 			t.Fatal(err)
@@ -303,7 +302,6 @@ func TestStdExtNotifications(t *testing.T) {
 	checkNote(t, h.nextNote(t), ext.MethodNoWrapSet, &ext.NoWrapSetParams{}, &noWraps)
 	checkNote(t, h.nextNote(t), ext.MethodFoldSet, &ext.FoldSetParams{}, &folds)
 	checkNote(t, h.nextNote(t), ext.MethodPopupShow, &ext.PopupShowParams{}, &popup)
-	checkNote(t, h.nextNote(t), ext.MethodOutputAppend, &ext.OutputAppendParams{}, &ext.OutputAppendParams{Channel: "dap", Text: "line\n"})
 }
 
 func checkNote[T any](t *testing.T, n *rpc.Notification, method string, got, want *T) {
