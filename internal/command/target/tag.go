@@ -232,7 +232,7 @@ func (r *tagReader) closingEnd() tagKind {
 // 引用符の値と {…} を閉じた直後は、空白、行末、/、>、{、<?、<% だけを認め、ほかの文字が続けば tagBroken にする。
 // 閉じていない引用符や { が、後ろの別の引用符や } と対になると、離れた > までを 1 つの開始タグと読み、間の本文ごと消してしまう。
 // その多くは、対になった文字の直後が属性の区切りでない（title="a>word</div><p class="q"> の 2 つ目の " の後の q）ので、ここで分かる。
-// 後ろの値が、続けてよい文字で始まるとき（href="/a"）は、見分けられない。
+// 後ろの値が、続けてよい文字で始まるとき（href="/a"）は、skipQuoted が見分ける。
 func (r *tagReader) attributes() tagKind {
 	switch c, ok := r.next(); {
 	case !ok, tagSpace(c):
@@ -330,22 +330,38 @@ func (r *tagReader) skipTemplate() bool {
 
 // skipQuoted は、閉じの引用符 q の直後まで進む。無ければ false を返す。値の中の、閉じている <?…?> と <%…%> は、中に同じ引用符が
 // あっても読み飛ばす（class="<?php echo "a"; ?>"）。閉じていなければ、ただの文字とする。
+//
+// 値が > を含み、閉じの直前（空白と改行を除く）が = のときも、false を返す。閉じ忘れた引用符が、後ろの属性の始まりの引用符と対になると、
+// 自分のタグの > と、後ろの属性の = を含んで、必ずこの形になる（title="a>word</div><a href="/p">）。
 func (r *tagReader) skipQuoted(q byte) bool {
+	var (
+		angle bool // 値に > があったか
+		last  byte // 値の、空白と改行を除く最後の文字
+	)
+	value := func(text string) {
+		angle = angle || strings.IndexByte(text, '>') >= 0
+		if text = strings.TrimRight(text, " \t"); text != "" {
+			last = text[len(text)-1]
+		}
+	}
 	for r.s.waste >= 0 {
-		n := strings.IndexAny(r.text[r.i:], string(q)+"<")
+		rest := r.text[r.i:]
+		n := strings.IndexAny(rest, string(q)+"<")
 		if n < 0 {
-			r.read += len(r.text) - r.i + 1
+			value(rest)
+			r.read += len(rest) + 1
 			if !r.nextLine() {
 				return false
 			}
 			continue
 		}
-		c := r.text[r.i+n]
+		value(rest[:n])
 		r.i += n + 1
 		r.read += n + 1
-		if c == q {
-			return true
+		if rest[n] == q {
+			return !angle || last != '='
 		}
+		last = '<'
 		if r.atTemplate() {
 			r.skipTemplate()
 		}
