@@ -354,7 +354,9 @@ func TestHelpListRemapped(t *testing.T) {
 			"dd": "行を消す（n）",
 			"c":  "消して入力する（nv）",
 			",D": "選んだ行を消す（v、設定）",
-			"sa": "対象を {文字} で囲む（sa{対象}{文字}）（n）（設定の keymap が優先で、効かない）",
+			// 設定の s はノーマルモードだけなので、ビジュアルモードの sa は効く。sdb は、ノーマルモードだけの操作である。
+			"sa":  "対象を {文字} で囲む（sa{対象}{文字}）（v）",
+			"sdb": "最も近い囲みを消す（n）（設定の keymap が優先で、効かない）",
 		} {
 			if got[word].Description != want || got[word].Kind != ext.HelpKindKey {
 				t.Errorf("%s = %+v, want %q", word, got[word], want)

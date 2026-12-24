@@ -43,7 +43,8 @@ var purposes = []struct {
 		"comment", "comment-line",
 		"toggle-case-char", "toggle-case", "lowercase", "uppercase",
 		"increment-at-cursor", "decrement-at-cursor", "increment-lines", "decrement-lines", "increment-sequence", "decrement-sequence",
-		"surround-add", "surround-delete", "surround-replace",
+		"surround-add", "surround-delete", "surround-delete-auto", "surround-delete-edges",
+		"surround-replace", "surround-replace-auto", "surround-replace-edges",
 	}},
 	{"ヤンクと貼り付け", []string{
 		"yank", "yank-to-line-end", "yank-line", "yank-lines", "put-after", "put-before", "put-older", "put-newer", `"{レジスター}`,
@@ -52,7 +53,8 @@ var purposes = []struct {
 		"visual", "visual-line", "visual-reselect", "select-all", "visual-swap",
 		"inner-word", "a-word", "inner-bigword", "a-bigword", "inner-paragraph", "a-paragraph",
 		"inner-double-quote", "a-double-quote", "inner-single-quote", "a-single-quote",
-		"inner-paren", "a-paren", "inner-bracket", "a-bracket", "inner-brace", "a-brace", "commented-lines",
+		"inner-paren", "a-paren", "inner-bracket", "a-bracket", "inner-brace", "a-brace",
+		"inner-surround-auto", "a-surround-auto", "inner-surround", "a-surround", "commented-lines",
 	}},
 	{"アンドゥ、繰り返し、マクロ", []string{
 		"undo", "redo", ".", "{回数}", "q{レジスター}", "@{レジスター}",

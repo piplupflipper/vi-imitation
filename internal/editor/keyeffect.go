@@ -199,13 +199,7 @@ var (
 
 // keyTails は、登録 b の操作が mode で決まるまでに、キーの後に続けて打つキーの列の候補を返す。
 func keyTails(b input.Binding, mode mapMode) [][]editcmd.Key {
-	var chars []editcmd.Key
-	if b.TakesChar {
-		chars = append(chars, editcmd.Rune('x'))
-	}
-	if b.TakesSecondChar {
-		chars = append(chars, editcmd.Rune('y'))
-	}
+	chars := editcmd.MustParseKeys("xy")[:b.CharArgs()]
 	if b.Kind != input.BindOperator || b.Line || mode == mapVisual {
 		return [][]editcmd.Key{chars}
 	}

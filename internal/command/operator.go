@@ -40,7 +40,8 @@ func (s *State) regionOf(sp target.Span) region {
 
 // opOptions は、オペレーターの実行の条件である。
 type opOptions struct {
-	// visual は、ビジュアルモードの選択に対する実行であることを表す。d の行単位の例外を適用しない。
+	// visual は、ビジュアルモードの選択か、囲みのテキストオブジェクト（target.Span.Exact）に対する実行であることを表す。
+	// d の行単位の例外を適用しない。
 	visual bool
 	// times は、> と < で字下げを繰り返す回数（ビジュアルモードの 3>）と、<C-a> などの増減の量（3<C-a>）である。
 	times int
@@ -63,7 +64,10 @@ var operators = map[string]operatorFunc{
 	"lowercase":    opCase(unicode.ToLower),
 	"uppercase":    opCase(unicode.ToUpper),
 	"surround-add": opSurroundAdd,
-	"comment":      opComment,
+	// ビジュアルモードの sd と sr（FR-484。surround.go）。
+	"surround-delete-edges":  opSurroundDeleteEdges,
+	"surround-replace-edges": opSurroundReplaceEdges,
+	"comment":                opComment,
 	// ビジュアルモードの J と gJ（FR-340。action.go の opJoin）。
 	"join":             opJoin(true),
 	"join-keep-spaces": opJoin(false),
@@ -108,7 +112,8 @@ func (s *State) operator(cmd editcmd.Command) error {
 	if err != nil {
 		return err
 	}
-	o := opOptions{times: 1}
+	// 囲みのテキストオブジェクトの範囲には、選択と同じく、d の行単位の例外などを当てない（target.Span.Exact）。
+	o := opOptions{times: 1, visual: sp.Exact}
 	return s.runOperator(cmd, sp, s.regionOf(sp), o)
 }
 

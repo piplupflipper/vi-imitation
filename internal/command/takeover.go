@@ -25,7 +25,7 @@ func (s *State) TakeOver(prev *State) {
 }
 
 // TakeOverShared は、TakeOver のうち、マクロの記録を除いたもの（レジスター、直前の検索、直前の :s、直前の f、ドットリピートの値、
-// @@ のレジスター、コマンドラインと検索の入力の履歴）を prev から引き継ぐ。記録の状態は、この State と prev のそれぞれに残す。
+// @@ のレジスター、直前に入力した囲み（囲みの文字の I）、コマンドラインと検索の入力の履歴）を prev から引き継ぐ。記録の状態は、この State と prev のそれぞれに残す。
 //
 // 段階 3 の server で、キーを打つ編集の client が替わるときに呼ぶ（基本設計 1.2、4.4）。
 // レジスターなどは client の間で共有し（FR-58）、マクロの記録は記録を始めた client のキーだけを記録する（基本設計 10 章の仮の扱い）。
@@ -48,4 +48,5 @@ func (s *State) TakeOverShared(prev *State) {
 	s.lastFind = prev.lastFind
 	s.dot, s.lastChange, s.dotVisual, s.dotLines = prev.dot, prev.lastChange, prev.dotVisual, prev.dotLines
 	s.lastPlayed = prev.lastPlayed
+	s.lastSurrounds = prev.lastSurrounds
 }

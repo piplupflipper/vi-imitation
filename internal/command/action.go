@@ -34,6 +34,9 @@ var repeatableActions = map[string]bool{
 	"surround-replace":   true,
 	"comment-line":       true,
 
+	"surround-delete-auto":  true,
+	"surround-replace-auto": true,
+
 	"join-lines-keep-spaces": true,
 
 	"increment-at-cursor": true,
@@ -53,10 +56,14 @@ func init() {
 		"dedent-line":        actShorthand("dedent", editcmd.Target{Kind: editcmd.TargetLine}),
 		// gcc は gc の行単位の対象に当たる（Neovim の gcc は gc_。3gcc は 3 行）。ドットリピートには省略形の値のまま記録する。
 		// req: FR-169
-		"comment-line":     actShorthand("comment", editcmd.Target{Kind: editcmd.TargetLine}),
-		"surround-delete":  actSurroundDelete,
-		"surround-replace": actSurroundReplace,
-		"yank-line":        actShorthand("yank", editcmd.Target{Kind: editcmd.TargetLine}),
+		"comment-line": actShorthand("comment", editcmd.Target{Kind: editcmd.TargetLine}),
+		// 囲みを消す、替える（surround.go）。-auto は sdb と srb である（FR-485）。
+		"surround-delete":       actSurroundDelete(false),
+		"surround-delete-auto":  actSurroundDelete(true),
+		"surround-replace":      actSurroundReplace(false),
+		"surround-replace-auto": actSurroundReplace(true),
+
+		"yank-line": actShorthand("yank", editcmd.Target{Kind: editcmd.TargetLine}),
 		// Y の y$ は、D の d$ と同じく回数を y$ の回数として渡す（3Y は 3y$）。
 		// req: FR-146
 		"yank-to-line-end":  actShorthand("yank", editcmd.Target{Kind: editcmd.TargetMotion, Ref: editcmd.Ref{ID: "line-end"}}),

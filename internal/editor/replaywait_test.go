@@ -75,8 +75,8 @@ func TestReplayWaitKeepsOtherClients(t *testing.T) {
 func TestReplayWaitUndo(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "a1\nb2\nc3\nd4\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
-	// fake.slow（is）は slowDelay の後に応答する。
-	h.e.do(func() { h.e.cur.state.Registers().Set('a', command.Register{Text: "xjdisjx"}) })
+	// fake.slow（iz）は slowDelay の後に応答する。
+	h.e.do(func() { h.e.cur.state.Registers().Set('a', command.Register{Text: "xjdizjx"}) })
 	h.keys("@a")
 	h.settle()
 	if got := h.text(); got != "1\n\n3\nd4" {
@@ -95,7 +95,7 @@ func TestReplayWaitUndo(t *testing.T) {
 func TestReplayWaitKeepsDot(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "a1\nb2\nc3\n", "b.txt": "x\ny\nz\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
-	h.e.do(func() { h.e.cur.state.Registers().Set('a', command.Register{Text: "xyisj."}) })
+	h.e.do(func() { h.e.cur.state.Registers().Set('a', command.Register{Text: "xyizj."}) })
 	b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
 	textOf := func(name string) string {
 		for _, bs := range h.e.bufs {
@@ -125,8 +125,8 @@ func TestReplayWaitStale(t *testing.T) {
 	h.keys(`\s`)
 	h.eventually("fake の起動", func() bool { return h.state("fake") == exthost.StateRunning })
 	h.settle()
-	// fake.slow（is）は slowDelay の後に応答する。
-	h.e.do(func() { h.e.cur.state.Registers().Set('a', command.Register{Text: "disj"}) })
+	// fake.slow（iz）は slowDelay の後に応答する。
+	h.e.do(func() { h.e.cur.state.Registers().Set('a', command.Register{Text: "dizj"}) })
 	h.keys("@a")
 	h.eventually("待ち", func() bool { return h.e.replayPending() })
 	h.e.do(func() {

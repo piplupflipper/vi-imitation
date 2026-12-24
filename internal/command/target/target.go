@@ -2,6 +2,7 @@
 // バッファの上の位置と範囲に解決する。
 //
 // 基本設計 2 章の internal/command の一部で、internal/buffer と、折りたたみの表（internal/fold）を読むだけの純粋な関数の集まりである。
+// 囲みの指定の型（editcmd.Surround）だけは、internal/editcmd のものを使う。
 // バッファを変更せず、カーソル、望みの列、直前の f の検索などの状態も持たない。
 // 状態は呼び出し側（コマンドの実行）が持ち、Request で渡して Result で受け取る。
 //
@@ -24,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/fold"
 )
 
@@ -174,6 +176,8 @@ type Request struct {
 	// 拡張機能のテキストオブジェクトへ渡し（ext の TextObjectResolveParams.Selection）、選択を外へ広げるテキストオブジェクト（tree-sitter の an と in）が使う。
 	// ビジュアルモードでないときと、文字単位で 1 文字だけを選んでいるときは nil である（internal/command の State.extSelection）。
 	Selection *buffer.Range
+	// Surround は、囲みのテキストオブジェクト（is と as）の、囲みの指定である。ほかのものは見ない。
+	Surround editcmd.Surround
 }
 
 // count1 は、回数を 1 以上にして返す。
@@ -219,6 +223,9 @@ type Span struct {
 	// ReplaceSelection は、ビジュアルモードで、選択を広げずに、選択をこの範囲で置き換えるかどうかである。
 	// 拡張機能のテキストオブジェクトが Request.Selection に答えたときだけ true になる（ext の TextObjectResolveResult.ReplaceSelection）。
 	ReplaceSelection bool
+	// Exact は、オペレーターが、範囲を `:help exclusive` の規則（AdjustExclusive）で詰めたり、行単位に変えたりせずに、このとおりに
+	// 働くかどうかである。選択に対するオペレーターと同じで、囲みのテキストオブジェクト（is、as、ib、ab）が true にする。
+	Exact bool
 }
 
 // Range は、範囲を、buffer.Slice と buffer.Edit で使える半開区間に直して返す。
@@ -298,7 +305,7 @@ var motions = map[string]MotionFunc{
 
 // textObjects は、テキストオブジェクトの ID と、それを解決する関数の表である。
 // ID は motions と同じく internal/input の表の ID である。
-// Vim の別名（ib、ab、iB、aB、i)、a] など）は、キーの側（internal/input の表）で同じ ID に割り当てる。
+// Vim の別名（iB、aB、i)、a] など）は、キーの側（internal/input の表）で同じ ID に割り当てる。
 //
 // req: FR-03
 var textObjects = map[string]TextObjectFunc{
@@ -310,8 +317,8 @@ var textObjects = map[string]TextObjectFunc{
 	"a-double-quote":     quote(true, '"'),       // a"
 	"inner-single-quote": quote(false, '\''),     // i'
 	"a-single-quote":     quote(true, '\''),      // a'
-	"inner-paren":        block(false, '(', ')'), // i( i) ib
-	"a-paren":            block(true, '(', ')'),  // a( a) ab
+	"inner-paren":        block(false, '(', ')'), // i( i)
+	"a-paren":            block(true, '(', ')'),  // a( a)
 	"inner-bracket":      block(false, '[', ']'), // i[ i]
 	"a-bracket":          block(true, '[', ']'),  // a[ a]
 	"inner-brace":        block(false, '{', '}'), // i{ i} iB
@@ -319,6 +326,11 @@ var textObjects = map[string]TextObjectFunc{
 	"inner-paragraph":    paragraphObject(false), // ip
 	"a-paragraph":        paragraphObject(true),  // ap
 	"commented-lines":    commentedLines,         // オペレーターの後の gc
+	// 囲み（surround.go）。ビジュアルモードでは、選択を外へ広げるので、実行の側が SurroundObject を直に呼ぶ。
+	"inner-surround-auto": surroundObject(false, true),  // ib
+	"a-surround-auto":     surroundObject(true, true),   // ab
+	"inner-surround":      surroundObject(false, false), // is
+	"a-surround":          surroundObject(true, false),  // as
 }
 
 // LookupMotion は、ID が name のモーションを返す。
@@ -400,10 +412,11 @@ func OperatorSpan(b *buffer.Buffer, from buffer.Position, res Result) Span {
 //
 // 例えば d} は、段落の後の空の行の先頭までの Exclusive な範囲になり、2 の規則で行単位の削除になる。
 // 前の行が空なら、終わりはその空の行の先頭で Exclusive のままにする（Vim と同じ）。
+// Exact の範囲には適用しない。
 //
 // req: FR-03
 func AdjustExclusive(b *buffer.Buffer, s Span) Span {
-	if s.Kind != Exclusive || s.End.Byte != 0 || s.End.Line <= s.Start.Line {
+	if s.Exact || s.Kind != Exclusive || s.End.Byte != 0 || s.End.Line <= s.Start.Line {
 		return s
 	}
 	s.End.Line--

@@ -37,11 +37,20 @@ func (s *State) CommandLine() string { return string(s.cmdline) }
 // 入力を始めたモード（ノーマルモードかビジュアルモード）へ戻る（startSearch）。
 // 検索のパターンの入力では、<C-g> と <C-t> で、打つたびの検索で出す一致を次と前の一致へ動かす（stepSearch。FR-153）。
 //
-// req: FR-01, FR-446, FR-447
+// 囲みの関数名と文字列の入力（surroundinput.go）も、同じ行の編集を使う。入力の履歴には積まず、<Up> と <Down> は何もしない。
+//
+// req: FR-01, FR-446, FR-447, FR-488
 func (s *State) cmdlineKey(k editcmd.Key) {
 	walk := k.Mod == 0 && (k.Code == editcmd.CodeUp || k.Code == editcmd.CodeDown)
 	s.noteHistoryKey(!walk)
 	switch {
+	case s.surround != nil && walk:
+	case s.surround != nil && k == editcmd.Special(editcmd.CodeEnter):
+		line := string(s.cmdline)
+		s.cmdline = s.cmdline[:0]
+		s.finishSurround(line)
+	case s.surround != nil && (k == editcmd.Esc || k == editcmd.Special(editcmd.CodeBackspace) && len(s.cmdline) == 0):
+		s.cancelSurround()
 	case s.search != nil && k.Mod == editcmd.ModCtrl && k.Code == editcmd.CodeRune && (k.Rune == 'g' || k.Rune == 't'):
 		s.stepSearch(k.Rune == 'g')
 	case k.Mod != 0:
@@ -93,6 +102,9 @@ func (s *State) ExecuteCommandLine(line string) Result {
 	if s.search != nil {
 		// 検索のパターンの入力の途中に Ex コマンドの実行を求められたら、検索を取り消してから実行する。
 		s.cancelSearch()
+	}
+	if s.surround != nil {
+		s.cancelSurround()
 	}
 	if s.mode.visual() {
 		s.exitVisual()

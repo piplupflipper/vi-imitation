@@ -22,11 +22,12 @@ const (
 type charFor int
 
 const (
-	charTarget   charFor = iota // Target.Char（f、t と、文字を取るテキストオブジェクト）
-	charCommand                 // Command.Char（r と、対象の後に文字を取るオペレーター）
-	charCommand2                // Command.Char2（sr の後の文字）
-	charRecord                  // Command.Char に入るレジスターの名前（q）
-	charPlay                    // Command.Char に入るレジスターの名前（@）
+	charTarget         charFor = iota // Target.Char（f、t と、文字を取るテキストオブジェクト）
+	charCommand                       // Command.Char（r と、対象の後に文字を取るオペレーター）
+	charRecord                        // Command.Char に入るレジスターの名前（q）
+	charPlay                          // Command.Char に入るレジスターの名前（@）
+	charSurround                      // Command.Surrounds（sa、sd、sr の囲みの文字）
+	charTargetSurround                // Target.Surround（is と as の囲みの文字）
 )
 
 // Parser は、キーを 1 個ずつ受け取り、編集コマンドの値を組み立てる状態機械である（基本設計 3 章）。
@@ -39,8 +40,9 @@ const (
 //	q{reg}、q（記録中）、[count]@{reg}、[count]@@、[count].
 //
 // f、t、r の後と、TakesChar のオペレーターの対象の後には、文字の引数が 1 つ付く。
-// TakesSecondChar の操作（sr）の後には、文字の引数が 2 つ付く。
+// 囲みの操作（Binding.Surrounds が 0 でないもの。sa、sd、sr、is、as）には、囲みの文字が決まった数だけ付く。
 // 回数を 2 か所に書いた場合は積を回数にする（2d3w は 6 回）。
+// ただし SurroundsByCount の操作（sa）の前の回数は、囲みの文字の数で、対象の回数に掛けない（2sa3w([ は 3w を 2 回囲む。FR-487）。
 //
 // あるキーの列が登録済みの操作であり、かつより長い登録の接頭辞でもある場合（y と、拡張機能の ys）、
 // 次のキーを待ってから決める。次のキーで長い登録に進めなければ、短い方に決めて、残りのキーを続けて解釈する。
@@ -58,7 +60,7 @@ type Parser struct {
 	seq         []editcmd.Key // 操作を引くために溜めているキーの列
 	opKeys      []editcmd.Key // stOperator のときのオペレーターのキーの列
 	opTakesChar bool          // オペレーターが対象の後に文字を取り、まだ受け取っていないか
-	takesChar2  bool          // 操作が 1 つ目の文字の後に 2 つ目の文字を取り、まだ受け取っていないか
+	surrounds   int           // 操作が取る囲みの文字のうち、まだ受け取っていない数
 	charFor     charFor
 
 	count int // 終わった回数の積。0 は回数の指定なし
@@ -137,8 +139,10 @@ func (p *Parser) Feed(k editcmd.Key) []editcmd.Result {
 // （本体の y と拡張機能の ys の y）。このときは最長の完成した登録に決め、残りのキーを続けて解釈する。
 // 本体の操作の途中（g、di、ci、3、"a、f）のように完成した候補が無い場合は、何もせず nil を返し、
 // 次のキーを待ち続ける。本体の操作だけの表で、完成した候補とより長い候補が両方ある列は、ノーマルモードの gc（オペレーター）と
-// gcc（comment-line）だけである。gc の後に時間が切れると gc のオペレーターに決め、続く c は重ね押しとして行単位の対象になるので、
-// 結果は gcc と同じになる（見比べの do と dp は、表の列ではなく d のオペレーターの後の o と p として読む。match）。
+// gcc（comment-line）、sd と sdb、sr と srb だけである。gc の後に時間が切れると gc のオペレーターに決め、続く c は重ね押しとして
+// 行単位の対象になるので、結果は gcc と同じになる。sd（sr）の後に時間が切れても、続く b は囲みの文字として読まれ、実行の側が
+// sdb（srb）と同じ意味にするので、どの列の結果も時間に依らない（見比べの do と dp は、表の列ではなく d のオペレーターの後の
+// o と p として読む。match）。
 func (p *Parser) Flush() []editcmd.Result {
 	n := p.longestExact()
 	if n == 0 {
@@ -238,7 +242,7 @@ func (p *Parser) takeChar(k editcmd.Key) []editcmd.Result {
 			return p.fail()
 		}
 		p.cmd.Char = k.Rune
-	case charTarget, charCommand, charCommand2:
+	case charTarget, charCommand, charSurround, charTargetSurround:
 		r, ok := charArg(k)
 		if !ok {
 			return p.fail()
@@ -246,19 +250,36 @@ func (p *Parser) takeChar(k editcmd.Key) []editcmd.Result {
 		switch p.charFor {
 		case charTarget:
 			p.cmd.Target.Char = r
-		case charCommand2:
-			p.cmd.Char2 = r
 		case charCommand, charRecord, charPlay:
 			p.cmd.Char = r
-			if p.takesChar2 {
-				p.takesChar2 = false
-				p.charFor = charCommand2
-				return nil
-			}
+		case charTargetSurround:
+			p.cmd.Target.Surround = editcmd.Surround{Char: r}
+		case charSurround:
+			p.surrounds--
+			// Resume が受け取った値の並びは、実行の側と共有しているので、書き足さずに作り直す。
+			p.cmd.Surrounds = append(slices.Clip(p.cmd.Surrounds), editcmd.Surround{Char: r})
+		}
+		if p.surrounds > 0 && (p.charFor == charSurround || p.charFor == charTargetSurround) && editcmd.SurroundAsks(r) {
+			return p.finish()
 		}
 	}
 	p.st = stNormal
 	return p.complete()
+}
+
+// Resume は、囲みの文字を受け取る途中で返した値 cmd（SurroundsLeft が 0 でないもの）を受け取り、残りの文字を待つ状態にする。
+// 続くキーで文字がそろえば、cmd に文字を足した値を返す。Esc で取り消せば、cmd ごと捨てる。
+// 解釈の途中の状態は捨てる。
+//
+// req: FR-487, FR-488
+func (p *Parser) Resume(cmd editcmd.Command) {
+	p.reset()
+	p.surrounds, cmd.SurroundsLeft = cmd.SurroundsLeft, 0
+	if cmd.CountGiven {
+		p.count = cmd.Count
+	}
+	p.cmd = cmd
+	p.st, p.charFor = stChar, charSurround
 }
 
 // longestExact は、溜めた列の接頭辞のうち、現在の状態で登録に一致する最長のものの長さを返す。無ければ 0。
@@ -328,6 +349,13 @@ const (
 // apply は、引いた操作を組み立て中の値に反映する。値が完成すれば結果を返す。
 func (p *Parser) apply(b Binding) []editcmd.Result {
 	p.endCount()
+	switch {
+	case b.Kind == BindTextObject: // 囲みの文字は対象に入れる。オペレーターの囲みの文字の数は変えない
+	case b.Surrounds == SurroundsByCount:
+		p.surrounds, p.count = max(p.count, 1), 0
+	case b.Surrounds > 0:
+		p.surrounds = b.Surrounds
+	}
 	switch b.Kind {
 	case BindOperator:
 		p.cmd.Kind = editcmd.KindOperator
@@ -354,6 +382,10 @@ func (p *Parser) apply(b Binding) []editcmd.Result {
 			p.st, p.charFor = stChar, charTarget
 			return nil
 		}
+		if b.Surrounds != 0 {
+			p.st, p.charFor = stChar, charTargetSurround
+			return nil
+		}
 	case BindAction:
 		p.cmd.Kind = editcmd.KindAction
 		p.cmd.Operator = editcmd.Ref{} // d の後の o と p（do と dp。match）は、オペレーターを捨てて操作にする
@@ -361,7 +393,6 @@ func (p *Parser) apply(b Binding) []editcmd.Result {
 		p.cmd.Mode = b.NextMode
 		if b.TakesChar {
 			p.st, p.charFor = stChar, charCommand
-			p.takesChar2 = b.TakesSecondChar
 			return nil
 		}
 	case bindLine:
@@ -371,15 +402,25 @@ func (p *Parser) apply(b Binding) []editcmd.Result {
 }
 
 // complete は、対象までそろった値を仕上げる。
-// 対象の後に文字を取るオペレーターなら、その文字を待つ。そうでなければ値を返す。
+// 対象の後に文字を取るオペレーターなら、その文字を待つ。受け取っていない囲みの文字があれば、それを待つ。そうでなければ値を返す。
 func (p *Parser) complete() []editcmd.Result {
 	if p.cmd.Kind == editcmd.KindOperator && p.opTakesChar {
 		p.opTakesChar = false
 		p.st, p.charFor = stChar, charCommand
 		return nil
 	}
+	if p.surrounds > 0 {
+		p.st, p.charFor = stChar, charSurround
+		return nil
+	}
+	return p.finish()
+}
+
+// finish は、組み立てた値を返し、初期状態に戻る。受け取っていない囲みの文字があれば、その数を値に入れる（Command.SurroundsLeft）。
+func (p *Parser) finish() []editcmd.Result {
 	p.endCount()
 	cmd := p.cmd
+	cmd.SurroundsLeft = p.surrounds
 	cmd.Count, cmd.CountGiven = 1, false
 	if p.count > 0 {
 		cmd.Count, cmd.CountGiven = p.count, true

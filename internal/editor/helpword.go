@@ -169,7 +169,7 @@ func (s *helpSource) addKeys(e *Editor) {
 		slices.SortStableFunc(rows, func(a, b keyRow) int { return rank(a) - rank(b) })
 	}
 	for _, b := range append(e.keymap.Bindings(), e.keymap.Overridden()...) {
-		if b.TakesChar {
+		if b.CharArgs() > 0 {
 			s.chars[b.Ref] = true
 		}
 	}
@@ -796,7 +796,7 @@ func (e *Editor) comboEntry(s *helpSource, label string) (helpEntry, bool) {
 	// 同じ対象を取る、ほかのよく使うオペレーター。
 	var others []string
 	for _, o := range []string{"d", "c", "y", "gu"} {
-		if y, ok := e.splitOperator(o + target); o != op && ok && !y.Overridden && !x.Operator.TakesChar && !x.Target.TakesChar {
+		if y, ok := e.splitOperator(o + target); o != op && ok && !y.Overridden && x.Operator.CharArgs() == 0 && x.Target.CharArgs() == 0 {
 			others = append(others, o+target)
 		}
 	}
@@ -1044,6 +1044,9 @@ var helpGroups = [][]string{
 	{"put-older", "put-newer"},
 	{"indent-line", "dedent-line"},
 	{"indent", "dedent"},
+	{"surround-add", "surround-delete", "surround-replace", "surround-delete-auto", "surround-replace-auto"},
+	{"surround-add", "surround-delete-edges", "surround-replace-edges"},
+	{"inner-surround-auto", "a-surround-auto", "inner-surround", "a-surround"},
 	{"increment-at-cursor", "decrement-at-cursor"},
 	{"increment-lines", "decrement-lines", "increment-sequence", "decrement-sequence"},
 	{"till-forward", "till-backward", "find-repeat", "find-repeat-reverse"},

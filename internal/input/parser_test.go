@@ -198,10 +198,18 @@ func TestParserBuiltin(t *testing.T) {
 
 // ノーマルモードの > と < は次のキーを待たない操作で、>> は 2 回ずらす（FR-76）。
 // 囲みの sa は対象の後に文字を 1 つ取るオペレーター、sd は文字を 1 つ、sr は文字を 2 つ取る操作である（FR-73〜FR-75）。
+// sa の前の回数は囲みの文字の数で、対象の回数に掛けない（FR-487）。入力欄で文字列を聞く文字（f と i）では、残りの文字を待たずに値を返す。
 // ノーマルモードの s は、それだけでは何にも当たらない（要件定義 1.1）。
 //
-// req: FR-73, FR-74, FR-75, FR-76
+// req: FR-73, FR-74, FR-75, FR-76, FR-485, FR-487
 func TestParserShiftAndSurround(t *testing.T) {
+	chars := func(s string) (out []editcmd.Surround) {
+		for _, r := range s {
+			out = append(out, editcmd.Surround{Char: r})
+		}
+		return out
+	}
+	word := editcmd.Target{Kind: editcmd.TargetTextObject, Ref: builtin("inner-word")}
 	invalid := editcmd.Result{Status: editcmd.StatusInvalid}
 	shift := func(id string, n int) editcmd.Result {
 		return done(editcmd.Command{Kind: editcmd.KindAction, Count: n, CountGiven: n != 1, Action: builtin(id)})
@@ -217,24 +225,44 @@ func TestParserShiftAndSurround(t *testing.T) {
 		{"<< は 2 回", "<lt><lt>", []editcmd.Result{shift("dedent-line", 1), shift("dedent-line", 1)}},
 		{"d> は誤り", "d>", []editcmd.Result{invalid}},
 		{"saiw)", "saiw)", []editcmd.Result{done(editcmd.Command{
-			Kind: editcmd.KindOperator, Count: 1, Operator: builtin("surround-add"), Char: ')',
-			Target: editcmd.Target{Kind: editcmd.TargetTextObject, Ref: builtin("inner-word")},
+			Kind: editcmd.KindOperator, Count: 1, Operator: builtin("surround-add"), Surrounds: chars(")"), Target: word,
 		})}},
-		{"2sa3w(", "2sa3w(", []editcmd.Result{done(editcmd.Command{
-			Kind: editcmd.KindOperator, Count: 6, CountGiven: true, Operator: builtin("surround-add"), Char: '(',
+		{"2sa3w([ の回数は掛けない", "2sa3w([", []editcmd.Result{done(editcmd.Command{
+			Kind: editcmd.KindOperator, Count: 3, CountGiven: true, Operator: builtin("surround-add"), Surrounds: chars("(["),
 			Target: editcmd.Target{Kind: editcmd.TargetMotion, Ref: builtin("word-next")},
 		})}},
+		{"2saiw(<Esc> は全体を取り消す", "2saiw(<Esc>", []editcmd.Result{{Status: editcmd.StatusCanceled}}},
+		{"2saiwf は残りの文字を待たない", "2saiwf", []editcmd.Result{done(editcmd.Command{
+			Kind: editcmd.KindOperator, Count: 1, Operator: builtin("surround-add"), Surrounds: chars("f"), SurroundsLeft: 1, Target: word,
+		})}},
+		{"2saiw(f は残りが無い", "2saiw(f", []editcmd.Result{done(editcmd.Command{
+			Kind: editcmd.KindOperator, Count: 1, Operator: builtin("surround-add"), Surrounds: chars("(f"), Target: word,
+		})}},
+		{"saisi は囲みの文字を待たない", "saisi", []editcmd.Result{done(editcmd.Command{
+			Kind: editcmd.KindOperator, Count: 1, Operator: builtin("surround-add"), SurroundsLeft: 1,
+			Target: editcmd.Target{Kind: editcmd.TargetTextObject, Ref: builtin("inner-surround"), Surround: editcmd.Surround{Char: 'i'}},
+		})}},
+		{"d2as(", "d2as(", []editcmd.Result{done(editcmd.Command{
+			Kind: editcmd.KindOperator, Count: 2, CountGiven: true, Operator: builtin("delete"),
+			Target: editcmd.Target{Kind: editcmd.TargetTextObject, Ref: builtin("a-surround"), Surround: editcmd.Surround{Char: '('}},
+		})}},
 		{"sd(", "sd(", []editcmd.Result{done(editcmd.Command{
-			Kind: editcmd.KindAction, Count: 1, Action: builtin("surround-delete"), Char: '(',
+			Kind: editcmd.KindAction, Count: 1, Action: builtin("surround-delete"), Surrounds: chars("("),
 		})}},
 		{"2sd\"", `2sd"`, []editcmd.Result{done(editcmd.Command{
-			Kind: editcmd.KindAction, Count: 2, CountGiven: true, Action: builtin("surround-delete"), Char: '"',
+			Kind: editcmd.KindAction, Count: 2, CountGiven: true, Action: builtin("surround-delete"), Surrounds: chars(`"`),
+		})}},
+		{"2sdb", "2sdb", []editcmd.Result{done(editcmd.Command{
+			Kind: editcmd.KindAction, Count: 2, CountGiven: true, Action: builtin("surround-delete-auto"),
+		})}},
+		{"srb(", "srb(", []editcmd.Result{done(editcmd.Command{
+			Kind: editcmd.KindAction, Count: 1, Action: builtin("surround-replace-auto"), Surrounds: chars("("),
 		})}},
 		{"sr\"'", `sr"'`, []editcmd.Result{done(editcmd.Command{
-			Kind: editcmd.KindAction, Count: 1, Action: builtin("surround-replace"), Char: '"', Char2: '\'',
+			Kind: editcmd.KindAction, Count: 1, Action: builtin("surround-replace"), Surrounds: chars(`"'`),
 		})}},
 		{"sr の後の文字に <Tab>", "sr(<Tab>", []editcmd.Result{done(editcmd.Command{
-			Kind: editcmd.KindAction, Count: 1, Action: builtin("surround-replace"), Char: '(', Char2: '\t',
+			Kind: editcmd.KindAction, Count: 1, Action: builtin("surround-replace"), Surrounds: chars("(\t"),
 		})}},
 		{"sr の後の文字に矢印は誤り", "sr(<Up>", []editcmd.Result{invalid}},
 		{"sr の途中の Esc", "sr(<Esc>", []editcmd.Result{{Status: editcmd.StatusCanceled}}},
@@ -253,9 +281,51 @@ func TestParserShiftAndSurround(t *testing.T) {
 			}
 		})
 	}
-	// sa の対象の後と、sr の 1 つ目の文字の後は、解釈の途中である。
+	// 途中で返した値は、Resume で残りの文字を足して完成する。回数、レジスター、受け取った文字は残る。Esc は値ごと捨てる。
 	p := NewParser(DefaultKeymap())
-	for _, keys := range []string{"saiw", "sr(", "s"} {
+	part := feed(p, `"a3sa2wi`)[0].Command
+	if part.SurroundsLeft != 2 || p.Pending() {
+		t.Fatalf("3sa2wi = %+v, Pending %v", part, p.Pending())
+	}
+	p.Resume(part)
+	want := part
+	want.SurroundsLeft, want.Surrounds = 0, chars("i([")
+	if got := feed(p, "(["); !p.Pending() && !reflect.DeepEqual(got, []editcmd.Result{done(want)}) || p.Pending() {
+		t.Errorf("Resume の後 = %+v, want %+v", got, want)
+	}
+	if len(part.Surrounds) != 1 {
+		t.Errorf("Resume に渡した値が変わった: %+v", part.Surrounds)
+	}
+	p.Resume(part)
+	if got := feed(p, "(<Esc>"); !reflect.DeepEqual(got, []editcmd.Result{{Status: editcmd.StatusCanceled}}) || p.Pending() {
+		t.Errorf("Resume の後の Esc = %+v", got)
+	}
+	// sd の後に時間が切れても、続く b は囲みの文字として読む（実行の側が sdb と同じ意味にする）。
+	feed(p, "sd")
+	if rs := p.Flush(); len(rs) != 0 || !p.Pending() {
+		t.Errorf("sd の後の Flush = %+v, Pending %v", rs, p.Pending())
+	}
+	if got := feed(p, "b"); len(got) != 1 || !reflect.DeepEqual(got[0].Command.Surrounds, chars("b")) {
+		t.Errorf("sd、時間切れ、b = %+v", got)
+	}
+	// ビジュアルモードの s は接頭辞で、sa と sr は回数の数だけ文字を取り、sd は取らない（FR-484）。
+	p.SetVisual(true)
+	for keys, op := range map[string]editcmd.Command{
+		"2sa([": {Operator: builtin("surround-add"), Surrounds: chars("([")},
+		"sr(":   {Operator: builtin("surround-replace-edges"), Surrounds: chars("(")},
+		"3sd":   {Operator: builtin("surround-delete-edges"), Count: 3, CountGiven: true},
+	} {
+		op.Kind, op.Count = editcmd.KindOperator, max(op.Count, 1)
+		if got := feed(p, keys); !reflect.DeepEqual(got, []editcmd.Result{done(op)}) {
+			t.Errorf("ビジュアルモードの %s = %+v, want %+v", keys, got, op)
+		}
+	}
+	if got := feed(p, "sx"); !reflect.DeepEqual(got, []editcmd.Result{invalid}) {
+		t.Errorf("ビジュアルモードの sx = %+v", got)
+	}
+	// sa の対象の後と、sr の 1 つ目の文字の後は、解釈の途中である。
+	p = NewParser(DefaultKeymap())
+	for _, keys := range []string{"saiw", "sr(", "s", "2saiw(", "dis"} {
 		if rs := feed(p, keys); len(rs) != 0 || !p.Pending() {
 			t.Errorf("%s: got %+v, Pending %v", keys, rs, p.Pending())
 		}
@@ -321,7 +391,6 @@ func TestParserVisual(t *testing.T) {
 		{"d", []editcmd.Result{done(editcmd.Command{Kind: editcmd.KindOperator, Count: 1, Operator: builtin("delete")})}},
 		{`"a3>`, []editcmd.Result{done(editcmd.Command{Kind: editcmd.KindOperator, Register: 'a', Count: 3, CountGiven: true, Operator: builtin("indent")})}},
 		{"x", []editcmd.Result{done(editcmd.Command{Kind: editcmd.KindOperator, Count: 1, Operator: builtin("delete")})}},
-		{"s", []editcmd.Result{done(editcmd.Command{Kind: editcmd.KindOperator, Count: 1, Operator: builtin("change"), Mode: editcmd.ModeInsert})}},
 		{"gU", []editcmd.Result{done(editcmd.Command{Kind: editcmd.KindOperator, Count: 1, Operator: builtin("uppercase")})}},
 		{"D", []editcmd.Result{done(editcmd.Command{Kind: editcmd.KindOperator, Count: 1, Operator: builtin("delete-lines")})}},
 		{`"aC`, []editcmd.Result{done(editcmd.Command{
@@ -336,6 +405,9 @@ func TestParserVisual(t *testing.T) {
 			Kind: editcmd.KindMotion, Count: 1, Target: editcmd.Target{Kind: editcmd.TargetTextObject, Ref: builtin("inner-word")},
 		})}},
 		{"ib", []editcmd.Result{done(editcmd.Command{
+			Kind: editcmd.KindMotion, Count: 1, Target: editcmd.Target{Kind: editcmd.TargetTextObject, Ref: builtin("inner-surround-auto")},
+		})}},
+		{"i(", []editcmd.Result{done(editcmd.Command{
 			Kind: editcmd.KindMotion, Count: 1, Target: editcmd.Target{Kind: editcmd.TargetTextObject, Ref: builtin("inner-paren")},
 		})}},
 		{"2w", []editcmd.Result{done(editcmd.Command{
@@ -410,7 +482,7 @@ func TestParserExtension(t *testing.T) {
 	if err := km.Bind(Binding{Kind: BindOperator, Keys: editcmd.MustParseKeys("ys"), Ref: add, TakesChar: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := km.Bind(Binding{Kind: BindTextObject, Keys: editcmd.MustParseKeys("is"), Ref: inner}); err != nil {
+	if err := km.Bind(Binding{Kind: BindTextObject, Keys: editcmd.MustParseKeys("iz"), Ref: inner}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -431,7 +503,7 @@ func TestParserExtension(t *testing.T) {
 			Kind: editcmd.KindOperator, Count: 2, CountGiven: true, Operator: add, Char: ']', Target: editcmd.Target{Kind: editcmd.TargetLine},
 		})}},
 		{"オペレーターの文字の引数の代わりの Esc", "ysiw<Esc>", []editcmd.Result{{Status: editcmd.StatusCanceled}}},
-		{"本体のオペレーターと拡張機能のテキストオブジェクト", "dis", []editcmd.Result{done(editcmd.Command{
+		{"本体のオペレーターと拡張機能のテキストオブジェクト", "diz", []editcmd.Result{done(editcmd.Command{
 			Kind: editcmd.KindOperator, Count: 1, Operator: builtin("delete"),
 			Target: editcmd.Target{Kind: editcmd.TargetTextObject, Ref: inner},
 		})}},

@@ -119,11 +119,12 @@ func (s *State) stepSearch(next bool) {
 // 選択の動く側の端は、打つたびの検索で出している一致の先頭（無ければ打ち始めたときの端）にする。
 // nvim 0.12.5 も、打っている間は選択を一致まで広げて出す（2026-11-20 に nvim --clean の v/foo で確かめた）。
 // <Esc> で取り消すと、選択は打ち始める前のものに戻る（選択の状態は打っている間に変えない）。
+// 囲みの関数名か文字列を打っている間も、囲む選択を出す。
 //
 // req: FR-153
 func (s *State) ShownSelection() (start, end buffer.Position, linewise, ok bool) {
-	ps := s.search
-	if ps == nil || !ps.back.visual() {
+	back := s.baseMode()
+	if s.mode != ModeCommandLine || !back.visual() {
 		return s.Selection()
 	}
 	head := s.visual.head
@@ -134,5 +135,5 @@ func (s *State) ShownSelection() (start, end buffer.Position, linewise, ok bool)
 	if end.Less(start) {
 		start, end = end, start
 	}
-	return start, end, ps.back == ModeVisualLine, true
+	return start, end, back == ModeVisualLine, true
 }

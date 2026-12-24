@@ -58,6 +58,7 @@ type repeatState struct {
 	dotVisual      visualExtent
 	dotLines       dotLines
 	lastPlayed     rune
+	lastSurrounds  lastSurrounds
 }
 
 // repeatState は、s の repeatState を返す。
@@ -65,7 +66,7 @@ func (s *State) repeatState() repeatState {
 	return repeatState{
 		lastPattern: s.Ex.LastPattern, searchBackward: s.searchBackward, cleared: s.Ex.ClearedHighlight, lastSubstitute: s.Ex.LastSubstitute,
 		lastFind: s.lastFind, dot: s.dot, lastChange: s.lastChange, dotVisual: s.dotVisual, dotLines: s.dotLines,
-		lastPlayed: s.lastPlayed,
+		lastPlayed: s.lastPlayed, lastSurrounds: s.lastSurrounds,
 	}
 }
 
@@ -74,7 +75,7 @@ func (s *State) setRepeatState(r repeatState) {
 	s.Ex.LastPattern, s.searchBackward, s.Ex.LastSubstitute = r.lastPattern, r.searchBackward, r.lastSubstitute
 	s.Ex.ClearedHighlight = r.cleared
 	s.lastFind, s.dot, s.lastChange, s.dotVisual, s.lastPlayed = r.lastFind, r.dot, r.lastChange, r.dotVisual, r.lastPlayed
-	s.dotLines = r.dotLines
+	s.dotLines, s.lastSurrounds = r.dotLines, r.lastSurrounds
 }
 
 // ApplyDeferred は、保留した操作 d を、届いた結果で実行し直す（FR-18、基本設計 5.4 の「期限が 0」）。

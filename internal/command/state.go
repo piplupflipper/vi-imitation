@@ -115,6 +115,9 @@ type Result struct {
 	// 呼び出しの中で何度ヤンクしても、最後の 1 つだけを持つ。無ければ nil。
 	// 呼び出し側は、ヤンクした範囲に一時的に色を付ける（FR-140。internal/editor）。
 	Yanked *Yanked
+	// Surrounded は、呼び出しの中で囲みの操作（sa、sd、sr）が足した囲みと消した囲みである。最後の 1 つだけを持つ。無ければ nil。
+	// 呼び出し側は、その位置を一時的に色で示す（FR-489。internal/editor）。
+	Surrounded *Surrounded
 }
 
 // Yanked は、本体の y がレジスターに写した範囲である（Result.Yanked）。
@@ -257,6 +260,10 @@ type State struct {
 	// keyMapped は、処理しているキーが、利用者のキーマップの展開から入ったキーかである（SetKeyMapped）。
 	keyMapped bool
 	search    *pendingSearch // / か ? でパターンを入力している間の値。Ex コマンドの入力中は nil
+	// surround は、囲みの関数名か文字列を入力している間の値である（surroundinput.go。FR-488）。入力していなければ nil である。
+	surround *surroundInput
+	// lastSurrounds は、直前に入力欄で入力した囲みである（囲みの文字の I。FR-488）。TakeOverShared で引き継ぐ。
+	lastSurrounds lastSurrounds
 	// searchGen は、/ か ? の入力を始めた回数である（pendingSearch.gen）。
 	searchGen uint64
 	// searchSteps は、<CR> で決めた / と ? を実行している間だけ、<C-g> と <C-t> で動かした数を持つ（finishSearch。request が読む）。
@@ -308,6 +315,8 @@ type KeyParser interface {
 	PendingRegister() (rune, bool)
 	// TakeRegister は、PendingRegister が true のとき、その名前を返して解釈の途中の状態を捨てる。そうでなければ 0 を返す。
 	TakeRegister() rune
+	// Resume は、囲みの文字を受け取る途中で返した値 cmd（SurroundsLeft が 0 でないもの）を渡し、残りの文字を待たせる（FR-487、FR-488）。
+	Resume(cmd editcmd.Command)
 }
 
 // New は、バッファ b を編集する State を、ノーマルモード、カーソルは先頭で作る。
@@ -364,6 +373,8 @@ func (s *State) setCursor(pos buffer.Position, open bool) {
 // inside は、位置が編集で置き換えた範囲の内側（範囲の始まりより後ろで、終わりより前）にあったかである。
 // 内側の位置は、写した先が範囲の始まりに寄せた位置で、もとの文字との対応が無い。
 // 選択の両端は、カーソルのずれではなく自分の位置のずれで動く（SetCursor のように head をカーソルへ合わせない）。
+// ビジュアルモードから検索のパターンか囲みの文字列を入力している間（baseMode）も、選択をずらす。入力を終えた後の操作が、ずらす前の
+// 位置の文字に働かないようにするためである。
 // 普段の状態（head がカーソルにある）では、両方が同じ位置へずれるので、head はカーソルにあるままである。
 // カーソルと選択の両端は、内側にあっても寄せた位置に置く。
 // 同時の入力の位置も自分の位置のずれで動き、内側にあった位置、バッファの外へ出た位置、ほかの位置と同じ行へ寄った位置は落とす（shiftSites）。
@@ -376,7 +387,7 @@ func (s *State) ShiftPositions(shift func(buffer.Position) (p buffer.Position, i
 		q, _ := shift(p)
 		return q
 	}
-	if s.mode.visual() {
+	if s.baseMode().visual() {
 		s.visual.anchor = s.clampPos(to(s.visual.anchor))
 		s.visual.head = s.clampPos(to(s.visual.head))
 	}
@@ -389,7 +400,7 @@ func (s *State) ShiftPositions(shift func(buffer.Position) (p buffer.Position, i
 // placeCursor は、カーソルを pos へ置き、モードに合わせて丸める（SetCursor の doc）。head と望みの列には触れない。
 func (s *State) placeCursor(pos buffer.Position) {
 	s.cursor = s.clampPos(pos)
-	if s.mode != ModeInsert && !s.mode.visual() {
+	if m := s.baseMode(); m != ModeInsert && !m.visual() {
 		s.cursor = s.clampNormal(s.cursor)
 	}
 }
@@ -702,6 +713,11 @@ func (s *State) executeCommand(cmd editcmd.Command) error {
 		return s.startCommandLine(cmd.Action.ID)
 	}
 	if err := s.checkReadOnly(cmd); err != nil {
+		return err
+	}
+	// 囲みの操作は、入力欄と残りの囲みの文字がそろってから実行する（surroundinput.go）。
+	cmd, ok, err := s.surroundReady(cmd)
+	if !ok || err != nil {
 		return err
 	}
 	switch cmd.Kind {

@@ -60,6 +60,12 @@ const (
 	// nvim の vim.hl.on_yank が既定で使う IncSearch に当たる。検索の一致の色（StyleSearch）の上に重ね、選択の色の下に置く。
 	// 選択と重なったところで選択の色が上に見えるよう、既定と同梱の配色では反転でなく背景の色で付ける。
 	StyleYank = "yank"
+	// StyleSurroundAdd は、囲みの操作（sa、sr）が足した囲みに一時的に付ける色（Frame.Highlights。FR-489）である
+	// （vim-sandwich の OperatorSandwichAdd）。既定の対応には無く、書いていなければ StyleDiffAdd の色を引き継ぐ（styleLinks）。
+	// StyleSurroundDelete は、消した囲み（sd）を一時的に残して見せる文字列の色である（vim-sandwich の OperatorSandwichDelete）。
+	// 既定の対応には無く、書いていなければ StyleDiffDelete の色を引き継ぐ。
+	StyleSurroundAdd    = "surround.add"
+	StyleSurroundDelete = "surround.delete"
 	// StyleMessageInfo、StyleMessageWarning、StyleMessageError は、コマンドラインの行に出すメッセージである。
 	StyleMessageInfo    = "message.info"
 	StyleMessageWarning = "message.warning"
@@ -250,6 +256,7 @@ var styleNames = []string{
 	StyleComment, StyleKeyword, StyleString, StyleNumber, StyleConstant, StyleFunction, StyleType, StyleVariable,
 	StyleOperator, StylePunctuation, StyleTag, StyleAttribute, StyleLabel,
 	StyleVisual, StyleStatusLine, StyleStatusLineNC, StyleNonText, StyleSpecialKey, StyleWhitespace, StyleFold, StyleFoldMark, StyleLineNr, StyleSearch, StyleIncSearch, StyleYank,
+	StyleSurroundAdd, StyleSurroundDelete,
 	StyleMessageInfo, StyleMessageWarning, StyleMessageError,
 	StyleDiagnosticError, StyleDiagnosticWarning, StyleDiagnosticInfo, StyleDiagnosticHint,
 	StylePopup, StylePopupSelected, StylePopupBorder, StylePopupMatch, StylePopupScrollbar, StylePopupThumb, StylePopupDetail,
@@ -553,9 +560,13 @@ func DefaultTheme() Theme {
 //     本体が出せないので、同梱の iceberg と同じく StyleComment の色で薄く見せる。#548 より前に書いた利用者の配色は Markdown の名前を持たないので、
 //     その配色の色で描くために引き継ぐ（tag と attribute と同じ理由）
 //   - StyleHelpCodeBlock は StyleHelpCode、StyleHelpTableHead は StyleHelpHeading（#756）
+//   - StyleSurroundAdd は StyleDiffAdd、StyleSurroundDelete は StyleDiffDelete（vim-sandwich の OperatorSandwichAdd と
+//     OperatorSandwichDelete の既定のリンク先の DiffAdd と DiffDelete。#818）
 //
-// req: FR-258, FR-331, FR-384, FR-404
+// req: FR-258, FR-331, FR-384, FR-404, FR-489
 var styleLinks = map[string]string{
+	StyleSurroundAdd:               StyleDiffAdd,
+	StyleSurroundDelete:            StyleDiffDelete,
 	StyleTag:                       StyleKeyword,
 	StyleAttribute:                 StyleType,
 	StyleLabel:                     StyleKeyword,

@@ -22,9 +22,10 @@ type Action struct {
 	// Description は、操作の説明文である。同じ ID の行が複数あれば、表の最初の行の説明文である。
 	Description string
 
-	takesChar, takesChar2 bool
-	next                  editcmd.Mode
-	line                  string // Binding.LineDescription に入れる説明文
+	takesChar bool
+	surrounds int // Binding.Surrounds に入れる数
+	next      editcmd.Mode
+	line      string // Binding.LineDescription に入れる説明文
 }
 
 // Actions は、設定の keymap の右辺に書ける本体の操作を、ID の一覧の順（本体の操作の表の順、提供者へ振り分ける操作の表の順）に返す。
@@ -52,7 +53,7 @@ func Actions() []Action {
 			if modes == 0 {
 				modes = defaultModes[t.kind]
 			}
-			add(Action{ID: s.id, Kind: t.kind, Modes: modes, Description: s.desc, takesChar: s.takesChar, takesChar2: s.takesChar2, next: s.next, line: s.line})
+			add(Action{ID: s.id, Kind: t.kind, Modes: modes, Description: s.desc, takesChar: s.takesChar, surrounds: s.surrounds, next: s.next, line: s.line})
 		}
 	}
 	for _, ss := range [][]providerSpec{providerKeys, previewKeys, viewChildKeys} {
@@ -96,7 +97,7 @@ func UserBinding(mode MapMode, keys []editcmd.Key, id string) (Binding, error) {
 		}
 		b := Binding{
 			Kind: a.Kind, Modes: mode, Keys: slices.Clone(keys), Ref: editcmd.Ref{ID: a.ID},
-			TakesChar: a.takesChar, TakesSecondChar: a.takesChar2, NextMode: a.next, Description: a.Description, LineDescription: a.line, User: true,
+			TakesChar: a.takesChar, Surrounds: a.surrounds, NextMode: a.next, Description: a.Description, LineDescription: a.line, User: true,
 		}
 		if a.Provider {
 			b.Ref.Extension = ProviderExtension

@@ -294,7 +294,11 @@ func (s *State) visualRight(cmd editcmd.Command) error {
 //
 // 拡張機能のテキストオブジェクトには、今の選択（extSelection）も渡す。
 // 拡張機能が選択を置き換えると答えたら（target.Span.ReplaceSelection。tree-sitter の an と in）、選択を範囲そのものにする（replaceSelection）。
+// 囲みのテキストオブジェクト（is、as、ib、ab）も、選択を範囲そのものにする（visualSurround）。
 func (s *State) visualTextObject(cmd editcmd.Command) error {
+	if _, ok := surroundObjects[cmd.Target.Ref.ID]; ok && cmd.Target.Ref.Builtin() {
+		return s.visualSurround(cmd)
+	}
 	from := s.clampPos(s.visual.head) // バッファの外を指していても読まない（Selection の doc）
 	extend := s.visual.head != s.visual.anchor
 	var noMore error
@@ -523,6 +527,10 @@ func (s *State) visualOperator(cmd editcmd.Command) error {
 	err := s.change(cmd, func() error { return s.regionOperator(cmd, rg) })
 	if isYank(cmd.Operator) && err == nil {
 		// FR-129: ヤンクはテキストを変えないので、y を押したときの位置はそのまま残っている。
+		s.setCursorNormal(cursor)
+	}
+	if err != nil && surroundOperators[cmd.Operator.ID] && cmd.Operator.Builtin() {
+		// 両端に囲みが無いなどで失敗した囲みの操作は、何も変えていないので、カーソルも打ったときの位置に残す（vim-sandwich と同じ。FR-484）。
 		s.setCursorNormal(cursor)
 	}
 	if keep && err == nil {

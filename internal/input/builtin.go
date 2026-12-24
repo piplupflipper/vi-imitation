@@ -13,10 +13,10 @@ type spec struct {
 	keys      string // editcmd.ParseKeysLeader の表記。<Leader> を含んでよい（builtinKeymap）
 	id        string
 	takesChar bool
-	// takesChar2 は、操作が 2 つ目の文字の引数を取るかである（Binding.TakesSecondChar）。
-	takesChar2 bool
-	next       editcmd.Mode // 実行の後のモード
-	modes      MapMode      // 有効なモード。0 なら種類ごとの既定（defaultModes）
+	// surrounds は、囲みの文字を取る数である（Binding.Surrounds）。
+	surrounds int
+	next      editcmd.Mode // 実行の後のモード
+	modes     MapMode      // 有効なモード。0 なら種類ごとの既定（defaultModes）
 	// desc は、キーの一覧（FR-90）に出す説明文である（Binding.Description）。
 	desc string
 	// line は、オペレーターを重ねて行を対象にするキー（dd）の説明文である（Binding.LineDescription）。
@@ -103,16 +103,22 @@ var (
 		{keys: "gc", id: "comment", desc: "行のコメントを切り替える", line: "行のコメントを切り替える"},
 		{keys: "<C-_>", id: "comment", modes: MapVisual, desc: "選んだ行のコメントを切り替える（gc）"},
 		{keys: "<C-/>", id: "comment", modes: MapVisual, desc: "選んだ行のコメントを切り替える（gc）"},
-		// 囲みを足す（vim-sandwich の sa。FR-73、基本設計 4.8）。対象の後に囲みの文字を 1 つ取る。
-		// 囲みのキーはノーマルモードだけに置く。ビジュアルモードの s は、選択を消して入力するオペレーターのまま残す。
-		{keys: "sa", id: "surround-add", takesChar: true, modes: MapNormal, desc: "対象を {文字} で囲む（sa{対象}{文字}）", line: "行を、続けて打つ {文字} で囲む"},
+		// 囲みを足す（vim-sandwich の sa。FR-73、FR-484、基本設計 4.8）。対象の後に囲みの文字を、sa の前の回数の数だけ取る（FR-487）。
+		// ビジュアルモードの s は、囲みの操作の接頭辞にした（要件定義 1.1）。選択を消して入力する操作は c にある。
+		// req: FR-484, FR-487
+		{keys: "sa", id: "surround-add", surrounds: SurroundsByCount, modes: MapNormal | MapVisual, desc: "対象を {文字} で囲む（sa{対象}{文字}）", line: "行を、続けて打つ {文字} で囲む"},
+		// ビジュアルモードの sd と sr は、選択の両端にある囲みを対象にする（FR-484）。カーソルを含む囲みを探すノーマルモードの sd と sr
+		// （操作の表）とは対象の決め方と取る文字の数が違うので、ID を分ける。
+		// req: FR-484
+		{keys: "sd", id: "surround-delete-edges", modes: MapVisual, desc: "選択の両端の囲みを消す"},
+		{keys: "sr", id: "surround-replace-edges", surrounds: SurroundsByCount, modes: MapVisual, desc: "選択の両端の囲みを {文字} の囲みに替える（sr{文字}）"},
 		// > と < は、ビジュアルモードだけのオペレーターである。ノーマルモードの > と < は、モーションを待たずに
 		// 行をずらす操作（操作の表の indent-line と dedent-line。FR-76、要件定義 1.1）にする。
 		{keys: ">", id: "indent", modes: MapVisual, desc: "選んだ行を右へずらす（選択は残す）"},
 		{keys: "<", id: "dedent", modes: MapVisual, desc: "選んだ行を左へずらす（選択は残す）"},
-		// ビジュアルモードだけの別名。x は d、s は c に当たる。~、u、U は選択の大文字と小文字を変える。
+		// ビジュアルモードだけの別名。x は d に当たる。~、u、U は選択の大文字と小文字を変える。
+		// Vim の v_s（c と同じ）は、囲みの操作の接頭辞にしたので無い。
 		{keys: "x", id: "delete", modes: MapVisual, desc: "選択を消す"},
-		{keys: "s", id: "change", next: editcmd.ModeInsert, modes: MapVisual, desc: "選択を消して入力する"},
 		{keys: "~", id: "toggle-case", modes: MapVisual, desc: "選択の大文字と小文字を入れ替える"},
 		{keys: "u", id: "lowercase", modes: MapVisual, desc: "選択を小文字にする"},
 		{keys: "U", id: "uppercase", modes: MapVisual, desc: "選択を大文字にする"},
@@ -145,13 +151,12 @@ var (
 		{keys: `a"`, id: "a-double-quote", desc: `"…" の全体`},
 		{keys: "i'", id: "inner-single-quote", desc: "'…' の中"},
 		{keys: "a'", id: "a-single-quote", desc: "'…' の全体"},
-		// 括弧のテキストオブジェクトは、Vim と同じく閉じ括弧と b、B の別名を持つ。
+		// 括弧のテキストオブジェクトは、Vim と同じく閉じ括弧と B の別名を持つ。
+		// ib と ab は、(…) でなく、最も近い囲みを選ぶ（下の inner-surround-auto。FR-486）。
 		{keys: "i(", id: "inner-paren", desc: "(…) の中"},
 		{keys: "i)", id: "inner-paren", desc: "(…) の中"},
-		{keys: "ib", id: "inner-paren", desc: "(…) の中"},
 		{keys: "a(", id: "a-paren", desc: "(…) の全体"},
 		{keys: "a)", id: "a-paren", desc: "(…) の全体"},
-		{keys: "ab", id: "a-paren", desc: "(…) の全体"},
 		{keys: "i[", id: "inner-bracket", desc: "[…] の中"},
 		{keys: "i]", id: "inner-bracket", desc: "[…] の中"},
 		{keys: "a[", id: "a-bracket", desc: "[…] の全体"},
@@ -162,6 +167,12 @@ var (
 		{keys: "a{", id: "a-brace", desc: "{…} の全体"},
 		{keys: "a}", id: "a-brace", desc: "{…} の全体"},
 		{keys: "aB", id: "a-brace", desc: "{…} の全体"},
+		// 囲み（vim-sandwich の ib、ab、is、as。FR-486、基本設計 4.8）。
+		// req: FR-486
+		{keys: "ib", id: "inner-surround-auto", desc: "最も近い囲み（括弧か引用符）の中"},
+		{keys: "ab", id: "a-surround-auto", desc: "最も近い囲み（括弧か引用符）の全体"},
+		{keys: "is", id: "inner-surround", surrounds: 1, desc: "{文字} の囲みの中"},
+		{keys: "as", id: "a-surround", surrounds: 1, desc: "{文字} の囲みの全体"},
 		{keys: "ip", id: "inner-paragraph", desc: "段落"},
 		{keys: "ap", id: "a-paragraph", desc: "段落と後ろの空行"},
 		// カーソルの行を含む、続くコメントの行（Neovim 0.12.5 のオペレーターの後の gc。FR-169）。
@@ -197,8 +208,13 @@ var (
 		{keys: ">", id: "indent-line", desc: "行を右へずらす（>>。回数は行数）"},
 		{keys: "<", id: "dedent-line", desc: "行を左へずらす（<<。回数は行数）"},
 		// 囲みを消す（sd{文字}）と替える（sr{前の文字}{後の文字}）。vim-sandwich の sd と sr に当たる（FR-74、FR-75、基本設計 4.8）。
-		{keys: "sd", id: "surround-delete", takesChar: true, desc: "{文字} の囲みを消す（sd{文字}）"},
-		{keys: "sr", id: "surround-replace", takesChar: true, takesChar2: true, desc: "囲みを替える（sr{前の文字}{後の文字}）"},
+		// sdb と srb は、囲みの文字を指定せずに、最も近い囲みを対象にする（FR-485）。sd と sr の後の b も同じ意味にしてある
+		// （internal/command の surroundReady）ので、sd の後に時間を置いて b を打っても、設定で sd を別のキーに割り当てても、同じになる。
+		{keys: "sd", id: "surround-delete", surrounds: 1, desc: "{文字} の囲みを消す（sd{文字}）"},
+		{keys: "sr", id: "surround-replace", surrounds: 2, desc: "囲みを替える（sr{前の文字}{後の文字}）"},
+		// req: FR-485
+		{keys: "sdb", id: "surround-delete-auto", desc: "最も近い囲みを消す"},
+		{keys: "srb", id: "surround-replace-auto", surrounds: 1, desc: "最も近い囲みを {文字} の囲みに替える（srb{文字}）"},
 		// gcc は、Neovim 0.12.5 と同じく gc の後の行単位の対象（回数は行数）に当たる省略形にする（FR-169）。
 		// gc（オペレーター）と gcc の両方があるので、gc の後は次のキーを待つ（Parser の説明。Neovim の gc と gcc の割り当てと同じ）。
 		// <C-_> と <C-/> は、オーナーの nvim の割り当て（ノーマルモードでは gcc）に合わせた。
@@ -703,7 +719,7 @@ func builtinKeymap(leader []editcmd.Key) (m *Keymap, errs []error) {
 					Keys:            keys,
 					Ref:             editcmd.Ref{ID: s.id},
 					TakesChar:       s.takesChar,
-					TakesSecondChar: s.takesChar2,
+					Surrounds:       s.surrounds,
 					NextMode:        s.next,
 					Description:     s.desc,
 					LineDescription: s.line,
