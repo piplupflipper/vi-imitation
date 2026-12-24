@@ -25,7 +25,7 @@ import (
 // 補完の状態と規則（問い合わせるか閉じるか、答えの当て方と捨て方、絞り込み、選んだ候補を保つこと、キーの振り分け、候補を入れる
 // キーの列）は internal/complete にあり、ここは入力の先（バッファのカーソルの行）と問い合わせの先（カーソルのあるバッファの
 // ファイルの種類で ext.OpCompletion を名乗った提供者の completion/request）を当てる。書き足すテキストと入力の行の組の補完
-// （consolecomplete.go。FR-297）と同じ規則を使い、違う点（基本設計 6.3 の 2/2 の「REPL とバッファの違い」）は insertCompleteOptions と、
+// （consolecomplete.go。FR-297）と同じ規則を使い、違う点（基本設計 6.3 の「補完の処理の分担」）は insertCompleteOptions と、
 // このファイルの部品で分ける。
 //
 // 補完の状態は client ごとに持つ（viewFields.icomp。コマンドラインの補完の wild と同じ）。
@@ -39,7 +39,7 @@ import (
 // マクロとドットリピートには、補完のキーを記録せず、候補を入れたキーを入れた文字列のキーの列として記録する
 // （command.State.SubstituteKey）。再生では問い合わせず、一覧を出さず、記録した文字列を入れる。
 
-// insertCompleteOptions は、バッファのインサートモードの補完の規則である（基本設計 6.3 の 2/2 の「REPL とバッファの違い」のバッファの列）。
+// insertCompleteOptions は、バッファのインサートモードの補完の規則である（基本設計 6.3 の「補完の処理の分担」のバッファの列）。
 // 答えを待つ間の <C-e> は元のキーとして働かせ、一覧を出している間の <C-@> は説明のキー、答えを当てたときは打った語で絞り込み、
 // 照合は ext.MatchCompletion（絞り込みの文字列）、同じ候補の判定は名前、補足、入れる文字列である。
 var insertCompleteOptions = complete.Options{
@@ -631,7 +631,7 @@ func (e *Editor) acceptInsertCompletion(ic *insertCompletion, bs *bufferState) {
 	ic.dropResolves()
 }
 
-// completionInsertText は、候補の入れる文字列から、改行とタブ文字の他の制御文字を捨てる（基本設計 6.3 の 2/2 の「REPL とバッファの違い」）。
+// completionInsertText は、候補の入れる文字列から、改行とタブ文字の他の制御文字を捨てる（基本設計 6.3 の「補完の処理の分担」）。
 func completionInsertText(s string) string {
 	if strings.IndexFunc(s, func(r rune) bool { return r != '\n' && r != '\t' && unicode.IsControl(r) }) < 0 {
 		return s

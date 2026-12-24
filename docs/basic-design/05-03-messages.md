@@ -588,7 +588,7 @@ result は、`ok` と候補の列 `items` である（`ext.ConsoleCompleteResult
 | `buffer/create` | `title`、`text`、省ける `fileType`、省ける `writable` | `buffer`、`version` | ファイルを持たないバッファを作り、どのタブにもしない |
 | `buffer/update` | `buffer`、`text`、省ける `title`、省ける `fileType` | `version` | 作ったバッファの中身、名前、ファイルの種類の置き換え |
 | `buffer/dispose` | `buffer` | 無し | 作ったバッファを閉じる |
-| `diff/start` | `a`（見比べの左の側）、`b` のバッファの番号、省ける `wait` | `split`（ペインを分割したか） | 見比べを始める（基本設計 6.8「diff」の「拡張機能からの見比べ」の行） |
+| `diff/start` | `a`（見比べの左の側）、`b` のバッファの番号、省ける `wait` | `split`（ペインを分割したか） | 見比べを始める（基本設計 6.8「diff」） |
 
 `buffer/create` の `title` は、タブの行と `:ls` に出す名前で、空にできない。
 `text` は、末尾の改行を含めない中身である。
@@ -1021,7 +1021,7 @@ git の hunk の `[start, start+count)` を、そのまま渡せる。
 - CSS の `color: #ffffff;` は、背景は `#ffffff` で塗られるが、文字が、色コードの拡張機能の付けた黒でなく tree-sitter の構文の色になり、白の背景の上で読みにくかった。同梱の iceberg で、`#` は `#c6c8d1`、`ffffff` は `#89b8c2` だった
 - Lua の `"#ffff00"` と `"yellow"` も、背景は `#ffff00` で塗られ、文字が文字列の構文の色（`#89b8c2`）になった
 
-`priority` が無いと、本体は拡張機能ごとの一覧を拡張機能の ID の順に重ねる（`internal/editor` の `decoSources`）。
+`priority` が無いと、本体は拡張機能ごとの一覧を拡張機能の ID の順に重ねる（`internal/editor` の `bufferState.composeDecorations`）。
 `colorizer` の上に `treesitter` が重なり、拡張機能の側では順を決められない。
 
 | 向き | メソッド | 種類 | 内容 | 関係する要件 |
@@ -1240,7 +1240,7 @@ JSON が本体の受信の上限を超えるときは、`SetConceals` と同じ�
 MR のレビューの拡張機能（別のリポジトリの mrreview-vi）が、変更ファイルの木を見比べの左に出し続けるために使う。
 メッセージの形は、0.34.0 と 0.35.0 で同じである。
 
-左のペインは、`:diffsplit` と `diff/start` で比べる元のペインを左に開くのと同じ、`internal/mux` の向き `mux.Left` で開く（基本設計 6.8「diff」の「拡張機能からの見比べ」の行）。
+左のペインは、`:diffsplit` と `diff/start` で比べる元のペインを左に開くのと同じ、`internal/mux` の向き `mux.Left` で開く（基本設計 6.8「diff」）。
 
 - tmux は、`split-window -h -b` で開く
 - herdr は、右に開いてから `pane.swap` で入れ替える
@@ -1267,7 +1267,7 @@ mrreview-vi は、変更ファイルの木を `pane/open` で左に開いた直�
 `wait` が無い `pane/open` は、分割を頼む前に応答するので、2 つの分割が端末多重化ソフトの上で混ざりうる。
 herdr の左の分割は、3 回の呼び出しである。
 
-名前と形は、`diff/start` の `wait`（#447、基本設計 6.8「diff」の「拡張機能からの見比べ」の行）と同じである。
+名前と形は、`diff/start` の `wait`（#447、基本設計 6.8「diff」）と同じである。
 `wait` が真なら、`internal/editor` は、`Config.OpenPane`（`internal/server` の `openPane`）が戻ってから、イベントループで応答する。
 `openPane` が戻る時点は、次のとおりである。
 
@@ -2041,7 +2041,7 @@ tree-sitter の拡張機能（#766）が、文書の全体の複数行のまと�
 - `version` の扱い
 - 拡張機能が止まったら消す
 
-編集に合わせたずらし方は、折り返さない塊の規則に 2 つを足したものである（基本設計 6.7「折りたたみ」の「ずらし方と版の番号」の行）。
+編集に合わせたずらし方は、折り返さない塊の規則に 2 つを足したものである（基本設計 6.7「折りたたみ」の「ずらし方とバージョン番号」の行）。
 
 範囲は、次の決まりをすべて満たす。
 

@@ -256,7 +256,7 @@ func TestInputsLaunchJSON(t *testing.T) {
 		t.Errorf("2nd input/ask = %+v", q)
 	}
 	h.inputAnswers <- ext.InputAskResult{Value: "5678"}
-	// ${input:…} の値は文字列のまま送る（数に直すかは基本設計 10 章の未決）。
+	// ${input:…} の値は文字列のまま送る（基本設計 6.4 の「値の型」）。
 	if args := h.waitArgs("launch"); args["program"] != "/lj" || args["port"] != "5678" {
 		t.Errorf("launch args = %v", args)
 	}

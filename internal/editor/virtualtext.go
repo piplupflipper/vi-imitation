@@ -150,7 +150,7 @@ func (bs *bufferState) clearVirtualTexts() {
 }
 
 // setVirtLayers は、拡張機能ごとの VirtualLayer を、拡張機能の ID の順に並べて virtView にする。同じ位置のものは ID の順、
-// 同じ拡張機能の中では一覧の順に描く（decoSources と同じ並べ方）。仮想テキストが無くなれば virtView を nil にする。
+// 同じ拡張機能の中では一覧の順に描く（composeDecorations と同じ並べ方）。仮想テキストが無くなれば virtView を nil にする。
 // インサートモードの窓では描かない一覧（virtHide）があれば、それを除いた並びを virtInsert にする（hidemode.go。FR-382）。
 // 2 つの表は同じ VirtualLayer を指すので、編集でずらすのは 1 回で済む（shiftAllVirtualTexts）。
 func (bs *bufferState) setVirtLayers() {

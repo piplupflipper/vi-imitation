@@ -626,7 +626,7 @@ func (x *extQuery) invokeResult(ref editcmd.Ref, method string, params any, b *b
 // 同じバッファの中の移動はすぐに行う（再生の次の操作の前に動かす）。
 // 別のバッファへ移るもの（Focus が true）は、再生中ならすぐに移り、command.ErrBufferSwitched を返す。
 // command.State は再生の残りを Result.Remaining に入れて止まり、handleResult が移った先のバッファで続ける
-// （Vim と同じく、マクロの残りのキーはカーソルのあるバッファへ入る。基本設計 6 章の冒頭の「transaction を適用した後に移動する」）。
+// （Vim と同じく、マクロの残りのキーはカーソルのあるバッファへ入る。基本設計 6.7 の「transaction を適用した後に、open のとおりに移動する」）。
 // 再生中でなければ、Feed が戻ってから移る。
 func (e *Editor) openFromCommand(extID string, bs *bufferState, p ext.EditorOpenParams, replaying bool) error {
 	if p.Peek {

@@ -227,7 +227,7 @@ func (d *debugger) candidates(inv invocation, workDir string) (out []candidate, 
 
 // workspaceFolder は、設定の構成と 1 組の設定の構成の ${workspaceFolder} を決める。
 // バッファのファイル（無ければ作業ディレクトリ）の Git の根（ext/project の GitRoot）で、Git の作業ツリーの外なら
-// 操作中の client の作業ディレクトリにする（仮。基本設計 10 章の未決を、この形に決めた）。
+// 操作中の client の作業ディレクトリにする（基本設計 6.4）。
 func workspaceFolder(inv invocation, workDir string) string {
 	start := inv.file
 	if start == "" {

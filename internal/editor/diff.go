@@ -28,7 +28,7 @@ import (
 // :diffthis は、Vim と同じく 2 つのタブで打つと、その 2 つを見比べ始める。
 // :diffoff は、カーソルのあるタブの組を終える。どちらかのバッファを閉じても終わる。
 // 拡張機能は、diff/start で 2 つのバッファの見比べを始めさせる（diffstart.go）。
-// 端末多重化ソフトの外（FR-60）では編集の client が 1 つなので、:diffsplit は誤りにする（基本設計 10 章の仮）。
+// 端末多重化ソフトの外（FR-60）では編集の client が 1 つなので、:diffsplit は誤りにする（基本設計 6.8）。
 //
 // # 差分の計算
 //
@@ -449,7 +449,7 @@ func (e *Editor) diffCommand(bs *bufferState, a ex.Action) error {
 	return fmt.Errorf("未知の見比べの操作 %d", a.Diff)
 }
 
-// errOutsideMux は、端末多重化ソフトの外で見比べを始めようとしたことを表す（基本設計 6.8、10 章の仮）。
+// errOutsideMux は、端末多重化ソフトの外で見比べを始めようとしたことを表す（基本設計 6.8）。
 var errOutsideMux = errors.New("端末多重化ソフト（tmux、herdr）の外では見比べを使えません（見比べには 2 つ目の編集の client が要ります）")
 
 // errDiffInPopup は、:terminal.popup のポップアップの中の client（ClientInfo.InPopup）で、ペインを分ける見比べか、
