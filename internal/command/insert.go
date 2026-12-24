@@ -140,6 +140,10 @@ func (s *State) insertKey(k editcmd.Key) {
 			// 操作の経路へ進む。マウスの出来事（FR-184）も、ほかの特殊キーと同じく操作の表を引く。
 		}
 	}
+	if in, ok := verbatimInput(k); ok {
+		s.insertInputs([]editcmd.InsertInput{in})
+		return
+	}
 	ref, ok := s.parser.InsertAction(k)
 	if ok && isKeymapCommand(ref) {
 		// 設定の keymap に書いた Ex コマンド（FR-154）。インサートモードのまま、入力を区切らずに実行する。
@@ -405,6 +409,10 @@ func (s *State) inputApplies(in editcmd.InsertInput) bool {
 // typeInput は、入力の記録の 1 件をカーソルの位置に行う。同時の入力（FR-141）の間は、すべての位置に行う（typeAtSites）。
 // 各位置で行う編集は inputEdit が決める。
 func (s *State) typeInput(in editcmd.InsertInput) error {
+	if in.Op == editcmd.InsertBack || in.Op == editcmd.InsertForward {
+		s.shiftInput(in.Op)
+		return nil
+	}
 	if len(s.insert.others) > 0 {
 		if done, err := s.typeAtSites(in); done {
 			return err
@@ -610,6 +618,8 @@ func (s *State) inputEdit(in editcmd.InsertInput, c buffer.Position) (ed buffer.
 			return buffer.Edit{}, c, false
 		}
 		return buffer.Edit{Range: buffer.Range{Start: from, End: c}}, from, true
+	case editcmd.InsertBack, editcmd.InsertForward:
+		// 編集をしない。カーソルは typeInput が動かす（shiftInput）。
 	}
 	return buffer.Edit{}, c, false
 }

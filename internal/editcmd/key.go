@@ -183,6 +183,26 @@ const (
 	ModClick4 Mod = 3 << modClicksShift
 )
 
+// ModVerbatim は、スニペットの本文の挿入と入力位置の移動をマクロに記録するキーの印である（FR-494、FR-495）。端末からは届かない。
+// 印の付いたキーは、インサートモードで、設定のキーマップと字下げの設定に依らず、いつも同じに働く（internal/command の verbatimKey）。
+//
+//   - <V-CR> と <V-Tab> は、改行とタブ文字をそのまま入れる（自動インデントと字下げの幅を当てない）
+//   - <V-BS> と <V-Del> は、カーソルの前と後ろの 1 符号位置を消す
+//   - <V-Left> と <V-Right> は、行をまたいで 1 文字動く（改行も 1 文字）。入力を区切らないので、アンドゥの単位もドットリピートの記録も続く
+//
+// 印の無い <CR>、<Tab>、<Left> で記録すると、再生が自動インデントを重ね、アンドゥの単位と記録を分ける。
+// 修飾キーではないので、ほかのキーには付けない（ParseKeys も受け付けない）。表記の V は、Vim の「verbatim」（<C-v>）から採った。
+const ModVerbatim Mod = 1 << 5
+
+// verbatimCodes は、ModVerbatim を付けられるキーの種類である。
+var verbatimCodes = []Code{CodeEnter, CodeTab, CodeBackspace, CodeDelete, CodeLeft, CodeRight}
+
+// Verbatim は、種類 c のキーに ModVerbatim を付けたものを返す。c は CanVerbatim が真のものである。
+func Verbatim(c Code) Key { return Key{Code: c, Mod: ModVerbatim} }
+
+// CanVerbatim は、種類 c のキーに ModVerbatim を付けられるかを返す。
+func CanVerbatim(c Code) bool { return slices.Contains(verbatimCodes, c) }
+
 // Key は、1 回のキー入力を表す。
 // 端末ライブラリに依存しない値で、比較（==）とマップのキーに使える。
 // 比較の前に Normalize で正規化しておく（ParseKeys と Rune、Special が返す値は正規化済み）。
@@ -258,6 +278,9 @@ func (k Key) String() string {
 	}
 	if k.Mod&ModShift != 0 {
 		b.WriteString("S-")
+	}
+	if k.Mod&ModVerbatim != 0 {
+		b.WriteString("V-")
 	}
 	if n := k.Clicks(); n > 1 {
 		fmt.Fprintf(&b, "%d-", n)
@@ -357,6 +380,9 @@ func parseAngle(rs []rune) (k Key, n int, err error) {
 	for c, cn := range codeNames {
 		if strings.EqualFold(name, cn) {
 			k := Key{Code: c, Mod: mod}
+			if mod&ModVerbatim != 0 && (mod != ModVerbatim || !CanVerbatim(c)) {
+				return Key{}, 0, fmt.Errorf("V- は、ほかの修飾キーの無い <V-CR>、<V-Tab>、<V-BS>、<V-Del>、<V-Left>、<V-Right> にだけ付けられる: %s", raw)
+			}
 			if clicks > 1 {
 				if !k.IsMousePress() {
 					return Key{}, 0, fmt.Errorf("クリックの回数は、ボタンを押したことのキーにだけ付けられる: %s", raw)
@@ -368,6 +394,9 @@ func parseAngle(rs []rune) (k Key, n int, err error) {
 	}
 	if clicks > 1 {
 		return Key{}, 0, fmt.Errorf("クリックの回数は、ボタンを押したことのキーにだけ付けられる: %s", raw)
+	}
+	if mod&ModVerbatim != 0 {
+		return Key{}, 0, fmt.Errorf("知らないキーの名前 %s（ただの < は <lt> と書く）", raw)
 	}
 	for r, rn := range runeNames {
 		if strings.EqualFold(name, rn) {
@@ -388,6 +417,8 @@ func modOf(r rune) (Mod, bool) {
 		return ModAlt, true
 	case 'S', 's':
 		return ModShift, true
+	case 'V', 'v':
+		return ModVerbatim, true
 	}
 	return 0, false
 }

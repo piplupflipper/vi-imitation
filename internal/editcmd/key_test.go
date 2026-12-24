@@ -53,6 +53,10 @@ func TestParseKeys(t *testing.T) {
 		{in: "<2-LeftMouse><3-leftmouse><S-4-RightMouse>", want: []Key{
 			{Code: CodeLeftMouse, Mod: ModClick2}, {Code: CodeLeftMouse, Mod: ModClick3}, {Code: CodeRightMouse, Mod: ModShift | ModClick4},
 		}, str: "<2-LeftMouse><3-LeftMouse><S-4-RightMouse>"},
+		// スニペットの挿入と移動の記録のキー（FR-494）。
+		{in: "<V-CR><v-tab><V-BS><V-Del><V-Left><V-Right>", want: []Key{
+			Verbatim(CodeEnter), Verbatim(CodeTab), Verbatim(CodeBackspace), Verbatim(CodeDelete), Verbatim(CodeLeft), Verbatim(CodeRight),
+		}, str: "<V-CR><V-Tab><V-BS><V-Del><V-Left><V-Right>"},
 		{in: "<2-C-MiddleMouse>", want: []Key{{Code: CodeMiddleMouse, Mod: ModCtrl | ModClick2}}, str: "<C-2-MiddleMouse>"},
 	}
 	for _, tt := range tests {
@@ -78,7 +82,7 @@ func TestParseKeys(t *testing.T) {
 }
 
 func TestParseKeysError(t *testing.T) {
-	for _, in := range []string{"<x>", "<Foo>", "a<Spcae>", "<Q-x>", "<>", "<C-Foo>", "<F0>", "<F21>", "<2-a>", "<2-LeftDrag>", "<3-Esc>"} {
+	for _, in := range []string{"<x>", "<Foo>", "a<Spcae>", "<Q-x>", "<>", "<C-Foo>", "<F0>", "<F21>", "<2-a>", "<2-LeftDrag>", "<3-Esc>", "<V-x>", "<V-lt>", "<V-Up>", "<C-V-Left>"} {
 		if keys, err := ParseKeys(in); err == nil {
 			t.Errorf("ParseKeys(%q) = %+v, want エラー", in, keys)
 		}

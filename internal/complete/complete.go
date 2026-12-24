@@ -41,6 +41,8 @@ type Item struct {
 	// ext.CompletionItem を引く。PR #681 のレビューの推奨 2）。このパッケージは読まず、Apply で受けた値をそのまま
 	// Menu、Accept、Selected で返す。REPL は使わない。
 	Index int
+	// Local は、Options.Local が返した候補であることである（FR-492）。State が立てる。Index は、Options.Local が決めた値である。
+	Local bool
 }
 
 // InsertText は、入れる文字列を返す。
@@ -88,6 +90,10 @@ type Options struct {
 	Match func(it *Item, typed string) (ok, prefix bool)
 	// Same は、選んでいた候補 a と、絞り込み直した後か次の答えの候補 b が同じ候補かを返す。nil なら SameLabelText である。
 	Same func(a, b *Item) bool
+	// Local は、問い合わせずに本体の中だけで決まる候補（スニペット。FR-492）を、今の中身 text とカーソル at について返す。
+	// 一覧を絞り込み直すたびに呼び、答えの候補と 1 つの一覧にまとめる（refresh）。返す候補の範囲は text の中の位置で、終わりはカーソルである。
+	// invoked は、補完のキーで求めた（Invoke）ときの中身のままであることで、打った語が無くても候補を返してよい。nil なら持たない。
+	Local func(text string, at int, invoked bool) []Item
 }
 
 // State は、1 つの入力の先（REPL では組ごと、バッファでは client ごと）の補完の状態である。New で作る。
@@ -107,7 +113,11 @@ type State struct {
 	base       string
 	baseAt     int
 	incomplete bool
-	// shown は、今の中身（text と at）に合わせて絞り込んだ候補の、items の添字である。selected は shown の添字（-1 なら選んでいない）である。
+	// local は、今の中身（text と at）についての Options.Local の候補である。invoked は、補完のキーで求めたときの中身のままであることである。
+	local   []Item
+	invoked bool
+	// shown は、今の中身（text と at）に合わせて絞り込んだ候補の、items の後ろに local を続けた並びの添字である（item）。
+	// selected は shown の添字（-1 なら選んでいない）である。
 	shown    []int
 	text     string
 	at       int
@@ -162,7 +172,43 @@ func (s *State) DropPending() {
 // Close は、一覧を閉じ、答えを待っている問い合わせを取り消す。
 func (s *State) Close() {
 	s.DropPending()
-	s.items, s.shown, s.selected = nil, nil, -1
+	s.items, s.local, s.shown, s.selected, s.invoked = nil, nil, nil, -1, false
+}
+
+// Invoke は、補完のキーで求めたことを受けて、中身 text とカーソル at の Options.Local の候補を出す（FR-492）。中身が変わるまでは、
+// 打った語が無くても候補を出す。呼び出し側は、問い合わせの先があれば、続けて Request を呼ぶ。
+//
+// req: FR-492
+func (s *State) Invoke(text string, at int) {
+	if s.opts.Local == nil {
+		return
+	}
+	s.invoked = true
+	s.last, s.lastAt = text, at
+	s.refresh(text, at, nil)
+}
+
+// DropAnswer は、問い合わせが失敗したことを受けて、答えの候補を捨て、Options.Local の候補だけを出し続ける（FR-492）。
+// Options.Local の候補が無ければ、Close と同じである。
+//
+// req: FR-492
+func (s *State) DropAnswer() {
+	if len(s.local) == 0 {
+		s.Close()
+		return
+	}
+	s.DropPending()
+	keep := s.selectedItem()
+	s.items, s.incomplete = nil, false
+	s.refresh(s.text, s.at, keep)
+}
+
+// item は、items の後ろに local を続けた並びの i 番目の候補を返す。
+func (s *State) item(i int) *Item {
+	if i < len(s.items) {
+		return &s.items[i]
+	}
+	return &s.local[i-len(s.items)]
 }
 
 // Reset は、入力の先が中身を替えた（REPL の履歴をたどった、送って空にした）ことを受けて、一覧を閉じ、中身 text とカーソル at を
@@ -213,8 +259,20 @@ func (s *State) Apply(text string, at int, items []Item, incomplete bool) {
 // 候補を先にして出す。ほかの変わり方なら、一覧を閉じる。
 // 選んでいた候補 keep（nil なら選んでいない）と同じ候補（Options.Same）が出す候補にあれば、それを選び、無ければ選んでいない状態に戻す
 // （blink.cmp の completion/list.lua の、利用者が選んだ候補が新しい一覧にもあれば選び直す形。PR #428 のレビューの必須 2）。
+//
+// Options.Local の候補は、答えの候補の後ろに続ける。前方一致のものを先にすることは、2 つを合わせた並びで行う（FR-492）。
 func (s *State) refresh(text string, at int, keep *Item) {
-	var shown []int
+	var shown, rest []int
+	add := func(i int, it *Item) {
+		ok, prefix := s.opts.Match(it, text[it.Start:at])
+		switch {
+		case !ok:
+		case prefix:
+			shown = append(shown, i)
+		default:
+			rest = append(rest, i)
+		}
+	}
 	switch {
 	case len(s.items) == 0:
 	case text == s.base && at == s.baseAt && !s.opts.FilterOnAnswer:
@@ -222,23 +280,26 @@ func (s *State) refresh(text string, at int, keep *Item) {
 			shown = append(shown, i)
 		}
 	case text == s.base && at == s.baseAt, typedAfter(s.base, s.baseAt, text, at):
-		var rest []int
 		for i := range s.items {
-			it := &s.items[i]
-			ok, prefix := s.opts.Match(it, text[it.Start:at])
-			switch {
-			case !ok:
-			case prefix:
-				shown = append(shown, i)
-			default:
-				rest = append(rest, i)
-			}
+			add(i, &s.items[i])
 		}
-		shown = append(shown, rest...)
 	}
+	s.local = nil
+	if s.opts.Local != nil {
+		s.local = s.opts.Local(text, at, s.invoked)
+		for i := range s.local {
+			s.local[i].Local = true
+			add(len(s.items)+i, &s.local[i])
+		}
+	}
+	shown = append(shown, rest...)
 	s.selected = -1
 	if keep != nil {
-		s.selected = slices.IndexFunc(shown, func(i int) bool { return s.opts.Same(keep, &s.items[i]) })
+		s.selected = slices.IndexFunc(shown, func(i int) bool { return s.opts.Same(keep, s.item(i)) })
+	}
+	if len(s.shown) == 0 && len(s.local) > 0 {
+		// 答えを待たずに一覧が出直した。前に出していた一覧と見分ける。
+		s.menuID++
 	}
 	s.shown, s.text, s.at = shown, text, at
 }
@@ -248,14 +309,14 @@ func (s *State) selectedItem() *Item {
 	if s.selected < 0 || s.selected >= len(s.shown) {
 		return nil
 	}
-	it := s.items[s.shown[s.selected]]
+	it := *s.item(s.shown[s.selected])
 	return &it
 }
 
-// Open は、答えを待っている問い合わせがあるか、答えの候補を持っている（一覧を閉じていない）かを返す。
+// Open は、答えを待っている問い合わせがあるか、候補を持っている（一覧を閉じていない）かを返す。
 // バッファの補完は、打つたびに問い合わせない設定（completion.auto が偽）で、<C-@> で始めた補完の続き（絞り込みと問い直し）かを
 // これで決める。
-func (s *State) Open() bool { return s.pending != 0 || len(s.items) > 0 }
+func (s *State) Open() bool { return s.pending != 0 || len(s.items) > 0 || len(s.local) > 0 }
 
 // Selected は、選んでいる候補を返す。選んでいなければ ok が false である。
 // バッファの補完は、選んだ時点で候補の解決（completion/resolve）を送るのに使う（基本設計 6.3 の 2/2 の「説明の表示」）。
@@ -302,12 +363,12 @@ type Menu struct {
 func (s *State) Menu() Menu {
 	m := Menu{ID: s.menuID, Selected: s.selected, Start: s.at}
 	for _, i := range s.shown {
-		it := s.items[i]
+		it := *s.item(i)
 		m.Items = append(m.Items, it)
 		m.Start = min(m.Start, it.Start)
 	}
 	if len(s.shown) > 0 {
-		m.Typed = s.text[s.items[s.shown[0]].Start:s.at]
+		m.Typed = s.text[s.item(s.shown[0]).Start:s.at]
 	}
 	return m
 }
@@ -392,7 +453,7 @@ func (s *State) Key(k editcmd.Key, menu bool) Action {
 func (s *State) choice() *Choice {
 	items := make([]string, len(s.shown))
 	for i, j := range s.shown {
-		items[i] = s.items[j].InsertText()
+		items[i] = s.item(j).InsertText()
 	}
 	return &Choice{Items: items, Shown: items, Orig: s.text, Selected: s.selected}
 }
@@ -414,10 +475,10 @@ type Pick struct {
 //
 // req: FR-297
 func (s *State) Accept() Pick {
-	it := s.items[s.shown[s.selected]]
+	it := *s.item(s.shown[s.selected])
 	text, at := s.text, s.at
 	start, end := it.Start, it.End
-	if end >= s.baseAt {
+	if !it.Local && end >= s.baseAt { // Options.Local の候補の範囲は、今の中身の位置である
 		end += at - s.baseAt
 	}
 	end = min(max(end, at), len(text))
@@ -481,7 +542,7 @@ type Trigger struct {
 func (s *State) AfterKey(text string, at int, active bool) (Follow, Trigger) {
 	if !active {
 		f := FollowNone
-		if s.pending != 0 || len(s.items) > 0 {
+		if s.Open() {
 			s.Close()
 			f = FollowClosed
 		}
@@ -498,6 +559,7 @@ func (s *State) AfterKey(text string, at int, active bool) (Follow, Trigger) {
 		s.Close()
 		return FollowClosed, Trigger{}
 	}
+	s.invoked = false
 	s.refresh(text, at, s.selectedItem())
 	if !isWordRune(r) {
 		return FollowRequest, Trigger{Kind: TriggerCharacter, Char: r}

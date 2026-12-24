@@ -74,7 +74,8 @@ import (
 //	  "commandAliases": { "tabedit": { "command": "tab.new", "min": 4 }, "tabnew": { "command": "tab.new" } },
 //	  "indent": { "useSpaces": true, "width": 4 },
 //	  "fileTypeOptions": { "go": { "indent": { "useSpaces": false } } },
-//	  "increment": { "words": [["true", "false"], ["yes", "no"]] }
+//	  "increment": { "words": [["true", "false"], ["yes", "no"]] },
+//	  "snippets": [{ "path": "~/snippets/html.json", "fileTypes": ["markdown"], "requireAngleBracket": true }]
 //	}
 //
 // 設定の表（internal/option）の項目は、点で区切った名前を入れ子のキーにして書き、Options に入る
@@ -208,6 +209,10 @@ type Config struct {
 	// 項目が無いか誤りなら nil で、既定の組（true と false）を使う。空の列は「語を切り替えない」である。使えない組は除いてある。
 	// editor.Config.IncrementWords にそのまま渡す。
 	IncrementWords [][]string
+	// Snippets は snippets の値で、スニペットの JSON ファイルと、それを使うファイルの種類の列である（FR-492）。
+	// 誤りのある項目は除いてある。ファイルの中身はここでは読まない。editor.Config.Snippets にそのまま渡し、
+	// 本体が最初の画面を描いた後に LoadSnippets で読む。
+	Snippets []SnippetSource
 
 	// pos は、見た目の設定の項目を書いた位置である（CheckAppearance）。
 	pos appearancePos
@@ -256,6 +261,7 @@ func Load(path string) (Config, []error) {
 var topLevelNames = []string{
 	"keymap", "leader", "fixendofline", "autoread", "checkIntervalMs", "fileTypes", "extensions", "registers", "readonlyPaths",
 	"colors", "colorscheme", "symbols", "icons", "statusline", "tabline", "elevateCommand", "commandAliases", "fileTypeOptions", "increment",
+	"snippets",
 }
 
 // TopLevelNames は、設定ファイルの最上位に書ける項目の名前のうち、設定の表（option.Defs）の項目でないものを返す。
@@ -337,6 +343,8 @@ func Parse(path string, data []byte) (Config, []error) {
 			cfg.FileTypeOptions = s.fileTypeOptions(m.value, option.Defs())
 		case "increment":
 			cfg.IncrementWords = s.increment(m.value)
+		case "snippets":
+			cfg.Snippets = s.snippets(m.value)
 		default:
 			// 上の項目でなければ、設定の表（option）の項目として読む。表の項目の名前の最上位の段は、上の項目と重ねない
 			// （icons だけは、表の項目 icons.show を icons が読む）。

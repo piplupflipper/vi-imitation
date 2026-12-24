@@ -158,6 +158,11 @@ const (
 	InsertTab
 	// InsertLineBreak は、インサートモードで打った <CR> である。行を分け、設定 indent.auto が true なら前の行の字下げを写す（FR-162）。
 	InsertLineBreak
+	// InsertBack と InsertForward は、カーソルを、行をまたいで 1 文字前と後ろへ動かす（<V-Left> と <V-Right>。改行も 1 文字に数える）。
+	// スニペットの入力位置の移動（FR-495）の記録で、カーソルキーと違って入力を区切らないので、ドットリピートは移動を挟んだ入力の全体を
+	// 繰り返す。動く数を文字で持つので、繰り返す位置の行の番号と列に依らない。
+	InsertBack
+	InsertForward
 )
 
 // InsertInput は、インサートモードの入力の記録の 1 件である。Op が InsertRune のときだけ Rune を使う。
