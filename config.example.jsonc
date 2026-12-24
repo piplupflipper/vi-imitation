@@ -215,6 +215,16 @@
   // 当たる。本体の既定も同じ）。signature を false にすると出さない。
   // 説明は docs/usage.md の「インサートモードの補完」にある
   "completion": { "enabled": true, "auto": true, "documentation": true, "documentationDelayMs": 200, "signature": true },
+  // インサートモードの補完の候補に、VS Code の形式のスニペットの JSON ファイルを加える（nvim の blink.cmp の snippets の候補に当たる）。
+  // ファイルは同梱していないので、手元にあるものを指す。次は nvim の lazy.nvim で入れた friendly-snippets の例で、使うときはコメントを外す
+  // （無いファイルを書くと、起動の後に設定の誤りとして知らせる）。requireAngleBracket を true にすると、< から打ったときだけ出す
+  // （Markdown の文章の中で、HTML のタグの名前と同じ語に候補が出ないようにする）。確定した後は <Tab> と <S-Tab> で入力位置を移る。
+  // 説明は docs/usage.md の「スニペット」にある
+  // "snippets": [
+  //   { "path": "~/.local/share/nvim/lazy/friendly-snippets/snippets/html.json", "fileTypes": ["html"] },
+  //   { "path": "~/.local/share/nvim/lazy/friendly-snippets/snippets/html.json", "fileTypes": ["markdown"], "requireAngleBracket": true },
+  //   { "path": "~/.local/share/nvim/lazy/friendly-snippets/snippets/markdown.json", "fileTypes": ["markdown"] },
+  // ],
 
   // 直前の検索のパターンに一致する範囲に色を付ける（:set hlsearch に当たる。本体の既定は Vim と同じく付けない）。
   // 色は :nohlsearch で次の検索まで消せる。<C-l> で消すには、keymap の normal に "<C-l>": { "command": "search.clearHighlight" } と書く

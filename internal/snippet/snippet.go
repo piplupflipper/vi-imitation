@@ -145,8 +145,9 @@ func (p *parser) dollar(depth int) (n node, ok bool, err error) {
 		return node{}, false, nil
 	case isDigit(rest[0]):
 		p.at++
-		num, err := p.number()
-		return node{stop: true, num: num}, true, err
+		n.stop = true
+		n.num, err = p.number()
+		return n, true, err
 	case isNameStart(rest[0]):
 		return node{}, false, p.errorAt(start, "%w（変数 $%s）", ErrUnsupported, name(rest))
 	case rest[0] != '{':

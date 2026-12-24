@@ -338,7 +338,7 @@ func TestSnippetTabKeys(t *testing.T) {
 //
 // req: FR-495
 func TestSnippetShiftRandom(t *testing.T) {
-	r := rand.New(rand.NewPCG(820, 1))
+	r := rand.New(rand.NewPCG(820, 1)) //nolint:gosec // テストの入力を作るだけで、暗号には使わない
 	for range 300 {
 		// 印の文字 1〜4 のある本文。印そのものは入力位置の範囲（1 文字）である。
 		b := buffer.New("aa\n1 é2\n\n3全4\nzz\n")

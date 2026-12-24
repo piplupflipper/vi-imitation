@@ -18,6 +18,7 @@ type SnippetSource struct {
 	// FileTypes は、このファイルのスニペットを候補に出すファイルの種類の名前である。空にならない。
 	FileTypes []string
 	// RequireAngleBracket は、本文が < で始まるスニペットを、< から打ったときだけ候補に出すかである（FR-493）。
+	// 真なら、本文が < で始まらないスニペットは候補に出さない。
 	RequireAngleBracket bool
 }
 

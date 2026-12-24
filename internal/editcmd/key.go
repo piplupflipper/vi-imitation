@@ -381,7 +381,7 @@ func parseAngle(rs []rune) (k Key, n int, err error) {
 		if strings.EqualFold(name, cn) {
 			k := Key{Code: c, Mod: mod}
 			if mod&ModVerbatim != 0 && (mod != ModVerbatim || !CanVerbatim(c)) {
-				return Key{}, 0, fmt.Errorf("V- は、ほかの修飾キーの無い <V-CR>、<V-Tab>、<V-BS>、<V-Del>、<V-Left>、<V-Right> にだけ付けられる: %s", raw)
+				return Key{}, 0, fmt.Errorf("修飾の V- は <V-CR>、<V-Tab>、<V-BS>、<V-Del>、<V-Left>、<V-Right> の形でだけ書ける: %s", raw)
 			}
 			if clicks > 1 {
 				if !k.IsMousePress() {
