@@ -17,7 +17,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/ext/expand"
 )
 
-// この節は、構成のファイル（設定の configurationFiles に書いたパスのファイル）の読み方である（基本設計 6.4 の「#722 の構成のファイル」。FR-445）。
+// この節は、構成のファイル（設定の configurationFiles に書いたパスのファイル）の読み方である（基本設計 6.4 の「構成のファイル」。FR-445）。
 //
 // 構成のファイルは、設定の configurations と同じ形の構成の一覧と、inputs を書いた JSONC のファイルである。
 //

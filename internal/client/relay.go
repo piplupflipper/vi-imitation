@@ -18,7 +18,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/term"
 )
 
-// herdr app の :terminal.popup の中継（#517。FR-356。基本設計 1.3 の「任意のコマンドのポップアップ（#321）」）。
+// herdr app の :terminal.popup の中継（#517。FR-356。基本設計 1.3 の「任意のコマンドのポップアップ」）。
 //
 // herdr app には窓の端末へキーボードを移す命令が無く、キーボードは :terminal.popup を打ったペインに残る。
 // そこで server は、窓の端末で利用者のコマンドを直接動かさず、中継（vi-imitation -popup-relay）を起動する。

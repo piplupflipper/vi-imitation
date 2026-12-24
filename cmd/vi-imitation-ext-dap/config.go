@@ -12,7 +12,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/ext/expand"
 )
 
-// この節は、設定（initialize の settings）の読み方である（基本設計 6.4 の「#399 の DAP の拡張機能」の「設定の形」。FR-279、FR-280）。
+// この節は、設定（initialize の settings）の読み方である（基本設計 6.4 の「デバッグの設定、セッション、区画」の「設定の形」。FR-279、FR-280）。
 //
 // 設定は、デバッグアダプターの表 adapters と、ファイルの種類ごとの構成の一覧 configurations を持つ。
 //

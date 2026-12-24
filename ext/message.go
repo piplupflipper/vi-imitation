@@ -417,7 +417,7 @@ type Decoration struct {
 	// 名前を空にして Attr だけを付けてもよい。0.18.0 までの本体は、Attr を付けた範囲のある通知の全体を誤りとして捨てる（decoration.go）。
 	// 受け取った一覧では、styles の表の同じ項目を指す範囲が同じ値を共有するので、読むだけにする。
 	Attr *TextAttr `json:"attr,omitempty"`
-	// Priority は、範囲を重ねる順である（#398。FR-352。基本設計 5.3 の「#398 の範囲の色を重ねる順」）。
+	// Priority は、範囲を重ねる順である（#398。FR-352。基本設計 5.3 の「範囲の色を重ねる順」）。
 	// 拡張機能の範囲の色どうしでは、大きいものほど上に重ねる。同じ値なら、拡張機能の ID の順、同じ拡張機能の中では一覧の順に、後のものほど上に重ねる。
 	// 省くと（nil）、既定の値（DefaultDecorationPriority。Neovim 0.12.5 の vim.hl.priorities の treesitter と同じ 100）として重ねる。
 	// 値は DecorationPriority で作る。0 は、省いたのとは別の、最も下の値である（Neovim の extmark の priority と同じ）。
