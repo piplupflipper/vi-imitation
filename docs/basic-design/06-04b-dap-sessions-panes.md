@@ -2,354 +2,1602 @@
 
 #### 作らないデバッグの機能
 
-- 行末の変数の値（FR-296）と REPL の補完（FR-297、FR-310）は第 2 弾（#399 の段 6）。REPL の補完のうち、本体の側（`console` の部品の補完の口。FR-297）は #427 で作った（1.4 の「入力の行の補完」）。DAP の拡張機能の側（FR-310）は #430 で作った（下の「REPL の補完」）
-- `runInTerminal` は作らない（FR-288）。nvim-dap-view の `console` の区画の端末と、VS Code の `integratedTerminal` には当たるものを持たない
-- `preLaunchTask` と `postDebugTask`（VS Code のタスク）と `compounds` は作らない（FR-281）
-- データのブレークポイント、関数のブレークポイント、ログの出力点（`logMessage`）、ヒットの回数の条件（`hitCondition`）、メモリの表示、逆向きのステップ実行は、#399 の範囲に入れていない
+次の機能は、作る範囲に入れていない。
+
+- 行末の変数の値（FR-296）。作る範囲から外した（#426）
+- `runInTerminal`（FR-288）。nvim-dap-view の `console` の区画の端末と、VS Code の `integratedTerminal` には当たるものを持たない。デバッグ対象の出力は、出力の区画に出す
+- `preLaunchTask` と `postDebugTask`（VS Code のタスク）と `compounds`（FR-281）
+- データのブレークポイント、関数のブレークポイント、ログの出力点（`logMessage`）、ヒットの回数の条件（`hitCondition`）、メモリの表示、逆向きのステップ実行（#399）
+
+REPL の補完は、本体と DAP の拡張機能で分担して作ってある。
+
+- 本体は、`console` の部品の入力の行で、拡張機能に候補を問い合わせる（FR-297、#427、基本設計 1.4「入力の行の補完」）
+- DAP の拡張機能は、アダプターの `completions` の候補で答える（FR-310、#430、基本設計 6.4「REPL の補完」）
 
 #### デバッグの構成とアダプターの起動
 
-#408 で、上の「設定の形」「アダプターのつなぎ方」「構成の出どころと値の当て方」「`.vscode/launch.json` の読み方」「外部のコマンドの取り決め」「変数」「開始の流れ」の 1〜7 と 10、「終了と切断」を実装した（`cmd/vi-imitation-ext-dap` の `config.go`、`launchjson.go`、`resolve.go`、`resolvecmd.go`、`transport.go`、`picker.go`）。
-`inputs`（FR-298）と `ui`（FR-108、FR-277、FR-278）は、設定に書いても読み捨て、`${input:…}` は扱えない変数として始めずに知らせる（次の issue）。
-`inputs` は #417 で実装した（下の「inputs による値の入力」）。
-`startDebugging`（FR-285）は、`initialize` で申し出ず、届いたら失敗で応答してログに書く（#412 で子のセッションを作り、この扱いをやめた）。
-上の表に無い点は、次のとおりに決めた（どれも仮）。
+構成を選んで値を決め、アダプターを起動して接続する処理は、`cmd/vi-imitation-ext-dap` の次のファイルにある（#408）。
 
-- 構成の候補の一覧と `${pickProcess}` の一覧は、上の表のとおり `pane/open` の `center` と `closeOnSelect` の一覧で出す。`choice/ask` は番号のキーで選ぶ 9 つまでの問いなので、無視できる項目を続けるかの問いにだけ使う
-- 設定の構成と今までの 1 組の設定の構成の `${workspaceFolder}` は、バッファのファイル（無ければ操作中の client の作業ディレクトリ）の Git の根（`ext/project` の `GitRoot`）にし、Git の作業ツリーの外なら作業ディレクトリにする（2026-11-25 にオーナーが認めた）
-- `.vscode/launch.json` は、バッファのファイル（無ければ作業ディレクトリ）から親へたどって探し（`ext/project` の `Root` に `.vscode/launch.json` を目印に渡す）、Git の作業ツリーの中なら Git の根より上へはたどらない。ホームディレクトリの `.vscode` などを拾わないためである
-- 構成に書いていない値（venv の python、`cwd`）は、`ext/project` で補わない（6.7 の「各拡張機能が `ext/project` に移るまでの通し方」のとおり、構成と `resolveCommand` で決める）
-- `transport` を省いたアダプターは `stdio` にする。設定の形の誤り（知らない `transport`、文字列でない `command` など）は、今までどおり `initialize` を失敗させる
-- 今までの 1 組の設定の構成は、`type` を `adapterID`（既定は `go`）にし、`type`、`request`、`name` もアダプターへ送る（dlv 1.27.2 で、送っても始まることを確かめた）。`program` と、アダプターの `cwd` を省いたときの補い（ファイルのディレクトリ）は、1 組の設定の構成にだけ当てる
-- 無視できる項目の問いと `console` の置き換えは、`.vscode/launch.json` の構成に限らず、どの出どころの構成にも当てる。`linux` の上書きは `.vscode/launch.json` の構成だけに当て、`linux`、`windows`、`osx` のキーはどの構成からも除く
+| ファイル | 処理 |
+|---|---|
+| `config.go` | 設定の読み取り |
+| `launchjson.go` | `.vscode/launch.json` の読み取り |
+| `resolve.go` | 構成の選択と値の決定 |
+| `resolvecmd.go` | 外部のコマンドの起動 |
+| `transport.go` | アダプターの起動と接続 |
+| `picker.go` | 構成とプロセスの一覧 |
+
+構成と値の決め方の細部は、次のとおりである。
+
+- 構成の候補の一覧と `${pickProcess}` の一覧は、`pane/open` の `center` と `closeOnSelect` の一覧で出す。`choice/ask` は番号のキーで選ぶ 9 つまでの問いなので、無視できる項目を続けるかの問いにだけ使う
+- 設定の構成と 1 組の設定の構成の `${workspaceFolder}` は、バッファのファイル（無ければ操作中の client の作業ディレクトリ）の Git の根（`ext/project` の `GitRoot`）にする。Git の作業ツリーの外なら、作業ディレクトリにする
+- `.vscode/launch.json` は、バッファのファイル（無ければ作業ディレクトリ）から親へたどって探す（`ext/project` の `Root` に `.vscode/launch.json` を目印に渡す）。Git の作業ツリーの中なら、ホームディレクトリの `.vscode` などを拾わないよう、Git の根より上へはたどらない
+- 構成に書いていない値（venv の python、`cwd`）は、`ext/project` で補わない。値は、構成と `resolveCommand` で決める（基本設計 6.7「プロジェクトの根と実行ファイルの探索」）
+- `transport` を省いたアダプターは `stdio` にする
+- 設定の形の誤り（対応していない `transport`、文字列でない `command` など）があると、`initialize` を失敗させる
+- 1 組の設定の構成は、`type` を `adapterID`（既定は `go`）にし、`type`、`request`、`name` もアダプターへ送る。dlv 1.27.2 で、送っても始まることを確かめた
+- 1 組の設定の構成にだけ、省いた `program` と、省いたアダプターの `cwd` に、ファイルのディレクトリを使う
+- 無視できる項目の問いと `console` の置き換えは、どの出どころの構成にも当てる
+- `linux` の上書きは `.vscode/launch.json` の構成だけに当て、`linux`、`windows`、`osx` のキーはどの構成からも除く
 - `envFile` の相対パスは、`${workspaceFolder}` から解く
-- `serverPort` の `host` は、アダプターに変数を含まない `host` を書けばそれ、無ければ `127.0.0.1` にする。`serverPort` のアダプターは接続を閉じても次の接続を待ち続けるので、`disconnect` の後に終わるのを待たずに止める
-- 開始の準備（候補の一覧、問い、`${pickProcess}`、`resolveCommand`）の間は、もう一度の `debug.continue` と `debug.runLast` を断り、`debug.terminate` で取り消す（一覧を `view/close` で閉じ、外部のコマンドのプロセスグループへ SIGKILL を送る）
-- `${workspaceFolder:名前}` のように引数を付けた変数は、扱えない変数にする。`${columnNumber}` は文字の数で数える。`${pickProcess}` の一覧からは拡張機能のプロセスを除き、コマンドラインを 200 文字で切る
+- `serverPort` の `host` は、アダプターに変数を含まない `host` を書けばそれ、無ければ `127.0.0.1` にする
+- `serverPort` のアダプターは接続を閉じても次の接続を待ち続けるので、`disconnect` の後に終わるのを待たずに止める
+- `${workspaceFolder:名前}` のように引数を付けた変数は、扱えない変数にする
+- `${columnNumber}` は文字の数で数える
+- `${pickProcess}` の一覧からは拡張機能のプロセスを除き、コマンドラインを 200 文字で切る
 
-PR #410 のレビュー（2026-11-25）を受けて、次のとおりに改めた。
+開始の準備は、候補の一覧、問い、`${pickProcess}`、`resolveCommand` の処理である。
+準備の間は、もう一度の `debug.continue` と `debug.runLast` を断る。
+`debug.terminate` で準備を取り消すと、一覧を `view/close` で閉じ、外部のコマンドのプロセスグループへ SIGKILL を送る。
 
-- **アダプターの見張り**（必須 1）: Linux では、アダプターを直に起動せず、拡張機能の実行ファイルを見張りとして起動し（引数 `--vi-imitation-ext-dap-guard`）、見張りにアダプターを起動させる（`guard_linux.go`）。見張りは子の回収役（`PR_SET_CHILD_SUBREAPER`）になり、`SIGTERM`（拡張機能が SIGKILL で終わったときの `Pdeathsig` を含む）を受けたときと、アダプターが終わったときに、アダプターへ `SIGTERM` を送って 500 ミリ秒待ち、残った子孫（`/proc` の親のプロセス ID でたどる）へ `SIGKILL` を送る。vscode-js-debug の `dapDebugServer.js` は `SIGTERM` で終わるときにデバッグ対象の node を残すので、拡張機能が SIGKILL で終わるとデバッグ対象が孤児で残っていた。アダプターの子孫から抜け出したプロセス（`attach` の相手、二重の fork の後に別の回収役の下に入ったもの）は止めない。Linux 以外では見張りを使わず、今までどおり直に起動する（子孫は残りうる）
-- **子のセッションを求められたとき**（必須 2）: アダプターから `startDebugging` が届いたら、失敗で応答し、「アダプター <名前> が子のセッション（startDebugging）を求めたが、まだ対応していないので、デバッグを終える」をメッセージの行に出して、終え方の表のとおりに終える（FR-285 の issue まで。#412 で子のセッションを作り、この扱いをやめた）
-- **`${pickProcess}` の型**（必須 3）: 構成の値の全体が `${pickProcess}` だけの文字列なら、展開した値（プロセス ID）を数（JSON の数）にして送る。6.7 の展開の口の「文字列の全体が 1 つの変数でも、展開した結果は文字列で、数にしない」の例外で、展開の口は変えずに DAP の拡張機能が展開の後に直す。dlv 1.27.2 の `attach` は `processId` を数でしか受けない（`service/dap/types.go` の `ProcessID int`。レビューで確かめた）。オーナーの nvim の `dap.utils.pick_process` も数を返す。ほかの文字と混ざった値（`"pid ${pickProcess}"`）は文字列のままにする。VS Code の `${command:pickProcess}` の値がアダプターへどの型で届くかは確かめていない。`${input:…}` を数に直すかは 10 章の未決に残す（#417 で、数に直さないことにして未決を閉じた。下の「inputs による値の入力」の値の型）
-- **外部のコマンドの待ち**（必須 4）: 外部のコマンドが、標準出力の書き込み口を持ったままの子プロセスを、プロセスグループの外（`setsid`）に残しても、コマンドが終わった（か止めた）後 500 ミリ秒で読むのを打ち切る（`exec.Cmd` の `WaitDelay`）。0 で終わっていれば、それまでに読んだ出力を使い、その旨をログに書く
-- **外部のコマンドの値の中の `${…}`**（推奨 1）: 展開し直さずに文字のまま送る（上の「つなぐ段階」と 6.7 の取り決めどおり）。構成に残ったときに誤りにするのは `${port}` と `${clientAddr}` だけにした
-- **外部のコマンドの失敗の知らせ**（推奨 2）: コマンドの名前を実行ファイルの最後の名前にし、標準エラー出力の要旨を文の前に置く（メッセージの行は画面の幅で切れるため）。コマンドの全体と失敗の全文はログに書く
-- **`serverPort` のポートの取り合い**（推奨 4）: 決めたポートを別のプロセスに先に取られてアダプターが待ち受ける前に終わったら、ポートを選び直して 1 回だけ起動し直す。別のプロセスが先に待ち受けていて、そこへ繋がってしまう場合は防げない（ソケットのパスを渡す形は、vscode-js-debug が子のセッションの接続もそのパスで受けるかを確かめてから、子のセッションの issue で決める）
-- **既に動いている dlv への `attach` の終え方**（推奨 3）: `attach` のセッションを終えるときは、`disconnect` の前に、置いたブレークポイントを空の `setBreakpoints` で外し、止まっていれば `continue` を送る。`disconnect` の `suspendDebuggee` は false で明示する。DAP の仕様の `DisconnectArguments.suspendDebuggee` は「If unspecified, the debuggee should resume execution」だが、dlv 1.27.2 の `--accept-multiclient` のサーバーは、切断の後もデバッグ対象を止まったまま残し（`service/dap/server.go` の `onDisconnectRequest`。レビューで確かめた）、ブレークポイントも残すので、続けても次のブレークポイントでまた止まった（2026-11-25 に、`dlv exec --headless --accept-multiclient --continue` で確かめた）
-- **一覧の知らせの溜め置き**（推奨 6）: 応答を待っている `pane/open` があるときだけ、受け口の無い部品の知らせを溜め、待つものが無くなったら捨てる
+外部のコマンドが終わったか、拡張機能が止めた後は、500 ミリ秒で標準出力を読むのを打ち切る（`exec.Cmd` の `WaitDelay`）。
+外部のコマンドが、標準出力の書き込み口を持ったままの子プロセスを、プロセスグループの外（`setsid`）に残すことがあるためである。
+終了コードが 0 なら、それまでに読んだ出力を使い、その旨をログに書く。
 
-PR #410 の再レビュー（2026-11-25）を受けて、次のとおりに改めた。
+外部のコマンドの失敗の知らせでは、コマンドの名前を実行ファイルの最後の名前にし、標準エラー出力の要旨を文の前に置く。
+メッセージの行が、画面の幅で切れるためである。
+コマンドの全体と失敗の全文は、ログに書く。
 
-- **制御端末の無いセッション**（必須 A）: Linux では、見張りと外部のコマンドを `Setsid` で起動し、本体と別の、制御端末を持たないセッションにする（`Pdeathsig` は今までどおり付ける）。端末多重化ソフトの外では、拡張機能は本体と同じセッションにいて本体の端末を制御端末に持つので、debugpy 1.8.22 のランチャー（`launcher/debuggee.py`）が `/dev/tty` を開いて `os.tcsetpgrp` でデバッグ対象を端末の前面にし、本体が次のキーで止められていた。直した後、pty の上の対話シェルから本体を直に起動して（端末多重化ソフトの外）、debugpy、dlv、vscode-js-debug の `launch` で本体が止められないことと、`debug.terminate`、拡張機能への SIGKILL、`:qa!` の後に何も残らないことを確かめた。2026-11-25 のオーナーの裁定で、デバッグの機能は端末多重化ソフトの中で使う前提とし、外での振る舞いはこの直しの範囲で扱う
-- **外部のコマンドの `type` と `request`**（推奨 C へのオーケストレータの決め）: 出力の `configuration.type` は、アダプターを差し替えることになるので扱えない項目として始めない。`configuration.request` は置き換えられ、置き換えた値で `launch` か `attach` か（送る request と終え方）を決める
+`serverPort` で決めたポートを別のプロセスに先に取られて、アダプターが待ち受ける前に終わったら、ポートを選び直して 1 回だけ起動し直す。
+別のプロセスが先に待ち受けていて、そこへ繋がってしまう場合は防げない。
+ソケットのパスを渡す形は、vscode-js-debug が子のセッションの接続もそのパスで受けるかを確かめていないので、使っていない。
 
-2026-11-25 に、実物のアダプターで次のとおり確かめた（拡張機能を本体の役のテストから動かした。dlv の `launch` は `make dist` の本体を tmux で起動した画面でも確かめた）。
+受け取り先の無い部品の知らせは、応答を待っている `pane/open` があるときだけためておく（`picker.go`）。
+待つものが無くなったら捨てる。
 
-| アダプターと版 | つなぎ方 | `request` | 止まったか |
+**アダプターの見張り**
+
+Linux では、拡張機能とアダプターの間に、見張りのプロセスを置く（`guard_linux.go`）。
+拡張機能は、自分の実行ファイルを引数 `--vi-imitation-ext-dap-guard` で見張りとして起動し、見張りにアダプターを起動させる。
+
+見張りは、子の回収役（`PR_SET_CHILD_SUBREAPER`）になり、`SIGTERM` を受けるとアダプターとその子孫を止める。
+`SIGTERM` には、拡張機能が SIGKILL で終わったときの `Pdeathsig` を含む。
+見張りは、アダプターへ `SIGTERM` を送って 500 ミリ秒待ち、残った子孫（`/proc` の親のプロセス ID でたどる）へ `SIGKILL` を送る。
+アダプターが自分で終わったときの子孫の扱いは、基本設計 6.4「デバッグのペインとセッションの後始末」の「デバッグ対象が残した子孫」にある。
+
+見張りを置くのは、vscode-js-debug の `dapDebugServer.js` が、`SIGTERM` で終わるときにデバッグ対象の node を残すためである。
+見張りが無いと、拡張機能が SIGKILL で終わったときに、デバッグ対象が孤児で残る。
+
+アダプターの子孫から抜け出したプロセスは止めない。
+`attach` の相手と、二重の fork の後に別の回収役の下に入ったものが、これに当たる。
+
+Linux 以外では見張りを使わず、アダプターを直に起動するので、子孫は残りうる。
+
+**`${pickProcess}` の型**
+
+構成の値の全体が `${pickProcess}` だけの文字列なら、展開した値（プロセス ID）を JSON の数にして送る。
+`ext/expand` は、文字列の全体が 1 つの変数でも、展開した結果を文字列にする（基本設計 6.7「設定の文字列の変数の展開」）。
+このため、DAP の拡張機能が、展開の後に数へ直す。
+ほかの文字と混ざった値（`"pid ${pickProcess}"`）は、文字列のままにする。
+
+数にするのは、dlv 1.27.2 の `attach` が `processId` を数でしか受けないためである（`service/dap/types.go` の `ProcessID int`）。
+オーナーの nvim の `dap.utils.pick_process` も数を返す。
+VS Code の `${command:pickProcess}` の値がアダプターへどの型で届くかは、確かめていない。
+`${input:…}` は数に直さない（#417、基本設計 6.4「inputs による値の入力」の「値の型」）。
+
+**外部のコマンドの値の中の `${…}`**
+
+外部のコマンドの値の中の `${…}` は、展開し直さずに文字のまま送る（基本設計 6.4「アダプターのつなぎ方」）。
+構成に残ったときに誤りにするのは、`${port}` と `${clientAddr}` である。
+
+外部のコマンドの出力の `configuration.type` は、アダプターを差し替えることになるので、扱えない項目として始めない。
+`configuration.request` は置き換えられる。
+置き換えた値で、`launch` か `attach` か（送るリクエストと終え方）を決める。
+
+**既に動いている dlv への `attach` の終え方**
+
+`attach` のセッションを終えるときは、`disconnect` の前に、置いたブレークポイントを空の `setBreakpoints` で外し、止まっていれば `continue` を送る。
+`disconnect` の `suspendDebuggee` は、false で明示する。
+
+DAP の仕様の `DisconnectArguments.suspendDebuggee` は「If unspecified, the debuggee should resume execution」である。
+一方、dlv 1.27.2 の `--accept-multiclient` のサーバーは、切断の後もデバッグ対象を止まったまま残す（`service/dap/server.go` の `onDisconnectRequest`）。
+ブレークポイントも残すので、続けても次のブレークポイントでまた止まった（2026-11-25 に、`dlv exec --headless --accept-multiclient --continue` で確認）。
+
+**制御端末の無いセッション**
+
+Linux では、見張りと外部のコマンドを `Setsid` で起動し、本体と別の、制御端末を持たないセッションにする。
+`Pdeathsig` も付ける。
+
+端末多重化ソフトの外では、拡張機能は本体と同じセッションにいて、本体の端末を制御端末に持つ。
+同じセッションのままアダプターを起動すると、debugpy 1.8.22 のランチャー（`launcher/debuggee.py`）が `/dev/tty` を開き、`os.tcsetpgrp` でデバッグ対象を端末の前面にする。
+本体は端末の前面から外れ、次のキーで止められる。
+
+`Setsid` で起動する形は、pty の上の対話シェルから本体を直に起動して（端末多重化ソフトの外）確かめた。
+debugpy、dlv、vscode-js-debug の `launch` で本体は止められず、`debug.terminate`、拡張機能への SIGKILL、`:qa!` の後に何も残らなかった。
+デバッグの機能は端末多重化ソフトの中で使う前提とし、外での動作は、この制御端末の扱いの範囲で対応する。
+
+**実物のアダプターでの確かめ**
+
+2026-11-25 に、拡張機能を本体の役のテストから動かして、実物のアダプターで次のとおり確かめた。
+dlv の `launch` は、`make dist` の本体を tmux で起動した画面でも確かめた。
+
+| アダプターとバージョン | つなぎ方 | `request` | 結果 |
 |---|---|---|---|
-| dlv 1.27.2 | `clientSocket`（設定の構成と、今までの 1 組の設定） | `launch` | 止まった。ステップ実行と出力も出た |
-| debugpy 1.8.22 の `debugpy-adapter` | `stdio` | `launch`（`console` が `internalConsole`、`integratedTerminal`、省いた） | 3 つとも止まった |
-| debugpy 1.8.22 の `python -m debugpy --listen` | `connectFrom`（`connect` の `port` は文字列） | `attach` | 止まった。`disconnect` の後もデバッグ対象は動き続けた |
-| vscode-js-debug（`dapDebugServer.js`。版は置き場に無く未確認） | `serverPort` | `launch` | 止まらなかった。`launch` は成り立ち、node がデバッグ対象を起動したが、アダプターが `startDebugging`（`request` が `launch`、`configuration` に `type`、`name`、`__pendingTargetId`）を送り、子のセッションが無いので止まらない。`supportsStartDebuggingRequest` を申し出なくても送ってきた。レビューの後は、そのことを知らせて終える。デバッグ対象の node が動いている間に拡張機能へ SIGKILL を送り、アダプターと node が残らないことを `ps` で確かめた |
-| dlv 1.27.2（`dlv exec --headless --accept-multiclient --continue`） | `server` | `attach`（`mode` が `remote`） | 止まった。終えた後もデバッグ対象は動き続けた（出力が増え続けた） |
+| dlv 1.27.2 | `clientSocket`（設定の構成と、1 組の設定） | `launch` | 停止。ステップ実行と出力も成功 |
+| debugpy 1.8.22 の `debugpy-adapter` | `stdio` | `launch`（`console` が `internalConsole`、`integratedTerminal`、省いた） | 3 つとも停止 |
+| debugpy 1.8.22 の `python -m debugpy --listen` | `connectFrom`（`connect` の `port` は文字列） | `attach` | 停止。`disconnect` の後もデバッグ対象は継続 |
+| vscode-js-debug（`dapDebugServer.js`） | `serverPort` | `launch` | 停止には子のセッションが必要 |
+| dlv 1.27.2（`dlv exec --headless --accept-multiclient --continue`） | `server` | `attach`（`mode` が `remote`） | 停止。終えた後もデバッグ対象は継続（出力が増え続けた） |
 
-上の `console` の行の「省いたときも `runInTerminal` を求めて始めない」という見込み（debugpy 1.8.20 のソースを読んだもの）は、debugpy 1.8.22 では当たらなかった（`console` を省いても始まり、出力も `output` の event で届いた）。
-同梱の設定の例は、版に依らないよう `console` を `internalConsole` と書いたままにした。
+vscode-js-debug の `launch` では、node がデバッグ対象を起動し、アダプターが `startDebugging` を送る。
+その `request` は `launch` で、`configuration` に `type`、`name`、`__pendingTargetId` が入る。
+アダプターは、`supportsStartDebuggingRequest` を申し出なくても `startDebugging` を送ってきた。
+デバッグ対象は、子のセッションで止まる（基本設計 6.4「複数のセッション」）。
+デバッグ対象の node が動いている間に拡張機能へ SIGKILL を送り、アダプターと node が残らないことを `ps` で確かめた。
+
+debugpy 1.8.22 は、`console` を省いても始まり、出力も `output` イベントで届いた。
+debugpy 1.8.20 のソースを読んだ見込み（省いたときも `runInTerminal` を求めて始めない）は、1.8.22 では当たらなかった。
+同梱の設定の例は、バージョンに依らないよう `console` を `internalConsole` と書く。
 
 #### 複数のセッション
 
-#412 で、上の「セッションと状態の分離」と「capabilities に応じた操作」と、遅れた応答を捨てる取り決め（世代の番号）を実装した（`cmd/vi-imitation-ext-dap` の `session.go`、`debugger.go`、`transport.go` の `spawnChild`）。
-上の表に無い点は、次のとおりに決めた（どれも仮）。
+複数のセッションの処理は、`cmd/vi-imitation-ext-dap` の `session.go`、`debugger.go`、`transport.go` の `spawnChild` にある（#412）。
+この処理は、基本設計 6.4「セッションと状態の分離」と「capabilities に応じた操作」の取り決めを実装している。
 
-- **状態の置き場**: 動いているセッションを `debugger.sessions`（始めた順）に、今のセッションを `debugger.cur` に持つ。止まっているか、選んでいるスレッドとフレーム、実行位置、setBreakpoints を送り始めたか、子のセッションの一覧は `session` に持ち、`debugger.mu` で守る。最上位のセッションは一度に 1 つで、デバッグ中かは `sessions` が空でないかで決める
-- **今のセッションの決め方**（PR #414 のレビューの必須 1）: 最初は「最後に止まったセッション」にしていたが、今のセッションが動き出すと、ほかに止まっているセッション（debugpy の `subprocess.Popen` の子と親、`multiprocessing.Pool(2)` の 2 つのワーカー）へ続行が届かず、`debug.terminate` でしか抜けられなかった。nvim-dap（コミット cfa2d58f4537aca6ca83e2de1a0d9f1491121264）の `lua/dap.lua` の `listeners.after.event_stopped['dap.sessions']`（今のセッションが止まっていなければ、止まったセッションを今のセッションにする）と `first_stopped_session`（続行とステップ実行は、今のセッションが止まっていなければ止まっているセッションへ）に合わせた。止まっているセッションへ替えて送るときは、そのことをメッセージの行に出す。再生中（`sync`）の操作が待っていないセッションが止まったときも、今のセッションを替えない
-- **今のセッションの選び直し**: 今のセッションが終わったら、止まっているセッション（始めた順）、終わったセッションの親、最初のセッションの順に選ぶ。後の issue のデバッグのペインのために、選択を引く口（`currentSelection`）と、選び直す口（`selectSession`、`selectThread`、`selectFrame`）と、変わり目を知らせる口（`onSelect`）を置いた。どれも世代を進める
-- **スレッドの ID**: vscode-js-debug はスレッドの ID に 0 を使うので、0 を未知の印にせず、未知かどうかを別に持つ
-- **実行位置の印**: 止まっているセッションごとに付け、同じ行の印は 1 つにする。セッションが続けたか終わったときは、そのセッションの印だけを消す。止まったときのメッセージには、セッションが 2 つ以上あればセッションの名前を添える
-- **ブレークポイントの検証の印**: セッションごとに setBreakpoints の応答を覚え、どれかのセッションが検証できたものを `breakpoint`、どのセッションも検証できなかったものを `breakpointUnverified` にする。行は、始めた順に、検証できた応答の行を採る。vscode-js-debug は、親のセッションでも子のセッションでも、応答では `verified` を false にする。子のセッションの `launch` は、後から `breakpoint` の event（`reason` が `changed`）で検証を知らせ、`attach` は知らせずに、止まったときの `stopped` の `hitBreakpointIds` で止まったブレークポイントを示す。このため、どちらでも検証できたものにする。送った数と合わない応答（vscode-js-debug の子が、2 回目の `initialized` の後に送り直した setBreakpoints へ返す空の列）は、印に使わない。すべてのセッションが終わったら、今までどおり未検証に戻す
-- **2 回目の `initialized`**: ブレークポイントと `configurationDone` を送り直す。dlv 1.27.2 は `restart` の後に `initialized` を送り（`service/dap/server.go` の `onRestartRequest`）、送り直さないと止まらなかった。vscode-js-debug 1.117.0 の子のセッションも、`attach` と `launch` の応答の後に 2 回目の `initialized` を送る
-- **`startDebugging` への応答**: 子のセッションの接続ができたら受け付けたことを、つなげなかったとき、引数が誤っているとき、親が終わるところのときは失敗を応答する（nvim-dap の `start_debugging` も、接続か起動ができた後に応答する）
-- **子の構成**: `configuration` をそのまま送り、`request` のキーを足さない。nvim-dap（コミット cfa2d58f4537aca6ca83e2de1a0d9f1491121264）の `start_debugging` は `config.request = body.request` と足すが、vscode-js-debug 1.117.0 と debugpy 1.8.22 は足さずに始まった。名前は `configuration` の `name`（無ければ親の名前）、アダプターの表の名前と `adapterID` は親と同じにする
-- **`serverPort` のアダプター**: 親と子で 1 つのプロセスを使い、最後の使い手が抜けたときに止める（`adapterProc` の使い手の数）
-- **親の終わり**: `debug.terminate` に加えて、親のアダプターが `terminated` を送ったときと、親の接続が切れたときも、子を先に終える
-- **子の終わりの知らせ**: 子のセッションが終わったことはログにだけ書き、アダプターが異常終了したときだけメッセージの行に出す（debugpy は子のプロセスごとに子のセッションを作るので、終わるたびに出すと多い）
-- **再生中（`sync`）の操作**: 続行、ステップ実行、一時停止は、送ったセッションだけの次の停止か、そのセッションの終わりで応答する。開始と `restart` は、最上位のセッションとその子孫の次の停止で応答する（vscode-js-debug の開始は、子のセッションの最初の停止で応答する）。待っていないセッションが止まっても、カーソルを移さない
-- **一度も止まる前の一時停止**（PR #414 のレビューの推奨 1）: 今のセッションがスレッドを選んでいなければ、今のセッション、後に始めたセッションの順に `threads` を問い合わせ、スレッドを持つ最初のセッションへ送る。どのセッションにもスレッドが無ければ、そのことをメッセージの行に出す
-- **条件付きのブレークポイント（FR-286）**: アダプターが `supportsConditionalBreakpoints` を持たなければ、条件付きのものを送らず（置かず）、セッションごとに 1 回メッセージの行に出す。送らなかったものは、そのセッションでは検証できなかったものとして印を付ける（PR #414 のレビューの裁定要 2 へのオーケストレータの決め）。nvim-dap は、`notify_if_missing_capability`（`lua/dap/session.lua`）で知らせるだけで、条件ごと送る。条件を外して置くと、ループの中の条件付きのブレークポイントが毎回止まるので、置かない方を採った
-- **後から届いた失敗の応答**（PR #414 のレビューの推奨 3）: 待ち終えた request への失敗の応答を捨てずに、メッセージの行に出す。dlv 1.27.2 の `onRestartRequest` は、`restart` に成功の応答を送った後にビルドや起動に失敗すると、同じ `request_seq` へ失敗の応答（「Failed to restart」）を送る。dlv はその後に `terminated` を送り、失敗の知らせがすぐ「デバッグを終了した」で上書きされて読めなかったので、終わりの知らせに理由を添える（PR #414 の再レビューの推奨 B）。同じく、続行とステップ実行を止まっているほかのセッションへ替えて送ったことは、そのセッションの次の停止の知らせに添える
-- **`debug.restart`（FR-286）**: 最上位のセッションのアダプターが `supportsRestartRequest` を持てば、そのセッションへ、前回の構成を `arguments` にした `restart` を送る。2026-11-25 の手元の版では、dlv 1.27.2 と vscode-js-debug 1.117.0 が持ち、debugpy 1.8.22 は持たなかった。vscode-js-debug は、`restart` の後に古い子のセッションを終え、新しい子のセッションを求めた
-- **遅れた応答（FR-287）**: 世代を進めるのは、止まった、`continued`、続行とステップ実行と一時停止を送る直前、セッションかスレッドかフレームの選び直し、`restart` を送る直前である。今の拡張機能が送るのは `stackTrace` だけなので、これを世代つきの呼び出し（`session.callGen`）で送る。`scopes`、`variables`、`evaluate` と変数の参照（FR-302、FR-305）は、区画の issue が同じ呼び出しで送る。PR #414 のレビューの必須 2 を受けて、この PR で作っていない振る舞いを FR-302〜FR-305 に分けた
-- **出力の写し**: セッションごとに `server.TextLog` に足す。今は部品に結びつけず、`output/append` の `dap` の欄にも今までどおり書き足す（出力の区画の issue で、区画に結びつける）
-- **vscode-js-debug の `processId` の `attach`**: PR #410 の再レビューの推奨 A の「プロセスへ attach（選ぶ）」が `connection closed` で失敗する件は、子のセッションに依らない。手元の vscode-js-debug 1.117.0 の `dapDebugServer.js` は `attach` の `processId` を読まず（ソースに `processId` を読む処理が無く、SIGUSR1 を送る処理も無い）、既定の `localhost:9229` へ繋ごうとして「Could not connect to debug target at http://localhost:9229: Could not find any debuggable target」で `attach` を断った（2026-11-25 に、`--inspect` を付けずに起動した node へ `processId` で `attach` して確かめた）。VS Code では、`processId` から inspector を開かせる処理を VS Code の拡張機能の側が持つと見ている（確かめていない）。拡張機能は、アダプターごとの処理を足さず、同梱の設定の例からこの構成を除き、`kill -USR1` で inspector を開かせてから `port` で `attach` する手順を使い方に書いた
+スレッドの ID が未知かどうかは、ID とは別の項目に持つ。
+vscode-js-debug はスレッドの ID に 0 を使うので、0 を未知の印にできないためである。
 
-vscode-js-debug の版は、`dapDebugServer.js` の置き場には無いが、`launch` の後にアダプターが送る `output`（`category` が `telemetry`）の `adapterVersion` が 1.117.0 だった。
+実行位置の印は、止まっているセッションごとに付け、同じ行の印は 1 つにする。
+セッションが続けたか終わったときは、そのセッションの印だけを消す。
+セッションが 2 つ以上あれば、止まったときのメッセージにセッションの名前を添える。
 
-2026-11-25 に、`make dist` の本体を tmux の独自のサーバーで起動し、次のとおり確かめた（vscode-js-debug、debugpy、dlv は、拡張機能を本体の役のテストから動かしても確かめた）。
+2 回目の `initialized` を受けると、ブレークポイント、有効な例外のフィルター、`configurationDone` を送り直す。
+dlv 1.27.2 は `restart` の後に `initialized` を送り（`service/dap/server.go` の `onRestartRequest`）、送り直さないと止まらなかった。
+vscode-js-debug 1.117.0 の子のセッションも、`attach` と `launch` の応答の後に 2 回目の `initialized` を送る。
 
-| アダプターと版 | つなぎ方 | 場面 | 結果 |
+`startDebugging` には、子のセッションの接続ができたら、受け付けたことを応答する。
+つなげなかったとき、引数が誤っているとき、親が終わるところのときは、失敗を応答する。
+nvim-dap の `start_debugging` も、接続か起動ができた後に応答する。
+
+`serverPort` では、親と子で 1 つのアダプターのプロセスを使う。
+使っているセッションの数を `adapterProc` で数え、最後のセッションが抜けたときに止める。
+
+親のセッションが終わるときは、子を先に終える。
+`debug.terminate` のほか、親のアダプターが `terminated` を送ったときと、親の接続が切れたときも同じである。
+
+子のセッションの後始末が終わったことは、ログに書き、メッセージの行には出さない。
+debugpy は子のプロセスごとに子のセッションを作るので、終わるたびにメッセージの行へ出すと多いためである。
+アダプターが異常終了したときと、後から届いた失敗の応答（下の「後から届いた失敗の応答」）があるときは、メッセージの行に出す。
+子のデバッグ対象が `exited` を送ったときは、後始末とは別に、終了コードをメッセージの行に出す（`session.handleEvent`）。
+
+一度も止まる前の一時停止で、今のセッションがスレッドを選んでいなければ、今のセッション、後に始めたセッションの順に `threads` を問い合わせ、スレッドを持つ最初のセッションへ送る。
+どのセッションにもスレッドが無ければ、そのことをメッセージの行に出す。
+
+`debug.restart` は、最上位のセッションのアダプターが `supportsRestartRequest` を持てば、そのセッションへ、前回の構成を `arguments` にした `restart` を送る（FR-286）。
+2026-11-25 の手元のバージョンでは、dlv 1.27.2 と vscode-js-debug 1.117.0 が持ち、debugpy 1.8.22 は持たなかった。
+vscode-js-debug は、`restart` の後に古い子のセッションを終え、新しい子のセッションを求めた。
+
+デバッグ対象の出力は、セッションごとに `server.TextLog` に足し、出力の区画に結びつける（基本設計 6.4「デバッグのペインとセッションの後始末」）。
+
+**状態の置き場**
+
+動いているセッションは `debugger.sessions`（始めた順）に、今のセッションは `debugger.cur` に持つ。
+セッションごとの状態は `session` に持ち、`debugger.mu` で守る。
+この状態は、止まっているか、選んでいるスレッドとフレーム、実行位置、`setBreakpoints` を送り始めたか、子のセッションの一覧である。
+最上位のセッションは一度に 1 つで、デバッグ中かは `sessions` が空でないかで決める。
+
+**今のセッションの決め方**
+
+今のセッションは、nvim-dap（コミット cfa2d58f4537aca6ca83e2de1a0d9f1491121264）の `lua/dap.lua` に合わせて決める。
+
+- `listeners.after.event_stopped['dap.sessions']` と同じく、今のセッションが止まっていなければ、止まったセッションを今のセッションにする
+- `first_stopped_session` と同じく、続行とステップ実行は、今のセッションが止まっていなければ、止まっているセッションへ送る
+
+最後に止まったセッションを今のセッションにすると、今のセッションが動き出した後に、ほかに止まっているセッションへ続行が届かず、`debug.terminate` でしか抜けられなくなる。
+debugpy の `subprocess.Popen` の子と親、`multiprocessing.Pool(2)` の 2 つのワーカーが、この場合に当たる。
+
+止まっているセッションへ替えて送るときは、そのことをメッセージの行に出す。
+再生中（`sync`）の操作が待っていないセッションが止まったときも、今のセッションを替えない。
+
+**今のセッションの選び直し**
+
+今のセッションが終わったら、止まっているセッション（始めた順）、終わったセッションの親、最初のセッションの順に選ぶ。
+
+デバッグのペインは、選択を取得する関数 `currentSelection` と、選び直す関数 `selectSession`、`selectThread`、`selectFrame` を使う。
+選択が変わると、`onSelect` に登録した関数を呼ぶ。
+選び直す関数は、どれも世代を進める。
+
+**ブレークポイントの検証の印**
+
+`setBreakpoints` の応答は、セッションごとに記録する。
+どれかのセッションが検証できたものを `breakpoint`、どのセッションも検証できなかったものを `breakpointUnverified` にする。
+行は、始めた順に、検証できた応答の行を採る。
+
+vscode-js-debug は、親のセッションでも子のセッションでも、応答では `verified` を false にする。
+子のセッションの `launch` は、後から `breakpoint` イベント（`reason` が `changed`）で検証を知らせる。
+`attach` は知らせずに、止まったときの `stopped` の `hitBreakpointIds` で、止まったブレークポイントを示す。
+このため、イベントと `hitBreakpointIds` のどちらでも、検証できたものにする。
+
+送った数と合わない応答は、印に使わない。
+vscode-js-debug の子が、2 回目の `initialized` の後に送り直した `setBreakpoints` へ返す空の列が、これに当たる。
+すべてのセッションが終わったら、ブレークポイントを検証を待つ状態（`bpPending`、印は `breakpoint`）に戻す。
+
+**子の構成**
+
+`configuration` はそのまま送り、`request` のキーを足さない。
+nvim-dap（コミット cfa2d58f4537aca6ca83e2de1a0d9f1491121264）の `start_debugging` は `config.request = body.request` と足す。
+vscode-js-debug 1.117.0 と debugpy 1.8.22 は、足さずに始まった。
+
+子のセッションの名前は、`configuration` の `name`（無ければ親の名前）である。
+アダプターの表の名前と `adapterID` は、親と同じにする。
+
+**再生中（`sync`）の操作**
+
+続行、ステップ実行、一時停止は、送ったセッションだけの次の停止か、そのセッションの終わりで応答する。
+開始と `restart` は、最上位のセッションとその子孫の次の停止で応答する。
+このため、vscode-js-debug の開始は、子のセッションの最初の停止で応答する。
+待っていないセッションが止まっても、カーソルを移さない。
+
+**条件付きのブレークポイント**
+
+アダプターが `supportsConditionalBreakpoints` を持たなければ、条件付きのものを送らず（置かず）、セッションごとに 1 回メッセージの行に出す（FR-286）。
+送らなかったものは、そのセッションでは検証できなかったものとして印を付ける。
+
+nvim-dap は、`notify_if_missing_capability`（`lua/dap/session.lua`）で知らせるだけで、条件ごと送る。
+条件を外して置くと、ループの中の条件付きのブレークポイントが毎回止まるので、この拡張機能は置かない。
+
+**後から届いた失敗の応答**
+
+待ち終えたリクエストへ失敗の応答が届いたら、捨てずに、メッセージの行に出す。
+dlv 1.27.2 の `onRestartRequest` は、`restart` に成功の応答を送った後にビルドや起動に失敗すると、同じ `request_seq` へ失敗の応答（「Failed to restart」）を送る。
+
+dlv は、その後に `terminated` を送る。
+失敗の知らせだけでは、すぐ後の「デバッグを終了した」で上書きされて読めないので、終わりの知らせに理由を添える。
+同じく、続行とステップ実行を止まっているほかのセッションへ替えて送ったことは、そのセッションの次の停止の知らせに添える。
+
+**遅れた応答**
+
+遅れた応答を捨てるための世代（FR-287）を進めるのは、次のときである。
+
+- 止まったとき
+- `continued` を受けたとき
+- 続行とステップ実行と一時停止を送る直前
+- セッションかスレッドかフレームを選び直したとき
+- `restart` を送る直前
+
+止まっている間に送る次のリクエストは、世代つきの呼び出し（`session.callGen`）で送り、応答が届いたときに世代が進んでいれば、応答を使わない。
+
+- 止まった位置を出す `stackTrace` と、スレッドの区画のフレームを読む `stackTrace`（FR-287）
+- `scopes`、`variables`、`evaluate`（FR-305）
+- `setExpression`、`setVariable`、`completions`、`exceptionInfo`
+
+次のリクエストは、`session.callGen` を使わず、応答が届いたときに世代を確かめない。
+
+- 止まっていないときの REPL の `evaluate`。`frameId` を付けずに送り、結果を REPL に出す（FR-293）
+- スレッドの区画の `s` でスレッドを選ぶときの `stackTrace`（`levels` 1）。先頭のフレームを選ぶために送る
+- 操作の送り先のスレッドを決める `threads`（`session.threadID` と `debugger.pauseTarget`）
+
+スレッドの区画の `threads` は `session.callGen` を使わないが、応答の後に世代を確かめ、進んでいれば捨てる（`pane.threadsOf`）。
+
+変数の参照は、セッションごとに持つ（FR-302）。
+
+**vscode-js-debug の `processId` の `attach`**
+
+vscode-js-debug には、`processId` で `attach` できない。
+手元の vscode-js-debug 1.117.0 の `dapDebugServer.js` は、`attach` の `processId` を読まない。
+ソースには、`processId` を読む処理も、SIGUSR1 を送る処理も無い。
+2026-11-25 に、`--inspect` を付けずに起動した node へ `processId` で `attach` すると、アダプターは既定の `localhost:9229` へ繋ごうとした。
+結果は、「Could not connect to debug target at http://localhost:9229: Could not find any debuggable target」で断られた。
+
+VS Code では、`processId` から inspector を開かせる処理を VS Code の拡張機能の側が持つと見ている（未確認）。
+拡張機能は、アダプターごとの処理を足さない。
+同梱の設定の例にはこの構成を入れず、`kill -USR1` で inspector を開かせてから `port` で `attach` する手順を使い方に書いた。
+
+**複数のセッションの確かめ**
+
+vscode-js-debug のバージョンは、`dapDebugServer.js` の置き場には無い。
+`launch` の後にアダプターが送る `output`（`category` が `telemetry`）の `adapterVersion` は、1.117.0 だった。
+
+2026-11-25 に、`make dist` の本体を tmux の独自のサーバーで起動し、次のとおり確かめた。
+vscode-js-debug、debugpy、dlv は、拡張機能を本体の役のテストから動かしても確かめた。
+
+| アダプターとバージョン | つなぎ方 | 場面 | 結果 |
 |---|---|---|---|
-| vscode-js-debug 1.117.0（node 26.1.0） | `serverPort` | JavaScript の `launch` | 子のセッションで止まり、ステップ実行、続行、`debug.restart`（`restart` を送った）、`debug.terminate` ができた。終えた後に、アダプターとデバッグ対象は残らなかった |
-| 同上（tsx 4.23.0） | `serverPort` | TypeScript の `launch`（`runtimeExecutable` が tsx） | 子のセッションが 2 段（tsx と、その子の node）で作られ、孫のセッションで止まった。ステップ実行、続行、`debug.terminate` ができ、何も残らなかった |
-| 同上 | `serverPort` | `node --inspect` で動いているプロセスの `port` への `attach` | 子のセッションで止まり、ステップ実行ができた。`debug.terminate` の後も、プロセスは動き続けた |
-| 同上 | `serverPort` | `processId` の `attach` | 始まらない（上の「`processId` の `attach`」） |
-| debugpy 1.8.22 | `stdio`、子は `connectFrom` | `subprocess` で Python の子のプロセスを起こす `launch` | 親のブレークポイントで止まり、続けると、子のプロセスのブレークポイントで、子のセッション（`Subprocess <PID>`）が止まった。子を続けると子のセッションだけが終わり、親は最後まで動いた。子が止まっている間の `debug.terminate` で、親と子のプロセスとアダプターは残らなかった。`debug.restart` は、終えてから始め直した |
-| dlv 1.27.2 | `clientSocket` | Go の `launch` | 止まり、ステップ実行ができた。`debug.restart` は `restart` を送り、ビルドし直して同じブレークポイントで止まった。`debug.terminate` の後に何も残らなかった |
+| vscode-js-debug 1.117.0（node 26.1.0） | `serverPort` | JavaScript の `launch` | 子のセッションで停止 |
+| vscode-js-debug 1.117.0（tsx 4.23.0） | `serverPort` | TypeScript の `launch`（`runtimeExecutable` が tsx） | 孫のセッションで停止 |
+| vscode-js-debug 1.117.0 | `serverPort` | `node --inspect` で動いているプロセスの `port` への `attach` | 子のセッションで停止 |
+| vscode-js-debug 1.117.0 | `serverPort` | `processId` の `attach` | 開始できない（上の「vscode-js-debug の `processId` の `attach`」） |
+| debugpy 1.8.22 | `stdio`、子は `connectFrom` | `subprocess` で Python の子のプロセスを起動する `launch` | 親と子の両方のブレークポイントで停止 |
+| dlv 1.27.2 | `clientSocket` | Go の `launch` | 停止 |
 
-拡張機能への SIGKILL（拡張機能のプロセスグループへ）は、vscode-js-debug の `launch` で止まっている間と、debugpy の子のセッションが止まっている間に送り、どちらもアダプターとデバッグ対象（debugpy は親と子のプロセス）が残らなかった。
-本体の `:qa!` は、vscode-js-debug の `launch` で止まっている間に打ち、何も残らなかった。
+JavaScript の `launch` では、ステップ実行、続行、`debug.restart`（`restart` を送った）、`debug.terminate` ができた。
+終えた後に、アダプターとデバッグ対象は残らなかった。
+
+TypeScript の `launch` では、子のセッションが 2 段（tsx と、その子の node）で作られた。
+ステップ実行、続行、`debug.terminate` ができ、何も残らなかった。
+
+`port` への `attach` では、ステップ実行ができ、`debug.terminate` の後もプロセスは動き続けた。
+
+debugpy の `launch` では、親のブレークポイントで止まり、続けると、子のプロセスのブレークポイントで、子のセッション（`Subprocess <PID>`）が止まった。
+子を続けると子のセッションだけが終わり、親は最後まで動いた。
+子が止まっている間の `debug.terminate` で、親と子のプロセスとアダプターは残らなかった。
+`debug.restart` は、終えてから始め直した。
+
+dlv の `launch` では、ステップ実行ができた。
+`debug.restart` は `restart` を送り、ビルドし直して同じブレークポイントで止まった。
+`debug.terminate` の後に何も残らなかった。
+
+拡張機能のプロセスグループへの SIGKILL は、vscode-js-debug の `launch` で止まっている間と、debugpy の子のセッションが止まっている間に送った。
+どちらも、アダプターとデバッグ対象（debugpy は親と子のプロセス）が残らなかった。
+vscode-js-debug の `launch` で止まっている間に本体の `:qa!` を実行しても、何も残らなかった。
 
 #### inputs による値の入力
 
-#417 で、上の「`.vscode/launch.json` の読み方」の `inputs` の行（FR-298）と、答えを分ける `split`（FR-307）を実装した（`cmd/vi-imitation-ext-dap` の `inputs.go`）。
-VS Code の文書「Variables reference」（https://code.visualstudio.com/docs/reference/variables-reference）の「Input variables」と「Details of variable substitution」を、2026-11-25 に読み直して合わせた。
-拡張機能の `minAPIVersion` は、`input/ask` の版の 0.21.0 に上げた。
-上の表に無い点は、次のとおりに決めた（どれも仮）。
+`inputs`（FR-298）と、答えを分ける `split`（FR-307）の処理は、`cmd/vi-imitation-ext-dap` の `inputs.go` にある（#417）。
+扱いは、VS Code の文書「Variables reference」（https://code.visualstudio.com/docs/reference/variables-reference）の「Input variables」と「Details of variable substitution」に合わせた（2026-11-25 に確認）。
 
-- **置き場**: `.vscode/launch.json` の `inputs` と、設定の `inputs`（上の「設定の形」）。`.vscode/launch.json` の構成は、その `launch.json` の `inputs` を先に引き、無ければ設定の `inputs` を引く。設定の構成と今までの 1 組の設定の構成は、設定の `inputs` だけを引く（ほかのワークスペースの `launch.json` を引かないため）。同じ表の中に同じ `id` が 2 つあれば、後のものを使う（VS Code の `baseConfigurationResolverService.ts` の `showUserInput` が `inputInfos.filter(item => item.id === variable).pop()` で後のものを使うのに合わせた。PR #418 のレビューの推奨 3）
-- **アダプターの起動の方法の `${input:ID}`**: 設定の `inputs` だけを引く（アダプターの起動の方法は利用者の設定だけが決める、という #399 の決めに合わせた。PR #418 のレビューの推奨 7）。構成とアダプターの起動の方法は 1 回の展開で、同じ変数は 1 回だけ評価するので、`.vscode/launch.json` の構成を選んだときに、アダプターの起動の方法の `${input:ID}` の `ID` が `launch.json` の `inputs` にもあれば、どちらの項目で聞くかを決められないので、何も聞かずに知らせて始めない（`inputAsker.checkAdapter`）
-- **形の誤り**: 表を作れない誤り（`inputs` が配列でない、要素がオブジェクトでない、`id` が空でない文字列でない）は、設定なら `initialize` を失敗させ、`.vscode/launch.json` なら読めない `launch.json` として扱う（上の表の「形式」）。ほかの形の誤り（`type` が文字列でない、`options` が配列でない、`default` が文字列でない など）は、その `ID` の `${input:…}` を使ったときに、扱えない変数として何も聞かずに知らせる。`pickString` で `options` が無いもの、`default` が `options` の値に無いもの（文書の「It must be one of the option values.」）、改行を含む `promptString` の `default` も同じにする
-- **聞く順**: 文書の「Details of variable substitution」は、すべての変数を評価してから置き換えると書くが、評価の順を書いていない（「makes substitution robust against evaluation order」）。VS Code の実装は、構成を書いた順（`Object.entries` の順）にたどって変数を集め、出てきた順に 1 つずつ聞く（PR #418 のレビューの推奨 2 が、コミット 0c93ff4ee96b5f522506fb4aa707cef06b3a2c3c の `configurationResolverExpression.ts` と `baseConfigurationResolverService.ts` の `resolveWithInteraction` を読んだもの）。これに合わせ、展開の前に、利用者に聞く変数（`${input:ID}` と `${pickProcess}`）を、構成に書いた順に聞いて覚え、展開ではその答えを使う。展開の口（6.7）の評価の順は値のキーの辞書順で、JSON を `map` に読むと書いた順が失われるので、設定と `.vscode/launch.json` の構成を読む前の文字列から、変数の書かれた順を取っておく（`writtenVars`）。構成に無いもの（アダプターの起動の方法にだけ書いたもの）は、その後に聞く。取り消したら残りを聞かない。最初の実装は `inputs` の表の順に聞いていたが、VS Code と違うので改めた
-- **問いの文**: `description`（無ければ `id`）の末尾に `:` と空白を足したもの。`description` の改行は空白にする。`choice/ask` の題には末尾の空白を付けない
-- **`pickString`**: `default` の選択肢を先頭に置き、9 つまでは `choice/ask` で、10 から上は中央のポップアップの一覧（構成の候補と同じ `pick`）で選ばせる。`choice/ask` は番号のキーで選ぶ問いで、10 個目から上は数だけを出すため（6.7）。選択肢の文は、`label` と `value` が違えば `label: value`（文書の「The dropdown will display label: value.」）、同じか `label` が無ければ `value`
-- **空の答え**: 空の文字列のまま使う。文書の `default` の説明（「default value that will be used if the user doesn't enter something else」）は、`input/ask` では初めの中身にしているので、利用者が消して確定した空は空にする
-- **取り消し**: `input/ask` と `choice/ask` の取り消し、一覧を閉じたこと、聞いている間の `debug.terminate`（準備の `ctx` を取り消す）は、どれも「デバッグの開始を取り消した」にして始めない
-- **前回の答え**: `debug.runLast`、`debug.restart`、再生中（`sync`）の開始は、答えを当て終えた構成（`runSpec`）を使うので聞かない（上の「構成の出どころと値の当て方」の末尾の取り決めのまま）
-- **外部のコマンドの値**: `resolveCommand` が返した値の中の `${input:…}` は、展開し直さない取り決め（6.7）のまま、聞かずに文字のまま送る
-- **値の型**: 答えは文字列のまま送り、数に直さない。オーナーの使い方で数の要る項目は、文字列のままで通った（6.7 の「設定の文字列の変数の展開」の数に直すかの節と、10 章の未決を閉じた。PR #418 のレビューの推奨 6）
-  - debugpy 1.8.22 は、`port` を `int` として読むときに、文字列を `int()` で数に直す（`debugpy/common/json.py` の `_converter` と `of_type`。PR #418 のレビューで読んだ）
-  - `connectFrom` で直に繋ぐ debugpy の `connect.port` は、拡張機能が数として読める文字列を受ける（#417 の実物の確かめで、`"5689"` で繋がった）
-  - vscode-js-debug の `attach` の `"port": "${input:nodePort}"`（文字列の `"9229"`）は、`node --inspect` のプロセスに繋がって止まった（PR #418 のレビューの実物の確かめ。版は 6.4 の「複数のセッション」の 1.117.0）
+問いの文は、`description`（無ければ `id`）の末尾に `:` と空白を足したものである。
+`description` の改行は空白にする。
+`choice/ask` の題には、末尾の空白を付けない。
+
+空の答えは、空の文字列のまま使う。
+文書は `default` を「default value that will be used if the user doesn't enter something else」と説明する。
+`input/ask` では `default` を初めの中身にしているので、利用者が消して確定した空は、空として扱う。
+
+`debug.runLast`、`debug.restart`、再生中（`sync`）の開始は、前回の答えを当て終えた構成（`runSpec`）を使うので聞かない（基本設計 6.4「構成の出どころと値の当て方」）。
+
+外部のコマンド（`resolveCommand`）が返した値の中の `${input:…}` は、展開し直さず、聞かずに文字のまま送る（基本設計 6.7「設定の文字列の変数の展開」）。
+
+**`inputs` の置き場**
+
+`inputs` は、`.vscode/launch.json` と、設定（基本設計 6.4「設定の形」）と、構成のファイルに書ける。
+`.vscode/launch.json` の構成は、その `launch.json` の `inputs` を先に検索し、無ければ設定の `inputs` を検索する。
+構成のファイルの構成も、そのファイルの `inputs`、設定の `inputs` の順に検索する。
+設定の構成と 1 組の設定の構成は、設定の `inputs` だけを検索する。
+ほかのワークスペースの `launch.json` を参照しないためである。
+
+同じ表の中に同じ `id` が 2 つあれば、後のものを使う。
+これは、VS Code の `baseConfigurationResolverService.ts` の `showUserInput` が、`inputInfos.filter(item => item.id === variable).pop()` で後のものを使うのに合わせた。
+
+**アダプターの起動の方法の `${input:ID}`**
+
+アダプターの起動の方法の `${input:ID}` は、設定の `inputs` だけを検索する。
+アダプターの起動の方法は、利用者の設定だけが決めるためである（#399）。
+
+構成とアダプターの起動の方法は 1 回の展開で、同じ変数は 1 回だけ評価する。
+このため、`.vscode/launch.json` か構成のファイルの構成を選んだときに、アダプターの起動の方法の `${input:ID}` の `ID` が、その `launch.json` か構成のファイルの `inputs` にもあると、どちらの項目で聞くかを決められない。
+この場合は、何も聞かずに知らせて始めない（`inputAsker.checkAdapter`）。
+
+**形の誤り**
+
+表を作れない誤りは、設定なら `initialize` を失敗させ、`.vscode/launch.json` なら読めない `launch.json` として扱う（基本設計 6.4「`.vscode/launch.json` の読み方」）。
+`inputs` が配列でない、要素がオブジェクトでない、`id` が空でない文字列でない、のどれかが、これに当たる。
+
+ほかの形の誤りは、その `ID` の `${input:…}` を使ったときに、扱えない変数として何も聞かずに知らせる。
+これに当たるのは、次の誤りである。
+
+- `type` が文字列でない、`options` が配列でない、`default` が文字列でない、など
+- `pickString` で `options` が無い
+- `pickString` の `default` が `options` の値に無い（文書の「It must be one of the option values.」）
+- `promptString` の `default` が改行を含む
+
+**聞く順**
+
+利用者に聞く変数（`${input:ID}` と `${pickProcess}`）は、展開の前に、構成に書いた順に聞いて答えを記録し、展開ではその答えを使う。
+構成に無いもの（アダプターの起動の方法にだけ書いたもの）は、その後に聞く。
+取り消したら、残りを聞かない。
+
+この順は、VS Code の実装に合わせた。
+文書の「Details of variable substitution」は、すべての変数を評価してから置き換えると書くが、評価の順を書いていない（「makes substitution robust against evaluation order」）。
+VS Code の実装は、構成を書いた順（`Object.entries` の順）にたどって変数を集め、出てきた順に 1 つずつ聞く。
+これは、コミット 0c93ff4ee96b5f522506fb4aa707cef06b3a2c3c の `configurationResolverExpression.ts` と、`baseConfigurationResolverService.ts` の `resolveWithInteraction` を読んで確かめた。
+
+`ext/expand` の評価の順は値のキーの辞書順で、JSON を `map` に読むと書いた順が失われる。
+このため、構成を読む前の文字列から、変数の書かれた順を取り出しておく（`writtenVars`）。
+
+**`pickString`**
+
+`default` の選択肢を先頭に置き、選択肢が 9 つまでは `choice/ask` で、10 から上は中央のポップアップの一覧（構成の候補と同じ `pick`）で選ばせる。
+`choice/ask` は番号のキーで選ぶ問いで、10 個目から上は数だけを出すためである（基本設計 6.7「診断のポップアップ」）。
+
+選択肢の文は、`label` と `value` が違えば `label: value` にする（文書の「The dropdown will display label: value.」）。
+同じか、`label` が無ければ、`value` にする。
+
+**取り消し**
+
+次のどれかのときは、「デバッグの開始を取り消した」にして始めない。
+
+- `input/ask`（FR-275）と `choice/ask` の取り消し
+- 一覧を閉じたこと
+- 聞いている間の `debug.terminate`（準備の `ctx` を取り消す）
+
+**値の型**
+
+答えは文字列のまま送り、数に直さない。
+オーナーの使い方で数の要る項目は、次のとおり、文字列のままで受け付けられた（PR #418）。
+
+- debugpy 1.8.22 は、`port` を `int` として読むときに、文字列を `int()` で数に直す（`debugpy/common/json.py` の `_converter` と `of_type`）
+- `connectFrom` で直に繋ぐ debugpy の `connect.port` は、拡張機能が数として読める文字列を受ける（実物で、`"5689"` で繋がった）
+- vscode-js-debug 1.117.0 の `attach` の `"port": "${input:nodePort}"`（文字列の `"9229"`）は、`node --inspect` のプロセスに繋がって止まった
 
 **答えを空白で分けて複数の引数にする書き方（FR-307）**
 
-オーナーの nvim は、引数を `vim.split(vim.fn.input("Args: "), " ", { trimempty = true })` で聞き、答えを空白で分けた列を `args` にしている。
-VS Code の文書は「Variable substitution replaces a variable with its string value. It doesn't add quotes or split the result on spaces.」と書き、`launch.json` に 1 つの答えを複数の要素に分ける書き方は無い。
-debugpy 1.8.22 は、`args` が 1 つの文字列ならシェルで分けるが、`console` が `internalConsole` のときは「Shell expansion in "args" is not available for "console":"internalConsole"」で断る（`adapter/clients.py` の `launch_request`。2026-11-25 に手元のソースで読んだ）。拡張機能は `console` を `internalConsole` にして送る（FR-288）ので、この形は使えない。
-このため、利用者の設定の `inputs` の項目に、VS Code に無い真偽の項目 `split` を足した。
-PR #418 のレビューの裁定要 1 は、`split` を `launch.json` にも書ける形（A）、利用者の設定にだけ書ける形（B）、文字列の `args` をシェルの規則で分ける形（C）を挙げた。オーケストレータが B に決めた（オーナーには知らせ、違う形を望めば別の issue で替える）。
+利用者の設定の `inputs` の項目には、VS Code に無い真偽の項目 `split` を書ける。
+`split` が真の項目の答えは、空白で分けて、配列の複数の要素にする。
 
-- `split` が真の項目を指す `${input:ID}` が、配列の要素の全体なら、展開の後に、その要素を、答えを ASCII の空白（U+0020）とその連続で分けた複数の要素に置き換える。空の答えと空白だけの答えは要素を作らない（nvim の `trimempty` と同じ）。全角の空白（U+3000）とタブでは分けない。引用符とエスケープは解かない（`"a b"` は `"a` と `b"` になる）。オーナーの nvim の `vim.split(…, " ")` も ASCII の空白でしか分けないのに合わせた（PR #418 のレビューの推奨 5。最初の実装は Go の `strings.Fields` で、全角の空白でも分けていた）
+オーナーの nvim は、引数を `vim.split(vim.fn.input("Args: "), " ", { trimempty = true })` で聞き、答えを空白で分けた列を `args` にしている。
+VS Code の `launch.json` に、1 つの答えを複数の要素に分ける書き方は無い。
+文書は「Variable substitution replaces a variable with its string value. It doesn't add quotes or split the result on spaces.」と書いている。
+
+`args` を 1 つの文字列にして、アダプターに分けさせる形は使えない。
+debugpy 1.8.22 は、`args` が 1 つの文字列ならシェルで分けるが、`console` が `internalConsole` のときは「Shell expansion in "args" is not available for "console":"internalConsole"」で断る（`adapter/clients.py` の `launch_request`、2026-11-25 に手元のソースで確認）。
+拡張機能は、`console` を `internalConsole` にして送る（FR-288）。
+
+`split` の扱いは、次のとおりである。
+
+- `split` が真の項目を指す `${input:ID}` が、配列の要素の全体なら、展開の後に、その要素を複数の要素に置き換える
+- 分けるのは、ASCII の空白（U+0020）とその連続である。全角の空白（U+3000）とタブでは分けない。オーナーの nvim の `vim.split(…, " ")` も、ASCII の空白でしか分けない
+- 空の答えと空白だけの答えは、要素を作らない（nvim の `trimempty` と同じ）
+- 引用符とエスケープは解かない（`"a b"` は `"a` と `b"` になる）
 - 配列の要素でない所と、ほかの文字と混ざった所（`"--x=${input:args}"`）は、答えを 1 つの文字列のまま入れる
-- `.vscode/launch.json` の `inputs` の `split` は、扱えない項目にし、その項目の `${input:…}` を使う構成を選んだら、何も聞かずに知らせて始めない（`errSplitInLaunchJSON`）。VS Code の `inputs` の JSON スキーマは、`promptString`、`pickString`、`command` のどれにも `additionalProperties: false` を付けている（コミット 0c93ff4ee96b5f522506fb4aa707cef06b3a2c3c の `src/vs/workbench/services/configurationResolver/common/configurationResolverSchema.ts`。2026-11-25 に読んだ）。このため、`split` を書いた `launch.json` を VS Code で開くと、スキーマの警告が出る見込みである（画面では確かめていない）。実行では、`showUserInput` が `type`、`description`、`default`、`password`、`options` だけを読むので、読み捨てて答えを 1 つの引数にする見込みである（ソースを読んでの推測で、実行はしていない）。他人と共有する `launch.json` に、VS Code のスキーマに合わない項目を持ち込まないため、利用者の設定にだけ書けるようにした
 - `pytest -k` の式のように空白を含みうる答えは、`split` を付けずに `"-k", "${input:pytestK}"` と 2 つの要素に書く。空の答えは `-k ""` になる
+
+`.vscode/launch.json` の `inputs` の `split` は、扱えない項目にする。
+その項目の `${input:…}` を使う構成を選んだら、何も聞かずに知らせて始めない（`errSplitInLaunchJSON`）。
+他人と共有する `launch.json` に、VS Code のスキーマに合わない項目を持ち込まないためである（PR #418）。
+
+VS Code の `inputs` の JSON スキーマは、`promptString`、`pickString`、`command` のどれにも `additionalProperties: false` を付けている。
+これは、コミット 0c93ff4ee96b5f522506fb4aa707cef06b3a2c3c の `src/vs/workbench/services/configurationResolver/common/configurationResolverSchema.ts` で確かめた（2026-11-25）。
+このため、`split` を書いた `launch.json` を VS Code で開くと、スキーマの警告が出る見込みである（画面では未確認）。
+実行では、答えを 1 つの引数にする見込みである。
+`showUserInput` が、`type`、`description`、`default`、`password`、`options` だけを読むためである（ソースを読んだ推測で、実行は未確認）。
+
+**inputs の確かめ**
 
 2026-11-25 に、`make dist` の本体を tmux の独自のサーバーで起動し、debugpy 1.8.22 と pytest 9.2.0 で、同梱の設定の例と同じ構成を次のとおり確かめた。
 
 | 構成 | 答え | 結果 |
 |---|---|---|
-| 今のファイルを実行（引数を聞く） | `foo  bar baz` | `sys.argv[1:]` が `['foo', 'bar', 'baz']` になり、ブレークポイントで止まった。`debug.runLast` は聞かずに同じ引数で始めた |
-| pytest の `-k` を聞く | `beta and not alpha` | 1 つのテストだけを選んで、そのテストのブレークポイントで止まった |
-| 同上 | 空 | 2 つのテストを選び、最初のテストのブレークポイントで止まった（`-k ""` はどのテストも選ぶ） |
-| モジュールを実行 | `pkg.worker` と `a b` | 相対の import を持つモジュールが `-m` で動き、引数が `['a', 'b']` になった |
-| debugpy へ attach（ポートを聞く） | `5689`（既定の `5678` を消して打った）と `remoteRoot` | `python -m debugpy --listen 127.0.0.1:5689` で動くプロセスへ、文字列のポートで直に繋いで止まった。`debug.terminate` の後もプロセスは動き続けた |
+| 今のファイルを実行（引数を聞く） | `foo  bar baz` | `sys.argv[1:]` が `['foo', 'bar', 'baz']` になり、ブレークポイントで停止 |
+| pytest の `-k` を聞く | `beta and not alpha` | 1 つのテストだけを選び、そのテストのブレークポイントで停止 |
+| pytest の `-k` を聞く | 空 | 2 つのテストを選び、最初のテストのブレークポイントで停止 |
+| モジュールを実行 | `pkg.worker` と `a b` | 相対の import を持つモジュールが `-m` で動き、引数が `['a', 'b']` |
+| debugpy へ attach（ポートを聞く） | `5689`（既定の `5678` を消して入力）と `remoteRoot` | `python -m debugpy --listen 127.0.0.1:5689` で動くプロセスへ、文字列のポートで直に繋いで停止 |
+
+今のファイルを実行する構成の後の `debug.runLast` は、聞かずに同じ引数で始めた。
+pytest の `-k ""` は、どのテストも選ぶ。
+debugpy への attach では、`debug.terminate` の後もプロセスは動き続けた。
 
 問いを `<Esc>` と `<C-c>` で取り消すと、「デバッグの開始を取り消した」が出て、アダプターは起動しなかった。
-問いを出している間に打った `<leader>dt` は、問いの入力の文字になり、デバッグの操作にはならなかった（問いの入力はキーマップを通さない。1.4）。
-聞いている間の `debug.terminate` で始めないことは、本体の役のテストで確かめた（画面では、問いの間に操作を呼ぶ手段が無い）。
+問いを出している間に打った `<leader>dt` は、問いの入力の文字になり、デバッグの操作にはならなかった。
+問いの入力では、キーマップを使わないためである（基本設計 1.4「1 行の入力を聞くリクエスト」）。
+聞いている間の `debug.terminate` で始めないことは、本体の役のテストで確かめた。
+画面では、問いの間に操作を呼ぶ手段が無い。
 
-PR #418 のレビュー（推奨 1）で、2 つの問いが続く構成で、1 つ目の答えと 2 つ目の問いの間に本体へ届いたキーが、ふつうのキーとして処理されることが分かった。
-2 行を 1 回で貼り付けると、2 つ目の行の `a` がノーマルモードの追記として効いてバッファを書き換え、2 つ目の問いはその後に出た。
-別のペインで問いを待たせていた `<leader>dt` も、1 つ目に答えた直後に処理された。
-拡張機能は、1 つ目の答えを受けてすぐに 2 つ目の問いを送るが、その往復の間に本体がキーを処理する。
-問いをまとめて先に送って本体の問いの列に並べる形は、送る順を `ext/server` の口で保てず、一覧（`pane/open`）の問いとも混ぜられないので採らなかった。
-本体の側の扱い（拡張機能の問いが続く間のキーを、FR-275 の「問いに向けて打ち続けたキーでバッファを編集しない」の考え方で扱うか）を、別の issue で決める。
+**続く問いの間のキー**
+
+2 つの問いが続く構成では、1 つ目の答えと 2 つ目の問いの間に、拡張機能と本体の間の往復がある。
+答えた時点で本体に届いていたキーは、本体が 0.3 秒の間取っておき、その間に次の問いが届けば、その問いの入力にする（FR-308、#420、基本設計 1.4「1 行の入力を聞くリクエスト」の「続く問いの間のキー」）。
+取っておかないと、2 行を 1 回で貼り付けたときの 2 行目が、ノーマルモードのキーとして処理され、バッファを書き換える。
+
+問いをまとめて先に送って、本体の問いの列に並べる形は採らない。
+`ext/server` のメソッドでは送る順を保てず、一覧（`pane/open`）の問いとも混ぜられないためである。
 
 #### デバッグのペインとセッションの後始末
 
-#421 で、上の「区画」と「表示の更新と、表示を閉じた後の中身」のうち、スコープ、スレッド、ブレークポイント、出力の区画と、`debug.toggleUI`、設定の `ui` を実装した（`cmd/vi-imitation-ext-dap` の `pane.go`、`paneviews.go`）。
-ウォッチ式、例外、REPL の区画は、並びには入れ、中身を「まだ作っていない」と書いたテキストの子にした（#424 で中身に置き換えた。下の「ウォッチ式、REPL、例外」）。
-拡張機能の `minAPIVersion` は、切り替えの部品の版の 0.23.0 に上げた（FR-306）。
-デバッグ対象の出力は、`output/append` の `dap` の欄へ書くのをやめ、セッションごとの写し（`server.TextLog`）にだけ足す。
-上の表に無い点は、次のとおりに決めた（どれも仮）。
+スコープ、スレッド、ブレークポイント、出力の区画と、`debug.toggleUI`、設定の `ui`（FR-108、FR-277、FR-278）の処理は、`cmd/vi-imitation-ext-dap` の `pane.go` と `paneviews.go` にある（#421）。
+デバッグ対象の出力は、セッションごとの複製（`server.TextLog`）にだけ足す。
 
-- **処理の置き場**: ペインの処理は 1 つの goroutine（`pane.run`）が、積んだ操作を順に行う。本体の部品の知らせと、デバッグの goroutine の変わり目（止まった、`continued`、続行とステップ実行と一時停止の送信、`restart` の送信、セッションの増減、選び直し、ブレークポイントの変化）は、操作を積むか、区画に作り直しの印を付けるだけで待たない（PR #414 の未確認事項に並べた表示のための知らせ）。印は、積んだ操作をすべて行った後にまとめて作り直すので、続けてステップ実行したときは最後の状態だけを作る。`scopes`、`variables`、`stackTrace`、`threads` の応答待ちはこの goroutine で行い、ステップ実行の request の送信と、`ext/server` のメッセージの処理を待たせない
-- **止まったときの順（PR #423 のレビューの必須 1）**: 止まったときの作り直しの印は、`stopped` の event を受けたとき（`markStopped`）でなく、止まった位置を出すための `stackTrace`（`levels` 1）を送り、実行位置の印を付け、カーソルを移した（`editor/open` か再生の応答）後（`showStopped` と `stoppedWithoutSource`）に付ける。アダプターは request を順に処理するので、印を先に付けると、ペインの読み込み（`threads`、区画の `stackTrace`、`scopes`、`variables`）が止まった位置の `stackTrace` より先にアダプターへ届き、カーソルの移動が遅れていた（2026-11-25 に、アダプターへ送った request の順と時刻を記録して確かめた）。動いている間は、区画の作り直しで request を送らない。読む前と読んだ後に世代を確かめ、進んでいたら残りを読まずに打ち切る。止まってから止まった位置を出し終えるまで（セッションの `stopGen`）は、ほかの変わり目の印が付いても、スレッドとスコープの区画を読まない
-- **開始と動いている間のスレッド（PR #423 の再レビューの必須 1）**: 開始が成り立った（`launch` か `attach` の応答を受けた）ときに、スレッドとスコープの区画に印を付ける。止まらずに動き続けるセッション（ブレークポイントを置かずに始めた、動いているサーバーへ `attach` した）でも、繋がったことと、スレッドが分かる。子のセッションも同じである。スレッドの一覧は、まだ読んでいなければその 1 回だけ `threads` で読み、その後は止まるまで、`thread` の event（`started` と `exited`）で足し引きする（名前は event に無いので、次に止まって読み直すまで `スレッド <ID>` と出す）。nvim-dap（コミット cfa2d58f4537aca6ca83e2de1a0d9f1491121264）の `lua/dap/session.lua` の `event_thread` も、`exited` で表から外し、知らないスレッドは名前を `Unknown` にして足す
-- **作り直す区画**: 開いているときに、選んでいる区画と、スレッドとブレークポイントの区画を作り直す（#424 で、どの区画も選んでいるときだけ作り直すことにした。下の「ウォッチ式、REPL、例外」）。見えていないスコープの区画は印だけを残し、`view/childSelect` で選ばれたときに作る。閉じている間は何も作らず、開いたときに作る。作っている間に世代が進んだら、作ったものを送らずに作り直す
-- **動いている間の区画（PR #423 のレビューの必須 2）**: スコープとスレッドの区画は、動いている間は前の中身を残し、先頭に `動いている（止まったら読み直す）` の項目を足す。止まったら、同じ項目の ID で作り直すので、本体はカーソルの項目（`view/update` の、前にカーソルのあった項目を追う規則）と木の開閉を保つ。フレームの項目の ID は、フレームの ID（アダプターが止まるたびに振り直す）でなく、スタックの中の位置で作る。nvim-dap-view も、続けたときにスコープの区画を描き直さない（`lua/dap-view/listeners.lua`）
-- **終わりかけのセッション（#668）**: debugpy 1.8.22 のアダプターは `disconnect` に応答した後も自分では終わらず、#677 の前は後始末（`sessionEnded`）が `timeouts.stop`（5 秒）まで待っていた。その間も区画に「動いている」と前の停止の中身が残らないよう、セッションに終わりかけの印（`ending`）を置く。#677 で、`disconnect` の応答の後はアダプターへの接続を閉じて終わりを早める（下の「後始末を早める」）ので、終わりかけの間は短くなったが、`terminate` と `disconnect` の応答を待つ間と、早めても終わらないアダプターを待つ間（`timeouts.hurry`）があるので、仕組みは残す
-  - 立つとき: `exited` か `terminated` の event を受けたとき、`stop` を始めたとき（`debug.terminate`、`debug.restart` の終え直し、親のセッションの終わり、拡張機能の終わり）
-  - 下りるとき: `exited` の後に、restart で動き直した（2 回目の `initialized` か `stopped` を受けた）とき。`terminated` を受けた後と `stop` の途中では下ろさない。立ったまま、後始末でセッションごと外れる
-  - 区画: 立てたときにスレッド、スコープ、ウォッチ式の区画に作り直しの印を付ける。区画の写し（`snapshot`）は終わりかけのセッションを含めないので、すべてが終わりかけなら「デバッグは終わった」、子だけなら残ったセッションの中身になる。動き出した直後の待ち（`runningHold`）も、終わりかけのセッションを数えない
-  - 今のセッション: 終わりかけのセッションが今のセッションなら、上の「今のセッションの選び直し」と同じ規則で、終わりかけでないセッションから選び直し、`onSelect` で知らせる（出力と例外の区画も作り直す）。出すセッションと送り先を分けない（下の「フレームを選ぶ」の案 A。PR #673 のレビューの推奨 1）。終わりかけでないセッションが無ければ替えない。続行とステップ実行の送り先を止まっているセッションへ替えるとき（`targetLocked`）も、終わりかけのセッションは選ばない
-  - REPL と補完: 区画の写しを使うので、終わりかけのセッションへ `evaluate` と `completions` を送らない。終わりかけのセッションしか無ければ、REPL は「デバッグしていない」と出す
-  - 操作: すべてが終わりかけの間の `debug.continue` は、下の「後始末の間に始める」に従う。ステップ実行と一時停止などは、今までどおり終わりかけのセッションへ送る
-  - 後始末を早める（#677。PR #701 のレビューの後の、2026-12-17 のオーケストレータの決め。FR-284）: `disconnect` の応答を受けた後（応答の前に接続が終わった場合も含む）は、利用者が何も打たなくても、アダプターの終わりを `timeouts.stop` まで待たずに早める（`session.hurry`。`session.disconnect` で呼ぶ）。終わらせる launch のセッションの終わり（`terminated` の後）、`debug.terminate`、`debug.restart` の終え直し（`restartPending` の `stop`）のどれにも当たる。応答が来ないときの期限（`timeouts.stop`）はそのままにし、応答を待つ間は閉じない（アダプターがデバッグ対象の終了か切り離しを済ませる前に閉じないため）
-    - 早め方（`session.hurryEnd`）: 早めるのは、`disconnect` の応答を待った後（または接続が終わった後）の、アダプターの終わりの待ちだけである。`terminate` と `disconnect` の手順は省かない（`debug.terminate` の直後に打っても、デバッグ対象を終わらせる手順は通る）。アダプターへの接続を閉じ（標準入出力なら標準入力の終わりを届ける）、アダプターが `timeouts.hurry`（1 秒。仮）までに自分で終わらなければ、拡張機能が起動したアダプターを強制終了する（`killWithin`）。拡張機能から起動していないアダプター（`attach` の繋ぎ先、`connect` で直に繋いだ debugpy）は止めず、接続を閉じるだけである。拡張機能からデバッグ対象のプロセスへ直に送るものは無い。`attach` で切り離した対象はアダプターの子孫でないので動き続ける。アダプターを止めるとき（`timeouts.hurry` の後）は、見張りへ SIGUSR1 を送り、アダプターだけを止めさせる（`stopAdapterOnly`）
-    - デバッグ対象が置いていった子孫（PR #701 の再レビューの必須 1。オーケストレータの決め）: デバッグ対象が終わる前に起こして置いていったプロセス（アダプターの子孫）は、早めても、#677 の前と同じ時点まで止めない。見張りは、アダプターが（SIGTERM などで止められずに）終わったら、拡張機能が渡した口（ファイル記述子 3。`guardNotifyArg`）を閉じてアダプターの終わりを知らせ、残った子孫は、SIGTERM を受けるか自分で終わるまで残す。拡張機能は、口が閉じたらアダプターが終わったと見て後始末（`sessionEnded`）を進め、次のデバッグを始められるようにする。残った子孫は、`disconnect` の応答から `timeouts.stop` の後（#677 の前に、アダプターが終わり、見張りが子孫を止めていた時点）に、見張りへ SIGTERM を送って止めさせる（`debugger.lingerAdapter`）。利用者が次のデバッグを始めたとき（開始と続行。構成を選ぶ前）、始め直したとき（`debug.restart`）、拡張機能が終わるときは、その時点で止めさせる（`stopLingeringLocked`。次のデバッグとポートやファイルを取り合わないため。main でも、始め直しは子孫を止めてから始まっていた）。拡張機能が SIGKILL で終わったときは、見張りが Pdeathsig の SIGTERM を受けて止める。見張りだけが SIGKILL などで強制終了されたときは、残していた子孫は止まらず、自分で終わるまで残る（子孫の pid は見張りにしか分からない。#677 の前も同じ。PR #701 の 3 回目のレビューの推奨 2）。終わりの知らせ（「デバッグを終了した」）には、対象が自分で終わったときだけ終了コードを添え、`stop` で終わらせたとき（`debug.terminate`、`debug.restart` の終え直しなど）は添えない（`session.exitCodeText`。debugpy は止めた対象の終了コードを 247 のような数で送るため。同じレビューの推奨 1）。`debug.terminate` では、debugpy の launcher がデバッグ対象のプロセスグループへ SIGKILL を送るので、同じプロセスグループの子は前からすぐ止まる
-    - 閉じてよい理由: debugpy 1.8.22（`adapter/clients.py` の `disconnect_request` が `session.finalize` の後に応答する）と dlv 1.27.2（`service/dap/server.go` の `onDisconnectRequest` が `stopDebugSession` の後に応答する）は、`disconnect` への応答の前にデバッグ対象の終了か切り離しを済ませている（PR #701 のレビューでソースを読んで確かめた）。vscode-js-debug の `serverPort` のアダプターは、前から応答の後に待たずに止めている。nvim-dap（コミット cfa2d58f）も、`terminated` で `disconnect` を送らずに接続を閉じ、`disconnect` の応答（か 3 秒の期限）の後にも閉じる
-    - アダプターが終わった後の接続（#781）: アダプターが終わったと分かっても、接続はすぐに閉じず、届いているメッセージを読み終えて（EOF に着いて）から閉じる（`dapConn.closeAfterEOF`）。すぐに閉じると、アダプターが終わる直前に書いた出力、`exited`、`terminated`、`disconnect` の応答を、読む前に失う。`terminated` を失うと、ふつうの終わりを異常終了と知らせる。見張りはアダプターと同じ標準入出力を持ち、子孫が残る間は終わらないので、アダプターの終わりを知らせる前に、自分の標準入出力を `/dev/null` へ付け替えて手放す（`releaseStdio`）。アダプターの子孫が書き込み口を引き継いで開いたままにしていると、それでも EOF に着かないので、`eofGrace`（1 秒。仮）で打ち切る
-  - 後始末の間に始める（#677。2026-12-17 のオーナーの裁定の案 B。FR-440）: すべてのセッションが終わりかけの間に `debug.continue` を受けたら、後始末を早め（上の「後始末を早める」。`disconnect` の応答の前でも、応答の後の待ちを早める印を付ける）、最後のセッションの `sessionEnded` の後に、次のデバッグを 1 回で始める。動いているか止まっているセッションが 1 つでも残っていれば、今までどおりその続行にする（`targetLocked`）。デバッグしていなければ、今までどおりすぐ始める。すべてのセッション（子のセッションを含む）を早める
-    - 早める理由（2026-12-17 に debugpy 1.8.22 のアダプターのログ（`DEBUGPY_LOG_DIR`）で確かめた）: debugpy のアダプターは、`disconnect` に応答した後、client との message stream を閉じる（ログの「Closing Client[1] message stream」）が、読み取りの輪は標準入力の読み取り（`readline`）で止まったまま残り、次のメッセージか標準入力の終わりが届くまで終わらない。#677 の前の main で、終わりかけの間の `<leader>dc` の後にアダプターがすぐ終わったのは、終わりかけのセッションへ送った `continue` で `readline` が戻り、閉じた口を見て読み取りの輪を抜け（「Exiting message loop for channel Client[1]: readline of closed file」）、「All debug sessions have ended; exiting.」で終わったためである（`continue` には応答しない）。応答の無い request を送る経路より、標準入力を閉じる方が意図が明らかなので、それを使う（「No more messages」で同じく終わる）
-    - 順: 待つ前に、デバッグしていないときと同じく構成を選んで値を決める（`prepare`。一覧、`input/ask`、`resolveCommand` は待つ間に出る）。後始末を早めるのは打った時点からで、一覧を選ぶ間も進む。決め終えた時点で後始末が終わっていれば、すぐ始める。まだなら、決めた構成を `afterEnd` に置き、最後のセッションの `sessionEnded` で `startLocked` で始める。進み具合（FR-178。識別子 `dap.afterEnd`、表題 `前のデバッグの後始末を待っています`）は、`afterEnd` に置いてから `afterEndProgressDelay`（0.5 秒。仮）が過ぎてもまだ待っているときだけ出す（早めた debugpy の待ちは 1 秒に満たず、一瞬出て消えるだけになるため。標準入力の終わりで終わらないアダプターは `timeouts.hurry` まで待つので出る）。出したときだけ、始めるときに終わりを送る。このとき `ui.autoClose` が真でもペインを閉じない（`debug.restart` で始め直すときと同じ）。構成の一覧や問いに答えている間に後始末が終わったときも、この準備（`prepJob.afterCleanup`）が残っている間は閉じない（PR #701 のレビューの必須 1）。一覧をやめたか、始められなかったときは、後始末が終わっていれば、今までの自動で閉じる規則（FR-277）で閉じる（`prepareAndStart`）。構成を選ぶ前に待つと、待ちの後に一覧が出て、利用者が選ぶ間はもう待つものが無いのに待たされるためである
-    - 待つ場所: `debug.continue` の応答は、準備を別の goroutine に渡してすぐ返す（デバッグしていないときの `start` と同じ）。早めるのは、アダプターの終わりを待っているセッションの goroutine（`disconnect` と `run` の待ち）で、始めるのは `sessionEnded`（セッションの goroutine）なので、`ext/server` のメッセージを処理する goroutine では待たない
-    - もう一度打ったとき: 構成を選んでいる間は、デバッグしていないときと同じく「デバッグを始める準備の途中」と断る。待っている間は、重ねて始めずに「前のデバッグの後始末を待っている」と知らせ、成功で応答する
-    - やめ方: 待つ間の `debug.terminate` は、次のデバッグを始めずに、（出していれば）進み具合を失敗で終えて「次のデバッグの開始をやめた」と知らせる。早め始めた後始末は、そのまま早めて終える。前のデバッグが既に終わらせている途中（`stopping`）なら、重ねて終わらせない。`terminated` を受けずに `exited` だけで終わりかけのセッションなら、今までどおり終わらせる。構成を選んでいる間の `debug.terminate` は、今までどおり準備を取り消し（FR-282）、前のセッションが終わらせている途中でなければ（`exited` だけを受けて `terminated` の来ないアダプター）、前のセッションも今までどおり終わらせる（PR #701 のレビューの推奨 4）。`<C-c>` は、再生中でなければ拡張機能へ届かない（応答を返した後の操作を本体が拡張機能へ知らせる口が無い）ので、待ちをやめるのは `debug.terminate` である
-    - 強制終了: 後始末が `timeouts.hurry` か期限（`timeouts.stop`）で強制終了になったときも、`sessionEnded` は通るので、その後に始める（異常の終わりでも始める）
-    - 始め直しと動き直し: `debug.restart` で始め直している途中（`restartPending`）の `debug.continue` は断る。待つ間に `debug.restart` を受けたら、始め直しを採り、待っていた次のデバッグは始めない。終わりかけのセッションが動き直した（`clearEnding`）ら、すべてが終わりかけではなくなるので、次のデバッグを始めずに知らせる
-    - 再生中（FR-19）: 一覧も問いも出さず、前回の構成で始める（再生中の `start` と同じ）。応答は、始めたデバッグ対象が最初に止まるか終わるまで遅らせる（`afterEnd` の waiter を、始めるときに `stopWaiter` に置く。`debug.restart` の再生中と同じ形）。本体が待つのをやめた（再生中の `<C-c>` か期限切れの `$/cancel`）ら、次のデバッグを始めない
-    - nvim-dap（コミット cfa2d58f4537aca6ca83e2de1a0d9f1491121264。ソースを読んだだけで、動かしてはいない）は、`terminated` の event でセッションを閉じて（`Session:close`）一覧から外すので、その後の `continue` はアダプターの終わりを待たずに次のセッションを始める（`lua/dap.lua` の `M.continue`）。`exited` だけを受けて `terminated` の前なら、セッションが残っていて止まっていないので、「Session active, but not stopped at breakpoint>」の選択肢（終わらせる、一時停止、始め直す、別のセッションを足すなど）を出す。この拡張機能は、後始末を早めたうえで、アダプターの終わりを見届けてから始める（後始末の間に 2 つ目のアダプターを起こさない）
-- **開閉**: `debug.toggleUI` は、受け付けたことだけを応答し、`pane/open` はペインの goroutine で送る。`focus` は付けない（nvim-dap-view の `open` と同じく、カーソルを元の窓に残す）。拡張機能が閉じたとき（`view/close`）は、本体が `view/closed` を送らないので、出力の写しの結びつきを自分で外す。開き直したときに選ぶ区画は、閉じたときに選んでいた区画である。`ui.autoOpen` は `startLocked`（`launch` か `attach` を送る前）で開き、`ui.autoClose` はすべてのセッションが終わったときに閉じる（`debug.restart` で始め直すときは閉じない）
-- **設定の `ui` の誤り**: 知らない項目、知らない区画、重なった区画、並びに無い `defaultSection` は `initialize` を失敗させる。`defaultSection` を省いて、並びから `watches` を外したときは、並びの最初の区画にする
-- **スレッドの区画**: セッションの項目（2 つ以上のとき）は、名前に「止まっている」か「動いている」を添え、今のセッションに色を付ける。スレッドは `threads` で読み、止まった理由のあるスレッド（`stopped` の event の `threadId`。セッションの `stoppedThread`）に「止まっている」を、選んでいるスレッド（続行とステップ実行の送り先）がそれと違えば「送り先」を添える（PR #423 のレビューの必須 3。nvim-dap-view の `stopped_thread_id`）。この 2 つと、選んでいるフレームのスレッドを開き、`stackTrace`（`levels` は 200。仮）で読んだフレームを `関数の名前  ファイルの名前:行  ディレクトリ` で出す（狭いペインでも行番号が見えるよう、ディレクトリを最後に置く。ディレクトリは拡張機能の作業ディレクトリからの相対で、ホームの下は `~/`。PR #423 のレビューの推奨 4）。ほかのスレッドは、開いたときに読む。選んでいるフレームは `search` の色にし、`subtle` でも隠さない（一時停止で `runtime.gopark` に止まった dlv など。再レビューの推奨 2）。絞り込みは、表示の文字列が含むかで決め、Lua のパターン（nvim-dap-view の `label:match`）にはしない。絞り込みがあれば、木の先頭に絞り込みの文字列の項目を置く。終わったセッションの読んだものは捨てる（PR #423 のレビューの推奨 1）
-- **セッションとスレッドを選ぶ（FR-303）**: 区画の中の `s`（`dap.threads.select`）で、カーソルの項目のセッションを今のセッションにし、スレッドの項目ならそのスレッドを（フレームの項目ならそのスレッドとフレームを）選ぶ。スレッドを選んだときは、その先頭のフレームも選ぶ。開閉（`<CR>`）は覗くだけで選ばない（PR #423 のレビューの裁定要 1 へのオーケストレータの決め。最初の実装は、開いたことを選んだことにしていたので、ほかの goroutine のスタックを覗いただけで、ステップ実行の送り先が替わった）。nvim-dap-view のスレッドの区画には送り先を選ぶキーが無く（`lua/dap-view/config.lua` の `keymaps.threads`）、セッションの区画の `switch_session` は `<CR>` なので、`s`（select）にした
-- **フレームを選ぶ**: `<CR>` で、`selectFrame` でフレームだけを選び（世代が進み、スコープの区画を作り直す）、`editor/open` でそのソースの位置を開く。選んでいるスレッド（続行とステップ実行の送り先）は替えない。nvim-dap（コミット cfa2d58f4537aca6ca83e2de1a0d9f1491121264）の `lua/dap/session.lua` の `_frame_set` も `current_frame` だけを替え、ステップ実行は `stopped_thread_id` に送る。別のセッションのフレームなら、今のセッション（続行とステップ実行の送り先のセッション）もそのセッションにし、「続行とステップ実行の送り先を、セッション <名前> にした」と知らせる。送り先のスレッドは、そのセッションの選んでいるスレッドのままにする。スコープの区画（と次の issue のウォッチ式と REPL）は今のセッションのフレームで評価するので、出すセッションと送り先のセッションを分けて持たない（PR #423 の再レビューの裁定要 1 へのオーケストレータの決め。案 A）。同じセッションの別のスレッドのフレームを選んだときは、送り先のスレッドを替えない（前の裁定のまま）。ソースのファイルが無いフレーム（絶対パスでないパス、無いファイル。vscode-js-debug の `<node_internals>/…`）は、選ぶだけにし、移れないことを知らせる（PR #423 のレビューの推奨 3）。プレビューも付けない。実行位置の印は止まった位置のままにする
-- **スコープの区画**: 項目の ID は、スコープの名前と変数の名前を区切りの文字（U+001F）でつないだ道筋にし、止まり直しても同じ変数は同じ ID になるようにした。開閉の状態は拡張機能が ID ごとに持ち、すべての項目に `expanded` を付けて送る（本体が新しい ID を閉じて出すため）。開いた変数の子は、止まり直すたびに読み直す。同じ親の中の同じ名前（Go の内側のブロックの変数）は、2 つ目から `#2` を付ける。読んだ `scopes` と `variables` はセッションと世代ごとに持ち、替わったら捨てる（FR-302、FR-305）。値と型の文字列は、改行を空白にし、500 文字（仮）で切る
-- **大きな列（PR #423 のレビューの推奨 5）**: 変数の `indexedVariables` が 100（仮。VS Code の範囲の大きさと同じ）を超えれば、名前の子（`namedVariables` があれば `filter` を `named` にして読む）と、`filter` を `indexed` にして `start` と `count` で読んだ最初の 100 の添字の子と、残りを読む `more: 残り N 個` の項目を出す。`more` を開くと、その項目を、次の 100 と次の `more` に置き換えて同じ深さに並べる（開き続けても字下げが深くならない。PR #423 の再レビューの推奨 5）。動いている間に変数を開くと、読めないことを知らせ、開いた状態を覚えて止まったときに読む（再レビューの推奨 4）。`indexedVariables` が無ければ、`start` と `count` を付けずにすべての子を読む。`[[` は `more` の項目を飛ばしてその変数へ移す
-- **値の書き換え（FR-289、FR-304）**: `s` は、アダプターが `setExpression` に対応し変数に `evaluateName` があれば `setExpression` を、なければ `setVariable` を送る。どちらにも対応しなければ、問いを出さずに知らせる。値は `input/ask` で、問いの文を `名前 = `、初めの中身を今の値（改行を空白にし、表示のように切らない。PR #423 のレビューの推奨 6）にして聞く。動いている間（前の木を出している間）は書き換えない。問いの間はペインの処理を止めない。答えたときに世代が進んでいれば書き換えない。書き換えた後は、ほかの変数の値と参照も変わりうる（DAP の仕様の `SetVariableResponse`）ので、読んだ変数を捨てて読み直す。vscode-js-debug 1.117.0 は、`setExpression` の直後の `variables` で書き換える前の値を返した（2026-11-25 に実物で確かめた。ステップ実行の後の値は書き換えた値で計算されていた）ので、同じ止まった状態の間は、応答の `value` をその変数の値として出す（nvim-dap-view の `lua/dap-view/scopes/view.lua` も、vscode-js-debug の issue 2320 への回り道として同じことをしている）
-- **ブレークポイントの区画**: 項目は `ファイルの名前:行`、条件があれば `  if 条件`、確かめられていなければ `  （確かめられていない）`、最後にディレクトリを添える（スレッドの区画と同じ形）。`d` は、そのファイルのブレークポイントを送り直す（`breakpoint.toggle` と同じく印と `setBreakpoints`）
-- **出力の区画（FR-291）**: 出すのは、`]s` と `[s` で選んだセッション、今のセッション、最後に始めたセッションの順で、今のセッションが替わったら `]s` と `[s` の選びを捨てる。出すセッションが替わったら、そのセッションの写しの `Rebind(view, "console")` を呼ぶ。最上位のセッションを始めたときに、前のデバッグの写しを外して捨てる。何も始めていないときは空の写しを結びつける。`important` は、メッセージの行にも出す（前後の空白を除く）
-- **改行の `\r`**（PR #405 の未確認事項）: `\r\n` を `\n` にし、`\n` の前でない `\r` も `\n` にする（本体は `\r` を `^M` で出し、行の書き直しはできないので、書き直した行を次の行に並べる）。塊が `\r` で終わったときは、同じ `category` の次の塊の先頭の `\n` を捨てる。`clientSocket` のアダプターの標準出力と標準エラー出力（dlv がデバッグ対象の出力を書く所）は、色を付けずに同じく扱う
-- **端末の制御の並び（PR #423 のレビューの推奨 2）**: 出力の ESC で始まる並びは、ECMA-48 の形（CSI、OSC などの制御文字列、文字集合を指す `ESC ( B` のような中間のバイトを持つ並び、2 バイトの並び）に沿って取り除く。CSI の途中に形の外のバイト（多バイト文字など）が来たら、そこで打ち切って本文に戻し、制御文字列は改行をまたいで待たない。ESC の後が多バイト文字なら ESC だけを捨て、不正な UTF-8 を作らない（再レビューの推奨 3）。色に直さないのは、`view/append` の `highlights` は 7.1 の色の名前しか持てず、本体の色の表に端末の 16 色に当たる名前が無いためである（色に直すには、本体の色の表か、範囲に直に色を付ける口が要る）。並びが塊の境目で途切れたら、同じ `category` の次の塊と合わせて取り除く
-- **テストからの出力の読み方**: 出力を `output/append` へ書かなくなったので、拡張機能を本体の役のテストで動かすときは、写しに足したテキストを受け取る口（`debugger.outputTap`）で読む。拡張機能を別のプロセスで動かすテストは、アダプターの pid を `/proc` から探す
+拡張機能の `minAPIVersion` は 0.25.0 である（FR-306）。
+使うメッセージのうち、`input/ask` は 0.21.0、切り替えの部品は 0.23.0、`console/complete` は 0.24.0、`register/set` は 0.25.0 で拡張機能 API に入った。
+
+テストから出力を読むときは、拡張機能を本体の役のテストで動かし、出力の複製に足したテキストを受け取る関数（`debugger.outputTap`）で読む。
+拡張機能を別のプロセスで動かすテストは、アダプターの pid を `/proc` から探す。
+
+**処理の置き場**
+
+デバッグのペインの処理は、1 つの goroutine（`pane.run`）が、積んだ操作を順に行う。
+本体の部品の知らせと、デバッグの goroutine の状態の変化は、操作を積むか、区画に作り直しの印を付けるだけで待たない。
+状態の変化は、止まった、`continued`、続行とステップ実行と一時停止の送信、`restart` の送信、セッションの増減、選び直し、ブレークポイントの変化である。
+
+作り直しの印の付いた区画は、積んだ操作をすべて行った後にまとめて作り直す。
+続けてステップ実行したときは、最後の状態だけを作る。
+
+`scopes`、`variables`、`stackTrace`、`threads` の応答は、この goroutine で待つ。
+ステップ実行のリクエストの送信と、`ext/server` のメッセージの処理は待たせない。
+
+**止まったときの順**
+
+止まったときの作り直しの印は、止まった位置を出し終えた後（`showStopped` と `stoppedWithoutSource`）に付ける。
+止まった位置を出す処理は、`stackTrace`（`levels` 1）の送信、実行位置の印、カーソルの移動（`editor/open` か再生の応答）である。
+
+アダプターはリクエストを順に処理する。
+`stopped` イベントを受けたとき（`markStopped`）に印を付けると、ペインの読み込み（`threads`、区画の `stackTrace`、`scopes`、`variables`）が、止まった位置の `stackTrace` より先にアダプターへ届く。
+その結果、カーソルの移動が遅れる（2026-11-25 に、アダプターへ送ったリクエストの順と時刻を記録して確認）。
+
+動いている間は、区画の作り直しでリクエストを送らない。
+読む前と読んだ後に世代を確かめ、進んでいたら残りを読まずに打ち切る。
+止まってから止まった位置を出し終えるまで（セッションの `stopGen`）は、ほかの変化の印が付いても、スレッド、スコープ、ウォッチ式の区画を読まない。
+
+**開始と動いている間のスレッド**
+
+開始が成り立った（`launch` か `attach` の応答を受けた）ときに、スレッド、スコープ、ウォッチ式の区画に作り直しの印を付ける。
+止まらずに動き続けるセッションでも、繋がったことと、スレッドが分かる。
+ブレークポイントを置かずに始めたときと、動いているサーバーへ `attach` したときが、これに当たる。
+子のセッションも同じである。
+
+スレッドの一覧は、まだ読んでいなければその 1 回だけ `threads` で読む。
+その後は止まるまで、`thread` イベント（`started` と `exited`）で足し引きする。
+名前はイベントに無いので、次に止まって読み直すまで `スレッド <ID>` と出す。
+nvim-dap（コミット cfa2d58f4537aca6ca83e2de1a0d9f1491121264）の `lua/dap/session.lua` の `event_thread` も、`exited` で表から外し、表に無いスレッドは名前を `Unknown` にして足す。
+
+**作り直す区画**
+
+スレッド、スコープ、ウォッチ式、ブレークポイント、例外の区画は、ペインを開いていて、選んでいるときだけ作り直す（#424、基本設計 6.4「ウォッチ式、REPL、例外」の「見えている区画だけを読む」）。
+見えていない区画は印だけを残し、`view/childSelect` で選ばれたときに作る。
+出力の区画は、選んでいないときも、出すセッションが替われば出力の複製を付け替える（`pane.syncConsole`）。
+ペインを閉じている間は、どの区画も作らない。
+ペインを開くときに作る区画は、基本設計 6.4「表示の更新と、表示を閉じた後の中身」にある。
+作っている間に世代が進んだら、作ったものを送らずに作り直す。
+
+**動いている間の区画**
+
+スコープ、スレッド、ウォッチ式の区画は、動いている間は前の中身を残し、先頭に `動いている（止まったら読み直す）` の項目を足す。
+セッションが 2 つ以上あるとき、スレッドの区画はこの項目を足さず、セッションの項目に「（動いている）」を添える。
+前の停止の中身が無ければ、スコープの区画は「実行中」とだけ出し、ウォッチ式の区画は式に「（止まったら評価する）」を添える。
+止まったら同じ項目の ID で作り直すので、本体はカーソルの項目と木の開閉を保つ。
+カーソルは、`view/update` の、前にカーソルのあった項目を追う規則で保たれる。
+
+フレームの項目の ID は、スタックの中の位置で作る。
+フレームの ID は、アダプターが止まるたびに振り直すので使わない。
+nvim-dap-view も、続けたときにスコープの区画を描き直さない（`lua/dap-view/listeners.lua`）。
+
+**終わりかけのセッション**
+
+デバッグ対象が終わると分かったセッションには、後始末（`sessionEnded`）が済むまで、終わりかけの印（`ending`）を付ける（#668）。
+印が無いと、後始末を待つ間も、区画に「動いている」と前の停止の中身が残る。
+待つのは、`terminate` と `disconnect` の応答と、早めても終わらないアダプターの終わり（`timeouts.hurry`）である。
+
+印を付けるのは、次のときである。
+
+- `exited` か `terminated` のイベントを受けたとき
+- `stop` を始めたとき（`debug.terminate`、`debug.restart` の終え直し、親のセッションの終わり、拡張機能の終わり）
+
+印を外すのは、`exited` の後に、`restart` で動き直したとき（2 回目の `initialized` か `stopped` を受けたとき）である。
+`terminated` を受けた後と `stop` の途中では外さず、後始末でセッションごと取り除く。
+
+印を付けたときに、スレッド、スコープ、ウォッチ式の区画に作り直しの印を付ける。
+区画を作るときに取る状態の複製（`snapshot`）は、終わりかけのセッションを含めない。
+すべてが終わりかけなら「デバッグは終わった」、子だけが終わりかけなら残ったセッションの中身になる。
+動き出した直後の待ち（`runningHold`）も、終わりかけのセッションを数えない。
+
+終わりかけのセッションが今のセッションなら、終わりかけでないセッションから、上の「今のセッションの選び直し」と同じ規則で選び直し、`onSelect` で知らせる。
+出力と例外の区画も作り直す。
+区画に出すセッションと、操作の送り先のセッションを分けないためである（下の「フレームを選ぶ」）。
+終わりかけでないセッションが無ければ替えない。
+続行とステップ実行の送り先を、止まっているセッションへ替えるとき（`targetLocked`）も、終わりかけのセッションは選ばない。
+
+REPL と補完は、同じ状態の複製を使うので、終わりかけのセッションへ `evaluate` と `completions` を送らない。
+終わりかけのセッションしか無ければ、REPL は「デバッグしていない」と出す。
+
+すべてが終わりかけの間の `debug.continue` は、下の「後始末の間に始める」に従う。
+ステップ実行と一時停止などは、終わりかけのセッションへ送る。
+
+**後始末を早める**
+
+`disconnect` の応答を受けた後は、利用者が何も操作しなくても、アダプターの終わりを `timeouts.stop`（5 秒）まで待たずに早める（FR-284、#677）。
+応答を受けた `session.disconnect` が、`session.hurry` を呼ぶ。
+応答の前に接続が終わった場合も同じである。
+`launch` のセッションの終わり（`terminated` の後）、`debug.terminate`、`debug.restart` の終え直し（`restartPending` の `stop`）のどれでも早める。
+応答が来ないときの期限は、`timeouts.stop` のままである。
+応答を待つ間は、接続を閉じない。
+アダプターがデバッグ対象の終了か切り離しを済ませる前に閉じないためである。
+
+早めるのは、`disconnect` の応答を待った後（または接続が終わった後）の、アダプターの終わりの待ちである（`session.hurryEnd`）。
+`terminate` と `disconnect` の手順は省かない。
+`debug.terminate` の直後に次の操作を打っても、デバッグ対象を終わらせる手順を行う。
+
+早めるときは、アダプターへの接続を閉じる。
+標準入出力のアダプターには、標準入力の終わりが届く。
+アダプターが `timeouts.hurry`（1 秒）までに自分で終わらなければ、拡張機能が起動したアダプターを強制終了する（`killWithin`）。
+このとき、見張りへ SIGUSR1 を送り、アダプターだけを止めさせる（`stopAdapterOnly`）。
+
+拡張機能が起動していないアダプターは止めず、接続を閉じるだけである。
+`server` で繋いだアダプターと、`connectFrom` で直に繋いだ debugpy が、これに当たる。
+拡張機能からデバッグ対象のプロセスへ直に送るものは無い。
+`attach` で切り離した対象は、アダプターの子孫でないので動き続ける。
+
+応答の後に接続を閉じてよいのは、次のアダプターが、`disconnect` への応答の前にデバッグ対象の終了か切り離しを済ませているためである（PR #701 でソースを読んで確認）。
+
+- debugpy 1.8.22 は、`adapter/clients.py` の `disconnect_request` が `session.finalize` の後に応答する
+- dlv 1.27.2 は、`service/dap/server.go` の `onDisconnectRequest` が `stopDebugSession` の後に応答する
+
+vscode-js-debug の `serverPort` のアダプターは、応答の後に待たずに止める。
+nvim-dap（コミット cfa2d58f）も、`terminated` で `disconnect` を送らずに接続を閉じ、`disconnect` の応答（か 3 秒の期限）の後にも閉じる。
+
+終わりの知らせ（「デバッグを終了した」）には、対象が自分で終わったときだけ終了コードを添える。
+`debug.terminate` や `debug.restart` の終え直しのように `stop` で終わらせたときは、添えない（`session.exitCodeText`）。
+debugpy が、止めた対象の終了コードを 247 のような数で送るためである。
+
+**デバッグ対象が残した子孫**
+
+デバッグ対象が終わる前に起動して残したプロセス（アダプターの子孫）は、アダプターを早めて終わらせても、すぐには止めない（PR #701）。
+止めるのは、`disconnect` の応答から `timeouts.stop` の後である。
+
+見張りは、アダプターが自分で終わったら、拡張機能が渡したファイル記述子 3（`guardNotifyArg`）を閉じて、アダプターの終わりを知らせる。
+残った子孫は、見張りが SIGTERM を受けるか、子孫が自分で終わるまで残す。
+拡張機能は、このファイル記述子が閉じたらアダプターが終わったと見て後始末（`sessionEnded`）を進め、次のデバッグを始められるようにする。
+`disconnect` の応答から `timeouts.stop` の後に、見張りへ SIGTERM を送り、残った子孫を止めさせる（`debugger.lingerAdapter`）。
+
+次のときは、その時点で子孫を止めさせる（`stopLingeringLocked`）。
+次のデバッグと、ポートやファイルを取り合わないためである。
+
+- 利用者が次のデバッグを始めたとき（開始と続行）。構成を選ぶ前に止める
+- 始め直したとき（`debug.restart`）
+- 拡張機能が終わるとき
+
+拡張機能が SIGKILL で終わったときは、見張りが `Pdeathsig` の SIGTERM を受けて止める。
+見張りだけが SIGKILL などで強制終了されたときは、残していた子孫は止まらず、自分で終わるまで残る。
+子孫の pid は、見張りにしか分からないためである。
+`debug.terminate` では、debugpy の launcher がデバッグ対象のプロセスグループへ SIGKILL を送るので、同じプロセスグループの子はすぐ止まる。
+
+**アダプターが終わった後の接続**
+
+アダプターが終わったと分かっても、接続はすぐに閉じず、届いているメッセージを読み終えて（EOF に着いて）から閉じる（`dapConn.closeAfterEOF`、#781）。
+すぐに閉じると、アダプターが終わる直前に書いた出力、`exited`、`terminated`、`disconnect` の応答を、読む前に失う。
+`terminated` を失うと、正常な終わりを異常終了と知らせる。
+
+見張りはアダプターと同じ標準入出力を持ち、子孫が残る間は終わらない。
+このため、アダプターの終わりを知らせる前に、自分の標準入出力を `/dev/null` へ付け替えて手放す（`releaseStdio`）。
+アダプターの子孫が書き込み口を引き継いで開いたままにしていると、それでも EOF に着かないので、`eofGrace`（1 秒）で打ち切る。
+
+**後始末の間に始める**
+
+すべてのセッションが終わりかけの間に `debug.continue`（`<leader>dc`）を受けたら、後始末を早め、最後のセッションの `sessionEnded` の後に、次のデバッグを 1 回の操作で始める（FR-440、#677）。
+早めるのは、子のセッションを含むすべてのセッションである。
+`disconnect` の応答の前でも、応答の後の待ちを早める印を付ける。
+動いているか止まっているセッションが 1 つでも残っていれば、その続行にする（`targetLocked`）。
+デバッグしていなければ、すぐ始める。
+
+後始末を早めないと、debugpy のアダプターは期限まで終わらない。
+2026-12-17 に、debugpy 1.8.22 のアダプターのログ（`DEBUGPY_LOG_DIR`）で次のとおり確かめた。
+
+- アダプターは、`disconnect` に応答した後、client との message stream を閉じる（ログの「Closing Client[1] message stream」）
+- 読み取りのループは、標準入力の読み取り（`readline`）で止まったまま残り、次のメッセージか標準入力の終わりが届くまで終わらない
+- 終わりかけのセッションへ `continue` を送ると、`readline` が戻り、閉じたストリームを見て読み取りのループを抜け（「Exiting message loop for channel Client[1]: readline of closed file」）、「All debug sessions have ended; exiting.」で終わる。`continue` には応答しない
+- 標準入力を閉じると、「No more messages」で同じく終わる
+
+拡張機能は、標準入力を閉じる形を使う。
+応答の無いリクエストを送るより、意図が明らかなためである。
+
+次のデバッグを始める順は、次のとおりである。
+
+1. 待つ前に、デバッグしていないときと同じく構成を選んで値を決める（`prepare`）。一覧、`input/ask`、`resolveCommand` は待つ間に出る。後始末は、`debug.continue` を受けた時点から早めるので、一覧を選ぶ間も進む
+2. 決め終えた時点で後始末が終わっていれば、すぐ始める
+3. まだなら、決めた構成を `afterEnd` に置き、最後のセッションの `sessionEnded` で `startLocked` で始める
+
+構成を選ぶ前に待つと、待ちの後に一覧が出て、利用者が選ぶ間は、もう待つものが無いのに待たされる。
+
+待つ間の進み具合（FR-178、識別子 `dap.afterEnd`、表題 `前のデバッグの後始末を待っています`）は、待ちが長いときだけ出す。
+`afterEnd` に置いてから `afterEndProgressDelay`（0.5 秒）が過ぎてもまだ待っているときに出し、出したときだけ、始めるときに終わりを送る。
+早めた debugpy の待ちは 1 秒に満たず、すぐに出すと一瞬で消えるためである。
+標準入力の終わりで終わらないアダプターは、`timeouts.hurry` まで待つので、進み具合が出る。
+
+次のデバッグが続くときは、`ui.autoClose` が真でもペインを閉じない（`debug.restart` で始め直すときと同じ）。
+構成の一覧や問いに答えている間に後始末が終わったときも、この準備（`prepJob.afterCleanup`）が残っている間は閉じない。
+一覧をやめたか、始められなかったときは、後始末が終わっていれば、`ui.autoClose` の規則（FR-277）で閉じる（`prepareAndStart`）。
+
+`debug.continue` の応答は、準備を別の goroutine に渡してすぐ返す（デバッグしていないときの `start` と同じ）。
+アダプターの終わりを待つのはセッションの goroutine（`disconnect` と `run` の待ち）で、始めるのも同じ goroutine が呼ぶ `sessionEnded` である。
+このため、`ext/server` のメッセージを処理する goroutine では待たない。
+
+もう一度 `debug.continue` を受けたときの扱いは、時点で分かれる。
+
+- 構成を選んでいる間は、「デバッグを始める準備の途中」と断る
+- 後始末を待っている間は、重ねて始めずに「前のデバッグの後始末を待っている」と知らせ、成功で応答する
+
+待つのをやめる操作は、`debug.terminate` である。
+
+- 後始末を待つ間の `debug.terminate` は、次のデバッグを始めずに、（出していれば）進み具合を失敗で終えて「次のデバッグの開始をやめた」と知らせる。早め始めた後始末は、そのまま早めて終える
+- 前のデバッグが既に終わらせている途中（`stopping`）なら、重ねて終わらせない。`terminated` を受けずに `exited` だけで終わりかけのセッションなら、終わらせる
+- 構成を選んでいる間の `debug.terminate` は、準備を取り消す（FR-282）。前のセッションが終わらせている途中でなければ、前のセッションも終わらせる。`exited` だけを受けて `terminated` の来ないアダプターが、これに当たる
+- `<C-c>` は、再生中でなければ拡張機能へ届かない。応答を返した後の操作を、本体が拡張機能へ知らせるメッセージが無いためである
+
+後始末が `timeouts.hurry` か期限（`timeouts.stop`）で強制終了になったときも、`sessionEnded` は呼ばれるので、その後に始める。
+異常の終わりでも始める。
+
+`debug.restart` で始め直している途中（`restartPending`）の `debug.continue` は断る。
+待つ間に `debug.restart` を受けたら、始め直しを採り、待っていた次のデバッグは始めない。
+終わりかけのセッションが動き直した（`clearEnding`）ら、次のデバッグを始めずに知らせる。
+
+再生中（FR-19）は、一覧も問いも出さず、前回の構成で始める（再生中の `start` と同じ）。
+応答は、始めたデバッグ対象が最初に止まるか終わるまで遅らせる。
+`afterEnd` の waiter を、始めるときに `stopWaiter` に置く形で、`debug.restart` の再生中と同じである。
+本体が待つのをやめた（再生中の `<C-c>` か期限切れの `$/cancel`）ら、次のデバッグを始めない。
+
+nvim-dap（コミット cfa2d58f4537aca6ca83e2de1a0d9f1491121264）は、`terminated` イベントでセッションを閉じて（`Session:close`）一覧から外す。
+その後の `continue` は、アダプターの終わりを待たずに次のセッションを始める（`lua/dap.lua` の `M.continue`）。
+`exited` だけを受けて `terminated` の前なら、セッションが残っていて止まっていないので、「Session active, but not stopped at breakpoint>」の選択肢（終わらせる、一時停止、始め直す、別のセッションを足すなど）を出す。
+これはソースを読んだもので、動かしてはいない。
+この拡張機能は、後始末を早めたうえで、アダプターの終わりを見届けてから始める。
+後始末の間に、2 つ目のアダプターを起動しないためである。
+
+**開閉**
+
+`debug.toggleUI` は、受け付けたことだけを応答し、`pane/open` はペインの goroutine で送る。
+`focus` は付けず、nvim-dap-view の `open` と同じく、カーソルを元の窓に残す。
+拡張機能が閉じたとき（`view/close`）は、本体が `view/closed` を送らないので、出力の複製の結びつきを自分で外す。
+開き直したときに選ぶ区画は、閉じたときに選んでいた区画である。
+
+`ui.autoOpen` は、`startLocked`（`launch` か `attach` を送る前）で開く。
+`ui.autoClose` は、すべてのセッションが終わったときに閉じる。
+`debug.restart` で始め直すときは閉じない。
+
+**設定の `ui` の誤り**
+
+設定の `ui` に次の誤りがあると、`initialize` を失敗させる。
+
+- 定義していない項目
+- 定義していない区画
+- 重なった区画
+- 並びに無い `defaultSection`
+
+`defaultSection` を省いて、並びから `watches` を外したときは、並びの最初の区画にする。
+
+**スレッドの区画**
+
+セッションの項目（2 つ以上のとき）は、名前に「止まっている」か「動いている」を添え、今のセッションに色を付ける。
+
+スレッドは `threads` で読む。
+止まった理由のあるスレッド（`stopped` イベントの `threadId`、セッションの `stoppedThread`）には「止まっている」を添える。
+選んでいるスレッド（続行とステップ実行の送り先）がそれと違えば、「送り先」を添える。
+「止まっている」を添えるスレッドは、nvim-dap-view の `stopped_thread_id` に当たる。
+この 2 つと、選んでいるフレームのスレッドを開いて出す。
+ほかのスレッドは、開いたときに読む。
+
+フレームは、`stackTrace`（`levels` は 200）で読み、`関数の名前  ファイルの名前:行  ディレクトリ` で出す。
+狭いペインでも行番号が見えるよう、ディレクトリを最後に置く。
+ディレクトリは拡張機能の作業ディレクトリからの相対で、ホームの下は `~/` にする。
+
+選んでいるフレームは `search` の色にし、`subtle` でも隠さない。
+一時停止で `runtime.gopark` に止まった dlv などでは、選んでいるフレームが `subtle` になるためである。
+
+絞り込みは、表示の文字列が含むかで決める。
+nvim-dap-view の `label:match` のような Lua のパターンは使わない。
+絞り込みがあれば、木の先頭に絞り込みの文字列の項目を置く。
+
+終わったセッションのスレッドとフレームは捨てる。
+
+**セッションとスレッドを選ぶ**
+
+スレッドの区画の `s`（`dap.threads.select`）は、カーソルの項目のセッションを今のセッションにする（FR-303）。
+スレッドの項目ならそのスレッドを、フレームの項目ならそのスレッドとフレームを選ぶ。
+スレッドを選んだときは、その先頭のフレームも選ぶ。
+
+開閉（`<CR>`）は中を見るだけで、選ばない。
+開いたことを選んだことにすると、ほかの goroutine のスタックを見ただけで、ステップ実行の送り先が替わるためである。
+
+nvim-dap-view のスレッドの区画には、送り先を選ぶキーが無い（`lua/dap-view/config.lua` の `keymaps.threads`）。
+セッションの区画の `switch_session` は `<CR>` なので、この拡張機能では `s`（select）にした。
+
+**フレームを選ぶ**
+
+`<CR>` は、`selectFrame` でフレームだけを選び、`editor/open` でそのソースの位置を開く。
+フレームを選ぶと、世代が進み、スレッド、スコープ、ウォッチ式の区画に作り直しの印を付ける。
+選んでいるスレッド（続行とステップ実行の送り先）は替えない。
+nvim-dap（コミット cfa2d58f4537aca6ca83e2de1a0d9f1491121264）の `lua/dap/session.lua` の `_frame_set` も `current_frame` だけを替え、ステップ実行は `stopped_thread_id` に送る。
+
+別のセッションのフレームを選ぶと、そのセッションを今のセッション（続行とステップ実行の送り先）にし、「続行とステップ実行の送り先を、セッション <名前> にした」と知らせる。
+送り先のスレッドは、そのセッションの選んでいるスレッドのままにする。
+スコープ、ウォッチ式、REPL の区画は今のセッションのフレームで評価するので、区画に出すセッションと送り先のセッションを分けて持たない。
+同じセッションの別のスレッドのフレームを選んだときは、送り先のスレッドを替えない。
+
+ソースのファイルが無いフレームは、選ぶだけにし、移れないことを知らせる。
+絶対パスでないパスと、無いファイルが、これに当たる（vscode-js-debug の `<node_internals>/…` など）。
+プレビューも付けない。
+
+実行位置の印は、止まった位置のままにする。
+
+**スコープの区画**
+
+項目の ID は、スコープの名前と変数の名前を、区切りの文字（U+001F）でつないだものである。
+止まり直しても、同じ変数は同じ ID になる。
+同じ親の中の同じ名前（Go の内側のブロックの変数）は、2 つ目から `#2` を付ける。
+
+開閉の状態は拡張機能が ID ごとに持ち、すべての項目に `expanded` を付けて送る。
+本体が、新しい ID を閉じて出すためである。
+開いた変数の子は、止まり直すたびに読み直す。
+
+読んだ `scopes` と `variables` はセッションと世代ごとに持ち、替わったら捨てる（FR-302、FR-305）。
+値と型の文字列は、改行を空白にし、500 文字で切る。
+
+**大きな列**
+
+変数の `indexedVariables` が 100（VS Code の範囲の大きさと同じ）を超えれば、次の子を出す。
+
+- 名前の子（`namedVariables` があれば、`filter` を `named` にして読む）
+- `filter` を `indexed` にして `start` と `count` で読んだ、最初の 100 の添字の子
+- 残りを読む `more: 残り N 個` の項目
+
+`more` を開くと、その項目を、次の 100 と次の `more` に置き換えて同じ深さに並べる。
+開き続けても、字下げが深くならない。
+`indexedVariables` が無ければ、`start` と `count` を付けずにすべての子を読む。
+`[[` は、`more` の項目を飛ばしてその変数へ移す。
+
+動いている間に変数を開くと、読めないことを知らせ、開いた状態を記録して止まったときに読む。
+
+**値の書き換え**
+
+`s` は、アダプターが `setExpression` に対応し変数に `evaluateName` があれば `setExpression` を、なければ `setVariable` を送る（FR-289）。
+どちらにも対応しなければ、問いを出さずに知らせる（FR-304）。
+
+値は `input/ask` で聞く。
+問いの文は `名前 = ` で、初めの中身は今の値である。
+今の値は、改行を空白にし、表示のようには切らない。
+
+動いている間（前の木を出している間）は書き換えない。
+問いの間は、ペインの処理を止めない。
+答えたときに世代が進んでいれば、書き換えない。
+
+書き換えた後は、ほかの変数の値と参照も変わりうる（DAP の仕様の `SetVariableResponse`）ので、読んだ変数を捨てて読み直す。
+vscode-js-debug 1.117.0 は、`setExpression` の直後の `variables` で、書き換える前の値を返した。
+ステップ実行の後の値は、書き換えた値で計算されていた（2026-11-25 に実物で確認）。
+このため、同じ止まった状態の間は、応答の `value` をその変数の値として出す。
+nvim-dap-view の `lua/dap-view/scopes/view.lua` も、vscode-js-debug の issue 2320 への回り道として同じことをしている。
+
+**ブレークポイントの区画**
+
+項目は、`ファイルの名前:行` に、次のものをこの順で添える。
+
+- 条件があれば `  if 条件`
+- 確かめられていなければ `  （確かめられていない）`
+- ディレクトリ（スレッドの区画と同じ形）
+
+`d` でブレークポイントを消すと、そのファイルのブレークポイントを送り直す（`breakpoint.toggle` と同じく、印と `setBreakpoints`）。
+
+**出力の区画**
+
+出力の区画に出すセッションは、`]s` と `[s` で選んだセッション、今のセッション、最後に始めたセッションの順で決める（FR-291）。
+今のセッションが替わったら、`]s` と `[s` の選びを捨てる。
+
+出すセッションが替わったら、そのセッションの出力の複製の `Rebind(view, "console")` を呼ぶ。
+最上位のセッションを始めたときに、前のデバッグの複製を外して捨てる。
+何も始めていないときは、空の複製を結びつける。
+
+`important` は、メッセージの行にも出す（前後の空白を除く）。
+
+**改行の `\r`**
+
+`\r\n` を `\n` にし、`\n` の前でない `\r` も `\n` にする。
+本体は `\r` を `^M` で出し、行の書き直しはできないので、書き直した行を次の行に並べる。
+塊が `\r` で終わったときは、同じ `category` の次の塊の先頭の `\n` を捨てる。
+
+`clientSocket` のアダプターの標準出力と標準エラー出力（dlv がデバッグ対象の出力を書く所）は、色を付けずに同じく扱う。
+
+**端末の制御の並び**
+
+出力の ESC で始まる並びは、ECMA-48 の形に沿って取り除く。
+対象は、CSI、OSC などの制御文字列、文字集合を指す `ESC ( B` のような中間のバイトを持つ並び、2 バイトの並びである。
+
+CSI の途中に形の外のバイト（多バイト文字など）が来たら、そこで打ち切って本文に戻す。
+制御文字列は、改行をまたいで待たない。
+ESC の後が多バイト文字なら ESC だけを捨て、不正な UTF-8 を作らない。
+並びが塊の境目で途切れたら、同じ `category` の次の塊と合わせて取り除く。
+
+色に直さないのは、`view/append` の `highlights` が基本設計 7.1「見た目の設定」の色の名前しか持てず、本体の色の表に端末の 16 色に当たる名前が無いためである。
+色に直すには、本体の色の表に名前を足すか、範囲に直に色を付けられる項目が要る。
 
 #### ウォッチ式、REPL、例外
 
-#424 で、上の「区画」の表のうち、ウォッチ式、例外、REPL の区画と、capabilities の表の残り（値のヤンク、例外のフィルター）と、例外で止まったときの中身を実装した（`cmd/vi-imitation-ext-dap` の `panewatches.go`、`panerepl.go`、`exceptions.go`）。
-区画の中のキーと見た目は、nvim-dap-view（コミット b4486a6e83c45db4712849c09a76ef95b41a2133）の `lua/dap-view/watches/`、`lua/dap-view/exceptions/`、`lua/dap-view/listeners.lua` と、nvim-dap（コミット cfa2d58f4537aca6ca83e2de1a0d9f1491121264）の `lua/dap/repl.lua` と `lua/dap/session.lua` を読んで決めた。
-拡張機能 API の版は上げていない（使う部品と request は 0.23.0 までにある）。
-上の表に無い点は、次のとおりに決めた（どれも仮）。
+ウォッチ式、例外、REPL の区画と、値のヤンク、例外のフィルター、例外で止まったときの中身の処理は、`cmd/vi-imitation-ext-dap` の `panewatches.go`、`panerepl.go`、`exceptions.go` にある（#424）。
 
-- **ウォッチ式の評価**: 止まるたびとフレームを選び直したとき（スコープの区画と同じ変わり目の印）に、選んでいるフレームで式を 1 つずつ `evaluate`（`context` は `watch`）する。結果は、変数の参照と同じくセッションと世代ごとに持ち、同じ止まった状態の間は評価し直さない（式を足したときは、その式だけを評価する）。構造を持つ結果の子は、スコープの区画と同じ部品（`varTree`。100 個ずつの読み込みと `more` の項目を含む）で読む。結果は nvim-dap-view の `add_watch_expr` と同じく既定で開く。ウォッチ式の区画は、スコープの区画と同じく、見えている間だけ評価し、止まった位置を出し終えるまで評価しない。動いている間は評価せず、前の木を残して先頭に「動いている」の行を足す。評価の誤りは、式の行に `式 = 誤りの文` を誤りの色で出す（nvim-dap-view の `WatchError`）
-- **見えている区画だけを読む**（PR #425 の裁定要へのオーケストレータの決め。2026-11-25）: ウォッチ式の `evaluate` は、ペインが開いていて、ウォッチ式の区画が選ばれているときだけ送る。見えていない間は作り直しの印だけを付け、区画に切り替えた時点（`view/childSelect`）とペインを開き直した時点で、最新の停止に対して評価する。スレッドの区画の `threads` と `stackTrace` も同じく見えているときだけにした（#421 までは、止まった位置の印のため常に読んでいた。スコープの区画は #421 から見えているときだけ）。見えていない間に止まり直したら、最後に止まっている間に作った木を動いている間の中身に使わない（動いている間に切り替えても、前の停止の値を出さず、式だけを出す）。nvim-dap-view は、描き直すのは見えている区画だけだが、ウォッチ式の評価（`refresher.lua` の `refresh_all_expressions`）は区画に依らず止まるたびに行う。ウォッチ式を 10 個置いて別の区画を見ているときに、ステップ実行を遅らせないため、評価も見えているときだけにした
-- **止まってから読み始めるまでの待ち**（PR #425 のレビューの必須 1 と裁定要 1、再レビューの必須 1 へのオーケストレータの決め）: 続けて打っているとき（前の続行かステップ実行を送ってから 350 ms（`burstWindow`。仮）の内に次を送ったとき）だけ、止まった位置を出し始めてから 120 ms（`settleDelay`。仮）は、スレッド、スコープ、ウォッチ式の区画を読み始めない。その間に次のステップ実行か続行を送れば、その停止の区画は読まない。止まった位置を出す処理（先頭のフレームの `stackTrace`、実行位置の印、カーソルの移動）は待たせない。ステップ実行を 0.1 秒と 0.4 秒の間で打ち続けても、前の停止の区画の読み込みの後ろに次の `next` が並ばないようにするためである。0.1 秒の間では、止まった位置を出してから次の `next` まで約 100 ms なので、それより長い 120 ms にした。1 回だけ止めたときと間を置いて打つときは待たず、止まった位置を出し終えたらすぐ読み始める。待ちを常に置いた版（9bcaebb）は、vscode-js-debug で 0.4 秒の間で打つと、待ちの後に始めた読み込みが次の `next` と重なって遅れたためである。0.1 秒の間で打つと送信の間は約 160 ms、0.4 秒の間では約 460 ms である。`burstWindow` を 250 ms にすると、debugpy で 0.1 秒の間の送信の間がときどき 250 ms を超えて遅れたので、350 ms にした。ブレークポイントと例外の区画も、見えているときだけ作り直して送る（止まるたびに実行位置の印でブレークポイントの区画を送っていて、dlv で元のペインの移動が約 5 ms 遅れていた）。vscode-js-debug 1.117.0 は、1 つの request に約 40 ms かかり（止まった位置の `stackTrace` も約 42 ms）、送ってある request の応答を返してから `next` に応えるので、ウォッチ式の区画を出して 10 個を読むのに約 0.5 秒かかり、読み込みの途中で打つとその後ろに並んで約 40 ms（request 1 つ分）遅れる（送った request と応答の時刻を記録して確かめた。値と測りは PR の「検査結果」）。vscode-js-debug は `supportsCancelRequest` を示さず、送った request を取り消せないので、2 万の要素の列のような評価に時間のかかる式や 10 個ほどの式をウォッチ式に置いて、ウォッチ式の区画を出しているときに（読み終えるまで約 0.4〜0.6 秒）、ステップ実行が request 1 つ分遅れることがあるのは、この拡張機能の制約とする（再レビューの必須 1 へのオーケストレータの決め）
-- **切り替えた直後の中身**（同じレビューの推奨 1）: 作り直しの印の付いた区画に切り替えたら、読み直すまでの間、最後に作った木の先頭に「読み直しています」の行を足して送る（同じ項目の ID なので、本体はカーソルと開閉を保つ）。見えていない間に止まり直していれば、前の停止の値は出さず、ウォッチ式は式だけ、スコープは「読み直しています」の 1 行を出す
-- **REPL の評価の時点**（同じレビューの推奨 2）: 式は、打った時点の今のセッションと、その停止（世代）とフレームに対して評価する。前の評価を待つ間に世代が進んでいれば評価せず、止まっていなければ「止まっていない」、止まり直していれば「止まり直したかフレームを選び直した」と書き足す
-- **`c` の誤りの行と案内**（同じレビューの推奨 3、7）: 評価の誤りの行では、誤りの全文をポップアップに出す。値が空なら「コピーする値が無い」と知らせる。ポップアップの題は、1 行の値なら `0y$`（文字単位）、2 行以上なら `ggyG` を案内する（`yy` は行単位で、元のペインの次の行に貼るため）。#432 で値をレジスターへ直に入れる形にした後は、ポップアップは評価の誤りの行にだけ出す。デバッグしていないときの `c` と `s` は、「動いている間」でなく「デバッグしていない」と知らせる（推奨 4）
-- **例外の区画の作り直し**（同じレビューの推奨 5）: 今のセッションが替わったら（選び直し、止まったセッションへの切り替え、終わり）、例外の区画も作り直す
-- **REPL の `[[` と `]]`**（同じレビューの推奨 6）: 作らなかった。`view/key` は `console` の部品では入力の行の中身しか知らせず（`ext.ViewKeyParams.Item`）、出力のカーソルの行を拡張機能が知る口も、出力のカーソルを動かす口（`view/update` の `cursor` は一覧と木の項目の ID）も無いためである。出力で `?^> ` と検索すれば前のプロンプトの行へ移れる
-- **評価の送り方**: まだ評価していない式の `evaluate` と、開いて出す結果の最初の子の `variables` は、一度に 2 つまで並行に送る（`maxInFlight`。仮）。送る前に世代が進んでいれば、残りを送らない。1 つずつ送ると、debugpy 1.8.22 と vscode-js-debug は 1 つの応答に数十ミリ秒かかり、10 個の式を評価し終えるまでに約 0.7 秒かかって、その間に打ったステップ実行が送ってある request の後ろに並んで約 40 ms 遅れた。上限を置かずに送ると、vscode-js-debug は速くなったが、debugpy は評価し終えるまでが 1.2〜1.8 秒に延びた。2 つずつなら debugpy は約 0.3 秒、vscode-js-debug は約 0.5 秒で評価し終え、3 つずつでは debugpy が約 0.46 秒に延びた（PR の「検査結果」の測り）。nvim-dap-view の `refresh_all_expressions` は 1 つずつ評価する
-- **動き出した直後の作り直し**: 動き出してから 150 ms（`runningShowDelay`。仮）は、スレッド、スコープ、ウォッチ式の区画を「動いている」の中身に作り直さない。その間に止まれば、止まった後の中身だけを送る。ステップ実行のたびに「動いている」の中身を送ると、本体がその描き直しをしている間に止まった位置への移動が届き、dlv でウォッチ式を 10 個出したときに元のペインの移動が約 9 ms 遅れた
-- **作り始めた後に止まったとき**: スレッド、スコープ、ウォッチ式の区画は、作り始めるときの写しに、止まった位置を出し終える前のセッションがあれば、作るのをやめて、出し終えたときの作り直しの印を待つ。`refresh` で確かめた後、写しを取る前に止まると、スレッドの区画が、選んでいるフレームの決まる前の中身を送っていた（#424 の `make check` で、`TestPaneSubtleSelected` が揺れて見つけた。#421 からある）
-- **式の持ち方**: 式は拡張機能のプロセスが動いている間（本体を終えるまで）持ち、ファイルには書かない（上の「セッションと状態の分離」の「拡張機能に 1 つ」）。デバッグの前にも足せ、そのときは式だけを出す（nvim-dap-view は止まっていないと足せない。`guard.expect_stopped`）。同じ式は足さず、カーソルをその式に置く（nvim-dap-view は式を鍵にして持つ）
-- **`i` と `e`**: `i` は、カーソルの項目の式（子の変数なら、その式）の前に差し込む（基本設計の表のとおり。nvim-dap-view の `insert_expression` は先頭に足す）。`e` は、式の位置を保って書き換える（nvim-dap-view の `edit_expr` は消して末尾に足し直す）。`e` と `d` は式の行でだけ効き、子の変数の行では知らせる（nvim-dap-view の `remove_watch_expr` と同じ）
-- **`s`**: 式の行は、`evaluate` の結果に `evaluateName` が無いので、式を `setExpression` で書き換え、アダプターが `supportsSetExpression` を持たなければ聞かずに知らせる（FR-309。nvim-dap-view の `set_expr` と同じく、式の行には `setVariable` を使わない）。子の変数はスコープの区画と同じ規則にする。書き換えたら、スコープとウォッチ式の両方の区画を読み直す（nvim-dap-view の `listeners.lua` も、`setExpression` と `setVariable` の後にウォッチ式を評価し直す）
-- **`c`（値のヤンク）**: #424 では、本体の拡張機能 API に拡張機能がレジスターへ値を入れる口が無かったので、値を中央のポップアップのテキストに出し、利用者がその中で `y` でヤンクする形にし、レジスターへ直に入れる振る舞いを FR-311 に分けた。#432 で、口（`register/set`。5.3 の「レジスターへの書き込みと部品のキーの知らせ」）を作り、値（`supportsClipboardContext` があり、項目に式か `evaluateName` があれば `context` を `clipboard` にした `evaluate` の結果、無ければ表示している値の切る前のもの）を、利用者がキーの前に付けたレジスター（`"ac` の `a`。`view/key` の `register`）か、付けなければ無名のレジスターへ直に入れる形に改めた（`panewatches.go` の `putRegister`）。ペインの知らせは 1 本の goroutine（`pane.run`）が順に処理し、`SetRegisterAsync` で積むので、続けて打った `c` は打った順に入る。宣言ファイルの `c` に `sync` を書き、マクロとドットリピートの再生中の `c` は、入れる中身を `view/keySync` の応答で返す（5.3 の「レジスターへの書き込みと部品のキーの知らせ」の「再生中のキー」）。JSON にして本体のメッセージの上限を超える値は、送らずに「値が大きすぎて、レジスターへ入れられない」と知らせる。改行は `\n` にそろえ、値が改行で終わるときだけ行単位で、ほかは文字単位で入れる。nvim-dap-view（コミット b4486a6e83c45db4712849c09a76ef95b41a2133）の `lua/dap-view/watches/eval.lua` の `copy_expr` は `vim.fn.setreg("+", result.result)` と型を指定せずに入れ、Vim の `setreg()` は型を指定しなければ改行で終わる文字列を行単位にするので、それに合わせた。履歴、ホストのクリップボード、知らせは本体が `y` と同じに扱うので、拡張機能は入れたことを知らせない（nvim-dap-view は `Variable ... copied to clipboard` と知らせる）。nvim-dap-view は `+` のレジスターへ入れるが、この本体には `+` が無く、履歴の先頭をホストのクリップボードへ送る（FR-56）ので、無名のレジスターへ入れればクリップボードにも入る。評価の誤りの行は、今までどおり誤りの全文をポップアップに出し、値が空の行は「コピーする値が無い」と知らせる。スコープの区画の `c` は、nvim-dap-view の既定のキー（`lua/dap-view/config.lua` の `keymaps.scopes`）に無い（`toggle`、`jump_to_parent`、`set_value` だけで、値のコピーは `keymaps.watches.copy_value` にしか無い）ので #424 では足さず、#815 で足した（下の「値の全文の表示とコピー」）。拡張機能の `minAPIVersion` は、`register/set` の版の 0.25.0 に上げた
-- **REPL**: 出力は `server.NewConsoleLog` の写しを拡張機能に 1 つ持ち、セッションをまたいで残す（nvim-dap の REPL のバッファと同じ）。入力の行の `<CR>`（`view/select`）で、`> 式` の行を書き足してから評価する。評価は打った順に 1 つずつ、ペインの処理とは別の goroutine で行う。空の入力は前の式を評価し直す（nvim-dap の `execute`）。デバッグしていなければ `デバッグしていない` を書く（nvim-dap の `No active debug session`）。止まっていなければ `frameId` を付けずに評価する（FR-293）。止まっている間に送った評価の応答が、世代が進んだ後に届いたら、結果を出さずにそのことを書く（FR-305）。入力の履歴は、本体と同じ規則（`ext.AppendConsoleHistory`）で拡張機能も積み、ペインを開き直すときに `history` で渡す
-- **REPL の構造を持つ結果**: 上の表は「子の展開はしない」としたが、nvim-dap の REPL の `evaluate_handler` が子を先に読んで木で出すのに合わせ、子を 1 段だけ（100 個まで）読んで `  名前: 型 = 値` の行で書き足し、残りの数を添える。REPL はテキストなので開閉はできず、深く見るときはウォッチ式に足す
-- **REPL とデバッグ対象の出力**: nvim-dap は `output` の event を REPL に書き足し、nvim-dap-view はデバッグ対象の端末（`runInTerminal`）を `console` の区画に出す。この拡張機能は `runInTerminal` を作らず（FR-288）、出力の区画が `output` の event を受け持つ（FR-291）ので、REPL には評価だけを書く
-- **例外のフィルター**: アダプターの種類（設定の `adapters` の名前。子のセッションも親と同じ）ごとに、利用者が切り替えた有効と無効を持ち、覚えていないフィルターは `default` に従う（nvim-dap-view の `listeners.lua` の `initialize` の listener と同じ）。開始の流れの 9 のとおり、ブレークポイントの後、`configurationDone` の前に `setExceptionBreakpoints` を送り、2 回目の `initialized` の後にも送り直す。区画で選ぶと、そのアダプターの動いているすべてのセッションへすぐ送る（nvim-dap-view の `update_exception_breakpoints_filters`）。dlv 1.27.2 は、デバッグ対象が動いている間の `setExceptionBreakpoints` を「debuggee is running」で断る（2026-11-25 に実物で確かめた。nvim-dap-view も、delve の止まっていないセッションには送らない）ので、動いている間に断られたら、そのことを知らせ、次に止まって止まった位置を出した後に送り直す。動いている間に断られたかは、送る前から応答までの間に一度でも動いていたか（送る前に動いていた、応答の後に動いている、世代が進んだ）で決める。応答の後の状態だけで決めると、動いている間に断られて応答が届く前に止まったとき（dlv のステップ実行は約 12 ms で止まる）に、送り直さずに誤りを出し、切り替えたフィルターが送られないままだった（PR #431 の CI の揺れを調べて見つけた。#430）。デバッグしていない間は、最後に `initialize` の応答を受けたアダプターのフィルターを「次のデバッグの開始で送る」と添えて出し、切り替えられるようにする（nvim-dap-view は `No active session` と出す）。フィルターの `description` があれば、`label` の後に添える
-- **例外で止まったとき**: `stopped` の `reason` が `exception` なら、止まった位置を出し終えた後に、アダプターが `supportsExceptionInfoRequest` を持てば止まったスレッドの `exceptionInfo` を読み、`例外で止まった（例外の ID、breakMode: 説明）` をメッセージの行に、型の名前とメッセージとスタックトレースと内側の例外（5 段まで）を REPL に書き足す。持たなければ request を送らず、`stopped` の `text` か `description` を出す。nvim-dap の `_show_exception_info` は、同じ中身を止まった行の診断にするが、この拡張機能の診断は LSP の診断と同じ一覧に並ぶ（6.7 の `diagnostic/set`）ので、REPL にした
+区画の中のキーと見た目は、次のソースを読んで決めた。
+
+- nvim-dap-view（コミット b4486a6e83c45db4712849c09a76ef95b41a2133）の `lua/dap-view/watches/`、`lua/dap-view/exceptions/`、`lua/dap-view/listeners.lua`
+- nvim-dap（コミット cfa2d58f4537aca6ca83e2de1a0d9f1491121264）の `lua/dap/repl.lua` と `lua/dap/session.lua`
+
+REPL の式は、打った時点の今のセッションと、その停止（世代）とフレームに対して評価する。
+止まっている間に打った式は、前の評価を待つ間に世代が進んでいれば評価しない。
+そのとき、止まっていなければ「止まっていない」、止まり直していれば「止まり直したかフレームを選び直した」と書き足す。
+
+例外の区画は、今のセッションが替わったら作り直す。
+替わるのは、選び直したとき、止まったセッションへ切り替えたとき、セッションが終わったときである。
+
+スレッド、スコープ、ウォッチ式の区画を作り始めた後に止まり、作り始めるときに取った状態の複製に、止まった位置を出し終える前のセッションがあれば、作るのをやめて、出し終えたときの作り直しの印を待つ。
+`refresh` で確かめた後、状態の複製を取る前に止まると、選んでいるフレームの決まる前の中身を送ることになるためである（`TestPaneSubtleSelected` で確認）。
+
+**ウォッチ式の評価**
+
+止まるたびと、フレームを選び直したときに、選んでいるフレームで式を `evaluate`（`context` は `watch`）する。
+結果は、変数の参照と同じくセッションと世代ごとに持ち、同じ止まった状態の間は評価し直さない。
+式を足したときは、その式だけを評価する。
+
+構造を持つ結果の子は、スコープの区画と同じ部品（`varTree`）で読む。
+この部品は、100 個ずつの読み込みと `more` の項目を含む。
+結果は、nvim-dap-view の `add_watch_expr` と同じく既定で開く。
+
+動いている間は評価せず、前の木を残して先頭に「動いている」の行を足す。
+評価の誤りは、式の行に `式 = 誤りの文` を誤りの色で出す（nvim-dap-view の `WatchError`）。
+
+**見えている区画だけを読む**
+
+ウォッチ式の `evaluate` は、ペインが開いていて、ウォッチ式の区画が選ばれているときだけ送る。
+見えていない間は作り直しの印だけを付け、区画に切り替えた時点（`view/childSelect`）とペインを開き直した時点で、最新の停止に対して評価する。
+スレッドの区画の `threads` と `stackTrace`、スコープの区画の読み込みも、同じく見えているときだけにする。
+
+見えていない間に止まり直したら、最後に止まっている間に作った木を、動いている間の中身に使わない。
+動いている間に切り替えても、前の停止の値を出さず、式だけを出す。
+
+nvim-dap-view は、描き直すのは見えている区画だけだが、ウォッチ式の評価（`refresher.lua` の `refresh_all_expressions`）は区画に依らず止まるたびに行う。
+この拡張機能が評価も見えているときだけにするのは、ウォッチ式を 10 個置いて別の区画を見ているときに、ステップ実行を遅らせないためである。
+
+**止まってから読み始めるまでの待ち**
+
+続けて打っているときだけ、止まった位置を出し始めてから 120 ms（`settleDelay`）は、スレッド、スコープ、ウォッチ式の区画を読み始めない。
+続けて打っているとは、前の続行かステップ実行を送ってから 350 ms（`burstWindow`）の内に次を送ったことを指す。
+その間に次のステップ実行か続行を送れば、その停止の区画は読まない。
+止まった位置を出す処理（先頭のフレームの `stackTrace`、実行位置の印、カーソルの移動）は待たせない。
+1 回だけ止めたときと間を置いて打つときは待たず、止まった位置を出し終えたらすぐ読み始める。
+
+待ちを置くのは、ステップ実行を 0.1 秒と 0.4 秒の間で打ち続けても、前の停止の区画の読み込みの後ろに次の `next` が並ばないようにするためである。
+待ちの長さは、次の計測から決めた（PR #425）。
+
+- 0.1 秒の間で打つと、止まった位置を出してから次の `next` まで約 100 ms なので、それより長い 120 ms にした
+- 続行とステップ実行の送信の間は、0.1 秒の間で打つと約 160 ms、0.4 秒の間で打つと約 460 ms である
+- 待ちを常に置くと、vscode-js-debug で 0.4 秒の間で打ったときに、待ちの後に始めた読み込みが次の `next` と重なって遅れた
+- `burstWindow` を 250 ms にすると、debugpy で 0.1 秒の間の送信の間がときどき 250 ms を超えて遅れたので、350 ms にした
+
+ブレークポイントと例外の区画も、見えているときだけ作り直して送る。
+見えていないときにも送ると、止まるたびの実行位置の印でブレークポイントの区画を送ることになり、dlv で元のペインの移動が約 5 ms 遅れた。
+
+vscode-js-debug 1.117.0 では、ウォッチ式の区画を出しているときに、ステップ実行がリクエスト 1 つ分（約 40 ms）遅れることがある。
+この遅れは、この拡張機能の制約とする。
+起きるのは、2 万の要素の列のような評価に時間のかかる式や、10 個ほどの式をウォッチ式に置いて、読み終えるまで（約 0.4〜0.6 秒）の間に打ったときである。
+
+- vscode-js-debug は、1 つのリクエストに約 40 ms かかり（止まった位置の `stackTrace` も約 42 ms）、送ってあるリクエストの応答を返してから `next` に応える
+- ウォッチ式の区画を出して 10 個を読むのに約 0.5 秒かかり、読み込みの途中で打つと、その後ろに並ぶ
+- `supportsCancelRequest` を示さないので、送ったリクエストを取り消せない
+
+これらは、送ったリクエストと応答の時刻を記録して確かめた。
+
+**切り替えた直後の中身**
+
+作り直しの印の付いた区画に切り替えたら、読み直すまでの間、最後に作った木の先頭に「読み直しています」の行を足して送る。
+同じ項目の ID なので、本体はカーソルと開閉を保つ。
+見えていない間に止まり直していれば、前の停止の値は出さない。
+ウォッチ式は式だけ、スコープは「読み直しています」の 1 行を出す。
+
+**`c` の誤りの行と案内**
+
+評価の誤りの行では、`c` は誤りの全文をポップアップに出す。
+値が空なら、「コピーする値が無い」と知らせる。
+
+ポップアップの題は、1 行の値なら `0y$`（文字単位）、2 行以上なら `ggyG` を案内する。
+`yy` は行単位で、元のペインの次の行に貼るためである。
+
+デバッグしていないときの `c` と `s` は、「デバッグしていない」と知らせる。
+
+**REPL の `[[` と `]]`**
+
+REPL の区画に、前後のプロンプトの行へ移る `[[` と `]]` は無い。
+出力で `?^> ` と検索すれば、前のプロンプトの行へ移れる。
+
+作らないのは、拡張機能 API に要る項目が無いためである。
+`view/key` は、`console` の部品では入力の行の中身しか知らせず（`ext.ViewKeyParams.Item`）、出力のカーソルの行を拡張機能が知る項目が無い。
+`view/update` の `cursor` は一覧と木の項目の ID で、出力のカーソルを動かせない。
+
+**評価の送り方**
+
+まだ評価していない式の `evaluate` と、開いて出す結果の最初の子の `variables` は、一度に 2 つまで並行に送る（`maxInFlight`）。
+送る前に世代が進んでいれば、残りを送らない。
+
+2 つにしたのは、10 個の式を評価し終えるまでの時間を測った結果である（PR #425）。
+
+| 並行に送る数 | debugpy 1.8.22 | vscode-js-debug |
+|---|---|---|
+| 1 つずつ | 約 0.7 秒 | 約 0.7 秒 |
+| 2 つずつ | 約 0.3 秒 | 約 0.5 秒 |
+| 3 つずつ | 約 0.46 秒 | 記録なし |
+| 上限なし | 1.2〜1.8 秒 | 短縮 |
+
+1 つずつ送ると、1 つの応答に数十ミリ秒かかり、その間に打ったステップ実行が、送ってあるリクエストの後ろに並んで約 40 ms 遅れた。
+nvim-dap-view の `refresh_all_expressions` は 1 つずつ評価する。
+
+**動き出した直後の作り直し**
+
+動き出してから 150 ms（`runningShowDelay`）は、スレッド、スコープ、ウォッチ式の区画を「動いている」の中身に作り直さない。
+その間に止まれば、止まった後の中身だけを送る。
+ステップ実行のたびに「動いている」の中身を送ると、本体がその描き直しをしている間に、止まった位置への移動が届く。
+dlv でウォッチ式を 10 個出したときに、元のペインの移動が約 9 ms 遅れた。
+
+**式の持ち方**
+
+式は、拡張機能のプロセスが動いている間（本体を終えるまで）持ち、ファイルには書かない（基本設計 6.4「セッションと状態の分離」の「拡張機能に 1 つ」）。
+デバッグの前にも足せ、そのときは式だけを出す。
+nvim-dap-view は、止まっていないと足せない（`guard.expect_stopped`）。
+
+同じ式は足さず、カーソルをその式に置く。
+nvim-dap-view は、式を鍵にして持つ。
+
+**式を挿入する `i` と、式を書き換える `e`**
+
+`i` は、カーソルの項目の式（子の変数なら、その式）の前に挿入する。
+nvim-dap-view の `insert_expression` は、先頭に足す。
+
+`e` は、式の位置を保って書き換える。
+nvim-dap-view の `edit_expr` は、消して末尾に足し直す。
+
+`e` と `d` は、式の行でだけ受け付け、子の変数の行では知らせる（nvim-dap-view の `remove_watch_expr` と同じ）。
+
+**ウォッチ式の値を書き換える `s`**
+
+式の行では、式を `setExpression` で書き換える（FR-309）。
+`evaluate` の結果に `evaluateName` が無いためである。
+アダプターが `supportsSetExpression` を持たなければ、聞かずに知らせる。
+nvim-dap-view の `set_expr` と同じく、式の行には `setVariable` を使わない。
+
+子の変数は、スコープの区画と同じ規則にする。
+
+書き換えたら、スコープとウォッチ式の両方の区画を読み直す。
+nvim-dap-view の `listeners.lua` も、`setExpression` と `setVariable` の後にウォッチ式を評価し直す。
+
+**値をヤンクする `c`**
+
+`c` は、値をレジスターへ直に入れる（`panewatches.go` の `putRegister`、FR-311、#432）。
+入れるのには、リクエスト `register/set`（基本設計 5.3「レジスターへの書き込みと部品のキーの知らせ」）を使う。
+
+入れる値は、`supportsClipboardContext` があり、項目に式か `evaluateName` があれば、`context` を `clipboard` にした `evaluate` の結果である。
+無ければ、表示している値の、切る前のものである。
+
+入れ先は、利用者がキーの前に付けたレジスター（`"ac` の `a`、`view/key` の `register`）で、付けなければ無名のレジスターである。
+
+ペインの知らせは 1 本の goroutine（`pane.run`）が順に処理し、`SetRegisterAsync` で積むので、続けて打った `c` は打った順に入る。
+
+宣言ファイルの `c` には `sync` を書く。
+マクロとドットリピートの再生中の `c` は、入れる中身を `view/keySync` の応答で返す（基本設計 5.3「レジスターへの書き込みと部品のキーの知らせ」の「再生中のキー」）。
+
+JSON にして本体のメッセージの上限を超える値は、送らずに「値が大きすぎて、レジスターへ入れられない」と知らせる。
+
+改行は `\n` にそろえ、値が改行で終わるときだけ行単位で、ほかは文字単位で入れる。
+nvim-dap-view（コミット b4486a6e83c45db4712849c09a76ef95b41a2133）の `lua/dap-view/watches/eval.lua` の `copy_expr` は、`vim.fn.setreg("+", result.result)` と型を指定せずに入れる。
+Vim の `setreg()` は、型を指定しなければ、改行で終わる文字列を行単位にするので、それに合わせた。
+
+入れたことは、拡張機能からは知らせない。
+履歴、ホストのクリップボード、知らせは、本体が `y` と同じに扱うためである。
+nvim-dap-view は、`Variable ... copied to clipboard` と知らせる。
+
+nvim-dap-view は `+` のレジスターへ入れるが、この本体には `+` が無い。
+本体は履歴の先頭をホストのクリップボードへ送る（FR-56）ので、無名のレジスターへ入れれば、クリップボードにも入る。
+
+評価の誤りの行は、誤りの全文をポップアップに出し、値が空の行は「コピーする値が無い」と知らせる。
+
+nvim-dap-view の既定のキーは、スコープの区画に `c` を持たない。
+`lua/dap-view/config.lua` の `keymaps.scopes` は `toggle`、`jump_to_parent`、`set_value` だけで、値のコピーは `keymaps.watches.copy_value` にしか無い。
+この拡張機能は、スコープの区画でも `c` を受け付ける（#815、基本設計 6.4「値の全文の表示とコピー」）。
+
+**REPL の入力と出力**
+
+REPL の出力は、`server.NewConsoleLog` で作った複製を拡張機能に 1 つ持ち、セッションをまたいで残す（nvim-dap の REPL のバッファと同じ）。
+
+入力の行の `<CR>`（`view/select`）で、`> 式` の行を書き足してから評価する。
+評価は打った順に 1 つずつ、ペインの処理とは別の goroutine で行う。
+空の入力は、前の式を評価し直す（nvim-dap の `execute`）。
+
+デバッグしていなければ、`デバッグしていない` を書く（nvim-dap の `No active debug session`）。
+止まっていなければ、`frameId` を付けずに評価する（FR-293）。
+止まっている間に送った評価の応答が、世代が進んだ後に届いたら、結果を出さずにそのことを書く（FR-305）。
+
+入力の履歴は、本体と同じ規則（`ext.AppendConsoleHistory`）で拡張機能も積み、ペインを開き直すときに `history` で渡す。
+
+**REPL の構造を持つ結果**
+
+構造を持つ結果は、子を 1 段だけ（100 個まで）読んで `  名前: 型 = 値` の行で書き足し、残りの数を添える。
+nvim-dap の REPL の `evaluate_handler` が、子を先に読んで木で出すのに合わせた。
+REPL はテキストなので、開閉はできない。
+深く見るときは、ウォッチ式に足す。
+
+**REPL とデバッグ対象の出力**
+
+REPL には、評価と、例外で止まったときの中身（下の「例外で止まったとき」）を書く。
+デバッグ対象の出力は、出力の区画に出す（FR-291）。
+nvim-dap は、`output` イベントを REPL に書き足す。
+nvim-dap-view は、デバッグ対象の端末（`runInTerminal`）を `console` の区画に出す。
+この拡張機能は `runInTerminal` を作らない（FR-288）ので、出力の区画が `output` イベントを受け持つ。
+
+**例外のフィルター**
+
+利用者が切り替えた有効と無効は、アダプターの種類（設定の `adapters` の名前、子のセッションも親と同じ）ごとに持つ。
+利用者が切り替えていないフィルターは、`default` に従う（nvim-dap-view の `listeners.lua` の `initialize` の listener と同じ）。
+
+`setExceptionBreakpoints` は、ブレークポイントの後、`configurationDone` の前に送る（基本設計 6.4「開始の流れ」の 9）。
+2 回目の `initialized` の後にも送り直す。
+区画で選ぶと、そのアダプターの動いているすべてのセッションへすぐ送る（nvim-dap-view の `update_exception_breakpoints_filters`）。
+
+動いている間に断られたら、そのことを知らせ、次に止まって止まった位置を出した後に送り直す。
+dlv 1.27.2 は、デバッグ対象が動いている間の `setExceptionBreakpoints` を「debuggee is running」で断る（2026-11-25 に実物で確認）。
+nvim-dap-view も、delve の止まっていないセッションには送らない。
+
+動いている間に断られたかは、送る前から応答までの間に、一度でも動いていたかで決める（#430）。
+送る前に動いていた、応答の後に動いている、世代が進んだ、のどれかなら、動いていたとする。
+応答の後の状態だけで決めると、動いている間に断られて、応答が届く前に止まったときを見落とす。
+dlv のステップ実行は約 12 ms で止まるので、この順になりうる。
+見落とすと、送り直さずに誤りを出し、切り替えたフィルターが送られないままになる。
+
+デバッグしていない間は、最後に `initialize` の応答を受けたアダプターのフィルターを「次のデバッグの開始で送る」と添えて出し、切り替えられるようにする。
+nvim-dap-view は、`No active session` と出す。
+フィルターの `description` があれば、`label` の後に添える。
+
+**例外で止まったとき**
+
+`stopped` の `reason` が `exception` なら、止まった位置を出し終えた後に、例外の中身を出す。
+
+- アダプターが `supportsExceptionInfoRequest` を持てば、止まったスレッドの `exceptionInfo` を読む。`例外で止まった（例外の ID、breakMode: 説明）` をメッセージの行に出し、型の名前とメッセージとスタックトレースと内側の例外（5 段まで）を REPL に書き足す
+- 持たなければリクエストを送らず、`stopped` の `text` か `description` を出す
+
+nvim-dap の `_show_exception_info` は、同じ中身を止まった行の診断にする。
+この拡張機能の診断は LSP の診断と同じ一覧に並ぶ（基本設計 6.7「表示のデータ」の `diagnostic/set`）ので、REPL に出す。
 
 #### REPL の補完
 
-#430 で、REPL の区画の入力の行の補完（FR-310）を実装した（`cmd/vi-imitation-ext-dap` の `panecomplete.go`）。
-REPL の区画の `console` の部品を、補完を引き受けると宣言して（部品の `complete`。1.4 の「入力の行の補完」）開き、本体の `console/complete` に、今のセッションの選んでいるフレームに対するアダプターの `completions` の候補で答える。
-`console/complete` は 0.24.0 で足したものなので、拡張機能の `minAPIVersion` を 0.24.0 にした（拡張機能 API の版は上げていない）。
-読んだものは、nvim-dap（コミット cfa2d58f4537aca6ca83e2de1a0d9f1491121264）の `lua/dap/repl.lua` の `omnifunc`、オーナーの nvim の `~/.config/nvim/lua/core/blink_dap.lua`、blink.cmp（コミット 78336bc89ee5365633bcf754d93df01678b5c08f）の `lua/blink/cmp/fuzzy/rust/keyword.rs`、VS Code（コミット b58f330fbc7c7411bc55b4da947166804605ae68）の `src/vs/workbench/contrib/debug/browser/repl.ts` と `src/vs/workbench/contrib/debug/common/replCompletions.ts`、debugpy 1.8.22 の `on_completions_request` と `make_get_completions_message` である。
-上の capabilities の表の後の段落に無い点は、次のとおりに決めた（どれも仮）。
+REPL の区画の入力の行の補完（FR-310）の処理は、`cmd/vi-imitation-ext-dap` の `panecomplete.go` にある（#430）。
+拡張機能は、REPL の区画の `console` の部品を、補完を引き受けると宣言して（部品の `complete`、基本設計 1.4「入力の行の補完」）開く。
+本体の `console/complete` には、今のセッションの選んでいるフレームに対するアダプターの `completions` の候補で答える。
 
-- **送るもの**: `text` はカーソルまでの入力の行、`column` はその末尾（UTF-16 の符号単位で数え、`columnsStartAt1` なので 1 を足す）、`line` は 1（入力の行は 1 行なので最初の行）、`frameId` は選んでいるフレームである。`line` は、VS Code が `position.lineNumber` を送り、vscode-js-debug が `line` が 1 のときだけ `cd ` の後の実行コンテキストの候補を返すので送る（PR #431 のレビューの推奨 2）。nvim-dap の `omnifunc` と `blink_dap.lua` がカーソルまでを送るのに合わせた（VS Code は入力の全体を送る）。`column` が `text` の末尾なので、debugpy が `column - 1` を Python の文字列の添字として使っても、BMP の外の文字の後ろでずれない（添字が文字列の長さを超えても、末尾までを読む）。#430 の実物の確かめで、`"😀" + counter_n` の補完を入れて評価できた
-- **`start` の数え方**: `start` は、`text` の中の 0 から数えた UTF-16 の符号単位の位置として読む。DAP の仕様は `columnsStartAt1` で 0 か 1 かが決まるとするが、VS Code の `getReplCompletionRange` は `model.getPositionAt(item.start)`（0 から数えた位置）で読み、debugpy は `column - 1 - len(qualifier)`（0 から）を返し、nvim-dap も 0 からとして `vim.fn.complete` に渡す。仕様どおりに 1 からとして読むと、debugpy の候補が 1 文字ずれる
-- **置き換える範囲**: 終わりはカーソルである（送った `text` の末尾。VS Code は `start + length` とカーソルの後ろのほうにする）。始まりは、`start` があれば `start`（カーソルより後ろなら、VS Code と同じく候補を捨てる）、無くて `length` があればカーソルから `length` だけ前（VS Code と同じ）にする。どちらも無ければ、カーソルの前の語（文字、0〜9、`_`）の始まりにし、そこから空白の手前まで前へ戻って、その位置からカーソルまでが入れる文字列の先頭と同じなら、最も前のその位置にする（nvim-dap の `get_start` の、候補がカーソルまでの入力の行で始まれば先頭から置き換える形と、blink.cmp の `guess_keyword_range` の、語の前の文字まで候補に含まれれば範囲を延ばす形を合わせた）。blink.cmp の語は `-` を含むが、式では演算子なので含めない
-- **同じ候補**: 入れる文字列と範囲の始まりが前の候補と同じ候補は捨てる。nvim-dap は `vim.fn.complete` の `dup` を 0 にして、入れる文字列の同じ候補を足さない。debugpy 1.8.22 は `obj.` に `__class__` と `__dict__` を 2 つずつ返した（#430 の実物の確かめ）
-- **候補を返さないとき**: ペインの REPL の区画でない問い合わせ、セッションが無い、今のセッションが止まっていない、アダプターが `supportsCompletionsRequest` を示さない、`completions` が失敗した、のどれかなら、`ok` を false にして答える（誤りの応答にしない。失敗はログにだけ書く）。nvim-dap の `omnifunc` は失敗を `notify` で知らせるが、打つたびに問い合わせるので、知らせると打つたびに出る
-- **止まった直後とステップ実行**: 止まった位置を出し終えるまでと、続けて打っている間の待ち（上の「止まってから読み始めるまでの待ち」の `runningHold`）の間は、`completions` を送らずに 10 ms ごとに見直して待つ（区画の読み込みと同じく、止まった位置の `stackTrace` と次のステップ実行より先にアダプターへ積まない）。待つ間に動き出したか、続行かステップ実行を送ったか（`resumedAt` が替わった）、今のセッションが替わったら送らない。見直しの間に動いて止まり直すと止まっているかだけでは気づけず、続けて打つステップ実行の間に送っていた（PR #431 のレビューの必須 1 で足したテストで見つけた）。REPL でキーを打った直後（0〜30 ms 後）にステップ実行を打つと、送ってある `completions` 1 つ分（3000 個の候補で約 40〜50 ms）遅れる（PR #431 のレビューの測り）。この遅れは `docs/usage.md` に制約として書いた
-- **`selectionStart` を持つ候補**: vscode-js-debug は配列の後ろに `[index]`（`selectionStart` が 1、`selectionLength` が 5）を返す。VS Code は選ぶ部分をスニペットの置き場にして入れるが、本体に入れた文字列の一部を選ぶ口が無い。nvim-dap の `completions_to_items` とオーナーの `blink_dap.lua` も `selectionStart` を読まずに文字列のまま入れるので、それに合わせて文字列のまま入れ、利用者が `index` を打ち直す（PR #431 のレビューの推奨 3。`docs/usage.md` に書いた）
-- **一度に 1 つ**: アダプターへ送ってある `completions` は 1 つまでにする。送ってある間に届いた問い合わせは待ち、待つ間に新しい問い合わせが届けば、送らずに `ok` を false で答える。送ってある問い合わせを本体が取り消しても（`$/cancel`）、応答まで次を送らない。打つたびに `completions` をアダプターへ積むと、vscode-js-debug は送ってある request の応答を返してから次に応えるので、その後ろにステップ実行が並ぶためである。応答が届いたときに、送った後に止まった状態が変わっていれば（世代が進んだ）、新しい問い合わせが届いていれば、候補を捨てる
-- **`completionTriggerCharacters`**: 読まない。本体は、カーソルの前が空白でも入力の行の先頭でもなければ問い合わせる（1.4 の「入力の行の補完」の「問い合わせる契機」）ので、VS Code が既定にする `.` と、語の文字の後ろでは問い合わせる。アダプターが空白などを示しても、その後ろでは問い合わせない（`<C-Space>` で問い合わせる）
-- **並び**: `sortText`（無ければ `label`）の昇順にし、同じものは届いた順にする（nvim-dap の `completions_to_items`）。本体は答えの並びのまま出す
-- **一覧の `label`**: ほかの区画の項目と同じく、改行を空白にし、長すぎるものを切る（`oneLine`）。入れる文字列は切らない
+動作は、次のソースを読んで決めた。
+
+- nvim-dap（コミット cfa2d58f4537aca6ca83e2de1a0d9f1491121264）の `lua/dap/repl.lua` の `omnifunc`
+- オーナーの nvim の `~/.config/nvim/lua/core/blink_dap.lua`
+- blink.cmp（コミット 78336bc89ee5365633bcf754d93df01678b5c08f）の `lua/blink/cmp/fuzzy/rust/keyword.rs`
+- VS Code（コミット b58f330fbc7c7411bc55b4da947166804605ae68）の `src/vs/workbench/contrib/debug/browser/repl.ts` と `src/vs/workbench/contrib/debug/common/replCompletions.ts`
+- debugpy 1.8.22 の `on_completions_request` と `make_get_completions_message`
+
+候補の項目の対応と、位置の単位の換算は、基本設計 6.4「capabilities に応じた操作」にある。
+
+候補の並びは、`sortText`（無ければ `label`）の昇順にし、同じものは届いた順にする（nvim-dap の `completions_to_items`）。
+本体は、答えの並びのまま出す。
+
+一覧に出す候補の `label` は、ほかの区画の項目と同じく、改行を空白にし、長すぎるものを切る（`oneLine`）。
+入れる文字列は切らない。
+
+**`completions` の引数**
+
+| 項目 | 値 |
+|---|---|
+| `text` | カーソルまでの入力の行 |
+| `column` | `text` の末尾。UTF-16 の符号単位で数え、`columnsStartAt1` なので 1 を加算 |
+| `line` | 1（入力の行は 1 行なので最初の行） |
+| `frameId` | 選んでいるフレーム |
+
+カーソルまでを送るのは、nvim-dap の `omnifunc` と `blink_dap.lua` に合わせた。
+VS Code は、入力の全体を送る。
+
+`line` を送るのは、VS Code が `position.lineNumber` を送り、vscode-js-debug が `line` が 1 のときだけ `cd ` の後の実行コンテキストの候補を返すためである。
+
+`column` が `text` の末尾なので、debugpy が `column - 1` を Python の文字列の添字として使っても、BMP の外の文字の後ろでずれない。
+添字が文字列の長さを超えても、末尾までを読むためである。
+実物で、`"😀" + counter_n` の補完を入れて評価できた。
+
+**`start` の数え方**
+
+`start` は、`text` の中の 0 から数えた UTF-16 の符号単位の位置として読む。
+DAP の仕様は、`columnsStartAt1` で 0 か 1 かが決まるとする。
+仕様どおりに 1 からとして読むと、debugpy の候補が 1 文字ずれる。
+
+- VS Code の `getReplCompletionRange` は、`model.getPositionAt(item.start)`（0 から数えた位置）で読む
+- debugpy は、`column - 1 - len(qualifier)`（0 から）を返す
+- nvim-dap も、0 からとして `vim.fn.complete` に渡す
+
+**置き換える範囲**
+
+範囲の終わりは、カーソル（送った `text` の末尾）である。
+VS Code は、`start + length` とカーソルの後ろのほうにする。
+
+範囲の始まりは、次の順に決める。
+
+1. `start` があれば `start` にする。カーソルより後ろなら、VS Code と同じく候補を捨てる
+2. `length` だけがあれば、カーソルから `length` だけ前にする（VS Code と同じ）
+3. どちらも無ければ、カーソルの前の語（文字、0〜9、`_`）の始まりにする。そこから空白の手前まで前へ戻り、その位置からカーソルまでが入れる文字列の先頭と同じなら、最も前のその位置にする
+
+3 は、nvim-dap の `get_start` と blink.cmp の `guess_keyword_range` を合わせた形である。
+`get_start` は、候補がカーソルまでの入力の行で始まれば、先頭から置き換える。
+`guess_keyword_range` は、語の前の文字まで候補に含まれれば、範囲を延ばす。
+blink.cmp の語は `-` を含むが、式では演算子なので含めない。
+
+**同じ候補**
+
+入れる文字列と範囲の始まりが、前の候補と同じ候補は捨てる。
+nvim-dap は、`vim.fn.complete` の `dup` を 0 にして、入れる文字列の同じ候補を足さない。
+debugpy 1.8.22 は、`obj.` に `__class__` と `__dict__` を 2 つずつ返した。
+
+**候補を返さないとき**
+
+次のどれかなら、`ok` を false にして答える。
+
+- ペインの REPL の区画でない問い合わせ
+- セッションが無い
+- 今のセッションが止まっていない
+- アダプターが `supportsCompletionsRequest` を示さない
+- `completions` が失敗した
+
+誤りの応答にはせず、失敗はログにだけ書く。
+nvim-dap の `omnifunc` は失敗を `notify` で知らせる。
+この拡張機能は打つたびに問い合わせるので、知らせると、打つたびに出ることになる。
+
+**止まった直後とステップ実行**
+
+止まった位置を出し終えるまでと、続けて打っている間の待ち（上の「止まってから読み始めるまでの待ち」の `runningHold`）の間は、`completions` を送らずに 10 ms ごとに見直して待つ。
+区画の読み込みと同じく、止まった位置の `stackTrace` と次のステップ実行より先に、アダプターへ積まないためである。
+
+待つ間に次のどれかが起きたら送らない。
+
+- 動き出した
+- 続行かステップ実行を送った（`resumedAt` が替わった）
+- 今のセッションが替わった
+
+止まっているかだけを見ると、見直しの間に動いて止まり直したことに気付けず、続けて打つステップ実行の間に送ってしまう。
+
+REPL でキーを打った直後（0〜30 ms 後）にステップ実行を打つと、送ってある `completions` 1 つ分（3000 個の候補で約 40〜50 ms）遅れる（PR #431 で計測）。
+この遅れは、`docs/usage.md` に制約として書いた。
+
+**`selectionStart` を持つ候補**
+
+`selectionStart` を持つ候補も、文字列のまま入れる。
+vscode-js-debug は、配列の後ろに `[index]`（`selectionStart` が 1、`selectionLength` が 5）を返す。
+利用者は、入った `index` を打ち直す（`docs/usage.md` に記載）。
+
+VS Code は、選ぶ部分をスニペットの置き場にして入れる。
+本体の `console/complete` には、入れた文字列の一部を選ぶ項目が無い。
+nvim-dap の `completions_to_items` とオーナーの `blink_dap.lua` も、`selectionStart` を読まずに文字列のまま入れる。
+
+**一度に 1 つ**
+
+アダプターへ送ってある `completions` は、1 つまでにする。
+送ってある間に届いた問い合わせは待ち、待つ間に新しい問い合わせが届けば、送らずに `ok` を false で答える。
+送ってある問い合わせを本体が取り消しても（`$/cancel`）、応答まで次を送らない。
+
+vscode-js-debug は、送ってあるリクエストの応答を返してから次に応える。
+打つたびに `completions` をアダプターへ積むと、その後ろにステップ実行が並ぶ。
+
+応答が届いたときに、送った後に止まった状態が変わっているか（世代が進んだ）、新しい問い合わせが届いていれば、候補を捨てる。
+
+**`completionTriggerCharacters`**
+
+`completionTriggerCharacters` は読まない。
+本体は、カーソルの前が空白でも入力の行の先頭でもなければ問い合わせる（基本設計 1.4「入力の行の補完」）。
+このため、VS Code が既定にする `.` と、語の文字の後ろでは問い合わせる。
+アダプターが空白などを示しても、その後ろでは問い合わせないので、`<C-Space>` で問い合わせる。
 
 #### エディタからの式の評価
 
-#814 で、エディタの側から式を評価する `debug.evaluate` と、ウォッチ式に足す `debug.watch`（5.5）を引き受けた（FR-481〜FR-483）。
+エディタの側からは、操作 `debug.evaluate` で式を評価し、操作 `debug.watch` でウォッチ式に足す（FR-481〜FR-483、#814、基本設計 5.5「LSP と DAP の提供者の宣言」）。
 式の取り出しは `cmd/vi-imitation-ext-dap` の `expression.go` に、評価とポップアップは `evaluate.go` にある。
 
-| 項目 | 決めたこと |
+| 項目 | 取り決め |
 |---|---|
-| カーソルの位置の式 | カーソルのある識別子までを、手前へ `.` と `?.` でつないだ範囲。識別子の文字は、Unicode の文字、数字、`_`、`$` と、前の文字に重なる結合文字である |
-| 断る形 | つなぎの手前が識別子でないもの（`foo().bar`、`a[0].b`、行の先頭の `.bar`）は、`bar` だけを評価すると別の変数の値を黙って出しうるので、選んで評価するよう知らせる。`p->x`、`ns::x`、`this.#x` の `x` も、手前を落とした式になるので同じに扱う。`...args` と `0..n` は、つなぎではないので `args` と `n` を評価する。数値と、識別子でない文字の上では、式が無いと知らせる |
-| 前の行から続く式 | 式の手前が行頭の空白だけのときは、前の行へさかのぼり、コメントを除いてコードの残る最初の行がつなぎ（`.`、`?.`、`->`、`::`）で終わるなら断る（`b.next. // 次の箱` の次の行の `val`）。空の行とコメントだけの行は飛ばすので、ピリオドで終わるコメントの次の行は評価する。コメントは、`//`、行の頭か空白の後の `#`、`/* … */`、行の頭の `*` からの見積もりである（見分けられない形は `expression.go` の `continued` の doc にある） |
-| 選んだ式 | 前後の空白を除き、改行を空白にする。本体に矩形のビジュアルモードは無いので、矩形の扱いは無い |
-| `evaluate` の `context` | カーソルの位置の式も選んだ式も、`supportsEvaluateForHovers` があれば `hover`、無ければ `repl`（nvim-dap のコミット cfa2d58f4537aca6ca83e2de1a0d9f1491121264 の `lua/dap/ui/widgets.lua` と同じ） |
-| 送る先 | 今のセッションの選んでいるフレーム（ウォッチ式の区画と同じ）。動いている間は送らずに知らせる（PR #423 の取り決め） |
-| 処理する goroutine | 1 回の操作ごとに 1 つ（`valuePopup.run`）。応答を待つ間も、本体のメッセージの処理、続行とステップ実行の送信、ペインの作り直しを待たせない |
-| 木の状態 | ポップアップごとに `varTree` を 1 つ持つ。子を 100 個ずつ読む処理は区画と同じ関数を使い、区画の状態（開いた変数、カーソル）には触らない |
-| 応答を待つ間の変化 | 止まった状態が変わった（世代が進んだ）ら、値を出さず、知らせもしない。次の評価を頼んだら、前の評価をやめる。カーソルを動かしていたら（`editor/state` で確かめる）、ホバーと同じく出さない |
-| 開いた後の変化 | 止まった状態が変わったら、ポップアップを閉じる。フォーカスを入れたポップアップの中からステップ実行したときのためで、フォーカスの無いものは、次のキーで本体が閉じる |
-| 値の全文 | 項目は 1 行に収め、収まらない値と改行を含む値は、項目の下に、ポップアップの幅の上限（80 列）で折り返して全文を出す。子を持つ変数では、子の前の「値の全文」の項目を開いて読む。1000 行を超える残りは「more: 値の続き」を開いて読む（仮）。折り返しの幅は端末の幅に依らない。80 列より狭い端末では、`K` の全文（下の「値の全文の表示とコピー」）で読む |
-| 長い型 | 値を収める場所が足りなければ、型の途中を切って `…` にし、値に 20 列まで（仮）を空ける。Delve は、名前付きの型をパッケージのパスまで含めて返すためである。型の末尾の側（パッケージとその中の名前）と、型の種類が分かる頭（`*`、`[]`、`[4]`、`map[…]`、`chan`、`func(…)`、`struct {`、`interface {`）を残す（#815。`evaluate.go` の `shortenType`）。頭を落とすと、関数の値が戻り値の型の値に読めたためである。`map` の鍵と `func` の引数の型は、10 列（仮）を超えれば `…` にする。値のある項目の名前は切らず、名前が長くて値が窓の外に出るときは、値の全文を下に付ける |
-| 値の無い項目 | 幅に収まらなければ、型を同じ形で切り、それでも収まらなければ名前の末尾の側も切って、「（値が無い）」を幅の中に添える（#815）。値が無いことを、値が窓の外に隠れていることと見分けられるようにする |
-| 開閉の行き違い | 子の応答を待つ間に閉じ直した項目は、応答の後も閉じたままにする |
-| `debug.watch` | ペインの goroutine に積んで末尾に足し、メッセージの行で知らせる。ペインは開かず、開いていても区画のカーソルを動かさない |
+| カーソルの位置の式 | カーソルのある識別子までを、手前へ `.` と `?.` でつないだ範囲 |
+| 断る形 | つなぎの手前が識別子でないもの |
+| 前の行から続く式 | 前の行がつなぎで終わるなら断る |
+| 選んだ式 | 前後の空白を除き、改行を空白に置き換え |
+| `evaluate` の `context` | `supportsEvaluateForHovers` があれば `hover`、無ければ `repl` |
+| 送る先 | 今のセッションの選んでいるフレーム |
+| 処理する goroutine | 1 回の操作ごとに 1 つ（`valuePopup.run`） |
+| 木の状態 | ポップアップごとに 1 つの `varTree` |
+| 応答を待つ間の変化 | 止まった状態か、カーソルの位置が変わったら、値を出さない |
+| 開いた後の変化 | 止まった状態が変わったら、ポップアップを閉じる |
+| 値の全文 | 項目の下に、折り返して表示 |
+| 長い型 | 型の途中を `…` に置き換え |
+| 値の無い項目 | 「（値が無い）」を添えて表示 |
+| 開閉の行き違い | 子の応答を待つ間に閉じ直した項目は、応答の後も閉じたまま |
+| `debug.watch` | ウォッチ式の末尾に足し、メッセージの行で通知 |
+
+`debug.watch` は、ペインの goroutine に積んで、ウォッチ式の末尾に足す。
+ペインは開かず、開いていても区画のカーソルを動かさない。
+
+**式の取り出し**
+
+識別子の文字は、Unicode の文字、数字、`_`、`$` と、前の文字に重なる結合文字である。
+
+つなぎの手前が識別子でないもの（`foo().bar`、`a[0].b`、行の先頭の `.bar`）は、選んで評価するよう知らせる。
+`bar` だけを評価すると、別の変数の値を黙って出しうるためである。
+`p->x`、`ns::x`、`this.#x` の `x` も、手前を省いた式になるので同じに扱う。
+`...args` と `0..n` は、つなぎではないので、`args` と `n` を評価する。
+数値と、識別子でない文字の上では、式が無いと知らせる。
+
+式の手前が行頭の空白だけのときは、前の行へさかのぼる。
+コメントを除いてコードの残る最初の行が、つなぎ（`.`、`?.`、`->`、`::`）で終わるなら断る。
+`b.next. // 次の箱` の次の行の `val` が、これに当たる。
+空の行とコメントだけの行は飛ばすので、ピリオドで終わるコメントの次の行は評価する。
+コメントは、`//`、行の頭か空白の後の `#`、`/* … */`、行の頭の `*` からの見積もりである。
+見分けられない形は、`expression.go` の `continued` の doc コメントにある。
+
+本体に矩形のビジュアルモードは無いので、矩形の選択の扱いは無い。
+
+**評価とポップアップの状態**
+
+`evaluate` の `context` の決め方は、カーソルの位置の式でも選んだ式でも同じである。
+これは、nvim-dap のコミット cfa2d58f4537aca6ca83e2de1a0d9f1491121264 の `lua/dap/ui/widgets.lua` に合わせた。
+
+送る先のフレームは、ウォッチ式の区画と同じである。
+動いている間は、送らずに知らせる。
+
+操作ごとに別の goroutine を使うので、応答を待つ間も、本体のメッセージの処理、続行とステップ実行の送信、ペインの作り直しを待たせない。
+
+子を 100 個ずつ読む処理は区画と同じ関数を使い、区画の状態（開いた変数、カーソル）は変えない。
+
+応答を待つ間に止まった状態が変わった（世代が進んだ）ら、値を出さず、知らせもしない。
+次の評価を頼んだら、前の評価をやめる。
+カーソルを動かしていたら（`editor/state` で確かめる）、ホバーと同じく出さない。
+
+開いた後にポップアップを閉じるのは、フォーカスを入れたポップアップの中からステップ実行したときのためである。
+フォーカスの無いものは、次のキーで本体が閉じる。
+
+**値と型の表示**
+
+項目は 1 行に収める。
+収まらない値と改行を含む値は、項目の下に、ポップアップの幅の上限（80 列）で折り返して全文を出す。
+子を持つ変数では、子の前の「値の全文」の項目を開いて読む。
+1000 行を超える残りは、「more: 値の続き」を開いて読む。
+折り返しの幅は、端末の幅に依らない。
+80 列より狭い端末では、`K` の全文（基本設計 6.4「値の全文の表示とコピー」）で読む。
+
+値を収める場所が足りなければ、型の途中を切って `…` にし、値に 20 列まで空ける。
+Delve が、名前付きの型をパッケージのパスまで含めて返すためである。
+残すのは、型の末尾の側（パッケージとその中の名前）と、型の種類が分かる頭である（#815、`evaluate.go` の `shortenType`）。
+頭は、`*`、`[]`、`[4]`、`map[…]`、`chan`、`func(…)`、`struct {`、`interface {` である。
+頭を省くと、関数の値が、戻り値の型の値に読めるためである。
+`map` の鍵と `func` の引数の型は、10 列を超えれば `…` にする。
+値のある項目の名前は切らず、名前が長くて値が窓の外に出るときは、値の全文を下に付ける。
+
+値の無い項目が幅に収まらなければ、型を同じ形で切る。
+それでも収まらなければ、名前の末尾の側も切って、「（値が無い）」を幅の中に添える（#815）。
+値が無いことを、値が窓の外に隠れていることと見分けられるようにするためである。
 
 値の全文は、アダプターが返した値の全文である。
 アダプターが自分で切った値（vscode-js-debug の長い文字列など）の残りは、このポップアップでは読めない。
 
+**式の評価の確かめ**
+
 2026-12-24 に、`make dist` の本体を tmux で起動し、次のアダプターで確かめた。
+`context` は、どれも `hover` である。
 
-| アダプター | 結果（どれも `context` は `hover`） |
-|---|---|
-| Delve 1.27.2 | 変数、`u.profile`、選んだ `items[0]`、構造体の子とその子を評価して読めた。範囲の外の名前は `could not find symbol value for nope` と出た。関数の呼び出し（`double(items[0])`）は、Delve が `call` を付けない呼び出しを受け付けないので、その誤りが出た |
-| debugpy 1.8.22 | 変数、`user.profile`、選んだ `items[0]` と `double(items[0])`、オブジェクトの子とその子を評価して読めた。範囲の外の名前は `NameError: name 'nope' is not defined` と出た |
-| vscode-js-debug 1.117.0 | 変数、`user.profile`、選んだ `items[0]`、`double(items[0])`、`items.map(double)`、オブジェクトの子とその子を評価して読めた。範囲の外の名前は `ReferenceError` と出た。`items.push(1)` は列に要素を足した（`hover` でも、値を変える式はデバッグ対象の値を変える） |
+| アダプター | 評価できた式 | 範囲の外の名前の表示 |
+|---|---|---|
+| Delve 1.27.2 | 変数、`u.profile`、選んだ `items[0]`、構造体の子とその子 | `could not find symbol value for nope` |
+| debugpy 1.8.22 | 変数、`user.profile`、選んだ `items[0]` と `double(items[0])`、オブジェクトの子とその子 | `NameError: name 'nope' is not defined` |
+| vscode-js-debug 1.117.0 | 変数、`user.profile`、選んだ `items[0]`、`double(items[0])`、`items.map(double)`、オブジェクトの子とその子 | `ReferenceError` |
 
-`hover` のままで、選んだ式の添字と関数の呼び出しを評価できたので、選んだ式だけ `repl` にすることはしなかった。
+Delve で関数の呼び出し（`double(items[0])`）を評価すると、誤りが出た。
+Delve が、`call` を付けない呼び出しを受け付けないためである。
+
+vscode-js-debug の `items.push(1)` は、列に要素を足した。
+`hover` でも、値を変える式は、デバッグ対象の値を変える。
+
+`hover` のままで、選んだ式の添字と関数の呼び出しを評価できたので、選んだ式だけ `repl` にすることはしない。
 
 #### 値の全文の表示とコピー
 
-#815 で、値の全文を出す `K`（FR-501）と、スコープの区画の `c`（FR-502）を足した（`cmd/vi-imitation-ext-dap` の `panewatches.go` の `showValue` と `copyValue`）。
+値の全文を出す `K`（FR-501）と、スコープの区画の `c`（FR-502）の処理は、`cmd/vi-imitation-ext-dap` の `panewatches.go` の `showValue` と `copyValue` にある（#815）。
 
-| 項目 | 決めたこと |
+| 項目 | 取り決め |
 |---|---|
-| キー | `K` は、エディタの `K`（詳しい説明を見る）と同じ意味で、区画のキーと重ならない。オーナーがまだ見ていない仮の割り当てである。nvim-dap-view の `K` は `sessions` の区画への切り替えだが、この拡張機能に `sessions` の区画は無い |
-| 効く所 | 宣言ファイルの `K` には `children` を書かない。書くと、切り替えの部品でない値のポップアップで効かないためである。このため拡張機能のどの部品でも届く。値を持たない区画（例外、スレッドなど）では、全文を出す値が無いことを知らせる |
-| 値の求め方 | `K` と `c` は同じ関数（`itemValue`）で求める。`supportsClipboardContext` があり、項目に式か `evaluateName` があれば `context` を `clipboard` にした `evaluate` の結果、無ければ表示している値の切る前のものである。値のポップアップの `K` だけは、次の行の規則で評価し直すかを決める |
-| アダプターが切った値 | `clipboard` の評価の結果も、アダプターが自分の上限で切ることがある。切れたまま出し、入れる（オーケストレータの裁定）。残りを読む共通の手段が DAP に無いためである。PR #837 のレビューの実測では、Delve 1.27.2 は文字列を 4096 バイト、スライスとマップを 64 要素で、debugpy 1.8.22 は `list` を 60 要素ほどで切った |
-| 値のポップアップで評価し直す式 | ポップアップの式が、識別子を `.` と `?.` でつないだだけの形（`long`、`user.profile.name`、`user?.name`。`expression.go` の `isNamePath`）なら評価し直す。カーソルの位置、選択、コマンドラインのどれから来ても、形だけで決める。それ以外（`items.push(1)`、`items[0]`、`f()`、`a + b`、`x = 1`、`x++`）では、式の項目も子の項目も `evaluate` を送らず、持っている値の切る前のものを出す（`varTree.heldOnly`）。値を読むだけのキーで、値を変える式をもう一度実行しないためである。子も同じにするのは、子の `evaluateName` に元の式が入りうるためである。評価し直さないとき、アダプターが自分で切った値は切れたまま出る。`Watches` の区画の `K` と `c` は、式が止まるたびに評価されるので、形によらず評価する |
-| 値の無い項目 | スコープの見出し、`more` の項目、値が空の項目では、`evaluate` を送らずに知らせる。debugpy 1.8.22 は、値の無いまとめの項目（`special variables`）にも `evaluateName` を付け、それを `clipboard` で評価すると `SyntaxError(…)` の文字列を成功の結果として返すためである。ウォッチ式の区画の `c` は、#432 からの動き（`more` の項目では何もせず、値が空の項目は評価する）のままにした |
-| 動いている間、応答を待つ間の変化 | 動いている間は、何も送らずに知らせる。応答を待つ間に止まった状態が変わったら、値を出さずに知らせる |
-| 全文の行 | 値のポップアップの、折り返して出した全文の行と「値の全文」の項目の上の `K` は、元の変数の全文を出す |
-| 折り返し | 拡張機能 API に画面の幅を知る口を足さず、改行も足さない。中央のテキストのポップアップを、本体が窓の幅で折り返して描く（1.4） |
-| 値の最後の改行 | 値が改行で終わるときは、最後の改行を行の終わりとして扱い、`ggyG` で元の値に戻る。値が改行で終わらず、途中に改行があるときは、`ggyG` が最後に改行を 1 つ足した行単位の値になる。`c` は元の値のまま文字単位で入れる |
-| 値のポップアップとの関係 | 1 つの client のポップアップは 1 つなので、値のポップアップの中で `K` を打つと、値のポップアップは閉じて全文に替わる。値を待つ間に値のポップアップが閉じたら、全文を出さない |
-| マクロの再生 | `K` にも `c` にも `sync` を書く。`c` は中身を応答で返す。`K` は、全文のポップアップを開き終えてから応答する。ただし、再生の続きのキーは全文のポップアップへは届かない。本体は、キーを打ったバッファが閉じる（値のポップアップ）と再生を止め、分割したペインの `K` では続きをペインで再生するためである |
-| 大きな値 | JSON にして本体のメッセージの上限を超える値は、送らずに「値が大きすぎて、ポップアップに出せない」と知らせる |
+| キー | `K`。エディタの `K`（詳しい説明を見る）と同じ意味 |
+| 受け付ける場所 | 拡張機能のすべての部品 |
+| 値の求め方 | `K` と `c` で同じ関数（`itemValue`） |
+| アダプターが切った値 | 切れたまま表示とコピー |
+| 値のポップアップで評価し直す式 | 識別子を `.` と `?.` でつないだだけの形 |
+| 値の無い項目 | `evaluate` を送らずに通知 |
+| 動いている間、応答を待つ間の変化 | 値を出さずに通知 |
+| 全文の行 | 元の変数の全文を表示 |
+| 折り返し | 本体が窓の幅で折り返して描画（基本設計 1.4「ポップアップとペインの表示の部品」） |
+| 値の最後の改行 | 行の終わりとして扱う |
+| 値のポップアップとの関係 | 値のポップアップを閉じて全文に切り替え |
+| マクロの再生 | `K` にも `c` にも `sync` を指定 |
+| 大きな値 | 送らずに「値が大きすぎて、ポップアップに出せない」と通知 |
+
+動いている間の `K` と `c` は、何も送らずに知らせる。
+応答を待つ間に止まった状態が変わったら、値を出さずに知らせる。
+
+JSON にして本体のメッセージの上限を超える大きな値は、ポップアップに出さない。
+
+**キーと受け付ける場所**
+
+`K` は、区画のキーと重ならない。
+nvim-dap-view の `K` は `sessions` の区画への切り替えだが、この拡張機能に `sessions` の区画は無い。
+
+宣言ファイルの `K` には、`children` を書かない。
+書くと、切り替えの部品でない値のポップアップで受け付けないためである。
+このため `K` は、拡張機能のどの部品でも届く。
+値を持たない区画（例外、スレッドなど）では、全文を出す値が無いことを知らせる。
+
+**値の求め方**
+
+`supportsClipboardContext` があり、項目に式か `evaluateName` があれば、`context` を `clipboard` にした `evaluate` の結果を使う。
+無ければ、表示している値の、切る前のものを使う。
+値のポップアップの `K` は、下の「値のポップアップで評価し直す式」の規則で、評価し直すかを決める。
+
+`clipboard` の評価の結果も、アダプターが自分の上限で切ることがある。
+切れたまま出すのは、残りを読む共通の手段が DAP に無いためである。
+計測では、Delve 1.27.2 は文字列を 4096 バイト、スライスとマップを 64 要素で、debugpy 1.8.22 は `list` を 60 要素ほどで切った（PR #837）。
+
+**値のポップアップで評価し直す式**
+
+ポップアップの式が、識別子を `.` と `?.` でつないだだけの形（`long`、`user.profile.name`、`user?.name`）なら、評価し直す（`expression.go` の `isNamePath`）。
+カーソルの位置、選択、コマンドラインのどれから来た式でも、形だけで決める。
+
+それ以外の式（`items.push(1)`、`items[0]`、`f()`、`a + b`、`x = 1`、`x++`）では、式の項目も子の項目も `evaluate` を送らず、持っている値の切る前のものを出す（`varTree.heldOnly`）。
+値を読むだけのキーで、値を変える式をもう一度実行しないためである。
+子も同じにするのは、子の `evaluateName` に元の式が入りうるためである。
+評価し直さないとき、アダプターが自分で切った値は、切れたまま出る。
+
+`Watches` の区画の `K` と `c` は、式の形によらず評価する。
+この区画の式は、止まるたびに評価されるためである。
+
+**値の無い項目**
+
+スコープの見出し、`more` の項目、値が空の項目では、`evaluate` を送らずに知らせる。
+debugpy 1.8.22 は、値の無いまとめの項目（`special variables`）にも `evaluateName` を付ける。
+それを `clipboard` で評価すると、`SyntaxError(…)` の文字列を成功の結果として返す。
+
+ウォッチ式の区画の `c` は、`more` の項目では何もせず、値が空の項目は評価する（#432）。
+
+**全文の表示とヤンク**
+
+値のポップアップの、折り返して出した全文の行と「値の全文」の項目の上の `K` は、元の変数の全文を出す。
+
+中央のテキストのポップアップは、本体が窓の幅で折り返して描く。
+拡張機能 API に画面の幅を知るリクエストを足さず、値に改行も足さない。
+
+値が改行で終わるときは、最後の改行を行の終わりとして扱い、`ggyG` で元の値に戻る。
+値が改行で終わらず、途中に改行があるときは、`ggyG` が、最後に改行を 1 つ足した行単位の値になる。
+`c` は、元の値のまま文字単位で入れる。
+
+1 つの client のポップアップは 1 つなので、値のポップアップの中で `K` を打つと、値のポップアップは閉じて全文に替わる。
+値を待つ間に値のポップアップが閉じたら、全文を出さない。
+
+**`K` と `c` のマクロの再生**
+
+再生中の `c` は、入れる中身を応答で返す。
+再生中の `K` は、全文のポップアップを開き終えてから応答する。
+
+再生の続きのキーは、全文のポップアップへは届かない。
+値のポップアップの `K` では、キーを打ったバッファが閉じるので、本体が再生を止める。
+分割したペインの `K` では、本体が続きをペインで再生する。
+
+**全文の表示とコピーの確かめ**
 
 2026-12-24 に、`make dist` の本体を tmux で起動し、DAP のペインを下の分割に出したまま、次のアダプターで確かめた。
 
 | アダプター | 結果 |
 |---|---|
-| Delve 1.27.2 | 1000 文字を超える文字列の全文が、60 列と 160 列の端末で末尾まで読めた。スコープの区画の `c` の後に、エディタの `p` で貼れた。値のポップアップで、`*T`、`[]T`、`map[string]*T`、`func(…)` の頭が残った |
-| debugpy 1.8.22 | 同じ文字列を、60 列と 160 列で末尾まで読み、`0y$` と `c` で貼れた。文字列は `repr` の 1 行（改行は `\n`）で返る。`special variables` では知らせが出る |
-| vscode-js-debug 1.117.0 | 60 列で、改行を含む文字列が、改行のまま（前後にバッククォートが付いた形）で出た。`ggyG` と `c` で、空の行を含めて貼れた |
+| Delve 1.27.2 | 1000 文字を超える文字列の全文を、60 列と 160 列の端末で末尾まで表示 |
+| debugpy 1.8.22 | 同じ文字列を、60 列と 160 列で末尾まで表示。`0y$` と `c` で貼り付けに成功 |
+| vscode-js-debug 1.117.0 | 60 列で、改行を含む文字列を改行のまま表示。`ggyG` と `c` で、空の行を含めて貼り付けに成功 |
+
+Delve では、スコープの区画の `c` の後に、エディタの `p` で貼れた。
+値のポップアップで、`*T`、`[]T`、`map[string]*T`、`func(…)` の頭が残った。
+
+debugpy の文字列は、`repr` の 1 行（改行は `\n`）で返る。
+`special variables` では、知らせが出る。
+
+vscode-js-debug の文字列は、前後にバッククォートが付いた形で出る。
 
 #### ほかの拡張機能から置くブレークポイント
 
-#721 で、DAP の拡張機能が `breakpoint/apply`（5.3 の「ブレークポイントの追加と削除のリクエスト」）を引き受けた（`cmd/vi-imitation-ext-dap` の `applyBreakpointEdit`。FR-443、FR-444）。
-ほかの拡張機能が `breakpoint/edit` で渡した一覧を、本体が確かめてから中継する。
+ほかの拡張機能は、`breakpoint/edit` でブレークポイントを足し、消す（FR-443、FR-444、#721）。
+本体は、渡された一覧を確かめてから、DAP の拡張機能へ `breakpoint/apply`（基本設計 5.3「ブレークポイントの追加と削除のリクエスト」）で中継する。
+DAP の拡張機能の処理は、`cmd/vi-imitation-ext-dap` の `applyBreakpointEdit` にある。
 
-設計の前に、開いていないファイルのブレークポイントの今の扱いを、コード（main の 2fe7c9a）とテストで確かめた。
+依頼で足したブレークポイントも、利用者が手で置いたものと同じ表に持つ。
+表と印の扱いは、次のとおりである。
 
-- ブレークポイントの表（`debugger.bps`）は、ファイルの絶対パスから行の列への対応で、バッファを閉じても消さない（`onBufferClose` はパスとバッファの番号の対応だけを消す）
-- 印（`sign/set`）は、開いているバッファにだけ送る（`publishLocked` は `debugger.buffers` に無いパスでは送らない）。バッファを開いたときに、そのパスにブレークポイントがあれば印を送る（`onBufferOpen`）。このため、閉じて開き直すと印は出る
-- デバッグを始めたときと、ブレークポイントを変えたときの `setBreakpoints` は、表のすべてのパスへ送り、バッファを開いているかを問わない（`configure` と `session.sendBreakpoints`）。開いていないファイルで止まったときは、パスで開かせる（`TestReplayStopInUnopenedFile`）
+- ブレークポイントの表（`debugger.bps`）は、ファイルの絶対パスから行の列への対応で、バッファを閉じても消さない。`onBufferClose` は、パスとバッファの番号の対応だけを消す
+- 印（`sign/set`）は、開いているバッファにだけ送る。`publishLocked` は、`debugger.buffers` に無いパスでは送らない
+- バッファを開いたときに、そのパスにブレークポイントがあれば印を送る（`onBufferOpen`、FR-444）。閉じて開き直しても印が出る
+- デバッグを始めたときと、ブレークポイントを変えたときの `setBreakpoints` は、バッファを開いているかを問わず、表のすべてのパスへ送る（`configure` と `session.sendBreakpoints`）
+- 開いていないファイルで止まったときは、パスで開かせる（`TestReplayStopInUnopenedFile`）
 - ブレークポイントの区画は、表のすべてのパスを出す
 
-この扱いのまま、開いていないファイルのブレークポイントを同じ表に足せば、FR-444（開いたときに印が出る）は満たせるので、表と印の送り方は変えていない。
-決めたことは次のとおりである（どれも仮）。
+依頼を当てても、DAP の拡張機能はメッセージの行に何も出さず、呼んだ拡張機能が、自分の一覧と一緒に知らせる。
+数十個を置くたびに出すと、`breakpoint.clear` の「ブレークポイントを消した」のような利用者の操作の知らせを隠すためである。
 
-- **当て方**: 消すものを先に、足すものを後に当てる。足すものは、その行（1 から数えた行から 1 を引いた、この拡張機能の 0 から数える行）に無ければ、検証を待つ印（`bpPending`）で置き、あれば `condition` が空でなく、今の条件と違うときだけ条件を置き換えて検証を待つ印に戻す。利用者が手で置いたほかの行のものは変えない
-- **足したときの行**（PR #723 のレビューの必須 1 へのオーケストレータの決め）: 口で足したものは、足したときに指定された行の列（`bp.asked`）を持つ。デバッグアダプターが行を移しても（`mergeBreakpointsLocked`）、編集で行がずれても（`shiftBreakpoints`）変えない。利用者が手で置いたもの（`breakpoint.toggle`、`breakpoint.conditional`）は持たない
-  - 足すもの: 今の行か、足したときの行がその行のものがあれば、それを使う（足し直しても重ねない）。それが口で足したものなら、その行を足したときの行に加え、`condition` があれば置き換える。利用者が手で置いたものなら、条件を含めて何も変えず、足したときの行も付けない（PR #723 の再レビューの必須 1 へのオーケストレータの決め。後で口から消しても消えないように）
-  - 消すもの: 口で足したもの（`asked` が空でないもの）だけを照合する。足したときの行にその行を持つものがあれば、その行を外し、足したときの行が無くなったら消す。2 つの行に足したものが、デバッグアダプターが移した行で 1 つにまとまったとき（debugpy で、docstring の行とコメントの行に置いたものが両方 `def` の行へ移ったとき）は、両方の行を消して初めて消える。片方だけを消しても、もう片方の求めのために残す。足したときの行に無ければ、今の行がその行の、口で足したものを消す。利用者が手で置いたものは、行が一致しても消さない（口で足したものを利用者が `<leader>db` で消して置き直したものも、手で置いたものである）。どれにも一致しなければ、結果の `notFound` に入れる
-  - 利用者の操作: 口で足したものを、`breakpoint.toggle`、`breakpoint.clear`、ブレークポイントの区画の `d` で消すのは、今までどおりできる（これらの操作は `asked` を見ない）
-  - 制約（#724）: `asked` は編集でずらさないので、口で足したものが編集で別の行へずれた後に、同じ行へ足し直しても、覚えた行で「既にある」と扱い、その行には置かない。デバッグアダプターが移したものに足し直したとき（重ねないのが正しい）と区別していない
-  - 同じ行に重なったとき（`normalize` の `mergeBP`）: 手で置いたものがあれば、それを残し、口で足したものの足したときの行は忘れる。口で足したものが、手で置いたものの行へ移ったとき（手で 1 行目、口で 2 行目に足して 1 行目へ移った）に、後で 2 行目を消す要求が手で置いたものを消さないためである。そのとき 2 行目は `notFound` で返る。どちらも口で足したものなら、足したときの行を合わせる。どちらも手で置いたものなら、今までどおり並びの前のほうを残す
-  - 案として、まとめずに手で置いたものと口のものを同じ行に 2 つ持つ形も考えたが、`setBreakpoints` に同じ行を 2 つ送ることになり、印と区画も 2 つ出るので採らなかった
-- **行の意味**: そのファイルのバッファを開いていれば、複製の今の版の行として扱う（本体はバッファの行数で確かめてから送る。保存していない編集で行がずれていれば、利用者に見えている行に置く）。開いていなければ、ファイルの行である。開いた後は、今までどおり編集に合わせてずらす（6.7）
-- **送るもの**: 列が変わったファイルだけ、世代（`gens`）を進め、印を送り（開いていれば）、ブレークポイントの区画を作り直す。デバッグ中なら、変わったファイルの `setBreakpoints` を、初期化を済ませたすべてのセッションへ送る（`breakpoint.toggle` と同じ。FR-285）。アダプターの応答は待たずに `ok` を返す。足したときの行だけが変わったとき（まとまったものの片方の行を消した、口で足したものに別の行を足し直した）は、送る列が変わらないので、世代を進めず何も送らない。何も変わらなければ（あるものを足した、無いものを消した）、何も送らない
-- **知らせ**: メッセージの行には何も出さない。呼んだ拡張機能が、自分の一覧と一緒に知らせる。`breakpoint.clear` の「ブレークポイントを消した」のような利用者の操作の知らせと違い、数十個を置くたびに出すと、利用者の操作の知らせを隠すためである
-- **確かめ**: 本体が確かめた後に届くが、パスが絶対パスで行が 1 以上かは、拡張機能の側でも `Check` で確かめる（本体を通さずに届いたときのため）。ファイルがあるかと行数は見ない
+**依頼の当て方**
 
-閉じたバッファに保存していない編集があったときは、表の行が編集の後の行のまま残り、開き直したファイルの行とずれる。#721 の前からの振る舞いで、#721 では変えていない。
+消すものを先に、足すものを後に当てる。
+足すものがその行に無ければ、検証を待つ印（`bpPending`）で置く。
+依頼の行は 1 から数え、この拡張機能は 0 から数えるので、1 を引いて当てる。
+その行に依頼で足したものがあれば、`condition` が空でなく、今の条件と違うときだけ、条件を置き換えて検証を待つ印に戻す。
+利用者が手で置いたものは変えない。
+
+**足したときの行**
+
+依頼で足したブレークポイントは、足したときに指定された行の列（`bp.asked`）を持つ。
+デバッグアダプターが行を移しても（`mergeBreakpointsLocked`）、編集で行がずれても（`shiftBreakpoints`）、この列は変えない。
+利用者が手で置いたもの（`breakpoint.toggle`、`breakpoint.conditional`）は、この列を持たない。
+
+足すときは、今の行か、足したときの行がその行のものがあれば、それを使う。
+足し直しても重ねないためである。
+
+- それが依頼で足したものなら、その行を足したときの行に加え、`condition` があれば置き換える
+- 利用者が手で置いたものなら、条件を含めて何も変えず、足したときの行も付けない。後の依頼で消えないようにするためである
+
+消すときは、依頼で足したもの（`asked` が空でないもの）だけを照合する。
+
+1. 足したときの行にその行を持つものがあれば、その行を外し、足したときの行が無くなったら消す
+2. 無ければ、今の行がその行の、依頼で足したものを消す
+3. どれにも一致しなければ、結果の `notFound` に入れる
+
+2 つの行に足したものが、デバッグアダプターが移した行で 1 つにまとまることがある。
+debugpy で、docstring の行とコメントの行に置いたものが、両方 `def` の行へ移ったときが、これに当たる。
+このときは、両方の行を消して初めて消える。
+片方だけを消しても、もう片方の依頼のために残す。
+
+利用者が手で置いたものは、行が一致しても、依頼では消さない。
+依頼で足したものを利用者が `<leader>db` で消して置き直したものも、手で置いたものである。
+
+依頼で足したものも、`breakpoint.toggle`、`breakpoint.clear`、ブレークポイントの区画の `d` で消せる。
+これらの操作は、`asked` を見ない。
+
+`asked` は編集でずらさないので、次の制約がある（#724）。
+依頼で足したものが編集で別の行へずれた後に、同じ行へ足し直しても、記録した行で「既にある」と扱い、その行には置かない。
+デバッグアダプターが移したものに足し直したとき（重ねないのが正しい）と区別していない。
+
+**同じ行に重なったとき**
+
+同じ行に重なったものは、`normalize` の `mergeBP` が 1 つにまとめる。
+
+- 手で置いたものがあれば、それを残し、依頼で足したものの足したときの行は捨てる
+- どちらも依頼で足したものなら、足したときの行を合わせる
+- どちらも手で置いたものなら、並びの前のほうを残す
+
+足したときの行を捨てるのは、後の依頼が、手で置いたものを消さないようにするためである。
+手で 1 行目に置き、依頼で 2 行目に足したものが 1 行目へ移ったときに、後で 2 行目を消す依頼が来る場合が、これに当たる。
+このとき 2 行目は、`notFound` で返る。
+
+手で置いたものと依頼で足したものを、まとめずに同じ行に 2 つ持つ形は採らない。
+`setBreakpoints` に同じ行を 2 つ送ることになり、印と区画も 2 つ出るためである。
+
+**行の意味**
+
+そのファイルのバッファを開いていれば、依頼の行を、複製の現在の内容の行として扱う。
+本体は、バッファの行数で確かめてから送る。
+保存していない編集で行がずれていれば、利用者に見えている行に置く。
+開いていなければ、ファイルの行である。
+開いた後は、編集に合わせてずらす（基本設計 6.7「表示のデータ」）。
+
+**依頼の後に送るもの**
+
+列が変わったファイルだけ、列を変えた回数（`gens`）を進め、開いていれば印を送り、ブレークポイントの区画を作り直す。
+デバッグ中なら、変わったファイルの `setBreakpoints` を、初期化を済ませたすべてのセッションへ送る（`breakpoint.toggle` と同じ、FR-285）。
+アダプターの応答は待たずに、`ok` を返す。
+
+足したときの行だけが変わったときは、送る列が変わらないので、`gens` を進めず何も送らない。
+まとまったものの片方の行を消したときと、依頼で足したものに別の行を足し直したときが、これに当たる。
+
+何も変わらなければ（あるものを足した、無いものを消した）、何も送らない。
+
+**依頼の確かめ**
+
+依頼は本体が確かめた後に届くが、パスが絶対パスで行が 1 以上かは、拡張機能の側でも `Check` で確かめる。
+本体を介さずに届いたときのためである。
+ファイルがあるかと行数は見ない。
+
+閉じたバッファに保存していない編集があったときは、表の行が編集の後の行のまま残り、開き直したファイルの行とずれる。
 
 #### 構成のファイル
 
-#722 で、DAP の拡張機能の設定に `configurationFiles`（構成のファイルのパスの列）を足した（`cmd/vi-imitation-ext-dap` の `conffiles.go`。FR-445）。
-設定ファイルを公開の dotfiles で管理し、仕事用の構成だけを別のリポジトリから symlink したファイルに置くためである（2026-12-18 のオーナーとの相談）。
+設定の `configurationFiles` には、構成と `inputs` を書いた別のファイル（構成のファイル）のパスを並べる（FR-445、#722）。
+処理は、`cmd/vi-imitation-ext-dap` の `conffiles.go` にある。
+設定ファイルを公開の dotfiles で管理し、仕事用の構成だけを、別のリポジトリから symlink したファイルに置くために使う。
 
 ```jsonc
 // 設定（本体の設定ファイルの extensions.settings.dap）
@@ -375,33 +1623,114 @@ REPL の区画の `console` の部品を、補完を引き受けると宣言し�
 
 | 項目 | 扱い |
 |---|---|
-| パス | 絶対パスか、`~/` か `${userHome}/` で始まるパスだけを受ける。先頭の `~/` と `${userHome}` はホームディレクトリにする。相対パスと、ほかの変数（`${env:…}`、`${workspaceFolder}` など）は設定の誤りにし、今までの設定の形の誤りと同じく `initialize` を失敗させる |
-| 書ける場所 | 利用者の設定だけ。`.vscode/launch.json` は `configurationFiles` を読まない。構成のファイルの最上位には `configurations` と `inputs` しか書けないので、構成のファイルからほかのファイルを足すこともできない |
-| 形式 | JSONC（`.vscode/launch.json` と同じく `hujson` で読む）。最上位は `configurations`（設定の `configurations` と同じ形）と `inputs`（設定の `inputs` と同じ形。`split` も書ける）だけを持つオブジェクト |
-| 読む時機 | デバッグを始めるたびに読み直す（`.vscode/launch.json` と同じ）。`debug.runLast` と `debug.restart` は、前回に値を決め終えた構成を使い、読み直さない |
-| 構成の扱い | 利用者の設定の構成として扱う。`resolveCommand` を書け、`linux` の上書きは当てない。`${workspaceFolder}` は設定の構成と同じ（Git の根）。`${input:ID}` は、そのファイルの `inputs` を先に引き、無ければ設定の `inputs` を引く（`.vscode/launch.json` と同じ引き方）。アダプターは、構成の `type` で設定の `adapters` から引く |
-| `adapters` | 書けない。書かれていれば、形が違うファイルとして扱う（黙って読み捨てると、書いた人が効いていると思うため） |
-| 候補の並びと出どころ | 設定の `configurations` の後、今までの 1 組の設定の前に、ファイルを書いた順に、その中の書いた順に並べる。出どころは、設定に書いたままのパス（`サービスを起動  (~/work-dotfiles/dap-configurations.jsonc)`）。パスは `~/`、`${userHome}/`、`/` で始まるので、`launch.json`、`設定`、`既定` と重ならない |
-| 無いファイル | 誤りにせず読み飛ばし、拡張機能のログにだけ書く。壊れた symlink も無いファイルとして扱う。同じ設定ファイルを、そのファイルが無い機械でも使うためである |
-| 通常のファイルでないもの | ディレクトリ、FIFO、デバイスは、開かずに形の違うファイルとして扱う（symlink の先が通常のファイルなら読む）。FIFO を開いて読むと、書き手が来るまで始める準備が終わらず、`debug.terminate` でも取り消せないため（PR #729 のレビューの推奨 1） |
-| 知らせの中身 | 設定に書いたままのパス、JSONC の誤りの行と桁（桁は行の頭からのバイトで数える）、ファイルの中身に由来しない固定の文（「JSONC として不正」など）と、項目の名前（キー）だけを出し、ファイルの中の値は出さない。`hujson` は読めなかった字句（不正なエスケープを含む文字列、引用符の無い値）を誤りの文にそのまま入れるので、その文は使わない。構成の `env` に認証の情報を書きうるため（PR #729 のレビューの必須 1） |
-| 不正なファイル | 読めない（権限）、通常のファイルでない、JSONC として不正、形が違う（最上位がオブジェクトでない、`adapters` か知らない項目がある、`configurations` と `inputs` の形が違う）ファイルは、そのファイルの構成を候補に出さない。始める前に、ファイルごとの理由を 1 つのメッセージにまとめて出す。ほかに候補が残らなければ、「構成が無い」の代わりにそのメッセージを理由にして始めない。残った候補が 1 つでも、すぐに始めずに一覧で選ばせる。2026-12-18 に `make dist` の本体で確かめたところ、候補が 1 つのときにすぐに始めると、打ってから 0.4 秒後の画面には知らせが出ていたが、2 秒後の画面では「停止した」の知らせに替わっていて（`:messages` には残る）、気づかないまま意図と違う構成で始まりうるためである |
-| symlink | たどって読む（dotfiles から symlink で置くため） |
+| パス | 絶対パスか、`~/` か `${userHome}/` で始まるパス |
+| 書ける場所 | 利用者の設定 |
+| 形式 | `configurations` と `inputs` だけを持つオブジェクトの JSONC |
+| 読む時機 | デバッグを始めるたび |
+| 構成の扱い | 利用者の設定の構成と同じ |
+| `adapters` | 書けない。書くと、形が違うファイルとして扱う |
+| 候補の並びと出どころ | 設定の `configurations` の後、1 組の設定の前。出どころは設定に書いたままのパス |
+| 無いファイル | 読み飛ばし、拡張機能のログにだけ記録 |
+| 通常のファイルでないもの | 開かずに、形の違うファイルとして扱う |
+| 知らせの中身 | パス、誤りの位置、固定の文、項目の名前。ファイルの中の値は出さない |
+| 不正なファイル | そのファイルの構成を候補に出さず、理由を通知 |
+| symlink | たどって読む |
 
-相対パスを受けない理由は次のとおりである。
+`configurationFiles` を書いても、1 組の設定の既定（`dlv dap`）は消えない。
+消えるのは、`adapters` か `configurations` を書いたときである。
+構成のファイルの構成のアダプターは設定の `adapters` に要るので、`configurationFiles` だけを書く設定は、ふつうは作らない。
 
-- 拡張機能は、本体の設定ファイルの置き場を受け取らない（`initialize` の `settings` は、設定の値だけである）。設定ファイルのディレクトリを基準にするには、拡張機能 API を変える必要がある
-- 基準をワークスペース（`${workspaceFolder}`）か作業ディレクトリにすると、開いたリポジトリの中のファイルが読まれうる。構成のファイルの構成は `resolveCommand` で外部のコマンドを動かせるので、`.vscode/launch.json` の `resolveCommand` を断る理由（FR-282）と同じく、リポジトリの中のファイルが、構成を選んだだけでコマンドを動かせることになる
-- 絶対パスと `~/` で、dotfiles から symlink で置く使い方は足りる
+**パスと書ける場所**
+
+先頭の `~/` と `${userHome}` は、ホームディレクトリにする。
+相対パスと、ほかの変数（`${env:…}`、`${workspaceFolder}` など）は設定の誤りにし、`initialize` を失敗させる。
+
+`.vscode/launch.json` の `configurationFiles` は読まない。
+構成のファイルの最上位には `configurations` と `inputs` しか書けないので、構成のファイルからほかのファイルを足すこともできない。
+
+相対パスを受けない理由は、次のとおりである。
+
+- 本体の設定ファイルの置き場は、拡張機能が受け取らない。`initialize` の `settings` は設定の値だけなので、基準にするには拡張機能 API を変える必要がある
+- ワークスペース（`${workspaceFolder}`）か作業ディレクトリを基準にすると、開いたリポジトリの中のファイルが読まれうる
+
+構成のファイルの構成は、`resolveCommand` で外部のコマンドを実行できる。
+リポジトリの中のファイルを読むと、構成を選んだだけでコマンドを実行できることになる。
+`.vscode/launch.json` の `resolveCommand` を断る理由（FR-282）と同じである。
+dotfiles から symlink で置く使い方には、絶対パスと `~/` で足りる。
+
+**形式と読む時機**
+
+構成のファイルは、`.vscode/launch.json` と同じく `hujson` で読む。
+`configurations` は設定の `configurations` と、`inputs` は設定の `inputs` と同じ形である。
+`split` も書ける。
+
+デバッグを始めるたびに読み直すのは、`.vscode/launch.json` と同じである。
+`debug.runLast` と `debug.restart` は、前回に値を決め終えた構成を使い、読み直さない。
+
+**構成のファイルの構成の扱い**
+
+構成のファイルの構成には、`resolveCommand` を書ける。
+`linux` の上書きは当てない。
+`${workspaceFolder}` は、設定の構成と同じく Git の根である。
+`${input:ID}` は、そのファイルの `inputs` を先に検索し、無ければ設定の `inputs` を検索する（`.vscode/launch.json` と同じ順）。
+アダプターは、構成の `type` で設定の `adapters` から検索する。
+
+構成のファイルに `adapters` を書いたときに黙って読み捨てると、書いた人が、その値が使われていると思う。
+このため、形が違うファイルとして知らせる。
+
+候補は、ファイルを書いた順に、その中の書いた順に並べる。
+一覧では、`サービスを起動  (~/work-dotfiles/dap-configurations.jsonc)` のように出どころを出す。
+パスは `~/`、`${userHome}/`、`/` で始まるので、`launch.json`、`設定`、`既定` と重ならない。
+
+**読めないファイルの扱い**
+
+無いファイルを誤りにしないのは、同じ設定ファイルを、そのファイルが無い機械でも使うためである。
+壊れた symlink も、無いファイルとして扱う。
+
+通常のファイルでないものは、ディレクトリ、FIFO、デバイスである。
+symlink の先が通常のファイルなら読む。
+FIFO を開いて読むと、書き手が来るまで始める準備が終わらず、`debug.terminate` でも取り消せない。
+
+不正なファイルは、次のどれかである。
+
+- 読めない（権限）
+- 通常のファイルでない
+- JSONC として不正
+- 形が違う（最上位がオブジェクトでない、`adapters` か定義していない項目がある、`configurations` と `inputs` の形が違う）
+
+不正なファイルがあれば、始める前に、ファイルごとの理由を 1 つのメッセージにまとめて出す。
+ほかに候補が残らなければ、「構成が無い」の代わりにそのメッセージを理由にして始めない。
+
+残った候補が 1 つでも、すぐに始めずに一覧で選ばせる。
+すぐに始めると、知らせに気付かないまま、意図と違う構成で始まりうるためである。
+2026-12-18 に `make dist` の本体で、候補が 1 つのときにすぐに始める形を確かめた。
+打ってから 0.4 秒後の画面には知らせが出ていたが、2 秒後の画面では「停止した」の知らせに替わっていた（`:messages` には残る）。
+
+**知らせの中身**
+
+知らせに出すのは、次のものである。
+
+- 設定に書いたままのパス
+- JSONC の誤りの行と桁。桁は、行の頭からのバイトで数える
+- ファイルの中身に由来しない固定の文（「JSONC として不正」など）
+- 項目の名前（キー）
+
+ファイルの中の値を出さないのは、構成の `env` に認証の情報を書きうるためである。
+`hujson` の誤りの文は、読めなかった字句（不正なエスケープを含む文字列、引用符の無い値）をそのまま含むので、使わない。
+
+**`resolveCommand` の実行ファイルの場所**
+
+`resolveCommand` の実行ファイルは、設定の構成と同じ方法で探す。
+作業ディレクトリはワークスペースの根で、構成のファイルのディレクトリからは探さない。
+構成のファイルの近くに置いたスクリプトは、`${userHome}/` で書く。
+`resolveCommand` の `command` の要素は、変数を展開するが、`~/` は展開しない。
+
+**構成のファイルの確かめ**
 
 2026-12-18 に、`make dist` の本体を tmux で起動し、debugpy 1.8.20 の `debugpy-adapter` で次のとおり確かめた。
 `configurationFiles` には、symlink で置いた構成のファイルと、無いファイルの 2 つを書いた。
 
 - 一覧に、設定の構成と、構成のファイルの構成（出どころはそのパス）が並び、無いファイルについては何も出なかった
 - 構成のファイルの構成を選ぶと、そのファイルの `inputs` の問いが出て、`resolveCommand` の外部のコマンドが返した `args` でデバッグ対象が起動し、ブレークポイントで止まった
-- 設定の構成を選ぶと、今までどおり始まった
+- 設定の構成を選ぶと、設定の構成で始まった
 - 構成のファイルを閉じ括弧の欠けた JSONC に書き換えて始めると、メッセージの行に理由が出て、設定の構成だけの一覧が開いた
-
-`configurationFiles` を書いても、今までの 1 組の設定の既定（`dlv dap`）は消さない（`adapters` か `configurations` を書いたときだけ消す。今までどおり）。
-構成のファイルの構成のアダプターは設定の `adapters` に要るので、`configurationFiles` だけを書く設定は、ふつうは作らない。
-`resolveCommand` の実行ファイルは、設定の構成と同じく解き（作業ディレクトリはワークスペースの根）、構成のファイルのディレクトリからは解かない。構成のファイルの近くに置いたスクリプトは、`~/` ではなく `${userHome}/` で書く（`resolveCommand` の `command` の要素は変数を展開するが、`~/` は展開しない）。
