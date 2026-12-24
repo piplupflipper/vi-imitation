@@ -71,7 +71,10 @@ s.Command("greet.ask", func(_ context.Context, _ *server.Buffer, _ *ext.CommandE
 レジスターの中身は、`ListEditor` に `ext.ListRegisters` を渡して読む（リクエスト `editor/list`）。
 結果の `Registers` には、`:registers` の一覧と同じ並びで、履歴の項目と、中身のある名前付きのレジスターが入る。
 名前を指定して 1 つのレジスターを読むリクエストは無いので、結果の中から `Name` で探す。
-`ListEditor` は本体の応答を待つので、コマンドのハンドラーの中からは `go` で別の goroutine を起動して呼ぶ。
+`Name` は、名前付きのレジスターでは `a`〜`z` の小文字で、履歴の項目では空である。
+`ViewEvent` の `Register` で受け取った名前が大文字なら、小文字に直して探す。
+`ListEditor` は本体の応答を待つので、コマンドのハンドラーとフックの中からは `go` で別の goroutine を起動して呼ぶ。
+ハンドラーとフックが受け取った `ctx` は渡さず、`context.Background()` などを渡す。
 
 `SetRegisterAsync` は応答を待たずに戻る。
 入れるものは、前の応答を待ってから次を送る形で、呼んだ順に 1 つずつ本体へ送る。

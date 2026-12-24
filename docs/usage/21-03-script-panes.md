@@ -229,8 +229,8 @@ s.ConsoleComplete(func(_ context.Context, p *ext.ConsoleCompleteParams) (ext.Con
 中身の複製（`server.NewTextLog`、`server.NewConsoleLog`）を子に対応付けるときは、`Open` の 2 つ目の引数か `Rebind(view, child)` に子の ID を渡す。
 
 宣言ファイルの `contributes.popupKeys` の項目に `children`（子の ID の列）を書くと、その子を出しているときだけキーを受け付ける。
-`children` を書かない項目のキーは、その拡張機能のどの部品でも受け付ける。
 このため、同じキーを子ごとに別の働きにできる。
+`children` を書かない項目のキーは、その拡張機能のどの部品でも受け付ける。
 
 項目の `action` に `view.child-next`、`view.child-prev`、`view.child-first`、`view.child-last` を書くと、拡張機能を呼ばずに子を切り替える。
 この項目のキーに回数を付けると（`3<Tab>`）、回数の数だけ進む。
