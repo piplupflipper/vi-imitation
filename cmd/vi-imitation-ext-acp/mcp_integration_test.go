@@ -47,8 +47,8 @@ func readManifest(t *testing.T, path string) ext.Manifest {
 	return m
 }
 
-// outputCollector は、Host のイベントを受け取り、acp の欄へ書き足された本文を集める。
-// 拡張機能からのリクエストには失敗で答える（この結合のテストでは使わない）。
+// outputCollector は、Host のイベントを受け取り、返答のペインの中身と、書き足された本文を集める。
+// ほかの拡張機能からのリクエストには失敗で答える（この結合のテストでは使わない）。
 type outputCollector struct {
 	mu   sync.Mutex
 	text strings.Builder
@@ -57,12 +57,15 @@ type outputCollector struct {
 func (o *outputCollector) run(events <-chan exthost.Event) {
 	for ev := range events {
 		switch e := ev.(type) {
-		case *exthost.OutputAppend:
-			if e.Params.Channel == outputChannel {
-				o.mu.Lock()
-				o.text.WriteString(e.Params.Text)
-				o.mu.Unlock()
-			}
+		case *exthost.PaneOpenRequest:
+			o.mu.Lock()
+			o.text.WriteString(e.Params.Component.Text)
+			o.mu.Unlock()
+			_ = e.Reply(ext.PaneOpenResult{View: 1})
+		case *exthost.ViewAppend:
+			o.mu.Lock()
+			o.text.WriteString(e.Params.Text)
+			o.mu.Unlock()
 		case interface{ ReplyError(error) error }:
 			_ = e.ReplyError(errors.New("not supported in this test"))
 		}

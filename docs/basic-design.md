@@ -79,6 +79,7 @@
     - [#721 のほかの拡張機能から置くブレークポイント](basic-design/06-04b-dap-sessions-panes.md#721-のほかの拡張機能から置くブレークポイント)
     - [#722 の構成のファイル](basic-design/06-04b-dap-sessions-panes.md#722-の構成のファイル)
   - [6.5 ACP](basic-design/06-05-acp.md)
+    - [#822 の質問と返答のペイン](basic-design/06-05-acp.md#822-の質問と返答のペイン)
   - [6.6 スクリプト](basic-design/06-06-script.md)
   - [6.7 拡張機能をまたぐ取り決め](basic-design/06-07a-files-display-data.md)
     - [ファイルの種類の判定](basic-design/06-07a-files-display-data.md#ファイルの種類の判定)

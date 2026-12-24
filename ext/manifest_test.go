@@ -96,6 +96,13 @@ func TestManifestValidate(t *testing.T) {
 			},
 			want: []string{"contributes.popupKeys[0].children に空の子の ID"},
 		},
+		{
+			name: "commands の modes",
+			modify: func(m *Manifest) {
+				m.Contributes.Commands = []Contribution{{ID: "c", Keys: "gz", Modes: []Mode{ModeNormal, ModeVisual, ModeInsert}}}
+			},
+			warn: []string{`contributes.commands[0].modes "insert" は、キーを割り当てられるモード（normal、visual）でないので無視する`},
+		},
 		{name: "id が空", modify: func(m *Manifest) { m.ID = "" }, want: []string{"id が空"}},
 		{name: "id が空白を含む", modify: func(m *Manifest) { m.ID = "sur round" }, want: []string{`id "sur round" が空白を含む`}},
 		{name: "command が空", modify: func(m *Manifest) { m.Command = "" }, want: []string{"command が空"}},

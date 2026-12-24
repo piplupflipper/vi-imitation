@@ -10,7 +10,9 @@ import (
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
+	"github.com/piplupflipper/vi-imitation/internal/input"
 )
 
 // 拡張機能のコマンドは、コマンドラインから ID で呼べ、ID の後の文字列を command/execute の args の text で渡す。
@@ -100,7 +102,8 @@ func TestBuildExCommandsDuplicate(t *testing.T) {
 
 // buildACP は、ACP の拡張機能と、そのテスト用のエージェント（cmd/vi-imitation-ext-acp/testdata/fakeagent）を
 // 一時ディレクトリへビルドし、拡張機能の定義を返す。設定の agent.command にテスト用のエージェントを書く。
-func buildACP(t *testing.T) exthost.Spec {
+// question が空でなければ、設定の ask.prompt（acp.ask の定型文）に書く。
+func buildACP(t *testing.T, question string) exthost.Spec {
 	t.Helper()
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("go が無い")
@@ -125,7 +128,11 @@ func buildACP(t *testing.T) exthost.Spec {
 	if err = json.Unmarshal(raw, &m); err != nil {
 		t.Fatal(err)
 	}
-	settings, err := json.Marshal(map[string]any{"agent": map[string]any{"command": agent}})
+	conf := map[string]any{"agent": map[string]any{"command": agent}}
+	if question != "" {
+		conf["ask"] = map[string]any{"prompt": question}
+	}
+	settings, err := json.Marshal(conf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,29 +140,119 @@ func buildACP(t *testing.T) exthost.Spec {
 }
 
 // :acp.prompt の後の本文は、ACP の拡張機能を通ってテスト用のエージェントへプロンプトとして届き、
-// エージェントの応答が acp の欄に書き足される。引数を取らない :acp.cancel に引数を付けると失敗を知らせる。
+// エージェントの応答が返答のペイン（端末多重化ソフトの外なので、中央のポップアップ）に書き足される。
+// 引数を取らない :acp.cancel に引数を付けると失敗を知らせる。
 //
-// req: FR-34
+// req: FR-34, FR-111
 func TestACPPromptFromCommandLine(t *testing.T) {
-	spec := buildACP(t)
+	spec := buildACP(t, "")
 	dir := writeFiles(t, map[string]string{"a.txt": "abc\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: []exthost.Spec{spec}}, "a.txt")
-	output := func() string {
-		var sb strings.Builder
-		for _, lines := range h.e.outputs {
-			sb.WriteString(strings.Join(lines, "\n"))
-		}
-		return sb.String()
-	}
 	h.keys(`:acp.prompt {"op":"hello"}<CR>`)
-	h.eventually("エージェントの応答", func() bool { return strings.Contains(output(), "[end_turn]") })
-	var out string
-	h.e.do(func() { out = output() })
+	h.eventually("エージェントの応答", func() bool { return strings.Contains(consoleOutput(h.e), "[end_turn]") })
+	ci, _ := h.console()
 	for _, want := range []string{`> {"op":"hello"}`, "Hello, world.", "Bye."} {
-		if !strings.Contains(out, want) {
-			t.Errorf("output に %q が無い:\n%s", want, out)
+		if !strings.Contains(ci.output, want) {
+			t.Errorf("ペインに %q が無い:\n%s", want, ci.output)
 		}
 	}
+	h.keys("<Esc><Esc>")
+	h.eventually("ポップアップが閉じること", func() bool { return h.e.float == nil })
 	h.keys(":acp.cancel now<CR>")
 	h.eventually("引数の誤りの知らせ", func() bool { return h.e.message.Text == "acp.cancel: 引数を取らない" })
+}
+
+// ビジュアルモードの <Leader>k は、設定の定型文を入れた入力の行を出し、<CR> で、保存していない変更を含む選んだ範囲を
+// エージェントに送る。<Esc> で取り消すと何も送らない。ノーマルモードの <Leader>k には割り当てない。
+//
+// req: FR-497, FR-498
+func TestACPAskFromVisual(t *testing.T) {
+	const question = `{"op":"echo"} 何をしている？`
+	spec := buildACP(t, question)
+	dir := writeFiles(t, map[string]string{"a.txt": "one\ntwo\nthree\n"})
+	h := start(t, Config{WorkDir: dir, Extensions: []exthost.Spec{spec}}, "a.txt")
+	asked := func() string {
+		if q := h.e.activeChoice(); q != nil && q.input != nil {
+			return q.input.Params.Title + q.text
+		}
+		return ""
+	}
+	h.e.do(func() {
+		if _, ok := h.e.keymap.Lookup(input.MapNormal, editcmd.MustParseKeys("<Space>k")); ok {
+			t.Error("ノーマルモードに <Space>k の割り当てがある")
+		}
+	})
+	h.keys("ggcwONE<Esc>Vj<Space>k")
+	h.eventually("質問の入力の行", func() bool { return asked() == "質問: "+question })
+	h.keys("<Esc>")
+	h.eventually("取り消し", func() bool { return asked() == "" })
+	h.keys("<Esc>ggVj<Space>k")
+	h.eventually("2 回目の入力の行", func() bool { return asked() == "質問: "+question })
+	h.keys("<CR>")
+	h.eventually("返答", func() bool { return strings.Contains(consoleOutput(h.e), "[end_turn]") })
+	ci, _ := h.console()
+	if !strings.HasPrefix(ci.output, "> "+question+"\n  a.txt:1-2\necho 1=") || !strings.Contains(ci.output, `ONE\ntwo\n`) {
+		t.Errorf("ペインの中身 = %q", ci.output)
+	}
+	if strings.Contains(ci.output, "three") {
+		t.Errorf("選んでいない行を送った: %q", ci.output)
+	}
+
+	// 端末多重化ソフトの外のポップアップでは、出力で選んだ返答の文を送る（ペインでは断る。TestACPAskFromPane）。
+	h.keys("<Esc><C-w>wggV<Space>k")
+	h.eventually("ポップアップの出力で打った後の入力の行", func() bool { return asked() == "質問: "+question })
+	h.keys("<CR>")
+	h.eventually("ポップアップの出力についての返答", func() bool {
+		return strings.HasSuffix(consoleOutput(h.e), "[end_turn]") && strings.Contains(consoleOutput(h.e), "echo 2=")
+	})
+	ci, _ = h.console()
+	if _, second, _ := strings.Cut(ci.output, "echo 2="); !strings.Contains(ci.output, "（名前の無いバッファ）:1\necho 2=") ||
+		!strings.Contains(second, "```\\n\\u003e {\\\"op\\\":\\\"echo\\\"} 何をしている？\\n```") || strings.Contains(second, `ONE`) {
+		t.Errorf("ポップアップの出力について送ったもの = %q", ci.output)
+	}
+
+	// ビジュアルモードが残ったコードの側で選び直しても送れる。$ で行末まで選んだときも、呼んだときのカーソルと食い違わない。
+	h.keys("<Esc><Esc>")
+	h.eventually("ポップアップが閉じること", func() bool { return h.e.float == nil })
+	h.keys("<Esc>Gv$<Space>k")
+	h.eventually("選び直した後の入力の行", func() bool { return asked() == "質問: "+question })
+	h.keys("<CR>")
+	h.eventually("選び直した範囲の返答", func() bool { return strings.Contains(consoleOutput(h.e), "a.txt:3\necho 3=") })
+}
+
+// 返答のペインの出力で範囲を選んで <Leader>k を打つと、元の client のコードの側に残っている選択を送らず、入力の行も出さずに断り、
+// ペインの入力の行から訊けることを知らせる。editor/state は、ペインの中の選択でなく、元の client の選択を返すためである。
+//
+// req: FR-497
+func TestACPAskFromPane(t *testing.T) {
+	var calls muxCalls
+	cfg := Config{Extensions: []exthost.Spec{buildACP(t, `{"op":"echo"}`)}}
+	calls.config(&cfg)
+	h := start(t, cfg)
+	peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
+	peer.keys("ione<CR>two<Esc>V<Space>k")
+	h.eventually("質問の入力の行", func() bool { return h.e.activeChoice() != nil })
+	peer.keys("<CR>")
+	h.eventually("OpenPane", func() bool { _, ok := calls.last(true); return ok })
+	call, _ := calls.last(true)
+	comp := h.attachComponent(call.view, true)
+	comp.waitScreen("[end_turn]")
+	var pane *floatState
+	h.e.do(func() { pane = h.e.viewOf(h.clientOf(peer.term)).panes[0] })
+	output := func() (s string) {
+		h.e.do(func() { s = pane.con.out.buf.Text() })
+		return s
+	}
+	before := output()
+
+	comp.keys("<Esc><C-w>wggV<Space>k")
+	h.waitSeen("ペインの入力の行から続けて訊ける")
+	h.e.do(func() {
+		if h.e.activeChoice() != nil {
+			t.Error("入力の行を出した")
+		}
+	})
+	if after := output(); after != before {
+		t.Errorf("ペインに書き足した: %q", after)
+	}
 }

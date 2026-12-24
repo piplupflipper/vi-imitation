@@ -382,6 +382,13 @@
         "link": { "conceal": false, "icons": true },
         // 色は、上の colors に markdown. で始まる名前（markdown.heading1 など）で書く
       },
+      // コーディングエージェント（ACP で話すもの）。説明は docs/usage.md の「ACP のエージェント」にある。
+      // エージェントには既定が無いので、使うときはコメントを外し、command を手元にあるエージェントに替える。
+      // "acp": {
+      //   "agent": { "command": "claude-agent-acp" },
+      //   // ビジュアルモードの <Leader>k（選んだ範囲についての質問）の入力の行に、初めに入れておく文（拡張機能の既定と同じ）
+      //   "ask": { "prompt": "これは何をしている？" },
+      // },
       // LSP の言語サーバーを足す例（Python の pyright と ty、TypeScript の vtsls と TypeScript 7）。説明は docs/usage.md の「LSP」にある。
       // 既定の言語サーバーは Go の gopls だけで、ほかの言語は servers と activation の両方に書く。
       // LSP の拡張機能は、インサートモードの補完と、その説明（解決）と、関数の引数の表示（シグネチャ）にも答える（設定は要らない。

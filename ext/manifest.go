@@ -166,6 +166,12 @@ type Contribution struct {
 	// Keys は、既定のキーの列（"ys" など）である。利用者の設定で上書きできる。
 	// 既定のキーを持たない操作では空。
 	Keys string `json:"keys,omitempty"`
+	// Modes は、Contributes.Commands の項目で、Keys を効かせるモードの名前の列である（#822。API 0.50.0 で足した）。
+	// 書けるのは ModeNormal と ModeVisual で、ModeVisual は行単位の選択でも効く。省くと、今までどおりノーマルモードだけで効く。
+	// ほかの名前は警告にして無視し、書ける名前が 1 つも無ければキーを割り当てない。
+	// 選んだ範囲を使うコマンド（ACP の acp.ask）に書く。範囲は editor/state の Selections で取る。
+	// 古い本体は読まずに捨て、ノーマルモードだけで効かせる。ほかの種類の操作では読まない。
+	Modes []Mode `json:"modes,omitempty"`
 	// Description は、操作の説明文である（基本設計 5.1）。本体はキーの一覧（FR-90）とヘルプ（:help）に出す。無ければ省く。
 	// 足したのは API 0.4.0 の後だが、版は上げていない（APIVersion の doc）。
 	Description string `json:"description,omitempty"`
@@ -280,7 +286,8 @@ func (m *Manifest) HandlesFileType(ft string) bool {
 //   - Contributes.PopupKeys の各項目の ID とキーが空でなく、ID が PopupKeys の中で重複しないこと。Children に空の ID が無いこと
 //   - NoBufferSync が true なら、SaveHook と、Contributes の operators、motions、textObjects が無いこと
 //
-// 未知の種類の契機と、未知の操作の名前の provides と、Contributes.PopupKeys の未知の Action は、誤りにせず、warnings に 1 件ずつ返す。
+// 未知の種類の契機と、未知の操作の名前の provides と、Contributes.PopupKeys の未知の Action と、Contributes.Commands の Modes の
+// 書けない名前は、誤りにせず、warnings に 1 件ずつ返す。
 // API の後の版で契機の種類を足しても、古い本体が新しい拡張機能の宣言ファイルを丸ごと拒まないようにするためである。
 // 本体は未知の契機だけを無視する（KnownActivation）。
 // 契機がすべて未知なら、その拡張機能は起動しないが、誤りにはしない。
@@ -329,6 +336,14 @@ func (m *Manifest) Validate() (warnings []error, err error) {
 	}
 
 	errs = append(errs, m.validateStatusLine()...)
+
+	for i, c := range m.Contributes.Commands {
+		for _, mode := range c.Modes {
+			if mode != ModeNormal && mode != ModeVisual {
+				warnings = append(warnings, fmt.Errorf("contributes.commands[%d].modes %q は、キーを割り当てられるモード（normal、visual）でないので無視する", i, mode))
+			}
+		}
+	}
 
 	popupIDs := map[string]bool{}
 	for i, c := range m.Contributes.PopupKeys {

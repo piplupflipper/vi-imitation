@@ -29,7 +29,7 @@ type agentProcess struct {
 	stdin io.WriteCloser
 
 	// sessionID は、session/new で作ったセッションの ID である。作る前は空。
-	// session/new の応答を受け取ってから書き、その後は変えない。書くのは runPrompt の goroutine だけで、client.mu で守る。
+	// session/new の応答を受け取ってから書き、その後は変えない。書くのは conversation.run の goroutine だけで、client.mu で守る。
 	sessionID string
 
 	// exited は、子プロセスが終わり、接続の読み取りも終わったときに閉じる。exitErr はその後に読める。

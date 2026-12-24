@@ -12,7 +12,7 @@
 | MCP | FR-32 のツール（バッファの一覧と内容、カーソル位置、選択範囲、診断の取得、編集、ファイルを開く、保存） | バッファの同期、`buffer/edit` | `editor/state`、`editor/open`、`buffer/save`、`diagnostic/list` | 6.2 |
 | LSP | 診断の表示、定義へ移動、ホバー、整形（コマンドと保存の前。段階 3 では本体の操作。5.5） | バッファの同期、`command/execute`、`buffer/edit`、`message/show` | `buffer/willSave`、`buffer/didSave`、`diagnostic/set`、`editor/open`、`popup/show`、`choice/ask` | 6.3 |
 | DAP | ブレークポイントの切り替え、デバッグの開始と終了、続行とステップ実行、停止位置の表示、デバッグ対象の出力の表示 | バッファの同期、`command/execute`、`message/show` | `buffer/didSave`、`sign/set`、`editor/open`、`output/append` | 6.4 |
-| ACP | エージェントの起動、プロンプトの送信、返答の表示、権限の確認、エディタの内容を通したファイルの読み書き | バッファの同期、`command/execute`、`buffer/edit`、`message/show` | `editor/open`、`buffer/save`、`output/append`、`choice/ask` | 6.5 |
+| ACP | エージェントの起動、プロンプトの送信、返答の表示、権限の確認、エディタの内容を通したファイルの読み書き、選んだ範囲についての質問（#822） | バッファの同期、`command/execute`、`buffer/edit`、`message/show` | `editor/open`、`buffer/save`、`choice/ask`、`pane/open`、`view/append`、`editor/state`、`input/ask` | 6.5 |
 | スクリプト | スクリプトの拡張機能が、モーション、テキストオブジェクト、オペレーター、コマンドを追加する | 5.3 の既存のメソッドすべて | 無し。宣言ファイルに項目を足す | 6.6 |
 | 整形ツール | 外部の整形ツールによる、保存の前の整形と、本体の操作 `format`（#339）。整形ツールの設定からのインデント（#349） | バッファの同期、`buffer/willSave`、`buffer/didSave`、`provider/invoke`、`buffer/edit`、`message/show`、`option/set` | 無し | 6.10 |
 | 色コードの着色 | 色コードの範囲を、その色で塗る（#388） | バッファの同期、`decoration/set`（直の色）、`message/show` | 無し | 6.12 |

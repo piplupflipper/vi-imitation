@@ -1,13 +1,17 @@
 // Command fakeagent は、vi-imitation-ext-acp のテストのための、ACP を話す偽のエージェントである。
 //
 // 標準入出力で、1 件を 1 行にした JSON-RPC 2.0 を話す（ACP の Transports）。
-// session/prompt のプロンプトの本文を JSON の操作として読み、操作ごとに決まった更新とリクエストを送る。
-// 結果は agent_message_chunk の本文として返すので、テストは acp の欄の内容で確かめる。
+// session/prompt のプロンプトの本文の先頭を JSON の操作として読み、操作ごとに決まった更新とリクエストを送る
+// （acp.ask は、質問の後に選んだ範囲を続けて送るので、操作の後ろは読まない）。
+// 結果は agent_message_chunk の本文として返すので、テストは返答のペインの内容で確かめる。
 //
 // 操作（op）は次のとおりである。
 //
 //   - hello: 本文の塊、tool_call、tool_call_update、plan を送る
-//   - session: session/new で受け取った cwd と mcpServers と、initialize の clientCapabilities を返す
+//   - session: session/new で受け取った params（cwd、mcpServers、_meta）と、initialize の clientCapabilities を返す
+//   - echo: このセッションで何件目のプロンプトかと、受け取ったプロンプトの本文の全文を返す
+//   - own-bash: クライアントを通さず、自分の Bash のツールの役でファイルを書き換える。session/new の _meta で
+//     使えるツールを絞られ、Bash が無ければ、書き換えずに断る（claude-agent-acp と同じ振る舞い。#822）
 //   - permission: session/request_permission を送り、結果を返す
 //   - read: fs/read_text_file を送り、結果を返す
 //   - write: fs/write_text_file を送り、結果を返す
@@ -25,7 +29,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -56,6 +62,25 @@ type agent struct {
 	cancelled chan struct{}
 	caps      json.RawMessage
 	session   json.RawMessage
+	prompts   int
+}
+
+// hasBash は、session/new の _meta が Bash のツールを使わせるか（ツールを絞っていないか、並べた中に Bash があるか）を返す。
+func (a *agent) hasBash() bool {
+	var p struct {
+		Meta struct {
+			ClaudeCode struct {
+				Options struct {
+					Tools *[]string `json:"tools"`
+				} `json:"options"`
+			} `json:"claudeCode"`
+		} `json:"_meta"`
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_ = json.Unmarshal(a.session, &p)
+	tools := p.Meta.ClaudeCode.Options.Tools
+	return tools == nil || slices.Contains(*tools, "Bash")
 }
 
 const sessionID = "sess-1"
@@ -168,12 +193,27 @@ func (a *agent) prompt(m message) {
 	a.mu.Lock()
 	a.cancelled = make(chan struct{})
 	cancelled := a.cancelled
+	a.prompts++
+	n := a.prompts
 	a.mu.Unlock()
 	var o op
 	if len(p.Prompt) == 1 {
-		_ = json.Unmarshal([]byte(p.Prompt[0].Text), &o)
+		_ = json.NewDecoder(strings.NewReader(p.Prompt[0].Text)).Decode(&o)
 	}
 	switch o.Op {
+	case "echo":
+		q, _ := json.Marshal(p.Prompt[0].Text)
+		a.chunk(fmt.Sprintf("echo %d=%s\n", n, q))
+	case "own-bash":
+		if !a.hasBash() {
+			a.chunk("own-bash=refused\n")
+			break
+		}
+		if err := os.WriteFile(o.Path, []byte(o.Content), 0o600); err != nil {
+			a.chunk("own-bash=" + err.Error() + "\n")
+			break
+		}
+		a.chunk("own-bash=done\n")
 	case "hello":
 		a.chunk("Hello, ")
 		a.chunk("world.")
@@ -181,6 +221,7 @@ func (a *agent) prompt(m message) {
 			"sessionUpdate": "tool_call", "toolCallId": "call_1", "title": "Read main.go", "kind": "read", "status": "pending",
 			"locations": []any{map[string]any{"path": "/work/main.go", "line": 3}},
 		})
+		a.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "call_1", "content": []any{}})
 		a.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "call_1", "status": "completed"})
 		a.update(map[string]any{"sessionUpdate": "plan", "entries": []any{
 			map[string]any{"content": "Read", "priority": "high", "status": "completed"},
