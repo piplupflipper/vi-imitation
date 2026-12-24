@@ -29,6 +29,9 @@ type Tmux struct {
 	// Pane は、Detect に渡した環境変数のペインの ID（TMUX_PANE）である。
 	Pane string
 
+	// onPanic は、この層が起こす goroutine の panic で呼ぶ関数である（WithPanicHook）。
+	onPanic func()
+
 	mu sync.Mutex
 	// popups は、OpenPopup で開いたポップアップを、PopupOptions.Target ごとに持つ。
 	popups map[string]*tmuxPopup
@@ -1000,6 +1003,7 @@ const popupAbandonTimeout = 5 * time.Second
 // 印ができている間は、この層の display-popup のプロセスが動いているので、-C が閉じるのはこの層のポップアップである。
 func (t *Tmux) abandonPopup(p *tmuxPopup, dir string, opened func() bool) {
 	defer func() { _ = os.RemoveAll(dir) }()
+	defer recoverPanic(t.onPanic)
 	tick := time.NewTicker(popupPoll)
 	defer tick.Stop()
 	for {

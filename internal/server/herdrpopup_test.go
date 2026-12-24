@@ -706,7 +706,7 @@ func TestHerdrPopupsReady(t *testing.T) {
 	inHerdrApp(t)
 	short, scancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer scancel()
-	q := newHerdrPopups(nil, func() context.Context { return short }, herdrPopupProbe)
+	q := newHerdrPopups(nil, func() context.Context { return short }, (&Server{}).herdrPopupProbe)
 	q.prime("t7")
 	if err := q.waitAsked(ctx); err != nil {
 		t.Fatal(err)

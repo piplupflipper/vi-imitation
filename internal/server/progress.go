@@ -52,10 +52,11 @@ func (c *progressConn) Read(p []byte) (int, error) {
 }
 
 // idleExpired は、idle が limit 以上になったら閉じるチャネルを返す。stop が閉じたら見るのをやめる（チャネルは閉じない）。
-// idle は、何も読めていない時間を返す関数である。
-func idleExpired(limit time.Duration, idle func() time.Duration, stop <-chan struct{}) <-chan struct{} {
+// idle は、何も読めていない時間を返す関数である。onPanic は、見る goroutine の panic で呼ぶ関数である（recoverPanic）。
+func idleExpired(limit time.Duration, idle func() time.Duration, stop <-chan struct{}, onPanic func()) <-chan struct{} {
 	expired := make(chan struct{})
 	go func() {
+		defer recoverPanic(onPanic)
 		timer := time.NewTimer(limit)
 		defer timer.Stop()
 		for {
@@ -79,12 +80,13 @@ func idleExpired(limit time.Duration, idle func() time.Duration, stop <-chan str
 //
 // Hello の後に標準入力の中身（protocol.Hello.Stdin。FR-158）が続くと、数百 MB の中身を受け終えるまでに limit を超えることがある
 // （2026-11-20 の手元の計測で、300 MiB を送るのに約 1.6 秒かかった）。読めている間は期限を延ばし、何も送らない接続だけを limit で断る。
-// cancel は、待ち終えたら呼ぶ。
-func helloContext(pc *progressConn, limit time.Duration, done <-chan struct{}) (ctx context.Context, cancel func()) {
+// cancel は、待ち終えたら呼ぶ。onPanic は、待つ goroutine の panic で呼ぶ関数である（recoverPanic）。
+func helloContext(pc *progressConn, limit time.Duration, done <-chan struct{}, onPanic func()) (ctx context.Context, cancel func()) {
 	ctx, cancel = context.WithCancel(context.Background())
 	start := time.Now()
-	expired := idleExpired(limit, func() time.Duration { return pc.own.idleSince(start) }, ctx.Done())
+	expired := idleExpired(limit, func() time.Duration { return pc.own.idleSince(start) }, ctx.Done(), onPanic)
 	go func() {
+		defer recoverPanic(onPanic)
 		select {
 		case <-done:
 			cancel()

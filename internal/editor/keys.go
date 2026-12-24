@@ -270,6 +270,7 @@ func (e *Editor) armKeyTimer() {
 	f := keyFire{c: c, gen: c.keyGen}
 	stop := e.stop
 	c.keyTimer = time.AfterFunc(e.keyTimeout(), func() {
+		defer e.recoverPanic()
 		select {
 		case e.keyFireCh <- f:
 		case <-stop:

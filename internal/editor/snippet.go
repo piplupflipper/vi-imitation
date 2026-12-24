@@ -176,6 +176,7 @@ func (e *Editor) loadSnippets() {
 		return
 	}
 	go func() {
+		defer e.recoverPanic()
 		files, problems, skipped := config.LoadSnippets(srcs)
 		tables := buildSnippetTables(files)
 		select {

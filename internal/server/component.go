@@ -71,7 +71,7 @@ func (s *Server) componentCommand(flag string, view uint64, dir string) (mux.Mux
 	if sock == "" {
 		return nil, mux.Command{}, errors.New("server のソケットで待ち受けていない")
 	}
-	m := mux.Detect(os.Getenv)
+	m := s.detectMux()
 	if m.Kind() == mux.KindNone {
 		return nil, mux.Command{}, mux.ErrUnsupported
 	}
@@ -194,7 +194,7 @@ func (s *Server) runPopup(from string, argv []string, dir string, opts editor.Po
 		return errServerClosed
 	}
 	defer s.muxLeave()
-	m := mux.Detect(os.Getenv)
+	m := s.detectMux()
 	if m.Kind() == mux.KindNone {
 		return mux.ErrUnsupported
 	}
@@ -295,7 +295,7 @@ func (s *Server) popupScreenWidth(from string) (int, error) {
 		return 0, errServerClosed
 	}
 	defer s.muxLeave()
-	m := mux.Detect(os.Getenv)
+	m := s.detectMux()
 	sw, ok := m.(mux.ScreenWidther)
 	if m.Kind() == mux.KindNone || !ok {
 		return 0, mux.ErrUnsupported
@@ -315,7 +315,7 @@ func (s *Server) paneFocusEvents() bool {
 		return false
 	}
 	defer s.muxLeave()
-	m := mux.Detect(os.Getenv)
+	m := s.detectMux()
 	fe, ok := m.(mux.FocusEventer)
 	if m.Kind() == mux.KindNone || !ok {
 		return false

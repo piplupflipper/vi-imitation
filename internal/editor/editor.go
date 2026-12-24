@@ -791,7 +791,6 @@ func New(term Terminal, cfg Config) (*Editor, error) {
 		resizeCh:   make(chan struct{}, 1),
 		focusCh:    make(chan struct{}, 1),
 		inspect:    make(chan func()),
-		afterFunc:  afterFunc,
 		// listFlushKeys は、キーの集計の途中の書き出しの数の既定である（listkeystats.go）。
 		listFlushKeys: listStatsFlushKeys,
 		// holdListeners は、フィールドの初期化子で入れる。パッケージの変数にすると初期化の循環になる（defaultHoldListeners）。
@@ -813,6 +812,7 @@ func New(term Terminal, cfg Config) (*Editor, error) {
 		nextID:        1,
 		extParts:      map[string]ui.ExtPart{},
 	}
+	e.afterFunc = e.startTimer
 	e.statusOwners = buildStatusOwners(cfg.Extensions)
 	e.fileType = defaultFileTypes()
 	for k, v := range cfg.FileTypes {

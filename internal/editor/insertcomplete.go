@@ -651,6 +651,7 @@ func (e *Editor) startResolveWait(ic *insertCompletion, bs *bufferState, plan ac
 	ic.waiting = true
 	c.resolveWait = w
 	w.timer = time.AfterFunc(resolveTimeout, func() {
+		defer e.recoverPanic()
 		select {
 		case e.inspect <- func() { e.finishResolveWait(w, true) }:
 		case <-stop:

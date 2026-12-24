@@ -328,6 +328,33 @@ type ScreenWidther interface {
 	ScreenWidth(ctx context.Context, target string) (int, error)
 }
 
+// Option は、[Detect] に渡す設定である。
+type Option func(*options)
+
+type options struct {
+	onPanic func()
+}
+
+// WithPanicHook は、この層が起こす goroutine が panic したときに、その goroutine の上で f を呼んでから、同じ値で panic を続けさせる。
+// panic を止めはしない。端末を持つプロセスが、どの goroutine の panic でも端末を元に戻してから終わるために使う
+// （基本設計 8 章。rpc.WithPanicHook と同じ形）。
+// f は、どの goroutine からも、何度呼ばれてもよいものにする。nil なら何もしない（既定）。
+func WithPanicHook(f func()) Option {
+	return func(o *options) { o.onPanic = f }
+}
+
+// recoverPanic は、この層が起こす goroutine の始めに defer で呼ぶ（他の defer より後に書き、先に動かす）。
+// panic していれば、WithPanicHook の onPanic を呼んでから、同じ値で panic を続ける。
+func recoverPanic(onPanic func()) {
+	if onPanic == nil {
+		return
+	}
+	if p := recover(); p != nil {
+		onPanic()
+		panic(p)
+	}
+}
+
 // Detect は、環境変数から端末多重化ソフトを判定し、その実装を返す。
 // getenv には os.Getenv を渡す。テストでは偽の環境を渡す。
 //
@@ -341,10 +368,14 @@ type ScreenWidther interface {
 // herdr app のペインを割ると外側の端末を割ることになるので、どれでもない扱いにする。
 //
 // req: FR-316
-func Detect(getenv func(string) string) Mux {
+func Detect(getenv func(string) string, opts ...Option) Mux {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
 	if tmux, pane := getenv("TMUX"), getenv("TMUX_PANE"); tmux != "" && pane != "" {
 		socket, _, _ := strings.Cut(tmux, ",")
-		return &Tmux{Bin: "tmux", Socket: socket, Pane: pane}
+		return &Tmux{Bin: "tmux", Socket: socket, Pane: pane, onPanic: o.onPanic}
 	}
 	if getenv("HERDR_ENV") == "1" {
 		if pane, socket := getenv("HERDR_PANE_ID"), getenv("HERDR_SOCKET_PATH"); pane != "" && socket != "" {
@@ -353,7 +384,7 @@ func Detect(getenv func(string) string) Mux {
 	}
 	if getenv("TMUX") == "" && getenv("HERDR_ENV") == "" {
 		if terminal, socket := getenv("HC_TERMINAL_ID"), getenv("HC_TERMINAL_SOCKET"); terminal != "" && socket != "" {
-			return &HerdrApp{Bin: lookPath("hc", getenv("PATH")), Socket: socket, Terminal: terminal}
+			return &HerdrApp{Bin: lookPath("hc", getenv("PATH")), Socket: socket, Terminal: terminal, onPanic: o.onPanic}
 		}
 	}
 	return None{}
