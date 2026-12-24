@@ -104,6 +104,8 @@ var inputCases = []surroundCase{
 	{"a **b|** c", "sdi**<CR>**<CR>", "a b c", "0:2"},
 	{"(a|b)", "sr(i1<CR>2<CR>", "1ab2", "0:1"},
 	{"(a|b)", "srbi1<CR>2<CR>", "1ab2", "0:1"},
+	{"foo |bar baz", "2saiwffn<CR>fgn<CR>", "foo gn(fn(bar)) baz", "0:10"},
+	{"foo |bar baz", "2saiwia<CR>b<CR>I", "foo aabarbb baz", "0:6"},
 }
 
 // objectCases は、テキストオブジェクトの ib、ab、is、as（FR-486）である。
@@ -185,6 +187,8 @@ var visualSurroundCases = []surroundCase{
 	{"foo |bar baz", "ve2sa([", "foo [(bar)] baz", "0:6"},
 	{"foo |bar baz", "vesaffn<CR>", "foo fn(bar) baz", "0:7"},
 	{"foo |bar baz", "vesaia<CR>b<CR>", "foo abarb baz", "0:5"},
+	{"foo |bar baz", "ve2saffn<CR>(", "foo (fn(bar)) baz", "0:8"},
+	{"|([a]) b", "v%2srffn<CR>{", "fn({a}) b", "0:4"},
 	{"|foo bar", "vesa(W.", "(foo) (bar)", "0:7"},
 	{"|foo bar", "vesa(u", "foo bar", "0:0"},
 	{"|ab\ncd\nef", "vjsa(", "(ab\nc)d\nef", "0:1"},
@@ -387,9 +391,19 @@ func TestSurroundInputField(t *testing.T) {
 		return p + s.CommandLine() + string(s.CommandLineType())
 	}
 	for _, tt := range []struct{ keys, want string }{
-		{"saiwf", "関数名: @"}, {"fn", "関数名: fn@"}, {"<Esc>", "無し"},
-		{"saiwi", "前の文字列: @"}, {"a", "前の文字列: a@"}, {"<CR>", "後ろの文字列: @"}, {"b", "後ろの文字列: b@"}, {"<Esc>", "無し"},
-		{"sdi", "前の文字列: @"}, {"<BS>", "無し"}, {":", "無し"}, {"<Esc>/", "無し"}, {"<Esc>", "無し"},
+		{"saiwf", "関数名: @"},
+		{"fn", "関数名: fn@"},
+		{"<Esc>", "無し"},
+		{"saiwi", "前の文字列: @"},
+		{"a", "前の文字列: a@"},
+		{"<CR>", "後ろの文字列: @"},
+		{"b", "後ろの文字列: b@"},
+		{"<Esc>", "無し"},
+		{"sdi", "前の文字列: @"},
+		{"<BS>", "無し"},
+		{":", "無し"},
+		{"<Esc>/", "無し"},
+		{"<Esc>", "無し"},
 	} {
 		feedKeys(s, tt.keys)
 		if got := prompt(); got != tt.want {

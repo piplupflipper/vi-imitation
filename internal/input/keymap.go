@@ -113,8 +113,7 @@ const SurroundsByCount = -1
 
 // CharArgs は、登録が取る文字の引数の数を返す。回数の数だけ取るもの（SurroundsByCount）は、回数を付けないときの 1 を返す。
 func (b Binding) CharArgs() int {
-	switch {
-	case b.TakesChar || b.Surrounds == SurroundsByCount:
+	if b.TakesChar || b.Surrounds == SurroundsByCount {
 		return 1
 	}
 	return b.Surrounds

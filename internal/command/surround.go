@@ -161,7 +161,8 @@ func (s *State) addSurroundLines(rg region, texts []surroundText) error {
 	}
 	if n := len(above); n > 0 {
 		edits = []buffer.Edit{
-			{Range: emptyRange(s.lineEnd(l2)), Text: "\n" + strings.Join(below, "\n")}, edits[0], edits[1],
+			{Range: emptyRange(s.lineEnd(l2)), Text: "\n" + strings.Join(below, "\n")},
+			edits[0], edits[1],
 			{Range: emptyRange(pos(l1, 0)), Text: strings.Join(above, "\n") + "\n"},
 		}
 	}

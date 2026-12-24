@@ -154,7 +154,7 @@ func (e *Editor) bufferFrame() *ui.Frame {
 	f.Wrap = e.lineWrap()
 	bs := e.tab()
 	f.LineLayout = e.lineLayout(bs, true)
-	f.LineLayout.Virtual = e.flashGhosts(bs, f.LineLayout.Virtual) // 消した囲み（FR-489）
+	f.Virtual = e.flashGhosts(bs, f.Virtual) // 消した囲み（FR-489）
 	f.Folds = e.shownFolds(bs)
 	f.Search = e.uiSearch()
 	f.Highlights = append(bs.snippetHighlights(), e.flashHighlights(bs)...) // 選んだ状態の既定の文字列（FR-494）
