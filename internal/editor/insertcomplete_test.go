@@ -93,6 +93,9 @@ func fakeCompletionAnswer(b *server.Buffer, p *ext.CompletionRequestParams) ext.
 		}
 		res := ext.CompletionRequestResult{OK: true}
 		switch {
+		case strings.Contains(line[:cur], "sn_"):
+			res.Items = lspSnipAnswer(line, p.Position) // スニペットの書式の候補（lspsnippet_test.go）
+			return res
 		case strings.HasSuffix(line[:cur], `"ke`) && strings.HasPrefix(line[cur:], `"`):
 			// pyright の辞書のキーと同じく、範囲は開きの引用符から閉じの引用符の後ろまでである（カーソルの後ろの " を <Del> で消す）。
 			res.Items = []ext.CompletionItem{{Label: `"keyname"`, Start: cur - 3, End: cur + 1, Kind: "constant"}}
@@ -144,6 +147,10 @@ func fakeResolve(s *server.Server) server.AsyncCompletionResolveHandler {
 	return func(ctx context.Context, b *server.Buffer, p *ext.CompletionResolveParams, reply func(ext.CompletionResolveResult, error)) {
 		if strings.HasPrefix(p.ID, "d") {
 			docResolve(ctx, p, reply)
+			return
+		}
+		if strings.HasPrefix(p.ID, "s") {
+			lspSnipResolve(s, b, p, reply)
 			return
 		}
 		var i int

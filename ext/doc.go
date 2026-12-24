@@ -220,4 +220,7 @@ package ext
 // （#814。FR-481〜FR-483。provider.go）。古い本体は、宣言ファイルの provides のこれらを知らない操作として警告にして無視する。
 // 0.50.0 で、宣言ファイルの contributes.commands の項目に、既定のキーを効かせるモードの列 Contribution.Modes を足した（#822。FR-497）。
 // 古い本体は読まずに捨て、キーをノーマルモードだけで効かせる。拡張機能は、版を比べずに書いてよい。
-const APIVersion = "0.50.0"
+// 0.51.0 で、インサートモードの補完の候補に、入れる文字列がスニペットの書式であることを表す CompletionItem.Snippet を足した
+// （#821。FR-496）。古い本体は読まずに捨てて $1 などをそのまま入れるので、拡張機能は、要る版を VersionLess で apiVersion と比べる。
+// 古い拡張機能は Snippet を送らず、その候補は今までどおりに入る。
+const APIVersion = "0.51.0"

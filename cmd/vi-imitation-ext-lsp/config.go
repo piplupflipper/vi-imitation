@@ -99,6 +99,10 @@ type serverConfig struct {
 	// （inlay.go。FR-255）。省くと、settings の inlayHints に従う。
 	// 言語サーバーの側でもヒントを有効にする設定が要ることがある（gopls は Settings の gopls.hints）。
 	InlayHints *bool `json:"inlayHints,omitempty"`
+	// SnippetSupport は、言語サーバーへ snippetSupport を true と名乗り、スニペットの書式の補完の候補を本体へ渡すかどうかである（#821）。
+	// 省くと false で、書式の無い候補だけを受ける。vscode-html-language-server、vscode-css-language-server、vscode-json-language-server は、
+	// true でないと補完の能力を返さない。
+	SnippetSupport bool `json:"snippetSupport,omitempty"`
 }
 
 // languageID は、ファイルの種類 fileType の文書の textDocument/didOpen の languageId を返す。

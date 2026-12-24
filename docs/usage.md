@@ -2265,6 +2265,7 @@ Markdown のコードブロックの中で `a <b` と打ったときにも、タ
 
 本文に書けるのは、`$1`、`${1}`、`${1:既定の文字列}`、`${1|a,b|}`（選択肢。先頭の値が入る）、`$0` と、`\$`、`\}`、`\\` のエスケープである。
 変数（`$TM_FILENAME` など）と変換（`${1/…/…/}`）を使うスニペットは候補に出さず、ログ（`--log`）に書く。
+言語サーバーの返すスニペットの書式の候補も、設定で言語サーバーごとに選んで（[HTML、CSS、JSON の言語サーバー](#htmlcssjson-の言語サーバー)）、同じように入れられる。
 読めないファイルと、形の合わないスニペットは、設定の誤りとして起動の後に知らせ（全件は `:messages`）、残りのスニペットは使う。
 ファイルは 1 MiB までで、名前付きパイプなどの普通のファイルでないものは読まない。
 設定か JSON ファイルを変えたら、起動し直すと効く。
@@ -4179,6 +4180,70 @@ mise の shim のディレクトリを PATH に置いていると、その道具
 vi-imitation は上のとおり、そのような shim を使わずに `mise exec` で起動する。
 入れるのに失敗したとき（ネットワークに出られない、プロジェクトの `mise.toml` を信頼していない、など）は、mise と、mise が起動した npm などの誤りの行をメッセージの行に出す。
 信頼していない `mise.toml` で止まったときは、内容を確かめてから `mise trust` を打つ。vi-imitation は、利用者の代わりに信頼しない。
+
+#### HTML、CSS、JSON の言語サーバー
+
+npm の `vscode-langservers-extracted` に入っている HTML、CSS、JSON の言語サーバーを使うと、HTML のタグ、属性、属性の値、`<style>` の中の CSS、CSS のプロパティ、JSON のキーなどが[インサートモードの補完](#インサートモードの補完)に出る。
+この 3 つは、`servers` の項目に `"snippetSupport": true` を書かないと、補完を返さない。
+
+```jsonc
+{
+  // .html と .css は既定の対応表に無いので、ファイルの種類を足す
+  "fileTypes": { ".html": "html", ".css": "css" },
+  "extensions": {
+    "settings": {
+      "lsp": {
+        "servers": {
+          "html": {
+            "fileTypes": ["html"],
+            "command": "vscode-html-language-server",
+            "args": ["--stdio"],
+            "rootMarkers": ["package.json", ".git"],
+            "mise": "npm:vscode-langservers-extracted@4.10.0",
+            "snippetSupport": true,
+            // css を書かないと、<style> の中の CSS の検査が言語サーバーの中で失敗する
+            "settings": { "css": { "validate": true } },
+          },
+          "css": {
+            "fileTypes": ["css"],
+            "command": "vscode-css-language-server",
+            "args": ["--stdio"],
+            "rootMarkers": ["package.json", ".git"],
+            "mise": "npm:vscode-langservers-extracted@4.10.0",
+            "snippetSupport": true,
+            "settings": { "css": { "validate": true } },
+          },
+          "json": {
+            "fileTypes": ["json"],
+            "command": "vscode-json-language-server",
+            "args": ["--stdio"],
+            "rootMarkers": ["package.json", ".git"],
+            "mise": "npm:vscode-langservers-extracted@4.10.0",
+            "snippetSupport": true,
+          },
+        },
+      },
+    },
+    "activation": {
+      "lsp": [
+        { "on": "filetype", "pattern": "html" },
+        { "on": "filetype", "pattern": "css" },
+        { "on": "filetype", "pattern": "json" },
+      ],
+    },
+  },
+}
+```
+
+`snippetSupport` は、言語サーバーへ「スニペットの書式の候補を扱える」と名乗り、その候補を一覧に出すかどうかである。
+既定は `false` で、gopls、pyright、vtsls の候補は、書かなければ変わらない。
+`true` にした言語サーバーの、スニペットの書式の候補を入れると、設定の `snippets` に書いたスニペットと同じく、最初の入力位置にカーソルが移り、`<Tab>` と `<S-Tab>` で入力位置を移れる（[スニペット](#スニペット)）。
+例えば、HTML で `<a hr` と打って `href` を入れると、`href=""` が入り、カーソルが引用符の間に移る。
+SCSS の引数のある mixin（`@mixin foo($a, $b)`）を `@include` で入れると、`foo(a, b)` が入り、`<Tab>` で引数を移れる。
+
+値の決まった変数（`$TM_FILENAME`、`$CLIPBOARD` など）か変換を使う本文、書式の正しくない本文、展開すると 1 MiB を超える本文の候補を入れようとすると、何も入れずに `候補のスニペットを読めないので、候補を入れなかった: ` に続けて理由を出す。
+候補を入れた後に、続けて次の候補の一覧を出すこと（VS Code が `type=""` を入れた直後に値の一覧を出す動き）はしない。1 文字打つか、`<C-@>` を打つと出る。
+`>` を打ったときの終了タグの自動の挿入はしない。
 
 #### 言語サーバーと根
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -129,6 +130,8 @@ type hostOptions struct {
 	inlayInterval time.Duration
 	// requestTimeout は、正なら拡張機能の requestTimeout（応答を待つ時間の上限）を置き換える。
 	requestTimeout time.Duration
+	// apiVersion は、空でなければ、本体の役が initialize で名乗る拡張機能 API の版である。
+	apiVersion string
 }
 
 // simBuffer は、本体の役が持つバッファの状態である（editor/state、sim の buffer/edit）。
@@ -235,7 +238,7 @@ func startHost(t *testing.T, o hostOptions) *host {
 	cctx, ccancel := context.WithTimeout(context.Background(), testTimeout)
 	defer ccancel()
 	var res ext.InitializeResult
-	if err := h.conn.Call(cctx, ext.MethodInitialize, ext.InitializeParams{APIVersion: ext.APIVersion, Settings: raw}, &res); err != nil {
+	if err := h.conn.Call(cctx, ext.MethodInitialize, ext.InitializeParams{APIVersion: cmp.Or(o.apiVersion, ext.APIVersion), Settings: raw}, &res); err != nil {
 		t.Fatalf("initialize: %v", err)
 	}
 	return h

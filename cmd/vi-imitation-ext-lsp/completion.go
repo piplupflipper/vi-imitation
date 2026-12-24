@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -396,7 +397,7 @@ func (x *extension) completion(ctx context.Context, b *server.Buffer, p *ext.Com
 			reply(ext.CompletionRequestResult{}, nil)
 			return
 		}
-		res, kept := completionResult(raw, r, cursor, opts.ResolveProvider, x.logf)
+		res, kept := completionResult(raw, r, cursor, opts.ResolveProvider, r.c.snippets(), x.logf)
 		if slices.ContainsFunc(kept, func(k keptItem) bool { return k.hasEdits }) {
 			// 一覧に追加の編集を入れる言語サーバーである（gopls、pyright。staleResolve）。
 			r.c.listEdits.Store(true)
@@ -425,18 +426,21 @@ type completionCandidate struct {
 //     editRange、それも無ければカーソルの前の語（ext.CompletionWordStart）の始まりからカーソルまで（lspEditRange.span）
 //   - 範囲は、問い合わせた版の行（r.lines）で UTF-16 などの文字の位置からバイトの位置に直す（fromChar。サロゲートペアの間は文字の先頭へ、
 //     行末より後ろは行末へ寄せる）。始まりと終わりがカーソルの行に無い（行をまたぐか別の行の）範囲、カーソルを含まない範囲、
-//     空白かタブ文字を含む範囲の候補は捨てる。InsertReplaceEdit の insert でない範囲は、カーソルより後ろの部分が語の文字だけなら
+//     空白かタブ文字を含む範囲の候補は捨てる（スニペットの候補は、本体が文字の数で消すので、含んでよい。vscode-json-language-server は、
+//     "my key" のような文字列の全体を範囲にする）。InsertReplaceEdit の insert でない範囲は、カーソルより後ろの部分が語の文字だけなら
 //     終わりをカーソルに切り詰める（カーソルの後ろの語を消さない。語の文字でない文字を含むなら範囲のまま。#683）
-//   - スニペットの書式の候補と、入れる文字列が空の候補（本体の形で表せない）は捨てる
+//   - スニペットの書式の候補は、snippets（client.snippets）が真なら ext.CompletionItem.Snippet を真にして渡し、偽なら捨てる。本文は、
+//     読まずにそのまま渡す（読めない本文は、本体が確定のときに知らせる）
+//   - 入れる文字列が空の候補（本体の形で表せない）は捨てる
 //   - 打った語（範囲の始まりからカーソルまで）と filterText（無ければ label）を ext.MatchCompletion で照合し、合わない候補を捨てる
 //   - sortText（無ければ label）の昇順に並べ（同じものは答えの順）、ext.MaxCompletionItems 個を超えたら先頭のそれだけを
 //     「候補は途中まで」として答える
 //   - 追加の編集（additionalTextEdits）は editFromLSP で問い合わせた版の位置にし、ext.SortCompletionEdits で並べ直す。
 //     ext.ValidateCompletionEdits を通らなければ、edits を空にして editsDropped を立て、記録に書く
 //
-// req: FR-431
+// req: FR-431, FR-496
 func completionResult(
-	raw json.RawMessage, r *request, cursor ext.Position, resolveProvider bool, logf func(string, ...any),
+	raw json.RawMessage, r *request, cursor ext.Position, resolveProvider, snippets bool, logf func(string, ...any),
 ) (ext.CompletionRequestResult, []keptItem) {
 	res := ext.CompletionRequestResult{OK: true}
 	list, err := parseCompletionList(raw)
@@ -464,7 +468,7 @@ func completionResult(
 		}
 	}
 	wordStart := ext.CompletionWordStart(line, cursor.Byte)
-	var snippets, badRange int
+	var dropped, badRange int
 	cands := make([]completionCandidate, 0, len(list.Items))
 	for _, itemRaw := range list.Items {
 		var it lspCompletionItem
@@ -475,8 +479,9 @@ func completionResult(
 		if format == nil {
 			format = defaults.InsertTextFormat
 		}
-		if format != nil && *format == insertTextFormatSnippet {
-			snippets++
+		snippet := format != nil && *format == insertTextFormatSnippet
+		if snippet && !snippets {
+			dropped++
 			continue
 		}
 		start, end := wordStart, cursor.Byte
@@ -508,7 +513,7 @@ func completionResult(
 			}
 			start, end = fromChar(line, span.Start.Character, r.enc), fromChar(line, span.End.Character, r.enc)
 		}
-		if start > cursor.Byte || cursor.Byte > end || strings.ContainsAny(line[start:end], " \t") || text == "" {
+		if start > cursor.Byte || cursor.Byte > end || (!snippet && strings.ContainsAny(line[start:end], " \t")) || text == "" {
 			badRange++
 			continue
 		}
@@ -524,11 +529,12 @@ func completionResult(
 			continue
 		}
 		item := ext.CompletionItem{
-			Label:  oneLine(it.Label),
-			Filter: filter,
-			Start:  start,
-			End:    end,
-			Kind:   completionKindName(it.Kind),
+			Label:   oneLine(it.Label),
+			Filter:  filter,
+			Snippet: snippet,
+			Start:   start,
+			End:     end,
+			Kind:    completionKindName(it.Kind),
 		}
 		if text != item.Label {
 			item.Text = text
@@ -542,8 +548,8 @@ func completionResult(
 		item.Resolve = resolveProvider || it.Detail != "" || hasContent(it.Documentation)
 		cands = append(cands, completionCandidate{item: item, lsp: it, raw: itemRaw, sortKey: cmp.Or(it.SortText, it.Label)})
 	}
-	if snippets > 0 || badRange > 0 {
-		logf("%s: dropped %d snippet items and %d items whose range cannot be used", lspCompletion, snippets, badRange)
+	if dropped > 0 || badRange > 0 {
+		logf("%s: dropped %d snippet items and %d items whose range cannot be used", lspCompletion, dropped, badRange)
 	}
 	slices.SortStableFunc(cands, func(a, b completionCandidate) int { return strings.Compare(a.sortKey, b.sortKey) })
 	if len(cands) > ext.MaxCompletionItems {
@@ -814,11 +820,18 @@ func resolveResult(r *request, languageID string, it keptItem, res *lspCompletio
 	return out
 }
 
+// dataImage は、中身を data: の URL に埋め込んだ Markdown の画像である。端末には出せず、本体は文字のまま出すので、説明から除く。
+// vscode-html-language-server と vscode-css-language-server は、対応するブラウザーを表す画像（約 1 KB の base64）を多くの説明に入れ、
+// 除かないと、20 行の説明の窓がそれで埋まる（#821）。
+// 画像でない ![ や閉じていない ( から後ろの文を消さないように、名前は改行を、URL は空白と改行をまたがせない。
+var dataImage = regexp.MustCompile(`!\[[^\]\n]*\]\(data:[^)\s]*\) ?`)
+
 // resolveDocumentation は、候補の detail と documentation から説明の本文を作る（基本設計 6.3 の 2/2 の「LSP の拡張機能の側」。FR-432）。
 //
 // documentation は、文字列なら平文（LSP 3.17 の CompletionItem.documentation の文字列は平文）、MarkupContent なら kind の形式にする。
 // detail があれば、documentation が平文なら全体を平文にして detail を先頭の行に置き、そうでなければ detail を languageID を言語にした
 // コードの囲みにして先頭に置く。間は空行にする。どちらも無ければ空を返す。
+// Markdown の、data: の URL の画像は除く（dataImage）。
 func resolveDocumentation(languageID, detail string, documentation json.RawMessage) (string, ext.PopupFormat) {
 	var docText string
 	docFormat := ext.PopupMarkdown
@@ -829,6 +842,9 @@ func resolveDocumentation(languageID, detail string, documentation json.RawMessa
 		} else {
 			t, f := hoverText(documentation)
 			docText, docFormat = t, ext.PopupFormat(f)
+			if docFormat == ext.PopupMarkdown {
+				docText = dataImage.ReplaceAllString(docText, "")
+			}
 		}
 	}
 	docText = strings.TrimSpace(docText)

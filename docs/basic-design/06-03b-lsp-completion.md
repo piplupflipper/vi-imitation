@@ -128,8 +128,8 @@ REPL の補完の契機（1.4 の「#427 の入力の行の補完」の「問い
 |---|---|
 | params | `buffer`、`version`（問い合わせた時点のバージョン番号）、`position`（カーソル。`ext.Position`）、`seq`（1 から増やす番号。同じ拡張機能へ送る `completion/request` の間で重ならない。client ごとの番号では、2 つの client が同じバッファで同じ `seq` を使い、拡張機能が解決で別の client の候補を引きうるため。#679）、`trigger`（`kind` は `invoked`、`character`、`incomplete` のどれか。`character` なら `character` にその文字） |
 | result | `ok`（候補を求められたか。偽なら一覧を出さない）、`incomplete`（真なら「候補は途中まで」。FR-422）、`items`（候補の列。並べた順に出す） |
-| 候補（`ext.CompletionItem`） | `id`（拡張機能が決める文字列。解決で使う）、`label`（一覧に出す名前。改行を含めない）、`labelDetail`（名前のすぐ後ろに空白なしで出す補足。引数の形など。省ける）、`description`（補足の欄に出す短い補足。import 先など。省ける）、`filter`（絞り込みの文字列。空なら `label`）、`text`（入れる文字列。空なら `label`）、`start` と `end`（置き換える範囲。カーソルの行の中のバイトの位置で、`start` ≦ カーソル ≦ `end`）、`kind`（種類の名前。省ける。一覧の右の欄に出す）、`resolve`（解決で説明か追加の編集を得られうるなら真）、`edits`（追加の編集。`ext.Edit` の列で、どの編集の位置も `version` の中身を指す。`ext.Transaction` の逐次の数え方とは違う。開始の位置の降順、同じ始まりなら終わりの位置の降順（空でない範囲を先、挿入を後。`ext.SortCompletionEdits` で並べられる）に並べ、編集どうしと置き換える範囲を重ねない。同じ位置への 2 つの挿入は重なりとして弾く。`ext.ValidateCompletionEdits` で確かめる。#679 の PR #680 のレビューの必須 1 と再レビューの必須 1。本体が追加の編集を 1 つずつ `version` の位置からずらして当てる（下の「確定と追加の編集」）ので、どの位置も同じ版を指す必要がある）、`editsDropped`（拡張機能が言語サーバーの追加の編集を捨てたなら真。省ける。下の「LSP の拡張機能の側」） |
-| 検査 | 本体は `ext.CompletionItem.Validate` で、`label` が空でないこと、`label`、`labelDetail`、`description`、`kind` が改行を含まないこと、範囲がカーソルの行の文字の境目にありカーソルを含むこと、範囲が空白とタブ文字を含まないこと、`resolve` が真なら `id` が空でないこと、`edits` が `ext.ValidateCompletionEdits` を通ること（#679）を確かめ、通らない候補をログに残して捨てる（`ext.ConsoleCompletionItem.Validate` と同じ扱い）。置き換える範囲が空なら、その位置への追加の編集の挿入も重なりとして弾く（空の行の先頭で `<C-@>` を打ち、言語サーバーがファイルの先頭への import を返したときなど。本体は空の範囲の位置にある点を挿入の後ろへずらすので、弾かないと import が候補の後ろに入る。LSP の拡張機能は、この場面で候補の `edits` を空にし `editsDropped` を真にする）。空白を含む範囲を除くのは、範囲を消す `<BS>` が字下げの幅で消す（`internal/command` の `softBackspace`。位置の前が空白だけのとき）と、消す文字の数がずれるためである。範囲が空白を含まなければ、範囲を消す `<BS>` の前の文字はいつも空白でない文字なので、`softBackspace` は働かない |
+| 候補（`ext.CompletionItem`） | `id`（拡張機能が決める文字列。解決で使う）、`label`（一覧に出す名前。改行を含めない）、`labelDetail`（名前のすぐ後ろに空白なしで出す補足。引数の形など。省ける）、`description`（補足の欄に出す短い補足。import 先など。省ける）、`filter`（絞り込みの文字列。空なら `label`）、`text`（入れる文字列。空なら `label`）、`snippet`（入れる文字列がスニペットの書式の本文なら真。省ける。拡張機能 API 0.51.0 で足した。下の「#821 の言語サーバーのスニペット」）、`start` と `end`（置き換える範囲。カーソルの行の中のバイトの位置で、`start` ≦ カーソル ≦ `end`）、`kind`（種類の名前。省ける。一覧の右の欄に出す）、`resolve`（解決で説明か追加の編集を得られうるなら真）、`edits`（追加の編集。`ext.Edit` の列で、どの編集の位置も `version` の中身を指す。`ext.Transaction` の逐次の数え方とは違う。開始の位置の降順、同じ始まりなら終わりの位置の降順（空でない範囲を先、挿入を後。`ext.SortCompletionEdits` で並べられる）に並べ、編集どうしと置き換える範囲を重ねない。同じ位置への 2 つの挿入は重なりとして弾く。`ext.ValidateCompletionEdits` で確かめる。#679 の PR #680 のレビューの必須 1 と再レビューの必須 1。本体が追加の編集を 1 つずつ `version` の位置からずらして当てる（下の「確定と追加の編集」）ので、どの位置も同じ版を指す必要がある）、`editsDropped`（拡張機能が言語サーバーの追加の編集を捨てたなら真。省ける。下の「LSP の拡張機能の側」） |
+| 検査 | 本体は `ext.CompletionItem.Validate` で、`label` が空でないこと、`label`、`labelDetail`、`description`、`kind` が改行を含まないこと、範囲がカーソルの行の文字の境目にありカーソルを含むこと、範囲が空白とタブ文字を含まないこと（`snippet` が真の候補を除く）、`resolve` が真なら `id` が空でないこと、`edits` が `ext.ValidateCompletionEdits` を通ること（#679）を確かめ、通らない候補をログに残して捨てる（`ext.ConsoleCompletionItem.Validate` と同じ扱い）。置き換える範囲が空なら、その位置への追加の編集の挿入も重なりとして弾く（空の行の先頭で `<C-@>` を打ち、言語サーバーがファイルの先頭への import を返したときなど。本体は空の範囲の位置にある点を挿入の後ろへずらすので、弾かないと import が候補の後ろに入る。LSP の拡張機能は、この場面で候補の `edits` を空にし `editsDropped` を真にする）。空白を含む範囲を除くのは、範囲を消す `<BS>` が字下げの幅で消す（`internal/command` の `softBackspace`。位置の前が空白だけのとき）と、消す文字の数がずれるためである。範囲が空白を含まなければ、範囲を消す `<BS>` の前の文字はいつも空白でない文字なので、`softBackspace` は働かない |
 | 版 | 本体は、params の `version` を、候補の範囲と追加の編集の位置を数えた版として、答えと一緒に覚える |
 
 置き換える範囲をカーソルの行の中のバイトの位置で持つのは、`console/complete` の候補と同じ 1 行の数え方にして、`internal/complete` が両方を同じに扱えるようにするためである。
@@ -488,7 +488,7 @@ blink.cmp の preset の `enter` の `<C-k>`（シグネチャを出すか閉じ
 
 | 能力 | 値 | 理由 |
 |---|---|---|
-| `textDocument.completion.completionItem.snippetSupport` | `false` | オーナーの決め 3。スニペットを本体に作った後（#820）も、言語サーバーごとに名乗れるようにするまで（#821）は変えない |
+| `textDocument.completion.completionItem.snippetSupport` | `false`。設定の `servers` の `snippetSupport` が真の言語サーバーには `true` | オーナーの決め 3。既定で名乗らないのは、gopls、pyright、vtsls の候補を変えないため（FR-496。下の「#821 の言語サーバーのスニペット」） |
 | `textDocument.completion.completionItem.documentationFormat` | `["markdown", "plaintext"]` | ホバーと同じ |
 | `textDocument.completion.completionItem.resolveSupport.properties` | `["documentation", "detail", "additionalTextEdits"]` | 解決で後から得るもの。blink.cmp は加えて `command` と `data` を名乗るが、`command` は実行せず、`data` は一覧の既定（`itemDefaults`）で受ける |
 | `textDocument.completion.completionItem.labelDetailsSupport` | `true` | `labelDetails` を候補の補足（`labelDetail`、`description`）にする |
@@ -510,13 +510,13 @@ blink.cmp の preset の `enter` の `<C-k>`（シグネチャを出すか閉じ
 | 取り消し | 本体の `$/cancel` で、言語サーバーへ `$/cancelRequest` を送る。同じバッファの前の問い合わせを待たずに次を送る（DAP の REPL の補完のように 1 つに限らない。言語サーバーは取り消しと並行の問い合わせを扱えるためである） |
 | 範囲 | `textEdit`（`TextEdit`）の範囲、無ければ一覧の `itemDefaults.editRange`（`Range` か、`insert` と `replace` の組なら `insert`）、それも無ければカーソルの前の語（文字、数字、`_`。`ext.CompletionWordStart`）の始まりからカーソルまでにする（DAP の REPL の補完の「置き換える範囲」の最後の段と同じ語。blink.cmp の語は `-` も含むが、多くの言語で演算子なので含めない）。`textEdit` が `InsertReplaceEdit` なら、`itemDefaults.editRange` と同じく `insert` を使う。`insert` でない範囲は、カーソルより後ろの部分が語の文字（`ext.IsCompletionWordRune`）だけなら終わりをカーソルに切り詰め、カーソルの後ろの語を置き換えない（#683。gopls は `TextEdit` で語の終わりまでの範囲を返し、`fmt.|Println` の前で `Sp` と打って `Sprint` を入れると `Println` が消えていた。blink.cmp の既定の `completion.keyword.range` の `prefix` に近い形にした。既定の値は、上のコミットの `lua/blink/cmp/config/completion/keyword.lua` の `default = { range = 'prefix' }` を読んで確かめた）。カーソルより後ろの部分が語の文字でない文字（引用符、括弧など）を含むなら、範囲のまま使い、本体がカーソルの後ろを `<Del>` で消す（#683 の再レビューの必須。pyright は辞書のキーの `d["ke|"]` に閉じの引用符まで置き換える `"keyname"` を返し、切り詰めると `d["keyname""]` になっていた）。位置は `fromChar` で UTF-16 などの文字の位置をカーソルの行のバイトに直す（サロゲートペアの間を指す位置は文字の先頭へ、行末より後ろは行末へ寄せる）。始まりか終わりがカーソルの行に無い（行をまたぐか別の行の）範囲と、カーソルを含まない範囲の候補は、捨てて記録に件数を書く |
 | 入れる文字列 | `textEdit.newText`、無ければ `insertText`、それも無ければ `label`。空なら候補を捨てる（本体の形で空の文字列を入れる候補は表せないため。#682） |
-| スニペット | `insertTextFormat`（無ければ一覧の既定）が 2（`Snippet`）の候補は捨て、ログに書く。`snippetSupport` を偽と名乗っても返す言語サーバーへの備えである（下の測りの 3 つは返さなかった） |
+| スニペット | `insertTextFormat`（無ければ一覧の既定）が 2（`Snippet`）の候補は、`snippetSupport` を真と名乗った言語サーバーなら `snippet` を真にして渡し、名乗っていなければ捨ててログに書く。捨てるのは、偽と名乗っても返す言語サーバーへの備えである（下の測りの 3 つは返さなかった） |
 | 名前、補足、種類 | 名前は `label`。`labelDetail` は `labelDetails.detail`（LSP 3.17 の `CompletionItemLabelDetails` の doc は、名前のすぐ後ろに空白なしで目立たなく出すとする）、`description` は `labelDetails.description`（同じ doc は、その後ろに目立たなく出し、完全な名前やファイルのパスに使うとする）。`labelDetails` が無ければ、`detail` の最初の行を 40 文字（仮。符号位置で数え、超えたら 39 文字と `…` にする。表示の幅は本体が一覧を描くときに測る。#682）までに切って `description` にする。どれも改行を空白に替える。種類は `CompletionItemKind` の名前の先頭を小文字にしたもの（`function`、`enumMember` など。`ext.CompletionKinds` の表。#679） |
 | 並び | `sortText`（無ければ `label`）の昇順で、同じものは答えの順（LSP 3.17 の `sortText` は、候補をほかの候補と比べるときに使う文字列で、省けば `label` を使う） |
 | 答える前の絞り込み | `textEdit` の範囲の始まりからカーソルまでの文字で `ext.MatchCompletion` の照合をし、合わない候補を除く。残りが 1000 個（`ext.MaxCompletionItems`）を超えたら、並べた後の先頭の 1000 個を答え、`incomplete` を真にする |
 | 追加の編集 | `additionalTextEdits` を `ext.SortCompletionEdits` で並べ直して（開始の位置の降順、同じ始まりなら終わりの位置の降順。gopls は昇順で返す）`edits` にする。どの位置も問い合わせの版の中身を指したまま（逐次の数え方に直さない）にし、`ext.ValidateCompletionEdits` を通らない（重なる。置き換える範囲が空で同じ位置への挿入を含む場面を含む）ときは、その候補の `edits` を空にし、`editsDropped` を真にして、拡張機能の記録に書く。本体は確定のときに「追加の編集を当てられなかった」を出す |
 | 説明 | 一覧には入れない（答えを小さく保つ）。候補が `documentation` か `detail` を持つか、言語サーバーが `resolveProvider` を持てば `resolve` を真にする |
-| 範囲の空白 | 置き換える範囲が空白かタブ文字を含む候補は捨てる（本体の `Validate` と同じ規則。上の「候補の形と拡張機能 API」） |
+| 範囲の空白 | 置き換える範囲が空白かタブ文字を含む候補は、スニペットの書式のものを除いて捨てる（本体の `Validate` と同じ規則。上の「候補の形と拡張機能 API」） |
 | 覚えるもの | 答えごとに、問い合わせの `seq`、答えた言語サーバーのプロセスと、`id`（答えの中の添字）から候補への表を持つ。候補は、一覧の `detail` と `documentation`、追加の編集を持っていたか、言語サーバーが解決を持つときだけ `completionItem/resolve` へ送り返す候補を覚える。送り返す候補は、一覧の候補から `command` と `commitCharacters` だけを除き（`additionalTextEdits`、`documentation`、知らない項目を含め、ほかは残す）、一覧の既定の `data` を補う。除くのは、実物で除いても解決の答えが変わらないことを確かめた項目だけである（2026-12-16 に、pyright 1.1.410 の候補 17 個と vtsls 0.3.0 の候補 62 個で、元の候補と除いた候補を送った答えを比べた。`commitCharacters` は答えが同じ、`command` は送った候補を返すだけの `command` の欄が無くなるだけだった）。`additionalTextEdits` を除くと、pyright 1.1.410 は `label` から自動の import を作り直し、`typing_extensions` の `DefaultDict` に `from typing import DefaultDict` を返した（PR #684 の再レビュー）。`documentation` を除くと、pyright は答えの `documentation` を空にした。vtsls の 1000 個の答え（空の行で手で出した補完）を 8 起点で問い合わせた後の拡張機能の RSS は、起点ごとに 8 回問い合わせて 31〜32 MB、4 回で 25〜26 MB だった（同じ起点に 4 個を超えて問い合わせると、押し出した答えの分を Go のヒープがしばらく持つので、覚えている数が同じ 4 個でも大きく出る。#682）。バッファを閉じたときと同期する client から外したときは、そのバッファの答えを捨て、答えを待つ間に閉じたなら、後から届いた答えを覚えない。答えは、バッファごとに、問い合わせたカーソルの前の語の始まりの位置（起点）で分けて持ち、起点ごとに `seq` の大きい直近の 4 個（仮）を、起点はバッファごとに最後に答えを足した順で直近の 8 個（仮）を持つ（上の「候補の形と拡張機能 API」。PR #674 のレビューの推奨 2）。起点ごとの数を 4 個にしたのは、解決に要るのは利用者がいま見ている一覧の答えで、問い合わせ直しを数回挟んでも 4 個で足りるためである（PR #684 のオーケストレータの決め）。4 個を超えて押し出した答えは、候補ごとに追加の編集を持っていたかだけを控えとして起点ごとに 16 個（仮）まで残し、その候補の解決には、言語サーバーへ送らずに再起動の後と同じ規則で答える（下の段落。控えを残さずに `ok` を偽で答えると、vtsls の候補が import の無いまま知らせなしに入る）。言語サーバーが解決を持たず、押し出した答えなら `ok` を偽で答える（本体は一覧の候補の `edits` のまま入れる）。控えより古い答えの解決は `ok` を偽で答える。バッファごとの直近の 8 個だけにすると、2 つの client が同じバッファで打つときに互いの答えを押し出す（PR #680 のレビュー）。本体が前の答えの候補を出し続けるのは同じ語を打ち続ける間（同じ起点）なので、起点で分ければ、別の所で打つ client の答えに押し出されない（#682） |
 | 使わないもの | `command`（上の「確定と追加の編集」）、`commitCharacters`、`preselect`、`deprecated` と `tags` |
 
@@ -657,7 +657,7 @@ blink.cmp の振る舞いは、上のコミットの `lua/blink/cmp/signature/in
 | 点 | blink.cmp（上のコミットの既定とオーナーの値） | 本体 | 理由 |
 |---|---|---|---|
 | 候補の出どころ | `lsp`、`path`、`snippets`、`buffer`、`lazydev` | 提供者（言語サーバー）と、設定に書いたスニペット | オーナーの決め 1。スニペットは、2026-12-24 のオーナーの決め（#820）で足した |
-| 言語サーバーのスニペット | 名乗って展開する | 名乗らない | オーナーの決め 3。言語サーバーごとに名乗れるようにするのは #821 |
+| 言語サーバーのスニペット | 名乗って展開する | 既定は名乗らない。設定で言語サーバーごとに名乗る | オーナーの決め 3 と FR-496（#821） |
 | 照合と並び | 打ち間違いを許す照合と、点数、使った頻度、近くの語による並べ替え | 最初の文字が同じで残りが順に現れる照合と、前方一致を先にした拡張機能の並び | 上の「絞り込みとキーの応答」 |
 | 一覧に持つ候補 | 答えの全部（一覧に出すのは 200 個） | 1000 個まで（超えたら途中までとして問い直す） | 同上 |
 | 確定のアンドゥ | 確定の前に区切る | 入力と同じ 1 つの単位（オーナーの裁定待ち） | #671 の issue が、追加の編集を確定と一緒に 1 回で戻すことを求めている。区切るかはオーナーに聞いている。上の「アンドゥの単位と記録」 |
@@ -683,11 +683,11 @@ blink.cmp の振る舞いは、上のコミットの `lua/blink/cmp/signature/in
 
 | 部品 | 置き場所 | 内容 |
 |---|---|---|
-| 本文の書式 | 新しいパッケージ `internal/snippet`（土台の層。2 章） | 本文の文字列を読み（`snippet.Parse`）、字下げに合わせて、入れるテキストと、移る順に並べた入力位置にする（`Snippet.Expand`）。バッファもファイルも知らない |
+| 本文の書式 | 新しいパッケージ `internal/snippet`（土台の層。2 章） | 本文の文字列を読み（`snippet.Parse`。言語サーバーの候補の本文は `snippet.ParseServer`）、字下げに合わせて、入れるテキストと、移る順に並べた入力位置にする（`Snippet.Expand`）。バッファもファイルも知らない |
 | JSON ファイルの読み込み | `internal/config` の `snippet.go` | 設定の `snippets` を読み（起動のとき）、ファイルを読む（`LoadSnippets`。最初の画面の後）。設定ファイルと同じ JSONC の読み方で、誤りに行と列を付ける |
 | 候補を 1 つの一覧にする | `internal/complete` | `Options.Local` に、問い合わせずに決まる候補を返す関数を渡すと、一覧を絞り込み直すたびに呼び、答えの候補の後ろに続ける。`Options.Local` を渡さない REPL の補完は変わらない |
 | 候補の照合 | `internal/editor` の `snippet.go` | ファイルの種類ごとの表（`snippetTable`）から、カーソルの前の文字に合うものを選ぶ |
-| 挿入、選んだ状態、移動 | `internal/editor` の `snippetsession.go` | `insertSnippet(bs, 本文, 始まり, 終わり)` が口である。#821 は、言語サーバーの候補の本文を `snippet.Parse` で読み、この口へ渡す |
+| 挿入、選んだ状態、移動 | `internal/editor` の `snippetsession.go` | 設定のスニペットは `insertSnippet(bs, 本文, 始まり, 終わり)` で入れる。言語サーバーの候補は、解決の待ちと追加の編集を挟むので、同じ部品（`planSnippet` と `startSnippet`）を `insertCandidate` から使う（下の「#821 の言語サーバーのスニペット」） |
 | 入力の続きとしての挿入と移動 | `internal/command` の `snippet.go` | `State.SubstituteSnippet`。アンドゥの単位、ドットリピートの記録、マクロの記録を受け持つ |
 
 ##### 読み込み
@@ -848,3 +848,41 @@ Vim の選択モード（Select mode）に当たるモードは本体に無く�
 
 `<S-Tab>` で戻ると、打った文字列を選んだ状態にする（VS Code と同じ）。
 外側の入力位置の文字列を置き換えると、その中に書いた入力位置（`${1:a ${2:b}}` の 2 番）は無くなる。
+
+#### #821 の言語サーバーのスニペット
+
+#821 で、LSP の拡張機能の設定の `servers` に `snippetSupport` を足し、真の言語サーバーが返すスニペットの書式の候補を、設定のスニペット（上の節）と同じ展開と移動で入れるようにした（FR-496）。
+vscode-langservers-extracted 4.10.0 の HTML、CSS、JSON の言語サーバーは、`snippetSupport` を真と名乗らないと、補完の能力（`completionProvider`）を返さない。
+
+拡張機能 API の版を 0.51.0 にして、候補（`ext.CompletionItem`）に `snippet` を足した。
+0.50.0 までの本体は知らない欄として捨て、本文を `$1` のまま入れる。
+LSP の拡張機能は、`initialize` の `apiVersion` を `ext.VersionLess` で比べ、古い本体では、設定が真でも名乗らず、そのことを 1 回だけ知らせる。
+
+| 点 | 決めたこと |
+|---|---|
+| 名乗る能力 | `snippetSupport` だけを替える。偽のときに送る能力の JSON は、今までと同じ文字列である（`capabilitiesFor`） |
+| 確定の経路 | 今までの候補と同じ `acceptInsertCompletion` と `insertCandidate` を通す。違うのは、入れる変更が `complete.ReplaceKeys` のキーの列でなく `command.SnippetEdit`（上の「挿入と記録」）であることと、最後に入力位置の移動を始めることだけである |
+| 解決の待ち（FR-425） | 本文の展開と、マクロの記録の置き換え（`command.SnippetKeys`）は、確定のキーの `KeyHook` の中で済ませ、展開した変更を待った後にそのまま入れる（`State.InsertSnippetUnrecorded`）。待つ間に打ったキーは、入力位置の移動が始まった後に処理する。確定をやめたら、記録からも除く |
+| 待つ間に行が変わったとき | 今までの条件に、行の中身が確定のキーを打ったときと違えばやめることを足した（`candidateRange`）。答えを求めた後に打ち足した文字が、同じバイト数の別の文字に置き換わると、消す文字の数だけがずれて、範囲の外の文字を消していた。スニペットでない候補にも当てはまる |
+| 追加の編集 | 本文を入れた後に当て、その後の位置で移動を始める。追加の編集は本文の外だけを変えるので、本文の始まりだけをずらす。本文のすぐ前と後ろへの挿入（`&` を足すなど）は、入力位置にも、選んだ状態の文字列にも含めない。例外として、展開した本文が空（本文が `$1` だけなど）なら、始まりと終わりが同じ位置なので、カーソルはすぐ後ろへの挿入の後ろに行く。消える文字は無く、このような候補を返す言語サーバーは見つけていないので、そのままにする |
+| 範囲の空白 | スニペットの候補だけは、範囲が空白とタブ文字を含んでよい。範囲を字下げの幅でなく文字の数で消すためである。vscode-json-language-server は、`"my k"` のキーの候補の範囲を、引用符から引用符までにする |
+| `InsertReplaceEdit` | スニペットの候補でも `insert` の範囲を使う（上の「LSP の拡張機能の側」の「範囲」） |
+| 知らない名前の変数 | 言語サーバーの本文でだけ、LSP 3.17 の「Snippet Syntax」のとおり、名前を入れて読む（`snippet.ParseServer`）。CSS の言語サーバーが、SCSS の引数のある mixin と関数に、引数の名前の `$` をエスケープせずに `foo(${1:$a}, ${2:$b})` を返すためである。入力位置の既定の文字列の中では、名前を文字として入れるだけにする（入れ子の入力位置にすると、`<Tab>` を 1 つの引数に 2 回打つことになる）。外では、名前を既定の文字列にした入力位置にし、番号のある入力位置の後、`$0` の前に、現れた順に移る。同じ名前の 2 か所目以降は文字だけを入れる。`${a:既定}` は既定の文字列を使う。知っている名前は、VS Code の表（`KnownSnippetVariableNames`）の 39 個で、LSP 3.17 の挙げる名前はすべて入っている。知っている名前は、名前を入れると誤った文字になるので、読めない本文として扱う。設定のスニペットの読み方は変えない |
+| 読めない本文 | 知っている名前の変数、変換、正しくない書式、展開の上限（上の「読み込み」の表と同じ値）を超えるものは、確定のときに分かる。何も入れず、理由をメッセージの行と `:messages` に出す。一覧から除かないのは、候補が無い理由が利用者に分からなくなるためと、答えを当てるたびに 1000 個までの本文を展開しないためである |
+| 改行を含む本文の字下げ | FR-494 のとおり、確定した行の字下げに合わせる。`insertTextModeSupport` は `asIs` だけのまま変えない。HTML、CSS、JSON の言語サーバーは、候補に `insertTextMode` を付けない（2026-12-24 に、パッケージの中を探し、型の定義と注釈にだけあることを確かめた）。候補ごとの `insertTextMode` は読まない |
+| 説明の中の画像 | Markdown の説明から、`data:` の URL の画像を除く（`resolveDocumentation`）。HTML と CSS の言語サーバーは、対応するブラウザーを表す画像（約 1 KB の base64）を多くの説明に入れ、除かないと 20 行の窓がそれで埋まる。画像でない `![` や閉じていない `(` から後ろの文を消さないように、名前は改行を、URL は空白と改行をまたがせない |
+| `command` | 今までと同じく実行しない。HTML と CSS の言語サーバーは、`type=""` や `color: ;` を入れた後に補完を出し直すコマンド（`editor.action.triggerSuggest`）を付けるが、候補を入れた直後には一覧を出さない規則（FR-421）を保つ |
+
+2026-12-24 に、`snippetSupport` を真と名乗って確かめた、vscode-langservers-extracted 4.10.0 の答えは次のとおりである。
+
+| 言語サーバー | `triggerCharacters` | 解決 | 場面と候補 |
+|---|---|---|---|
+| HTML | `.`、`:`、`<`、`"`、`=`、`/` | あり | `<a hr` に 159 個（属性。`href` の本文は `href="$1"`）、`<` に 117 個（タグ名。書式なし）、`<input type="` に 23 個（書式なし）、`<style>` の規則の中の `col` に 888 個（`color: $0;` など） |
+| CSS | `/`、`-`、`:` | なし | 規則の中の `col` に 888 個、値の `r` に 180 個（`rgb(${1:red}, ${2:green}, ${3:blue})` など） |
+| JSON | `"`、`:` | なし | オブジェクトの中に `$schema`（本文は `"\$schema": $1`）と、同じ文書のほかのオブジェクトのキー |
+
+どれも `isIncomplete` は偽で（JSON の文字列の中は真のことがある）、位置は UTF-16 で数える。
+この表の場面の候補に、変数と変換を使う本文は無かった。
+同じ CSS の言語サーバーは、SCSS の引数のある mixin と関数には、`foo(${1:$a}, ${2:$b})` のように、引数の名前を変数の形で返す（上の「知らない名前の変数」）。
+HTML と CSS の言語サーバーは、`workspace/configuration` の `css` に `null` を答えると、CSS の検査の中で例外を出し、診断を返さない。
+設定の例（`config.example.jsonc`）は、`settings` に `css` を書いて避ける。

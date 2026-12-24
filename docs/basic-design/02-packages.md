@@ -116,7 +116,7 @@ tree-sitter の拡張機能の main パッケージにあった、利用者の�
 
 | パッケージ | 責務 | 持たないもの |
 |---|---|---|
-| `internal/snippet` | スニペットの本文の書式（VS Code と LSP 3.17 の構文のうち、変数と変換を除いたもの）を読み、字下げに合わせて、入れるテキストと入力位置の並びにすること | JSON ファイルの読み込み（`internal/config`）、バッファへの挿入と入力位置の移動（`internal/editor`）、字下げの設定（`internal/command` の `State.SnippetLayout`） |
+| `internal/snippet` | スニペットの本文の書式（VS Code と LSP 3.17 の構文のうち、変数と変換を除いたもの。言語サーバーの本文では、知らない名前の変数を名前にして読む）を読み、字下げに合わせて、入れるテキストと入力位置の並びにすること | JSON ファイルの読み込み（`internal/config`）、バッファへの挿入と入力位置の移動（`internal/editor`）、字下げの設定（`internal/command` の `State.SnippetLayout`） |
 
 Go は、パッケージが互いを import する循環を、コンパイルエラーにする。
 層を決めておくのは、実装の途中で循環に行き当たるのを避けるためである。

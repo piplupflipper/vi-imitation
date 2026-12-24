@@ -50,6 +50,8 @@ type extension struct {
 	requestTimeout time.Duration
 	// cfg は、initialize で読んだ設定である。その後は変えない。
 	cfg *config
+	// noSnippets は、本体の拡張機能 API の版が snippetAPIVersion より古いことである。initialize で決め、その後は変えない。
+	noSnippets bool
 
 	// mu は clients と guided を守る。clients は、ファイルを開いて新しい組が要るときに足し（ループ）、
 	// lsp.root で受け持つ文書が無くなった client を外す（ループ）。
@@ -68,6 +70,7 @@ type extension struct {
 	// reasons は、言語サーバーと根の組から、その言語サーバーを選んだ理由への対応である。ループだけが触る（lsp.root の表示。FR-395）。
 	reasons map[clientKey]string
 	// guided は、言語サーバーの入れ方を案内した実行ファイルと道具の ID の組である（client.guide。FR-143）。
+	// 古い本体で snippetSupport を使わないことを知らせたかも、"snippetSupport" の鍵で覚える（client.start）。
 	guided map[string]bool
 	// tune は、テストが client の待ち時間などを変えるための関数である。nil なら何もしない。
 	tune func(*client)
@@ -208,7 +211,7 @@ func (x *extension) initialize(_ context.Context, e *server.InitializeEvent) err
 	if err != nil {
 		return err
 	}
-	x.cfg = cfg
+	x.cfg, x.noSnippets = cfg, ext.VersionLess(e.APIVersion, snippetAPIVersion)
 	return nil
 }
 

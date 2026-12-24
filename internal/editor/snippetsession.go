@@ -14,8 +14,9 @@ import (
 
 // スニペットの本文の挿入と、入力位置の移動（FR-494、FR-495。基本設計 6.3 の 2/2 の「#820 のスニペット」）。
 //
-// 本文がどこから来たかは知らない（insertSnippet が、読んだ本文 snippet.Snippet と置き換える範囲だけを受け取る）。設定の JSON ファイルの
-// スニペット（snippet.go）が使い、言語サーバーの返すスニペットの候補（#821）も同じ口を使う。
+// 本文がどこから来たかは知らない（planSnippet が、読んだ本文 snippet.Snippet と置き換える範囲だけを受け取る）。設定の JSON ファイルの
+// スニペット（snippet.go）は insertSnippet で確定のキーの中で入れ、提供者の返すスニペットの候補（FR-496）は、解決の待ちと追加の編集を
+// 挟むので、insertCandidate（insertcomplete.go）が同じ部品（planSnippet、startSnippet）で入れる。
 //
 // 入力位置は、バッファごとの移動の状態（snippetSession）の積み重ね（bufferState.snips）に持つ。スニペットの中で別のスニペットを確定すると
 // 上に積み、内側の移動が終わると、外側の次の入力位置へ移れる。
@@ -195,33 +196,61 @@ func (bs *bufferState) topSnippet() *snippetSession {
 //
 // req: FR-494, FR-495
 func (e *Editor) insertSnippet(bs *bufferState, body *snippet.Snippet, start, end int) {
-	st := bs.state
-	cur := st.Cursor()
-	line := bs.buf.Line(cur.Line)
-	x := body.Expand(st.SnippetLayout(line[:start]))
-	first := x.Stops[0]
+	cur := bs.state.Cursor()
+	p := planSnippet(bs.state, body, bs.buf.Line(cur.Line), start, cur.Byte, end)
+	base := buffer.Position{Line: cur.Line, Byte: start}
 	before := bs.buf.Version()
-	st.SubstituteSnippet(command.SnippetEdit{
-		Before: utf8.RuneCountInString(line[start:cur.Byte]),
-		After:  utf8.RuneCountInString(line[cur.Byte:end]),
+	bs.state.SubstituteSnippet(p.edit)
+	if p.placed(bs, base, before) {
+		bs.startSnippet(p, base)
+	}
+}
+
+// snippetPlan は、1 行の範囲をスニペットの本文で置き換える変更である。解決を待ってから入れる候補（FR-425）は、待つ前に作って記録し、
+// 待った後に同じものを入れる。
+type snippetPlan struct {
+	snippet.Expansion
+	// edit は、範囲を消して本文を入れ、カーソルを最初の入力位置へ動かす変更である。
+	edit command.SnippetEdit
+}
+
+// planSnippet は、行の中身 line の範囲 [start, end)（カーソル at を含む）を、本文 body で置き換える変更を作る。
+func planSnippet(st *command.State, body *snippet.Snippet, line string, start, at, end int) *snippetPlan {
+	x := body.Expand(st.SnippetLayout(line[:start]))
+	return &snippetPlan{Expansion: x, edit: command.SnippetEdit{
+		Before: utf8.RuneCountInString(line[start:at]),
+		After:  utf8.RuneCountInString(line[at:end]),
 		Text:   x.Text,
-		Move:   -utf8.RuneCountInString(x.Text[first.Start:]),
-	})
-	at := func(off int) buffer.Position {
-		nl := strings.LastIndexByte(x.Text[:off], '\n')
-		if nl < 0 {
-			return buffer.Position{Line: cur.Line, Byte: start + off}
-		}
-		return buffer.Position{Line: cur.Line + strings.Count(x.Text[:off], "\n"), Byte: off - nl - 1}
+		Move:   -utf8.RuneCountInString(x.Text[x.Stops[0].Start:]),
+	}}
+}
+
+// at は、本文の始まりを base に置いたときの、本文のバイトの位置 off のバッファの位置を返す。
+func (p *snippetPlan) at(base buffer.Position, off int) buffer.Position {
+	nl := strings.LastIndexByte(p.Text[:off], '\n')
+	if nl < 0 {
+		return buffer.Position{Line: base.Line, Byte: base.Byte + off}
 	}
+	return buffer.Position{Line: base.Line + strings.Count(p.Text[:off], "\n"), Byte: off - nl - 1}
+}
+
+// placed は、版 before のバッファ bs へ変更 p を行った直後に、本文が base に入り、カーソルが最初の入力位置にあるかを返す。
+// 入れられなかったときの失敗は、State の結果が知らせる。
+func (p *snippetPlan) placed(bs *bufferState, base buffer.Position, before uint64) bool {
+	return bs.state.Cursor() == p.at(base, p.Stops[0].Start) && (bs.buf.Version() != before || p.Text == "")
+}
+
+// startSnippet は、バッファ bs の base から始まる、入れた本文 p の入力位置の移動を始める。カーソルは最初の入力位置にある。
+// 次の入力位置も選ぶ文字列も無ければ、始めない。
+//
+// req: FR-494, FR-495
+func (bs *bufferState) startSnippet(p *snippetPlan, base buffer.Position) {
+	first := p.Stops[0]
 	s := &snippetSession{
-		version: bs.buf.Version(), start: at(0), end: at(len(x.Text)), selected: first.Start != first.End, done: len(x.Stops) == 1,
+		version: bs.buf.Version(), start: base, end: p.at(base, len(p.Text)), selected: first.Start != first.End, done: len(p.Stops) == 1,
 	}
-	if st.Cursor() != at(first.Start) || (s.version == before && x.Text != "") {
-		return // 入れられなかった。失敗は State の結果が知らせる
-	}
-	for _, t := range x.Stops {
-		s.stops = append(s.stops, snippetStop{start: at(t.Start), end: at(t.End), parent: t.Parent, order: t.Order})
+	for _, t := range p.Stops {
+		s.stops = append(s.stops, snippetStop{start: p.at(base, t.Start), end: p.at(base, t.End), parent: t.Parent, order: t.Order})
 	}
 	for _, o := range bs.snips {
 		o.selected = false

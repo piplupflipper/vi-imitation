@@ -16,6 +16,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
 	"github.com/piplupflipper/vi-imitation/internal/option"
 	"github.com/piplupflipper/vi-imitation/internal/rpc"
+	"github.com/piplupflipper/vi-imitation/internal/snippet"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
@@ -148,6 +149,9 @@ type acceptPlan struct {
 	// ins は、入れる文字列（制御文字を捨てたもの）である。record と keys は complete.ReplaceKeys の列である。
 	ins          string
 	record, keys []editcmd.Key
+	// snip は、スニペットの候補（ext.CompletionItem.Snippet）の、本文を展開した変更である。ほかの候補では nil である。
+	// nil でなければ、ins は展開したテキスト、record は待ってから入れるときだけ作る command.SnippetKeys の列で、keys は使わない。
+	snip *snippetPlan
 }
 
 // completionProvider は、bs のファイルの種類で ext.OpCompletion を名乗った提供者を返す。
@@ -565,9 +569,10 @@ func (e *Editor) insertResolved(t insertResolveTag, r *exthost.QueryResult) {
 // acceptInsertCompletion は、補完の一覧で選んでいる候補を確定する（FR-424〜FR-426）。確定のキー（<CR>、<C-y>）の KeyHook の中で呼ぶ。
 // 解決のできる候補で、解決の答えがまだ届いていなければ、記録だけを入れた文字列のキーの列に置き換え（SubstituteKey(record, nil)）、
 // 答えを待ってから入れる（startResolveWait）。そうでなければ、この KeyHook の中で入れる（insertCandidate）。
-// スニペットの候補（FR-492）なら、本文を展開して入れ、入力位置の移動を始める（insertSnippet）。
+// 設定のスニペットの候補（FR-492）なら、本文を展開して入れ、入力位置の移動を始める（insertSnippet）。
+// 提供者のスニペットの候補（FR-496）は、ほかの提供者の候補と同じ経路で入れる。本文を読めなければ、何も入れずに理由を知らせる。
 //
-// req: FR-424, FR-425, FR-426, FR-494
+// req: FR-424, FR-425, FR-426, FR-494, FR-496
 func (e *Editor) acceptInsertCompletion(ic *insertCompletion, bs *bufferState) {
 	ans := ic.ans
 	ic.doc.reset()
@@ -581,11 +586,28 @@ func (e *Editor) acceptInsertCompletion(ic *insertCompletion, bs *bufferState) {
 		return
 	}
 	item := ans.items[p.Item.Index]
-	plan := acceptPlan{ans: ans, item: item, pick: p, ins: completionInsertText(item.Insert())}
-	plan.record, plan.keys = complete.ReplaceKeys(p.Text, p.Start, p.At, p.End, plan.ins, complete.Units{})
+	plan := acceptPlan{ans: ans, item: item, pick: p}
+	if item.Snippet {
+		body, err := snippet.ParseServer(item.Insert())
+		if err != nil {
+			bs.state.SubstituteKey(nil, nil)
+			ic.dropResolves()
+			e.message = warnMessage("候補のスニペットを読めないので、候補を入れなかった: " + err.Error())
+			e.noteMessage(e.message)
+			return
+		}
+		plan.snip = planSnippet(bs.state, body, p.Text, p.Start, p.At, p.End)
+		plan.ins = plan.snip.Text
+	} else {
+		plan.ins = completionInsertText(item.Insert())
+		plan.record, plan.keys = complete.ReplaceKeys(p.Text, p.Start, p.At, p.End, plan.ins, complete.Units{})
+	}
 	key := resolveKey{seq: ans.seq, id: item.ID}
 	entry := ic.resolves[key]
 	if item.Resolve && (entry == nil || !entry.done) {
+		if plan.snip != nil {
+			plan.record = command.SnippetKeys(plan.snip.edit)
+		}
 		bs.state.SubstituteKey(plan.record, nil)
 		if entry == nil {
 			entry = e.sendResolve(ic, key)
@@ -714,11 +736,13 @@ func completionNotice(kinds completionNoticeKind, offscreen string) string {
 //     版が古すぎる、のどれかなら確定をやめる（何も入れず、確定のキーを記録から外す）
 //  3. 追加の編集を、その版（解決の答えなら解決の版）から今までの編集でずらす。ずらせない、内側にあった、置き換える範囲かほかの
 //     追加の編集と重なる、バッファの外を指す、のどれかなら 1 つも当てない
-//  4. 候補を入れる（KeyHook の中なら SubstituteKey、待った後なら記録せずに InsertKeysUnrecorded）
+//  4. 候補を入れる（KeyHook の中なら SubstituteKey、待った後なら記録せずに InsertKeysUnrecorded。スニペットの候補なら
+//     SubstituteSnippet と InsertSnippetUnrecorded）
 //  5. 追加の編集を、候補の挿入の分だけ直にずらす
 //  6. 追加の編集を、今の入力のアンドゥのグループに足す（ApplyInInsert）。カーソルをずらす
+//  7. スニペットの候補なら、入力位置の移動を始める（startSnippet）
 //
-// req: FR-424, FR-425, FR-426, FR-436
+// req: FR-424, FR-425, FR-426, FR-436, FR-496
 func (e *Editor) insertCandidate(bs *bufferState, plan acceptPlan, entry *resolveEntry, inFeed, timedOut bool) {
 	st := bs.state
 	ic := e.icomp
@@ -760,10 +784,20 @@ func (e *Editor) insertCandidate(bs *bufferState, plan acceptPlan, entry *resolv
 	if dropped {
 		kinds |= noticeDropped
 	}
-	if inFeed {
+	base, before := replace.Start, bs.buf.Version()
+	switch { // 待った後の失敗は、handleResult が知らせる
+	case inFeed && plan.snip != nil:
+		st.SubstituteSnippet(plan.snip.edit)
+	case inFeed:
 		st.SubstituteKey(plan.record, plan.keys)
-	} else {
-		_ = e.handleResult(bs, st.InsertKeysUnrecorded(plan.keys)) // 失敗は handleResult が知らせる
+	case plan.snip != nil:
+		_ = e.handleResult(bs, st.InsertSnippetUnrecorded(plan.snip.edit))
+	default:
+		_ = e.handleResult(bs, st.InsertKeysUnrecorded(plan.keys))
+	}
+	snip := plan.snip
+	if snip != nil && !snip.placed(bs, base, before) {
+		snip = nil
 	}
 	offscreen := ""
 	if len(shifted) > 0 {
@@ -782,7 +816,14 @@ func (e *Editor) insertCandidate(bs *bufferState, plan acceptPlan, entry *resolv
 			kinds |= noticeDropped
 		default:
 			bs.foreignEdit = ch.After // import の行などは、スニペットの本文の外の利用者の編集に数えない（FR-495）
-			st.ShiftPositions(func(p buffer.Position) (buffer.Position, bool) { return shiftKept(p, ch.Edits) })
+			if snip != nil {
+				// 追加の編集は本文の外だけを変えるので、本文の始まりだけをずらし、カーソルは最初の入力位置に置き直す。本文の端への挿入
+				// （名前の前に足す & など）を、本文や選んだ文字列に含めない。
+				base = shiftAll(base, ch.Edits)
+				st.ShiftPositions(func(buffer.Position) (buffer.Position, bool) { return snip.at(base, snip.Stops[0].Start), false })
+			} else {
+				st.ShiftPositions(func(p buffer.Position) (buffer.Position, bool) { return shiftKept(p, ch.Edits) })
+			}
 			if !inFeed {
 				e.syncChanges(bs, st.PendingChanges())
 			}
@@ -790,6 +831,9 @@ func (e *Editor) insertCandidate(bs *bufferState, plan acceptPlan, entry *resolv
 				kinds |= noticeOffscreen
 			}
 		}
+	}
+	if snip != nil {
+		bs.startSnippet(snip, base) // 位置は、追加の編集も当てた後の版のものである
 	}
 	e.setCompletionNotice(kinds, offscreen)
 	now := st.Cursor()
@@ -829,6 +873,9 @@ func (e *Editor) candidateRange(bs *bufferState, plan acceptPlan, cur buffer.Pos
 	same := text == ans.text && cur.Byte == ans.at
 	if !same && !complete.TypedAfter(ans.text, ans.at, text, cur.Byte) {
 		return 0, 0, false
+	}
+	if text != plan.pick.Text {
+		return 0, 0, false // 待つ間に、打ち足した文字が書き換わった。消す文字の数は、確定のキーを打ったときの中身で数えている
 	}
 	start, end = plan.item.Start, plan.item.End
 	if end >= ans.at {

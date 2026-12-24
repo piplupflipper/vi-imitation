@@ -93,6 +93,68 @@ func TestParseErrors(t *testing.T) {
 	}
 }
 
+// 言語サーバーの本文では、知らない名前の変数を、名前を入れて読む。入力位置の中では文字だけ、外では、番号のある入力位置の後、$0 の前に
+// 移る入力位置にする。変数を使わない本文は Parse と同じに読む。
+//
+// req: FR-496
+func TestParseServer(t *testing.T) {
+	const a, b = "1000000000", "1000000001" // 変数の入力位置の番号
+	for _, c := range []struct{ name, body, want string }{
+		{"入力位置の中（SCSS の mixin）", "foo(${1:$a}, ${2:$b})", `"foo(a, b)" 1@4"a" 2@7"b" 0@9""`},
+		{"- を含む名前と、可変の引数", "foo(${1:$my-color}, ${2:$rest...})", `"foo(my-color, rest...)" 1@4"my-color" 2@14"rest..." 0@22""`},
+		{"入力位置の中の、波括弧の名前と既定", "${1:${a} ${b:x}}", `"a x" 1@0"a x" 0@3""`},
+		{"入力位置の中の、既定の中の入力位置", "${1:${a:x$2}}", `"x" 1@0"x" 2@1""<1`},
+		{"外は、番号の後、$0 の前", "$b $0 ${a} $1", `"b  a " 1@5"" ` + a + `@0"b" ` + b + `@3"a" 0@2""`},
+		{"$0 が無い", "f($a)", `"f(a)" ` + a + `@2"a" 0@4""`},
+		{"同じ名前の 2 か所目は文字だけ", "$a $a ${1:$a}", `"a a a" 1@4"a" ` + a + `@0"a" 0@5""`},
+		{"既定の文字列", "${a:x y}.", `"x y." ` + a + `@0"x y" 0@4""`},
+		{"空の既定", "${a:}.", `"." ` + a + `@0"" 0@1""`},
+		{"後ろに書いた既定も使う", "$a ${a:x}", `"x x" ` + a + `@0"x" 0@3""`},
+		{"変数の既定の中の変数は文字だけ", "${a:<$b>}", `"<b>" ` + a + `@0"<b>" 0@3""`},
+		{"変数の表の名前に続く文字があれば別の名前", "$UUIDs", `"UUIDs" ` + a + `@0"UUIDs" 0@5""`},
+		{"エスケープ", `rgb(\$color, ${1:\$a})`, `"rgb($color, $a)" 1@12"$a" 0@15""`},
+		{"選択肢の中の $", "${1|$a,b|}", `"$a" 1@0"$a" 0@2""`},
+		{"変数の無い本文", "$$ ${1:a ${2:b}}$0", `"$$ a b" 1@3"a b" 2@5"b"<1 0@6""`},
+	} {
+		sn, err := ParseServer(c.body)
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if got := show(sn.Expand(Layout{})); got != c.want {
+			t.Errorf("%s: ParseServer(%q)\n got %s\nwant %s", c.name, c.body, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		body        string
+		unsupported bool
+	}{
+		{"$TM_FILENAME", true},
+		{"${TM_FILENAME:x}", true},
+		{"${1:$CLIPBOARD}", true},
+		{"${a:$UUID}", true},
+		{"$CURRENT_YEAR", true},
+		{"$TM_DIRECTORY_BASE", true}, // VS Code の表にだけある名前
+		{"${1/a/b/}", true},
+		{"${a/x/y/}", true},
+		{"${1:${a/x/y/}}", true},
+		{"${a", false},
+		{"${a:x", false},
+		{"${a?}", false},
+		{strings.Repeat("${a:", 100) + strings.Repeat("}", 100), false},
+	} {
+		if _, err := ParseServer(c.body); err == nil || errors.Is(err, ErrUnsupported) != c.unsupported {
+			t.Errorf("ParseServer(%q) = %v; want 扱わない書式かが %v の誤り", c.body, err, c.unsupported)
+		}
+	}
+	// 設定のスニペットの読み方（Parse）は、知らない名前も扱わない。
+	for _, body := range []string{"$a", "${a}", "${a:x}", "${1:$a}"} {
+		if _, err := Parse(body); !errors.Is(err, ErrUnsupported) {
+			t.Errorf("Parse(%q) = %v; want ErrUnsupported", body, err)
+		}
+	}
+}
+
 // 既定の文字列の写しを重ねて指数で延びる本文は、展開せずに誤りにする。
 //
 // req: FR-494
@@ -181,8 +243,11 @@ func FuzzParse(f *testing.F) {
 	}
 	l := Layout{Base: 3, Width: 2, Indent: func(w int) string { return strings.Repeat(" ", w) }, Tab: "  "}
 	f.Fuzz(func(t *testing.T, body string) {
-		sn, err := Parse(body)
+		sn, err := ParseServer(body) // Parse が読める本文は、すべて同じに読む
 		if err != nil {
+			if _, perr := Parse(body); perr == nil {
+				t.Fatalf("%q: Parse だけが読める: %v", body, err)
+			}
 			return
 		}
 		x := sn.Expand(l)

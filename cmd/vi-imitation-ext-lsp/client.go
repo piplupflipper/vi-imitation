@@ -190,6 +190,15 @@ func newClient(x *extension, server, root string, cfg *serverConfig, maxRestarts
 // name は、利用者へのメッセージに使う言語サーバーの名前である。
 func (c *client) name() string { return filepath.Base(c.cfg.Command) }
 
+// snippetAPIVersion は、スニペットの書式の候補（ext.CompletionItem.Snippet）を展開できる本体の拡張機能 API の版である（#821）。
+// これより古い本体は本文を $1 などのまま入れるので、設定の snippetSupport を使わず、言語サーバーへも名乗らない。
+const snippetAPIVersion = "0.51.0"
+
+// snippets は、言語サーバーへ snippetSupport を true と名乗り、スニペットの書式の候補を本体へ渡すかを返す。
+//
+// req: FR-496
+func (c *client) snippets() bool { return c.cfg.SnippetSupport && !c.x.noSnippets }
+
 // logf は、拡張機能のログに、根を前に付けて書く。同じ言語サーバーの、根の違う client のログを見分けるためである。
 func (c *client) logf(format string, args ...any) {
 	c.x.logf("[%s] "+format, append([]any{c.root}, args...)...)
@@ -499,12 +508,16 @@ func (c *client) start() {
 	c.mu.Unlock()
 	go c.watch(p)
 
+	if c.cfg.SnippetSupport && !c.snippets() && c.x.firstGuide("snippetSupport") {
+		c.x.showMessage(ext.MessageWarning, fmt.Sprintf(
+			"本体の拡張機能 API の版が %s より古いので、言語サーバー %s の snippetSupport を使わない", snippetAPIVersion, c.name()))
+	}
 	params := initializeParams{
 		ProcessID:             os.Getpid(),
 		ClientInfo:            clientInfo{Name: "vi-imitation"},
 		RootURI:               pathToURI(root),
 		InitializationOptions: c.cfg.InitializationOptions,
-		Capabilities:          json.RawMessage(clientCapabilities),
+		Capabilities:          capabilitiesFor(c.snippets()),
 		WorkspaceFolders:      []workspaceFolder{{URI: pathToURI(root), Name: filepath.Base(root)}},
 	}
 	ctx, cancel := context.WithTimeout(c.x.ctx, c.initTimeout)
