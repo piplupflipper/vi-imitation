@@ -1211,7 +1211,7 @@ func (d *debugger) allEndingLocked() bool {
 	return true
 }
 
-// startAfterCleanup は、すべてのセッションが終わりかけの間の debug.continue を処理する（#677。オーナーの裁定の案 B）。
+// startAfterCleanup は、すべてのセッションが終わりかけの間の debug.continue を処理する（#677。基本設計 6.4 の「後始末の間に始める」）。
 // デバッグ対象は終わっているので、前のデバッグの後始末を timeouts.stop まで待たずに早め（session.hurry）、
 // 後始末の終わり（最後のセッションの sessionEnded）の後に、次のデバッグを 1 回で始める。
 //
@@ -1363,10 +1363,10 @@ func (d *debugger) runLast(_ context.Context, _ *server.Buffer, p *ext.ProviderI
 }
 
 // restart は、デバッグを始め直す（本体の操作 debug.restart）。
-// デバッグ中でなければ、runLast と同じく前回の設定で始める。
+// デバッグ中でなければ、runLast と同じく前回の構成で始める。
 // 最上位のセッションのアダプターが restart に対応していれば（supportsRestartRequest）、そのセッションへ restart を送る（FR-286）。
 // 引数は、前回の構成（DAP の仕様の RestartArguments の「The latest version of the launch or attach configuration」）である。
-// 対応していなければ、debug.terminate と同じ手順で終えてから、終わった後（sessionEnded）に前回の設定で始める。
+// 対応していなければ、debug.terminate と同じ手順で終えてから、終わった後（sessionEnded）に前回の構成で始める。
 // 再生中（sync）なら、始め直したデバッグ対象が最初に止まるまで応答を遅らせる（start と同じ）。
 //
 // req: FR-94, FR-286
@@ -1591,7 +1591,7 @@ func (d *debugger) prepareAndStart(ctx context.Context, job *prepJob, inv invoca
 	}
 }
 
-// startLocked は、spec のアダプターにつなぎ（spawn）、デバッグを始め、spec を前回の設定として覚える。mu を持って呼ぶ。
+// startLocked は、spec のアダプターにつなぎ（spawn）、デバッグを始め、spec を前回の構成として覚える。mu を持って呼ぶ。
 // sync なら、デバッグ対象が最初に止まるか、デバッグが終わるまで応答を遅らせる waiter を返す。
 // waiter は mu を持ったまま、セッションを動かし始める前に置くので、最初の停止を取りこぼさない。
 func (d *debugger) startLocked(spec *runSpec, sync bool) (ext.ProviderInvokeResult, *waiter) {
@@ -2166,7 +2166,7 @@ func (d *debugger) sessionEnded(s *session, abnormal, quiet bool) {
 		d.startAfterEnd(next)
 	}
 	if restart {
-		// debug.restart で止めたので、前回の設定で始め直す。失敗は startLocked が知らせる。
+		// debug.restart で止めたので、前回の構成で始め直す。失敗は startLocked が知らせる。
 		d.mu.Lock()
 		if res, _ := d.startLocked(d.last, false); !res.OK {
 			d.takeStopWaiterLocked().resolve(ext.ProviderInvokeResult{OK: false})

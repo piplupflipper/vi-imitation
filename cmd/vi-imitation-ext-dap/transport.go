@@ -26,7 +26,7 @@ import (
 //	| server       | 起動しない | host と port へ接続する |
 //
 // アダプターの connectFrom のキーを構成が持てば（runSpec の adapter.direct）、transport に依らず、起動せずにそのつなぐ先へ直に繋ぐ。
-// 起動するアダプターは、どのつなぎ方でも Setpgid と Pdeathsig の組で起動する（startAdapter）。
+// 起動するアダプターは、どのつなぎ方でも startAdapter で起動する（Linux では Setsid と Pdeathsig の組を指定し、Linux 以外では何も指定しない）。
 
 // dialRetryInterval は、serverPort でアダプターが待ち受けるまで接続を試し直す間である（仮）。
 const dialRetryInterval = 50 * time.Millisecond

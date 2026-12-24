@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// 記号の名前（設定の symbols に書ける名前。基本設計 7.1。FR-93。名前は仮）。
+// 記号の名前（設定の symbols に書ける名前。基本設計 7.1。FR-93）。
 // 印の列の印の名前は、その印の色の名前（StyleSign...）と同じにした。
 const (
 	SymbolSignExecutionPoint       = StyleSignExecutionPoint

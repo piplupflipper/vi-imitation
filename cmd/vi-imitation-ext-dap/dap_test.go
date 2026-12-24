@@ -775,14 +775,14 @@ func TestProviderOperations(t *testing.T) {
 	h.waitSigns(exec2)
 	h.waitOutput("setBreakpoints main.go []")
 
-	// 再起動は、終えてから前回の設定で始め直す。
+	// 再起動は、終えてから前回の構成で始め直す。
 	h.mustExec(cmdToggleBreakpoint, 2)
 	h.mustExec(ext.OpDebugRestart, 0)
 	h.waitMessage("デバッグを終了した")
 	h.waitMessage("デバッグを開始した")
 	h.waitSigns(bp2, exec2)
 
-	// 終えた後の runLast は、前回の設定で始める。
+	// 終えた後の runLast は、前回の構成で始める。
 	h.mustExec(cmdStop, 0)
 	h.waitEnded()
 	h.mustExec(ext.OpDebugRunLast, 0)

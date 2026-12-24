@@ -34,17 +34,17 @@ import (
 // # 待つだけの client
 //
 // 本体が起動する子プロセス（:! のシェル、:{range}! のシェル、拡張機能）の環境変数には、server のソケットのパス（VI_IMITATION_SOCKET）と
-// EDITOR、GIT_EDITOR を入れる（FR-82。値は呼び出し側が Config.ChildEnv で渡す）。:! と :{range}! では、コマンドを打った client の識別子
-// （EnvClient）も入れる。この環境変数のもとで起動した vi-imitation は、待つだけの client として server に繋ぎ（Wait）、
+// EDITOR、GIT_EDITOR を入れる（FR-82。値は呼び出し側が Config.ChildEnv で渡す）。端末を渡す実行では、コマンドを打った client の識別子
+// （EnvClient）も入れる（terminalEnv）。この環境変数のもとで起動した vi-imitation は、待つだけの client として server に繋ぎ（Wait）、
 // 渡されたファイルを、その識別子の client のタブで開かせ、それらのタブがすべて閉じられるまで待つ（FR-83）。
-// 識別子が無い（拡張機能の子プロセスなど）か、その client がもういなければ、操作中の client のタブに開く。
+// 識別子が無い（:{range}! と拡張機能の子プロセスなど）か、その client がもういなければ、操作中の client のタブに開く。
 //
 // 開いた先の client が、外部のコマンドの実行中なら（git commit の中で git が起動したエディタ）、その client のキーを処理するようにし、
 // 端末を渡した実行なら、端末を取り戻させて画面を描く（FR-117。reclaimed）。
 // タブがすべて閉じられたら、端末を子プロセスへ渡し直させ、渡し直したことを受けてから待つだけの client を終わらせる。
 // 待つだけの client が終わると、git がコミットを続ける。
 
-// EnvClient は、:! と :{range}! の子プロセスの環境変数に入れる、コマンドを打った client の識別子の名前である（仮。基本設計 4.9）。
+// EnvClient は、端末を渡す実行（:! と、権限を上げた保存）の子プロセスの環境変数に入れる、コマンドを打った client の識別子の名前である（仮。基本設計 4.9）。
 const EnvClient = "VI_IMITATION_CLIENT"
 
 // DefaultElevateCommand は、権限を上げて書くときに tee の前に付けるコマンドの既定値である（FR-79）。

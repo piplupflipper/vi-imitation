@@ -83,7 +83,7 @@ func (o *outputCollector) String() string {
 // その設定のとおりに中継コマンドを起動すると、本体が MCP の拡張機能を起動して接続を引き継ぎ、initialize をやり取りできる（基本設計 6.2、6.5）。
 //
 // 本体の側は internal/editor の New と同じく、exthost.NewMCPSocket で決めたパスを Config.Env と Config.SocketPath で渡す。
-// エディタを通さないのは、ACP のプロンプトの本文を command/execute の引数で渡す書き方がエディタに無いためである。
+// プロンプトの本文は、エディタを通さず、command/execute の引数 text で渡す。エディタでは、:acp.prompt <プロンプト> が同じ引数を渡す（internal/editor の commandArgs）。
 //
 // req: FR-33, FR-34
 func TestMCPSocketSharedWithACP(t *testing.T) {

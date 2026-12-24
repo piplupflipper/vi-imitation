@@ -48,7 +48,7 @@ import (
 // lockVersion は、パーサのロックファイルの形式の版である。
 const lockVersion = 1
 
-// FetchTimeout と BuildTimeout は、1 つのパーサの取得（git）とビルド（C コンパイラ）の待ちの上限の既定である（仮）。
+// FetchTimeout と BuildTimeout は、1 つのパーサの取得（git）とビルド（C コンパイラ）の待ちの上限の既定である。
 const (
 	FetchTimeout = 10 * time.Minute
 	BuildTimeout = 10 * time.Minute

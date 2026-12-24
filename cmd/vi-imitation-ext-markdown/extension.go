@@ -44,7 +44,7 @@ const toggleCommand = "markdown.render.toggle"
 const minAPIVersion = "0.19.0"
 
 // concealAPIVersion は、範囲を隠せる（conceal/set）本体の拡張機能 API の版である（#523）。これより古い本体では、記号と URL を隠さず、
-// リンクのアイコンも出さずに、段階 1（#522）と同じく色と飾りだけで描く（FR-381）。
+// リンクのアイコンも出さない。ほかの装飾は、見出しのアイコンやテーブルの罫線などの仮想テキストを含めて描く（FR-381）。
 const concealAPIVersion = "0.31.0"
 
 // hideAPIVersion は、一覧ごとにインサートモードの窓では描かないと指定できる（hideModes）本体の拡張機能 API の版である（#528）。

@@ -429,7 +429,7 @@ func runCheckTime(c *execCtx, inv *invocation) error {
 }
 
 // runReadOnly は :reado[nly] を実行する。バッファの編集の禁止を切り替え、切り替えた後の状態を通知で知らせる（FR-86）。
-// Vim に無い本体のコマンドである（名前は仮。基本設計 4.6）。
+// Vim に無い本体のコマンドである（基本設計 4.6）。
 // 禁止の状態はバッファが持つ（buffer.Buffer.SetReadOnly）ので、テキスト、アンドゥの履歴、保存済みの記録は変えない。
 //
 // req: FR-86

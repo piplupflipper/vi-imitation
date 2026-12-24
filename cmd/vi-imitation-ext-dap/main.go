@@ -19,7 +19,7 @@
 //   - debug.continue: 続行する。デバッグが始まっていなければ始める。すべてのセッションのデバッグ対象が終わり、
 //     アダプターの後始末を待っている間なら、後始末を早めて終わらせてから次のデバッグを始める（#677）
 //   - debug.pause、debug.terminate: 一時停止する、デバッグを終える
-//   - debug.restart、debug.runLast: 終えてから前回の設定で始め直す、前回の設定で始める
+//   - debug.restart、debug.runLast: 終えてから前回の構成で始め直す、前回の構成で始める
 //   - debug.stepOver、debug.stepIn、debug.stepOut: ステップ実行
 //   - debug.toggleUI: デバッグの情報のペイン（スコープ、スレッド、ブレークポイント、出力などの区画。FR-108）を開け閉めする
 //   - debug.evaluate: 止まっている間に、カーソルの位置か選んだ範囲の式を評価し、値をポップアップに出す（evaluate.go）
