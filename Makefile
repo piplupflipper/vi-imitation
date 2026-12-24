@@ -1,5 +1,10 @@
 # タスクランナー。`make` または `make help` でターゲットの一覧を表示する。
 
+# make から起動するすべての go コマンドと、テストの中から起動する go build に -trimpath を渡す（#846）。
+# 付けないと、Go はソースの絶対パスをビルドキャッシュの鍵に含め、同じソースを worktree の数だけコンパイルして保存する。
+# 絶対パスの要るとき（デバッガーで追うときなど）は、`make test GOFLAGS=` のように打つと外れる。
+export GOFLAGS := $(strip $(filter-out -trimpath,$(GOFLAGS)) -trimpath)
+
 # 開発ツールはバージョンを固定し、`go run` で実行する。
 # 初回の実行時だけ、ツールのビルドに数分かかる。
 GOLANGCI_LINT_VERSION := v2.15.0
