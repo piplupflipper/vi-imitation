@@ -100,11 +100,12 @@ Go はコンパイル言語なので、型チェックはコンパイルの一�
 | `make progress-check` | `docs/progress.md` の検査。最新でなければ失敗 |
 | `make docs` | 本体に埋め込む文書（`docs/agent/*.md`）の一覧の部分の生成 |
 | `make docs-check` | `docs/agent/*.md` の一覧の検査。コードの表とずれていれば失敗 |
-| `make docs-lint` | 文章の規約が禁止する語と、行番号の参照などの検査。対象の文書にあれば失敗 |
+| `make docs-lint` | リポジトリの文書の検査。文章の規約が禁止する語か、行番号の参照などがあれば失敗 |
 
 `make progress` が読む注釈の書き方は、[基本設計 9「要件との対応」](basic-design/09-requirements-trace.md)にある。
 `make docs` は、コードの表（設定、操作、Ex コマンド、拡張機能 API）から一覧を生成するので、表を変えたら実行する。
-`make docs-lint` の検査の中身と直し方は、[文章の規約](conventions/writing-conventions.md)の「文章の検査」にある。
+`make docs-lint` は、`docs/` と `.claude/skills/` の下の Markdown と、`README.md`、`AGENTS.md`、`CLAUDE.md` を、一部の文書を除いて検査する。
+検査の中身、除く文書の決め方、直し方は、[文章の規約](conventions/writing-conventions.md)の「文章の検査」にある。
 
 ### テストに使う文法の取得
 

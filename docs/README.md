@@ -23,6 +23,7 @@
 
 `agent/` の文書で生成するのは、`<!-- generated:<名前>:begin -->` から `<!-- generated:<名前>:end -->` までの範囲である。
 `make check` は、`make progress-check` と `make docs-check` で、生成した内容がコードと要件の表に一致するかを検査する。
+`make check` に含まれる `make docs-lint` は、文章の規約が禁止する語と、行番号の参照を検出する（対象の文書は、[`writing-conventions.md`](conventions/writing-conventions.md) の「文章の検査」）。
 
 `usage.md`、`debugging.md`、`agent/` の文書は、`vi-imitation --docs <話題>` でも読める。
 見出しを変えるときに合わせる箇所は、[`writing-conventions.md`](conventions/writing-conventions.md) の「見出しと印」にある。

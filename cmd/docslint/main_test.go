@@ -266,8 +266,77 @@ func TestRunReportsViolations(t *testing.T) {
 	}
 }
 
-// 検査の対象の文書はすべてあり、違反が無い。
-func TestTargets(t *testing.T) {
+// writeDocs は、一時のディレクトリに、scanned と excluded と files のファイルを、違反を 1 件ずつ入れて作り、ディレクトリを返す。
+// 拡張子の無い項目は、ディレクトリとして作る。
+func writeDocs(t *testing.T, files ...string) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, file := range slices.Concat(scanned, excluded, files) {
+		path := filepath.Join(root, file)
+		if filepath.Ext(file) == "" {
+			if err := os.MkdirAll(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("設定が効く。\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// 走査するディレクトリに足した Markdown は、一覧を変えなくても検査の対象になる。
+func TestTargetsFindNewDocs(t *testing.T) {
+	added := []string{"docs/new.md", "docs/a/b/new.md", ".claude/skills/new/SKILL.md"}
+	ignored := []string{"other.md", "cmd/x/licenses/LICENSE.md", "docs/new.txt"}
+	root := writeDocs(t, slices.Concat(added, ignored)...)
+
+	got, err := targets(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	want := slices.Sorted(slices.Values(append([]string{"AGENTS.md", "CLAUDE.md", "README.md"}, added...)))
+	if !slices.Equal(got, want) {
+		t.Errorf("targets = %q, want %q", got, want)
+	}
+
+	err = run([]string{"-root", root}, io.Discard)
+	if err == nil {
+		t.Fatal("足した文書の違反を検出しなかった")
+	}
+	for _, file := range want {
+		if !strings.Contains(err.Error(), "\n"+file+":1: 「効く」: ") {
+			t.Errorf("エラーに %s の違反が無い: %v", file, err)
+		}
+	}
+	// 検査しない文書も、引数で指定すれば検査する。
+	for _, file := range excluded {
+		if err := run([]string{"-root", root, file}, io.Discard); err == nil {
+			t.Errorf("引数で指定した %s を検査しなかった", file)
+		}
+	}
+}
+
+// 検査しない文書か、走査する文書とディレクトリが無ければ、一覧が古いので失敗する。
+func TestTargetsStaleList(t *testing.T) {
+	for _, file := range slices.Concat(excluded, scanned) {
+		root := writeDocs(t)
+		if err := os.RemoveAll(filepath.Join(root, file)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := targets(root); err == nil {
+			t.Errorf("%s が無いのに成功した", file)
+		}
+	}
+}
+
+// リポジトリの文書には、検査しない文書がすべてあり、ほかの文書に違反が無い。
+func TestRepositoryDocs(t *testing.T) {
 	if err := run([]string{"-root", filepath.Join("..", "..")}, io.Discard); err != nil {
 		t.Error(err)
 	}
