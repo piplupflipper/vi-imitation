@@ -23,12 +23,12 @@ dist/vi-imitation-<コミット>-<OS>-<アーキテクチャ>/vi-imitation main.
 
 本体は、自分の実行ファイルの隣の `extensions/` から宣言ファイルを探す（`internal/config` の関数 `ExtensionDirs`）。
 
-本体と、tree-sitter 以外の標準の拡張機能は、静的にリンクした実行ファイルである。
+本体と、tree-sitter と markdown 以外の標準の拡張機能は、静的にリンクした実行ファイルである。
 これらは、C の標準ライブラリの種類とバージョンに依らずに動く。
-tree-sitter の拡張機能（`extensions/treesitter/`）だけは、glibc に動的にリンクしている（要件定義の NFR-01）。
-2026-11-20 に Ubuntu の glibc 2.43 の上で作った配布物では、この拡張機能が要求する glibc のシンボルのバージョンは `GLIBC_2.34` までだった（`objdump -T`）。
-古い glibc（AlmaLinux 8 の 2.28 など）と musl（Alpine など）の環境では、この拡張機能が起動しない。
-その環境では、構文の色付けと tree-sitter のテキストオブジェクトを使えないが、本体とほかの拡張機能は動く。
+tree-sitter の拡張機能（`extensions/treesitter/`）と markdown の拡張機能（`extensions/markdown/`）は、glibc に動的にリンクしている（要件定義の NFR-01）。
+2026-11-20 に Ubuntu の glibc 2.43 の上で作った配布物では、tree-sitter の拡張機能が要求する glibc のシンボルのバージョンは `GLIBC_2.34` までだった（`objdump -T`）。
+古い glibc（AlmaLinux 8 の 2.28 など）と musl（Alpine など）の環境では、この 2 つの拡張機能が起動しない。
+その環境では、構文の色付け、tree-sitter のテキストオブジェクト、Markdown の装飾を使えないが、本体とほかの拡張機能は動く。
 
 配布物は、C コンパイラと `git` が無い環境でも動く。
 次のときだけは、利用者の手元で文法を取得してビルドするので、PATH の `git` と C コンパイラ（`cc`）と、取得のためのネットワークが要る。

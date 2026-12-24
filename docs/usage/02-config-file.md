@@ -63,7 +63,7 @@ Ex コマンドの別名（`commandAliases`）の書き方は、[Ex コマンド
 設定ファイルの最上位に書ける項目は、次の表のとおりである。
 このほかに、[設定の名前の一覧](#設定の名前の一覧)の項目（`filetype` を除く）を、点で区切った名前を入れ子のキーにして書ける（`"lineNumber": { "show": true }`）。
 範囲がバッファごとの項目を書くと、バッファを開くときの初めの値になる（[字下げとタブの幅](#字下げとタブの幅)）。
-次の表と設定の名前の一覧のどちらにも無い項目は、誤りとして知らせて無視する。
+`filetype` と、次の表にも設定の名前の一覧にも無い項目は、書くと誤りとして知らせて無視する。
 
 | 項目 | 内容 |
 |---|---|
@@ -171,8 +171,8 @@ Ctrl-H は、端末からも tmux の中でも `^H`（0x08）で届き、本体�
 
 「操作の ID の表」は、本体の操作の表から作る（`internal/input` のテスト `TestActionIDDoc` が照合する）。
 ID は一意で、1 つの ID は 1 つの操作を指す。
+ただし、`0` と `<Home>` のように、複数のキーに同じ操作を割り当てることもある。
 `debug.evaluate` と `debug.watch` は、ノーマルモードではカーソルの位置の式を、ビジュアルモードでは選んだ式を対象にするので、表に 2 行ある。
-`0` と `<Home>` のように、複数のキーに同じ操作を割り当てているものはある。
 表の「モード」は、`keymap` のどのモードに割り当てられるかである。
 
 #### ID の書き方
@@ -192,7 +192,7 @@ ID は一意で、1 つの ID は 1 つの操作を指す。
 
 インサートモードの操作（`insert.` で始まるもの）の既定のキーは、一覧の順に `<Left>`、`<Right>`、`<Up>`、`<Down>`、`<Home>`、`<End>`、`<PageUp>`、`<PageDown>`、`<BS>`、`<Del>` である。
 `insert.delete-to-line-end`、`insert.delete-prev-word`、`insert.delete-to-line-start` には、既定のキーが無い。
-同梱の `config.example.jsonc` は、`insert.delete-prev-word` を `<C-w>` に、`insert.delete-to-line-start` を `<C-u>` に割り当てている。
+同梱の `config.example.jsonc` は、これらを順に `<C-k>`、`<C-w>`、`<C-u>` に割り当てている。
 
 `insert.delete-to-line-end` を行末の位置で使うと、次の行をつなげる（Emacs の `C-k` に当たる）。
 
