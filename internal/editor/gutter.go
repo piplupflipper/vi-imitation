@@ -91,7 +91,7 @@ func (bs *bufferState) shiftAllGutters(eds []buffer.Edit) {
 }
 
 // uiGutter は、バッファの行番号の列の色を、拡張機能の ID の順（同じ拡張機能の中では一覧の順）に並べた描画の形にする。
-// 後ろのものほど上に重ねる（decoSources と同じ並べ方）。
+// 後ろのものほど上に重ねる（composeDecorations と同じ並べ方）。
 func (bs *bufferState) uiGutter() []ui.GutterHighlight {
 	if len(bs.gutters) == 0 {
 		return nil

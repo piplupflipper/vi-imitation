@@ -364,7 +364,7 @@ func (e *Editor) leavePane() {
 
 // noteViewClient は、部品 f の持ち主の拡張機能へ利用者の操作の知らせ（view/select、view/key、view/expand、input/change、view/closed）を
 // 送る前に、その拡張機能が後から届けるもの（editor/open、message/show など）の届け先を、部品を開いた client（読み込んでいる client）にする
-// （extView。基本設計 1.2 の「部品の client の中の選択の結果は、元の client の操作として扱う」。PR #248 のレビューの必須）。
+// （extView。基本設計 1.2 の「部品の client で受けたキーと、一覧や木で選んだ結果は、元の client の操作として扱う」。PR #248 のレビューの必須）。
 // ペインを開いた後に別の client がその拡張機能を使っても、ペインで選んだファイルはペインを開いた client のタブに開く。
 // act は、知らせの種類のうち、続く editor/open でペインから端末多重化ソフトのフォーカスを戻す印（focusAfterPane）に関わる別である。
 // ペインの部品の client のキーで項目を選んだとき（viewActSelect）は、続く editor/open で戻す印を立てる。

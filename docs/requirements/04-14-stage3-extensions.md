@@ -156,7 +156,7 @@ fzf-lua の `<C-p>`（ファイル）は取り込まない。
 - `.vscode/launch.json` は、VS Code のデバッグの設定との互換を目指し、扱えない項目は黙って無視せずに始める前に知らせる（FR-281）
 - debugpy の `console` は `internalConsole` に当たる形（`output` イベントを出力の区画に出す）にし、`runInTerminal` は作らない（FR-288）
 - vscode-js-debug は動くようにする。子のセッション（`startDebugging`）が要るかは実物で確かめる（FR-285、[基本設計 6.4「DAP」](../basic-design/06-04a-dap.md)の「受入の場面と、実物で確かめる項目」）
-- venv の python と作業ディレクトリを探す処理は、拡張機能の側の共有の部品に置く（FR-300、#406）。DAP の拡張機能は、構成に書いていない値を、その部品で探して補わない。使うのは、構成に書いた値と外部のコマンドの値である（[基本設計 6.7「プロジェクトの根と実行ファイルの探索」](../basic-design/06-07c-search-state-expansion.md)、[基本設計 10「未決の項目」](../basic-design/10-open-items.md)）
+- venv の python と作業ディレクトリを探す処理は、拡張機能の側の共有の部品に置く（FR-300、#406）。DAP の拡張機能は、構成に書いていない値を、その部品で探して補わない。使うのは、構成に書いた値と外部のコマンドの値である（[基本設計 6.7「プロジェクトの根と実行ファイルの探索」](../basic-design/06-07c-search-state-expansion.md)）
 
 ペインの向きと大きさ（FR-108）は nvim-dap-view の既定の `windows` の `position` と `size` に、最初に選ぶ区画（FR-278）は `default_section` に合わせる。
 ペインを開閉する既定（FR-277）も nvim-dap-view に合わせる。
