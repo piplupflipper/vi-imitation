@@ -15,7 +15,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
-// スニペットの候補（FR-492、FR-493。基本設計 6.3 の 2/2 の「#820 のスニペット」）。
+// スニペットの候補（FR-492、FR-493。基本設計 6.3 の 2/2 の「スニペット」）。
 //
 // 設定の snippets に書いた JSON ファイルを、最初の画面を描いた後に別の goroutine で読み（loadSnippets）、ファイルの種類ごとの表
 // （snippetTable）にする。インサートモードの補完（insertcomplete.go）は、一覧を絞り込み直すたびに、表からカーソルの前の文字に合う候補を

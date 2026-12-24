@@ -10,11 +10,11 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
-// 書き足すテキストと入力の行の組（ext.ViewConsole）の入力の行の補完（FR-297。基本設計 1.4 の「#427 の入力の行の補完」）。
+// 書き足すテキストと入力の行の組（ext.ViewConsole）の入力の行の補完（FR-297。基本設計 1.4 の「入力の行の補完」）。
 //
 // 補完の状態と規則（問い合わせるか閉じるか、答えの当て方と捨て方、絞り込み、選んだ候補を保つこと、キーの振り分け、候補を入れる
 // キーの列）は internal/complete にあり、ここは入力の先（組の入力の行）と問い合わせの先（持ち主の拡張機能の console/complete）を
-// 当てる（基本設計 6.3 の「部品と層」）。
+// 当てる（基本設計 6.3 の「補完の処理の分担」）。
 //
 // 部品を開くときに ext.ViewComponent.Complete を真にした組（consoleState.complete）では、インサートモードで入力の行の中身が
 // 利用者のキーで変わるたびと、補完のキー（一覧を出していないときの <C-@>。端末の Ctrl-Space）で、持ち主の拡張機能へ
@@ -41,7 +41,7 @@ import (
 // マクロとドットリピートには、補完のキーを記録せず、候補を入れたことを入れた文字列（<BS>、<Del>、文字のキーの列）として記録する
 // （command.State.SubstituteKey）。再生では問い合わせず、一覧も出さず、記録した文字列を入れる。
 
-// consoleCompleteOptions は、組の入力の行の補完の規則である（基本設計 6.3 の「REPL とバッファの違い」の REPL の列）。
+// consoleCompleteOptions は、組の入力の行の補完の規則である（基本設計 6.3 の「補完の処理の分担」の、REPL とバッファで違う点の表の REPL の列）。
 // 答えを待つ間の <C-e> は問い合わせを取り消し（PR #428 のレビューの推奨 2）、答えを当てたときは絞り込まずに全部を出し、
 // 照合は入れる文字列の前方一致、同じ候補の判定は表示の文字列と入れる文字列である（complete.Options の既定）。
 var consoleCompleteOptions = complete.Options{CancelWhilePending: true}

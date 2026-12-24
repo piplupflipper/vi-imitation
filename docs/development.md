@@ -55,6 +55,7 @@ make check   # 整形の検査、型チェック、リント、テストをま�
 | `make progress` | 要件ごとの進捗（`docs/progress.md`）を生成する。注釈の書き方は[基本設計の 9 章](basic-design/09-requirements-trace.md)を参照 |
 | `make docs` | 本体に埋め込む文書（`docs/agent/*.md`）の一覧の部分を、コードの表（設定、操作、Ex コマンド、拡張機能 API）から生成する。表を変えたら打つ |
 | `make docs-check` | `docs/agent/*.md` の一覧がコードの表とずれていれば失敗する |
+| `make docs-lint` | 文章の規約が禁止する語か行番号の参照などが、対象の文書にあれば失敗する。検査の中身と直し方は、[文章の規約](conventions/writing-conventions.md)の「文章の検査」を参照 |
 | `make test` | テストを実行する（データ競合の検出つき） |
 | `make markdown-grammar` | markdown の描画の拡張機能のテストが使う tree-sitter-markdown を `~/.cache/vi-imitation-dev/tree-sitter-markdown` に取得する（ネットワークを使う。1 回だけ打つ）。取得してあれば、`make check` と `make test` がその文法の要るテストも流す。取得していなければ、それらのテストは飛ぶ（`make check` 自体はネットワークを使わない） |
 | `make vuln` | 依存ライブラリの既知の脆弱性を調べる |
@@ -83,9 +84,11 @@ Go はコンパイル言語なので、型チェックはコンパイルの一�
 | `cmd/vi-imitation-ext-git/` | 標準の拡張機能（git 連携。バッファのファイルを git の HEAD の版と見比べる）の実行ファイルと宣言ファイル。PATH の `git` を子プロセスとして起動する |
 | `cmd/reqtrace/` | 要件ごとの進捗を生成するツール |
 | `cmd/docgen/` | 本体に埋め込む文書（`docs/agent/*.md`）の一覧の部分を生成するツール（`make docs`） |
+| `cmd/docslint/` | 文書が文章の規約に従っているかを検査するツール（`make docs-lint`） |
 | `internal/distcheck/` | `make build` と `make dist` の生成物を検査するテスト |
 | `internal/` | このリポジトリの中だけで使うパッケージ |
-| `docs/` | 要件定義などの文書 |
+| `docs/` | 要件定義などの文書。区分と読む順序は [docs/README.md](README.md) に記載 |
 | `docs/requirements/`、`docs/basic-design/` | 要件定義と基本設計の本文。章と節ごとのファイルに分けてあり、目次は `docs/requirements.md` と `docs/basic-design.md` にある |
+| `docs/conventions/` | リポジトリの文書が従う規約（文章の書き方） |
 | `docs/agent/` | 本体に埋め込み、`vi-imitation --docs` で出す AI エージェント向けの文書 |
 | `docs/measurements/` | 計測の手順と結果 |

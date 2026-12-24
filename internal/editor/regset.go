@@ -9,7 +9,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
-// registerSetRequest は、拡張機能の register/set を処理する（ext.MethodRegisterSet の doc。基本設計 5.3 の「#432 のレジスターへ入れる口」）。
+// registerSetRequest は、拡張機能の register/set を処理する（ext.MethodRegisterSet の doc。基本設計 5.3 の「レジスターへの書き込みと部品のキーの知らせ」）。
 // 書き方と知らせは writeRegister にある。使えない名前は E354 をメッセージの行に出し、何も書かずに誤りで応答する。
 // メッセージとクリップボードの送り先は、params の Origin のキーを打った client で、Origin が無いか覚えていなければ操作中の client
 // である（originClient。PR #433 のレビューの推奨 2）。

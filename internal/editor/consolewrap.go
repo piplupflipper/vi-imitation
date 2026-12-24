@@ -4,7 +4,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 )
 
-// 書き足すテキストと入力の行の組の出力の折り返しと、折り返しているときの末尾の追従（FR-503。基本設計 1.4 の「#830 の出力の折り返し」）。
+// 書き足すテキストと入力の行の組の出力の折り返しと、折り返しているときの末尾の追従（FR-503。基本設計 1.4 の「出力の折り返し」）。
 //
 // 折り返すかは、本文と同じ設定（lineWrap.enabled）の今の値で決める。見た目の行の数え方は screenLines、描き方は ui.Frame.Wrap で、
 // どちらも本文と同じ ui の折り返しの部品を使う。縦の位置は、見た目の行の単位で持つ（ui.Frame.SmoothScroll、command.SmoothViewport）。

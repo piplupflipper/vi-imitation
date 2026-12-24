@@ -33,7 +33,7 @@ const (
 )
 
 // maxChoiceAsk は、choice/ask で聞く選択肢の数の上限である。choice/ask は番号のキーで選ぶ 9 つまでの問いなので、
-// それより多い pickString の options は、中央のポップアップの一覧（pick）で選ばせる（基本設計 6.4 の #408 の決め）。
+// それより多い pickString の options は、中央のポップアップの一覧（pick）で選ばせる（基本設計 6.4 の「inputs による値の入力」）。
 const maxChoiceAsk = 9
 
 // errSplitInLaunchJSON は、.vscode/launch.json の inputs に split が書かれていることを表す（FR-307）。

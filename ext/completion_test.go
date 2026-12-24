@@ -400,7 +400,7 @@ func TestOperationInvokable(t *testing.T) {
 	}
 }
 
-// 補完のメッセージの JSON の形（基本設計 5.3 の「#671 のインサートモードの補完のメッセージ」）。
+// 補完のメッセージの JSON の形（基本設計 5.3 の「インサートモードの補完のメッセージ」）。
 func TestCompletionMessagesJSON(t *testing.T) {
 	roundTrip(t, CompletionRequestParams{
 		Buffer: 1, Version: 7, Position: Position{Line: 2, Byte: 5}, Seq: 3,

@@ -12,7 +12,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
 )
 
-// タブを別の編集の client へ送る（:tab.send、:tab.sendall。FR-408、FR-409。基本設計 4.4 の段階 3 のタブとバッファ）。
+// タブを別の編集の client へ送る（:tab.send、:tab.sendall。FR-408、FR-409。基本設計 4.4 の「client ごとのタブとバッファ」）。
 //
 // 送るのは、バッファの持ち主（bufferState.owner）とタブの並びだけである。バッファの中身、アンドゥの履歴、未保存の変更、カーソルの位置は
 // bufferState が持つので変わらない。バッファは開いたままなので、拡張機能へは buffer/close も buffer/open も送らない。

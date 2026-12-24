@@ -175,8 +175,14 @@ docs: ## 本体に埋め込む文書（docs/agent/*.md）の一覧を生成す�
 docs-check: ## docs/agent/*.md の一覧がコードの表とずれていれば失敗する
 	go run ./cmd/docgen -check
 
+# 行番号の参照と、文章の規約（docs/conventions/writing-conventions.md）が禁止する語を検出する（#859）。
+# 検査する文書は cmd/docslint の targets に並べる。
+.PHONY: docs-lint
+docs-lint: ## 文章の規約に反する語と行番号の参照が文書にあれば失敗する
+	go run ./cmd/docslint
+
 .PHONY: check
-check: fmt-check typecheck lint test tidy-check progress-check docs-check ## コミット前の検査を全て実行する（CI と同じ内容）
+check: fmt-check typecheck lint test tidy-check progress-check docs-check docs-lint ## コミット前の検査を全て実行する（CI と同じ内容）
 
 # 本体を CGO_ENABLED=0 で作る（NFR-02）。make build-check が検査する。
 # 本体はシンボルとデバッグ情報を削らずに作る（-ldflags に -s -w を足さない）。デバッガーで変数を読めるようにするためである。

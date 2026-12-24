@@ -19,7 +19,7 @@ import (
 //
 // デバッグ対象の出力（output の event）は REPL に書かず、出力の区画（FR-291）にだけ書く。nvim-dap-view は、デバッグ対象の端末
 // （runInTerminal）を console の区画に、nvim-dap の REPL（output の event と評価）を repl の区画に出す。この拡張機能は runInTerminal を
-// 作らず（FR-288）、出力の区画がデバッグ対象の出力を受け持つので、REPL は評価だけにした（基本設計 6.4 の「#424 のウォッチ式、REPL、例外」）。
+// 作らず（FR-288）、出力の区画がデバッグ対象の出力を受け持つので、REPL は評価だけにした（基本設計 6.4 の「ウォッチ式、REPL、例外」）。
 
 // replPrompt は、REPL の入力の行の前置きである（nvim-dap の REPL の dap> に当たる）。
 const replPrompt = "> "

@@ -12,7 +12,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
-// スニペットの本文の挿入と、入力位置の移動（FR-494、FR-495。基本設計 6.3 の 2/2 の「#820 のスニペット」）。
+// スニペットの本文の挿入と、入力位置の移動（FR-494、FR-495。基本設計 6.3 の 2/2 の「スニペット」）。
 //
 // 本文がどこから来たかは知らない（planSnippet が、読んだ本文 snippet.Snippet と置き換える範囲だけを受け取る）。設定の JSON ファイルの
 // スニペット（snippet.go）は insertSnippet で確定のキーの中で入れ、提供者の返すスニペットの候補（FR-496）は、解決の待ちと追加の編集を

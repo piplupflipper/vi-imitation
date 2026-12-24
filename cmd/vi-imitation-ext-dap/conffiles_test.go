@@ -14,7 +14,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/ext"
 )
 
-// この節は、構成のファイル（設定の configurationFiles。FR-445）のテストである（基本設計 6.4 の「#722 の構成のファイル」）。
+// この節は、構成のファイル（設定の configurationFiles。FR-445）のテストである（基本設計 6.4 の「構成のファイル」）。
 
 // TestParseConfigurationFiles は、構成のファイルのパスに、絶対パスと ~/ と ${userHome}/ で始まるものだけを受け、
 // 相対パスとほかの変数を、設定の誤りにすることを確かめる。

@@ -11,7 +11,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
-// タブ（基本設計 4.4 の段階 3 のタブとバッファ）。
+// タブ（基本設計 4.4 の「client ごとのタブとバッファ」）。
 //
 // 各編集の client は 1 本のタブの行を持ち（clientView.tabs）、1 つのバッファはどれか 1 つの client のタブになる（FR-62）。
 // バッファの owner は、そのバッファをタブに持つ client で、どのタブでもないバッファ（拡張機能が focus を false にして開いたもの。

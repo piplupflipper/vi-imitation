@@ -1,11 +1,11 @@
-// Package complete は、1 行の中身とカーソル（バイトの位置）の上で働く補完の状態と規則を持つ（基本設計 6.3 の「部品と層」）。
+// Package complete は、1 行の中身とカーソル（バイトの位置）の上で働く補完の状態と規則を持つ（基本設計 6.3 の「補完の処理の分担」）。
 //
 // 問い合わせるか閉じるかの判定、答えの当て方と捨て方、打ち足した文字での絞り込み、選んだ候補を保つこと、補完のキーの振り分け、
 // 候補を入れるキーの列と記録する列（ReplaceKeys）を受け持つ。書き足すテキストと入力の行の組の入力の行の補完（FR-297。
 // internal/editor の consolecomplete.go）と、インサートモードの補完（FR-420。internal/editor の insertcomplete.go）が、
 // 同じ規則をそれぞれ入力の行とバッファのカーソルの行に使う。
 // 入力の先（入力の行か、バッファのカーソルの行か）と問い合わせの先（console/complete か、提供者の completion か）は持たず、
-// 違う点（基本設計 6.3 の「REPL とバッファの違い」の表のうち「引数」のもの）は Options と ReplaceKeys の Units で差し替える。
+// 違う点（基本設計 6.3 の「補完の処理の分担」の、REPL とバッファで違う点の表のうち「引数」のもの）は Options と ReplaceKeys の Units で差し替える。
 //
 // 問い合わせを送ること（internal/exthost）、キーの解釈とマクロの記録（internal/command）、一覧の描画（internal/ui）は
 // 呼び出し側が行う。このパッケージは、送った問い合わせを取り消す関数と、届いた答えの候補（Item）と、キーと中身だけを受け取る。
@@ -74,7 +74,7 @@ func SameLabelText(a, b *Item) bool {
 	return a.Label == b.Label && a.InsertText() == b.InsertText()
 }
 
-// Options は、入力の先と問い合わせの先ごとに違う規則である（基本設計 6.3 の「REPL とバッファの違い」の「引数」の行）。
+// Options は、入力の先と問い合わせの先ごとに違う規則である（基本設計 6.3 の「補完の処理の分担」の、REPL とバッファで違う点の表の「引数」の行）。
 // 零値は、答えを待つ間の <C-e> を扱わないことのほかは REPL と同じである。
 type Options struct {
 	// CancelWhilePending は、一覧を出していないで答えを待っている間の <C-e> を、問い合わせの取り消しとして扱い、キーを消費するかである。
@@ -373,7 +373,7 @@ func (s *State) Menu() Menu {
 	return m
 }
 
-// 補完のキー（blink.cmp の preset の enter と、オーナーの設定の <Tab>、<S-Tab>。基本設計 1.4 の「#427 の入力の行の補完」の「キー」）。
+// 補完のキー（blink.cmp の preset の enter と、オーナーの設定の <Tab>、<S-Tab>。基本設計 1.4 の「入力の行の補完」の「キー」）。
 var (
 	nextKeys   = editcmd.MustParseKeys("<C-n><Tab><Down>")
 	prevKeys   = editcmd.MustParseKeys("<C-p><S-Tab><Up>")

@@ -65,7 +65,7 @@ func actAlternate(s *State, cmd editcmd.Command) error {
 }
 
 // actTab は、<Tab>（dir が 1）と <S-Tab>（dir が -1）である。client の中の次と前のタブへ、回数だけ移る（FR-98）。
-// 端の次は反対の端へ回る（:bn と :bp と同じ。基本設計 4.4 の段階 3 のタブとバッファ）。
+// 端の次は反対の端へ回る（:bn と :bp と同じ。基本設計 4.4 の「client ごとのタブとバッファ」）。
 //
 // req: FR-98
 func actTab(dir int) actionFunc {

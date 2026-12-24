@@ -173,7 +173,7 @@ func TestBufferSwitchVim(t *testing.T) {
 		{keys: ":b 1 2<CR>", cur: "a.txt:5.0", alt: "b.txt", msg: "E488"},
 		{keys: ":3b<CR>", cur: "a.txt:5.0", alt: "b.txt", msg: "E481"},
 		// 段階 3 では隠れたバッファが無い（離れたタブもタブの行に残る）ので、未保存の変更があっても E37 で断らずに移る
-		// （基本設計 4.4 の段階 3 のタブとバッファ。Vim 9.1 の :bn! と同じ結果）。
+		// （基本設計 4.4 の「client ごとのタブとバッファ」。Vim 9.1 の :bn! と同じ結果）。
 		{keys: "ix<Esc>:bn<CR>", list: "a.txt:1.0 b.txt:1.0 c.txt:3.0 b.txt:3.0 a.txt:5.0", cur: "b.txt:3.0", alt: "a.txt"},
 		{keys: ":ls<CR>", cur: "b.txt:3.0", alt: "a.txt", msg: strings.Join([]string{
 			`  1 #h + "a.txt"                        line 5`,
@@ -345,7 +345,7 @@ func TestJumpAcrossBuffers(t *testing.T) {
 		{"<C-o>", "a.txt:1.0 a.txt:5.0 b.txt:1.0 b.txt:3.0", 1, "a.txt:5.0", ""},
 		{"<C-i>", "a.txt:1.0 a.txt:5.0 b.txt:1.0 b.txt:3.0", 2, "b.txt:1.0", ""},
 		{"<C-i>", "a.txt:1.0 a.txt:5.0 b.txt:1.0 b.txt:3.0", 3, "b.txt:3.0", ""},
-		// 段階 3 では、未保存の変更があっても別のタブへ移る（基本設計 4.4 の段階 3 のタブとバッファ）。
+		// 段階 3 では、未保存の変更があっても別のタブへ移る（基本設計 4.4 の「client ごとのタブとバッファ」）。
 		{"ix<Esc><C-o><C-o>", "a.txt:1.0 a.txt:5.0 b.txt:1.0 b.txt:3.0", 1, "a.txt:5.0", ""},
 	}
 	for _, st := range steps {

@@ -14,7 +14,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/ext"
 )
 
-// この節は、REPL の区画の入力の行の補完（FR-310）である（基本設計 6.4 の「#430 の REPL の補完」）。
+// この節は、REPL の区画の入力の行の補完（FR-310）である（基本設計 6.4 の「REPL の補完」）。
 //
 // REPL の区画の console の部品を、補完を引き受けると宣言して開き（ext.ViewComponent.Complete。openPane）、本体の console/complete
 // （FR-297）の問い合わせに、今のセッションの選んでいるフレームに対するアダプターの completions の候補で答える。
@@ -32,7 +32,7 @@ type replCompleter struct {
 	ticket atomic.Uint64
 	// sem は、アダプターへ送ってある completions を 1 つに限る（容量 1）。持つ間に届いた問い合わせは待ち、待つ間に新しい問い合わせが
 	// 来れば送らずに答える。打つたびに completions をアダプターに積むと、その後ろにステップ実行の request が並んで遅れるためである
-	// （vscode-js-debug は送ってある request の応答を返してから次に応える。基本設計 6.4 の「#424 のウォッチ式、REPL、例外」）。
+	// （vscode-js-debug は送ってある request の応答を返してから次に応える。基本設計 6.4 の「ウォッチ式、REPL、例外」）。
 	sem chan struct{}
 }
 
