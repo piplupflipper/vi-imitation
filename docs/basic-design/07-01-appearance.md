@@ -36,7 +36,7 @@
 Vim 9.1 は空白の記号に `SpecialKey` を使うが、`^A` などの表記と分けて色を付けられるよう、Neovim に合わせて名前を分けた。
 既定は Neovim の既定（`Whitespace` は `NonText` へのリンク）と同じく `nontext` と同じ端末の 16 色の 12 である。
 同梱の iceberg には、iceberg.vim（コミット 23835d5ed696436f716cbfdb56a93a7850fe3b18）の dark の側の `Whitespace` の色（文字 `#242940`。`NonText` と同じ）を写した。
-#288 で、項目のプレビュー（1.4 の「#288 のプレビュー」）の、項目の指す行（grep の一致した行など）の色の名前 `preview.line` を足した（fzf-lua のプレビューの `FzfLuaCursorLine` に当たる）。
+#288 で、項目のプレビュー（1.4 の「項目のプレビュー」）の、項目の指す行（grep の一致した行など）の色の名前 `preview.line` を足した（fzf-lua のプレビューの `FzfLuaCursorLine` に当たる）。
 行の全体に付け、構文の色をその上に重ねる。既定は背景が端末の 16 色の 0 で、窓の色（`popup` の背景の 8）の上で見分けられ、構文の色（文字の色）を消さない色として選んだ。
 同梱の iceberg には、iceberg.vim（コミット 23835d5ed696436f716cbfdb56a93a7850fe3b18）の dark の側の `CursorLine` の背景 `#1e2132` を写した（PR #298 のレビューの推奨 1）。iceberg.vim に専用のグループは無く、オーナーの nvim の fzf-lua の `FzfLuaCursorLine` が既定で `CursorLine` にリンクする（fzf-lua の `lua/fzf-lua/init.lua`）ためである。文字の色は持たず、構文の色を残す。
 #340 で、画面の右下の進み具合（6.7 の「進み具合の表示」）の色の名前 `progress`（本文と百分率）、`progress.title`（続いているものの表題と印）、`progress.done`（終わったものの表題と印）を足した。
@@ -72,7 +72,7 @@ nvim-scrollview の既定のリンク先は、`ScrollView` が `Visual`、診断
 
 #548 で、markdown の描画の拡張機能（6.13）が Markdown の要素に付ける色の名前を 22 個足した（FR-384。拡張機能 API 0.33.0）。名前は `markdown.` と要素の名前をつないだもの（`markdown.heading1`〜`markdown.heading6`、`markdown.bullet`、`markdown.checkbox.unchecked`、`markdown.checkbox.checked`、`markdown.code`、`markdown.code.text`、`markdown.code.language`、`markdown.code.inline`、`markdown.quote`、`markdown.dash`、`markdown.table.head`、`markdown.table.row`、`markdown.bold`、`markdown.italic`、`markdown.strikethrough`、`markdown.link`、`markdown.url`）で、#548 より前に拡張機能の設定の `colors` に書けた名前（`heading1` など）に `markdown.` を付け、見比べの窓のために `markdown.code` を背景と文字（`markdown.code.text`）に分けた（6.13 の「名前の色で付けられない形」）。名前は公開の契約になるので、拡張機能がいま付けている色の分だけにした（render-markdown.nvim の callout や脚注のグループは、拡張機能が描かないので置かない）。既定は、Vim 9.1 の `syntax/markdown.vim` のリンク先の、暗い背景の 16 色の既定の番号にした（2026-12-04 に `TERM=xterm-256color`、`background=dark`、`t_Co=16` の `:hi` で確かめた。見出しは `Title` の 13 と太字、水平線は `PreProc` の 12、リンクは `Underlined` の 12 と下線）。リンク先が本体の色の名前に当たるもの（引用は `comment`、URL は `number`、チェックボックスは `keyword`、打ち消しは `comment`）は既定の対応に置かず、`tag` と同じく `styleLinks` で引き継ぐ。Vim はコードの中身に色を付けず、区切りの `` ` `` と ```` ``` ```` を `markdownCodeDelimiter`（`Delimiter` を経て `Special`。16 色の 9）で見せる。この拡張機能は区切りを隠すので、色が無いと本文と見分けられない（PR #549 のレビューの推奨 1）。インラインのコード、コードブロックの文字、言語の名前に、区切りの色の 9 の文字の色を置いた。文字の色だけなので、端末の既定の背景の上で、暗い背景と明るい背景のどちらの端末でも端末の 9 番の文字として読める。コードブロックの背景（`markdown.code`）は置かない。16 色の番号の背景の色は端末の配色で決まり、どの番号でも端末によっては文字の色と同じか近い色になるためである。render-markdown.nvim が `Normal` で描く `markdown.bullet` と `markdown.table.row` も既定に無い（色なし）。利用者が #548 より前に書いた配色はこの名前を持たないので、引き継ぐ先の無い名前（見出し、リンク、水平線、テーブルの見出しの行、コード）は既定の 16 色の番号になる（PR #549 のレビューの推奨 2。本体に `Title` と `Underlined` に当たる名前が無い。配色の節に、名前を足す案内を書いた）。同梱の iceberg には、#548 より前に拡張機能が直の色で付けていた、オーナーの nvim の render-markdown.nvim の色を書いた。本体が持つ配色は iceberg（暗い背景）だけなので、明るい背景の配色のコントラスト比は測っていない。本体の既定は端末の 16 色の番号なので、明るい背景の端末ではその端末の色で出る。
 
-#818 で、囲みの操作が足した囲みと消した囲みを一時的に示す色の名前 `surround.add` と `surround.delete` を足した（4.8 の「色で示す」。FR-489）。vim-sandwich の `OperatorSandwichAdd` と `OperatorSandwichDelete` に当たる。
+#818 で、囲みの操作が足した囲みと消した囲みを一時的に示す色の名前 `surround.add` と `surround.delete` を足した（4.8 の「足した囲みと消した囲みの色付け」。FR-489）。vim-sandwich の `OperatorSandwichAdd` と `OperatorSandwichDelete` に当たる。
 既定の対応と同梱の iceberg には置かず、vim-sandwich の既定のリンク先（`DiffAdd` と `DiffDelete`）と同じく、書いていなければ `diff.add` と `diff.delete` の色を引き継ぐ。
 
 #756 で、本体が整形した Markdown の文書（7.2 の「Markdown の整形」。FR-458）に付ける色の名前を 7 個足した（`help.heading`、`help.code`、`help.code.block`、`help.link`、`help.table.head`、`help.strong`、`help.emphasis`）。`popup` の背景の上に出すので、バッファの上に描く `markdown.` の名前とは分けた。既定の `popup` の背景は端末の 16 色の 8 で、`markdown.code.inline` の 9 とのコントラスト比は 1.00、`markdown.heading1` の 13 とは 1.28 しかない（xterm の既定の色を WCAG の相対輝度で計算した）。既定は、見出しを 11 と太字（比は 3.73）、語を 14（3.19）、リンクを下線だけ（文字は `popup` の 15 のままで 4.00）、強調を太字と斜体にした。Windows Terminal の既定の配色（Campbell）では、14 と 8 の比は 2.62 で 3 に届かない。そこで 3 以上になるのは 0（4.31）、11（3.93）、15（4.06）だけで、0 は One Half Light で 1.46、11 は Solarized Light で 2.92 と、明るい背景の配色で 14（順に 3.25、4.86）より読みにくく、15 は `popup` の本文と同じ色で語を見分けられないので、14 のままにした（PR #767 のレビューの推奨 4。配色の値は microsoft/terminal のコミット 852689efb13d7b5097470fdcd13c6c0f24512fe3 の `defaults.json`）。`help.code.block` は `help.code` を、`help.table.head` は `help.heading` を `styleLinks` で引き継ぐ。同梱の iceberg には、`popup` の背景（`#3d425b`）で比が 4.5 以上になる iceberg.vim の色を書いた（見出しは `Title` の `#e2a478`、語は `Special` の `#b4be82`、リンクは `String` の `#89b8c2` と下線）。
@@ -173,7 +173,7 @@ noice.nvim の題（`Cmdline` と `Search`）と同じく入力の種類の名�
 枠の中の色 `commandLine.popup` は noice.nvim と同じく既定では本文と同じなので、浮かべる窓のように枠線を描かないと、枠と本文を見分けられないためである（PR #362 のレビューの推奨 1）。
 背景の色でなく枠線で見分けるので、端末の背景の明暗を前提にしない（PR #351 のスクロールバーのつまみの既定を反転にしたのと同じ考え方）。
 
-#295 で、一覧と木の項目のファイルの種類のアイコン（1.4 の「#295 のアイコン」。FR-152）の表を、設定の `icons` で書き換えられるようにした。
+#295 で、一覧と木の項目のファイルの種類のアイコン（1.4 の「項目のアイコン」。FR-152）の表を、設定の `icons` で書き換えられるようにした。
 記号と違い、既定は ASCII にせず、Nerd Font のグリフで出す（#295 のオーナーの決め）。
 Nerd Font の入っていない環境では、`icons.show`（7.3 の設定の表）を false にする。
 
@@ -195,6 +195,6 @@ JSON の `\u` の後の 16 進は 4 桁なので、U+FFFF より大きいグリ�
 - 1 つのアイコンは、文字列 `text` と、`colors` と同じ書き方の属性（`fg`、`bg`、`sp`、`bold` など）を持つ
 - 既定の表の上に名前ごとに置き換え、既定の文字と色を混ぜない（`colors` と同じ規則。`ui.Icons.With`）。このため `text` は必ず書き、無いアイコンは設定の誤りにして使わない
 - 色は、窓の色（`popup`、カーソルの行は `popup.selected`）の上に重ねる（項目のほかの色と同じ）。配色（`colorscheme`）はアイコンの色を変えない。アイコンの色の名前は `colors` と配色のファイルに書けないので、配色とアイコンの色が同じ名前で重なることは無い
-- `text` は 1 つの文字（後に続く結合文字を含む）で、表示幅が 1 か 2 で、タブと制御文字でないものにする（`ui.CheckIcon`）。守らないアイコンは、設定の誤りとして位置と内容を知らせて使わない。幅 2 のアイコンを書くと、アイコンの列の幅が 2 になり、どの行も列の幅まで空白で埋める（1.4 の「#295 のアイコン」）
+- `text` は 1 つの文字（後に続く結合文字を含む）で、表示幅が 1 か 2 で、タブと制御文字でないものにする（`ui.CheckIcon`）。守らないアイコンは、設定の誤りとして位置と内容を知らせて使わない。幅 2 のアイコンを書くと、アイコンの列の幅が 2 になり、どの行も列の幅まで空白で埋める（1.4 の「項目のアイコン」）
 - 知らない項目と空のファイルの種類の名前は、設定の誤りにする
 - `show` は設定の表の項目 `icons.show` で、ほかの項目と同じ段に書く。設定の表の項目の最上位の段は既存の項目と重ねない決まり（7.3）だが、出すかどうかと表の項目を同じ所に書けるように、`icons` だけは `internal/config` の `source.icons` が `show` を設定の表の項目として読む
