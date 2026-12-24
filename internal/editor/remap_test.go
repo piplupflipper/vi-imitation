@@ -85,6 +85,34 @@ func TestBuildKeymapLeader(t *testing.T) {
 	}
 }
 
+// 宣言ファイルの contributes.commands の modes に書いたモードでだけ、既定のキーが効く。省けばノーマルモードだけである。
+// 書けないモードの名前だけなら、キーを割り当てない。
+func TestBuildKeymapModes(t *testing.T) {
+	for _, tc := range []struct {
+		modes          []ext.Mode
+		normal, visual bool
+	}{
+		{nil, true, false},
+		{[]ext.Mode{ext.ModeVisual}, false, true},
+		{[]ext.Mode{ext.ModeNormal, ext.ModeVisual}, true, true},
+		{[]ext.Mode{ext.ModeInsert}, false, false},
+	} {
+		specs := []exthost.Spec{{Manifest: ext.Manifest{ID: "x", Contributes: ext.Contributes{
+			Commands: []ext.Contribution{{ID: "x.ask", Keys: "<Leader>xk", Modes: tc.modes}},
+		}}}}
+		km, errs := buildKeymap(specs, editcmd.MustParseKeys("<Space>"))
+		if len(errs) != 0 {
+			t.Fatalf("%v: errs = %v", tc.modes, errs)
+		}
+		keys := editcmd.MustParseKeys("<Space>xk")
+		_, normal := km.Lookup(input.MapNormal, keys)
+		_, visual := km.Lookup(input.MapVisual, keys)
+		if normal != tc.normal || visual != tc.visual {
+			t.Errorf("%v: normal = %v, visual = %v, want %v, %v", tc.modes, normal, visual, tc.normal, tc.visual)
+		}
+	}
+}
+
 // 設定の leader とキーマップの <Leader> を、起動したエディタで使える。
 //
 // req: FR-97

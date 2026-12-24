@@ -71,7 +71,17 @@ func (b *hostBuffer) finalNewline() bool { return b.eol || b.fixEOL }
 // sentFinalNewline は、拡張機能へ送る FinalNewline である。
 func (b *hostBuffer) sentFinalNewline() bool { return b.finalNewline() && !b.noLines }
 
-// host は、本体の役である。拡張機能の Server と io.Pipe でつなぎ、editor/open、buffer/edit、buffer/save、choice/ask に答える。
+// hostPane は、本体の役が開いたペイン 1 つである。
+type hostPane struct {
+	view   ext.ViewID
+	params ext.PaneOpenParams
+	// text は、出力の中身（開いたときの中身と、書き足されたもの）である。
+	text   string
+	closed bool
+}
+
+// host は、本体の役である。拡張機能の Server と io.Pipe でつなぎ、editor/open、buffer/edit、buffer/save、choice/ask、
+// pane/open、editor/state、input/ask に答える。
 // バッファの編集は、本体と同じく、適用したら buffer/change を送ってから応答する。
 type host struct {
 	t    *testing.T
@@ -84,11 +94,19 @@ type host struct {
 	// fixEOL は、これから開くバッファの末尾の改行を補う設定である。本体と同じく既定は有効で、
 	// 無効にした本体（設定ファイルの項目は #9 の後）の役を試すときだけ false にする。
 	fixEOL bool
-	output strings.Builder
-	msgs   []ext.MessageShowParams
-	opens  []ext.EditorOpenParams
-	edits  []ext.BufferEditParams
-	saves  []ext.BufferSaveParams
+	// panes は、開いた返答のペインである（開いた順。閉じたものも残す）。
+	panes []*hostPane
+	msgs  []ext.MessageShowParams
+	opens []ext.EditorOpenParams
+	edits []ext.BufferEditParams
+	saves []ext.BufferSaveParams
+	// state は、editor/state への応答である。Buffers は bufs から作る。
+	state ext.EditorStateResult
+	// stateHook は、editor/state に応答した直後に呼ぶ関数である。問い合わせてから読むまでの間の編集を試す。
+	stateHook func()
+	// inputs は、届いた input/ask である。inputAnswers に積んだ応答で答える。
+	inputs       chan ext.InputAskParams
+	inputAnswers chan ext.InputAskResult
 	// asks は、届いた choice/ask である。answers に積んだ応答で答える。
 	asks    chan ext.ChoiceAskParams
 	answers chan ext.ChoiceAskResult
@@ -137,6 +155,7 @@ func newHostState(t *testing.T) *host {
 		t:    t,
 		bufs: map[ext.BufferID]*hostBuffer{}, nextBuf: 100, fixEOL: true,
 		asks: make(chan ext.ChoiceAskParams, 16), answers: make(chan ext.ChoiceAskResult, 16), withdrawn: make(chan struct{}, 16),
+		inputs: make(chan ext.InputAskParams, 16), inputAnswers: make(chan ext.InputAskResult, 16),
 	}
 }
 
@@ -174,11 +193,17 @@ func (h *host) notification(_ context.Context, n *rpc.Notification) {
 	defer h.mu.Unlock()
 	switch n.Method {
 	case ext.MethodOutputAppend:
-		p := decodeJSON[ext.OutputAppendParams](h.t, n.Params)
-		if p.Channel != outputChannel {
-			h.t.Errorf("output/append channel = %q, want %q", p.Channel, outputChannel)
+		h.t.Error("output/append was sent; the replies must go to the pane")
+	case ext.MethodViewAppend:
+		p := decodeJSON[ext.ViewAppendParams](h.t, n.Params)
+		for _, pn := range h.panes {
+			if pn.view == p.View {
+				if pn.closed {
+					h.t.Errorf("view/append to the closed view %d", p.View)
+				}
+				pn.text += p.Text
+			}
 		}
-		h.output.WriteString(p.Text)
 	case ext.MethodMessageShow:
 		h.msgs = append(h.msgs, decodeJSON[ext.MessageShowParams](h.t, n.Params))
 	}
@@ -218,6 +243,35 @@ func (h *host) request(ctx context.Context, req *rpc.Request, reply rpc.Replier)
 				_ = reply(nil, ctx.Err())
 			}
 		}()
+	case ext.MethodInputAsk:
+		h.inputs <- decodeJSON[ext.InputAskParams](h.t, req.Params)
+		go func() {
+			select {
+			case a := <-h.inputAnswers:
+				_ = reply(a, nil)
+			case <-ctx.Done():
+				_ = reply(nil, ctx.Err())
+			}
+		}()
+	case ext.MethodPaneOpen:
+		p := decodeJSON[ext.PaneOpenParams](h.t, req.Params)
+		h.mu.Lock()
+		pn := &hostPane{view: ext.ViewID(len(h.panes) + 1), params: p, text: p.Component.Text}
+		h.panes = append(h.panes, pn)
+		h.mu.Unlock()
+		_ = reply(ext.PaneOpenResult{View: pn.view, Placement: ext.PaneSplit}, nil)
+	case ext.MethodEditorState:
+		h.mu.Lock()
+		st, hook := h.state, h.stateHook
+		h.stateHook = nil
+		for id, b := range h.bufs {
+			st.Buffers = append(st.Buffers, ext.BufferInfo{Buffer: id, Path: b.path, FileType: "go", Version: b.version, Modified: b.version > 1})
+		}
+		h.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+		_ = reply(st, nil)
 	default:
 		_ = reply(nil, &rpc.Error{Code: rpc.CodeMethodNotFound, Message: req.Method})
 	}
@@ -408,10 +462,91 @@ func (h *host) prompt(o map[string]any) {
 	}
 }
 
+// outputText は、開いた順に並べた、ペインの出力の中身である。
 func (h *host) outputText() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.output.String()
+	var sb strings.Builder
+	for _, p := range h.panes {
+		sb.WriteString(p.text)
+	}
+	return sb.String()
+}
+
+// pane は、i 番目に開いたペインの写しを返す。開いていなければ、開くまで待つ。
+func (h *host) pane(i int) hostPane {
+	h.t.Helper()
+	h.waitFor(func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return len(h.panes) > i
+	})
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return *h.panes[i]
+}
+
+// paneCount は、これまでに開いたペインの数である。
+func (h *host) paneCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.panes)
+}
+
+// closePane は、利用者が i 番目のペインを閉じた役をする。
+func (h *host) closePane(i int) {
+	h.t.Helper()
+	h.mu.Lock()
+	h.panes[i].closed = true
+	v := h.panes[i].view
+	h.mu.Unlock()
+	if err := h.conn.Notify(ext.MethodViewClosed, ext.ViewClosedParams{View: v}); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// submit は、利用者が最初のペインの入力の行で text を送った役をする。
+func (h *host) submit(text string) {
+	h.t.Helper()
+	if err := h.conn.Notify(ext.MethodViewSelect, ext.ViewSelectParams{View: h.pane(0).view, Item: text}); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// selectRange は、バッファ 1 で範囲 rs を mode で選んだ状態にする。
+func (h *host) selectRange(mode ext.Mode, rs ...ext.Range) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.state.Buffer, h.state.Mode, h.state.Selections = 1, mode, rs
+	if len(rs) > 0 {
+		h.state.Cursor = rs[0].Start
+	}
+}
+
+// ask は、acp.ask を呼び、出た input/ask を返す。
+func (h *host) ask() ext.InputAskParams {
+	h.t.Helper()
+	if res := h.exec(cmdAsk, nil); !res.OK {
+		h.t.Fatalf("%s: ok = false; messages = %v", cmdAsk, h.messages())
+	}
+	select {
+	case p := <-h.inputs:
+		return p
+	case <-time.After(testTimeout):
+		h.t.Fatalf("input/ask did not arrive; messages = %v", h.messages())
+		return ext.InputAskParams{}
+	}
+}
+
+// question は、選んだ範囲について、fakeagent の操作 o を質問として送る。
+func (h *host) question(o map[string]any) {
+	h.t.Helper()
+	text, err := json.Marshal(o)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.ask()
+	h.inputAnswers <- ext.InputAskResult{Value: string(text)}
 }
 
 func (h *host) messages() []ext.MessageShowParams {
@@ -420,7 +555,7 @@ func (h *host) messages() []ext.MessageShowParams {
 	return append([]ext.MessageShowParams(nil), h.msgs...)
 }
 
-// waitOutput は、acp の欄の内容が text を含むまで待ち、その時点の内容を返す。
+// waitOutput は、ペインの出力の中身が text を含むまで待ち、その時点の内容を返す。
 func (h *host) waitOutput(text string) string {
 	h.t.Helper()
 	deadline := time.Now().Add(testTimeout)
@@ -447,13 +582,13 @@ func (h *host) waitFor(cond func() bool) {
 	h.t.Fatal("the condition did not hold before the timeout")
 }
 
-// waitIdle は、処理中のプロンプトが無くなるまで待つ。
+// waitIdle は、処理中のプロンプトと質問と、質問の入力の待ちが無くなるまで待つ。
 func (h *host) waitIdle() {
 	h.t.Helper()
 	h.waitFor(func() bool {
 		h.c.mu.Lock()
 		defer h.c.mu.Unlock()
-		return h.c.turn == nil
+		return h.c.work.turn == nil && h.c.question.turn == nil && !h.c.asking
 	})
 }
 

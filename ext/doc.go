@@ -218,4 +218,6 @@ package ext
 // 古い本体では Help を付けない。古い本体は Keywords を送らないので、古い本体の一覧は語と説明だけで絞り込む。
 // 0.49.0 で、本体の操作に、止まっている間に式を評価する OpDebugEvaluate と、式をウォッチ式に足す OpDebugWatch を足した
 // （#814。FR-481〜FR-483。provider.go）。古い本体は、宣言ファイルの provides のこれらを知らない操作として警告にして無視する。
-const APIVersion = "0.49.0"
+// 0.50.0 で、宣言ファイルの contributes.commands の項目に、既定のキーを効かせるモードの列 Contribution.Modes を足した（#822。FR-497）。
+// 古い本体は読まずに捨て、キーをノーマルモードだけで効かせる。拡張機能は、版を比べずに書いてよい。
+const APIVersion = "0.50.0"

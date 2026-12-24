@@ -305,8 +305,9 @@ func TestSuspendKeepsExtensionInPTY(t *testing.T) {
 	mark := len(p.out.String())
 	p.write(t, shellQuoteArgs([]string{os.Args[0], filepath.Join(t.TempDir(), "a.txt")})+"\n")
 	p.waitEditor(t, mark, "a.txt")
-	p.write(t, `:output|acp.prompt {"op":"hello"}`+"\r")
-	p.out.WaitForString(t, "world.")
+	p.write(t, `:acp.prompt {"op":"hello"}`+"\r")
+	p.waitScreen(t, "[end_turn]")
+	p.closeReplyPopup(t)
 	ext := extensionPIDs(t, p.cmd.Process.Pid)
 	if len(ext) == 0 {
 		t.Fatal("拡張機能のプロセスが無い")
@@ -327,7 +328,8 @@ func TestSuspendKeepsExtensionInPTY(t *testing.T) {
 	p.write(t, `:acp.prompt {"op":"permission"}`+"\r")
 	p.waitScreen(t, "エージェントが権限を求めている")
 	p.write(t, "1")
-	p.waitScreen(t, `"optionId":"allow-once"`) // 問いの文と同じ行に出る
+	p.waitScreen(t, `"optionId":"allow-once"`)
+	p.closeReplyPopup(t)
 	p.write(t, ":q\r")
 	p.out.WaitFor(t, "エディタの終わり", func(out string) bool {
 		return strings.LastIndex(out, "\x1b[?1049l") > strings.LastIndex(out, "\x1b[?1049h")

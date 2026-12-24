@@ -2,13 +2,17 @@
   "id": "acp",
   "command": "./vi-imitation-ext-acp",
   "activation": [
+    { "on": "command", "id": "acp.ask" },
     { "on": "command", "id": "acp.prompt" },
-    { "on": "command", "id": "acp.cancel" }
+    { "on": "command", "id": "acp.cancel" },
+    { "on": "command", "id": "acp.show" }
   ],
   "contributes": {
     "commands": [
+      { "id": "acp.ask", "keys": "<Leader>k", "modes": ["visual"], "description": "選んだ範囲についてエージェントに質問する（読み取りだけ）" },
       { "id": "acp.prompt", "description": "エージェントにプロンプトを送る（:acp.prompt <プロンプト>）" },
-      { "id": "acp.cancel", "description": "処理中のプロンプトを取り消す" }
+      { "id": "acp.cancel", "description": "処理中のプロンプトと質問を取り消す" },
+      { "id": "acp.show", "description": "閉じた返答のペインを開き直す" }
     ]
   }
 }

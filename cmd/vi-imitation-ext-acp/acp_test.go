@@ -14,10 +14,10 @@ import (
 )
 
 // TestPromptUpdates は、プロンプトを送ると、エージェントを起動してセッションを作り、session/update の更新を
-// acp の欄へ書き足すことを確かめる。本文の塊はそのまま、tool_call、tool_call_update、plan は 1 行の要約になり、
+// 返答のペインへ書き足すことを確かめる。本文の塊はそのまま、tool_call、tool_call_update、plan は 1 行の要約になり、
 // 表示しない種類（agent_thought_chunk）は書かない。
 //
-// req: FR-34
+// req: FR-34, FR-111
 func TestPromptUpdates(t *testing.T) {
 	h := newHost(t, fakeSettings(), nil)
 	h.prompt(map[string]any{"op": "hello"})
@@ -32,6 +32,9 @@ Bye.
 `
 	if out != want {
 		t.Errorf("output =\n%s\nwant\n%s", out, want)
+	}
+	if p := h.pane(0).params; p.Component.Kind != ext.ViewConsole || p.Component.Prompt != "> " || p.Focus {
+		t.Errorf("pane/open = %+v, want a console without focus", p)
 	}
 }
 
@@ -122,7 +125,7 @@ func TestProtocolVersionMismatch(t *testing.T) {
 	h.waitMessage("ACP の版 2")
 	h.waitIdle()
 	h.c.mu.Lock()
-	ag := h.c.agent
+	ag := h.c.work.agent
 	h.c.mu.Unlock()
 	if ag != nil {
 		t.Error("the agent remains after initialize failed")
@@ -163,7 +166,7 @@ func TestPermission(t *testing.T) {
 }
 
 // TestCancelDuringPermission は、acp.cancel で、session/cancel を送り、応答を待っている権限の確認を取り下げて cancelled を返し、
-// エージェントの cancelled の stopReason を欄へ書くことを確かめる（ACP の Prompt Turn の Cancellation）。
+// エージェントの cancelled の stopReason をペインへ書くことを確かめる（ACP の Prompt Turn の Cancellation）。
 //
 // req: FR-34
 func TestCancelDuringPermission(t *testing.T) {
@@ -278,12 +281,15 @@ func TestWriteInvalidUTF8(t *testing.T) {
 	assertFile(t, path, "a\xffb\n")
 }
 
-func waitSession(t *testing.T, h *host) {
+func waitSession(t *testing.T, h *host) { waitSessionOf(t, h, h.c.work) }
+
+// waitSessionOf は、会話 cv のセッションができるまで待つ。
+func waitSessionOf(t *testing.T, h *host, cv *conversation) {
 	t.Helper()
 	h.waitFor(func() bool {
 		h.c.mu.Lock()
 		defer h.c.mu.Unlock()
-		return h.c.agent != nil && h.c.agent.sessionID != ""
+		return cv.agent != nil && cv.agent.sessionID != ""
 	})
 }
 

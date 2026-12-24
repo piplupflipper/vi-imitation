@@ -844,19 +844,6 @@ JSON の文字列である。
 後で知らせるときは、"client/" で始まらない識別子にする。
 
 
-#### `Mode`
-
-JSON の文字列である。
-
-本体のモードの名前である。
-
-- `"normal"`（ModeNormal）
-- `"insert"`（ModeInsert）
-- `"visual"`（ModeVisual）
-- `"visualLine"`（ModeVisualLine）
-- `"visualBlock"`（ModeVisualBlock）
-- `"commandLine"`（ModeCommandLine）
-
 #### `BandSetParams`
 
 band/set の params である。

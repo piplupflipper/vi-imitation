@@ -55,11 +55,26 @@ func writeConfig(t *testing.T, xdg, text string) {
 	}
 }
 
-// TestOutputPaneInPTY は、ACP の拡張機能とテスト用のエージェントを実際に起動し、
-// :output で開いた出力の欄に、エージェントの応答が出ることを確かめる（基本設計 6.5、6.7）。
+// closeReplyPopup は、ACP の返答のポップアップ（端末多重化ソフトの外で、ペインに代えて中央に出すもの）を閉じる。
+// 入力の行のインサートモードを抜けてから、もう一度 <Esc> を打つ。
+func (p *editorProc) closeReplyPopup(t *testing.T) {
+	t.Helper()
+	const name = "[入力]" // ポップアップの入力の行にいる間、ステータス行に出る名前
+	p.waitScreen(t, "INSERT  "+name)
+	p.write(t, "\x1b")
+	p.waitScreen(t, "NORMAL  "+name)
+	p.write(t, "\x1b")
+	p.out.WaitFor(t, "返答のポップアップが閉じること", func(out string) bool {
+		v := editorScreen(out)
+		return v != nil && !screenHas(name)(v)
+	})
+}
+
+// TestReplyPaneInPTY は、ACP の拡張機能とテスト用のエージェントを実際に起動し、
+// 端末多重化ソフトの外で、エージェントの応答が中央のポップアップに出ることを確かめる（基本設計 6.5）。
 //
-// req: FR-34
-func TestOutputPaneInPTY(t *testing.T) {
+// req: FR-34, FR-111, FR-123
+func TestReplyPaneInPTY(t *testing.T) {
 	xdg := t.TempDir()
 	installExtension(t, xdg, "acp")
 	agent := filepath.Join(t.TempDir(), "fakeagent")
@@ -68,15 +83,10 @@ func TestOutputPaneInPTY(t *testing.T) {
 	p := startEditorIn(t, xdg, nil, filepath.Join(t.TempDir(), "a.txt"))
 	before := ptytest.Termios(t, p.tty)
 	p.out.WaitForString(t, "a.txt")
-	p.write(t, `:output|acp.prompt {"op":"hello"}`+"\r")
-	// 端末への出力は前の画面との差分なので、空白を飛ばした語ごとに、カーソルの移動（CUP）を挟んで出る。
-	// 欄の名前の行（24 行の画面の 23 行目）は、まだ出力が無い "(まだ出力はありません)" から、書き足された欄の "acp" に変わる。
-	// ただし、欄を開いた後の最初の描画の前にエージェントの出力が届くと、"(まだ出力はありません)" の画面は描かれず、
-	// 23 行目は前のステータス行から " [出力] acp" に一度に変わる（CI の run 44330184190 で起きた）。どちらの出力も受け付ける。
-	p.out.WaitForString(t, "[出力]")
-	p.out.WaitFor(t, "acp の欄の名前", func(out string) bool { return outputTitleRe.MatchString(out) })
-	p.out.WaitForString(t, "Hello,")
-	p.out.WaitForString(t, "world.")
+	p.write(t, `:acp.prompt {"op":"hello"}`+"\r")
+	p.waitScreen(t, "Hello, world.")
+	p.waitScreen(t, "[end_turn]")
+	p.closeReplyPopup(t)
 	p.write(t, ":q\r")
 	if err := p.wait(t); err != nil {
 		t.Fatalf("エディタの終了 = %v。出力: %q", err, p.out.String())
@@ -98,7 +108,7 @@ func TestChoiceInPTY(t *testing.T) {
 	p := startEditorIn(t, xdg, nil, filepath.Join(t.TempDir(), "a.txt"))
 	before := ptytest.Termios(t, p.tty)
 	p.out.WaitForString(t, "a.txt")
-	p.write(t, `:output|acp.prompt {"op":"permission"}`+"\r")
+	p.write(t, `:acp.prompt {"op":"permission"}`+"\r")
 	// 24 行の画面の下から、問いの文（21 行目）、選択肢（22、23 行目）、選び方の案内（24 行目）の順に出る。
 	for _, re := range choiceRowRes {
 		p.out.WaitFor(t, re.String(), func(out string) bool { return re.MatchString(out) })
@@ -107,6 +117,7 @@ func TestChoiceInPTY(t *testing.T) {
 	p.waitScreen(t, `"optionId":"allow-once"`)
 	// 答えを受け付けたことを、メッセージの行に 1 行で出す（#151）。
 	p.waitScreen(t, "問いに「Allow once」と答えました")
+	p.closeReplyPopup(t)
 	p.write(t, ":q\r")
 	if err := p.wait(t); err != nil {
 		t.Fatalf("エディタの終了 = %v。出力: %q", err, p.out.String())
@@ -126,9 +137,6 @@ var choiceRowRes = []*regexp.Regexp{
 }
 
 var (
-	// outputTitleRe は、欄の名前の行の " [出力] " の後（23 行目の 9 列目）に "acp" を描いた出力に一致する。色を付ける列（SGR）が間に入ってよい。
-	// 差分で 9 列目だけを書き直した形（CUP の 23;9H の後）と、行を " [出力] " から書いた形の両方に一致する。
-	outputTitleRe = regexp.MustCompile(`(\x1b\[23;9H|\x1b\[23;1H(\x1b\[[0-9;]*m)* \[出力\] )(\x1b\[[0-9;]*m)*acp`)
 	// signRe は、バッファの 1 行目（タブの行の下の 2 行目。CUP の 2;1H）の先頭に、印の列の "B" と空白に続いてバッファの行が描かれた出力に一致する。
 	signRe = regexp.MustCompile(`\x1b\[2;1H(\x1b\[[0-9;]*m)*B (\x1b\[[0-9;]*m)*package`)
 	// firstLineRe は、1 行目の先頭（CUP の 1;1H）に、バッファの 1 行目の "aaa" が描かれた出力に一致する。
