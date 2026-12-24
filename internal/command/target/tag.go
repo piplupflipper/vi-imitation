@@ -32,6 +32,8 @@ type tagToken struct {
 	kind tagKind
 	// whole は < から > までの、label は名前の範囲である。読み取れない開始タグ（tagBroken）の whole は、< の位置の空の範囲である。
 	whole, label buffer.Range
+	// inner は、開始タグの属性の {…} のうち、tagScanner.at を含むものの中である。無ければ nil である。
+	inner *buffer.Range
 }
 
 // tagKind は、tagToken の種類である。
@@ -65,21 +67,23 @@ const maxTagWaste = 1 << 20
 type tagScanner struct {
 	b       *buffer.Buffer
 	pos, to buffer.Position // 次に読む位置と、範囲の終わり
+	// at は、囲みを探す位置である。開始タグの属性の {…} が at を含めば、tagToken.inner に入れる。
+	at buffer.Position
 	// noCommentEnd は、この先に --> が無いことが分かっているかである。
 	noCommentEnd bool
 	// waste は、読み取れないと分かるまでに、あと何バイトを読んでよいかである（初めは maxTagWaste）。
 	waste int
 	// read は、タグとコメントの中として読んだバイト数の合計である。
 	read int
-	// missing は、閉じが無いと分かっている位置を、記号ごとに持つ。? と % は、その位置から後ろに ?> と %> が無いことを、
+	// missing は、閉じの文字列ごとに、閉じが無いと分かっている位置を持つ。?> などは、その位置から後ろに無いことを、
 	// 引用符は、その位置から行末までに、\ で逃がしていない同じ引用符が無いこと（{…} の中の文字列）を表す。
 	// 同じ閉じを何度も探して、読む量が本文の大きさの 2 乗になることを防ぐ。
-	missing map[byte]buffer.Position
+	missing map[string]buffer.Position
 }
 
 // newTagScanner は、範囲 r を先頭から読む tagScanner を返す。
 func newTagScanner(b *buffer.Buffer, r buffer.Range) *tagScanner {
-	return &tagScanner{b: b, pos: r.Start, to: r.End, waste: maxTagWaste, missing: map[byte]buffer.Position{}}
+	return &tagScanner{b: b, pos: r.Start, to: r.End, waste: maxTagWaste, missing: map[string]buffer.Position{}}
 }
 
 // text は、行 l の、範囲の終わりまでのテキストを返す。
@@ -162,6 +166,7 @@ func (s *tagScanner) tag(start buffer.Position) tagToken {
 		return t
 	}
 	t.whole.End = buffer.Position{Line: r.line, Byte: r.i}
+	t.inner = r.inner
 	return t
 }
 
@@ -188,6 +193,8 @@ type tagReader struct {
 	text string // 行 line のテキスト
 	i    int    // 次に読む位置
 	read int
+	// inner は、属性の {…} のうち、tagScanner.at を含むものの中である（tagToken.inner）。
+	inner *buffer.Range
 }
 
 // next は、次のバイトを返す。行の終わりでは '\n' を返して次の行へ移る。範囲の終わりでは ok が false である。
@@ -237,9 +244,9 @@ func (r *tagReader) attributes() tagKind {
 	switch c, ok := r.next(); {
 	case !ok, tagSpace(c):
 		// 名前はここで終わっている。この後で > までを読み取れなければ、tagBroken である。
-	case c == '<' && r.atTemplate():
+	case c == '<' && r.templateEnd(c) != "":
 		// <div<?= $a ?>> は、名前のすぐ後に <?…?> を書いた開始タグである。
-		if !r.skipTemplate() {
+		if !r.skipTemplate(c) {
 			return tagBroken
 		}
 	case c == '>':
@@ -269,7 +276,7 @@ func (r *tagReader) attributes() tagKind {
 		case after && !tagSpace(c) && strings.IndexByte("/>{<", c) < 0:
 			return tagBroken
 		case c == '<':
-			if !r.atTemplate() || !r.skipTemplate() {
+			if !r.skipTemplate(c) {
 				return tagBroken
 			}
 			equal, value, slash = false, value || equal, false
@@ -287,8 +294,12 @@ func (r *tagReader) attributes() tagKind {
 			}
 			equal, slash, closed = false, false, true
 		case c == '{':
+			start := buffer.Position{Line: r.line, Byte: r.i}
 			if !r.skipBraces() {
 				return tagBroken
+			}
+			if end := (buffer.Position{Line: r.line, Byte: r.i - 1}); !r.s.at.Less(start) && r.s.at.Less(end) {
+				r.inner = &buffer.Range{Start: start, End: end}
 			}
 			equal, slash, closed = false, false, true
 		case equal:
@@ -299,28 +310,43 @@ func (r *tagReader) attributes() tagKind {
 	}
 }
 
-// atTemplate は、読んだばかりの < が <? か <% の始まりかを返す。
-func (r *tagReader) atTemplate() bool {
-	return r.i < len(r.text) && (r.text[r.i] == '?' || r.text[r.i] == '%')
+// templateEnd は、読んだばかりの文字 c（< か {）と次の文字が、テンプレートの始まり（<?、<%、{%、{{）なら、閉じの文字列を返す。
+// そうでなければ空を返す。
+func (r *tagReader) templateEnd(c byte) string {
+	if r.i >= len(r.text) {
+		return ""
+	}
+	switch string(c) + r.text[r.i:r.i+1] {
+	case "<?":
+		return "?>"
+	case "<%":
+		return "%>"
+	case "{%":
+		return "%}"
+	case "{{":
+		return "}}"
+	}
+	return ""
 }
 
-// skipTemplate は、atTemplate の位置から、対応する ?> か %> の直後まで進む。閉じが無ければ、進まずに false を返す。
-func (r *tagReader) skipTemplate() bool {
-	mark, from := r.text[r.i], buffer.Position{Line: r.line, Byte: r.i + 1}
-	if p, ok := r.s.missing[mark]; ok && !from.Less(p) {
+// skipTemplate は、読んだばかりの c がテンプレートの始まりなら（templateEnd）、閉じの直後まで進む。始まりでないか、閉じが無ければ、
+// 進まずに false を返す。
+func (r *tagReader) skipTemplate(c byte) bool {
+	end, from := r.templateEnd(c), buffer.Position{Line: r.line, Byte: r.i + 1}
+	if p, ok := r.s.missing[end]; end == "" || ok && !from.Less(p) {
 		return false
 	}
 	back := *r
 	r.i++
 	for r.s.waste >= 0 {
-		if n := strings.Index(r.text[r.i:], string(mark)+">"); n >= 0 {
-			r.i += n + 2
-			r.read += n + 2
+		if n := strings.Index(r.text[r.i:], end); n >= 0 {
+			r.i += n + len(end)
+			r.read += n + len(end)
 			return true
 		}
 		r.read += len(r.text) - r.i + 1
 		if !r.nextLine() {
-			r.s.missing[mark] = from
+			r.s.missing[end] = from
 			break
 		}
 	}
@@ -328,8 +354,8 @@ func (r *tagReader) skipTemplate() bool {
 	return false
 }
 
-// skipQuoted は、閉じの引用符 q の直後まで進む。無ければ false を返す。値の中の、閉じている <?…?> と <%…%> は、中に同じ引用符が
-// あっても読み飛ばす（class="<?php echo "a"; ?>"）。閉じていなければ、ただの文字とする。
+// skipQuoted は、閉じの引用符 q の直後まで進む。無ければ false を返す。値の中の、閉じている <?…?>、<%…%>、{%…%}、{{…}} は、
+// 中に同じ引用符があっても読み飛ばす（class="<?php echo "a"; ?>"、href="{% url "home" %}"）。閉じていなければ、ただの文字とする。
 //
 // 値が > を含み、閉じの直前（空白と改行を除く）が = のときも、false を返す。閉じ忘れた引用符が、後ろの属性の始まりの引用符と対になると、
 // 自分のタグの > と、後ろの属性の = を含んで、必ずこの形になる（title="a>word</div><a href="/p">）。
@@ -346,7 +372,7 @@ func (r *tagReader) skipQuoted(q byte) bool {
 	}
 	for r.s.waste >= 0 {
 		rest := r.text[r.i:]
-		n := strings.IndexAny(rest, string(q)+"<")
+		n := strings.IndexAny(rest, string(q)+"<{")
 		if n < 0 {
 			value(rest)
 			r.read += len(rest) + 1
@@ -361,10 +387,8 @@ func (r *tagReader) skipQuoted(q byte) bool {
 		if rest[n] == q {
 			return !angle || last != '='
 		}
-		last = '<'
-		if r.atTemplate() {
-			r.skipTemplate()
-		}
+		last = rest[n]
+		r.skipTemplate(rest[n])
 	}
 	return false
 }
@@ -375,7 +399,7 @@ func (r *tagReader) skipQuoted(q byte) bool {
 // 閉じが無かった位置より後ろの q は、どれも \ で逃がしたものなので、そこから探しても閉じは無い（missing）。
 func (r *tagReader) skipString(q byte) {
 	from := buffer.Position{Line: r.line, Byte: r.i}
-	if p, ok := r.s.missing[q]; ok && p.Line == from.Line && p.Byte <= from.Byte {
+	if p, ok := r.s.missing[string(q)]; ok && p.Line == from.Line && p.Byte <= from.Byte {
 		return
 	}
 	for i := r.i; i < len(r.text); i++ {
@@ -389,7 +413,7 @@ func (r *tagReader) skipString(q byte) {
 		}
 	}
 	r.read += len(r.text) - r.i
-	r.s.missing[q] = from
+	r.s.missing[string(q)] = from
 }
 
 // skipBraces は、読んだばかりの { に対応する } の直後まで進む。無ければ false を返す。
@@ -419,83 +443,122 @@ func (r *tagReader) skipBraces() bool {
 // 範囲を先頭から 1 回だけ読む。at より前では、名前ごとに閉じていない開始タグを覚え、at より後ろでは、名前ごとに対応する開始タグの無い
 // 終了タグを、要る分だけ読む。このため、相手の無いタグがいくつあっても、読む量は範囲の大きさに比例する。
 //
-// 間に同じ名前の読み取れない開始タグ（tagBroken）がある組と、その外側の同じ名前の組は返さない。at より前にあれば、それより前の開始タグの
-// どれも、組にすると間に挟むので捨てる。at より後ろにあれば、それより後ろの終了タグを使わない。
+// at が、コメントか、開始タグの属性の {…}（JSX の fallback={<b>x</b>} など）の中にあれば、先に、その中どうしの組を返す。
+//
+// 読み取れない開始タグ（tagBroken）があるときは、決められない組を返さない。
+//
+//   - 間に同じ名前の読み取れない開始タグがある組と、その外側の同じ名前の組は返さない
+//   - at より前に、閉じていない読み取れない開始タグがあり、対応する終了タグが at より後ろにあれば、at はその要素の中にある。
+//     それより前に始まる組は、名前が違っても返さない。中の要素でなく、外側の別の要素に働くことを防ぐためである。
+//     対応する終了タグが無ければ、文中の「<b && c」のような、タグでないものとみなす
 //
 // req: FR-491
 func enclosingTags(b *buffer.Buffer, at buffer.Position, r buffer.Range) iter.Seq[tagPair] {
-	return func(yield func(tagPair) bool) {
-		s := newTagScanner(b, r)
-		opens := map[string][]tagToken{}
-		t, ok := s.next()
-		for ; ok; t, ok = s.next() {
-			if at.Less(t.whole.Start) || t.kind == tagClosing && at.Less(t.whole.End) {
-				break // at より後ろのタグ。at の上の終了タグも、ここから数える
-			}
-			switch t.kind {
-			case tagNone, tagEmpty:
-			case tagComment:
-				if at.Less(t.whole.End) {
-					in := buffer.Range{Start: t.whole.Start, End: t.whole.End}
-					in.Start.Byte += len("<!--")
-					in.End.Byte -= len("-->")
-					for p := range enclosingTags(b, at, in) {
-						if !yield(p) {
-							return
-						}
-					}
-				}
-			case tagBroken:
-				delete(opens, t.name)
-			case tagClosing:
-				if n := len(opens[t.name]); n > 0 {
-					opens[t.name] = opens[t.name][:n-1]
-				}
-			case tagOpen:
-				opens[t.name] = append(opens[t.name], t)
-			}
+	return func(yield func(tagPair) bool) { visitEnclosingTags(b, at, r, yield) }
+}
+
+// openTag は、at より前の、閉じていない開始タグ 1 つである。
+type openTag struct {
+	tagToken
+	// depth は、同じ名前の、これより後ろにある、組にする開始タグの数である。at より後ろの、対応する開始タグの無い終了タグのうち、
+	// depth 番目（0 から）が、これの終了タグである。読み取れない開始タグでは、間に挟まる、組にしない開始タグ（dirty）を数えない。
+	// その分の終了タグがどちらのものかは決められないので、読み取れない要素の中にあるとみなす側に倒す。
+	depth int
+}
+
+// visitEnclosingTags は、enclosingTags の組を yield に渡す。外側を探すのをやめるとき（yield が false を返したか、at が読み取れない
+// 開始タグの要素の中にあるとき）に false を返す。
+func visitEnclosingTags(b *buffer.Buffer, at buffer.Position, r buffer.Range, yield func(tagPair) bool) bool {
+	s := newTagScanner(b, r)
+	s.at = at
+	// opens は、閉じていない開始タグ（読み取れないものを含む）を、名前ごとに先頭から並べたものである。そのうち始めの dirty 個は、
+	// 後ろに同じ名前の読み取れない開始タグが出たので、組にしない。
+	opens, dirty := map[string][]tagToken{}, map[string]int{}
+	t, ok := s.next()
+	for ; ok; t, ok = s.next() {
+		if at.Less(t.whole.Start) || t.kind == tagClosing && at.Less(t.whole.End) {
+			break // at より後ろのタグ。at の上の終了タグも、ここから数える
 		}
-		var before []tagToken
-		for _, ts := range opens {
-			before = append(before, ts...)
+		if t.kind == tagComment && at.Less(t.whole.End) {
+			in := buffer.Range{Start: t.whole.Start, End: t.whole.End}
+			in.Start.Byte += len("<!--")
+			in.End.Byte -= len("-->")
+			t.inner = &in
 		}
-		slices.SortFunc(before, func(x, y tagToken) int {
-			if x.whole.Start.Less(y.whole.Start) {
-				return 1
+		if t.inner != nil && !visitEnclosingTags(b, at, *t.inner, yield) {
+			return false
+		}
+		switch t.kind {
+		case tagNone, tagComment, tagEmpty:
+		case tagClosing:
+			if n := len(opens[t.name]); n > 0 {
+				opens[t.name] = opens[t.name][:n-1]
+				dirty[t.name] = min(dirty[t.name], n-1)
 			}
-			return -1
-		})
-		depth, used, closes := map[string]int{}, map[string]int{}, map[string][]tagToken{}
-		broken := map[string]bool{} // 後ろに、読み取れない開始タグが出た名前
-		for _, o := range before {
-			for ; ok && len(closes[o.name]) <= used[o.name] && !broken[o.name]; t, ok = s.next() {
-				if len(opens[t.name]) == 0 || broken[t.name] {
-					continue
-				}
-				switch t.kind {
-				case tagNone, tagComment, tagEmpty:
-				case tagBroken:
-					broken[t.name] = true
-				case tagOpen:
-					depth[t.name]++
-				case tagClosing:
-					if depth[t.name] > 0 {
-						depth[t.name]--
-					} else {
-						closes[t.name] = append(closes[t.name], t)
-					}
-				}
+		case tagOpen, tagBroken:
+			if t.kind == tagBroken {
+				dirty[t.name] = len(opens[t.name])
 			}
-			n := used[o.name]
-			if n >= len(closes[o.name]) {
-				continue // 終了タグが無いか、決められない
+			opens[t.name] = append(opens[t.name], t)
+		}
+	}
+	var before []openTag
+	for name, ts := range opens {
+		clean := 0 // 組にする開始タグの数
+		for i, o := range slices.Backward(ts) {
+			if o.kind == tagBroken {
+				before = append(before, openTag{o, clean})
+				break // これより前のものは、これが要素なら外側で、要素でなければ、終了タグが足りない
 			}
-			used[o.name]++
-			if !yield(tagPair{open: o, closing: closes[o.name][n]}) {
-				return
+			if i >= dirty[name] {
+				before = append(before, openTag{o, clean})
+				clean++
 			}
 		}
 	}
+	slices.SortFunc(before, func(x, y openTag) int {
+		if x.whole.Start.Less(y.whole.Start) {
+			return 1
+		}
+		return -1
+	})
+	nested, closes := map[string]int{}, map[string][]tagToken{}
+	limit := map[string]int{} // 後ろに読み取れない開始タグが出た名前の、それより前にあった終了タグの数
+	for _, o := range before {
+		n, limited := limit[o.name]
+		for ; ok && len(closes[o.name]) <= o.depth && (!limited || o.kind == tagBroken); t, ok = s.next() {
+			if len(opens[t.name]) == 0 {
+				continue
+			}
+			switch t.kind {
+			case tagNone, tagComment, tagEmpty:
+			case tagBroken:
+				if _, ok := limit[t.name]; !ok {
+					limit[t.name] = len(closes[t.name])
+				}
+				n, limited = limit[o.name]
+			case tagOpen:
+				nested[t.name]++
+			case tagClosing:
+				if nested[t.name] > 0 {
+					nested[t.name]--
+				} else {
+					closes[t.name] = append(closes[t.name], t)
+				}
+			}
+		}
+		found := len(closes[o.name]) > o.depth
+		switch {
+		case o.kind == tagBroken && found:
+			return false
+		case o.kind == tagBroken, !found, limited && o.depth >= n:
+			continue // 終了タグが無いか、決められない
+		}
+		if !yield(tagPair{open: o.tagToken, closing: closes[o.name][o.depth]}) {
+			return false
+		}
+	}
+	return true
 }
 
 // tagSurrounds は、タグの囲みを探す（囲みの文字の t と T）。

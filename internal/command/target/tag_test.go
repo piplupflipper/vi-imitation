@@ -92,16 +92,74 @@ type tagTree struct {
 	quoted    bool // 閉じていない引用符を使ったか。2 つ目は 1 つ目の閉じになるので、1 つの本文で 1 回だけ使う
 }
 
-// treePair は正しい組の始まりと終わり、treeName は読み取れない < の位置と名前である。
+// treePair は正しい組の始まり、終了タグの始まり、終わり、treeName は読み取れない < の位置と名前である。
 type treePair struct {
-	name       string
-	start, end int
-	readable   bool
+	name                string
+	start, closing, end int
+	readable            bool
 }
 
 type treeName struct {
 	name string
 	at   int
+}
+
+// inside は、位置 at が、i 番目の読み取れない < の要素の中にあると読めるかを返す。その < が at より前にあって、at までに閉じておらず、
+// at より後ろの、対応する開始タグの無い終了タグが、組を決められる開始タグ（at より前の最後の読み取れない < より後ろのもの）の数より多い
+// ことである。< ごとに、同じ名前の開始タグと終了タグを数え直す。
+func (d *tagTree) inside(i, at int) bool {
+	b := d.broken[i]
+	if b.at > at {
+		return false
+	}
+	last := b.at
+	type mark struct{ at, step int }
+	var before, after []mark
+	for _, n := range d.broken {
+		if n.name == b.name && b.at <= n.at && n.at <= at {
+			last = max(last, n.at)
+			before = append(before, mark{n.at, 1})
+		}
+	}
+	paired := 0
+	for _, p := range d.pairs {
+		if p.name != b.name {
+			continue
+		}
+		if p.readable && p.start > b.at {
+			if p.start <= at {
+				before = append(before, mark{p.start, 1})
+			} else {
+				after = append(after, mark{p.start, 1})
+			}
+		}
+		switch {
+		case p.end > at:
+			after = append(after, mark{p.closing, -1}) // at の上の終了タグも、at より後ろとして数える
+			if p.readable && last < p.start && p.start <= at {
+				paired++
+			}
+		case p.closing > b.at:
+			before = append(before, mark{p.closing, -1})
+		}
+	}
+	byPlace := func(x, y mark) int { return x.at - y.at }
+	slices.SortFunc(before, byPlace)
+	slices.SortFunc(after, byPlace)
+	level, rest := 0, 0
+	for _, m := range before {
+		if level += m.step; level == 0 {
+			return false // at までに閉じている
+		}
+	}
+	level = 0
+	for _, m := range after {
+		if level += m.step; level < 0 {
+			level = 0
+			rest++
+		}
+	}
+	return rest > paired
 }
 
 func (d *tagTree) pick(s ...string) string { return s[d.r.IntN(len(s))] }
@@ -143,6 +201,7 @@ func (d *tagTree) node(depth int) {
 		}
 		d.sb.WriteString("<" + p.name + form)
 		d.node(depth - 1)
+		p.closing = d.sb.Len()
 		d.sb.WriteString("</" + p.name + d.pick(">", " >", "\n>"))
 		p.end = d.sb.Len()
 		d.pairs = append(d.pairs, p)
@@ -151,7 +210,8 @@ func (d *tagTree) node(depth int) {
 }
 
 // 開始タグのいくつかを読み取れない形に替え、タグでない「<名前 && …」を混ぜても、選ぶ組は、作ったときの正しい組だけである。
-// 間に同じ名前の読み取れない開始タグが無い組は、すべて選べる。
+// 位置が、読み取れない形に替えた要素の中にあれば、その要素の内側の組だけを選ぶ（外側の別の要素を選ばない）。
+// 間に同じ名前の読み取れない開始タグが無く、読み取れない要素の外側でもない組は、すべて選べる。
 //
 // req: FR-491
 func TestEnclosingTagsBroken(t *testing.T) {
@@ -178,11 +238,20 @@ func TestEnclosingTagsBroken(t *testing.T) {
 				o, c := p.open.whole.Start, p.closing.whole.End
 				got = append(got, [2]int{starts[o.Line] + o.Byte, starts[c.Line] + c.Byte})
 			}
+			from := -1 // これより前に始まる組は、読み取れない要素の外側なので選ばない
+			for i, n := range d.broken {
+				if d.inside(i, at) {
+					from = max(from, n.at)
+				}
+			}
 			for _, p := range d.pairs {
 				if at < p.start || p.end <= at {
 					continue
 				}
-				if !p.readable || slices.ContainsFunc(d.broken, func(n treeName) bool { return n.name == p.name && p.start < n.at && n.at < p.end }) {
+				if !p.readable && slices.ContainsFunc(got, func(g [2]int) bool { return g[0] < p.start }) {
+					t.Fatalf("%q の %d: 読み取れない %d の要素の外側の組 %v を選んだ", text, at, p.start, got)
+				}
+				if p.start < from || !p.readable || slices.ContainsFunc(d.broken, func(n treeName) bool { return n.name == p.name && p.start < n.at && n.at < p.end }) {
 					refused++
 					continue
 				}
@@ -197,6 +266,78 @@ func TestEnclosingTagsBroken(t *testing.T) {
 	}
 	if found == 0 || refused == 0 {
 		t.Errorf("選べる組 %d, 選ばない組 %d", found, refused)
+	}
+}
+
+// 属性の {…} の中に要素を書いた本文では、位置を含む要素を、属性の中のものから、内側から順に全部選ぶ。
+//
+// req: FR-491
+func TestEnclosingTagsInAttributes(t *testing.T) {
+	r := rand.New(rand.NewPCG(819, 4)) //nolint:gosec // 再現できる乱数でよい
+	pick := func(s ...string) string { return s[r.IntN(len(s))] }
+	inner := 0
+	for range 1500 {
+		var sb strings.Builder
+		var pairs [][2]int
+		attr := 0 // 属性の {…} の深さ
+		var node func(depth int)
+		node = func(depth int) {
+			sb.WriteString(pick("a", " b ", "\n", "x > y ", "'}' ", "{c} ", "<br/>", "() => "))
+			for range r.IntN(3) {
+				if depth == 0 {
+					return
+				}
+				start, name := sb.Len(), pick("p", "b", "Foo")
+				sb.WriteString("<" + name + pick("", " x='>'", " y={a > b}"))
+				if r.IntN(3) == 0 {
+					sb.WriteString(" z={")
+					attr++
+					node(depth - 1)
+					attr--
+					sb.WriteString("}")
+				}
+				if r.IntN(5) == 0 {
+					sb.WriteString(" />")
+					continue
+				}
+				sb.WriteString(">")
+				node(depth - 1)
+				sb.WriteString("</" + name + ">")
+				pairs = append(pairs, [2]int{start, sb.Len()})
+				if attr > 0 {
+					inner++
+				}
+			}
+		}
+		node(4)
+		text := sb.String()
+		b := buffer.New(text + "\n")
+		pos, offset := buffer.Position{}, map[buffer.Position]int{}
+		at := make([]buffer.Position, len(text)+1)
+		for i := range len(text) + 1 {
+			at[i], offset[pos] = pos, i
+			if pos.Byte++; i < len(text) && text[i] == '\n' {
+				pos = buffer.Position{Line: pos.Line + 1}
+			}
+		}
+		for i := range text {
+			var got, want [][2]int
+			for p := range enclosingTags(b, at[i], allLines(b).whole(b)) {
+				got = append(got, [2]int{offset[p.open.whole.Start], offset[p.closing.whole.End]})
+			}
+			for _, p := range pairs {
+				if p[0] <= i && i < p[1] {
+					want = append(want, p)
+				}
+			}
+			slices.SortFunc(want, func(x, y [2]int) int { return y[0] - x[0] })
+			if !slices.Equal(got, want) {
+				t.Fatalf("%q の %d = %v, want %v", text, i, got, want)
+			}
+		}
+	}
+	if inner == 0 {
+		t.Error("属性の中の要素が無い")
 	}
 }
 
@@ -299,7 +440,7 @@ func TestEnclosingTagsTorn(t *testing.T) {
 func TestTagScanIsLinear(t *testing.T) {
 	const size, waste = 1 << 16, 1 << 12
 	for _, piece := range []string{
-		"<a ", "<a>", "</a>", "<a {", "<a x={ ", `<a x="`, `<a x='"`, `<a x="' `, "<!--", "<a x='<b y=\" {", "</a ", "<a\n", "<a {\n", "{<a x=\"}", "<a <? ", "<a x=<% ", "<a <?a?> ",
+		"<a ", "<a>", "</a>", "<a {", "<a x={ ", `<a x="`, `<a x='"`, `<a x="' `, "<!--", "<a x='<b y=\" {", "</a ", "<a\n", "<a {\n", "{<a x=\"}", "<a <? ", "<a x=<% ", "<a <?a?> ", "<a x=\"{{ ", "<a x=\"{%\"> ", "<a x=\"{{ {%\">\n",
 		`<a x="<? `, `<a x="<?"> `, `<a x="<% <?" y='<%'> `, "<a x=\"<?\">\n", `<a {" `, `<a {'"`, `<a {\"}> `, `<a {\'\"}>`, "<a {\\`\\\"}>\n", `<a {"\"'} `, "{\"'`",
 	} {
 		b := buffer.New(strings.Repeat(piece, size/len(piece)) + "\n")

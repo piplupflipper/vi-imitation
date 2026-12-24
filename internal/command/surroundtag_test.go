@@ -361,6 +361,41 @@ var brokenTagCases = []surroundCase{
 	{"<p title=\"<?= $a > 1 ?> b=\">wo|rd</p>", "sdt", "word", "0:0"},
 	{"<p title=\"a > b <?= $a = ?>\">wo|rd</p>", "sdt", "word", "0:0"},
 	{"<p title=\"a >= <\">wo|rd</p>", "sdt", "word", "0:0"},
+	// 読み取れない開始タグの要素の中では、名前の違う外側のタグにも働かない。中の、読み取れる組には働く。
+	{"<div>\n<p title=\"a>wo|rd</p>\n</div>", "sdt", "<div>\n<p title=\"a>word</p>\n</div>", "1:14"},
+	{"<div>\n<p title=\"a>wo|rd</p>\n</div>", "srttb<CR>", "<div>\n<p title=\"a>word</p>\n</div>", "1:14"},
+	{"<div>\n<p title=\"a>wo|rd</p>\n</div>", "dist", "<div>\n<p title=\"a>word</p>\n</div>", "1:14"},
+	{"<div>\n<p title=\"a>wo|rd</p>\n</div>", "sdb", "<div>\n<p title=\"a>word</p>\n</div>", "1:14"},
+	{"<div>\n<p title=\"a>(wo|rd)</p>\n</div>", "sdb", "<div>\n<p title=\"a>word</p>\n</div>", "1:12"},
+	{"<p title=\"a><b>wo|rd</b></p>", "sdt", "<p title=\"a>word</p>", "0:12"},
+	{"<div><p title=\"a><b>wo|rd</b></p></div>", "2sdt", "<div><p title=\"a><b>word</b></p></div>", "0:22"},
+	{"<div><!-- <p title=\"a>wo|rd</p> --></div>", "sdt", "<div><!-- <p title=\"a>word</p> --></div>", "0:24"},
+	{"<div><p a <b && c>wo|rd <p && x</p></div>", "sdt", "<div><p a <b && c>word <p && x</p></div>", "0:20"},
+	{"<div>if a <b && c wo|rd</div>", "sdt", "if a <b && c word", "0:0"},
+	{"<div>if a <b && c wo|rd <b>x</b></div>", "sdt", "if a <b && c word <b>x</b>", "0:0"},
+	{"<div><p title=\"a>x</p>wo|rd</div>", "sdt", "<p title=\"a>x</p>word", "0:0"},
+	{"<div><p title=\"a>x</p|></div>", "sdt", "<div><p title=\"a>x</p></div>", "0:21"},
+	// 引用符の値の中の {%…%} と {{…}}。
+	{"<ul>\n  <li><a href=\"{% url \"home\" %}\">wo|rd</a></li>\n</ul>", "sdt", "<ul>\n  <li>word</li>\n</ul>", "1:6"},
+	{"<div><p class=\"{{ if eq .A \"b\" }}on{{ end }}\">wo|rd</p></div>", "sdt", "<div>word</div>", "0:5"},
+	{"<div><p class=\"{% if a > \"b\" %}on{% endif %}\">wo|rd</p></div>", "sdt", "<div>word</div>", "0:5"},
+	{"<div><p class=\"{{ a > b= }}\">wo|rd</p></div>", "sdt", "<div>word</div>", "0:5"},
+	{"<div><p class=\"{{ a {% b {\">wo|rd</p></div>", "sdt", "<div>word</div>", "0:5"},
+	// 属性の {…} の中の要素は、そのタグの組より先に選ぶ。
+	{gateDoc, "sdt", "<Gate ok={a} fallback={word}>\n  <p>x</p>\n</Gate>", "0:23"},
+	{gateDoc, "2sdt", "  <p>x</p>", "0:2"},
+	{gateDoc, "dist", "<Gate ok={a} fallback={<b></b>}>\n  <p>x</p>\n</Gate>", "0:26"},
+	{gateDoc, "sdb", "<Gate ok={a} fallback={word}>\n  <p>x</p>\n</Gate>", "0:23"},
+	{"<Gate a={<b>x</b>|} c>word</Gate>", "sdt", "word", "0:0"},
+	{"<Gate a={<b>x</b>} c>wo|rd</Gate>", "sdt", "word", "0:0"},
+	{"<Gate a={<b>wo|rd</b>} c={d}>x</Gate>", "sdt", "<Gate a={word} c={d}>x</Gate>", "0:9"},
+	{"<Gate a={|<b>x</b>} />", "sdt", "<Gate a={x} />", "0:9"},
+	{"<Form><F render={({ field }) => (<I><span>wo|rd</span></I>)} /></Form>", "sdt", "<Form><F render={({ field }) => (<I>word</I>)} /></Form>", "0:36"},
+	{"<Form><F render={({ field }) => (<I><span>wo|rd</span></I>)} /></Form>", "2sdt", "<Form><F render={({ field }) => (<span>word</span>)} /></Form>", "0:33"},
+	{"<Form><F render={({ field }) => (<I><span>wo|rd</span></I>)} /></Form>", "3sdt", "<F render={({ field }) => (<I><span>word</span></I>)} />", "0:0"},
+	{"<A a={<B b={<i>wo|rd</i>}>x</B>}>y</A>", "sdt", "<A a={<B b={word}>x</B>}>y</A>", "0:12"},
+	{"<A a={<B b={<i>wo|rd</i>}>x</B>}>y</A>", "2sdt", "<A a={x}>y</A>", "0:6"},
+	{"<A a={<p t=\"x>wo|rd</p>}>y</A>", "sdt", "<A a={<p t=\"x>word</p>}>y</A>", "0:16"},
 	// 引用符の値と {…} の直後に続けられる文字。
 	{"<p a=\"x\" b='y'>wo|rd</p>", "sdt", "word", "0:0"},
 	{"<p a=\"x\"\nb='y'\n>wo|rd</p>", "sdt", "word", "0:0"},
@@ -419,7 +454,10 @@ var brokenTagCases = []surroundCase{
 // phpDoc は、WordPress のテンプレートの形の、属性の並びの中に <?php … ?> がある本文である。
 const phpDoc = "|<div class=\"wrap\">\n  <div <?php post_class(); ?>>\n    word\n  </div>\n  <p>x</p>\n</div>"
 
-// 読み取れない開始タグが間にある組は選ばない。
+// gateDoc は、属性の {…} の中に要素を書いた JSX の本文である。
+const gateDoc = "<Gate ok={a} fallback={<b>wo|rd</b>}>\n  <p>x</p>\n</Gate>"
+
+// 読み取れない開始タグが間にある組と、読み取れない開始タグの要素の外側の組は選ばない。
 //
 // req: FR-491
 func TestTagBroken(t *testing.T) { runSurroundCases(t, brokenTagCases) }
