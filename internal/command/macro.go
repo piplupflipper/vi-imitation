@@ -2,6 +2,7 @@ package command
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
@@ -387,11 +388,16 @@ func (s *State) recordDot(cmd editcmd.Command) {
 // （基本設計 6 章の冒頭）。また、キーで呼ぶ名前の変更は新しい名前を持たない（コマンドラインの :rename は Ex コマンドなので、もともと記録しない）。
 // このため、これらも記録しない（#203 のレビュー）。
 // 範囲を取る整形（gq{モーション}）はオペレーターで、Vim の gq と同じく繰り返す。
+// ビジュアルモードの式の評価とウォッチ式への追加（debug.evaluate と debug.watch。FR-482、FR-483）は、範囲を取るがテキストを変えないので、
+// ヤンクと同じく記録しない。
 //
 // req: FR-06
 func repeatable(cmd editcmd.Command) bool {
 	switch cmd.Kind {
 	case editcmd.KindOperator:
+		if cmd.Operator.Provider() && strings.HasPrefix(cmd.Operator.ID, "debug.") {
+			return false
+		}
 		return !isYank(cmd.Operator)
 	case editcmd.KindAction:
 		if cmd.Action.Provider() {

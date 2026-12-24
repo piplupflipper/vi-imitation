@@ -203,6 +203,11 @@ func (s *helpSource) addOps(e *Editor) {
 		if a.Provider {
 			ref.Extension = input.ProviderExtension
 		}
+		if n := len(s.ops); n > 0 && s.ops[n-1].id == a.ID {
+			// ビジュアルモードでは選んだ範囲を取る操作（debug.evaluate と debug.watch）は、モードを合わせて 1 つの語にする。
+			s.ops[n-1].modes |= a.Modes
+			continue
+		}
 		s.ops = append(s.ops, helpOp{id: a.ID, kind: bindingKindName(a.Kind), desc: a.Description, modes: a.Modes, keys: keys[ref]})
 	}
 	for _, x := range e.cfg.Extensions {

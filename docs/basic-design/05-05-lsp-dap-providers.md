@@ -20,7 +20,7 @@ nvim の作りを調べた結果（#177 の「参考」。nvim v0.12.5 の runti
 | 表示 | `hover` | テキストのバッファの部品のポップアップ |
 | 一覧 | `references`、`documentSymbols`、`workspaceSymbols` | 一覧の部品。選んだ項目へ移る |
 | 編集 | `format`、`rename`、`codeAction`、`completion` | 返ったトランザクションの適用（4.2）。`rename` は新しい名前をコマンドラインの引数（`:rename 新しい名前`）で受け取り、`codeAction` は一覧で選ばせる |
-| デバッグ | `breakpoint.toggle`、`breakpoint.conditional`、`breakpoint.clear`、`debug.continue`、`debug.pause`、`debug.terminate`、`debug.restart`、`debug.runLast`、`debug.stepOver`、`debug.stepIn`、`debug.stepOut`、`debug.toggleUI` | 印（`sign/set`）と停止位置への移動と、DAP のペイン（6.4） |
+| デバッグ | `breakpoint.toggle`、`breakpoint.conditional`、`breakpoint.clear`、`debug.continue`、`debug.pause`、`debug.terminate`、`debug.restart`、`debug.runLast`、`debug.stepOver`、`debug.stepIn`、`debug.stepOut`、`debug.toggleUI`、`debug.evaluate`、`debug.watch` | 印（`sign/set`）と停止位置への移動と、DAP のペイン（6.4）と、式の値のポップアップ（6.4 の「#814 の式の評価」） |
 
 診断は、段階 2 までと同じく `diagnostic/set` で受け取り、どの拡張機能が送ったかを問わずに本体が持つ（nvim の `vim.diagnostic` と同じ分け方）。
 診断の一覧（`<leader>le`、`<leader>lE`）と次と前の診断への移動（`<leader>lj`、`<leader>lk`）は、本体が持つ診断から作るので、提供者に問い合わせない。
@@ -45,12 +45,21 @@ nvim の作りを調べた結果（#177 の「参考」。nvim v0.12.5 の runti
 選ぶときのファイルの種類は、カーソルのあるバッファでなく、置く先のファイルの種類（開いていればバッファの種類、開いていなければ名前から決めた種類）である。
 新しい操作の名前は足していないので、`provides` もコマンドラインの操作の名前も変わらない。
 
+#814 で、止まっている間に式を評価する `debug.evaluate` と、式をウォッチ式に足す `debug.watch` を足した（拡張機能 API の版は 0.49.0。FR-481〜FR-483）。
+
+- 同じ ID を、ノーマルモードでは対象を取らない操作、ビジュアルモードではオペレーターとして登録する（`internal/input` の `providerKeys` の 2 行）。オペレーターにすると、選んだ範囲を `provider/invoke` の `range` で渡し、ノーマルモードへ戻る今の経路（`gq` と同じ）をそのまま使える。ノーマルモードのオペレーター（モーションを待つ）にはしない
+- 操作の ID の一覧（`input.Actions`）では、この 2 つだけが、種類の違う 2 件になる。モードが重ならないので、設定の `keymap` の `{ "action": "debug.evaluate" }` は、割り当てるモードで 1 つに決まる
+- 式は、`args` の `text`（`:debug.evaluate 式`）、`range` の範囲の文字列、`cursor` の位置の識別子の順に、あるものから提供者が取り出す
+- 範囲を取るがテキストを変えないので、ヤンクと同じくドットリピートに記録しない（`internal/command` の `repeatable`）。編集を禁止したバッファでも断らない
+- 選んだ範囲は、ほかのオペレーターと同じ規則で決まる。行単位の選択は両端の閉じた範囲の全体に広げ、文字単位の選択は、一部だけが掛かる閉じた範囲を開く（FR-469）
+- 古い本体（0.48.0 まで）は、`provides` のこの 2 つを知らない操作として警告にして無視する
+
 #203 で、次のとおり実装した。
 
 - 操作の名前は `ext.Operation` の定数で、この版の API の知らない名前の `provides` は警告にして無視する（`ext.Manifest.Validate`）。`provides` だけを持つ拡張機能は `activation` を空にしてよく、操作が呼ばれた時点で起動する（`exthost.Host.Send`）
 - 提供者の候補は、操作を名乗り、ファイルの種類の契機を持たないか、その `pattern` のどれかがバッファのファイルの種類と一致する拡張機能である。候補のうち未起動か起動中か稼働中のものを、宣言ファイルを読んだ順に探す。停止中、再起動待ち、無効のものは飛ばす（`exthost.Host.Provider`）。DAP の拡張機能はファイルの種類の契機を持たないので、どのバッファでも提供者になる
 - #339 で、設定のファイルの種類の契機（`settingsFileType`。6.7）を持つ拡張機能は、ファイルの種類の契機を持つものとして扱うようにした（`ext.Manifest.HandlesFileType`）。設定から足したファイルの種類でだけ候補になり、設定に何も書いていなければどのバッファでも候補にならない。この扱いが無いと、設定の無い整形ツールの拡張機能（6.10）はファイルの種類の契機を持たないことになり、LSP の拡張機能より宣言ファイルを先に読む（ディレクトリの名前が `formatter` < `lsp`）ので、Go のバッファの `gq` まで引き受ける。拡張機能 API の版は上げていない（メッセージの形は変わらず、本体が宣言ファイルを読む規則だけが変わる）
-- 既定のキーは、操作の ID と、拡張機能の ID の代わりに `input.ProviderExtension` を入れた操作として、本体のキーマップに登録する（`input.DefaultKeymapLeader`）。`internal/command` からは拡張機能の操作に見え、問い合わせの口（`command.Extensions`）で `internal/editor` が提供者に置き換える（`internal/editor/provider.go`）。`gq` はオペレーター、他は対象を取らない操作である
+- 既定のキーは、操作の ID と、拡張機能の ID の代わりに `input.ProviderExtension` を入れた操作として、本体のキーマップに登録する（`input.DefaultKeymapLeader`）。`internal/command` からは拡張機能の操作に見え、問い合わせの口（`command.Extensions`）で `internal/editor` が提供者に置き換える（`internal/editor/provider.go`）。`gq` と、ビジュアルモードの `debug.evaluate` と `debug.watch`（#814）はオペレーター、他は対象を取らない操作である
 - 操作は、どれかの拡張機能が `provides` で名乗っていれば、コマンドラインから操作の名前で呼べる（`:hover`、`:rename 新しい名前`）。名前の後の文字列は、`command/execute` と同じく `args` の `text` で渡す。拡張機能のコマンドと同じ名前なら、拡張機能のコマンドを優先する
 - 「ポップアップで見る」（`<leader>ld` など）は、`args` の `peek` を true にした移動の操作で、提供者が移動先の行から 10 行を `popup/show` で出す。ポップアップの部品（FR-110）ができるまでの仮の形である
 - 名前の変更の新しい名前と、条件付きのブレークポイントの条件は、入力の行の部品（1.4）ができるまで、コマンドラインの引数（`args` の `text`）で渡す。キーで呼んで引数が無ければ、提供者が渡し方を知らせて失敗する

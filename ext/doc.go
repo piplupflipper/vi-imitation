@@ -216,4 +216,6 @@ package ext
 // 語の種類「節」（HelpKindSection）と、本体と拡張機能が共有する絞り込みの関数 MatchHelpWords（helpmatch.go）を足した（#759。FR-461、FR-462）。
 // 古い本体は、Path も Buffer も無いプレビューを持つ項目のある部品を断る。使う拡張機能は、要る版を VersionLess で apiVersion と比べ、
 // 古い本体では Help を付けない。古い本体は Keywords を送らないので、古い本体の一覧は語と説明だけで絞り込む。
-const APIVersion = "0.48.0"
+// 0.49.0 で、本体の操作に、止まっている間に式を評価する OpDebugEvaluate と、式をウォッチ式に足す OpDebugWatch を足した
+// （#814。FR-481〜FR-483。provider.go）。古い本体は、宣言ファイルの provides のこれらを知らない操作として警告にして無視する。
+const APIVersion = "0.49.0"

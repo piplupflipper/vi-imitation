@@ -12,7 +12,7 @@ import (
 func init() {
 	Symbols["github.com/piplupflipper/vi-imitation/ext/ext"] = map[string]reflect.Value{
 		// function, constant and variable definitions
-		"APIVersion":                    reflect.ValueOf(constant.MakeFromLiteral("\"0.48.0\"", token.STRING, 0)),
+		"APIVersion":                    reflect.ValueOf(constant.MakeFromLiteral("\"0.49.0\"", token.STRING, 0)),
 		"ActivationCommand":             reflect.ValueOf(ext.ActivationCommand),
 		"ActivationFileType":            reflect.ValueOf(ext.ActivationFileType),
 		"ActivationMotion":              reflect.ValueOf(ext.ActivationMotion),
@@ -164,6 +164,7 @@ func init() {
 		"OpCodeAction":                  reflect.ValueOf(ext.OpCodeAction),
 		"OpCompletion":                  reflect.ValueOf(ext.OpCompletion),
 		"OpDebugContinue":               reflect.ValueOf(ext.OpDebugContinue),
+		"OpDebugEvaluate":               reflect.ValueOf(ext.OpDebugEvaluate),
 		"OpDebugPause":                  reflect.ValueOf(ext.OpDebugPause),
 		"OpDebugRestart":                reflect.ValueOf(ext.OpDebugRestart),
 		"OpDebugRunLast":                reflect.ValueOf(ext.OpDebugRunLast),
@@ -172,6 +173,7 @@ func init() {
 		"OpDebugStepOver":               reflect.ValueOf(ext.OpDebugStepOver),
 		"OpDebugTerminate":              reflect.ValueOf(ext.OpDebugTerminate),
 		"OpDebugToggleUI":               reflect.ValueOf(ext.OpDebugToggleUI),
+		"OpDebugWatch":                  reflect.ValueOf(ext.OpDebugWatch),
 		"OpDefinition":                  reflect.ValueOf(ext.OpDefinition),
 		"OpDocumentSymbols":             reflect.ValueOf(ext.OpDocumentSymbols),
 		"OpFormat":                      reflect.ValueOf(ext.OpFormat),

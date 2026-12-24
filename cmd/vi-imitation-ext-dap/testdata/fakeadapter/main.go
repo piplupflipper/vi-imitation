@@ -108,7 +108,7 @@ type fakeOptions struct {
 	TopSubtle bool `json:"topSubtle"`
 	// ANSI は、configurationDone の後に、端末の色の並びを含む行を、並びの途中で塊を分けて出す。
 	ANSI bool `json:"ansi"`
-	// EvaluateDelayMs は、最初の evaluate（context が watch）の応答を遅らせる時間（ミリ秒）である。受け取ったら "evaluate requested" を出す。
+	// EvaluateDelayMs は、最初の evaluate（context が watch か hover）の応答を遅らせる時間（ミリ秒）である。受け取ったら "evaluate requested" を出す。
 	EvaluateDelayMs int `json:"evaluateDelayMs"`
 	// EvaluateDelayRepl は、EvaluateDelayMs を context が repl の evaluate にも当てる。
 	EvaluateDelayRepl bool `json:"evaluateDelayRepl"`
@@ -216,6 +216,8 @@ type capFlags struct {
 	noExceptions    bool
 	noExceptionInfo bool
 	clipboard       bool
+	// hover は、evaluate の hover に対応する（supportsEvaluateForHovers）。
+	hover bool
 	// completions は、completions に対応する（supportsCompletionsRequest）。
 	completions bool
 }
@@ -235,6 +237,7 @@ func main() {
 	flag.BoolVar(&flagCaps.noExceptions, "no-exceptions", false, "do not show exception breakpoint filters")
 	flag.BoolVar(&flagCaps.noExceptionInfo, "no-exception-info", false, "do not support exceptionInfo")
 	flag.BoolVar(&flagCaps.clipboard, "clipboard", false, "support the clipboard context of evaluate")
+	flag.BoolVar(&flagCaps.hover, "hover", false, "support the hover context of evaluate")
 	flag.BoolVar(&flagCaps.completions, "completions", false, "support the completions request")
 	flag.Parse()
 	if *sleep {
@@ -435,7 +438,7 @@ func (a *adapter) handle(m *message) {
 			"supportsConditionalBreakpoints": !flagCaps.noConditional, "supportsRestartRequest": flagCaps.restart,
 			"supportsSetVariable": !flagCaps.noSetVariable, "supportsSetExpression": flagCaps.setExpression,
 			"supportsExceptionInfoRequest": !flagCaps.noExceptionInfo, "supportsClipboardContext": flagCaps.clipboard,
-			"supportsCompletionsRequest": flagCaps.completions,
+			"supportsCompletionsRequest": flagCaps.completions, "supportsEvaluateForHovers": flagCaps.hover,
 		}
 		if !flagCaps.noExceptions {
 			// dlv 1.27.2 の 2 つのフィルターと同じ形（片方は default が true）。
@@ -716,6 +719,7 @@ func (a *adapter) handle(m *message) {
 			go func() {
 				time.Sleep(time.Duration(a.opts.VariablesDelayMs) * time.Millisecond)
 				a.respond(m, map[string]any{"variables": vars})
+				a.output("console", "variables responded\n")
 			}()
 			return
 		}
@@ -1012,7 +1016,7 @@ func (a *adapter) next(reason string) {
 // variables は、参照 ref の子の変数を返す。stateMu を持って呼ぶ。
 //   - 1（先頭のフレームの Locals）: x（止まった回数。書き換えればその値）、big（3000 の要素の列）、s（長い文字列）、nested（深い入れ子）
 //   - 2（Globals）: g
-//   - 3: big の要素。11（呼んだ側のフレームの Locals）: y。20 から: nested の子
+//   - 3: big の要素。5: locals（参照 1）。11（呼んだ側のフレームの Locals）: y。20 から: nested の子
 func (a *adapter) variables(ref int) ([]map[string]any, bool) {
 	val := func(name, def string) string {
 		if v, ok := a.overrides[name]; ok {
@@ -1036,6 +1040,8 @@ func (a *adapter) variables(ref int) ([]map[string]any, bool) {
 			out[i] = map[string]any{"name": fmt.Sprintf("[%d]", i), "value": strconv.Itoa(i), "type": "int", "variablesReference": 0}
 		}
 		return out, true
+	case ref == 5:
+		return []map[string]any{{"name": "locals", "value": "{...}", "type": "Locals", "variablesReference": 1}}, true
 	case ref == 11:
 		return []map[string]any{{"name": "y", "value": val("y", "7"), "type": "int", "variablesReference": 0}}, true
 	case ref >= 20 && ref < 120:
@@ -1048,6 +1054,8 @@ func (a *adapter) variables(ref int) ([]map[string]any, bool) {
 //   - x: 止まった回数（書き換えればその値）。big: 3000 の要素の列（参照 3）。nested: 深い入れ子（参照 20）。
 //   - y: 呼んだ側のフレーム（1002）でだけ 7。ほかのフレームでは誤り（フレームを選び直したときのテスト）。
 //   - multi: 2 行にわたる結果。crlf: 多バイト文字と CRLF を含み、改行で終わる結果。x = N: x を N に書き換える（REPL の代入）。
+//   - locals: 先頭のフレームの変数を子に持つ、長い結果。holder: 子の locals が先頭のフレームの変数を持つ結果。text: 長い行と改行を含む結果。lines: 2500 行の結果。
+//     利用者.名前 と items[0] + 1: ok（式の評価のテスト）。
 //   - ほかの式は誤り。context が clipboard なら、結果の前に clip: を付ける。
 func (a *adapter) evaluate(m *message) {
 	var args struct {
@@ -1082,6 +1090,18 @@ func (a *adapter) evaluate(m *message) {
 	case e == "crlf":
 		// 多バイト文字と CRLF を含み、改行で終わる結果（ウォッチ式の c のテスト。FR-311）。
 		body = map[string]any{"result": "値1\r\n値2\n", "variablesReference": 0}
+	case e == "locals":
+		// 子は、先頭のフレームの変数（参照 1。VariablesDelayMs で応答を遅らせられる）である。値は 1 行に収まらない。
+		body = map[string]any{"result": "main.Locals {" + strings.Repeat("field: 値, ", 20) + "}", "type": "main.Locals", "variablesReference": 1}
+	case e == "holder":
+		body = map[string]any{"result": "{...}", "type": "Holder", "variablesReference": 5}
+	case e == "text":
+		// 長い行と改行と多バイト文字を含む結果。
+		body = map[string]any{"result": strings.Repeat("あいうえお", 20) + "\r\n\nend", "type": "string", "variablesReference": 0}
+	case e == "lines":
+		body = map[string]any{"result": strings.Repeat("line\n", 2500), "type": "string", "variablesReference": 0}
+	case e == "利用者.名前" || e == "items[0] + 1":
+		body = map[string]any{"result": "ok", "type": "string", "variablesReference": 0}
 	case strings.HasPrefix(e, "x = "):
 		if a.overrides == nil {
 			a.overrides = map[string]string{}
@@ -1091,7 +1111,7 @@ func (a *adapter) evaluate(m *message) {
 	default:
 		fail = "could not evaluate " + e
 	}
-	delay := (args.Context == "watch" || args.Context == "repl" && a.opts.EvaluateDelayRepl) && a.opts.EvaluateDelayMs > 0 && !a.evalDelayed
+	delay := (args.Context == "watch" || args.Context == "hover" || args.Context == "repl" && a.opts.EvaluateDelayRepl) && a.opts.EvaluateDelayMs > 0 && !a.evalDelayed
 	a.evalDelayed = a.evalDelayed || delay
 	a.stateMu.Unlock()
 	if fail != "" {
@@ -1106,6 +1126,7 @@ func (a *adapter) evaluate(m *message) {
 		go func() {
 			time.Sleep(time.Duration(a.opts.EvaluateDelayMs) * time.Millisecond)
 			a.respond(m, body)
+			a.output("console", "evaluate responded\n")
 		}()
 		return
 	}

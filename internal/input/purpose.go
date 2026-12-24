@@ -81,6 +81,7 @@ var purposes = []struct {
 	{"デバッグ", []string{
 		"breakpoint.toggle", "breakpoint.conditional", "breakpoint.clear",
 		"debug.continue", "debug.runLast", "debug.stepOver", "debug.stepIn", "debug.stepOut",
+		"debug.evaluate", "debug.watch",
 		"debug.pause", "debug.restart", "debug.terminate", "debug.toggleUI",
 	}},
 	{"インサートモードの移動と削除", []string{
