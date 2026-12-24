@@ -69,14 +69,15 @@ FR-458 は整形できることだけを定め、`:help` で使うところは�
 デバッグの案内（`docs/debugging.md`）は人が読む文書で、同じ仕組みで埋め込む。
 
 スクロールバー（FR-186〜FR-188、#317、#348）は、Neovim のプラグイン nvim-scrollview に当たる。
-参考にした設定は、`current_only = true`、`winblend = 30`、`signs_on_startup = { "diagnostics", "search" }` である。
+オーナーの Neovim の設定（このリポジトリの外にある）は、nvim-scrollview を `current_only = true`、`winblend = 30`、`signs_on_startup = { "diagnostics", "search" }` で使う。
 本体の既定は、Vim と Neovim に合わせて出さない。
-参考にした設定に当たる値は、同梱の設定の例（`config.example.jsonc`）に書く。
+オーナーの Neovim の設定に当たる値は、同梱の設定の例（`config.example.jsonc`）に書く。
 `winblend` の透かしは端末のセルでは表せないので、下の文字を残して背景の色を替える形にした（[Vim との違い](../vim-differences.md)）。
 nvim-scrollview の `excluded_filetypes` に書くファイラとヘルプの窓は、本体ではポップアップかペインなので、FR-186 の出さない場所に当たる。
 本文の行で数えること、印の優先の順、検索の一致の時間の上限は、[基本設計 6.7「スクロールバー」](../basic-design/06-07b-window-rendering.md)にある。
 1 つの場所として扱うセルをつまみと印のセルだけにした（FR-189、#348）のは、nvim-scrollview の押下の扱いに合わせたためである。
-拡張機能が自分の印の種類を足す手段は無く、#317 で足す。
+印の種類は、本体の `diagnostic` と `search` だけである（`internal/editor` の `scrollbarKinds`）。
+拡張機能が自分の印の種類を足す手段は無い。
 
 つまみのドラッグと印のクリック（FR-210、FR-211、#360）は、2026-11-22 に nvim-scrollview のコミット ce007c654e6af5f9dc5a8c92ea300e623fface1a の `lua/scrollview.lua` の `handle_mouse` を読み、Neovim 0.12.5 で動かして確かめて合わせた。
 次の動作は nvim-scrollview と違う（[基本設計 6.7「スクロールバー」](../basic-design/06-07b-window-rendering.md)、[Vim との違い](../vim-differences.md)）。
@@ -98,13 +99,14 @@ nvim-scrollview の `excluded_filetypes` に書くファイラとヘルプの窓
 Neovim 0.12.5 は左の端に寄せて描くが、本体の拡張機能は左の端の位置を取得できない。
 
 インレイヒントの色（FR-258）を同梱の配色 iceberg に書くのは、`nontext` の色（`#242940`）と背景の色（`#161821`）のコントラスト比が 1.24 で、引き継いだ色では読めないためである。
+書く色（`#8b80a8`）は、オーナーの Neovim の設定のインレイヒントの色と同じである。
 
 `tag` と `attribute` の色（FR-331）を `keyword` と `type` から引き継ぐのは、2 つを書いていない利用者の配色でも、配色の外の色にしないためである。
-同梱の配色 iceberg に書く色は、参考にした Neovim の設定で、`.tsx` の JSX のタグの名前と属性の名前に出る色である。
+同梱の配色 iceberg に書く色は、オーナーの Neovim の設定で、`.tsx` の JSX のタグの名前と属性の名前に出る色である。
 
 隠した範囲（FR-367〜FR-373、#521、#523）は、markdown の描画で記号を隠すために使う。
 隠した文字を飛ばす移動（FR-370、FR-371）は、拡張機能のキーの上書きでなく、本体の動作にした。
-着地点が隠した文字なら同じ動作を繰り返すこと（FR-371）と、オペレーターの後のモーションが隠した文字も数えること（FR-372）は、参考にした Neovim の設定の `markdown/motions.lua` と同じである。
+着地点が隠した文字なら同じ動作を繰り返すこと（FR-371）と、オペレーターの後のモーションが隠した文字も数えること（FR-372）は、オーナーの Neovim の設定の `markdown/motions.lua` と同じである。
 2026-12-03 に、Neovim 0.12.5 の `nvim --clean` で extmark の conceal を置き（`conceallevel=3`、`concealcursor=nvic`）、tmux の 20 列の画面と、`--headless` のカーソルの位置で確かめた（[基本設計 6.1「隠した範囲」](../basic-design/06-01b-treesitter-conceal-parsers.md)）。
 FR-369〜FR-371 は Neovim と違う（[Vim との違い](../vim-differences.md)）。
 Neovim 0.12.5 は、どのモーションと編集のコマンドの後でも隠した文字の上にカーソルを置き、隠した文字も折り返しの幅に数える。
