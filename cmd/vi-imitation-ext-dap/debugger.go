@@ -1211,7 +1211,7 @@ func (d *debugger) allEndingLocked() bool {
 	return true
 }
 
-// startAfterCleanup は、すべてのセッションが終わりかけの間の debug.continue を処理する（#677。基本設計 6.4 の「後始末の間に始める」）。
+// startAfterCleanup は、すべてのセッションが終わりかけの間の debug.continue を処理する（#677。基本設計 6.4 の「後始末の間のデバッグの開始」）。
 // デバッグ対象は終わっているので、前のデバッグの後始末を timeouts.stop まで待たずに早め（session.hurry）、
 // 後始末の終わり（最後のセッションの sessionEnded）の後に、次のデバッグを 1 回で始める。
 //
