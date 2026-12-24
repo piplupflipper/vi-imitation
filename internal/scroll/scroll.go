@@ -48,6 +48,9 @@ type View struct {
 	// Marker は、最初の行の途中から見せるときに、表示領域の最初の行の左の端に描く印（"<<<"）が本文に重なる列の数である
 	// （Neovim の sms_marker_overlap）。カーソルがその列にあれば隠れるとして、Follow が最初の行を決め直す。
 	Marker int
+	// Smooth は、どの行も途中の見た目の行から見せられる表示領域（smooth.go。FR-503）であることを表す。
+	// ScrollSmooth が、最初の行の途中で止まっても行の切れ目まで送り足さない。カーソルを入れるのは、Follow でなく KeepVisible と InView で行う。
+	Smooth bool
 	// SmoothCursor は、見た目の行で送る ScrollRedraw（smooth が true）の最後に呼ぶ、カーソルの補正である（Neovim の cursor_correct_sms）。
 	// カーソルの行 cursor を受け取り、補正した行を返す。カーソルの列と望みの列は呼び出し側が持つので、補正は呼び出し側が書く。nil なら呼ばない。
 	SmoothCursor func(v *View, cursor int) int
@@ -629,7 +632,7 @@ func (v *View) ScrollRedraw(up bool, count, cursor int, smooth bool) int {
 func (v *View) ScrollSmooth(forward bool, count, cursor int) (moved bool, delta, cur int) {
 	prevTop, prevSkip := v.Top, v.Skip
 	cursor = v.ScrollRedraw(forward, count, cursor, true)
-	if v.Skip > 0 {
+	if v.Skip > 0 && !v.Smooth {
 		fix := forward
 		d := v.Top - prevTop
 		if d < 0 {

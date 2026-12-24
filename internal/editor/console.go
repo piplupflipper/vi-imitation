@@ -39,6 +39,8 @@ type consoleState struct {
 	// out は、出力のバッファである（編集を禁止したファイルでないバッファ）。書き足し（view/append）と末尾の追従（tailState）は、
 	// テキストの部品の bs の代わりに out に当てる（floatState.textBuf）。
 	out *bufferState
+	// wrap は、出力を折り返しているときの末尾の追従の状態である（consolewrap.go。FR-503）。
+	wrap consoleWrap
 	// outFocus は、フォーカスを出力へ移している（キーを out が受ける）ことを表す。
 	outFocus bool
 	// prompt は、入力の行の前置きである。
@@ -121,9 +123,10 @@ func initialConsoleHistory(h []string) []string {
 // 出力（Text、Highlights）と前置き（Prompt）だけを置き換え、入力の行の中身と履歴は読まない（利用者が打っているため）。
 // 出力のカーソルは、テキストの部品と同じく、最後の行にあれば（c.Tail なら常に）新しい中身の最後の行へ置き、そうでなければ行の番号を保つ。
 func (e *Editor) setConsoleContent(f *floatState, c ext.ViewComponent) {
+	e.syncConsoleWrap(f)
 	out := f.con.out
 	cursor := out.state.Cursor()
-	follow := cursor.Line >= out.buf.LineCount()-1 || c.Tail
+	follow := cursor.Line >= out.buf.LineCount()-1 && !f.readingTail() || c.Tail
 	lines, _, decs := floatLines(c, nil, nil)
 	e.reload(out, buffer.New(floatBufferText(lines)))
 	n := out.buf.LineCount()
@@ -132,6 +135,15 @@ func (e *Editor) setConsoleContent(f *floatState, c ext.ViewComponent) {
 		line = n - 1
 	}
 	out.state.SetCursor(buffer.Position{Line: line, Byte: min(cursor.Byte, len(out.buf.Line(line)))})
+	if f.con.wrap.on {
+		// 読んでいるときの印は残す。中身が減って最後の行へ移ったときは、次のキーで決め直す。
+		f.con.wrap.at = out.state.Cursor()
+		if follow {
+			f.consoleToTail()
+			// 先頭から決め直させる。前の位置からだと、中身が短くなったときに末尾の下が空く。
+			out.state.Viewport.SetView(0, 0, -1)
+		}
+	}
 	f.textEOL = len(c.Text) > 0 && c.Text[len(c.Text)-1] == '\n'
 	f.decsOwned, f.followHeld = false, false
 	e.setPopupDecorations(out, decs)
@@ -252,6 +264,7 @@ func (e *Editor) consoleOutputKey(f *floatState, k editcmd.Key, insert bool) (bo
 		return false, nil
 	}
 	st := f.con.out.state
+	f.con.wrap.last = k == consoleGoLast // 折り返しているときに、末尾へ戻すキー（noteConsoleMove。FR-503）
 	if f.ext != "" {
 		if done, held := e.popupKey(f, k, st); done || len(held) > 0 {
 			return done, held
@@ -288,6 +301,9 @@ func (e *Editor) submitConsole(f *floatState) {
 	out := con.out
 	last := out.buf.LineCount() - 1
 	out.state.SetCursor(buffer.Position{Line: last, Byte: min(out.state.Cursor().Byte, len(out.buf.Line(last)))})
+	if con.wrap.on {
+		f.consoleToTail()
+	}
 	f.followHeld = false
 }
 
@@ -446,16 +462,22 @@ func (e *Editor) consoleFocusBuffer(f *floatState) *bufferState {
 }
 
 // uiConsole は、書き足すテキストと入力の行の組 f の、入力の行のほかの描画の入力を作る（floatFrame）。
+// 出力は、本文と同じ設定（lineWrap.enabled）で折り返す（FR-503）。
+//
+// req: FR-503
 func (e *Editor) uiConsole(f *floatState) *ui.Console {
+	e.syncConsoleWrap(f)
 	con := f.con
 	out := con.out
 	st := out.state
 	view := &ui.Frame{
-		Text:        out.buf,
-		LineLayout:  e.lineLayout(out, false),
-		Margins:     e.marginsFor(st),
-		Cursor:      st.Cursor(),
-		Decorations: out.decoView,
+		Text:         out.buf,
+		Wrap:         con.wrap.on,
+		SmoothScroll: true,
+		LineLayout:   e.lineLayout(out, false),
+		Margins:      e.marginsFor(st),
+		Cursor:       st.Cursor(),
+		Decorations:  out.decoView,
 	}
 	if f.focused && con.outFocus {
 		view.Mode = uiMode(st.Mode())
@@ -482,6 +504,9 @@ func (v consoleOutViewport) sub() *ui.Renderer {
 	_, s := v.f.childRenderers(v.r, v.ct)
 	return s
 }
+
+// SmoothScroll は、command.SmoothViewport の SmoothScroll である。出力を折り返しているときは、見た目の行の単位で送る（FR-503）。
+func (v consoleOutViewport) SmoothScroll() bool { return true }
 
 func (v consoleOutViewport) Top() int {
 	if s := v.sub(); s != nil {

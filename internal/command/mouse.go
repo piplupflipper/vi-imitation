@@ -265,7 +265,10 @@ func (s *State) mouseDrag() error {
 		s.mouseDragging = true
 	}
 	if t.Over != 0 {
-		if line, ok := s.mouseDragScroll(t.Over); ok {
+		if v, ok := s.scrollView(); ok && v.Smooth {
+			line, col := s.dragScrollRows(v, t.Over)
+			t.Line, t.Col = line, col+t.Col%max(s.screenWidth(), 1)
+		} else if line, ok := s.mouseDragScroll(t.Over); ok {
 			t.Line = line
 		}
 	}
@@ -588,6 +591,10 @@ func (s *State) scrollWheel(down bool, n int) error {
 func (s *State) ScrollWheelTail(down, focused bool) error {
 	n := s.optionInt(option.MouseScrollLines)
 	if n <= 0 {
+		return nil
+	}
+	if v, ok := s.scrollView(); ok && v.Smooth {
+		s.scrollWheelTailRows(v, down, focused, n)
 		return nil
 	}
 	atTail := s.cursor.Line >= s.lastLine()

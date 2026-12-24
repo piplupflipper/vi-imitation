@@ -65,6 +65,7 @@ func (e *Editor) appendTarget(k appendKey) (*clientView, *floatState, *floatCont
 // 選択とオペレーターの範囲が、書き足した分だけ広がらないようにするためである（PR #405 のレビューの推奨 2）。
 // そのときは、止める前にカーソルが最後の行にあったことを覚え、抜けた時点でカーソルがまだその行にあれば、最後の行へ戻して追従を続ける
 // （resumeFollow。PR #405 の再レビューの推奨へのオーケストレータの決め）。利用者が自分で上へ動かしたときだけ、追従を止めたままにする。
+// 組の出力を折り返しているときは、カーソルを最後の行の行末へ動かして追従し、最後の行の中を読んでいる間は追従しない（consolewrap.go。FR-503）。
 //
 // 色の範囲は、部品の一覧（decorationSet）の後ろへ足し、先頭の行を捨てたときは一覧を作り直さずに shift を増やす。
 // 1 件の手間が、部品の色の範囲の数でなく、書き足した量と捨てた範囲の数に比例するようにするためである（同じレビューの推奨 3）。
@@ -75,12 +76,18 @@ func (e *Editor) appendFloatText(f *floatState, text string, spans []ext.ViewSpa
 	b := bs.buf
 	lastIdx := b.LineCount() - 1
 	last := b.Line(lastIdx)
+	if f.con != nil {
+		e.syncConsoleWrap(f)
+	}
 	e.resumeFollow(f) // 抜けた後の最初の書き足しより前に、キーを経ずに抜けていた（時間切れなど）ときも戻す
 	cursor := bs.state.Cursor()
-	atTail := cursor.Line >= lastIdx
+	atTail := cursor.Line >= lastIdx && !f.readingTail()
 	follow := atTail && !holdingFollow(bs)
 	if atTail && !follow && !f.followHeld {
 		f.followHeld, f.heldLine = true, cursor.Line
+		if f.con != nil {
+			f.con.wrap.heldByte = cursor.Byte
+		}
 	}
 	ds := bs.decorations[popupDecorationOwner]
 	decs, shift := ds.decorations, ds.shift
@@ -166,19 +173,30 @@ func (e *Editor) appendFloatText(f *floatState, text string, spans []ext.ViewSpa
 	}
 	cursor.Byte = min(cursor.Byte, len(b.Line(cursor.Line)))
 	bs.state.SetCursor(cursor)
+	hold := -1 // 次の描画で、カーソルに合わせて窓の最初の行を決め直す
+	shiftView := drop > 0 && !follow
+	if f.con != nil && f.con.wrap.on {
+		if follow {
+			f.consoleToTail()
+		}
+		f.con.wrap.at = bs.state.Cursor()
+		hold = f.con.wrap.at.Line // 読んでいる間は、余白を数え直させない（ui の scrollSmooth）
+		// 折り返した行は高さがそろわないので、追従するときもずらす。ずらさないと、捨てた行より低い行が窓に入り、末尾の下が空く。
+		shiftView = drop > 0
+	}
 	if f.followHeld {
 		if f.heldLine -= drop; f.heldLine < 0 {
 			f.followHeld = false
 		}
 	}
-	if vp := bs.state.Viewport; drop > 0 && !follow && vp != nil {
+	if vp := bs.state.Viewport; shiftView && vp != nil {
 		// 見ている行を動かさない。窓の最初の行の番号を、捨てた行数だけずらす。
 		// 窓は、テキストの部品なら floatViewport、組の出力なら consoleOutViewport である（開いたときに State に付けたもの）。
 		top, skip := vp.Top()-drop, vp.Skip()
 		if top < 0 {
 			top, skip = 0, 0
 		}
-		vp.SetView(top, skip, -1)
+		vp.SetView(top, skip, hold)
 	}
 }
 
@@ -201,7 +219,11 @@ func (e *Editor) resumeFollow(f *floatState) {
 	}
 	bs := f.textBuf()
 	f.followHeld = false
-	if c := bs.state.Cursor(); c.Line == f.heldLine {
+	if c := bs.state.Cursor(); c.Line == f.heldLine && !f.readingTail() {
+		if f.con != nil && f.con.wrap.on {
+			f.consoleToTail()
+			return
+		}
 		last := bs.buf.LineCount() - 1
 		bs.state.SetCursor(buffer.Position{Line: last, Byte: min(c.Byte, len(bs.buf.Line(last)))})
 	}

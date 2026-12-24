@@ -215,7 +215,8 @@ func (e *Editor) afterKey() {
 	e.insertCompleteAfterKey()
 	// シグネチャの窓も、カーソルの行の中身かカーソルが変わっていれば問い合わせるか閉じる（insertsig.go。FR-428）。
 	e.insertSignatureAfterKey()
-	e.resumeFollow(e.float) // ビジュアルモードかキーの列を抜けたら、末尾への追従に戻す（viewappend.go。FR-272）
+	e.noteConsoleMove(e.float) // 折り返した出力の最後の行の中を読んでいるかを決め直す（consolewrap.go。FR-503）
+	e.resumeFollow(e.float)    // ビジュアルモードかキーの列を抜けたら、末尾への追従に戻す（viewappend.go。FR-272）
 	if c := e.op; e.keys.interrupted(c) {
 		// このキーで始めた外部のコマンドと再生中の拡張機能の待ちは、知らせ（intrCh）を Run が先に取っていても、ここで中断する。
 		e.interruptShell()

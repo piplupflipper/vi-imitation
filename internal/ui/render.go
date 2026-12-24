@@ -105,6 +105,11 @@ type Renderer struct {
 	// valid は、直前に縦の位置をカーソルに合わせて決めたときの入力である。次の描画で同じなら、最初の行を決め直さない（scroll）。
 	// スクロールの位置を変える口（SetScroll など）は、ゼロ値に戻して決め直させる。
 	valid topKey
+	// smooth は、render が描いている Frame が、行を折り返し、どの行も途中の見た目の行から見せる（Frame.SmoothScroll。smoothscroll.go）ことを
+	// 表す。このときは、上の skip が、カーソルの行と行の高さによらず 0 でなくなる。
+	smooth bool
+	// smoothAt は、smooth のときに、直前に縦の位置を決めたときの入力である。smooth でない描画でゼロ値に戻す。
+	smoothAt smoothKey
 
 	// wrap は、直前の layout の Frame.Wrap（行を折り返すか）である。
 	wrap bool
@@ -335,7 +340,8 @@ func (r *Renderer) render(f *Frame) Screen {
 	r.curMemo = cursorMemo{}
 	cur := r.placeCursor(text, f)
 	prevTop := r.top
-	resized := r.fitHeight(text, cur)
+	r.smooth = r.wrap && f.SmoothScroll
+	resized := !r.smooth && r.fitHeight(text, cur) // smooth のときの大きさの変化は、scrollSmooth が扱う
 	if r.center {
 		r.center = false
 		r.centerCursor(text, cur)
