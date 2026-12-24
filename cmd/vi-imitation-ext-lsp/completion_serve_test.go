@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -466,25 +467,100 @@ func TestCompletionDefaultData(t *testing.T) {
 }
 
 // TestCompletionResolveAfterRestart は、言語サーバーが終わって再起動した後に、前のプロセスの候補の解決を求められたら、
-// 言語サーバーへ送らず、一覧の候補が追加の編集を持たなければ editsDropped を立てて答えることを確かめる（PR #684 のレビュー）。
+// 言語サーバーへ送らずに答えることを確かめる（PR #684 のレビュー）。自動の import が解決の答えにだけある vtsls の候補は、editsDropped を
+// 立てて答え、本体に「追加の編集を当てられなかった」を知らせさせる。一覧の候補が追加の編集を持つ pyright と gopls の候補と、追加の編集の
+// 要らない pyright の print は、ok を真にして edits を省き、知らせさせない（#913）。
 //
 // req: FR-432
 func TestCompletionResolveAfterRestart(t *testing.T) {
-	h := startCompletionHost(t, "vtsls", vtslsText)
-	if res := h.complete(pos(1, 7), 1, ext.CompletionTrigger{Kind: ext.CompletionInvoked}); len(res.Items) != 1 || res.Items[0].Edits != nil {
-		t.Fatalf("result = %+v", res)
+	for _, tc := range []struct {
+		name, data, text string
+		at               ext.Position
+		label            string
+		listEdits        bool
+		dropped          bool
+	}{
+		{"vtsls", "vtsls", vtslsText, pos(1, 7), "helperFunc", false, true},
+		{"pyright auto import", "pyright", pyrightText, pos(5, 12), "DefaultDict", true, false},
+		{"pyright print", "pyright-pri", pyrightPriText, pos(4, 7), "print", false, false},
+		{"gopls", "gopls", goplsText, pos(6, 4), "rand", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startCompletionHost(t, tc.data, tc.text)
+			res := h.complete(tc.at, 1, ext.CompletionTrigger{Kind: ext.CompletionInvoked})
+			if len(res.Items) == 0 || res.Items[0].Label != tc.label || (len(res.Items[0].Edits) > 0) != tc.listEdits {
+				t.Fatalf("result = %+v", res)
+			}
+			first := h.waitLog("start", func(e logEntry) bool { return e.Kind == "start" }).Pid
+			// fakels は CRASH を含む文書で終わる。再起動して文書を受け取るまで待つ。
+			h.change(1, edit(4, 0, 4, 0, "CRASH "))
+			h.waitLog("restarted didOpen", func(e logEntry) bool { return e.Kind == lspDidOpen && e.Pid != first })
+			var r ext.CompletionResolveResult
+			h.call(ext.MethodCompletionResolve, ext.CompletionResolveParams{Buffer: 1, Version: 2, Seq: 1, ID: res.Items[0].ID}, &r)
+			checkUnsentResolve(t, r, tc.dropped)
+			if n := len(h.lspRequests(lspCompletionResolve)); n != 0 {
+				t.Errorf("completionItem/resolve sent %d times", n)
+			}
+		})
 	}
-	first := h.waitLog("start", func(e logEntry) bool { return e.Kind == "start" }).Pid
-	// fakels は CRASH を含む文書で終わる。再起動して文書を受け取るまで待つ。
-	h.change(1, edit(4, 0, 4, 0, "CRASH "))
-	h.waitLog("restarted didOpen", func(e logEntry) bool { return e.Kind == lspDidOpen && e.Pid != first })
-	var r ext.CompletionResolveResult
-	h.call(ext.MethodCompletionResolve, ext.CompletionResolveParams{Buffer: 1, Version: 2, Seq: 1, ID: "0"}, &r)
-	if !r.OK || !r.EditsDropped || r.Edits == nil || len(*r.Edits) != 0 {
-		t.Errorf("resolve after a restart = %+v", r)
+}
+
+// TestCompletionResolveExitWhileWaiting は、解決の答えを待つ間に言語サーバーが終わったときも、再起動の後と同じ規則で答えることを
+// 確かめる（#913）。fakels を SIGSTOP で止めて解決を送り、答えが届かないうちに SIGKILL で終わらせる。
+//
+// req: FR-432
+func TestCompletionResolveExitWhileWaiting(t *testing.T) {
+	for _, tc := range []struct {
+		name, data, text string
+		at               ext.Position
+		dropped          bool
+	}{
+		{"vtsls", "vtsls", vtslsText, pos(1, 7), true},
+		{"pyright print", "pyright-pri", pyrightPriText, pos(4, 7), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startCompletionHost(t, tc.data, tc.text)
+			if res := h.complete(tc.at, 1, ext.CompletionTrigger{Kind: ext.CompletionInvoked}); len(res.Items) == 0 {
+				t.Fatalf("result = %+v", res)
+			}
+			pid := h.waitLog("start", func(e logEntry) bool { return e.Kind == "start" }).Pid
+			if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+				t.Fatal(err)
+			}
+			f, err := h.conn.Go(ext.MethodCompletionResolve, ext.CompletionResolveParams{Buffer: 1, Version: 1, Seq: 1, ID: "0"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// ping の答えは、解決を言語サーバーへ送った後に届く（メッセージは届いた順に処理する）。
+			h.ping(testTimeout)
+			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-f.Ready():
+			case <-time.After(testTimeout):
+				t.Fatal("no answer")
+			}
+			var r ext.CompletionResolveResult
+			if err := f.Result(&r); err != nil {
+				t.Fatal(err)
+			}
+			checkUnsentResolve(t, r, tc.dropped)
+		})
 	}
-	if n := len(h.lspRequests(lspCompletionResolve)); n != 0 {
-		t.Errorf("completionItem/resolve sent %d times", n)
+}
+
+// checkUnsentResolve は、言語サーバーの答えを使わずに答えた解決 r を確かめる。dropped なら、edits が空の配列で editsDropped が真であること、
+// そうでなければ、ok が真で edits を省いていること（本体が一覧の候補の edits を使い、知らせを出さない形）を見る。
+func checkUnsentResolve(t *testing.T, r ext.CompletionResolveResult, dropped bool) {
+	t.Helper()
+	switch {
+	case dropped:
+		if !r.OK || !r.EditsDropped || r.Edits == nil || len(*r.Edits) != 0 {
+			t.Errorf("resolve = %+v, want editsDropped", r)
+		}
+	case !r.OK || r.EditsDropped || r.Edits != nil:
+		t.Errorf("resolve = %+v, want ok with the edits omitted", r)
 	}
 }
 
@@ -555,9 +631,9 @@ func TestCompletionResolveSendsItem(t *testing.T) {
 
 // TestCompletionResolveEvicted は、同じ起点で maxAnswersPerAnchor を超えて押し出された答えの候補の解決に、言語サーバーへ送らず、
 // 再起動の後と同じ規則で答えることを確かめる。一覧の候補が追加の編集を持たない vtsls の候補は editsDropped を立て、
-// 持つ pyright の候補と、解決を持たない gopls の候補は ok を偽で答える（本体は一覧の候補の edits のまま入れる）。
+// 持つ pyright の候補と、解決を持たない gopls の候補は、ok を真にして edits を省く（本体は一覧の候補の edits のまま入れ、知らせない。#913）。
 // pyright の、一覧が追加の編集を持たない候補（print と、追加の編集が [] の PRIO_PGRP）も、pyright は自動の import を一覧に入れる
-// 言語サーバーなので ok を偽で答え、「追加の編集を当てられなかった」を知らせさせない（PR #684 の再レビューの推奨）。
+// 言語サーバーなので edits を省き、「追加の編集を当てられなかった」を知らせさせない（PR #684 の再レビューの推奨）。
 //
 // req: FR-432
 func TestCompletionResolveEvicted(t *testing.T) {
@@ -580,14 +656,7 @@ func TestCompletionResolveEvicted(t *testing.T) {
 					t.Fatalf("seq %d: no items", seq)
 				}
 			}
-			r := h.resolve(1, tc.id)
-			if tc.dropped {
-				if !r.OK || !r.EditsDropped || r.Edits == nil || len(*r.Edits) != 0 {
-					t.Errorf("resolve of a pushed-out answer = %+v, want editsDropped", r)
-				}
-			} else if r.OK {
-				t.Errorf("resolve of a pushed-out answer = %+v, want ok false", r)
-			}
+			checkUnsentResolve(t, h.resolve(1, tc.id), tc.dropped)
 			if n := len(h.lspRequests(lspCompletionResolve)); n != 0 {
 				t.Errorf("completionItem/resolve sent %d times", n)
 			}

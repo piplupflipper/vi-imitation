@@ -352,9 +352,10 @@ func TestResolveItem(t *testing.T) {
 }
 
 // TestStaleResolve は、解決できない候補（言語サーバーのプロセスが終わった後か、押し出した答え）の答え方を確かめる。
-// 一覧の候補が追加の編集を持っていれば ok を偽で（本体は一覧の edits のまま入れる）答える。持っていなければ、一覧に追加の編集を入れ、
-// 解決で足したことの無い言語サーバー（pyright）なら ok を偽で、それ以外（vtsls、まだ何も見ていない言語サーバー）なら edits を空にして
-// editsDropped を立てて（本体が知らせる）答える。
+// どの場合も ok を真にし、一覧の説明を付ける（ok が偽だと、本体は「追加の編集を当てられなかった」を知らせる。#913）。
+// 一覧の候補が追加の編集を持っているときと、一覧に追加の編集を入れ、解決で足したことの無い言語サーバー（pyright）のときは、edits を省く
+// （本体は一覧の edits のまま入れ、知らせない）。それ以外（vtsls、まだ何も見ていない言語サーバー）なら、edits を空にして
+// editsDropped を立てる（本体が知らせる）。
 //
 // req: FR-432
 func TestStaleResolve(t *testing.T) {
@@ -371,14 +372,14 @@ func TestStaleResolve(t *testing.T) {
 		{"no list edits, nothing seen yet", false, false, false, true},
 	} {
 		r := staleResolve("ts", keptItem{hasEdits: tc.hasEdits, detail: "d"}, tc.lists, tc.adds)
-		if !tc.wantD {
-			if r.OK {
-				t.Errorf("%s: %+v, want ok false", tc.name, r)
-			}
-			continue
+		if !r.OK || r.Documentation != "```ts\nd\n```" {
+			t.Errorf("%s: %+v, want ok and the detail of the list", tc.name, r)
 		}
-		if !r.OK || !r.EditsDropped || r.Edits == nil || len(*r.Edits) != 0 || r.Documentation != "```ts\nd\n```" {
-			t.Errorf("%s: %+v, want editsDropped", tc.name, r)
+		if dropped := r.EditsDropped && r.Edits != nil && len(*r.Edits) == 0; dropped != tc.wantD {
+			t.Errorf("%s: %+v, want editsDropped %v", tc.name, r, tc.wantD)
+		}
+		if !tc.wantD && (r.EditsDropped || r.Edits != nil) {
+			t.Errorf("%s: %+v, want the edits omitted", tc.name, r)
 		}
 		if err := r.Validate(); err != nil {
 			t.Error(err)
@@ -505,8 +506,8 @@ func TestCompletionStore(t *testing.T) {
 	}
 	// evicted は、Seq の答えを押し出した控えとして覚えているかを返す。
 	evicted := func(seq uint64) bool {
-		a, _, stale, ok := s.lookup(1, seq, "0")
-		return ok && stale && a.evicted
+		_, _, stale, ok := s.lookup(1, seq, "0")
+		return ok && stale
 	}
 	// client A の起点 a に 1 つ答えた後、client B が起点 b で 20 回打った。
 	s.put(1, 0, a, answer(1))

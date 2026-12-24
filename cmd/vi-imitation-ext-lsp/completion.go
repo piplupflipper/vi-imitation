@@ -15,6 +15,7 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/ext/server"
+	"github.com/piplupflipper/vi-imitation/internal/rpc"
 )
 
 // この節は、インサートモードの補完（completion/request）と、候補の解決（completion/resolve）に答える
@@ -151,12 +152,10 @@ type completionAnswer struct {
 	// p は、答えた言語サーバーのプロセスである。解決の時点で稼働しているプロセスが違えば（再起動した）、言語サーバーへ送らない
 	// （候補の data は前のプロセスの状態を指すため。staleResolve）。
 	p *proc
-	// stale は、p が終わったことを表す（completionStore.dropProc）。mu で守る。
+	// stale は、p が終わった（completionStore.dropProc）か、押し出した答えの控え（anchorAnswers の doc）であることを表す。mu で守る。
 	stale bool
 	// resolveProvider は、答えた時点で言語サーバーが completionItem/resolve を持っていたかである。
 	resolveProvider bool
-	// evicted は、押し出した答えの控え（anchorAnswers の doc）であることを表す。stale も真である。
-	evicted bool
 	// languageID は、説明のコードの囲みの言語である。
 	languageID string
 	// items は、ID（添字の 10 進）から候補への表である。
@@ -206,8 +205,8 @@ func (s *completionStore) gen(id ext.BufferID) uint64 {
 //
 // evicted は、maxAnswersPerAnchor を超えて押し出した答えの控えで、Seq の昇順に maxEvictedPerAnchor 個まで持つ。
 // 控えは、候補ごとに一覧の候補が追加の編集を持っていたか（keptItem.hasEdits）だけを残し、送り返す候補と説明を捨てたものである。
-// 押し出した答えの候補の解決には、再起動の後と同じ規則（staleResolve）で答える。控えを持たずに ok を偽で答えると、vtsls の候補
-// （自動の import は解決の答えにだけある）が import の無いまま知らせなしに入るためである。
+// 押し出した答えの候補の解決には、再起動の後と同じ規則（staleResolve）で答える。控えを持たずに ok を偽で答えると、
+// 追加の編集の要らない候補と、一覧の候補の追加の編集を当てた候補でも、本体が「追加の編集を当てられなかった」を知らせるためである。
 type anchorAnswers struct {
 	at      ext.Position
 	answers []*completionAnswer
@@ -221,7 +220,7 @@ func evict(a *completionAnswer) *completionAnswer {
 		items[i] = keptItem{hasEdits: it.hasEdits}
 	}
 	return &completionAnswer{
-		seq: a.seq, c: a.c, p: a.p, stale: true, evicted: true, resolveProvider: a.resolveProvider, languageID: a.languageID, items: items,
+		seq: a.seq, c: a.c, p: a.p, stale: true, resolveProvider: a.resolveProvider, languageID: a.languageID, items: items,
 	}
 }
 
@@ -269,7 +268,7 @@ func (s *completionStore) put(id ext.BufferID, gen uint64, at ext.Position, a *c
 }
 
 // lookup は、バッファ id の Seq が seq の答えの、ID が itemID の候補を返す。覚えていなければ ok は false である。
-// stale は、答えた言語サーバーのプロセスが終わったか（dropProc）である。
+// stale は、答えた言語サーバーのプロセスが終わった（dropProc）か、押し出した答えの控えかである。
 func (s *completionStore) lookup(id ext.BufferID, seq uint64, itemID string) (a *completionAnswer, it keptItem, stale, ok bool) {
 	n, err := strconv.Atoi(itemID)
 	if err != nil {
@@ -701,8 +700,8 @@ func completionKindName(k int) string {
 // 編集があれば解決の版（params の Version）の位置にする。ext.ValidateCompletionEdits を通らなければ、空の配列にして editsDropped を立てる。
 // 解決の答えの textEdit と insertText は本体へ送らない（ext.CompletionResolveResult の doc）。
 // 答えた言語サーバーのプロセスが終わったか、稼働しているプロセスが替わった（再起動した）か、答えを maxAnswersPerAnchor を超えて
-// 押し出した（控えだけが残る）なら、言語サーバーへ送らずに staleResolve で答える。言語サーバーが解決を持たず、押し出した答えなら、
-// ok を偽で答える。
+// 押し出した（控えだけが残る）なら、言語サーバーへ送らずに staleResolve で答える。解決の答えを待つ間にプロセスが終わったときも、
+// staleResolve で答える。言語サーバーが解決を持たず、押し出した答えなら、説明を空にし、追加の編集を省く。
 //
 // req: FR-432
 func (x *extension) completionResolve(
@@ -715,19 +714,16 @@ func (x *extension) completionResolve(
 		return
 	}
 	if !a.resolveProvider {
-		if a.evicted {
-			// 説明は捨てた。追加の編集は一覧の候補のまま本体が持っている（解決で変わらない）ので、ok を偽で答えてよい。
-			reply(ext.CompletionResolveResult{}, nil)
-			return
-		}
+		// 押し出した答えの控えは説明を捨ててあるので、説明は空になる。追加の編集は、本体が持つ一覧の候補のものから変わらない。
 		text, format := resolveDocumentation(a.languageID, it.detail, it.documentation)
 		reply(ext.CompletionResolveResult{OK: true, Documentation: text, Format: format}, nil)
 		return
 	}
+	answerStale := func() { reply(staleResolve(a.languageID, it, c.listEdits.Load(), c.resolveAddsEdits.Load()), nil) }
 	_, cur, ready := c.readyCaps()
 	if stale || !ready || cur != a.p || it.raw == nil {
 		x.logf("%s: the language server process that answered seq %d has exited; not resolving", lspCompletionResolve, p.Seq)
-		reply(staleResolve(a.languageID, it, c.listEdits.Load(), c.resolveAddsEdits.Load()), nil)
+		answerStale()
 		return
 	}
 	r, err := c.send(p.Buffer, p.Version, lspCompletionResolve, hasCompletionResolve, func(string, lines, encoding) any { return it.raw })
@@ -735,13 +731,18 @@ func (x *extension) completionResolve(
 		if !errors.Is(err, errNotReady) && !errors.Is(err, errUnsupported) {
 			x.logf("%s: %v", lspCompletionResolve, err)
 		}
+		if errors.Is(err, errNotReady) || errors.Is(err, rpc.ErrClosed) {
+			// readyCaps の後に、答えたプロセスが終わった。
+			answerStale()
+			return
+		}
 		reply(ext.CompletionResolveResult{}, nil)
 		return
 	}
 	if r.proc != a.p {
 		// readyCaps の後に再起動した。
 		_ = r.future.Cancel()
-		reply(staleResolve(a.languageID, it, c.listEdits.Load(), c.resolveAddsEdits.Load()), nil)
+		answerStale()
 		return
 	}
 	go func() {
@@ -755,6 +756,11 @@ func (x *extension) completionResolve(
 			}
 			if err != nil {
 				x.logf("%s: %v", lspCompletionResolve, err)
+			}
+			if errors.Is(err, rpc.ErrClosed) {
+				// 解決を待つ間に、答えたプロセスが終わった。
+				answerStale()
+				return
 			}
 			reply(ext.CompletionResolveResult{}, nil)
 			return
@@ -774,25 +780,26 @@ func (x *extension) completionResolve(
 // 説明も追加の編集も無い答えが返る（2026-12-16 のレビューが vtsls 0.3.0 で確かめた）。そのまま ok を真で答えると、本体は import を入れずに
 // 候補を確定し、知らせも出さない。そこで、次のとおりに答える。
 //
-//   - 一覧の候補が追加の編集を持っていた（gopls、pyright の自動の import）: ok を偽で答える。本体は一覧の候補の edits のまま入れる
-//     （ext.CompletionResolveResult.OK の doc）ので、import は入る
+//   - 一覧の候補が追加の編集を持っていた（gopls、pyright の自動の import）: edits を省く。本体は一覧の候補の edits のまま入れる
+//     （ext.CompletionResolveResult.Edits の doc）ので、import は入る
 //   - 持っていなかったが、この言語サーバーが一覧に追加の編集を入れる言語サーバーで（lists）、解決で一覧に無い追加の編集を足したことが無い
-//     （!adds）: ok を偽で答える。pyright は自動の import を一覧に入れ、解決でも同じものしか返さないので、一覧に無い候補（def、print など）は
+//     （!adds）: edits を省く。pyright は自動の import を一覧に入れ、解決でも同じものしか返さないので、一覧に無い候補（def、print など）は
 //     追加の編集を要らない（PR #684 の再レビューの推奨。知らせを出すと誤りになる）
-//   - それ以外（vtsls の自動の import は解決の答えにだけある）: ok を真にし、一覧の説明と、edits を空の配列、editsDropped を真で答える。
+//   - それ以外（vtsls の自動の import は解決の答えにだけある）: edits を空の配列、editsDropped を真にする。
 //     本体は、追加の編集を当てずに候補を入れ、「追加の編集を当てられなかった」を知らせる（ext.CompletionItem.EditsDropped の doc）。
 //     追加の編集が本当は要らない候補でも知らせが出るが、解決できなかった候補を、import が足りないかもしれないと知らせずに入れるよりよい
 //
-// ok を偽で答えるだけでは、最後の場合に知らせが出ないので、分けた。
+// どの場合も、ok を真にし、一覧の説明を付ける。ok を偽で答えると、本体は一覧の候補の edits を当てたうえで、当てられなかったと知らせる。
 // lists と adds は、その client の言語サーバーについて、これまでの答えで見たこと（client.listEdits、client.resolveAddsEdits）である。
 //
 // req: FR-432
 func staleResolve(languageID string, it keptItem, lists, adds bool) ext.CompletionResolveResult {
-	if it.hasEdits || (lists && !adds) {
-		return ext.CompletionResolveResult{}
-	}
 	text, format := resolveDocumentation(languageID, it.detail, it.documentation)
-	return ext.CompletionResolveResult{OK: true, Documentation: text, Format: format, Edits: ext.NoCompletionEdits(), EditsDropped: true}
+	out := ext.CompletionResolveResult{OK: true, Documentation: text, Format: format}
+	if !it.hasEdits && (!lists || adds) {
+		out.Edits, out.EditsDropped = ext.NoCompletionEdits(), true
+	}
+	return out
 }
 
 // resolveResult は、completionItem/resolve の答え res を、解決の答えにする（completionResolve の doc）。
