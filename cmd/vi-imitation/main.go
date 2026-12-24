@@ -258,13 +258,13 @@ func countSet(values ...string) int {
 //     既定の動作で終わらずに、読み込みを終えてから Run が直ちに戻り、端末を戻す
 //   - 本体の goroutine で panic したとき（その goroutine の上で戻してから panic を続ける。#114）。
 //     この goroutine（イベントループ）は guard、internal/term の goroutine と client を動かす goroutine は term.Terminal.RestoreOnPanic、
-//     client がキーを送る goroutine は internal/client の中の recover、
-//     internal/editor、internal/server、internal/exthost（拡張機能との接続の internal/rpc を含む）の goroutine は editor.Config.OnPanic で戻す
+//     client がキーを送る goroutine と、端末を渡して子プロセスを動かす goroutine は internal/client の中の recover、
+//     internal/editor、internal/server、internal/mux、internal/exthost（拡張機能との接続の internal/rpc を含む）の goroutine は
+//     editor.Config.OnPanic で戻す
 //
 // Go の panic は他の goroutine の recover で捕まえられないので、戻すのは panic した goroutine 自身である。
-// 標準ライブラリの関数だけを呼ぶ goroutine（signal.NotifyContext の中のもの、exthost の子プロセスの回収の cmd.Wait、
-// exthost の context.AfterFunc が取り消しの関数を呼ぶもの）の panic と、
-// SIGKILL で終わったときは戻せない。
+// 標準ライブラリの関数だけを呼ぶ goroutine（signalContext、子プロセスの回収の cmd.Wait など。一覧は基本設計 8 章）の panic と、
+// clientUntil が接続を閉じる関数の panic と、SIGKILL で終わったときは戻せない。
 // args は起動の引数で開くもので、ファイルか、- で標準入力から読んだ中身（FR-158）である。args.readOnly（-R）なら編集を禁止した状態で開く（editor.Config.ReadOnlyArgs）。
 // in は、キーを読む端末である。- で標準入力を読んだときは、呼び出し側が開いた /dev/tty である。
 // connect が空でなければ、server を動かさずに、そのパスの server に編集の client として繋ぎ、args をその client のタブに開かせる。

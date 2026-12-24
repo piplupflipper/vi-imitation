@@ -62,10 +62,17 @@ server と client を 1 つのプロセスで動かす構成（FR-60）では、
 | `internal/editor`、`internal/server`、`internal/exthost` の goroutine と、タイマー（`time.AfterFunc`）の関数 | `recoverPanic` が呼ぶ `editor.Config.OnPanic`（`exthost.Config.OnPanic`） |
 | 拡張機能との接続の goroutine | `rpc.WithPanicHook` に渡した `exthost.Config.OnPanic` |
 | `internal/mux` の goroutine | `internal/server` の `Server.detectMux` が `mux.WithPanicHook` に渡した `editor.Config.OnPanic` |
+| 外部のコマンドの出力を受け取る `os/exec` の goroutine | `internal/editor` の `limitedBuffer.Write` が defer する `Editor.recoverPanic` |
 
 `internal/client` と `internal/term` を除く `internal` のパッケージでは、goroutine とタイマーの関数が `recoverPanic` を defer する。
 defer していない箇所は、`internal/server` のテスト `TestGoroutinesRecoverPanic` がソースを読んで検出する（#914）。
-標準ライブラリの関数だけを呼ぶ goroutine は、このテストの表 `noRecover` に理由を付けて並べる。
+標準ライブラリの関数だけを呼ぶ goroutine は、このテストの表 `noRecover` に、呼び出す関数と個数を付けて並べる。
+
+このテストは、`cmd/vi-imitation` の goroutine と、標準ライブラリの goroutine が呼び出す本体のメソッドを検査しない。
+`exec.Cmd` の `Stdout` と `Stderr` に `*os.File` でない型の値を渡すと、`os/exec` は、別の goroutine からその値の `Write` を呼び出す。
+端末を持つプロセスで本体の型を渡すときは、`Write` の中で `recoverPanic` を defer する。
+git の出力を読む `internal/extmgr` の `gitOutput.Write` は、`recoverPanic` を defer しない。
+`gitOutput` を使う `extmgr.Checkout` は、拡張機能のプロセスだけが呼び出し、拡張機能のプロセスは端末を持たないためである。
 
 次の場合は、端末を戻せない。
 
@@ -82,6 +89,7 @@ defer していない箇所は、`internal/server` のテスト `TestGoroutinesR
 | `cmd/vi-imitation` の `startServerProcess`、`internal/exthost` の `startProcess`、`internal/mux` の `Tmux.OpenPopup` | 子プロセスを回収する `cmd.Wait` |
 | `internal/extmgr` の `onSpawnThread` | 子プロセスを起動する `cmd.Start` |
 | `internal/editor` の `runShell` と `internal/extmgr` の `startWith` が `cmd.Cancel` に入れた関数 | 子プロセスのグループへシグナルを送る `syscall.Kill` |
+| 子プロセスの入出力を `bytes.Buffer` か `bytes.Reader` で受け渡す箇所 | 標準ライブラリの型の `Write` と `Read` |
 | `internal/exthost` の `Host.queryContext` | context の取り消し（`context.AfterFunc`） |
 | `internal/mux` の `Herdr.call` | ソケットを閉じる `net.Conn` の `Close`（`context.AfterFunc`） |
 

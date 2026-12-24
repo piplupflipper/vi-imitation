@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -115,12 +116,16 @@ func TestPanicHook(t *testing.T) {
 
 // noRecover は、recoverPanic を defer しなくてよい goroutine の一覧である。キーは「パッケージのディレクトリ/関数/起動するもの」で、
 // 起動するものは、関数リテラルなら func、ほかは名前である。どれも、本体のコードを動かさずに標準ライブラリの関数だけを呼ぶ（基本設計 8 章）。
-var noRecover = map[string]string{
-	"exthost/startProcess/func":   "cmd.Wait",
-	"exthost/queryContext/cancel": "context の取り消しの関数",
-	"extmgr/onSpawnThread/func":   "cmd.Start",
-	"mux/OpenPopup/func":          "cmd.Wait",
-	"mux/call/func":               "net.Conn の Close",
+// count は、その関数の中にある数である。例外の関数に別の goroutine を足したときに、見逃さないためである。
+var noRecover = map[string]struct {
+	count int
+	calls string
+}{
+	"exthost/startProcess/func":   {1, "cmd.Wait"},
+	"exthost/queryContext/cancel": {1, "context の取り消しの関数"},
+	"extmgr/onSpawnThread/func":   {1, "cmd.Start"},
+	"mux/OpenPopup/func":          {1, "cmd.Wait"},
+	"mux/call/func":               {1, "net.Conn の Close"},
 }
 
 // noRecoverDirs は、TestGoroutinesRecoverPanic が見ないディレクトリである。
@@ -131,10 +136,17 @@ var noRecoverDirs = map[string]string{
 	"term/ptytest": "テストの道具",
 }
 
-// TestGoroutinesRecoverPanic は、internal の下のパッケージの go の文と AfterFunc の関数が、recoverPanic を defer していることを、
-// ソースを読んで確かめる（#914）。defer を忘れると、1 つのプロセスの構成で、その goroutine の panic の後に端末が戻らない（基本設計 8 章）。
+// TestGoroutinesRecoverPanic は、internal の下のパッケージの go の文、sync.WaitGroup の Go、AfterFunc が動かす関数が、
+// recoverPanic を defer していることを、ソースを読んで確かめる（#914）。
+// defer を忘れると、1 つのプロセスの構成で、その goroutine の panic の後に端末が戻らない（基本設計 8 章）。
+//
+// 次のものは見つけられない。足すときは、書く人が recoverPanic を defer する。
+//
+//   - 標準ライブラリの goroutine が呼ぶ、本体のメソッドと関数（exec.Cmd の Stdout に渡した型の Write、exec.Cmd の Cancel など）
+//   - cmd/vi-imitation と、noRecoverDirs のディレクトリの goroutine
+//   - defer した recoverPanic に渡す関数が nil のもの
 func TestGoroutinesRecoverPanic(t *testing.T) {
-	used := map[string]bool{}
+	seen := map[string]int{}
 	checked := 0
 	err := filepath.WalkDir("..", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || !d.IsDir() {
@@ -150,10 +162,10 @@ func TestGoroutinesRecoverPanic(t *testing.T) {
 		for _, g := range goroutinesIn(t, path) {
 			key := dir + "/" + g.fn + "/" + g.what
 			checked++
-			switch {
-			case noRecover[key] != "":
-				used[key] = true
-			case g.body == nil || !defersRecover(g.body):
+			if g.body != nil && defersRecover(g.body) {
+				continue
+			}
+			if seen[key]++; seen[key] > noRecover[key].count {
 				t.Errorf("%s: %s が起こす goroutine（%s）が recoverPanic を defer していない", g.pos, g.fn, g.what)
 			}
 		}
@@ -162,9 +174,9 @@ func TestGoroutinesRecoverPanic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for key := range noRecover {
-		if !used[key] {
-			t.Errorf("noRecover の %s に当たる goroutine が無い", key)
+	for key, x := range noRecover {
+		if seen[key] < x.count {
+			t.Errorf("noRecover の %s に当たる goroutine = %d 個, want %d 個", key, seen[key], x.count)
 		}
 	}
 	if checked < 50 {
@@ -172,16 +184,21 @@ func TestGoroutinesRecoverPanic(t *testing.T) {
 	}
 }
 
-// goroutine は、ソースの中の go の文か AfterFunc の呼び出しである。
+// goroutine は、ソースの中の go の文か、WaitGroup.Go か AfterFunc の呼び出しである。
 type goroutine struct {
 	pos  token.Position
-	fn   string // それを含む関数の名前
+	fn   string // それを含む関数かパッケージの変数の名前
 	what string // 起動する関数の名前。関数リテラルなら func
 	body *ast.BlockStmt
 }
 
-// goroutinesIn は、dir のパッケージのテストを除くソースから、go の文と AfterFunc の呼び出しを集める。
-// 起動する関数が名前なら、同じパッケージのその名前の関数の本体を body にする。見つからなければ nil にする。
+// noImports は、どの import も解決しない types.Importer である。goroutinesIn は、パッケージの中の関数とメソッドだけを調べる。
+type noImports struct{}
+
+func (noImports) Import(string) (*types.Package, error) { return nil, errors.New("not imported") }
+
+// goroutinesIn は、dir のパッケージのテストを除くソースから、go の文と、WaitGroup.Go と AfterFunc の呼び出しを集める。
+// 起動する関数が名前なら、型を調べて、同じパッケージの中のその関数かメソッドの本体を body にする。見つからなければ nil にする。
 func goroutinesIn(t *testing.T, dir string) []goroutine {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
@@ -189,8 +206,9 @@ func goroutinesIn(t *testing.T, dir string) []goroutine {
 		t.Fatal(err)
 	}
 	fset := token.NewFileSet()
-	bodies := map[string]*ast.BlockStmt{}
-	var funcs []*ast.FuncDecl
+	bodies := map[token.Pos]*ast.BlockStmt{} // 関数の名前の位置ごとの本体
+	roots := map[ast.Node]string{}           // 関数とパッケージの変数の宣言と、その名前
+	var files []*ast.File
 	for _, p := range paths {
 		if strings.HasSuffix(p, "_test.go") {
 			continue
@@ -199,45 +217,72 @@ func goroutinesIn(t *testing.T, dir string) []goroutine {
 		if err != nil {
 			t.Fatal(err)
 		}
+		files = append(files, f)
 		for _, decl := range f.Decls {
-			if fd, ok := decl.(*ast.FuncDecl); ok && fd.Body != nil {
-				funcs = append(funcs, fd)
-				bodies[fd.Name.Name] = fd.Body
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if d.Body != nil {
+					bodies[d.Name.Pos()] = d.Body
+					roots[d.Body] = d.Name.Name
+				}
+			case *ast.GenDecl:
+				for _, sp := range d.Specs {
+					if v, ok := sp.(*ast.ValueSpec); ok {
+						roots[v] = v.Names[0].Name
+					}
+				}
 			}
 		}
 	}
+	// import を解決しないので型の誤りは出るが、同じパッケージの関数とメソッドの参照は決まる。
+	info := &types.Info{Uses: map[*ast.Ident]types.Object{}}
+	conf := types.Config{Importer: noImports{}, Error: func(error) {}}
+	_, _ = conf.Check(dir, fset, files, info)
 	var out []goroutine
-	for _, fd := range funcs {
-		ast.Inspect(fd.Body, func(n ast.Node) bool {
-			var run ast.Expr
-			switch n := n.(type) {
-			case *ast.GoStmt:
-				run = n.Call.Fun
-			case *ast.CallExpr:
-				if calledName(n) != "AfterFunc" || len(n.Args) != 2 {
-					return true
-				}
-				run = n.Args[1]
-			default:
+	for root, fn := range roots {
+		ast.Inspect(root, func(n ast.Node) bool {
+			run := started(n)
+			if run == nil {
 				return true
 			}
-			g := goroutine{pos: fset.Position(n.Pos()), fn: fd.Name.Name}
+			g := goroutine{pos: fset.Position(n.Pos()), fn: fn}
+			var name *ast.Ident
 			switch run := run.(type) {
 			case *ast.FuncLit:
 				g.what, g.body = "func", run.Body
 			case *ast.Ident:
-				g.what = run.Name
+				name = run
 			case *ast.SelectorExpr:
-				g.what = run.Sel.Name
+				name = run.Sel
 			}
-			if g.body == nil {
-				g.body = bodies[g.what]
+			if name != nil {
+				g.what = name.Name
+				if f, ok := info.Uses[name].(*types.Func); ok {
+					g.body = bodies[f.Pos()]
+				}
 			}
 			out = append(out, g)
 			return true
 		})
 	}
 	return out
+}
+
+// started は、n が別の goroutine で関数を動かすなら、その関数の式を返す。動かさなければ nil を返す。
+// 引数が 1 つの Go は sync.WaitGroup の Go とみなす（rpc.Conn の Go は、引数が 2 つで、goroutine を起こさない）。
+func started(n ast.Node) ast.Expr {
+	switch n := n.(type) {
+	case *ast.GoStmt:
+		return n.Call.Fun
+	case *ast.CallExpr:
+		switch name := calledName(n); {
+		case name == "AfterFunc" && len(n.Args) == 2:
+			return n.Args[1]
+		case name == "Go" && len(n.Args) == 1:
+			return n.Args[0]
+		}
+	}
+	return nil
 }
 
 // calledName は、呼び出し c の関数かメソッドの名前を返す。
