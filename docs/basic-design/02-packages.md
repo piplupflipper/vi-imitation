@@ -29,7 +29,7 @@
 `internal/editcmd` の型は、`internal/input` と `internal/command` が共有する。
 編集コマンドの値の種類は、基本設計 3「キー入力の処理」の表にある。
 
-`internal/ui` が描くのは、バッファの表示領域、印の列、行番号の列、ステータス行、コマンドラインの行、出力の欄、浮かべた窓である。
+`internal/ui` が描くのは、バッファの表示領域、印の列、行番号の列、ステータス行、コマンドラインの行、出力の欄、浮かべた窓などである。
 拡張機能が渡す表示のデータの描き方は基本設計 6.7「表示のデータ」、Markdown の整形は基本設計 7.2「Markdown の整形」にある。
 
 `internal/term` は、`internal/ui` を import するので、`internal/editor` と同じ層に置き、`internal/editor` を import しない。
@@ -53,7 +53,7 @@
 | `internal/extmgr` | 機能 | 拡張機能の取得、ビルド、更新、削除と、ロックファイル（基本設計 5.6「拡張機能の管理」） | 拡張機能のプロセスの管理（`internal/exthost`） |
 | `internal/persist` | 機能 | 状態のファイルの形式、読み書き、許可属性、書き換えのロック | 状態のファイルの置き場所の決め方（`internal/config` の `StateDir`）、履歴のバイト列の中身（`internal/buffer` の `MarshalHistory` と `RestoreHistory`）、読み書きの時点（`internal/editor`） |
 | `internal/complete` | 機能 | 1 行の中身とカーソルの上で働く、補完の状態と規則 | 問い合わせの送り方（`internal/exthost`）、キーの解釈とマクロの記録（`internal/command`）、描画（`internal/ui`）、照合の関数（`ext.MatchCompletion`） |
-| `internal/mux` | `internal/server` より下 | 端末多重化ソフトの操作。tmux 用と herdr 用の実装（基本設計 1.3「端末多重化ソフトの操作」） | どのペインに何を出すか |
+| `internal/mux` | `internal/server` より下 | 端末多重化ソフトの操作。tmux 用、herdr 用、herdr app 用の実装（基本設計 1.3「端末多重化ソフトの操作」） | どのペインに何を出すか |
 | `internal/tsparser` | `internal/extmgr` より上 | tree-sitter のパーサの取得、ビルド、読み込み | 置き場所とロックファイルのパスの決め方、設定の読み方、読み込んだ文法の使い方 |
 | `internal/protocol` | 組み立て | server と client の間のメッセージと、接続のインターフェース | メッセージの意味の処理 |
 | `internal/server` | 組み立てと入口の間 | server のソケットの待ち受け、client の接続の管理、client ごとのタブの並び、client からのキーのイベントループへの受け渡し | 端末 |
@@ -65,7 +65,8 @@
 - `internal/server` は `internal/editor` を import する。`internal/client` は `internal/term` を import する。このため、2 つは「組み立て」と「入口」の間の層に置く
 - `internal/server` と `internal/client` は同じ層なので、互いに import しない。どちらも `internal/protocol` を import し、`cmd/vi-imitation` が両者をつなぐ
 
-`internal/protocol` のメッセージは、接続の始めの Hello、キー、画面の内容、クリップボードへの書き込みである。
+`internal/protocol` のメッセージは、接続の始めの Hello、キー、画面の内容、クリップボードへの書き込みなどである。
+全部の種類は、`internal/protocol` の `ClientMessage` と `ServerMessage` の doc コメントにある。
 接続の実装は、1 つのプロセスの中の接続（チャネル）と、server のソケットの上の接続（JSON-RPC）である。
 画面を格子の差分にして送る処理も、このパッケージにある（基本設計 1.2「server と client」）。
 
@@ -104,12 +105,14 @@ glob の解釈は、外部ライブラリを足さずに、このパッケージ
 `internal/pattern` は、検索（`internal/command/target`）、Ex コマンド（`internal/command/ex`）、一致の色付け（`internal/editor`）が同じ判定でパターンをコンパイルするために、土台の層に置く（#812、基本設計 6.7「大文字と小文字の区別」）。
 import するのは、標準ライブラリだけである。
 `pattern.Pattern` は、パターンと、それを `*` か `#` が決めたかの組である。
-大文字と小文字を区別するかは `pattern.Case` が判定し、パターンの中の大文字は `pattern.HasUpper` が数え、コンパイルは `pattern.Compile` が行う。
+大文字と小文字を区別するかは `pattern.Case` が判定し、パターンの中に大文字があるかは `pattern.HasUpper` が判定し、コンパイルは `pattern.Compile` が行う。
 
 `internal/snippet` は、`internal/config`（JSON ファイルの検査）、`internal/command`（字下げ）、`internal/editor`（挿入）が本文の書式を使うために、土台の層に置く（#820、基本設計 6.3「スニペット」）。
 他のパッケージは import しない。
 読む書式は、VS Code と LSP 3.17 の構文から、変数と変換を除いたものである。
-言語サーバーの本文では、対応していない名前の変数を、その名前の文字列にして読む。
+言語サーバーの本文（`snippet.ParseServer`）では、VS Code が値を決めている変数の表 `knownVariables` に無い名前の変数を、名前を入れて読む。
+`${a:既定}` の形なら、名前でなく既定の文字列を入れる。
+表にある名前の変数（`TM_FILENAME` など）と変換は、言語サーバーの本文でも誤り（`snippet.ErrUnsupported`）にする。
 入れるテキストは、字下げに合わせて作る。
 
 `ext/expand` と `ext/project` は、拡張機能の作者に見せる補助なので、`internal` の下でなく `ext` の下に置く。
@@ -142,7 +145,7 @@ cgo（`dlopen`）を使うので、import するのは cgo を使う拡張機能
 本体（server）と、ほかの `internal` のパッケージは import しない。
 
 `internal/complete` は、インサートモードの補完（FR-420）と、`console` の部品の入力の行の補完（FR-297）が共有する（#671、基本設計 6.3「補完の処理の分担」）。
-持っている規則は、次のとおりである。
+次の規則などを持つ。
 
 - 問い合わせるか閉じるかの判定
 - 答えの当て方と捨て方、絞り込み、選んだ候補を保つこと
