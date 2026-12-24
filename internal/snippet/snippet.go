@@ -35,6 +35,9 @@ var ErrUnsupported = errors.New("扱わない書式")
 const (
 	maxDepth = 50
 	maxText  = 1 << 20
+	// maxNodes は、展開でたどる部分（文字列と入力位置）の数の上限である。文字を入れない写しの重なり（${1:$2$2}${2:$3$3}…）は、
+	// テキストが延びないので maxText では止まらない。friendly-snippets の本文は、多くても数十個である。
+	maxNodes = 1 << 16
 	// maxDigits は、入力位置の番号の桁の数の上限である。
 	maxDigits = 9
 )
@@ -66,7 +69,7 @@ func Parse(body string) (*Snippet, error) {
 	}
 	p.sn.nodes = nodes
 	if r := p.sn.render(); r.over {
-		return nil, fmt.Errorf("展開すると %d バイトを超える", maxText)
+		return nil, fmt.Errorf("展開すると大きすぎる（上限は %d バイト、入力位置と文字列を合わせて %d 個）", maxText, maxNodes)
 	}
 	return p.sn, nil
 }
@@ -410,8 +413,9 @@ type rendering struct {
 	seen  map[int]bool
 	// open は、既定の文字列を展開している途中の番号である（自分を含む既定の文字列で、終わらない展開にしない）。
 	open map[int]bool
-	// over は、テキストが maxText を超えたことである。
-	over bool
+	// visited は、たどった部分の数である。over は、テキストが maxText を超えたか、visited が maxNodes を超えたことである。
+	visited int
+	over    bool
 }
 
 // render は、本文を展開する。入力位置は、本文に現れる順に並ぶ。
@@ -425,6 +429,9 @@ func (sn *Snippet) render() *rendering {
 // record が偽なら、文字列だけを入れ、入力位置を記録しない（同じ番号の 2 か所目以降の既定の文字列の中）。
 func (r *rendering) nodes(ns []node, parent int, record bool) {
 	for _, n := range ns {
+		if r.visited++; r.visited > maxNodes {
+			r.over = true
+		}
 		if r.over {
 			return
 		}

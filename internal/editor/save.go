@@ -563,6 +563,7 @@ func (e *Editor) applyReload(bs *bufferState, b *buffer.Buffer, edits []buffer.E
 	e.syncFinalNewline(bs)
 	cur.MarkSaved()
 	bs.state.SetCursor(cursor)
+	bs.snips = nil // カーソルを編集に合わせてずらさないので、スニペットの入力位置の移動も終える（FR-495）
 }
 
 // maxReloadHunks は、reloadHunks が塊ごとの編集に分ける、塊の数の上限（仮）である。

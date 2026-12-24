@@ -1,7 +1,9 @@
 package config
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -131,6 +133,8 @@ func snippetPath(p string) (abs, problem string) {
 // ファイルは、VS Code のスニペットの形式（名前から { "prefix", "body", "description" } への対応の JSON。コメントと末尾のカンマを許す）で、
 // prefix、body、description は文字列か文字列の配列（body と description の配列は 1 行ずつ）である。ほかの項目は読み飛ばす。
 //
+// 普通のファイルでないもの、大きすぎるもの（maxSnippetFile）、入れ子の深すぎるもの（maxSnippetNest）は、読めないファイルとして扱う。
+//
 // problems は、読めないファイルと、形の合わないスニペットの誤りで、位置を持つ *Error である。形の合わないスニペットだけを除き、残りは使う。
 // skipped は、形は正しいが候補に出せないスニペットで、本文が変数か変換を使うもの（snippet.ErrUnsupported）と、prefix の無いもの
 // （VS Code では一覧からだけ選ぶもの）である。呼び出し側は、problems を設定の誤りとして知らせ、skipped はログにだけ書く。
@@ -158,16 +162,85 @@ func LoadSnippets(srcs []SnippetSource) (files []SnippetFile, problems, skipped 
 
 // readSnippets は、path のスニペットの JSON ファイルを読む（LoadSnippets）。
 func readSnippets(path string) (sns []Snippet, problems, skipped []error) {
-	data, err := os.ReadFile(path)
+	data, err := readSnippetFile(path)
 	if err != nil {
 		return nil, []error{&Error{Path: path, Msg: "スニペットのファイルを読めない: " + err.Error()}}, nil
 	}
 	return parseSnippets(path, data)
 }
 
+// スニペットの JSON ファイルの上限。利用者が外から入手したファイルなので、読み終わらないものと、server を落とすものを断る。
+const (
+	// maxSnippetFile は、ファイルの大きさの上限（バイト）である。friendly-snippets の最も大きいファイルは約 270 KB である。
+	maxSnippetFile = 1 << 20
+	// maxSnippetNest は、オブジェクトと配列の入れ子の深さの上限である。hujson は入れ子の分だけ再帰し、深すぎると異常終了する。
+	// スニペットの形は 3 段（全体、スニペット、body の配列）である。
+	maxSnippetNest = 100
+)
+
+// readSnippetFile は、path の普通のファイル（symlink なら、たどった先）を、上限より 1 バイト多くまで読む。
+// ほかの種類（名前付きパイプ、デバイス、ディレクトリ）は、開かずに誤りにする。名前付きパイプは、書き手が来るまで読み終わらない。
+func readSnippetFile(path string) ([]byte, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, errors.New("普通のファイルでない")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }() // 読むだけなので、閉じる誤りは結果に関わらない
+	return io.ReadAll(io.LimitReader(f, maxSnippetFile+1))
+}
+
+// tooDeep は、JSONC の data の、入れ子の深さが limit を超える最初の括弧の位置を返す。超えなければ -1 である。
+// 文字列とコメントの中の括弧は数えない。JSONC として正しくない data では、hujson が誤りにする所より前だけが意味を持つ。
+func tooDeep(data []byte, limit int) int {
+	depth := 0
+	for i := 0; i < len(data); i++ {
+		switch rest := data[i:]; {
+		case data[i] == '"':
+			for i++; i < len(data) && data[i] != '"'; i++ {
+				if data[i] == '\\' {
+					i++
+				}
+			}
+		case bytes.HasPrefix(rest, []byte("//")):
+			n := bytes.IndexByte(rest, '\n')
+			if n < 0 {
+				return -1
+			}
+			i += n
+		case bytes.HasPrefix(rest, []byte("/*")):
+			n := bytes.Index(rest[2:], []byte("*/"))
+			if n < 0 {
+				return -1
+			}
+			i += n + 3
+		case data[i] == '[' || data[i] == '{':
+			if depth++; depth > limit {
+				return i
+			}
+		case data[i] == ']' || data[i] == '}':
+			depth--
+		}
+	}
+	return -1
+}
+
 // parseSnippets は、data をスニペットの JSON ファイルとして読む（LoadSnippets）。
+// 大きすぎるか、入れ子の深すぎる data は、超えた位置の誤りにして、解釈しない。
 func parseSnippets(path string, data []byte) (sns []Snippet, problems, skipped []error) {
 	s := newSource(path, data)
+	if len(data) > maxSnippetFile {
+		return nil, []error{s.at(maxSnippetFile, "スニペットのファイルが大きすぎる（上限は %d バイト）", maxSnippetFile)}, nil
+	}
+	if off := tooDeep(s.data, maxSnippetNest); off >= 0 {
+		return nil, []error{s.at(off, "スニペットのファイルの入れ子が深すぎる（上限は %d 段）", maxSnippetNest)}, nil
+	}
 	if s.onlyExtra() {
 		return nil, nil, nil
 	}

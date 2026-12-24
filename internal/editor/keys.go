@@ -209,7 +209,7 @@ func (e *Editor) handleKeys() {
 // afterKey は、キーの処理の後に、中断の後始末と、曖昧なキーの列の時間切れの準備をする。
 func (e *Editor) afterKey() {
 	e.afterFloatKey()
-	// スニペットの入力位置の移動は、インサートモードを抜けたか、本文の外を編集したら終える（snippetsession.go。FR-495）。
+	// スニペットの入力位置の移動は、インサートモードを抜けたか、本文の外へ動くか編集したら終える（snippetsession.go。FR-495）。
 	e.cur.settleSnippets()
 	// インサートモードの補完は、カーソルの行の中身が変わっていれば候補を問い合わせる（insertcomplete.go。FR-420）。
 	e.insertCompleteAfterKey()

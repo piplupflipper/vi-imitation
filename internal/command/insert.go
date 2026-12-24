@@ -411,6 +411,7 @@ func (s *State) inputApplies(in editcmd.InsertInput) bool {
 func (s *State) typeInput(in editcmd.InsertInput) error {
 	if in.Op == editcmd.InsertBack || in.Op == editcmd.InsertForward {
 		s.shiftInput(in.Op)
+		s.updateWant()
 		return nil
 	}
 	if len(s.insert.others) > 0 {
@@ -618,6 +619,16 @@ func (s *State) inputEdit(in editcmd.InsertInput, c buffer.Position) (ed buffer.
 			return buffer.Edit{}, c, false
 		}
 		return buffer.Edit{Range: buffer.Range{Start: from, End: c}}, from, true
+	case editcmd.InsertEraseBack:
+		// 字下げの設定に依らず、いつも 1 文字だけを消す。
+		from := pos(c.Line, prevChar(s.line(c.Line), c.Byte))
+		if c.Byte == 0 {
+			if c.Line == 0 {
+				return buffer.Edit{}, c, false
+			}
+			from = s.lineEnd(c.Line - 1)
+		}
+		return buffer.Edit{Range: buffer.Range{Start: from, End: c}}, from, true
 	case editcmd.InsertBack, editcmd.InsertForward:
 		// 編集をしない。カーソルは typeInput が動かす（shiftInput）。
 	}
@@ -711,6 +722,9 @@ func (s *State) finishInsert() {
 // Vim 9.1 も、先に届いている文字を 100 バイト（INPUT_BUFLEN）までまとめて行に入れる（src/edit.c の insertchar）。
 // ここでは記録の全体が手元にあるので、まとめる長さに上限を置かない（入れる量は finishInsert が maxPutBytes で抑える）。
 //
+// 続けて並んだ動く操作（editcmd.InsertBack、editcmd.InsertForward）は、望みの列を、動き終えてから 1 回だけ数え直す（FR-495）。
+// 1 文字ごとに数え直すと、長い行の移動が行の長さの 2 乗の時間を要する。途中の望みの列は、どの操作も読まない。
+//
 // 途中で失敗すれば、そこで止めて誤りを返す。それまでに入れたテキストは残る。
 //
 // req: FR-02, FR-06, FR-141
@@ -724,6 +738,14 @@ func (s *State) typeRepeated(text []editcmd.InsertInput, n int, open bool) error
 		run = run[:0]
 		return s.typeText(str)
 	}
+	shifted := false // 動いた後で、望みの列をまだ数え直していない
+	settle := func() {
+		if shifted {
+			s.updateWant()
+			shifted = false
+		}
+	}
+	defer settle()
 	for range n {
 		if open {
 			if err := flush(); err != nil {
@@ -750,6 +772,12 @@ func (s *State) typeRepeated(text []editcmd.InsertInput, n int, open bool) error
 			if err := flush(); err != nil {
 				return err
 			}
+			if x.Op == editcmd.InsertBack || x.Op == editcmd.InsertForward {
+				s.shiftInput(x.Op)
+				shifted = true
+				continue
+			}
+			settle()
 			if err := s.typeInput(x); err != nil {
 				return err
 			}

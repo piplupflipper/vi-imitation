@@ -665,6 +665,9 @@ type bufferState struct {
 	history []buffer.Change
 	// snips は、スニペットの入力位置の移動の状態の積み重ねである（snippetsession.go。FR-495）。最後の要素が一番上（内側）で、無ければ nil である。
 	snips []*snippetSession
+	// foreignEdit は、最後に入った、利用者のキーでない変更（applyExternal と、補完の追加の編集）の後の版である。無ければ 0 である。
+	// shiftSnippets が、本文の外の利用者の編集と見分けるのに使う。
+	foreignEdit uint64
 	// decorations は、拡張機能ごとの、最後に受け取った範囲の色の一覧（decoration/set）である。decoLayers は、それから作って今の版まで
 	// ずらした層（位置は今の版のもの）で、decoView はそれを並べた描画の表である（decoration.go）。層が無ければ decoView は nil である。
 	// decoLayers は、一覧を受け取ってから層を作り終えるまでは、前の一覧の層である。
@@ -1428,7 +1431,7 @@ func (e *Editor) replaceBuffer(bs *bufferState, b *buffer.Buffer) {
 	old := bs.state
 	bs.buf = b
 	bs.history = nil
-	bs.snips = nil
+	bs.snips, bs.foreignEdit = nil, 0
 	bs.clearDecorations()
 	bs.diagnostics = map[string][]ext.Diagnostic{}
 	bs.signs = map[string][]ext.Sign{}

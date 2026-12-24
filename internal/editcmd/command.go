@@ -163,6 +163,9 @@ const (
 	// 繰り返す。動く数を文字で持つので、繰り返す位置の行の番号と列に依らない。
 	InsertBack
 	InsertForward
+	// InsertEraseBack は、カーソルの前の 1 符号位置を消す（<V-BS>）。InsertDeletePrev と違い、字下げの中でも字下げの幅では消さない。
+	// 行の先頭では、前の行との間の改行を消す。スニペットの確定で、置き換える範囲だけを消すのに使う（FR-494）。
+	InsertEraseBack
 )
 
 // InsertInput は、インサートモードの入力の記録の 1 件である。Op が InsertRune のときだけ Rune を使う。

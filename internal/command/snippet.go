@@ -27,7 +27,7 @@ func verbatimInput(k editcmd.Key) (in editcmd.InsertInput, ok bool) {
 	case editcmd.Verbatim(editcmd.CodeTab):
 		return editcmd.InsertInput{Op: editcmd.InsertRune, Rune: '\t'}, true
 	case editcmd.Verbatim(editcmd.CodeBackspace):
-		return editcmd.InsertInput{Op: editcmd.InsertDeletePrev}, true
+		return editcmd.InsertInput{Op: editcmd.InsertEraseBack}, true
 	case editcmd.Verbatim(editcmd.CodeDelete):
 		return editcmd.InsertInput{Op: editcmd.InsertDeleteChar}, true
 	case editcmd.Verbatim(editcmd.CodeLeft):
@@ -40,7 +40,7 @@ func verbatimInput(k editcmd.Key) (in editcmd.InsertInput, ok bool) {
 
 // SnippetEdit は、スニペットがインサートモードの入力に足す 1 回分の変更である。カーソルの前の Before 文字と後ろの After 文字を消し、
 // Text を入れてから、カーソルを Move 文字だけ動かす（負なら前へ。改行も 1 文字に数える）。文字は 1 符号位置で数える。
-// カーソルの前の Before 文字は、空白を含まない（字下げの幅で消す <BS> が働かないように、呼び出し側が確かめる）。
+// 消す範囲は空白を含んでよい。字下げの幅で消す <BS> と違い、いつも数えた文字だけを消す。
 type SnippetEdit struct {
 	Before, After int
 	Text          string
@@ -83,7 +83,7 @@ func (ed SnippetEdit) inputs() []editcmd.InsertInput {
 			in = append(in, editcmd.InsertInput{Op: op})
 		}
 	}
-	add(editcmd.InsertDeletePrev, ed.Before)
+	add(editcmd.InsertEraseBack, ed.Before)
 	add(editcmd.InsertDeleteChar, ed.After)
 	for _, r := range ed.Text {
 		in = append(in, editcmd.InsertInput{Op: editcmd.InsertRune, Rune: r})
@@ -128,10 +128,15 @@ func (s *State) InsertSnippet(ed SnippetEdit) Result {
 //
 // req: FR-494, FR-495
 func (s *State) insertInputs(in []editcmd.InsertInput) {
-	for s.insert.moved && len(in) > 0 && (in[0].Op == editcmd.InsertBack || in[0].Op == editcmd.InsertForward) {
-		s.shiftInput(in[0].Op)
-		in = in[1:]
+	n := 0
+	for s.insert.moved && n < len(in) && (in[n].Op == editcmd.InsertBack || in[n].Op == editcmd.InsertForward) {
+		s.shiftInput(in[n].Op)
+		n++
 	}
+	if n > 0 {
+		s.updateWant()
+	}
+	in = in[n:]
 	if len(in) == 0 {
 		return
 	}
@@ -144,6 +149,7 @@ func (s *State) insertInputs(in []editcmd.InsertInput) {
 
 // shiftInput は、カーソルを、行をまたいで 1 文字前（editcmd.InsertBack）か後ろ（editcmd.InsertForward）へ動かす。改行も 1 文字に数える。
 // バッファの端では動かない。同時の入力（FR-141）は、カーソルキーで動いたときと同じく終える。
+// 望みの列は数え直さない。呼び出し側が、動き終えてから updateWant を 1 回呼ぶ（続けて動くたびに数えると、長い行で遅い）。
 //
 // req: FR-495
 func (s *State) shiftInput(op editcmd.InsertOp) {
@@ -163,7 +169,6 @@ func (s *State) shiftInput(op editcmd.InsertOp) {
 	s.endSites()
 	s.cursor = p
 	s.insert.autoIndent = false
-	s.updateWant()
 }
 
 // SnippetLayout は、行の中身 line の字下げと、バッファの字下げの設定から、スニペットを展開する字下げを作る（FR-494）。

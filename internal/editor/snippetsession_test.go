@@ -189,15 +189,24 @@ func TestSnippetIndent(t *testing.T) {
 	h.steps(sessionStep{"", "\t<p>\n\t\t|\n\n\t</p>"})
 }
 
-// 移動は、インサートモードを抜けるか、本文の外を編集すると終わる。本文の中の編集と、カーソルを動かすだけでは終わらない。
+// 移動は、インサートモードを抜けるか、カーソルを本文の外へ動かすと終わる（編集しなくても終わり、戻っても続かない）。
+// 本文の中の編集と、本文の中（始まりと終わりの位置ちょうどを含む）でカーソルを動かすだけでは終わらない。
 //
 // req: FR-495
 func TestSnippetSessionEnds(t *testing.T) {
 	for _, steps := range [][]sessionStep{
 		{{"x<Esc>", "-(|x)()b"}, {"a<Tab>", "-(x\t|)()b"}},
-		{{"x<Home>", "|-(x)()b"}, {"<Tab>", "-(x)(|)b"}}, // 動かしただけ
+		{{"x<Home>", "|-(x)()b"}, {"<Tab>", "\t|-(x)()b"}},
+		{{"x<Home><Right><Right>", "-(|x)()b"}, {"<Tab>", "-(\t|x)()b"}},
+		{{"x<Home>", "|-(x)()b"}, {"<S-Tab>", "|-(x)()b"}},
+		{{"<End>", "-()()b|"}, {"<Tab>", "-()()b\t|"}},
 		{{"<Home>y", "y|-()()b"}, {"<Tab>", "y\t|-()()b"}},
-		{{"<Right>z", "-()z|()b"}, {"<Tab>", "-()z(|)b"}}, // 本文の中
+		{{"<Left>", "-|()()b"}, {"<Tab>", "-()(|)b"}},                         // 本文の始まり
+		{{"<Right><Right><Right>", "-()()|b"}, {"<S-Tab><Tab>", "-()(|)b"}},   // 本文の終わり。前の入力位置は無い
+		{{"<Right><Right><Right><Right>", "-()()b|"}, {"<Tab>", "-()()b\t|"}}, // 終わりの 1 つ後ろ
+		{{"<Right>z", "-()z|()b"}, {"<Tab>", "-()z(|)b"}},                     // 本文の中
+		{{"<Right><Right>", "-()(|)b"}, {"<Left><Left><Tab>", "-()(|)b"}},     // 入力位置の外を矢印で動いただけ
+		{{"x<Left><Left><Left>", "|-(x)()b"}, {"<Right><Tab>", "-\t|(x)()b"}}, // 本文の始まりの 1 つ前
 	} {
 		h := startSession(t, "-b\n", Config{}, "($1)($2)")
 		h.keys("a") // - と b の間
@@ -377,7 +386,7 @@ func TestSnippetShiftRandom(t *testing.T) {
 			if err != nil {
 				continue // 文字の途中
 			}
-			s.shift(ch)
+			s.shift(ch, true)
 			if s.lost != lost {
 				t.Fatalf("lost = %v, want %v（編集 %v %q）", s.lost, lost, rg, text)
 			}

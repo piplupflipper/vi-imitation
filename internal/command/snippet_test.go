@@ -2,9 +2,11 @@ package command
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/command/target"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
@@ -98,6 +100,99 @@ func TestSnippetMoveEdges(t *testing.T) {
 	feedKeys(s, "i<V-Left><V-Right><V-Right><V-Right>c<Esc>")
 	if got := s.buf.Text(); got != "abc" {
 		t.Errorf("text = %q", got)
+	}
+}
+
+// <V-BS> は、字下げの設定に依らず、いつもカーソルの前の 1 符号位置だけを消す。その場の挿入、マクロ、ドットリピートのどれでも、
+// 置き換える範囲の外の文字を消さない。
+//
+// req: FR-494
+func TestVerbatimBackspace(t *testing.T) {
+	for _, tt := range []struct {
+		name, text string
+		before     int
+		want       string
+	}{
+		{"字下げの中", "top\n    |.", 1, "top\n   [x]."},
+		{"字下げと文字", "top\n    ab|.", 4, "top\n  [x]."},
+		{"タブ文字の字下げ", "top\n\t\t|.", 1, "top\n\t[x]."},
+		{"文字の間の空白", "a b    c|d", 3, "a b  [x]d"},
+		{"多バイト文字と結合文字", "あe\u0301い|.", 2, "あe[x]."},
+		{"全角の空白", "　　|.", 1, "　[x]."},
+		{"行頭では改行", "ab\n|cd", 1, "ab[x]cd"},
+		{"バッファの先頭", "|ab", 2, "[x]ab"},
+	} {
+		for cfg := range indentConfigs {
+			t.Run(tt.name+"/"+cfg, func(t *testing.T) {
+				ed := SnippetEdit{Before: tt.before, Text: "[x]"}
+				live := setupIndent(t, cfg, true, tt.text)
+				snippetHook(live, ed)
+				feedKeys(live, "i<C-t><Esc>")
+				if got := live.buf.Text(); got != tt.want {
+					t.Errorf("その場 = %q, want %q", got, tt.want)
+				}
+				keys := setupIndent(t, cfg, true, tt.text)
+				feedKeys(keys, "i"+editcmd.KeysString(SnippetKeys(ed))+"<Esc>")
+				if got := keys.buf.Text(); got != tt.want {
+					t.Errorf("記録のキー = %q, want %q", got, tt.want)
+				}
+				dot := setupIndent(t, cfg, true, tt.text)
+				at := dot.Cursor()
+				dot.TakeOver(live)
+				dot.SetCursor(at)
+				feedKeys(dot, ".")
+				if got := dot.buf.Text(); got != tt.want {
+					t.Errorf(". = %q, want %q", got, tt.want)
+				}
+			})
+		}
+	}
+}
+
+// countColumns は、表示の列を数えた回数を数える Columns である。
+type countColumns struct {
+	target.Columns
+	n *int
+}
+
+func (c countColumns) Column(l int, line string, b int) int {
+	*c.n++
+	return c.Columns.Column(l, line, b)
+}
+
+// 望みの列は、動く文字の数に依らず、動き終えてから 1 回だけ数える。移動の後の <Up> と <Down>、抜けた後の j と k の列は、
+// 1 文字ずつ動いたとき（マクロに記録したキー）と同じである。
+//
+// req: FR-495
+func TestSnippetMoveWant(t *testing.T) {
+	count := func(size int) int {
+		n := 0
+		s := setup(t, "|")
+		s.Columns = countColumns{Columns: s.columns(), n: &n}
+		snippetHook(s, SnippetEdit{Text: strings.Repeat("a", size), Move: -size}, SnippetEdit{Move: size})
+		feedKeys(s, "i<C-t>")
+		n = 0
+		feedKeys(s, "<C-t>")
+		return n
+	}
+	if a, b := count(10), count(2000); a != b || a == 0 {
+		t.Errorf("列を数えた回数が、動く文字の数で変わる: %d と %d", a, b)
+	}
+
+	const text = "0123456789\nab\n0\t23456789\n|"
+	for _, arrow := range []string{"", "<Left>"} { // カーソルキーで入力を区切った後の移動も同じ
+		for _, move := range []int{-1, -3, -8, -12, -14, -20} {
+			for _, after := range []string{"<Up>Z", "<Down>Z", "<Up><Up>Z", "<Esc>kiZ", "<Esc>jiZ", "<Esc>kkiZ"} {
+				live := setup(t, text)
+				snippetHook(live, SnippetEdit{Text: "xy", Move: 0}, SnippetEdit{Move: move})
+				feedKeys(live, "i<C-t>"+arrow+"<C-t>"+after)
+				one := setup(t, text)
+				feedKeys(one, "ixy"+arrow+editcmd.KeysString(SnippetKeys(SnippetEdit{Move: move}))+after)
+				if a, b := live.buf.Text(), one.buf.Text(); a != b || live.Cursor() != one.Cursor() {
+					t.Errorf("%s %d %s: まとめて動く %q、1 文字ずつ %q", arrow, move, after, a, b)
+				}
+			}
+		}
 	}
 }
 

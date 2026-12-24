@@ -781,6 +781,7 @@ func (e *Editor) insertCandidate(bs *bufferState, plan acceptPlan, entry *resolv
 			}
 			kinds |= noticeDropped
 		default:
+			bs.foreignEdit = ch.After // import の行などは、スニペットの本文の外の利用者の編集に数えない（FR-495）
 			st.ShiftPositions(func(p buffer.Position) (buffer.Position, bool) { return shiftKept(p, ch.Edits) })
 			if !inFeed {
 				e.syncChanges(bs, st.PendingChanges())

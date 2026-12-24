@@ -106,6 +106,38 @@ func TestParseBomb(t *testing.T) {
 	}
 }
 
+// 文字を入れない写しを重ねた本文（テキストの大きさの上限に当たらない）も、たどる部分の数の上限で止めて誤りにする。
+// 短い本文でも仕事の量は 1 段ごとに 2 倍になるので、上限が無いと終わらない。時間でなく、たどった数で確かめる。
+//
+// req: FR-494
+func TestParseEmptyBomb(t *testing.T) {
+	body := func(n int) string {
+		var b strings.Builder
+		for i := 1; i <= n; i++ {
+			fmt.Fprintf(&b, "${%d:$%d$%d}", i, i+1, i+1)
+		}
+		return b.String()
+	}
+	for _, n := range []int{20, 40, 1000} {
+		p := &parser{src: body(n), sn: &Snippet{defaults: map[int][]node{}}}
+		nodes, err := p.sequence(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.sn.nodes = nodes
+		// 上限を超えたら、戻る途中の各段で 1 つずつ数えるだけで終わる。段の数は、番号の数までである。
+		if r := p.sn.render(); !r.over || r.visited > maxNodes+n+1 {
+			t.Errorf("n=%d: over=%v、たどった数 %d", n, r.over, r.visited)
+		}
+		if _, err := Parse(body(n)); err == nil || errors.Is(err, ErrUnsupported) {
+			t.Errorf("n=%d: Parse = %v", n, err)
+		}
+	}
+	if _, err := Parse(body(8)); err != nil {
+		t.Errorf("小さい重なりが誤りになる: %v", err)
+	}
+}
+
 // 2 行目以降を確定した行の字下げに合わせ、タブ文字を字下げの 1 段にする。入力位置は、書き直した後の位置を指す。
 //
 // req: FR-494
