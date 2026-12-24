@@ -8,14 +8,13 @@
 本体は、起動時に宣言ファイルだけを読み、拡張機能のプロセスは起動しない（FR-14、NFR-04）。
 
 宣言ファイルの例を示す。
-項目の名前は仮である。
 
 ```jsonc
 {
   // 拡張機能の ID。ドットリピートの記録と設定で使う
   "id": "surround",
   "command": "./vi-imitation-ext-surround",
-  // 起動の契機。どれか 1 つが成り立った時点で起動する
+  // 起動の契機（本体が拡張機能のプロセスを起動する条件）。どれか 1 つが成り立った時点で起動する
   "activation": [
     { "on": "operator", "id": "surround.add" },
     { "on": "filetype", "pattern": "markdown" }
@@ -23,7 +22,7 @@
   // 追加する操作。キーとの対応は利用者の設定で上書きできる
   "contributes": {
     "operators": [{ "id": "surround.add", "keys": "ys" }],
-    // 本体の既定のキーと同じキーは登録できない（is は、#818 で本体の既定のキーになったので、今は別のキーにする）
+    // 本体の既定のキーと同じキーは登録できない。is は本体の既定のキーなので（#818）、実際には別のキーにする
     "textObjects": [{ "id": "surround.inner", "keys": "is" }]
   }
 }
@@ -31,25 +30,52 @@
 
 `command` の相対パスは、宣言ファイルのあるディレクトリから解決する。
 本体は `command` を `PATH` から探さない。
-`args`（6.7）は解決せずにそのまま渡す。
+
+`command` に渡す引数の列 `args`（基本設計 6.7「宣言ファイルと設定に足す項目」）は、本体が解決せずにそのまま渡す。
 `--socket` のように、パスでない引数もあるためである。
 
-拡張機能の子プロセスの作業ディレクトリは、本体の作業ディレクトリを引き継ぐ。
-ACP の拡張機能が `session/new` の `cwd` に本体の作業ディレクトリを渡すように（6.5）、拡張機能は作業ディレクトリから本体の作業ディレクトリを知る。
-宣言ファイルのディレクトリは、本体が環境変数 `VI_IMITATION_EXTENSION_DIR`（名前は仮。`ext.EnvExtensionDir`）に絶対パスで入れて渡す。
-宣言ファイルの隣に置いたファイル（スクリプトなど）は、拡張機能がこの環境変数から探す。
+拡張機能の子プロセスは、本体の作業ディレクトリを引き継ぐ。
+拡張機能は、自分の作業ディレクトリを、本体の作業ディレクトリとして使える。
+たとえば ACP の拡張機能は、`session/new` の `cwd` に本体の作業ディレクトリを渡す（基本設計 6.5「ACP」）。
 
-段階 3 では、宣言ファイルに次の項目を足す（名前は仮）。
+本体は、宣言ファイルのディレクトリの絶対パスを、環境変数 `VI_IMITATION_EXTENSION_DIR`（`ext.EnvExtensionDir`）で拡張機能に渡す。
+拡張機能は、宣言ファイルの隣に置いたファイル（スクリプトなど）を、この環境変数のディレクトリから探す。
 
-| 項目（仮） | 内容 | 関係する要件 |
+段階 3 では、宣言ファイルで次の項目も使える。
+
+| 項目 | 内容 | 関係する要件 |
 |---|---|---|
-| `contributes` の各項目の `description` | 操作の説明文。キーの一覧（7.2）とヘルプに出す | FR-90 |
-| `contributes.commands` の `modes` | 既定のキー（`keys`）を効かせるモードの列。`normal` と `visual` を書け、`visual` は行単位の選択でも効く。省くとノーマルモードだけで効く。選んだ範囲を使うコマンド（ACP の `acp.ask`）のために足した（#822。拡張機能 API 0.50.0）。古い本体は読まずに捨て、キーをノーマルモードで効かせる | FR-497 |
-| `provides` | 引き受ける本体の操作の名前の列（`["definition", "hover"]` など。5.5） | FR-94 |
-| `contributes.popupKeys` | ポップアップの中だけで効くキーと ID の組の列。#236 で、`contributes` の他の項目と同じ形（`id`、`keys`、`description`）にし、打たれたら `view/key` で ID を知らせる形にした（1.4）。#286 で、`view/key` の代わりに `<CR>` と同じく扱わせる `action`（`select`）を足した（1.4 の「部品を出す場所の指定」）。#416 で、切り替えの部品のどの子を出しているときに効くかを並べる `children` と、拡張機能を呼ばずに子を切り替える `action`（`view.child-next`、`view.child-prev`、`view.child-first`、`view.child-last`）を足した（1.4 の「切り替えの部品の子の状態と操作」。仮） | FR-69、FR-105、FR-269、FR-271 |
-| `contributes.statusline` | ステータス行とタブ行に足す部品の ID と説明文（7.1）。ID は拡張機能の ID と `.` で始め、その後に `.` を含めない（#238。`ext.StatusLinePart`）。部品を足す拡張機能は `activation` を空にしてよい | FR-92 |
-| `noBufferSync` | true なら、本体はその拡張機能へバッファの同期（`buffer/open`、`buffer/change`、`buffer/close`、`buffer/didSave`）を送らない（5.3 の「#367 で」の段落。`ext.Manifest.NoBufferSync`）。`saveHook`、`contributes` の `operators`、`motions`、`textObjects` とは併せて書けない | FR-229 |
-| `windowEvents` | true なら、稼働中のときに窓の変化の知らせ `window/change` を受け取る（5.3、6.7 の「窓の変化の知らせ」。#369）。起動の契機にはならない | FR-235 |
+| `contributes` の各項目の `description` | 操作の説明文。キーの一覧（基本設計 7.2「キーの既定値とヘルプ」）とヘルプに表示 | FR-90 |
+| `contributes.commands` の `modes` | 既定のキー（`keys`）を割り当てるモードの列 | FR-497 |
+| `provides` | 引き受ける本体の操作の名前の列（`["definition", "hover"]` など。基本設計 5.5「LSP と DAP の提供者の宣言」） | FR-94 |
+| `contributes.popupKeys` | ポップアップの中だけで受け付けるキーと ID の組の列 | FR-69、FR-105、FR-269、FR-271 |
+| `contributes.statusline` | ステータス行とタブ行に足す部品の ID と説明文（基本設計 7.1「見た目の設定」） | FR-92 |
+| `noBufferSync` | true なら、バッファの同期を受け取らない指定 | FR-229 |
+| `windowEvents` | true なら、窓の変化の知らせ `window/change` を受け取る指定 | FR-235 |
+
+`contributes.commands` の `modes` には、`normal` と `visual` を書ける（#822）。
+`visual` を書くと、行単位の選択のときもキーを受け付ける。
+`modes` を省いたコマンドのキーは、ノーマルモードだけで受け付ける。
+選んだ範囲を使うコマンド（ACP の `acp.ask`）は、`modes` に `visual` を書く。
+`modes` は拡張機能 API 0.50.0 で使える。
+それより古い本体は `modes` を読まずに捨て、キーをノーマルモードに割り当てる。
+
+`contributes.popupKeys` の項目は、`contributes` のほかの項目と同じ形（`id`、`keys`、`description`）で書く（#236）。
+利用者がポップアップの中でそのキーを打つと、本体は `view/key` で ID を拡張機能へ知らせる（基本設計 1.4「ポップアップとペインの表示の部品」）。
+項目には、次の指定も書ける。
+
+- `action` に `select` を書くと、本体は `view/key` を送る代わりに、そのキーを `<CR>` と同じく扱う（基本設計 1.4「部品を出す場所の指定」。#286）
+- `action` に `view.child-next`、`view.child-prev`、`view.child-first`、`view.child-last` のどれかを書くと、本体は拡張機能を呼ばずに切り替えの部品の子を切り替える（基本設計 1.4「切り替えの部品の子の状態と操作」。#416）
+- `children` に切り替えの部品の子の ID を並べると、本体は並べた子を出しているときだけキーを受け付ける（#416）
+
+`contributes.statusline` の部品の ID は、拡張機能の ID と `.` で始め、その後に `.` を含めない（`ext.StatusLinePart`。#238）。
+部品を足す拡張機能は、`activation` を空にしてよい。
+
+`noBufferSync` が true の拡張機能へは、本体はバッファの同期の通知（`buffer/open`、`buffer/change`、`buffer/close`、`buffer/didSave`）を送らない（`ext.Manifest.NoBufferSync`。基本設計 5.3「メッセージ」。#367）。
+`noBufferSync` は、`saveHook` と、`contributes` の `operators`、`motions`、`textObjects` とは併せて書けない。
+
+`windowEvents` が true の拡張機能は、稼働中のときに `window/change` を受け取る（基本設計 5.3「メッセージ」、基本設計 6.7「窓の変化の知らせ」。#369）。
+`windowEvents` は起動の契機にならない。
 
 段階 3 の拡張機能の宣言ファイルの例を示す。
 
@@ -57,11 +83,11 @@ ACP の拡張機能が `session/new` の `cwd` に本体の作業ディレクト
 {
   "id": "lsp",
   "command": "./vi-imitation-ext-lsp",
-  // 本体の操作のうち、この拡張機能が引き受けるもの（5.5）
+  // 本体の操作のうち、この拡張機能が引き受けるもの（基本設計 5.5）
   "provides": ["definition", "hover", "format", "references", "rename"],
   "contributes": {
     "commands": [
-      { "id": "lsp.restart", "description": "言語サーバーを起動し直す" }
+      { "id": "lsp.root", "description": "言語サーバーの根を見るか指定する" }
     ]
   }
 }
