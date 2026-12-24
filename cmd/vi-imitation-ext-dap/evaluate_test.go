@@ -11,8 +11,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
 // この節は、式の評価とウォッチ式への追加（expression.go、evaluate.go、debug.evaluate、debug.watch。FR-481〜FR-483）のテストである。
@@ -58,15 +60,90 @@ func TestExprAt(t *testing.T) {
 		{"\t|\tabc", "", errNoExpression},
 	} {
 		at := strings.Index(tc.in, "|")
-		got, err := exprAt(tc.in[:at]+tc.in[at+1:], at)
+		got, _, err := exprAt(tc.in[:at]+tc.in[at+1:], at)
 		if got != tc.want || !errors.Is(err, tc.err) {
 			t.Errorf("exprAt(%q) = %q, %v, want %q, %v", tc.in, got, err, tc.want, tc.err)
 		}
 	}
 }
 
+// TestContinued は、前の行がつなぎで終わるときだけ、次の行の頭の名前へ式が続くとみなし、ピリオドで終わるコメントなどは続かないと
+// みなすことを確かめる。
+//
+// req: FR-481
+func TestContinued(t *testing.T) {
+	for prev, want := range map[string]bool{
+		"\tfmt.Println(val, b.next.": true, "user.": true, "user.  ": true, "foo().": true, "a[0].": true, "user?.": true, "p->": true, "std::": true,
+		"t.0.": true, "this.#priv.": true, "利用者.": true, "\"abc\".": true,
+
+		"": false, "\t": false, "x := 1": false, "f(a,": false,
+		"// Set the value.": false, "\t// Set the value.": false, "# Set the value.": false, "x := 1 // the total.": false, "x = 1  # the total.": false,
+		"* text.": false, " * text.": false, "/* text.": false, "// see std::": false,
+		"f(args...": false, "for i in 0..": false, "x = 1.": false, "x ->": false,
+		// 見分けられない形。文字列の中の「//」は、評価する側に倒す。印の無い文は断る側になる。
+		"get(\"http://x\").": false, "Set the value.": true,
+	} {
+		if got := continued(prev); got != want {
+			t.Errorf("continued(%q) = %v, want %v", prev, got, want)
+		}
+	}
+}
+
+// TestValueLabel は、型が長いときは型を切って値を見えるところに出し、収まるときは今のまま出すことと、名前が長くて収まらないときは
+// 全文の項目を付けることを確かめる。
+//
+// req: FR-481
+func TestValueLabel(t *testing.T) {
+	const longType = "github.com/piplupflipper/vi-imitation/internal/configuration.BindingKind"
+	width := textWidth(valueRootID)
+	item := func(v variable) ext.ViewItem {
+		t.Helper()
+		it, err := (*pane)(nil).variableItem(&varTree{fullText: true}, sessionSnap{}, valueRootID, v, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return it
+	}
+	for _, tc := range []struct {
+		v    variable
+		want string // 項目の表示。* は切った型の残りで、中身は問わない
+		full string // 全文の項目をつないだもの。空なら付けない
+	}{
+		{variable{Name: "x", Type: "int", Value: "42"}, "x: int = 42", ""},
+		{variable{Name: "mode", Type: longType, Value: "42"}, "mode: …*configuration.BindingKind = 42", ""},
+		{variable{Name: "mode", Type: longType, Value: "\"production\""}, "mode: …*configuration.BindingKind = \"production\"", ""},
+		{variable{Name: "モード", Type: strings.Repeat("型", 60), Value: "値"}, "モード: …*型 = 値", ""},
+		{variable{Name: "x", Type: strings.Repeat("T", 100000), Value: "42"}, "x: …*T = 42", ""},
+		{variable{Name: strings.Repeat("n", 90), Type: "int", Value: "42"}, strings.Repeat("n", 90) + ": int = 42", "42"},
+		{variable{Name: "x", Type: longType, Value: strings.Repeat("v", 90)}, "x: …*BindingKind = " + strings.Repeat("v", 19) + "…", strings.Repeat("v", 90)},
+		{variable{Name: "x", Type: "string", Value: "a\xffb"}, "x: string = a\ufffdb", ""},
+	} {
+		it := item(tc.v)
+		before, after, cut := strings.Cut(tc.want, "*")
+		ok := it.Label == tc.want
+		if cut {
+			ok = strings.HasPrefix(it.Label, before) && strings.HasSuffix(it.Label, after)
+		}
+		if !ok || len([]rune(tc.v.Name)) < 90 && ui.StringWidth(it.Label, 0) > width {
+			t.Errorf("label of %.40q = %q (%d columns), want %q in %d columns", tc.v.Type, it.Label, ui.StringWidth(it.Label, 0), tc.want, width)
+		}
+		var full strings.Builder
+		for _, l := range it.Children {
+			full.WriteString(l.Label)
+		}
+		if full.String() != tc.full {
+			t.Errorf("%.40q: the full text = %q, want %q", tc.v.Name, full.String(), tc.full)
+		}
+		for _, s := range it.Highlights {
+			if s.Start < 0 || s.End > len(it.Label) || !utf8.ValidString(it.Label[s.Start:s.End]) {
+				t.Errorf("%q: highlight %+v", it.Label, s)
+			}
+		}
+	}
+}
+
 // evalText は、式の評価のテストで開くバッファ（番号 2）の中身である。
-const evalText = "x big bad y\nholder.x text\nlocals\n利用者.名前 = items[0] + 1\nitems[0] +\n  1\nf().x 12\n"
+const evalText = "x big bad y\nholder.x text\nlocals\n利用者.名前 = items[0] + 1\nitems[0] +\n  1\nf().x 12\nuser.\n  profile.x\n// the value.\nx\n\n  big\n"
 
 // evalHost は、paneHost に、evalText のバッファを足したものを返す。
 func evalHost(t *testing.T, args []string, fake map[string]any) *host {
@@ -83,6 +160,8 @@ type evalCall struct {
 	rg           *ext.Range
 	text         string
 	sync         bool
+	// state は、nil でなければ、editor/state で返す位置である（再生中のオペレーターでは、本体は操作の前の位置を返す）。
+	state *ext.Position
 }
 
 // evaluate は、操作 c を buffer 2 で呼び、結果を返す。editor/state のカーソルは、呼んだ位置にする。
@@ -94,6 +173,9 @@ func (h *host) evaluate(ctx context.Context, c evalCall) (ext.ProviderInvokeResu
 	at := p.Cursor
 	if c.rg != nil {
 		at = c.rg.Start
+	}
+	if c.state != nil {
+		at = *c.state
 	}
 	if c.text != "" {
 		p.Args = json.RawMessage(mustJSON(h.t, ext.ProviderArgs{Text: c.text}))
@@ -219,6 +301,19 @@ func TestEvaluate(t *testing.T) {
 	h.waitMessage(errPartialExpression.Error())
 	h.mustEvaluate(evalCall{op: ext.OpDebugEvaluate, line: 99}, false)
 	h.waitMessage(errNoExpression.Error())
+	// 前の行の終わりのつなぎから続く名前は、評価せず、ウォッチ式にも足さない。
+	for _, op := range []ext.Operation{ext.OpDebugEvaluate, ext.OpDebugWatch} {
+		for _, column := range []int{2, len("  profile.")} {
+			h.mustEvaluate(evalCall{op: op, line: 8, column: column}, false)
+			h.waitMessage(errPartialExpression.Error())
+		}
+	}
+	// ピリオドで終わるコメントの次の行と、空の行の次の行は評価する。
+	for _, c := range []evalCall{{line: 10}, {line: 12, column: 2}} {
+		c.op = ext.OpDebugEvaluate
+		h.mustEvaluate(c, true)
+		h.waitPopup()
+	}
 
 	// 評価の誤りは、受け付けた後に知らせる。
 	h.mustEvaluate(evalCall{op: ext.OpDebugEvaluate, column: 6}, true)
@@ -401,10 +496,71 @@ func TestEvaluateStale(t *testing.T) {
 	h.waitStopped(2)
 	h.waitOutput("evaluate responded")
 	h.noPopup("the value of the previous stop")
+	// 値を出さないことは知らせない（止まった位置の知らせを上書きしないため）。
+	for done := false; !done; {
+		select {
+		case m := <-h.msgs:
+			if strings.Contains(m.Text, "評価") {
+				t.Errorf("a stale evaluation was reported: %q", m.Text)
+			}
+		default:
+			done = true
+		}
+	}
 	h.mustEvaluate(evalCall{op: ext.OpDebugEvaluate}, true)
 	if _, c := h.waitPopup(); labels(c.Items) != "x: int = 2\n" {
 		t.Errorf("x after the step = %q", labels(c.Items))
 	}
+	h.stopAndWait()
+}
+
+// TestEvaluateStopping は、止まった位置を読んでいる途中（選んでいるフレームが決まる前）は、評価を断って知らせることを確かめる。
+//
+// req: FR-481
+func TestEvaluateStopping(t *testing.T) {
+	h := evalHost(t, []string{"-hover"}, map[string]any{"stackTraceDelayMs": 1000})
+	h.mustExec(cmdStart, 0)
+	// stackTrace の応答を待つ間は、次の event（出力）を処理しないので、出力でなく状態を見て待つ。
+	for deadline := time.Now().Add(testTimeout); !h.d.stoppingAny(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the debuggee did not stop")
+		}
+	}
+	h.mustEvaluate(evalCall{op: ext.OpDebugEvaluate}, false)
+	h.waitMessage("止まった位置を読んでいる途中")
+	h.stopAndWait()
+}
+
+// TestEvaluateReclosed は、開いた項目の子の応答を待つ間に閉じ直したら、応答の後も閉じたままにすることを確かめる。
+//
+// req: FR-481
+func TestEvaluateReclosed(t *testing.T) {
+	h := evalHost(t, []string{"-hover"}, map[string]any{"variablesDelayMs": 300})
+	h.startStopped()
+	h.mustEvaluate(evalCall{op: ext.OpDebugEvaluate, line: 1}, true)
+	id, _ := h.waitPopup()
+	item := valueRootID + "\x1flocals"
+	toggle := func(open bool) {
+		h.notifyView(ext.MethodViewExpand, ext.ViewExpandParams{View: id, Item: item, Expanded: open})
+	}
+	closed := func(what string) {
+		t.Helper()
+		if it := find(h.waitTree(id).Items, item); it == nil || it.Expanded == nil || *it.Expanded {
+			t.Errorf("%s: the item = %+v, want closed", what, it)
+		}
+	}
+	toggle(true)
+	h.waitOutput("variables requested")
+	toggle(false)
+	h.waitOutput("variables responded")
+	closed("closed while reading")
+	// 送った木と行き違いに閉じても、閉じた木を送り直す。
+	toggle(true)
+	if it := find(h.waitTree(id).Items, item); it == nil || len(it.Children) == 0 {
+		t.Errorf("reopened item = %+v", it)
+	}
+	toggle(false)
+	closed("closed after reading")
 	h.stopAndWait()
 }
 
@@ -506,6 +662,11 @@ func TestEvaluateReplay(t *testing.T) {
 	default:
 		t.Error("the replayed evaluation replied before opening the popup")
 	}
+	// 下から上へ選んだ範囲では、editor/state は範囲の始まりと違う行を返すが、値を出す。
+	h.mustEvaluate(evalCall{
+		op: ext.OpDebugEvaluate, rg: &ext.Range{Start: ext.Position{}, End: ext.Position{Byte: 1}}, state: &ext.Position{Line: 3}, sync: true,
+	}, true)
+	h.waitPopup()
 	// 応答した後も、ポップアップの子を読める。
 	h.mustEvaluate(evalCall{op: ext.OpDebugEvaluate, line: 1, sync: true}, true)
 	id, _ := h.waitPopup()

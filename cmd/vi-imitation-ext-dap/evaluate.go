@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/ext/server"
@@ -313,25 +314,35 @@ func (v *valuePopup) build() (ext.ViewComponent, error) {
 }
 
 // handleEvents は、届いた知らせを処理し、続けるかを返す。開いた項目の子は、読み終えたときにポップアップが閉じていれば送らず、
-// 止まった状態が変わっていれば閉じる。閉じた項目は、本体が開閉を持つので、覚えるだけにする。
+// 止まった状態が変わっていれば閉じる。子を読む間に開閉の知らせが届いていれば、それを当てて作り直してから送る（読む間に閉じ直した項目を、
+// 開いた木で上書きして開かないため）。閉じた知らせでも木を送る。送った木と行き違いに閉じられた項目を、閉じた状態に戻すためである。
 func (v *valuePopup) handleEvents() bool {
-	v.mu.Lock()
-	events := v.events
-	v.events = nil
-	v.mu.Unlock()
-	expanded := false
-	for _, e := range events {
-		if e.Kind == server.ViewExpanded {
-			v.tree.expanded[e.Item] = e.Expanded
-			expanded = expanded || e.Expanded
+	var c ext.ViewComponent
+	changed := false
+	for {
+		v.mu.Lock()
+		events := v.events
+		v.events = nil
+		v.mu.Unlock()
+		toggled := false
+		for _, e := range events {
+			if e.Kind == server.ViewExpanded {
+				v.tree.expanded[e.Item] = e.Expanded
+				toggled = true
+			}
 		}
+		if !toggled {
+			break
+		}
+		var err error
+		c, err = v.build()
+		if err != nil || v.ctx.Err() != nil || v.stale() {
+			return false
+		}
+		changed = true
 	}
-	if !expanded {
+	if !changed {
 		return true
-	}
-	c, err := v.build()
-	if err != nil || v.ctx.Err() != nil || v.stale() {
-		return false
 	}
 	if err := v.ev.d.srv.UpdateView(ext.ViewUpdateParams{View: v.view, Component: c}); err != nil {
 		v.ev.d.logf("view/update: %v", err)
@@ -344,7 +355,10 @@ func (v *valuePopup) handleEvents() bool {
 const (
 	// maxExprWidth は、式の項目と知らせに出す式の列数の上限である（仮）。利用者は自分で選んだ式を知っているので、値に場所を譲る。
 	maxExprWidth = 40
-	// minValueWidth は、名前と型が長いときも、値の頭に残す列数である（仮）。
+	// valueRoom は、型を切ってでも値のために空ける列数の上限である（仮）。値がこれより短ければ、値の幅だけを空ける。
+	valueRoom = 20
+	// minTypeWidth と minValueWidth は、名前が長いときも残す、型と値の列数である（仮）。
+	minTypeWidth  = 10
 	minValueWidth = 10
 	// textPage は、値の全文を一度に出す行の数である（仮）。残りは、開いたときに続きを出す more の項目にする。
 	textPage = 1000
@@ -360,6 +374,19 @@ func shorten(s string, width int) string {
 		return s
 	}
 	return s[:cutWidth(s, width-1)] + "…"
+}
+
+// shortenHead は、shorten と違い、s が width 列に収まらなければ頭の側を切り、先頭に … を付ける。
+func shortenHead(s string, width int) string {
+	s = flatten(s)
+	if cutWidth(s, width) == len(s) {
+		return s
+	}
+	from := max(len(s)-8*width, 0) // 長い型の頭から 1 文字ずつ測らない
+	for from < len(s) && (!utf8.RuneStart(s[from]) || ui.StringWidth(s[from:], 0) > width-1) {
+		from++
+	}
+	return "…" + s[from:]
 }
 
 // cutWidth は、s の先頭から、表示幅が width 列に収まるバイト数を返す。1 文字も収まらなければ、最初の 1 文字を含める。
@@ -380,17 +407,25 @@ func textWidth(id string) int {
 	return max(ui.PopupTextWidth(0)-2*depth-2, minValueWidth)
 }
 
-// valueLabel は、変数 v の項目の表示の文字列と色を、値を textWidth に収めて作る。値を切ったか、値が改行を含むなら long が true である。
+// valueLabel は、変数 v の項目の表示の文字列と色を、textWidth に収めて作る。値の場所が足りなければ、まず型を切る（Delve は、名前付きの型を
+// パッケージのパスまで含めて返す）。型は末尾の側（パッケージとその中の名前）を残す。名前は切らない。
+// 値を切ったか、値が改行を含むか、名前が長くて行が幅に収まらない（値が窓の外に出る）なら、long が true である。
 func valueLabel(id string, v variable) (label string, hs []ext.ViewSpan, long bool) {
 	head := v
 	head.Value = ""
-	label, hs = variableLabel(head)
 	if v.Value == "" {
+		label, hs = variableLabel(head)
 		return label, hs, false
 	}
-	label += " = "
-	value := shorten(v.Value, max(textWidth(id)-ui.StringWidth(label, 0), minValueWidth))
-	return label + value, hs, value != v.Value
+	const equal = " = "
+	width := textWidth(id)
+	want := ui.StringWidth(shorten(v.Value, valueRoom), 0)
+	head.Type = shortenHead(v.Type, max(width-want-len(equal)-ui.StringWidth(flatten(v.Name)+": ", 0), minTypeWidth))
+	label, hs = variableLabel(head)
+	label += equal
+	value := shorten(v.Value, max(width-ui.StringWidth(label, 0), minValueWidth))
+	label += value
+	return label, hs, value != v.Value || ui.StringWidth(label, 0) > width
 }
 
 // textItems は、値の全文 value の from バイト目からを、textWidth で折り返した行の項目にする。項目の ID は parent に始まりの位置を足したもの

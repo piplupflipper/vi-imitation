@@ -49,7 +49,43 @@ func expression(b *server.Buffer, p *ext.ProviderInvokeParams) (string, error) {
 	if p.Cursor.Line < 0 || p.Cursor.Line >= b.LineCount() {
 		return "", errNoExpression
 	}
-	return exprAt(b.Line(p.Cursor.Line), p.Cursor.Byte)
+	line := b.Line(p.Cursor.Line)
+	expr, start, err := exprAt(line, p.Cursor.Byte)
+	if err == nil && p.Cursor.Line > 0 && strings.TrimSpace(line[:start]) == "" && continued(b.Line(p.Cursor.Line-1)) {
+		return "", errPartialExpression
+	}
+	return expr, err
+}
+
+// continued は、行 prev の終わり（末尾の空白を除く）がつなぎ（「.」「?.」「->」「::」）で、次の行の頭の名前へ式が続くかを返す。
+// Go は、「.」を行の終わりに置く形でしか、つなぎの所で式を改行できない。次の行の名前だけを評価すると、別の変数の値を黙って出しうる。
+//
+// 構文木を持たないので、文がピリオドで終わるコメントかどうかは見積もりである。コメントの次の行で評価できないほうが日常で困るので、
+// 迷う形は続かない（評価する）とみなす。
+//
+//   - 「//」か「/*」を含む行、行の頭か空白の後に「#」のある行、「*」で始まる行は、コメントとみなす。このため、文字列の中に「//」のある行
+//     （get("http://x").）と、空白の後に「#」のある行がつなぎで終わっていても、見分けられずに次の行の名前だけを評価する
+//   - 印の無いコメントの行（複数行のコメントの途中、「--」のコメント）と文字列の行は見分けられず、ピリオドで終わればつなぎとみなして断る
+//   - 「..」と「...」、小数の「1.」、空白の後の「->」（ラムダ式の矢印）はつなぎではない
+//
+// req: FR-481
+func continued(prev string) bool {
+	prev = strings.TrimSpace(prev)
+	if strings.Contains(prev, "//") || strings.Contains(prev, "/*") || strings.HasPrefix(prev, "*") ||
+		strings.HasPrefix(prev, "#") || strings.Contains(prev, " #") || strings.Contains(prev, "\t#") {
+		return false
+	}
+	switch {
+	case strings.HasSuffix(prev, "::"):
+		return true
+	case strings.HasSuffix(prev, "->"):
+		return !strings.HasSuffix(prev, " ->") && !strings.HasSuffix(prev, "\t->")
+	case strings.HasSuffix(prev, ".."), !strings.HasSuffix(prev, "."):
+		return false
+	}
+	dot := len(prev) - 1
+	start := identStart(prev, dot)
+	return start == dot || !startsWithDigit(prev[start:dot]) || strings.HasSuffix(prev[:start], ".") // t.0. の 0 は数値でない
 }
 
 // identRune は、r が識別子の文字か（Unicode の文字、数字、_、$）を返す。
@@ -75,32 +111,33 @@ func startsWithDigit(s string) bool {
 // つなぎの手前が識別子でないとき（foo().bar、a[0].b、行の先頭の .bar）は、bar だけを評価すると別の変数の値を黙って出しうるので、
 // errPartialExpression を返す。「->」と「::」でつながる名前（C の p->x など）と、「.#」の名前（JavaScript の this.#x）も、
 // 手前を落とした式になるので同じに扱う。「..」に続く名前（...args、0..n）は、つなぎではないので、その名前だけを式にする。
+// 式が行の頭から始まるとき、前の行から続いているかは、呼び出し側が start（式の始まりのバイトの位置）と continued で確かめる。
 //
 // req: FR-481
-func exprAt(line string, at int) (string, error) {
+func exprAt(line string, at int) (expr string, start int, err error) {
 	if at < 0 || at >= len(line) {
-		return "", errNoExpression
+		return "", 0, errNoExpression
 	}
 	for at > 0 && !utf8.RuneStart(line[at]) {
 		at--
 	}
 	end := at + len(line[at:]) - len(strings.TrimLeftFunc(line[at:], identRune))
-	start := identStart(line, at)
+	start = identStart(line, at)
 	if end == at || startsWithDigit(line[start:end]) {
-		return "", errNoExpression
+		return "", 0, errNoExpression
 	}
 	for {
 		head := line[:start]
 		switch {
 		case strings.HasSuffix(head, "->"), strings.HasSuffix(head, ".#"), strings.HasSuffix(head, "::") && identStart(head, len(head)-2) < len(head)-2:
-			return "", errPartialExpression
+			return "", 0, errPartialExpression
 		case strings.HasSuffix(head, ".."), !strings.HasSuffix(head, "."):
-			return line[start:end], nil
+			return line[start:end], start, nil
 		}
 		dot := len(strings.TrimSuffix(strings.TrimSuffix(head, "."), "?"))
 		prev := identStart(line, dot)
 		if prev == dot || startsWithDigit(line[prev:dot]) {
-			return "", errPartialExpression
+			return "", 0, errPartialExpression
 		}
 		start = prev
 	}

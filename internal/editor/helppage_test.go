@@ -193,6 +193,35 @@ undo. で始まる設定
 	}
 }
 
+// ノーマルモードとビジュアルモードで種類の違う操作（debug.evaluate と debug.watch）の ID は、ヘルプの語の一覧に 1 つだけ並び、
+// 説明の画面に両方のモードを出す。
+//
+// req: FR-456
+func TestHelpOperationModes(t *testing.T) {
+	h := start(t, Config{Extensions: standardManifests(t)})
+	h.e.do(func() {
+		for _, word := range []string{"debug.evaluate", "debug.watch"} {
+			n := 0
+			for _, w := range h.e.helpWordList() {
+				if w.Word == word {
+					n++
+				}
+			}
+			if n != 1 {
+				t.Errorf("%s が一覧に %d 件ある", word, n)
+			}
+			p, ok := h.e.helpPage(word)
+			if !ok {
+				t.Errorf("%s: 説明が無い", word)
+				continue
+			}
+			if text := pageText(p, 56); strings.Count(text, "操作の ID（") != 1 || !strings.Contains(text, "normal、visual") {
+				t.Errorf(":help %s:\n%s", word, text)
+			}
+		}
+	})
+}
+
 // 設定が割り当てたキーは、設定の側を先に出し、元の説明に、設定が優先することを書く。右辺がキーの列の設定と、操作の ID の設定の両方で確かめる。
 //
 // req: FR-459
