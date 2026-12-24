@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -468,8 +469,9 @@ func TestCompletionDefaultData(t *testing.T) {
 
 // TestCompletionResolveAfterRestart は、言語サーバーが終わって再起動した後に、前のプロセスの候補の解決を求められたら、
 // 言語サーバーへ送らずに答えることを確かめる（PR #684 のレビュー）。自動の import が解決の答えにだけある vtsls の候補は、editsDropped を
-// 立てて答え、本体に「追加の編集を当てられなかった」を知らせさせる。一覧の候補が追加の編集を持つ pyright と gopls の候補と、追加の編集の
-// 要らない pyright の print は、ok を真にして edits を省き、知らせさせない（#913）。
+// 立てて答え、本体に「追加の編集を当てられなかった」を知らせさせる。一覧の候補が import を持つ pyright の候補と、追加の編集の要らない
+// pyright の print は、ok を真にして edits を省き、知らせさせない。#913 の回帰を守るのは、この pyright の 2 行である。
+// gopls は解決を持たないので staleResolve を通らず、#913 の直しの前から同じ答えになる。この行は、その答えが変わらないことを見る。
 //
 // req: FR-432
 func TestCompletionResolveAfterRestart(t *testing.T) {
@@ -523,30 +525,98 @@ func TestCompletionResolveExitWhileWaiting(t *testing.T) {
 			if res := h.complete(tc.at, 1, ext.CompletionTrigger{Kind: ext.CompletionInvoked}); len(res.Items) == 0 {
 				t.Fatalf("result = %+v", res)
 			}
-			pid := h.waitLog("start", func(e logEntry) bool { return e.Kind == "start" }).Pid
-			if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
-				t.Fatal(err)
-			}
-			f, err := h.conn.Go(ext.MethodCompletionResolve, ext.CompletionResolveParams{Buffer: 1, Version: 1, Seq: 1, ID: "0"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			// ping の答えは、解決を言語サーバーへ送った後に届く（メッセージは届いた順に処理する）。
-			h.ping(testTimeout)
-			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
-				t.Fatal(err)
-			}
-			select {
-			case <-f.Ready():
-			case <-time.After(testTimeout):
-				t.Fatal("no answer")
-			}
-			var r ext.CompletionResolveResult
-			if err := f.Result(&r); err != nil {
-				t.Fatal(err)
-			}
-			checkUnsentResolve(t, r, tc.dropped)
+			checkUnsentResolve(t, h.resolveWhileExiting(1, "0"), tc.dropped)
 		})
+	}
+}
+
+// resolveWhileExiting は、fakels を SIGSTOP で止めて completion/resolve を送り、答えが届かないうちに SIGKILL で終わらせて、答えを返す。
+func (h *host) resolveWhileExiting(seq uint64, id string) ext.CompletionResolveResult {
+	h.t.Helper()
+	pid := h.waitLog("start", func(e logEntry) bool { return e.Kind == "start" }).Pid
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		h.t.Fatal(err)
+	}
+	f, err := h.conn.Go(ext.MethodCompletionResolve, ext.CompletionResolveParams{Buffer: 1, Version: 1, Seq: seq, ID: id})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	// ping の答えは、解決を言語サーバーへ送った後に届く（メッセージは届いた順に処理する）。
+	h.ping(testTimeout)
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		h.t.Fatal(err)
+	}
+	select {
+	case <-f.Ready():
+	case <-time.After(testTimeout):
+		h.t.Fatal("no answer")
+	}
+	var r ext.CompletionResolveResult
+	if err := f.Result(&r); err != nil {
+		h.t.Fatal(err)
+	}
+	return r
+}
+
+// TestCompletionResolveRustAnalyzer は、一覧の候補に import でない追加の編集を入れ、use の行は解決でだけ返す言語サーバーの候補を
+// 解決できないとき、本体に「追加の編集を当てられなかった」を知らせさせる形で答えることを確かめる（PR #915 のレビュー）。
+// 答えの形は、rust-analyzer 0.3.3162 のものである（2026-12-25 に確かめた）。& の挿入は、式が 1 行ならカーソルの行に、
+// 複数の行にわたれば別の行に入る。use の要る helper_method は editsDropped を立て、& を持つ候補は ok を偽で答える
+// （本体は & を当てたうえで知らせる）。
+//
+// req: FR-432
+func TestCompletionResolveRustAnalyzer(t *testing.T) {
+	const text = "\n\nfn f(sval: S) {\n    takes(\n        sval\n            .hel\n    );\n}"
+	at := pos(5, 16)
+	after := map[string]func(*host, string) ext.CompletionResolveResult{
+		"after a restart": func(h *host, id string) ext.CompletionResolveResult {
+			first := h.waitLog("start", func(e logEntry) bool { return e.Kind == "start" }).Pid
+			h.change(1, edit(0, 0, 0, 0, "CRASH "))
+			h.waitLog("restarted didOpen", func(e logEntry) bool { return e.Kind == lspDidOpen && e.Pid != first })
+			var r ext.CompletionResolveResult
+			h.call(ext.MethodCompletionResolve, ext.CompletionResolveParams{Buffer: 1, Version: 2, Seq: 1, ID: id}, &r)
+			return r
+		},
+		"exit while waiting": func(h *host, id string) ext.CompletionResolveResult { return h.resolveWhileExiting(1, id) },
+		"pushed out": func(h *host, id string) ext.CompletionResolveResult {
+			for seq := uint64(2); seq <= maxAnswersPerAnchor+1; seq++ {
+				h.complete(at, seq, ext.CompletionTrigger{Kind: ext.CompletionInvoked})
+			}
+			return h.resolve(1, id)
+		},
+	}
+	for place, start := range map[string]string{
+		"cursor line":  `{"line": 5, "character": 12}`,
+		"another line": `{"line": 4, "character": 8}`,
+	} {
+		answers := `{"completionProvider": {"resolveProvider": true}, "completion": {"isIncomplete": true, "items": [
+			{"label": "&helper_method", "filterText": "helper_method", "additionalTextEdits": [{"range": {"start": ` + start + `, "end": ` + start + `}, "newText": "&"}]},
+			{"label": "helper_method"}]},
+			"resolve": {"label": "helper_method", "additionalTextEdits": [
+				{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "use crate::other::HelperTrait;\n\n"}]}}`
+		for scene, resolve := range after {
+			for id, name := range []string{"reference", "import"} {
+				t.Run(place+"/"+scene+"/"+name, func(t *testing.T) {
+					file := filepath.Join(t.TempDir(), "answers.json")
+					if err := os.WriteFile(file, []byte(answers), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					h := startHost(t, hostOptions{args: []string{"-completion", file}, maxRestarts: -1})
+					h.open(1, "a.go", text)
+					h.diagnosticsAt(1, 1)
+					res := h.complete(at, 1, ext.CompletionTrigger{Kind: ext.CompletionInvoked})
+					if len(res.Items) != 2 || len(res.Items[0].Edits) != 1 || res.Items[1].Edits != nil {
+						t.Fatalf("result = %+v", res)
+					}
+					r := resolve(h, strconv.Itoa(id))
+					if name == "import" {
+						checkUnsentResolve(t, r, true)
+					} else if r.OK {
+						t.Errorf("resolve = %+v, want ok false", r)
+					}
+				})
+			}
+		}
 	}
 }
 

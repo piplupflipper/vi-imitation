@@ -397,9 +397,9 @@ func (x *extension) completion(ctx context.Context, b *server.Buffer, p *ext.Com
 			return
 		}
 		res, kept := completionResult(raw, r, cursor, opts.ResolveProvider, r.c.snippets(), x.logf)
-		if slices.ContainsFunc(kept, func(k keptItem) bool { return k.hasEdits }) {
-			// 一覧に追加の編集を入れる言語サーバーである（gopls、pyright。staleResolve）。
-			r.c.listEdits.Store(true)
+		if slices.ContainsFunc(res.Items, func(it ext.CompletionItem) bool { return listsImport(it.Edits, cursor.Line) }) {
+			// 自動の import を一覧の候補に入れる言語サーバーである（pyright。staleResolve）。
+			r.c.listImports.Store(true)
 		}
 		// 答えを待つ間にバッファを閉じたか別の client へ移したなら、覚えない（completionStore の doc）。本体への答えは返す
 		// （本体は閉じたバッファの答えを捨てる）。
@@ -408,6 +408,30 @@ func (x *extension) completion(ctx context.Context, b *server.Buffer, p *ext.Com
 		})
 		reply(res, nil)
 	}()
+}
+
+// listsImport は、一覧の候補の追加の編集 edits に、import の行の追加とみなせる編集があるかを返す。cursorLine はカーソルの行である。
+//
+// みなすのは、カーソルと別の行への、改行を含む文字列の挿入（範囲の幅が 0）だけである。rust-analyzer 0.3.3162 は、use の行は解決でだけ
+// 返すが、参照にする & と、フィールドの関数を呼ぶ ( の挿入を一覧の候補に入れる。式が複数の行にわたると、その挿入はカーソルと別の行に
+// なるので、行だけでは見分けられない（2026-12-25 に実物で確かめた）。
+// 既にある import の行への名前の挿入（pyright の "Dict, "）は、当てはまらないとみなす。このとき staleResolve は、知らせを出す側に答える。
+func listsImport(edits []ext.Edit, cursorLine int) bool {
+	return slices.ContainsFunc(edits, func(e ext.Edit) bool {
+		return e.Range.Start == e.Range.End && e.Range.Start.Line != cursorLine && strings.Contains(e.Text, "\n")
+	})
+}
+
+// resolveAdds は、解決の答え res が、一覧の候補 it に無い追加の編集を持つかを返す。挿入する文字列で比べる
+// （位置は、一覧と解決の間に打った文字でずれうる）。
+func resolveAdds(it keptItem, res *lspCompletionItem) bool {
+	var list lspCompletionItem
+	_ = json.Unmarshal(it.raw, &list)
+	listed, _ := parseTextEdits(list.AdditionalTextEdits)
+	got, _ := parseTextEdits(res.AdditionalTextEdits)
+	return slices.ContainsFunc(got, func(g textEdit) bool {
+		return !slices.ContainsFunc(listed, func(l textEdit) bool { return l.NewText == g.NewText })
+	})
 }
 
 // completionCandidate は、答える前に絞り込んで並べる候補 1 つである。
@@ -719,7 +743,7 @@ func (x *extension) completionResolve(
 		reply(ext.CompletionResolveResult{OK: true, Documentation: text, Format: format}, nil)
 		return
 	}
-	answerStale := func() { reply(staleResolve(a.languageID, it, c.listEdits.Load(), c.resolveAddsEdits.Load()), nil) }
+	answerStale := func() { reply(staleResolve(a.languageID, it, c.listImports.Load(), c.resolveAddsEdits.Load()), nil) }
 	_, cur, ready := c.readyCaps()
 	if stale || !ready || cur != a.p || it.raw == nil {
 		x.logf("%s: the language server process that answered seq %d has exited; not resolving", lspCompletionResolve, p.Seq)
@@ -765,12 +789,11 @@ func (x *extension) completionResolve(
 			reply(ext.CompletionResolveResult{}, nil)
 			return
 		}
-		out := resolveResult(r, a.languageID, it, res, x.logf)
-		if !it.hasEdits && out.Edits != nil && len(*out.Edits) > 0 {
-			// 一覧に無い追加の編集を解決で足す言語サーバーである（vtsls）。
+		if resolveAdds(it, res) {
+			// 一覧に無い追加の編集を解決で足す言語サーバーである（vtsls、rust-analyzer）。
 			r.c.resolveAddsEdits.Store(true)
 		}
-		reply(out, nil)
+		reply(resolveResult(r, a.languageID, it, res, x.logf), nil)
 	}()
 }
 
@@ -780,23 +803,29 @@ func (x *extension) completionResolve(
 // 説明も追加の編集も無い答えが返る（2026-12-16 のレビューが vtsls 0.3.0 で確かめた）。そのまま ok を真で答えると、本体は import を入れずに
 // 候補を確定し、知らせも出さない。そこで、次のとおりに答える。
 //
-//   - 一覧の候補が追加の編集を持っていた（gopls、pyright の自動の import）: edits を省く。本体は一覧の候補の edits のまま入れる
-//     （ext.CompletionResolveResult.Edits の doc）ので、import は入る
-//   - 持っていなかったが、この言語サーバーが一覧に追加の編集を入れる言語サーバーで（lists）、解決で一覧に無い追加の編集を足したことが無い
-//     （!adds）: edits を省く。pyright は自動の import を一覧に入れ、解決でも同じものしか返さないので、一覧に無い候補（def、print など）は
-//     追加の編集を要らない（PR #684 の再レビューの推奨。知らせを出すと誤りになる）
-//   - それ以外（vtsls の自動の import は解決の答えにだけある）: edits を空の配列、editsDropped を真にする。
-//     本体は、追加の編集を当てずに候補を入れ、「追加の編集を当てられなかった」を知らせる（ext.CompletionItem.EditsDropped の doc）。
-//     追加の編集が本当は要らない候補でも知らせが出るが、解決できなかった候補を、import が足りないかもしれないと知らせずに入れるよりよい
+//   - この言語サーバーが自動の import を一覧の候補に入れる言語サーバーで（lists）、解決で一覧に無い追加の編集を足したことが無い（!adds）:
+//     ok を真にし、一覧の説明を付け、edits を省く。本体は一覧の候補の edits のまま入れ（ext.CompletionResolveResult.Edits の doc）、
+//     知らせを出さない。pyright は自動の import を一覧に入れ、解決でも同じものしか返さないので、import の候補は一覧の edits で足り、
+//     追加の編集の無い候補（def、print など）は追加の編集を要らない
+//   - それ以外で、一覧の候補が追加の編集を持っていた（rust-analyzer の &sval）: ok を偽にする。本体は一覧の候補の edits を当てたうえで、
+//     「追加の編集を当てられなかった」を知らせる（ext.CompletionResolveResult.OK の doc）
+//   - それ以外（vtsls と rust-analyzer の自動の import は解決の答えにだけある）: ok を真にし、一覧の説明と、edits を空の配列、
+//     editsDropped を真で答える。本体は、追加の編集を当てずに候補を入れ、同じ知らせを出す（ext.CompletionItem.EditsDropped の doc）
 //
-// どの場合も、ok を真にし、一覧の説明を付ける。ok を偽で答えると、本体は一覧の候補の edits を当てたうえで、当てられなかったと知らせる。
-// lists と adds は、その client の言語サーバーについて、これまでの答えで見たこと（client.listEdits、client.resolveAddsEdits）である。
+// 解決で追加の編集が足されたかを決められないときは、知らせを出す側に答える。追加の編集が本当は要らない候補でも知らせが出るが、
+// import が足りないかもしれないと知らせずに入れるよりよい（FR-424）。
+// lists と adds は、その client の言語サーバーについて、これまでの答えで見たこと（client.listImports、client.resolveAddsEdits）である。
+// 自動の import の一部だけを一覧に入れ、残りを解決で返す言語サーバーは、解決で足すのを 1 度見るまで、最初の場合と見分けられない。
 //
 // req: FR-432
 func staleResolve(languageID string, it keptItem, lists, adds bool) ext.CompletionResolveResult {
+	eager := lists && !adds
+	if !eager && it.hasEdits {
+		return ext.CompletionResolveResult{}
+	}
 	text, format := resolveDocumentation(languageID, it.detail, it.documentation)
 	out := ext.CompletionResolveResult{OK: true, Documentation: text, Format: format}
-	if !it.hasEdits && (!lists || adds) {
+	if !eager {
 		out.Edits, out.EditsDropped = ext.NoCompletionEdits(), true
 	}
 	return out
