@@ -612,6 +612,9 @@ func (p *pane) askThreadFilter() {
 type varTree struct {
 	// fullText は、1 行に出し切れない値の全文を、項目の下に折り返して出す木（ポップアップ）であることを表す（variableItem）。
 	fullText bool
+	// heldOnly は、K の全文に、アダプターで評価し直さずに、持っている値だけを使うことを表す（showValue）。値のポップアップの式が、
+	// 評価し直すとデバッグ対象の値を変えうる形（isNamePath でない）のときに立てる。
+	heldOnly bool
 	// expanded は、利用者が開閉した項目の ID から、開いたかへの対応である。無い項目は区画ごとの既定（open の def）。
 	expanded map[string]bool
 	// cacheFor と cacheGen は、vars を読んだセッションと世代である。セッションか世代が替われば捨てる（変数の参照はセッションごとで、

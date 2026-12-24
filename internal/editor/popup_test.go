@@ -8,6 +8,7 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/command"
 )
 
 // popupText は、読み込んでいる client のポップアップのバッファの中身を返す。ポップアップが無ければ空である。
@@ -391,6 +392,96 @@ func TestExtensionPopup(t *testing.T) {
 	h.waitMessage(fmt.Sprintf("view %d kind=0", view))
 	if _, ok := h.float(); ok {
 		t.Errorf("text popup is still open after l")
+	}
+}
+
+// 拡張機能が popup/open で中央に出したテキストは、lineWrap.enabled が false（既定）でも窓の幅で折り返して描き、gj、gk、<C-d> も折り返した行で
+// 数える。中身の行は変えないので、ヤンクした文字列に改行は増えない。カーソルの近くのテキストと、本体の設定は今までどおりである。
+//
+// req: FR-501
+func TestCenterTextPopupWraps(t *testing.T) {
+	term := newFakeTerm()
+	term.w, term.h = 40, 12
+	h := startTerm(t, term, Config{Extensions: fakeSpecs(t)})
+	h.keys(":fake.popup longtext<CR>")
+	h.eventually("longtext のポップアップ", func() bool { return h.e.float != nil && h.e.float.focused })
+	line, _, _ := strings.Cut(fakeLongText, "\n")
+	// at は、キーを打った後の、窓のカーソルと、最初の行の上に隠した見た目の行の数と、本文の幅を返す。
+	at := func(keys string) (c buffer.Position, skip, width int) {
+		t.Helper()
+		h.keys(keys)
+		h.settle()
+		h.e.do(func() {
+			r := h.e.renderer.FloatRenderer()
+			c, skip, width = h.e.float.bs.state.Cursor(), r.Skip(), r.TextWidth()
+		})
+		return c, skip, width
+	}
+	_, _, width := at("0")
+	if width <= 0 || width >= 40 {
+		t.Fatalf("width of the popup = %d", width)
+	}
+	if scr := term.screen(); !strings.Contains(scr, line[:width]) || !strings.Contains(scr, line[width:2*width]) {
+		t.Errorf("the line is not wrapped at %d columns:\n%s", width, scr)
+	}
+	if c, _, _ := at("gj"); c != (buffer.Position{Byte: width}) {
+		t.Errorf("cursor after gj = %+v, want byte %d", c, width)
+	}
+	if c, _, _ := at("gk"); c != (buffer.Position{}) {
+		t.Errorf("cursor after gk = %+v", c)
+	}
+	if c, _, _ := at("j"); c.Line != 1 {
+		t.Errorf("cursor after j = %+v, want line 1", c)
+	}
+	if c, _, _ := at("gg<C-d>"); c == (buffer.Position{}) {
+		t.Error("<C-d> did not move in the wrapped line")
+	}
+	if _, skip, _ := at("gg$"); skip == 0 || !strings.Contains(term.screen(), "終わり") {
+		t.Errorf("the end of the line is not shown (skip = %d):\n%s", skip, term.screen())
+	}
+	// yanked は、キーを打った後の、無名のレジスターの中身を返す。
+	yanked := func(keys string) (r command.Register) {
+		t.Helper()
+		at(keys)
+		h.e.do(func() { r, _ = h.e.cur.state.Registers().Head() })
+		return r
+	}
+	if r := yanked("0y$"); r.Text != line || r.Linewise {
+		t.Errorf("0y$ = %+v", r)
+	}
+	if r := yanked("ggyG"); strings.TrimSuffix(r.Text, "\n") != fakeLongText || !r.Linewise {
+		t.Errorf("ggyG = %+v", r)
+	}
+	h.keys("<Esc>:fake.popup text<CR>")
+	h.eventually("text のポップアップ", func() bool { return h.e.float != nil && h.e.float.kind == floatText && !h.e.float.center })
+	h.e.do(func() {
+		if h.e.float.wrap || h.e.lineWrap() {
+			t.Errorf("wrap of a popup at the cursor = %v, lineWrap.enabled = %v", h.e.float.wrap, h.e.lineWrap())
+		}
+	})
+}
+
+// 中央に出したものでも、一覧、木、切り替えの部品（選んでいる子がテキストのときを含む）の長い行は、今までどおり折り返さずに右の端で切る。
+//
+// req: FR-501
+func TestCenterPopupKeepsLongItems(t *testing.T) {
+	term := newFakeTerm()
+	term.w, term.h = 40, 12
+	h := startTerm(t, term, Config{Extensions: fakeSpecs(t)})
+	// <010> は、40 列の画面の 1 行に入らないので、折り返したときだけ見える。
+	for _, tt := range []struct {
+		kind    string
+		wrapped bool
+	}{{"longtext", true}, {"longlist", false}, {"longtree", false}, {"longswitcher", false}} {
+		h.keys(":fake.popup " + tt.kind + "<CR>")
+		h.eventually(tt.kind+" のポップアップ", func() bool {
+			return h.e.float != nil && h.e.float.focused && strings.Contains(term.screen(), "<001>")
+		})
+		if scr := term.screen(); strings.Contains(scr, "<010>") != tt.wrapped {
+			t.Errorf("%s: wrapped = %v, want %v:\n%s", tt.kind, !tt.wrapped, tt.wrapped, scr)
+		}
+		h.keys("<Esc>")
+		h.eventually(tt.kind+" を閉じる", func() bool { return h.e.float == nil && !strings.Contains(term.screen(), "<001>") })
 	}
 }
 

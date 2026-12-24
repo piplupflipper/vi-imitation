@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -84,6 +85,48 @@ func TestPopupCenter(t *testing.T) {
 	}
 	if !strings.HasPrefix(rows[0], "aaaaaaaaaaaaaaaaaaaa") {
 		t.Errorf("カーソルの下に出した:\n%s", s.Grid.String())
+	}
+}
+
+// 中央の窓の中身を折り返して描く（View.Wrap）なら、窓の高さは、窓の幅で折り返した見た目の行の数にし、長い行を端まで描く。
+// 画面に収まらなければ、収まるだけの高さにし、カーソルの見た目の行が入るように送る。画面の全体の窓（Fill）も同じく折り返す。
+//
+// req: FR-501
+func TestPopupWrap(t *testing.T) {
+	border := Symbols{SymbolPopupBorder: "┌─┐│┘─└│"}
+	long := strings.Repeat("0123456789", 2) + "あい"
+	for _, tt := range []struct {
+		name   string
+		text   string
+		cursor int // カーソルのバイトの位置
+		fill   bool
+		height int
+		want   []string // 画面の行（右の端の空白を除く）
+	}{
+		{"枠線", long + "\nend", 0, false, 10, []string{
+			"┌────────────┐", "│ 0123456789 │", "│ 0123456789 │", "│ あい       │", "│ end        │", "└────────────┘",
+		}},
+		{"高さが足りない", long + "\nend", len(long) - 3, false, 6, []string{
+			"┌────────────┐", "│ <<<3456789 │", "│ あい       │", "└────────────┘",
+		}},
+		{"全体", long + "\nend", 0, true, 7, []string{" 012345678901", " 23456789あい", " end", " ~"}},
+	} {
+		fl := textFloat(tt.text)
+		fl.View.Wrap, fl.View.Cursor = true, pos(0, tt.cursor)
+		fl.Center, fl.Fill, fl.Focused = true, tt.fill, true
+		r := &Renderer{Width: 14, Height: tt.height, Theme: testTheme(), Symbols: border}
+		s := r.Render(&Frame{Text: buffer.New(""), Float: fl})
+		got := strings.Split(s.Grid.String(), "\n")
+		first := slices.IndexFunc(got, func(l string) bool { return strings.TrimRight(l, " ") == tt.want[0] })
+		if first < 0 || first+len(tt.want) > len(got) {
+			t.Errorf("%s: 窓が無い:\n%s", tt.name, s.Grid.String())
+			continue
+		}
+		for i, want := range tt.want {
+			if l := strings.TrimRight(got[first+i], " "); l != want {
+				t.Errorf("%s: 行 %d = %q, want %q（画面:\n%s）", tt.name, i, l, want, s.Grid.String())
+			}
+		}
 	}
 }
 

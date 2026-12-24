@@ -112,6 +112,12 @@ type fakeOptions struct {
 	EvaluateDelayMs int `json:"evaluateDelayMs"`
 	// EvaluateDelayRepl は、EvaluateDelayMs を context が repl の evaluate にも当てる。
 	EvaluateDelayRepl bool `json:"evaluateDelayRepl"`
+	// ClipboardDelayMs は、context が clipboard のどの evaluate の応答も遅らせる時間（ミリ秒）である。受け取ったら "evaluate requested" を出す。
+	ClipboardDelayMs int `json:"clipboardDelayMs"`
+	// ValueVariables は、先頭のフレームの Locals に、改行を含む値（multi）、値の無い項目（empty）、関数の値（fn）を足す。
+	ValueVariables bool `json:"valueVariables"`
+	// ValueExpressions は、評価すると、長い値と、先頭のフレームの変数（参照 1）の子を返す式である。
+	ValueExpressions []string `json:"valueExpressions"`
 	// StopOnExceptionRefusal は、StopDelayMs の間に setExceptionBreakpoints を断るとき、止まる予定を早めて stopped を送ってから、
 	// 200 ミリ秒後に断る応答を返す（動いている間に断られ、応答が届く前に止まった場面の代役）。
 	StopOnExceptionRefusal bool `json:"stopOnExceptionRefusal"`
@@ -1014,7 +1020,8 @@ func (a *adapter) next(reason string) {
 }
 
 // variables は、参照 ref の子の変数を返す。stateMu を持って呼ぶ。
-//   - 1（先頭のフレームの Locals）: x（止まった回数。書き換えればその値）、big（3000 の要素の列）、s（長い文字列）、nested（深い入れ子）
+//   - 1（先頭のフレームの Locals）: x（止まった回数。書き換えればその値）、big（3000 の要素の列）、s（長い文字列）、nested（深い入れ子）と、
+//     ValueVariables の変数
 //   - 2（Globals）: g
 //   - 3: big の要素。5: locals（参照 1）。11（呼んだ側のフレームの Locals）: y。20 から: nested の子
 func (a *adapter) variables(ref int) ([]map[string]any, bool) {
@@ -1026,12 +1033,21 @@ func (a *adapter) variables(ref int) ([]map[string]any, bool) {
 	}
 	switch {
 	case ref == 1:
-		return []map[string]any{
+		vars := []map[string]any{
 			{"name": "x", "value": val("x", strconv.Itoa(a.nstop)), "type": "int", "evaluateName": "x", "variablesReference": 0},
 			{"name": "big", "value": "[]int len: 3000", "type": "[]int", "evaluateName": "big", "variablesReference": 3, "indexedVariables": 3000},
 			{"name": "s", "value": strings.Repeat("long ", 400), "type": "string", "variablesReference": 0},
 			{"name": "nested", "value": "{...}", "type": "T", "variablesReference": 20},
-		}, true
+		}
+		if a.opts.ValueVariables {
+			const pkg = "example.com/organization/project/internal/configuration."
+			vars = append(vars,
+				map[string]any{"name": "multi", "value": "値1\r\n値2\n", "type": "string", "evaluateName": "crlf", "variablesReference": 0},
+				map[string]any{"name": "empty", "value": "", "type": "map[string]*" + pkg + "Options", "evaluateName": "empty", "variablesReference": 0},
+				map[string]any{"name": "fn", "value": "main.handler", "type": "func(" + pkg + "Options) " + pkg + "BindingKind", "variablesReference": 0},
+			)
+		}
+		return vars, true
 	case ref == 2:
 		return []map[string]any{{"name": "g", "value": "1", "type": "int", "variablesReference": 0}}, true
 	case ref == 3:
@@ -1073,6 +1089,8 @@ func (a *adapter) evaluate(m *message) {
 	var body map[string]any
 	var fail string
 	switch e := args.Expression; {
+	case slices.Contains(a.opts.ValueExpressions, e):
+		body = map[string]any{"result": strings.Repeat("value ", 100), "type": "T", "variablesReference": 1}
 	case e == "x":
 		v := strconv.Itoa(a.nstop)
 		if o, ok := a.overrides["x"]; ok {
@@ -1113,6 +1131,10 @@ func (a *adapter) evaluate(m *message) {
 	}
 	delay := (args.Context == "watch" || args.Context == "hover" || args.Context == "repl" && a.opts.EvaluateDelayRepl) && a.opts.EvaluateDelayMs > 0 && !a.evalDelayed
 	a.evalDelayed = a.evalDelayed || delay
+	delayMs := a.opts.EvaluateDelayMs
+	if args.Context == "clipboard" && a.opts.ClipboardDelayMs > 0 {
+		delay, delayMs = true, a.opts.ClipboardDelayMs
+	}
 	a.stateMu.Unlock()
 	if fail != "" {
 		a.respondError(m, fail)
@@ -1124,7 +1146,7 @@ func (a *adapter) evaluate(m *message) {
 	if delay {
 		a.output("console", "evaluate requested\n")
 		go func() {
-			time.Sleep(time.Duration(a.opts.EvaluateDelayMs) * time.Millisecond)
+			time.Sleep(time.Duration(delayMs) * time.Millisecond)
 			a.respond(m, body)
 			a.output("console", "evaluate responded\n")
 		}()

@@ -11,7 +11,8 @@
     "popupKeys": [
       { "id": "dap.view.next", "keys": "<Tab>", "action": "view.child-next", "description": "DAP のペインの次の区画へ" },
       { "id": "dap.view.prev", "keys": "<S-Tab>", "action": "view.child-prev", "description": "DAP のペインの前の区画へ" },
-      { "id": "dap.watches.parent", "keys": "[[", "children": ["watches"], "description": "親の項目へ移る" },
+      { "id": "dap.value.show", "keys": "K", "sync": true, "description": "カーソルの項目の値の全文を出す（Watches、Scopes、値のポップアップ）" },
+      { "id": "dap.watches.parent","keys": "[[", "children": ["watches"], "description": "親の項目へ移る" },
       { "id": "dap.watches.append", "keys": "a", "children": ["watches"], "description": "式を末尾に足す" },
       { "id": "dap.watches.insert", "keys": "i", "children": ["watches"], "description": "式をカーソルの式の前に差し込む" },
       { "id": "dap.watches.edit", "keys": "e", "children": ["watches"], "description": "式を書き換える" },
@@ -20,6 +21,7 @@
       { "id": "dap.watches.copyValue", "keys": "c", "children": ["watches"], "sync": true, "description": "値をレジスターへ入れる（\"ac で a へ）" },
       { "id": "dap.scopes.parent", "keys": "[[", "children": ["scopes"], "description": "親の項目へ移る" },
       { "id": "dap.scopes.setValue", "keys": "s", "children": ["scopes"], "description": "変数の値を書き換える" },
+      { "id": "dap.scopes.copyValue", "keys": "c", "children": ["scopes"], "sync": true, "description": "値をレジスターへ入れる（\"ac で a へ）" },
       { "id": "dap.threads.toggleSubtle", "keys": "t", "children": ["threads"], "description": "subtle のフレームを出すかを切り替える" },
       { "id": "dap.threads.filter", "keys": "f", "children": ["threads"], "description": "フレームを絞り込む文字列を聞く" },
       { "id": "dap.threads.invertFilter", "keys": "o", "children": ["threads"], "description": "フレームの絞り込みを反転する" },

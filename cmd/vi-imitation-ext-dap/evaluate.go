@@ -58,13 +58,19 @@ type valuePopup struct {
 	cancel context.CancelFunc
 
 	mu     sync.Mutex
-	events []server.ViewEvent
+	events []popupEvent
 	wake   chan struct{}
 
 	// 以下は run の goroutine だけが触る。view は、開いたポップアップの部品の ID である。
 	tree varTree
 	root variable
 	view ext.ViewID
+}
+
+// popupEvent は、値のポップアップに届いた知らせと、再生中のキー（view/keySync）の応答の関数（ほかでは nil）である。
+type popupEvent struct {
+	server.ViewEvent
+	reply server.ViewKeyReply
 }
 
 // evaluate は、カーソルの位置か選んだ範囲の式を、今のセッションの選んでいるフレームで評価し、値をポップアップに出す
@@ -166,7 +172,7 @@ func (ev *evaluator) onView(e *server.ViewEvent) bool {
 		return true
 	}
 	v.mu.Lock()
-	v.events = append(v.events, *e)
+	v.events = append(v.events, popupEvent{reply: e.Defer(), ViewEvent: *e})
 	v.mu.Unlock()
 	v.signal()
 	return true
@@ -211,6 +217,14 @@ func (v *valuePopup) run(shown func(bool)) {
 		if id := v.ev.finish(v); id != 0 {
 			// 本体が閉じたのではない（止まった状態が変わったか、拡張機能が終わる）。
 			_ = v.ev.d.srv.CloseView(id)
+		}
+		// 一覧から外した後は知らせが届かないので、処理しなかったキーの応答はここで終わる（応答しないと、本体の再生が期限まで待つ）。
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		for _, e := range v.events {
+			if e.reply != nil {
+				_ = e.reply(ext.ViewKeyResult{})
+			}
 		}
 	}()
 	isOpen := v.show()
@@ -267,7 +281,7 @@ func (v *valuePopup) show() bool {
 		Name: shorten(v.expr, maxExprWidth), Value: res.Result, Type: res.Type, EvaluateName: v.expr,
 		VariablesReference: res.VariablesReference, IndexedVariables: res.IndexedVariables, NamedVariables: res.NamedVariables,
 	}
-	v.tree = varTree{expanded: map[string]bool{}, fullText: true}
+	v.tree = varTree{expanded: map[string]bool{}, fullText: true, heldOnly: !isNamePath(v.expr), snap: v.x}
 	v.tree.fresh(v.x)
 	c, err := v.build()
 	if err != nil || v.ctx.Err() != nil || v.moved(ctx) {
@@ -305,7 +319,7 @@ const valueRootID = "value"
 
 // build は、値の木を作る。式の項目は、子を持てば開いて出す。
 func (v *valuePopup) build() (ext.ViewComponent, error) {
-	v.tree.info = map[string]varInfo{}
+	v.tree.info = map[string]varInfo{valueRootID: {v: v.root}}
 	item, err := v.ev.d.pane.variableItem(&v.tree, v.x, valueRootID, v.root, true)
 	if err != nil {
 		return ext.ViewComponent{}, err
@@ -316,8 +330,15 @@ func (v *valuePopup) build() (ext.ViewComponent, error) {
 // handleEvents は、届いた知らせを処理し、続けるかを返す。開いた項目の子は、読み終えたときにポップアップが閉じていれば送らず、
 // 止まった状態が変わっていれば閉じる。子を読む間に開閉の知らせが届いていれば、それを当てて作り直してから送る（読む間に閉じ直した項目を、
 // 開いた木で上書きして開かないため）。閉じた知らせでも木を送る。送った木と行き違いに閉じられた項目を、閉じた状態に戻すためである。
+// K は、先に届いた開閉を木に当てた後に処理する（showFull）。
 func (v *valuePopup) handleEvents() bool {
 	var c ext.ViewComponent
+	var shows []popupEvent
+	defer func() {
+		for _, e := range shows {
+			v.showFull(e)
+		}
+	}()
 	changed := false
 	for {
 		v.mu.Lock()
@@ -326,9 +347,14 @@ func (v *valuePopup) handleEvents() bool {
 		v.mu.Unlock()
 		toggled := false
 		for _, e := range events {
-			if e.Kind == server.ViewExpanded {
+			switch {
+			case e.Kind == server.ViewExpanded:
 				v.tree.expanded[e.Item] = e.Expanded
 				toggled = true
+			case e.Kind == server.ViewKey && e.Key == keyShowValue:
+				shows = append(shows, e)
+			case e.reply != nil:
+				_ = e.reply(ext.ViewKeyResult{})
 			}
 		}
 		if !toggled {
@@ -348,6 +374,24 @@ func (v *valuePopup) handleEvents() bool {
 		v.ev.d.logf("view/update: %v", err)
 	}
 	return true
+}
+
+// showFull は、値のポップアップの中の K（知らせ e）で、カーソルの項目の値の全文を中央のポップアップに出す（pane.showValue）。
+// 式が識別子を「.」と「?.」でつないだだけの形でなければ、式の項目も子の項目も、評価し直さずに、持っている値を出す（varTree.heldOnly）。
+// 値を読むだけのキーで、items.push(1) のような式をもう一度実行しないためである。子の evaluateName には、元の式が入りうる。
+// 本体のポップアップは 1 つなので、全文を開くと値のポップアップは閉じる。値を待つ間に値のポップアップが閉じたら、出さない。
+//
+// req: FR-501
+func (v *valuePopup) showFull(e popupEvent) {
+	ctx, cancel := context.WithTimeout(v.ctx, v.ev.d.timeouts.request)
+	defer cancel()
+	if ctx.Err() != nil || v.stale() {
+		if e.reply != nil {
+			_ = e.reply(ext.ViewKeyResult{})
+		}
+		return
+	}
+	v.ev.d.pane.showValue(ctx, &v.tree, e.Item, e.reply)
 }
 
 // この下は、1 行に出し切れない値の全文を、項目の下に折り返して出す処理である（varTree.fullText の木。値のポップアップだけが使う）。
@@ -407,20 +451,127 @@ func textWidth(id string) int {
 	return max(ui.PopupTextWidth(0)-2*depth-2, minValueWidth)
 }
 
+// shortenType は、型の名前 s が width 列に収まらなければ、型の種類が分かる頭（typeHead）を残し、途中を … に切って、
+// 末尾の側（パッケージとその中の名前）を残す。頭だけで場所が埋まるなら、末尾の側を捨てる。
+func shortenType(s string, width int) string {
+	s = flatten(s)
+	if cutWidth(s, width) == len(s) {
+		return s
+	}
+	head, rest := typeHead(s)
+	if rest == "" {
+		return shorten(head, width)
+	}
+	const minRest = 4 // … と 3 文字。これより狭ければ、残しても名前と読めない
+	room := width - ui.StringWidth(head, 0)
+	if room < minRest {
+		return shorten(head+"…", width)
+	}
+	return head + shortenHead(rest, room)
+}
+
+// typeHead は、Go の型の書き方 s を、型の種類を表す頭と残りに分ける。頭は、*、[]、[4]、map[K]、chan の並びと、それに続く
+// func(…)、struct {、interface { である。func の引数と map の鍵の型は、長ければ … にする。値の種類が違う型（関数と、その戻り値の型）を、
+// 切った後も見分けられるようにするためである。当てはまる頭が無ければ、head は空である。
+func typeHead(s string) (head, rest string) {
+	// inner は、from から始まる括弧の中身と、閉じる括弧の後の位置を返す。閉じていなければ、位置は -1 である。
+	inner := func(from int, opening, closing byte) (string, int) {
+		depth := 1
+		for i := from; i < len(s); i++ {
+			switch s[i] {
+			case opening:
+				depth++
+			case closing:
+				if depth--; depth == 0 {
+					return s[from:i], i + 1
+				}
+			}
+		}
+		return "", -1
+	}
+	elide := func(t string) string {
+		if cutWidth(t, minTypeWidth) < len(t) {
+			return "…"
+		}
+		return t
+	}
+	var b strings.Builder
+	for {
+		n := 0 // そのまま頭に移すバイト数
+		switch {
+		case strings.HasPrefix(s, "*"):
+			n = 1
+		case strings.HasPrefix(s, "["):
+			if _, end := inner(1, '[', ']'); end > 0 {
+				n = end
+			}
+		case strings.HasPrefix(s, "chan "), strings.HasPrefix(s, "chan<- "), strings.HasPrefix(s, "<-chan "):
+			n = strings.Index(s, " ") + 1
+		case strings.HasPrefix(s, "map["):
+			if key, end := inner(len("map["), '[', ']'); end > 0 {
+				b.WriteString("map[" + elide(key) + "]")
+				s = s[end:]
+				continue
+			}
+		case strings.HasPrefix(s, "func("):
+			args, end := inner(len("func("), '(', ')')
+			if end < 0 {
+				break
+			}
+			b.WriteString("func(" + elide(args) + ")")
+			if s = s[end:]; strings.HasPrefix(s, " ") {
+				b.WriteString(" ")
+				s = s[1:]
+			}
+			return b.String(), s
+		case strings.HasPrefix(s, "struct {"), strings.HasPrefix(s, "interface {"):
+			n = strings.Index(s, "{") + 1
+			return b.String() + s[:n], s[n:]
+		}
+		if n == 0 {
+			return b.String(), s
+		}
+		b.WriteString(s[:n])
+		s = s[n:]
+	}
+}
+
+// noValueNote は、型か名前を切った、値の無い項目に添える印である。値が窓の外に隠れているのではないことを示す。
+const noValueNote = "（値が無い）"
+
 // valueLabel は、変数 v の項目の表示の文字列と色を、textWidth に収めて作る。値の場所が足りなければ、まず型を切る（Delve は、名前付きの型を
-// パッケージのパスまで含めて返す）。型は末尾の側（パッケージとその中の名前）を残す。名前は切らない。
+// パッケージのパスまで含めて返す）。型は、種類が分かる頭と末尾の側を残す（shortenType）。値のある項目の名前は切らない。
+// 値の無い項目が幅に収まらなければ、型を同じ形で切り、それでも収まらなければ名前の末尾の側も切って、noValueNote を幅の中に添える。
 // 値を切ったか、値が改行を含むか、名前が長くて行が幅に収まらない（値が窓の外に出る）なら、long が true である。
+//
+// req: FR-481
 func valueLabel(id string, v variable) (label string, hs []ext.ViewSpan, long bool) {
 	head := v
 	head.Value = ""
+	width := textWidth(id)
+	room := width - ui.StringWidth(flatten(v.Name)+": ", 0) // 型とその後ろに使える列数
 	if v.Value == "" {
+		full := flatten(v.Name)
+		if v.Type != "" {
+			full += ": " + flatten(v.Type)
+		}
+		if cutWidth(full, width) == len(full) {
+			label, hs = variableLabel(head)
+			return label, hs, false
+		}
+		rest := width - ui.StringWidth(noValueNote, 0)
+		if v.Type != "" {
+			head.Type = shortenType(v.Type, max(room-ui.StringWidth(noValueNote, 0), minTypeWidth))
+			rest -= ui.StringWidth(": "+head.Type, 0)
+		}
+		head.Name = shorten(v.Name, rest)
 		label, hs = variableLabel(head)
-		return label, hs, false
+		hs = append(hs, ext.ViewSpan{Start: len(label), End: len(label) + len(noValueNote), Style: "comment"})
+		return label + noValueNote, hs, false
 	}
 	const equal = " = "
-	width := textWidth(id)
 	want := ui.StringWidth(shorten(v.Value, valueRoom), 0)
-	head.Type = shortenHead(v.Type, max(width-want-len(equal)-ui.StringWidth(flatten(v.Name)+": ", 0), minTypeWidth))
+	head.Type = shortenType(v.Type, max(room-want-len(equal), minTypeWidth))
 	label, hs = variableLabel(head)
 	label += equal
 	value := shorten(v.Value, max(width-ui.StringWidth(label, 0), minValueWidth))
@@ -481,8 +632,15 @@ func (p *pane) variableItem(sv *varTree, x sessionSnap, id string, v variable, d
 	if !open {
 		return item, nil
 	}
+	// own は、全文の行の項目を、元の変数の項目として覚える（その行の上の K も、変数の値の全文を出す）。
+	own := func(items ...ext.ViewItem) []ext.ViewItem {
+		for _, it := range items {
+			sv.info[it.ID] = sv.info[id]
+		}
+		return items
+	}
 	if !structured {
-		item.Children = sv.textItems(id, v.Value, 0)
+		item.Children = own(sv.textItems(id, v.Value, 0)...)
 		return item, nil
 	}
 	children, err := p.childItems(sv, x, id, v)
@@ -496,9 +654,9 @@ func (p *pane) variableItem(sv *varTree, x sessionSnap, id string, v variable, d
 			ID: id + textID, Label: label, HasChildren: true, Expanded: &textOpen, Highlights: []ext.ViewSpan{{Start: 0, End: len(label), Style: "comment"}},
 		}
 		if textOpen {
-			text.Children = sv.textItems(text.ID, v.Value, 0)
+			text.Children = own(sv.textItems(text.ID, v.Value, 0)...)
 		}
-		children = slices.Insert(children, 0, text)
+		children = slices.Insert(children, 0, own(text)...)
 	}
 	item.Children = children
 	return item, nil

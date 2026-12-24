@@ -143,6 +143,18 @@ func identStart(line string, end int) int {
 	return len(strings.TrimRightFunc(line[:end], identRune))
 }
 
+// isNamePath は、式 expr が、識別子を「.」と「?.」でつないだだけの形（long、user.profile.name、user?.name）かを返す。
+// 値のポップアップの K（valuePopup）が、評価し直してよい式かを決めるのに使う。関数の呼び出し、代入、演算子、添字、空白を含む式は、
+// 評価がデバッグ対象の値を変えうるか、変えないと言い切れないので、false にする。
+func isNamePath(expr string) bool {
+	for _, name := range strings.Split(strings.ReplaceAll(expr, "?.", "."), ".") {
+		if name == "" || startsWithDigit(name) || identStart(name, len(name)) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // startsWithDigit は、s が数字で始まる（識別子でなく数値である）かを返す。
 func startsWithDigit(s string) bool {
 	r, _ := utf8.DecodeRuneInString(s)

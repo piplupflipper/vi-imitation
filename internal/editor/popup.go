@@ -156,6 +156,9 @@ type floatState struct {
 	transient bool
 	// scratch は、bs をこのポップアップのために作ったことを表す。閉じたら bs も閉じる。
 	scratch bool
+	// wrap は、窓の中の長い行を、設定 lineWrap.enabled に依らずに折り返して描き、gj と gk とスクロールも折り返した行で数えることを表す
+	// （拡張機能が popup/open で中央に出したテキスト。popupOpenRequest）。
+	wrap bool
 	// closeOnQ は、ノーマルモードの q でも閉じること（ヘルプとキーの一覧。FR-457）を表す（floatKey）。
 	closeOnQ bool
 	// grouped は、見出しで分けたキーの一覧（FR-463）であることを表し、groupedLine は、前のキーを処理した後のカーソルの行である
@@ -1572,7 +1575,7 @@ func (e *Editor) finderUpdate(f *floatState, p ext.ViewUpdateParams) {
 // popupOpenRequest は、拡張機能の popup/open を処理する（FR-68、FR-72、FR-115）。
 // その拡張機能へ最後に問い合わせを始めた client（呼び出し側が読み込む）の画面に出し、ポップアップの番号を応答する。
 //
-// req: FR-72
+// req: FR-72, FR-501
 func (e *Editor) popupOpenRequest(ev *exthost.PopupOpenRequest) {
 	p := ev.Params
 	if e.cur == nil {
@@ -1596,6 +1599,9 @@ func (e *Editor) popupOpenRequest(ev *exthost.PopupOpenRequest) {
 	f := e.newComponentFloat(p.Component, ev.Extension)
 	f.center = center
 	f.focused = f.center || p.Focus
+	// 拡張機能は画面の幅を知らないので、読ませるための長いテキスト（DAP の値の全文。FR-501）は、本体が窓の幅で折り返して描く。
+	// 中身の行は変えない（ヤンクした文字列に改行を足さない）。切り替えの部品は、子の種類が替わるので折り返さない。
+	f.wrap = center && f.kind == floatText && f.sw == nil
 	f.transient = !f.focused
 	if f.transient {
 		// ホバー（showPopup）と同じく、マクロの再生の続きのキーでも閉じる（#814。カーソルを動かさないキーが続くと、再生の後に残っていた）。
@@ -1946,6 +1952,7 @@ func (e *Editor) floatFrame(f *floatState) *ui.Float {
 		Decorations: f.bs.decoView,
 		Diagnostics: f.bs.uiDiagnostics(),
 		Signs:       f.bs.uiSigns(),
+		Wrap:        f.wrap,
 	}
 	if f.focused {
 		view.Mode = uiMode(st.Mode())

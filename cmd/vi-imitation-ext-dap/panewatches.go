@@ -484,15 +484,14 @@ func (p *pane) deleteWatch(item string) {
 	p.markDirty(secWatches)
 }
 
-// copyWatchValue は、カーソルの項目の値を、本体のレジスターへ入れる（c。FR-311）。
-// アダプターが supportsClipboardContext を示し、項目に式（式そのものか、変数の evaluateName）があれば、evaluate の context を
-// clipboard にした結果を、そうでなければ表示している値（切る前の値）を入れる（基本設計 6.4 の capabilities の表）。
+// copyValue は、変数の木 sv（ウォッチ式かスコープの区画）のカーソルの項目の値を、本体のレジスターへ入れる（c。FR-311、FR-502）。
+// 値の求め方は itemValue にあり、K の全文（showValue）と同じである。
 // 入れる先は、利用者がキーの前に付けたレジスター（"ac の a。register）で、付けなければ無名のレジスターである（register/set。FR-315）。
 // 入れ方は putRegister にある。評価の誤りの行は誤りの全文をポップアップに出し、値が無い行は知らせる（入れない）。
 // reply は、マクロとドットリピートの再生中の c（view/keySync）の応答の関数で、ほかでは nil である。入れない場合も必ず応答する。
 //
-// req: FR-292, FR-311
-func (p *pane) copyWatchValue(e server.ViewEvent, reply server.ViewKeyReply) {
+// req: FR-292, FR-311, FR-502
+func (p *pane) copyValue(sv *varTree, e server.ViewEvent, reply server.ViewKeyReply) {
 	if reply != nil {
 		defer func() {
 			if reply != nil {
@@ -500,52 +499,146 @@ func (p *pane) copyWatchValue(e server.ViewEvent, reply server.ViewKeyReply) {
 			}
 		}()
 	}
-	w := &p.watches
-	info, ok := w.info[e.Item]
+	const none = "コピーする値が無い"
+	watches := sv == &p.watches.varTree
+	if _, ok := sv.info[e.Item]; !ok && watches {
+		return // ウォッチ式の区画の、変数でない行（more の項目など）の c は、#432 から何もしない
+	}
+	info, ok := p.valueItem(sv, e.Item, none)
 	if !ok {
 		return
 	}
-	x := w.snap
-	switch {
-	case x.s == nil:
-		p.d.showError("デバッグしていないので、値を読めない")
+	if info.v.Value == "" && !watches {
+		p.d.showInfo(none) // 値の無い項目は、式があっても評価しない（showValue）
 		return
-	case !x.halted:
-		p.d.showError("動いている間は、値を読めない")
-		return
-	case info.failure != "":
+	}
+	if info.failure != "" {
 		// 評価の誤りの行は、誤りの全文を出す（狭いペインでは行が切れて読めないため。PR #425 のレビューの推奨 3）。
-		p.openValuePopup(oneLine(info.v.Name)+" の評価の誤り", info.failure)
+		p.openFailurePopup(info, nil)
 		return
 	}
-	value := info.v.Value
-	if x.supportsClipboard && info.v.EvaluateName != "" {
-		args := evaluateArguments{Expression: info.v.EvaluateName, Context: "clipboard"}
-		if x.hasFrame {
-			f := x.frame
-			args.FrameID = &f
-		}
-		ctx, cancel := p.ctx()
-		var res evaluateResponse
-		err := x.s.callGen(ctx, x.gen, "evaluate", args, &res)
-		cancel()
-		switch {
-		case errors.Is(err, errStale):
-			p.d.showError("止まった状態が変わったので、値を出さない")
-			return
-		case err != nil:
-			p.d.logf("evaluate clipboard %q: %v", info.v.EvaluateName, err)
-		default:
-			value = res.Result
-		}
-	}
-	if value == "" {
-		p.d.showInfo("コピーする値が無い")
+	ctx, cancel := p.ctx()
+	value, ok := p.itemValue(ctx, sv.snap, info.v, none)
+	cancel()
+	if !ok {
 		return
 	}
 	r := reply
 	reply = nil // putRegister が応答する
 	p.putRegister(e, value, r)
+}
+
+// valueItem は、変数の木 sv の項目 item の変数を返す。デバッグしていない、動いている、変数の項目でない（more の項目など）なら、
+// アダプターへ何も送らずに知らせ、ok を false にする。none は、変数の項目でないときの知らせである。
+func (p *pane) valueItem(sv *varTree, item, none string) (info varInfo, ok bool) {
+	switch {
+	case sv.snap.s == nil:
+		p.d.showError("デバッグしていないので、値を読めない")
+		return varInfo{}, false
+	case !sv.snap.halted:
+		p.d.showError("動いている間は、値を読めない")
+		return varInfo{}, false
+	}
+	info, ok = sv.info[item]
+	if !ok {
+		p.d.showInfo(none)
+	}
+	return info, ok
+}
+
+// itemValue は、変数 v の値の全文を求める。c（copyValue）と K（showValue）の中身が食い違わないよう、どちらもこれで求める。
+// アダプターが supportsClipboardContext を示し、変数に式（ウォッチ式の式そのものか、変数の evaluateName）があれば、evaluate の context を
+// clipboard にした結果を、そうでなければ表示している値（切る前の値）を返す（基本設計 6.4 の capabilities の表）。
+// 応答を待つ間に止まった状態が変わったか、値が空なら、知らせて ok を false にする（none は、値が空のときの知らせである）。
+// 待つ間に ctx を取り消したら（値のポップアップを閉じた）、知らせずに ok を false にする。
+func (p *pane) itemValue(ctx context.Context, x sessionSnap, v variable, none string) (value string, ok bool) {
+	value = v.Value
+	if x.supportsClipboard && v.EvaluateName != "" {
+		args := evaluateArguments{Expression: v.EvaluateName, Context: "clipboard"}
+		if x.hasFrame {
+			f := x.frame
+			args.FrameID = &f
+		}
+		var res evaluateResponse
+		err := x.s.callGen(ctx, x.gen, "evaluate", args, &res)
+		switch {
+		case errors.Is(ctx.Err(), context.Canceled):
+			return "", false
+		case errors.Is(err, errStale):
+			p.d.showError("止まった状態が変わったので、値を出さない")
+			return "", false
+		case err != nil:
+			p.d.logf("evaluate clipboard %q: %v", v.EvaluateName, err)
+		default:
+			value = res.Result
+		}
+	}
+	if value == "" {
+		p.d.showInfo(none)
+	}
+	return value, value != ""
+}
+
+// showSectionValue は、区画の中の K を処理する。ウォッチ式とスコープの区画では、カーソルの項目の値の全文を出す（showValue）。
+// 値を持たない区画では、そのことを知らせる。reply は、再生中の K（view/keySync）の応答の関数で、ほかでは nil である。
+//
+// req: FR-501
+func (p *pane) showSectionValue(e server.ViewEvent, reply server.ViewKeyReply) {
+	ctx, cancel := p.ctx()
+	defer cancel()
+	switch e.Child {
+	case secWatches:
+		p.showValue(ctx, &p.watches.varTree, e.Item, reply)
+	case secScopes:
+		p.showValue(ctx, &p.scopes.varTree, e.Item, reply)
+	default:
+		p.d.showInfo("この区画の項目に、全文を出す値は無い")
+		if reply != nil {
+			_ = reply(ext.ViewKeyResult{})
+		}
+	}
+}
+
+// showValue は、変数の木 sv の項目 item の値の全文を、中央のポップアップに出す（K）。値の求め方は itemValue にあり、c が入れるものと同じである。
+// ただし、評価し直さない木（varTree.heldOnly）では、アダプターへ何も送らずに、持っている値の切る前のものを出す。
+// 評価の誤りの行では、誤りの全文を出す。値の無い項目、変数でない項目、動いている間は、c と同じく知らせる。
+// reply は、再生中の K の応答の関数（ほかでは nil）で、ポップアップを開き終えてから（開かないなら、そう決まったときに）応答する。
+// 先に応答すると、再生の続きのキーが、開く前のバッファで働くためである。
+//
+// req: FR-501
+func (p *pane) showValue(ctx context.Context, sv *varTree, item string, reply server.ViewKeyReply) {
+	done := func() {
+		if reply != nil {
+			_ = reply(ext.ViewKeyResult{})
+		}
+	}
+	const none = "全文を出す値が無い"
+	info, ok := p.valueItem(sv, item, none)
+	if !ok {
+		done()
+		return
+	}
+	if info.failure != "" {
+		p.openFailurePopup(info, done)
+		return
+	}
+	if info.v.Value == "" {
+		// debugpy 1.8.22 は、値の無いまとめの項目（special variables）にも evaluateName を付け、その名前を clipboard で評価すると、
+		// 構文の誤りの文を成功の結果として返す。値の無い項目は、評価せずに知らせる。
+		p.d.showInfo(none)
+		done()
+		return
+	}
+	if sv.heldOnly {
+		p.openValuePopup(shorten(info.v.Name, maxExprWidth), fullValue(info.v.Value), done)
+		return
+	}
+	value, ok := p.itemValue(ctx, sv.snap, info.v, none)
+	if !ok {
+		done()
+		return
+	}
+	p.openValuePopup(shorten(info.v.Name, maxExprWidth), fullValue(value), done)
 }
 
 // putRegister は、値 value を、本体のレジスター（キーの前に付けた e.Register。空なら無名のレジスター）へ入れる（FR-311）。
@@ -580,17 +673,32 @@ func (p *pane) putRegister(e server.ViewEvent, value string, reply server.ViewKe
 	}
 }
 
-// openValuePopup は、text をヤンクできるよう中央のポップアップのテキストに出す。題には、ヤンクのキーを添える。
-// 1 行なら、元の行の中へ文字単位で貼れる 0y$ を、2 行以上なら全体を行単位でヤンクする ggyG を案内する（PR #425 のレビューの推奨 7。
+// openFailurePopup は、評価の誤りの行 info の、誤りの全文をポップアップに出す。done は openValuePopup と同じである。
+func (p *pane) openFailurePopup(info varInfo, done func()) {
+	p.openValuePopup(oneLine(info.v.Name)+" の評価の誤り", strings.TrimRight(fullValue(info.failure), "\n"), done)
+}
+
+// openValuePopup は、text（fullValue の形）をヤンクできるよう中央のポップアップのテキストに出す。題には、ヤンクのキーを添える。
+// 1 行なら、元の行の中へ文字単位で貼れる 0y$ を、改行を含むなら全体を行単位でヤンクする ggyG を案内する（PR #425 のレビューの推奨 7。
 // yy は行単位なので、p で元のペインの次の行に貼る。nvim-dap-view の c は文字単位で + のレジスターへ入れる）。
-func (p *pane) openValuePopup(name, text string) {
-	text = strings.TrimRight(strings.ToValidUTF8(normalizeNewlines(text), "�"), "\n")
+// 改行で終わる text の最後の改行は、行の終わりとして扱われ、空の行にはならない（ext.SplitViewText）。行単位のヤンクで元の値に戻る。
+// 長い行は、本体が画面の幅で折り返して描く。折り返しのための改行は足さないので、ヤンクした文字列は変わらない。
+// done が nil でなければ、ポップアップを開き終えたか、開けなかったときに 1 回呼ぶ。
+func (p *pane) openValuePopup(name, text string, done func()) {
 	hint := "0y$ で文字単位にヤンク、<Esc> で閉じる"
 	if strings.Contains(text, "\n") {
 		hint = "ggyG で全体をヤンク、<Esc> で閉じる"
 	}
 	title := name + "（" + hint + "）"
 	go func() {
+		if done != nil {
+			defer done()
+		}
+		// 本体のメッセージの上限を超える値を送ると、本体が接続を切る。register/set の大きさの確かめを、同じ中身の大きさの見積もりに使う。
+		if err := server.CheckRegisterSet(ext.RegisterSetParams{Text: text}); errors.Is(err, server.ErrRegisterTooLarge) {
+			p.d.showError(fmt.Sprintf("値が大きすぎて、ポップアップに出せない（%d バイト）", len(text)))
+			return
+		}
 		ctx, cancel := p.ctx()
 		defer cancel()
 		_, err := p.d.srv.OpenPopup(ctx, ext.PopupOpenParams{

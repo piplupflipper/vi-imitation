@@ -986,9 +986,10 @@ func TestManifest(t *testing.T) {
 	if !slices.Equal(m.Provides, providedOps) || len(m.Contributes.Commands) != 0 || len(m.Activation) != 0 {
 		t.Errorf("manifest = %+v, want provides %v only", m, providedOps)
 	}
-	// 区画の中のキーは、pane.go が view/key で受ける ID と、効かせる区画が合う（子を切り替える 2 つは区画を限らない）。
+	// 区画の中のキーは、pane.go が view/key で受ける ID と、効かせる区画が合う（子を切り替える 2 つと、値のポップアップでも効く
+	// K は区画を限らない）。
 	want := map[string][]string{
-		keyScopesParent: {secScopes}, keyScopesSetValue: {secScopes},
+		keyShowValue: nil, keyScopesParent: {secScopes}, keyScopesSetValue: {secScopes}, keyScopesCopy: {secScopes},
 		keyThreadsSubtle: {secThreads}, keyThreadsFilter: {secThreads}, keyThreadsInvert: {secThreads}, keyThreadsSelect: {secThreads},
 		keyBreakpointsDel: {secBreakpoints}, keyConsoleNext: {secConsole}, keyConsolePrev: {secConsole},
 		keyWatchesParent: {secWatches}, keyWatchesAppend: {secWatches}, keyWatchesInsert: {secWatches}, keyWatchesEdit: {secWatches},
