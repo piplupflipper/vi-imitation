@@ -142,9 +142,6 @@ type pendingSearch struct {
 	shown *incShown
 }
 
-// searchInputMotions は、パターンをコマンドラインで受け取る検索のモーションの ID と、コマンドラインの先頭の文字である。
-var searchInputMotions = map[string]rune{"search-forward": '/', "search-backward": '?'}
-
 // searchRecordMotions は、実行すると直前の検索のパターンと向きを記録するモーションである。n と N は記録しない（向きを変えない）。
 // パターンと向きを決める操作の * と #（actSearchWord）も、同じ記録の経路（SetLastSearch）を通る。
 var searchRecordMotions = map[string]bool{
@@ -267,7 +264,7 @@ func (s *State) cancelSearch() {
 // 打っている間に <C-g> と <C-t> で一致を動かしていれば、その数（pendingSearch.steps）だけ動かした一致へ移る（target.Request.SearchSteps）。
 // 一致は、打つたびの検索と同じ target.FindMatch で、時間の上限を付けずに決めるので、打っている間に出した一致と同じになる（FR-153）。
 // ジャンプリスト、直前の検索、消した一致の色を戻すことは、ここから実行する値（s.run）だけが行う。打つたびの検索は、どれも変えない。
-// 動かした数は、実行する値には残さない。ドットリピートは、パターンと回数だけを繰り返す。
+// 動かした数は、実行する値に入れるが（editcmd.Target.SearchSteps）、ドットリピートは、パターンと回数だけを繰り返す（repeat）。
 //
 // req: FR-03, FR-09, FR-153, FR-476
 func (s *State) finishSearch(text string) {
@@ -288,9 +285,7 @@ func (s *State) finishSearch(text string) {
 		return
 	}
 	cmd := ps.cmd
-	cmd.Target.Pattern, cmd.Target.WordPattern = pat.Text, pat.Word
-	s.searchSteps = ps.steps
-	defer func() { s.searchSteps = 0 }()
+	cmd.Target.Pattern, cmd.Target.WordPattern, cmd.Target.SearchSteps = pat.Text, pat.Word, ps.steps
 	s.run(cmd)
 }
 

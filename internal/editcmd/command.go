@@ -88,8 +88,26 @@ type Target struct {
 	// WordPattern は、Pattern が * か # の決めたパターンであることを表す（* の後の d/<CR>）。Parser は埋めない。
 	// 大文字と小文字の区別の決め方が打ったパターンと違う（FR-476）ので、ドットリピートでも同じ一致になるように値に残す。
 	WordPattern bool
+	// SearchSteps は、/ と ? のパターンを打っている間に、<C-g> を打った数から <C-t> を打った数を引いたものである（FR-153）。Parser は埋めない。
+	// パターンを受け取った値が、囲みの文字（sa/foo<CR>( の ( ）を待つ間も持つために、値に置く。ドットリピートでは使わない。
+	SearchSteps int
 	// Surround は、囲みの文字を取るテキストオブジェクト（is と as）の、囲みの指定である。取らない対象ではゼロ値である。
 	Surround Surround
+}
+
+// SearchDelim は、対象が、パターンをコマンドラインで受け取る検索のモーション（/ と ?）なら、コマンドラインの先頭の文字と true を返す。
+// パターンを受け取った後の値（Pattern が空でない）でも true である。
+func (t Target) SearchDelim() (delim rune, ok bool) {
+	if t.Kind != TargetMotion || !t.Ref.Builtin() {
+		return 0, false
+	}
+	switch t.Ref.ID {
+	case "search-forward":
+		return '/', true
+	case "search-backward":
+		return '?', true
+	}
+	return 0, false
 }
 
 // Command は、キーの列から解釈した編集コマンドの値である（基本設計 3 章の表）。
@@ -130,8 +148,9 @@ type Command struct {
 	// 値を写した先と共有するので、書き換えるときは複製する。
 	Surrounds []Surround
 	// SurroundsLeft は、この操作がまだ受け取っていない囲みの文字の数である。
-	// 0 でない値は途中のもので、Parser が、入力欄で文字列を聞く囲みの文字（SurroundAsks）を受け取ったときに返す。
-	// 実行の側は、入力欄で受け取った文字列を入れてから Parser.Resume に渡し、残りの文字を受け取った値を実行する。
+	// 0 でない値は途中のもので、Parser が、入力欄で文字列を聞く囲みの文字（SurroundAsks）か、
+	// パターンをコマンドラインで受け取る対象（Target.SearchDelim。sa/ と sa?）を受け取ったときに返す。
+	// 実行の側は、入力欄で受け取った文字列かパターンを入れてから Parser.Resume に渡し、残りの文字を受け取った値を実行する。
 	SurroundsLeft int
 
 	// Mode は、実行の後に移るモード。

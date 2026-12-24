@@ -266,8 +266,6 @@ type State struct {
 	lastSurrounds lastSurrounds
 	// searchGen は、/ か ? の入力を始めた回数である（pendingSearch.gen）。
 	searchGen uint64
-	// searchSteps は、<CR> で決めた / と ? を実行している間だけ、<C-g> と <C-t> で動かした数を持つ（finishSearch。request が読む）。
-	searchSteps int
 	// searchBackward は、直前の検索（/、?、*、#）が後ろ向きだったかである。n と N の向きを決める。
 	searchBackward bool
 	// matchCache は、検索の一致の件数（FR-167）のために最後に集めた一致の一覧である（searchCount）。無ければ nil。
@@ -317,7 +315,7 @@ type KeyParser interface {
 	PendingRegister() (rune, bool)
 	// TakeRegister は、PendingRegister が true のとき、その名前を返して解釈の途中の状態を捨てる。そうでなければ 0 を返す。
 	TakeRegister() rune
-	// Resume は、囲みの文字を受け取る途中で返した値 cmd（SurroundsLeft が 0 でないもの）を渡し、残りの文字を待たせる（FR-487、FR-488）。
+	// Resume は、囲みの文字を受け取る途中か前（sa/）で返した値 cmd（SurroundsLeft が 0 でないもの）を渡し、残りの文字を待たせる（FR-487、FR-488）。
 	Resume(cmd editcmd.Command)
 }
 
@@ -693,9 +691,8 @@ func (s *State) execute(cmd editcmd.Command) error {
 func (s *State) executeCommand(cmd editcmd.Command) error {
 	// 貼り付けの置き換え（FR-55）の対象は、直前の値の貼り付けだけである。
 	s.prevPut, s.lastPut = s.lastPut, nil
-	if t := cmd.Target; (cmd.Kind == editcmd.KindMotion || cmd.Kind == editcmd.KindOperator) &&
-		t.Kind == editcmd.TargetMotion && t.Ref.Builtin() && t.Pattern == "" {
-		if delim, ok := searchInputMotions[t.Ref.ID]; ok {
+	if (cmd.Kind == editcmd.KindMotion || cmd.Kind == editcmd.KindOperator) && cmd.Target.Pattern == "" {
+		if delim, ok := cmd.Target.SearchDelim(); ok {
 			// / と ? は、パターンをコマンドラインで受け取ってから実行する。
 			s.startSearch(cmd, delim)
 			return nil

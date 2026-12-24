@@ -300,6 +300,18 @@ func TestParserShiftAndSurround(t *testing.T) {
 	if got := feed(p, "(<Esc>"); !reflect.DeepEqual(got, []editcmd.Result{{Status: editcmd.StatusCanceled}}) || p.Pending() {
 		t.Errorf("Resume の後の Esc = %+v", got)
 	}
+	// 対象が / なら、囲みの文字を待つ前に値を返す（続くキーはパターンである）。パターンを入れて Resume に渡すと、囲みの文字を待つ。
+	part = feed(p, "2sa3/")[0].Command
+	if part.SurroundsLeft != 2 || part.Count != 3 || part.Target.Ref != builtin("search-forward") || p.Pending() {
+		t.Fatalf("2sa3/ = %+v, Pending %v", part, p.Pending())
+	}
+	part.Target.Pattern = "x"
+	p.Resume(part)
+	want = part
+	want.SurroundsLeft, want.Surrounds = 0, chars("([")
+	if got := feed(p, "(["); !reflect.DeepEqual(got, []editcmd.Result{done(want)}) || p.Pending() {
+		t.Errorf("パターンを入れた Resume の後 = %+v, want %+v", got, want)
+	}
 	// sd の後に時間が切れても、続く b は囲みの文字として読む（実行の側が sdb と同じ意味にする）。
 	feed(p, "sd")
 	if rs := p.Flush(); len(rs) != 0 || !p.Pending() {

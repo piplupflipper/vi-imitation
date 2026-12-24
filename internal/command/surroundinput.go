@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/piplupflipper/vi-imitation/internal/command/target"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
@@ -73,13 +74,14 @@ func surroundPrompts(c rune, add, fromTag bool) []string {
 //   - sd と sr の 1 つ目の文字の b は、sdb と srb にする（FR-485）
 //   - 入力欄で聞く囲みがあれば、入力欄を出し、ok を false で返す。受け取った後に、もう一度 executeCommand から実行する
 //   - まだ受け取っていない囲みの文字があれば（SurroundsLeft）、Parser に戻して続きを待ち、ok を false で返す
+//   - 対象が / か ? で、囲みの文字をまだ 1 つも受け取っていなければ、待つ前に検索する。囲むテキストが無ければ待たない（searchForSurround）
 //   - I は、直前に i で入力した文字列にする。無ければ失敗する
 //
 // 囲みの操作でなければ、cmd をそのまま返す。
 //
-// req: FR-485, FR-487, FR-488, FR-490
+// req: FR-73, FR-485, FR-487, FR-488, FR-490
 func (s *State) surroundReady(cmd editcmd.Command) (ready editcmd.Command, ok bool, err error) {
-	if len(cmd.Surrounds) == 0 && cmd.Target.Surround.Char == 0 {
+	if len(cmd.Surrounds) == 0 && cmd.Target.Surround.Char == 0 && cmd.SurroundsLeft == 0 {
 		return cmd, true, nil
 	}
 	from := surroundAddsFrom(cmd)
@@ -97,6 +99,11 @@ func (s *State) surroundReady(cmd editcmd.Command) (ready editcmd.Command, ok bo
 		}
 	}
 	if cmd.SurroundsLeft > 0 {
+		if _, search := cmd.Target.SearchDelim(); search && len(cmd.Surrounds) == 0 {
+			if found, searchErr := s.searchForSurround(cmd); !found || searchErr != nil {
+				return cmd, false, searchErr
+			}
+		}
 		s.parser.Resume(cmd)
 		return cmd, false, nil
 	}
@@ -128,6 +135,21 @@ func (s *State) surroundReady(cmd editcmd.Command) (ready editcmd.Command, ok bo
 		cmd.Surrounds = cmd.Surrounds[1:]
 	}
 	return cmd, true, nil
+}
+
+// searchForSurround は、対象が / か ? の sa（パターンを受け取った値 cmd）の検索を、囲みの文字を待つ前に 1 回行い、囲むテキストがあるかを返す。
+//
+// vim-sandwich は、パターンの <CR> で検索してから囲みの文字を聞くので、見つからなければ聞かず、続くキーはふつうのコマンドになる。
+// 一致がカーソルの位置だけのとき（端で折り返して戻った）も聞かない。直前の検索のパターン、ジャンプリスト、通知も、この時点で変わる。
+// 範囲は覚えない。待つ間にほかの client か拡張機能が本文を変えても古い位置を囲まないように、囲みの文字がそろってから検索し直す。
+//
+// req: FR-73
+func (s *State) searchForSurround(cmd editcmd.Command) (found bool, err error) {
+	res, err := s.resolveMotion(cmd.Target, cmd, target.AnyOperator)
+	if err != nil {
+		return false, err
+	}
+	return res.Pos != s.cursor, nil
 }
 
 // startSurroundInput は、囲みの文字列を入力するコマンドラインモードへ移る。
