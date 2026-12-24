@@ -7,7 +7,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
-// 囲みの文字の f と i の入力欄（FR-488、基本設計 4.8）。
+// 囲みの文字の f、i（FR-488）と、t、T（FR-490、FR-491）の入力欄（基本設計 4.8）。
 //
 // 入力欄は、/ と ? のパターンの入力（search.go）と同じ作りである。対象を決める前に、文字列を待っている値を State に取っておいて
 // コマンドラインモードへ移り、<CR> で受け取った文字列を値に入れて実行し直す。
@@ -51,11 +51,17 @@ func surroundAddsFrom(cmd editcmd.Command) int {
 }
 
 // surroundPrompts は、囲みの文字 c を足すとき（add が true）か探すときに、入力欄で聞く文字列の問いの文を返す。聞かないなら nil である。
+// fromTag は、タグを別の囲みに替えると打った文字だけで分かるか（srt と srT）で、名前だけを替えることを問いの文に出すのに使う。
+// srb とビジュアルモードの sr では、見つける囲みがタグとは限らないので、タグを足すときと同じ文にする。
 // 文字列を聞く種類を足すときは、ここに行を足し、editcmd.SurroundAsks にも足す（種類を足すときに触る場所の全部は surround.go の先頭）。
-func surroundPrompts(c rune, add bool) []string {
+func surroundPrompts(c rune, add, fromTag bool) []string {
 	switch {
 	case c == 'f' && add:
 		return []string{"関数名: "}
+	case c == 't' && add && fromTag:
+		return []string{"タグ名: "}
+	case (c == 't' || c == 'T') && add:
+		return []string{"タグ: "}
 	case c == 'i':
 		return []string{"前の文字列: ", "後ろの文字列: "}
 	}
@@ -71,20 +77,21 @@ func surroundPrompts(c rune, add bool) []string {
 //
 // 囲みの操作でなければ、cmd をそのまま返す。
 //
-// req: FR-485, FR-487, FR-488
+// req: FR-485, FR-487, FR-488, FR-490
 func (s *State) surroundReady(cmd editcmd.Command) (ready editcmd.Command, ok bool, err error) {
 	if len(cmd.Surrounds) == 0 && cmd.Target.Surround.Char == 0 {
 		return cmd, true, nil
 	}
 	from := surroundAddsFrom(cmd)
 	if sp := cmd.Target.Surround; !sp.Entered {
-		if ps := surroundPrompts(sp.Char, false); ps != nil {
+		if ps := surroundPrompts(sp.Char, false, false); ps != nil {
 			s.startSurroundInput(surroundInput{cmd: cmd, slot: targetSlot, prompts: ps})
 			return cmd, false, nil
 		}
 	}
+	fromTag := from == 1 && len(cmd.Surrounds) > 0 && (cmd.Surrounds[0].Char == 't' || cmd.Surrounds[0].Char == 'T')
 	for i, sp := range cmd.Surrounds {
-		if ps := surroundPrompts(sp.Char, i >= from); ps != nil && !sp.Entered {
+		if ps := surroundPrompts(sp.Char, i >= from, fromTag); ps != nil && !sp.Entered {
 			s.startSurroundInput(surroundInput{cmd: cmd, slot: i, prompts: ps, add: i >= from})
 			return cmd, false, nil
 		}
@@ -167,8 +174,9 @@ func surroundInputText(text string) string {
 //
 // 関数名が空か、探す囲みの前か後ろの文字列が空なら、失敗して何も変えない。足す囲みでは、片方が空でもよい（空の側には足さない）。
 // 探す囲みの前の文字列が空のときは、後ろの文字列を聞かずに失敗する（vim-sandwich と同じ）。
+// タグが空か、タグの名前を読み取れないとき（expandTag）も、失敗して何も変えない。
 //
-// req: FR-488
+// req: FR-488, FR-490, FR-491
 func (s *State) finishSurround(text string) {
 	in := s.surround
 	text = surroundInputText(text)
@@ -193,6 +201,13 @@ func (s *State) finishSurround(text string) {
 		cmd.Target.Surround = sp
 	} else {
 		sp.Char = cmd.Surrounds[in.slot].Char
+		if sp.Char == 't' || sp.Char == 'T' {
+			var ok bool
+			if sp.Former, sp.Latter, ok = expandTag(text, s.jsx()); !ok {
+				s.fail(failf("no tag name in %q", text))
+				return
+			}
+		}
 		cmd.Surrounds = slices.Clone(cmd.Surrounds)
 		cmd.Surrounds[in.slot] = sp
 	}

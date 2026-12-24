@@ -13,19 +13,22 @@ import (
 // カーソルを含む囲みの探し方（基本設計 4.8）。sd、sr（FR-74、FR-75）、sdb、srb（FR-485）と、テキストオブジェクトの is、as、ib、ab（FR-486）が使う。
 //
 // 探し方は、囲みの種類ごとの関数（surroundFinder）に分けてある。種類を足すときは、囲みの文字から関数を引く surroundFinderOf に足し、
-// 自動で探す対象にもするなら autoSurrounds にも足す。ほかに触る場所と、今の形が扱わないもの（操作による対象の違い、行をまたぐ開き）は、
-// internal/command の surround.go の先頭にある。
+// 自動で探す対象にもするなら autoSurrounds にも足す。ほかに触る場所は、internal/command の surround.go の先頭にある。
 //
 //   - (、[、{、< は、入れ子を数え、行をまたいで探す。開きと閉じのどちらの文字でも同じ組である
 //   - 引用符（"、'、`）は 1 行の中だけで探し、バックスラッシュで逃がした引用符を数えない（vim-sandwich の quoteescape）
 //   - 空白とタブは、空白とタブの続きを 1 つの囲みの文字列として、1 行の中だけで探す
 //   - f は関数の呼び出しで、開きは関数の名前と (、閉じは ) である。F は、引数の並びの中にカーソルがある呼び出しだけを探す
 //   - i と I は、入力欄で受け取った 2 つの文字列である。正規表現でなく、文字列そのものとして探す（vim-sandwich の動きと同じ）
+//   - t と T は、HTML のタグの組である（tag.go）
 //   - それ以外の文字は、同じ文字の組として、行をまたいで探す
 
-// SurroundPair は、囲み 1 つの、開きと閉じの文字列の範囲である。どちらも改行をまたがず、開きの終わりは閉じの始まりより後ろに無い。
+// SurroundPair は、囲み 1 つの、開きと閉じの文字列の範囲である。開きの終わりは閉じの始まりより後ろに無い。
+// 改行をまたぐのは、タグの開きと閉じだけである（属性の途中と、終了タグの > の前で改行できる）。
 type SurroundPair struct {
 	Open, Close buffer.Range
+	// Tag は、タグの囲みなら、タグの名前の範囲である。ほかの囲みでは nil である。
+	Tag *TagNames
 	// trimBreaks は、内側から、開きのすぐ後の改行と字下げ、閉じのすぐ前の字下げと改行を除くかである（vim-sandwich の {} の skip_break）。
 	trimBreaks bool
 }
@@ -59,6 +62,14 @@ func (p SurroundPair) Inner(b *buffer.Buffer) buffer.Range {
 // lineRange は、囲みを探す行の範囲（両端を含む）である。
 type lineRange struct{ first, last int }
 
+// allLines は、バッファの全部の行の範囲を返す。
+func allLines(b *buffer.Buffer) lineRange { return lineRange{0, b.LineCount() - 1} }
+
+// whole は、最初の行の先頭から最後の行の行末までの範囲を返す。
+func (l lineRange) whole(b *buffer.Buffer) buffer.Range {
+	return buffer.Range{Start: buffer.Position{Line: l.first}, End: buffer.Position{Line: l.last, Byte: len(b.Line(l.last))}}
+}
+
 // surroundFinder は、位置 at の文字を含む囲みを、行の範囲 lines の中から、内側から順に返す。
 type surroundFinder func(b *buffer.Buffer, at buffer.Position, lines lineRange) iter.Seq[SurroundPair]
 
@@ -85,6 +96,8 @@ func surroundFinderOf(sp editcmd.Surround) surroundFinder {
 		return callSurrounds
 	case 'F':
 		return outerCallSurrounds
+	case 't', 'T':
+		return tagSurrounds
 	case '"', '\'', '`':
 		return sameSurrounds(string(sp.Char), true)
 	}
@@ -93,37 +106,41 @@ func surroundFinderOf(sp editcmd.Surround) surroundFinder {
 
 // autoSurrounds は、文字を指定せずに探す囲み（sdb、srb、ib、ab）の種類である。同じ長さの候補では、先にあるものを選ぶ。
 //
-// < と > は比較や矢印にも使うので、カーソルの行の中だけで探す（vim-sandwich の expand_range が 0 のレシピと同じ）。
+// angle は、山括弧かである。< と > は比較や矢印にも使うので、カーソルの行の中だけで探す（vim-sandwich の expand_range が 0 の
+// レシピと同じ）。組のあるタグの上では、そのタグの < と > を数えない（pairedTagAt）。
 // 関数の呼び出し、空白、任意の文字列は、vim-sandwich と同じく入れない。
 var autoSurrounds = []struct {
-	find     surroundFinder
-	lineOnly bool
+	find  surroundFinder
+	angle bool
 }{
+	{find: tagSurrounds},
 	{find: nestedSurrounds('(', ')', false)},
 	{find: nestedSurrounds('[', ']', false)},
 	{find: nestedSurrounds('{', '}', true)},
 	{find: sameSurrounds("`", true)},
 	{find: sameSurrounds("'", true)},
 	{find: sameSurrounds("\"", true)},
-	{find: nestedSurrounds('<', '>', false), lineOnly: true},
+	{find: nestedSurrounds('<', '>', false), angle: true},
 }
 
 // FindSurround は、位置 at を含む、内側から n 番目の、指定 sp の囲みを返す。at が開きか閉じの文字の上にあれば、その囲みは at を含む。
 // 入れ子を数えない囲み（引用符、同じ文字、空白、任意の文字列）は、vim-sandwich と同じく n が 1 のときだけ見つかる。
 //
-// req: FR-74, FR-75, FR-488
+// req: FR-74, FR-75, FR-488, FR-491
 func FindSurround(b *buffer.Buffer, at buffer.Position, sp editcmd.Surround, n int) (SurroundPair, bool) {
-	return nthSurround(surroundFinderOf(sp)(b, at, lineRange{0, b.LineCount() - 1}), n, acceptAll)
+	return nthSurround(surroundFinderOf(sp)(b, at, allLines(b)), n, acceptAll)
 }
 
 // FindNearestSurround は、位置 at を含む囲みのうち、n 番目に短いものを返す（sdb、srb）。種類は autoSurrounds のものである。
 //
 // 長さは、at が囲みの内側にあれば内側の、開きか閉じの上にあれば開きと閉じを含む範囲のバイト数で比べる。
 // カーソルの行の中だけで n 個見つかれば、その中から選ぶ。どちらも vim-sandwich と同じである。
+// byName が true（srb）なら、タグの長さは、タグの名前を開きと閉じとして測る。これも vim-sandwich と同じで、<b>(x)</b> の ( の上では、
+// sdb がタグを、srb が括弧を選ぶ。
 //
-// req: FR-485
-func FindNearestSurround(b *buffer.Buffer, at buffer.Position, n int) (SurroundPair, bool) {
-	return nearestSurround(b, at, n, acceptAll)
+// req: FR-485, FR-491
+func FindNearestSurround(b *buffer.Buffer, at buffer.Position, n int, byName bool) (SurroundPair, bool) {
+	return nearestSurround(b, at, n, byName, acceptAll)
 }
 
 func acceptAll(SurroundPair) bool { return true }
@@ -141,29 +158,33 @@ func nthSurround(seq iter.Seq[SurroundPair], n int, accept func(SurroundPair) bo
 }
 
 // nearestSurround は、FindNearestSurround の、候補を accept で絞れる形である。
-func nearestSurround(b *buffer.Buffer, at buffer.Position, n int, accept func(SurroundPair) bool) (SurroundPair, bool) {
+func nearestSurround(b *buffer.Buffer, at buffer.Position, n int, byName bool, accept func(SurroundPair) bool) (SurroundPair, bool) {
 	type candidate struct {
 		pair SurroundPair
 		size int
 	}
 	here := lineRange{at.Line, at.Line}
-	for _, lines := range []lineRange{here, {0, b.LineCount() - 1}} {
+	for _, lines := range []lineRange{here, allLines(b)} {
 		var found []candidate
 		for _, k := range autoSurrounds {
 			in := lines
-			if k.lineOnly {
+			if k.angle {
 				in = here
 			}
 			left := n
 			for p := range k.find(b, at, in) {
-				if !accept(p) {
+				if !accept(p) || k.angle && pairedTagAt(b, at, p.Outer()) {
 					continue
 				}
 				// {…} の中の字下げの上でも内側として測るように、Inner でなく、開きと閉じの間の全体を使う。
 				// Inner で測ると、({ の後の字下げの上で { と ( が同じ長さになり、外側の ( を選んでしまう（vim-sandwich はこの動き）。
-				r := buffer.Range{Start: p.Open.End, End: p.Close.Start}
+				measured := p
+				if byName && p.Tag != nil {
+					measured.Open, measured.Close = p.Tag.Open, p.Tag.Close
+				}
+				r := buffer.Range{Start: measured.Open.End, End: measured.Close.Start}
 				if at.Less(r.Start) || !at.Less(r.End) {
-					r = p.Outer()
+					r = measured.Outer()
 				}
 				found = append(found, candidate{p, rangeSize(b, r)})
 				if left--; left <= 0 {
@@ -235,9 +256,9 @@ func SurroundObject(b *buffer.Buffer, q SurroundQuery) (r buffer.Range, ok bool)
 	n := max(q.Count, 1)
 	var p SurroundPair
 	if q.Auto {
-		p, ok = nearestSurround(b, q.At, n, accept)
+		p, ok = nearestSurround(b, q.At, n, false, accept)
 	} else {
-		p, ok = nthSurround(surroundFinderOf(q.Surround)(b, q.At, lineRange{0, b.LineCount() - 1}), n, accept)
+		p, ok = nthSurround(surroundFinderOf(q.Surround)(b, q.At, allLines(b)), n, accept)
 	}
 	if !ok {
 		return buffer.Range{}, false

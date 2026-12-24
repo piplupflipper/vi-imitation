@@ -173,8 +173,6 @@ var ownSurroundCases = []surroundCase{
 	// 2 番目の b も、足す文字ではただの文字である。sd と sr の 1 つ目の b だけが、最も近い囲みを表す。
 	{"foo |bar", "saiwb", "foo bbarb", "0:5"},
 	{"(a|c)", "sr(b", "bacb", "0:1"},
-	// t は、まだただの文字である（#819）。
-	{"foo |bar", "saiwt", "foo tbart", "0:5"},
 	// f と i の入力欄。<Esc> と、空の行の <BS> と、空の関数名は、何も変えない。
 	{"foo |bar", "saiwf<Esc>", "foo bar", "0:4"},
 	{"foo |bar", "saiwfa<BS><BS>", "foo bar", "0:4"},
