@@ -30,8 +30,8 @@ func PopupTextWidth(width int) int {
 // WrapText は、s の各行を、幅 width の行に空白の位置で折り返した行の列を返す（wrapWords。#155）。末尾の空の行は除く。
 func WrapText(s string, width, tabStop int) []string {
 	var out []string
-	for i, l := range textLines(s) {
-		for _, or := range wrapWords(i, l, max(width, 1), tabStopOr(tabStop)) {
+	for _, l := range textLines(s) {
+		for _, or := range wrapWords(l, max(width, 1), tabStopOr(tabStop)) {
 			out = append(out, l[or.start:or.end])
 		}
 	}
@@ -109,7 +109,7 @@ func (r *Renderer) drawFloat(g *Grid, theme Theme, fl *Float, curRow, curCol int
 	sub.Width, sub.Height = layout.text.w, box.h-head-layout.footRows+2
 	sub.Theme, sub.Symbols = theme, r.Symbols
 	view := *fl.View
-	view.Tabs, view.Output, view.List, view.Choice, view.Float, view.Diff = nil, nil, nil, nil, nil, nil
+	view.Tabs, view.List, view.Choice, view.Float, view.Diff = nil, nil, nil, nil, nil
 	view.Message, view.HitEnter, view.LineNumbers, view.Search, view.Highlights = Message{}, false, LineNumbers{}, nil, nil
 	view.Scrollbar, view.Intro, view.Band, view.Input = nil, nil, nil, nil
 	if view.Mode == ModeCommandLine {
@@ -422,8 +422,8 @@ func (r *Renderer) drawList(g *Grid, theme Theme, l *List) (Cursor, bool) {
 // 幅を超える文字の前に、同じ行の中で空白があれば、最後の空白の後から次の行を始める。
 // 空白が無ければ（幅より長い単語、空白で区切らない日本語の文）、wrapLine と同じく幅を超える文字の前で切る。
 // 行の末尾で幅を超える空白は、どの行にも含めずに飛ばす（次の行を空白で始めない）。
-func wrapWords(line int, s string, width, tabStop int) []outputRow {
-	rows := []outputRow{{line: line}}
+func wrapWords(s string, width, tabStop int) []rowSpan {
+	rows := []rowSpan{{}}
 	col, rowCol := 0, 0
 	// brk は、いまの行の中で最後の空白の後のバイト位置、brkCol はその表示の列、brkEnd はそこで切るときのいまの行の終わりである。
 	brk, brkCol, brkEnd := -1, 0, 0
@@ -444,7 +444,7 @@ func wrapWords(line int, s string, width, tabStop int) []outputRow {
 				off, col = brk, brkCol
 				gl = nextGlyph(s, off, col, tabStop)
 			}
-			rows = append(rows, outputRow{line: line, start: off, end: off, col: gl.col})
+			rows = append(rows, rowSpan{start: off, end: off})
 			cur = &rows[len(rows)-1]
 			rowCol = gl.col
 		}
@@ -514,7 +514,7 @@ func ChoicePrompt(n int) string {
 
 // wrapText は、s を幅 width の行に折り返した文字列を返す（wrapLine の範囲を文字列にしたもの）。
 func (r *Renderer) wrapText(s string, width int) []string {
-	rows := wrapLine(0, s, max(width, 1), tabStopOr(r.tabStop))
+	rows := wrapLine(s, max(width, 1), tabStopOr(r.tabStop))
 	out := make([]string, len(rows))
 	for i, row := range rows {
 		out[i] = s[row.start:row.end]

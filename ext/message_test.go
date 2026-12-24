@@ -46,9 +46,9 @@ func TestMessageJSON(t *testing.T) {
 
 	t.Run("initialize", func(t *testing.T) {
 		roundTrip(t, InitializeParams{APIVersion: APIVersion, Settings: json.RawMessage(`{"a":1}`)},
-			`{"apiVersion":"0.51.0","settings":{"a":1}}`)
-		roundTrip(t, InitializeParams{APIVersion: APIVersion}, `{"apiVersion":"0.51.0"}`)
-		roundTrip(t, InitializeResult{APIVersion: APIVersion}, `{"apiVersion":"0.51.0"}`)
+			`{"apiVersion":"0.52.0","settings":{"a":1}}`)
+		roundTrip(t, InitializeParams{APIVersion: APIVersion}, `{"apiVersion":"0.52.0"}`)
+		roundTrip(t, InitializeResult{APIVersion: APIVersion}, `{"apiVersion":"0.52.0"}`)
 	})
 	t.Run("pane/resize", func(t *testing.T) {
 		roundTrip(t, PaneResizeParams{Panes: []PaneSize{{View: 3, Percent: 30}, {Buffer: 5}, {Buffer: 6, Cells: 40}}},
@@ -197,7 +197,7 @@ func TestMethodNames(t *testing.T) {
 		MethodPing, MethodCancel, MethodShutdown, MethodBufferEdit, MethodDecorationSet, MethodMessageShow,
 		MethodBufferResync,
 		MethodBufferWillSave, MethodBufferDidSave, MethodEditorState, MethodEditorOpen, MethodBufferSave,
-		MethodDiagnosticSet, MethodDiagnosticList, MethodSignSet, MethodPopupShow, MethodOutputAppend, MethodChoiceAsk,
+		MethodDiagnosticSet, MethodDiagnosticList, MethodSignSet, MethodPopupShow, MethodChoiceAsk,
 	}
 	want := []string{
 		"initialize", "buffer/open", "buffer/change", "buffer/close",
@@ -205,7 +205,7 @@ func TestMethodNames(t *testing.T) {
 		"ping", "$/cancel", "shutdown", "buffer/edit", "decoration/set", "message/show",
 		"buffer/resync",
 		"buffer/willSave", "buffer/didSave", "editor/state", "editor/open", "buffer/save",
-		"diagnostic/set", "diagnostic/list", "sign/set", "popup/show", "output/append", "choice/ask",
+		"diagnostic/set", "diagnostic/list", "sign/set", "popup/show", "choice/ask",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("method names = %q, want %q", got, want)
@@ -290,9 +290,6 @@ func TestStdExtMessageJSON(t *testing.T) {
 	t.Run("popup/show", func(t *testing.T) {
 		roundTrip(t, PopupShowParams{Buffer: 1, Version: 2, Position: pos, Text: "**doc**", Format: PopupMarkdown},
 			`{"buffer":1,"version":2,"position":{"line":1,"byte":2},"text":"**doc**","format":"markdown"}`)
-	})
-	t.Run("output/append", func(t *testing.T) {
-		roundTrip(t, OutputAppendParams{Channel: "dap", Text: "a\nb"}, `{"channel":"dap","text":"a\nb"}`)
 	})
 	t.Run("choice/ask", func(t *testing.T) {
 		roundTrip(t, ChoiceAskParams{Title: "許可するか", Choices: []Choice{{ID: "allow", Label: "許可"}, {ID: "deny", Label: "拒否"}}},

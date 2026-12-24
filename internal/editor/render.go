@@ -70,7 +70,6 @@ func (e *Editor) frame() *ui.Frame {
 		Diagnostics:      bs.uiDiagnostics(),
 		Signs:            bs.uiSigns(),
 		Gutter:           bs.uiGutter(),
-		Output:           e.uiOutput(),
 		Tabs:             e.uiTabs(),
 		Diff:             e.uiDiff(bs),
 		ExtParts:         e.extParts,
@@ -422,7 +421,7 @@ func (v viewport) Top() int { return v.r.Top() }
 // Skip は、最初の行の上に隠している見た目の行の数を返す。
 func (v viewport) Skip() int { return v.r.Skip() }
 
-// Rows は、表示領域の行数を返す。直前の描画で、ステータス行とコマンドラインの行と出力の欄を除いた行数である。
+// Rows は、表示領域の行数を返す。直前の描画で、ステータス行とコマンドラインの行を除いた行数である。
 // 画面の大きさがまだ届いていないとき（0 行）も、1 行として扱う。
 func (v viewport) Rows() int { return max(v.r.TextRows(), 1) }
 

@@ -80,7 +80,7 @@ func (h *host) waitHalted(s *session) {
 	h.t.Fatal("the session did not stop")
 }
 
-// outputsUntil は、want のどの文字列も含むまで output/append を読み、つないで返す。
+// outputsUntil は、want のどの文字列も含むまでデバッグ対象の出力（debugger.outputTap）を読み、つないで返す。
 func (h *host) outputsUntil(want ...string) string {
 	h.t.Helper()
 	var all strings.Builder

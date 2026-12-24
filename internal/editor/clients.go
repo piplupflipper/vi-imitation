@@ -22,7 +22,7 @@ import (
 //
 // イベントループは server に 1 つで、どの client のキーも、届いた順に 1 件ずつこの Editor が処理する（基本設計 2.1）。
 // 画面に関わる状態（viewFields: 端末、描画の部品、カーソルのあるタブ、裏のタブ、ジャンプリスト、メッセージ、ホバー、
-// レジスターの一覧の窓、出力の欄、キーマップの途中の状態）は client ごとに持つ。
+// レジスターの一覧の窓、キーマップの途中の状態）は client ごとに持つ。
 // イベントループは、扱う client の viewFields を Editor に埋め込んだ欄へ読み込み（switchView）、他の client のものは
 // clientView に退避する。段階 2 までのコードは、Editor の欄を読み書きしたまま、扱っている client の状態を扱える。
 //
@@ -137,8 +137,6 @@ type viewFields struct {
 	popupMark popupMark
 	// regList は、:registers で出したレジスターの一覧の窓である（reglist.go）。nil なら出していない。
 	regList *regListState
-	// outView は、開いている出力の欄である。nil なら閉じている。
-	outView *outputView
 	// inc は、/ か ? でパターンを打っている間の、打つたびの検索の状態である（incsearch.go。FR-153）。打っていなければ nil。
 	inc *incSearch
 	// wild は、コマンドラインの補完の状態である（cmdcomplete.go。FR-195）。補っていなければ nil。

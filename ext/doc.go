@@ -223,4 +223,9 @@ package ext
 // 0.51.0 で、インサートモードの補完の候補に、入れる文字列がスニペットの書式であることを表す CompletionItem.Snippet を足した
 // （#821。FR-496）。古い本体は読まずに捨てて $1 などをそのまま入れるので、拡張機能は、要る版を VersionLess で apiVersion と比べる。
 // 古い拡張機能は Snippet を送らず、その候補は今までどおりに入る。
-const APIVersion = "0.51.0"
+// 0.52.0 で、名前を付けた出力の欄へテキストを書き足す通知 output/append（MethodOutputAppend、OutputAppendParams、ext/server の
+// AppendOutput）と、本体の出力の欄を削除した（#872）。互換の無い変更である。この版の本体は、古い拡張機能が送る output/append を
+// 知らない通知として捨て、接続を続ける。捨てたことはデバッグの水準で記録するので、本体の --log の記録（INFO 以上）には出ない。
+// AppendOutput を使う拡張機能は、この版の ext/server ではビルドできない。
+// テキストを書き足して見せる拡張機能は、popup/open か pane/open で開いた部品へ view/append（0.20.0 から）で書き足す。
+const APIVersion = "0.52.0"

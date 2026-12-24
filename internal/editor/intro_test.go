@@ -138,7 +138,7 @@ func TestIntroNotShown(t *testing.T) {
 
 // 案内は、Neovim 0.12.5 の intro と同じく、インサートモードに入っても、Ex コマンドを打っても、設定を変えても、
 // 空振りの操作をしても消えない。バッファを変える、別のバッファを開く、フォーカスのあるポップアップを開く、
-// 出力の欄を開く、2 つ目の client が繋ぐ、intro.show を偽にすると消え、その後に元へ戻しても出さない。
+// 2 つ目の client が繋ぐ、intro.show を偽にすると消え、その後に元へ戻しても出さない。
 //
 // req: FR-205, FR-206
 func TestIntroDismiss(t *testing.T) {
@@ -163,7 +163,6 @@ func TestIntroDismiss(t *testing.T) {
 		{"タブを足す", ":tab.new<CR>", ":bdelete<CR>"},
 		{"名前を付ける", ":w b.txt<CR>", ""},
 		{"ヘルプのポップアップを開く", ":help<CR>", "<Esc>"},
-		{"出力の欄を開く", ":output<CR>", ":outclose<CR>"},
 		{"intro.show を偽にする", ":option.set intro.show false<CR>", ":option.set intro.show true<CR>"},
 	}
 	for _, c := range cases {

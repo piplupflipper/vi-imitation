@@ -16,7 +16,7 @@ import (
 //     [DiagnosticListRequest]、[ChoiceAskRequest]、[InputAskRequest]、[PopupOpenRequest]、[BufferCreateRequest]、[BufferUpdateRequest]、
 //     [BufferDisposeRequest]、[DiffStartRequest]、[PaneOpenRequest]、[EditorListRequest]、[EditorExecuteRequest]、
 //     [OptionSetRequest]、[OptionGetRequest]、[RegisterSetRequest]、[BreakpointEditRequest]、[PaneResizeRequest]
-//   - 拡張機能からの通知: [DecorationSet]、[MessageShow]、[DiagnosticSet]、[SignSet]、[PopupShow]、[OutputAppend]、
+//   - 拡張機能からの通知: [DecorationSet]、[MessageShow]、[DiagnosticSet]、[SignSet]、[PopupShow]、
 //     [ViewUpdate]、[ViewClose]、[ViewAppend]、[BandSet]、[VirtualTextSet]、[GutterSet]、[ConcealSet]、[NoWrapSet]、[FoldSet]
 //   - Host が作るもの: [StateChange]、[QueryResult]
 //
@@ -249,12 +249,6 @@ type FoldSet struct {
 type PopupShow struct {
 	Extension string
 	Params    ext.PopupShowParams
-}
-
-// OutputAppend は、拡張機能からの output/append の通知である（基本設計 6.7 の表示のデータ）。
-type OutputAppend struct {
-	Extension string
-	Params    ext.OutputAppendParams
 }
 
 // StatusLineSet は、拡張機能からの statusline/set の通知である（基本設計 7.1。FR-92）。
@@ -608,7 +602,6 @@ func (*ConcealSet) isEvent()            {}
 func (*NoWrapSet) isEvent()             {}
 func (*FoldSet) isEvent()               {}
 func (*PopupShow) isEvent()             {}
-func (*OutputAppend) isEvent()          {}
 func (*StatusLineSet) isEvent()         {}
 func (*ProgressReport) isEvent()        {}
 func (*BandSet) isEvent()               {}

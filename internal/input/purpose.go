@@ -68,11 +68,10 @@ var purposes = []struct {
 	{"コマンドラインとシェル", []string{
 		"command-line", "suspend",
 	}},
-	{"ポップアップ、ペイン、出力の欄", []string{
+	{"ポップアップとペイン", []string{
 		"popup-focus",
 		PreviewPrefix + "page-down", PreviewPrefix + "page-up", PreviewPrefix + "down", PreviewPrefix + "up",
 		ViewChildPrefix + "next", ViewChildPrefix + "prev", ViewChildPrefix + "first", ViewChildPrefix + "last",
-		"output-next", "output-close", "output-scroll-down", "output-scroll-up",
 	}},
 	{"LSP", []string{
 		"hover", "definition", ProviderPeekPrefix + "definition", "references",

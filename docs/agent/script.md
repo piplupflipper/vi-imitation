@@ -315,8 +315,6 @@ b が nil になる場合と、結果の Transaction の BaseVersion の扱い�
 
 - `ErrorLog *log.Logger`: panic と内部の誤りを書くロガーである。nil なら標準エラー出力へ書く。
 - `func New() *Server`: ハンドラーを登録していない Server を作る。
-- `func (s *Server) AppendOutput(channel, text string) error`: 本体へ output/append を送り、名前が channel の出力の欄へ text を書き足させる。
-  応答は待たない。どこから呼んでもよい。
 - `func (s *Server) AppendView(p ext.ViewAppendParams) error`: 本体へ view/append を送り、開いたテキストの部品の末尾へ書き足させる。応答は待たない。どこから呼んでもよい。
   p が ext.ViewAppendParams.Validate を通らなければ、送らずにその誤りを返す。
   閉じた後に開き直したときに中身を戻したいときは、TextLog を使う。

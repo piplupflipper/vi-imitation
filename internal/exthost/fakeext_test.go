@@ -292,6 +292,8 @@ func (f *fakeExt) request(ctx context.Context, req *rpc.Request, reply rpc.Repli
 		_ = f.conn.Notify(ext.MethodDecorationSet, ext.DecorationSetParams{
 			Buffer: 1, Version: 7, Decorations: []ext.Decoration{{Style: "keyword"}},
 		})
+		// 知らないメソッドの通知は本体が捨てる。output/append は、API 0.51.0 までの拡張機能が送りうる通知である。
+		_ = f.conn.Notify("output/append", map[string]string{"channel": "out", "text": "x\n"})
 		_ = f.conn.Notify(ext.MethodMessageShow, ext.MessageShowParams{Level: ext.MessageInfo, Text: "hello"})
 		// 識別子の無い progress/report は本体が捨てるので、後の正しいものだけがイベントになる。
 		_ = f.conn.Notify(ext.MethodProgressReport, ext.ProgressReportParams{Kind: ext.ProgressBegin, Title: "bad"})

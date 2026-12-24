@@ -287,15 +287,6 @@ var (
 		{keys: "zO", id: "fold-open-recursive", modes: MapNormal | MapVisual, desc: "カーソルの行の折りたたみを、中のものも含めてすべて開く"},
 		{keys: "zM", id: "fold-close-all", modes: MapNormal | MapVisual, desc: "バッファの折りたたみをすべて閉じる"},
 		{keys: "zR", id: "fold-open-all", modes: MapNormal | MapVisual, desc: "バッファの折りたたみをすべて開く"},
-		// 出力の欄（拡張機能の output/append の行）の操作（名前とキーは仮。基本設計 6.7）。欄にカーソルは入らない。
-		// <C-w>P は、閉じていれば開き、開いていれば次の欄へ切り替える（Vim ではプレビューの窓へ移るキー）。
-		// <C-w>z は閉じる（Vim でもプレビューの窓を閉じるキー）。<C-w><PageUp> と <C-w><PageDown> は、欄を半分の高さずつスクロールする。
-		// スクロールのキーは、Vim 9.1 と Neovim 0.12.5 のヘルプの tags に CTRL-W_<PageUp> と CTRL-W_<PageDown> が無いことを確かめて選んだ。
-		// <C-w>d は、Vim では :dsplit、Neovim では診断の浮動窓を開く既定のキーなので使わない（PR #133 のレビュー）。
-		{keys: "<C-w>P", id: "output-next", modes: MapNormal, desc: "出力の欄を開く、次の欄へ切り替える"},
-		{keys: "<C-w>z", id: "output-close", modes: MapNormal, desc: "出力の欄を閉じる"},
-		{keys: "<C-w><PageUp>", id: "output-scroll-up", modes: MapNormal, desc: "出力の欄を上へスクロールする"},
-		{keys: "<C-w><PageDown>", id: "output-scroll-down", modes: MapNormal, desc: "出力の欄を下へスクロールする"},
 		// カーソルの近くのポップアップ（ホバーなど）へフォーカスを入れ、入っていれば元のタブへ戻す（FR-68。基本設計 1.4。キーは仮）。
 		// Vim で次のウィンドウへ移るキーである。
 		{keys: "<C-w>w", id: "popup-focus", modes: MapNormal, desc: "ポップアップへフォーカスを入れる、元のタブへ戻る"},

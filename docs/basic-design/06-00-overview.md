@@ -36,7 +36,7 @@
 `sync` が true のとき、拡張機能は結果がそろうまで応答を返さない。
 編集は応答の `transaction` で、カーソルの移動は応答の `open`（`editor/open` の params と同じ形）で返す。
 本体は、基本設計 5.4「キー入力ごとに結果が要る問い合わせ」の再生中の規則どおりに応答を待つ。
-再生の結果を変えない表示（`popup/show`、`output/append`、`message/show`）は、`sync` が true でも後から届けてよい。
+再生の結果を変えない表示（`popup/show`、`message/show`）は、`sync` が true でも後から届けてよい。
 提供者の操作の `provider/invoke` の params にも、同じ意味の `sync` を付ける。
 
 `sync` を無視して受け付けの時点で応答すると、マクロの再生が途中で失敗する。

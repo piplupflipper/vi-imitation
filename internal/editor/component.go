@@ -822,7 +822,7 @@ func (e *Editor) drawComponent(c *component, fr *ui.Frame) {
 func (e *Editor) popupComponentFrame(f *floatState) *ui.Frame {
 	fr := e.frame()
 	fr.Text, fr.Decorations, fr.Diagnostics, fr.Signs, fr.Gutter = nil, nil, nil, nil, nil
-	fr.Tabs, fr.Output, fr.Diff = nil, nil, nil
+	fr.Tabs, fr.Diff = nil, nil
 	fr.Selection = ui.Selection{}
 	fr.Cursor = buffer.Position{}
 	if fr.List == nil && fr.Choice == nil {

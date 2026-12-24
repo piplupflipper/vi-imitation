@@ -256,7 +256,7 @@ func (e *Editor) hold(ev exthost.Event) (redraw bool) {
 	for i, h := range e.held {
 		switch h.(type) {
 		case *exthost.DecorationSet, *exthost.MessageShow, *exthost.DiagnosticSet, *exthost.SignSet,
-			*exthost.PopupShow, *exthost.OutputAppend, *exthost.ViewUpdate, *exthost.BandSet, *exthost.VirtualTextSet, *exthost.GutterSet,
+			*exthost.PopupShow, *exthost.ViewUpdate, *exthost.BandSet, *exthost.VirtualTextSet, *exthost.GutterSet,
 			*exthost.ConcealSet, *exthost.NoWrapSet, *exthost.FoldSet:
 			drop = i
 		}

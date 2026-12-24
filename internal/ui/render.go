@@ -44,14 +44,13 @@ type Screen struct {
 // Renderer は、Frame から画面の格子を作る。
 //
 // 画面は上から、バッファの表示領域、ステータス行（1 行）、コマンドラインの行（1 行）に分ける。
-// 出力の欄（Frame.Output）を開いていれば、ステータス行とコマンドラインの行の間に、欄の中身と欄の名前の行を置く（Vim の :copen の窓と同じ並び）。
 // バッファの表示領域の左には、印の列（印か診断があるときだけ 2 列）を置き、その右に行番号の列（Frame.LineNumbers）を置く（layout）。
 // GutterWidth で印の列の場所を空けておくこともできる。
 // バッファの行は、Frame.Wrap が false なら折り返さず、長い行は横にスクロールして表示する（Vim の 'nowrap'）。
-// true なら本文の幅で折り返す（wrap.go。FR-156）。出力の欄の行は折り返す。
+// true なら本文の幅で折り返す（wrap.go。FR-156）。
 //
 // Renderer は、縦と横のスクロールの位置を、描画をまたいで持つ。
-// 表示領域の行数が変わったとき（出力の欄の開け閉め、端末の大きさの変更）は、カーソルの行が表示領域の中で同じ割合の位置に来るように縦の位置を決める（fitHeight）。
+// 表示領域の行数が変わったとき（端末の大きさの変更など）は、カーソルの行が表示領域の中で同じ割合の位置に来るように縦の位置を決める（fitHeight）。
 // スクロールの位置は表示のための状態で、編集の状態（バッファ、カーソル、モード）は持たず、変更もしない。
 // イベントループの goroutine 1 つだけが使う前提で、排他制御をしない（基本設計 2.1）。
 type Renderer struct {
@@ -127,9 +126,8 @@ type Renderer struct {
 	// 同じ Frame のカーソルを求めるので、長い行を 2 回数えないようにする。render の始めに空にする。
 	curMemo cursorMemo
 
-	// gutter、numWidth、outRows は、直前の Render（layout）で決めた、印の列の列数、行番号の列の列数（出さなければ 0）、
-	// 出力の欄の中身の行数である。
-	gutter, numWidth, outRows int
+	// gutter と numWidth は、直前の Render（layout）で決めた、印の列の列数と、行番号の列の列数（出さなければ 0）である。
+	gutter, numWidth int
 
 	// 以下は、表示領域の行数が変わったときに最初の行を決める（fitHeight）ための、直前の Render の状態である。
 	rendered bool // Render を 1 回以上行ったか
@@ -245,11 +243,7 @@ func (r *Renderer) centerCursor(text Text, cur cursorPlace) {
 }
 
 // textRows は、バッファの表示領域の行数を返す。
-// 出力の欄を開いていれば、欄の中身と欄の名前の行の分だけ減る。
 func (r *Renderer) textRows() int {
-	if r.outRows > 0 {
-		return max(r.Height-r.tabRows-3-r.outRows, 0)
-	}
 	return max(r.Height-r.tabRows-2, 0)
 }
 
@@ -469,9 +463,6 @@ func (r *Renderer) render(f *Frame) Screen {
 			r.drawStatus(g, theme, text, f, cur, rows)
 		}
 	}
-	if r.outRows > 0 {
-		r.drawOutput(g, theme, f.Output, rows+1)
-	}
 	if r.Height >= 1 {
 		if c, ok := r.drawCommandLine(g, theme, f); ok {
 			screen.Cursor = c
@@ -586,14 +577,14 @@ func (r *Renderer) placeColumnAt(line int, s string, b int, insert bool) cursorP
 	return cursorPlace{line: line, byte: len(s), col: col, end: col + 1, start: col}
 }
 
-// fitHeight は、表示領域の行数が直前の Render から変わったとき（出力の欄を開け閉めした、端末の大きさが変わった）に、
+// fitHeight は、表示領域の行数が直前の Render から変わったとき（端末の大きさが変わったときなど）に、
 // カーソルの行が、表示領域の中で前と同じ割合の位置に来るように最初の行を決める。
 // Vim 9.1 の win_new_height と scroll_to_fraction（'splitkeep' が既定の cursor のとき）に合わせた。
 //
 // 前の割合は、前の行数のままカーソルを表示領域に収めた（Vim が高さを変える前に行う validate_cursor）ときのカーソルの画面の行から求める。
-// 直前の Render の後に、カーソルの移動と行数の変更が 1 回の描画にまとまっても（G:output の続けての入力）、Vim と同じく移動の後の位置から求めるためである。
+// 直前の Render の後に、カーソルの移動と行数の変更が 1 回の描画にまとまっても（G の直後に端末の大きさが変わったとき）、Vim と同じく移動の後の位置から求めるためである。
 // 割合は、カーソルの画面の行が前の変更の後から動いていなければ前の値を使い続ける（Vim の w_prev_fraction_row）。
-// 開け閉めを繰り返しても位置がずれていかないためである。
+// 行数の変更を繰り返しても位置がずれていかないためである。
 // 表示領域にバッファの全体が収まり、最初の行が先頭なら、最初の行を変えない（Vim と同じ）。
 //
 // この後の scroll が、カーソルが表示領域に収まるようにする。

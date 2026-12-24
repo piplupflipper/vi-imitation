@@ -99,7 +99,7 @@ const (
 	// StyleCommandLinePopupBorderSearch は、検索（/ と ?）の入力の枠の、枠線と題である（FR-216。noice.nvim の
 	// NoiceCmdlinePopupBorderSearch。既定のリンク先の DiagnosticSignWarn に合わせ、sign.diagnostic.warning と同じ色にした）。
 	StyleCommandLinePopupBorderSearch = "commandLine.popup.border.search"
-	// StyleStatusLineNC は、出力の欄の下の行（カーソルの無い窓のステータス行。Vim の StatusLineNC）である。
+	// StyleStatusLineNC は、端末のフォーカスの無いペインのステータス行（Vim の StatusLineNC。FR-415）である。
 	StyleStatusLineNC = "statuslinenc"
 	// StyleSign... は、印の列の印である。名前は "sign." と印の種類をつないだもの。診断の印は "sign.diagnostic." と重要度をつなぐ。
 	StyleSignBreakpoint           = "sign.breakpoint"
@@ -423,7 +423,7 @@ func DefaultTheme() Theme {
 		StyleDiagnosticInfo:    {Underline: true, Sp: Indexed(12)},
 		StyleDiagnosticHint:    {Underline: true, Sp: Indexed(8)},
 
-		// フォーカスの無いペインのステータス行と出力の欄の下の行は、文字の色を 16 色の 8 番（灰色）にして反転し、帯を灰色にする
+		// フォーカスの無いペインのステータス行は、文字の色を 16 色の 8 番（灰色）にして反転し、帯を灰色にする
 		// （#699。PR #675 のレビューの裁定要 2 の案 1）。statusline（反転と太字）との差が太字だけだと一目で見分けられないため、
 		// 帯を残したまま（ペインの境目が分かる）帯の色で見分ける。帯の色は端末の配色の 8 番で決まるので、明るい背景の配色では
 		// statusline の帯（端末の文字の色）との差が小さいことがある。

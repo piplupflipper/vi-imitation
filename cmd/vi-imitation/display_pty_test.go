@@ -141,11 +141,13 @@ var (
 	signRe = regexp.MustCompile(`\x1b\[2;1H(\x1b\[[0-9;]*m)*B (\x1b\[[0-9;]*m)*package`)
 	// firstLineRe は、1 行目の先頭（CUP の 1;1H）に、バッファの 1 行目の "aaa" が描かれた出力に一致する。
 	firstLineRe = regexp.MustCompile(`\x1b\[1;1H(\x1b\[[0-9;]*m)*aaa`)
+	// cmdlineRe は、24 行の画面のコマンドラインの行の先頭（CUP の 24;1H）に ":" が描かれた出力に一致する。
+	cmdlineRe = regexp.MustCompile(`\x1b\[24;1H(\x1b\[[0-9;]*m)*:`)
 )
 
-// TestFitHeightInPTY は、出力の欄を閉じた後と、端末を小さくしてから大きくした後に、
+// TestFitHeightInPTY は、端末を小さくしてから大きくした後に、
 // Vim 9.1 と同じく、カーソルの行が表示領域の中で前と同じ割合の位置に来るように描き直すことを確かめる（#135）。
-// 20 行のファイルの最終行にカーソルを置くと、閉じた後と大きくした後は 1 行目から全体が出る（上の行を隠したまま "~" を並べない）。
+// 20 行のファイルの最終行にカーソルを置くと、大きくした後は 1 行目から全体が出る（上の行を隠したまま "~" を並べない）。
 func TestFitHeightInPTY(t *testing.T) {
 	var text strings.Builder
 	for c := 'a'; c < 'a'+20; c++ {
@@ -161,12 +163,10 @@ func TestFitHeightInPTY(t *testing.T) {
 	p := startEditorIn(t, xdg, nil, path)
 	before := ptytest.Termios(t, p.tty)
 	p.out.WaitForString(t, "a.txt")
-	// 欄を開くと表示領域は 11 行になり、カーソルの行（20 行目）が下から 2 行目に来るよう、11 行目から出す。
-	p.write(t, "G:output\r")
-	p.out.WaitForString(t, "[出力]")
-	mark := len(p.out.String())
-	p.write(t, ":outclose\r")
-	p.out.WaitFor(t, "欄を閉じた後の 1 行目", func(out string) bool { return firstLineRe.MatchString(out[mark:]) })
+	// 大きさを変える前に G の移動が済んでいるように、続けて打った : がコマンドラインの行に出るのを待つ。
+	p.write(t, "G:")
+	p.out.WaitFor(t, "G の後のコマンドライン", cmdlineRe.MatchString)
+	p.write(t, "\r")
 
 	// 大きさが変わると、画面を消して全体を書き直す（TestEditResizeInPTY）。12 行では 12 行目から出し、24 行へ戻すと 1 行目から出す。
 	clears := strings.Count(p.out.String(), "\x1b[2J")

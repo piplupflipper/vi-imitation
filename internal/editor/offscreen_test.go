@@ -12,12 +12,12 @@ import (
 	"github.com/piplupflipper/vi-imitation/ext"
 )
 
-// waitWrite は、fake.write が終わる（出力の欄 write に結果を書く）まで待ち、その結果の行を返す。
+// waitWrite は、fake.write が終わる（結果 write に書く）まで待ち、その結果の行を返す。
 func (h *harness) waitWrite() string {
 	h.t.Helper()
 	var out string
 	h.eventually("fake.write の終わり", func() bool {
-		out = strings.Join(h.e.outputs[outputKey{"fake", "write"}], "\n")
+		out = h.outputOf("write")
 		return strings.Contains(out, "done")
 	})
 	return out
@@ -176,7 +176,10 @@ func TestOffscreenBufferSaveFails(t *testing.T) {
 	if err := os.WriteFile(y, []byte("changed outside\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h.e.do(func() { h.e.outputs = map[outputKey][]string{} })
+	// 前の fake.write の結果を消し、次の waitWrite に、次の fake.write の終わりを待たせる。
+	if err := os.Remove(h.fakeResults().path("write")); err != nil {
+		t.Fatal(err)
+	}
 	h.keys(":fake.write " + y + "<CR>")
 	h.waitWrite()
 	h.settle()

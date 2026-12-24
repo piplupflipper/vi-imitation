@@ -87,20 +87,6 @@ func TestDefaultStatusLineNCBand(t *testing.T) {
 	if f, u := focused.At(4, 20).Attr, unfocused.At(4, 20).Attr; f != sl || u != nc {
 		t.Errorf("ステータス行の地の色: フォーカスあり %+v、なし %+v, want %+v と %+v", f, u, sl, nc)
 	}
-	// 出力の欄の下の行も、同じ statuslinenc の帯で描く。
-	g := r.Render(&Frame{Text: b, Name: "a.go", Output: &Output{Title: "acp", Lines: []string{"x"}}}).Grid
-	found := false
-	for row := range 6 {
-		if strings.Contains(g.RowText(row), "[出力] acp") {
-			found = true
-			if a := g.At(row, 0).Attr; a != nc {
-				t.Errorf("出力の欄の下の行の色 = %+v, want statuslinenc の %+v", a, nc)
-			}
-		}
-	}
-	if !found {
-		t.Errorf("出力の欄の下の行が無い")
-	}
 
 	// 利用者が statuslinenc を書けば（config.example.jsonc の値）、その色だけで描く。
 	user := Attr{Fg: RGB(0x3e, 0x44, 0x5e), Bg: RGB(0x0f, 0x11, 0x17)}

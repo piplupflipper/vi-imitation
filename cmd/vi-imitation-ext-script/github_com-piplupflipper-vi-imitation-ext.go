@@ -12,7 +12,7 @@ import (
 func init() {
 	Symbols["github.com/piplupflipper/vi-imitation/ext/ext"] = map[string]reflect.Value{
 		// function, constant and variable definitions
-		"APIVersion":                    reflect.ValueOf(constant.MakeFromLiteral("\"0.51.0\"", token.STRING, 0)),
+		"APIVersion":                    reflect.ValueOf(constant.MakeFromLiteral("\"0.52.0\"", token.STRING, 0)),
 		"ActivationCommand":             reflect.ValueOf(ext.ActivationCommand),
 		"ActivationFileType":            reflect.ValueOf(ext.ActivationFileType),
 		"ActivationMotion":              reflect.ValueOf(ext.ActivationMotion),
@@ -124,7 +124,6 @@ func init() {
 		"MethodOperatorApply":           reflect.ValueOf(constant.MakeFromLiteral("\"operator/apply\"", token.STRING, 0)),
 		"MethodOptionGet":               reflect.ValueOf(constant.MakeFromLiteral("\"option/get\"", token.STRING, 0)),
 		"MethodOptionSet":               reflect.ValueOf(constant.MakeFromLiteral("\"option/set\"", token.STRING, 0)),
-		"MethodOutputAppend":            reflect.ValueOf(constant.MakeFromLiteral("\"output/append\"", token.STRING, 0)),
 		"MethodPaneOpen":                reflect.ValueOf(constant.MakeFromLiteral("\"pane/open\"", token.STRING, 0)),
 		"MethodPaneResize":              reflect.ValueOf(constant.MakeFromLiteral("\"pane/resize\"", token.STRING, 0)),
 		"MethodPing":                    reflect.ValueOf(constant.MakeFromLiteral("\"ping\"", token.STRING, 0)),
@@ -342,7 +341,6 @@ func init() {
 		"OptionGetResult":          reflect.ValueOf((*ext.OptionGetResult)(nil)),
 		"OptionSetParams":          reflect.ValueOf((*ext.OptionSetParams)(nil)),
 		"OptionSetResult":          reflect.ValueOf((*ext.OptionSetResult)(nil)),
-		"OutputAppendParams":       reflect.ValueOf((*ext.OutputAppendParams)(nil)),
 		"PaneDirection":            reflect.ValueOf((*ext.PaneDirection)(nil)),
 		"PaneOpenParams":           reflect.ValueOf((*ext.PaneOpenParams)(nil)),
 		"PaneOpenResult":           reflect.ValueOf((*ext.PaneOpenResult)(nil)),

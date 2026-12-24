@@ -643,8 +643,6 @@ func TestHelpCommandRows(t *testing.T) {
 			":bnext":     "番号の順に次のバッファのタブへ移る",
 			":bprevious": "番号の順に前のバッファのタブへ移る",
 			":bN":        "番号の順に前のバッファのタブへ移る",
-			":output":    "出力の欄を開く",
-			":outclose":  "出力の欄を閉じる",
 			":global":    ":[範囲]g/パターン/コマンド で、パターンに一致する行ごとにコマンドを実行する",
 			":vglobal":   ":[範囲]v/パターン/コマンド で、パターンに一致しない行ごとにコマンドを実行する",
 			":write":     "バッファを書き出す",
@@ -1202,7 +1200,7 @@ func TestHelpNoteRepeats(t *testing.T) {
 	h := start(t, Config{Extensions: standardManifests(t)})
 	h.e.do(func() {
 		for word, want := range map[string]string{
-			"<Space>dX": "", "<C-w>z": "",
+			"<Space>dX": "", "]V": "",
 			"<S-Tab>":   "最初の前は最後へ回る 2<S-Tab> は 2 つ前",
 			"<Space>la": "コードアクション（標準の LSP の拡張機能はまだ引き受けない）",
 			"gj":        "回数があれば、その数の見た目の行だけ下へ",

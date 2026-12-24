@@ -1141,7 +1141,6 @@ func (s *session) handleEvent(e dapEvent) {
 // appendOutput は、デバッグ対象の出力を、セッションの写し（出力の区画）へ書き足す（基本設計 6.4。FR-291）。
 // category は DAP の output の event の category で、stderr は diagnostic.error、console と important は comment の色で書き足す（仮）。
 // 写しが出力の区画に結びついていれば view/append で送り、ペインを閉じている間は写しにだけ足す（FR-273）。
-// 段階 2 の output/append の dap の欄へは書かない（基本設計 1.4 の「output/append」）。
 // 改行の \r\n は \n にし、\n の前でない \r も \n にする（normalizeCR）。
 //
 // req: FR-291

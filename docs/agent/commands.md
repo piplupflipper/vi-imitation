@@ -20,8 +20,6 @@
 | `:global` | `:g` |
 | `:vglobal` | `:v` |
 | `:delete` | `:d` |
-| `:output` | `:out` |
-| `:outclose` | `:outc` |
 | `:checktime` | `:checkt` |
 | `:buffer` | `:b` |
 | `:bnext` | `:bn` |

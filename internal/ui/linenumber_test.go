@@ -121,7 +121,7 @@ func TestRenderLineNumbersScroll(t *testing.T) {
 	}
 }
 
-// 行番号は、バッファの表示領域だけに出す。浮かべた窓の中、出力の欄、見比べている間の詰め物の行には出さない。
+// 行番号は、バッファの表示領域だけに出す。浮かべた窓の中と、見比べている間の詰め物の行には出さない。
 // カーソルの近くに浮かべる窓は、行番号の列の分だけ右にずれたカーソルの列に置く。
 //
 // req: FR-135
@@ -136,14 +136,6 @@ func TestRenderLineNumbersOnlyInBuffer(t *testing.T) {
 	s := r.Render(&Frame{Text: b, Cursor: pos(0, 1), LineNumbers: ln, Float: &Float{View: view}})
 	if got, want := rowTexts(s, 3), []string{"  1 abc", "  2 d pq", "  3 g rs"}; strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("浮かべた窓: rows = %q, want %q", got, want)
-	}
-
-	// 出力の欄。
-	r = &Renderer{Width: 20, Height: 12}
-	s = r.Render(&Frame{Text: b, LineNumbers: ln, Output: &Output{Title: "out", Lines: []string{"o1", "o2"}, Bottom: -1}})
-	rows := r.TextRows()
-	if got := rowTexts(s, rows+2)[rows+1:]; got[0] != "o1" {
-		t.Errorf("出力の欄の最初の行 = %q, want %q", got[0], "o1")
 	}
 
 	// 見比べている間の詰め物の行。番号は出さず、行番号の列は linenr の色の空白で埋める（Vim 9.1 と同じ。PR #272 のレビューの推奨 1）。

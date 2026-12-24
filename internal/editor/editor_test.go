@@ -487,7 +487,7 @@ func TestChoiceQueue(t *testing.T) {
 	h.settle()
 	h.screenHas("1 件目の案内", "\nこの後に 2 件の問いが待っています\nどれ?\n[1] A\n[2] B\n問い 1: 1〜2 で選ぶか <Esc> で取り消し")
 	// コマンドラインのキー（8 個）と貼り付け（1 回）は、答えにも編集にもせずに捨て、捨てた数を出す。
-	h.keys(":output<CR>")
+	h.keys(":delete<CR>")
 	h.paste("xyz")
 	h.settle()
 	h.screenHas("捨てた数", "\n番号と <Esc> 以外の入力は捨てます（捨てた数: 9）\nどれ?\n[1] A\n[2] B\n問い 1:")
@@ -506,7 +506,7 @@ func TestChoiceQueue(t *testing.T) {
 		return h.e.message.Text == "問い 3 を取り消しました" && h.e.activeChoice() == nil
 	})
 	h.eventually("拡張機能へ返った答え", func() bool {
-		got := strings.Join(h.e.outputs[outputKey{"fake", "ask"}], "\n")
+		got := h.outputOf("ask")
 		return strings.Count(got, "selected=a cancelled=false") == 1 && strings.Count(got, "selected=b cancelled=false") == 1 &&
 			strings.Count(got, "selected= cancelled=true") == 1
 	})
@@ -548,7 +548,7 @@ func TestChoiceSequential(t *testing.T) {
 		return h.e.message.Text == "問い 3 に「A」と答えました" && h.e.activeChoice() == nil
 	})
 	h.eventually("拡張機能へ返った答え", func() bool {
-		return strings.TrimSpace(strings.Join(h.e.outputs[outputKey{"fake", "ask"}], "\n")) ==
+		return strings.TrimSpace(h.outputOf("ask")) ==
 			"selected=a cancelled=false err=<nil>\nselected=b cancelled=false err=<nil>\nselected=a cancelled=false err=<nil>"
 	})
 }
