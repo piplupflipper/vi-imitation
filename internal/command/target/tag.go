@@ -75,15 +75,14 @@ type tagScanner struct {
 	waste int
 	// read は、タグとコメントの中として読んだバイト数の合計である。
 	read int
-	// missing は、閉じの文字列ごとに、閉じが無いと分かっている位置を持つ。?> などは、その位置から後ろに無いことを、
-	// 引用符は、その位置から行末までに、\ で逃がしていない同じ引用符が無いこと（{…} の中の文字列）を表す。
-	// 同じ閉じを何度も探して、読む量が本文の大きさの 2 乗になることを防ぐ。
-	missing map[string]buffer.Position
+	// missing は、引用符ごとに、その位置から行末までに、\ で逃がしていない同じ引用符が無いと分かっている位置を持つ
+	// （{…} の中の文字列。skipString）。同じ閉じを何度も探して、読む量が本文の大きさの 2 乗になることを防ぐ。
+	missing map[byte]buffer.Position
 }
 
 // newTagScanner は、範囲 r を先頭から読む tagScanner を返す。
 func newTagScanner(b *buffer.Buffer, r buffer.Range) *tagScanner {
-	return &tagScanner{b: b, pos: r.Start, to: r.End, waste: maxTagWaste, missing: map[string]buffer.Position{}}
+	return &tagScanner{b: b, pos: r.Start, to: r.End, waste: maxTagWaste, missing: map[byte]buffer.Position{}}
 }
 
 // text は、行 l の、範囲の終わりまでのテキストを返す。
@@ -331,22 +330,33 @@ func (r *tagReader) templateEnd(c byte) string {
 
 // skipTemplate は、読んだばかりの c がテンプレートの始まりなら（templateEnd）、閉じの直後まで進む。始まりでないか、閉じが無ければ、
 // 進まずに false を返す。
+//
+// 閉じより先に、同じ始まりの記号か </ が出たら、閉じていないとみなす。文字として書いた {{（title="{{"）が、後ろの別の {{ x }} の
+// 閉じと対になって、間の本文ごと読み飛ばすことを防ぐ。次の同じ記号で止まるので、同じ所を何度も読むこともない。
 func (r *tagReader) skipTemplate(c byte) bool {
-	end, from := r.templateEnd(c), buffer.Position{Line: r.line, Byte: r.i + 1}
-	if p, ok := r.s.missing[end]; end == "" || ok && !from.Less(p) {
+	end := r.templateEnd(c)
+	if end == "" {
 		return false
 	}
+	start := string(c) + r.text[r.i:r.i+1]
 	back := *r
 	r.i++
 	for r.s.waste >= 0 {
-		if n := strings.Index(r.text[r.i:], end); n >= 0 {
-			r.i += n + len(end)
-			r.read += n + len(end)
-			return true
+		for ; r.i < len(r.text); r.i++ {
+			rest := r.text[r.i:]
+			if strings.HasPrefix(rest, end) {
+				r.i += len(end)
+				r.read += len(end)
+				return true
+			}
+			if strings.HasPrefix(rest, start) || strings.HasPrefix(rest, "</") {
+				r.line, r.text, r.i = back.line, back.text, back.i
+				return false
+			}
+			r.read++
 		}
-		r.read += len(r.text) - r.i + 1
+		r.read++
 		if !r.nextLine() {
-			r.s.missing[end] = from
 			break
 		}
 	}
@@ -399,7 +409,7 @@ func (r *tagReader) skipQuoted(q byte) bool {
 // 閉じが無かった位置より後ろの q は、どれも \ で逃がしたものなので、そこから探しても閉じは無い（missing）。
 func (r *tagReader) skipString(q byte) {
 	from := buffer.Position{Line: r.line, Byte: r.i}
-	if p, ok := r.s.missing[string(q)]; ok && p.Line == from.Line && p.Byte <= from.Byte {
+	if p, ok := r.s.missing[q]; ok && p.Line == from.Line && p.Byte <= from.Byte {
 		return
 	}
 	for i := r.i; i < len(r.text); i++ {
@@ -413,7 +423,7 @@ func (r *tagReader) skipString(q byte) {
 		}
 	}
 	r.read += len(r.text) - r.i
-	r.s.missing[string(q)] = from
+	r.s.missing[q] = from
 }
 
 // skipBraces は、読んだばかりの { に対応する } の直後まで進む。無ければ false を返す。

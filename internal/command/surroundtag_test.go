@@ -381,6 +381,18 @@ var brokenTagCases = []surroundCase{
 	{"<div><p class=\"{% if a > \"b\" %}on{% endif %}\">wo|rd</p></div>", "sdt", "<div>word</div>", "0:5"},
 	{"<div><p class=\"{{ a > b= }}\">wo|rd</p></div>", "sdt", "<div>word</div>", "0:5"},
 	{"<div><p class=\"{{ a {% b {\">wo|rd</p></div>", "sdt", "<div>word</div>", "0:5"},
+	// 文字として書いた {{ などは、後ろの別の閉じと対にしない。後ろの、閉じている {{…}} は読める。
+	{"<div>\n<div title=\"{{\">wo|rd</div>\n<a href=\"{{ x }}\">y</a> end\n</div>", "sdt", "<div>\nword\n<a href=\"{{ x }}\">y</a> end\n</div>", "1:0"},
+	{"<div>\n<div title=\"{%\">wo|rd</div>\n<a href=\"{% x %}\">y</a> end\n</div>", "sdt", "<div>\nword\n<a href=\"{% x %}\">y</a> end\n</div>", "1:0"},
+	{"<div>\n<div title=\"<?\">wo|rd</div>\n<a href=\"<? x ?>\">y</a> end\n</div>", "sdt", "<div>\nword\n<a href=\"<? x ?>\">y</a> end\n</div>", "1:0"},
+	{"<div>\n<div title=\"<%\">wo|rd</div>\n<a href=\"<% x %>\">y</a> end\n</div>", "sdt", "<div>\nword\n<a href=\"<% x %>\">y</a> end\n</div>", "1:0"},
+	{"<div>\n<div title=\"{{\">word</div>\n<a href=\"{{ \"x\" }}\">y|</a> end\n</div>", "sdt", "<div>\n<div title=\"{{\">word</div>\ny end\n</div>", "2:0"},
+	{"<div>\n<input placeholder=\"{{\">\n<p>wo|rd</p>\n<a href=\"{{ x }}\">z</a>\n</div>", "sdt", "<div>\n<input placeholder=\"{{\">\nword\n<a href=\"{{ x }}\">z</a>\n</div>", "2:0"},
+	{"<div>\n<input placeholder=\"{{\">\n<a href=\"{{ x }}\">wo|rd</a>\n</div>", "sdt", "<div>\n<input placeholder=\"{{\">\nword\n</div>", "2:0"},
+	{"<div alt=\"{{a}+b}\">wo|rd</div>\n<img alt=\"{\\sqrt {x}}\">", "sdt", "word\n<img alt=\"{\\sqrt {x}}\">", "0:0"},
+	{"<div>\n<div <? a>wo|rd</div>\n<a href=\"<? x ?>\">y</a>\n</div>", "sdt", "<div>\n<div <? a>word</div>\n<a href=\"<? x ?>\">y</a>\n</div>", "1:12"},
+	{"<div><p class=\"{{ \"a\" }}{{ \"b\" }}{{{ \"c\" }}}\">wo|rd</p></div>", "sdt", "<div>word</div>", "0:5"},
+	{"<div><p <?php\nif (a) { ?>\nclass=\"{%\n\"b\" %}\"<?php } ?>>wo|rd</p></div>", "sdt", "<div>word</div>", "0:5"},
 	// 属性の {…} の中の要素は、そのタグの組より先に選ぶ。
 	{gateDoc, "sdt", "<Gate ok={a} fallback={word}>\n  <p>x</p>\n</Gate>", "0:23"},
 	{gateDoc, "2sdt", "  <p>x</p>", "0:2"},
