@@ -214,7 +214,7 @@ func (e *Editor) showDiagnosticList(bss []*bufferState) {
 }
 
 // removedCommands は、段階 2 の LSP と DAP の拡張機能のコマンドの ID から、置き換えた本体の操作の名前と既定のキーへの対応である（#203）。
-// docs/usage.md の「段階 2 のコマンドからの移行」の表と同じものである。
+// docs/usage.md の「LSP と DAP の古いコマンドの置き換え」の表と同じものである。
 var removedCommands = map[string]string{
 	"lsp.definition":       ":definition か <C-]>、<leader>lD",
 	"lsp.hover":            ":hover か K、<leader>lh",

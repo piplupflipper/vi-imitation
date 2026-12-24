@@ -621,4 +621,5 @@ var helpKeywords = map[string][]string{
 
 	// 文書の節（helpSections）
 	"コマンドラインと検索の入力の履歴": {"コマンドの履歴", "検索の履歴"},
+	"本体に埋め込んだ文書":       {"--docs"},
 }

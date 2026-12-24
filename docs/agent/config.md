@@ -57,10 +57,10 @@
 | `fileTypeOptions` と値の決まり方 | `vi-imitation --docs usage 値の決まり方` |
 | `increment`（`<C-a>` と `<C-x>` で切り替える語の組） | `vi-imitation --docs usage 数値、日付、語の増減` |
 | `snippets` | `vi-imitation --docs usage スニペット` |
-| `extensions.install` | `vi-imitation --docs usage 拡張機能の取得（:ext sync）` |
+| `extensions.install` | `vi-imitation --docs usage 拡張機能の取得` |
 | `extensions.disabled`（使わない拡張機能の ID の列） | `vi-imitation --docs usage 拡張機能を使わない` |
 
-標準の拡張機能の `extensions.settings` は、拡張機能ごとの節（`vi-imitation --docs usage LSP`、`DAP によるデバッグ`、`ACP のエージェント`、`MCP のサーバー`、`tree-sitter による構文ハイライト`、`git の HEAD の版と見比べる`、`ファジーファインダー`、`ファイラ`、`整形ツール`、`メモリの使用量`）にある。
+標準の拡張機能の `extensions.settings` は、拡張機能ごとの節（`vi-imitation --docs usage LSP`、`DAP によるデバッグ`、`ACP のエージェント`、`MCP のサーバー`、`tree-sitter による構文ハイライト`、`git の HEAD の内容と見比べる`、`ファジーファインダー`、`ファイラ`、`整形ツール`、`メモリの使用量`）にある。
 保存の前の整形を待つ期限は `extensions.willSaveTimeoutMs`（ミリ秒。既定は 1000）で、`vi-imitation --docs usage 整形ツール` にある。
 
 ## 設定の項目

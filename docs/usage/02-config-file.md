@@ -73,7 +73,7 @@ Ex コマンドの別名（`commandAliases`）の書き方は、[Ex コマンド
 | `autoread` | 未変更のバッファのファイルが外で変わったときに、問わずに読み直すか。既定は `true`（Vim の `'autoread'` と同じ） |
 | `checkIntervalMs` | 開いているバッファのファイルが外で変わっていないかを確かめる間隔のミリ秒。既定は `1000`。`0` は定期的に確かめない |
 | `fileTypes` | 拡張子（`.tmpl`）かファイル名（`Justfile`）から、ファイルの種類の名前への対応（[ファイルの種類の判定](#ファイルの種類の判定)） |
-| `extensions` | 拡張機能の設定（`settings`）、起動の契機の追加（`activation`）、取得する拡張機能（`install`、[拡張機能の取得](#拡張機能の取得ext-sync)）、問い合わせの期限（`syncTimeoutMs`、`startSyncTimeoutMs`）、保存の前の処理（整形）の期限（`willSaveTimeoutMs`、既定は `1000`、[整形ツール](#整形ツール)）、メモリの上限（`memoryLimitMb`）、使わない拡張機能（`disabled`、[拡張機能を使わない](#拡張機能を使わない)） |
+| `extensions` | 拡張機能の設定（`settings`）、起動の契機の追加（`activation`）、取得する拡張機能（`install`、[拡張機能の取得](#拡張機能の取得)）、問い合わせの期限（`syncTimeoutMs`、`startSyncTimeoutMs`）、保存の前の処理（整形）の期限（`willSaveTimeoutMs`、既定は `1000`、[整形ツール](#整形ツール)）、メモリの上限（`memoryLimitMb`）、使わない拡張機能（`disabled`、[拡張機能を使わない](#拡張機能を使わない)） |
 | `registers` | レジスターの履歴の件数（`historySize`）、1 件の最大のバイト数（`maxEntryBytes`）、削除を履歴に積むか（`deleteToHistory`）、ホストのクリップボードへ送る手段（`clipboard`）（[レジスターと履歴](#レジスターと履歴)） |
 | `readonlyPaths` | 開いた時点で編集を禁止にするファイルの置き場所（[編集の禁止](#編集の禁止)） |
 | `colorscheme` | 使う配色の名前（[配色の選択](#配色の選択)） |

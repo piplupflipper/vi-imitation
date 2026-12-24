@@ -58,7 +58,7 @@ func insert(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (e
 配布物の場所を書かずに指す方法は、決まっていない（基本設計 10「未決の項目」）。
 `args` の相対パスは、宣言ファイルのディレクトリを起点に解決される。
 
-### スクリプトから使えるもの
+### スクリプトから使えるパッケージとメソッド
 
 スクリプトが import できるのは、標準ライブラリのうち yaegi が記号の表を持つパッケージと、`github.com/piplupflipper/vi-imitation/ext` と `github.com/piplupflipper/vi-imitation/ext/server` だけである。
 外部のモジュールは import できない。
