@@ -536,12 +536,12 @@ func typeHead(s string) (head, rest string) {
 	}
 }
 
-// noValueNote は、型を切った、値の無い項目に添える印である。値が窓の外に隠れているのではないことを示す。
+// noValueNote は、型か名前を切った、値の無い項目に添える印である。値が窓の外に隠れているのではないことを示す。
 const noValueNote = "（値が無い）"
 
 // valueLabel は、変数 v の項目の表示の文字列と色を、textWidth に収めて作る。値の場所が足りなければ、まず型を切る（Delve は、名前付きの型を
-// パッケージのパスまで含めて返す）。型は、種類が分かる頭と末尾の側を残す（shortenType）。名前は切らない。
-// 値の無い項目も、型を同じ形で切って幅に収め、切ったときは noValueNote を添える。
+// パッケージのパスまで含めて返す）。型は、種類が分かる頭と末尾の側を残す（shortenType）。値のある項目の名前は切らない。
+// 値の無い項目が幅に収まらなければ、型を同じ形で切り、それでも収まらなければ名前の末尾の側も切って、noValueNote を幅の中に添える。
 // 値を切ったか、値が改行を含むか、名前が長くて行が幅に収まらない（値が窓の外に出る）なら、long が true である。
 //
 // req: FR-481
@@ -551,16 +551,23 @@ func valueLabel(id string, v variable) (label string, hs []ext.ViewSpan, long bo
 	width := textWidth(id)
 	room := width - ui.StringWidth(flatten(v.Name)+": ", 0) // 型とその後ろに使える列数
 	if v.Value == "" {
-		note := ""
-		if typ := flatten(v.Type); shortenType(typ, max(room, minTypeWidth)) != typ {
-			note = noValueNote
-			head.Type = shortenType(typ, max(room-ui.StringWidth(note, 0), minTypeWidth))
+		full := flatten(v.Name)
+		if v.Type != "" {
+			full += ": " + flatten(v.Type)
 		}
+		if cutWidth(full, width) == len(full) {
+			label, hs = variableLabel(head)
+			return label, hs, false
+		}
+		rest := width - ui.StringWidth(noValueNote, 0)
+		if v.Type != "" {
+			head.Type = shortenType(v.Type, max(room-ui.StringWidth(noValueNote, 0), minTypeWidth))
+			rest -= ui.StringWidth(": "+head.Type, 0)
+		}
+		head.Name = shorten(v.Name, rest)
 		label, hs = variableLabel(head)
-		if note != "" {
-			hs = append(hs, ext.ViewSpan{Start: len(label), End: len(label) + len(note), Style: "comment"})
-		}
-		return label + note, hs, false
+		hs = append(hs, ext.ViewSpan{Start: len(label), End: len(label) + len(noValueNote), Style: "comment"})
+		return label + noValueNote, hs, false
 	}
 	const equal = " = "
 	want := ui.StringWidth(shorten(v.Value, valueRoom), 0)

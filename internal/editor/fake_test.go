@@ -1223,6 +1223,19 @@ func fakePopup(kind string) ext.PopupOpenParams {
 	case "longtext":
 		// 1 行が画面より長いテキスト（DAP の値の全文。FR-501）。
 		return ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{Kind: ext.ViewText, Title: "long", Text: fakeLongText}}
+	case "longlist", "longtree":
+		// 項目が画面より長い一覧と木。
+		c := ext.ViewComponent{Kind: ext.ViewList, Title: "long", Items: []ext.ViewItem{{ID: "long", Label: strings.TrimSuffix(fakeLongText, "\nnext")}}}
+		if kind == "longtree" {
+			c.Kind = ext.ViewTree
+		}
+		return ext.PopupOpenParams{Placement: ext.PopupCenter, Component: c}
+	case "longswitcher":
+		// 画面より長い行のテキストの子を選んで開く切り替えの部品。
+		return ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{Kind: ext.ViewSwitcher, Title: "long", Selected: "text", Children: []ext.ViewChild{
+			{ID: "list", Title: "List", Component: fakePopup("list").Component},
+			{ID: "text", Title: "Text", Component: fakePopup("longtext").Component},
+		}}}
 	case "mdtext":
 		// Markdown のテキスト。本体はコードの囲みの行を除いて出すので、bar.py はバッファの行 1 で、Text の行 3 である（FR-412）。
 		return ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{

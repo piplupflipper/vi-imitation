@@ -461,6 +461,30 @@ func TestCenterTextPopupWraps(t *testing.T) {
 	})
 }
 
+// 中央に出したものでも、一覧、木、切り替えの部品（選んでいる子がテキストのときを含む）の長い行は、今までどおり折り返さずに右の端で切る。
+//
+// req: FR-501
+func TestCenterPopupKeepsLongItems(t *testing.T) {
+	term := newFakeTerm()
+	term.w, term.h = 40, 12
+	h := startTerm(t, term, Config{Extensions: fakeSpecs(t)})
+	// <010> は、40 列の画面の 1 行に入らないので、折り返したときだけ見える。
+	for _, tt := range []struct {
+		kind    string
+		wrapped bool
+	}{{"longtext", true}, {"longlist", false}, {"longtree", false}, {"longswitcher", false}} {
+		h.keys(":fake.popup " + tt.kind + "<CR>")
+		h.eventually(tt.kind+" のポップアップ", func() bool {
+			return h.e.float != nil && h.e.float.focused && strings.Contains(term.screen(), "<001>")
+		})
+		if scr := term.screen(); strings.Contains(scr, "<010>") != tt.wrapped {
+			t.Errorf("%s: wrapped = %v, want %v:\n%s", tt.kind, !tt.wrapped, tt.wrapped, scr)
+		}
+		h.keys("<Esc>")
+		h.eventually(tt.kind+" を閉じる", func() bool { return h.e.float == nil && !strings.Contains(term.screen(), "<001>") })
+	}
+}
+
 // Markdown のテキストの部品の色を付ける範囲は、整形の前の本文を指す（ext.ViewComponent.Highlights）。
 // コードの囲みの行を除いた分だけ行をずらし、囲みの行の中の範囲は捨てる（PR #242 のレビューの必須 3）。
 //

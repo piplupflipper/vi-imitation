@@ -155,6 +155,11 @@ func TestValueLabel(t *testing.T) {
 		{variable{Name: "fn", Type: "func(" + options + ") " + longType}, "fn: func(…) …~.BindingKind（値が無い）", ""},
 		{variable{Name: "o", Type: "string"}, "o: string", ""},
 		{variable{Name: "まとめ"}, "まとめ", ""},
+		// 名前が長くても、印を幅の中に出す。ちょうど収まる名前は切らない。
+		{variable{Name: strings.Repeat("n", 70), Type: "*" + options}, "nn~n…: *….Options（値が無い）", ""},
+		{variable{Name: strings.Repeat("名", 45), Type: "int"}, "名~名…: int（値が無い）", ""},
+		{variable{Name: strings.Repeat("n", 90)}, "nn~n…（値が無い）", ""},
+		{variable{Name: strings.Repeat("n", width-len(": int")), Type: "int"}, strings.Repeat("n", width-len(": int")) + ": int", ""},
 	} {
 		it := item(tc.v)
 		before, after, cut := strings.Cut(tc.want, "~")
@@ -162,7 +167,7 @@ func TestValueLabel(t *testing.T) {
 		if cut {
 			ok = strings.HasPrefix(it.Label, before) && strings.HasSuffix(it.Label, after)
 		}
-		if !ok || len([]rune(tc.v.Name)) < 90 && ui.StringWidth(it.Label, 0) > width {
+		if !ok || (tc.v.Value == "" || len([]rune(tc.v.Name)) < 90) && ui.StringWidth(it.Label, 0) > width {
 			t.Errorf("label of %.40q = %q (%d columns), want %q in %d columns", tc.v.Type, it.Label, ui.StringWidth(it.Label, 0), tc.want, width)
 		}
 		var full strings.Builder

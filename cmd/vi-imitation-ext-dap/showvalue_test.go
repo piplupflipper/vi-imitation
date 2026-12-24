@@ -260,7 +260,7 @@ func TestEvaluateShowValueOnce(t *testing.T) {
 }
 
 // TestEvaluateShowValue は、値のポップアップの K が、式、子の変数、折り返して出した全文の行、「値の全文」の項目のどれでも、その変数の値の
-// 全文を出すことと、子の続きを読む項目では知らせることと、値を待つ間にポップアップが閉じたら出さないことを確かめる。
+// 全文を出すことと、子の続きを読む項目では知らせることを確かめる。
 //
 // req: FR-501
 func TestEvaluateShowValue(t *testing.T) {
@@ -296,18 +296,63 @@ func TestEvaluateShowValue(t *testing.T) {
 	default:
 		t.Error("K in a replay was answered before popup/open")
 	}
+	// 値のポップアップが使わないキーにも、すぐ応答する（応答しないと、本体の再生が期限まで待つ）。
+	h.keySync(ext.ViewKeyParams{View: id, ID: keyScopesCopy, Item: valueRootID})
+	h.stopAndWait()
+}
 
-	// 値を待つ間に閉じたら、出さず、知らせもしない。再生中なら応答する。
-	h.outputsUntil("evaluate responded")
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
+// TestEvaluateShowValueClosed は、K の clipboard の評価の応答を待つ間に値のポップアップが閉じたら、全文を出さず、知らせもせずに、
+// その K と、まだ処理していなかった K に応答することを確かめる。
+//
+// req: FR-501
+func TestEvaluateShowValueClosed(t *testing.T) {
+	h := evalHost(t, []string{"-hover", "-clipboard"}, map[string]any{"clipboardDelayMs": 500})
+	h.startStopped()
+	h.mustEvaluate(evalCall{op: ext.OpDebugEvaluate}, true)
+	id, _ := h.waitPopup()
+	deadline := time.Now().Add(testTimeout)
+	var v *valuePopup
+	for v == nil { // 拡張機能が popup/open の応答を受けて ID を覚えるまで待つ
+		if time.Now().After(deadline) {
+			t.Fatalf("the popup %d is not open", id)
+		}
+		time.Sleep(time.Millisecond)
+		h.d.eval.mu.Lock()
+		v = h.d.eval.open[id]
+		h.d.eval.mu.Unlock()
+	}
+	done := make(chan struct{}, 2)
+	press := func() {
+		defer func() { done <- struct{}{} }() // 応答が無くて keySync が止めたときも、待ち続けない
 		h.keySync(ext.ViewKeyParams{View: id, ID: keyShowValue, Item: valueRootID})
-	}()
-	h.waitOutput("evaluate requested")
+	}
+	go press()
+	h.waitOutput("evaluate requested") // このテストで最初の clipboard の評価なので、上の K のものである
+	go press()
+	for queued := 0; queued == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("the second K was not queued")
+		}
+		time.Sleep(time.Millisecond)
+		v.mu.Lock()
+		queued = len(v.events)
+		v.mu.Unlock()
+	}
 	h.notifyView(ext.MethodViewClosed, ext.ViewClosedParams{View: id})
+	<-done
 	<-done
 	h.waitOutput("evaluate responded")
 	h.noValue("K in the closed popup")
+	for {
+		select {
+		case m := <-h.msgs:
+			if strings.Contains(m.Text, "値") {
+				t.Errorf("K in the closed popup reported %q", m.Text)
+			}
+			continue
+		default:
+		}
+		break
+	}
 	h.stopAndWait()
 }
