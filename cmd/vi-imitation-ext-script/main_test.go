@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/build"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -499,6 +501,14 @@ func TestHang(t *testing.T) {
 // TestSymbolsUpToDate は、生成した記号の表（github_com-*.go）が、いまの ext と ext/server から生成し直したものと一致することを確かめる。
 // ext に公開の型や関数を足したのに go generate を打ち忘れると、スクリプトから使えないまま気づかないので、ここで落とす。
 func TestSymbolsUpToDate(t *testing.T) {
+	// -trimpath でビルドしたテストの実行ファイルは GOROOT を持たず（#846）、環境変数の GOROOT も無ければ、extract がパッケージを見つけられない。
+	out, err := exec.Command("go", "env", "GOROOT").Output()
+	if err != nil {
+		t.Fatalf("go env GOROOT: %v", err)
+	}
+	old := build.Default.GOROOT
+	build.Default.GOROOT = strings.TrimSpace(string(out))
+	t.Cleanup(func() { build.Default.GOROOT = old })
 	for _, pkg := range []string{
 		"github.com/piplupflipper/vi-imitation/ext",
 		"github.com/piplupflipper/vi-imitation/ext/server",
