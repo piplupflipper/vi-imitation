@@ -32,9 +32,10 @@
 
 配色は、次の順に探す。
 
-1. 設定ファイルと同じディレクトリの `colors/<名前>.jsonc`（`$XDG_CONFIG_HOME/vi-imitation/colors/<名前>.jsonc`。`XDG_CONFIG_HOME` が未設定なら `~/.config/vi-imitation/colors/<名前>.jsonc`）
+1. 設定ファイルと同じディレクトリの `colors/<名前>.jsonc`（`$XDG_CONFIG_HOME/vi-imitation/colors/<名前>.jsonc`）
 2. 本体に同梱した配色
 
+`XDG_CONFIG_HOME` が未設定なら、1 のファイルは `~/.config/vi-imitation/colors/<名前>.jsonc` である。
 設定ファイルが symlink なら、symlink の先のディレクトリでなく、symlink を置いた側のディレクトリを探す。
 同じ名前なら 1 のファイルを使うので、同梱の配色を同じ名前のファイルで置き換えられる。
 
