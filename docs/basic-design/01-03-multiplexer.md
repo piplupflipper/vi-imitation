@@ -373,7 +373,10 @@ mod は `Number` で読むので、小数のままで狙いがその桁数（行
 結果は `{id, error, terminal, focus_error, focused, busy, ops, cells, layout, diag}` である。
 `cells` と `layout` は `resize` の、動かした後の各端末の桁と、端末が隣り合っていない印である。
 `diag` は、`popup` と `popup_show` の窓の大きさの材料と、`size` か `restore` のある `split` の大きさを合わせた材料と、`resize` の境目を動かした材料である。
-本体は `diag` を動作に使わず、記録にコピーする。
+本体は `diag` を記録にコピーする。
+`restore` のある `split` では、`diag` の `why` が `done` なら、合わせた後のファイルのペインの桁 `f_end` と、比べる元のペインの桁の見積もり `n_est` も読む（`internal/server` の `restoreResult`、#735）。
+読んだ桁は `leftWidths` に記録し、読めなければ `restore` で狙った桁を記録する。
+分割が終わってから 1 秒（`leftWidthRecent`）の内に比べる元のペインが閉じたら、`leftWidths` は、この桁を閉じる直前の幅とし、次に開き直すときの幅に使う。
 mod は対応していない `op` に `unknown op <op>` の誤りを書き返し、本体はこの前置きで古い mod を見分ける（`mux.ErrHerdrAppModOutdated`）。
 
 ペインを分割するとき、mod は、元の端末を出しているペインを `panes()` から得る。
