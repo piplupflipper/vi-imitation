@@ -269,7 +269,7 @@ func (s *State) findSurround(cmd editcmd.Command, auto, byName bool) (target.Sur
 // （vim-sandwich と同じく、2sd( は内側から 2 番目の丸括弧）。sdb では、最も近い（短い）ものから数える。
 // カーソルは、消した開きの位置（囲んでいたテキストの頭）へ移る。その前が字下げだけなら、行の最初の空白でない文字へ移る。
 // 囲みが見つからなければ、何も変えずに失敗する。消したテキストはレジスターに入れない。
-// タグの囲みでは、消して空白だけになった開始タグの行と終了タグの行を、行ごと消す（FR-491）。
+// 行をまたぐタグの囲みでは、消して空白だけになった開始タグの行と終了タグの行を、行ごと消す（FR-491。tagDropsLines）。
 //
 // req: FR-74, FR-485, FR-491
 func actSurroundDelete(auto bool) actionFunc {
@@ -282,7 +282,7 @@ func actSurroundDelete(auto bool) actionFunc {
 		// アンドゥの後のカーソルは、Vim と同じく変更の始まり（開きの位置）へ戻す。
 		s.markUndoCursor(p.Open.Start)
 		defer s.clearUndoCursor()
-		gone, err := s.deleteSurround(p, p.Tag != nil)
+		gone, err := s.deleteSurround(p, tagDropsLines(p))
 		if err != nil {
 			return err
 		}
@@ -471,7 +471,7 @@ func opSurroundDeleteEdges(s *State, _ editcmd.Command, rg region, o opOptions) 
 			}
 			break
 		}
-		gone, err := s.deleteSurround(p.SurroundPair, p.Tag != nil || rg.linewise && !p.inline)
+		gone, err := s.deleteSurround(p.SurroundPair, tagDropsLines(p.SurroundPair) || rg.linewise && !p.inline)
 		if err != nil {
 			return err
 		}

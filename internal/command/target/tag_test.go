@@ -80,12 +80,132 @@ func TestEnclosingTagsMatchesSlow(t *testing.T) {
 	}
 }
 
+// tagTree は、入れ子の正しい本文を作り、正しい組と、読み取れない開始タグの位置を覚える。
+type tagTree struct {
+	r      *rand.Rand
+	sb     strings.Builder
+	pairs  []treePair
+	broken []treeName
+	// templates は、読み取れる開始タグに <?…?> と <%…%> の形を使うかである。使わない本文では、閉じていない形を混ぜる
+	// （両方を混ぜると、後ろの閉じと対になって読めてしまう）。
+	templates bool
+	quoted    bool // 閉じていない引用符を使ったか。2 つ目は 1 つ目の閉じになるので、1 つの本文で 1 回だけ使う
+}
+
+// treePair は正しい組の始まりと終わり、treeName は読み取れない < の位置と名前である。
+type treePair struct {
+	name       string
+	start, end int
+	readable   bool
+}
+
+type treeName struct {
+	name string
+	at   int
+}
+
+func (d *tagTree) pick(s ...string) string { return s[d.r.IntN(len(s))] }
+
+// text は、本文の 1 片を書く。タグでない「<名前 && …」を混ぜる。
+func (d *tagTree) text() {
+	switch d.r.IntN(6) {
+	case 0:
+		name := d.pick("div", "p", "b")
+		d.broken = append(d.broken, treeName{name, d.sb.Len()})
+		d.sb.WriteString("<" + name + d.pick(" && x ", " \n&& ", "\n"))
+	case 1:
+		d.sb.WriteString(d.pick("<br>", "<i x='1'/>", "<b,c>", "a<b)", "<!-- <p> </div> <b x -->"))
+	default:
+		d.sb.WriteString(d.pick("a", " b ", "\n", "é"))
+	}
+}
+
+func (d *tagTree) node(depth int) {
+	d.text()
+	if depth == 0 {
+		return
+	}
+	for range 1 + d.r.IntN(2) {
+		p := treePair{name: d.pick("div", "p", "b"), start: d.sb.Len(), readable: d.r.IntN(4) > 0}
+		form := d.pick(">", " x>", "\n x='<p>'>", " a={b > {c}}>")
+		if d.templates && d.r.IntN(2) == 0 {
+			form = d.pick(" <?php f('<b>')\n?>>", " c=<%= d > e %>>")
+		}
+		if !p.readable {
+			d.broken = append(d.broken, treeName{p.name, p.start})
+			form = d.pick(" {a>", " x <i>")
+			switch {
+			case !d.quoted && d.r.IntN(3) == 0:
+				form, d.quoted = " q=\"a>", true
+			case !d.templates:
+				form = d.pick(form, " <? a>", " <% a>")
+			}
+		}
+		d.sb.WriteString("<" + p.name + form)
+		d.node(depth - 1)
+		d.sb.WriteString("</" + p.name + d.pick(">", " >", "\n>"))
+		p.end = d.sb.Len()
+		d.pairs = append(d.pairs, p)
+		d.text()
+	}
+}
+
+// 開始タグのいくつかを読み取れない形に替え、タグでない「<名前 && …」を混ぜても、選ぶ組は、作ったときの正しい組だけである。
+// 間に同じ名前の読み取れない開始タグが無い組は、すべて選べる。
+//
+// req: FR-491
+func TestEnclosingTagsBroken(t *testing.T) {
+	r := rand.New(rand.NewPCG(819, 2)) //nolint:gosec // 再現できる乱数でよい
+	found, refused := 0, 0
+	for range 4000 {
+		d := &tagTree{r: r, templates: r.IntN(2) == 0}
+		d.node(1 + r.IntN(3))
+		text := d.sb.String()
+		b := buffer.New(text + "\n")
+		starts := []int{0}
+		for i := range text {
+			if text[i] == '\n' {
+				starts = append(starts, i+1)
+			}
+		}
+		for at := range len(text) {
+			l := len(starts) - 1
+			for starts[l] > at {
+				l--
+			}
+			var got, want [][2]int
+			for p := range enclosingTags(b, buffer.Position{Line: l, Byte: at - starts[l]}, allLines(b).whole(b)) {
+				o, c := p.open.whole.Start, p.closing.whole.End
+				got = append(got, [2]int{starts[o.Line] + o.Byte, starts[c.Line] + c.Byte})
+			}
+			for _, p := range d.pairs {
+				if at < p.start || p.end <= at {
+					continue
+				}
+				if !p.readable || slices.ContainsFunc(d.broken, func(n treeName) bool { return n.name == p.name && p.start < n.at && n.at < p.end }) {
+					refused++
+					continue
+				}
+				want = append(want, [2]int{p.start, p.end})
+			}
+			slices.SortFunc(want, func(x, y [2]int) int { return y[0] - x[0] })
+			if !slices.Equal(got, want) {
+				t.Fatalf("%q の %d = %v, want %v", text, at, got, want)
+			}
+			found += len(want)
+		}
+	}
+	if found == 0 || refused == 0 {
+		t.Errorf("選べる組 %d, 選ばない組 %d", found, refused)
+	}
+}
+
 // 相手の無いタグや、閉じていない引用符、{、コメントが並ぶ本文でも、タグの中として読む量は、本文の大きさに比例する。
 //
 // req: FR-491
 func TestTagScanIsLinear(t *testing.T) {
 	const size, waste = 1 << 16, 1 << 12
-	for _, piece := range []string{"<a ", "<a>", "</a>", "<a {", "<a x={ ", `<a x="`, `<a x='"`, `<a x="' `, "<!--", "<a x='<b y=\" {", "</a ", "<a\n", "<a {\n", "{<a x=\"}"} {
+	for _, piece := range []string{"<a ", "<a>", "</a>", "<a {", "<a x={ ", `<a x="`, `<a x='"`, `<a x="' `, "<!--", "<a x='<b y=\" {", "</a ", "<a\n", "<a {\n", "{<a x=\"}", "<a <? ", "<a x=<% ", "<a <?a?> "} {
 		b := buffer.New(strings.Repeat(piece, size/len(piece)) + "\n")
 		s := newTagScanner(b, allLines(b).whole(b))
 		s.waste = waste // 本来の上限（maxTagWaste）は本文より大きいので、上限を超えた後の読み方を小さい本文で確かめる

@@ -42,13 +42,24 @@ func surroundReplacement(p target.SurroundPair, next editcmd.Surround) (target.S
 	return p, surroundTextOf(next)
 }
 
+// tagDropsLines は、囲み p を消すときに、空白だけになった行を行ごと消すかを返す。行をまたぐタグの囲みだけで true である。
+// sa が行単位の対象に、独立した行として足したタグを戻すためなので、1 行の中の組（空の行で saiwt と打って足したものや、
+// 字下げのある <td></td>）では、行を残す。
+//
+// req: FR-491
+func tagDropsLines(p target.SurroundPair) bool {
+	return p.Tag != nil && p.Open.Start.Line != p.Close.End.Line
+}
+
 // expandTag は、入力欄で受け取ったタグ text の省略の書き方を展開し、開始タグの < と > の間の文字列 open と、終了タグの名前 name を返す。
 //
 //   - div.a.b は div class="a b"（jsx なら className="a b"）、div#x は div id="x"、a[href=x title="y z"] は a href="x" title="y z" になる
 //   - 名前を省くと div になる（.a は div class="a"）
-//   - 省略の書き方として読めなければ（details open のように空白を含むときなど）、text をそのまま開始タグに入れ、先頭の名前を終了タグに使う
+//   - 省略の書き方として読めなければ（details open のように空白を含むときなど）、text をそのまま開始タグに入れ、最初の空白までを
+//     名前として終了タグに使う
 //
-// 名前を読み取れなければ（空白だけ、" =1" など）、ok は false である。vim-sandwich は < =1>…</> で囲むが、タグにならない文字を足さない。
+// 名前が、タグを探すときの規則（target.IsTagName。ASCII の英字で始まり、英数字と - _ . : が続く）に合わなければ、ok は false である。
+// 空白で始まる入力、"あ"、"1a"、"p<b" などで、足すと sdt で消せない。vim-sandwich はそのまま足すが、タグにならない文字を足さない。
 // 展開の結果は、そのほかは vim-sandwich（autoload/sandwich/magicchar/t.vim）と同じである。ただし、[…] の中の属性の名前が className、
 // element、queue、customlist のときと、[class=x] の後に .b を続けたときは、vim-sandwich の内部の変数と重なって属性が消えるか
 // エラーになるので、ほかの属性と同じに扱う。
@@ -60,19 +71,14 @@ func expandTag(text string, jsx bool) (open, name string, ok bool) {
 		b.class = "className"
 	}
 	if items, ok := tagItems(text); ok && b.parse(items) {
-		return b.String(), b.element, true
+		return b.String(), b.element, target.IsTagName(b.element)
 	}
-	name = strings.TrimLeft(text, " \t")
-	if i := strings.IndexAny(name, " \t>/"); i >= 0 {
-		name = name[:i]
+	name = text
+	if i := strings.IndexAny(text, " \t"); i >= 0 {
+		name = text[:i]
 	}
-	if name == "" || !isASCIILetter(name[0]) {
-		return "", "", false
-	}
-	return text, name, true
+	return text, name, target.IsTagName(name)
 }
-
-func isASCIILetter(c byte) bool { return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' }
 
 // tagItems は、省略の書き方を、名前や値の文字列と、記号（. # [ ] = と、[…] の中の空白）に分ける。
 // […] の外の空白と、閉じていない [ と引用符があれば、ok は false である。

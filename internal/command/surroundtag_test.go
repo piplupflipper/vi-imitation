@@ -51,15 +51,10 @@ var addTagCases = []surroundCase{
 	{"|x", "saiwta..b<CR>", `<a class="b">x</a>`, "0:13"},
 	{"|x", "saiwt[b]<CR>", `<div b="">x</div>`, "0:10"},
 	{"|x", `saiwtdiv."q"<CR>`, `<div class="q">x</div>`, "0:15"},
-	{"|x", "saiwta/<CR>", "<a/>x</a/>", "0:4"},
-	{"|x", "saiwtあ<CR>", "<あ>x</あ>", "0:5"},
 	// 省略の書き方として読めなければ、打った文字列をそのまま開始タグに入れる。
 	{"|x", "saiwtdetails open<CR>", "<details open>x</details>", "0:14"},
 	{"|x", `saiwta href="x"<CR>`, `<a href="x">x</a>`, "0:12"},
 	{"|x", "saiwta  href='x'<CR>", "<a  href='x'>x</a>", "0:13"},
-	{"|x", "saiwta[b]c<CR>", "<a[b]c>x</a[b]c>", "0:7"},
-	{"|x", "saiwta[<CR>", "<a[>x</a[>", "0:4"},
-	{"|x", `saiwta[b="x]<CR>`, `<a[b="x]>x</a[b="x]>`, "0:9"},
 }
 
 // deleteTagCases は、タグの囲みを消す sd と sdb（FR-491）である。
@@ -255,7 +250,7 @@ var ownTagCases = []surroundCase{
 	{"<a href=x/>|d</a>", "sdt", "d", "0:0"},
 	{"<a href=x />|d</a>", "sdt", "<a href=x />d</a>", "0:12"},
 	// 中身の無いタグ（vim-sandwich の sdt は < だけを残す）。
-	{"x\n<div>|</div>", "sdt", "x", "0:0"},
+	{"x\n<div>|</div>\ny", "sdt", "x\n\ny", "1:0"},
 	{"a<div>|</div>b", "sdt", "ab", "0:1"},
 	{"<p>|</p>", "cistX<Esc>", "<p>X</p>", "0:3"},
 	// 回数は、内側から数える。
@@ -280,11 +275,44 @@ var ownTagCases = []surroundCase{
 	{"|<p>a</p><p>b</p>", "Vsd", "<p>a</p><p>b</p>", "0:0"},
 	{"|<p>a</p><p>b</p>", "VsrTu<CR>", "<p>a</p><p>b</p>", "0:0"},
 	{"|<p>\na</p\n>\n<p>b</p\n>", "V4jsd", "<p>\na</p\n>\n<p>b</p\n>", "4:0"},
-	{"|<a> x <b>", "Vsd", "a> x <b", "0:0"},
+	{"|<a> x <b>", "Vsd", "<a> x <b>", "0:0"},
+	{`|<img src="a"> と <img src="b">`, "Vsd", `<img src="a"> と <img src="b">`, "0:0"},
+	{`|<img src="a"> と <img src="b">`, "Vsrtp<CR>", `<img src="a"> と <img src="b">`, "0:0"},
+	{"|<p>a</p> <br>", "Vsd", "<p>a</p> <br>", "0:0"},
+	{"|</p>a<p>", "Vsd", "</p>a<p>", "0:0"},
+	{"|<br/>a<br/>", "Vsd", "<br/>a<br/>", "0:0"},
+	{`|<p>a</p><img alt="<">`, "Vsd", `<p>a</p><img alt="<">`, "0:0"},
+	{"|<p <b>x</p>", "Vsd", "<p <b>x</p>", "0:0"},
+	{"|<!-- a --> <b>", "Vsd", "<!-- a --> <b>", "0:0"},
+	{"|<b>x <!-- a -->", "Vsd", "<b>x <!-- a -->", "0:0"},
+	// 1 つのタグだけか、片方の端がタグでなければ、今までどおり山括弧として外す。
+	{"|<p> x", "v2lsd", "p x", "0:0"},
+	{"|<a b, <p>x</p> c>", "Vsd", "a b, <p>x</p> c", "0:0"},
+	{"|<p>x</p> c>", "Vsd", "p>x</p> c", "0:0"},
+	{"|< c <p>", "Vsd", " c <p", "0:1"},
+	// 1 行の中の組を消しても、行は消さない。sa が独立した行として足したタグは、行ごと消す。
+	{"a\n|\nb", "saiwtp<CR>sdt", "a\n\nb", "1:0"},
+	{"a\n  <td>|</td>\nb", "sdt", "a\n  \nb", "1:1"},
+	{"a\n  <td>|</td>\nb", "sdb", "a\n  \nb", "1:1"},
+	{"a\n  |<td></td>\nb", "v$hsd", "a\n  \nb", "1:1"},
+	{"a\n|  \nb", "saiwtp<CR>sdt", "a\n  \nb", "1:0"},
+	{"a\n\n  |b\n\nc", "saiptp<CR>sdt", "a\n\n  b\n\nc", "2:2"},
 	// タグの名前を読み取れなければ、何も足さない。
 	{"|x", "saiwt =1<CR>", "x", "0:0"},
 	{"|x", "saiwt <CR>", "x", "0:0"},
 	{"|x", "saiwt[<CR>", "x", "0:0"},
+	{"|x", "saiwt　p<CR>", "x", "0:0"},
+	{"|x", "saiwt p<CR>", "x", "0:0"},
+	{"|x", "saiwtあ<CR>", "x", "0:0"},
+	{"|x", "saiwt1a<CR>", "x", "0:0"},
+	{"|x", `saiwta"b<CR>`, "x", "0:0"},
+	{"|x", "saiwtp<lt>b<CR>", "x", "0:0"},
+	{"|x", "saiwt<lt>p><CR>", "x", "0:0"},
+	{"|x", "saiwta/<CR>", "x", "0:0"},
+	{"|x", "saiwta[b]c<CR>", "x", "0:0"},
+	{"|x", `saiwta[b="x]<CR>`, "x", "0:0"},
+	{"|x", "saiwtあ.b<CR>", "x", "0:0"},
+	{"|x", "saiwtmy-x_1:b<CR>", "<my-x_1:b>x</my-x_1:b>", "0:10"},
 	{"<p>|x</p>", "srtt=<CR>", "<p>x</p>", "0:3"},
 	// vim-sandwich の内部の変数と重なる名前の属性も、ほかの属性と同じに扱う。
 	{"|x", "saiwta[class=c].b<CR>", `<a class="c b">x</a>`, "0:15"},
@@ -293,6 +321,81 @@ var ownTagCases = []surroundCase{
 	// 入力欄を挟むマクロ。
 	{"|a\nb\nc", "qasaiwtp<CR>jq2@a", "<p>a</p>\n<p>b</p>\n<p>c</p>", "2:3"},
 	{"<b>|a</b>\n<b>b</b>\n<b>c</b>", "qasrttu<CR>jq2@a", "<u>a</u>\n<u>b</u>\n<u>c</u>", "2:2"},
+}
+
+// brokenTagCases は、> までを読み取れない開始タグが本文にあるときのケースである。間に同じ名前の読み取れない開始タグがある組は、
+// 外側の開始タグと内側の終了タグを組にしうるので、選ばない。期待値は設計から決めた。
+var brokenTagCases = []surroundCase{
+	// 属性の並びの中の <?…?> と <%…%> は、1 つの値として読む。
+	{phpDoc, "3Gsdt", strings.Replace(strings.Replace(phpDoc[1:], "  <div <?php post_class(); ?>>\n", "", 1), "\n  </div>", "", 1), "1:4"},
+	{phpDoc, "sdt", "  <div <?php post_class(); ?>>\n    word\n  </div>\n  <p>x</p>", "0:2"},
+	{"<div>\n wo|rd\n <div <%= attrs %>>x</div>\n</div>", "sdt", " word\n <div <%= attrs %>>x</div>", "0:1"},
+	{"<div>\n <div <%= a >\n b %> c>wo|rd</div>\n</div>", "sdt", "<div>\n word\n</div>", "1:1"},
+	{"<div>\n <div class=<?= $c ?>>wo|rd</div>\n</div>", "srttp<CR>", "<div>\n <p class=<?= $c ?>>word</p>\n</div>", "1:3"},
+	{"<div>\n <div class=a<?= $c ?>b/>wo|rd</div>\n</div>", "sdt", "<div>\n word\n</div>", "1:1"},
+	{"<div><a href=<?= $u ?>/>wo|rd</a></div>", "sdt", "<div>word</div>", "0:5"},
+	// 読み取れない理由ごと。
+	{"<div>\n wo|rd <div <? x>x</div>\n b\n</div>", "sdt", "<div>\n word <div <? x>x</div>\n b\n</div>", "1:3"},
+	{"<div>\n wo|rd <div <% x>x</div>\n b\n</div>", "sdt", "<div>\n word <div <% x>x</div>\n b\n</div>", "1:3"},
+	{"<div>\n wo|rd <div <b>>x</div>\n b\n</div>", "sdt", "<div>\n word <div <b>>x</div>\n b\n</div>", "1:3"},
+	{"<div>\n <div a={\"{\"}>wo|rd</div>\n b\n</div>", "sdt", "<div>\n <div a={\"{\"}>word</div>\n b\n</div>", "1:16"},
+	{"<div>\n wo|rd <div title=\"a>x</div>\n b\n</div>", "sdt", "<div>\n word <div title=\"a>x</div>\n b\n</div>", "1:3"},
+	{"<div>wo|rd</div> <div", "sdt", "word <div", "0:0"},
+	{"<div>x <div>wo|rd</div> <div", "2sdt", "<div>x <div>word</div> <div", "0:14"},
+	// どの操作も、その組には働かない。
+	{"<div>wo|rd <div <b>x</div> y</div>", "srttp<CR>", "<div>word <div <b>x</div> y</div>", "0:7"},
+	{"<div>wo|rd <div <b>x</div> y</div>", "srt(", "<div>word <div <b>x</div> y</div>", "0:7"},
+	{"<div>wo|rd <div <b>x</div> y</div>", "dist", "<div>word <div <b>x</div> y</div>", "0:7"},
+	{"<div>wo|rd <div <b>x</div> y</div>", "dast", "<div>word <div <b>x</div> y</div>", "0:7"},
+	{"<div>wo|rd <div <b>x</div> y</div>", "sdb", "<div>word <div <b>x</div> y</div>", "0:7"},
+	{"<div>wo|rd <div <b>x</div> y</div>", "dib", "<div>word <div <b>x</div> y</div>", "0:7"},
+	{"|<div>word <div <b>x</div>", "Vsd", "<div>word <div <b>x</div>", "0:0"},
+	{"<div>(wo|rd) <div <b>x</div> y</div>", "sdb", "<div>word <div <b>x</div> y</div>", "0:5"},
+	{"<p><div>wo|rd <div <b>x</div> y</div></p>", "sdb", "<div>word <div <b>x</div> y</div>", "0:0"},
+	// 読み取れない開始タグが、実はタグでないとき。内側の開始タグと外側の終了タグも組にしない。外側の組も選ばない。
+	{"<div><div>wo|rd a <div && x</div> y</div>", "sdt", "<div><div>word a <div && x</div> y</div>", "0:12"},
+	{"<div><div>wo|rd a <div && x</div> y</div>", "2sdt", "<div><div>word a <div && x</div> y</div>", "0:12"},
+	{"<div>a <div && x <div>b</div> wo|rd</div>", "sdt", "<div>a <div && x <div>b</div> word</div>", "0:32"},
+	// 当たらない場面。名前が違うとき、組の範囲の前と後ろにあるとき、名前がそこで終わっていないとき。
+	{"if a <b && c\n<b>wo|rd</b>", "sdt", "if a <b && c\nword", "1:0"},
+	{"<b>wo|rd</b>\nif a <b && c", "sdt", "word\nif a <b && c", "0:0"},
+	{"<b>wo|rd a <i && c</b>", "sdt", "word a <i && c", "0:0"},
+	{"<b>wo|rd (a<b) c</b>", "sdt", "word (a<b) c", "0:0"},
+	{"<div>a <div && x <div>wo|rd</div></div>", "sdt", "<div>a <div && x word</div>", "0:17"},
+	{"<div><div>wo|rd</div> a <div && x</div>", "sdt", "<div>word a <div && x</div>", "0:5"},
+	{"<b>wo|rd <!-- <b x --> y</b>", "sdt", "word <!-- <b x --> y", "0:0"},
+}
+
+// phpDoc は、WordPress のテンプレートの形の、属性の並びの中に <?php … ?> がある本文である。
+const phpDoc = "|<div class=\"wrap\">\n  <div <?php post_class(); ?>>\n    word\n  </div>\n  <p>x</p>\n</div>"
+
+// 読み取れない開始タグが間にある組は選ばない。
+//
+// req: FR-491
+func TestTagBroken(t *testing.T) { runSurroundCases(t, brokenTagCases) }
+
+// 読み捨てた量が上限（maxTagWaste）を超えると、属性の値のある開始タグを読まなくなる。そのときも、組を取り違えずに、何も変えない。
+// 上限までは、正しい組に働く。
+//
+// req: FR-491
+func TestTagWasteLimit(t *testing.T) {
+	for _, tt := range []struct {
+		broken int // 100 KB の文章の終わりまで { の閉じを探す「<x {」の数
+		found  bool
+	}{{5, true}, {20, false}} {
+		before := "<div>\nword\n" + strings.Repeat("<x {\n", tt.broken) + "<div class=\"a\">x</div>\n"
+		after := strings.Repeat("0123456789 abcdefg\n", 5500)
+		s := setup(t, before+"</div>\n"+after)
+		s.SetCursor(pos(1, 2))
+		feedKeys(s, "sdt")
+		want := before + "</div>\n" + after
+		if tt.found {
+			want = strings.TrimPrefix(before, "<div>\n") + after
+		}
+		if got := s.buf.Text(); strings.TrimRight(got, "\n") != strings.TrimRight(want, "\n") {
+			t.Errorf("<x { が %d 行のときの sdt: %q …", tt.broken, got[:min(len(got), 200)])
+		}
+	}
 }
 
 // 囲みの文字の t と T は、sa ではタグを聞いて、範囲を開始タグと終了タグで囲む。
