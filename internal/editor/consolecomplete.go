@@ -41,7 +41,7 @@ import (
 // マクロとドットリピートには、補完のキーを記録せず、候補を入れたことを入れた文字列（<BS>、<Del>、文字のキーの列）として記録する
 // （command.State.SubstituteKey）。再生では問い合わせず、一覧も出さず、記録した文字列を入れる。
 
-// consoleCompleteOptions は、組の入力の行の補完の規則である（基本設計 6.3 の「REPL とバッファの違い」の REPL の列）。
+// consoleCompleteOptions は、組の入力の行の補完の規則である（基本設計 6.3 の「補完の処理の分担」の、REPL とバッファで違う点の表の REPL の列）。
 // 答えを待つ間の <C-e> は問い合わせを取り消し（PR #428 のレビューの推奨 2）、答えを当てたときは絞り込まずに全部を出し、
 // 照合は入れる文字列の前方一致、同じ候補の判定は表示の文字列と入れる文字列である（complete.Options の既定）。
 var consoleCompleteOptions = complete.Options{CancelWhilePending: true}
