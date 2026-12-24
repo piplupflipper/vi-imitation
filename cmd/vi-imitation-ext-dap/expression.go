@@ -51,30 +51,74 @@ func expression(b *server.Buffer, p *ext.ProviderInvokeParams) (string, error) {
 	}
 	line := b.Line(p.Cursor.Line)
 	expr, start, err := exprAt(line, p.Cursor.Byte)
-	if err == nil && p.Cursor.Line > 0 && strings.TrimSpace(line[:start]) == "" && continued(b.Line(p.Cursor.Line-1)) {
+	if err == nil && strings.TrimSpace(line[:start]) == "" && continued(b.Line, p.Cursor.Line) {
 		return "", errPartialExpression
 	}
 	return expr, err
 }
 
-// continued は、行 prev の終わり（末尾の空白を除く）がつなぎ（「.」「?.」「->」「::」）で、次の行の頭の名前へ式が続くかを返す。
+// continued は、行 line の頭の名前へ、前の行から式が続くかを返す。前の行へさかのぼり、コメントを除いてコードの残る最初の行の終わりが
+// つなぎ（endsWithJoint）なら、続くとみなす。空の行とコメントだけの行は飛ばす。at は、行の番号から行の中身を返す関数である。
 // Go は、「.」を行の終わりに置く形でしか、つなぎの所で式を改行できない。次の行の名前だけを評価すると、別の変数の値を黙って出しうる。
 //
-// 構文木を持たないので、文がピリオドで終わるコメントかどうかは見積もりである。コメントの次の行で評価できないほうが日常で困るので、
-// 迷う形は続かない（評価する）とみなす。
+//   - 行からは、「//」以降、行の頭か空白の後の「#」以降、「/* … */」を除く（stripComments）
+//   - 「*/」で終わり、その行で始まっていないコメントは、「/*」のある行まで飛ばす。間の文がピリオドで終わっていても、つなぎとみなさない
+//   - 「*」の後が空白か行の終わりの行は、コメントの途中の行として飛ばす
 //
-//   - 「//」か「/*」を含む行、行の頭か空白の後に「#」のある行、「*」で始まる行は、コメントとみなす。このため、文字列の中に「//」のある行
-//     （get("http://x").）と、空白の後に「#」のある行がつなぎで終わっていても、見分けられずに次の行の名前だけを評価する
-//   - 印の無いコメントの行（複数行のコメントの途中、「--」のコメント）と文字列の行は見分けられず、ピリオドで終わればつなぎとみなして断る
-//   - 「..」と「...」、小数の「1.」、空白の後の「->」（ラムダ式の矢印）はつなぎではない
+// 構文木を持たないので、次の形は見分けられない。改行した式は、選んで評価するのが確実である。
+//
+//   - 続くのに評価する: 文字列の中に「//」「/*」か、空白の後の「#」のある行（get("http://x").）がつなぎで終わるとき。
+//     「* b.」のように掛け算で始まる行がつなぎで終わるとき。名前の手前に「/* c */ val」のようにコメントがあるとき
+//   - 続かないのに断る: 印の無い文の行（「*」を付けない複数行のコメントや docstring の途中、「--」のコメント）がピリオドで終わり、
+//     その次の行の名前を評価するとき
 //
 // req: FR-481
-func continued(prev string) bool {
-	prev = strings.TrimSpace(prev)
-	if strings.Contains(prev, "//") || strings.Contains(prev, "/*") || strings.HasPrefix(prev, "*") ||
-		strings.HasPrefix(prev, "#") || strings.Contains(prev, " #") || strings.Contains(prev, "\t#") {
-		return false
+func continued(at func(int) string, line int) bool {
+	for i := line - 1; i >= 0; i-- {
+		code, inComment := stripComments(at(i))
+		for inComment {
+			if i--; i < 0 {
+				return false
+			}
+			if strings.Contains(at(i), "/*") {
+				code, inComment = stripComments(at(i))
+			}
+		}
+		if code == "" || code == "*" || strings.HasPrefix(code, "* ") || strings.HasPrefix(code, "*\t") {
+			continue
+		}
+		return endsWithJoint(code)
 	}
+	return false
+}
+
+// stripComments は、行 s からコメントと前後の空白を除いた残りを返す。inComment は、前の行から続くコメントを閉じただけの行（「*/」で終わる）で、
+// 残りがまだ決まらないことを表す。
+func stripComments(s string) (code string, inComment bool) {
+	for i := 0; i < len(s); i++ {
+		switch {
+		case strings.HasPrefix(s[i:], "/*"):
+			n := strings.Index(s[i+2:], "*/")
+			if n < 0 {
+				return strings.TrimSpace(s[:i]), false // 次の行へ続くコメントの始まり
+			}
+			s = s[:i] + s[i+2+n+2:]
+			i--
+		case strings.HasPrefix(s[i:], "*/"):
+			if strings.TrimSpace(s[i+2:]) == "" {
+				return "", true
+			}
+			s, i = s[i+2:], -1
+		case strings.HasPrefix(s[i:], "//"), s[i] == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t'):
+			return strings.TrimSpace(s[:i]), false
+		}
+	}
+	return strings.TrimSpace(s), false
+}
+
+// endsWithJoint は、コメントと前後の空白を除いた行 prev の終わりが、つなぎ（「.」「?.」「->」「::」）かを返す。
+// 「..」と「...」、小数の「1.」、空白の後の「->」（ラムダ式の矢印）はつなぎではない。
+func endsWithJoint(prev string) bool {
 	switch {
 	case strings.HasSuffix(prev, "::"):
 		return true
@@ -111,6 +155,7 @@ func startsWithDigit(s string) bool {
 // つなぎの手前が識別子でないとき（foo().bar、a[0].b、行の先頭の .bar）は、bar だけを評価すると別の変数の値を黙って出しうるので、
 // errPartialExpression を返す。「->」と「::」でつながる名前（C の p->x など）と、「.#」の名前（JavaScript の this.#x）も、
 // 手前を落とした式になるので同じに扱う。「..」に続く名前（...args、0..n）は、つなぎではないので、その名前だけを式にする。
+// つなぎの後ろに空白のある式（b. val）は見分けられず、val だけを式にする。
 // 式が行の頭から始まるとき、前の行から続いているかは、呼び出し側が start（式の始まりのバイトの位置）と continued で確かめる。
 //
 // req: FR-481

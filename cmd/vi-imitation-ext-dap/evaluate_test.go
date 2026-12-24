@@ -67,8 +67,8 @@ func TestExprAt(t *testing.T) {
 	}
 }
 
-// TestContinued は、前の行がつなぎで終わるときだけ、次の行の頭の名前へ式が続くとみなし、ピリオドで終わるコメントなどは続かないと
-// みなすことを確かめる。
+// TestContinued は、コメントを除いてコードの残る最初の前の行がつなぎで終わるときだけ、次の行の頭の名前へ式が続くとみなし、
+// ピリオドで終わるコメントなどは続かないとみなすことを確かめる。
 //
 // req: FR-481
 func TestContinued(t *testing.T) {
@@ -82,10 +82,26 @@ func TestContinued(t *testing.T) {
 		"f(args...": false, "for i in 0..": false, "x = 1.": false, "x ->": false,
 		// 見分けられない形。文字列の中の「//」は、評価する側に倒す。印の無い文は断る側になる。
 		"get(\"http://x\").": false, "Set the value.": true,
+		// 間にコメントと空の行が挟まる形。つなぎのある行まで、コードの残らない行を飛ばす。
+		"fmt.Println(b.next. // 次の箱": true, "user.next. // c": true, "user. /* c */": true, "user.next.  # c": true, "user./* a */ /* b": true,
+		"b.next.\n\t// 値": true, "b.next.\n\t# 値": true, "b.next.\n": true, "b.next.\n\n \t\n// Set the value.\n": true,
+		"b.next.\n/*\n Set the value.\n*/": true, "b.next. /* a\n b */": true, "/* a.\n b */ user.": true, "b.next.\n/**\n * a\n *\n */": true,
+		"x := 1\n// Set the value.": false, "b.next.val\n\n": false, "\n\n": false, "f() // user.\n": false,
+		"/*\nSet the value.\n*/": false, "/**\n * Set the value.\n */": false, "/** Set the value. */": false, "/* a. */ // b.": false,
+		"x := 1 /* a.\n b.\n*/\n": false, "Set the value.\n*/": false, " * see http://x. */": false,
+		"\"\"\"\nSet the value.\n\"\"\"": false, "\"\"\"Set the value.\"\"\"": false, "f(args... // c": false, "x = 1. # c": false, "x -> // c": false,
+		// 文字列の中の「*/」は、行の終わりでなければコメントの終わりとみなさない。
+		"cron(\"*/5\").": true, "glob(\"**/*.ts\")": false,
+		// 掛け算で始まる行は、コメントの途中の行と見分けられない。
+		"a\n* b.": false,
 	} {
-		if got := continued(prev); got != want {
+		lines := strings.Split(prev, "\n")
+		if got := continued(func(i int) string { return lines[i] }, len(lines)); got != want {
 			t.Errorf("continued(%q) = %v, want %v", prev, got, want)
 		}
+	}
+	if continued(func(int) string { t.Error("a line before the first was read"); return "" }, 0) {
+		t.Error("continued at the first line = true")
 	}
 }
 
@@ -143,7 +159,7 @@ func TestValueLabel(t *testing.T) {
 }
 
 // evalText は、式の評価のテストで開くバッファ（番号 2）の中身である。
-const evalText = "x big bad y\nholder.x text\nlocals\n利用者.名前 = items[0] + 1\nitems[0] +\n  1\nf().x 12\nuser.\n  profile.x\n// the value.\nx\n\n  big\n"
+const evalText = "x big bad y\nholder.x text\nlocals\n利用者.名前 = items[0] + 1\nitems[0] +\n  1\nf().x 12\nuser.\n  profile.x\n// the value.\nx\n\n  big\nuser. // c\n\n  // d\n  x\n"
 
 // evalHost は、paneHost に、evalText のバッファを足したものを返す。
 func evalHost(t *testing.T, args []string, fake map[string]any) *host {
@@ -307,6 +323,9 @@ func TestEvaluate(t *testing.T) {
 			h.mustEvaluate(evalCall{op: op, line: 8, column: column}, false)
 			h.waitMessage(errPartialExpression.Error())
 		}
+		// 間にコメントと空の行があっても同じである。
+		h.mustEvaluate(evalCall{op: op, line: 16, column: 2}, false)
+		h.waitMessage(errPartialExpression.Error())
 	}
 	// ピリオドで終わるコメントの次の行と、空の行の次の行は評価する。
 	for _, c := range []evalCall{{line: 10}, {line: 12, column: 2}} {
