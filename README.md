@@ -60,6 +60,8 @@ symlink を置かないときは、`make install LINK_DIR=` と空の値を渡�
 | 要件ごとの進捗 | [docs/progress.md](docs/progress.md) |
 | ビルドと開発の方法 | [docs/development.md](docs/development.md) |
 
+`docs/` にあるすべての文書の区分と読む順序は、[docs/README.md](docs/README.md) にある。
+
 要件定義と基本設計は長いので、章と節ごとにファイルを分けてある。
 上の表のリンク先は目次なので、必要な章を選んで開く。
 
