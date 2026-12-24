@@ -40,6 +40,7 @@ var fakeCands = []fakeCand{
 	{label: "dropme", kind: "variable", dropped: true},
 	{label: "zzimport", kind: "variable", imports: "import zz\n"},
 	{label: "multi", text: "multi\nline", kind: "text"},
+	{label: "ref_okfalse", kind: "function", resolve: true, imports: "import ref\n"},
 }
 
 // fakeResolveDelay は、my_function の解決の答えの遅れである（確定のときに答えを待つことになる。resolveTimeout より短い）。
@@ -53,6 +54,7 @@ const fakeResolveDelay = 60 * time.Millisecond
 //   - my_addline の解決は、答える前にファイルの先頭へ "# added" の行を buffer/edit で足す（ほかの client が上に 1 行足したことの代役）
 //   - my_inside の解決は、答える前にカーソルの行の 3 バイト目（打った語の内側）へ QQ を buffer/edit で入れる
 //   - my_badresolve の解決は、検査を通らない答え（未知の形式）を返す
+//   - my_okfalse と ref_okfalse の解決は、OK を偽で答える。ref_okfalse は、一覧の候補が追加の編集を持つ
 func registerFakeCompletion(s *server.Server) {
 	s.OnBufferOpen(func(context.Context, *server.BufferOpenEvent) {
 		_ = s.ShowMessage(ext.MessageInfo, "compx open")
@@ -185,7 +187,7 @@ func fakeResolve(s *server.Server) server.AsyncCompletionResolveHandler {
 				edit(ext.Edit{Range: ext.Range{Start: p, End: p}, Text: "QQ"})
 			case "my_badresolve":
 				res.Format = "html"
-			case "my_okfalse":
+			case "my_okfalse", "ref_okfalse":
 				res = ext.CompletionResolveResult{}
 			}
 			reply(res, nil)
@@ -728,6 +730,24 @@ func TestInsertCompleteRealServerShapes(t *testing.T) {
 	h.settleInsert()
 	if got := h.message(); got != "候補の追加の編集（import など）を当てられなかった" {
 		t.Errorf("解決が OK を偽で答えたときの知らせ = %q", got)
+	}
+}
+
+// 一覧の候補が追加の編集を持ち、解決が OK を偽で答えたら、一覧の候補の追加の編集を当てたうえで、当てられなかったと知らせる。
+// LSP の拡張機能は、解決の答えにだけある import が足りないかもしれない候補（rust-analyzer の & を持つ候補）に、この形で答える（#913）。
+//
+// req: FR-424
+func TestInsertCompleteResolveFailedKeepsListEdits(t *testing.T) {
+	h := startInsertComplete(t, "package p\n\n", Config{})
+	h.keys("jiref")
+	h.waitIMenu("ref_okfalse")
+	h.keys("<Tab><CR>")
+	h.settleInsert()
+	if got := h.text(); got != "import ref\npackage p\nref_okfalse" {
+		t.Errorf("確定の後 = %q", got)
+	}
+	if got := h.message(); got != "候補の追加の編集（import など）を当てられなかった" {
+		t.Errorf("知らせ = %q", got)
 	}
 }
 
