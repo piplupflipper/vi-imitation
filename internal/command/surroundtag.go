@@ -1,0 +1,220 @@
+package command
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/piplupflipper/vi-imitation/internal/command/target"
+	"github.com/piplupflipper/vi-imitation/internal/editcmd"
+	"github.com/piplupflipper/vi-imitation/internal/option"
+)
+
+// 囲みの文字の t と T（HTML のタグ。FR-490、FR-491、基本設計 4.8 の「タグ」）のうち、足す文字列を決める部分である。
+// 本文からタグを探す部分は internal/command/target の tag.go にある。
+//
+// 入力欄で受け取ったタグは、省略の書き方を展開して、開始タグの < と > の間の文字列（Surround.Former）と、終了タグの名前（Surround.Latter）に
+// 分けて囲みの指定に入れる。< と > を付けるかは、足すときに決める（surroundTextOf）。
+
+// jsxFileTypes は、省略の書き方の . を、class でなく className に展開するファイルの種類である（vim-sandwich の g:sandwich#jsx_filetypes）。
+var jsxFileTypes = []string{"javascriptreact", "typescriptreact", "javascript.jsx", "typescript.tsx"}
+
+// jsx は、バッファのファイルの種類が jsxFileTypes のどれかであるかを返す。
+func (s *State) jsx() bool {
+	if s.Ex.Options == nil {
+		return false
+	}
+	d, _ := option.Lookup(option.FileType)
+	return slices.Contains(jsxFileTypes, s.Ex.Options.Get(d).String())
+}
+
+// tagPart は、囲みを替える操作で、替える前の囲みがタグだったときに、タグのどこを替えるかを返す。
+//
+// 替える前の文字の t と、文字を指定しない srb は名前だけを、T は全体を替える（vim-sandwich と同じ）。
+// ただし、タグをタグに替えるときは、替えた後の文字 next が決める。t は名前だけ（属性を残す）、T は全体である。
+// vim-sandwich は、前後の文字が食い違う srTt で < と > と属性を消し、srtT と srbT で < と > を二重にするので、合わせていない。
+//
+// req: FR-491
+func tagPart(cmd editcmd.Command, auto bool, next editcmd.Surround) target.TagPart {
+	switch {
+	case next.Char == 't':
+		return target.TagName
+	case next.Char != 'T' && (auto || cmd.Surrounds[0].Char == 't'):
+		return target.TagName
+	}
+	return target.TagWhole
+}
+
+// expandTag は、入力欄で受け取ったタグ text の省略の書き方を展開し、開始タグの < と > の間の文字列 open と、終了タグの名前 name を返す。
+//
+//   - div.a.b は div class="a b"（jsx なら className="a b"）、div#x は div id="x"、a[href=x title="y z"] は a href="x" title="y z" になる
+//   - 名前を省くと div になる（.a は div class="a"）
+//   - 省略の書き方として読めなければ（details open のように空白を含むときなど）、text をそのまま開始タグに入れ、先頭の名前を終了タグに使う
+//
+// 名前を読み取れなければ（空白だけ、" =1" など）、ok は false である。vim-sandwich は < =1>…</> で囲むが、タグにならない文字を足さない。
+// 展開の結果は、そのほかは vim-sandwich（autoload/sandwich/magicchar/t.vim）と同じである。ただし、[…] の中の属性の名前が className、
+// element、queue、customlist のときと、[class=x] の後に .b を続けたときは、vim-sandwich の内部の変数と重なって属性が消えるか
+// エラーになるので、ほかの属性と同じに扱う。
+//
+// req: FR-490
+func expandTag(text string, jsx bool) (open, name string, ok bool) {
+	b := tagBuilder{class: "class"}
+	if jsx {
+		b.class = "className"
+	}
+	if items, ok := tagItems(text); ok && b.parse(items) {
+		return b.String(), b.element, true
+	}
+	name = strings.TrimLeft(text, " \t")
+	if i := strings.IndexAny(name, " \t>/"); i >= 0 {
+		name = name[:i]
+	}
+	if name == "" || !isASCIILetter(name[0]) {
+		return "", "", false
+	}
+	return text, name, true
+}
+
+func isASCIILetter(c byte) bool { return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' }
+
+// tagItems は、省略の書き方を、名前や値の文字列と、記号（. # [ ] = と、[…] の中の空白）に分ける。
+// […] の外の空白と、閉じていない [ と引用符があれば、ok は false である。
+func tagItems(text string) (items []string, ok bool) {
+	in := false // […] の中か
+	for i := 0; i < len(text); {
+		stops := " \t#.["
+		if in {
+			stops = "] \t=\"'"
+		}
+		n := strings.IndexAny(text[i:], stops)
+		if n < 0 {
+			n = len(text) - i
+		}
+		if n == 0 {
+			switch c := text[i]; {
+			case !in && (c == ' ' || c == '\t'):
+				return nil, false
+			case in && (c == ' ' || c == '\t'):
+				n = len(leadingBlank(text[i:]))
+			case c == '"' || c == '\'':
+				end := strings.IndexByte(text[i+1:], c)
+				if end < 0 {
+					return nil, false
+				}
+				n = end + 2
+			default:
+				in = c == '[' || in && c != ']'
+				n = 1
+			}
+		}
+		items = append(items, text[i:i+n])
+		i += n
+	}
+	return items, !in
+}
+
+// tagOperator は、tagItems の要素 item が記号かを返す。
+func tagOperator(item string) bool {
+	return len(item) == 1 && strings.Contains("[]#.=", item) || strings.Trim(item, " \t") == ""
+}
+
+// tagAttr は、開始タグの属性 1 つである。values は空白でつなぐ（class）。
+type tagAttr struct {
+	name   string
+	values []string
+}
+
+// tagBuilder は、省略の書き方の要素から、開始タグを組み立てる。
+type tagBuilder struct {
+	element string
+	class   string // . が表す属性の名前（class か className）
+	attrs   []*tagAttr
+}
+
+// attr は、名前 name の属性を返す。無ければ足す。
+func (b *tagBuilder) attr(name string) *tagAttr {
+	if i := slices.IndexFunc(b.attrs, func(a *tagAttr) bool { return a.name == name }); i >= 0 && name != "" {
+		return b.attrs[i]
+	}
+	b.attrs = append(b.attrs, &tagAttr{name: name})
+	return b.attrs[len(b.attrs)-1]
+}
+
+// parse は、要素の列を読む。省略の書き方として読めなければ false を返す。
+func (b *tagBuilder) parse(items []string) bool {
+	b.element = "div"
+	if len(items) > 0 && !tagOperator(items[0]) {
+		b.element, items = items[0], items[1:]
+	}
+	for len(items) > 0 {
+		op := items[0]
+		items = items[1:]
+		switch op {
+		case "#", ".":
+			value := ""
+			if len(items) > 0 && !tagOperator(items[0]) {
+				value, items = items[0], items[1:]
+			}
+			if op == "#" {
+				b.attr("id").values = []string{value}
+			} else {
+				a := b.attr(b.class)
+				a.values = append(a.values, value)
+			}
+		case "[":
+			end := slices.Index(items, "]")
+			if end < 0 {
+				return false
+			}
+			b.brackets(items[:end])
+			items = items[end+1:]
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// brackets は、[…] の中の要素の列から、属性を足す。値の無い属性は、値を空にする。
+func (b *tagBuilder) brackets(items []string) {
+	// value は、items の先頭が = なら、続く値を取る。= の後の空白は、値が無いものとして読み飛ばす。
+	value := func() string {
+		if len(items) == 0 || items[0] != "=" {
+			return ""
+		}
+		items = items[1:]
+		if len(items) == 0 || items[0] == "=" {
+			return ""
+		}
+		v := items[0]
+		items = items[1:]
+		if tagOperator(v) {
+			return ""
+		}
+		return v
+	}
+	for len(items) > 0 {
+		switch {
+		case items[0] == "=":
+			b.attr("").values = []string{value()}
+		case tagOperator(items[0]):
+			items = items[1:]
+		default:
+			name := items[0]
+			items = items[1:]
+			b.attr(name).values = []string{value()}
+		}
+	}
+}
+
+// String は、開始タグの < と > の間の文字列を返す。引用符で囲んでいない値は " で囲む。
+func (b *tagBuilder) String() string {
+	out := b.element
+	for _, a := range b.attrs {
+		v := strings.Join(slices.DeleteFunc(slices.Clone(a.values), func(v string) bool { return v == "" }), " ")
+		if len(v) < 2 || v[0] != '"' && v[0] != '\'' || v[0] != v[len(v)-1] {
+			v = `"` + v + `"`
+		}
+		out += " " + a.name + "=" + v
+	}
+	return out
+}

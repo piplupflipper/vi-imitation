@@ -1,0 +1,415 @@
+package command
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/option"
+)
+
+// このファイルの *TagCases の期待値は、sandwichCases と同じく、Neovim 0.12.5 と vim-sandwich（74cf93d58ccc567d8e2310a69860f1b93af19403）の
+// 既定の設定で、keys を feedkeys(keys, "xt") で入力した結果である（2026-12-24）。空の行（<CR>）のレシピだけを外した。
+// vim-sandwich と意図して変えた点のケースは、ownTagCases にある。
+
+// addTagCases は、タグで囲む sa（FR-490）である。
+var addTagCases = []surroundCase{
+	{"w|ord", "saiwtp<CR>", "<p>word</p>", "0:3"},
+	{"w|ord x", "saiwTp.a<CR>", `<p class="a">word</p> x`, "0:13"},
+	{"w|ord x", "saiwt<CR>", "word x", "0:1"},
+	{"w|ord x", "saiwt<Esc>", "word x", "0:1"},
+	{"|a b", "saiwTp<CR>u", "a b", "0:0"},
+	{"|a b", "vesatp.x<CR>", `<p class="x">a b</p>`, "0:13"},
+	{"a|a bb", "viwsatb<CR>", "<b>aa</b> bb", "0:3"},
+	{"w|ord x", "2saiwta<CR>b<CR>", "b<a>word</a>b x", "0:4"},
+	{"w|ord x", "2saiwta<CR>(", "(<a>word</a>) x", "0:4"},
+	{"|(word)", "v$hsatb<CR>", "<b>(word)</b>", "0:3"},
+	// 行単位の対象では、開始タグと終了タグを独立した行にする。
+	{"a|a\nbb\n\ncc", "saiptdetails<CR>", "<details>\naa\nbb\n</details>\n\ncc", "1:0"},
+	{"  a|a\n    bb\n\ncc", "saiptdetails<CR>", "  <details>\n  aa\n    bb\n    </details>\n\ncc", "1:2"},
+	{"a|a\nbb\n\ncc", "Vjsatdetails<CR>", "<details>\naa\nbb\n</details>\n\ncc", "1:0"},
+	{"|a\n\nb", "saiptp<CR>.", "<p>\n<p>\na\n</p>\n</p>\n\nb", "1:0"},
+	// 省略の書き方。
+	{"|x", "saiwt.a.b<CR>", `<div class="a b">x</div>`, "0:17"},
+	{"|x", "saiwt#a<CR>", `<div id="a">x</div>`, "0:12"},
+	{"|x", "saiwta[href=x]<CR>", `<a href="x">x</a>`, "0:12"},
+	{"|x", `saiwta[href="x y" b]<CR>`, `<a href="x y" b="">x</a>`, "0:19"},
+	{"|x", "saiwta[b='x y']<CR>", "<a b='x y'>x</a>", "0:11"},
+	{"|x", "saiwta[]<CR>", "<a>x</a>", "0:3"},
+	{"|x", "saiwta[b][c=1]<CR>", `<a b="" c="1">x</a>`, "0:14"},
+	{"|x", "saiwta[b=1][b=2]<CR>", `<a b="2">x</a>`, "0:9"},
+	{"|x", "saiwta.b[class=x]<CR>", `<a class="x">x</a>`, "0:13"},
+	{"|x", "saiwta[id=x]#b<CR>", `<a id="b">x</a>`, "0:10"},
+	{"|x", "saiwta[=x]<CR>", `<a ="x">x</a>`, "0:8"},
+	{"|x", "saiwta[b==x]<CR>", `<a b="" ="x">x</a>`, "0:13"},
+	{"|x", "saiwta[b= x]<CR>", `<a b="" x="">x</a>`, "0:13"},
+	{"|x", "saiwta[b=]<CR>", `<a b="">x</a>`, "0:8"},
+	{"|x", `saiwta[b="x"c]<CR>`, `<a b="x" c="">x</a>`, "0:14"},
+	{"|x", "saiwta.<CR>", `<a class="">x</a>`, "0:12"},
+	{"|x", "saiwta..b<CR>", `<a class="b">x</a>`, "0:13"},
+	{"|x", "saiwt[b]<CR>", `<div b="">x</div>`, "0:10"},
+	{"|x", `saiwtdiv."q"<CR>`, `<div class="q">x</div>`, "0:15"},
+	{"|x", "saiwta/<CR>", "<a/>x</a/>", "0:4"},
+	{"|x", "saiwtあ<CR>", "<あ>x</あ>", "0:5"},
+	// 省略の書き方として読めなければ、打った文字列をそのまま開始タグに入れる。
+	{"|x", "saiwtdetails open<CR>", "<details open>x</details>", "0:14"},
+	{"|x", `saiwta href="x"<CR>`, `<a href="x">x</a>`, "0:12"},
+	{"|x", "saiwta  href='x'<CR>", "<a  href='x'>x</a>", "0:13"},
+	{"|x", "saiwta[b]c<CR>", "<a[b]c>x</a[b]c>", "0:7"},
+	{"|x", "saiwta[<CR>", "<a[>x</a[>", "0:4"},
+	{"|x", `saiwta[b="x]<CR>`, `<a[b="x]>x</a[b="x]>`, "0:9"},
+}
+
+// deleteTagCases は、タグの囲みを消す sd と sdb（FR-491）である。
+var deleteTagCases = []surroundCase{
+	{"<p>w|ord</p>", "sdt", "word", "0:0"},
+	{"<p>w|ord</p>", "sdT", "word", "0:0"},
+	{"|<p>word</p>", "sdt", "word", "0:0"},
+	{"<p|>word</p>", "sdt", "word", "0:0"},
+	{"<p>word|</p>", "sdt", "word", "0:0"},
+	{"<p>word</p|>", "sdt", "word", "0:0"},
+	{`<p class="a">w|ord</p>`, "sdt", "word", "0:0"},
+	{`<div><p class="a">w|ord</p> x</div>`, "sdt.", "word x", "0:0"},
+	{"<p>w|ord", "sdt", "<p>word", "0:4"},
+	{"w|ord</p>", "sdt", "word</p>", "0:1"},
+	{"a < b && c| > d", "sdt", "a < b && c > d", "0:10"},
+	{"a < b && c| > d", "sdb", "a  b && c  d", "0:2"},
+	{"<my-x>w|ord</my-x>", "sdt", "word", "0:0"},
+	{"<P>w|ord</P>", "sdt", "word", "0:0"},
+	// 入れ子は、名前ごとに数える。
+	{"<p><b>a</b> w|ord <b>a</b></p>", "sdt", "<b>a</b> word <b>a</b>", "0:0"},
+	{"<p><p>a</p> w|ord</p>", "sdt", "<p>a</p> word", "0:0"},
+	{"<b><i>w|ord</b></i>", "sdt", "<b>word</b>", "0:3"},
+	{"<ul>\n  <li>a|</li>\n  <li>b</li>\n</ul>", "sdt.", "  a\n  <li>b</li>", "0:2"},
+	{"<p> | <div>w</div></p>\nx", "sdt", "  <div>w</div>\nx", "0:2"},
+	{" | <div>w</div>\nx", "sdt", "  <div>w</div>\nx", "0:1"},
+	{`<p title="a>b">w|ord</p>`, "sdt", "word", "0:0"},
+	{`<p title="a>b" |x>word</p>`, "sdt", "word", "0:0"},
+	{"<!-- <p>w|ord</p> -->", "sdt", "<!-- word -->", "0:5"},
+	// 行をまたぐ開始タグ。
+	{"<p\n class=\"a\">\nw|ord</p>", "sdt", "word", "0:0"},
+	{"<p\n class=\"a\">\nw|ord</p>", "sdb", "word", "0:0"},
+	// 空白だけになった開始タグの行と終了タグの行は、行ごと消す。
+	{"<div>\nw|ord\n</div>", "sdt", "word", "0:0"},
+	{"<div>\n  w|ord\n</div>\nx", "sdt", "  word\nx", "0:2"},
+	{"<div>\n  w|ord\n</div>", "sdb", "  word", "0:2"},
+	{"  <div>\n    w|ord\n  </div>", "sdt", "    word", "0:4"},
+	{"    <div>\nwo|rd\n    </div>", "sdt", "word", "0:0"},
+	{"x <div>\n  w|ord\n</div> y", "sdt", "x \n  word\n y", "0:1"},
+	{"<div>wo|rd\n</div>", "sdt", "word", "0:0"},
+	{"<div>\nwo|rd</div>", "sdt", "word", "0:0"},
+	{"<div>\n\nwo|rd\n\n</div>", "sdt", "\nword\n", "0:0"},
+	{"<div>|\n</div>", "sdt", "", "0:0"},
+	{"<div>\n<p>wo|rd</p>\n</div>", "sdt.", "word", "0:0"},
+	{"    <div>\nwo|rd\n    </div>", "sdtu", "    <div>\nword\n    </div>", "0:4"},
+	// sdb は、最も近い囲みがタグなら、タグを消す。
+	{`<p class="a">w|ord</p>`, "sdb", "word", "0:0"},
+	{"(<b>w|ord</b>)", "sdb", "(word)", "0:1"},
+	{"<b>(w|ord)</b>", "sdb", "<b>word</b>", "0:3"},
+	{"<b>(w|ord)</b>", "sdb.", "word", "0:0"},
+	{"<b>|(word)</b>", "sdb", "(word)", "0:0"},
+	{`<b a="x|y">word</b>`, "sdb", "<b a=xy>word</b>", "0:5"},
+	{"(\n<b>\nx|y\n</b>\n)", "sdb", "(\nxy\n)", "1:0"},
+	{"(\n<b>\nx|y\n</b>\n)", "sdb.", "\nxy\n", "0:0"},
+}
+
+// replaceTagCases は、タグの囲みを替える sr と srb（FR-491）である。t は名前だけを、T は全体を替える。
+var replaceTagCases = []surroundCase{
+	{`<p class="a">w|ord</p>`, "srttdiv<CR>", `<div class="a">word</div>`, "0:4"},
+	{`<p class="a">w|ord</p>`, "srttdiv.b<CR>", `<div class="b" class="a">word</div>`, "0:14"},
+	{`<p class="a">w|ord</p>`, "srTTdiv.b<CR>", `<div class="b">word</div>`, "0:15"},
+	{`<b |a="xy">word</b>`, "srttu<CR>", `<u a="xy">word</u>`, "0:2"},
+	{`<p title="a>b">w|ord</p>`, "srttdiv<CR>", `<div title="a>b">word</div>`, "0:4"},
+	{"<foo.bar x>w|ord</foo.bar>", "srttu<CR>", "<u x>word</u>", "0:2"},
+	{"<a:b>w|ord</a:b>", "srttu<CR>", "<u>word</u>", "0:2"},
+	{"<p>w|ord</p>", "srtt<CR>", "<p>word</p>", "0:4"},
+	{"<p>w|ord</p>", "srtt<Esc>", "<p>word</p>", "0:4"},
+	{"<p>a <br> w|ord</p>", "srttdiv<CR>", "<div>a <br> word</div>", "0:4"},
+	{"<p>a <br /> w|ord</p>", "srttdiv<CR>", "<div>a <br /> word</div>", "0:4"},
+	{`<div><p class="a">w|ord</p> x</div>`, "2srttb<CR>", `<b><p class="a">word</p> x</b>`, "0:2"},
+	{"<p\n class=\"a\">\nw|ord</p>", "srttdiv<CR>", "<div\n class=\"a\">\nword</div>", "1:1"},
+	{"<p\n class=\"a\">\nw|ord</p>", "srTTdiv<CR>", "<div>\nword</div>", "1:0"},
+	{"<div>\n  w|ord\n</div>", "srttp<CR>", "<p>\n  word\n</p>", "0:2"},
+	{"<div>\n  w|ord\n</div>", "srTTp<CR>", "<p>\n  word\n</p>", "1:2"},
+	{"<div>\n  wo|rd\n</div>", "srttp<CR>u", "<div>\n  word\n</div>", "0:1"},
+	{"<ul>\n  <li>a|</li>\n  <li>b</li>\n</ul>", "srttp<CR>j.", "<ul>\n  <p>a</p>\n  <p>b</p>\n</ul>", "2:4"},
+	// タグとほかの囲みの間。前の t と srb は名前だけを、後の t は < と > の無い名前だけを表す。
+	{`<p class="a">w|ord</p>`, "srT(", "(word)", "0:1"},
+	{`<p class="a">w|ord</p>`, "srt(", `<( class="a">word</)>`, "0:2"},
+	{`<p class="a">w|ord</p>`, "srb(", `<( class="a">word</)>`, "0:2"},
+	{`<p class="a">w|ord</p>`, "srbtdiv<CR>", `<div class="a">word</div>`, "0:4"},
+	{"(<b>w|ord</b>)", "srb[", "(<[>word</]>)", "0:3"},
+	{"<b>|(word)</b>", "srb[", "<b>[word]</b>", "0:4"},
+	{`<p>"a|"</p>`, "2srbtb<CR>", `<b>"a"</b>`, "0:2"},
+	{"(w|ord)", "sr(Tb<CR>", "<b>word</b>", "0:3"},
+	{"(w|ord)", "sr(tb<CR>", "bwordb", "0:1"},
+}
+
+// visualTagCases は、ビジュアルモードの sd と sr で、選択の両端がタグの囲みのもの（FR-491）である。
+var visualTagCases = []surroundCase{
+	{"|<div>\n  word\n</div>", "Vjjsd", "  word", "0:2"},
+	{"|<div>\n  word\n</div>", "vjj$hsd", "  word", "0:2"},
+	{"  |<div>\nword\n  </div>", "vjj$hsd", "word", "0:0"},
+	{`|<p class="a">word</p>`, "v$hsd", "word", "0:0"},
+	{"|<p><b>a</b></p>", "v$h2sd", "a", "0:0"},
+	{"|<div>\n<b>\na\n</b>\n</div>", "V4j2sd", "a", "0:0"},
+	{"|<p>a</p>x", "Vsd", "<p>a</p>x", "0:0"},
+	{"|<div>\n  word\n</div>", "VjjsrTp<CR>", "<p>\n  word\n</p>", "1:2"},
+	{`|<p class="a">word</p>`, "v$hsrTdiv<CR>", "<div>word</div>", "0:5"},
+	{`|<p class="a">word</p>`, "v$hsr(", "(word)", "0:1"},
+	{"|<p><b>a</b></p>", "v$h2srTx<CR>Ty<CR>", "<x><y>a</y></x>", "0:6"},
+}
+
+// tagObjectCases は、タグの囲みのテキストオブジェクト（is、as、ib、ab。FR-491）である。
+var tagObjectCases = []surroundCase{
+	{`<p class="a">w|ord</p>`, "dist", `<p class="a"></p>`, "0:13"},
+	{`<p class="a">w|ord</p>`, "disT", `<p class="a"></p>`, "0:13"},
+	{`x<p class="a">w|ord</p>`, "dast", "x", "0:0"},
+	{`<p class="a">w|ord</p>`, "dib", `<p class="a"></p>`, "0:13"},
+	{`x<p class="a">w|ord</p>`, "dab", "x", "0:0"},
+	{`<p class="a">w|ord</p>`, "vibd", `<p class="a"></p>`, "0:13"},
+	{`x<p class="a">w|ord</p>`, "vabd", "x", "0:0"},
+	{"<div>\n  w|ord\n</div>", "dib", "<div></div>", "0:5"},
+	{"<div>\n  w|ord\n</div>", "dab", "", "0:0"},
+	{"<p\n class=\"a\">\nw|ord</p>", "dib", "<p\n class=\"a\"></p>", "1:11"},
+	{`<b a="x|y">word</b>`, "dib", `<b a="">word</b>`, "0:6"},
+	{"<p>a|</p>", "yistP", "<p>aa</p>", "0:3"},
+	{"<p>a|</p>", "yastP", "<p>a</p><p>a</p>", "0:7"},
+	{"<p>a|</p>", "cistX<Esc>", "<p>X</p>", "0:3"},
+}
+
+// ownTagCases は、タグの囲みで、vim-sandwich と意図して変えた点（docs/vim-differences.md の「vim-sandwich との違い」）のケースである。
+// 期待値は設計から決めた。
+var ownTagCases = []surroundCase{
+	// 終了タグの無いタグ、閉じたタグ、コメントが間にあっても、外側のタグを探す（vim-sandwich は何もしない）。
+	{"<p>a <br> w|ord</p>", "sdt", "a <br> word", "0:0"},
+	{"<p>a <br|> word</p>", "sdt", "a <br> word", "0:0"},
+	{"<p>a <br/> w|ord</p>", "sdt", "a <br/> word", "0:0"},
+	{`<p>a <img src="x"> w|ord</p>`, "sdt", `a <img src="x"> word`, "0:0"},
+	{"<b><i>w|ord</b>", "sdt", "<i>word", "0:0"},
+	{"<p>\n | <div>w</div>\n</p>\nx", "sdt", "  <div>w</div>\nx", "0:2"},
+	{"<b><i>w|ord</b></i>", "srttu<CR>", "<b><u>word</b></u>", "0:5"},
+	// コメントの中のタグは、外のタグと組にしない（vim-sandwich は、コメントの中の <p> を消す）。
+	{"<p>a <!-- <p> --> w|ord</p>", "sdt", "a <!-- <p> --> word", "0:0"},
+	{"<p>a <!-- </p> --> w|ord</p>", "sdt", "a <!-- </p> --> word", "0:0"},
+	{"<p>a <!-- <p> w|ord --> x</p>", "sdt", "a <!-- <p> word --> x", "0:0"},
+	{"<p>a <!-- <!-- <b>w|ord</b> --> x</p>", "sdt.", "a <!-- <!-- word --> x", "0:0"},
+	// 名前の大文字と小文字を区別しない。
+	{"<P>w|ord</p>", "sdt", "word", "0:0"},
+	// 終了タグの > の前の空白と改行。
+	{"<p>w|ord</p >", "srttu<CR>", "<u>word</u >", "0:2"},
+	{"<p>w|ord</p\n>", "sdt", "word", "0:0"},
+	// {…} の中の > は、タグの終わりにしない（vim-sandwich は " 1}>word" を残す）。
+	{"<a b={() => 1}>w|ord</a>", "sdt", "word", "0:0"},
+	{"<a {...{b: 1 > 0}}>w|ord</a>", "sdt", "word", "0:0"},
+	// 式、総称型、URL は、タグとして読まない。
+	{"if (a<b) |c </b>", "sdt", "if (a<b) c </b>", "0:9"},
+	{"<https://a.b/c> |d </https:>", "sdt", "<https://a.b/c> d </https:>", "0:16"},
+	{"<b,c>|d</b>", "sdt", "<b,c>d</b>", "0:5"},
+	{"<b <i>|d</b>", "sdt", "<b <i>d</b>", "0:6"},
+	{"<b x=\"1>|d</b>", "sdt", "<b x=\"1>d</b>", "0:8"},
+	{"<b {1>|d</b>", "sdt", "<b {1>d</b>", "0:6"},
+	{"<b>|d</b x>", "sdt", "<b>d</b x>", "0:3"},
+	{"<a href=x/>|d</a>", "sdt", "d", "0:0"},
+	{"<a href=x />|d</a>", "sdt", "<a href=x />d</a>", "0:12"},
+	// 中身の無いタグ（vim-sandwich の sdt は < だけを残す）。
+	{"x\n<div>|</div>", "sdt", "x", "0:0"},
+	{"a<div>|</div>b", "sdt", "ab", "0:1"},
+	{"<p>|</p>", "cistX<Esc>", "<p>X</p>", "0:3"},
+	// 回数は、内側から数える。
+	{"<div><p>w|ord</p> x</div>", "2sdt", "<p>word</p> x", "0:0"},
+	{"<div><p>w|ord</p> x</div>", "2sdb", "<p>word</p> x", "0:0"},
+	{"<div><p>w|ord</p> x</div>", "2srTTb<CR>", "<b><p>word</p> x</b>", "0:3"},
+	{"<div><p>w|ord</p> x</div>", "d2ist", "<div></div>", "0:5"},
+	{"<div><p>w|ord</p> x</div>", "vibibd", "<div></div>", "0:5"},
+	{"<div><p>w|ord</p> x</div>", "vististd", "<div></div>", "0:5"},
+	// 組のあるタグの上の sdb、srb、ib は、そのタグの < と > でなく、タグの囲みを対象にする。
+	{"<b|>(word)</b>", "sdb", "(word)", "0:0"},
+	{"<b>word</|b>", "sdb", "word", "0:0"},
+	{"<b|>(word)</b>", "srbtu<CR>", "<u>(word)</u>", "0:2"},
+	{"<b|>word</b>", "dib", "<b></b>", "0:3"},
+	{"<div|>\nword\n</div>", "sdb", "word", "0:0"},
+	{"Vec<T|>", "sdb", "VecT", "0:3"},
+	{"a <br|> b", "sdb", "a br b", "0:2"},
+	{"<b|>word</b>", "sd<lt>", "bword</b>", "0:0"},
+	// タグをタグに替えるときは、後の文字が、名前だけか全体かを決める。
+	{`<p class="a">w|ord</p>`, "srTtdiv<CR>", `<div class="a">word</div>`, "0:4"},
+	{`<p class="a">w|ord</p>`, "srtTdiv<CR>", "<div>word</div>", "0:5"},
+	{`<p class="a">w|ord</p>`, "srbTdiv<CR>", "<div>word</div>", "0:5"},
+	{`|<p class="a">word</p>`, "v$hsrtdiv<CR>", `<div class="a">word</div>`, "0:4"},
+	{"|<p x><b y>a</b></p>", "v$h2srtx<CR>ty<CR>", "<x x><y y>a</y></x>", "0:7"},
+	// 選択の両端が別々のタグなら、< と > を外さない。
+	{"|<p>a</p><p>b</p>", "Vsd", "<p>a</p><p>b</p>", "0:0"},
+	{"|<p>a</p><p>b</p>", "VsrTu<CR>", "<p>a</p><p>b</p>", "0:0"},
+	{"|<p>\na</p\n>\n<p>b</p\n>", "V4jsd", "<p>\na</p\n>\n<p>b</p\n>", "4:0"},
+	{"|<a> x <b>", "Vsd", "a> x <b", "0:0"},
+	// タグの名前を読み取れなければ、何も足さない。
+	{"|x", "saiwt =1<CR>", "x", "0:0"},
+	{"|x", "saiwt <CR>", "x", "0:0"},
+	{"|x", "saiwt[<CR>", "x", "0:0"},
+	{"<p>|x</p>", "srtt=<CR>", "<p>x</p>", "0:3"},
+	// vim-sandwich の内部の変数と重なる名前の属性も、ほかの属性と同じに扱う。
+	{"|x", "saiwta[class=c].b<CR>", `<a class="c b">x</a>`, "0:15"},
+	{"|x", "saiwta[className=c]<CR>", `<a className="c">x</a>`, "0:17"},
+	{"|x", "saiwta[element=c]<CR>", `<a element="c">x</a>`, "0:15"},
+	// 入力欄を挟むマクロ。
+	{"|a\nb\nc", "qasaiwtp<CR>jq2@a", "<p>a</p>\n<p>b</p>\n<p>c</p>", "2:3"},
+	{"<b>|a</b>\n<b>b</b>\n<b>c</b>", "qasrttu<CR>jq2@a", "<u>a</u>\n<u>b</u>\n<u>c</u>", "2:2"},
+}
+
+// 囲みの文字の t と T は、sa ではタグを聞いて、範囲を開始タグと終了タグで囲む。
+//
+// req: FR-490
+func TestTagAdd(t *testing.T) { runSurroundCases(t, addTagCases) }
+
+// sdt はカーソルを含む最も内側のタグを消し、srtt は属性を残して名前だけを、srTT は全体を替える。ib、ab、is、as、sdb、srb と、
+// ビジュアルモードの sd、sr もタグを扱う。
+//
+// req: FR-491
+func TestTagSurround(t *testing.T) {
+	runSurroundCases(t, slices.Concat(deleteTagCases, replaceTagCases, visualTagCases, tagObjectCases, ownTagCases))
+}
+
+// Markdown の文書を、後からタグで囲み、消し、替える。コードの囲みの中と、文中のコードのタグも、ふつうのタグとして数える。
+//
+// req: FR-490, FR-491
+func TestTagMarkdown(t *testing.T) {
+	const doc = "# 見出し\n\n長い説明の 1 行目 a < b。\n2 行目の `<br>` と `<details>`。\n\n```html\n<p>例</p>\n```\n\n最後の段落。\n"
+	s := setup(t, "|"+doc)
+	feedKeys(s, "jjsaiptdetails<CR>")
+	details := strings.Replace(strings.Replace(doc, "長い", "<details>\n長い", 1), "`。\n", "`。\n</details>\n", 1)
+	if got := s.buf.Text(); got != details {
+		t.Fatalf("saipt = %q, want %q", got, details)
+	}
+	// 終了タグは、文中の <details> の相手になるので、外側の <details> には相手が無い。別のものを消さずに、何もしない（Vim の it も同じ）。
+	feedKeys(s, "sdt")
+	if got := s.buf.Text(); got != details {
+		t.Errorf("文中に同じ名前のタグがあるときの sdt = %q", got)
+	}
+	feedKeys(s, "jf<lt>;df>k0sdt")
+	if got, want := s.buf.Text(), strings.Replace(doc, "<details>", "", 1); got != want {
+		t.Errorf("文中のタグを消した後の sdt = %q, want %q", got, want)
+	}
+	s = setup(t, "|"+doc)
+	feedKeys(s, "6jfpsdt")
+	if got, want := s.buf.Text(), strings.Replace(doc, "<p>例</p>", "例", 1); got != want {
+		t.Errorf("コードの囲みの中の sdt = %q, want %q", got, want)
+	}
+}
+
+// 省略の書き方の . は、JSX のファイルの種類では className になる。
+//
+// req: FR-490
+func TestTagClassName(t *testing.T) {
+	for _, tt := range []struct{ fileType, keys, want string }{
+		{"typescriptreact", "saiwta.b.c<CR>", `<a className="b c">x</a>`},
+		{"javascriptreact", "saiwta[class=c].b<CR>", `<a class="c" className="b">x</a>`},
+		{"typescriptreact", "saiwta.b[className=c]<CR>", `<a className="c">x</a>`},
+		{"html", "saiwta.b<CR>", `<a class="b">x</a>`},
+		{"typescript", "saiwta.b<CR>", `<a class="b">x</a>`},
+	} {
+		s := setup(t, "|x")
+		o := fakeOptions{vs: &option.Values{}}
+		o.set(t, option.FileType, option.StringValue(tt.fileType))
+		s.Ex.Options = o
+		feedKeys(s, tt.keys)
+		if got := s.buf.Text(); got != tt.want {
+			t.Errorf("%s の %s = %q, want %q", tt.fileType, tt.keys, got, tt.want)
+		}
+	}
+}
+
+// タグの入力欄は、足すときはタグ、名前だけを替えるときはタグ名を聞く。探すだけの t では聞かない。貼り付けの改行は本文に入れない。
+// 入力の間に本文が外から変わっても、ずらした後のカーソルから対象を求め直す。
+//
+// req: FR-490, FR-491
+func TestTagInputField(t *testing.T) {
+	for _, tt := range []struct{ text, keys, want string }{
+		{"|foo", "saiwt", "タグ: "},
+		{"|foo", "saiwT", "タグ: "},
+		{"|foo", "vesat", "タグ: "},
+		{"<p>|a</p>", "srtt", "タグ名: "},
+		{"<p>|a</p>", "srTT", "タグ: "},
+		{"<p>|a</p>", "srbt", "タグ名: "},
+		{"<p>|a</p>", "srbT", "タグ: "},
+		{"|<p>a</p>", "Vsrt", "タグ名: "},
+		{"<p>|a</p>", "srt", ""},
+		{"<p>|a</p>", "sdt", ""},
+		{"<p>|a</p>", "dist", ""},
+	} {
+		s := setup(t, tt.text)
+		feedKeys(s, tt.keys)
+		if got, _ := s.InputPrompt(); got != tt.want {
+			t.Errorf("%s の問いの文 = %q, want %q", tt.keys, got, tt.want)
+		}
+	}
+
+	s := setup(t, "|foo")
+	feedKeys(s, "saiwt")
+	s.Paste("details\nopen\n")
+	feedKeys(s, "<CR>")
+	if got := s.buf.Text(); got != "<details open>foo</details>" {
+		t.Errorf("貼り付け = %q", got)
+	}
+
+	s = setup(t, "x <p>|a</p>")
+	feedKeys(s, "srttd")
+	externalEdit(t, s, buffer.Range{Start: pos(0, 0), End: pos(0, 1)}, "new\nline")
+	feedKeys(s, "iv<CR>")
+	if got := s.buf.Text(); got != "new\nline <div>a</div>" {
+		t.Errorf("入力の途中の編集 = %q", got)
+	}
+}
+
+// タグの操作は、1 回の u で戻り、無名のレジスターを変えない。色で示す囲みは、行をまたぐ開始タグでは改行を含み、行ごと消したものは入らない。
+//
+// req: FR-489, FR-491
+func TestTagUndoAndHighlight(t *testing.T) {
+	const text = "<div\n  id=\"a\">x</div>\n<p>\ny\n</p>"
+	for _, tt := range []struct {
+		at             buffer.Position
+		keys           string
+		added, deleted []string
+	}{
+		{pos(1, 9), "sdt", nil, []string{"0:0 <div\n  id=\"a\">", "0:1 </div>"}},
+		{pos(1, 9), "srttb<CR>", []string{"b", "b"}, nil},
+		{pos(1, 9), "srTTb<CR>", []string{"<b>", "</b>"}, nil},
+		{pos(3, 0), "sdt", nil, nil},
+	} {
+		s := setup(t, "|"+text)
+		s.SetCursor(tt.at)
+		s.registers.history = []Register{{Text: "U", filled: true}}
+		var last *Surrounded
+		for _, r := range feedKeys(s, tt.keys) {
+			if r.Surrounded != nil {
+				last = r.Surrounded
+			}
+		}
+		if last == nil {
+			t.Errorf("%s: 示す囲みが無い", tt.keys)
+			continue
+		}
+		var added, deleted []string
+		for _, r := range last.Added {
+			str, err := s.buf.Slice(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			added = append(added, str)
+		}
+		for _, d := range last.Deleted {
+			deleted = append(deleted, d.At.String()+" "+d.Text)
+		}
+		if !slices.Equal(added, tt.added) || !slices.Equal(deleted, tt.deleted) {
+			t.Errorf("%s: 足した %q, 消した %q, want %q, %q", tt.keys, added, deleted, tt.added, tt.deleted)
+		}
+		if unnamed, _ := s.registers.Get(0); unnamed.Text != "U" {
+			t.Errorf("%s: 無名のレジスターが %q に変わった", tt.keys, unnamed.Text)
+		}
+		feedKeys(s, "u")
+		if got := s.buf.Text(); got != text {
+			t.Errorf("%s の u の後 = %q", tt.keys, got)
+		}
+	}
+}

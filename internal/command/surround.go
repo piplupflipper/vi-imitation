@@ -11,28 +11,25 @@ import (
 )
 
 // 囲みの操作（sa、sd、sr、sdb、srb と、テキストオブジェクトの is、as、ib、ab）は、vim-sandwich の既定の動作を写す
-// （FR-73〜FR-75、FR-484〜FR-489、基本設計 4.8）。
+// （FR-73〜FR-75、FR-484〜FR-491、基本設計 4.8）。
 // 振る舞いは、Neovim 0.12.5 に vim-sandwich（74cf93d58ccc567d8e2310a69860f1b93af19403）だけを読み込んで確かめた。
 //
 //   - (、[、{、< は、開きと閉じのどちらの文字で指定しても同じ組を指す。どちらで足しても空白は足さない（saiw( も saiw) も (foo)）
 //   - f は関数の呼び出し、i は入力欄で受け取る 2 つの文字列、I は直前に i で入力した文字列である（surroundinput.go）
-//   - それ以外の文字は、同じ文字で前と後ろを囲む。vim-sandwich が特別に扱う t と T（HTML のタグ）も、ここではただの文字として扱う
+//   - t と T は HTML のタグである（surroundtag.go と、internal/command/target の tag.go）
+//   - それ以外の文字は、同じ文字で前と後ろを囲む
 //   - <CR> は囲みの文字に使えない（vim-sandwich は空の行の囲みとして扱うが、ここでは持たない）
 //
-// 囲みの種類を足すときに触る場所は、次の 5 つである。
+// 囲みの種類を足すときに触る場所は、次の 6 つである。
 //
 //   - surroundTextOf: 足す文字列
 //   - target.surroundFinderOf: カーソルを含む囲みの探し方。sdb、srb、ib、ab の対象にもするなら target.autoSurrounds にも足す
 //   - edgePair: ビジュアルモードの sd と sr の対象。カーソルから探さずに、選択の両端の文字列を見る
 //   - surroundPrompts: 入力欄で聞く問いの文（文字列を聞く種類だけ）
+//   - finishSurround: 入力欄の文字列を、足す文字列にする前に読み替える処理（読み替える種類だけ）
 //   - editcmd.SurroundAsks: 入力の解釈が、入力欄を先に出すために途中の値を返す文字（文字列を聞く種類だけ）
 //
-// 今の形は、次の 2 つを扱わない。HTML のタグ（#819）には両方が要る。
-//
-//   - 操作による対象の違い。surroundFinderOf は操作の種類を受け取らず、surroundTextOf は替える前の囲みを受け取らないので、
-//     sd はタグの全体、sr はタグの名前だけ、という違いを表せない
-//   - 行をまたぐ開きと閉じ。target.SurroundPair は、開きと閉じのそれぞれが 1 行に収まるものとしている。消した囲みを示す
-//     仮想テキスト（DeletedText）も 1 行である
+// 操作による対象の違い（sdt はタグの全体、srtt はタグの名前だけ）は、target.TagPart で渡す。sr では tagPart が決める。
 
 // Surrounded は、囲みの操作が足した囲みと消した囲みの位置である（Result.Surrounded）。
 // 呼び出し側（internal/editor）が、短い時間だけ色で示すのに使う（FR-489）。
@@ -47,7 +44,7 @@ type Surrounded struct {
 	Replayed bool
 }
 
-// DeletedText は、消した文字列と、消した後のテキストでの位置である。
+// DeletedText は、消した文字列と、消した後のテキストでの位置である。文字列は、行をまたぐ開始タグでは改行を含む。
 type DeletedText struct {
 	At   buffer.Position
 	Text string
@@ -61,10 +58,18 @@ type surroundText struct {
 }
 
 // surroundTextOf は、囲みの指定 sp が足す文字列を返す（種類を足すときに触る場所の全部は、このファイルの先頭）。
-func surroundTextOf(sp editcmd.Surround) surroundText {
+//
+// replace は、別の囲みを替えた後の囲みかである。タグの t は、替えた後では < と > を付けない（srtt は、< と > の間の名前だけを替える。
+// タグでない囲みを替える sr(tp<CR> も、vim-sandwich と同じく p…p になる）。
+//
+// req: FR-490, FR-491
+func surroundTextOf(sp editcmd.Surround, replace bool) surroundText {
 	if sp.Entered {
-		if sp.Char == 'f' {
+		switch {
+		case sp.Char == 'f':
 			return surroundText{open: sp.Former + "(", closing: ")"}
+		case sp.Char == 'T', sp.Char == 't' && !replace:
+			return surroundText{open: "<" + sp.Former + ">", closing: "</" + sp.Latter + ">"}
 		}
 		return surroundText{open: sp.Former, closing: sp.Latter}
 	}
@@ -107,7 +112,7 @@ func opSurroundAdd(s *State, cmd editcmd.Command, rg region, o opOptions) error 
 		if err := checkSurroundChar(sp.Char); err != nil {
 			return err
 		}
-		texts[i] = surroundTextOf(sp)
+		texts[i] = surroundTextOf(sp, false)
 	}
 	if len(texts) == 0 {
 		return failf("no surround character")
@@ -238,11 +243,11 @@ func (s *State) noteSurrounds(added []buffer.Range, deleted []DeletedText) {
 	s.res.Surrounded = &Surrounded{Added: added, Deleted: deleted, Version: s.buf.Version(), Replayed: s.playDepth > 0}
 }
 
-// findSurround は、ノーマルモードの sd、sr、sdb、srb が対象にする囲みを返す。
-func (s *State) findSurround(cmd editcmd.Command, auto bool) (target.SurroundPair, error) {
+// findSurround は、ノーマルモードの sd、sr、sdb、srb が対象にする囲みを返す。part は、タグの囲みで対象にする部分である。
+func (s *State) findSurround(cmd editcmd.Command, auto bool, part target.TagPart) (target.SurroundPair, error) {
 	n := max(cmd.Count, 1)
 	if auto {
-		p, ok := target.FindNearestSurround(s.buf, s.cursor, n)
+		p, ok := target.FindNearestSurround(s.buf, s.cursor, part, n)
 		if !ok {
 			return p, failf("no surround around the cursor")
 		}
@@ -255,7 +260,7 @@ func (s *State) findSurround(cmd editcmd.Command, auto bool) (target.SurroundPai
 	if err := checkSurroundChar(sp.Char); err != nil {
 		return target.SurroundPair{}, err
 	}
-	p, ok := target.FindSurround(s.buf, s.cursor, sp, n)
+	p, ok := target.FindSurround(s.buf, s.cursor, sp, part, n)
 	if !ok {
 		return p, failf("surround %q not found", sp.Char)
 	}
@@ -266,11 +271,12 @@ func (s *State) findSurround(cmd editcmd.Command, auto bool) (target.SurroundPai
 // （vim-sandwich と同じく、2sd( は内側から 2 番目の丸括弧）。sdb では、最も近い（短い）ものから数える。
 // カーソルは、消した開きの位置（囲んでいたテキストの頭）へ移る。その前が字下げだけなら、行の最初の空白でない文字へ移る。
 // 囲みが見つからなければ、何も変えずに失敗する。消したテキストはレジスターに入れない。
+// タグの囲みでは、消して空白だけになった開始タグの行と終了タグの行を、行ごと消す（FR-491）。
 //
-// req: FR-74, FR-485
+// req: FR-74, FR-485, FR-491
 func actSurroundDelete(auto bool) actionFunc {
 	return func(s *State, cmd editcmd.Command) error {
-		p, err := s.findSurround(cmd, auto)
+		p, err := s.findSurround(cmd, auto, target.TagWhole)
 		if err != nil {
 			return err
 		}
@@ -278,12 +284,12 @@ func actSurroundDelete(auto bool) actionFunc {
 		// アンドゥの後のカーソルは、Vim と同じく変更の始まり（開きの位置）へ戻す。
 		s.markUndoCursor(p.Open.Start)
 		defer s.clearUndoCursor()
-		gone, err := s.replaceSurround(p, surroundText{})
+		gone, err := s.deleteSurround(p, p.DropLines)
 		if err != nil {
 			return err
 		}
-		s.noteSurrounds(nil, []DeletedText{gone.wasOpen, gone.wasClosing})
-		s.setCursorNormal(s.surroundCursor(p.Open.Start))
+		s.noteSurrounds(nil, slices.Concat(gone.open, gone.closing))
+		s.setCursorNormal(s.surroundCursor(s.clampPos(gone.inner.Start)))
 		return nil
 	}
 }
@@ -291,8 +297,9 @@ func actSurroundDelete(auto bool) actionFunc {
 // actSurroundReplace は、sr{前の文字}{後の文字}（FR-75）と、auto が true なら srb{後の文字}（FR-485）である。
 // カーソルを含む、内側から回数番目の前の文字の囲み（srb では最も近い囲み）を、後の文字の囲みに替える。
 // カーソルは、新しい開きの直後（囲んでいるテキストの頭）へ移る。開きが行末にあれば、次の行の最初の空白でない文字へ移る。
+// タグの名前だけを替えたとき（srtt。tagPart）は、名前の直後である。
 //
-// req: FR-75, FR-485
+// req: FR-75, FR-485, FR-491
 func actSurroundReplace(auto bool) actionFunc {
 	return func(s *State, cmd editcmd.Command) error {
 		if len(cmd.Surrounds) == 0 {
@@ -302,14 +309,14 @@ func actSurroundReplace(auto bool) actionFunc {
 		if err := checkSurroundChar(next.Char); err != nil {
 			return err
 		}
-		p, err := s.findSurround(cmd, auto)
+		p, err := s.findSurround(cmd, auto, tagPart(cmd, auto, next))
 		if err != nil {
 			return err
 		}
 		s.openSurround(p)
 		s.markUndoCursor(p.Open.Start)
 		defer s.clearUndoCursor()
-		now, err := s.replaceSurround(p, surroundTextOf(next))
+		now, err := s.replaceSurround(p, surroundTextOf(next, true))
 		if err != nil {
 			return err
 		}
@@ -324,8 +331,11 @@ func actSurroundReplace(auto bool) actionFunc {
 // req: FR-469
 func (s *State) openSurround(p target.SurroundPair) {
 	t := s.folds()
-	t.Reveal(p.Open.Start.Line)
-	t.Reveal(p.Close.Start.Line)
+	for _, r := range []buffer.Range{p.Open, p.Close} {
+		for l := r.Start.Line; l <= r.End.Line; l++ {
+			t.Reveal(l)
+		}
+	}
 }
 
 // replacedSurround は、replaceSurround が替えた囲みである。範囲と位置は、替えた後のテキストのものである。
@@ -358,6 +368,61 @@ func (s *State) replaceSurround(p target.SurroundPair, t surroundText) (replaced
 	r.closing = buffer.Range{Start: to, End: pos(to.Line, to.Byte+len(t.closing))}
 	r.wasOpen, r.wasClosing = DeletedText{At: from, Text: open}, DeletedText{At: to, Text: closing}
 	return r, nil
+}
+
+// deletedSurround は、deleteSurround が消した囲みである。範囲と位置は、消した後のテキストのものである。
+type deletedSurround struct {
+	// inner は、囲んでいたテキストの範囲である。
+	inner buffer.Range
+	// open と closing は、消した文字列である。行ごと消したものは、示す位置が無いので空にする。
+	open, closing []DeletedText
+	// edits は、適用した編集である（replacedSurround.edits と同じ）。
+	edits []buffer.Edit
+}
+
+// deleteSurround は、囲み p の開きと閉じを消す。dropLines なら、消して空白だけになった開きの行と閉じの行を、行ごと消す。
+//
+// req: FR-484, FR-491
+func (s *State) deleteSurround(p target.SurroundPair, dropLines bool) (deletedSurround, error) {
+	gone, err := s.replaceSurround(p, surroundText{})
+	if err != nil {
+		return deletedSurround{}, err
+	}
+	d := deletedSurround{inner: buffer.Range{Start: gone.open.Start, End: gone.closing.Start}, edits: gone.edits}
+	// 閉じの行から先に消す。開きと閉じが同じ行なら、行は 1 つだけである。
+	first, last := d.inner.Start.Line, d.inner.End.Line
+	dropFirst := dropLines && first != last && blank(s.line(first))
+	dropLast := dropLines && blank(s.line(last))
+	drop := func(l int) (buffer.Edit, error) {
+		ed := s.dropLineEdit(l)
+		d.edits = append(d.edits, ed)
+		return ed, s.apply(ed)
+	}
+	if dropLast {
+		if _, err := drop(last); err != nil {
+			return d, err
+		}
+		d.inner.End = d.inner.Start
+		if last > first {
+			d.inner.End = s.lineEnd(last - 1)
+		}
+	} else {
+		d.closing = []DeletedText{gone.wasClosing}
+	}
+	if dropFirst {
+		ed, err := drop(first)
+		if err != nil {
+			return d, err
+		}
+		for i := range d.closing {
+			d.closing[i].At = ShiftPosition(d.closing[i].At, ed)
+		}
+		d.inner.Start.Byte = 0
+		d.inner.End.Line = max(d.inner.End.Line-1, first)
+	} else if !dropLast || first != last {
+		d.open = []DeletedText{gone.wasOpen}
+	}
+	return d, nil
 }
 
 // shiftThrough は、位置 p を、編集の列 edits の後の位置へずらす。
@@ -407,39 +472,14 @@ func opSurroundDeleteEdges(s *State, _ editcmd.Command, rg region, o opOptions) 
 			}
 			break
 		}
-		gone, err := s.replaceSurround(p.SurroundPair, surroundText{})
+		gone, err := s.deleteSurround(p.SurroundPair, p.DropLines || rg.linewise && !p.inline)
 		if err != nil {
 			return err
 		}
 		shift(gone.edits)
-		r = buffer.Range{Start: gone.open.Start, End: gone.closing.Start}
-		// 行ごと消す囲みは、示す位置が無いので並びに入れない。閉じの行から先に消す。開きと閉じが同じ行なら、行は 1 つだけである。
-		first, last := r.Start.Line, r.End.Line
-		dropFirst := rg.linewise && !p.inline && first != last && blank(s.line(first))
-		dropLast := rg.linewise && !p.inline && blank(s.line(last))
-		if dropLast {
-			ed := s.dropLineEdit(last)
-			if err := s.apply(ed); err != nil {
-				return err
-			}
-			shift([]buffer.Edit{ed})
-			r.End = r.Start
-			if last > first {
-				r.End = s.lineEnd(last - 1)
-			}
-		} else {
-			closings = append(closings, gone.wasClosing)
-		}
-		if dropFirst {
-			ed := s.dropLineEdit(first)
-			if err := s.apply(ed); err != nil {
-				return err
-			}
-			shift([]buffer.Edit{ed})
-			r.Start.Byte = 0
-			r.End.Line = max(r.End.Line-1, first)
-		} else if !dropLast || first != last {
-			opens = append(opens, gone.wasOpen)
+		opens, closings, r = append(opens, gone.open...), append(closings, gone.closing...), gone.inner
+		if len(gone.open) == 0 {
+			at.Byte = 0 // 選択の始まりの行を、行ごと消した
 		}
 	}
 	// 同じ位置で消した閉じは、内側のものが先に並んでいた。
@@ -484,7 +524,11 @@ func opSurroundReplaceEdges(s *State, cmd editcmd.Command, rg region, _ opOption
 			}
 			break
 		}
-		now, err := s.replaceSurround(p.SurroundPair, surroundTextOf(sp))
+		pair := p.SurroundPair
+		if p.name != nil && sp.Char == 't' {
+			pair = *p.name // タグの名前だけを替える（tagPart と同じ）
+		}
+		now, err := s.replaceSurround(pair, surroundTextOf(sp, true))
 		if err != nil {
 			return err
 		}
@@ -495,7 +539,9 @@ func opSurroundReplaceEdges(s *State, cmd editcmd.Command, rg region, _ opOption
 		}
 		all = append(all, now.open, now.closing)
 		at = s.afterOpen(now.open.End)
-		r = s.withoutLastBreak(buffer.Range{Start: at, End: now.closing.Start}, 0)
+		// 次の囲みは、囲みの中から探す。名前だけを替えたタグでも、中は開始タグの > の後から終了タグの < の前までである。
+		inner := buffer.Range{Start: shiftThrough(p.Open.End, now.edits), End: shiftThrough(p.Close.Start, now.edits)}
+		r = s.withoutLastBreak(buffer.Range{Start: s.afterOpen(inner.Start), End: inner.End}, 0)
 	}
 	s.noteSurrounds(all, nil)
 	s.setCursorNormal(s.surroundCursor(at))
@@ -503,9 +549,11 @@ func opSurroundReplaceEdges(s *State, cmd editcmd.Command, rg region, _ opOption
 }
 
 // edgeSurround は、範囲の両端にある囲みである。inline は、引用符の囲みか（surroundText.inline と同じ）である。
+// name は、タグの囲みなら、開始タグと終了タグの名前だけの範囲である。
 type edgeSurround struct {
 	target.SurroundPair
 	inline bool
+	name   *target.SurroundPair
 }
 
 // matchEdges は、範囲 r の両端にある囲みを返す。両端がどちらも囲みでなく、どちらかが空白なら、両端の空白を飛ばしてもう一度確かめる
@@ -529,8 +577,12 @@ func (s *State) matchEdges(r buffer.Range, linewise bool) (edgeSurround, bool) {
 }
 
 // edgePair は、範囲 r の始まりと終わりがちょうど囲みになっていれば、その囲みを返す。
-// 囲みは、関数の呼び出し、(…)、[…]、{…}、<…>、引用符、空白の続き、同じ文字の組の順に確かめる（vim-sandwich の既定のレシピの順）。
+// 囲みは、関数の呼び出し、タグ、(…)、[…]、{…}、<…>、引用符、空白の続き、同じ文字の組の順に確かめる（vim-sandwich の既定のレシピの順）。
 // 括弧は、両端の文字だけを見て、対応しているかは確かめない（vim-sandwich と同じ）。
+// ただし、両端が別々のタグ（<p>a</p><p>b</p>）なら、その < と > を <…> とみなさない。vim-sandwich は p>a</p><p>b</p にするが、
+// どちらのタグも壊れるので合わせていない。
+//
+// req: FR-484, FR-491
 func (s *State) edgePair(r buffer.Range, linewise bool) (edgeSurround, bool) {
 	if !r.Start.Less(r.End) {
 		return edgeSurround{}, false
@@ -541,14 +593,19 @@ func (s *State) edgePair(r buffer.Range, linewise bool) (edgeSurround, bool) {
 			Open:  buffer.Range{Start: r.Start, End: pos(r.Start.Line, r.Start.Byte+open)},
 			Close: buffer.Range{Start: pos(r.End.Line, r.End.Byte-closing), End: r.End},
 		}
-		return edgeSurround{p, inline}, p.Close.Start.Byte >= 0 && !p.Close.Start.Less(p.Open.End)
+		return edgeSurround{SurroundPair: p, inline: inline}, p.Close.Start.Byte >= 0 && !p.Close.Start.Less(p.Open.End)
 	}
 	if n, ok := s.callEdge(r); ok {
 		return pair(n, 1, false)
 	}
+	if strings.HasPrefix(first, "<") {
+		if whole, name, ok := target.TagSurroundAt(s.buf, r); ok {
+			return edgeSurround{SurroundPair: whole, name: &name}, true
+		}
+	}
 	for _, c := range "([{<\"'`" {
-		t := surroundTextOf(editcmd.Surround{Char: c})
-		if strings.HasPrefix(first, t.open) && strings.HasSuffix(last, t.closing) {
+		t := surroundTextOf(editcmd.Surround{Char: c}, false)
+		if strings.HasPrefix(first, t.open) && strings.HasSuffix(last, t.closing) && (c != '<' || !target.TagsAtEdges(s.buf, r)) {
 			return pair(len(t.open), len(t.closing), t.inline)
 		}
 	}
@@ -568,7 +625,7 @@ func (s *State) edgePair(r buffer.Range, linewise bool) (edgeSurround, bool) {
 // callEdge は、範囲 r がちょうど関数の呼び出し 1 つ（名前から対応する ) まで）なら、名前と ( の長さを返す。
 // 引数の無い呼び出しは、vim-sandwich と同じく囲みとして扱わない。
 func (s *State) callEdge(r buffer.Range) (int, bool) {
-	p, ok := target.FindSurround(s.buf, r.Start, editcmd.Surround{Char: 'f'}, 1)
+	p, ok := target.FindSurround(s.buf, r.Start, editcmd.Surround{Char: 'f'}, target.TagWhole, 1)
 	if !ok || p.Outer() != r || p.Open.End == p.Close.Start {
 		return 0, false
 	}

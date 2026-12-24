@@ -169,8 +169,8 @@ var (
 		{keys: "aB", id: "a-brace", desc: "{…} の全体"},
 		// 囲み（vim-sandwich の ib、ab、is、as。FR-486、基本設計 4.8）。
 		// req: FR-486
-		{keys: "ib", id: "inner-surround-auto", desc: "最も近い囲み（括弧か引用符）の中"},
-		{keys: "ab", id: "a-surround-auto", desc: "最も近い囲み（括弧か引用符）の全体"},
+		{keys: "ib", id: "inner-surround-auto", desc: "最も近い囲み（括弧、引用符、タグ）の中"},
+		{keys: "ab", id: "a-surround-auto", desc: "最も近い囲み（括弧、引用符、タグ）の全体"},
 		{keys: "is", id: "inner-surround", surrounds: 1, desc: "{文字} の囲みの中"},
 		{keys: "as", id: "a-surround", surrounds: 1, desc: "{文字} の囲みの全体"},
 		{keys: "ip", id: "inner-paragraph", desc: "段落"},
