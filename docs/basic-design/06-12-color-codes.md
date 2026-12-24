@@ -2,15 +2,16 @@
 
 ### 6.12 色コードの着色
 
-色コードの着色の拡張機能（`cmd/vi-imitation-ext-colorizer`。ID は `colorizer`）は、バッファの本文の色コードの範囲を、その色で塗る（FR-260〜FR-262、#388）。
+色コードの着色の拡張機能（`cmd/vi-imitation-ext-colorizer`、ID は `colorizer`）は、バッファの本文の色コードの範囲を、その色で塗る（FR-260〜FR-262、#388）。
 このリポジトリのオーナーが日常で使う Neovim の設定（以下、オーナーの nvim）にある、nvim-colorizer.lua の機能に当たる。
 比べた nvim-colorizer.lua は、catgoose/nvim-colorizer.lua の、`~/.config/nvim/lazy-lock.json` にあるコミット `72a05f62c52241bc7441c820eb53946f92b2e6a4` である。
-色は、範囲に直に付ける色（`ext.Decoration.Attr`。基本設計 6.1「範囲に直に付ける色」、#368）で付け、色の種類の名前は付けない。
+色は、範囲に直に付ける色（`ext.Decoration.Attr`、基本設計 6.1「範囲に直に付ける色」、#368）で付け、色の種類の名前は付けない。
 
 **起動と対象のファイルの種類**
 
 拡張機能のプロセスは、設定 `extensions.settings.colorizer.fileTypes` に書いたファイルの種類のバッファを開いたときに起動する。
-宣言ファイルの起動の契機は、`settingsFileType`（設定に書いたファイルの種類で起動する契機。基本設計 6.7「宣言ファイルと設定に足す項目」）の `/fileTypes` だけである。
+宣言ファイルの起動の契機は、`settingsFileType` の `/fileTypes` だけである。
+`settingsFileType` は、設定に書いたファイルの種類で拡張機能を起動する契機である（基本設計 6.7「宣言ファイルと設定に足す項目」）。
 `fileTypes` に何も書かなければ起動しない。
 nvim-colorizer.lua の既定は、すべてのファイルの種類である。
 同じにしなかったのは、オーナーの nvim の設定が、大きなファイルでも動くのを避けて種類を絞っているためである（#388）。
@@ -152,7 +153,7 @@ nvim-colorizer.lua は、見えている行だけを数える。
 
 数える処理を分けたのは、ping の応答を遅らせないためである（`.claude/skills/dev-cycle/worker.md`「層と並行処理」）。
 メッセージを処理する goroutine の上で数えると、1 行が 20 MB の minified の JS では、1 文字打つたびに 190 ms ほどかかった（2026-11-22 に測定）。
-同じ JS に 30 文字を打つと、ping の応答が期限（2 秒。基本設計 5.2「拡張機能の状態」）を超え、拡張機能が強制終了された。
+同じ JS に 30 文字を打つと、ping の応答が期限（2 秒、基本設計 5.2「拡張機能の状態」）を超え、拡張機能が強制終了された。
 
 **長い行**
 
@@ -169,7 +170,7 @@ nvim-colorizer.lua は、見えている行だけを数える。
 
 **構文の色との重なり**
 
-色コードの範囲は、重ねる順（`decoration/set` の `priority`。FR-352、#398）に 150 を付けて送る（`colorPriority`。FR-353）。
+色コードの範囲は、重ねる順（`decoration/set` の `priority`、FR-352、#398）に 150 を付けて送る（`colorPriority`、FR-353）。
 tree-sitter の色は既定の 100 なので、色コードの範囲が上に重なる（基本設計 5.3「範囲の色を重ねる順」）。
 既定の塗り方では、色コードの文字は、`colorizer` の付けた黒か白になる。
 
@@ -190,7 +191,7 @@ nvim-colorizer.lua は、extmark の priority の既定に `vim.hl.priorities.di
 行ごとに持つのは、範囲のスライス、手がかりのポインター、印（1 行あたり 40 バイトほど）と、行の並びのポインター（8 バイト）である。
 数える行の文字列は、`ext/server` の複製と共有し、コピーしない。
 
-`initialize` の `apiVersion` が 0.19.0（直の色を足したバージョン。基本設計 5.3「メッセージ」）より古い本体には、一覧を送らない。
+`initialize` の `apiVersion` が 0.19.0（直の色を足したバージョン、基本設計 5.3「メッセージ」）より古い本体には、一覧を送らない。
 対象のバッファを初めて開いたときに、`message/show` で 1 回だけ知らせる。
 
 設定に無い項目、`mode` の綴りの誤り、`#rrggbb` でない文字の色があると、`initialize` を誤りで断る。
@@ -198,7 +199,7 @@ nvim-colorizer.lua は、extmark の priority の既定に `vim.hl.priorities.di
 
 **応答の時間の計測**
 
-2026-11-22 に、手元の 1 台（16 スレッド、Go 1.27.4。load average は 0.9〜2.2）で、`cmd/vi-imitation-ext-colorizer` の `BenchmarkChange` を 200 回ずつ 3 組測った。
+2026-11-22 に、手元の 1 台（16 スレッド、Go 1.27.4、load average は 0.9〜2.2）で、`cmd/vi-imitation-ext-colorizer` の `BenchmarkChange` を 200 回ずつ 3 組測った。
 バッファは、10 行に 1 行が 2 つの色コードを持つ CSS で、中ほどの行の先頭に 1 文字を入れる。
 2 つの色コードは、64 色を使い回す `#rrggbb` と、色の名前 `white` である。
 値は、3 組の幅である。

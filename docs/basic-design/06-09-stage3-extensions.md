@@ -19,7 +19,7 @@
 | 拡張機能 | 使う取り決め |
 |---|---|
 | git 連携 | `buffer/create`、`buffer/dispose`、`diff/start`、`editor/state`、`editor/open`、`popup/open`、`popup/show`、`input/change`、`view/update`、`view/select`、`view/close` |
-| markdown の描画 | バッファの同期、`decoration/set`（本体の色の名前。古い本体では直の色。#548）、`virtualText/set`（overlay と inline）、`window/change`、`command/execute` |
+| markdown の描画 | バッファの同期、`decoration/set`（本体の色の名前か、古い本体では直の色、#548）、`virtualText/set`（overlay と inline）、`window/change`、`command/execute` |
 | ツリー型のファイラ | `pane/open`（`placement`、`closeOnSelect`）、`view/update`、`view/select`、`view/expand`、`view/key`、`view/tabChange`、`editor/state`、`editor/open` |
 | メモリの使用量 | `contributes.statusline`、`statusline/set`、`command/execute`、`popup/open`、`message/show` |
 | ファジーファインダー | `popup/open`、`input/change`、`view/update`、`view/select`、`editor/list` |
@@ -88,7 +88,7 @@ diffview.nvim の動作は、オーナーの nvim に入っている diffview.nv
 オーナーの nvim では、`<leader>gv` が引数なしの `:DiffviewOpen`（作業ツリーの変更）を開閉する。
 このため、作業ツリーの変更を `<Leader>gv` にした。
 ブランチ全体の差分は、「単位を大きくしたもの」（FR-144）として `<Leader>gV` にした。
-`<leader>gb` は、オーナーの nvim では gitsigns の blame なので、カーソル行の blame（`git.blameLine`。FR-441、#705）に割り当てた。
+`<leader>gb` は、オーナーの nvim では gitsigns の blame なので、カーソル行の blame（`git.blameLine`、FR-441、#705）に割り当てた。
 ほかの比べる元は、キーマップの `args`（`"<Leader>gm": { "command": "git.changes", "args": "origin/develop..." }`）で割り当てる。
 
 比べる元は、次のとおりに書く。
@@ -159,7 +159,7 @@ git の子プロセスの環境は、`git.diffHead` と同じく `GIT_DIR` な�
 一致した文字には、`finder.match` の色を付ける。
 
 送る項目は 300 件までで、見出しに `git の差分 <比べる元>  <一致した数>/<候補の数>` を出す。
-項目には、作業ツリーの側のファイル（アイコン。FR-152）を付ける。
+項目には、アイコンのために、作業ツリーの側のファイルを付ける（FR-152）。
 作業ツリーにあるファイルには、プレビュー（FR-149）も付ける。
 差分が無ければ、開かずに「<比べる元> との差分はありません」と知らせる。
 
@@ -200,7 +200,8 @@ diffview.nvim が、1 つの画面で見比べるファイルを替えるのに�
 ファイルはそのペインに開き、その左に新しい比べる元のファイルの内容が開く（`TestChangesLastClientInTmux`）。
 
 tmux は、閉じたペインの幅を左隣のペインへ渡す。
-ファイルのペインの左に別のペインがあると、比べる元のペインを閉じて開き直すたびに、ファイルのペインが狭くなる（tmux 3.4 で確認。herdr 0.9.0 では狭くならない）。
+ファイルのペインの左に別のペインがあると、比べる元のペインを閉じて開き直すたびに、ファイルのペインが狭くなる（tmux 3.4 で確認）。
+herdr 0.9.0 では狭くならない。
 `internal/mux` の tmux 用の実装は、左に開く前に左隣のペインの幅を戻して、これを防ぐ（基本設計 1.3「端末多重化ソフトの操作」、#439）。
 
 **git 連携: 差分の一覧が使えないときと、goroutine**
@@ -689,7 +690,7 @@ fzf-lua の `<C-p>` は、既定のキーにしない。
 
 - 本体の既定のキー、よく使うキーの組み合わせ、読み込んだ拡張機能の宣言ファイルのキー（`keys`）
 - コマンドの一覧の名前に `:` を付けたもの
-- 設定の表（基本設計 7.3「設定の表と実行中の変更」）の名前と、設定ファイルの最上位の項目の名前（`config.TopLevelNames`。`colorscheme`、`leader` など）
+- 設定の表（基本設計 7.3「設定の表と実行中の変更」）の名前と、設定ファイルの最上位の項目の名前（`config.TopLevelNames` が返す `colorscheme`、`leader` など）
 - 操作の ID（基本設計 7「設定」の `keymap`）
 - 読み込んだ拡張機能のオペレーター、モーション、テキストオブジェクトの ID
 - `docs/usage.md` の節の名前

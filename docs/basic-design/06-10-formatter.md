@@ -2,7 +2,7 @@
 
 ### 6.10 整形ツール
 
-整形ツールの拡張機能（`cmd/vi-imitation-ext-formatter`。ID は `formatter`）は、外部の整形ツール（biome、ruff、stylua、shfmt など）でバッファを整形する（FR-175、FR-176、#339）。
+整形ツールの拡張機能（`cmd/vi-imitation-ext-formatter`、ID は `formatter`）は、外部の整形ツール（biome、ruff、stylua、shfmt など）でバッファを整形する（FR-175、FR-176、#339）。
 整形は、保存の流れの `buffer/willSave`（基本設計 6.7「保存の流れ」）と、本体の操作 `format` で行う。
 整形を本体でなく拡張機能が行うことは、#317 で決めた。
 
@@ -15,7 +15,8 @@ ID は、本体の操作の名前 `format` と分けた。
 **宣言ファイル**
 
 宣言ファイルは、`saveHook` を true にし、`provides` に `format` を書く。
-起動の契機は、`settingsFileType`（設定に書いたファイルの種類で起動する契機。基本設計 6.7「宣言ファイルと設定に足す項目」）の `/formatters/*/fileTypes` だけである。
+起動の契機は、`settingsFileType` の `/formatters/*/fileTypes` だけである。
+`settingsFileType` は、設定に書いたファイルの種類で拡張機能を起動する契機である（基本設計 6.7「宣言ファイルと設定に足す項目」）。
 このため、設定に書いたファイルの種類のバッファを開いたときに起動する。
 
 **設定**
@@ -74,7 +75,8 @@ Git の作業ツリーの外では、ファイルシステムの根までたど�
 この拡張機能は、`localBinDirs` の各ディレクトリに実行ファイルがあるかだけを調べる。
 `venv/bin` は、`localBinDirs` に書けば探す場所に入る。
 
-上へたどる処理（`findUp`）は、止める位置（`stop`。Git の根なら `isGitRoot`）を受け取る。
+上へたどる処理（`findUp`）は、止める位置を `stop` で受け取る。
+Git の根で止めるときは、`isGitRoot` を渡す。
 整形ツールの設定ファイル（`biome.json`、`pyproject.toml`）を探す処理（基本設計 6.10「整形ツールの設定からのインデント」）も、同じ `findUp` を使う。
 
 **編集の作り方**
@@ -131,7 +133,7 @@ LSP の拡張機能も、言語サーバーを同じスレッドの扱いで起�
 `buffer/willSave` を受けると、ファイルの種類に合う整形ツールが無いか、`formatOnSave` が false なら、すぐ編集無しを応答する。
 合う整形ツールがあれば、別の goroutine で実行する。
 メッセージを処理する goroutine の上で待つと、ping の応答が遅れて、本体に強制終了されるためである（`.claude/skills/dev-cycle/worker.md`「層と並行処理」）。
-本体の期限（`extensions.willSaveTimeoutMs`。FR-177）を超えて `$/cancel` が届いたら、整形ツールを止めて、取り消しを応答する。
+本体の期限（`extensions.willSaveTimeoutMs`、FR-177）を超えて `$/cancel` が届いたら、整形ツールを止めて、取り消しを応答する。
 
 **操作 `format`**
 
@@ -197,7 +199,7 @@ LSP の拡張機能も、宣言ファイルに `format` と `saveHook` を書い
 
 どの整形ツールかは、次の順に調べて決める（`toolKind`）。
 
-1. 名前（`name`。省けば `command` のファイル名）
+1. `name`。省けば `command` のファイル名を使う
 2. `command` のファイル名
 3. `command` が `npx`、`pnpx`、`bunx`、`uvx`、`pnpm`、`yarn`、`bun`、`uv`、`pipx` なら、`args` の最初の整形ツールの名前
 
