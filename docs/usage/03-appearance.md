@@ -42,7 +42,10 @@
 同梱の配色は `iceberg`（[iceberg.vim](https://github.com/cocopon/iceberg.vim) の暗い背景の色）だけである。
 色の値と、値ごとの出典は、`internal/config/colors/iceberg.jsonc` にある。
 同梱の iceberg の色は、iceberg.vim の配色そのもの（`colors/iceberg.vim`）から取っている。
-ただし、`inlayHint` は iceberg.vim に無い色で、`markdown.` で始まる名前は render-markdown.nvim が iceberg.vim の上で描く色である。
+ただし、`inlayHint` は iceberg.vim に無い色である。
+`markdown.` で始まる名前の色は、`markdown.code.language` と `markdown.strikethrough` を除き、render-markdown.nvim が iceberg.vim の上で描く色から取っている。
+`markdown.code.language` は、render-markdown.nvim が言語ごとの色で描くのと違い、文字を iceberg.vim の本文（Normal）の文字の色に、背景を `markdown.code` と同じ色にしている。
+`markdown.strikethrough` は、nvim が打ち消し線を引くのと違い、iceberg.vim のコメント（Comment）の文字の色にしている。
 
 `colors/iceberg.vim` に対応するハイライトグループが無い名前の一部は、同梱の iceberg に書いていないので、本体の既定の色になる。
 `message.info`、`popup.border`、`statusline.` で始まる部品の色、`sign.executionPoint`、`sign.breakpoint`、`sign.breakpointUnverified` などがこれに当たる。
@@ -282,7 +285,7 @@ Vim の `:colorscheme` に当たるコマンドは無いので、配色を変え
 キー、コマンド、レジスター、行の一覧には、アイコンを付けない。
 
 既定の表には、本体が判定できる種類の全部と、`fileTypes` で足すことの多い種類（`html`、`dockerfile` など）がある。
-文字と色は、nvim-web-devicons（ディレクトリは neo-tree.nvim）と同じである。
+文字と色は、nvim-web-devicons（ディレクトリは neo-tree.nvim）から取っている。
 値と出典は `internal/ui/icons_default.go` にある。
 
 `icons` の `show` のほかの項目で、表のアイコンを名前ごとに書き換えられる。
