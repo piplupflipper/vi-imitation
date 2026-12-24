@@ -9,7 +9,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/snippet"
 )
 
-// スニペット（internal/editor の snippet.go。FR-494、FR-495。基本設計 6.3 の 2/2 の「#820 のスニペット」）が、インサートモードの入力に、
+// スニペット（internal/editor の snippet.go。FR-494、FR-495。基本設計 6.3 の 2/2 の「スニペット」）が、インサートモードの入力に、
 // 本文と入力位置の移動を足すための口である。
 //
 // どちらも、今の入力（insertState.text）の続きとして、ModVerbatim のキーと同じ意味の入力の記録（editcmd.InsertInput）で行う。

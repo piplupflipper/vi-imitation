@@ -14,7 +14,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
-// 切り替えの部品（ext.ViewSwitcher。基本設計 1.4 の「#399 の切り替えの部品と書き足し」の「切り替えの部品」。FR-269〜FR-271、FR-301）。
+// 切り替えの部品（ext.ViewSwitcher。基本設計 1.4 の「切り替えの部品、書き足し、入力の行」の「切り替えの部品」。FR-269〜FR-271、FR-301）。
 //
 // # 子ごとの中身
 //

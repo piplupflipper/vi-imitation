@@ -10,7 +10,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
 )
 
-// タブを新しいペインへ切り出す（:tab.split [right|down|left]。FR-410。基本設計 4.4 のタブとバッファ）。
+// タブを新しいペインへ切り出す（:tab.split [right|down|left]。FR-410。基本設計 4.4 の「client ごとのタブとバッファ」）。
 //
 // いまの client のペインを端末多重化ソフトの層（Config.SplitPane）で分割し、そこでファイルを渡さずに新しい編集の client を起動する。
 // 新しい client は、拡張機能の diff/start の版のペインと同じく、環境変数 EnvSplit の印を Hello で知らせる（diffstart.go）。

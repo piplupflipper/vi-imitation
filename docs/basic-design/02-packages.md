@@ -104,14 +104,14 @@ tree-sitter の拡張機能の main パッケージにあった、利用者の�
 |---|---|---|
 | `internal/tsparser` | tree-sitter のパーサの取得（`extmgr.Checkout`）、C コンパイラでのビルド、`dlopen` での読み込み、取得したコミットのロックファイル、置き場所の flock、進み具合の知らせ | 置き場所とロックファイルのパスの決め方、設定の読み方、読み込んだ文法の使い方（拡張機能が `Env` と `Preparer.Load` で渡す） |
 
-#671 の書き起こしで、次のパッケージを機能の層（`internal/command`、`internal/ui` と同じ層）に足すことにした（6.3 の 2/2 の「#671 のインサートモードの補完」の「部品と層」。実装は後の issue）。
+#671 の書き起こしで、次のパッケージを機能の層（`internal/command`、`internal/ui` と同じ層）に足すことにした（6.3 の 2/2 の「インサートモードの補完」の「補完の処理の分担」。実装は後の issue）。
 `ext` と `internal/editcmd` だけを import し、同じ層の `internal/command` と `internal/ui` は import しない。`internal/editor` が使う。
 
 | パッケージ（仮） | 責務 | 持たないもの |
 |---|---|---|
 | `internal/complete` | 1 行の中身とカーソルの上で働く補完の状態と規則（問い合わせるか閉じるかの判定、答えの当て方と捨て方、絞り込み、選んだ候補を保つこと、キーの振り分け、候補を入れるキーの列と記録する列）。インサートモードの補完（FR-420）と `console` の部品の入力の行の補完（FR-297）が共有する | 問い合わせの送り方（`internal/exthost`）、キーの解釈とマクロの記録（`internal/command`）、描画（`internal/ui`）、照合の関数（`ext.MatchCompletion`） |
 
-#820 で、次のパッケージを土台の層に足した（6.3 の 2/2 の「#820 のスニペット」）。他のパッケージを import しない。図 2 にはまだ描いていない。
+#820 で、次のパッケージを土台の層に足した（6.3 の 2/2 の「スニペット」）。他のパッケージを import しない。図 2 にはまだ描いていない。
 本文の書式を `internal/config`（JSON ファイルの検査）と `internal/command`（字下げ）と `internal/editor`（挿入）が使うために、土台の層に置いた。
 
 | パッケージ | 責務 | 持たないもの |

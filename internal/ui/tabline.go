@@ -2,7 +2,7 @@ package ui
 
 import "slices"
 
-// Tab は、タブの行に出すタブ 1 つである（FR-62。基本設計 4.4 の段階 3 のタブとバッファ）。
+// Tab は、タブの行に出すタブ 1 つである（FR-62。基本設計 4.4 の「client ごとのタブとバッファ」）。
 type Tab struct {
 	// Name は、タブに出すバッファの名前である。空なら "[No Name]" と出す。
 	Name string

@@ -2,7 +2,7 @@
 
 #### 隠した範囲
 
-#523 で、拡張機能がバッファの範囲を画面に出さないようにする `conceal/set`（5.3 の「#523 の隠した範囲」）を足した（`internal/ui` の `conceal.go`、`internal/editor` の `conceal.go`、`internal/command` の `conceal.go`。FR-367〜FR-373）。
+#523 で、拡張機能がバッファの範囲を画面に出さないようにする `conceal/set`（5.3 の「範囲を隠す通知」）を足した（`internal/ui` の `conceal.go`、`internal/editor` の `conceal.go`、`internal/command` の `conceal.go`。FR-367〜FR-373）。
 Neovim 0.12.5 の extmark の `conceal` に `""` を付け、`conceallevel` を 3、`concealcursor` を `nvic` にしたときの見え方に当たる。
 オーナーの nvim の render-markdown.nvim は、描画している間この組み合わせにする（`~/.config/nvim/lua/plugins/render-markdown.lua`）。
 2026-12-03 に、`nvim --clean` に extmark の conceal を置いて、tmux の 20 列の画面と、`--headless` のカーソルの位置で確かめた。
@@ -38,7 +38,7 @@ Neovim 0.12.5 の extmark の `conceal` に `""` を付け、`conceallevel` を 
 
 #### インサートモードの窓で描かない一覧
 
-#528 で、拡張機能が範囲の色、仮想テキスト、隠した範囲の一覧ごとに、インサートモードの窓では描かないと指定できるようにした（`hideModes`。5.3 の「#528 のインサートモードの窓で描かない一覧」。`internal/editor` の `hidemode.go`。FR-382）。
+#528 で、拡張機能が範囲の色、仮想テキスト、隠した範囲の一覧ごとに、インサートモードの窓では描かないと指定できるようにした（`hideModes`。5.3 の「インサートモードの窓で描かない一覧の指定」。`internal/editor` の `hidemode.go`。FR-382）。
 オーナーの nvim の render-markdown.nvim（`render_modes` が既定の `{ "n", "c", "t" }`）が、インサートモードの間だけ素の Markdown を見せるのに当たる。
 前は markdown の描画の拡張機能が、窓の変化の知らせ（150 ms ごとに間引く。6.7）でインサートモードを知ってから一覧を空にしていたので、インサートモードに入った直後の約 120 ms は記号を隠したまま打った文字が描かれ、素に戻るときに本文が右へずれた（6.13 の「インサートモードに入った直後」）。
 
@@ -68,9 +68,9 @@ Neovim 0.12.5 の extmark の `conceal` に `""` を付け、`conceallevel` を 
 画面のカーソルは後ろの見える文字のセル（無ければ行末）に描き、`a` はその文字の後ろ、`i` は前、`x` はその文字に働く。
 行末で `**bold**` を打って `<Esc>` を押し、`a` で続きを打つと、間に `zz` や `:w` を挟んでも強調の後ろに入る（PR #534 のレビューが確かめた手順と同じ結果。`TestHideInInsertCursor`）。
 
-#### 見出しの帯（FR-245〜FR-248）
+#### 見出しの帯
 
-#380 で、tree-sitter の拡張機能が、カーソルを含む関数やクラスの見出しを、窓の上端の帯（6.7 の「窓の上端の帯」）に出すようにした（`cmd/vi-imitation-ext-treesitter` の `sticky.go`）。
+#380 で、tree-sitter の拡張機能が、カーソルを含む関数やクラスの見出しを、窓の上端の帯（6.7 の「窓の上端の帯」）に出すようにした（`cmd/vi-imitation-ext-treesitter` の `sticky.go`。FR-245〜FR-248）。
 オーナーの nvim の nvim-treesitter-context（コミット 8decd73460d26ef0a0befb745d022dd1fc2c38b8。オーナーの設定は `max_lines = 4`、`multiline_threshold = 1`）に当たる。
 宣言ファイルの `windowEvents` を true にして `window/change` を受け取り、`band/set` で帯を置く。
 表に無い点は、どれも仮である。
@@ -93,9 +93,9 @@ Neovim 0.12.5 の extmark の `conceal` に `""` を付け、`conceallevel` を 
 nvim-treesitter-context の、次の設定に当たるものは持たない。
 `mode = 'topline'`（窓の最初の行で見出しを決める）、`separator`（帯の下の区切りの行。本体の `band.bottom` の色で代わりにできる）、`min_window_height`（低い窓で出さない。本体がカーソルの行を隠さないように削る）、`trim_scope`（いつも既定の `outer` で削る）、`line_numbers`（本体の行番号の列の設定に従う）、`zindex`（本体の重なりの順で決まる。6.7）、`on_attach` である。
 
-#### ブロックの範囲の罫線（FR-265〜FR-268）
+#### ブロックの範囲の罫線
 
-#389 で、tree-sitter の拡張機能が、カーソルを含む構文のまとまりの範囲を、行頭の字下げの上に重ねる罫線で示すようにした（`cmd/vi-imitation-ext-treesitter` の `chunk.go`）。
+#389 で、tree-sitter の拡張機能が、カーソルを含む構文のまとまりの範囲を、行頭の字下げの上に重ねる罫線で示すようにした（`cmd/vi-imitation-ext-treesitter` の `chunk.go`。FR-265〜FR-268）。
 オーナーの nvim の hlchunk.nvim（コミット 4ddc056e4ca45f1c7dc6aa21935df710b263b1aa）の `chunk` に当たる。
 2026-11-22 に、hlchunk.nvim の `lua/hlchunk/mods/chunk/init.lua`、`lua/hlchunk/utils/chunkHelper.lua`、`loopTask.lua`、`timer.lua` を読み、Neovim 0.12.5（`--clean` に hlchunk.nvim だけを足したもの）で C のファイルを tmux の上で動かした画面と比べて決めた。
 `window/change`（6.7 の「窓の変化の知らせ」）を受け取り、`virtualText/set` の `overlay`（この節の「仮想テキスト」）で描く。
@@ -137,9 +137,9 @@ hlchunk.nvim の、次の設定と振る舞いに当たるものは持たない�
 まとまりの行の行番号の列の色（hlchunk.nvim の `line_num`。FR-268）は、#389 では拡張機能が行番号の列に色を付ける口が無かったので作らず、#397 で `gutter/set`（FR-347）を足して作った（表の「行番号の列」の行）。
 hlchunk.nvim は、カーソルが動くたびに（`delay` を待たずに）、まとまりの始まりの行から終わりの行までの extmark の `number_hl_group` で色を付ける（`lua/hlchunk/mods/line_num/init.lua`）。
 
-#### 折りたためる範囲（FR-470）
+#### 折りたためる範囲
 
-#766 で、tree-sitter の拡張機能が、文書の全体の 2 行以上の構文のまとまりを、折りたためる範囲として `fold/set`（5.3 の「#763 の折りたためる範囲」）で本体に渡すようにした（`cmd/vi-imitation-ext-treesitter` の `fold.go`）。
+#766 で、tree-sitter の拡張機能が、文書の全体の 2 行以上の構文のまとまりを、折りたためる範囲として `fold/set`（5.3 の「折りたためる範囲を渡す通知」）で本体に渡すようにした（`cmd/vi-imitation-ext-treesitter` の `fold.go`。FR-470）。
 開閉の状態は本体が持ち（6.7 の「折りたたみ」）、拡張機能は知らない。
 折りたたみの相談の索引は #762 である。
 
@@ -209,9 +209,9 @@ hlchunk.nvim は、カーソルが動くたびに（`delay` を待たずに）�
 帯の行数は、本体が、カーソルの画面の行までに切る（6.7 の「窓の上端の帯」）ので、閉じた範囲があってもカーソルの行を隠さない。
 罫線のセルは、見えている行の範囲（`Top` から `Bottom`）に隠れた行も含めて作り、本体は隠れた行のセルを描かない。
 
-#### 利用者の設定に並べたパーサ（FR-142）
+#### 利用者の設定に並べたパーサ
 
-同梱する言語は Go と JSON だけで、文法を cgo で一緒にコンパイルし、版は `go.mod` で固定する。
+同梱する言語は Go と JSON だけで、文法を cgo で一緒にコンパイルし、版は `go.mod` で固定する（FR-142）。
 ほかの言語は、利用者が設定に並べたパーサ（文法）を、そのファイルの種類のバッファを初めて開いたときに git で取得し、利用者の手元の C コンパイラで共有ライブラリ（`.so`）にビルドし、`dlopen` で読み込む（2026-11-20 のオーナーの裁定、#277）。
 どの言語のパーサを、どの版で取得するかは、利用者の設定とロックファイルが持ち、このリポジトリは持たない。
 拡張機能は言語の名前で処理を分けない。

@@ -64,7 +64,7 @@ cgo を使う tree-sitter の拡張機能は、glibc に動的にリンクする
 markdown の描画の拡張機能（6.13）も、文法を利用者の手元でビルドして `dlopen` で読む（2026-12-04 のオーナーの裁定。#521）ので、tree-sitter の拡張機能と同じく `CGO_EXTENSIONS` に入れ、glibc に動的にリンクする。
 `make build-check`、`make dist-check`、`make dist-smoke` は、この拡張機能を tree-sitter の拡張機能と同じに扱う（`make dist-smoke` は、古い glibc と musl のイメージで起動しなくても失敗にしない）。
 配布物には、静的にリンクするサードパーティのライセンスの文面を `licenses/` に同梱する。
-本体にデータを写したもの（既定のアイコンの表の出どころの nvim-web-devicons と neo-tree.nvim。1.4 の「#295 のアイコン」）の文面も、`internal/ui/licenses/` から同じ `licenses/` に写す（Makefile の `DIST_DATA_LICENSES`）。
+本体にデータを写したもの（既定のアイコンの表の出どころの nvim-web-devicons と neo-tree.nvim。1.4 の「項目のアイコン」）の文面も、`internal/ui/licenses/` から同じ `licenses/` に写す（Makefile の `DIST_DATA_LICENSES`）。
 配布物は glibc を含まないので、glibc の文面は同梱しない。
 理由と結果は [measurements/nfr-dist.md](../measurements/nfr-dist.md) に書く。
 

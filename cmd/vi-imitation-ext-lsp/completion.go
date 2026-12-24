@@ -18,7 +18,7 @@ import (
 )
 
 // この節は、インサートモードの補完（completion/request）と、候補の解決（completion/resolve）に答える
-// （基本設計 6.3 の 2/2 の「LSP の拡張機能の側」。FR-430〜FR-432）。
+// （基本設計 6.3 の 2/2 の「LSP の拡張機能の補完とシグネチャの応答」。FR-430〜FR-432）。
 //
 // どのハンドラーも、ext/server のメッセージを処理する goroutine の上では言語サーバーへ送るだけにし、応答は別の goroutine で待つ
 // （非同期のハンドラー。6 章の冒頭の取り決め）。本体の $/cancel で ctx が取り消されたら、request.wait が言語サーバーへ
@@ -826,7 +826,7 @@ func resolveResult(r *request, languageID string, it keptItem, res *lspCompletio
 // 画像でない ![ や閉じていない ( から後ろの文を消さないように、名前は改行を、URL は空白と改行をまたがせない。
 var dataImage = regexp.MustCompile(`!\[[^\]\n]*\]\(data:[^)\s]*\) ?`)
 
-// resolveDocumentation は、候補の detail と documentation から説明の本文を作る（基本設計 6.3 の 2/2 の「LSP の拡張機能の側」。FR-432）。
+// resolveDocumentation は、候補の detail と documentation から説明の本文を作る（基本設計 6.3 の 2/2 の「LSP の拡張機能の補完とシグネチャの応答」。FR-432）。
 //
 // documentation は、文字列なら平文（LSP 3.17 の CompletionItem.documentation の文字列は平文）、MarkupContent なら kind の形式にする。
 // detail があれば、documentation が平文なら全体を平文にして detail を先頭の行に置き、そうでなければ detail を languageID を言語にした

@@ -1,4 +1,4 @@
-// Package complete は、1 行の中身とカーソル（バイトの位置）の上で働く補完の状態と規則を持つ（基本設計 6.3 の「部品と層」）。
+// Package complete は、1 行の中身とカーソル（バイトの位置）の上で働く補完の状態と規則を持つ（基本設計 6.3 の「補完の処理の分担」）。
 //
 // 問い合わせるか閉じるかの判定、答えの当て方と捨て方、打ち足した文字での絞り込み、選んだ候補を保つこと、補完のキーの振り分け、
 // 候補を入れるキーの列と記録する列（ReplaceKeys）を受け持つ。書き足すテキストと入力の行の組の入力の行の補完（FR-297。
@@ -373,7 +373,7 @@ func (s *State) Menu() Menu {
 	return m
 }
 
-// 補完のキー（blink.cmp の preset の enter と、オーナーの設定の <Tab>、<S-Tab>。基本設計 1.4 の「#427 の入力の行の補完」の「キー」）。
+// 補完のキー（blink.cmp の preset の enter と、オーナーの設定の <Tab>、<S-Tab>。基本設計 1.4 の「入力の行の補完」の「キー」）。
 var (
 	nextKeys   = editcmd.MustParseKeys("<C-n><Tab><Down>")
 	prevKeys   = editcmd.MustParseKeys("<C-p><S-Tab><Up>")

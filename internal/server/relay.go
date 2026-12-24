@@ -9,7 +9,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/protocol"
 )
 
-// herdr app の :terminal.popup の中継（#517。FR-356。基本設計 1.3 の「任意のコマンドのポップアップ（#321）」）。
+// herdr app の :terminal.popup の中継（#517。FR-356。基本設計 1.3 の「任意のコマンドのポップアップ」）。
 //
 // herdr app の中で :terminal.popup を打った client が生の入力（protocol.FeatureRawInput）を扱えれば（editor が
 // editor.PopupOptions.Relay を渡す）、runPopup は窓の端末で利用者のコマンドを直接動かさず、本体の実行ファイルを中継
