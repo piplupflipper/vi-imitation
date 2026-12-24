@@ -2,6 +2,7 @@ package command
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
@@ -50,7 +51,7 @@ func surroundAddsFrom(cmd editcmd.Command) int {
 }
 
 // surroundPrompts は、囲みの文字 c を足すとき（add が true）か探すときに、入力欄で聞く文字列の問いの文を返す。聞かないなら nil である。
-// 種類を足すときは、ここに行を足し、editcmd.SurroundAsks にも足す。
+// 文字列を聞く種類を足すときは、ここに行を足し、editcmd.SurroundAsks にも足す（種類を足すときに触る場所の全部は surround.go の先頭）。
 func surroundPrompts(c rune, add bool) []string {
 	switch {
 	case c == 'f' && add:
@@ -150,7 +151,19 @@ func (s *State) cancelSurround() {
 	s.cmdline = s.cmdline[:0]
 }
 
+// surroundInputText は、入力欄へ入れる文字列 text を 1 行にして返す。末尾の改行は全部捨て、途中の改行は 1 つにつき空白 1 つにする。
+// "\r\n" は改行 1 つと数える。ほかの文字は変えない。入力欄の文字列はそのまま本文に入るので、改行も CR も残さない。
+//
+// req: FR-488
+func surroundInputText(text string) string {
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+	return strings.ReplaceAll(strings.TrimRight(text, "\n"), "\n", " ")
+}
+
 // finishSurround は、<CR> で決めた文字列 text を受け取る。続けて聞く文字列があれば次を聞き、そろったら、取っておいた値に入れて実行する。
+//
+// 改行は、貼り付け（Paste）では入力欄へ入れる前に除いてある。文字のキーとしての改行は、: への貼り付けを記録したマクロの再生が
+// 入力欄の中で続いたとき（途中で再生するレジスターを、記録の後に書き換えたときなど）と、設定のキーマップに改行の文字をそのまま書いたときに入りうるので、ここでも同じ規則で除く。
 //
 // 関数名が空か、探す囲みの前か後ろの文字列が空なら、失敗して何も変えない。足す囲みでは、片方が空でもよい（空の側には足さない）。
 // 探す囲みの前の文字列が空のときは、後ろの文字列を聞かずに失敗する（vim-sandwich と同じ）。
@@ -158,6 +171,7 @@ func (s *State) cancelSurround() {
 // req: FR-488
 func (s *State) finishSurround(text string) {
 	in := s.surround
+	text = surroundInputText(text)
 	in.texts = append(in.texts, text)
 	if text == "" && (!in.add || len(in.prompts) == 1) {
 		s.cancelSurround()

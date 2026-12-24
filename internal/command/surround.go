@@ -19,8 +19,20 @@ import (
 //   - それ以外の文字は、同じ文字で前と後ろを囲む。vim-sandwich が特別に扱う t と T（HTML のタグ）も、ここではただの文字として扱う
 //   - <CR> は囲みの文字に使えない（vim-sandwich は空の行の囲みとして扱うが、ここでは持たない）
 //
-// 囲みの種類は 2 か所で決まる。足す文字列は surroundTextOf、カーソルを含む囲みの探し方は target.surroundFinderOf である。
-// 選択の両端の囲み（ビジュアルモードの sd と sr）は、カーソルから探さずに両端の文字列を見る（edgePair）。
+// 囲みの種類を足すときに触る場所は、次の 5 つである。
+//
+//   - surroundTextOf: 足す文字列
+//   - target.surroundFinderOf: カーソルを含む囲みの探し方。sdb、srb、ib、ab の対象にもするなら target.autoSurrounds にも足す
+//   - edgePair: ビジュアルモードの sd と sr の対象。カーソルから探さずに、選択の両端の文字列を見る
+//   - surroundPrompts: 入力欄で聞く問いの文（文字列を聞く種類だけ）
+//   - editcmd.SurroundAsks: 入力の解釈が、入力欄を先に出すために途中の値を返す文字（文字列を聞く種類だけ）
+//
+// 今の形は、次の 2 つを扱わない。HTML のタグ（#819）には両方が要る。
+//
+//   - 操作による対象の違い。surroundFinderOf は操作の種類を受け取らず、surroundTextOf は替える前の囲みを受け取らないので、
+//     sd はタグの全体、sr はタグの名前だけ、という違いを表せない
+//   - 行をまたぐ開きと閉じ。target.SurroundPair は、開きと閉じのそれぞれが 1 行に収まるものとしている。消した囲みを示す
+//     仮想テキスト（DeletedText）も 1 行である
 
 // Surrounded は、囲みの操作が足した囲みと消した囲みの位置である（Result.Surrounded）。
 // 呼び出し側（internal/editor）が、短い時間だけ色で示すのに使う（FR-489）。
@@ -48,7 +60,7 @@ type surroundText struct {
 	inline bool
 }
 
-// surroundTextOf は、囲みの指定 sp が足す文字列を返す。種類を足すときは、ここに行を足す。
+// surroundTextOf は、囲みの指定 sp が足す文字列を返す（種類を足すときに触る場所の全部は、このファイルの先頭）。
 func surroundTextOf(sp editcmd.Surround) surroundText {
 	if sp.Entered {
 		if sp.Char == 'f' {

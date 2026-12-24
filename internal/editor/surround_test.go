@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -158,6 +159,76 @@ func TestSurroundInputDraw(t *testing.T) {
 	h.eventually("ポップアップ", func() bool {
 		return !strings.Contains(last(), "関数名") && strings.Contains(rowText(h, 3), "関数名: fn")
 	})
+}
+
+// ペインの部品の client とポップアップの部品の client の画面にも、入力欄を出す。書き足すテキストと入力の行の組の入力の行でも、
+// 入力欄への貼り付けは、末尾の改行を捨てる（入力の行への貼り付けのように、空白にしない）。
+//
+// req: FR-488
+func TestSurroundInputComponents(t *testing.T) {
+	for _, pane := range []bool{true, false} {
+		t.Run(fmt.Sprintf("pane=%v", pane), func(t *testing.T) {
+			var calls muxCalls
+			cfg := Config{Extensions: fakeSpecs(t)}
+			calls.config(&cfg)
+			h := start(t, cfg)
+			peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
+			open := ":fake.popup console<CR>"
+			if pane {
+				open = ":fake.pane console<CR>"
+			}
+			peer.keys(open)
+			h.eventually("部品を開く呼び出し", func() bool { _, ok := calls.last(pane); return ok })
+			call, _ := calls.last(pane)
+			if pane {
+				h.waitPaneOpened(call.view)
+			} else {
+				h.waitPopupOpened(call.view)
+			}
+			comp := h.attachComponent(call.view, pane)
+			comp.waitScreen("welcome")
+
+			comp.keys("word<Esc>saiwf")
+			comp.waitScreen("関数名:")
+			comp.term.in <- TermEvent{Paste: "fn\n"}
+			h.sent++
+			comp.waitScreen("関数名: fn")
+			comp.keys("<CR>")
+			comp.waitScreen("fn(word)")
+			if strings.Contains(comp.term.screen(), "関数名") {
+				t.Errorf("確定した後も入力欄を出している:\n%s", comp.term.screen())
+			}
+		})
+	}
+}
+
+// 入力欄への貼り付けは、末尾の改行を捨て、改行では確定しない。: への貼り付けの改行は、今までどおり文字 CR として入る。
+//
+// req: FR-488
+func TestSurroundInputPaste(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "word one\n"})
+	h := start(t, Config{WorkDir: dir}, "a.txt")
+	line := func() (s string) {
+		h.e.do(func() { s = h.e.cur.state.CommandLine() })
+		return s
+	}
+	h.keys("saiwf")
+	h.paste("fn\n")
+	h.settle()
+	if got := line(); got != "fn" || h.text() != "word one" {
+		t.Errorf("貼った後: 入力欄 %q, 本文 %q", got, h.text())
+	}
+	h.keys("<CR>")
+	h.settle()
+	if got := h.text(); got != "fn(word) one" {
+		t.Errorf("text = %q", got)
+	}
+	h.keys(":")
+	h.paste("a\n")
+	h.settle()
+	if got := line(); got != "a\r" {
+		t.Errorf(": に貼った後の中身 = %q", got)
+	}
 }
 
 // 入力欄を出している間に、本文が外から変わっても、ずらした後の位置を囲む。

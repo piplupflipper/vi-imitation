@@ -440,6 +440,99 @@ func TestSurroundInputField(t *testing.T) {
 	}
 }
 
+// 入力欄への貼り付けは、末尾の改行を全部捨て、途中の改行を空白 1 つにし、ほかの文字を変えない。改行では確定しない。
+// マクロの記録と再生、ドットリピートでも同じ結果になる。
+//
+// req: FR-488
+func TestSurroundInputPaste(t *testing.T) {
+	tests := []struct {
+		name, before, paste string
+		// shown は、貼った直後の入力欄の中身である。
+		shown, after, want string
+	}{
+		{"末尾の改行", "saiwf", "fn\n", "fn", "<CR>", "fn(word) one"},
+		{"末尾の続く改行", "saiwf", "fn\n\n\n", "fn", "<CR>", "fn(word) one"},
+		{"末尾の CRLF", "saiwf", "fn\r\n", "fn", "<CR>", "fn(word) one"},
+		{"末尾の CR", "saiwf", "fn\r", "fn", "<CR>", "fn(word) one"},
+		{"貼った後に打つ", "saiwf", "fn\n", "fn", "x<CR>", "fnx(word) one"},
+		{"改行だけ", "saiwf", "\n", "", "fn<CR>", "fn(word) one"},
+		{"CRLF だけ", "saiwf", "\r\n\r\n", "", "fn<CR>", "fn(word) one"},
+		{"途中の改行", "saiwi", "<b>\nx", "<b> x", "<CR>c<CR>", "<b> xwordc one"},
+		{"途中の CRLF", "saiwi", "<b>\r\nx\r\n", "<b> x", "<CR>c<CR>", "<b> xwordc one"},
+		{"途中の続く改行", "saiwi", "a\n\nb", "a  b", "<CR>c<CR>", "a  bwordc one"},
+		{"先頭の改行", "saiwi", "\na", " a", "<CR>c<CR>", " awordc one"},
+		{"後ろの文字列", "saiwia<CR>", "</b>\n", "</b>", "<CR>", "aword</b> one"},
+		{"ほかの文字", "saiwi", "  あ\ti  \n", "  あ\ti  ", "<CR>c<CR>", "  あ\ti  wordc one"},
+		{"ビジュアルモード", "vesaf", "fn\n", "fn", "<CR>", "fn(word) one"},
+		{"探す囲み", "sdi", "w\n", "w", "<CR>d<CR>", "or one"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := setup(t, "|word one")
+			feedKeys(s, "qq"+tt.before)
+			res := s.Paste(tt.paste)
+			if _, ok := s.InputPrompt(); !ok || s.CommandLine() != tt.shown || len(res.Changes) != 0 || res.Err != nil {
+				t.Fatalf("貼った後: 入力欄 %v, 中身 %q, want %q, 変更 %d, err %v", ok, s.CommandLine(), tt.shown, len(res.Changes), res.Err)
+			}
+			feedKeys(s, tt.after+"q")
+			if got := s.buf.Text(); got != tt.want {
+				t.Fatalf("text = %q, want %q", got, tt.want)
+			}
+			feedKeys(s, "u0@q")
+			if got := s.buf.Text(); got != tt.want {
+				t.Errorf("再生の後の text = %q, want %q", got, tt.want)
+			}
+		})
+	}
+
+	s := setup(t, "|word one")
+	feedKeys(s, "saiwf")
+	s.Paste("fn\n")
+	feedKeys(s, "<CR>W.")
+	if got, want := s.buf.Text(), "fn(word) fn(one)"; got != want {
+		t.Errorf(". の後の text = %q, want %q", got, want)
+	}
+}
+
+// 改行の文字のキーは、貼り付けのほかに、: への貼り付けを記録したマクロの再生が入力欄の中で続いたときと、設定のキーマップに
+// 改行の文字を書いたときに、入力欄へ届く。どちらでも、本文に改行も CR も入れない。
+//
+// req: FR-488
+func TestSurroundInputNewlineKeys(t *testing.T) {
+	s := setup(t, "|word one")
+	// q は「@b、: への貼り付け、<CR>」である。記録の後に b を入力欄を開く列に替えると、再生では : から後ろが入力欄に入る。
+	setB := func(text string) {
+		if !s.registers.Set('b', Register{Text: text}) {
+			t.Fatal("レジスター b に書けない")
+		}
+	}
+	setB("0")
+	feedKeys(s, "qq@b:")
+	s.Paste("a\nb\n")
+	feedKeys(s, "<CR>q")
+	setB("saiwf")
+	feedKeys(s, "@q")
+	if got, want := s.buf.Text(), ":a b(word) one"; got != want {
+		t.Errorf("再生の後の text = %q, want %q", got, want)
+	}
+
+	for _, tt := range []struct{ keys, want string }{
+		{"fn\r", "fn(word) one"},
+		{"fn\n", "fn(word) one"},
+		{"f\rn\r\n", "f n(word) one"},
+	} {
+		s := setup(t, "|word one")
+		feedKeys(s, "saiwf")
+		for _, r := range tt.keys {
+			s.Feed(editcmd.Rune(r))
+		}
+		feedKeys(s, "<CR>")
+		if got := s.buf.Text(); got != tt.want {
+			t.Errorf("%q: text = %q, want %q", tt.keys, got, tt.want)
+		}
+	}
+}
+
 // 編集を禁止したバッファでは、囲みを変える操作を、入力欄を出す前に断る。囲みのテキストオブジェクトでのヤンクと選択は使える。
 //
 // req: FR-486, FR-488
@@ -471,6 +564,47 @@ func TestSurroundLastInputTakeOver(t *testing.T) {
 	feedKeys(b, "saiwI")
 	if got := b.buf.Text(); got != "1bar2" {
 		t.Errorf("移った先の saiwI = %q", got)
+	}
+}
+
+// 拡張機能の結果を待つために再生を止めている間に、別の client の操作で直前の囲みが替わっても、続きの I は止めたときの囲みを使う。
+//
+// req: FR-19, FR-488
+func TestSurroundLastInputResume(t *testing.T) {
+	// どのマクロも、途中の gD（拡張機能の操作。行を複製する）で止まる。
+	for _, macro := range []string{
+		"saiwi1\r2\rgDsaiwI",                    // 足した囲み
+		"saiwi1\r2\rsdi1\r2\rsaiwi1\r2\rgD0sdI", // 探した囲み
+	} {
+		newState := func(ext Extensions) *State {
+			s := New(newBuffer("foo\nbar"), input.NewParser(extKeymap(t)))
+			s.Extensions = ext
+			if !s.registers.Set('a', Register{Text: macro}) {
+				t.Fatal("レジスター a に書けない")
+			}
+			return s
+		}
+		// 待たずに続ける実装での結果を、期待値にする。
+		sync := newState(&fakeExt{})
+		if rs := feedKeys(sync, "@a"); rs[1].Err != nil {
+			t.Fatalf("%q: err = %v", macro, rs[1].Err)
+		}
+
+		inner := &fakeExt{}
+		s := newState(&pendingExt{inner: inner})
+		r := feedKeys(s, "@a")[1]
+		if !errors.Is(r.Err, ErrQueryPending) {
+			t.Fatalf("%q: 再生が gD で止まらない: err = %v", macro, r.Err)
+		}
+		other := setup(t, "|x")
+		feedKeys(other, "saiwi5<CR>6<CR>sdi5<CR>6<CR>")
+		s.TakeOverShared(other)
+		if r, _ = resumeAll(t, s, inner, r); r.Err != nil {
+			t.Errorf("%q: 続きの err = %v", macro, r.Err)
+		}
+		if got, want := s.buf.Text(), sync.buf.Text(); got != want {
+			t.Errorf("%q: text = %q, want %q", macro, got, want)
+		}
 	}
 }
 
@@ -568,7 +702,8 @@ func (wordObject) TextObject(editcmd.Ref, *buffer.Buffer, target.Request, QueryI
 	return target.Span{Start: pos(0, 0), End: pos(0, 3), Kind: target.Exclusive}, nil
 }
 
-// 大きなファイルの中の、対応する囲みの無い位置でも、sdb は行の数に比例する回数だけ行を読む（1 つの種類につき、前と後ろへ 1 回ずつ）。
+// 大きなファイルの中の、対応する囲みの無い位置の sdb は、ほかの行の囲みを消さず、本文を変えない。
+// かかる時間と、行を読む回数は、ここでは確かめない。
 //
 // req: FR-485
 func TestSurroundAutoLargeFile(t *testing.T) {

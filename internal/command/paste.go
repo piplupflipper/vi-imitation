@@ -21,7 +21,8 @@ var pasteDelete = editcmd.Command{Kind: editcmd.KindOperator, Operator: editcmd.
 // 振る舞いは、Vim 9.1（vim -Nu NONE）を tmux 3.4 の中で動かし、paste-buffer -p で貼って確かめたものに合わせる（2026-11-16）。
 //
 //   - インサートモード: カーソルの位置に入れ、インサートモードのまま残る
-//   - コマンドラインモード: コマンドラインに入れる。改行で確定せず、文字 '\r' として入れる（Vim は ^M と表示し、実行しない）
+//   - コマンドラインモード: コマンドラインに入れる。改行で確定せず、文字 '\r' として入れる（Vim は ^M と表示し、実行しない）。
+//     囲みの関数名と文字列の入力欄（FR-488）では、入力がそのまま本文に入るので、末尾の改行は捨て、途中の改行は空白にする（surroundInputText）
 //   - ノーマルモード: カーソルが行の先頭（空の行を含む）なら i、それ以外なら a と同じ位置から入れ、
 //     <Esc> と同じくノーマルモードへ戻る（カーソルは入れた最後の文字）。
 //     回数、オペレーター、レジスターの指定などを打ちかけていれば、それを取り消し、貼り付けも捨てて失敗にする。
@@ -42,6 +43,9 @@ func (s *State) Paste(text string) Result {
 	s.res = Result{}
 	// 端末からの貼り付けも「別の操作」なので、p の後の <C-p> と <C-n> の対象を無くす（FR-55）。
 	s.lastPut = nil
+	if s.surround != nil {
+		text = surroundInputText(text) // 記録するキーの列にも、改行を入れない
+	}
 	text = pasteable(text)
 	if text == "" {
 		return s.take()
