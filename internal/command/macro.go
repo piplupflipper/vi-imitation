@@ -422,6 +422,7 @@ func (s *State) repeat(cmd editcmd.Command) error {
 		return failf("no previous change")
 	}
 	d := *s.dot
+	d.Target.SearchSteps = 0 // <C-g> と <C-t> で動かした数は繰り返さない（finishSearch）
 	if cmd.CountGiven {
 		d.Count, d.CountGiven = cmd.Count, true
 	}

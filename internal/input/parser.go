@@ -403,6 +403,11 @@ func (p *Parser) apply(b Binding) []editcmd.Result {
 
 // complete は、対象までそろった値を仕上げる。
 // 対象の後に文字を取るオペレーターなら、その文字を待つ。受け取っていない囲みの文字があれば、それを待つ。そうでなければ値を返す。
+//
+// 囲みの操作の対象が / か ? なら（sa/）、囲みの文字を待つ前に、途中の値を返す（Command.SurroundsLeft）。続くキーは、
+// 囲みの文字でなくパターンだからである。実行の側が、パターンを入れた値を Resume に渡すと、囲みの文字を待つ。
+//
+// req: FR-73
 func (p *Parser) complete() []editcmd.Result {
 	if p.cmd.Kind == editcmd.KindOperator && p.opTakesChar {
 		p.opTakesChar = false
@@ -410,6 +415,9 @@ func (p *Parser) complete() []editcmd.Result {
 		return nil
 	}
 	if p.surrounds > 0 {
+		if _, ok := p.cmd.Target.SearchDelim(); ok && p.cmd.Target.Pattern == "" {
+			return p.finish()
+		}
 		p.st, p.charFor = stChar, charSurround
 		return nil
 	}

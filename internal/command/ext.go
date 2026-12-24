@@ -224,7 +224,7 @@ func (s *State) request(cmd editcmd.Command, op target.Operator) target.Request 
 		Operator:   op,
 		Search:     s.searchFor(last, s.searchBackward),
 		// / と ? を <CR> で決めたときだけ 0 でない（finishSearch）。
-		SearchSteps: s.searchSteps,
+		SearchSteps: cmd.Target.SearchSteps,
 		// コメントのまとまりのテキストオブジェクト（gc）だけが呼ぶ（FR-169）。
 		CommentString: s.commentString,
 		Surround:      cmd.Target.Surround,

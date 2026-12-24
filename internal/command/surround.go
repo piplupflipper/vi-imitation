@@ -102,6 +102,8 @@ func checkSurroundChar(c rune) error {
 // ただし引用符（"、'、`）は行にせず、最初の行の字下げの後と最後の行の末尾の空白の前に足す（saj" は "ab\ncd"）。
 // 行として足した囲みの外側に引用符を足すときは、その行の先頭と末尾に足す。
 //
+// 対象が / か ? で、一致がカーソルの位置だけなら（端で折り返して戻った）、囲むテキストが無いので何も変えない（searchForSurround）。
+//
 // req: FR-73, FR-484, FR-487
 func opSurroundAdd(s *State, cmd editcmd.Command, rg region, o opOptions) error {
 	texts := make([]surroundText, len(cmd.Surrounds))
@@ -124,6 +126,9 @@ func opSurroundAdd(s *State, cmd editcmd.Command, rg region, o opOptions) error 
 	if r.End.Less(r.Start) {
 		// 空の最後の行の iw は、終わりが前の行になることがある。閉じを開きより前に足さないように、空の範囲にする。
 		r.End = r.Start
+	}
+	if _, ok := cmd.Target.SearchDelim(); ok && r.Start == r.End {
+		return nil
 	}
 	var open, closing string
 	for _, t := range texts {
