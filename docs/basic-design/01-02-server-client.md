@@ -18,8 +18,8 @@ client は次の 4 種類に分ける（要件定義 4.6）。
 | ペインの部品の client | server が `pane/open`（5.3）で開いたペインの中で起動する `vi-imitation -pane <部品の ID>`（仮。#244） | 持つ | 持たない | FR-115 |
 | 待つだけの client | `VI_IMITATION_SOCKET` のもとで起動した `vi-imitation`（4.9） | 使わない | 持たない | FR-83 |
 
-`:terminal.popup` のポップアップの中で起動した `vi-imitation` は、種類を分けずに編集の client とし、ポップアップの中にいるという属性だけを持たせる（下の「ポップアップの中の client（#325）」。FR-354）。
-herdr app の `:terminal.popup` の中継（`vi-imitation -popup-relay`。#517。FR-356）は、server に繋いで打ったペインの入力を受けるだけで、画面もタブも持たないので、この 4 種類に数えない（`client/hello` の種類は `relay`。1.3 の「任意のコマンドのポップアップ（#321）」）。
+`:terminal.popup` のポップアップの中で起動した `vi-imitation` は、種類を分けずに編集の client とし、ポップアップの中にいるという属性だけを持たせる（下の「ポップアップの中の client」。FR-354）。
+herdr app の `:terminal.popup` の中継（`vi-imitation -popup-relay`。#517。FR-356）は、server に繋いで打ったペインの入力を受けるだけで、画面もタブも持たないので、この 4 種類に数えない（`client/hello` の種類は `relay`。1.3 の「任意のコマンドのポップアップ」）。
 
 部品の client は、自分を開いた元の編集の client（以後、元の client）を server に覚えてもらう。
 部品の client で受けたキーと、一覧や木で選んだ結果は、元の client の操作として扱う。
@@ -63,10 +63,10 @@ server と client は、server のソケット（Unix ドメインソケット�
 
 | 向き | メソッド | 内容 |
 |---|---|---|
-| client → server | `client/hello` | 接続の最初のメッセージ。client の種類（`edit`、`popup`、`pane`、`wait`。herdr app の `:terminal.popup` の中継は `relay`。#517）と端末の大きさ。編集の client の起動の引数のファイルと `-R`（#201）、ペインの ID と作業ディレクトリと環境変数（#215）。待つだけの client が開くファイルと、タブを開く先の client の識別子 `parent`、client が扱える機能の列 `features`（#226）。部品の client が描く部品の ID `view`（#244。元の client は載せず、server が部品から引く）。起動の引数の `-` で標準入力を読んだ client は `stdin` を true にし、続けて `client/stdin` を送る（#301）。起動の引数の `+{行番号}` の行番号 `line` と、`-remote` で起動したことを表す `remote` と、`-remote-tab` で起動したことを表す `remoteTab`（`remote` と一緒に立てる。古い server は `-remote` として扱う）（#325。4.9 の「ポップアップの中のエディタ（#325）」）。`:terminal.popup` のポップアップの中で起動したことを表す `inPopup`（#325。1.2 の「ポップアップの中の client（#325）」） |
-| client → server | `client/stdin` | `client/hello` の直後に続ける、標準入力から読んだ中身の塊（FR-158。#301。下の「標準入力から読んだ中身（#301）」） |
+| client → server | `client/hello` | 接続の最初のメッセージ。client の種類（`edit`、`popup`、`pane`、`wait`。herdr app の `:terminal.popup` の中継は `relay`。#517）と端末の大きさ。編集の client の起動の引数のファイルと `-R`（#201）、ペインの ID と作業ディレクトリと環境変数（#215）。待つだけの client が開くファイルと、タブを開く先の client の識別子 `parent`、client が扱える機能の列 `features`（#226）。部品の client が描く部品の ID `view`（#244。元の client は載せず、server が部品から引く）。起動の引数の `-` で標準入力を読んだ client は `stdin` を true にし、続けて `client/stdin` を送る（#301）。起動の引数の `+{行番号}` の行番号 `line` と、`-remote` で起動したことを表す `remote` と、`-remote-tab` で起動したことを表す `remoteTab`（`remote` と一緒に立てる。古い server は `-remote` として扱う）（#325。4.9 の「ポップアップの中のエディタ」）。`:terminal.popup` のポップアップの中で起動したことを表す `inPopup`（#325。1.2 の「ポップアップの中の client」） |
+| client → server | `client/stdin` | `client/hello` の直後に続ける、標準入力から読んだ中身の塊（FR-158。#301。下の「標準入力から読んだ中身」） |
 | client → server | `client/event` | キー、貼り付け、端末の大きさの変化。マウスの出来事のキーには、その client の画面の位置 `mouseRow` と `mouseCol` を載せる（#343。3.4）。`input/mode` で頼まれた間は、端末から読んだバイト列を解読せずに `raw`（base64）で送る（#517） |
-| server → client | `input/mode` | 端末から読んだ入力を、解読せずに送るか（`raw` が true）、解読したキーで送るか（既定）の頼み。`client/hello` の `features` に `rawInput` を宣言した編集の client にだけ送る（#517。1.3 の「任意のコマンドのポップアップ（#321）」） |
+| server → client | `input/mode` | 端末から読んだ入力を、解読せずに送るか（`raw` が true）、解読したキーで送るか（既定）の頼み。`client/hello` の `features` に `rawInput` を宣言した編集の client にだけ送る（#517。1.3 の「任意のコマンドのポップアップ」） |
 | server → 中継 | `relay/input` | herdr app の `:terminal.popup` の中継（`relay`）へ、中のコマンドの端末に書くバイト列 `data`（base64）。打った client の `client/event` の `raw` をそのまま載せる（#517） |
 | server → client | `screen/draw` | 画面の格子の差分（変わった行）とカーソル。端末にマウスの報告を求めるか `mouse`（#343。3.4） |
 | server → client | `clipboard/set` | ホストのクリップボードへの書き込みの依頼（FR-56） |
@@ -74,7 +74,7 @@ server と client は、server のソケット（Unix ドメインソケット�
 | server → client | `terminal/run` | 端末を子プロセスへ渡してコマンドを動かす頼み（`:!` と権限を上げた保存。4.7、4.9。#226） |
 | server → client | `terminal/reclaim`、`terminal/release` | `:!` の実行中に端末を取り戻す頼みと、子プロセスへ渡し直す頼み（FR-117。#226） |
 | client → server | `terminal/done`、`terminal/released` | コマンドが終わったことと、渡し直したことの知らせ（#226） |
-| server → client | `terminal/suspend` | 端末を戻してから、client のプロセスグループの全体を止める頼み（`<C-z>`、`:suspend`。FR-453。#751。4.9 の「シェルの背面へ移す」）。`client/hello` の `features` に `suspend` を宣言した編集の client にだけ送る |
+| server → client | `terminal/suspend` | 端末を戻してから、client のプロセスグループの全体を止める頼み（`<C-z>`、`:suspend`。FR-453。#751。4.9 の「シェルの背面への移動」）。`client/hello` の `features` に `suspend` を宣言した編集の client にだけ送る |
 | client → server | `terminal/suspended` | `fg` で続いたことの知らせ。止まれなかったら、理由を `err` に載せてすぐに返す（FR-454。#751） |
 
 server は、最初のメッセージが `client/hello` でない接続と、まだ受け付けない種類の client の接続を閉じる。
@@ -156,12 +156,12 @@ server を子にしても、client が終わったときに server を終わら�
 - ロックを持つのは、起動の途中か、終わりの途中の server である。終わりの途中の server は、ソケットを閉じた直後、拡張機能を止める（数秒かかりうる）前にロックを外す。client は、ロックを取れなかった後 200 ms 繋げなければ、もう一度 server を起動する
 - 待つ上限は、全体で 5 秒にした。上の「1 秒まで」より長いのは、server の起動で設定と宣言ファイルを読み、`-race` のテストでは 1 秒を超えうるためである
 - server は起動の引数のファイルを持たない。編集の client は、引数のファイルの絶対パスと `-R` を `client/hello` に載せ、server はその client を繋いだ後、イベントループを動かす前に、その client の操作として開く。同じ window でほぼ同時に起動した 2 つの client で、server を起動した側の引数のファイルが、先に繋いだ他方のペインに開くことを避けるためである（PR #207 のレビュー）。開けなければ、理由付きの `server/exit` を送って終わる
-- server は、最初の編集の client を 10 秒（仮。`firstClientTimeout`）まで待ち、来なければ終わってソケットを消す。server を起動した client が、繋ぐ前に終わった（`kill -9`、ペインを閉じた、待つ上限で諦めた）ときに、誰も繋がない server が残らないようにするためである。#301 で、この 10 秒は、受け付けた接続のどれからも何も読めない時間で数えるようにした（下の「標準入力から読んだ中身（#301）」）
+- server は、最初の編集の client を 10 秒（仮。`firstClientTimeout`）まで待ち、来なければ終わってソケットを消す。server を起動した client が、繋ぐ前に終わった（`kill -9`、ペインを閉じた、待つ上限で諦めた）ときに、誰も繋がない server が残らないようにするためである。#301 で、この 10 秒は、受け付けた接続のどれからも何も読めない時間で数えるようにした（下の「標準入力から読んだ中身」）
 - server は、最後の編集の client の接続が切れてから、イベントループがそれを見て戻り、ソケットを閉じるまでの間も接続を受け付ける。tmux の最後の window をエディタごと閉じてすぐに開き直すと、tmux のサーバーも終わって window の ID が `@0` に戻り、ソケットのパスが前の window と同じになるので、新しい client がこの間の server に繋ぎうる。後から繋いだ編集の client をイベントループへ足す前に server が終わり始めたら、server はその client を理由 `server.EndingReason`（「server が終わる途中だった」）の `server/exit` で断る。client は、最初のメッセージがこの理由の `server/exit` なら、接続を閉じて 10 ms 後に上の手順（繋いでみる、繋がらなければ server を起動する）からやり直す。最初の手順を始めてから 5 秒（server の起動を待つ上限と同じ）を過ぎて断られたら、やり直さずに理由を出して終わる（#625）。5 秒は、断られた時点でだけ見る。5 秒の直前に始めたやり直しの中でも、window を引く待ち（2 秒まで）と server の起動の待ち（5 秒まで）はそれぞれの上限まで続くので、画面が出るまでは最大でおよそ 12 秒（5 + 2 + 5 秒。server が `client/hello` に最初のメッセージを返すまでの時間を除く）かかりうる（`connectStarted` の期限は `connectOrStart` へ渡していない）。以前は理由の無い `server/exit` で断っていたので、client は `:q` で終わったものとみなし、画面を出さずに終了コード 0 で終わった。イベントループが戻った後にソケットを閉じるので、新しい接続を受け付けない形にしても、閉じる前に繋いだ client は残る。このため、client の側で見分けてやり直す形にした
 
-#### 標準入力から読んだ中身（#301）
+#### 標準入力から読んだ中身
 
-起動の引数の `-`（FR-158）は、次のとおりに扱う（`cmd/vi-imitation` の `stdin.go`。どれも仮）。
+起動の引数の `-`（FR-158）は、次のとおりに扱う（`cmd/vi-imitation` の `stdin.go`。どれも仮。#301）。
 Vim 9.1 の挙動は、2026-11-20 に tmux の中で `vim -Nu NONE -n -` を起動し、`tmux capture-pane` で確かめた。
 
 - 標準入力を読むのは、起動した client（編集の client か、`VI_IMITATION_SOCKET` のもとの待つだけの client）である。終わり（EOF）まで読んでから、ファイルを開くときと同じ手順（上の規則 1〜4、server の起動とロック）で server に繋ぎ、中身を送る。server は、ファイルと同じく、その client を繋いだ後にその client のタブとして開く。`-connect` でも同じに読む。`-listen` と `-server` では誤りにする
@@ -192,14 +192,14 @@ server への送り方は、次のとおりにした（仮）。
 | `-listen` と `-connect` | 300 MiB | 619 MiB | 1273 MiB |
 | `-listen` と `-connect` | 900 MiB | 1820 MiB | 3617 MiB |
 
-#### 複数の編集の client（#215）
+#### 複数の編集の client
 
-server は、編集の client を何個でも同時に繋ぐ（FR-62）。
+server は、編集の client を何個でも同時に繋ぐ（FR-62、#215）。
 #201 から #215 までの間の「FR-62 までの扱い」（2 つ目の編集の client に理由付きの `server/exit` を送って断り、断られた client は 1 つのプロセスの構成で動く）は外した。
 server のソケットに届いた接続は、接続ごとの goroutine で `client/hello` を待ち（5 秒まで）、編集の client なら、最初のものはイベントループを動かす前に、後のものはイベントループへ渡して（`editor.Editor.Attach`）足す。
 後から足した client の引数のファイルは、イベントループの中で、その client の操作としてタブに開く。
 開けなければ、その client だけに理由付きの `server/exit` を送って閉じる。
-待つだけの client（`wait`）は、#226 で受け付けるようにした（4.9）。部品の client（`popup`、`pane`）は、#244 で受け付けるようにした（下の「部品の client（#244）」）。知らない種類の client は、理由付きの `server/exit`（`server.UnsupportedReason`）を送って閉じる。
+待つだけの client（`wait`）は、#226 で受け付けるようにした（4.9）。部品の client（`popup`、`pane`）は、#244 で受け付けるようにした（下の「部品の client」）。知らない種類の client は、理由付きの `server/exit`（`server.UnsupportedReason`）を送って閉じる。
 1 つのプロセスの構成（FR-60）でも、ソケットで繋いだ編集の client を同じく足す。
 
 client は、`client/hello` に次の 3 つを載せる（PR #207 の未確認事項。server のプロセスが、server を起動した最初の client のペインと作業ディレクトリを持ち続けていた件）。
@@ -279,7 +279,7 @@ tmux と herdr の中ではペインを、外では中央のポップアップ�
 
 編集の client が 1 つなので、diff（6.8）は使えない（仮）。
 
-#### 部品の client（#244）
+#### 部品の client
 
 #244 で、部品の client を次のとおりに実装した（`internal/editor` の `component.go`、`internal/server` の `component.go`、`cmd/vi-imitation` の `component.go`。どれも仮）。
 
@@ -288,20 +288,20 @@ tmux と herdr の中ではペインを、外では中央のポップアップ�
 - 中央のポップアップを開いた元の client がペインを知っていれば（tmux と herdr の中）、端末多重化ソフトのポップアップを開くよう頼み（`editor.Config.OpenPopup`）、部品の client が繋ぐまでは元の client の画面の中央に描く。繋いだら元の client の画面には描かず、部品の client の画面に、枠線を描かずに表示領域の全体へ広げて描く（`ui.Float.Fill`。端末多重化ソフトが枠線を描くため）。ステータス行、コマンドライン、メッセージ、問いは、元の client の画面と同じものを部品の client にも出す（元の client のペインは、端末多重化ソフトのポップアップの下に隠れるため）
 - 端末多重化ソフトのポップアップを開けなければ（herdr のプラグインを登録していない、利用者の他のポップアップが開いている）、誤りを元の client のメッセージの行に出し、元の client の画面の中央に描いたままにする。前のポップアップの部品の client を終わらせた直後は、端末多重化ソフトのポップアップがまだ閉じていないことがあるので、`mux.ErrPopupBusy` なら 1.5 秒まで 50 ms ごとに開き直す
 - `pane/open` は、元の client のペインを分割し（`editor.Config.OpenPane`）、その中で部品の client を起動する。応答の ID は、ペインを開き終える前に返す。開けなければ、同じ ID のまま中央のポップアップへ移し、理由をメッセージの行に出す
-- 部品の client で受けたキーは、元の client が受けたキーとして列に積む。中央のポップアップは元の client のフォーカスのあるポップアップなので、そのまま処理する。閉じた部品の client のキーは捨てる。ただし、部品の中で打った `:help` の一覧に替わって閉じたときは、一覧に渡す（#759。7.2 の「ヘルプの入口」）。ペインのキーは、処理する間だけペインの部品を元の client のフォーカスのあるポップアップにし（元の client のポップアップは退避する）、処理し終えたら元のタブへ戻す。マクロの記録とレジスターは、`:b` と同じく引き継ぐ。ペインの中の `<Esc>` はペインを閉じない。`:q` で閉じる
+- 部品の client で受けたキーは、元の client が受けたキーとして列に積む。中央のポップアップは元の client のフォーカスのあるポップアップなので、そのまま処理する。閉じた部品の client のキーは捨てる。ただし、部品の中で打った `:help` の一覧に替わって閉じたときは、一覧に渡す（#759。7.2 の「ヘルプの語の一覧」）。ペインのキーは、処理する間だけペインの部品を元の client のフォーカスのあるポップアップにし（元の client のポップアップは退避する）、処理し終えたら元のタブへ戻す。マクロの記録とレジスターは、`:b` と同じく引き継ぐ。ペインの中の `<Esc>` はペインを閉じない。`:q` で閉じる
 - 部品を閉じたら、部品の client に理由の無い `server/exit` を送る。部品の client が終わると、端末多重化ソフトのポップアップとペインも閉じる（tmux の `display-popup -E` と `split-window`、herdr の `plugin.pane.open`）。部品の client の接続が先に切れたら（利用者が端末多重化ソフトで閉じた）、部品を閉じて `view/closed` を送る。外から閉じる `mux.Mux.ClosePopup` と `ClosePane` は使わない
 - 元の client が終わったら（最後のタブを閉じた、接続が切れた）、その client の部品（中央のポップアップとペイン）も閉じ、拡張機能の部品なら `view/closed` を送る（FR-400）。ペインの部品の元の client は、`pane/open` を受けたときの元の client で、`anchor` で別の client のペインを割ったときも、割られたペインの client ではない。mrreview-vi は、比べる元の版のペインを `anchor` にして変更ファイルの木を開き、版のペインをファイルを移るたびに閉じて開き直す。木を版のペインの client に付けると、ファイルを移るたびに木が閉じるためである（#604）
 - 部品の操作の知らせ（`view/select`、`view/key`、`view/expand`、`input/change`、`view/closed`）を送るときは、その拡張機能が後から届けるもの（`editor/open`、`message/show` など）の届け先を、部品を開いた元の client にする（`editor` の `noteViewClient`。上の「問い合わせを始めた client に出す」と同じ考え方。PR #248 のレビューの必須）。ペインを開いた後に別の client がその拡張機能を使っても、ペインで選んだファイルはペインを開いた client のタブに開く
-- ペインの部品の client のキーで選んだ後に、その拡張機能の `focus` が true の `editor/open` を元の client のタブに開いたら、端末多重化ソフトのフォーカスをペインから元の client のペインへ移す（`Config.FocusPane`。FR-105 のファイラで、選んだファイルをすぐ編集するため。PR #248 のレビューの推奨 1。仮）。移すのは、ペインで選んだ後の最初の `editor/open` 1 回だけで、選んでから利用者がどれかの client でキーを打ったか、1 秒（`paneFocusWindow`）を過ぎて届いたときは移さない（PR #248 の再レビューの必須とオーケストレータの決定）。遅れて届いた `editor/open`（DAP の止まった位置など）が、別のペインや別の window へ移った利用者を引き戻さないためである。それ以外の `editor/open` は、端末多重化ソフトのフォーカスを動かさず、その client のタブを替えるだけである。印を立てるのは、一覧や木で項目を選んだとき（`view/select`）と、ペインの中だけのキー（`view/key`、`view/keySync`）を打ったときで、開閉（`view/expand`）、入力の行の中身（`input/change`）では下ろす。ペインの中だけのキーの印では、続く `editor/open` が `leavePane`（`ext.EditorOpenParams.LeavePane`。#653。FR-413）を付けたときだけ移し、付けなければ移さずに印を下ろす（オーケストレータの決定。本体は、キーの後に届いた `editor/open` がキーへの応答か、DAP の止まった位置のような別の理由のものかを見分けられないので、キーを打つたびにフォーカスがペインから出ないよう、拡張機能が頼んだときだけにした）。項目を選んだ印では、`leavePane` に依らず移す。印の無い `editor/open` の `leavePane` は読まない。本体は、印のある `editor/open` がキーへの応答かを見分けないので、拡張機能は `leavePane` をキーへの応答にだけ付ける（5.3 の「#653 のペインの中のキーで開いた後のフォーカス」。PR #654 のレビューの推奨 1）。移す前に、端末多重化ソフトのアクティブなペインがまだ部品のペイン（部品の client が `client/hello` の `pane` で知らせたもの）かを `mux.Mux.PaneFocused` で確かめ、違えば移さない（PR #248 の 3 回目の確認の推奨 1。キーを打たずに別の window へ移った利用者を、1 秒以内の応答でも引き戻さないため）。tmux では、そのペインが window のアクティブなペインで、その window をどれかの tmux の client が表示していること、herdr では `pane.get` の `focused` である
+- ペインの部品の client のキーで選んだ後に、その拡張機能の `focus` が true の `editor/open` を元の client のタブに開いたら、端末多重化ソフトのフォーカスをペインから元の client のペインへ移す（`Config.FocusPane`。FR-105 のファイラで、選んだファイルをすぐ編集するため。PR #248 のレビューの推奨 1。仮）。移すのは、ペインで選んだ後の最初の `editor/open` 1 回だけで、選んでから利用者がどれかの client でキーを打ったか、1 秒（`paneFocusWindow`）を過ぎて届いたときは移さない（PR #248 の再レビューの必須とオーケストレータの決定）。遅れて届いた `editor/open`（DAP の止まった位置など）が、別のペインや別の window へ移った利用者を引き戻さないためである。それ以外の `editor/open` は、端末多重化ソフトのフォーカスを動かさず、その client のタブを替えるだけである。印を立てるのは、一覧や木で項目を選んだとき（`view/select`）と、ペインの中だけのキー（`view/key`、`view/keySync`）を打ったときで、開閉（`view/expand`）、入力の行の中身（`input/change`）では下ろす。ペインの中だけのキーの印では、続く `editor/open` が `leavePane`（`ext.EditorOpenParams.LeavePane`。#653。FR-413）を付けたときだけ移し、付けなければ移さずに印を下ろす（オーケストレータの決定。本体は、キーの後に届いた `editor/open` がキーへの応答か、DAP の止まった位置のような別の理由のものかを見分けられないので、キーを打つたびにフォーカスがペインから出ないよう、拡張機能が頼んだときだけにした）。項目を選んだ印では、`leavePane` に依らず移す。印の無い `editor/open` の `leavePane` は読まない。本体は、印のある `editor/open` がキーへの応答かを見分けないので、拡張機能は `leavePane` をキーへの応答にだけ付ける（5.3 の「ペインの中のキーで開いた後のフォーカス」。PR #654 のレビューの推奨 1）。移す前に、端末多重化ソフトのアクティブなペインがまだ部品のペイン（部品の client が `client/hello` の `pane` で知らせたもの）かを `mux.Mux.PaneFocused` で確かめ、違えば移さない（PR #248 の 3 回目の確認の推奨 1。キーを打たずに別の window へ移った利用者を、1 秒以内の応答でも引き戻さないため）。tmux では、そのペインが window のアクティブなペインで、その window をどれかの tmux の client が表示していること、herdr では `pane.get` の `focused` である
 - テキストの部品の `view/update` は、カーソルが最後の行にあれば、新しい中身の最後の行へカーソルを置く（末尾を追う。FR-108、FR-111 の出力のペイン。PR #248 のレビューの推奨 2。仮）。拡張機能 API の形は変えていない
 - ペインの部品にはペインの部品の client だけを、中央のポップアップにはポップアップの部品の client だけを繋ぐ（`client/hello` の種類と部品の種類を照らす。PR #248 のレビューの推奨 3）
 - 部品の client が繋ぐ前に部品が閉じていれば、server は理由の無い `server/exit` で断り、部品の client は黙って終わる
 - 部品の client と server の間には問いと応答の組が無い。上の `id` 付き通知の組の取り決めのうち、使うのは「`id` の範囲」（部品の ID は server の中で一意で使い回さない）と「応答しない相手」（接続が閉じたら、その部品を閉じたものとして片付ける）である
-- 外で `pane/open` を中央のポップアップに出すときは、上の「1 つの拡張機能が開いたものは 1 枚のポップアップにまとめる」形と「別の拡張機能のポップアップの上に重ねる」形をまだ作っていない。1 つの client のポップアップは 1 つ（1.4 の #236 の実装）なので、後の `pane/open` は前のポップアップを閉じて置き換える（10 章）
+- 外で `pane/open` を中央のポップアップに出すときは、上の「1 つの拡張機能が開いたものは 1 枚のポップアップにまとめる」形と「別の拡張機能のポップアップの上に重ねる」形をまだ作っていない。1 つの client のポップアップは 1 つ（1.4 の「編集の client の画面の中のポップアップ」）なので、後の `pane/open` は前のポップアップを閉じて置き換える（10 章）
 
-#### ポップアップの中の client（#325）
+#### ポップアップの中の client
 
-`:terminal.popup` のポップアップの中で起動した `vi-imitation`（以後、中の client）は、下のペインで起動したときと同じ server に、下のペインの識別子を持つ編集の client として繋ぐ（1.3 の「任意のコマンドのポップアップ（#321）」）。
+`:terminal.popup` のポップアップの中で起動した `vi-imitation`（以後、中の client）は、下のペインで起動したときと同じ server に、下のペインの識別子を持つ編集の client として繋ぐ（1.3 の「任意のコマンドのポップアップ」。#325）。
 その識別子のペインはポップアップの裏にあるので、ペインを分けるとポップアップの裏に開き、フォーカスを移しても画面は変わらない（#325 の 1 件目と 2 件目）。
 2026-12-02 のオーナーの裁定で、次のとおりに決めて実装した（FR-354。フィールドと環境変数の名前は仮）。
 
@@ -309,7 +309,7 @@ tmux と herdr の中ではペインを、外では中央のポップアップ�
 |---|---|
 | 知る手段 | `mux.InPane` が、ポップアップのコマンドの環境変数に印 `VI_IMITATION_IN_POPUP=1`（`mux.EnvInPopup`）を足す（tmux、herdr、herdr app のどれも。外の `None` では足さない）。編集の client は、印があれば `client/hello` の `inPopup` を true にして送る（`cmd/vi-imitation` の `clientHello`）。server 側で「同じペインの編集の client が既にいる」から推し量る形は、下の client が先に終わったときや繋ぐ順が入れ替わったときに崩れるので採らない |
 | client の種類 | 増やさない。中の client は編集の client（上の 4 種類の表）のままで、`editor.ClientInfo.InPopup` の属性を持つ |
-| ペインの識別子 | `ClientInfo.Pane` には下のペインの識別子を残す。同じ server に繋ぐのと、`-remote` が閉じるポップアップを決める（`CloseRunPopup(from)`。4.9 の「ポップアップの中のエディタ（#325）」）のに使う |
+| ペインの識別子 | `ClientInfo.Pane` には下のペインの識別子を残す。同じ server に繋ぐのと、`-remote` が閉じるポップアップを決める（`CloseRunPopup(from)`。4.9 の「ポップアップの中のエディタ」）のに使う |
 | ペインを使う箇所 | ペインを分ける・フォーカスを移す・端末多重化ソフトのポップアップを開く箇所は、`Pane` を直に読まず `ClientInfo.layoutPane` を通す。印があれば空を返すので、端末多重化ソフトの外の逃げ道にそのまま乗る |
 | `pane/open`（ファイラのペインなど） | 中の client の画面の中央のポップアップに出す（FR-123 と同じ。`paneOpenRequest`） |
 | 中央のポップアップ（ファインダーなど） | 端末多重化ソフトに頼まず、中の client の画面の中央に描く（`requestPopup`） |
@@ -322,7 +322,7 @@ tmux と herdr の中ではペインを、外では中央のポップアップ�
 
 server 側で `Hello.Pane` を読む箇所のうち、herdr app の mod への問い（`herdrPopups.prime`）と調べるための記録は、ペインを番地として使うだけなので変えていない。
 
-#### 端末のフォーカス（#669）
+#### 端末のフォーカス
 
 #669 で、端末のフォーカスの通知（DECSET 1004）を受け、フォーカスの無い client の画面のステータス行を描き分けるようにした（FR-415〜FR-417。`internal/term` の `terminal.go`、`decode.go`、`mousestrip.go`、`internal/protocol` の `socket.go`、`internal/editor` の `focus.go`、`internal/ui` の `statusline.go`）。
 設計の前に、2026-12-16 に tmux 3.4（`focus-events on`、client を 1 つ `attach` し、ペインを `select-pane` で移る）の中で Vim 9.1 と Neovim 0.12.5 の振る舞いを確かめた。

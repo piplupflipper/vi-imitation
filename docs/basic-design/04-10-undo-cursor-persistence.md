@@ -1,13 +1,13 @@
 [基本設計](../basic-design.md) / 4. バッファと編集
 
-### 4.10 アンドゥの履歴とカーソルの位置を残す
+### 4.10 アンドゥの履歴とカーソルの位置の保存
 
 2026-11-21 のオーナーとの相談（索引は #317。#319）で、アンドゥの履歴とカーソルの位置を、エディタを終えた後も残すことにした（FR-165、FR-166）。
 本体で残し、本体の既定は Vim の既定に合わせて残さず、同梱の設定の例で残す（オーナーの決め）。
 設定は 7.3 の表の `undo.persist` と `cursor.restore` である。
 #319 で次のとおりに実装した（`internal/editor` の `persist.go`、`internal/persist`、`internal/buffer` の `history.go`。表に無い点はどれも仮）。
 
-#### 置き場
+#### 状態のファイルの置き場所
 
 状態のファイルは `$XDG_STATE_HOME/vi-imitation/` に置き、`XDG_STATE_HOME` が空か相対パスなら `~/.local/state/vi-imitation/` を使う（`internal/config` の `StateDir`）。
 Neovim 0.12.5 が undo と shada を置く `stdpath('state')` と同じ規則で、設定ファイル（`$XDG_CONFIG_HOME`）と拡張機能（`$XDG_DATA_HOME`）の置き場（`xdgDir`）と同じ形にそろえた。
@@ -19,7 +19,7 @@ Neovim 0.12.5 が undo と shada を置く `stdpath('state')` と同じ規則で
 |---|---|---|
 | `vi-imitation/` | 0700 | 置き場のディレクトリ。無ければ、残すときに初めて作る |
 | `vi-imitation/undo/<名前>` | ディレクトリは 0700、ファイルは 0600 | ファイルごとのアンドゥの履歴。名前はファイルの絶対パスの `/` を `%` に替えたもの（Vim と Neovim の `'undodir'` の名前と同じ） |
-| `vi-imitation/state.json` | 0600 | 項目ごとの状態（ファイルごとのカーソルの位置と、コマンドラインと検索の入力の履歴。後の「state.json の項目と版」） |
+| `vi-imitation/state.json` | 0600 | 項目ごとの状態（ファイルごとのカーソルの位置と、コマンドラインと検索の入力の履歴。後の「state.json の項目とバージョン」） |
 | `vi-imitation/state.json.lock` | 0600 | `state.json` を書き換える間に掛ける排他のロック（flock） |
 
 ファイルの中身と名前が残るので、ほかの利用者から読めない許可属性で作る。
@@ -98,7 +98,7 @@ Vim の `'undoreload'`（既定 10,000）は、読み直し（`:e!` と外での
 
 server が終わるとき（`Editor.Close`。端末が切れた、tmux の window を閉じた、server へのシグナル）に残っていたバッファの位置は、バッファの数によらず `state.json` を 1 回だけ書き換えてまとめて残す（`persist.SaveCursors`。ロックと `fsync` をバッファの数だけ繰り返さない。PR #326 のレビューの推奨 4）。
 
-#### state.json の項目と版
+#### state.json の項目とバージョン
 
 `state.json` は、項目の名前から項目への JSON のオブジェクトで、項目は `{"version": 版, "data": 中身}` である。
 今の項目は、カーソルの位置（`cursors`。版は `persist.CursorsFormat` の 1）と、コマンドラインと検索の入力の履歴（`history`。版は `persist.HistoryFormat` の 1。後の「入力の履歴」）である。
