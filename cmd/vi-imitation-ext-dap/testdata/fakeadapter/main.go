@@ -116,6 +116,8 @@ type fakeOptions struct {
 	ClipboardDelayMs int `json:"clipboardDelayMs"`
 	// ValueVariables は、先頭のフレームの Locals に、改行を含む値（multi）、値の無い項目（empty）、関数の値（fn）を足す。
 	ValueVariables bool `json:"valueVariables"`
+	// ValueExpressions は、評価すると、長い値と、先頭のフレームの変数（参照 1）の子を返す式である。
+	ValueExpressions []string `json:"valueExpressions"`
 	// StopOnExceptionRefusal は、StopDelayMs の間に setExceptionBreakpoints を断るとき、止まる予定を早めて stopped を送ってから、
 	// 200 ミリ秒後に断る応答を返す（動いている間に断られ、応答が届く前に止まった場面の代役）。
 	StopOnExceptionRefusal bool `json:"stopOnExceptionRefusal"`
@@ -1087,6 +1089,8 @@ func (a *adapter) evaluate(m *message) {
 	var body map[string]any
 	var fail string
 	switch e := args.Expression; {
+	case slices.Contains(a.opts.ValueExpressions, e):
+		body = map[string]any{"result": strings.Repeat("value ", 100), "type": "T", "variablesReference": 1}
 	case e == "x":
 		v := strconv.Itoa(a.nstop)
 		if o, ok := a.overrides["x"]; ok {

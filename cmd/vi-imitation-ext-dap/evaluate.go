@@ -281,7 +281,7 @@ func (v *valuePopup) show() bool {
 		Name: shorten(v.expr, maxExprWidth), Value: res.Result, Type: res.Type, EvaluateName: v.expr,
 		VariablesReference: res.VariablesReference, IndexedVariables: res.IndexedVariables, NamedVariables: res.NamedVariables,
 	}
-	v.tree = varTree{expanded: map[string]bool{}, fullText: true, snap: v.x}
+	v.tree = varTree{expanded: map[string]bool{}, fullText: true, heldOnly: !isNamePath(v.expr), snap: v.x}
 	v.tree.fresh(v.x)
 	c, err := v.build()
 	if err != nil || v.ctx.Err() != nil || v.moved(ctx) {
@@ -377,6 +377,8 @@ func (v *valuePopup) handleEvents() bool {
 }
 
 // showFull は、値のポップアップの中の K（知らせ e）で、カーソルの項目の値の全文を中央のポップアップに出す（pane.showValue）。
+// 式が識別子を「.」と「?.」でつないだだけの形でなければ、式の項目も子の項目も、評価し直さずに、持っている値を出す（varTree.heldOnly）。
+// 値を読むだけのキーで、items.push(1) のような式をもう一度実行しないためである。子の evaluateName には、元の式が入りうる。
 // 本体のポップアップは 1 つなので、全文を開くと値のポップアップは閉じる。値を待つ間に値のポップアップが閉じたら、出さない。
 //
 // req: FR-501

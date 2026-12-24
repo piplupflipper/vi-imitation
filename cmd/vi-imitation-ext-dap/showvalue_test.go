@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -197,6 +198,64 @@ func TestWatchesShowValue(t *testing.T) {
 	h.waitMessage("この区画の項目に、全文を出す値は無い")
 	h.keySync(ext.ViewKeyParams{View: p.id, ID: keyShowValue, Item: "t1/1", Child: secThreads})
 	h.noValue("an item without a value")
+	h.stopAndWait()
+}
+
+// TestIsNamePath は、識別子を . と ?. でつないだだけの式と、それ以外の式を見分けることを確かめる。
+//
+// req: FR-501
+func TestIsNamePath(t *testing.T) {
+	for expr, want := range map[string]bool{
+		"long": true, "user.profile.name": true, "user?.name": true, "a?.b?.c": true, "$scope._id1": true, "利用者.名前": true, "か\u3099く": true,
+		"": false, ".a": false, "a.": false, "a..b": false, "...a": false, "a??.b": false, "a ? b : c": false, "a?.[0]": false, "a?.()": false,
+		"items[0]": false, "f()": false, "user.tags.push(\"c\")": false, "a + b": false, "x = 1": false, "x++": false, "-x": false, "*p": false,
+		"a. b": false, "a b": false, "42": false, "1.5": false, "t.0": false, "p->x": false, "std::x": false, "this.#x": false, "a;b": false,
+		"a.b\n": false, "`a`": false, "a!.b": false, "a.f().b": false,
+	} {
+		if got := isNamePath(expr); got != want {
+			t.Errorf("isNamePath(%q) = %v, want %v", expr, got, want)
+		}
+	}
+}
+
+// TestEvaluateShowValueOnce は、値のポップアップの K が、識別子を . と ?. でつないだだけの式なら clipboard で評価し直し、それ以外の式なら、
+// 式の項目も子の項目も evaluate を 1 回も送らずに、持っている値の全文を出すことを、アダプターに届いた evaluate を数えて確かめる。
+// 選んだ式も、形が同じなら同じに扱う。
+//
+// req: FR-501
+func TestEvaluateShowValueOnce(t *testing.T) {
+	const selected = "holder.x" // evalText の 2 行目の頭
+	names := []string{"long", "user.profile.name", "user?.name", selected}
+	others := []string{"user.tags.push(\"c\")", "items[0]", "f()", "a + b", "x = 1", "x++"}
+	h := evalHost(t, []string{"-hover", "-clipboard"}, map[string]any{"valueExpressions": append(slices.Clone(names), others...)})
+	h.startStopped()
+	held := strings.Repeat("value ", 100)
+	for i, expr := range append(slices.Clone(names), others...) {
+		call := evalCall{op: ext.OpDebugEvaluate, text: expr}
+		if expr == selected {
+			call = evalCall{op: ext.OpDebugEvaluate, rg: &ext.Range{Start: ext.Position{Line: 1}, End: ext.Position{Line: 1, Byte: len(selected)}}}
+		}
+		h.mustEvaluate(call, true)
+		id, _ := h.waitPopup()
+		prefix, again := "", 0
+		if i < len(names) {
+			prefix, again = "clip:", 2
+		}
+		// 子の x は evaluateName を持ち、評価し直してよい木では clipboard で評価する。
+		for _, v := range []struct{ item, want string }{{valueRootID, prefix + held}, {valueRootID + "\x1fx", prefix + "1"}} {
+			h.key(id, "", keyShowValue, v.item)
+			if c := h.waitText(); c.Text != v.want {
+				t.Errorf("%s: K on %q = %q, want %q", expr, v.item, c.Text, v.want)
+			}
+		}
+		// 評価できない式を最後に評価し、それが届くまでの evaluate を数える（ポップアップを出したときの 1 回と、この 1 回を除く）。
+		h.mustEvaluate(evalCall{op: ext.OpDebugEvaluate, text: "marker"}, true)
+		all := h.outputsUntil("evaluate hover marker")
+		if n := strings.Count(all, "evaluate ") - 2; n != again || strings.Count(all, "evaluate clipboard ") != again {
+			t.Errorf("%s: %d evaluate requests after K, want %d: %q", expr, n, again, all)
+		}
+		h.waitMessage("式 marker を評価できない")
+	}
 	h.stopAndWait()
 }
 

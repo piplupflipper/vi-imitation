@@ -600,6 +600,7 @@ func (p *pane) showSectionValue(e server.ViewEvent, reply server.ViewKeyReply) {
 }
 
 // showValue は、変数の木 sv の項目 item の値の全文を、中央のポップアップに出す（K）。値の求め方は itemValue にあり、c が入れるものと同じである。
+// ただし、評価し直さない木（varTree.heldOnly）では、アダプターへ何も送らずに、持っている値の切る前のものを出す。
 // 評価の誤りの行では、誤りの全文を出す。値の無い項目、変数でない項目、動いている間は、c と同じく知らせる。
 // reply は、再生中の K の応答の関数（ほかでは nil）で、ポップアップを開き終えてから（開かないなら、そう決まったときに）応答する。
 // 先に応答すると、再生の続きのキーが、開く前のバッファで働くためである。
@@ -626,6 +627,10 @@ func (p *pane) showValue(ctx context.Context, sv *varTree, item string, reply se
 		// 構文の誤りの文を成功の結果として返す。値の無い項目は、評価せずに知らせる。
 		p.d.showInfo(none)
 		done()
+		return
+	}
+	if sv.heldOnly {
+		p.openValuePopup(shorten(info.v.Name, maxExprWidth), fullValue(info.v.Value), done)
 		return
 	}
 	value, ok := p.itemValue(ctx, sv.snap, info.v, none)
