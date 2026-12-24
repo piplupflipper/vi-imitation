@@ -42,7 +42,7 @@ func (s *State) regionOf(sp target.Span) region {
 type opOptions struct {
 	// visual は、ビジュアルモードの選択に対する実行であることを表す。d の行単位の例外を適用しない。
 	visual bool
-	// times は、> と < で字下げを繰り返す回数である（ビジュアルモードの 3>）。
+	// times は、> と < で字下げを繰り返す回数（ビジュアルモードの 3>）と、<C-a> などの増減の量（3<C-a>）である。
 	times int
 }
 
@@ -67,6 +67,11 @@ var operators = map[string]operatorFunc{
 	// ビジュアルモードの J と gJ（FR-340。action.go の opJoin）。
 	"join":             opJoin(true),
 	"join-keep-spaces": opJoin(false),
+	// ビジュアルモードの <C-a>、<C-x> と g<C-a>、g<C-x>（FR-480。increment.go）。
+	"increment-lines":    opIncrement(1, false),
+	"decrement-lines":    opIncrement(-1, false),
+	"increment-sequence": opIncrement(1, true),
+	"decrement-sequence": opIncrement(-1, true),
 }
 
 // moveMotion は、モーションだけの移動を実行する。

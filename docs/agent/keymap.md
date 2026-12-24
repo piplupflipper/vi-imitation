@@ -107,6 +107,10 @@ LSP と DAP の操作（`hover`、`debug.continue` など）は、その操作�
 | `yank-lines` | オペレーター | visual | `Y` | 選んだ行をヤンクする |
 | `join` | オペレーター | visual | `J` | 選んだ行をつなげる（1 行なら次の行と） |
 | `join-keep-spaces` | オペレーター | visual | `gJ` | 選んだ行を、空白を足さず消さずにつなげる（1 行なら次の行と） |
+| `increment-lines` | オペレーター | visual | `<C-a>` | 選んだ各行の最初の数値か日付を増やす（true と false などの語は次の語にする） |
+| `decrement-lines` | オペレーター | visual | `<C-x>` | 選んだ各行の最初の数値か日付を減らす（true と false などの語は前の語にする） |
+| `increment-sequence` | オペレーター | visual | `g<C-a>` | 選んだ各行の最初の数値か日付を、行ごとに量を増やしながら増やす（連番を作る） |
+| `decrement-sequence` | オペレーター | visual | `g<C-x>` | 選んだ各行の最初の数値か日付を、行ごとに量を増やしながら減らす（逆順の連番を作る） |
 | `inner-word` | テキストオブジェクト | visual | `iw` | 単語 |
 | `a-word` | テキストオブジェクト | visual | `aw` | 単語と後ろの空白 |
 | `inner-bigword` | テキストオブジェクト | visual | `iW` | 空白区切りの単語 |
@@ -142,6 +146,8 @@ LSP と DAP の操作（`hover`、`debug.continue` など）は、その操作�
 | `comment-line` | 操作 | normal | `gcc` `<C-_>` `<C-/>` | 行のコメントを切り替える（gcc。回数は行数） |
 | `join-lines` | 操作 | normal | `J` | 行をつなげる |
 | `join-lines-keep-spaces` | 操作 | normal | `gJ` | 空白を足さず消さずに行をつなげる（gJ） |
+| `increment-at-cursor` | 操作 | normal | `<C-a>` | カーソルか右側の数値か日付を増やす（true と false などの語は次の語にする） |
+| `decrement-at-cursor` | 操作 | normal | `<C-x>` | カーソルか右側の数値か日付を減らす（true と false などの語は前の語にする） |
 | `open-below` | 操作 | normal | `o` | 下に行を足して入力する |
 | `open-above` | 操作 | normal | `O` | 上に行を足して入力する |
 | `insert` | 操作 | normal | `i` | カーソルの前から入力する |

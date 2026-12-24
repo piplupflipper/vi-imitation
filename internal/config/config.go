@@ -73,7 +73,8 @@ import (
 //	  "elevateCommand": ["sudo"],
 //	  "commandAliases": { "tabedit": { "command": "tab.new", "min": 4 }, "tabnew": { "command": "tab.new" } },
 //	  "indent": { "useSpaces": true, "width": 4 },
-//	  "fileTypeOptions": { "go": { "indent": { "useSpaces": false } } }
+//	  "fileTypeOptions": { "go": { "indent": { "useSpaces": false } } },
+//	  "increment": { "words": [["true", "false"], ["yes", "no"]] }
 //	}
 //
 // 設定の表（internal/option）の項目は、点で区切った名前を入れ子のキーにして書き、Options に入る
@@ -203,6 +204,10 @@ type Config struct {
 	// 形の誤りのある別名は除いてある。表に足せるか（名前、省略の長さ、付け替える先、重なり）は CheckCommandAliases で確かめる。
 	// 項目が無ければ nil である。
 	CommandAliases []CommandAlias
+	// IncrementWords は increment.words の値で、<C-a> と <C-x> で切り替える語の組の列である（FR-478）。
+	// 項目が無いか誤りなら nil で、既定の組（true と false）を使う。空の列は「語を切り替えない」である。使えない組は除いてある。
+	// editor.Config.IncrementWords にそのまま渡す。
+	IncrementWords [][]string
 
 	// pos は、見た目の設定の項目を書いた位置である（CheckAppearance）。
 	pos appearancePos
@@ -250,7 +255,7 @@ func Load(path string) (Config, []error) {
 // 並びは Parse の switch と同じにする（TestTopLevelNames が照合する）。
 var topLevelNames = []string{
 	"keymap", "leader", "fixendofline", "autoread", "checkIntervalMs", "fileTypes", "extensions", "registers", "readonlyPaths",
-	"colors", "colorscheme", "symbols", "icons", "statusline", "tabline", "elevateCommand", "commandAliases", "fileTypeOptions",
+	"colors", "colorscheme", "symbols", "icons", "statusline", "tabline", "elevateCommand", "commandAliases", "fileTypeOptions", "increment",
 }
 
 // TopLevelNames は、設定ファイルの最上位に書ける項目の名前のうち、設定の表（option.Defs）の項目でないものを返す。
@@ -330,6 +335,8 @@ func Parse(path string, data []byte) (Config, []error) {
 			cfg.CommandAliases = s.commandAliases(m.value, &cfg)
 		case "fileTypeOptions":
 			cfg.FileTypeOptions = s.fileTypeOptions(m.value, option.Defs())
+		case "increment":
+			cfg.IncrementWords = s.increment(m.value)
 		default:
 			// 上の項目でなければ、設定の表（option）の項目として読む。表の項目の名前の最上位の段は、上の項目と重ねない
 			// （icons だけは、表の項目 icons.show を icons が読む）。

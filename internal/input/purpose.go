@@ -42,6 +42,7 @@ var purposes = []struct {
 		"indent-line", "dedent-line", "indent", "dedent",
 		"comment", "comment-line",
 		"toggle-case-char", "toggle-case", "lowercase", "uppercase",
+		"increment-at-cursor", "decrement-at-cursor", "increment-lines", "decrement-lines", "increment-sequence", "decrement-sequence",
 		"surround-add", "surround-delete", "surround-replace",
 	}},
 	{"ヤンクと貼り付け", []string{

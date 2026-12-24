@@ -127,6 +127,13 @@ var (
 		// req: FR-340
 		{keys: "J", id: "join", modes: MapVisual, desc: "選んだ行をつなげる（1 行なら次の行と）"},
 		{keys: "gJ", id: "join-keep-spaces", modes: MapVisual, desc: "選んだ行を、空白を足さず消さずにつなげる（1 行なら次の行と）"},
+		// ビジュアルモードの <C-a> と <C-x> は、選んだ各行の最初の数値、日付、語を増減する（Vim の v_CTRL-A。FR-480）。
+		// g を付けると、行ごとに増減の量を増やして連番を作る（Vim の v_g_CTRL-A）。
+		// req: FR-480
+		{keys: "<C-a>", id: "increment-lines", modes: MapVisual, desc: "選んだ各行の最初の数値か日付を増やす（true と false などの語は次の語にする）"},
+		{keys: "<C-x>", id: "decrement-lines", modes: MapVisual, desc: "選んだ各行の最初の数値か日付を減らす（true と false などの語は前の語にする）"},
+		{keys: "g<C-a>", id: "increment-sequence", modes: MapVisual, desc: "選んだ各行の最初の数値か日付を、行ごとに量を増やしながら増やす（連番を作る）"},
+		{keys: "g<C-x>", id: "decrement-sequence", modes: MapVisual, desc: "選んだ各行の最初の数値か日付を、行ごとに量を増やしながら減らす（逆順の連番を作る）"},
 	}
 
 	builtinTextObjects = []spec{
@@ -203,6 +210,11 @@ var (
 		// gJ は、J と違い、空白を足さず、次の行の先頭の空白も消さずにつなぐ（Vim の gJ。FR-340）。
 		// req: FR-340
 		{keys: "gJ", id: "join-lines-keep-spaces", modes: MapNormal, desc: "空白を足さず消さずに行をつなげる（gJ）"},
+		// カーソルの下か、行の右側で最も近い数値、日付、語を増減する（Vim の CTRL-A と CTRL-X。FR-477〜FR-479）。
+		// ID は、ビジュアルモードの increment-lines、設定の項目の increment と分ける。
+		// req: FR-477
+		{keys: "<C-a>", id: "increment-at-cursor", modes: MapNormal, desc: "カーソルか右側の数値か日付を増やす（true と false などの語は次の語にする）"},
+		{keys: "<C-x>", id: "decrement-at-cursor", modes: MapNormal, desc: "カーソルか右側の数値か日付を減らす（true と false などの語は前の語にする）"},
 		{keys: "o", id: "open-below", next: editcmd.ModeInsert, desc: "下に行を足して入力する"},
 		{keys: "O", id: "open-above", next: editcmd.ModeInsert, desc: "上に行を足して入力する"},
 		{keys: "i", id: "insert", next: editcmd.ModeInsert, desc: "カーソルの前から入力する"},
