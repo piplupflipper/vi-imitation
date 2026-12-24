@@ -1,0 +1,254 @@
+//go:build linux
+
+package main
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/piplupflipper/vi-imitation/ext"
+)
+
+// この節は、値の全文を出す K（showValue、showSectionValue、valuePopup.showFull。FR-501）と、スコープの区画の c（copyValue。FR-502）の
+// テストである。
+
+// waitText は、値の全文の popup/open が届くまで待ち、その部品を返す。中央に出すテキストの部品であることを確かめる。
+func (h *host) waitText() ext.ViewComponent {
+	h.t.Helper()
+	select {
+	case p := <-h.popups:
+		if p.Placement != ext.PopupCenter || p.Component.Kind != ext.ViewText {
+			h.t.Errorf("popup/open = %+v, want a text in the center", p)
+		}
+		return p.Component
+	case <-time.After(testTimeout):
+		h.t.Fatal("popup/open of the full text did not arrive")
+		return ext.ViewComponent{}
+	}
+}
+
+// noValue は、少し待っても、popup/open と register/set が届かないことを確かめる。
+func (h *host) noValue(what string) {
+	h.t.Helper()
+	select {
+	case p := <-h.popups:
+		h.t.Errorf("%s: popup/open %q was sent", what, p.Component.Text)
+	case r := <-h.registers:
+		h.t.Errorf("%s: register/set %+v was sent", what, r)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// keySync は、再生中のキー（view/keySync）を送り、その結果を返す。
+func (h *host) keySync(p ext.ViewKeyParams) ext.ViewKeyResult {
+	h.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	var res ext.ViewKeyResult
+	if err := h.conn.Call(ctx, ext.MethodViewKeySync, p, &res); err != nil {
+		h.t.Fatalf("view/keySync %s: %v", p.ID, err)
+	}
+	return res
+}
+
+// TestScopesValue は、スコープの区画の K が、カーソルの変数の値の全文（500 文字を超える値、改行を含む値、多バイト文字）を中央のポップアップに
+// 出し、c が同じ文字列をレジスターへ入れることを、clipboard の評価に対応するアダプターとしないアダプターで確かめる。
+// 値の無い項目、スコープの見出し、more の項目では、評価せずに知らせる。再生中の c は中身を応答で返し、K は開いてから応答する。
+//
+// req: FR-501, FR-502
+func TestScopesValue(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		prefix string // clipboard の評価の結果に、代役のアダプターが付ける文字列
+	}{{"clipboard", []string{"-clipboard"}, "clip:"}, {"displayed", nil, ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := paneHost(t, tc.args, map[string]any{"valueVariables": true}, map[string]any{"defaultSection": secScopes})
+			h.toggleUI()
+			p := h.waitPane()
+			for _, key := range []string{keyShowValue, keyScopesCopy} {
+				h.key(p.id, secScopes, key, "none")
+				h.waitMessage("デバッグしていないので、値を読めない")
+			}
+			h.mustExec(cmdStart, 0)
+			h.waitLabel(secScopes, "multi: string = 値1 値2")
+			for _, v := range []struct{ item, want, hint string }{
+				{"Locals\x1fs", strings.Repeat("long ", 400), "s（0y$"}, // evaluateName が無いので、表示している値の切る前のもの
+				{"Locals\x1fx", tc.prefix + "1", "x（0y$"},
+				{"Locals\x1fmulti", tc.prefix + "値1\n値2\n", "multi（ggyG"},
+			} {
+				h.key(p.id, secScopes, keyShowValue, v.item)
+				if c := h.waitText(); c.Text != v.want || !strings.HasPrefix(c.Title, v.hint) {
+					t.Errorf("K on %q = %q %q, want %q", v.item, c.Title, c.Text, v.want)
+				}
+				linewise := strings.HasSuffix(v.want, "\n")
+				h.key(p.id, secScopes, keyScopesCopy, v.item)
+				h.waitRegister(ext.RegisterSetParams{Text: v.want, Linewise: linewise})
+				h.keyRegister(p.id, secScopes, keyScopesCopy, v.item, "a")
+				h.waitRegister(ext.RegisterSetParams{Register: "a", Text: v.want, Linewise: linewise})
+			}
+			for _, item := range []string{"Locals", "Locals\x1fempty", "Locals\x1fbig\x1f!more100", runningID} {
+				h.key(p.id, secScopes, keyShowValue, item)
+				h.waitMessage("全文を出す値が無い")
+				h.key(p.id, secScopes, keyScopesCopy, item)
+				h.waitMessage("コピーする値が無い")
+			}
+			h.noValue("an item without a value")
+
+			res := h.keySync(ext.ViewKeyParams{View: p.id, ID: keyScopesCopy, Item: "Locals\x1fmulti", Child: secScopes, Register: "c"})
+			want := ext.RegisterSetParams{Register: "c", Text: tc.prefix + "値1\n値2\n", Linewise: true}
+			if res.Register == nil || *res.Register != want {
+				t.Errorf("c in a replay = %+v, want %+v", res.Register, want)
+			}
+			if res := h.keySync(ext.ViewKeyParams{View: p.id, ID: keyScopesCopy, Item: "Locals", Child: secScopes}); res.Register != nil {
+				t.Errorf("c on a scope in a replay = %+v", res.Register)
+			}
+			h.noValue("c in a replay")
+			// K は、ポップアップを開いた応答を受けてから応答する。値が無ければ、すぐ応答する。
+			h.keySync(ext.ViewKeyParams{View: p.id, ID: keyShowValue, Item: "Locals\x1fx", Child: secScopes})
+			select {
+			case <-h.popups:
+			default:
+				t.Error("K in a replay was answered before popup/open")
+			}
+			h.keySync(ext.ViewKeyParams{View: p.id, ID: keyShowValue, Item: "Locals", Child: secScopes})
+
+			h.mustExec(cmdNext, 0)
+			if all := h.outputsUntil("stopped 2"); strings.Contains(all, "clipboard empty") {
+				t.Errorf("an item without a value was evaluated: %q", all)
+			}
+			h.stopAndWait()
+		})
+	}
+}
+
+// TestScopesValueRunning は、動いている間の K と c が、アダプターへ何も送らずに知らせることを確かめる。
+//
+// req: FR-501, FR-502
+func TestScopesValueRunning(t *testing.T) {
+	h := paneHost(t, []string{"-clipboard"}, map[string]any{"stopDelayMs": 1000}, map[string]any{"defaultSection": secScopes})
+	h.toggleUI()
+	p := h.waitPane()
+	h.mustExec(cmdStart, 0)
+	h.waitLabel(secScopes, "x: int = 1")
+	h.mustExec(cmdNext, 0)
+	h.waitLabel(secScopes, runningLabel)
+	h.key(p.id, secScopes, keyShowValue, "Locals\x1fx")
+	h.waitMessage("動いている間は、値を読めない")
+	h.key(p.id, secScopes, keyScopesCopy, "Locals\x1fx")
+	h.waitMessage("動いている間は、値を読めない")
+	h.noValue("while running")
+	if all := h.outputsUntil("stopped 2"); strings.Contains(all, "evaluate") {
+		t.Errorf("evaluate was sent while running: %q", all)
+	}
+	h.stopAndWait()
+}
+
+// TestScopesValueStale は、K と c の clipboard の評価の応答を待つ間にステップ実行したら、遅れて届いた値を出さず、レジスターへも入れずに、
+// 知らせることを確かめる。
+//
+// req: FR-501, FR-502
+func TestScopesValueStale(t *testing.T) {
+	h := paneHost(t, []string{"-clipboard"}, map[string]any{"clipboardDelayMs": 400}, map[string]any{"defaultSection": secScopes})
+	h.toggleUI()
+	p := h.waitPane()
+	h.mustExec(cmdStart, 0)
+	for i, key := range []string{keyShowValue, keyScopesCopy} {
+		h.waitLabel(secScopes, "x: int = "+string(rune('1'+i)))
+		h.key(p.id, secScopes, key, "Locals\x1fx")
+		h.waitOutput("evaluate requested")
+		h.mustExec(cmdNext, 0)
+		h.waitMessage("止まった状態が変わったので、値を出さない")
+		h.noValue(key)
+	}
+	h.stopAndWait()
+}
+
+// TestWatchesShowValue は、ウォッチ式の区画の K が、式と、その子の変数の値の全文と、評価の誤りの全文を出すことと、値を持たない区画の K が、
+// そのことを知らせることを確かめる。
+//
+// req: FR-501
+func TestWatchesShowValue(t *testing.T) {
+	h := paneHost(t, []string{"-clipboard"}, nil, nil)
+	h.toggleUI()
+	p := h.waitPane()
+	for _, expr := range []string{"crlf", "bad", "locals"} {
+		h.addWatch(p.id, keyWatchesAppend, "none", expr)
+		h.waitLabel(secWatches, expr+"  （デバッグしていない）")
+	}
+	h.mustExec(cmdStart, 0)
+	h.waitLabel(secWatches, "x: int = 1")
+	for _, v := range []struct{ item, title, want string }{
+		{"w1", "crlf（ggyG", "clip:値1\n値2\n"},
+		{"w2", "bad の評価の誤り（0y$", "could not evaluate bad"},
+		{"w3", "locals（0y$", "clip:main.Locals {" + strings.Repeat("field: 値, ", 20) + "}"},
+		{"w3\x1fs", "s（0y$", strings.Repeat("long ", 400)},
+	} {
+		h.key(p.id, secWatches, keyShowValue, v.item)
+		if c := h.waitText(); c.Text != v.want || !strings.HasPrefix(c.Title, v.title) {
+			t.Errorf("K on %q = %q %q, want %q %q", v.item, c.Title, c.Text, v.title, v.want)
+		}
+	}
+	h.key(p.id, secWatches, keyShowValue, "w3\x1fbig\x1f!more100")
+	h.waitMessage("全文を出す値が無い")
+	h.key(p.id, secThreads, keyShowValue, "t1/1")
+	h.waitMessage("この区画の項目に、全文を出す値は無い")
+	h.keySync(ext.ViewKeyParams{View: p.id, ID: keyShowValue, Item: "t1/1", Child: secThreads})
+	h.noValue("an item without a value")
+	h.stopAndWait()
+}
+
+// TestEvaluateShowValue は、値のポップアップの K が、式、子の変数、折り返して出した全文の行、「値の全文」の項目のどれでも、その変数の値の
+// 全文を出すことと、子の続きを読む項目では知らせることと、値を待つ間にポップアップが閉じたら出さないことを確かめる。
+//
+// req: FR-501
+func TestEvaluateShowValue(t *testing.T) {
+	h := evalHost(t, []string{"-hover", "-clipboard"}, map[string]any{"clipboardDelayMs": 200})
+	h.startStopped()
+	h.mustEvaluate(evalCall{op: ext.OpDebugEvaluate, line: 2}, true)
+	id, _ := h.waitPopup()
+	h.expand(id, valueRootID+"\x1fs")
+	h.waitTree(id)
+	h.expand(id, valueRootID+textID)
+	h.waitTree(id)
+	h.expand(id, valueRootID+"\x1fbig")
+	h.waitTree(id)
+	locals, long := "clip:main.Locals {"+strings.Repeat("field: 値, ", 20)+"}", strings.Repeat("long ", 400)
+	for _, v := range []struct{ item, want string }{
+		{valueRootID, locals},
+		{valueRootID + textID, locals},
+		{valueRootID + textID + "\x1f0", locals},
+		{valueRootID + "\x1fs", long},
+		{valueRootID + "\x1fs\x1f0", long},
+		{valueRootID + "\x1fbig\x1f[3]", "3"},
+	} {
+		h.key(id, "", keyShowValue, v.item)
+		if c := h.waitText(); c.Text != v.want {
+			t.Errorf("K on %q = %q, want %q", v.item, c.Text, v.want)
+		}
+	}
+	h.key(id, "", keyShowValue, valueRootID+"\x1fbig\x1f!more100")
+	h.waitMessage("全文を出す値が無い")
+	h.keySync(ext.ViewKeyParams{View: id, ID: keyShowValue, Item: valueRootID})
+	select {
+	case <-h.popups:
+	default:
+		t.Error("K in a replay was answered before popup/open")
+	}
+
+	// 値を待つ間に閉じたら、出さず、知らせもしない。再生中なら応答する。
+	h.outputsUntil("evaluate responded")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.keySync(ext.ViewKeyParams{View: id, ID: keyShowValue, Item: valueRootID})
+	}()
+	h.waitOutput("evaluate requested")
+	h.notifyView(ext.MethodViewClosed, ext.ViewClosedParams{View: id})
+	<-done
+	h.waitOutput("evaluate responded")
+	h.noValue("K in the closed popup")
+	h.stopAndWait()
+}

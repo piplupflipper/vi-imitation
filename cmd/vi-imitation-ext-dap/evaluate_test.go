@@ -105,16 +105,20 @@ func TestContinued(t *testing.T) {
 	}
 }
 
-// TestValueLabel は、型が長いときは型を切って値を見えるところに出し、収まるときは今のまま出すことと、名前が長くて収まらないときは
+// TestValueLabel は、型が長いときは型を切って値を見えるところに出し、収まるときは今のまま出すことと、切った型に、型の種類が分かる頭
+// （*、[]、map[…]、func(…)）が残ることと、値の無い項目も型を切って幅に収め、値が無いことを添えることと、名前が長くて収まらないときは
 // 全文の項目を付けることを確かめる。
 //
 // req: FR-481
 func TestValueLabel(t *testing.T) {
-	const longType = "github.com/piplupflipper/vi-imitation/internal/configuration.BindingKind"
+	const (
+		longType = "github.com/piplupflipper/vi-imitation/internal/configuration.BindingKind"
+		options  = "github.com/piplupflipper/vi-imitation/internal/configuration.Options"
+	)
 	width := textWidth(valueRootID)
 	item := func(v variable) ext.ViewItem {
 		t.Helper()
-		it, err := (*pane)(nil).variableItem(&varTree{fullText: true}, sessionSnap{}, valueRootID, v, true)
+		it, err := (*pane)(nil).variableItem(&varTree{fullText: true, info: map[string]varInfo{}}, sessionSnap{}, valueRootID, v, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -122,20 +126,38 @@ func TestValueLabel(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		v    variable
-		want string // 項目の表示。* は切った型の残りで、中身は問わない
+		want string // 項目の表示。~ は切った型の残りで、中身は問わない
 		full string // 全文の項目をつないだもの。空なら付けない
 	}{
 		{variable{Name: "x", Type: "int", Value: "42"}, "x: int = 42", ""},
-		{variable{Name: "mode", Type: longType, Value: "42"}, "mode: …*configuration.BindingKind = 42", ""},
-		{variable{Name: "mode", Type: longType, Value: "\"production\""}, "mode: …*configuration.BindingKind = \"production\"", ""},
-		{variable{Name: "モード", Type: strings.Repeat("型", 60), Value: "値"}, "モード: …*型 = 値", ""},
-		{variable{Name: "x", Type: strings.Repeat("T", 100000), Value: "42"}, "x: …*T = 42", ""},
+		{variable{Name: "mode", Type: longType, Value: "42"}, "mode: …~configuration.BindingKind = 42", ""},
+		{variable{Name: "mode", Type: longType, Value: "\"production\""}, "mode: …~configuration.BindingKind = \"production\"", ""},
+		{variable{Name: "モード", Type: strings.Repeat("型", 60), Value: "値"}, "モード: …~型 = 値", ""},
+		{variable{Name: "x", Type: strings.Repeat("T", 100000), Value: "42"}, "x: …~T = 42", ""},
 		{variable{Name: strings.Repeat("n", 90), Type: "int", Value: "42"}, strings.Repeat("n", 90) + ": int = 42", "42"},
-		{variable{Name: "x", Type: longType, Value: strings.Repeat("v", 90)}, "x: …*BindingKind = " + strings.Repeat("v", 19) + "…", strings.Repeat("v", 90)},
+		{variable{Name: "x", Type: longType, Value: strings.Repeat("v", 90)}, "x: …~BindingKind = " + strings.Repeat("v", 19) + "…", strings.Repeat("v", 90)},
 		{variable{Name: "x", Type: "string", Value: "a\xffb"}, "x: string = a\ufffdb", ""},
+		// 型の種類が分かる頭を残す。関数の値は、戻り値の型の値に読めない。
+		{variable{Name: "p", Type: "*" + options, Value: "*configuration.Options {Mode: 42}"}, "p: *…~.Options = *configuration.Opti…", "*configuration.Options {Mode: 42}"},
+		{variable{Name: "l", Type: "[]" + options, Value: "[]"}, "l: []…~configuration.Options = []", ""},
+		{variable{Name: "a", Type: "[4]*" + options, Value: "[4]"}, "a: [4]*…~configuration.Options = [4]", ""},
+		{variable{Name: "m", Type: "map[string]*" + options, Value: "nil"}, "m: map[string]*…~configuration.Options = nil", ""},
+		{variable{Name: "m", Type: "map[" + options + "][]string", Value: "nil"}, "m: map[…][]string = nil", ""},
+		{variable{Name: "c", Type: "<-chan " + options, Value: "1/4"}, "c: <-chan …~configuration.Options = 1/4", ""},
+		{variable{Name: "fn", Type: "func(" + options + ") " + longType, Value: "main.f"}, "fn: func(…) …~configuration.BindingKind = main.f", ""},
+		{variable{Name: "fn", Type: "func(" + options + ")", Value: "main.f"}, "fn: func(…) = main.f", ""},
+		{variable{Name: "fn", Type: "[]func(int) (" + options + ", error)", Value: "[]"}, "fn: []func(int) …~.Options, error) = []", ""},
+		{variable{Name: "s", Type: "struct { Mode " + longType + " }", Value: "{}"}, "s: struct {…~.BindingKind } = {}", ""},
+		{variable{Name: "x", Type: strings.Repeat("map[string]", 9) + "int", Value: "nil"}, "x: map[string]map[~… = nil", ""},
+		{variable{Name: "x", Type: "map[" + strings.Repeat("T", 90), Value: "1"}, "x: …~TTT = 1", ""}, // 括弧の閉じていない型
+		// 値の無い項目も型を切り、値が無いことを添える。収まる型には添えない。
+		{variable{Name: "option", Type: "*" + options}, "option: *…~configuration.Options（値が無い）", ""},
+		{variable{Name: "fn", Type: "func(" + options + ") " + longType}, "fn: func(…) …~.BindingKind（値が無い）", ""},
+		{variable{Name: "o", Type: "string"}, "o: string", ""},
+		{variable{Name: "まとめ"}, "まとめ", ""},
 	} {
 		it := item(tc.v)
-		before, after, cut := strings.Cut(tc.want, "*")
+		before, after, cut := strings.Cut(tc.want, "~")
 		ok := it.Label == tc.want
 		if cut {
 			ok = strings.HasPrefix(it.Label, before) && strings.HasSuffix(it.Label, after)

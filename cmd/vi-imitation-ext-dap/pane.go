@@ -59,6 +59,7 @@ var sectionDefs = map[string]struct{ title, key string }{
 const (
 	keyScopesParent   = "dap.scopes.parent"
 	keyScopesSetValue = "dap.scopes.setValue"
+	keyScopesCopy     = "dap.scopes.copyValue"
 	keyThreadsSubtle  = "dap.threads.toggleSubtle"
 	keyThreadsFilter  = "dap.threads.filter"
 	keyThreadsInvert  = "dap.threads.invertFilter"
@@ -73,6 +74,9 @@ const (
 	keyWatchesDelete  = "dap.watches.delete"
 	keyWatchesSet     = "dap.watches.setValue"
 	keyWatchesCopy    = "dap.watches.copyValue"
+	// keyShowValue は、値の全文を出すキー（K。FR-501）である。切り替えの部品でない値のポップアップ（evaluate.go）でも効くよう、宣言ファイルに
+	// children を書かないので、この拡張機能のどの部品でも届く。
+	keyShowValue = "dap.value.show"
 )
 
 // uiSettings は、設定の ui（ペインと区画。FR-108、FR-277、FR-278）である。既定は nvim-dap-view の既定に合わせる（基本設計 6.4）。
@@ -641,7 +645,7 @@ func (p *pane) holdOnce(d time.Duration) {
 
 // onEvent は、本体からのペインの知らせを処理する。run で呼ぶ。
 // reply は、再生中の Sync のキー（view/keySync）の応答の関数で、ほかでは nil である（ViewEvent.Defer）。
-// 受け持つキー（c）が使わなければ、ここで空の結果で応答する（本体は再生を続ける）。
+// 受け持つキー（c と K）が使わなければ、ここで空の結果で応答する（本体は再生を続ける）。
 func (p *pane) onEvent(e server.ViewEvent, reply server.ViewKeyReply) {
 	if reply != nil {
 		defer func() {
@@ -688,12 +692,20 @@ func (p *pane) onEvent(e server.ViewEvent, reply server.ViewKeyReply) {
 			p.warnRunning(e.Expanded)
 		}
 	case server.ViewKey:
-		if e.Key == keyWatchesCopy {
-			p.copyWatchValue(e, reply)
-			reply = nil // copyWatchValue が応答する
-			return
+		r := reply
+		switch e.Key {
+		case keyWatchesCopy:
+			reply = nil // copyValue が応答する
+			p.copyValue(&p.watches.varTree, e, r)
+		case keyScopesCopy:
+			reply = nil
+			p.copyValue(&p.scopes.varTree, e, r)
+		case keyShowValue:
+			reply = nil // showSectionValue が応答する
+			p.showSectionValue(e, r)
+		default:
+			p.onKey(e)
 		}
-		p.onKey(e)
 	case server.ViewInputChanged, server.ViewTabChanged:
 	}
 }

@@ -240,6 +240,7 @@ func (e *Editor) marginsFor(st *command.State) ui.Margins {
 // 描くたびと、gj と gk で見た目の行を数えるたびに読むので、:set wrap などで値を変えたときに呼ぶ処理は無い（基本設計 7.3）。
 // 使うのは、client の画面のバッファの表示領域（bufferFrame）と、ポップアップのプレビューの中身（floatFrame）と、screenLines である。
 // ホバーとヘルプのポップアップは、窓の幅で折り返してからバッファにする（今のまま）ので、ここを読まない。
+// 拡張機能が中央に出したテキストのポップアップ（floatState.wrap）は、設定に依らずに折り返す。
 func (e *Editor) lineWrap() bool {
 	return e.options.Get(option.LineWrapEnabled).Bool()
 }
@@ -288,7 +289,7 @@ func onScreen(st *command.State) bool {
 // screenLines は、行を折り返して描くときの見た目の行の数え方（command.State.ScreenLines。gj と gk、ページ単位のスクロール）を、
 // その State の表示領域（State.Viewport）を描く描画の部品につなぐ口である（FR-157）。
 // client の画面のバッファ（viewport）と、ポップアップのプレビューの中身（previewViewport）は、設定（lineWrap.enabled）が true なら折り返して数える。
-// ほかのポップアップの中のバッファ（floatViewport）は折り返して描かないので、折り返さないとして数える。
+// ポップアップの中のバッファ（floatViewport）は、折り返して描くもの（floatState.wrap）だけを、設定に依らずに折り返して数える。
 // 表示領域の幅は、その描画の部品の直前の描画の本文の幅で、まだ描いていない（幅が 0）なら折り返さないとして数える。
 //
 // 同じ口で、State の望みの列の数え方（command.State.Columns。wrapColumns）も、折り返して数えるときは描画と同じ列（ui.WrapLines）にする。
@@ -305,11 +306,14 @@ type screenLines struct {
 //
 // req: FR-161
 func (s screenLines) lines() (l ui.WrapLines, ok bool) {
-	if !s.e.lineWrap() {
+	fv, inFloat := s.st.Viewport.(floatViewport)
+	if inFloat && !fv.f.wrap || !inFloat && !s.e.lineWrap() {
 		return l, false
 	}
 	var r *ui.Renderer
 	switch v := s.st.Viewport.(type) {
+	case floatViewport:
+		r = v.sub()
 	case viewport:
 		r = v.r
 	case previewViewport:

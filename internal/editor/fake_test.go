@@ -1176,6 +1176,15 @@ func fakeRedrawText(n uint64) string {
 	return fmt.Sprintf("redraw %d\n", n)
 }
 
+// fakeLongText は、fake.popup の longtext の中身である。1 行目は 40 列の画面の表示領域に収まらず、末尾に多バイト文字がある。
+var fakeLongText = func() string {
+	var b strings.Builder
+	for i := range 100 {
+		fmt.Fprintf(&b, "<%03d>", i)
+	}
+	return b.String() + "終わり\nnext"
+}()
+
 // fakePopup は、fake.popup の引数 kind の部品のポップアップの params を返す。
 func fakePopup(kind string) ext.PopupOpenParams {
 	switch kind {
@@ -1211,6 +1220,9 @@ func fakePopup(kind string) ext.PopupOpenParams {
 		return ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{
 			Kind: ext.ViewText, Title: "wtext", Text: "あいう x\n\nend\n",
 		}}
+	case "longtext":
+		// 1 行が画面より長いテキスト（DAP の値の全文。FR-501）。
+		return ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{Kind: ext.ViewText, Title: "long", Text: fakeLongText}}
 	case "mdtext":
 		// Markdown のテキスト。本体はコードの囲みの行を除いて出すので、bar.py はバッファの行 1 で、Text の行 3 である（FR-412）。
 		return ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{

@@ -72,6 +72,7 @@ func clearSplit(g *Grid, row, x0, x1 int) {
 // 幅は popupMaxWidth 列と画面の幅の小さい方を上限に、テキストの最も長い行（先頭の floatScanLines 行で測る）と見出しに合わせ、
 // 左右に 1 列の余白を置く。長い行は折り返さずに、バッファの表示領域と同じく横にスクロールする
 // （折り返したいテキスト（ホバーの説明）は、本体が前もって折り返してバッファにする。PopupTextWidth）。
+// View.Wrap なら、中身の行を変えずに、窓の幅で折り返して描く（拡張機能が中央に出すテキスト。ヤンクした文字列に改行が増えない）。
 // 枠線の記号（SymbolPopupBorder）があれば、窓の周りに 1 列と 1 行ずつ枠線を描き、見出しを上の枠線に重ねる。
 // 枠線が無ければ、見出しを窓の最初の行に描く。幅と行数の上限は枠線と見出しを含めて数える。
 // 窓の色は StylePopup で、テキストの色はその上に重ねる。CursorLine なら、カーソルの行を StylePopupSelected で描く。
@@ -188,6 +189,20 @@ type floatLayout struct {
 	note      string
 }
 
+// wrappedRows は、窓の中のバッファの Frame view を width 列で折り返して描くときの見た目の行の数を返す。limit 行に届いたら、そこで数えるのをやめる
+// （窓は画面より高くならないので、残りを数えても窓の高さは変わらない）。
+func (r *Renderer) wrappedRows(view *Frame, width, limit int) int {
+	sub := Renderer{Width: width, Symbols: r.Symbols}
+	w := sub.WrapLines(view.LineLayout)
+	n := 0
+	for i := 0; i < view.Text.LineCount() && n < limit; i++ {
+		n += w.Rows(i, view.Text.Line(i))
+	}
+	return n
+}
+
+// layoutFloat は、ポップアップ fl の窓の場所を決める。n は中身のバッファの行の数である。中身を折り返して描く（View.Wrap）なら、窓の高さは、
+// 決めた幅で折り返した見た目の行の数で決める。窓を置けなければ、ok が false である。
 func (r *Renderer) layoutFloat(fl *Float, n, curRow, curCol int, bordered bool, window, pw int) (floatLayout, bool) {
 	b := 0
 	if bordered {
@@ -214,6 +229,9 @@ func (r *Renderer) layoutFloat(fl *Float, n, curRow, curCol int, bordered bool, 
 	}
 	if fl.Wide || fl.Fill || preview || fl.Switcher != nil {
 		width = maxW
+	}
+	if fl.View.Wrap {
+		n = r.wrappedRows(fl.View, max(min(width, maxW-2), 1), r.textRows())
 	}
 	// head は、窓の中の最初の行から置く行（枠線が無いときの見出しの行と、切り替えの部品の見出しの行）の数である。
 	titleRows := 0
