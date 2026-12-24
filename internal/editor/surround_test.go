@@ -131,6 +131,50 @@ func TestSurroundHighlightOption(t *testing.T) {
 	})
 }
 
+// 足したタグは色で示し、消したタグは消した位置に残して示す。属性の途中で改行した開始タグは、1 行にして示す。行ごと消したタグは示さない。
+//
+// req: FR-489, FR-490, FR-491
+func TestTagHighlight(t *testing.T) {
+	h, _ := startSurround(t, "word\n<p\n  id=\"a\">x</p>\n", -1)
+	want := func(step string, rows ...string) {
+		t.Helper()
+		h.settle()
+		for i, row := range rows {
+			h.eventually(step+" "+row, func() bool { return surroundRow(h, i+1) == row })
+		}
+	}
+	h.keys("saiwtb<CR>")
+	want("saiwtb", "<b>word</b>|^^^    ^^^^|", "<p||")
+	h.keys("srttu<CR>")
+	want("srttu", "<u>word</u>| ^       ^|")
+	h.keys("jsdt")
+	want("sdt", "<u>word</u>||", `<p   id="a">x</p>||^^^^^^^^^^^^ ^^^^`)
+	if got := h.text(); got != "<u>word</u>\nx" {
+		t.Errorf("示している間の本文 = %q", got)
+	}
+	h.keys("Vsatdiv<CR>")
+	want("Vsat", "<u>word</u>||", "<div>|^^^^^|", "x||") // </div> の行は、画面の下に隠れる
+	h.keys("sdt")
+	want("行ごと消す sdt", "<u>word</u>||", "x||")
+}
+
+// 省略の書き方の . は、ファイルの種類が JSX か TSX なら className になる。
+//
+// req: FR-490
+func TestTagClassNameByFile(t *testing.T) {
+	h := start(t, Config{WorkDir: writeFiles(t, map[string]string{"a.txt": "foo\n"})}, "a.txt")
+	for _, tt := range []struct{ fileType, want string }{
+		{"typescriptreact", `<p className="x">foo</p>`}, {"javascriptreact", `<p className="x">foo</p>`}, {"html", `<p class="x">foo</p>`},
+	} {
+		h.keys(":option.set filetype " + tt.fileType + "<CR>saiwtp.x<CR>")
+		h.settle()
+		if got := h.text(); got != tt.want {
+			t.Errorf("%s: %q, want %q", tt.fileType, got, tt.want)
+		}
+		h.keys("u")
+	}
+}
+
 // 囲みの関数名と文字列の入力欄は、コマンドラインの行に、問いの文と打った中身を出す。設定 commandLine.popup が真なら、
 // : と同じく画面の上のポップアップに出す。
 //

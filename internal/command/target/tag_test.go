@@ -84,15 +84,15 @@ func TestEnclosingTagsMatchesSlow(t *testing.T) {
 //
 // req: FR-491
 func TestTagScanIsLinear(t *testing.T) {
-	const size = 4 << 20
+	const size, waste = 1 << 16, 1 << 12
 	for _, piece := range []string{"<a ", "<a>", "</a>", "<a {", "<a x={ ", `<a x="`, `<a x='"`, `<a x="' `, "<!--", "<a x='<b y=\" {", "</a ", "<a\n", "<a {\n", "{<a x=\"}"} {
 		b := buffer.New(strings.Repeat(piece, size/len(piece)) + "\n")
-		s := &tagScanner{b: b, to: allLines(b).whole(b).End}
-		limit := 2*maxTagWaste + 4*size
-		for ok := true; ok && s.read <= limit; {
+		s := newTagScanner(b, allLines(b).whole(b))
+		s.waste = waste // 本来の上限（maxTagWaste）は本文より大きいので、上限を超えた後の読み方を小さい本文で確かめる
+		for ok := true; ok; {
 			_, ok = s.next()
 		}
-		if s.read > limit {
+		if limit := waste + 4*size; s.read > limit {
 			t.Errorf("%q を並べた %d バイトで、%d バイトを読んだ（上限 %d）", piece, size, s.read, limit)
 		}
 	}

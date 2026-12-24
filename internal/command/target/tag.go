@@ -62,8 +62,15 @@ type tagScanner struct {
 	pos, to buffer.Position // 次に読む位置と、範囲の終わり
 	// noCommentEnd は、この先に --> が無いことが分かっているかである。
 	noCommentEnd bool
-	// wasted は、タグでないと分かるまでに読んだバイト数、read は、タグの中として読んだバイト数の合計である。
-	wasted, read int
+	// waste は、タグでないと分かるまでに、あと何バイトを読んでよいかである（初めは maxTagWaste）。
+	waste int
+	// read は、タグとコメントの中として読んだバイト数の合計である。
+	read int
+}
+
+// newTagScanner は、範囲 r を先頭から読む tagScanner を返す。
+func newTagScanner(b *buffer.Buffer, r buffer.Range) *tagScanner {
+	return &tagScanner{b: b, pos: r.Start, to: r.End, waste: maxTagWaste}
 }
 
 // text は、行 l の、範囲の終わりまでのテキストを返す。
@@ -106,9 +113,12 @@ func (s *tagScanner) next() (t tagToken, ok bool) {
 // commentEnd は、位置 p から後ろの最初の --> の直後の位置を返す。
 func (s *tagScanner) commentEnd(p buffer.Position) (buffer.Position, bool) {
 	for ; p.Line <= s.to.Line; p = (buffer.Position{Line: p.Line + 1}) {
-		if i := strings.Index(s.text(p.Line)[p.Byte:], "-->"); i >= 0 {
+		rest := s.text(p.Line)[p.Byte:]
+		if i := strings.Index(rest, "-->"); i >= 0 {
+			s.read += i
 			return buffer.Position{Line: p.Line, Byte: p.Byte + i + len("-->")}, true
 		}
+		s.read += len(rest) + 1
 	}
 	return buffer.Position{}, false
 }
@@ -135,7 +145,7 @@ func (s *tagScanner) tag(start buffer.Position) (t tagToken, ok bool) {
 	}
 	s.read += r.read
 	if !ok {
-		s.wasted += r.read
+		s.waste -= r.read
 		return t, false
 	}
 	t.whole = buffer.Range{Start: start, End: buffer.Position{Line: r.line, Byte: r.i}}
@@ -244,7 +254,7 @@ func (r *tagReader) attributes() (empty, ok bool) {
 
 // skipQuoted は、閉じの引用符 q の直後まで進む。無ければ false を返す。
 func (r *tagReader) skipQuoted(q byte) bool {
-	for r.s.wasted <= maxTagWaste {
+	for r.s.waste >= 0 {
 		if n := strings.IndexByte(r.text[r.i:], q); n >= 0 {
 			r.i += n + 1
 			r.read += n + 1
@@ -260,7 +270,7 @@ func (r *tagReader) skipQuoted(q byte) bool {
 
 // skipBraces は、読んだばかりの { に対応する } の直後まで進む。無ければ false を返す。
 func (r *tagReader) skipBraces() bool {
-	for depth := 1; r.s.wasted <= maxTagWaste; {
+	for depth := 1; r.s.waste >= 0; {
 		c, ok := r.next()
 		switch {
 		case !ok:
@@ -285,7 +295,7 @@ func (r *tagReader) skipBraces() bool {
 // req: FR-491
 func enclosingTags(b *buffer.Buffer, at buffer.Position, r buffer.Range) iter.Seq[tagPair] {
 	return func(yield func(tagPair) bool) {
-		s := &tagScanner{b: b, pos: r.Start, to: r.End}
+		s := newTagScanner(b, r)
 		opens := map[string][]tagToken{}
 		t, ok := s.next()
 		for ; ok; t, ok = s.next() {
@@ -382,7 +392,7 @@ func innermostTag(b *buffer.Buffer, at buffer.Position, r buffer.Range) (pair ta
 
 // TagsAtEdges は、範囲 r が、開始タグで始まり、別の終了タグで終わるかを返す。両端の < と > は、別々のタグのものである。
 func TagsAtEdges(b *buffer.Buffer, r buffer.Range) bool {
-	s := &tagScanner{b: b, pos: r.Start, to: r.End}
+	s := newTagScanner(b, r)
 	first, ok := s.tag(r.Start)
 	if !ok || first.closing {
 		return false
@@ -399,7 +409,7 @@ func TagsAtEdges(b *buffer.Buffer, r buffer.Range) bool {
 // pairedTagAt は、範囲 r が、位置 at を含む組の、開始タグか終了タグ 1 つとちょうど同じかを返す。
 // 最も近い囲みを探すときに、組のあるタグの < と > を、山括弧の囲みとして数えないために使う。
 func pairedTagAt(b *buffer.Buffer, at buffer.Position, r buffer.Range) bool {
-	if t, ok := (&tagScanner{b: b, to: r.End}).tag(r.Start); !ok || t.whole != r {
+	if t, ok := newTagScanner(b, r).tag(r.Start); !ok || t.whole != r {
 		return false
 	}
 	// at はタグ r の上にあるので、組があれば、それが最も内側である。

@@ -127,8 +127,8 @@ LSP と DAP の操作（`hover`、`debug.continue` など）は、その操作�
 | `a-bracket` | テキストオブジェクト | visual | `a[` `a]` | […] の全体 |
 | `inner-brace` | テキストオブジェクト | visual | `i{` `i}` `iB` | {…} の中 |
 | `a-brace` | テキストオブジェクト | visual | `a{` `a}` `aB` | {…} の全体 |
-| `inner-surround-auto` | テキストオブジェクト | visual | `ib` | 最も近い囲み（括弧か引用符）の中 |
-| `a-surround-auto` | テキストオブジェクト | visual | `ab` | 最も近い囲み（括弧か引用符）の全体 |
+| `inner-surround-auto` | テキストオブジェクト | visual | `ib` | 最も近い囲み（括弧、引用符、タグ）の中 |
+| `a-surround-auto` | テキストオブジェクト | visual | `ab` | 最も近い囲み（括弧、引用符、タグ）の全体 |
 | `inner-surround` | テキストオブジェクト | visual | `is` | {文字} の囲みの中 |
 | `a-surround` | テキストオブジェクト | visual | `as` | {文字} の囲みの全体 |
 | `inner-paragraph` | テキストオブジェクト | visual | `ip` | 段落 |

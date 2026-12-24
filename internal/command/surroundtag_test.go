@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/fold"
 	"github.com/piplupflipper/vi-imitation/internal/option"
 )
 
@@ -206,6 +207,7 @@ var ownTagCases = []surroundCase{
 	// 式、総称型、URL は、タグとして読まない。
 	{"if (a<b) |c </b>", "sdt", "if (a<b) c </b>", "0:9"},
 	{"<https://a.b/c> |d </https:>", "sdt", "<https://a.b/c> d </https:>", "0:16"},
+	{"<a/<b>|x</b>", "sdt", "<a/x", "0:3"},
 	{"<b,c>|d</b>", "sdt", "<b,c>d</b>", "0:5"},
 	{"<b <i>|d</b>", "sdt", "<b <i>d</b>", "0:6"},
 	{"<b x=\"1>|d</b>", "sdt", "<b x=\"1>d</b>", "0:8"},
@@ -231,6 +233,7 @@ var ownTagCases = []surroundCase{
 	{"<b|>word</b>", "dib", "<b></b>", "0:3"},
 	{"<div|>\nword\n</div>", "sdb", "word", "0:0"},
 	{"Vec<T|>", "sdb", "VecT", "0:3"},
+	{"<p>Vec<T|> x</p>", "sdb", "<p>VecT x</p>", "0:6"},
 	{"a <br|> b", "sdb", "a br b", "0:2"},
 	{"<b|>word</b>", "sd<lt>", "bword</b>", "0:0"},
 	// タグをタグに替えるときは、後の文字が、名前だけか全体かを決める。
@@ -295,6 +298,27 @@ func TestTagMarkdown(t *testing.T) {
 	feedKeys(s, "6jfpsdt")
 	if got, want := s.buf.Text(), strings.Replace(doc, "<p>例</p>", "例", 1); got != want {
 		t.Errorf("コードの囲みの中の sdt = %q, want %q", got, want)
+	}
+}
+
+// 行をまたぐ開始タグを消すか替えるときは、開始タグの途中の行を隠している閉じた範囲も開く。
+//
+// req: FR-469, FR-491
+func TestTagOpensFold(t *testing.T) {
+	for _, keys := range []string{"sdt", "srTTb<CR>"} {
+		// 変えた後のカーソルの行（2 行目まで）が範囲に入らない位置を閉じておく。範囲を編集に合わせてずらすのは internal/editor である。
+		s := setup(t, "<p\n  a\n  b\n  c\n  d>\n|x\n</p>")
+		tb := &fold.Table{}
+		tb.Set("x", []fold.Span{{Start: 2, End: 4}}, 7)
+		tb.CloseAll()
+		if _, closed := tb.ClosedAt(2); !closed {
+			t.Fatal("範囲が閉じていない")
+		}
+		s.Folds = func() *fold.Table { return tb }
+		feedKeys(s, keys)
+		if _, closed := tb.ClosedAt(2); closed {
+			t.Errorf("%s の後も、開始タグの行が隠れている", keys)
+		}
 	}
 }
 
@@ -366,7 +390,7 @@ func TestTagInputField(t *testing.T) {
 //
 // req: FR-489, FR-491
 func TestTagUndoAndHighlight(t *testing.T) {
-	const text = "<div\n  id=\"a\">x</div>\n<p>\ny\n</p>"
+	const text = "<div\n  id=\"a\">x</div>\n<p>\ny\n</p>\n<b>\nzz</b>"
 	for _, tt := range []struct {
 		at             buffer.Position
 		keys           string
@@ -376,6 +400,7 @@ func TestTagUndoAndHighlight(t *testing.T) {
 		{pos(1, 9), "srttb<CR>", []string{"b", "b"}, nil},
 		{pos(1, 9), "srTTb<CR>", []string{"<b>", "</b>"}, nil},
 		{pos(3, 0), "sdt", nil, nil},
+		{pos(6, 0), "sdt", nil, []string{"5:2 </b>"}},
 	} {
 		s := setup(t, "|"+text)
 		s.SetCursor(tt.at)
