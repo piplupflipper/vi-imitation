@@ -34,7 +34,11 @@ type pickers struct {
 
 // onView は、本体からの部品の知らせを、その一覧の受け口か、デバッグのペイン（pane.go）へ渡す。ループの上で呼ばれるので待たない。
 // ペインを開いている最中（pane/open の応答の前）の知らせは、ペインのものかもしれないので、ペインの列にも積む（ペインは ID で見分ける）。
+// 式の値のポップアップ（evaluate.go）の知らせは、そのポップアップの goroutine へ渡す。
 func (d *debugger) onView(_ context.Context, e *server.ViewEvent) {
+	if d.eval.onView(e) {
+		return
+	}
 	if d.pane.owns(e) {
 		// 再生中の c（view/keySync）は、応答をペインの処理の後に回す（ViewEvent.Defer は受けたポインターに対して呼ぶ）。
 		reply := e.Defer()

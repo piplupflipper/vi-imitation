@@ -451,6 +451,12 @@ var providerKeys = []providerSpec{
 	{keys: "<Leader>do", id: "debug.stepOut", kind: BindAction, desc: "ステップアウト（DAP）"},
 	{keys: "<Leader>dl", id: "debug.runLast", kind: BindAction, desc: "前回の設定で実行する（DAP）"},
 	{keys: "<Leader>du", id: "debug.toggleUI", kind: BindAction, desc: "DAP のペインを切り替える（DAP）"},
+	// 式の評価とウォッチ式への追加は、ノーマルモードではカーソルの位置の式を、ビジュアルモードでは選んだ範囲を式にする（FR-481〜FR-483）。
+	// 選んだ範囲を渡すため、ビジュアルモードでは同じ ID をオペレーターとして登録する。ノーマルモードのオペレーター（モーションを待つ）にはしない。
+	{keys: "<Leader>dh", id: "debug.evaluate", kind: BindAction, desc: "カーソルの位置の式の値を見る（DAP）"},
+	{keys: "<Leader>dh", id: "debug.evaluate", kind: BindOperator, modes: MapVisual, desc: "選んだ式の値を見る（DAP）"},
+	{keys: "<Leader>dw", id: "debug.watch", kind: BindAction, desc: "カーソルの位置の式をウォッチ式に足す（DAP）"},
+	{keys: "<Leader>dw", id: "debug.watch", kind: BindOperator, modes: MapVisual, desc: "選んだ式をウォッチ式に足す（DAP）"},
 }
 
 // 操作の分類（ProviderGroup）。<leader>l? と <leader>d? の一覧は、接頭辞に加えてこの分類の操作のキーを出す

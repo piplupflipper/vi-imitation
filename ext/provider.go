@@ -56,6 +56,12 @@ const (
 	OpDebugStepIn           Operation = "debug.stepIn"
 	OpDebugStepOut          Operation = "debug.stepOut"
 	OpDebugToggleUI         Operation = "debug.toggleUI"
+	// OpDebugEvaluate は、デバッグで止まっている間に式を評価し、値をカーソルの近くのポップアップに出す（FR-481、FR-482。API 0.49.0 で足した）。
+	// 式は、Args の text（:debug.evaluate 式）、ProviderInvokeParams.Range の範囲の文字列（ビジュアルモードの選択）、
+	// Cursor の位置の識別子の順に、あるものから取り出す。0.48.0 までの本体は知らない操作として警告にして無視する。
+	OpDebugEvaluate Operation = "debug.evaluate"
+	// OpDebugWatch は、式をウォッチ式に足す（FR-483。API 0.49.0 で足した）。式の取り出し方は OpDebugEvaluate と同じである。
+	OpDebugWatch Operation = "debug.watch"
 )
 
 // Operations は、この版の API の知っている操作の一覧である（基本設計 5.5 の表の順）。
@@ -66,6 +72,7 @@ var Operations = []Operation{
 	OpBreakpointToggle, OpBreakpointConditional, OpBreakpointClear,
 	OpDebugContinue, OpDebugPause, OpDebugTerminate, OpDebugRestart, OpDebugRunLast,
 	OpDebugStepOver, OpDebugStepIn, OpDebugStepOut, OpDebugToggleUI,
+	OpDebugEvaluate, OpDebugWatch,
 }
 
 // Known は、o がこの版の API の知っている操作かどうかを返す。
@@ -96,7 +103,8 @@ type ProviderInvokeParams struct {
 	Version Version `json:"version"`
 	// Cursor は、問い合わせた時点のカーソル位置である。
 	Cursor Position `json:"cursor"`
-	// Range は、範囲を取る操作（gq{モーション} の OpFormat）の範囲である。範囲の無い呼び出しでは省く。
+	// Range は、範囲を取る操作（gq{モーション} の OpFormat、ビジュアルモードの OpDebugEvaluate と OpDebugWatch）の範囲である。
+	// 範囲の無い呼び出しでは省く。
 	Range *Range `json:"range,omitempty"`
 	// Count は、回数である。0 は省略を表す。
 	Count int `json:"count"`

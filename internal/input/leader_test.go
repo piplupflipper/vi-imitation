@@ -25,6 +25,7 @@ func TestProviderKeys(t *testing.T) {
 		"<Leader>dr": "debug.restart", "<Leader>db": "breakpoint.toggle", "<Leader>dB": "breakpoint.conditional",
 		"<Leader>dX": "breakpoint.clear", "<Leader>dn": "debug.stepOver", "<Leader>di": "debug.stepIn",
 		"<Leader>do": "debug.stepOut", "<Leader>dl": "debug.runLast", "<Leader>du": "debug.toggleUI",
+		"<Leader>dh": "debug.evaluate", "<Leader>dw": "debug.watch",
 	}
 	for _, leader := range []string{"<Space>", ","} {
 		lk := editcmd.MustParseKeys(leader)
@@ -59,6 +60,17 @@ func TestProviderKeys(t *testing.T) {
 			b, ok := km.Lookup(mode, editcmd.MustParseKeys("gq"))
 			if !ok || b.Kind != BindOperator || b.Ref != (editcmd.Ref{ID: "format", Extension: ProviderExtension}) {
 				t.Errorf("gq (mode %b): got %+v, %v", mode, b, ok)
+			}
+		}
+		// 式の評価とウォッチ式への追加は、ビジュアルモードでは選んだ範囲を取るオペレーターである。
+		for keys, id := range map[string]string{"<Leader>dh": "debug.evaluate", "<Leader>dw": "debug.watch"} {
+			ks, err := editcmd.ParseKeysLeader(keys, lk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, ok := km.Lookup(MapVisual, ks)
+			if !ok || b.Kind != BindOperator || b.Ref != (editcmd.Ref{ID: id, Extension: ProviderExtension}) {
+				t.Errorf("leader %s, %s (visual): got %+v, %v", leader, keys, b, ok)
 			}
 		}
 	}

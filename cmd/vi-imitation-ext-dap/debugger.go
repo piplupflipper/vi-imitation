@@ -25,6 +25,7 @@ var providedOps = []ext.Operation{
 	ext.OpBreakpointToggle, ext.OpBreakpointConditional, ext.OpBreakpointClear,
 	ext.OpDebugContinue, ext.OpDebugPause, ext.OpDebugTerminate, ext.OpDebugRestart, ext.OpDebugRunLast,
 	ext.OpDebugStepOver, ext.OpDebugStepIn, ext.OpDebugStepOut, ext.OpDebugToggleUI,
+	ext.OpDebugEvaluate, ext.OpDebugWatch,
 }
 
 // resumeCommands は、続行とステップ実行の操作から、DAP の request の名前への対応である。
@@ -202,6 +203,8 @@ type debugger struct {
 	waitTree bool
 	// pane は、デバッグの情報を出すペインである（pane.go。FR-108）。作った後は変えない。
 	pane *pane
+	// eval は、エディタの側からの式の評価と、その値のポップアップである（evaluate.go。FR-481）。作った後は変えない。
+	eval *evaluator
 	// outLogs は、今のデバッグ（最後に始めた最上位のセッションとその子孫）のセッションを、始めた順に並べたものである。
 	// 終わったセッションも、次に最上位のセッションを始めるまで残し、出力の区画でその出力の写しを読めるようにする（FR-291）。
 	outLogs []*session
@@ -412,6 +415,7 @@ func newDebugger() *debugger {
 		lingering:      make(map[*adapterProc]struct{}),
 	}
 	d.srv = d.newServer()
+	d.eval = newEvaluator(d)
 	d.pane = newPane(d)
 	// 今のセッションが替わったら、出力の区画に出すセッションを合わせる。スレッドとスコープの区画の印は、選び直し（choose）と、
 	// 止まった位置を出した後（showStopped）で付ける（止まったときにここで付けると、止まった位置の stackTrace より先に読む）。
@@ -443,6 +447,8 @@ func (d *debugger) newServer() *server.Server {
 		s.ProviderAsync(op, d.asyncProvider(d.noArgs(d.resume)))
 	}
 	s.ProviderAsync(ext.OpDebugToggleUI, d.asyncProvider(d.noArgs(d.toggleUI)))
+	s.ProviderAsync(ext.OpDebugEvaluate, d.asyncProvider(d.evaluate))
+	s.ProviderAsync(ext.OpDebugWatch, d.asyncProvider(d.watch))
 	s.ConsoleCompleteAsync(d.onConsoleComplete)
 	s.OnBreakpointApply(d.applyBreakpointEdit)
 	s.OnShutdown(func(context.Context, *server.ShutdownEvent) { d.shutdown() })
@@ -463,6 +469,7 @@ func (d *debugger) newServer() *server.Server {
 func (d *debugger) shutdown() {
 	d.shutdownOnce.Do(func() {
 		defer d.pane.stop()
+		d.eval.stop()
 		d.mu.Lock()
 		s := d.rootLocked()
 		if d.preparing != nil {
@@ -728,6 +735,22 @@ func (d *debugger) continued(s *session) {
 // req: FR-277
 func (d *debugger) toggleUI(context.Context, *server.Buffer, *ext.ProviderInvokeParams) (ext.ProviderInvokeResult, *waiter) {
 	d.pane.toggle()
+	return ok()
+}
+
+// watch は、カーソルの位置か選んだ範囲の式を、ウォッチ式の区画の末尾に足す（本体の操作 debug.watch）。式の取り出し方は expression にあり、
+// debug.evaluate と同じである。デバッグしていない間も足せる。ペインは開かない。
+//
+// req: FR-483
+func (d *debugger) watch(_ context.Context, b *server.Buffer, p *ext.ProviderInvokeParams) (ext.ProviderInvokeResult, *waiter) {
+	expr, err := expression(b, p)
+	if errors.Is(err, errNoText) {
+		return ext.ProviderInvokeResult{OK: false}, nil
+	}
+	if err != nil {
+		return d.fail(err.Error())
+	}
+	d.pane.addWatch(expr)
 	return ok()
 }
 

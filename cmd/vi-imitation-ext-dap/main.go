@@ -22,8 +22,11 @@
 //   - debug.restart、debug.runLast: 終えてから前回の設定で始め直す、前回の設定で始める
 //   - debug.stepOver、debug.stepIn、debug.stepOut: ステップ実行
 //   - debug.toggleUI: デバッグの情報のペイン（スコープ、スレッド、ブレークポイント、出力などの区画。FR-108）を開け閉めする
+//   - debug.evaluate: 止まっている間に、カーソルの位置か選んだ範囲の式を評価し、値をポップアップに出す（evaluate.go）
+//   - debug.watch: カーソルの位置か選んだ範囲の式を、ウォッチ式の区画の末尾に足す
 //
-// breakpoint.conditional のほかは引数を取らない。本体のコマンドラインから引数を付けて呼んだ（:debug.continue foo）ら、
+// debug.evaluate と debug.watch は、args の text があればそれを式にする（:debug.evaluate a + b）。
+// これらと breakpoint.conditional のほかは引数を取らない。本体のコマンドラインから引数を付けて呼んだ（:debug.continue foo）ら、
 // ok を false で返して知らせる（noArgs）。
 // デバッグ対象の出力は、ペインの出力の区画に出す（段階 2 の output/append の dap の欄には書かない）。
 //
