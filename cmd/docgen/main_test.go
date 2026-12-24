@@ -130,7 +130,7 @@ func TestYaegiVersionChecked(t *testing.T) {
 			section = path
 		}
 		old := strings.ReplaceAll(text, "yaegi "+string(m[1]), "yaegi v0.0.1")
-		if err := os.WriteFile(path, []byte(old), 0o600); err != nil { //nolint:gosec // テストの一時ディレクトリの中のパスである
+		if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}

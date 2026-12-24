@@ -87,7 +87,7 @@ func TestUsageFiles(t *testing.T) {
 	}
 
 	var texts, headings []string
-	for i, file := range files {
+	for i, file := range want {
 		data, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)

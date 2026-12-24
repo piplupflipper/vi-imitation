@@ -468,7 +468,7 @@ func TestUsageIndexAnchors(t *testing.T) {
 		title, file, fragment := strings.ReplaceAll(m[1], "`", ""), m[2], m[3]
 		v := views[file]
 		if v == nil {
-			data, err := os.ReadFile("../../docs/" + file)
+			data, err := os.ReadFile("../../docs/" + file) //nolint:gosec // リポジトリの目次に書いたパスである
 			if err != nil {
 				t.Fatal(err)
 			}
