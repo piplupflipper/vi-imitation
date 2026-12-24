@@ -15,12 +15,12 @@
 この形にすると、拡張機能がどのように異常終了しても、バッファは本体のメモリに残る（NFR-03）。
 
 図 1 は段階 2 までの構成である。
-段階 3 では、本体を server と client に分ける（1.2。FR-58）。
+段階 3 では、本体を server と client に分ける（FR-58、基本設計 1.2「server と client」）。
 拡張機能を子プロセスとして起動し、バッファの内容を持つのは server で、図 1 の「本体」は server に当たる。
 
 ### 1.1 実行ファイル
 
-| 実行ファイル（仮） | 役割 | cgo | 関係する要件 |
+| 実行ファイル | 役割 | cgo | 関係する要件 |
 |---|---|---|---|
 | `vi-imitation` | 本体 | 不使用 | NFR-02 |
 | `vi-imitation-ext-lsp` | LSP のクライアント | 不使用 | FR-30 |
@@ -28,17 +28,26 @@
 | `vi-imitation-ext-mcp` | MCP のサーバー | 不使用 | FR-32 |
 | `vi-imitation-mcp-bridge` | MCP の中継コマンド | 不使用 | FR-33 |
 | `vi-imitation-ext-acp` | ACP のクライアント | 不使用 | FR-34 |
-| `vi-imitation-ext-treesitter` | tree-sitter による構文解析 | 使用（glibc に動的にリンクする。9.1） | FR-35、FR-142、FR-328、FR-329、FR-402 |
+| `vi-imitation-ext-treesitter` | tree-sitter による構文解析 | 使用 | FR-35、FR-142、FR-328、FR-329、FR-402 |
 | `vi-imitation-ext-script` | yaegi によるスクリプトの拡張機能の実行 | 不使用 | FR-36 |
-| `vi-imitation-ext-formatter` | 外部の整形ツールによる整形と、整形ツールの設定からのインデント（6.10。#339、#349） | 不使用 | FR-175、FR-176、FR-193 |
+| `vi-imitation-ext-formatter` | 外部の整形ツールによる整形と、整形ツールの設定からのインデント | 不使用 | FR-175、FR-176、FR-193 |
+
+`vi-imitation-ext-treesitter` は、glibc に動的にリンクする（基本設計 9.1「ビルドと配布で満たす要件の検証」）。
+`vi-imitation-ext-formatter` の動作は、基本設計 6.10「整形ツール」にある（#339、#349）。
+基本設計 6.9「git 連携、ファイラ、ファジーファインダー」などの、表に無い標準の拡張機能の実行ファイルの名前も、`vi-imitation-ext-<名前>` の形にする。
 
 利用者が足す拡張機能も、標準の拡張機能と同じ仕組みで起動する。
 
-`vi-imitation --docs [話題 [節]]` は、エディタを開かずに、本体に埋め込んだ文書（設定、キーの割り当て、Ex コマンド、拡張機能の参照、デバッグの案内）を標準出力に出して終わる（FR-172。7.2 の「本体に埋め込む文書」）。
+`vi-imitation --docs [話題 [節]]` は、エディタを開かずに、本体に埋め込んだ文書を標準出力に出して終わる（FR-172、基本設計 7.2「本体に埋め込む文書」）。
+埋め込む文書は、設定、キーの割り当て、Ex コマンド、拡張機能の参照、デバッグの案内である。
 `--version` と同じく端末を使わない。
 
-段階 3 の server、client、ポップアップの client（1.4）は、どれも同じ実行ファイル `vi-imitation` を起動の引数と環境変数で動かし分ける（仮）。
-実行ファイルを分けないのは、server と client の間の取り決めを同じビルドの中で閉じ、版の食い違いを起こさないためである。
-段階 3 で足す標準の拡張機能（6.9）の実行ファイルの名前は、上の表と同じく `vi-imitation-ext-<名前>` にする（仮）。
-配布物には、herdr のプラグインの宣言ファイル（`herdr-plugin.toml`。1.4）と、diff のライブラリ go-udiff のライセンスの文面（`licenses/`。9.1）を足す。
-#440 で、herdr app の mod（`herdr-app-mod/`。1.3 の「herdr app」）も足した。
+server、client、ポップアップの client（基本設計 1.4「ポップアップとペインの表示の部品」）は、どれも同じ実行ファイル `vi-imitation` であり、起動の引数と環境変数で動作を切り替える。
+実行ファイルを分けると、server と client の実行ファイルのバージョンが食い違いうる。
+1 つにすると、server と client の間の取り決めが同じビルドの中で閉じる。
+
+配布物には、実行ファイルのほかに次のものを入れる。
+
+- herdr のプラグインの宣言ファイル `herdr-plugin.toml`（基本設計 1.3「端末多重化ソフトの操作」）
+- herdr app の mod `herdr-app-mod/`（基本設計 1.3「herdr app」、#440）
+- diff のライブラリ go-udiff などのライセンスの文面 `licenses/`（基本設計 9.1「ビルドと配布で満たす要件の検証」）
