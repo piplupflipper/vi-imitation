@@ -125,7 +125,7 @@ func (r fakeResults) path(name string) string { return filepath.Join(string(r), 
 
 // add は、名前 name の結果の末尾に text を書き足す。1 回の書き込みで足すので、複数の goroutine から呼んでも行は混ざらない。
 func (r fakeResults) add(name, text string) {
-	f, err := os.OpenFile(r.path(name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(r.path(name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) //nolint:gosec // 書く先は、テストが渡した一時ディレクトリの中である
 	if err == nil {
 		_, err = f.WriteString(text)
 		err = errors.Join(err, f.Close())
