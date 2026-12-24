@@ -85,7 +85,8 @@ Go はコンパイル言語なので、型チェックはコンパイルの一�
 | `cmd/docgen/` | 本体に埋め込む文書（`docs/agent/*.md`）の一覧の部分を生成するツール（`make docs`） |
 | `internal/distcheck/` | `make build` と `make dist` の生成物を検査するテスト |
 | `internal/` | このリポジトリの中だけで使うパッケージ |
-| `docs/` | 要件定義などの文書 |
+| `docs/` | 要件定義などの文書。区分と読む順序は [docs/README.md](README.md) に記載 |
 | `docs/requirements/`、`docs/basic-design/` | 要件定義と基本設計の本文。章と節ごとのファイルに分けてあり、目次は `docs/requirements.md` と `docs/basic-design.md` にある |
+| `docs/conventions/` | リポジトリの文書が従う規約（文章の書き方） |
 | `docs/agent/` | 本体に埋め込み、`vi-imitation --docs` で出す AI エージェント向けの文書 |
 | `docs/measurements/` | 計測の手順と結果 |
