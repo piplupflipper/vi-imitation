@@ -170,7 +170,7 @@ func TestSyncTimeout(t *testing.T) {
 	// 起動の時間を期限に含めないように、先に起動しておく。
 	h.keys("dil")
 	h.eventually("dil", func() bool { return h.e.cur.buf.Text() == "\ndef" })
-	h.keys("jdis")
+	h.keys("jdiz")
 	h.settle()
 	if msg := h.message(); !strings.Contains(msg, "timed out") {
 		t.Errorf("message = %q", msg)
@@ -228,7 +228,7 @@ func TestStartSyncTimeoutNotUsed(t *testing.T) {
 		h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), SyncTimeout: durationPtr(0), StartSyncTimeout: 5 * time.Second}, "a.txt")
 		// fake.slow は応答を slowDelay だけ遅らせる。期限 0 なら起動も応答も待たずに戻る。
 		began := time.Now()
-		h.keys("dis")
+		h.keys("diz")
 		h.settle()
 		if d := time.Since(began); d >= slowDelay {
 			t.Errorf("期限 0 で %v 待った", d)
@@ -263,14 +263,14 @@ func TestStartSyncTimeoutNotUsed(t *testing.T) {
 func TestDeferred(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "abc\ndef\nghi\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), SyncTimeout: durationPtr(0)}, "a.txt")
-	h.keys("dis")
+	h.keys("diz")
 	h.settle()
 	if got := h.text(); got != "abc\ndef\nghi" {
 		t.Fatalf("待たずに戻る前に適用した: %q", got)
 	}
 	h.eventually("後からの適用", func() bool { return h.e.cur.buf.Text() == "\ndef\nghi" })
 	// 問い合わせの後にカーソルを動かすと、結果は破棄する。
-	h.keys("jdisj")
+	h.keys("jdizj")
 	h.settle()
 	time.Sleep(2 * slowDelay)
 	if got := h.text(); got != "\ndef\nghi" {
@@ -298,7 +298,7 @@ func TestReplayWaits(t *testing.T) {
 	set := func(reg rune, text string) {
 		h.e.do(func() { h.e.cur.state.Registers().Set(reg, command.Register{Text: text}) })
 	}
-	set('a', "disj")
+	set('a', "dizj")
 	h.keys("2@a")
 	h.settle()
 	if got := h.text(); got != "\n\nc3\nd4" {
@@ -312,8 +312,8 @@ func TestReplayWaits(t *testing.T) {
 		t.Errorf("@b: text = %q, line = %d", got, line)
 	}
 	// ドットリピートも待つ。
-	h.keys("dis")
-	h.eventually("dis", func() bool { return h.e.cur.buf.Text() == "\n\n\nd4" })
+	h.keys("diz")
+	h.eventually("diz", func() bool { return h.e.cur.buf.Text() == "\n\n\nd4" })
 	h.keys("j.")
 	h.settle()
 	if got := h.text(); got != "\n\n\n" {
@@ -647,8 +647,8 @@ func TestInterruptDuringPush(t *testing.T) {
 	t.Run("再生中の拡張機能の待ち（replayAnswered）", func(t *testing.T) {
 		dir := writeFiles(t, map[string]string{"a.txt": "a1\nb2\nc3\n"})
 		h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
-		// fake.slow（is）は slowDelay の後に応答する。
-		h.e.do(func() { h.e.cur.state.Registers().Set('a', command.Register{Text: "disj"}) })
+		// fake.slow（iz）は slowDelay の後に応答する。
+		h.e.do(func() { h.e.cur.state.Registers().Set('a', command.Register{Text: "dizj"}) })
 		h.keys("@a")
 		h.eventually("待ち", func() bool { return h.e.replayPending() })
 		time.Sleep(50 * time.Millisecond) // eventually の後の描画を終えさせる
@@ -777,7 +777,7 @@ func TestDeferredAfterSwitchKeepsHistory(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "a1 a2 a3\nxyz\n", "b.txt": "B\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), SyncTimeout: durationPtr(0)}, "a.txt")
 	h.keys("ywwywwyw0j")
-	h.keys("dis")
+	h.keys("diz")
 	h.keys(":e b.txt<CR>yy")
 	h.settle()
 	history := func() []string {
@@ -817,7 +817,7 @@ func TestDeferredAfterSwitchKeepsHistory(t *testing.T) {
 func TestDeferredDuringPending(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "abc def\nghi\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), SyncTimeout: durationPtr(0)}, "a.txt")
-	h.keys("disd")
+	h.keys("dizd")
 	h.settle()
 	h.eventually("破棄の知らせ", func() bool { return strings.Contains(h.e.message.Text, "fake.slow の結果を破棄しました") })
 	h.keys("w")

@@ -63,6 +63,7 @@ func (e *Editor) frame() *ui.Frame {
 		Completion:       e.wildMenuFrame(cur),
 		InsertCompletion: e.uiInsertMenu(),
 		CommandLinePopup: e.cmdlinePopup(),
+		Input:            stateInput(st),
 		Recording:        st.Recording(),
 		Message:          e.message,
 		Decorations:      bs.shownDecorations(bs.inInsert()),
@@ -91,6 +92,7 @@ func (e *Editor) frame() *ui.Frame {
 		f.Message = ui.Message{Text: e.prompt.text, Level: ui.MessageWarning}
 	case question && e.activeChoice() != nil && e.choices[0].input != nil:
 		// 1 行の入力の問い（input/ask。FR-275）は、コマンドラインの行か画面の上のポップアップに出す（ui の drawInput）。
+		// 本体の入力欄（stateInput）を出している間に届いたら、拡張機能の問いを先に出す（キーも問いが先に受ける）。
 		f.Input = e.uiInput()
 	case question && e.activeChoice() != nil:
 		f.Choice = e.uiChoice()
@@ -120,6 +122,19 @@ func (e *Editor) frame() *ui.Frame {
 	return f
 }
 
+// stateInput は、State が 1 行の文字列を聞く入力欄（囲みの関数名と文字列。command.State.InputPrompt）を出しているなら、
+// その描画の入力を返す。拡張機能の 1 行の入力の問い（input/ask）と同じ形で描く。出していなければ nil である。
+//
+// req: FR-488
+func stateInput(st *command.State) *ui.Input {
+	prompt, ok := st.InputPrompt()
+	if !ok {
+		return nil
+	}
+	text := st.CommandLine()
+	return &ui.Input{Prompt: prompt, Text: text, Cursor: len(text)}
+}
+
 // bufferFrame は、client の画面（バッファの表示領域のある画面）の描画の入力を作る。frame に行番号の列の出し方、検索の一致のパターン、
 // 一時的な色付け（タブのバッファのものなら。flashHighlights。FR-140）を足したものである。
 // 行番号を出すかは、この 1 か所で決める。部品の client の画面とポップアップの窓の中の Frame は、ここを通らないので行番号が載らない。
@@ -139,6 +154,7 @@ func (e *Editor) bufferFrame() *ui.Frame {
 	f.Wrap = e.lineWrap()
 	bs := e.tab()
 	f.LineLayout = e.lineLayout(bs, true)
+	f.Virtual = e.flashGhosts(bs, f.Virtual) // 消した囲み（FR-489）
 	f.Folds = e.shownFolds(bs)
 	f.Search = e.uiSearch()
 	f.Highlights = append(bs.snippetHighlights(), e.flashHighlights(bs)...) // 選んだ状態の既定の文字列（FR-494）

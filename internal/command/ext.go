@@ -227,5 +227,6 @@ func (s *State) request(cmd editcmd.Command, op target.Operator) target.Request 
 		SearchSteps: s.searchSteps,
 		// コメントのまとまりのテキストオブジェクト（gc）だけが呼ぶ（FR-169）。
 		CommentString: s.commentString,
+		Surround:      cmd.Target.Surround,
 	}
 }

@@ -181,10 +181,11 @@ func TestActionIDUnique(t *testing.T) {
 	// perMode は、モードごとに種類の違う ID である。
 	perMode := map[string]bool{"debug.evaluate": true, "debug.watch": true}
 	type attr struct {
-		kind                  BindingKind
-		takesChar, takesChar2 bool
-		next                  editcmd.Mode
-		provider              bool
+		kind      BindingKind
+		takesChar bool
+		surrounds int
+		next      editcmd.Mode
+		provider  bool
 	}
 	seen := map[string]attr{}
 	check := func(id string, a attr) {
@@ -195,7 +196,7 @@ func TestActionIDUnique(t *testing.T) {
 	}
 	for _, tb := range builtinTables {
 		for _, s := range tb.specs {
-			check(s.id, attr{kind: tb.kind, takesChar: s.takesChar, takesChar2: s.takesChar2, next: s.next})
+			check(s.id, attr{kind: tb.kind, takesChar: s.takesChar, surrounds: s.surrounds, next: s.next})
 		}
 	}
 	for _, s := range providerKeys {
@@ -221,9 +222,9 @@ func TestActionIDUnique(t *testing.T) {
 	multi := map[string][]string{
 		"left": {"h", "<Left>"}, "down": {"j", "<Down>"}, "up": {"k", "<Up>"}, "right": {"l", "<Right>"},
 		"line-start": {"0", "<Home>"}, "line-end": {"$", "<End>"},
-		"delete": {"d", "x"}, "change": {"c", "s"}, "toggle-case": {"g~", "~"}, "lowercase": {"gu", "u"}, "uppercase": {"gU", "U"},
+		"delete": {"d", "x"}, "toggle-case": {"g~", "~"}, "lowercase": {"gu", "u"}, "uppercase": {"gU", "U"},
 		"change-lines": {"C", "S"}, "redo": {"U", "<C-r>"},
-		"inner-paren": {"i(", "i)", "ib"}, "a-paren": {"a(", "a)", "ab"}, "inner-bracket": {"i[", "i]"}, "a-bracket": {"a[", "a]"},
+		"inner-paren": {"i(", "i)"}, "a-paren": {"a(", "a)"}, "inner-bracket": {"i[", "i]"}, "a-bracket": {"a[", "a]"},
 		"inner-brace": {"i{", "i}", "iB"}, "a-brace": {"a{", "a}", "aB"},
 		"hover": {"<Leader>lh", "K"}, "definition": {"<Leader>lD", "<C-]>"},
 		// gc と gcc は、ビジュアルモードとノーマルモードの <C-_> と <C-/> にも載せる。テキストオブジェクトの gc は、

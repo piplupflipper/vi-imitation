@@ -84,6 +84,7 @@
 | `search.incrementalTimeoutMs` | 整数 | エディタ全体 | `500` | 1 から 10000 |
 | `search.showCount` | 真偽 | エディタ全体 | `false` |  |
 | `yank.highlightMs` | 整数 | エディタ全体 | `0` | 0 から 10000 |
+| `surround.highlightMs` | 整数 | エディタ全体 | `200` | 0 から 10000 |
 | `preview.minWindowWidth` | 整数 | エディタ全体 | `100` | 0 から 10000 |
 | `preview.widthPercent` | 整数 | エディタ全体 | `60` | 1 から 99 |
 | `preview.windowWidthPercent` | 整数 | エディタ全体 | `90` | 10 から 100 |

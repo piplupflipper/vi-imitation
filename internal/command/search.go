@@ -226,10 +226,14 @@ func actSearchWord(backward bool) actionFunc {
 }
 
 // CommandLineType は、コマンドラインモードの種類を、行の先頭に出す文字で返す。
-// Ex コマンドは ':'、前向きの検索（/）は '/'、後ろ向きの検索（?）は '?' である。コマンドラインモードでなければ ':' を返す。
+// Ex コマンドは ':'、前向きの検索（/）は '/'、後ろ向きの検索（?）は '?'、本体の入力欄（InputPrompt）は、Vim の getcmdtype() の
+// input() と同じ '@' である。コマンドラインモードでなければ ':' を返す。
 func (s *State) CommandLineType() rune {
-	if s.search != nil {
+	switch {
+	case s.search != nil:
 		return s.search.delim
+	case s.surround != nil:
+		return '@'
 	}
 	return ':'
 }

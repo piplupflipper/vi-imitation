@@ -89,7 +89,7 @@ func TestProviderKeys(t *testing.T) {
 }
 
 // 本体の操作の表の <Leader>a（select-all）は、leader に従って、ノーマルモードとビジュアルモードの本体の操作として登録する。
-// 利用者の leader で先に登録した本体のキーと同じ列になれば（leader が s なら sa）、登録せずに誤りを返し、先のキーを残す。
+// 利用者の leader で先に登録した本体のキーと同じ列になれば（leader が s なら sa と sdb）、登録せずに誤りを返し、先のキーを残す。
 //
 // req: FR-130
 func TestLeaderSelectAll(t *testing.T) {
@@ -116,7 +116,8 @@ func TestLeaderSelectAll(t *testing.T) {
 		}
 	}
 	km, errs := DefaultKeymapLeader(editcmd.MustParseKeys("s"))
-	if len(errs) != 1 || !strings.Contains(errs[0].Error(), "select-all") {
+	// <Leader>db（ブレークポイントの切り替え）も、sdb（最も近い囲みを消す。FR-485）と同じ列になる。
+	if len(errs) != 2 || !strings.Contains(errs[0].Error(), "select-all") || !strings.Contains(errs[1].Error(), "breakpoint.toggle") {
 		t.Errorf("leader s: errs = %v", errs)
 	}
 	if b, ok := km.Lookup(MapNormal, editcmd.MustParseKeys("sa")); !ok || b.Ref.ID != "surround-add" {

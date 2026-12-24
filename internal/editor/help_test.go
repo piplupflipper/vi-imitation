@@ -90,7 +90,7 @@ func TestHelp(t *testing.T) {
 		// 文書の節と、その中の行。
 		{"長い行の折り返し", "長い行の折り返し"},
 		{"lsp", "LSP"},
-		{">>", "囲みと行のずらし"},
+		{">>", "行のずらし"},
 		{"registers.historySize", `    "historySize": 100,`},
 	} {
 		h.keys(":h " + tt.word + "<CR>")

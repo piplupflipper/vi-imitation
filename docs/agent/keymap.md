@@ -93,13 +93,15 @@ LSP と DAP の操作（`hover`、`debug.continue` など）は、その操作�
 | `search-next` | モーション | normal、visual | `n` | 直前の検索を同じ向きに繰り返す |
 | `search-prev` | モーション | normal、visual | `N` | 直前の検索を逆向きに繰り返す |
 | `delete` | オペレーター | normal、visual | `d` `x`（visual） | 消す |
-| `change` | オペレーター | normal、visual | `c` `s`（visual） | 消して入力する |
+| `change` | オペレーター | normal、visual | `c` | 消して入力する |
 | `yank` | オペレーター | normal、visual | `y` | ヤンクする |
 | `toggle-case` | オペレーター | normal、visual | `g~` `~`（visual） | 大文字と小文字を入れ替える |
 | `lowercase` | オペレーター | normal、visual | `gu` `u`（visual） | 小文字にする |
 | `uppercase` | オペレーター | normal、visual | `gU` `U`（visual） | 大文字にする |
 | `comment` | オペレーター | normal、visual | `gc` `<C-_>`（visual） `<C-/>`（visual） | 行のコメントを切り替える |
-| `surround-add` | オペレーター | normal | `sa` | 対象を {文字} で囲む（sa{対象}{文字}） |
+| `surround-add` | オペレーター | normal、visual | `sa` | 対象を {文字} で囲む（sa{対象}{文字}） |
+| `surround-delete-edges` | オペレーター | visual | `sd` | 選択の両端の囲みを消す |
+| `surround-replace-edges` | オペレーター | visual | `sr` | 選択の両端の囲みを {文字} の囲みに替える（sr{文字}） |
 | `indent` | オペレーター | visual | `>` | 選んだ行を右へずらす（選択は残す） |
 | `dedent` | オペレーター | visual | `<lt>` | 選んだ行を左へずらす（選択は残す） |
 | `delete-lines` | オペレーター | visual | `D` | 選んだ行を消す |
@@ -119,12 +121,16 @@ LSP と DAP の操作（`hover`、`debug.continue` など）は、その操作�
 | `a-double-quote` | テキストオブジェクト | visual | `a"` | "…" の全体 |
 | `inner-single-quote` | テキストオブジェクト | visual | `i'` | '…' の中 |
 | `a-single-quote` | テキストオブジェクト | visual | `a'` | '…' の全体 |
-| `inner-paren` | テキストオブジェクト | visual | `i(` `i)` `ib` | (…) の中 |
-| `a-paren` | テキストオブジェクト | visual | `a(` `a)` `ab` | (…) の全体 |
+| `inner-paren` | テキストオブジェクト | visual | `i(` `i)` | (…) の中 |
+| `a-paren` | テキストオブジェクト | visual | `a(` `a)` | (…) の全体 |
 | `inner-bracket` | テキストオブジェクト | visual | `i[` `i]` | […] の中 |
 | `a-bracket` | テキストオブジェクト | visual | `a[` `a]` | […] の全体 |
 | `inner-brace` | テキストオブジェクト | visual | `i{` `i}` `iB` | {…} の中 |
 | `a-brace` | テキストオブジェクト | visual | `a{` `a}` `aB` | {…} の全体 |
+| `inner-surround-auto` | テキストオブジェクト | visual | `ib` | 最も近い囲み（括弧か引用符）の中 |
+| `a-surround-auto` | テキストオブジェクト | visual | `ab` | 最も近い囲み（括弧か引用符）の全体 |
+| `inner-surround` | テキストオブジェクト | visual | `is` | {文字} の囲みの中 |
+| `a-surround` | テキストオブジェクト | visual | `as` | {文字} の囲みの全体 |
 | `inner-paragraph` | テキストオブジェクト | visual | `ip` | 段落 |
 | `a-paragraph` | テキストオブジェクト | visual | `ap` | 段落と後ろの空行 |
 | `commented-lines` | テキストオブジェクト | visual | `gc`（オペレーターの後） | 続くコメントの行 |
@@ -143,6 +149,8 @@ LSP と DAP の操作（`hover`、`debug.continue` など）は、その操作�
 | `dedent-line` | 操作 | normal | `<lt>` | 行を左へずらす（<<。回数は行数） |
 | `surround-delete` | 操作 | normal | `sd` | {文字} の囲みを消す（sd{文字}） |
 | `surround-replace` | 操作 | normal | `sr` | 囲みを替える（sr{前の文字}{後の文字}） |
+| `surround-delete-auto` | 操作 | normal | `sdb` | 最も近い囲みを消す |
+| `surround-replace-auto` | 操作 | normal | `srb` | 最も近い囲みを {文字} の囲みに替える（srb{文字}） |
 | `comment-line` | 操作 | normal | `gcc` `<C-_>` `<C-/>` | 行のコメントを切り替える（gcc。回数は行数） |
 | `join-lines` | 操作 | normal | `J` | 行をつなげる |
 | `join-lines-keep-spaces` | 操作 | normal | `gJ` | 空白を足さず消さずに行をつなげる（gJ） |

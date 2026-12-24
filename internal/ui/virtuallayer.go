@@ -326,6 +326,21 @@ func (v *VirtualTexts) Changed() {
 	clear(v.merged)
 }
 
+// With は、v の並びの後ろに layer を足した、新しい VirtualTexts を返す。v と layer は変えない。v が nil でもよい。
+// 本体が一時的に見せる仮想テキスト（消した囲み。FR-489）を、描くときだけ拡張機能のものに重ねるのに使う。
+func (v *VirtualTexts) With(layer *VirtualLayer) *VirtualTexts {
+	if layer.Empty() {
+		return v
+	}
+	// 並びの中の位置（rank）が変わらないので、VirtualLayer の覚えはそのまま使える。
+	out := &VirtualTexts{gen: v.Gen()}
+	if v != nil {
+		out.layers = append(out.layers, v.layers...)
+	}
+	out.layers = append(out.layers, layer)
+	return out
+}
+
 // Empty は、仮想テキストが 1 つも無いかを返す。v が nil でもよい。
 func (v *VirtualTexts) Empty() bool {
 	if v == nil {

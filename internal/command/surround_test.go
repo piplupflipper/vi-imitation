@@ -138,17 +138,74 @@ var sandwichCases = []surroundCase{
 // ownSurroundCases は、vim-sandwich と意図して違う点（基本設計 4.8 と、surround.go の説明）と、
 // vim-sandwich と比べられない組み合わせ（マクロ、回数つきのドットリピート）のケースである。期待値は設計から決めた。
 var ownSurroundCases = []surroundCase{
-	// 回数は、他のオペレーターと同じく対象の回数に掛ける（vim-sandwich の 2saiw( は 2 重に囲む）。
-	{"foo b|ar baz", "2saiw(", "foo (bar )baz", "0:5"},
 	// <CR> は囲みの文字に使えない。
 	{"foo b|ar", "saiw<CR>", "foo bar", "0:5"},
 	{"(f|oo)", "sd<CR>", "(foo)", "0:2"},
 	{"(f|oo)", "sr(<CR>", "(foo)", "0:2"},
+	{"foo |bar", "vesa<CR><Esc>", "foo bar", "0:6"},
+	// 囲む文字の途中の Esc は、全体を取り消す（vim-sandwich は、それまでの文字で囲んで残す）。
+	{"foo b|ar", "2saiw(<Esc>", "foo bar", "0:5"},
+	{"foo b|ar", "2saiwffn<CR><Esc>", "foo bar", "0:5"},
+	// 空の最後の行と、空白だけの行でも、閉じを開きより前に足さない。
+	{"ab(\n|", "saiw[", "ab(\n[]", "1:1"},
+	{"|  ", "saip\"", "\"  \"", "0:1"},
+	// カーソルを含む囲みは、行をまたいでも、内側から数える（vim-sandwich は、行ごとに広げて探すときに同じ囲みを 2 回数える）。
+	{"(a\n(b|))", "2sd(", "a\n(b)", "0:0"},
+	{"[a\n(b|)]", "2sdb", "a\n(b)", "0:0"},
+	{"x\n(a|b)", "2sdb", "x\n(ab)", "1:2"},
+	// < は、sd では行をまたいで入れ子を数え、sdb と ib ではカーソルの行の中だけで探す。
+	{"<a\n|b>", "sd<lt>", "a\nb", "0:0"},
+	{"<a\n|b>", "sdb", "<a\nb>", "1:0"},
+	// 字下げの上でも、隣り合う開きのうち内側の囲みを選ぶ（vim-sandwich は ( を替える）。
+	{"({\n|  a\n})", "srb[", "([\n  a\n])", "1:2"},
+	// 引数の無い呼び出しは、sdf では消し、選択の両端の囲みとしては扱わない。
+	{"x.f(|)", "sdf", "x.", "0:1"},
+	{"|f()", "v$sd", "f()", "0:2"},
+	// 選択の最後の空白だけの行は飛ばす。
+	{"|(foo)\n ", "Vjsd", "foo\n ", "0:0"},
+	// 文字単位の選択が空の最後の行まで届いていれば、その行も含める（vim-sandwich は含めない）。途中の空の行と同じ扱いである。
+	{"|a\n", "vjsa(", "(a\n)", "0:1"},
+	{"|a\n\nb", "vjsa(", "(a\n)\nb", "0:1"},
+	{"|(a)\n", "vjsd", "(a)\n", "1:0"},
+	{"|(a)\n", "vjsr[", "(a)\n", "1:0"},
+	// ビジュアルモードの sr の文字が囲みの数より多ければ、余った文字は使わない。
+	{"|(foo) bar", "v%2sr[{", "[foo] bar", "0:1"},
+	// 2 番目の b も、足す文字ではただの文字である。sd と sr の 1 つ目の b だけが、最も近い囲みを表す。
+	{"foo |bar", "saiwb", "foo bbarb", "0:5"},
+	{"(a|c)", "sr(b", "bacb", "0:1"},
+	// t は、まだただの文字である（#819）。
+	{"foo |bar", "saiwt", "foo tbart", "0:5"},
+	// f と i の入力欄。<Esc> と、空の行の <BS> と、空の関数名は、何も変えない。
+	{"foo |bar", "saiwf<Esc>", "foo bar", "0:4"},
+	{"foo |bar", "saiwfa<BS><BS>", "foo bar", "0:4"},
+	{"foo |bar", "saiwf<CR>", "foo bar", "0:4"},
+	{"foo |bar", "saiwia<CR><Esc>", "foo bar", "0:4"},
+	{"foo |bar", "saiwia<CR><BS>", "foo bar", "0:4"},
+	{"foo |bar", "saiwi<CR><CR>", "foo bar", "0:4"},
+	{"1|a2", "sdi1<CR><Esc>", "1a2", "0:1"},
+	{"1|a2", "sdi1<CR><CR>", "1a2", "0:1"},
+	{"foo |bar", "saiwfab<BS>c<CR>", "foo ac(bar)", "0:7"},
+	{"foo |bar", "saiwf<Up><Down>g<CR>", "foo g(bar)", "0:6"},
+	// 入力欄の取り消しは、ドットリピートの対象を変えない。
+	{"|foo bar baz", "saiw(Wsaiwfx<Esc>.", "(foo) (bar) baz", "0:7"},
+	{"|foo bar baz", "saiw(Wsdia<CR><Esc>.", "(foo) (bar) baz", "0:7"},
+	// 前に入力していなければ、I は何も変えない。足す囲みと探す囲みは別に覚える。
+	{"foo |bar", "saiwI", "foo bar", "0:4"},
+	{"1foo2 |bar", "saiwi1<CR>2<CR>0sdI", "1foo2 1bar2", "0:0"},
+	// I の後のドットリピートは、囲んだときの文字列を使う。
+	{"|a b c", "saiwi1<CR>2<CR>WsaiwIWsaiwi3<CR>4<CR>0u.", "1a2 1b2 3c4", "0:9"},
 	// 回数つきのドットリピートは、記録した回数を置き換える（2. は内側から 2 番目）。
 	{"((a) (b|))", "sd(02l2.", "(a) b", "0:0"},
 	// マクロで繰り返せる。
 	{"|(a)\n(b)\n(c)", "qasd(jq2@a", "a\nb\nc", "2:0"},
 	{"|a\nb", "qasaiw(jq@a", "(a)\n(b)", "1:1"},
+	{"|a\nb\nc", "qasaiwffn<CR>jq@a", "fn(a)\nfn(b)\nc", "2:0"},
+	{"|a\nb\nc", "qa2saiwi1<CR>2<CR>(jq2@a", "(1a2)\n(1b2)\n(1c2)", "2:2"},
+	{"|a\nb", "qasaiwfx<Esc>jqk@a", "a\nb", "1:0"},
+	{"|a\nb\nc", "qaVsa(jjq@a", "(\na\n)\n(\nb\n)\nc", "6:0"},
+	// 再生の中の . と、@a の後の . も、入力欄を出さずに繰り返す。
+	{"|a b c d", "qasaiwffn<CR>W.q0W@a", "fn(a) fn(fn)(b) fn(c) d", "0:19"},
+	{"|a\nb\nc", "qasaiwffn<CR>j0q@a.", "fn(a)\nfn(b)\nfn(c)", "2:3"},
 	// 名前を指定しても、レジスターは変わらない。
 	{"(f|oo)", "\"asd(", "foo", "0:0"},
 }

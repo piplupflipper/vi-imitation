@@ -350,7 +350,11 @@ func consoleInputText(s string) string {
 
 // consolePaste は、キーを受けているバッファ bs が、読み込んでいる client のフォーカスのある組の入力の行なら、貼り付けるテキスト text を
 // 入力の行の中身の形にして返す（consoleInputText）。ほかのバッファなら text のまま返す。handlePaste から呼ぶ。
+// 囲みの関数名と文字列の入力欄（FR-488）を出している間も、text のまま返す。改行は command.State.Paste が扱う（末尾の改行は捨てる）。
 func (e *Editor) consolePaste(bs *bufferState, text string) string {
+	if _, ok := bs.state.InputPrompt(); ok {
+		return text
+	}
 	if f := e.float; f != nil && f.focused && f.con != nil && bs == f.bs {
 		return consoleInputText(text)
 	}

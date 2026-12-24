@@ -1348,7 +1348,7 @@ func fakeSpecs(t *testing.T) []exthost.Spec {
 				act(ext.ActivationCommand, "fake.resize"),
 			},
 			Contributes: ext.Contributes{
-				TextObjects: []ext.Contribution{contrib("fake.line", "il"), contrib("fake.slow", "is"), contrib("fake.hang", "ih")},
+				TextObjects: []ext.Contribution{contrib("fake.line", "il"), contrib("fake.slow", "iz"), contrib("fake.hang", "ih")},
 				Commands: []ext.Contribution{
 					contrib("fake.upper", `\u`), contrib("fake.jump", `\j`), contrib("fake.later", `\l`),
 					contrib("fake.dump", `\d`), contrib("fake.ask", `\a`), contrib("fake.state", `\s`),

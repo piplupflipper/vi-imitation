@@ -133,6 +133,32 @@ func (s *State) setCursorNormal(p buffer.Position) {
 // lineEnd は、行 l の行末の位置を返す。
 func (s *State) lineEnd(l int) buffer.Position { return pos(l, len(s.line(l))) }
 
+// ShiftPosition は、位置 p を、編集 ed の後のテキストの位置へずらす（基本設計 6.7 の表示のデータ）。
+//
+// 編集の範囲より後ろの位置は、編集で増減した行数だけ動かし、編集の終わりと同じ行にあれば列のバイト数も動かす。
+// 範囲の終わりと同じ位置は「後ろ」に数える。範囲と重なる位置（範囲の開始と同じで、終わりとは違う位置を含む）は、
+// 編集の後のテキストの範囲の開始に寄せる。範囲より前の位置は動かさない。
+func ShiftPosition(p buffer.Position, ed buffer.Edit) buffer.Position {
+	s, end := ed.Range.Start, ed.Range.End
+	switch {
+	case p.Less(s):
+		return p
+	case p.Less(end):
+		return s
+	}
+	nl := strings.Count(ed.Text, "\n")
+	newEnd := buffer.Position{Line: s.Line + nl}
+	if nl == 0 {
+		newEnd.Byte = s.Byte + len(ed.Text)
+	} else {
+		newEnd.Byte = len(ed.Text) - strings.LastIndex(ed.Text, "\n") - 1
+	}
+	if p.Line == end.Line {
+		return buffer.Position{Line: newEnd.Line, Byte: newEnd.Byte + p.Byte - end.Byte}
+	}
+	return buffer.Position{Line: p.Line + newEnd.Line - end.Line, Byte: p.Byte}
+}
+
 // runeCount は、文字列の文字数を返す。
 func runeCount(str string) int { return utf8.RuneCountInString(str) }
 

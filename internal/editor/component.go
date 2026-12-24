@@ -858,7 +858,7 @@ func (e *Editor) paneComponentFrame(p *floatState) *ui.Frame {
 	fl := e.floatFrame(p)
 	p.focused = focused
 	fl.Fill = true
-	var input *ui.Input
+	input := stateInput(st) // 囲みの関数名と文字列の入力欄（FR-488）
 	var choice *ui.Choice
 	if e.showsQuestion() && e.questionPane() == p {
 		// このペインのキーから頼んだ拡張機能の問いは、このペインの画面にも出す（inputask.go の questionPane。PR #411 の裁定要 1）。

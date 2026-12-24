@@ -265,6 +265,9 @@ const (
 	// YankHighlightMs は、本体の y でヤンクした範囲に色を付けておくミリ秒である（FR-140。nvim の vim.hl.on_yank の timeout）。
 	// 0 なら付けない。範囲は 0 から 10000 である。Vim にこの設定は無い。
 	YankHighlightMs = "yank.highlightMs"
+	// SurroundHighlightMs は、囲みの操作（sa、sd、sr）が足した囲みと消した囲みを色で示しておくミリ秒である
+	// （FR-489。vim-sandwich の hi_duration）。0 なら示さない。範囲は 0 から 10000 である。既定の 200 は vim-sandwich と同じである。
+	SurroundHighlightMs = "surround.highlightMs"
 	// PreviewMinWindowWidth は、項目のプレビュー（FR-149）を出す窓の幅の境目の列数である。プレビューの欄を持つ中央のポップアップか
 	// ペインの窓の幅（PreviewWindowWidthPercent で広げた幅）がこの列数を超えるときだけ、プレビューを右に出す。
 	// 既定の 100 は、fzf-lua の flip_columns の既定と同じである。範囲は 0 から 10000 である。Vim にこの設定は無い。
@@ -443,6 +446,7 @@ var defs = []Def{
 	{Name: SearchShowCount, Type: Bool, Scope: ScopeEditor, Default: BoolValue(false)},
 	// 上限は、色を一瞬だけ付ける設定なので 10 秒にした（ミリ秒を時間の長さにしたときに溢れないためでもある）。
 	{Name: YankHighlightMs, Type: Int, Scope: ScopeEditor, Default: IntValue(0), Range: &IntRange{Min: 0, Max: 10000}},
+	{Name: SurroundHighlightMs, Type: Int, Scope: ScopeEditor, Default: IntValue(200), Range: &IntRange{Min: 0, Max: 10000}},
 	// 境目の上限は、端末の列数として現実に無い大きさにした。0 にすると、プレビューの欄を持つ窓では常に出す。
 	{Name: PreviewMinWindowWidth, Type: Int, Scope: ScopeEditor, Default: IntValue(100), Range: &IntRange{Min: 0, Max: 10000}},
 	{Name: PreviewWidthPercent, Type: Int, Scope: ScopeEditor, Default: IntValue(60), Range: &IntRange{Min: 1, Max: 99}},

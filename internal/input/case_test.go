@@ -33,8 +33,8 @@ type uppercaseKey struct {
 //
 // 次の点は、#280 の issue の表に無いので、実装のときに決めた。
 //   - G は gg と向きが逆（最後の行へ、最初の行へ）とした
-//   - ノーマルモードの s は囲みの操作の接頭辞で、既定の操作が無い（要件定義 1.1）。S（cc）の対は、ビジュアルモードの s
-//     （選択を消して入力する。Vim のノーマルモードの s は cl）とした
+//   - s は囲みの操作の接頭辞で、既定の操作が無い（要件定義 1.1）。S（ノーマルモードの cc と、ビジュアルモードの行の c）の対は、
+//     ビジュアルモードの c（選択を消して入力する。Vim の v_s と同じで、Vim のノーマルモードの s は cl）とした
 //   - ビジュアルモードの u と U は、小文字にする操作と大文字にする操作の組なので、向きが逆とした
 //   - ビジュアルモードの I と A は、ノーマルモードの i と a を選んだ行ごとの行の端まで広げたもの（FR-141）とした
 //     （ビジュアルモードの i と a は、テキストオブジェクトの接頭辞である）
@@ -51,7 +51,7 @@ var uppercaseKeys = []uppercaseKey{
 	{MapNormal, 'B', "b", MapNormal, caseLarger},
 	{MapNormal, 'E', "e", MapNormal, caseLarger},
 	{MapNormal, 'V', "v", MapNormal, caseLarger},
-	{MapNormal, 'S', "s", MapVisual, caseLarger},
+	{MapNormal, 'S', "c", MapVisual, caseLarger},
 	{MapNormal, 'A', "a", MapNormal, caseLineEdge},
 	{MapNormal, 'I', "i", MapNormal, caseLineEdge},
 	{MapNormal, 'D', "d", MapNormal, caseLineEdge},
@@ -70,7 +70,7 @@ var uppercaseKeys = []uppercaseKey{
 	{MapVisual, 'V', "v", MapVisual, caseLarger},
 	{MapVisual, 'D', "d", MapVisual, caseLarger},
 	{MapVisual, 'C', "c", MapVisual, caseLarger},
-	{MapVisual, 'S', "s", MapVisual, caseLarger},
+	{MapVisual, 'S', "c", MapVisual, caseLarger},
 	{MapVisual, 'Y', "y", MapVisual, caseLarger},
 	{MapVisual, 'I', "i", MapNormal, caseLineEdge},
 	{MapVisual, 'A', "a", MapNormal, caseLineEdge},

@@ -119,9 +119,7 @@ func (m *Keymap) targetOf(op Binding, rest []editcmd.Key) (Binding, bool) {
 		}
 		chars := 0
 		for _, b := range []Binding{op, t} {
-			if b.TakesChar {
-				chars++
-			}
+			chars += b.CharArgs()
 		}
 		if len(rest)-n <= chars {
 			return t, true
@@ -164,8 +162,8 @@ func (m *Keymap) readsAsLine(keys []editcmd.Key, op Binding) bool {
 	for _, k := range keys {
 		rs = append(rs, p.Feed(k)...)
 	}
-	if op.TakesChar {
-		if p.st != stChar || p.charFor != charCommand {
+	if op.CharArgs() > 0 {
+		if p.st != stChar || p.charFor != charCommand && p.charFor != charSurround {
 			return false
 		}
 		rs = append(rs, p.Feed(editcmd.Rune('x'))...)

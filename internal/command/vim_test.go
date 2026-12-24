@@ -271,7 +271,8 @@ var vimCases = []vimCase{
 	{"a|bc\nd", "Vj><Esc>", "\tabc\n\td", "1:1", "v:U", "v:U", ":", ":", "v:A"},
 	{"a|bc\nd", "V3><Esc>", "\t\t\tabc\nd", "0:1", "v:U", "v:U", ":", ":", "v:A"},
 	{"\ta|bc\nd", "V<lt><Esc>", "abc\nd", "0:2", "v:U", "v:U", ":", ":", "v:A"},
-	{"a|bc\nd", "vjs<Esc>", "a", "0:0", "v:bc\nd", "v:U", "v:bc\nd", ":", "v:A"},
+	// Vim の vjs<Esc> のケースである。ビジュアルモードの s は囲みの操作の接頭辞にした（要件定義 1.1）ので、同じ操作の c で確かめる。
+	{"a|bc\nd", "vjc<Esc>", "a", "0:0", "v:bc\nd", "v:U", "v:bc\nd", ":", "v:A"},
 	{"a|bcdef ghijk", "vld.", "af ghijk", "0:1", "v:de", "v:U", ":", "v:de", "v:A"},
 	{"|ab\ncd\nef\ngh", "Vjd.", "", "0:0", "V:ef\ngh\n", "v:U", "V:ef\ngh\n", ":", "v:A"},
 	{"|abc\nde\nfghij\nkl", "vjd.", "ghij\nkl", "0:0", "v:e\nf", "v:U", "v:e\nf", ":", "v:A"},

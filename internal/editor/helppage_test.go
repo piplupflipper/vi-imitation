@@ -559,7 +559,7 @@ func TestHelpKeyEffects(t *testing.T) {
 		{`x を "_x に`, keys("x", `"_x`), "x", "x", n, true, `keymap の x（"_x と打つのと同じ）`},
 		{`dd を "_dd に`, keys("dd", `"_dd`), "dd", "dd", n, true, `keymap の dd（"_dd と打つのと同じ）`},
 		{`dd を "_dd に`, keys("dd", `"_dd`), "dw", "dw", n, true, ""},
-		{"s を s に", keys("s", "s"), "sa", `saiw"`, n, true, "keymap の s（s と打つのと同じ）"},
+		{"s を s に", keys("s", "s"), "sa", `saiw"`, n, true, "ノーマルモードでは、keymap の s（s と打つのと同じ）"},
 		{`ビジュアルモードの d を "_d に`, visual("d", `"_d`), "d", "vld", v, true, `ビジュアルモードでは、keymap の d（"_d と打つのと同じ）`},
 		{"d に同じ操作", action("d", "delete"), "dd", "dd", n, true, "keymap の d を通って"},
 		{"s に操作", action("s", "undo"), "sa", `saiw"`, n, true, ""},

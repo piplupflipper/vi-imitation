@@ -430,6 +430,7 @@ func (e *Editor) flushKeys() {
 // マクロの記録はこの Feed が行うので、コマンドラインのキーも記録される。
 // コマンドラインの補完のキー（<Tab> など。wildKey）は State へ渡さず、補った文字を記録に入れる（cmdcomplete.go の wildSetWord）。
 func (e *Editor) feedKey(k editcmd.Key) bool {
+	e.dropGhosts()
 	if e.wildKey(k) {
 		// コマンドラインの補完のキー（cmdcomplete.go。FR-195）。State へは渡さない。
 		return true
@@ -480,8 +481,9 @@ func (e *Editor) handleResult(bs *bufferState, res command.Result) error {
 		for _, ch := range res.Changes {
 			e.commitChange(bs, ch)
 		}
-		// ヤンクした範囲に一時的な色を付ける（FR-140）。
+		// ヤンクした範囲に一時的な色を付ける（FR-140）。足した囲みと消した囲みも、一時的に色で示す（FR-489）。
 		e.flashYank(bs, res.Yanked)
+		e.flashSurround(bs, res.Surrounded)
 	}
 	// 再生の途中で拡張機能の結果を待つために止めた。誤りではないので知らせない（残りは replayAnswered が続ける）。
 	queryPending := errors.Is(res.Err, command.ErrQueryPending)
