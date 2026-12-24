@@ -16,10 +16,8 @@
 
 `:!` などでエディタが起動したコマンドには、次の環境変数が入る（FR-82）。
 
-| 環境変数 | 値 |
-|---|---|
-| `VI_IMITATION_SOCKET` | server のソケット |
-| `EDITOR`、`GIT_EDITOR` | `vi-imitation` の実行ファイル |
+- `VI_IMITATION_SOCKET` は、server のソケットである
+- `EDITOR` と `GIT_EDITOR` は、`vi-imitation` の実行ファイルである
 
 このもとで `vi-imitation` を起動すると、新しい画面を作らずに、渡したファイルを `:!` を実行した client のタブで開き、タブが閉じられるまで待つ（FR-83、FR-117）。
 たとえば `:!git commit` では、コミットのメッセージがタブで開く。
