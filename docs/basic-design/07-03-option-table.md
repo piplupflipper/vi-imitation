@@ -107,18 +107,19 @@ Vim の名前は、`:set` の別名（[「別名の表と `:set`」](#別名の�
 |---|---|
 | 描くたび | `scroll.margin`、`scroll.sideMargin`、`mouse.enabled`、`scrollbar.show`、`commandLine.popup`、`completionMenu.height`、`intro.show` |
 | スクロールの操作とプレビューのスクロールのたび | `scroll.margin` |
+| ホイールで横に送るたび | `scroll.sideMargin` |
 | 検索のパターンを使うたび | `search.ignoreCase`、`search.smartCase` |
 | 検索するたび | `search.showCount` |
 | 一覧を作り直すとき | `icons.show` |
 | キーを打つたび | `cursorHold.delayMs` |
-| ホイールの出来事のたび | `mouse.scrollLines` |
-| `<Tab>` を打つたび | `commandLine.completeMode` |
+| ホイールの出来事のたび | `mouse.scrollLines`、`mouse.scrollColumns` |
+| 補完の `<Tab>` を打つたびと、`<S-Tab>` で補い始めるとき | `commandLine.completeMode` |
 | 補完の候補を集めるたび | `commandLine.completeIgnoreCase` |
 | 履歴に積むたびと、`<Up>` と `<Down>` でたどるたび | `commandLine.historySize` |
-| server を起動して最初のバッファを作るときと、server を終えるとき | `commandLine.historyPersist` |
-| バッファを開くとき | `editorConfig.enabled` |
+| server を起動して最初のバッファを作るときと、server を終えるとき | `commandLine.historyPersist`、`commandLine.historySize` |
+| バッファを開くとき、`:e` で開き直すとき、名前の無いバッファに `:w ファイル` で名前を付けたとき | `editorConfig.enabled` |
 | ファイルを保存するときと開くとき | `undo.persist` |
-| ファイルを閉じるときと開くとき | `cursor.restore` |
+| ファイルを閉じるとき（server を終えるときを含む）と開くとき | `cursor.restore` |
 | `:qa` などのコマンドを実行するたび | `quitAll.allClients` |
 
 同梱の `config.example.jsonc` で、既定値と違う値を書く項目は次のとおりである。
@@ -219,7 +220,7 @@ Neovim の既定は、行う。
 
 `.editorconfig` は、Neovim 0.12.5 の `g:editorconfig` と同じく、既定で読む。
 Vim 9.1 は、同梱の editorconfig のプラグインを `:packadd` するまで読まない。
-`editorConfig.enabled` を変えた後は、その後に開いたバッファから新しい値に従う。
+`editorConfig.enabled` を変えた後は、その後に開くか、`:e` で開き直すか、`:w ファイル` で名前を付けたバッファから、新しい値に従う。
 
 アンドゥの履歴は、Vim と同じく、既定では残さない。
 残すときは、保存するときに状態の置き場へ書き、開くときに読み戻す。
@@ -267,7 +268,7 @@ Neovim は 1 つの設定に 2 つの値を持つが、本体は行と列の 2 �
 
 `signs_on_startup` に当たる項目は、起動の後に変えた値も使うので、名前を `marks` にした。
 `scrollbar.marks` の既定は、オーナーの nvim と同じである。
-表に無い印の名前は読み飛ばす。
+本体に無い種類の印の名前は、読み飛ばす。
 設定の表の型は真偽、整数、文字列だけなので、名前の並びは、Vim の `'listchars'` などと同じく、コンマで区切った文字列にした。
 
 `commandLine.completeMode` の書き方と既定は、Vim の `'wildmode'` と同じである。
@@ -275,7 +276,7 @@ Neovim は 1 つの設定に 2 つの値を持つが、本体は行と列の 2 �
 `:set` と `:option.set` の誤りは `E474` で、Neovim 0.12.5 の `:set wildmode=foo` と同じ番号である。
 `commandLine.completeIgnoreCase` の既定は、Vim と同じく、大文字と小文字を区別する値である。
 `completionMenu.height` の既定は、Vim と同じく、画面に収まるだけ出す 0 である。
-補い方と、大文字と小文字の区別は、コマンドラインの補完だけの設定なので `commandLine.` の下に置いた。
+補い方と、大文字と小文字の区別は、コマンドラインの補完の設定なので `commandLine.` の下に置いた。
 `commandLine` は、設定の `keymap` のモードの名前と同じである。
 一覧の高さは、インサートモードの補完の一覧も同じ上限を使うので、`completionMenu.` の下に置いた。
 Vim の `'pumheight'` も、両方の一覧に使う上限である。
@@ -586,6 +587,7 @@ Neovim は、`indent_size` を書くと `'softtabstop'` を `-1`（`'shiftwidth'
 読むときは、`options` に値があればそれを、無ければ `layered` の値を使う（`bufferState.option`）。
 `option.Values.Lookup` で、値を入れたかを見分ける。
 このため、段の値を後から作り直しても、利用者が変えた値をどの段の値よりも優先する。
+ただし、ファイルの種類が変わって隠した項目では、利用者がもう一度変えるまで、`layered` の値を使う。
 
 拡張機能の値を後から入れても、`:set` の値を優先する。
 利用者の `:set sw=2` の後に拡張機能の値（`indent.width` 4）が届いても、値は 2 のままである。
@@ -641,7 +643,7 @@ Neovim は、`indent_size` を書くと `'softtabstop'` を `-1`（`'shiftwidth'
 
 次の値では、`:set` の値を隠さない。
 
-- ファイルの種類の変更と関係なく届いた値。設定ファイルを保存したときに送る、2 つ目からの `option/set` が当たる
+- ファイルの種類の変更と関係なく届いた値（2 つ目からの `option/set`）。例えば、設定ファイルを保存したときに届く値
 - `fileType` が今の種類と合わない値と、`fileType` の無い値
 - バッファを開いたときと `:e` のときの値
 - 種類が変わった後、値が届く前に、利用者が `:set` で変えた項目の値
@@ -670,8 +672,9 @@ A から B、B から A と続けて変わったとき、本体は A に戻っ�
 エディタ全体の項目では、拡張機能の値を、設定ファイルの値より優先する。
 利用者が `:option.set` と `:set` で変えた項目（`Editor.userOptions`）には当てない（`applyEditorOption`）。
 優先の順は、バッファごとの項目の段（設定ファイル、拡張機能、`:set` の順に後を優先）と同じにした。
-設定できる項目は、すべて拡張機能 API から変えられるようにする（#349）。
-エディタ全体の項目には段が無いので、拡張機能の値は `Editor.options` にコピーし、使う側（描画など）は `Editor.options` だけを読む。
+エディタ全体の項目も変えられるようにしたのは、設定を拡張機能 API から変えられるようにする方針による（#349）。
+エディタ全体の項目には段が無いので、拡張機能の値は `Editor.options` にコピーする。
+使う側（描画など）の読み方は、拡張機能の値の有無で変わらない。
 
 拡張機能が止まったときは、`clearExtOptions` が値を取り下げる。
 異常で終わって再起動を待つとき、無効になったとき、`:ext sync` で止めて未起動へ戻ったときが当たる。
@@ -819,7 +822,7 @@ Vim の名前の `:tabe`（`:tabedit`）と `:tabnew` は本体に無く、同�
 - 範囲、`!`、引数、`|` の扱いは、付け替えた先のコマンドのものになる
 - 足した別名は、コマンドの一覧（`ex.Names`、`editor/list` の `commands`、`:finder.commands`）に、本体の別名の後に並ぶ。`:help` の文書の「設定ファイルの Ex コマンドの別名」の節には、1 件 1 行で出る
 
-`command` には、本体が拡張機能のコマンドと同じ処理で呼ぶコマンド（`:help`、`:keys`、`:ext`、`:messages`、`provides` の操作の名前）も書ける。
+`command` には、本体が拡張機能のコマンドと同じ処理で呼ぶコマンド（`:help`、`:keys`、`:ext`、`:messages`、`:intro`、`provides` の操作の名前）も書ける。
 拡張機能のコマンドへの別名は、拡張機能のコマンドと同じ規則（基本設計 6.7「操作の引数とコマンドラインからの呼び出し」）で実行する。
 `:help tabedit` は、付け替える先とその説明を出す（基本設計 7.2「語の説明とヘルプの中の移動」）。
 
@@ -877,7 +880,7 @@ Vim 9.1 の `:tabe` を引数なしで実行すると、`:tabnew` と同じく�
 
 次の機能は、設定の表の項目を、使うたびに読む。
 
-| 機能 | 項目 | 値を使う処理 |
+| 機能 | 項目 | 値を使う主な処理 |
 |---|---|---|
 | 行番号（#268） | `lineNumber.show`、`lineNumber.minWidth` | 描画 |
 | 検索の一致の色付け（#275） | `search.highlight` | 描画 |
@@ -897,7 +900,8 @@ Vim の名前のある項目は、`vimOptionNames` に行があるので、`:set
 - `search.showCount`。`'shortmess'` を別名にすると、ほかのフラグの意味まで受け付けることになる（#320）
 
 `:set incsearch` に当たる真偽の項目は無い。
-打つたびの検索は、常に行う。
+打つたびの検索を止める設定を持たないためである。
+ポップアップの中のバッファで打った `/` と `?` では、設定によらず、打つたびの検索をしない（`internal/editor` の `incSearchQuery`）。
 
 検索の一致の色を消す正規の Ex コマンド `search.clearHighlight` は、Ex コマンドの表にある（#275）。
 別名 `:nohlsearch`（`:noh` まで省略できる）は、別名の表の、名前を付け替えるだけの項目である。

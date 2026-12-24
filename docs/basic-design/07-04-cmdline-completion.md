@@ -34,6 +34,8 @@ Ex コマンドのコマンドライン（`:`）の `<Tab>` と `<S-Tab>` の補
 読む関数と書く関数は、同じ文字の組（`fileEscapeChars`）を使うので、補った引数を読むと元の名前に戻る。
 
 `Choice` は、次の候補、前の候補、1 画面ぶん先と前の候補、打った語へ戻る移動を扱う。
+インサートモードの補完と、`console` の部品の入力の行の補完も、同じ `Choice` で次と前の候補を選ぶ（`internal/complete` の `State.choice`）。
+インサートモードの補完は、コマンドラインの `wildSetWord` を使わず、候補を確定したときに `internal/editor` の `insertCandidate` でバッファに入れる。
 `completionJob` は、候補を集めている間、その client の入力を止める。
 `cmdcomplete.go` が集める候補は、コマンドの名前（`ex.Names` と `exCommands`）、バッファ、`:help` の語（`listHelpWords`）、`:ext` の引数である。
 補う状態は、client ごとに持つ（`viewFields.wild`）。
@@ -48,8 +50,13 @@ Ex コマンドのコマンドライン（`:`）の `<Tab>` と `<S-Tab>` の補
 コマンドラインと検索の入力をポップアップの枠に描く表示（[「画面の上のポップアップ」](#画面の上のポップアップ)）が、同じ中身を別の場所に描くためである（#359）。
 この表示は、noice.nvim の `command_palette` に当たる。
 
-補完の一覧の中身の型 `ui.CompletionMenu` と、行の数の上限 `completionMenu.height` と、色の名前（`popup`、`popup.selected`、`popup.match`、`popup.scrollbar`、`popup.thumb`）は、次の表の一覧が共に使う。
-項目の行の描き方（色、送り方、スクロールバー、収まらない項目の切り方）は、どの一覧も `drawCompletionRows` を使う。
+補完の一覧の中身の型 `ui.CompletionMenu` と、行の数の上限 `completionMenu.height` と、色の名前（`popup.selected`、`popup.match`、`popup.scrollbar`、`popup.thumb`）は、次の表の一覧が共に使う。
+項目の行（送り方、スクロールバー、収まらない項目の切り方を含む）は、どの一覧も `drawCompletionRows` で描く。
+選んでいない項目の色は、一覧ごとに次のとおり違う。
+
+- コマンドラインの補完と、インサートモードの補完では `popup`
+- 画面の上のポップアップのコマンドラインの補完では `commandLine.popup`
+- `console` の部品の入力の行の補完では、バッファの本文と同じ、端末の既定の色
 
 | 一覧 | 場所を決める関数 | 置く向き |
 |---|---|---|
