@@ -59,6 +59,124 @@ func TestLintDetects(t *testing.T) {
 	}
 }
 
+// 禁止する語は、並べた形をすべて検出し、似た別の形を検出しない。
+func TestBannedWordForms(t *testing.T) {
+	tests := []struct {
+		name   string
+		detect []string // 文の中に置くと、その文字列のまま検出する形
+		ignore []string // 文の中に置いても検出しない形
+	}{
+		{"道具", []string{"道具"}, []string{"ツール"}},
+		{"効く", []string{"効か", "効き", "効く", "効け", "効こ", "効い"}, []string{"有効か", "無効か", "有効く", "効果", "効率"}},
+		{"知る", []string{"知って", "知らな", "知らず", "知らぬ"}, []string{"知らせる", "知らせない", "知りたい", "知る", "知れば", "通知"}},
+		{"名乗る", []string{"名乗ら", "名乗り", "名乗る", "名乗れ", "名乗ろ", "名乗っ"}, []string{"名前"}},
+		{"視界", []string{"視界"}, []string{"視覚"}},
+		{"覚える", []string{"覚え"}, []string{"視覚", "感覚"}},
+		{"写す", []string{"写さ", "写し", "写す", "写せ", "写そ"}, []string{"描写し", "複写し", "転写し", "描写する", "写真"}},
+		{"裁定", []string{"裁定"}, []string{"決定"}},
+		{"最初の版", []string{"最初の版は", "最初の版で", "最初の版に"}, []string{"最初の版、", "最初のバージョンは"}},
+		{"現時点", []string{"現時点"}, []string{"時点"}},
+		{"中黒", []string{"・"}, []string{"、"}},
+		{"ダッシュ", []string{"—", "―", "——"}, []string{"-", "–", "ー"}},
+		{"予告", []string{"この節では"}, []string{"この節は", "この節で決める"}},
+		{"強調", []string{"重要", "不可欠", "非常に", "包括的"}, []string{"重要度", "非常時"}},
+		{"今までどおり", []string{"今までどおり", "今まで通り"}, []string{"今までの"}},
+		{"issue で足した", []string{"#12 で足し"}, []string{"#12 を足し", "（#12）で足し"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, w := range tt.detect {
+				if got, want := lintTexts("値の"+w+"の値", false), []string{"1 「" + w + "」"}; !slices.Equal(got, want) {
+					t.Errorf("%q: got %q, want %q", w, got, want)
+				}
+			}
+			for _, w := range tt.ignore {
+				if got := lintTexts("値の"+w+"の値", false); len(got) > 0 {
+					t.Errorf("%q: got %q, want none", w, got)
+				}
+			}
+		})
+	}
+}
+
+// 「例外は」と「#n で、」は、文の始まりにあるときだけ検出する。
+func TestSentenceStart(t *testing.T) {
+	for _, w := range []string{"例外は", "#12 で、"} {
+		want := []string{"1 「" + w + "」"}
+		for _, before := range []string{"", "- ", "  * ", "1. ", "> ", "| ", "| a | ", "開く。", "開く。 ", "開く（"} {
+			if got := lintTexts(before+w+"値を返す", false); !slices.Equal(got, want) {
+				t.Errorf("%q の後の %q: got %q, want %q", before, w, got, want)
+			}
+		}
+		for _, before := range []string{"捕まえた", "開く、"} {
+			if got := lintTexts(before+w+"値を返す", false); len(got) > 0 {
+				t.Errorf("%q の後の %q: got %q, want none", before, w, got)
+			}
+		}
+	}
+	if got, want := lintTexts("PR #12 で、値を足した。", false), []string{"1 「#12 で、」"}; !slices.Equal(got, want) {
+		t.Errorf("PR の番号: got %q, want %q", got, want)
+	}
+	if got := lintTexts("値を返す（#12）。", false); len(got) > 0 {
+		t.Errorf("文末の番号: got %q, want none", got)
+	}
+}
+
+// 行番号の参照は、地の文では形だけで検出し、バッククォートの中では、コードの全体が参照のときだけ検出する。
+func TestLineRefs(t *testing.T) {
+	refs := []string{"main.go:12", "main.go:12:3", "main.go:L12", "../internal/editor/events.go:120", "docs/usage.md:3", "Makefile:12", "config.jsonc:2:19"}
+	for _, ref := range refs {
+		want := []string{"1 " + ref}
+		for _, text := range []string{ref + " で断る。", "処理は `" + ref + "` で断る。", "処理は `` " + ref + " `` で断る。"} {
+			if got := lintTexts(text, false); !slices.Equal(got, want) {
+				t.Errorf("%q: got %q, want %q", text, got, want)
+			}
+		}
+	}
+
+	for _, text := range []string{
+		// 2026-12-24 の時点で文書にある、出力と panic の記録の引用
+		"`config.jsonc:1:3: filetype はバッファを開くときに決まる設定なので、設定ファイルには書けない`",
+		"`config.jsonc:1:31: lineNumber.minWidth は 1 から 20 の整数にする: 0`",
+		"`config.jsonc:2:19: fixendofline は true か false にする`",
+		"`…/runtime/panic.go:860`",
+		"`/work/panic/main.go:5`",
+		// ほかの文字を含むコードと、引用と、参照でない形
+		"`go run main.go:12`",
+		"「`main.go:12`」の形",
+		"example.com:8080",
+		"`example.com:8080`",
+		"ssh://h.example.sh:22/x",
+		"localhost:8080",
+		"12:30",
+		"v1.2:3",
+		"main.go: 3 個",
+		"`main.go` の 12 行目",
+	} {
+		if got := lintTexts(text+" を見る。", false); len(got) > 0 {
+			t.Errorf("%q: got %q, want none", text, got)
+		}
+	}
+}
+
+// 閉じ忘れたコードブロックと生成する範囲は、始まりの行を報告する。
+func TestLintUnclosed(t *testing.T) {
+	tests := []struct {
+		text string
+		want []string
+	}{
+		{"効く\n```go\n効く\n", []string{"1 「効く」", "2 ```"}},
+		{"```go\na\n```\n\n````\n```\n", []string{"5 ````"}},
+		{"<!-- generated:x:begin -->\n```\n効く\n", []string{"1 generated の印"}},
+		{"```\n効く\n```", nil},
+	}
+	for _, tt := range tests {
+		if got := lintTexts(tt.text, false); !slices.Equal(got, tt.want) {
+			t.Errorf("lint(%q) = %q, want %q", tt.text, got, tt.want)
+		}
+	}
+}
+
 // コード、引用、悪い例、URL、生成する範囲と、禁止する語を含む別の語は検出しない。
 func TestLintIgnores(t *testing.T) {
 	tests := []struct{ name, text string }{
@@ -80,6 +198,7 @@ func TestLintIgnores(t *testing.T) {
 		{"動詞のまとめると", "文字をまとめるとき、1 つにまとめると短い。"},
 		{"値の無いセル", "| a | — | — |\n| — | b |"},
 		{"知らせる", "結果を知らせる。"},
+		{"コードを挟んだ文字", "知`x`って、裁「x」定する。"},
 		{"時刻とポート", "12:30 に localhost:8080 へ接続する。"},
 	}
 	for _, tt := range tests {
@@ -91,8 +210,17 @@ func TestLintIgnores(t *testing.T) {
 	}
 }
 
-// 規約の文書だけは、表の 1 列目と括弧の中に、禁止する語を並べてよい。
+// 規約の文書だけは、表の 1 列目と、書かない語を定める文の括弧の中に、禁止する語を並べてよい。
 func TestLintRulesDoc(t *testing.T) {
+	for _, text := range []string{"強調を書かない（重要、非常に）。", "比喩（視界に入る）で書かない。"} {
+		if got := lintTexts(text, true); len(got) > 0 {
+			t.Errorf("lint(%q) = %q, want none", text, got)
+		}
+	}
+	if got, want := lintTexts("値を保持する（起動の後は設定が効く）。", true), []string{"1 「効く」"}; !slices.Equal(got, want) {
+		t.Errorf("語の列挙でない括弧: got %q, want %q", got, want)
+	}
+
 	text := "| 裁定 | 仕様の決定 | 決定 |\n擬人化しない（知らない、覚える）。\n表の外では効く。\n| 語 | 裁定 |"
 	if got, want := lintTexts(text, true), []string{"3 「効く」", "4 「裁定」"}; !slices.Equal(got, want) {
 		t.Errorf("rules: got %q, want %q", got, want)
@@ -124,6 +252,14 @@ func TestRunReportsViolations(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("エラーに %q が無い: %v", want, err)
 		}
+	}
+	// 違反が 1 件でも失敗する。絶対パスは -root によらずに開く。
+	one := filepath.Join(dir, "one.md")
+	if err := os.WriteFile(one, []byte("設定が効く。\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{one}, io.Discard); err == nil || !strings.Contains(err.Error(), "one.md:1: 「効く」: ") {
+		t.Errorf("one.md: %v", err)
 	}
 	if err := run([]string{"-root", dir, "none.md"}, io.Discard); err == nil {
 		t.Error("無い文書で成功した")

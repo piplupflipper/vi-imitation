@@ -55,7 +55,7 @@ make check   # 整形の検査、型チェック、リント、テストをま�
 | `make progress` | 要件ごとの進捗（`docs/progress.md`）を生成する。注釈の書き方は[基本設計の 9 章](basic-design/09-requirements-trace.md)を参照 |
 | `make docs` | 本体に埋め込む文書（`docs/agent/*.md`）の一覧の部分を、コードの表（設定、操作、Ex コマンド、拡張機能 API）から生成する。表を変えたら打つ |
 | `make docs-check` | `docs/agent/*.md` の一覧がコードの表とずれていれば失敗する |
-| `make docs-lint` | 文章の規約が禁止する語か行番号の参照が、対象の文書にあれば失敗する。検査の中身と直し方は、[文章の規約](conventions/writing-conventions.md)の「文章の検査」を参照 |
+| `make docs-lint` | 文章の規約が禁止する語か行番号の参照などが、対象の文書にあれば失敗する。検査の中身と直し方は、[文章の規約](conventions/writing-conventions.md)の「文章の検査」を参照 |
 | `make test` | テストを実行する（データ競合の検出つき） |
 | `make markdown-grammar` | markdown の描画の拡張機能のテストが使う tree-sitter-markdown を `~/.cache/vi-imitation-dev/tree-sitter-markdown` に取得する（ネットワークを使う。1 回だけ打つ）。取得してあれば、`make check` と `make test` がその文法の要るテストも流す。取得していなければ、それらのテストは飛ぶ（`make check` 自体はネットワークを使わない） |
 | `make vuln` | 依存ライブラリの既知の脆弱性を調べる |

@@ -5,17 +5,22 @@
 //	go run ./cmd/docslint                    # targets に並べた文書を検査する（make docs-lint）
 //	go run ./cmd/docslint docs/usage.md …    # 引数の文書を検査する（targets に足す前に、違反の件数を見るときに使う）
 //
+// 引数の相対パスは、-root のディレクトリから辿る。
+//
 // 検出するものは、行番号の参照（lineRefRE）と、規約が禁止する語（bannedWords）である。
+// コードブロックと生成する範囲の閉じ忘れも報告する。閉じ忘れると、文書の残りを検査しないまま成功するためである。
 // 1 件でもあれば、ファイル、行、検出した文字列、直し方を標準エラー出力に出し、終了コード 1 で終わる。
 // ファイルを書き換えないので、cmd/reqtrace と cmd/docgen にある -check は無い。
 //
 // 次の箇所は検査しない。
 //
-//   - コードブロックと、バッククォートで囲んだコード。コマンドの出力の引用と識別子を含む
+//   - コードブロック
+//   - バッククォートで囲んだコード。ただし、全体が「パス:行」か「パス:行:桁」の形のもの（codeRefRE）は、絶対パスのものを除いて、行番号の参照として検出する
 //   - 鉤括弧で囲んだ引用
 //   - 「悪い例:」で始まる箇条書きの行
 //   - URL。ほかのリポジトリのファイルを行番号で指す URL を含む
 //   - make docs が生成する範囲（generated の印の間）
+//   - 規約の文書が、禁止する語を並べる箇所（ruleWordRE）
 package main
 
 import (
@@ -33,7 +38,7 @@ import (
 const rulesDoc = "docs/conventions/writing-conventions.md"
 
 // targets は、引数が無いときに検査する文書の、リポジトリのルートからの相対パスである。
-// 違反の無い文書だけを並べる。足し方は、規約の文書の「文章の検査」にある。
+// この検査で違反を検出しない文書だけを並べる。足し方は、規約の文書の「文章の検査」にある。
 var targets = []string{
 	"docs/agent/commands.md",
 	"docs/agent/config.md",
@@ -41,13 +46,9 @@ var targets = []string{
 	"docs/agent/script-symbols.md",
 	"docs/agent/script.md",
 	"docs/basic-design.md",
-	"docs/basic-design/01-01-executables.md",
 	"docs/basic-design/04-01-positions.md",
 	"docs/basic-design/04-02-edits-versions.md",
 	"docs/basic-design/04-03-text-storage.md",
-	"docs/basic-design/04-07-save-directory-permission.md",
-	"docs/basic-design/05-02-extension-state.md",
-	"docs/basic-design/06-00-overview.md",
 	"docs/basic-design/06-06-script.md",
 	"docs/basic-design/08-errors.md",
 	rulesDoc,
@@ -64,6 +65,9 @@ type bannedWord struct {
 	fix string
 }
 
+// sentenceStart は、文の始まり（行、箇条書きの項目、表のセル、括弧の中の始めと、句点の後）に一致する正規表現である。
+const sentenceStart = `(?:^[\s>]*(?:[-*+]\s+|[0-9]+\.\s+)?|[。（|]\s*)`
+
 // bannedWords は、規約が禁止する語のうち、前後の文を読まずに違反と判定できるものである。
 // 「版」「口」「層」「打つ」のように、使ってよい用法のある語は入れない。
 var bannedWords = []bannedWord{
@@ -71,8 +75,8 @@ var bannedWords = []bannedWord{
 	{regexp.MustCompile(`道具`), "「ツール」と書く"},
 	// 「関係の書き方」。「有効か」と「無効か」は除く。
 	{regexp.MustCompile(`(?:^|[^有無])(効[かきくけこい])`), "何が何をどう変えるかを書く"},
-	// 「機械の動作の書き方」
-	{regexp.MustCompile(`知って|知らな`), "何を入力に取り、どの条件で何をするかを書く"},
+	// 「機械の動作の書き方」。「知る」と「知れ」は、人を主語にした「知りたい」「知る方法」の用法があるので入れない。
+	{regexp.MustCompile(`知って|知ら[なずぬ]`), "何を入力に取り、どの条件で何をするかを書く"},
 	{regexp.MustCompile(`名乗[らりるれろっ]`), "宣言する、登録するなど、動作を表す動詞で書く"},
 	{regexp.MustCompile(`視界`), "読み取る、検索する、表示するなど、動作を表す動詞で書く"},
 	// 「多義語の言い換え」の表のうち、どの用法でも言い換える語。「描写」「複写」「転写」は除く。
@@ -86,18 +90,27 @@ var bannedWords = []bannedWord{
 	{regexp.MustCompile(`[^\s|—―]\s*([—―]+)|([—―]+)\s*[^\s|—―]`), "読点か括弧を使うか、文を分ける"},
 	{regexp.MustCompile(`・`), "読点で並べる"},
 	// 「段落の組み立て」。「捕まえた例外は」のように文の途中にあるものは、デバッグの対象の例外を指すので除く。
-	{regexp.MustCompile(`(?:^|[。（|]\s*)(例外は)`), "例外になる対象を主語にする"},
+	{regexp.MustCompile(sentenceStart + `(例外は)`), "例外になる対象を主語にする"},
 	// 「中身の無い型」
 	{regexp.MustCompile(`この節では|(まとめると)(?:、|$)`), "予告と総括を消し、内容を直接書く"},
 	// 「重要度」は、診断の種類を表す語なので除く。
 	{regexp.MustCompile(`(重要)(?:[^度]|$)|不可欠|非常に|包括的`), "強調の語を消し、守らないと何が起きるかを書く"},
 	// 「改訂の織り込み」
 	{regexp.MustCompile(`今まで(?:どおり|通り)`), "現在の動作を書く"},
-	{regexp.MustCompile(`#[0-9]+ で足し`), "現在の動作を書き、issue の番号は文末の括弧に入れる"},
+	{regexp.MustCompile(`#[0-9]+ で足し|` + sentenceStart + `(?:PR )?(#[0-9]+ で、)`), "現在の動作を書き、issue の番号は文末の括弧に入れる"},
 }
 
-// lineRefRE は、行番号の参照（main.go:12 と #L12）に一致する。
-var lineRefRE = regexp.MustCompile(`[\w./-]+\.[A-Za-z]\w*:[0-9]+|#L[0-9]+`)
+// lineRef は、「パス:行」と「パス:行:桁」の形の参照に一致する正規表現である。
+// example.com:8080 のようなホスト名とポートに一致しないように、ファイルの拡張子を並べる。
+const lineRef = `(?:[\w./-]*\.(?:go|mod|sum|md|jsonc?|ya?ml|toml|txt|golden|scm|svg|html|css|sh|vim|lua|py|m?js|tsx?|rs|c|h|cc|cpp)|[\w./-]*Makefile)` +
+	`:L?[0-9]+(?::[0-9]+)?`
+
+var (
+	// lineRefRE は、行番号の参照（main.go:12、main.go:12:3、#L12）に一致する。
+	lineRefRE = regexp.MustCompile(lineRef + `|#L[0-9]+`)
+	// codeRefRE は、全体が行番号の参照であるコードに一致する。ほかの文字を含むコードは、コマンドの出力の引用として扱う。
+	codeRefRE = regexp.MustCompile(`^(?:` + lineRef + `)$`)
+)
 
 func main() {
 	if err := run(os.Args[1:], os.Stderr); err != nil {
@@ -123,7 +136,11 @@ func run(args []string, stderr io.Writer) error {
 
 	var found []string
 	for _, file := range files {
-		data, err := os.ReadFile(filepath.Join(*root, file))
+		path := file
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(*root, path)
+		}
+		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
@@ -151,10 +168,11 @@ var (
 	// generatedRE は、cmd/docgen が生成する範囲の、始まりと終わりの印の行に一致する。
 	generatedRE = regexp.MustCompile(`^<!-- generated:[a-z-]+:(begin|end) -->$`)
 	badRE       = regexp.MustCompile(`^\s*[-*+] 悪い例:`)
-	urlRE       = regexp.MustCompile(`https?://[^\s()<>|、。「」（）\p{Han}\p{Hiragana}\p{Katakana}]+`)
+	urlRE       = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s()<>|、。「」（）\p{Han}\p{Hiragana}\p{Katakana}]+`)
 	quoteRE     = regexp.MustCompile(`「[^「」]*」`)
-	// ruleWordRE は、規約の文書が禁止する語を並べる箇所（表の行の 1 列目と、括弧の中）に一致する。
-	ruleWordRE = regexp.MustCompile(`^\|[^|]*\||（[^（）]*）`)
+	// ruleWordRE は、規約の文書が禁止する語を並べる箇所に一致する。
+	// 表の行の 1 列目と、「〜しない（語、語）。」「〜を書かない（語、語）。」「〜（語、語）で書かない。」の括弧である。
+	ruleWordRE = regexp.MustCompile(`^\|[^|]*\||(?:しない|書かない)（[^（）]*）。$|（[^（）]*）で書かない。$`)
 )
 
 // masked は、検査しない部分の代わりに置く文字である。前後の文字がつながって、別の語に一致することを防ぐ。
@@ -166,6 +184,7 @@ func lint(text string, rules bool) []finding {
 	var found []finding
 	fence := "" // 開いているコードブロックの囲みの文字の列。空ならコードブロックの外
 	generated := false
+	opened := 0 // 開いているコードブロックか生成する範囲の、始まりの行番号
 	for i, line := range strings.Split(text, "\n") {
 		if fence != "" {
 			if closesFence(line, fence) {
@@ -173,15 +192,20 @@ func lint(text string, rules bool) []finding {
 			}
 			continue
 		}
-		if m := fenceRE.FindStringSubmatch(line); m != nil {
-			fence = m[1][:len(m[1])-len(strings.TrimLeft(m[1], m[1][:1]))]
-			continue
-		}
 		if m := generatedRE.FindStringSubmatch(line); m != nil {
 			generated = m[1] == "begin"
+			opened = i + 1
 			continue
 		}
-		if generated || badRE.MatchString(line) {
+		if generated {
+			continue
+		}
+		if m := fenceRE.FindStringSubmatch(line); m != nil {
+			fence = m[1][:len(m[1])-len(strings.TrimLeft(m[1], m[1][:1]))]
+			opened = i + 1
+			continue
+		}
+		if badRE.MatchString(line) {
 			continue
 		}
 
@@ -197,6 +221,12 @@ func lint(text string, rules bool) []finding {
 				found = append(found, finding{line: i + 1, text: "「" + matchedWord(m) + "」", fix: w.fix})
 			}
 		}
+	}
+	if fence != "" {
+		found = append(found, finding{line: opened, text: fence, fix: "コードブロックを閉じる（閉じるまで検査しない）"})
+	}
+	if generated {
+		found = append(found, finding{line: opened, text: "generated の印", fix: "終わりの印を置く（終わりの印まで検査しない）"})
 	}
 	return found
 }
@@ -233,6 +263,8 @@ func mask(line string) string {
 }
 
 // maskCode は、行 line の、バッククォートで囲んだコードを masked に置き換えて返す。
+// 全体が行番号の参照であるコードは、参照を検出できるように、中身を masked で挟んで残す。
+// / で始まる絶対パスは、このリポジトリのファイルを指す書き方でなく、panic の記録などの引用なので残さない。
 // コードは、始まりと同じ個数のバッククォートで閉じる。閉じていないバッククォートは、ただの文字として残す。
 func maskCode(line string) string {
 	var out strings.Builder
@@ -247,6 +279,9 @@ func maskCode(line string) string {
 		body := line[start+n:]
 		if end := closingBackticks(body, n); end >= 0 {
 			out.WriteString(masked)
+			if code := strings.TrimSpace(body[:end]); codeRefRE.MatchString(code) && !strings.HasPrefix(code, "/") {
+				out.WriteString(code + masked)
+			}
 			line = body[end+n:]
 			continue
 		}
