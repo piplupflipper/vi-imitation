@@ -23,6 +23,7 @@
   // 追加する操作。キーとの対応は利用者の設定で上書きできる
   "contributes": {
     "operators": [{ "id": "surround.add", "keys": "ys" }],
+    // 本体の既定のキーと同じキーは登録できない（is は、#818 で本体の既定のキーになったので、今は別のキーにする）
     "textObjects": [{ "id": "surround.inner", "keys": "is" }]
   }
 }
