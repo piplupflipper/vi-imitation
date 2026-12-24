@@ -140,6 +140,10 @@ func (s *State) insertKey(k editcmd.Key) {
 			// 操作の経路へ進む。マウスの出来事（FR-184）も、ほかの特殊キーと同じく操作の表を引く。
 		}
 	}
+	if in, ok := verbatimInput(k); ok {
+		s.insertInputs([]editcmd.InsertInput{in})
+		return
+	}
 	ref, ok := s.parser.InsertAction(k)
 	if ok && isKeymapCommand(ref) {
 		// 設定の keymap に書いた Ex コマンド（FR-154）。インサートモードのまま、入力を区切らずに実行する。
@@ -405,6 +409,11 @@ func (s *State) inputApplies(in editcmd.InsertInput) bool {
 // typeInput は、入力の記録の 1 件をカーソルの位置に行う。同時の入力（FR-141）の間は、すべての位置に行う（typeAtSites）。
 // 各位置で行う編集は inputEdit が決める。
 func (s *State) typeInput(in editcmd.InsertInput) error {
+	if in.Op == editcmd.InsertBack || in.Op == editcmd.InsertForward {
+		s.shiftInput(in.Op)
+		s.updateWant()
+		return nil
+	}
 	if len(s.insert.others) > 0 {
 		if done, err := s.typeAtSites(in); done {
 			return err
@@ -610,6 +619,18 @@ func (s *State) inputEdit(in editcmd.InsertInput, c buffer.Position) (ed buffer.
 			return buffer.Edit{}, c, false
 		}
 		return buffer.Edit{Range: buffer.Range{Start: from, End: c}}, from, true
+	case editcmd.InsertEraseBack:
+		// 字下げの設定に依らず、いつも 1 文字だけを消す。
+		from := pos(c.Line, prevChar(s.line(c.Line), c.Byte))
+		if c.Byte == 0 {
+			if c.Line == 0 {
+				return buffer.Edit{}, c, false
+			}
+			from = s.lineEnd(c.Line - 1)
+		}
+		return buffer.Edit{Range: buffer.Range{Start: from, End: c}}, from, true
+	case editcmd.InsertBack, editcmd.InsertForward:
+		// 編集をしない。カーソルは typeInput が動かす（shiftInput）。
 	}
 	return buffer.Edit{}, c, false
 }
@@ -701,6 +722,9 @@ func (s *State) finishInsert() {
 // Vim 9.1 も、先に届いている文字を 100 バイト（INPUT_BUFLEN）までまとめて行に入れる（src/edit.c の insertchar）。
 // ここでは記録の全体が手元にあるので、まとめる長さに上限を置かない（入れる量は finishInsert が maxPutBytes で抑える）。
 //
+// 続けて並んだ動く操作（editcmd.InsertBack、editcmd.InsertForward）は、望みの列を、動き終えてから 1 回だけ数え直す（FR-495）。
+// 1 文字ごとに数え直すと、長い行の移動が行の長さの 2 乗の時間を要する。途中の望みの列は、どの操作も読まない。
+//
 // 途中で失敗すれば、そこで止めて誤りを返す。それまでに入れたテキストは残る。
 //
 // req: FR-02, FR-06, FR-141
@@ -714,6 +738,14 @@ func (s *State) typeRepeated(text []editcmd.InsertInput, n int, open bool) error
 		run = run[:0]
 		return s.typeText(str)
 	}
+	shifted := false // 動いた後で、望みの列をまだ数え直していない
+	settle := func() {
+		if shifted {
+			s.updateWant()
+			shifted = false
+		}
+	}
+	defer settle()
 	for range n {
 		if open {
 			if err := flush(); err != nil {
@@ -740,6 +772,12 @@ func (s *State) typeRepeated(text []editcmd.InsertInput, n int, open bool) error
 			if err := flush(); err != nil {
 				return err
 			}
+			if x.Op == editcmd.InsertBack || x.Op == editcmd.InsertForward {
+				s.shiftInput(x.Op)
+				shifted = true
+				continue
+			}
+			settle()
 			if err := s.typeInput(x); err != nil {
 				return err
 			}

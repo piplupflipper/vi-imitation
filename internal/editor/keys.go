@@ -209,6 +209,8 @@ func (e *Editor) handleKeys() {
 // afterKey は、キーの処理の後に、中断の後始末と、曖昧なキーの列の時間切れの準備をする。
 func (e *Editor) afterKey() {
 	e.afterFloatKey()
+	// スニペットの入力位置の移動は、インサートモードを抜けたか、本文の外へ動くか編集したら終える（snippetsession.go。FR-495）。
+	e.cur.settleSnippets()
 	// インサートモードの補完は、カーソルの行の中身が変わっていれば候補を問い合わせる（insertcomplete.go。FR-420）。
 	e.insertCompleteAfterKey()
 	// シグネチャの窓も、カーソルの行の中身かカーソルが変わっていれば問い合わせるか閉じる（insertsig.go。FR-428）。
@@ -411,6 +413,7 @@ func (e *Editor) handlePaste(text string) {
 	bs := e.cur
 	// 書き足すテキストと入力の行の組の入力の行へは、改行を空白にして入れる（console.go の consoleInputText。FR-274）。
 	text = e.consolePaste(bs, text)
+	e.snippetPaste(bs)
 	_ = e.handleResult(bs, bs.state.Paste(text)) // 失敗は handleResult が知らせる
 }
 

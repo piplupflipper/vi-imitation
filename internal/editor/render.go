@@ -141,7 +141,7 @@ func (e *Editor) bufferFrame() *ui.Frame {
 	f.LineLayout = e.lineLayout(bs, true)
 	f.Folds = e.shownFolds(bs)
 	f.Search = e.uiSearch()
-	f.Highlights = e.flashHighlights(e.tab())
+	f.Highlights = append(bs.snippetHighlights(), e.flashHighlights(bs)...) // 選んだ状態の既定の文字列（FR-494）
 	f.Progress = e.uiProgress()
 	f.Scrollbar = e.uiScrollbar(bs, f.Search)
 	f.Intro = e.uiIntro()

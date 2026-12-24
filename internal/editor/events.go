@@ -287,6 +287,7 @@ func (e *Editor) applyExternal(bs *bufferState, tx buffer.Transaction) (buffer.C
 	if len(tx.Edits) > 0 {
 		bs.buf.SetUndoCursor(before)
 	}
+	bs.foreignEdit = ch.After // 本文の外でも、スニペットの入力位置の移動を終えない（snippetsession.go。FR-495）
 	e.commitChange(bs, ch)
 	// カーソルとビジュアルモードの選択の両端を、それぞれ編集に合わせてずらす（select-all の後に末尾の行を消しても、選択がバッファの外を指さない）。
 	bs.state.ShiftPositions(func(p buffer.Position) (buffer.Position, bool) { return shiftKept(p, ch.Edits) })

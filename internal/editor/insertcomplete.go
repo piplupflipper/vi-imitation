@@ -66,6 +66,10 @@ type insertCompletion struct {
 	lineVersion uint64
 	// ans は、comp に当てている答えである（Apply した答え。Item.Index は ans.items の添字）。
 	ans *insertAnswer
+	// snips は、comp に出しているスニペットの候補（complete.Item.Local。Item.Index は snips.entries の添字）の表である（FR-492）。
+	// localOn は、スニペットの候補を出してよいことである。completion.auto が偽なら、<C-@> で始めた補完の間だけ真にする。
+	snips   *snippetTable
+	localOn bool
 	// resolves は、ans の候補の解決（completion/resolve）の問い合わせと答えである。答えを替えたら捨てる。
 	resolves map[resolveKey]*resolveEntry
 	// waiting は、確定した候補の解決の答えを待っている間である（resolveWait）。
@@ -153,10 +157,14 @@ func (e *Editor) completionProvider(bs *bufferState) (string, bool) {
 
 // insertCompleteActive は、読み込んでいる client のカーソルのあるバッファ bs で、インサートモードの補完を受けるかを返す（FR-420、FR-421、FR-429）。
 // その client のタブのバッファで、インサートモードで、マクロとドットリピートの再生中でなく、行ごとの同時の入力の間でなく、
-// 編集を禁止しておらず、拡張機能へ送っていて、completion.enabled が真で、補完の提供者があり、フォーカスのあるポップアップが無いときである。
+// 編集を禁止しておらず、拡張機能へ送っていて、completion.enabled が真で、補完の提供者かスニペット（FR-492）があり、
+// フォーカスのあるポップアップが無いときである。
 func (e *Editor) insertCompleteActive(bs *bufferState) bool {
 	if !e.insertQueryTarget(bs) {
 		return false
+	}
+	if e.snippetTable(bs) != nil {
+		return true
 	}
 	_, ok := e.completionProvider(bs)
 	return ok
@@ -185,10 +193,16 @@ func (e *Editor) insertState(bs *bufferState) *insertCompletion {
 		ic.close()
 	}
 	cur := bs.state.Cursor()
-	ic = &insertCompletion{
-		comp: complete.New(insertCompleteOptions, bs.buf.Line(cur.Line), cur.Byte),
-		bs:   bs, line: cur.Line, lineVersion: bs.buf.Version(),
+	ic = &insertCompletion{bs: bs, line: cur.Line, lineVersion: bs.buf.Version()}
+	opts := insertCompleteOptions
+	opts.Local = func(text string, at int, invoked bool) []complete.Item {
+		ic.snips = e.snippetTable(bs)
+		if ic.snips == nil || !ic.localOn {
+			return nil
+		}
+		return ic.snips.match(text, at, invoked)
 	}
+	ic.comp = complete.New(opts, bs.buf.Line(cur.Line), cur.Byte)
 	e.icomp = ic
 	return ic
 }
@@ -259,10 +273,11 @@ func (e *Editor) insertCompleteAfterKey() {
 		return
 	}
 	open := ic.comp.Open()
+	ic.localOn = e.options.Get(option.CompletionAuto).Bool() || open
 	next, trig := ic.comp.AfterKey(text, cur.Byte, active)
 	switch next {
 	case complete.FollowRequest:
-		if e.options.Get(option.CompletionAuto).Bool() || open {
+		if ic.localOn {
 			e.requestInsertCompletion(ic, bs, trig)
 		} else {
 			ic.comp.DropPending()
@@ -336,7 +351,15 @@ func (e *Editor) insertCompleted(t insertCompleteTag, r *exthost.QueryResult) {
 		if r.Err != nil && !isCancelled(r.Err) {
 			e.log.Warn("completion/request が失敗した", "extension", r.Extension, "err", r.Err)
 		}
-		ic.close()
+		if e.insertCompleteActive(bs) {
+			ic.comp.DropAnswer() // スニペットの候補があれば、それだけを出し続ける（FR-492）
+		}
+		if !ic.comp.Open() || !e.insertCompleteActive(bs) {
+			ic.close()
+			return
+		}
+		ic.ans = nil
+		e.resolveSelected(ic)
 		return
 	}
 	cur := bs.state.Cursor()
@@ -423,11 +446,17 @@ func (e *Editor) insertCompleteKey(bs *bufferState, k editcmd.Key) bool {
 		e.acceptInsertCompletion(ic, bs)
 		return true
 	case complete.ActionRequest:
+		// 既定の文字列を選んだ状態なら、打った文字と同じく、消してから求める（FR-494。候補が既定の文字列の前に入らないように）。
+		bs.clearSnippetText()
 		cur := st.Cursor()
 		if !ic.trackLine(bs) {
 			ic.close()
 			ic.comp.Reset(bs.buf.Line(cur.Line), cur.Byte)
 			ic.line, ic.lineVersion = cur.Line, bs.buf.Version()
+		}
+		if e.snippetTable(bs) != nil {
+			ic.localOn = true
+			ic.comp.Invoke(bs.buf.Line(cur.Line), cur.Byte)
 		}
 		e.requestInsertCompletion(ic, bs, complete.Trigger{Kind: complete.TriggerInvoked})
 	case complete.ActionHandled:
@@ -455,7 +484,7 @@ func (e *Editor) resolveSelected(ic *insertCompletion) {
 	defer e.syncInsertDoc(e.view, ic)
 	var key resolveKey
 	want := false
-	if it, ok := ic.comp.Selected(); ok && ic.ans != nil && it.Index < len(ic.ans.items) {
+	if it, ok := ic.comp.Selected(); ok && !it.Local && ic.ans != nil && it.Index < len(ic.ans.items) {
 		if item := ic.ans.items[it.Index]; item.Resolve {
 			key, want = resolveKey{seq: ic.ans.seq, id: item.ID}, true
 		}
@@ -536,12 +565,21 @@ func (e *Editor) insertResolved(t insertResolveTag, r *exthost.QueryResult) {
 // acceptInsertCompletion は、補完の一覧で選んでいる候補を確定する（FR-424〜FR-426）。確定のキー（<CR>、<C-y>）の KeyHook の中で呼ぶ。
 // 解決のできる候補で、解決の答えがまだ届いていなければ、記録だけを入れた文字列のキーの列に置き換え（SubstituteKey(record, nil)）、
 // 答えを待ってから入れる（startResolveWait）。そうでなければ、この KeyHook の中で入れる（insertCandidate）。
+// スニペットの候補（FR-492）なら、本文を展開して入れ、入力位置の移動を始める（insertSnippet）。
 //
-// req: FR-424, FR-425, FR-426
+// req: FR-424, FR-425, FR-426, FR-494
 func (e *Editor) acceptInsertCompletion(ic *insertCompletion, bs *bufferState) {
 	ans := ic.ans
 	ic.doc.reset()
 	p := ic.comp.Accept()
+	if p.Item.Local {
+		e.insertSnippet(bs, ic.snips.entries[p.Item.Index].sn.Body, p.Start, p.End)
+		ic.dropResolves()
+		now := bs.state.Cursor()
+		ic.comp.Seen(bs.buf.Line(now.Line), now.Byte)
+		ic.line, ic.lineVersion = now.Line, bs.buf.Version()
+		return
+	}
 	item := ans.items[p.Item.Index]
 	plan := acceptPlan{ans: ans, item: item, pick: p, ins: completionInsertText(item.Insert())}
 	plan.record, plan.keys = complete.ReplaceKeys(p.Text, p.Start, p.At, p.End, plan.ins, complete.Units{})
@@ -743,6 +781,7 @@ func (e *Editor) insertCandidate(bs *bufferState, plan acceptPlan, entry *resolv
 			}
 			kinds |= noticeDropped
 		default:
+			bs.foreignEdit = ch.After // import の行などは、スニペットの本文の外の利用者の編集に数えない（FR-495）
 			st.ShiftPositions(func(p buffer.Position) (buffer.Position, bool) { return shiftKept(p, ch.Edits) })
 			if !inFeed {
 				e.syncChanges(bs, st.PendingChanges())
@@ -895,6 +934,9 @@ func (e *Editor) uiInsertMenu() *ui.CompletionMenu {
 		// 長い名前（gopls の rand.Int(rand io.Reader, max *big.Int) (n *big.Int, err error) など）で補足と種類の欄が消えないよう、
 		// 名前の欄の幅に上限を置く（#683 のレビューの裁定要 1 へのオーケストレータの決め）。
 		MaxItemWidth: insertMenuMaxItemWidth,
+	}
+	if first := cm.Items[0]; first.Local && len(first.FilterText()) > len(first.Label) {
+		m.Match = strings.TrimPrefix(m.Match, "<") // < から打ったスニペットの名前は、< を除いて出している（FR-493）
 	}
 	hasKind, hasDetail, hasLabelDetail := false, false, false
 	for _, it := range cm.Items {

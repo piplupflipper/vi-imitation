@@ -33,6 +33,8 @@ const (
 	vimModAlt    = 0x08
 	vimModMeta   = 0x10 // 読むときは Alt と同じに扱う（Vim の <M-> と <A-> は同じキー）
 	vimModClicks = 0x60 // 2〜4 回目のクリック（0x20、0x40、0x60）
+	// modVerbatimBit は、Vim の使わないビットで、editcmd.ModVerbatim（スニペットの挿入と移動の記録。FR-494）を表す。本体だけの形である。
+	modVerbatimBit = 0x01
 )
 
 // vimClicks は、クリックの回数（Key.Clicks の 1〜4）を、修飾キーの列の m のビットにする表である。1 回目は 0 である。
@@ -145,6 +147,9 @@ func writeRawKey(sb *strings.Builder, k editcmd.Key) {
 	}
 	if k.Mod&editcmd.ModAlt != 0 {
 		m |= vimModAlt
+	}
+	if k.Mod&editcmd.ModVerbatim != 0 {
+		m |= modVerbatimBit
 	}
 	if k.IsMousePress() {
 		m |= vimClicks[k.Clicks()]
@@ -276,6 +281,9 @@ func specialKeyAt(text string, i int, modifier bool) (k editcmd.Key, n int, ok b
 		}
 		if m&(vimModAlt|vimModMeta) != 0 {
 			base.Mod |= editcmd.ModAlt
+		}
+		if m == modVerbatimBit && editcmd.CanVerbatim(base.Code) {
+			base = editcmd.Verbatim(base.Code)
 		}
 		if c := int(m&vimModClicks) >> 5; c > 0 && base.IsMousePress() {
 			base = base.WithClicks(c + 1)

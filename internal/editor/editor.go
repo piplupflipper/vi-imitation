@@ -202,6 +202,9 @@ type Config struct {
 	// ReadOnlyPaths は、開いた時点で編集を禁止にするファイルの置き場所である（設定の readonlyPaths。FR-120）。
 	// 各項目はディレクトリの絶対パスか、"/" を含まないディレクトリの名前（"node_modules"）で、照合の規則は underReadOnlyPath にある。
 	ReadOnlyPaths []string
+	// Snippets は、インサートモードの補完の候補に出すスニペットの JSON ファイルと、それを使うファイルの種類である（設定の snippets。
+	// FR-492）。ファイルは、最初の画面を描いた後に読む（snippet.go の loadSnippets）。
+	Snippets []config.SnippetSource
 	// ColorScheme は、設定の colorscheme で選んだ配色の、色の名前から属性への対応（FR-125）である。
 	// ui.DefaultTheme を名前ごとに置き換える（ui.Theme.WithColors）。nil なら配色を選んでいない。
 	ColorScheme map[string]ui.Attr
@@ -475,6 +478,8 @@ type Editor struct {
 	// 同じ拡張機能へ送る問い合わせの間で重ならないようにする（insertcomplete.go。#679）。completeSent は、送れた問い合わせの数である
 	// （テストが、再生で問い合わせないことを確かめるのに読む）。
 	completeSeq, completeSent uint64
+	// snippets は、ファイルの種類ごとの、補完の候補に出すスニペットの表である（snippet.go。FR-492）。読み終わるまでは nil である。
+	snippets map[string]*snippetTable
 	// resolveSent は、送れた候補の解決（completion/resolve）の数である（テストが、選ぶ候補を替え続けたときに読む）。
 	// docSeq は、補完の候補の説明の窓の本文に最後に振った番号である（insertdoc.go の setInsertDoc。ui.CompletionDoc.ID）。
 	resolveSent, docSeq uint64
@@ -658,6 +663,11 @@ type bufferState struct {
 	popup bool
 	// history は、直近の変更である（基本設計 6.7 の表示のデータ）。
 	history []buffer.Change
+	// snips は、スニペットの入力位置の移動の状態の積み重ねである（snippetsession.go。FR-495）。最後の要素が一番上（内側）で、無ければ nil である。
+	snips []*snippetSession
+	// foreignEdit は、最後に入った、利用者のキーでない変更（applyExternal と、補完の追加の編集）の後の版である。無ければ 0 である。
+	// shiftSnippets が、本文の外の利用者の編集と見分けるのに使う。
+	foreignEdit uint64
 	// decorations は、拡張機能ごとの、最後に受け取った範囲の色の一覧（decoration/set）である。decoLayers は、それから作って今の版まで
 	// ずらした層（位置は今の版のもの）で、decoView はそれを並べた描画の表である（decoration.go）。層が無ければ decoView は nil である。
 	// decoLayers は、一覧を受け取ってから層を作り終えるまでは、前の一覧の層である。
@@ -853,16 +863,21 @@ func New(term Terminal, cfg Config) (*Editor, error) {
 		e.noteMessage(ui.Message{Text: w.Error(), Level: ui.MessageError})
 	}
 	if len(warnings) > 0 {
-		text := warnings[0].Error()
-		if n := len(warnings); n > 1 {
-			// 他にも誤りがあることを知らせる。全件は :messages とログ（Config.Logger）にある。
-			// 件数と案内は、1 件目の文が長くても端末の幅で切れないように前に置く（#229 のレビューの推奨 5）。
-			text = fmt.Sprintf("設定の誤り %d 件（:messages）: %s", n, text)
-		}
 		// 拡張機能の message/show は、利用者が次のキーを打つまでこれを上書きしない（showExtMessage。#211）。
-		e.message = ui.Message{Text: text, Level: ui.MessageError}
+		e.message = ui.Message{Text: problemsText(warnings), Level: ui.MessageError}
 	}
 	return e, nil
+}
+
+// problemsText は、設定の誤り problems（空でない）を、メッセージの行に出す 1 行にする。
+func problemsText(problems []error) string {
+	text := problems[0].Error()
+	if n := len(problems); n > 1 {
+		// 他にも誤りがあることを知らせる。全件は :messages とログ（Config.Logger）にある。
+		// 件数と案内は、1 件目の文が長くても端末の幅で切れないように前に置く（#229 のレビューの推奨 5）。
+		text = fmt.Sprintf("設定の誤り %d 件（:messages）: %s", n, text)
+	}
+	return text
 }
 
 // newRenderer は、設定の見た目（色、記号、ステータス行の並び、タブの行）を持った描画の部品を作る。client ごとに 1 つ持つ。
@@ -1100,6 +1115,7 @@ func (e *Editor) Run(ctx context.Context) error {
 	e.render()
 	// 本体の起動で起動する拡張機能は、最初の画面を描いた後に起動する（NFR-05。#367）。
 	e.startResidentExtensions()
+	e.loadSnippets()
 	for {
 		// 終わる client（:q で最後のタブを閉じた、端末の入力が閉じた）を外す。最後の client が終われば戻る（FR-61、FR-114）。
 		if e.reapClients(); len(e.clients) == 0 {
@@ -1436,6 +1452,7 @@ func (e *Editor) replaceBuffer(bs *bufferState, b *buffer.Buffer) {
 	old := bs.state
 	bs.buf = b
 	bs.history = nil
+	bs.snips, bs.foreignEdit = nil, 0
 	bs.clearDecorations()
 	bs.diagnostics = map[string][]ext.Diagnostic{}
 	bs.signs = map[string][]ext.Sign{}

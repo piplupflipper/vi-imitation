@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"strings"
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
@@ -80,7 +81,7 @@ func (d *insertDoc) reset() {
 func (e *Editor) syncInsertDoc(c *clientView, ic *insertCompletion) {
 	d := &ic.doc
 	it, ok := ic.comp.Selected()
-	if !ok || ic.ans == nil || ic.waiting || !ic.comp.Open() || it.Index >= len(ic.ans.items) {
+	if !ok || ic.waiting || !ic.comp.Open() || (!it.Local && (ic.ans == nil || it.Index >= len(ic.ans.items))) {
 		d.reset()
 		return
 	}
@@ -91,6 +92,16 @@ func (e *Editor) syncInsertDoc(c *clientView, ic *insertCompletion) {
 			d.stopTimer()
 			e.armInsertDoc(c, ic)
 		}
+	}
+	if it.Local {
+		// スニペットは、説明と、既定の文字列を入れた本文を出す（FR-492）。解決を求めない。
+		en := &ic.snips.entries[it.Index]
+		text := strings.TrimSuffix(en.text, "\n")
+		if en.sn.Description != "" {
+			text = en.sn.Description + "\n\n" + text
+		}
+		e.setInsertDoc(d, &ui.CompletionDoc{Text: text})
+		return
 	}
 	item := ic.ans.items[it.Index]
 	if !item.Resolve {

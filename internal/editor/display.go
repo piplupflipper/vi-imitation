@@ -67,6 +67,7 @@ func (e *Editor) commitChange(bs *bufferState, ch buffer.Change) {
 	bs.shiftAllNoWraps(ch.Edits)
 	bs.shiftAllFolds(ch)
 	e.shiftJumps(bs, ch)
+	bs.shiftSnippets(ch)
 	bs.history = append(bs.history, ch)
 	if n := len(bs.history); n > maxHistory {
 		bs.history = append([]buffer.Change(nil), bs.history[n-maxHistory:]...)
