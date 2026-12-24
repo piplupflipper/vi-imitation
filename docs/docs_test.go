@@ -25,15 +25,17 @@ func TestTopicsCoverFiles(t *testing.T) {
 			t.Errorf("話題 %s のファイル %s が無い", tp.Name, tp.File)
 		}
 		delete(files, tp.File)
-		// usage の中身は、目次の usage.md でなく、分けたファイルをつないだものである（TestUsageFiles）。
-		if tp.File != "usage.md" {
-			data, err := os.ReadFile(tp.File)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if want := strip(string(data)); tp.Text != want || strings.Contains(tp.Text, "<!-- generated:") {
-				t.Errorf("話題 %s の中身がファイルと違う", tp.Name)
-			}
+		data, err := os.ReadFile(tp.File)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		if tp.File == "usage.md" {
+			// 中身は、目次の usage.md でなく、分けたファイルをつないだものである（ファイルとの照合は TestUsageFiles）。
+			text = Usage()
+		}
+		if want := strip(text); tp.Text != want || strings.Contains(tp.Text, "<!-- generated:") {
+			t.Errorf("話題 %s の中身がファイルと違う", tp.Name)
 		}
 		if tp.Summary == "" {
 			t.Errorf("話題 %s に説明が無い", tp.Name)
@@ -78,9 +80,19 @@ func TestUsageFiles(t *testing.T) {
 		}
 		listed = append(listed, m[3]+m[1]+" "+m[2])
 	}
-	want, err := filepath.Glob("usage/*.md")
-	if err != nil || len(want) == 0 {
-		t.Fatalf("usage/ のファイルが無い: %v", err)
+	// 埋め込むのは usage/ の直下の *.md だけなので、ほかのファイルとディレクトリは、置いても本体に入らない。
+	entries, err := os.ReadDir("usage")
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := regexp.MustCompile(`^[0-9]{2}(-[0-9]{2})?-[a-z][a-z0-9-]*\.md$`)
+	var want []string
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !name.MatchString(e.Name()) {
+			t.Errorf("usage/%s が、NN-名前.md か NN-MM-名前.md のファイルでない", e.Name())
+			continue
+		}
+		want = append(want, "usage/"+e.Name())
 	}
 	if !slices.Equal(files, want) {
 		t.Fatalf("目次のファイルの順 = %q, want %q", files, want)

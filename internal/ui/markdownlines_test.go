@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -451,6 +453,62 @@ func TestFormatMarkdownUsageLinks(t *testing.T) {
 	}
 	if n < 200 {
 		t.Errorf("見出しへのリンクが %d 個しか無い", n)
+	}
+}
+
+// docs/usage/ のファイルの中のリンクは、つないだ文書を docs/usage.md に置いた形で書いてあり、先が実在する。
+// :help は、つないだ文書の見出しと、docs/usage.md を起点にしたパスでリンクを解くので（internal/editor の resolveHelpLink）、
+// 分けたファイルからの相対パス（../debugging.md、03-appearance.md#配色）で書くと、リンクを開けない。
+func TestUsageFileLinks(t *testing.T) {
+	read := func(file string) *MarkdownView {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return FormatMarkdown(string(data), 1000)
+	}
+	files, err := filepath.Glob("../../docs/usage/*.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage := FormatMarkdown(docs.Usage(), 1000)
+	n := 0
+	for _, file := range files {
+		name := "docs/usage/" + filepath.Base(file)
+		for _, l := range read(file).Lines {
+			for _, k := range l.Links {
+				switch k.Kind {
+				case MarkdownLinkURL:
+					continue
+				case MarkdownLinkHeading:
+					if _, ok := usage.Heading(k.Fragment); !ok {
+						t.Errorf("%s: %q の見出しが、つないだ文書に無い", name, k.Target)
+					}
+				case MarkdownLinkDocument:
+					p := path.Clean(k.Path)
+					if p == "usage.md" || strings.HasPrefix(p, "usage/") {
+						t.Errorf("%s: %q は使い方の文書の中を指す。節へは #見出し で張る", name, k.Target)
+						break
+					}
+					_, statErr := os.Stat(filepath.Join("../../docs", p))
+					if statErr != nil || path.IsAbs(p) || strings.HasPrefix(p, "../docs/") {
+						t.Errorf("%s: %q の先が無い。使い方の文書の節へは #見出し で、ほかの文書へは docs/ からの相対パスで張る", name, k.Target)
+						break
+					}
+					if k.Fragment == "" {
+						break
+					}
+					if _, ok := read(filepath.Join("../../docs", p)).Heading(k.Fragment); !ok {
+						t.Errorf("%s: %q の見出しが、先の文書に無い", name, k.Target)
+					}
+				}
+				n++
+			}
+		}
+	}
+	t.Logf("確かめたリンクは %d 個", n)
+	if n < 200 {
+		t.Errorf("リンクが %d 個しか無い", n)
 	}
 }
 
