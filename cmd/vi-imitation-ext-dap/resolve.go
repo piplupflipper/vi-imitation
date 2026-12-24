@@ -75,7 +75,7 @@ type adapterRun struct {
 	connectFrom string
 }
 
-// runSpec は、選んで値を決め終えた構成と、アダプターの起動の方法である（debug.runLast と debug.restart の「前回の設定」）。
+// runSpec は、選んで値を決め終えた構成と、アダプターの起動の方法である（debug.runLast と debug.restart の「前回の構成」）。
 // 子のセッション（FR-285）では、startDebugging の引数とつなぎ方から作る（spawnChild）。
 // 書き換えない。
 type runSpec struct {

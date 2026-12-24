@@ -185,7 +185,7 @@ type herdrAppReply struct {
 	// Diag は、popup と popup_show で、mod が窓を出したときに集めた、窓の大きさを決めるための材料（window() の値の形、元の端末と窓の端末の
 	// 桁と行など。#473）と、Size のある split で、mod が新しいペインの大きさを合わせた材料と結果（#570）と、Restore のある split で、
 	// mod が狙った桁数と合わせた後の桁数（#735）である。
-	// 本体は読まずに、調べるための記録に写す（HerdrAppTiming.Diag）。
+	// 本体は、調べるための記録に写す（HerdrAppTiming.Diag）。Restore のある split では、合わせた後の桁数（f_end と n_est）も読む（internal/server の restoreResult）。
 	Diag json.RawMessage `json:"diag,omitempty"`
 }
 

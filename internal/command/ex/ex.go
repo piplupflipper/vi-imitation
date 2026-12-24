@@ -54,7 +54,7 @@
 //	:terminal.popup {cmd}  cmd を端末多重化ソフトのポップアップで動かす（FR-168。Result.Shell の Terminal と Popup を true にして返す）。
 //	                     cmd の読み方は :!{cmd} と同じで、外では :!{cmd} と同じに動く。cmd が無ければ E471。名前は省略できない
 //	:[N]r[ead] !{cmd}    cmd の出力を N 行目（省くとカーソルの行）の後に入れる。:0r は 1 行目の前に入れる（FR-81。:r! も同じ）
-//	:reado[nly]          バッファの編集の禁止を切り替え、切り替えた後の状態を Notice で知らせる（FR-86。Vim に無い本体のコマンド。名前は仮）
+//	:reado[nly]          バッファの編集の禁止を切り替え、切り替えた後の状態を Notice で知らせる（FR-86。Vim に無い本体のコマンド）
 //	:option.set <名前> <値>  設定の項目の値を変える（State.Options。FR-132）。名前は省略できない
 //	:option.get <名前>   設定の項目の今の値を "<名前>=<値>" の形で Notice に出す（FR-132）
 //	:option.toggle <名前>  真偽の設定の項目を反転する（FR-155）
