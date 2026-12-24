@@ -48,8 +48,14 @@ code は JSON-RPC 2.0 で実装が定める範囲の値で、拡張機能は `ex
 |---|---|
 | 外で変更されたファイルの読み直し（基本設計 6.7「外での変更の確認」） | `Buffer.ApplyReload` |
 | ヘルプ（基本設計 7.2「キーの既定値とヘルプ」）の中身の更新 | `Buffer.ApplyReload`（#227） |
-| ポップアップの部品の中身の更新（`view/update`、木の開閉） | `Buffer.ApplyReload`（#236） |
+| ポップアップとペインの部品の中身の更新（`view/update`、木の開閉） | `Buffer.ApplyReload`（#236） |
+| 部品の入力の行の、本体による書き換え（1 行に戻す、履歴の行を入れるなど） | `Buffer.ApplyReload` |
+| 拡張機能が作ったバッファの中身の差し替え（`buffer/update`） | `Buffer.ApplyReload` |
 | 部品の末尾への書き足し（`view/append`、FR-272） | `Buffer.ApplyUnrecorded` |
+
+拡張機能の `buffer/update` は、`buffer/edit` と違い、編集を禁止したバッファの中身も置き換える（基本設計 5.3「メッセージ」）。
+対象は、その拡張機能が `buffer/create` で作ったバッファに限る。
+`title` を付けた `buffer/update` は、`ApplyReload` を使わず、`Editor.replaceBuffer` で新しい `Buffer` に置き換え、編集の禁止の状態を引き継ぐ。
 
 `Buffer.ApplyUnrecorded` は、書き足したテキストがアンドゥの履歴に残り続けないように、履歴に記録せずに適用する。
 ホバーの説明、キーの一覧、ポップアップで見る定義などの抜粋（FR-110）は、出すたびに、編集を禁止した新しいバッファを `internal/editor` の `Editor.newPopupBuffer` で作る。

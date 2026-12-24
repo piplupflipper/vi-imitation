@@ -12,7 +12,8 @@
 `EPERM` と `EROFS` では、問わずに E212 を出す。
 
 問いは、外で変わったファイルへの `:w` の問いと同じ、本体の y/n の問いである（#226）。
-拡張機能の `choice/ask` が出す選択肢の一覧の形は使わない。
+拡張機能の `choice/ask` が出す選択肢の一覧の形にはしていない。
+要件（FR-79）は「選択肢で聞く」と定めており、y/n の問いのままにするかは未決である（基本設計 10「未決の項目」）。
 文は「権限を上げて書き込みますか (y/n)? 権限が足りないので "<パス>" を書けません（`sudo` で書きます）」である。
 ディレクトリを作れないときは、「"<パス>" を書けません」が「ディレクトリ "<ディレクトリ>" を作れません」になる。
 パスと `elevateCommand` が長くても問いの部分が画面の幅で切れないよう、問いを先に置く。
@@ -49,8 +50,8 @@ client は、コマンドをシェルを通さずに起動し、0 でない終�
 `sudo` の標準入力はバッファの中身のパイプだが、`sudo` は `-S` を付けなければパスワードを標準入力ではなく端末から読む。
 根拠は、sudo(8) の `-S` の説明「read the password from the standard input instead of using the terminal device」である。
 
-`doas` も、標準入力をパイプにしても、パスワードを端末から読む。
-OpenDoas のソース（[b96106b](https://github.com/Duncaen/OpenDoas/tree/b96106b7e34ac591ae78b1684e9be3a265122463)）を読んで確かめた（#226）。
+OpenDoas の `doas` も、標準入力をパイプにしても、パスワードを端末から読む。
+ソース（[b96106b](https://github.com/Duncaen/OpenDoas/tree/b96106b7e34ac591ae78b1684e9be3a265122463)）を読んで確かめた（#226）。
 パスワードは、PAM を使う形（同じコミットの `pam.c` の 64 行目と 73 行目）でも使わない形（`shadow.c` の 84 行目）でも、`readpassphrase(3)` に `RPP_REQUIRE_TTY` を付けて読む。
 同梱の `readpassphrase`（`libopenbsd/readpassphrase.c` の 85〜91 行目）は、`/dev/tty` を開いて読み、開けなければ `RPP_REQUIRE_TTY` のために標準入力へ切り替えずに誤りを返す。
 OpenBSD の `doas` と、実物の `doas` の動作は未確認である。
