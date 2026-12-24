@@ -188,7 +188,7 @@ func (s *Server) muxContext() context.Context {
 }
 
 // New は、cfg でイベントループ（editor.Editor）を作り、Server を返す。
-// cfg.OnPanic は、server が起こす goroutine（client の接続の読み取りと送信、ソケットの受け付け）の panic でも呼ぶ。
+// cfg.OnPanic は、server と、server が使う端末多重化ソフトの層（detectMux）が起こす goroutine の panic でも呼ぶ。
 func New(cfg editor.Config) (*Server, error) {
 	logger := cfg.Logger
 	if logger == nil {
@@ -227,12 +227,13 @@ func (s *Server) withMux(cfg editor.Config) editor.Config {
 		// 拡張機能の pane/resize（#736）。端末多重化ソフトの外と herdr（CLI）では、対応していない誤りを返す。
 		cfg.ResizePanes = s.resizePanes
 	}
-	if a, ok := mux.Detect(os.Getenv).(*mux.HerdrApp); ok {
+	if a, ok := s.detectMux().(*mux.HerdrApp); ok {
 		// 見比べの版のペインを開き直すときに戻す幅を覚える（#735）。
 		s.leftWidths = newLeftWidths()
 		if cfg.OpenPopup == nil && cfg.RunPopup == nil && cfg.PopupReady == nil {
-			s.herdrPopups = newHerdrPopups(s.log, s.muxContext, herdrPopupProbe)
+			s.herdrPopups = newHerdrPopups(s.log, s.muxContext, s.herdrPopupProbe)
 			s.herdrPopups.trace = s.trace
+			s.herdrPopups.onPanic = s.onPanic
 			// mod が popup_show を知っていれば、中央のポップアップの部品の client を前もって起動して待たせる（#459。FR-332）。
 			// tmux と CLI の herdr の中では作らない。
 			s.herdrStandby = s.newHerdrStandby(a)
@@ -273,9 +274,16 @@ func (s *Server) withMux(cfg editor.Config) editor.Config {
 	return cfg
 }
 
+// detectMux は、server を起動した環境の端末多重化ソフトの層を返す（mux.Detect）。
+// 1 つのプロセスの構成（FR-60）では server のプロセスが端末を持つので、層が起こす goroutine の panic でも onPanic を呼ばせる（基本設計 8 章）。
+// 層の操作を呼ぶ箇所は、mux.Detect でなくこれを使う。種類（Kind）だけを見る箇所は、mux.Detect のままでよい。
+func (s *Server) detectMux() mux.Mux {
+	return mux.Detect(os.Getenv, mux.WithPanicHook(s.onPanic))
+}
+
 // herdrPopupProbe は、herdrPopups の問いである。server を起動した環境の herdr app の層で、mod の知っている操作を問う。
-func herdrPopupProbe(ctx context.Context, target string) ([]string, error) {
-	a, ok := mux.Detect(os.Getenv).(*mux.HerdrApp)
+func (s *Server) herdrPopupProbe(ctx context.Context, target string) ([]string, error) {
+	a, ok := s.detectMux().(*mux.HerdrApp)
 	if !ok {
 		return nil, mux.ErrUnsupported
 	}
@@ -463,7 +471,7 @@ func (s *Server) untrack(t *clientTerm) {
 
 // attachLoop は、最初の client の後に Hello を送った編集の client を、イベントループへ足す。a が止まるまで続ける。
 func (s *Server) attachLoop(a *acceptor) {
-	defer s.client.recoverPanic()
+	defer recoverPanic(s.onPanic)
 	for {
 		var j joined
 		select {
@@ -519,7 +527,7 @@ func exitReason(ctx context.Context, err error) string {
 // first が nil でなければ first の Hello を待つ。nil なら a が受け付けた接続から、編集の client の Hello を送ったものを選ぶ。
 func (s *Server) firstClient(ctx context.Context, a *acceptor, first protocol.ServerConn) (protocol.ServerConn, protocol.Hello, error) {
 	if first != nil {
-		h, err := handshake(ctx, first)
+		h, err := handshake(ctx, first, s.onPanic)
 		if errors.Is(err, errPeerClosed) {
 			// 大きさを知らせる前に client が閉じた。イベントループに ErrTerminalLost で戻らせる
 			_ = first.Close()
@@ -541,7 +549,7 @@ func (s *Server) firstClient(ctx context.Context, a *acceptor, first protocol.Se
 		stop := make(chan struct{})
 		defer close(stop)
 		start := time.Now()
-		expired = idleExpired(s.FirstClientTimeout, func() time.Duration { return a.read.idleSince(start) }, stop)
+		expired = idleExpired(s.FirstClientTimeout, func() time.Duration { return a.read.idleSince(start) }, stop, s.onPanic)
 	}
 	select {
 	case <-ctx.Done():
@@ -558,18 +566,20 @@ var errPeerClosed = errors.New("server: client closed before hello")
 
 // handshake は、conn の最初のメッセージを待ち、編集の client の Hello なら返す。
 // 待つ間に ctx が終わったら ctx.Err() を返す。そのとき最初のメッセージを待つ goroutine は、呼び出し側が conn を閉じると戻る。
-func handshake(ctx context.Context, conn protocol.ServerConn) (protocol.Hello, error) {
-	return handshakeKinds(ctx, conn, protocol.KindEdit)
+// onPanic は、その goroutine の panic で呼ぶ関数である（recoverPanic）。
+func handshake(ctx context.Context, conn protocol.ServerConn, onPanic func()) (protocol.Hello, error) {
+	return handshakeKinds(ctx, conn, onPanic, protocol.KindEdit)
 }
 
 // handshakeKinds は、handshake と同じく conn の最初のメッセージを待ち、kinds のどれかの種類の client の Hello なら返す。
-func handshakeKinds(ctx context.Context, conn protocol.ServerConn, kinds ...protocol.ClientKind) (protocol.Hello, error) {
+func handshakeKinds(ctx context.Context, conn protocol.ServerConn, onPanic func(), kinds ...protocol.ClientKind) (protocol.Hello, error) {
 	type received struct {
 		m   protocol.ClientMessage
 		err error
 	}
 	ch := make(chan received, 1)
 	go func() {
+		defer recoverPanic(onPanic)
 		m, err := conn.Recv()
 		ch <- received{m, err}
 	}()
@@ -614,7 +624,7 @@ type joined struct {
 func (s *Server) startAccept(ln net.Listener) *acceptor {
 	a := &acceptor{ln: ln, joined: make(chan joined), done: make(chan struct{})}
 	go func() {
-		defer s.client.recoverPanic()
+		defer recoverPanic(s.onPanic)
 		for {
 			c, err := ln.Accept()
 			if err != nil {
@@ -632,12 +642,12 @@ func (s *Server) startAccept(ln net.Listener) *acceptor {
 // Hello を送らない接続は閉じ、編集の client でない種類の Hello を送った接続は、理由付きの終わりの知らせを送って閉じる。
 // 1 つの接続の Hello を待つ間も、他の接続を受け付けられるように、接続ごとの goroutine で呼ぶ。
 func (s *Server) admit(a *acceptor, conn protocol.ServerConn, pc *progressConn) {
-	defer s.client.recoverPanic()
+	defer recoverPanic(s.onPanic)
 	if s.admitGate != nil {
 		s.admitGate(admitAccepted)
 	}
-	ctx, cancel := helloContext(pc, helloTimeout, a.done)
-	h, err := handshakeKinds(ctx, conn, protocol.KindEdit, protocol.KindWait, protocol.KindPopup, protocol.KindPane, protocol.KindRelay)
+	ctx, cancel := helloContext(pc, helloTimeout, a.done, s.onPanic)
+	h, err := handshakeKinds(ctx, conn, s.onPanic, protocol.KindEdit, protocol.KindWait, protocol.KindPopup, protocol.KindPane, protocol.KindRelay)
 	cancel()
 	switch {
 	case errors.Is(err, errUnsupportedKind):
@@ -692,6 +702,7 @@ func (s *Server) serveWait(a *acceptor, conn protocol.ServerConn, h protocol.Hel
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
+		defer recoverPanic(s.onPanic)
 		select {
 		case <-a.done:
 			cancel()
@@ -716,8 +727,8 @@ func (s *Server) serveWait(a *acceptor, conn protocol.ServerConn, h protocol.Hel
 	s.log.Info("待つだけの client を足した", "files", h.Files, "parent", h.Parent)
 	gone := make(chan struct{})
 	go func() {
-		defer s.client.recoverPanic()
 		defer close(gone)
+		defer recoverPanic(s.onPanic)
 		for {
 			if _, err := conn.Recv(); err != nil {
 				return // 待つだけの client は何も送らない。接続が切れるか、こちらが閉じるまで読む
@@ -754,7 +765,10 @@ const rejectTimeout = time.Second
 // reject は、受け付けない接続 conn に、理由 reason の終わりの知らせを送ってから閉じる。
 // client は、server が異常終了したとみなさずに、理由を出して終わる（基本設計 1.2）。
 func (s *Server) reject(conn protocol.ServerConn, reason string) {
-	timer := time.AfterFunc(rejectTimeout, func() { _ = conn.Close() }) // 送り終えなければ閉じて Send を戻す
+	timer := time.AfterFunc(rejectTimeout, func() {
+		defer recoverPanic(s.onPanic)
+		_ = conn.Close() // 送り終えなければ閉じて Send を戻す
+	})
 	defer timer.Stop()
 	if err := conn.Send(protocol.Exit{Reason: reason}); err != nil && !errors.Is(err, protocol.ErrClosed) {
 		s.log.Warn("断る client へ終わりの知らせを送れない", "err", err)
@@ -876,7 +890,7 @@ func (t *clientTerm) Exit(reason string) {
 		t.onEnding()
 	}
 	go func() {
-		defer t.recoverPanic()
+		defer recoverPanic(t.onPanic)
 		t.end(reason)
 	}()
 }
@@ -951,7 +965,7 @@ func (t *clientTerm) finish(reason string) {
 // 接続が閉じたら events を閉じる。Hello がもう一度届いたら、無視する。
 func (t *clientTerm) read() {
 	defer close(t.events)
-	defer t.recoverPanic()
+	defer recoverPanic(t.onPanic)
 	for {
 		m, err := t.conn.Recv()
 		if err != nil {
@@ -1009,7 +1023,7 @@ func (t *clientTerm) read() {
 // Run が終わったら、残ったクリップボードへの書き込みと終わりの知らせを送って終わる。接続が閉じても終わる。
 func (t *clientTerm) send() {
 	defer close(t.out.done)
-	defer t.recoverPanic()
+	defer recoverPanic(t.onPanic)
 	for {
 		stopping := false
 		select {
@@ -1101,12 +1115,14 @@ func (t *clientTerm) SetRawInput(on bool) {
 	}
 }
 
-// recoverPanic は、server が起こす goroutine の始めに defer で呼ぶ。panic していれば onPanic を呼んでから panic を続ける（基本設計 8 章）。
-func (t *clientTerm) recoverPanic() {
+// recoverPanic は、server が起こす goroutine の始めに defer で呼ぶ（他の defer より後に書き、先に動かす）。
+// panic していれば onPanic（editor.Config.OnPanic。nil なら何もしない）を呼んでから、同じ値で panic を続ける（基本設計 8 章）。
+func recoverPanic(onPanic func()) {
+	if onPanic == nil {
+		return
+	}
 	if p := recover(); p != nil {
-		if t.onPanic != nil {
-			t.onPanic()
-		}
+		onPanic()
 		panic(p)
 	}
 }

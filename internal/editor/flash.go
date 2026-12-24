@@ -44,9 +44,12 @@ type flash struct {
 	stop func() bool
 }
 
-// afterFunc は、Editor.afterFunc の既定で、time.AfterFunc を掛ける。
-func afterFunc(d time.Duration, f func()) func() bool {
-	return time.AfterFunc(d, f).Stop
+// startTimer は、Editor.afterFunc の既定で、time.AfterFunc を掛ける。f の panic でも端末を戻す（recoverPanic）。
+func (e *Editor) startTimer(d time.Duration, f func()) func() bool {
+	return time.AfterFunc(d, func() {
+		defer e.recoverPanic()
+		f()
+	}).Stop
 }
 
 // addFlash は、bs のバッファの範囲 ranges に、d の間だけ色を付ける（決まった時間が過ぎたら消える色付けの口）。

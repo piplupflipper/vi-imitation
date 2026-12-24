@@ -78,6 +78,8 @@ type herdrStandby struct {
 	log    *slog.Logger
 	// trace は、調べるための記録を書く関数である（Server.trace）。nil なら書かない。
 	trace func(event string, kv ...any)
+	// onPanic は、起動と待つ間の入力を読む goroutine の panic で呼ぶ関数である（recoverPanic）。
+	onPanic func()
 
 	// wg は、起動と待つ間の入力を読む goroutine である。wait で待つ。
 	wg sync.WaitGroup
@@ -162,6 +164,7 @@ func (h *herdrStandby) ensureLocked() {
 // 繋ぐのを standbyConnectWait まで待ち、繋がなければ端末を終わらせる。
 func (h *herdrStandby) start(sb *standby) {
 	defer h.wg.Done()
+	defer recoverPanic(h.onPanic)
 	ctx, cancel := context.WithTimeout(h.ctx(), standbyConnectWait)
 	term, err := h.launch(ctx, sb.token)
 	cancel()
@@ -245,6 +248,7 @@ func (h *herdrStandby) watchLocked(sb *standby) {
 	go func() {
 		defer h.wg.Done()
 		defer close(sb.done)
+		defer recoverPanic(h.onPanic)
 		for {
 			select {
 			case <-sb.stop:
@@ -388,13 +392,14 @@ var errShowOutdated = errors.New("server: the herdr app mod does not know " + mu
 // hc は a（作ったときに PATH から決めた絶対パス）で呼び、呼ぶたびに環境を引き直さない（mux.Detect の lookPath と同じ考え方）。
 func (s *Server) newHerdrStandby(a *mux.HerdrApp) *herdrStandby {
 	return &herdrStandby{
-		launch: func(ctx context.Context, token uint64) (string, error) { return s.launchStandby(ctx, a, token) },
-		kill:   a.ClosePane,
-		ctx:    s.muxContext,
-		usable: func() bool { return mux.Detect(os.Getenv).Kind() == mux.KindHerdrApp },
-		log:    s.log,
-		trace:  s.trace,
-		quit:   make(chan struct{}),
+		launch:  func(ctx context.Context, token uint64) (string, error) { return s.launchStandby(ctx, a, token) },
+		kill:    a.ClosePane,
+		ctx:     s.muxContext,
+		usable:  func() bool { return mux.Detect(os.Getenv).Kind() == mux.KindHerdrApp },
+		log:     s.log,
+		trace:   s.trace,
+		onPanic: s.onPanic,
+		quit:    make(chan struct{}),
 	}
 }
 

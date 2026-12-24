@@ -59,12 +59,13 @@ func (s *Server) serveRelay(a *acceptor, conn protocol.ServerConn, h protocol.He
 	}
 	s.trace("relay", "relay", h.View, "cols", h.Width, "rows", h.Height)
 	out := newRelayOut(conn)
+	out.onPanic = s.onPanic
 	go out.run()
 	relayFn(out.send)
 	gone := make(chan struct{})
 	go func() {
-		defer s.client.recoverPanic()
 		defer close(gone)
+		defer recoverPanic(s.onPanic)
 		for {
 			if _, err := conn.Recv(); err != nil {
 				return // 中継は Hello の後に何も送らない。接続が切れるか、こちらが閉じるまで読む
@@ -85,7 +86,9 @@ func (s *Server) serveRelay(a *acceptor, conn protocol.ServerConn, h protocol.He
 // run が、溜まった入力を relayChunkMax ごとの protocol.RelayInput に分けて送る。
 type relayOut struct {
 	conn protocol.ServerConn
-	mu   sync.Mutex
+	// onPanic は、run の goroutine の panic で呼ぶ関数である（recoverPanic）。run の前に決める。
+	onPanic func()
+	mu      sync.Mutex
 	// room は、置き場が空いたか、閉じたことを send に知らせる（mu で守る）。
 	room *sync.Cond
 	buf  []byte
@@ -134,6 +137,7 @@ func (r *relayOut) close() {
 // run は、置き場の入力を中継へ送る。close か、送れなくなったら終わる（送れなくなったら close して、待っている send を戻す）。
 func (r *relayOut) run() {
 	defer r.close()
+	defer recoverPanic(r.onPanic)
 	for {
 		select {
 		case <-r.done:

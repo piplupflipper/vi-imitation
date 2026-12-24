@@ -117,6 +117,7 @@ func (e *Editor) startShell(bs *bufferState, req *ex.ShellRequest, replay []comm
 	}()
 	if stop != nil {
 		go func() {
+			defer e.recoverPanic()
 			// Run が戻ったら、子プロセスを残さない。
 			select {
 			case <-stop:

@@ -26,7 +26,7 @@ func TestHelloContext(t *testing.T) {
 	defer func() { _ = b.Close() }()
 	var shared progress
 	pc := newProgressConn(a, &shared)
-	ctx, cancel := helloContext(pc, limit, make(chan struct{}))
+	ctx, cancel := helloContext(pc, limit, make(chan struct{}), nil)
 	defer cancel()
 	go func() {
 		buf := make([]byte, 16)
@@ -56,7 +56,7 @@ func TestHelloContext(t *testing.T) {
 	}
 
 	done := make(chan struct{})
-	ctx2, cancel2 := helloContext(newProgressConn(a, nil), time.Hour, done)
+	ctx2, cancel2 := helloContext(newProgressConn(a, nil), time.Hour, done, nil)
 	defer cancel2()
 	close(done)
 	select {

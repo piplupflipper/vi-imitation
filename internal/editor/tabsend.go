@@ -317,6 +317,7 @@ func (e *Editor) showSent(from *clientView, tabs []*bufferState, bs *bufferState
 		}
 	}
 	timer := time.AfterFunc(focusHoldMax, func() {
+		defer e.recoverPanic()
 		select {
 		case <-done:
 		default:
