@@ -114,7 +114,11 @@ func tagItems(text string) (items []string, ok bool) {
 
 // tagOperator は、tagItems の要素 item が記号かを返す。
 func tagOperator(item string) bool {
-	return len(item) == 1 && strings.Contains("[]#.=", item) || strings.Trim(item, " \t") == ""
+	switch item {
+	case "[", "]", "#", ".", "=":
+		return true
+	}
+	return strings.Trim(item, " \t") == ""
 }
 
 // tagAttr は、開始タグの属性 1 つである。values は空白でつなぐ（class）。

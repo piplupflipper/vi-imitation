@@ -227,8 +227,8 @@ func (r *tagReader) attributes() (empty, ok bool) {
 			return slash, true
 		case first && c == '/':
 			// 名前のすぐ後の / は、/> だけを認める（<https://…> をタグとして読まない）。
-			c, ok := r.next()
-			return true, ok && c == '>'
+			end, ok := r.next()
+			return true, ok && end == '>'
 		case first && !tagSpace(c):
 			return false, false // <a) など。名前がここで終わっていない
 		case tagSpace(c):

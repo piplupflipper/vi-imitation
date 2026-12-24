@@ -44,7 +44,7 @@ func slowEnclosing(text string, at int) [][2]int {
 // req: FR-491
 func TestEnclosingTagsMatchesSlow(t *testing.T) {
 	pieces := []string{"<p>", "</p>", "<p>", "</p>", "<b>", "</b>", "<b x='1'>", "<b\n y>", "<br>", "<br/>", "<p />", "</p\n>", "a", " ", "\n", "< ", "é"}
-	r := rand.New(rand.NewPCG(819, 1))
+	r := rand.New(rand.NewPCG(819, 1)) //nolint:gosec // 再現できる乱数でよい
 	found := 0
 	for range 3000 {
 		var sb strings.Builder

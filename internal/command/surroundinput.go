@@ -52,13 +52,10 @@ func surroundAddsFrom(cmd editcmd.Command) int {
 
 // surroundReplaces は、値 cmd が、囲みを別の囲みに替える操作（sr、srb、ビジュアルモードの sr）かを返す。
 func surroundReplaces(cmd editcmd.Command) bool {
-	switch cmd.Kind {
-	case editcmd.KindAction:
+	if cmd.Kind == editcmd.KindAction {
 		return cmd.Action.ID == "surround-replace" || cmd.Action.ID == "surround-replace-auto"
-	case editcmd.KindOperator:
-		return cmd.Operator.ID == "surround-replace-edges"
 	}
-	return false
+	return cmd.Kind == editcmd.KindOperator && cmd.Operator.ID == "surround-replace-edges"
 }
 
 // surroundPrompts は、囲みの文字 c を足すとき（add が true）か探すときに、入力欄で聞く文字列の問いの文を返す。聞かないなら nil である。
