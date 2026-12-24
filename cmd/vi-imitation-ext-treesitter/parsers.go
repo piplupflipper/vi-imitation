@@ -18,7 +18,7 @@ import (
 // このファイルは、tree-sitter の拡張機能の置き場所と表題を決め、設定のパーサ（parserSpec）を tsparser の形に写し、
 // 読み込んだ文法から言語（language）を作る。
 //
-// 置き場所は次のとおりである（仮）。
+// 置き場所は次のとおりである。
 //
 //   - $XDG_DATA_HOME/vi-imitation/treesitter/src/<名前>/: git で取得したソース（extmgr.Checkout）
 //   - $XDG_DATA_HOME/vi-imitation/treesitter/parsers/<名前>/<鍵>/: ビルドしたもの。parser.so（共有ライブラリ）、
@@ -30,10 +30,10 @@ import (
 // 同じパーサを 2 回目からは、ロックファイルの記録が設定の repo と version に合い、その記録のコミットの鍵のディレクトリがあれば、
 // git も C コンパイラも起動せずに読み込む。
 
-// ParserLockFileName は、パーサのロックファイルの名前である（仮）。設定ファイルと同じディレクトリに置く。
+// ParserLockFileName は、パーサのロックファイルの名前である。設定ファイルと同じディレクトリに置く。
 const ParserLockFileName = "treesitter.lock.json"
 
-// fetchTimeout と buildTimeout は、1 つのパーサの取得（git）とビルド（C コンパイラ）の待ちの上限である（仮）。
+// fetchTimeout と buildTimeout は、1 つのパーサの取得（git）とビルド（C コンパイラ）の待ちの上限である。
 const (
 	fetchTimeout = tsparser.FetchTimeout
 	buildTimeout = tsparser.BuildTimeout

@@ -94,7 +94,7 @@ var errResolveCancelled = errors.New("取り消した")
 
 // runResolveCommand は、rc を起動して標準入力に in を書き、標準出力の JSON の configuration を返す。
 // cwd はワークスペースの根で、環境は拡張機能のプロセスの環境をそのまま渡す（構成の env は渡さない）。
-// コマンドは Setpgid と Pdeathsig の組で起動し、ctx が終わったか期限を超えたら、プロセスグループへ SIGKILL を送る。
+// コマンドは startAdapter で起動し（Linux では Setsid と Pdeathsig の組）、ctx が終わったか期限を超えたら、killGroup で止める（Linux ではプロセスグループへ SIGKILL を送る）。
 // 標準出力を開いたままの子プロセスがプロセスグループの外に残っても、コマンドが終わってから resolveWaitDelay で読むのを打ち切る。
 // logf には、標準エラー出力の全体と、失敗の全文を書く。
 // 失敗（起動できない、0 でない終了コード、期限、不正な JSON、上限、扱えない項目）は、標準エラー出力の要旨を先に置いた短い誤りを返す。

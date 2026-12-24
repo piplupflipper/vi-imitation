@@ -131,6 +131,7 @@ func (e *Editor) tabSplit(bs *bufferState, a ex.Action) error {
 		}
 	}
 	time.AfterFunc(tabSplitTimeout, func() {
+		defer e.recoverPanic()
 		later(func() {
 			if e.splitTab.pending == p {
 				e.dropTabSplit(p)

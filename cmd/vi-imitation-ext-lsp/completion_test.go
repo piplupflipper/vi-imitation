@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -352,36 +353,91 @@ func TestResolveItem(t *testing.T) {
 }
 
 // TestStaleResolve は、解決できない候補（言語サーバーのプロセスが終わった後か、押し出した答え）の答え方を確かめる。
-// 一覧の候補が追加の編集を持っていれば ok を偽で（本体は一覧の edits のまま入れる）答える。持っていなければ、一覧に追加の編集を入れ、
-// 解決で足したことの無い言語サーバー（pyright）なら ok を偽で、それ以外（vtsls、まだ何も見ていない言語サーバー）なら edits を空にして
-// editsDropped を立てて（本体が知らせる）答える。
+// 自動の import を一覧に入れ、解決で足したことの無い言語サーバー（pyright）のときだけ、ok を真にして edits を省く
+// （本体は一覧の edits のまま入れ、知らせない。#913）。それ以外（vtsls、rust-analyzer、まだ何も見ていない言語サーバー）は、本体に
+// 「追加の編集を当てられなかった」を知らせさせる。一覧の候補が追加の編集を持てば、ok を偽にし（本体は一覧の edits を当てる）、
+// 持たなければ、edits を空にして editsDropped を立てる。
 //
 // req: FR-432
 func TestStaleResolve(t *testing.T) {
+	const doc = "```ts\nd\n```"
+	omitted := ext.CompletionResolveResult{OK: true, Documentation: doc, Format: ext.PopupMarkdown}
+	dropped := omitted
+	dropped.Edits, dropped.EditsDropped = ext.NoCompletionEdits(), true
 	for _, tc := range []struct {
-		name               string
-		hasEdits           bool
-		lists, adds, wantD bool
+		name                  string
+		hasEdits, lists, adds bool
+		want                  ext.CompletionResolveResult
 	}{
-		{"list edits", true, false, false, false},
-		{"list edits, adds", true, true, true, false},
-		{"no list edits, pyright-like", false, true, false, false},
-		{"no list edits, vtsls-like", false, false, true, true},
-		{"no list edits, both seen", false, true, true, true},
-		{"no list edits, nothing seen yet", false, false, false, true},
+		{"list edits, pyright-like", true, true, false, omitted},
+		{"list edits, imports not seen in the list", true, false, false, ext.CompletionResolveResult{}},
+		{"list edits, both seen", true, true, true, ext.CompletionResolveResult{}},
+		{"no list edits, pyright-like", false, true, false, omitted},
+		{"no list edits, vtsls-like", false, false, true, dropped},
+		{"no list edits, both seen", false, true, true, dropped},
+		{"no list edits, nothing seen yet", false, false, false, dropped},
 	} {
 		r := staleResolve("ts", keptItem{hasEdits: tc.hasEdits, detail: "d"}, tc.lists, tc.adds)
-		if !tc.wantD {
-			if r.OK {
-				t.Errorf("%s: %+v, want ok false", tc.name, r)
-			}
-			continue
-		}
-		if !r.OK || !r.EditsDropped || r.Edits == nil || len(*r.Edits) != 0 || r.Documentation != "```ts\nd\n```" {
-			t.Errorf("%s: %+v, want editsDropped", tc.name, r)
+		if !reflect.DeepEqual(r, tc.want) {
+			t.Errorf("%s: %+v, want %+v", tc.name, r, tc.want)
 		}
 		if err := r.Validate(); err != nil {
 			t.Error(err)
+		}
+	}
+}
+
+// TestListsImport は、一覧の候補の追加の編集のうち、カーソルと別の行への、改行を含む挿入だけを import の行の追加とみなすことを確かめる。
+// & と ( の挿入は、rust-analyzer 0.3.3162 が一覧の候補に入れるものである（複数の行にわたる式では、カーソルと別の行になる）。
+//
+// req: FR-432
+func TestListsImport(t *testing.T) {
+	const cursorLine = 5
+	at := func(line, from, to int, text string) ext.Edit {
+		return ext.Edit{Range: ext.Range{Start: pos(line, from), End: pos(line, to)}, Text: text}
+	}
+	for _, tc := range []struct {
+		name  string
+		edits []ext.Edit
+		want  bool
+	}{
+		{"none", nil, false},
+		{"pyright import", []ext.Edit{at(0, 9, 9, "\nfrom typing import Dict")}, true},
+		{"second edit", []ext.Edit{at(4, 0, 0, "&"), at(0, 0, 0, "import os\n")}, true},
+		{"name in an existing import", []ext.Edit{at(1, 19, 19, "Dict, ")}, false},
+		{"reference on the cursor line", []ext.Edit{at(5, 10, 10, "&")}, false},
+		{"reference on another line", []ext.Edit{at(4, 8, 8, "&")}, false},
+		{"call of a field on another line", []ext.Edit{at(4, 8, 8, "(")}, false},
+		{"newline on the cursor line", []ext.Edit{at(5, 0, 0, "x\n")}, false},
+		{"replacement", []ext.Edit{at(0, 0, 3, "import os\n")}, false},
+	} {
+		if got := listsImport(tc.edits, cursorLine); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestResolveAdds は、解決の答えに、一覧の候補に無い追加の編集があるかの判定を確かめる。
+//
+// req: FR-432
+func TestResolveAdds(t *testing.T) {
+	const amp = `{"range": {"start": {"line": 1, "character": 4}, "end": {"line": 1, "character": 4}}, "newText": "&"}`
+	const moved = `{"range": {"start": {"line": 1, "character": 5}, "end": {"line": 1, "character": 5}}, "newText": "&"}`
+	const use = `{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "use a::B;\n"}`
+	for _, tc := range []struct {
+		name, list, res string
+		want            bool
+	}{
+		{"both absent", `null`, `null`, false},
+		{"both empty", `[]`, `[]`, false},
+		{"same", `[` + amp + `]`, `[` + moved + `]`, false},
+		{"added to none", `null`, `[` + use + `]`, true},
+		{"added to the list edits", `[` + amp + `]`, `[` + amp + `,` + use + `]`, true},
+		{"replaced the list edits", `[` + amp + `]`, `[` + use + `]`, true},
+	} {
+		it := keptItem{raw: json.RawMessage(`{"label": "x", "additionalTextEdits": ` + tc.list + `}`)}
+		if got := resolveAdds(it, &lspCompletionItem{AdditionalTextEdits: json.RawMessage(tc.res)}); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }
@@ -505,8 +561,8 @@ func TestCompletionStore(t *testing.T) {
 	}
 	// evicted は、Seq の答えを押し出した控えとして覚えているかを返す。
 	evicted := func(seq uint64) bool {
-		a, _, stale, ok := s.lookup(1, seq, "0")
-		return ok && stale && a.evicted
+		_, _, stale, ok := s.lookup(1, seq, "0")
+		return ok && stale
 	}
 	// client A の起点 a に 1 つ答えた後、client B が起点 b で 20 回打った。
 	s.put(1, 0, a, answer(1))

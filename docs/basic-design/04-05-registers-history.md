@@ -199,8 +199,7 @@ tmux の `set-clipboard on` で受けると、`li�kDx^[` になった（2026-1
 キーを打つ client が替わると、`internal/editor` の `Editor.useClient` が、最後に使った `State` から、`State.TakeOverShared` でレジスターを引き継ぐ。
 `State.TakeOverShared` は、バッファの切り替えの引き継ぎ（`State.TakeOver`）のうち、マクロの記録を除いたものを引き継ぐ。
 
-`:registers` の一覧は、浮かべた窓に代えて、表示の部品の一覧（基本設計 1.4「ポップアップとペインの表示の部品」）で出す予定である。
-この置き換えは実装しておらず、一覧は client ごとの浮かべた窓（`internal/editor` の `regListState`）に出る。
+`:registers` の一覧は、client ごとの浮かべた窓（`internal/editor` の `regListState`）に出る。
 
 OSC 52 は、履歴の先頭を変えた操作のキーを送った編集の client の端末へ書く（要件定義 4.5「レジスターとマクロ」の FR-56 の注）。
 キーを伴わない変更（拡張機能の操作の結果）で先頭が変わったときは、操作中の client（基本設計 1.2「server と client」）の端末へ書く。

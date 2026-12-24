@@ -105,7 +105,7 @@ type resolveEntry struct {
 	// version は、解決を送った版である（答えの追加の編集はこの版の位置を指す）。
 	version uint64
 	// done は、答えが届いたことである。ok は、答えを使えること（OK が真で検査を通った）、invalid は答えが検査を通らなかったことである。
-	// failed は、答えが OK を偽で返したか、取り消しでない誤りだったことである（拡張機能が覚えていない Seq、言語サーバーの停止など。
+	// failed は、答えが OK を偽で返したか、取り消しでない誤りだったことである（拡張機能が覚えていない Seq、言語サーバーの誤りの応答など。
 	// PR #684 のレビューの申し送り）。
 	done, ok, invalid, failed bool
 	res                       ext.CompletionResolveResult
@@ -651,6 +651,7 @@ func (e *Editor) startResolveWait(ic *insertCompletion, bs *bufferState, plan ac
 	ic.waiting = true
 	c.resolveWait = w
 	w.timer = time.AfterFunc(resolveTimeout, func() {
+		defer e.recoverPanic()
 		select {
 		case e.inspect <- func() { e.finishResolveWait(w, true) }:
 		case <-stop:

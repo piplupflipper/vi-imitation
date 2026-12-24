@@ -7,7 +7,7 @@
 比べた nvim-colorizer.lua は、catgoose/nvim-colorizer.lua の、`~/.config/nvim/lazy-lock.json` にあるコミット `72a05f62c52241bc7441c820eb53946f92b2e6a4` である。
 色は、範囲に直に付ける色（`ext.Decoration.Attr`、基本設計 6.1「範囲に直に付ける色」、#368）で付け、色の種類の名前は付けない。
 
-**起動と対象のファイルの種類**
+#### 起動と対象のファイルの種類
 
 拡張機能のプロセスは、設定 `extensions.settings.colorizer.fileTypes` に書いたファイルの種類のバッファを開いたときに起動する。
 宣言ファイルの起動の契機は、`settingsFileType` の `/fileTypes` だけである。
@@ -20,7 +20,7 @@ nvim-colorizer.lua の既定は、すべてのファイルの種類である。
 `:set filetype=` で対象の外の種類に変わると、本体は `buffer/open` を送り直す。
 拡張機能は、これを受けて空の一覧を送り、色を消す。
 
-**色コードの形と範囲**
+#### 色コードの形と範囲
 
 既定で認識する色コードは、色の名前、`#RGB`、`#RGBA`、`#RRGGBB` である。
 これは nvim-colorizer.lua の既定と同じである。
@@ -55,7 +55,7 @@ nvim-colorizer.lua の既定は、すべてのファイルの種類である。
 `#RGBA`、`#RRGGBBAA`、`0xAARRGGBB` は、不透明度を各成分に掛けて切り捨てる。
 この計算で、nvim-colorizer.lua と同じ色になる。
 
-**関数の形の読み方**
+#### 関数の形の読み方
 
 `rgb()` と `hsl()` は、CSS Color Module Level 4（W3C の Candidate Recommendation Draft、2026-11-18）だけを見て書いた（`cssfunc.go`）。
 nvim-colorizer.lua の読み方は、GPL-3.0-or-later のコードなので使っていない。
@@ -78,7 +78,7 @@ nvim-colorizer.lua の読み方は、GPL-3.0-or-later のコードなので使�
 
 どちらの一覧も、`cssfunc.go` の先頭のコメントにある。
 
-**nvim-colorizer.lua との突き合わせ**
+#### nvim-colorizer.lua との突き合わせ
 
 `#` の形、`0x` の形、色の名前は、nvim-colorizer.lua に同じ行を与えて出した範囲と色に一致するように書いた。
 nvim-colorizer.lua は GPL-3.0 なので、コードはコピーしていない。
@@ -93,7 +93,7 @@ nvim-colorizer.lua は GPL-3.0 なので、コードはコピーしていない�
 違い方は、[`usage.md`「`rgb()` と `hsl()` の読み方」](../usage.md)に書いた。
 代表の行は、`scan_test.go` と `cssfunc_test.go` の表にある。
 
-**色の名前の表**
+#### 色の名前の表
 
 色の名前の表は、nvim-colorizer.lua が使う `nvim_get_color_map()` の表と同じである。
 中身は、Neovim の `src/nvim/highlight_group.c` の `color_name_table` で、X11 の `rgb.txt` の色と、Neovim の既定の配色の `NvimDarkGrey1` などの 707 個からなる。
@@ -105,7 +105,7 @@ nvim-colorizer.lua は GPL-3.0 なので、コードはコピーしていない�
 Neovim は Apache License 2.0 なので、ライセンスの文面を `cmd/vi-imitation-ext-colorizer/licenses/` に置く。
 文面は、Makefile の `DIST_DATA_LICENSES` により、配布物の `licenses/` に入る。
 
-**塗り方**
+#### 塗り方
 
 塗り方は、設定 `mode` で選ぶ。
 
@@ -123,7 +123,7 @@ Neovim は Apache License 2.0 なので、ライセンスの文面を `cmd/vi-im
 nvim-colorizer.lua の `virtualtext`（色コードの後ろに `■` を出す）は作っていない。
 色コードの文字だけを着色するには、`foreground` を使う。
 
-**数え直す行**
+#### 数え直す行
 
 拡張機能は、バッファごとに行の並びを持つ。
 並びの 1 つの値は 1 つの行に当たり、その行で数えた範囲を持つ。
@@ -140,7 +140,7 @@ nvim-colorizer.lua の `virtualtext`（色コードの後ろに `■` を出す�
 このため拡張機能は、バッファ全体の範囲を持ち、変わった行だけを数え直す。
 nvim-colorizer.lua は、見えている行だけを数える。
 
-**数える goroutine**
+#### 数える goroutine
 
 行を数える処理と、一覧を組み立てて符号化する処理は、送る goroutine で行う（`extension.go` の `process`）。
 メッセージを処理する goroutine は、行の並びを置き換え、数える行を積み、印を付けるだけである。
@@ -155,7 +155,7 @@ nvim-colorizer.lua は、見えている行だけを数える。
 メッセージを処理する goroutine の上で数えると、1 行が 20 MB の minified の JS では、1 文字打つたびに 190 ms ほどかかった（2026-11-22 に測定）。
 同じ JS に 30 文字を打つと、ping の応答が期限（2 秒、基本設計 5.2「拡張機能の状態」）を超え、拡張機能が強制終了された。
 
-**長い行**
+#### 長い行
 
 1 行が `longLineBytes`（64 KiB）を超える行で 1 行の中だけを編集したときは、前に数えた範囲を使い、編集の周りだけを数え直す（`incremental.go` の `rescanAround`）。
 
@@ -168,7 +168,7 @@ nvim-colorizer.lua は、見えている行だけを数える。
 数えていない行に続けて編集したときは、前の行が持つ手がかり（数えた行と編集の範囲）に、今の編集を合わせたものを残す（`hintEdit`）。
 このため、打つたびに行の全体を数え直すことにはならない。
 
-**構文の色との重なり**
+#### 構文の色との重なり
 
 色コードの範囲は、重ねる順（`decoration/set` の `priority`、FR-352、#398）に 150 を付けて送る（`colorPriority`、FR-353）。
 tree-sitter の色は既定の 100 なので、色コードの範囲が上に重なる（基本設計 5.3「範囲の色を重ねる順」）。
@@ -182,7 +182,7 @@ tree-sitter の色は既定の 100 なので、色コードの範囲が上に重
 nvim-colorizer.lua は、extmark の priority の既定に `vim.hl.priorities.diagnostics`（Neovim 0.12.5 で 150）を使う。
 この値は、tree-sitter の色の `vim.hl.priorities.treesitter`（100）より高いので、文字の色も上に出る。
 
-**一覧の大きさの上限、持つメモリ、古い本体、設定の誤り**
+#### 一覧の大きさの上限、持つメモリ、古い本体、設定の誤り
 
 一覧の本文が 10 MiB を超えると、空の一覧を送り、`message/show` で 1 回だけ知らせる。
 この上限は、tree-sitter の拡張機能の上限と同じである（基本設計 6.1「tree-sitter」）。
@@ -197,7 +197,7 @@ nvim-colorizer.lua は、extmark の priority の既定に `vim.hl.priorities.di
 設定に無い項目、`fileTypes` の空の名前、`mode` の綴りの誤り、`#rrggbb` でない文字の色があると、`initialize` を誤りで断る。
 この扱いは、整形ツールの拡張機能（基本設計 6.10「整形ツール」）と同じである。
 
-**応答の時間の計測**
+#### 応答の時間の計測
 
 2026-11-22 に、手元の 1 台（16 スレッド、Go 1.27.4、load average は 0.9〜2.2）で、`cmd/vi-imitation-ext-colorizer` の `BenchmarkChange` を 200 回ずつ 3 組測った。
 バッファは、10 行に 1 行が 2 つの色コードを持つ CSS で、中ほどの行の先頭に 1 文字を入れる。

@@ -122,6 +122,8 @@ type herdrPopups struct {
 	log *slog.Logger
 	// trace は、調べるための記録を書く関数である（Server.trace）。nil なら書かない。
 	trace func(event string, kv ...any)
+	// onPanic は、問いの goroutine の panic で呼ぶ関数である（recoverPanic）。
+	onPanic func()
 
 	mu sync.Mutex
 	// ready は、mod がポップアップを知っていると答えたことを表す。
@@ -196,6 +198,7 @@ func (p *herdrPopups) askLocked(from string) {
 	p.wg.Add(1)
 	go func() {
 		defer p.wg.Done()
+		defer recoverPanic(p.onPanic)
 		ctx, cancel := context.WithTimeout(p.ctx(), mux.HerdrAppSplitWait)
 		ops, err := p.probe(ctx, from)
 		cancel()

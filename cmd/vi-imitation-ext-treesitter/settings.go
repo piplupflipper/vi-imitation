@@ -17,7 +17,7 @@ import (
 
 // parserSpec は、利用者の設定に並べた 1 つのパーサである（FR-142。設定の extensions.settings.treesitter.parsers の 1 項目）。
 //
-// 設定の形は次のとおりである（項目の名前は仮）。
+// 設定の形は次のとおりである。
 //
 //	"extensions": {
 //	  "settings": {
@@ -121,7 +121,7 @@ type treesitterSettings struct {
 	chunk chunkSettings
 }
 
-// chunkSettings は、設定の extensions.settings.treesitter.chunk の値である（FR-267。項目の名前は仮）。
+// chunkSettings は、設定の extensions.settings.treesitter.chunk の値である（FR-267）。
 // 既定は、hlchunk.nvim（コミット 4ddc056e4ca45f1c7dc6aa21935df710b263b1aa）の lua/hlchunk/mods/chunk/chunk_conf.lua の既定と、
 // lua/hlchunk/mods/base_mod/base_conf.lua の enable の既定（false）に合わせた。
 //
@@ -186,7 +186,7 @@ type chunkJSON struct {
 	Symbols     map[string]string `json:"symbols"`
 }
 
-// maxChunkMs は、chunk の delay と duration の上限のミリ秒である（仮。誤って大きな値を書いて、罫線が出ないように見えるのを防ぐ）。
+// maxChunkMs は、chunk の delay と duration の上限のミリ秒である（誤って大きな値を書いて、罫線が出ないように見えるのを防ぐ）。
 const maxChunkMs = 10000
 
 // parseChunk は、chunk の値を読む。誤りのある項目は既定の値のままにし、誤りを返す。
@@ -261,7 +261,7 @@ func isChunkSymbol(s string) bool {
 	return unicode.IsGraphic(r) && !unicode.IsSpace(r) && !unicode.Is(unicode.Mn, r) && !unicode.Is(unicode.Me, r)
 }
 
-// contextSettings は、設定の extensions.settings.treesitter.context の値である（FR-247。項目の名前は仮）。
+// contextSettings は、設定の extensions.settings.treesitter.context の値である（FR-247）。
 //
 //	"context": {
 //	  // 見出しの帯を出すか。既定は出す（nvim-treesitter-context の enable の既定）

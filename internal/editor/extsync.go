@@ -192,6 +192,7 @@ func (e *Editor) startExtSync(update bool) error {
 	}()
 	if stop != nil {
 		go func() {
+			defer e.recoverPanic()
 			select {
 			case <-stop:
 				cancel()

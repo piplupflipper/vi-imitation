@@ -59,18 +59,45 @@ server と client を 1 つのプロセスで動かす構成（FR-60）では、
 | `cmd/vi-imitation` のイベントループ | `guard` の recover |
 | `internal/term` の goroutine と、client を動かす goroutine | `term.Terminal.RestoreOnPanic` |
 | `internal/client` の、端末の入力を server へ送る goroutine（`forward`）と、端末を渡して子プロセスを動かす goroutine（`handover.go`） | goroutine の中の recover |
-| `internal/editor`、`internal/server`、`internal/exthost` の、`recoverPanic` を defer した goroutine | `editor.Config.OnPanic`（`exthost.Config.OnPanic`） |
+| `internal/editor`、`internal/server`、`internal/exthost` の goroutine と、タイマー（`time.AfterFunc`）の関数 | `recoverPanic` が呼ぶ `editor.Config.OnPanic`（`exthost.Config.OnPanic`） |
 | 拡張機能との接続の goroutine | `rpc.WithPanicHook` に渡した `exthost.Config.OnPanic` |
+| `internal/mux` の goroutine | `internal/server` の `Server.detectMux` が `mux.WithPanicHook` に渡した `editor.Config.OnPanic` |
+| 外部のコマンドの出力を受け取る `os/exec` の goroutine | `internal/editor` の `limitedBuffer.Write` が defer する `Editor.recoverPanic` |
+
+`internal/client` と `internal/term` を除く `internal` のパッケージでは、goroutine とタイマーの関数が `recoverPanic` を defer する。
+defer していない箇所は、`internal/server` のテスト `TestGoroutinesRecoverPanic` がソースを読んで検出する（#914）。
+標準ライブラリの関数だけを呼ぶ goroutine は、このテストの表 `noRecover` に、呼び出す関数と個数を付けて並べる。
+
+このテストは、`cmd/vi-imitation` の goroutine と、標準ライブラリの goroutine が呼び出す本体のメソッドを検査しない。
+`exec.Cmd` の `Stdout` と `Stderr` に `*os.File` でない型の値を渡すと、`os/exec` は、別の goroutine からその値の `Write` を呼び出す。
+端末を持つプロセスで本体の型を渡すときは、`Write` の中で `recoverPanic` を defer する。
+git の出力を読む `internal/extmgr` の `gitOutput.Write` は、`recoverPanic` を defer しない。
+`gitOutput` を使う `extmgr.Checkout` は、拡張機能のプロセスだけが呼び出し、拡張機能のプロセスは端末を持たないためである。
 
 次の場合は、端末を戻せない。
 
-- 標準ライブラリの関数だけを呼ぶ goroutine の panic。`signal.NotifyContext` の中のもの、子プロセスを回収する `cmd.Wait`、`internal/exthost` の `context.AfterFunc` が取り消しの関数を呼ぶものがある
+- 標準ライブラリの関数だけを呼ぶ goroutine の panic
+- シグナルを受けたときに server との接続を閉じる関数（`cmd/vi-imitation` の `clientUntil` が `context.AfterFunc` に渡すもの）の panic
 - SIGKILL による本体の終了
+
+標準ライブラリの関数だけを呼ぶ goroutine は、次のとおりである。
+
+| 箇所 | 呼び出す関数 |
+|---|---|
+| `cmd/vi-imitation` の `signalContext` | シグナルの受信と、context の取り消し |
+| `cmd/vi-imitation` の `newServerChild` | 起動した server の結果を渡すパイプの読み取り |
+| `cmd/vi-imitation` の `startServerProcess`、`internal/exthost` の `startProcess`、`internal/mux` の `Tmux.OpenPopup` | 子プロセスを回収する `cmd.Wait` |
+| `internal/extmgr` の `onSpawnThread` | 子プロセスを起動する `cmd.Start` |
+| `internal/editor` の `runShell` と `internal/extmgr` の `startWith` が `cmd.Cancel` に入れた関数 | 子プロセスのグループへシグナルを送る `syscall.Kill` |
+| 子プロセスの入出力を `bytes.Buffer` か `bytes.Reader` で受け渡す箇所 | 標準ライブラリの型の `Write` と `Read` |
+| `internal/exthost` の `Host.queryContext` | context の取り消し（`context.AfterFunc`） |
+| `internal/mux` の `Herdr.call` | ソケットを閉じる `net.Conn` の `Close`（`context.AfterFunc`） |
 
 これらの場合にも戻すには、親のプロセスが本体を子として起動し、終わった後に端末を戻す形が要る。
 この形は、本体のプロセスを 1 個にする構成（基本設計 1「全体の構成」）を変えるので、採用しない。
 
-`internal/server` には、`helloContext` が起動するもののように、`recoverPanic` を defer していない goroutine がある。
+herdr app の `:terminal.popup` の中継（`internal/client` の `RunRelay`、FR-356）は、本体とは別のプロセスで動き、goroutine の panic では端末を戻さない。
+中継の端末はポップアップの窓のためだけに `hc run --rm` で起動したもので、中継が終わると消える。
 
 server と client に分けた構成では、端末を持つのは client で、バッファを持つのは server である（基本設計 1.2「server と client」）。
 server が異常終了すると、client は接続が切れたことで検出し、自分の端末を戻してから、server が終わったことを出して終わる（`internal/client` の `ErrServerLost`）。

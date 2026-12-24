@@ -260,6 +260,7 @@ func (e *Editor) startAskGap(extID string) {
 	g := &askGap{c: c, ext: extID}
 	stop := e.stop
 	g.timer = time.AfterFunc(window, func() {
+		defer e.recoverPanic()
 		select {
 		case e.askGapEnd <- g:
 		case <-stop:

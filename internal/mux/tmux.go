@@ -29,6 +29,9 @@ type Tmux struct {
 	// Pane は、Detect に渡した環境変数のペインの ID（TMUX_PANE）である。
 	Pane string
 
+	// onPanic は、この層が起こす goroutine の panic で呼ぶ関数である（WithPanicHook）。
+	onPanic func()
+
 	mu sync.Mutex
 	// popups は、OpenPopup で開いたポップアップを、PopupOptions.Target ごとに持つ。
 	popups map[string]*tmuxPopup
@@ -500,7 +503,7 @@ type tmuxPaneBox struct {
 // pane/open で開いたペイン（木など）は閉じる前提ではないので覚えた値に ID を残さず、それが左隣でも待たない（同じレビューの推奨 3）。
 //
 // window の幅が覚えたときと違えば（端末の大きさを変えた、大きさの違う tmux の client から繋いだ）、覚えた幅を window の幅の比で直してから比べ、
-// 直した幅を覚え直す。tmux は window の大きさが変わると各ペインの幅を比で割り直すので、比で直した幅は 1 列ほどずれうるが、
+// 直した幅を覚え直す。tmux は window の大きさが変わると、各ペインから同じ列数ずつ増減するので、比で直した幅とは数列ずれうるが、
 // 開き直すたびにずれが積み重なることは無い（窓の幅の変更を理由に戻すのをやめると、左隣が広がった幅を覚え直し、元のペインが狭まったまま固定された。
 // 同じレビューの必須 1）。
 //
@@ -1000,6 +1003,7 @@ const popupAbandonTimeout = 5 * time.Second
 // 印ができている間は、この層の display-popup のプロセスが動いているので、-C が閉じるのはこの層のポップアップである。
 func (t *Tmux) abandonPopup(p *tmuxPopup, dir string, opened func() bool) {
 	defer func() { _ = os.RemoveAll(dir) }()
+	defer recoverPanic(t.onPanic)
 	tick := time.NewTicker(popupPoll)
 	defer tick.Stop()
 	for {

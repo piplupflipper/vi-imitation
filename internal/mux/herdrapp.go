@@ -95,6 +95,9 @@ type HerdrApp struct {
 	Socket string
 	// Terminal は、この層を作ったプロセスがいる端末の番地（環境変数 HC_TERMINAL_ID）である。
 	Terminal string
+
+	// onPanic は、この層が起こす goroutine の panic で呼ぶ関数である（WithPanicHook）。
+	onPanic func()
 }
 
 var _ Mux = (*HerdrApp)(nil)
@@ -185,7 +188,7 @@ type herdrAppReply struct {
 	// Diag は、popup と popup_show で、mod が窓を出したときに集めた、窓の大きさを決めるための材料（window() の値の形、元の端末と窓の端末の
 	// 桁と行など。#473）と、Size のある split で、mod が新しいペインの大きさを合わせた材料と結果（#570）と、Restore のある split で、
 	// mod が狙った桁数と合わせた後の桁数（#735）である。
-	// 本体は読まずに、調べるための記録に写す（HerdrAppTiming.Diag）。
+	// 本体は、調べるための記録に写す（HerdrAppTiming.Diag）。Restore のある split では、合わせた後の桁数（f_end と n_est）も読む（internal/server の restoreResult）。
 	Diag json.RawMessage `json:"diag,omitempty"`
 }
 
@@ -605,6 +608,7 @@ func (a *HerdrApp) terminalCols(ctx context.Context, panes []ResizePane) ([]int,
 	for i, p := range panes {
 		go func() {
 			defer func() { done <- struct{}{} }()
+			defer recoverPanic(a.onPanic)
 			out, err := a.run(ctx, "get", p.Pane, "--json")
 			if err != nil {
 				errs[i] = err
@@ -858,6 +862,8 @@ func (a *HerdrApp) watchLabels(ctx context.Context, target string) *herdrAppWatc
 		defer close(w.done)
 		defer close(w.labels)
 		defer func() { _ = cmd.Wait() }()
+		defer cancel() // panic で抜けるときも hc events を止め、上の Wait を待たせずにプロセスを終わらせる
+		defer recoverPanic(a.onPanic)
 		sc := bufio.NewScanner(out)
 		sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
 		first := true

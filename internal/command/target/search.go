@@ -318,7 +318,7 @@ func FindMatch(ctx context.Context, src Lines, from buffer.Position, s Search, c
 }
 
 // Matches は、バッファの先頭から並べた一致の位置の一覧である（FindMatches）。
-// 検索の一致の件数（FR-167）が使い、後に作る右端の列の一致の印も、同じ一覧を Len と At で読む。
+// 検索の一致の件数（FR-167）が使う。スクロールバーの検索の印（FR-187）は、この一覧を使わない（internal/editor の searchScrollbarMarks）。
 type Matches struct {
 	// starts は、一致の先頭を、カーソルと比べる位置（行末の位置での一致は 1 つ前。matchCol）にしたものを、
 	// バッファの先頭から limit+1 件まで並べたものである。limit+1 件目があれば、件数は limit を超える。
@@ -391,7 +391,7 @@ func (m Matches) Over() bool { return len(m.starts) > m.limit }
 
 // At は、バッファの先頭から i 番目（0 から数える）の一致の位置を返す。
 // 位置は一致の先頭そのものではなく、カーソルと比べる位置である。行末の位置での一致は 1 つ前のバイトに寄せてあり、
-// 空の行の行末の一致（^$ など）は Byte が -1 になる。行は一致の行のとおりなので、行だけを使う読み手（右端の列の印）はそのまま使える。
+// 空の行の行末の一致（^$ など）は Byte が -1 になる。行は一致の行のとおりなので、行だけを使う呼び出し側は、そのまま使える。
 func (m Matches) At(i int) buffer.Position { return m.starts[i] }
 
 // abs は、n の絶対値を返す。

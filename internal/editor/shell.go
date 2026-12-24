@@ -108,7 +108,7 @@ func (e *Editor) startShell(bs *bufferState, req *ex.ShellRequest, replay []comm
 	dir, env := e.workDir(), e.childEnv()
 	go func() {
 		defer e.recoverPanic()
-		out, status, err := runShell(ctx, cancel, req.Cmd, req.Input, dir, env)
+		out, status, err := runShell(ctx, cancel, req.Cmd, req.Input, dir, env, e.recoverPanic)
 		cancel()
 		select {
 		case e.shellDone <- shellOutcome{job: job, out: out, status: status, err: err}:
@@ -117,6 +117,7 @@ func (e *Editor) startShell(bs *bufferState, req *ex.ShellRequest, replay []comm
 	}()
 	if stop != nil {
 		go func() {
+			defer e.recoverPanic()
 			// Run が戻ったら、子プロセスを残さない。
 			select {
 			case <-stop:
@@ -201,14 +202,17 @@ func (e *Editor) finishShellRequest(bs *bufferState, req *ex.ShellRequest, out [
 
 // limitedBuffer は、shellOutputLimit までを溜める io.Writer である。超えたら over を立て、cancel で子を止め、誤りを返す。
 // Cmd.Stdout と Cmd.Stderr に同じ値を渡すので、os/exec は 1 つの goroutine からだけ Write を呼ぶ。
+// その goroutine は os/exec が起こすので、Write が自分で recoverPanic（Editor.recoverPanic）を defer する（基本設計 8 章）。
 type limitedBuffer struct {
-	buf    bytes.Buffer
-	limit  int
-	over   bool
-	cancel context.CancelFunc
+	buf          bytes.Buffer
+	limit        int
+	over         bool
+	cancel       context.CancelFunc
+	recoverPanic func()
 }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
+	defer b.recoverPanic()
 	if b.buf.Len()+len(p) > b.limit {
 		b.over = true
 		b.cancel()
@@ -235,16 +239,17 @@ func shellPath() string {
 // 終了コードが 0 でなくても、出力と終了コードを返す（扱いは ex が Vim に合わせる）。シグナルで終わったら誤りにする。
 // ctx が終わったら（<C-c>、Run の終わり、出力の上限）、プロセスグループごと SIGKILL で終わらせる。
 // シェルが終わった後か終わらせた後は、パイプを持つ子孫を shellWaitDelay だけ待ち、過ぎたらパイプを閉じて戻る。
+// recoverPanic は、出力を受ける limitedBuffer が defer する関数（Editor.recoverPanic）である。
 //
 // req: FR-81
-func runShell(ctx context.Context, cancel context.CancelFunc, cmdline string, input []byte, dir string, env []string) ([]byte, int, error) {
+func runShell(ctx context.Context, cancel context.CancelFunc, cmdline string, input []byte, dir string, env []string, recoverPanic func()) ([]byte, int, error) {
 	cmd := exec.CommandContext(ctx, shellPath(), "-c", cmdline) //nolint:gosec // 利用者が :! に書いたコマンドをシェルで実行するのが、この関数の役目である。
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
 	if input != nil {
 		cmd.Stdin = bytes.NewReader(input)
 	}
-	out := &limitedBuffer{limit: shellOutputLimit, cancel: cancel}
+	out := &limitedBuffer{limit: shellOutputLimit, cancel: cancel, recoverPanic: recoverPanic}
 	// 同じ値を渡すと、os/exec は 1 つのパイプで受けるので、標準出力と標準エラー出力の順が保たれる。
 	cmd.Stdout, cmd.Stderr = out, out
 	// 孫プロセス（パイプでつないだコマンド）までまとめて終わらせられるように、新しいプロセスグループの先頭にする。

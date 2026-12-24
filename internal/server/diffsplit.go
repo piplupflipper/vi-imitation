@@ -43,7 +43,7 @@ func (s *Server) splitPane(from, file, dir, token string, opts editor.SplitOptio
 	if sock == "" {
 		return errors.New("server のソケットで待ち受けていない")
 	}
-	m := mux.Detect(os.Getenv)
+	m := s.detectMux()
 	if m.Kind() == mux.KindNone {
 		return mux.ErrUnsupported
 	}

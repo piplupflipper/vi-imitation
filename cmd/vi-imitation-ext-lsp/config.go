@@ -87,7 +87,7 @@ type serverConfig struct {
 	// InitializationOptions は、initialize の initializationOptions にそのまま渡す値である。
 	InitializationOptions json.RawMessage `json:"initializationOptions,omitempty"`
 	// Settings は、言語サーバーの workspace/configuration に答える値である。キーは section の名前である。
-	// 知らない section と、section の無い問い合わせには null を返す。
+	// 見つからない section には null を、section の無い問い合わせには Settings の全体を返す（空の section の扱いは configurationValue の doc にある）。
 	Settings map[string]json.RawMessage `json:"settings,omitempty"`
 	// FormatOnSave は、保存の前に textDocument/formatting で整形するかどうかである。省くと true である。
 	FormatOnSave *bool `json:"formatOnSave,omitempty"`

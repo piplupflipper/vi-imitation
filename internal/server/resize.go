@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/internal/editor"
@@ -30,7 +29,7 @@ func (s *Server) resizePanes(panes []editor.PaneResize) ([]int, error) {
 		return nil, errServerClosed
 	}
 	defer s.muxLeave()
-	m := mux.Detect(os.Getenv)
+	m := s.detectMux()
 	r, ok := m.(mux.Resizer)
 	if m.Kind() == mux.KindNone || !ok {
 		return nil, fmt.Errorf("%w (%s)", editor.ErrResizeUnsupported, m.Kind())

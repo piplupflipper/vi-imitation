@@ -270,6 +270,7 @@ func (e *Editor) armKeyTimer() {
 	f := keyFire{c: c, gen: c.keyGen}
 	stop := e.stop
 	c.keyTimer = time.AfterFunc(e.keyTimeout(), func() {
+		defer e.recoverPanic()
 		select {
 		case e.keyFireCh <- f:
 		case <-stop:
@@ -545,7 +546,7 @@ func (e *Editor) handleResult(bs *bufferState, res command.Result) error {
 
 // MaxClipboardEncoded は、ホストのクリップボードへ送るテキストを base64 にした後の大きさの上限（バイト）である（仮。基本設計 4.5）。
 // 元のテキストでおよそ 750,000 バイトに当たる。tmux 3.4 が base64 で 1 MiB を超える OSC 52 を黙って捨てた実測（PR #170 のレビュー）による。
-// 送り出しはイベントループの上で同期に書くので、この上限は書き終わるまで入力と描画が止まる時間も抑える。
+// イベントループは、client へ送り終えるのを待たない（internal/server の clientTerm.SetClipboard）。client は端末へ書き終わるまで画面を描けないので、この上限はその時間も抑える。
 const MaxClipboardEncoded = 1_000_000
 
 // syncClipboard は、カーソルのあるバッファのレジスターの履歴の先頭が、前に判定したときから変わっていれば、

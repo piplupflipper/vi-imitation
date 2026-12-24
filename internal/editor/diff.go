@@ -520,6 +520,7 @@ func (e *Editor) splitForDiff(c *clientView, file string, p *diffPending) error 
 		}
 	}
 	time.AfterFunc(diffPendingTimeout, func() {
+		defer e.recoverPanic()
 		later(func() {
 			if e.diff.pending == p {
 				e.dropPending(p)

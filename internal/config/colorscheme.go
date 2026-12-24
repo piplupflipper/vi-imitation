@@ -13,7 +13,7 @@ import (
 	"github.com/tailscale/hujson"
 )
 
-// ColorSchemeDir は、配色のファイルを置くディレクトリの名前である（基本設計 7.1。FR-125。名前は仮）。
+// ColorSchemeDir は、配色のファイルを置くディレクトリの名前である（基本設計 7.1。FR-125）。
 // 利用者の配色は設定ファイルと同じディレクトリの下のこの名前のディレクトリに、同梱の配色はこのパッケージの同じ名前のディレクトリに置く。
 const ColorSchemeDir = "colors"
 
@@ -26,7 +26,7 @@ const colorSchemeExt = ".jsonc"
 //go:embed colors/*.jsonc
 var bundledColorSchemes embed.FS
 
-// colorSchemeName は、配色の名前に使える文字である（仮）。
+// colorSchemeName は、配色の名前に使える文字である。
 // "/" と "." を許さないので、名前から作るパスは配色のディレクトリの外のファイルを指せない。
 var colorSchemeName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
