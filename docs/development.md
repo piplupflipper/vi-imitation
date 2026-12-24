@@ -139,7 +139,7 @@ Go はコンパイル言語なので、型チェックはコンパイルの一�
 `make build-check` は、cgo を使う 2 つの拡張機能が glibc の共有ライブラリだけを要求し、ほかの実行ファイルが静的にリンクされていることを確かめる。
 本体の大きさはログに出すだけで、判定しない。
 
-`make footprint-check` は、10,000 行のファイルを開く計測を 20 回行い、その中央値で判定する。
+`make footprint-check` は、10,000 行のファイルを開く計測を繰り返し、最初の 3 回を捨て、続く 20 回の中央値で判定する（`cmd/vi-imitation` の `TestFootprintInPTY`）。
 
 `make install` のコピー先は `INSTALL_DIR`、symlink の置き場所は `LINK_DIR` で変更できる。
 使い方は、[README](../README.md) の「起動する」にある。

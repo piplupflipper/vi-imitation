@@ -2,8 +2,10 @@
 
 `make build` と `make dist` が作る実行ファイルのリンク方式と、配布物の形を検証した方法と結果の記録である（#66）。
 結果には、2026-11-16 のものと、tree-sitter の拡張機能のリンク方式を変更した 2026-11-20 のものがある（#277）。
-記録の後に加わった markdown の描画の拡張機能（#521）は、この文書の結果に含まれない。
-この拡張機能も、tree-sitter の拡張機能と同じ理由で glibc に動的にリンクする（`Makefile` の `CGO_EXTENSIONS`）。
+「tree-sitter 以外」のように書いた、実行ファイルごとのリンク方式は、記録した時点の構成についての記述である。
+
+今の構成では、cgo を使う拡張機能は、tree-sitter の拡張機能と、記録の後に加わった markdown の描画の拡張機能の 2 つである（`Makefile` の `CGO_EXTENSIONS`、#521）。
+どちらも、パーサを `dlopen` で読むために、glibc に動的にリンクする。
 
 検証した要件は、次のとおりである。
 
@@ -30,8 +32,7 @@ cgo を使う tree-sitter の拡張機能は、2026-11-20 から glibc に動的
 
 ## tree-sitter の拡張機能を動的にリンクする理由
 
-利用者の手元でビルドしたパーサを `dlopen` で読めるのは、glibc に動的にリンクした実行ファイルである。
-2026-11-20 に、次の結果を手元で確かめた（#277 の issue の表）。
+2026-11-20 に、利用者の手元でビルドしたパーサを `dlopen` で読めるかを、2 つのリンク方式について手元で確かめた（#277 の issue の表）。
 
 | 項目 | 結果 |
 |---|---|
@@ -137,7 +138,10 @@ tree-sitter の拡張機能は glibc に動的にリンクし、配布物は C �
 - tree-sitter 以外の実行ファイルは静的で、tree-sitter の拡張機能は glibc の共有ライブラリだけを要求する
 - ライセンスの文面がある
 
-この 2 つのターゲットは、`internal/distcheck` のテストを、生成物のディレクトリを環境変数（`VI_IMITATION_BUILD_DIR`、`VI_IMITATION_DIST_DIR`）で渡して実行する。
+2 つの一覧は、記録した時点の内容である。
+今の検査は、markdown の描画の拡張機能にも、tree-sitter の拡張機能と同じリンク方式の条件を当てはめる（`internal/distcheck` の `cgoBinaries`）。
+
+`make build-check` と `make dist-check` は、`internal/distcheck` のテストを、生成物のディレクトリを環境変数（`VI_IMITATION_BUILD_DIR`、`VI_IMITATION_DIST_DIR`）で渡して実行する。
 `make check` の `go test ./...` では環境変数が無いので、このテストは飛ばされる。
 
 ### コンテナでの起動の確認
