@@ -2,6 +2,7 @@ package input
 
 import (
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -271,25 +272,40 @@ func TestActionIDUnique(t *testing.T) {
 }
 
 // 操作の ID の一覧（docs/usage.md の「操作の ID の一覧」）が、Actions と同じである。
-// ずれたら、失敗の文言に出す表で、docs/usage.md の印の間を置き換える。
+// 本文は docs/usage/ のファイルに分けてあるので、印のあるファイルを探す。
+// ずれたら、失敗の文言に出す表で、文言が指すファイルの印の間を置き換える。
 //
 // req: FR-126
 func TestActionIDDoc(t *testing.T) {
-	data, err := os.ReadFile("../../docs/usage.md")
+	const begin, end = "<!-- action-ids:begin -->\n", "<!-- action-ids:end -->"
+	paths, err := filepath.Glob("../../docs/usage/*.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	const begin, end = "<!-- action-ids:begin -->\n", "<!-- action-ids:end -->"
-	_, rest, ok := strings.Cut(string(data), begin)
-	if !ok {
-		t.Fatalf("docs/usage.md に %q が無い", begin)
+	var file, rest string // 始まりの印のあるファイルと、印の後の本文
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, after, ok := strings.Cut(string(data), begin)
+		if !ok {
+			continue
+		}
+		if file != "" {
+			t.Fatalf("%q が %s と docs/usage/%s にある", begin, file, filepath.Base(p))
+		}
+		file, rest = "docs/usage/"+filepath.Base(p), after
+	}
+	if file == "" {
+		t.Fatalf("docs/usage/ のファイルに %q が無い", begin)
 	}
 	got, _, ok := strings.Cut(rest, end)
 	if !ok {
-		t.Fatalf("docs/usage.md に %q が無い", end)
+		t.Fatalf("%s に %q が無い", file, end)
 	}
 	if want := actionIDTable(); got != want {
-		t.Errorf("docs/usage.md の操作の ID の一覧が操作の表とずれている。印の間を次の表に置き換える:\n%s", want)
+		t.Errorf("%s の操作の ID の一覧が操作の表とずれている。印の間を次の表に置き換える:\n%s", file, want)
 	}
 	seen := map[string]bool{}
 	for _, a := range Actions() {

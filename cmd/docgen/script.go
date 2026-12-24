@@ -31,19 +31,28 @@ func checkYaegiVersion(root string) error {
 	if m == nil {
 		return fmt.Errorf("go.mod に yaegi の require が無い")
 	}
-	usage, err := os.ReadFile(filepath.Join(root, "docs", "usage.md"))
+	// 本文は docs/usage/ のファイルに分けてあるので、節のあるファイルを探す（docs/usage.md は目次である）。
+	paths, err := filepath.Glob(filepath.Join(root, "docs", "usage", "*.md"))
 	if err != nil {
 		return err
 	}
-	_, sec, ok := strings.Cut(string(usage), "\n### yaegi の制限\n")
-	if !ok {
-		return fmt.Errorf("docs/usage.md に「yaegi の制限」の節が無い")
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		// 節がファイルの先頭にあるときも見つかるように、改行を前に足す。
+		_, sec, ok := strings.Cut("\n"+string(data), "\n### yaegi の制限\n")
+		if !ok {
+			continue
+		}
+		sec, _, _ = strings.Cut(sec, "\n#")
+		if want := "yaegi " + string(m[1]); !strings.Contains(sec, want) {
+			return fmt.Errorf("docs/usage/%s の「yaegi の制限」が go.mod の版（%s）を書いていない。制限を確かめ直して版を直す", filepath.Base(p), want)
+		}
+		return nil
 	}
-	sec, _, _ = strings.Cut(sec, "\n#")
-	if want := "yaegi " + string(m[1]); !strings.Contains(sec, want) {
-		return fmt.Errorf("docs/usage.md の「yaegi の制限」が go.mod の版（%s）を書いていない。制限を確かめ直して版を直す", want)
-	}
-	return nil
+	return fmt.Errorf("docs/usage/ のファイルに「yaegi の制限」の節が無い")
 }
 
 // scriptPackages は、スクリプトの拡張機能（cmd/vi-imitation-ext-script）が yaegi に渡す標準ライブラリの記号の表を、

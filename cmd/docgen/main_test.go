@@ -86,25 +86,21 @@ func TestCheckDetectsStale(t *testing.T) {
 	}
 }
 
-// linkedRoot は、リポジトリの ext、go.mod、docs/usage.md を symlink で置き、空の docs/agent を作った一時のルートを返す。
-// usage.md を書き換えるテストのために、usage を true にすると docs/usage.md を写しにする。
+// linkedRoot は、リポジトリの ext、go.mod、docs/usage を symlink で置き、空の docs/agent を作った一時のルートを返す。
+// 使い方の文書を書き換えるテストのために、usage を true にすると docs/usage を写しにする。
 func linkedRoot(t *testing.T, usage ...bool) string {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, agentDir), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"ext", "go.mod", "docs/usage.md"} {
+	for _, p := range []string{"ext", "go.mod", "docs/usage"} {
 		abs, err := filepath.Abs(filepath.Join(root, p))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p == "docs/usage.md" && len(usage) > 0 && usage[0] {
-			data, err := os.ReadFile(abs)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(dir, p), data, 0o600); err != nil { //nolint:gosec // テストの一時ディレクトリの中の決まったパスである
+		if p == "docs/usage" && len(usage) > 0 && usage[0] {
+			if err := os.CopyFS(filepath.Join(dir, p), os.DirFS(abs)); err != nil {
 				t.Fatal(err)
 			}
 			continue
@@ -122,18 +118,32 @@ func TestYaegiVersionChecked(t *testing.T) {
 		t.Fatalf("リポジトリの docs/usage.md: %v", err)
 	}
 	dir := linkedRoot(t, true)
-	path := filepath.Join(dir, "docs", "usage.md")
-	data, err := os.ReadFile(path)
+	paths, err := filepath.Glob(filepath.Join(dir, "docs", "usage", "*.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := yaegiModRE.FindSubmatch(mustRead(t, filepath.Join(root, "go.mod")))
-	old := strings.ReplaceAll(string(data), "yaegi "+string(m[1]), "yaegi v0.0.1")
-	if err := os.WriteFile(path, []byte(old), 0o600); err != nil { //nolint:gosec // テストの一時ディレクトリの中の決まったパスである
+	section := "" // 「yaegi の制限」の節のあるファイル
+	for _, path := range paths {
+		text := string(mustRead(t, path))
+		if strings.Contains("\n"+text, "\n### yaegi の制限\n") {
+			section = path
+		}
+		old := strings.ReplaceAll(text, "yaegi "+string(m[1]), "yaegi v0.0.1")
+		if err := os.WriteFile(path, []byte(old), 0o600); err != nil { //nolint:gosec // テストの一時ディレクトリの中のパスである
+			t.Fatal(err)
+		}
+	}
+	// 誤りは、直すファイルの名前を含む。
+	if err := run([]string{"-root", dir, "-check"}, io.Discard); err == nil || !strings.Contains(err.Error(), "docs/usage/"+filepath.Base(section)+" の「yaegi の制限」") {
+		t.Errorf("版の違う使い方の文書の -check = %v, want %s の yaegi の版の誤り", err, filepath.Base(section))
+	}
+	// 節が無ければ、版を照合できないので失敗する。
+	if err := os.Remove(section); err != nil {
 		t.Fatal(err)
 	}
-	if err := run([]string{"-root", dir, "-check"}, io.Discard); err == nil || !strings.Contains(err.Error(), "yaegi") {
-		t.Errorf("版の違う usage.md の -check = %v, want yaegi の版の誤り", err)
+	if err := checkYaegiVersion(dir); err == nil {
+		t.Error("「yaegi の制限」の節が無いのに成功した")
 	}
 }
 

@@ -625,18 +625,30 @@ Go のコメントが「基本設計 4.6」や `req: FR-85` の形で参照し�
 
 ### 見出しと印
 
-`docs/usage.md`、`docs/debugging.md`、`docs/agent/*.md` は、`docs/docs.go` が本体の実行ファイルに埋め込む。
+`docs/usage/*.md`、`docs/debugging.md`、`docs/agent/*.md` は、`docs/docs.go` が本体の実行ファイルに埋め込む。
+使い方の文書は、本文を章と節ごとに `docs/usage/` のファイルに分け、目次を `docs/usage.md` に置く。
+本体は、`docs/usage/` のファイルを名前の順につないだ 1 つの文書を、話題 `usage` と `:help` に使う。
+目次は埋め込まない。
+
 `vi-imitation --docs <話題> <節>` は、埋め込んだどの文書の節も、見出しの名前で検索する。
-`:help` は、`docs/usage.md` の節を見出しの名前と節の印で検索する。
+`:help` は、使い方の文書の節を見出しの名前と節の印で検索する。
 見出しの名前を変えると、利用者が使う検索の語が変わり、名前を指定しているコードとテストも失敗する。
 
-- 悪い例: `docs/usage.md` の「設定の名前の一覧」を「設定項目」に変え、文書だけをコミットする
+- 悪い例: 使い方の文書の「設定の名前の一覧」を「設定項目」に変え、文書だけをコミットする
 - 良い例: 見出しを変え、`internal/editor/helpdoc.go` の `optionsSection` と `internal/editor/options_test.go` の `TestOptionNamesInUsage` を同じコミットで直す
 
-`docs/usage.md` の見出しを変えるときに合わせる箇所は、次のとおりである。
+`docs/usage/` のファイルの中のリンクは、つないだ文書を `docs/` に置いた形で書く。
+同じファイルにない節へも `#見出し` で、ほかの文書へは `docs/` からの相対パスで張る。
+`:help` は、つないだ文書の中でリンクの先を探すので、分けたファイルからの相対パスで書くと、リンクを開けない。
+
+- 悪い例: `docs/usage/` のファイルから、「`[デバッグ](../debugging.md)`」でリンクする
+- 良い例: 同じ箇所から、「`[デバッグ](debugging.md)`」でリンクする
+
+使い方の文書の見出しを変えるときに合わせる箇所は、次のとおりである。
 
 | 箇所 | 見出しの使い方 |
 |---|---|
+| `docs/usage.md` | 目次の項目とアンカー。`docs/docs_test.go` の `TestUsageFiles` と、`internal/ui/markdownlines_test.go` の `TestUsageIndexAnchors` が照合 |
 | `internal/editor/helpdoc.go` の `commandsSection`、`optionsSection`、`settingsSection` | `:help` の説明に使う表の節の指定 |
 | `internal/editor/helplist.go` の `helpKeywords` | 節の名前に添える、検索用の別の言い方 |
 | `cmd/docgen/script.go` の `checkYaegiVersion` | 「yaegi の制限」の節にある yaegi のバージョンの照合。`make docs-check` で実行 |
@@ -657,7 +669,7 @@ Go のコメントが「基本設計 4.6」や `req: FR-85` の形で参照し�
 
 ### 説明の文
 
-`docs/usage.md` の次の文は、`:help` の語の一覧に出る説明になる。
+使い方の文書（`docs/usage/`）の次の文は、`:help` の語の一覧に出る説明になる。
 
 - 「Ex コマンドの一覧」「設定の名前の一覧」「設定ファイルの項目」の表の、最後の列の最初の文
 - 節の見出しの後の、最初の地の文
@@ -694,8 +706,8 @@ Go のコメントが「基本設計 4.6」や `req: FR-85` の形で参照し�
 - 悪い例: `docs/agent/config.md` の設定の一覧の説明を、Markdown の上で直す
 - 良い例: 設定の表のコードを直し、`make docs` を実行する
 
-`docs/usage.md` の「操作の ID の一覧」の `<!-- action-ids:begin -->` から `<!-- action-ids:end -->` までの表は、生成するコマンドが無い。
-`internal/input/action_test.go` の `TestActionIDDoc` が操作の表と照合し、ずれると正しい表を出力するので、その表で置き換える。
+使い方の文書の「操作の ID の一覧」の `<!-- action-ids:begin -->` から `<!-- action-ids:end -->` までの表は、生成するコマンドが無い。
+`internal/input/action_test.go` の `TestActionIDDoc` が操作の表と照合し、ずれると、直すファイルの名前と正しい表を出力するので、その表で置き換える。
 
 ## コード断片の出典
 
@@ -754,7 +766,8 @@ HTML のコメントの中と、リンクの文字とリンク先は検査する
 この範囲に足した Markdown は、一覧に書き足さなくても検査の対象になる。
 
 検査しない文書は、`cmd/docslint/main.go` の変数 `excluded` に、理由のコメントを付けて並べる。
-`excluded` に並べた文書が無くなるか、名前が変わると、`make docs-lint` は失敗する。
+ディレクトリを並べると、その下の文書をすべて検査しない。
+`excluded` に並べた文書かディレクトリが無くなるか、名前が変わると、`make docs-lint` は失敗する。
 `go run ./cmd/docslint <ファイル>...` は、`excluded` の文書を含めて、指定した文書だけを検査する。
 
 違反を直す代わりに、文書を `excluded` に足さない。

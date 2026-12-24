@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"math"
+	"os"
 	"regexp"
 	"runtime"
 	"slices"
@@ -296,8 +297,8 @@ func TestMarkdownHeadings(t *testing.T) {
 
 // usageSections は、docs/usage.md の節（見出しから次の見出しの手前まで。小見出しの節を含まない）を返す。
 func usageSections() []string {
-	lines := strings.Split(docs.Usage, "\n")
-	hs := docs.Headings(docs.Usage)
+	lines := strings.Split(docs.Usage(), "\n")
+	hs := docs.Headings(docs.Usage())
 	out := make([]string, len(hs))
 	for i, h := range hs {
 		end := len(lines)
@@ -403,7 +404,7 @@ func TestFormatMarkdownUsage(t *testing.T) {
 //
 // req: FR-458
 func TestFormatMarkdownUsageStackedTable(t *testing.T) {
-	section, ok := docs.Section(docs.Usage, "配色")
+	section, ok := docs.Section(docs.Usage(), "配色")
 	if !ok {
 		t.Fatal("「配色」の節が無い")
 	}
@@ -427,8 +428,8 @@ func TestFormatMarkdownUsageStackedTable(t *testing.T) {
 //
 // req: FR-458
 func TestFormatMarkdownUsageLinks(t *testing.T) {
-	v := FormatMarkdown(docs.Usage, 78)
-	if got, want := len(v.Headings), len(docs.Headings(docs.Usage)); got != want {
+	v := FormatMarkdown(docs.Usage(), 78)
+	if got, want := len(v.Headings), len(docs.Headings(docs.Usage())); got != want {
 		t.Errorf("見出し = %d 個, want %d", got, want)
 	}
 	n := 0
@@ -450,6 +451,40 @@ func TestFormatMarkdownUsageLinks(t *testing.T) {
 	}
 	if n < 200 {
 		t.Errorf("見出しへのリンクが %d 個しか無い", n)
+	}
+}
+
+// 使い方の文書の目次（docs/usage.md）のリンクは、どれも、リンクの文字と同じ見出しに当たる。
+// アンカーの無いリンクは、ファイルの最初の見出しに当たる。目次の項目の過不足は、docs の TestUsageFiles が確かめる。
+func TestUsageIndexAnchors(t *testing.T) {
+	index, err := os.ReadFile("../../docs/usage.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	views := map[string]*MarkdownView{}
+	n := 0
+	for _, m := range regexp.MustCompile(`(?m)^ *- \[(.+)\]\((usage/[^)#]+)(?:#([^)]*))?\)$`).FindAllStringSubmatch(string(index), -1) {
+		n++
+		title, file, fragment := strings.ReplaceAll(m[1], "`", ""), m[2], m[3]
+		v := views[file]
+		if v == nil {
+			data, err := os.ReadFile("../../docs/" + file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v = FormatMarkdown(string(data), 78)
+			views[file] = v
+		}
+		h, ok := v.Headings[0], true
+		if fragment != "" {
+			h, ok = v.Heading(fragment)
+		}
+		if !ok || h.Text != title {
+			t.Errorf("目次の「%s」のリンク %s#%s の見出し = %q, %v", title, file, fragment, h.Text, ok)
+		}
+	}
+	if n == 0 {
+		t.Error("目次にリンクが無い")
 	}
 }
 
@@ -611,14 +646,14 @@ func BenchmarkFormatMarkdown(b *testing.B) {
 		return slices.MaxFunc(texts, func(x, y string) int { return len(x) - len(y) })
 	}
 	var chapters []string
-	for _, h := range docs.Headings(docs.Usage) {
+	for _, h := range docs.Headings(docs.Usage()) {
 		if h.Level == 2 {
-			s, _ := docs.Section(docs.Usage, h.Title)
+			s, _ := docs.Section(docs.Usage(), h.Title)
 			chapters = append(chapters, s)
 		}
 	}
 	for _, bc := range []struct{ name, text string }{
-		{"節", longest(usageSections())}, {"2段目の節", longest(chapters)}, {"全体", docs.Usage},
+		{"節", longest(usageSections())}, {"2段目の節", longest(chapters)}, {"全体", docs.Usage()},
 	} {
 		title, _, _ := strings.Cut(bc.text, "\n")
 		b.Logf("%s: %s（%d 行、%d バイト）", bc.name, title, strings.Count(bc.text, "\n")+1, len(bc.text))

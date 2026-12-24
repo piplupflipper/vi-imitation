@@ -19,7 +19,7 @@
 | 詳細設計 | コードと doc コメント（`go doc ./internal/buffer` など） |
 | 要件 ID をコードに書く注釈（`req:`） | [`docs/basic-design/09-requirements-trace.md`](docs/basic-design/09-requirements-trace.md) |
 | 要件ごとの実装とテストの有無 | [`docs/progress.md`](docs/progress.md) |
-| 設定、キー、Ex コマンド、標準の拡張機能の使い方 | [`docs/usage.md`](docs/usage.md) |
+| 設定、キー、Ex コマンド、標準の拡張機能の使い方 | [`docs/usage.md`](docs/usage.md)（目次）と [`docs/usage/`](docs/usage/) |
 | 拡張機能の作り方 | [`docs/agent/extensions.md`](docs/agent/extensions.md) |
 | Vim と違う動作のうち、直さないと決めたもの | [`docs/vim-differences.md`](docs/vim-differences.md) |
 | 動かないときと画面が崩れるときの調べ方 | [`docs/debugging.md`](docs/debugging.md) |
@@ -44,11 +44,11 @@
 | `req:` の注釈、注釈のあるファイルの行数、要件の表の文 | `make progress` |
 | 設定、操作、Ex コマンド、拡張機能 API | `make docs` |
 | 操作（`internal/input` の `Actions`） | `go test ./internal/input -run TestActionIDDoc` |
-| `docs/usage.md` の見出しと説明の文 | `go test ./docs ./internal/editor ./internal/ui` |
+| 使い方の文書（`docs/usage/` と、目次の `docs/usage.md`）の見出しと説明の文 | `go test ./docs ./internal/editor ./internal/ui` |
 | 文書（`docs/`、`.claude/skills/`、ルートの Markdown）の文章 | `make docs-lint` |
 
 `make progress` か `make docs` を実行しないと、生成した内容が古いままになり、`make check` が失敗する。
-`TestActionIDDoc` は、`docs/usage.md` の「操作の ID の一覧」の表がコードと違うと失敗し、置き換える表を出力する。
+`TestActionIDDoc` は、`docs/usage/` の「操作の ID の一覧」の表がコードと違うと失敗し、直すファイルの名前と、置き換える表を出力する。
 
 `make check` が実行する検査は、[`Makefile`](Makefile) の `check` ターゲットが定める。
 CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）は、`make check` の後に `make build-check`、`make footprint-check`、`make dist-check`、`make dist-smoke` も実行する。

@@ -198,7 +198,7 @@ func TestLineNumberOption(t *testing.T) {
 
 // 利用者向けの文書（docs/usage.md）の設定の名前の一覧に、表のすべての項目がある。
 func TestOptionNamesInUsage(t *testing.T) {
-	_, list, ok := strings.Cut(docs.Usage, "\n### 設定の名前の一覧\n")
+	_, list, ok := strings.Cut(docs.Usage(), "\n### 設定の名前の一覧\n")
 	if !ok {
 		t.Fatal("docs/usage.md に「設定の名前の一覧」の節が無い")
 	}

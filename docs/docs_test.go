@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -24,12 +25,15 @@ func TestTopicsCoverFiles(t *testing.T) {
 			t.Errorf("話題 %s のファイル %s が無い", tp.Name, tp.File)
 		}
 		delete(files, tp.File)
-		data, err := os.ReadFile(tp.File)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := strip(string(data)); tp.Text != want || strings.Contains(tp.Text, "<!-- generated:") {
-			t.Errorf("話題 %s の中身がファイルと違う", tp.Name)
+		// usage の中身は、目次の usage.md でなく、分けたファイルをつないだものである（TestUsageFiles）。
+		if tp.File != "usage.md" {
+			data, err := os.ReadFile(tp.File)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := strip(string(data)); tp.Text != want || strings.Contains(tp.Text, "<!-- generated:") {
+				t.Errorf("話題 %s の中身がファイルと違う", tp.Name)
+			}
 		}
 		if tp.Summary == "" {
 			t.Errorf("話題 %s に説明が無い", tp.Name)
@@ -42,7 +46,7 @@ func TestTopicsCoverFiles(t *testing.T) {
 		t.Errorf("%s が話題に無い", f)
 	}
 	// usage.md の --docs の節は、話題の名前を並べる。話題を足したら、そこにも書く。
-	sec, ok := Section(Usage, "本体に埋め込んだ文書（--docs）")
+	sec, ok := Section(Usage(), "本体に埋め込んだ文書（--docs）")
 	if !ok {
 		t.Fatal("usage.md に --docs の節が無い")
 	}
@@ -53,6 +57,74 @@ func TestTopicsCoverFiles(t *testing.T) {
 	}
 	if _, ok := LookupTopic("nope"); ok {
 		t.Error("知らない話題が見つかった")
+	}
+}
+
+// 使い方の文書は、目次（usage.md）の順に、usage/ のファイルを空行を 1 つずつ挟んでつないだものである。
+// 目次には、文書の 3 段目までの見出しが、文書の順に、見出しのあるファイルへのリンクで全部ある。
+// ファイルを足すか、見出しを変えて、目次を直し忘れると落ちる。
+func TestUsageFiles(t *testing.T) {
+	index, err := os.ReadFile("usage.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 目次の項目は「  - [見出し](usage/ファイル#アンカー)」の形で、字下げが見出しの段を表す。
+	// アンカーは、internal/ui の TestUsageIndexAnchors が確かめる。
+	item := regexp.MustCompile(`(?m)^( *)- \[(.+)\]\((usage/[^)#]+\.md)(?:#[^)]*)?\)$`)
+	var files, listed []string
+	for _, m := range item.FindAllStringSubmatch(string(index), -1) {
+		if len(files) == 0 || files[len(files)-1] != m[3] {
+			files = append(files, m[3])
+		}
+		listed = append(listed, m[3]+m[1]+" "+m[2])
+	}
+	want, err := filepath.Glob("usage/*.md")
+	if err != nil || len(want) == 0 {
+		t.Fatalf("usage/ のファイルが無い: %v", err)
+	}
+	if !slices.Equal(files, want) {
+		t.Fatalf("目次のファイルの順 = %q, want %q", files, want)
+	}
+
+	var texts, headings []string
+	for i, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		texts = append(texts, text)
+		// ファイルは見出しで始まり、改行 1 つで終わる。つなぐときに、間の空行が 1 つになる。
+		hs := Headings(text)
+		if len(hs) == 0 || hs[0].Line != 0 || hs[0].Level > 3 || (hs[0].Level == 1) != (i == 0) {
+			t.Errorf("%s が、## か ### の見出し（最初のファイルは #）で始まらない", file)
+		}
+		if !strings.HasSuffix(text, "\n") || strings.HasSuffix(text, "\n\n") {
+			t.Errorf("%s が、改行 1 つで終わらない", file)
+		}
+		for _, h := range hs {
+			switch {
+			case h.Level <= 2:
+				headings = append(headings, file+" "+h.Title)
+			case h.Level == 3:
+				headings = append(headings, file+"   "+h.Title)
+			}
+		}
+	}
+	if Usage() != strings.Join(texts, "\n") {
+		t.Error("埋め込んだ使い方の文書が、目次の順のファイルをつないだものと違う")
+	}
+	for i := range max(len(listed), len(headings)) {
+		var got, want string
+		if i < len(listed) {
+			got = listed[i]
+		}
+		if i < len(headings) {
+			want = headings[i]
+		}
+		if got != want {
+			t.Fatalf("目次の %d 番目の項目 = %q, want %q", i+1, got, want)
+		}
 	}
 }
 

@@ -10,7 +10,7 @@
 | 要件定義 | [`requirements.md`](requirements.md)（目次）、[`requirements/`](requirements/) | エディタが満たす機能要件と非機能要件、用語、対象の範囲、決定事項 | 手書き。要件の表の文を変えたら `make progress` を実行 |
 | 基本設計 | [`basic-design.md`](basic-design.md)（目次）、[`basic-design/`](basic-design/) | 要件を満たすための構成。プロセス、パッケージ、プロセスの間でやり取りするデータ | 手書き |
 | 進捗 | [`progress.md`](progress.md) | 要件ごとの、実装とテストの注釈の有無と位置 | 全体を `make progress` で生成 |
-| 使い方 | [`usage.md`](usage.md) | 設定、キー、Ex コマンド、標準の拡張機能の使い方。本体に埋め込む `:help` の文書 | 手書き。「操作の ID の一覧」の表は `TestActionIDDoc` が出力する表で置き換え |
+| 使い方 | [`usage.md`](usage.md)（目次）、[`usage/`](usage/) | 設定、キー、Ex コマンド、標準の拡張機能の使い方。`usage/` のファイルをつないだものが、本体に埋め込む `:help` の文書 | 手書き。見出しを変えるかファイルを足したら目次も変更。「操作の ID の一覧」の表は `TestActionIDDoc` が出力する表で置き換え |
 | Vim との違い | [`vim-differences.md`](vim-differences.md) | Vim 9.1 との食い違いのうち、直さないと決めたものの一覧 | 手書き |
 | デバッグ | [`debugging.md`](debugging.md) | 動かないときと画面が崩れるときに、利用者が調べる手順。本体に埋め込む文書 | 手書き |
 | 開発の手引き | [`development.md`](development.md) | 開発に必要なもの、`make` のターゲット、ディレクトリ構成 | 手書き |
@@ -25,7 +25,8 @@
 `make check` は、`make progress-check` と `make docs-check` で、生成した内容がコードと要件の表に一致するかを検査する。
 `make check` に含まれる `make docs-lint` は、文章の規約が禁止する語と、行番号の参照を検出する（対象の文書は、[`writing-conventions.md`](conventions/writing-conventions.md) の「文章の検査」）。
 
-`usage.md`、`debugging.md`、`agent/` の文書は、`vi-imitation --docs <話題>` でも読める。
+`usage/`、`debugging.md`、`agent/` の文書は、`vi-imitation --docs <話題>` でも読める。
+`usage/` のファイルは、つないだ 1 つの文書を、話題 `usage` で出す。
 見出しを変えるときに合わせる箇所は、[`writing-conventions.md`](conventions/writing-conventions.md) の「見出しと印」にある。
 
 詳細設計の文書は無く、コードと doc コメントが詳細設計を兼ねる。
@@ -36,7 +37,7 @@
 エディタを使うときは、次の順に読む。
 
 1. リポジトリの [`README.md`](../README.md) で、ビルドと起動の方法を確かめる
-2. [`usage.md`](usage.md) で、設定の書き方と、使う拡張機能の節を読む
+2. [`usage.md`](usage.md) の目次から、設定の書き方と、使う拡張機能の節を開く
 3. Vim と違う動作に気付いたら [`vim-differences.md`](vim-differences.md)、動かないときは [`debugging.md`](debugging.md) を読む
 
 エディタの構成を初めて調べるときは、次の順に読む。
