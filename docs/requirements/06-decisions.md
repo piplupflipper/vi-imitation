@@ -141,7 +141,7 @@ lazygit のような外部の TUI のプログラムは、端末多重化ソフ�
 `runInTerminal` は作らない。
 行末の変数の値と REPL の補完は、第 2 弾に含める（#399）。
 
-go-udiff のライセンスの文面は、`LICENSE-BSD`（BSD-3-Clause。Go の作者）と `LICENSE-MIT`（MIT。go-udiff の作者）の 2 つである。
+go-udiff のライセンスの文面は、`LICENSE-BSD`（Go の作者の BSD-3-Clause）と `LICENSE-MIT`（go-udiff の作者の MIT）の 2 つである。
 GitHub の判定は BSD-3-Clause である。
 2026-11-18 に GitHub API と proxy.golang.org で調べたところ、最新は v0.4.2（2026-11-15）で、依存は無かった。
 配布物には、2 つのライセンスの文面を含める。
