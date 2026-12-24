@@ -254,7 +254,8 @@ func (e *Editor) marginsFor(st *command.State) ui.Margins {
 
 // lineWrap は、長い行を折り返して描くかを、エディタ全体の設定の今の値（lineWrap.enabled）から返す（FR-156）。
 // 描くたびと、gj と gk で見た目の行を数えるたびに読むので、:set wrap などで値を変えたときに呼ぶ処理は無い（基本設計 7.3）。
-// 使うのは、client の画面のバッファの表示領域（bufferFrame）と、ポップアップのプレビューの中身（floatFrame）と、screenLines である。
+// 使うのは、client の画面のバッファの表示領域（bufferFrame）と、ポップアップのプレビューの中身（floatFrame）と、
+// 書き足すテキストと入力の行の組の出力（syncConsoleWrap。FR-503）と、screenLines である。
 // ホバーとヘルプのポップアップは、窓の幅で折り返してからバッファにする（今のまま）ので、ここを読まない。
 // 拡張機能が中央に出したテキストのポップアップ（floatState.wrap）は、設定に依らずに折り返す。
 func (e *Editor) lineWrap() bool {
@@ -304,7 +305,8 @@ func onScreen(st *command.State) bool {
 
 // screenLines は、行を折り返して描くときの見た目の行の数え方（command.State.ScreenLines。gj と gk、ページ単位のスクロール）を、
 // その State の表示領域（State.Viewport）を描く描画の部品につなぐ口である（FR-157）。
-// client の画面のバッファ（viewport）と、ポップアップのプレビューの中身（previewViewport）は、設定（lineWrap.enabled）が true なら折り返して数える。
+// client の画面のバッファ（viewport）と、ポップアップのプレビューの中身（previewViewport）と、書き足すテキストと入力の行の組の出力
+// （consoleOutViewport。FR-503）は、設定（lineWrap.enabled）が true なら折り返して数える。
 // ポップアップの中のバッファ（floatViewport）は、折り返して描くもの（floatState.wrap）だけを、設定に依らずに折り返して数える。
 // 表示領域の幅は、その描画の部品の直前の描画の本文の幅で、まだ描いていない（幅が 0）なら折り返さないとして数える。
 //
@@ -320,7 +322,7 @@ type screenLines struct {
 
 // lines は、折り返して数えるなら、その数え方を ok を true にして返す。
 //
-// req: FR-161
+// req: FR-161, FR-503
 func (s screenLines) lines() (l ui.WrapLines, ok bool) {
 	fv, inFloat := s.st.Viewport.(floatViewport)
 	if inFloat && !fv.f.wrap || !inFloat && !s.e.lineWrap() {
@@ -333,6 +335,8 @@ func (s screenLines) lines() (l ui.WrapLines, ok bool) {
 	case viewport:
 		r = v.r
 	case previewViewport:
+		r = v.sub()
+	case consoleOutViewport:
 		r = v.sub()
 	}
 	if r == nil || r.TextWidth() <= 0 {
@@ -471,6 +475,11 @@ func (e *Editor) render() {
 		e.syncIncSearch()
 		e.renderView()
 		e.renderComponents()
+		if e.settleConsoleTails() {
+			// 窓が低くなるか狭くなって、追従しているカーソルと末尾が同時に入らなかった（consolewrap.go）。末尾へ移して描き直す。
+			e.renderView()
+			e.renderComponents()
+		}
 	})
 	e.syncDiffScroll()
 	e.notifyWindows()

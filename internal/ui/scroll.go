@@ -93,6 +93,7 @@ func (r *Renderer) SetScrollHeld(top, skip, line int) {
 		r.valid = topKey{}
 		return
 	}
+	r.smoothAt.line = line
 	if r.valid.ok {
 		r.valid.line = line
 	}
@@ -121,8 +122,15 @@ func (r *Renderer) Botline() int { return r.bot }
 // スクロールせず、カーソルが折り返さない塊（FR-388）の行にあれば、その塊の横の位置だけを同じ規則で動かす（followBlock。FR-389）。
 // カーソルが閉じた範囲にあるときは、横の位置を動かさない（Neovim 0.12.5 と同じ。fold.go）。
 //
+// 見た目の行の単位で送る表示領域（Frame.SmoothScroll）は、別の規則（scrollSmooth）で決める。
+//
 // req: FR-174
 func (r *Renderer) scroll(text Text, cur cursorPlace) {
+	if r.smooth {
+		r.scrollSmooth(text, cur)
+		return
+	}
+	r.smoothAt = smoothKey{}
 	v := r.scrollView(text, r.textRows())
 	at := r.folds.Index(cur.line)
 	if k := r.topKeyOf(text, r.folds.Head(cur.line)); r.valid == k {

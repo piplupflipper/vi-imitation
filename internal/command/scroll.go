@@ -91,6 +91,14 @@ func (s *State) scrollView() (v scroll.View, ok bool) {
 		Skip:   max(vp.Skip(), 0),
 	}
 	cur := s.viewCursor()
+	if s.smoothScroll() {
+		v.Smooth = true
+		if s.ScreenLines.BreakWidth() == 0 {
+			v.Marker = 3
+		}
+		v.KeepVisible(cur, s.cursorRow(), s.cursorX(), 0)
+		return v, true
+	}
 	if bot, _ := v.Botline(); cur < v.Top || (cur >= bot && cur != v.Top) {
 		if w := v.Width; w > 0 && s.ScreenLines.BreakWidth() == 0 {
 			// 印の列と行番号の列の幅は分からないので、"<<<" が本文に重なるとして数える（描画は、その幅を引いて数え直す）。
@@ -175,6 +183,7 @@ func (s *State) cursorToLine(l int) {
 //   - 余白があってバッファの端で表示領域が動かなければ、カーソルを送る向きへ 1 行動かす
 //   - カーソルの列は、j と k と同じく望みの列で決め、望みの列は変えない
 //   - バッファの端で動けなくても失敗しない（Vim と同じ）
+//   - 見た目の行の単位で送る表示領域（smoothScroll）では、見た目の行で数える（scrollRows）
 //
 // req: FR-173, FR-174, FR-465
 func actScrollLine(down bool) actionFunc {
@@ -182,6 +191,10 @@ func actScrollLine(down bool) actionFunc {
 		v, ok := s.scrollView()
 		if !ok {
 			return failf("no viewport")
+		}
+		if v.Smooth {
+			s.scrollRows(v, down, max(cmd.Count, 1))
+			return nil
 		}
 		at := s.viewCursor()
 		if cur := v.ScrollRedraw(down, max(cmd.Count, 1), at, false); cur != at {
@@ -293,7 +306,7 @@ func (s *State) pageScroll(forward bool, count int, half bool) error {
 			cur = max(cur, 0)
 		}
 	}
-	if v.Margin > 0 {
+	if v.Margin > 0 && !v.Smooth {
 		cur = v.CursorCorrect(cur)
 	}
 	if !moved && at.Byte == prev.Byte && cur == start {
@@ -301,6 +314,18 @@ func (s *State) pageScroll(forward bool, count int, half bool) error {
 	}
 	// 列は望みの列で決める（Neovim の beginline(BL_SOL | BL_FIX) の 'nostartofline'）。
 	s.cursorToLine(s.viewLine(cur))
+	if v.Smooth {
+		s.cursorInView(&v)
+		if !forward {
+			// 上へ送った窓は、利用者の指した所なので、末尾を見せるために引き戻させない（TakeViewMoved）。
+			s.viewMoved = true
+			if prev.Less(s.cursor) {
+				// 余白の分だけ戻すと、カーソルが送る前より下へ動く。窓の中にはあるので、送る前の位置のままにする。
+				s.cursor, s.want = prev, prevWant
+				s.followCursor()
+			}
+		}
+	}
 	s.setView(v, v.Margin > 0)
 	return nil
 }
@@ -452,6 +477,19 @@ func actScrollCursor(kind scrollCursorKind, firstNonBlank bool) actionFunc {
 			s.updateWant()
 		}
 		cur := s.viewCursor()
+		if v.Smooth {
+			// 見た目の行の単位で送る表示領域では、カーソルの見た目の行を置く（smoothscroll.go）。
+			switch kind {
+			case scrollCursorTop:
+				v.PlaceTop(cur, s.cursorRow())
+			case scrollCursorCenter:
+				v.Place(cur, s.cursorRow(), v.Height/2)
+			case scrollCursorBottom:
+				v.PlaceBottom(cur, s.cursorRow())
+			}
+			s.setView(v, true)
+			return nil
+		}
 		// oldBot は、Neovim が描く前に持っている w_botline に当たる行である。zt と zz は w_botline を数え直さないので、
 		// 動かす前の表示領域のものになる。zb は、最初の行を変えたときだけ、カーソルの行の次の行にする（scroll_cursor_bot の set_topbot）。
 		oldBot, _ := v.Botline()

@@ -100,6 +100,10 @@ func (s *State) moveMotion(cmd editcmd.Command) error {
 	s.want = res.Want
 	if s.mode.visual() {
 		s.cursor = s.visualCursor()
+	} else if cmd.Target.Ref.Builtin() && cmd.Target.Ref.ID == "file-end" && s.cursor.Line == s.lastLine() && s.smoothScroll() {
+		// 末尾へ書き足される表示領域では、最後の行に着いた G は、行の最初の空白でない文字でなく行末へ移り、末尾への追従に戻す（FR-503）。
+		// ビジュアルモードでは、選ぶ範囲を行末まで広げないために、ふつうの G のままにする。
+		s.CursorToTail()
 	}
 	return nil
 }
