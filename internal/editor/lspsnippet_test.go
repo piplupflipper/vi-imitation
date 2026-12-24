@@ -42,12 +42,20 @@ var lspSnipCands = []lspSnipCand{
 	{label: "sn_open", body: "${1:x"},
 	{label: "sn_huge", body: hugeSnippet()},
 	{label: `"sn_ key"`, body: `"sn_ key": $1,`},
-	{label: "sn_around", body: "${1:foo}($2)", edits: func(line, start, end int) []ext.Edit {
-		at := func(b int) ext.Range {
-			return ext.Range{Start: ext.Position{Line: line, Byte: b}, End: ext.Position{Line: line, Byte: b}}
-		}
-		return []ext.Edit{{Range: at(end), Text: ";"}, {Range: at(start), Text: "&"}, {Text: "import w\n"}}
-	}},
+	{label: "sn_around", body: "${1:foo}($2)", edits: aroundEdits},
+	{label: "sn_plain", body: "ab", edits: aroundEdits},
+	{label: "sn_final", body: "foo($1)$0", edits: aroundEdits},
+	// vscode-css-language-server 4.10.0 が、SCSS の @mixin foo($a, $b) に返す本文の形である。
+	{label: "sn_mixin", body: "foo(${1:$a}, ${2:$b})"},
+	{label: "sn_named", body: "$x[$1] ${y:z}"},
+}
+
+// aroundEdits は、置き換える範囲のすぐ前へ &、すぐ後ろへ ;、ファイルの先頭へ import の行を入れる追加の編集である。
+func aroundEdits(line, start, end int) []ext.Edit {
+	at := func(b int) ext.Range {
+		return ext.Range{Start: ext.Position{Line: line, Byte: b}, End: ext.Position{Line: line, Byte: b}}
+	}
+	return []ext.Edit{{Range: at(end), Text: ";"}, {Range: at(start), Text: "&"}, {Text: "import w\n"}}
 }
 
 // hugeSnippet は、1 段ごとに写しが 2 倍になり、展開の上限を超える本文である。
@@ -151,6 +159,38 @@ func TestLSPSnippetEditsAround(t *testing.T) {
 		sessionStep{"<S-Tab>", "import w\nx &[a](b);"},
 		sessionStep{"<Tab><Tab>.", "import w\nx &a(b).|;"},
 	)
+	// 本文の終わりにある入力位置は、すぐ後ろに入った文字の前に残る。
+	h = startInsertComplete(t, "\n", Config{})
+	h.keys("ix ")
+	h.acceptSnip("sn_plain", "")
+	h.steps(sessionStep{"", "import w\nx &ab|;"}, sessionStep{"c", "import w\nx &abc|;"})
+	h = startInsertComplete(t, "\n", Config{})
+	h.keys("ix ")
+	h.acceptSnip("sn_final", "")
+	h.steps(sessionStep{"", "import w\nx &foo(|);"}, sessionStep{"1<Tab>c", "import w\nx &foo(1)c|;"})
+}
+
+// 言語サーバーの本文の、知らない名前の変数は、名前を入れる。入力位置の既定の文字列の中では入力位置を増やさず、外では、番号のある入力位置の
+// 後に移る入力位置にする。
+//
+// req: FR-496
+func TestLSPSnippetVariables(t *testing.T) {
+	h := startInsertComplete(t, "\n", Config{})
+	h.keys("i")
+	h.acceptSnip("sn_mixin", "")
+	h.steps(
+		sessionStep{"", "foo([a], b)"},
+		sessionStep{"<Tab>", "foo(a, [b])"},
+		sessionStep{"2<Tab>;", "foo(a, 2);|"},
+	)
+	h.keys("<Esc>o")
+	h.acceptSnip("sn_named", "")
+	h.steps(
+		sessionStep{"", "foo(a, 2);\nx[|] z"},
+		sessionStep{"<Tab>", "foo(a, 2);\n[x][] z"},
+		sessionStep{"<Tab>", "foo(a, 2);\nx[] [z]"},
+		sessionStep{"<Tab>.", "foo(a, 2);\nx[] z.|"},
+	)
 }
 
 // 置き換える範囲は、空白と、カーソルの後ろの文字を含んでよい（vscode-json-language-server のキーは、引用符から引用符までである）。
@@ -234,6 +274,12 @@ func TestLSPSnippetUnreadable(t *testing.T) {
 		}
 		if got := h.regOf('a').Text; got != "i"+name+"!\x1b" {
 			t.Errorf("%s: 記録 = %q", name, got)
+		}
+		// 次のキーで消えた後も、:messages で読める。
+		h.keys(":messages<CR>")
+		h.settle()
+		if got := h.message(); !strings.Contains(got, reason) {
+			t.Errorf("%s: :messages = %q, want %q", name, got, reason)
 		}
 	}
 }

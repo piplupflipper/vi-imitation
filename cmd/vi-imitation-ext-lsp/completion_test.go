@@ -473,6 +473,15 @@ func TestResolveDocumentation(t *testing.T) {
 			"", `{"kind": "markdown", "value": "a\n\n![Baseline icon](data:image/svg+xml;base64,PHN2+/==) _Widely available_\n\n![x](https://example.com/x.png)"}`,
 			"a\n\n_Widely available_\n\n![x](https://example.com/x.png)", ext.PopupMarkdown,
 		},
+		// 画像でない ![ から後ろの段落と、閉じていない ( から後ろの文を消さない。
+		{
+			"", "{\"kind\": \"markdown\", \"value\": \"`![` は画像の始まり。\\n\\n長い説明\\n\\n![Baseline icon](data:image/svg+xml;base64,AA) _Widely_\"}",
+			"`![` は画像の始まり。\n\n長い説明\n\n_Widely_", ext.PopupMarkdown,
+		},
+		{
+			"", `{"kind": "markdown", "value": "![x](data:abc \n\n 閉じていない。\n続く文 (補足) 残り"}`,
+			"![x](data:abc \n\n 閉じていない。\n続く文 (補足) 残り", ext.PopupMarkdown,
+		},
 	} {
 		text, format := resolveDocumentation("python", tc.detail, json.RawMessage(tc.doc))
 		if text != tc.want || format != tc.format {

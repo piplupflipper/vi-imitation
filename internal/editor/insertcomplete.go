@@ -588,11 +588,10 @@ func (e *Editor) acceptInsertCompletion(ic *insertCompletion, bs *bufferState) {
 	item := ans.items[p.Item.Index]
 	plan := acceptPlan{ans: ans, item: item, pick: p}
 	if item.Snippet {
-		body, err := snippet.Parse(item.Insert())
+		body, err := snippet.ParseServer(item.Insert())
 		if err != nil {
 			bs.state.SubstituteKey(nil, nil)
 			ic.dropResolves()
-			ic.comp.Seen(p.Text, p.At)
 			e.message = warnMessage("候補のスニペットを読めないので、候補を入れなかった: " + err.Error())
 			e.noteMessage(e.message)
 			return

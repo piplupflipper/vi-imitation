@@ -14,6 +14,7 @@
 //
 // 数字、文字、_、{ のどれも続かない $ は、ただの文字である（Markdown の $$ など）。
 // 変数（$TM_FILENAME、${NAME:既定}）と変換（${1/正規表現/置き換え/}）は扱わず、ErrUnsupported を返す。
+// ただし、言語サーバーの候補の本文（ParseServer）では、知らない名前の変数を、名前を入れて読む（ParseServer の doc）。
 //
 // 基本設計 2 章の土台の層にあり、このリポジトリの他のパッケージを import しない。
 package snippet
@@ -40,7 +41,29 @@ const (
 	maxNodes = 1 << 16
 	// maxDigits は、入力位置の番号の桁の数の上限である。
 	maxDigits = 9
+	// firstVariable は、知らない名前の変数の入力位置（ParseServer）に、現れた順に振る番号の最初である。
+	// 本文に書ける番号（maxDigits 桁まで）のどれよりも大きいので、番号のある入力位置の後に並ぶ。
+	firstVariable = 1_000_000_000
 )
+
+// knownVariables は、値の決まった変数の名前である。2026-12-24 に、microsoft/vscode の
+// src/vs/editor/contrib/snippet/common/snippetVariableNames.ts の KnownSnippetVariableNames
+// （コミット dd131e0a25ea0aba8eff7aeb305bde323beeed40）から写した。LSP 3.17 の「Snippet Syntax」と VS Code の文書が挙げる名前は、
+// すべてこの表に入っている。
+var knownVariables = func() map[string]bool {
+	m := map[string]bool{}
+	for _, n := range strings.Fields(`
+		TM_SELECTED_TEXT TM_CURRENT_LINE TM_CURRENT_WORD TM_LINE_INDEX TM_LINE_NUMBER TM_FILENAME TM_FILENAME_BASE
+		TM_DIRECTORY TM_DIRECTORY_BASE TM_FILEPATH
+		CURRENT_YEAR CURRENT_YEAR_SHORT CURRENT_MONTH CURRENT_DATE CURRENT_HOUR CURRENT_MINUTE CURRENT_SECOND CURRENT_MILLISECOND
+		CURRENT_DAY_NAME CURRENT_DAY_NAME_SHORT CURRENT_MONTH_NAME CURRENT_MONTH_NAME_SHORT CURRENT_SECONDS_UNIX
+		CURRENT_MILLISECONDS_UNIX CURRENT_TIMEZONE_OFFSET CURRENT_TIMEZONE_NAME
+		SELECTION CLIPBOARD CURSOR_INDEX CURSOR_NUMBER RELATIVE_FILEPATH WORKSPACE_NAME WORKSPACE_FOLDER
+		BLOCK_COMMENT_START BLOCK_COMMENT_END LINE_COMMENT RANDOM RANDOM_HEX UUID`) {
+		m[n] = true
+	}
+	return m
+}()
 
 // Snippet は、読んだ本文である。読んだ後は変わらない。
 type Snippet struct {
@@ -62,10 +85,35 @@ type node struct {
 //
 // req: FR-494
 func Parse(body string) (*Snippet, error) {
-	p := &parser{src: normalize(body), sn: &Snippet{defaults: map[int][]node{}}}
+	return (&parser{src: normalize(body), sn: &Snippet{defaults: map[int][]node{}}}).parse()
+}
+
+// ParseServer は、Parse と同じく本文を読むが、知らない名前（knownVariables に無い名前）の変数を、LSP 3.17 の「Snippet Syntax」のとおり、
+// 名前を入れて読む。言語サーバーの候補の本文に使う（FR-496）。vscode-css-language-server は、SCSS の引数のある mixin と関数の候補に、
+// 引数の名前の $ をエスケープせずに foo(${1:$a}, ${2:$b}) を返す。
+//
+//   - 入力位置の既定の文字列の中にあるものは、名前（$a なら a）を文字として入れるだけで、入力位置にしない
+//   - 入力位置の外にあるものは、名前を既定の文字列にした入力位置にする。番号のある入力位置の後、$0 の前に、現れた順に移る。
+//     同じ名前の 2 か所目以降は、同じ番号の 2 か所目以降と同じく、文字だけを入れる
+//   - ${a:既定} は、名前でなく既定の文字列を使う
+//
+// 値の決まった変数と、変換（${a/正規表現/置き換え/} を含む）は、Parse と同じく ErrUnsupported である。
+//
+// req: FR-496
+func ParseServer(body string) (*Snippet, error) {
+	return (&parser{src: normalize(body), sn: &Snippet{defaults: map[int][]node{}}, variables: map[string]int{}}).parse()
+}
+
+// parse は、本文の全体を読み、展開の大きさを確かめる。
+func (p *parser) parse() (*Snippet, error) {
 	nodes, err := p.sequence(0)
 	if err != nil {
 		return nil, err
+	}
+	for name, num := range p.variables {
+		if _, ok := p.sn.defaults[num]; !ok {
+			p.sn.defaults[num] = []node{{text: name}}
+		}
 	}
 	p.sn.nodes = nodes
 	if r := p.sn.render(); r.over {
@@ -92,6 +140,8 @@ type parser struct {
 	src string
 	at  int
 	sn  *Snippet
+	// variables は、入力位置にした変数の名前から番号への対応である。nil なら、知らない名前の変数も扱わない（Parse）。
+	variables map[string]int
 }
 
 // errorAt は、バイトの位置 at の誤りを作る。
@@ -119,6 +169,13 @@ func (p *parser) sequence(depth int) ([]node, error) {
 			flush()
 			return nodes, nil
 		case c == '$':
+			if ns, ok, err := p.variable(depth); err != nil {
+				return nil, err
+			} else if ok {
+				flush()
+				nodes = append(nodes, ns...)
+				continue
+			}
 			n, ok, err := p.dollar(depth)
 			if err != nil {
 				return nil, err
@@ -137,6 +194,59 @@ func (p *parser) sequence(depth int) ([]node, error) {
 	}
 	flush()
 	return nodes, nil
+}
+
+// variable は、$ で始まる部分が知らない名前の変数なら読む（ParseServer の doc）。変数でないか、扱わない変数なら、読み進めずに ok を偽で返し、
+// dollar に任せる。
+func (p *parser) variable(depth int) (ns []node, ok bool, err error) {
+	start := p.at
+	rest, braced := strings.CutPrefix(p.src[start+1:], "{")
+	if p.variables == nil || rest == "" || !isNameStart(rest[0]) {
+		return nil, false, nil
+	}
+	name := name(rest)
+	if knownVariables[name] {
+		return nil, false, nil
+	}
+	p.at = len(p.src) - len(rest) + len(name)
+	def, hasDefault := []node{{text: name}}, false
+	if braced {
+		if p.at >= len(p.src) {
+			return nil, false, p.errorAt(start, "${ が閉じていない")
+		}
+		switch p.src[p.at] {
+		case '}':
+		case ':':
+			if depth >= maxDepth {
+				return nil, false, p.errorAt(start, "入力位置の入れ子が深すぎる")
+			}
+			p.at++
+			hasDefault = true
+			if def, err = p.sequence(depth + 1); err != nil {
+				return nil, false, err
+			}
+			if p.at >= len(p.src) {
+				return nil, false, p.errorAt(start, "${ が閉じていない")
+			}
+		case '/':
+			return nil, false, p.errorAt(start, "%w（変数の変換）", ErrUnsupported)
+		default:
+			return nil, false, p.errorAt(p.at, "変数の名前の後に }、: のどれも無い")
+		}
+		p.at++ // 閉じの }
+	}
+	if depth > 0 {
+		return def, true, nil
+	}
+	num, seen := p.variables[name]
+	if !seen {
+		num = firstVariable + len(p.variables)
+		p.variables[name] = num
+	}
+	if _, dup := p.sn.defaults[num]; hasDefault && !dup {
+		p.sn.defaults[num] = def
+	}
+	return []node{{stop: true, num: num}}, true, nil
 }
 
 // dollar は、$ で始まる部分を読む。ただの文字の $ なら、読み進めずに ok を偽で返す。
@@ -265,6 +375,7 @@ func name(s string) string {
 // Stop は、展開したテキストの中の 1 つの入力位置である。
 type Stop struct {
 	// Number は、本文に書いた番号である。本文に $0 が無いときに足した最後の入力位置は 0 である。
+	// 知らない名前の変数の入力位置（ParseServer）には、本文に書けるどの番号よりも大きい番号を振る。
 	Number int
 	// Start と End は、既定の文字列の範囲 [Start, End) で、Expansion.Text のバイトの位置である。既定の文字列が無ければ同じ位置である。
 	Start, End int

@@ -823,7 +823,8 @@ func resolveResult(r *request, languageID string, it keptItem, res *lspCompletio
 // dataImage は、中身を data: の URL に埋め込んだ Markdown の画像である。端末には出せず、本体は文字のまま出すので、説明から除く。
 // vscode-html-language-server と vscode-css-language-server は、対応するブラウザーを表す画像（約 1 KB の base64）を多くの説明に入れ、
 // 除かないと、20 行の説明の窓がそれで埋まる（#821）。
-var dataImage = regexp.MustCompile(`!\[[^\]]*\]\(data:[^)]*\) ?`)
+// 画像でない ![ や閉じていない ( から後ろの文を消さないように、名前は改行を、URL は空白と改行をまたがせない。
+var dataImage = regexp.MustCompile(`!\[[^\]\n]*\]\(data:[^)\s]*\) ?`)
 
 // resolveDocumentation は、候補の detail と documentation から説明の本文を作る（基本設計 6.3 の 2/2 の「LSP の拡張機能の側」。FR-432）。
 //
