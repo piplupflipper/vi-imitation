@@ -509,7 +509,7 @@ func TestConsoleWrapSwitcher(t *testing.T) {
 func TestConsoleWrapRandom(t *testing.T) {
 	keys := []string{
 		"gk", "gj", "k", "j", "3gk", "5gj", "<C-u>", "<C-d>", "<C-b>", "<C-f>", "<C-y>", "<C-e>", "4<C-y>", "4<C-e>",
-		"G", "gg", "zt", "zz", "zb", "$", "0", "v", "V", "<Esc>", "g$", "20l", "20h", "12j", "Gkj", "Gk<C-e>j<C-b>", "GG", "G<C-u><C-u>40j", "G30k030j",
+		"G", "gg", "zt", "zz", "zb", "$", "0", "v", "V", "<Esc>", "g$", "20l", "20h", "12j", "Gkj", "Gk<C-e>j<C-b>", "GG", "G<C-u><C-u>40j", "G30k030j", "2<C-u>", "2<C-b>",
 	}
 	texts := []string{
 		"word ", "日本語の文章。", "\t", "\n", strings.Repeat("long ", 60) + "\n", strings.Repeat("長い", 200), "x\ny\nz\n", strings.Repeat("a", 6000),
@@ -575,6 +575,12 @@ func TestConsoleWrapRandom(t *testing.T) {
 				}
 				if after.following() && !after.shown {
 					t.Fatalf("%d %.20q: 追従しているのに末尾が見えない: %+v, 前 %+v", i, op, after, before)
+				}
+				if (strings.HasSuffix(op, "<C-u>") || strings.HasSuffix(op, "<C-b>")) && !strings.Contains(op, "j") {
+					// 上へ送る操作は、出力の先頭でなければ窓を上へ動かし、カーソルを下へ動かさない。
+					if before.cursor.Less(after.cursor) || after.top == before.top && after.skip == before.skip && (before.top > 0 || before.skip > 0) {
+						t.Fatalf("%d %.20q: 上へ動かない: %+v, 前 %+v", i, op, after, before)
+					}
 				}
 				if strings.HasSuffix(op, "G") && !visual() && (!after.following() || after.row != after.rows-1) {
 					t.Fatalf("%d %.20q: 末尾へ戻らない: %+v, 前 %+v", i, op, after, before)

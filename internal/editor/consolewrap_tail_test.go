@@ -191,18 +191,50 @@ func TestConsoleWrapViewOps(t *testing.T) {
 	}
 }
 
-// 窓とほぼ同じ高さの最後の行の先頭から、<C-b> で上へ戻れる（末尾を見せる規則が、戻した窓を引き戻さない）。
+// 最後の行の先頭と末尾のどちらからでも、<C-u> と <C-b>（回数付きを含む）で、出力の先頭まで上へ戻れる。末尾を見せる規則は、
+// 上へ送った窓を引き戻さない。カーソルは、余白があっても、打つ前より下へ動かない。末尾が見えなくなったら、書き足しに追従しない。
 //
 // req: FR-503
 func TestConsoleWrapPageBack(t *testing.T) {
-	for _, rows := range []int{6, 7, 8} {
-		for _, key := range []string{"<C-b>", "<C-u>"} {
-			h := startTailConsole(t, 0, rows)
-			h.keys("0kj")
-			before := h.wrapState()
-			h.keys(key)
-			if w := h.wrapState(); w.top >= before.top || !w.inside {
-				t.Errorf("%d 行の後の %s: %+v, 前 %+v", rows, key, w, before)
+	for _, high := range []int{8, 11} {
+		for _, margin := range []int{0, 3, 5} {
+			for _, rows := range []int{high - 2, high, high + 4} {
+				for _, start := range []string{"0kj", "G"} {
+					for _, key := range []string{"<C-u>", "2<C-u>", "<C-b>", "2<C-b>"} {
+						t.Run(fmt.Sprintf("high=%d,margin=%d,rows=%d,%s%s", high, margin, rows, start, key), func(t *testing.T) {
+							h := startWrapConsole(t, 24, high+7, margin, "")
+							h.appendOutput(numbered(20) + rowsLine(rows))
+							h.keys("<Esc><C-w>w" + start)
+							before := h.wrapState()
+							if before.high != high || before.rows != rows {
+								t.Fatalf("始め: %+v", before)
+							}
+							h.keys(key)
+							first := h.wrapState()
+							if first.top == before.top && first.skip == before.skip || !first.shown && first.following() {
+								t.Fatalf("1 回目: %+v, 前 %+v", first, before)
+							}
+							h.appendOutput("more")
+							if w := h.wrapState(); !first.shown && (w.top != first.top || w.skip != first.skip || w.cursor != first.cursor) {
+								t.Fatalf("書き足した後: %+v, 前 %+v", w, first)
+							}
+							for i := 0; ; i++ {
+								w := h.wrapState()
+								if before.cursor.Less(w.cursor) || !w.inside {
+									t.Fatalf("%d 回目: カーソルが下へ動いた: %+v, 前 %+v", i+1, w, before)
+								}
+								if w.top == 0 && w.skip == 0 {
+									break
+								}
+								if i > 60 {
+									t.Fatalf("先頭まで進まない: %+v", w)
+								}
+								before = w
+								h.keys(key)
+							}
+						})
+					}
+				}
 			}
 		}
 	}

@@ -316,6 +316,15 @@ func (s *State) pageScroll(forward bool, count int, half bool) error {
 	s.cursorToLine(s.viewLine(cur))
 	if v.Smooth {
 		s.cursorInView(&v)
+		if !forward {
+			// 上へ送った窓は、利用者の指した所なので、末尾を見せるために引き戻させない（TakeViewMoved）。
+			s.viewMoved = true
+			if prev.Less(s.cursor) {
+				// 余白の分だけ戻すと、カーソルが送る前より下へ動く。窓の中にはあるので、送る前の位置のままにする。
+				s.cursor, s.want = prev, prevWant
+				s.followCursor()
+			}
+		}
 	}
 	s.setView(v, v.Margin > 0)
 	return nil

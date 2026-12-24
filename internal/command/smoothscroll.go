@@ -79,7 +79,7 @@ func (s *State) cursorToRow(l, k int) {
 func (s *State) CursorToTail() { s.SetCursor(s.lineEnd(s.lastLine())) }
 
 // TakeViewMoved は、最後のキー（ほかの State が受けたホイールを含む）が、表示領域を利用者の指した所に置く操作だったかを返し、印を下ろす。
-// <C-e>、<C-y>、ホイール、マウスのクリックとドラッグである。呼び出し側は、末尾を見せるために
+// <C-e>、<C-y>、ホイール、上へ送る <C-u> と <C-b>、マウスのクリックとドラッグである。呼び出し側は、末尾を見せるために
 // 表示領域を送り直してよいかを、これで決める（FR-503）。
 func (s *State) TakeViewMoved() bool {
 	moved := s.viewMoved
