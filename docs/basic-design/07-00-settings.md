@@ -18,9 +18,9 @@
   "extensions": {
     // キー入力ごとに結果が要る問い合わせの期限（ミリ秒）。0 は「待たない」
     "syncTimeoutMs": 100,
-    // 起動を含む問い合わせ（未起動か起動中の拡張機能への問い合わせ）の期限（ミリ秒。既定は 1000）。0 は既定値
+    // 起動を含む問い合わせ（未起動か起動中の拡張機能への問い合わせ）の期限（ミリ秒、既定は 1000）。0 は既定値
     "startSyncTimeoutMs": 1000,
-    // 保存の流れで、拡張機能ごとに buffer/willSave の応答を待つ期限（ミリ秒。既定は 1000）。0 は既定値（FR-177）
+    // 保存の流れで、拡張機能ごとに buffer/willSave の応答を待つ期限（ミリ秒、既定は 1000）。0 は既定値（FR-177）
     "willSaveTimeoutMs": 1000,
     // 拡張機能ごとのメモリの上限（MB）。0 は「上限なし」
     "memoryLimitMb": 0,
@@ -46,7 +46,7 @@
 `keymap` の右辺は、文字列ならキーの列、オブジェクト（`{ "action": "<操作の ID>" }`）なら本体の操作である（FR-126、#257）。
 キーの列は、入力の解釈（基本設計 3「キー入力の処理」）の前に、`internal/editor` の `remapper` が別のキーの列に展開する。
 操作は、`remapper` を使わず、操作の表（`internal/input` の `input.Keymap`）へ登録する。
-同じモードの同じキーの列に本体の既定の登録があれば、`input.Keymap.Override` がそれを取り除いてから、利用者の登録を入れる。
+モードとキーの列が同じ本体の既定の登録があれば、`input.Keymap.Override` がそれを取り除いてから、利用者の登録を入れる。
 
 オブジェクトに書ける項目は、`action` と、Ex コマンドを書く `command` と `args` である（#299）。
 `command` と `args` の扱いは、基本設計 7「`keymap` の Ex コマンド」にある。
@@ -169,7 +169,7 @@ Vim が、モードをエディタ全体に 1 つ持つのに合わせた動作�
 | 移る理由 | 見分け方 | 移った先 |
 |---|---|---|
 | 利用者のキーで実行したコマンドの動作（`:tab.new`、`:e`、`:b` など）と、キーで呼んだ拡張機能の操作とコマンドの結果の `Open`（定義へ移動と同じ形） | `Editor.keyActions` が 0 でない | インサートモードの継続 |
-| 外からの要求（待つだけの client が開いたファイル（FR-83）など） | それ以外 | どちらのバッファもノーマルモード |
+| 待つだけの client が開いたファイル（FR-83）など、外からの要求 | それ以外 | どちらのバッファもノーマルモード |
 
 `Editor.keyActions` は、次の処理の間だけ数える。
 
@@ -296,13 +296,13 @@ Go の拡張機能は、`fatal error: out of memory` で終わる。
 本体は、これを子プロセスの終了として扱う（基本設計 5.2「拡張機能の状態」）。
 本体とバッファは残り、拡張機能は再起動待ちを経て再起動する（NFR-03）。
 
-`fixendofline`（真偽値。既定は true）は、書き出すときに末尾の改行を補うかどうかである（基本設計 4.1「位置の表し方」）。
+`fixendofline`（真偽値、既定は true）は、書き出すときに末尾の改行を補うかどうかである（基本設計 4.1「位置の表し方」）。
 
-設定ファイルは `$XDG_CONFIG_HOME/vi-imitation/config.jsonc` に置く（PR #109。`internal/config` の `DefaultPath`）。
+設定ファイルは `$XDG_CONFIG_HOME/vi-imitation/config.jsonc` に置く（PR #109、`internal/config` の `DefaultPath`）。
 `XDG_CONFIG_HOME` が未設定なら、`~/.config` の下を使う。
 空白とコメントだけのファイルは、`{}` と同じに扱う。
 
-拡張機能は、次のディレクトリの順に `manifest.json` を探し、ID が重なれば先の利用者のものを使う（PR #109。`internal/config` の `ExtensionDirs`）。
+拡張機能は、次のディレクトリの順に `manifest.json` を探し、ID が重なれば先の利用者のものを使う（PR #109、`internal/config` の `ExtensionDirs`）。
 
 1. `$XDG_DATA_HOME/vi-imitation/extensions/<名前>/`。利用者の拡張機能を置く。`XDG_DATA_HOME` が未設定なら、`~/.local/share` の下を使う
 2. 本体の実行ファイルの隣の `extensions/<名前>/`。同梱の拡張機能を、`make dist` が置く
@@ -313,7 +313,7 @@ Go の拡張機能は、`fatal error: out of memory` で終わる。
 |---|---|---|
 | `leader` | `<leader>` に当たるキー。既定は `"<Space>"` | 基本設計 7.2「キーの既定値とヘルプ」 |
 | `colors` | 色の名前から色への対応 | 基本設計 7.1「見た目の設定」 |
-| `statusline`、`tabline` | ステータス行とタブ行に並べる部品の ID の列。`tabline.show` はタブの行を出す場合（`"always"` か `"multiple"`。#215） | 基本設計 7.1「見た目の設定」 |
+| `statusline`、`tabline` | ステータス行とタブ行に並べる部品の ID の列。`tabline.show` はタブの行を出す場合（`"always"` か `"multiple"`、#215） | 基本設計 7.1「見た目の設定」 |
 | `symbols` | 印の列の印と枠線などの文字 | 基本設計 7.1「見た目の設定」 |
 | `readonlyPaths` | 開いた時点で編集を禁止にするディレクトリの列 | 基本設計 4.6「編集の禁止」 |
 | `elevateCommand` | 権限の不足で保存できないときに使うコマンドの列。既定は `["sudo"]` | 基本設計 4.7「保存の先のディレクトリと権限の不足」 |

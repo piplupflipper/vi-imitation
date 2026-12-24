@@ -8,7 +8,7 @@
 
 配色は、色を付ける対象の名前と色の対応である（FR-91）。
 名前は、`diagnostic.error`、`statusline`、`tabline`、`tabline.selected`、`popup.border`、`diff.add` のように点で区切って付ける。
-印の色の名前（`sign.breakpoint` など。基本設計 6.7「表示のデータ」）と、構文の色の名前（`keyword` など。基本設計 6.1「tree-sitter」）も、この名前に含む。
+`sign.breakpoint` などの印の色の名前（基本設計 6.7「表示のデータ」）と、`keyword` などの構文の色の名前（基本設計 6.1「tree-sitter」）も、この名前に含む。
 名前の一覧は、`docs/usage.md` の「見た目の設定」と、`internal/ui` の `StyleNames` にある。
 
 既定の対応は本体が持つ。
@@ -97,7 +97,7 @@ nvim 0.12.5 で iceberg を読むと、今の一致は `Normal` を入れ替え�
 `IncSearch` は、Vim 9.1 の暗い背景の既定（`cterm=reverse`）でも iceberg.vim の dark の側でも、反転だけである。
 反転だけの色では、選択と重なったところに反転が残り、選択の色が上に出ない（基本設計 6.7「一時的な色付け」の重ねる順）。
 既定は、背景が端末の 16 色の 6 である。
-番号は、Vim 9.1 の暗い背景の `MatchParen` の既定（`:highlight MatchParen` の `ctermbg=6`）と同じにした。
+番号は、暗い背景の Vim 9.1 で `:highlight MatchParen` が出す既定（`ctermbg=6`）と同じにした。
 既定の選択（反転）と重なったところでは、この色が文字の色になるので、選択だけのところとも、ヤンクの色だけのところとも違う見た目になる。
 同梱の iceberg では、iceberg.vim の `PmenuSel` の色（文字 `#eff0f4`、背景 `#5b6389`）を使う。
 この色は、`visual`（背景 `#272c42`）と `search`（背景 `#e4aa80`）と見分けられる。
@@ -125,7 +125,7 @@ fidget.nvim は、表題を、続いている間は `WarningMsg`、終わった�
 進み具合は本文の上に重ねるので、`WarningMsg` の背景の色は使わない。
 
 `progress.failed` に当たるものは、fidget.nvim に無い。
-既定は、印の列の誤りの診断の印（`sign.diagnostic.error`）と同じ、端末の 16 色の 9 である。
+既定は、印の列に出す誤りの印（`sign.diagnostic.error`）と同じ、端末の 16 色の 9 である。
 同梱の iceberg では、`ErrorMsg` の文字の色を使う。
 `WarningMsg` と同じ `#e27878` なので、続いているものとは印で見分ける。
 
@@ -134,7 +134,7 @@ nvim-scrollview の既定のリンク先は、`ScrollView` が `Visual`、診断
 反転は、下の文字を残したまま、端末の文字の色と背景の色を入れ替える。
 このため、端末の背景が暗くても明るくても読め、背景の明暗を前提にしない。
 
-つまみの上の印は、反転で、印の色の地に端末の背景の色の記号として出る。
+つまみの上の印は、反転によって、地が印の色、記号が端末の背景の色になる。
 印と端末の背景の色の比は、つまみの外の印とも、印の列の印とも同じである。
 このため、診断の印の既定は、`sign.diagnostic.*` と同じ番号にした。
 検索の一致の印の既定は 14 である。
@@ -216,7 +216,8 @@ noice.nvim（コミット 7bfd942445fb63089b59f97ca487d605e715f155）の `lua/no
 既定の対応に固定の番号を置くと、その配色の中で、これらの名前だけが端末の 16 色になる。
 
 `inlayHint` の色は、`kind`（型と引数）ごとには分けない（基本設計 6.3「インレイヒント」）。
-同梱の iceberg の `inlayHint` は、オーナーの nvim の設定の `LspInlayHint` の `#8b80a8` である。
+同梱の iceberg では、`inlayHint` を `#8b80a8` にした。
+オーナーの nvim の設定が、`LspInlayHint` に使っている色である。
 iceberg.vim の `NonText`（`#242940`）は、`Normal` の背景（`#161821`）とのコントラスト比が 1.24 で読めない。
 `#8b80a8` の比は 4.85 である（WCAG の相対輝度で計算）。
 
@@ -350,8 +351,9 @@ lightline に近いステータス行の色は、`config.example.jsonc` の `col
 利用者は、本体の部品と拡張機能の部品を、設定の `statusline` と `tabline` で同じく並べる。
 並べなかった部品は出さない。
 
-設定の `statusline` は、`left` と `right` の 2 つの部品の ID の列を持つオブジェクトである（`{"left": ["mode", "name"], "right": ["ruler"]}`。#204）。
-1 つの列に区切りの ID を挟む形（Vim の `%=`）より、左と右に寄せる部品の分け方が読み取りやすいためである。
+設定の `statusline` は、`left` と `right` の 2 つの部品の ID の列を持つオブジェクトである（#204）。
+`{"left": ["mode", "name"], "right": ["ruler"]}` のように書く。
+この形にしたのは、1 つの列に区切りの ID を挟む形（Vim の `%=`）より、左と右に寄せる部品の分け方が読み取りやすいためである。
 
 本体の部品は、`mode`、`name`、`modified`、`readonly`、`filetype`、`recording`、`ruler`、`position` である。
 順に、モード、ファイルの名前、未保存の印、編集の禁止の印（基本設計 4.6「編集の禁止」）、ファイルの種類、マクロの記録中の表示、カーソル位置、範囲の位置を出す。
@@ -361,7 +363,7 @@ lightline に近いステータス行の色は、`config.example.jsonc` の `col
 左の部品が収まらなければ、Vim 9.1 と同じく名前の部品の先頭を `<` で切り、後ろの未保存の印と編集の禁止の印を残す。
 長いパスで、編集を禁止したことを示す印（FR-87）が消えないようにするためである。
 
-拡張機能の部品の ID は、拡張機能の ID と `.` で始め、その後に `.` を含めない（`mrreview.status`。#208、#238）。
+拡張機能の部品の ID は、拡張機能の ID と `.` で始め、その後に `.` を含めない（`mrreview.status` など、#208、#238）。
 本体の部品の ID は `.` を含まないので、本体の部品と重ならない。
 最後の `.` より前が拡張機能の ID に決まるので、拡張機能の ID が `.` を含んでも、他の拡張機能の部品と重ならない。
 この形は、宣言ファイルの検査（`ext.Manifest.Validate`）で確かめる。
@@ -382,7 +384,8 @@ lualine の部品のように描くたびに問い合わせる形は、キー入
 1 つの部品の中身は、256 文字までを持つ。
 タブの行では、いまのタブの見出しの幅を残す。
 
-`statusline/set` の params は、部品の ID（`part`）、中身（`text`）、色の名前（`style`。省ける）である。
+`statusline/set` の params は、部品の ID（`part`）、中身（`text`）、色の名前（`style`）である。
+`style` は省ける。
 `statusline/set` は、拡張機能 API 0.5.0 から使える（`ext.APIVersion` の doc）。
 本体は部品ごとに最後の中身を持ち、中身が空の部品を出さない。
 改行と制御文字は、空白にする（`ext.StatusLineText`）。
@@ -412,7 +415,7 @@ lualine の部品のように描くたびに問い合わせる形は、キー入
 
 | `tabline.show` の値 | 出す場合 |
 |---|---|
-| `"always"`（既定） | タブが 1 つでも出す（VS Code と同じ。Vim の `showtabline=2`） |
+| `"always"`（既定） | タブが 1 つでも出す（VS Code と同じ、Vim の `showtabline=2`） |
 | `"multiple"` | タブが 2 つ以上のときだけ出す（Vim の `showtabline` の既定の 1） |
 
 ```jsonc
