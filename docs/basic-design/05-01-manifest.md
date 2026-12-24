@@ -83,7 +83,7 @@
 {
   "id": "lsp",
   "command": "./vi-imitation-ext-lsp",
-  // 本体の操作のうち、この拡張機能が引き受けるもの（基本設計 5.5）
+  // 本体の操作のうち、この拡張機能が引き受けるもの（基本設計 5.5「LSP と DAP の提供者の宣言」）
   "provides": ["definition", "hover", "format", "references", "rename"],
   "contributes": {
     "commands": [

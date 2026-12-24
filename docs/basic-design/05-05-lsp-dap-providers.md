@@ -11,7 +11,7 @@
 この分け方は、nvim の構成を参考にした。
 nvim v0.12.5 の runtime と nvim-dap `cfa2d58` を調べた結果は、次のとおりである（#177 の「参考」）。
 
-- LSP のクライアントは、nvim 本体の Lua の runtime（`runtime/lua/vim/lsp/`）にあり、Vim の汎用のオプションを通してエディタの機能とつながる。LSP が有効になると、バッファごとに `'tagfunc'`（`<C-]>`）、`'formatexpr'`（`gq`）、`'omnifunc'`、`K`（ホバー）を設定する（`doc/lsp.txt` の `lsp-defaults`）
+- LSP のクライアントは、nvim 本体の Lua の runtime（`runtime/lua/vim/lsp/`）にあり、Vim の汎用のオプションとキーの割り当てを通してエディタの機能とつながる。LSP が有効になると、バッファごとに `'tagfunc'`（`<C-]>`）、`'formatexpr'`（`gq`）、`'omnifunc'`、`K`（ホバー）を設定する（`doc/lsp.txt` の `lsp-defaults`）
 - 診断は、LSP に依存しない枠組み `vim.diagnostic` が名前空間ごとに持つ（`doc/diagnostic.txt`）
 - DAP は nvim 本体に無く、プラグイン nvim-dap が持つ。アダプターは `dap.adapters.<名前>` に登録し、ほかのプラグインは `dap.listeners.before` と `dap.listeners.after` に処理を登録する（`doc/dap.txt`）
 
@@ -20,10 +20,10 @@ nvim v0.12.5 の runtime と nvim-dap `cfa2d58` を調べた結果は、次の�
 | 種類 | 操作の名前 | 本体の分担 |
 |---|---|---|
 | 移動 | `definition`、`implementation`、`typeDefinition` | カーソルの移動か、移動先の周りの抜粋のポップアップ |
-| 表示 | `hover`、`signatureHelp` | ホバーのテキストのポップアップ、シグネチャの窓 |
-| 一覧 | `references`、`documentSymbols`、`workspaceSymbols` | 一覧の部品の表示 |
+| 表示 | `hover`、`signatureHelp` | ホバーはテキストのバッファの部品のポップアップ、シグネチャは専用の窓 |
+| 一覧 | `references`、`documentSymbols`、`workspaceSymbols` | 一覧の部品の表示と、選んだ項目への移動 |
 | 編集 | `format`、`rename`、`codeAction`、`completion` | 返ったトランザクションの適用（基本設計 4.2「編集とバージョン番号」） |
-| デバッグ | `breakpoint.toggle`、`breakpoint.conditional`、`breakpoint.clear`、`debug.continue`、`debug.pause`、`debug.terminate`、`debug.restart`、`debug.runLast`、`debug.stepOver`、`debug.stepIn`、`debug.stepOut`、`debug.toggleUI`、`debug.evaluate`、`debug.watch` | 印（`sign/set`）、停止位置への移動、DAP のペイン、式の値のポップアップ（基本設計 6.4「DAP」） |
+| デバッグ | `breakpoint.toggle`、`breakpoint.conditional`、`breakpoint.clear`、`debug.continue`、`debug.pause`、`debug.terminate`、`debug.restart`、`debug.runLast`、`debug.stepOver`、`debug.stepIn`、`debug.stepOut`、`debug.toggleUI`、`debug.evaluate`、`debug.watch` | 印（`sign/set`）、停止位置への移動、DAP のペイン（基本設計 6.4「DAP」）、式の値のポップアップ（基本設計 6.4「エディタからの式の評価」） |
 
 移動の操作は、`editor/open` で移動先へ移る。
 候補が複数なら、提供者が `choice/ask` で利用者に選ばせる。
@@ -33,6 +33,10 @@ nvim v0.12.5 の runtime と nvim-dap `cfa2d58` を調べた結果は、次の�
 本体は、移動先の行の 3 行前から 20 行までの抜粋を、編集を禁止したバッファとしてカーソルの近くのポップアップに出す（`internal/editor` の `peekOpen`、基本設計 1.4「ポップアップとペインの表示の部品」）。
 
 一覧の操作は、標準の LSP の拡張機能が、ファジーファインダーの部品（`ext.ViewFinder`）を中央のポップアップに開いて選ばせる（基本設計 6.3「参照とシンボルの一覧」、FR-418、FR-419、#670）。
+利用者が項目を選ぶと、ポップアップを閉じて、選んだ項目の場所へ移る。
+
+`codeAction` は、候補を一覧で選ばせる設計である。
+この操作を引き受ける標準の拡張機能はまだ無いので、実装は無い（2026-12-24）。
 
 `rename` は、新しい名前をコマンドラインの引数（`:rename 新しい名前`）で受け取る。
 条件付きのブレークポイントの条件も、コマンドラインの引数（`args` の `text`）で受け取る。
@@ -100,7 +104,6 @@ DAP の拡張機能はファイルの種類の契機を持たないので、ど�
 マクロとドットリピートの再生中（FR-19）は、本体が `provider/invoke` の params の `sync` を true にし、提供者は操作の完了まで応答を遅らせる（#217）。
 標準の LSP と DAP の拡張機能の、操作ごとの完了の決め方は、基本設計 6「標準の拡張機能」にある。
 
-標準の拡張機能は、`codeAction` をまだ引き受けない（2026-12-24）。
 `codeAction` のキー `<leader>la` は登録してあり、打つと、提供者が無いことを知らせる。
 `debug.toggleUI` は DAP の拡張機能が（基本設計 6.4「デバッグのペインとセッションの後始末」、FR-277、#399、#421）、`completion` と `signatureHelp` は LSP の拡張機能が引き受ける。
 LSP のキーの一覧の `<leader>l?` と、DAP のキーの一覧の `<leader>d?`（FR-90）は、提供者に問い合わせず、本体が一覧を出す（`input` の `keyListKeys`）。
