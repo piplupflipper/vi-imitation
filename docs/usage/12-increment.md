@@ -2,7 +2,7 @@
 
 <!-- help-words: increment increment-at-cursor decrement-at-cursor increment-lines decrement-lines increment-sequence decrement-sequence -->
 
-カーソルの下か、行の右側で最も近い数値、日付、語を、`<C-a>` で増やし、`<C-x>` で減らす（要件定義 FR-477〜FR-480、基本設計 3.5）。
+カーソルの下か、行の右側で最も近い数値、日付、語を、`<C-a>` で増やし、`<C-x>` で減らす（要件定義 FR-477〜FR-480、基本設計 3.5「数値、日付、語の増減」）。
 
 | キー | 操作の ID | 動作 |
 |---|---|---|
