@@ -52,18 +52,19 @@ Vim の hit-enter の問いも、キーを打つまで一覧を残す。
 本体が panic したときは、panic した goroutine が自分で recover し、端末を戻してから同じ値で panic を続ける（#114）。
 Go の panic は、他の goroutine の recover では捕まえられないためである。
 端末を戻す関数は、何度呼んでもよく、どの goroutine からも呼べる。
-`cmd/vi-imitation` は、この関数を goroutine ごとに次の手段で呼ぶ。
+server と client を 1 つのプロセスで動かす構成（FR-60）では、goroutine ごとに次の手段で端末を戻す。
 
 | goroutine | 端末を戻す手段 |
 |---|---|
-| イベントループ | `guard` の recover |
+| `cmd/vi-imitation` のイベントループ | `guard` の recover |
 | `internal/term` の goroutine と、client を動かす goroutine | `term.Terminal.RestoreOnPanic` |
-| `internal/editor`、`internal/server`、`internal/exthost` の goroutine | `editor.Config.OnPanic`（`exthost.Config.OnPanic`） |
+| `internal/client` の、端末の入力を server へ送る goroutine（`forward`）と、端末を渡して子プロセスを動かす goroutine（`handover.go`） | goroutine の中の recover |
+| `internal/editor`、`internal/server`、`internal/exthost` の、`recoverPanic` を defer した goroutine | `editor.Config.OnPanic`（`exthost.Config.OnPanic`） |
 | 拡張機能との接続の goroutine | `rpc.WithPanicHook` に渡した `exthost.Config.OnPanic` |
 
 次の場合は、端末を戻せない。
 
-- 標準ライブラリの関数だけを呼ぶ goroutine の panic。`signal.NotifyContext` の中のもの、子プロセスを回収する `cmd.Wait`、`internal/exthost` の `context.AfterFunc` が取り消しの関数を呼ぶものがある
+- これらの手段を持たない goroutine の panic。`signal.NotifyContext` の中のもの、子プロセスを回収する `cmd.Wait`、`internal/exthost` の `context.AfterFunc` が取り消しの関数を呼ぶもののように、標準ライブラリの関数だけを呼ぶ goroutine がこれに当たる。`internal/server` にも、`helloContext` が起動するもののように、`recoverPanic` を defer していない goroutine がある
 - SIGKILL による本体の終了
 
 これらの場合にも戻すには、親のプロセスが本体を子として起動し、終わった後に端末を戻す形が要る。

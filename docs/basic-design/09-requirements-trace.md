@@ -75,7 +75,7 @@ cgo を使う拡張機能は、glibc の動的リンカーと、glibc の共有�
 その実行ファイルのリンクの方式も、`make build-check` と同じ基準で確かめる。
 
 `make dist-smoke` は、glibc のバージョンが違うイメージ、musl のイメージ、busybox のイメージに配布物を置き、本体と、cgo を使わない実行ファイルが起動することを確かめる。
-新しい glibc のイメージ（Makefile の `DIST_SMOKE_TREESITTER_IMAGES`）では、tree-sitter の拡張機能が起動して Go のソースを解析することも確かめる。
+新しい glibc のイメージ（Makefile の `DIST_SMOKE_TREESITTER_IMAGES`）では、cgo を使う拡張機能が起動することと、tree-sitter の拡張機能が Go のソースを解析することも確かめる。
 古い glibc と musl のイメージでは、cgo を使う拡張機能が起動しなくても失敗にしない。
 
 cgo を使う拡張機能は、tree-sitter の拡張機能と、markdown の描画の拡張機能（基本設計 6.13「markdown の描画」）である（Makefile の `CGO_EXTENSIONS`）。
