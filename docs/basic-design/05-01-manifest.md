@@ -47,7 +47,7 @@
 |---|---|---|
 | `contributes` の各項目の `description` | 操作の説明文。キーの一覧（基本設計 7.2「キーの既定値とヘルプ」）とヘルプに表示 | FR-90 |
 | `contributes.commands` の `modes` | 既定のキー（`keys`）を割り当てるモードの列 | FR-497 |
-| `provides` | 引き受ける本体の操作の名前の列（`["definition", "hover"]` など。基本設計 5.5「LSP と DAP の提供者の宣言」） | FR-94 |
+| `provides` | 引き受ける本体の操作の名前の列（`["definition", "hover"]` など、基本設計 5.5「LSP と DAP の提供者の宣言」） | FR-94 |
 | `contributes.popupKeys` | ポップアップの中だけで受け付けるキーと ID の組の列 | FR-69、FR-105、FR-269、FR-271 |
 | `contributes.statusline` | ステータス行とタブ行に足す部品の ID と説明文（基本設計 7.1「見た目の設定」） | FR-92 |
 | `noBufferSync` | true なら、バッファの同期を受け取らない指定 | FR-229 |
@@ -64,17 +64,17 @@
 利用者がポップアップの中でそのキーを打つと、本体は `view/key` で ID を拡張機能へ知らせる（基本設計 1.4「ポップアップとペインの表示の部品」）。
 項目には、次の指定も書ける。
 
-- `action` に `select` を書くと、本体は `view/key` を送る代わりに、そのキーを `<CR>` と同じく扱う（基本設計 1.4「部品を出す場所の指定」。#286）
-- `action` に `view.child-next`、`view.child-prev`、`view.child-first`、`view.child-last` のどれかを書くと、本体は拡張機能を呼ばずに切り替えの部品の子を切り替える（基本設計 1.4「切り替えの部品の子の状態と操作」。#416）
+- `action` に `select` を書くと、本体は `view/key` を送る代わりに、そのキーを `<CR>` と同じく扱う（基本設計 1.4「部品を出す場所の指定」、#286）
+- `action` に `view.child-next`、`view.child-prev`、`view.child-first`、`view.child-last` のどれかを書くと、本体は拡張機能を呼ばずに切り替えの部品の子を切り替える（基本設計 1.4「切り替えの部品の子の状態と操作」、#416）
 - `children` に切り替えの部品の子の ID を並べると、本体は並べた子を出しているときだけキーを受け付ける（#416）
 
-`contributes.statusline` の部品の ID は、拡張機能の ID と `.` で始め、その後に `.` を含めない（`ext.StatusLinePart`。#238）。
+`contributes.statusline` の部品の ID は、拡張機能の ID と `.` で始め、その後に `.` を含めない（`ext.StatusLinePart`、#238）。
 部品を足す拡張機能は、`activation` を空にしてよい。
 
-`noBufferSync` が true の拡張機能へは、本体はバッファの同期の通知（`buffer/open`、`buffer/change`、`buffer/close`、`buffer/didSave`）を送らない（`ext.Manifest.NoBufferSync`。基本設計 5.3「メッセージ」。#367）。
+`noBufferSync` が true の拡張機能へは、本体はバッファの同期の通知（`buffer/open`、`buffer/change`、`buffer/close`、`buffer/didSave`）を送らない（`ext.Manifest.NoBufferSync`、基本設計 5.3「メッセージ」、#367）。
 `noBufferSync` は、`saveHook` と、`contributes` の `operators`、`motions`、`textObjects` とは併せて書けない。
 
-`windowEvents` が true の拡張機能は、稼働中のときに `window/change` を受け取る（基本設計 5.3「メッセージ」、基本設計 6.7「窓の変化の知らせ」。#369）。
+`windowEvents` が true の拡張機能は、稼働中のときに `window/change` を受け取る（基本設計 5.3「メッセージ」、基本設計 6.7「窓の変化の知らせ」、#369）。
 `windowEvents` は起動の契機にならない。
 
 段階 3 の拡張機能の宣言ファイルの例を示す。

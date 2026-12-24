@@ -10,7 +10,7 @@
 
 次の 2 種類の拡張機能は、利用者の操作もファイルを開くことも待たずに、本体の起動時に起動する。
 
-- 利用者が設定の `statusline` か `tabline` に部品（`contributes.statusline`）を並べた拡張機能（基本設計 7.1「見た目の設定」。#238）
+- 利用者が設定の `statusline` か `tabline` に部品（`contributes.statusline`）を並べた拡張機能（基本設計 7.1「見た目の設定」、#238）
 - 宣言ファイルの `activation` に、起動の契機 `startup`（`ext.ActivationStartup`）を書いた拡張機能（FR-225、#367）
 
 `startup` は、起動している間は常に動かしておく拡張機能のための契機である。
@@ -92,7 +92,7 @@
 | 無効にするまでの連続の失敗の回数 | 5 回 | `MaxFailures` |
 | 連続の失敗を数え直すのに要る稼働の継続時間 | 1 分 | `ResetAfter` |
 
-`initialize` と `ping` の応答の期限は、短い刻みで時刻を見て測る（`internal/exthost` の `deadline`。#751）。
+`initialize` と `ping` の応答の期限は、短い刻みで時刻を見て測る（`internal/exthost` の `deadline`、#751）。
 刻みは期限の 20 分の 1 で、長くても 250 ms である。
 刻みの間が 500 ms より空くと、本体は自分が止まっていたとみなし、期限を初めから数え直す。
 1 つのプロセスの構成で `<C-z>` を打ったときが、これに当たる（基本設計 4.9「シェルの背面への移動」）。

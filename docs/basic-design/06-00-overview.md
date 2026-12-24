@@ -9,14 +9,14 @@
 | 拡張機能 | 最初の範囲 | 既存のメソッド | 追加したメソッド（基本設計 5.3「メッセージ」） | 節 |
 |---|---|---|---|---|
 | tree-sitter | 構文ハイライト、構文に沿ったテキストオブジェクト（構文のまとまり、引数） | バッファの同期、`decoration/set`、`textObject/resolve` | 無し | 基本設計 6.1「tree-sitter」 |
-| MCP | MCP のツール（バッファの一覧と内容、カーソル位置、選択範囲、診断の取得、編集、ファイルを開く、保存。FR-32） | バッファの同期、`buffer/edit` | `editor/state`、`editor/open`、`buffer/save`、`diagnostic/list` | 基本設計 6.2「MCP」 |
+| MCP | バッファの一覧と内容、カーソル位置、選択範囲、診断の取得、編集、ファイルを開く操作、保存のツール（FR-32） | バッファの同期、`buffer/edit` | `editor/state`、`editor/open`、`buffer/save`、`diagnostic/list` | 基本設計 6.2「MCP」 |
 | LSP | 診断の表示、定義へ移動、ホバー、整形（コマンドと保存の前） | バッファの同期、`command/execute`、`buffer/edit`、`message/show` | `buffer/willSave`、`buffer/didSave`、`diagnostic/set`、`editor/open`、`popup/show`、`choice/ask` | 基本設計 6.3「LSP」 |
 | DAP | ブレークポイントの切り替え、デバッグの開始と終了、続行とステップ実行、停止位置の表示、デバッグ対象の出力の表示 | バッファの同期、`command/execute`、`message/show` | `buffer/didSave`、`sign/set`、`editor/open`、`pane/open`、`view/append` | 基本設計 6.4「DAP」 |
 | ACP | エージェントの起動、プロンプトの送信、返答の表示、権限の確認、エディタの内容を通したファイルの読み書き、選んだ範囲についての質問（#822） | バッファの同期、`command/execute`、`buffer/edit`、`message/show` | `editor/open`、`buffer/save`、`choice/ask`、`pane/open`、`view/append`、`editor/state`、`input/ask` | 基本設計 6.5「ACP」 |
 | スクリプト | スクリプトの拡張機能による、モーション、テキストオブジェクト、オペレーター、コマンドの追加 | 基本設計 5.3「メッセージ」の既存のメソッドすべて | 無し。宣言ファイルに項目を追加 | 基本設計 6.6「スクリプト」 |
 | 整形ツール | 外部の整形ツールによる、保存の前の整形と、本体の操作 `format`（#339）。整形ツールの設定からのインデント（#349） | バッファの同期、`buffer/willSave`、`buffer/didSave`、`provider/invoke`、`buffer/edit`、`message/show`、`option/set` | 無し | 基本設計 6.10「整形ツール」 |
 | 色コードの着色 | 色コードの範囲を、その色で塗る表示（#388） | バッファの同期、`decoration/set`（直の色）、`message/show` | 無し | 基本設計 6.12「色コードの着色」 |
-| markdown の描画 | Markdown の見出し、箇条書き、チェックボックス、コードブロック、引用、水平線、テーブル、強調とリンクの、編集中のバッファの上での装飾（#522） | バッファの同期、`decoration/set`（本体の色の名前。古い本体では直の色）、`virtualText/set`、`window/change`、`command/execute`、`message/show` | 無し | 基本設計 6.13「markdown の描画」 |
+| markdown の描画 | Markdown の見出し、箇条書き、チェックボックス、コードブロック、引用、水平線、テーブル、強調とリンクの、編集中のバッファの上での装飾（#522） | バッファの同期、`decoration/set`（本体の色の名前、古い本体では直の色）、`virtualText/set`、`window/change`、`command/execute`、`message/show` | 無し | 基本設計 6.13「markdown の描画」 |
 
 表の「バッファの同期」は、`buffer/open`、`buffer/change`、`buffer/close`、`buffer/resync` の 4 つを指す。
 
@@ -67,7 +67,8 @@ DAP の `next` などの応答は、デバッグ対象が動き始めたこと�
 - 一時停止（`pause`）
 - `entry`
 
-ほかの理由（`exception` など。delve の panic は `exception`）で止まったら、記録したときと違う止まり方として、`ok` を false で返して再生を止める。
+ほかの理由（`exception` など）で止まったら、記録したときと違う止まり方として、`ok` を false で返して再生を止める。
+delve は、panic を `exception` の理由で知らせる。
 止まった位置へは `editor/open` で移る。
 止まった位置のソースが分からない停止でも、同じ理由なら `ok` を false で返して再生を止める（#224）。
 
@@ -83,7 +84,7 @@ DAP の `next` などの応答は、デバッグ対象が動き始めたこと�
 既に止まっているときの `debug.pause` は、`pause` を送らずにすぐ応答する。
 送ると、後から届く `stopped` を、次の操作の停止と取り違えうる。
 
-DAP の式の評価（`debug.evaluate`。#814）は、値のポップアップを `popup/open` で開いてから応答する。
+DAP の式の評価（`debug.evaluate`、#814）は、値のポップアップを `popup/open` で開いてから応答する。
 評価に失敗したら、知らせて `ok` を false にする。
 ウォッチ式への追加（`debug.watch`）は、すぐに応答する。
 
@@ -112,7 +113,7 @@ LSP の `rename` は、問い合わせたバッファの編集を応答の `tran
 適用できなければ `ok` を false にし、再生を止める。
 
 本体は、応答を待つ間も、拡張機能の知らせ、デバッグ対象の出力（`view/append`）、ほかの client のキーを処理する。
-待ち方は、外部のコマンド（基本設計 4.9「外部のコマンドとエディタの中で起動したエディタ」）と同じく、再生の残りを後から続ける形である（基本設計 5.4「キー入力ごとに結果が要る問い合わせ」。#224）。
+待ち方は、外部のコマンド（基本設計 4.9「外部のコマンドとエディタの中で起動したエディタ」）と同じく、再生の残りを後から続ける形である（基本設計 5.4「キー入力ごとに結果が要る問い合わせ」、#224）。
 待ちには期限（`ReplayTimeout`、既定 10 秒）がある。
 期限を超えて続く `debug.continue`（遠いブレークポイントまで走るもの）は、期限で失敗して再生が止まる。
 この期限を残すかは、基本設計 10「未決の項目」にある。
