@@ -30,7 +30,7 @@ type initializeParams struct {
 }
 
 // clientCapabilities は、クライアントが申し出る能力である。
-// ファイルの読み書きは両方を申し出て、端末（terminal/*）は申し出ない（基本設計 6.5）。
+// ファイルの読み取りを申し出て、書き込みは acp.prompt の会話でだけ申し出る（FR-499）。端末（terminal/*）は申し出ない（基本設計 6.5）。
 type clientCapabilities struct {
 	FS       fsCapabilities `json:"fs"`
 	Terminal bool           `json:"terminal"`
@@ -75,6 +75,55 @@ type mcpServer struct {
 type sessionNewParams struct {
 	Cwd        string      `json:"cwd"`
 	MCPServers []mcpServer `json:"mcpServers"`
+	// Meta は、ACP の拡張の場所（_meta）である。読み取りだけの会話でだけ送る（readOnlyMeta）。
+	Meta *sessionMeta `json:"_meta,omitempty"`
+}
+
+// sessionMeta は、session/new の _meta のうち、claude-agent-acp に固有の指定である。ほかのエージェントは読まない。
+type sessionMeta struct {
+	ClaudeCode struct {
+		Options claudeCodeOptions `json:"options"`
+	} `json:"claudeCode"`
+}
+
+// claudeCodeOptions は、claude-agent-acp が Claude Code へ渡すオプションである。
+type claudeCodeOptions struct {
+	// Tools は、使える組み込みのツールの名前である。並べないツールは、エージェントに渡らない。
+	Tools []string `json:"tools"`
+	// StrictMCPConfig は、利用者の設定に登録した MCP サーバーを使わず、mcpServers のものだけを使うことを表す。
+	StrictMCPConfig bool `json:"strictMcpConfig"`
+	// AllowDangerouslySkipPermissions は、権限の確認を飛ばすモードを許すかである。false も必ず送る。
+	AllowDangerouslySkipPermissions bool `json:"allowDangerouslySkipPermissions"`
+	// SettingSources は、Claude Code が読む設定ファイルの置き場である。user は利用者の設定で、並べない project と local
+	// （開いているリポジトリの .claude/settings.json と .claude/settings.local.json）は読まない。
+	SettingSources []string `json:"settingSources"`
+	// Settings は、設定ファイルに重ねる Claude Code の設定である。
+	Settings claudeCodeSettings `json:"settings"`
+}
+
+// claudeCodeSettings は、Claude Code の設定のうち、この拡張機能が渡すものである。
+type claudeCodeSettings struct {
+	// DisableAllHooks は、設定に書いたフックをどれも動かさないことを表す。
+	DisableAllHooks bool `json:"disableAllHooks"`
+}
+
+// readOnlyMeta は、読み取りだけの会話の session/new に付ける _meta を返す。
+//
+// ファイルを読むツールだけを渡し、コマンドの実行（Bash）、編集（Edit、Write）、利用者の MCP サーバーのツールを使えなくする。
+// ファイルの書き込みの能力を申し出ないだけでは、エージェントは権限の確認を求めずに、自分の Bash のツールでファイルを書き換えた
+// （2026-12-24 に claude-agent-acp 0.119.2 で確かめた。#822）。
+//
+// フックも動かさない。フックはツールでないので、ツールを絞っても、設定に書いたコマンドが確認なしに動く。開いているリポジトリの
+// 設定を読まず、利用者の設定のフックも止める（PR #829 のレビューの必須 2）。リポジトリの CLAUDE.md も読まれなくなる。
+//
+// req: FR-499
+func readOnlyMeta() *sessionMeta {
+	m := &sessionMeta{}
+	m.ClaudeCode.Options = claudeCodeOptions{
+		Tools: []string{"Read", "Grep", "Glob"}, StrictMCPConfig: true,
+		SettingSources: []string{"user"}, Settings: claudeCodeSettings{DisableAllHooks: true},
+	}
+	return m
 }
 
 type sessionNewResult struct {

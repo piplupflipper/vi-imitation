@@ -190,6 +190,9 @@ wrpa	:workspaceSymbols
 ステップ実行	<Space>dn
 差分	<Space>gd
 コミット	<Space>gb
+AI に質問	<Space>k
+AI に聞く	<Space>k
+AI に頼む	:acp.prompt
 
 # 設定、見た目、そのほか
 折返し	lineWrap.enabled

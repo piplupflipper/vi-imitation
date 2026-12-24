@@ -7,7 +7,7 @@
 拡張機能の標準エラー出力は、本体の記録（`--log` のファイル）に 1 行ずつ残る（`vi-imitation --docs debugging`）。
 
 <!-- generated:api-version:begin -->
-この本体の拡張機能 API の版は `0.49.0` である（`initialize` の `apiVersion`）。
+この本体の拡張機能 API の版は `0.50.0` である（`initialize` の `apiVersion`）。
 <!-- generated:api-version:end -->
 
 Go で書くときは、Go のモジュール `github.com/piplupflipper/vi-imitation` の公開パッケージ `ext`（メッセージの型）と `ext/server`（メッセージのループ、バッファの写し、ハンドラーの登録。`vi-imitation --docs script` に一覧がある）を使える。
@@ -226,6 +226,11 @@ ID と Pattern は使わない。利用者の操作もファイルを開くこ�
   本体はドットリピートで、拡張機能の ID とこの ID を記録する。
 - `keys`（`string`、省ける）: 既定のキーの列（"ys" など）である。利用者の設定で上書きできる。
   既定のキーを持たない操作では空。
+- `modes`（`[]Mode`、省ける）: Contributes.Commands の項目で、Keys を効かせるモードの名前の列である（API 0.50.0 で足した）。
+  書けるのは ModeNormal（normal） と ModeVisual（visual） で、ModeVisual（visual） は行単位の選択でも効く。省くと、今までどおりノーマルモードだけで効く。
+  ほかの名前は警告にして無視し、書ける名前が 1 つも無ければキーを割り当てない。
+  選んだ範囲を使うコマンド（ACP の acp.ask）に書く。範囲は editor/state の Selections で取る。
+  古い本体は読まずに捨て、ノーマルモードだけで効かせる。ほかの種類の操作では読まない。
 - `description`（`string`、省ける）: 操作の説明文である。本体はキーの一覧とヘルプ（:help）に出す。無ければ省く。
   足したのは API 0.4.0 の後だが、版は上げていない。
 - `action`（`PopupKeyAction`、省ける）: Contributes.PopupKeys の項目で、キーを打ったときに view/key を送る代わりに本体がする操作である（API 0.10.0 で足した）。
@@ -238,6 +243,19 @@ ID と Pattern は使わない。利用者の操作もファイルを開くこ�
   view/keySync を送り、応答を待ってから次のキーへ進むことを表す（API 0.25.0 で足した）。
   レジスターへ入れるキー（DAP のウォッチ式の c）に書く。再生中でなければ、今までどおり view/key を送る。
   Action を書いた項目では読まない。古い本体は読まずに捨て、再生中も view/key を送る。ほかの種類の操作では読まない。
+
+#### `Mode`
+
+JSON の文字列である。
+
+本体のモードの名前である。
+
+- `"normal"`（ModeNormal）
+- `"insert"`（ModeInsert）
+- `"visual"`（ModeVisual）
+- `"visualLine"`（ModeVisualLine）
+- `"visualBlock"`（ModeVisualBlock）
+- `"commandLine"`（ModeCommandLine）
 
 #### `PopupKeyAction`
 

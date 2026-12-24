@@ -144,6 +144,9 @@ func (e *Editor) helpText() string {
 						keys = editcmd.KeysString(ks)
 					}
 					line += fmt.Sprintf("。キーは `%s`", keys)
+					if commandModes(c.Modes) == input.MapVisual {
+						line += "（ビジュアルモード）"
+					}
 				}
 				if ds := doubled[editcmd.Ref{ID: c.ID, Extension: m.ID}]; len(ds) > 0 {
 					var labels []string

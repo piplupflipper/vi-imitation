@@ -11,26 +11,37 @@ import (
 
 // handleRequest は、エージェントからのリクエストに答える。lineConn が 1 件ごとに別の goroutine で呼ぶので、
 // 本体の応答（choice/ask の利用者の選択など）を待ってよい。ctx は、エージェントとの接続が終わると取り消される。
-func (c *client) handleRequest(ctx context.Context, method string, params json.RawMessage) (any, error) {
+//
+// 読み取りだけの会話では、権限の確認を利用者に問わずに断り、ファイルの書き込みを断る（申し出ていない能力なので、
+// 無いメソッドとして答える）。
+//
+// req: FR-499
+func (cv *conversation) handleRequest(ctx context.Context, method string, params json.RawMessage) (any, error) {
 	switch method {
 	case methodRequestPermission:
 		var p requestPermissionParams
 		if err := decode(method, params, &p); err != nil {
 			return nil, err
 		}
-		return c.requestPermission(ctx, &p), nil
+		if cv.readOnly {
+			return rejectPermission(&p), nil
+		}
+		return cv.requestPermission(ctx, &p), nil
 	case methodReadTextFile:
 		var p readTextFileParams
 		if err := decode(method, params, &p); err != nil {
 			return nil, err
 		}
-		return c.readTextFile(ctx, &p)
+		return cv.c.readTextFile(ctx, &p)
 	case methodWriteTextFile:
+		if cv.readOnly {
+			return nil, &rpcError{Code: codeMethodNotFound, Message: method + " is not available: this session is read-only"}
+		}
 		var p writeTextFileParams
 		if err := decode(method, params, &p); err != nil {
 			return nil, err
 		}
-		return c.writeTextFile(ctx, &p)
+		return cv.c.writeTextFile(ctx, &p)
 	}
 	// 端末（terminal/*）は能力を申し出ていないので、エージェントは送らない（基本設計 6.5）。
 	return nil, &rpcError{Code: codeMethodNotFound, Message: "method not found: " + method}
@@ -47,61 +58,64 @@ func decode(method string, params json.RawMessage, v any) error {
 }
 
 // handleNotification は、エージェントからの通知を受け取る。lineConn が届いた順に呼ぶ。
-func (c *client) handleNotification(method string, params json.RawMessage) {
+func (cv *conversation) handleNotification(method string, params json.RawMessage) {
 	if method != methodSessionUpdate {
 		return
 	}
 	var p sessionUpdateParams
 	if err := json.Unmarshal(params, &p); err != nil {
-		c.logf("session/update: %v", err)
+		cv.c.logf("session/update: %v", err)
 		return
 	}
-	c.showUpdate(&p.Update)
+	cv.showUpdate(&p.Update)
 }
 
-// showUpdate は、session/update の更新を acp の欄へ書き足す（基本設計 6.5）。
+// showUpdate は、session/update の更新を返答のペインへ書き足す（基本設計 6.5）。
 // agent_message_chunk の本文はそのまま書き足し、tool_call、tool_call_update、plan は 1 行の要約にする。
 // ツールの呼び出しの locations は要約の行に書くだけで、カーソルは動かさない。
 // それ以外の更新の種類（利用者の発言の再生、思考の過程など）は表示しない。
 //
-// req: FR-34
-func (c *client) showUpdate(u *sessionUpdate) {
+// req: FR-34, FR-111
+func (cv *conversation) showUpdate(u *sessionUpdate) {
 	switch u.SessionUpdate {
 	case updateAgentMessageChunk:
 		var b contentBlock
 		if err := json.Unmarshal(u.Content, &b); err != nil {
-			c.logf("agent_message_chunk: %v", err)
+			cv.c.logf("agent_message_chunk: %v", err)
 			return
 		}
 		if b.Type == "text" {
-			c.appendText(b.Text)
+			cv.appendText(b.Text, "")
 			return
 		}
-		c.appendLine("[" + b.Type + "]")
+		cv.appendLine("["+b.Type+"]", styleNote)
 	case updateToolCall:
-		c.rememberToolCall(u)
-		c.appendLine("[tool] " + toolSummary(u.Title, u.Kind, u.Status, u.Locations))
+		cv.rememberToolCall(u)
+		cv.appendLine("[tool] "+toolSummary(u.Title, u.Kind, u.Status, u.Locations), styleNote)
 	case updateToolCallUpdate:
-		c.rememberToolCall(u)
-		c.appendLine("[tool " + u.ToolCallID + "] " + toolSummary(u.Title, u.Kind, u.Status, u.Locations))
+		cv.rememberToolCall(u)
+		// 本文（content）だけが変わった更新は、書くことが無い。claude-agent-acp は 1 回の呼び出しに何件も送る。
+		if s := toolSummary(u.Title, u.Kind, u.Status, u.Locations); s != "" {
+			cv.appendLine("[tool "+u.ToolCallID+"] "+s, styleNote)
+		}
 	case updatePlan:
 		parts := make([]string, 0, len(u.Entries))
 		for _, e := range u.Entries {
 			parts = append(parts, e.Content+" ("+e.Status+")")
 		}
-		c.appendLine("[plan] " + strings.Join(parts, "; "))
+		cv.appendLine("[plan] "+strings.Join(parts, "; "), styleNote)
 	}
 }
 
 // rememberToolCall は、tool_call と tool_call_update で届いた表示の項目（title、kind、locations）を、
 // toolCallId ごとに覚える。tool_call_update は変わった項目だけを持つので、空でない項目だけを上書きする。
-func (c *client) rememberToolCall(u *sessionUpdate) {
+func (cv *conversation) rememberToolCall(u *sessionUpdate) {
 	if u.ToolCallID == "" {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.toolCalls[u.ToolCallID] = mergeToolCall(c.toolCalls[u.ToolCallID], toolCallUpdate{
+	cv.c.mu.Lock()
+	defer cv.c.mu.Unlock()
+	cv.toolCalls[u.ToolCallID] = mergeToolCall(cv.toolCalls[u.ToolCallID], toolCallUpdate{
 		ToolCallID: u.ToolCallID, Title: u.Title, Kind: u.Kind, Locations: u.Locations,
 	})
 }
@@ -157,11 +171,12 @@ func toolSummary(title, kind, status string, locs []toolCallLocation) string {
 // 本体へ問えなかったときは、cancelled を返す（ACP の Tool Calls、Prompt Turn）。
 //
 // req: FR-34
-func (c *client) requestPermission(ctx context.Context, p *requestPermissionParams) requestPermissionResult {
+func (cv *conversation) requestPermission(ctx context.Context, p *requestPermissionParams) requestPermissionResult {
+	c := cv.c
 	cancelled := requestPermissionResult{Outcome: permissionOutcome{Outcome: "cancelled"}}
 	c.mu.Lock()
-	turn := c.turn
-	tc := mergeToolCall(c.toolCalls[p.ToolCall.ToolCallID], p.ToolCall)
+	turn := cv.turn
+	tc := mergeToolCall(cv.toolCalls[p.ToolCall.ToolCallID], p.ToolCall)
 	c.mu.Unlock()
 	if turn == nil {
 		return cancelled
@@ -198,4 +213,18 @@ func (c *client) requestPermission(ctx context.Context, p *requestPermissionPara
 	}
 	c.logf("choice/ask: unknown choice %q", res.Selected)
 	return cancelled
+}
+
+// rejectPermission は、読み取りだけの会話で届いた session/request_permission を、利用者に問わずに断る。
+// 今回だけ断る選択肢（reject_once）を選ぶ。無ければ cancelled を返す。reject_always は、エージェントが利用者の設定に
+// 書き残しうるので選ばない。
+//
+// req: FR-499
+func rejectPermission(p *requestPermissionParams) requestPermissionResult {
+	for _, o := range p.Options {
+		if o.Kind == "reject_once" {
+			return requestPermissionResult{Outcome: permissionOutcome{Outcome: "selected", OptionID: o.OptionID}}
+		}
+	}
+	return requestPermissionResult{Outcome: permissionOutcome{Outcome: "cancelled"}}
 }

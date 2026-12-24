@@ -917,9 +917,15 @@ func buildKeymap(specs []exthost.Spec, leader []editcmd.Key) (*input.Keymap, []e
 				if c.Keys == "" {
 					continue
 				}
+				var modes input.MapMode // 0 なら種類ごとの既定
+				if g.kind == input.BindAction && len(c.Modes) > 0 {
+					if modes = commandModes(c.Modes); modes == 0 {
+						continue // 書けるモードの名前が無い（ext.Manifest.Validate が警告する）
+					}
+				}
 				keys, err := editcmd.ParseKeysLeader(c.Keys, leader)
 				if err == nil {
-					err = km.Bind(input.Binding{Kind: g.kind, Keys: keys, Ref: editcmd.Ref{ID: c.ID, Extension: m.ID}, Description: c.Description})
+					err = km.Bind(input.Binding{Kind: g.kind, Modes: modes, Keys: keys, Ref: editcmd.Ref{ID: c.ID, Extension: m.ID}, Description: c.Description})
 				}
 				if err != nil {
 					errs = append(errs, fmt.Errorf("拡張機能 %s の %s（%s）を登録できない: %w", m.ID, c.ID, c.Keys, err))
@@ -928,6 +934,21 @@ func buildKeymap(specs []exthost.Spec, leader []editcmd.Key) (*input.Keymap, []e
 		}
 	}
 	return km, errs
+}
+
+// commandModes は、宣言ファイルの contributes.commands の modes（ext.Contribution.Modes）を、キーマップのモードの集合にする。
+// 書けない名前は無視する。
+func commandModes(names []ext.Mode) input.MapMode {
+	var modes input.MapMode
+	for _, n := range names {
+		if n == ext.ModeNormal {
+			modes |= input.MapNormal
+		}
+		if n == ext.ModeVisual {
+			modes |= input.MapVisual
+		}
+	}
+	return modes
 }
 
 // buildExCommands は、拡張機能が宣言したコマンド（contributes.commands）を、コマンドラインから ID で呼ぶための表にする

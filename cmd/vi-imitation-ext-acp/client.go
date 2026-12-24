@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -20,11 +19,15 @@ import (
 // コマンドの ID。宣言ファイル manifest.json の contributes.commands と揃える（基本設計 6.5。名前は仮）。
 const (
 	cmdPrompt = "acp.prompt"
+	cmdAsk    = "acp.ask"
 	cmdCancel = "acp.cancel"
+	cmdShow   = "acp.show"
 )
 
-// outputChannel は、エージェントの返答と進み具合を書き足す output/append の欄の名前である（基本設計 6.5。仮）。
-const outputChannel = "acp"
+// minAPIVersion は、この拡張機能が要る本体の拡張機能 API の版である。返答のペイン（ext.ViewConsole。0.22.0）、
+// 書き足し（view/append。0.20.0）、質問の入力の行（input/ask。0.21.0）を使う。
+// 古い本体では、別の形に代えずに、コマンドを断る（基本設計 1.4 の「古い本体での標準の拡張機能」）。
+const minAPIVersion = "0.22.0"
 
 // envMCPSocket は、本体が拡張機能へ MCP のソケットのパスを渡す環境変数の名前である（基本設計 6.2。仮）。
 // MCP の中継コマンド（cmd/vi-imitation-mcp-bridge）が読む名前と同じにする。
@@ -44,13 +47,16 @@ const clientName = "vi-imitation"
 //
 //	{
 //	  "agent": { "command": "my-acp-agent", "args": ["--acp"], "env": { "KEY": "value" } },
+//	  "ask": { "prompt": "これは何をしている？" },
 //	  "mcpBridge": "/opt/vi-imitation/vi-imitation-mcp-bridge"
 //	}
 //
-// agent.command には既定の値が無い。省くと acp.prompt は失敗し、設定を求めるメッセージを出す。
+// agent.command には既定の値が無い。省くと acp.prompt と acp.ask は失敗し、設定を求めるメッセージを出す。
+// ask.prompt は、acp.ask の入力の行の初めの中身（定型文）である。
 // mcpBridge は MCP の中継コマンドの絶対パスで、省くと mcpBridgePath の規則で探す。
 type settings struct {
 	Agent     agentConfig `json:"agent"`
+	Ask       askSettings `json:"ask"`
 	MCPBridge string      `json:"mcpBridge,omitempty"`
 }
 
@@ -58,7 +64,7 @@ type settings struct {
 type timeouts struct {
 	// start は、エージェントの起動から session/new の応答までを待つ時間である。
 	start time.Duration
-	// request は、fs/* の処理で本体の応答と複製を待つ時間である。
+	// request は、fs/* の処理と、ペインを開く処理と、選択範囲の問い合わせで、本体の応答と複製を待つ時間である。
 	request time.Duration
 	// stopGrace は、エージェントを終わらせるときの、標準入力を閉じてから SIGTERM まで、SIGTERM から SIGKILL まで、
 	// SIGKILL から待つのをやめるまでの、それぞれの猶予である（agentProcess.stop）。
@@ -66,7 +72,7 @@ type timeouts struct {
 	// 拡張機能のプロセスグループへ SIGTERM を送るので、3 倍してもその期限より短くする。
 	stopGrace time.Duration
 	// cancel は、acp.cancel で session/cancel を送ってから、エージェントがプロンプトに応答するのを待つ時間である。
-	// 過ぎたら、取り消しに応じないエージェントとして止め、プロンプトを終える（次の acp.prompt で起動し直す）。
+	// 過ぎたら、取り消しに応じないエージェントとして止め、プロンプトを終える（次に送るときに起動し直す）。
 	cancel time.Duration
 }
 
@@ -75,13 +81,12 @@ func defaultTimeouts() timeouts {
 }
 
 // client は、ACP の拡張機能の状態である。ACP のクライアントとして、設定のエージェントを子プロセスで起動して話す。
+// 会話（エージェントのプロセス、セッション、返答のペイン）は conversation が持つ。
 //
-// 状態は mu で守る。Server のループ（コマンドのハンドラーとフック）、プロンプトの goroutine、
+// 状態は、会話のものも含めて mu で守る。Server のループ（コマンドのハンドラーとフック）、プロンプトの goroutine、
 // エージェントとの接続の goroutine（lineConn）の 3 つから触る。mu を持ったまま、応答を待つ処理を行わない。
-// output/append は応答を待たない通知なので mu を持ったまま送り、書き足す順序を保つ。
 //
-// エージェントは最初の acp.prompt で起動し、異常終了したら次の acp.prompt で起動し直す。
-// 1 つのセッションでは一度に 1 つのプロンプトだけを扱い（ACP の Prompt Turn）、処理中の acp.prompt は失敗させる。
+// エージェントは会話の最初の 1 件で起動し、異常終了したら次の 1 件で起動し直す。
 type client struct {
 	srv      *server.Server
 	settings settings
@@ -92,39 +97,37 @@ type client struct {
 	// getenv と executable は、環境変数と自分の実行ファイルのパスを得る関数である。テストが差し替える。
 	getenv     func(string) string
 	executable func() (string, error)
+	// work は acp.prompt の会話、question は acp.ask の会話である。作った後は変えない。
+	work, question *conversation
+	// oldHost は、本体の拡張機能 API の版が minAPIVersion より古いときの、その版である。古くなければ空である。
+	oldHost string
 
-	mu    sync.Mutex
-	agent *agentProcess
-	// turn は、処理中のプロンプトの ctx で、プロンプトが無ければ nil である。
-	// acp.cancel で取り消し、処理中の権限の確認を cancelled で終わらせる（ACP の Prompt Turn の Cancellation）。
-	turn       context.Context
-	cancelTurn context.CancelFunc
-	// turnDone は、処理中のプロンプトが終わったときに閉じる。acp.cancel の期限の監視が使う。
-	turnDone chan struct{}
-	// toolCalls は、処理中のプロンプトで session/update の tool_call と tool_call_update で届いた、
-	// ツールの呼び出しの表示の項目である。権限の確認の toolCall に欠けた項目を補うのに使う（requestPermission）。
-	toolCalls map[string]toolCallUpdate
+	mu sync.Mutex
+	// last は、最後に送った会話である。まだ送っていなければ nil である。
+	last *conversation
+	// asking は、acp.ask が質問の入力を待っていることを表す。
+	asking bool
+	// unsent は、入力の行で受けたが、質問の会話が処理中で送れなかった質問である。次の acp.ask の入力の行に入れる。
+	unsent string
 	// paths は、開いているバッファのパスから番号への対応である（基本設計 6.7 のバッファのパス）。
-	paths map[string]ext.BufferID
-	// atLineStart は、欄へ最後に書き足したテキストが改行で終わっているか（何も書いていないか）である。
-	atLineStart bool
-	shutdown    bool
-	// cwd は、session/new の cwd である。拡張機能の作業ディレクトリは本体のものである（基本設計 5.1）。
+	paths    map[string]ext.BufferID
+	shutdown bool
+	// cwd は、拡張機能の作業ディレクトリ（本体のもの。基本設計 5.1）である。エージェントのプロセスをここで起動する。
 	cwd string
 }
 
 func newClient() *client {
 	c := &client{
-		timeouts:    defaultTimeouts(),
-		logger:      log.New(os.Stderr, "vi-imitation-ext-acp: ", log.LstdFlags),
-		getenv:      os.Getenv,
-		executable:  os.Executable,
-		paths:       make(map[string]ext.BufferID),
-		toolCalls:   make(map[string]toolCallUpdate),
-		atLineStart: true,
+		timeouts:   defaultTimeouts(),
+		logger:     log.New(os.Stderr, "vi-imitation-ext-acp: ", log.LstdFlags),
+		getenv:     os.Getenv,
+		executable: os.Executable,
+		paths:      make(map[string]ext.BufferID),
 	}
 	c.unopened = openAsBuffer{c: c}
 	c.srv = c.newServer()
+	c.work = newConversation(c, cmdPrompt, "プロンプト", "エージェント", "> ", false)
+	c.question = newConversation(c, cmdAsk, "質問", "エージェントへの質問（読み取りだけ）", "質問> ", true)
 	return c
 }
 
@@ -135,8 +138,11 @@ func (c *client) newServer() *server.Server {
 	s.OnInitialize(c.onInitialize)
 	s.OnBufferOpen(c.onBufferOpen)
 	s.OnBufferClose(c.onBufferClose)
-	s.Command(cmdPrompt, c.prompt)
+	s.OnView(c.onView)
+	s.Command(cmdPrompt, c.supported(c.prompt))
+	s.Command(cmdAsk, c.supported(c.noArgs(cmdAsk, c.ask)))
 	s.Command(cmdCancel, c.noArgs(cmdCancel, c.cancel))
+	s.Command(cmdShow, c.supported(c.noArgs(cmdShow, c.show)))
 	s.OnShutdown(func(context.Context, *server.ShutdownEvent) { c.stop() })
 	return s
 }
@@ -144,6 +150,9 @@ func (c *client) newServer() *server.Server {
 func (c *client) onInitialize(_ context.Context, e *server.InitializeEvent) error {
 	if wd, err := os.Getwd(); err == nil {
 		c.cwd = wd
+	}
+	if ext.VersionLess(e.APIVersion, minAPIVersion) {
+		c.oldHost = e.APIVersion
 	}
 	if len(e.Settings) == 0 || string(e.Settings) == "null" {
 		return nil
@@ -154,6 +163,16 @@ func (c *client) onInitialize(_ context.Context, e *server.InitializeEvent) erro
 	}
 	c.settings = s
 	return nil
+}
+
+// supported は、本体の拡張機能 API の版が minAPIVersion より古ければ h を呼ばずに断る、ハンドラーを返す。
+func (c *client) supported(h server.CommandHandler) server.CommandHandler {
+	return func(ctx context.Context, b *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
+		if c.oldHost != "" {
+			return c.fail(fmt.Sprintf("ACP の拡張機能には本体の拡張機能 API %s 以上が要ります（この本体は %s）", minAPIVersion, c.oldHost))
+		}
+		return h(ctx, b, p)
+	}
 }
 
 func (c *client) onBufferOpen(_ context.Context, e *server.BufferOpenEvent) {
@@ -174,6 +193,30 @@ func (c *client) onBufferClose(_ context.Context, e *server.BufferCloseEvent) {
 	}
 }
 
+// onView は、返答のペインの知らせを受け取る。閉じたら覚え、入力の行で送った文は、そのペインの会話へ送る。
+//
+// req: FR-500
+func (c *client) onView(_ context.Context, e *server.ViewEvent) {
+	c.mu.Lock()
+	var cv *conversation
+	for _, x := range c.conversations() {
+		if e.View != 0 && x.view == e.View {
+			cv = x
+		}
+	}
+	if cv != nil && e.Kind == server.ViewClosed {
+		// 写しの結びつきは ext/server が外す。
+		cv.view = 0
+	}
+	c.mu.Unlock()
+	if cv != nil && e.Kind == server.ViewSelected {
+		cv.submit(e.Item)
+	}
+}
+
+// conversations は、2 つの会話を返す。
+func (c *client) conversations() []*conversation { return []*conversation{c.question, c.work} }
+
 // bufferFor は、path のバッファの複製を持っていれば、その番号を返す。
 func (c *client) bufferFor(path string) (ext.BufferID, bool) {
 	c.mu.Lock()
@@ -185,25 +228,35 @@ func (c *client) bufferFor(path string) (ext.BufferID, bool) {
 // stop は、拡張機能が終わるときに、処理中のプロンプトを取り消し、エージェントを終わらせる。
 // 本体から shutdown を受け取ったとき（OnShutdown のフック）と、Serve が戻った後（main の run）に呼ぶ。
 // 本体の強制終了（拡張機能のプロセスグループへの SIGKILL）では走らず、エージェントは Pdeathsig の SIGTERM で終わる（startAgent）。
+// 会話ごとのエージェントは並べて止める。順に止めると、本体が待つ期限（timeouts.stopGrace の doc）を過ぎうる。
 //
 // req: FR-34
 func (c *client) stop() {
 	c.mu.Lock()
 	c.shutdown = true
-	ag := c.agent
-	if c.cancelTurn != nil {
-		c.cancelTurn()
+	var agents []*agentProcess
+	for _, cv := range c.conversations() {
+		if cv.cancelTurn != nil {
+			cv.cancelTurn()
+		}
+		if cv.agent != nil {
+			agents = append(agents, cv.agent)
+		}
 	}
 	c.mu.Unlock()
-	if ag != nil {
-		ag.stop(c.timeouts.stopGrace)
+	var wg sync.WaitGroup
+	for _, ag := range agents {
+		wg.Go(func() { ag.stop(c.timeouts.stopGrace) })
 	}
+	wg.Wait()
 }
 
 func (c *client) logf(format string, args ...any) { c.logger.Printf(format, args...) }
 
-func (c *client) showError(text string) {
-	if err := c.srv.ShowMessage(ext.MessageError, text); err != nil {
+func (c *client) showError(text string) { c.message(ext.MessageError, text) }
+
+func (c *client) message(level ext.MessageLevel, text string) {
+	if err := c.srv.ShowMessage(level, text); err != nil {
 		c.logf("message/show: %v", err)
 	}
 }
@@ -214,41 +267,13 @@ func (c *client) fail(text string) (ext.CommandExecuteResult, error) {
 	return ext.CommandExecuteResult{OK: false}, nil
 }
 
-// appendText は、text を acp の欄へそのまま書き足す。
-func (c *client) appendText(text string) {
-	if text == "" {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.appendLocked(text)
-}
-
-// appendLine は、text を 1 行として acp の欄へ書き足す。直前の書き足しが行の途中で終わっていれば、改行してから書く。
-func (c *client) appendLine(text string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.atLineStart {
-		text = "\n" + text
-	}
-	c.appendLocked(text + "\n")
-}
-
-func (c *client) appendLocked(text string) {
-	if err := c.srv.AppendOutput(outputChannel, text); err != nil {
-		c.logf("output/append: %v", err)
-		return
-	}
-	c.atLineStart = strings.HasSuffix(text, "\n")
-}
-
 // promptArgs は、acp.prompt の command/execute の args である（基本設計 6.5。仮）。
 // 本体は、コマンドラインの :acp.prompt の後の引数の文字列を Text に入れて送る（ext の package の doc）。
 type promptArgs struct {
 	Text string `json:"text"`
 }
 
-// noArgs は、引数を取らないコマンド（acp.cancel）のハンドラー h を包む。
+// noArgs は、引数を取らないコマンド（acp.ask、acp.cancel、acp.show）のハンドラー h を包む。
 // コマンドラインから引数を付けて呼んだ（:acp.cancel foo）ら、h を呼ばずに、引数を取らないことを知らせて失敗させる。
 // DAP の拡張機能の引数を取らないコマンドと同じ扱いである。
 func (c *client) noArgs(id string, h server.CommandHandler) server.CommandHandler {
@@ -267,7 +292,7 @@ func (c *client) noArgs(id string, h server.CommandHandler) server.CommandHandle
 }
 
 // prompt は、acp.prompt のハンドラーである。受け付けたことだけを ok で返し、エージェントの起動とプロンプトの送信は別の goroutine で行う。
-// 結果は output/append と message/show で後から届ける（基本設計 6 章の冒頭）。
+// 結果は返答のペインと message/show で後から届ける（基本設計 6 章の冒頭）。
 //
 // params の sync（マクロとドットリピートの再生）は見ない。プロンプトの結果は表示とファイルの書き込みで、
 // command/execute の応答の transaction と open で返す編集やカーソルの移動を持たないためである。
@@ -283,148 +308,50 @@ func (c *client) prompt(_ context.Context, _ *server.Buffer, p *ext.CommandExecu
 	if strings.TrimSpace(a.Text) == "" {
 		return c.fail(cmdPrompt + ": プロンプトの本文が空である")
 	}
-	if c.settings.Agent.Command == "" {
-		return c.fail(cmdPrompt + ": エージェントが設定されていない（設定の agent.command に書く）")
+	if err := c.work.start(message{text: a.Text, shown: a.Text}); err != nil {
+		return c.fail(cmdPrompt + ": " + err.Error())
 	}
-	c.mu.Lock()
-	switch {
-	case c.shutdown:
-		c.mu.Unlock()
-		return c.fail(cmdPrompt + ": 拡張機能は終了の処理中である")
-	case c.turn != nil:
-		c.mu.Unlock()
-		return c.fail(cmdPrompt + ": 前のプロンプトを処理している（" + cmdCancel + " で取り消せる）")
-	}
-	turn, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	c.turn, c.cancelTurn, c.turnDone = turn, cancel, done
-	c.mu.Unlock()
-	go c.runPrompt(turn, done, a.Text) //nolint:gosec // G118: ハンドラーの ctx は戻ると無効になるので引き継がない
 	return ext.CommandExecuteResult{OK: true}, nil
 }
 
-// runPrompt は、セッションが無ければエージェントを起動してセッションを作り、session/prompt を送って応答を待つ。
-// 終わったら done を閉じる。
+// cancel は、acp.cancel のハンドラーである。2 つの会話のうち、処理中のものをすべて取り消す（conversation.cancelLocked）。
 //
 // req: FR-34
-func (c *client) runPrompt(turn context.Context, done chan struct{}, text string) {
-	defer func() {
-		c.mu.Lock()
-		c.cancelTurn()
-		c.turn, c.cancelTurn, c.turnDone = nil, nil, nil
-		clear(c.toolCalls)
-		c.mu.Unlock()
-		close(done)
-	}()
-	c.appendLine("> " + text)
-	ag, err := c.ensureSession(turn)
-	if err != nil {
-		if turn.Err() != nil {
-			c.appendLine("[" + stopCancelled + "]")
-			return
-		}
-		c.showError("ACP: " + err.Error())
-		c.appendLine("[error] " + err.Error())
-		return
-	}
+func (c *client) cancel(_ context.Context, _ *server.Buffer, _ *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
 	c.mu.Lock()
-	sid := ag.sessionID
+	cancelled := false
+	for _, cv := range c.conversations() {
+		cancelled = cv.cancelLocked() || cancelled
+	}
 	c.mu.Unlock()
-	var res sessionPromptResult
-	// 取り消しは session/cancel で伝え、エージェントが cancelled の stopReason で応答するのを待つ（ACP の Prompt Turn）。
-	// このため、応答を待つ ctx に turn を使わない。エージェントが終われば、接続が閉じて待つのが終わる。
-	err = ag.conn.call(context.Background(), methodSessionPrompt, sessionPromptParams{
-		SessionID: sid,
-		Prompt:    []contentBlock{{Type: "text", Text: text}},
-	}, &res)
+	if !cancelled {
+		return c.fail(cmdCancel + ": 処理中のプロンプトも質問も無い")
+	}
+	return ext.CommandExecuteResult{OK: true}, nil
+}
+
+// show は、acp.show のハンドラーである。閉じた返答のペインを、中身を保って開き直す（写しは conversation.log が持つ）。
+// 2 つの会話のどちらのペインも閉じていれば、最後に送った会話のものを開く。その会話のペインが開いていれば、もう一方を開く。
+//
+// req: FR-500
+func (c *client) show(_ context.Context, _ *server.Buffer, _ *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
+	c.mu.Lock()
+	last := c.last
+	var closed *conversation
+	for _, cv := range c.conversations() {
+		if cv.used && cv.view == 0 && !cv.opening && (closed == nil || cv == last) {
+			closed = cv
+		}
+	}
+	c.mu.Unlock()
 	switch {
-	case errors.Is(err, errConnClosed) && ag.stopped() && turn.Err() != nil:
-		// 取り消しに応じないので止めた（cancel の期限）。知らせは cancel が出している。
-		c.appendLine("[" + stopCancelled + "]")
-	case errors.Is(err, errConnClosed):
-		// エージェントの終了そのものは onAgentExit が message/show で知らせる。
-		// 欄には、このプロンプトが終わらなかったことを書く。
-		c.appendLine("[error] エージェントとの接続が切れたので、このプロンプトは終わらなかった")
-	case err != nil:
-		c.showError("ACP: session/prompt: " + err.Error())
-		c.appendLine("[error] " + err.Error())
-	default:
-		c.appendLine("[" + res.StopReason + "]")
+	case last == nil:
+		return c.fail(cmdShow + ": まだ何も送っていない")
+	case closed == nil:
+		return c.fail(cmdShow + ": 返答のペインは開いている")
 	}
-}
-
-// ensureSession は、エージェントが起動していなければ起動して initialize を送り、セッションが無ければ session/new で作る。
-// 途中で失敗したら、起動したエージェントを終わらせる。
-//
-// req: FR-34
-func (c *client) ensureSession(turn context.Context) (*agentProcess, error) {
-	c.mu.Lock()
-	ag := c.agent
-	if ag != nil && ag.conn.closed() {
-		// 接続は閉じたが、onAgentExit がまだ呼ばれていない（プロセスの終了を待っている）。終わったものとして起動し直す。
-		ag = nil
-	}
-	if ag != nil && ag.sessionID != "" {
-		c.mu.Unlock()
-		return ag, nil
-	}
-	c.mu.Unlock()
-	ctx, cancel := context.WithTimeout(turn, c.timeouts.start)
-	defer cancel()
-	if ag == nil {
-		var err error
-		ag, err = startAgentProcess(c.settings.Agent, c.cwd, c.logger, c.handleRequest, c.handleNotification, c.onAgentExit)
-		if err != nil {
-			return nil, err
-		}
-		c.mu.Lock()
-		if c.shutdown {
-			c.mu.Unlock()
-			ag.stop(c.timeouts.stopGrace)
-			return nil, errors.New("拡張機能は終了の処理中である")
-		}
-		c.agent = ag
-		c.mu.Unlock()
-	}
-	sid, err := c.newSession(ctx, ag)
-	if err != nil {
-		c.mu.Lock()
-		if c.agent == ag {
-			c.agent = nil
-		}
-		c.mu.Unlock()
-		ag.stop(c.timeouts.stopGrace)
-		return nil, err
-	}
-	c.mu.Lock()
-	ag.sessionID = sid
-	c.mu.Unlock()
-	return ag, nil
-}
-
-// newSession は、initialize と session/new を送り、セッションの ID を返す。
-// クライアントの能力は、ファイルの読み書きを申し出て、端末を申し出ない（基本設計 6.5）。
-func (c *client) newSession(ctx context.Context, ag *agentProcess) (string, error) {
-	var ir initializeResult
-	err := ag.conn.call(ctx, methodInitialize, initializeParams{
-		ProtocolVersion:    protocolVersion,
-		ClientCapabilities: clientCapabilities{FS: fsCapabilities{ReadTextFile: true, WriteTextFile: true}},
-		ClientInfo:         implementation{Name: clientName, Version: ext.APIVersion},
-	}, &ir)
-	if err != nil {
-		return "", fmt.Errorf("initialize: %w", err)
-	}
-	if ir.ProtocolVersion != protocolVersion {
-		return "", fmt.Errorf("initialize: エージェントの ACP の版 %d に対応していない（対応する版は %d）", ir.ProtocolVersion, protocolVersion)
-	}
-	var sr sessionNewResult
-	if err := ag.conn.call(ctx, methodSessionNew, sessionNewParams{Cwd: c.cwd, MCPServers: c.mcpServers()}, &sr); err != nil {
-		return "", fmt.Errorf("session/new: %w", err)
-	}
-	if sr.SessionID == "" {
-		return "", errors.New("session/new: sessionId が空である")
-	}
-	return sr.SessionID, nil
+	go closed.openPane()
+	return ext.CommandExecuteResult{OK: true}, nil
 }
 
 // mcpServers は、session/new でエージェントへ渡す MCP サーバーの一覧を返す（基本設計 6.2、6.5）。
@@ -474,79 +401,4 @@ func (c *client) mcpBridgePath() string {
 		}
 	}
 	return ""
-}
-
-// cancel は、acp.cancel のハンドラーである。処理中のプロンプトへ session/cancel を送り、
-// 応答を待っている権限の確認を cancelled で終わらせる（ACP の Prompt Turn の Cancellation）。
-// プロンプトの応答（stopReason が cancelled）は、runPrompt が受け取って欄へ書く。
-//
-// req: FR-34
-func (c *client) cancel(_ context.Context, _ *server.Buffer, _ *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
-	c.mu.Lock()
-	if c.turn == nil {
-		c.mu.Unlock()
-		return c.fail(cmdCancel + ": 処理中のプロンプトが無い")
-	}
-	cancelTurn, done := c.cancelTurn, c.turnDone
-	ag := c.agent
-	var sid string
-	if ag != nil {
-		sid = ag.sessionID
-	}
-	c.mu.Unlock()
-	if sid == "" {
-		// セッションを作る前なら、作るのをやめさせる（runPrompt）。
-		cancelTurn()
-		return ext.CommandExecuteResult{OK: true}, nil
-	}
-	// session/cancel を、権限の確認の cancelled の応答より先に送る。エージェントが cancelled の応答を受け取った時点で
-	// 取り消しを知っていれば、プロンプトを cancelled の stopReason で終えられる（ACP の Prompt Turn の Cancellation）。
-	// エージェントが標準入力を読んでいないと書き込みが詰まりうるので、ループの上で書かない。
-	go func() {
-		if err := ag.conn.notify(methodSessionCancel, sessionCancelParams{SessionID: sid}); err != nil {
-			c.logf("session/cancel: %v", err)
-		}
-		cancelTurn()
-	}()
-	go c.watchCancel(ag, done)
-	return ext.CommandExecuteResult{OK: true}, nil
-}
-
-// watchCancel は、acp.cancel の後、期限（timeouts.cancel）までにプロンプトが終わらなければ、
-// 取り消しに応じないエージェントとして止める。止めると接続が閉じ、runPrompt はプロンプトを cancelled として終える。
-// 止めずにおくと、session/prompt の応答を待ち続け、次の acp.prompt が失敗し続ける。
-//
-// req: FR-34
-func (c *client) watchCancel(ag *agentProcess, done <-chan struct{}) {
-	t := time.NewTimer(c.timeouts.cancel)
-	defer t.Stop()
-	select {
-	case <-done:
-		return
-	case <-t.C:
-	}
-	c.showError(fmt.Sprintf("ACP: エージェントが %v 以内に取り消しに応じなかったので止めた。次の %s で起動し直す", c.timeouts.cancel, cmdPrompt))
-	ag.stop(c.timeouts.stopGrace)
-}
-
-// onAgentExit は、エージェントのプロセスが終わったときに呼ばれる。
-// 拡張機能が終わらせたのでなければ（異常終了なら）、利用者へ知らせる。次の acp.prompt でエージェントを起動し直す。
-// 処理中のプロンプトの session/prompt は、接続が閉じたことで終わる。
-//
-// req: FR-34
-func (c *client) onAgentExit(ag *agentProcess) {
-	c.mu.Lock()
-	if c.agent == ag {
-		c.agent = nil
-	}
-	c.mu.Unlock()
-	if ag.stopped() {
-		return
-	}
-	status := "終了コード 0"
-	if ag.exitErr != nil {
-		status = ag.exitErr.Error()
-	}
-	c.showError("ACP: エージェントが終了した（" + status + "）。次の " + cmdPrompt + " で起動し直す")
-	c.appendLine("[エージェントが終了した: " + status + "]")
 }
