@@ -50,22 +50,15 @@ func surroundAddsFrom(cmd editcmd.Command) int {
 	return 0
 }
 
-// surroundReplaces は、値 cmd が、囲みを別の囲みに替える操作（sr、srb、ビジュアルモードの sr）かを返す。
-func surroundReplaces(cmd editcmd.Command) bool {
-	if cmd.Kind == editcmd.KindAction {
-		return cmd.Action.ID == "surround-replace" || cmd.Action.ID == "surround-replace-auto"
-	}
-	return cmd.Kind == editcmd.KindOperator && cmd.Operator.ID == "surround-replace-edges"
-}
-
 // surroundPrompts は、囲みの文字 c を足すとき（add が true）か探すときに、入力欄で聞く文字列の問いの文を返す。聞かないなら nil である。
-// replace は、替えた後の囲みとして足すかで、タグの t が、名前だけを替える（surroundTextOf）ことを問いの文に出すのに使う。
+// fromTag は、タグを別の囲みに替えると打った文字だけで分かるか（srt と srT）で、名前だけを替えることを問いの文に出すのに使う。
+// srb とビジュアルモードの sr では、見つける囲みがタグとは限らないので、タグを足すときと同じ文にする。
 // 文字列を聞く種類を足すときは、ここに行を足し、editcmd.SurroundAsks にも足す（種類を足すときに触る場所の全部は surround.go の先頭）。
-func surroundPrompts(c rune, add, replace bool) []string {
+func surroundPrompts(c rune, add, fromTag bool) []string {
 	switch {
 	case c == 'f' && add:
 		return []string{"関数名: "}
-	case c == 't' && add && replace:
+	case c == 't' && add && fromTag:
 		return []string{"タグ名: "}
 	case (c == 't' || c == 'T') && add:
 		return []string{"タグ: "}
@@ -96,8 +89,9 @@ func (s *State) surroundReady(cmd editcmd.Command) (ready editcmd.Command, ok bo
 			return cmd, false, nil
 		}
 	}
+	fromTag := from == 1 && len(cmd.Surrounds) > 0 && (cmd.Surrounds[0].Char == 't' || cmd.Surrounds[0].Char == 'T')
 	for i, sp := range cmd.Surrounds {
-		if ps := surroundPrompts(sp.Char, i >= from, surroundReplaces(cmd)); ps != nil && !sp.Entered {
+		if ps := surroundPrompts(sp.Char, i >= from, fromTag); ps != nil && !sp.Entered {
 			s.startSurroundInput(surroundInput{cmd: cmd, slot: i, prompts: ps, add: i >= from})
 			return cmd, false, nil
 		}

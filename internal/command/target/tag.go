@@ -31,25 +31,15 @@ type tagToken struct {
 	empty        bool // <br/> の形か
 }
 
-// TagPart は、タグの囲みのうち、囲みの文字列として扱う部分である。操作によって違う（sdt はタグの全体、srtt はタグの名前だけ）。
-type TagPart int
-
-const (
-	// TagWhole は、開始タグと終了タグの全体である。
-	TagWhole TagPart = iota
-	// TagName は、開始タグと終了タグの中の名前だけである。属性と < と > は、囲みの中身の側に残る。
-	TagName
-)
+// TagNames は、タグの囲みの、開始タグと終了タグの中の名前の範囲である。srtt が、属性を残して名前だけを替えるのに使う。
+type TagNames struct{ Open, Close buffer.Range }
 
 // tagPair は、対応する開始タグと終了タグである。
 type tagPair struct{ open, closing tagToken }
 
-// surround は、囲みとしての範囲を返す。part が TagName なら、開きと閉じはタグの名前だけになる。
-func (p tagPair) surround(part TagPart) SurroundPair {
-	if part == TagName {
-		return SurroundPair{Open: p.open.label, Close: p.closing.label}
-	}
-	return SurroundPair{Open: p.open.whole, Close: p.closing.whole, DropLines: true}
+// surround は、囲みとしての範囲を返す。
+func (p tagPair) surround() SurroundPair {
+	return SurroundPair{Open: p.open.whole, Close: p.closing.whole, Tag: &TagNames{Open: p.open.label, Close: p.closing.label}}
 }
 
 // maxTagWaste は、タグでないと分かるまでに読んだバイト数の合計の上限である。超えたら、属性の値と {…} のあるタグを読むのをやめる。
@@ -357,28 +347,26 @@ func enclosingTags(b *buffer.Buffer, at buffer.Position, r buffer.Range) iter.Se
 	}
 }
 
-// tagSurrounds は、タグの囲みを探す（囲みの文字の t と T）。part は、囲みの文字列にする部分である。
+// tagSurrounds は、タグの囲みを探す（囲みの文字の t と T）。
 //
 // req: FR-491
-func tagSurrounds(part TagPart) surroundFinder {
-	return func(b *buffer.Buffer, at buffer.Position, lines lineRange) iter.Seq[SurroundPair] {
-		return func(yield func(SurroundPair) bool) {
-			for p := range enclosingTags(b, at, lines.whole(b)) {
-				if !yield(p.surround(part)) {
-					return
-				}
+func tagSurrounds(b *buffer.Buffer, at buffer.Position, lines lineRange) iter.Seq[SurroundPair] {
+	return func(yield func(SurroundPair) bool) {
+		for p := range enclosingTags(b, at, lines.whole(b)) {
+			if !yield(p.surround()) {
+				return
 			}
 		}
 	}
 }
 
-// TagSurroundAt は、範囲 r がちょうどタグの囲み 1 つ（開始タグの < から、対応する終了タグの > まで）なら、その囲みを、タグの全体（whole）と
-// 名前（name）のそれぞれで返す。ビジュアルモードの sd と sr が使う。
+// TagSurroundAt は、範囲 r がちょうどタグの囲み 1 つ（開始タグの < から、対応する終了タグの > まで）なら、その囲みを返す。
+// ビジュアルモードの sd と sr が使う。
 //
 // req: FR-491
-func TagSurroundAt(b *buffer.Buffer, r buffer.Range) (whole, name SurroundPair, ok bool) {
+func TagSurroundAt(b *buffer.Buffer, r buffer.Range) (SurroundPair, bool) {
 	p, ok := innermostTag(b, r.Start, r)
-	return p.surround(TagWhole), p.surround(TagName), ok && p.open.whole.Start == r.Start && p.closing.whole.End == r.End
+	return p.surround(), ok && p.open.whole.Start == r.Start && p.closing.whole.End == r.End
 }
 
 // innermostTag は、enclosingTags の最初の組を返す。

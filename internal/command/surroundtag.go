@@ -13,7 +13,7 @@ import (
 // 本文からタグを探す部分は internal/command/target の tag.go にある。
 //
 // 入力欄で受け取ったタグは、省略の書き方を展開して、開始タグの < と > の間の文字列（Surround.Former）と、終了タグの名前（Surround.Latter）に
-// 分けて囲みの指定に入れる。< と > を付けるかは、足すときに決める（surroundTextOf）。
+// 分けて囲みの指定に入れる。< と > は、足すときに付ける（surroundTextOf）。タグの名前だけを替えるときは付けない（surroundReplacement）。
 
 // jsxFileTypes は、省略の書き方の . を、class でなく className に展開するファイルの種類である（vim-sandwich の g:sandwich#jsx_filetypes）。
 var jsxFileTypes = []string{"javascriptreact", "typescriptreact", "javascript.jsx", "typescript.tsx"}
@@ -27,21 +27,19 @@ func (s *State) jsx() bool {
 	return slices.Contains(jsxFileTypes, s.Ex.Options.Get(d).String())
 }
 
-// tagPart は、囲みを替える操作で、替える前の囲みがタグだったときに、タグのどこを替えるかを返す。
+// surroundReplacement は、見つけた囲み p を囲みの指定 next に替えるときに、替える範囲と、足す文字列を返す。
 //
-// 替える前の文字の t と、文字を指定しない srb は名前だけを、T は全体を替える（vim-sandwich と同じ）。
-// ただし、タグをタグに替えるときは、替えた後の文字 next が決める。t は名前だけ（属性を残す）、T は全体である。
-// vim-sandwich は、前後の文字が食い違う srTt で < と > と属性を消し、srtT と srbT で < と > を二重にするので、合わせていない。
+// タグを t に替えるときだけ、名前だけを替え、属性を残す（srtt、srbt、ビジュアルモードの srt）。そのほかの組では、囲みの全体を、
+// 囲みの全体に替える。srb( は (x) に、sr(t は <p>x</p> になる。
+// vim-sandwich は、srb( と srt( でタグの名前だけを括弧に替え、sr(t で < と > の無い名前を足すので、壊れたタグかタグでない文字が残る。
+// 合わせていない。
 //
 // req: FR-491
-func tagPart(cmd editcmd.Command, auto bool, next editcmd.Surround) target.TagPart {
-	switch {
-	case next.Char == 't':
-		return target.TagName
-	case next.Char != 'T' && (auto || cmd.Surrounds[0].Char == 't'):
-		return target.TagName
+func surroundReplacement(p target.SurroundPair, next editcmd.Surround) (target.SurroundPair, surroundText) {
+	if p.Tag != nil && next.Char == 't' {
+		return target.SurroundPair{Open: p.Tag.Open, Close: p.Tag.Close}, surroundText{open: next.Former, closing: next.Latter}
 	}
-	return target.TagWhole
+	return p, surroundTextOf(next)
 }
 
 // expandTag は、入力欄で受け取ったタグ text の省略の書き方を展開し、開始タグの < と > の間の文字列 open と、終了タグの名前 name を返す。

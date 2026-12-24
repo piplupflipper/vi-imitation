@@ -115,7 +115,7 @@ var deleteTagCases = []surroundCase{
 	{"(\n<b>\nx|y\n</b>\n)", "sdb.", "\nxy\n", "0:0"},
 }
 
-// replaceTagCases は、タグの囲みを替える sr と srb（FR-491）である。t は名前だけを、T は全体を替える。
+// replaceTagCases は、タグの囲みを替える sr と srb（FR-491）のうち、vim-sandwich と同じものである。t は名前だけを、T は全体を替える。
 var replaceTagCases = []surroundCase{
 	{`<p class="a">w|ord</p>`, "srttdiv<CR>", `<div class="a">word</div>`, "0:4"},
 	{`<p class="a">w|ord</p>`, "srttdiv.b<CR>", `<div class="b" class="a">word</div>`, "0:14"},
@@ -135,16 +135,55 @@ var replaceTagCases = []surroundCase{
 	{"<div>\n  w|ord\n</div>", "srTTp<CR>", "<p>\n  word\n</p>", "1:2"},
 	{"<div>\n  wo|rd\n</div>", "srttp<CR>u", "<div>\n  word\n</div>", "0:1"},
 	{"<ul>\n  <li>a|</li>\n  <li>b</li>\n</ul>", "srttp<CR>j.", "<ul>\n  <p>a</p>\n  <p>b</p>\n</ul>", "2:4"},
-	// タグとほかの囲みの間。前の t と srb は名前だけを、後の t は < と > の無い名前だけを表す。
+	// タグとほかの囲みの間。
 	{`<p class="a">w|ord</p>`, "srT(", "(word)", "0:1"},
-	{`<p class="a">w|ord</p>`, "srt(", `<( class="a">word</)>`, "0:2"},
-	{`<p class="a">w|ord</p>`, "srb(", `<( class="a">word</)>`, "0:2"},
 	{`<p class="a">w|ord</p>`, "srbtdiv<CR>", `<div class="a">word</div>`, "0:4"},
-	{"(<b>w|ord</b>)", "srb[", "(<[>word</]>)", "0:3"},
 	{"<b>|(word)</b>", "srb[", "<b>[word]</b>", "0:4"},
 	{`<p>"a|"</p>`, "2srbtb<CR>", `<b>"a"</b>`, "0:2"},
 	{"(w|ord)", "sr(Tb<CR>", "<b>word</b>", "0:3"},
-	{"(w|ord)", "sr(tb<CR>", "bwordb", "0:1"},
+}
+
+// tagRuleCases は、タグの囲みを替えるときの規則（surroundReplacement）のケースである。名前だけを替えて属性を残すのは、タグを t に
+// 替えるときだけで、そのほかの組は、囲みの全体を、囲みの全体に替える。期待値は設計から決めた。
+var tagRuleCases = []surroundCase{
+	{`<b k="v">|x</b>`, "srttp<CR>", `<p k="v">x</p>`, "0:2"},
+	{`<b k="v">|x</b>`, "srbtp<CR>", `<p k="v">x</p>`, "0:2"},
+	{`<b k="v">|x</b>`, "srTTp<CR>", "<p>x</p>", "0:3"},
+	{`<b k="v">|x</b>`, "srb(", "(x)", "0:1"},
+	{`<b k="v">|x</b>`, "srt(", "(x)", "0:1"},
+	{"(|x)", "sr(tp<CR>", "<p>x</p>", "0:3"},
+	{"(|x)", "srbtp<CR>", "<p>x</p>", "0:3"},
+	{"(|x)", "sr(tp.a<CR>", `<p class="a">x</p>`, "0:13"},
+	{`<b k="v">|x</b>`, "srtffn<CR>", "fn(x)", "0:3"},
+	{`<b k="v">|x</b>`, "srti1<CR>2<CR>", "1x2", "0:1"},
+	{`<b k="v">|x</b>`, `srt"`, `"x"`, "0:1"},
+	// 前後の文字の t と T が食い違うときは、後の文字が決める。
+	{`<b k="v">|x</b>`, "srTtp<CR>", `<p k="v">x</p>`, "0:2"},
+	{`<b k="v">|x</b>`, "srtTp<CR>", "<p>x</p>", "0:3"},
+	{`<b k="v">|x</b>`, "srbTp<CR>", "<p>x</p>", "0:3"},
+	// 回数。
+	{`<b k="v">"|x"</b>`, "2srb(", `("x")`, "0:1"},
+	{`<b k="v">(|x)</b>`, "2srbtp<CR>", `<p k="v">(x)</p>`, "0:2"},
+	{`(<b k="v">|x</b>)`, "2srbtp<CR>", `<p><b k="v">x</b></p>`, "0:3"},
+	{`(<b k="v">|x</b>)`, "srb[", "([x])", "0:2"},
+	{"<b k><i>|x</i></b>", "2srt(", "(<i>x</i>)", "0:1"},
+	// . とマクロは、次の囲みがタグかどうかで、名前だけか全体かを決め直す。
+	{`<b k="v">|x</b> (y)`, "srbtp<CR>$.", `<p k="v">x</p> <p>y</p>`, "0:18"},
+	{`(|y) <b k="v">x</b>`, "srbtp<CR>$.", `<p>y</p> <p k="v">x</p>`, "0:11"},
+	{"<b k>|x</b> <i>y</i>", "srb($.", "(x) (y)", "0:5"},
+	{"<b k>|x</b>\n<i>y</i>", "qasrb(qj$@a", "(x)\n(y)", "1:1"},
+	{"<b k>|x</b>\n(y)", "qasrbtp<CR>qj$@a", "<p k>x</p>\n<p>y</p>", "1:3"},
+	{"<b k>|x</b>", "srb(u", "<b k>x</b>", "0:0"},
+	// ビジュアルモード。前の文字が無いので、srb と同じに扱う。
+	{`|<b k="v">x</b>`, "Vsrtp<CR>", `<p k="v">x</p>`, "0:2"},
+	{"|(x)", "Vsrtp<CR>", "<p>x</p>", "0:3"},
+	{`|<b k="v">x</b>`, `Vsr"`, `"x"`, "0:1"},
+	{`|<b k="v">x</b>`, "Vsrfg<CR>", "g(x)", "0:2"},
+	{`|<b k="v">(x)</b>`, "V2srtp<CR>ti<CR>", `<p k="v"><i>x</i></p>`, "0:12"},
+	{`|(<b k="v">x</b>)`, "V2srtp<CR>(", "<p>(x)</p>", "0:4"},
+	// 行をまたぐ開始タグ。
+	{"<b\n k=\"v\">\n|x\n</b>", "srt(", "(\nx\n)", "1:0"},
+	{"(\n|x\n)", "sr(tp<CR>", "<p>\nx\n</p>", "1:0"},
 }
 
 // visualTagCases は、ビジュアルモードの sd と sr で、選択の両端がタグの囲みのもの（FR-491）である。
@@ -236,11 +275,6 @@ var ownTagCases = []surroundCase{
 	{"<p>Vec<T|> x</p>", "sdb", "<p>VecT x</p>", "0:6"},
 	{"a <br|> b", "sdb", "a br b", "0:2"},
 	{"<b|>word</b>", "sd<lt>", "bword</b>", "0:0"},
-	// タグをタグに替えるときは、後の文字が、名前だけか全体かを決める。
-	{`<p class="a">w|ord</p>`, "srTtdiv<CR>", `<div class="a">word</div>`, "0:4"},
-	{`<p class="a">w|ord</p>`, "srtTdiv<CR>", "<div>word</div>", "0:5"},
-	{`<p class="a">w|ord</p>`, "srbTdiv<CR>", "<div>word</div>", "0:5"},
-	{`|<p class="a">word</p>`, "v$hsrtdiv<CR>", `<div class="a">word</div>`, "0:4"},
 	{"|<p x><b y>a</b></p>", "v$h2srtx<CR>ty<CR>", "<x x><y y>a</y></x>", "0:7"},
 	// 選択の両端が別々のタグなら、< と > を外さない。
 	{"|<p>a</p><p>b</p>", "Vsd", "<p>a</p><p>b</p>", "0:0"},
@@ -271,7 +305,7 @@ func TestTagAdd(t *testing.T) { runSurroundCases(t, addTagCases) }
 //
 // req: FR-491
 func TestTagSurround(t *testing.T) {
-	runSurroundCases(t, slices.Concat(deleteTagCases, replaceTagCases, visualTagCases, tagObjectCases, ownTagCases))
+	runSurroundCases(t, slices.Concat(deleteTagCases, replaceTagCases, tagRuleCases, visualTagCases, tagObjectCases, ownTagCases))
 }
 
 // Markdown の文書を、後からタグで囲み、消し、替える。コードの囲みの中と、文中のコードのタグも、ふつうのタグとして数える。
@@ -344,7 +378,7 @@ func TestTagClassName(t *testing.T) {
 	}
 }
 
-// タグの入力欄は、足すときはタグ、名前だけを替えるときはタグ名を聞く。探すだけの t では聞かない。貼り付けの改行は本文に入れない。
+// タグの入力欄は、足すときはタグ、名前だけを替えると分かっているとき（srtt）はタグ名を聞く。探すだけの t では聞かない。貼り付けの改行は本文に入れない。
 // 入力の間に本文が外から変わっても、ずらした後のカーソルから対象を求め直す。
 //
 // req: FR-490, FR-491
@@ -355,9 +389,11 @@ func TestTagInputField(t *testing.T) {
 		{"|foo", "vesat", "タグ: "},
 		{"<p>|a</p>", "srtt", "タグ名: "},
 		{"<p>|a</p>", "srTT", "タグ: "},
-		{"<p>|a</p>", "srbt", "タグ名: "},
+		{"<p>|a</p>", "srTt", "タグ名: "},
+		{"<p>|a</p>", "srbt", "タグ: "}, // 見つける囲みがタグとは限らない
 		{"<p>|a</p>", "srbT", "タグ: "},
-		{"|<p>a</p>", "Vsrt", "タグ名: "},
+		{"(|a)", "sr(t", "タグ: "},
+		{"|<p>a</p>", "Vsrt", "タグ: "},
 		{"<p>|a</p>", "srt", ""},
 		{"<p>|a</p>", "sdt", ""},
 		{"<p>|a</p>", "dist", ""},
