@@ -54,10 +54,15 @@ type wrapState struct {
 	cursor    buffer.Position
 	row, rows int // カーソルの見た目の行と、その行の見た目の行の数
 	last      int
+	high      int // 出力の行数
 	reading   bool
+	held      bool // ビジュアルモードかキーの列の途中に書き足され、追従を止めているか
 	shown     bool // 最後の見た目の行が見えているか
 	inside    bool // カーソルが窓の中か
 }
+
+// following は、末尾に追従しているか（カーソルが最後の行にあり、読んでいるのでも、選択の間に止めているのでもないか）を返す。
+func (w wrapState) following() bool { return w.cursor.Line == w.last && !w.reading && !w.held }
 
 func (h *harness) wrapState() (w wrapState) {
 	h.t.Helper()
@@ -68,7 +73,8 @@ func (h *harness) wrapState() (w wrapState) {
 		vp, st := out.state.Viewport, out.state
 		w.top, w.skip, w.cursor, w.last = vp.Top(), vp.(consoleOutViewport).Skip(), st.Cursor(), out.buf.LineCount()-1
 		w.row, w.rows = h.e.consoleRow(out, w.cursor)
-		w.reading = f.readingTail()
+		w.high = vp.Rows()
+		w.reading, w.held = f.readingTail(), f.followHeld
 		n, at, sl := -w.skip, -1, st.ScreenLines
 		for l := w.top; l <= w.last; l++ {
 			if l == w.cursor.Line {
@@ -420,6 +426,21 @@ func TestConsoleWrapUpdate(t *testing.T) {
 	if w := h.wrapState(); !w.shown || w.row != w.rows-1 || w.reading {
 		t.Errorf("Tail を立てた置き換え: %+v", w)
 	}
+	// 読んでいる間に中身が縮んで、カーソルが行末に丸められたら、追従に戻る。
+	h.keys("2gk")
+	update("short", false)
+	if w := h.wrapState(); !w.following() || !w.shown {
+		t.Errorf("縮んだ後: %+v", w)
+	}
+	// 読んでいる間に幅が広がり、カーソルが最後の見た目の行に入っても、動かないキーでは追従に戻らない。
+	update(strings.Repeat("d", 190), true)
+	h.keys("gk")
+	h.term.in <- TermEvent{Resize: true, Width: 64, Height: 15}
+	h.eventually("大きさ", func() bool { return h.e.renderer.Width == 64 })
+	h.keys("<F1>")
+	if w := h.wrapState(); !w.reading {
+		t.Errorf("幅を広げて動かないキーを打った後: %+v", w)
+	}
 }
 
 // 切り替えの部品の子（DAP のペインの REPL）の出力も折り返す。見えていない間に書き足しても、設定を変えても、出し直したときに
@@ -481,16 +502,19 @@ func TestConsoleWrapSwitcher(t *testing.T) {
 	}
 }
 
-// 無作為な書き足し、キー、ホイール、大きさの変化の後で、カーソルは窓の中にあり、追従していれば最後の見た目の行が見え、
+// 無作為な書き足し、キー、ホイール、クリック、大きさの変化の後で、カーソルは窓の中にあり、追従していればいつも最後の見た目の行が見え、
 // 追従していなければ書き足しで見ている所が動かず、何もしないキーで縦の位置が変わらない。
 //
 // req: FR-503
 func TestConsoleWrapRandom(t *testing.T) {
 	keys := []string{
 		"gk", "gj", "k", "j", "3gk", "5gj", "<C-u>", "<C-d>", "<C-b>", "<C-f>", "<C-y>", "<C-e>", "4<C-y>", "4<C-e>",
-		"G", "gg", "zt", "zz", "zb", "$", "0", "v", "V", "<Esc>", "g$", "20l", "20h",
+		"G", "gg", "zt", "zz", "zb", "$", "0", "v", "V", "<Esc>", "g$", "20l", "20h", "12j", "Gkj", "Gk<C-e>j<C-b>", "GG", "G<C-u><C-u>40j", "G30k030j",
 	}
-	texts := []string{"word ", "日本語の文章。", "\t", "\n", strings.Repeat("long ", 60) + "\n", strings.Repeat("長い", 200), "x\ny\nz\n", strings.Repeat("a", 6000)}
+	texts := []string{
+		"word ", "日本語の文章。", "\t", "\n", strings.Repeat("long ", 60) + "\n", strings.Repeat("長い", 200), "x\ny\nz\n", strings.Repeat("a", 6000),
+		"\n" + strings.Repeat("mid ", 30), numbered(30) + strings.Repeat("中くらい", 12),
+	}
 	for seed := range uint64(6) {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			rng := rand.New(rand.NewPCG(seed, 830)) //nolint:gosec // 再現できる乱数でよい
@@ -510,7 +534,11 @@ func TestConsoleWrapRandom(t *testing.T) {
 				before := h.wrapState()
 				var op string
 				appended := false
-				switch rng.IntN(10) {
+				switch rng.IntN(11) {
+				case 10:
+					op = "クリック"
+					row, col := h.areaCell(ui.HitConsoleOutput, rng.IntN(before.high), 1+rng.IntN(18))
+					h.click(row, col)
 				case 0, 1, 2, 3:
 					op, appended = texts[rng.IntN(len(texts))], true
 					h.appendOutput(op)
@@ -545,12 +573,20 @@ func TestConsoleWrapRandom(t *testing.T) {
 				if !after.inside {
 					t.Fatalf("%d %.20q: カーソルが窓の外: %+v, 前 %+v", i, op, after, before)
 				}
+				if after.following() && !after.shown {
+					t.Fatalf("%d %.20q: 追従しているのに末尾が見えない: %+v, 前 %+v", i, op, after, before)
+				}
+				if strings.HasSuffix(op, "G") && !visual() && (!after.following() || after.row != after.rows-1) {
+					t.Fatalf("%d %.20q: 末尾へ戻らない: %+v, 前 %+v", i, op, after, before)
+				}
 				if appended {
 					follow := before.cursor.Line == before.last && !before.reading && !visual()
 					if follow && (!after.shown || after.cursor.Line != after.last || after.row != after.rows-1) {
 						t.Fatalf("%d %.20q: 追従しない: %+v, 前 %+v", i, op, after, before)
 					}
-					if !follow && (after.top != before.top || after.skip != before.skip || after.cursor != before.cursor) {
+					// 選択の間に行末の後にいたカーソルへ、見た目の行をまたぐタブ文字が書き足されると、カーソルの見た目の行そのものが変わる。
+					tab := op == "\t" && after.row != before.row && after.cursor == before.cursor
+					if !follow && !tab && (after.top != before.top || after.skip != before.skip || after.cursor != before.cursor) {
 						t.Fatalf("%d %.20q: 読んでいる所が動いた: %+v, 前 %+v", i, op, after, before)
 					}
 				}

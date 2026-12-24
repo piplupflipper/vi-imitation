@@ -19,6 +19,7 @@ type smoothKey struct {
 //   - カーソルが動いていなければ、余白を数え直さない。カーソルより下に書き足されて余白が足りなくなっても、読んでいる所を動かさないためである
 //   - 表示領域の大きさか行の並べ方が変わったら、最後の見た目の行の下を空けないように、上の行を見せる。幅が変わったら、
 //     最初の行の途中の位置を、前の幅で数えた列に当たる見た目の行に直す
+//   - 末尾に追従していれば（Frame.ShowTail）、カーソルの列と見た目の行を変えずに、最後の見た目の行まで見せる
 //
 // req: FR-503
 func (r *Renderer) scrollSmooth(text Text, cur cursorPlace) {
@@ -39,6 +40,9 @@ func (r *Renderer) scrollSmooth(text Text, cur cursorPlace) {
 	v.KeepVisible(cur.line, cur.row, cur.x, margin)
 	if !same {
 		v.Fill()
+	}
+	if r.showTail {
+		v.ShowTail(cur.line, cur.row)
 	}
 	r.setView(v)
 }

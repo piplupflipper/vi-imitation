@@ -475,6 +475,11 @@ func (e *Editor) render() {
 		e.syncIncSearch()
 		e.renderView()
 		e.renderComponents()
+		if e.settleConsoleTails() {
+			// 窓が低くなるか狭くなって、追従しているカーソルと末尾が同時に入らなかった（consolewrap.go）。末尾へ移して描き直す。
+			e.renderView()
+			e.renderComponents()
+		}
 	})
 	e.syncDiffScroll()
 	e.notifyWindows()

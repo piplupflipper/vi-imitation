@@ -387,6 +387,9 @@ type Frame struct {
 	// SmoothScroll は、行を折り返すときに、どの行も途中の見た目の行から見せ、見た目の行の単位で送るかである（FR-503。smoothscroll.go）。
 	// Wrap が false なら読まない。internal/editor が、書き足すテキストと入力の行の組の出力（Console.Output）にだけ詰める。
 	SmoothScroll bool
+	// ShowTail は、SmoothScroll のときに、カーソルが窓から出ない限り、最後の見た目の行を見せるかである（FR-503）。
+	// カーソルの上下の余白より優先する。internal/editor が、出力の末尾に追従している間だけ立てる。
+	ShowTail bool
 	// LineLayout は、Text の行の文字を画面の列に並べるときの入力（タブ文字の表示幅 TabStop と、空白の記号を描くか Whitespace）である
 	// （FR-161、FR-170。whitespace.go）。internal/editor が、描くたびに Text のバッファの設定の今の値（tab.width、whitespace.show）を詰める。
 	// 本文、カーソルの位置、折り返し、ルーラーの列は、どれもこの並べ方で数える。ステータス行とポップアップの窓の幅など、

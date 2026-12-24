@@ -223,6 +223,7 @@ func (s *State) mousePos(t MouseTarget) buffer.Position {
 // mouseMove は、カーソルを t の位置へ移し、望みの列を t の列にする。インサートモードでは入力を区切る（afterInsertMove）。
 func (s *State) mouseMove(t MouseTarget) {
 	old := s.cursor
+	s.viewMoved = true
 	s.cursor = s.mousePos(t)
 	s.want = t.Col
 	if s.mode == ModeInsert {

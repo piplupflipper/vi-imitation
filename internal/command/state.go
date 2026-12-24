@@ -293,6 +293,8 @@ type State struct {
 	lastPut, prevPut *putRecord
 	// keysFed は、解釈したキーの数である（KeysFed）。マクロの再生で解釈したキーも数える。
 	keysFed uint64
+	// viewMoved は、最後のキーが、表示領域を利用者の指した所に置く操作だったことを表す（TakeViewMoved。smoothscroll.go）。
+	viewMoved bool
 }
 
 // KeysFed は、この State が解釈したキーの数を返す。利用者が打ったキーに加えて、マクロの再生で解釈したキーも数える。
@@ -532,6 +534,7 @@ func (s *State) feed(k editcmd.Key) {
 // feedKey は、feed の、隠した文字の扱いを除いた部分である。
 func (s *State) feedKey(k editcmd.Key) {
 	s.keysFed++
+	s.viewMoved = false
 	recorded := s.feedRecorded
 	s.feedRecorded = false
 	if s.mouseBar != nil && !k.IsMouse() {

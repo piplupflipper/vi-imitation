@@ -28,6 +28,7 @@ func (s *State) smoothScroll() bool {
 //
 // req: FR-503
 func (s *State) scrollRows(v scroll.View, down bool, n int) {
+	s.viewMoved = true
 	if !v.ScrollRows(down, n) && v.Margin > 0 {
 		s.cursor = s.halfPageCursor(down, 1)
 		if s.mode.visual() {
@@ -76,6 +77,25 @@ func (s *State) cursorToRow(l, k int) {
 
 // CursorToTail は、カーソルを最後の行の行末へ移す。行を折り返して描くときに、最後の見た目の行を見せるのに使う（FR-503）。
 func (s *State) CursorToTail() { s.SetCursor(s.lineEnd(s.lastLine())) }
+
+// TakeViewMoved は、最後のキー（ほかの State が受けたホイールを含む）が、表示領域を利用者の指した所に置く操作だったかを返し、印を下ろす。
+// <C-e>、<C-y>、ホイール、マウスのクリックとドラッグである。呼び出し側は、末尾を見せるために
+// 表示領域を送り直してよいかを、これで決める（FR-503）。
+func (s *State) TakeViewMoved() bool {
+	moved := s.viewMoved
+	s.viewMoved = false
+	return moved
+}
+
+// TailShown は、見た目の行の単位で送る表示領域に、最後の行の最後の見た目の行が見えているかを返す。
+// ほかの表示領域と、まだ描いていない表示領域では true である。
+func (s *State) TailShown() bool {
+	if !s.smoothScroll() {
+		return true
+	}
+	v, ok := s.scrollView()
+	return !ok || v.TailShown()
+}
 
 // atTailRow は、カーソルが最後の行の最後の見た目の行にあるかを返す。
 func (s *State) atTailRow() bool {

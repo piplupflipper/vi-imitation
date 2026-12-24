@@ -136,8 +136,11 @@ func (e *Editor) setConsoleContent(f *floatState, c ext.ViewComponent) {
 	}
 	out.state.SetCursor(buffer.Position{Line: line, Byte: min(cursor.Byte, len(out.buf.Line(line)))})
 	if f.con.wrap.on {
-		// 読んでいるときの印は残す。中身が減って最後の行へ移ったときは、次のキーで決め直す。
+		// 読んでいるときの印は残す。ただし、中身が縮んで最後の見た目の行に丸められたら、読んでいる所が無くなったので追従に戻す。
 		f.con.wrap.at = out.state.Cursor()
+		if row, rows := e.consoleRow(out, f.con.wrap.at); row >= rows-1 {
+			f.con.wrap.reading = false
+		}
 		if follow {
 			f.consoleToTail()
 			// 先頭から決め直させる。前の位置からだと、中身が短くなったときに末尾の下が空く。
@@ -264,7 +267,6 @@ func (e *Editor) consoleOutputKey(f *floatState, k editcmd.Key, insert bool) (bo
 		return false, nil
 	}
 	st := f.con.out.state
-	f.con.wrap.last = k == consoleGoLast // 折り返しているときに、末尾へ戻すキー（noteConsoleMove。FR-503）
 	if f.ext != "" {
 		if done, held := e.popupKey(f, k, st); done || len(held) > 0 {
 			return done, held
@@ -474,6 +476,7 @@ func (e *Editor) uiConsole(f *floatState) *ui.Console {
 		Text:         out.buf,
 		Wrap:         con.wrap.on,
 		SmoothScroll: true,
+		ShowTail:     f.followingTail(),
 		LineLayout:   e.lineLayout(out, false),
 		Margins:      e.marginsFor(st),
 		Cursor:       st.Cursor(),

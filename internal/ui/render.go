@@ -108,6 +108,8 @@ type Renderer struct {
 	// smooth は、render が描いている Frame が、行を折り返し、どの行も途中の見た目の行から見せる（Frame.SmoothScroll。smoothscroll.go）ことを
 	// 表す。このときは、上の skip が、カーソルの行と行の高さによらず 0 でなくなる。
 	smooth bool
+	// showTail は、render が描いている Frame の ShowTail である。smooth のときだけ読む。
+	showTail bool
 	// smoothAt は、smooth のときに、直前に縦の位置を決めたときの入力である。smooth でない描画でゼロ値に戻す。
 	smoothAt smoothKey
 
@@ -340,7 +342,7 @@ func (r *Renderer) render(f *Frame) Screen {
 	r.curMemo = cursorMemo{}
 	cur := r.placeCursor(text, f)
 	prevTop := r.top
-	r.smooth = r.wrap && f.SmoothScroll
+	r.smooth, r.showTail = r.wrap && f.SmoothScroll, f.ShowTail
 	resized := !r.smooth && r.fitHeight(text, cur) // smooth のときの大きさの変化は、scrollSmooth が扱う
 	if r.center {
 		r.center = false

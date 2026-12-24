@@ -155,6 +155,23 @@ func (v *View) LimitEnd() {
 	}
 }
 
+// ShowTail は、最後の見た目の行が見えていなければ、窓の一番下に来るまで表示領域を下へ送る。
+// カーソル（行 cursor の row 番目の見た目の行）が窓から出るか、最初の行の印（Marker）の下に入りうるなら、送らない。
+//
+// req: FR-503
+func (v *View) ShowTail(cursor, row int) {
+	v.normalize()
+	if v.TailShown() {
+		return
+	}
+	last := v.count() - 1
+	l, k := v.back(last, v.plines(last, false)-1, max(v.Height, 1)-1)
+	if cursor < l || cursor == l && (row < k || row == k && k > 0 && v.Marker > 0) {
+		return
+	}
+	v.Top, v.Skip = l, k
+}
+
 // ScrollRows は、表示領域を見た目の行で n 行だけ下（down が true）か上へ送り、動いたかを返す。
 // 下へは、最後の見た目の行が、上の余白を残して最初の行に来るまで送れる（LimitEnd）。カーソルは InView で入れ直す。
 //
