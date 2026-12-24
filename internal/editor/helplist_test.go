@@ -109,7 +109,8 @@ func TestHelpListFallback(t *testing.T) {
 				return h.e.float != nil && h.e.float.title == "ヘルプ: 権限の足りないファイルの保存"
 			})
 			h.keys("<Esc>:help 置換<CR>")
-			h.eventually("E149", func() bool { return h.e.message.Text == "E149: 置換 のヘルプがありません" })
+			// 失敗が続いた拡張機能を無効にした知らせが後から届くと、いまのメッセージは上書きされるので、履歴で待つ（#850）。
+			h.waitShown("E149: 置換 のヘルプがありません")
 		})
 	}
 }
