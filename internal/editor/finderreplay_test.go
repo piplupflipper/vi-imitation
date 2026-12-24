@@ -22,19 +22,20 @@ func (h *harness) setMacro(keys string) {
 	h.e.do(func() { h.e.cur.state.Registers().Set('a', command.Register{Text: keys}) })
 }
 
-// waitReplayStopped は、再生が待ちを含めて止まるまで待つ（上限 60 秒）。
+// waitReplayStopped は、送ったキーがすべて処理され、再生が待ちを含めて止まるまで待つ（上限 60 秒）。
+// 条件は settle と同じで、上限だけが違う。keys は端末の入力へ送るだけなので、呼んだ時点では再生がまだ始まっていないことが多い。
+// 再生の待ち（replayPending）だけを見て settle へ進むと、再生の全体を settle の上限（10 秒）で待つことになる（#832）。
 func (h *harness) waitReplayStopped(t *testing.T) {
 	t.Helper()
 	deadline := time.Now().Add(60 * time.Second)
 	for {
-		var pending bool
-		h.e.do(func() { pending = h.e.replayPending() })
-		if !pending {
-			h.settle()
+		var stopped bool
+		h.e.do(func() { stopped = h.e.forwarded.Load() == h.sent && h.e.keys.empty() && !h.e.replayPending() })
+		if stopped {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("再生が止まらない")
+			t.Fatalf("再生が止まらない（text=%q, message=%q）", h.text(), h.message())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
