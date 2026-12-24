@@ -49,18 +49,13 @@ var scanned = []string{
 	"docs",
 }
 
-// excluded は、scanned の下にあって、検査しない文書とディレクトリの、リポジトリのルートからの相対パスである。
-// ディレクトリを書くと、その下の文書をすべて検査しない。
-// 文書かディレクトリが無くなったか名前が変わったら、targets がエラーを返す。
+// excluded は、scanned の下にあって、検査しない文書の、リポジトリのルートからの相対パスである。
+// 文書が無くなったか名前が変わったら、targets がエラーを返す。
 var excluded = []string{
 	// 作業の記録なので、規約が、経緯を書いてよいと定めている。
 	".claude/skills/dev-cycle/history.md",
 	// make progress が、要件の表とコードの注釈から生成する。
 	"docs/progress.md",
-	// 使い方の文書の本文は、規約に合わせた書き直しが済んでいない（#561）。目次は、本文の見出しをそのまま載せる。
-	// 本文を書き直したら、2 つとも消す。
-	"docs/usage",
-	"docs/usage.md",
 }
 
 // bannedWord は、規約が禁止する語の 1 つである。
@@ -179,14 +174,11 @@ func targets(root string) ([]string, error) {
 				return err
 			}
 			rel = filepath.ToSlash(rel)
-			if slices.Contains(excluded, rel) {
-				skipped[rel] = true
-				if d.IsDir() {
-					return fs.SkipDir
-				}
+			if d.IsDir() || filepath.Ext(path) != ".md" {
 				return nil
 			}
-			if d.IsDir() || filepath.Ext(path) != ".md" {
+			if slices.Contains(excluded, rel) {
+				skipped[rel] = true
 				return nil
 			}
 			files = append(files, rel)

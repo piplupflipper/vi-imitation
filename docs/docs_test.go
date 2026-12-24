@@ -48,7 +48,7 @@ func TestTopicsCoverFiles(t *testing.T) {
 		t.Errorf("%s が話題に無い", f)
 	}
 	// usage.md の --docs の節は、話題の名前を並べる。話題を足したら、そこにも書く。
-	sec, ok := Section(Usage(), "本体に埋め込んだ文書（--docs）")
+	sec, ok := Section(Usage(), "本体に埋め込んだ文書")
 	if !ok {
 		t.Fatal("usage.md に --docs の節が無い")
 	}

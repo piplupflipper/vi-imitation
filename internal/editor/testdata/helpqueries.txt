@@ -232,6 +232,8 @@ AI に頼む	:acp.prompt
 履歴	<C-p>
 ヘルプ	:help
 使い方	:help
+--docs	本体に埋め込んだ文書
+docs	本体に埋め込んだ文書
 終わり	:quit
 終わる	:quit
 終わりたい	:quit

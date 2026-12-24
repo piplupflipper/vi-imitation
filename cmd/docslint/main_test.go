@@ -293,14 +293,7 @@ func writeDocs(t *testing.T, files ...string) string {
 func TestTargetsFindNewDocs(t *testing.T) {
 	added := []string{"docs/new.md", "docs/a/b/new.md", ".claude/skills/new/SKILL.md"}
 	ignored := []string{"other.md", "cmd/x/licenses/LICENSE.md", "docs/new.txt"}
-	var skipped []string // 検査しない文書と、検査しないディレクトリの下の文書
-	for _, file := range excluded {
-		if filepath.Ext(file) == "" {
-			file += "/new.md"
-		}
-		skipped = append(skipped, file)
-	}
-	root := writeDocs(t, slices.Concat(added, ignored, skipped)...)
+	root := writeDocs(t, slices.Concat(added, ignored)...)
 
 	got, err := targets(root)
 	if err != nil {
@@ -322,14 +315,14 @@ func TestTargetsFindNewDocs(t *testing.T) {
 		}
 	}
 	// 検査しない文書も、引数で指定すれば検査する。
-	for _, file := range skipped {
+	for _, file := range excluded {
 		if err := run([]string{"-root", root, file}, io.Discard); err == nil || !strings.Contains(err.Error(), "\n"+file+":1: 「効く」: ") {
 			t.Errorf("引数で指定した %s を検査しなかった: %v", file, err)
 		}
 	}
 }
 
-// 検査しない文書とディレクトリか、走査する文書とディレクトリが無ければ、一覧が古いので失敗する。
+// 検査しない文書か、走査する文書とディレクトリが無ければ、一覧が古いので失敗する。
 func TestTargetsStaleList(t *testing.T) {
 	for _, file := range slices.Concat(excluded, scanned) {
 		root := writeDocs(t)

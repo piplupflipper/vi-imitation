@@ -972,7 +972,7 @@ func TestHelpDocumentLinks(t *testing.T) {
 	h := start(t, Config{})
 	for _, tt := range []struct{ page, find, title, msg string }{
 		{"設定ファイルの項目", "/操作の ID<CR>", "操作の ID", ""},
-		{"本体に埋め込んだ文書（--docs）", "/debugging.md<CR>", "デバッグの案内", ""},
+		{"本体に埋め込んだ文書", "/debugging.md<CR>", "デバッグの案内", ""},
 		{"打つたびの検索", "/differences<CR>", "", "本体に埋め込んでいない文書です。リポジトリの docs/vim-differences.md にあります"},
 		{".editorconfig", "/EditorConfig<CR>", "", "https://editorconfig.org/ は、ヘルプの中では開けません"},
 		{"字下げとタブの幅", "/tab.width<CR>", "tab.width", ""},
