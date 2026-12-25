@@ -140,6 +140,10 @@ LSP の拡張機能も、言語サーバーを同じスレッドの扱いで起�
 メッセージを処理する goroutine の上で待つと、ping の応答が遅れて、本体に強制終了されるためである（`.claude/skills/dev-cycle/worker.md`「層と並行処理」）。
 本体の期限（`extensions.willSaveTimeoutMs`、FR-177）を超えて `$/cancel` が届いたら、整形ツールを止めて、取り消しを応答する。
 
+整形ツールが成功したら、出力が元と同じで編集が無いときも、応答の `formatted` を true にする（基本設計 5.3「メッセージ」）。
+この拡張機能が止まっている間の `:w` では、本体が、整形を省いたことを知らせる（FR-506、基本設計 6.7「保存の流れ」）。
+本体は、宣言ファイルの `saveHookSetting` に書いた `/formatOnSave` で設定を読み、値が false なら知らせない。
+
 #### 操作 `format`
 
 `gq{モーション}` と `:format` は、本体の操作 `format` を呼ぶ。

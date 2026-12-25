@@ -129,9 +129,23 @@ func (e *Editor) quitServer(bs *bufferState, force bool) error {
 // 名前の無いバッファは書き出さずに E141 にし、他のバッファは書き出す（Vim 9.1 と同じ）。最初の誤りを返す。
 // force が false なら、:w と同じく外で変わったファイルを確かめ（writeConflict）、変わっていれば errChangedOnDisk を返す。
 //
-// req: FR-08
-func (e *Editor) writeAll(force, clientOnly bool) error {
-	var first error
+// 止まっている拡張機能の整形を省いたことは、最後の書き込んだ知らせに 1 つにまとめる（withSkipped）。
+// 誤りか問いで終わるときは、メッセージの行を誤りと問いに使うので、:messages の履歴に残す。
+//
+// req: FR-08, FR-506
+func (e *Editor) writeAll(force, clientOnly bool) (first error) {
+	var skipped []string // 整形を省いた拡張機能の ID
+	written, unformatted := 0, 0
+	defer func() {
+		switch {
+		case first != nil:
+			e.noteMessage(withSkipped(ui.Message{}, skipped, unformatted))
+		case written > 1:
+			e.showSkipped(skipped, unformatted)
+		case written == 1:
+			e.showSkipped(skipped, 0)
+		}
+	}()
 	bufs := e.bufs
 	if clientOnly {
 		bufs = e.view.tabs
@@ -152,7 +166,20 @@ func (e *Editor) writeAll(force, clientOnly bool) error {
 				return err
 			}
 		default:
-			err = e.save(o, o.path, false)
+			var ids []string
+			ids, err = e.saveBuffer(o, o.path, false)
+			if err != nil {
+				break
+			}
+			written++
+			if len(ids) > 0 {
+				unformatted++
+			}
+			for _, id := range ids {
+				if !slices.Contains(skipped, id) {
+					skipped = append(skipped, id)
+				}
+			}
 		}
 		if first == nil {
 			first = err
@@ -326,41 +353,81 @@ func (e *Editor) write(bs *bufferState, a ex.Action) error {
 //  4. 書き出し、稼働中の拡張機能すべてへ buffer/didSave を送る
 //
 // 応答を待つ間は入れ子の待ち（wait）なので、画面の描画は続き、キー入力と拡張機能からのリクエストは待ちが終わってから処理する。
+//
+// 止まっている拡張機能の整形を省いて書き出したら、書き込んだ知らせと同じ 1 行で知らせる（withSkipped）。
+//
+// req: FR-506
 func (e *Editor) save(bs *bufferState, path string, skipHooks bool) error {
+	skipped, err := e.saveBuffer(bs, path, skipHooks)
+	if err == nil {
+		e.showSkipped(skipped, 0)
+	}
+	return err
+}
+
+// saveBuffer は、save の本体である。止まっていて保存の前の整形を省いた拡張機能の ID を skipped に返し、知らせは呼び出し側が出す。
+//
+// ほかの拡張機能が整形したら（BufferWillSaveResult の Formatted が真か、編集を適用した）、skipped は空にする。
+// 権限の不足で書けなかったら、skipped を permissionError にも入れる（権限を上げて書けた後に知らせる。elevatedDone）。
+//
+// req: FR-506
+func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) (skipped []string, err error) {
 	var notes []string
 	// 編集を禁止したバッファ（FR-85）では、保存の前の編集を適用できないので、buffer/willSave を送らない（整形のたびの警告と無駄な問い合わせを避ける）。
 	if !skipHooks && !bs.buf.ReadOnly() {
+		// 問い合わせる拡張機能の一覧より先に取る。間に稼働中になった拡張機能は一覧に入り、送れた時点で skipped から除く。
+		running, stopped := e.host.SaveFormatters(bs.id)
+		skipped = slices.Clone(stopped)
+		formatted := false
 		for _, id := range e.host.SaveHookExtensions() {
+			formatter := slices.Contains(running, id) || slices.Contains(stopped, id)
 			e.tagSeq++
 			tag := queryTag(e.tagSeq)
 			q, err := e.host.SendWillSave(id, ext.BufferWillSaveParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version())}, exthost.SendOptions{Tag: tag})
 			if err != nil {
+				// 一覧を取った後に止まった。
+				if formatter && !slices.Contains(skipped, id) {
+					skipped = append(skipped, id)
+				}
 				continue
 			}
+			skipped = slices.DeleteFunc(skipped, func(s string) bool { return s == id })
 			r := e.wait(q, tag)
 			var res ext.BufferWillSaveResult
 			if err := r.Decode(&res); err != nil {
 				notes = append(notes, e.willSaveNote(id, err))
 				continue
 			}
-			if res.Transaction == nil {
-				continue
+			if res.Transaction != nil {
+				if _, err := e.applyExternal(bs, fromExtTx(*res.Transaction)); err != nil {
+					notes = append(notes, fmt.Sprintf("拡張機能 %s の保存の前の編集を適用できません: %v", id, err))
+					continue
+				}
 			}
-			if _, err := e.applyExternal(bs, fromExtTx(*res.Transaction)); err != nil {
-				notes = append(notes, fmt.Sprintf("拡張機能 %s の保存の前の編集を適用できません: %v", id, err))
-			}
+			formatted = formatted || formatter && (res.Formatted || res.Transaction != nil)
 		}
+		if formatted {
+			skipped = nil
+		}
+	}
+	// 権限の不足なら、呼び出し側（runActions）が権限を上げて書くかを問う（FR-79）。
+	denied := func(pe *permissionError) error {
+		pe.skipped = skipped
+		return forBuffer(pe, bs, true)
 	}
 	made, err := makeParentDir(path)
 	if err != nil {
-		return forBuffer(err, bs, true)
+		var pe *permissionError
+		if errors.As(err, &pe) {
+			return skipped, denied(pe)
+		}
+		return skipped, err
 	}
 	if err := writeBuffer(bs.buf, path); err != nil {
-		// 権限の不足なら、呼び出し側（runActions）が権限を上げて書くかを問う（FR-79）。
 		if pe := asPermissionError(path, err); pe != nil {
-			return forBuffer(pe, bs, true)
+			return skipped, denied(pe)
 		}
-		return writeError(path, made, err)
+		return skipped, writeError(path, made, err)
 	}
 	if st, err := statFile(path); err == nil {
 		bs.setDisk(st)
@@ -388,7 +455,53 @@ func (e *Editor) save(bs *bufferState, path string, skipHooks bool) error {
 	default:
 		e.message = infoMessage(writtenText(path, made))
 	}
-	return nil
+	return skipped, nil
+}
+
+// showSkipped は、メッセージの行の書き出した知らせに、止まっている拡張機能 ids の整形を省いたことを足す（withSkipped）。ids が空なら何もしない。
+func (e *Editor) showSkipped(ids []string, buffers int) {
+	if len(ids) > 0 {
+		e.message = withSkipped(e.message, ids, buffers)
+		e.skipMessage = e.message
+	}
+}
+
+// showRestarted は、:ext restart の起動し直しが済んだことを知らせる。
+// メッセージの行に、起動し直しの間の保存で整形を省いた知らせが出ていれば、上書きで消えないように、省いたことを 1 つの警告にまとめる。
+//
+// req: FR-505, FR-506
+func (e *Editor) showRestarted(id string) {
+	m := infoMessage(fmt.Sprintf("拡張機能 %s を起動し直しました", id))
+	if e.skipMessage.Text != "" && e.message == e.skipMessage {
+		m = warnMessage(m.Text + "（起動し直す前の保存では、整形を省きました）")
+	}
+	e.showLaterMessage(m)
+}
+
+// withSkipped は、書き出した後のメッセージ m に、止まっている拡張機能 ids の整形を省いたことを足した、警告のメッセージを返す。
+// ids が空なら m をそのまま返す。buffers は、:wa で整形を省いたバッファの数で、0 なら数を書かない（書き出したのが 1 つだけのとき）。
+//
+// m が書き込んだ知らせなら、拡張機能の ID と整形を省いたことを前に置く。パスが長くて行の後ろが画面の幅で切れても、残すためである。
+// m がほかの警告（期限を超えた整形など）なら、警告を先に残して、後ろに足す。
+//
+// req: FR-506
+func withSkipped(m ui.Message, ids []string, buffers int) ui.Message {
+	if len(ids) == 0 {
+		return m
+	}
+	text := fmt.Sprintf("拡張機能 %s が稼働していないので", strings.Join(ids, "、"))
+	if buffers > 0 {
+		text += fmt.Sprintf(" %d 個のバッファの", buffers)
+	}
+	switch {
+	case m.Text == "":
+		text += "整形を省きました"
+	case m.Level == ui.MessageInfo:
+		text += "整形を省き、" + m.Text
+	default:
+		text = m.Text + "。" + text + "整形を省きました"
+	}
+	return ui.Message{Text: text, Level: ui.MessageWarning}
 }
 
 // willSaveNote は、拡張機能 id の buffer/willSave の応答が誤り err だったときに、メッセージの行へ出す 1 行を返す。

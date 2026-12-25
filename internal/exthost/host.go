@@ -241,6 +241,9 @@ type Spec struct {
 	Dir string
 	// Settings は、利用者の設定のうち、この拡張機能に向けた部分である。initialize でそのまま渡す。無ければ nil。
 	Settings json.RawMessage
+	// SaveHookOff は、Settings で保存の前の整形をやめているファイルの種類の名前である（[ext.Manifest] の SaveHookSetting の doc）。
+	// すべての種類なら "*" の 1 つだけを持つ。[Host.SaveFormatters] が使う。
+	SaveHookOff []string
 }
 
 // command は、起動する実行ファイルのパスを返す。
@@ -359,6 +362,10 @@ type extension struct {
 	after stopTarget
 	// byRestart は、[Host.Restart] の指示で起動し、まだ稼働中にも再起動待ちにもなっていないことを表す（[StateChange] の ByRestart）。
 	byRestart bool
+	// halted は、一度でも停止中、再起動待ち、無効のどれかになったことを表す。起動中が、最初の起動か起動し直しかを見分けるのに使う（[Host.SaveFormatters]）。
+	halted bool
+	// retired は、最後の指示が [Host.Disable]（取得をやめた拡張機能を止めるなど）であることを表す。連続の失敗で無効になったときは偽である。
+	retired bool
 }
 
 // stopTarget は、利用者の指示で止めた拡張機能の、止まった後の移り先である。
@@ -611,6 +618,7 @@ func (h *Host) Restart(id string) error {
 
 // restartLocked は、Restart の本体である。
 func (h *Host) restartLocked(e *extension) {
+	e.retired = false
 	switch e.state {
 	case StateNotStarted, StateDisabled:
 		e.failures = 0
@@ -641,6 +649,7 @@ func (h *Host) Disable(id string) error {
 	if err != nil {
 		return err
 	}
+	e.retired = true
 	switch e.state {
 	case StateNotStarted:
 		h.setStateLocked(e, StateDisabled, nil)
@@ -675,6 +684,7 @@ func (h *Host) Reload(id string) error {
 	if err != nil {
 		return err
 	}
+	e.retired = false
 	switch e.state {
 	case StateNotStarted:
 	case StateStarting, StateRunning:
@@ -828,7 +838,10 @@ func (h *Host) setStateLocked(e *extension, st State, cause error) {
 	case StateStopping, StateDisabled:
 		// Disable、Reload、もう 1 度の Restart が、起動し直しの途中で止めた。
 		e.byRestart = false
-	case StateNotStarted, StateStarting, StateRunning, StateRestartWait:
+		e.halted = true
+	case StateRestartWait:
+		e.halted = true
+	case StateNotStarted, StateStarting, StateRunning:
 	}
 	// 拡張機能から届いたイベントではない（r が nil）ので、上限で拒まれることは無い。
 	_ = h.pushLocked(&StateChange{Extension: id, State: st, Err: cause, ByRestart: e.byRestart}, nil)

@@ -228,4 +228,7 @@ package ext
 // 知らない通知として捨て、接続を続ける。捨てたことはデバッグの水準で記録するので、本体の --log の記録（INFO 以上）には出ない。
 // AppendOutput を使う拡張機能は、この版の ext/server ではビルドできない。
 // テキストを書き足して見せる拡張機能は、popup/open か pane/open で開いた部品へ view/append（0.20.0 から）で書き足す。
-const APIVersion = "0.52.0"
+// 0.53.0 で、保存の前の整形をするかどうかの設定の場所を書く宣言ファイルの項目 Manifest.SaveHookSetting と、整形したことを表す
+// BufferWillSaveResult.Formatted を足した（#968。FR-506）。古い本体は、前者を未知の項目として警告にし、後者を読まずに捨てる。
+// 拡張機能は、版を比べずに書いてよい。
+const APIVersion = "0.53.0"

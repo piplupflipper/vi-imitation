@@ -129,6 +129,18 @@ func registerFakeProvider(s *server.Server) {
 		}
 		return ext.ProviderInvokeResult{OK: true, Transaction: &ext.Transaction{Edits: []ext.Edit{{Range: rg, Text: strings.ToUpper(text)}}}}, nil
 	})
+	// 保存の前の整形（saveHook を true にした定義だけに届く。saveskip_test.go）は、1 行目が fmt で始まれば FMT に替え、
+	// clean で始まれば、変更の無い整形をしたことを答える。ほかは、整形しなかったことを答える。
+	s.BufferWillSave(func(_ context.Context, b *server.Buffer, _ *ext.BufferWillSaveParams) (ext.BufferWillSaveResult, error) {
+		switch line := b.Line(0); {
+		case strings.HasPrefix(line, "fmt"):
+			rg := ext.Range{End: ext.Position{Byte: len("fmt")}}
+			return ext.BufferWillSaveResult{Transaction: &ext.Transaction{Edits: []ext.Edit{{Range: rg, Text: "FMT"}}}}, nil
+		case strings.HasPrefix(line, "clean"):
+			return ext.BufferWillSaveResult{Formatted: true}, nil
+		}
+		return ext.BufferWillSaveResult{}, nil
+	})
 	s.Provider(ext.OpDefinition, func(_ context.Context, b *server.Buffer, p *ext.ProviderInvokeParams) (ext.ProviderInvokeResult, error) {
 		show(p)
 		id := b.ID()

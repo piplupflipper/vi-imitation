@@ -449,6 +449,8 @@ type permissionError struct {
 	// （保存の流れ）であることを表す。false なら別のファイルへの書き出し（:w 名前）で、成功してもバッファは保存済みにしない。
 	buf *bufferState
 	own bool
+	// skipped は、止まっていて保存の前の整形を省いた拡張機能の ID である（saveBuffer）。権限を上げて書けた後に知らせる（FR-506）。
+	skipped []string
 }
 
 // forBuffer は、err が permissionError なら、書こうとしたバッファ bs と、保存の流れか（own）を入れて返す。そうでなければ err を返す。
@@ -556,6 +558,8 @@ type elevatedSave struct {
 	made string
 	// version は、書き出したときのバッファのバージョン番号である。終わったときに変わっていれば、保存済みにしない。
 	version uint64
+	// skipped は、permissionError の skipped である。
+	skipped []string
 	// action と rest は、書けなかった動作と、その後の動作である。from は、それらを行うバッファ（コマンドを打ったときのカーソルのあるバッファ）である。
 	action ex.Action
 	rest   []ex.Action
@@ -598,7 +602,7 @@ func (e *Editor) startElevatedSave(bs *bufferState, a ex.Action, rest []ex.Actio
 	e.termSeq++
 	job := &shellJob{
 		bs: target, client: e.op, cancel: func() {}, terminal: true, id: e.termSeq,
-		save: &elevatedSave{path: pe.path, own: pe.own, made: pe.dir, version: target.buf.Version(), action: a, rest: rest, from: bs},
+		save: &elevatedSave{path: pe.path, own: pe.own, made: pe.dir, version: target.buf.Version(), skipped: pe.skipped, action: a, rest: rest, from: bs},
 	}
 	e.shell = job
 	h.RunInTerminal(TerminalJob{ID: job.id, Commands: cmds, Env: e.terminalEnv(e.op)})
@@ -642,6 +646,7 @@ func (e *Editor) elevatedDone(job *shellJob, r TerminalResult) {
 	if undoNote != "" {
 		e.message = ui.Message{Text: fmt.Sprintf("%s（%s で書き込みました。%s）", writtenText(s.path, s.made), elev, undoNote), Level: ui.MessageWarning}
 	}
+	e.showSkipped(s.skipped, 0)
 	next := s.rest
 	if s.action.Kind == ex.ActionWriteAll {
 		// :wa は、残りの未保存のバッファも書き出す（書き出し済みのバッファは変更が無いので書かない）。

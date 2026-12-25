@@ -515,6 +515,10 @@ type BufferWillSaveResult struct {
 	// 本体は、BaseVersion が現在のバージョン番号と一致した場合だけ適用する。
 	// 期限（仮に 1000 ms）を超えた応答は待たずに次へ進み、後から届いた応答は捨てる。
 	Transaction *Transaction `json:"transaction,omitempty"`
+	// Formatted は、拡張機能がバッファを整形したことを表す（API 0.53.0 で足した。#968）。整形の結果が元と同じで、Transaction を省くときも true にする。
+	// 設定で整形をやめているとき、ファイルの種類が対象でないとき、整形に失敗したときは、省く。
+	// 本体は、止まっているほかの拡張機能の整形を省いたことを知らせるかどうかを決めるのに使う。Transaction があれば、省いても true と同じに扱う。
+	Formatted bool `json:"formatted,omitempty"`
 }
 
 // BufferDidSaveParams は、buffer/didSave の params である。

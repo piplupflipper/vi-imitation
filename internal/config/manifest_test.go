@@ -380,6 +380,58 @@ func TestPointerStrings(t *testing.T) {
 	}
 }
 
+// 標準の整形ツールと LSP の拡張機能の宣言ファイルの saveHookSetting から、設定で保存の前の整形をやめているファイルの種類を決める。
+//
+// req: FR-506
+func TestSaveHookOff(t *testing.T) {
+	cmd := filepath.Join("..", "..", "cmd")
+	for _, tt := range []struct {
+		name, id, settings string
+		want               []string
+	}{
+		{"設定が無い", "formatter", ``, nil},
+		{"省いた", "formatter", `{"formatters": []}`, nil},
+		{"true", "formatter", `{"formatOnSave": true}`, nil},
+		{"false", "formatter", `{"formatOnSave": false}`, []string{"*"}},
+		{"真偽値でない", "formatter", `{"formatOnSave": "false"}`, nil},
+		{"名前がファイルの種類", "lsp", `{"servers": {"python": {"formatOnSave": false}, "go": {}}}`, []string{"python"}},
+		{"fileTypes", "lsp", `{"servers": {"vtsls": {"fileTypes": ["typescript", "javascript"], "formatOnSave": false}}}`, []string{"javascript", "typescript"}},
+		{"null は使わない言語サーバー", "lsp", `{"servers": {"go": null}}`, []string{"go"}},
+		{
+			"同じ種類の候補は、すべて false のときだけ", "lsp",
+			`{"servers": {"a": {"fileTypes": ["x", "y"], "formatOnSave": false}, "b": {"fileTypes": ["y"]}, "c": {"fileTypes": ["x", "y"], "formatOnSave": false}}}`,
+			[]string{"x"},
+		},
+		{"servers がオブジェクトでない", "lsp", `{"servers": 1}`, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			data, err := os.ReadFile(filepath.Join(cmd, "vi-imitation-ext-"+tt.id, ManifestFileName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeManifest(t, dir, tt.id, string(data))
+			var cfg Config
+			if tt.settings != "" {
+				var errs []error
+				cfg, errs = Parse("config.jsonc", []byte(`{"extensions": {"settings": {"`+tt.id+`": `+tt.settings+`}}}`))
+				if len(errs) != 0 {
+					t.Fatal(errs)
+				}
+			}
+			exts, _ := LoadExtensions([]string{dir}, cfg)
+			if len(exts) != 1 || !slices.Equal(exts[0].SaveHookOff, tt.want) {
+				t.Errorf("LoadExtensions = %+v, want SaveHookOff %q", exts, tt.want)
+			}
+		})
+	}
+	// 配列の要素は、fileTypes のファイルの種類にだけ当てはまる。
+	got := saveHookOff("/list/*/on", json.RawMessage(`{"list": [{"on": false}, {"on": false, "fileTypes": "x"}, {"fileTypes": ["y"]}]}`))
+	if !slices.Equal(got, []string{"x"}) {
+		t.Errorf("配列: saveHookOff = %q, want [x]", got)
+	}
+}
+
 // Extension の項目は exthost.Spec と同じ並びと型にする（呼び出し側が型の変換で写せるように）。
 // exthost は同じ層なので import できず、ここでは項目の名前と型を固定して確かめる。
 func TestExtensionFields(t *testing.T) {
@@ -391,6 +443,7 @@ func TestExtensionFields(t *testing.T) {
 		{"Manifest", reflect.TypeFor[ext.Manifest]()},
 		{"Dir", reflect.TypeFor[string]()},
 		{"Settings", reflect.TypeFor[json.RawMessage]()},
+		{"SaveHookOff", reflect.TypeFor[[]string]()},
 	}
 	if typ.NumField() != len(want) {
 		t.Fatalf("項目の数 = %d", typ.NumField())

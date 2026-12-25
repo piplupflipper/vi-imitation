@@ -225,9 +225,7 @@ func (e *Editor) stateChange(ev *exthost.StateChange) {
 		e.closeExtensionFloats(ev.Extension)
 	case exthost.StateRunning:
 		if ev.ByRestart {
-			e.withView(asker, func() {
-				e.showLaterMessage(infoMessage(fmt.Sprintf("拡張機能 %s を起動し直しました", ev.Extension)))
-			})
+			e.withView(asker, func() { e.showRestarted(ev.Extension) })
 		}
 		return
 	case exthost.StateStarting, exthost.StateStopping:

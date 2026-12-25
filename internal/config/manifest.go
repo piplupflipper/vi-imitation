@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,6 +31,8 @@ type Extension struct {
 	Dir string
 	// Settings は、設定の extensions.settings のうち、この拡張機能に向けた部分である。無ければ nil。
 	Settings json.RawMessage
+	// SaveHookOff は、Settings で保存の前の整形をやめているファイルの種類の名前である（saveHookOff）。すべての種類なら "*" の 1 つだけを持つ。
+	SaveHookOff []string
 }
 
 // DefaultPath は、設定ファイルの置き場所（仮）を返す。
@@ -92,7 +95,7 @@ func xdgDir(env, fallback string) (string, error) {
 // manifestKeys は、宣言ファイルの最上位の項目の名前である（ext.Manifest の json のタグ）。
 var manifestKeys = map[string]bool{
 	"id": true, "command": true, "args": true, "saveHook": true, "noBufferSync": true, "activation": true, "contributes": true, "provides": true,
-	"windowEvents": true,
+	"windowEvents": true, "saveHookSetting": true,
 }
 
 // LoadManifest は、path の宣言ファイルを JSONC として読み、ext.Manifest.Validate で検査する。
@@ -226,7 +229,7 @@ func LoadExtensions(dirs []string, cfg Config) (exts []Extension, problems []err
 		}
 		acts = append(acts, cfg.ExtensionActivation[m.ID]...)
 		m.Activation = acts
-		exts = append(exts, Extension{Manifest: m, Dir: dir, Settings: settings})
+		exts = append(exts, Extension{Manifest: m, Dir: dir, Settings: settings, SaveHookOff: saveHookOff(m.SaveHookSetting, settings)})
 	}
 
 	ids := make([]string, 0, len(cfg.extPos))
@@ -292,6 +295,65 @@ func expandSettingsActivation(acts []ext.Activation, settings json.RawMessage) (
 		}
 	}
 	return out, missing
+}
+
+// saveHookOff は、拡張機能に向けた設定 settings で、保存の前の整形をやめているファイルの種類の名前を、名前の順に返す。
+// ptr は宣言ファイルの saveHookSetting で、規則は ext.Manifest の SaveHookSetting の doc にある。
+// "*" の無い ptr の値が false なら、すべてのファイルの種類を表す "*" の 1 つだけを返す。
+// ptr か settings が無いとき、settings を JSON として読めないとき、指した値が真偽値でないときは、やめていないものとする。
+//
+// req: FR-506
+func saveHookOff(ptr string, settings json.RawMessage) []string {
+	if ptr == "" || len(settings) == 0 {
+		return nil
+	}
+	var root any
+	if err := json.Unmarshal(settings, &root); err != nil {
+		return nil
+	}
+	before, after, wild := strings.Cut(ptr, "/*/")
+	if !wild {
+		if pointerValue(root, ptr) == false {
+			return []string{"*"}
+		}
+		return nil
+	}
+	off := map[string]bool{} // ファイルの種類ごとの、当たった項目がすべて false か
+	add := func(name string, item any) {
+		fts := pointerStrings(item, "/fileTypes")
+		if len(fts) == 0 && name != "" {
+			fts = []string{name}
+		}
+		no := item == nil || pointerValue(item, "/"+after) == false
+		for _, ft := range fts {
+			prev, seen := off[ft]
+			off[ft] = no && (prev || !seen)
+		}
+	}
+	switch x := pointerValue(root, before).(type) {
+	case map[string]any:
+		for name, item := range x {
+			add(name, item)
+		}
+	case []any:
+		for _, item := range x {
+			add("", item)
+		}
+	}
+	maps.DeleteFunc(off, func(_ string, no bool) bool { return !no })
+	return slices.Sorted(maps.Keys(off))
+}
+
+// pointerValue は、v の中で、"*" の無い JSON Pointer ptr が指す値を返す。辿るのはオブジェクトの項目だけで、無ければ nil を返す。ptr が空なら v を返す。
+func pointerValue(v any, ptr string) any {
+	if ptr == "" {
+		return v
+	}
+	for tok := range strings.SplitSeq(ptr[1:], "/") {
+		m, _ := v.(map[string]any)
+		v = m[strings.NewReplacer("~1", "/", "~0", "~").Replace(tok)]
+	}
+	return v
 }
 
 // pointerStrings は、v の中で JSON Pointer ptr が指す値の文字列を返す（ext.ActivationSettingsFileType の doc）。

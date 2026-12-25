@@ -7,7 +7,7 @@
 拡張機能の標準エラー出力は、本体の記録（`--log` のファイル）に 1 行ずつ残る（`vi-imitation --docs debugging`）。
 
 <!-- generated:api-version:begin -->
-この本体の拡張機能 API の版は `0.52.0` である（`initialize` の `apiVersion`）。
+この本体の拡張機能 API の版は `0.53.0` である（`initialize` の `apiVersion`）。
 <!-- generated:api-version:end -->
 
 Go で書くときは、Go のモジュール `github.com/piplupflipper/vi-imitation` の公開パッケージ `ext`（メッセージの型）と `ext/server`（メッセージのループ、バッファの複製、ハンドラーの登録。`vi-imitation --docs script` に一覧がある）を使える。
@@ -136,6 +136,16 @@ f の対象の文字が見つからない場合のように該当が無いとき
   本体は解決せずにそのまま渡す。相対パスの引数は、拡張機能が EnvExtensionDir（VI_IMITATION_EXTENSION_DIR） のディレクトリから解決する。
 - `saveHook`（`bool`、省ける）: true なら、稼働中のときに保存の直前の buffer/willSave を受け取る。
   保存の前に整形する LSP の拡張機能が使う。
+- `saveHookSetting`（`string`、省ける）: 利用者の設定のうちこの拡張機能に向けた部分（extensions.settings.<ID>）で、保存の前の整形をするかどうかを
+  真偽値で書く項目の場所を指す JSON Pointer（RFC 6901）である（API 0.53.0 で足した）。無ければ省く。
+  本体は、この拡張機能が止まっていて整形できなかったことを :w の後に知らせるときに、指した値が false のファイルの種類を除く。
+  buffer/willSave を送るかどうかは、この項目では変わらない。整形をやめるのは、設定を読む拡張機能である。
+  参照トークン "*" を、途中に 1 つだけ置ける。"*" は、オブジェクトのすべての項目か配列のすべての要素に当たる。
+  "*" が無ければ、値はすべてのファイルの種類に当てはまる。"*" があれば、当たった項目ごとに、項目の fileTypes（文字列か、文字列の配列）の
+  ファイルの種類に当てはまる。fileTypes が無ければ、オブジェクトの項目の名前をファイルの種類とする。値が null の項目は、false と同じに扱う。
+  同じファイルの種類に当たる項目が複数あれば、すべて false のときだけ除く。値が無い項目は true と同じに扱う。
+  例: {"saveHookSetting": "/formatOnSave"}、{"saveHookSetting": "/servers/*/formatOnSave"}。
+  古い本体は未知の項目として警告にし、保存の動きは変わらない。
 - `noBufferSync`（`bool`、省ける）: true なら、本体がこの拡張機能へバッファの同期（buffer/open、buffer/change、buffer/close、buffer/didSave）を
   送らないことを表す（API 0.16.0 で足した）。
   バッファのテキストを使わずに常に動く拡張機能（メモリの使用量など）が、開いたすべてのバッファの複製を持たないためのものである。

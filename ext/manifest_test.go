@@ -156,6 +156,25 @@ func TestManifestValidate(t *testing.T) {
 			want: []string{"noBufferSync とバッファの複製が要る saveHook", "noBufferSync とバッファの複製が要る contributes.operators", "contributes.textObjects"},
 		},
 		{
+			name:   "saveHookSetting の * は途中に 1 つだけ書ける",
+			modify: func(m *Manifest) { m.SaveHookSetting = "/servers/*/formatOnSave" },
+		},
+		{
+			name:   "saveHookSetting は / で始める",
+			modify: func(m *Manifest) { m.SaveHookSetting = "formatOnSave" },
+			want:   []string{`saveHookSetting "formatOnSave" が / で始まる JSON Pointer でない`},
+		},
+		{
+			name:   "saveHookSetting の * は 2 つ書けない",
+			modify: func(m *Manifest) { m.SaveHookSetting = "/a/*/b/*/c" },
+			want:   []string{`saveHookSetting "/a/*/b/*/c" の * は、途中に 1 つだけ置ける`},
+		},
+		{
+			name:   "saveHookSetting の * は最後に書けない",
+			modify: func(m *Manifest) { m.SaveHookSetting = "/a/*" },
+			want:   []string{`saveHookSetting "/a/*" の * は、途中に 1 つだけ置ける`},
+		},
+		{
 			name: "noBufferSync はコマンドと部品となら書ける",
 			modify: func(m *Manifest) {
 				m.NoBufferSync = true

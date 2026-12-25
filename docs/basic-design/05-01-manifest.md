@@ -52,6 +52,7 @@
 | `contributes.statusline` | ステータス行とタブ行に足す部品の ID と説明文（基本設計 7.1「見た目の設定」） | FR-92 |
 | `noBufferSync` | true なら、バッファの同期を受け取らない指定 | FR-229 |
 | `windowEvents` | true なら、窓の変化の知らせ `window/change` を受け取る指定 | FR-235 |
+| `saveHookSetting` | 利用者が保存の前の整形をやめる設定の場所（JSON Pointer） | FR-506 |
 
 `contributes.commands` の `modes` には、`normal` と `visual` を書ける（#822）。
 `visual` を書くと、行単位の選択のときもキーを受け付ける。
@@ -76,6 +77,17 @@
 
 `windowEvents` が true の拡張機能は、稼働中のときに `window/change` を受け取る（基本設計 5.3「メッセージ」、基本設計 6.7「窓の変化の知らせ」、#369）。
 `windowEvents` は起動の契機にならない。
+
+`saveHookSetting` は、拡張機能に向けた設定（`extensions.settings.<ID>`）の中で、保存の前の整形をするかどうかを真偽値で書く項目を指す（`ext.Manifest.SaveHookSetting`、#968）。
+本体は、止まっている拡張機能の整形を省いたことを `:w` の後に知らせるときに、指した値が false のファイルの種類を除く（基本設計 6.7「保存の流れ」）。
+設定の形を本体のコードに書かず、宣言ファイルに書くのは、`settingsFileType` の契機（基本設計 6.7「宣言ファイルと設定に足す項目」）と同じ理由による。
+
+- 整形ツールの拡張機能の `/formatOnSave` のように `*` が無ければ、すべてのファイルの種類に当てはまる
+- LSP の拡張機能の `/servers/*/formatOnSave` のように `*` があれば、`*` に当たった項目ごとに、その項目の `fileTypes` のファイルの種類に当てはまる。`fileTypes` が無ければ、項目の名前をファイルの種類とする
+- 同じファイルの種類に当たる項目が複数あれば、すべて false のときだけ除く。値が `null` の項目は、false と同じに扱う
+
+`saveHookSetting` は拡張機能 API 0.53.0 で使える。
+それより古い本体は、未知の項目として警告を出し、保存の動作は変えない。
 
 段階 3 の拡張機能の宣言ファイルの例を示す。
 
