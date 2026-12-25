@@ -307,7 +307,11 @@ func (e *Editor) extSyncFinished(res extSyncResult) {
 			switch {
 			case o.ID != o.PreviousID || manifestChanged:
 				restart = true
-				report = append(report, fmt.Sprintf("%s: 宣言ファイルが変わったので、本体を起動し直すと反映する（それまでは前の版が動く）", o.Name))
+				until := "使えない"
+				if o.ID == o.PreviousID && e.usedSpec(o.ID, dir) && !e.stoppedExtension(o.ID) {
+					until = "前の版が動く"
+				}
+				report = append(report, fmt.Sprintf("%s: 宣言ファイルが変わったので、本体を起動し直すと反映する（それまでは%s）", o.Name, until))
 			case e.outdatedDir(dir):
 				restart = true
 				report = append(report, fmt.Sprintf("%s: 更新した。前の :ext sync の結果をまだ反映していないので、本体を起動し直すと反映する", o.Name))
@@ -380,6 +384,12 @@ func (e *Editor) extSyncFinished(res extSyncResult) {
 func (e *Editor) retireExtension(id string) {
 	e.markOutdated(id)
 	e.stopExtension(id, e.host.Disable)
+}
+
+// stoppedExtension は、拡張機能 id が、無効か停止中であるかを返す。
+func (e *Editor) stoppedExtension(id string) bool {
+	st, _ := e.host.State(id)
+	return st == exthost.StateDisabled || st == exthost.StateStopping
 }
 
 // stopExtension は、拡張機能 id を stop（exthost.Host.Reload か Disable）で止める。誤りはログに記録するだけにする。

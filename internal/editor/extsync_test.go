@@ -222,7 +222,8 @@ func TestExtSync(t *testing.T) {
 func TestExtSyncOutdatedTwice(t *testing.T) {
 	const (
 		extDir       = "/ext"
-		changed      = "f: 宣言ファイルが変わったので、本体を起動し直すと反映する"
+		changed      = "f: 宣言ファイルが変わったので、本体を起動し直すと反映する（それまでは前の版が動く）"
+		changedStop  = "f: 宣言ファイルが変わったので、本体を起動し直すと反映する（それまでは使えない）"
 		stillPending = "f: 更新した。前の :ext sync の結果をまだ反映していないので、本体を起動し直すと反映する"
 		restartHint  = "。本体を起動し直すと反映します"
 	)
@@ -252,14 +253,24 @@ func TestExtSyncOutdatedTwice(t *testing.T) {
 			"2", "2", "",
 		}}, exthost.StateRunning},
 		{"ID の変更の後の更新", []step{
-			{one(f(extmgr.ActionUpdated, "fake", "other")), "1", "2", changed},
+			{one(f(extmgr.ActionUpdated, "fake", "other")), "1", "2", changedStop},
 			{one(f(extmgr.ActionUpdated, "other", "other")), "2", "2", stillPending},
+			{one(f(extmgr.ActionUpdated, "other", "other")), "2", "3", changedStop},
+		}, exthost.StateDisabled},
+		{"ID が元に戻る更新", []step{
+			{one(f(extmgr.ActionUpdated, "fake", "other")), "1", "2", changedStop},
+			{one(f(extmgr.ActionUpdated, "other", "fake")), "2", "1", changedStop},
+			{one(updated), "1", "3", changedStop},
 		}, exthost.StateDisabled},
 		{"削除して入れ直した後の更新", []step{
 			{one(f(extmgr.ActionRemoved, "fake", "fake")), "1", "", ""},
 			{one(f(extmgr.ActionInstalled, "", "fake")), "", "1", "f: 入れた。本体を起動し直すと使える"},
 			{one(updated), "1", "1", stillPending},
 		}, exthost.StateDisabled},
+		{"新しく追加した拡張機能の更新", []step{
+			{one(extmgr.Outcome{Name: "n", Action: extmgr.ActionInstalled, ID: "new", Commit: "c"}), "1", "1", "n: 入れた。本体を起動し直すと使える"},
+			{one(extmgr.Outcome{Name: "n", Action: extmgr.ActionUpdated, PreviousID: "new", ID: "new", Commit: "c"}), "1", "1", ""},
+		}, exthost.StateRunning},
 		{"宣言ファイルの変わらない更新だけ", []step{{one(updated), "1", "1", ""}}, exthost.StateNotStarted},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
