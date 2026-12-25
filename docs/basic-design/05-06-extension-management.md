@@ -404,7 +404,7 @@ ID が同じで本体が使っていない拡張機能の更新を記録する�
 `popup/open` と `pane/open` で開いたポップアップとペインが、これに当たる。
 どの client のものも閉じ、開き直さない。
 
-それ以外の表示は、閉じずに残る（ホバーについては #960）。
+この条件に当たらないポップアップ、ペイン、補完の一覧などは、閉じずに残る（ホバーについては #960）。
 拡張機能が異常終了したときも同じである。
 主なものは次のとおりである。
 
@@ -413,7 +413,7 @@ ID が同じで本体が使っていない拡張機能の更新を記録する�
 | `popup/show` のポップアップ（ホバーなど。`Editor.showPopup`） | 一度もフォーカスを入れていなければ、次のキー（`<C-w>` を除く）、カーソルの移動、タブの移動。一度でも入れていれば、利用者が閉じたとき |
 | 移動先の抜粋のポップアップ（`editor/open` の `peek`、FR-110。`Editor.peekOpen`） | 同じ |
 | 診断の一覧（`diagnostic.list` と `diagnostic.listAll`。`Editor.showDiagnosticList`） | 同じ |
-| カーソルの行の診断のポップアップ（設定 `diagnostic.popup`。`Editor.showDiagnosticPopup`） | 同じ |
+| カーソルの行の診断のポップアップ（設定 `diagnostic.popup`。`Editor.showDiagnosticPopup`） | 同じ。中にフォーカスが無ければ、その client から別のペインなどへフォーカスが移ったときも（`Editor.leaveFocus`） |
 | インサートモードの補完の一覧とシグネチャ | 続きの入力など、ふだんの規則のとおり |
 | `diff/start` で分割した、見比べのペイン | 利用者が閉じたとき。元の client が終わったときは、未保存の変更が無い場合（FR-400。`Editor.closeDerived`） |
 | `:tabopen` でタブへ広げた、`popup/open` のテキスト（`Editor.expandFloat`） | 利用者がタブを閉じたとき |
