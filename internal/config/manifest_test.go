@@ -384,7 +384,10 @@ func TestPointerStrings(t *testing.T) {
 //
 // req: FR-506
 func TestSaveHookOff(t *testing.T) {
-	cmd := filepath.Join("..", "..", "cmd")
+	cmd, err := filepath.Abs(filepath.Join("..", "..", "cmd"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tt := range []struct {
 		name, id, settings string
 		want               []string
@@ -406,11 +409,9 @@ func TestSaveHookOff(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			data, err := os.ReadFile(filepath.Join(cmd, "vi-imitation-ext-"+tt.id, ManifestFileName))
-			if err != nil {
+			if err := os.Symlink(filepath.Join(cmd, "vi-imitation-ext-"+tt.id), filepath.Join(dir, tt.id)); err != nil {
 				t.Fatal(err)
 			}
-			writeManifest(t, dir, tt.id, string(data))
 			var cfg Config
 			if tt.settings != "" {
 				var errs []error

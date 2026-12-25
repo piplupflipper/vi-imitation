@@ -365,14 +365,14 @@ func (e *Editor) save(bs *bufferState, path string, skipHooks bool) error {
 	return err
 }
 
-// saveBuffer は、save の本体である。止まっていて保存の前の整形を省いた拡張機能の ID を skipped に返し、知らせは呼び出し側が出す。
+// saveBuffer は、save の本体である。止まっていて保存の前の整形を省いた拡張機能の ID を返し、知らせは呼び出し側が出す。
 //
-// ほかの拡張機能が整形したら（BufferWillSaveResult の Formatted が真か、編集を適用した）、skipped は空にする。
-// 権限の不足で書けなかったら、skipped を permissionError にも入れる（権限を上げて書けた後に知らせる。elevatedDone）。
+// ほかの拡張機能が整形したら（BufferWillSaveResult の Formatted が真か、編集を適用した）、返す ID は空にする。
+// 権限の不足で書けなかったら、ID を permissionError にも入れる（権限を上げて書けた後に知らせる。elevatedDone）。
 //
 // req: FR-506
-func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) (skipped []string, err error) {
-	var notes []string
+func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) ([]string, error) {
+	var notes, skipped []string
 	// 編集を禁止したバッファ（FR-85）では、保存の前の編集を適用できないので、buffer/willSave を送らない（整形のたびの警告と無駄な問い合わせを避ける）。
 	if !skipHooks && !bs.buf.ReadOnly() {
 		// 問い合わせる拡張機能の一覧より先に取る。間に稼働中になった拡張機能は一覧に入り、送れた時点で skipped から除く。
