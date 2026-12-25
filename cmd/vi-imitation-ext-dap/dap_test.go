@@ -710,6 +710,68 @@ func TestStartNoticeOrder(t *testing.T) {
 	})
 }
 
+// messagesUntil は、text を含む message/show が届くまで読み、それより前に届いた知らせを届いた順に返す。
+func (h *host) messagesUntil(text string) []string {
+	h.t.Helper()
+	deadline := time.After(testTimeout)
+	var seen []string
+	for {
+		select {
+		case m := <-h.msgs:
+			if strings.Contains(m.Text, text) {
+				return seen
+			}
+			seen = append(seen, m.Text)
+		case <-deadline:
+			h.t.Fatalf("message/show %q did not arrive; seen = %q", text, seen)
+		}
+	}
+}
+
+// TestStartFailureNotice は、launch の失敗の応答の後に exited か stopped の event が届いても、「デバッグを開始した」を、
+// 失敗の知らせの前にも後にも出さないことを確かめる（PR #963 のレビューの必須 1）。
+// 失敗の知らせと event の知らせは別の goroutine が出し、その 2 つの順は決まらないので、すべての知らせを集めて調べる。
+func TestStartFailureNotice(t *testing.T) {
+	for event, notice := range map[string]string{"exited": "デバッグ対象が終了した（終了コード 2）", "stopped": "停止した（entry）"} {
+		t.Run(event, func(t *testing.T) {
+			h := newHost(t, fakeSettings(t, nil, map[string]any{"failLaunch": true, "failLaunchEvent": event}))
+			h.open(1, srcPath, srcText)
+			h.mustExec(cmdStart, 0)
+			// セッションが一覧から外れるのは、届いた event をすべて処理した後である。
+			// 始まった直後の、まだ一覧に無いときと取り違えないよう、失敗の知らせを先に待つ。
+			seen := h.messagesUntil("デバッグを開始できない")
+			h.waitEnded()
+			// セッションが無いときのステップ実行の知らせを、終わりの目印にする。
+			h.exec(1, cmdNext, 0)
+			seen = append(seen, h.messagesUntil("デバッグを始めていない")...)
+			if len(seen) != 1 || !strings.Contains(seen[0], notice) {
+				t.Errorf("messages except the failure = %q, want only %q", seen, notice)
+			}
+		})
+	}
+}
+
+// TestStartFailureAfterEvent は、exited か stopped の event が launch の失敗の応答より先に届いたときは、
+// 「デバッグを開始した」とその event の知らせの後に、失敗を知らせることを確かめる。event の時点では失敗が分からない。
+func TestStartFailureAfterEvent(t *testing.T) {
+	fake := map[string]any{"holdLaunch": true, "failLaunch": true}
+	t.Run("exited", func(t *testing.T) {
+		h := newHost(t, fakeSettings(t, nil, fake))
+		h.open(1, srcPath, srcText)
+		h.mustExec(cmdStart, 0)
+		h.nextMessages("デバッグを開始した", "デバッグ対象が終了した（終了コード 0）", "デバッグを開始できない")
+	})
+	t.Run("stopped", func(t *testing.T) {
+		h := newHost(t, fakeSettings(t, nil, fake))
+		h.open(1, srcPath, srcText)
+		h.mustExec(cmdToggleBreakpoint, 2)
+		h.mustExec(cmdStart, 0)
+		h.nextMessages("デバッグを開始した", "停止した（breakpoint）")
+		h.mustExec(cmdContinue, 0)
+		h.waitMessage("デバッグを開始できない")
+	})
+}
+
 // TestBreakpointVerification は、setBreakpoints の応答の verified と実際の行で印を付け直すことを確かめる。
 //
 // req: FR-31
