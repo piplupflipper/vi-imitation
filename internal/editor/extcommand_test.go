@@ -72,11 +72,11 @@ func TestExtCommandLine(t *testing.T) {
 	// 状態は exthost の側で先に変わり、その知らせ（StateChange）は後からイベントループへ届く。
 	// 知らせの処理はメッセージを書き換えるので、host.State ではなく、イベントループが知らせを処理し終えたことを待ってからキーを送る（#212）。
 	h.eventually("無効の知らせ", func() bool {
-		return h.e.message.Text == "拡張機能 fake は失敗が続いたので無効にしました"
+		return h.e.message.Text == "拡張機能 fake は失敗が続いたので無効にしました（:ext restart fake で起動し直せます）"
 	})
 	h.keys(":fake.echo x<CR>")
 	h.settle()
-	if want := "拡張機能 fake の fake.echo は使えません: 拡張機能が動いていません（無効か、異常終了の後の再起動の待ち）"; h.message() != want {
+	if want := "拡張機能 fake の fake.echo は使えません: 拡張機能が動いていません（無効、停止の途中、異常終了の後の再起動の待ちのどれか）"; h.message() != want {
 		t.Errorf("無効: message = %q, want %q", h.message(), want)
 	}
 }

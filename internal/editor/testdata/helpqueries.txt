@@ -212,6 +212,9 @@ AI に頼む	:acp.prompt
 シェル	<C-z>
 プラグイン	:ext
 拡張機能	:ext
+再起動	:ext
+restart	:ext
+起動し直す	:ext
 設定	:option.set
 設定ファイル	設定ファイル
 スペルチェック	-

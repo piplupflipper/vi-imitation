@@ -84,7 +84,7 @@ func (e *Editor) startResidentExtensions() {
 
 // restartStatusExtension は、未起動へ戻った拡張機能 extID（:ext sync の入れ替え。exthost.Host.Reload）が、
 // 並びに部品を置いた拡張機能なら起動し直す。起動し直した拡張機能は、initialize の後に部品を送り直す。
-// 既に起動の契機で起動していれば、Start は何もしない。
+// 既に起動の契機か :ext restart（exthost.Host.Restart）で起動していれば、Start は何もしない。
 func (e *Editor) restartStatusExtension(extID string) {
 	if !e.statusExts[extID] {
 		return

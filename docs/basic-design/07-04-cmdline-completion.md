@@ -173,7 +173,8 @@ nui.nvim は、コミット 10fc361835c856ba4233ef5ea135b919bf3dce97 を読ん�
 | `:option.get`、`:option.set` の最初の引数、`:option.toggle` の引数 | 正規の名前（`:option.toggle` は真偽の項目だけ） | 名前の順 |
 | `:set 名前=` と `:option.set 名前 ` の後の値 | 項目の型で決まる値 | 語の表の順 |
 | `:help` と `:h` の引数 | `:help` で開ける語（`listHelpWords`）のうち、節の名前を除いたもの | 語で始まるもの、大文字と小文字を区別せずに語を含むものの順。どちらも名前の順で、合わせて 300 個まで |
-| `:ext` の引数 | `sync`、`update` | この順 |
+| `:ext` の最初の引数 | `sync`、`update`、`restart` | この順 |
+| `:ext restart` の後の引数 | 本体が使っている拡張機能の ID（FR-505） | 名前の順 |
 
 コマンドの名前の候補は、次のものである。
 

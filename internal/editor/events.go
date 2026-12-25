@@ -183,7 +183,11 @@ func messageLevel(l ext.MessageLevel) ui.MessageLevel {
 
 // stateChange は、拡張機能の状態の変化を処理する。異常で終わったら 1 行のメッセージで知らせ、表示のデータを消す（基本設計 8 章、6.7）。
 // 止まった拡張機能が option/set で入れた設定の値も捨てる（clearExtOptions。FR-190、FR-191）。
+// :ext restart による起動し直しの完了と、稼働中になる前の失敗は、コマンドを実行した client に知らせる（takeRestart）。
+//
+// req: FR-505
 func (e *Editor) stateChange(ev *exthost.StateChange) {
+	asker := e.takeRestart(ev)
 	e.clearProgressLater(ev)
 	// 送った窓の中身を忘れ、次に稼働中になったら、すべての窓を送り直す（window.go。FR-235）。
 	e.forgetWindows(ev.Extension)
@@ -204,20 +208,29 @@ func (e *Editor) stateChange(ev *exthost.StateChange) {
 		}
 		text := fmt.Sprintf("拡張機能 %s が異常終了しました", ev.Extension)
 		if ev.State == exthost.StateDisabled {
-			text = fmt.Sprintf("拡張機能 %s は失敗が続いたので無効にしました", ev.Extension)
+			text = e.disabledText(ev.Extension)
 		}
 		if ev.Err != nil {
 			text += ": " + ev.Err.Error()
 		}
-		e.showError(errors.New(text))
+		e.withView(asker, func() { e.showError(errors.New(text)) })
 	case exthost.StateNotStarted:
-		// 起動した後に未起動へ戻るのは、:ext sync が入れ替えの後に止めたとき（exthost.Host.Reload）だけである。
+		// 起動した後に未起動へ戻るのは、:ext sync が入れ替えの後に止めたとき（exthost.Host.Reload）と、
+		// :ext restart で起動し直すとき（exthost.Host.Restart）である。
 		e.clearExtension(ev.Extension)
 		// 並びに部品を置いた拡張機能は、起動の契機を待たずに起動し直し、部品を送り直させる（PR #239 のレビューの必須 1）。
 		// activation の無い、部品だけを足す拡張機能は、Reload が契機で起動し直さないので、ここで起動しないと部品が消えたままになる。
+		// Restart では、もう起動中か稼働中なので、ここでは何も起きない。
 		e.restartStatusExtension(ev.Extension)
 		e.closeExtensionFloats(ev.Extension)
-	case exthost.StateStarting, exthost.StateRunning, exthost.StateStopping:
+	case exthost.StateRunning:
+		if ev.ByRestart {
+			e.withView(asker, func() {
+				e.showLaterMessage(infoMessage(fmt.Sprintf("拡張機能 %s を起動し直しました", ev.Extension)))
+			})
+		}
+		return
+	case exthost.StateStarting, exthost.StateStopping:
 		return
 	}
 	e.helpExtensionStopped(ev.Extension)

@@ -21,6 +21,7 @@ import (
 // コマンドラインの :ext sync と :ext update は、設定ファイルの extensions.install に並べた拡張機能を、
 // イベントループの外の goroutine で internal/extmgr の Sync に渡して取得、ビルド、入れ替え、削除する。
 // :ext update は、ロックファイルの記録を使わずに版を解決し直す（extmgr.Options.Update。ブランチの版を最新にする）。
+// :ext restart は、拡張機能を 1 つ起動し直す（extrestart.go）。
 //
 // :ext は本体のコマンドだが、ex パッケージの表には置かず、拡張機能のコマンド（ex.State.ExtCommand）と同じ口から呼ぶ。
 // コマンドラインの表（exCommands）に、拡張機能の ID の代わりに extManagerExtension を入れ、extQuery.Action が受け取る。
@@ -35,6 +36,7 @@ import (
 //   - 新しく入れたもの（extmgr.ActionInstalled）は、本体を起動し直すと使える
 //   - 削除したもの（extmgr.ActionRemoved）が本体の使っている拡張機能なら、exthost.Host.Disable で止める
 //
+// 本体の使っている拡張機能のうち、宣言ファイルか ID が変わったものと、Disable で止めたものは、markOutdated で記録し、:ext restart を断る。
 // 起動し直しが要るものがあれば、結果の知らせにその旨を書く。
 // 起動したままの差し替え（exthost と、キーマップとコマンドラインの表を作り直すこと）は、段階 3 の範囲では持たない。
 
@@ -44,6 +46,13 @@ const extManagerExtension = " extmgr"
 
 // extCommandName は、:ext のコマンドの名前である。
 const extCommandName = "ext"
+
+// :ext の最初の引数である。
+const (
+	extArgSync    = "sync"
+	extArgUpdate  = "update"
+	extArgRestart = "restart"
+)
 
 // ExtManagerConfig は、:ext sync の設定である（基本設計 5.6）。ゼロ値は、本体の既定の置き場所を使う。
 type ExtManagerConfig struct {
@@ -94,13 +103,16 @@ func addExtManagerCommand(cmds map[string]string) error {
 //
 // req: FR-102
 func (e *Editor) extManagerAction(text string) error {
+	if args := strings.Fields(text); len(args) > 0 && args[0] == extArgRestart {
+		return e.restartExtension(args[1:])
+	}
 	switch strings.TrimSpace(text) {
-	case "sync":
+	case extArgSync:
 		return e.startExtSync(false)
-	case "update":
+	case extArgUpdate:
 		return e.startExtSync(true)
 	}
-	return fmt.Errorf("E475: 無効な引数です: %s（:ext sync か :ext update）", text)
+	return fmt.Errorf("E475: 無効な引数です: %s（:ext sync、:ext update、:ext restart <ID> のどれか）", text)
 }
 
 // extManagerTx は、extQuery.Action が :ext に返す、編集の無いトランザクションである。
@@ -134,9 +146,13 @@ func (e *Editor) extPaths() (configPath string, dirs []string, err error) {
 // startExtSync は、:ext sync（update が true なら :ext update）を別の goroutine で始める。
 // 進み具合はメッセージの行に出し、終わったら extSyncFinished が結果を知らせる。
 // Run が戻ったら取り消す（git と go の子プロセスは extmgr がプロセスグループごと終わらせる）。
+// ほかの :ext sync の実行中と、:ext restart の起動し直しの途中なら、何も取得せずに誤りを返す。
 func (e *Editor) startExtSync(update bool) error {
 	if e.extSync != nil {
-		return errors.New(":ext sync の実行中です")
+		return errExtSyncRunning
+	}
+	if err := e.restartingError(); err != nil {
+		return err
 	}
 	configPath, dirs, err := e.extPaths()
 	if err != nil {
@@ -266,8 +282,10 @@ func (e *Editor) extSyncFinished(res extSyncResult) {
 			switch {
 			case !e.usedSpec(o.PreviousID, dir):
 			case o.ID != o.PreviousID:
-				e.stopExtension(o.PreviousID, e.host.Disable)
-			case !manifestChanged:
+				e.retireExtension(o.PreviousID)
+			case manifestChanged:
+				e.markOutdated(o.PreviousID)
+			default:
 				e.stopExtension(o.PreviousID, e.host.Reload)
 			}
 			// 宣言ファイルが変わったら（command のパスが変わりうる）、Reload すると前の宣言のまま新しい版を起動して失敗しうるので、
@@ -281,12 +299,12 @@ func (e *Editor) extSyncFinished(res extSyncResult) {
 			report = append(report, fmt.Sprintf("%s: 入れた。本体を起動し直すと使える", o.Name))
 		case extmgr.ActionRemoved:
 			if e.usedSpec(o.ID, dir) {
-				e.stopExtension(o.ID, e.host.Disable)
+				e.retireExtension(o.ID)
 			}
 		case extmgr.ActionFailed:
 			if o.Commit == "" && e.usedSpec(o.PreviousID, dir) {
 				// 入れ替えの途中で前の版を戻せず、拡張機能のディレクトリから無くなった。
-				e.stopExtension(o.PreviousID, e.host.Disable)
+				e.retireExtension(o.PreviousID)
 			}
 			report = append(report, fmt.Sprintf("%s: 失敗: %v", o.Name, o.Err))
 		case extmgr.ActionKept:
@@ -338,6 +356,12 @@ func (e *Editor) extSyncFinished(res extSyncResult) {
 		e.openTextFloat(":ext sync", summary+"\n\n"+strings.Join(report, "\n"), true)
 	}
 	e.log.Info("ext sync finished", "summary", summary, "details", strings.Join(report, "; "))
+}
+
+// retireExtension は、本体を起動し直すまで使えなくなった拡張機能 id を、exthost.Host.Disable で止め、:ext restart を断るように記録する。
+func (e *Editor) retireExtension(id string) {
+	e.markOutdated(id)
+	e.stopExtension(id, e.host.Disable)
 }
 
 // stopExtension は、拡張機能 id を stop（exthost.Host.Reload か Disable）で止める。誤りはログに記録するだけにする。

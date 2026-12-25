@@ -52,7 +52,7 @@
 | `:set`（`:se`） | Vim の `:set` の書き方の一部を、`:option.set`、`:option.get`、`:option.toggle` に変換して実行する別名（[実行中に設定を変える](#実行中に設定を変える)） |
 | `:search.clearHighlight`（省略できない） | 次の検索まで、検索の一致の色を消す（[検索の一致の色付け](#検索の一致の色付け)） |
 | `:nohlsearch`（`:noh`） | `:search.clearHighlight` の別名 |
-| `:ext`（`:ext`） | `:ext sync`、`:ext update` で拡張機能を取得する（[拡張機能の取得](#拡張機能の取得)） |
+| `:ext`（`:ext`） | `:ext sync`、`:ext update` で拡張機能を取得し、`:ext restart <ID>` で拡張機能を起動し直す（[拡張機能の取得](#拡張機能の取得)、[拡張機能の起動し直し](#拡張機能の起動し直し)） |
 | `:help`、`:h`（`:h`） | `:help 語` で、キー、コマンド、設定などの説明を出す。語を省くと、目的を打って絞り込める語の一覧を開く（[ヘルプとキーの一覧](#ヘルプとキーの一覧)） |
 | `:keys`（`:keys`） | キーの一覧を出す（[ヘルプとキーの一覧](#ヘルプとキーの一覧)） |
 | `:messages`（`:mes`） | メッセージの行に出た誤りと知らせを、古い順に出す（[拡張機能の設定と設定の誤り](#拡張機能の設定と設定の誤り)） |
@@ -108,7 +108,7 @@
 | `:tab.send`、`:tab.sendall` の引数 | タブを送れるほかの client の番号 | `:tab.send <Tab>` |
 | `:tab.split` の引数 | 分割の向き（`right`、`down`、`left`） | `:tab.split d<Tab>` |
 | `:help` の引数 | `:help` で開ける語 | `:help :option<Tab>` |
-| `:ext` の引数 | `sync`、`update` | `:ext <Tab>` |
+| `:ext` の引数 | `sync`、`update`、`restart` と、`restart` の後の拡張機能の ID | `:ext <Tab>`、`:ext restart l<Tab>` |
 
 `|` で続けて書いたコマンドは、最後のコマンドを補う（`:w | e ma<Tab>`）。
 補うものの無い所（`:q` の引数、`:s` のパターン、拡張機能のコマンドの引数）では、`<Tab>` はタブ文字として入る（Vim と同じ）。

@@ -164,6 +164,16 @@ func runFakeExt(mode string, results fakeResults) int {
 		return runHelpFinder(how)
 	}
 	s := server.New()
+	if hold := os.Getenv(fakeHoldStopEnv); hold != "" {
+		// shutdown を受け取っても、テストがファイル hold を消すまで終わらない（extrestart_test.go の gatedExt）。
+		s.OnShutdown(func(context.Context, *server.ShutdownEvent) {
+			for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+				if _, err := os.Stat(hold); err != nil { //nolint:gosec // G703: テストが渡した一時ディレクトリの中のパスである
+					return
+				}
+			}
+		})
+	}
 	// hostCtx は、ハンドラーから起こした goroutine が本体へリクエストを送るときの ctx である。
 	// ハンドラーの ctx で送ると ErrEditInHandler になる（ext/server の Edit の doc）。
 	hostCtx := context.Background()
