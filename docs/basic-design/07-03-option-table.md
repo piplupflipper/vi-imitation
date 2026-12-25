@@ -545,7 +545,7 @@ EditorConfig の公式のテスト（`editorconfig-core-test` の `glob/braces.i
 `/` を含まないセクションは、どの深さのファイルの名前とも照合する。
 
 `end_of_line`、`charset`、`trim_trailing_whitespace`、`insert_final_newline`、`max_line_length` は読まない（#318）。
-このことは、`docs/usage.md` に書いてある。
+このことは、使い方の文書（`docs/usage/`）に書いてある。
 
 値は、次のとおり対応付ける。
 

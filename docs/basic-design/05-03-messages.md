@@ -347,7 +347,7 @@ params は、`selection` と、`keys` か `command` である。
 |---|---|---|---|---|
 | 拡張機能 → 本体 | 部品の項目の `preview` の `help` | 項目 | 本体が説明をプレビューに出すヘルプの語 | FR-462 |
 | 拡張機能 → 本体 | `editor/list` の `help` の語の `keywords` | result の項目 | 説明に無い、目的の別の言い方の列。絞り込みの検索に使用 | FR-461 |
-| 拡張機能 → 本体 | `editor/list` の `help` の語の `kind` の値 `section` | result の項目 | `docs/usage.md` の節の名前（`ext.HelpKindSection`） | FR-461 |
+| 拡張機能 → 本体 | `editor/list` の `help` の語の `kind` の値 `section` | result の項目 | 使い方の文書（`docs/usage/`）の節の名前（`ext.HelpKindSection`） | FR-461 |
 
 `preview` の `help` の説明は、本体が検索してプレビューに出し、拡張機能には渡さない。
 絞り込みの規則は、`ext.MatchHelpWords` を本体と拡張機能が共有する。
@@ -1382,7 +1382,7 @@ window にファイルのペイン 1 つだけから見比べを始めるとき�
 開き直すときに、木の右の残りを、ファイルと比べる元のペインで半分ずつに割り直す。
 直すには、開き直すペインの幅を記録し、`diff/start` の大きさの既定（半分）に代えて使う必要がある。
 比べる元のペインの開き方を変えることになるので、採らなかった（PR #586）。
-この動作は、利用者向けに `docs/usage.md` にも書いてある。
+この動作は、利用者向けに、使い方の文書（`docs/usage/`）にも書いてある。
 
 拡張機能 API 0.36.0 までの本体は、`anchor` を読まずに捨て、元の client のペインを割る。
 使う拡張機能は、`initialize` の `apiVersion` を `VersionLess` で比べ、古い本体では、比べる元のペインを閉じてから開き直す形に代える。
