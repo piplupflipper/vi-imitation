@@ -148,6 +148,14 @@ type fakeOptions struct {
 	// ExitAtEnd は、デバッグ対象が終わったら、"last words"、16 KiB の埋め草と "final output" の出力、exited、terminated を続けて送り、
 	// disconnect を待たずにすぐ終わる（#781）。埋め草は、読む側の先読みに exited と terminated が入らないようにするためである。
 	ExitAtEnd bool `json:"exitAtEnd"`
+	// HoldLaunch は、launch か attach の応答を、configurationDone の後に返さず、continue か disconnect を受けるまで返さない。
+	// 開始の応答より先に stopped か exited の event が届く順序を、時間の見積もりなしで作る（#961）。
+	// dlv 1.27.2 は、stopOnEntry のとき、stopped の event を configurationDone の応答より先に送る（service/dap/server.go の onConfigurationDoneRequest）。
+	// FailLaunch もあれば、遅らせた応答を失敗にする。
+	HoldLaunch bool `json:"holdLaunch"`
+	// FailLaunchEvent は、FailLaunch の失敗の応答のすぐ後に送る event（exited か stopped）の名前である。空なら送らない。
+	// 2 つを 1 回の書き込みで送るので、応答を受けた拡張機能がアダプターを止めても、event は必ず届く。
+	FailLaunchEvent string `json:"failLaunchEvent"`
 }
 
 type message struct {
@@ -380,13 +388,18 @@ func (a *adapter) read() (*message, error) {
 	return &m, nil
 }
 
-func (a *adapter) send(m message) {
+// send は、ms を、1 回の書き込みで順に送る。
+func (a *adapter) send(ms ...message) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.seq++
-	m.Seq = a.seq
-	body, _ := json.Marshal(m)
-	fmt.Fprintf(a.w, "Content-Length: %d\r\n\r\n%s", len(body), body)
+	var b strings.Builder
+	for _, m := range ms {
+		a.seq++
+		m.Seq = a.seq
+		body, _ := json.Marshal(m)
+		fmt.Fprintf(&b, "Content-Length: %d\r\n\r\n%s", len(body), body)
+	}
+	_, _ = io.WriteString(a.w, b.String())
 }
 
 func (a *adapter) respond(req *message, body any) {
@@ -394,10 +407,14 @@ func (a *adapter) respond(req *message, body any) {
 }
 
 func (a *adapter) respondError(req *message, text string) {
-	a.send(message{
+	a.send(errorResponse(req, text))
+}
+
+func errorResponse(req *message, text string) message {
+	return message{
 		Type: "response", RequestSeq: req.Seq, Command: req.Command, Success: false, Message: "failed",
 		Body: map[string]any{"error": map[string]any{"id": 1, "format": text}},
-	})
+	}
 }
 
 func (a *adapter) event(name string, body any) {
@@ -427,6 +444,9 @@ func (a *adapter) handle(m *message) {
 	}
 	if slices.Contains(a.opts.Ignore, m.Command) {
 		return
+	}
+	if a.opts.HoldLaunch && (m.Command == "continue" || m.Command == "disconnect") {
+		a.respondLaunch()
 	}
 	switch m.Command {
 	case "initialize":
@@ -484,8 +504,15 @@ func (a *adapter) handle(m *message) {
 		a.opts = args.Fake
 		a.command = m.Command
 		a.stateMu.Unlock()
-		if a.opts.FailLaunch {
-			a.respondError(m, "cannot build "+args.Program)
+		if a.opts.FailLaunch && !a.opts.HoldLaunch {
+			ms := []message{errorResponse(m, "cannot build "+args.Program)}
+			switch a.opts.FailLaunchEvent {
+			case "exited":
+				ms = append(ms, message{Type: "event", Event: "exited", Body: map[string]any{"exitCode": 2}})
+			case "stopped":
+				ms = append(ms, message{Type: "event", Event: "stopped", Body: map[string]any{"reason": "entry", "threadId": 1}})
+			}
+			a.send(ms...)
 			return
 		}
 		// 受け取った引数の全体（fake を除く）を 1 行の JSON で出す。テストが type、request、name、env などを確かめる。
@@ -551,8 +578,8 @@ func (a *adapter) handle(m *message) {
 		a.respond(m, map[string]any{"breakpoints": res})
 	case "configurationDone":
 		a.respond(m, nil)
-		if a.launchSeq != 0 {
-			a.respond(&message{Seq: a.launchSeq, Command: "launch"}, nil)
+		if !a.opts.HoldLaunch {
+			a.respondLaunch()
 		}
 		a.output("stdout", "hello from debuggee\n")
 		a.output("telemetry", "telemetry must not be shown\n")
@@ -876,6 +903,20 @@ func (a *adapter) handle(m *message) {
 	default:
 		a.respondError(m, "unknown command "+m.Command)
 	}
+}
+
+// respondLaunch は、まだ応答していない launch か attach があれば、成功（FailLaunch なら失敗）を返す。
+func (a *adapter) respondLaunch() {
+	if a.launchSeq == 0 {
+		return
+	}
+	req := &message{Seq: a.launchSeq, Command: "launch"}
+	a.launchSeq = 0
+	if a.opts.FailLaunch {
+		a.respondError(req, "cannot launch")
+		return
+	}
+	a.respond(req, nil)
 }
 
 // requestChild は、逆向きの request の startDebugging を送る。ChildListen なら、子のセッションのために待ち受け、

@@ -93,6 +93,11 @@ type session struct {
 	// 後始末（disconnect とアダプターの終わりの待ち。最長で timeouts.stop）がまだ終わっていないことを表す。
 	// ペインは、この間のセッションを終わったものとして区画を作る（snapshot。#668）。markEnding と clearEnding だけが変える。
 	ending atomic.Bool
+	// startedOnce は、始めたことの知らせを 1 回だけ出す（noticeStarted）。最上位のセッションのものだけを使う。
+	startedOnce sync.Once
+	// startFailed は、開始に失敗したことを表す。これより後は、始めたことを知らせない（noticeStarted）。
+	// 失敗の応答を読んだ時点（connect の onEvent）か、開始の手順が失敗で終わった時点（failStart）で立てる。
+	startFailed atomic.Bool
 	// ended は、後始末が終わると閉じる。
 	ended chan struct{}
 	// hurryCh は、後始末を早めることを頼まれる（hurry）と閉じる（#677）。hurryOnce で 1 回だけ閉じる。
@@ -335,7 +340,16 @@ func (s *session) connect(timeout time.Duration) (err error) {
 			}
 		}()
 	}
-	onEvent := func(event string, body json.RawMessage) { s.events.push(dapEvent{name: event, body: body}) }
+	onEvent := func(event string, body json.RawMessage) {
+		if command, ok := strings.CutPrefix(event, failureEvent); ok {
+			// 開始の request が失敗した。この後に届く event の処理が開始を知らせないよう、列に積まずにここで記録する。
+			if command == "initialize" || command == s.spec.request || command == "configurationDone" {
+				s.startFailed.Store(true)
+			}
+			return
+		}
+		s.events.push(dapEvent{name: event, body: body})
+	}
 	onRequest := func(seq int, command string, args json.RawMessage) bool {
 		// 読み取りの goroutine から呼ばれるので、event の列へ積むだけにする。応答は、startDebugging なら startChild が、
 		// ほかは dapConn がすぐに失敗で返す。
@@ -405,6 +419,8 @@ func (s *session) run() {
 		// 動いているサーバーへ attach した）でも、繋がったことと、そのスレッドを区画に出す（PR #423 の再レビューの必須 1）。
 		// スレッドの一覧は、ここで 1 回読み、その後は thread の event で足し引きする（動いている間に request を送らない）。
 		s.d.pane.markDirty(secThreads, secScopes, secWatches)
+	} else {
+		s.failStart()
 	}
 	switch {
 	case err != nil && s.stopping.Load():
@@ -421,7 +437,7 @@ func (s *session) run() {
 	case s.parent != nil:
 		s.d.logf("session %d: child session %q started (%s)", s.id, s.label(), s.spec.request)
 	default:
-		s.d.showInfo(fmt.Sprintf("デバッグを開始した（%s、%s）", s.spec.name, s.spec.request))
+		s.noticeStarted()
 	}
 	if c := s.getConn(); c != nil {
 		<-c.doneCh()
@@ -439,6 +455,42 @@ func (s *session) run() {
 	s.d.sessionEnded(s, abnormal, err != nil)
 	s.cancelEvents()
 	close(s.ended)
+}
+
+// noticeStarted は、s の最上位のセッションを始めたことを、1 回だけ知らせる。stop で終わらせているなら知らせない。
+//
+// 開始の応答を待つ goroutine（run）と、event を処理する goroutine（handleEvent の stopped と exited）の、先に来た方が知らせる。
+// run だけが知らせると、停止の知らせとの順序が決まらず、「停止した」を「デバッグを開始した」で上書きして、止まったことを
+// メッセージの行で読めなくなる（#961）。dlv 1.27.2 は、stopOnEntry のとき、stopped を configurationDone の応答より先に送る
+// （service/dap/server.go の onConfigurationDoneRequest）。
+// startedOnce は、一方が知らせている間、もう一方を待たせるので、戻った時点で開始の知らせは送り終えている。
+//
+// s か、その親のセッションが開始に失敗していれば（startFailed）、知らせない。stopped か exited が失敗の応答より先に届いたときは、
+// その時点では失敗が分からないので、開始の知らせの後に失敗の知らせが出ることがある。
+func (s *session) noticeStarted() {
+	root := s
+	for {
+		if root.startFailed.Load() {
+			return
+		}
+		if root.parent == nil {
+			break
+		}
+		root = root.parent
+	}
+	root.startedOnce.Do(func() {
+		if root.stopping.Load() {
+			return
+		}
+		root.d.showInfo(fmt.Sprintf("デバッグを開始した（%s、%s）", root.spec.name, root.spec.request))
+	})
+}
+
+// failStart は、開始に失敗したことを記録する。失敗を知らせる前に呼ぶ。
+// startedOnce を使い切るので、event の goroutine が開始を知らせている途中ならそれを待ち、戻った後に開始の知らせは出ない。
+func (s *session) failStart() {
+	s.startFailed.Store(true)
+	s.startedOnce.Do(func() {})
 }
 
 // replyStart は、子のセッションで、親が受けた startDebugging へ応答する。err が nil なら受け付けたことを、そうでなければ失敗を返す。
@@ -1050,6 +1102,7 @@ func (s *session) handleEvent(e dapEvent) {
 			return
 		}
 		s.clearEnding()
+		s.noticeStarted()
 		s.stopped(&body)
 	case "continued":
 		s.d.continued(s)
@@ -1075,6 +1128,7 @@ func (s *session) handleEvent(e dapEvent) {
 		if err := json.Unmarshal(e.body, &body); err == nil {
 			s.exitCode.Store(int64(body.ExitCode))
 			s.hasExitCode.Store(true)
+			s.noticeStarted()
 			if s.parent != nil {
 				s.d.showInfo(fmt.Sprintf("デバッグ対象が終了した（%s、終了コード %d）", s.label(), body.ExitCode))
 			} else {

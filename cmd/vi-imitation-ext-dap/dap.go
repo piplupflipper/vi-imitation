@@ -32,6 +32,10 @@ const reverseRequestEvent = "$reverseRequest:"
 // lateFailureEvent は、待っていない request への失敗の応答を onEvent へ渡すときの名前の前置きである（後ろに command を付ける）。
 const lateFailureEvent = "$lateFailure:"
 
+// failureEvent は、待っている request への失敗の応答を、call へ渡す前に onEvent へ知らせるときの名前の前置きである（後ろに command を付ける）。
+// call の戻りと event の処理は別の goroutine なので、失敗の応答と event のどちらが先に届いたかは、読み取りの goroutine でしか分からない。
+const failureEvent = "$failure:"
+
 // errDAPClosed は、デバッグアダプターとの接続が終わっていることを表す。
 var errDAPClosed = errors.New("dap: connection closed")
 
@@ -168,6 +172,9 @@ func (c *dapConn) readLoop(r *bufio.Reader) {
 			delete(c.pending, m.RequestSeq)
 			c.mu.Unlock()
 			if ok {
+				if !m.Success && c.onEvent != nil {
+					c.onEvent(failureEvent+m.Command, nil)
+				}
 				ch <- &m
 			} else if !m.Success && c.onEvent != nil {
 				// 待っていない request への失敗の応答（dlv 1.27.2 の restart は、成功の応答の後にビルドに失敗すると、
