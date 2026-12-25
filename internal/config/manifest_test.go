@@ -380,10 +380,12 @@ func TestPointerStrings(t *testing.T) {
 	}
 }
 
-// 標準の整形ツールと LSP の拡張機能の宣言ファイルの saveHookSetting から、設定で保存の前の整形をやめているファイルの種類を決める。
+// 標準の整形ツールの拡張機能は、設定の formatters のファイルの種類を、formatOnSave が false でなければ必ず整形すると宣言する。
+// extensions.activation で足した種類は、整形ツールの設定が無いので含まない。
+// LSP の拡張機能は、整形するかどうかが言語サーバーで決まるので、宣言しない。
 //
 // req: FR-506
-func TestSaveHookOff(t *testing.T) {
+func TestFormatOnSaveTypes(t *testing.T) {
 	cmd, err := filepath.Abs(filepath.Join("..", "..", "cmd"))
 	if err != nil {
 		t.Fatal(err)
@@ -392,44 +394,36 @@ func TestSaveHookOff(t *testing.T) {
 		name, id, settings string
 		want               []string
 	}{
-		{"設定が無い", "formatter", ``, nil},
-		{"省いた", "formatter", `{"formatters": []}`, nil},
-		{"true", "formatter", `{"formatOnSave": true}`, nil},
-		{"false", "formatter", `{"formatOnSave": false}`, []string{"*"}},
-		{"真偽値でない", "formatter", `{"formatOnSave": "false"}`, nil},
-		{"名前がファイルの種類", "lsp", `{"servers": {"python": {"formatOnSave": false}, "go": {}}}`, []string{"python"}},
-		{"fileTypes", "lsp", `{"servers": {"vtsls": {"fileTypes": ["typescript", "javascript"], "formatOnSave": false}}}`, []string{"javascript", "typescript"}},
-		{"null は使わない言語サーバー", "lsp", `{"servers": {"go": null}}`, []string{"go"}},
-		{
-			"同じ種類の候補は、すべて false のときだけ", "lsp",
-			`{"servers": {"a": {"fileTypes": ["x", "y"], "formatOnSave": false}, "b": {"fileTypes": ["y"]}, "c": {"fileTypes": ["x", "y"], "formatOnSave": false}}}`,
-			[]string{"x"},
-		},
-		{"servers がオブジェクトでない", "lsp", `{"servers": 1}`, nil},
+		{"設定が無い", "formatter", `{}`, nil},
+		{"formatOnSave を省いた", "formatter", `{"formatters": [{"command": "ruff", "fileTypes": ["python", "toml"]}]}`, []string{"python", "toml"}},
+		{"true", "formatter", `{"formatOnSave": true, "formatters": [{"command": "ruff", "fileTypes": ["python"]}]}`, []string{"python"}},
+		{"false", "formatter", `{"formatOnSave": false, "formatters": [{"command": "ruff", "fileTypes": ["python"]}]}`, nil},
+		{"LSP", "lsp", `{"servers": {"python": {"command": "pyright-langserver"}}}`, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			if err := os.Symlink(filepath.Join(cmd, "vi-imitation-ext-"+tt.id), filepath.Join(dir, tt.id)); err != nil {
 				t.Fatal(err)
 			}
-			var cfg Config
-			if tt.settings != "" {
-				var errs []error
-				cfg, errs = Parse("config.jsonc", []byte(`{"extensions": {"settings": {"`+tt.id+`": `+tt.settings+`}}}`))
-				if len(errs) != 0 {
-					t.Fatal(errs)
-				}
+			cfg, errs := Parse("config.jsonc", []byte(`{"extensions": {
+  "settings": {"`+tt.id+`": `+tt.settings+`},
+  "activation": {"`+tt.id+`": [{"on": "filetype", "pattern": "lua"}]},
+}}`))
+			if len(errs) != 0 {
+				t.Fatal(errs)
 			}
 			exts, _ := LoadExtensions([]string{dir}, cfg)
-			if len(exts) != 1 || !slices.Equal(exts[0].SaveHookOff, tt.want) {
-				t.Errorf("LoadExtensions = %+v, want SaveHookOff %q", exts, tt.want)
+			if len(exts) != 1 || !slices.Equal(exts[0].FormatOnSave, tt.want) || !exts[0].Manifest.HandlesFileType("lua") {
+				t.Errorf("LoadExtensions = %+v, want FormatOnSave %q", exts, tt.want)
 			}
 		})
 	}
-	// 配列の要素は、fileTypes のファイルの種類にだけ当てはまる。
-	got := saveHookOff("/list/*/on", json.RawMessage(`{"list": [{"on": false}, {"on": false, "fileTypes": "x"}, {"fileTypes": ["y"]}]}`))
-	if !slices.Equal(got, []string{"x"}) {
-		t.Errorf("配列: saveHookOff = %q, want [x]", got)
+	// 入れ子の項目と、~0 と ~1 を戻した名前を指せる。
+	acts := []ext.Activation{{On: ext.ActivationFileType, Pattern: "x"}, {On: ext.ActivationStartup}}
+	for settings, want := range map[string][]string{`{"a/b": {"on": false}}`: nil, `{"a/b": 1}`: {"x"}, ``: {"x"}} {
+		if got := formatOnSaveTypes("/a~1b/on", acts, json.RawMessage(settings)); !slices.Equal(got, want) {
+			t.Errorf("formatOnSaveTypes(%s) = %q, want %q", settings, got, want)
+		}
 	}
 }
 
@@ -444,7 +438,7 @@ func TestExtensionFields(t *testing.T) {
 		{"Manifest", reflect.TypeFor[ext.Manifest]()},
 		{"Dir", reflect.TypeFor[string]()},
 		{"Settings", reflect.TypeFor[json.RawMessage]()},
-		{"SaveHookOff", reflect.TypeFor[[]string]()},
+		{"FormatOnSave", reflect.TypeFor[[]string]()},
 	}
 	if typ.NumField() != len(want) {
 		t.Fatalf("項目の数 = %d", typ.NumField())

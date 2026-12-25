@@ -35,46 +35,59 @@ func (h *Host) SaveHookExtensions() []string {
 	return ids
 }
 
-// SaveFormatters は、バッファ buf の保存の前の整形を引き受ける拡張機能の ID を、稼働中のもの（running）と、止まっているもの（stopped）に
-// 分けて、[New] に渡した順に返す。状態は変えず、拡張機能も起動しない。
+// SaveFormatter は、バッファを保存の前に整形しうる拡張機能である（[Host.SaveFormatters]）。
+type SaveFormatter struct {
+	// ID は、拡張機能の ID である。
+	ID string
+	// Stopped は、拡張機能が止まっているかどうかである。偽なら稼働中である。
+	Stopped bool
+	// Declared は、稼働していればこのファイルの種類を必ず整形すると、宣言と設定から決まること（[Spec] の FormatOnSave）を表す。
+	// 偽なら、整形するかどうかは、拡張機能に問い合わせるまで分からない。
+	Declared bool
+}
+
+// SaveFormatters は、バッファ buf を保存の前に整形しうる拡張機能を、[New] に渡した順に返す。状態は変えず、拡張機能も起動しない。
 //
-// 引き受けるのは、宣言ファイルの saveHook が true で、provides に format を持ち、バッファのファイルの種類の候補になり
-// （[ext.Manifest.HandlesFileType]）、設定で保存の前の整形をやめていない（[Spec] の SaveHookOff）拡張機能である。
+// 整形しうるのは、宣言ファイルの saveHook が true で、provides に format を持ち、バッファのファイルの種類の候補になる
+// （[ext.Manifest.HandlesFileType]）拡張機能である。
 //
-// 止まっているのは、停止中、再起動待ち、無効と、一度止まった後か [Host.Restart] の指示による起動中である。次のものは、どちらにも入れない。
+// 止まっているのは、停止中、再起動待ち、無効と、一度止まった後か [Host.Restart] の指示による起動中である。次のものは返さない。
 //
 //   - 未起動と、最初の起動の途中のもの
 //   - [Host.Disable] で止めたもの（取得をやめて、設定に無くなった拡張機能など）
 //
-// 開いていないバッファと、拡張機能へ送っていないバッファ（不正な UTF-8 を含むものと大きすぎるもの）では、どちらも空である。
+// 開いていないバッファと、拡張機能へ送っていないバッファ（不正な UTF-8 を含むものと大きすぎるもの）では、空を返す。
 //
 // req: FR-506
-func (h *Host) SaveFormatters(buf ext.BufferID) (running, stopped []string) {
+func (h *Host) SaveFormatters(buf ext.BufferID) []SaveFormatter {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	d, ok := h.docs[buf]
 	if !ok || d.withheld() {
-		return nil, nil
+		return nil
 	}
+	var fs []SaveFormatter
 	for _, e := range h.order {
 		m := &e.spec.Manifest
-		off := slices.ContainsFunc(e.spec.SaveHookOff, func(ft string) bool { return ft == "*" || ft == d.fileType })
-		if off || e.retired || !m.SaveHook || !m.ProvidesOp(ext.OpFormat) || !m.HandlesFileType(d.fileType) {
+		if e.retired || !m.SaveHook || !m.ProvidesOp(ext.OpFormat) || !m.HandlesFileType(d.fileType) {
 			continue
 		}
+		f := SaveFormatter{ID: m.ID, Declared: slices.Contains(e.spec.FormatOnSave, d.fileType)}
 		switch e.state {
 		case StateRunning:
-			running = append(running, m.ID)
 		case StateStopping, StateRestartWait, StateDisabled:
-			stopped = append(stopped, m.ID)
+			f.Stopped = true
 		case StateStarting:
-			if e.halted || e.byRestart {
-				stopped = append(stopped, m.ID)
+			if !e.halted && !e.byRestart {
+				continue
 			}
+			f.Stopped = true
 		case StateNotStarted:
+			continue
 		}
+		fs = append(fs, f)
 	}
-	return running, stopped
+	return fs
 }
 
 // WindowEventExtensions は、宣言ファイルの windowEvents が true で、稼働中の拡張機能の ID を、[New] に渡した順に返す

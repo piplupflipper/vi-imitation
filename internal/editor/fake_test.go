@@ -88,9 +88,9 @@ func lineRange(b *server.Buffer, line int) ext.Range {
 	return ext.Range{Start: ext.Position{Line: line}, End: ext.Position{Line: line, Byte: len(b.Line(line))}}
 }
 
-// fakeWrite は、path を editor/open（focus が false）で開き、全文を content に置き換えて、skipHooks の buffer/save で書き出させる
-// （ACP の拡張機能の openAsBuffer と同じ手順。fake.write）。
-func fakeWrite(ctx context.Context, s *server.Server, path, content string) error {
+// fakeWrite は、path を editor/open（focus が false）で開き、全文を content に置き換えて、buffer/save で書き出させる。
+// skipHooks が真なら ACP の拡張機能の openAsBuffer と、偽なら MCP の open_file、edit、save_buffer と同じ手順である（fake.write）。
+func fakeWrite(ctx context.Context, s *server.Server, path, content string, skipHooks bool) error {
 	res, err := s.OpenEditor(ctx, ext.EditorOpenParams{Path: path, Focus: false})
 	if err != nil {
 		return fmt.Errorf("editor/open: %w", err)
@@ -108,7 +108,7 @@ func fakeWrite(ctx context.Context, s *server.Server, path, content string) erro
 		return fmt.Errorf("buffer/edit: applied=%v %w", er.Applied, err)
 	}
 	v := er.Version
-	sr, err := s.SaveBuffer(ctx, ext.BufferSaveParams{Buffer: res.Buffer, Version: &v, SkipHooks: true})
+	sr, err := s.SaveBuffer(ctx, ext.BufferSaveParams{Buffer: res.Buffer, Version: &v, SkipHooks: skipHooks})
 	if err != nil || !sr.Saved {
 		return fmt.Errorf("buffer/save: saved=%v %w", sr.Saved, err)
 	}
@@ -823,6 +823,7 @@ func runFakeExt(mode string, results fakeResults) int {
 		})
 		// fake.write は、引数の空白で区切ったパスを順に、ACP の fs/write_text_file と同じ手順（editor/open（focus が false）、
 		// buffer/edit、skipHooks の buffer/save）で "written <名前>" にし、終わったら結果 write に書く（FR-109）。
+		// 引数の先頭が -hooks なら、MCP の save_buffer と同じく skipHooks を付けない。
 		s.Command("fake.write", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
 			var args struct{ Text string }
 			if err := json.Unmarshal(p.Args, &args); err != nil {
@@ -830,8 +831,9 @@ func runFakeExt(mode string, results fakeResults) int {
 			}
 			go func() {
 				var errs []string
-				for _, path := range strings.Fields(args.Text) {
-					if err := fakeWrite(hostCtx, s, path, "written "+filepath.Base(path)+"\n"); err != nil {
+				text, hooks := strings.CutPrefix(args.Text, "-hooks ")
+				for _, path := range strings.Fields(text) {
+					if err := fakeWrite(hostCtx, s, path, "written "+filepath.Base(path)+"\n", !hooks); err != nil {
 						errs = append(errs, err.Error())
 					}
 				}

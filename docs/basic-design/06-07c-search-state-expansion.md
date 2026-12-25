@@ -647,7 +647,7 @@ result は、書き出したかどうか（`saved`）と、その時点のバー
 params の `skipHooks` を true にすると、保存の流れの 1 から 3 を飛ばし、`buffer/willSave` を送らずに書き出す。
 ACP の拡張機能は、エージェントが書いた内容をそのまま書き出すためにこれを使う（基本設計 6.5「ACP」）。
 
-`buffer/willSave` の params は `buffer` と `version` で、result は省略できる `transaction` である。
+`buffer/willSave` の params は `buffer` と `version` で、result は省略できる `transaction` と `formatted` である。
 `buffer/didSave` の params は `buffer`、`version`、`path` である。
 
 ##### `command/execute` の項目

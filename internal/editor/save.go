@@ -129,8 +129,8 @@ func (e *Editor) quitServer(bs *bufferState, force bool) error {
 // 名前の無いバッファは書き出さずに E141 にし、他のバッファは書き出す（Vim 9.1 と同じ）。最初の誤りを返す。
 // force が false なら、:w と同じく外で変わったファイルを確かめ（writeConflict）、変わっていれば errChangedOnDisk を返す。
 //
-// 止まっている拡張機能の整形を省いたことは、最後の書き込んだ知らせに 1 つにまとめる（withSkipped）。
-// 誤りか問いで終わるときは、メッセージの行を誤りと問いに使うので、:messages の履歴に残す。
+// 止まっている拡張機能の整形を省いたことは、最後の書き込んだ知らせに 1 つにまとめる（showSkipped）。
+// 誤りか問いで終わるときは、メッセージの行を誤りと問いに使うので、:messages の履歴だけに残す。
 //
 // req: FR-08, FR-506
 func (e *Editor) writeAll(force, clientOnly bool) (first error) {
@@ -354,7 +354,7 @@ func (e *Editor) write(bs *bufferState, a ex.Action) error {
 //
 // 応答を待つ間は入れ子の待ち（wait）なので、画面の描画は続き、キー入力と拡張機能からのリクエストは待ちが終わってから処理する。
 //
-// 止まっている拡張機能の整形を省いて書き出したら、書き込んだ知らせと同じ 1 行で知らせる（withSkipped）。
+// 止まっている拡張機能の整形を省いて書き出したら、書き込んだ知らせと同じ 1 行で知らせる（showSkipped）。
 //
 // req: FR-506
 func (e *Editor) save(bs *bufferState, path string, skipHooks bool) error {
@@ -376,17 +376,22 @@ func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) ([]str
 	// 編集を禁止したバッファ（FR-85）では、保存の前の編集を適用できないので、buffer/willSave を送らない（整形のたびの警告と無駄な問い合わせを避ける）。
 	if !skipHooks && !bs.buf.ReadOnly() {
 		// 問い合わせる拡張機能の一覧より先に取る。間に稼働中になった拡張機能は一覧に入り、送れた時点で skipped から除く。
-		running, stopped := e.host.SaveFormatters(bs.id)
-		skipped = slices.Clone(stopped)
+		// 稼働中だった拡張機能が、2 つの一覧の間に止まると、省いたことを知らせない（基本設計 6.7）。
+		formatters := e.host.SaveFormatters(bs.id)
+		for _, f := range formatters {
+			if f.Stopped && e.wouldFormat(bs, f) {
+				skipped = append(skipped, f.ID)
+			}
+		}
 		formatted := false
 		for _, id := range e.host.SaveHookExtensions() {
-			formatter := slices.Contains(running, id) || slices.Contains(stopped, id)
+			fi := slices.IndexFunc(formatters, func(f exthost.SaveFormatter) bool { return f.ID == id })
 			e.tagSeq++
 			tag := queryTag(e.tagSeq)
 			q, err := e.host.SendWillSave(id, ext.BufferWillSaveParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version())}, exthost.SendOptions{Tag: tag})
 			if err != nil {
 				// 一覧を取った後に止まった。
-				if formatter && !slices.Contains(skipped, id) {
+				if fi >= 0 && e.wouldFormat(bs, formatters[fi]) && !slices.Contains(skipped, id) {
 					skipped = append(skipped, id)
 				}
 				continue
@@ -398,13 +403,17 @@ func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) ([]str
 				notes = append(notes, e.willSaveNote(id, err))
 				continue
 			}
+			did := fi >= 0 && (res.Formatted || res.Transaction != nil)
+			if did {
+				e.recordFormat(bs, id)
+			}
 			if res.Transaction != nil {
 				if _, err := e.applyExternal(bs, fromExtTx(*res.Transaction)); err != nil {
 					notes = append(notes, fmt.Sprintf("拡張機能 %s の保存の前の編集を適用できません: %v", id, err))
 					continue
 				}
 			}
-			formatted = formatted || formatter && (res.Formatted || res.Transaction != nil)
+			formatted = formatted || did
 		}
 		if formatted {
 			skipped = nil
@@ -458,24 +467,70 @@ func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) ([]str
 	return skipped, nil
 }
 
-// showSkipped は、メッセージの行の書き出した知らせに、止まっている拡張機能 ids の整形を省いたことを足す（withSkipped）。ids が空なら何もしない。
-func (e *Editor) showSkipped(ids []string, buffers int) {
-	if len(ids) > 0 {
-		e.message = withSkipped(e.message, ids, buffers)
-		e.skipMessage = e.message
+// formatRecord は、保存の前の整形の記録（Editor.formatRecords）の鍵である。
+type formatRecord struct{ ext, fileType string }
+
+// recordFormat は、拡張機能 id が、bs のファイルの種類のバッファを保存の前に整形したことを記録する。
+// 整形に対応するかは、拡張機能の設定と言語サーバーで決まり、どちらも server が動いている間は変わらないものとして、記録は server が終わるまで残す。
+func (e *Editor) recordFormat(bs *bufferState, id string) {
+	if e.formatRecords == nil {
+		e.formatRecords = map[formatRecord]bool{}
 	}
+	e.formatRecords[formatRecord{id, bs.fileType()}] = true
 }
 
-// showRestarted は、:ext restart の起動し直しが済んだことを知らせる。
-// メッセージの行に、起動し直しの間の保存で整形を省いた知らせが出ていれば、上書きで消えないように、省いたことを 1 つの警告にまとめる。
+// wouldFormat は、拡張機能 f が稼働していれば、保存の前に bs を整形したはずだと言えるかを返す。
+//
+//   - 宣言と設定から、必ず整形すると決まる（整形ツールの拡張機能。exthost.SaveFormatter の Declared）
+//   - この server で、同じファイルの種類のバッファを保存の前に整形したことがある（LSP の拡張機能など。formatRecords）
+//
+// どちらでもなければ、整形に対応しない言語サーバーかもしれないので、省いたとは知らせない。
+//
+// req: FR-506
+func (e *Editor) wouldFormat(bs *bufferState, f exthost.SaveFormatter) bool {
+	return f.Declared || e.formatRecords[formatRecord{f.ID, bs.fileType()}]
+}
+
+// skipNotice は、client のメッセージの行に出した、保存の前の整形を省いた知らせである。
+type skipNotice struct {
+	msg ui.Message
+	// ids は、省いた拡張機能の ID である。
+	ids []string
+}
+
+// showSkipped は、メッセージの行の書き出した知らせに、止まっている拡張機能 ids の整形を省いたことを足し（withSkipped）、履歴にも残す。
+// ids が空なら何もしない。
+//
+// req: FR-506
+func (e *Editor) showSkipped(ids []string, buffers int) {
+	if len(ids) == 0 {
+		return
+	}
+	e.message = withSkipped(e.message, ids, buffers)
+	e.skipNotice = skipNotice{msg: e.message, ids: ids}
+	e.noteMessage(e.message)
+}
+
+// showRestarted は、拡張機能 id の :ext restart の起動し直しが済んだことを知らせる。
+// メッセージの行に、整形を省いた知らせが出ていれば、上書きで消えないように、1 つの警告にまとめる。
+// 省いたのが id なら、起動し直す前の保存で省いたことを添える。ほかの拡張機能だけなら、省いた知らせをそのまま後ろに続ける。
 //
 // req: FR-505, FR-506
 func (e *Editor) showRestarted(id string) {
 	m := infoMessage(fmt.Sprintf("拡張機能 %s を起動し直しました", id))
-	if e.skipMessage.Text != "" && e.message == e.skipMessage {
+	n := e.skipNotice
+	switch {
+	case len(n.ids) == 0 || e.message != n.msg:
+	case slices.Contains(n.ids, id):
 		m = warnMessage(m.Text + "（起動し直す前の保存では、整形を省きました）")
+	default:
+		m = warnMessage(m.Text + "。" + n.msg.Text)
+		n.msg = m
 	}
 	e.showLaterMessage(m)
+	if e.message == n.msg {
+		e.skipNotice = n
+	}
 }
 
 // withSkipped は、書き出した後のメッセージ m に、止まっている拡張機能 ids の整形を省いたことを足した、警告のメッセージを返す。

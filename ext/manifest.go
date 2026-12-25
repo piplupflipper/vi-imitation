@@ -29,18 +29,23 @@ type Manifest struct {
 	// SaveHook は、true なら、稼働中のときに保存の直前の buffer/willSave を受け取る（基本設計 6.7 の保存の流れ）。
 	// 保存の前に整形する LSP の拡張機能が使う。
 	SaveHook bool `json:"saveHook,omitempty"`
-	// SaveHookSetting は、利用者の設定のうちこの拡張機能に向けた部分（extensions.settings.<ID>）で、保存の前の整形をするかどうかを
-	// 真偽値で書く項目の場所を指す JSON Pointer（RFC 6901）である（API 0.53.0 で足した。基本設計 5.1。#968）。無ければ省く。
-	// 本体は、この拡張機能が止まっていて整形できなかったことを :w の後に知らせるときに、指した値が false のファイルの種類を除く。
-	// buffer/willSave を送るかどうかは、この項目では変わらない。整形をやめるのは、設定を読む拡張機能である。
+	// FormatOnSaveSetting は、この拡張機能が、宣言したファイルの種類のバッファを、保存の前に必ず整形することを表す
+	// （API 0.53.0 で足した。基本設計 5.1。#968）。値は、利用者がその整形をやめる設定の場所である。書くときは、SaveHook を true にし、
+	// Provides に format を並べる（Validate）。
 	//
-	// 参照トークン "*" を、途中に 1 つだけ置ける。"*" は、オブジェクトのすべての項目か配列のすべての要素に当たる。
-	// "*" が無ければ、値はすべてのファイルの種類に当てはまる。"*" があれば、当たった項目ごとに、項目の fileTypes（文字列か、文字列の配列）の
-	// ファイルの種類に当てはまる。fileTypes が無ければ、オブジェクトの項目の名前をファイルの種類とする。値が null の項目は、false と同じに扱う。
-	// 同じファイルの種類に当たる項目が複数あれば、すべて false のときだけ除く。値が無い項目は true と同じに扱う。
-	// 例: {"saveHookSetting": "/formatOnSave"}、{"saveHookSetting": "/servers/*/formatOnSave"}。
+	// 場所は、利用者の設定のうちこの拡張機能に向けた部分（extensions.settings.<ID>）の中を指す JSON Pointer（RFC 6901）で、
+	// 真偽値の項目を指す。"*" は書けない。指した値が false なら、整形をやめているものとする。項目が無ければ、整形するものとする。
+	// 例: {"formatOnSaveSetting": "/formatOnSave"}。
+	//
+	// 宣言したファイルの種類は、この宣言ファイルの Activation の、ファイルの種類の契機（ActivationFileType）と、
+	// 設定のファイルの種類の契機（ActivationSettingsFileType）から作ったものである。利用者が設定の extensions.activation で足したものは含まない。
+	//
+	// 本体は、この拡張機能が止まっている間の :w の後に、整形を省いたことを知らせるかどうかを決めるのに使う（FR-506）。
+	// 省いた拡張機能では、本体は、buffer/willSave で実際に整形した（BufferWillSaveResult の Formatted）ことのあるファイルの種類でだけ知らせる。
+	// 整形するかどうかが、設定のほかの条件（言語サーバーが対応するかなど）で決まる拡張機能は、省く。
+	// buffer/willSave を送るかどうかは、この項目では変わらない。整形をやめるのは、設定を読む拡張機能である。
 	// 古い本体は未知の項目として警告にし、保存の動きは変わらない。
-	SaveHookSetting string `json:"saveHookSetting,omitempty"`
+	FormatOnSaveSetting string `json:"formatOnSaveSetting,omitempty"`
 	// NoBufferSync は、true なら、本体がこの拡張機能へバッファの同期（buffer/open、buffer/change、buffer/close、buffer/didSave）を
 	// 送らないことを表す（API 0.16.0 で足した。基本設計 5.3。#367）。
 	// バッファのテキストを使わずに常に動く拡張機能（メモリの使用量など）が、開いたすべてのバッファの複製を持たないためのものである。
@@ -297,7 +302,7 @@ func (m *Manifest) HandlesFileType(ft string) bool {
 //   - Contributes.StatusLine の各部品の ID が、拡張機能の ID と "." で始まり、その後が空でなく "." を含まず、空白を含まず、重複しないこと
 //   - Contributes.PopupKeys の各項目の ID とキーが空でなく、ID が PopupKeys の中で重複しないこと。Children に空の ID が無いこと
 //   - NoBufferSync が true なら、SaveHook と、Contributes の operators、motions、textObjects が無いこと
-//   - SaveHookSetting は、空でなければ "/" で始まり、"*" が 1 つまでで、最後の参照トークンが "*" でないこと
+//   - FormatOnSaveSetting が空でなければ、"/" で始まり、参照トークンに "*" が無く、SaveHook が true で、Provides に format があること
 //
 // 未知の種類の契機と、未知の操作の名前の provides と、Contributes.PopupKeys の未知の Action と、Contributes.Commands の Modes の
 // 書けない名前は、誤りにせず、warnings に 1 件ずつ返す。
@@ -393,19 +398,12 @@ func (m *Manifest) Validate() (warnings []error, err error) {
 		}
 	}
 
-	if p := m.SaveHookSetting; p != "" {
-		toks := strings.Split(p, "/")
-		stars := 0
-		for _, t := range toks {
-			if t == "*" {
-				stars++
-			}
+	if p := m.FormatOnSaveSetting; p != "" {
+		if !strings.HasPrefix(p, "/") || slices.Contains(strings.Split(p, "/"), "*") {
+			errs = append(errs, fmt.Errorf("formatOnSaveSetting %q が、/ で始まり * の無い JSON Pointer でない", p))
 		}
-		switch {
-		case toks[0] != "":
-			errs = append(errs, fmt.Errorf("saveHookSetting %q が / で始まる JSON Pointer でない", p))
-		case stars > 1 || toks[len(toks)-1] == "*":
-			errs = append(errs, fmt.Errorf("saveHookSetting %q の * は、途中に 1 つだけ置ける", p))
+		if !m.SaveHook || !m.ProvidesOp(OpFormat) {
+			errs = append(errs, errors.New("formatOnSaveSetting は、saveHook が true で provides に format のある拡張機能だけに書ける"))
 		}
 	}
 

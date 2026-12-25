@@ -2,7 +2,7 @@
   "id": "formatter",
   "command": "./vi-imitation-ext-formatter",
   "saveHook": true,
-  "saveHookSetting": "/formatOnSave",
+  "formatOnSaveSetting": "/formatOnSave",
   "activation": [
     { "on": "settingsFileType", "pattern": "/formatters/*/fileTypes" }
   ],

@@ -130,16 +130,13 @@ func registerFakeProvider(s *server.Server) {
 		return ext.ProviderInvokeResult{OK: true, Transaction: &ext.Transaction{Edits: []ext.Edit{{Range: rg, Text: strings.ToUpper(text)}}}}, nil
 	})
 	// 保存の前の整形（saveHook を true にした定義だけに届く。saveskip_test.go）は、1 行目が fmt で始まれば FMT に替え、
-	// clean で始まれば、変更の無い整形をしたことを答える。ほかは、整形しなかったことを答える。
-	s.BufferWillSave(func(_ context.Context, b *server.Buffer, _ *ext.BufferWillSaveParams) (ext.BufferWillSaveResult, error) {
-		switch line := b.Line(0); {
-		case strings.HasPrefix(line, "fmt"):
-			rg := ext.Range{End: ext.Position{Byte: len("fmt")}}
-			return ext.BufferWillSaveResult{Transaction: &ext.Transaction{Edits: []ext.Edit{{Range: rg, Text: "FMT"}}}}, nil
-		case strings.HasPrefix(line, "clean"):
-			return ext.BufferWillSaveResult{Formatted: true}, nil
+	// clean で始まれば、変更の無い整形をしたことを答える。slow で始まれば、本体が取り消すまで答えない。ほかは、整形しなかったことを答える。
+	s.BufferWillSaveAsync(func(ctx context.Context, b *server.Buffer, _ *ext.BufferWillSaveParams, reply func(ext.BufferWillSaveResult, error)) {
+		if strings.HasPrefix(b.Line(0), "slow") {
+			go func() { <-ctx.Done(); reply(ext.BufferWillSaveResult{}, ctx.Err()) }()
+			return
 		}
-		return ext.BufferWillSaveResult{}, nil
+		reply(fakeFormat(b), nil)
 	})
 	s.Provider(ext.OpDefinition, func(_ context.Context, b *server.Buffer, p *ext.ProviderInvokeParams) (ext.ProviderInvokeResult, error) {
 		show(p)
@@ -149,6 +146,18 @@ func registerFakeProvider(s *server.Server) {
 		peek := strings.Contains(string(p.Args), `"peek":true`)
 		return ext.ProviderInvokeResult{OK: true, Open: &ext.EditorOpenParams{Buffer: &id, Position: &to, Peek: peek}}, nil
 	})
+}
+
+// fakeFormat は、fakeProvider の保存の前の整形の結果を返す。
+func fakeFormat(b *server.Buffer) ext.BufferWillSaveResult {
+	switch line := b.Line(0); {
+	case strings.HasPrefix(line, "fmt"):
+		rg := ext.Range{End: ext.Position{Byte: len("fmt")}}
+		return ext.BufferWillSaveResult{Transaction: &ext.Transaction{Edits: []ext.Edit{{Range: rg, Text: "FMT"}}}}
+	case strings.HasPrefix(line, "clean"):
+		return ext.BufferWillSaveResult{Formatted: true}
+	}
+	return ext.BufferWillSaveResult{}
 }
 
 // providerSpecs は、ファイルの種類 provft の提供者 lspx と、ファイルの種類を問わない提供者 dapx の定義を返す。

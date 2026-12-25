@@ -241,9 +241,9 @@ type Spec struct {
 	Dir string
 	// Settings は、利用者の設定のうち、この拡張機能に向けた部分である。initialize でそのまま渡す。無ければ nil。
 	Settings json.RawMessage
-	// SaveHookOff は、Settings で保存の前の整形をやめているファイルの種類の名前である（[ext.Manifest] の SaveHookSetting の doc）。
-	// すべての種類なら "*" の 1 つだけを持つ。[Host.SaveFormatters] が使う。
-	SaveHookOff []string
+	// FormatOnSave は、保存の前に必ず整形すると宣言したファイルの種類の名前である（[ext.Manifest] の FormatOnSaveSetting の doc）。
+	// 宣言していないか、設定で整形をやめていれば空である。[Host.SaveFormatters] が使う。
+	FormatOnSave []string
 }
 
 // command は、起動する実行ファイルのパスを返す。

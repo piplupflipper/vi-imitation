@@ -19,13 +19,15 @@ import (
 //
 // 整形を引き受ける拡張機能は、fakeProvider の lspx を fmta と fmtb の名前で使う（整形の動きは registerFakeProvider の BufferWillSave）。
 
-// saveFormatterSpecs は、ファイルの種類 provft の保存の前の整形を引き受ける拡張機能 fmta と fmtb の定義と、fmta の gatedExt を返す。
+// saveFormatterSpecs は、ファイルの種類 provft を保存の前に必ず整形すると宣言した（標準の整形ツールの拡張機能と同じ形の）
+// 拡張機能 fmta と fmtb の定義と、fmta の gatedExt を返す。FormatOnSave を空にすると、LSP の拡張機能と同じ形になる。
 func saveFormatterSpecs(t *testing.T) ([]exthost.Spec, *gatedExt) {
 	t.Helper()
 	specs := []exthost.Spec{providerSpecs(t)[0], providerSpecs(t)[0]}
 	for i, id := range []string{"fmta", "fmtb"} {
 		m := &specs[i].Manifest
 		m.ID, m.SaveHook, m.Provides = id, true, []ext.Operation{ext.OpFormat}
+		specs[i].FormatOnSave = []string{"provft"}
 	}
 	return specs, gate(t, &specs[0])
 }
@@ -187,8 +189,7 @@ func TestSaveSkippedSilent(t *testing.T) {
 		save  string // 空なら :w
 	}{
 		{name: "ファイルの種類を引き受けない", file: "a.otherft", text: "fmt\n"},
-		{name: "その種類の保存の前の整形を設定でやめている", text: "fmt\n", spec: func(s *exthost.Spec) { s.SaveHookOff = []string{"provft"} }},
-		{name: "すべての種類の保存の前の整形を設定でやめている", text: "fmt\n", spec: func(s *exthost.Spec) { s.SaveHookOff = []string{"*"} }},
+		{name: "必ず整形すると宣言していないか、設定でやめていて、整形した記録も無い", text: "fmt\n", spec: func(s *exthost.Spec) { s.FormatOnSave = nil }},
 		{name: "保存の前の処理を受けない", text: "fmt\n", spec: func(s *exthost.Spec) { s.Manifest.SaveHook = false }},
 		{name: "整形の提供者でない", text: "fmt\n", spec: func(s *exthost.Spec) { s.Manifest.Provides = []ext.Operation{ext.OpHover} }},
 		{name: "ほかの拡張機能が整形した", text: "fmt\n", other: true},
@@ -225,6 +226,176 @@ func TestSaveSkippedSilent(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 必ず整形すると宣言していない拡張機能（LSP の拡張機能の形）が止まっている間の :w では、その拡張機能が、同じファイルの種類のバッファを
+// 保存の前に整形したことがあるときだけ、省いたことを知らせる。整形に対応しない言語サーバー（pyright など）では、稼働中も整形しないので、
+// 止まった後も知らせない（PR #971 のレビューの必須 1）。
+//
+// req: FR-506
+func TestSaveSkippedRecorded(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// before は、拡張機能が稼働中の間に保存する a.provft の中身である。空なら保存しない。
+		before string
+		file   string // 止まった後に保存するファイル
+		want   bool
+	}{
+		{"一度も保存していない", "", "b.provft", false},
+		{"保存したが、整形しなかった", "abc\n", "b.provft", false},
+		{"編集を返した", "fmt\n", "b.provft", true},
+		{"変更の無い整形をした", "clean\n", "b.provft", true},
+		{"整形したのは、ほかのファイルの種類", "fmt\n", "c.otherft", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			specs, g := saveFormatterSpecs(t)
+			specs[0].FormatOnSave = nil
+			specs[0].Manifest.Activation = append(specs[0].Manifest.Activation, ext.Activation{On: ext.ActivationFileType, Pattern: "otherft"})
+			h := startSaveFormatters(t, Config{Extensions: specs[:1], Host: never}, g,
+				map[string]string{"a.provft": tt.before, "b.provft": "abc\n", "c.otherft": "abc\n"}, []string{"fmta"}, "a.provft")
+			if tt.before != "" {
+				h.keys(":w<CR>")
+				h.settle()
+			}
+			g.crash()
+			h.waitState("fmta", exthost.StateRestartWait)
+			h.keys(":e " + tt.file + "<CR>:w<CR>")
+			h.settle()
+			path := filepath.Join(h.e.cfg.WorkDir, tt.file)
+			want := writtenText(path, "")
+			if tt.want {
+				want = skippedText(path)
+			}
+			if got := h.message(); got != want {
+				t.Errorf("message = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// 整形を省いた知らせが出ている間に、ほかの拡張機能の :ext restart が済んだら、省いた知らせを済んだ知らせの後ろに残す。
+// 済んだ拡張機能が整形を省いたとは書かない（PR #971 のレビューの必須 2）。その後に省いた拡張機能の起動し直しが済めば、その文を付ける。
+//
+// req: FR-506
+func TestSaveSkippedRestartedOther(t *testing.T) {
+	specs, g := saveFormatterSpecs(t)
+	specs[1].Manifest.SaveHook, specs[1].Manifest.Provides, specs[1].FormatOnSave = false, []ext.Operation{ext.OpHover}, nil
+	gb := gate(t, &specs[1])
+	h := startSaveFormatters(t, Config{Extensions: specs, Host: never}, g, map[string]string{"a.provft": "abc\n"}, []string{"fmta", "fmtb"}, "a.provft")
+	t.Cleanup(func() { gb.release(holdStop) })
+	g.crash()
+	h.waitState("fmta", exthost.StateRestartWait)
+	gb.hold(holdStop)
+	h.keys(":ext restart fmtb<CR>")
+	h.waitState("fmtb", exthost.StateStopping)
+	h.keys(":w<CR>")
+	h.settle()
+	skipped := skippedText(filepath.Join(h.e.cfg.WorkDir, "a.provft"))
+	if got := h.message(); got != skipped {
+		t.Errorf("fmtb が済む前: message = %q, want %q", got, skipped)
+	}
+	gb.release(holdStop)
+	h.waitText("拡張機能 fmtb を起動し直しました。" + skipped)
+	h.e.do(func() { h.e.showRestarted("fmta") })
+	h.waitText("拡張機能 fmta を起動し直しました（起動し直す前の保存では、整形を省きました）")
+}
+
+// 拡張機能の buffer/save で、止まっている拡張機能の整形を省いたときの知らせである（PR #971 のレビューの必須 3）。
+//
+//   - 画面に出さないバッファ（MCP の save_buffer）: 変えたファイルの一覧を 1 つにまとめたまま、省いたことを添え、履歴に残す
+//   - タブのバッファ（MCP の save_buffer）: :w と同じ知らせを出し、履歴に残す
+//   - skipHooks を付けた保存（ACP の書き込み、LSP の名前の変更）: 整形を求めていないので、知らせない
+//
+// req: FR-109, FR-506
+func TestSaveSkippedByExtension(t *testing.T) {
+	names := []string{"x.provft", "y.provft", "z.provft"}
+	for _, tt := range []struct {
+		name, flag, want string
+		files            []string
+		width            int
+		history          bool
+	}{
+		{
+			name: "画面に出さないバッファ", flag: "-hooks ", files: names, history: true,
+			want: "拡張機能 fake が 3 個のファイルを変えました: x.provft（整形を省きました）、y.provft（整形を省きました）、z.provft（整形を省きました）",
+		},
+		{
+			name: "幅に収まらない一覧", flag: "-hooks ", files: names, width: 80, history: true,
+			want: "拡張機能 fake が 3 個のファイルを変えました（3 個は整形を省きました。:messages）",
+		},
+		{name: "タブのバッファ", flag: "-hooks ", files: []string{"a.provft"}, history: true},
+		{name: "skipHooks", files: names, want: "拡張機能 fake が 3 個のファイルを変えました: x.provft、y.provft、z.provft"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fs, g := saveFormatterSpecs(t)
+			dir := writeFiles(t, map[string]string{"a.provft": "a\n", "x.provft": "x\n", "y.provft": "y\n", "z.provft": "z\n"})
+			term := newFakeTerm()
+			term.w, term.h = 160, 6
+			if tt.width > 0 {
+				term.w = tt.width
+			}
+			h := startTerm(t, term, Config{
+				WorkDir: dir, Extensions: append(fakeSpecs(t)[:1], fs[0]), Host: never, FileTypes: map[string]string{".provft": "provft"},
+			}, "a.provft")
+			h.waitState("fmta", exthost.StateRunning)
+			g.crash()
+			h.waitState("fmta", exthost.StateRestartWait)
+			var paths []string
+			for _, n := range tt.files {
+				paths = append(paths, filepath.Join(dir, n))
+			}
+			h.keys(":fake.write " + tt.flag + strings.Join(paths, " ") + "<CR>")
+			if out := h.waitWrite(); !strings.Contains(out, "errs=[]") {
+				t.Fatalf("fake.write = %s", out)
+			}
+			h.settle()
+			want := tt.want
+			if want == "" {
+				want = skippedText(paths[0])
+			}
+			if got := h.message(); got != want {
+				t.Errorf("message = %q, want %q", got, want)
+			}
+			var history []string
+			h.e.do(func() {
+				for _, m := range h.e.msgHistory {
+					history = append(history, m.Text)
+				}
+			})
+			for _, p := range paths {
+				if got := slices.Contains(history, skippedText(p)); got != tt.history {
+					t.Errorf("履歴に %s の省いた知らせがある = %v, want %v: %q", filepath.Base(p), got, tt.history, history)
+				}
+			}
+			// 一覧は、履歴でも最後の 1 つだけにする。
+			lists := slices.DeleteFunc(history, func(s string) bool { return !strings.Contains(s, "個のファイルを変えました") })
+			if tt.want != "" && !slices.Equal(lists, []string{tt.want}) {
+				t.Errorf("履歴の一覧 = %q, want 1 つ", lists)
+			}
+		})
+	}
+}
+
+// 整形を省いた知らせは、後の知らせで消えても読み返せるように、:messages の履歴に残す。
+// 期限を超えた整形の知らせと重なったら、期限の知らせを先に出し、省いたことを後ろに足す。
+//
+// req: FR-506
+func TestSaveSkippedHistory(t *testing.T) {
+	specs, g := saveFormatterSpecs(t)
+	host := never
+	host.WillSaveTimeout = 50 * time.Millisecond
+	h := startSaveFormatters(t, Config{Extensions: specs, Host: host}, g, map[string]string{"a.provft": "slow\n"}, []string{"fmta", "fmtb"}, "a.provft")
+	g.crash()
+	h.waitState("fmta", exthost.StateRestartWait)
+	h.keys(":w<CR>")
+	h.settle()
+	want := "拡張機能 fmtb の整形が期限（50 ms）を超えたので、整形を待たずに保存しました（期限は extensions.willSaveTimeoutMs）" +
+		"。拡張機能 fmta が稼働していないので整形を省きました"
+	if got := h.message(); got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+	h.keys("j")
+	h.waitShown(want)
 }
 
 // 編集を禁止したバッファの :w、最初の起動の途中の :w、本体が止めた（取得をやめた）拡張機能しか無いときの :w も、書き込んだ知らせだけを出す。
@@ -288,6 +459,22 @@ func TestSaveSkippedOthers(t *testing.T) {
 	}
 }
 
+// 整形の提供者でない拡張機能（行末の空白を消すものなど）の保存の前の編集は、整形とはみなさず、省いたことを知らせる。
+//
+// req: FR-506
+func TestSaveSkippedOtherEdit(t *testing.T) {
+	specs, g := saveFormatterSpecs(t)
+	specs[1].Manifest.Provides, specs[1].FormatOnSave = []ext.Operation{ext.OpHover}, nil
+	h := startSaveFormatters(t, Config{Extensions: specs, Host: never}, g, map[string]string{"a.provft": "fmt\n"}, []string{"fmta", "fmtb"}, "a.provft")
+	g.crash()
+	h.waitState("fmta", exthost.StateRestartWait)
+	h.keys(":w<CR>")
+	h.settle()
+	if got, want := h.message(), skippedText(filepath.Join(h.e.cfg.WorkDir, "a.provft")); got != want || h.text() != "FMT" {
+		t.Errorf("message = %q, text = %q, want %q, FMT", got, h.text(), want)
+	}
+}
+
 // 標準の整形ツールの拡張機能は、変更の無い整形も整形したと答えるので、止まっているほかの拡張機能の整形を省いたことを知らせない。
 // 整形ツールが失敗して整形できなかったときは、知らせる。
 //
@@ -302,6 +489,7 @@ func TestSaveSkippedStandardFormatter(t *testing.T) {
 		{"command": broken, "fileTypes": []string{"otherft"}},
 	})
 	specs[0].Manifest.Activation = append(specs[0].Manifest.Activation, ext.Activation{On: ext.ActivationFileType, Pattern: "otherft"})
+	specs[0].FormatOnSave = []string{"provft", "otherft"}
 	h := startSaveFormatters(t, Config{Extensions: specs, Host: never}, g, map[string]string{"a.provft": "abc\n", "b.otherft": "abc\n"},
 		[]string{"fmta", "formatter"}, "a.provft")
 	g.crash()

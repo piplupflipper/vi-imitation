@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,8 +30,9 @@ type Extension struct {
 	Dir string
 	// Settings は、設定の extensions.settings のうち、この拡張機能に向けた部分である。無ければ nil。
 	Settings json.RawMessage
-	// SaveHookOff は、Settings で保存の前の整形をやめているファイルの種類の名前である（saveHookOff）。すべての種類なら "*" の 1 つだけを持つ。
-	SaveHookOff []string
+	// FormatOnSave は、保存の前に必ず整形すると宣言したファイルの種類の名前である（formatOnSaveTypes）。
+	// 宣言していないか、設定で整形をやめていれば空である。
+	FormatOnSave []string
 }
 
 // DefaultPath は、設定ファイルの置き場所（仮）を返す。
@@ -95,7 +95,7 @@ func xdgDir(env, fallback string) (string, error) {
 // manifestKeys は、宣言ファイルの最上位の項目の名前である（ext.Manifest の json のタグ）。
 var manifestKeys = map[string]bool{
 	"id": true, "command": true, "args": true, "saveHook": true, "noBufferSync": true, "activation": true, "contributes": true, "provides": true,
-	"windowEvents": true, "saveHookSetting": true,
+	"windowEvents": true, "formatOnSaveSetting": true,
 }
 
 // LoadManifest は、path の宣言ファイルを JSONC として読み、ext.Manifest.Validate で検査する。
@@ -227,9 +227,10 @@ func LoadExtensions(dirs []string, cfg Config) (exts []Extension, problems []err
 			e.Msg = fmt.Sprintf("extensions.settings.%s.%s が無いか、文字列か文字列を含む配列でないので、拡張機能 %s の起動の契機を作らない", m.ID, name, m.ID)
 			problems = append(problems, e)
 		}
+		formats := formatOnSaveTypes(m.FormatOnSaveSetting, acts, settings)
 		acts = append(acts, cfg.ExtensionActivation[m.ID]...)
 		m.Activation = acts
-		exts = append(exts, Extension{Manifest: m, Dir: dir, Settings: settings, SaveHookOff: saveHookOff(m.SaveHookSetting, settings)})
+		exts = append(exts, Extension{Manifest: m, Dir: dir, Settings: settings, FormatOnSave: formats})
 	}
 
 	ids := make([]string, 0, len(cfg.extPos))
@@ -297,58 +298,36 @@ func expandSettingsActivation(acts []ext.Activation, settings json.RawMessage) (
 	return out, missing
 }
 
-// saveHookOff は、拡張機能に向けた設定 settings で、保存の前の整形をやめているファイルの種類の名前を、名前の順に返す。
-// ptr は宣言ファイルの saveHookSetting で、規則は ext.Manifest の SaveHookSetting の doc にある。
-// "*" の無い ptr の値が false なら、すべてのファイルの種類を表す "*" の 1 つだけを返す。
-// ptr か settings が無いとき、settings を JSON として読めないとき、指した値が真偽値でないときは、やめていないものとする。
+// formatOnSaveTypes は、保存の前に必ず整形すると宣言した拡張機能（ext.Manifest の FormatOnSaveSetting の doc）の、
+// 整形するファイルの種類の名前を返す。ptr は宣言ファイルの formatOnSaveSetting、settings は拡張機能に向けた設定である。
+// acts は、宣言ファイルの契機を expandSettingsActivation で展開したもので、設定の extensions.activation の契機を足す前のものである。
+// ptr が空なら（宣言していなければ）、または、ptr が指す設定の値が false なら、空を返す。
 //
 // req: FR-506
-func saveHookOff(ptr string, settings json.RawMessage) []string {
-	if ptr == "" || len(settings) == 0 {
+func formatOnSaveTypes(ptr string, acts []ext.Activation, settings json.RawMessage) []string {
+	if ptr == "" {
 		return nil
 	}
 	var root any
-	if err := json.Unmarshal(settings, &root); err != nil {
+	if len(settings) > 0 {
+		if err := json.Unmarshal(settings, &root); err != nil {
+			return nil
+		}
+	}
+	if pointerValue(root, ptr) == false {
 		return nil
 	}
-	before, after, wild := strings.Cut(ptr, "/*/")
-	if !wild {
-		if pointerValue(root, ptr) == false {
-			return []string{"*"}
-		}
-		return nil
-	}
-	off := map[string]bool{} // ファイルの種類ごとの、当たった項目がすべて false か
-	add := func(name string, item any) {
-		fts := pointerStrings(item, "/fileTypes")
-		if len(fts) == 0 && name != "" {
-			fts = []string{name}
-		}
-		no := item == nil || pointerValue(item, "/"+after) == false
-		for _, ft := range fts {
-			prev, seen := off[ft]
-			off[ft] = no && (prev || !seen)
+	var fts []string
+	for _, a := range acts {
+		if a.On == ext.ActivationFileType {
+			fts = append(fts, a.Pattern)
 		}
 	}
-	switch x := pointerValue(root, before).(type) {
-	case map[string]any:
-		for name, item := range x {
-			add(name, item)
-		}
-	case []any:
-		for _, item := range x {
-			add("", item)
-		}
-	}
-	maps.DeleteFunc(off, func(_ string, no bool) bool { return !no })
-	return slices.Sorted(maps.Keys(off))
+	return fts
 }
 
-// pointerValue は、v の中で、"*" の無い JSON Pointer ptr が指す値を返す。辿るのはオブジェクトの項目だけで、無ければ nil を返す。ptr が空なら v を返す。
+// pointerValue は、v の中で、"/" で始まり "*" の無い JSON Pointer ptr が指す値を返す。辿るのはオブジェクトの項目だけで、無ければ nil を返す。
 func pointerValue(v any, ptr string) any {
-	if ptr == "" {
-		return v
-	}
 	for tok := range strings.SplitSeq(ptr[1:], "/") {
 		m, _ := v.(map[string]any)
 		v = m[strings.NewReplacer("~1", "/", "~0", "~").Replace(tok)]

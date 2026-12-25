@@ -2,7 +2,6 @@
   "id": "lsp",
   "command": "./vi-imitation-ext-lsp",
   "saveHook": true,
-  "saveHookSetting": "/servers/*/formatOnSave",
   "activation": [
     { "on": "filetype", "pattern": "go" }
   ],
