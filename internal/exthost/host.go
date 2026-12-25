@@ -114,7 +114,7 @@ type Config struct {
 	// MaxQueuedEvents は、拡張機能 1 つあたりの、イベントループへ渡していないイベントの数の上限である。
 	// 拡張機能が通知を送り続けたときに、本体のメモリを使い切らないための上限で、超えたら異常と判断する（NFR-03）。
 	MaxQueuedEvents int
-	// ShutdownTimeout は、拡張機能を正常に止めるとき（[Host.Close]、[Host.Disable]）に、
+	// ShutdownTimeout は、拡張機能を正常に止めるとき（[Host.Close]、[Host.Disable]、[Host.Reload]、[Host.Restart]）に、
 	// shutdown を送ってから、拡張機能のプロセスが自分で終わるのを待つ期限である（基本設計 5.2）。
 	// 超えたらプロセスグループへ SIGTERM を送る。
 	ShutdownTimeout time.Duration
@@ -262,9 +262,10 @@ const (
 	StateStarting
 	// StateRunning は、initialize の応答が届き、問い合わせに応答できる状態である。
 	StateRunning
-	// StateStopping は、[Host.Disable] で shutdown を送り、プロセスが終わるのを待っている状態である（基本設計 5.2）。
+	// StateStopping は、利用者の指示で shutdown を送り、プロセスが終わるのを待っている状態である（基本設計 5.2）。
 	// 問い合わせと buffer/willSave は送らずに [ErrUnavailable] で失敗させ、buffer/change などの通知も送らない。
-	// プロセスが終わると StateDisabled へ移る。[Host.Reload] で止めたときは、StateNotStarted へ移る。
+	// プロセスが終わった後の移り先は、最後の指示で決まる。[Host.Disable] なら StateDisabled へ、[Host.Reload] なら StateNotStarted へ、
+	// [Host.Restart] なら StateNotStarted を経て StateStarting へ移る。
 	StateStopping
 	// StateRestartWait は、異常で子プロセスを終わらせ、再起動の待ち時間が過ぎるのを待っている状態である。
 	StateRestartWait
@@ -349,13 +350,28 @@ type extension struct {
 	failures int
 	// changed は、状態が変わると閉じ、新しいチャネルに取り替える。状態の変化を待つのに使う。
 	changed chan struct{}
-	// stop は、[Host.Disable] で閉じる。起動するたびに新しいチャネルにする。監視の goroutine はこれで止める。
+	// stop は、[Host.Disable]、[Host.Reload]、[Host.Restart] で止めるときに閉じる。起動するたびに新しいチャネルにする。
+	// 監視の goroutine はこれで止める。
 	stop chan struct{}
 	// stopping は、stop を閉じたかどうかである。
 	stopping bool
-	// reload は、[Host.Reload] で止めていることを表す。止まったら無効ではなく未起動へ移す。
-	reload bool
+	// after は、stop を閉じて止めた後の移り先である。止まる前に別の指示が来たら、後の指示で上書きする。
+	after stopTarget
+	// byRestart は、[Host.Restart] の指示で起動し、まだ稼働中にも再起動待ちにもなっていないことを表す（[StateChange] の ByRestart）。
+	byRestart bool
 }
+
+// stopTarget は、利用者の指示で止めた拡張機能の、止まった後の移り先である。
+type stopTarget int
+
+const (
+	// stopDisable は、無効へ移す（[Host.Disable]）。
+	stopDisable stopTarget = iota
+	// stopReload は、未起動へ移し、成り立っている起動の契機があれば起動する（[Host.Reload]）。
+	stopReload
+	// stopRestart は、未起動を経て起動中へ移す（[Host.Restart]）。
+	stopRestart
+)
 
 // syncsBuffers は、拡張機能 e へバッファの同期（buffer/open、buffer/change、buffer/close、buffer/didSave）を送るかを返す。
 // 宣言ファイルの noBufferSync（ext.Manifest.NoBufferSync）が true なら送らない（基本設計 5.3。#367）。
@@ -568,10 +584,18 @@ func (h *Host) Start(id string) error {
 	return nil
 }
 
-// Restart は、無効になった拡張機能の連続の失敗の数を 0 に戻し、起動し直す（図 4 の「利用者が再起動を指示」）。
-// 未起動の拡張機能なら起動する。起動の契機 socket の拡張機能が異常の後の再起動待ちなら、接続を待たずに起動する
-// （再起動の待ち時間の中なら、待ち時間が過ぎた時点で起動する。基本設計 6.2）。それ以外の状態では何もしない。起動は非同期である。
-// 停止中（[StateStopping]）でも何もしないので、無効へ移った後に呼び直す。
+// Restart は、拡張機能を、連続の失敗の数を 0 に戻し、起動の契機を待たずに起動し直す（利用者の指示による再起動。基本設計 5.6）。
+// 止めるのも起動も非同期で、待たずに戻る。
+//
+//   - 未起動か無効: 戻る前に起動中へ移す
+//   - 起動中か稼働中: すぐに [StateStopping] へ移し、[Host.Disable] と同じ手順で止め、プロセスが終わったら、未起動を経て起動中へ移す
+//   - 停止中: 先の指示（Disable、Reload、Restart）で止まった後に、未起動を経て起動中へ移す
+//   - 再起動待ち: 残りの待ち時間も、起動の契機 socket の接続も待たずに、未起動を経て起動中へ移す。
+//     移すのは監視の goroutine なので、戻った時点ではまだ再起動待ちのことがある
+//
+// 前のプロセスが終わってから次を起動するので、同じ拡張機能のプロセスが 2 つ動くことは無い。
+// 止まる前に [Host.Disable] か [Host.Reload] が呼ばれたら、後の指示に従う。止まる前に Restart が重なっても、起動し直すのは 1 回である。
+// 止めたことは連続の失敗に数えない。起動し直しによる状態の変化では、[StateChange] の ByRestart が真になる。
 func (h *Host) Restart(id string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -579,24 +603,31 @@ func (h *Host) Restart(id string) error {
 	if err != nil {
 		return err
 	}
-	switch e.state {
-	case StateDisabled, StateNotStarted:
-		e.failures = 0
-		h.startLocked(e)
-	case StateRestartWait:
-		// 起動の契機 socket の拡張機能は、異常の後に接続を待つので、利用者の指示で接続を待たずに起動する（基本設計 6.2）。
-		// 再起動の待ち時間の中なら、待ち時間が過ぎた時点で起動する。それ以外の拡張機能は、待ち時間の後に自動で起動する。
-		h.kickLocked(e, false)
-	case StateStarting, StateRunning, StateStopping:
-	}
+	h.restartLocked(e)
 	return nil
+}
+
+// restartLocked は、Restart の本体である。
+func (h *Host) restartLocked(e *extension) {
+	switch e.state {
+	case StateNotStarted, StateDisabled:
+		e.failures = 0
+		e.byRestart = true
+		h.startLocked(e)
+	case StateStarting, StateRunning:
+		h.requestStopLocked(e, stopRestart)
+		h.setStateLocked(e, StateStopping, nil)
+	case StateStopping, StateRestartWait:
+		h.requestStopLocked(e, stopRestart)
+	}
 }
 
 // Disable は、拡張機能を正常に止め、無効にする（利用者の指示による無効化）。止めるのは非同期で、待たずに戻る。
 //
 // 起動中か稼働中なら、すぐに [StateStopping] へ移し、Close と同じ手順（shutdown、期限後に SIGTERM、さらに期限後に SIGKILL）で
 // プロセスを終わらせ、終わった後に [StateDisabled] へ移る。
-// 再起動待ちなら、待つのをやめて無効にする。未起動なら、そのまま無効にする。停止中か無効なら何もしない。
+// 再起動待ちなら、待つのをやめて無効にする。未起動なら、そのまま無効にする。無効なら何もしない。
+// 停止中なら、先の指示が [Host.Reload] か [Host.Restart] でも、止まった後に無効にする。
 // 止めたことは連続の失敗に数えない。[Host.Restart] で起動し直せる。
 //
 // shutdown を送った後に拡張機能から届いたリクエスト（buffer/edit など）は、イベントループへ渡さずに失敗を応答する。
@@ -608,17 +639,15 @@ func (h *Host) Disable(id string) error {
 	if err != nil {
 		return err
 	}
-	// 先の Reload で止めている途中なら、止まった後も未起動へ戻さずに無効にする。
-	e.reload = false
 	switch e.state {
 	case StateNotStarted:
 		h.setStateLocked(e, StateDisabled, nil)
 	case StateStarting, StateRunning:
-		h.requestStopLocked(e)
+		h.requestStopLocked(e, stopDisable)
 		h.setStateLocked(e, StateStopping, nil)
-	case StateRestartWait:
-		h.requestStopLocked(e)
-	case StateStopping, StateDisabled:
+	case StateStopping, StateRestartWait:
+		h.requestStopLocked(e, stopDisable)
+	case StateDisabled:
 	}
 	return nil
 }
@@ -647,14 +676,10 @@ func (h *Host) Reload(id string) error {
 	switch e.state {
 	case StateNotStarted:
 	case StateStarting, StateRunning:
-		e.reload = true
-		h.requestStopLocked(e)
+		h.requestStopLocked(e, stopReload)
 		h.setStateLocked(e, StateStopping, nil)
-	case StateStopping:
-		e.reload = true
-	case StateRestartWait:
-		e.reload = true
-		h.requestStopLocked(e)
+	case StateStopping, StateRestartWait:
+		h.requestStopLocked(e, stopReload)
 	case StateDisabled:
 		e.failures = 0
 		h.setStateLocked(e, StateNotStarted, nil)
@@ -663,17 +688,32 @@ func (h *Host) Reload(id string) error {
 	return nil
 }
 
-// stoppedLocked は、利用者の指示（[Host.Disable] か [Host.Reload]）で止めた拡張機能 e を、無効か未起動へ移す。
-// 未起動へ移したら、開いているバッファのファイルの種類で起動し直す（activateByDocsLocked）。
+// stoppedLocked は、利用者の指示で止めた拡張機能 e を、最後の指示の移り先（e.after）へ移す。
+// 前のプロセスが無いとき（終わった後か、再起動待ち）に、監視の goroutine が戻る直前に呼ぶ。
+//
+// 起動し直すときは、未起動への変化と起動中への変化を同じロックの中で行い、間に他の起動の契機を入れない。
+// 未起動を経るのは、イベントループが、未起動への変化で前のプロセスの表示を消すためである（基本設計 5.6）。
+// Host が閉じ始めていれば、起動しない。
 func (h *Host) stoppedLocked(e *extension) {
-	if e.reload {
-		e.reload = false
+	if e.after != stopRestart {
+		// 起動し直すときは、本体が受け付けた接続を、次のプロセスへ引き継ぐ（基本設計 6.2）。
+		h.dropPendingLocked(e)
+	}
+	switch e.after {
+	case stopDisable:
+		h.setStateLocked(e, StateDisabled, nil)
+	case stopReload:
 		e.failures = 0
 		h.setStateLocked(e, StateNotStarted, nil)
 		h.activateByDocsLocked(e)
-		return
+	case stopRestart:
+		e.failures = 0
+		e.byRestart = true
+		h.setStateLocked(e, StateNotStarted, nil)
+		if !h.closing {
+			h.startLocked(e)
+		}
 	}
-	h.setStateLocked(e, StateDisabled, nil)
 }
 
 // activateByDocsLocked は、未起動の拡張機能 e のファイルの種類の契機が、開いているバッファのどれかで成り立てば起動する。
@@ -699,8 +739,10 @@ func (h *Host) activateByDocsLocked(e *extension) {
 	}
 }
 
-// requestStopLocked は、拡張機能の監視の goroutine へ、止めるよう知らせる。
-func (h *Host) requestStopLocked(e *extension) {
+// requestStopLocked は、拡張機能の監視の goroutine へ、止めて after へ移すよう知らせる。
+// 既に知らせてあれば、移り先だけを替える（最後の指示に従う）。
+func (h *Host) requestStopLocked(e *extension, after stopTarget) {
+	e.after = after
 	if !e.stopping {
 		e.stopping = true
 		close(e.stop)
@@ -780,8 +822,20 @@ func (h *Host) setStateLocked(e *extension, st State, cause error) {
 	} else {
 		h.log.Info("extension state changed", "extension", id, "state", st.String())
 	}
+	switch st {
+	case StateStopping, StateDisabled:
+		// Disable、Reload、もう 1 度の Restart が、起動し直しの途中で止めた。
+		e.byRestart = false
+	case StateNotStarted, StateStarting, StateRunning, StateRestartWait:
+	}
 	// 拡張機能から届いたイベントではない（r が nil）ので、上限で拒まれることは無い。
-	_ = h.pushLocked(&StateChange{Extension: id, State: st, Err: cause}, nil)
+	_ = h.pushLocked(&StateChange{Extension: id, State: st, Err: cause, ByRestart: e.byRestart}, nil)
+	switch st {
+	case StateRunning, StateRestartWait:
+		// 起動し直しの結果が出たので、この後の異常と自動の再起動は、起動し直しによる変化にしない。
+		e.byRestart = false
+	case StateNotStarted, StateStarting, StateStopping, StateDisabled:
+	}
 }
 
 // startLocked は、拡張機能の状態を起動中にし、プロセスを管理する goroutine を起動する。
@@ -790,7 +844,6 @@ func (h *Host) startLocked(e *extension) {
 	e.run = r
 	e.stop = make(chan struct{})
 	e.stopping = false
-	e.reload = false
 	h.setStateLocked(e, StateStarting, nil)
 	h.wg.Add(1)
 	go h.supervise(e, r, e.stop)

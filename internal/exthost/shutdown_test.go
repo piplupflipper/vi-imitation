@@ -164,7 +164,7 @@ func TestDisableShutsDown(t *testing.T) {
 	}
 	hs.waitState("srv", StateStopping)
 
-	// 停止中: 問い合わせは送らずにすぐ失敗し、willSave の対象にも入らない。Restart と Disable は何もしない。
+	// 停止中: 問い合わせは送らずにすぐ失敗し、willSave の対象にも入らない。Restart の後の Disable は、移り先を無効に戻す。
 	start := time.Now()
 	if _, err := hs.h.ExecuteCommand(ctx, "srv", ext.CommandExecuteParams{Buffer: 1, Version: 1, ID: cmdState}, callTimeout); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("command while stopping: %v, want ErrUnavailable", err)
@@ -182,7 +182,7 @@ func TestDisableShutsDown(t *testing.T) {
 		t.Errorf("Disable while stopping: %v", err)
 	}
 	if st := hs.state("srv"); st != StateStopping {
-		t.Errorf("state after Restart while stopping = %s, want stopping", st)
+		t.Errorf("state after Restart and Disable while stopping = %s, want stopping", st)
 	}
 
 	// shutdown の後に拡張機能が送った buffer/edit は、イベントループへ渡らずに失敗する。

@@ -22,7 +22,7 @@ var (
 	errPingTimeout = errors.New("exthost: ping timed out")
 	errExited      = errors.New("exthost: extension process exited")
 	errConnClosed  = errors.New("exthost: connection closed")
-	// errStopped は、[Host.Disable] で止めたことを表す。異常ではないので、連続の失敗に数えない。
+	// errStopped は、[Host.Disable]、[Host.Reload]、[Host.Restart] で止めたことを表す。異常ではないので、連続の失敗に数えない。
 	errStopped = errors.New("exthost: extension stopped")
 )
 
@@ -63,7 +63,8 @@ func (r *run) fail(err error) {
 }
 
 // supervise は、拡張機能のプロセスを起動して監視し、異常で終わったら待ち時間の後に再起動する。
-// 連続の失敗が上限に達するか、stop が閉じるか（[Host.Disable]）、Host が閉じると戻る（基本設計 5.2、図 4）。
+// 連続の失敗が上限に達するか、stop が閉じるか（[Host.Disable]、[Host.Reload]、[Host.Restart]）、Host が閉じると戻る（基本設計 5.2、図 4）。
+// stop で止めたときは、プロセスが終わってから、指示の移り先へ移す（stoppedLocked）。起動し直すなら、次のプロセスの supervise を起動して戻る。
 //
 // req: NFR-03
 func (h *Host) supervise(e *extension, r *run, stop <-chan struct{}) {
@@ -77,12 +78,11 @@ func (h *Host) supervise(e *extension, r *run, stop <-chan struct{}) {
 		}
 
 		h.mu.Lock()
-		// Disable の後なら、プロセスがどの理由で終わっても、無効へ移す（再起動しない）。Reload の後なら未起動へ移す。
+		// 利用者の指示の後なら、プロセスがどの理由で終わっても、異常に数えずに指示の移り先へ移す。
 		if errors.Is(err, errStopped) || e.stopping {
 			e.run = nil
 			// 止めている間に届き、まだ渡していないイベントは捨てる（Close と同じ扱い）。
 			h.purgeLocked(r)
-			h.dropPendingLocked(e)
 			h.stoppedLocked(e)
 			h.mu.Unlock()
 			return
@@ -116,7 +116,6 @@ func (h *Host) supervise(e *extension, r *run, stop <-chan struct{}) {
 			t.Stop()
 			h.mu.Lock()
 			if !h.closing {
-				h.dropPendingLocked(e)
 				h.stoppedLocked(e)
 			}
 			h.mu.Unlock()
@@ -125,9 +124,9 @@ func (h *Host) supervise(e *extension, r *run, stop <-chan struct{}) {
 
 		h.mu.Lock()
 		// 起動の契機 socket の拡張機能は、再起動待ちのまま次の接続を待ってから起動する（基本設計 6.2）。
-		if !h.waitConnectionLocked(e, stop) {
+		// 待ち時間か接続の待ちが終わってからロックを取るまでの間に、利用者の指示で止められていることもある（e.stopping）。
+		if !h.waitConnectionLocked(e, stop) || e.stopping {
 			if !h.closing {
-				h.dropPendingLocked(e)
 				h.stoppedLocked(e)
 			}
 			h.mu.Unlock()
@@ -161,7 +160,10 @@ func (h *Host) restartDelay(failures int) time.Duration {
 // 異常な拡張機能は shutdown を処理できないことが多く、待つと再起動が遅れるためである。
 func (h *Host) runOnce(e *extension, r *run, stop <-chan struct{}) (err error) {
 	id := e.spec.Manifest.ID
-	listener, conns := h.takeSocketFiles(e)
+	listener, conns, ok := h.takeSocketFiles(e)
+	if !ok {
+		return errStopped
+	}
 	var extra []*os.File
 	if listener != nil {
 		extra = append([]*os.File{listener}, conns...)

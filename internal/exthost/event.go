@@ -546,6 +546,11 @@ type StateChange struct {
 	Extension string
 	State     State
 	Err       error
+	// ByRestart は、利用者の起動し直しの指示（[Host.Restart]）による変化であることを表す（基本設計 5.6）。
+	// 真になるのは、起動し直すための未起動と起動中への変化と、そのプロセスの最初の結果
+	// （稼働中への変化か、稼働中になる前に異常で終わった再起動待ちへの変化）だけである。
+	// 止めるための停止中への変化、稼働中になった後の異常、自動の再起動、[Host.Disable] と [Host.Reload] による変化では偽である。
+	ByRestart bool
 }
 
 // QueryResult は、[Host.Send] で送った問い合わせの結果である（FR-18）。

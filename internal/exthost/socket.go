@@ -21,7 +21,8 @@ const acceptRetryDelay = 100 * time.Millisecond
 //
 //   - 未起動: 最初の接続で e を起動し、待ち受けと受け付けた接続を子プロセスへ引き継ぐ
 //   - 再起動待ち: 受け付けた接続を pending に溜め、再起動の待ち時間が過ぎたら、次の起動で引き継ぐ。
-//     異常で終わった後は、待ち時間が過ぎても接続が来るまで起動しない（supervise）
+//     異常で終わった後は、待ち時間が過ぎても接続が来るまで起動しない（supervise）。
+//     利用者の起動し直し（[Host.Restart]）では、待たずに起動し、溜めた接続も引き継ぐ
 //   - 無効: 受け付けてすぐに閉じる。中継コマンドは接続が閉じたことで終わる
 //
 // 起動中、稼働中、停止中は受け付けない。待ち受けは子プロセスと共有しているので、その間の接続は子プロセスが受け付ける。
@@ -43,8 +44,9 @@ type socketActivator struct {
 	arrived chan struct{}
 	// waiting は、異常の後の再起動の待ち時間が過ぎ、supervise が接続を待っている間 true である（waitConnectionLocked）。
 	waiting bool
-	// kick は、再起動待ちの間に、利用者の起動し直し（[Host.Restart]）か問い合わせ（コマンドの呼び出し）があったことを表す。
+	// kick は、supervise が接続を待っている間に、問い合わせ（コマンドの呼び出し）があったことを表す。
 	// 立っていれば、supervise は接続を待たずに起動する（基本設計 6.2）。
+	// 利用者の起動し直し（[Host.Restart]）は、これを使わず、監視を止めて起動し直す。
 	kick bool
 	// done は、acceptLoop が戻ると閉じる。
 	done chan struct{}
@@ -247,12 +249,14 @@ func (h *Host) acceptedLocked(s *socketActivator, c *net.UnixConn) {
 		case s.arrived <- struct{}{}:
 		default:
 		}
-	case StateStarting:
-		// Accept が接続を返した後、ロックを取るまでの間に、他の契機か問い合わせで起動が始まった。
-		// runOnce は takeSocketFiles で Accept が戻るのを待ってから pending を取るので、この接続も引き継がれる。
+	case StateStarting, StateStopping:
+		// Accept が接続を返した後、ロックを取るまでの間に、他の契機か問い合わせか利用者の指示で起動が始まった。
+		// 停止中は、その起動が takeSocketFiles で Accept を止める前に、利用者の指示で止められたときである。
+		// takeSocketFiles は Accept が戻るのを待つので、起動中なら、この接続も pending から取って引き継ぐ。
+		// 停止中なら取らずに残し、stoppedLocked が、起動し直すなら次のプロセスへ残し、それ以外なら閉じる。
 		s.pending = append(s.pending, f)
-	case StateRunning, StateStopping, StateDisabled:
-		// takeSocketFiles が Accept を止めてから子プロセスを起動するので、ここへは来ない。
+	case StateRunning, StateDisabled:
+		// takeSocketFiles が Accept を止めてから稼働中になり、無効は上で閉じたので、ここへは来ない。
 		_ = f.Close()
 	}
 }
@@ -260,13 +264,16 @@ func (h *Host) acceptedLocked(s *socketActivator, c *net.UnixConn) {
 // takeSocketFiles は、拡張機能 e が起動の契機 socket の拡張機能なら、本体の Accept を止め、
 // 子プロセスへ引き継ぐファイル（待ち受けと、受け付けた接続）を返す。それ以外の拡張機能には nil を返す。
 // 返した接続のファイルは、呼び出し側が子プロセスを起動した後に閉じる（待ち受けのファイルは Host が持ち続ける）。
-// e の状態は起動中なので、Accept が戻った後の acceptLoop は、次に受け付けられる状態になるまで Accept を呼ばない。
-func (h *Host) takeSocketFiles(e *extension) (listener *os.File, conns []*os.File) {
+// e の状態は起動中か停止中なので、Accept が戻った後の acceptLoop は、次に受け付けられる状態になるまで Accept を呼ばない。
+//
+// 起動の契機 socket の拡張機能が、ここまでに利用者の指示で止められていれば（停止中）、接続を取らずに ok を false にする。
+// 呼び出し側は子プロセスを起動しない。すぐに止めるプロセスへ渡すと、接続がそのプロセスと一緒に失われるためである。
+func (h *Host) takeSocketFiles(e *extension) (listener *os.File, conns []*os.File, ok bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	s := h.sock
 	if s == nil || s.e != e {
-		return nil, nil
+		return nil, nil, true
 	}
 	for s.idle != nil {
 		_ = s.ln.SetDeadline(time.Now())
@@ -275,17 +282,20 @@ func (h *Host) takeSocketFiles(e *extension) (listener *os.File, conns []*os.Fil
 		<-idle
 		h.mu.Lock()
 	}
+	if e.stopping {
+		return nil, nil, false
+	}
 	conns, s.pending = s.pending, nil
 	s.kick = false
 	select {
 	case <-s.arrived:
 	default:
 	}
-	return s.file, conns
+	return s.file, conns, true
 }
 
 // waitConnectionLocked は、起動の契機 socket の拡張機能 e が異常で終わった後、再起動の前に、接続が来るまで待つ（基本設計 6.2）。
-// 接続が来たか、利用者の起動し直しか問い合わせがあった（kickLocked）か、e が socket の拡張機能でないか、待ち受けていなければ true を返す。
+// 接続が来たか、問い合わせがあった（kickLocked）か、e が socket の拡張機能でないか、待ち受けていなければ true を返す。
 // stop が閉じるか Host が閉じたら false を返す。Host.mu を持って呼び、持ったまま戻る。
 func (h *Host) waitConnectionLocked(e *extension, stop <-chan struct{}) bool {
 	s := h.sock
@@ -313,12 +323,12 @@ func (h *Host) waitConnectionLocked(e *extension, stop <-chan struct{}) bool {
 	return true
 }
 
-// kickLocked は、起動の契機 socket の拡張機能 e が再起動待ちのとき、接続を待たずに起動するよう supervise へ知らせる。
-// 再起動の待ち時間の中なら、待ち時間が過ぎた時点で起動する。ただし onlyWaiting なら、待ち時間の中では何もしない。
-// supervise が接続を待っている（待ち時間が過ぎた）なら true を返す。e が socket の拡張機能でなければ何もせず false を返す。
-func (h *Host) kickLocked(e *extension, onlyWaiting bool) bool {
+// kickLocked は、起動の契機 socket の拡張機能 e が、再起動の待ち時間を過ぎて接続を待っているとき、
+// 接続を待たずに起動するよう supervise へ知らせ、true を返す。
+// 待ち時間の中か、e が socket の拡張機能でなければ、何もせず false を返す。
+func (h *Host) kickLocked(e *extension) bool {
 	s := h.sock
-	if s == nil || s.e != e || e.state != StateRestartWait || (onlyWaiting && !s.waiting) {
+	if s == nil || s.e != e || e.state != StateRestartWait || !s.waiting {
 		return false
 	}
 	s.kick = true
@@ -326,7 +336,7 @@ func (h *Host) kickLocked(e *extension, onlyWaiting bool) bool {
 	case s.arrived <- struct{}{}:
 	default:
 	}
-	return s.waiting
+	return true
 }
 
 // kickedLocked は、e が kickLocked で起動を待たされている（再起動待ちだが、まもなく起動する）かどうかを返す。

@@ -61,6 +61,22 @@ func answer(t *testing.T, path string) (pid, inherited int) {
 	return pid, inherited
 }
 
+// waitSocket は、起動の契機 socket の待ち受けの状態が cond を満たすまで待つ。cond は Host.mu を持って呼ぶ。
+func (hs *harness) waitSocket(what string, cond func(*socketActivator) bool) {
+	hs.t.Helper()
+	deadline := time.Now().Add(waitTimeout)
+	for time.Now().Before(deadline) {
+		hs.h.mu.Lock()
+		ok := cond(hs.h.sock)
+		hs.h.mu.Unlock()
+		if ok {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	hs.t.Fatalf("timed out waiting for the host to %s", what)
+}
+
 // 本体は起動時から待ち受け、最初の接続で socket の契機の拡張機能を起動し、待ち受けと接続を引き継ぐ（基本設計 6.2）。
 // 稼働中の接続は拡張機能が受け付け、異常で終わった後は次の接続で再起動し、無効の間の接続はすぐに閉じる。
 //
@@ -133,10 +149,8 @@ func TestSocketActivation(t *testing.T) {
 			t.Fatalf("exit: %v", err)
 		}
 		hs.waitState("m", StateRestartWait)
-		time.Sleep(300 * time.Millisecond)
-		if st := hs.state("m"); st != StateRestartWait {
-			t.Fatalf("state = %v, want restart-wait", st)
-		}
+		// 再起動の待ち時間が過ぎ、supervise が接続を待ち始めるのを待つ。
+		hs.waitSocket("wait for a connection", func(s *socketActivator) bool { return s.waiting })
 	}
 	crashAndWait()
 	var st fakeState
@@ -150,6 +164,10 @@ func TestSocketActivation(t *testing.T) {
 	crashAndWait()
 	if err := hs.h.Restart("m"); err != nil {
 		t.Fatal(err)
+	}
+	// 接続を待っていた拡張機能なので、起動し直しの直後の問い合わせも、失敗せずに起動を待つ。
+	if err := hs.h.Call(ctx, "m", methodState, nil, callTimeout, nil); err != nil {
+		t.Errorf("query right after Restart while waiting for a connection: %v", err)
 	}
 	hs.waitState("m", StateRunning)
 	if _, n = answer(t, path); n != 0 {
