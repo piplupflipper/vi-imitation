@@ -367,7 +367,7 @@ func (e *Editor) save(bs *bufferState, path string, skipHooks bool) error {
 
 // saveBuffer は、save の本体である。止まっていて保存の前の整形を省いた拡張機能の ID を返し、知らせは呼び出し側が出す。
 //
-// ほかの拡張機能が整形したら（BufferWillSaveResult の Formatted が真か、編集を適用した）、返す ID は空にする。
+// ほかの拡張機能が整形したら（didFormat）、返す ID は空にする。
 // 権限の不足で書けなかったら、ID を permissionError にも入れる（権限を上げて書けた後に知らせる。elevatedDone）。
 //
 // req: FR-506
@@ -403,7 +403,7 @@ func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) ([]str
 				notes = append(notes, e.willSaveNote(id, err))
 				continue
 			}
-			did := fi >= 0 && (res.Formatted || res.Transaction != nil)
+			did := fi >= 0 && e.didFormat(id, &res)
 			if did {
 				e.recordFormat(bs, id)
 			}
@@ -465,6 +465,20 @@ func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) ([]str
 		e.message = infoMessage(writtenText(path, made))
 	}
 	return skipped, nil
+}
+
+// formattedSince は、buffer/willSave の応答に Formatted を足した拡張機能 API のバージョンである。
+const formattedSince = "0.53.0"
+
+// didFormat は、拡張機能 id の buffer/willSave の応答 res が、整形したことを表すかを返す。
+//
+// 整形したと数えるのは、Formatted が真の応答である。編集があっても Formatted が偽なら、整形のほかの編集（行末の空白の削除など）とみなす。
+// formattedSince より前の API を前提にした拡張機能は Formatted を返せないので、その拡張機能に限り、編集のある応答を整形したものと数える。
+// その拡張機能の編集の無い応答は、変更の無い整形と見分けられないので、整形したものと数えない。
+//
+// req: FR-506
+func (e *Editor) didFormat(id string, res *ext.BufferWillSaveResult) bool {
+	return res.Formatted || res.Transaction != nil && ext.VersionLess(e.host.APIVersion(id), formattedSince)
 }
 
 // formatRecord は、保存の前の整形の記録（Editor.formatRecords）の鍵である。

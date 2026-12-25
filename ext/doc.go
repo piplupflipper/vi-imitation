@@ -232,6 +232,8 @@ package ext
 // Manifest.FormatOnSaveSetting と、buffer/willSave で整形したことを表す BufferWillSaveResult.Formatted を足した（#968。FR-506）。
 // 本体は、止まっている拡張機能の整形を省いたことを :w の後に知らせるかどうかを、この 2 つで決める。
 // 保存の前に整形する拡張機能は、整形ツールか言語サーバーが成功したら、結果が元と同じで Transaction を省くときも、Formatted を true にする。
-// Formatted を書かない古い拡張機能では、Transaction のある応答だけを整形したものとみなす。
+// 整形のほかの編集だけをしたときは、Transaction があっても Formatted を省く。本体は、その応答を整形したものと数えない。
+// initialize の応答の apiVersion が 0.53.0 より古い拡張機能は Formatted を返せないので、本体は、その拡張機能に限り、
+// Transaction のある応答を整形したものと数える。ext/server を 0.53.0 に上げる拡張機能は、整形したときに Formatted を true にする。
 // 古い本体は、前者を未知の項目として警告にし、後者を読まずに捨てる。拡張機能は、版を比べずに書いてよい。
 const APIVersion = "0.53.0"

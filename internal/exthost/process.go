@@ -321,6 +321,7 @@ func (h *Host) initialize(e *extension, r *run, p *process, stop <-chan struct{}
 		return errStopped
 	}
 	r.runningSince = time.Now()
+	e.apiVersion = res.APIVersion
 	h.setStateLocked(e, StateRunning, nil)
 	// 稼働中になった拡張機能（再起動したものを含む）へ、開いているバッファの全文を送る。
 	// 送らないバッファ（不正な UTF-8 を含むもの、大きすぎるもの。#385）は送らない。

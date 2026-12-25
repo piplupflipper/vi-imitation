@@ -130,7 +130,8 @@ func registerFakeProvider(s *server.Server) {
 		return ext.ProviderInvokeResult{OK: true, Transaction: &ext.Transaction{Edits: []ext.Edit{{Range: rg, Text: strings.ToUpper(text)}}}}, nil
 	})
 	// 保存の前の整形（saveHook を true にした定義だけに届く。saveskip_test.go）は、1 行目が fmt で始まれば FMT に替え、
-	// clean で始まれば、変更の無い整形をしたことを答える。slow で始まれば、本体が取り消すまで答えない。ほかは、整形しなかったことを答える。
+	// clean で始まれば、変更の無い整形をしたことを答える。trim で始まれば、整形でない編集（TRIM に替える）を、formatted を省いて返す。
+	// slow で始まれば、本体が取り消すまで答えない。ほかは、整形しなかったことを答える。
 	s.BufferWillSaveAsync(func(ctx context.Context, b *server.Buffer, _ *ext.BufferWillSaveParams, reply func(ext.BufferWillSaveResult, error)) {
 		if strings.HasPrefix(b.Line(0), "slow") {
 			go func() { <-ctx.Done(); reply(ext.BufferWillSaveResult{}, ctx.Err()) }()
@@ -153,7 +154,10 @@ func fakeFormat(b *server.Buffer) ext.BufferWillSaveResult {
 	switch line := b.Line(0); {
 	case strings.HasPrefix(line, "fmt"):
 		rg := ext.Range{End: ext.Position{Byte: len("fmt")}}
-		return ext.BufferWillSaveResult{Transaction: &ext.Transaction{Edits: []ext.Edit{{Range: rg, Text: "FMT"}}}}
+		return ext.BufferWillSaveResult{Transaction: &ext.Transaction{Edits: []ext.Edit{{Range: rg, Text: "FMT"}}}, Formatted: true}
+	case strings.HasPrefix(line, "trim"):
+		rg := ext.Range{End: ext.Position{Byte: len("trim")}}
+		return ext.BufferWillSaveResult{Transaction: &ext.Transaction{Edits: []ext.Edit{{Range: rg, Text: "TRIM"}}}}
 	case strings.HasPrefix(line, "clean"):
 		return ext.BufferWillSaveResult{Formatted: true}
 	}

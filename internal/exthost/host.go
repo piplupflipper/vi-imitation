@@ -366,6 +366,8 @@ type extension struct {
 	halted bool
 	// retired は、最後の指示が [Host.Disable]（取得をやめた拡張機能を止めるなど）であることを表す。連続の失敗で無効になったときは偽である。
 	retired bool
+	// apiVersion は、最後に稼働中になったプロセスが initialize で答えた拡張機能 API のバージョンである。一度も稼働中になっていなければ空。
+	apiVersion string
 }
 
 // stopTarget は、利用者の指示で止めた拡張機能の、止まった後の移り先である。
@@ -457,6 +459,18 @@ func (h *Host) State(id string) (st State, ok bool) {
 		return 0, false
 	}
 	return e.state, true
+}
+
+// APIVersion は、拡張機能 id が前提にした拡張機能 API のバージョン（initialize の応答の [ext.InitializeResult] の APIVersion）を返す。
+// 止まった後も、最後に稼働中だったプロセスの値を返す。ID が無いか、一度も稼働中になっていなければ空を返す。
+// 古い拡張機能が知らない項目の有無で動きを決めるときに、[ext.VersionLess] で比べる（空は、どの版よりも古いものとして扱われる）。
+func (h *Host) APIVersion(id string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if e, ok := h.exts[id]; ok {
+		return e.apiVersion
+	}
+	return ""
 }
 
 // Rank は、拡張機能 id の宣言ファイルを読んだ順（[New] に渡した specs の順。0 から数える）を返す。ID が無ければ -1 を返す。

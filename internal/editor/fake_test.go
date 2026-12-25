@@ -50,6 +50,8 @@ const (
 	fakeSlowWindow = "slowwindow"
 	// fakeOldProvider は、0.44.0 までの ext/server で作った breakpoint.toggle の提供者の代役である（breakpoint_test.go）。
 	fakeOldProvider = "oldprovider"
+	// fakeOldFormatter は、0.52.0 の ext/server で作った、保存の前に整形する拡張機能の代役である（saveskip_test.go）。
+	fakeOldFormatter = "oldformatter"
 	// fakeHelpFinder は、finder.help だけを持つ拡張機能の動き方の名前の始まりである。後に、一覧の開き方を続ける（helpwait_test.go）。
 	fakeHelpFinder = "helpfinder-"
 )
@@ -159,6 +161,9 @@ func (h *harness) outputOf(name string) string {
 func runFakeExt(mode string, results fakeResults) int {
 	if mode == fakeOldProvider {
 		return runOldProvider()
+	}
+	if mode == fakeOldFormatter {
+		return runOldFormatter()
 	}
 	if how, ok := strings.CutPrefix(mode, fakeHelpFinder); ok {
 		return runHelpFinder(how)

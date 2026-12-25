@@ -35,6 +35,7 @@ type Manifest struct {
 	//
 	// 場所は、利用者の設定のうちこの拡張機能に向けた部分（extensions.settings.<ID>）の中を指す JSON Pointer（RFC 6901）で、
 	// 真偽値の項目を指す。"*" は書けない。指した値が false なら、整形をやめているものとする。項目が無ければ、整形するものとする。
+	// 整形をやめる設定を持たない拡張機能は、設定に無い項目（"/formatOnSave" など）を指して、必ず整形することだけを宣言する。
 	// 例: {"formatOnSaveSetting": "/formatOnSave"}。
 	//
 	// 宣言したファイルの種類は、この宣言ファイルの Activation の、ファイルの種類の契機（ActivationFileType）と、

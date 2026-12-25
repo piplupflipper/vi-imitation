@@ -1,10 +1,13 @@
 package editor
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -12,6 +15,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
+	"github.com/piplupflipper/vi-imitation/internal/rpc"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
@@ -268,6 +272,123 @@ func TestSaveSkippedRecorded(t *testing.T) {
 			}
 			if got := h.message(); got != want {
 				t.Errorf("message = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// runOldFormatter は、0.52.0 の ext/server で作った整形の拡張機能の代役（fakeOldFormatter）を動かす。formatted を返せない。
+// 開いたときの 1 行目が fmt で始まるバッファでは、FMT に替える編集を返し、ほかのバッファでは、編集無しを答える。
+func runOldFormatter() int {
+	done := make(chan struct{})
+	var mu sync.Mutex
+	texts := map[ext.BufferID]string{}
+	conn := rpc.NewConn(os.Stdin, os.Stdout, rpc.HandlerFuncs{
+		Request: func(_ context.Context, req *rpc.Request, reply rpc.Replier) {
+			switch req.Method {
+			case ext.MethodInitialize:
+				_ = reply(ext.InitializeResult{APIVersion: "0.52.0"}, nil)
+			case ext.MethodPing:
+				_ = reply(ext.PingResult{}, nil)
+			case ext.MethodBufferWillSave:
+				var p ext.BufferWillSaveParams
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				text := texts[p.Buffer]
+				mu.Unlock()
+				var res ext.BufferWillSaveResult
+				if strings.HasPrefix(text, "fmt") {
+					rg := ext.Range{End: ext.Position{Byte: len("fmt")}}
+					res.Transaction = &ext.Transaction{BaseVersion: p.Version, Edits: []ext.Edit{{Range: rg, Text: "FMT"}}}
+				}
+				_ = reply(res, nil)
+			default:
+				_ = reply(nil, &rpc.Error{Code: rpc.CodeMethodNotFound, Message: "method not found: " + req.Method})
+			}
+		},
+		Notification: func(_ context.Context, n *rpc.Notification) {
+			switch n.Method {
+			case ext.MethodBufferOpen:
+				var p ext.BufferOpenParams
+				_ = json.Unmarshal(n.Params, &p)
+				mu.Lock()
+				texts[p.Buffer] = p.Text
+				mu.Unlock()
+			case ext.MethodShutdown:
+				close(done)
+			}
+		},
+	})
+	select {
+	case <-done:
+	case <-conn.Done():
+	}
+	_ = conn.Close()
+	return 0
+}
+
+// 整形したと数えるのは、formatted が真の応答である。formatted を省いた編集（行末の空白の削除など）は数えない。
+// formatted を返せない 0.52.0 までの拡張機能に限り、編集のある応答を数える（PR #971 の再レビューの必須 1）。
+//
+// 応答 1 つごとに、次の 2 つを確かめる。どちらの拡張機能も、必ず整形するとは宣言しない（LSP の拡張機能の形）。
+//
+//   - 記録: 答えた拡張機能が止まった後の :w で、その拡張機能の整形を省いたと知らせるか
+//   - 代わり: 必ず整形すると宣言した fmtb が止まっている間に、その拡張機能が答えた :w で、fmtb の整形を省いたと知らせるか
+//
+// req: FR-506
+func TestSaveSkippedWhatCounts(t *testing.T) {
+	for _, tt := range []struct {
+		name, text, saved string
+		old               bool
+		formatted         bool // 整形したと数えるか
+	}{
+		{"0.53.0 が、編集と formatted を返した", "fmt\n", "FMT\n", false, true},
+		{"0.53.0 が、編集無しで formatted を返した", "clean\n", "clean\n", false, true},
+		{"0.53.0 が、formatted を省いて編集を返した", "trim\n", "TRIM\n", false, false},
+		{"0.53.0 が、どちらも返さなかった", "abc\n", "abc\n", false, false},
+		{"0.52.0 が、編集を返した", "fmt\n", "FMT\n", true, true},
+		{"0.52.0 が、編集を返さなかった", "abc\n", "abc\n", true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			specs, g := saveFormatterSpecs(t)
+			specs[0].FormatOnSave = nil
+			if tt.old {
+				args := specs[0].Manifest.Args
+				args[len(args)-1] = fakeOldFormatter
+			}
+			gb := gate(t, &specs[1])
+			h := startSaveFormatters(t, Config{Extensions: specs, Host: never}, g,
+				map[string]string{"a.provft": tt.text, "b.provft": "abc\n"}, []string{"fmta", "fmtb"}, "a.provft")
+			path := filepath.Join(h.e.cfg.WorkDir, "a.provft")
+			gb.crash()
+			h.waitState("fmtb", exthost.StateRestartWait)
+			h.keys(":w<CR>")
+			h.settle()
+			want := writtenText(path, "")
+			if !tt.formatted {
+				want = strings.Replace(skippedText(path), "fmta", "fmtb", 1)
+			}
+			if got := h.message(); got != want {
+				t.Errorf("代わり: message = %q, want %q", got, want)
+			}
+			if b, err := os.ReadFile(path); err != nil || string(b) != tt.saved {
+				t.Errorf("ファイル = %q, %v, want %q", b, err, tt.saved)
+			}
+
+			h.keys(":ext restart fmtb<CR>")
+			h.settle()
+			h.eventually("fmtb の起動し直し", func() bool { return len(h.e.extRestarts) == 0 })
+			g.crash()
+			h.waitState("fmta", exthost.StateRestartWait)
+			h.keys(":e b.provft<CR>:w<CR>") // b.provft では、fmtb は整形しなかったと答える
+			h.settle()
+			path = filepath.Join(h.e.cfg.WorkDir, "b.provft")
+			want = writtenText(path, "")
+			if tt.formatted {
+				want = skippedText(path)
+			}
+			if got := h.message(); got != want {
+				t.Errorf("記録: message = %q, want %q", got, want)
 			}
 		})
 	}
