@@ -172,6 +172,8 @@ func longDelay(c *Config) {
 }
 
 // 未起動の拡張機能は、起動の契機を待たずに起動する。
+//
+// req: FR-505
 func TestRestartNotStarted(t *testing.T) {
 	tr := newTracked(t, "", modeNormal)
 	hs := newHarness(t, []Spec{tr.spec}, nil, true)
@@ -193,6 +195,8 @@ func TestRestartNotStarted(t *testing.T) {
 }
 
 // 無効の拡張機能は、すぐに起動する。
+//
+// req: FR-505
 func TestRestartDisabled(t *testing.T) {
 	tr := newTracked(t, "", modeNormal)
 	hs := newHarness(t, []Spec{tr.spec}, nil, true)
@@ -208,6 +212,8 @@ func TestRestartDisabled(t *testing.T) {
 }
 
 // 稼働中の拡張機能は、正常に止め、プロセスが終わってから、未起動を経て起動する。開いているバッファの全文を送り直す。
+//
+// req: FR-505
 func TestRestartRunning(t *testing.T) {
 	tr := newTracked(t, "", modeNormal)
 	hs := newHarness(t, []Spec{tr.spec}, nil, true)
@@ -249,6 +255,8 @@ func TestRestartStarting(t *testing.T) {
 }
 
 // 再起動待ちの拡張機能は、残りの待ち時間を待たずに起動する。
+//
+// req: FR-505
 func TestRestartWhileWaiting(t *testing.T) {
 	tr := newTracked(t, "", modeNormal)
 	hs := newHarness(t, []Spec{tr.spec}, longDelay, true)
@@ -330,6 +338,8 @@ func TestRestartFails(t *testing.T) {
 }
 
 // 稼働中から起動し直したときも、止めたことを失敗に数えず、連続の失敗の回数を 0 に戻す。
+//
+// req: FR-505
 func TestRestartResetsFailures(t *testing.T) {
 	tr := newTracked(t, "", modeNormal)
 	hs := newHarness(t, []Spec{tr.spec}, nil, true)

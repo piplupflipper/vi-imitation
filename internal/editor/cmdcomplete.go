@@ -255,11 +255,13 @@ func (e *Editor) wildStart(reverse bool) bool {
 	case ex.CompleteClient:
 		w.Items = withPrefix(e.sendTargets(), w.Orig)
 	case ex.CompleteExtCommand:
-		items, ok := e.completionExtArgs(c.Command, w.Orig)
+		items, skip, ok := e.completionExtArgs(c.Command, w.Orig)
 		if !ok {
 			return false
 		}
 		w.Items = items
+		w.start += skip
+		w.Orig = w.Orig[skip:]
 	}
 	w.Shown = w.Items
 	e.endWild()
@@ -544,15 +546,16 @@ const helpCompletionLimit = 300
 
 // completionExtArgs は、拡張機能のコマンドの口から呼ぶコマンド id の引数の、語 word の候補を返す。
 // 本体の :help と :h は :help で引ける語（listHelpWords。語で始まるものを名前の順に、その後に語を大文字と小文字を区別せずに含むものを
-// 名前の順に、300 個まで）、:ext は sync と update である。ほかのコマンド（拡張機能のコマンドと provides の操作）は、
+// 名前の順に、300 個まで）、:ext は extManagerArgs の候補である。ほかのコマンド（拡張機能のコマンドと provides の操作）は、
 // 拡張機能に補わせる口が無いので補わず、ok を false で返す（<Tab> はタブ文字として入る）。
+// skip は、word のうち、候補で置き換えない先頭のバイト数である。
 //
 // req: FR-195
-func (e *Editor) completionExtArgs(id, word string) (items []string, ok bool) {
+func (e *Editor) completionExtArgs(id, word string) (items []string, skip int, ok bool) {
 	switch e.exCommands[id] {
 	case helpExtension:
 		if !slices.Contains(helpCommandNames, id) {
-			return nil, false
+			return nil, 0, false
 		}
 		var head, rest []string
 		lw := strings.ToLower(word)
@@ -569,9 +572,27 @@ func (e *Editor) completionExtArgs(id, word string) (items []string, ok bool) {
 		slices.Sort(head)
 		slices.Sort(rest)
 		items = slices.Concat(head, rest)
-		return items[:min(len(items), helpCompletionLimit)], true
+		return items[:min(len(items), helpCompletionLimit)], 0, true
 	case extManagerExtension:
-		return withPrefix([]string{"sync", "update"}, word), true
+		items, skip = e.extManagerArgs(word)
+		return items, skip, true
 	}
-	return nil, false
+	return nil, 0, false
+}
+
+// extManagerArgs は、:ext の引数 word の候補と、候補で置き換えない先頭のバイト数を返す。
+// 最初の引数は sync、update、restart である。restart の後の引数は、本体が使っている拡張機能の ID で、restart と空白は置き換えない。
+// ほかの引数には候補が無い。
+//
+// req: FR-505
+func (e *Editor) extManagerArgs(word string) (items []string, skip int) {
+	i := strings.IndexAny(word, " \t")
+	if i < 0 {
+		return withPrefix([]string{extArgSync, extArgUpdate, extArgRestart}, word), 0
+	}
+	if word[:i] != extArgRestart {
+		return nil, 0
+	}
+	id := strings.TrimLeft(word[i:], " \t")
+	return withPrefix(e.extensionIDs(), id), len(word) - len(id)
 }

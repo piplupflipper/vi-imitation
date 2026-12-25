@@ -463,7 +463,11 @@ type Editor struct {
 	extSync *extSyncJob
 	// extStopped は、:ext sync が削除の後に Disable で止めた拡張機能の ID である。無効になった知らせを異常として出さない（stateChange）。
 	extStopped map[string]bool
-	resizeCh   chan struct{}
+	// extRestarts は、:ext restart の起動し直しの途中の拡張機能の ID から、コマンドを実行した client への表である（extrestart.go。FR-505）。
+	extRestarts map[string]*clientView
+	// extOutdated は、:ext sync の結果を反映するために本体の起動し直しが要る拡張機能の ID である（markOutdated）。
+	extOutdated map[string]bool
+	resizeCh    chan struct{}
 	// focusCh は、どれかの端末のフォーカスの状態が変わったことを、イベントループに知らせて描き直させる（focus.go）。溜めは 1。
 	focusCh chan struct{}
 	// inspect は、別の goroutine から関数をイベントループの goroutine で実行させる。テストが状態を読むのと（do）、

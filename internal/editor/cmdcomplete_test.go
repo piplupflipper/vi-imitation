@@ -321,7 +321,7 @@ func TestCmdlineCompleteKinds(t *testing.T) {
 		{":mes<Tab>", "messages", ""},
 		{":int<Tab>", "intro", ""},
 		{":ex<Tab>", "ext", ""},
-		{":ext <Tab>", "ext sync", "[sync] update"},
+		{":ext <Tab>", "ext sync", "[sync] update restart"},
 		{":set nu<Tab>", "set number", "[number] numberwidth"},
 		{":set wildm<Tab>", "set wildmode", ""},
 		{":set wildmode=<Tab>", "set wildmode=full", "[full] longest noselect"},

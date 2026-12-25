@@ -596,6 +596,8 @@ func (h *Host) Start(id string) error {
 // 前のプロセスが終わってから次を起動するので、同じ拡張機能のプロセスが 2 つ動くことは無い。
 // 止まる前に [Host.Disable] か [Host.Reload] が呼ばれたら、後の指示に従う。止まる前に Restart が重なっても、起動し直すのは 1 回である。
 // 止めたことは連続の失敗に数えない。起動し直しによる状態の変化では、[StateChange] の ByRestart が真になる。
+//
+// req: FR-505
 func (h *Host) Restart(id string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()

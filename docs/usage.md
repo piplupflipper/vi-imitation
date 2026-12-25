@@ -111,6 +111,7 @@ GitHub で分けたファイルを開いたときは、ほかのファイルの�
   - [色コードの着色](usage/19-09-memusage-colorizer.md#色コードの着色)
   - [Markdown を装飾して見せる](usage/19-10-markdown.md)
 - [拡張機能の取得](usage/20-extension-sync.md)
+- [拡張機能の起動し直し](usage/20-extension-sync.md#拡張機能の起動し直し)
 - [スクリプトの拡張機能](usage/21-01-script.md)
   - [スクリプトから使えるパッケージとメソッド](usage/21-01-script.md#スクリプトから使えるパッケージとメソッド)
   - [色と仮想テキストを出す](usage/21-02-script-text-display.md)
