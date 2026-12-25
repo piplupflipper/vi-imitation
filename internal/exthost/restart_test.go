@@ -630,6 +630,67 @@ func TestRestartSocket(t *testing.T) {
 	}
 }
 
+// acceptedConn は、acceptLoop が受け付けた接続の代わりに acceptedLocked へ渡す接続を作り、接続した側と受け付けた側を返す。
+// 本体が待ち受けている path と同じディレクトリの、別の待ち受けで作るので、受け付ける順序をテストで決められる。
+func acceptedConn(t *testing.T, path string) (client net.Conn, accepted *net.UnixConn) {
+	t.Helper()
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(filepath.Dir(path), "other.sock"), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	client, err = net.Dial("unix", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	accepted, err = ln.AcceptUnix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client, accepted
+}
+
+// 停止中に受け付けて残した接続は、最後の指示が Disable か Reload なら、プロセスを起動せずに閉じる。
+func TestStopSocketClosesAcceptedConnection(t *testing.T) {
+	tests := []struct {
+		name string
+		// after は、停止中の Disable か Reload が替える移り先である。
+		after stopTarget
+		want  string
+	}{{"Disable", stopDisable, "disabled"}, {"Reload", stopReload, "not-started"}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := socketPath(t)
+			hs := newHarness(t, []Spec{socketSpec(t, "mcp")}, func(c *Config) { c.SocketPath = path }, true)
+			client, accepted := acceptedConn(t, path)
+
+			// ロックを持っている間は、起動の goroutine は takeSocketFiles へ進めない。
+			e := hs.h.exts["mcp"]
+			hs.h.mu.Lock()
+			hs.h.restartLocked(e)
+			hs.h.restartLocked(e)
+			hs.h.acceptedLocked(hs.h.sock, accepted)
+			pending := len(hs.h.sock.pending)
+			// 停止中の Host.Disable と Host.Reload が、ロックの中で行うことと同じである。
+			hs.h.requestStopLocked(e, tt.after)
+			hs.h.mu.Unlock()
+			if pending != 1 {
+				t.Fatalf("pending connections while stopping = %d, want 1", pending)
+			}
+
+			hs.waitChanges(0, "mcp", "starting+", "stopping", tt.want)
+			_ = client.SetReadDeadline(time.Now().Add(waitTimeout))
+			if data, err := io.ReadAll(client); err != nil || len(data) != 0 {
+				t.Errorf("read from the accepted connection = %q, %v; want EOF without an answer", data, err)
+			}
+			if strings.Contains(hs.log.String(), "fake extension started") {
+				t.Error("a process was started for the stopped extension")
+			}
+		})
+	}
+}
+
 // 1 回目の起動し直しの goroutine が本体の Accept を止める前に、2 回目の指示が来ても、
 // 本体が受け付けた接続は、止めるプロセスに渡さず、閉じずに、最後に起動するプロセスへ引き継ぐ。
 func TestRestartSocketAcceptedBeforeStop(t *testing.T) {
@@ -643,21 +704,7 @@ func TestRestartSocketAcceptedBeforeStop(t *testing.T) {
 			path := socketPath(t)
 			hs := newHarness(t, []Spec{socketSpec(t, "mcp")}, func(c *Config) { c.SocketPath = path }, true)
 
-			// acceptLoop が受け付けた接続の代わりに、別の待ち受けで作った接続を acceptedLocked へ渡し、順序を決める。
-			ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(filepath.Dir(path), "other.sock"), Net: "unix"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = ln.Close() }()
-			client, err := net.Dial("unix", ln.Addr().String())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = client.Close() }()
-			accepted, err := ln.AcceptUnix()
-			if err != nil {
-				t.Fatal(err)
-			}
+			client, accepted := acceptedConn(t, path)
 
 			// ロックを持っている間は、起動の goroutine は takeSocketFiles へ進めない。
 			e := hs.h.exts["mcp"]
