@@ -1247,13 +1247,13 @@ nvim-dap の `omnifunc` は失敗を `notify` で知らせる。
 止まっているかだけを見ると、見直しの間に動いて止まり直したことに気付けず、続けて打つステップ実行の間に送ってしまう。
 
 REPL でキーを打った直後（0〜30 ms 後）にステップ実行を打つと、送ってある `completions` 1 つ分（3000 個の候補で約 40〜50 ms）遅れる（PR #431 で計測）。
-この遅れは、`docs/usage.md` に制約として書いた。
+この遅れは、使い方の文書（`docs/usage/`）に制約として書いた。
 
 ##### `selectionStart` を持つ候補
 
 `selectionStart` を持つ候補も、文字列のまま入れる。
 vscode-js-debug は、配列の後ろに `[index]`（`selectionStart` が 1、`selectionLength` が 5）を返す。
-利用者は、入った `index` を打ち直す（`docs/usage.md` に記載）。
+利用者は、入った `index` を打ち直す（`docs/usage/` に記載）。
 
 VS Code は、選ぶ部分をスニペットの置き場にして入れる。
 本体の `console/complete` には、入れた文字列の一部を選ぶ項目が無い。
