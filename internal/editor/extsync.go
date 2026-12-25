@@ -31,7 +31,7 @@ import (
 //
 //   - 更新したもの（extmgr.ActionUpdated）が本体の使っている拡張機能なら、exthost.Host.Reload で止め、新しい実行ファイルを起動し直す
 //     （開いているバッファのファイルの種類で起動するものはすぐに、それ以外は次の起動の契機で）。
-//     宣言ファイルの中身が変わったとき（キー、コマンド、起動の契機）は Reload せずに前の版を動かし続け、本体を起動し直すまで反映しない。
+//     宣言ファイルの中身が変わったとき（キー、コマンド、起動の契機）は Reload せず、稼働中か起動中なら前の版を動かし続け、本体を起動し直すまで反映しない。
 //     ID が変わったときは前の ID の拡張機能を止め、本体を起動し直すまで新しい版は使えない。
 //     どちらの後も、本体を起動し直すまでは、次の更新で宣言ファイルが変わらなくても、変わる前に戻っても Reload しない
 //   - 新しく入れたもの（extmgr.ActionInstalled）は、本体を起動し直すと使える
@@ -260,15 +260,40 @@ func (e *Editor) usedSpec(id, dir string) bool {
 	return false
 }
 
-// outdatedDir は、本体が使っている拡張機能のうち、宣言ファイルのディレクトリが dir で、本体の起動し直しが要るもの（markOutdated）があるかを返す。
+// usedIn は、本体が使っている拡張機能のうち、宣言ファイルのディレクトリが dir のものの ID を返す。無ければ空を返す。
 // ID が変わった後の更新では、結果の ID が、本体が使っている前の ID と違うので、ディレクトリで探す。
-func (e *Editor) outdatedDir(dir string) bool {
+func (e *Editor) usedIn(dir string) string {
 	for _, s := range e.cfg.Extensions {
-		if e.extOutdated[s.Manifest.ID] && filepath.Clean(s.Dir) == filepath.Clean(dir) {
-			return true
+		if filepath.Clean(s.Dir) == filepath.Clean(dir) {
+			return s.Manifest.ID
 		}
 	}
-	return false
+	return ""
+}
+
+// untilRestart は、dir の拡張機能の宣言ファイルが変わった更新 o の知らせに添える、本体を起動し直すまでの状態の文を返す。
+// 更新した拡張機能を止めるか記録した後に呼ぶ。確かなときだけ文を返し、ほかの場合は空を返す。
+//
+//   - 前の版が動く: 本体が使っている拡張機能の更新で、そのプロセスが稼働中か起動中である
+//   - 使えない: この更新で ID が変わって止めた（retireExtension）か、本体がこの拡張機能を使っていない
+//
+// 未起動、再起動待ち、停止中、無効と、入っていた宣言ファイルの ID が本体の使っているものと違う場合（別の server が変えた後と、
+// 宣言ファイルを読めない場合を含む）は、空を返す。
+func (e *Editor) untilRestart(o *extmgr.Outcome, dir string) string {
+	const unusable = "（それまでは使えない）"
+	used := e.usedIn(dir)
+	switch {
+	case used == "":
+		return unusable
+	case o.PreviousID != used:
+		return ""
+	case o.ID != used:
+		return unusable
+	}
+	if st, _ := e.host.State(used); st == exthost.StateRunning || st == exthost.StateStarting {
+		return "（それまでは前の版が動く）"
+	}
+	return ""
 }
 
 // extSyncFinished は、:ext sync の結果を知らせ、入れ替えた拡張機能と削除した拡張機能を止める。
@@ -307,12 +332,8 @@ func (e *Editor) extSyncFinished(res extSyncResult) {
 			switch {
 			case o.ID != o.PreviousID || manifestChanged:
 				restart = true
-				until := "使えない"
-				if o.ID == o.PreviousID && e.usedSpec(o.ID, dir) && !e.stoppedExtension(o.ID) {
-					until = "前の版が動く"
-				}
-				report = append(report, fmt.Sprintf("%s: 宣言ファイルが変わったので、本体を起動し直すと反映する（それまでは%s）", o.Name, until))
-			case e.outdatedDir(dir):
+				report = append(report, fmt.Sprintf("%s: 宣言ファイルが変わったので、本体を起動し直すと反映する%s", o.Name, e.untilRestart(&o, dir)))
+			case e.extOutdated[e.usedIn(dir)]:
 				restart = true
 				report = append(report, fmt.Sprintf("%s: 更新した。前の :ext sync の結果をまだ反映していないので、本体を起動し直すと反映する", o.Name))
 			}
@@ -384,12 +405,6 @@ func (e *Editor) extSyncFinished(res extSyncResult) {
 func (e *Editor) retireExtension(id string) {
 	e.markOutdated(id)
 	e.stopExtension(id, e.host.Disable)
-}
-
-// stoppedExtension は、拡張機能 id が、無効か停止中であるかを返す。
-func (e *Editor) stoppedExtension(id string) bool {
-	st, _ := e.host.State(id)
-	return st == exthost.StateDisabled || st == exthost.StateStopping
 }
 
 // stopExtension は、拡張機能 id を stop（exthost.Host.Reload か Disable）で止める。誤りはログに記録するだけにする。
