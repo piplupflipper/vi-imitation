@@ -151,6 +151,10 @@ func TestSocketActivation(t *testing.T) {
 	if err := hs.h.Restart("m"); err != nil {
 		t.Fatal(err)
 	}
+	// 接続を待っていた拡張機能なので、起動し直しの直後の問い合わせも、失敗せずに起動を待つ。
+	if err := hs.h.Call(ctx, "m", methodState, nil, callTimeout, nil); err != nil {
+		t.Errorf("query right after Restart while waiting for a connection: %v", err)
+	}
 	hs.waitState("m", StateRunning)
 	if _, n = answer(t, path); n != 0 {
 		t.Errorf("after Restart while waiting: inherited %d connections, want 0", n)

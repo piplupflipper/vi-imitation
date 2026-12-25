@@ -232,7 +232,7 @@ func (h *Host) ensureStartedLocked(e *extension) error {
 	case StateStarting, StateRunning:
 	case StateRestartWait:
 		// 起動の契機 socket の拡張機能が、異常の後の待ち時間を過ぎて接続を待っているなら、接続を待たずに起動する（基本設計 6.2）。
-		if !h.kickLocked(e, true) {
+		if !h.kickLocked(e) {
 			return fmt.Errorf("%w: state %s", ErrUnavailable, e.state)
 		}
 	case StateStopping, StateDisabled:

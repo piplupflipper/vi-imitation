@@ -49,7 +49,13 @@ const (
 	// 上限を超えるメッセージを受け取ると、ext/server と同じく接続の誤りで終わる。
 	// 64 MiB を超えるバッファを作らずに、拡張機能が読めない大きさの全文を確かめるためである（#385）。
 	modeSmallLimit = "smalllimit"
+	// modeGated は、modeNormal と同じに動き、shutdown を受け取ったら、環境変数 fakeGateEnv のファイルができるまで待ってから終わる。
+	// 止めている間（停止中）に何かが起きる場合を、時間の見積もり無しで作るためである（restart_test.go）。
+	modeGated = "gated"
 )
+
+// fakeGateEnv は、modeGated の拡張機能が終わってよいことを表すファイルのパスを渡す環境変数である。
+const fakeGateEnv = "EXTHOST_FAKE_EXT_GATE"
 
 // fakeSmallLimit は、modeSmallLimit の拡張機能が受け取る 1 件のメッセージの本文の上限のバイト数である。
 const fakeSmallLimit = 64 << 10
@@ -414,6 +420,16 @@ func (f *fakeExt) notification(_ context.Context, n *rpc.Notification) {
 		if f.mode == modeNormal || f.mode == modeSlowInit || f.mode == modeSocket || f.mode == modeSmallLimit {
 			// 片付けるものは無いので、すぐに終わる。
 			os.Exit(0)
+		}
+		if f.mode == modeGated {
+			go func() {
+				for {
+					if _, err := os.Stat(os.Getenv(fakeGateEnv)); err == nil { //nolint:gosec // パスは、テストが一時ディレクトリの中に決めたものである。
+						os.Exit(0)
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+			}()
 		}
 	default:
 		f.record("notification:%s", n.Method)
