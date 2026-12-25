@@ -32,7 +32,8 @@ import (
 //   - 更新したもの（extmgr.ActionUpdated）が本体の使っている拡張機能なら、exthost.Host.Reload で止め、新しい実行ファイルを起動し直す
 //     （開いているバッファのファイルの種類で起動するものはすぐに、それ以外は次の起動の契機で）。
 //     宣言ファイルの中身が変わったとき（キー、コマンド、起動の契機）は Reload せずに前の版を動かし続け、本体を起動し直すまで反映しない。
-//     ID が変わったときは前の ID の拡張機能を止め、本体を起動し直すまで新しい版は使えない
+//     ID が変わったときは前の ID の拡張機能を止め、本体を起動し直すまで新しい版は使えない。
+//     どちらの後も、本体を起動し直すまでは、次の更新で宣言ファイルが変わらなくても、変わる前に戻っても Reload しない
 //   - 新しく入れたもの（extmgr.ActionInstalled）は、本体を起動し直すと使える
 //   - 削除したもの（extmgr.ActionRemoved）が本体の使っている拡張機能なら、exthost.Host.Disable で止める
 //
@@ -259,6 +260,17 @@ func (e *Editor) usedSpec(id, dir string) bool {
 	return false
 }
 
+// outdatedDir は、本体が使っている拡張機能のうち、宣言ファイルのディレクトリが dir で、本体の起動し直しが要るもの（markOutdated）があるかを返す。
+// ID が変わった後の更新では、結果の ID が、本体が使っている前の ID と違うので、ディレクトリで探す。
+func (e *Editor) outdatedDir(dir string) bool {
+	for _, s := range e.cfg.Extensions {
+		if e.extOutdated[s.Manifest.ID] && filepath.Clean(s.Dir) == filepath.Clean(dir) {
+			return true
+		}
+	}
+	return false
+}
+
 // extSyncFinished は、:ext sync の結果を知らせ、入れ替えた拡張機能と削除した拡張機能を止める。
 //
 // req: FR-102, FR-103, FR-121, FR-122
@@ -285,14 +297,20 @@ func (e *Editor) extSyncFinished(res extSyncResult) {
 				e.retireExtension(o.PreviousID)
 			case manifestChanged:
 				e.markOutdated(o.PreviousID)
+			case e.extOutdated[o.PreviousID]:
+				// 宣言ファイルは前の :ext sync の後と同じだが、本体が読んだ宣言とは違いうるので、Reload しない（#959）。
 			default:
 				e.stopExtension(o.PreviousID, e.host.Reload)
 			}
 			// 宣言ファイルが変わったら（command のパスが変わりうる）、Reload すると前の宣言のまま新しい版を起動して失敗しうるので、
 			// 前の版のプロセスを動かし続け、起動し直しを求める（PR #220 のレビューの推奨 3）。
-			if o.ID != o.PreviousID || manifestChanged {
+			switch {
+			case o.ID != o.PreviousID || manifestChanged:
 				restart = true
 				report = append(report, fmt.Sprintf("%s: 宣言ファイルが変わったので、本体を起動し直すと反映する（それまでは前の版が動く）", o.Name))
+			case e.outdatedDir(dir):
+				restart = true
+				report = append(report, fmt.Sprintf("%s: 更新した。前の :ext sync の結果をまだ反映していないので、本体を起動し直すと反映する", o.Name))
 			}
 		case extmgr.ActionInstalled:
 			restart = true
