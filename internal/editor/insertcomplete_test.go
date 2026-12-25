@@ -49,6 +49,8 @@ const fakeResolveDelay = 60 * time.Millisecond
 // registerFakeCompletion は、インサートモードの補完の提供者のハンドラーを登録する（completion/request と completion/resolve）。
 //
 //   - 打った語が big で始まれば、big0000 から big0999 の 1000 個を返す
+//   - 打った語が dq で始まれば、説明の窓の試験の候補（docCands）を「候補は途中まで」として返す。d だけなら、docCands を入れずに
+//     「候補は途中まで」として返す
 //   - カーソルの前が "." なら、member を範囲の空な候補として返す。ほかの語の文字でない文字の後は 0 件を返す
 //   - my_function の解決は fakeResolveDelay の後に、my_slow は 400 ms の後に、追加の編集（"from m import <名前>" の行）を答える
 //   - my_addline の解決は、答える前にファイルの先頭へ "# added" の行を buffer/edit で足す（ほかの client が上に 1 行足したことの代役）
@@ -127,6 +129,9 @@ func fakeCompletionAnswer(b *server.Buffer, p *ext.CompletionRequestParams) ext.
 			}
 			return res
 		}
+		// d だけの答えには、dq で始まる候補（docCands）を入れない。「候補はすべて」と答えると、本体は dq まで打っても問い合わせ直さず
+		// （FR-422）、この答えが q のキーより先に届いたときだけ dq の候補が出なくなるので、「候補は途中まで」と答える（#962）。
+		res.Incomplete = word == "d"
 		for i, c := range fakeCands {
 			if ok, _ := ext.MatchCompletion(word, c.label); !ok {
 				continue
