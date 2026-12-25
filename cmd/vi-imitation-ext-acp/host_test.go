@@ -76,7 +76,8 @@ type hostPane struct {
 	view   ext.ViewID
 	params ext.PaneOpenParams
 	// text は、出力の中身（開いたときの中身と、書き足されたもの）である。
-	text   string
+	text string
+	// closed は、閉じたことを拡張機能が処理し終えた印である（closePane）。この後に届く view/append は誤りにする。
 	closed bool
 }
 
@@ -498,16 +499,27 @@ func (h *host) paneCount() int {
 	return len(h.panes)
 }
 
-// closePane は、利用者が i 番目のペインを閉じた役をする。
+// closePane は、利用者が i 番目のペインを閉じた役をし、拡張機能が view/closed を処理するまで待つ。
+//
+// 拡張機能が view/closed を処理する前に送った view/append は、閉じた後に届きうる。誤りではなく、本体は捨てる
+// （internal/editor の viewAppend）。誤りにするのは、処理した後に送ったものだけである（notification）。
+// 2 つを分けるために、view/closed の後に ping を送り、応答が届いてから閉じた印を付ける。拡張機能は届いた順に処理し、
+// 接続は送った順に届けるので、処理する前に送った view/append は、すべて ping の応答より先に届く。
+//
+// 開き終えたペイン（拡張機能が pane/open の応答を処理したもの）にだけ使う。開いている途中の view/closed は、ext/server が
+// 溜めて後で処理する（holdView）ので、ping の応答が先に届く。
 func (h *host) closePane(i int) {
 	h.t.Helper()
-	h.mu.Lock()
-	h.panes[i].closed = true
-	v := h.panes[i].view
-	h.mu.Unlock()
+	v := h.pane(i).view
 	if err := h.conn.Notify(ext.MethodViewClosed, ext.ViewClosedParams{View: v}); err != nil {
 		h.t.Fatal(err)
 	}
+	if err := h.conn.Call(h.ctx(), ext.MethodPing, ext.PingParams{}, nil); err != nil {
+		h.t.Fatalf("ping: %v", err)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.panes[i].closed = true
 }
 
 // submit は、利用者が最初のペインの入力の行で text を送った役をする。
