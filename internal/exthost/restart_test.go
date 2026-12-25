@@ -629,3 +629,62 @@ func TestRestartSocket(t *testing.T) {
 		t.Errorf("pending connection answered by pid %d (inherited %d), want a new process with 1 connection", pid3, n)
 	}
 }
+
+// 1 回目の起動し直しの goroutine が本体の Accept を止める前に、2 回目の指示が来ても、
+// 本体が受け付けた接続は、止めるプロセスに渡さず、閉じずに、最後に起動するプロセスへ引き継ぐ。
+func TestRestartSocketAcceptedBeforeStop(t *testing.T) {
+	tests := []struct {
+		name string
+		// between は、接続を、2 回の Restart の間（起動中）に受け付けることを表す。偽なら 2 回の後（停止中）に受け付ける。
+		between bool
+	}{{"Starting", true}, {"Stopping", false}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := socketPath(t)
+			hs := newHarness(t, []Spec{socketSpec(t, "mcp")}, func(c *Config) { c.SocketPath = path }, true)
+
+			// acceptLoop が受け付けた接続の代わりに、別の待ち受けで作った接続を acceptedLocked へ渡し、順序を決める。
+			ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(filepath.Dir(path), "other.sock"), Net: "unix"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = ln.Close() }()
+			client, err := net.Dial("unix", ln.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = client.Close() }()
+			accepted, err := ln.AcceptUnix()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// ロックを持っている間は、起動の goroutine は takeSocketFiles へ進めない。
+			e := hs.h.exts["mcp"]
+			hs.h.mu.Lock()
+			hs.h.restartLocked(e)
+			if tt.between {
+				hs.h.acceptedLocked(hs.h.sock, accepted)
+			}
+			hs.h.restartLocked(e)
+			if !tt.between {
+				hs.h.acceptedLocked(hs.h.sock, accepted)
+			}
+			hs.h.mu.Unlock()
+
+			hs.waitChanges(0, "mcp", "starting+", "stopping", "not-started+", "starting+", "running+")
+			_ = client.SetReadDeadline(time.Now().Add(waitTimeout))
+			line, err := bufio.NewReader(client).ReadString('\n')
+			if err != nil {
+				t.Fatalf("answer to the accepted connection = %q: %v", line, err)
+			}
+			var pid, n int
+			if _, err := fmt.Sscanf(line, "%d %d\n", &pid, &n); err != nil {
+				t.Fatalf("answer to the accepted connection = %q: %v", line, err)
+			}
+			if running, _ := answer(t, path); pid != running || n != 1 {
+				t.Errorf("accepted connection answered by pid %d (inherited %d), want the running process %d with 1 connection", pid, n, running)
+			}
+		})
+	}
+}

@@ -249,12 +249,14 @@ func (h *Host) acceptedLocked(s *socketActivator, c *net.UnixConn) {
 		case s.arrived <- struct{}{}:
 		default:
 		}
-	case StateStarting:
-		// Accept が接続を返した後、ロックを取るまでの間に、他の契機か問い合わせで起動が始まった。
-		// runOnce は takeSocketFiles で Accept が戻るのを待ってから pending を取るので、この接続も引き継がれる。
+	case StateStarting, StateStopping:
+		// Accept が接続を返した後、ロックを取るまでの間に、他の契機か問い合わせか利用者の指示で起動が始まった。
+		// 停止中は、その起動が takeSocketFiles で Accept を止める前に、利用者の指示で止められたときである。
+		// takeSocketFiles は Accept が戻るのを待つので、起動中なら、この接続も pending から取って引き継ぐ。
+		// 停止中なら取らずに残し、stoppedLocked が、起動し直すなら次のプロセスへ残し、それ以外なら閉じる。
 		s.pending = append(s.pending, f)
-	case StateRunning, StateStopping, StateDisabled:
-		// takeSocketFiles が Accept を止めてから子プロセスを起動するので、ここへは来ない。
+	case StateRunning, StateDisabled:
+		// takeSocketFiles が Accept を止めてから稼働中になり、無効は上で閉じたので、ここへは来ない。
 		_ = f.Close()
 	}
 }
@@ -262,13 +264,16 @@ func (h *Host) acceptedLocked(s *socketActivator, c *net.UnixConn) {
 // takeSocketFiles は、拡張機能 e が起動の契機 socket の拡張機能なら、本体の Accept を止め、
 // 子プロセスへ引き継ぐファイル（待ち受けと、受け付けた接続）を返す。それ以外の拡張機能には nil を返す。
 // 返した接続のファイルは、呼び出し側が子プロセスを起動した後に閉じる（待ち受けのファイルは Host が持ち続ける）。
-// e の状態は起動中なので、Accept が戻った後の acceptLoop は、次に受け付けられる状態になるまで Accept を呼ばない。
-func (h *Host) takeSocketFiles(e *extension) (listener *os.File, conns []*os.File) {
+// e の状態は起動中か停止中なので、Accept が戻った後の acceptLoop は、次に受け付けられる状態になるまで Accept を呼ばない。
+//
+// 起動の契機 socket の拡張機能が、ここまでに利用者の指示で止められていれば（停止中）、接続を取らずに ok を false にする。
+// 呼び出し側は子プロセスを起動しない。すぐに止めるプロセスへ渡すと、接続がそのプロセスと一緒に失われるためである。
+func (h *Host) takeSocketFiles(e *extension) (listener *os.File, conns []*os.File, ok bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	s := h.sock
 	if s == nil || s.e != e {
-		return nil, nil
+		return nil, nil, true
 	}
 	for s.idle != nil {
 		_ = s.ln.SetDeadline(time.Now())
@@ -277,13 +282,16 @@ func (h *Host) takeSocketFiles(e *extension) (listener *os.File, conns []*os.Fil
 		<-idle
 		h.mu.Lock()
 	}
+	if e.stopping {
+		return nil, nil, false
+	}
 	conns, s.pending = s.pending, nil
 	s.kick = false
 	select {
 	case <-s.arrived:
 	default:
 	}
-	return s.file, conns
+	return s.file, conns, true
 }
 
 // waitConnectionLocked は、起動の契機 socket の拡張機能 e が異常で終わった後、再起動の前に、接続が来るまで待つ（基本設計 6.2）。

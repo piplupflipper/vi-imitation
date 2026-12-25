@@ -160,7 +160,10 @@ func (h *Host) restartDelay(failures int) time.Duration {
 // 異常な拡張機能は shutdown を処理できないことが多く、待つと再起動が遅れるためである。
 func (h *Host) runOnce(e *extension, r *run, stop <-chan struct{}) (err error) {
 	id := e.spec.Manifest.ID
-	listener, conns := h.takeSocketFiles(e)
+	listener, conns, ok := h.takeSocketFiles(e)
+	if !ok {
+		return errStopped
+	}
 	var extra []*os.File
 	if listener != nil {
 		extra = append([]*os.File{listener}, conns...)
