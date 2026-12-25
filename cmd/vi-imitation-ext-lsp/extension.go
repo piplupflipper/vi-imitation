@@ -760,7 +760,7 @@ func (x *extension) willSave(ctx context.Context, _ *server.Buffer, p *ext.Buffe
 			x.logf("%s before saving: %v", lspFormatting, err)
 			reply(ext.BufferWillSaveResult{}, nil)
 		default:
-			reply(ext.BufferWillSaveResult{Transaction: t}, nil)
+			reply(ext.BufferWillSaveResult{Transaction: t, Formatted: true}, nil)
 		}
 	}()
 }

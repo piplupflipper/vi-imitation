@@ -1324,7 +1324,7 @@ func TestFormat(t *testing.T) {
 			if err := h.conn.Call(ctx, ext.MethodBufferWillSave, ext.BufferWillSaveParams{Buffer: 1, Version: 1}, &ws); err != nil {
 				t.Fatal(err)
 			}
-			if ws.Transaction == nil || ws.Transaction.BaseVersion != 1 || applyEdits(text, ws.Transaction.Edits) != want {
+			if !ws.Formatted || ws.Transaction == nil || ws.Transaction.BaseVersion != 1 || applyEdits(text, ws.Transaction.Edits) != want {
 				t.Errorf("willSave = %+v", ws)
 			}
 		})
@@ -1398,7 +1398,7 @@ func TestWillSaveDisabledAndCancel(t *testing.T) {
 	if err := h.conn.Call(ctx, ext.MethodBufferWillSave, ext.BufferWillSaveParams{Buffer: 1, Version: 1}, &ws); err != nil {
 		t.Fatal(err)
 	}
-	if ws.Transaction != nil {
+	if ws.Transaction != nil || ws.Formatted {
 		t.Errorf("willSave with formatOnSave false = %+v", ws)
 	}
 

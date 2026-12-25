@@ -118,7 +118,7 @@ func (x *extension) willSave(ctx context.Context, b *server.Buffer, _ *ext.Buffe
 			x.report(err)
 			reply(ext.BufferWillSaveResult{}, nil)
 		default:
-			reply(ext.BufferWillSaveResult{Transaction: formatTransaction(s.text, text, s.version, nil)}, nil)
+			reply(ext.BufferWillSaveResult{Transaction: formatTransaction(s.text, text, s.version, nil), Formatted: true}, nil)
 		}
 	}()
 }

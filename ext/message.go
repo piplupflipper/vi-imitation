@@ -111,7 +111,8 @@ type InitializeParams struct {
 // InitializeResult は、initialize の result である。
 type InitializeResult struct {
 	// APIVersion は、拡張機能が前提にした拡張機能 API のバージョンである。
-	// 本体のバージョンと食い違った場合の扱いは未決である（要件定義 7 章）。
+	// 本体のバージョンと食い違った場合の扱いは未決である（要件定義 7 章）。本体は、古い拡張機能が返せない項目
+	// （BufferWillSaveResult の Formatted）の扱いだけを、この値で決める。
 	APIVersion string `json:"apiVersion"`
 }
 
@@ -515,6 +516,18 @@ type BufferWillSaveResult struct {
 	// 本体は、BaseVersion が現在のバージョン番号と一致した場合だけ適用する。
 	// 期限（仮に 1000 ms）を超えた応答は待たずに次へ進み、後から届いた応答は捨てる。
 	Transaction *Transaction `json:"transaction,omitempty"`
+	// Formatted は、拡張機能がバッファを整形したことを表す（API 0.53.0 で足した。#968）。整形の結果が元と同じで、Transaction を省くときも true にする。
+	// 設定で整形をやめているとき、ファイルの種類が対象でないとき、言語サーバーが整形に対応しないとき、整形に失敗したときは、省く。
+	// 整形のほかの編集（行末の空白の削除など）だけをしたときも省く。Transaction があっても、省けば、本体は整形したものと数えない。
+	// ただし、initialize の応答の apiVersion が 0.53.0 より古い拡張機能は、この項目を返せないので、本体は、Transaction のある応答を
+	// 整形したものと数え、Transaction の無い応答を整形したものと数えない。
+	//
+	// 本体は、宣言ファイルの provides に format のある拡張機能の応答だけで、この項目を次の 2 つに使う（FR-506）。
+	//
+	//   - 同じ保存で、止まっているほかの拡張機能の整形を省いたことを知らせない
+	//   - この拡張機能がそのファイルの種類を整形したことを記録し、後で止まっている間の保存で、整形を省いたことを知らせる
+	//     （Manifest の FormatOnSaveSetting を省いた拡張機能では、この記録のあるファイルの種類でだけ知らせる）
+	Formatted bool `json:"formatted,omitempty"`
 }
 
 // BufferDidSaveParams は、buffer/didSave の params である。

@@ -241,6 +241,9 @@ type Spec struct {
 	Dir string
 	// Settings は、利用者の設定のうち、この拡張機能に向けた部分である。initialize でそのまま渡す。無ければ nil。
 	Settings json.RawMessage
+	// FormatOnSave は、保存の前に必ず整形すると宣言したファイルの種類の名前である（[ext.Manifest] の FormatOnSaveSetting の doc）。
+	// 宣言していないか、設定で整形をやめていれば空である。[Host.SaveFormatters] が使う。
+	FormatOnSave []string
 }
 
 // command は、起動する実行ファイルのパスを返す。
@@ -359,6 +362,12 @@ type extension struct {
 	after stopTarget
 	// byRestart は、[Host.Restart] の指示で起動し、まだ稼働中にも再起動待ちにもなっていないことを表す（[StateChange] の ByRestart）。
 	byRestart bool
+	// halted は、一度でも停止中、再起動待ち、無効のどれかになったことを表す。起動中が、最初の起動か起動し直しかを見分けるのに使う（[Host.SaveFormatters]）。
+	halted bool
+	// retired は、最後の指示が [Host.Disable]（取得をやめた拡張機能を止めるなど）であることを表す。連続の失敗で無効になったときは偽である。
+	retired bool
+	// apiVersion は、最後に稼働中になったプロセスが initialize で答えた拡張機能 API のバージョンである。一度も稼働中になっていなければ空。
+	apiVersion string
 }
 
 // stopTarget は、利用者の指示で止めた拡張機能の、止まった後の移り先である。
@@ -450,6 +459,18 @@ func (h *Host) State(id string) (st State, ok bool) {
 		return 0, false
 	}
 	return e.state, true
+}
+
+// APIVersion は、拡張機能 id が前提にした拡張機能 API のバージョン（initialize の応答の [ext.InitializeResult] の APIVersion）を返す。
+// 止まった後も、最後に稼働中だったプロセスの値を返す。ID が無いか、一度も稼働中になっていなければ空を返す。
+// 古い拡張機能が知らない項目の有無で動きを決めるときに、[ext.VersionLess] で比べる（空は、どの版よりも古いものとして扱われる）。
+func (h *Host) APIVersion(id string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if e, ok := h.exts[id]; ok {
+		return e.apiVersion
+	}
+	return ""
 }
 
 // Rank は、拡張機能 id の宣言ファイルを読んだ順（[New] に渡した specs の順。0 から数える）を返す。ID が無ければ -1 を返す。
@@ -611,6 +632,7 @@ func (h *Host) Restart(id string) error {
 
 // restartLocked は、Restart の本体である。
 func (h *Host) restartLocked(e *extension) {
+	e.retired = false
 	switch e.state {
 	case StateNotStarted, StateDisabled:
 		e.failures = 0
@@ -641,6 +663,7 @@ func (h *Host) Disable(id string) error {
 	if err != nil {
 		return err
 	}
+	e.retired = true
 	switch e.state {
 	case StateNotStarted:
 		h.setStateLocked(e, StateDisabled, nil)
@@ -675,6 +698,7 @@ func (h *Host) Reload(id string) error {
 	if err != nil {
 		return err
 	}
+	e.retired = false
 	switch e.state {
 	case StateNotStarted:
 	case StateStarting, StateRunning:
@@ -828,7 +852,10 @@ func (h *Host) setStateLocked(e *extension, st State, cause error) {
 	case StateStopping, StateDisabled:
 		// Disable、Reload、もう 1 度の Restart が、起動し直しの途中で止めた。
 		e.byRestart = false
-	case StateNotStarted, StateStarting, StateRunning, StateRestartWait:
+		e.halted = true
+	case StateRestartWait:
+		e.halted = true
+	case StateNotStarted, StateStarting, StateRunning:
 	}
 	// 拡張機能から届いたイベントではない（r が nil）ので、上限で拒まれることは無い。
 	_ = h.pushLocked(&StateChange{Extension: id, State: st, Err: cause, ByRestart: e.byRestart}, nil)

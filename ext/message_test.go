@@ -46,9 +46,9 @@ func TestMessageJSON(t *testing.T) {
 
 	t.Run("initialize", func(t *testing.T) {
 		roundTrip(t, InitializeParams{APIVersion: APIVersion, Settings: json.RawMessage(`{"a":1}`)},
-			`{"apiVersion":"0.52.0","settings":{"a":1}}`)
-		roundTrip(t, InitializeParams{APIVersion: APIVersion}, `{"apiVersion":"0.52.0"}`)
-		roundTrip(t, InitializeResult{APIVersion: APIVersion}, `{"apiVersion":"0.52.0"}`)
+			`{"apiVersion":"0.53.0","settings":{"a":1}}`)
+		roundTrip(t, InitializeParams{APIVersion: APIVersion}, `{"apiVersion":"0.53.0"}`)
+		roundTrip(t, InitializeResult{APIVersion: APIVersion}, `{"apiVersion":"0.53.0"}`)
 	})
 	t.Run("pane/resize", func(t *testing.T) {
 		roundTrip(t, PaneResizeParams{Panes: []PaneSize{{View: 3, Percent: 30}, {Buffer: 5}, {Buffer: 6, Cells: 40}}},
@@ -230,6 +230,7 @@ func TestStdExtMessageJSON(t *testing.T) {
 		roundTrip(t, BufferWillSaveParams{Buffer: 1, Version: 2}, `{"buffer":1,"version":2}`)
 		roundTrip(t, BufferWillSaveResult{}, `{}`)
 		roundTrip(t, BufferWillSaveResult{Transaction: &tx}, `{"transaction":`+txJSON+`}`)
+		roundTrip(t, BufferWillSaveResult{Formatted: true}, `{"formatted":true}`)
 	})
 	t.Run("buffer/didSave", func(t *testing.T) {
 		roundTrip(t, BufferDidSaveParams{Buffer: 1, Version: 2, Path: "/a.go"}, `{"buffer":1,"version":2,"path":"/a.go"}`)

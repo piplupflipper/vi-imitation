@@ -225,9 +225,7 @@ func (e *Editor) stateChange(ev *exthost.StateChange) {
 		e.closeExtensionFloats(ev.Extension)
 	case exthost.StateRunning:
 		if ev.ByRestart {
-			e.withView(asker, func() {
-				e.showLaterMessage(infoMessage(fmt.Sprintf("拡張機能 %s を起動し直しました", ev.Extension)))
-			})
+			e.withView(asker, func() { e.showRestarted(ev.Extension) })
 		}
 		return
 	case exthost.StateStarting, exthost.StateStopping:
@@ -469,8 +467,9 @@ func (e *Editor) editorOpen(p ext.EditorOpenParams) (*bufferState, bool, error) 
 
 // bufferSaveRequest は、buffer/save を処理する。利用者の保存と同じ保存の流れを通る（基本設計 6.7）。
 // 画面に出さないバッファ（FR-109）は、書き出せたら、応答の前に閉じる（closeOffscreen）。
+// 止まっている拡張機能の整形を省いたことは、タブのバッファなら :w と同じく知らせ、画面に出さないバッファなら変えたファイルの一覧に添える。
 //
-// req: FR-109
+// req: FR-109, FR-506
 func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 	bs := e.findBuffer(ev.Params.Buffer)
 	if bs == nil {
@@ -512,8 +511,9 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 	if _, serr := os.Stat(filepath.Dir(bs.path)); errors.Is(serr, fs.ErrNotExist) {
 		made = filepath.Dir(bs.path)
 	}
+	var skipped []string
 	if err == nil {
-		err = e.save(bs, bs.path, ev.Params.SkipHooks)
+		skipped, err = e.saveBuffer(bs, bs.path, ev.Params.SkipHooks)
 	}
 	if err != nil {
 		if offscreen && !conflict && slices.Contains(e.bufs, bs) {
@@ -524,16 +524,20 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 	}
 	version := ext.Version(bs.buf.Version())
 	// 保存の前の処理（buffer/willSave）を待つ間に、利用者がタブにしたか閉じたかもしれないので、改めて確かめる。
-	if err == nil && bs.offscreen && bs.owner == nil && slices.Contains(e.bufs, bs) {
+	switch {
+	case err != nil:
+	case bs.offscreen && bs.owner == nil && slices.Contains(e.bufs, bs):
 		// 書き込みの知らせは、変えたファイルの一覧（closeOffscreen）にまとめるので出さない。保存の前の処理の警告は残す。
-		// ディレクトリを作った知らせ（FR-78）は、一覧に添え、履歴にも残す。
+		// ディレクトリを作った知らせ（FR-78）と、止まっている拡張機能の整形を省いた知らせ（FR-506）は、一覧に添え、履歴にも残す。
+		if made != "" && e.message.Level == ui.MessageInfo || len(skipped) > 0 {
+			e.noteMessage(withSkipped(e.message, skipped, 0))
+		}
 		if e.message.Level == ui.MessageInfo {
-			if made != "" {
-				e.noteMessage(e.message)
-			}
 			e.message = prev
 		}
-		e.closeOffscreen(ev.Extension, bs, made)
+		e.closeOffscreen(ev.Extension, bs, made, len(skipped) > 0)
+	default:
+		e.showSkipped(skipped, 0)
 	}
 	_ = ev.Reply(ext.BufferSaveResult{Saved: err == nil, Version: version})
 }

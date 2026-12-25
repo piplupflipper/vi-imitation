@@ -307,7 +307,8 @@ func (h *Host) initialize(e *extension, r *run, p *process, stop <-chan struct{}
 	}
 	id := e.spec.Manifest.ID
 	if res.APIVersion != ext.APIVersion {
-		// 食い違った場合の扱いは未決なので、記録だけして続ける（要件定義 7 章の、本体と拡張機能のバージョンが食い違った場合の扱い）。
+		// 食い違っても、記録して稼働を続ける（食い違った場合の扱いの全体は未決。要件定義 7 章）。応答の値は Host.APIVersion で返し、
+		// イベントループは、古い拡張機能が返せない項目（ext.BufferWillSaveResult の Formatted）の扱いだけを、この値で変える。
 		h.log.Warn("extension api version differs", "extension", id, "host", ext.APIVersion, "extension_api", res.APIVersion)
 	}
 
@@ -321,6 +322,7 @@ func (h *Host) initialize(e *extension, r *run, p *process, stop <-chan struct{}
 		return errStopped
 	}
 	r.runningSince = time.Now()
+	e.apiVersion = res.APIVersion
 	h.setStateLocked(e, StateRunning, nil)
 	// 稼働中になった拡張機能（再起動したものを含む）へ、開いているバッファの全文を送る。
 	// 送らないバッファ（不正な UTF-8 を含むもの、大きすぎるもの。#385）は送らない。

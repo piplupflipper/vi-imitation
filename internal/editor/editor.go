@@ -467,7 +467,9 @@ type Editor struct {
 	extRestarts map[string]*clientView
 	// extOutdated は、:ext sync の結果を反映するために本体の起動し直しが要る拡張機能の ID である（markOutdated）。
 	extOutdated map[string]bool
-	resizeCh    chan struct{}
+	// formatRecords は、この server で、拡張機能が保存の前に整形したファイルの種類の記録である（save.go の recordFormat。FR-506）。
+	formatRecords map[formatRecord]bool
+	resizeCh      chan struct{}
 	// focusCh は、どれかの端末のフォーカスの状態が変わったことを、イベントループに知らせて描き直させる（focus.go）。溜めは 1。
 	focusCh chan struct{}
 	// inspect は、別の goroutine から関数をイベントループの goroutine で実行させる。テストが状態を読むのと（do）、

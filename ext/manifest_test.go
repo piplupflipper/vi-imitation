@@ -156,6 +156,36 @@ func TestManifestValidate(t *testing.T) {
 			want: []string{"noBufferSync とバッファの複製が要る saveHook", "noBufferSync とバッファの複製が要る contributes.operators", "contributes.textObjects"},
 		},
 		{
+			name: "formatOnSaveSetting は saveHook と format の提供者に書ける",
+			modify: func(m *Manifest) {
+				m.SaveHook, m.Provides, m.FormatOnSaveSetting = true, []Operation{OpFormat}, "/a/formatOnSave"
+			},
+		},
+		{
+			name: "formatOnSaveSetting は / で始める",
+			modify: func(m *Manifest) {
+				m.SaveHook, m.Provides, m.FormatOnSaveSetting = true, []Operation{OpFormat}, "formatOnSave"
+			},
+			want: []string{`formatOnSaveSetting "formatOnSave" が、/ で始まり * の無い JSON Pointer でない`},
+		},
+		{
+			name: "formatOnSaveSetting に * は書けない",
+			modify: func(m *Manifest) {
+				m.SaveHook, m.Provides, m.FormatOnSaveSetting = true, []Operation{OpFormat}, "/servers/*/formatOnSave"
+			},
+			want: []string{`formatOnSaveSetting "/servers/*/formatOnSave" が、/ で始まり * の無い JSON Pointer でない`},
+		},
+		{
+			name:   "formatOnSaveSetting は saveHook が無ければ書けない",
+			modify: func(m *Manifest) { m.Provides, m.FormatOnSaveSetting = []Operation{OpFormat}, "/formatOnSave" },
+			want:   []string{"formatOnSaveSetting は、saveHook が true で provides に format のある拡張機能だけに書ける"},
+		},
+		{
+			name:   "formatOnSaveSetting は format の提供者でなければ書けない",
+			modify: func(m *Manifest) { m.SaveHook, m.FormatOnSaveSetting = true, "/formatOnSave" },
+			want:   []string{"formatOnSaveSetting は、saveHook が true で provides に format のある拡張機能だけに書ける"},
+		},
+		{
 			name: "noBufferSync はコマンドと部品となら書ける",
 			modify: func(m *Manifest) {
 				m.NoBufferSync = true

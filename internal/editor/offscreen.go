@@ -25,7 +25,9 @@ type offscreenNote struct {
 	names []string
 	// dirs は、書き出すときに作ったディレクトリの数である（FR-78）。
 	dirs int
-	msg  ui.Message
+	// skips は、止まっている拡張機能の保存の前の整形を省いたファイルの数である（FR-506）。
+	skips int
+	msg   ui.Message
 }
 
 // sameAsFile は、bs の中身が、ファイル bs.path の今の中身と同じかを返す。ファイルが無いか読めなければ false を返す。
@@ -46,9 +48,10 @@ func sameAsFile(bs *bufferState) bool {
 // 画面の幅に収まらなければ、件数だけを出す。本体の誤りが出ている間は、拡張機能のメッセージと同じく上書きしない（showExtMessage）。
 // made は、書き出すときに作ったディレクトリ（FR-78）で、空でなければファイル名に「（ディレクトリ "…" を作りました）」を添える。
 // 件数だけを出すときは、作ったディレクトリの数を添える（作った知らせそのものは、呼び出し側がメッセージの履歴に残す）。
+// skipped は、止まっている拡張機能の整形を省いたこと（FR-506）で、ディレクトリと同じ形で添える。
 //
-// req: FR-78, FR-109
-func (e *Editor) closeOffscreen(extID string, bs *bufferState, made string) {
+// req: FR-78, FR-109, FR-506
+func (e *Editor) closeOffscreen(extID string, bs *bufferState, made string, skipped bool) {
 	name := filepath.Base(bs.path)
 	e.closeBufferState(bs)
 	e.withView(e.extView(extID), func() {
@@ -59,22 +62,36 @@ func (e *Editor) closeOffscreen(extID string, bs *bufferState, made string) {
 			}
 			name += fmt.Sprintf("（ディレクトリ \"%s\" を作りました）", made)
 		}
+		if skipped {
+			name += "（整形を省きました）"
+		}
 		n := e.offscreenNote
 		if n.ext != extID || e.message != n.msg || n.msg.Text == "" {
 			n = offscreenNote{ext: extID}
-		} else if k := len(e.msgHistory); k > 0 && e.msgHistory[k-1] == n.msg {
-			// 足す前の知らせは、履歴でも足した後のもので置き換える。
-			e.msgHistory = e.msgHistory[:k-1]
+		} else {
+			// 足す前の知らせは、履歴でも足した後のもので置き換える。間に、呼び出し側が残した知らせ（ディレクトリと整形）が入りうる。
+			for i, m := range slices.Backward(e.msgHistory) {
+				if m == n.msg {
+					e.msgHistory = slices.Delete(e.msgHistory, i, i+1)
+					break
+				}
+			}
 		}
 		n.names = append(slices.Clone(n.names), name)
 		if made != "" {
 			n.dirs++
+		}
+		if skipped {
+			n.skips++
 		}
 		text := fmt.Sprintf("拡張機能 %s が %d 個のファイルを変えました: %s", extID, len(n.names), strings.Join(n.names, "、"))
 		if ui.StringWidth(text, 1) > e.renderer.Width {
 			text = fmt.Sprintf("拡張機能 %s が %d 個のファイルを変えました", extID, len(n.names))
 			if n.dirs > 0 {
 				text += fmt.Sprintf("（ディレクトリを %d 個作りました。:messages）", n.dirs)
+			}
+			if n.skips > 0 {
+				text += fmt.Sprintf("（%d 個は整形を省きました。:messages）", n.skips)
 			}
 		}
 		n.msg = infoMessage(text)

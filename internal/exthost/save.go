@@ -3,6 +3,7 @@ package exthost
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
@@ -32,6 +33,61 @@ func (h *Host) SaveHookExtensions() []string {
 		}
 	}
 	return ids
+}
+
+// SaveFormatter は、バッファを保存の前に整形しうる拡張機能である（[Host.SaveFormatters]）。
+type SaveFormatter struct {
+	// ID は、拡張機能の ID である。
+	ID string
+	// Stopped は、拡張機能が止まっているかどうかである。偽なら稼働中である。
+	Stopped bool
+	// Declared は、稼働していればこのファイルの種類を必ず整形すると、宣言と設定から決まること（[Spec] の FormatOnSave）を表す。
+	// 偽なら、整形するかどうかは、拡張機能に問い合わせるまで分からない。
+	Declared bool
+}
+
+// SaveFormatters は、バッファ buf を保存の前に整形しうる拡張機能を、[New] に渡した順に返す。状態は変えず、拡張機能も起動しない。
+//
+// 整形しうるのは、宣言ファイルの saveHook が true で、provides に format を持ち、バッファのファイルの種類の候補になる
+// （[ext.Manifest.HandlesFileType]）拡張機能である。
+//
+// 止まっているのは、停止中、再起動待ち、無効と、一度止まった後か [Host.Restart] の指示による起動中である。次のものは返さない。
+//
+//   - 未起動と、最初の起動の途中のもの
+//   - [Host.Disable] で止めたもの（取得をやめて、設定に無くなった拡張機能など）
+//
+// 開いていないバッファと、拡張機能へ送っていないバッファ（不正な UTF-8 を含むものと大きすぎるもの）では、空を返す。
+//
+// req: FR-506
+func (h *Host) SaveFormatters(buf ext.BufferID) []SaveFormatter {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	d, ok := h.docs[buf]
+	if !ok || d.withheld() {
+		return nil
+	}
+	var fs []SaveFormatter
+	for _, e := range h.order {
+		m := &e.spec.Manifest
+		if e.retired || !m.SaveHook || !m.ProvidesOp(ext.OpFormat) || !m.HandlesFileType(d.fileType) {
+			continue
+		}
+		f := SaveFormatter{ID: m.ID, Declared: slices.Contains(e.spec.FormatOnSave, d.fileType)}
+		switch e.state {
+		case StateRunning:
+		case StateStopping, StateRestartWait, StateDisabled:
+			f.Stopped = true
+		case StateStarting:
+			if !e.halted && !e.byRestart {
+				continue
+			}
+			f.Stopped = true
+		case StateNotStarted:
+			continue
+		}
+		fs = append(fs, f)
+	}
+	return fs
 }
 
 // WindowEventExtensions は、宣言ファイルの windowEvents が true で、稼働中の拡張機能の ID を、[New] に渡した順に返す

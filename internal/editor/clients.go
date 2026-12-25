@@ -125,6 +125,8 @@ type viewFields struct {
 	// extMessage は、最後に拡張機能の message/show で出したメッセージである。
 	// message と違えば、メッセージの行のものは本体が出したものである（showExtMessage が本体の誤りを上書きしないために使う）。
 	extMessage ui.Message
+	// skipNotice は、最後に出した、保存の前の整形を省いた知らせである（save.go の showSkipped）。
+	skipNotice skipNotice
 	// offscreenNote は、メッセージの行に出した、画面に出さないバッファを閉じた知らせである（offscreen.go）。
 	offscreenNote offscreenNote
 	// float は、出しているポップアップである（popup.go）。nil なら出していない。
