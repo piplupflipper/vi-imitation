@@ -1,16 +1,19 @@
 package editor
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
 	"github.com/piplupflipper/vi-imitation/internal/extmgr"
+	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
 // extSyncEnv は、:ext sync のテストの git と go の子プロセスに渡す環境変数を返す。
@@ -39,7 +42,7 @@ func extSyncEnv(t *testing.T) []string {
 
 const extSyncCommand = "vi-imitation-ext-hello"
 
-// extSyncRepo は、実行すると版の名前を出す拡張機能（ID は hello）の v1 と v2 のタグを持つ git のリポジトリを作り、パスを返す。
+// extSyncRepo は、実行すると版の名前を出す拡張機能（ID は hello）の v1 から v5 のタグを持つ git のリポジトリを作り、パスを返す。
 func extSyncRepo(t *testing.T, env []string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -53,10 +56,10 @@ func extSyncRepo(t *testing.T, env []string) string {
 		}
 	}
 	git("init", "--quiet", "--initial-branch=main")
-	for _, v := range []string{"v1", "v2", "v3"} {
+	for _, v := range []string{"v1", "v2", "v3", "v4", "v5"} {
 		cmds := `[{"id": "hello.run"}]`
-		if v == "v3" {
-			// v3 は宣言ファイルを変える（コマンドを足す）。
+		if v >= "v3" {
+			// v3 は宣言ファイルを変える（コマンドを足す）。v4 と v5 の宣言ファイルは v3 と同じで、実行ファイルだけが変わる。
 			cmds = `[{"id": "hello.run"}, {"id": "hello.more"}]`
 		}
 		files := map[string]string{
@@ -166,11 +169,26 @@ func TestExtSync(t *testing.T) {
 		t.Errorf("宣言ファイルが変わった hello の状態 = %v, want 稼働中のまま", st)
 	}
 
+	// 本体を起動し直さずに実行ファイルだけの更新を続けても、前の版を動かし続け、起動し直しを求める（#959）。:ext update でも同じである。
+	for _, u := range []struct{ command, version, binary string }{{":ext sync", "v4", "v4"}, {":ext update", "main", "v5"}} {
+		h.e.do(func() { h.e.closeFloat(true); h.e.message = ui.Message{} })
+		writeConfig(entry(u.version))
+		h.keys(u.command + "<CR>")
+		h.waitMessage("拡張機能: 追加 0、更新 1、削除 0、変更なし 0、失敗 0")
+		runs(u.binary)
+		if msg := h.message(); !strings.Contains(msg, "本体を起動し直すと反映します") {
+			t.Errorf("%s の後のメッセージ = %q; want 起動し直しを求める", u.command, msg)
+		}
+		if st := h.state("hello"); st != exthost.StateRunning {
+			t.Errorf("%s の後の hello の状態 = %v, want 稼働中のまま", u.command, st)
+		}
+	}
+
 	// 書き損じ（version が空）では、設定から外れても削除しない。
 	writeConfig(fmt.Sprintf(`{"name": "hello", "repo": %q, "version": ""}`, repo))
 	h.keys(":ext sync<CR>")
 	h.waitMessage("拡張機能: 追加 0、更新 0、削除 0、変更なし 0、失敗 0")
-	runs("v3")
+	runs("v5")
 	lockHas(true)
 	h.e.do(func() {
 		if f := h.e.float; f == nil || !strings.Contains(popupText(h.e), "削除しなかった") || !f.center {
@@ -196,6 +214,200 @@ func TestExtSync(t *testing.T) {
 	h.settle()
 	if msg := h.message(); !strings.Contains(msg, "E475") {
 		t.Errorf(":ext foo のメッセージ = %q", msg)
+	}
+}
+
+// 本体を起動し直さずに :ext sync を続けても、宣言ファイルか ID が変わったか、削除した拡張機能を、本体が読んだ古い宣言で起動し直さない。
+// その後の更新のたびに、本体の起動し直しが要ることを知らせる。
+//
+// req: FR-121
+func TestExtSyncOutdatedTwice(t *testing.T) {
+	const (
+		extDir       = "/ext"
+		changed      = "f: 宣言ファイルが変わったので、本体を起動し直すと反映する（それまでは前の版が動く）"
+		changedStop  = "f: 宣言ファイルが変わったので、本体を起動し直すと反映する（それまでは使えない）"
+		changedOnly  = "f: 宣言ファイルが変わったので、本体を起動し直すと反映する"
+		stillPending = "f: 更新した。前の :ext sync の結果をまだ反映していないので、本体を起動し直すと反映する"
+		restartHint  = "。本体を起動し直すと反映します"
+	)
+	// step は、1 回の :ext sync の結果である。before と after は、f の宣言ファイルの中身である。
+	type step struct {
+		outcomes      []extmgr.Outcome
+		before, after string
+		report        string // 内訳の最後の文。空なら、f の起動し直しを求めない
+	}
+	f := func(a extmgr.Action, prev, id string) extmgr.Outcome {
+		return extmgr.Outcome{Name: "f", Action: a, PreviousID: prev, ID: id, Commit: "c"}
+	}
+	updated := f(extmgr.ActionUpdated, "fake", "fake")
+	one := func(o extmgr.Outcome) []extmgr.Outcome { return []extmgr.Outcome{o} }
+	declChanged := step{one(updated), "1", "2", changed}
+	for _, tt := range []struct {
+		name  string
+		steps []step
+		want  exthost.State // すべての :ext sync の後の fake の状態
+	}{
+		{"実行ファイルだけの更新", []step{declChanged, {one(updated), "2", "2", stillPending}}, exthost.StateRunning},
+		{"実行ファイルだけの更新を 2 回", []step{declChanged, {one(updated), "2", "2", stillPending}, {one(updated), "2", "2", stillPending}}, exthost.StateRunning},
+		{"宣言ファイルをもう一度変える更新", []step{declChanged, {one(updated), "2", "3", changed}}, exthost.StateRunning},
+		{"宣言ファイルが元に戻る更新", []step{declChanged, {one(updated), "2", "1", changed}, {one(updated), "1", "1", stillPending}}, exthost.StateRunning},
+		{"別の拡張機能だけの更新", []step{declChanged, {
+			[]extmgr.Outcome{f(extmgr.ActionUnchanged, "fake", "fake"), {Name: "g", Action: extmgr.ActionUpdated, PreviousID: "ftx", ID: "ftx", Commit: "c"}},
+			"2", "2", "",
+		}}, exthost.StateRunning},
+		{"ID の変更の後の更新", []step{
+			{one(f(extmgr.ActionUpdated, "fake", "other")), "1", "2", changedStop},
+			{one(f(extmgr.ActionUpdated, "other", "other")), "2", "2", stillPending},
+			{one(f(extmgr.ActionUpdated, "other", "other")), "2", "3", changedOnly},
+		}, exthost.StateDisabled},
+		{"ID が元に戻る更新", []step{
+			{one(f(extmgr.ActionUpdated, "fake", "other")), "1", "2", changedStop},
+			{one(f(extmgr.ActionUpdated, "other", "fake")), "2", "1", changedOnly},
+			{one(updated), "1", "3", changedOnly},
+		}, exthost.StateDisabled},
+		{"削除して入れ直した後の更新", []step{
+			{one(f(extmgr.ActionRemoved, "fake", "fake")), "1", "", ""},
+			{one(f(extmgr.ActionInstalled, "", "fake")), "", "1", "f: 入れた。本体を起動し直すと使える"},
+			{one(updated), "1", "1", stillPending},
+		}, exthost.StateDisabled},
+		{"新しく追加した拡張機能の更新", []step{
+			{one(extmgr.Outcome{Name: "n", Action: extmgr.ActionInstalled, ID: "new", Commit: "c"}), "1", "1", "n: 入れた。本体を起動し直すと使える"},
+			{one(extmgr.Outcome{Name: "n", Action: extmgr.ActionUpdated, PreviousID: "new", ID: "new", Commit: "c"}), "1", "1", ""},
+		}, exthost.StateRunning},
+		{"宣言ファイルの変わらない更新だけ", []step{{one(updated), "1", "1", ""}}, exthost.StateNotStarted},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			specs := fakeSpecs(t)
+			g := gate(t, &specs[0])
+			specs[0].Dir, specs[1].Dir = extDir+"/f", extDir+"/g"
+			h := start(t, Config{Extensions: specs})
+			h.runFake()
+			for i, s := range tt.steps {
+				res := extSyncResult{extDir: extDir, outcomes: s.outcomes, before: map[string][]byte{}, after: map[string][]byte{}}
+				if s.before != "" {
+					res.before["f"] = []byte(s.before)
+				}
+				if s.after != "" {
+					res.after["f"] = []byte(s.after)
+				}
+				h.e.do(func() {
+					h.e.extSyncFinished(res)
+					text := strings.ReplaceAll(popupText(h.e), "\n", "") // 幅で折り返すので、改行を除いて比べる
+					if s.report == "" && strings.Contains(text, "f: ") || !strings.HasSuffix(text, s.report) {
+						t.Errorf("%d 回目の内訳 = %q, want %q", i+1, text, s.report)
+					}
+					if msg := h.e.message.Text; strings.Contains(msg, restartHint) != (s.report != "") {
+						t.Errorf("%d 回目のメッセージ = %q", i+1, msg)
+					}
+					h.e.closeFloat(true)
+				})
+			}
+			h.eventually("fake の状態", func() bool { return h.state("fake") == tt.want })
+			h.settle()
+			if st := h.state("fake"); st != tt.want {
+				t.Errorf("状態 = %v, want %v", st, tt.want)
+			}
+			if tt.want == exthost.StateRunning {
+				h.runFake() // 前のプロセスが応答する
+			}
+			g.wantProcesses(1)
+		})
+	}
+}
+
+// 本体の起動し直しを求める内訳に、起動し直すまでの状態を添えるのは、確かなときだけにする。
+// 「それまでは前の版が動く」は、そのプロセスが稼働中か起動中のときだけ、「それまでは使えない」は、この回に ID の変更で止めたときと、
+// 本体が使っていないときだけ添える。
+//
+// req: FR-121
+func TestExtSyncUntilRestart(t *testing.T) {
+	const (
+		only  = "f: 宣言ファイルが変わったので、本体を起動し直すと反映する"
+		runs  = only + "（それまでは前の版が動く）"
+		stops = only + "（それまでは使えない）"
+	)
+	out := func(a extmgr.Action, prev, id string) extmgr.Outcome {
+		return extmgr.Outcome{Name: "f", Action: a, PreviousID: prev, ID: id, Commit: "c"}
+	}
+	updated := out(extmgr.ActionUpdated, "fake", "fake")
+	notRestored := extmgr.Outcome{Name: "f", Action: extmgr.ActionFailed, PreviousID: "fake", Err: errors.New("boom")}
+	// sync は、結果が o の :ext sync の終わりを処理し、内訳を 1 行にして返す。changed は、f の宣言ファイルの中身が変わったかである。
+	sync := func(h *harness, o extmgr.Outcome, changed bool) (text string) {
+		res := extSyncResult{extDir: "/ext", outcomes: []extmgr.Outcome{o}, before: map[string][]byte{"f": []byte("1")}, after: map[string][]byte{"f": []byte("1")}}
+		if changed {
+			res.after["f"] = []byte("2")
+		}
+		h.e.do(func() {
+			h.e.extSyncFinished(res)
+			text = strings.ReplaceAll(popupText(h.e), "\n", "")
+			h.e.closeFloat(true)
+		})
+		return text
+	}
+	// 次の関数は、fake をそれぞれの状態にする。
+	running := func(h *harness, _ *gatedExt) { h.runFake() }
+	launch := func(h *harness) {
+		h.t.Helper()
+		if err := h.e.host.Start("fake"); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	starting := func(h *harness, g *gatedExt) { g.hold(holdStart); launch(h) }
+	disabled := func(h *harness, g *gatedExt) { g.hold(failStart); launch(h) }
+	waiting := func(h *harness, g *gatedExt) {
+		h.runFake()
+		if err := syscall.Kill(g.pids()[0], syscall.SIGKILL); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	stopping := func(h *harness, g *gatedExt) {
+		h.runFake()
+		g.hold(holdStop)
+		sync(h, updated, false) // 宣言ファイルの変わらない更新で Reload する
+	}
+	once := exthost.Config{MaxFailures: 1}
+	later := exthost.Config{RestartDelay: time.Hour, MaxRestartDelay: time.Hour}
+	for _, tt := range []struct {
+		name    string
+		host    exthost.Config
+		prepare func(*harness, *gatedExt) // nil なら未起動のままにする
+		state   exthost.State             // prepare の後の fake の状態
+		dir     string                    // 本体が使っている fake の宣言ファイルのディレクトリ
+		outcome extmgr.Outcome
+		changed bool
+		want    string // 内訳の最後の文。空なら内訳を出さない
+	}{
+		{"稼働中", exthost.Config{}, running, exthost.StateRunning, "/ext/f", updated, true, runs},
+		{"起動中", slowStop, starting, exthost.StateStarting, "/ext/f", updated, true, runs},
+		{"再起動待ち", later, waiting, exthost.StateRestartWait, "/ext/f", updated, true, only},
+		{"Reload で停止中", slowStop, stopping, exthost.StateStopping, "/ext/f", updated, true, only},
+		{"未起動", exthost.Config{}, nil, exthost.StateNotStarted, "/ext/f", updated, true, only},
+		{"失敗が続いて無効", once, disabled, exthost.StateDisabled, "/ext/f", updated, true, only},
+		{"ID の変更", exthost.Config{}, running, exthost.StateRunning, "/ext/f", out(extmgr.ActionUpdated, "fake", "other"), true, stops},
+		{"別の server が ID を変えた後", exthost.Config{}, running, exthost.StateRunning, "/ext/f", out(extmgr.ActionUpdated, "other", "other"), true, only},
+		{"別の server が変えた ID が元に戻る", exthost.Config{}, running, exthost.StateRunning, "/ext/f", out(extmgr.ActionUpdated, "other", "fake"), true, only},
+		{"入っていた宣言ファイルを読めない", exthost.Config{}, running, exthost.StateRunning, "/ext/f", out(extmgr.ActionUpdated, "", "fake"), true, only},
+		{"本体が使っていない。同じ ID の同梱のほうが稼働中", exthost.Config{}, running, exthost.StateRunning, "/bundled/f", updated, true, stops},
+		{"新しく追加した後の、宣言ファイルの変わる更新", exthost.Config{}, nil, exthost.StateNotStarted, "/ext/g", out(extmgr.ActionUpdated, "new", "new"), true, stops},
+		{"新しく追加した後の、実行ファイルだけの更新", exthost.Config{}, nil, exthost.StateNotStarted, "/ext/g", out(extmgr.ActionUpdated, "new", "new"), false, ""},
+		{"削除", exthost.Config{}, running, exthost.StateRunning, "/ext/f", out(extmgr.ActionRemoved, "fake", "fake"), false, ""},
+		{"前の版を戻せない失敗", exthost.Config{}, running, exthost.StateRunning, "/ext/f", notRestored, false, "f: 失敗: boom"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			specs := fakeSpecs(t)
+			g := gate(t, &specs[0])
+			specs[0].Dir = tt.dir
+			h := start(t, Config{Extensions: specs, Host: tt.host})
+			t.Cleanup(func() { g.release(holdStop); g.release(holdStart) }) // エディタの終了より先に動く
+			if tt.prepare != nil {
+				tt.prepare(h, g)
+			}
+			h.eventually("fake の状態", func() bool { return h.state("fake") == tt.state })
+			got := sync(h, tt.outcome, tt.changed)
+			if !strings.HasSuffix(got, tt.want) || tt.want == "" && got != "" {
+				t.Errorf("内訳 = %q, want 最後の文が %q", got, tt.want)
+			}
+		})
 	}
 }
 
