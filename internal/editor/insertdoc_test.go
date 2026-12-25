@@ -351,6 +351,23 @@ func TestInsertDocSameCandidateAcrossAnswers(t *testing.T) {
 	}
 }
 
+// 答えが次のキーより先に届いても、「候補は途中まで」の答えなら、打ち足した文字に合う候補が 1 つも無くなった後も問い合わせ直し、
+// 新しい候補を出す（FR-422）。1 文字ごとに答えを待つので、説明の窓の試験の候補が、キーと答えの順序に依らずに出ることも確かめる（#962）。
+//
+// req: FR-422
+func TestInsertCompleteIncompleteAnswerBeforeNextKey(t *testing.T) {
+	h := startInsertComplete(t, "\n", Config{})
+	for _, tt := range []struct{ keys, want string }{
+		{"id", "dropme"}, // dq の候補を含まない答え
+		{"q", docCandNames},
+		{"o", "dqslow,dqnone,dqlong"},
+	} {
+		h.keys(tt.keys)
+		h.waitIMenu(tt.want)
+		h.eventually(tt.keys+" の答え", func() bool { return h.e.icomp.comp.Pending() == 0 })
+	}
+}
+
 // 説明の無い候補を選んだら、窓を閉じた扱いにする。次に説明のある候補を選んだら、completion.documentationDelayMs を待ってから出し、
 // completion.documentation が偽なら自動では出さない。<C-@> で出した窓も、説明の無い候補で閉じた後は自動の設定に戻る（blink.cmp と同じ）。
 // <C-@> で出し直した窓は、説明の先頭から出す（#687 のレビュー。gopls の fa → <Tab><Tab> → <S-Tab> で false → <Tab> の再現）。
