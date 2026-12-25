@@ -148,6 +148,10 @@ type fakeOptions struct {
 	// ExitAtEnd は、デバッグ対象が終わったら、"last words"、16 KiB の埋め草と "final output" の出力、exited、terminated を続けて送り、
 	// disconnect を待たずにすぐ終わる（#781）。埋め草は、読む側の先読みに exited と terminated が入らないようにするためである。
 	ExitAtEnd bool `json:"exitAtEnd"`
+	// HoldLaunch は、launch か attach の応答を、configurationDone の後に返さず、continue か disconnect を受けるまで返さない。
+	// 開始の応答より先に stopped か exited の event が届く順序を、時間の見積もりなしで作る（#961）。
+	// dlv 1.27.2 は、stopOnEntry のとき、stopped の event を configurationDone の応答より先に送る（service/dap/server.go の onConfigurationDoneRequest）。
+	HoldLaunch bool `json:"holdLaunch"`
 }
 
 type message struct {
@@ -428,6 +432,9 @@ func (a *adapter) handle(m *message) {
 	if slices.Contains(a.opts.Ignore, m.Command) {
 		return
 	}
+	if a.opts.HoldLaunch && (m.Command == "continue" || m.Command == "disconnect") {
+		a.respondLaunch()
+	}
 	switch m.Command {
 	case "initialize":
 		var args struct {
@@ -551,8 +558,8 @@ func (a *adapter) handle(m *message) {
 		a.respond(m, map[string]any{"breakpoints": res})
 	case "configurationDone":
 		a.respond(m, nil)
-		if a.launchSeq != 0 {
-			a.respond(&message{Seq: a.launchSeq, Command: "launch"}, nil)
+		if !a.opts.HoldLaunch {
+			a.respondLaunch()
 		}
 		a.output("stdout", "hello from debuggee\n")
 		a.output("telemetry", "telemetry must not be shown\n")
@@ -876,6 +883,15 @@ func (a *adapter) handle(m *message) {
 	default:
 		a.respondError(m, "unknown command "+m.Command)
 	}
+}
+
+// respondLaunch は、まだ応答していない launch か attach があれば、成功を返す。
+func (a *adapter) respondLaunch() {
+	if a.launchSeq == 0 {
+		return
+	}
+	a.respond(&message{Seq: a.launchSeq, Command: "launch"}, nil)
+	a.launchSeq = 0
 }
 
 // requestChild は、逆向きの request の startDebugging を送る。ChildListen なら、子のセッションのために待ち受け、

@@ -662,6 +662,54 @@ func TestDebugSession(t *testing.T) {
 	}
 }
 
+// nextMessages は、次に届く message/show を len(want) 件読み、届いた順に want の文字列を含むことを確かめる。
+// waitMessage と違い、途中の知らせを読み捨てないので、知らせの順序と、余分な知らせが無いことを確かめられる。
+func (h *host) nextMessages(want ...string) {
+	h.t.Helper()
+	deadline := time.After(testTimeout)
+	var seen []string
+	for i, w := range want {
+		select {
+		case m := <-h.msgs:
+			seen = append(seen, m.Text)
+			if !strings.Contains(m.Text, w) {
+				h.t.Fatalf("message/show %d = %q, want %q; seen = %q", i, m.Text, w, seen)
+			}
+		case <-deadline:
+			h.t.Fatalf("message/show %d %q did not arrive; seen = %q", i, w, seen)
+		}
+	}
+}
+
+// TestStartNoticeOrder は、stopped か exited の event が launch の応答より先に届いても、「デバッグを開始した」を、
+// 停止と終了の知らせより先に 1 回だけ出すことを確かめる（#961）。後に出すと、メッセージの行の停止の知らせを上書きする。
+// 偽のアダプターは、continue か disconnect を受けるまで launch に応答しない（holdLaunch）ので、順序は時間によらない。
+func TestStartNoticeOrder(t *testing.T) {
+	t.Run("stopped", func(t *testing.T) {
+		h := newHost(t, fakeSettings(t, nil, map[string]any{"holdLaunch": true}))
+		h.open(1, srcPath, srcText)
+		h.mustExec(cmdToggleBreakpoint, 2)
+		h.mustExec(cmdStart, 0)
+		h.nextMessages("デバッグを開始した", "停止した（breakpoint）")
+		h.mustExec(cmdContinue, 0)
+		h.nextMessages("デバッグ対象が終了した（終了コード 0）", "デバッグを終了した（終了コード 0）")
+	})
+	t.Run("exited", func(t *testing.T) {
+		h := newHost(t, fakeSettings(t, nil, map[string]any{"holdLaunch": true}))
+		h.open(1, srcPath, srcText)
+		h.mustExec(cmdStart, 0)
+		h.nextMessages("デバッグを開始した", "デバッグ対象が終了した（終了コード 0）", "デバッグを終了した（終了コード 0）")
+	})
+	// 子のセッションの停止が、親の launch の応答より先に届く。親の開始の知らせを先に出す。
+	t.Run("child", func(t *testing.T) {
+		h := sessionHost(t, fakeDef(transportStdio), map[string]any{"fake": map[string]any{"startDebugging": true, "holdLaunch": true}})
+		h.mustExec(cmdStart, 0)
+		h.nextMessages("デバッグを開始した（parent、launch）", "停止した（breakpoint、child）")
+		h.stopAndWait()
+		h.nextMessages("デバッグを終了した")
+	})
+}
+
 // TestBreakpointVerification は、setBreakpoints の応答の verified と実際の行で印を付け直すことを確かめる。
 //
 // req: FR-31
