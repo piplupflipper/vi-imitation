@@ -16,7 +16,7 @@ import (
 // 起動し直しが済んだことと、稼働中になる前に異常で終わったことは、ByRestart が真の状態の変化（exthost.StateChange）で届き、
 // コマンドを実行した client に知らせる（stateChange）。
 //
-// 起動し直しの途中かどうかは、実行した client の記録（Editor.extRestarts）の有無で決める。
+// 起動し直しの途中かどうかは、実行した client の記録（Editor.extManage の restarts）の有無で決める。
 // 途中の :ext sync は、前の宣言ファイルで新しい実行ファイルを起動しうるので断り（restartingError）、
 // :ext sync の実行中の :ext restart も、入れ替えの途中の実行ファイルを起動しうるので断る。
 
@@ -39,19 +39,19 @@ func (e *Editor) restartExtension(args []string) error {
 	switch {
 	case !slices.Contains(e.extensionIDs(), id):
 		return fmt.Errorf("E475: 無効な引数です: %s（この ID の拡張機能はありません）", id)
-	case e.extSync != nil:
+	case e.extManage.sync != nil:
 		return errExtSyncRunning
-	case e.extOutdated[id]:
+	case e.extManage.outdated[id]:
 		return fmt.Errorf("拡張機能 %s は、:ext sync の結果を反映するために、本体の起動し直しが要ります", id)
 	}
 	if err := e.host.Restart(id); err != nil {
 		return fmt.Errorf("拡張機能 %s を起動し直せません: %w", id, err)
 	}
-	if e.extRestarts == nil {
-		e.extRestarts = map[string]*clientView{}
+	if e.extManage.restarts == nil {
+		e.extManage.restarts = map[string]*clientView{}
 	}
 	// 状態の変化はイベントで届くので、Restart の後に記録しても、変化の処理より先になる。
-	e.extRestarts[id] = e.view
+	e.extManage.restarts[id] = e.view
 	e.message = infoMessage(fmt.Sprintf("拡張機能 %s を起動し直しています", id))
 	return nil
 }
@@ -60,10 +60,10 @@ func (e *Editor) restartExtension(args []string) error {
 //
 // req: FR-505
 func (e *Editor) restartingError() error {
-	if len(e.extRestarts) == 0 {
+	if len(e.extManage.restarts) == 0 {
 		return nil
 	}
-	return fmt.Errorf("拡張機能 %s を起動し直しています。終わってから実行してください", slices.Min(slices.Collect(maps.Keys(e.extRestarts))))
+	return fmt.Errorf("拡張機能 %s を起動し直しています。終わってから実行してください", slices.Min(slices.Collect(maps.Keys(e.extManage.restarts))))
 }
 
 // extensionIDs は、本体が使っている拡張機能の ID を、名前の順に返す。
@@ -85,7 +85,7 @@ func (e *Editor) extensionIDs() []string {
 //
 // req: FR-505
 func (e *Editor) takeRestart(ev *exthost.StateChange) *clientView {
-	c := e.extRestarts[ev.Extension]
+	c := e.extManage.restarts[ev.Extension]
 	switch ev.State {
 	case exthost.StateRunning, exthost.StateRestartWait:
 		if !ev.ByRestart {
@@ -99,7 +99,7 @@ func (e *Editor) takeRestart(ev *exthost.StateChange) *clientView {
 	case exthost.StateStarting, exthost.StateStopping:
 		return e.op
 	}
-	delete(e.extRestarts, ev.Extension)
+	delete(e.extManage.restarts, ev.Extension)
 	if c == nil || c.detached {
 		return e.op
 	}
@@ -111,7 +111,7 @@ func (e *Editor) takeRestart(ev *exthost.StateChange) *clientView {
 // req: FR-505
 func (e *Editor) disabledText(id string) string {
 	how := fmt.Sprintf(":ext restart %s で起動し直せます", id)
-	if e.extOutdated[id] {
+	if e.extManage.outdated[id] {
 		how = "本体の起動し直しが要ります"
 	}
 	return fmt.Sprintf("拡張機能 %s は失敗が続いたので無効にしました（%s）", id, how)
@@ -120,8 +120,8 @@ func (e *Editor) disabledText(id string) string {
 // markOutdated は、:ext sync の結果を反映するために本体の起動し直しが要る拡張機能として、id を記録する。
 // 本体は宣言ファイルを読み直さないので、記録は server が終わるまで残す。
 func (e *Editor) markOutdated(id string) {
-	if e.extOutdated == nil {
-		e.extOutdated = map[string]bool{}
+	if e.extManage.outdated == nil {
+		e.extManage.outdated = map[string]bool{}
 	}
-	e.extOutdated[id] = true
+	e.extManage.outdated[id] = true
 }

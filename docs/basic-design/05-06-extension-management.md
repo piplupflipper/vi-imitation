@@ -355,7 +355,7 @@ ID で直接呼ぶ操作は、`Host.Send` が停止中と再起動待ちで断�
 
 止めるための停止中への変化、稼働中になった後の異常終了、自動の再起動、`Disable` と `Reload` による変化では、偽である。
 
-イベントループは、`:ext restart` を実行した client を、拡張機能の ID ごとに記録する（`Editor.extRestarts`）。
+イベントループは、`:ext restart` を実行した client を、拡張機能の ID ごとに記録する（`Editor.extManage` の `restarts`）。
 この記録は、次のどれかの変化を受け取ったときに消す（`Editor.takeRestart`）。
 
 - `ByRestart` が真の、稼働中か再起動待ちへの変化。完了か失敗の知らせを、記録した client に出してから消去
