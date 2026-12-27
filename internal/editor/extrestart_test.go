@@ -133,6 +133,9 @@ func TestExtRestartRunning(t *testing.T) {
 	h, g := startGated(t, Config{Host: slowStop}, "abc\n")
 	h.keys(":fake.popup list<CR>")
 	h.eventually("ポップアップ", func() bool { return h.e.float != nil })
+	var view uint64
+	h.e.do(func() { view = h.e.float.id })
+	h.waitPopupOpened(view) // 後から届くと、下で待つ restartingFake を上書きする
 	h.e.do(func() {
 		// カーソルはポップアップの中なので、a.txt のバッファ（最初のもの）を指して置く。
 		a := h.e.bufs[0]
