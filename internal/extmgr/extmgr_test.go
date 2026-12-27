@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -70,6 +71,21 @@ func (r *repo) git(args ...string) string {
 		r.t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// writeScript は、テストが実行するスクリプト body を path に書く。書いた直後に起動しても、text file busy（ETXTBSY）で失敗しない。
+//
+// 書き込み用に開いている間に、並行に動くほかのテストが子プロセスを起動すると、その子は exec で閉じるまで、書き込み用の記述子の複製を持つ。
+// 複製が残っている間は、こちらが閉じた後でも、スクリプトの起動が ETXTBSY で失敗する（golang/go#22315、#1007）。
+// syscall.ForkLock を読み取りでロックし、開いてから閉じるまでの間、このプロセスに子プロセスを起動させない。
+func writeScript(t *testing.T, path, body string) {
+	t.Helper()
+	syscall.ForkLock.RLock()
+	err := os.WriteFile(path, []byte(body), 0o700) //nolint:gosec // G306: テストが実行するスクリプト
+	syscall.ForkLock.RUnlock()
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // commit は、files を書いてコミットし、コミットのハッシュを返す。
