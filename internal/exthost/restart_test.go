@@ -281,15 +281,22 @@ func TestRestartAfterDelayElapsed(t *testing.T) {
 	hs.startTracked()
 	e := hs.h.exts["x"]
 	for range 100 {
-		hs.crash("x")
 		from := hs.mark()
 		hs.h.mu.Lock()
+		changed := e.changed
+		hs.h.mu.Unlock()
+		hs.crash("x")
+		// crash は接続が閉じると戻る。supervise が再起動待ちへ移すのは、プロセスの後始末の後なので、それまでは稼働中のままである。
+		select {
+		case <-changed:
+		case <-time.After(waitTimeout):
+			t.Fatalf("state = %s after the crash, want restart-wait", hs.state("x"))
+		}
+		hs.h.mu.Lock()
 		if e.state != StateRestartWait {
-			// 異常をまだ処理していないか、もう起動した。稼働中になるのを待ってやり直す。
+			// ロックを取る前に待ち時間が過ぎ、自動で起動し直した。稼働中になるのを待ってやり直す。
 			hs.h.mu.Unlock()
-			for hs.state("x") != StateRunning {
-				time.Sleep(time.Millisecond)
-			}
+			hs.waitChanges(from, "x", "restart-wait", "starting", "running")
 			continue
 		}
 		// ロックを持ったまま待ち時間を過ぎさせ、supervise がロックを待っているところへ指示を出す。
@@ -297,21 +304,12 @@ func TestRestartAfterDelayElapsed(t *testing.T) {
 		starts := len(tr.pids(t))
 		hs.h.restartLocked(e)
 		hs.h.mu.Unlock()
-		deadline := time.Now().Add(waitTimeout)
-		for time.Now().Before(deadline) && hs.state("x") != StateRunning {
-			time.Sleep(time.Millisecond)
-		}
-		hs.waitEvent("the restarted extension to run", func(ev Event) bool {
-			sc, ok := ev.(*StateChange)
-			return ok && sc.State == StateRunning && sc.ByRestart
-		})
-		if got := hs.changesSince(from, "x"); slices.Contains(got, "starting") {
-			t.Errorf("state changes = %v; an automatic restart started before the user's restart", got)
-		}
+		// 自動の再起動が先に起動していれば、再起動待ちの次が、+ の付かない starting になる。
+		hs.waitChanges(from, "x", "restart-wait", "not-started+", "starting+", "running+")
 		tr.checkProcesses(t, starts+1, 1)
 		return
 	}
-	t.Fatal("could not observe the restart wait")
+	t.Fatal("the restart delay always elapsed before the test took the lock")
 }
 
 // 起動し直したプロセスが稼働中になる前に異常で終わったら、その再起動待ちだけを起動し直しによる変化とし、後は自動の再起動に任せる。
