@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/ext/listtext"
 )
 
 // TestReferencesFinder は、参照の一覧が、候補が 2 つ以上ならファインダーで開き（10 件を超えても全部を項目にする）、
@@ -212,7 +213,7 @@ func TestMatchLabel(t *testing.T) {
 		{"a.go:1:2: foo", "foo bar", false, nil},
 		{"日本.go:3:1: x", "本x", true, [][2]int{{3, 6}, {15, 16}}},
 	} {
-		spans, ok := matchLabel(tc.label, parseQuery(tc.query))
+		spans, ok := matchLabel(tc.label, listtext.ParseQuery(tc.query))
 		if ok != tc.ok {
 			t.Errorf("%q %q: ok = %v", tc.label, tc.query, ok)
 			continue

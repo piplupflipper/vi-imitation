@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/ext/listtext"
 	"github.com/piplupflipper/vi-imitation/ext/server"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
@@ -119,7 +120,7 @@ func (x *extension) openHistory(ctx context.Context, path string) bool {
 //
 // req: FR-442
 func (p *historyPicker) component(query string) ext.ViewComponent {
-	terms := parseQuery(query)
+	terms := listtext.ParseQuery(query)
 	var items []ext.ViewItem
 	matched := 0
 	for i, label := range p.labels {

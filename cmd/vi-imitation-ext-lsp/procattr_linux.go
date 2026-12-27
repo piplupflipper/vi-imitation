@@ -4,9 +4,9 @@ package main
 
 import (
 	"os/exec"
-	"runtime"
-	"sync"
 	"syscall"
+
+	"github.com/piplupflipper/vi-imitation/ext/childproc"
 )
 
 // 子プロセスの起動の属性は、子プロセスが孫プロセスを自分で後始末するかで分ける（PR #281 のレビュー）。
@@ -16,7 +16,7 @@ import (
 //     別のプロセスグループにし、Pdeathsig を SIGINT にする（startMise）。DAP の拡張機能が dlv に SIGTERM を受け取らせるのと同じ考え方である
 //
 // Pdeathsig は、子プロセスを起動したスレッドが終わったときにも送られる（golang/go#27505）。
-// このため、起動は、ロックしたまま終わらない 1 つのスレッド（onSpawnThread）の上で行う。
+// このため、起動は、ロックしたまま終わらない 1 つのスレッド（ext/childproc の OnSpawnThread）の上で行う。
 
 // startProcess は、言語サーバーの子プロセスを起動する。
 //
@@ -31,7 +31,7 @@ import (
 // 別のグループにすると、Pdeathsig の届く言語サーバーだけが終わり、孫プロセスが孤児で残る。
 func startProcess(cmd *exec.Cmd) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
-	return onSpawnThread(cmd.Start)
+	return childproc.OnSpawnThread(cmd.Start)
 }
 
 // startMise は、mise where と mise install の子プロセスを起動する。
@@ -43,7 +43,7 @@ func startProcess(cmd *exec.Cmd) error {
 // 拡張機能が止めるときも、interruptMise で SIGINT を送る。
 func startMise(cmd *exec.Cmd) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGINT}
-	return onSpawnThread(cmd.Start)
+	return childproc.OnSpawnThread(cmd.Start)
 }
 
 // interruptMise は、startMise で起動した mise のプロセスグループへ SIGINT を送る。
@@ -61,26 +61,4 @@ func signalGroup(cmd *exec.Cmd, sig syscall.Signal) {
 	if err := syscall.Kill(-cmd.Process.Pid, sig); err != nil {
 		_ = cmd.Process.Signal(sig)
 	}
-}
-
-var (
-	spawnOnce sync.Once
-	spawnReqs chan func()
-)
-
-// onSpawnThread は、f を、起動のためのスレッドの上で呼び、戻り値を返す。
-func onSpawnThread(f func() error) error {
-	spawnOnce.Do(func() {
-		spawnReqs = make(chan func())
-		go func() {
-			// このスレッドは、拡張機能が終わるまで終わらせない（UnlockOSThread しない）。
-			runtime.LockOSThread()
-			for req := range spawnReqs {
-				req()
-			}
-		}()
-	})
-	done := make(chan error, 1)
-	spawnReqs <- func() { done <- f() }
-	return <-done
 }

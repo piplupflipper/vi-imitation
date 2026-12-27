@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/ext/listtext"
 	"github.com/piplupflipper/vi-imitation/ext/server"
 )
 
@@ -47,7 +48,7 @@ func (x *extension) openList(res listResult) bool {
 		if i < len(res.labels) {
 			label = res.labels[i]
 		}
-		p.labels[i] = cleanLabel(label)
+		p.labels[i] = listtext.CleanLabel(label)
 	}
 	_, err := x.srv.OpenPopupThen(x.ctx, ext.PopupOpenParams{Placement: ext.PopupCenter, Component: p.component("")}, func(id ext.ViewID) {
 		// ループの上で、この ID の知らせ（onView）より先に呼ばれる。
@@ -101,7 +102,7 @@ func (p *listPicker) send(query string, seq uint64) {
 //
 // req: FR-418
 func (p *listPicker) component(query string) ext.ViewComponent {
-	terms := parseQuery(query)
+	terms := listtext.ParseQuery(query)
 	var items []ext.ViewItem
 	matched := 0
 	for i, label := range p.labels {
@@ -187,53 +188,12 @@ func shortPath(path string) string {
 	return "…/" + strings.Join(parts[len(parts)-2:], "/")
 }
 
-// cleanLabel は、項目の表示の文字列から、部品に入れられない改行を除き（\r と \n を空白にする）、不正な UTF-8 を置き換える。
-func cleanLabel(s string) string {
-	if !utf8.ValidString(s) {
-		s = strings.ToValidUTF8(s, "�")
-	}
-	return strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\r' {
-			return ' '
-		}
-		return r
-	}, s)
-}
-
-// term は、入力の 1 つの語である。
-type term struct {
-	runes []rune
-	// exact は、大文字と小文字を区別することを表す（語に大文字がある）。
-	exact bool
-}
-
-// parseQuery は、入力 q を空白で区切った語の列にする（ファジーファインダーの拡張機能の parseQuery と同じ）。空白だけなら空である。
-func parseQuery(q string) []term {
-	var out []term
-	for _, f := range strings.Fields(q) {
-		t := term{runes: []rune(f)}
-		for _, r := range t.runes {
-			if unicode.IsUpper(r) {
-				t.exact = true
-				break
-			}
-		}
-		if !t.exact {
-			for i, r := range t.runes {
-				t.runes[i] = unicode.ToLower(r)
-			}
-		}
-		out = append(out, t)
-	}
-	return out
-}
-
 // matchLabel は、項目の表示 label が語の列 terms のすべてに一致するかを返し、一致したら一致した文字の範囲（label の中のバイトの位置）を返す。
 // 語は、語の文字が label の中に順に（間に他の文字を挟んでよい）現れれば一致する。大文字の無い語は大文字と小文字を区別しない（smart case）。
 // 語ごとに、label の先頭から最初に現れる文字を一致とする（git の拡張機能の差分の一覧と同じ）。
 //
 // req: FR-418
-func matchLabel(label string, terms []term) ([]ext.ViewSpan, bool) {
+func matchLabel(label string, terms []listtext.Term) ([]ext.ViewSpan, bool) {
 	if len(terms) == 0 {
 		return nil, true
 	}
@@ -241,22 +201,22 @@ func matchLabel(label string, terms []term) ([]ext.ViewSpan, bool) {
 	for _, t := range terms {
 		k := 0
 		for i, r := range label {
-			if k == len(t.runes) {
+			if k == len(t.Runes) {
 				break
 			}
-			// label は cleanLabel で正しい UTF-8 にしてあるので、RuneLen は文字のバイトの長さである。
+			// label は listtext.CleanLabel で正しい UTF-8 にしてあるので、RuneLen は文字のバイトの長さである。
 			size := utf8.RuneLen(r)
-			if !t.exact {
+			if !t.Exact {
 				r = unicode.ToLower(r)
 			}
-			if r == t.runes[k] {
+			if r == t.Runes[k] {
 				for j := range size {
 					hit[i+j] = true
 				}
 				k++
 			}
 		}
-		if k < len(t.runes) {
+		if k < len(t.Runes) {
 			return nil, false
 		}
 	}

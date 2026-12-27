@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/ext/listtext"
 	"github.com/piplupflipper/vi-imitation/ext/server"
 )
 
@@ -179,7 +180,8 @@ func (x *extension) openChanges(ctx context.Context, dir, spec string) bool {
 	}
 	p := &changesPicker{x: x, cmp: cmp, changes: changes}
 	for _, c := range changes {
-		p.labels = append(p.labels, cleanLabel(c.label()))
+		// git はパスのバイトをそのまま出すので、改行も不正な UTF-8 も起こりうる。置き換えでバイトの長さが変わっても、ID は添字なので選べる。
+		p.labels = append(p.labels, listtext.CleanLabel(c.label()))
 	}
 	return x.showPicker(ctx, p, "差分の一覧")
 }
@@ -269,7 +271,7 @@ func (p *openPicker) send(in inputState) {
 //
 // req: FR-250
 func (p *changesPicker) component(query string) ext.ViewComponent {
-	terms := parseQuery(query)
+	terms := listtext.ParseQuery(query)
 	var items []ext.ViewItem
 	matched := 0
 	for i, label := range p.labels {
@@ -430,55 +432,13 @@ func (x *extension) disposeLastBase(ctx context.Context) {
 	x.lastBase, x.lastFile = 0, ""
 }
 
-// cleanLabel は、一覧の表示の文字列から、部品に入れられない改行を除き（\r と \n を空白にする）、不正な UTF-8 を置き換える。
-// git はパスのバイトをそのまま出すので、どちらも起こりうる。置き換えた後もバイトの長さは変わりうるが、ID は添字なので選べる。
-func cleanLabel(s string) string {
-	if !utf8.ValidString(s) {
-		s = strings.ToValidUTF8(s, "�")
-	}
-	return strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\r' {
-			return ' '
-		}
-		return r
-	}, s)
-}
-
-// term は、入力の 1 つの語である。
-type term struct {
-	runes []rune
-	// exact は、大文字と小文字を区別することを表す（語に大文字がある）。
-	exact bool
-}
-
-// parseQuery は、入力 q を空白で区切った語の列にする（ファジーファインダーの parseQuery と同じ）。空白だけなら空である。
-func parseQuery(q string) []term {
-	var out []term
-	for _, f := range strings.Fields(q) {
-		t := term{runes: []rune(f)}
-		for _, r := range t.runes {
-			if unicode.IsUpper(r) {
-				t.exact = true
-				break
-			}
-		}
-		if !t.exact {
-			for i, r := range t.runes {
-				t.runes[i] = unicode.ToLower(r)
-			}
-		}
-		out = append(out, t)
-	}
-	return out
-}
-
 // matchLabel は、一覧の行 label のパスの部分（先頭の labelPrefix バイトより後）が、語の列 terms のすべてに一致するかを返し、
 // 一致したら一致した文字の範囲（label の中のバイトの位置）を返す。
 // 語は、語の文字がパスの中に順に（間に他の文字を挟んでよい）現れれば一致する。大文字の無い語は大文字と小文字を区別しない（smart case）。
 // ファジーファインダーと違い、点数で並べ替えず、パスの順のままにする（変わったファイルの一覧は、ディレクトリごとに並んで見えるほうが読みやすいため。仮）。
 //
 // req: FR-250
-func matchLabel(label string, terms []term) ([]ext.ViewSpan, bool) {
+func matchLabel(label string, terms []listtext.Term) ([]ext.ViewSpan, bool) {
 	return matchFrom(label, labelPrefix, terms)
 }
 
@@ -486,7 +446,7 @@ func matchLabel(label string, terms []term) ([]ext.ViewSpan, bool) {
 // 更新履歴の一覧（FR-442）は from を 0 にし、行の全体（日付、ハッシュ、作者、件名）を対象にする。
 //
 // req: FR-250, FR-442
-func matchFrom(label string, from int, terms []term) ([]ext.ViewSpan, bool) {
+func matchFrom(label string, from int, terms []listtext.Term) ([]ext.ViewSpan, bool) {
 	if len(terms) == 0 {
 		return nil, true
 	}
@@ -496,21 +456,21 @@ func matchFrom(label string, from int, terms []term) ([]ext.ViewSpan, bool) {
 	for _, t := range terms {
 		k := 0
 		for i, r := range path {
-			if k == len(t.runes) {
+			if k == len(t.Runes) {
 				break
 			}
 			size := utf8.RuneLen(r)
-			if !t.exact {
+			if !t.Exact {
 				r = unicode.ToLower(r)
 			}
-			if r == t.runes[k] {
+			if r == t.Runes[k] {
 				for j := range size {
 					hit[i+j] = true
 				}
 				k++
 			}
 		}
-		if k < len(t.runes) {
+		if k < len(t.Runes) {
 			return nil, false
 		}
 	}

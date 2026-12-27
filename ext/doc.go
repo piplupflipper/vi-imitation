@@ -10,6 +10,8 @@
 //   - 宣言ファイルの型と、読み込んだ後の値の検査（manifest.go。基本設計 5.1）
 //
 // 拡張機能の側で使う補助の関数（メッセージループ、バッファの複製、ハンドラーの登録）は、サブパッケージ ext/server にある。
+// 本体とのやり取りに関わらない補助は、用途ごとのサブパッケージにある（子プロセスの起動の ext/childproc、一覧の文字列の ext/listtext、
+// 設定の変数の展開の ext/expand、プロジェクトの根と実行ファイルの探索の ext/project）。
 //
 // # 位置の数え方
 //
@@ -236,4 +238,6 @@ package ext
 // initialize の応答の apiVersion が 0.53.0 より古い拡張機能は Formatted を返せないので、本体は、その拡張機能に限り、
 // Transaction のある応答を整形したものと数える。ext/server を 0.53.0 に上げる拡張機能は、整形したときに Formatted を true にする。
 // 古い本体は、前者を未知の項目として警告にし、後者を読まずに捨てる。拡張機能は、版を比べずに書いてよい。
-const APIVersion = "0.53.0"
+// 0.54.0 で、拡張機能の側で使う補助のパッケージ ext/childproc（OnSpawnThread）と ext/listtext（CleanLabel、ParseQuery、Term）を足した（#977）。
+// メッセージと宣言ファイルの形は変えておらず、本体の振る舞いも変わらない。どちらも拡張機能の中だけで動くので、版を比べずに使ってよい。
+const APIVersion = "0.54.0"

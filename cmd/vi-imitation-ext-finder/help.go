@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/ext/listtext"
 	"github.com/piplupflipper/vi-imitation/ext/server"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
@@ -58,7 +59,7 @@ func helpPartNote(ms []ext.HelpWordMatch) string {
 	}
 	var parts []string
 	for _, m := range ms {
-		if p := "「" + cleanLabel(m.Part) + "」"; !slices.Contains(parts, p) {
+		if p := "「" + listtext.CleanLabel(m.Part) + "」"; !slices.Contains(parts, p) {
 			parts = append(parts, p)
 		}
 	}
@@ -90,7 +91,7 @@ func helpLabel(w ext.ListHelpWord, matched []ext.HelpWordSpan) (string, []ext.Vi
 	var spans []ext.ViewSpan
 	at := map[int]int{}
 	for _, f := range order {
-		text := cleanLabel(fields[f])
+		text := listtext.CleanLabel(fields[f])
 		if text == "" {
 			continue
 		}
