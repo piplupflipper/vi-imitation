@@ -118,6 +118,154 @@ func TestFindCommandGitRootAndVirtualEnv(t *testing.T) {
 	}
 }
 
+// 他の利用者が書けるディレクトリ（/tmp のような 1777）と、それより上の依存は、整形に使わず、VIRTUAL_ENV と PATH へ進む（#986）。
+// その下の、そうでないディレクトリ（/tmp/proj）の依存は使う。
+//
+// req: FR-175
+func TestFindCommandWorldWritable(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PATH", filepath.Join(root, "bin")+":/usr/bin:/bin")
+	t.Setenv("VIRTUAL_ENV", "")
+	chmod := func(rel string, mode os.FileMode) {
+		t.Helper()
+		if err := os.Chmod(filepath.Join(root, rel), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeScript(t, root, "outer/node_modules/.bin/above", "echo planted")
+	writeScript(t, root, "outer/shared/node_modules/.bin/planted", "echo planted")
+	writeScript(t, root, "outer/shared/.venv/bin/planted", "echo planted")
+	writeScript(t, root, "outer/shared/.venv/bin/both", "echo planted")
+	writeScript(t, root, "outer/shared/mine/a.py", "")
+	projVenv := writeScript(t, root, "outer/shared/proj/.venv/bin/both", "cat")
+	projNode := writeScript(t, root, "outer/shared/proj/node_modules/.bin/node", "cat")
+	writeScript(t, root, "outer/shared/proj/src/a.py", "")
+	// Git の作業ツリーの中にある、他の利用者が書けるディレクトリ。
+	writeScript(t, root, "repo/.git/HEAD", "")
+	writeScript(t, root, "repo/node_modules/.bin/planted", "echo planted")
+	writeScript(t, root, "repo/open/sub/a.py", "")
+	if err := os.Symlink(filepath.Join(root, "outer/shared"), filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	chmod("outer/shared", 0o777|os.ModeSticky)
+	chmod("repo/open", 0o777)
+	// グループだけが書けるディレクトリでは止めない。
+	chmod("outer/shared/proj", 0o775)
+
+	// not/yet は、まだ無いディレクトリである。
+	for _, dir := range []string{"outer/shared", "outer/shared/mine", "outer/shared/not/yet", "link", "repo/open", "repo/open/sub"} {
+		for _, command := range []string{"planted", "above"} {
+			if got, err := findCommand(command, filepath.Join(root, dir), defaultLocalBinDirs); !errors.Is(err, errNotFound) {
+				t.Errorf("%s からの %s = %q, %v; want errNotFound", dir, command, got, err)
+			}
+		}
+	}
+	for _, dir := range []string{"outer/shared/proj", "outer/shared/proj/src", "outer/shared/proj/not/yet"} {
+		if got, err := findCommand("both", filepath.Join(root, dir), defaultLocalBinDirs); err != nil || got != projVenv {
+			t.Errorf("%s からの both = %q, %v; want %q", dir, got, err, projVenv)
+		}
+		if got, err := findCommand("node", filepath.Join(root, dir), defaultLocalBinDirs); err != nil || got != projNode {
+			t.Errorf("%s からの node = %q, %v; want %q", dir, got, err, projNode)
+		}
+	}
+
+	// 止めた後は、PATH、有効にした仮想環境のものを使う。
+	cfg, err := parseSettings(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "outer/shared/a.py")
+	writeScript(t, root, "bin/planted", "echo path")
+	run := func(want string) {
+		t.Helper()
+		out, err := runFormatter(context.Background(), cfg, formatterConfig{Name: "planted", Command: "planted"}, path, "x\n")
+		if err != nil || out != want {
+			t.Errorf("runFormatter = %q, %v; want %q", out, err, want)
+		}
+	}
+	run("path\n")
+	writeScript(t, root, "env/bin/planted", "echo venv")
+	t.Setenv("VIRTUAL_ENV", filepath.Join(root, "env"))
+	run("venv\n")
+}
+
+// 整形ツールが見つからないときの知らせは、他の利用者が書けるディレクトリで探索を止めたときだけ、そのディレクトリを入れる（#986）。
+// ファイルのディレクトリで止めたときは、依存をどこも探していないので、探した場所に localBinDirs を並べない。
+// 途中で止めずに見つからなかったときは、止めたことを書かない。
+// command がパスなら、調べたのはそのパスだけなので、探した場所も、止めたことも書かない。
+//
+// req: FR-175
+func TestNotFoundMessage(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PATH", filepath.Join(root, "bin"))
+	t.Setenv("VIRTUAL_ENV", "")
+	shared := filepath.Join(root, "shared")
+	writeScript(t, root, "shared/node_modules/.bin/x", "cat")
+	writeScript(t, root, "shared/mine/a.py", "")
+	writeScript(t, root, "shared/repo/.git/HEAD", "")
+	if err := os.Chmod(shared, 0o777|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", root)
+	noExec := writeScript(t, root, "opt/noexec", "cat")
+	if err := os.Chmod(noExec, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nosuch := filepath.Join(root, "opt/nosuch")
+	const (
+		head = "整形ツール x が見つからない（"
+		all  = "node_modules/.bin、.venv/bin、PATH を探した）"
+		path = "PATH を探した）"
+	)
+	stopped := "探索を止めた場所: " + shared
+	note := stopped + "。他の利用者が書けるので、そこと、それより上の依存は探していない。"
+	for _, tc := range []struct {
+		name, command, path string
+		dirs                []string
+		want                string
+	}{
+		{"ファイルのディレクトリで止めた", "x", "shared/a.py", defaultLocalBinDirs, head + note + path},
+		{"上のディレクトリで止めた", "x", "shared/mine/a.py", defaultLocalBinDirs, head + note + all},
+		{"まだ無いディレクトリから上で止めた", "x", "shared/not/yet/a.py", defaultLocalBinDirs, head + note + all},
+		{"止める前に Git の根に着いた", "x", "shared/repo/a.py", defaultLocalBinDirs, head + all},
+		{"依存を探さない設定", "x", "shared/a.py", []string{}, head + path},
+		{"ファイルの無いバッファ", "x", "", defaultLocalBinDirs, head + path},
+		{"無い絶対パス", nosuch, "shared/repo/a.py", defaultLocalBinDirs, head + nosuch + " が無いか、実行できない）"},
+		{"実行できない絶対パス", noExec, "shared/repo/a.py", defaultLocalBinDirs, head + noExec + " が無いか、実行できない）"},
+		{"無い ~/ のパス", "~/opt/nosuch", "shared/repo/a.py", defaultLocalBinDirs, head + "~/opt/nosuch が無いか、実行できない）"},
+		{"他の利用者が書けるディレクトリのファイルと絶対パス", nosuch, "shared/a.py", defaultLocalBinDirs, head + nosuch + " が無いか、実行できない）"},
+	} {
+		cfg, err := parseSettings(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.localBinDirs = tc.dirs
+		file := tc.path
+		if file != "" {
+			file = filepath.Join(root, file)
+		}
+		_, err = runFormatter(context.Background(), cfg, formatterConfig{Name: "x", Command: tc.command}, file, "a\n")
+		var fe *formatError
+		if !errors.As(err, &fe) || fe.Error() != tc.want {
+			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
+		}
+	}
+
+	// メッセージの行は画面の幅で切れる。幅 80 で、長めの名前（clang-format）でも、止めた場所のパスの始めの 20 桁が残る。
+	msg := notFoundMessage(formatterConfig{Name: "clang-format", Command: "clang-format"}, "", nil, &stoppedError{dir: shared}).Error()
+	before, _, ok := strings.Cut(msg, shared)
+	width := 0
+	for _, r := range before {
+		width++
+		if r > 0x7f { // この文の ASCII でない文字は、どれも 2 桁である
+			width++
+		}
+	}
+	if !ok || width > 60 {
+		t.Errorf("止めた場所が %d 桁目から始まる（%q）, want 60 桁以内", width, msg)
+	}
+}
+
 // existingDir は、無いディレクトリなら在る一番近い上のディレクトリを返す。
 func TestExistingDir(t *testing.T) {
 	root := t.TempDir()
@@ -145,27 +293,27 @@ func TestFindUp(t *testing.T) {
 		{"a/x/y", []string{"c.json", "b.json"}, "a/x/c.json"},
 		{"a", []string{"c.json", "b.json"}, "a/b.json"},
 	} {
-		got, ok := findUp(filepath.Join(root, c.dir), c.rels, exists, nil)
+		got, ok := findUp(filepath.Join(root, c.dir), c.rels, exists, nil, nil)
 		if !ok || got != filepath.Join(root, c.want) {
 			t.Errorf("findUp(%s, %v) = %q, %v; want %s", c.dir, c.rels, got, ok, c.want)
 		}
 	}
-	if got, ok := findUp(filepath.Join(root, "a"), []string{"nosuch.json"}, exists, nil); ok {
+	if got, ok := findUp(filepath.Join(root, "a"), []string{"nosuch.json"}, exists, nil, nil); ok {
 		t.Errorf("findUp = %q, want 見つからない", got)
 	}
 	// a/x で止めると、a の b.json には届かない。止めたディレクトリそのものは調べる。
 	stopX := func(d string) bool { return d == filepath.Join(root, "a", "x") }
-	if got, ok := findUp(filepath.Join(root, "a/x/y"), []string{"c.json"}, exists, stopX); !ok || got != filepath.Join(root, "a/x/c.json") {
+	if got, ok := findUp(filepath.Join(root, "a/x/y"), []string{"c.json"}, exists, nil, stopX); !ok || got != filepath.Join(root, "a/x/c.json") {
 		t.Errorf("止めたディレクトリの c.json = %q, %v", got, ok)
 	}
-	if got, ok := findUp(filepath.Join(root, "a/x/y"), []string{"b.json"}, exists, stopX); !ok || got != filepath.Join(root, "a/x/b.json") {
+	if got, ok := findUp(filepath.Join(root, "a/x/y"), []string{"b.json"}, exists, nil, stopX); !ok || got != filepath.Join(root, "a/x/b.json") {
 		t.Errorf("止めたディレクトリの b.json = %q, %v", got, ok)
 	}
 	writeScript(t, root, "a/top.json", "")
-	if got, ok := findUp(filepath.Join(root, "a/x/y"), []string{"top.json"}, exists, stopX); ok {
+	if got, ok := findUp(filepath.Join(root, "a/x/y"), []string{"top.json"}, exists, nil, stopX); ok {
 		t.Errorf("止めたディレクトリの上の top.json = %q, want 見つからない", got)
 	}
-	if _, ok := findUp(filepath.Join(root, "a/x/y"), []string{"top.json"}, exists, nil); !ok {
+	if _, ok := findUp(filepath.Join(root, "a/x/y"), []string{"top.json"}, exists, nil, nil); !ok {
 		t.Error("止めなければ上の top.json に届く")
 	}
 }
@@ -180,6 +328,8 @@ func TestRunFormatter(t *testing.T) {
 	root := t.TempDir()
 	// スクリプトが使う tr、cat、sleep は、システムの PATH から探す。
 	t.Setenv("PATH", filepath.Join(root, "bin")+":/usr/bin:/bin")
+	// 一時ディレクトリの上の /tmp まで依存の探索がたどって止まり、見つからないときの知らせが変わることの無いよう、Git の根にする。
+	writeScript(t, root, ".git/HEAD", "")
 	writeScript(t, root, "bin/upper", `tr a-z A-Z; echo "$1|$(pwd)" >&2`)
 	writeScript(t, root, "bin/args", `printf '%s\n' "$@"; pwd`)
 	writeScript(t, root, "bin/fail", `printf '\n\033[31merror\033[0m: line 3: unexpected token\nmore\n' >&2; exit 3`)

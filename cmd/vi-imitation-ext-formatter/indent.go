@@ -250,7 +250,7 @@ var biomeFiles = []string{"biome.json", "biome.jsonc", ".biome.json", ".biome.js
 // 2026-11-22 に biome 2.4.15 の format --stdin-file-path=<絶対パス>（この拡張機能の設定の例と同じ渡し方）で、これらを確かめた
 // （PR #352 のレビューの推奨 2 と、再レビューの推奨 2、3、4）。
 func biomeIndent(file, ft string) (indentConfig, []string, error) {
-	path, ok := findUp(filepath.Dir(file), biomeFiles, isFile, nil)
+	path, ok := findUp(filepath.Dir(file), biomeFiles, isFile, nil, nil)
 	if !ok {
 		return indentConfig{}, nil, nil
 	}
@@ -335,7 +335,7 @@ func biomeExtends(path string, doc map[string]json.RawMessage, file, ft string) 
 			}
 			rootDoc = d
 			return true
-		}, nil)
+		}, nil, nil)
 		switch {
 		case rootErr != nil:
 			return biomeLayer{}, nil, rootErr
@@ -617,7 +617,7 @@ func prettierIndent(file string) (indentConfig, []string, error) {
 		}
 		_, has := pkg["prettier"]
 		return has
-	}, nil)
+	}, nil, nil)
 	if !ok || readErr != nil {
 		return indentConfig{}, nil, readErr
 	}
@@ -840,7 +840,7 @@ func ruffIndent(dir string) (indentConfig, []string, error) {
 		}
 		doc = d
 		return has
-	}, nil)
+	}, nil, nil)
 	if !ok || readErr != nil {
 		return indentConfig{}, nil, readErr
 	}
