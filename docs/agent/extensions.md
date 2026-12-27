@@ -11,7 +11,16 @@
 <!-- generated:api-version:end -->
 
 Go で書くときは、Go のモジュール `github.com/piplupflipper/vi-imitation` の公開パッケージ `ext`（メッセージの型）と `ext/server`（メッセージのループ、バッファの複製、ハンドラーの登録。`vi-imitation --docs script` に一覧がある）を使える。
+本体とのやり取りに関わらない処理には、次の公開パッケージを使える。
+使い方は、`go doc github.com/piplupflipper/vi-imitation/ext/childproc` のように、`go doc` で読む。
+
+- `ext/childproc`: 拡張機能が終わったら終わる子プロセス（Linux の `Pdeathsig` を指定したもの）の起動
+- `ext/expand`: 設定の値の中の変数（`${file}` など）の展開
+- `ext/listtext`: 一覧の項目の表示の文字列にある改行と不正な UTF-8 の置き換えと、絞り込みの入力の語への分割
+- `ext/project`: プロジェクトの根、プロジェクトの中の実行ファイル、Python の仮想環境の探索
+
 Go のソースを 1 つ置いて、コンパイルせずに動かすスクリプトの拡張機能もある（`vi-imitation --docs script`）。
+スクリプトの拡張機能は、上の 4 つのパッケージを import できない。
 
 ## 置き場所
 

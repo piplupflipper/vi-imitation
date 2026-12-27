@@ -28,16 +28,30 @@ var (
 // OnSpawnThread は、f を、起動のためのスレッドの上で呼び、戻り値を返す。
 //
 // f には、cmd.SysProcAttr を設定した exec.Cmd の Start を渡す。
+// SysProcAttr の Pdeathsig は、Linux と FreeBSD にしか無いフィールドである。
+// ほかの OS でもビルドするプログラムでは、Pdeathsig を設定するコードを、ビルドの制約を付けたファイルに置く。
 //
-//	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGTERM}
-//	err := childproc.OnSpawnThread(cmd.Start)
+//	//go:build linux
+//
+//	package main
+//
+//	func startChild(cmd *exec.Cmd) error {
+//		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGTERM}
+//		return childproc.OnSpawnThread(cmd.Start)
+//	}
 //
 // 起動のためのスレッドは、最初の呼び出しで 1 つ作り、プログラムが終わるまで終わらせない。
 // f は 1 つずつ呼ぶので、複数の goroutine から同時に呼んでよい。
 // f が戻るまで次の f を呼ばないので、子プロセスの終わりを待つ関数（exec.Cmd の Run と Wait）を渡さない。
 // f の中から OnSpawnThread を呼ぶと、互いに待ち合って戻らない。
 //
-// どの OS でも使えるが、Pdeathsig の無い OS では、Start をそのまま呼ぶのと変わらない。
+// f は、呼び出し側と別の goroutine で動く。
+// f が panic すると、呼び出し側の recover では捕まえられず、プログラムが終わる。
+// f の中で runtime.Goexit を呼ばない（testing.T の FailNow と Fatal も、これを呼ぶ）。
+// 呼ぶと、この呼び出しも、後の OnSpawnThread の呼び出しも戻らない。
+// 起動のためのスレッドがメインスレッドでなければ、そのスレッドも終わり、それまでに起動した子プロセスへ Pdeathsig のシグナルが届く。
+//
+// OnSpawnThread は、どの OS でもビルドできる。Pdeathsig を使わないなら、Start をそのまま呼ぶのと変わらない。
 func OnSpawnThread(f func() error) error {
 	spawnOnce.Do(func() {
 		spawnReqs = make(chan func())
