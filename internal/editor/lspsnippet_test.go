@@ -210,6 +210,8 @@ func TestLSPSnippetRangeWithSpaces(t *testing.T) {
 }
 
 // 解決を待つ間に、範囲の内側か打った文字が書き換わったら、何も入れず、入力位置の移動も始めず、記録からも候補の列を除く。
+// 解決は <Tab> で送るので、書き換えは <CR> の処理より先に入ることもあるが、結果は同じである（順序を固定した場合は
+// TestInsertCompleteChangedBeforeAccept。#992）。
 // 解決が失敗したか期限を過ぎたら、候補だけを入れて知らせる。
 //
 // req: FR-424, FR-425, FR-426, FR-496

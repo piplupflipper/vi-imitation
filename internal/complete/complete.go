@@ -386,6 +386,9 @@ var (
 	startKeys = editcmd.MustParseKeys("<C-@><C-Space>")
 )
 
+// IsAcceptKey は、k が、一覧で選んでいる候補を入れるキー（<C-y>、<CR>）かを返す。
+func IsAcceptKey(k editcmd.Key) bool { return slices.Contains(acceptKeys, k) }
+
 // Action は、Key がキーをどう扱ったかである。
 type Action int
 
