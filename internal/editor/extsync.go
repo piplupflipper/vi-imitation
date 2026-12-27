@@ -69,6 +69,21 @@ type ExtManagerConfig struct {
 	Env     []string
 }
 
+// editorExtManage は、:ext による拡張機能の管理の状態である（Editor.extManage）。本体の全体で 1 つだけ持つ。
+// 読み書きするのはイベントループの goroutine だけである。:ext sync の goroutine は、進み具合と結果を扱う関数を inspect で送り、
+// イベントループに実行させる（startExtSync）。
+// 表は、最初に書き込むときに作る（stopExtension、restartExtension、markOutdated）。
+type editorExtManage struct {
+	// sync は、実行中の :ext sync である。無ければ nil。進み具合と結果は inspect で届く。
+	sync *extSyncJob
+	// stopped は、:ext sync が削除の後に Disable で止めた拡張機能の ID である。無効になった知らせを異常として出さない（stateChange）。
+	stopped map[string]bool
+	// restarts は、:ext restart の起動し直しの途中の拡張機能の ID から、コマンドを実行した client への表である（extrestart.go。FR-505）。
+	restarts map[string]*clientView
+	// outdated は、:ext sync の結果を反映するために本体の起動し直しが要る拡張機能の ID である（markOutdated）。
+	outdated map[string]bool
+}
+
 // extSyncJob は、実行中の :ext sync である。イベントループの goroutine だけが触る。
 type extSyncJob struct {
 	cancel context.CancelFunc
@@ -149,7 +164,7 @@ func (e *Editor) extPaths() (configPath string, dirs []string, err error) {
 // Run が戻ったら取り消す（git と go の子プロセスは extmgr がプロセスグループごと終わらせる）。
 // ほかの :ext sync の実行中と、:ext restart の起動し直しの途中なら、何も取得せずに誤りを返す。
 func (e *Editor) startExtSync(update bool) error {
-	if e.extSync != nil {
+	if e.extManage.sync != nil {
 		return errExtSyncRunning
 	}
 	if err := e.restartingError(); err != nil {
@@ -160,7 +175,7 @@ func (e *Editor) startExtSync(update bool) error {
 		return err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	e.extSync = &extSyncJob{cancel: cancel}
+	e.extManage.sync = &extSyncJob{cancel: cancel}
 	e.message = infoMessage("拡張機能を取得しています（:ext sync）")
 	mc := e.cfg.ExtManager
 	stop := e.stop
@@ -196,7 +211,7 @@ func (e *Editor) startExtSync(update bool) error {
 			Progress: func(ev extmgr.Event) {
 				if text := extSyncProgress(ev); text != "" {
 					post(func() {
-						if e.extSync != nil {
+						if e.extManage.sync != nil {
 							e.message = infoMessage(text)
 						}
 					})
@@ -300,7 +315,7 @@ func (e *Editor) untilRestart(o *extmgr.Outcome, dir string) string {
 //
 // req: FR-102, FR-103, FR-121, FR-122
 func (e *Editor) extSyncFinished(res extSyncResult) {
-	e.extSync = nil
+	e.extManage.sync = nil
 	var report []string
 	for _, ce := range res.configErrs {
 		report = append(report, "設定ファイル: "+ce.Error())
@@ -322,7 +337,7 @@ func (e *Editor) extSyncFinished(res extSyncResult) {
 				e.retireExtension(o.PreviousID)
 			case manifestChanged:
 				e.markOutdated(o.PreviousID)
-			case e.extOutdated[o.PreviousID]:
+			case e.extManage.outdated[o.PreviousID]:
 				// 宣言ファイルは前の :ext sync の後と同じだが、本体が読んだ宣言とは違いうるので、Reload しない（#959）。
 			default:
 				e.stopExtension(o.PreviousID, e.host.Reload)
@@ -333,7 +348,7 @@ func (e *Editor) extSyncFinished(res extSyncResult) {
 			case o.ID != o.PreviousID || manifestChanged:
 				restart = true
 				report = append(report, fmt.Sprintf("%s: 宣言ファイルが変わったので、本体を起動し直すと反映する%s", o.Name, e.untilRestart(&o, dir)))
-			case e.extOutdated[e.usedIn(dir)]:
+			case e.extManage.outdated[e.usedIn(dir)]:
 				restart = true
 				report = append(report, fmt.Sprintf("%s: 更新した。前の :ext sync の結果をまだ反映していないので、本体を起動し直すと反映する", o.Name))
 			}
@@ -408,12 +423,12 @@ func (e *Editor) retireExtension(id string) {
 }
 
 // stopExtension は、拡張機能 id を stop（exthost.Host.Reload か Disable）で止める。誤りはログに記録するだけにする。
-// 止めた ID を extStopped に記録し、無効になった知らせを異常として出さないようにする。
+// 止めた ID を extManage.stopped に記録し、無効になった知らせを異常として出さないようにする。
 func (e *Editor) stopExtension(id string, stop func(string) error) {
-	if e.extStopped == nil {
-		e.extStopped = map[string]bool{}
+	if e.extManage.stopped == nil {
+		e.extManage.stopped = map[string]bool{}
 	}
-	e.extStopped[id] = true
+	e.extManage.stopped[id] = true
 	if err := stop(id); err != nil && !errors.Is(err, exthost.ErrClosed) {
 		e.log.Warn("拡張機能を止められない", "extension", id, "err", err)
 	}

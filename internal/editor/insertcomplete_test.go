@@ -10,6 +10,7 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/ext/server"
+	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
 	"github.com/piplupflipper/vi-imitation/internal/option"
@@ -485,6 +486,69 @@ func TestInsertCompleteRecordScenes(t *testing.T) {
 			t.Errorf("@a の後 = %q", got)
 		}
 	})
+}
+
+// 候補を選んだ後、ほかの編集がカーソルの行を変え、その後の最初のキーが確定のキーなら、解決を待つ間に変わったときと同じく、
+// 改行を入れずに確定をやめて知らせ、記録にも残らない。次の <CR> は改行を入れる（#992）。
+// 選んでいないときと、キーマップの展開の中で自分のキーが行を変えた後の <CR> は、改行を入れる。変わった後に先に別のキーを打ったときは、
+// 選んだ候補が一覧に残らなければ（ここで使う提供者の候補は残らない）、続く <CR> は改行を入れる（FR-423）。
+//
+// req: FR-423, FR-424, FR-426
+func TestInsertCompleteChangedBeforeAccept(t *testing.T) {
+	const aborted = "候補を求めた後に行が変わったので、候補を入れなかった"
+	at := func(line, b int) buffer.Position { return buffer.Position{Line: line, Byte: b} }
+	inside := buffer.Edit{Range: buffer.Range{Start: at(1, 1), End: at(1, 1)}, Text: "QQ"}
+	for _, tt := range []struct {
+		name, typed, menu, sel string
+		edit                   buffer.Edit
+		keys                   string
+		message, text, record  string
+	}{
+		{"<CR>", "fo", "foobar,fooqux", "<Tab>", inside, "<CR>", aborted, "top\nfQQo\nend", "fo"},
+		{"<C-y>", "fo", "foobar,fooqux", "<Tab>", inside, "<C-y>", aborted, "top\nfQQo\nend", "fo"},
+		{"2 回目の <CR>", "fo", "foobar,fooqux", "<Tab>", inside, "<CR><CR>", "", "top\nfQQo\n\nend", "fo\r"},
+		{"解決のできる候補", "my_fun", "my_function", "<Tab>", inside, "<CR>", aborted, "top\nmQQy_fun\nend", "my_fun"},
+		{"スニペットの候補", "sn_aro", "sn_around", "<Tab>", inside, "<CR>", aborted, "top\nsQQn_aro\nend", "sn_aro"},
+		{"打った文字の書き換え", "fo", "foobar,fooqux", "<Tab>", buffer.Edit{Range: buffer.Range{Start: at(1, 1), End: at(1, 2)}, Text: "x"}, "<CR>", aborted, "top\nfx\nend", "fo"},
+		{"行の削除", "fo", "foobar,fooqux", "<Tab>", buffer.Edit{Range: buffer.Range{Start: at(1, 0), End: at(2, 0)}}, "<CR>", aborted, "top\nend", "fo"},
+		{"選んでいない", "fo", "foobar,fooqux", "", inside, "<CR>", "", "top\nfQQo\n\nend", "fo\r"},
+		{"別のキーの後", "fo", "foobar,fooqux", "<Tab>", inside, "z<CR>", "", "top\nfQQoz\n\nend", "foz\r"},
+		{"自分のキーで変えるキーマップ", "fo", "foobar,fooqux", "<Tab>", buffer.Edit{}, "<C-g>", "", "top\nfoz\n\nend", "foz\r"},
+		{"ほかの編集の後のキーマップ", "fo", "foobar,fooqux", "<Tab>", inside, "<C-g>", "", "top\nfQQoz\n\nend", "foz\r"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := startInsertComplete(t, "top\n\nend\n", Config{Keymap: map[string]map[string]string{"insert": {"<C-g>": "z<CR>"}}})
+			h.keys("jqai" + tt.typed)
+			h.waitIMenu(tt.menu)
+			h.keys(tt.sel)
+			h.settleInsert()
+			h.e.do(func() {
+				if tt.edit == (buffer.Edit{}) {
+					return
+				}
+				bs := h.e.cur
+				if _, err := h.e.applyExternal(bs, buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{tt.edit}}); err != nil {
+					t.Error(err)
+				}
+			})
+			h.keys(tt.keys)
+			h.settleInsert()
+			if got := h.message(); got != tt.message {
+				t.Errorf("知らせ = %q, want %q", got, tt.message)
+			}
+			if got := h.text(); got != tt.text {
+				t.Errorf("本文 = %q, want %q", got, tt.text)
+			}
+			if mi := h.imenu(); mi.mode != command.ModeInsert {
+				t.Errorf("モード = %v", mi.mode)
+			}
+			h.keys("<Esc>q")
+			h.settle()
+			if got, want := h.regOf('a').Text, "i"+tt.record+"\x1b"; got != want {
+				t.Errorf("記録 = %q, want %q", got, want)
+			}
+		})
+	}
 }
 
 // 解決を待つ間にほかの編集がファイルの先頭に 1 行足しても、候補と追加の編集は、ずらした位置に入る（FR-424、FR-425）。

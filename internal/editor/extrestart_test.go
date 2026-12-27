@@ -159,8 +159,8 @@ func TestExtRestartRunning(t *testing.T) {
 		if d := h.e.bufs[0].diagnostics["fake"]; len(d) != 0 {
 			t.Errorf("前のプロセスの診断が残っている: %v", d)
 		}
-		if len(h.e.extRestarts) != 0 {
-			t.Errorf("記録が残っている: %v", h.e.extRestarts)
+		if len(h.e.extManage.restarts) != 0 {
+			t.Errorf("記録が残っている: %v", h.e.extManage.restarts)
 		}
 	})
 	h.keys(`\b`)
@@ -255,8 +255,8 @@ func TestExtRestartErrors(t *testing.T) {
 			t.Errorf(":ext %s: 状態 = %v, want 稼働中", args, st)
 		}
 		h.e.do(func() {
-			if len(h.e.extRestarts) != 0 {
-				t.Errorf(":ext %s: 記録 = %v", args, h.e.extRestarts)
+			if len(h.e.extManage.restarts) != 0 {
+				t.Errorf(":ext %s: 記録 = %v", args, h.e.extManage.restarts)
 			}
 		})
 	}
@@ -266,9 +266,9 @@ func TestExtRestartErrors(t *testing.T) {
 	check("foo", "E475: 無効な引数です: foo（:ext sync、:ext update、:ext restart <ID> のどれか）")
 	check("restarts fake", "E475: 無効な引数です: restarts fake（:ext sync、:ext update、:ext restart <ID> のどれか）")
 
-	h.e.do(func() { h.e.extSync = &extSyncJob{cancel: func() {}} })
+	h.e.do(func() { h.e.extManage.sync = &extSyncJob{cancel: func() {}} })
 	check("restart fake", ":ext sync の実行中です")
-	h.e.do(func() { h.e.extSync = nil })
+	h.e.do(func() { h.e.extManage.sync = nil })
 
 	h.e.do(func() { h.e.markOutdated("fake") })
 	check("restart fake", "拡張機能 fake は、:ext sync の結果を反映するために、本体の起動し直しが要ります")
@@ -357,7 +357,7 @@ func TestExtRestartBlocksSync(t *testing.T) {
 				t.Errorf("%sの :ext %s: message = %q, want %q", when, args, msg, want)
 			}
 			h.e.do(func() {
-				if h.e.extSync != nil {
+				if h.e.extManage.sync != nil {
 					t.Errorf("%sの :ext %s が取得を始めた", when, args)
 				}
 			})
@@ -448,7 +448,7 @@ func TestExtRestartReplay(t *testing.T) {
 	if got := h.text(); got != "ABC!" {
 		t.Errorf("未起動からの再生: text = %q, message = %q", got, h.message())
 	}
-	h.eventually("起動", func() bool { return len(h.e.extRestarts) == 0 })
+	h.eventually("起動", func() bool { return len(h.e.extManage.restarts) == 0 })
 
 	g.hold(holdStop)
 	play(":ext restart fake\rA1\x1b")
@@ -542,7 +542,7 @@ func TestExtRestartRecord(t *testing.T) {
 			for _, c := range h.e.clients {
 				h.e.viewOf(c).message = ui.Message{}
 			}
-			h.e.extRestarts = map[string]*clientView{"fake": h.e.findClient(2)}
+			h.e.extManage.restarts = map[string]*clientView{"fake": h.e.findClient(2)}
 			tt.ev.Extension = "fake"
 			h.e.stateChange(&tt.ev)
 			if got := h.clientMessageInLoop(2); got != tt.asked {
@@ -551,10 +551,10 @@ func TestExtRestartRecord(t *testing.T) {
 			if got := h.e.viewOf(h.e.clients[0]).message.Text; got != tt.op {
 				t.Errorf("%s: 操作中の client のメッセージ = %q, want %q", tt.name, got, tt.op)
 			}
-			if _, kept := h.e.extRestarts["fake"]; kept != tt.kept {
+			if _, kept := h.e.extManage.restarts["fake"]; kept != tt.kept {
 				t.Errorf("%s: 記録が残る = %v, want %v", tt.name, kept, tt.kept)
 			}
-			h.e.extRestarts = nil
+			h.e.extManage.restarts = nil
 		})
 	}
 }

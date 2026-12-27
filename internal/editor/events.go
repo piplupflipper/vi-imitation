@@ -200,10 +200,10 @@ func (e *Editor) stateChange(ev *exthost.StateChange) {
 	case exthost.StateRestartWait, exthost.StateDisabled:
 		e.clearExtension(ev.Extension)
 		e.closeExtensionFloats(ev.Extension)
-		if ev.State == exthost.StateDisabled && ev.Err == nil && e.extStopped[ev.Extension] {
+		if ev.State == exthost.StateDisabled && ev.Err == nil && e.extManage.stopped[ev.Extension] {
 			// :ext sync が削除の後に止めた（exthost.Host.Disable）。
 			// 異常ではないので知らせず、:ext sync の結果のメッセージを残す。
-			delete(e.extStopped, ev.Extension)
+			delete(e.extManage.stopped, ev.Extension)
 			break
 		}
 		text := fmt.Sprintf("拡張機能 %s が異常終了しました", ev.Extension)

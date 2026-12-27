@@ -214,17 +214,21 @@ func (h *harness) openFakeList() {
 
 // 続けて打ったキーの register/set は、打った順に書く（PR #433 のレビューの必須 1 の再現。偽の拡張機能はフックから SetRegisterAsync で積む）。
 //
+// 書き込みの終わりは、履歴の件数で待つ。a の中身で待つと、前の回の中身が条件を満たし、今の回の途中の a を読む（#782）。
+//
 // req: FR-315
 func TestRegisterSetOrder(t *testing.T) {
 	h := start(t, Config{Extensions: fakeSpecs(t)})
 	h.openFakeList()
-	const want = "yank:oneyank:closeyank:oneyank:close"
+	const (
+		writes = 4 // 1 回のキーの列が書く件数。a と A への書き込みは、1 件ごとに履歴へ 1 件積む（FR-51）
+		want   = "yank:oneyank:closeyank:oneyank:close"
+	)
 	for i := range 10 {
+		before := h.historyLen()
 		h.keys(`gg"azyj"Azyk"Azyj"Azy`)
-		h.settle()
-		h.eventually(fmt.Sprintf("%d 回目の a", i), func() bool {
-			r, _ := h.e.cur.state.Registers().Get('a')
-			return len(r.Text) == len(want)
+		h.eventually(fmt.Sprintf("%d 回目の書き込み", i), func() bool {
+			return len(h.e.cur.state.Registers().History()) == before+writes
 		})
 		if r := h.regOf('a'); r.Text != want {
 			t.Fatalf("%d 回目: a = %q, want %q", i, r.Text, want)

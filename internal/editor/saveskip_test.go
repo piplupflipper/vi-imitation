@@ -144,7 +144,7 @@ func TestSaveSkippedStates(t *testing.T) {
 			}
 			h.waitState("fmta", exthost.StateRunning)
 			// 起動し直しが済んだ知らせ（takeRestart が記録を消す変化で出る）の後に :w を打つ。
-			h.eventually("済んだ知らせ", func() bool { return len(h.e.extRestarts) == 0 })
+			h.eventually("済んだ知らせ", func() bool { return len(h.e.extManage.restarts) == 0 })
 			h.keys(":w<CR>")
 			h.settle()
 			if got, want := h.message(), writtenText(path, ""); got != want {
@@ -377,7 +377,7 @@ func TestSaveSkippedWhatCounts(t *testing.T) {
 
 			h.keys(":ext restart fmtb<CR>")
 			h.settle()
-			h.eventually("fmtb の起動し直し", func() bool { return len(h.e.extRestarts) == 0 })
+			h.eventually("fmtb の起動し直し", func() bool { return len(h.e.extManage.restarts) == 0 })
 			g.crash()
 			h.waitState("fmta", exthost.StateRestartWait)
 			h.keys(":e b.provft<CR>:w<CR>") // b.provft では、fmtb は整形しなかったと答える
