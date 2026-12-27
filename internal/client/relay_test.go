@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -271,6 +272,90 @@ func TestRunRelayKeyBeforePrompt(t *testing.T) {
 	}
 	if r := waitRelay(t, done); r.err != nil || r.code != 3 {
 		t.Errorf("RunRelay = %d, %v; want 3", r.code, r.err)
+	}
+}
+
+// dispatchStacks は、動いているすべての relay.dispatch の goroutine のスタックを返す。
+func dispatchStacks() []string {
+	buf := make([]byte, 1<<20)
+	var found []string
+	for s := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+		if strings.Contains(s, "client.(*relay).dispatch(") {
+			found = append(found, s)
+		}
+	}
+	return found
+}
+
+// 中のコマンドが、読まない入力（大きな貼り付け）で pty を一杯にしたまま 0 でない終了コードで終わっても、閉じ方を出した後のキーで終わる。
+// 貼り付けの残りがコマンドの終わった後に続けて届いても、残りは捨て、閉じるキーとして受けない。
+// 閉じ方を出した後は、入力を扱う goroutine が次の入力を待ち、pty への書き込みを繰り返さない（#1018）。
+//
+// req: FR-356
+func TestRunRelayKeyAfterUnreadPaste(t *testing.T) {
+	quiet := relayInputQuiet
+	relayInputQuiet = time.Second // 残りを送る間に機械が遅れても、途切れたとみなさない
+	defer func() { relayInputQuiet = quiet }()
+
+	// 1 バイト読めた時点で、中継は貼り付けを書き始めている。貼り付けは pty に溜められる量より大きいので、書き込みは終わらない。
+	sc, master, out, done := startRelay(t, []string{"/bin/sh", "-c", "stty raw -echo; echo ready; head -c 1 >/dev/null; exit 3"})
+	out.WaitForString(t, "ready")
+	// 残りは、中継の中の溜め（relay.input）に入りきらない数に分けて送る。中継が受け取らないと送信は戻らないので、別の goroutine で送る。
+	go func() {
+		err := sc.Send(protocol.RelayInput{Data: []byte(strings.Repeat("p", 1<<20))})
+		for range 1000 {
+			if err != nil {
+				return // 中継が先に終わった。下の確かめが失敗を知らせる
+			}
+			err = sc.Send(protocol.RelayInput{Data: []byte("p")})
+		}
+	}()
+	out.WaitForString(t, "閉じるには何かキーを押してください")
+	select {
+	case r := <-done:
+		t.Fatalf("貼り付けの残りで終わった: %+v", r)
+	case <-time.After(200 * time.Millisecond):
+	}
+	stacks := dispatchStacks()
+	if len(stacks) == 0 {
+		t.Error("入力を扱う goroutine が見つからない")
+	}
+	for _, s := range stacks {
+		if head, _, _ := strings.Cut(s, "\n"); !strings.Contains(head, "[select") {
+			t.Errorf("入力を扱う goroutine が、次の入力を待っていない:\n%s", s)
+		}
+	}
+	if _, err := master.WriteString("x"); err != nil {
+		t.Fatal(err)
+	}
+	if r := waitRelay(t, done); r.err != nil || r.code != 3 {
+		t.Errorf("RunRelay = %d, %v; want 3", r.code, r.err)
+	}
+}
+
+// awaitQuiet は、入力を扱っている途中なら待ち、扱い終わらなくても上限で戻る。入力が届いていなければ待たない。
+func TestRelayAwaitQuiet(t *testing.T) {
+	quiet := relayInputQuiet
+	relayInputQuiet = time.Hour // 戻るのは、待たないときと上限だけにする
+	defer func() { relayInputQuiet = quiet }()
+
+	wait := func(r *relay, limit time.Duration) time.Duration {
+		start := time.Now()
+		done := make(chan relayRun, 1) // waitRelay で待つための型である
+		go func() {
+			r.awaitQuiet(limit)
+			done <- relayRun{}
+		}()
+		waitRelay(t, done)
+		return time.Since(start)
+	}
+	wait(&relay{}, time.Hour)
+	const limit = 50 * time.Millisecond
+	if d := wait(&relay{handling: true}, limit); d < limit {
+		t.Errorf("入力を扱っている途中に %v で戻った, want 上限の %v まで待つ", d, limit)
+	}
+	if d := wait(&relay{handledAt: time.Now()}, limit); d < limit {
+		t.Errorf("入力を扱い終えた直後に %v で戻った, want 上限の %v まで待つ", d, limit)
 	}
 }
 
