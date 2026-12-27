@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/ext/listtext"
 	"github.com/piplupflipper/vi-imitation/ext/server"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
@@ -530,23 +531,10 @@ func (p *picker) add(its ...item) {
 // addLocked は、p.mu を持ったまま候補を足す。
 func (p *picker) addLocked(its []item) {
 	for _, it := range its {
-		it.label = cleanLabel(it.label)
+		it.label = listtext.CleanLabel(it.label)
 		p.items = append(p.items, it)
 		p.labels = append(p.labels, it.label)
 	}
-}
-
-// cleanLabel は、候補の表示の文字列から、部品に入れられない改行を除き（\r と \n を空白にする）、不正な UTF-8 を置き換える。
-func cleanLabel(s string) string {
-	if !utf8.ValidString(s) {
-		s = strings.ToValidUTF8(s, "�")
-	}
-	return strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\r' {
-			return ' '
-		}
-		return r
-	}, s)
 }
 
 // choose は、一覧で選ばれた項目 id を開く。ポップアップを閉じてから開く（開いた先のタブへカーソルを移すため）。
@@ -734,7 +722,7 @@ func grepItem(dir string, m grepMatch) item {
 		spans = append(spans, ext.ViewSpan{Start: len(prefix) + start, End: len(prefix) + end, Style: matchStyle})
 	}
 	label := prefix + text
-	if cl := cleanLabel(label); cl != label {
+	if cl := listtext.CleanLabel(label); cl != label {
 		// 置き換えで長さが変わると範囲がずれるので、色を付けない。
 		label, spans = cl, nil
 	}

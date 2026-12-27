@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/ext/listtext"
 )
 
 // 絞り込みは、空白で区切ったすべての語に、語の文字が順に現れる候補を残し、点数の高い順に並べる。
@@ -58,13 +59,13 @@ func TestFilter(t *testing.T) {
 
 // 一致した文字の範囲はバイトの位置で、続いた文字はまとめる。全角の文字でもずれない。
 func TestMatchSpans(t *testing.T) {
-	_, spans, ok := matchOne("日本語/abc.go", parseQuery("本ab"))
+	_, spans, ok := matchOne("日本語/abc.go", listtext.ParseQuery("本ab"))
 	want := []ext.ViewSpan{{Start: 3, End: 6, Style: matchStyle}, {Start: 10, End: 12, Style: matchStyle}}
 	if !ok || !slices.Equal(spans, want) {
 		t.Errorf("spans = %+v, want %+v", spans, want)
 	}
 	// 前から拾った後に後ろから拾い直して、一致の範囲を縮める（axxab の ab は、先頭の a でなく b の前の a に当たる）。
-	_, spans, _ = matchOne("axxab", parseQuery("ab"))
+	_, spans, _ = matchOne("axxab", listtext.ParseQuery("ab"))
 	if want := []ext.ViewSpan{{Start: 3, End: 5, Style: matchStyle}}; !slices.Equal(spans, want) {
 		t.Errorf("shortest spans = %+v, want %+v", spans, want)
 	}

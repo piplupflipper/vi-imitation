@@ -50,6 +50,7 @@
 | `ext/expand` | 土台（`ext` と同じ層） | 拡張機能の設定の値の中の変数の収集、検査、展開 | 変数の意味（呼び出す側が `expand.Resolver` で指定）、値を利用者に聞く処理 |
 | `ext/project` | 土台（`ext` と同じ層） | ファイルのパスからの、プロジェクトの根、プロジェクトの中の実行ファイル、Python の仮想環境の探索 | 入れ方の案内（mise）、作業ディレクトリの決定、外部のコマンドの起動 |
 | `ext/childproc` | 土台（`ext` と同じ層） | プログラムが終わるまで終わらない 1 つのスレッドの上での、子プロセスの起動 | プロセスグループと `Pdeathsig` のシグナルの決定、子プロセスの停止と回収 |
+| `ext/listtext` | 土台（`ext` と同じ層） | 一覧の項目の表示の文字列からの改行と不正な UTF-8 の除去、絞り込みの入力の語への分割 | 語と項目の一致の判定、点数、並べ替え（一覧を出す拡張機能） |
 | `internal/diff` | 機能 | 2 つのバッファの差分の計算、行の対応の表、`do` と `dp` の編集（基本設計 6.8「diff」） | 表示 |
 | `internal/extmgr` | 機能 | 拡張機能の取得、ビルド、更新、削除と、ロックファイル（基本設計 5.6「拡張機能の管理」） | 拡張機能のプロセスの管理（`internal/exthost`） |
 | `internal/persist` | 機能 | 状態のファイルの形式、読み書き、許可属性、書き換えのロック | 状態のファイルの置き場所の決め方（`internal/config` の `StateDir`）、履歴のバイト列の中身（`internal/buffer` の `MarshalHistory` と `RestoreHistory`）、読み書きの時点（`internal/editor`） |
@@ -116,7 +117,7 @@ import するのは、標準ライブラリだけである。
 表にある名前の変数（`TM_FILENAME` など）と変換は、言語サーバーの本文でも誤り（`snippet.ErrUnsupported`）にする。
 入れるテキストは、字下げに合わせて作る。
 
-`ext/expand`、`ext/project`、`ext/childproc` は、拡張機能の作者に見せる補助なので、`internal` の下でなく `ext` の下に置く。
+`ext/expand`、`ext/project`、`ext/childproc`、`ext/listtext` は、拡張機能の作者に見せる補助なので、`internal` の下でなく `ext` の下に置く。
 どれも標準ライブラリだけを import し、`ext` も import しない。
 本体（server）が使うのは、`ext/childproc` だけである。
 
@@ -132,6 +133,11 @@ import するのは、標準ライブラリだけである。
 `ext/childproc` の関数 `childproc.OnSpawnThread` は、`Pdeathsig`（Linux の、親が終わったときに子へ送るシグナル）を指定した子プロセスの起動に使う（#977）。
 `Pdeathsig` は、子プロセスを起動したスレッドが終わったときにも送られるためである（golang/go#27505）。
 ACP、DAP、ファイラー、整形ツール、LSP の拡張機能と、`git` と `go` を起動する `internal/extmgr` が、このパッケージを使う。
+
+`ext/listtext` は、ファジーファインダー、git、LSP の拡張機能が、一覧の部品に出す文字列を同じ規則で整えるために使う（#977）。
+関数 `listtext.CleanLabel` は、改行を空白にし、不正な UTF-8 を置き換える。
+部品の検査（`ext.ViewComponent` の `Validate`）が、改行を含む `label` を誤りにするためである。
+関数 `listtext.ParseQuery` は、入力を空白で語に分け、大文字のある語だけを、大文字と小文字を区別する語にする。
 
 `internal/tsparser` は、利用者の手元でパーサを取得し、ビルドして読み込む（FR-142、#522、基本設計 6.1「利用者の設定に並べたパーサ」）。
 tree-sitter の拡張機能と、markdown の描画の拡張機能（基本設計 6.13「markdown の描画」）が共有する。

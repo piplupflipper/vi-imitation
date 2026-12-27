@@ -3,11 +3,11 @@ package main
 import (
 	"cmp"
 	"slices"
-	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/ext/listtext"
 )
 
 // 絞り込みの計算（基本設計 6.9。FR-106）。
@@ -37,34 +37,6 @@ const (
 	bonusCamel       = 7
 )
 
-// term は、入力の 1 つの語である。
-type term struct {
-	runes []rune
-	// exact は、大文字と小文字を区別することを表す（語に大文字がある）。
-	exact bool
-}
-
-// parseQuery は、入力 q を語の列にする。空白だけなら空である。
-func parseQuery(q string) []term {
-	var out []term
-	for _, f := range strings.Fields(q) {
-		t := term{runes: []rune(f)}
-		for _, r := range t.runes {
-			if unicode.IsUpper(r) {
-				t.exact = true
-				break
-			}
-		}
-		if !t.exact {
-			for i, r := range t.runes {
-				t.runes[i] = unicode.ToLower(r)
-			}
-		}
-		out = append(out, t)
-	}
-	return out
-}
-
 // result は、一致した候補 1 つである。
 type result struct {
 	// index は、候補の列の中の添字である。
@@ -76,7 +48,7 @@ type result struct {
 
 // matchOne は、候補 s が語の列 terms のすべてに一致するかを調べ、一致したら点数と一致した文字の範囲を返す。
 // terms が空なら、点数 0 で一致したものとする。
-func matchOne(s string, terms []term) (int, []ext.ViewSpan, bool) {
+func matchOne(s string, terms []listtext.Term) (int, []ext.ViewSpan, bool) {
 	if len(terms) == 0 {
 		return 0, nil, true
 	}
@@ -93,7 +65,7 @@ func matchOne(s string, terms []term) (int, []ext.ViewSpan, bool) {
 	var pos []int
 	for _, t := range terms {
 		hay := rs
-		if !t.exact {
+		if !t.Exact {
 			if lower == nil {
 				lower = make([]rune, len(rs))
 				for i, r := range rs {
@@ -102,7 +74,7 @@ func matchOne(s string, terms []term) (int, []ext.ViewSpan, bool) {
 			}
 			hay = lower
 		}
-		p, ok := matchTerm(hay, t.runes)
+		p, ok := matchTerm(hay, t.Runes)
 		if !ok {
 			return 0, nil, false
 		}
@@ -194,7 +166,7 @@ func boundaryBonus(rs []rune, i int) int {
 // 2 つ目の戻り値は、一致した候補の数（limit で切る前）である。
 // q が空白だけなら、すべての候補を元の順に返す。
 func filter(labels []string, q string, limit int) ([]result, int) {
-	terms := parseQuery(q)
+	terms := listtext.ParseQuery(q)
 	var out []result
 	for i, s := range labels {
 		score, spans, ok := matchOne(s, terms)

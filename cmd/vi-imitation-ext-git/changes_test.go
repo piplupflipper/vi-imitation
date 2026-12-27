@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/ext/listtext"
 )
 
 // gitOut は、テストの一時のリポジトリ dir で git を実行し、標準出力の前後の空白を除いて返す。
@@ -376,7 +377,7 @@ func TestMatchLabel(t *testing.T) {
 		{"M  日本語/ファイル.txt", "ファイル", true, [][2]int{{13, 25}}},
 		{"M  a.go", "a b", false, nil},
 	} {
-		spans, ok := matchLabel(c.label, parseQuery(c.query))
+		spans, ok := matchLabel(c.label, listtext.ParseQuery(c.query))
 		if ok != c.ok {
 			t.Errorf("%q %q: ok = %v", c.label, c.query, ok)
 			continue
@@ -424,12 +425,9 @@ func TestPickerComponent(t *testing.T) {
 	}
 }
 
-// 改行と不正な UTF-8 を含むパスも、部品に入れられる表示の文字列にする。
+// 改行を含むパスも、部品に入れられる表示の文字列にする。整えた文字列そのものは、ext/listtext のテストが確かめる。
 func TestCleanLabel(t *testing.T) {
-	if got := cleanLabel("M  a\nb\r\xff.txt"); got != "M  a b �.txt" {
-		t.Errorf("cleanLabel = %q", got)
-	}
-	if err := (&ext.ViewComponent{Kind: ext.ViewFinder, Items: []ext.ViewItem{{ID: "0", Label: cleanLabel("M  a\nb")}}}).Validate(); err != nil {
+	if err := (&ext.ViewComponent{Kind: ext.ViewFinder, Items: []ext.ViewItem{{ID: "0", Label: listtext.CleanLabel("M  a\nb")}}}).Validate(); err != nil {
 		t.Error(err)
 	}
 }
