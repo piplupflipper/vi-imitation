@@ -24,6 +24,25 @@ const DefaultCheckInterval = time.Second
 // 呼び出し側（runActions）は誤りとして知らせず、Vim と同じく書き込むかを問う。
 var errChangedOnDisk = errors.New("読み込んだ後にファイルが変更されています")
 
+// editorFileCheck は、外での変更の確認の状態のうち、本体の全体で 1 つだけ持つものである（Editor.fileCheck）。
+// バッファごとの状態（disk、seen、notice）は bufferState が、表示中の問いは、ほかの問いと共用の Editor.prompt が持つ。
+// 読み書きするのはイベントループの goroutine だけである。確かめる goroutine には、始めるときに done と stat の値を渡す（startCheck）。
+type editorFileCheck struct {
+	// done は、別の goroutine で確かめた外での変更の結果を、イベントループへ渡す（startCheck）。
+	done chan []fileResult
+	// running は、外での変更を別の goroutine で確かめている途中かである。
+	running bool
+	// ask は、確かめている途中の結果で、W11〜W13 を問ってよいか（:checktime が求めた確認か）である。
+	ask bool
+	// stat は、外での変更の確認で使う stat である。nil なら statFile を使う。テストが、戻らない stat に差し替える。
+	stat func(string) (fileStamp, error)
+	// start は、外での変更の確認を別の goroutine で始めた時刻、warned はその確認が長引いていると知らせたかである。
+	start  time.Time
+	warned bool
+	// stall は、確認が長引いていると知らせるまでの時間である。0 なら checkStallTimeout を使う。テストが短くする。
+	stall time.Duration
+}
+
 // fileStamp は、ディスク上のファイルの状態（有無、更新時刻、大きさ）である。外での変更の検知に使う（基本設計 6.7）。
 // Vim と同じく、中身ではなく更新時刻と大きさで変更を見分ける。更新時刻の刻みより短い間に同じ大きさで書き換えられると見逃す。
 type fileStamp struct {
@@ -204,13 +223,13 @@ type fileResult struct {
 }
 
 // startCheck は、開いているバッファのファイルが外で変わっていないかを、別の goroutine で確かめ始める（基本設計 2.1、6.7）。
-// 結果は checkDone からイベントループへ届き、applyCheck が反映する。
+// 結果は fileCheck.done からイベントループへ届き、applyCheck が反映する。
 // stat とファイルの読み込みをイベントループで行わないのは、大きなファイルの読み込みと、止まりうるファイルシステムの stat で
 // キー入力の処理を待たせないためである。
 // ask が true なら（:checktime）、結果の問いをその場で出す。確かめている途中なら、新しく始めずに ask だけを引き継ぐ。
 func (e *Editor) startCheck(ask bool) {
-	if e.checking {
-		e.checkAsk = e.checkAsk || ask
+	if e.fileCheck.running {
+		e.fileCheck.ask = e.fileCheck.ask || ask
 		return
 	}
 	var jobs []fileResult
@@ -222,10 +241,10 @@ func (e *Editor) startCheck(ask bool) {
 	if len(jobs) == 0 {
 		return
 	}
-	e.checking, e.checkAsk = true, ask
-	e.checkStart, e.checkWarned = time.Now(), false
-	done, stop := e.checkDone, e.stop
-	stat := e.statFn
+	e.fileCheck.running, e.fileCheck.ask = true, ask
+	e.fileCheck.start, e.fileCheck.warned = time.Now(), false
+	done, stop := e.fileCheck.done, e.stop
+	stat := e.fileCheck.stat
 	if stat == nil {
 		stat = statFile
 	}
@@ -254,9 +273,9 @@ func (e *Editor) startCheck(ask bool) {
 // 反映する時点で利用者が入力の途中なら（idle でない）、何もせずに捨てる。最後に確かめた状態を更新しないので、次の確認でまた見つかる。
 // 確かめている間にバッファが読み直されたり、書き出されたり、閉じられたりしたら、そのバッファの結果は捨てる。
 func (e *Editor) applyCheck(rs []fileResult) bool {
-	e.checking = false
-	ask := e.checkAsk
-	e.checkAsk = false
+	e.fileCheck.running = false
+	ask := e.fileCheck.ask
+	e.fileCheck.ask = false
 	if !e.idle() {
 		return false
 	}
@@ -364,9 +383,9 @@ func (e *Editor) checkTime() {
 	if e.askNotice() {
 		return
 	}
-	if e.checking && time.Since(e.checkStart) >= e.stallTimeout() {
+	if e.fileCheck.running && time.Since(e.fileCheck.start) >= e.stallTimeout() {
 		// 前の確認が戻らない（stat が固まっている）。黙って待たずに知らせる。終われば、その結果で問う。
-		e.checkAsk = true
+		e.fileCheck.ask = true
 		e.warnStalled()
 		return
 	}
@@ -378,8 +397,8 @@ func (e *Editor) checkTime() {
 const checkStallTimeout = 5 * time.Second
 
 func (e *Editor) stallTimeout() time.Duration {
-	if e.checkStall > 0 {
-		return e.checkStall
+	if e.fileCheck.stall > 0 {
+		return e.fileCheck.stall
 	}
 	return checkStallTimeout
 }
@@ -387,7 +406,7 @@ func (e *Editor) stallTimeout() time.Duration {
 // checkStalled は、定期的な確認の時点で、前の確認が期限を過ぎても終わっていなければ、1 回だけ知らせる。知らせたら true を返す。
 // 固まった goroutine の上に新しい確認を重ねても同じところで止まるので、新しくは始めず、終わるのを待つ。
 func (e *Editor) checkStalled() bool {
-	if !e.checking || e.checkWarned || time.Since(e.checkStart) < e.stallTimeout() {
+	if !e.fileCheck.running || e.fileCheck.warned || time.Since(e.fileCheck.start) < e.stallTimeout() {
 		return false
 	}
 	e.warnStalled()
@@ -396,9 +415,9 @@ func (e *Editor) checkStalled() bool {
 
 // warnStalled は、外での変更の確認が終わらないことを知らせる。
 func (e *Editor) warnStalled() {
-	e.checkWarned = true
+	e.fileCheck.warned = true
 	e.message = ui.Message{
-		Text:  fmt.Sprintf("警告: 外での変更の確認が %d 秒たっても終わりません（ファイルシステムが応答していない可能性があります）", int(time.Since(e.checkStart).Seconds())),
+		Text:  fmt.Sprintf("警告: 外での変更の確認が %d 秒たっても終わりません（ファイルシステムが応答していない可能性があります）", int(time.Since(e.fileCheck.start).Seconds())),
 		Level: ui.MessageWarning,
 	}
 }
