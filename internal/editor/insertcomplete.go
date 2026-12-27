@@ -501,6 +501,10 @@ func (e *Editor) insertCompleteKey(bs *bufferState, k editcmd.Key) bool {
 // 自分のキーで行が変われば、キーの処理の後の insertCompleteAfterKey が、選んだ候補を今の中身に合わせるか、一覧を閉じる。
 // このため、候補を選んだままなのに一覧を出していないのは、その後に自分のキーのほかで行が変わったときか、キーマップの展開の途中で
 // 自分のキーが変えたときである。後のものは keyed で除く。
+//
+// カーソルの行が変わっていなくても、描画を挟まずに maxHistory（100 個）を超える変更が別の行に入ると、trackLine が行を追えず、
+// 一覧を出していない扱いになるので、真を返す。描画を挟めば、insertMenuShown が版を覚え直すので、一覧は残り、ここは偽になる。
+// このときも、提供者の候補は、答えを求めた版からの変更が maxHistory を超えていれば、insertCandidate の手順 2 が確定をやめる。
 func (ic *insertCompletion) changedBeforeAccept(k editcmd.Key) bool {
 	_, selected := ic.comp.Selected()
 	return selected && !ic.keyed && complete.IsAcceptKey(k)
