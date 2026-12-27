@@ -206,6 +206,12 @@ type clientView struct {
 	// 見比べの相手のタブを持つ client）である（adoptOrigin。FR-400）。origin が終わったら、この client も閉じる（closeDerived）。
 	// 利用者の :diffsplit で起動した client と、ふつうに起動した client では nil である。
 	origin *clientView
+	// originLeft は、この client のペインを、origin のペインの左に開いたか（偽なら右）である。origin が nil なら意味を持たない。
+	// 次の diff/start でペインを使い回すかを決めるのに使う（isDiffPane。FR-509）。
+	originLeft bool
+	// diffSplit は、この client を、拡張機能の diff/start が分割したペインで起動したことを表す（adoptOrigin）。
+	// 元の client が終わって origin を nil にした後（closeDerived）も真のままである。差分を送る操作を断るかを決めるのに使う（diffPutBlocked。FR-510）。
+	diffSplit bool
 	// focusHold は、この client が最後のタブを別の client へ送って終わる途中（quit）に、まだ戻っていない、そのペインからの
 	// フォーカスの移動の頼みの数である（tabsend.go の showSent。FR-408、FR-409）。0 でない間は reapClients が外さず、
 	// この client のキーも処理しない（keyAllowed。外すときに捨てる）。イベントループだけが触る。

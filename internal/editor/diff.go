@@ -419,7 +419,7 @@ func (e *Editor) adoptOrigin(c *clientView, p *diffPending) {
 	if o == nil || o == c || !o.attached() {
 		return
 	}
-	c.origin = o
+	c.origin, c.originLeft, c.diffSplit = o, p.swap, true
 }
 
 // diffCommand は、見比べの Ex コマンド（:diffsplit、:diffthis、:diffoff、:diffupdate）を行う。bs はカーソルのあるタブのバッファである。
@@ -631,6 +631,11 @@ func (e *Editor) diffNavigate(bs *bufferState, a ex.Action, cursor buffer.Positi
 			return buffer.Position{}, false, errNotInDiff
 		}
 		return buffer.Position{}, false, fmt.Errorf("%w: not in diff mode", command.ErrFailed)
+	}
+	if a.Diff == ex.DiffPut {
+		if err := e.diffPutBlocked(bs, s.bs[side.Other()]); err != nil {
+			return buffer.Position{}, false, err
+		}
 	}
 	// マクロの再生の途中なら、まだ知らせていない変更を先に送る（do と dp の変更をその後に送るため）。
 	e.syncChanges(bs, bs.state.PendingChanges())
