@@ -459,14 +459,8 @@ type Editor struct {
 	waiters    []*waiter
 	waitCh     chan waitRequest
 	waitGoneCh chan *waiter
-	// extSync は、実行中の :ext sync である。無ければ nil。進み具合と結果は inspect で届く（extsync.go）。
-	extSync *extSyncJob
-	// extStopped は、:ext sync が削除の後に Disable で止めた拡張機能の ID である。無効になった知らせを異常として出さない（stateChange）。
-	extStopped map[string]bool
-	// extRestarts は、:ext restart の起動し直しの途中の拡張機能の ID から、コマンドを実行した client への表である（extrestart.go。FR-505）。
-	extRestarts map[string]*clientView
-	// extOutdated は、:ext sync の結果を反映するために本体の起動し直しが要る拡張機能の ID である（markOutdated）。
-	extOutdated map[string]bool
+	// extManage は、:ext による拡張機能の管理の状態である（extsync.go、extrestart.go）。
+	extManage editorExtManage
 	// formatRecords は、この server で、拡張機能が保存の前に整形したファイルの種類の記録である（save.go の recordFormat。FR-506）。
 	formatRecords map[formatRecord]bool
 	resizeCh      chan struct{}
