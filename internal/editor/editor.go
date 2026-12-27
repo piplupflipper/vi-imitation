@@ -520,11 +520,8 @@ type Editor struct {
 	// ctx は、Run に渡された ctx である。入れ子の待ちも、これが終わったらやめる。
 	ctx context.Context
 
-	// held は、入れ子の待ちの間に届き、処理せずに取っておいた拡張機能のイベントである。
-	held []exthost.Event
-	// appendLost は、held が上限を超えて view/append を捨てた部品である。held を処理し終えたら、その末尾に捨てたことを表す行を足す
-	// （viewappend.go の flushAppendLost）。
-	appendLost []appendKey
+	// held は、処理せずに取っておいた拡張機能のイベントの状態である（query.go の hold）。
+	held editorHeld
 	// waiting は、入れ子の待ちの深さである。
 	waiting int
 	// tagSeq は、問い合わせの Tag の連番である。
@@ -1092,11 +1089,11 @@ func (e *Editor) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if len(e.held) > 0 && !e.asking() {
-			ev := e.held[0]
-			e.held = e.held[1:]
+		if len(e.held.events) > 0 && !e.asking() {
+			ev := e.held.events[0]
+			e.held.events = e.held.events[1:]
 			e.handleEvent(ev)
-			if len(e.held) == 0 {
+			if len(e.held.events) == 0 {
 				e.flushAppendLost()
 			}
 			e.renderIdle()
