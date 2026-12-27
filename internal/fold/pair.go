@@ -1,5 +1,7 @@
 package fold
 
+import "slices"
+
 // 見比べている 2 つのバッファの折りたたみである（FR-507、FR-508。基本設計 6.8 の「見比べの間の折りたたみ」）。
 //
 // Pair は、両側の表（Table）を 1 つずつ持つ。どちらも、見比べを始めたときの範囲を写した、すべて開いた表で、バッファの表とは別に開閉する。
@@ -18,6 +20,7 @@ package fold
 //     描画の側は、そこに詰め物の行を 1 行だけ描く
 //   - 閉じた範囲どうしは、入れ子になるか重ならない。閉じようとする範囲が、閉じた範囲と入れ子にならずに重なれば、先に閉じていたほうを開く。
 //     まとめて閉じるとき（zM）と、対応が変わって重なったときは、下から始まるほうを開く
+//   - za と zc は、最初の画面の行が隠れている範囲を閉じない。隠れた中で閉じるだけで、画面が変わらないことがあるためである（toggle、closeInner）
 //
 // # 対応が古い間
 //
@@ -306,8 +309,8 @@ func (p *Pair) chain(side, line int) []int {
 
 // step は、Table の step の、見比べの間の動きである。
 //
-// chain には、終わりを上のほうにしたために line を隠していない、閉じた範囲（shownTail）も入る。1 段だけ閉じるときは、この範囲を
-// 読み飛ばして（closeInner）、残った末尾の中の for などを閉じる。line を隠しているか line に残る行がある閉じた範囲では、その 1 つ外を閉じる。
+// chain には、終わりを上のほうにしたために line を隠していない閉じた範囲と、最初の行が隠れている範囲も入る。1 段だけ閉じるときの選び方は
+// closeInner に、za が最初の 1 段で開くか閉じるかは toggle にある。
 //
 // req: FR-507
 func (p *Pair) step(side, line int, opening, recurse bool) (changed bool) {
@@ -325,7 +328,7 @@ func (p *Pair) step(side, line int, opening, recurse bool) (changed bool) {
 		return true
 	}
 	if !recurse {
-		return p.closeInner(side, line, chain) >= 0
+		return p.closeInner(chain) >= 0
 	}
 	for _, i := range chain {
 		if !p.joints[i].closed() {
@@ -336,27 +339,71 @@ func (p *Pair) step(side, line int, opening, recurse bool) (changed bool) {
 	return changed
 }
 
-// closeInner は、chain の中の、行 line に見えている最も内側の開いた範囲を閉じ、その添字を返す。無ければ -1 を返す。
-func (p *Pair) closeInner(side, line int, chain []int) int {
-	row, last := p.maps[side].Row(line), -1
-	for _, i := range chain {
-		j := &p.joints[i]
-		if !j.closed() {
-			last = i
-		} else if j.covers(row) {
+// hider は、i 番目の範囲の最初の画面の行を隠している、最も外側の閉じた範囲の添字を返す。隠れていなければ -1 を返す。
+//
+// 閉じた範囲どうしは入れ子になるか重ならないので、返す範囲は groups の 1 つである。groups は refresh まで古いので、開閉の途中でも
+// 使えるように、今の状態から求める。
+func (p *Pair) hider(i int) int {
+	row := p.joints[i].Start
+	for k := range i {
+		if j := &p.joints[k]; j.closed() && j.covers(row) {
+			return k
+		}
+	}
+	return -1
+}
+
+// toggle は、閉じた範囲に入っていない行 line の za である。line を含むその側の範囲のうち、最も内側のものを 1 つ選び、次の順で決める。
+//
+//   - 最初の画面の行が隠れていれば、それを隠している範囲を開き、選んだ範囲の状態は変えない。閉じても、隠れた中で閉じるだけで、画面が変わらない
+//   - 閉じていれば、開く。line は、終わりを上のほうにしたために見えている、範囲の末尾の行である
+//   - どちらでもなければ、閉じる
+//
+// どの場合も、画面に 1 行で出す閉じた範囲の並び（groups）が必ず変わる。line を含む範囲が無ければ、found を false にして返す。
+// count が 2 以上なら、開くか閉じるかを最初の 1 段で決め、残りの段は step を続ける。
+//
+// req: FR-507
+func (p *Pair) toggle(side, line, count int) (found bool) {
+	chain := p.chain(side, line)
+	if len(chain) == 0 {
+		return false
+	}
+	i, opening := chain[len(chain)-1], true
+	if k := p.hider(i); k >= 0 {
+		p.joints[k].set(false)
+	} else if p.joints[i].closed() {
+		p.joints[i].set(false)
+	} else {
+		p.close(i)
+		opening = false
+	}
+	for range count - 1 {
+		if !p.step(side, line, opening, false) {
 			break
 		}
 	}
-	if last >= 0 {
-		p.close(last)
+	p.refresh()
+	return true
+}
+
+// closeInner は、chain の中の、最初の画面の行が見えている最も内側の開いた範囲を閉じ、その添字を返す。無ければ -1 を返す。
+//
+// 最初の行が隠れている範囲は、閉じても画面が変わらないので選ばない。閉じた行の上では、閉じた範囲の中の範囲がこれに当たるので、
+// その 1 つ外を閉じることになる。
+func (p *Pair) closeInner(chain []int) int {
+	for _, i := range slices.Backward(chain) {
+		if !p.joints[i].closed() && p.hider(i) < 0 {
+			p.close(i)
+			return i
+		}
 	}
-	return last
+	return -1
 }
 
 // closeRange は、Table の Range の、行 first から last までを 1 段だけ閉じるとき（選択の zc）の、見比べの間の動きである。
 //
 // 閉じた範囲の行は、隠さずに残した末尾も含めて数え終えたものとし、その側の範囲の最後の行の次から続ける。残った末尾を続けて数えると、
-// 1 回の zc で中の for なども閉じ、for が範囲の終わりをまたいでいれば、閉じたばかりの範囲を開くためである。
+// 1 回の zc で中の for なども閉じるためである。
 //
 // req: FR-507
 func (p *Pair) closeRange(side, first, last int) (found bool) {
@@ -366,7 +413,7 @@ func (p *Pair) closeRange(side, first, last int) (found bool) {
 	changed := false
 	for line := first; line <= last; {
 		chain := p.chain(side, line)
-		i := p.closeInner(side, line, chain)
+		i := p.closeInner(chain)
 		next := p.closedEnd(side, line)
 		if i >= 0 {
 			changed = true
@@ -379,15 +426,6 @@ func (p *Pair) closeRange(side, first, last int) (found bool) {
 		p.refresh()
 	}
 	return found
-}
-
-// shownTail は、side の側の行 line が、閉じた範囲の、隠さずに残した末尾（終わりを上のほうにしたときの、下で終わる側の行）にあり、
-// 末尾の中の開いた範囲には入っていないかを返す。そこの za は、閉じた範囲を開く。末尾の中の開いた範囲の行の za は、その範囲を閉じる。
-//
-// req: FR-507
-func (p *Pair) shownTail(side, line int) bool {
-	chain := p.chain(side, line)
-	return len(chain) > 0 && p.joints[chain[len(chain)-1]].closed()
 }
 
 // outermost は、chain の中の、行 line を隠しているか line に残る行がある、最も外側の閉じた範囲の添字を返す。

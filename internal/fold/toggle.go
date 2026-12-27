@@ -19,12 +19,16 @@ func (t *Table) Open(line, count int) (found bool) { return t.repeat(line, count
 func (t *Table) Close(line, count int) (found bool) { return t.repeat(line, count, false) }
 
 // Toggle は、行 line が閉じた範囲に入っていれば Open を、そうでなければ Close を行う（za）。
+// 見比べの間は、閉じた範囲に入っていない行でも、Close でなく開くことがある（Pair の toggle）。
 //
 // req: FR-467
 func (t *Table) Toggle(line, count int) (found bool) {
 	t.ready()
 	_, closed := t.ClosedAt(line)
-	return t.repeat(line, count, closed || t != nil && t.pair != nil && t.pair.shownTail(t.side, line))
+	if t != nil && t.pair != nil && !closed {
+		return t.pair.toggle(t.side, line, count)
+	}
+	return t.repeat(line, count, closed)
 }
 
 // ready は、開閉を変える前に呼ぶ。見比べの間の表では、画面の行の対応が古ければ、計算し直させる（pair.go）。

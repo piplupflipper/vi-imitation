@@ -148,11 +148,15 @@ func TestPairToggle(t *testing.T) {
 			ops: []op{{0, "zc", 1, 1}, {1, "zo", 1, 1}}, ma: "....", mb: "..",
 		},
 		{
-			name: "交わる範囲を閉じると、先に閉じていたほうを開く", a: "======", b: "======", sa: []Span{{0, 4}}, sb: []Span{{2, 6}},
-			ops: []op{{0, "zc", 0, 1}, {1, "zc", 5, 1}}, ma: "..#---", mb: "..#---",
+			name: "最初の行が、もう片側だけの閉じた範囲に隠れている範囲の zc は、何も変えない", a: "======", b: "======", sa: []Span{{0, 4}}, sb: []Span{{2, 6}},
+			ops: []op{{0, "zc", 0, 1}, {1, "zc", 5, 1}}, ma: "#---..", mb: "#---..",
 		},
 		{
-			name: "逆の順に閉じる", a: "======", b: "======", sa: []Span{{0, 4}}, sb: []Span{{2, 6}},
+			name: "同じ行の za は、隠している範囲を開く", a: "======", b: "======", sa: []Span{{0, 4}}, sb: []Span{{2, 6}},
+			ops: []op{{0, "zc", 0, 1}, {1, "za", 5, 1}}, ma: "......", mb: "......",
+		},
+		{
+			name: "交わる範囲を閉じると、先に閉じていたほうを開く", a: "======", b: "======", sa: []Span{{0, 4}}, sb: []Span{{2, 6}},
 			ops: []op{{1, "zc", 5, 1}, {0, "zc", 0, 1}}, ma: "#---..", mb: "#---..",
 		},
 		{
@@ -239,8 +243,11 @@ func TestPairShownTail(t *testing.T) {
 		{"for の外の行の zc は何も変えない", inside, []op{{"zc", 0, -1, 1}, {"zc", 7, -1, 1}}, "#--....."},
 		{"選択の zc は関数だけを閉じる", inside, []op{{"zc", 0, 7, 1}}, "#--....."},
 		{"末尾だけの選択の zc も、1 つの範囲だけを閉じる", inside, []op{{"zc", 3, 7, 1}}, "#--....."},
-		{"またぐ for を za で閉じると、関数を開く", crossing, []op{{"zc", 0, -1, 1}, {"za", 4, -1, 1}}, "..#---.."},
-		{"またぐ for を zc で閉じると、関数を開く", crossing, []op{{"zc", 0, -1, 1}, {"zc", 4, -1, 1}}, "..#---.."},
+		{"末尾の中の for の 2za は、外側に開いた範囲が無ければ for だけを閉じる", inside, []op{{"zc", 0, -1, 1}, {"za", 5, -1, 2}}, "#--.#--."},
+		{"最初の行が隠れた for の行の za は、関数を開くだけである", crossing, []op{{"zc", 0, -1, 1}, {"za", 4, -1, 1}}, "........"},
+		{"同じ行の 2za も、開いた後に閉じない", crossing, []op{{"zc", 0, -1, 1}, {"za", 4, -1, 2}}, "........"},
+		{"続けて za を打つと for を閉じる", crossing, []op{{"zc", 0, -1, 1}, {"za", 4, -1, 1}, {"za", 4, -1, 1}}, "..#---.."},
+		{"最初の行が隠れた for の行の zc は、何も変えない", crossing, []op{{"zc", 0, -1, 1}, {"zc", 4, -1, 1}}, "#--....."},
 		{"またぐ for があっても、選択の zc は関数だけを閉じる", crossing, []op{{"zc", 0, 7, 1}}, "#--....."},
 		{"またぐ for までの選択の zc も、関数だけを閉じる", crossing, []op{{"zc", 0, 5, 1}}, "#--....."},
 	} {
@@ -253,6 +260,62 @@ func TestPairShownTail(t *testing.T) {
 			}
 			if got := mask(p.Table(1), 8); got != tc.want {
 				t.Errorf("got %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// 残した末尾の行を含む範囲の最初の行が、閉じた範囲に隠れているとき、za は、隠している範囲を開き、行を含む範囲の状態は変えない。
+// zc は、最初の行が見えている開いた範囲が無ければ、何も変えない。
+//
+// req: FR-507
+func TestPairHiddenStart(t *testing.T) {
+	const a, b = "=xxxxxxx", "=yyyyyyy"
+	for _, tc := range []struct {
+		name   string
+		sa, sb []Span
+		// setup は、B の za か zc の前に、A の 0 行目で打つキーである。line は、B でキーを打つ行である。
+		setup string
+		line  int
+		// before は、setup の後の B の見え方、za と zc は、それぞれを打った後の B の見え方である。
+		before, za, zc string
+	}{
+		{
+			// if の終わりも A の if に合わせて上のほうにそろうので、画面の行の上では、if は関数と交わらず、関数の中に入る。
+			name: "関数の中に入った if", sa: []Span{{0, 4}, {1, 3}}, sb: []Span{{0, 8}, {1, 7}}, setup: "zc", line: 5,
+			before: "#---....", za: "........", zc: "#---....",
+		},
+		{
+			name: "もう片側だけの範囲が隠している", sa: []Span{{0, 5}, {2, 4}}, sb: []Span{{2, 8}}, setup: "zc", line: 6,
+			before: "#----...", za: "........", zc: "#----...",
+		},
+		{
+			// zM の後は、隠れた中の範囲も閉じている。隠している範囲だけを開くので、中の範囲は閉じたままになる。
+			name: "zM の後の、もう片側だけの範囲", sa: []Span{{0, 5}, {2, 4}}, sb: []Span{{2, 8}}, setup: "zM", line: 6,
+			before: "#----...", za: "..#-....", zc: "#----...",
+		},
+		{
+			name: "外側に、最初の行が見えている開いた範囲がある", sa: []Span{{1, 5}, {2, 4}}, sb: []Span{{0, 8}, {1, 8}, {2, 7}}, setup: "", line: 6,
+			before: ".#---...", za: "........", zc: "#-------",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for key, want := range map[string]string{"za": tc.za, "zc": tc.zc} {
+				p := newPairTest(t, a, b, tc.sa, tc.sb)
+				if tc.setup == "" {
+					runKey(p.Table(0), "zc", 1, -1, 1)
+				} else {
+					runKey(p.Table(0), tc.setup, 0, -1, 1)
+				}
+				if got := mask(p.Table(1), 8); got != tc.before {
+					t.Fatalf("前: got %s, want %s", got, tc.before)
+				}
+				if !runKey(p.Table(1), key, tc.line, -1, 1) {
+					t.Errorf("%s: 範囲が無い", key)
+				}
+				if got := mask(p.Table(1), 8); got != want {
+					t.Errorf("%s: got %s, want %s", key, got, want)
+				}
 			}
 		})
 	}
@@ -308,19 +371,24 @@ func TestPairMatchesTable(t *testing.T) {
 // 無作為な対応、範囲、開閉で、次を確かめる。
 //
 //   - 閉じた範囲どうしは、入れ子になるか重ならない。閉じた範囲の全体が、画面に 1 行で出す範囲（Groups）のどれか 1 つに入る
-//   - 見えている行の zc と za は、その側の、行を含む最も内側の範囲が開いていれば、それを閉じる。外側に、行を隠していない閉じた範囲が
-//     あっても同じである。最も内側の範囲が閉じていれば（隠さずに残した末尾）、za は、行を含む閉じた範囲を開く
-//   - zc の後、行を含む範囲があれば、行は閉じた範囲に入るか、行を隠していない閉じた範囲の末尾にある。Reveal の後は、閉じた範囲に入らない
+//   - 閉じた範囲に入っていない行の za は、その側に行を含む範囲が無ければ E490 になり、あれば Groups を必ず変える
+//   - zc が何も変えなければ、最初の画面の行が見えている開いた範囲が、その側に、行を含むものとして 1 つも無い
+//   - Reveal の後、行は閉じた範囲に入らない
 //   - Show の後、行は残る行か、閉じていない行である
 //   - 残る行と隠した行は、Groups の画面の行に出る行と同じである
 //
 // req: FR-507
 func TestPairInvariants(t *testing.T) {
 	rng := rand.New(rand.NewPCG(996, 3)) //nolint:gosec // テストの入力を作るだけで、暗号には使わない
-	// crossed は、交わる範囲の組の数、inTail は、残した末尾の中の開いた範囲を閉じるキーの数である。
-	crossed, inTail := 0, 0
-	for range 1500 {
+	// crossed は、交わる範囲の組の数、seen は、za と zc が試した場合ごとの数である。
+	crossed, seen := 0, map[string]int{}
+	for range 4000 {
 		var a, b strings.Builder
+		nested := rng.IntN(4) == 0
+		if nested {
+			a.WriteString("=====")
+			b.WriteString("=====")
+		}
 		for range 4 + rng.IntN(20) {
 			c := []string{"==", "==", "==", "+-", "-+", "xy"}[rng.IntN(6)]
 			a.WriteByte(c[0])
@@ -342,6 +410,21 @@ func TestPairInvariants(t *testing.T) {
 			spans[0] = append([]Span{{0, 2 + rng.IntN(2)}}, spans[0]...)
 			spans[1] = append([]Span{{0, n[1]}, {2 + rng.IntN(n[1]-3), n[1] - rng.IntN(2)}}, spans[1]...)
 		}
+		if nested {
+			// 関数と、その中の if が、どちらも A では早く終わる。B の if の終わりは、画面の行の上では、閉じた関数の中に入る。
+			spans[0] = append([]Span{{0, 4}, {1, 3}}, spans[0]...)
+			spans[1] = append([]Span{{0, n[1]}, {1, n[1] - rng.IntN(2)}}, spans[1]...)
+		}
+		if rng.IntN(2) == 0 {
+			// A の範囲と同じ画面の行から始まり、終わりだけが違う B の範囲。入れ子の範囲の終わりが、どれも A に合わせて上のほうにそろう。
+			ra, rb := fakeDiff(a.String(), b.String())
+			for _, s := range spans[0] {
+				if row := ra.Row(s.Start); row < len(rb.line) && rb.line[row] >= 0 {
+					l := rb.line[row]
+					spans[1] = append([]Span{{l, l + 2 + rng.IntN(n[1])}}, spans[1]...)
+				}
+			}
+		}
 		p := newPairTest(t, a.String(), b.String(), spans[0], spans[1])
 		for i, j := range p.joints {
 			for _, k := range p.joints[i+1:] {
@@ -354,18 +437,44 @@ func TestPairInvariants(t *testing.T) {
 		for range 10 {
 			side := rng.IntN(2)
 			tb, line := p.Table(side), rng.IntN(n[side])
-			op := []string{"zc", "zC", "zo", "zO", "za", "zM", "zR", "Reveal", "Show"}[rng.IntN(9)]
-			// own は、見えている行 line を含むその側の範囲を、外側から並べたものである。
+			ops := []string{"za", "za", "za", "za", "zc", "zc", "zc", "zC", "zo", "zO", "zM", "zR", "Reveal", "Show"}
+			op := ops[rng.IntN(len(ops))]
+			// own は、行 line を含むその側の範囲を、外側から並べたものである。hides は、it の最初の画面の行を隠している閉じた範囲を返す。
 			var own []*item
-			if _, closed := tb.ClosedAt(line); !closed {
-				for _, it := range tb.items {
-					if it.Start <= line && line < it.End {
-						own = append(own, it)
-					}
+			for _, it := range tb.items {
+				if it.Start <= line && line < it.End {
+					own = append(own, it)
 				}
 			}
-			closes := len(own) > 0 && !own[len(own)-1].closed
-			opened := slices.IndexFunc(own, func(it *item) bool { return it.closed }) // 行を隠していない閉じた範囲
+			hides := func(it *item) int {
+				row := p.maps[side].Row(it.Start)
+				return slices.IndexFunc(p.groups, func(g Span) bool { return g.Start < row && row < g.End })
+			}
+			state := func() (out []bool) {
+				for i := range p.joints {
+					out = append(out, p.joints[i].closed())
+				}
+				return out
+			}
+			_, inFold := tb.ClosedAt(line)
+			groups, before := slices.Clone(p.groups), state()
+			if op == "za" && !inFold && len(own) > 0 {
+				switch in := own[len(own)-1]; {
+				case hides(in) >= 0:
+					seen["隠している範囲を開く"]++
+					g := groups[hides(in)]
+					if j := p.joints[slices.IndexFunc(p.joints, func(j joint) bool { return j.items[side] == in })]; j.End <= g.End && !in.closed {
+						seen["中に入った開いた範囲"]++ // 閉じても、隠れた中で閉じるだけになる
+					}
+					if !slices.ContainsFunc(tb.items, func(it *item) bool { return p.maps[side].Row(it.Start) == g.Start }) {
+						seen["もう片側だけの範囲を開く"]++
+					}
+				case in.closed:
+					seen["末尾から開く"]++
+				case slices.ContainsFunc(own, func(it *item) bool { return it.closed }):
+					seen["末尾の中を閉じる"]++
+				}
+			}
 			found := true
 			switch op {
 			case "Reveal":
@@ -381,17 +490,16 @@ func TestPairInvariants(t *testing.T) {
 				t.Fatalf("%s\n%s\n%v: %v: %s", a.String(), b.String(), spans, done, fmt.Sprintf(format, args...))
 			}
 			_, closed := tb.ClosedAt(line)
-			tail := slices.ContainsFunc(tb.items, func(it *item) bool { return it.Start <= line && line < it.End && it.closed })
-			if closes && opened >= 0 && (op == "zc" || op == "za") {
-				inTail++
-			}
 			switch {
-			case found && (op == "zc" || op == "zC") && !closed && !tail:
-				fail("閉じていない")
-			case closes && (op == "zc" || op == "za") && !own[len(own)-1].closed:
-				fail("見えている最も内側の範囲を閉じていない")
-			case !closes && opened >= 0 && op == "za" && own[opened].closed:
-				fail("残した末尾の za で開いていない")
+			case op == "za" && !inFold && found != (len(own) > 0):
+				fail("行を含む範囲が %d 個あるのに、found = %v", len(own), found)
+			case op == "za" && !inFold && found && slices.Equal(p.groups, groups):
+				fail("za で、画面に 1 行で出す範囲 %v が変わらない", groups)
+			case op == "zc" && slices.Equal(state(), before):
+				seen["zc が何も変えない"]++
+				if i := slices.IndexFunc(own, func(it *item) bool { return !it.closed && hides(it) < 0 }); i >= 0 {
+					fail("最初の行が見えている開いた範囲 %v を閉じていない", own[i].Span)
+				}
 			case op == "Reveal" && closed:
 				fail("開いていない")
 			case op == "Show" && tb.Head(line) != line:
@@ -429,8 +537,11 @@ func TestPairInvariants(t *testing.T) {
 			}
 		}
 	}
-	if crossed == 0 || inTail < 20 {
-		t.Errorf("試した数が少ない: 交わる範囲 %d、残した末尾の中の範囲 %d", crossed, inTail)
+	for _, k := range []string{"隠している範囲を開く", "中に入った開いた範囲", "もう片側だけの範囲を開く", "末尾から開く", "末尾の中を閉じる", "zc が何も変えない"} {
+		if crossed == 0 || seen[k] < 10 {
+			t.Errorf("試した数が少ない: 交わる範囲 %d、%v", crossed, seen)
+			break
+		}
 	}
 }
 

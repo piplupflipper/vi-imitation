@@ -49,10 +49,14 @@ func Parse(line string) []string {
 	// crossOld と crossNew は、右の for の途中に、左の Parse の終わりがそろう組である。
 	crossOld = "func Parse() {\n  return split\n}\n\nfunc split() {\n  x\n}\n"
 	crossNew = "func Parse() {\n  var out\n  for {\n    a\n    b\n  }\n  return out\n}\n"
+	// nestOld と nestNew は、右の if の終わりも、左の if の終わりに合わせて上のほうにそろう組である。右の関数を閉じると、if の最初の行が隠れ、
+	// if の閉じ括弧が見えたまま残る。
+	nestOld = "func f() {\n  if a {\n    p\n  }\n}\n\nfunc g() {\n  if b {\n    z\n  }\n}\n"
+	nestNew = "func f() {\n  if a {\n    x\n    y\n    z\n  }\n}\n"
 )
 
-// 閉じた関数の、隠さずに残した末尾の中でも、for などを za と zc で開閉できる。範囲の無い行の za は、その関数を開く。
-// 選択の zc は、関数だけを閉じる。右の側でキーを打つ。
+// 閉じた関数の、隠さずに残した末尾の中でも、for などを za と zc で開閉できる。範囲の無い行と、for や if の最初の行が隠れているときの za は、
+// その関数を開く。選択の zc は、関数だけを閉じる。右の側でキーを打つ。
 //
 // req: FR-507
 func TestDiffFoldShownTail(t *testing.T) {
@@ -76,8 +80,12 @@ func TestDiffFoldShownTail(t *testing.T) {
 		{"for の外の行の za は関数を開く", tailOld, tailNew, "6Gzc16Gza", open},
 		{"for の外の行の zc は何も変えない", tailOld, tailNew, "6Gzc16Gzc", parse},
 		{"関数の全体を選んだ zc", tailOld, tailNew, "6GV17Gzc", parse},
-		{"またぐ for の za は関数を開く", crossOld, crossNew, "ggzc5Gza", "..#---.."},
-		{"またぐ for の zc は関数を開く", crossOld, crossNew, "ggzc5Gzc", "..#---.."},
+		{"最初の行が隠れた for の za は、関数を開くだけである", crossOld, crossNew, "ggzc5Gza", "........"},
+		{"続けて za を打つと for を閉じる", crossOld, crossNew, "ggzc5Gzaza", "..#---.."},
+		{"最初の行が隠れた for の zc は、何も変えない", crossOld, crossNew, "ggzc5Gzc", cross},
+		{"関数の中に入った if の前", nestOld, nestNew, "ggzc", "#---..."},
+		{"関数の中に入った if の閉じ括弧の za は、関数を開くだけである", nestOld, nestNew, "ggzc6Gza", "......."},
+		{"関数の中に入った if の閉じ括弧の zc は、何も変えない", nestOld, nestNew, "ggzc6Gzc", "#---..."},
 		{"またぐ for のある関数の全体を選んだ zc", crossOld, crossNew, "ggVGzc", cross},
 		{"またぐ for までを選んだ zc", crossOld, crossNew, "ggV6Gzc", cross},
 	} {
