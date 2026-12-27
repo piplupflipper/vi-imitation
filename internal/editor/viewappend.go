@@ -274,19 +274,19 @@ func unshiftDecorations(decs []ext.Decoration, drop int) []ext.Decoration {
 // その部品の末尾に appendLostNote の行を足す（flushAppendLost）。
 func (e *Editor) noteAppendLost(a *exthost.ViewAppend) {
 	k := appendKey{ext: a.Extension, view: a.Params.View, child: a.Params.Child}
-	for _, l := range e.appendLost {
+	for _, l := range e.held.appendLost {
 		if l == k {
 			return
 		}
 	}
-	e.appendLost = append(e.appendLost, k)
+	e.held.appendLost = append(e.held.appendLost, k)
 }
 
 // flushAppendLost は、取っておく列から書き足しを捨てた部品の末尾に、捨てたことを表す行を足す。
 // 取っておいたイベントをすべて処理した後に呼ぶ。部品が閉じていれば何もしない。
 func (e *Editor) flushAppendLost() {
-	lost := e.appendLost
-	e.appendLost = nil
+	lost := e.held.appendLost
+	e.held.appendLost = nil
 	for _, k := range lost {
 		_, _, ct := e.appendTarget(k)
 		if ct == nil {

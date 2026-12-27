@@ -189,16 +189,16 @@ func TestHoldProgress(t *testing.T) {
 		pr := func(p ext.ProgressReportParams) *exthost.ProgressReport {
 			return &exthost.ProgressReport{Extension: "lsp", Params: p}
 		}
-		if !e.hold(pr(begin("t", "gopls", "a", nil))) || len(e.held) != 0 || len(e.progress.items) != 1 || e.progress.items[0].ui.Message != "a" {
-			t.Fatalf("その場で当てていない: held %d, progress %d", len(e.held), len(e.progress.items))
+		if !e.hold(pr(begin("t", "gopls", "a", nil))) || len(e.held.events) != 0 || len(e.progress.items) != 1 || e.progress.items[0].ui.Message != "a" {
+			t.Fatalf("その場で当てていない: held %d, progress %d", len(e.held.events), len(e.progress.items))
 		}
 		for i := range 10000 {
 			tok := fmt.Sprint("u", i)
 			e.hold(pr(begin(tok, "x", "", nil)))
 			e.hold(pr(ext.ProgressReportParams{Token: tok, Kind: ext.ProgressEnd}))
 		}
-		if len(e.held) != 0 {
-			t.Errorf("held = %d, want 0", len(e.held))
+		if len(e.held.events) != 0 {
+			t.Errorf("held = %d, want 0", len(e.held.events))
 		}
 		if n := len(e.progress.items); n > maxProgressPerExtension {
 			t.Errorf("progress = %d, want <= %d", n, maxProgressPerExtension)
@@ -212,8 +212,8 @@ func TestHoldProgress(t *testing.T) {
 			t.Errorf("止まった拡張機能の進み具合を、取っておくときに消していない: %d", len(e.progress.items))
 		}
 		e.hold(pr(begin("new", "gopls", "", nil)))
-		held := e.held
-		e.held = nil
+		held := e.held.events
+		e.held.events = nil
 		for _, ev := range held {
 			e.handleEvent(ev)
 		}

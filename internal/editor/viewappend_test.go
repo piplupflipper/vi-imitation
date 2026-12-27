@@ -295,7 +295,7 @@ func TestHoldViewAppendSizeLimit(t *testing.T) {
 			e.hold(&exthost.ViewAppend{Extension: "fake", Params: ext.ViewAppendParams{View: 1, Text: big}})
 		}
 		var sizes []int
-		for _, ev := range e.held {
+		for _, ev := range e.held.events {
 			a := ev.(*exthost.ViewAppend)
 			a.Flush()
 			sizes = append(sizes, len(a.Params.Text))
@@ -303,7 +303,7 @@ func TestHoldViewAppendSizeLimit(t *testing.T) {
 		if want := []int{3 * len(big), 2 * len(big)}; !slices.Equal(sizes, want) {
 			t.Errorf("held sizes = %v, want %v", sizes, want)
 		}
-		e.held = nil
+		e.held.events = nil
 	})
 }
 
@@ -331,7 +331,7 @@ func TestHoldViewAppendChild(t *testing.T) {
 		}}})
 		e.hold(app("repl", "s")) // 部品の全体の view/update の後ろなので、新しい件
 		var got []string
-		for _, ev := range e.held {
+		for _, ev := range e.held.events {
 			if a, ok := ev.(*exthost.ViewAppend); ok {
 				a.Flush()
 				got = append(got, a.Params.Child+":"+a.Params.Text)
@@ -340,7 +340,7 @@ func TestHoldViewAppendChild(t *testing.T) {
 		if want := []string{"out:ab", "repl:r", "out:c", "repl:s"}; !slices.Equal(got, want) {
 			t.Errorf("held = %q, want %q", got, want)
 		}
-		e.held = nil
+		e.held.events = nil
 	})
 }
 
@@ -362,7 +362,7 @@ func TestHoldViewAppend(t *testing.T) {
 		e.hold(&exthost.ViewUpdate{Extension: "fake", Params: ext.ViewUpdateParams{View: 1, Component: ext.ViewComponent{Kind: ext.ViewText}}})
 		e.hold(app(1, "c")) // view/update の後ろなので、新しい件。上限を超えたので最も古い通知（message/show）を捨てる
 		var got []string
-		for _, ev := range e.held {
+		for _, ev := range e.held.events {
 			switch v := ev.(type) {
 			case *exthost.ViewAppend:
 				v.Flush()
@@ -375,7 +375,7 @@ func TestHoldViewAppend(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Errorf("held = %q\nwant %q", got, want)
 		}
-		e.held = nil
+		e.held.events = nil
 
 		// 捨てられる通知が無いまま、つなげない書き足しで上限を超えたら、届いた書き足しを捨てて覚える。
 		f := openTestText(e, "start\n", nil)
@@ -385,23 +385,23 @@ func TestHoldViewAppend(t *testing.T) {
 		}
 		e.hold(app(view, "kept\n"))
 		e.hold(app(view+1, "other"))
-		if len(e.held) != 4 || !slices.Equal(e.appendLost, []appendKey{{ext: "fake", view: view + 1}}) {
-			t.Fatalf("held = %d, lost = %v", len(e.held), e.appendLost)
+		if len(e.held.events) != 4 || !slices.Equal(e.held.appendLost, []appendKey{{ext: "fake", view: view + 1}}) {
+			t.Fatalf("held = %d, lost = %v", len(e.held.events), e.held.appendLost)
 		}
-		e.hold(app(view, "more\n")) // つなげるので数えない
-		e.held = e.held[3:]         // 問い合わせの結果は捨てて、書き足しだけを当てる
-		for len(e.held) > 0 {
-			ev := e.held[0]
-			e.held = e.held[1:]
+		e.hold(app(view, "more\n"))       // つなげるので数えない
+		e.held.events = e.held.events[3:] // 問い合わせの結果は捨てて、書き足しだけを当てる
+		for len(e.held.events) > 0 {
+			ev := e.held.events[0]
+			e.held.events = e.held.events[1:]
 			e.handleEvent(ev)
 		}
-		e.appendLost = append(e.appendLost, appendKey{ext: "fake", view: view})
+		e.held.appendLost = append(e.held.appendLost, appendKey{ext: "fake", view: view})
 		e.flushAppendLost()
 		if got := f.bs.buf.Text(); got != "start\nkept\nmore\n"+appendLostNote {
 			t.Errorf("after flush: %q", got)
 		}
-		if e.appendLost != nil {
-			t.Errorf("appendLost = %v", e.appendLost)
+		if e.held.appendLost != nil {
+			t.Errorf("appendLost = %v", e.held.appendLost)
 		}
 		e.closeFloat(false)
 	})

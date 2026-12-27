@@ -41,6 +41,17 @@ type openRequest struct {
 	p   ext.EditorOpenParams
 }
 
+// editorHeld は、処理せずに取っておいた拡張機能のイベントの状態である（Editor.held）。本体の全体で 1 つだけ持つ。
+// 取っておくのは hold で、入れ子の待ちの間（wait）と確認の問いの間（Run）に呼ぶ。取っておいたイベントは、Run が届いた順に処理する。
+// 読み書きするのはイベントループの goroutine だけである。2 つとも、ゼロ値（nil）から始まる。
+type editorHeld struct {
+	// events は、入れ子の待ちの間に届き、処理せずに取っておいた拡張機能のイベントである。
+	events []exthost.Event
+	// appendLost は、events が上限を超えて view/append を捨てた部品である。events を処理し終えたら、その末尾に捨てたことを表す行を足す
+	// （viewappend.go の flushAppendLost）。
+	appendLost []appendKey
+}
+
 // extQuery は、command.Extensions を exthost で実装する（基本設計 5.4）。
 // answer があれば、method が answerMethod の最初の問い合わせには、送らずに answer を返す（ApplyDeferred で、届いた結果を使う）。
 // replay があれば、問い合わせには送らずに、再生の途中で届いた結果を問い合わせた順に返す（ResumeReplay。replayAnswered）。
@@ -230,7 +241,7 @@ func (e *Editor) wait(q *exthost.Query, tag queryTag) *exthost.QueryResult {
 func (e *Editor) hold(ev exthost.Event) (redraw bool) {
 	switch s := ev.(type) {
 	case *exthost.StatusLineSet:
-		e.held = slices.DeleteFunc(e.held, func(h exthost.Event) bool {
+		e.held.events = slices.DeleteFunc(e.held.events, func(h exthost.Event) bool {
 			p, ok := h.(*exthost.StatusLineSet)
 			return ok && p.Extension == s.Extension && p.Params.Part == s.Params.Part
 		})
@@ -244,16 +255,16 @@ func (e *Editor) hold(ev exthost.Event) (redraw bool) {
 			return false
 		}
 	}
-	e.held = append(e.held, ev)
+	e.held.events = append(e.held.events, ev)
 	limit := e.cfg.Host.MaxQueuedEvents
 	if limit <= 0 {
 		limit = exthost.DefaultMaxQueuedEvents
 	}
-	if len(e.held) <= limit {
+	if len(e.held.events) <= limit {
 		return redraw
 	}
 	drop := -1
-	for i, h := range e.held {
+	for i, h := range e.held.events {
 		switch h.(type) {
 		case *exthost.DecorationSet, *exthost.MessageShow, *exthost.DiagnosticSet, *exthost.SignSet,
 			*exthost.PopupShow, *exthost.ViewUpdate, *exthost.BandSet, *exthost.VirtualTextSet, *exthost.GutterSet,
@@ -268,12 +279,12 @@ func (e *Editor) hold(ev exthost.Event) (redraw bool) {
 		// 書き足しだけで上限を超えた（つなげない書き足しが、開いている部品の数だけある）。届いた書き足しを捨て、
 		// 処理し終えたら、捨てた部品の末尾に捨てたことを表す行を足す（基本設計 1.4 の「待ちの間」）。
 		e.log.Warn("取っておくイベントが上限を超えたので書き足しを捨てる", "extension", a.Extension, "view", a.Params.View)
-		e.held = e.held[:len(e.held)-1]
+		e.held.events = e.held.events[:len(e.held.events)-1]
 		e.noteAppendLost(a)
 		return redraw
 	}
 	if drop < 0 {
-		for i, h := range e.held {
+		for i, h := range e.held.events {
 			if r, ok := h.(request); ok {
 				_ = r.ReplyError(&rpc.Error{Code: rpc.CodeInternalError, Message: "editor is busy: too many pending requests"})
 				drop = i
@@ -284,8 +295,8 @@ func (e *Editor) hold(ev exthost.Event) (redraw bool) {
 	if drop < 0 {
 		return redraw
 	}
-	e.log.Warn("取っておくイベントが上限を超えたので捨てる", "type", fmt.Sprintf("%T", e.held[drop]))
-	e.held = append(e.held[:drop], e.held[drop+1:]...)
+	e.log.Warn("取っておくイベントが上限を超えたので捨てる", "type", fmt.Sprintf("%T", e.held.events[drop]))
+	e.held.events = append(e.held.events[:drop], e.held.events[drop+1:]...)
 	return redraw
 }
 
@@ -296,7 +307,7 @@ func (e *Editor) hold(ev exthost.Event) (redraw bool) {
 // つないだテキストが行数の上限を超えたら、ext.ViewAppendJoin が古い行を捨てる（当てた結果は、つながずに当てたときと同じ）。
 // つないだ件は、当てる前に exthost.ViewAppend.Flush で中身を params に入れる（viewAppend）。
 func (e *Editor) mergeHeldAppend(a *exthost.ViewAppend) bool {
-	return exthost.MergeInto(e.held, func(ev exthost.Event) exthost.Event { return ev }, nil, a)
+	return exthost.MergeInto(e.held.events, func(ev exthost.Event) exthost.Event { return ev }, nil, a)
 }
 
 // trackDeferred は、Feed などが保留した操作 d を、送った問い合わせと結びつける。
