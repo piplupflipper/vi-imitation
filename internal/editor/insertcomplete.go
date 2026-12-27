@@ -32,7 +32,8 @@ import (
 //
 //   - 問い合わせ: キーの処理の後（insertCompleteAfterKey）に、カーソルの行の中身かカーソルが変わっていれば complete.State.AfterKey で
 //     決め、問い合わせを exthost.Host.Send で送って待たない。答えの JSON は、応答を受け取った goroutine で読む（exthost.SendOptions.Into）
-//   - キー: バッファの KeyHook（popupStateKey）の先頭で読む（insertCompleteKey）。一覧を出していないときは、<C-@> のほかは扱わない
+//   - キー: バッファの KeyHook（popupStateKey）の先頭で読む（insertCompleteKey）。一覧を出していないときは、<C-@> と、選んだ後にほかの編集で
+//     一覧が消えたときの確定のキー（changedBeforeAccept）のほかは扱わない
 //   - 確定: 候補の置き換える範囲と追加の編集を、候補を求めた版から今までの編集でずらして確かめてから入れる（acceptInsertCompletion）
 //   - 解決: 選んだ時点で completion/resolve を送り（resolveSelected）、答えの届く前に確定したら 100 ms まで待つ（resolveWait）
 //
@@ -75,6 +76,9 @@ type insertCompletion struct {
 	resolves map[resolveKey]*resolveEntry
 	// waiting は、確定した候補の解決の答えを待っている間である（resolveWait）。
 	waiting bool
+	// keyed は、最後に補完を決め直した（insertCompleteAfterKey）後に、インサートモードのキーを受けたことである。キーマップの展開の途中で、
+	// 自分のキーが行を変えたかもしれないことを表す（changedBeforeAccept）。
+	keyed bool
 	// doc は、選んでいる候補の説明の窓の状態である（insertdoc.go。FR-427）。
 	doc insertDoc
 }
@@ -268,6 +272,7 @@ func (e *Editor) insertCompleteAfterKey() {
 		return
 	}
 	ic = e.insertState(bs)
+	ic.keyed = false
 	cur := bs.state.Cursor()
 	text := bs.buf.Line(cur.Line)
 	if !ic.trackLine(bs) {
@@ -422,8 +427,9 @@ func (e *Editor) insertMenuShown(ic *insertCompletion, bs *bufferState) bool {
 // 答えを待っている間の <C-e> も元のキーとして働く。マクロとドットリピートの再生中は扱わない（記録に補完のキーが残っていないため）。
 // 扱ったキーはマクロの記録から外し、候補を入れたキーは入れた文字列のキーの列に置き換える（acceptInsertCompletion）。
 // 一覧を出している間の <C-@> は説明の窓を出すか閉じ、説明の窓を出している間の <C-f> と <C-b> は説明を送る（insertdoc.go。FR-427）。
+// 候補を選んだ後にほかの編集で行が変わり、一覧を出さなくなっていたら、確定のキーは、改行などにせずに確定をやめる（changedBeforeAccept）。
 //
-// req: FR-420, FR-423, FR-426, FR-427
+// req: FR-420, FR-423, FR-424, FR-426, FR-427
 func (e *Editor) insertCompleteKey(bs *bufferState, k editcmd.Key) bool {
 	st := bs.state
 	if st.Replaying() || !e.insertCompleteActive(bs) {
@@ -434,6 +440,17 @@ func (e *Editor) insertCompleteKey(bs *bufferState, k editcmd.Key) bool {
 		return false
 	}
 	menu := e.insertMenuShown(ic, bs)
+	changed := !menu && ic.changedBeforeAccept(k)
+	ic.keyed = true
+	if changed {
+		// insertCandidate が確定をやめるときと同じく、キーを消費し、記録から外して知らせる。
+		st.SubstituteKey(nil, nil)
+		ic.close()
+		e.setCompletionNotice(noticeAborted, "")
+		cur := st.Cursor()
+		ic.comp.Seen(bs.buf.Line(cur.Line), cur.Byte)
+		return true
+	}
 	if menu && e.insertDocKey(ic, k) {
 		// 説明の窓を出している間の <C-f> と <C-b>（FR-427）。
 		st.SubstituteKey(nil, nil)
@@ -475,6 +492,18 @@ func (e *Editor) insertCompleteKey(bs *bufferState, k editcmd.Key) bool {
 	}
 	st.SubstituteKey(nil, nil)
 	return true
+}
+
+// changedBeforeAccept は、一覧を出していないときのキー k が、候補を選んだ後に、利用者のキーでない編集（ほかの client か拡張機能）で
+// カーソルの行が変わってから届いた、確定のキーかを返す。利用者は選んだ候補を入れるつもりで打っているので、改行などにすると、意図しない
+// 編集になる（FR-424、#992）。
+//
+// 自分のキーで行が変われば、キーの処理の後の insertCompleteAfterKey が、選んだ候補を今の中身に合わせるか、一覧を閉じる。
+// このため、候補を選んだままなのに一覧を出していないのは、その後に自分のキーのほかで行が変わったときか、キーマップの展開の途中で
+// 自分のキーが変えたときである。後のものは keyed で除く。
+func (ic *insertCompletion) changedBeforeAccept(k editcmd.Key) bool {
+	_, selected := ic.comp.Selected()
+	return selected && !ic.keyed && complete.IsAcceptKey(k)
 }
 
 // resolveSelected は、選んでいる候補が解決のできる候補（Resolve が真）で、まだ解決を送っていなければ completion/resolve を送る

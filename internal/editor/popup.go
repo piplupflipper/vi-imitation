@@ -596,7 +596,7 @@ var ctrlW = editcmd.MustParseKeys("<C-w>")[0]
 func (e *Editor) popupStateKey(bs *bufferState, k editcmd.Key, insert bool) (bool, []editcmd.Key, error) {
 	bs.settleSnippets()
 	if insert && e.insertCompleteKey(bs, k) {
-		// インサートモードの補完のキー（insertcomplete.go。FR-423）。一覧を出していないときは <C-@> のほかは扱わない。
+		// インサートモードの補完のキー（insertcomplete.go。FR-423）。一覧を出していないときに扱うキーは、insertCompleteKey の doc にある。
 		return true, nil, nil
 	}
 	if insert && e.snippetKey(bs, k) {
