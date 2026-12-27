@@ -505,12 +505,8 @@ type Editor struct {
 	findMatch func(ctx context.Context, src target.Lines, from buffer.Position, s target.Search, count, steps int) (target.Match, error)
 	// decoDone は、別の goroutine で作り終えた構文の色の層を、イベントループへ渡す（startDecoBuild）。
 	decoDone chan decoBuilt
-	// checkDone は、別の goroutine で確かめた外での変更の結果を、イベントループへ渡す（startCheck）。
-	checkDone chan []fileResult
-	// checking は、外での変更を別の goroutine で確かめている途中かである。
-	checking bool
-	// checkAsk は、確かめている途中の結果で、W11〜W13 を問ってよいか（:checktime が求めた確認か）である。
-	checkAsk bool
+	// fileCheck は、外での変更の確認の状態のうち、本体の全体で 1 つだけ持つものである（filecheck.go）。
+	fileCheck editorFileCheck
 	// extRan は、直前のキーの処理で拡張機能のコマンド（command/execute）を実行したかである。
 	// 実行した後は、記録した外での変更の問いを出してよい時点である（afterKey）。
 	extRan bool
@@ -524,13 +520,6 @@ type Editor struct {
 	effects *keyEffects
 	// wildCollect は、ファイルの補完の候補を集める関数である。nil なら collectFiles を使う。テストが、集め終えない関数に差し替える。
 	wildCollect func(ctx context.Context, q fileQuery) (items, shown []string, err error)
-	// statFn は、外での変更の確認で使う stat である。テストが、戻らない stat に差し替える。
-	statFn func(string) (fileStamp, error)
-	// checkStart は、外での変更の確認を別の goroutine で始めた時刻、checkWarned はその確認が長引いていると知らせたかである。
-	checkStart  time.Time
-	checkWarned bool
-	// checkStall は、確認が長引いていると知らせるまでの時間である。0 なら checkStallTimeout を使う。テストが短くする。
-	checkStall time.Duration
 	// stop は、Run が戻ると閉じる。イベントループへ渡す先の無くなった goroutine を終わらせる。
 	stop chan struct{}
 
@@ -790,7 +779,7 @@ func New(term Terminal, cfg Config) (*Editor, error) {
 		holdListeners: defaultHoldListeners(),
 		findMatch:     target.FindMatch,
 		decoDone:      make(chan decoBuilt),
-		checkDone:     make(chan []fileResult),
+		fileCheck:     editorFileCheck{done: make(chan []fileResult)},
 		attachCh:      make(chan attachRequest),
 		goneCh:        make(chan *clientView),
 		keyFireCh:     make(chan keyFire),
@@ -1189,7 +1178,7 @@ func (e *Editor) Run(ctx context.Context) error {
 				e.startCheck(false)
 			}
 			continue // 確かめ始めただけで、画面は変わらない
-		case rs := <-e.checkDone:
+		case rs := <-e.fileCheck.done:
 			if !e.applyCheck(rs) {
 				continue // 何も変わらなければ描き直さない
 			}
