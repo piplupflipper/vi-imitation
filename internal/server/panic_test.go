@@ -123,7 +123,6 @@ var noRecover = map[string]struct {
 }{
 	"exthost/startProcess/func":   {1, "cmd.Wait"},
 	"exthost/queryContext/cancel": {1, "context の取り消しの関数"},
-	"extmgr/onSpawnThread/func":   {1, "cmd.Start"},
 	"mux/OpenPopup/func":          {1, "cmd.Wait"},
 	"mux/call/func":               {1, "net.Conn の Close"},
 }
@@ -144,6 +143,7 @@ var noRecoverDirs = map[string]string{
 //
 //   - 標準ライブラリの goroutine が呼ぶ、本体のメソッドと関数（exec.Cmd の Stdout に渡した型の Write、exec.Cmd の Cancel など）
 //   - cmd/vi-imitation と、noRecoverDirs のディレクトリの goroutine
+//   - internal の外の ext/childproc の goroutine（internal/extmgr が渡す cmd.Start だけを呼ぶ）
 //   - defer した recoverPanic に渡す関数が nil のもの
 func TestGoroutinesRecoverPanic(t *testing.T) {
 	seen := map[string]int{}

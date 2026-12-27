@@ -4,9 +4,9 @@ package extmgr
 
 import (
 	"os/exec"
-	"runtime"
-	"sync"
 	"syscall"
+
+	"github.com/piplupflipper/vi-imitation/ext/childproc"
 )
 
 // start は、git と go の子プロセスを起動する（基本設計 5.6）。
@@ -17,7 +17,7 @@ import (
 // プロセスグループ全体へ SIGKILL を送る（cmd.Cancel）。
 //
 // Pdeathsig は、子プロセスを起動したスレッドが終わったときにも送られる（golang/go#27505）。
-// このため、起動は、ロックしたまま終わらない 1 つのスレッド（onSpawnThread）の上で行う。
+// このため、起動は、ロックしたまま終わらない 1 つのスレッド（ext/childproc の OnSpawnThread）の上で行う。
 func start(cmd *exec.Cmd) error {
 	return startWith(cmd, syscall.SIGKILL)
 }
@@ -35,27 +35,5 @@ func startWith(cmd *exec.Cmd, sig syscall.Signal) error {
 	cmd.Cancel = func() error {
 		return syscall.Kill(-cmd.Process.Pid, sig)
 	}
-	return onSpawnThread(cmd.Start)
-}
-
-var (
-	spawnOnce sync.Once
-	spawnReqs chan func()
-)
-
-// onSpawnThread は、f を、起動のためのスレッドの上で呼び、戻り値を返す。
-func onSpawnThread(f func() error) error {
-	spawnOnce.Do(func() {
-		spawnReqs = make(chan func())
-		go func() {
-			// このスレッドは、本体が終わるまで終わらせない（UnlockOSThread しない）。
-			runtime.LockOSThread()
-			for req := range spawnReqs {
-				req()
-			}
-		}()
-	})
-	done := make(chan error, 1)
-	spawnReqs <- func() { done <- f() }
-	return <-done
+	return childproc.OnSpawnThread(cmd.Start)
 }

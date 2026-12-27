@@ -4,9 +4,9 @@ package main
 
 import (
 	"os/exec"
-	"runtime"
-	"sync"
 	"syscall"
+
+	"github.com/piplupflipper/vi-imitation/ext/childproc"
 )
 
 // startChild は、git の子プロセスを起動する。
@@ -17,30 +17,8 @@ import (
 // git check-ignore は読むだけなので、後始末を待たずに SIGKILL で終わらせてよい（DAP のデバッグアダプターと違い、SIGTERM にしない）。
 //
 // Pdeathsig は、子プロセスを起動したスレッドが終わったときにも送られる（golang/go#27505）。
-// このため、起動は、ロックしたまま終わらない 1 つのスレッド（spawnThread）の上で行う（cmd/vi-imitation-ext-dap と同じ）。
+// このため、起動は、ロックしたまま終わらない 1 つのスレッド（ext/childproc の OnSpawnThread）の上で行う。
 func startChild(cmd *exec.Cmd) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
-	return onSpawnThread(cmd.Start)
-}
-
-var (
-	spawnOnce sync.Once
-	spawnReqs chan func()
-)
-
-// onSpawnThread は、f を、起動のためのスレッドの上で呼び、戻り値を返す。
-func onSpawnThread(f func() error) error {
-	spawnOnce.Do(func() {
-		spawnReqs = make(chan func())
-		go func() {
-			// このスレッドは、拡張機能が終わるまで終わらせない（UnlockOSThread しない）。
-			runtime.LockOSThread()
-			for req := range spawnReqs {
-				req()
-			}
-		}()
-	})
-	done := make(chan error, 1)
-	spawnReqs <- func() { done <- f() }
-	return <-done
+	return childproc.OnSpawnThread(cmd.Start)
 }
