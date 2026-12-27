@@ -245,12 +245,16 @@ func (e *Editor) isDiffPane(c, o *clientView, left bool) bool {
 }
 
 // reusableDiffPane は、client o のタブとの見比べに、分割せずに使い回せるペインの client（isDiffPane）を返す。無ければ nil を返す。
-// シェルの背面で止まっている client は、画面に出ていないので使い回さない。2 つ以上あれば、最後に繋いだものを返す。
+// シェルの背面で止まっている client は、画面に出ていないので使い回さない。
+// 見比べの組に入っているタブが 1 つでもある client も使い回さない。その見比べを裏に隠すと、右のペインで前のファイルへ戻ったときに、
+// 左右のペインに別々の見比べの片側が出るためである。
+// 2 つ以上あれば、最後に繋いだものを返す。
 //
 // req: FR-509
 func (e *Editor) reusableDiffPane(o *clientView, left bool) *clientView {
+	inDiff := func(bs *bufferState) bool { s, _ := e.diffOf(bs); return s != nil }
 	for _, c := range slices.Backward(e.clients) {
-		if e.isDiffPane(c, o, left) && c.suspendID == 0 {
+		if e.isDiffPane(c, o, left) && c.suspendID == 0 && !slices.ContainsFunc(c.tabs, inDiff) {
 			return c
 		}
 	}

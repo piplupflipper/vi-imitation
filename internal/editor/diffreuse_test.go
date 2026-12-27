@@ -277,10 +277,51 @@ func TestDiffStartKeepsTabWhileWaiting(t *testing.T) {
 	}
 }
 
+// leaveMemo は、版の client p に名前の無い空のタブを開いてから、版 version を閉じ、空のタブだけを残す。
+func (h *harness) leaveMemo(p *peer, version ext.BufferID) {
+	h.t.Helper()
+	p.keys(":tab.new<CR>")
+	h.settle()
+	h.e.do(func() { h.e.closeBufferState(h.e.findBuffer(version)) })
+}
+
+// タブでない版が右の側（B）のときも、右に割ったペインを使い回す。見比べの左右は、ファイルが左、版が右のままである。
+//
+// req: FR-509
+func TestDiffStartReusesRightPane(t *testing.T) {
+	h, calls, _, dir := startDerived(t, map[string]string{"a.txt": "one\ntwo\n"})
+	h.keys(":fake.headdiff<CR>")
+	call := waitSplit(t, calls)
+	if call.left {
+		t.Fatalf("SplitPane = %+v, want 右に開く", call)
+	}
+	right := h.attach(ClientInfo{ID: 2, Pane: "%2", WorkDir: dir, Env: call.env()})
+	var version ext.BufferID
+	h.e.do(func() { version = h.clientOf(right.term).tabs[0].id })
+	h.leaveMemo(right, version)
+
+	h.keys("<Esc>:fake.headdiff<CR>")
+	h.eventually("使い回した見比べ", func() bool { return len(h.e.diff.sessions) == 1 })
+	h.noSplit(calls, 2)
+	if got, want := h.tabsOf(right), "() *HEAD:x"; got != want {
+		t.Errorf("右のタブ = %q, want %q", got, want)
+	}
+	h.e.do(func() {
+		s := h.e.diff.sessions[0]
+		if filepath.Base(s.bs[0].path) != "a.txt" || s.bs[1].title != "HEAD:x" {
+			t.Errorf("組 = %q と %q, want a.txt と HEAD:x", h.e.bufferName(s.bs[0]), h.e.bufferName(s.bs[1]))
+		}
+		if got := h.e.editorState().Buffer; got != s.bs[0].id {
+			t.Errorf("editor/state の buffer = %d, want a.txt の %d", got, s.bs[0].id)
+		}
+	})
+}
+
 // 使い回せる client が無ければ、今までどおりペインを割る。
 //
 //   - 左のペインに版のほかのタブが無ければ、版を閉じるとペインも閉じる
 //   - 見比べの側が、分割したときと違う
+//   - 左の client のタブが、まだ見比べの組に入っている
 //   - 左の client がシェルの背面で止まっている
 //   - 利用者が :diffsplit で開いた client は、同じ側にあっても使い回さない
 //
@@ -297,47 +338,78 @@ func TestDiffStartSplitsWithoutReusablePane(t *testing.T) {
 	})
 	t.Run("other side", func(t *testing.T) {
 		h, calls, _, dir := startDerived(t, files)
-		left, _ := h.splitVersion(calls, dir, 2, "%2")
-		left.keys(":tab.new<CR>")
-		h.settle()
+		left, version := h.splitVersion(calls, dir, 2, "%2")
+		h.leaveMemo(left, version)
 		h.keys("<Esc>:fake.headdiff<CR>") // タブでない版を右の側（B）にする
 		if call := waitSplit(t, calls); call.from != "%1" || call.left {
 			t.Errorf("SplitPane = %+v, want %%1 の右", call)
 		}
-		if got, want := h.tabsOf(left), "HEAD:x *()"; got != want {
+		if got, want := h.tabsOf(left), "*()"; got != want {
 			t.Errorf("左のタブ = %q, want %q", got, want)
 		}
 	})
 	t.Run("suspended", func(t *testing.T) {
 		h, calls, _, dir := startDerived(t, files)
-		left, _ := h.splitVersion(calls, dir, 2, "%2")
-		left.keys(":tab.new<CR>")
-		h.settle()
+		left, version := h.splitVersion(calls, dir, 2, "%2")
+		h.leaveMemo(left, version)
 		h.e.do(func() { h.clientOf(left.term).suspendID = 1 })
-		if res := h.startDiffOf(h.newVersion("HEAD:y"), "a.txt"); !res.Split {
+		version = h.newVersion("HEAD:y")
+		if res := h.startDiffOf(version, "a.txt"); !res.Split {
 			t.Error("止まっている client を使い回した")
 		}
 		call := waitSplit(t, calls)
 		// 止まっていた client が続くと、候補が 2 つになる。最後に割ったペインの client を使う。
 		last := h.attach(ClientInfo{ID: 3, Pane: "%3", WorkDir: dir, Env: call.env()})
+		h.leaveMemo(last, version)
 		h.e.do(func() { h.clientOf(left.term).suspendID = 0 })
 		if res := h.startDiffOf(h.newVersion("HEAD:z"), "a.txt"); res.Split {
 			t.Error("ペインを割った")
 		}
-		if got, want := h.tabsOf(last), "HEAD:y *HEAD:z"; got != want {
+		if got, want := h.tabsOf(last), "() *HEAD:z"; got != want {
 			t.Errorf("最後に割ったペインのタブ = %q, want %q", got, want)
 		}
-		if got, want := h.tabsOf(left), "HEAD:x *()"; got != want {
+		if got, want := h.tabsOf(left), "*()"; got != want {
 			t.Errorf("先に割ったペインのタブ = %q, want %q", got, want)
 		}
 	})
+	// 左のペインの版がまだ見比べの組に入っていれば（git.diffHead を続けて打った）、メモのタブがあっても無くても割る。
+	for _, memo := range []bool{false, true} {
+		t.Run(fmt.Sprintf("still in diff memo=%v", memo), func(t *testing.T) {
+			h, calls, _, dir := startDerived(t, files)
+			left, _ := h.splitVersion(calls, dir, 2, "%2")
+			want := "*HEAD:x"
+			if memo {
+				left.keys(":tab.new<CR>")
+				want = "HEAD:x *()"
+			}
+			h.keys(fmt.Sprintf(":e %s<CR>", filepath.Join(dir, "b.txt")))
+			h.settle()
+			if res := h.startDiffOf(h.newVersion("HEAD:y"), "b.txt"); !res.Split {
+				t.Error("a.txt と見比べている client を使い回した")
+			}
+			call := waitSplit(t, calls)
+			if call.from != "%1" || !call.left {
+				t.Errorf("SplitPane = %+v, want %%1 の左", call)
+			}
+			second := h.attach(ClientInfo{ID: 3, Pane: "%3", WorkDir: dir, Env: call.env()})
+			if got := h.tabsOf(left); got != want {
+				t.Errorf("先に割ったペインのタブ = %q, want %q", got, want)
+			}
+			if got, want := h.tabsOf(second), "*HEAD:y"; got != want {
+				t.Errorf("後に割ったペインのタブ = %q, want %q", got, want)
+			}
+			if n := h.diffSessions(); n != 2 {
+				t.Errorf("見比べの組 = %d, want 2", n)
+			}
+		})
+	}
 	t.Run("diffsplit", func(t *testing.T) {
 		h, calls, _, dir := startDerived(t, files)
 		h.keys(":diffsplit b.txt<CR>")
 		call := waitSplit(t, calls)
 		user := h.attach(ClientInfo{ID: 2, Pane: "%2", WorkDir: dir, Files: []string{call.file}, Env: call.env()})
 		h.settle()
-		h.keys("<Esc>:fake.headdiff<CR>") // :diffsplit のペインと同じ右の側
+		h.keys("<Esc>:diffoff<CR>:fake.headdiff<CR>") // 見比べを終え、:diffsplit のペインと同じ右の側に出す
 		if call := waitSplit(t, calls); call.from != "%1" || call.left {
 			t.Errorf("SplitPane = %+v, want %%1 の右", call)
 		}
