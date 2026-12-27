@@ -14,7 +14,6 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
 	"github.com/piplupflipper/vi-imitation/internal/config"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
-	"github.com/piplupflipper/vi-imitation/internal/exthost"
 	"github.com/piplupflipper/vi-imitation/internal/input"
 	"github.com/piplupflipper/vi-imitation/internal/option"
 )
@@ -26,7 +25,9 @@ import (
 // 窓に出すのは Editor.openHelp（helpnav.go）である。helpPage と layout は窓に触らないので、窓の外（一覧のプレビュー）からも使える。
 //
 // 材料（helpSource）は、起動した後に変わらないので、初めて使うときに 1 回だけ作る。設定の今の値だけは、説明を作るたびに読む。
-// 材料と、材料から説明を作る処理は、Editor を参照しない。Editor から要る値は、作るときに helpInput で受け取る。
+// 材料（helpSource）は Editor を持たず、要る値を、作るときに helpInput で受け取る。ただし、設定の今の値は、説明を作るたびに、
+// 関数 helpInput.optionValue を通して Editor の編集の状態から読む。このため、説明を作る処理（helpSource.entries など）は、
+// イベントループの goroutine からだけ呼ぶ（基本設計 2.1「並行処理の方針」）。
 
 // helpInput は、語の説明の材料を作るのに要る、本体の値である（newHelpSource）。optionValue が返す値のほかは、起動した後に変わらない。
 type helpInput struct {
@@ -35,13 +36,15 @@ type helpInput struct {
 	// rows は、キーの一覧の全部の行（Editor.keyRows）、commands は、コマンドの一覧（Editor.listCommands）である。
 	rows     []keyRow
 	commands []ext.ListCommand
-	// extensions は、読み込んだ拡張機能である（Config.Extensions）。
-	extensions []exthost.Spec
+	// manifests は、読み込んだ拡張機能の宣言ファイルの内容である（Config.Extensions の Manifest）。
+	manifests []ext.Manifest
 	// exCommands と aliases は、コマンドラインから呼べる拡張機能のコマンドの表と、Ex コマンドの別名の表である（Editor の同じ名前のフィールド）。
 	exCommands map[string]string
 	aliases    *ex.Aliases
 	helpKeymap
-	// optionValue は、設定の項目の今の値を返す（Editor.helpOptionValue）。説明を作るたびに呼ぶ。
+	// optionValue は、設定の項目の今の値を返す。説明を作るたびに呼ぶ。実体は Editor.helpOptionValue で、呼ぶたびに、
+	// エディタ全体の設定の値（Editor.options）か、カーソルのあるタブの設定の値を読む。どちらも排他制御の無い編集の状態なので、
+	// イベントループの goroutine からだけ呼べる（基本設計 2.1「並行処理の方針」）。
 	optionValue func(option.Def) option.Value
 }
 
@@ -57,7 +60,7 @@ type helpKeymap struct {
 // helpSource は、語の説明の材料である。
 type helpSource struct {
 	helpKeymap
-	// optionValue は、設定の項目の今の値を返す（helpInput.optionValue）。
+	// optionValue は、設定の項目の今の値を返す。イベントループの goroutine からだけ呼べる（helpInput.optionValue）。
 	optionValue func(option.Def) option.Value
 
 	usage *helpDoc
@@ -122,9 +125,13 @@ const helpKindCommand = "コマンド"
 // helpSource は、語の説明の材料を返す。初めて呼んだときに作る。
 func (e *Editor) helpSource() *helpSource {
 	if e.help.source == nil {
+		manifests := make([]ext.Manifest, len(e.cfg.Extensions))
+		for i, x := range e.cfg.Extensions {
+			manifests[i] = x.Manifest
+		}
 		e.help.source = newHelpSource(helpInput{
 			text: e.helpText(), rows: e.keyRows("", nil), commands: e.listCommands(),
-			extensions: e.cfg.Extensions, exCommands: e.exCommands, aliases: e.aliases,
+			manifests: manifests, exCommands: e.exCommands, aliases: e.aliases,
 			helpKeymap: helpKeymap{keymap: e.keymap, leader: e.leader, effects: e.keyEffects()}, optionValue: e.helpOptionValue,
 		})
 	}
@@ -169,7 +176,7 @@ func newHelpSource(in helpInput) *helpSource {
 	}
 	s.commandRows, s.optionRows, s.settingRows = byName(commandsSection), byName(optionsSection), byName(settingsSection)
 	s.addKeys(in.rows)
-	s.addOps(in.extensions)
+	s.addOps(in.manifests)
 	s.addCommands(in.commands, in.exCommands, in.aliases)
 	for name, canon := range ex.VimOptionNames() {
 		s.vimOptions[canon] = append(s.vimOptions[canon], name)
@@ -233,8 +240,8 @@ func helpArgCut(label string) string {
 	return short
 }
 
-// addOps は、本体の操作と、拡張機能 extensions の contributes の項目を読む。
-func (s *helpSource) addOps(extensions []exthost.Spec) {
+// addOps は、本体の操作と、拡張機能の宣言 manifests の contributes の項目を読む。
+func (s *helpSource) addOps(manifests []ext.Manifest) {
 	keys := map[editcmd.Ref][]string{}
 	for _, b := range s.keymap.Bindings() {
 		label := editcmd.KeysString(b.Keys)
@@ -262,8 +269,7 @@ func (s *helpSource) addOps(extensions []exthost.Spec) {
 		}
 		s.ops = append(s.ops, helpOp{id: a.ID, kind: bindingKindName(a.Kind), desc: a.Description, modes: a.Modes, keys: keys[ref]})
 	}
-	for _, x := range extensions {
-		m := x.Manifest
+	for _, m := range manifests {
 		for _, g := range []struct {
 			kind string
 			cs   []ext.Contribution
