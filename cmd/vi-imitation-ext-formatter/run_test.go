@@ -189,6 +189,56 @@ func TestFindCommandWorldWritable(t *testing.T) {
 	run("venv\n")
 }
 
+// 整形ツールが見つからないときの知らせは、他の利用者が書けるディレクトリで探索を止めたときだけ、そのディレクトリを入れる（#986）。
+// ファイルのディレクトリで止めたときは、依存をどこも探していないので、探した場所に localBinDirs を並べない。
+// 途中で止めずに見つからなかったときは、止めたことを書かない。
+//
+// req: FR-175
+func TestNotFoundMessageWorldWritable(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PATH", filepath.Join(root, "bin"))
+	t.Setenv("VIRTUAL_ENV", "")
+	shared := filepath.Join(root, "shared")
+	writeScript(t, root, "shared/node_modules/.bin/x", "cat")
+	writeScript(t, root, "shared/mine/a.py", "")
+	writeScript(t, root, "shared/repo/.git/HEAD", "")
+	if err := os.Chmod(shared, 0o777|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		all  = "整形ツール x が見つからない（node_modules/.bin、.venv/bin、PATH を探した"
+		path = "整形ツール x が見つからない（PATH を探した"
+	)
+	note := "。他の利用者が書けるディレクトリ " + shared + " と、それより上の依存は探していない）"
+	for _, tc := range []struct {
+		name, path string
+		dirs       []string
+		want       string
+	}{
+		{"ファイルのディレクトリで止めた", "shared/a.py", defaultLocalBinDirs, path + note},
+		{"上のディレクトリで止めた", "shared/mine/a.py", defaultLocalBinDirs, all + note},
+		{"まだ無いディレクトリから上で止めた", "shared/not/yet/a.py", defaultLocalBinDirs, all + note},
+		{"止める前に Git の根に着いた", "shared/repo/a.py", defaultLocalBinDirs, all + "）"},
+		{"依存を探さない設定", "shared/a.py", []string{}, path + "）"},
+		{"ファイルの無いバッファ", "", defaultLocalBinDirs, path + "）"},
+	} {
+		cfg, err := parseSettings(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.localBinDirs = tc.dirs
+		file := tc.path
+		if file != "" {
+			file = filepath.Join(root, file)
+		}
+		_, err = runFormatter(context.Background(), cfg, formatterConfig{Name: "x", Command: "x"}, file, "a\n")
+		var fe *formatError
+		if !errors.As(err, &fe) || fe.Error() != tc.want {
+			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}
+
 // existingDir は、無いディレクトリなら在る一番近い上のディレクトリを返す。
 func TestExistingDir(t *testing.T) {
 	root := t.TempDir()
@@ -251,6 +301,8 @@ func TestRunFormatter(t *testing.T) {
 	root := t.TempDir()
 	// スクリプトが使う tr、cat、sleep は、システムの PATH から探す。
 	t.Setenv("PATH", filepath.Join(root, "bin")+":/usr/bin:/bin")
+	// 一時ディレクトリの上の /tmp まで依存の探索がたどって止まり、見つからないときの知らせが変わることの無いよう、Git の根にする。
+	writeScript(t, root, ".git/HEAD", "")
 	writeScript(t, root, "bin/upper", `tr a-z A-Z; echo "$1|$(pwd)" >&2`)
 	writeScript(t, root, "bin/args", `printf '%s\n' "$@"; pwd`)
 	writeScript(t, root, "bin/fail", `printf '\n\033[31merror\033[0m: line 3: unexpected token\nmore\n' >&2; exit 3`)

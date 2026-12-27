@@ -91,6 +91,16 @@ func isExecutable(path string) bool {
 // errNotFound は、整形ツールの実行ファイルが見つからないことを表す。
 var errNotFound = errors.New("not found")
 
+// stoppedError は、プロジェクトの依存の探索を、他の利用者が書けるディレクトリ dir で止め、VIRTUAL_ENV と PATH でも
+// 見つからなかったことを表す。errNotFound を包む。
+type stoppedError struct{ dir string }
+
+func (e *stoppedError) Error() string {
+	return "not found: stopped at world-writable directory " + e.dir
+}
+
+func (e *stoppedError) Unwrap() error { return errNotFound }
+
 // findCommand は、整形ツールの実行ファイルを探して、そのパスを返す（FR-175）。
 //
 // command が絶対パスか ~/ で始まるパスなら、そのパスを使う。名前なら、次の順に探す。
@@ -106,7 +116,8 @@ var errNotFound = errors.New("not found")
 // プロジェクトの中の依存を、整形ツールの種類を問わず、有効にした仮想環境より先に使う（PR #341 の再レビューの推奨 2）。
 // 近いプロジェクトの依存を先に使うのは conform.nvim の util.from_node_modules と同じで、Git の根で止めることと VIRTUAL_ENV を見ることは、
 // オーナーの nvim の conform.nvim の command の解き方に合わせた（PR #341 のレビューの推奨 5）。
-// fileDir が空（ファイルの無いバッファ）なら 1 を飛ばす。見つからなければ errNotFound を返す。
+// fileDir が空（ファイルの無いバッファ）なら 1 を飛ばす。
+// 見つからなければ errNotFound を返す。1 を他の利用者が書けるディレクトリで止めていれば、それを包んだ *stoppedError を返す。
 //
 // req: FR-175
 func findCommand(command, fileDir string, localBinDirs []string) (string, error) {
@@ -123,12 +134,20 @@ func findCommand(command, fileDir string, localBinDirs []string) (string, error)
 		}
 		return "", errNotFound
 	}
+	notFound := errNotFound
 	if fileDir != "" && len(localBinDirs) > 0 {
 		rels := make([]string, len(localBinDirs))
 		for i, d := range localBinDirs {
 			rels[i] = filepath.Join(d, command)
 		}
-		if p, ok := findUp(fileDir, rels, isExecutable, isWorldWritable, isGitRoot); ok {
+		barred := func(dir string) bool {
+			if !isWorldWritable(dir) {
+				return false
+			}
+			notFound = &stoppedError{dir: dir}
+			return true
+		}
+		if p, ok := findUp(fileDir, rels, isExecutable, barred, isGitRoot); ok {
 			return p, nil
 		}
 	}
@@ -139,7 +158,7 @@ func findCommand(command, fileDir string, localBinDirs []string) (string, error)
 	}
 	p, err := exec.LookPath(command)
 	if err != nil {
-		return "", errNotFound
+		return "", notFound
 	}
 	return p, nil
 }
@@ -174,14 +193,20 @@ func runFormatter(ctx context.Context, cfg *config, f formatterConfig, path, inp
 	exe, err := findCommand(f.Command, dir, cfg.localBinDirs)
 	if err != nil {
 		var where []string
-		if dir != "" {
+		var stopped *stoppedError
+		note := ""
+		if errors.As(err, &stopped) {
+			note = fmt.Sprintf("。他の利用者が書けるディレクトリ %s と、それより上の依存は探していない", stopped.dir)
+		}
+		// ファイルのディレクトリで止めたときは、依存をどこも探していない。
+		if dir != "" && (stopped == nil || stopped.dir != dir) {
 			where = append(where, cfg.localBinDirs...)
 		}
 		if filepath.IsAbs(os.Getenv("VIRTUAL_ENV")) {
 			where = append(where, "$VIRTUAL_ENV/bin")
 		}
 		where = append(where, "PATH")
-		return "", failf("整形ツール %s が見つからない（%s を探した）", f.Name, strings.Join(where, "、"))
+		return "", failf("整形ツール %s が見つからない（%s を探した%s）", f.Name, strings.Join(where, "、"), note)
 	}
 	args := make([]string, len(f.Args))
 	for i, a := range f.Args {

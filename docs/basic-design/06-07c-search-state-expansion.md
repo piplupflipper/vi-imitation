@@ -1074,7 +1074,7 @@ LSP の拡張機能は、根の探索に `findRoot` を使い、実行ファイ�
 |---|---|---|
 | Git の作業ツリーの外の `node_modules/.bin` | ファイルシステムの根までたどる | 探さない |
 | `.venv` の範囲 | `.venv/bin` を Git の根で止める | Git の根で止めず、`venv` も見る |
-| Git の根より下にある、他の利用者が書けるディレクトリ | それより下の `node_modules/.bin` は使う | Git の根に届かないので、`node_modules/.bin` を探さない |
+| 他の利用者が書けるディレクトリが、Git の根か、その下にあるとき | そのディレクトリより下の `node_modules/.bin` は使う | Git の根を見つけられないので、`node_modules/.bin` を探さない |
 | 種類 | 整形ツールを問わず、各ディレクトリで `node_modules/.bin` と `.venv/bin` の両方を見る | `Kind` で 1 つを選ぶ |
 | 壊れた `.git` のシンボリックリンク | `isGitRoot` が `os.Lstat` なので、Git の根とみなす | `os.Stat` なので、Git の外とみなす（nvim と同じ） |
 | 仮想環境の数え方 | `.venv/bin/<名前>` があれば使う | `bin/python` を実行できる `.venv`、`venv` だけ（nvim と同じ） |
@@ -1084,6 +1084,7 @@ LSP の拡張機能は、根の探索に `findRoot` を使い、実行ファイ�
 
 - Git の外のファイルで、祖先の `node_modules/.bin/biome` を使わなくなる
 - worktree に `.venv` が無いと、Git の根の外の `.venv` に届く
+- Git の根が `0777` だと、その下の `0755` のディレクトリにある `node_modules/.bin/biome` を使わず、PATH へ進む
 - pip で `.venv` に入れた taplo や clang-format は、`KindNode` か `KindPath` にすると見つからない
 - 壊れた `.git` の下の `node_modules/.bin/biome` を使わず、PATH へ進む
 - `bin/python` の無い `.venv/bin/ruff` は見つからない
