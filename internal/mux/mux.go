@@ -328,6 +328,44 @@ type ScreenWidther interface {
 	ScreenWidth(ctx context.Context, target string) (int, error)
 }
 
+// PopupWaiter は、開いた中央のポップアップの中のコマンドが終わるのを待てる端末多重化ソフトの層である（:terminal.popup。FR-168）。
+// いま実装するのは herdr app だけである。tmux と herdr（CLI）と端末多重化ソフトの外は持たない（呼び出し側は Mux.OpenPopup で開き、終わりを待たない）。
+type PopupWaiter interface {
+	// OpenPopupTerminal は、Mux.OpenPopup と同じくポップアップを開き、中のコマンドが動く端末の識別子を返す。誤りも Mux.OpenPopup と同じである。
+	// ポップアップを開いたが端末の識別子が分からないときは、空の文字列と nil を返す（呼び出し側は終わりを待てない）。
+	OpenPopupTerminal(ctx context.Context, opts PopupOptions) (string, error)
+
+	// WaitTerminal は、OpenPopupTerminal が返した端末 term が終わるまで待ち、終わったら nil を返す。
+	// ctx が終わったら ctx.Err() を返す。端末の状態を続けて読めなければ、待つのをやめてその誤りを返す。
+	WaitTerminal(ctx context.Context, term string) error
+}
+
+// PopupStandby は、コマンドを画面に出さない端末で前もって起動しておき、後からその端末を中央のポップアップに出せる端末多重化ソフトの層である
+// （中央のポップアップの部品の client を待たせる。#459。FR-332）。
+// いま実装するのは herdr app だけである。tmux と herdr（CLI）と端末多重化ソフトの外は持たない（呼び出し側は、開くたびに Mux.OpenPopup で起動する）。
+//
+// Mux を含むのは、待たせた端末を同じ層で終わらせる（Mux.ClosePane に端末の識別子を渡す）ためと、呼び出し側が、
+// ポップアップが既に開いているときに開き直す処理を Mux.OpenPopup と共有するためである。
+type PopupStandby interface {
+	Mux
+
+	// ModOps は、端末多重化ソフトの側で本体の依頼を受けるプラグイン（herdr app の mod）が、いま受け付ける操作の名前を返す。
+	// ポップアップを開けるかと、ShowPopupTerminal を使えるか（HerdrAppShowOp があるか）を、開く前に確かめるのに使う。
+	// target は、依頼を出すペインの識別子で、空にしない（ErrNoTarget）。
+	// プラグインが操作の名前の問いに答えない古いものなら nil と nil を、プラグインが無いなど、問えなかったときは nil と誤りを返す。
+	ModOps(ctx context.Context, target string) ([]string, error)
+
+	// StartTerminal は、c を画面に出さない端末で起動し、端末の識別子を返す。labels は、端末に付ける名前と値の組である。
+	// 端末は、ShowPopupTerminal で出すまで画面に出ない。中のコマンドが終わると端末は無くなる。
+	StartTerminal(ctx context.Context, c Command, labels map[string]string) (string, error)
+
+	// ShowPopupTerminal は、StartTerminal で起動した端末 term を、Mux.OpenPopup と同じ中央のポップアップに出す。
+	// opts は Target と Width と Height だけを使う（コマンドは既に動いている）。中のコマンドが終わるとポップアップは閉じる。
+	// ポップアップが既に開いていて出せないときは ErrPopupBusy を、開いている途中に利用者が閉じたときは ErrPopupClosed を、
+	// プラグインがこの操作を受け付けない古いものなら ErrHerdrAppModOutdated を包んだ誤りを返す。
+	ShowPopupTerminal(ctx context.Context, opts PopupOptions, term string) error
+}
+
 // Option は、[Detect] に渡す設定である。
 type Option func(*options)
 

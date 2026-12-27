@@ -111,7 +111,7 @@ const herdrPopupRetry = time.Minute
 
 // herdrPopups は、herdr app の mod がポップアップの依頼を知っているかの、覚えた答えである。メソッドは並行に呼んでよい。
 type herdrPopups struct {
-	// probe は、端末 target に書いた依頼で mod に、知っている操作を問う関数である（mux.HerdrApp.ModOps）。テストでは偽物にする。
+	// probe は、端末 target に書いた依頼で mod に、知っている操作を問う関数である（mux.PopupStandby の ModOps）。テストでは偽物にする。
 	// 答えに popup があれば、ポップアップを開ける。
 	probe func(ctx context.Context, target string) ([]string, error)
 	// answered は、問いの答え（mod の知っている操作。問えなかったときと、fail で覚え直したときは nil）を知らせる関数である。nil なら知らせない。

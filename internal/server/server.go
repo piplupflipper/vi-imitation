@@ -227,7 +227,7 @@ func (s *Server) withMux(cfg editor.Config) editor.Config {
 		// 拡張機能の pane/resize（#736）。端末多重化ソフトの外と herdr（CLI）では、対応していない誤りを返す。
 		cfg.ResizePanes = s.resizePanes
 	}
-	if a, ok := s.detectMux().(*mux.HerdrApp); ok {
+	if m, ok := s.detectMux().(mux.PopupStandby); ok {
 		// 見比べの版のペインを開き直すときに戻す幅を覚える（#735）。
 		s.leftWidths = newLeftWidths()
 		if cfg.OpenPopup == nil && cfg.RunPopup == nil && cfg.PopupReady == nil {
@@ -236,7 +236,7 @@ func (s *Server) withMux(cfg editor.Config) editor.Config {
 			s.herdrPopups.onPanic = s.onPanic
 			// mod が popup_show を知っていれば、中央のポップアップの部品の client を前もって起動して待たせる（#459。FR-332）。
 			// tmux と CLI の herdr の中では作らない。
-			s.herdrStandby = s.newHerdrStandby(a)
+			s.herdrStandby = s.newHerdrStandby(m)
 			s.herdrPopups.answered = func(ops []string) {
 				s.herdrStandby.setEnabled(slices.Contains(ops, mux.HerdrAppShowOp))
 			}
@@ -283,11 +283,11 @@ func (s *Server) detectMux() mux.Mux {
 
 // herdrPopupProbe は、herdrPopups の問いである。server を起動した環境の herdr app の層で、mod の知っている操作を問う。
 func (s *Server) herdrPopupProbe(ctx context.Context, target string) ([]string, error) {
-	a, ok := s.detectMux().(*mux.HerdrApp)
+	m, ok := s.detectMux().(mux.PopupStandby)
 	if !ok {
 		return nil, mux.ErrUnsupported
 	}
-	return a.ModOps(ctx, target)
+	return m.ModOps(ctx, target)
 }
 
 // newTerm は、1 つの client との接続を editor.Terminal の口にするものを作る。

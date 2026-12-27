@@ -102,6 +102,13 @@ type HerdrApp struct {
 
 var _ Mux = (*HerdrApp)(nil)
 
+// internal/server は、次の 2 つを型アサーションで選ぶ。メソッドの形がずれると、型アサーションが誤りを出さずに false になり、
+// herdr app の中でもポップアップの終わりを待たず、部品の client を待たせなくなるので、コンパイルのときに確かめる（#978）。
+var (
+	_ PopupWaiter  = (*HerdrApp)(nil)
+	_ PopupStandby = (*HerdrApp)(nil)
+)
+
 // herdrAppRequest は、mod への依頼である（依頼のラベルの値）。
 type herdrAppRequest struct {
 	// ID は、依頼の番号である（ラベルの名前の後ろと同じ）。

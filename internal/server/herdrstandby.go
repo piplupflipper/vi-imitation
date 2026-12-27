@@ -18,9 +18,9 @@ import (
 // #452 の作りでは、中央のポップアップを開くたびに、mod に依頼を書き、mod が気づき、hc run で窓の端末を起動し、その中で部品の client が
 // 起動して server に繋ぐのを順に待つ。2026-11-27 のオーナーの記録では、mod に頼んでから部品の client が繋ぐまでが 380〜920 ms だった。
 // このため server は、mod が popup_show（既に動いている端末を窓に出す。mux.HerdrAppShowOp）を知っていれば、
-// 部品の ID の無い部品の client を、画面に出さない端末（mux.HerdrApp.StartTerminal。herdr.* のラベルを付けない hc run）の中で 1 つ起動し、
+// 部品の ID の無い部品の client を、画面に出さない端末（mux.PopupStandby の StartTerminal。herdr.* のラベルを付けない hc run）の中で 1 つ起動し、
 // server に繋がせて待たせる。中央のポップアップを開くときは、待たせた client に部品を繋いでから（editor.Editor.AttachComponent）、
-// mod にその端末を窓に出させる（mux.HerdrApp.ShowPopupTerminal）。新しい端末と client の起動を待たない。使ったら、次の 1 つを裏で起動する。
+// mod にその端末を窓に出させる（mux.PopupStandby の ShowPopupTerminal）。新しい端末と client の起動を待たない。使ったら、次の 1 つを裏で起動する。
 //
 // 待たせる client は、部品の ID の代わりに、server が振った待ちの番号（standbyViewBase 以上。editor の部品の ID と重ならない）を
 // -popup で渡して起動する。server は、Hello の View がこの番号の部品の client を、部品に繋がずに持っておく（herdrStandby.offer）。
@@ -69,7 +69,7 @@ type standby struct {
 type herdrStandby struct {
 	// launch は、待ちの番号 token の部品の client を、画面に出さない端末で起動し、端末の番地を返す（Server.launchStandby）。
 	launch func(ctx context.Context, token uint64) (string, error)
-	// kill は、端末 term を終わらせる（mux.HerdrApp.ClosePane）。
+	// kill は、端末 term を終わらせる（mux.Mux.ClosePane）。
 	kill func(ctx context.Context, term string) error
 	// ctx は、起動に渡す ctx の元を返す（Server.muxContext。server の終わりで hc run を打ち切る）。
 	ctx func() context.Context
@@ -388,12 +388,12 @@ func msSince(t time.Time) int64 { return time.Since(t).Milliseconds() }
 // （openPopupRetry の herdrPopups.fail で、popup を知っている mod まで「開けない」と覚え直さないため）。
 var errShowOutdated = errors.New("server: the herdr app mod does not know " + mux.HerdrAppShowOp)
 
-// newHerdrStandby は、server s の、herdr app の層 a で待たせる client を作る。
-// hc は a（作ったときに PATH から決めた絶対パス）で呼び、呼ぶたびに環境を引き直さない（mux.Detect の lookPath と同じ考え方）。
-func (s *Server) newHerdrStandby(a *mux.HerdrApp) *herdrStandby {
+// newHerdrStandby は、server s の、端末多重化ソフトの層 m（herdr app）で待たせる client を作る。
+// hc は m（作ったときに PATH から決めた絶対パス）で呼び、呼ぶたびに環境を引き直さない（mux.Detect の lookPath と同じ考え方）。
+func (s *Server) newHerdrStandby(m mux.PopupStandby) *herdrStandby {
 	return &herdrStandby{
-		launch:  func(ctx context.Context, token uint64) (string, error) { return s.launchStandby(ctx, a, token) },
-		kill:    a.ClosePane,
+		launch:  func(ctx context.Context, token uint64) (string, error) { return s.launchStandby(ctx, m, token) },
+		kill:    m.ClosePane,
 		ctx:     s.muxContext,
 		usable:  func() bool { return mux.Detect(os.Getenv).Kind() == mux.KindHerdrApp },
 		log:     s.log,
@@ -407,12 +407,12 @@ func (s *Server) newHerdrStandby(a *mux.HerdrApp) *herdrStandby {
 // 画面に出さない端末で起動し、端末の番地を返す（herdrStandby.launch）。端末にはラベル mux.HerdrAppStandbyLabel=<server のプロセスの ID> を付ける。
 //
 // req: FR-332
-func (s *Server) launchStandby(ctx context.Context, a *mux.HerdrApp, token uint64) (string, error) {
+func (s *Server) launchStandby(ctx context.Context, m mux.PopupStandby, token uint64) (string, error) {
 	_, cmd, err := s.componentCommand(ComponentFlagPopup, token, "")
 	if err != nil {
 		return "", err
 	}
-	term, err := a.StartTerminal(ctx, cmd, map[string]string{mux.HerdrAppStandbyLabel: strconv.Itoa(os.Getpid())})
+	term, err := m.StartTerminal(ctx, cmd, map[string]string{mux.HerdrAppStandbyLabel: strconv.Itoa(os.Getpid())})
 	if err == nil {
 		s.standbyTerms.Store(token, term)
 	}
@@ -429,7 +429,7 @@ func (s *Server) launchStandby(ctx context.Context, a *mux.HerdrApp, token uint6
 // client を外さずに片付けて部品を閉じさせ、誤りも返さない。使ったら（使えなかったときも）次の 1 つを起動する。
 //
 // req: FR-332
-func (s *Server) openWarmPopup(a *mux.HerdrApp, po mux.PopupOptions, view uint64) (done bool, err error) {
+func (s *Server) openWarmPopup(m mux.PopupStandby, po mux.PopupOptions, view uint64) (done bool, err error) {
 	start := time.Now()
 	sb := s.herdrStandby.take()
 	if sb == nil {
@@ -451,8 +451,8 @@ func (s *Server) openWarmPopup(a *mux.HerdrApp, po mux.PopupOptions, view uint64
 	// 繋いだときの桁と行は、窓に出る前の（待つ間に知らされた最後の）大きさである。窓に出た後の大きさは component_size の行に出る（#473）。
 	s.trace("warm_attached", "view", view, "terminal", sb.term, "cols", sb.conn.width, "rows", sb.conn.height, "ms", msSince(start))
 	outdated := false
-	err = s.openPopupRetry(a, po, func(ctx context.Context, po mux.PopupOptions) error {
-		serr := a.ShowPopupTerminal(ctx, po, sb.term)
+	err = s.openPopupRetry(m, po, func(ctx context.Context, po mux.PopupOptions) error {
+		serr := m.ShowPopupTerminal(ctx, po, sb.term)
 		if errors.Is(serr, mux.ErrHerdrAppModOutdated) {
 			outdated = true
 			return errShowOutdated

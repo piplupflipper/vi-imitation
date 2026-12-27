@@ -555,7 +555,9 @@ mod は、`at` を窓の左上の角の window px と読む。
 
 `:terminal.popup` は、起動を依頼したらコマンドの処理を終えるので、元の端末で打ったキーは元のペインの編集に入る。
 窓のコマンドのつもりで打った `j`、`dd`、`q` がバッファを壊さないように、server は herdr app では `Config.RunPopupWaits` を入れ、`RunPopup` を窓のコマンドが終わるまで戻さない。
-`RunPopup` は、`mux.HerdrApp.OpenPopupTerminal` で窓の端末の番地を受け取り、`WaitTerminal` で終わりを待つ。
+`RunPopup` は、`internal/mux` のインターフェース `PopupWaiter` の `OpenPopupTerminal` で窓の端末の番地を受け取り、`WaitTerminal` で終わりを待つ。
+`PopupWaiter` を実装するのは `mux.HerdrApp` だけである。
+tmux と herdr では、`RunPopup` はポップアップを開いたら戻る。
 
 `WaitTerminal` は、`hc get` を 300 ms ごとに実行し、状態が `live` でなくなるか端末が無くなるまで待つ。
 `hc`（0.1.22）は、無い端末の誤りを標準出力の JSON（`{"error":{"kind":"not_found",…}}`）に出して 1 で終わるので、誤りのときも標準出力を読む。
@@ -741,6 +743,8 @@ tmux と herdr では、繋ぐまでは画面の中に描く。
 その端末が終わって、窓も閉じる。
 
 server は、中央のポップアップの部品の client を 1 つ、画面に出さない端末で前もって起動して待たせる（FR-332、#459、`internal/server` の `herdrStandby`）。
+画面に出さない端末の起動と、その端末を窓に出す操作は、`internal/mux` のインターフェース `PopupStandby` が定める。
+`PopupStandby` を実装するのは `mux.HerdrApp` だけなので、server は tmux と herdr の中では部品の client を待たせない。
 待たせない形では、開くたびに、依頼を書く、mod が気づく、`hc run` で窓の端末を起動する、その中で部品の client が起動して server に繋ぐ、を順に待つ。
 2026-11-27 の実物の記録では、mod に依頼してから部品の client が繋ぐまでが 380〜920 ms、描き終えるまでがさらに 120〜330 ms だった。
 
