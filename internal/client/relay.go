@@ -170,6 +170,10 @@ type relay struct {
 	handling bool
 	// handledAt は、dispatch が最後に入力を扱い終えた時刻である（mu で守る）。
 	handledAt time.Time
+	// pasting は、dispatch が最後に扱った入力の後が、括弧付き貼り付けの途中であることを表す（mu で守る）。
+	pasting bool
+	// pasteInput は、入力の貼り付けの印を追う。dispatch の goroutine だけが触る。
+	pasteInput pasteInputTracker
 }
 
 // stopWrite は、dispatch の pty への書き込みを打ち切り、以後の書き込みも待たせない。中のコマンドが終わり、段階を relayDraining へ進めた後に呼ぶ。
@@ -183,13 +187,20 @@ func (r *relay) stopWrite() {
 	}
 }
 
-// awaitQuiet は、dispatch が最後に入力を扱い終えてから relayInputQuiet が過ぎるまで待つ。limit を過ぎたら、入力が続いていても戻る。
+// awaitQuiet は、dispatch が最後に入力を扱い終えてから relayInputQuiet が過ぎるまで待つ。
 // 段階が relayDraining の間に呼び、コマンドが読まなかった貼り付けの残りを dispatch に捨てさせる。
+//
+// 括弧付き貼り付けの途中は、終わりの印までの残りがこれから届くとみなし、relayInputQuiet を超えて途切れても待つ。始まりの印がコマンドの終わる前に届いていても、途中とみなす。
+// 印の無い入力は、貼り付けの途中かを区別できないので、途切れた長さだけで決める。
+//
+// limit を過ぎたら、入力が続いていても、貼り付けの途中でも戻る。終わりの印が届かないとき（貼り付けが切れた、印が壊れた）と、
+// キーを押し続けているときに、閉じ方を出さないままにしないためである。RunRelay は relayDrainTimeout を渡す。貼り付けの途中だけ長くすることはしない。
+// 待つ間は、キーを打っても閉じ方が出ず窓も閉じないので、固まったように見える時間が延びるためである。
 func (r *relay) awaitQuiet(limit time.Duration) {
 	for end := time.Now().Add(limit); ; {
 		r.mu.Lock()
 		rest := relayInputQuiet
-		if !r.handling {
+		if !r.handling && !r.pasting {
 			rest -= time.Since(r.handledAt)
 		}
 		r.mu.Unlock()
@@ -272,7 +283,8 @@ func (r *relay) dispatch() {
 	}
 }
 
-// handle は、入力 b を段階に応じて pty に書くか、捨てるか、キーとして知らせる。扱っている間と扱い終えた時刻を awaitQuiet のために記録する。
+// handle は、入力 b を段階に応じて pty に書くか、捨てるか、キーとして知らせる。
+// 扱っている間、扱い終えた時刻、貼り付けの途中かを、awaitQuiet のために記録する。貼り付けの印は、どの段階の入力でも追う。
 func (r *relay) handle(b []byte) {
 	r.mu.Lock()
 	r.handling = true
@@ -286,8 +298,9 @@ func (r *relay) handle(b []byte) {
 		default:
 		}
 	}
+	pasting := r.pasteInput.observe(b)
 	r.mu.Lock()
-	r.handling, r.handledAt = false, time.Now()
+	r.handling, r.handledAt, r.pasting = false, time.Now(), pasting
 	r.mu.Unlock()
 }
 

@@ -2,6 +2,7 @@ package client
 
 import (
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -333,6 +334,63 @@ func TestRunRelayKeyAfterUnreadPaste(t *testing.T) {
 	}
 }
 
+// 括弧付き貼り付けの途中は、relayInputQuiet を超えて途切れても待ち、終わりの印が届いてから戻る（PR #1020 のレビュー）。
+// 始まりの印がコマンドの終わる前に届いていても、印が塊の境目で切れていても、貼り付けが 2 つ以上あっても同じである。
+//
+// req: FR-356
+func TestRelayAwaitQuietDuringPaste(t *testing.T) {
+	quiet := relayInputQuiet
+	relayInputQuiet = 10 * time.Millisecond
+	defer func() { relayInputQuiet = quiet }()
+	const gap = 200 * time.Millisecond // 途切れの長さ。relayInputQuiet より十分長くする
+
+	for _, tt := range []struct {
+		name string
+		// running はコマンドが動いている間に、drained は終わった後の途切れる前に、rest は途切れた後に 1 つずつ届く入力である。
+		running, drained, rest []string
+	}{
+		{"始まりの印もコマンドが終わった後に届く", nil, []string{"\x1b[200~abc"}, []string{"def\x1b[201~"}},
+		{"始まりの印はコマンドが終わる前に届く", []string{"\x1b[200~abc"}, []string{"def"}, []string{"ghi\x1b[201~"}},
+		{"始まりの印が切れて届く", []string{"\x1b[20"}, []string{"0~abc"}, []string{"\x1b[201~"}},
+		{"終わりの印が切れて届く", nil, []string{"\x1b[200~abc\x1b[20"}, []string{"1~"}},
+		{"終わりの印が 1 バイトずつ届く", nil, []string{"\x1b[200~abc"}, []string{"\x1b", "[", "2", "0", "1", "~"}},
+		{"2 つ目の貼り付けの途中", []string{"\x1b[200~a"}, []string{"b\x1b[201~\x1b[200~c"}, []string{"d\x1b[201~"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			master, _ := ptytest.Open(t, 80, 24)
+			r := &relay{master: master, input: make(chan []byte), key: make(chan struct{}, 1), done: make(chan struct{}), logger: slog.New(slog.DiscardHandler)}
+			defer close(r.done)
+			go r.dispatch()
+			send := func(pieces []string) {
+				for _, p := range pieces {
+					r.push([]byte(p))
+				}
+				r.push(nil) // input は溜めないので、空の入力を渡せた時点で、dispatch は前の入力を扱い終えている
+			}
+			send(tt.running)
+			r.phase.Store(relayDraining)
+			send(tt.drained)
+			done := make(chan relayRun, 1) // waitRelay で待つための型である
+			go func() {
+				r.awaitQuiet(time.Hour) // 上限では戻らない
+				done <- relayRun{}
+			}()
+			select {
+			case <-done:
+				t.Fatal("貼り付けの途中で、待つのをやめた")
+			case <-time.After(gap):
+			}
+			for i, p := range tt.rest {
+				if len(done) != 0 {
+					t.Fatalf("終わりの印の %d 番目の塊の前に、待つのをやめた", i)
+				}
+				send([]string{p})
+			}
+			waitRelay(t, done)
+		})
+	}
+}
+
 // awaitQuiet は、入力を扱っている途中なら待ち、扱い終わらなくても上限で戻る。入力が届いていなければ待たない。
 func TestRelayAwaitQuiet(t *testing.T) {
 	quiet := relayInputQuiet
@@ -353,6 +411,10 @@ func TestRelayAwaitQuiet(t *testing.T) {
 	const limit = 50 * time.Millisecond
 	if d := wait(&relay{handling: true}, limit); d < limit {
 		t.Errorf("入力を扱っている途中に %v で戻った, want 上限の %v まで待つ", d, limit)
+	}
+	// 終わりの印が届かない貼り付けでも、上限で戻る。
+	if d := wait(&relay{pasting: true}, limit); d < limit {
+		t.Errorf("貼り付けの途中に %v で戻った, want 上限の %v まで待つ", d, limit)
 	}
 	if d := wait(&relay{handledAt: time.Now()}, limit); d < limit {
 		t.Errorf("入力を扱い終えた直後に %v で戻った, want 上限の %v まで待つ", d, limit)

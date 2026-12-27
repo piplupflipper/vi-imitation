@@ -81,6 +81,24 @@ func privateMode(b []byte) (n int, set, has2004, partial bool) {
 	return 0, false, false, false
 }
 
+// pasteInputTracker は、入力の中の貼り付けの括弧の印を追い、貼り付けの途中（始まりの印の後で、終わりの印がまだ来ていない）かを返す。
+// ゼロ値は「途中でない」である。2 つの経路の入力を 1 つの列として読むので、片方の経路の印の途中にもう片方の入力が挟まると、その印を見落とす。
+type pasteInputTracker struct {
+	// tail は、前の塊までの終わりの、印の途中かもしれないバイトである。印の長さより短いので、同じ印を 2 度読まない。
+	tail []byte
+	open bool
+}
+
+// observe は、入力の塊 b を読み、b の後が貼り付けの途中かを返す。塊の境目で切れた印も読む。印がいくつあっても、最後の印で決める。
+func (p *pasteInputTracker) observe(b []byte) bool {
+	buf := slices.Concat(p.tail, b)
+	if begin, end := bytes.LastIndex(buf, pasteOpen), bytes.LastIndex(buf, pasteClose); begin != end { // 等しいのは、どちらも無いときだけである
+		p.open = begin > end
+	}
+	p.tail = slices.Clone(buf[max(0, len(buf)-len(pasteOpen)+1):])
+	return p.open
+}
+
 // stripPasteMarks は、入力の塊 b から貼り付けの括弧の印を外したものを返す。
 // 印が塊の境目で切れていても保留せず、切れた印はそのまま書く（<Esc> の単独や ESC [ 20 ~ の F9 を遅らせない。PR #518 の再レビューの推奨 1）。
 // 端末は貼り付けを 1 回の書き込みで送り、server は溜まった入力をまとめて送るので、印が切れるのはまれと見た。
