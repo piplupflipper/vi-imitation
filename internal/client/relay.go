@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -44,6 +45,11 @@ type RelayOptions struct {
 // コマンドが端末を握ったままの子孫を残すと、pty の出力の終わり（EIO）が来ないので、待ち続けない。
 const relayDrainTimeout = 2 * time.Second
 
+// relayInputQuiet は、中のコマンドが 0 でない終了コードで終わった後、閉じ方を出す前に、入力が途切れたとみなす長さである（仮）。
+// コマンドが読まなかった貼り付けの残りは、コマンドが終わった後も続けて届く。途切れるのを待たずに閉じ方を出すと、残りを閉じるキーとして受けて、
+// 利用者が終了コードを読む前に窓が閉じる（#1018）。テストが長い値に替えるので、変数にする。
+var relayInputQuiet = 100 * time.Millisecond
+
 // relayFailPrompt は、中のコマンドが 0 でない終了コードで終わったときに、窓に出す文言である。
 // tmux と herdr のポップアップを包む sh のスクリプト（internal/mux の keepScript）と同じ文言にする。中継の端末は raw モードなので、改行は \r\n で書く。
 // 文言の前の改行は、入力の扱いを変える時点を決めるために、awaitKey が分けて書く。
@@ -62,7 +68,7 @@ const (
 // RunRelay は、o.Argv を新しい pty の中で動かし、その出力を o.Out へ流し、o.In と o.Conn の先の server から届いた入力を pty に書く。
 // 中のコマンドが終わったら、その終了コード（シグナルで終わったら 128 + シグナルの番号）を返す。
 // 0 でない終了コードなら、tmux と herdr のポップアップ（mux.PopupOptions.KeepOnFailure）と同じく、終了コードと閉じ方を出して、
-// どちらかの経路の入力を 1 つ受けてから返す（両方の入力が閉じたら待たずに返す）。
+// どちらかの経路の入力を 1 つ受けてから返す（両方の入力が閉じたら待たずに返す）。コマンドが読まなかった入力は、閉じ方を出す前に捨てる。
 // o.Out の大きさが変わったら（SIGWINCH）、pty の大きさを合わせる。
 // コマンドを起動できなければ、誤りと 0 でない終了コードを返す。
 //
@@ -131,6 +137,7 @@ func RunRelay(o RelayOptions) (int, error) {
 	werr := cmd.Wait()
 	code := exitStatus(cmd.ProcessState, werr)
 	r.phase.Store(relayDraining)
+	r.stopWrite()
 	select {
 	case <-outDone:
 	case <-time.After(relayDrainTimeout):
@@ -138,6 +145,7 @@ func RunRelay(o RelayOptions) (int, error) {
 	if code == 0 {
 		return 0, nil
 	}
+	r.awaitQuiet(relayDrainTimeout)
 	r.awaitKey(o.Out, code, sources, ended)
 	return code, nil
 }
@@ -156,6 +164,52 @@ type relay struct {
 	logger *slog.Logger
 	// pasteMode は、中のコマンドが貼り付けの括弧を求めていることを表す（copyOutput が pty の出力から追う。relaypaste.go）。
 	pasteMode atomic.Bool
+
+	mu sync.Mutex
+	// handling は、dispatch が入力を扱っている途中（pty への書き込みを待っている間を含む）であることを表す（mu で守る）。
+	handling bool
+	// handledAt は、dispatch が最後に入力を扱い終えた時刻である（mu で守る）。
+	handledAt time.Time
+	// pasting は、dispatch が最後に扱った入力の後が、括弧付き貼り付けの途中であることを表す（mu で守る）。
+	pasting bool
+	// pasteInput は、入力の貼り付けの印を追う。dispatch の goroutine だけが触る。
+	pasteInput pasteInputTracker
+}
+
+// stopWrite は、dispatch の pty への書き込みを打ち切り、以後の書き込みも待たせない。中のコマンドが終わり、段階を relayDraining へ進めた後に呼ぶ。
+//
+// 中のコマンドが読まなかった入力で pty が一杯だと、書き込みは戻らず、dispatch が次の入力（閉じるキー）を扱えない。
+// そのうえ、pty を開いているプロセスが無くなると、書き込みは一杯（EAGAIN）で失敗し続けるのに、epoll は切断（EPOLLHUP）で待ちをすぐ終えるので、
+// os.File の Write が CPU を使い続けて繰り返す（#1018）。期限を過ぎた書き込みは、待たずに os.ErrDeadlineExceeded で戻る。
+func (r *relay) stopWrite() {
+	if err := r.master.SetWriteDeadline(time.Now()); err != nil {
+		r.logger.Warn("中継の pty への書き込みを打ち切れない", "err", err)
+	}
+}
+
+// awaitQuiet は、dispatch が最後に入力を扱い終えてから relayInputQuiet が過ぎるまで待つ。
+// 段階が relayDraining の間に呼び、コマンドが読まなかった貼り付けの残りを dispatch に捨てさせる。
+//
+// 括弧付き貼り付けの途中は、終わりの印までの残りがこれから届くとみなし、relayInputQuiet を超えて途切れても待つ。始まりの印がコマンドの終わる前に届いていても、途中とみなす。
+// 印の無い入力は、貼り付けの途中かを区別できないので、途切れた長さだけで決める。
+//
+// limit を過ぎたら、入力が続いていても、貼り付けの途中でも戻る。終わりの印が届かないとき（貼り付けが切れた、印が壊れた）と、
+// キーを押し続けているときに、閉じ方を出さないままにしないためである。RunRelay は relayDrainTimeout を渡す。貼り付けの途中だけ長くすることはしない。
+// 待つ間は、キーを打っても閉じ方が出ず窓も閉じないので、固まったように見える時間が延びるためである。
+func (r *relay) awaitQuiet(limit time.Duration) {
+	for end := time.Now().Add(limit); ; {
+		r.mu.Lock()
+		rest := relayInputQuiet
+		if !r.handling && !r.pasting {
+			rest -= time.Since(r.handledAt)
+		}
+		r.mu.Unlock()
+		rest = min(rest, time.Until(end))
+		if rest <= 0 {
+			return
+		}
+		time.Sleep(rest)
+	}
 }
 
 // awaitKey は、終了コード code と閉じ方を out に出し、入力を 1 つ受けるまで待つ。
@@ -217,24 +271,37 @@ func (r *relay) write(b []byte) {
 	}
 }
 
-// dispatch は、入力を段階に応じて pty に書くか、捨てるか、キーとして知らせる。
+// dispatch は、入力を handle へ順に渡す。
 func (r *relay) dispatch() {
 	for {
 		select {
 		case <-r.done:
 			return
 		case b := <-r.input:
-			switch r.phase.Load() {
-			case relayRunning:
-				r.write(b)
-			case relayAwaiting:
-				select {
-				case r.key <- struct{}{}:
-				default:
-				}
-			}
+			r.handle(b)
 		}
 	}
+}
+
+// handle は、入力 b を段階に応じて pty に書くか、捨てるか、キーとして知らせる。
+// 扱っている間、扱い終えた時刻、貼り付けの途中かを、awaitQuiet のために記録する。貼り付けの印は、どの段階の入力でも追う。
+func (r *relay) handle(b []byte) {
+	r.mu.Lock()
+	r.handling = true
+	r.mu.Unlock()
+	switch r.phase.Load() {
+	case relayRunning:
+		r.write(b)
+	case relayAwaiting:
+		select {
+		case r.key <- struct{}{}:
+		default:
+		}
+	}
+	pasting := r.pasteInput.observe(b)
+	r.mu.Lock()
+	r.handling, r.handledAt, r.pasting = false, time.Now(), pasting
+	r.mu.Unlock()
 }
 
 // push は、入力 b を dispatch へ渡す。RunRelay が戻った後は捨てる。

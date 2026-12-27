@@ -21,6 +21,30 @@ func TestRelayPaste(t *testing.T) {
 		}
 	}
 
+	// 入力の塊を順に読んだ後が、貼り付けの途中か（pasteInputTracker）。塊の境目で切れた印も読み、最後の印で決める。
+	inputs := []struct {
+		in   string
+		want bool
+	}{
+		{"a\x1b[A", false},
+		{"\x1b[20", false},
+		{"0~", true},
+		{"abc\x1b", true},
+		{"", true},
+		{"[201", true},
+		{"~d", false},
+		{"\x1b[200~a\x1b[201~", false},
+		{"\x1b[200~a\x1b[201~\x1b[200~b", true},
+		{"\x1b[201~", false},
+		{"\x1b[201~", false},
+	}
+	var in pasteInputTracker
+	for _, s := range inputs {
+		if got := in.observe([]byte(s.in)); got != s.want {
+			t.Errorf("貼り付けの途中: observe(%q) = %v, want %v", s.in, got, s.want)
+		}
+	}
+
 	steps := []struct {
 		out  string
 		want bool
