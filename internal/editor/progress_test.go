@@ -151,16 +151,16 @@ func TestProgressRestartAndLimit(t *testing.T) {
 		e.reportProgress("lsp", begin("a", "first", "m", ext.Percent(40)))
 		e.reportProgress("lsp", begin("b", "second", "", nil))
 		e.reportProgress("lsp", begin("a", "again", "", nil))
-		for _, it := range e.progress {
+		for _, it := range e.progress.items {
 			got = append(got, fmt.Sprintf("%s:%s:%s:%d", it.token, it.ui.Title, it.ui.Message, it.ui.Percentage))
 		}
 		e.reportProgress("lsp", ext.ProgressReportParams{Token: "a", Kind: ext.ProgressEnd})
-		got = append(got, fmt.Sprint(len(e.progress)))
+		got = append(got, fmt.Sprint(len(e.progress.items)))
 		for i := range maxProgressPerExtension + 2 {
 			e.reportProgress("many", begin(fmt.Sprint(i), "t", "", nil))
 		}
 		var tokens []string
-		for _, it := range e.progress {
+		for _, it := range e.progress.items {
 			if it.ext == "many" {
 				tokens = append(tokens, it.token)
 			}
@@ -189,8 +189,8 @@ func TestHoldProgress(t *testing.T) {
 		pr := func(p ext.ProgressReportParams) *exthost.ProgressReport {
 			return &exthost.ProgressReport{Extension: "lsp", Params: p}
 		}
-		if !e.hold(pr(begin("t", "gopls", "a", nil))) || len(e.held) != 0 || len(e.progress) != 1 || e.progress[0].ui.Message != "a" {
-			t.Fatalf("その場で当てていない: held %d, progress %d", len(e.held), len(e.progress))
+		if !e.hold(pr(begin("t", "gopls", "a", nil))) || len(e.held) != 0 || len(e.progress.items) != 1 || e.progress.items[0].ui.Message != "a" {
+			t.Fatalf("その場で当てていない: held %d, progress %d", len(e.held), len(e.progress.items))
 		}
 		for i := range 10000 {
 			tok := fmt.Sprint("u", i)
@@ -200,16 +200,16 @@ func TestHoldProgress(t *testing.T) {
 		if len(e.held) != 0 {
 			t.Errorf("held = %d, want 0", len(e.held))
 		}
-		if n := len(e.progress); n > maxProgressPerExtension {
+		if n := len(e.progress.items); n > maxProgressPerExtension {
 			t.Errorf("progress = %d, want <= %d", n, maxProgressPerExtension)
 		}
 
 		// 待ちの間に lsp が異常終了して起動し直し、新しい進み具合を送った。
-		e.progress = nil
+		e.progress.items = nil
 		e.hold(pr(begin("old", "gopls", "", nil)))
 		crash := &exthost.StateChange{Extension: "lsp", State: exthost.StateRestartWait}
-		if !e.hold(crash) || len(e.progress) != 0 {
-			t.Errorf("止まった拡張機能の進み具合を、取っておくときに消していない: %d", len(e.progress))
+		if !e.hold(crash) || len(e.progress.items) != 0 {
+			t.Errorf("止まった拡張機能の進み具合を、取っておくときに消していない: %d", len(e.progress.items))
 		}
 		e.hold(pr(begin("new", "gopls", "", nil)))
 		held := e.held
@@ -217,13 +217,13 @@ func TestHoldProgress(t *testing.T) {
 		for _, ev := range held {
 			e.handleEvent(ev)
 		}
-		if len(e.progress) != 1 || e.progress[0].token != "new" {
-			t.Errorf("後で処理した状態の変化が、起動し直した後の進み具合を消した: %+v", e.progress)
+		if len(e.progress.items) != 1 || e.progress.items[0].token != "new" {
+			t.Errorf("後で処理した状態の変化が、起動し直した後の進み具合を消した: %+v", e.progress.items)
 		}
 		// 取っておかずに処理した状態の変化は、今までどおり消す。
 		e.stateChange(&exthost.StateChange{Extension: "lsp", State: exthost.StateDisabled})
-		if len(e.progress) != 0 || len(e.progressCleared) != 0 {
-			t.Errorf("状態の変化で消していない: %d, %d", len(e.progress), len(e.progressCleared))
+		if len(e.progress.items) != 0 || len(e.progress.cleared) != 0 {
+			t.Errorf("状態の変化で消していない: %d, %d", len(e.progress.items), len(e.progress.cleared))
 		}
 	})
 }
