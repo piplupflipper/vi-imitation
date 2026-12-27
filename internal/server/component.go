@@ -121,8 +121,8 @@ func (s *Server) openPopup(from string, view uint64, dir string, opts editor.Pop
 		})
 		s.popupStarted.Store(view, now)
 	}
-	if a, ok := m.(*mux.HerdrApp); ok && s.herdrStandby != nil {
-		if done, werr := s.openWarmPopup(a, po, view); done {
+	if ps, ok := m.(mux.PopupStandby); ok && s.herdrStandby != nil {
+		if done, werr := s.openWarmPopup(ps, po, view); done {
 			s.popupStarted.Delete(view)
 			return werr
 		}
@@ -200,8 +200,8 @@ func (s *Server) runPopup(from string, argv []string, dir string, opts editor.Po
 	}
 	po := popupOptions(from, opts)
 	po.KeepOnFailure = true
-	a, herdrApp := m.(*mux.HerdrApp)
-	if herdrApp && opts.Relay != nil {
+	pw, waits := m.(mux.PopupWaiter)
+	if waits && opts.Relay != nil {
 		// herdr app では、窓の端末で中継を動かし、打った client の端末の入力を中のコマンドへ届ける（#517。relay.go）。
 		// 0 でない終了コードで窓を残すのは中継が行う（中継が閉じ方を出し、どちらの経路のキーでも閉じる）。
 		id := s.relaySeq.Add(1)
@@ -221,7 +221,7 @@ func (s *Server) runPopup(from string, argv []string, dir string, opts editor.Po
 	po.Command = mux.InPane(m, from, mux.Command{Args: argv, Dir: dir, Env: envMap(opts.Env)})
 	// -remote（と -remote-tab）の client が、このポップアップの下の client にファイルを見せたら、同じ層で閉じる（closeRunPopup。FR-342、FR-355）。
 	s.runPopups.Store(from, m)
-	if !herdrApp {
+	if !waits {
 		return s.openPopupRetry(m, po)
 	}
 	defer s.runPopups.CompareAndDelete(from, m)
@@ -230,7 +230,7 @@ func (s *Server) runPopup(from string, argv []string, dir string, opts editor.Po
 	// （PR #453 の再レビューの必須 2）。待てなくなったら（hc get が続けて失敗、server の終わり）、待つのをやめて戻る。
 	var term string
 	err := s.openPopupRetry(m, po, func(ctx context.Context, po mux.PopupOptions) error {
-		t, err := a.OpenPopupTerminal(ctx, po)
+		t, err := pw.OpenPopupTerminal(ctx, po)
 		term = t
 		return err
 	})
@@ -241,7 +241,7 @@ func (s *Server) runPopup(from string, argv []string, dir string, opts editor.Po
 		// 窓が開いた。editor はここから、打った client のキーを捨て始める（PR #453 の再レビューの推奨 2）。
 		close(opts.Opened)
 	}
-	werr := a.WaitTerminal(s.muxContext(), term)
+	werr := pw.WaitTerminal(s.muxContext(), term)
 	s.trace("popup_done", "terminal", term, "err", werr)
 	return nil
 }
