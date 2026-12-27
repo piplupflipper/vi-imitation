@@ -46,15 +46,16 @@ const relayDrainTimeout = 2 * time.Second
 
 // relayFailPrompt は、中のコマンドが 0 でない終了コードで終わったときに、窓に出す文言である。
 // tmux と herdr のポップアップを包む sh のスクリプト（internal/mux の keepScript）と同じ文言にする。中継の端末は raw モードなので、改行は \r\n で書く。
-const relayFailPrompt = "\r\nシェルが %d を返しました\r\n閉じるには何かキーを押してください"
+// 文言の前の改行は、入力の扱いを変える時点を決めるために、awaitKey が分けて書く。
+const relayFailPrompt = "シェルが %d を返しました\r\n閉じるには何かキーを押してください"
 
 // 中継の入力の扱いの段階（relay.phase）。
 const (
 	// relayRunning は、中のコマンドが動いている間で、入力を pty に書く。
 	relayRunning int32 = iota
-	// relayDraining は、中のコマンドが終わり、閉じ方を出すまでの間で、入力を捨てる（keepScript がコマンドの間に溜まった入力を読み捨てるのと同じ）。
+	// relayDraining は、中のコマンドが終わり、閉じ方の前の改行を書き終えるまでの間で、入力を捨てる（keepScript がコマンドの間に溜まった入力を読み捨てるのと同じ）。
 	relayDraining
-	// relayAwaiting は、閉じ方を出した後で、次の入力でキーを押したとして終わる。
+	// relayAwaiting は、閉じ方の前の改行を書き終えた後で、次の入力でキーを押したとして終わる。
 	relayAwaiting
 )
 
@@ -137,19 +138,7 @@ func RunRelay(o RelayOptions) (int, error) {
 	if code == 0 {
 		return 0, nil
 	}
-	if _, werr := fmt.Fprintf(o.Out, relayFailPrompt, code); werr != nil {
-		// 窓へ書けない（窓が閉じた）なら、キーを待たずに終わる。
-		return code, nil
-	}
-	r.phase.Store(relayAwaiting)
-	for sources > 0 {
-		select {
-		case <-r.key:
-			return code, nil
-		case <-ended:
-			sources--
-		}
-	}
+	r.awaitKey(o.Out, code, sources, ended)
 	return code, nil
 }
 
@@ -158,7 +147,7 @@ type relay struct {
 	master *os.File
 	// input は、両方の経路から読んだ入力である。dispatch が pty に書く。
 	input chan []byte
-	// key は、閉じ方を出した後（relayAwaiting）に入力を受けたことを知らせる。溜めは 1。
+	// key は、段階が relayAwaiting の間に入力を受けたことを知らせる。溜めは 1。
 	key chan struct{}
 	// phase は、入力の扱いの段階（relayRunning など）である。
 	phase atomic.Int32
@@ -167,6 +156,33 @@ type relay struct {
 	logger *slog.Logger
 	// pasteMode は、中のコマンドが貼り付けの括弧を求めていることを表す（copyOutput が pty の出力から追う。relaypaste.go）。
 	pasteMode atomic.Bool
+}
+
+// awaitKey は、終了コード code と閉じ方を out に出し、入力を 1 つ受けるまで待つ。
+// sources は読んでいる入力の経路の数で、ended からその数だけ終わりの知らせを受けたら、待たずに戻る。out へ書けないとき（窓が閉じた）も待たない。
+//
+// 段階は、文言の前の改行を書き終えてから、文言を書く前に relayAwaiting へ進める。
+//   - 改行を書き終えて段階を進めるまでに届いた入力は捨てる。窓の端末が出力を読まずに一杯の間は、改行の書き込みが終わらないので、
+//     その間に打ったキーで、文言が出ると同時に窓が閉じることは無い。改行を書いてから段階を進めるまでに届いたキーも捨てるが、
+//     文言はまだ窓に出ていない。
+//   - 段階を進めた後に届いた入力は、閉じるキーとして受ける。文言は段階を進めた後に書くので、文言を見て押したキーは捨てない（#1016）。
+//     改行だけが入って文言を書けないときと、書いた文言を窓の端末がまだ読んでいないときに届いたキーも、閉じるキーになる。
+func (r *relay) awaitKey(out io.Writer, code, sources int, ended <-chan struct{}) {
+	if _, err := io.WriteString(out, "\r\n"); err != nil {
+		return
+	}
+	r.phase.Store(relayAwaiting)
+	if _, err := fmt.Fprintf(out, relayFailPrompt, code); err != nil {
+		return
+	}
+	for sources > 0 {
+		select {
+		case <-r.key:
+			return
+		case <-ended:
+			sources--
+		}
+	}
 }
 
 // copyOutput は、pty の出力を out へ流し、中のコマンドが貼り付けの括弧を求めているかを追う。

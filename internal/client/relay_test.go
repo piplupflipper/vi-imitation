@@ -1,6 +1,7 @@
 package client
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -163,6 +164,108 @@ func TestRunRelay(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 	// 閉じ方を出した後の server の経路のキーで終わる。
+	if err := sc.Send(protocol.RelayInput{Data: []byte("x")}); err != nil {
+		t.Fatal(err)
+	}
+	if r := waitRelay(t, done); r.err != nil || r.code != 3 {
+		t.Errorf("RunRelay = %d, %v; want 3", r.code, r.err)
+	}
+}
+
+// writerFunc は、関数を io.Writer にする。
+type writerFunc func(b []byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
+
+// 閉じ方の文言が窓に出たら、中継が書き終えて戻る前に届いたキーでも終わる（#1016）。
+// 文言の前の改行を書き終える前に届いた入力では終わらない。窓の端末が出力を読まずに一杯の間は、改行の書き込みが終わらないので、
+// その間に打ったキーで、文言が出ると同時に窓が閉じない（PR #1017 のレビュー）。
+//
+// req: FR-356
+func TestRelayKeyDuringPrompt(t *testing.T) {
+	// input は溜めない。2 つ目を渡せた時点で、dispatch は 1 つ目の扱いを終えている。
+	r := &relay{input: make(chan []byte), key: make(chan struct{}, 1), done: make(chan struct{})}
+	defer close(r.done)
+	go r.dispatch()
+	pressTwice := func() {
+		r.push([]byte("x"))
+		r.push([]byte("x"))
+	}
+
+	r.phase.Store(relayDraining)
+	pressTwice()
+	if len(r.key) != 0 {
+		t.Fatal("閉じ方を出し始める前の入力を、閉じるキーとして受けた")
+	}
+
+	var prompt string
+	dropped := false // 文言の文字を含まない書き込み（改行）の途中のキーを捨てた
+	out := writerFunc(func(b []byte) (int, error) {
+		prompt += string(b)
+		// 2 つ目は書き終えた後に扱われることがあるので、受けたかは、書き終える前のここで見る。
+		pressTwice()
+		switch started := strings.TrimSpace(prompt) != ""; {
+		case started && len(r.key) != 1:
+			t.Error("閉じ方を書き終える前に届いたキーを捨てた")
+		case !started && len(r.key) != 0:
+			t.Error("文言の前の改行を書き終える前に届いた入力を、閉じるキーとして受けた")
+		case !started:
+			dropped = true
+		}
+		return len(b), nil
+	})
+	done := make(chan relayRun, 1) // waitRelay で待つための型である。終了コードは awaitKey が返さないので、空の値を送る
+	go func() {
+		r.awaitKey(out, 3, 1, make(chan struct{}))
+		done <- relayRun{}
+	}()
+	waitRelay(t, done)
+	if !dropped {
+		t.Error("文言の前の改行を、文言と分けて書いていない")
+	}
+	if !strings.HasPrefix(prompt, "\r\nシェルが 3 を返しました") {
+		t.Errorf("閉じ方 = %q, want 終了コード 3", prompt)
+	}
+}
+
+// 中のコマンドが終わった後、端末を握った子孫が残って閉じ方をまだ出していない間に打ったキーでは、閉じ方を出した後に終わらない。
+// 先に打ったキーで、利用者が終了コードを読む前に窓が閉じないためである。
+//
+// req: FR-356
+func TestRunRelayKeyBeforePrompt(t *testing.T) {
+	// 子孫（sleep）が端末を握っている間は pty の出力が終わらないので、中継は relayDrainTimeout まで閉じ方を出さない。
+	// 子孫は、中のコマンドが終わったときに端末から届く SIGHUP を無視し、自分で終わる。
+	sc, _, out, done := startRelay(t, []string{"/bin/sh", "-c", "stty -echo; trap '' HUP; sleep 5 & echo pid=$$.; exit 3"})
+	out.WaitForString(t, ".")
+	_, s, _ := strings.Cut(out.String(), "pid=")
+	s, _, _ = strings.Cut(s, ".")
+	pid, err := strconv.Atoi(s)
+	if err != nil {
+		t.Fatalf("コマンドの出力 = %q: %v", out.String(), err)
+	}
+	// 中継がコマンドの終わりを受け取ると、プロセスが無くなる。
+	for deadline := time.Now().Add(5 * time.Second); !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH); {
+		if time.Now().After(deadline) {
+			t.Fatal("中のコマンドが終わらない")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// 中継が段階を進める前に届いたキーはコマンドの pty に書かれるので、間を空けて何回か打つ。どの時点に届いても、閉じるキーにはならない。
+	for range 5 {
+		if err := sc.Send(protocol.RelayInput{Data: []byte("x")}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if s := out.String(); strings.Contains(s, "シェルが") {
+		t.Fatalf("キーを打ち終える前に閉じ方が出た: %q", s)
+	}
+	out.WaitForString(t, "シェルが 3 を返しました")
+	select {
+	case r := <-done:
+		t.Fatalf("閉じ方を出す前のキーで終わった: %+v", r)
+	case <-time.After(200 * time.Millisecond):
+	}
 	if err := sc.Send(protocol.RelayInput{Data: []byte("x")}); err != nil {
 		t.Fatal(err)
 	}
