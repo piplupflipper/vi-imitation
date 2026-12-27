@@ -296,6 +296,26 @@ func (e *Editor) showDiffTab(bs *bufferState) {
 	})
 }
 
+// diffPutBlocked は、タブ bs から見比べの相手 other へ差分を送る操作（diff-put。既定のキーは dp）を断るなら、画面に出す誤りを返す。
+// 断るのは、bs の client が diff/start で分割して起動したもの（clientView.origin）で、見比べの組に入っていないタブ（メモなど）を持つときである。
+// showDiffTab がカーソルのあるタブを版へ替えるので、利用者がメモのつもりで打った文の中の dp が、相手のファイルを書き換えうるためである。
+// 誤りは command.ErrFailed を包まないので、メッセージの行に出て、マクロの再生を止める。
+//
+// Vim の dp は、窓が開いているほかのバッファによらず差分を送る。
+//
+// req: FR-510
+func (e *Editor) diffPutBlocked(bs, other *bufferState) error {
+	c := bs.owner
+	if c == nil || c.origin == nil {
+		return nil
+	}
+	if !slices.ContainsFunc(c.tabs, func(t *bufferState) bool { s, _ := e.diffOf(t); return s == nil }) {
+		return nil
+	}
+	// 名前は最後に置く。割ったペインは狭く、長い名前を先に書くと、代わりの操作が画面からはみ出す。
+	return fmt.Errorf("ほかのタブがあるので差分を送りません（do で取り込めます: %s のペイン）", e.bufferName(other))
+}
+
 // diffDropStale は、繋ぐ client の印 token が diff/start の待ちのもので、待っているバッファが既に閉じたか別の client のタブなら、
 // 待ちを捨てる（dropPending が印を覚えるので、attach がその client を断る）。attach が client を足す前に呼び、
 // 繋いでいる途中で待ちを捨てる経路でも、空のタブの client を残さない（#448 のレビューの推奨 3。#446）。

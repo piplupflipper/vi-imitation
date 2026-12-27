@@ -632,6 +632,11 @@ func (e *Editor) diffNavigate(bs *bufferState, a ex.Action, cursor buffer.Positi
 		}
 		return buffer.Position{}, false, fmt.Errorf("%w: not in diff mode", command.ErrFailed)
 	}
+	if a.Diff == ex.DiffPut {
+		if err := e.diffPutBlocked(bs, s.bs[side.Other()]); err != nil {
+			return buffer.Position{}, false, err
+		}
+	}
 	// マクロの再生の途中なら、まだ知らせていない変更を先に送る（do と dp の変更をその後に送るため）。
 	e.syncChanges(bs, bs.state.PendingChanges())
 	e.freshDiff(s)
