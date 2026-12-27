@@ -52,9 +52,9 @@ const relayFailPrompt = "\r\nシェルが %d を返しました\r\n閉じるに�
 const (
 	// relayRunning は、中のコマンドが動いている間で、入力を pty に書く。
 	relayRunning int32 = iota
-	// relayDraining は、中のコマンドが終わり、閉じ方を出すまでの間で、入力を捨てる（keepScript がコマンドの間に溜まった入力を読み捨てるのと同じ）。
+	// relayDraining は、中のコマンドが終わり、閉じ方を出し始めるまでの間で、入力を捨てる（keepScript がコマンドの間に溜まった入力を読み捨てるのと同じ）。
 	relayDraining
-	// relayAwaiting は、閉じ方を出した後で、次の入力でキーを押したとして終わる。
+	// relayAwaiting は、閉じ方を出し始めた後で、次の入力でキーを押したとして終わる。
 	relayAwaiting
 )
 
@@ -137,19 +137,7 @@ func RunRelay(o RelayOptions) (int, error) {
 	if code == 0 {
 		return 0, nil
 	}
-	if _, werr := fmt.Fprintf(o.Out, relayFailPrompt, code); werr != nil {
-		// 窓へ書けない（窓が閉じた）なら、キーを待たずに終わる。
-		return code, nil
-	}
-	r.phase.Store(relayAwaiting)
-	for sources > 0 {
-		select {
-		case <-r.key:
-			return code, nil
-		case <-ended:
-			sources--
-		}
-	}
+	r.awaitKey(o.Out, code, sources, ended)
 	return code, nil
 }
 
@@ -158,7 +146,7 @@ type relay struct {
 	master *os.File
 	// input は、両方の経路から読んだ入力である。dispatch が pty に書く。
 	input chan []byte
-	// key は、閉じ方を出した後（relayAwaiting）に入力を受けたことを知らせる。溜めは 1。
+	// key は、閉じ方を出し始めた後（relayAwaiting）に入力を受けたことを知らせる。溜めは 1。
 	key chan struct{}
 	// phase は、入力の扱いの段階（relayRunning など）である。
 	phase atomic.Int32
@@ -167,6 +155,26 @@ type relay struct {
 	logger *slog.Logger
 	// pasteMode は、中のコマンドが貼り付けの括弧を求めていることを表す（copyOutput が pty の出力から追う。relaypaste.go）。
 	pasteMode atomic.Bool
+}
+
+// awaitKey は、終了コード code と閉じ方を out に出し、入力を 1 つ受けるまで待つ。
+// sources は読んでいる入力の経路の数で、ended からその数だけ終わりの知らせを受けたら、待たずに戻る。out へ書けないとき（窓が閉じた）も待たない。
+//
+// 段階は、閉じ方を書く前に relayAwaiting へ進める。書いた後に進めると、書いた文言が窓に出てから進めるまでの間に届いたキーを
+// dispatch が捨て、利用者が閉じ方を読んで押したキーで窓が閉じない（#1016）。
+func (r *relay) awaitKey(out io.Writer, code, sources int, ended <-chan struct{}) {
+	r.phase.Store(relayAwaiting)
+	if _, err := fmt.Fprintf(out, relayFailPrompt, code); err != nil {
+		return
+	}
+	for sources > 0 {
+		select {
+		case <-r.key:
+			return
+		case <-ended:
+			sources--
+		}
+	}
 }
 
 // copyOutput は、pty の出力を out へ流し、中のコマンドが貼り付けの括弧を求めているかを追う。

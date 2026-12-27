@@ -171,6 +171,51 @@ func TestRunRelay(t *testing.T) {
 	}
 }
 
+// writerFunc は、関数を io.Writer にする。
+type writerFunc func(b []byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
+
+// 閉じ方の文言が窓に出たら、中継が書き終えて戻る前に届いたキーでも終わる（#1016）。文言を出し始める前に届いた入力では終わらない。
+//
+// req: FR-356
+func TestRelayKeyDuringPrompt(t *testing.T) {
+	// input は溜めない。2 つ目を渡せた時点で、dispatch は 1 つ目の扱いを終えている。
+	r := &relay{input: make(chan []byte), key: make(chan struct{}, 1), done: make(chan struct{})}
+	defer close(r.done)
+	go r.dispatch()
+	pressTwice := func() {
+		r.push([]byte("x"))
+		r.push([]byte("x"))
+	}
+
+	r.phase.Store(relayDraining)
+	pressTwice()
+	if len(r.key) != 0 {
+		t.Fatal("閉じ方を出し始める前の入力を、閉じるキーとして受けた")
+	}
+
+	var prompt string
+	out := writerFunc(func(b []byte) (int, error) {
+		prompt += string(b)
+		// 2 つ目は書き終えた後に扱われることがあるので、受けたかは、書き終える前のここで見る。
+		pressTwice()
+		if len(r.key) != 1 {
+			t.Error("閉じ方を書き終える前に届いたキーを捨てた")
+		}
+		return len(b), nil
+	})
+	done := make(chan relayRun, 1)
+	go func() {
+		r.awaitKey(out, 3, 1, make(chan struct{}))
+		done <- relayRun{}
+	}()
+	waitRelay(t, done)
+	if !strings.Contains(prompt, "シェルが 3 を返しました") {
+		t.Errorf("閉じ方 = %q, want 終了コード 3", prompt)
+	}
+}
+
 // 中継は、コマンドが 0 で終わったら、キーを待たずに 0 で終わる。窓の端末のキーで閉じ方に答えられ、server に繋いでいなくても動く。
 // シグナルで終わったコマンドは、sh と同じく 128 + シグナルの番号を返す。
 //
