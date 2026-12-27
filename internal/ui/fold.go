@@ -13,7 +13,8 @@ import (
 //
 // 範囲と開閉の状態は internal/fold の表（Frame.Folds）が持つ。描画は、閉じた範囲の最初の行だけを描き、残りの行を高さ 0 として飛ばす。
 //
-//   - 閉じた行は「最初の行 ⋯ N 行 最後の行の閉じの部分」の 1 行である（drawFold）。N は隠した行の数で、最後の行も数える
+//   - 閉じた行は「最初の行 ⋯ N 行 最後の行の閉じの部分」の 1 行である（drawFold）。N は隠した行の数で、最後の行も数える。
+//     見比べの間は、隠した変更の行の数も出す（FR-508）
 //   - 閉じた行は、行を折り返す窓でも折り返さず、行の先頭から描いて右の端で切る。折り返さない窓が横にスクロールしていても、先頭から描く
 //     （Neovim 0.12.5 の折りたたんだ行と同じ。2026-12-23 に確かめた）
 //   - カーソルが閉じた範囲にあれば、本文の 0 列目に描き、窓を横にスクロールさせない（同上）
@@ -142,7 +143,10 @@ func (d *drawer) slots(first, last, rows int) (lo, hi int) {
 //
 // 選択は、最初の行と最後の行にはそれぞれの行の選択を、間には、隠した行に掛かる選択と、行単位の選択を重ねる。
 //
-// req: FR-465
+// 見比べの間に、隠した行（もう片側だけにある行を含む）に変更があれば、「⋯ N 行」の後に「（変更 M 行）」を続ける。
+// もう片側だけにある範囲を閉じると、この側では隠した行が無く、「⋯ 0 行」になることがある。
+//
+// req: FR-465, FR-508
 func (d *drawer) drawFold(row int, s fold.Span) {
 	idx := d.slot(s.Start)
 	w, x0 := d.r.textWidth(), d.r.textLeft()
@@ -163,9 +167,13 @@ func (d *drawer) drawFold(row int, s fold.Span) {
 		}
 	}
 	put(" ", Attr{})
-	put(fmt.Sprintf("%s %d 行", foldEllipsis, s.End-s.Start-1), d.theme.attr(StyleFold))
+	n := fmt.Sprintf("%s %d 行", foldEllipsis, s.End-s.Start-1)
+	if c := d.r.folds.Changed(s.Start); c > 0 {
+		n += fmt.Sprintf("（変更 %d 行）", c)
+	}
+	put(n, d.theme.attr(StyleFold))
 	last := s.End - 1
-	if last >= d.text.LineCount() {
+	if last >= d.text.LineCount() || last == s.Start {
 		return
 	}
 	text := d.text.Line(last)

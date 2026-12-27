@@ -549,56 +549,6 @@ func TestFoldHorizontal(t *testing.T) {
 	h.screenHas("折り返す窓", long[:40]+"\n"+long[40:]+"\nf("+long[:38]+"\n"+long[:40]+"\n"+long[40:])
 }
 
-// 見比べの間は、閉じた範囲もすべて開いているものとして描き、上下の移動も 1 行ずつ数える。zc は E490 になる。
-// 見比べを終えると、閉じた範囲に戻る。カーソルが隠れる行にあれば、その範囲は開く。
-//
-// req: FR-465, FR-468
-func TestFoldNotInDiff(t *testing.T) {
-	term := newFakeTerm()
-	term.w, term.h = 40, 12
-	h, p, _, _ := startDiffPairTerm(t, term, map[string]string{"a.txt": "a\nf {\n1\n}\nb\n", "b.txt": "a\nf {\n1\n}\nc\n"})
-	h.keys(":diffoff<CR>j")
-	h.settle()
-	h.setFold(h.version(), ext.FoldRange{StartLine: 1, EndLine: 4})
-	h.keys("zc")
-	h.screenHas("見比べの前", "a\nf { ⋯ 2 行 }\nb\n~")
-	var a, b *bufferState
-	h.e.do(func() {
-		a, b = h.e.viewOf(h.e.clients[0]).cur, h.e.viewOf(h.e.clients[1]).cur
-		h.e.startDiff(a, b)
-	})
-	h.keys("jzc")
-	h.screenHas("見比べの間", "a\nf {\n1\n}\nb\n~")
-	h.settle()
-	if got := h.cursor(); got.Line != 2 {
-		t.Errorf("見比べの間の j = %+v, want 2 行目", got)
-	}
-	if m := h.message(); !strings.Contains(m, "E490") {
-		t.Errorf("見比べの間の zc = %q, want E490", m)
-	}
-	h.keys("k:diffoff<CR>")
-	h.screenHas("見比べの後", "a\nf { ⋯ 2 行 }\nb\n~")
-	h.settle()
-	h.e.do(func() { h.e.startDiff(a, b) })
-	h.keys("j:diffoff<CR>")
-	h.screenHas("隠れる行にカーソルを置いて終えた後", "a\nf {\n1\n}\nb\n~")
-
-	// 相手の client が終えたときも、こちらの隠れる行のカーソルを見せる。
-	h.settle()
-	h.e.do(func() {
-		a.folds.CloseAll()
-		h.e.startDiff(a, b)
-		a.state.SetCursor(buffer.Position{Line: 2})
-	})
-	p.keys(":diffoff<CR>")
-	h.settle()
-	h.e.do(func() {
-		if got := maskOf(a); got != "....." || a.state.Cursor().Line != 2 {
-			t.Errorf("相手が見比べを終えた後 = %s %+v, want 開いた範囲の 2 行目", got, a.state.Cursor())
-		}
-	})
-}
-
 // フォーカスを入れたプレビューの中のバッファは、閉じた範囲も開いているものとして描く。
 //
 // req: FR-465

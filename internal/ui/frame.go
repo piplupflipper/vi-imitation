@@ -383,7 +383,7 @@ type Frame struct {
 	// ポップアップとプレビューの中身（Float.View、Preview.View）は、それぞれの Frame の値で描く。
 	LineLayout
 	// Folds は、Text の折りたためる範囲と開閉の状態（拡張機能の fold/set と、za などの開閉。FR-465。fold.go）である。nil なら折りたたまない。
-	// internal/editor が、client の画面のバッファ（bufferFrame）にだけ詰める。Diff が nil でなければ読まない（すべて開いているとして描く）。
+	// internal/editor が、client の画面のバッファ（bufferFrame）にだけ詰める。見比べの間は、閉じた範囲が隠した差分の行の数も持つ（fold.Table の Changed。FR-508）。
 	Folds *fold.Table
 	// Margins は、カーソルの上下と左右に残す余白である（FR-174。Vim の 'scrolloff' と 'sidescrolloff'）。ゼロ値は残さない。
 	// internal/editor が、描くたびに設定の今の値（scroll.margin、scroll.sideMargin）を詰める。数え方は internal/scroll にある。

@@ -22,13 +22,30 @@ func (t *Table) Close(line, count int) (found bool) { return t.repeat(line, coun
 //
 // req: FR-467
 func (t *Table) Toggle(line, count int) (found bool) {
+	t.ready()
 	_, closed := t.ClosedAt(line)
-	return t.repeat(line, count, closed)
+	return t.repeat(line, count, closed || t != nil && t.pair != nil && t.pair.shownTail(t.side, line))
+}
+
+// ready は、開閉を変える前に呼ぶ。見比べの間の表では、画面の行の対応が古ければ、計算し直させる（pair.go）。
+func (t *Table) ready() {
+	if t != nil && t.pair != nil {
+		t.pair.ensure()
+	}
+}
+
+// has は、行 line の開閉に関わる範囲があるかを返す。
+func (t *Table) has(line int) bool {
+	if t != nil && t.pair != nil {
+		return len(t.pair.chain(t.side, line)) > 0
+	}
+	return t.inner(line) >= 0
 }
 
 // repeat は、行 line の範囲を 1 段ずつ、count 段だけ開くか閉じる。変える範囲が無くなれば止める。
 func (t *Table) repeat(line, count int, opening bool) (found bool) {
-	if t.inner(line) < 0 {
+	t.ready()
+	if !t.has(line) {
 		return false
 	}
 	changed := false
@@ -56,7 +73,8 @@ func (t *Table) CloseRecursive(line int) (found bool) { return t.recurse(line, f
 
 // recurse は、OpenRecursive（opening が true）と CloseRecursive である。
 func (t *Table) recurse(line int, opening bool) (found bool) {
-	if t.inner(line) < 0 {
+	t.ready()
+	if !t.has(line) {
 		return false
 	}
 	if t.step(line, opening, true) {
@@ -70,6 +88,7 @@ func (t *Table) recurse(line int, opening bool) (found bool) {
 //
 // req: FR-467
 func (t *Table) Range(first, last int, opening, recurse bool) (found bool) {
+	t.ready()
 	changed := false
 	for line := first; line <= last; {
 		next := line
@@ -77,7 +96,7 @@ func (t *Table) Range(first, last int, opening, recurse bool) (found bool) {
 			// 1 段だけ開くときは、開く範囲の後ろから続ける。
 			next = t.closedEnd(line)
 		}
-		if t.inner(line) >= 0 {
+		if t.has(line) {
 			found = true
 			changed = t.step(line, opening, recurse) || changed
 		}
@@ -96,6 +115,9 @@ func (t *Table) Range(first, last int, opening, recurse bool) (found bool) {
 // closedEnd は、行 line が閉じた範囲に入っていれば、最も外側の閉じた範囲の最後の行を、そうでなければ line を返す。
 // 開閉の途中（refresh の前）でも、今の状態で答える。
 func (t *Table) closedEnd(line int) int {
+	if t != nil && t.pair != nil {
+		return t.pair.closedEnd(t.side, line)
+	}
 	for _, i := range t.chain(line) {
 		if t.items[i].closed {
 			return t.items[i].End - 1
@@ -106,6 +128,9 @@ func (t *Table) closedEnd(line int) int {
 
 // step は、行 line の範囲を 1 段だけ（recurse なら zO と zC の範囲を）開くか閉じ、状態が変わったかを返す。heads は作り直さない。
 func (t *Table) step(line int, opening, recurse bool) (changed bool) {
+	if t.pair != nil {
+		return t.pair.step(t.side, line, opening, recurse)
+	}
 	last := -1 // 閉じた範囲に入るまでの、最も内側の開いている範囲
 	for _, i := range t.chain(line) {
 		it := t.items[i]
@@ -144,15 +169,26 @@ func (t *Table) OpenAll() { t.setAll(false) }
 func (t *Table) CloseAll() { t.setAll(true) }
 
 // setAll は、すべての範囲の状態を closed にする。編集で使えなくなって items に入っていない範囲も、アンドゥで戻ったときのために変える。
+// 見比べの間の表では、両側のすべての範囲を変える。
 func (t *Table) setAll(closed bool) {
-	if t == nil || len(t.owners) == 0 {
+	if t == nil || len(t.owners) == 0 && t.pair == nil {
 		return
 	}
-	t.sync()
-	for _, items := range t.owners {
-		for _, it := range items {
-			it.closed = closed
+	t.ready()
+	tables := []*Table{t}
+	if t.pair != nil {
+		tables = t.pair.tables[:]
+	}
+	for _, t := range tables {
+		t.sync()
+		for _, items := range t.owners {
+			for _, it := range items {
+				it.closed = closed
+			}
 		}
+	}
+	if t.pair != nil && t.pair.valid {
+		t.pair.resolve()
 	}
 	t.refresh()
 }
@@ -182,11 +218,12 @@ func (t *Table) OpenAt(starts map[int]bool) {
 	if t == nil || len(starts) == 0 {
 		return
 	}
+	t.ready()
 	t.sync()
 	for _, items := range t.owners {
 		for _, it := range items {
 			if starts[it.Start] {
-				it.closed = false
+				it.open()
 			}
 		}
 	}
@@ -199,9 +236,25 @@ func (t *Table) Reveal(line int) (opened bool) {
 	if _, ok := t.ClosedAt(line); !ok {
 		return false
 	}
+	if p := t.pair; p != nil {
+		if p.ensure(); !p.valid {
+			return false
+		}
+		row := p.maps[t.side].Row(line)
+		return p.openWhere(func(s Span) bool { return s.Start <= row && row < s.End })
+	}
 	for _, i := range t.chain(line) {
 		t.items[i].closed = false
 	}
 	t.refresh()
 	return true
+}
+
+// Show は、行 line が隠した行なら、見えるまで、範囲を外側から 1 段ずつ開く。残る行なら何もしない。
+func (t *Table) Show(line int) {
+	for t.Head(line) != line {
+		if !t.Open(line, 1) {
+			return
+		}
+	}
 }

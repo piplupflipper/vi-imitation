@@ -88,10 +88,15 @@ func (ed *Edit) shiftEnd(p Pos) Pos {
 // 時間は、編集ごとに、範囲の数の対数と、編集の行に端がある範囲の数と、前の編集の位置との間にある端の数である。
 // 閉じた範囲があるときは、変更ごとに、すべての範囲を並べ直す時間を足す。
 //
+// 見比べの間の表では、並べ直しは画面の行の新しい対応が届くまで後回しにし、それまで使う残る行と隠した行だけをずらす（Pair の shift）。
+//
 // req: FR-464
 func (t *Table) ShiftEdits(edits []Edit) {
-	if t == nil || len(t.owners) == 0 || !movesLines(edits) {
+	if t == nil || len(t.owners) == 0 && t.pair == nil || !movesLines(edits) {
 		return
+	}
+	if t.pair != nil {
+		t.pair.shift(t, edits)
 	}
 	if t.index == nil {
 		var all []*item
@@ -102,7 +107,7 @@ func (t *Table) ShiftEdits(edits []Edit) {
 	}
 	t.index.shift(edits)
 	t.stale = true
-	if !t.allOpen() {
+	if t.pair == nil && !t.allOpen() {
 		t.sync()
 	}
 }

@@ -2,6 +2,8 @@ package ui
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
@@ -46,6 +48,50 @@ func TestFoldTail(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("foldTail(%q, %q) = %q, want %q", tc.first, tc.last, got, tc.want)
 		}
+	}
+}
+
+// sameRows は、違う行 [from, to) のほかは両側で同じ行の、詰め物の無い見比べの、行と画面の行の対応である（fold.RowMap）。
+type sameRows struct{ from, to int }
+
+func (sameRows) Row(line int) int                  { return line }
+func (sameRows) LinesIn(first, end int) (_, _ int) { return first, end }
+func (r sameRows) Changed(first, end int) int      { return max(min(end, r.to)-max(first, r.from), 0) }
+
+// 見比べの間の閉じた行には、隠した変更の行の数を出す。残る行の差分の色は、その行の文字にだけ付け、右の端までは埋めない。
+// 詰め物の数は、閉じた範囲を 1 行として数えた所に描き、詰め物のためにカーソルの行が下へ出たら、範囲ごと送る。
+//
+// req: FR-507, FR-508
+func TestFoldRenderInDiff(t *testing.T) {
+	b := buffer.New("a\nfn {\n  1\n  2\n}\nb\nc\nd\n")
+	tb := &fold.Table{}
+	tb.Set("x", []fold.Span{{Start: 1, End: 5}}, 8)
+	p := fold.NewPair(tb, nil, nil)
+	p.SetRows(sameRows{1, 3}, sameRows{1, 3})
+	p.Table(0).CloseAll()
+	f := &Frame{Text: b, Folds: p.Table(0), Diff: &Diff{
+		Lines: map[int]DiffLine{1: {Style: StyleDiffChange}, 2: {Style: StyleDiffChange}},
+		Fill:  map[int]int{5: 2, 7: 1},
+	}}
+	r := &Renderer{Width: 30, Height: 12, Theme: diffTheme()}
+	s := r.Render(f)
+	fill := strings.Repeat("-", 30)
+	want := []string{"a", "fn { ⋯ 3 行（変更 1 行） }", fill, fill, "b", "c", fill, "d", "~"}
+	if got := rowTexts(s, len(want)); !slices.Equal(got, want) {
+		t.Fatalf("rows = %q, want %q", got, want)
+	}
+	if head, rest := s.Grid.At(1, 0).Attr, s.Grid.At(1, 29).Attr; head.Bg != Indexed(5) || rest.Bg == Indexed(5) {
+		t.Errorf("閉じた行の色 = %+v、右の端 = %+v, want 背景 5 と、背景なし", head, rest)
+	}
+	// 本文が 5 行の画面で、最後の行へ移る。a と閉じた行を送り、詰め物から見せる。
+	r = &Renderer{Width: 30, Height: 7, Theme: diffTheme()}
+	r.Render(f)
+	f.Cursor = pos(7, 0)
+	if got, want := rowTexts(r.Render(f), 5), []string{fill, "b", "c", fill, "d"}; !slices.Equal(got, want) {
+		t.Errorf("送った後 = %q, want %q", got, want)
+	}
+	if line, _ := r.DiffTop(); line != 5 {
+		t.Errorf("最初の行 = %d, want 5", line)
 	}
 }
 

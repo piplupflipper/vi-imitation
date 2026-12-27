@@ -39,6 +39,9 @@ type Layout struct {
 	// fillAt と fillCum は、詰め物を描く行の番号（昇順）と、その行までの詰め物の数の累計（その行の分を含む）である。
 	fillAt  []int
 	fillCum []int
+	// hunks は、塊ごとの画面の行の範囲（Result.Hunks と同じ順。両側で同じ）で、hunkCum は、その塊までの行の数の累計（その塊の分を含む）である。
+	hunks   []Span
+	hunkCum []int
 }
 
 // Layout は、side の側の画面の行の並びを返す。
@@ -62,8 +65,14 @@ func (r *Result) Layout(side Side) Layout {
 		l.fillCum = append(l.fillCum, prev+k)
 	}
 	other := side.Other()
+	changed := 0
 	for _, h := range r.Hunks {
 		s, o := h.Span(side), h.Span(other)
+		// 塊の始まりより前の詰め物は、前の塊までに足した分だけである。
+		row := s.Start + l.fillThrough(l.Lines)
+		rows := max(s.Len(), o.Len())
+		changed += rows
+		l.hunks, l.hunkCum = append(l.hunks, Span{Start: row, End: row + rows}), append(l.hunkCum, changed)
 		for i := range s.Len() {
 			m := Mark{Line: s.Start + i, Kind: LineOnlyHere, Other: -1}
 			if i < o.Len() {
@@ -143,4 +152,79 @@ func (l Layout) LineAtRow(row int) (line, fill int) {
 		return l.Lines - 1, 0
 	}
 	return line, l.Row(line) - row
+}
+
+// LinesIn は、画面の行 [first, end) に出る行の範囲 [start, stop) を返す。詰め物の行だけなら、start と stop は同じである。
+func (l Layout) LinesIn(first, end int) (start, stop int) {
+	start = sort.Search(l.Lines, func(i int) bool { return l.Row(i) >= first })
+	stop = start + sort.Search(l.Lines-start, func(i int) bool { return l.Row(start+i) >= end })
+	return start, stop
+}
+
+// HunkRows は、i 番目の塊（Result.Hunks）が占める画面の行の範囲を返す。両側で同じである。
+func (l Layout) HunkRows(i int) Span { return l.hunks[i] }
+
+// Changed は、画面の行 [first, end) のうち、塊に入る行（詰め物を含む）の数を返す。両側で同じである。
+func (l Layout) Changed(first, end int) int {
+	// through は、画面の行 row より前の、塊に入る行の数である。
+	through := func(row int) int {
+		i := sort.Search(len(l.hunks), func(i int) bool { return l.hunks[i].End >= row })
+		n := 0
+		if i > 0 {
+			n = l.hunkCum[i-1]
+		}
+		if i < len(l.hunks) {
+			n += max(row-l.hunks[i].Start, 0)
+		}
+		return n
+	}
+	return through(max(end, first)) - through(first)
+}
+
+// Fold は、折りたたんだ画面の行の範囲 closed（上から並べ、重ならない）を、それぞれ 1 行に詰めた並びと、詰めた後の詰め物の数を返す
+// （FR-507。基本設計 6.8 の「見比べの間の折りたたみ」）。
+//
+// 閉じた範囲の 1 行は、範囲の中にこの側の行があれば最初の行で、無ければ詰め物の行である。範囲の中のほかの行と詰め物は隠す。
+// folded の行の番号は、隠した行を除いて数えた番号（fold.Table の Index）で、Marks と塊は持たない。fills は、詰め物を描く行の番号
+// （詰める前の番号）から、その行の上に描く詰め物の行の数への対応（Fills と同じ形）である。
+// 両側の folded は、画面の行の数が等しく、同じ番号の画面の行どうしが対応する。
+//
+// req: FR-507
+func (l Layout) Fold(closed []Span) (folded Layout, fills map[int]int) {
+	// hides は、閉じた範囲 g が隠す、この側の行の数である。
+	hides := func(g Span) int {
+		start, stop := l.LinesIn(g.Start, g.End)
+		return max(stop-start-1, 0)
+	}
+	fills = make(map[int]int, len(l.fillAt))
+	next, hidden, prev, cum := 0, 0, 0, 0
+	for i, line := range l.fillAt {
+		// 行 line の上の詰め物が占める画面の行は [start, end) である。
+		start, end := line+prev, line+l.fillCum[i]
+		prev = l.fillCum[i]
+		for ; next < len(closed) && closed[next].End <= start; next++ {
+			hidden += hides(closed[next])
+		}
+		n, before := end-start, hidden
+		for k := next; k < len(closed) && closed[k].Start < end; k++ {
+			g := closed[k]
+			n -= min(g.End, end) - max(g.Start, start)
+			switch {
+			case g.Start >= start && g.End <= end:
+				n++ // この側の行が無い
+			case g.End <= end:
+				before += hides(g)
+			}
+		}
+		if n > 0 {
+			cum += n
+			folded.fillAt, folded.fillCum = append(folded.fillAt, line-before), append(folded.fillCum, cum)
+			fills[line] = n
+		}
+	}
+	for ; next < len(closed); next++ {
+		hidden += hides(closed[next])
+	}
+	folded.Lines = l.Lines - hidden
+	return folded, fills
 }

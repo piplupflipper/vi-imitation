@@ -12,6 +12,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
 	"github.com/piplupflipper/vi-imitation/internal/diff"
+	"github.com/piplupflipper/vi-imitation/internal/fold"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
@@ -42,6 +43,7 @@ import (
 // （diff.Layout の行。詰め物を含めて数える）になるようにそろえる。Vim の diff の 'scrollbind' に当たる。
 // カーソルの行が変わったら、もう片側のカーソルを対応する行（diff.Result.MapLine）へ動かす（Vim の diff の 'cursorbind' に当たる）。
 // もう片側の client が入力の途中（viewIdle が false）なら、そろえずに待つ（そのキーが見ていない位置のコマンドにならないため）。
+// 閉じた範囲（difffold.go）があれば、画面の行は、範囲を 1 行に詰めて数える（diffSession の shown）。
 
 // diffState は、見比べの全体の状態である。
 type diffState struct {
@@ -136,6 +138,12 @@ type diffSession struct {
 	// lastRow と lastCur は、最後にそろえたときの両側の表示の最初の画面の行と、カーソルの行である。-1 はまだそろえていない。
 	lastRow [2]int
 	lastCur [2]int
+	// folds は、見比べの間の折りたたみの表の組である（difffold.go）。folded と foldedView は、閉じた範囲を 1 行に詰めた画面の行の並びと、
+	// 描画に渡す色と詰め物で、foldedGen は、それを作ったときの folds の世代の番号である（shown）。
+	folds      *fold.Pair
+	folded     [2]diff.Layout
+	foldedView [2]*ui.Diff
+	foldedGen  uint64
 }
 
 // diffBuilt は、goroutine で計算した差分の結果である。
@@ -167,13 +175,16 @@ func (e *Editor) diffOf(bs *bufferState) (*diffSession, diff.Side) {
 }
 
 // stale は、計算の後に、どちらかのバッファが変わったかを返す。
-func (s *diffSession) stale() bool {
+func (s *diffSession) stale() bool { return s.res == nil || !s.current(s.buf, s.ver) }
+
+// current は、両側のバッファ bufs とバージョン番号 vers が、今のものかを返す。
+func (s *diffSession) current(bufs [2]*buffer.Buffer, vers [2]uint64) bool {
 	for i, bs := range s.bs {
-		if s.res == nil || bs.buf != s.buf[i] || bs.buf.Version() != s.ver[i] {
-			return true
+		if bs.buf != bufs[i] || bs.buf.Version() != vers[i] {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // snapshot は、両側のバッファを写したテキストと、そのときのバッファとバージョン番号を返す。イベントループで呼ぶ。
@@ -227,9 +238,15 @@ func byteRanges(spans []diff.Span) []ui.ByteRange {
 	return out
 }
 
-// setResult は、計算の結果を組に入れる。
+// setResult は、計算の結果を組に入れ、折りたたみに両側の行の対応を渡す。計算の後にバッファが変わっていれば、対応は渡さない。
+// 閉じた範囲があるときは、変わっていない結果だけを渡す（diffBuilt）。
 func (s *diffSession) setResult(r diffBuilt) {
 	s.res, s.layout, s.view, s.buf, s.ver = r.res, r.layout, r.view, r.buf, r.ver
+	if s.stale() {
+		s.folds.Invalidate()
+		return
+	}
+	s.setFoldRows()
 }
 
 // refreshDiffs は、計算の後にバッファが変わった組の差分を、goroutine で計算し直し始める。描く前に呼ぶ。
@@ -263,6 +280,9 @@ func (e *Editor) diffBuilt(r diffBuilt) {
 	if r.gen != s.gen || !slices.Contains(e.diff.sessions, s) {
 		return
 	}
+	if s.folds.Folded() && !s.current(r.buf, r.ver) {
+		return // 今の行と対応しないので、隠す行を決められない。次に描くときに計算し直す
+	}
 	s.setResult(r)
 }
 
@@ -270,6 +290,9 @@ func (e *Editor) diffBuilt(r diffBuilt) {
 // 計算中の goroutine の結果は、gen を進めて捨てさせる。
 func (e *Editor) freshDiff(s *diffSession) {
 	if !s.stale() {
+		if !s.folds.Valid() {
+			s.setFoldRows() // 範囲を消した後など
+		}
 		return
 	}
 	s.gen++
@@ -287,7 +310,8 @@ func (e *Editor) uiDiff(bs *bufferState) *ui.Diff {
 	if s == nil || s.res == nil {
 		return nil
 	}
-	return s.view[side]
+	_, view := s.shown(int(side))
+	return view
 }
 
 // startDiff は、a と b のバッファの見比べを始める。どちらかが別の組に入っていれば、その組を終える。
@@ -302,6 +326,7 @@ func (e *Editor) startDiff(a, b *bufferState) {
 	}
 	s := &diffSession{bs: [2]*bufferState{a, b}, lastRow: [2]int{-1, -1}, lastCur: [2]int{-1, -1}}
 	e.diff.sessions = append(e.diff.sessions, s)
+	e.startFolds(s)
 	e.freshDiff(s)
 	text := fmt.Sprintf("%s と %s（client %d）を見比べます", e.bufferName(a), e.bufferName(b), b.owner.info.ID)
 	// どちらの client も、利用者のキーで始めたとは限らない（diff/start で分割したペインの client が後から繋いだときなど）ので、
@@ -313,7 +338,9 @@ func (e *Editor) startDiff(a, b *bufferState) {
 
 // endDiff は、bs が入っている組を終える。入っていなければ何もしない。終えたかを返す。
 // why が空でなければ、組の相手のタブ（bs でない側）の client のメッセージの行に、終わったことと why を出す。
-// 見比べの間は閉じた範囲もすべて見せている（shownFolds）。終えて閉じた範囲が戻ると、カーソルの行が隠れることがあるので、その範囲は開く。
+// 折りたたみの開閉の状態は、始める前のもの（bufferState.folds）に戻る。戻った閉じた範囲がカーソルの行を隠せば、その範囲は開く。
+//
+// req: FR-507
 func (e *Editor) endDiff(bs *bufferState, why string) bool {
 	s, side := e.diffOf(bs)
 	if s == nil {
@@ -322,6 +349,7 @@ func (e *Editor) endDiff(bs *bufferState, why string) bool {
 	s.gen++
 	e.diff.sessions = slices.DeleteFunc(e.diff.sessions, func(o *diffSession) bool { return o == s })
 	for _, b := range s.bs {
+		b.diffFolds = nil
 		b.state.ShowCursorLine()
 	}
 	if o := s.bs[side.Other()]; why != "" && o.owner != nil && o.owner.attached() {
@@ -622,8 +650,9 @@ func (e *Editor) diffThis(bs *bufferState) error {
 // （Vim と同じくメッセージは出さない）。回数が残りの差分の数より多ければ、最後の差分へ移る（Vim 9.1 と同じ）。
 // do と dp は、Vim の範囲を付けない :diffget と :diffput と同じ塊（diff.Result.HunkAt）を、アンドゥの 1 単位として置き換える。
 // 対象の塊が無ければ何もせず command.ErrFailed を包んだエラーを返す。dp の相手のバッファが編集を禁止していれば断る（E21）。
+// 閉じた範囲があるときは、]c と [c は移る先の差分が見えるまで開き（showHunk）、do と dp は隠れた塊を対象にしない（hidesHunk）。
 //
-// req: FR-101
+// req: FR-101, FR-508
 func (e *Editor) diffNavigate(bs *bufferState, a ex.Action, cursor buffer.Position) (buffer.Position, bool, error) {
 	s, side := e.diffOf(bs)
 	if s == nil {
@@ -643,7 +672,7 @@ func (e *Editor) diffNavigate(bs *bufferState, a ex.Action, cursor buffer.Positi
 	res := s.res
 	switch a.Diff {
 	case ex.DiffNext, ex.DiffPrev:
-		line, moved := cursor.Line, false
+		line, hunk := cursor.Line, -1
 		for range max(a.Count, 1) {
 			var i int
 			var ok bool
@@ -655,11 +684,12 @@ func (e *Editor) diffNavigate(bs *bufferState, a ex.Action, cursor buffer.Positi
 			if !ok {
 				break
 			}
-			line, moved = res.Start(i, side), true
+			line, hunk = res.Start(i, side), i
 		}
-		if !moved {
+		if hunk < 0 {
 			return buffer.Position{}, false, fmt.Errorf("%w: no more changes", command.ErrFailed)
 		}
+		s.showHunk(hunk, side, line)
 		return buffer.Position{Line: line}, true, nil
 	case ex.DiffObtain, ex.DiffPut:
 		op := diff.OpGet
@@ -667,7 +697,7 @@ func (e *Editor) diffNavigate(bs *bufferState, a ex.Action, cursor buffer.Positi
 			op = diff.OpPut
 		}
 		i, ok := res.HunkAt(side, cursor.Line, op)
-		if !ok {
+		if !ok || s.hidesHunk(i) {
 			return buffer.Position{}, false, fmt.Errorf("%w: no change at the cursor", command.ErrFailed)
 		}
 		p := res.Obtain(i, side)
@@ -710,7 +740,7 @@ func (e *Editor) syncSession(s *diffSession) {
 			return
 		}
 		top, fill := v.renderer.DiffTop()
-		row[i] = s.layout[i].Row(min(top, s.layout[i].Lines-1)) - fill
+		row[i] = s.shownRow(i, top, fill)
 		cur[i] = bs.state.Cursor().Line
 	}
 	// 合わせる側（driver）は、操作中の client の側。どちらでもなければ、最初の行かカーソルの行が変わった側。
@@ -742,17 +772,17 @@ func (e *Editor) syncSession(s *diffSession) {
 		if !e.viewIdle() || e.cur != ob {
 			return
 		}
-		ol := s.layout[o]
-		line, fill := ol.LineAtRow(row[d])
+		line, fill := s.shownLine(o, row[d])
 		e.renderer.SetDiffTop(line, fill)
 		// カーソルを、合わせる側のカーソルの行に対応する行へ動かし（Vim の diff の 'cursorbind'）、表示の範囲に収める。
+		// 対応する行が隠れていれば、範囲を開かずに残る行へ動かす（mapCursor）。
 		want := ob.state.Cursor().Line
 		if cur[d] != s.lastCur[d] || s.lastCur[d] < 0 {
-			want = s.res.MapLine(diff.Side(d), cur[d])
+			want = s.mapCursor(diff.Side(d), cur[d])
 		}
-		last, lf := ol.LineAtRow(row[d] + max(e.renderer.TextRows(), 1) - 1)
+		last, lf := s.shownLine(o, row[d]+max(e.renderer.TextRows(), 1)-1)
 		if lf > 0 && last > line {
-			last--
+			last = s.folds.Table(o).Prev(last)
 		}
 		want = min(max(want, line), max(last, line))
 		if p := ob.state.Cursor(); p.Line != want {
@@ -765,7 +795,7 @@ func (e *Editor) syncSession(s *diffSession) {
 		return
 	}
 	top, fill := e.viewOf(ob.owner).renderer.DiffTop()
-	row[o] = s.layout[o].Row(min(top, s.layout[o].Lines-1)) - fill
+	row[o] = s.shownRow(o, top, fill)
 	cur[o] = ob.state.Cursor().Line
 	s.lastRow, s.lastCur = row, cur
 }

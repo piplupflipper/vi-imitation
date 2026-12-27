@@ -9,7 +9,7 @@ import (
 //
 // 範囲と開閉の状態の表（fold.Table）は呼び出し側（internal/editor）が持ち、State.Folds で引く。閉じた範囲は、最初の行だけが残る 1 行になる。
 //
-//   - za、zc、zo、zC、zO、zM、zR（actFold、actFoldAll）が開閉する。閉じて隠れた行にいるカーソルは、残る行へ移す（leaveHidden）
+//   - za、zc、zo、zC、zO、zM、zR（actFold、actFoldAll）が開閉する。閉じて隠れた行にいるカーソルは、残る行へ移す（LeaveHidden）
 //   - j、k、gj、gk、回数を付けた $ は、閉じた範囲を 1 行として動く（target の Request.Folds）
 //   - スクロールの操作は、隠した行を除いて数えた行の番号（見えている行の番号。fold.Table の Index）の上で、internal/scroll を使う
 //     （scrollView、setView、viewLine）
@@ -29,10 +29,11 @@ func (s *State) folds() *fold.Table {
 	return s.Folds()
 }
 
-// leaveHidden は、カーソルが閉じた範囲の隠した行にあれば、残る行（範囲の最初の行）の望みの列へ移す。望みの列は変えない。
+// LeaveHidden は、カーソルが閉じた範囲の隠した行にあれば、残る行（範囲の最初の行）の望みの列へ移す。望みの列は変えない。
+// 見比べの間に、もう片側の操作が範囲を閉じたときは、呼び出し側（internal/editor）が呼ぶ。
 //
-// req: FR-467
-func (s *State) leaveHidden() {
+// req: FR-467, FR-507
+func (s *State) LeaveHidden() {
 	if l := s.folds().Head(s.cursor.Line); l != s.cursor.Line {
 		s.cursorToLine(l)
 	}
@@ -85,7 +86,7 @@ func actFold(kind foldKind) actionFunc {
 		if !found {
 			return &NoFoldError{}
 		}
-		s.leaveHidden()
+		s.LeaveHidden()
 		return nil
 	}
 }
@@ -101,7 +102,7 @@ func actFoldAll(closed bool) actionFunc {
 		} else {
 			t.OpenAll()
 		}
-		s.leaveHidden()
+		s.LeaveHidden()
 		return nil
 	}
 }

@@ -14,6 +14,8 @@
 //
 // 閉じた範囲の中の行（隠した行）は、残る行（範囲の最初の行）と同じ番号になる。
 //
+// 見比べている 2 つのバッファでは、両側を同時に開閉する表の組（Pair。pair.go）を使う。組の表も同じ Table で、読む側は区別しない。
+//
 // Table のメソッドは、レシーバーが nil でも、範囲の無い表として働く（書き換えるものを除く）。
 // 1 つの Table を使うのは、イベントループの goroutine 1 つだけである。このリポジトリの他のパッケージを import しない。
 package fold
@@ -42,6 +44,17 @@ type item struct {
 	// usable は 2 行以上か、touched は処理中の変更の編集の行に端があったか、lost は最初の行が行ごと置き換わったかである。
 	startAt, endAt        int
 	usable, touched, lost bool
+
+	// twin は、見比べの間に一緒に開閉する、もう片側の範囲である（pair.go）。無ければ nil である。
+	twin *item
+}
+
+// open は、範囲を、一緒に開閉するもう片側の範囲も含めて開く。
+func (it *item) open() {
+	it.closed = false
+	if it.twin != nil {
+		it.twin.closed = false
+	}
 }
 
 // head は、画面に 1 行で出す閉じた範囲（ほかの閉じた範囲の中に無いもの）である。
@@ -49,6 +62,8 @@ type head struct {
 	Span
 	// before は、この範囲より前の、隠した行の数である。
 	before int
+	// changed は、見比べの間に、隠した画面の行のうち、差分の塊に入る行の数である（pair.go）。
+	changed int
 }
 
 // hidden は、範囲が隠す行の数を返す。
@@ -73,6 +88,11 @@ type Table struct {
 	stale bool
 	// open は、閉じている範囲が 1 つも無いと分かっているかである（allOpen）。
 	open bool
+
+	// pair は、見比べの間に使う表の組で、side はその中のこの表の側である（pair.go）。見比べの間の表でなければ nil である。
+	// このとき heads は、もう片側だけにある範囲を閉じて隠した行も含み、隠した行が 0 行のこともある。
+	pair *Pair
+	side int
 }
 
 // Set は、拡張機能 owner の一覧を spans に置き換える。lines はバッファの行の数で、それより後ろの行は切る。
@@ -247,8 +267,20 @@ func mergeKept(fresh, kept []*item) []*item {
 
 // rebuild は、拡張機能ごとの範囲を 1 つに並べ直し（items と parent）、隠した行の数え方（heads）を作り直す。
 // 別の拡張機能の範囲と入れ子にならないものと、始まりの行が同じものは、始まりの行の順（同じなら拡張機能の ID の順）で後のものを使わない。
-// 範囲の Start と End は最新でなければならない（flush）。閉じた範囲があると変更のたびに呼ぶことがあるので、items と parent の領域を使い回す。
+// 範囲の Start と End は最新でなければならない（flush）。
 func (t *Table) rebuild() {
+	t.arrange()
+	switch {
+	case t.pair == nil:
+		t.refresh()
+	case t.pair.valid:
+		t.pair.join()
+	}
+}
+
+// arrange は、rebuild の、拡張機能ごとの範囲を 1 つに並べ直す部分である。
+// 閉じた範囲があると変更のたびに呼ぶことがあるので、items と parent の領域を使い回す。
+func (t *Table) arrange() {
 	t.stale = false
 	n := len(t.items)
 	all := t.items[:0]
@@ -264,11 +296,17 @@ func (t *Table) rebuild() {
 	}
 	sortItems(all)
 	t.items, t.parent = nest(all, t.parent)
-	t.refresh()
 }
 
 // refresh は、開閉の状態から heads を作り直し、変わっていれば世代の番号を進める。開閉の状態を変えたら、いつも呼ぶ。
+// 見比べの間の表では、もう片側の表の heads も作り直す。画面の行の対応が古い間は、新しい対応が届いたときに作り直すので、何もしない。
 func (t *Table) refresh() {
+	if t.pair != nil {
+		if t.pair.valid {
+			t.pair.refresh()
+		}
+		return
+	}
 	old := t.heads // 同じ領域に書くので、書く前に比べる
 	t.heads, t.open = old[:0], false
 	changed := false
@@ -289,8 +327,16 @@ func (t *Table) refresh() {
 	}
 }
 
-// Empty は、折りたためる範囲が 1 つも無いかを返す。
+// Empty は、折りたためる範囲が 1 つも無いかを返す。見比べの間の表では、両側に無いかを返す。
 func (t *Table) Empty() bool {
+	if t != nil && t.pair != nil {
+		return t.pair.tables[0].none() && t.pair.tables[1].none()
+	}
+	return t.none()
+}
+
+// none は、この表に、使える範囲が 1 つも無いかを返す。
+func (t *Table) none() bool {
 	if t != nil && t.stale {
 		return t.index.usable == 0 // 2 行以上の範囲があれば、少なくとも最初の 1 つは使う
 	}
@@ -325,6 +371,17 @@ func (t *Table) ClosedAt(line int) (s Span, ok bool) {
 		return t.heads[i].Span, true
 	}
 	return Span{}, false
+}
+
+// Changed は、残る行が line である閉じた範囲が隠した画面の行のうち、差分の塊に入る行（詰め物を含む）の数を返す。
+// 見比べの両側で同じ数になる。見比べの間の表でなければ 0 である。
+//
+// req: FR-508
+func (t *Table) Changed(line int) int {
+	if i := t.headAt(line); i >= 0 && t.heads[i].Start == line {
+		return t.heads[i].changed
+	}
+	return 0
 }
 
 // Head は、行 line を描く行を返す。line が閉じた範囲に入っていれば、残る行（範囲の最初の行）で、そうでなければ line である。
