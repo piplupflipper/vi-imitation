@@ -72,7 +72,7 @@ func (e *Editor) frame() *ui.Frame {
 		Gutter:           bs.uiGutter(),
 		Tabs:             e.uiTabs(),
 		Diff:             e.uiDiff(bs),
-		ExtParts:         e.extParts,
+		ExtParts:         e.statusParts.contents,
 	}
 	f.InsertCompletionDoc = e.uiInsertDoc() // 補完の候補の説明の窓（FR-427）
 	f.Signature = e.uiSignature()           // シグネチャの窓（FR-428）

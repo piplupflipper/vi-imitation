@@ -143,7 +143,7 @@ func TestExtensionStatusLineParts(t *testing.T) {
 	h.keys(":st.review base drift<CR>")
 	h.eventually("出し直す", func() bool { return strings.HasPrefix(h.statusRow(), " NORMAL  base drift  "+name+" ") })
 	var part ui.ExtPart
-	h.e.do(func() { part = h.e.extParts["st.review"] })
+	h.e.do(func() { part = h.e.statusParts.contents["st.review"] })
 	if part.Style != ui.StyleDiagnosticWarning {
 		t.Errorf("st.review の色 = %q, want %q", part.Style, ui.StyleDiagnosticWarning)
 	}
@@ -155,8 +155,8 @@ func TestExtensionStatusLineParts(t *testing.T) {
 	})
 	var other bool
 	h.e.do(func() {
-		part = h.e.extParts["st.review"]
-		_, other = h.e.extParts["st.other"]
+		part = h.e.statusParts.contents["st.review"]
+		_, other = h.e.statusParts.contents["st.other"]
 	})
 	if other || part.Text != "base drift" {
 		t.Errorf("宣言していない部品を持った: st.other %v, st.review %+v", other, part)
@@ -164,7 +164,7 @@ func TestExtensionStatusLineParts(t *testing.T) {
 	// 長い中身は maxStatusPartRunes 文字で切って持つ。
 	h.e.do(func() {
 		h.e.setStatusPart("st", ext.StatusLineSetParams{Part: "st.review", Text: strings.Repeat("あ", 300)})
-		part = h.e.extParts["st.review"]
+		part = h.e.statusParts.contents["st.review"]
 		h.e.setStatusPart("st", ext.StatusLineSetParams{Part: "st.review", Text: "base drift"})
 	})
 	if n := len([]rune(part.Text)); n != maxStatusPartRunes {
