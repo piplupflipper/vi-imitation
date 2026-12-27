@@ -569,17 +569,10 @@ type Editor struct {
 	confirmBS *bufferState
 	// prompt は、表示中の本体の問い（外で変わったファイルへの :w の確認、W11〜W13）である。
 	prompt *prompt
-	// statusOwners は、拡張機能が足したステータス行の部品の ID から、足した拡張機能の ID への表である（buildStatusOwners。FR-92）。
-	statusOwners map[string]string
-	// extParts は、拡張機能が statusline/set で送った部品の中身である（setStatusPart。FR-92）。
-	extParts map[string]ui.ExtPart
-	// statusExts は、設定の並びに部品を置いたので起動時に起動する拡張機能の ID の集合である（collectStatusExtensions）。
-	statusExts map[string]bool
-	// progress は、拡張機能が progress/report で知らせた進み具合を、始めた順に並べたものである（progress.go。FR-178）。
-	progress []*progressItem
-	// progressCleared は、取っておいた状態の変化のうち、取っておいたときにその拡張機能の進み具合を消したものである
-	// （clearProgressNow。後で処理するときに消し直さない）。
-	progressCleared map[*exthost.StateChange]bool
+	// statusParts は、拡張機能がステータス行とタブ行に足す部品の状態である（statusparts.go）。
+	statusParts editorStatusParts
+	// progress は、拡張機能が知らせた進み具合の状態である（progress.go）。
+	progress editorProgress
 	// windows は、窓の変化の知らせ（window/change）を送った中身と、間引きのタイマーである（window.go。FR-235、FR-236）。
 	windows windowNotifier
 	// bands は、拡張機能が band/set で送った帯を、窓と拡張機能の組ごとに持つ（window.go。FR-237）。
@@ -785,10 +778,10 @@ func New(term Terminal, cfg Config) (*Editor, error) {
 		askGapEnd:     make(chan *askGap, 1),
 		diff:          newDiffState(),
 		nextID:        1,
-		extParts:      map[string]ui.ExtPart{},
+		statusParts:   editorStatusParts{contents: map[string]ui.ExtPart{}},
 	}
 	e.afterFunc = e.startTimer
-	e.statusOwners = buildStatusOwners(cfg.Extensions)
+	e.statusParts.owners = buildStatusOwners(cfg.Extensions)
 	e.fileType = defaultFileTypes()
 	for k, v := range cfg.FileTypes {
 		e.fileType[k] = v

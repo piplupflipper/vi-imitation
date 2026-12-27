@@ -12,7 +12,7 @@ import (
 
 // 進み具合の表示（基本設計 6.7 の「進み具合の表示」。progress/report。FR-178）。
 //
-// 拡張機能が progress/report で知らせた進み具合を、本体の全体で 1 つの並び（Editor.progress）に、始めた順に持つ。
+// 拡張機能が progress/report で知らせた進み具合を、本体の全体で 1 つの並び（Editor.progress の items）に、始めた順に持つ。
 // 進み具合は、その拡張機能が後から届けるもの（editor/open、message/show、choice/ask）を出す client（extView。その拡張機能へ最後に
 // 問い合わせを始めた client で、問い合わせていなければ操作中の client）の画面にだけ、右下に重ねる（uiProgress。描き方は ui の drawProgress）。
 // 分割したペインのどの編集の client にも出すと、同じ進み具合が 2 回出るためである（PR #345 のレビューの推奨 1）。
@@ -38,6 +38,17 @@ const maxProgressPerExtension = 16
 // maxProgressRunes は、進み具合の表題と本文として持つ文字の数の上限である（ステータス行の部品の maxStatusPartRunes と同じ）。
 const maxProgressRunes = maxStatusPartRunes
 
+// editorProgress は、拡張機能が知らせた進み具合の状態である（Editor.progress）。本体の全体で 1 つだけ持つ。
+// 読み書きするのはイベントループの goroutine だけである。終えた進み具合を外すタイマーは、外す関数を inspect で送り、
+// イベントループに実行させる（reportProgress）。cleared は、最初に書き込むときに作る（clearProgressNow）。
+type editorProgress struct {
+	// items は、拡張機能が progress/report で知らせた進み具合を、始めた順に並べたものである（FR-178）。
+	items []*progressItem
+	// cleared は、取っておいた状態の変化のうち、取っておいたときにその拡張機能の進み具合を消したものである
+	// （clearProgressNow。後で処理するときに消し直さない）。
+	cleared map[*exthost.StateChange]bool
+}
+
 // progressItem は、1 つの進み具合である。
 type progressItem struct {
 	ext, token string
@@ -50,35 +61,35 @@ type progressItem struct {
 //
 // req: FR-178
 func (e *Editor) reportProgress(extID string, p ext.ProgressReportParams) {
-	i := slices.IndexFunc(e.progress, func(it *progressItem) bool { return it.ext == extID && it.token == p.Token })
+	i := slices.IndexFunc(e.progress.items, func(it *progressItem) bool { return it.ext == extID && it.token == p.Token })
 	switch p.Kind {
 	case ext.ProgressBegin:
 		it := &progressItem{ext: extID, token: p.Token, ui: ui.Progress{
 			Title: progressText(p.Title), Message: progressText(p.Message), Percentage: progressPercent(p.Percentage, -1),
 		}}
 		if i >= 0 {
-			e.progress[i].stopTimer()
-			e.progress[i] = it
+			e.progress.items[i].stopTimer()
+			e.progress.items[i] = it
 			return
 		}
-		e.progress = append(e.progress, it)
+		e.progress.items = append(e.progress.items, it)
 		e.trimProgress(extID)
 	case ext.ProgressReport:
-		if i < 0 || e.progress[i].ui.Done {
+		if i < 0 || e.progress.items[i].ui.Done {
 			e.log.Debug("始めていない進み具合の report を捨てる", "extension", extID, "token", p.Token)
 			return
 		}
-		it := e.progress[i]
+		it := e.progress.items[i]
 		if p.Message != "" {
 			it.ui.Message = progressText(p.Message)
 		}
 		it.ui.Percentage = progressPercent(p.Percentage, it.ui.Percentage)
 	case ext.ProgressEnd:
-		if i < 0 || e.progress[i].ui.Done {
+		if i < 0 || e.progress.items[i].ui.Done {
 			e.log.Debug("始めていない進み具合の end を捨てる", "extension", extID, "token", p.Token)
 			return
 		}
-		it := e.progress[i]
+		it := e.progress.items[i]
 		it.ui.Done, it.ui.Failed, it.ui.Percentage = true, p.Failed, -1
 		if p.Message != "" {
 			it.ui.Message = progressText(p.Message)
@@ -101,15 +112,15 @@ func (e *Editor) reportProgress(extID string, p ext.ProgressReportParams) {
 // trimProgress は、拡張機能 extID の進み具合が maxProgressPerExtension を超えていれば、古いものから外す。
 func (e *Editor) trimProgress(extID string) {
 	n := 0
-	for _, it := range e.progress {
+	for _, it := range e.progress.items {
 		if it.ext == extID {
 			n++
 		}
 	}
-	for i := 0; n > maxProgressPerExtension && i < len(e.progress); {
-		if it := e.progress[i]; it.ext == extID {
+	for i := 0; n > maxProgressPerExtension && i < len(e.progress.items); {
+		if it := e.progress.items[i]; it.ext == extID {
 			it.stopTimer()
-			e.progress = slices.Delete(e.progress, i, i+1)
+			e.progress.items = slices.Delete(e.progress.items, i, i+1)
 			n--
 			continue
 		}
@@ -122,7 +133,7 @@ func (e *Editor) trimProgress(extID string) {
 //
 // req: FR-178
 func (e *Editor) removeProgress(it *progressItem) {
-	e.progress = slices.DeleteFunc(e.progress, func(p *progressItem) bool { return p == it })
+	e.progress.items = slices.DeleteFunc(e.progress.items, func(p *progressItem) bool { return p == it })
 }
 
 // stopsExtension は、状態の変化 st が、拡張機能が止まり、その表示のデータを消すものか（stateChange が clearExtension を呼ぶか）を返す。
@@ -146,10 +157,10 @@ func (e *Editor) clearProgressNow(ev *exthost.StateChange) bool {
 		return false
 	}
 	e.clearProgress(ev.Extension)
-	if e.progressCleared == nil {
-		e.progressCleared = map[*exthost.StateChange]bool{}
+	if e.progress.cleared == nil {
+		e.progress.cleared = map[*exthost.StateChange]bool{}
 	}
-	e.progressCleared[ev] = true
+	e.progress.cleared[ev] = true
 	return true
 }
 
@@ -158,8 +169,8 @@ func (e *Editor) clearProgressNow(ev *exthost.StateChange) bool {
 //
 // req: FR-178
 func (e *Editor) clearProgressLater(ev *exthost.StateChange) {
-	if e.progressCleared[ev] {
-		delete(e.progressCleared, ev)
+	if e.progress.cleared[ev] {
+		delete(e.progress.cleared, ev)
 		return
 	}
 	if stopsExtension(ev.State) {
@@ -171,7 +182,7 @@ func (e *Editor) clearProgressLater(ev *exthost.StateChange) {
 //
 // req: FR-178
 func (e *Editor) clearProgress(extID string) {
-	e.progress = slices.DeleteFunc(e.progress, func(it *progressItem) bool {
+	e.progress.items = slices.DeleteFunc(e.progress.items, func(it *progressItem) bool {
 		if it.ext != extID {
 			return false
 		}
@@ -194,11 +205,11 @@ func (it *progressItem) stopTimer() {
 //
 // req: FR-178
 func (e *Editor) uiProgress() []ui.Progress {
-	if len(e.progress) == 0 || !e.options.Get(option.ProgressShow).Bool() {
+	if len(e.progress.items) == 0 || !e.options.Get(option.ProgressShow).Bool() {
 		return nil
 	}
 	var out []ui.Progress
-	for _, it := range e.progress {
+	for _, it := range e.progress.items {
 		if e.extView(it.ext) == e.view {
 			out = append(out, it.ui)
 		}
