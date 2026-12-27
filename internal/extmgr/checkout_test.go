@@ -124,9 +124,7 @@ func loggingGit(t *testing.T) (string, func() []string) {
 	dir := t.TempDir()
 	script, log := filepath.Join(dir, "git"), filepath.Join(dir, "log")
 	body := fmt.Sprintf("#!/bin/sh\necho \"$*\" >>'%s'\nexec '%s' \"$@\"\n", log, git)
-	if err := os.WriteFile(script, []byte(body), 0o700); err != nil { //nolint:gosec // G306: テストが実行するスクリプト
-		t.Fatal(err)
-	}
+	writeScript(t, script, body)
 	return script, func() []string {
 		t.Helper()
 		data, err := os.ReadFile(log)

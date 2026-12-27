@@ -86,9 +86,7 @@ func TestCheckoutHidesCredentials(t *testing.T) {
 				if tt.answer == "" {
 					body = fmt.Sprintf("#!/bin/sh\necho \"$*\" >>'%s'\nexec '%s' \"$@\"\n", args, git)
 				}
-				if werr := os.WriteFile(script, []byte(body), 0o700); werr != nil { //nolint:gosec // G306: テストが実行するスクリプト
-					t.Fatal(werr)
-				}
+				writeScript(t, script, body)
 				var rec recorder
 				opts := rec.options(CheckoutOptions{Git: script, Env: append(slices.Clone(testEnv), noProxy...)})
 				_, cerr := Checkout(context.Background(), newSource(t).dir, repo, "main", "", opts)

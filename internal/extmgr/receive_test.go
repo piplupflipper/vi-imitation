@@ -232,9 +232,7 @@ func scriptGit(t *testing.T, body string) string {
 	}
 	script := filepath.Join(t.TempDir(), "git")
 	text := fmt.Sprintf("#!/bin/sh\nfor a; do case \"$a\" in fetch|clone)\n%s\n;; esac; done\nexec '%s' \"$@\"\n", body, git)
-	if err := os.WriteFile(script, []byte(text), 0o700); err != nil { //nolint:gosec // G306: テストが実行するスクリプト
-		t.Fatal(err)
-	}
+	writeScript(t, script, text)
 	return script
 }
 
