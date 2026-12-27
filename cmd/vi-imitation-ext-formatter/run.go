@@ -170,6 +170,32 @@ func (e *formatError) Error() string { return e.msg }
 
 func failf(format string, args ...any) error { return &formatError{msg: fmt.Sprintf(format, args...)} }
 
+// notFoundMessage は、findCommand(f.Command, dir, localBinDirs) が誤り err を返したときの、利用者への知らせを作る。
+//
+// Command がパス（絶対パスか ~/ で始まるパス）なら、調べたのはそのパスだけなので、設定に書いた形のパスだけを出す。
+// 名前なら、探した場所を並べる。他の利用者が書けるディレクトリで探索を止めていれば（stoppedError）、止めた場所も出す。
+// メッセージの行は画面の幅で切れるので、止めた場所を、探した場所より前に置く（#986）。
+func notFoundMessage(f formatterConfig, dir string, localBinDirs []string, err error) error {
+	if filepath.IsAbs(f.Command) || strings.HasPrefix(f.Command, "~/") {
+		return failf("整形ツール %s が見つからない（%s が無いか、実行できない）", f.Name, f.Command)
+	}
+	note := ""
+	var stopped *stoppedError
+	if errors.As(err, &stopped) {
+		note = fmt.Sprintf("探索を止めた場所: %s。他の利用者が書けるので、そこと、それより上の依存は探していない。", stopped.dir)
+	}
+	var where []string
+	// ファイルのディレクトリで止めたときは、依存をどこも探していない。
+	if dir != "" && (stopped == nil || stopped.dir != dir) {
+		where = append(where, localBinDirs...)
+	}
+	if filepath.IsAbs(os.Getenv("VIRTUAL_ENV")) {
+		where = append(where, "$VIRTUAL_ENV/bin")
+	}
+	where = append(where, "PATH")
+	return failf("整形ツール %s が見つからない（%s%s を探した）", f.Name, note, strings.Join(where, "、"))
+}
+
 // runFormatter は、整形ツール f に input を標準入力で渡して走らせ、標準出力を返す（FR-175）。
 //
 // path はバッファのファイルの絶対パスで、Args の {path} を置き換え、そのディレクトリを作業ディレクトリにする（設定ファイルを
@@ -192,21 +218,7 @@ func runFormatter(ctx context.Context, cfg *config, f formatterConfig, path, inp
 	}
 	exe, err := findCommand(f.Command, dir, cfg.localBinDirs)
 	if err != nil {
-		var where []string
-		var stopped *stoppedError
-		note := ""
-		if errors.As(err, &stopped) {
-			note = fmt.Sprintf("。他の利用者が書けるディレクトリ %s と、それより上の依存は探していない", stopped.dir)
-		}
-		// ファイルのディレクトリで止めたときは、依存をどこも探していない。
-		if dir != "" && (stopped == nil || stopped.dir != dir) {
-			where = append(where, cfg.localBinDirs...)
-		}
-		if filepath.IsAbs(os.Getenv("VIRTUAL_ENV")) {
-			where = append(where, "$VIRTUAL_ENV/bin")
-		}
-		where = append(where, "PATH")
-		return "", failf("整形ツール %s が見つからない（%s を探した%s）", f.Name, strings.Join(where, "、"), note)
+		return "", notFoundMessage(f, dir, cfg.localBinDirs, err)
 	}
 	args := make([]string, len(f.Args))
 	for i, a := range f.Args {

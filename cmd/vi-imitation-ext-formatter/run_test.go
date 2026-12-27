@@ -192,9 +192,10 @@ func TestFindCommandWorldWritable(t *testing.T) {
 // 整形ツールが見つからないときの知らせは、他の利用者が書けるディレクトリで探索を止めたときだけ、そのディレクトリを入れる（#986）。
 // ファイルのディレクトリで止めたときは、依存をどこも探していないので、探した場所に localBinDirs を並べない。
 // 途中で止めずに見つからなかったときは、止めたことを書かない。
+// command がパスなら、調べたのはそのパスだけなので、探した場所も、止めたことも書かない。
 //
 // req: FR-175
-func TestNotFoundMessageWorldWritable(t *testing.T) {
+func TestNotFoundMessage(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("PATH", filepath.Join(root, "bin"))
 	t.Setenv("VIRTUAL_ENV", "")
@@ -205,22 +206,34 @@ func TestNotFoundMessageWorldWritable(t *testing.T) {
 	if err := os.Chmod(shared, 0o777|os.ModeSticky); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("HOME", root)
+	noExec := writeScript(t, root, "opt/noexec", "cat")
+	if err := os.Chmod(noExec, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nosuch := filepath.Join(root, "opt/nosuch")
 	const (
-		all  = "整形ツール x が見つからない（node_modules/.bin、.venv/bin、PATH を探した"
-		path = "整形ツール x が見つからない（PATH を探した"
+		head = "整形ツール x が見つからない（"
+		all  = "node_modules/.bin、.venv/bin、PATH を探した）"
+		path = "PATH を探した）"
 	)
-	note := "。他の利用者が書けるディレクトリ " + shared + " と、それより上の依存は探していない）"
+	stopped := "探索を止めた場所: " + shared
+	note := stopped + "。他の利用者が書けるので、そこと、それより上の依存は探していない。"
 	for _, tc := range []struct {
-		name, path string
-		dirs       []string
-		want       string
+		name, command, path string
+		dirs                []string
+		want                string
 	}{
-		{"ファイルのディレクトリで止めた", "shared/a.py", defaultLocalBinDirs, path + note},
-		{"上のディレクトリで止めた", "shared/mine/a.py", defaultLocalBinDirs, all + note},
-		{"まだ無いディレクトリから上で止めた", "shared/not/yet/a.py", defaultLocalBinDirs, all + note},
-		{"止める前に Git の根に着いた", "shared/repo/a.py", defaultLocalBinDirs, all + "）"},
-		{"依存を探さない設定", "shared/a.py", []string{}, path + "）"},
-		{"ファイルの無いバッファ", "", defaultLocalBinDirs, path + "）"},
+		{"ファイルのディレクトリで止めた", "x", "shared/a.py", defaultLocalBinDirs, head + note + path},
+		{"上のディレクトリで止めた", "x", "shared/mine/a.py", defaultLocalBinDirs, head + note + all},
+		{"まだ無いディレクトリから上で止めた", "x", "shared/not/yet/a.py", defaultLocalBinDirs, head + note + all},
+		{"止める前に Git の根に着いた", "x", "shared/repo/a.py", defaultLocalBinDirs, head + all},
+		{"依存を探さない設定", "x", "shared/a.py", []string{}, head + path},
+		{"ファイルの無いバッファ", "x", "", defaultLocalBinDirs, head + path},
+		{"無い絶対パス", nosuch, "shared/repo/a.py", defaultLocalBinDirs, head + nosuch + " が無いか、実行できない）"},
+		{"実行できない絶対パス", noExec, "shared/repo/a.py", defaultLocalBinDirs, head + noExec + " が無いか、実行できない）"},
+		{"無い ~/ のパス", "~/opt/nosuch", "shared/repo/a.py", defaultLocalBinDirs, head + "~/opt/nosuch が無いか、実行できない）"},
+		{"他の利用者が書けるディレクトリのファイルと絶対パス", nosuch, "shared/a.py", defaultLocalBinDirs, head + nosuch + " が無いか、実行できない）"},
 	} {
 		cfg, err := parseSettings(nil)
 		if err != nil {
@@ -231,11 +244,25 @@ func TestNotFoundMessageWorldWritable(t *testing.T) {
 		if file != "" {
 			file = filepath.Join(root, file)
 		}
-		_, err = runFormatter(context.Background(), cfg, formatterConfig{Name: "x", Command: "x"}, file, "a\n")
+		_, err = runFormatter(context.Background(), cfg, formatterConfig{Name: "x", Command: tc.command}, file, "a\n")
 		var fe *formatError
 		if !errors.As(err, &fe) || fe.Error() != tc.want {
 			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
 		}
+	}
+
+	// メッセージの行は画面の幅で切れる。幅 80 で、長めの名前（clang-format）でも、止めた場所のパスの始めの 20 桁が残る。
+	msg := notFoundMessage(formatterConfig{Name: "clang-format", Command: "clang-format"}, "", nil, &stoppedError{dir: shared}).Error()
+	before, _, ok := strings.Cut(msg, shared)
+	width := 0
+	for _, r := range before {
+		width++
+		if r > 0x7f { // この文の ASCII でない文字は、どれも 2 桁である
+			width++
+		}
+	}
+	if !ok || width > 60 {
+		t.Errorf("止めた場所が %d 桁目から始まる（%q）, want 60 桁以内", width, msg)
 	}
 }
 
