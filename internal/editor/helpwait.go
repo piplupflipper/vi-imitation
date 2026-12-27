@@ -122,7 +122,7 @@ func (e *Editor) helpTrail() []helpVisit {
 
 // helpListAnswered は、一覧の問い合わせの結果 r を受ける。窓を開いてから応答した拡張機能なら、ここで待ちを終える。
 func (e *Editor) helpListAnswered(w *helpWait, r *exthost.QueryResult) {
-	e.lateHelp = slices.DeleteFunc(e.lateHelp, func(o *helpWait) bool { return o == w })
+	e.help.late = slices.DeleteFunc(e.help.late, func(o *helpWait) bool { return o == w })
 	if w.c.helpWait != w {
 		return
 	}
@@ -200,7 +200,7 @@ func (e *Editor) failHelpWait(w *helpWait, err error) {
 	}
 	e.clearHelpWait(w)
 	if errors.Is(err, exthost.ErrTimeout) && !w.answered {
-		e.lateHelp = append(e.lateHelp, w)
+		e.help.late = append(e.help.late, w)
 	}
 	if c.detached {
 		return
@@ -223,7 +223,7 @@ func (e *Editor) cancelHelpWait(w *helpWait) {
 	c := w.c
 	e.clearHelpWait(w)
 	if w.float == nil && !w.answered {
-		e.lateHelp = append(e.lateHelp, w)
+		e.help.late = append(e.help.late, w)
 	}
 	if c.detached {
 		return
@@ -278,7 +278,7 @@ func (e *Editor) escapeHelpWait() {
 
 // helpExtensionStopped は、拡張機能 extID が止まったので、その一覧を待っていれば代わりのものを出し、遅れて届く一覧を忘れる。
 func (e *Editor) helpExtensionStopped(extID string) {
-	e.lateHelp = slices.DeleteFunc(e.lateHelp, func(w *helpWait) bool { return w.ext == extID })
+	e.help.late = slices.DeleteFunc(e.help.late, func(w *helpWait) bool { return w.ext == extID })
 	for _, c := range slices.Clone(e.clients) {
 		if w := c.helpWait; w != nil && w.ext == extID {
 			w.float = nil // 止まった拡張機能の窓は閉じてある（closeExtensionFloats）
@@ -294,13 +294,13 @@ func (e *Editor) helpExtensionStopped(extID string) {
 // 先に頼んだものから届くので、やめたものの数だけ断る。
 func (e *Editor) refuseLateHelpList(ev *exthost.PopupOpenRequest) bool {
 	c := ev.Params.Component
-	i := slices.IndexFunc(e.lateHelp, func(w *helpWait) bool {
+	i := slices.IndexFunc(e.help.late, func(w *helpWait) bool {
 		return w.ext == ev.Extension && c.Kind == ext.ViewFinder && c.Text == w.word && strings.HasPrefix(c.Title, helpListTitle)
 	})
 	if i < 0 {
 		return false
 	}
-	e.lateHelp = slices.Delete(e.lateHelp, i, i+1)
+	e.help.late = slices.Delete(e.help.late, i, i+1)
 	e.floatSeq++
 	id := ext.ViewID(e.floatSeq)
 	_ = ev.Reply(ext.PopupOpenResult{View: id})

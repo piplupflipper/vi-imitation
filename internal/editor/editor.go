@@ -518,12 +518,8 @@ type Editor struct {
 	fromCmdline bool
 	// wildMenuID は、コマンドラインの補完の候補の一覧を出すたびに進める番号である（cmdcomplete.go の wildShowMenu）。
 	wildMenuID uint64
-	// helpWordCache は、ヘルプの語の一覧（helplist.go の helpWordList）である。最初に使うときに作る。
-	helpWordCache []ext.ListHelpWord
-	// lateHelp は、待つのをやめた、ヘルプの語の一覧の待ちである（helpwait.go）。遅れて届いた一覧を画面に出さないために覚えておく。
-	lateHelp []*helpWait
-	// help は、ヘルプの語の説明の材料（helpword.go の helpSource）である。最初に使うときに作る。
-	help *helpSource
+	// help は、ヘルプの状態のうち、本体の全体で 1 つだけ持つものである（help.go）。
+	help editorHelp
 	// effects は、設定の keymap の下でキーが元の操作になるかの判定（keyeffect.go）である。最初に使うときに作る。
 	effects *keyEffects
 	// wildCollect は、ファイルの補完の候補を集める関数である。nil なら collectFiles を使う。テストが、集め終えない関数に差し替える。

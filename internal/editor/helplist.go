@@ -161,10 +161,10 @@ func (d *helpDoc) lead(i int) string {
 
 // helpWordList は、ヘルプの語の一覧（listHelpWords）を返す。語は起動した後に変わらないので、最初に求めたものを使い回す。
 func (e *Editor) helpWordList() []ext.ListHelpWord {
-	if e.helpWordCache == nil {
-		e.helpWordCache = e.listHelpWords()
+	if e.help.words == nil {
+		e.help.words = e.listHelpWords()
 	}
-	return e.helpWordCache
+	return e.help.words
 }
 
 // listedHelpPage は、ヘルプの語の一覧で選んだ語 word の 1 画面を作る。helpPage と同じ説明を、一覧の行が指す種類の説明を先頭にして並べる。
