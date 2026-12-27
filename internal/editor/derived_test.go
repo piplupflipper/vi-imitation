@@ -156,13 +156,14 @@ func TestDerivedDiffOriginIsTabOwner(t *testing.T) {
 	h.settle()
 	// B が拡張機能へ問い合わせた後に、拡張機能が A の a.txt と新しい版の diff/start を送ったことを真似る
 	// （fake.headdiff は頼んだ client のカーソルのあるバッファと見比べるので、直に diffStart を呼ぶ）。
+	// 新しい版は、B のペインと逆の右の側にする。同じ左の側だと、ペインを割らずに B を使い回す（FR-509）。
 	h.e.do(func() {
 		cb := h.clientOf(b.term)
 		h.e.useClient(cb)
 		h.e.extClient["fake"] = cb
 		bs := h.e.newBuffer(buffer.New("one\nTWO"), "", "")
 		bs.title, bs.creator = "HEAD:y", "fake"
-		res, err := h.e.diffStart("fake", ext.DiffStartParams{A: bs.id, B: h.e.clients[0].tabs[0].id}, nil)
+		res, err := h.e.diffStart("fake", ext.DiffStartParams{A: h.e.clients[0].tabs[0].id, B: bs.id}, nil)
 		if err != nil || !res.Split {
 			t.Errorf("diffStart = %+v, %v", res, err)
 		}

@@ -27,6 +27,9 @@ import (
 // 新しい編集の client を起動する。新しい client は、server のソケットを指定して繋ぎ（cmd/vi-imitation の -connect）、
 // 環境変数 EnvSplit の印を Hello で知らせる。印が待ちと同じ client が繋いだら、名前の無い空のタブを作る代わりに、
 // もう片方のバッファをタブにして（diffAdopt）、見比べを始める（diffAttached）。
+//
+// 前の diff/start で分割したペインの client が、利用者の開いたタブ（メモなど）を持っていて残っていれば、ペインを分割せずに、
+// もう片方のバッファをその client のタブに足して見比べを始める（reusableDiffPane、diffReuse。FR-509）。
 
 // EnvSplit は、server が見比べのために分割したペインで起動する編集の client の、待ちの印を入れる環境変数の名前である（仮）。
 // client は Hello の Env でこの値を知らせ、attach がそれを取り出して、ClientInfo.Env から外す（外部のコマンドへ渡さない）。
@@ -208,6 +211,12 @@ func (e *Editor) diffStart(extID string, p ext.DiffStartParams, reply func(error
 			return ext.DiffStartResult{}, fmt.Errorf("%s と %s は同じ client のタブです（見比べるには別の client のタブにしてください）", e.bufferName(a), e.bufferName(b))
 		}
 		e.startDiff(a, b)
+		switch {
+		case e.isDiffPane(a.owner, b.owner, true):
+			e.showDiffTab(a)
+		case e.isDiffPane(b.owner, a.owner, false):
+			e.showDiffTab(b)
+		}
 		return ext.DiffStartResult{}, nil
 	case a.owner == nil && b.owner == nil:
 		return ext.DiffStartResult{}, errNoTab
@@ -217,12 +226,70 @@ func (e *Editor) diffStart(extID string, p ext.DiffStartParams, reply func(error
 		from, other, swap = b, a, true
 	}
 	c := from.owner
+	if pane := e.reusableDiffPane(c, swap); pane != nil {
+		e.diffReuse(pane, from, other, swap)
+		return ext.DiffStartResult{}, nil
+	}
 	if err := e.splitForDiff(c, "", &diffPending{from: from, buf: other, swap: swap, ext: extID, reply: reply}); err != nil {
 		return ext.DiffStartResult{}, err
 	}
 	text := fmt.Sprintf("%s を別のペインで開いて見比べます", e.bufferName(other))
 	e.withView(c, func() { e.showLaterMessage(infoMessage(text)) })
 	return ext.DiffStartResult{Split: true}, nil
+}
+
+// isDiffPane は、c が、client o のペインを diff/start で分割して起動した client（clientView.origin）で、分割した側（left が真なら左、
+// 偽なら右）が同じで、終わる途中でないかを返す。利用者が :tab.split と :diffsplit で起動した client は origin が nil なので、偽を返す。
+func (e *Editor) isDiffPane(c, o *clientView, left bool) bool {
+	return c.origin != nil && c.origin == o && c.originLeft == left && e.sendable(c)
+}
+
+// reusableDiffPane は、client o のタブとの見比べに、分割せずに使い回せるペインの client（isDiffPane）を返す。無ければ nil を返す。
+// シェルの背面で止まっている client は、画面に出ていないので使い回さない。2 つ以上あれば、最後に繋いだものを返す。
+//
+// req: FR-509
+func (e *Editor) reusableDiffPane(o *clientView, left bool) *clientView {
+	for _, c := range slices.Backward(e.clients) {
+		if e.isDiffPane(c, o, left) && c.suspendID == 0 {
+			return c
+		}
+	}
+	return nil
+}
+
+// diffReuse は、前の diff/start で分割したペインの client c（reusableDiffPane）に、どのタブでもないバッファ other をタブとして足し、
+// タブ from との見比べを始める。swap は、other が見比べの左の側（diff.A）であることを表す。c が既に持っているタブは閉じず、中身も変えない。
+// 端末多重化ソフトのフォーカスは動かさない。操作中の client は、分割したとき（diffAttached）と同じく from の client にし、
+// キーを打つ前の editor/state がファイルのバッファを返すようにする。
+//
+// req: FR-509
+func (e *Editor) diffReuse(c *clientView, from, other *bufferState, swap bool) {
+	e.withView(c, func() { e.addTab(other) })
+	if swap {
+		e.startDiff(other, from)
+	} else {
+		e.startDiff(from, other)
+	}
+	e.showDiffTab(other)
+	e.useClient(from.owner)
+}
+
+// showDiffTab は、見比べを始めたタブ bs を、その client のカーソルのあるタブにする。
+// その client が入力の途中か、キーの処理を止めて待っているなら、続くキーが bs のコマンドにならないよう、タブを替えずに知らせるだけにする
+// （showSent と同じ扱い）。届いてまだ処理していないキーがあるときも、そのキーは今のタブへ打たれたものなので替えない。
+//
+// req: FR-509
+func (e *Editor) showDiffTab(bs *bufferState) {
+	c := bs.owner
+	e.withView(c, func() {
+		switch {
+		case e.tab() == bs:
+		case e.viewIdle() && e.handOverBlocked() == "" && !e.keys.has(c):
+			e.enter(bs)
+		default:
+			e.showLaterMessage(infoMessage(fmt.Sprintf("%s の見比べを始めました（入力の途中なのでタブは替えません）", e.bufferName(bs))))
+		}
+	})
 }
 
 // diffDropStale は、繋ぐ client の印 token が diff/start の待ちのもので、待っているバッファが既に閉じたか別の client のタブなら、
