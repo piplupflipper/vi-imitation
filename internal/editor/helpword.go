@@ -14,6 +14,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
 	"github.com/piplupflipper/vi-imitation/internal/config"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
+	"github.com/piplupflipper/vi-imitation/internal/exthost"
 	"github.com/piplupflipper/vi-imitation/internal/input"
 	"github.com/piplupflipper/vi-imitation/internal/option"
 )
@@ -25,9 +26,40 @@ import (
 // 窓に出すのは Editor.openHelp（helpnav.go）である。helpPage と layout は窓に触らないので、窓の外（一覧のプレビュー）からも使える。
 //
 // 材料（helpSource）は、起動した後に変わらないので、初めて使うときに 1 回だけ作る。設定の今の値だけは、説明を作るたびに読む。
+// 材料と、材料から説明を作る処理は、Editor を参照しない。Editor から要る値は、作るときに helpInput で受け取る。
+
+// helpInput は、語の説明の材料を作るのに要る、本体の値である（newHelpSource）。optionValue が返す値のほかは、起動した後に変わらない。
+type helpInput struct {
+	// text は、使い方の文書である（Editor.helpText）。
+	text string
+	// rows は、キーの一覧の全部の行（Editor.keyRows）、commands は、コマンドの一覧（Editor.listCommands）である。
+	rows     []keyRow
+	commands []ext.ListCommand
+	// extensions は、読み込んだ拡張機能である（Config.Extensions）。
+	extensions []exthost.Spec
+	// exCommands と aliases は、コマンドラインから呼べる拡張機能のコマンドの表と、Ex コマンドの別名の表である（Editor の同じ名前のフィールド）。
+	exCommands map[string]string
+	aliases    *ex.Aliases
+	helpKeymap
+	// optionValue は、設定の項目の今の値を返す（Editor.helpOptionValue）。説明を作るたびに呼ぶ。
+	optionValue func(option.Def) option.Value
+}
+
+// helpKeymap は、キーの列の表記を読むのに要る値である。
+type helpKeymap struct {
+	keymap *input.Keymap
+	// leader は、<Leader> を置き換えたキーの列である（Editor.leader）。
+	leader []editcmd.Key
+	// effects は、設定の keymap の下でキーが元の操作になるかの判定である（keyeffect.go）。
+	effects *keyEffects
+}
 
 // helpSource は、語の説明の材料である。
 type helpSource struct {
+	helpKeymap
+	// optionValue は、設定の項目の今の値を返す（helpInput.optionValue）。
+	optionValue func(option.Def) option.Value
+
 	usage *helpDoc
 	docs  map[string]*helpDoc
 	// marks は、節の印の語（helpWordsMark）から、usage の見出しの添字を引く表である。
@@ -89,11 +121,32 @@ const helpKindCommand = "コマンド"
 
 // helpSource は、語の説明の材料を返す。初めて呼んだときに作る。
 func (e *Editor) helpSource() *helpSource {
-	if e.help != nil {
-		return e.help
+	if e.help.source == nil {
+		e.help.source = newHelpSource(helpInput{
+			text: e.helpText(), rows: e.keyRows("", nil), commands: e.listCommands(),
+			extensions: e.cfg.Extensions, exCommands: e.exCommands, aliases: e.aliases,
+			helpKeymap: helpKeymap{keymap: e.keymap, leader: e.leader, effects: e.keyEffects()}, optionValue: e.helpOptionValue,
+		})
 	}
+	return e.help.source
+}
+
+// helpOptionValue は、設定の項目 d の今の値を返す。範囲がバッファごとの項目では、カーソルのあるタブのものである。
+func (e *Editor) helpOptionValue(d option.Def) option.Value {
+	if d.Scope != option.ScopeBuffer {
+		return e.options.Get(d.Name)
+	}
+	if bs := e.tab(); bs != nil {
+		return bs.option(d.Name)
+	}
+	return d.Default
+}
+
+// newHelpSource は、本体の値 in から、語の説明の材料を作る。
+func newHelpSource(in helpInput) *helpSource {
 	s := &helpSource{
-		usage: newHelpDoc(usagePath, e.helpText()), docs: map[string]*helpDoc{},
+		helpKeymap: in.helpKeymap, optionValue: in.optionValue,
+		usage: newHelpDoc(usagePath, in.text), docs: map[string]*helpDoc{},
 		keys: map[string][]keyRow{}, next: map[string][]string{}, chars: map[editcmd.Ref]bool{}, vimOptions: map[string][]string{},
 		defaults: map[string][]string{},
 	}
@@ -115,22 +168,21 @@ func (e *Editor) helpSource() *helpSource {
 		return m
 	}
 	s.commandRows, s.optionRows, s.settingRows = byName(commandsSection), byName(optionsSection), byName(settingsSection)
-	s.addKeys(e)
-	s.addOps(e)
-	s.addCommands(e)
+	s.addKeys(in.rows)
+	s.addOps(in.extensions)
+	s.addCommands(in.commands, in.exCommands, in.aliases)
 	for name, canon := range ex.VimOptionNames() {
 		s.vimOptions[canon] = append(s.vimOptions[canon], name)
 	}
 	for _, names := range s.vimOptions {
 		slices.SortFunc(names, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
 	}
-	e.help = s
 	return s
 }
 
-// addKeys は、キーの一覧の行と、続くキーを読む。
-func (s *helpSource) addKeys(e *Editor) {
-	for _, r := range e.keyRows("", nil) {
+// addKeys は、キーの一覧の行 all と、続くキーを読む。
+func (s *helpSource) addKeys(all []keyRow) {
+	for _, r := range all {
 		label := r.Label
 		if len(r.Keys) == 0 {
 			// Parser が先に読むキー（q{レジスター}）は、引数の前まで（q）で引く。{回数} はそのまま引く。
@@ -168,7 +220,7 @@ func (s *helpSource) addKeys(e *Editor) {
 	for _, rows := range s.keys {
 		slices.SortStableFunc(rows, func(a, b keyRow) int { return rank(a) - rank(b) })
 	}
-	for _, b := range append(e.keymap.Bindings(), e.keymap.Overridden()...) {
+	for _, b := range append(s.keymap.Bindings(), s.keymap.Overridden()...) {
 		if b.CharArgs() > 0 {
 			s.chars[b.Ref] = true
 		}
@@ -181,10 +233,10 @@ func helpArgCut(label string) string {
 	return short
 }
 
-// addOps は、本体の操作と、拡張機能の contributes の項目を読む。
-func (s *helpSource) addOps(e *Editor) {
+// addOps は、本体の操作と、拡張機能 extensions の contributes の項目を読む。
+func (s *helpSource) addOps(extensions []exthost.Spec) {
 	keys := map[editcmd.Ref][]string{}
-	for _, b := range e.keymap.Bindings() {
+	for _, b := range s.keymap.Bindings() {
 		label := editcmd.KeysString(b.Keys)
 		ref := b.Ref
 		if id, ok := input.CommandLineAction(ref.ID); ref.CommandLine() && ok {
@@ -210,7 +262,7 @@ func (s *helpSource) addOps(e *Editor) {
 		}
 		s.ops = append(s.ops, helpOp{id: a.ID, kind: bindingKindName(a.Kind), desc: a.Description, modes: a.Modes, keys: keys[ref]})
 	}
-	for _, x := range e.cfg.Extensions {
+	for _, x := range extensions {
 		m := x.Manifest
 		for _, g := range []struct {
 			kind string
@@ -228,7 +280,7 @@ func (s *helpSource) addOps(e *Editor) {
 				}
 				o := helpOp{id: c.ID, kind: g.kind, desc: desc, extension: m.ID, keys: keys[editcmd.Ref{ID: c.ID, Extension: m.ID}]}
 				// 本体やほかの拡張機能のキーと重なって登録されなかったキーは、語にしない。
-				if label := e.normalizeHelpKey(c.Keys); slices.ContainsFunc(s.keys[label], func(r keyRow) bool { return r.Ref.ID == c.ID && r.Ref.Extension == m.ID }) {
+				if label := s.normalizeKey(c.Keys); slices.ContainsFunc(s.keys[label], func(r keyRow) bool { return r.Ref.ID == c.ID && r.Ref.Extension == m.ID }) {
 					o.declared = label
 				}
 				s.ops = append(s.ops, o)
@@ -251,31 +303,31 @@ func bindingKindName(k input.BindingKind) string {
 	return "操作"
 }
 
-// addCommands は、コマンドの一覧と、文書の表にだけあるコマンド（:!、:read）を読む。
-func (s *helpSource) addCommands(e *Editor) {
+// addCommands は、コマンドの一覧 list と、文書の表にだけあるコマンド（:!、:read）を読む。
+// exCommands と aliases は、helpInput の同じ名前のフィールドである。
+func (s *helpSource) addCommands(list []ext.ListCommand, exCommands map[string]string, aliases *ex.Aliases) {
 	targets := map[string]string{}
-	for _, a := range e.aliases.Added() {
+	for _, a := range aliases.Added() {
 		targets[a.Name] = a.Target
 	}
-	list := e.listCommands()
 	for _, c := range list {
 		// 本体が拡張機能のコマンドと同じ口から呼ぶコマンド（:help、:messages）は、省略形（:h、:mes、:mess…）も 1 つずつ名前として
 		// 並ぶので、最も長い名前にまとめる。口の名前は空白で始まり、拡張機能の ID と重ならない。
-		if host := e.exCommands[c.Name]; strings.HasPrefix(host, " ") && host != input.ProviderExtension {
+		if host := exCommands[c.Name]; strings.HasPrefix(host, " ") && host != input.ProviderExtension {
 			longer := func(o ext.ListCommand) bool {
-				return e.exCommands[o.Name] == host && len(o.Name) > len(c.Name) && strings.HasPrefix(o.Name, c.Name)
+				return exCommands[o.Name] == host && len(o.Name) > len(c.Name) && strings.HasPrefix(o.Name, c.Name)
 			}
 			if slices.ContainsFunc(list, longer) {
 				continue
 			}
 			for _, o := range list {
-				if e.exCommands[o.Name] == host && strings.HasPrefix(c.Name, o.Name) && (c.Short == "" || len(o.Name) < len(c.Short)) {
+				if exCommands[o.Name] == host && strings.HasPrefix(c.Name, o.Name) && (c.Short == "" || len(o.Name) < len(c.Short)) {
 					c.Short = o.Name
 				}
 			}
 		}
 		s.commands = append(s.commands, helpCommand{
-			ListCommand: c, target: targets[c.Name], provider: e.exCommands[c.Name] == input.ProviderExtension,
+			ListCommand: c, target: targets[c.Name], provider: exCommands[c.Name] == input.ProviderExtension,
 		})
 	}
 	for _, r := range s.usage.rows(commandsSection) {
@@ -400,27 +452,32 @@ func keyText(label string) string { return strings.ReplaceAll(label, "<lt>", "<"
 // keyCode は、キーの表記 label を、画面に出す形（keyText）の Markdown のコードにする。
 func keyCode(label string) string { return code(keyText(label)) }
 
-// normalizeHelpKey は、語 word がキーの列なら、一覧と同じ表記にする（<c-O> は <C-o>、<leader>ff は <Space>ff）。読めなければ word のまま返す。
-func (e *Editor) normalizeHelpKey(word string) string {
-	if ks, err := editcmd.ParseKeysLeader(word, e.leader); err == nil && len(ks) > 0 {
+// normalizeHelpKey は、語 word を、本体のキーマップの leader で読んで、一覧と同じキーの表記にする（helpSource.normalizeKey）。
+func (e *Editor) normalizeHelpKey(word string) string { return e.helpSource().normalizeKey(word) }
+
+// normalizeKey は、語 word がキーの列なら、一覧と同じ表記にする（<c-O> は <C-o>、<leader>ff は <Space>ff）。読めなければ word のまま返す。
+func (s *helpSource) normalizeKey(word string) string {
+	if ks, err := editcmd.ParseKeysLeader(word, s.leader); err == nil && len(ks) > 0 {
 		return editcmd.KeysString(ks)
 	}
 	return word
 }
 
-// helpEntries は、語 word の説明を、キー、設定、コマンド、操作の順に返す（Vim の :help と同じく、: の無い語はまずキーとして引く）。
+// helpEntries は、語 word の説明を、本体の材料から作って返す（helpSource.entries）。
+func (e *Editor) helpEntries(word string) []helpEntry { return e.helpSource().entries(word) }
+
+// entries は、語 word の説明を、キー、設定、コマンド、操作の順に返す（Vim の :help と同じく、: の無い語はまずキーとして引く）。
 // 語の一覧に無ければ空を返す。
 //
 // req: FR-456, FR-459
-func (e *Editor) helpEntries(word string) []helpEntry {
-	s := e.helpSource()
+func (s *helpSource) entries(word string) []helpEntry {
 	if len(word) > 1 && strings.HasPrefix(word, ":") {
 		if c, ok := s.typedCommand(word); ok {
-			return []helpEntry{e.commandEntry(s, c)}
+			return []helpEntry{s.commandEntry(c)}
 		}
 		return nil
 	}
-	out := e.keyEntries(s, word)
+	out := s.keyEntries(word)
 	// Vim の :help と同じく、'wrap' のように引用符で囲んだ設定の名前でも引ける。
 	name := word
 	if n := len(word); n > 2 && word[0] == '\'' && word[n-1] == '\'' {
@@ -430,7 +487,7 @@ func (e *Editor) helpEntries(word string) []helpEntry {
 		name = canon
 	}
 	if d, ok := option.Lookup(name); ok {
-		out = append(out, e.optionEntry(s, d))
+		out = append(out, s.optionEntry(d))
 	}
 	if slices.Contains(config.TopLevelNames(), name) {
 		out = append(out, s.settingEntry(name))
@@ -439,7 +496,7 @@ func (e *Editor) helpEntries(word string) []helpEntry {
 	}
 	o, isOp := s.op(word)
 	if c, ok := s.command(":" + word); ok && (!isOp || o.extension != "" || !c.provider) {
-		out = append(out, e.commandEntry(s, c))
+		out = append(out, s.commandEntry(c))
 	}
 	if isOp && o.kind != helpKindCommand {
 		out = append(out, s.opEntry(o))
@@ -448,8 +505,8 @@ func (e *Editor) helpEntries(word string) []helpEntry {
 }
 
 // keyEntries は、語 word をキーの列として読んだ説明を返す。
-func (e *Editor) keyEntries(s *helpSource, word string) []helpEntry {
-	label := e.normalizeHelpKey(word)
+func (s *helpSource) keyEntries(word string) []helpEntry {
+	label := s.normalizeKey(word)
 	if len(word) == 1 && word >= "1" && word <= "9" {
 		label = "{回数}"
 	}
@@ -458,15 +515,15 @@ func (e *Editor) keyEntries(s *helpSource, word string) []helpEntry {
 	// 1 つの操作として割り当ててあるキーなら、組み合わせとして読むより先に、その操作が効く。
 	bound := slices.ContainsFunc(rows, func(r keyRow) bool { return r.Modes&input.MapNormal != 0 && r.Overridden == 0 })
 	if next := s.next[label]; len(next) > 0 && !slices.ContainsFunc(rows, func(r keyRow) bool { return r.Modes&input.MapNormal != 0 }) {
-		out = append(out, e.prefixEntry(s, label, next))
+		out = append(out, s.prefixEntry(label, next))
 	}
-	combo, isCombo := e.comboEntry(s, label)
+	combo, isCombo := s.comboEntry(label)
 	if isCombo && !bound && combo.warning == "" {
 		out = append(out, combo)
 		isCombo = false
 	}
 	for _, r := range rows {
-		out = append(out, e.keyEntry(s, label, r))
+		out = append(out, s.keyEntry(label, r))
 	}
 	if isCombo {
 		out = append(out, combo)
@@ -503,7 +560,7 @@ func modeNames(m input.MapMode, commandLine bool) string {
 }
 
 // keyEntry は、キーの一覧の行 r の説明を作る。
-func (e *Editor) keyEntry(s *helpSource, label string, r keyRow) helpEntry {
+func (s *helpSource) keyEntry(label string, r keyRow) helpEntry {
 	h := helpEntry{name: keyText(label), kind: "キー（" + modeNames(r.Modes, r.CommandLine) + "）", desc: s.describe(r.Ref, r.Description)}
 	h.warning = overriddenNote(r.Overridden, r.Modes)
 	id := helpRowID(r)
@@ -511,7 +568,7 @@ func (e *Editor) keyEntry(s *helpSource, label string, r keyRow) helpEntry {
 	case len(r.RHS) > 0:
 		rhs := editcmd.KeysString(r.RHS)
 		h.desc = code(rhs) + " と打つのと同じ"
-		h.addItems("関連", helpWords(e.knownRHS(s, rhs)))
+		h.addItems("関連", helpWords(s.knownRHS(rhs)))
 	case r.Ref.CommandLine() && r.Source == sourceUser:
 		line := strings.TrimPrefix(r.Description, ":")
 		h.desc = code(":"+line) + " を実行する"
@@ -519,8 +576,8 @@ func (e *Editor) keyEntry(s *helpSource, label string, r keyRow) helpEntry {
 			h.addItems("関連", helpWords([]string{":" + c.Name}))
 		}
 	}
-	h.add("使い方", e.keyUsage(s, label, r)...)
-	h.add("補足", newSentences(helpSentences(e.keyNote(s, label, r)), h.desc)...)
+	h.add("使い方", s.keyUsage(label, r)...)
+	h.add("補足", newSentences(helpSentences(s.keyNote(label, r)), h.desc)...)
 	h.add("設定", viaText(r.Via, r.Modes))
 	switch r.Source {
 	case sourceUser:
@@ -542,7 +599,7 @@ func (e *Editor) keyEntry(s *helpSource, label string, r keyRow) helpEntry {
 		}
 	}
 	if len(r.RHS) == 0 {
-		h.addItems("関連", helpWords(e.related(s, label, id, r)))
+		h.addItems("関連", helpWords(s.related(label, id, r)))
 	}
 	words := []string{id}
 	switch r.Source {
@@ -563,7 +620,7 @@ func (e *Editor) keyEntry(s *helpSource, label string, r keyRow) helpEntry {
 // 別のキーに割り当てた操作には、その操作の既定のキーの行を使う。
 // 働きの違うキーを並べた行（`<leader>ld` / `<leader>lD`）は、どのキーの説明かを分けられないので使わない。
 // 印の無い節の表は読まない。キーでない記号（git の変更一覧の A）や、ペインの中だけのキーの表もあるためである（#755）。
-func (e *Editor) keyNote(s *helpSource, label string, r keyRow) string {
+func (s *helpSource) keyNote(label string, r keyRow) string {
 	id := helpRowID(r)
 	if id == "" || r.Line || r.Source == sourceExtension {
 		return ""
@@ -574,7 +631,7 @@ func (e *Editor) keyNote(s *helpSource, label string, r keyRow) string {
 	}
 	for _, i := range s.marked(words...) {
 		for _, row := range s.usage.tableRows(i) {
-			other := func(n string) bool { return !slices.Contains(s.defaults[e.normalizeHelpKey(n)], id) }
+			other := func(n string) bool { return !slices.Contains(s.defaults[s.normalizeKey(n)], id) }
 			if namesOnly(row.cell) && !slices.ContainsFunc(row.names, other) {
 				return row.text
 			}
@@ -597,7 +654,7 @@ func helpRowID(r keyRow) string {
 }
 
 // knownRHS は、設定の keymap の右辺の表記 rhs が、1 つのキーかコマンド（:w<CR>）として引けるなら、その語を返す。
-func (e *Editor) knownRHS(s *helpSource, rhs string) []string {
+func (s *helpSource) knownRHS(rhs string) []string {
 	if line, ok := strings.CutSuffix(rhs, "<CR>"); ok && strings.HasPrefix(line, ":") {
 		if c, ok := s.typedCommand(strings.ReplaceAll(line, "<Space>", " ")); ok {
 			return []string{":" + c.Name}
@@ -607,7 +664,7 @@ func (e *Editor) knownRHS(s *helpSource, rhs string) []string {
 	if _, ok := s.keys[rhs]; ok {
 		return []string{rhs}
 	}
-	if _, ok := e.splitOperator(rhs); ok {
+	if _, ok := s.splitOperator(rhs); ok {
 		return []string{rhs}
 	}
 	return nil
@@ -627,7 +684,7 @@ var helpTargets = map[string][]string{
 }
 
 // keyUsage は、キーの一覧の行 r のキーの打ち方を返す（Markdown）。打ち方が 1 つしか無いキーでは空である。
-func (e *Editor) keyUsage(s *helpSource, label string, r keyRow) []string {
+func (s *helpSource) keyUsage(label string, r keyRow) []string {
 	if len(r.Keys) == 0 || len(r.RHS) > 0 || r.CommandLine {
 		if short := helpArgCut(r.Label); short != "" && short != r.Label {
 			return []string{code(r.Label) + " と打つ"}
@@ -640,7 +697,7 @@ func (e *Editor) keyUsage(s *helpSource, label string, r keyRow) []string {
 	combos := func(op string, targets []string) string {
 		var ex []string
 		for _, t := range targets {
-			if x, ok := e.splitOperator(op + t); ok && !x.Overridden {
+			if x, ok := s.splitOperator(op + t); ok && !x.Overridden {
 				ex = append(ex, keyCode(op+t))
 			}
 		}
@@ -715,7 +772,7 @@ func (s *helpSource) lineKeys(ref editcmd.Ref) []string {
 }
 
 // prefixEntry は、それ自体は操作でない、キーの列の途中まで（s、g、<Space>l）の説明を作る。
-func (e *Editor) prefixEntry(s *helpSource, label string, next []string) helpEntry {
+func (s *helpSource) prefixEntry(label string, next []string) helpEntry {
 	h := helpEntry{name: keyText(label), kind: "キー（ノーマル）", desc: "続くキーを待つ"}
 	next = slices.Clone(next)
 	slices.SortFunc(next, compareKeyLabels)
@@ -729,7 +786,7 @@ func (e *Editor) prefixEntry(s *helpSource, label string, next []string) helpEnt
 		items[i].note = fmt.Sprintf("（続くキーが %d 個）", len(s.next[n]))
 	}
 	h.addItems("続くキー", items)
-	if list := label + "?"; e.isKeyList(list) {
+	if list := label + "?"; s.isKeyList(list) {
 		h.add("一覧", keyCode(list)+" で、続くキーをすべて出し、選んで実行する")
 	}
 	h.addItems("詳しく", s.sections("", label))
@@ -737,26 +794,26 @@ func (e *Editor) prefixEntry(s *helpSource, label string, next []string) helpEnt
 }
 
 // isKeyList は、キーの列の表記 label が、キーの一覧を出す操作（<leader>l?、s?）かを返す。
-func (e *Editor) isKeyList(label string) bool {
+func (s *helpSource) isKeyList(label string) bool {
 	ks, err := editcmd.ParseKeys(label)
 	if err != nil {
 		return false
 	}
-	b, ok := e.keymap.Lookup(input.MapNormal, ks)
+	b, ok := s.keymap.Lookup(input.MapNormal, ks)
 	return ok && strings.HasPrefix(b.Ref.ID, input.KeyListPrefix)
 }
 
 // splitOperator は、キーの列の表記 label が、オペレーターと対象を組み合わせた列（ciw）なら、2 つの登録に分けて返す（input.Keymap.SplitOperator）。
-func (e *Editor) splitOperator(label string) (keyCombo, bool) {
-	ks, err := editcmd.ParseKeysLeader(label, e.leader)
+func (s *helpSource) splitOperator(label string) (keyCombo, bool) {
+	ks, err := editcmd.ParseKeysLeader(label, s.leader)
 	if err != nil {
 		return keyCombo{}, false
 	}
-	x, ok := e.keymap.SplitOperator(ks)
+	x, ok := s.keymap.SplitOperator(ks)
 	if !ok {
 		return keyCombo{}, false
 	}
-	works, via := e.keyEffects().combo(ks, x)
+	works, via := s.effects.combo(ks, x)
 	x.Overridden = !works
 	return keyCombo{OperatorSplit: x, via: via}, true
 }
@@ -771,8 +828,8 @@ type keyCombo struct {
 // comboEntry は、オペレーターと対象を組み合わせた列（ciw、d$）の説明を、2 つのキーの説明を合わせて作る。
 //
 // req: FR-456
-func (e *Editor) comboEntry(s *helpSource, label string) (helpEntry, bool) {
-	x, ok := e.splitOperator(label)
+func (s *helpSource) comboEntry(label string) (helpEntry, bool) {
+	x, ok := s.splitOperator(label)
 	if !ok {
 		return helpEntry{}, false
 	}
@@ -796,7 +853,7 @@ func (e *Editor) comboEntry(s *helpSource, label string) (helpEntry, bool) {
 	// 同じ対象を取る、ほかのよく使うオペレーター。
 	var others []string
 	for _, o := range []string{"d", "c", "y", "gu"} {
-		if y, ok := e.splitOperator(o + target); o != op && ok && !y.Overridden && x.Operator.CharArgs() == 0 && x.Target.CharArgs() == 0 {
+		if y, ok := s.splitOperator(o + target); o != op && ok && !y.Overridden && x.Operator.CharArgs() == 0 && x.Target.CharArgs() == 0 {
 			others = append(others, o+target)
 		}
 	}
@@ -807,7 +864,7 @@ func (e *Editor) comboEntry(s *helpSource, label string) (helpEntry, bool) {
 }
 
 // commandEntry は、Ex コマンド c の説明を作る。
-func (e *Editor) commandEntry(s *helpSource, c helpCommand) helpEntry {
+func (s *helpSource) commandEntry(c helpCommand) helpEntry {
 	word := ":" + c.Name
 	h := helpEntry{name: word, kind: "コマンド"}
 	row, hasRow := s.commandRows[word]
@@ -828,7 +885,7 @@ func (e *Editor) commandEntry(s *helpSource, c helpCommand) helpEntry {
 		h.kind = "コマンド（設定の別名）"
 		h.desc = code(":"+c.target) + " の別名"
 		if t, ok := s.command(":" + c.target); ok {
-			note = []string{e.commandEntry(s, t).desc}
+			note = []string{s.commandEntry(t).desc}
 		}
 		words = append(words, ":"+c.target)
 	case isOp:
@@ -863,14 +920,14 @@ func (e *Editor) commandEntry(s *helpSource, c helpCommand) helpEntry {
 		if isOp {
 			id = c.Name
 		}
-		h.addItems("関連", helpWords(e.related(s, word, id, keyRow{})))
+		h.addItems("関連", helpWords(s.related(word, id, keyRow{})))
 	}
 	h.addItems("詳しく", s.sections(row.text, words...))
 	return h
 }
 
 // optionEntry は、設定の項目 d の説明を作る。今の値は、カーソルのあるタブのものである。
-func (e *Editor) optionEntry(s *helpSource, d option.Def) helpEntry {
+func (s *helpSource) optionEntry(d option.Def) helpEntry {
 	typ, scope := "真偽", "エディタ全体"
 	switch d.Type {
 	case option.Int:
@@ -894,14 +951,7 @@ func (e *Editor) optionEntry(s *helpSource, d option.Def) helpEntry {
 		}
 		return code(v.String())
 	}
-	now := e.options.Get(d.Name)
-	if bs := e.tab(); d.Scope == option.ScopeBuffer {
-		now = d.Default
-		if bs != nil {
-			now = bs.option(d.Name)
-		}
-	}
-	h.add("今の値", value(now))
+	h.add("今の値", value(s.optionValue(d)))
 	if !d.Detected {
 		h.add("既定値", value(d.Default))
 	}
@@ -933,7 +983,7 @@ func (e *Editor) optionEntry(s *helpSource, d option.Def) helpEntry {
 		h.add("設定の例", code(settingExample(d.Name, example)))
 	}
 	h.add("補足", note...)
-	h.addItems("関連", helpWords(e.related(s, d.Name, d.Name, keyRow{})))
+	h.addItems("関連", helpWords(s.related(d.Name, d.Name, keyRow{})))
 	h.addItems("詳しく", s.sections(row.text, d.Name))
 	return h
 }
@@ -1240,7 +1290,7 @@ func replaceHelpWord(id, from, to string) string {
 
 // related は、語 word（キーなら行 r、操作の ID は id）に関連する語を返す。
 // キーでは、重ねる前か重ねた後のオペレーター、大文字と小文字の対（FR-144）を先に置く。
-func (e *Editor) related(s *helpSource, word, id string, r keyRow) []string {
+func (s *helpSource) related(word, id string, r keyRow) []string {
 	var out []string
 	var prefer func(string) bool
 	if len(r.Keys) > 0 {
@@ -1406,7 +1456,7 @@ func (e *Editor) listHelpWords() []ext.ListHelpWord {
 		add(k.label, ext.HelpKindKey, k.text())
 	}
 	for _, w := range helpCombos {
-		if h, ok := e.comboEntry(s, w); ok && h.warning == "" {
+		if h, ok := s.comboEntry(w); ok && h.warning == "" {
 			add(w, ext.HelpKindKey, h.desc)
 		}
 	}
@@ -1421,10 +1471,10 @@ func (e *Editor) listHelpWords() []ext.ListHelpWord {
 		}
 	}
 	for _, c := range s.commands {
-		add(":"+c.Name, ext.HelpKindCommand, e.commandEntry(s, c).desc)
+		add(":"+c.Name, ext.HelpKindCommand, s.commandEntry(c).desc)
 	}
 	for _, d := range option.Defs() {
-		add(d.Name, ext.HelpKindOption, e.optionEntry(s, d).desc)
+		add(d.Name, ext.HelpKindOption, s.optionEntry(d).desc)
 	}
 	for _, n := range config.TopLevelNames() {
 		add(n, ext.HelpKindOption, s.settingEntry(n).desc)
