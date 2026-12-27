@@ -422,10 +422,10 @@ func TestFoldHoldLimit(t *testing.T) {
 		for v := range ext.Version(4) {
 			h.e.hold(&exthost.FoldSet{Extension: "x", Params: ext.FoldSetParams{Version: v}})
 		}
-		if len(h.e.held) != 2 || h.e.held[0].(*exthost.FoldSet).Params.Version != 2 {
-			t.Errorf("取っておいたイベント = %d 件, want 版 2 と 3 の 2 件", len(h.e.held))
+		if len(h.e.held.events) != 2 || h.e.held.events[0].(*exthost.FoldSet).Params.Version != 2 {
+			t.Errorf("取っておいたイベント = %d 件, want 版 2 と 3 の 2 件", len(h.e.held.events))
 		}
-		h.e.held = nil
+		h.e.held.events = nil
 	})
 }
 

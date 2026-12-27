@@ -900,16 +900,16 @@ func TestHoldLimit(t *testing.T) {
 		for i := range 4 {
 			e.hold(&exthost.MessageShow{Params: ext.MessageShowParams{Text: fmt.Sprint(i)}})
 		}
-		if len(e.held) != 3 {
-			t.Fatalf("held = %d", len(e.held))
+		if len(e.held.events) != 3 {
+			t.Fatalf("held = %d", len(e.held.events))
 		}
-		if _, ok := e.held[0].(*exthost.QueryResult); !ok {
-			t.Errorf("held[0] = %T", e.held[0])
+		if _, ok := e.held.events[0].(*exthost.QueryResult); !ok {
+			t.Errorf("held[0] = %T", e.held.events[0])
 		}
-		if m := e.held[1].(*exthost.MessageShow); m.Params.Text != "2" {
+		if m := e.held.events[1].(*exthost.MessageShow); m.Params.Text != "2" {
 			t.Errorf("held[1] = %q", m.Params.Text)
 		}
-		e.held = nil
+		e.held.events = nil
 	})
 }
 
@@ -931,7 +931,7 @@ func TestHoldStatusLineSet(t *testing.T) {
 			e.hold(&exthost.MessageShow{Params: ext.MessageShowParams{Text: fmt.Sprint(i)}})
 		}
 		var got []string
-		for _, ev := range e.held {
+		for _, ev := range e.held.events {
 			if s, ok := ev.(*exthost.StatusLineSet); ok {
 				got = append(got, s.Params.Part+"="+s.Params.Text)
 			}
@@ -939,7 +939,7 @@ func TestHoldStatusLineSet(t *testing.T) {
 		if want := []string{"st.review=a", "st.mem=2"}; !slices.Equal(got, want) {
 			t.Errorf("held の部品 = %v, want %v", got, want)
 		}
-		e.held = nil
+		e.held.events = nil
 	})
 }
 
