@@ -141,6 +141,64 @@ func TestDiffPutAllowedWithoutOtherTab(t *testing.T) {
 	text("one\nTWO")
 }
 
+// 見比べを終えた前の版（拡張機能が buffer/create で作ったバッファ）だけが残っていても、送る。
+// 続けて利用者がタブを開くと断る（前の版があっても、空のタブ、ファイルのタブのどちらでも）。
+//
+// req: FR-510
+func TestDiffPutIgnoresExtensionTabs(t *testing.T) {
+	for _, memo := range []string{"", ":tab.new<CR>", ":e memo.txt<CR>"} {
+		t.Run("memo="+memo, func(t *testing.T) {
+			h, left := startPut(t)
+			h.keys(":diffoff<CR>:fake.headdiff wait base<CR>")
+			h.waitMessage("split=false err=<nil>")
+			if got, want := h.tabsOf(left), "HEAD:x *HEAD:x"; got != want {
+				t.Fatalf("左のタブ = %q, want %q", got, want)
+			}
+			want, refused := "one\nTWO", 0
+			if memo != "" {
+				left.keys(memo + ":bp<CR>")
+				want, refused = "one\ntwo", 1
+			}
+			left.keys("gg]cdp")
+			h.settle()
+			if got := h.bufferText("a.txt"); got != want {
+				t.Errorf("a.txt = %q, want %q", got, want)
+			}
+			if got := h.refusals(); got != refused {
+				t.Errorf("断った回数 = %d, want %d", got, refused)
+			}
+		})
+	}
+}
+
+// 見比べているファイルのタブを別の client へ送り、元の client が終わった後も、未保存のメモを持って残った左のペインからは送らない。
+//
+// req: FR-510
+func TestDiffPutRefusedAfterOriginEnds(t *testing.T) {
+	h, left := startPut(t)
+	h.attach(ClientInfo{ID: 3, Pane: "%3"})
+	left.keys(":tab.new<CR>imemo<Esc>:bp<CR>")
+	h.settle()
+	h.keys("<Esc>:tab.sendall 3<CR>")
+	h.eventually("元の client の終わり", func() bool { return h.e.findClient(1) == nil })
+	if n := h.diffSessions(); n != 1 {
+		t.Fatalf("見比べの組 = %d, want 1（見比べは続く）", n)
+	}
+	h.e.do(func() {
+		if c := h.clientOf(left.term); c == nil || c.origin != nil {
+			t.Fatal("左の client が、元の client の印を外して残っていない")
+		}
+	})
+	left.keys("<Esc>gg]coendpoint<Esc>")
+	h.settle()
+	if got := h.bufferText("a.txt"); got != "one\ntwo" {
+		t.Errorf("a.txt = %q, want 変わらない", got)
+	}
+	if h.refusals() == 0 {
+		t.Error("断った理由が出ない")
+	}
+}
+
 // 利用者が :diffsplit で始めた見比べでは、ほかのタブがあっても、どちらの側からも送れる。右のファイルのペインにほかのタブがあるときも同じである。
 //
 // req: FR-510

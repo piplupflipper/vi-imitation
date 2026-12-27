@@ -297,7 +297,9 @@ func (e *Editor) showDiffTab(bs *bufferState) {
 }
 
 // diffPutBlocked は、タブ bs から見比べの相手 other へ差分を送る操作（diff-put。既定のキーは dp）を断るなら、画面に出す誤りを返す。
-// 断るのは、bs の client が diff/start で分割して起動したもの（clientView.origin）で、見比べの組に入っていないタブ（メモなど）を持つときである。
+// 断るのは、bs の client が diff/start で分割して起動したもの（clientView.diffSplit。元の client が終わった後も含む）で、
+// 利用者が開いた、見比べの組に入っていないタブ（メモなど。空でも保存済みでもよい）を持つときである。
+// 拡張機能が buffer/create で作ったバッファ（bufferState.creator）のタブは、見比べを終えた前の版などで、利用者が文を打つ先ではないので数えない。
 // showDiffTab がカーソルのあるタブを版へ替えるので、利用者がメモのつもりで打った文の中の dp が、相手のファイルを書き換えうるためである。
 // 誤りは command.ErrFailed を包まないので、メッセージの行に出て、マクロの再生を止める。
 //
@@ -306,10 +308,10 @@ func (e *Editor) showDiffTab(bs *bufferState) {
 // req: FR-510
 func (e *Editor) diffPutBlocked(bs, other *bufferState) error {
 	c := bs.owner
-	if c == nil || c.origin == nil {
+	if c == nil || !c.diffSplit {
 		return nil
 	}
-	if !slices.ContainsFunc(c.tabs, func(t *bufferState) bool { s, _ := e.diffOf(t); return s == nil }) {
+	if !slices.ContainsFunc(c.tabs, func(t *bufferState) bool { s, _ := e.diffOf(t); return s == nil && t.creator == "" }) {
 		return nil
 	}
 	// 名前は最後に置く。割ったペインは狭く、長い名前を先に書くと、代わりの操作が画面からはみ出す。

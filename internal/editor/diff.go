@@ -419,7 +419,7 @@ func (e *Editor) adoptOrigin(c *clientView, p *diffPending) {
 	if o == nil || o == c || !o.attached() {
 		return
 	}
-	c.origin, c.originLeft = o, p.swap
+	c.origin, c.originLeft, c.diffSplit = o, p.swap, true
 }
 
 // diffCommand は、見比べの Ex コマンド（:diffsplit、:diffthis、:diffoff、:diffupdate）を行う。bs はカーソルのあるタブのバッファである。
