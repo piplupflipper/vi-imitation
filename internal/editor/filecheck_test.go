@@ -23,8 +23,8 @@ func TestCheckStalled(t *testing.T) {
 	h := start(t, Config{WorkDir: dir, CheckInterval: 10 * time.Millisecond}, "a.txt")
 	release := make(chan struct{})
 	h.e.do(func() {
-		h.e.checkStall = 50 * time.Millisecond
-		h.e.statFn = func(p string) (fileStamp, error) {
+		h.e.fileCheck.stall = 50 * time.Millisecond
+		h.e.fileCheck.stat = func(p string) (fileStamp, error) {
 			<-release
 			return statFile(p)
 		}
