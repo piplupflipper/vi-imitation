@@ -118,6 +118,77 @@ func TestFindCommandGitRootAndVirtualEnv(t *testing.T) {
 	}
 }
 
+// 他の利用者が書けるディレクトリ（/tmp のような 1777）と、それより上の依存は、整形に使わず、VIRTUAL_ENV と PATH へ進む（#986）。
+// その下の、そうでないディレクトリ（/tmp/proj）の依存は使う。
+//
+// req: FR-175
+func TestFindCommandWorldWritable(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PATH", filepath.Join(root, "bin")+":/usr/bin:/bin")
+	t.Setenv("VIRTUAL_ENV", "")
+	chmod := func(rel string, mode os.FileMode) {
+		t.Helper()
+		if err := os.Chmod(filepath.Join(root, rel), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeScript(t, root, "outer/node_modules/.bin/above", "echo planted")
+	writeScript(t, root, "outer/shared/node_modules/.bin/planted", "echo planted")
+	writeScript(t, root, "outer/shared/.venv/bin/planted", "echo planted")
+	writeScript(t, root, "outer/shared/.venv/bin/both", "echo planted")
+	writeScript(t, root, "outer/shared/mine/a.py", "")
+	projVenv := writeScript(t, root, "outer/shared/proj/.venv/bin/both", "cat")
+	projNode := writeScript(t, root, "outer/shared/proj/node_modules/.bin/node", "cat")
+	writeScript(t, root, "outer/shared/proj/src/a.py", "")
+	// Git の作業ツリーの中にある、他の利用者が書けるディレクトリ。
+	writeScript(t, root, "repo/.git/HEAD", "")
+	writeScript(t, root, "repo/node_modules/.bin/planted", "echo planted")
+	writeScript(t, root, "repo/open/sub/a.py", "")
+	if err := os.Symlink(filepath.Join(root, "outer/shared"), filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	chmod("outer/shared", 0o777|os.ModeSticky)
+	chmod("repo/open", 0o777)
+	// グループだけが書けるディレクトリでは止めない。
+	chmod("outer/shared/proj", 0o775)
+
+	// not/yet は、まだ無いディレクトリである。
+	for _, dir := range []string{"outer/shared", "outer/shared/mine", "outer/shared/not/yet", "link", "repo/open", "repo/open/sub"} {
+		for _, command := range []string{"planted", "above"} {
+			if got, err := findCommand(command, filepath.Join(root, dir), defaultLocalBinDirs); !errors.Is(err, errNotFound) {
+				t.Errorf("%s からの %s = %q, %v; want errNotFound", dir, command, got, err)
+			}
+		}
+	}
+	for _, dir := range []string{"outer/shared/proj", "outer/shared/proj/src", "outer/shared/proj/not/yet"} {
+		if got, err := findCommand("both", filepath.Join(root, dir), defaultLocalBinDirs); err != nil || got != projVenv {
+			t.Errorf("%s からの both = %q, %v; want %q", dir, got, err, projVenv)
+		}
+		if got, err := findCommand("node", filepath.Join(root, dir), defaultLocalBinDirs); err != nil || got != projNode {
+			t.Errorf("%s からの node = %q, %v; want %q", dir, got, err, projNode)
+		}
+	}
+
+	// 止めた後は、PATH、有効にした仮想環境のものを使う。
+	cfg, err := parseSettings(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "outer/shared/a.py")
+	writeScript(t, root, "bin/planted", "echo path")
+	run := func(want string) {
+		t.Helper()
+		out, err := runFormatter(context.Background(), cfg, formatterConfig{Name: "planted", Command: "planted"}, path, "x\n")
+		if err != nil || out != want {
+			t.Errorf("runFormatter = %q, %v; want %q", out, err, want)
+		}
+	}
+	run("path\n")
+	writeScript(t, root, "env/bin/planted", "echo venv")
+	t.Setenv("VIRTUAL_ENV", filepath.Join(root, "env"))
+	run("venv\n")
+}
+
 // existingDir は、無いディレクトリなら在る一番近い上のディレクトリを返す。
 func TestExistingDir(t *testing.T) {
 	root := t.TempDir()
@@ -145,27 +216,27 @@ func TestFindUp(t *testing.T) {
 		{"a/x/y", []string{"c.json", "b.json"}, "a/x/c.json"},
 		{"a", []string{"c.json", "b.json"}, "a/b.json"},
 	} {
-		got, ok := findUp(filepath.Join(root, c.dir), c.rels, exists, nil)
+		got, ok := findUp(filepath.Join(root, c.dir), c.rels, exists, nil, nil)
 		if !ok || got != filepath.Join(root, c.want) {
 			t.Errorf("findUp(%s, %v) = %q, %v; want %s", c.dir, c.rels, got, ok, c.want)
 		}
 	}
-	if got, ok := findUp(filepath.Join(root, "a"), []string{"nosuch.json"}, exists, nil); ok {
+	if got, ok := findUp(filepath.Join(root, "a"), []string{"nosuch.json"}, exists, nil, nil); ok {
 		t.Errorf("findUp = %q, want 見つからない", got)
 	}
 	// a/x で止めると、a の b.json には届かない。止めたディレクトリそのものは調べる。
 	stopX := func(d string) bool { return d == filepath.Join(root, "a", "x") }
-	if got, ok := findUp(filepath.Join(root, "a/x/y"), []string{"c.json"}, exists, stopX); !ok || got != filepath.Join(root, "a/x/c.json") {
+	if got, ok := findUp(filepath.Join(root, "a/x/y"), []string{"c.json"}, exists, nil, stopX); !ok || got != filepath.Join(root, "a/x/c.json") {
 		t.Errorf("止めたディレクトリの c.json = %q, %v", got, ok)
 	}
-	if got, ok := findUp(filepath.Join(root, "a/x/y"), []string{"b.json"}, exists, stopX); !ok || got != filepath.Join(root, "a/x/b.json") {
+	if got, ok := findUp(filepath.Join(root, "a/x/y"), []string{"b.json"}, exists, nil, stopX); !ok || got != filepath.Join(root, "a/x/b.json") {
 		t.Errorf("止めたディレクトリの b.json = %q, %v", got, ok)
 	}
 	writeScript(t, root, "a/top.json", "")
-	if got, ok := findUp(filepath.Join(root, "a/x/y"), []string{"top.json"}, exists, stopX); ok {
+	if got, ok := findUp(filepath.Join(root, "a/x/y"), []string{"top.json"}, exists, nil, stopX); ok {
 		t.Errorf("止めたディレクトリの上の top.json = %q, want 見つからない", got)
 	}
-	if _, ok := findUp(filepath.Join(root, "a/x/y"), []string{"top.json"}, exists, nil); !ok {
+	if _, ok := findUp(filepath.Join(root, "a/x/y"), []string{"top.json"}, exists, nil, nil); !ok {
 		t.Error("止めなければ上の top.json に届く")
 	}
 }

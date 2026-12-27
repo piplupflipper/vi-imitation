@@ -298,6 +298,35 @@ func TestOverrideMatch(t *testing.T) {
 	}
 }
 
+// 整形ツールの設定ファイルは、他の利用者が書けるディレクトリ（/tmp のような 1777）にあっても読む。
+// 実行ファイルの探索（TestFindCommandWorldWritable）と違い、整形ツールが使う設定ファイルに合わせる。
+// 2026-12-27 に、同じ配置で biome 2.4.15 と ruff 0.15.16 が、上のディレクトリの設定の幅 3 で整形することを確かめた（#986）。
+//
+// req: FR-193
+func TestProjectIndentWorldWritable(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{
+		"shared/biome.json":  `{"formatter": {"indentStyle": "space", "indentWidth": 3}}`,
+		"shared/ruff.toml":   "indent-width = 3\n",
+		"shared/.prettierrc": `{"tabWidth": 3}`,
+		"shared/mine/a.txt":  "",
+	})
+	if err := os.Chmod(filepath.Join(root, "shared"), 0o777|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	c := indentCfg(t)
+	for _, tc := range []struct{ name, ft, source string }{
+		{"a.js", "javascript", "biome.json"},
+		{"a.py", "python", "ruff.toml"},
+		{"a.md", "markdown", ".prettierrc"},
+	} {
+		_, sources, err := c.projectIndent(filepath.Join(root, "shared/mine", tc.name), tc.ft)
+		if want := filepath.Join(root, "shared", tc.source); err != nil || len(sources) != 1 || sources[0] != want {
+			t.Errorf("%s: %q, %v; want %q", tc.name, sources, err, want)
+		}
+	}
+}
+
 // biome の重ね方: 重ねる設定（extends の先と近い設定）はトップと言語ごとに分けて後のものが勝ち、重ねた後で言語ごとの値がトップの値より
 // 強い。overrides は、そうして決めた値の上に、overrides ごとに言語ごとの値をトップより強くした値を順に重ねる（biomeLayer の doc）。
 // 期待値は、2026-11-22 に同じ設定で biome 2.4.15 の format --stdin-file-path=<絶対パス> が src/a.js を整形した結果である

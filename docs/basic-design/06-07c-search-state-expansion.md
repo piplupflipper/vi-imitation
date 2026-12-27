@@ -1068,12 +1068,13 @@ LSP の拡張機能は、根の探索に `findRoot` を使い、実行ファイ�
 整形ツールの拡張機能は、自分の `findCommand` で探す。
 `ext/project` へ移すと、次の表の差で利用者の結果が変わる。
 どちらに合わせるかは、移す issue で決める。
+他の利用者が書けるディレクトリに当たったら、その中の候補を見ずに止めることは、両方に共通する（#986）。
 
 | 点 | 整形ツールの `findCommand` | `ext/project` |
 |---|---|---|
 | Git の作業ツリーの外の `node_modules/.bin` | ファイルシステムの根までたどる | 探さない |
 | `.venv` の範囲 | `.venv/bin` を Git の根で止める | Git の根で止めず、`venv` も見る |
-| 他の利用者が書けるディレクトリ | 止めない | 止める |
+| Git の根より下にある、他の利用者が書けるディレクトリ | それより下の `node_modules/.bin` は使う | Git の根に届かないので、`node_modules/.bin` を探さない |
 | 種類 | 整形ツールを問わず、各ディレクトリで `node_modules/.bin` と `.venv/bin` の両方を見る | `Kind` で 1 つを選ぶ |
 | 壊れた `.git` のシンボリックリンク | `isGitRoot` が `os.Lstat` なので、Git の根とみなす | `os.Stat` なので、Git の外とみなす（nvim と同じ） |
 | 仮想環境の数え方 | `.venv/bin/<名前>` があれば使う | `bin/python` を実行できる `.venv`、`venv` だけ（nvim と同じ） |
@@ -1083,7 +1084,6 @@ LSP の拡張機能は、根の探索に `findRoot` を使い、実行ファイ�
 
 - Git の外のファイルで、祖先の `node_modules/.bin/biome` を使わなくなる
 - worktree に `.venv` が無いと、Git の根の外の `.venv` に届く
-- `/tmp` の `node_modules/.bin` を使わなくなる
 - pip で `.venv` に入れた taplo や clang-format は、`KindNode` か `KindPath` にすると見つからない
 - 壊れた `.git` の下の `node_modules/.bin/biome` を使わず、PATH へ進む
 - `bin/python` の無い `.venv/bin/ruff` は見つからない

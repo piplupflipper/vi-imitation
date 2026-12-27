@@ -25,14 +25,20 @@ const maxGist = 200
 
 // findUp は、dir から根へ向かって 1 つずつ上のディレクトリへたどり、各ディレクトリの下の rels の相対パスを列の順に match に渡して、
 // match が true を返した最初のパスを返す。見つからなければ ok が false である。
+// barred が nil でなければ、barred が true を返したディレクトリの中を調べずに、そこで止める（isWorldWritable）。
 // stop が nil でなければ、stop が true を返したディレクトリを調べた後で、それより上へはたどらない（isGitRoot で Git の根に止める）。
 // dir は無くてもよい（まだ無いディレクトリの新しいファイル）。無いディレクトリでは match が当たらないだけで、上へたどり続ける。
 //
 // 実行ファイルの探し方（findCommand）が使う。整形ツールの設定ファイル（biome.json、pyproject.toml など）を
-// ファイルのディレクトリから上へ探す処理（#339 の「この上に何が載るか」）も、rels に候補を優先の順に並べ、
-// match に中身の確かめ（pyproject.toml の [tool.ruff] の有無など）を渡して書ける。
-func findUp(dir string, rels []string, match func(path string) bool, stop func(dir string) bool) (path string, ok bool) {
+// ファイルのディレクトリから上へ探す処理（indent.go）も、rels に候補を優先の順に並べ、
+// match に中身の確かめ（pyproject.toml の [tool.ruff] の有無など）を渡して使う。
+// 設定ファイルを探す処理は、barred を渡さない。読むのはインデントの値だけで、見つけたファイルを起動しないためと、
+// 整形ツールが自分で探す設定ファイルと食い違わないようにするためである（#986）。
+func findUp(dir string, rels []string, match func(path string) bool, barred, stop func(dir string) bool) (path string, ok bool) {
 	for d := filepath.Clean(dir); ; {
+		if barred != nil && barred(d) {
+			return "", false
+		}
 		for _, r := range rels {
 			if p := filepath.Join(d, r); match(p) {
 				return p, true
@@ -50,6 +56,14 @@ func findUp(dir string, rels []string, match func(path string) bool, stop func(d
 func isGitRoot(dir string) bool {
 	_, err := os.Lstat(filepath.Join(dir, ".git"))
 	return err == nil
+}
+
+// isWorldWritable は、dir が、他の利用者が書けるディレクトリ（パーミッションの 0o002 が立つもの。/tmp など）かを返す。
+// シンボリックリンクは、リンクの先を見る。無いディレクトリと、調べられないディレクトリでは false である。
+// ext/project の探索が止まる条件と同じである。
+func isWorldWritable(dir string) bool {
+	fi, err := os.Stat(dir)
+	return err == nil && fi.IsDir() && fi.Mode().Perm()&0o002 != 0
 }
 
 // existingDir は、dir が在ればそのまま、無ければ在る一番近い上のディレクトリを返す。
@@ -82,7 +96,10 @@ var errNotFound = errors.New("not found")
 // command が絶対パスか ~/ で始まるパスなら、そのパスを使う。名前なら、次の順に探す。
 //
 //  1. ファイルのディレクトリ fileDir から上へ、各ディレクトリの下の localBinDirs（node_modules/.bin、.venv/bin）。
-//     Git の根（isGitRoot）より上へはたどらない。Git の作業ツリーの外のファイルでは、ファイルシステムの根までたどる
+//     Git の根（isGitRoot）より上へはたどらない。Git の作業ツリーの外のファイルでは、ファイルシステムの根までたどる。
+//     どちらでも、他の利用者が書けるディレクトリ（isWorldWritable）に当たったら、その中を探さずに止め、2 へ進む。
+//     他の利用者がそこに置いた実行ファイルを、自分の権限で起動しないためである（#986。ext/project と同じ守り）。
+//     /tmp/proj/.venv のように、その下の、そうでないディレクトリの中のものは使う
 //  2. 環境変数 VIRTUAL_ENV（有効にした Python の仮想環境。絶対パスのときだけ）の bin
 //  3. PATH
 //
@@ -111,7 +128,7 @@ func findCommand(command, fileDir string, localBinDirs []string) (string, error)
 		for i, d := range localBinDirs {
 			rels[i] = filepath.Join(d, command)
 		}
-		if p, ok := findUp(fileDir, rels, isExecutable, isGitRoot); ok {
+		if p, ok := findUp(fileDir, rels, isExecutable, isWorldWritable, isGitRoot); ok {
 			return p, nil
 		}
 	}
