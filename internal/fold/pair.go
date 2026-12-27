@@ -306,6 +306,9 @@ func (p *Pair) chain(side, line int) []int {
 
 // step は、Table の step の、見比べの間の動きである。
 //
+// chain には、終わりを上のほうにしたために line を隠していない、閉じた範囲（shownTail）も入る。1 段だけ閉じるときは、この範囲を
+// 読み飛ばして（closeInner）、残った末尾の中の for などを閉じる。line を隠しているか line に残る行がある閉じた範囲では、その 1 つ外を閉じる。
+//
 // req: FR-507
 func (p *Pair) step(side, line int, opening, recurse bool) (changed bool) {
 	chain := p.chain(side, line)
@@ -321,30 +324,65 @@ func (p *Pair) step(side, line int, opening, recurse bool) (changed bool) {
 		}
 		return true
 	}
-	last := -1
+	if !recurse {
+		return p.closeInner(side, line, chain) >= 0
+	}
 	for _, i := range chain {
-		switch closed := p.joints[i].closed(); {
-		case recurse && !closed:
+		if !p.joints[i].closed() {
 			p.close(i)
 			changed = true
-		case !recurse && closed:
-			if last >= 0 {
-				p.close(last)
-			}
-			return last >= 0
-		default:
-			last = i
 		}
-	}
-	if !recurse && last >= 0 {
-		p.close(last)
-		return true
 	}
 	return changed
 }
 
-// shownTail は、side の側の行 line が、閉じた範囲の、隠さずに残した末尾（終わりを上のほうにしたときの、下で終わる側の行）にあるかを返す。
-// そこの za は、範囲を開く。
+// closeInner は、chain の中の、行 line に見えている最も内側の開いた範囲を閉じ、その添字を返す。無ければ -1 を返す。
+func (p *Pair) closeInner(side, line int, chain []int) int {
+	row, last := p.maps[side].Row(line), -1
+	for _, i := range chain {
+		j := &p.joints[i]
+		if !j.closed() {
+			last = i
+		} else if j.covers(row) {
+			break
+		}
+	}
+	if last >= 0 {
+		p.close(last)
+	}
+	return last
+}
+
+// closeRange は、Table の Range の、行 first から last までを 1 段だけ閉じるとき（選択の zc）の、見比べの間の動きである。
+//
+// 閉じた範囲の行は、隠さずに残した末尾も含めて数え終えたものとし、その側の範囲の最後の行の次から続ける。残った末尾を続けて数えると、
+// 1 回の zc で中の for なども閉じ、for が範囲の終わりをまたいでいれば、閉じたばかりの範囲を開くためである。
+//
+// req: FR-507
+func (p *Pair) closeRange(side, first, last int) (found bool) {
+	if !p.valid {
+		return false
+	}
+	changed := false
+	for line := first; line <= last; {
+		chain := p.chain(side, line)
+		i := p.closeInner(side, line, chain)
+		next := p.closedEnd(side, line)
+		if i >= 0 {
+			changed = true
+			next = max(next, p.joints[i].items[side].End-1)
+		}
+		found = found || len(chain) > 0
+		line = next + 1
+	}
+	if changed {
+		p.refresh()
+	}
+	return found
+}
+
+// shownTail は、side の側の行 line が、閉じた範囲の、隠さずに残した末尾（終わりを上のほうにしたときの、下で終わる側の行）にあり、
+// 末尾の中の開いた範囲には入っていないかを返す。そこの za は、閉じた範囲を開く。末尾の中の開いた範囲の行の za は、その範囲を閉じる。
 //
 // req: FR-507
 func (p *Pair) shownTail(side, line int) bool {

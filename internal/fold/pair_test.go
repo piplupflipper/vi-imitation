@@ -209,6 +209,55 @@ func TestPairToggle(t *testing.T) {
 	}
 }
 
+// 片側に残した末尾の中でも、内側の範囲を za と zc で開閉できる。内側に範囲が無い行の za は、閉じた関数を開く。
+// 選択の zc は、閉じた関数の残った末尾を数え終えたものとし、中の範囲を続けて閉じない。
+//
+// B の関数は 0 行目から 7 行目までで、A の関数は 2 行目で終わり、3 行目が次の行なので、B の 3 行目から後ろが残る。中の for は、inside では残った
+// 末尾の中に、crossing では関数の終わりをまたいで置く。
+//
+// req: FR-507
+func TestPairShownTail(t *testing.T) {
+	const a, b = "=xxxxxx=", "=yyyyyy="
+	sa, inside, crossing := []Span{{0, 3}}, []Span{{0, 8}, {4, 7}}, []Span{{0, 8}, {2, 6}}
+	type op struct {
+		key           string
+		line, to, cnt int
+	}
+	for _, tc := range []struct {
+		name string
+		sb   []Span
+		ops  []op
+		want string // B の見え方
+	}{
+		{"関数だけを閉じる", inside, []op{{"zc", 0, -1, 1}}, "#--....."},
+		{"末尾の中の for を za で閉じる", inside, []op{{"zc", 0, -1, 1}, {"za", 5, -1, 1}}, "#--.#--."},
+		{"続けて za で開く", inside, []op{{"zc", 0, -1, 1}, {"za", 5, -1, 1}, {"za", 4, -1, 1}}, "#--....."},
+		{"もう一度 za で閉じる", inside, []op{{"zc", 0, -1, 1}, {"za", 5, -1, 1}, {"za", 4, -1, 1}, {"za", 4, -1, 1}}, "#--.#--."},
+		{"末尾の中の for を zc で閉じる", inside, []op{{"zc", 0, -1, 1}, {"zc", 6, -1, 1}}, "#--.#--."},
+		{"zM の後に開いた for を閉じる", inside, []op{{"zM", 0, -1, 1}, {"za", 4, -1, 1}, {"za", 4, -1, 1}}, "#--.#--."},
+		{"for の外の行の za は関数を開く", inside, []op{{"zc", 0, -1, 1}, {"za", 7, -1, 1}}, "........"},
+		{"for の外の行の zc は何も変えない", inside, []op{{"zc", 0, -1, 1}, {"zc", 7, -1, 1}}, "#--....."},
+		{"選択の zc は関数だけを閉じる", inside, []op{{"zc", 0, 7, 1}}, "#--....."},
+		{"末尾だけの選択の zc も、1 つの範囲だけを閉じる", inside, []op{{"zc", 3, 7, 1}}, "#--....."},
+		{"またぐ for を za で閉じると、関数を開く", crossing, []op{{"zc", 0, -1, 1}, {"za", 4, -1, 1}}, "..#---.."},
+		{"またぐ for を zc で閉じると、関数を開く", crossing, []op{{"zc", 0, -1, 1}, {"zc", 4, -1, 1}}, "..#---.."},
+		{"またぐ for があっても、選択の zc は関数だけを閉じる", crossing, []op{{"zc", 0, 7, 1}}, "#--....."},
+		{"またぐ for までの選択の zc も、関数だけを閉じる", crossing, []op{{"zc", 0, 5, 1}}, "#--....."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPairTest(t, a, b, sa, tc.sb)
+			for _, o := range tc.ops {
+				if !runKey(p.Table(1), o.key, o.line, o.to, o.cnt) {
+					t.Errorf("%+v: 範囲が無い", o)
+				}
+			}
+			if got := mask(p.Table(1), 8); got != tc.want {
+				t.Errorf("got %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 // 違いの無い 2 つのテキストでは、どちらの側で開閉しても、見比べていないときの表と同じになる。範囲が片側だけにあっても、その側で開閉すれば
 // 同じである。
 //
@@ -259,14 +308,17 @@ func TestPairMatchesTable(t *testing.T) {
 // 無作為な対応、範囲、開閉で、次を確かめる。
 //
 //   - 閉じた範囲どうしは、入れ子になるか重ならない。閉じた範囲の全体が、画面に 1 行で出す範囲（Groups）のどれか 1 つに入る
-//   - 打った行を閉じるキーの後、その側の範囲があれば、打った行は閉じた範囲に入る。開くキー（zO）と Reveal の後は、入らない
+//   - 見えている行の zc と za は、その側の、行を含む最も内側の範囲が開いていれば、それを閉じる。外側に、行を隠していない閉じた範囲が
+//     あっても同じである。最も内側の範囲が閉じていれば（隠さずに残した末尾）、za は、行を含む閉じた範囲を開く
+//   - zc の後、行を含む範囲があれば、行は閉じた範囲に入るか、行を隠していない閉じた範囲の末尾にある。Reveal の後は、閉じた範囲に入らない
 //   - Show の後、行は残る行か、閉じていない行である
 //   - 残る行と隠した行は、Groups の画面の行に出る行と同じである
 //
 // req: FR-507
 func TestPairInvariants(t *testing.T) {
 	rng := rand.New(rand.NewPCG(996, 3)) //nolint:gosec // テストの入力を作るだけで、暗号には使わない
-	crossed := 0
+	// crossed は、交わる範囲の組の数、inTail は、残した末尾の中の開いた範囲を閉じるキーの数である。
+	crossed, inTail := 0, 0
 	for range 1500 {
 		var a, b strings.Builder
 		for range 4 + rng.IntN(20) {
@@ -285,6 +337,11 @@ func TestPairInvariants(t *testing.T) {
 		if n[0] == 0 || n[1] == 0 {
 			continue
 		}
+		if rng.IntN(2) == 0 && n[1] > 4 {
+			// 同じ行から始まり、A では早く終わる範囲。B では、末尾が残り、その中に範囲があることが多い。
+			spans[0] = append([]Span{{0, 2 + rng.IntN(2)}}, spans[0]...)
+			spans[1] = append([]Span{{0, n[1]}, {2 + rng.IntN(n[1]-3), n[1] - rng.IntN(2)}}, spans[1]...)
+		}
 		p := newPairTest(t, a.String(), b.String(), spans[0], spans[1])
 		for i, j := range p.joints {
 			for _, k := range p.joints[i+1:] {
@@ -298,6 +355,17 @@ func TestPairInvariants(t *testing.T) {
 			side := rng.IntN(2)
 			tb, line := p.Table(side), rng.IntN(n[side])
 			op := []string{"zc", "zC", "zo", "zO", "za", "zM", "zR", "Reveal", "Show"}[rng.IntN(9)]
+			// own は、見えている行 line を含むその側の範囲を、外側から並べたものである。
+			var own []*item
+			if _, closed := tb.ClosedAt(line); !closed {
+				for _, it := range tb.items {
+					if it.Start <= line && line < it.End {
+						own = append(own, it)
+					}
+				}
+			}
+			closes := len(own) > 0 && !own[len(own)-1].closed
+			opened := slices.IndexFunc(own, func(it *item) bool { return it.closed }) // 行を隠していない閉じた範囲
 			found := true
 			switch op {
 			case "Reveal":
@@ -313,10 +381,17 @@ func TestPairInvariants(t *testing.T) {
 				t.Fatalf("%s\n%s\n%v: %v: %s", a.String(), b.String(), spans, done, fmt.Sprintf(format, args...))
 			}
 			_, closed := tb.ClosedAt(line)
-			own := slices.ContainsFunc(tb.items, func(it *item) bool { return it.Start <= line && line < it.End && it.closed })
+			tail := slices.ContainsFunc(tb.items, func(it *item) bool { return it.Start <= line && line < it.End && it.closed })
+			if closes && opened >= 0 && (op == "zc" || op == "za") {
+				inTail++
+			}
 			switch {
-			case found && (op == "zc" || op == "zC") && !closed && !own:
+			case found && (op == "zc" || op == "zC") && !closed && !tail:
 				fail("閉じていない")
+			case closes && (op == "zc" || op == "za") && !own[len(own)-1].closed:
+				fail("見えている最も内側の範囲を閉じていない")
+			case !closes && opened >= 0 && op == "za" && own[opened].closed:
+				fail("残した末尾の za で開いていない")
 			case op == "Reveal" && closed:
 				fail("開いていない")
 			case op == "Show" && tb.Head(line) != line:
@@ -354,8 +429,8 @@ func TestPairInvariants(t *testing.T) {
 			}
 		}
 	}
-	if crossed == 0 {
-		t.Error("交わる範囲を試していない")
+	if crossed == 0 || inTail < 20 {
+		t.Errorf("試した数が少ない: 交わる範囲 %d、残した末尾の中の範囲 %d", crossed, inTail)
 	}
 }
 

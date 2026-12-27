@@ -303,7 +303,7 @@ func (r *diffFoldRun) checkScreens(want [2][]shownEntry) string {
 // step は、無作為な側で無作為な操作を 1 つ行い、その説明を返す。
 func (r *diffFoldRun) step() string {
 	keys := []string{
-		"za", "za", "zc", "zc", "zo", "zC", "zO", "zM", "zR", "2zc", "3zo", "Vjzc", "Vjjzo", "Vjza<Esc>",
+		"za", "za", "zc", "zc", "zo", "zC", "zO", "zM", "zR", "2zc", "3zo", "Vjzc", "V6jzc", "VGzc", "Vjjzo", "Vjza<Esc>",
 		"j", "k", "3j", "4k", "G", "gg", "<C-d>", "<C-u>", "<C-f>", "<C-b>", "<C-e>", "<C-y>", "zt", "zb", "zz",
 		"]c", "[c", "3]c", "do", "dp", "do", "dp", "/w1<CR>", "?w2<CR>", "n",
 		"x", "dd", "2dd", "u", "u", "<C-r>", "onew<Esc>", "Onew {<CR>  y<CR>}<Esc>", "yyp", "J", "Vjd", ">>", "ddzc", "jddkzc", "ix<Esc>zM",

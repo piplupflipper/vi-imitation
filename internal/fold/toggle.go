@@ -84,11 +84,14 @@ func (t *Table) recurse(line int, opening bool) (found bool) {
 }
 
 // Range は、行 first から last まで（両端を含む）の範囲を、開く（opening が true）か閉じる（ビジュアルモードの zo、zc、zO、zC）。
-// recurse でなければ、行ごとに 1 段だけ変え、変えた範囲の行は 1 回だけ数える。
+// recurse でなければ、行ごとに 1 段だけ変え、変えた範囲の行は 1 回だけ数える。見比べの間に 1 段だけ閉じる動きは、Pair の closeRange にある。
 //
 // req: FR-467
 func (t *Table) Range(first, last int, opening, recurse bool) (found bool) {
 	t.ready()
+	if t != nil && t.pair != nil && !opening && !recurse {
+		return t.pair.closeRange(t.side, first, last)
+	}
 	changed := false
 	for line := first; line <= last; {
 		next := line
