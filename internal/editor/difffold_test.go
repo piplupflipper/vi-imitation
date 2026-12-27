@@ -135,6 +135,23 @@ func TestDiffFoldKeys(t *testing.T) {
 			a: strings.Replace(diffFoldA, "func Load", "unc Load", 1),
 		},
 		{name: "u は、戻した行を見せる", keys: []string{"A:4Gzcddu"}, maskA: openA, maskB: openB, line: [2]int{2, 2}},
+		// ここからは、上のキーを、もう片側で打つ。
+		{name: "B の zc を、A の zo で開く", keys: []string{"B:4Gzc", "A:zo"}, maskA: openA, maskB: openB, line: [2]int{2, 2}},
+		{name: "A の zC を、B の zO で開く", keys: []string{"A:4GzC", "B:zO"}, maskA: openA, maskB: openB, line: [2]int{2, 2}},
+		{name: "B の zM を、A の zR で開く", keys: []string{"B:zM", "A:zR"}, maskA: openA, maskB: openB},
+		{name: "B の [c", keys: []string{"B:zMG3[c"}, maskA: restA, maskB: restB, line: [2]int{4, 4}},
+		{name: "A の検索", keys: []string{"A:zM/two<CR>"}, maskA: restA, maskB: restB, line: [2]int{4, 4}},
+		{
+			name: "A の閉じた行の dd", keys: []string{"A:4Gzcdd"},
+			maskA: "..............", maskB: loadB, line: [2]int{2, 2},
+			a: strings.Replace(diffFoldA, "func Load() {\n  one\n  two\n}\n", "", 1),
+		},
+		{
+			name: "B の閉じた行の x", keys: []string{"B:3Gzcx"},
+			maskA: openA, maskB: openB, line: [2]int{2, 2},
+			b: strings.Replace(diffFoldB, "func Load", "unc Load", 1),
+		},
+		{name: "B の u", keys: []string{"B:4Gzcddu"}, maskA: openA, maskB: openB, line: [2]int{2, 2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, p := diffFoldPair(t, diffFoldA, diffFoldB)
