@@ -576,12 +576,12 @@ func (p *pane) selectItem(item string) {
 	}
 }
 
-// threadName は、読んだスレッドの名前を返す。無ければ ID である。
+// threadName は、読んだスレッドの名前を、メッセージの行に出す形（noticeThreadName）で返す。無ければ ID である。
 func (p *pane) threadName(s *session, tid int) string {
 	if tc := p.threads.cache[s]; tc != nil {
 		for _, t := range tc.threads {
 			if t.ID == tid {
-				return oneLine(t.Name)
+				return noticeThreadName(t)
 			}
 		}
 	}

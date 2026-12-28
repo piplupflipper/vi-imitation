@@ -140,7 +140,9 @@ func newHost(t *testing.T, settings string) *host {
 		// デバッグアダプターの標準エラー出力などのログは、-v のときだけ出す。
 		d.logger.SetOutput(io.Discard)
 	}
-	d.timeouts = timeouts{initialize: testTimeout, launch: testTimeout, stop: 2 * time.Second, hurry: testHurry, request: testTimeout}
+	d.timeouts = timeouts{
+		initialize: testTimeout, launch: testTimeout, stop: 2 * time.Second, hurry: testHurry, request: testTimeout, name: testTimeout,
+	}
 	h := newHostState(t)
 	h.d = d
 	// デバッグ対象の出力は、セッションの写しに足したものを受け取る。

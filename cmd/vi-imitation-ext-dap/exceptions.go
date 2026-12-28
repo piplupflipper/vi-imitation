@@ -224,8 +224,8 @@ func adapterMessage(err error) string {
 // _show_exception_info と同じ中身。nvim-dap はこれを診断にして止まった行に出す）。対応しなければ request を送らず、
 // stopped の event の text か description を出す。止まった位置を出し終えた後（showStopped）に呼ぶ。
 //
-// 利用者が選んだスレッドがこの停止で替わったことは、すぐ前の停止の知らせに添えてあるが、この知らせが上書きするので、ここでも先頭に
-// 添える（後ろに置くと、メッセージの行の幅で切れる）。
+// 送り先のスレッドがこの停止で替わったことは、すぐ前の停止の知らせに添えてあるが、この知らせが上書きするので、ここでも例外の中身の
+// 後ろに添える（st.switched）。
 //
 // req: FR-309, FR-512
 func (s *session) showException(ctx context.Context, st *stopInfo, body *stoppedEvent) {
@@ -261,13 +261,13 @@ func (s *session) showException(ctx context.Context, st *stopInfo, body *stopped
 	if summary == "" {
 		summary = "例外の中身は分からない"
 	}
+	switched := ""
 	s.d.mu.Lock()
-	notice := s.replacedTextLocked(st)
-	s.d.mu.Unlock()
-	if notice != "" {
-		notice += "。"
+	if s.d.cur == s && s.thread == st.thread {
+		switched = st.switched
 	}
-	s.d.showError("例外で止まった（" + notice + oneLine(summary) + "）")
+	s.d.mu.Unlock()
+	s.d.showError("例外で止まった（" + oneLine(summary) + "）" + switched)
 	text := "例外で止まった（" + s.label() + "）: " + summary + "\n"
 	for _, l := range detail {
 		text += l + "\n"

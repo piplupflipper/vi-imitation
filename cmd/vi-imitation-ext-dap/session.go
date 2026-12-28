@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/ext/expand"
 	"github.com/piplupflipper/vi-imitation/ext/server"
 )
@@ -156,8 +157,8 @@ type session struct {
 	// vscode-js-debug はスレッドの ID に 0 を使うので、0 を未知の印にしない（2026-11-25 に確かめた）。
 	thread    int
 	hasThread bool
-	// picked は、利用者がスレッドの区画の s で選んだスレッドである（FR-512）。停止で別のスレッドを選んだら nil に戻す。
-	// nil なら、thread は利用者が選んだものではない。
+	// picked は、利用者がスレッドの区画の s で選んだスレッドである（FR-512）。停止で別のスレッドに替わったことを知らせたら nil に戻す
+	// （noticeSwitchedStop）。知らせるまで残すので、停止を表示する前に続行しても、次の停止で知らせる。
 	picked *threadPick
 	// reselected は、最後に止まった後に、利用者がこのセッションのスレッドかフレームか、このセッションを選び直したことを表す（debugger.choose）。
 	reselected bool
@@ -781,43 +782,39 @@ func (s *session) firstThread(ctx context.Context) (int, error) {
 	return res.Threads[0].ID, nil
 }
 
-// threadNameWait は、停止の知らせに添えるスレッドの名前を待つ時間の上限である。待つ間は、停止の知らせとカーソルの移動が遅れる。
-const threadNameWait = time.Second
-
-// threadName は、スレッド tid の今の名前を threads で読む。threadNameWait までに読めないか、tid が無ければ ID を返す。
+// threadName は、スレッド tid の今の名前を threads で読む。timeouts.name までに読めないか、tid が無ければ ID を返す。
 // ペインが前の停止で読んだ名前を使わないのは、dlv の名前が、そのとき実行していた関数の名前を含むからである。
 func (s *session) threadName(ctx context.Context, tid int) string {
 	if c := s.getConn(); c != nil {
-		wait, cancel := context.WithTimeout(ctx, threadNameWait)
+		wait, cancel := context.WithTimeout(ctx, s.d.timeouts.name)
 		defer cancel()
 		var res threadsResponse
 		if err := c.call(wait, "threads", nil, &res); err != nil {
 			s.d.logf("threads: %v", err)
 		}
 		for _, t := range res.Threads {
-			if t.ID == tid && t.Name != "" {
-				return oneLine(t.Name)
+			if t.ID == tid {
+				return noticeThreadName(t)
 			}
 		}
 	}
 	return strconv.Itoa(tid)
 }
 
+// noticeThreadName は、スレッド t の名前を、メッセージの行に出す 1 行の文字列にする。改行と制御文字は空白にする。
+// 名前が空か空白だけなら、ID を返す。
+func noticeThreadName(t thread) string {
+	name := strings.TrimSpace(ext.StatusLineText(oneLine(t.Name)))
+	if name == "" {
+		return strconv.Itoa(t.ID)
+	}
+	return name
+}
+
 // threadPick は、利用者がスレッドの区画の s で選んだスレッドの ID と、選んだときの名前である。
 type threadPick struct {
 	id   int
 	name string
-}
-
-// replacePickLocked は、停止でスレッド tid を選んだときに呼び、利用者が選んだスレッドが tid と違えば、その記録を消して返す。
-// 利用者が選んでいないか、選んだスレッドが tid なら nil を返し、記録を変えない。debugger.mu を持って呼ぶ。
-func (s *session) replacePickLocked(tid int) *threadPick {
-	p := s.picked
-	if p == nil || p.id == tid {
-		return nil
-	}
-	s.picked = nil
-	return p
 }
 
 // resume は、command（continue、next、stepIn、stepOut）を、選んでいるスレッドへ送る。送る前に世代を進める（FR-287）。
@@ -1481,10 +1478,39 @@ func (s *session) stopped(body *stoppedEvent) {
 			return
 		}
 	}
+	if st.unnoticed {
+		s.noticeSwitchedStop(ctx, st)
+	}
 	if body.Reason == "exception" && st.hasThread {
 		// 例外の中身は、止まった位置を出し終えた後に読む（止まった位置の stackTrace を先に送る取り決め。PR #423）。
 		s.showException(ctx, st, body)
 	}
+}
+
+// noticeSwitchedStop は、止まったスレッドの名前を読み、停止 st の知らせに、送り先のスレッドが替わったことを添えて出す。
+// 実行位置の印とカーソルの移動を済ませた後に呼ぶ（名前の応答で、印とカーソルを待たせない）。
+//
+// 名前を待つ間に s が動き出したか終わったら、何も出さない。s.picked は残るので、次の停止で知らせる。
+// 待つ間に利用者が選び直したら、停止の知らせは出し、替わったことは、今も替わっているときだけ添える。
+//
+// req: FR-512
+func (s *session) noticeSwitchedStop(ctx context.Context, st *stopInfo) {
+	name := s.threadName(ctx, st.thread)
+	d := s.d
+	d.mu.Lock()
+	if !s.halted || s.ending.Load() || !slices.Contains(d.sessions, s) {
+		d.mu.Unlock()
+		d.logf("session %d: the debuggee resumed or the session ended before the stop was reported; dropped", s.id)
+		return
+	}
+	st.gen = s.gen.Load()
+	if d.switchedLocked(s, st) {
+		st.switched = "。送り先: " + s.picked.name + "→" + name
+		s.picked = nil
+	}
+	text := d.stoppedTextLocked(s, st)
+	d.mu.Unlock()
+	d.showInfo(text)
 }
 
 // showStop は、停止 st の位置を stackTrace で読んで表示する。表示する前に s の世代が st.gen から進んだら、何も表示せずに
@@ -1503,10 +1529,6 @@ func (s *session) showStop(ctx context.Context, st *stopInfo) bool {
 	}
 	if err != nil {
 		s.d.logf("stackTrace: %v", err)
-	}
-	if st.replaced != nil && st.name == "" {
-		// 名前は、止まった位置の stackTrace の後に読む（上と同じ取り決め）。
-		st.name = s.threadName(ctx, st.thread)
 	}
 	if err != nil || len(res.StackFrames) == 0 || res.StackFrames[0].Source == nil || res.StackFrames[0].Source.Path == "" {
 		return s.d.stoppedWithoutSource(s, st)

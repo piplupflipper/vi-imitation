@@ -159,12 +159,25 @@ type fakeOptions struct {
 	FailLaunchEvent string `json:"failLaunchEvent"`
 	// HoldStackTrace は、止まったスレッドの最初の stackTrace に、request の releaseStackTrace（DAP に無い、テスト用の名前）を受けるまで
 	// 応答しない。応答を待つ間に選び直した場面を、時間の見積もりなしで作る。保留した応答は、後から送る stackTrace の応答と
-	// 見分けられるよう、止まった位置の次の行を返す（#1038）。
+	// 見分けられるよう、止まった位置の次の行を返す（#1038）。request の holdStackTrace は、次の stackTrace から同じ保留を始める。
 	HoldStackTrace bool `json:"holdStackTrace"`
 	// PauseReason は、pause で止まったときの stopped の reason である。空なら pause。
 	PauseReason string `json:"pauseReason"`
 	// PauseThreads は、pause で止まったときの stopped の threadId を、受けた順に並べたものである。尽きたら threadID の値にする。
 	PauseThreads []int `json:"pauseThreads"`
+	// AnyThread は、続行とステップ実行を、どのスレッドへ送られても受ける（TwoThreads の 2 つ目へのステップ実行）。止まるのは threadID の
+	// スレッドである。
+	AnyThread bool `json:"anyThread"`
+	// ThreadNames は、threads が返すスレッドの名前（ID から）である。無ければ main と worker。
+	ThreadNames map[int]string `json:"threadNames"`
+}
+
+// threadsArgs は、request の setThreads（DAP に無い、テスト用の名前）の引数である。これより後の threads の応答を変える。
+type threadsArgs struct {
+	// Mode は、hold なら次の setThreads まで応答せず、fail なら失敗を返す。空なら名前を返す。
+	Mode string `json:"mode"`
+	// Names があれば、ThreadNames に置き換える。
+	Names map[int]string `json:"names"`
 }
 
 type message struct {
@@ -204,6 +217,9 @@ type adapter struct {
 	// どちらも request を処理する goroutine だけが触る。
 	held     *message
 	holdDone bool
+	// threadsMode は、setThreads の mode で、heldThreads は、hold の間に受けた threads である。同じ goroutine だけが触る。
+	threadsMode string
+	heldThreads []*message
 	// varDelayed は、VariablesDelayMs で variables を遅らせ終えたことを表す。stateMu で守る。
 	varDelayed bool
 	// evalDelayed は、EvaluateDelayMs で evaluate を遅らせ終えたことを表す。stateMu で守る。
@@ -642,12 +658,43 @@ func (a *adapter) handle(m *message) {
 			a.respond(m, map[string]any{"threads": []map[string]any{}})
 			return
 		}
+		switch a.threadsMode {
+		case "hold":
+			a.heldThreads = append(a.heldThreads, m)
+			return
+		case "fail":
+			a.respondError(m, "threads failed")
+			return
+		}
 		a.output("console", "threads\n")
-		threads := []map[string]any{{"id": a.threadID(), "name": "main"}}
+		name := func(id int, def string) string {
+			if n, ok := a.opts.ThreadNames[id]; ok {
+				return n
+			}
+			return def
+		}
+		threads := []map[string]any{{"id": a.threadID(), "name": name(a.threadID(), "main")}}
 		if a.opts.TwoThreads {
-			threads = append(threads, map[string]any{"id": 2, "name": "worker"})
+			threads = append(threads, map[string]any{"id": 2, "name": name(2, "worker")})
 		}
 		a.respond(m, map[string]any{"threads": threads})
+	case "setThreads":
+		var targs threadsArgs
+		_ = json.Unmarshal(m.Arguments, &targs)
+		a.threadsMode = targs.Mode
+		if targs.Names != nil {
+			a.opts.ThreadNames = targs.Names
+		}
+		held := a.heldThreads
+		a.heldThreads = nil
+		for _, x := range held {
+			a.handle(x)
+		}
+		a.respond(m, nil)
+	case "holdStackTrace":
+		// 次の stackTrace（止まったスレッドのもの）から、HoldStackTrace と同じく保留する。
+		a.opts.HoldStackTrace, a.holdDone = true, false
+		a.respond(m, nil)
 	case "stackTrace":
 		var targs struct {
 			ThreadID int `json:"threadId"`
@@ -856,7 +903,7 @@ func (a *adapter) handle(m *message) {
 			ThreadID int `json:"threadId"`
 		}
 		_ = json.Unmarshal(m.Arguments, &targs)
-		if targs.ThreadID != a.threadID() {
+		if targs.ThreadID != a.threadID() && !a.opts.AnyThread {
 			a.respondError(m, fmt.Sprintf("unknown thread %d", targs.ThreadID))
 			return
 		}

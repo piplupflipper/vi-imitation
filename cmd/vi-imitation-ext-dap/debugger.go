@@ -50,6 +50,9 @@ type timeouts struct {
 	hurry time.Duration
 	// request は、その他の request（本体への editor/open、DAP の stackTrace など）の応答を待つ時間である。
 	request time.Duration
+	// name は、停止の知らせに添えるスレッドの名前（session.threadName の threads）を待つ時間である。待つ間は、停止の知らせだけが遅れる
+	// （実行位置の印とカーソルの移動は、待つ前に済ませる）。
+	name time.Duration
 }
 
 // shutdownTimeout は、拡張機能が終わるときに、デバッグアダプターとデバッグ対象を正しい手順（terminate と disconnect）で
@@ -63,7 +66,10 @@ const (
 )
 
 func defaultTimeouts() timeouts {
-	return timeouts{initialize: 10 * time.Second, launch: 120 * time.Second, stop: 5 * time.Second, hurry: time.Second, request: 10 * time.Second}
+	return timeouts{
+		initialize: 10 * time.Second, launch: 120 * time.Second, stop: 5 * time.Second, hurry: time.Second, request: 10 * time.Second,
+		name: time.Second,
+	}
 }
 
 // bpState は、ブレークポイントがデバッグアダプターに検証されたかどうかである。
@@ -676,10 +682,13 @@ type stopInfo struct {
 	hasThread bool
 	// reason は、stopped の reason である。
 	reason string
-	// replaced は、この停止で別のスレッドに替わった、利用者が選んでいたスレッドである。替わっていなければ nil。
-	// name は、replaced があるときの、止まったスレッドの名前である。
-	replaced *threadPick
-	name     string
+	// pos は、停止の知らせに出す位置（": " で始まる）である。ソースの位置が分からなければ空。
+	pos string
+	// unnoticed は、停止を表示したが、知らせをまだ出していないことを表す（送り先のスレッドが替わったので、noticeSwitchedStop が、
+	// スレッドの名前を読んでから出す）。
+	unnoticed bool
+	// switched は、送り先のスレッドが替わったことの文（"。" で始まる）である。知らせに添えなければ空。
+	switched string
 }
 
 // markStopped は、s が reason で止まった（stopped の event）ことを記録する。止まったスレッド tid（nil は未知）を選び、
@@ -700,7 +709,6 @@ func (d *debugger) markStopped(s *session, tid *int, reason string) *stopInfo {
 	s.thread, s.hasThread, s.frame, s.hasFrame = 0, tid != nil, 0, false
 	if tid != nil {
 		s.thread, st.thread = *tid, *tid
-		st.replaced = s.replacePickLocked(*tid)
 	}
 	s.stoppedThread, s.hasStoppedThread = s.thread, s.hasThread
 	// ペインの区画の作り直しの印は、ここでは付けない。付けると、ペインの読み込み（threads、stackTrace、scopes、variables）が、
@@ -734,10 +742,6 @@ func (d *debugger) resolveStopThread(s *session, st *stopInfo, tid int, known bo
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if !known {
-		if !s.hasThread {
-			// 止まる前に選んだスレッドは、もう選んでいない。替わった先が分からないので、知らせない。
-			s.picked = nil
-		}
 		return
 	}
 	st.thread, st.hasThread = tid, true
@@ -747,11 +751,19 @@ func (d *debugger) resolveStopThread(s *session, st *stopInfo, tid int, known bo
 	s.stoppedThread, s.hasStoppedThread = tid, true
 	if !s.hasThread {
 		s.thread, s.hasThread = tid, true
-		st.replaced = s.replacePickLocked(tid)
 	}
 }
 
-// renewStop は、表示する前に s の世代が進んだ停止 st を、今の世代で表示し直せるようにする。s が動き出したか終わっていれば、
+// switchedLocked は、停止 st で、続行とステップ実行の送り先が、利用者が選んだスレッド（s.picked）から止まったスレッドに
+// 替わったままかを返す。s が今のセッションでなければ、送り先は今のセッションのスレッドなので、false を返す。mu を持って呼ぶ。
+//
+// req: FR-512
+func (d *debugger) switchedLocked(s *session, st *stopInfo) bool {
+	return d.cur == s && s.picked != nil && s.picked.id != st.thread &&
+		st.hasThread && s.hasThread && s.thread == st.thread
+}
+
+// renewStop は、表示する前に s の世代が進んだ停止 st を、今の世代で表示し直せるようにする。s が動き出したか終わりかけていれば、
 // 何もせずに false を返す。stopped の event は順に処理するので、表示する前に s が別の停止に替わることは無い。
 //
 // 利用者が選び直していたら、カーソルを移さないことにする。移すと、利用者が選んだフレームのソースの表示を置き換えるからである。
@@ -761,7 +773,7 @@ func (d *debugger) resolveStopThread(s *session, st *stopInfo, tid int, known bo
 func (d *debugger) renewStop(s *session, st *stopInfo) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if !s.halted || !slices.Contains(d.sessions, s) {
+	if !s.halted || s.ending.Load() || !slices.Contains(d.sessions, s) {
 		return false
 	}
 	st.gen = s.gen.Load()
@@ -1949,7 +1961,10 @@ func (d *debugger) mergeBreakpointsLocked(path string) {
 // ここまでに世代が st.gen から進んでいれば（続けた、選び直した）、何も表示せずに false を返す（FR-287）。
 // 再生中の操作は、待っているセッション（とその子孫）の停止でだけ応答する（waitStopLocked）。
 // st.focus が false（今のセッションにしなかった、選び直した。markStopped と renewStop）で、再生中の操作も待っていなければ、
-// 印とメッセージだけにし、カーソルを移さない。
+// 印とメッセージだけにし、カーソルを移さない。止まった後に利用者がほかのセッションを選んだとき（d.cur が s でない）も、移さない。
+//
+// 送り先のスレッドが替わったことを添える停止では、メッセージを出さずに st.unnoticed を立てる。呼び出し元が、この後に
+// noticeSwitchedStop で出す。
 //
 // req: FR-31, FR-19, FR-285, FR-287, FR-512
 func (d *debugger) showStopped(ctx context.Context, s *session, st *stopInfo, frame int, path string, line, column int) bool {
@@ -1971,17 +1986,20 @@ func (d *debugger) showStopped(ctx context.Context, s *session, st *stopInfo, fr
 	d.publishLocked(path)
 	w := d.takeStopWaiterForLocked(s)
 	buf, opened := d.buffers[path]
-	text := d.stoppedTextLocked(s, st)
+	st.pos = fmt.Sprintf(": %s:%d", path, line+1)
+	text := d.stopNoticeLocked(s, st, w)
 	isCur := d.cur == s
 	sel := d.selectionLocked()
 	d.mu.Unlock()
 	if isCur {
 		d.notifySelect(sel)
 	}
-	d.showInfo(fmt.Sprintf("%s: %s:%d", text, path, line+1))
-	if !st.focus && w == nil {
-		// 今のセッションでないセッションが止まった（markStopped）か、利用者が選び直した（renewStop）。印とメッセージだけにし、
-		// カーソルは移さない。
+	if text != "" {
+		d.showInfo(text)
+	}
+	if (!st.focus || !isCur) && w == nil {
+		// 今のセッションでないセッションが止まった（markStopped）か、利用者が選び直した（renewStop と、ほかのセッションの選択）。
+		// 印とメッセージだけにし、カーソルは移さない。
 		return true
 	}
 	if w != nil {
@@ -2022,10 +2040,24 @@ func (d *debugger) showStopped(ctx context.Context, s *session, st *stopInfo, fr
 	return true
 }
 
-// stoppedTextLocked は、止まったことの知らせの文（位置を除く）を作る。セッションが 2 つ以上あればセッションの名前を添え、
+// stopNoticeLocked は、停止 st の知らせの文を返す。送り先のスレッドが替わったことを添える停止なら、空を返して st.unnoticed を立てる
+// （noticeSwitchedStop が、スレッドの名前を読んでから出す）。mu を持って呼ぶ。
+//
+// w は、この停止を待っていた再生中の操作である（無ければ nil）。再生を止める停止では、すぐ後に出す再生の失敗の知らせを上書きしないよう、
+// 替わったことを添えずに文を返す。s.picked は残るので、次の停止で知らせる。
+func (d *debugger) stopNoticeLocked(s *session, st *stopInfo, w *waiter) string {
+	if d.switchedLocked(s, st) && (w == nil || replayStopReason(st.reason)) {
+		st.unnoticed = true
+		return ""
+	}
+	return d.stoppedTextLocked(s, st)
+}
+
+// stoppedTextLocked は、止まったことの知らせの文を作る。セッションが 2 つ以上あればセッションの名前を添え、
 // 続行かステップ実行をこのセッションへ替えて送った後（redirected。ここで false に戻す）なら、そのことも添える
 // （替えたことの知らせが、すぐ後のこの知らせで上書きされて読めないため。PR #414 の再レビューの推奨 B）。
-// 利用者が選んだスレッドがこの停止で替わったことも、同じ理由で添える（replacedTextLocked）。mu を持って呼ぶ。
+// 送り先のスレッドが替わったこと（st.switched）は、位置の後ろに置く。メッセージの行は右の端で切れるので、位置を先に読めるようにする。
+// mu を持って呼ぶ。
 func (d *debugger) stoppedTextLocked(s *session, st *stopInfo) string {
 	text := "停止した（" + st.reason
 	if s.redirected || len(d.sessions) > 1 {
@@ -2035,21 +2067,7 @@ func (d *debugger) stoppedTextLocked(s *session, st *stopInfo) string {
 		text += "。今のセッションが動いていたので、このセッションへ送った"
 		s.redirected = false
 	}
-	if r := s.replacedTextLocked(st); r != "" {
-		text += "。" + r
-	}
-	return text + "）"
-}
-
-// replacedTextLocked は、利用者が選んだスレッドが、停止 st で止まったスレッドに替わったことの文を返す。替わっていないか、
-// 止まった後に利用者が別のスレッドを選んでいれば、空を返す。debugger.mu を持って呼ぶ。
-//
-// req: FR-512
-func (s *session) replacedTextLocked(st *stopInfo) string {
-	if st.replaced == nil || s.thread != st.thread {
-		return ""
-	}
-	return fmt.Sprintf("送り先のスレッドを、選んだ %s から、止まった %s に替えた", st.replaced.name, st.name)
+	return text + "）" + st.pos + st.switched
 }
 
 // stopOpen は、再生中の操作の応答で返す、止まった位置へのカーソルの移動を作る。
@@ -2105,9 +2123,11 @@ func (d *debugger) stoppedWithoutSource(s *session, st *stopInfo) bool {
 	s.shownAt = time.Now()
 	defer d.pane.markDirty(secThreads, secScopes, secWatches)
 	w := d.takeStopWaiterForLocked(s)
-	text := d.stoppedTextLocked(s, st)
+	text := d.stopNoticeLocked(s, st, w)
 	d.mu.Unlock()
-	d.showInfo(text)
+	if text != "" {
+		d.showInfo(text)
+	}
 	if w == nil {
 		return true
 	}
