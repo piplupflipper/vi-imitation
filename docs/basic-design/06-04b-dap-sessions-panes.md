@@ -44,7 +44,8 @@ REPL の補完は、本体と DAP の拡張機能で分担して作ってある�
 - `serverPort` のアダプターは接続を閉じても次の接続を待ち続けるので、`disconnect` の後に終わるのを待たずに止める
 - `${workspaceFolder:名前}` のように引数を付けた変数は、扱えない変数にする
 - `${columnNumber}` は文字の数で数える
-- `${pickProcess}` の一覧からは拡張機能のプロセスを除き、コマンドラインを 200 文字で切る
+- `${pickProcess}` の一覧からは拡張機能のプロセスを除き、コマンドラインの引数の区切り（NUL）を空白にして、200 文字で切る
+- 構成の候補、`${pickProcess}`、10 以上の選択肢を持つ `pickString` の一覧では、項目の `label` の改行を空白にし、不正な UTF-8 を U+FFFD に置き換える（`ext/listtext` の関数 `CleanLabel`、#836）。ESC などのほかの制御文字は残し、本体が `^[` の形で描く
 
 開始の準備は、候補の一覧、問い、`${pickProcess}`、`resolveCommand` の処理である。
 準備の間は、もう一度の `debug.continue` と `debug.runLast` を断る。

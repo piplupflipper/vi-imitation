@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/ext/listtext"
 	"github.com/piplupflipper/vi-imitation/ext/server"
 )
 
@@ -65,7 +66,14 @@ func (d *debugger) onView(_ context.Context, e *server.ViewEvent) {
 // pick は、items を中央のポップアップの一覧に出し、利用者が選んだ項目の ID を返す。
 // 閉じたら errPickCancelled を、ctx が終わったら一覧を閉じて ctx.Err() を返す。
 // ext/server のループの外から呼ぶ。
+//
+// 項目の Label は、改行を空白に、不正な UTF-8 を U+FFFD に書き換えてから出す（listtext.CleanLabel）。構成の名前、選択肢、
+// コマンドラインは外から来る文字列で、改行が 1 つでもあると、一覧の全体が ext.ViewComponent の Validate の誤りになるため（#836）。
+// ほかの制御文字は、本体が ^[ の形で描くので残す。Highlights の位置は直さないので、色を付ける項目を渡さない。
 func (d *debugger) pick(ctx context.Context, title string, items []ext.ViewItem) (string, error) {
+	for i := range items {
+		items[i].Label = listtext.CleanLabel(items[i].Label)
+	}
 	d.mu.Lock()
 	d.pickers.opening++
 	d.mu.Unlock()
@@ -118,7 +126,8 @@ func (d *debugger) pick(ctx context.Context, title string, items []ext.ViewItem)
 
 // process は、${pickProcess} の一覧の 1 つのプロセスである。
 type process struct {
-	pid     int
+	pid int
+	// cmdline は、引数の区切り（NUL）を空白にし、maxCmdlineRunes 文字で切ったコマンドラインである。引数の中の改行は残っている。
 	cmdline string
 }
 
@@ -168,7 +177,7 @@ func listProcesses() ([]process, error) {
 //
 // req: FR-299
 func (d *debugger) pickProcess(ctx context.Context) (string, error) {
-	procs, err := listProcesses()
+	procs, err := d.processes()
 	if err != nil {
 		return "", err
 	}

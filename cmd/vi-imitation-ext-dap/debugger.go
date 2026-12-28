@@ -210,6 +210,8 @@ type debugger struct {
 	outLogs []*session
 	// outputTap は、テストが、セッションの出力の写しに足したテキストを受け取る関数である。nil なら呼ばない。作った後は変えない。
 	outputTap func(text string)
+	// processes は、${pickProcess} の一覧に出すプロセスを返す関数である（既定は listProcesses）。テストが偽の一覧に替える。
+	processes func() ([]process, error)
 	// excEnabled は、アダプターの名前ごとの、利用者が例外の区画で切り替えた例外のフィルターの有効と無効である（FR-294。exceptions.go）。
 	// 拡張機能のプロセスが動いている間、次のセッションの開始でも送る。
 	excEnabled map[string]map[string]bool
@@ -413,6 +415,7 @@ func newDebugger() *debugger {
 		},
 		compoundsShown: make(map[string]bool),
 		lingering:      make(map[*adapterProc]struct{}),
+		processes:      listProcesses,
 	}
 	d.srv = d.newServer()
 	d.eval = newEvaluator(d)

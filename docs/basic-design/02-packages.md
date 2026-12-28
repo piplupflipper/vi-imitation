@@ -134,7 +134,7 @@ import するのは、標準ライブラリだけである。
 `Pdeathsig` は、子プロセスを起動したスレッドが終わったときにも送られるためである（golang/go#27505）。
 ACP、DAP、ファイラー、整形ツール、LSP の拡張機能と、`git` と `go` を起動する `internal/extmgr` が、このパッケージを使う。
 
-`ext/listtext` は、ファジーファインダー、git、LSP の拡張機能が、一覧の部品に出す文字列を同じ規則で整えるために使う（#977）。
+`ext/listtext` は、ファジーファインダー、git、LSP、DAP の拡張機能が、一覧の部品に出す文字列を同じ規則で整えるために使う（#977）。
 関数 `listtext.CleanLabel` は、改行を空白にし、不正な UTF-8 を置き換える。
 部品の検査（`ext.ViewComponent` の `Validate`）が、改行を含む `label` を誤りにするためである。
 関数 `listtext.ParseQuery` は、入力を空白で語に分け、大文字のある語だけを、大文字と小文字を区別する語にする。
