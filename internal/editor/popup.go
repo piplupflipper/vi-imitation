@@ -1902,7 +1902,8 @@ func (e *Editor) peekOpen(p ext.EditorOpenParams) (*bufferState, error) {
 	}
 	title := fmt.Sprintf("%s:%d", name, at+1)
 	bs := e.newPopupBuffer(title, strings.Join(lines[start:end], "\n"), e.detectFileType(path, lines[0]), true)
-	line := at - start
+	// 抜粋の最後の空行は、バッファが末尾の改行として扱うので、行に残らない。そこが移動先なら、残った最後の行に置く。
+	line := min(at-start, bs.buf.LineCount()-1)
 	bs.state.SetCursor(buffer.Position{Line: line, Byte: min(max(pos.Byte, 0), len(bs.buf.Line(line)))})
 	target := ext.EditorOpenParams{Position: p.Position, Focus: true}
 	if path != "" {

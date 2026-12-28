@@ -36,6 +36,10 @@ nvim v0.12.5 の runtime と nvim-dap `cfa2d58` を調べた結果は、次の�
 標準の LSP の拡張機能は、言語サーバーが `LocationLink` を返したときに、その `targetRange` を本体の位置に変換して `peekRange` に入れる（`cmd/vi-imitation-ext-lsp` の `client.resolve`）。
 `Location` の範囲は、名前の部分だけのことがあり、定義の全体と見分けられないので入れない。
 pyright 1.1.410 は、名前の部分だけの範囲を `Location` で返す（2026-12-28 に確認）。
+`targetRange` が `targetSelectionRange` と等しく、1 行に収まるときも、名前の部分だけの範囲とみなして入れない（`location.definition`）。
+lua-language-server 3.18.2 の `textDocument/definition` は、2 つの範囲のどちらにも名前の部分だけを入れる（2026-12-29 に確認）。
+2 つの範囲が等しくても、複数の行にわたれば `peekRange` に入れる。
+ty 0.0.39 がモジュールに返す範囲のように、定義の全体を指すためである。
 問い合わせた文書と別の文書に定義があり、応答を待つ間にその文書が編集されたときも、範囲がどのバージョン番号のものかが決まらないので入れない。
 
 一覧の操作は、標準の LSP の拡張機能が、ファジーファインダーの部品（`ext.ViewFinder`）を中央のポップアップに開いて選ばせる（基本設計 6.3「参照とシンボルの一覧」、FR-418、FR-419、#670）。

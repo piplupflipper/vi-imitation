@@ -58,6 +58,8 @@ func TestPeekRange(t *testing.T) {
 	}{
 		{"デコレーターの付いたクラス", name, peekRangeOf(2, 0, 33, 15), [2]int{2, 34}},
 		{"終わりが次の行の先頭", name, peekRangeOf(2, 0, 34, 0), [2]int{2, 34}},
+		// 次の行が空行だと、含めても抜粋の末尾の改行になって消えるので、空でない行でも確かめる。
+		{"終わりが空でない次の行の先頭", name, peekRangeOf(2, 0, 10, 0), [2]int{2, 10}},
 		{"1 行の定義", ext.Position{}, peekRangeOf(0, 0, 0, 9), [2]int{0, 1}},
 		{"終わりがファイルの末尾の後", ext.Position{Line: 35}, peekRangeOf(35, 0, 99, 3), [2]int{35, 36}},
 		{"範囲なし", name, nil, around},
@@ -114,6 +116,37 @@ func TestPeekRangeStale(t *testing.T) {
 	check("古いバージョン", ext.EditorOpenParams{Buffer: &id, Version: &before}, "new", src[18])
 	check("保存していない変更", ext.EditorOpenParams{Path: path}, "new", src[18])
 	check("今のバージョン", ext.EditorOpenParams{Buffer: &id, Version: &after}, "", src[32])
+}
+
+// 移動先が抜粋の最後の空行なら、カーソルを抜粋の最後の行に置く。空行は、抜粋のバッファの末尾の改行になり、行として残らない。
+//
+// req: FR-110, FR-513
+func TestPeekLastBlankLine(t *testing.T) {
+	const src = "x\ny\n\n"
+	dir := writeFiles(t, map[string]string{"closed.txt": src, "open.txt": src, "blank.txt": "\n\n"})
+	h := start(t, Config{WorkDir: dir}, "open.txt")
+	for _, tt := range []struct {
+		name string
+		pos  ext.Position
+		rg   *ext.Range
+	}{
+		{"範囲なし", ext.Position{Line: 2}, nil},
+		{"範囲なしで末尾の後", ext.Position{Line: 9, Byte: 4}, nil},
+		{"範囲の最後の行", ext.Position{Line: 2}, peekRangeOf(0, 0, 3, 0)},
+	} {
+		for _, file := range []string{"closed.txt", "open.txt"} {
+			text, cursor, title := h.peek(ext.EditorOpenParams{Path: filepath.Join(dir, file), Position: &tt.pos, PeekRange: tt.rg})
+			if text != "x\ny" || cursor.Line != 1 || title != file+":3" {
+				t.Errorf("%s、%s: 抜粋 %q、カーソル %v、見出し %q, want \"x\\ny\", 1 行目, %s:3", tt.name, file, text, cursor, title, file)
+			}
+		}
+	}
+	// 空行だけの抜粋は、空の 1 行になる。
+	for _, rg := range []*ext.Range{nil, peekRangeOf(1, 0, 2, 0)} {
+		if text, cursor, _ := h.peek(ext.EditorOpenParams{Path: filepath.Join(dir, "blank.txt"), Position: &ext.Position{Line: 1}, PeekRange: rg}); text != "" || cursor != (buffer.Position{}) {
+			t.Errorf("空行だけ、範囲 %+v: 抜粋 %q、カーソル %v", rg, text, cursor)
+		}
+	}
 }
 
 // 長い定義の抜粋は、画面の高さの 40% の窓に、定義の最初の行から出す。<C-w>w でフォーカスを入れると、最後の行までスクロールできる。

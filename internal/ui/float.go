@@ -76,8 +76,9 @@ func clearSplit(g *Grid, row, x0, x1 int) {
 //
 // 置き場所は 2 つある。
 //
-//   - カーソルの近く（Center が false）: カーソルの文字の列から始まり、カーソルの下の行に置く。下に収まらず、上の方が広ければ上の行に置く。
-//     行数は、画面の高さから決まる上限（popupMaxRows。見出しと枠線を含む）と置ける行数の小さい方までにする
+//   - カーソルの近く（Center が false）: カーソルの文字の列から始まり、カーソルの下の行に置く。
+//     行数は、画面の高さから決まる上限（popupMaxRows。見出しと枠線を含む）までにする。
+//     その行数の窓が下に収まらず、上の方が広ければ上の行に置く。置く側にも収まらなければ、置ける行数までにする
 //   - 中央（Center が true）: バッファの表示領域の縦と横の中央に置く。行数は表示領域に収まるまで使う
 //
 // 幅は popupMaxWidth 列と画面の幅の小さい方を上限に、テキストの最も長い行（先頭の floatScanLines 行で測る）と見出しに合わせ、
@@ -260,7 +261,16 @@ func (r *Renderer) layoutFloat(fl *Float, n, curRow, curCol int, bordered bool, 
 	textRows := r.textRows() - footRows
 	// 上と下に本文を置ける行数は、枠線の 2 行と見出しの行と案内の行を除いて数える（PR #206 のレビュー）。
 	below, above := textRows-curRow-1-2*b-head, curRow-2*b-head-footRows
-	useAbove := !fl.Center && n > below && above > below
+	// 中身が短くても、表示領域の全体を窓にする。プレビューを出す窓も、一覧の行数に依らずプレビューの行を取る。
+	// 切り替えの部品も、子を切り替えるたびに窓が伸び縮みしないよう、子の行数に依らず置ける最大の行数にする。
+	full := fl.Fill || preview || fl.Switcher != nil
+	// want は、置ける行数に依らずに決まる、窓に出したい本文の行数である。中身の行数を、カーソルの近くの窓の上限までにする。
+	want := n
+	if !full && !fl.Center {
+		// 描いている間の r.Height はタブの行を除いた行数なので、タブの行（bodyTop）を足して端末の行数にする。
+		want = min(n, popupMaxRows(r.Height+r.bodyTop)-2*b-head)
+	}
+	useAbove := !fl.Center && want > below && above > below
 	space := below
 	switch {
 	case fl.Center, fl.Fill:
@@ -268,14 +278,9 @@ func (r *Renderer) layoutFloat(fl *Float, n, curRow, curCol int, bordered bool, 
 	case useAbove:
 		space = above
 	}
-	h := min(n, space)
-	if fl.Fill || preview || fl.Switcher != nil {
-		// 中身が短くても、表示領域の全体を窓にする。プレビューを出す窓も、一覧の行数に依らずプレビューの行を取る。
-		// 切り替えの部品も、子を切り替えるたびに窓が伸び縮みしないよう、子の行数に依らず置ける最大の行数にする。
+	h := min(want, space)
+	if full {
 		h = space
-	} else if !fl.Center {
-		// 描いている間の r.Height はタブの行を除いた行数なので、タブの行（bodyTop）を足して端末の行数にする。
-		h = min(h, popupMaxRows(r.Height+r.bodyTop)-2*b-head)
 	}
 	if h <= 0 {
 		return floatLayout{}, false

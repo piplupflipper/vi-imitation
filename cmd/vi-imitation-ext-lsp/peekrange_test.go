@@ -67,13 +67,48 @@ func TestPeekRange(t *testing.T) {
 			check(t, "移る操作の sync", invoke(h, ext.OpDefinition, "", true), nil)
 		})
 	}
-	// Location の範囲は、名前の部分だけのことがあるので渡さない。
-	t.Run("Location", func(t *testing.T) {
-		h := startHost(t, hostOptions{maxRestarts: -1})
-		h.open(1, "a.go", peekText)
-		h.diagnosticsAt(1, 1)
-		check(t, "Location", invoke(h, ext.OpDefinition, peek, false), nil)
-	})
+	// Location の範囲と、targetSelectionRange と等しい 1 行の targetRange（fakels の -links の既定）は、名前の部分だけのことがあるので渡さない。
+	for name, args := range map[string][]string{"Location": nil, "名前だけの targetRange": {"-links"}} {
+		t.Run(name, func(t *testing.T) {
+			h := startHost(t, hostOptions{maxRestarts: -1, args: args})
+			h.open(1, "a.go", peekText)
+			h.diagnosticsAt(1, 1)
+			check(t, "peek", invoke(h, ext.OpDefinition, peek, false), nil)
+			check(t, "sync", invoke(h, ext.OpDefinition, peek, true), nil)
+		})
+	}
+}
+
+// 定義の全体の範囲は、LocationLink の targetRange から決める。targetSelectionRange と等しく 1 行に収まるものは、
+// 名前の部分だけの範囲とみなして使わない。
+//
+// req: FR-513
+func TestLocationDefinition(t *testing.T) {
+	rg := func(sl, sc, el, ec int) *lspRange {
+		return &lspRange{Start: lspPosition{Line: sl, Character: sc}, End: lspPosition{Line: el, Character: ec}}
+	}
+	for _, tt := range []struct {
+		name        string
+		target, sel *lspRange
+		found       bool
+	}{
+		{"等しい 1 行（lua-language-server の definition、ty の仮引数）", rg(7, 15, 7, 18), rg(7, 15, 7, 18), false},
+		{"等しい複数行（lua-language-server の typeDefinition、ty のモジュール）", rg(7, 6, 13, 3), rg(7, 6, 13, 3), true},
+		{"等しくない 1 行（MAX = 100）", rg(3, 0, 3, 9), rg(3, 0, 3, 3), true},
+		{"targetSelectionRange なし", rg(3, 0, 3, 9), nil, true},
+		{"targetRange なし", nil, rg(3, 0, 3, 3), false},
+	} {
+		l := location{TargetURI: "file:///a", TargetRange: tt.target, TargetSelectionRange: tt.sel}
+		switch got := l.definition(); {
+		case !tt.found && got != nil:
+			t.Errorf("%s: definition = %+v, want nil", tt.name, *got)
+		case tt.found && (got == nil || *got != *tt.target):
+			t.Errorf("%s: definition = %+v, want %+v", tt.name, got, *tt.target)
+		}
+	}
+	if got := (&location{URI: "file:///a", Range: rg(3, 0, 5, 0)}).definition(); got != nil {
+		t.Errorf("Location: definition = %+v, want nil", *got)
+	}
 }
 
 // 問い合わせた文書と別の文書の定義の範囲は、送った後に編集されていれば使わない。どの版の範囲かが分からないためである。
