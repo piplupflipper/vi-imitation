@@ -137,7 +137,8 @@ Go はコンパイル言語なので、型チェックはコンパイルの一�
 | `make run` | 実行ファイルを `bin/` に残さずに本体を起動（`go run`） |
 | `make clean` | ビルドの生成物（`bin/` と `dist/`）の削除 |
 
-`make build`、`make dist`、`make dist-check`、`make dist-smoke`、`make install` は、処理の段階、検査の結果、作成したファイルのパスを表示し、実行するコマンドを表示しない。
+`make build`、`make dist`、`make dist-check`、`make dist-smoke`、`make install` は、実行するコマンドの代わりに、処理の段階を表示する。
+`make dist` と、`make dist` を先に実行するターゲットは、作成した本体と `tar.gz` のパスも表示する。
 失敗したコマンドのエラーは表示する。
 実行するコマンドも表示するときは、`make dist V=1` のように `V=1` を渡す。
 CI は、ログから失敗の原因を調べられるように、`V=1` を渡す。
