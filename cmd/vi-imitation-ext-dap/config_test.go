@@ -741,7 +741,8 @@ func TestPickProcess(t *testing.T) {
 	h.mustExec(cmdStart, 0)
 	p := h.waitPane()
 	if p.params.Placement != ext.PaneCenter || !slices.ContainsFunc(p.labels(), func(l string) bool { return strings.HasPrefix(l, pid+"  sleep 30") }) {
-		t.Fatalf("items = %q, want %s sleep 30", p.labels(), pid)
+		// 一覧には、この機械のほかのプロセスのコマンドラインが入るので、中身を出さない。
+		t.Fatalf("placement = %q, %d items, want %s sleep 30 in the center", p.params.Placement, len(p.labels()), pid)
 	}
 	h.selectItem(p.id, pid)
 	// dlv の attach は processId を数でしか受けない（#408 のレビューの必須 3）。
@@ -755,6 +756,71 @@ func TestPickProcess(t *testing.T) {
 	p = h.waitPane()
 	h.closeView(p.id)
 	h.waitMessage("デバッグの開始を取り消した")
+}
+
+// TestPickProcessLabels は、コマンドラインに改行、不正な UTF-8、制御文字を含むプロセスがあっても、${pickProcess} の一覧を開き
+// （改行を含む label は、一覧の全体が誤りになる。#836）、表示の文字列を変えた項目を選んでも、そのプロセスの ID を送ることを確かめる。
+//
+// req: FR-299
+func TestPickProcessLabels(t *testing.T) {
+	h := newHost(t, mustJSON(t, map[string]any{
+		"adapters": map[string]any{"fake": fakeDef(transportStdio)},
+		"configurations": map[string]any{"go": []any{
+			map[string]any{"name": "pick", "type": "fake", "request": "attach", "processId": "${pickProcess}"},
+		}},
+	}))
+	h.d.processes = func() ([]process, error) {
+		return []process{
+			{pid: 101, cmdline: "sh -c sleep 60\n#x"},
+			{pid: 102, cmdline: "a\r\nb\xff\xfe"},
+			{pid: 103, cmdline: "printf \x1b[31mred"},
+		}, nil
+	}
+	h.openFT(srcPath, "go")
+	h.mustExec(cmdToggleBreakpoint, 2)
+	h.mustExec(cmdStart, 0)
+	p := h.waitPane()
+	// 制御文字は残す。本体が ^[ の形で描くので、端末には届かない（基本設計 6.4）。
+	if want := []string{"101  sh -c sleep 60 #x", "102  a  b\ufffd", "103  printf \x1b[31mred"}; !slices.Equal(p.labels(), want) {
+		t.Errorf("items = %q, want %q", p.labels(), want)
+	}
+	h.selectItem(p.id, p.params.Component.Items[1].ID)
+	if args := h.waitArgs("attach"); args["processId"] != float64(102) {
+		t.Errorf("attach args = %v, want processId 102", args)
+	}
+	h.waitSigns(bp2, exec2)
+	h.stopAndWait()
+}
+
+// TestPickLabelNewline は、名前に改行を含む構成と、改行を含む pickString の選択肢があっても、中央のポップアップの一覧を開き、
+// 選んだ選択肢の値を、改行を残したまま構成に入れることを確かめる（#836）。
+//
+// req: FR-280, FR-298
+func TestPickLabelNewline(t *testing.T) {
+	options := make([]any, maxChoiceAsk+1)
+	for i := range options {
+		options[i] = fmt.Sprintf("m\n%d", i)
+	}
+	h := newHost(t, mustJSON(t, map[string]any{
+		"adapters": map[string]any{"fake": fakeDef(transportStdio)},
+		"configurations": map[string]any{"go": []any{
+			map[string]any{"name": "a\nb", "type": "fake", "request": "launch", "mode": "${input:many}"},
+			map[string]any{"name": "other", "type": "fake", "request": "launch"},
+		}},
+		"inputs": []any{map[string]any{"id": "many", "type": "pickString", "options": options}},
+	}))
+	h.openFT(srcPath, "go")
+	h.mustExec(cmdToggleBreakpoint, 2)
+	h.mustExec(cmdStart, 0)
+	p := h.waitPane()
+	h.selectItem(p.id, p.itemID(t, "a b  (設定)"))
+	p = h.waitPane()
+	h.selectItem(p.id, p.itemID(t, "m 3"))
+	if args := h.waitArgs("launch"); args["mode"] != "m\n3" {
+		t.Errorf("launch args = %v, want mode %q", args, "m\n3")
+	}
+	h.waitSigns(bp2, exec2)
+	h.stopAndWait()
 }
 
 // TestConfigExample は、同梱する設定の例（config.example.jsonc）の DAP の部分が、この拡張機能の設定として誤り無く読め、
