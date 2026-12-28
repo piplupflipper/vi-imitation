@@ -327,7 +327,7 @@ func startDiffFoldRun(t *testing.T, rng *rand.Rand, a, b string, height int) (*h
 	term.w, term.h = width, height
 	h, p, _, _ := startDiffPairTerm(t, term, map[string]string{"a.txt": a, "b.txt": b})
 	p.term.in <- TermEvent{Resize: true, Width: width, Height: height}
-	h.eventually("大きさの変更", func() bool { return h.e.viewOf(h.e.clients[1]).renderer.Height == height })
+	h.eventually("大きさの変更", func() bool { return h.e.viewOf(h.clients()[1]).renderer.Height == height })
 	return h, &diffFoldRun{e: h.e, terms: [2]*fakeTerm{h.term, p.term.fakeTerm}, rng: rng, seen: map[string]int{}}
 }
 

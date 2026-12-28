@@ -306,7 +306,7 @@ func TestSnippetOtherClient(t *testing.T) {
 		Snippets: []config.SnippetSource{{Path: filepath.Join(dir, "s.json"), FileTypes: []string{"markdown"}}},
 	}, "a.md")
 	h.eventually("スニペットの読み込み", func() bool { return h.e.snippets != nil })
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 	h.keys(":diffsplit b.md<CR>")
 	h.settle()
 	var call diffCall

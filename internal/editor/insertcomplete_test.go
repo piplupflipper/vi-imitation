@@ -285,7 +285,7 @@ func (h *harness) settleInsert() {
 	h.t.Helper()
 	h.settle()
 	h.eventually("解決の待ち", func() bool {
-		for _, c := range h.e.clients {
+		for _, c := range h.clients() {
 			if c.resolveWait != nil {
 				return false
 			}

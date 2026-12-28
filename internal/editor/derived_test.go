@@ -22,7 +22,7 @@ func startDerived(t *testing.T, files map[string]string) (*harness, chan diffCal
 	cfg := Config{WorkDir: dir, Extensions: fakeSpecs(t), SplitPane: recordSplit(calls)}
 	mux.config(&cfg)
 	h := start(t, cfg, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
 	return h, calls, mux, dir
 }
 
@@ -80,10 +80,10 @@ func TestDerivedPanesCloseWithOrigin(t *testing.T) {
 	h.eventually("B の終わり", func() bool { return len(b.term.exits()) == 1 })
 	h.settle()
 	h.e.do(func() {
-		if n := len(h.e.clients); n != 1 {
+		if n := len(h.clients()); n != 1 {
 			t.Errorf("B が終わった後の client = %d, want 1（A は残る）", n)
 		}
-		if n := len(h.e.viewOf(h.e.clients[0]).panes); n != 1 {
+		if n := len(h.e.viewOf(h.clients()[0]).panes); n != 1 {
 			t.Errorf("B が終わった後の A のペインの部品 = %d, want 1", n)
 		}
 	})
@@ -94,14 +94,14 @@ func TestDerivedPanesCloseWithOrigin(t *testing.T) {
 	// もう一度版を開き、A の :q で B と C が終わり、server が終わる。
 	b, _ = h.splitVersion(calls, dir, 3, "%3")
 	h.keys(":q<CR>")
-	h.eventually("B の終わり", func() bool { return len(b.term.exits()) > 0 || len(h.e.clients) == 0 })
+	h.eventually("B の終わり", func() bool { return len(b.term.exits()) > 0 || len(h.clients()) == 0 })
 	h.eventually("C の終わり", func() bool { return len(c.term.exits()) == 1 })
 	ended, err := h.runEnded(5 * time.Second)
 	if !ended || err != nil {
 		t.Fatalf("A の :q の後の Run = %v（戻った=%v）, want nil で戻る", err, ended)
 	}
 	h.e.do(func() {
-		if n := len(h.e.clients); n != 0 {
+		if n := len(h.clients()); n != 0 {
 			t.Errorf("Run が戻った後の client = %d", n)
 		}
 	})
@@ -137,7 +137,7 @@ func TestDerivedPaneAnchorStaysWithOrigin(t *testing.T) {
 	b, _ = h.splitVersion(calls, dir, 3, "%3")
 	h.keys(":q<CR>")
 	h.eventually("C の終わり", func() bool { return len(c.term.exits()) == 1 })
-	h.eventually("B の終わり", func() bool { return len(b.term.exits()) > 0 || len(h.e.clients) == 0 })
+	h.eventually("B の終わり", func() bool { return len(b.term.exits()) > 0 || len(h.clients()) == 0 })
 	if ended, _ := h.runEnded(5 * time.Second); !ended {
 		t.Error("A の :q の後に Run が戻らない")
 	}
@@ -162,7 +162,7 @@ func TestDerivedDiffOriginIsTabOwner(t *testing.T) {
 		h.e.extClient["fake"] = cb
 		bs := h.e.newBuffer(buffer.New("one\nTWO"), "", "")
 		bs.title, bs.creator = "HEAD:y", "fake"
-		res, err := h.e.diffStart("fake", ext.DiffStartParams{A: bs.id, B: h.e.clients[0].tabs[0].id}, nil)
+		res, err := h.e.diffStart("fake", ext.DiffStartParams{A: bs.id, B: h.clients()[0].tabs[0].id}, nil)
 		if err != nil || !res.Split {
 			t.Errorf("diffStart = %+v, %v", res, err)
 		}
@@ -174,7 +174,7 @@ func TestDerivedDiffOriginIsTabOwner(t *testing.T) {
 	c := h.attach(ClientInfo{ID: 3, Pane: "%3", WorkDir: dir, Env: call.env()})
 	h.e.do(func() {
 		cc := h.clientOf(c.term)
-		if cc == nil || cc.origin != h.e.clients[0] {
+		if cc == nil || cc.origin != h.clients()[0] {
 			t.Errorf("新しい版の client の元の client が A でない")
 		}
 	})
@@ -217,7 +217,7 @@ func TestDerivedPaneKeepsUnsaved(t *testing.T) {
 		if slices.ContainsFunc(h.e.bufs, func(bs *bufferState) bool { return filepath.Base(bs.path) == "c.txt" || bs.title == "HEAD:x" }) {
 			t.Error("B で開いたタブのバッファが残った")
 		}
-		if n := len(h.e.clients); n != 1 || h.clientOf(keep.term) == nil {
+		if n := len(h.clients()); n != 1 || h.clientOf(keep.term) == nil {
 			t.Errorf("client = %d, want 関係の無い client 4 だけ", n)
 		}
 	})
@@ -262,7 +262,7 @@ func TestDerivedPaneKeepsUnsaved(t *testing.T) {
 func TestDerivedDiffsplitStays(t *testing.T) {
 	h, b, _, _ := startDiffPair(t, map[string]string{"a.txt": "one\n", "b.txt": "two\n"})
 	h.keys(":q<CR>")
-	h.eventually("A の終わり", func() bool { return len(h.e.clients) == 1 })
+	h.eventually("A の終わり", func() bool { return len(h.clients()) == 1 })
 	h.settle()
 	if got := b.term.exits(); len(got) != 0 {
 		t.Errorf(":diffsplit の client が終わった: %q", got)
@@ -334,7 +334,7 @@ func TestDerivedPanesCloseOnLostAndChain(t *testing.T) {
 	h.eventually("B の終わり", func() bool { return len(b.term.exits()) == 1 })
 	h.eventually("B が開かせた版の client の終わり", func() bool { return len(b2.term.exits()) == 1 })
 	h.e.do(func() {
-		if n := len(h.e.clients); n != 1 {
+		if n := len(h.clients()); n != 1 {
 			t.Errorf("client = %d, want client 1 だけ", n)
 		}
 	})

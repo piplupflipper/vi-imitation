@@ -1645,6 +1645,10 @@ func (h *harness) settle() {
 // テストは Editor のフィールドを直接読まず、これを通して読む。フィールドを移すときに直す箇所を、ここだけにするためである（#980）。
 func (h *harness) cur() *bufferState { return h.e.cur }
 
+// clients は、繋いでいる編集の client を、繋いだ順に返す。呼ぶ goroutine と、これを通して読む理由は cur と同じである。
+// 要素はポインターなので、欄への書き込み（h.clients()[0].info = …）は Editor の client に届く。端末から client を探すときは clientOf を使う。
+func (h *harness) clients() []*clientView { return h.e.clients }
+
 func (h *harness) text() string {
 	var s string
 	h.e.do(func() { s = h.cur().buf.Text() })

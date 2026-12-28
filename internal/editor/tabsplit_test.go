@@ -46,7 +46,7 @@ func TestTabSplitLateSplitError(t *testing.T) {
 			return <-release
 		},
 	}, "a.txt", "b.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
 	h.keys(":tab.split<CR>")
 	h.settle()
 	call := waitSplitCall(t, calls)
@@ -133,7 +133,7 @@ func startTabSplit(t *testing.T, dir string, calls chan splitCall, splitErr erro
 		calls <- splitCall{from: from, file: file, token: token, opts: opts}
 		return splitErr
 	}}, files...)
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
 	return h
 }
 
@@ -161,7 +161,7 @@ func (h *harness) attachSplitCanceled(call splitCall) {
 	id, pane := ClientID(2), "%2"
 	h.t.Helper()
 	var before int
-	h.e.do(func() { before = len(h.e.clients) })
+	h.e.do(func() { before = len(h.clients()) })
 	term := &exitTerm{fakeTerm: newFakeTerm()}
 	h.peers = append(h.peers, term.fakeTerm)
 	if err := h.e.Attach(term, ClientInfo{ID: id, Pane: pane, Env: []string{EnvSplit + "=" + call.token}}); !errors.Is(err, ErrSplitCanceled) {
@@ -169,7 +169,7 @@ func (h *harness) attachSplitCanceled(call splitCall) {
 	}
 	var after int
 	var pending bool
-	h.e.do(func() { after, pending = len(h.e.clients), h.e.splitTab.pending != nil })
+	h.e.do(func() { after, pending = len(h.clients()), h.e.splitTab.pending != nil })
 	if after != before || pending {
 		h.t.Errorf("断った後の client の数 = %d（前は %d）、待ち = %v; want 変わらない、false（空のタブの client を残さない）", after, before, pending)
 	}
@@ -180,7 +180,7 @@ func (h *harness) noDetachedOwner() {
 	h.t.Helper()
 	h.e.do(func() {
 		for _, bs := range h.e.bufs {
-			if bs.owner != nil && (bs.owner.detached || !slices.Contains(h.e.clients, bs.owner)) {
+			if bs.owner != nil && (bs.owner.detached || !slices.Contains(h.clients(), bs.owner)) {
 				h.t.Errorf("%s の持ち主が外した client %d のまま", h.e.bufferName(bs), bs.owner.info.ID)
 			}
 		}
@@ -235,15 +235,15 @@ func TestTabSplitMovesTab(t *testing.T) {
 		if n := len(h.e.bufs); n != 2 {
 			t.Errorf("バッファの数 = %d, want 2（名前の無い空のバッファを作らない）", n)
 		}
-		v := h.e.viewOf(h.e.clients[0])
+		v := h.e.viewOf(h.clients()[0])
 		if v.alt != nil {
 			t.Errorf("A の裏のタブ = %s, want なし", v.alt.path)
 		}
-		bs := h.e.viewOf(h.e.clients[1]).cur
+		bs := h.e.viewOf(h.clients()[1]).cur
 		if !bs.buf.Modified() || bs.state.Cursor().Line != 1 {
 			t.Errorf("切り出した b.txt: modified = %v, cursor = %+v", bs.buf.Modified(), bs.state.Cursor())
 		}
-		if h.e.op != h.e.clients[1] {
+		if h.e.op != h.clients()[1] {
 			t.Errorf("操作中の client = %d, want 2（フォーカスは新しいペイン）", h.e.op.info.ID)
 		}
 	})
@@ -260,7 +260,7 @@ func TestTabSplitMovesTab(t *testing.T) {
 	}
 	b.keys(`\b`)
 	h.eventually("切り出した後の記録", func() bool {
-		return strings.HasPrefix(h.e.viewOf(h.e.clients[1]).message.Text, "bufs:")
+		return strings.HasPrefix(h.e.viewOf(h.clients()[1]).message.Text, "bufs:")
 	})
 	if got := clientMessage(h, 1); got != "bufs: open 1 a.txt, open 2 b.txt" {
 		t.Errorf("buffer/open と buffer/close の記録 = %q", got)
@@ -308,10 +308,10 @@ func TestTabSplitDirections(t *testing.T) {
 func checkKeptSource(t *testing.T, h *harness, moved string) {
 	t.Helper()
 	h.e.do(func() {
-		if len(h.e.clients) < 2 || h.e.clients[0].info.ID != 1 {
-			t.Fatalf("元の client 1 が残っていない（client の数 %d）", len(h.e.clients))
+		if len(h.clients()) < 2 || h.clients()[0].info.ID != 1 {
+			t.Fatalf("元の client 1 が残っていない（client の数 %d）", len(h.clients()))
 		}
-		a := h.e.clients[0]
+		a := h.clients()[0]
 		v := h.e.viewOf(a)
 		if v.quit || len(a.tabs) != 1 || v.cur != a.tabs[0] || !reusable(v.cur) {
 			t.Fatalf("元の client: quit = %v、タブ = %d、空の名前の無いタブ = %v", v.quit, len(a.tabs), len(a.tabs) == 1 && reusable(a.tabs[0]))
@@ -362,11 +362,11 @@ func TestTabSplitLastTabKeepsClient(t *testing.T) {
 				t.Errorf("元の client のメッセージ = %q", msg)
 			}
 			h.e.do(func() {
-				bs := h.e.viewOf(h.e.clients[1]).cur
+				bs := h.e.viewOf(h.clients()[1]).cur
 				if !bs.buf.Modified() || bs.state.Cursor().Line != 1 {
 					t.Errorf("切り出した a.txt: modified = %v, cursor = %+v", bs.buf.Modified(), bs.state.Cursor())
 				}
-				if h.e.op != h.e.clients[1] {
+				if h.e.op != h.clients()[1] {
 					t.Errorf("操作中の client = %d, want 2（フォーカスは新しいペイン）", h.e.op.info.ID)
 				}
 				if n := len(h.e.bufs); n != 2 {
@@ -405,7 +405,7 @@ func TestTabSplitLastUnnamedTab(t *testing.T) {
 	h.settle()
 	checkKeptSource(t, h, "[No Name]")
 	h.e.do(func() {
-		bs := h.e.viewOf(h.e.clients[1]).cur
+		bs := h.e.viewOf(h.clients()[1]).cur
 		if bs.path != "" || bs.buf.Text() != "hello" || !bs.buf.Modified() {
 			t.Errorf("切り出したバッファ: path = %q, text = %q, modified = %v", bs.path, bs.buf.Text(), bs.buf.Modified())
 		}
@@ -418,7 +418,7 @@ func TestTabSplitLastUnnamedTab(t *testing.T) {
 	b.keys("u")
 	h.settle()
 	h.e.do(func() {
-		if got := h.e.viewOf(h.e.clients[1]).cur.buf.Text(); got != "" {
+		if got := h.e.viewOf(h.clients()[1]).cur.buf.Text(); got != "" {
 			t.Errorf("u の後のバッファ = %q, want 空", got)
 		}
 	})
@@ -449,7 +449,7 @@ func TestTabSplitEmptyOnlyTab(t *testing.T) {
 	emptyOnly := func(i int) {
 		t.Helper()
 		h.e.do(func() {
-			c := h.e.clients[i]
+			c := h.clients()[i]
 			if len(c.tabs) != 1 || !reusable(c.tabs[0]) || h.e.viewOf(c).cur != c.tabs[0] {
 				t.Errorf("client %d: タブ = %d、空のタブ 1 つ = %v", c.info.ID, len(c.tabs), len(c.tabs) == 1 && reusable(c.tabs[0]))
 			}
@@ -464,7 +464,7 @@ func TestTabSplitEmptyOnlyTab(t *testing.T) {
 	checkKeptSource(t, h, "[No Name]")
 	emptyOnly(1)
 	var moved *bufferState
-	h.e.do(func() { moved = h.e.clients[1].tabs[0] })
+	h.e.do(func() { moved = h.clients()[1].tabs[0] })
 
 	// 分割で開いたペインの空の client から、続けて分割する。
 	b.keys(":tab.split down<CR>")
@@ -478,7 +478,7 @@ func TestTabSplitEmptyOnlyTab(t *testing.T) {
 	emptyOnly(1)
 	emptyOnly(2)
 	h.e.do(func() {
-		if h.e.clients[2].tabs[0] != moved {
+		if h.clients()[2].tabs[0] != moved {
 			t.Error("2 回目に切り出したタブが、client 2 の空のタブでない")
 		}
 		if n := len(h.e.bufs); n != 3 {
@@ -488,7 +488,7 @@ func TestTabSplitEmptyOnlyTab(t *testing.T) {
 	h.noDetachedOwner()
 
 	// 端末多重化ソフトの外では、空のタブだけの client でも端末多重化ソフトの外の誤りにする。
-	h.e.do(func() { h.e.clients[0].info.Pane = "" })
+	h.e.do(func() { h.clients()[0].info.Pane = "" })
 	h.keys(":tab.split<CR>")
 	h.settle()
 	if msg := clientMessage(h, 0); msg != errTabSplitOutsideMux.Error() {
@@ -569,7 +569,7 @@ func TestTabSplitStale(t *testing.T) {
 		h := startTabSplit(t, dir, calls, nil, "a.txt")
 		h.attach(ClientInfo{ID: 3, Pane: "%3", WorkDir: dir, Files: []string{filepath.Join(dir, "c.txt")}})
 		h.keys(":tab.split<CR>:tab.sendall 3<CR>")
-		h.eventually("A の終わり", func() bool { return len(h.e.clients) == 1 })
+		h.eventually("A の終わり", func() bool { return len(h.clients()) == 1 })
 		call := waitSplitCall(t, calls)
 		h.attachSplitCanceled(call)
 		if got := clientTabs(h, 0); got != "c.txt [a.txt]" {
@@ -587,7 +587,7 @@ func TestTabSplitStale(t *testing.T) {
 		h.settle()
 		call := waitSplitCall(t, calls)
 		h.term.closeInput()
-		h.eventually("A の終わり", func() bool { return len(h.e.clients) == 1 })
+		h.eventually("A の終わり", func() bool { return len(h.clients()) == 1 })
 		h.attachSplitCanceled(call)
 		h.noDetachedOwner()
 		h.e.do(func() {
@@ -622,21 +622,21 @@ func TestTabSplitRefused(t *testing.T) {
 	h.keys(":tab.split up<CR>")
 	check("知らない向き", "E475: 無効な引数です: up")
 
-	h.e.do(func() { h.e.clients[0].info.Pane = "" })
+	h.e.do(func() { h.clients()[0].info.Pane = "" })
 	h.keys(":tab.split<CR>")
 	check("端末多重化ソフトの外", "端末多重化ソフト（tmux、herdr）の外では、タブを新しいペインへ切り出せません")
 
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir, InPopup: true} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir, InPopup: true} })
 	h.keys(":tab.split<CR>")
 	check("ポップアップの中の client", "この client はポップアップの中の client なので、タブを切り出せません")
 
 	h.e.do(func() {
-		h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir}
-		h.e.clients[0].origin = &clientView{}
+		h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir}
+		h.clients()[0].origin = &clientView{}
 	})
 	h.keys(":tab.split<CR>")
 	check("diff/start のペインの client", "この client は拡張機能が見比べのために開いたペインの client なので、タブを切り出せません")
-	h.e.do(func() { h.e.clients[0].origin = nil })
+	h.e.do(func() { h.clients()[0].origin = nil })
 
 	// :popup で縮めたタブの中で打った。
 	h.keys(":popup<CR>:tab.split<CR>")

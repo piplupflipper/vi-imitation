@@ -129,7 +129,7 @@ func TestScrollbarCurrentOnly(t *testing.T) {
 	}}
 	h := startTerm(t, term, cfg, "a.txt")
 	h.settle()
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 	bt := &exitTerm{fakeTerm: newFakeTerm()}
 	bt.w, bt.h = 20, 12
 	h.peers = append(h.peers, bt.fakeTerm)

@@ -23,7 +23,7 @@ func startPut(t *testing.T) (*harness, *peer) {
 		WorkDir: dir, Extensions: fakeSpecs(t), SplitPane: recordSplit(calls),
 		Keymap: map[string]map[string]string{"normal": {"gs": "dp"}},
 	}, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
 	left, _ := h.splitVersion(calls, dir, 2, "%2")
 	return h, left
 }
@@ -59,7 +59,7 @@ func TestDiffPutRefusedWithOtherTab(t *testing.T) {
 					t.Fatalf("左のタブ = %q, want カーソルが版", got)
 				}
 				var before buffer.Position
-				h.e.do(func() { before = h.e.clients[0].tabs[0].state.Cursor() })
+				h.e.do(func() { before = h.clients()[0].tabs[0].state.Cursor() })
 
 				left.keys(keys)
 				h.settle()
@@ -67,7 +67,7 @@ func TestDiffPutRefusedWithOtherTab(t *testing.T) {
 					t.Errorf("断った理由が出ない: %q", h.clientMessage(2))
 				}
 				h.e.do(func() {
-					bs := h.e.clients[0].tabs[0]
+					bs := h.clients()[0].tabs[0]
 					if got := bs.buf.Text(); got != "one\ntwo" || bs.buf.Modified() || bs.buf.CanUndo() {
 						t.Errorf("a.txt = %q、未保存 = %v、アンドゥ = %v; want 変わらない", got, bs.buf.Modified(), bs.buf.CanUndo())
 					}

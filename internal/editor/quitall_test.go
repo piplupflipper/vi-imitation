@@ -54,7 +54,7 @@ func (h *harness) waitEnd(what string) {
 func (h *harness) expectNoClients() {
 	h.t.Helper()
 	var n int
-	h.e.do(func() { n = len(h.e.clients) })
+	h.e.do(func() { n = len(h.clients()) })
 	if n != 0 {
 		h.t.Errorf("Run の後に残った client の数 = %d", n)
 	}
@@ -73,7 +73,7 @@ func TestQuitAllServer(t *testing.T) {
 	c.keys("ix<Esc>")
 	h.settle()
 	c.term.closeInput()
-	h.eventually("client 3 を外す", func() bool { return len(h.e.clients) == 2 })
+	h.eventually("client 3 を外す", func() bool { return len(h.clients()) == 2 })
 	b.keys(":qa<CR>")
 	h.settle()
 	if got := h.peerMessage(b); !strings.HasPrefix(got, "E162") || !strings.Contains(got, "c.txt") {
@@ -98,7 +98,7 @@ func TestQuitAllServer(t *testing.T) {
 		t.Errorf("未保存の :qa で終わった: %q", got)
 	}
 	var n int
-	h.e.do(func() { n = len(h.e.clients) })
+	h.e.do(func() { n = len(h.clients()) })
 	if n != 2 {
 		t.Errorf("未保存の :qa の後の client の数 = %d, want 2", n)
 	}
@@ -149,7 +149,7 @@ func TestQuitAllFromPane(t *testing.T) {
 	t.Run("既定", func(t *testing.T) {
 		h, b, comp, _ := startQuitAll(t, false)
 		comp.keys(":qa!<CR>")
-		h.eventually("client 2 の終わり", func() bool { return len(h.e.clients) == 1 })
+		h.eventually("client 2 の終わり", func() bool { return len(h.clients()) == 1 })
 		if got := b.term.exits(); len(got) != 1 {
 			t.Errorf("client 2 の終わりの知らせ = %q", got)
 		}
@@ -205,7 +205,7 @@ func TestQuitAllServerClientWithoutTabs(t *testing.T) {
 func TestQuitAllServerOptionRead(t *testing.T) {
 	h, b, _, _ := startQuitAll(t, false)
 	b.keys(":qa!<CR>")
-	h.eventually("client 2 の終わり", func() bool { return len(h.e.clients) == 1 })
+	h.eventually("client 2 の終わり", func() bool { return len(h.clients()) == 1 })
 	c := h.attach(ClientInfo{ID: 3})
 	h.keys(":option.set quitAll.allClients true<CR>")
 	h.settle()

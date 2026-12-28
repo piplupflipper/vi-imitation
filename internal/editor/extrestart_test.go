@@ -478,7 +478,7 @@ func TestExtRestartClients(t *testing.T) {
 	h, g := startGated(t, Config{Host: slowStop}, "abc\n")
 	b := h.attach(ClientInfo{ID: 2})
 	h.runFake()
-	first := func() string { return h.e.viewOf(h.e.clients[0]).message.Text }
+	first := func() string { return h.e.viewOf(h.clients()[0]).message.Text }
 
 	g.hold(holdStop)
 	b.keys(":ext restart fake<CR>")
@@ -497,7 +497,7 @@ func TestExtRestartClients(t *testing.T) {
 	b.keys(":ext restart fake<CR>")
 	h.eventually("2 回目の受け付け", func() bool { return h.clientMessageInLoop(2) == restartingFake })
 	b.term.closeInput()
-	h.eventually("client 2 の終わり", func() bool { return len(h.e.clients) == 1 })
+	h.eventually("client 2 の終わり", func() bool { return len(h.clients()) == 1 })
 	h.keys("l")
 	h.settle()
 	h.e.do(func() {
@@ -542,7 +542,7 @@ func TestExtRestartRecord(t *testing.T) {
 		},
 	} {
 		h.e.do(func() {
-			for _, c := range h.e.clients {
+			for _, c := range h.clients() {
 				h.e.viewOf(c).message = ui.Message{}
 			}
 			h.e.extManage.restarts = map[string]*clientView{"fake": h.e.findClient(2)}
@@ -551,7 +551,7 @@ func TestExtRestartRecord(t *testing.T) {
 			if got := h.clientMessageInLoop(2); got != tt.asked {
 				t.Errorf("%s: 実行した client のメッセージ = %q, want %q", tt.name, got, tt.asked)
 			}
-			if got := h.e.viewOf(h.e.clients[0]).message.Text; got != tt.op {
+			if got := h.e.viewOf(h.clients()[0]).message.Text; got != tt.op {
 				t.Errorf("%s: 操作中の client のメッセージ = %q, want %q", tt.name, got, tt.op)
 			}
 			if _, kept := h.e.extManage.restarts["fake"]; kept != tt.kept {

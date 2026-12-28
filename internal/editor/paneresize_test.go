@@ -71,8 +71,8 @@ func TestPaneResize(t *testing.T) {
 	h := start(t, cfg, "a.txt")
 	var version, file, other ext.BufferID
 	h.e.do(func() {
-		h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir}
-		version = h.e.clients[0].tabs[0].id
+		h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir}
+		version = h.clients()[0].tabs[0].id
 	})
 	peer := h.attach(ClientInfo{ID: 2, Pane: "%9", WorkDir: dir, Files: []string{filepath.Join(dir, "b.txt"), filepath.Join(dir, "c.txt")}})
 	h.e.do(func() {
@@ -156,8 +156,8 @@ func TestPaneResizeDoesNotBlock(t *testing.T) {
 	h := start(t, cfg, "a.txt")
 	var a, b ext.BufferID
 	h.e.do(func() {
-		h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir}
-		a = h.e.clients[0].tabs[0].id
+		h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir}
+		a = h.clients()[0].tabs[0].id
 	})
 	peer := h.attach(ClientInfo{ID: 2, Pane: "%9", WorkDir: dir, Files: []string{filepath.Join(dir, "b.txt")}})
 	h.e.do(func() { b = h.clientOf(peer.term).tabs[0].id })
@@ -189,7 +189,7 @@ func TestPaneResizeUnsupported(t *testing.T) {
 		}
 		h := start(t, cfg, "a.txt")
 		var a, b ext.BufferID
-		h.e.do(func() { a = h.e.clients[0].tabs[0].id })
+		h.e.do(func() { a = h.clients()[0].tabs[0].id })
 		peer := h.attach(ClientInfo{ID: 2, WorkDir: dir, Files: []string{filepath.Join(dir, "b.txt")}})
 		h.e.do(func() { b = h.clientOf(peer.term).tabs[0].id })
 		peer.keys(fmt.Sprintf(":fake.resize b%d b%d<CR>", a, b))

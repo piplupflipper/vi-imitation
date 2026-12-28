@@ -89,7 +89,7 @@ func TestDiffFoldReusedPane(t *testing.T) {
 	h.keys(":diffoff<CR>")
 	h.settle()
 	h.e.do(func() {
-		if got := maskOf(h.e.viewOf(h.e.clients[0]).cur); got != allB {
+		if got := maskOf(h.e.viewOf(h.clients()[0]).cur); got != allB {
 			t.Errorf("見比べを終えた後の a.txt = %s, want 始める前の %s", got, allB)
 		}
 	})

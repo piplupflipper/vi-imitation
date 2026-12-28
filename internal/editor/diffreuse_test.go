@@ -70,8 +70,8 @@ func (h *harness) tabsOf(p *peer) string {
 func (h *harness) noSplit(calls <-chan diffCall, n int) {
 	h.t.Helper()
 	h.e.do(func() {
-		if len(calls) != 0 || h.e.diff.pending != nil || len(h.e.clients) != n {
-			h.t.Errorf("分割 = %d 回、待ち = %v、client = %d; want 0、false、%d", len(calls), h.e.diff.pending != nil, len(h.e.clients), n)
+		if len(calls) != 0 || h.e.diff.pending != nil || len(h.clients()) != n {
+			h.t.Errorf("分割 = %d 回、待ち = %v、client = %d; want 0、false、%d", len(calls), h.e.diff.pending != nil, len(h.clients()), n)
 		}
 	})
 }
@@ -215,7 +215,7 @@ func TestDiffStartKeepsTabWhileTyping(t *testing.T) {
 				if !hidden {
 					// 最後にキーを受けたのが左の client でも、割ったときと同じく、editor/state は右のファイルのバッファを返す。
 					h.e.do(func() {
-						if got, want := h.e.editorState().Buffer, h.e.clients[0].tabs[0].id; got != want {
+						if got, want := h.e.editorState().Buffer, h.clients()[0].tabs[0].id; got != want {
 							t.Errorf("editor/state の buffer = %d, want a.txt の %d", got, want)
 						}
 					})
@@ -255,7 +255,7 @@ func TestDiffStartKeepsTabWhileWaiting(t *testing.T) {
 		for _, k := range editcmd.MustParseKeys("A!<Esc>") {
 			h.e.keys.push(keyInput{c: c, key: k})
 		}
-		if _, err := h.e.diffStart("fake", ext.DiffStartParams{A: version, B: h.e.clients[0].tabs[0].id}, nil); err != nil {
+		if _, err := h.e.diffStart("fake", ext.DiffStartParams{A: version, B: h.clients()[0].tabs[0].id}, nil); err != nil {
 			t.Errorf("diffStart = %v", err)
 		}
 	})
@@ -267,7 +267,7 @@ func TestDiffStartKeepsTabWhileWaiting(t *testing.T) {
 	// 外部のコマンド（:r !{cmd} など）の終わりを待っている間も替えない。出力はメモに入るためである。
 	h.e.do(func() {
 		h.e.shell = &shellJob{client: h.clientOf(left.term), cancel: func() {}}
-		if _, err := h.e.diffStart("fake", ext.DiffStartParams{A: version, B: h.e.clients[0].tabs[0].id}, nil); err != nil {
+		if _, err := h.e.diffStart("fake", ext.DiffStartParams{A: version, B: h.clients()[0].tabs[0].id}, nil); err != nil {
 			t.Errorf("diffStart = %v", err)
 		}
 		h.e.shell = nil
