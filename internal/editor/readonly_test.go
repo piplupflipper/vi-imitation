@@ -112,11 +112,11 @@ func TestReadOnlyExtensionEdit(t *testing.T) {
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), ReadOnlyArgs: true}, "a.txt")
 	for _, k := range []string{`\z`, `\n`} {
 		h.keys(k)
-		h.eventually("buffer/edit の応答 "+k, func() bool { return strings.Contains(h.e.message.Text, "applied=false v0 err=") })
+		h.eventually("buffer/edit の応答 "+k, func() bool { return strings.Contains(h.messageInLoop().Text, "applied=false v0 err=") })
 		if msg := h.message(); !strings.Contains(msg, "E21: 編集を禁止したバッファは変更できません") {
 			t.Errorf("%s: message = %q", k, msg)
 		}
-		h.e.do(func() { h.e.message.Text = "" })
+		h.e.do(func() { h.clearMessageTextInLoop() })
 	}
 	if got := h.text(); got != "x" {
 		t.Errorf("text = %q", got)

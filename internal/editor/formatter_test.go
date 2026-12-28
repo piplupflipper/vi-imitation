@@ -167,7 +167,7 @@ func TestStandardFormatterWillSaveTimeout(t *testing.T) {
 		h.eventually("整形ツールの拡張機能の起動", func() bool { return h.state("formatter") == exthost.StateRunning })
 		h.keys(":w<CR>")
 		h.eventually("書き出し", func() bool {
-			return strings.Contains(h.e.message.Text, "を書き込みました") || strings.Contains(h.e.message.Text, "整形を待たずに保存しました")
+			return strings.Contains(h.messageInLoop().Text, "を書き込みました") || strings.Contains(h.messageInLoop().Text, "整形を待たずに保存しました")
 		})
 		h.settle()
 		got, err := os.ReadFile(py)

@@ -74,7 +74,7 @@ func TestHelpOpensList(t *testing.T) {
 			if h.floatInLoop() != nil {
 				title = h.floatInLoop().title
 			}
-			message = h.e.message.Text
+			message = h.messageInLoop().Text
 		})
 		if title != tt.title || message != tt.message {
 			t.Errorf(":help %s: %q, message %q", tt.word, title, message)

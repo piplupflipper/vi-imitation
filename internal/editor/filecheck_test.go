@@ -29,7 +29,7 @@ func TestCheckStalled(t *testing.T) {
 			return statFile(p)
 		}
 	})
-	h.eventually("定期的な確認の知らせ", func() bool { return strings.Contains(h.e.message.Text, "終わりません") })
+	h.eventually("定期的な確認の知らせ", func() bool { return strings.Contains(h.messageInLoop().Text, "終わりません") })
 	h.keys("<Esc>:checktime<CR>")
 	h.settle()
 	if msg := h.message(); !strings.Contains(msg, "終わりません") {
@@ -468,7 +468,7 @@ func TestNoticeAfterExtCommand(t *testing.T) {
 	h.eventually("W12 の記録", func() bool { return strings.HasPrefix(h.cur().notice, "W12") })
 	// キーに割り当てたコマンドの後は問わない（続けて打つキーを答えに取らない）。記録は残る。
 	h.keys(`\d`)
-	h.eventually("キーのコマンドの結果", func() bool { return strings.HasPrefix(h.e.message.Text, "v") })
+	h.eventually("キーのコマンドの結果", func() bool { return strings.HasPrefix(h.messageInLoop().Text, "v") })
 	if p, n := h.promptText(), h.noticeOf(); p != "" || !strings.HasPrefix(n, "W12") {
 		t.Fatalf("キーのコマンドの後: prompt = %q, notice = %q", p, n)
 	}
@@ -522,7 +522,7 @@ func TestW11AndE211(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	h.eventually("E211", func() bool { return strings.HasPrefix(h.e.message.Text, "E211") })
+	h.eventually("E211", func() bool { return strings.HasPrefix(h.messageInLoop().Text, "E211") })
 }
 
 // 拡張機能の buffer/save は、外で変わったファイルへ書き出さずに断り（saved が false）、利用者に知らせる。
@@ -540,7 +540,7 @@ func TestBufferSaveChangedOnDisk(t *testing.T) {
 	h.keys(`\w`)
 	// 拡張機能の知らせ（saved=false）は、本体の断りの誤りを上書きせずに履歴に残る（#211）。
 	h.eventually("断りの表示", func() bool {
-		return strings.Contains(h.e.message.Text, "拡張機能の保存を断りました") &&
+		return strings.Contains(h.messageInLoop().Text, "拡張機能の保存を断りました") &&
 			slices.ContainsFunc(h.e.msgHistory, func(m ui.Message) bool { return strings.HasPrefix(m.Text, "saved=false") })
 	})
 	if got := readFile(t, path); got != "X\n" {
@@ -549,7 +549,7 @@ func TestBufferSaveChangedOnDisk(t *testing.T) {
 	h.keys(":w!<CR>")
 	h.settle()
 	h.keys(`ix<Esc>\w`)
-	h.eventually("保存", func() bool { return strings.HasPrefix(h.e.message.Text, "saved=true") })
+	h.eventually("保存", func() bool { return strings.HasPrefix(h.messageInLoop().Text, "saved=true") })
 	if got := readFile(t, path); got != "xxa\n" {
 		t.Errorf("file = %q", got)
 	}

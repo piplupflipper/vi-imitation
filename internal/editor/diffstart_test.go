@@ -407,7 +407,7 @@ func TestDiffStartOutsideMux(t *testing.T) {
 		if msg := h.message(); !strings.Contains(msg, "端末多重化ソフト") || !strings.Contains(msg, "split=false") {
 			t.Errorf("message = %q", msg)
 		}
-		h.e.do(func() { h.e.message = infoMessage("") })
+		h.e.do(func() { h.setMessageInLoop(infoMessage("")) })
 	}
 	if _, _, n := h.createdBuffer("HEAD:x"); n != 0 {
 		t.Errorf("隠れたバッファが %d 個残った", n)

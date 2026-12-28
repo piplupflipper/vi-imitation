@@ -461,8 +461,8 @@ func TestPreviewScroll(t *testing.T) {
 			if top != want {
 				t.Errorf("%s: preview top = %d, want %d", keys, top, want)
 			}
-			if h.cur() != f.bs || f.bs.state.Cursor().Line != 0 || f.preview.focus || h.e.message.Text != "" {
-				t.Errorf("%s: focus or the list cursor moved, or a message %q", keys, h.e.message.Text)
+			if h.cur() != f.bs || f.bs.state.Cursor().Line != 0 || f.preview.focus || h.messageInLoop().Text != "" {
+				t.Errorf("%s: focus or the list cursor moved, or a message %q", keys, h.messageInLoop().Text)
 			}
 			if c := f.preview.bs.state.Cursor().Line; c < top || c >= top+rows {
 				t.Errorf("%s: preview cursor %d is outside %d..%d", keys, c, top, top+rows-1)
@@ -494,8 +494,8 @@ func TestPreviewScroll(t *testing.T) {
 	h.keys("<S-Down>")
 	h.settle()
 	h.e.do(func() {
-		if f.preview.bs != nil || h.e.message.Text != "" || f.bs.state.Cursor().Line != 1 {
-			t.Errorf("scroll without contents: %+v %q", f.preview.bs, h.e.message.Text)
+		if f.preview.bs != nil || h.messageInLoop().Text != "" || f.bs.state.Cursor().Line != 1 {
+			t.Errorf("scroll without contents: %+v %q", f.preview.bs, h.messageInLoop().Text)
 		}
 	})
 	h.keys("<Esc>")
@@ -526,15 +526,15 @@ func TestPreviewScroll(t *testing.T) {
 	h.keys("<S-Down><A-S-Down>")
 	h.settle()
 	h.e.do(func() {
-		if h.floatInLoop() != k || k.bs.state.Cursor().Line != 0 || h.e.message.Text != "" {
-			t.Errorf("scroll without a preview: cursor %+v, message %q", k.bs.state.Cursor(), h.e.message.Text)
+		if h.floatInLoop() != k || k.bs.state.Cursor().Line != 0 || h.messageInLoop().Text != "" {
+			t.Errorf("scroll without a preview: cursor %+v, message %q", k.bs.state.Cursor(), h.messageInLoop().Text)
 		}
 	})
 	h.keys("<Esc><S-Down><S-Up>")
 	h.settle()
 	h.e.do(func() {
-		if h.floatInLoop() != nil || h.cur() != tab || tab.state.Cursor().Line != 4 || h.e.message.Text != "" {
-			t.Errorf("<S-Down> in a tab: cursor %+v, message %q", tab.state.Cursor(), h.e.message.Text)
+		if h.floatInLoop() != nil || h.cur() != tab || tab.state.Cursor().Line != 4 || h.messageInLoop().Text != "" {
+			t.Errorf("<S-Down> in a tab: cursor %+v, message %q", tab.state.Cursor(), h.messageInLoop().Text)
 		}
 	})
 }
@@ -1010,7 +1010,7 @@ func TestStandardPreviewScroll(t *testing.T) {
 	h90.settle()
 	h90.e.do(func() {
 		f := h90.floatInLoop()
-		if f == nil || f.bs.buf.Line(0) != "a.go" || f.list.state.Cursor().Line != 0 || h90.e.message.Text != "" {
+		if f == nil || f.bs.buf.Line(0) != "a.go" || f.list.state.Cursor().Line != 0 || h90.messageInLoop().Text != "" {
 			t.Errorf("scroll on the 90-column screen changed the finder")
 		}
 	})

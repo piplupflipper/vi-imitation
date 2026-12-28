@@ -72,7 +72,7 @@ func TestInputAsk(t *testing.T) {
 		return h.outputOf("input") == "value=\"ｘ全角\\ty\" cancelled=false err=<nil>\n"
 	})
 	h.eventually("答えの知らせ", func() bool {
-		return h.e.message.Text == "問いに「ｘ全角\ty」と答えました" && h.e.activeChoice() == nil
+		return h.messageInLoop().Text == "問いに「ｘ全角\ty」と答えました" && h.e.activeChoice() == nil
 	})
 
 	// 空の中身の確定と、<Esc> と <C-c> の取り消しを区別する。
@@ -80,7 +80,7 @@ func TestInputAsk(t *testing.T) {
 	h.waitInput("初めの中身が無い問い", "", "名前:")
 	h.keys("<CR>")
 	h.eventually("空の確定", func() bool { return strings.HasSuffix(h.outputOf("input"), "value=\"\" cancelled=false err=<nil>\n") })
-	h.eventually("空の確定の知らせ", func() bool { return h.e.message.Text == "問いに空の文字列で答えました" })
+	h.eventually("空の確定の知らせ", func() bool { return h.messageInLoop().Text == "問いに空の文字列で答えました" })
 	h.keys(`\i`)
 	h.waitInput("取り消す問い", "", "名前:")
 	h.keys("abc<Esc>")
@@ -279,7 +279,7 @@ func TestInputAskQueue(t *testing.T) {
 		t.Errorf("答え = %q, want %q", got, want)
 	}
 	h.eventually("最後の答え", func() bool {
-		return h.e.message.Text == "問い 3 を取り消しました" && h.e.activeChoice() == nil
+		return h.messageInLoop().Text == "問い 3 を取り消しました" && h.e.activeChoice() == nil
 	})
 	if got := h.text(); got != "abc" {
 		t.Errorf("問いの間の入力で編集した: %q", got)

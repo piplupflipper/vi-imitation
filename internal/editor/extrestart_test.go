@@ -117,12 +117,12 @@ func startGated(t *testing.T, cfg Config, text string) (*harness, *gatedExt) {
 func (h *harness) runFake() {
 	h.t.Helper()
 	h.keys(":fake.echo x<CR>")
-	h.eventually("fake の起動", func() bool { return h.e.message.Text == `args={"text":"x"}` })
+	h.eventually("fake の起動", func() bool { return h.messageInLoop().Text == `args={"text":"x"}` })
 }
 
 func (h *harness) waitText(want string) {
 	h.t.Helper()
-	h.eventually(want, func() bool { return h.e.message.Text == want })
+	h.eventually(want, func() bool { return h.messageInLoop().Text == want })
 }
 
 // 動いている拡張機能の :ext restart は、前のプロセスを止めてから次を起動し、前のプロセスの表示とポップアップを消し、
@@ -167,7 +167,7 @@ func TestExtRestartRunning(t *testing.T) {
 		}
 	})
 	h.keys(`\b`)
-	h.eventually("バッファの送り直し", func() bool { return strings.HasPrefix(h.e.message.Text, "bufs: open 1 a.txt") })
+	h.eventually("バッファの送り直し", func() bool { return strings.HasPrefix(h.messageInLoop().Text, "bufs: open 1 a.txt") })
 
 	// 空白が重なっても読む。止めている間もキーを処理する。
 	g.hold(holdStop)

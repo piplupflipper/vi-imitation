@@ -22,7 +22,7 @@ func TestSetFileType(t *testing.T) {
 	status := &ui.StatusLine{Left: []string{ui.StatusPartName}, Right: []string{ui.StatusPartFileType}}
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), StatusLine: status})
 	h.keys(`\b`)
-	h.eventually("拡張機能の起動", func() bool { return h.e.message.Text == "bufs: open 1 ." })
+	h.eventually("拡張機能の起動", func() bool { return h.messageInLoop().Text == "bufs: open 1 ." })
 	if st := h.state("ftx"); st != exthost.StateNotStarted {
 		t.Fatalf("ftx: state = %v", st)
 	}
@@ -34,19 +34,19 @@ func TestSetFileType(t *testing.T) {
 		t.Errorf(":set filetype=fakeft の後の画面に種類が無い: %q", s)
 	}
 	h.keys(`\b`)
-	h.eventually("buffer/open の送り直し", func() bool { return h.e.message.Text == "bufs: open 1 ., open 1 ." })
+	h.eventually("buffer/open の送り直し", func() bool { return h.messageInLoop().Text == "bufs: open 1 ., open 1 ." })
 	h.keys(`\y`)
-	h.eventually("拡張機能の複製の種類", func() bool { return h.e.message.Text == "b1 . ft=fakeft" })
+	h.eventually("拡張機能の複製の種類", func() bool { return h.messageInLoop().Text == "b1 . ft=fakeft" })
 	h.keys(":option.get filetype<CR>")
-	h.eventually(":option.get", func() bool { return h.e.message.Text == "filetype=fakeft" })
+	h.eventually(":option.get", func() bool { return h.messageInLoop().Text == "filetype=fakeft" })
 
 	// 同じ値にしても送り直さない（exthost.Host.UpdateBuffer は属性が変わらなければ何もしない）。
 	h.keys(":set filetype=fakeft<CR>")
 	h.keys(":option.set filetype go<CR>")
 	h.keys(`\b`)
-	h.eventually(":option.set の後の記録", func() bool { return h.e.message.Text == "bufs: open 1 ., open 1 ., open 1 ." })
+	h.eventually(":option.set の後の記録", func() bool { return h.messageInLoop().Text == "bufs: open 1 ., open 1 ., open 1 ." })
 	h.keys(`\y`)
-	h.eventually(":option.set の後の複製の種類", func() bool { return h.e.message.Text == "b1 . ft=go" })
+	h.eventually(":option.set の後の複製の種類", func() bool { return h.messageInLoop().Text == "b1 . ft=go" })
 
 	// 名前を付けて書き出すと、パスを知らせ直し、種類は残す。
 	h.keys("ihello<Esc>:w a.txt<CR>")
@@ -55,7 +55,7 @@ func TestSetFileType(t *testing.T) {
 		return err == nil && string(b) == "hello\n"
 	})
 	h.keys(`\y`)
-	h.eventually(":w a.txt の後の複製", func() bool { return h.e.message.Text == "b1 a.txt ft=go" })
+	h.eventually(":w a.txt の後の複製", func() bool { return h.messageInLoop().Text == "b1 a.txt ft=go" })
 	h.e.do(func() {
 		if got := h.cur().fileType(); got != "go" {
 			t.Errorf(":w a.txt の後の種類 = %q, want go", got)
@@ -97,10 +97,10 @@ func TestReopenResetsBufferOptions(t *testing.T) {
 	for _, cmd := range []string{":e<CR>", ":e!<CR>"} {
 		h.keys(":set filetype=other<CR>")
 		h.keys(`\y`)
-		h.eventually(cmd+" の前の複製の種類", func() bool { return h.e.message.Text == "b2 b.fakeft ft=other" })
+		h.eventually(cmd+" の前の複製の種類", func() bool { return h.messageInLoop().Text == "b2 b.fakeft ft=other" })
 		h.keys(cmd)
 		h.keys(`\y`)
-		h.eventually(cmd+" の後の複製の種類", func() bool { return h.e.message.Text == "b2 b.fakeft ft=fakeft" })
+		h.eventually(cmd+" の後の複製の種類", func() bool { return h.messageInLoop().Text == "b2 b.fakeft ft=fakeft" })
 		h.e.do(func() {
 			if got := h.cur().fileType(); got != "fakeft" {
 				t.Errorf("%s の後の種類 = %q, want fakeft", cmd, got)
@@ -116,11 +116,11 @@ func TestBufferOptionPerBuffer(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "a\n", "b.txt": "b\n"})
 	h := start(t, Config{WorkDir: dir}, "a.txt")
 	h.keys(":set filetype=one<CR>:e b.txt<CR>:option.get filetype<CR>")
-	h.eventually("b.txt の値", func() bool { return h.e.message.Text == "filetype=" })
+	h.eventually("b.txt の値", func() bool { return h.messageInLoop().Text == "filetype=" })
 	h.keys(":b1<CR>:set filetype?<CR>")
-	h.eventually("a.txt の値", func() bool { return h.e.message.Text == "filetype=one" })
+	h.eventually("a.txt の値", func() bool { return h.messageInLoop().Text == "filetype=one" })
 	h.keys(":set nosuch<CR>")
-	h.eventually("知らない設定", func() bool { return strings.HasPrefix(h.e.message.Text, "E518: ") })
+	h.eventually("知らない設定", func() bool { return strings.HasPrefix(h.messageInLoop().Text, "E518: ") })
 }
 
 // 範囲がエディタ全体の項目の初めの値は Config.Options で渡し、範囲がバッファごとの項目と表に無い名前は使わない。
@@ -186,8 +186,8 @@ func TestLineNumberOption(t *testing.T) {
 		h.keys(s.keys)
 		h.settle()
 		h.e.do(func() {
-			if !strings.HasPrefix(h.e.message.Text, s.code) {
-				t.Errorf("%s: message = %q, want %s", s.keys, h.e.message.Text, s.code)
+			if !strings.HasPrefix(h.messageInLoop().Text, s.code) {
+				t.Errorf("%s: message = %q, want %s", s.keys, h.messageInLoop().Text, s.code)
 			}
 			if got := h.e.options.Get(option.LineNumberMinWidth).Int(); got != 1 {
 				t.Errorf("%s: minWidth = %d, want 1（変えない）", s.keys, got)

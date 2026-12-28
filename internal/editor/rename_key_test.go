@@ -43,19 +43,19 @@ func TestRenameKeyCommandLine(t *testing.T) {
 	// 新しい名前を打って <CR> で、提供者へ問い合わせる。
 	h.keys("<Space>lnnewName<CR>")
 	want := `lspx rename cursor=0:0 range=- args={"text":"newName"} withheld=false`
-	h.eventually("<Space>lnnewName<CR>", func() bool { return h.e.message.Text == want })
+	h.eventually("<Space>lnnewName<CR>", func() bool { return h.messageInLoop().Text == want })
 
 	// 提供者の無いバッファ: <Space>ln はコマンドラインに入らず、打った時点で知らせる。
 	h.keys(":e b.txt<CR>")
 	h.settle()
-	h.e.do(func() { h.e.message.Text = "" })
+	h.e.do(func() { h.clearMessageTextInLoop() })
 	h.keys("<Space>ln")
 	h.settle()
 	if m, s := cmdline(); m != command.ModeNormal || s != "" || !strings.Contains(h.message(), "rename の提供者がありません") {
 		t.Errorf("b.txt の <Space>ln: mode %v, cmdline %q, message %q", m, s, h.message())
 	}
 	// :rename を手で打ったときは、<CR> の後に同じ文言になる。
-	h.e.do(func() { h.e.message.Text = "" })
+	h.e.do(func() { h.clearMessageTextInLoop() })
 	h.keys(":rename foo")
 	h.settle()
 	if m, _ := cmdline(); m != command.ModeCommandLine {

@@ -152,9 +152,9 @@ func TestExtensionOptionSet(t *testing.T) {
 	run := func(cmd, want string) {
 		t.Helper()
 		h.settle()
-		h.e.do(func() { h.e.message.Text = "" }) // 前の結果と同じ文言を待ち違えないように消す
+		h.e.do(func() { h.clearMessageTextInLoop() }) // 前の結果と同じ文言を待ち違えないように消す
 		h.keys(":" + cmd + "<CR>")
-		h.eventually(cmd+" の結果 "+want, func() bool { return strings.Contains(h.e.message.Text, want) })
+		h.eventually(cmd+" の結果 "+want, func() bool { return strings.Contains(h.messageInLoop().Text, want) })
 	}
 	indent := func(what, want string) {
 		t.Helper()
@@ -242,9 +242,9 @@ func TestExtensionOptionMask(t *testing.T) {
 	run := func(cmd string) {
 		t.Helper()
 		h.settle()
-		h.e.do(func() { h.e.message.Text = "" })
+		h.e.do(func() { h.clearMessageTextInLoop() })
 		h.keys(":" + cmd + "<CR>")
-		h.eventually(cmd+" の結果", func() bool { return strings.Contains(h.e.message.Text, "set ok") })
+		h.eventually(cmd+" の結果", func() bool { return strings.Contains(h.messageInLoop().Text, "set ok") })
 	}
 	indent := func(what, want string) {
 		t.Helper()

@@ -245,7 +245,7 @@ func TestFinderSelectReplayNoAnswer(t *testing.T) {
 	h.waitReplayStopped(t)
 	h.e.do(func() {
 		if !h.shownPrefix("再生の途中で拡張機能 fake の view/selectSync の結果を 2s 待ったので、再生を止めました") {
-			t.Errorf("期限で止めた知らせが無い（message %q）", h.e.message.Text)
+			t.Errorf("期限で止めた知らせが無い（message %q）", h.messageInLoop().Text)
 		}
 	})
 	h.keys("<Esc>")

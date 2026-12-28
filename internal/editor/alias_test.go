@@ -125,7 +125,7 @@ func TestConfigCommandAliases(t *testing.T) {
 		t.Errorf(":tabnew: tabs = %q (message %q)", got, h.message())
 	}
 	h.keys(":ec こんにちは|x<CR>")
-	h.eventually("拡張機能のコマンドへの別名", func() bool { return h.e.message.Text == `args={"text":"こんにちは|x"}` })
+	h.eventually("拡張機能のコマンドへの別名", func() bool { return h.messageInLoop().Text == `args={"text":"こんにちは|x"}` })
 
 	h.keys(":fake.list commands<CR>")
 	h.waitMessage("list {")

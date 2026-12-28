@@ -171,7 +171,7 @@ func TestExtSync(t *testing.T) {
 
 	// 本体を起動し直さずに実行ファイルだけの更新を続けても、前の版を動かし続け、起動し直しを求める（#959）。:ext update でも同じである。
 	for _, u := range []struct{ command, version, binary string }{{":ext sync", "v4", "v4"}, {":ext update", "main", "v5"}} {
-		h.e.do(func() { h.e.closeFloat(true); h.e.message = ui.Message{} })
+		h.e.do(func() { h.e.closeFloat(true); h.setMessageInLoop(ui.Message{}) })
 		writeConfig(entry(u.version))
 		h.keys(u.command + "<CR>")
 		h.waitMessage("拡張機能: 追加 0、更新 1、削除 0、変更なし 0、失敗 0")
@@ -296,7 +296,7 @@ func TestExtSyncOutdatedTwice(t *testing.T) {
 					if s.report == "" && strings.Contains(text, "f: ") || !strings.HasSuffix(text, s.report) {
 						t.Errorf("%d 回目の内訳 = %q, want %q", i+1, text, s.report)
 					}
-					if msg := h.e.message.Text; strings.Contains(msg, restartHint) != (s.report != "") {
+					if msg := h.messageInLoop().Text; strings.Contains(msg, restartHint) != (s.report != "") {
 						t.Errorf("%d 回目のメッセージ = %q", i+1, msg)
 					}
 					h.e.closeFloat(true)

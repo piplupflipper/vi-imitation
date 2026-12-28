@@ -23,10 +23,10 @@ func TestExtCommandLine(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "abc\ndef\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
 	h.keys(":fake.echo こんにちは | \"世界\"<CR>")
-	h.eventually("args の表示", func() bool { return h.e.message.Text == `args={"text":"こんにちは | \"世界\""}` })
+	h.eventually("args の表示", func() bool { return h.messageInLoop().Text == `args={"text":"こんにちは | \"世界\""}` })
 	h.keys(":fake.echo<CR>")
 	// 引数が無ければ args に text を入れない（表示は空か null）。
-	h.eventually("args の無い表示", func() bool { return h.e.message.Text == "args=" || h.e.message.Text == "args=null" })
+	h.eventually("args の無い表示", func() bool { return h.messageInLoop().Text == "args=" || h.messageInLoop().Text == "args=null" })
 	h.keys(":fake.upper<CR>")
 	h.settle()
 	if got := h.text(); got != "ABC\ndef" {
@@ -72,7 +72,7 @@ func TestExtCommandLine(t *testing.T) {
 	// 状態は exthost の側で先に変わり、その知らせ（StateChange）は後からイベントループへ届く。
 	// 知らせの処理はメッセージを書き換えるので、host.State ではなく、イベントループが知らせを処理し終えたことを待ってからキーを送る（#212）。
 	h.eventually("無効の知らせ", func() bool {
-		return h.e.message.Text == "拡張機能 fake は失敗が続いたので無効にしました（:ext restart fake で起動し直せます）"
+		return h.messageInLoop().Text == "拡張機能 fake は失敗が続いたので無効にしました（:ext restart fake で起動し直せます）"
 	})
 	h.keys(":fake.echo x<CR>")
 	h.settle()
@@ -159,7 +159,7 @@ func TestACPPromptFromCommandLine(t *testing.T) {
 	h.keys("<Esc><Esc>")
 	h.eventually("ポップアップが閉じること", func() bool { return h.floatInLoop() == nil })
 	h.keys(":acp.cancel now<CR>")
-	h.eventually("引数の誤りの知らせ", func() bool { return h.e.message.Text == "acp.cancel: 引数を取らない" })
+	h.eventually("引数の誤りの知らせ", func() bool { return h.messageInLoop().Text == "acp.cancel: 引数を取らない" })
 }
 
 // ビジュアルモードの <Leader>k は、設定の定型文を入れた入力の行を出し、<CR> で、保存していない変更を含む選んだ範囲を

@@ -215,7 +215,7 @@ func TestNoHoverInFocusedPopup(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.provft": "abc\n", "b.txt": "b\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: providerSpecs(t), FileTypes: map[string]string{".provft": "provft"}}, "b.txt")
 	h.keys(":e a.provft<CR>:popup<CR>K")
-	h.eventually("断った知らせ", func() bool { return strings.Contains(h.e.message.Text, "ポップアップの中では") })
+	h.eventually("断った知らせ", func() bool { return strings.Contains(h.messageInLoop().Text, "ポップアップの中では") })
 	var shrunk bool
 	h.e.do(func() { shrunk = h.floatInLoop() != nil && h.floatInLoop().shrunk && h.floatInLoop().focused })
 	if !shrunk {

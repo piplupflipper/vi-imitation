@@ -134,7 +134,7 @@ func TestReloadRandomOnEditor(t *testing.T) {
 		}
 		h.keys(`\d`)
 		h.eventually(what+"の後の拡張機能の複製", func() bool {
-			return h.e.message.Text == fmt.Sprintf("v%d:%q", h.cur().buf.Version(), h.cur().buf.Text())
+			return h.messageInLoop().Text == fmt.Sprintf("v%d:%q", h.cur().buf.Version(), h.cur().buf.Text())
 		})
 	}
 	check := func(what, want string) {

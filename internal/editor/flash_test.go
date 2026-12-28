@@ -227,8 +227,8 @@ func TestYankHighlightOption(t *testing.T) {
 		h.keys(s.keys)
 		h.settle()
 		h.e.do(func() {
-			if !strings.HasPrefix(h.e.message.Text, s.code) {
-				t.Errorf("%s: message = %q, want %s", s.keys, h.e.message.Text, s.code)
+			if !strings.HasPrefix(h.messageInLoop().Text, s.code) {
+				t.Errorf("%s: message = %q, want %s", s.keys, h.messageInLoop().Text, s.code)
 			}
 			if got := h.e.options.Get(option.YankHighlightMs).Int(); got != 0 {
 				t.Errorf("%s: yank.highlightMs = %d, want 0（変えない）", s.keys, got)

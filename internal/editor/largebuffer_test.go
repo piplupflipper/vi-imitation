@@ -40,7 +40,7 @@ func TestLargeBufferWithheld(t *testing.T) {
 	big := strings.Repeat("0123456789\n", 2*largeLimit/11)
 	dir := writeFiles(t, map[string]string{"big.txt": big})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), Host: exthost.Config{MaxBufferMessageBytes: largeLimit}}, "big.txt")
-	h.eventually("開いたときの警告", func() bool { return strings.Contains(h.e.message.Text, "big.txt "+tooLargeWarning) })
+	h.eventually("開いたときの警告", func() bool { return strings.Contains(h.messageInLoop().Text, "big.txt "+tooLargeWarning) })
 
 	// バッファを使うコマンドは、大きすぎて送っていないことを伝えて失敗する。テキストは変えない。
 	h.keys(`\d`)
@@ -50,13 +50,13 @@ func TestLargeBufferWithheld(t *testing.T) {
 	}
 	// バッファを使わないコマンドは実行する（拡張機能は無効になっていない）。
 	h.keys(`\s`)
-	h.eventually(`\s の結果`, func() bool { return strings.HasPrefix(h.e.message.Text, "mode=normal") })
+	h.eventually(`\s の結果`, func() bool { return strings.HasPrefix(h.messageInLoop().Text, "mode=normal") })
 
 	// 上限に収まるまで消すと、全文を送り直す。
 	h.keys("ggdG")
 	h.settle()
 	h.keys(`\d`)
-	h.eventually("送り直した複製", func() bool { return h.e.message.Text == `v1:""` })
+	h.eventually("送り直した複製", func() bool { return h.messageInLoop().Text == `v1:""` })
 	// 戻して上限を超えても、2 回目の警告は出さない。
 	h.keys("u")
 	h.settle()
@@ -149,7 +149,7 @@ func TestLargeBufferWarnOnGrowth(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "abc\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), Host: exthost.Config{MaxBufferMessageBytes: largeLimit}}, "a.txt")
 	h.keys(`\d`)
-	h.eventually("送っている間の複製", func() bool { return h.e.message.Text == `v0:"abc"` })
+	h.eventually("送っている間の複製", func() bool { return h.messageInLoop().Text == `v0:"abc"` })
 	if n := countMessages(h, tooLargeWarning); n != 0 {
 		t.Fatalf("上限に収まるバッファで警告した: %d", n)
 	}
