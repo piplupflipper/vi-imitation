@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	sitter "github.com/tree-sitter/go-tree-sitter"
+
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/rpc"
 	"github.com/piplupflipper/vi-imitation/internal/tsparser"
@@ -116,6 +118,9 @@ func TestFoldQueryEnds(t *testing.T) {
 		}},
 		{"複数行の文字列の中の #", "yaml", "a:\n  b: |\n   x\n   # y\n", []string{"a:..# y", "b: |..# y"}},
 		{"テーブルの後のコメントと、文字列の中の #", "toml", "[a]\nb = 1 # x\n# c = 2\n\n# d の説明\n[d]\ne = '''\n# f\n#'''\n\n# 終わり", []string{"[a]..b = 1 # x", "[d]..#'''"}},
+		// 鍵の無いテーブルは、見出しの括弧のためにまとまりにもなる。その範囲は次のテーブルの説明を含むので、使わない。
+		{"中身の無いテーブルの後のコメント", "toml", "[a]\n# b の説明\n[b]\nx = 1\n\n# c の説明\n[c]\n\n# d1\n# d2\n[d]\ny = 1", []string{"[b]..x = 1", "[d]..y = 1"}},
+		{"同じ行から始まる配列は別のまとまり", "toml", "x = [\n  1,\n]\n# a の説明\n[a]\ny = [\n  1,\n]", []string{"x = [..]", "[a]..]", "y = [..]"}},
 		{"空白だけの行", "make", "a:\n\tb\n\t\n  \nc:\n\td\n\te", []string{"a:..b", "c:..e"}},
 	} {
 		t.Run(tt.lang+"/"+tt.name, func(t *testing.T) {
@@ -258,7 +263,10 @@ func TestNewFoldQueryErrors(t *testing.T) {
 //
 // req: FR-511
 func TestFoldQueryTyping(t *testing.T) {
-	const jsx = "export function A() {\n  return (\n    <main>\n      <ul>\n        <li>1</li>\n      </ul>\n\n      <Foo\n        a=\"b\"\n      />\n    </main>\n  );\n}"
+	// 要素を 1 つ打つ間の崩れた木では、下の <Foo の途中から、最後の </div> までが 1 つの要素になることがある。
+	const jsx = "export function A() {\n  return (\n    <main>\n      <ul>\n        <li>1</li>\n        <li>2</li>\n      </ul>\n\n      <Foo\n        a={1}\n        b=\"c\"\n      />\n" +
+		"      <ol>\n        <li>3</li>\n      </ol>\n      <div className=\"a\">\n        <p>\n          a\n        </p>\n      </div>\n    </main>\n  );\n}"
+	jsxHeads := []string{"      <ul>", "      <Foo", "      <ol>", "      <div className=\"a\">"}
 	const jsxTyped = "      <Bar a={b} c=\"d\">\n        {x.map((y) => (\n          <i key={y}>{y}</i>\n        ))}\n      </Bar>\n"
 	for _, tt := range []struct {
 		lang, src string
@@ -269,8 +277,8 @@ func TestFoldQueryTyping(t *testing.T) {
 		{"yaml", "s:\n  a:\n    b: \"1\"\n    c: 2\n\n  d:\n    - \"3\"\n    - 4", 4, "  n:\n    k: \"v\"\n    l: |\n      x\n    m: {a: 1}\n", []string{"  a:", "  d:"}},
 		{"toml", "[a]\nb = \"1\"\nc = 2\n\n[d]\ne = [\n  1,\n]", 3, "[[n]]\nk = \"v\"\nl = [\n  1,\n]\n", []string{"[a]", "[d]", "e = ["}},
 		{"html", "<body>\n<ul>\n  <li>1</li>\n</ul>\n\n<div>\n  <b>2</b>\n</div>\n</body>", 4, "<section class=\"a\">\n  <p>x</p>\n  <img src='a'>\n</section>\n", []string{"<ul>", "<div>"}},
-		{"tsx", jsx, 6, jsxTyped, []string{"      <ul>", "      <Foo"}},
-		{"javascript", jsx, 6, jsxTyped, []string{"      <ul>", "      <Foo"}},
+		{"tsx", jsx, 7, jsxTyped, jsxHeads},
+		{"javascript", jsx, 7, jsxTyped, jsxHeads},
 		{"ini", "[a]\nb = 1\nc = 2\n\n[d]\ne = 3\nf = 4", 3, "[n]\nk = \"v\"\n; c\n", []string{"[a]", "[d]"}},
 		{"make", "a:\n\tb\n\tc\n\nd:\n\te\n\tf", 3, "n: a \\\n  b\n\t@echo \"$(X)\"\n", []string{"a:", "d:"}},
 		{"dockerfile", "FROM a\nRUN b \\\n  c\n\nRUN d \\\n  e", 3, "COPY --from=x a b\nRUN f \\\n  g\n", []string{"RUN b \\", "RUN d \\"}},
@@ -357,13 +365,63 @@ func TestFoldQueryLong(t *testing.T) {
 					shortest = min(shortest, time.Since(start))
 				}
 				d.cancel = func() bool { return true }
-				if _, ok := d.withQueryFolds(nil); ok && n > cancelCheckEvery {
+				if _, _, ok := d.withQueryFolds(nil); ok && n > cancelCheckEvery {
 					t.Error("取り消しても、最後まで列挙した")
 				}
 				return shortest
 			}
 			if a, b := best(small), best(times*small); b > 4*times*a {
 				t.Errorf("大きさを %d 倍にすると、時間が %v から %v になった", times, a, b)
+			}
+		})
+	}
+}
+
+// TestFoldQueryLimit は、離れた 2 つのノードの組をすべて挙げるクエリでも、一致の数が並びの長さの 2 乗にならずに終わり、
+// 構文木の形で決めた範囲が届き、上限を超えたことをログに 1 回だけ書くことを確かめる。隣のノードだけをつなぐクエリは、上限を超えない。
+//
+// req: FR-511
+func TestFoldQueryLimit(t *testing.T) {
+	const pairs = 1000
+	text := "{\n" + strings.Repeat("\"a\": [\n1\n],\n", pairs) + "\"b\": 1\n}"
+	for _, tt := range []struct {
+		name, query string
+		logs        int
+	}{
+		{"組をすべて挙げる", "(object (pair) @fold (pair) @fold)", 1},
+		{"隣だけをつなぐ", "(object (pair) @fold . (pair) @fold)", 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := withFoldQuery(t, tt.query, text)
+			qc := sitter.NewQueryCursor()
+			defer qc.Close()
+			qc.SetMatchLimit(foldMatchLimit)
+			matches, n := qc.Matches(d.lang.folds.query, d.tree.RootNode(), d.src), 0
+			for matches.Next() != nil {
+				n++
+			}
+			if n > 2*foldMatchLimit*pairs {
+				t.Errorf("一致が %d 個ある。鍵の数の 2 乗に近い", n)
+			}
+			f := newFoldDriver(t, "package p")
+			var logs bytes.Buffer
+			f.h.folds.log = log.New(&logs, "", 0)
+			f.lang = d.lang
+			for range 2 {
+				f.sent = nil
+				f.open(text)
+				starts := map[int]bool{}
+				for _, r := range f.sent[0].Folds {
+					starts[r.StartLine] = true
+				}
+				for i := range pairs {
+					if !starts[1+3*i] {
+						t.Fatalf("%d 個目の配列の行から始まる範囲が無い", i+1)
+					}
+				}
+			}
+			if got := strings.Count(logs.String(), "折りたたみのクエリの一致が多すぎる"); got != tt.logs {
+				t.Errorf("上限のログ = %d 回, want %d\n%s", got, tt.logs, logs.String())
 			}
 		})
 	}

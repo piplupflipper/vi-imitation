@@ -26,11 +26,19 @@ import (
 // foldCaptureName は、折りたためる範囲のノードに付けるキャプチャの名前である。nvim-treesitter の folds.scm と同じ名前である。
 const foldCaptureName = "fold"
 
+// foldMatchLimit は、折りたたみのクエリの、同時に持つ途中の一致の数の上限である（QueryCursor.SetMatchLimit）。超えると、tree-sitter が一致の一部を捨てる。
+// 利用者のクエリが、離れた 2 つのノードの組をすべて挙げるもの（(m (p) @fold (p) @fold)）だと、一致の数が並びの長さの 2 乗になる。
+// 範囲を求める goroutine は 1 つなので、終わるまで、ほかのバッファの範囲も届かない。
+// 鍵が 2,000 個の YAML では、上限が無いか 1024 だと 20 秒で終わらず、256 で 1.9 秒、64 で 0.14 秒だった（2026-12-28）。
+const foldMatchLimit = 64
+
 // foldQuery は、1 つの言語の折りたたみのクエリである。
 type foldQuery struct {
 	query *sitter.Query
 	// capture は、@fold のキャプチャの番号である。
 	capture uint32
+	// limitLogged は、foldMatchLimit を超えたことをログに書いたかである。範囲を求める goroutine だけが触る。
+	limitLogged bool
 }
 
 // newFoldQuery は、文法 grammar の折りたたみのクエリ src を解釈する。文法に無いノードの名前などの誤りがあるか、@fold が無ければ誤りを返す。
@@ -61,31 +69,35 @@ type foldCandidate struct {
 	ext.FoldRange
 	// query は、クエリで求めたことを表す。偽なら、構文木の形で決めたまとまりである。
 	query bool
+	// node は、まとまりの全体のノードの ID である。クエリの範囲では使わない。
+	node uintptr
 }
 
 // withQueryFolds は、まとまりの範囲 blocks に、折りたたみのクエリの範囲を足して返す。
+// limited は、一致が foldMatchLimit を超え、範囲の一部を求めていないことを表す。
 // d.cancel が真を返して途中でやめたら、ok は false である。
+//
+// クエリの一致が 1 つのノードだけなら、そのノードのまとまりの範囲を、クエリの範囲で置き換える（2 行に満たなければ、どちらも作らない）。
+// 鍵の無い TOML のテーブルは、見出しの括弧のためにまとまりにもなり、その範囲は、次のテーブルの説明のコメントを含むためである。
+// 同じ行から始まっても、別のノードのまとまりは残す。
 //
 // 返す範囲は、どの 2 つも、入れ子になるか、1 つの行だけを分け合うか、重ならない。同じ行から始まる範囲は複数あってよい。
 // 構文木のノードどうしは入れ子になるか重ならないので、外れるのは、複数のノードをつなぐパターンの範囲だけである。
 // 外れたら、まとまりの範囲を残す（誤ったクエリで、今までの範囲を失わない）。クエリの範囲どうしなら、始まりの行が前のものを残す。
 //
 // req: FR-511
-func (d *document) withQueryFolds(blocks []ext.FoldRange) (_ []ext.FoldRange, ok bool) {
-	cands := make([]foldCandidate, 0, len(blocks))
-	for _, r := range blocks {
-		// 空行を除くのは、空行を除いたクエリの範囲と食い違わないようにするためである（空行まで続くノードは、外側のノードも空行まで続く）。
-		r.EndLine = d.trimBlankRows(r.StartLine, r.EndLine-1) + 1
-		cands = append(cands, foldCandidate{FoldRange: r})
-	}
+func (d *document) withQueryFolds(blocks []foldCandidate) (_ []ext.FoldRange, limited, ok bool) {
+	var cands []foldCandidate
+	replaced := map[uintptr]bool{} // クエリの範囲で置き換えるノード
 	q := d.lang.folds
 	qc := sitter.NewQueryCursor()
 	defer qc.Close()
+	qc.SetMatchLimit(foldMatchLimit)
 	matches := qc.Matches(q.query, d.tree.RootNode(), d.src)
 	n := 0
 	for m := matches.Next(); m != nil; m = matches.Next() {
 		if n++; n%cancelCheckEvery == 0 && d.cancelled() {
-			return nil, false
+			return nil, false, false
 		}
 		var first, last *sitter.Node
 		for i := range m.Captures {
@@ -99,12 +111,22 @@ func (d *document) withQueryFolds(blocks []ext.FoldRange) (_ []ext.FoldRange, ok
 		if first == nil || last.EndPosition().Row == first.StartPosition().Row {
 			continue
 		}
+		if first == last {
+			replaced[first.Id()] = true
+		}
 		start := int(first.StartPosition().Row)
 		if end := d.queryFoldEnd(start, last); end > start {
 			cands = append(cands, foldCandidate{FoldRange: ext.FoldRange{StartLine: start, EndLine: end + 1}, query: true})
 		}
 	}
-	return nestedFolds(cands), true
+	for _, b := range blocks {
+		if !replaced[b.node] {
+			// 空行を除くのは、空行を除いたクエリの範囲と食い違わないようにするためである（空行まで続くノードは、外側のノードも空行まで続く）。
+			b.EndLine = d.trimBlankRows(b.StartLine, b.EndLine-1) + 1
+			cands = append(cands, b)
+		}
+	}
+	return nestedFolds(cands), qc.DidExceedMatchLimit(), true
 }
 
 // nestedFolds は、候補 cands から、ほかの範囲と 2 行以上重なって入れ子にならないものを除く（残すものの決め方は withQueryFolds）。
