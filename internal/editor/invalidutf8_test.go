@@ -28,7 +28,7 @@ func TestInvalidUTF8Withheld(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "abc\ndef\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
 	h.keys(`\d`)
-	h.eventually("送っている間の複製", func() bool { return h.e.message.Text == `v0:"abc\ndef"` })
+	h.eventually("送っている間の複製", func() bool { return h.messageInLoop().Text == `v0:"abc\ndef"` })
 
 	// 送っている間に届いた表示のデータを持たせておく。
 	rng := ext.Range{End: ext.Position{Byte: 3}}
@@ -81,13 +81,13 @@ func TestInvalidUTF8Withheld(t *testing.T) {
 	}
 	// バッファを使わないコマンドは実行する。
 	h.keys(`\s`)
-	h.eventually(`\s の結果`, func() bool { return strings.HasPrefix(h.e.message.Text, "mode=normal") })
+	h.eventually(`\s の結果`, func() bool { return strings.HasPrefix(h.messageInLoop().Text, "mode=normal") })
 
 	// 不正なバイトを取り除くと、全文を送り直し、複製は本体と一致する。
 	h.keys("u")
 	h.settle()
 	h.keys(`\d`)
-	h.eventually("送り直した複製", func() bool { return h.e.message.Text == `v2:"abc\ndef"` })
+	h.eventually("送り直した複製", func() bool { return h.messageInLoop().Text == `v2:"abc\ndef"` })
 }
 
 // treesitterExtension は、標準の拡張機能 vi-imitation-ext-treesitter を一時ディレクトリへビルドし、宣言ファイルを Spec にする。

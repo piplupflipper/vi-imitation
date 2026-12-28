@@ -237,7 +237,7 @@ func TestHelpDropsKeysOnError(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "one\ntwo\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: helpFinderSpecs(t, helpFinderCrash)}, "a.txt")
 	h.keys(":help 置換<CR>dd")
-	h.eventually("キーの後", func() bool { return h.e.view.helpWait == nil && h.e.keys.empty() && h.e.message.Text != "" })
+	h.eventually("キーの後", func() bool { return h.e.view.helpWait == nil && h.e.keys.empty() && h.messageInLoop().Text != "" })
 	h.settle()
 	if got := h.text(); got != "one\ntwo" {
 		t.Errorf("元のバッファ = %q（message %q）", got, h.message())
@@ -281,7 +281,7 @@ func TestHelpWaitCancel(t *testing.T) {
 func TestHelpWaitLate(t *testing.T) {
 	h := start(t, Config{Extensions: helpFinderSpecs(t, helpFinderLate)})
 	h.keys(":help<CR>")
-	h.eventually("待っている知らせ", func() bool { return h.e.message.Text == helpOpening })
+	h.eventually("待っている知らせ", func() bool { return h.messageInLoop().Text == helpOpening })
 	h.eventually("目次", func() bool { return h.floatInLoop() != nil && h.floatInLoop().title == "ヘルプ: 目次" })
 	if msg := h.message(); !strings.Contains(msg, "目次を出しました") {
 		t.Errorf("message = %q", msg)

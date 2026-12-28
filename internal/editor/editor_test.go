@@ -146,11 +146,11 @@ func TestDiffSync(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "abc\ndef\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
 	h.keys(`x\d`)
-	h.eventually("複製", func() bool { return h.e.message.Text == `v1:"bc\ndef"` })
+	h.eventually("複製", func() bool { return h.messageInLoop().Text == `v1:"bc\ndef"` })
 	h.keys(`uofoo<Esc>jdd\d`)
 	h.settle()
 	h.eventually("差分の後の複製", func() bool {
-		return h.e.message.Text == fmt.Sprintf("v%d:%q", h.cur().buf.Version(), "abc\nfoo")
+		return h.messageInLoop().Text == fmt.Sprintf("v%d:%q", h.cur().buf.Version(), "abc\nfoo")
 	})
 	// 再生の途中の x の後に、拡張機能のコマンドが現在の内容で答える。
 	h.e.do(func() { h.cur().state.Registers().Set('q', command.Register{Text: `xj\u`}) })
@@ -448,12 +448,12 @@ func TestChoiceAndState(t *testing.T) {
 		}
 	}
 	h.keys("x2")
-	h.eventually("選んだ結果", func() bool { return strings.HasPrefix(h.e.message.Text, "selected=b") })
+	h.eventually("選んだ結果", func() bool { return strings.HasPrefix(h.messageInLoop().Text, "selected=b") })
 	if got := h.text(); got != "abc" {
 		t.Errorf("問いの間のキーで編集した: %q", got)
 	}
 	h.keys(`l\s`)
-	h.eventually("editor/state", func() bool { return h.e.message.Text == "mode=normal cursor=0:1 buffers=1 err=<nil>" })
+	h.eventually("editor/state", func() bool { return h.messageInLoop().Text == "mode=normal cursor=0:1 buffers=1 err=<nil>" })
 }
 
 // 番号のキーは 1〜9 なので、選択肢は最初の 9 つを出し、残りは数だけを出す（#144）。
@@ -503,7 +503,7 @@ func TestChoiceQueue(t *testing.T) {
 	h.keys("<Esc>")
 	h.settle()
 	h.eventually("最後の答えはメッセージの行", func() bool {
-		return h.e.message.Text == "問い 3 を取り消しました" && h.e.activeChoice() == nil
+		return h.messageInLoop().Text == "問い 3 を取り消しました" && h.e.activeChoice() == nil
 	})
 	h.eventually("拡張機能へ返った答え", func() bool {
 		got := h.outputOf("ask")
@@ -522,7 +522,7 @@ func TestChoiceQueue(t *testing.T) {
 		t.Errorf("前の一続きの答えが残る:\n%s", h.trimmedScreen())
 	}
 	h.keys("1")
-	h.eventually("1 つだけの問いの答え", func() bool { return strings.HasPrefix(h.e.message.Text, "selected=a") })
+	h.eventually("1 つだけの問いの答え", func() bool { return strings.HasPrefix(h.messageInLoop().Text, "selected=a") })
 }
 
 // 前の問いの答えを受け取ってから次の問いを送る拡張機能（opencode 1.19.4 の権限の問い）でも、
@@ -545,7 +545,7 @@ func TestChoiceSequential(t *testing.T) {
 	h.keys("1")
 	h.settle()
 	h.eventually("最後の答え", func() bool {
-		return h.e.message.Text == "問い 3 に「A」と答えました" && h.e.activeChoice() == nil
+		return h.messageInLoop().Text == "問い 3 に「A」と答えました" && h.e.activeChoice() == nil
 	})
 	h.eventually("拡張機能へ返った答え", func() bool {
 		return strings.TrimSpace(h.outputOf("ask")) ==
@@ -819,7 +819,9 @@ func TestDeferredDuringPending(t *testing.T) {
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), SyncTimeout: durationPtr(0)}, "a.txt")
 	h.keys("dizd")
 	h.settle()
-	h.eventually("破棄の知らせ", func() bool { return strings.Contains(h.e.message.Text, "fake.slow の結果を破棄しました") })
+	h.eventually("破棄の知らせ", func() bool {
+		return strings.Contains(h.messageInLoop().Text, "fake.slow の結果を破棄しました")
+	})
 	h.keys("w")
 	h.settle()
 	if got := h.text(); got != "def\nghi" {
@@ -877,7 +879,7 @@ func TestReload(t *testing.T) {
 	}
 	h.keys(`:e<CR>\d`)
 	h.eventually("複製", func() bool {
-		return h.e.message.Text == fmt.Sprintf("v%d:%q", h.cur().buf.Version(), "xyz\nnew")
+		return h.messageInLoop().Text == fmt.Sprintf("v%d:%q", h.cur().buf.Version(), "xyz\nnew")
 	})
 	h.e.do(func() {
 		if h.cur().id != id || h.cur().buf.Modified() || len(h.e.bufs) != 1 {
@@ -956,9 +958,9 @@ func TestExtensionEditLineState(t *testing.T) {
 
 	// 全文を消して行の無いバッファにすると、空のファイルとして書き出す。
 	h.keys(`\z`)
-	h.eventually("fake.empty", func() bool { return h.e.message.Text == "fake.empty applied=true v1 err=<nil>" })
+	h.eventually("fake.empty", func() bool { return h.messageInLoop().Text == "fake.empty applied=true v1 err=<nil>" })
 	h.keys(`\e`)
-	h.eventually("fake.empty の後の finalNewline", func() bool { return h.e.message.Text == "b1 finalNewline=false" })
+	h.eventually("fake.empty の後の finalNewline", func() bool { return h.messageInLoop().Text == "b1 finalNewline=false" })
 	h.keys(":w<CR>")
 	h.settle()
 	if got := read("a.txt"); got != "" {
@@ -967,9 +969,9 @@ func TestExtensionEditLineState(t *testing.T) {
 
 	// 編集を持たずに行の無いバッファでなくすと、バージョン番号は変わらず、空の行 1 つとして書き出す。
 	h.keys(`\n`)
-	h.eventually("fake.lines", func() bool { return h.e.message.Text == "fake.lines applied=false v1 err=<nil>" })
+	h.eventually("fake.lines", func() bool { return h.messageInLoop().Text == "fake.lines applied=false v1 err=<nil>" })
 	h.keys(`\e`)
-	h.eventually("fake.lines の後の finalNewline", func() bool { return h.e.message.Text == "b1 finalNewline=true" })
+	h.eventually("fake.lines の後の finalNewline", func() bool { return h.messageInLoop().Text == "b1 finalNewline=true" })
 	h.keys(":w<CR>")
 	h.settle()
 	if got := read("a.txt"); got != "\n" {
@@ -994,9 +996,9 @@ func TestExtensionEditLineState(t *testing.T) {
 		h.e.switchTo(h.e.newBuffer(b, filepath.Join(dir, "b.txt"), ""))
 	})
 	h.keys(`\o`)
-	h.eventually("fake.endofline", func() bool { return h.e.message.Text == "fake.endofline applied=false v0 err=<nil>" })
+	h.eventually("fake.endofline", func() bool { return h.messageInLoop().Text == "fake.endofline applied=false v0 err=<nil>" })
 	h.keys(`\e`)
-	h.eventually("fake.endofline の後の finalNewline", func() bool { return h.e.message.Text == "b2 finalNewline=true" })
+	h.eventually("fake.endofline の後の finalNewline", func() bool { return h.messageInLoop().Text == "b2 finalNewline=true" })
 	h.keys(":w<CR>")
 	h.settle()
 	if got := read("b.txt"); got != "y\n" {
@@ -1010,7 +1012,7 @@ func TestFinalNewlineToExtension(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "abc"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
 	h.keys(`\e`)
-	h.eventually("a.txt の finalNewline", func() bool { return h.e.message.Text == "b1 finalNewline=true" })
+	h.eventually("a.txt の finalNewline", func() bool { return h.messageInLoop().Text == "b1 finalNewline=true" })
 
 	// 行の無いバッファは空のファイルとして書き出すので false で送り、行の無いバッファでなくなれば true で送り直す。
 	for _, step := range []struct {
@@ -1019,7 +1021,7 @@ func TestFinalNewlineToExtension(t *testing.T) {
 	}{{"ggdG", false}, {"u", true}, {"<C-r>", false}, {"ix<Esc>", true}} {
 		h.keys(step.keys + `\e`)
 		want := fmt.Sprintf("b1 finalNewline=%v", step.want)
-		h.eventually(step.keys+" の後の finalNewline", func() bool { return h.e.message.Text == want })
+		h.eventually(step.keys+" の後の finalNewline", func() bool { return h.messageInLoop().Text == want })
 	}
 	h.keys("uu") // ix と、やり直した ggdG を戻して "abc" にする
 	h.settle()
@@ -1031,7 +1033,7 @@ func TestFinalNewlineToExtension(t *testing.T) {
 		h.e.switchTo(h.e.newBuffer(b, filepath.Join(dir, "b.txt"), ""))
 	})
 	h.keys(`\e`)
-	h.eventually("b.txt の finalNewline", func() bool { return h.e.message.Text == "b2 finalNewline=false" })
+	h.eventually("b.txt の finalNewline", func() bool { return h.messageInLoop().Text == "b2 finalNewline=false" })
 	h.keys(":w<CR>")
 	h.settle()
 	if b, _ := os.ReadFile(filepath.Join(dir, "b.txt")); string(b) != "x" {

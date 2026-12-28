@@ -204,7 +204,7 @@ func TestProviderKeys(t *testing.T) {
 	h := start(t, Config{WorkDir: dir, Extensions: providerSpecs(t), FileTypes: map[string]string{".provft": "provft"}}, "a.provft")
 	waitMsg := func(what, want string) {
 		t.Helper()
-		h.eventually(what, func() bool { return h.e.message.Text == want })
+		h.eventually(what, func() bool { return h.messageInLoop().Text == want })
 	}
 
 	h.keys("l<Space>lh")
@@ -216,7 +216,7 @@ func TestProviderKeys(t *testing.T) {
 	for _, keys := range []string{"K", "<Space>db"} {
 		h.keys("x" + keys)
 		h.settle()
-		h.e.do(func() { h.e.message.Text = "" })
+		h.e.do(func() { h.clearMessageTextInLoop() })
 		h.keys(".")
 		h.settle()
 		if got := h.text(); got != "a\ndef\nghi" {
@@ -250,7 +250,7 @@ func TestProviderKeys(t *testing.T) {
 		t.Errorf("u: text = %q", got)
 	}
 	// gq はオペレーターなので、Vim の gq と同じくドットリピートで繰り返し、format を問い合わせ直す。
-	h.e.do(func() { h.e.message.Text = "" })
+	h.e.do(func() { h.clearMessageTextInLoop() })
 	h.keys(".")
 	h.eventually("gqj の後の .", func() bool { return h.cur().buf.Text() == "abc\nDEF\nGHI" })
 	if msg := h.message(); !strings.HasPrefix(msg, "lspx format cursor=1:0 range=1:0-2:3") {
@@ -369,7 +369,7 @@ func TestDebugExpressionKeys(t *testing.T) {
 	h := start(t, Config{WorkDir: dir, Extensions: providerSpecs(t)}, "a.txt")
 	waitMsg := func(what, want string) {
 		t.Helper()
-		h.eventually(what, func() bool { return h.e.message.Text == want })
+		h.eventually(what, func() bool { return h.messageInLoop().Text == want })
 	}
 	h.keys("l<Space>dh")
 	waitMsg("<Space>dh", "dapx debug.evaluate cursor=0:3 range=- args= withheld=false")

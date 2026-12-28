@@ -123,12 +123,12 @@ func TestIncSearchNoMatch(t *testing.T) {
 	h.keys("<BS><BS><BS>l2 (")
 	h.settle()
 	h.eventually("正しくないパターン", func() bool {
-		return h.screenRow(7) == "/l2 (" && h.e.message.Text == "" && h.marks(incAttr) == "||||" &&
+		return h.screenRow(7) == "/l2 (" && h.messageInLoop().Text == "" && h.marks(incAttr) == "||||" &&
 			h.cur().state.Cursor().String() == "0:0"
 	})
 	h.keys("<CR>")
 	h.settle()
-	h.eventually("<CR> で誤りを出す", func() bool { return strings.HasPrefix(h.e.message.Text, "E383") })
+	h.eventually("<CR> で誤りを出す", func() bool { return strings.HasPrefix(h.messageInLoop().Text, "E383") })
 	h.keys(":noh<CR>/fo")
 	h.settle()
 	h.eventually(":nohlsearch の後に打つ", func() bool {

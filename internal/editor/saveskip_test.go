@@ -125,7 +125,7 @@ func TestSaveSkippedStates(t *testing.T) {
 			h.keys("Ax<Esc>:w<CR>")
 			h.settle()
 			var m ui.Message
-			h.e.do(func() { m = h.e.message })
+			h.e.do(func() { m = h.messageInLoop() })
 			if want := (ui.Message{Text: skippedText(path), Level: ui.MessageWarning}); m != want {
 				t.Errorf("message = %+v, want %+v", m, want)
 			}
@@ -631,7 +631,7 @@ func TestSaveSkippedStandardFormatter(t *testing.T) {
 		if err := h.e.save(bs, bs.path, false); err != nil {
 			t.Error(err)
 		}
-		m = h.e.message // 整形ツールの失敗の知らせは、この後に出る
+		m = h.messageInLoop() // 整形ツールの失敗の知らせは、この後に出る
 	})
 	if want := skippedText(filepath.Join(h.e.cfg.WorkDir, "b.otherft")); m.Text != want {
 		t.Errorf("失敗した整形: message = %q, want %q", m.Text, want)

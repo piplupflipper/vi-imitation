@@ -73,7 +73,7 @@ func TestOffscreenBuffer(t *testing.T) {
 	}
 	// 拡張機能へは、開いたときの buffer/open と、閉じたときの buffer/close を送る。
 	h.keys(":fake.bufs<CR>")
-	h.eventually("fake.bufs", func() bool { return strings.HasPrefix(h.e.message.Text, "bufs:") })
+	h.eventually("fake.bufs", func() bool { return strings.HasPrefix(h.messageInLoop().Text, "bufs:") })
 	got := h.message()
 	if !strings.Contains(got, "open 2 x.txt, close 2, open 3 new.txt") || !strings.HasSuffix(got, "close 3") {
 		t.Errorf("buffer/open と buffer/close の記録 = %q", got)

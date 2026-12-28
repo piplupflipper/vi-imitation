@@ -96,7 +96,7 @@ func TestSuspendClient(t *testing.T) {
 		t.Errorf("宣言しない client に頼んだ: %v", got)
 	}
 	h.keys(":suspend<CR>")
-	h.eventually("扱えない端末の誤り", func() bool { return h.e.message.Text == errSuspendUnsupported.Error() })
+	h.eventually("扱えない端末の誤り", func() bool { return h.messageInLoop().Text == errSuspendUnsupported.Error() })
 }
 
 // 部品の client（中央のポップアップの窓）で打った <C-z> は、元の client を止めずに誤りにする。

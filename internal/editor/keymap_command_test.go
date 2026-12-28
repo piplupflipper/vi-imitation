@@ -110,7 +110,7 @@ func TestKeymapCommandConfig(t *testing.T) {
 
 	// 拡張機能のコマンド。引数は行末までをそのまま渡す。
 	h.keys("<C-e>")
-	h.eventually("fake.echo", func() bool { return h.e.message.Text == `args={"text":"a | b"}` })
+	h.eventually("fake.echo", func() bool { return h.messageInLoop().Text == `args={"text":"a | b"}` })
 
 	// キーの一覧では、出どころを設定にし、説明に実行するコマンドラインを出す。
 	var rowsList []keyRow

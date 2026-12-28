@@ -128,7 +128,7 @@ func TestLaterMessageKeepsHitEnter(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "a\n", "b.txt": "b\n"})
 	h := start(t, Config{WorkDir: dir}, "a.txt", "b.txt")
 	h.keys(":ls<CR>")
-	h.eventually(":ls の一覧", func() bool { return h.e.hitEnter() && strings.Contains(h.e.message.Text, `"b.txt"`) })
+	h.eventually(":ls の一覧", func() bool { return h.e.hitEnter() && strings.Contains(h.messageInLoop().Text, `"b.txt"`) })
 	listing := h.message()
 	h.e.do(func() {
 		h.e.showLaterMessage(infoMessage("later"))
@@ -147,7 +147,7 @@ func TestLaterMessageKeepsHitEnter(t *testing.T) {
 		t.Errorf("履歴 = %q, want later と from ext を含む", history)
 	}
 	h.keys("<CR>")
-	h.eventually("一覧が消える", func() bool { return h.e.message.Text == "" })
+	h.eventually("一覧が消える", func() bool { return h.messageInLoop().Text == "" })
 	h.e.do(func() { h.e.showLaterMessage(infoMessage("later 2")) })
 	if msg := h.message(); msg != "later 2" {
 		t.Errorf("一覧を消した後の知らせ: message = %q", msg)

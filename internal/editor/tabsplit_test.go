@@ -108,7 +108,7 @@ func TestTabSplitTimeout(t *testing.T) {
 	h.settle()
 	call := waitSplitCall(t, calls)
 	h.eventually("期限切れ", func() bool {
-		return h.e.splitTab.pending == nil && strings.Contains(h.e.message.Text, "新しいペインの client が繋がなかったので、b.txt の切り出しをやめました")
+		return h.e.splitTab.pending == nil && strings.Contains(h.messageInLoop().Text, "新しいペインの client が繋がなかったので、b.txt の切り出しをやめました")
 	})
 	if got := clientTabs(h, 0); got != "a.txt [b.txt]" {
 		t.Errorf("A のタブ = %s", got)
@@ -198,7 +198,7 @@ func TestTabSplitMovesTab(t *testing.T) {
 	calls := make(chan splitCall, 1)
 	h := startTabSplit(t, dir, calls, nil, "a.txt", "b.txt")
 	h.keys(`\b`)
-	h.eventually("拡張機能の起動", func() bool { return strings.HasPrefix(h.e.message.Text, "bufs:") })
+	h.eventually("拡張機能の起動", func() bool { return strings.HasPrefix(h.messageInLoop().Text, "bufs:") })
 
 	h.keys("ggGx:tab.split down<CR>")
 	h.settle()
@@ -511,7 +511,7 @@ func TestTabSplitFails(t *testing.T) {
 	h.keys(":tab.split<CR>")
 	call := waitSplitCall(t, calls)
 	h.eventually("分割の誤り", func() bool {
-		return strings.Contains(h.e.message.Text, "タブを新しいペインへ切り出せません: split failed") && h.e.splitTab.pending == nil
+		return strings.Contains(h.messageInLoop().Text, "タブを新しいペインへ切り出せません: split failed") && h.e.splitTab.pending == nil
 	})
 	if got := clientTabs(h, 0); got != "a.txt [b.txt]" {
 		t.Errorf("A のタブ = %s", got)

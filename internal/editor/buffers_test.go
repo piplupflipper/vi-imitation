@@ -204,8 +204,8 @@ func TestBufferSwitchVim(t *testing.T) {
 			if alt != st.alt {
 				t.Errorf("%s: alt = %s, want %s", st.keys, alt, st.alt)
 			}
-			if st.msg != "" && !strings.Contains(h.e.message.Text, st.msg) {
-				t.Errorf("%s: message = %q, want it to contain %q", st.keys, h.e.message.Text, st.msg)
+			if st.msg != "" && !strings.Contains(h.messageInLoop().Text, st.msg) {
+				t.Errorf("%s: message = %q, want it to contain %q", st.keys, h.messageInLoop().Text, st.msg)
 			}
 		})
 	}
@@ -262,7 +262,7 @@ func TestBufferArgEscapedSpace(t *testing.T) {
 	} {
 		h.keys(`<Esc>:b other<CR>`)
 		h.settle()
-		h.e.do(func() { h.e.message = infoMessage("") })
+		h.e.do(func() { h.setMessageInLoop(infoMessage("")) })
 		h.keys(st.keys)
 		h.settle()
 		if got := h.text(); got != st.cur {
@@ -313,14 +313,14 @@ func TestFileArgEscapedSpace(t *testing.T) {
 	} {
 		h.keys(`<Esc>:e other.txt<CR>`)
 		h.settle()
-		h.e.do(func() { h.e.message = infoMessage("") })
+		h.e.do(func() { h.setMessageInLoop(infoMessage("")) })
 		h.keys(st.keys)
 		h.settle()
 		if got := h.text(); got != st.cur {
 			t.Errorf("%s: バッファ = %q, want %q", st.keys, got, st.cur)
 		}
 		var msg ui.Message
-		h.e.do(func() { msg = h.e.message })
+		h.e.do(func() { msg = h.messageInLoop() })
 		if msg.Level == ui.MessageError {
 			t.Errorf("%s: 誤りのメッセージ %q", st.keys, msg.Text)
 		}
@@ -356,8 +356,8 @@ func TestJumpAcrossBuffers(t *testing.T) {
 			if list != st.list || idx != st.idx || cur != st.cur {
 				t.Errorf("%s: jumps = [%s] idx=%d cur=%s, want [%s] idx=%d cur=%s", st.keys, list, idx, cur, st.list, st.idx, st.cur)
 			}
-			if st.msg != "" && !strings.Contains(h.e.message.Text, st.msg) {
-				t.Errorf("%s: message = %q, want it to contain %q", st.keys, h.e.message.Text, st.msg)
+			if st.msg != "" && !strings.Contains(h.messageInLoop().Text, st.msg) {
+				t.Errorf("%s: message = %q, want it to contain %q", st.keys, h.messageInLoop().Text, st.msg)
 			}
 		})
 	}
@@ -612,7 +612,7 @@ func TestWriteAllQuitAllDelete(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "a1\n", "b.txt": "b1\n", "c.txt": "c1\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt", "b.txt", "c.txt", "a.txt")
 	h.keys(`\b`)
-	h.eventually("拡張機能の起動", func() bool { return strings.HasPrefix(h.e.message.Text, "bufs:") })
+	h.eventually("拡張機能の起動", func() bool { return strings.HasPrefix(h.messageInLoop().Text, "bufs:") })
 	steps := []struct{ keys, cur, msg string }{
 		{"x:bn!<CR>x:bn!<CR>", "c.txt:1.0", ""},
 		{":qa<CR>", "a.txt:1.0", `E162: バッファ "a.txt"`},
@@ -629,8 +629,8 @@ func TestWriteAllQuitAllDelete(t *testing.T) {
 			if _, _, cur := h.e.jumpList(); cur != st.cur {
 				t.Errorf("%s: cur = %s, want %s", st.keys, cur, st.cur)
 			}
-			if !strings.Contains(h.e.message.Text, st.msg) {
-				t.Errorf("%s: message = %q, want it to contain %q", st.keys, h.e.message.Text, st.msg)
+			if !strings.Contains(h.messageInLoop().Text, st.msg) {
+				t.Errorf("%s: message = %q, want it to contain %q", st.keys, h.messageInLoop().Text, st.msg)
 			}
 		})
 	}
@@ -650,7 +650,7 @@ func TestWriteAllQuitAllDelete(t *testing.T) {
 		}
 	})
 	h.keys(`\b`)
-	h.eventually("buffer/close", func() bool { return strings.Contains(h.e.message.Text, "close 1") })
+	h.eventually("buffer/close", func() bool { return strings.Contains(h.messageInLoop().Text, "close 1") })
 	// 段階 3 では、最後のタブを閉じると client が終わり、最後の client なので Run が戻る（FR-114、FR-61）。
 	h.keys(":bd<CR>:bd<CR>")
 	select {
@@ -685,8 +685,8 @@ func TestJumpInvalidLine(t *testing.T) {
 	h.keys("25GdG<C-o>")
 	h.settle()
 	h.e.do(func() {
-		if !strings.Contains(h.e.message.Text, "E19") {
-			t.Errorf("message = %q", h.e.message.Text)
+		if !strings.Contains(h.messageInLoop().Text, "E19") {
+			t.Errorf("message = %q", h.messageInLoop().Text)
 		}
 		if list, idx, cur := h.e.jumpList(); list != "a.txt:1.0 a.txt:25.0 a.txt:24.0" || idx != 1 || cur != "a.txt:24.0" {
 			t.Errorf("jumps = [%s] idx=%d cur=%s", list, idx, cur)
@@ -748,10 +748,10 @@ func TestBufferSwitchNotifications(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "a1\n", "b.txt": "b1\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)})
 	h.keys(`\b`)
-	h.eventually("拡張機能の起動", func() bool { return h.e.message.Text == "bufs: open 1 ." })
+	h.eventually("拡張機能の起動", func() bool { return h.messageInLoop().Text == "bufs: open 1 ." })
 	h.keys(`:e a.txt<CR>:e b.txt<CR>:b1<CR><C-^>:bn<CR>:bp<CR>G<C-o>\b`)
 	want := "bufs: open 1 ., close 1, open 1 a.txt, open 2 b.txt"
-	h.eventually("切り替えの後の記録", func() bool { return h.e.message.Text == want })
+	h.eventually("切り替えの後の記録", func() bool { return h.messageInLoop().Text == want })
 	h.e.do(func() {
 		if got := h.e.bufferList(); !strings.Contains(got, `  1 %a   "a.txt"`) || !strings.Contains(got, `  2 #h   "b.txt"`) || strings.Contains(got, "No Name") {
 			t.Errorf(":ls = %q", got)

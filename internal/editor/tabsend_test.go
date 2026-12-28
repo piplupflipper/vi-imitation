@@ -80,7 +80,7 @@ func TestTabSendMovesTab(t *testing.T) {
 	h := startTabSend(t, dir, focused, "a.txt", "b.txt")
 	b := h.attach(ClientInfo{ID: 2, Pane: "%2", WorkDir: dir, Files: []string{filepath.Join(dir, "c.txt")}})
 	h.keys(`\b`)
-	h.eventually("拡張機能の起動", func() bool { return strings.HasPrefix(h.e.message.Text, "bufs:") })
+	h.eventually("拡張機能の起動", func() bool { return strings.HasPrefix(h.messageInLoop().Text, "bufs:") })
 
 	// A の b.txt を変え（2 行目の先頭の 1 文字を消す）、G の前の位置をジャンプリストに残してから送る。
 	h.keys("ggGx:tab.send 2<CR>")
