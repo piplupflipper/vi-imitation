@@ -49,7 +49,7 @@ type serverConfig struct {
 	FileTypes []string `json:"fileTypes,omitempty"`
 	// Command は、言語サーバーの実行ファイルの名前か絶対パスである。"~/" で始めるとホームディレクトリからのパスになる。
 	// 名前なら PATH から探す（CommandSearch があれば、先にプロジェクトの中を探す）。
-	// "/" を含む相対パスは、設定の誤りにする（FR-513）。parseSettings が、検査して展開した値で置き換える（resolveCommand）。
+	// "/" を含む相対パスは、設定の誤りにする（FR-517）。parseSettings が、検査して展開した値で置き換える（resolveCommand）。
 	Command string `json:"command"`
 	// Args は、Command に渡す引数の列である。
 	Args []string `json:"args,omitempty"`
@@ -273,7 +273,7 @@ func parseSettings(raw json.RawMessage) (*config, error) {
 //
 // 誤りの文は、呼び出し側が前に置く設定の名前に続く形にする。
 //
-// req: FR-513
+// req: FR-517
 func resolveCommand(command string) (string, error) {
 	if rest, ok := strings.CutPrefix(command, "~/"); ok {
 		home, err := os.UserHomeDir()

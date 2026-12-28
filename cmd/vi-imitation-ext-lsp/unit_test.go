@@ -231,7 +231,7 @@ func TestParseSettings(t *testing.T) {
 // TestParseSettingsCommand は、command に書ける形を確かめる。名前と絶対パスはそのまま使い、~/ で始まるパスはホームディレクトリから展開する。
 // / を含む相対パスは、commandSearch、mise、when を書いた言語サーバーでも、設定の誤りにする（#1043）。
 //
-// req: FR-513
+// req: FR-517
 func TestParseSettingsCommand(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -276,7 +276,7 @@ func TestParseSettingsCommand(t *testing.T) {
 
 // TestHomeCommand は、~/ で始まる command の実行ファイルを、ホームディレクトリから起動することを確かめる。
 //
-// req: FR-513
+// req: FR-517
 func TestHomeCommand(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

@@ -552,7 +552,7 @@ func openGoFile(t *testing.T, conn *rpc.Conn, dir string) {
 //
 // 根の実行ファイルだけを fakels にするので、fakels のログの有無で、根のものが起動したかが分かる。
 //
-// req: FR-513
+// req: FR-517
 func TestRelativeCommandNotStarted(t *testing.T) {
 	for _, viaMise := range []bool{false, true} {
 		for _, command := range []string{"tool/srv", "./srv", "../srv"} {
