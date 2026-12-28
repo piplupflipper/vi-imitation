@@ -162,13 +162,13 @@ func TestClientTabs(t *testing.T) {
 		focused <- focus{from, to}
 		return nil
 	}}, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 	b := h.attach(ClientInfo{ID: 2, Pane: "%2", WorkDir: dir, Files: []string{filepath.Join(dir, "b.txt")}})
 
 	tabs := func(c int) string {
 		var names []string
 		h.e.do(func() {
-			v := h.e.clients[c]
+			v := h.clients()[c]
 			cur := h.e.viewOf(v).cur
 			for _, bs := range v.tabs {
 				n := filepath.Base(bs.path)
@@ -245,7 +245,7 @@ func TestClientTabs(t *testing.T) {
 	}
 	b.keys(":qa!<CR>")
 	h.settle()
-	h.eventually("B の終わり", func() bool { return len(h.e.clients) == 1 })
+	h.eventually("B の終わり", func() bool { return len(h.clients()) == 1 })
 	if got := b.term.exits(); len(got) != 1 || got[0] != "" {
 		t.Errorf("B の終わりの知らせ = %q", got)
 	}
@@ -269,7 +269,7 @@ func TestLostClientKeepsModifiedBuffers(t *testing.T) {
 	b.keys("ix<Esc>")
 	h.settle()
 	b.term.closeInput()
-	h.eventually("B を外す", func() bool { return len(h.e.clients) == 1 })
+	h.eventually("B を外す", func() bool { return len(h.clients()) == 1 })
 	h.e.do(func() {
 		var names []string
 		for _, bs := range h.e.bufs {
@@ -285,7 +285,7 @@ func TestLostClientKeepsModifiedBuffers(t *testing.T) {
 	h.keys(":b b.txt<CR>")
 	h.settle()
 	h.e.do(func() {
-		if got := filepath.Base(h.cur().path); got != "b.txt" || h.cur().owner != h.e.clients[0] || h.cur().buf.Text() != "xB" {
+		if got := filepath.Base(h.cur().path); got != "b.txt" || h.cur().owner != h.clients()[0] || h.cur().buf.Text() != "xB" {
 			t.Errorf(":b の後: cur = %s, text = %q", got, h.cur().buf.Text())
 		}
 	})
@@ -389,7 +389,7 @@ func TestFocusOwnerKeepsBusyClient(t *testing.T) {
 	b.keys(":e a.txt<CR>")
 	h.settle()
 	h.e.do(func() {
-		if got := filepath.Base(h.e.viewOf(h.e.clients[0]).cur.path); got != "a.txt" {
+		if got := filepath.Base(h.e.viewOf(h.clients()[0]).cur.path); got != "a.txt" {
 			t.Errorf("A のカーソルのあるタブ = %s, want a.txt", got)
 		}
 	})
@@ -404,14 +404,14 @@ func TestQuestionCancelledWhenAskerGone(t *testing.T) {
 	path := filepath.Join(dir, "a.txt")
 	h := start(t, Config{WorkDir: dir, CheckInterval: -1}, "a.txt")
 	b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "target.txt")}})
-	h.e.do(func() { h.e.clients[0].info.ID = 1 })
+	h.e.do(func() { h.clients()[0].info.ID = 1 })
 	h.keys("Ax<Esc>")
 	h.settle()
 	writeExternal(t, path, "alpha\next\n")
 	h.keys(":w<CR>")
 	h.eventually("書き込みの問い", func() bool { return h.e.prompt != nil })
 	h.term.closeInput()
-	h.eventually("A を外す", func() bool { return len(h.e.clients) == 1 })
+	h.eventually("A を外す", func() bool { return len(h.clients()) == 1 })
 	h.e.do(func() {
 		if h.e.prompt != nil || h.e.asker != nil {
 			t.Errorf("問いが残った: prompt = %v, asker = %v", h.e.prompt != nil, h.e.asker)
@@ -474,7 +474,7 @@ func TestHeldKeysResumeAfterQuestion(t *testing.T) {
 func TestHeldClientShowsWhy(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "a\nb\nc\n", "b.txt": "bb\n"})
 	h := start(t, Config{WorkDir: dir}, "a.txt")
-	h.e.do(func() { h.e.clients[0].info.ID = 1 })
+	h.e.do(func() { h.clients()[0].info.ID = 1 })
 	b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
 	h.keys(":2,1d<CR>")
 	h.eventually("問い", func() bool { return h.e.confirm != nil })
@@ -498,7 +498,7 @@ func TestExtResultGoesToRequester(t *testing.T) {
 	tabsOf := func(i int) string {
 		var names []string
 		h.e.do(func() {
-			for _, bs := range h.e.clients[i].tabs {
+			for _, bs := range h.clients()[i].tabs {
 				names = append(names, filepath.Base(bs.path))
 			}
 		})
@@ -516,7 +516,7 @@ func TestExtResultGoesToRequester(t *testing.T) {
 		t.Errorf("B のタブ = %s, want 変わらない", got)
 	}
 	h.eventually("A への message/show", func() bool {
-		return h.e.viewOf(h.e.clients[0]).message.Text == "opened later"
+		return h.e.viewOf(h.clients()[0]).message.Text == "opened later"
 	})
 	if s := b.term.screen(); strings.Contains(s, "opened later") {
 		t.Errorf("B の画面に出た:\n%s", s)

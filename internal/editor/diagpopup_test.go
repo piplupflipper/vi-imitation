@@ -320,7 +320,7 @@ func TestDiagnosticPopupRealTimer(t *testing.T) {
 	b.keys("h")
 	h.settle()
 	h.eventually("キーで閉じてまた出る", func() bool {
-		return h.e.viewOf(h.e.clients[1]).float != nil && strings.Contains(b.term.screen(), "1. bad beta")
+		return h.e.viewOf(h.clients()[1]).float != nil && strings.Contains(b.term.screen(), "1. bad beta")
 	})
 }
 

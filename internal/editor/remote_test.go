@@ -55,7 +55,7 @@ func TestRemoteHandOver(t *testing.T) {
 		CloseRunPopup: func(from string) error { closed <- from; return nil },
 		FocusPane:     func(from, to string) error { focused <- focus{from, to}; return nil },
 	}, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 	h.keys(":e b.txt<CR>:e a.txt<CR>")
 	h.settle()
 	if got := h.curName(1); got != "a.txt" {
@@ -63,7 +63,7 @@ func TestRemoteHandOver(t *testing.T) {
 	}
 	clients := func() int {
 		var n int
-		h.e.do(func() { n = len(h.e.clients) })
+		h.e.do(func() { n = len(h.clients()) })
 		return n
 	}
 
@@ -206,7 +206,7 @@ func remoteHarness(t *testing.T) (*harness, string) {
 	t.Helper()
 	dir := writeFiles(t, map[string]string{"a.txt": "one\ntwo\nthree\nfour\n", "b.txt": "b1\nb2\nb3\n", "c.txt": "c1\nc2\n"})
 	h := start(t, Config{WorkDir: dir, CloseRunPopup: func(string) error { return nil }}, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 	h.keys(":e b.txt<CR>:e a.txt<CR>")
 	h.settle()
 	return h, dir
@@ -420,7 +420,7 @@ func TestRemoteHandOverIgnoresKeymap(t *testing.T) {
 		WorkDir: dir, CloseRunPopup: func(string) error { return nil },
 		Keymap: map[string]map[string]string{"insert": {"<Esc>": "<Esc>:w<CR>"}},
 	}, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 	h.keys("AXY")
 	h.settle()
 	if err := h.remoteTo(dir, 2, "a.txt"); !errors.Is(err, ErrHandedOver) {

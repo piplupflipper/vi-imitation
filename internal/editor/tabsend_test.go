@@ -18,11 +18,11 @@ import (
 func clientTabs(h *harness, i int) string {
 	var names []string
 	h.e.do(func() {
-		if i >= len(h.e.clients) {
+		if i >= len(h.clients()) {
 			names = []string{"<gone>"}
 			return
 		}
-		v := h.e.clients[i]
+		v := h.clients()[i]
 		cur := h.e.viewOf(v).cur
 		for _, bs := range v.tabs {
 			n := filepath.Base(bs.path)
@@ -38,7 +38,7 @@ func clientTabs(h *harness, i int) string {
 // clientMessage は、h のエディタの i 番目の client のメッセージの行を返す。
 func clientMessage(h *harness, i int) string {
 	var s string
-	h.e.do(func() { s = h.e.viewOf(h.e.clients[i]).message.Text })
+	h.e.do(func() { s = h.e.viewOf(h.clients()[i]).message.Text })
 	return s
 }
 
@@ -52,7 +52,7 @@ func startTabSend(t *testing.T, dir string, focused chan paneFocus, files ...str
 		focused <- paneFocus{from, to}
 		return nil
 	}}, files...)
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
 	return h
 }
 
@@ -99,7 +99,7 @@ func TestTabSendMovesTab(t *testing.T) {
 		t.Errorf("B のメッセージ = %q", msg)
 	}
 	h.e.do(func() {
-		v := h.e.viewOf(h.e.clients[0])
+		v := h.e.viewOf(h.clients()[0])
 		if v.alt != nil {
 			t.Errorf("A の裏のタブ = %s, want なし", v.alt.path)
 		}
@@ -108,7 +108,7 @@ func TestTabSendMovesTab(t *testing.T) {
 				t.Errorf("A のジャンプリストに b.txt が残った: %+v", v.jumps)
 			}
 		}
-		bs := h.e.viewOf(h.e.clients[1]).cur
+		bs := h.e.viewOf(h.clients()[1]).cur
 		if !bs.buf.Modified() || bs.state.Cursor().Line != 1 {
 			t.Errorf("送った b.txt: modified = %v, cursor = %+v", bs.buf.Modified(), bs.state.Cursor())
 		}
@@ -127,7 +127,7 @@ func TestTabSendMovesTab(t *testing.T) {
 	// 送った後も、拡張機能へ buffer/close と buffer/open を送り直していない。
 	b.keys(`\b`)
 	h.eventually("送った後の記録", func() bool {
-		return strings.HasPrefix(h.e.viewOf(h.e.clients[1]).message.Text, "bufs:")
+		return strings.HasPrefix(h.e.viewOf(h.clients()[1]).message.Text, "bufs:")
 	})
 	if got := clientMessage(h, 1); got != "bufs: open 1 a.txt, open 2 b.txt, open 3 c.txt" {
 		t.Errorf("buffer/open と buffer/close の記録 = %q", got)
@@ -135,7 +135,7 @@ func TestTabSendMovesTab(t *testing.T) {
 	// A の :ls では、b.txt は client 2 のタブとして出る。
 	h.e.do(func() {
 		var list string
-		h.e.withView(h.e.clients[0], func() { list = h.e.bufferList() })
+		h.e.withView(h.clients()[0], func() { list = h.e.bufferList() })
 		if !strings.Contains(list, `"b.txt"                        line 2 [client 2]`) {
 			t.Errorf("A の :ls:\n%s", list)
 		}
@@ -144,7 +144,7 @@ func TestTabSendMovesTab(t *testing.T) {
 	// 最後のタブを送ると、その client は終わる（FR-114）。
 	h.keys(":tab.send<CR>")
 	h.settle()
-	h.eventually("A の終わり", func() bool { return len(h.e.clients) == 1 })
+	h.eventually("A の終わり", func() bool { return len(h.clients()) == 1 })
 	if got := clientTabs(h, 0); got != "c.txt b.txt [a.txt]" {
 		t.Errorf("A の最後のタブを送った後の B のタブ = %s", got)
 	}
@@ -166,7 +166,7 @@ func TestTabSendAll(t *testing.T) {
 	}
 	h.keys(":tab.sendall<CR>")
 	h.settle()
-	h.eventually("A の終わり", func() bool { return len(h.e.clients) == 1 })
+	h.eventually("A の終わり", func() bool { return len(h.clients()) == 1 })
 	if got := clientTabs(h, 0); got != "d.txt a.txt [b.txt] c.txt e.txt" {
 		t.Errorf("B のタブ = %s", got)
 	}
@@ -290,7 +290,7 @@ func TestTabSendRefused(t *testing.T) {
 	h.keys(":tab.send <Tab>")
 	h.settle()
 	h.e.do(func() {
-		w := h.e.viewOf(h.e.clients[0]).wild
+		w := h.e.viewOf(h.clients()[0]).wild
 		if w == nil || !slices.Equal(w.Items, []string{"2", "3"}) {
 			t.Errorf("補完の候補 = %+v, want 2 と 3", w)
 		}
@@ -299,17 +299,17 @@ func TestTabSendRefused(t *testing.T) {
 	h.settle()
 
 	// 拡張機能の diff/start が分割したペインの client へは送らない。
-	h.e.do(func() { h.e.clients[2].origin = h.e.clients[1] })
+	h.e.do(func() { h.clients()[2].origin = h.clients()[1] })
 	h.keys(":tab.send 3<CR>")
 	h.settle()
 	if msg := clientMessage(h, 0); !strings.Contains(msg, "client 3 は拡張機能が見比べのために開いたペインの client なので") {
 		t.Errorf(":tab.send 3（origin あり）: メッセージ = %q", msg)
 	}
-	h.e.do(func() { h.e.clients[2].origin = nil })
+	h.e.do(func() { h.clients()[2].origin = nil })
 
 	// 送る元の client が問いに答えている途中なら送らない（キーでは打てないので、問いを出した状態で直に呼ぶ）。
 	h.e.do(func() {
-		h.e.withView(h.e.clients[0], func() {
+		h.e.withView(h.clients()[0], func() {
 			h.e.prompt = &prompt{text: "?", answer: func(editcmd.Key) bool { return true }}
 			err := h.e.tabSend(h.cur(), ex.Action{Kind: ex.ActionTabSend, Count: 2})
 			h.e.prompt = nil
@@ -365,7 +365,7 @@ func TestTabSendFocusBeforeQuit(t *testing.T) {
 		// 偽の端末多重化ソフト: from のペインの client が既に外れていたら、tmux と同じく移せない。
 		alive := false
 		h.e.do(func() {
-			for _, c := range h.e.clients {
+			for _, c := range h.clients() {
 				if c.info.Pane == from {
 					alive = true
 				}
@@ -379,7 +379,7 @@ func TestTabSendFocusBeforeQuit(t *testing.T) {
 		}
 		return nil
 	}}, "a.txt", "b.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
 	h.attach(ClientInfo{ID: 2, Pane: "%2", WorkDir: dir, Files: []string{filepath.Join(dir, "c.txt")}})
 
 	// タブの残る :tab.send は、送る元を終えない。
@@ -392,14 +392,14 @@ func TestTabSendFocusBeforeQuit(t *testing.T) {
 	h.keys(":tab.sendall<CR>")
 	h.settle()
 	var held bool
-	h.e.do(func() { held = len(h.e.clients) == 2 && h.e.clients[0].focusHold == 1 })
+	h.e.do(func() { held = len(h.clients()) == 2 && h.clients()[0].focusHold == 1 })
 	if !held {
 		t.Error("フォーカスの頼みが戻る前に、送る元の client を外した")
 	}
 	if c := <-calls; c != (call{"%1", "%2", true}) {
 		t.Errorf(":tab.sendall のフォーカスの頼み = %+v, want 送る元の client が残っている間", c)
 	}
-	h.eventually("送る元の終わり", func() bool { return len(h.e.clients) == 1 })
+	h.eventually("送る元の終わり", func() bool { return len(h.clients()) == 1 })
 	if got := clientTabs(h, 0); got != "c.txt b.txt [a.txt]" {
 		t.Errorf("B のタブ = %s", got)
 	}
@@ -417,13 +417,13 @@ func TestTabSendOpenDuringFocusWait(t *testing.T) {
 		<-release
 		return nil
 	}}, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
 	b := h.attach(ClientInfo{ID: 2, Pane: "%2", WorkDir: dir, Files: []string{filepath.Join(dir, "b.txt")}})
 	h.keys(":tab.sendall<CR>")
 	h.settle()
 	// 待ちの間に、拡張機能の editor/open（focus が true）が、終わりかけの送る元の client に 2 つのファイルを開く（extView が選ぶ）。
 	h.e.do(func() {
-		src := h.e.clients[0]
+		src := h.clients()[0]
 		if src.focusHold != 1 {
 			t.Fatalf("フォーカスの移動を待っていない: focusHold = %d", src.focusHold)
 		}
@@ -441,7 +441,7 @@ func TestTabSendOpenDuringFocusWait(t *testing.T) {
 		})
 	})
 	close(release)
-	h.eventually("送る元の終わり", func() bool { return len(h.e.clients) == 1 })
+	h.eventually("送る元の終わり", func() bool { return len(h.clients()) == 1 })
 	h.e.do(func() {
 		for _, bs := range h.e.bufs {
 			if bs.owner != nil && bs.owner.detached {
@@ -473,7 +473,7 @@ func TestTabSendInPane(t *testing.T) {
 	cfg := Config{WorkDir: dir, Extensions: fakeSpecs(t)}
 	calls.config(&cfg)
 	h := start(t, cfg, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
 	peer := h.attach(ClientInfo{ID: 2, Pane: "%2", WorkDir: dir, Files: []string{filepath.Join(dir, "b.txt")}})
 	peer.keys(":fake.pane tree<CR>")
 	h.eventually("OpenPane", func() bool { _, ok := calls.last(true); return ok })
@@ -493,7 +493,7 @@ func TestTabSendInPane(t *testing.T) {
 		t.Errorf("client 2 のタブ = %s", got)
 	}
 	h.e.do(func() {
-		if len(h.e.viewOf(h.e.clients[1]).panes) != 1 {
+		if len(h.e.viewOf(h.clients()[1]).panes) != 1 {
 			t.Error("断った後にペインの部品が閉じた")
 		}
 	})
@@ -537,7 +537,7 @@ func TestTabSendClosesSourcePopup(t *testing.T) {
 	h := startTabSend(t, dir, focused, "a.txt", "b.txt")
 	h.attach(ClientInfo{ID: 2, Pane: "%2", WorkDir: dir, Files: []string{filepath.Join(dir, "c.txt")}})
 	h.e.do(func() {
-		a := h.e.clients[0]
+		a := h.clients()[0]
 		h.e.useClient(a)
 		bs := h.cur()
 		h.e.showPopup(ext.PopupShowParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Text: "hover of b"})

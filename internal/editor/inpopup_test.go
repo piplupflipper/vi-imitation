@@ -18,7 +18,7 @@ func startInPopup(t *testing.T, cfg Config) (*harness, *peer) {
 	dir := writeFiles(t, map[string]string{"a.txt": "alpha\n", "b.txt": "beta\n", "c.txt": "gamma\n"})
 	cfg.WorkDir = dir
 	h := start(t, cfg, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
 	in := h.attach(ClientInfo{ID: 2, Pane: "%1", InPopup: true, WorkDir: dir, Files: []string{filepath.Join(dir, "b.txt")}})
 	h.settle()
 	return h, in
@@ -123,7 +123,7 @@ func TestInPopupClientDiffSplit(t *testing.T) {
 		if h.e.canSplit(h.clientOf(in.term)) {
 			t.Error("canSplit = true, want false（ポップアップの中の client）")
 		}
-		if !h.e.canSplit(h.e.clients[0]) {
+		if !h.e.canSplit(h.clients()[0]) {
 			t.Error("下の client の canSplit = false")
 		}
 	})
@@ -159,7 +159,7 @@ func TestInPopupClientTerminalPopup(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "abc\n", "b.txt": "xyz\n"})
 	rec := &popupRecorder{}
 	h := start(t, Config{WorkDir: dir, RunPopup: rec.run}, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%5", WorkDir: dir} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%5", WorkDir: dir} })
 	b := h.attachHandoverInfo(ClientInfo{ID: 2, WorkDir: dir, Pane: "%5", InPopup: true, Files: []string{filepath.Join(dir, "b.txt")}})
 	b.keys(":terminal.popup git log --oneline<CR>")
 	j := b.job()

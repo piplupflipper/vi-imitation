@@ -32,7 +32,7 @@ func diffFoldPair(t *testing.T, a, b string) (*harness, *peer) {
 	term.w, term.h = 60, 24
 	h, p, _, _ := startDiffPairTerm(t, term, map[string]string{"a.txt": a, "b.txt": b})
 	p.term.in <- TermEvent{Resize: true, Width: 60, Height: 24}
-	h.eventually("大きさの変更", func() bool { return h.e.viewOf(h.e.clients[1]).renderer.Height == 24 })
+	h.eventually("大きさの変更", func() bool { return h.e.viewOf(h.clients()[1]).renderer.Height == 24 })
 	h.sendBraces()
 	return h, p
 }
@@ -206,7 +206,7 @@ func TestDiffFoldRestoresState(t *testing.T) {
 	h.screenHas("見比べの前", "a\nf { ⋯ 2 行 }\nb\n~")
 	var a, b *bufferState
 	h.e.do(func() {
-		a, b = h.e.viewOf(h.e.clients[0]).cur, h.e.viewOf(h.e.clients[1]).cur
+		a, b = h.e.viewOf(h.clients()[0]).cur, h.e.viewOf(h.clients()[1]).cur
 		h.e.startDiff(a, b)
 	})
 	h.keys("j")
@@ -381,13 +381,13 @@ func TestDiffFoldScrollsWholeFold(t *testing.T) {
 	h.term.in <- TermEvent{Resize: true, Width: 60, Height: 9}
 	p.term.in <- TermEvent{Resize: true, Width: 60, Height: 9}
 	h.eventually("大きさの変更", func() bool {
-		return h.e.viewOf(h.e.clients[0]).renderer.Height == 9 && h.e.viewOf(h.e.clients[1]).renderer.Height == 9
+		return h.e.viewOf(h.clients()[0]).renderer.Height == 9 && h.e.viewOf(h.clients()[1]).renderer.Height == 9
 	})
 	h.keys("zMjjjjj")
 	h.settle()
 	h.e.do(func() {
 		h.e.render()
-		if line, _ := h.e.viewOf(h.e.clients[0]).renderer.DiffTop(); line == 0 || h.e.diff.sessions[0].folds.Table(0).Head(line) != line {
+		if line, _ := h.e.viewOf(h.clients()[0]).renderer.DiffTop(); line == 0 || h.e.diff.sessions[0].folds.Table(0).Head(line) != line {
 			t.Errorf("最初の行 = %d, want 0 より後の見えている行", line)
 		}
 		r := &diffFoldRun{e: h.e, terms: [2]*fakeTerm{h.term, p.term.fakeTerm}, seen: map[string]int{}}
@@ -410,7 +410,7 @@ func TestDiffFoldDropsOldResult(t *testing.T) {
 			}
 			texts, bufs, vers := s.snapshot()
 			res, layouts, views := computeDiff(texts)
-			h.e.useClient(h.e.clients[0])
+			h.e.useClient(h.clients()[0])
 			for _, k := range editcmd.MustParseKeys("Onew<Esc>") {
 				h.e.handleKey(k)
 			}
@@ -459,7 +459,7 @@ func TestDiffFoldAfterEdit(t *testing.T) {
 	h, p := diffFoldPair(t, diffFoldA, diffFoldB)
 	// 上に 2 行を足し、描く前に閉じる。
 	h.e.do(func() {
-		h.e.useClient(h.e.clients[0])
+		h.e.useClient(h.clients()[0])
 		for _, k := range editcmd.MustParseKeys("OA<CR>B<Esc>6Gzc") {
 			h.e.handleKey(k)
 		}

@@ -425,7 +425,7 @@ func TestSwitcherPane(t *testing.T) {
 	cfg := Config{Extensions: fakeSpecs(t), WorkDir: dir}
 	calls.config(&cfg)
 	h := start(t, cfg, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 	h.keys(":e b.txt<CR>")
 	h.keys(":fake.pane switcher<CR>")
 	h.eventually("OpenPane", func() bool { _, ok := calls.last(true); return ok })

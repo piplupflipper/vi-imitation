@@ -293,7 +293,7 @@ func TestInputAskQueue(t *testing.T) {
 func TestInputAskOtherClient(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "abc\n", "b.txt": "bb\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
-	h.e.do(func() { h.e.clients[0].info.ID = 1 })
+	h.e.do(func() { h.clients()[0].info.ID = 1 })
 	b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
 	h.keys(`\i`)
 	h.eventually("A の問い", func() bool { q := h.e.activeChoice(); return q != nil && q.input != nil })
@@ -575,7 +575,7 @@ func TestInputAskTypeaheadOtherClient(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "abc\ndef\n", "b.txt": "bb\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
 	h.e.do(func() {
-		h.e.clients[0].info.ID = 1
+		h.clients()[0].info.ID = 1
 		h.e.askGapWindow = time.Minute
 	})
 	b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})

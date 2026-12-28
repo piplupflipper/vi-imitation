@@ -271,7 +271,7 @@ func TestProgressClient(t *testing.T) {
 		return strings.Contains(b.term.screen(), "gopls ...") && !strings.Contains(h.term.screen(), "gopls ...")
 	})
 	// 拡張機能へ問い合わせを始めた client があれば、そちらに出す。
-	h.e.do(func() { h.e.extClient["lsp"] = h.e.clients[0] })
+	h.e.do(func() { h.e.extClient["lsp"] = h.clients()[0] })
 	h.keys("l")
 	b.keys("h")
 	h.eventually("問い合わせを始めた client に出す", func() bool {

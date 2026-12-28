@@ -54,7 +54,7 @@ func TestDiffStartFromExtension(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "one\ntwo\n"})
 	calls := make(chan diffCall, 2)
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), SplitPane: recordSplit(calls)}, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 	var canSplit bool
 	h.e.do(func() { canSplit = h.e.editorState().CanSplit })
 	if !canSplit {
@@ -99,7 +99,7 @@ func TestDiffStartFromExtension(t *testing.T) {
 		t.Fatalf("作ったバッファの持ち主 = %d, want 2", owner)
 	}
 	h.e.do(func() {
-		c := h.e.clients[len(h.e.clients)-1]
+		c := h.clients()[len(h.clients())-1]
 		if len(c.tabs) != 1 {
 			t.Errorf("client 2 のタブ = %d, want 1", len(c.tabs))
 		}
@@ -164,7 +164,7 @@ func TestDiffStartBaseLeft(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "one\ntwo\n"})
 	calls := make(chan diffCall, 1)
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), SplitPane: recordSplit(calls)}, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 
 	h.keys(":fake.headdiff base<CR>")
 	h.waitMessage("headdiff buf=")
@@ -254,7 +254,7 @@ func TestCreatedBufferUpdateTitleFileType(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "one\ntwo\n"})
 	calls := make(chan diffCall, 2)
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), SplitPane: recordSplit(calls)}, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 	h.keys(":fake.headdiff base<CR>")
 	h.waitMessage("headdiff buf=")
 	call := waitSplit(t, calls)
@@ -373,7 +373,7 @@ func TestCreatedBufferDisposeLastWindow(t *testing.T) {
 	var clients, tabs int
 	var quit, unnamed bool
 	h.e.do(func() {
-		clients, tabs, quit = len(h.e.clients), len(h.e.view.tabs), h.e.quit
+		clients, tabs, quit = len(h.clients()), len(h.e.view.tabs), h.e.quit
 		unnamed = h.cur().path == "" && h.cur().title == "" && h.cur().buf.Text() == ""
 	})
 	if clients != 1 || tabs != 1 || quit || !unnamed {
@@ -438,7 +438,7 @@ func TestDiffStartSplitFails(t *testing.T) {
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), SplitPane: func(string, string, string, string, SplitOptions) error {
 		return errors.New("split failed")
 	}}, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 	h.keys(":fake.headdiff<CR>")
 	h.waitMessage("見比べのペインを開けません")
 	h.eventually("作ったバッファを閉じる", func() bool {
@@ -475,7 +475,7 @@ func TestDiffStartWait(t *testing.T) {
 			calls := make(chan diffCall, 1)
 			release := make(chan error, 1)
 			h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), SplitPane: gatedSplit(calls, release)}, "a.txt")
-			h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+			h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 
 			h.keys(":fake.headdiff wait base<CR>")
 			call := waitSplit(t, calls)
@@ -518,7 +518,7 @@ func TestDiffStartWaitFails(t *testing.T) {
 	calls := make(chan diffCall, 2)
 	release := make(chan error, 2)
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), SplitPane: gatedSplit(calls, release)}, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 
 	h.keys(":fake.headdiff wait<CR>")
 	waitSplit(t, calls)
@@ -568,7 +568,7 @@ func TestDiffStartDisposedBeforeAttach(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "one\n"})
 	calls := make(chan diffCall, 1)
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), SplitPane: recordSplit(calls)}, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 
 	h.keys(":fake.headdiff base<CR>")
 	h.waitMessage("headdiff buf=")
@@ -590,7 +590,7 @@ func TestDiffStartDisposedBeforeAttach(t *testing.T) {
 		t.Fatalf("Attach = %v, want ErrSplitCanceled", err)
 	}
 	var n int
-	h.e.do(func() { n = len(h.e.clients) })
+	h.e.do(func() { n = len(h.clients()) })
 	if n != 1 {
 		t.Errorf("client の数 = %d, want 1（空のタブの client を残さない）", n)
 	}
@@ -607,7 +607,7 @@ func TestDiffStartAdoptStale(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "one\n"})
 	calls := make(chan diffCall, 1)
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), SplitPane: recordSplit(calls)}, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 
 	h.keys(":fake.headdiff base<CR>")
 	h.waitMessage("headdiff buf=")
@@ -615,7 +615,7 @@ func TestDiffStartAdoptStale(t *testing.T) {
 	var buf *bufferState
 	h.e.do(func() {
 		buf = h.e.diff.pending.buf
-		buf.owner = h.e.clients[0]
+		buf.owner = h.clients()[0]
 	})
 	term := &exitTerm{fakeTerm: newFakeTerm()}
 	h.peers = append(h.peers, term.fakeTerm)
@@ -626,7 +626,7 @@ func TestDiffStartAdoptStale(t *testing.T) {
 	}
 	var n int
 	var pending bool
-	h.e.do(func() { n, pending = len(h.e.clients), h.e.diff.pending != nil })
+	h.e.do(func() { n, pending = len(h.clients()), h.e.diff.pending != nil })
 	if n != 1 || pending {
 		t.Errorf("client の数 = %d, 待ち = %v; want 1, false（空のタブの client を残さない）", n, pending)
 	}

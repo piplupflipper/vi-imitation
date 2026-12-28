@@ -83,7 +83,7 @@ func TestSuspendClient(t *testing.T) {
 	st.reply(h.waitAsked(st, 5), "シェルがありません")
 	h.eventually("止まれなかった理由", func() bool { return h.clientMessageInLoop(2) == "シェルがありません" })
 	var other string
-	h.e.do(func() { other = h.e.viewOf(h.e.clients[0]).message.Text })
+	h.e.do(func() { other = h.e.viewOf(h.clients()[0]).message.Text })
 	if strings.Contains(other, "シェル") {
 		t.Errorf("別の client に理由が出た: %q", other)
 	}
@@ -127,7 +127,7 @@ func TestSuspendInComponent(t *testing.T) {
 func TestSuspendedOwnerMessage(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "a\n", "b.txt": "b\n", "c.txt": "c\n"})
 	h := start(t, Config{WorkDir: dir, FocusPane: func(string, string) error { return nil }}, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, WorkDir: dir} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, WorkDir: dir} })
 	pathB := filepath.Join(dir, "b.txt")
 	b, st := h.attachSuspend(ClientInfo{ID: 2, Pane: "%2", WorkDir: dir, Files: []string{pathB}}, false)
 
@@ -141,7 +141,7 @@ func TestSuspendedOwnerMessage(t *testing.T) {
 			if pane != "" {
 				want = "b.txt は client 2 のタブです（そのペインへ移ります）" + note
 			}
-			h.e.do(func() { h.e.clients[0].info.Pane = pane })
+			h.e.do(func() { h.clients()[0].info.Pane = pane })
 			h.keys(":e b.txt<CR>")
 			h.settle()
 			if got := h.clientMessage(1); got != want {

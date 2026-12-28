@@ -100,7 +100,7 @@ func (p *compPeer) waitScreen(substr string) {
 
 // clientOf は、偽の端末 term の client を返す。イベントループの goroutine で呼ぶ。
 func (h *harness) clientOf(term Terminal) *clientView {
-	for _, c := range h.e.clients {
+	for _, c := range h.clients() {
 		if h.e.viewOf(c).term == term {
 			return c
 		}
@@ -431,8 +431,8 @@ func TestComponentPaneAnchor(t *testing.T) {
 	h := start(t, cfg, "a.txt")
 	var version, own ext.BufferID
 	h.e.do(func() {
-		h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir}
-		version = h.e.clients[0].tabs[0].id
+		h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir}
+		version = h.clients()[0].tabs[0].id
 	})
 	peer := h.attach(ClientInfo{ID: 2, Pane: "%9", WorkDir: dir, Files: []string{filepath.Join(dir, "b.txt")}})
 	h.e.do(func() { own = h.clientOf(peer.term).tabs[0].id })
@@ -493,8 +493,8 @@ func TestComponentPaneCells(t *testing.T) {
 	h := start(t, cfg, "a.txt")
 	var version ext.BufferID
 	h.e.do(func() {
-		h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir}
-		version = h.e.clients[0].tabs[0].id
+		h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir}
+		version = h.clients()[0].tabs[0].id
 	})
 	// 割るペインの client の端末は 200 × 50 にする（harness の最初の client は 120 × 6）。
 	term := &exitTerm{fakeTerm: newFakeTerm()}
@@ -581,7 +581,7 @@ func TestComponentPaneWait(t *testing.T) {
 		return nil
 	}
 	h := start(t, cfg, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 
 	h.keys(":fake.pane wait thendiff left tree<CR>")
 	h.eventuallyOff("OpenPane", func() bool { return len(log.get()) == 1 })
@@ -620,7 +620,7 @@ func startPaneWait(t *testing.T, release <-chan struct{}) (*harness, uint64) {
 		return nil
 	}
 	h := start(t, cfg, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir} })
 	h.keys(":fake.pane wait left tree<CR>")
 	select {
 	case v := <-views:
@@ -664,7 +664,7 @@ func TestComponentPaneWaitHoldsClosed(t *testing.T) {
 	comp := h.attachComponent(view, true)
 	comp.waitScreen("▸ dir")
 	comp.term.closeInput()
-	h.eventually("ペインを閉じる", func() bool { return len(h.e.viewOf(h.e.clients[0]).panes) == 0 })
+	h.eventually("ペインを閉じる", func() bool { return len(h.e.viewOf(h.clients()[0]).panes) == 0 })
 	assertHeldUntilReply(t, h, release, view, fmt.Sprintf("view %d kind=0 ", view))
 }
 
@@ -691,7 +691,7 @@ func TestComponentPaneWaitFails(t *testing.T) {
 		return errors.New("no pane")
 	}
 	h := start(t, cfg)
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 
 	// Wait でなければ、分割が戻る前に応答する。
 	h.keys(":fake.pane tree<CR>")

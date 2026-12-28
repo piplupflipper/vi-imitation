@@ -182,7 +182,7 @@ func TestIncSearchDiffFill(t *testing.T) {
 		"b.txt": "new1\nnew2\nnew3\nalpha\nbeta foo\ngamma\ndelta\n",
 	})
 	diffTop := func() string {
-		top, fill := h.e.viewOf(h.e.clients[0]).renderer.DiffTop()
+		top, fill := h.e.viewOf(h.clients()[0]).renderer.DiffTop()
 		return fmt.Sprintf("%d+%d", top, fill)
 	}
 	h.eventually("打つ前の詰め物", func() bool { return diffTop() == "0+3" })

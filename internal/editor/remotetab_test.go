@@ -22,7 +22,7 @@ func remoteTabHarness(t *testing.T) (*harness, string, chan string) {
 	}
 	closed := make(chan string, 8)
 	h := start(t, Config{WorkDir: dir, CloseRunPopup: func(from string) error { closed <- from; return nil }}, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 	h.keys(":e b.txt<CR>:e a.txt<CR>")
 	h.settle()
 	return h, dir, closed
@@ -74,7 +74,7 @@ func TestRemoteTabOpensBelow(t *testing.T) {
 	h, dir, closed := remoteTabHarness(t)
 	clients := func() int {
 		var n int
-		h.e.do(func() { n = len(h.e.clients) })
+		h.e.do(func() { n = len(h.clients()) })
 		return n
 	}
 
@@ -203,7 +203,7 @@ func TestRemoteTabFirstInOtherPane(t *testing.T) {
 		CloseRunPopup: func(from string) error { closed <- from; return nil },
 		FocusPane:     func(from, to string) error { focused <- focus{from, to}; return nil },
 	}, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 	h.attach(ClientInfo{ID: 2, Pane: "%2", WorkDir: dir, Files: []string{filepath.Join(dir, "o.txt")}})
 	h.settle()
 

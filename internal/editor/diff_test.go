@@ -51,7 +51,7 @@ func startDiffPairTerm(t *testing.T, term *fakeTerm, files map[string]string) (*
 	dir := writeFiles(t, files)
 	calls := make(chan diffCall, 1)
 	h := startTerm(t, term, Config{WorkDir: dir, SplitPane: recordSplit(calls)}, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 	h.keys(":diffsplit b.txt<CR>")
 	h.settle()
 	var call diffCall
@@ -75,14 +75,14 @@ func (h *harness) diffSessions() int {
 // clientLine は、client c（0 から数える）のカーソルの行を返す。
 func (h *harness) clientLine(c int) int {
 	line := -1
-	h.e.do(func() { line = h.e.viewOf(h.e.clients[c]).cur.state.Cursor().Line })
+	h.e.do(func() { line = h.e.viewOf(h.clients()[c]).cur.state.Cursor().Line })
 	return line
 }
 
 // topRow は、client c の表示領域の最初の画面の行を、見比べの画面の行の番号（diff.Layout.Row。詰め物を含む）で返す。
 // イベントループの中（eventually の cond）で呼ぶ。
 func (h *harness) topRow(c int) int {
-	v := h.e.viewOf(h.e.clients[c])
+	v := h.e.viewOf(h.clients()[c])
 	s, side := h.e.diffOf(v.cur)
 	if s == nil {
 		return -1
@@ -328,7 +328,7 @@ func TestDiffThirdClient(t *testing.T) {
 		}
 	})
 	var msg string
-	h.e.do(func() { msg = h.e.viewOf(h.e.clients[0]).message.Text })
+	h.e.do(func() { msg = h.e.viewOf(h.clients()[0]).message.Text })
 	if !strings.Contains(msg, "a.txt の見比べが終わりました") {
 		t.Errorf("前の組の a.txt の client のメッセージ = %q", msg)
 	}
@@ -342,7 +342,7 @@ func TestDiffObtainAfterPause(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "a\nb\nc\n", "b.txt": "a\nB\nc\n"})
 	calls := make(chan diffCall, 1)
 	h := start(t, Config{WorkDir: dir, KeyTimeout: 20 * time.Millisecond, SplitPane: recordSplit(calls)}, "a.txt")
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 	h.keys(":diffsplit b.txt<CR>")
 	h.settle()
 	call := <-calls

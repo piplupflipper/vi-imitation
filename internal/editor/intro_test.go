@@ -195,7 +195,7 @@ func TestIntroDismiss(t *testing.T) {
 		t.Errorf("2 つ目の client の画面に出した:\n%s", p.term.screen())
 	}
 	p.term.closeInput()
-	h.eventually("2 つ目の client が終わる", func() bool { return len(h.e.clients) == 1 })
+	h.eventually("2 つ目の client が終わる", func() bool { return len(h.clients()) == 1 })
 	h.keys("l")
 	if introShown(h) {
 		t.Errorf("2 つ目の client が終わった後に出した:\n%s", h.term.screen())

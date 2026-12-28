@@ -27,7 +27,7 @@ func (h *harness) waitWrite() string {
 func (h *harness) tabNames(i int) string {
 	var names []string
 	h.e.do(func() {
-		for _, bs := range h.e.clients[i].tabs {
+		for _, bs := range h.clients()[i].tabs {
 			names = append(names, filepath.Base(bs.path))
 		}
 	})

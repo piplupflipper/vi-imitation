@@ -537,7 +537,7 @@ func TestConsoleCompletePane(t *testing.T) {
 	cfg := Config{Extensions: fakeSpecs(t)}
 	calls.config(&cfg)
 	h := start(t, cfg)
-	h.e.do(func() { h.e.clients[0].info = ClientInfo{ID: 1, Pane: "%1"} })
+	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 	h.keys(":fake.pane complete<CR>")
 	h.eventually("OpenPane", func() bool { _, ok := calls.last(true); return ok })
 	call, _ := calls.last(true)
