@@ -150,9 +150,19 @@ func (e *Editor) popupRelayed(c *clientView, hold uint64, send func([]byte)) {
 	if ri, ok := e.viewOf(c).term.(RawInputter); ok {
 		ri.SetRawInput(true)
 	}
-	e.withView(c, func() {
-		e.message = ui.Message{Text: popupRelayMessage}
-	})
+	e.showPopupGuide(c, hold, ui.Message{Text: popupRelayMessage})
+}
+
+// showPopupGuide は、:terminal.popup の窓（印 hold）の案内 m を、client c のメッセージの行に出す。
+// 窓の中の -remote で c のタブへ既に移っていれば（clientView.popupRemoted）、出さない。窓が開いた知らせと中継の知らせは、
+// 窓のコマンドの動作と並行に届くので、-remote の後に届くことがあり、出すと -remote の知らせを上書きする（#1066）。
+//
+// req: FR-342
+func (e *Editor) showPopupGuide(c *clientView, hold uint64, m ui.Message) {
+	if hold <= c.popupRemoted {
+		return
+	}
+	e.withView(c, func() { e.message = m })
 }
 
 // stopPopupRelay は、client c の中継への送り先を外し、c の端末の入力を解読したキーに戻す（#517）。
@@ -208,9 +218,7 @@ func (e *Editor) startPopupHold(c *clientView, hold uint64) {
 		return
 	}
 	c.popupHold = hold
-	e.withView(c, func() {
-		e.message = ui.Message{Text: popupHoldMessage, Level: ui.MessageWarning}
-	})
+	e.showPopupGuide(c, hold, ui.Message{Text: popupHoldMessage, Level: ui.MessageWarning})
 }
 
 // releasePopupHold は、:terminal.popup の窓のコマンドが終わった（RunPopup が戻った）ときに、client c の印が hold のままなら下ろす。
