@@ -161,15 +161,34 @@ func (p *editorProc) write(t *testing.T, s string) {
 }
 
 // wait は、エディタが終わるのを待ち、終了の誤り（終了コードが 0 なら nil）を返す。
+// 戻った後の p.out は、エディタが終わるまでに端末へ書いた出力をすべて含む（drain）。
 func (p *editorProc) wait(t *testing.T) error {
 	t.Helper()
 	select {
 	case err := <-p.done:
+		p.drain(t)
 		return err
 	case <-time.After(10 * time.Second):
 		t.Fatalf("エディタが終わらない。出力: %q", p.out.String())
 	}
 	return nil
+}
+
+// drainMark は、エディタが終わった後に、テストが端末へ書く印である（editorProc.drain）。
+const drainMark = "<vi-imitation-test-drained>"
+
+// drain は、これまでに端末へ書かれた出力を、Capture が読み終えるまで待つ。
+//
+// エディタが終わった時点で出力は端末に書かれているが、Capture の goroutine はまだ読み終えていないことがある。
+// panic のスタックトレースのように細かく分けて書かれる出力では、途中まで読んだ時点で調べてしまう（#779）。
+// 端末からは書いた順に読めるので、エディタの側の端末に印を書き、印が読めれば、それより前の出力はすべて読めている。
+func (p *editorProc) drain(t *testing.T) {
+	t.Helper()
+	n := strings.Count(p.out.String(), drainMark)
+	if _, err := p.tty.WriteString(drainMark); err != nil {
+		t.Fatal(err)
+	}
+	p.out.WaitFor(t, "終わりの印まで", func(out string) bool { return strings.Count(out, drainMark) > n })
 }
 
 // waitScreen は、エディタの今の画面（80 列 24 行）に want が出るまで待つ。5 秒で出なければテストを失敗させる。
@@ -344,7 +363,6 @@ func TestSignalWhileLoadingInPTY(t *testing.T) {
 		t.Error("シグナルで終わったのに終了コードが 0")
 	}
 	p.checkRestored(t, before)
-	// 終了の理由は終わる前に書かれているが、Capture の読み取りが遅れることがあるので待つ（#116）。
 	p.out.WaitForString(t, "シグナルを受けて終了した")
 }
 
@@ -506,7 +524,7 @@ func TestSignalRestoresTerminal(t *testing.T) {
 				t.Error("シグナルで終わったのに終了コードが 0")
 			}
 			p.checkRestored(t, before)
-			p.out.WaitForString(t, "シグナルを受けて終了した") // Capture の読み取りの遅れを待つ（#116）
+			p.out.WaitForString(t, "シグナルを受けて終了した")
 		})
 	}
 }

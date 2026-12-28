@@ -585,7 +585,13 @@ func TestPaneThreadSelect(t *testing.T) {
 	}
 	h.mustExec(cmdNext, 0)
 	h.waitOutput("next thread=1")
-	h.waitLabel(secThreads, "main（止まっている）")
+	// ステップ実行の後の停止は、1 行進んだ先頭のフレームで待つ。「main（止まっている）」は、ステップ実行より前の更新
+	// （worker のフレームを選んだときのもの）にもある。それに一致すると、止まる前に下の s を打ち、後から届いた stopped が
+	// 送り先を止まったスレッドに戻す（session の thread の doc。#1033）。
+	c = h.waitLabel(secThreads, "main.main  main.go:4")
+	if l := labels(c.Items); !strings.HasPrefix(l, "main（止まっている）\n") || !strings.Contains(l, "\nworker\n") {
+		t.Errorf("threads after the step = %q", l)
+	}
 	// s で worker を選ぶと、送り先が替わり、印が付く。
 	h.key(p.id, secThreads, keyThreadsSelect, "t1/2")
 	h.waitMessage("送り先を parent のスレッド worker にした")

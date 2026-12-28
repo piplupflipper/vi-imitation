@@ -70,9 +70,12 @@ func TestExtensionPanicRestoresTerminal(t *testing.T) {
 	}
 	p.checkRestored(t, before)
 	// panic の出力は、端末を戻した後（代替画面から戻る列の後）に出る。
-	p.out.WaitForString(t, "テストが起こした panic")
+	// p.wait が終わりまで読んでいるので、スタックトレースも全体がある。
 	out := p.out.String()
-	if i, j := strings.LastIndex(out, "\x1b[?1049l"), strings.Index(out, "テストが起こした panic"); j < i {
+	switch i, j := strings.LastIndex(out, "\x1b[?1049l"), strings.Index(out, "テストが起こした panic"); {
+	case j < 0:
+		t.Errorf("panic の出力が無い: %q", out)
+	case j < i:
 		t.Errorf("panic の出力が、代替画面から戻る列より前にある: %q", out)
 	}
 	if !strings.Contains(out, "logStderr") {

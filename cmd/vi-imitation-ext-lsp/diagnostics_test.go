@@ -197,12 +197,16 @@ func TestPullDiagnosticsUnchangedAndRefresh(t *testing.T) {
 //
 // req: FR-398
 func TestPushAndPullDiagnostics(t *testing.T) {
-	h := startHost(t, hostOptions{args: []string{"-pull", "-pull-delay", "300ms"}, maxRestarts: -1})
+	h := startHost(t, hostOptions{args: []string{"-pull", "-pull-hold", "-pull-delay", "300ms"}, maxRestarts: -1})
 	h.open(1, "a.go", "PULL ERR")
 	// pull 型の応答が届く前は、push 型の一覧だけを、受け取った版の番号で送る。
 	if got := h.diagnosticsAt(1, 1); len(got.Diagnostics) != 1 || got.Diagnostics[0].Severity != ext.SeverityError {
 		t.Fatalf("push diagnostics = %+v", got.Diagnostics)
 	}
+	// 版 1 の問い合わせが fakels に届いてから編集する。問い合わせは別の goroutine が送るので、待たずに編集すると、
+	// 送る前の問い合わせが編集の後の版 2 の 1 回にまとまり（schedulePull）、版 1 の結果をずらす場面にならない（#1032）。
+	// fakels は、編集が届くまで版 1 の問い合わせに答えない（-pull-hold）。
+	h.waitLog("first textDocument/diagnostic", func(logEntry) bool { return len(h.pullRequests()) >= 1 })
 	h.change(1, edit(0, 0, 0, 0, "ab"))
 	text := h.texts[1]
 	errs := wordRanges(text, "ERR")
@@ -453,7 +457,7 @@ func TestPullReselect(t *testing.T) {
 	vtslsLog, tsgoLog := filepath.Join(dir, "vtsls.log"), filepath.Join(dir, "tsgo.log")
 	ts := []string{"typescript"}
 	h := startHost(t, hostOptions{maxRestarts: -1, servers: map[string]any{
-		"vtsls": fakeServer(vtslsLog, ts, nil, "-pull", "-no-push", "-pull-inter", "-pull-delay", "800ms", "-pull-source", "vtsls"),
+		"vtsls": fakeServer(vtslsLog, ts, nil, "-pull", "-no-push", "-pull-inter", "-pull-delay", "1m", "-pull-source", "vtsls"),
 		"tsgo": fakeServer(tsgoLog, ts, map[string]any{
 			"command": "fakels-tsc", "commandSearch": "node",
 			"when": map[string]any{"npm": map[string]any{"package": "typescript", "version": ">= 7.0.0-0"}},
@@ -473,7 +477,7 @@ func TestPullReselect(t *testing.T) {
 		t.Fatalf("lsp.root --markers = %+v", res)
 	}
 	receive(t, h.msgs, "message/show")
-	// 2 つの言語サーバーは、診断の source（vtsls と tsgo）で見分ける。移す前に vtsls は一度も答えていない（800ms 待たせる）ので、
+	// 2 つの言語サーバーは、診断の source（vtsls と tsgo）で見分ける。移す前に vtsls は一度も答えていない（取り消されるまで待たせる）ので、
 	// source が vtsls の診断が届けば、前の client の遅れた応答が移した文書に届いたことになる。
 	// 移すときの空の一覧（client.take）は、tsgo の結果より前に届く。a.ts と b.ts の tsgo の結果が届くまで読み、その順は問わない。
 	texts := map[ext.BufferID]string{1: "PULL", 2: h.texts[2]}
