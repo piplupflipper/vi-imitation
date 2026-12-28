@@ -191,7 +191,7 @@ func TestExtSync(t *testing.T) {
 	runs("v5")
 	lockHas(true)
 	h.e.do(func() {
-		if f := h.e.float; f == nil || !strings.Contains(popupText(h.e), "削除しなかった") || !f.center {
+		if f := h.floatInLoop(); f == nil || !strings.Contains(popupText(h.e), "削除しなかった") || !f.center {
 			t.Errorf("ポップアップ = %q; want 削除しなかったことを画面の中央に知らせる", popupText(h.e))
 		}
 	})

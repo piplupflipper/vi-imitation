@@ -241,7 +241,7 @@ func TestComponentPopup(t *testing.T) {
 	n := len(calls.popups)
 	calls.mu.Unlock()
 	h.keys(":fake.popup list<CR>")
-	h.eventually("外のポップアップ", func() bool { return h.e.float != nil && h.e.float.center })
+	h.eventually("外のポップアップ", func() bool { return h.floatInLoop() != nil && h.floatInLoop().center })
 	h.settle()
 	calls.mu.Lock()
 	defer calls.mu.Unlock()
@@ -274,7 +274,7 @@ func TestComponentPopupWithoutLineNumbers(t *testing.T) {
 	h.e.do(func() {
 		c := h.clientOf(peer.term)
 		h.e.withView(c, func() {
-			fr := h.e.popupComponentFrame(h.e.float)
+			fr := h.e.popupComponentFrame(h.floatInLoop())
 			if fr.LineNumbers != (ui.LineNumbers{}) {
 				t.Errorf("部品の client の画面の LineNumbers = %+v, want ゼロ値", fr.LineNumbers)
 			}
@@ -697,9 +697,9 @@ func TestComponentPaneWaitFails(t *testing.T) {
 	h.keys(":fake.pane tree<CR>")
 	h.eventually("Wait でない pane/open の応答", func() bool { return h.shownPrefix("pane ") })
 	release <- struct{}{}
-	h.eventually("中央のポップアップ", func() bool { return h.e.float != nil && h.e.float.center })
+	h.eventually("中央のポップアップ", func() bool { return h.floatInLoop() != nil && h.floatInLoop().center })
 	h.keys("<Esc>")
-	h.eventually("ポップアップを閉じる", func() bool { return h.e.float == nil })
+	h.eventually("ポップアップを閉じる", func() bool { return h.floatInLoop() == nil })
 
 	h.e.do(func() { h.e.msgHistory = nil })
 	h.keys(":fake.pane wait tree<CR>")
@@ -715,7 +715,7 @@ func TestComponentPaneWaitFails(t *testing.T) {
 		if !h.shownPrefix("pane ") {
 			return false
 		}
-		if f := h.e.float; f != nil && f.center && !f.pane {
+		if f := h.floatInLoop(); f != nil && f.center && !f.pane {
 			id = f.id
 		}
 		return true
@@ -966,7 +966,7 @@ func TestPaneOutsideMux(t *testing.T) {
 	h := start(t, cfg)
 
 	h.keys(":fake.pane list<CR>")
-	h.eventually("中央のポップアップ", func() bool { return h.e.float != nil && h.e.float.center && h.e.float.focused })
+	h.eventually("中央のポップアップ", func() bool { return h.floatInLoop() != nil && h.floatInLoop().center && h.floatInLoop().focused })
 	if fi, _ := h.float(); fi.kind != floatList || fi.text != "first\nclose me\nupdate me" {
 		t.Errorf("popup: %+v", fi)
 	}

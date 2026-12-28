@@ -87,7 +87,7 @@ func TestFoldBackFromPopup(t *testing.T) {
 		h.keys(":e " + strings.Replace(a.path, "a.txt", "b.txt", 1) + "<CR><C-^>:popup<CR>" + tc.move + tc.back)
 		h.settle()
 		h.e.do(func() {
-			if h.e.float != nil {
+			if h.floatInLoop() != nil {
 				t.Errorf("%s%s: ポップアップが残っている", tc.move, tc.back)
 			}
 			if got := maskOf(a); got != tc.want {

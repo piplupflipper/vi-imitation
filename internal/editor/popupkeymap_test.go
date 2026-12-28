@@ -42,10 +42,10 @@ func startPopupKeymap(t *testing.T, normal, actions map[string]string, open stri
 	h.keys(open)
 	var id uint64
 	h.eventually(open+" のポップアップ", func() bool {
-		if h.e.float == nil {
+		if h.floatInLoop() == nil {
 			return false
 		}
-		id = h.e.float.id
+		id = h.floatInLoop().id
 		return true
 	})
 	return h, id
@@ -113,8 +113,8 @@ func TestPopupFocusWithCtrlWKeymap(t *testing.T) {
 				var text string
 				h.e.do(func() {
 					text = h.e.tab().buf.Text()
-					if h.e.float != nil {
-						now = h.e.float.id
+					if h.floatInLoop() != nil {
+						now = h.floatInLoop().id
 					}
 				})
 				if got != tt.want || (now != id && got != closed) {
@@ -168,7 +168,7 @@ func TestPopupCtrlWKeymapOpensPopup(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			h, id := startPopupKeymap(t, map[string]string{"<C-w>n": tt.rhs}, nil, "K")
 			h.typeSteps("<C-w>n")
-			h.eventually("新しいポップアップ", func() bool { return h.e.float != nil && h.e.float.id != id })
+			h.eventually("新しいポップアップ", func() bool { return h.floatInLoop() != nil && h.floatInLoop().id != id })
 			if fi, ok := h.float(); !ok || fi.focused != tt.focused || !strings.Contains(fi.text, tt.text) {
 				t.Errorf("<C-w>n の後: %+v %v, want フォーカス %v, 本文 %q", fi, ok, tt.focused, tt.text)
 			}

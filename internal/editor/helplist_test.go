@@ -19,14 +19,14 @@ func (h *harness) eventuallyHelpList(query, first string) {
 	h.t.Helper()
 	h.eventually("ヘルプの語の一覧 "+query, func() bool {
 		text, _, title, ok := finderOf(h.e)
-		return ok && strings.HasPrefix(title, "ヘルプ ") && h.e.float.bs.buf.Text() == query && strings.HasPrefix(text, first+" ")
+		return ok && strings.HasPrefix(title, "ヘルプ ") && h.floatInLoop().bs.buf.Text() == query && strings.HasPrefix(text, first+" ")
 	})
 }
 
 // previewText は、出しているプレビューの中身を返す。
 func (h *harness) previewText() (text string) {
 	h.e.do(func() {
-		if f := h.e.float; f != nil && f.preview.bs != nil {
+		if f := h.floatInLoop(); f != nil && f.preview.bs != nil {
 			text = f.preview.bs.buf.Text()
 		}
 	})
@@ -41,16 +41,16 @@ func TestHelpOpensList(t *testing.T) {
 	h := start(t, Config{Extensions: []exthost.Spec{buildFinder(t)}})
 	h.keys(":help<CR>")
 	h.eventuallyHelpList("", ":write")
-	h.eventually("先頭の語の説明", func() bool { return h.e.float.preview.title == "ヘルプ: :write" })
+	h.eventually("先頭の語の説明", func() bool { return h.floatInLoop().preview.title == "ヘルプ: :write" })
 	if text := h.previewText(); !strings.Contains(text, "バッファを書き出す") || !strings.Contains(text, "関連 ") {
 		t.Errorf("preview of :write:\n%s", text)
 	}
 
 	h.keys("行を消す")
 	h.eventuallyHelpList("行を消す", "dd")
-	h.eventually("絞った語の説明", func() bool { return h.e.float.preview.title == "ヘルプ: dd" })
+	h.eventually("絞った語の説明", func() bool { return h.floatInLoop().preview.title == "ヘルプ: dd" })
 	h.keys("<CR>")
-	h.eventually(":help dd", func() bool { return h.e.float != nil && h.e.float.title == "ヘルプ: dd" })
+	h.eventually(":help dd", func() bool { return h.floatInLoop() != nil && h.floatInLoop().title == "ヘルプ: dd" })
 	h.keys("<Esc>")
 	h.settle()
 
@@ -71,8 +71,8 @@ func TestHelpOpensList(t *testing.T) {
 		h.settle()
 		var title, message string
 		h.e.do(func() {
-			if h.e.float != nil {
-				title = h.e.float.title
+			if h.floatInLoop() != nil {
+				title = h.floatInLoop().title
 			}
 			message = h.e.message.Text
 		})
@@ -99,14 +99,14 @@ func TestHelpListFallback(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := start(t, Config{Extensions: []exthost.Spec{broken}, SyncTimeout: durationPtr(timeout), StartSyncTimeout: 5 * time.Second})
 			h.keys(":help<CR>")
-			h.eventually("目次", func() bool { return h.e.float != nil && h.e.float.title == "ヘルプ: 目次" })
+			h.eventually("目次", func() bool { return h.floatInLoop() != nil && h.floatInLoop().title == "ヘルプ: 目次" })
 			// 拡張機能が異常終了した知らせが後から届けば、そちらが出る。
 			if msg := h.message(); !strings.Contains(msg, "目次を出しました") && !strings.Contains(msg, "異常終了しました") {
 				t.Errorf("message = %q", msg)
 			}
 			h.keys("<Esc>:help 保存<CR>")
 			h.eventually("節", func() bool {
-				return h.e.float != nil && h.e.float.title == "ヘルプ: 権限の足りないファイルの保存"
+				return h.floatInLoop() != nil && h.floatInLoop().title == "ヘルプ: 権限の足りないファイルの保存"
 			})
 			h.keys("<Esc>:help 置換<CR>")
 			// 失敗が続いた拡張機能を無効にした知らせが後から届くと、いまのメッセージは上書きされるので、履歴で待つ（#850）。
@@ -481,12 +481,12 @@ func TestHelpListInMacro(t *testing.T) {
 	h.keys("元に戻す")
 	h.eventuallyHelpList("元に戻す", "u")
 	h.keys("<CR>")
-	h.eventually(":help u", func() bool { return h.e.float != nil && h.e.float.title == "ヘルプ: u" })
+	h.eventually(":help u", func() bool { return h.floatInLoop() != nil && h.floatInLoop().title == "ヘルプ: u" })
 	h.keys("<Esc>ix<Esc>q")
 	h.settle()
 	h.keys("@a")
 	h.settle()
-	h.eventually("再生の後", func() bool { return h.e.float == nil && h.cur().buf.Text() == "xx" })
+	h.eventually("再生の後", func() bool { return h.floatInLoop() == nil && h.cur().buf.Text() == "xx" })
 }
 
 // 一覧の 1 件ごとのプレビューの中身（説明を引き、欄の幅の行にする）を作る時間。

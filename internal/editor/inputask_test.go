@@ -607,7 +607,7 @@ func TestInputAskTypeaheadAfterSelect(t *testing.T) {
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
 	h.e.do(func() { h.e.askGapWindow = time.Minute })
 	h.keys(":fake.popup asklist<CR>")
-	h.eventually("問いを続ける一覧", func() bool { return h.e.float != nil && h.e.float.ext == "fake" })
+	h.eventually("問いを続ける一覧", func() bool { return h.floatInLoop() != nil && h.floatInLoop().ext == "fake" })
 	h.keysQueued("<CR>a b<CR>")
 	h.eventually("一覧の後の問いの答え", func() bool { return h.outputOf("seq") == "args value=\"a b\" cancelled=false err=<nil>\n" })
 	h.settle()
@@ -616,7 +616,7 @@ func TestInputAskTypeaheadAfterSelect(t *testing.T) {
 	}
 
 	h.keys("<Esc>:fake.popup files<CR>")
-	h.eventually("ファイルの一覧", func() bool { return h.e.float != nil && h.e.float.title == "files" })
+	h.eventually("ファイルの一覧", func() bool { return h.floatInLoop() != nil && h.floatInLoop().title == "files" })
 	h.keysQueued("gg<CR>dd")
 	// 間は 1 分なので、editor/open で間を終えなければ、ここは待ちきれない。
 	h.waitBuffer("開いたファイルへの dd", filepath.Base(opened), "y")

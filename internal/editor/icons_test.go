@@ -339,7 +339,7 @@ func TestStandardFilerIcons(t *testing.T) {
 	wait := func(what, want string) {
 		t.Helper()
 		h.eventually(what, func() bool {
-			text, _ := filerTree(h.e.float)
+			text, _ := filerTree(h.floatInLoop())
 			return text == want
 		})
 	}

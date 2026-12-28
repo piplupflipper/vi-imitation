@@ -113,12 +113,12 @@ func TestPeekDefinition(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.provft": "l0\nl1\nl2\nl3\n", "b.txt": "b0\nb1\nb2\nb3\nb4\nb5\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: providerSpecs(t), FileTypes: map[string]string{".provft": "provft"}}, "a.provft")
 	h.keys("j<Space>ld")
-	h.eventually("写しのポップアップ", func() bool { return h.e.float != nil && h.e.float.peek != nil })
+	h.eventually("写しのポップアップ", func() bool { return h.floatInLoop() != nil && h.floatInLoop().peek != nil })
 	var cursor, base buffer.Position
 	var readOnly bool
 	var title string
 	h.e.do(func() {
-		f := h.e.float
+		f := h.floatInLoop()
 		cursor, base, readOnly, title = f.bs.state.Cursor(), h.cur().state.Cursor(), f.bs.buf.ReadOnly(), f.title
 	})
 	if fi, _ := h.float(); fi.text != "l0\nl1\nl2\nl3" || fi.focused || cursor.Line != 2 || base.Line != 1 || !readOnly || title != "a.provft:3" {
@@ -217,7 +217,7 @@ func TestNoHoverInFocusedPopup(t *testing.T) {
 	h.keys(":e a.provft<CR>:popup<CR>K")
 	h.eventually("断った知らせ", func() bool { return strings.Contains(h.e.message.Text, "ポップアップの中では") })
 	var shrunk bool
-	h.e.do(func() { shrunk = h.e.float != nil && h.e.float.shrunk && h.e.float.focused })
+	h.e.do(func() { shrunk = h.floatInLoop() != nil && h.floatInLoop().shrunk && h.floatInLoop().focused })
 	if !shrunk {
 		t.Errorf("K closed the shrunk tab")
 	}
@@ -251,7 +251,7 @@ func TestPopupMacro(t *testing.T) {
 	}
 	h.keys("gg@b")
 	h.settle()
-	h.eventually("再生の後", func() bool { return h.e.float == nil && h.cur().state.Cursor().Line == 1 })
+	h.eventually("再生の後", func() bool { return h.floatInLoop() == nil && h.cur().state.Cursor().Line == 1 })
 
 	// ヘルプも同じく、<Esc> で閉じるところまで再生する。ヘルプの中の q は閉じる操作なので（FR-457）、記録は開く前に始める。
 	h.keys("qd:help<CR>jj<Esc>jq")
@@ -261,7 +261,7 @@ func TestPopupMacro(t *testing.T) {
 	}
 	h.keys("gg@d")
 	h.settle()
-	h.eventually("ヘルプの再生の後", func() bool { return h.e.float == nil && h.cur().state.Cursor().Line == 1 })
+	h.eventually("ヘルプの再生の後", func() bool { return h.floatInLoop() == nil && h.cur().state.Cursor().Line == 1 })
 
 	// キーの一覧の <CR> も記録し、再生で選んだキーを 1 回だけ実行する。
 	h.keys("ggqe<Space>z?<CR>q")
@@ -288,13 +288,15 @@ func TestExtensionPopup(t *testing.T) {
 		t.Helper()
 		var id uint64
 		h.e.do(func() {
-			if h.e.float != nil {
-				id = h.e.float.id
+			if h.floatInLoop() != nil {
+				id = h.floatInLoop().id
 			}
 		})
 		h.keys(":fake.popup " + kind + "<CR>")
-		h.eventually(kind+" のポップアップ", func() bool { return h.e.float != nil && h.e.float.id != id && h.e.float.ext == "fake" })
-		h.e.do(func() { id = h.e.float.id })
+		h.eventually(kind+" のポップアップ", func() bool {
+			return h.floatInLoop() != nil && h.floatInLoop().id != id && h.floatInLoop().ext == "fake"
+		})
+		h.e.do(func() { id = h.floatInLoop().id })
 		h.waitPopupOpened(id)
 		return id
 	}
@@ -304,12 +306,12 @@ func TestExtensionPopup(t *testing.T) {
 		t.Fatalf("list: %+v", fi)
 	}
 	var decorated bool
-	h.e.do(func() { _, decorated = h.e.float.bs.decorations[popupDecorationOwner] })
+	h.e.do(func() { _, decorated = h.floatInLoop().bs.decorations[popupDecorationOwner] })
 	if !decorated {
 		t.Errorf("list: highlights are not set")
 	}
 	var view uint64
-	h.e.do(func() { view = h.e.float.id })
+	h.e.do(func() { view = h.floatInLoop().id })
 
 	// popupKeys の x は、本体の x（文字を消す）より先に効き、カーソルの行の項目と一緒に知らせる（FR-69）。2 つのキーの列も引く。
 	h.keys("x")
@@ -320,7 +322,7 @@ func TestExtensionPopup(t *testing.T) {
 	h.keys("Ggg")
 	h.settle()
 	var row int
-	h.e.do(func() { row = h.e.float.bs.state.Cursor().Line })
+	h.e.do(func() { row = h.floatInLoop().bs.state.Cursor().Line })
 	if row != 0 {
 		t.Errorf("Ggg in the list: cursor line %d, want 0", row)
 	}
@@ -329,12 +331,12 @@ func TestExtensionPopup(t *testing.T) {
 	// 選んだ項目（close）に、拡張機能は view/close で応える。
 	h.keys("<CR>")
 	h.waitMessage("kind=1 item=close")
-	h.eventually("view/close", func() bool { return h.e.float == nil })
+	h.eventually("view/close", func() bool { return h.floatInLoop() == nil })
 
 	open("list")
 	h.keys("jj<CR>")
 	h.eventually("view/update", func() bool { return popupText(h.e) == "updated" })
-	h.e.do(func() { view = h.e.float.id })
+	h.e.do(func() { view = h.floatInLoop().id })
 	h.keys("<Esc>")
 	h.waitMessage(fmt.Sprintf("view %d kind=0 item= key=", view))
 	if _, ok := h.float(); ok {
@@ -356,7 +358,7 @@ func TestExtensionPopup(t *testing.T) {
 	h.keys("jjj<CR>")
 	h.eventually("子を足した木", func() bool { return strings.Contains(popupText(h.e), "lazy/x") })
 	var cursor int
-	h.e.do(func() { cursor = h.e.float.bs.state.Cursor().Line })
+	h.e.do(func() { cursor = h.floatInLoop().bs.state.Cursor().Line })
 	if fi, _ := h.float(); fi.text != "▾ dir\n    a\n    b\n▾ lazy\n    lazy/x\n  top" || cursor != 3 {
 		t.Errorf("tree after view/update: %q, cursor line %d", fi.text, cursor)
 	}
@@ -406,7 +408,7 @@ func TestCenterTextPopupWraps(t *testing.T) {
 	term.w, term.h = 40, 12
 	h := startTerm(t, term, Config{Extensions: fakeSpecs(t)})
 	h.keys(":fake.popup longtext<CR>")
-	h.eventually("longtext のポップアップ", func() bool { return h.e.float != nil && h.e.float.focused })
+	h.eventually("longtext のポップアップ", func() bool { return h.floatInLoop() != nil && h.floatInLoop().focused })
 	line, _, _ := strings.Cut(fakeLongText, "\n")
 	// at は、キーを打った後の、窓のカーソルと、最初の行の上に隠した見た目の行の数と、本文の幅を返す。
 	at := func(keys string) (c buffer.Position, skip, width int) {
@@ -415,7 +417,7 @@ func TestCenterTextPopupWraps(t *testing.T) {
 		h.settle()
 		h.e.do(func() {
 			r := h.e.renderer.FloatRenderer()
-			c, skip, width = h.e.float.bs.state.Cursor(), r.Skip(), r.TextWidth()
+			c, skip, width = h.floatInLoop().bs.state.Cursor(), r.Skip(), r.TextWidth()
 		})
 		return c, skip, width
 	}
@@ -455,10 +457,12 @@ func TestCenterTextPopupWraps(t *testing.T) {
 		t.Errorf("ggyG = %+v", r)
 	}
 	h.keys("<Esc>:fake.popup text<CR>")
-	h.eventually("text のポップアップ", func() bool { return h.e.float != nil && h.e.float.kind == floatText && !h.e.float.center })
+	h.eventually("text のポップアップ", func() bool {
+		return h.floatInLoop() != nil && h.floatInLoop().kind == floatText && !h.floatInLoop().center
+	})
 	h.e.do(func() {
-		if h.e.float.wrap || h.e.lineWrap() {
-			t.Errorf("wrap of a popup at the cursor = %v, lineWrap.enabled = %v", h.e.float.wrap, h.e.lineWrap())
+		if h.floatInLoop().wrap || h.e.lineWrap() {
+			t.Errorf("wrap of a popup at the cursor = %v, lineWrap.enabled = %v", h.floatInLoop().wrap, h.e.lineWrap())
 		}
 	})
 }
@@ -477,13 +481,13 @@ func TestCenterPopupKeepsLongItems(t *testing.T) {
 	}{{"longtext", true}, {"longlist", false}, {"longtree", false}, {"longswitcher", false}} {
 		h.keys(":fake.popup " + tt.kind + "<CR>")
 		h.eventually(tt.kind+" のポップアップ", func() bool {
-			return h.e.float != nil && h.e.float.focused && strings.Contains(term.screen(), "<001>")
+			return h.floatInLoop() != nil && h.floatInLoop().focused && strings.Contains(term.screen(), "<001>")
 		})
 		if scr := term.screen(); strings.Contains(scr, "<010>") != tt.wrapped {
 			t.Errorf("%s: wrapped = %v, want %v:\n%s", tt.kind, !tt.wrapped, tt.wrapped, scr)
 		}
 		h.keys("<Esc>")
-		h.eventually(tt.kind+" を閉じる", func() bool { return h.e.float == nil && !strings.Contains(term.screen(), "<001>") })
+		h.eventually(tt.kind+" を閉じる", func() bool { return h.floatInLoop() == nil && !strings.Contains(term.screen(), "<001>") })
 	}
 }
 

@@ -35,7 +35,7 @@ func consoleOf(f *floatState) consoleInfo {
 // console は、読み込んでいる client の中央のポップアップの組の状態を返す。組を出していなければ ok が false である。
 func (h *harness) console() (ci consoleInfo, ok bool) {
 	h.e.do(func() {
-		if f := h.e.float; f != nil && f.kind == floatConsole {
+		if f := h.floatInLoop(); f != nil && f.kind == floatConsole {
 			ci, ok = consoleOf(f), true
 		}
 	})
@@ -64,9 +64,9 @@ func (h *harness) waitSeen(substr string) {
 func openConsole(t *testing.T, h *harness) {
 	t.Helper()
 	h.keys(":fake.popup console<CR>")
-	h.eventually("組", func() bool { return h.e.float != nil && h.e.float.kind == floatConsole })
+	h.eventually("組", func() bool { return h.floatInLoop() != nil && h.floatInLoop().kind == floatConsole })
 	var view uint64
-	h.e.do(func() { view = h.e.float.id })
+	h.e.do(func() { view = h.floatInLoop().id })
 	h.waitPopupOpened(view)
 }
 
@@ -191,7 +191,7 @@ func TestConsoleOutputFocus(t *testing.T) {
 	h.keys("<Esc><C-w>w")
 	h.settle()
 	var onOut bool
-	h.e.do(func() { onOut = h.cur() == h.e.float.con.out })
+	h.e.do(func() { onOut = h.cur() == h.floatInLoop().con.out })
 	if ci, _ := h.console(); !ci.outFocus || !onOut {
 		t.Fatalf("<C-w>w で出力へ移らない: %+v %v", ci, onOut)
 	}
@@ -212,7 +212,7 @@ func TestConsoleOutputFocus(t *testing.T) {
 	}
 	// 上の行を見ている間は追従しない。
 	h.e.do(func() {
-		f := h.e.float
+		f := h.floatInLoop()
 		appendTo(h.e, f, "gamma\n")
 		if c := f.con.out.state.Cursor(); c.Line != 1 {
 			t.Errorf("上の行を見ている間に追従した: %v", c)
@@ -221,7 +221,7 @@ func TestConsoleOutputFocus(t *testing.T) {
 	h.keys("G")
 	h.settle()
 	h.e.do(func() {
-		f := h.e.float
+		f := h.floatInLoop()
 		appendTo(h.e, f, "delta\n")
 		if c, n := f.con.out.state.Cursor(), f.con.out.buf.LineCount(); c.Line != n-1 {
 			t.Errorf("最後の行へ戻した後に追従しない: %v of %d", c, n)
@@ -232,7 +232,7 @@ func TestConsoleOutputFocus(t *testing.T) {
 	}
 	h.keys("<C-w>w")
 	h.settle()
-	h.e.do(func() { onOut = h.cur() == h.e.float.con.out })
+	h.e.do(func() { onOut = h.cur() == h.floatInLoop().con.out })
 	if ci, _ := h.console(); ci.outFocus || onOut || ci.mode != command.ModeNormal {
 		t.Errorf("入力の行へ戻らない: %+v %v", ci, onOut)
 	}
@@ -321,7 +321,7 @@ func TestConsoleNewlines(t *testing.T) {
 func (h *harness) openHistoryConsole(hist ...string) {
 	h.t.Helper()
 	h.e.do(func() {
-		if h.e.float != nil {
+		if h.floatInLoop() != nil {
 			h.e.closeFloat(false)
 		}
 		f := h.e.newComponentFloat(ext.ViewComponent{Kind: ext.ViewConsole, Text: "1\n2\n3", History: hist}, "")

@@ -31,7 +31,7 @@ func TestHelp(t *testing.T) {
 	var tabs int
 	h.e.do(func() {
 		title, readOnly, tabs = h.cur().title, h.cur().buf.ReadOnly(), len(h.e.view.tabs)
-		if f := h.e.float; f != nil {
+		if f := h.floatInLoop(); f != nil {
 			focused, center = f.focused && f.bs == h.cur(), f.center
 		}
 	})
@@ -120,7 +120,7 @@ func TestHelp(t *testing.T) {
 	h.keys("<Esc>")
 	h.settle()
 	var closed bool
-	h.e.do(func() { closed = h.e.float == nil && h.cur().path != "" })
+	h.e.do(func() { closed = h.floatInLoop() == nil && h.cur().path != "" })
 	if !closed {
 		t.Errorf("<Esc> did not close the help popup")
 	}
@@ -133,7 +133,7 @@ func TestHelp(t *testing.T) {
 	// :tabopen でタブへ広げる（FR-70）。
 	h.keys(":tabopen<CR>")
 	h.settle()
-	h.e.do(func() { title, tabs, closed = h.cur().title, len(h.e.view.tabs), h.e.float == nil })
+	h.e.do(func() { title, tabs, closed = h.cur().title, len(h.e.view.tabs), h.floatInLoop() == nil })
 	if title != helpTitle || tabs != 2 || !closed {
 		t.Errorf(":tabopen: title %q, tabs %d, popup closed %v, message %q", title, tabs, closed, h.message())
 	}
@@ -172,7 +172,7 @@ func TestHelpExtensions(t *testing.T) {
 // listText は、フォーカスのあるポップアップの見出しと、バッファの中身の前に改行を足したものを返す。
 func (h *harness) listText() (head, text string) {
 	h.e.do(func() {
-		if f := h.e.float; f != nil {
+		if f := h.floatInLoop(); f != nil {
 			head = f.title
 		}
 		text = "\n" + h.cur().buf.Text()
@@ -200,7 +200,7 @@ func TestKeyList(t *testing.T) {
 	var readOnly, list bool
 	h.e.do(func() {
 		title, readOnly = h.cur().title, h.cur().buf.ReadOnly()
-		list = h.e.float != nil && h.e.float.kind == floatList && h.e.float.focused && h.e.float.center
+		list = h.floatInLoop() != nil && h.floatInLoop().kind == floatList && h.floatInLoop().focused && h.floatInLoop().center
 	})
 	if title != keyListTitle || !readOnly || !list {
 		t.Fatalf("<Space>l?: title %q, read-only %v, list popup %v, message %q", title, readOnly, list, h.message())
@@ -333,7 +333,7 @@ func TestKeyListSelect(t *testing.T) {
 	h.keys("<CR>")
 	h.settle()
 	var closed bool
-	h.e.do(func() { closed = h.e.float == nil })
+	h.e.do(func() { closed = h.floatInLoop() == nil })
 	if got := h.text(); got != "two\nthree" || !closed {
 		t.Errorf("<CR> on <Space>zz: text %q, popup closed %v, message %q", got, closed, h.message())
 	}
@@ -523,7 +523,7 @@ func TestHelpCloseKey(t *testing.T) {
 	// shown は、フォーカスのあるポップアップが出ているかと、記録中のレジスターを返す。
 	shown := func() (open bool, rec rune) {
 		h.settle()
-		h.e.do(func() { open, rec = h.e.float != nil && h.e.float.focused, h.cur().state.Recording() })
+		h.e.do(func() { open, rec = h.floatInLoop() != nil && h.floatInLoop().focused, h.cur().state.Recording() })
 		return open, rec
 	}
 	for _, name := range []string{":help w<CR>", ":keys<CR>", "g?"} {
@@ -577,7 +577,7 @@ func TestHelpCloseKeyInMacro(t *testing.T) {
 	state := func() (open bool, rec rune, reg string) {
 		h.settle()
 		h.e.do(func() {
-			open, rec = h.e.float != nil, h.cur().state.Recording()
+			open, rec = h.floatInLoop() != nil, h.cur().state.Recording()
 			r, _ := h.cur().state.Registers().Get('a')
 			reg = r.Text
 		})

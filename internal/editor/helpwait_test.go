@@ -109,10 +109,10 @@ func TestHelpHoldsKeys(t *testing.T) {
 			dir := writeFiles(t, map[string]string{"a.txt": text})
 			h := start(t, Config{WorkDir: dir, Extensions: helpFinderSpecs(t, how)}, "a.txt")
 			h.keys(":help<CR>dd")
-			h.eventually("窓", func() bool { return h.e.float != nil && h.e.keys.empty() && h.e.view.helpWait == nil })
+			h.eventually("窓", func() bool { return h.floatInLoop() != nil && h.e.keys.empty() && h.e.view.helpWait == nil })
 			h.settle()
 			h.e.do(func() {
-				f := h.e.float
+				f := h.floatInLoop()
 				switch {
 				case list && (f.kind != floatFinder || f.bs.buf.Text() != "dd"):
 					t.Errorf("一覧の入力 = %q（%q）", f.bs.buf.Text(), f.title)
@@ -263,13 +263,13 @@ func TestHelpWaitCancel(t *testing.T) {
 			}
 			h.eventually("遅れて届いた一覧", func() bool { return len(h.e.help.late) == 0 })
 			h.e.do(func() {
-				if h.e.float != nil {
-					t.Errorf("遅れて届いた一覧が出た: %q", h.e.float.title)
+				if h.floatInLoop() != nil {
+					t.Errorf("遅れて届いた一覧が出た: %q", h.floatInLoop().title)
 				}
 			})
 			h.keys(":help<CR>x")
 			h.eventually("頼み直した一覧", func() bool {
-				return h.e.float != nil && h.e.float.kind == floatFinder && h.e.float.bs.buf.Text() == "x"
+				return h.floatInLoop() != nil && h.floatInLoop().kind == floatFinder && h.floatInLoop().bs.buf.Text() == "x"
 			})
 		})
 	}
@@ -282,14 +282,14 @@ func TestHelpWaitLate(t *testing.T) {
 	h := start(t, Config{Extensions: helpFinderSpecs(t, helpFinderLate)})
 	h.keys(":help<CR>")
 	h.eventually("待っている知らせ", func() bool { return h.e.message.Text == helpOpening })
-	h.eventually("目次", func() bool { return h.e.float != nil && h.e.float.title == "ヘルプ: 目次" })
+	h.eventually("目次", func() bool { return h.floatInLoop() != nil && h.floatInLoop().title == "ヘルプ: 目次" })
 	if msg := h.message(); !strings.Contains(msg, "目次を出しました") {
 		t.Errorf("message = %q", msg)
 	}
 	h.eventually("遅れて届いた一覧", func() bool { return len(h.e.help.late) == 0 })
 	h.e.do(func() {
-		if h.e.float == nil || h.e.float.title != "ヘルプ: 目次" {
-			t.Errorf("窓 = %+v", h.e.float)
+		if h.floatInLoop() == nil || h.floatInLoop().title != "ヘルプ: 目次" {
+			t.Errorf("窓 = %+v", h.floatInLoop())
 		}
 	})
 }
@@ -300,12 +300,12 @@ func TestHelpWaitLate(t *testing.T) {
 func TestHelpFallbackInMacro(t *testing.T) {
 	h := start(t, Config{Extensions: helpFinderSpecs(t, helpFinderRefuse)})
 	h.keys("qa:help<CR>")
-	h.eventually("目次", func() bool { return h.e.float != nil && h.e.float.title == "ヘルプ: 目次" })
+	h.eventually("目次", func() bool { return h.floatInLoop() != nil && h.floatInLoop().title == "ヘルプ: 目次" })
 	h.keys("jj<Esc>ix<Esc>q")
 	h.settle()
 	h.keys("@a")
 	h.settle()
-	h.eventually("再生の後", func() bool { return h.e.float == nil && h.cur().buf.Text() == "xx" })
+	h.eventually("再生の後", func() bool { return h.floatInLoop() == nil && h.cur().buf.Text() == "xx" })
 }
 
 // 待つ間に <Esc> でやめたことも、マクロに記録し、再生では一覧を閉じる。
@@ -317,7 +317,7 @@ func TestHelpWaitCancelInMacro(t *testing.T) {
 	h.eventually("記録の後", func() bool { return h.e.keys.empty() && h.cur().state.Recording() == 0 && len(h.e.help.late) == 0 })
 	h.keys("@a")
 	h.settle()
-	h.eventually("再生の後", func() bool { return h.e.float == nil && h.cur().buf.Text() == "xx" })
+	h.eventually("再生の後", func() bool { return h.floatInLoop() == nil && h.cur().buf.Text() == "xx" })
 }
 
 // ヘルプの中で :help を打って一覧から選んだ説明からは、<C-o> で前の説明へ戻れる。
@@ -332,7 +332,7 @@ func TestHelpListKeepsTrail(t *testing.T) {
 	h.keys(":help<CR>元に戻す")
 	h.eventuallyHelpList("元に戻す", "u")
 	h.keys("<CR>")
-	h.eventually(":help u", func() bool { return h.e.float != nil && h.e.float.title == "ヘルプ: u" })
+	h.eventually(":help u", func() bool { return h.floatInLoop() != nil && h.floatInLoop().title == "ヘルプ: u" })
 	h.keys("<C-o>")
 	if title, _, _ := h.helpAt(); title != "d" {
 		t.Errorf("1 回目の <C-o>: %q（message %q）", title, h.message())

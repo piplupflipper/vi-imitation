@@ -262,7 +262,7 @@ func TestKeymapCommandPopupFromInsert(t *testing.T) {
 	var first *bufferState
 	h.e.do(func() { first = h.cur() })
 	h.keys("Afoo<C-p>")
-	h.eventually("ポップアップ", func() bool { return h.e.float != nil && h.e.float.focused })
+	h.eventually("ポップアップ", func() bool { return h.floatInLoop() != nil && h.floatInLoop().focused })
 	var baseMode command.Mode
 	h.e.do(func() { baseMode = first.state.Mode() })
 	if baseMode != command.ModeNormal {

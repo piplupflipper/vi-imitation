@@ -132,9 +132,9 @@ func (h *harness) waitText(want string) {
 func TestExtRestartRunning(t *testing.T) {
 	h, g := startGated(t, Config{Host: slowStop}, "abc\n")
 	h.keys(":fake.popup list<CR>")
-	h.eventually("ポップアップ", func() bool { return h.e.float != nil })
+	h.eventually("ポップアップ", func() bool { return h.floatInLoop() != nil })
 	var view uint64
-	h.e.do(func() { view = h.e.float.id })
+	h.e.do(func() { view = h.floatInLoop().id })
 	h.waitPopupOpened(view) // 後から届くと、下で待つ restartingFake を上書きする
 	h.e.do(func() {
 		// カーソルはポップアップの中なので、a.txt のバッファ（最初のもの）を指して置く。
@@ -156,7 +156,7 @@ func TestExtRestartRunning(t *testing.T) {
 	h.waitText(restartedFake)
 	g.wantProcesses(2)
 	h.e.do(func() {
-		if h.e.float != nil {
+		if h.floatInLoop() != nil {
 			t.Error("前のプロセスのポップアップが残っている")
 		}
 		if d := h.e.bufs[0].diagnostics["fake"]; len(d) != 0 {

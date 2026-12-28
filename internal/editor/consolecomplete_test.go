@@ -85,9 +85,9 @@ func startComplete(t *testing.T) *harness {
 	term.w, term.h = 80, 24
 	h := startTerm(t, term, Config{Extensions: fakeSpecs(t)})
 	h.keys(":fake.popup complete<CR>")
-	h.eventually("組", func() bool { return h.e.float != nil && h.e.float.kind == floatConsole })
+	h.eventually("組", func() bool { return h.floatInLoop() != nil && h.floatInLoop().kind == floatConsole })
 	var view uint64
-	h.e.do(func() { view = h.e.float.id })
+	h.e.do(func() { view = h.floatInLoop().id })
 	h.waitPopupOpened(view)
 	return h
 }
@@ -118,7 +118,7 @@ func completeMenuOf(e *Editor, f *floatState) menuInfo {
 func (h *harness) cmenu() (mi menuInfo) {
 	h.settle()
 	h.e.do(func() {
-		if f := h.e.float; f != nil && f.con != nil {
+		if f := h.floatInLoop(); f != nil && f.con != nil {
 			mi = completeMenuOf(h.e, f)
 		}
 	})
@@ -130,7 +130,7 @@ func (h *harness) waitMenu(items string) {
 	h.t.Helper()
 	h.settle()
 	h.eventually("補完の一覧 "+items, func() bool {
-		f := h.e.float
+		f := h.floatInLoop()
 		return f != nil && f.con != nil && completeMenuOf(h.e, f).items == items
 	})
 }
@@ -250,7 +250,7 @@ func TestConsoleCompleteEmpty(t *testing.T) {
 // completeSeq は、中央のポップアップの組の、最後に送った補完の問い合わせの番号を返す。
 func (h *harness) completeSeq() (seq uint64) {
 	h.settle()
-	h.e.do(func() { seq = h.e.float.con.comp.Seq() })
+	h.e.do(func() { seq = h.floatInLoop().con.comp.Seq() })
 	return seq
 }
 
@@ -295,7 +295,7 @@ func TestConsoleCompleteSlow(t *testing.T) {
 	h.keys("hang a")
 	h.waitSeen("text=hang a cursor=6")
 	h.keys("<Esc><Esc>")
-	h.eventually("閉じる", func() bool { return h.e.float == nil })
+	h.eventually("閉じる", func() bool { return h.floatInLoop() == nil })
 }
 
 // 一覧を出したままの <Esc> は、一覧を閉じてノーマルモードへ戻る。入力の行の中身は変えず、インサートモードに入り直しても出さない。
@@ -373,7 +373,7 @@ func TestConsoleCompleteReplayCombining(t *testing.T) {
 			h.keys("x " + tt.typed)
 			h.settle()
 			h.eventually("一覧", func() bool {
-				f := h.e.float
+				f := h.floatInLoop()
 				return f != nil && strings.HasPrefix(completeMenuOf(h.e, f).items, tt.want)
 			})
 			h.keys("<C-n><CR><Esc>q")
@@ -438,7 +438,7 @@ func TestConsoleCompleteKeepSelection(t *testing.T) {
 			if wait {
 				seq := h.completeSeq()
 				h.waitShown(fmt.Sprintf("complete seq=%d text=slow alp cursor=8", seq))
-				h.eventually("答え", func() bool { return h.e.float.con.comp.Pending() == 0 })
+				h.eventually("答え", func() bool { return h.floatInLoop().con.comp.Pending() == 0 })
 				if mi := h.cmenu(); mi.items != "alpha,alps" || mi.selected != 0 {
 					t.Fatalf("答えの後: %+v", mi)
 				}
@@ -504,7 +504,7 @@ func TestConsoleCompleteSwitcher(t *testing.T) {
 	h.keys("ial")
 	h.waitMenu("alpha,alps")
 	var child string
-	h.e.do(func() { child = h.e.float.child })
+	h.e.do(func() { child = h.floatInLoop().child })
 	if child != "repl" {
 		t.Fatalf("子 = %q", child)
 	}
@@ -576,7 +576,7 @@ func TestConsoleCompletePane(t *testing.T) {
 // completePending は、中央のポップアップの組の、答えを待っている補完の問い合わせの番号（待っていなければ 0）を返す。
 func (h *harness) completePending() (seq uint64) {
 	h.settle()
-	h.e.do(func() { seq = h.e.float.con.comp.Pending() })
+	h.e.do(func() { seq = h.floatInLoop().con.comp.Pending() })
 	return seq
 }
 
@@ -613,7 +613,7 @@ func TestConsoleCompleteNarrowWhilePending(t *testing.T) {
 	if mi := h.cmenu(); mi.items != "alpha,alps" {
 		t.Fatalf("消して戻した後: %+v", mi)
 	}
-	h.eventually("答え", func() bool { return h.e.float.con.comp.Pending() == 0 })
+	h.eventually("答え", func() bool { return h.floatInLoop().con.comp.Pending() == 0 })
 	if mi := h.cmenu(); mi.items != "" {
 		t.Errorf("答えの後: %+v", mi)
 	}
@@ -635,7 +635,7 @@ func TestConsoleCompleteKeepSelectionMoves(t *testing.T) {
 	if mi := h.cmenu(); mi.items != "beta" || mi.selected != 0 {
 		t.Fatalf("b を打ち足した直後: %+v", mi)
 	}
-	h.eventually("答え", func() bool { return h.e.float.con.comp.Pending() == 0 })
+	h.eventually("答え", func() bool { return h.floatInLoop().con.comp.Pending() == 0 })
 	if mi := h.cmenu(); mi.items != "beta" || mi.selected != 0 {
 		t.Fatalf("答えの後: %+v", mi)
 	}
@@ -645,7 +645,7 @@ func TestConsoleCompleteKeepSelectionMoves(t *testing.T) {
 	if mi := h.cmenu(); mi.items != "alpha,alps" || mi.selected != -1 {
 		t.Fatalf("外れる文字を打ち足した直後: %+v", mi)
 	}
-	h.eventually("答え", func() bool { return h.e.float.con.comp.Pending() == 0 })
+	h.eventually("答え", func() bool { return h.floatInLoop().con.comp.Pending() == 0 })
 	if mi := h.cmenu(); mi.items != "alpha,alps" || mi.selected != -1 {
 		t.Fatalf("答えの後: %+v", mi)
 	}
