@@ -77,14 +77,18 @@ func (g glyph) cell(i int) string {
 // nextGlyph は、行 line の off から始まる 1 文字を、列 col に置いたときの配置を返す。
 // off は文字の境界（buffer.Position の Byte と同じ条件）を指し、len(line) より小さい必要がある。
 //
-// 表示幅は Vim 9.1 の 'ambiwidth' が single の既定に合わせる（width_test.go の TestRuneWidthVim を参照）。
+// 表示幅は Vim 9.1 の 'ambiwidth' が single の既定に合わせる（width_test.go の TestRuneWidthVim を参照。基本設計 6.7 の「絵文字の表示幅」）。
 //   - タブ: 次のタブ位置（tabStop の倍数）まで
 //   - U+0000〜U+001F と U+007F: ^@ 〜 ^_ と ^? の 2 列
 //   - U+0080〜U+009F と、不正な UTF-8 の 1 バイト: <80> の形の 4 列（16 進は小文字）
 //   - Vim が表示できない文字として扱う U+200B などの書式文字: <200b> の形
 //   - 結合文字（Unicode の Mn と Me）: 0 列。前の文字と合わせて 1 文字にする（internal/command/target の扱いと同じ）
 //   - wideTable にある文字: 2 列
+//   - emojiStyleTable にある文字で、すぐ後に U+FE0F（絵文字の形で出す指定）が続くもの（❤️ や ⚠️）: 2 列
 //   - それ以外: 1 列
+//
+// U+FE0F の続く文字だけは、Vim 9.1 でなく Neovim 0.12.5 に合わせる。Vim 9.1 は、U+FE0F が続いても 1 列と数える。
+// 絵文字の形を 2 列で描く端末（tmux 3.4 など）では、1 列と数えると、次の文字が絵文字の右の半分に重なるためである（#849）。
 //
 // 行頭の結合文字は前の文字が無いので、空白に重ねて出す。幅は Vim の strdisplaywidth と同じく、
 // 多くは 1 列、全角の結合文字（U+3099 など）は 2 列で、U+180B〜U+180D は <180b> の形にする（loneComposingTable）。
@@ -132,6 +136,9 @@ func nextGlyph(line string, off, col, tabStop int) glyph {
 		if (c == utf8.RuneError && n == 1) || !isComposing(c) {
 			break
 		}
+		if c == emojiStyle && g.width == 1 && g.size == size && emojiStyled(r) {
+			g.width = 2
+		}
 		if g.kind == glyphText {
 			if g.text[0] == ' ' && isComposing(r) {
 				g.text += line[g.off+g.size : g.off+g.size+n]
@@ -169,8 +176,11 @@ func (b *bmpBits) has(r rune) bool { return b[r/64]&(1<<(r%64)) != 0 }
 // 1 ビットで引く表である。nextGlyph が全角文字の 1 文字ごとに unicode.In と wideTable の二分探索を呼ぶと、
 // 数十万文字の行を折り返して数えるときに時間の半分以上を占めた（PR #310 のレビューの推奨 2 のプロファイル）。
 // 表は起動時に unicode.Mn、unicode.Me、wideTable から作るので、引いた結果は前と変わらない。
-var bmpComposing, bmpWide = func() (c, w *bmpBits) {
-	c, w = new(bmpBits), new(bmpBits)
+//
+// bmpLoose は、単独で 2 列と数える文字のうち、East Asian Width が W でないので端末が 1 列で描くことのある絵文字（U+23ED など）の表である。
+// wideTable と emojiStyleTable の両方にある文字がこれに当たる（Cell.WidthVaries）。
+var bmpComposing, bmpWide, bmpLoose = func() (c, w, l *bmpBits) {
+	c, w, l = new(bmpBits), new(bmpBits), new(bmpBits)
 	for _, t := range []*unicode.RangeTable{unicode.Mn, unicode.Me} {
 		for _, r := range t.R16 {
 			for x := int(r.Lo); x <= int(r.Hi); x += int(r.Stride) {
@@ -183,8 +193,64 @@ var bmpComposing, bmpWide = func() (c, w *bmpBits) {
 			w.set(x)
 		}
 	}
-	return c, w
+	for _, r := range emojiStyleTable {
+		for x := r[0]; x <= r[1] && x < bmpSize; x++ {
+			if w.has(x) {
+				l.set(x)
+			}
+		}
+	}
+	return c, w, l
 }()
+
+// 絵文字の並びを作る文字のうち、本体が特別に扱うもの。
+const (
+	textStyle  = '\uFE0E' // 前の文字を、絵文字でない文字の形で出す指定
+	emojiStyle = '\uFE0F' // 前の文字を、絵文字の形で出す指定
+	keycap     = '\u20E3' // 前の文字を、キーの形で囲む結合文字（1️⃣）
+)
+
+// emojiStyled は、単独では 1 列の文字 r が、U+FE0F が続くと 2 列になるかどうかを返す。
+func emojiStyled(r rune) bool {
+	i := sort.Search(len(emojiStyleTable), func(i int) bool { return emojiStyleTable[i][1] >= r })
+	return i < len(emojiStyleTable) && emojiStyleTable[i][0] <= r
+}
+
+// MinVaryingLen は、Cell.WidthVaries が true を返す文字列の、最も短いバイト数である。
+// 画面の全部のセルを調べる呼び出し側は、これより短いセルを、メソッドを呼ばずに飛ばせる。
+const MinVaryingLen = 3
+
+// WidthVaries は、c の文字を書いた後に端末がカーソルを進める列数が、端末によって c.Width と違うことがあるかどうかを返す。
+// internal/term の Painter は、この文字の後でカーソルの位置を指定し直す（#849）。
+//
+// 絵文字（U+1F000〜U+1FFFF と、bmpLoose の文字）と、U+FE0E、U+FE0F、U+20E3 を含む並びがこれに当たる。
+// 端末ごとの違いには、次のものがある（2026-12-29 に、書いた後のカーソルの位置を端末に問い合わせて、tmux 3.4 で確かめた）。
+//
+//   - U+1F321 のように East Asian Width が N の絵文字は、本体は 2 列と数え、tmux 3.4 は 1 列進める
+//   - U+0031 U+FE0F は、本体は 1 列と数え、tmux 3.4 は 2 列進める
+//   - 肌の色の指定（U+1F3FB〜U+1F3FF）と、国旗を作る 2 文字の組は、本体は 2 文字の 4 列と数え、tmux 3.4 は 1 文字の 2 列にまとめる
+//
+// 罫線や Nerd Font のグリフのような、East Asian Width が A（曖昧）の文字は含めない。
+// 枠線や区切りの線の 1 文字ごとに位置を指定すると、絵文字の無い画面の出力が増えるためである。
+func (c *Cell) WidthVaries() bool {
+	s := c.Text
+	if len(s) < MinVaryingLen || len(s) == 3 && s[0] > 0xe2 { // U+3000 以降の 3 バイトの 1 文字（かなと漢字など）
+		return false
+	}
+	if s[0] == 0xf0 && s[1] == 0x9f { // U+1F000〜U+1FFFF
+		return true
+	}
+	r, size := utf8.DecodeRuneInString(s)
+	if size == len(s) {
+		return r < bmpSize && bmpLoose.has(r)
+	}
+	for _, m := range s[size:] {
+		if m == textStyle || m == emojiStyle || m == keycap {
+			return true
+		}
+	}
+	return false
+}
 
 // unprintable は、Vim 9.1 が表示できない文字として <200b> の形で出す文字かどうかを返す
 // （Vim の utf_printable() が偽を返す文字。U+D800〜U+DFFF は Go の文字列の復号で現れないので除く）。

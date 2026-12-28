@@ -1,6 +1,7 @@
 package term
 
 import (
+	"bytes"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,7 +22,10 @@ import (
 // 全角文字の片側を上書きすると、残りの半分は、tmux の画面では既定の空白になり、外側の端末には前の文字の半分が残る（stale）。
 // 残った半分の列に既定の属性の空白を書くと、tmux は自分の画面と同じなので外側へ送らず、カーソルを進めるだけにする。
 // 残った半分は、文字を書くか（既定の空白を除く）、EL か ECH で消すか、ED 2 で消すまで残り、check はそれを誤りにする。
+//
+// emoji は、本体と幅の違う絵文字の描き方である（#849）。ゼロ値なら、本体の数えた幅で描く。
 type vt struct {
+	emoji         emojiMode
 	w, h          int
 	cells         []vtCell
 	row, col      int
@@ -32,6 +36,24 @@ type vt struct {
 	modes map[int]bool
 	tmux  bool
 }
+
+// emojiMode は、端末の模型が絵文字の並びを描く幅の決め方である。
+type emojiMode int
+
+const (
+	// emojiAsUI は、本体の数えた幅（ui.StringWidth）で描く。
+	emojiAsUI emojiMode = iota
+	// emojiNarrow は、U+FE0F を無視し、East Asian Width が W でない絵文字を 1 列で描く。
+	emojiNarrow
+	// emojiWide は、emojiNarrow の幅から、U+FE0F の付いた文字をどれも 2 列に広げ、肌の色の指定と国旗の 2 文字目を前の文字にまとめる
+	// （tmux 3.5a と 3.6 の screen_write_combine）。
+	emojiWide
+	// emojiMisplaced は、emojiWide のうち、U+FE0F で広げた文字の右の半分の印を、1 列右のセルに付ける（tmux 3.4 の screen_write_combine）。
+	emojiMisplaced
+)
+
+// neutralEmoji は、模型が 1 列で描く、East Asian Width が W でない絵文字である。
+const neutralEmoji = "🛡🌡🖥⏭"
 
 type vtCell struct {
 	text  string
@@ -75,6 +97,14 @@ func (v *vt) write(t *testing.T, s string) {
 
 func (v *vt) put(ch string) {
 	w := ui.StringWidth(ch, 8)
+	if v.emoji != emojiAsUI {
+		if strings.Contains(neutralEmoji, ch) {
+			w = 1
+		}
+		if v.combineEmoji(ch) {
+			return
+		}
+	}
 	if r, _ := utf8.DecodeRuneInString(ch); unicode.In(r, unicode.Mn, unicode.Me) {
 		// 結合文字は、直前のセルに足す。
 		c := v.col - 1
@@ -103,6 +133,44 @@ func (v *vt) put(ch string) {
 		*v.at(v.row, v.col+1) = vtCell{cont: true, attr: v.attr}
 	}
 	v.col += w
+}
+
+// combineEmoji は、emojiWide と emojiMisplaced で、ch を直前のセルの文字にまとめたら true を返す。
+// まとめるのは、U+FE0F と、ASCII でない文字の後の肌の色の指定と、国旗を作る文字の 2 つ目である。直前の文字が 1 列なら、2 列に広げる。
+func (v *vt) combineEmoji(ch string) bool {
+	if v.emoji != emojiWide && v.emoji != emojiMisplaced || v.col == 0 || v.col > v.w {
+		return false
+	}
+	c, width := v.col-1, 1
+	if c > 0 && v.at(v.row, c).cont {
+		c, width = c-1, 2
+	}
+	cell := v.at(v.row, c)
+	regional := func(s string) bool {
+		r, n := utf8.DecodeRuneInString(s)
+		return n == len(s) && r >= 0x1f1e6 && r <= 0x1f1ff
+	}
+	switch {
+	case ch == "\ufe0f" && cell.text != "":
+	case isSkinTone(ch) && len(cell.text) > 1:
+	case regional(ch) && regional(cell.text):
+	default:
+		return false
+	}
+	cell.text += ch
+	if width == 1 && c+1 < v.w {
+		pad := c + 1
+		if v.emoji == emojiMisplaced {
+			pad++
+		}
+		if pad < v.w {
+			attr := cell.attr
+			v.breakWide(v.row, pad)
+			*v.at(v.row, pad) = vtCell{cont: true, attr: attr}
+		}
+		v.col = c + 2
+	}
+	return true
 }
 
 // breakWide は、(r, c) のセルを上書きする前に、そこに掛かる全角文字の残りの半分を空白にする。
@@ -287,6 +355,51 @@ func (v *vt) check(t *testing.T, s ui.Screen) {
 		if want := decscusr(s.Cursor.Shape); v.shape != want {
 			t.Fatalf("カーソルの形 = %d, want %d", v.shape, want)
 		}
+	}
+}
+
+// checkEmoji は、差分を続けて描いた模型の画面が、同じ描き方の新しい模型に s の全体を描いた画面と一致することを確かめる。
+// 前の描画の文字が残っていれば、ここで違いが出る。
+//
+// さらに、幅の違う文字（ui.Cell.WidthVaries）のほかの文字が、格子と同じ列にあることを確かめる。
+// 幅の違う文字の右の 2 列までの空白は、端末がその文字の右の半分を描くか、印を付けることがあるので、空白でなくてもよい。
+func (v *vt) checkEmoji(t *testing.T, s ui.Screen) {
+	t.Helper()
+	full := newVT(v.w, v.h)
+	full.emoji, full.tmux = v.emoji, v.tmux
+	var p Painter
+	var buf bytes.Buffer
+	p.Paint(&buf, s)
+	full.write(t, buf.String())
+	g := s.Grid
+	for r := range g.Height() {
+		row := g.Row(r)
+		loose := -1 // 幅の違う文字の右の 2 列の終わり
+		for c, want := range row {
+			got, all := *v.at(r, c), *full.at(r, c)
+			if v.emoji == emojiMisplaced && c <= loose && got.text == " " && all.text == " " {
+				got.attr = all.attr // ずれた印を上書きすると、その左の空白の属性が既定に戻る
+			}
+			if got != all {
+				t.Fatalf("(%d,%d) が全体の描き直しと違う: 差分 %+v, 全体 %+v\n差分:\n%s\n全体:\n%s", r, c, got, all, v.String(), full.String())
+			}
+			if want.WidthVaries() {
+				loose = c + 2
+				continue
+			}
+			if want.Width == 0 || want.Text == " " && c <= loose {
+				continue
+			}
+			if next := c + want.Width; next < len(row) && isSkinTone(row[next].Text) {
+				got.text = strings.TrimSuffix(got.text, row[next].Text) // 端末が、後ろの肌の色の指定をこの文字にまとめた
+			}
+			if got.cont || got.text != want.Text || got.attr != want.Attr {
+				t.Fatalf("(%d,%d) が違う: 模型 %+v, 格子 %+v\n模型:\n%s\n格子:\n%s", r, c, got, want, v.String(), g.String())
+			}
+		}
+	}
+	if s.Cursor.Visible && (v.row != s.Cursor.Row || v.col != s.Cursor.Col) {
+		t.Fatalf("カーソルの位置 = (%d,%d), want (%d,%d)", v.row, v.col, s.Cursor.Row, s.Cursor.Col)
 	}
 }
 
