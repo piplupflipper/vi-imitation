@@ -194,6 +194,13 @@ docs-lint: ## 文章の規約に反する語と行番号の参照が文書にあ
 .PHONY: check
 check: fmt-check typecheck lint test tidy-check progress-check docs-check docs-lint ## コミット前の検査を全て実行する（CI と同じ内容）
 
+# 生成物を作るターゲットは、実行するコマンドの代わりに、段階の名前を表示する。dist は、できたもののパスも表示する（#1048）。
+# 失敗したコマンドのエラーは、そのまま表示される。実行するコマンドも見るときは、V=1 を渡す（例: `make dist V=1`）。
+# 下のターゲットのレシピで echo に付けた @ は、V=1 のときに echo のコマンドを表示しないためのものである。
+ifneq ($(V),1)
+.SILENT: build dist dist-check dist-smoke install
+endif
+
 # 本体を CGO_ENABLED=0 で作る（NFR-02）。make build-check が検査する。
 # 本体はシンボルとデバッグ情報を削らずに作る（-ldflags に -s -w を足さない）。デバッガーで変数を読めるようにするためである。
 # 実行ファイルの大きさは努力目標で（要件定義の NFR-05 の注）、make build-check がこの形の大きさをログに出す。
@@ -201,12 +208,14 @@ check: fmt-check typecheck lint test tidy-check progress-check docs-check docs-l
 # req: NFR-02
 .PHONY: build
 build: ## 本体、MCP の中継コマンド、標準の拡張機能の実行ファイルを bin/ に作る
+	@echo "build: 本体と MCP の中継コマンド"
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o $(BINARY) ./cmd/vi-imitation
 	# ポップアップの中の EDITOR に 1 語で入れる、-remote を付けて起動する名前（FR-343。cmd/vi-imitation の remote.go）。
 	ln -sfn vi-imitation $(BIN_DIR)/vi-imitation-remote
 	# ポップアップの中の EDITOR と VISUAL に 1 語で入れる、-remote-tab を付けて起動する名前（FR-355。同じく remote.go）。
 	ln -sfn vi-imitation $(BIN_DIR)/vi-imitation-remote-tab
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o $(MCP_BRIDGE) ./cmd/vi-imitation-mcp-bridge
+	@echo "build: 標準の拡張機能（$(words $(EXTENSIONS) $(CGO_EXTENSIONS)) 個）"
 	for e in $(EXTENSIONS); do CGO_ENABLED=0 go build -trimpath -o $(BIN_DIR)/$$e ./cmd/$$e || exit 1; done
 	for e in $(CGO_EXTENSIONS); do CGO_ENABLED=1 go build -trimpath -o $(BIN_DIR)/$$e ./cmd/$$e || exit 1; done
 
@@ -223,6 +232,7 @@ footprint-check: build ## make build の本体の起動時間と RSS を検査�
 
 .PHONY: dist
 dist: build ## 配布物を dist/ に作る（実行ファイルと宣言ファイルのディレクトリと tar.gz。NFR-01）
+	@echo "dist: 実行ファイルと宣言ファイルをコピー"
 	rm -rf $(DIST_ROOT)
 	mkdir -p $(DIST_DIR)/extensions $(DIST_DIR)/licenses/go $(DIST_DIR)/herdr-plugin $(DIST_DIR)/herdr-app-mod
 	cp $(BINARY) $(MCP_BRIDGE) config.example.jsonc $(DIST_DIR)/
@@ -238,16 +248,21 @@ dist: build ## 配布物を dist/ に作る（実行ファイルと宣言ファ�
 			cp $(BIN_DIR)/$$e $(DIST_DIR)/ || exit 1; \
 		fi; \
 	done
+	@echo "dist: ライセンスの文面を収集"
 	cp $$(go env GOROOT)/LICENSE $$(go env GOROOT)/PATENTS $(DIST_DIR)/licenses/go/
 	go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}' $(DIST_LICENSE_PACKAGES) | sort -u | \
 		while read -r p d; do \
 			mkdir -p $(DIST_DIR)/licenses/$$p && cp $$d/LICENSE* $(DIST_DIR)/licenses/$$p/ || exit 1; \
 		done
 	for d in $(DIST_DATA_LICENSES); do cp -R $$d/. $(DIST_DIR)/licenses/ || exit 1; done
+	@echo "dist: tar.gz に圧縮"
 	tar -C $(DIST_ROOT) -czf $(DIST_DIR).tar.gz $(DIST_NAME)
+	@echo "created: $(DIST_DIR)/vi-imitation"
+	@echo "created: $(DIST_DIR).tar.gz"
 
 .PHONY: dist-check
 dist-check: dist ## 配布物の形を検査する（宣言ファイルの command が実行ファイルを指し、静的にリンクされていること）
+	@echo "dist-check: 配布物の形を検査"
 	VI_IMITATION_DIST_DIR=$(abspath $(DIST_DIR)) go test -count=1 ./internal/distcheck
 
 .PHONY: dist-smoke-images
@@ -256,6 +271,7 @@ dist-smoke-images: ## make dist-smoke のイメージを取得する（取得の
 
 .PHONY: dist-smoke
 dist-smoke: dist ## ビルド用の道具の無いコンテナで配布物を起動する（Docker が要る。NFR-01、NFR-06）
+	@echo "dist-smoke: コンテナで配布物を起動"
 	for img in $(DIST_SMOKE_IMAGES); do \
 		echo "== $$img"; \
 		ts=0; case " $(DIST_SMOKE_TREESITTER_IMAGES) " in *" $$img "*) ts=1 ;; esac; \
