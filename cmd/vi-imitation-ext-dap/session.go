@@ -13,12 +13,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/ext/expand"
 	"github.com/piplupflipper/vi-imitation/ext/server"
 )
@@ -155,6 +157,11 @@ type session struct {
 	// vscode-js-debug はスレッドの ID に 0 を使うので、0 を未知の印にしない（2026-11-25 に確かめた）。
 	thread    int
 	hasThread bool
+	// picked は、利用者がスレッドの区画の s で選んだスレッドである（FR-512）。停止で別のスレッドに替わったことを知らせたら nil に戻す
+	// （noticeSwitchedStop）。知らせるまで残すので、停止を表示する前に続行しても、次の停止で知らせる。
+	picked *threadPick
+	// reselected は、最後に止まった後に、利用者がこのセッションのスレッドかフレームか、このセッションを選び直したことを表す（debugger.choose）。
+	reselected bool
 	// stoppedThread は、止まった理由のあるスレッド（stopped の event の threadId。省かれたら threads の最初のスレッド）である。
 	// 選び直しでは変えない（スレッドの区画の「止まっている」の印。nvim-dap の stopped_thread_id）。hasStoppedThread が false なら未知。
 	stoppedThread    int
@@ -756,6 +763,11 @@ func (s *session) threadID(ctx context.Context) (int, error) {
 	if ok {
 		return id, nil
 	}
+	return s.firstThread(ctx)
+}
+
+// firstThread は、threads で問い合わせた最初のスレッドを返す。
+func (s *session) firstThread(ctx context.Context) (int, error) {
 	c := s.getConn()
 	if c == nil {
 		return 0, errDAPClosed
@@ -768,6 +780,41 @@ func (s *session) threadID(ctx context.Context) (int, error) {
 		return 0, errors.New("no threads")
 	}
 	return res.Threads[0].ID, nil
+}
+
+// threadName は、スレッド tid の今の名前を threads で読む。timeouts.name までに読めないか、tid が無ければ ID を返す。
+// ペインが前の停止で読んだ名前を使わないのは、dlv の名前が、そのとき実行していた関数の名前を含むからである。
+func (s *session) threadName(ctx context.Context, tid int) string {
+	if c := s.getConn(); c != nil {
+		wait, cancel := context.WithTimeout(ctx, s.d.timeouts.name)
+		defer cancel()
+		var res threadsResponse
+		if err := c.call(wait, "threads", nil, &res); err != nil {
+			s.d.logf("threads: %v", err)
+		}
+		for _, t := range res.Threads {
+			if t.ID == tid {
+				return noticeThreadName(t)
+			}
+		}
+	}
+	return strconv.Itoa(tid)
+}
+
+// noticeThreadName は、スレッド t の名前を、メッセージの行に出す 1 行の文字列にする。改行と制御文字は空白にする。
+// 名前が空か空白だけなら、ID を返す。
+func noticeThreadName(t thread) string {
+	name := strings.TrimSpace(ext.StatusLineText(oneLine(t.Name)))
+	if name == "" {
+		return strconv.Itoa(t.ID)
+	}
+	return name
+}
+
+// threadPick は、利用者がスレッドの区画の s で選んだスレッドの ID と、選んだときの名前である。
+type threadPick struct {
+	id   int
+	name string
 }
 
 // resume は、command（continue、next、stepIn、stepOut）を、選んでいるスレッドへ送る。送る前に世代を進める（FR-287）。
@@ -1404,50 +1451,91 @@ func (s *session) startChild(seq int, body json.RawMessage) {
 
 // stopped は、stopped の event を処理する。止まったスレッドを選び、実行位置の印を付ける。
 // 今のセッションが止まっていなければ、このセッションを今のセッションにし、先頭のフレームの位置へカーソルを移す（markStopped）。
-// stackTrace の応答が届くまでに世代が進んだら（続けた、選び直した。FR-287）、表示に使わずに捨てる。
+// stackTrace の応答が届くまでに世代が進んだら（続けた、選び直した。FR-287）、表示に使わずに捨てる。その後もこの停止のまま
+// 止まっていれば（選び直した）、stackTrace を送り直して表示する（FR-512）。
+//
+// req: FR-512
 func (s *session) stopped(body *stoppedEvent) {
 	if len(body.HitBreakpointIDs) > 0 {
 		s.d.breakpointsHit(s, body.HitBreakpointIDs)
 	}
-	gen, focus := s.d.markStopped(s, body.ThreadID)
+	st := s.d.markStopped(s, body.ThreadID, body.Reason)
 	ctx, cancel := context.WithTimeout(s.eventCtx, s.d.timeouts.request)
 	defer cancel()
 	// 動いている間に送れなかった例外のフィルターは、止まった位置を出した後に送り直す（どの道で戻っても）。
 	defer s.resendExceptionBreakpoints(ctx)
-	tid, err := s.threadID(ctx)
-	if err != nil {
-		s.d.logf("threads: %v", err)
-		s.d.stoppedWithoutSource(s, gen, body.Reason)
-		return
-	}
-	if body.ThreadID == nil {
-		s.d.mu.Lock()
-		if s.gen.Load() == gen {
-			s.thread, s.hasThread = tid, true
-			s.stoppedThread, s.hasStoppedThread = tid, true
+	if !st.hasThread {
+		// stopped の event に threadId が無い。threads の最初のスレッドを、止まったスレッドとする。
+		tid, err := s.firstThread(ctx)
+		if err != nil {
+			s.d.logf("threads: %v", err)
 		}
-		s.d.mu.Unlock()
+		s.d.resolveStopThread(s, st, tid, err == nil)
 	}
-	var st stackTraceResponse
-	err = s.callGen(ctx, gen, "stackTrace", stackTraceArguments{ThreadID: tid, StartFrame: 0, Levels: 1}, &st)
-	if errors.Is(err, errStale) {
-		s.d.logf("session %d: stackTrace for thread %d: response arrived after the selection changed; dropped", s.id, tid)
+	for !s.showStop(ctx, st) {
+		if !s.d.renewStop(s, st) {
+			s.d.logf("session %d: the debuggee resumed or the session ended before the stop was shown; dropped", s.id)
+			return
+		}
+	}
+	if st.unnoticed {
+		s.noticeSwitchedStop(ctx, st)
+	}
+	if body.Reason == "exception" && st.hasThread {
+		// 例外の中身は、止まった位置を出し終えた後に読む（止まった位置の stackTrace を先に送る取り決め。PR #423）。
+		s.showException(ctx, st, body)
+	}
+}
+
+// noticeSwitchedStop は、止まったスレッドの名前を読み、停止 st の知らせに、送り先のスレッドが替わったことを添えて出す。
+// この停止の実行位置の印とカーソルの移動を済ませた後に呼ぶ。event を処理する goroutine の中で名前の応答を待つので、
+// 待つ間に届いた event（次の停止など）の処理は、応答か timeouts.name まで遅れる。
+//
+// 名前を待つ間に s が動き出したか終わったら、何も出さない。s.picked は残るので、次の停止で知らせる。
+// 待つ間に利用者が選び直したら、停止の知らせは出し、替わったことは、今も替わっているときだけ添える。
+//
+// req: FR-512
+func (s *session) noticeSwitchedStop(ctx context.Context, st *stopInfo) {
+	name := s.threadName(ctx, st.thread)
+	d := s.d
+	d.mu.Lock()
+	if !s.halted || s.ending.Load() || !slices.Contains(d.sessions, s) {
+		d.mu.Unlock()
+		d.logf("session %d: the debuggee resumed or the session ended before the stop was reported; dropped", s.id)
 		return
+	}
+	st.gen = s.gen.Load()
+	if d.switchedLocked(s, st) {
+		st.switched = "。送り先: " + s.picked.name + "→" + name
+		s.picked = nil
+	}
+	text := d.stoppedTextLocked(s, st)
+	d.mu.Unlock()
+	d.showInfo(text)
+}
+
+// showStop は、停止 st の位置を stackTrace で読んで表示する。表示する前に s の世代が st.gen から進んだら、何も表示せずに
+// false を返す（FR-287）。
+//
+// req: FR-287
+func (s *session) showStop(ctx context.Context, st *stopInfo) bool {
+	if !st.hasThread {
+		return s.d.stoppedWithoutSource(s, st)
+	}
+	var res stackTraceResponse
+	err := s.callGen(ctx, st.gen, "stackTrace", stackTraceArguments{ThreadID: st.thread, StartFrame: 0, Levels: 1}, &res)
+	if errors.Is(err, errStale) {
+		s.d.logf("session %d: stackTrace for thread %d: response arrived after the selection changed; dropped", s.id, st.thread)
+		return false
 	}
 	if err != nil {
 		s.d.logf("stackTrace: %v", err)
 	}
-	if err != nil || len(st.StackFrames) == 0 || st.StackFrames[0].Source == nil || st.StackFrames[0].Source.Path == "" {
-		s.d.stoppedWithoutSource(s, gen, body.Reason)
-	} else {
-		f := st.StackFrames[0]
-		line := fromDAPLine(f.Line, linesStartAt1)
-		s.d.showStopped(ctx, s, gen, focus, f.ID, f.Source.Path, line, f.Column, body.Reason)
+	if err != nil || len(res.StackFrames) == 0 || res.StackFrames[0].Source == nil || res.StackFrames[0].Source.Path == "" {
+		return s.d.stoppedWithoutSource(s, st)
 	}
-	if body.Reason == "exception" {
-		// 例外の中身は、止まった位置を出し終えた後に読む（止まった位置の stackTrace を先に送る取り決め。PR #423）。
-		s.showException(ctx, gen, tid, body)
-	}
+	f := res.StackFrames[0]
+	return s.d.showStopped(ctx, s, st, f.ID, f.Source.Path, fromDAPLine(f.Line, linesStartAt1), f.Column)
 }
 
 // dapEvent は、受け取った 1 件の event か、逆向きの request である。

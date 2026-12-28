@@ -8,6 +8,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -156,6 +157,27 @@ type fakeOptions struct {
 	// FailLaunchEvent は、FailLaunch の失敗の応答のすぐ後に送る event（exited か stopped）の名前である。空なら送らない。
 	// 2 つを 1 回の書き込みで送るので、応答を受けた拡張機能がアダプターを止めても、event は必ず届く。
 	FailLaunchEvent string `json:"failLaunchEvent"`
+	// HoldStackTrace は、止まったスレッドの最初の stackTrace に、request の releaseStackTrace（DAP に無い、テスト用の名前）を受けるまで
+	// 応答しない。応答を待つ間に選び直した場面を、時間の見積もりなしで作る。保留した応答は、後から送る stackTrace の応答と
+	// 見分けられるよう、止まった位置の次の行を返す（#1038）。request の holdStackTrace は、次の stackTrace から同じ保留を始める。
+	HoldStackTrace bool `json:"holdStackTrace"`
+	// PauseReason は、pause で止まったときの stopped の reason である。空なら pause。
+	PauseReason string `json:"pauseReason"`
+	// PauseThreads は、pause で止まったときの stopped の threadId を、受けた順に並べたものである。尽きたら threadID の値にする。
+	PauseThreads []int `json:"pauseThreads"`
+	// AnyThread は、続行とステップ実行を、どのスレッドへ送られても受ける（TwoThreads の 2 つ目へのステップ実行）。止まるのは threadID の
+	// スレッドである。
+	AnyThread bool `json:"anyThread"`
+	// ThreadNames は、threads が返すスレッドの名前（ID から）である。無ければ main と worker。
+	ThreadNames map[int]string `json:"threadNames"`
+}
+
+// threadsArgs は、request の setThreads（DAP に無い、テスト用の名前）の引数である。これより後の threads の応答を変える。
+type threadsArgs struct {
+	// Mode は、hold なら次の setThreads まで応答せず、fail なら失敗を返す。空なら名前を返す。
+	Mode string `json:"mode"`
+	// Names があれば、ThreadNames に置き換える。
+	Names map[int]string `json:"names"`
 }
 
 type message struct {
@@ -190,6 +212,14 @@ type adapter struct {
 	terminate bool
 	// delayed は、StackTraceDelayMs で stackTrace を遅らせ終えたことを表す。
 	delayed bool
+	// held は、HoldStackTrace で応答を保留している stackTrace である。holdDone は、これより後の stackTrace を保留しないことを表す
+	// （保留を始めたか、保留する前に releaseStackTrace を受けた）。
+	// どちらも request を処理する goroutine だけが触る。
+	held     *message
+	holdDone bool
+	// threadsMode は、setThreads の mode で、heldThreads は、hold の間に受けた threads である。同じ goroutine だけが触る。
+	threadsMode string
+	heldThreads []*message
 	// varDelayed は、VariablesDelayMs で variables を遅らせ終えたことを表す。stateMu で守る。
 	varDelayed bool
 	// evalDelayed は、EvaluateDelayMs で evaluate を遅らせ終えたことを表す。stateMu で守る。
@@ -628,12 +658,43 @@ func (a *adapter) handle(m *message) {
 			a.respond(m, map[string]any{"threads": []map[string]any{}})
 			return
 		}
+		switch a.threadsMode {
+		case "hold":
+			a.heldThreads = append(a.heldThreads, m)
+			return
+		case "fail":
+			a.respondError(m, "threads failed")
+			return
+		}
 		a.output("console", "threads\n")
-		threads := []map[string]any{{"id": a.threadID(), "name": "main"}}
+		name := func(id int, def string) string {
+			if n, ok := a.opts.ThreadNames[id]; ok {
+				return n
+			}
+			return def
+		}
+		threads := []map[string]any{{"id": a.threadID(), "name": name(a.threadID(), "main")}}
 		if a.opts.TwoThreads {
-			threads = append(threads, map[string]any{"id": 2, "name": "worker"})
+			threads = append(threads, map[string]any{"id": 2, "name": name(2, "worker")})
 		}
 		a.respond(m, map[string]any{"threads": threads})
+	case "setThreads":
+		var targs threadsArgs
+		_ = json.Unmarshal(m.Arguments, &targs)
+		a.threadsMode = targs.Mode
+		if targs.Names != nil {
+			a.opts.ThreadNames = targs.Names
+		}
+		held := a.heldThreads
+		a.heldThreads = nil
+		for _, x := range held {
+			a.handle(x)
+		}
+		a.respond(m, nil)
+	case "holdStackTrace":
+		// 次の stackTrace（止まったスレッドのもの）から、HoldStackTrace と同じく保留する。
+		a.opts.HoldStackTrace, a.holdDone = true, false
+		a.respond(m, nil)
 	case "stackTrace":
 		var targs struct {
 			ThreadID int `json:"threadId"`
@@ -660,6 +721,10 @@ func (a *adapter) handle(m *message) {
 		delay := a.opts.StackTraceDelayMs > 0 && !a.delayed
 		a.delayed = a.delayed || delay
 		a.stateMu.Unlock()
+		if a.opts.HoldStackTrace && !a.holdDone {
+			a.holdDone, a.held = true, m
+			return
+		}
 		if delay {
 			// 応答を遅らせる間も、ほかの request（continue など）を受けられるよう、別の goroutine で応答する。
 			a.output("console", "stackTrace requested\n")
@@ -706,6 +771,21 @@ func (a *adapter) handle(m *message) {
 			frames = frames[:sargs.Levels]
 		}
 		a.respond(m, map[string]any{"stackFrames": frames, "totalFrames": 3})
+	case "releaseStackTrace":
+		a.holdDone = true
+		if a.held != nil {
+			a.stateMu.Lock()
+			loc := a.stops[a.cur]
+			a.stateMu.Unlock()
+			a.respond(a.held, map[string]any{"stackFrames": []map[string]any{{
+				"id": 1000, "name": "main.main", "line": loc.line + 1, "column": 1,
+				"source": map[string]any{"name": filepath.Base(loc.path), "path": loc.path},
+			}}})
+			a.held = nil
+		}
+		a.respond(m, nil)
+		// 拡張機能は event を順に処理するので、この出力が届けば、保留した応答を待っていた停止の処理は終わっている。
+		a.output("console", "stackTrace released\n")
 	case "scopes":
 		var sargs struct {
 			FrameID int `json:"frameId"`
@@ -823,7 +903,7 @@ func (a *adapter) handle(m *message) {
 			ThreadID int `json:"threadId"`
 		}
 		_ = json.Unmarshal(m.Arguments, &targs)
-		if targs.ThreadID != a.threadID() {
+		if targs.ThreadID != a.threadID() && !a.opts.AnyThread {
 			a.respondError(m, fmt.Sprintf("unknown thread %d", targs.ThreadID))
 			return
 		}
@@ -868,7 +948,11 @@ func (a *adapter) handle(m *message) {
 		a.stateMu.Unlock()
 		a.respond(m, nil)
 		a.output("console", "pause\n")
-		a.stopped("pause")
+		tid := a.threadID()
+		if q := a.opts.PauseThreads; len(q) > 0 {
+			tid, a.opts.PauseThreads = q[0], q[1:]
+		}
+		a.stoppedOn(cmp.Or(a.opts.PauseReason, "pause"), tid)
 	case "terminate":
 		a.respond(m, nil)
 		a.output("console", "terminate requested\n")
@@ -1267,7 +1351,10 @@ func (a *adapter) completions(m *message) {
 	a.respond(m, body)
 }
 
-func (a *adapter) stopped(reason string) {
+func (a *adapter) stopped(reason string) { a.stoppedOn(reason, a.threadID()) }
+
+// stoppedOn は、スレッド tid が reason で止まった stopped の event を送る。
+func (a *adapter) stoppedOn(reason string, tid int) {
 	a.stateMu.Lock()
 	a.nstop++
 	n := a.nstop
@@ -1279,7 +1366,7 @@ func (a *adapter) stopped(reason string) {
 		body["text"] = "panic from the stopped event"
 	}
 	if !a.opts.NoThreadID {
-		body["threadId"] = a.threadID()
+		body["threadId"] = tid
 	}
 	if reason == "breakpoint" {
 		a.stateMu.Lock()

@@ -443,8 +443,10 @@ func TestStaleStackTrace(t *testing.T) {
 			}
 		}
 	})
+	// 選び直した後は、stackTrace を送り直して停止を表示する（FR-512）。先に送った stackTrace の応答は、次の行を返す（holdStackTrace）ので、
+	// 使えば別の行に印が付く。
 	t.Run("select", func(t *testing.T) {
-		h := sessionHost(t, fakeDef(transportStdio), map[string]any{"fake": map[string]any{"stackTraceDelayMs": 300}})
+		h := sessionHost(t, fakeDef(transportStdio), map[string]any{"fake": map[string]any{"holdStackTrace": true}})
 		h.mustExec(cmdStart, 0)
 		s := h.waitSessions(1)[0]
 		h.waitHalted(s)
@@ -457,29 +459,23 @@ func TestStaleStackTrace(t *testing.T) {
 			sels = append(sels, sel)
 		}
 		h.d.mu.Unlock()
-		if !h.d.selectThread(s, 1) {
+		if !h.d.selectThread(s, 1, "main") {
 			t.Fatal("selectThread = false")
 		}
-		time.Sleep(600 * time.Millisecond)
+		if sel := h.d.currentSelection(); sel.hasFrame {
+			t.Errorf("selection = %+v, want no frame before the stackTrace is sent again", sel)
+		}
+		h.releaseStackTrace(s)
 		mu.Lock()
 		got := slices.Clone(sels)
 		mu.Unlock()
 		if len(got) == 0 || got[len(got)-1].session != s || got[len(got)-1].thread != 1 {
 			t.Errorf("selections = %+v, want the last one for thread 1", got)
 		}
-		for {
-			select {
-			case p := <-h.signs:
-				if slices.Contains(p.Signs, exec2) {
-					t.Fatalf("sign/set %v: shown from a stackTrace sent before the selection changed", p.Signs)
-				}
-				continue
-			default:
-			}
-			break
-		}
-		if sel := h.d.currentSelection(); sel.hasFrame {
-			t.Errorf("selection = %+v, want no frame from the stale stackTrace", sel)
+		h.waitExec(exec2)
+		h.waitMessage("停止した（breakpoint）: " + srcPath + ":3")
+		if sel := h.d.currentSelection(); !sel.hasFrame || sel.frame != 1000 {
+			t.Errorf("selection = %+v, want the top frame of the thread", sel)
 		}
 		// フレームを選ぶと、選択に出て、世代が進む。
 		gen := s.gen.Load()
