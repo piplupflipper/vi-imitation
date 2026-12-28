@@ -12,8 +12,9 @@ import (
 	"github.com/piplupflipper/vi-imitation/ext/server"
 )
 
-// 折りたためる範囲は、文書の全体の、2 行以上の構文のまとまり（block.go）である。解析が終わるたびに列挙し、fold/set で本体へ渡す
-// （基本設計 6.1 の「折りたためる範囲」。FR-470）。開閉の状態は本体が持ち、拡張機能は知らない（ext.MethodFoldSet）。
+// 折りたためる範囲は、文書の全体の、2 行以上の構文のまとまり（block.go）と、折りたたみのクエリ（foldquery.go）の範囲である。
+// 解析が終わるたびに列挙し、fold/set で本体へ渡す（基本設計 6.1 の「折りたためる範囲」。FR-470、FR-511）。
+// 開閉の状態は本体が持ち、拡張機能は知らない（ext.MethodFoldSet）。
 //
 // 入力の途中では構文木が崩れる。崩れた木から求めた範囲をそのまま送ると、閉じている範囲が下へ広がって見えていた行を隠すか、
 // 縮んで隠れていた行を見せるか、別の範囲と重なって開いてしまう。閉じている範囲は、一覧に無ければ本体が閉じたまま残すので、
@@ -42,13 +43,17 @@ type foldSet struct {
 	broken bool
 	// certain は、ranges が空のとき、範囲が無いのが確かかである。構文木に誤りが無く、2 行以上にわたる葉（コメント、文字列）も無ければ真である。
 	// 閉じていない /* や ` が、後ろにある */ や ` と組になると、誤りの無いまま、間のコードがすべてコメントか文字列になるためである。
+	// limited が真なら、確かとしない。
 	certain bool
+	// limited は、折りたたみのクエリの一致が上限（foldMatchLimit）を超え、範囲の一部を求めていないことを表す。
+	limited bool
 }
 
 // folds は、文書の全体の、折りたためる範囲を返す。
 //
 //   - 範囲は、2 行以上のまとまり（multilineBlocks。テキストオブジェクトの an と同じ単位）の行である。an が足す区切りの "," は、
 //     まとまりの前の行から始まることがあるので、含めない
+//   - 言語が折りたたみのクエリを持てば、クエリの範囲を足し、同じノードのまとまりの範囲はクエリの範囲で置き換える（withQueryFolds）。次の 2 つの決まりは、足した範囲にも当てる
 //   - 同じ行から始まるまとまりが複数あれば、いちばん外のものだけにする
 //   - まとまりの最後の行から別のまとまりが始まるとき（"}, {" や "} catch (e) {" の行）は、その行で終わるまとまりを、中のものも含めて、
 //     手前の行で終える。2 行に満たなくなった範囲は除く
@@ -57,21 +62,37 @@ type foldSet struct {
 //
 // req: FR-470
 func (d *document) folds() (set foldSet, ok bool) {
-	byStart := map[int]ext.FoldRange{}
+	var blocks []foldCandidate
 	longLeaf, ok := multilineBlocks(d.tree, d.src, d.cancel, func(n *sitter.Node) {
-		start, end := blockRows(n)
-		if start < end && end+1 > byStart[start].EndLine {
-			byStart[start] = ext.FoldRange{StartLine: start, EndLine: end + 1}
+		if start, end := blockRows(n); start < end {
+			blocks = append(blocks, foldCandidate{FoldRange: ext.FoldRange{StartLine: start, EndLine: end + 1}, node: n.Id()})
 		}
 	})
+	var ranges []ext.FoldRange
+	if ok && d.lang.folds != nil {
+		ranges, set.limited, ok = d.withQueryFolds(blocks)
+	} else {
+		for _, b := range blocks {
+			ranges = append(ranges, b.FoldRange)
+		}
+	}
 	if !ok {
 		return foldSet{}, false
 	}
-	set.broken = d.tree.RootNode().HasError()
-	set.certain = !set.broken && !longLeaf
+	byStart := map[int]ext.FoldRange{}
+	for _, r := range ranges {
+		if r.EndLine > byStart[r.StartLine].EndLine {
+			byStart[r.StartLine] = r
+		}
+	}
+	set.broken = d.broken()
+	set.certain = !set.broken && !longLeaf && !set.limited
 	for _, r := range byStart {
 		if _, shared := byStart[r.EndLine-1]; shared {
 			r.EndLine--
+			if d.lang.folds != nil {
+				r.EndLine = d.trimBlankRows(r.StartLine, r.EndLine-1) + 1
+			}
 		}
 		if foldable(r) {
 			set.ranges = append(set.ranges, r)
@@ -427,6 +448,10 @@ func (f *folder) update(id ext.BufferID) {
 	set, ok := d.folds()
 	if !ok {
 		return
+	}
+	if q := d.lang.folds; set.limited && !q.limitLogged {
+		q.limitLogged = true
+		f.log.Printf("parser %s: 折りたたみのクエリの一致が多すぎるので、範囲の一部を求めない（同時に持つ途中の一致の上限は %d）", d.lang.name, foldMatchLimit)
 	}
 	b.moved = b.moved || fresh || slices.ContainsFunc(edits, func(e lineEdit) bool { return e.movesLines() })
 	list := b.accept(set, edits, fresh)

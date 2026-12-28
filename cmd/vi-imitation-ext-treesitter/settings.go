@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -33,7 +32,9 @@ import (
 //	          // 省略できる。src/ のあるディレクトリ（リポジトリの中の相対パス）。既定はリポジトリの最上位
 //	          "path": "",
 //	          // 省略できる。ハイライトのクエリのファイル（リポジトリの中の相対パス）。複数あれば順につなぐ
-//	          "queries": ["queries/highlights.scm"]
+//	          "queries": ["queries/highlights.scm"],
+//	          // 省略できる。折りたたみのクエリのファイル。書き方は queries と同じ。[] なら、同梱の折りたたみのクエリも使わない（FR-511）
+//	          "folds": ["queries/folds.scm"]
 //	        },
 //	        // ほかのパーサのリポジトリのクエリを継ぐ例（FR-328）。queries の項目に {"parser", "file"} を書く
 //	        "typescript": {
@@ -72,12 +73,15 @@ type parserSpec struct {
 	// queries は、ハイライトのクエリのファイルの列である。並べた順につなぐ（同じ範囲に当たったパターンのどちらを採るかは precedence で決まる）。
 	// 空なら、path の下の queries/highlights.scm、無ければリポジトリの最上位の queries/highlights.scm を使う。
 	queries []querySource
+	// folds は、折りたたみのクエリ（foldquery.go）のファイルの列である（FR-511）。書き方と読み方は queries と同じである。
+	// nil（省いた）なら、文法の名前に対応する同梱のクエリがあればそれを使う。空（[]）なら、同梱のものも含めて使わない。
+	folds []querySource
 	// precedence は、つないだクエリの複数のパターンが同じ範囲に当たったときに採る順である（FR-402）。省くと precedenceFirst である。
 	// このパーサのファイルの色にだけ使い、このパーサを継ぐパーサには引き継がない。
 	precedence precedence
 }
 
-// querySource は、ハイライトのクエリの 1 つのファイルである。
+// querySource は、ハイライトか折りたたみのクエリの 1 つのファイルである。
 // 設定では、このパーサのリポジトリのファイルは文字列で、ほかのパーサのリポジトリのファイルは {"parser", "file"} で書く（FR-328）。
 type querySource struct {
 	// parser は、ファイルを持つパーサの名前である。空なら、このパーサ自身のリポジトリである。
@@ -95,10 +99,10 @@ func (q querySource) String() string {
 	return q.parser + ":" + q.file
 }
 
-// inherits は、spec のクエリが継ぐほかのパーサの名前を、初めて出てきた順に重ねずに返す。
+// inherits は、spec のクエリ（queries、folds の順）が継ぐほかのパーサの名前を、初めて出てきた順に重ねずに返す。
 func (spec parserSpec) inherits() []string {
 	var names []string
-	for _, q := range spec.queries {
+	for _, q := range slices.Concat(spec.queries, spec.folds) {
 		if q.parser != "" && !slices.Contains(names, q.parser) {
 			names = append(names, q.parser)
 		}
@@ -433,7 +437,11 @@ func dropBrokenInherits(parsers []parserSpec, problems []string) ([]parserSpec, 
 				}
 			}
 			if missing != "" {
-				problems = append(problems, fmt.Sprintf("パーサ %s を使わない: queries の継ぐパーサ %s が、parsers に誤り無く書かれていない", p.name, missing))
+				key := "queries"
+				if !slices.ContainsFunc(p.queries, func(q querySource) bool { return q.parser == missing }) {
+					key = "folds"
+				}
+				problems = append(problems, fmt.Sprintf("パーサ %s を使わない: %s の継ぐパーサ %s が、parsers に誤り無く書かれていない", p.name, key, missing))
 				continue
 			}
 			kept = append(kept, p)
@@ -453,12 +461,14 @@ type parserJSON struct {
 	Path      string   `json:"path"`
 	// Queries の項目は、このパーサのリポジトリの中の相対パスの文字列か、queryJSON のオブジェクトである。
 	Queries []json.RawMessage `json:"queries"`
+	// Folds の項目の形は、Queries と同じである。省くか null なら nil で、空の列（折りたたみのクエリを使わない）と区別する。
+	Folds []json.RawMessage `json:"folds"`
 	// Precedence は、precedenceNames の名前である。省くと nil で、空の文字列（誤り）と区別する。
 	// null を書いたときも nil で、path と queries の null と同じく、省いたときと同じになる。
 	Precedence *string `json:"precedence"`
 }
 
-// queryJSON は、queries の項目のうち、ほかのパーサのリポジトリのファイルを指すものの JSON の形である（FR-328）。
+// queryJSON は、queries と folds の項目のうち、ほかのパーサのリポジトリのファイルを指すものの JSON の形である（FR-328）。
 type queryJSON struct {
 	// Parser は、同じ設定の parsers に書いたパーサの名前である。
 	Parser string `json:"parser"`
@@ -466,14 +476,14 @@ type queryJSON struct {
 	File string `json:"file"`
 }
 
-// parseQuery は、queries の 1 項目を読んで検査する。self は、そのパーサ自身の名前である。
+// parseQuery は、クエリのファイルの列（項目 key）の 1 項目を読んで検査する。self は、そのパーサ自身の名前である。
 //
 // req: FR-328
-func parseQuery(self string, raw json.RawMessage) (querySource, error) {
+func parseQuery(self, key string, raw json.RawMessage) (querySource, error) {
 	var file string
 	if err := json.Unmarshal(raw, &file); err == nil {
 		if !filepath.IsLocal(file) {
-			return querySource{}, fmt.Errorf("queries の %q はリポジトリの中の相対パスにする", file)
+			return querySource{}, fmt.Errorf("%s の %q はリポジトリの中の相対パスにする", key, file)
 		}
 		return querySource{file: file}, nil
 	}
@@ -481,17 +491,33 @@ func parseQuery(self string, raw json.RawMessage) (querySource, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&j); err != nil {
-		return querySource{}, fmt.Errorf("queries の項目 %s は、文字列か {\"parser\": 名前, \"file\": パス} にする", raw)
+		return querySource{}, fmt.Errorf("%s の項目 %s は、文字列か {\"parser\": 名前, \"file\": パス} にする", key, raw)
 	}
 	switch {
 	case j.Parser == "":
-		return querySource{}, errors.New("queries の項目の parser が空である")
+		return querySource{}, fmt.Errorf("%s の項目の parser が空である", key)
 	case j.Parser == self:
-		return querySource{}, fmt.Errorf("queries の項目の parser に自身の名前 %s は書かない（自身のファイルは文字列で書く）", self)
+		return querySource{}, fmt.Errorf("%s の項目の parser に自身の名前 %s は書かない（自身のファイルは文字列で書く）", key, self)
 	case !filepath.IsLocal(j.File):
-		return querySource{}, fmt.Errorf("queries の項目の file %q はパーサ %s のリポジトリの中の相対パスにする", j.File, j.Parser)
+		return querySource{}, fmt.Errorf("%s の項目の file %q はパーサ %s のリポジトリの中の相対パスにする", key, j.File, j.Parser)
 	}
 	return querySource{parser: j.Parser, file: j.File}, nil
+}
+
+// parseQueries は、クエリのファイルの列（項目 key。"queries" か "folds"）を読んで検査する。省いた列（nil）は nil、空の列は空のまま返す。
+func parseQueries(self, key string, raws []json.RawMessage) ([]querySource, error) {
+	if raws == nil {
+		return nil, nil
+	}
+	out := make([]querySource, 0, len(raws))
+	for _, raw := range raws {
+		q, err := parseQuery(self, key, raw)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, q)
+	}
+	return out, nil
 }
 
 // parseParser は、parsers の 1 項目を読んで検査する。
@@ -521,13 +547,13 @@ func parseParser(name string, raw json.RawMessage) (parserSpec, error) {
 	case j.Path != "" && !filepath.IsLocal(j.Path):
 		return parserSpec{}, fmt.Errorf("path %q はリポジトリの中の相対パスにする", j.Path)
 	}
-	var queries []querySource
-	for _, raw := range j.Queries {
-		q, err := parseQuery(name, raw)
-		if err != nil {
-			return parserSpec{}, err
-		}
-		queries = append(queries, q)
+	queries, err := parseQueries(name, "queries", j.Queries)
+	if err != nil {
+		return parserSpec{}, err
+	}
+	folds, err := parseQueries(name, "folds", j.Folds)
+	if err != nil {
+		return parserSpec{}, err
 	}
 	order := precedenceFirst
 	if j.Precedence != nil {
@@ -546,6 +572,7 @@ func parseParser(name string, raw json.RawMessage) (parserSpec, error) {
 		fileTypes:  slices.Compact(fileTypes),
 		path:       filepath.Clean(j.Path),
 		queries:    queries,
+		folds:      folds,
 		precedence: order,
 	}, nil
 }

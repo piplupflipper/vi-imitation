@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/piplupflipper/vi-imitation/internal/tsparser"
 )
 
 // testParsersEnv は、同梱していない言語の文法の共有ライブラリ（<言語>.so。シンボルは tree_sitter_<言語>）を置いたディレクトリを指す環境変数である。
@@ -50,6 +52,8 @@ func parseWith(t *testing.T, name, text string) *document {
 		t.Fatal(err)
 	}
 	t.Cleanup(lang.close)
+	// 設定に folds を書かないパーサと同じく、同梱の折りたたみのクエリを付ける。
+	(&preparer{logf: t.Errorf}).setFolds(lang, parserSpec{name: name}, tsparser.Built{Name: name})
 	d := newDocument(lang, text, nil)
 	t.Cleanup(d.close)
 	return d

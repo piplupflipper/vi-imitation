@@ -60,6 +60,7 @@ func (h *highlighter) configure(raw json.RawMessage) {
 		specs:    specs,
 		progress: h.progress,
 		logf:     h.log.Printf,
+		warn:     func(text string) { h.message(ext.MessageWarning, text) },
 	}
 	clear(h.user)
 	for _, spec := range s.parsers {

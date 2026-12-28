@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"time"
 	"unsafe"
@@ -22,7 +23,8 @@ import (
 //
 //   - $XDG_DATA_HOME/vi-imitation/treesitter/src/<名前>/: git で取得したソース（extmgr.Checkout）
 //   - $XDG_DATA_HOME/vi-imitation/treesitter/parsers/<名前>/<鍵>/: ビルドしたもの。parser.so（共有ライブラリ）、
-//     highlights.scm（ハイライトのクエリ）、build.json を置く。鍵は、コミットと path と queries から作る（buildKey）
+//     highlights.scm（ハイライトのクエリ）、build.json と、設定に folds があれば folds.scm（折りたたみのクエリ）を置く。
+//     鍵は、コミットと path と queries と folds から作る（buildKey）
 //   - $XDG_DATA_HOME/vi-imitation/treesitter/lock: 取得とビルドを、別の本体（端末多重化ソフトの window ごとの server）の
 //     拡張機能と 1 つずつにする flock のファイル
 //   - 設定ファイルと同じディレクトリの treesitter.lock.json: 取得したコミットのロックファイル（parserLock）
@@ -93,14 +95,19 @@ func readParserLock(path string) (parserLock, error) { return tsparser.ReadLock(
 
 // shared は、設定のパーサを tsparser の形に写す。
 func (spec parserSpec) shared() tsparser.Spec {
-	qs := make([]tsparser.QuerySource, len(spec.queries))
-	for i, q := range spec.queries {
-		qs[i] = tsparser.QuerySource{Parser: q.parser, File: q.file}
+	return tsparser.Spec{
+		Name: spec.name, Repo: spec.repo, Version: spec.version, Path: spec.path,
+		Queries: sharedQueries(spec.queries), Folds: sharedQueries(spec.folds),
 	}
-	if len(qs) == 0 {
-		qs = nil
+}
+
+// sharedQueries は、クエリのファイルの列を tsparser の形に写す。空なら nil を返す。
+func sharedQueries(queries []querySource) []tsparser.QuerySource {
+	var qs []tsparser.QuerySource
+	for _, q := range queries {
+		qs = append(qs, tsparser.QuerySource{Parser: q.parser, File: q.file})
 	}
-	return tsparser.Spec{Name: spec.name, Repo: spec.repo, Version: spec.version, Path: spec.path, Queries: qs}
+	return qs
 }
 
 // buildKey は、ビルドしたものを見分ける鍵である（tsparser.BuildKey）。
@@ -122,6 +129,8 @@ type preparer struct {
 	progress func(ext.ProgressReportParams)
 	// logf は、取得の経過（取得元の URL と版、git の出力）をログに書く（tsparser.Preparer.Logf）。
 	logf func(format string, args ...any)
+	// warn は、パーサは使えるが、設定の一部を使えないことを利用者に知らせる（message/show）。
+	warn func(text string)
 }
 
 // progressTitle は、パーサの用意の進み具合（progress/report）の表題である。
@@ -148,10 +157,33 @@ func (p *preparer) prepare(ctx context.Context, spec parserSpec) (*language, err
 				return nil, err
 			}
 			lang.precedence = spec.precedence
+			p.setFolds(lang, spec, b)
 			return lang, nil
 		},
 	}
 	return tp.Prepare(ctx, spec.shared())
+}
+
+// setFolds は、パーサ spec から作った言語 lang に、折りたたみのクエリを付ける。設定に folds があればそれを、省いてあれば、文法の名前に
+// 対応する同梱のクエリを使う。読めなければ、理由をログに書き、クエリを付けない（構文木の形で決めた範囲だけになる）。
+// 設定に書いたクエリなら、利用者にも知らせる。同梱のクエリは、設定に書いたパーサの版と合わないことがあるだけなので、知らせない。
+//
+// req: FR-511
+func (p *preparer) setFolds(lang *language, spec parserSpec, b tsparser.Built) {
+	src, err := b.Folds, b.FoldsErr
+	if spec.folds == nil {
+		src = bundledFolds(b.Name)
+	}
+	if src != nil && err == nil {
+		lang.folds, err = newFoldQuery(lang.grammar, src)
+	}
+	if err == nil {
+		return
+	}
+	p.logf("parser %s: 折りたたみのクエリを使わない: %v", spec.name, err)
+	if spec.folds != nil {
+		p.warn(fmt.Sprintf("tree-sitter: パーサ %s の折りたたみのクエリ（folds）を使わない: %s", spec.name, firstLine(err.Error())))
+	}
 }
 
 // runChild は、dir で C コンパイラ name を子プロセスとして実行する（tsparser.RunChild）。
