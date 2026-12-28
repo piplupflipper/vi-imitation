@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/ext"
-	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/fold"
 )
@@ -220,20 +219,35 @@ func TestDiffFoldRestoresState(t *testing.T) {
 	h.screenHas("見比べの間の za", "a\nf { ⋯ 2 行 }\nb\n~")
 	h.settle()
 	h.e.do(func() { h.checkDiffMask("見比べの間の za", ".#--.", ".#--.") })
+
+	// ended は、キーを処理し終えた後の、見比べを終えた状態を確かめる。見比べの間の画面は、終えた後の画面と同じことがあるので、
+	// 画面を待つ前に状態を見る。
+	ended := func(what, mask string, line int) {
+		t.Helper()
+		h.settle()
+		h.e.do(func() {
+			if got := maskOf(a); len(h.e.diff.sessions) != 0 || got != mask || a.state.Cursor().Line != line {
+				t.Errorf("%s = %s %+v（組は %d）, want %s と %d 行目", what, got, a.state.Cursor(), len(h.e.diff.sessions), mask, line)
+			}
+		})
+	}
 	h.keys("zak:diffoff<CR>")
+	ended("見比べの後", ".#--.", 0)
 	h.screenHas("見比べの後", "a\nf { ⋯ 2 行 }\nb\n~")
-	h.settle()
 	h.e.do(func() { h.e.startDiff(a, b) })
-	h.keys("j:diffoff<CR>")
+	h.keys("2j:diffoff<CR>")
+	ended("隠れる行にカーソルを置いて終えた後", ".....", 2)
 	h.screenHas("隠れる行にカーソルを置いて終えた後", "a\nf {\n1\n}\nb\n~")
 
 	// 相手の client が終えたときも、こちらの隠れる行のカーソルを見せる。
-	h.settle()
 	h.e.do(func() {
 		a.folds.CloseAll()
 		h.e.startDiff(a, b)
-		a.state.SetCursor(buffer.Position{Line: 2})
 	})
+	// 両側のカーソルは、操作している client の側にそろう（FR-100）。そろう前に相手のキーが届くと、こちらが相手の行へ動くので、待つ。
+	h.keys("gg2j")
+	h.settle()
+	h.eventually("相手のカーソルがそろう", func() bool { return a.state.Cursor().Line == 2 && b.state.Cursor().Line == 2 })
 	p.keys(":diffoff<CR>")
 	h.settle()
 	h.e.do(func() {
