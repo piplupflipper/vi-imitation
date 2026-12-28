@@ -99,7 +99,7 @@ func (d *document) withQueryFolds(blocks []ext.FoldRange) (_ []ext.FoldRange, ok
 		if first == nil || last.EndPosition().Row == first.StartPosition().Row {
 			continue
 		}
-		start := int(first.StartPosition().Row) //nolint:gosec // 行の番号は int に収まる
+		start := int(first.StartPosition().Row)
 		if end := d.queryFoldEnd(start, last); end > start {
 			cands = append(cands, foldCandidate{FoldRange: ext.FoldRange{StartLine: start, EndLine: end + 1}, query: true})
 		}
@@ -163,8 +163,9 @@ func (d *document) trimBlankRows(start, end int) int {
 //   - 終わりにある、行の最初から始まるコメントのうち、行 start より深く字下げしていないものを含めない。YAML と TOML の文法は、
 //     次の鍵や見出しの上に書いた説明のコメントを、前のまとまりの中に入れる。含めると、前のまとまりを閉じたときに、次のまとまりの説明が隠れる
 func (d *document) queryFoldEnd(start int, last *sitter.Node) int {
-	const tab = 8 // 字下げを比べるだけなので、タブ文字の幅は何でもよい
-	end := int(last.EndPosition().Row) //nolint:gosec // 行の番号は int に収まる
+	// 字下げを比べるだけなので、タブ文字の幅は何でもよい。
+	const tab = 8
+	end := int(last.EndPosition().Row)
 	if isBlankBytes(d.src[d.lineStarts[end]:last.EndByte()]) {
 		end--
 	}
@@ -223,7 +224,7 @@ func (d *document) broken() bool {
 		cursor.Close()
 		if bad == nil {
 			sexp := n.ToSexp()
-			return int(n.EndByte()) < len(d.src) || strings.Count(sexp, "(MISSING ") > 1 || !missingNewline.MatchString(sexp) //nolint:gosec // バイトの位置は int に収まる
+			return int(n.EndByte()) < len(d.src) || strings.Count(sexp, "(MISSING ") > 1 || !missingNewline.MatchString(sexp)
 		}
 		n = bad
 	}

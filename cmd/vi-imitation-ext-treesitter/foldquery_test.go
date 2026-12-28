@@ -412,8 +412,9 @@ func TestParseSettingsFolds(t *testing.T) {
 		}
 	}
 	// folds が変われば、ビルドしたものの鍵が変わる。省いたものと空は、クエリのファイルを読まないので同じ鍵である。
-	const commit = "0123456789abcdef0123456789abcdef01234567"
-	key := func(folds []querySource) string { return buildKey(parserSpec{name: "a", path: ".", folds: folds}, commit, nil) }
+	key := func(folds []querySource) string {
+		return buildKey(parserSpec{name: "a", path: ".", folds: folds}, strings.Repeat("a", 40), nil)
+	}
 	if key(nil) != key([]querySource{}) || key(nil) == key([]querySource{{file: "f.scm"}}) {
 		t.Errorf("鍵 = %s %s %s", key(nil), key([]querySource{}), key([]querySource{{file: "f.scm"}}))
 	}
