@@ -45,11 +45,13 @@ const (
 	emojiAsUI emojiMode = iota
 	// emojiNarrow は、U+FE0F を無視し、East Asian Width が W でない絵文字を 1 列で描く。
 	emojiNarrow
-	// emojiWide は、emojiNarrow の幅から、U+FE0F の付いた文字をどれも 2 列に広げ、肌の色の指定と国旗の 2 文字目を前の文字にまとめる
-	// （tmux 3.5a と 3.6 の screen_write_combine）。
+	// emojiWide は、emojiNarrow の幅から、U+FE0F の付いた文字をどれも 2 列に広げ、肌の色の指定と国旗の 2 文字目を前の文字にまとめる。
+	// 上書きと消去は、ほかの描き方と同じく、全角文字の片側だけに掛かっても、残りの半分を消す。
 	emojiWide
-	// emojiMisplaced は、emojiWide のうち、U+FE0F で広げた文字の右の半分の印を、1 列右のセルに付ける（tmux 3.4 の screen_write_combine）。
-	emojiMisplaced
+	// emojiTmux35 は、tmux 3.5a の画面の動きである（putTmux）。
+	emojiTmux35
+	// emojiTmux34 は、tmux 3.4 の画面の動きである。emojiTmux35 と違い、2 列に広げた文字の右の半分の印を、1 列右のセルに付ける。
+	emojiTmux34
 )
 
 // neutralEmoji は、模型が 1 列で描く、East Asian Width が W でない絵文字である。
@@ -60,6 +62,7 @@ type vtCell struct {
 	cont  bool // 全角文字の右の半分
 	attr  ui.Attr
 	stale bool // 外側の端末に前の全角文字の半分が残っている（tmux のとき）
+	wide  bool // 文字の幅が 2 列である（emojiTmux34 と emojiTmux35 だけが使う）
 }
 
 func newVT(w, h int) *vt {
@@ -101,6 +104,10 @@ func (v *vt) put(ch string) {
 		if strings.Contains(neutralEmoji, ch) {
 			w = 1
 		}
+		if v.tmuxGrid() {
+			v.putTmux(ch, w)
+			return
+		}
 		if v.combineEmoji(ch) {
 			return
 		}
@@ -135,10 +142,22 @@ func (v *vt) put(ch string) {
 	v.col += w
 }
 
-// combineEmoji は、emojiWide と emojiMisplaced で、ch を直前のセルの文字にまとめたら true を返す。
+// regional は、s が国旗を作る文字（U+1F1E6〜U+1F1FF）の 1 つだけかどうかである。
+func regional(s string) bool {
+	r, n := utf8.DecodeRuneInString(s)
+	return n == len(s) && r >= 0x1f1e6 && r <= 0x1f1ff
+}
+
+// skinTone は、s が肌の色の指定（U+1F3FB〜U+1F3FF）で始まるかどうかである。
+func skinTone(s string) bool {
+	r, _ := utf8.DecodeRuneInString(s)
+	return r >= 0x1f3fb && r <= 0x1f3ff
+}
+
+// combineEmoji は、emojiWide で、ch を直前のセルの文字にまとめたら true を返す。
 // まとめるのは、U+FE0F と、ASCII でない文字の後の肌の色の指定と、国旗を作る文字の 2 つ目である。直前の文字が 1 列なら、2 列に広げる。
 func (v *vt) combineEmoji(ch string) bool {
-	if v.emoji != emojiWide && v.emoji != emojiMisplaced || v.col == 0 || v.col > v.w {
+	if v.emoji != emojiWide || v.col == 0 || v.col > v.w {
 		return false
 	}
 	c, width := v.col-1, 1
@@ -146,31 +165,83 @@ func (v *vt) combineEmoji(ch string) bool {
 		c, width = c-1, 2
 	}
 	cell := v.at(v.row, c)
-	regional := func(s string) bool {
-		r, n := utf8.DecodeRuneInString(s)
-		return n == len(s) && r >= 0x1f1e6 && r <= 0x1f1ff
-	}
 	switch {
 	case ch == "\ufe0f" && cell.text != "":
-	case isSkinTone(ch) && len(cell.text) > 1:
+	case skinTone(ch) && len(cell.text) > 1:
 	case regional(ch) && regional(cell.text):
 	default:
 		return false
 	}
 	cell.text += ch
 	if width == 1 && c+1 < v.w {
-		pad := c + 1
-		if v.emoji == emojiMisplaced {
-			pad++
-		}
-		if pad < v.w {
-			attr := cell.attr
-			v.breakWide(v.row, pad)
-			*v.at(v.row, pad) = vtCell{cont: true, attr: attr}
-		}
+		attr := cell.attr
+		v.breakWide(v.row, c+1)
+		*v.at(v.row, c+1) = vtCell{cont: true, attr: attr}
 		v.col = c + 2
 	}
 	return true
+}
+
+// tmuxGrid は、tmux の画面の動き（putTmux と、文字の片側だけを消す erase）を使うかどうかである。
+func (v *vt) tmuxGrid() bool { return v.emoji == emojiTmux34 || v.emoji == emojiTmux35 }
+
+// putTmux は、幅 w の文字 ch を、tmux 3.4 と 3.5a の screen-write.c と同じ動きで書く。
+//
+// 行末での折り返しを止めたペインでは、tmux は ASCII の文字も 1 文字ずつ screen_write_cell で書く。
+//
+//   - screen_write_combine: 幅 0 の文字と、ASCII でない文字の後の肌の色の指定と国旗を作る文字を、直前の文字にまとめる。
+//     U+FE0F、肌の色の指定、国旗を作る文字は、1 列の文字を 2 列に広げる。tmux 3.4 は、右の半分の印を、1 列右のセルに付ける
+//   - screen_write_overwrite: 印のあるセルに書くと、左へ印をたどった先の文字を消す。
+//     書く文字か上書きされる文字が 2 列か、上書きされるセルが印のときだけ、右に続く印も消す
+func (v *vt) putTmux(ch string, w int) {
+	r, _ := utf8.DecodeRuneInString(ch)
+	zero := unicode.In(r, unicode.Mn, unicode.Me)
+	joins := skinTone(ch) || regional(ch)
+	if v.col > 0 && v.col <= v.w && (zero || joins) {
+		c, n := v.col-1, 1
+		if c > 0 && v.at(v.row, c).cont {
+			c, n = c-1, 2
+		}
+		last := v.at(v.row, c)
+		if !last.cont && last.wide == (n == 2) && (zero || len(last.text) > 1) {
+			last.text += ch
+			if !last.wide && (joins || ch == "\ufe0f") {
+				last.wide = true
+				v.col++
+				pad := c + 1
+				if v.emoji == emojiTmux34 {
+					pad++
+				}
+				if pad < v.w {
+					*v.at(v.row, pad) = vtCell{cont: true}
+				}
+			}
+			return
+		}
+	}
+	if zero {
+		return
+	}
+	v.col = min(v.col, v.w-w)
+	now := *v.at(v.row, v.col)
+	blank := vtCell{text: " "}
+	if now.cont {
+		c := v.col
+		for ; c > 0 && v.at(v.row, c).cont; c-- {
+			*v.at(v.row, c) = blank
+		}
+		*v.at(v.row, c) = blank
+	}
+	if w != 1 || now.wide || now.cont {
+		for c := v.col + w; c < v.w && v.at(v.row, c).cont; c++ {
+			*v.at(v.row, c) = blank
+		}
+	}
+	*v.at(v.row, v.col) = vtCell{text: ch, attr: v.attr, wide: w == 2}
+	if w == 2 {
+		*v.at(v.row, v.col+1) = vtCell{cont: true}
+	}
+	v.col += w
 }
 
 // breakWide は、(r, c) のセルを上書きする前に、そこに掛かる全角文字の残りの半分を空白にする。
@@ -193,14 +264,17 @@ func (v *vt) breakWide(r, c int) {
 
 // erase は、カーソルの行の、カーソルの列から n 個のセルを、今の属性の背景の色の空白にする（EL と ECH）。
 // 消す範囲の両端に掛かる全角文字は、文字ごと消す。カーソルは動かさない。
+// tmux の画面では、範囲の外のセルを変えない（grid_clear）。
 func (v *vt) erase(n int) {
 	c0 := min(v.col, v.w-1)
 	c1 := min(c0+n, v.w)
-	if v.at(v.row, c0).cont && c0 > 0 {
-		c0--
-	}
-	if c1 < v.w && v.at(v.row, c1).cont {
-		c1++
+	if !v.tmuxGrid() {
+		if v.at(v.row, c0).cont && c0 > 0 {
+			c0--
+		}
+		if c1 < v.w && v.at(v.row, c1).cont {
+			c1++
+		}
 	}
 	for c := c0; c < c1; c++ {
 		*v.at(v.row, c) = vtCell{text: " ", attr: ui.Attr{Bg: v.attr.Bg}}
@@ -358,10 +432,17 @@ func (v *vt) check(t *testing.T, s ui.Screen) {
 	}
 }
 
+// visible は、行の文字列 s から、空白と、囲みの U+20E3 と、見えない U+FE0F を除いたものを返す。
+// tmux 3.4 は、U+FE0F で広げた文字に続く結合文字（1️⃣ の U+20E3 など）を右のセルの空白に付けるので、
+// 次の文字がそのセルに入ると、結合文字だけが消える。
+func visible(s string) string {
+	return strings.NewReplacer(" ", "", "\u20e3", "", "\ufe0f", "").Replace(s)
+}
+
 // checkEmoji は、差分を続けて描いた模型の画面が、同じ描き方の新しい模型に s の全体を描いた画面と一致することを確かめる。
 // 前の描画の文字が残っていれば、ここで違いが出る。
 //
-// さらに、幅の違う文字（ui.Cell.WidthVaries）のほかの文字が、格子と同じ列にあることを確かめる。
+// さらに、空白を除いた行の文字が格子と同じことと、幅の違う文字（ui.Cell.WidthVaries）のほかの文字が、格子と同じ列にあることを確かめる。
 // 幅の違う文字の右の 2 列までの空白は、端末がその文字の右の半分を描くか、印を付けることがあるので、空白でなくてもよい。
 func (v *vt) checkEmoji(t *testing.T, s ui.Screen) {
 	t.Helper()
@@ -372,14 +453,16 @@ func (v *vt) checkEmoji(t *testing.T, s ui.Screen) {
 	p.Paint(&buf, s)
 	full.write(t, buf.String())
 	g := s.Grid
+	shown := strings.Split(v.String(), "\n")
 	for r := range g.Height() {
 		row := g.Row(r)
+		// emojiWide では、1 列と数えた文字を端末が 2 列で描くと、その文字が次の文字の上書きで消える。ほかの描き方では、どの文字も消えない。
+		if got, want := visible(shown[r]), visible(g.RowText(r)); v.emoji != emojiWide && got != want {
+			t.Fatalf("%d 行目の文字が違う: 模型 %q, 格子 %q", r, got, want)
+		}
 		loose := -1 // 幅の違う文字の右の 2 列の終わり
 		for c, want := range row {
 			got, all := *v.at(r, c), *full.at(r, c)
-			if v.emoji == emojiMisplaced && c <= loose && got.text == " " && all.text == " " {
-				got.attr = all.attr // ずれた印を上書きすると、その左の空白の属性が既定に戻る
-			}
 			if got != all {
 				t.Fatalf("(%d,%d) が全体の描き直しと違う: 差分 %+v, 全体 %+v\n差分:\n%s\n全体:\n%s", r, c, got, all, v.String(), full.String())
 			}
@@ -390,8 +473,8 @@ func (v *vt) checkEmoji(t *testing.T, s ui.Screen) {
 			if want.Width == 0 || want.Text == " " && c <= loose {
 				continue
 			}
-			if next := c + want.Width; next < len(row) && isSkinTone(row[next].Text) {
-				got.text = strings.TrimSuffix(got.text, row[next].Text) // 端末が、後ろの肌の色の指定をこの文字にまとめた
+			if next := c + want.Width; next < len(row) && joinsLeft(row[next].Text) && strings.HasPrefix(got.text, want.Text) {
+				got.text = want.Text // 端末が、後ろの肌の色の指定か国旗の 1 文字目をこの文字にまとめた
 			}
 			if got.cont || got.text != want.Text || got.attr != want.Attr {
 				t.Fatalf("(%d,%d) が違う: 模型 %+v, 格子 %+v\n模型:\n%s\n格子:\n%s", r, c, got, want, v.String(), g.String())

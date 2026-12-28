@@ -216,10 +216,6 @@ func emojiStyled(r rune) bool {
 	return i < len(emojiStyleTable) && emojiStyleTable[i][0] <= r
 }
 
-// MinVaryingLen は、Cell.WidthVaries が true を返す文字列の、最も短いバイト数である。
-// 画面の全部のセルを調べる呼び出し側は、これより短いセルを、メソッドを呼ばずに飛ばせる。
-const MinVaryingLen = 3
-
 // WidthVaries は、c の文字を書いた後に端末がカーソルを進める列数が、端末によって c.Width と違うことがあるかどうかを返す。
 // internal/term の Painter は、この文字の後でカーソルの位置を指定し直す（#849）。
 //
@@ -232,11 +228,16 @@ const MinVaryingLen = 3
 //
 // 罫線や Nerd Font のグリフのような、East Asian Width が A（曖昧）の文字は含めない。
 // 枠線や区切りの線の 1 文字ごとに位置を指定すると、絵文字の無い画面の出力が増えるためである。
+//
+// 画面の全部のセルに呼ぶので、呼び出し元に展開される大きさ（go build -gcflags=-m=2 で確かめられる）に保ち、
+// 3 バイトより短い文字と、U+3000 以降の 3 バイトの 1 文字（かなと漢字など）は、ここで判定を終える。
 func (c *Cell) WidthVaries() bool {
+	return len(c.Text) > 2 && (len(c.Text) > 3 || c.Text[0] < 0xe3) && c.widthVaries()
+}
+
+// widthVaries は、WidthVaries の、3 バイト以上の文字の判定である。
+func (c *Cell) widthVaries() bool {
 	s := c.Text
-	if len(s) < MinVaryingLen || len(s) == 3 && s[0] > 0xe2 { // U+3000 以降の 3 バイトの 1 文字（かなと漢字など）
-		return false
-	}
 	if s[0] == 0xf0 && s[1] == 0x9f { // U+1F000〜U+1FFFF
 		return true
 	}
