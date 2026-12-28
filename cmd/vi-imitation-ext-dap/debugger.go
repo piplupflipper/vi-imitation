@@ -50,8 +50,9 @@ type timeouts struct {
 	hurry time.Duration
 	// request は、その他の request（本体への editor/open、DAP の stackTrace など）の応答を待つ時間である。
 	request time.Duration
-	// name は、停止の知らせに添えるスレッドの名前（session.threadName の threads）を待つ時間である。待つ間は、停止の知らせだけが遅れる
-	// （実行位置の印とカーソルの移動は、待つ前に済ませる）。
+	// name は、停止の知らせに添えるスレッドの名前（session.threadName の threads）を待つ時間である。その停止の実行位置の印と
+	// カーソルの移動は、待つ前に済ませる。待つ間は、その停止の知らせ（例外の知らせを含む）と、同じセッションに届いた event の処理が遅れる。
+	// 待つ間に続行かステップ実行を打つと、次の停止の印、カーソルの移動、知らせも遅れる。
 	name time.Duration
 }
 
