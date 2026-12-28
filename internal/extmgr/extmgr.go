@@ -374,6 +374,8 @@ type syncer struct {
 	// checkoutOpts は、Checkout のときの設定である。Sync では nil である。
 	// nil でなければ、取得元からの受信の進み具合を読む（receive）。
 	checkoutOpts *CheckoutOptions
+	// filterTimeout は、checkUnsaved が 1 回の確かめで git のフィルターを待つ上限である。テストが短くするために差し替える。
+	filterTimeout time.Duration
 }
 
 func newSyncer(opts Options) *syncer {
@@ -386,7 +388,7 @@ func newSyncer(opts Options) *syncer {
 	if opts.Go == "" {
 		opts.Go = "go"
 	}
-	return &syncer{opts: opts, rename: os.Rename}
+	return &syncer{opts: opts, rename: os.Rename, filterTimeout: defaultFilterTimeout}
 }
 
 // target は、1 つの拡張機能について、Sync の前に決めたことである。
@@ -631,7 +633,7 @@ func (s *syncer) installedID(name string) string {
 
 // manifestID は、path の宣言ファイルの ID を返す。読めないか、検査で誤りになれば空。
 func manifestID(path string) string {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // G703: 拡張機能を置くディレクトリの下の、宣言ファイルを読むだけ
 	if err != nil {
 		return ""
 	}
@@ -1003,7 +1005,11 @@ var goEnvVars = map[string]bool{
 // run は、dir で name を実行し、標準出力を返す。
 // 失敗したときは、引数と標準エラー出力を誤りの文言に含める。URL に埋めた利用者の情報は、どちらからも除く（redact.go）。
 func (s *syncer) run(ctx context.Context, dir, name string, args ...string) (string, error) {
-	return s.runTo(ctx, dir, nil, &bytes.Buffer{}, name, args...)
+	var stdout bytes.Buffer
+	if err := s.runTo(ctx, dir, nil, &stdout, &bytes.Buffer{}, name, args...); err != nil {
+		return "", err
+	}
+	return stdout.String(), nil
 }
 
 // stderrReader は、子プロセスの標準エラー出力を受け取るものである。String は、失敗の誤りの文言に含める出力を返す。
@@ -1012,8 +1018,8 @@ type stderrReader interface {
 	fmt.Stringer
 }
 
-// runTo は、標準エラー出力を stderr に渡し、環境変数 env を足して、run と同じことをする。
-func (s *syncer) runTo(ctx context.Context, dir string, env []string, stderr stderrReader, name string, args ...string) (string, error) {
+// runTo は、標準出力を stdout に、標準エラー出力を stderr に渡し、環境変数 env を足して、run と同じことをする。
+func (s *syncer) runTo(ctx context.Context, dir string, env []string, stdout io.Writer, stderr stderrReader, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // G204: 起動するのは git と go で、引数は Sync が組み立てたもの（repo と version は - で始まらないことを検査済み）
 	cmd.Dir = dir
 	cmd.Env = append(s.childEnv(), env...)
@@ -1025,21 +1031,20 @@ func (s *syncer) runTo(ctx context.Context, dir string, env []string, stderr std
 		cmd.Env = append(cmd.Env, "GIT_DIR=.git")
 	}
 	cmd.WaitDelay = waitDelay
-	var stdout bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, stderr
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err := start(cmd)
 	if err == nil {
 		err = cmd.Wait()
 	}
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", ctx.Err()
+			return ctx.Err()
 		}
 		msg := redactText(strings.TrimSpace(stderr.String()))
 		if msg != "" {
 			msg = ":\n" + msg
 		}
-		return "", fmt.Errorf("%s %s が失敗した（%w）%s", filepath.Base(name), redactArgs(args), err, msg)
+		return fmt.Errorf("%s %s が失敗した（%w）%s", filepath.Base(name), redactArgs(args), err, msg)
 	}
-	return stdout.String(), nil
+	return nil
 }

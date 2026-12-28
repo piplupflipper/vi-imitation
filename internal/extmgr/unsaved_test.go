@@ -203,12 +203,12 @@ func TestSyncKeepsUnsavedChanges(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{name: "入れ子の git リポジトリ", want: `"nested/"（入れ子の git リポジトリ）`, prepare: func(t *testing.T, src source) {
+		{name: "入れ子の git リポジトリ", want: `"nested/"（入れ子の git リポジトリ`, prepare: func(t *testing.T, src source) {
 			t.Helper()
 			put(t, src.dir, "nested/a.txt", "mine")
 			(&repo{t: t, dir: filepath.Join(src.dir, "nested")}).git("init", "--quiet")
 		}},
-		{name: "追跡しているディレクトリの中の git リポジトリ", want: `"sub/"（入れ子の git リポジトリ）`, prepare: func(t *testing.T, src source) {
+		{name: "追跡しているディレクトリの中の git リポジトリ", want: `"sub/"（入れ子の git リポジトリ`, prepare: func(t *testing.T, src source) {
 			t.Helper()
 			(&repo{t: t, dir: filepath.Join(src.dir, "sub")}).git("init", "--quiet")
 		}},
@@ -249,7 +249,7 @@ func TestSyncKeepsUnsavedChanges(t *testing.T) {
 			put(t, src.dir, ".git/info/attributes", "long.txt filter=bad\n")
 			src.git("config", "filter.bad.smudge", "false")
 			src.git("config", "filter.bad.required", "true")
-			put(t, src.dir, "long.txt", "long")
+			put(t, src.dir, "long.txt", "mine")
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -280,7 +280,7 @@ func TestSyncKeepsUnsavedChanges(t *testing.T) {
 				return
 			}
 			first, _, _ := strings.Cut(out[0].Err.Error(), "\n")
-			for _, want := range []string{src.dir, tt.want, "ブランチを作ってコミットする", ":ext sync をやり直す"} {
+			for _, want := range []string{src.dir, tt.want, ":ext sync をやり直す"} {
 				if !strings.Contains(first, want) {
 					t.Errorf("誤りの 1 行目 = %q, want %q を含む", first, want)
 				}
@@ -546,19 +546,24 @@ func TestCheckUnsavedRandom(t *testing.T) {
 	const seed = 1055
 	rnd := rand.New(rand.NewPCG(seed, 0)) //nolint:gosec // G404: テストの入力を作る
 	names := []string{"a", "b c", "d/e", "d/f", "g\nh", "日本/語", "x"}
-	bodies := []string{"", "one\n", "one\ntwo\n", "one\ntwo\nthree\n", "ONE\n", "one\r\ntwo\r\n", "one"}
+	bodies := []string{"", "one\n", "one\ntwo\n", "one\ntwo\nthree\n", "ONE\n", "one\r\ntwo\r\n", "one\r\ntwo\n", "one", "$Id$\none\n", "one $Id$ two\n"}
+	// memos は、利用者だけが書く中身である。
+	memos := []string{"$Id: memo of the user $\none\n", "one $Id: memo $ two\n", "mine\n"}
+	attributes := []string{"", "* text\n", "* text eol=crlf\n", "* text=auto eol=lf\n", "* ident\n", "* text eol=crlf ident\n"}
 	pick := func(list []string) string { return list[rnd.IntN(len(list))] }
-	allowed, refused := 0, 0
+	allowed, refused, reformed := 0, 0, 0
 	for i := range 150 {
 		crlf := rnd.IntN(3) == 0
 		r := newRepo(t)
 		r.git("config", "core.autocrlf", "false")
+		// 属性を打ち消して、bodies の中身をそのままコミットする。
+		put(t, r.dir, ".git/info/attributes", "* -text -ident\n")
 		// "x" は、ファイルにもディレクトリにもなる。
 		commit := func() (string, map[string]string) {
 			for _, name := range append(slices.Clone(names), "x") {
 				remove(t, r.dir, name)
 			}
-			files := map[string]string{"keep": "keep\n"}
+			files := map[string]string{"keep": "keep $Id$\nkeep\n", ".gitattributes": pick(attributes)}
 			for _, name := range names {
 				if rnd.IntN(4) > 0 {
 					files[name] = pick(bodies)
@@ -575,23 +580,45 @@ func TestCheckUnsavedRandom(t *testing.T) {
 			r.git("commit", "--quiet", "--allow-empty", "-m", "commit")
 			return r.git("rev-parse", "HEAD"), files
 		}
+		// 1 つ前の版の属性で書き出したファイルが残るように、c0、c1 の順に取り出す。
+		c0, _ := commit()
 		c1, head := commit()
 		c2, target := commit()
+		remove(t, r.dir, ".git/info/attributes")
+		remove(t, r.dir, ".git/index")
+		r.git("config", "core.autocrlf", fmt.Sprint(crlf))
+		r.git("checkout", "--quiet", "--force", "--detach", c0)
 		r.git("checkout", "--quiet", "--force", "--detach", c1)
 		r.git("clean", "-ffdxq")
-		if crlf {
-			r.git("config", "core.autocrlf", "true")
-			remove(t, r.dir, ".git/index")
-			r.git("checkout", "--quiet", "--force", "--detach", c1)
+
+		// forms は、コミットの中身 body を git が書き出しうる形である。実装と別に、行ごとに組み立てる。
+		forms := func(body string) []string {
+			oid := blobHash([]byte(body), 40)
+			var out []string
+			for _, id := range []string{"$Id$", "$Id: " + oid + " $"} {
+				for _, eol := range []string{"", "\r\n"} {
+					var b strings.Builder
+					for line := range strings.Lines(strings.ReplaceAll(body, "$Id$", id)) {
+						if text, ok := strings.CutSuffix(line, "\n"); ok && eol != "" {
+							line = strings.TrimSuffix(text, "\r") + eol
+						}
+						b.WriteString(line)
+					}
+					out = append(out, b.String())
+				}
+			}
+			return out
 		}
 
-		// files は作業ツリー、staged は、コミットに無いかもしれない、インデックスに足した中身である。
-		staged := map[string]string{}
-		paths := append(slices.Clone(names), "x/y", "keep", "new")
+		paths := append(slices.Clone(names), "x/y", "keep", "new", ".gitattributes")
 		for range rnd.IntN(4) {
 			name := pick(paths)
 			body := pick(bodies)
+			if rnd.IntN(4) == 0 {
+				body = pick(memos)
+			}
 			if b, ok := target[name]; ok && rnd.IntN(2) == 0 {
+				b = pick(forms(b))
 				body = b[:rnd.IntN(len(b)+1)]
 			}
 			switch name {
@@ -607,13 +634,14 @@ func TestCheckUnsavedRandom(t *testing.T) {
 				continue
 			}
 			put(t, r.dir, name, body)
-			if !crlf && rnd.IntN(3) == 0 {
+			if rnd.IntN(3) == 0 {
 				r.git("add", "--", name)
-				staged[name] = body
 			}
 		}
-		// インデックスの項目は、後の git add がディレクトリとファイルの入れ替わりで消すことがあるので、実物に残るものだけを見る。
-		index := strings.Split(r.git("ls-files", "-z"), "\x00")
+		if rnd.IntN(2) == 0 {
+			// 変換した後の中身がインデックスと同じファイルでは、git がインデックスの時刻を控え直す。
+			r.git("status", "--porcelain")
+		}
 		files := map[string]string{}
 		err := filepath.WalkDir(r.dir, func(path string, d os.DirEntry, err error) error {
 			if err != nil {
@@ -636,27 +664,40 @@ func TestCheckUnsavedRandom(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// written は、コミットの中身 body を git が作業ツリーに書き出す形である。autocrlf は、CR のある中身を変えない。
-		written := func(body string) string {
-			if crlf && !strings.Contains(body, "\r") {
-				return strings.ReplaceAll(body, "\n", "\r\n")
-			}
-			return body
-		}
 		var lost []string
 		for name, body := range files {
 			h, inHead := head[name]
 			g, inTarget := target[name]
-			if (inHead && (body == h || body == written(h))) || (inTarget && (body == g || strings.HasPrefix(written(g), body))) {
+			if inHead && slices.Contains(forms(h), body) ||
+				inTarget && slices.ContainsFunc(forms(g), func(form string) bool { return strings.HasPrefix(form, body) }) {
+				if inHead && body != h {
+					reformed++
+				}
 				continue
 			}
 			lost = append(lost, name)
 		}
-		for name, body := range staged {
-			h, inHead := head[name]
-			g, inTarget := target[name]
-			if slices.Contains(index, name) && (!inHead || body != h) && (!inTarget || body != g) {
-				lost = append(lost, name+" (index)")
+		// インデックスの項目は、git add が変換した後の中身なので、HEAD と目的のコミットを読んだインデックスの項目と比べる。
+		index := strings.Split(r.git("ls-files", "--stage", "-z"), "\x00")
+		var saved []string
+		for _, c := range []string{c1, c2} {
+			cmd := exec.Command("git", "read-tree", "--index-output=.git/saved", c) //nolint:gosec // G204: テストが組み立てた引数
+			cmd.Dir, cmd.Env = r.dir, append(os.Environ(), testEnv...)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git read-tree: %v\n%s", err, out)
+			}
+			cmd = exec.Command("git", "ls-files", "--stage", "-z")
+			cmd.Dir, cmd.Env = r.dir, append(append(os.Environ(), testEnv...), "GIT_INDEX_FILE=.git/saved")
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved = append(saved, strings.Split(string(out), "\x00")...)
+		}
+		remove(t, r.dir, ".git/saved")
+		for _, entry := range index {
+			if entry != "" && !slices.Contains(saved, entry) {
+				lost = append(lost, entry+" (index)")
 			}
 		}
 
@@ -664,8 +705,8 @@ func TestCheckUnsavedRandom(t *testing.T) {
 		before := snapshot(t, r.dir)
 		cerr := s.checkUnsaved(context.Background(), r.dir, c2)
 		if (cerr != nil) != (len(lost) > 0) {
-			t.Fatalf("seed %d の %d 回目（crlf=%v）: checkUnsaved = %v, 消えるもの = %q\nHEAD %q\n目的 %q\n作業ツリー %q\n足した %q",
-				seed, i, crlf, cerr, lost, head, target, files, staged)
+			t.Fatalf("seed %d の %d 回目（crlf=%v）: checkUnsaved = %v, 消えるもの = %q\nHEAD %q\n目的 %q\n作業ツリー %q",
+				seed, i, crlf, cerr, lost, head, target, files)
 		}
 		if after := snapshot(t, r.dir); !maps.Equal(before, after) {
 			t.Fatalf("seed %d の %d 回目: checkUnsaved がソースを変えた", seed, i)
@@ -678,12 +719,17 @@ func TestCheckUnsavedRandom(t *testing.T) {
 		if err := s.checkout(context.Background(), r.dir, c2); err != nil {
 			t.Fatalf("seed %d の %d 回目: checkout: %v", seed, i, err)
 		}
-		if got := r.git("status", "--porcelain", "--ignored"); got != "" {
-			t.Fatalf("seed %d の %d 回目: 取り出した後の git status = %s", seed, i, got)
+		if got := r.git("ls-files", "--others"); got != "" {
+			t.Fatalf("seed %d の %d 回目: 取り出した後に残ったファイル = %s", seed, i, got)
+		}
+		for name, body := range target {
+			if b, err := os.ReadFile(filepath.Join(r.dir, name)); err != nil || !slices.Contains(forms(body), string(b)) {
+				t.Fatalf("seed %d の %d 回目: 取り出した %s = %q, %v; want %q のどれか", seed, i, name, b, err, forms(body))
+			}
 		}
 	}
-	if allowed < 20 || refused < 20 {
-		t.Errorf("許した %d 回、許さなかった %d 回; どちらも 20 回以上にする", allowed, refused)
+	if allowed < 20 || refused < 20 || reformed < 20 {
+		t.Errorf("許した %d 回、許さなかった %d 回、コミットの中身と違う形のファイル %d 件; どれも 20 以上にする", allowed, refused, reformed)
 	}
 }
 

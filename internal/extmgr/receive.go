@@ -48,7 +48,7 @@ func (s *syncer) receive(ctx context.Context, dir string, command []string, args
 		}
 	}, log: func(line string) { s.logf("git: %s", redactText(line)) }}
 	out.progress(Receiving{Percentage: -1})
-	_, err := s.runTo(ctx, dir, receiveEnv, out, s.opts.Git, slices.Concat(command, []string{"--progress"}, args)...)
+	err := s.runTo(ctx, dir, receiveEnv, &bytes.Buffer{}, out, s.opts.Git, slices.Concat(command, []string{"--progress"}, args)...)
 	return err
 }
 
