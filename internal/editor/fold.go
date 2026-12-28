@@ -17,8 +17,10 @@ import (
 //
 //   - 版の番号の扱いと、消す契機（拡張機能が止まった、バッファを拡張機能へ送らなくなった、名前の無い空のバッファを使い回した）は、
 //     折り返さない塊（nowrap.go）と同じである
-//   - 使うのは、client の画面のバッファの表示領域だけである。見比べの間と、ポップアップとプレビューの中のバッファでは、表を渡さない
-//     （すべて開いているものとして描く。shownFolds、stateFolds）。見比べを終えると、始める前の開閉の状態に戻る
+//   - 使うのは、client の画面のバッファの表示領域だけである。ポップアップとプレビューの中のバッファでは、表を渡さない
+//     （すべて開いているものとして描く。shownFolds、stateFolds）
+//   - 見比べの間は、組ごとの別の表（bufferState.diffFolds。difffold.go）を使う。範囲の一覧と編集は、バッファの表にも反映し続けるので、
+//     見比べを終えると、始める前の開閉の状態に戻る
 
 // setFolds は、fold/set の一覧を、diagnostic/set と同じ規則で、バージョン番号に応じてずらすか捨てて持つ（displayEdits）。
 // 空の一覧はその組の範囲を消す。拡張機能へ送っていないバッファの一覧は捨てる（withheldBuffer）。
@@ -52,13 +54,30 @@ func (e *Editor) setFolds(extID string, p ext.FoldSetParams) {
 	for _, r := range p.Folds {
 		spans = append(spans, fold.Span{Start: r.StartLine, End: r.EndLine})
 	}
+	spans = fold.ShiftSpans(spans, foldEdits(chs...))
 	line := bs.state.Cursor().Line
 	_, closed := bs.folds.ClosedAt(line)
-	bs.folds.Set(extID, fold.ShiftSpans(spans, foldEdits(chs...)), bs.buf.LineCount())
+	bs.folds.Set(extID, spans, bs.buf.LineCount())
 	if !closed {
 		bs.folds.Reveal(line)
 	}
+	if bs.diffFolds != nil {
+		s, _ := e.diffOf(bs)
+		s.keepCursors(func() { bs.diffFolds.Set(extID, spans, bs.buf.LineCount()) })
+		return // バッファの表がカーソルの行を隠していれば、見比べを終えるときに開く（endDiff）
+	}
 	bs.state.ShowCursorLine()
+}
+
+// foldTables は、バッファ bs が持つ折りたたみの表を返す。見比べの間は、バッファの表と、見比べの組の表の 2 つである。
+func (bs *bufferState) foldTables() []*fold.Table {
+	var out []*fold.Table
+	for _, t := range []*fold.Table{bs.folds, bs.diffFolds} {
+		if t != nil {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // foldEdits は、変更 chs の編集を、折りたためる範囲をずらす形（fold.Edit）に直して、適用した順に並べる。
@@ -89,8 +108,26 @@ func (bs *bufferState) shiftAllFolds(ch buffer.Change) {
 		return
 	}
 	bs.foldVersion = ch.After
-	if bs.folds != nil {
-		bs.folds.ShiftEdits(foldEdits(ch))
+	if bs.folds == nil && bs.diffFolds == nil {
+		return
+	}
+	eds := foldEdits(ch)
+	bs.folds.ShiftEdits(eds)
+	bs.diffFolds.ShiftEdits(eds)
+}
+
+// shiftPendingFolds は、bs の範囲を、State st の処理中の Feed がバッファへ適用した変更（State.PendingChanges）で、先にずらす。
+//
+// req: FR-464
+func (bs *bufferState) shiftPendingFolds(st *command.State) {
+	// マクロの再生はキーのたびにここを呼ぶ。ずらし終えた変更を先頭から見直すと、変更の数の 2 乗の時間がかかるので、後ろから探す。
+	chs := st.PendingChanges()
+	i := len(chs)
+	for i > 0 && chs[i-1].After > bs.foldVersion {
+		i--
+	}
+	for _, ch := range chs[i:] {
+		bs.shiftAllFolds(ch)
 	}
 }
 
@@ -98,28 +135,33 @@ func (bs *bufferState) shiftAllFolds(ch buffer.Change) {
 //
 // req: FR-464
 func (bs *bufferState) removeFolds(extID string) {
-	if bs.folds != nil {
-		bs.folds.Remove(extID)
+	for _, t := range bs.foldTables() {
+		t.Remove(extID)
 	}
 }
 
 // clearFolds は、バッファ bs のすべての折りたためる範囲を消す。
 func (bs *bufferState) clearFolds() {
 	bs.folds = nil
-	bs.foldVersion = 0
+	if bs.diffFolds != nil {
+		bs.diffFolds.Clear()
+	}
+	bs.foldVersion = bs.buf.Version()
 }
 
-// shownFolds は、バッファ bs を client の画面の表示領域に描くときの、折りたたみの表を返す。範囲が無いか、見比べの間なら nil である。
+// shownFolds は、バッファ bs を client の画面の表示領域に描くときの、折りたたみの表を返す。範囲が無ければ nil である。
+// 見比べの間は、見比べの組の表である（もう片側だけに範囲があるときも返す）。
 //
-// req: FR-465
+// req: FR-465, FR-507
 func (e *Editor) shownFolds(bs *bufferState) *fold.Table {
-	if bs.folds.Empty() {
+	t := bs.folds
+	if bs.diffFolds != nil {
+		t = bs.diffFolds
+	}
+	if t.Empty() {
 		return nil
 	}
-	if s, _ := e.diffOf(bs); s != nil {
-		return nil
-	}
-	return bs.folds
+	return t
 }
 
 // stateFolds は、State st のバッファ bs の折りたたみの表を返す口（command.State.Folds）を返す。
@@ -128,18 +170,10 @@ func (e *Editor) shownFolds(bs *bufferState) *fold.Table {
 // 使える範囲が 1 つも無い（Empty）間もずらす。編集で 2 行に満たなくなった閉じた範囲は、続く編集で行が増えると、閉じたまま戻るためである。
 func (e *Editor) stateFolds(bs *bufferState, st *command.State) func() *fold.Table {
 	return func() *fold.Table {
-		if bs.folds == nil || !onScreen(st) {
+		if bs.folds == nil && bs.diffFolds == nil || !onScreen(st) {
 			return nil
 		}
-		// マクロの再生はキーのたびにここを呼ぶ。ずらし終えた変更を先頭から見直すと、変更の数の 2 乗の時間がかかるので、後ろから探す。
-		chs := st.PendingChanges()
-		i := len(chs)
-		for i > 0 && chs[i-1].After > bs.foldVersion {
-			i--
-		}
-		for _, ch := range chs[i:] {
-			bs.shiftAllFolds(ch)
-		}
+		bs.shiftPendingFolds(st)
 		return e.shownFolds(bs)
 	}
 }

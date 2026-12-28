@@ -400,10 +400,10 @@ func (r *Renderer) hitText(row, col int, clamp bool) Hit {
 		// 見比べの詰め物の行は、その下の行（無ければ上の行）として解く。
 		vr = viewRow{line: -1}
 		for i := row + 1; i < rows && vr.line < 0; i++ {
-			vr = viewRow{line: r.view[i].line}
+			vr = viewRow{line: r.view[i].line, fold: r.view[i].fold}
 		}
 		for i := row - 1; i >= 0 && vr.line < 0; i-- {
-			vr = viewRow{line: r.view[i].line}
+			vr = viewRow{line: r.view[i].line, fold: r.view[i].fold}
 		}
 		if vr.line < 0 {
 			return none

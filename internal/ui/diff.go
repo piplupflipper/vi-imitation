@@ -28,6 +28,7 @@ type Diff struct {
 	Lines map[int]DiffLine
 	// Fill は、行の番号から、その行の上に描く詰め物の行の数への対応である。
 	// 行の数（Text.LineCount）の位置は、最後の行の下に描く詰め物である。
+	// 折りたたんだ範囲（Frame.Folds）が隠した詰め物は除いてある。この側に行の無い範囲を閉じると、その詰め物は 1 行になる（FR-507）。
 	Fill map[int]int
 }
 
@@ -72,8 +73,10 @@ func (r *Renderer) screenRow(text Text, f *Frame, line int) int {
 		return r.folds.Index(line) - r.folds.Index(r.top)
 	}
 	row := r.topFill - r.skip
-	for n := r.top; n < line; n = r.folds.Next(n) {
-		row += r.height(text, n) + f.Diff.fill(n+1)
+	for n := r.top; n < line; {
+		row += r.height(text, n)
+		n = r.folds.Next(n)
+		row += f.Diff.fill(n)
 	}
 	return row
 }
@@ -96,14 +99,14 @@ func (r *Renderer) fitDiff(f *Frame, text Text, cur cursorPlace, prevTop int) {
 		}
 	}
 	r.topFill = min(r.topFill, f.Diff.fill(r.top))
-	rows := r.textRows()
-	for rows > 0 && r.top < cur.line && r.screenRow(text, f, cur.line)+r.height(text, cur.line)-1 >= rows {
+	rows, line := r.textRows(), r.folds.Head(cur.line)
+	for rows > 0 && r.top < line && r.screenRow(text, f, cur.line)+r.height(text, cur.line)-1 >= rows {
 		// 1 画面の行ずつ送る。次の行へ進んだら、その上の詰め物を全部見せた状態から送る。
 		// 行を折り返すときは、カーソルの行の最後の見た目の行が入るまで送る（scrollWrapped と同じく、カーソルの行の全体を見せる）。
 		if r.topFill > 0 {
 			r.topFill--
 		} else {
-			r.top++
+			r.top = r.folds.Next(r.top)
 			r.topFill = f.Diff.fill(r.top)
 		}
 	}

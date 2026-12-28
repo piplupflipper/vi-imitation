@@ -100,11 +100,7 @@ func (s *State) settleFold(open bool) {
 // 働くのを避けるためである。
 //
 // req: FR-468, FR-469
-func (s *State) ShowCursorLine() {
-	for t := s.folds(); t.Head(s.cursor.Line) != s.cursor.Line; {
-		t.Open(s.cursor.Line, 1)
-	}
-}
+func (s *State) ShowCursorLine() { s.folds().Show(s.cursor.Line) }
 
 // openCursorFold は、カーソルの行の閉じた範囲を開く。カーソルの文字から働く編集（x、X、r、~、文字単位の p など）が、編集の前に呼ぶ。
 //

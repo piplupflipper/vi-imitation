@@ -674,9 +674,10 @@ type bufferState struct {
 	noWrapHide   map[string]bool
 	noWrapInsert *ui.NoWraps
 	// folds は、折りたためる範囲と開閉の状態（fold/set と za など。行は今の版のもの。fold.go）である。一覧が届くまでは nil である。
-	// foldVersion は、folds を編集に合わせてずらし終えたバージョン番号である（shiftAllFolds）。
-	folds       *fold.Table
-	foldVersion uint64
+	// diffFolds は、見比べの間だけ folds の代わりに使う、見比べの組の表（difffold.go）で、見比べていなければ nil である。
+	// foldVersion は、folds と diffFolds を編集に合わせてずらし終えたバージョン番号である（shiftAllFolds）。
+	folds, diffFolds *fold.Table
+	foldVersion      uint64
 
 	// decoBuilds は、拡張機能ごとの、別の goroutine で作っている途中の層の記録である（startDecoBuild）。
 	// 色を消すとき（removeDecorations、clearDecorations）に記録も消すので、消す前の一覧から作った層は、届いても記録と違うので使わない。

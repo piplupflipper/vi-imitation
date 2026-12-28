@@ -465,6 +465,7 @@ func (c noWrapColumns) ByteAt(n int, line string, col int) int { return c.r.NoWr
 func (e *Editor) render() {
 	e.syncAsker()
 	e.refreshDiffs()
+	e.settleDiffCursors()
 	e.eachView(func(*clientView) {
 		e.expireFloat()
 		e.notifyPaneTabs()

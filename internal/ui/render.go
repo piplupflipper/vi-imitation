@@ -80,7 +80,7 @@ type Renderer struct {
 	// nowrap は、render が描いている Frame の折り返さない塊（LineLayout.NoWrap。nowrap.go）である。行を折り返すときだけ読む（block）。
 	// 次の render までは、直前の描画の塊として、マウスの横のホイール（NoWrapBlock、SetNoWrapLeft）が読む。
 	nowrap *NoWraps
-	// folds は、render が描いている Frame の折りたたみの表（Frame.Folds。fold.go）である。見比べている間は nil にする。
+	// folds は、render が描いている Frame の折りたたみの表（Frame.Folds。fold.go）である。
 	// 次の render までは、スクロールバーのつまみの位置（ScrollbarTop）を数えるのに使う。
 	folds *fold.Table
 
@@ -317,9 +317,6 @@ func (r *Renderer) render(f *Frame) Screen {
 	r.rule = newLineRule(f.LineLayout, r.symbol)
 	r.nowrap = f.NoWrap
 	r.folds = f.Folds
-	if f.Diff != nil {
-		r.folds = nil // 見比べの間は、すべて開いているものとして描く
-	}
 	r.margins = f.Margins
 	text := f.Text
 	if text == nil {
@@ -1006,7 +1003,10 @@ func (d *drawer) drawPart(row int, p linePart) int {
 			anchors = append(anchors, virtAnchor{group: oi, col: col})
 		}
 	}
-	d.diffFillRest(row, line, fill)
+	if !p.fold {
+		// 閉じた行の右の端までは埋めない。「⋯ N 行」と最後の行の部分が続き、残る行の色で埋めると、隠した行の全体の色に見えるためである。
+		d.diffFillRest(row, line, fill)
+	}
 	if ov != nil {
 		// eol は overlay の上に描く（Neovim 0.12.5 と同じ。PR #378 のレビューの推奨 3）。
 		for _, an := range anchors {

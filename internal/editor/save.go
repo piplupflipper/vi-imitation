@@ -14,6 +14,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
 	"github.com/piplupflipper/vi-imitation/internal/diff"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
+	"github.com/piplupflipper/vi-imitation/internal/fold"
 	"github.com/piplupflipper/vi-imitation/internal/option"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
@@ -678,10 +679,17 @@ func (e *Editor) reloadFromDisk(bs *bufferState, b *buffer.Buffer) {
 //
 // req: FR-464
 func (bs *bufferState) openMovedFolds(b *buffer.Buffer, hunks []diff.Hunk) {
+	for _, t := range bs.foldTables() {
+		openMovedFolds(t, bs.buf, b, hunks)
+	}
+}
+
+// openMovedFolds は、bufferState の openMovedFolds の、1 つの表 t に対するものである。old は読み直しの前のバッファである。
+func openMovedFolds(t *fold.Table, old, b *buffer.Buffer, hunks []diff.Hunk) {
 	heads := map[string][]int{} // 書き換えた後の最初の行ごとの、範囲の今の最初の行
 	open := map[int]bool{}
 	i := 0
-	for _, start := range bs.folds.ClosedStarts() {
+	for _, start := range t.ClosedStarts() {
 		for i < len(hunks) && hunks[i].A.End <= start {
 			i++
 		}
@@ -703,14 +711,14 @@ func (bs *bufferState) openMovedFolds(b *buffer.Buffer, hunks []diff.Hunk) {
 			heads[b.Line(line)] = append(heads[b.Line(line)], start)
 		}
 	}
-	for l := 0; l < bs.buf.LineCount() && len(heads) > 0; l++ {
-		line := bs.buf.Line(l)
+	for l := 0; l < old.LineCount() && len(heads) > 0; l++ {
+		line := old.Line(l)
 		for _, start := range heads[line] {
 			open[start] = true
 		}
 		delete(heads, line) // 同じ行が繰り返すファイルで、行の数と範囲の数の積の時間がかからないようにする
 	}
-	bs.folds.OpenAt(open)
+	t.OpenAt(open)
 }
 
 // reload は、ファイルでないバッファ（ポップアップの中身、入力の行、拡張機能の buffer/update など）bs の内容を、b の内容にする。
