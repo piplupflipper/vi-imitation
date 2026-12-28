@@ -219,14 +219,17 @@ func adapterMessage(err error) string {
 }
 
 // showException は、reason が exception の停止で、例外の中身をメッセージの行と REPL の区画に出す（基本設計 6.4）。
-// アダプターが exceptionInfo に対応すれば、止まったスレッド tid の exceptionInfo を読み、例外の ID、説明、止まった条件（breakMode）を
+// アダプターが exceptionInfo に対応すれば、止まったスレッドの exceptionInfo を読み、例外の ID、説明、止まった条件（breakMode）を
 // メッセージの行に、型の名前とメッセージとスタックトレース（内側の例外を含む）を REPL に書き足す（nvim-dap の session.lua の
 // _show_exception_info と同じ中身。nvim-dap はこれを診断にして止まった行に出す）。対応しなければ request を送らず、
 // stopped の event の text か description を出す。止まった位置を出し終えた後（showStopped）に呼ぶ。
 //
-// req: FR-309
-func (s *session) showException(ctx context.Context, gen uint64, tid int, body *stoppedEvent) {
-	if s.gen.Load() != gen {
+// 利用者が選んだスレッドがこの停止で替わったことは、すぐ前の停止の知らせに添えてあるが、この知らせが上書きするので、ここでも先頭に
+// 添える（後ろに置くと、メッセージの行の幅で切れる）。
+//
+// req: FR-309, FR-512
+func (s *session) showException(ctx context.Context, st *stopInfo, body *stoppedEvent) {
+	if s.gen.Load() != st.gen {
 		return
 	}
 	summary := strings.TrimSpace(body.Text)
@@ -236,7 +239,7 @@ func (s *session) showException(ctx context.Context, gen uint64, tid int, body *
 	var detail []string
 	if s.supports(func(c *capabilities) bool { return c.SupportsExceptionInfoRequest }) {
 		var res exceptionInfoResponse
-		err := s.callGen(ctx, gen, "exceptionInfo", exceptionInfoArguments{ThreadID: tid}, &res)
+		err := s.callGen(ctx, st.gen, "exceptionInfo", exceptionInfoArguments{ThreadID: st.thread}, &res)
 		switch {
 		case errors.Is(err, errStale):
 			return
@@ -258,7 +261,13 @@ func (s *session) showException(ctx context.Context, gen uint64, tid int, body *
 	if summary == "" {
 		summary = "例外の中身は分からない"
 	}
-	s.d.showError("例外で止まった（" + oneLine(summary) + "）")
+	s.d.mu.Lock()
+	notice := s.replacedTextLocked(st)
+	s.d.mu.Unlock()
+	if notice != "" {
+		notice += "。"
+	}
+	s.d.showError("例外で止まった（" + notice + oneLine(summary) + "）")
 	text := "例外で止まった（" + s.label() + "）: " + summary + "\n"
 	for _, l := range detail {
 		text += l + "\n"

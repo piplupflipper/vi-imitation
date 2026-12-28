@@ -542,8 +542,9 @@ func (p *pane) selectFrameItem(item string) {
 // req: FR-303
 func (p *pane) selectItem(item string) {
 	if ref, ok := p.threads.frames[item]; ok {
-		if p.d.selectThreadFrame(ref.s, ref.tid, ref.frame.ID) {
-			p.d.showInfo(fmt.Sprintf("送り先を %s のスレッド %s にした", ref.s.label(), p.threadName(ref.s, ref.tid)))
+		name := p.threadName(ref.s, ref.tid)
+		if p.d.selectThreadFrame(ref.s, ref.tid, ref.frame.ID, name) {
+			p.d.showInfo(fmt.Sprintf("送り先を %s のスレッド %s にした", ref.s.label(), name))
 		}
 		return
 	}
@@ -556,14 +557,14 @@ func (p *pane) selectItem(item string) {
 		defer cancel()
 		var st stackTraceResponse
 		c := s.getConn()
-		done := false
+		name, done := p.threadName(s, tid), false
 		if c != nil && c.call(ctx, "stackTrace", stackTraceArguments{ThreadID: tid, Levels: 1}, &st) == nil && len(st.StackFrames) > 0 {
-			done = p.d.selectThreadFrame(s, tid, st.StackFrames[0].ID)
+			done = p.d.selectThreadFrame(s, tid, st.StackFrames[0].ID, name)
 		} else {
-			done = p.d.selectThread(s, tid)
+			done = p.d.selectThread(s, tid, name)
 		}
 		if done {
-			p.d.showInfo(fmt.Sprintf("送り先を %s のスレッド %s にした", s.label(), p.threadName(s, tid)))
+			p.d.showInfo(fmt.Sprintf("送り先を %s のスレッド %s にした", s.label(), name))
 		}
 		return
 	}

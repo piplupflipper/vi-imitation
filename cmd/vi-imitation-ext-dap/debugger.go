@@ -615,19 +615,25 @@ func (d *debugger) selectSession(s *session) bool {
 
 // selectThread は、s を今のセッションにし、そのスレッド thread を選び（続行、ステップ実行、一時停止の送り先にする）、
 // フレームの選択を外す（スレッドの区画の s で選んだとき。FR-303）。s の世代を進めるので、それより前に送った stackTrace などの応答は捨てる（FR-287）。
-// s が動いていなければ false を返す。
+// s が動いていなければ false を返す。name は、選んだときのスレッドの名前で、停止で別のスレッドに替わったときの知らせに使う（FR-512）。
 //
 // req: FR-287
-func (d *debugger) selectThread(s *session, thread int) bool {
-	return d.choose(s, func() { s.thread, s.hasThread, s.frame, s.hasFrame = thread, true, 0, false })
+func (d *debugger) selectThread(s *session, thread int, name string) bool {
+	return d.choose(s, func() {
+		s.thread, s.hasThread, s.frame, s.hasFrame = thread, true, 0, false
+		s.picked = &threadPick{id: thread, name: name}
+	})
 }
 
 // selectThreadFrame は、selectThread と同じく s のスレッド thread を選び、フレーム frame も選ぶ（スレッドの区画の s で、
 // スレッドかフレームを選んだとき。スコープの区画がそのフレームを出す）。
 //
 // req: FR-287
-func (d *debugger) selectThreadFrame(s *session, thread, frame int) bool {
-	return d.choose(s, func() { s.thread, s.hasThread, s.frame, s.hasFrame = thread, true, frame, true })
+func (d *debugger) selectThreadFrame(s *session, thread, frame int, name string) bool {
+	return d.choose(s, func() {
+		s.thread, s.hasThread, s.frame, s.hasFrame = thread, true, frame, true
+		s.picked = &threadPick{id: thread, name: name}
+	})
 }
 
 // selectFrame は、s を今のセッションにし、フレーム frame を選ぶ（スレッドの区画でフレームを <CR> で選んだとき）。
@@ -650,6 +656,7 @@ func (d *debugger) choose(s *session, set func()) bool {
 	}
 	d.cur = s
 	set()
+	s.reselected = true
 	s.gen.Add(1)
 	d.pane.markDirty(secThreads, secScopes, secWatches)
 	sel := d.selectionLocked()
@@ -658,32 +665,51 @@ func (d *debugger) choose(s *session, set func()) bool {
 	return true
 }
 
-// markStopped は、s が止まった（stopped の event）ことを記録する。止まったスレッド tid（nil は未知）を選び、
-// フレームの選択を外し、世代を進めて、その世代を返す（FR-285、FR-287）。下の条件のときだけ s を今のセッションにする。
+// stopInfo は、1 回の停止（stopped の event）を表示するための値である。event を処理する goroutine だけが触る。
+type stopInfo struct {
+	// gen は、止まったときの s の世代である。表示する前に選び直されたら、renewStop が今の世代にする。
+	gen uint64
+	// focus は、止まった位置へカーソルを移すかである。
+	focus bool
+	// thread は、止まったスレッドである。hasThread が false なら未知。
+	thread    int
+	hasThread bool
+	// reason は、stopped の reason である。
+	reason string
+	// replaced は、この停止で別のスレッドに替わった、利用者が選んでいたスレッドである。替わっていなければ nil。
+	// name は、replaced があるときの、止まったスレッドの名前である。
+	replaced *threadPick
+	name     string
+}
+
+// markStopped は、s が reason で止まった（stopped の event）ことを記録する。止まったスレッド tid（nil は未知）を選び、
+// フレームの選択を外し、世代を進めて、その停止を返す（FR-285、FR-287、FR-512）。下の条件のときだけ s を今のセッションにする。
 //
 // s を今のセッションにするのは、今のセッションが無いか、s か、止まっていないときだけである（nvim-dap（コミット
 // cfa2d58f4537aca6ca83e2de1a0d9f1491121264）の lua/dap.lua の listeners.after.event_stopped['dap.sessions'] と同じ）。
 // 今のセッションが止まっていれば、利用者がそのセッションを調べている途中なので、今のセッションを替えず、カーソルも移さない。
 // 再生中（sync）の操作が別のセッションの停止を待っているとき（s が待っているセッションの子孫でないとき）も、替えない
 // （カーソルが動くと本体が再生を止め、再生の次の操作が別のセッションへ届くため）。
-// focus は、s を今のセッションにしたか（止まった位置へカーソルを移すか）である。
+// 返す stopInfo の focus は、s を今のセッションにしたか（止まった位置へカーソルを移すか）である。
 //
-// req: FR-285
-func (d *debugger) markStopped(s *session, tid *int) (gen uint64, focus bool) {
+// req: FR-285, FR-512
+func (d *debugger) markStopped(s *session, tid *int, reason string) *stopInfo {
 	d.mu.Lock()
-	s.halted = true
+	st := &stopInfo{reason: reason, hasThread: tid != nil}
+	s.halted, s.reselected = true, false
 	s.thread, s.hasThread, s.frame, s.hasFrame = 0, tid != nil, 0, false
 	if tid != nil {
-		s.thread = *tid
+		s.thread, st.thread = *tid, *tid
+		st.replaced = s.replacePickLocked(*tid)
 	}
 	s.stoppedThread, s.hasStoppedThread = s.thread, s.hasThread
 	// ペインの区画の作り直しの印は、ここでは付けない。付けると、ペインの読み込み（threads、stackTrace、scopes、variables）が、
 	// 止まった位置を出すための stackTrace より先にアダプターへ届き、カーソルの移動が遅れる（PR #423 のレビューの必須 1）。
 	// 印は、止まった位置を出し終えた後（showStopped と stoppedWithoutSource）で付ける。
-	gen = s.gen.Add(1)
-	s.stopGen = gen
+	st.gen = s.gen.Add(1)
+	s.stopGen = st.gen
 	cur := d.cur
-	focus = cur == nil || cur == s || !slices.Contains(d.sessions, cur) || !cur.halted
+	focus := cur == nil || cur == s || !slices.Contains(d.sessions, cur) || !cur.halted
 	if focus && d.stopWaiter != nil && !d.inScopeLocked(s) {
 		focus = false
 	}
@@ -696,7 +722,52 @@ func (d *debugger) markStopped(s *session, tid *int) (gen uint64, focus bool) {
 	if focus {
 		d.notifySelect(sel)
 	}
-	return gen, focus
+	st.focus = focus
+	return st
+}
+
+// resolveStopThread は、stopped の event に threadId が無かった停止 st の、止まったスレッドを tid に決める。
+// known が false（threads も失敗した）なら、未知のままにする。止まった後に利用者がスレッドを選んでいれば、その選択を保つ。
+//
+// req: FR-512
+func (d *debugger) resolveStopThread(s *session, st *stopInfo, tid int, known bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !known {
+		if !s.hasThread {
+			// 止まる前に選んだスレッドは、もう選んでいない。替わった先が分からないので、知らせない。
+			s.picked = nil
+		}
+		return
+	}
+	st.thread, st.hasThread = tid, true
+	if !s.halted {
+		return
+	}
+	s.stoppedThread, s.hasStoppedThread = tid, true
+	if !s.hasThread {
+		s.thread, s.hasThread = tid, true
+		st.replaced = s.replacePickLocked(tid)
+	}
+}
+
+// renewStop は、表示する前に s の世代が進んだ停止 st を、今の世代で表示し直せるようにする。s が動き出したか終わっていれば、
+// 何もせずに false を返す。stopped の event は順に処理するので、表示する前に s が別の停止に替わることは無い。
+//
+// 利用者が選び直していたら、カーソルを移さないことにする。移すと、利用者が選んだフレームのソースの表示を置き換えるからである。
+// 一時停止を送っただけなら（世代は進む）、カーソルを移す。
+//
+// req: FR-512
+func (d *debugger) renewStop(s *session, st *stopInfo) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !s.halted || !slices.Contains(d.sessions, s) {
+		return false
+	}
+	st.gen = s.gen.Load()
+	s.stopGen = st.gen
+	st.focus = st.focus && !s.reselected
+	return true
 }
 
 // targetLocked は、続行とステップ実行を送るセッションを返す。今のセッションが止まっていればそれ、止まっていなければ、
@@ -1419,6 +1490,8 @@ func (d *debugger) restartByRequest(s *session, w *waiter) {
 	}
 	d.mu.Lock()
 	s.halted = false
+	// 始め直すと、利用者が選んだスレッドは無くなる。
+	s.picked = nil
 	s.resumedAt = time.Now()
 	s.gen.Add(1)
 	d.pane.markDirty(secThreads, secScopes, secWatches)
@@ -1871,21 +1944,26 @@ func (d *debugger) mergeBreakpointsLocked(path string) {
 // 本体は応答を待つ間も editor/open を処理するが、送ると待つ間にカーソルが移り、本体が再生の続きで操作を実行し直すときに
 // カーソルが変わったとみなして再生を止める（基本設計 5.4、6 章の冒頭、6.4）。
 //
-// 実行位置の印はセッションごとに持ち（FR-285）、選んでいるフレームを先頭のフレーム frame にする。
-// gen は、止まったときの s の世代で、ここまでに世代が進んでいれば（続けた、選び直した）、何も表示しない（FR-287）。
+// 実行位置の印はセッションごとに持ち（FR-285）、選んでいるフレームを先頭のフレーム frame にする。止まった後に利用者が別のスレッドか
+// フレームを選んでいれば、その選択を保つ（FR-512）。
+// ここまでに世代が st.gen から進んでいれば（続けた、選び直した）、何も表示せずに false を返す（FR-287）。
 // 再生中の操作は、待っているセッション（とその子孫）の停止でだけ応答する（waitStopLocked）。
-// focus が false（今のセッションにしなかった。markStopped）で、再生中の操作も待っていなければ、印とメッセージだけにし、カーソルを移さない。
+// st.focus が false（今のセッションにしなかった、選び直した。markStopped と renewStop）で、再生中の操作も待っていなければ、
+// 印とメッセージだけにし、カーソルを移さない。
 //
-// req: FR-31, FR-19, FR-285, FR-287
-func (d *debugger) showStopped(ctx context.Context, s *session, gen uint64, focus bool, frame int, path string, line, column int, reason string) {
+// req: FR-31, FR-19, FR-285, FR-287, FR-512
+func (d *debugger) showStopped(ctx context.Context, s *session, st *stopInfo, frame int, path string, line, column int) bool {
+	reason := st.reason
 	d.mu.Lock()
-	if s.gen.Load() != gen || !slices.Contains(d.sessions, s) {
+	if s.gen.Load() != st.gen || !slices.Contains(d.sessions, s) {
 		d.mu.Unlock()
 		d.logf("session %d: stop at %s:%d is no longer current; dropped", s.id, path, line+1)
-		return
+		return false
 	}
 	s.exec = &execPoint{path: path, line: line}
-	s.frame, s.hasFrame = frame, true
+	if !s.hasFrame && s.thread == st.thread {
+		s.frame, s.hasFrame = frame, true
+	}
 	s.stopGen = 0
 	s.shownAt = time.Now()
 	// ペインの区画は、止まった位置への移動（editor/open か再生の応答）を済ませた後に作り直す（markStopped の doc）。
@@ -1893,19 +1971,18 @@ func (d *debugger) showStopped(ctx context.Context, s *session, gen uint64, focu
 	d.publishLocked(path)
 	w := d.takeStopWaiterForLocked(s)
 	buf, opened := d.buffers[path]
-	multi := len(d.sessions) > 1
-	redirected := s.redirected
-	s.redirected = false
+	text := d.stoppedTextLocked(s, st)
 	isCur := d.cur == s
 	sel := d.selectionLocked()
 	d.mu.Unlock()
 	if isCur {
 		d.notifySelect(sel)
 	}
-	d.showInfo(fmt.Sprintf("%s: %s:%d", d.stoppedText(s, reason, multi, redirected), path, line+1))
-	if !focus && w == nil {
-		// 今のセッションでないセッションが止まった（markStopped）。印とメッセージだけにし、カーソルは移さない。
-		return
+	d.showInfo(fmt.Sprintf("%s: %s:%d", text, path, line+1))
+	if !st.focus && w == nil {
+		// 今のセッションでないセッションが止まった（markStopped）か、利用者が選び直した（renewStop）。印とメッセージだけにし、
+		// カーソルは移さない。
+		return true
 	}
 	if w != nil {
 		if !replayStopReason(reason) {
@@ -1913,7 +1990,7 @@ func (d *debugger) showStopped(ctx context.Context, s *session, gen uint64, focu
 			w.resolve(ext.ProviderInvokeResult{OK: false})
 			d.showError(fmt.Sprintf("再生の途中でデバッグ対象が止まった（%s）ので、再生を止めた", reason))
 		} else if w.resolve(ext.ProviderInvokeResult{OK: true, Open: d.stopOpen(ctx, path, line, column, buf, opened)}) {
-			return
+			return true
 		}
 		// 本体が待つのをやめた後に止まったなら、再生中でないときと同じく editor/open で移る。
 	}
@@ -1921,13 +1998,13 @@ func (d *debugger) showStopped(ctx context.Context, s *session, gen uint64, focu
 	res, err := d.srv.OpenEditor(ctx, ext.EditorOpenParams{Path: path, Focus: true})
 	if err != nil {
 		d.logf("editor/open %s: %v", path, err)
-		return
+		return true
 	}
 	// 本体は応答より先に buffer/open を送るが、複製ができるのはループがそれを処理した後である（ext.EditorOpenParams）。
 	b, err := d.srv.WaitBuffer(ctx, res.Buffer, res.Version)
 	if err != nil {
 		d.logf("wait buffer %d: %v", res.Buffer, err)
-		return
+		return true
 	}
 	// 複製ができたので、印を送り直す（onBufferOpen で送っているが、開いていなかったファイルでは exec を置く前のことがある）。
 	d.mu.Lock()
@@ -1942,20 +2019,37 @@ func (d *debugger) showStopped(ctx context.Context, s *session, gen uint64, focu
 	if _, err := d.srv.OpenEditor(ctx, ext.EditorOpenParams{Buffer: &id, Position: &pos, Version: &version, Focus: true}); err != nil {
 		d.logf("editor/open buffer %d: %v", id, err)
 	}
+	return true
 }
 
-// stoppedText は、止まったことの知らせの文（位置を除く）を作る。セッションが 2 つ以上あればセッションの名前を添え、
-// 続行かステップ実行をこのセッションへ替えて送った後（redirected）なら、そのことも添える
+// stoppedTextLocked は、止まったことの知らせの文（位置を除く）を作る。セッションが 2 つ以上あればセッションの名前を添え、
+// 続行かステップ実行をこのセッションへ替えて送った後（redirected。ここで false に戻す）なら、そのことも添える
 // （替えたことの知らせが、すぐ後のこの知らせで上書きされて読めないため。PR #414 の再レビューの推奨 B）。
-func (d *debugger) stoppedText(s *session, reason string, multi, redirected bool) string {
-	switch {
-	case redirected:
-		return fmt.Sprintf("停止した（%s、%s。今のセッションが動いていたので、このセッションへ送った）", reason, s.label())
-	case multi:
-		return fmt.Sprintf("停止した（%s、%s）", reason, s.label())
-	default:
-		return fmt.Sprintf("停止した（%s）", reason)
+// 利用者が選んだスレッドがこの停止で替わったことも、同じ理由で添える（replacedTextLocked）。mu を持って呼ぶ。
+func (d *debugger) stoppedTextLocked(s *session, st *stopInfo) string {
+	text := "停止した（" + st.reason
+	if s.redirected || len(d.sessions) > 1 {
+		text += "、" + s.label()
 	}
+	if s.redirected {
+		text += "。今のセッションが動いていたので、このセッションへ送った"
+		s.redirected = false
+	}
+	if r := s.replacedTextLocked(st); r != "" {
+		text += "。" + r
+	}
+	return text + "）"
+}
+
+// replacedTextLocked は、利用者が選んだスレッドが、停止 st で止まったスレッドに替わったことの文を返す。替わっていないか、
+// 止まった後に利用者が別のスレッドを選んでいれば、空を返す。debugger.mu を持って呼ぶ。
+//
+// req: FR-512
+func (s *session) replacedTextLocked(st *stopInfo) string {
+	if st.replaced == nil || s.thread != st.thread {
+		return ""
+	}
+	return fmt.Sprintf("送り先のスレッドを、選んだ %s から、止まった %s に替えた", st.replaced.name, st.name)
 }
 
 // stopOpen は、再生中の操作の応答で返す、止まった位置へのカーソルの移動を作る。
@@ -1998,33 +2092,32 @@ func replayStopReason(reason string) bool { return slices.Contains(replayStopRea
 // 再生中の操作がこの停止を待っていれば、カーソルを動かさずに成功を返す。
 // ただし、記録したときと違う止まり方（replayStopReason が false。例外など）なら、showStopped と同じく失敗を返して再生を止める（#224）。
 //
-// gen は止まったときの s の世代で、ここまでに世代が進んでいれば何もしない（FR-287）。
+// ここまでに世代が st.gen から進んでいれば、何もせずに false を返す（FR-287）。
 //
-// req: FR-19
-func (d *debugger) stoppedWithoutSource(s *session, gen uint64, reason string) {
+// req: FR-19, FR-512
+func (d *debugger) stoppedWithoutSource(s *session, st *stopInfo) bool {
 	d.mu.Lock()
-	if s.gen.Load() != gen {
+	if s.gen.Load() != st.gen {
 		d.mu.Unlock()
-		return
+		return false
 	}
 	s.stopGen = 0
 	s.shownAt = time.Now()
 	defer d.pane.markDirty(secThreads, secScopes, secWatches)
 	w := d.takeStopWaiterForLocked(s)
-	multi := len(d.sessions) > 1
-	redirected := s.redirected
-	s.redirected = false
+	text := d.stoppedTextLocked(s, st)
 	d.mu.Unlock()
-	d.showInfo(d.stoppedText(s, reason, multi, redirected))
+	d.showInfo(text)
 	if w == nil {
-		return
+		return true
 	}
-	if !replayStopReason(reason) {
+	if !replayStopReason(st.reason) {
 		w.resolve(ext.ProviderInvokeResult{OK: false})
-		d.showError(fmt.Sprintf("再生の途中でデバッグ対象が止まった（%s）ので、再生を止めた", reason))
-		return
+		d.showError(fmt.Sprintf("再生の途中でデバッグ対象が止まった（%s）ので、再生を止めた", st.reason))
+		return true
 	}
 	w.resolve(ext.ProviderInvokeResult{OK: true})
+	return true
 }
 
 // clearExecution は、s の実行位置の印を消し、消す前の位置を返す（基本設計 6.4 の continued と terminated）。
