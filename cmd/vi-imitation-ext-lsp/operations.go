@@ -311,7 +311,7 @@ func (x *extension) workspaceSymbols(ctx context.Context, b *server.Buffer, p *e
 			if s.Location.Range != nil {
 				pos = s.Location.Range.Start
 			}
-			t := r.c.resolve(r, path, pos)
+			t := r.c.resolve(r, path, pos, nil)
 			name := s.Name
 			if s.ContainerName != "" {
 				name = s.ContainerName + "." + name

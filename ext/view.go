@@ -557,7 +557,7 @@ func (p *PopupOpenParams) Validate() error {
 		return fmt.Errorf("placement %q は知らない置き場所である", p.Placement)
 	}
 	if p.Component.Kind == ViewSwitcher && p.Placement != PopupCenter {
-		// カーソルの近くの 12 行の窓では、見出しの行と子を読みにくいので断る（基本設計 1.4）。
+		// カーソルの近くの窓は低く（FR-514）、見出しの行と子を読みにくいので断る（基本設計 1.4）。
 		return fmt.Errorf("switcher は placement が center のときだけ開ける")
 	}
 	return p.Component.Validate()

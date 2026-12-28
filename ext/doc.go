@@ -240,4 +240,6 @@ package ext
 // 古い本体は、前者を未知の項目として警告にし、後者を読まずに捨てる。拡張機能は、版を比べずに書いてよい。
 // 0.54.0 で、拡張機能の側で使う補助のパッケージ ext/childproc（OnSpawnThread）と ext/listtext（CleanLabel、ParseQuery、Term）を足した（#977）。
 // メッセージと宣言ファイルの形は変えておらず、本体の振る舞いも変わらない。どちらも拡張機能の中だけで動くので、版を比べずに使ってよい。
-const APIVersion = "0.54.0"
+// 0.55.0 で、editor/open の peek のときに抜粋にする定義の範囲 EditorOpenParams.PeekRange を足した（#1049。FR-513）。
+// 古い本体は読まずに捨て、移動先の行の 3 行前から 20 行を抜粋にする。拡張機能は、版を比べずに付けてよい。
+const APIVersion = "0.55.0"

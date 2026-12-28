@@ -4,7 +4,8 @@
 // 位置の変換は、拡張機能の実装とは別に、unicode/utf16 で数えて書く。
 //
 //   - 文書を開くか変えるたびに、"ERR" の出現ごとにエラー、"WARN" の出現ごとに code 42 の警告の診断を、その版の番号で送る
-//   - textDocument/definition: 開いている文書と -defpath のファイルの中の "TARGET" の出現の位置をすべて返す
+//   - textDocument/definition、implementation、typeDefinition: 開いている文書と -defpath のファイルの中の "TARGET" の出現の位置をすべて返す。
+//     -links なら LocationLink で返し、-targetrange があれば、どの出現にもその範囲を targetRange として付ける
 //   - workspace/symbol: 開いている文書と -defpath のファイルの中の query の出現を、containerName が pkg の変数として返す
 //   - textDocument/rename: 開いている文書と、開いていなければ -defpath のファイルの中の "TARGET" を、すべて新しい名前にする
 //   - textDocument/hover: "char=<位置の文字>" を Markdown で返す
@@ -70,6 +71,7 @@ var (
 	defPath      = flag.String("defpath", "", "定義の候補に足すファイル")
 	renamePaths  = flag.String("renamepaths", "", "名前の変更で、開いていなくても数えるファイル（, で区切る）")
 	links        = flag.Bool("links", false, "定義を LocationLink の配列で返す")
+	targetRange  = flag.String("targetrange", "", "-links の LocationLink の targetRange にする範囲の JSON。空なら TARGET の範囲")
 	fmtWhole     = flag.Bool("fmt-whole", false, "整形を全体の置き換えで返す")
 	fmtDelay     = flag.Duration("fmt-delay", 0, "整形の応答を遅らせる時間")
 	initDelay    = flag.Duration("init-delay", 0, "initialize の応答を遅らせる時間")
@@ -381,6 +383,8 @@ func request(ctx context.Context, req *rpc.Request, reply rpc.Replier) {
 		caps := map[string]any{
 			"textDocumentSync":           map[string]any{"openClose": true, "change": *syncFlag, "save": map[string]any{"includeText": true}},
 			"definitionProvider":         true,
+			"implementationProvider":     true,
+			"typeDefinitionProvider":     true,
 			"hoverProvider":              map[string]any{},
 			"documentFormattingProvider": true,
 			"referencesProvider":         true,
@@ -447,7 +451,7 @@ func request(ctx context.Context, req *rpc.Request, reply rpc.Replier) {
 			return
 		}
 		_ = reply(map[string]any{"changes": changes}, nil)
-	case "textDocument/definition", "textDocument/references":
+	case "textDocument/definition", "textDocument/implementation", "textDocument/typeDefinition", "textDocument/references":
 		// 参照の一覧も、定義の候補と同じく、開いている文書（と -defpath のファイル）の TARGET の位置を返す。
 		var p struct {
 			TextDocument struct{ URI string } `json:"textDocument"`
@@ -464,7 +468,11 @@ func request(ctx context.Context, req *rpc.Request, reply rpc.Replier) {
 			for _, o := range occurrences(text, "TARGET") {
 				r := rng{position(text, o), position(text, o+6)}
 				if *links {
-					locs = append(locs, map[string]any{"targetUri": uri, "targetRange": r, "targetSelectionRange": r})
+					whole := any(r)
+					if *targetRange != "" {
+						whole = json.RawMessage(*targetRange)
+					}
+					locs = append(locs, map[string]any{"targetUri": uri, "targetRange": whole, "targetSelectionRange": r})
 				} else {
 					locs = append(locs, map[string]any{"uri": uri, "range": r})
 				}

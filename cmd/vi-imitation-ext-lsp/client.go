@@ -867,6 +867,20 @@ type request struct {
 	languageID string
 	// proc は、送った言語サーバーのプロセスである（補完の解決で、答えたプロセスと比べる。completion.go）。
 	proc *proc
+	// sent は、送った時点の、この client が同期しているすべての文書の版である。移動の操作（extension.locate）だけが入れ、ほかでは nil である。
+	// 問い合わせた文書と別の文書の定義の範囲が、応答を待つ間の編集で古くなったかを確かめるのに使う（client.resolve）。
+	sent map[ext.BufferID]ext.Version
+}
+
+// versions は、同期しているすべての文書の現在の版を返す。
+func (c *client) versions() map[ext.BufferID]ext.Version {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	vs := make(map[ext.BufferID]ext.Version, len(c.docs))
+	for id, d := range c.docs {
+		vs[id] = d.current().version
+	}
+	return vs
 }
 
 // readyCaps は、稼働中の言語サーバーの能力とプロセスを返す。稼働中でなければ ok は false である。

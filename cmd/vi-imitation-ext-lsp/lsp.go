@@ -375,6 +375,15 @@ func (l *location) target() (uri string, pos lspPosition, ok bool) {
 	return "", lspPosition{}, false
 }
 
+// definition は、定義の全体の範囲（LocationLink の targetRange）を返す。分からなければ nil である。
+// Location の range は、名前の部分だけを指すサーバー（pyright 1.1.410 など）があり、定義の全体と見分けられないので返さない（#1049）。
+func (l *location) definition() *lspRange {
+	if l.TargetURI == "" {
+		return nil
+	}
+	return l.TargetRange
+}
+
 // parseLocations は、textDocument/definition の結果（Location、Location[]、LocationLink[]、null）を読む。
 func parseLocations(raw json.RawMessage) ([]location, error) {
 	raw = bytes.TrimSpace(raw)

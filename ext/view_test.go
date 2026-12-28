@@ -265,6 +265,8 @@ func TestEditorListParamsValidate(t *testing.T) {
 	roundTrip(t, EditorExecuteParams{Selection: 2, Help: ":write"}, `{"selection":2,"help":":write"}`)
 	roundTrip(t, ViewSelectParams{View: 3, Item: "a", Selection: 2}, `{"view":3,"item":"a","selection":2}`)
 	roundTrip(t, EditorOpenParams{Path: "/a", Position: &Position{Line: 1}, Peek: true}, `{"path":"/a","position":{"line":1,"byte":0},"peek":true}`)
+	roundTrip(t, EditorOpenParams{Path: "/a", Position: &Position{Line: 1}, Peek: true, PeekRange: &Range{End: Position{Line: 2, Byte: 3}}},
+		`{"path":"/a","position":{"line":1,"byte":0},"peek":true,"peekRange":{"start":{"line":0,"byte":0},"end":{"line":2,"byte":3}}}`)
 }
 
 // contributes.popupKeys は、ID とキーが空でなく、ID が popupKeys の中で重複しないことを検査する（FR-69）。

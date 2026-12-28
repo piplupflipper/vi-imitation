@@ -6,16 +6,27 @@ import (
 	"strings"
 )
 
-// 浮かべる表示の大きさの上限（仮）。
+// 浮かべる表示の大きさの上限。
 const (
 	// popupMaxWidth は、ポップアップ（Frame.Float）の窓の列数の上限である（枠の余白と枠線を含む）。
 	popupMaxWidth = 80
-	// popupMaxRows は、カーソルの近くに置くポップアップの窓の行数の上限である（見出しの行と枠線を含む）。
-	popupMaxRows = 12
+	// popupHeightPercent は、カーソルの近くに置くポップアップの窓の行数の上限の、画面の高さに対する百分率である（popupMaxRows）。
+	popupHeightPercent = 40
+	// popupMinMaxRows は、popupMaxRows が下回らない行数である。低い画面でも、ホバーの説明を読める高さにするためである。
+	popupMinMaxRows = 12
 	// floatScanLines は、窓の幅を決めるために表示の幅を測る行数の上限である。大きなバッファをタブから縮めたときに、
 	// 描くたびに全行を測らないためである。この行より後の長い行は、横にスクロールして見る。
 	floatScanLines = 1000
 )
+
+// popupMaxRows は、カーソルの近くに置くポップアップの窓の行数の上限を返す（見出しの行と枠線を含む）。
+// height は画面の高さで、タブの行を含む端末の行数である。その popupHeightPercent %（端数は切り捨て）と、popupMinMaxRows 行の大きい方である。
+// 置ける行数がこれより少ないときに窓を縮めるのは、layoutFloat である。
+//
+// req: FR-514
+func popupMaxRows(height int) int {
+	return max(height*popupHeightPercent/100, popupMinMaxRows)
+}
 
 // PopupTextWidth は、ポップアップのテキストの列数の上限（枠線と余白を除く）を、画面の幅 width から返す。
 // ホバーの説明のように、本体が前もって折り返してからテキストのバッファにする本文（internal/editor）に使う。
@@ -66,7 +77,7 @@ func clearSplit(g *Grid, row, x0, x1 int) {
 // 置き場所は 2 つある。
 //
 //   - カーソルの近く（Center が false）: カーソルの文字の列から始まり、カーソルの下の行に置く。下に収まらず、上の方が広ければ上の行に置く。
-//     行数は popupMaxRows 行（見出しと枠線を含む）と置ける行数の小さい方を上限にする
+//     行数は、画面の高さから決まる上限（popupMaxRows。見出しと枠線を含む）と置ける行数の小さい方までにする
 //   - 中央（Center が true）: バッファの表示領域の縦と横の中央に置く。行数は表示領域に収まるまで使う
 //
 // 幅は popupMaxWidth 列と画面の幅の小さい方を上限に、テキストの最も長い行（先頭の floatScanLines 行で測る）と見出しに合わせ、
@@ -263,7 +274,8 @@ func (r *Renderer) layoutFloat(fl *Float, n, curRow, curCol int, bordered bool, 
 		// 切り替えの部品も、子を切り替えるたびに窓が伸び縮みしないよう、子の行数に依らず置ける最大の行数にする。
 		h = space
 	} else if !fl.Center {
-		h = min(h, popupMaxRows-2*b-head)
+		// 描いている間の r.Height はタブの行を除いた行数なので、タブの行（bodyTop）を足して端末の行数にする。
+		h = min(h, popupMaxRows(r.Height+r.bodyTop)-2*b-head)
 	}
 	if h <= 0 {
 		return floatLayout{}, false
