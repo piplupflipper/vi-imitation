@@ -279,12 +279,12 @@ func (w *fakeWindows) waitPopups(t *testing.T, n int) []muxtest.Request {
 // waitPopupReady は、server が mod への問い（client が繋いだときの hello）を終えるまで待つ。
 func waitPopupReady(t *testing.T, srv *Server) {
 	t.Helper()
-	if srv.herdrPopups == nil {
+	if srv.appPopup.popups == nil {
 		t.Fatal("herdr app の中で、ポップアップの答えを覚えていない")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := srv.herdrPopups.waitAsked(ctx); err != nil {
+	if err := srv.appPopup.popups.waitAsked(ctx); err != nil {
 		t.Fatalf("mod への問いが終わらない: %v", err)
 	}
 }

@@ -176,12 +176,12 @@ func (s *standbyClients) waitExited(t *testing.T, term string) {
 // waitStandby は、server が端末 term の client を待たせる（繋いだ）まで待つ。
 func waitStandby(t *testing.T, srv *Server, term string) {
 	t.Helper()
-	if srv.herdrStandby == nil {
+	if srv.appPopup.standby == nil {
 		t.Fatal("herdr app の中で、待たせる client を持たない")
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		h := srv.herdrStandby
+		h := srv.appPopup.standby
 		h.mu.Lock()
 		ok := h.cur != nil && h.cur.conn != nil && h.cur.term == term
 		var cur string
@@ -201,7 +201,7 @@ func waitStandby(t *testing.T, srv *Server, term string) {
 
 // standbyNone は、server が待たせる client を持たない（起動中も無い）かを返す。
 func standbyNone(srv *Server) bool {
-	h := srv.herdrStandby
+	h := srv.appPopup.standby
 	if h == nil {
 		return true
 	}
@@ -322,7 +322,7 @@ func TestWarmPopupHerdrApp(t *testing.T) {
 	}
 
 	// 部品の client が繋がなかった古い開き始めの時刻は、次に開くときに消す（PR #462 のレビューの推奨 1）。
-	srv.popupStarted.Store(uint64(999), time.Now().Add(-time.Hour))
+	srv.appPopup.started.Store(uint64(999), time.Now().Add(-time.Hour))
 	for n, term := range []string{"t100", "t101"} {
 		drain(w.screens)
 		sendKeys(t, c, ":h K<CR>")
@@ -340,7 +340,7 @@ func TestWarmPopupHerdrApp(t *testing.T) {
 	if got := servedOps(hc, "popup"); len(got) != 0 {
 		t.Errorf("popup の依頼を書いた: %+v", got)
 	}
-	if _, ok := srv.popupStarted.Load(uint64(999)); ok {
+	if _, ok := srv.appPopup.started.Load(uint64(999)); ok {
 		t.Error("古い開き始めの時刻が残った")
 	}
 }
@@ -737,7 +737,7 @@ func TestWarmPopupOnlyHerdrApp(t *testing.T) {
 				t.Setenv("HERDR_SOCKET_PATH", "/tmp/herdr-test.sock")
 			}
 			srv := newServer(t)
-			if srv.herdrStandby != nil || srv.herdrPopups != nil {
+			if srv.appPopup.standby != nil || srv.appPopup.popups != nil {
 				t.Errorf("%s の中で herdr app の待たせる client を作った", name)
 			}
 			if n := runCount(t, hc); n != 0 {
