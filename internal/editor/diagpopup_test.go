@@ -69,7 +69,9 @@ func diagFloat(h *harness) (string, bool) {
 		return "", false
 	}
 	var diag bool
-	h.e.do(func() { diag = h.e.float != nil && h.e.float.diagnostic && h.e.float.title == diagnosticPopupTitle })
+	h.e.do(func() {
+		diag = h.floatInLoop() != nil && h.floatInLoop().diagnostic && h.floatInLoop().title == diagnosticPopupTitle
+	})
 	if !diag {
 		return "", false
 	}

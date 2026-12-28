@@ -130,9 +130,9 @@ func TestRegisterSet(t *testing.T) {
 func TestPopupKeyRegister(t *testing.T) {
 	h := start(t, Config{Extensions: fakeSpecs(t)})
 	h.keys(":fake.popup list<CR>")
-	h.eventually("一覧", func() bool { return h.e.float != nil && h.e.float.ext == "fake" })
+	h.eventually("一覧", func() bool { return h.floatInLoop() != nil && h.floatInLoop().ext == "fake" })
 	var view uint64
-	h.e.do(func() { view = h.e.float.id })
+	h.e.do(func() { view = h.floatInLoop().id })
 	h.waitPopupOpened(view)
 
 	h.keys(`"azy`)
@@ -190,7 +190,7 @@ func TestPopupKeyRegister(t *testing.T) {
 	h.waitMessage("E354")
 	h.settle()
 	var line int
-	h.e.do(func() { line = h.e.float.bs.state.Cursor().Line })
+	h.e.do(func() { line = h.floatInLoop().bs.state.Cursor().Line })
 	if line != 0 {
 		t.Errorf("@r with an invalid name ran the rest: cursor line %d", line)
 	}
@@ -201,14 +201,16 @@ func (h *harness) openFakeList() {
 	h.t.Helper()
 	var before uint64
 	h.e.do(func() {
-		if h.e.float != nil {
-			before = h.e.float.id
+		if h.floatInLoop() != nil {
+			before = h.floatInLoop().id
 		}
 	})
 	h.keys(":fake.popup list<CR>")
-	h.eventually("一覧", func() bool { return h.e.float != nil && h.e.float.ext == "fake" && h.e.float.id != before })
+	h.eventually("一覧", func() bool {
+		return h.floatInLoop() != nil && h.floatInLoop().ext == "fake" && h.floatInLoop().id != before
+	})
 	var view uint64
-	h.e.do(func() { view = h.e.float.id })
+	h.e.do(func() { view = h.floatInLoop().id })
 	h.waitPopupOpened(view)
 }
 
@@ -255,7 +257,7 @@ func TestRegisterSetReplayWaits(t *testing.T) {
 		h.openFakeList()
 		h.keys("@q")
 		h.settle()
-		h.eventually("再生の後", func() bool { return h.e.float == nil && !h.e.replayPending() })
+		h.eventually("再生の後", func() bool { return h.floatInLoop() == nil && !h.e.replayPending() })
 		if got := h.text(); got != "yank:one" {
 			t.Fatalf("%d 回目: @q pasted %q, want yank:one", i, got)
 		}
@@ -269,7 +271,7 @@ func TestRegisterSetReplayWaits(t *testing.T) {
 	h.waitMessage("待ったので、再生を止めました")
 	h.settle()
 	var line int
-	h.e.do(func() { line = h.e.float.bs.state.Cursor().Line })
+	h.e.do(func() { line = h.floatInLoop().bs.state.Cursor().Line })
 	if line != 0 {
 		t.Errorf("@w after the timeout ran the rest: cursor line %d", line)
 	}
@@ -284,7 +286,7 @@ func TestRegisterSetRepeatWaits(t *testing.T) {
 	h := start(t, Config{Extensions: fakeSpecs(t), ReplayTimeout: 2 * time.Second})
 	h.openFakeList()
 	var readOnly bool
-	h.e.do(func() { readOnly = h.e.float.bs.buf.ReadOnly() })
+	h.e.do(func() { readOnly = h.floatInLoop().bs.buf.ReadOnly() })
 	if !readOnly {
 		t.Fatal("the popup buffer is not read-only")
 	}
@@ -322,7 +324,7 @@ func TestRegisterSetRepeatWaits(t *testing.T) {
 	h.waitMessage("待ったので、再生を止めました")
 	h.settle()
 	var line int
-	h.e.do(func() { line = h.e.float.bs.state.Cursor().Line })
+	h.e.do(func() { line = h.floatInLoop().bs.state.Cursor().Line })
 	if line != 0 {
 		t.Errorf(". after the timeout ran the rest: cursor line %d", line)
 	}

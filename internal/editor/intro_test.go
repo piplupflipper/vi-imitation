@@ -209,15 +209,15 @@ func TestIntroDismiss(t *testing.T) {
 func TestIntroPopup(t *testing.T) {
 	h, _ := startIntro(t, Config{Extensions: fakeSpecs(t)})
 	h.keys(":fake.popup text<CR>")
-	h.eventually("テキストのポップアップ", func() bool { return h.e.float != nil && h.e.float.ext == "fake" })
+	h.eventually("テキストのポップアップ", func() bool { return h.floatInLoop() != nil && h.floatInLoop().ext == "fake" })
 	var off, focused bool
-	h.e.do(func() { off, focused = h.e.intro.off, h.e.float.focused })
+	h.e.do(func() { off, focused = h.e.intro.off, h.floatInLoop().focused })
 	if off || focused || !introShown(h) {
 		t.Fatalf("フォーカスを入れないポップアップで消えた（off=%v focused=%v）:\n%s", off, focused, h.term.screen())
 	}
 	h.keys("l") // テキストのポップアップは次のキーで閉じる
 	h.keys(":fake.popup list<CR>")
-	h.eventually("一覧のポップアップ", func() bool { return h.e.float != nil && h.e.float.focused })
+	h.eventually("一覧のポップアップ", func() bool { return h.floatInLoop() != nil && h.floatInLoop().focused })
 	h.keys("<Esc>")
 	if introShown(h) {
 		t.Errorf("フォーカスを入れるポップアップを閉じた後に出した:\n%s", h.term.screen())

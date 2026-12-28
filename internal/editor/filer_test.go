@@ -74,13 +74,13 @@ func TestStandardFilerPopup(t *testing.T) {
 	h := start(t, Config{WorkDir: dir, Extensions: []exthost.Spec{spec}, Options: noIcons}, filepath.Join(dir, "sub", "deep", "c.txt"))
 	cursorItem := func() string {
 		var item string
-		h.e.do(func() { _, item = filerTree(h.e.float) })
+		h.e.do(func() { _, item = filerTree(h.floatInLoop()) })
 		return item
 	}
 	waitTree := func(what, want, item string) {
 		t.Helper()
 		h.eventually(what, func() bool {
-			text, it := filerTree(h.e.float)
+			text, it := filerTree(h.floatInLoop())
 			return text == want && it == item
 		})
 	}
@@ -135,17 +135,17 @@ func TestStandardFilerPopup(t *testing.T) {
 		t.Fatalf("/ in the tree: cursor on %q", item)
 	}
 	h.keys("l")
-	h.eventually("選んだファイルのタブ", func() bool { return h.e.float == nil && h.cur().path == p("a.txt") })
+	h.eventually("選んだファイルのタブ", func() bool { return h.floatInLoop() == nil && h.cur().path == p("a.txt") })
 
 	// 開くたびに今のファイルまで開く。<CR> でファイルを選んでも閉じる。<Space>e をもう一度打つと閉じる。
 	h.keys("<Space>e")
 	waitTree("開き直した木", "▸ .git\n▸ sub\n  .gitignore\n  .hidden\n  a.txt", p("a.txt"))
 	h.keys("<Space>e")
-	h.eventually("もう一度の <Space>e で閉じた木", func() bool { return h.e.float == nil })
+	h.eventually("もう一度の <Space>e で閉じた木", func() bool { return h.floatInLoop() == nil })
 	h.keys("<Space>e")
 	waitTree("3 回目の木", "▸ .git\n▸ sub\n  .gitignore\n  .hidden\n  a.txt", p("a.txt"))
 	h.keys("k<CR>")
-	h.eventually("<CR> で選んだファイルのタブ", func() bool { return h.e.float == nil && h.cur().path == p(".hidden") })
+	h.eventually("<CR> で選んだファイルのタブ", func() bool { return h.floatInLoop() == nil && h.cur().path == p(".hidden") })
 }
 
 // 標準のファイラの拡張機能の <Space>E は、端末多重化ソフトの中では分割したペインに木を出し、出しっぱなしにする。
@@ -234,7 +234,7 @@ func TestStandardFilerPane(t *testing.T) {
 	// 端末多重化ソフトの外の client（ペインを知らない）では、中央のポップアップに出し、選んだら閉じる。
 	h.keys("<Space>E")
 	h.eventually("外の <Space>E の中央のポップアップ", func() bool {
-		f := h.e.float
+		f := h.floatInLoop()
 		text, item := filerTree(f)
 		return f != nil && f.center && !f.pane && item == p("a.txt") && strings.HasSuffix(text, "  a.txt")
 	})
@@ -247,7 +247,7 @@ func TestStandardFilerPane(t *testing.T) {
 	// .hidden は peer のタブなので（FR-62）、.gitignore を選ぶ。
 	h.keys("kk<CR>")
 	h.eventually("外の <Space>E で選んだファイル", func() bool {
-		return h.e.float == nil && h.cur().path == p(".gitignore") &&
+		return h.floatInLoop() == nil && h.cur().path == p(".gitignore") &&
 			slices.ContainsFunc(h.e.view.tabs, func(b *bufferState) bool { return b.path == p(".gitignore") })
 	})
 }

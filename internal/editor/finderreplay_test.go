@@ -94,7 +94,7 @@ func TestFinderSelectReplayListTimeout(t *testing.T) {
 	var selections uint64
 	h.e.do(func() {
 		shown = h.shownPrefix("再生の途中で拡張機能 fake のファインダーの一覧を 2s 待ったので、再生を止めました")
-		if f := h.e.float; f != nil {
+		if f := h.floatInLoop(); f != nil {
 			base, input = f.base.state.Cursor().Line, f.bs.buf.Line(0)
 		}
 		selections = h.e.selectionSeq
@@ -107,7 +107,7 @@ func TestFinderSelectReplayListTimeout(t *testing.T) {
 	}
 	// 止めた後に今の入力に答えた一覧が届いても選ばない。
 	h.e.do(func() {
-		f := h.e.float
+		f := h.floatInLoop()
 		h.e.viewUpdate(&exthost.ViewUpdate{Extension: "fake", Params: ext.ViewUpdateParams{
 			View: ext.ViewID(f.id), Seq: f.inputSeq, Component: ext.ViewComponent{Kind: ext.ViewFinder, Items: []ext.ViewItem{{ID: "a", Label: "apple"}}},
 		}})
@@ -119,7 +119,7 @@ func TestFinderSelectReplayListTimeout(t *testing.T) {
 		}
 	})
 	h.keys("<Esc>")
-	h.eventually("閉じたファインダー", func() bool { return h.e.float == nil })
+	h.eventually("閉じたファインダー", func() bool { return h.floatInLoop() == nil })
 	if line := h.cursor().Line; line != 0 {
 		t.Errorf("閉じた後の行 = %d", line+1)
 	}
@@ -220,7 +220,7 @@ func TestFinderSelectReplayCloseOnSelect(t *testing.T) {
 	h.setMacro(":fake.syncfinder pane\r\x0e\rj")
 	h.keys("@a")
 	h.waitReplayStopped(t)
-	h.eventually("開いた先", func() bool { return h.e.float == nil && h.cur().path == opened })
+	h.eventually("開いた先", func() bool { return h.floatInLoop() == nil && h.cur().path == opened })
 	if line := h.cursor().Line; line != 1 {
 		t.Errorf("開いた先の行 = %d（開いた後に j が働いて 2 行目のはず）", line+1)
 	}
@@ -249,7 +249,7 @@ func TestFinderSelectReplayNoAnswer(t *testing.T) {
 		}
 	})
 	h.keys("<Esc>")
-	h.eventually("閉じたファインダー", func() bool { return h.e.float == nil })
+	h.eventually("閉じたファインダー", func() bool { return h.floatInLoop() == nil })
 	if line := h.cursor().Line; line != 0 {
 		t.Errorf("期限の後の行 = %d（j は働かないはず）", line+1)
 	}
@@ -261,7 +261,7 @@ func TestFinderSelectReplayNoAnswer(t *testing.T) {
 	h.eventually("終わった拡張機能の知らせ", func() bool {
 		return h.shownPrefix("拡張機能 fake の view/selectSync は使えません")
 	})
-	h.eventually("閉じたファインダー", func() bool { return h.e.float == nil })
+	h.eventually("閉じたファインダー", func() bool { return h.floatInLoop() == nil })
 	if line := h.cursor().Line; line != 0 {
 		t.Errorf("拡張機能が終わった後の行 = %d（j は働かないはず）", line+1)
 	}

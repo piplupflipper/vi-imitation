@@ -25,9 +25,9 @@ func startWrapConsole(t *testing.T, width, height, margin int, keys string) *har
 	term.w, term.h = width, height
 	h := startTerm(t, term, Config{Extensions: fakeSpecs(t), Symbols: ui.Symbols{ui.SymbolPopupBorder: "┌─┐│┘─└│"}})
 	h.keys(fmt.Sprintf(":option.set mouse.enabled true<CR>:option.set scroll.margin %d<CR>:set wrap<CR>%s:fake.popup console<CR>", margin, keys))
-	h.eventually("組", func() bool { return h.e.float != nil })
+	h.eventually("組", func() bool { return h.floatInLoop() != nil })
 	var view uint64
-	h.e.do(func() { view = h.e.float.id })
+	h.e.do(func() { view = h.floatInLoop().id })
 	h.waitPopupOpened(view)
 	return h
 }
@@ -68,7 +68,7 @@ func (h *harness) wrapState() (w wrapState) {
 	h.t.Helper()
 	h.settle()
 	h.e.do(func() {
-		f := h.e.float
+		f := h.floatInLoop()
 		out := f.con.out
 		vp, st := out.state.Viewport, out.state
 		w.top, w.skip, w.cursor, w.last = vp.Top(), vp.(consoleOutViewport).Skip(), st.Cursor(), out.buf.LineCount()-1
@@ -137,9 +137,9 @@ func TestConsoleWrapLayout(t *testing.T) {
 		t.Errorf("単語の切れ目: %q", got)
 	}
 	h.e.do(func() {
-		h.e.appendFloatText(h.e.float, strings.Repeat("c", 30)+"\n", []ext.ViewSpan{{Start: 18, End: 24, Style: "keyword"}})
+		h.e.appendFloatText(h.floatInLoop(), strings.Repeat("c", 30)+"\n", []ext.ViewSpan{{Start: 18, End: 24, Style: "keyword"}})
 	})
-	h.eventually("色の層", func() bool { return h.e.float.con.out.decoView != nil })
+	h.eventually("色の層", func() bool { return h.floatInLoop().con.out.decoView != nil })
 	h.keys("<F1>")
 	h.settle()
 	row, col := -1, -1
@@ -280,7 +280,7 @@ func TestConsoleWrapSelectSearchClick(t *testing.T) {
 	reg := func() (s string) {
 		h.settle()
 		h.e.do(func() {
-			r, _ := h.e.float.con.out.state.Registers().Get('a')
+			r, _ := h.floatInLoop().con.out.state.Registers().Get('a')
 			s = r.Text
 		})
 		return s
@@ -386,7 +386,7 @@ func TestConsoleWrapDrop(t *testing.T) {
 		}
 	}
 	h.e.do(func() {
-		if n := h.e.float.con.out.buf.LineCount(); n != ext.ViewTextMaxLines {
+		if n := h.floatInLoop().con.out.buf.LineCount(); n != ext.ViewTextMaxLines {
 			t.Errorf("行の数 = %d", n)
 		}
 	})
@@ -403,7 +403,7 @@ func TestConsoleWrapUpdate(t *testing.T) {
 		t.Helper()
 		h.settle()
 		h.e.do(func() {
-			h.e.setFloatContent(h.e.float, ext.ViewComponent{Kind: ext.ViewConsole, Text: text, Tail: tail, Prompt: "> "})
+			h.e.setFloatContent(h.floatInLoop(), ext.ViewComponent{Kind: ext.ViewConsole, Text: text, Tail: tail, Prompt: "> "})
 		})
 		h.keys("<F1>")
 	}
@@ -457,14 +457,14 @@ func TestConsoleWrapSwitcher(t *testing.T) {
 		t.Helper()
 		h.settle()
 		h.e.do(func() {
-			f := h.e.float
+			f := h.floatInLoop()
 			h.e.viewAppend(&exthost.ViewAppend{Extension: f.ext, Params: ext.ViewAppendParams{View: ext.ViewID(f.id), Child: child, Text: text}})
 		})
 	}
 	show := func(child string) {
 		t.Helper()
 		h.settle()
-		h.e.do(func() { h.e.selectChild(h.e.float, h.e.float.sw.index(child), true) })
+		h.e.do(func() { h.e.selectChild(h.floatInLoop(), h.floatInLoop().sw.index(child), true) })
 		h.keys("<F1>")
 		h.settle()
 	}
@@ -527,7 +527,7 @@ func TestConsoleWrapRandom(t *testing.T) {
 			// ノーマルモードの <Esc> は中央のポップアップを閉じるので、選択の間だけ打つ。
 			visual := func() (on bool) {
 				h.settle()
-				h.e.do(func() { on = h.e.float.con.out.state.Mode() != command.ModeNormal })
+				h.e.do(func() { on = h.floatInLoop().con.out.state.Mode() != command.ModeNormal })
 				return on
 			}
 			for i := range 100 {
@@ -563,7 +563,7 @@ func TestConsoleWrapRandom(t *testing.T) {
 				default:
 					op = keys[rng.IntN(len(keys))]
 					var focused bool
-					h.e.do(func() { focused = h.e.float.con.outFocus })
+					h.e.do(func() { focused = h.floatInLoop().con.outFocus })
 					if !focused || op == "<Esc>" && !visual() {
 						continue
 					}
@@ -612,7 +612,7 @@ func TestConsoleNoWrapUnchanged(t *testing.T) {
 	h := startConsole(t, 24, 15, 0, "console")
 	h.appendOutput(strings.Repeat("a", 100) + "\n" + strings.Repeat("b", 100))
 	h.e.do(func() {
-		out := h.e.float.con.out.state
+		out := h.floatInLoop().con.out.state
 		if c := out.Cursor(); c != (buffer.Position{Line: 2}) {
 			t.Errorf("カーソル = %+v", c)
 		}

@@ -157,7 +157,7 @@ func TestACPPromptFromCommandLine(t *testing.T) {
 		}
 	}
 	h.keys("<Esc><Esc>")
-	h.eventually("ポップアップが閉じること", func() bool { return h.e.float == nil })
+	h.eventually("ポップアップが閉じること", func() bool { return h.floatInLoop() == nil })
 	h.keys(":acp.cancel now<CR>")
 	h.eventually("引数の誤りの知らせ", func() bool { return h.e.message.Text == "acp.cancel: 引数を取らない" })
 }
@@ -213,7 +213,7 @@ func TestACPAskFromVisual(t *testing.T) {
 
 	// ビジュアルモードが残ったコードの側で選び直しても送れる。$ で行末まで選んだときも、呼んだときのカーソルと食い違わない。
 	h.keys("<Esc><Esc>")
-	h.eventually("ポップアップが閉じること", func() bool { return h.e.float == nil })
+	h.eventually("ポップアップが閉じること", func() bool { return h.floatInLoop() == nil })
 	h.keys("<Esc>Gv$<Space>k")
 	h.eventually("選び直した後の入力の行", func() bool { return asked() == "質問: "+question })
 	h.keys("<CR>")

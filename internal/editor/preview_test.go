@@ -332,8 +332,8 @@ func TestPreviewDelayAndClose(t *testing.T) {
 	stopped = ft.stopped[3]
 	ft.mu.Unlock()
 	h.e.do(func() {
-		if h.e.float != nil || slices.Contains(h.e.bufs, bs) || !stopped {
-			t.Errorf("after closing: float %v, preview buffer open %v, timer stopped %v", h.e.float != nil, slices.Contains(h.e.bufs, bs), stopped)
+		if h.floatInLoop() != nil || slices.Contains(h.e.bufs, bs) || !stopped {
+			t.Errorf("after closing: float %v, preview buffer open %v, timer stopped %v", h.floatInLoop() != nil, slices.Contains(h.e.bufs, bs), stopped)
 		}
 	})
 	ft.fire(3)
@@ -376,8 +376,8 @@ func TestPreviewFocus(t *testing.T) {
 	h.keys("<Esc>")
 	h.settle()
 	h.e.do(func() {
-		if h.e.float != f || h.cur() != f.bs || f.preview.focus {
-			t.Errorf("<Esc> in the preview: float %v, cur is list %v", h.e.float == f, h.cur() == f.bs)
+		if h.floatInLoop() != f || h.cur() != f.bs || f.preview.focus {
+			t.Errorf("<Esc> in the preview: float %v, cur is list %v", h.floatInLoop() == f, h.cur() == f.bs)
 		}
 	})
 	h.keys("<C-w>w")
@@ -410,8 +410,8 @@ func TestPreviewFocus(t *testing.T) {
 	h.keys(":q<CR>")
 	h.settle()
 	h.e.do(func() {
-		if h.e.float != nil || h.cur() != bufB {
-			t.Errorf(":q in the preview: float %v, cur is the tab %v", h.e.float != nil, h.cur() == bufB)
+		if h.floatInLoop() != nil || h.cur() != bufB {
+			t.Errorf(":q in the preview: float %v, cur is the tab %v", h.floatInLoop() != nil, h.cur() == bufB)
 		}
 	})
 }
@@ -526,14 +526,14 @@ func TestPreviewScroll(t *testing.T) {
 	h.keys("<S-Down><A-S-Down>")
 	h.settle()
 	h.e.do(func() {
-		if h.e.float != k || k.bs.state.Cursor().Line != 0 || h.e.message.Text != "" {
+		if h.floatInLoop() != k || k.bs.state.Cursor().Line != 0 || h.e.message.Text != "" {
 			t.Errorf("scroll without a preview: cursor %+v, message %q", k.bs.state.Cursor(), h.e.message.Text)
 		}
 	})
 	h.keys("<Esc><S-Down><S-Up>")
 	h.settle()
 	h.e.do(func() {
-		if h.e.float != nil || h.cur() != tab || tab.state.Cursor().Line != 4 || h.e.message.Text != "" {
+		if h.floatInLoop() != nil || h.cur() != tab || tab.state.Cursor().Line != 4 || h.e.message.Text != "" {
 			t.Errorf("<S-Down> in a tab: cursor %+v, message %q", tab.state.Cursor(), h.e.message.Text)
 		}
 	})
@@ -835,10 +835,10 @@ func TestStandardPreviews(t *testing.T) {
 		term.w, term.h = w, 24
 		h := startTerm(t, term, Config{WorkDir: dir, Extensions: specs, Options: noIcons}, "c.txt")
 		return h, func() *previewState {
-			if h.e.float == nil {
+			if h.floatInLoop() == nil {
 				return nil
 			}
-			return &h.e.float.preview
+			return &h.floatInLoop().preview
 		}
 	}
 
@@ -908,13 +908,13 @@ func TestStandardPreviews(t *testing.T) {
 	h90.eventually("ファイルの一覧", func() bool { return finderText(h90.e) != "" })
 	h90.settle()
 	h90.e.do(func() {
-		if p := pv90(); p == nil || p.loading || p.key != "" || h90.e.previewShown(h90.e.float) {
+		if p := pv90(); p == nil || p.loading || p.key != "" || h90.e.previewShown(h90.floatInLoop()) {
 			t.Errorf("a preview on the 90-column screen: %+v", p)
 		}
 	})
 	h90.keys("<Esc>")
 	h90.keys("<Space>e")
-	h90.eventually("ファイラ", func() bool { f := h90.e.float; return f != nil && f.kind == floatTree && f.hasPreview })
+	h90.eventually("ファイラ", func() bool { f := h90.floatInLoop(); return f != nil && f.kind == floatTree && f.hasPreview })
 	h90.settle()
 	h90.e.do(func() {
 		if p := pv90(); p.loading || p.key != "" {
@@ -943,10 +943,10 @@ func TestStandardPreviewScroll(t *testing.T) {
 	}
 	// topOf は、ポップアップのプレビューの最初の行を返す。eventually の中（イベントループの goroutine）で呼ぶ。
 	topOf := func(h *harness) int {
-		if h.e.float == nil {
+		if h.floatInLoop() == nil {
 			return -1
 		}
-		top, _, _ := previewTop(h.e, h.e.float)
+		top, _, _ := previewTop(h.e, h.floatInLoop())
 		return top
 	}
 	h := startW(200)
@@ -954,7 +954,7 @@ func TestStandardPreviewScroll(t *testing.T) {
 	h.eventually("ファイルのファインダー", func() bool { _, _, _, ok := finderOf(h.e); return ok })
 	h.keys("a.go")
 	h.eventually("ファイルのプレビュー", func() bool {
-		f := h.e.float
+		f := h.floatInLoop()
 		if f == nil || f.preview.bs == nil || f.preview.key != "p:"+filepath.Join(dir, "a.go")+"#-" {
 			return false
 		}
@@ -970,7 +970,7 @@ func TestStandardPreviewScroll(t *testing.T) {
 	h.keys("<S-Up><S-Up><S-Up>")
 	h.eventually("上の端", func() bool { return topOf(h) == 0 })
 	h.e.do(func() {
-		f := h.e.float
+		f := h.floatInLoop()
 		if f == nil || h.cur() != f.bs || f.bs.state.Mode() != command.ModeInsert || f.bs.buf.Line(0) != "a.go" {
 			t.Errorf("finder after scrolling: mode or input changed")
 		}
@@ -979,10 +979,10 @@ func TestStandardPreviewScroll(t *testing.T) {
 	h.settle()
 
 	h.keys("<Space>e")
-	h.eventually("ファイラ", func() bool { f := h.e.float; return f != nil && f.kind == floatTree })
+	h.eventually("ファイラ", func() bool { f := h.floatInLoop(); return f != nil && f.kind == floatTree })
 	h.keys("/a.go<CR>")
 	h.eventually("ファイラのプレビュー", func() bool {
-		f := h.e.float
+		f := h.floatInLoop()
 		if f == nil || f.preview.bs == nil || f.preview.key != "p:"+filepath.Join(dir, "a.go")+"#-" {
 			return false
 		}
@@ -994,7 +994,7 @@ func TestStandardPreviewScroll(t *testing.T) {
 	h.keys("<C-f>")
 	h.eventually("ファイラの keymap の <C-f>", func() bool { return topOf(h) > first })
 	h.e.do(func() {
-		f := h.e.float
+		f := h.floatInLoop()
 		if f == nil || h.cur() != f.bs || !strings.Contains(f.bs.buf.Line(f.bs.state.Cursor().Line), "a.go") {
 			t.Errorf("filer after scrolling: focus or cursor moved")
 		}
@@ -1009,7 +1009,7 @@ func TestStandardPreviewScroll(t *testing.T) {
 	h90.keys("a.go<S-Down><A-S-Down>")
 	h90.settle()
 	h90.e.do(func() {
-		f := h90.e.float
+		f := h90.floatInLoop()
 		if f == nil || f.bs.buf.Line(0) != "a.go" || f.list.state.Cursor().Line != 0 || h90.e.message.Text != "" {
 			t.Errorf("scroll on the 90-column screen changed the finder")
 		}

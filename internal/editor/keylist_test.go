@@ -136,7 +136,7 @@ func TestKeyListGroupSelect(t *testing.T) {
 	h := start(t, keyListConfig(t), "a.txt")
 	open := func() (open bool) {
 		h.settle()
-		h.e.do(func() { open = h.e.float != nil })
+		h.e.do(func() { open = h.floatInLoop() != nil })
 		return open
 	}
 	h.keys(":keys<CR>")
@@ -293,7 +293,7 @@ func TestKeyListGroupOverridden(t *testing.T) {
 		var line, col int
 		h.e.do(func() {
 			c := h.cur().state.Cursor()
-			open, line, col = h.e.float != nil, c.Line, c.Byte
+			open, line, col = h.floatInLoop() != nil, c.Line, c.Byte
 		})
 		if open || line != tt.line || col != tt.byte {
 			t.Errorf("%q の行の <CR>: 開いている = %v、カーソル %d 行 %d バイト, want %d 行 %d バイト（メッセージ %q）", tt.search, open, line, col, tt.line, tt.byte, h.message())

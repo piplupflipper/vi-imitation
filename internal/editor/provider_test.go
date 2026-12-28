@@ -433,7 +433,7 @@ func TestDebugEvaluatePopup(t *testing.T) {
 	h.keys("v<Space>dh")
 	shown("v の <Space>dh", evaluateText)
 	h.keys("<C-w>w")
-	h.eventually("<C-w>w", func() bool { return h.e.float != nil && h.e.float.focused })
+	h.eventually("<C-w>w", func() bool { return h.floatInLoop() != nil && h.floatInLoop().focused })
 	h.keys("<Esc>")
 	shown("<Esc> の後", "")
 

@@ -338,7 +338,7 @@ func TestConsoleWrapHeldReturn(t *testing.T) {
 		t.Errorf("元の位置へ戻って抜けた後: %+v", w)
 	}
 	h.e.do(func() {
-		if m := h.e.float.con.out.state.Mode(); m != command.ModeNormal {
+		if m := h.floatInLoop().con.out.state.Mode(); m != command.ModeNormal {
 			t.Errorf("モード = %v", m)
 		}
 	})

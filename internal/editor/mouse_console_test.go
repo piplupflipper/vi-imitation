@@ -23,9 +23,9 @@ func startConsole(t *testing.T, width, height, margin int, kind string) *harness
 	term.w, term.h = width, height
 	h := startTerm(t, term, Config{Extensions: fakeSpecs(t), Symbols: ui.Symbols{ui.SymbolPopupBorder: "┌─┐│┘─└│"}})
 	h.keys(fmt.Sprintf(":option.set mouse.enabled true<CR>:option.set scroll.margin %d<CR>:fake.popup %s<CR>", margin, kind))
-	h.eventually("組", func() bool { return h.e.float != nil })
+	h.eventually("組", func() bool { return h.floatInLoop() != nil })
 	var view uint64
-	h.e.do(func() { view = h.e.float.id })
+	h.e.do(func() { view = h.floatInLoop().id })
 	h.waitPopupOpened(view)
 	return h
 }
@@ -34,7 +34,7 @@ func startConsole(t *testing.T, width, height, margin int, kind string) *harness
 func (h *harness) appendOutput(text string) {
 	h.t.Helper()
 	h.e.do(func() {
-		f := h.e.float
+		f := h.floatInLoop()
 		h.e.viewAppend(&exthost.ViewAppend{Extension: f.ext, Params: ext.ViewAppendParams{View: ext.ViewID(f.id), Child: f.child, Text: text}})
 	})
 	h.settle()
@@ -93,9 +93,9 @@ func (h *harness) conInput() consoleInfo {
 func (h *harness) outView() (v outView) {
 	h.settle()
 	h.e.do(func() {
-		st := h.e.float.con.out.state
+		st := h.floatInLoop().con.out.state
 		v = outView{
-			top: st.Viewport.Top(), rows: st.Viewport.Rows(), last: h.e.float.con.out.buf.LineCount() - 1,
+			top: st.Viewport.Top(), rows: st.Viewport.Rows(), last: h.floatInLoop().con.out.buf.LineCount() - 1,
 			cursor: st.Cursor(), mode: st.Mode(),
 		}
 	})

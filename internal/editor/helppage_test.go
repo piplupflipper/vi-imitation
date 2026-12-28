@@ -704,8 +704,8 @@ func TestHelpKeyWords(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || h.e.float.title != "ヘルプ: "+tt.title {
-				t.Errorf(":help %s: %v, title %q, want %q", tt.word, err, h.e.float.title, tt.title)
+			if err != nil || h.floatInLoop().title != "ヘルプ: "+tt.title {
+				t.Errorf(":help %s: %v, title %q, want %q", tt.word, err, h.floatInLoop().title, tt.title)
 			}
 		})
 	}
@@ -869,7 +869,7 @@ func TestHelpFallback(t *testing.T) {
 func (h *harness) helpAt() (title string, c buffer.Position, id uint64) {
 	h.settle()
 	h.e.do(func() {
-		if f := h.e.float; f != nil && f.help != nil {
+		if f := h.floatInLoop(); f != nil && f.help != nil {
 			title, c, id = strings.TrimPrefix(f.title, "ヘルプ: "), f.bs.state.Cursor(), f.id
 		}
 	})
@@ -1085,7 +1085,7 @@ func TestHelpResize(t *testing.T) {
 		h.keys("<C-o>")
 		h.settle()
 		h.e.do(func() {
-			f := h.e.float
+			f := h.floatInLoop()
 			c := f.bs.state.Cursor()
 			if k, ok := f.help.lines[c.Line].linkAt(c.Byte); !ok || f.help.lines[c.Line].text[k.start:k.end] != back.item {
 				t.Errorf("<C-o> after a resize: cursor %v on %+v, want %s", c, k, back.item)
@@ -1097,7 +1097,7 @@ func TestHelpResize(t *testing.T) {
 	for _, w := range []int{40, 100} {
 		resize(w)
 		h.e.do(func() {
-			f := h.e.float
+			f := h.floatInLoop()
 			c := f.bs.state.Cursor()
 			if k, ok := f.help.lines[c.Line].linkAt(c.Byte); !ok || k.ref.word != ":delete" {
 				t.Errorf("width %d: cursor %v on %+v", w, c, k)
@@ -1161,7 +1161,7 @@ func TestHelpNavigationKeymap(t *testing.T) {
 			}
 			want := buffer.Position{Line: tt.line, Byte: c.Byte}
 			if tt.link >= 0 {
-				h.e.do(func() { want.Byte = h.e.float.help.lines[tt.line].links[tt.link].start })
+				h.e.do(func() { want.Byte = h.floatInLoop().help.lines[tt.line].links[tt.link].start })
 			}
 			if c != want {
 				t.Errorf("%s の後のカーソル = %v, want %v", tt.keys, c, want)

@@ -27,7 +27,7 @@ type switcherInfo struct {
 // switcher は、読み込んでいる client の中央のポップアップの切り替えの部品の状態を返す。出していなければ ok が false である。
 func (h *harness) switcher() (si switcherInfo, ok bool) {
 	h.e.do(func() {
-		f := h.e.float
+		f := h.floatInLoop()
 		if f == nil || f.sw == nil {
 			return
 		}
@@ -56,9 +56,9 @@ func childText(f *floatState, id string) string {
 func openSwitcher(t *testing.T, h *harness, kind string) uint64 {
 	t.Helper()
 	h.keys(":fake.popup " + kind + "<CR>")
-	h.eventually("切り替えの部品", func() bool { return h.e.float != nil && h.e.float.sw != nil })
+	h.eventually("切り替えの部品", func() bool { return h.floatInLoop() != nil && h.floatInLoop().sw != nil })
 	var view uint64
-	h.e.do(func() { view = h.e.float.id })
+	h.e.do(func() { view = h.floatInLoop().id })
 	h.waitPopupOpened(view)
 	return view
 }
@@ -125,13 +125,13 @@ func TestSwitcherKeys(t *testing.T) {
 		t.Fatalf("インサートモードの ]v: %+v", si)
 	}
 	// インサートモードのまま見出しの行を押して離れると、入力を終えてノーマルモードにする。
-	h.e.do(func() { h.e.selectChild(h.e.float, 0, true) })
+	h.e.do(func() { h.e.selectChild(h.floatInLoop(), 0, true) })
 	sel("", "tree")
 	sel("2]v", "out")
 	sel("]v", "repl")
 	// 切り替え直すと、入力の行の中身を保ち、ノーマルモードで戻る。
 	var input string
-	h.e.do(func() { input = h.e.float.bs.buf.Text() })
+	h.e.do(func() { input = h.floatInLoop().bs.buf.Text() })
 	if si, _ := h.switcher(); !si.curIsBs || si.mode != command.ModeNormal || input != "]v" {
 		t.Fatalf("組の子へ戻ったとき: %+v input=%q", si, input)
 	}
@@ -239,7 +239,7 @@ func TestSwitcherHiddenUpdates(t *testing.T) {
 	h.keys("Ri")
 	h.keys("say hello<CR>")
 	h.waitSeen("kind=1 item=say hello key= child=repl")
-	h.eventually("見えていない子への書き足し", func() bool { return childText(h.e.float, "out") == "start\nhello" })
+	h.eventually("見えていない子への書き足し", func() bool { return childText(h.floatInLoop(), "out") == "start\nhello" })
 	h.keys("<Esc>[v")
 	h.settle()
 	si, _ := h.switcher()
@@ -254,7 +254,7 @@ func TestSwitcherHiddenUpdates(t *testing.T) {
 	h.keys("L")
 	h.keys("G<CR>")
 	h.waitSeen("kind=1 item=update key= child=list")
-	h.eventually("見えていない子の置き換え", func() bool { return childText(h.e.float, "out") == "replaced" })
+	h.eventually("見えていない子の置き換え", func() bool { return childText(h.floatInLoop(), "out") == "replaced" })
 	if si, _ := h.switcher(); si.text != "updated" {
 		t.Errorf("見えている子の置き換え: %+v", si)
 	}
@@ -268,21 +268,21 @@ func TestSwitcherHiddenUpdates(t *testing.T) {
 		h.e.viewAppend(&exthost.ViewAppend{Extension: "fake", Params: ext.ViewAppendParams{View: ext.ViewID(view), Text: "x"}})
 	})
 	var outText, listText string
-	h.e.do(func() { outText, listText = childText(h.e.float, "out"), childText(h.e.float, "list") })
+	h.e.do(func() { outText, listText = childText(h.floatInLoop(), "out"), childText(h.floatInLoop(), "list") })
 	if outText != "replaced" || listText != "updated" {
 		t.Errorf("捨てるべき更新を当てた: out=%q list=%q", outText, listText)
 	}
 
 	// 部品の全体を置き換える（木の子を捨て、out を先頭へ並べ直し、out を選ぶ）。一覧の子は状態を保つ。
 	var treeBufs []*bufferState
-	h.e.do(func() { treeBufs = h.e.float.sw.children[0].content.buffers() })
+	h.e.do(func() { treeBufs = h.floatInLoop().sw.children[0].content.buffers() })
 	h.keys("zs")
 	h.eventually("部品の全体の置き換え", func() bool {
-		f := h.e.float
+		f := h.floatInLoop()
 		return f != nil && f.sw != nil && len(f.sw.children) == 3 && f.sw.cur().id == "out"
 	})
 	h.e.do(func() {
-		f := h.e.float
+		f := h.floatInLoop()
 		if got := []string{f.sw.children[0].id, f.sw.children[1].id, f.sw.children[2].id}; !slices.Equal(got, []string{"out", "list", "repl"}) {
 			t.Errorf("子の並び = %q", got)
 		}
@@ -325,7 +325,7 @@ func TestSwitcherOneChildAndClose(t *testing.T) {
 	openSwitcher(t, h, "switcher")
 	var bufs []*bufferState
 	h.e.do(func() {
-		for _, ct := range h.e.float.contents() {
+		for _, ct := range h.floatInLoop().contents() {
 			bufs = append(bufs, ct.buffers()...)
 		}
 	})
@@ -384,7 +384,7 @@ func TestSwitcherFloodHidden(t *testing.T) {
 		t.Fatalf("書き足しの間の操作: %+v", si)
 	}
 	h.waitSeen("flooded")
-	h.eventually("書き足しの最後の行", func() bool { return strings.HasSuffix(childText(h.e.float, "out"), "line 2999") })
+	h.eventually("書き足しの最後の行", func() bool { return strings.HasSuffix(childText(h.floatInLoop(), "out"), "line 2999") })
 	h.keys("[v[v")
 	h.settle()
 	si, _ := h.switcher()
@@ -392,7 +392,7 @@ func TestSwitcherFloodHidden(t *testing.T) {
 		t.Fatalf("out へ: %+v", si)
 	}
 	var last int
-	h.e.do(func() { last = h.e.float.bs.buf.LineCount() - 1 })
+	h.e.do(func() { last = h.floatInLoop().bs.buf.LineCount() - 1 })
 	if si.line != last {
 		t.Errorf("末尾に追従していない: line=%d last=%d", si.line, last)
 	}
@@ -513,7 +513,7 @@ func TestSwitcherSelectOnly(t *testing.T) {
 	view := openSwitcher(t, h, "switcher")
 	h.keys("Ri")
 	h.keys("say hi<CR>half<Esc>")
-	h.eventually("見えていない子への書き足し", func() bool { return childText(h.e.float, "out") == "start\nhi" })
+	h.eventually("見えていない子への書き足し", func() bool { return childText(h.floatInLoop(), "out") == "start\nhi" })
 	sel := func(child string) {
 		h.e.do(func() {
 			h.e.viewUpdate(&exthost.ViewUpdate{Extension: "fake", Params: ext.ViewUpdateParams{
@@ -528,7 +528,9 @@ func TestSwitcherSelectOnly(t *testing.T) {
 		t.Fatalf("選ぶ子だけを替えた後: %+v", si)
 	}
 	var input string
-	h.e.do(func() { input = childText(h.e.float, "repl") + "|" + h.e.float.sw.children[3].content.bs.buf.Text() })
+	h.e.do(func() {
+		input = childText(h.floatInLoop(), "repl") + "|" + h.floatInLoop().sw.children[3].content.bs.buf.Text()
+	})
 	if input != "repl|half" {
 		t.Errorf("組の子の中身 = %q", input)
 	}
@@ -543,7 +545,7 @@ func TestSwitcherSelectOnly(t *testing.T) {
 		h.e.viewUpdate(&exthost.ViewUpdate{Extension: "fake", Params: ext.ViewUpdateParams{View: ext.ViewID(view), Component: c}})
 	})
 	var name string
-	h.e.do(func() { name = bufferTitle(h.e.float.bs) })
+	h.e.do(func() { name = bufferTitle(h.floatInLoop().bs) })
 	if name != "出力" {
 		t.Errorf("名前を替えた子のバッファの名前 = %q", name)
 	}

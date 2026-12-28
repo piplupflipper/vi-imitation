@@ -48,7 +48,7 @@ func TestFinderPopup(t *testing.T) {
 	h.keys(":fake.popup finder<CR>")
 	h.eventually("ファインダー", func() bool { _, _, _, ok := finderOf(h.e); return ok })
 	var view uint64
-	h.e.do(func() { view = h.e.float.id })
+	h.e.do(func() { view = h.floatInLoop().id })
 	h.waitPopupOpened(view)
 	fi, _ := h.float()
 	if fi.text != "f:" || !fi.focused || !fi.center || fi.kind != floatFinder {
@@ -74,14 +74,14 @@ func TestFinderPopup(t *testing.T) {
 		t.Errorf("finder title = %q", title)
 	}
 	var decorated bool
-	h.e.do(func() { _, decorated = h.e.float.list.decorations[popupDecorationOwner] })
+	h.e.do(func() { _, decorated = h.floatInLoop().list.decorations[popupDecorationOwner] })
 	if !decorated {
 		t.Errorf("finder: match highlights are not set")
 	}
 
 	// 古い番号の一覧は捨てる（基本設計 6.9）。
 	h.e.do(func() {
-		f := h.e.float
+		f := h.floatInLoop()
 		h.e.viewUpdate(&exthost.ViewUpdate{Extension: "fake", Params: ext.ViewUpdateParams{
 			View: ext.ViewID(f.id), Seq: f.inputSeq - 1,
 			Component: ext.ViewComponent{Kind: ext.ViewFinder, Items: []ext.ViewItem{{ID: "old", Label: "stale"}}},
@@ -138,14 +138,18 @@ func TestStandardFinder(t *testing.T) {
 	// ファイル、検索の結果、タブの項目には、既定の表のファイルの種類のアイコン（FR-152）が付く。キーとコマンドには付かない。
 	txt, gop, md := iconOf(t, "file"), iconOf(t, "fileTypes.go"), iconOf(t, "fileTypes.markdown")
 	h.keys("<Space>ff")
-	h.eventually("ファイルの一覧", func() bool { return finderText(h.e) != "" && !strings.Contains(h.e.float.title, "読み込み中") })
+	h.eventually("ファイルの一覧", func() bool {
+		return finderText(h.e) != "" && !strings.Contains(h.floatInLoop().title, "読み込み中")
+	})
 	if text, _, title := h.finderList(); text != txt+"a.txt\n"+gop+"sub/beta.go\n"+md+"sub/gamma.md" || !strings.Contains(title, "3/3") {
 		t.Errorf("files: %q %q", text, title)
 	}
 	h.keys("sbgo")
 	h.eventually("絞ったファイル", func() bool { return finderText(h.e) == gop+"sub/beta.go" })
 	h.keys("<CR>")
-	h.eventually("開いたファイル", func() bool { return h.e.float == nil && h.e.bufferName(h.cur()) == filepath.Join("sub", "beta.go") })
+	h.eventually("開いたファイル", func() bool {
+		return h.floatInLoop() == nil && h.e.bufferName(h.cur()) == filepath.Join("sub", "beta.go")
+	})
 
 	if _, err := exec.LookPath("rg"); err == nil {
 		h.keys("<Space>fg")
@@ -154,20 +158,23 @@ func TestStandardFinder(t *testing.T) {
 		h.eventually("検索の結果", func() bool { return finderText(h.e) == gop+"sub/beta.go:3:6: func Needle() {}" })
 		h.keys("<CR>")
 		h.eventually("一致の位置", func() bool {
-			return h.e.float == nil && h.e.bufferName(h.cur()) == filepath.Join("sub", "beta.go") && h.cur().state.Cursor() == buffer.Position{Line: 2, Byte: 5}
+			return h.floatInLoop() == nil && h.e.bufferName(h.cur()) == filepath.Join("sub", "beta.go") && h.cur().state.Cursor() == buffer.Position{Line: 2, Byte: 5}
 		})
 	}
 
 	h.keys("<Space>fb")
 	h.eventually("タブの一覧", func() bool { return finderText(h.e) == txt+"a.txt\n"+gop+"sub/beta.go" })
 	h.keys("a.t<CR>")
-	h.eventually("移ったタブ", func() bool { return h.e.float == nil && h.e.bufferName(h.cur()) == "a.txt" })
+	h.eventually("移ったタブ", func() bool { return h.floatInLoop() == nil && h.e.bufferName(h.cur()) == "a.txt" })
 
 	// finder.resume は、最後のファインダーを最後の入力で開き直す。
 	h.keys("<Space>fp")
-	h.eventually("開き直したファインダー", func() bool { fi := h.e.float; return fi != nil && fi.kind == floatFinder && fi.bs.buf.Line(0) == "a.t" })
+	h.eventually("開き直したファインダー", func() bool {
+		fi := h.floatInLoop()
+		return fi != nil && fi.kind == floatFinder && fi.bs.buf.Line(0) == "a.t"
+	})
 	h.keys("<Esc>")
-	h.eventually("閉じたファインダー", func() bool { return h.e.float == nil })
+	h.eventually("閉じたファインダー", func() bool { return h.floatInLoop() == nil })
 
 	// キーとコマンドの候補は、選ぶと本体が打ったのと同じく実行する（editor/execute。PR #249 のレビューの必須 1）。
 	h.keys("<Space>fk")
@@ -177,14 +184,14 @@ func TestStandardFinder(t *testing.T) {
 	h.keys("<CR>")
 	h.eventually("実行した Y", func() bool {
 		r, ok := h.cur().state.Registers().Head()
-		return h.e.float == nil && ok && r.Text == "alpha" && !r.Linewise
+		return h.floatInLoop() == nil && ok && r.Text == "alpha" && !r.Linewise
 	})
 	h.keys("<Space>fc")
 	h.eventually("コマンドの一覧", func() bool { _, _, _, ok := finderOf(h.e); return ok })
 	h.keys("readonly")
 	h.eventually("絞ったコマンド", func() bool { return strings.HasPrefix(finderText(h.e), ":readonly") })
 	h.keys("<CR>")
-	h.eventually("実行した :readonly", func() bool { return h.e.float == nil && h.cur().buf.ReadOnly() })
+	h.eventually("実行した :readonly", func() bool { return h.floatInLoop() == nil && h.cur().buf.ReadOnly() })
 	h.keys(":readonly<CR>")
 }
 
@@ -202,7 +209,7 @@ func TestStandardFinderHelp(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "alpha\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: []exthost.Spec{spec, third}}, "a.txt")
 	h.keys("<Space>fh")
-	h.eventually("ヘルプの語の一覧", func() bool { f := h.e.float; return f != nil && strings.HasPrefix(f.title, "ヘルプ") })
+	h.eventually("ヘルプの語の一覧", func() bool { f := h.floatInLoop(); return f != nil && strings.HasPrefix(f.title, "ヘルプ") })
 	// ファインダーが送るのは上位 300 件なので、語の一覧は本体の一覧（editor/list の help）で確かめる。
 	var words []ext.ListHelpWord
 	h.e.do(func() { words = h.e.listHelpWords() })
@@ -252,7 +259,7 @@ func TestStandardFinderHelp(t *testing.T) {
 	h.keys("peek3p.list")
 	h.eventually("絞った第三者のコマンド", func() bool { return strings.HasPrefix(finderText(h.e), ":peek3p.list ") })
 	h.keys("<CR>")
-	h.eventually(":help :peek3p.list", func() bool { f := h.e.float; return f != nil && f.title == "ヘルプ: :peek3p.list" })
+	h.eventually(":help :peek3p.list", func() bool { f := h.floatInLoop(); return f != nil && f.title == "ヘルプ: :peek3p.list" })
 	if text := h.text(); !strings.Contains(text, "\n3p list\n") || !strings.Contains(text, "拡張機能 peek3p") {
 		t.Errorf(":help :peek3p.list:\n%s", text)
 	}
@@ -260,11 +267,11 @@ func TestStandardFinderHelp(t *testing.T) {
 		t.Errorf(":help peek3p.list = %q, %q", kind, desc)
 	}
 	h.keys("<Esc><Space>fh")
-	h.eventually("ヘルプの語の一覧", func() bool { f := h.e.float; return f != nil && f.kind == floatFinder })
+	h.eventually("ヘルプの語の一覧", func() bool { f := h.floatInLoop(); return f != nil && f.kind == floatFinder })
 	h.keys("tabmove")
 	h.eventually("絞ったヘルプの語", func() bool { return strings.HasPrefix(finderText(h.e), ":tabmove ") })
 	h.keys("<CR>")
-	h.eventually(":help :tabmove", func() bool { f := h.e.float; return f != nil && f.title == "ヘルプ: :tabmove" })
+	h.eventually(":help :tabmove", func() bool { f := h.floatInLoop(); return f != nil && f.title == "ヘルプ: :tabmove" })
 	if line := h.cursorLine(); !strings.HasPrefix(line, ":tabmove ") {
 		t.Errorf(":help :tabmove の行 = %q", line)
 	}
@@ -281,12 +288,12 @@ func TestFinderMacro(t *testing.T) {
 	h.keys("qb<Space>ff")
 	h.eventually("記録中のファインダー", func() bool { _, _, _, ok := finderOf(h.e); return ok })
 	h.keys("xx<Esc>q")
-	h.eventually("閉じたファインダー", func() bool { return h.e.float == nil })
+	h.eventually("閉じたファインダー", func() bool { return h.floatInLoop() == nil })
 	var before uint64
 	h.e.do(func() { before = h.e.floatSeq })
 	h.keys("0@b")
 	h.settle()
-	h.eventually("再生の後", func() bool { return h.e.float == nil && h.e.floatSeq == before+1 })
+	h.eventually("再生の後", func() bool { return h.floatInLoop() == nil && h.e.floatSeq == before+1 })
 	var text string
 	var modified bool
 	h.e.do(func() { text, modified = h.cur().buf.Text(), h.cur().buf.Modified() })
@@ -298,11 +305,11 @@ func TestFinderMacro(t *testing.T) {
 	h.keys("qc<Space>ff")
 	h.eventually("記録中のファインダー", func() bool { return finderText(h.e) == "a.txt\nb.txt" })
 	h.keys("b.t<CR>")
-	h.eventually("開いた b.txt", func() bool { return h.e.float == nil && h.e.bufferName(h.cur()) == "b.txt" })
+	h.eventually("開いた b.txt", func() bool { return h.floatInLoop() == nil && h.e.bufferName(h.cur()) == "b.txt" })
 	h.keys("q:b a.txt<CR>")
 	h.eventually("a.txt", func() bool { return h.e.bufferName(h.cur()) == "a.txt" })
 	h.keys("@c")
-	h.eventually("再生で開いた b.txt", func() bool { return h.e.float == nil && h.e.bufferName(h.cur()) == "b.txt" })
+	h.eventually("再生で開いた b.txt", func() bool { return h.floatInLoop() == nil && h.e.bufferName(h.cur()) == "b.txt" })
 	h.e.do(func() { text = h.e.findPath(filepath.Join(dir, "a.txt")).buf.Text() })
 	if text != "alpha" {
 		t.Errorf("a.txt after @c: %q", text)
@@ -323,7 +330,7 @@ func TestFinderMacroKeysAfterSelect(t *testing.T) {
 	h.keys("beta")
 	h.eventually("絞った一覧", func() bool { return finderText(h.e) == "5: beta line" })
 	h.keys("<CR>")
-	h.eventually("選んだ行", func() bool { return h.e.float == nil && h.cur().state.Cursor().Line == 4 })
+	h.eventually("選んだ行", func() bool { return h.floatInLoop() == nil && h.cur().state.Cursor().Line == 4 })
 	h.keys("jq")
 	h.settle()
 	if got := h.cursor().Line; got != 5 {
@@ -337,7 +344,7 @@ func TestFinderMacroKeysAfterSelect(t *testing.T) {
 	}
 	replayed := func(what string) {
 		t.Helper()
-		h.eventually(what, func() bool { return h.e.float == nil && !h.e.replayPending() })
+		h.eventually(what, func() bool { return h.floatInLoop() == nil && !h.e.replayPending() })
 		h.settle()
 	}
 	h.keys("gg@a")
@@ -381,7 +388,7 @@ func TestFinderMacroExecuteThenKeys(t *testing.T) {
 	}
 	replayed := func(what string) {
 		h.t.Helper()
-		h.eventually(what, func() bool { return h.e.float == nil && !h.e.replayPending() })
+		h.eventually(what, func() bool { return h.floatInLoop() == nil && !h.e.replayPending() })
 		h.settle()
 	}
 	record := func(name, open, query string) {
@@ -390,11 +397,11 @@ func TestFinderMacroExecuteThenKeys(t *testing.T) {
 		h.keys("q" + name + open)
 		h.eventually("記録中のファインダー", func() bool { return finderText(h.e) != "" })
 		h.keys(query)
-		h.eventually("絞った一覧", func() bool { f := h.e.float; return f != nil && f.listSeq >= f.inputSeq && len(f.rows) > 0 })
+		h.eventually("絞った一覧", func() bool { f := h.floatInLoop(); return f != nil && f.listSeq >= f.inputSeq && len(f.rows) > 0 })
 		h.keys("<CR>")
 		// 選んだものの実行（editor/execute）は、ファインダーが閉じた後に届く。実行の結果（元のバッファの変化）を待ってから続くキーを打つ。
 		// 閉じたことだけを待つと、-race の下では実行より先に j が進み、記録が食い違った（PR #694 の再レビューの推奨 5）。
-		h.eventually("選んだものの実行", func() bool { return h.e.float == nil && h.cur().buf.Text() != lines })
+		h.eventually("選んだものの実行", func() bool { return h.floatInLoop() == nil && h.cur().buf.Text() != lines })
 		h.keys("jq")
 		h.settle()
 	}
@@ -493,7 +500,7 @@ func TestFinderMacroSelectedInReplay(t *testing.T) {
 			t.Helper()
 			h.eventually("記録中のファインダー", func() bool { return finderText(h.e) != "" })
 			h.keys(query)
-			h.eventually("絞った一覧", func() bool { f := h.e.float; return f != nil && f.listSeq >= f.inputSeq && len(f.rows) > 0 })
+			h.eventually("絞った一覧", func() bool { f := h.floatInLoop(); return f != nil && f.listSeq >= f.inputSeq && len(f.rows) > 0 })
 			h.keys("<CR>")
 			h.eventually("選んだものの実行", done)
 		}
@@ -504,8 +511,8 @@ func TestFinderMacroSelectedInReplay(t *testing.T) {
 	t.Run("ファインダーを開くコマンド", func(t *testing.T) {
 		h, replayed, now, choose := setup(t)
 		h.keys("qa<Space>fc")
-		choose("finder.lines", func() bool { f := h.e.float; return f != nil && strings.Contains(f.title, "行") })
-		choose("x", func() bool { return h.e.float == nil && h.cur().state.Cursor().Line == 5 })
+		choose("finder.lines", func() bool { f := h.floatInLoop(); return f != nil && strings.Contains(f.title, "行") })
+		choose("x", func() bool { return h.floatInLoop() == nil && h.cur().state.Cursor().Line == 5 })
 		h.keys("ddq")
 		h.settle()
 		rec := now()
@@ -523,7 +530,7 @@ func TestFinderMacroSelectedInReplay(t *testing.T) {
 	t.Run("外部のコマンド", func(t *testing.T) {
 		h, replayed, now, choose := setup(t)
 		h.keys("ggqd<Space>fk")
-		choose("F6", func() bool { return h.e.float == nil && h.cur().buf.Text() != lines })
+		choose("F6", func() bool { return h.floatInLoop() == nil && h.cur().buf.Text() != lines })
 		h.keys("jq")
 		h.settle()
 		rec := now()
@@ -590,11 +597,11 @@ func TestFinderMacroEmptyList(t *testing.T) {
 	h.keys("qa<Space>fl")
 	h.eventually("記録中のファインダー", func() bool { return finderText(h.e) != "" })
 	h.keys("zzz")
-	h.eventually("空の一覧", func() bool { f := h.e.float; return f != nil && f.listSeq >= f.inputSeq && len(f.rows) == 0 })
+	h.eventually("空の一覧", func() bool { f := h.floatInLoop(); return f != nil && f.listSeq >= f.inputSeq && len(f.rows) == 0 })
 	h.keys("<CR>")
 	h.settle()
 	var open bool
-	h.e.do(func() { open = h.e.float != nil })
+	h.e.do(func() { open = h.floatInLoop() != nil })
 	if !open {
 		t.Fatal("記録のときに、空の一覧の <CR> でファインダーが閉じた")
 	}
@@ -606,7 +613,7 @@ func TestFinderMacroEmptyList(t *testing.T) {
 	h.keys("gg")
 	t0 := time.Now()
 	h.keys("@a")
-	h.eventually("再生の後", func() bool { return h.e.float == nil && !h.e.replayPending() })
+	h.eventually("再生の後", func() bool { return h.floatInLoop() == nil && !h.e.replayPending() })
 	h.settle()
 	if d := time.Since(t0); d > 10*time.Second {
 		t.Errorf("再生に %v かかった（期限まで待たないはず）", d)
@@ -627,18 +634,18 @@ func TestFinderRecursiveMacroStops(t *testing.T) {
 	h.keys("qa<Space>ff")
 	h.eventually("記録中のファインダー", func() bool { _, _, _, ok := finderOf(h.e); return ok })
 	h.keys("<Esc>@aq")
-	h.eventually("閉じたファインダー", func() bool { return h.e.float == nil })
+	h.eventually("閉じたファインダー", func() bool { return h.floatInLoop() == nil })
 	stopped := func(what string) uint64 {
 		t.Helper()
 		var seq uint64
 		deadline := time.Now().Add(60 * time.Second)
 		for {
 			var done bool
-			h.e.do(func() { done, seq = h.e.float == nil && !h.e.replayPending(), h.e.floatSeq })
+			h.e.do(func() { done, seq = h.floatInLoop() == nil && !h.e.replayPending(), h.e.floatSeq })
 			if done {
 				time.Sleep(300 * time.Millisecond)
 				var again uint64
-				h.e.do(func() { done, again = h.e.float == nil && !h.e.replayPending(), h.e.floatSeq })
+				h.e.do(func() { done, again = h.floatInLoop() == nil && !h.e.replayPending(), h.e.floatSeq })
 				if done && again == seq {
 					return seq
 				}
@@ -706,7 +713,7 @@ func TestEditorExecuteGuard(t *testing.T) {
 		t.Helper()
 		h.keys(":fake.exec " + x + "<CR>")
 		h.keys(":fake.popup list<CR>")
-		h.eventually("一覧", func() bool { return h.e.float != nil && h.e.float.ext == "fake" })
+		h.eventually("一覧", func() bool { return h.floatInLoop() != nil && h.floatInLoop().ext == "fake" })
 		h.keys(keys)
 	}
 	check := func(what, want string) {
@@ -745,7 +752,7 @@ func TestEditorExecuteGuard(t *testing.T) {
 		{`{"keys":"x","hold":true}`, "j", "alpha\nbeta"},
 	} {
 		selectWith(tt.x, "j<CR>")
-		h.eventually("選んで閉じた一覧", func() bool { return h.e.float == nil })
+		h.eventually("選んで閉じた一覧", func() bool { return h.floatInLoop() == nil })
 		h.keys(tt.after)
 		h.settle()
 		before := refusals()

@@ -27,10 +27,10 @@ func TestViewKeyTextCursorPopup(t *testing.T) {
 	h := start(t, Config{Extensions: fakeSpecs(t)})
 	h.keys(":fake.popup wtext<CR>")
 	h.eventually("テキストのポップアップ", func() bool {
-		return h.e.float != nil && h.e.float.ext == "fake" && h.e.float.kind == floatText && h.e.float.focused
+		return h.floatInLoop() != nil && h.floatInLoop().ext == "fake" && h.floatInLoop().kind == floatText && h.floatInLoop().focused
 	})
 	var view uint64
-	h.e.do(func() { view = h.e.float.id })
+	h.e.do(func() { view = h.floatInLoop().id })
 	h.waitPopupOpened(view)
 	for _, c := range textCursorCases {
 		h.keys(c.keys)
@@ -45,8 +45,8 @@ func TestViewKeyTextCursorPopup(t *testing.T) {
 
 	// 一覧の部品の view/key には cursor を入れない。
 	h.keys("<Esc>:fake.popup list<CR>")
-	h.eventually("一覧のポップアップ", func() bool { return h.e.float != nil && h.e.float.kind == floatList })
-	h.e.do(func() { view = h.e.float.id })
+	h.eventually("一覧のポップアップ", func() bool { return h.floatInLoop() != nil && h.floatInLoop().kind == floatList })
+	h.e.do(func() { view = h.floatInLoop().id })
 	h.waitPopupOpened(view)
 	h.keys("x")
 	h.waitMessage(fmt.Sprintf("view %d kind=3 item=one key=fake.pick", view))
@@ -73,10 +73,10 @@ func TestViewKeyTextCursorRedraw(t *testing.T) {
 	}
 	h.keys(":fake.popup wtext<CR>")
 	h.eventually("テキストのポップアップ", func() bool {
-		return h.e.float != nil && h.e.float.ext == "fake" && h.e.float.kind == floatText && h.e.float.focused
+		return h.floatInLoop() != nil && h.floatInLoop().ext == "fake" && h.floatInLoop().kind == floatText && h.floatInLoop().focused
 	})
 	var view uint64
-	h.e.do(func() { view = h.e.float.id })
+	h.e.do(func() { view = h.floatInLoop().id })
 	h.waitPopupOpened(view)
 
 	// zr で描き直しを頼んだが、拡張機能がまだ送っていない間の x は、前の中身（Seq 0）の位置で届く。
@@ -110,16 +110,16 @@ func TestViewKeyTextCursorMarkdown(t *testing.T) {
 		t.Helper()
 		var prev uint64
 		h.e.do(func() {
-			if h.e.float != nil {
-				prev = h.e.float.id
+			if h.floatInLoop() != nil {
+				prev = h.floatInLoop().id
 			}
 		})
 		h.keys(":fake.popup " + kind + "<CR>")
 		h.eventually(kind, func() bool {
-			return h.e.float != nil && h.e.float.id != prev && h.e.float.ext == "fake" && h.e.float.kind == floatText && h.e.float.focused
+			return h.floatInLoop() != nil && h.floatInLoop().id != prev && h.floatInLoop().ext == "fake" && h.floatInLoop().kind == floatText && h.floatInLoop().focused
 		})
 		var view uint64
-		h.e.do(func() { view = h.e.float.id })
+		h.e.do(func() { view = h.floatInLoop().id })
 		h.waitPopupOpened(view)
 		return view
 	}

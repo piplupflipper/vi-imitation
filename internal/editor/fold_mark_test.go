@@ -353,7 +353,7 @@ func TestFoldMarkOutsidePopup(t *testing.T) {
 	})
 	h.click(5, 3)
 	var focused bool
-	h.e.do(func() { focused = h.e.float != nil && h.e.float.focused })
+	h.e.do(func() { focused = h.floatInLoop() != nil && h.floatInLoop().focused })
 	if focused {
 		t.Fatalf("印を押した後もポップアップにフォーカスがある:\n%s", h.term.screen())
 	}
