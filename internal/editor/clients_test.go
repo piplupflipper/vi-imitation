@@ -285,8 +285,8 @@ func TestLostClientKeepsModifiedBuffers(t *testing.T) {
 	h.keys(":b b.txt<CR>")
 	h.settle()
 	h.e.do(func() {
-		if got := filepath.Base(h.e.cur.path); got != "b.txt" || h.e.cur.owner != h.e.clients[0] || h.e.cur.buf.Text() != "xB" {
-			t.Errorf(":b の後: cur = %s, text = %q", got, h.e.cur.buf.Text())
+		if got := filepath.Base(h.cur().path); got != "b.txt" || h.cur().owner != h.e.clients[0] || h.cur().buf.Text() != "xB" {
+			t.Errorf(":b の後: cur = %s, text = %q", got, h.cur().buf.Text())
 		}
 	})
 }

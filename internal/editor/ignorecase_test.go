@@ -76,7 +76,7 @@ func TestIgnoreCaseIncSearch(t *testing.T) {
 	h.eventually("/F", func() bool { return rows(incAttr) == "|^" && rows(srchAttr) == "|" })
 	h.keys("oo<CR>")
 	h.settle()
-	h.eventually("/Foo<CR>", func() bool { return rows(srchAttr) == "|^^^" && h.e.cur.state.Cursor().String() == "2:0" })
+	h.eventually("/Foo<CR>", func() bool { return rows(srchAttr) == "|^^^" && h.cur().state.Cursor().String() == "2:0" })
 }
 
 // * が決めたパターンの扱いは、別の client と、別のタブのバッファにも引き継ぐ。
@@ -93,8 +93,8 @@ func TestIgnoreCaseAcrossClients(t *testing.T) {
 	})
 	peer.keys("n")
 	h.settle()
-	h.eventually("別の client の n", func() bool { return h.e.cur.state.Cursor().String() == "1:0" })
+	h.eventually("別の client の n", func() bool { return h.cur().state.Cursor().String() == "1:0" })
 	peer.keys(":tab.new<CR>iline<CR>foo<CR>Foo<Esc>ggn")
 	h.settle()
-	h.eventually("別のタブの n", func() bool { return h.e.cur.state.Cursor().String() == "1:0" })
+	h.eventually("別のタブの n", func() bool { return h.cur().state.Cursor().String() == "1:0" })
 }

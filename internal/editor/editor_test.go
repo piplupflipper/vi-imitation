@@ -95,7 +95,7 @@ func TestUserKeymap(t *testing.T) {
 	}
 	h.keys("Ajkjx")
 	h.settle()
-	h.eventually("jk で抜ける", func() bool { return h.e.cur.state.Mode() == command.ModeNormal })
+	h.eventually("jk で抜ける", func() bool { return h.cur().state.Mode() == command.ModeNormal })
 	if got := h.text(); got != "two\nthee" {
 		t.Errorf("A の後の jk: text = %q", got)
 	}
@@ -106,7 +106,7 @@ func TestUserKeymap(t *testing.T) {
 	}
 	// l だけを打つと、時間切れで l（右へ 1 文字）に確定する。
 	h.keys("0l")
-	h.eventually("l の確定", func() bool { return h.e.cur.state.Cursor().Byte == 1 })
+	h.eventually("l の確定", func() bool { return h.cur().state.Cursor().Byte == 1 })
 	h.keys("<Space>w")
 	h.settle()
 	b, _ := os.ReadFile(filepath.Join(dir, "a.txt"))
@@ -133,7 +133,7 @@ func TestActivation(t *testing.T) {
 		t.Errorf("fake: state = %v", st)
 	}
 	h.keys(`\u`)
-	h.eventually("fake.upper", func() bool { return h.e.cur.buf.Text() == "X" })
+	h.eventually("fake.upper", func() bool { return h.cur().buf.Text() == "X" })
 	if st := h.state("fake"); st != exthost.StateRunning {
 		t.Errorf("fake: state = %v", st)
 	}
@@ -150,10 +150,10 @@ func TestDiffSync(t *testing.T) {
 	h.keys(`uofoo<Esc>jdd\d`)
 	h.settle()
 	h.eventually("差分の後の複製", func() bool {
-		return h.e.message.Text == fmt.Sprintf("v%d:%q", h.e.cur.buf.Version(), "abc\nfoo")
+		return h.e.message.Text == fmt.Sprintf("v%d:%q", h.cur().buf.Version(), "abc\nfoo")
 	})
 	// 再生の途中の x の後に、拡張機能のコマンドが現在の内容で答える。
-	h.e.do(func() { h.e.cur.state.Registers().Set('q', command.Register{Text: `xj\u`}) })
+	h.e.do(func() { h.cur().state.Registers().Set('q', command.Register{Text: `xj\u`}) })
 	h.keys("gg@q")
 	h.settle()
 	if got := h.text(); got != "bc\nFOO" {
@@ -169,7 +169,7 @@ func TestSyncTimeout(t *testing.T) {
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), SyncTimeout: durationPtr(100 * time.Millisecond)}, "a.txt")
 	// 起動の時間を期限に含めないように、先に起動しておく。
 	h.keys("dil")
-	h.eventually("dil", func() bool { return h.e.cur.buf.Text() == "\ndef" })
+	h.eventually("dil", func() bool { return h.cur().buf.Text() == "\ndef" })
 	h.keys("jdiz")
 	h.settle()
 	if msg := h.message(); !strings.Contains(msg, "timed out") {
@@ -236,7 +236,7 @@ func TestStartSyncTimeoutNotUsed(t *testing.T) {
 		if got := h.text(); got != "abc\ndef" {
 			t.Errorf("待たずに戻る前に適用した: %q", got)
 		}
-		h.eventually("後からの適用", func() bool { return h.e.cur.buf.Text() == "\ndef" })
+		h.eventually("後からの適用", func() bool { return h.cur().buf.Text() == "\ndef" })
 	})
 	t.Run("replay", func(t *testing.T) {
 		// レジスター a に "dil" を入れ、未起動の拡張機能の操作をマクロとして再生する。
@@ -268,7 +268,7 @@ func TestDeferred(t *testing.T) {
 	if got := h.text(); got != "abc\ndef\nghi" {
 		t.Fatalf("待たずに戻る前に適用した: %q", got)
 	}
-	h.eventually("後からの適用", func() bool { return h.e.cur.buf.Text() == "\ndef\nghi" })
+	h.eventually("後からの適用", func() bool { return h.cur().buf.Text() == "\ndef\nghi" })
 	// 問い合わせの後にカーソルを動かすと、結果は破棄する。
 	h.keys("jdizj")
 	h.settle()
@@ -276,7 +276,7 @@ func TestDeferred(t *testing.T) {
 	if got := h.text(); got != "\ndef\nghi" {
 		t.Errorf("カーソルが動いた後に適用した: %q", got)
 	}
-	if got := h.e.cur.state.Cursor().Line; got != 2 {
+	if got := h.cur().state.Cursor().Line; got != 2 {
 		t.Errorf("cursor line = %d", got)
 	}
 	// 破棄したことは、メッセージの行に 1 行で知らせる。
@@ -296,7 +296,7 @@ func TestReplayWaits(t *testing.T) {
 		WorkDir: dir, Extensions: fakeSpecs(t), SyncTimeout: durationPtr(0), ReplayTimeout: time.Second,
 	}, "a.txt")
 	set := func(reg rune, text string) {
-		h.e.do(func() { h.e.cur.state.Registers().Set(reg, command.Register{Text: text}) })
+		h.e.do(func() { h.cur().state.Registers().Set(reg, command.Register{Text: text}) })
 	}
 	set('a', "dizj")
 	h.keys("2@a")
@@ -308,12 +308,12 @@ func TestReplayWaits(t *testing.T) {
 	set('b', "dihj")
 	h.keys("@b")
 	h.settle()
-	if got, line := h.text(), h.e.cur.state.Cursor().Line; got != "\n\nc3\nd4" || line != 2 {
+	if got, line := h.text(), h.cur().state.Cursor().Line; got != "\n\nc3\nd4" || line != 2 {
 		t.Errorf("@b: text = %q, line = %d", got, line)
 	}
 	// ドットリピートも待つ。
 	h.keys("diz")
-	h.eventually("diz", func() bool { return h.e.cur.buf.Text() == "\n\n\nd4" })
+	h.eventually("diz", func() bool { return h.cur().buf.Text() == "\n\n\nd4" })
 	h.keys("j.")
 	h.settle()
 	if got := h.text(); got != "\n\n\n" {
@@ -339,7 +339,7 @@ func TestNoWaitForStartup(t *testing.T) {
 	}, "x.slowft")
 	began := time.Now()
 	h.keys("Q")
-	h.eventually("キーの処理", func() bool { return h.e.cur.buf.Text() == "hiabc" })
+	h.eventually("キーの処理", func() bool { return h.cur().buf.Text() == "hiabc" })
 	if d := time.Since(began); d >= slowInitDelay {
 		t.Errorf("起動を待った: %v", d)
 	}
@@ -406,7 +406,7 @@ func TestWriteNoName(t *testing.T) {
 	}
 	var path string
 	var modified bool
-	h.e.do(func() { path, modified = h.e.cur.path, h.e.cur.buf.Modified() })
+	h.e.do(func() { path, modified = h.cur().path, h.cur().buf.Modified() })
 	if path != filepath.Join(dir, "new.txt") || modified {
 		t.Errorf("path = %q, modified = %v", path, modified)
 	}
@@ -420,14 +420,14 @@ func TestExtensionEdit(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "abc\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
 	h.keys(`l\l`)
-	h.eventually("buffer/edit", func() bool { return h.e.cur.buf.Text() == "abc!" })
+	h.eventually("buffer/edit", func() bool { return h.cur().buf.Text() == "abc!" })
 	h.keys("u")
 	h.settle()
 	if got := h.text(); got != "abc" {
 		t.Errorf("u: text = %q", got)
 	}
 	var cur buffer.Position
-	h.e.do(func() { cur = h.e.cur.state.Cursor() })
+	h.e.do(func() { cur = h.cur().state.Cursor() })
 	if cur != (buffer.Position{Line: 0, Byte: 1}) {
 		t.Errorf("u: cursor = %v, want 0:1", cur)
 	}
@@ -648,7 +648,7 @@ func TestInterruptDuringPush(t *testing.T) {
 		dir := writeFiles(t, map[string]string{"a.txt": "a1\nb2\nc3\n"})
 		h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
 		// fake.slow（iz）は slowDelay の後に応答する。
-		h.e.do(func() { h.e.cur.state.Registers().Set('a', command.Register{Text: "dizj"}) })
+		h.e.do(func() { h.cur().state.Registers().Set('a', command.Register{Text: "dizj"}) })
 		h.keys("@a")
 		h.eventually("待ち", func() bool { return h.e.replayPending() })
 		time.Sleep(50 * time.Millisecond) // eventually の後の描画を終えさせる
@@ -725,12 +725,12 @@ func TestConfirmKeepsBuffer(t *testing.T) {
 	h.settle()
 	time.Sleep(300 * time.Millisecond)
 	var path string
-	h.e.do(func() { path = h.e.cur.path })
+	h.e.do(func() { path = h.cur().path })
 	if filepath.Base(path) != "a.txt" {
 		t.Fatalf("問いの間にバッファが移った: %s", path)
 	}
 	h.keys("y")
-	h.eventually("editor/open の後の b.txt", func() bool { return filepath.Base(h.e.cur.path) == "b.txt" })
+	h.eventually("editor/open の後の b.txt", func() bool { return filepath.Base(h.cur().path) == "b.txt" })
 	h.e.do(func() {
 		for _, bs := range h.e.bufs {
 			want := map[string]string{"a.txt": "d", "b.txt": "1\n2\n3\n4"}[filepath.Base(bs.path)]
@@ -748,11 +748,11 @@ func TestConfirmKeepsBuffer(t *testing.T) {
 func TestReplaySwitchesBuffer(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "a1\na2\na3\n", "b.txt": "b1\nb2\nb3\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), SyncTimeout: durationPtr(5 * time.Second)}, "a.txt", "b.txt")
-	h.e.do(func() { h.e.cur.state.Registers().Set('q', command.Register{Text: `\gddx`}) })
+	h.e.do(func() { h.cur().state.Registers().Set('q', command.Register{Text: `\gddx`}) })
 	h.keys("@q")
 	h.settle()
 	h.e.do(func() {
-		if got := filepath.Base(h.e.cur.path); got != "a.txt" {
+		if got := filepath.Base(h.cur().path); got != "a.txt" {
 			t.Errorf("cur = %s", got)
 		}
 		for _, bs := range h.e.bufs {
@@ -765,7 +765,7 @@ func TestReplaySwitchesBuffer(t *testing.T) {
 	// 再生中でなければ、Feed の後に移る。
 	h.keys(`\g`)
 	h.eventually("b.txt へ移る", func() bool {
-		return filepath.Base(h.e.cur.path) == "b.txt" && h.e.cur.state.Cursor().Line == 1
+		return filepath.Base(h.cur().path) == "b.txt" && h.cur().state.Cursor().Line == 1
 	})
 }
 
@@ -783,7 +783,7 @@ func TestDeferredAfterSwitchKeepsHistory(t *testing.T) {
 	history := func() []string {
 		var out []string
 		h.e.do(func() {
-			for _, r := range h.e.cur.state.Registers().History() {
+			for _, r := range h.cur().state.Registers().History() {
 				out = append(out, r.Text)
 			}
 		})
@@ -832,8 +832,8 @@ func TestRunStops(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "abc\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), ReplayTimeout: time.Minute}, "a.txt")
 	h.keys("dil")
-	h.eventually("起動", func() bool { return h.e.cur.buf.Text() == "" })
-	h.e.do(func() { h.e.cur.state.Registers().Set('q', command.Register{Text: "dih"}) })
+	h.eventually("起動", func() bool { return h.cur().buf.Text() == "" })
+	h.e.do(func() { h.cur().state.Registers().Set('q', command.Register{Text: "dih"}) })
 	h.keys("u@q")
 	time.Sleep(200 * time.Millisecond)
 	began := time.Now()
@@ -871,17 +871,17 @@ func TestReload(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "abc\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
 	var id ext.BufferID
-	h.e.do(func() { id = h.e.cur.id })
+	h.e.do(func() { id = h.cur().id })
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("xyz\nnew\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	h.keys(`:e<CR>\d`)
 	h.eventually("複製", func() bool {
-		return h.e.message.Text == fmt.Sprintf("v%d:%q", h.e.cur.buf.Version(), "xyz\nnew")
+		return h.e.message.Text == fmt.Sprintf("v%d:%q", h.cur().buf.Version(), "xyz\nnew")
 	})
 	h.e.do(func() {
-		if h.e.cur.id != id || h.e.cur.buf.Modified() || len(h.e.bufs) != 1 {
-			t.Errorf("id = %d（前は %d）, modified = %v, bufs = %d", h.e.cur.id, id, h.e.cur.buf.Modified(), len(h.e.bufs))
+		if h.cur().id != id || h.cur().buf.Modified() || len(h.e.bufs) != 1 {
+			t.Errorf("id = %d（前は %d）, modified = %v, bufs = %d", h.cur().id, id, h.cur().buf.Modified(), len(h.e.bufs))
 		}
 	})
 	h.keys("u")
@@ -982,7 +982,7 @@ func TestExtensionEditLineState(t *testing.T) {
 	h.keys("<C-r>")
 	h.settle()
 	var noLines bool
-	h.e.do(func() { noLines = h.e.cur.buf.NoLines() })
+	h.e.do(func() { noLines = h.cur().buf.NoLines() })
 	if noLines {
 		t.Error("fake.lines で外した記録が、アンドゥとリドゥで戻った")
 	}

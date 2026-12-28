@@ -684,7 +684,7 @@ func TestSaveSkippedReplay(t *testing.T) {
 	path := filepath.Join(h.e.cfg.WorkDir, "a.provft")
 	g.crash()
 	h.waitState("fmta", exthost.StateRestartWait)
-	h.e.do(func() { h.e.cur.state.Registers().Set('q', command.Register{Text: "Ax\x1b:w\rAy\x1b"}) })
+	h.e.do(func() { h.cur().state.Registers().Set('q', command.Register{Text: "Ax\x1b:w\rAy\x1b"}) })
 	h.keys("@q")
 	h.settle()
 	if got, want := h.message(), skippedText(path); got != want {

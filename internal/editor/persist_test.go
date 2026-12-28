@@ -40,12 +40,12 @@ func (h *harness) quit(keys string) {
 
 func (h *harness) cursor() buffer.Position {
 	var p buffer.Position
-	h.e.do(func() { p = h.e.cur.state.Cursor() })
+	h.e.do(func() { p = h.cur().state.Cursor() })
 	return p
 }
 
 func (h *harness) canUndo() (undo, redo bool) {
-	h.e.do(func() { undo, redo = h.e.cur.buf.CanUndo(), h.e.cur.buf.CanRedo() })
+	h.e.do(func() { undo, redo = h.cur().buf.CanUndo(), h.cur().buf.CanRedo() })
 	return undo, redo
 }
 
@@ -111,7 +111,7 @@ func TestUndoPersistAcrossSessions(t *testing.T) {
 		t.Fatalf("開き直したテキスト %q, want %q", got, final)
 	}
 	h2.e.do(func() {
-		if h2.e.cur.buf.Modified() {
+		if h2.cur().buf.Modified() {
 			t.Error("開き直した直後に変更がある")
 		}
 	})
@@ -231,7 +231,7 @@ func TestUndoPersistWriteFails(t *testing.T) {
 		t.Errorf("メッセージ %q", msg)
 	}
 	h.e.do(func() {
-		if h.e.cur.buf.Modified() {
+		if h.cur().buf.Modified() {
 			t.Error("保存した後に変更が残る")
 		}
 	})
@@ -424,8 +424,8 @@ func TestCursorRestoreOnClose(t *testing.T) {
 	h.keys("4G<S-Tab>2G")
 	h.settle()
 	h.e.do(func() {
-		if h.e.cur.path != a {
-			t.Errorf("<S-Tab> の後のバッファ %q, want a.txt", h.e.cur.path)
+		if h.cur().path != a {
+			t.Errorf("<S-Tab> の後のバッファ %q, want a.txt", h.cur().path)
 		}
 	})
 	if _, err := os.Stat(filepath.Join(stateDir, persist.StateFileName)); !os.IsNotExist(err) {

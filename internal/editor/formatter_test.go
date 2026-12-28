@@ -98,18 +98,18 @@ func TestStandardFormatter(t *testing.T) {
 	}
 	// 整形は 1 回のアンドゥの単位である。
 	var canUndo bool
-	h.e.do(func() { canUndo = h.e.cur.buf.CanUndo() })
+	h.e.do(func() { canUndo = h.cur().buf.CanUndo() })
 	if canUndo {
 		t.Error("整形を u 1 回で戻した後に、まだアンドゥの単位が残る")
 	}
 
 	// gqq は、カーソルの行と重なる差分の塊だけを適用する。
 	h.keys("5Ggqq")
-	h.eventually("5 行目だけの整形", func() bool { return h.e.cur.buf.Text() == "keep\nx  =  1\nkeep\nkeep\ny = 2" })
+	h.eventually("5 行目だけの整形", func() bool { return h.cur().buf.Text() == "keep\nx  =  1\nkeep\nkeep\ny = 2" })
 
 	// 失敗する整形ツールのファイルも書き出し、失敗を知らせる。
 	h.keys(":e " + sh + "<CR>")
-	h.eventually("b.sh のタブ", func() bool { return h.e.cur.path == sh })
+	h.eventually("b.sh のタブ", func() bool { return h.cur().path == sh })
 	h.keys("ggihello <Esc>:w<CR>")
 	h.eventually("整形せずに書き出したファイル", func() bool { return readFile(sh) == "hello "+original })
 	h.eventually("失敗の知らせ", func() bool {

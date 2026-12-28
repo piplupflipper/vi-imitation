@@ -57,7 +57,7 @@ func TestSetFileType(t *testing.T) {
 	h.keys(`\y`)
 	h.eventually(":w a.txt の後の複製", func() bool { return h.e.message.Text == "b1 a.txt ft=go" })
 	h.e.do(func() {
-		if got := h.e.cur.fileType(); got != "go" {
+		if got := h.cur().fileType(); got != "go" {
 			t.Errorf(":w a.txt の後の種類 = %q, want go", got)
 		}
 	})
@@ -72,7 +72,7 @@ func TestWriteDetectsFileType(t *testing.T) {
 	h.keys("ix<Esc>:w b.fakeft<CR>")
 	h.eventually("ftx の起動", func() bool { return h.state("ftx") == exthost.StateRunning })
 	h.e.do(func() {
-		if got := h.e.cur.fileType(); got != "fakeft" {
+		if got := h.cur().fileType(); got != "fakeft" {
 			t.Errorf("種類 = %q, want fakeft", got)
 		}
 	})
@@ -88,8 +88,8 @@ func TestReopenResetsBufferOptions(t *testing.T) {
 	h.keys(":set filetype=go<CR>:e a.txt<CR>")
 	h.settle()
 	h.e.do(func() {
-		if got, want := h.e.cur.fileType(), h.e.detectFileType(filepath.Join(dir, "a.txt"), "a"); h.e.cur.path == "" || got != want {
-			t.Errorf("使い回した後の種類 = %q, want %q（path = %q）", got, want, h.e.cur.path)
+		if got, want := h.cur().fileType(), h.e.detectFileType(filepath.Join(dir, "a.txt"), "a"); h.cur().path == "" || got != want {
+			t.Errorf("使い回した後の種類 = %q, want %q（path = %q）", got, want, h.cur().path)
 		}
 	})
 	h.keys(":e b.fakeft<CR>")
@@ -102,7 +102,7 @@ func TestReopenResetsBufferOptions(t *testing.T) {
 		h.keys(`\y`)
 		h.eventually(cmd+" の後の複製の種類", func() bool { return h.e.message.Text == "b2 b.fakeft ft=fakeft" })
 		h.e.do(func() {
-			if got := h.e.cur.fileType(); got != "fakeft" {
+			if got := h.cur().fileType(); got != "fakeft" {
 				t.Errorf("%s の後の種類 = %q, want fakeft", cmd, got)
 			}
 		})

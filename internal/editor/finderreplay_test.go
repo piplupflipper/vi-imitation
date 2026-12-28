@@ -19,7 +19,7 @@ import (
 
 // setMacro は、レジスター a にキーの列 keys を入れる（@a で再生する）。
 func (h *harness) setMacro(keys string) {
-	h.e.do(func() { h.e.cur.state.Registers().Set('a', command.Register{Text: keys}) })
+	h.e.do(func() { h.cur().state.Registers().Set('a', command.Register{Text: keys}) })
 }
 
 // waitReplayStopped は、送ったキーがすべて処理され、再生が待ちを含めて止まるまで待つ（上限 60 秒）。
@@ -220,7 +220,7 @@ func TestFinderSelectReplayCloseOnSelect(t *testing.T) {
 	h.setMacro(":fake.syncfinder pane\r\x0e\rj")
 	h.keys("@a")
 	h.waitReplayStopped(t)
-	h.eventually("開いた先", func() bool { return h.e.float == nil && h.e.cur.path == opened })
+	h.eventually("開いた先", func() bool { return h.e.float == nil && h.cur().path == opened })
 	if line := h.cursor().Line; line != 1 {
 		t.Errorf("開いた先の行 = %d（開いた後に j が働いて 2 行目のはず）", line+1)
 	}

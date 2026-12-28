@@ -45,7 +45,7 @@ func (h *harness) shown() string {
 	h.settleInsert()
 	var out string
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		text := bs.buf.Text()
 		off := func(p buffer.Position) int {
 			n := p.Byte
@@ -241,7 +241,7 @@ func TestSnippetExternalEdits(t *testing.T) {
 		h.t.Helper()
 		h.settle()
 		h.e.do(func() {
-			bs := h.e.cur
+			bs := h.cur()
 			if _, err := h.e.applyExternal(bs, buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{ed}}); err != nil {
 				h.t.Fatal(err)
 			}
@@ -279,7 +279,7 @@ func TestSnippetReplay(t *testing.T) {
 		sessionStep{"a<S-Tab><S-Tab><Tab><Tab><Tab>.<Tab>!<Esc>q", "  p <d>\n\t  SU\n  mm\n\t  ab\n  y</d>.\t|!"},
 	)
 	var a command.Register
-	h.e.do(func() { a, _ = h.e.cur.state.Registers().Get('a') })
+	h.e.do(func() { a, _ = h.cur().state.Registers().Get('a') })
 	h.steps(sessionStep{"u", "  p| "})
 	for _, play := range []string{"@a", "A<Esc>u@a", "."} {
 		h.keys(play)
@@ -290,14 +290,14 @@ func TestSnippetReplay(t *testing.T) {
 		h.keys("u")
 	}
 	// レジスターのテキストから読み直しても同じである。
-	h.e.do(func() { h.e.cur.state.Registers().Set('b', command.Register{Text: a.Text}) })
+	h.e.do(func() { h.cur().state.Registers().Set('b', command.Register{Text: a.Text}) })
 	h.keys("@b")
 	h.settle()
 	if got := h.text(); got != want {
 		t.Errorf("@b = %q, want %q", got, want)
 	}
 	h.e.do(func() {
-		if h.e.cur.snips != nil || h.e.completeSent != 0 {
+		if h.cur().snips != nil || h.e.completeSent != 0 {
 			t.Errorf("再生が移動の状態を作ったか、問い合わせた")
 		}
 	})
@@ -416,7 +416,7 @@ func TestSnippetRecord(t *testing.T) {
 	h.settle()
 	var keys string
 	h.e.do(func() {
-		reg, _ := h.e.cur.state.Registers().Get('a')
+		reg, _ := h.cur().state.Registers().Get('a')
 		keys = reg.Text
 	})
 	v := func(s string) string { return "\x80\xfc\x01" + s }

@@ -53,7 +53,7 @@ func (h *harness) viewTop() int {
 // mode は、カーソルのあるバッファのモードを返す。
 func (h *harness) mode() command.Mode {
 	var m command.Mode
-	h.e.do(func() { m = h.e.cur.state.Mode() })
+	h.e.do(func() { m = h.cur().state.Mode() })
 	return m
 }
 
@@ -426,7 +426,7 @@ func TestMouseWheelInsertWant(t *testing.T) {
 			}
 			state := func() (string, int) {
 				var want int
-				h.e.do(func() { want = h.e.cur.state.Want() })
+				h.e.do(func() { want = h.cur().state.Want() })
 				c := h.cursor()
 				return fmt.Sprintf("%d:%d", c.Line+1, c.Byte+1), want
 			}

@@ -130,7 +130,7 @@ func TestOpenDetectsShebang(t *testing.T) {
 		h.keys(":e " + tt.name + "<CR>")
 		h.settle()
 		h.e.do(func() {
-			bs := h.e.cur
+			bs := h.cur()
 			if filepath.Base(bs.path) != tt.name || bs.fileType() != tt.want || bs.option(option.CommentString).String() != tt.comment {
 				t.Errorf("%s: path %q, 種類 %q, comment.string %q, want %q, %q", tt.name, bs.path, bs.fileType(), bs.option(option.CommentString), tt.want, tt.comment)
 			}
@@ -149,7 +149,7 @@ func TestShebangRedetect(t *testing.T) {
 		t.Helper()
 		h.settle()
 		h.e.do(func() {
-			if got := h.e.cur.fileType(); got != ft {
+			if got := h.cur().fileType(); got != ft {
 				t.Errorf("%s: 種類 = %q, want %q", what, got, ft)
 			}
 		})
@@ -183,7 +183,7 @@ func TestWriteDetectsShebang(t *testing.T) {
 		h.keys("i#!/bin/bash<Esc>" + tt.keys)
 		h.settle()
 		h.e.do(func() {
-			if got := h.e.cur.fileType(); tt.keys == "" && got != "" {
+			if got := h.cur().fileType(); tt.keys == "" && got != "" {
 				t.Errorf("名前の無いバッファの種類 = %q, want 空", got)
 			}
 		})
@@ -191,7 +191,7 @@ func TestWriteDetectsShebang(t *testing.T) {
 		h.eventually("書き出し", func() bool { _, err := os.Stat(filepath.Join(dir, tt.name)); return err == nil })
 		h.settle()
 		h.e.do(func() {
-			if got := h.e.cur.fileType(); got != tt.want {
+			if got := h.cur().fileType(); got != tt.want {
 				t.Errorf("%s:w %s の後の種類 = %q, want %q", tt.keys, tt.name, got, tt.want)
 			}
 		})

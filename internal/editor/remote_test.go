@@ -295,7 +295,7 @@ func TestRemoteHandOverMacro(t *testing.T) {
 	h.keys("AW<Esc>q")
 	h.settle()
 	h.e.do(func() {
-		if r, _ := h.e.cur.state.Registers().Get('a'); r.Text != "iZ\x1bAW\x1b" {
+		if r, _ := h.cur().state.Registers().Get('a'); r.Text != "iZ\x1bAW\x1b" {
 			t.Errorf("\"a = %q, want iZ<Esc>AW<Esc>", r.Text)
 		}
 	})
@@ -305,7 +305,7 @@ func TestRemoteHandOverMacro(t *testing.T) {
 
 	// 再生の途中で外部のコマンドを待つ。
 	h.e.do(func() {
-		h.e.cur.state.Registers().Set('q', command.Register{Text: ":r !touch started; while [ ! -e go ]; do sleep 0.01; done\rx"})
+		h.cur().state.Registers().Set('q', command.Register{Text: ":r !touch started; while [ ! -e go ]; do sleep 0.01; done\rx"})
 	})
 	h.keys("gg@q")
 	h.eventually("外部のコマンドの起動", func() bool {

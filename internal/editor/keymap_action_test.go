@@ -290,7 +290,7 @@ func TestInsertControlChars(t *testing.T) {
 		t.Errorf("マクロと回数: text %q, want %q", got, want)
 	}
 	// レジスターからの貼り付け（p）と、インサートモードでの端末からの貼り付け。端末からの貼り付けは、main と同じく制御文字を捨てる。
-	h.e.do(func() { h.e.cur.state.Registers().Set('a', command.Register{Text: "<\v\x7f\b>"}) })
+	h.e.do(func() { h.cur().state.Registers().Set('a', command.Register{Text: "<\v\x7f\b>"}) })
 	h.keys(`0"aP`)
 	h.settle()
 	h.keys("A")
@@ -360,14 +360,14 @@ func TestKeymapActionConfig(t *testing.T) {
 	h.keys("<C-e>")
 	h.settle()
 	var c buffer.Position
-	h.e.do(func() { c = h.e.cur.state.Cursor() })
+	h.e.do(func() { c = h.cur().state.Cursor() })
 	if c != (buffer.Position{Line: 0, Byte: 6}) {
 		t.Errorf("normal <C-e>: cursor %v", c)
 	}
 	h.keys("0v<C-e>")
 	h.settle()
 	var mode command.Mode
-	h.e.do(func() { c, mode = h.e.cur.state.Cursor(), h.e.cur.state.Mode() })
+	h.e.do(func() { c, mode = h.cur().state.Cursor(), h.cur().state.Mode() })
 	if c.Line != 0 || c.Byte < 6 || mode != command.ModeVisual {
 		t.Errorf("visual <C-e>: cursor %v, mode %v", c, mode)
 	}
@@ -437,14 +437,14 @@ func TestSelectAllConfig(t *testing.T) {
 	var top int
 	var cur buffer.Position
 	var jumps string
-	h.e.do(func() { top, cur, jumps = h.e.renderer.Top(), h.e.cur.state.Cursor(), fst(h.e.jumpList()) })
+	h.e.do(func() { top, cur, jumps = h.e.renderer.Top(), h.cur().state.Cursor(), fst(h.e.jumpList()) })
 	if top == 0 || cur.Line != 39 {
 		t.Fatalf("前提: top %d cursor %v", top, cur)
 	}
 	h.keys("<C-a>")
 	h.settle()
 	h.e.do(func() {
-		st := h.e.cur.state
+		st := h.cur().state
 		start, end, linewise, ok := st.Selection()
 		if !ok || linewise || st.Mode() != command.ModeVisual || start != (buffer.Position{}) || end != (buffer.Position{Line: 59, Byte: 7}) {
 			t.Errorf("selection = %v-%v linewise %v ok %v mode %v", start, end, linewise, ok, st.Mode())
@@ -456,7 +456,7 @@ func TestSelectAllConfig(t *testing.T) {
 	h.keys("y")
 	h.waitClipboard([]string{strings.TrimSuffix(text, "\n")})
 	h.e.do(func() {
-		st := h.e.cur.state
+		st := h.cur().state
 		if st.Mode() != command.ModeNormal || st.Cursor() != cur || h.e.renderer.Top() != top || fst(h.e.jumpList()) != jumps {
 			t.Errorf("y の後: mode %v cursor %v top %d jumps %q, want %v %d %q", st.Mode(), st.Cursor(), h.e.renderer.Top(), fst(h.e.jumpList()), cur, top, jumps)
 		}
@@ -473,7 +473,7 @@ func fst(list string, _ int, _ string) string { return list }
 func TestCaseKeysConfig(t *testing.T) {
 	head := func(h *harness) (r command.Register) {
 		h.settle()
-		h.e.do(func() { r, _ = h.e.cur.state.Registers().Head() })
+		h.e.do(func() { r, _ = h.cur().state.Registers().Head() })
 		return r
 	}
 	t.Run("既定", func(t *testing.T) {

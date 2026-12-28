@@ -13,14 +13,14 @@ import (
 // regOf は、カーソルのあるバッファのレジスター name（0 は無名のレジスター）の内容を返す。
 func (h *harness) regOf(name rune) command.Register {
 	var r command.Register
-	h.e.do(func() { r, _ = h.e.cur.state.Registers().Get(name) })
+	h.e.do(func() { r, _ = h.cur().state.Registers().Get(name) })
 	return r
 }
 
 // historyLen は、レジスターの履歴の件数を返す。
 func (h *harness) historyLen() int {
 	var n int
-	h.e.do(func() { n = len(h.e.cur.state.Registers().History()) })
+	h.e.do(func() { n = len(h.cur().state.Registers().History()) })
 	return n
 }
 
@@ -40,7 +40,7 @@ func TestRegisterSet(t *testing.T) {
 	// 名前を省くと無名のレジスター（履歴の先頭）へ文字単位で入れ、クリップボードへ送る。知らせは出さない（y と同じ）。
 	set(`- c "値\n二"`)
 	h.eventually("無名のレジスター", func() bool {
-		r, _ := h.e.cur.state.Registers().Get(0)
+		r, _ := h.cur().state.Registers().Get(0)
 		return r.Text == "値\n二"
 	})
 	if r := h.regOf(0); r.Linewise {
@@ -61,7 +61,7 @@ func TestRegisterSet(t *testing.T) {
 
 	// 名前付きのレジスターへ行単位で入れる。最後の改行は 1 つだけ取り除き、履歴にも積む。クリップボードへは改行を付けて送る。
 	set(`a l "l1\nl2\n"`)
-	h.eventually("a", func() bool { r, _ := h.e.cur.state.Registers().Get('a'); return r.Text == "l1\nl2" })
+	h.eventually("a", func() bool { r, _ := h.cur().state.Registers().Get('a'); return r.Text == "l1\nl2" })
 	if r := h.regOf('a'); !r.Linewise {
 		t.Errorf(`"a = %+v, want linewise`, r)
 	}
@@ -73,17 +73,17 @@ func TestRegisterSet(t *testing.T) {
 	}
 	// 大文字の名前は追記する（行単位の後の文字単位も、行単位としてつなぐ）。
 	set(`A c "l3"`)
-	h.eventually("A", func() bool { r, _ := h.e.cur.state.Registers().Get('a'); return r.Text == "l1\nl2\nl3" })
+	h.eventually("A", func() bool { r, _ := h.cur().state.Registers().Get('a'); return r.Text == "l1\nl2\nl3" })
 
 	// 空の値は、空のテキストが入る（空の行の yl と同じ）。
 	set(`b c ""`)
-	h.eventually("空の値", func() bool { r, _ := h.e.cur.state.Registers().Get(0); return r.Text == "" })
+	h.eventually("空の値", func() bool { r, _ := h.cur().state.Registers().Get(0); return r.Text == "" })
 	n := h.historyLen()
 
 	// _ には何も書かず、履歴も変えない。
 	set(`_ c "x"`)
 	h.keys(":fake.setreg - c " + `"after"` + "<CR>")
-	h.eventually("_ の後", func() bool { r, _ := h.e.cur.state.Registers().Get(0); return r.Text == "after" })
+	h.eventually("_ の後", func() bool { r, _ := h.cur().state.Registers().Get(0); return r.Text == "after" })
 	if got := h.historyLen(); got != n+1 {
 		t.Errorf("history after _ and unnamed = %d, want %d", got, n+1)
 	}
@@ -137,7 +137,7 @@ func TestPopupKeyRegister(t *testing.T) {
 
 	h.keys(`"azy`)
 	h.waitMessage(fmt.Sprintf("view %d kind=3 item=one key=fake.yank register=a", view))
-	h.eventually(`"a`, func() bool { r, _ := h.e.cur.state.Registers().Get('a'); return r.Text == "yank:one" })
+	h.eventually(`"a`, func() bool { r, _ := h.cur().state.Registers().Get('a'); return r.Text == "yank:one" })
 	if r := h.regOf(0); r.Text != "yank:one" {
 		t.Errorf("unnamed after \"azy = %q", r.Text)
 	}
@@ -147,7 +147,7 @@ func TestPopupKeyRegister(t *testing.T) {
 	if msg := h.message(); strings.Contains(msg, "register=") {
 		t.Errorf("zy without a name: %q", msg)
 	}
-	h.eventually("無名のレジスター", func() bool { r, _ := h.e.cur.state.Registers().Get(0); return r.Text == "yank:close" })
+	h.eventually("無名のレジスター", func() bool { r, _ := h.cur().state.Registers().Get(0); return r.Text == "yank:close" })
 
 	// 使えない名前は E354 で、view/key を送らない。
 	h.keys(`".zy`)
@@ -161,7 +161,7 @@ func TestPopupKeyRegister(t *testing.T) {
 
 	// popupKeys に当たらない yy は、名前を付けた本体のヤンクになる。<Esc> は " と名前を捨てるだけで、ポップアップを閉じない。
 	h.keys(`"byy`)
-	h.eventually(`"byy`, func() bool { r, _ := h.e.cur.state.Registers().Get('b'); return r.Text == "close me" && r.Linewise })
+	h.eventually(`"byy`, func() bool { r, _ := h.cur().state.Registers().Get('b'); return r.Text == "close me" && r.Linewise })
 	h.keys(`"c<Esc>`)
 	h.settle()
 	if _, ok := h.float(); !ok {
@@ -176,10 +176,10 @@ func TestPopupKeyRegister(t *testing.T) {
 
 	// マクロに記録した "ezy は、再生で同じ名前を知らせる。カーソルの項目は再生の時点のものである。
 	h.keys(`qq"ezyq`)
-	h.eventually(`"e`, func() bool { r, _ := h.e.cur.state.Registers().Get('e'); return r.Text == "yank:close" })
+	h.eventually(`"e`, func() bool { r, _ := h.cur().state.Registers().Get('e'); return r.Text == "yank:close" })
 	h.keys("j@q")
 	h.waitMessage(fmt.Sprintf("view %d kind=3 item=update key=fake.yank register=e", view))
-	h.eventually(`@q の "e`, func() bool { r, _ := h.e.cur.state.Registers().Get('e'); return r.Text == "yank:update" })
+	h.eventually(`@q の "e`, func() bool { r, _ := h.cur().state.Registers().Get('e'); return r.Text == "yank:update" })
 	if r := h.regOf('q'); r.Text != `"ezy` {
 		t.Errorf(`"q = %q`, r.Text)
 	}
@@ -228,7 +228,7 @@ func TestRegisterSetOrder(t *testing.T) {
 		before := h.historyLen()
 		h.keys(`gg"azyj"Azyk"Azyj"Azy`)
 		h.eventually(fmt.Sprintf("%d 回目の書き込み", i), func() bool {
-			return len(h.e.cur.state.Registers().History()) == before+writes
+			return len(h.cur().state.Registers().History()) == before+writes
 		})
 		if r := h.regOf('a'); r.Text != want {
 			t.Fatalf("%d 回目: a = %q, want %q", i, r.Text, want)
@@ -250,7 +250,7 @@ func TestRegisterSetReplayWaits(t *testing.T) {
 	}
 	for i := range 5 {
 		h.keys(`:fake.setreg a c "old"<CR>`)
-		h.eventually("old", func() bool { r, _ := h.e.cur.state.Registers().Get('a'); return r.Text == "old" })
+		h.eventually("old", func() bool { r, _ := h.cur().state.Registers().Get('a'); return r.Text == "old" })
 		h.keys("ggdG")
 		h.openFakeList()
 		h.keys("@q")
@@ -291,7 +291,7 @@ func TestRegisterSetRepeatWaits(t *testing.T) {
 	h.keys(`qq"Azy"Ayyq`)
 	h.settle()
 	h.eventually("記録", func() bool {
-		r, _ := h.e.cur.state.Registers().Get('a')
+		r, _ := h.cur().state.Registers().Get('a')
 		return strings.Contains(r.Text, "yank:one")
 	})
 	// a を空にしてから、zy の応答を待ってから "Ayy を実行したか（a が yank:one で始まるか）を見る。
@@ -309,7 +309,7 @@ func TestRegisterSetRepeatWaits(t *testing.T) {
 	for i := range 3 {
 		for _, keys := range []string{"gg@q", "gg."} {
 			h.keys(`:fake.setreg a c ""<CR>`)
-			h.eventually("空の a", func() bool { r, _ := h.e.cur.state.Registers().Get('a'); return r.Text == "" })
+			h.eventually("空の a", func() bool { r, _ := h.cur().state.Registers().Get('a'); return r.Text == "" })
 			h.keys(keys)
 			check(fmt.Sprintf("%d 回目の %s", i, keys))
 		}
@@ -317,7 +317,7 @@ func TestRegisterSetRepeatWaits(t *testing.T) {
 
 	// . はレジスターの今の中身を再生する。応答しない zn で、再生の期限まで待って止まり、j を再生しない。
 	h.keys(`:fake.setreg q c "znj"<CR>`)
-	h.eventually("q", func() bool { r, _ := h.e.cur.state.Registers().Get('q'); return r.Text == "znj" })
+	h.eventually("q", func() bool { r, _ := h.cur().state.Registers().Get('q'); return r.Text == "znj" })
 	h.keys("gg.")
 	h.waitMessage("待ったので、再生を止めました")
 	h.settle()
@@ -340,7 +340,7 @@ func TestRegisterSetReplayRecursion(t *testing.T) {
 	run := func(keys string) int {
 		t.Helper()
 		h.keys(`:fake.setreg a c ""<CR>`)
-		h.eventually("空の a", func() bool { r, _ := h.e.cur.state.Registers().Get('a'); return r.Text == "" })
+		h.eventually("空の a", func() bool { r, _ := h.cur().state.Registers().Get('a'); return r.Text == "" })
 		if _, ok := h.float(); !ok {
 			h.openFakeList()
 		}
@@ -456,7 +456,7 @@ func TestRegisterSetTooLarge(t *testing.T) {
 	h.keys(":fake.setreg - c big:70000000<CR>")
 	h.waitMessage("setreg err=server: register/set exceeds the message size limit")
 	h.keys(`:fake.setreg - c "after"<CR>`)
-	h.eventually("上限の後", func() bool { r, _ := h.e.cur.state.Registers().Get(0); return r.Text == "after" })
+	h.eventually("上限の後", func() bool { r, _ := h.cur().state.Registers().Get(0); return r.Text == "after" })
 	if msg := h.message(); strings.Contains(msg, "異常終了") {
 		t.Errorf("message = %q", msg)
 	}

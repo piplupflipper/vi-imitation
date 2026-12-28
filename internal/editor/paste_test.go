@@ -45,7 +45,7 @@ func TestPaste(t *testing.T) {
 	h.keys("0l")
 	h.paste("Z")
 	h.settle()
-	h.eventually("ノーマルモード", func() bool { return h.e.cur.state.Mode() == command.ModeNormal })
+	h.eventually("ノーマルモード", func() bool { return h.cur().state.Mode() == command.ModeNormal })
 	if got := h.text(); got != "ddZonejkx\ntwo" {
 		t.Errorf("接頭辞の後の貼り付け: text = %q", got)
 	}

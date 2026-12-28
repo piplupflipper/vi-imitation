@@ -25,7 +25,7 @@ func TestRenameKeyCommandLine(t *testing.T) {
 	cmdline := func() (command.Mode, string) {
 		var m command.Mode
 		var s string
-		h.e.do(func() { m, s = h.e.cur.state.Mode(), h.e.cur.state.CommandLine() })
+		h.e.do(func() { m, s = h.cur().state.Mode(), h.cur().state.CommandLine() })
 		return m, s
 	}
 

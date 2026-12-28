@@ -22,10 +22,10 @@ func TestIncrementWordsConfig(t *testing.T) {
 			var got [2]string
 			h.keys("<C-a>")
 			h.settle()
-			h.e.do(func() { got[0] = h.e.cur.buf.Text() })
+			h.e.do(func() { got[0] = h.cur().buf.Text() })
 			h.keys(":w<CR>:e b.txt<CR>.")
 			h.settle()
-			h.e.do(func() { got[1] = h.e.cur.buf.Text() })
+			h.e.do(func() { got[1] = h.cur().buf.Text() })
 			if s := got[0] + "|" + got[1]; s != tt.want {
 				t.Errorf("%s, want %s", s, tt.want)
 			}

@@ -213,7 +213,7 @@ func TestScrollbarSearchCache(t *testing.T) {
 	h := startScrollbar(t, files, scrollbarOpts(map[string]option.Value{option.SearchHighlight: option.BoolValue(true)}))
 	seq := func() uint64 {
 		var n uint64
-		h.e.do(func() { n = h.e.cur.scrollSearch.seq })
+		h.e.do(func() { n = h.cur().scrollSearch.seq })
 		return n
 	}
 	h.keys("/foo<CR>")

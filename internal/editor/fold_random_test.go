@@ -77,7 +77,7 @@ func newFoldPair(t *testing.T, rng *rand.Rand, wrap bool, margin, height int) *f
 	p.folded.setFold(p.folded.version(), folds...)
 	p.folded.e.do(func() {
 		for _, l := range closed {
-			p.folded.e.cur.folds.Close(l, 1)
+			p.folded.cur().folds.Close(l, 1)
 		}
 	})
 	p.resize(height + 3)
@@ -136,7 +136,7 @@ type foldView struct {
 // view は、h の画面の状態と、表示領域の行ごとの文字列を返す。index は、バッファの行の番号を plain の行の番号に直す関数である。
 func (p *foldPair) view(h *harness, index func(int) int, onHead func(int) bool) (v foldView, rows []string) {
 	h.e.do(func() {
-		r, c := h.e.renderer, h.e.cur.state.Cursor()
+		r, c := h.e.renderer, h.cur().state.Cursor()
 		v = foldView{top: index(r.Top()), skip: r.Skip(), bot: index(r.Botline()), line: index(c.Line), byte: c.Byte}
 		for i := range r.TextRows() {
 			hit := r.HitTest(i+1, r.Width-1, ui.HitNone)
@@ -321,11 +321,11 @@ func newOpenPair(t *testing.T, rng *rand.Rand, wrap bool, margin, height int) (p
 		for i, h := range []*harness{p.folded, p.plain} {
 			h.e.do(func() {
 				var rs []ext.FoldRange
-				for l := 0; l+4 < h.e.cur.buf.LineCount() && n > 0; l += 4 + n%3 {
+				for l := 0; l+4 < h.cur().buf.LineCount() && n > 0; l += 4 + n%3 {
 					rs = append(rs, ext.FoldRange{StartLine: l, EndLine: l + 3})
 				}
 				if i == 0 {
-					h.e.setFolds("x", ext.FoldSetParams{Buffer: h.e.cur.id, Version: ext.Version(h.e.cur.buf.Version()), Folds: rs})
+					h.e.setFolds("x", ext.FoldSetParams{Buffer: h.cur().id, Version: ext.Version(h.cur().buf.Version()), Folds: rs})
 				}
 				h.e.render()
 			})

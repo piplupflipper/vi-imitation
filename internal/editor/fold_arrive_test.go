@@ -129,8 +129,8 @@ func TestFoldArriveKeepsHead(t *testing.T) {
 	h.keys("zRjjj")
 	h.settle()
 	h.e.do(func() { // 開いた範囲の中の行にカーソルを置いたまま、すべて閉じた状態から一覧が届く
-		h.e.cur.folds.CloseAll()
-		h.e.setFolds("x", ext.FoldSetParams{Buffer: h.e.cur.id, Version: ext.Version(h.e.cur.buf.Version()), Folds: []ext.FoldRange{f(0, 6), f(1, 5), f(3, 5)}})
+		h.cur().folds.CloseAll()
+		h.e.setFolds("x", ext.FoldSetParams{Buffer: h.cur().id, Version: ext.Version(h.cur().buf.Version()), Folds: []ext.FoldRange{f(0, 6), f(1, 5), f(3, 5)}})
 	})
 	h.checkFold("2 段の中の行", "...#-.")
 	if got := h.cursor(); got.Line != 3 {
@@ -360,7 +360,7 @@ func checkFoldArrive(t *testing.T, seed uint64, count int) (compared int) {
 	edits := []string{"p", "P", "x", "o    y<Esc>", "Oz<Esc>", "J", "ix<CR>y<Esc>", "A<BS><Esc>"}
 	h.e.do(func() {
 		for range count {
-			e, bs := h.e, h.e.cur
+			e, bs := h.e, h.cur()
 			e.replaceBuffer(bs, buffer.New(strings.Join(randomIndentLines(rng), "\n")+"\n"))
 			a := &foldArrival{t: t, e: e, bs: bs, rng: rng}
 			a.late = []int{0, 0, 5, 11}[rng.IntN(4)]

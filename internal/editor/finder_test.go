@@ -55,7 +55,7 @@ func TestFinderPopup(t *testing.T) {
 		t.Fatalf("finder: %+v", fi)
 	}
 	var mode command.Mode
-	h.e.do(func() { mode = h.e.cur.state.Mode() })
+	h.e.do(func() { mode = h.cur().state.Mode() })
 	if mode != command.ModeInsert {
 		t.Errorf("finder mode = %v, want insert", mode)
 	}
@@ -112,7 +112,7 @@ func TestFinderPopup(t *testing.T) {
 		t.Errorf("<Esc> did not close the finder")
 	}
 	var name string
-	h.e.do(func() { name, mode = h.e.bufferName(h.e.cur), h.e.cur.state.Mode() })
+	h.e.do(func() { name, mode = h.e.bufferName(h.cur()), h.cur().state.Mode() })
 	if name != "a.txt" || mode != command.ModeNormal {
 		t.Errorf("after closing the finder: buffer %q mode %v", name, mode)
 	}
@@ -145,7 +145,7 @@ func TestStandardFinder(t *testing.T) {
 	h.keys("sbgo")
 	h.eventually("絞ったファイル", func() bool { return finderText(h.e) == gop+"sub/beta.go" })
 	h.keys("<CR>")
-	h.eventually("開いたファイル", func() bool { return h.e.float == nil && h.e.bufferName(h.e.cur) == filepath.Join("sub", "beta.go") })
+	h.eventually("開いたファイル", func() bool { return h.e.float == nil && h.e.bufferName(h.cur()) == filepath.Join("sub", "beta.go") })
 
 	if _, err := exec.LookPath("rg"); err == nil {
 		h.keys("<Space>fg")
@@ -154,14 +154,14 @@ func TestStandardFinder(t *testing.T) {
 		h.eventually("検索の結果", func() bool { return finderText(h.e) == gop+"sub/beta.go:3:6: func Needle() {}" })
 		h.keys("<CR>")
 		h.eventually("一致の位置", func() bool {
-			return h.e.float == nil && h.e.bufferName(h.e.cur) == filepath.Join("sub", "beta.go") && h.e.cur.state.Cursor() == buffer.Position{Line: 2, Byte: 5}
+			return h.e.float == nil && h.e.bufferName(h.cur()) == filepath.Join("sub", "beta.go") && h.cur().state.Cursor() == buffer.Position{Line: 2, Byte: 5}
 		})
 	}
 
 	h.keys("<Space>fb")
 	h.eventually("タブの一覧", func() bool { return finderText(h.e) == txt+"a.txt\n"+gop+"sub/beta.go" })
 	h.keys("a.t<CR>")
-	h.eventually("移ったタブ", func() bool { return h.e.float == nil && h.e.bufferName(h.e.cur) == "a.txt" })
+	h.eventually("移ったタブ", func() bool { return h.e.float == nil && h.e.bufferName(h.cur()) == "a.txt" })
 
 	// finder.resume は、最後のファインダーを最後の入力で開き直す。
 	h.keys("<Space>fp")
@@ -176,7 +176,7 @@ func TestStandardFinder(t *testing.T) {
 	h.eventually("絞ったキー", func() bool { return strings.HasPrefix(finderText(h.e), "Y ") })
 	h.keys("<CR>")
 	h.eventually("実行した Y", func() bool {
-		r, ok := h.e.cur.state.Registers().Head()
+		r, ok := h.cur().state.Registers().Head()
 		return h.e.float == nil && ok && r.Text == "alpha" && !r.Linewise
 	})
 	h.keys("<Space>fc")
@@ -184,7 +184,7 @@ func TestStandardFinder(t *testing.T) {
 	h.keys("readonly")
 	h.eventually("絞ったコマンド", func() bool { return strings.HasPrefix(finderText(h.e), ":readonly") })
 	h.keys("<CR>")
-	h.eventually("実行した :readonly", func() bool { return h.e.float == nil && h.e.cur.buf.ReadOnly() })
+	h.eventually("実行した :readonly", func() bool { return h.e.float == nil && h.cur().buf.ReadOnly() })
 	h.keys(":readonly<CR>")
 }
 
@@ -289,7 +289,7 @@ func TestFinderMacro(t *testing.T) {
 	h.eventually("再生の後", func() bool { return h.e.float == nil && h.e.floatSeq == before+1 })
 	var text string
 	var modified bool
-	h.e.do(func() { text, modified = h.e.cur.buf.Text(), h.e.cur.buf.Modified() })
+	h.e.do(func() { text, modified = h.cur().buf.Text(), h.cur().buf.Modified() })
 	if text != "alpha" || modified {
 		t.Errorf("after @b: %q modified=%v", text, modified)
 	}
@@ -298,11 +298,11 @@ func TestFinderMacro(t *testing.T) {
 	h.keys("qc<Space>ff")
 	h.eventually("記録中のファインダー", func() bool { return finderText(h.e) == "a.txt\nb.txt" })
 	h.keys("b.t<CR>")
-	h.eventually("開いた b.txt", func() bool { return h.e.float == nil && h.e.bufferName(h.e.cur) == "b.txt" })
+	h.eventually("開いた b.txt", func() bool { return h.e.float == nil && h.e.bufferName(h.cur()) == "b.txt" })
 	h.keys("q:b a.txt<CR>")
-	h.eventually("a.txt", func() bool { return h.e.bufferName(h.e.cur) == "a.txt" })
+	h.eventually("a.txt", func() bool { return h.e.bufferName(h.cur()) == "a.txt" })
 	h.keys("@c")
-	h.eventually("再生で開いた b.txt", func() bool { return h.e.float == nil && h.e.bufferName(h.e.cur) == "b.txt" })
+	h.eventually("再生で開いた b.txt", func() bool { return h.e.float == nil && h.e.bufferName(h.cur()) == "b.txt" })
 	h.e.do(func() { text = h.e.findPath(filepath.Join(dir, "a.txt")).buf.Text() })
 	if text != "alpha" {
 		t.Errorf("a.txt after @c: %q", text)
@@ -323,7 +323,7 @@ func TestFinderMacroKeysAfterSelect(t *testing.T) {
 	h.keys("beta")
 	h.eventually("絞った一覧", func() bool { return finderText(h.e) == "5: beta line" })
 	h.keys("<CR>")
-	h.eventually("選んだ行", func() bool { return h.e.float == nil && h.e.cur.state.Cursor().Line == 4 })
+	h.eventually("選んだ行", func() bool { return h.e.float == nil && h.cur().state.Cursor().Line == 4 })
 	h.keys("jq")
 	h.settle()
 	if got := h.cursor().Line; got != 5 {
@@ -331,7 +331,7 @@ func TestFinderMacroKeysAfterSelect(t *testing.T) {
 	}
 	// 記録の中身は、打ったキーのままである。
 	var rec string
-	h.e.do(func() { r, _ := h.e.cur.state.Registers().Get('a'); rec = r.Text })
+	h.e.do(func() { r, _ := h.cur().state.Registers().Get('a'); rec = r.Text })
 	if rec != " flbeta\rj" {
 		t.Errorf("記録 = %q", rec)
 	}
@@ -348,7 +348,7 @@ func TestFinderMacroKeysAfterSelect(t *testing.T) {
 
 	// <CR> の後に dd、ix<Esc> が続くマクロも、選んだ行で働く。3@a は 1 回ごとに選んでから続ける。
 	set := func(keys string) {
-		h.e.do(func() { h.e.cur.state.Registers().Set('a', command.Register{Text: keys}) })
+		h.e.do(func() { h.cur().state.Registers().Set('a', command.Register{Text: keys}) })
 	}
 	set(" flbeta\rix\x1b")
 	h.keys("gg3@a")
@@ -394,7 +394,7 @@ func TestFinderMacroExecuteThenKeys(t *testing.T) {
 		h.keys("<CR>")
 		// 選んだものの実行（editor/execute）は、ファインダーが閉じた後に届く。実行の結果（元のバッファの変化）を待ってから続くキーを打つ。
 		// 閉じたことだけを待つと、-race の下では実行より先に j が進み、記録が食い違った（PR #694 の再レビューの推奨 5）。
-		h.eventually("選んだものの実行", func() bool { return h.e.float == nil && h.e.cur.buf.Text() != lines })
+		h.eventually("選んだものの実行", func() bool { return h.e.float == nil && h.cur().buf.Text() != lines })
 		h.keys("jq")
 		h.settle()
 	}
@@ -408,7 +408,7 @@ func TestFinderMacroExecuteThenKeys(t *testing.T) {
 	undone := func() {
 		h.t.Helper()
 		h.keys("u")
-		h.eventually("戻した中身", func() bool { return h.e.cur.buf.Text() == lines })
+		h.eventually("戻した中身", func() bool { return h.cur().buf.Text() == lines })
 		h.settle()
 	}
 
@@ -505,7 +505,7 @@ func TestFinderMacroSelectedInReplay(t *testing.T) {
 		h, replayed, now, choose := setup(t)
 		h.keys("qa<Space>fc")
 		choose("finder.lines", func() bool { f := h.e.float; return f != nil && strings.Contains(f.title, "行") })
-		choose("x", func() bool { return h.e.float == nil && h.e.cur.state.Cursor().Line == 5 })
+		choose("x", func() bool { return h.e.float == nil && h.cur().state.Cursor().Line == 5 })
 		h.keys("ddq")
 		h.settle()
 		rec := now()
@@ -523,7 +523,7 @@ func TestFinderMacroSelectedInReplay(t *testing.T) {
 	t.Run("外部のコマンド", func(t *testing.T) {
 		h, replayed, now, choose := setup(t)
 		h.keys("ggqd<Space>fk")
-		choose("F6", func() bool { return h.e.float == nil && h.e.cur.buf.Text() != lines })
+		choose("F6", func() bool { return h.e.float == nil && h.cur().buf.Text() != lines })
 		h.keys("jq")
 		h.settle()
 		rec := now()
@@ -543,7 +543,7 @@ func TestFinderMacroSelectedInReplay(t *testing.T) {
 	// 選んだキーが誤りになる。直に打つマクロと同じく E492 で止まり、続く j は働かない。
 	t.Run("誤り", func(t *testing.T) {
 		h, replayed, _, _ := setup(t)
-		h.e.do(func() { h.e.cur.state.Registers().Set('c', command.Register{Text: " fk<F10>\rj"}) })
+		h.e.do(func() { h.cur().state.Registers().Set('c', command.Register{Text: " fk<F10>\rj"}) })
 		h.keys("gg@c")
 		replayed("@c（:nosuchcmd）の後")
 		if line := h.cursor().Line; line != 0 || !strings.HasPrefix(h.message(), "E492") {
@@ -554,12 +554,12 @@ func TestFinderMacroSelectedInReplay(t *testing.T) {
 	// 選んだキーが自分を呼ぶマクロ。入れ子の上限で止まる。
 	t.Run("自分を呼ぶマクロ", func(t *testing.T) {
 		h, replayed, _, _ := setup(t)
-		h.e.do(func() { h.e.cur.state.Registers().Set('b', command.Register{Text: "A.\x1b fk<F5>\r"}) })
+		h.e.do(func() { h.cur().state.Registers().Set('b', command.Register{Text: "A.\x1b fk<F5>\r"}) })
 		h.keys("gg@b")
 		replayed("@b（自分を呼ぶ）の後")
 		dots := func() int {
 			var n int
-			h.e.do(func() { n = strings.Count(h.e.cur.buf.Line(0), ".") })
+			h.e.do(func() { n = strings.Count(h.cur().buf.Line(0), ".") })
 			return n
 		}
 		n := dots()
@@ -779,7 +779,7 @@ func TestEditorExecuteGuard(t *testing.T) {
 	h.waitMessage(notSelected)
 	check("実行と 2 回目", "lpha\nbeta")
 	var modified bool
-	h.e.do(func() { modified = h.e.cur.buf.Modified() })
+	h.e.do(func() { modified = h.cur().buf.Modified() })
 	if !modified {
 		t.Errorf("x did not modify the buffer")
 	}

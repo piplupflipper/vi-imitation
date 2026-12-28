@@ -20,7 +20,7 @@ import (
 
 // setLinewiseRegister は、レジスター r に行単位の text を入れる。
 func setLinewiseRegister(h *harness, r rune, text string) {
-	h.e.do(func() { h.e.cur.state.Registers().Set(r, command.Register{Text: text, Linewise: true}) })
+	h.e.do(func() { h.cur().state.Registers().Set(r, command.Register{Text: text, Linewise: true}) })
 }
 
 // 偽の拡張機能で、送らなくなったときに表示のデータを消し、送らない間の一覧を捨て、操作の失敗を日本語で知らせる。
@@ -33,13 +33,13 @@ func TestInvalidUTF8Withheld(t *testing.T) {
 	// 送っている間に届いた表示のデータを持たせておく。
 	rng := ext.Range{End: ext.Position{Byte: 3}}
 	h.e.do(func() {
-		v := ext.Version(h.e.cur.buf.Version())
-		h.e.setDecorations("x", ext.DecorationSetParams{Buffer: h.e.cur.id, Version: v, Decorations: []ext.Decoration{{Range: rng, Style: "keyword"}}})
-		h.e.setDiagnostics("x", ext.DiagnosticSetParams{Buffer: h.e.cur.id, Version: v, Diagnostics: []ext.Diagnostic{{Range: rng, Message: "m"}}})
-		h.e.setSigns("x", ext.SignSetParams{Buffer: h.e.cur.id, Version: v, Signs: []ext.Sign{{Line: 0, Kind: ext.SignBreakpoint}}})
+		v := ext.Version(h.cur().buf.Version())
+		h.e.setDecorations("x", ext.DecorationSetParams{Buffer: h.cur().id, Version: v, Decorations: []ext.Decoration{{Range: rng, Style: "keyword"}}})
+		h.e.setDiagnostics("x", ext.DiagnosticSetParams{Buffer: h.cur().id, Version: v, Diagnostics: []ext.Diagnostic{{Range: rng, Message: "m"}}})
+		h.e.setSigns("x", ext.SignSetParams{Buffer: h.cur().id, Version: v, Signs: []ext.Sign{{Line: 0, Kind: ext.SignBreakpoint}}})
 	})
 	h.eventually("色の表", func() bool {
-		return h.e.cur.decoView != nil && len(h.e.cur.diagnostics) == 1 && len(h.e.cur.signs) == 1
+		return h.cur().decoView != nil && len(h.cur().diagnostics) == 1 && len(h.cur().signs) == 1
 	})
 
 	setLinewiseRegister(h, 'a', "\xff")
@@ -49,7 +49,7 @@ func TestInvalidUTF8Withheld(t *testing.T) {
 		t.Fatalf(`gg"aP: text = %q`, got)
 	}
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		if len(bs.decorations) != 0 || bs.decoView != nil || len(bs.diagnostics) != 0 || len(bs.signs) != 0 {
 			t.Errorf("送らなくなった後も表示のデータが残る: decorations=%v decoView=%v diagnostics=%v signs=%v", bs.decorations, bs.decoView != nil, bs.diagnostics, bs.signs)
 		}
@@ -123,7 +123,7 @@ func TestInvalidUTF8ClearsTreesitterDecorations(t *testing.T) {
 	}
 	dir := writeFiles(t, map[string]string{"a.go": "package a\n\nfunc f() {}\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: []exthost.Spec{treesitterExtension(t)}}, "a.go")
-	h.eventually("tree-sitter の色", func() bool { return len(h.e.cur.decorations["treesitter"].decorations) > 0 })
+	h.eventually("tree-sitter の色", func() bool { return len(h.cur().decorations["treesitter"].decorations) > 0 })
 
 	setLinewiseRegister(h, 'a', "\xff")
 	h.keys(`gg"aP`)
@@ -131,19 +131,19 @@ func TestInvalidUTF8ClearsTreesitterDecorations(t *testing.T) {
 	if got := h.text(); got != "\xff\npackage a\n\nfunc f() {}" {
 		t.Fatalf(`gg"aP: text = %q`, got)
 	}
-	h.eventually("古い色を消す", func() bool { return len(h.e.cur.decorations) == 0 && h.e.cur.decoView == nil })
+	h.eventually("古い色を消す", func() bool { return len(h.cur().decorations) == 0 && h.cur().decoView == nil })
 	// 送っていない間に、行き違いの一覧が届いても持たない。
 	time.Sleep(300 * time.Millisecond)
 	h.e.do(func() {
-		if len(h.e.cur.decorations) != 0 {
-			t.Errorf("送っていない間の色 = %v", h.e.cur.decorations)
+		if len(h.cur().decorations) != 0 {
+			t.Errorf("送っていない間の色 = %v", h.cur().decorations)
 		}
 	})
 
 	h.keys("u")
 	h.settle()
 	h.eventually("解析し直した色", func() bool {
-		ds, ok := h.e.cur.decorations["treesitter"]
-		return ok && uint64(ds.version) == h.e.cur.buf.Version() && len(ds.decorations) > 0 && ds.decorations[0].Range.Start.Line == 0
+		ds, ok := h.cur().decorations["treesitter"]
+		return ok && uint64(ds.version) == h.cur().buf.Version() && len(ds.decorations) > 0 && ds.decorations[0].Range.Start.Line == 0
 	})
 }

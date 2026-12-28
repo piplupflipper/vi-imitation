@@ -294,7 +294,7 @@ func TestSwitcherHiddenUpdates(t *testing.T) {
 				t.Errorf("捨てた子のバッファ %d を閉じていない", bs.id)
 			}
 		}
-		if h.e.cur != f.bs {
+		if h.cur() != f.bs {
 			t.Errorf("キーを受けるバッファが選んだ子でない")
 		}
 	})
@@ -443,7 +443,7 @@ func TestSwitcherPane(t *testing.T) {
 		return si
 	}
 	curTab := func() (name string) {
-		h.e.do(func() { name = filepath.Base(h.e.cur.path) })
+		h.e.do(func() { name = filepath.Base(h.cur().path) })
 		return name
 	}
 	comp.keys("<Tab>")

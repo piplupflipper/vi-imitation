@@ -21,7 +21,7 @@ func (h *harness) foreign(eds ...buffer.Edit) {
 	h.t.Helper()
 	h.settle()
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		if _, err := h.e.applyExternal(bs, buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: eds}); err != nil {
 			h.t.Fatal(err)
 		}
@@ -230,8 +230,8 @@ func TestSnippetLeaveByCursor(t *testing.T) {
 	h.keys("<Esc>q")
 	h.settle()
 	h.e.do(func() {
-		r, _ := h.e.cur.state.Registers().Get('a')
-		h.e.cur.state.Registers().Set('b', command.Register{Text: r.Text})
+		r, _ := h.cur().state.Registers().Get('a')
+		h.cur().state.Registers().Set('b', command.Register{Text: r.Text})
 	})
 	h.keys("uu")
 	h.settle()
@@ -361,20 +361,20 @@ func TestSnippetReload(t *testing.T) {
 	h.keys("<Esc>o")
 	h.expand(1)
 	h.steps(sessionStep{"x", "ab\n\t\n(x|)()"})
-	h.e.do(func() { h.e.reloadFromDisk(h.e.cur, buffer.New("AB\n\t\n(x)()\n")) })
+	h.e.do(func() { h.e.reloadFromDisk(h.cur(), buffer.New("AB\n\t\n(x)()\n")) })
 	h.steps(sessionStep{"<Tab>", "AB\n\t\n(x\t|)()"})
 	// 本文の中の、入力位置の無い行だけが変わった読み直しでも終わる。
 	h.keys("<Esc>o")
 	h.expand(2)
 	h.steps(sessionStep{"x", "AB\n\t\n(x\t)()\n(x|\nmid\n)"})
-	h.e.do(func() { h.e.reloadFromDisk(h.e.cur, buffer.New("AB\n\t\n(x\t)()\n(x\nMID\n)\n")) })
+	h.e.do(func() { h.e.reloadFromDisk(h.cur(), buffer.New("AB\n\t\n(x\t)()\n(x\nMID\n)\n")) })
 	h.steps(sessionStep{"<Tab>", "AB\n\t\n(x\t)()\n(x\t|\nMID\n)"}, sessionStep{"<Esc>3dd", "AB\n\t\n|(x\t)()"})
 
 	h.keys("<Esc>o")
 	h.expand(1)
 	h.steps(sessionStep{"x", "AB\n\t\n(x\t)()\n(x|)()"})
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		h.e.replaceBuffer(bs, buffer.New("new\n"))
 		if bs.snips != nil || bs.foreignEdit != 0 {
 			t.Errorf("差し替えた後も移動の状態が残る: %d 個、%d", len(bs.snips), bs.foreignEdit)
@@ -390,8 +390,8 @@ func TestSnippetFold(t *testing.T) {
 	closeAll := func(h *harness) {
 		h.foldBraces()
 		h.e.do(func() {
-			h.e.cur.folds.CloseAll()
-			h.e.cur.folds.Reveal(h.e.cur.state.Cursor().Line)
+			h.cur().folds.CloseAll()
+			h.cur().folds.Reveal(h.cur().state.Cursor().Line)
 		})
 	}
 	h := startSession(t, "f {\n1\n}\n\ng {\n2\n}\n", Config{}, "($1)($2)", "$1\nk {\n$2\n}")

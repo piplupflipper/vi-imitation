@@ -129,7 +129,7 @@ func TestDiffStartReusesPane(t *testing.T) {
 			}
 			if memo != "" {
 				h.e.do(func() {
-					if !h.e.cur.buf.Modified() {
+					if !h.cur().buf.Modified() {
 						t.Error("メモの未保存の印が消えた")
 					}
 				})

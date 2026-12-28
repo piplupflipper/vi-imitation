@@ -74,7 +74,7 @@ func TestKeymapCommandConfig(t *testing.T) {
 	h.settle()
 	h.eventually("<C-l> で色を消す", func() bool { return rows() == "|" })
 	var mode command.Mode
-	h.e.do(func() { mode = h.e.cur.state.Mode() })
+	h.e.do(func() { mode = h.cur().state.Mode() })
 	if mode != command.ModeNormal {
 		t.Errorf("<C-l> の後のモード = %v", mode)
 	}
@@ -150,7 +150,7 @@ func TestKeymapCommandModes(t *testing.T) {
 		return m
 	}
 	var first *bufferState
-	h.e.do(func() { first = h.e.cur })
+	h.e.do(func() { first = h.cur() })
 
 	// ビジュアルモードの <C-n> は選択を残す。
 	h.keys("vj<C-n>")
@@ -164,7 +164,7 @@ func TestKeymapCommandModes(t *testing.T) {
 	h.keys("<C-t>")
 	h.settle()
 	var second *bufferState
-	h.e.do(func() { second = h.e.cur })
+	h.e.do(func() { second = h.cur() })
 	if second == first || modeOf(first) != command.ModeNormal || modeOf(second) != command.ModeNormal {
 		t.Errorf("visual <C-t>: mode %v → %v", modeOf(first), modeOf(second))
 	}
@@ -173,7 +173,7 @@ func TestKeymapCommandModes(t *testing.T) {
 	h.keys(":b a.txt<CR>ggAfoo<C-t>")
 	h.settle()
 	var third *bufferState
-	h.e.do(func() { third = h.e.cur })
+	h.e.do(func() { third = h.cur() })
 	if third == first || third == second || modeOf(third) != command.ModeInsert || modeOf(first) != command.ModeNormal {
 		t.Fatalf("insert <C-t>: mode %v → %v", modeOf(first), modeOf(third))
 	}
@@ -211,7 +211,7 @@ func TestExternalSwitchKeepsNormal(t *testing.T) {
 			h.keys(tc.keys)
 			h.settle()
 			var first *bufferState
-			h.e.do(func() { first = h.e.cur })
+			h.e.do(func() { first = h.cur() })
 			done := make(chan string, 1)
 			if _, err := h.e.Wait(context.Background(), WaitInfo{Files: []string{filepath.Join(dir, "x.txt")}, Done: func(r string) { done <- r }}); err != nil {
 				t.Fatal(err)
@@ -221,7 +221,7 @@ func TestExternalSwitchKeepsNormal(t *testing.T) {
 			var curMode, firstMode command.Mode
 			var firstText string
 			h.e.do(func() {
-				cur, curMode, firstMode = h.e.cur, h.e.cur.state.Mode(), first.state.Mode()
+				cur, curMode, firstMode = h.cur(), h.cur().state.Mode(), first.state.Mode()
 				firstText = strings.TrimSuffix(first.buf.Text(), "\n")
 			})
 			if cur == first || filepath.Base(cur.path) != "x.txt" {
@@ -260,7 +260,7 @@ func TestKeymapCommandPopupFromInsert(t *testing.T) {
 		},
 	}, "a.txt")
 	var first *bufferState
-	h.e.do(func() { first = h.e.cur })
+	h.e.do(func() { first = h.cur() })
 	h.keys("Afoo<C-p>")
 	h.eventually("ポップアップ", func() bool { return h.e.float != nil && h.e.float.focused })
 	var baseMode command.Mode
@@ -269,11 +269,11 @@ func TestKeymapCommandPopupFromInsert(t *testing.T) {
 		t.Errorf("ポップアップを開いた後の a.txt のモード = %v", baseMode)
 	}
 	h.keys("gg<CR>")
-	h.eventually("選んだファイルへ移る", func() bool { return h.e.cur.path == opened })
+	h.eventually("選んだファイルへ移る", func() bool { return h.cur().path == opened })
 	var curMode command.Mode
 	var text string
 	h.e.do(func() {
-		curMode, baseMode = h.e.cur.state.Mode(), first.state.Mode()
+		curMode, baseMode = h.cur().state.Mode(), first.state.Mode()
 		text = strings.TrimSuffix(first.buf.Text(), "\n")
 	})
 	if curMode != command.ModeNormal || baseMode != command.ModeNormal || text != "abcfoo" {
@@ -332,11 +332,11 @@ func TestKeymapCommandOpenFromInsert(t *testing.T) {
 		},
 	}, "a.txt", "b.txt")
 	var first *bufferState
-	h.e.do(func() { first = h.e.cur })
+	h.e.do(func() { first = h.cur() })
 	h.keys("ggAfoo<C-g>")
-	h.eventually("a.txt へ移る", func() bool { return h.e.cur.path == filepath.Join(dir, "a.txt") })
+	h.eventually("a.txt へ移る", func() bool { return h.cur().path == filepath.Join(dir, "a.txt") })
 	var mode, firstMode command.Mode
-	h.e.do(func() { mode, firstMode = h.e.cur.state.Mode(), first.state.Mode() })
+	h.e.do(func() { mode, firstMode = h.cur().state.Mode(), first.state.Mode() })
 	if mode != command.ModeInsert || firstMode != command.ModeNormal {
 		t.Fatalf("移った先 %v、a.txt %v", mode, firstMode)
 	}
@@ -344,7 +344,7 @@ func TestKeymapCommandOpenFromInsert(t *testing.T) {
 	h.settle()
 	var text, firstText string
 	h.e.do(func() {
-		text = h.e.cur.buf.Text()
+		text = h.cur().buf.Text()
 		firstText = strings.TrimSuffix(first.buf.Text(), "\n")
 	})
 	if text != "a1\nbara2" || firstText != "abcfoo\ndef" {

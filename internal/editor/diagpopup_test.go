@@ -44,7 +44,7 @@ func startDiagPopup(t *testing.T, opts map[string]option.Value, cfg Config, file
 // setDiags は、カーソルのあるタブのバッファに、拡張機能 id の診断 ds を、今のバージョン番号で置く。
 func setDiags(h *harness, id string, ds []ext.Diagnostic) {
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		h.e.setDiagnostics(id, ext.DiagnosticSetParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Diagnostics: ds})
 	})
 }

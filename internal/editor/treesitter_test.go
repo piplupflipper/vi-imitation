@@ -41,7 +41,7 @@ func TestTreesitterBlockObject(t *testing.T) {
 			dir := writeFiles(t, map[string]string{"a.go": src})
 			h := start(t, Config{WorkDir: dir, Extensions: []exthost.Spec{spec}}, "a.go")
 			if tt.macro != "" {
-				h.e.do(func() { h.e.cur.state.Registers().Set('q', command.Register{Text: tt.macro}) })
+				h.e.do(func() { h.cur().state.Registers().Set('q', command.Register{Text: tt.macro}) })
 			}
 			h.keys(tt.keys)
 			h.settle()
@@ -49,7 +49,7 @@ func TestTreesitterBlockObject(t *testing.T) {
 				t.Errorf("text = %q, want %q (message %q)", got, tt.text, h.message())
 			}
 			var reg command.Register
-			h.e.do(func() { reg, _ = h.e.cur.state.Registers().Get('a') })
+			h.e.do(func() { reg, _ = h.cur().state.Registers().Get('a') })
 			if reg.Text != tt.reg {
 				t.Errorf("register a = %q, want %q", reg.Text, tt.reg)
 			}

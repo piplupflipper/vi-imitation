@@ -33,7 +33,7 @@ func TestSignColumn(t *testing.T) {
 	h.keys("ia<CR>b<CR>c<Esc>")
 	h.settle()
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		v := ext.Version(bs.buf.Version())
 		h.e.setSigns("dap", ext.SignSetParams{Buffer: bs.id, Version: v, Signs: []ext.Sign{
 			{Line: 0, Kind: ext.SignBreakpoint}, {Line: 2, Kind: ext.SignBreakpoint}, {Line: 2, Kind: ext.SignExecutionPoint},
@@ -48,7 +48,7 @@ func TestSignColumn(t *testing.T) {
 	h.keys("Oz<Esc>")
 	h.screenHas("行を足した後の印", "  z\nB a\nW b\n=>c")
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		v := ext.Version(bs.buf.Version())
 		h.e.setSigns("dap", ext.SignSetParams{Buffer: bs.id, Version: v})
 		h.e.setDiagnostics("lsp", ext.DiagnosticSetParams{Buffer: bs.id, Version: v})

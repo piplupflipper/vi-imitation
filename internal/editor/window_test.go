@@ -193,8 +193,8 @@ func TestBandClick(t *testing.T) {
 	var version ext.Version
 	set := func(lines ...ext.BandLine) {
 		h.e.do(func() {
-			version = ext.Version(h.e.cur.buf.Version())
-			h.e.setBand("w", ext.BandSetParams{Window: windowIDOf(h.e.view), Buffer: h.e.cur.id, Version: version, Lines: lines})
+			version = ext.Version(h.cur().buf.Version())
+			h.e.setBand("w", ext.BandSetParams{Window: windowIDOf(h.e.view), Buffer: h.cur().id, Version: version, Lines: lines})
 			h.e.render()
 		})
 	}
@@ -295,8 +295,8 @@ func TestBandFollowsColors(t *testing.T) {
 	h.settle()
 	h.e.do(func() {
 		h.e.setBand("w", ext.BandSetParams{
-			Window: windowIDOf(h.e.view), Buffer: h.e.cur.id,
-			Version: ext.Version(h.e.cur.buf.Version()), Lines: []ext.BandLine{{Text: "BAND", Line: ext.SourceLine(9)}},
+			Window: windowIDOf(h.e.view), Buffer: h.cur().id,
+			Version: ext.Version(h.cur().buf.Version()), Lines: []ext.BandLine{{Text: "BAND", Line: ext.SourceLine(9)}},
 		})
 		h.e.render()
 	})
@@ -410,8 +410,8 @@ func TestBandSeqAndLeft(t *testing.T) {
 	set := func(seq uint64, lines ...ext.BandLine) {
 		h.e.do(func() {
 			h.e.setBand("w", ext.BandSetParams{
-				Window: windowIDOf(h.e.view), Buffer: h.e.cur.id,
-				Version: ext.Version(h.e.cur.buf.Version()), Seq: seq, Lines: lines,
+				Window: windowIDOf(h.e.view), Buffer: h.cur().id,
+				Version: ext.Version(h.cur().buf.Version()), Seq: seq, Lines: lines,
 			})
 			h.e.render()
 		})

@@ -253,7 +253,7 @@ func TestSurroundInputPaste(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "word one\n"})
 	h := start(t, Config{WorkDir: dir}, "a.txt")
 	line := func() (s string) {
-		h.e.do(func() { s = h.e.cur.state.CommandLine() })
+		h.e.do(func() { s = h.cur().state.CommandLine() })
 		return s
 	}
 	h.keys("saiwf")
@@ -288,7 +288,7 @@ func TestSurroundInputWhileEdited(t *testing.T) {
 		h.keys(tt.before)
 		h.settle()
 		h.e.do(func() {
-			bs := h.e.cur
+			bs := h.cur()
 			tx := buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{{Text: "new\n"}}}
 			if _, err := h.e.applyExternal(bs, tx); err != nil {
 				t.Error(err)

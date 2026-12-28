@@ -109,7 +109,7 @@ func TestTermFocusIsNotKey(t *testing.T) {
 	}
 	line := func() int {
 		var n int
-		h.e.do(func() { n = h.e.cur.state.Cursor().Line })
+		h.e.do(func() { n = h.cur().state.Cursor().Line })
 		return n
 	}
 
@@ -153,7 +153,7 @@ func TestTermFocusIsNotKey(t *testing.T) {
 	toggle()
 	h.keys("k")
 	h.settle()
-	h.eventually("ノーマルモード", func() bool { return h.e.cur.state.Mode() == command.ModeNormal })
+	h.eventually("ノーマルモード", func() bool { return h.cur().state.Mode() == command.ModeNormal })
 	if got := h.text(); got != "onex\ntwo\nthree\nfour" {
 		t.Fatalf("インサートモードで通知を受けた後 = %q", got)
 	}
@@ -169,7 +169,7 @@ func TestTermFocusIsNotKey(t *testing.T) {
 	h.settle()
 	var reg string
 	h.e.do(func() {
-		r, _ := h.e.cur.state.Registers().Get('a')
+		r, _ := h.cur().state.Registers().Get('a')
 		reg = r.Text
 	})
 	if reg != "Ay\x1b" {

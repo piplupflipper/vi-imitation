@@ -139,16 +139,16 @@ func TestDiagnosticVersions(t *testing.T) {
 	})
 	// 先頭に行を足すと、持っている診断は下へずれる。
 	h.e.do(func() {
-		h.e.setDiagnostics("x", ext.DiagnosticSetParams{Buffer: h.e.cur.id, Version: ext.Version(h.e.cur.buf.Version()), Diagnostics: diag(1)})
+		h.e.setDiagnostics("x", ext.DiagnosticSetParams{Buffer: h.cur().id, Version: ext.Version(h.cur().buf.Version()), Diagnostics: diag(1)})
 	})
 	h.keys("ggOz<Esc>")
 	h.settle()
 	h.e.do(func() {
-		if got := h.e.cur.diagnostics["x"][0].Range.Start.Line; got != 2 {
+		if got := h.cur().diagnostics["x"][0].Range.Start.Line; got != 2 {
 			t.Errorf("O の後の行 = %d", got)
 		}
 		res := h.e.diagnosticList(ext.DiagnosticListParams{})
-		if len(res.Entries) != 1 || uint64(res.Entries[0].Version) != h.e.cur.buf.Version() {
+		if len(res.Entries) != 1 || uint64(res.Entries[0].Version) != h.cur().buf.Version() {
 			t.Errorf("diagnostic/list = %+v", res)
 		}
 	})

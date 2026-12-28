@@ -204,7 +204,7 @@ func TestInputAskWithdrawn(t *testing.T) {
 	// 取り下げから捨てる間が過ぎた後に打った dd と @a は、<Esc> を打たなくても効く。
 	h.e.do(func() {
 		h.e.withdrawWindow = 100 * time.Millisecond
-		h.e.cur.state.Registers().Set('a', command.Register{Text: "x"})
+		h.cur().state.Registers().Set('a', command.Register{Text: "x"})
 	})
 	h.keys(":fake.inputcancel<CR>")
 	h.waitInput("打ってから待つ問い", "", "式:")
@@ -244,7 +244,7 @@ func TestInputAskNotRecorded(t *testing.T) {
 	h.settle()
 	var got string
 	h.e.do(func() {
-		r, _ := h.e.cur.state.Registers().Get('a')
+		r, _ := h.cur().state.Registers().Get('a')
 		got = r.Text
 	})
 	if got != `\i` {

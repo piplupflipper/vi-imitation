@@ -31,11 +31,11 @@ func TestFoldOpensOnExtensionMove(t *testing.T) {
 		move func(h *harness)
 	}{
 		{"editor/open", func(h *harness) {
-			h.e.do(func() { h.e.moveCursor(h.e.cur, ext.EditorOpenParams{Position: at, Focus: true}, true) })
+			h.e.do(func() { h.e.moveCursor(h.cur(), ext.EditorOpenParams{Position: at, Focus: true}, true) })
 		}},
 		{"次の診断", func(h *harness) {
 			h.e.do(func() {
-				bs := h.e.cur
+				bs := h.cur()
 				h.e.setDiagnostics("lsp", ext.DiagnosticSetParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Diagnostics: []ext.Diagnostic{
 					{Range: ext.Range{Start: *at, End: ext.Position{Line: 3, Byte: 3}}, Message: "x"},
 				}})
@@ -43,14 +43,14 @@ func TestFoldOpensOnExtensionMove(t *testing.T) {
 			h.keys("<Space>lj")
 		}},
 		{"起動の引数の +{行番号}", func(h *harness) {
-			h.e.do(func() { startLine(h.e.cur, 4) })
+			h.e.do(func() { startLine(h.cur(), 4) })
 			h.keys("ll")
 		}},
 		{"別のバッファからの <C-o>", func(h *harness) {
 			h.keys("/2 b<CR>ll")
 			h.settle()
 			var a *bufferState
-			h.e.do(func() { a = h.e.cur })
+			h.e.do(func() { a = h.cur() })
 			b := strings.Replace(a.path, "a.txt", "b.txt", 1)
 			h.keys(":e " + b + "<CR>")
 			h.settle()
@@ -83,7 +83,7 @@ func TestFoldBackFromPopup(t *testing.T) {
 		h := startFoldMove(t)
 		h.settle()
 		var a *bufferState
-		h.e.do(func() { a = h.e.cur })
+		h.e.do(func() { a = h.cur() })
 		h.keys(":e " + strings.Replace(a.path, "a.txt", "b.txt", 1) + "<CR><C-^>:popup<CR>" + tc.move + tc.back)
 		h.settle()
 		h.e.do(func() {
@@ -106,7 +106,7 @@ func TestFoldExternalEditKeepsClosed(t *testing.T) {
 		h.settle()
 		var err error
 		h.e.do(func() {
-			bs := h.e.cur
+			bs := h.cur()
 			r := buffer.Range{Start: buffer.Position{Line: l1, Byte: b1}, End: buffer.Position{Line: l2, Byte: b2}}
 			_, err = h.e.applyExternal(bs, buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{{Range: r, Text: text}}})
 		})
@@ -131,7 +131,7 @@ func TestFoldExternalEditKeepsClosed(t *testing.T) {
 	h.keys("jj")
 	h.settle()
 	var path string
-	h.e.do(func() { path = h.e.cur.path })
+	h.e.do(func() { path = h.cur().path })
 	if err := os.WriteFile(path, []byte("t\nn\nf {\n1 a\n2 b\n}\nm\ng {\n3\n}\ne\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestFoldPaste(t *testing.T) {
 		h := startFoldMove(t)
 		h.keys(tc.keys)
 		h.settle()
-		h.e.do(func() { _ = h.e.handleResult(h.e.cur, h.e.cur.state.Paste("Z")) })
+		h.e.do(func() { _ = h.e.handleResult(h.cur(), h.cur().state.Paste("Z")) })
 		h.checkFold(tc.keys+" の後の貼り付け", tc.mask)
 		if got := strings.ReplaceAll(strings.TrimSuffix(h.text(), "\n"), "\n", "|"); got != tc.want {
 			t.Errorf("%s の後の貼り付け = %s, want %s", tc.keys, got, tc.want)
@@ -183,7 +183,7 @@ func TestFoldSelectionCoversFold(t *testing.T) {
 		h.keys(tc.keys)
 		h.settle()
 		h.e.do(func() {
-			start, end, linewise, _ := h.e.cur.state.Selection()
+			start, end, linewise, _ := h.cur().state.Selection()
 			f := h.e.frame().Selection
 			st := h.e.editorState().Selections[0]
 			if start.Line != tc.first || end.Line != tc.last || linewise != tc.linewise {
@@ -195,7 +195,7 @@ func TestFoldSelectionCoversFold(t *testing.T) {
 			if st.Start.Line != tc.first || st.End.Line != tc.last {
 				t.Errorf("%s: editor/state の選択 = %+v, want %d〜%d", tc.keys, st, tc.first, tc.last)
 			}
-			if m := h.e.cur.state.Mode(); m != command.ModeVisual && m != command.ModeVisualLine {
+			if m := h.cur().state.Mode(); m != command.ModeVisual && m != command.ModeVisualLine {
 				t.Errorf("%s: モード = %v", tc.keys, m)
 			}
 		})

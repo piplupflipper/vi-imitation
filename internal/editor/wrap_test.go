@@ -89,8 +89,8 @@ func TestDisplayLineMotion(t *testing.T) {
 		h.settle()
 		var pos, reg string
 		h.e.do(func() {
-			pos = h.e.cur.state.Cursor().String()
-			r, _ := h.e.cur.state.Registers().Get(0)
+			pos = h.cur().state.Cursor().String()
+			r, _ := h.cur().state.Registers().Get(0)
 			reg = r.Text
 		})
 		if pos != tt.pos {
@@ -151,7 +151,7 @@ func TestDisplayLinePadAndTab(t *testing.T) {
 		h.keys("<Esc>" + tt.keys)
 		h.settle()
 		var pos string
-		h.e.do(func() { pos = h.e.cur.state.Cursor().String() })
+		h.e.do(func() { pos = h.cur().state.Cursor().String() })
 		if pos != tt.pos {
 			t.Errorf("%s: カーソル = %s, want %s", tt.keys, pos, tt.pos)
 		}
@@ -174,7 +174,7 @@ func TestDisplayLineEdge(t *testing.T) {
 	h := startWrap(t, map[string]option.Value{option.LineWrapEnabled: option.BoolValue(true)})
 	cursor := func() string {
 		var s string
-		h.e.do(func() { s = h.e.cur.state.Cursor().String() })
+		h.e.do(func() { s = h.cur().state.Cursor().String() })
 		return s
 	}
 	h.keys("19G5gj")
@@ -264,7 +264,7 @@ func TestPageScrollWrap(t *testing.T) {
 		h.keys(tt.keys)
 		h.settle()
 		h.eventually(tt.keys, func() bool {
-			return h.e.renderer.Top()+1 == tt.top && h.e.cur.state.Cursor().Line+1 == tt.line
+			return h.e.renderer.Top()+1 == tt.top && h.cur().state.Cursor().Line+1 == tt.line
 		})
 	}
 }

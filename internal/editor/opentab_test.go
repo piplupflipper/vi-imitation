@@ -35,7 +35,7 @@ func (h *harness) tabState(bs *bufferState) string {
 // curTab は、読み込んでいる client のカーソルのあるタブのファイル名を返す。
 func (h *harness) curTab() string {
 	var s string
-	h.e.do(func() { s = filepath.Base(h.e.cur.path) })
+	h.e.do(func() { s = filepath.Base(h.cur().path) })
 	return s
 }
 
@@ -92,7 +92,7 @@ func TestEditorOpenTabOrder(t *testing.T) {
 				t.Errorf("%s のバッファ = %s, want client 0 のタブ", filepath.Base(p), h.tabState(bs))
 			}
 		}
-		if m := h.e.cur.state.Mode(); m != command.ModeNormal {
+		if m := h.cur().state.Mode(); m != command.ModeNormal {
 			t.Errorf("mode = %v, want normal", m)
 		}
 	})

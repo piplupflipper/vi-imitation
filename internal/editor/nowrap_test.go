@@ -21,7 +21,7 @@ func head40(s string) string { return strings.TrimRight(s[:40], " ") }
 // setNoWrap は、カーソルのあるバッファの版 v で、拡張機能 x の折り返さない塊を rs にする。
 func (h *harness) setNoWrap(v ext.Version, hide []ext.Mode, rs ...ext.NoWrapRegion) {
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		h.e.setNoWraps("x", ext.NoWrapSetParams{Buffer: bs.id, Version: v, Regions: rs, HideModes: hide})
 	})
 }
@@ -29,7 +29,7 @@ func (h *harness) setNoWrap(v ext.Version, hide []ext.Mode, rs ...ext.NoWrapRegi
 // version は、カーソルのあるバッファの今の版である。
 func (h *harness) version() ext.Version {
 	var v ext.Version
-	h.e.do(func() { v = ext.Version(h.e.cur.buf.Version()) })
+	h.e.do(func() { v = ext.Version(h.cur().buf.Version()) })
 	return v
 }
 
@@ -185,7 +185,7 @@ func TestNoWrapShiftAndModes(t *testing.T) {
 	h.keys("3Gi")
 	h.settle()
 	h.e.do(func() {
-		if l := h.e.lineLayout(h.e.cur, true); l.NoWrap != nil {
+		if l := h.e.lineLayout(h.cur(), true); l.NoWrap != nil {
 			t.Error("インサートモードの窓で塊を使った")
 		}
 	})
@@ -193,7 +193,7 @@ func TestNoWrapShiftAndModes(t *testing.T) {
 	h.keys("<Esc>")
 	h.settle()
 	h.e.do(func() {
-		if l := h.e.lineLayout(h.e.cur, true); l.NoWrap == nil {
+		if l := h.e.lineLayout(h.cur(), true); l.NoWrap == nil {
 			t.Error("インサートモードを抜けた窓で塊を使わない")
 		}
 	})
@@ -210,7 +210,7 @@ func TestNoWrapShiftAndModes(t *testing.T) {
 	h.settle()
 	h.e.do(func() {
 		h.e.clearExtension("x")
-		if h.e.cur.noWrapView != nil || len(h.e.cur.noWrapLayers) > 0 {
+		if h.cur().noWrapView != nil || len(h.cur().noWrapLayers) > 0 {
 			t.Error("拡張機能が止まった後に塊が残る")
 		}
 	})

@@ -128,20 +128,20 @@ func TestReloadRandomOnEditor(t *testing.T) {
 	copied := func(what string) {
 		t.Helper()
 		var skip bool
-		h.e.do(func() { skip = h.e.withheldBuffer(h.e.cur.id) })
+		h.e.do(func() { skip = h.e.withheldBuffer(h.cur().id) })
 		if skip {
 			return
 		}
 		h.keys(`\d`)
 		h.eventually(what+"の後の拡張機能の複製", func() bool {
-			return h.e.message.Text == fmt.Sprintf("v%d:%q", h.e.cur.buf.Version(), h.e.cur.buf.Text())
+			return h.e.message.Text == fmt.Sprintf("v%d:%q", h.cur().buf.Version(), h.cur().buf.Text())
 		})
 	}
 	check := func(what, want string) {
 		t.Helper()
 		h.settle()
 		h.e.do(func() {
-			if got := fileBytes(t, h.e.cur.buf); got != want {
+			if got := fileBytes(t, h.cur().buf); got != want {
 				t.Fatalf("%s: %q, want %q", what, got, want)
 			}
 		})
@@ -155,7 +155,7 @@ func TestReloadRandomOnEditor(t *testing.T) {
 		h.keys(":e!<CR>")
 		check(":e!", next)
 		h.e.do(func() {
-			if h.e.cur.buf.Modified() {
+			if h.cur().buf.Modified() {
 				t.Error("読み直した後に未保存の印が付いた")
 			}
 		})
@@ -259,7 +259,7 @@ func TestReloadKeepsUnchangedFolds(t *testing.T) {
 				list := func() {
 					h.settle()
 					h.e.do(func() {
-						b := h.e.cur.buf
+						b := h.cur().buf
 						var rs []ext.FoldRange
 						for l := range b.LineCount() {
 							if !strings.HasSuffix(b.Line(l), "{") {
@@ -271,16 +271,16 @@ func TestReloadKeepsUnchangedFolds(t *testing.T) {
 							}
 							rs = append(rs, r)
 						}
-						h.e.setFolds("x", ext.FoldSetParams{Buffer: h.e.cur.id, Version: ext.Version(b.Version()), Folds: rs})
+						h.e.setFolds("x", ext.FoldSetParams{Buffer: h.cur().id, Version: ext.Version(b.Version()), Folds: rs})
 					})
 				}
 				list()
 				h.keys("4Gzc9Gzc14GzcG")
 				h.checkFold("閉じた後", mask("...#--..#--..#--."))
 				var path string
-				h.e.do(func() { path = h.e.cur.path })
+				h.e.do(func() { path = h.cur().path })
 				writeExternal(t, path, tc.next)
-				h.eventually("自動の読み直し", func() bool { return h.e.cur.buf.Text()+"\n" == tc.next })
+				h.eventually("自動の読み直し", func() bool { return h.cur().buf.Text()+"\n" == tc.next })
 				h.checkFold("一覧が届く前", mask(tc.before))
 				list()
 				h.checkFold("一覧が届いた後", mask(tc.after))
@@ -292,7 +292,7 @@ func TestReloadKeepsUnchangedFolds(t *testing.T) {
 // braceFolds は、"{" で終わる行から、対応する "}" の行までの範囲を、今の版の一覧にして送る（入れ子を含む）。
 func (h *harness) braceFolds() {
 	h.settle()
-	h.e.do(func() { sendBraceFolds(h.e, h.e.cur) })
+	h.e.do(func() { sendBraceFolds(h.e, h.cur()) })
 }
 
 func sendBraceFolds(e *Editor, bs *bufferState) {
@@ -367,17 +367,17 @@ func TestReloadDoesNotMoveClosedMark(t *testing.T) {
 			h.keys(tc.closeKeys + "G")
 			h.settle()
 			h.e.do(func() {
-				if n := len(h.e.cur.folds.ClosedStarts()); n != strings.Count(tc.closeKeys, "zc") {
+				if n := len(h.cur().folds.ClosedStarts()); n != strings.Count(tc.closeKeys, "zc") {
 					t.Fatalf("閉じた範囲が %d 個", n)
 				}
 			})
 			writeExternal(t, filepath.Join(dir, "a.txt"), head+tc.next+end)
-			h.eventually("自動の読み直し", func() bool { return h.e.cur.buf.Text()+"\n" == head+tc.next+end })
+			h.eventually("自動の読み直し", func() bool { return h.cur().buf.Text()+"\n" == head+tc.next+end })
 			h.braceFolds()
 			h.e.do(func() {
 				var got []string
-				for _, l := range h.e.cur.folds.ClosedStarts() {
-					got = append(got, h.e.cur.buf.Line(l))
+				for _, l := range h.cur().folds.ClosedStarts() {
+					got = append(got, h.cur().buf.Line(l))
 				}
 				if !slices.Equal(got, tc.closed) {
 					t.Errorf("閉じた範囲 = %q, want %q", got, tc.closed)
@@ -398,7 +398,7 @@ func TestReloadMovesNoClosedMarkRandom(t *testing.T) {
 	stmts := []string{"\tx := 1\n", "\treturn nil\n", "\tif err != nil {\n\t\treturn err\n\t}\n", "\n", "\tfoo()\n"}
 	wrong := 0
 	h.e.do(func() {
-		e, bs := h.e, h.e.cur
+		e, bs := h.e, h.cur()
 		for range 3000 {
 			fs := make([]string, 2+r.IntN(5))
 			for i := range fs {
@@ -446,14 +446,14 @@ func TestReloadMovesDisplayDataWithLines(t *testing.T) {
 	h.keys("3G4G")
 	h.settle()
 	h.e.do(func() {
-		h.e.cur.signs["x"] = []ext.Sign{{Line: 2}}
-		h.e.cur.diagnostics["x"] = []ext.Diagnostic{{Range: ext.Range{Start: ext.Position{Line: 3}, End: ext.Position{Line: 3, Byte: 2}}}}
+		h.cur().signs["x"] = []ext.Sign{{Line: 2}}
+		h.cur().diagnostics["x"] = []ext.Diagnostic{{Range: ext.Range{Start: ext.Position{Line: 3}, End: ext.Position{Line: 3, Byte: 2}}}}
 	})
 	writeExternal(t, filepath.Join(dir, "a.txt"), "new\nl0\nl1\nl2\nl3\nl4\nL5")
 	h.keys(":e!<CR>")
 	h.settle()
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		if got := bs.signs["x"][0].Line; got != 3 {
 			t.Errorf("印の行 = %d, want 3", got)
 		}
@@ -476,7 +476,7 @@ func TestReloadMovesDisplayDataWithLines(t *testing.T) {
 		t.Errorf("u: text = %q", got)
 	}
 	h.e.do(func() {
-		if got := h.e.cur.signs["x"][0].Line; got != 2 {
+		if got := h.cur().signs["x"][0].Line; got != 2 {
 			t.Errorf("u の後の印の行 = %d, want 2", got)
 		}
 	})

@@ -21,7 +21,7 @@ func TestWhitespaceList(t *testing.T) {
 		var pos string
 		h.keys("<Esc>gg0j")
 		h.settle()
-		h.e.do(func() { pos = h.e.cur.state.Cursor().String() })
+		h.e.do(func() { pos = h.cur().state.Cursor().String() })
 		return pos
 	}
 	if got := cursorAfterJ(); got != "1:7" {

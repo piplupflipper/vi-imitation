@@ -136,7 +136,7 @@ func TestPopupCtrlWKeymapCommandLine(t *testing.T) {
 		t.Errorf("<C-w>m の後もポップアップが残る: %+v", fi)
 	}
 	h.e.do(func() {
-		if st := h.e.cur.state; st.Mode() != command.ModeCommandLine || st.CommandLine() != "tab.send " {
+		if st := h.cur().state; st.Mode() != command.ModeCommandLine || st.CommandLine() != "tab.send " {
 			t.Errorf("<C-w>m の後: mode = %v, コマンドライン %q", st.Mode(), st.CommandLine())
 		}
 	})

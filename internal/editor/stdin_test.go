@@ -23,9 +23,9 @@ type stdinState struct {
 func (h *harness) stdinState() stdinState {
 	var s stdinState
 	h.e.do(func() {
-		b := h.e.cur.buf
+		b := h.cur().buf
 		s = stdinState{
-			path: h.e.cur.path, text: b.Text(), noLines: b.NoLines(), eol: b.HasTrailingNewline(),
+			path: h.cur().path, text: b.Text(), noLines: b.NoLines(), eol: b.HasTrailingNewline(),
 			modified: b.Modified(), readOnly: b.ReadOnly(), undo: b.CanUndo(),
 		}
 	})
@@ -140,7 +140,7 @@ func TestStdinOfAttachedClients(t *testing.T) {
 	h.e.do(func() {
 		c := h.e.findClient(2)
 		tabs = len(c.tabs)
-		h.e.withView(c, func() { got = stdinState{text: h.e.cur.buf.Text(), modified: h.e.cur.buf.Modified()} })
+		h.e.withView(c, func() { got = stdinState{text: h.cur().buf.Text(), modified: h.cur().buf.Modified()} })
 	})
 	if want := (stdinState{text: "from wait", modified: true}); got != want || tabs != 2 {
 		t.Errorf("Wait の - のタブ = %+v（タブ %d 個）, want %+v のタブが足される", got, tabs, want)

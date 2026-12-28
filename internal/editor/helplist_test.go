@@ -486,7 +486,7 @@ func TestHelpListInMacro(t *testing.T) {
 	h.settle()
 	h.keys("@a")
 	h.settle()
-	h.eventually("再生の後", func() bool { return h.e.float == nil && h.e.cur.buf.Text() == "xx" })
+	h.eventually("再生の後", func() bool { return h.e.float == nil && h.cur().buf.Text() == "xx" })
 }
 
 // 一覧の 1 件ごとのプレビューの中身（説明を引き、欄の幅の行にする）を作る時間。

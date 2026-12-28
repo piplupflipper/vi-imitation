@@ -135,7 +135,7 @@ func TestStandardFilerPopup(t *testing.T) {
 		t.Fatalf("/ in the tree: cursor on %q", item)
 	}
 	h.keys("l")
-	h.eventually("選んだファイルのタブ", func() bool { return h.e.float == nil && h.e.cur.path == p("a.txt") })
+	h.eventually("選んだファイルのタブ", func() bool { return h.e.float == nil && h.cur().path == p("a.txt") })
 
 	// 開くたびに今のファイルまで開く。<CR> でファイルを選んでも閉じる。<Space>e をもう一度打つと閉じる。
 	h.keys("<Space>e")
@@ -145,7 +145,7 @@ func TestStandardFilerPopup(t *testing.T) {
 	h.keys("<Space>e")
 	waitTree("3 回目の木", "▸ .git\n▸ sub\n  .gitignore\n  .hidden\n  a.txt", p("a.txt"))
 	h.keys("k<CR>")
-	h.eventually("<CR> で選んだファイルのタブ", func() bool { return h.e.float == nil && h.e.cur.path == p(".hidden") })
+	h.eventually("<CR> で選んだファイルのタブ", func() bool { return h.e.float == nil && h.cur().path == p(".hidden") })
 }
 
 // 標準のファイラの拡張機能の <Space>E は、端末多重化ソフトの中では分割したペインに木を出し、出しっぱなしにする。
@@ -247,7 +247,7 @@ func TestStandardFilerPane(t *testing.T) {
 	// .hidden は peer のタブなので（FR-62）、.gitignore を選ぶ。
 	h.keys("kk<CR>")
 	h.eventually("外の <Space>E で選んだファイル", func() bool {
-		return h.e.float == nil && h.e.cur.path == p(".gitignore") &&
+		return h.e.float == nil && h.cur().path == p(".gitignore") &&
 			slices.ContainsFunc(h.e.view.tabs, func(b *bufferState) bool { return b.path == p(".gitignore") })
 	})
 }

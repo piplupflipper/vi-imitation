@@ -305,7 +305,7 @@ func TestHelpFallbackInMacro(t *testing.T) {
 	h.settle()
 	h.keys("@a")
 	h.settle()
-	h.eventually("再生の後", func() bool { return h.e.float == nil && h.e.cur.buf.Text() == "xx" })
+	h.eventually("再生の後", func() bool { return h.e.float == nil && h.cur().buf.Text() == "xx" })
 }
 
 // 待つ間に <Esc> でやめたことも、マクロに記録し、再生では一覧を閉じる。
@@ -314,10 +314,10 @@ func TestHelpFallbackInMacro(t *testing.T) {
 func TestHelpWaitCancelInMacro(t *testing.T) {
 	h := start(t, Config{Extensions: helpFinderSpecs(t, helpFinderSlow)})
 	h.keys("qa:help<CR><Esc>ix<Esc>q")
-	h.eventually("記録の後", func() bool { return h.e.keys.empty() && h.e.cur.state.Recording() == 0 && len(h.e.help.late) == 0 })
+	h.eventually("記録の後", func() bool { return h.e.keys.empty() && h.cur().state.Recording() == 0 && len(h.e.help.late) == 0 })
 	h.keys("@a")
 	h.settle()
-	h.eventually("再生の後", func() bool { return h.e.float == nil && h.e.cur.buf.Text() == "xx" })
+	h.eventually("再生の後", func() bool { return h.e.float == nil && h.cur().buf.Text() == "xx" })
 }
 
 // ヘルプの中で :help を打って一覧から選んだ説明からは、<C-o> で前の説明へ戻れる。
