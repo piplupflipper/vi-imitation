@@ -537,6 +537,7 @@ func (h *host) resolveWhileExiting(seq uint64, id string) ext.CompletionResolveR
 	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
 		h.t.Fatal(err)
 	}
+	h.waitStopped(pid)
 	f, err := h.conn.Go(ext.MethodCompletionResolve, ext.CompletionResolveParams{Buffer: 1, Version: 1, Seq: seq, ID: id})
 	if err != nil {
 		h.t.Fatal(err)
@@ -556,6 +557,24 @@ func (h *host) resolveWhileExiting(seq uint64, id string) ext.CompletionResolveR
 		h.t.Fatal(err)
 	}
 	return r
+}
+
+// waitStopped は、SIGSTOP を送った fakels（このテストのプロセスの子）のすべてのスレッドが止まるまで待つ。
+// kill が戻った時点では、シグナルを受け取っていないスレッドがまだ動き、届いたリクエストに答えることがある（#1032）。
+// 終わる前に止まることを前提にする。終わっていれば、終了の状態を cmd.Wait の代わりに回収してしまうので、テストを失敗にする。
+func (h *host) waitStopped(pid int) {
+	h.t.Helper()
+	var ws syscall.WaitStatus
+	for {
+		_, err := syscall.Wait4(pid, &ws, syscall.WUNTRACED, nil)
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		if err != nil || !ws.Stopped() {
+			h.t.Fatalf("wait for fakels (pid %d) to stop: status %#x, %v", pid, ws, err)
+		}
+		return
+	}
 }
 
 // TestCompletionResolveRustAnalyzer は、一覧の候補に import でない追加の編集を入れ、use の行は解決でだけ返す言語サーバーの候補を
