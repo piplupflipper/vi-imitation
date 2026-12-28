@@ -24,6 +24,8 @@
 //     -pull-delay の分だけ応答を遅らせ、取り消されたら "diagnostic cancelled" の行を書く。
 //     -pull-cancel-first なら、最初の問い合わせに ServerCancelled（retriggerRequest が true）で答える。
 //     -pull-delay-first なら、-pull-delay で遅らせるのは最初の問い合わせだけにする。
+//     -pull-hold なら、最初の didChange を受け取るまで答えを待たせ、-pull-delay はその後から数える
+//     （応答が届く前に利用者が編集を進めた場面を、時間に頼らずに作る）。
 //     -pull-inter なら interFileDependencies を true にし、ほかの開いている文書が "BROKEN" を含むとき、"USE" の出現ごとに
 //     エラーの診断（message "dep"）を足す
 //   - -no-push なら、textDocument/publishDiagnostics を送らない（pull 型でしか診断を返さない言語サーバーの代役）
@@ -37,6 +39,7 @@
 // 起動したときに、自分と親（拡張機能）のプロセス ID を "start" の行で、環境変数 VIRTUAL_ENV と起動されたパス（os.Args[0]）を "env" の行で書く。
 // どの行にも、書いたプロセスの ID を pid に付ける
 // （根ごとに起動した複数のプロセスが同じログに書くため）。
+// exit を受け取ると、それより前に取り消されたリクエストの "… cancelled" の行を書き終えてから、終了コード 0 で終わる。
 // initialized を受け取ると、-config-sections の section を workspace/configuration で問い合わせ、答えを "configuration result" の行に書く。
 // -linger なら、接続が閉じても終わらない（拡張機能が強制終了されたときに残らないことを確かめるのに使う）。
 // 文書に CRASH を含めると終了コード 3 で終わる。-crash-stderr があれば、その前に標準エラー出力へ書く。
@@ -80,6 +83,7 @@ var (
 	pullDelay    = flag.Duration("pull-delay", 0, "textDocument/diagnostic の応答を遅らせる時間")
 	pullCancel   = flag.Bool("pull-cancel-first", false, "最初の textDocument/diagnostic に ServerCancelled で答える")
 	pullFirst    = flag.Bool("pull-delay-first", false, "-pull-delay で遅らせるのを最初の textDocument/diagnostic だけにする")
+	pullHold     = flag.Bool("pull-hold", false, "最初の textDocument/didChange を受け取るまで、textDocument/diagnostic に答えない")
 	pullSource   = flag.String("pull-source", "fakels-pull", "pull 型の診断の source（言語サーバーを見分けるのに使う）")
 	pullInter    = flag.Bool("pull-inter", false, "interFileDependencies を true にし、ほかの文書の BROKEN で USE に診断を付ける")
 	noPush       = flag.Bool("no-push", false, "textDocument/publishDiagnostics を送らない")
@@ -114,6 +118,12 @@ var pullGen, pulled int
 
 // inflight は、まだ答えていない textDocument/diagnostic の数である。mu で守る。
 var inflight int
+
+// changed は、textDocument/didChange を初めて受け取り、その版の診断（publish）を送った後に閉じる（-pull-hold の doc）。
+var (
+	changed     = make(chan struct{})
+	changedOnce sync.Once
+)
 
 // pullReport は、文書 uri（全文 text）の pull 型の診断の結果を返す（-pull の doc）。
 func pullReport(uri, text, previous string) map[string]any {
@@ -529,7 +539,7 @@ func request(ctx context.Context, req *rpc.Request, reply rpc.Replier) {
 		mu.Lock()
 		text := docs[p.TextDocument.URI]
 		mu.Unlock()
-		go func() {
+		answerLater(ctx, func() {
 			if *fmtDelay > 0 {
 				select {
 				case <-time.After(*fmtDelay):
@@ -540,7 +550,7 @@ func request(ctx context.Context, req *rpc.Request, reply rpc.Replier) {
 				}
 			}
 			_ = reply(formatEdits(text), nil)
-		}()
+		})
 	case "textDocument/inlayHint":
 		var p struct {
 			TextDocument struct{ URI string } `json:"textDocument"`
@@ -551,7 +561,7 @@ func request(ctx context.Context, req *rpc.Request, reply rpc.Replier) {
 		text := docs[p.TextDocument.URI]
 		mu.Unlock()
 		hints := inlayHints(text, p.Range)
-		go func() {
+		answerLater(ctx, func() {
 			if *inlayDelay > 0 {
 				select {
 				case <-time.After(*inlayDelay):
@@ -562,7 +572,7 @@ func request(ctx context.Context, req *rpc.Request, reply rpc.Replier) {
 				}
 			}
 			_ = reply(hints, nil)
-		}()
+		})
 	case "textDocument/diagnostic":
 		var p struct {
 			TextDocument     struct{ URI string } `json:"textDocument"`
@@ -588,20 +598,28 @@ func request(ctx context.Context, req *rpc.Request, reply rpc.Replier) {
 			_ = reply(nil, &rpc.Error{Code: -32802, Message: "server cancelled", Data: json.RawMessage(`{"retriggerRequest":true}`)})
 			return
 		}
-		go func() {
+		answerLater(ctx, func() {
+			if *pullHold {
+				select {
+				case <-changed:
+				case <-ctx.Done():
+				}
+			}
 			if *pullDelay > 0 && (!*pullFirst || first) {
 				select {
 				case <-time.After(*pullDelay):
 				case <-ctx.Done():
-					logEntry("diagnostic cancelled", nil)
-					_ = reply(nil, &rpc.Error{Code: -32800, Message: "cancelled"})
-					return
 				}
 			}
+			if ctx.Err() != nil {
+				logEntry("diagnostic cancelled", nil)
+				_ = reply(nil, &rpc.Error{Code: -32800, Message: "cancelled"})
+				return
+			}
 			_ = reply(pullReport(p.TextDocument.URI, text, p.PreviousResultID), nil)
-		}()
+		})
 	case "textDocument/completion":
-		go func() {
+		answerLater(ctx, func() {
 			if *completionDelay > 0 {
 				select {
 				case <-time.After(*completionDelay):
@@ -612,7 +630,7 @@ func request(ctx context.Context, req *rpc.Request, reply rpc.Replier) {
 				}
 			}
 			_ = reply(answerOf(func(a *answersFile) json.RawMessage { return a.Completion }), nil)
-		}()
+		})
 	case "completionItem/resolve":
 		res := answerOf(func(a *answersFile) json.RawMessage { return a.Resolve })
 		if res == nil {
@@ -623,6 +641,37 @@ func request(ctx context.Context, req *rpc.Request, reply rpc.Replier) {
 		_ = reply(answerOf(func(a *answersFile) json.RawMessage { return a.Signature }), nil)
 	default:
 		_ = reply(nil, &rpc.Error{Code: rpc.CodeMethodNotFound, Message: req.Method})
+	}
+}
+
+// laterAnswer は、別の goroutine で答えるリクエストの ctx と、答え終えると閉じるチャネルである。
+type laterAnswer struct {
+	ctx  context.Context
+	done chan struct{}
+}
+
+// later は、answerLater で答えるリクエストである。接続の読み取りの goroutine（request と notification）だけが触る。
+var later []laterAnswer
+
+// answerLater は、リクエスト（渡された ctx を持つもの）に答える f を、別の goroutine で実行する。request から呼ぶ。
+func answerLater(ctx context.Context, f func()) {
+	done := make(chan struct{})
+	later = append(later, laterAnswer{ctx: ctx, done: done})
+	go func() {
+		defer close(done)
+		f()
+	}()
+}
+
+// waitCancelled は、取り消されたリクエストの f が終わる（"… cancelled" の行を書き終える）まで待つ。exit で終わる前に、notification から呼ぶ。
+// 待たずに終わると、取り消しを受け取っていても、行がログに残らないことがある（#1032）。
+// rpc.Conn は、メッセージを届いた順に処理し、取り消しを受け取った時点で ctx を取り消す。このため、exit の時点で ctx が
+// 取り消されていないリクエストには、取り消しが届いていない。それは待たず、行も書かせない。
+func waitCancelled() {
+	for _, a := range later {
+		if a.ctx.Err() != nil {
+			<-a.done
+		}
 	}
 }
 
@@ -683,6 +732,7 @@ func notification(_ context.Context, n *rpc.Notification) {
 		if *hangShutdown {
 			return
 		}
+		waitCancelled()
 		os.Exit(0)
 	case "textDocument/didOpen":
 		var p struct {
@@ -741,6 +791,7 @@ func notification(_ context.Context, n *rpc.Notification) {
 			os.Exit(3)
 		}
 		publish(uri)
+		changedOnce.Do(func() { close(changed) })
 	case "textDocument/didSave":
 		if *pullFlag {
 			var p struct {
