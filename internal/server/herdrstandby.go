@@ -414,7 +414,7 @@ func (s *Server) launchStandby(ctx context.Context, m mux.PopupStandby, token ui
 	}
 	term, err := m.StartTerminal(ctx, cmd, map[string]string{mux.HerdrAppStandbyLabel: strconv.Itoa(os.Getpid())})
 	if err == nil {
-		s.standbyTerms.Store(token, term)
+		s.appPopup.standbyTerms.Store(token, term)
 	}
 	return term, err
 }
@@ -431,10 +431,10 @@ func (s *Server) launchStandby(ctx context.Context, m mux.PopupStandby, token ui
 // req: FR-332
 func (s *Server) openWarmPopup(m mux.PopupStandby, po mux.PopupOptions, view uint64) (done bool, err error) {
 	start := time.Now()
-	sb := s.herdrStandby.take()
+	sb := s.appPopup.standby.take()
 	if sb == nil {
 		s.trace("warm_none", "view", view)
-		s.herdrStandby.used()
+		s.appPopup.standby.used()
 		return false, nil
 	}
 	s.trace("warm_take", "view", view, "token", sb.token, "terminal", sb.term, "ms", msSince(start))
@@ -442,10 +442,10 @@ func (s *Server) openWarmPopup(m mux.PopupStandby, po mux.PopupOptions, view uin
 		s.trace("warm_attach", "view", view, "terminal", sb.term, "err", aerr)
 		if errors.Is(aerr, editor.ErrUnknownView) {
 			// 部品が先に閉じた（続けて打った <Leader>e など）。待たせた client は次に使う。
-			s.herdrStandby.put(sb)
+			s.appPopup.standby.put(sb)
 			return true, nil
 		}
-		s.herdrStandby.discard(sb)
+		s.appPopup.standby.discard(sb)
 		return true, aerr
 	}
 	// 繋いだときの桁と行は、窓に出る前の（待つ間に知らされた最後の）大きさである。窓に出た後の大きさは component_size の行に出る（#473）。
@@ -461,26 +461,26 @@ func (s *Server) openWarmPopup(m mux.PopupStandby, po mux.PopupOptions, view uin
 	})
 	s.trace("warm_opened", "view", view, "terminal", sb.term, "err", err, "ms", msSince(start))
 	if err == nil {
-		s.herdrStandby.used()
+		s.appPopup.standby.used()
 		return true, nil
 	}
 	if errors.Is(err, mux.ErrPopupClosed) {
 		// 窓を出してから印を付け終えるまでに、利用者が窓を閉じた（#468）。開き直さない。client を部品から外さずに終わらせるので、
 		// 窓を開いた後に閉じたときと同じく、部品は client の終わりで閉じる（外すと、部品が残って #452 の手順の窓や画面の中に出る）。
 		// 誤りも返さない（返すと、editor が部品を画面の中に描く）。
-		s.herdrStandby.discard(sb)
-		s.herdrStandby.used()
+		s.appPopup.standby.discard(sb)
+		s.appPopup.standby.used()
 		return true, nil
 	}
 	// 窓を出せなかった。部品を閉じずに client を外し（editor.Editor.DetachComponent）、client と端末を片付ける。
 	_ = s.ed.DetachComponent(sb.conn)
-	s.herdrStandby.discard(sb)
+	s.appPopup.standby.discard(sb)
 	if outdated {
 		// popup_show を知らない mod に入れ替わった。以後は待たせず、#452 の手順で開く。
-		s.herdrStandby.setEnabled(false)
+		s.appPopup.standby.setEnabled(false)
 		return false, nil
 	}
-	s.herdrStandby.used()
+	s.appPopup.standby.used()
 	if errors.Is(err, mux.ErrPopupBusy) || errors.Is(err, mux.ErrHerdrAppNoReply) || errors.Is(err, mux.ErrHerdrAppSlow) ||
 		s.muxContext().Err() != nil {
 		// #452 の手順でも同じく開けない。

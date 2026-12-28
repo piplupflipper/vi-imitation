@@ -52,7 +52,7 @@ var herdrAppPopupBusyTimeout = func() *atomic.Int64 {
 	return v
 }()
 
-// popupStartedKeep は、Server.popupStarted に開き始めた時刻を覚えておく長さである。部品の client が繋ぐのを editor が待つ上限
+// popupStartedKeep は、herdrAppPopup.started に開き始めた時刻を覚えておく長さである。部品の client が繋ぐのを editor が待つ上限
 // （editor.DefaultPopupAwaitTimeout）の 2 倍を過ぎたものは、繋がなかったとみなして消す。
 const popupStartedKeep = 2 * editor.DefaultPopupAwaitTimeout
 
@@ -101,35 +101,35 @@ func (s *Server) openPopup(from string, view uint64, dir string, opts editor.Pop
 	}
 	defer s.muxLeave()
 	m, cmd, err := s.componentCommand(ComponentFlagPopup, view, dir)
-	if s.herdrStandby != nil && (err != nil || m.Kind() != mux.KindHerdrApp) && mux.Detect(os.Getenv).Kind() != mux.KindHerdrApp {
+	if s.appPopup.standby != nil && (err != nil || m.Kind() != mux.KindHerdrApp) && mux.Detect(os.Getenv).Kind() != mux.KindHerdrApp {
 		// server の環境が herdr app の外になった。待たせた部品の client と端末を片付ける（#459。FR-333）。
-		s.herdrStandby.setEnabled(false)
+		s.appPopup.standby.setEnabled(false)
 	}
 	if err != nil {
 		return err
 	}
 	po := popupOptions(from, opts)
 	po.Command = cmd
-	if s.herdrPopups != nil {
+	if s.appPopup.popups != nil {
 		now := time.Now()
 		// 部品の client が繋がなかった（窓や部品が先に閉じた）ものは消えないので、古いものを消す（PR #462 のレビューの推奨 1）。
-		s.popupStarted.Range(func(k, v any) bool {
+		s.appPopup.started.Range(func(k, v any) bool {
 			if now.Sub(v.(time.Time)) > popupStartedKeep {
-				s.popupStarted.Delete(k)
+				s.appPopup.started.Delete(k)
 			}
 			return true
 		})
-		s.popupStarted.Store(view, now)
+		s.appPopup.started.Store(view, now)
 	}
-	if ps, ok := m.(mux.PopupStandby); ok && s.herdrStandby != nil {
+	if ps, ok := m.(mux.PopupStandby); ok && s.appPopup.standby != nil {
 		if done, werr := s.openWarmPopup(ps, po, view); done {
-			s.popupStarted.Delete(view)
+			s.appPopup.started.Delete(view)
 			return werr
 		}
 	}
 	err = s.openPopupRetry(m, po)
 	if err != nil {
-		s.popupStarted.Delete(view)
+		s.appPopup.started.Delete(view)
 	}
 	return err
 }
@@ -170,8 +170,8 @@ func (s *Server) openPopupRetry(m mux.Mux, po mux.PopupOptions, open ...func(con
 			s.trace("opened", append(kv, loadKV(load, readLoad())...)...)
 		}
 		if !errors.Is(err, mux.ErrPopupBusy) || time.Now().After(deadline) {
-			if err != nil && s.herdrPopups != nil {
-				s.herdrPopups.fail(err)
+			if err != nil && s.appPopup.popups != nil {
+				s.appPopup.popups.fail(err)
 			}
 			return herdrHint(err)
 		}
@@ -495,33 +495,33 @@ func (s *Server) serveComponent(a *acceptor, conn protocol.ServerConn, h protoco
 	default:
 	}
 	t, id := s.newComponentTerm(h)
-	if s.herdrPopups != nil && h.Kind == protocol.KindPopup {
+	if s.appPopup.popups != nil && h.Kind == protocol.KindPopup {
 		// herdr app の窓の中の部品の client の桁と行を、調べるための記録に書く（#473。窓の大きさと、中で描く桁と行を突き合わせるため）。
 		// 待たせた client（#459）は、窓に出る前の大きさで繋ぎ、窓に出た後に大きさの変化を知らせる。view は Hello の View（待たせた client では待ちの番号）である。
 		// terminal は、待たせた client の端末の番地で、opened の行の terminal と突き合わせられる（PR #474 の再レビューの推奨 2）。
 		t.onResize = func(w, ht int) {
-			term, _ := s.standbyTerms.Load(h.View)
+			term, _ := s.appPopup.standbyTerms.Load(h.View)
 			s.trace("component_size", "view", h.View, "client", id, "terminal", term, "cols", w, "rows", ht)
 		}
 		if h.View >= standbyViewBase {
 			end := t.onEnd
 			t.onEnd = func() {
 				end()
-				s.standbyTerms.Delete(h.View)
+				s.appPopup.standbyTerms.Delete(h.View)
 			}
 		}
 	}
 	t.attach(id, conn, h)
 	s.track(t)
-	if s.herdrStandby != nil && h.Kind == protocol.KindPopup && s.herdrStandby.offer(h.View, t) {
+	if s.appPopup.standby != nil && h.Kind == protocol.KindPopup && s.appPopup.standby.offer(h.View, t) {
 		// herdr app の中で前もって起動した部品の client（#459）。部品に繋がずに待たせる。
 		return
 	}
 	err := s.ed.AttachComponent(t, editor.ComponentInfo{View: h.View, Pane: h.Kind == protocol.KindPane, MuxPane: h.Pane})
-	if s.herdrPopups != nil {
+	if s.appPopup.popups != nil {
 		// 中央のポップアップを開き始めてから繋ぐまでの長さを、#459 の前と後で比べられるように書く。
 		var ms any
-		if v, ok := s.popupStarted.LoadAndDelete(h.View); ok {
+		if v, ok := s.appPopup.started.LoadAndDelete(h.View); ok {
 			ms = msSince(v.(time.Time))
 		}
 		s.trace("component", "view", h.View, "pane", h.Pane, "client", id, "cols", t.width, "rows", t.height, "err", err, "ms", ms)
