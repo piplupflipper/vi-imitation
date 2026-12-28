@@ -3,6 +3,7 @@ package extmgr
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -290,9 +291,11 @@ func packTree(t *testing.T, src source, tree string) {
 //     誤りの 1 行目で、ソースのディレクトリを消してからやり直すよう案内する（#614、PR #711 のレビューの推奨 3、PR #716 のレビュー）。
 //     git 2.43.0 の git checkout は、根のツリーが無いと何も取り出さずに成功を返して作業ツリーを空にするので、取り出した後では遅い。
 //     git の版に依らずに確かめるため、git checkout を打っていないことを git の呼び出しの記録で見る
-//   - 前の git が強制終了して残したロックのファイル、書き込めないディレクトリ: 取り出しが失敗する（PR #716 のレビューの必須 1）
+//   - 前の git が強制終了して残したロックのファイル、書き込めないディレクトリ: 取り出しが失敗する（PR #716 のレビューの必須 1）。
+//     誤りの 1 行目で、ロックのファイルを消してからやり直すよう案内する（#1055）。
+//     未コミットの変更があると、取り出しの前に失敗にするので（TestSyncKeepsUnsavedChanges）、ここでは置かない
 //
-// 根のツリーが無いソースは、案内どおりにディレクトリを消してやり直すと、取得し直して入る。
+// 根のツリーが無いソースとロックのファイルが残ったソースは、案内どおりに消してやり直すと入る。
 func TestSyncKeepsSource(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() == 0 {
@@ -362,12 +365,12 @@ func TestSyncKeepsSource(t *testing.T) {
 			src := source{t: t, dir: filepath.Join(filepath.Dir(e.opts.ExtensionsDir), "extmgr", "src", "hello")}
 			src.git("checkout", "--quiet", "-b", "dev")
 			dev := (&repo{t: t, dir: src.dir}).commit(map[string]string{"mine.txt": "mine"})
-			for name, body := range map[string]string{"main.go": "edited", "note.txt": "untracked"} {
-				if err := os.WriteFile(filepath.Join(src.dir, name), []byte(body), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
 			if tt.treeUnreadable {
+				for name, body := range map[string]string{"main.go": "edited", "note.txt": "untracked"} {
+					if err := os.WriteFile(filepath.Join(src.dir, name), []byte(body), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
 				// 別の環境で v2 に上げたロックファイルを受け取り、手元のソースには v2 のコミットがある形にする。
 				// ロックファイルのコミットがソースにあるので、Sync は取得しない。
 				src.git("fetch", "--quiet", "--no-tags", r.dir, c2)
@@ -405,6 +408,7 @@ func TestSyncKeepsSource(t *testing.T) {
 			if _, err := os.Stat(refetchDir(src.dir)); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("%s がある: %v", refetchDir(src.dir), err)
 			}
+			first, _, _ := strings.Cut(fmt.Sprint(out[0].Err), "\n")
 			switch {
 			case tt.treeUnreadable:
 				for _, line := range calls {
@@ -415,7 +419,6 @@ func TestSyncKeepsSource(t *testing.T) {
 				if after := snapshot(t, src.dir); !maps.Equal(before, after) {
 					t.Errorf("ソースが変わった:\n前 %q\n後 %q", before, after)
 				}
-				first := strings.SplitN(out[0].Err.Error(), "\n", 2)[0]
 				for _, want := range []string{src.dir, c2, "消してから :ext sync をやり直す"} {
 					if !strings.Contains(first, want) {
 						t.Errorf("誤りの 1 行目 = %q, want %q を含む", first, want)
@@ -428,18 +431,28 @@ func TestSyncKeepsSource(t *testing.T) {
 				// git checkout は、作業ツリーを書き換えてから HEAD を書けずに失敗する（main と同じ git の振る舞い）。
 				// ブランチとコミットが残ることだけを見る。
 			default:
-				for name, want := range map[string]string{"main.go": "edited", "note.txt": "untracked", "mine.txt": "mine"} {
+				for name, want := range map[string]string{"main.go": extFiles("v1")["main.go"], "mine.txt": "mine"} {
 					if b, err := os.ReadFile(filepath.Join(src.dir, name)); err != nil || string(b) != want {
 						t.Errorf("%s = %q, %v; want %q", name, b, err, want)
 					}
 				}
 			}
 
-			if tt.name != "根のツリーが無い" {
+			// 案内どおりに消してやり直すと入る。
+			gone := src.dir
+			switch {
+			case tt.lock != "":
+				gone = filepath.Join(src.dir, ".git", tt.lock)
+				if !strings.Contains(first, gone) || !strings.Contains(first, "消してから :ext sync をやり直す") {
+					t.Errorf("誤りの 1 行目 = %q, want %s を消す案内", first, gone)
+				}
+				if err := os.Chmod(src.dir, 0o755); err != nil { //nolint:gosec // G302: 書き込み不可にしたディレクトリを戻す
+					t.Fatal(err)
+				}
+			case tt.name != "根のツリーが無い":
 				return
 			}
-			// 案内どおりにソースのディレクトリを消してやり直すと、取得し直して入る。
-			if err := os.RemoveAll(src.dir); err != nil {
+			if err := os.RemoveAll(gone); err != nil {
 				t.Fatal(err)
 			}
 			wantOutcomes(t, e.sync(t, Spec{Name: "hello", Repo: r.dir, Version: "v2"}), Outcome{Name: "hello", Action: ActionUpdated, Commit: c2})

@@ -335,7 +335,9 @@ var repoEnvVars = map[string]bool{
 //     途中で失敗したら、入れてあったものを元のまま残す（ActionFailed）
 //   - 取り出しの前に、目的のコミットの根のツリーが読めることを確かめる。読めなければ（受信の途中で止まった跡など）、
 //     ソースに触らずに失敗にし、ソースのディレクトリを消してからやり直すよう誤りで案内する（checkRootTree）。
-//     取り出しが失敗したときも、ソースに触らずに失敗にする
+//   - 取り出しの直前に、ソースの中身を確かめる。今のコミット（HEAD）にも目的のコミットにも無い中身が消えるときは、
+//     ソースのファイルに触らずに失敗にし、消えるファイルの例と直し方を誤りに書く（checkUnsaved、#1055）
+//   - 取り出しが失敗したときも、ソースを入れ替えずに失敗にする。git のロックのファイルが残っていれば、消し方を誤りに足す（lockFileHint）
 //
 // git には、取得したソースの .git だけをリポジトリとして使わせる（環境変数 GIT_DIR）。
 // .git がリポジトリとして読めなくても、WorkDir を含む利用者のリポジトリには触らず、ソースを消して clone し直す（#614）。
@@ -673,8 +675,12 @@ func (s *syncer) install(ctx context.Context, t *target) Outcome {
 	if err = s.checkRootTree(ctx, src, commit); err != nil {
 		return fail(err)
 	}
-	if err = s.checkout(ctx, src, commit); err != nil {
+	// 確かめてから書き換えるまでの間を短くするために、checkout との間に処理を入れない。
+	if err = s.checkUnsaved(ctx, src, commit); err != nil {
 		return fail(err)
+	}
+	if err = s.checkout(ctx, src, commit); err != nil {
+		return fail(lockFileHint(src, err))
 	}
 
 	s.progress(name, PhaseBuild)
