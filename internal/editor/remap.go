@@ -119,6 +119,11 @@ func leaderKeys(s string) ([]editcmd.Key, error) {
 // pendingKeys は、登録の接頭辞を溜めているかを返す。
 func (r *remapper) pendingKeys() bool { return len(r.pending) > 0 }
 
+// ctrlWPending は、ノーマルモードの、<C-w> で始まる登録の接頭辞を溜めているかを返す。
+func (r *remapper) ctrlWPending() bool {
+	return r.mode == mapNormal && len(r.pending) > 0 && r.pending[0] == ctrlW
+}
+
 // reset は、溜めたキーを捨てる。
 func (r *remapper) reset() { r.pending = nil }
 
@@ -196,21 +201,28 @@ func (r *remapper) feedTagged(mode mapMode, k editcmd.Key) []remapKey {
 	case len(r.pending) == 0:
 		return append(out, typed)
 	}
-	// 溜めた列は登録の接頭辞だったが、k で進めなくなった。溜めた列を確定させてから k を読み直す。
-	out = append(out, r.flushTagged()...)
-	return append(out, r.feedTagged(mode, k)...)
+	// 溜めた列は登録の接頭辞だったが、k で進めなくなった。k を加えた列を確定させる。
+	r.pending = seq
+	return append(out, r.flushTagged()...)
 }
 
 // flushTagged は、flush と同じく溜めた列を確定させ、各キーに印（remapKey.mapped）を付けて返す。
 // 溜めた列の最も長い接頭辞が登録と一致すれば展開し、残りを読み直す。一致しなければ先頭の 1 個をそのまま渡し、残りを読み直す。
+//
+// ノーマルモードの <C-w> をそのまま渡すときは、続く 1 個も読み直さずにそのまま渡す。<C-w> は本体の操作（<C-w>w など）の
+// 接頭辞なので、続くキーは State の列の途中のキーで、展開の対象ではない（Editor.mapMode）。読み直すと、<C-w>v だけを割り当てたときに、
+// <C-w><C-w> の 2 個目が <C-w>v の接頭辞として溜まり、w の割り当てがあれば <C-w>w の w が展開される（#1025）。
 func (r *remapper) flushTagged() []remapKey {
 	p := r.pending
 	r.pending = nil
 	if len(p) == 0 {
 		return nil
 	}
-	rest := p[1:]
-	out := tagKeys(p[:1], false)
+	n := 1
+	if r.mode == mapNormal && p[0] == ctrlW {
+		n = min(2, len(p))
+	}
+	out, rest := tagKeys(p[:n], false), p[n:]
 	for i := len(p); i > 0; i-- {
 		if m, _ := r.lookup(r.mode, p[:i]); m != nil {
 			out, rest = tagKeys(m.rhs, true), p[i:]

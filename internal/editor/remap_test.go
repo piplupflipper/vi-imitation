@@ -204,3 +204,39 @@ func TestRemapper(t *testing.T) {
 		t.Errorf("mapNone: %v", got)
 	}
 }
+
+// ノーマルモードの <C-w> で始まる登録に進めなくなったら、<C-w> と、続く 1 個のキーを展開せずに渡す（#1025）。
+// その後のキーと、ほかのモードでは、今までどおり読み直して展開する。
+func TestRemapperCtrlW(t *testing.T) {
+	keymap := map[string]string{"<C-w>v": "X", "<C-w>ab": "Y", "w": "b", "gz": "Z"}
+	r, errs := newRemapper(map[string]map[string]string{"normal": keymap, "insert": keymap}, nil)
+	if len(errs) != 0 {
+		t.Fatalf("errs = %v", errs)
+	}
+	for _, tt := range []struct {
+		mode              mapMode
+		in, want, flushed string
+	}{
+		{mapNormal, "<C-w>v", "X", ""},
+		{mapNormal, "<C-w>w", "<C-w>w", ""},
+		{mapNormal, "<C-w>ww", "<C-w>wb", ""},
+		{mapNormal, "<C-w><C-w>", "<C-w><C-w>", ""},
+		{mapNormal, "<C-w>g", "<C-w>g", ""},
+		{mapNormal, "<C-w>aw", "<C-w>ab", ""},
+		{mapNormal, "<C-w>", "", "<C-w>"},
+		{mapNormal, "<C-w>a", "", "<C-w>a"},
+		{mapNormal, "gw", "gb", ""},
+		{mapInsert, "<C-w>w", "<C-w>b", ""},
+	} {
+		var out []editcmd.Key
+		for _, k := range editcmd.MustParseKeys(tt.in) {
+			out = append(out, r.feed(tt.mode, k)...)
+		}
+		if got := editcmd.KeysString(out); got != tt.want {
+			t.Errorf("モード %d の %s: feed = %q, want %q", tt.mode, tt.in, got, tt.want)
+		}
+		if got := editcmd.KeysString(r.flush()); got != tt.flushed {
+			t.Errorf("モード %d の %s: flush = %q, want %q", tt.mode, tt.in, got, tt.flushed)
+		}
+	}
+}
