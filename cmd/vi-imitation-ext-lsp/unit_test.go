@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -225,6 +226,69 @@ func TestParseSettings(t *testing.T) {
 	if _, err := parseSettings(json.RawMessage(`[]`)); err == nil {
 		t.Error("invalid settings: err = nil")
 	}
+}
+
+// TestParseSettingsCommand は、command に書ける形を確かめる。名前と絶対パスはそのまま使い、~/ で始まるパスはホームディレクトリから展開する。
+// / を含む相対パスは、commandSearch、mise、when を書いた言語サーバーでも、設定の誤りにする（#1043）。
+//
+// req: FR-513
+func TestParseSettingsCommand(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for command, want := range map[string]string{
+		"srv":           "srv",
+		"npx":           "npx",
+		"/opt/tool/srv": "/opt/tool/srv",
+		"~/bin/srv":     filepath.Join(home, "bin/srv"),
+	} {
+		c, err := parseSettings(json.RawMessage(fmt.Sprintf(`{"servers": {"x": {"command": %q}}}`, command)))
+		if err != nil {
+			t.Errorf("command %q: %v", command, err)
+			continue
+		}
+		if got := c.servers["x"].Command; got != want {
+			t.Errorf("command %q = %q, want %q", command, got, want)
+		}
+	}
+	for _, command := range []string{"tool/srv", "./srv", "../srv", "srv/", "~other/bin/srv"} {
+		for _, rest := range []string{
+			``,
+			`, "commandSearch": "node"`,
+			`, "mise": "npm:srv@1.0.0", "autoInstall": true`,
+			`, "when": {"toml": {"file": "a.toml", "tables": {"x": true}}}`,
+		} {
+			_, err := parseSettings(json.RawMessage(fmt.Sprintf(`{"servers": {"x": {"command": %q%s}}}`, command, rest)))
+			want := fmt.Sprintf("servers.x.command %q は / を含む相対パス。名前か絶対パスにする（~/ も可）", command)
+			if err == nil || err.Error() != want {
+				t.Errorf("command %q%s: %v, want %s", command, rest, err, want)
+			}
+		}
+	}
+	// ホームディレクトリが絶対パスでなければ、展開した結果が相対パスになるので、誤りにする。
+	for _, bad := range []string{"", "rel"} {
+		t.Setenv("HOME", bad)
+		_, err := parseSettings(json.RawMessage(`{"servers": {"x": {"command": "~/srv"}}}`))
+		if err == nil || !strings.Contains(err.Error(), `servers.x.command "~/srv" の ~/ を展開できない`) {
+			t.Errorf("HOME=%q: %v, want ~/ を展開できない誤り", bad, err)
+		}
+	}
+}
+
+// TestHomeCommand は、~/ で始まる command の実行ファイルを、ホームディレクトリから起動することを確かめる。
+//
+// req: FR-513
+func TestHomeCommand(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(fakeLS, filepath.Join(home, "bin", "srv")); err != nil {
+		t.Fatal(err)
+	}
+	h := startHost(t, hostOptions{maxRestarts: -1, extra: map[string]any{"command": "~/bin/srv"}})
+	h.open(1, "a.go", "a")
+	h.waitLog("start", func(e logEntry) bool { return e.Kind == "start" })
 }
 
 // TestParseSettingsMise は、mise の道具の ID と自動で入れる設定の読み方を確かめる。

@@ -47,7 +47,9 @@ type serverConfig struct {
 	// 省くと、servers の鍵をファイルの種類の名前として、その種類だけを受け持つ（#451 より前の書き方）。
 	// 同じ根のファイルは、ファイルの種類が違っても 1 つのプロセスを共有する（FR-320）。
 	FileTypes []string `json:"fileTypes,omitempty"`
-	// Command は、言語サーバーの実行ファイルである。"/" を含まなければ PATH から探す。
+	// Command は、言語サーバーの実行ファイルの名前か絶対パスである。"~/" で始めるとホームディレクトリからのパスになる。
+	// 名前なら PATH から探す（CommandSearch があれば、先にプロジェクトの中を探す）。
+	// "/" を含む相対パスは、設定の誤りにする（FR-513）。parseSettings が、検査して展開した値で置き換える（resolveCommand）。
 	Command string `json:"command"`
 	// Args は、Command に渡す引数の列である。
 	Args []string `json:"args,omitempty"`
@@ -79,7 +81,7 @@ type serverConfig struct {
 	// CommandSearch は、Command を PATH より先にプロジェクトの中から探すときの、探す場所の種類である（FR-396）。
 	// "node" なら根から Git の根までの node_modules/.bin、"python" なら根の Python の仮想環境の bin、"path" なら PATH だけを、
 	// ext/project の Find で探す（起点は根）。省くと PATH だけを exec.LookPath で探す（今までどおり）。
-	// プロジェクトの中で見つかれば、mise の扱い（FR-143）を通らずにそれを起動する。Command が "/" を含めば探さない。
+	// プロジェクトの中で見つかれば、mise の扱い（FR-143）を通らずにそれを起動する。Command が絶対パスなら探さない。
 	CommandSearch string `json:"commandSearch,omitempty"`
 	// When は、この言語サーバーを起動する条件である（FR-395。select.go）。
 	// 省いた言語サーバーは、同じファイルの種類の条件付きの候補がどれも合わないときに使う。
@@ -210,6 +212,10 @@ func parseSettings(raw json.RawMessage) (*config, error) {
 		}
 		if sc.Command == "" {
 			errs = append(errs, fmt.Errorf("servers.%s.command が空である", name))
+		} else if command, err := resolveCommand(sc.Command); err != nil {
+			errs = append(errs, fmt.Errorf("servers.%s.command %w", name, err))
+		} else {
+			sc.Command = command
 		}
 		if len(sc.FileTypes) == 0 {
 			sc.FileTypes = []string{name}
@@ -256,6 +262,33 @@ func parseSettings(raw json.RawMessage) (*config, error) {
 		c.idleStop = time.Duration(max(*s.IdleStopMs, 0)) * time.Millisecond
 	}
 	return c, errors.Join(errs...)
+}
+
+// resolveCommand は、設定に書いた command を検査し、実行ファイルの名前か絶対パスにして返す。
+// "/" を含まない名前と絶対パスはそのまま返し、"~/" で始まるパスはホームディレクトリから展開する。
+// 受け付ける形は、整形ツールの拡張機能の command と同じである（cmd/vi-imitation-ext-formatter の parseSettings）。
+//
+// "/" を含む相対パスは誤りにする。言語サーバーは根を作業ディレクトリにして起動するので、受け付けると、根を起点にしたパスの
+// 実行ファイルが起動する。根は、ほかの利用者がファイルを置けるディレクトリのことがある（#1043）。
+//
+// 誤りの文は、呼び出し側が前に置く設定の名前に続く形にする。
+//
+// req: FR-513
+func resolveCommand(command string) (string, error) {
+	if rest, ok := strings.CutPrefix(command, "~/"); ok {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("%q の ~/ を展開できない: %w", command, err)
+		}
+		if !filepath.IsAbs(home) {
+			return "", fmt.Errorf("%q の ~/ を展開できない: ホームディレクトリ %q が絶対パスでない", command, home)
+		}
+		return filepath.Join(home, rest), nil
+	}
+	if strings.ContainsRune(command, '/') && !filepath.IsAbs(command) {
+		return "", fmt.Errorf("%q は / を含む相対パス。名前か絶対パスにする（~/ も可）", command)
+	}
+	return command, nil
 }
 
 // assignFileTypes は、ファイルの種類ごとに受け持つ言語サーバーを決め、ファイルの種類から条件の無い言語サーバーの名前への対応と、
