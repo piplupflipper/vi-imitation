@@ -102,19 +102,8 @@ type Server struct {
 	// herdr app の mod の結果の待ち（最大 mux.HerdrAppWait）を、server の終わりで打ち切るためである（PR #441 のレビューの必須 1）。
 	muxCtx  context.Context
 	muxStop context.CancelFunc
-	// herdrPopups は、herdr app の mod がポップアップを知っているかの覚えた答えである（#452）。
-	// herdr app の中で withMux がポップアップの関数を入れたときだけ作る。ほかは nil である。
-	herdrPopups *herdrPopups
-	// herdrStandby は、herdr app の中で前もって起動して待たせる中央のポップアップの部品の client である（#459。herdrstandby.go）。
-	// herdrPopups と同じく、herdr app の中で withMux がポップアップの関数を入れたときだけ作る。ほかは nil である。
-	herdrStandby *herdrStandby
-	// popupStarted は、部品の ID（uint64）ごとの、中央のポップアップを開き始めた時刻（time.Time）である（herdr app の中だけ）。
-	// 部品の client が繋いだときに、開き始めてからの長さを調べるための記録に書く（#459）。
-	popupStarted sync.Map
-	// standbyTerms は、待たせる部品の client の待ちの番号（uint64）ごとの、その client の端末の番地（string）である（herdr app の中だけ）。
-	// 調べるための記録の component_size の行に端末の番地を入れ、opened の行（窓に出した端末の番地）と突き合わせるためである（#473）。
-	// 端末を起動したら入れ、その client の接続が終わったら消す。
-	standbyTerms sync.Map
+	// appPopup は、herdr app の中の中央のポップアップの状態である（herdrpopup.go の herdrAppPopup）。
+	appPopup herdrAppPopup
 	// runPopups は、:terminal.popup のポップアップを開いた元のペイン（string）ごとの、開いた端末多重化ソフトの層（mux.Mux）である（runPopup）。
 	// -remote（FR-342）の編集の client がポップアップの下の client にファイルを見せたときに、同じ層の ClosePopup で閉じる（closeRunPopup）。
 	// tmux の層は、自分が開いたポップアップだけを覚えて閉じるので、開いた層そのものを残す。開くたびに置き換え、herdr app では窓のコマンドが終わったら消す。
@@ -231,18 +220,18 @@ func (s *Server) withMux(cfg editor.Config) editor.Config {
 		// 見比べの版のペインを開き直すときに戻す幅を覚える（#735）。
 		s.leftWidths = newLeftWidths()
 		if cfg.OpenPopup == nil && cfg.RunPopup == nil && cfg.PopupReady == nil {
-			s.herdrPopups = newHerdrPopups(s.log, s.muxContext, s.herdrPopupProbe)
-			s.herdrPopups.trace = s.trace
-			s.herdrPopups.onPanic = s.onPanic
+			s.appPopup.popups = newHerdrPopups(s.log, s.muxContext, s.herdrPopupProbe)
+			s.appPopup.popups.trace = s.trace
+			s.appPopup.popups.onPanic = s.onPanic
 			// mod が popup_show を知っていれば、中央のポップアップの部品の client を前もって起動して待たせる（#459。FR-332）。
 			// tmux と CLI の herdr の中では作らない。
-			s.herdrStandby = s.newHerdrStandby(m)
-			s.herdrPopups.answered = func(ops []string) {
-				s.herdrStandby.setEnabled(slices.Contains(ops, mux.HerdrAppShowOp))
+			s.appPopup.standby = s.newHerdrStandby(m)
+			s.appPopup.popups.answered = func(ops []string) {
+				s.appPopup.standby.setEnabled(slices.Contains(ops, mux.HerdrAppShowOp))
 			}
 			cfg.OpenPopup = s.openPopup
 			cfg.RunPopup = s.runPopup
-			cfg.PopupReady = s.herdrPopups.Ready
+			cfg.PopupReady = s.appPopup.popups.Ready
 			// 窓の中の部品の client が繋ぐまで、client の画面の中に描かない（画面の中に描いてから窓へ移るちらつきを出さない。#452）。
 			cfg.PopupAwaitRemote = true
 			// 中央のポップアップのプレビューを出すかを、元のペインの幅でなく窓の中の部品の client の列数で決める（#473）。
@@ -377,11 +366,11 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, first protocol.Serv
 	if err != nil {
 		return err
 	}
-	if s.herdrPopups != nil {
+	if s.appPopup.popups != nil {
 		s.trace("client", "pane", hello.Pane, "files", hello.Files, "first", true)
 		if hello.Pane != "" {
 			// 1 つのプロセスの構成の最初の client は admit を通らないので、ここでも問い始める（問いの途中なら重ねない）。
-			s.herdrPopups.prime(hello.Pane)
+			s.appPopup.popups.prime(hello.Pane)
 		}
 	}
 	id := editor.ClientID(s.nextID.Add(1))
@@ -405,9 +394,9 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, first protocol.Serv
 		go s.attachLoop(a)
 	}
 	err = s.ed.Run(ctx)
-	if s.herdrStandby != nil {
+	if s.appPopup.standby != nil {
 		// 待たせた部品の client と端末を片付け、以後は起動しない（下で client を終わらせたのを見て、起動し直さないため。#459）。
-		s.herdrStandby.close()
+		s.appPopup.standby.close()
 	}
 	reason := exitReason(ctx, err)
 	s.mu.Lock()
@@ -441,7 +430,7 @@ func (s *Server) track(t *clientTerm) {
 // :q などで client が終わったのか、client のプロセスが外から終わらされた（端末を閉じられた）のかを、記録から見分けるためである（#651）。
 // t の attach の前に呼ぶ。
 func (s *Server) traceEnd(t *clientTerm, id editor.ClientID, pane string) {
-	if s.herdrPopups == nil {
+	if s.appPopup.popups == nil {
 		return
 	}
 	t.onClosed = func(by string) { s.trace("client_end", "client", id, "pane", pane, "by", by) }
@@ -672,12 +661,12 @@ func (s *Server) admit(a *acceptor, conn protocol.ServerConn, pc *progressConn) 
 		s.serveRelay(a, conn, h)
 		return
 	}
-	if s.herdrPopups != nil {
+	if s.appPopup.popups != nil {
 		// ペインを知らせない client は、中央のポップアップを mod に頼まない（editor の requestPopup）ので、調べる記録に残す。
 		s.trace("client", "pane", h.Pane, "files", h.Files)
 		if h.Pane != "" {
 			// 最初のポップアップの前に、herdr app の mod がポップアップを知っているかを問うておく（#452）。
-			s.herdrPopups.prime(h.Pane)
+			s.appPopup.popups.prime(h.Pane)
 		}
 	}
 	if s.admitGate != nil {
@@ -802,14 +791,14 @@ func (s *Server) Close(ctx context.Context) error {
 	s.muxMu.Lock()
 	s.muxClosed = true
 	s.muxMu.Unlock()
-	if s.herdrPopups != nil {
-		s.herdrPopups.close()
+	if s.appPopup.popups != nil {
+		s.appPopup.popups.close()
 	}
 	s.muxOps.Wait()
-	if s.herdrStandby != nil {
+	if s.appPopup.standby != nil {
 		// 待たせた部品の client と端末を片付け、起動の途中の hc run（muxStop で打ち切った）の後始末を待つ（#459。FR-333）。
-		s.herdrStandby.close()
-		s.herdrStandby.wait()
+		s.appPopup.standby.close()
+		s.appPopup.standby.wait()
 	}
 	// 書いている途中の記録を待ってから、以後は書かない（Close が戻った後に記録のファイルを作らない）。
 	s.tracer.close()

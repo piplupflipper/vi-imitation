@@ -601,7 +601,7 @@ func TestWithMuxHerdrApp(t *testing.T) {
 	}
 	s := &Server{log: slog.New(slog.DiscardHandler)}
 	got := s.withMux(editor.Config{})
-	if got.OpenPopup == nil || got.RunPopup == nil || got.PopupReady == nil || !got.PopupAwaitRemote || s.herdrPopups == nil {
+	if got.OpenPopup == nil || got.RunPopup == nil || got.PopupReady == nil || !got.PopupAwaitRemote || s.appPopup.popups == nil {
 		t.Error("herdr app の中で、ポップアップの関数が入らない")
 	}
 	if got.PopupScreenWidth != nil {
@@ -616,7 +616,7 @@ func TestWithMuxHerdrApp(t *testing.T) {
 
 	s = &Server{log: slog.New(slog.DiscardHandler)}
 	got = s.withMux(editor.Config{OpenPopup: func(string, uint64, string, editor.PopupOptions) error { return nil }})
-	if got.RunPopup != nil || got.PopupReady != nil || s.herdrPopups != nil {
+	if got.RunPopup != nil || got.PopupReady != nil || s.appPopup.popups != nil {
 		t.Error("呼び出し側が OpenPopup を入れたのに、server のポップアップの関数を混ぜた")
 	}
 

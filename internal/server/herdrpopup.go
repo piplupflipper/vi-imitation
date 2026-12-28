@@ -28,6 +28,31 @@ import (
 // 問い終えるまでは「開けない」として扱う。server を起動した直後に繋いだ client が、問いの終わる前（mod が依頼を探す間隔の 0.5〜2 秒）に
 // ポップアップを開くと、client の画面の中に描く。
 
+// herdrAppPopup は、herdr app の中の中央のポップアップの状態をまとめる。Server が appPopup に値で 1 つ持つ。
+//
+// ゼロ値は、herdr app の外の状態を表す。popups と standby を作ってあるかは、フィールドごとに nil で判定する。
+// フィールドを作る処理（withMux）は、Server のメソッドを editor.Config に入れるので、Server のメソッドに置く。
+// 開く処理（openPopup、openWarmPopup）と片付ける処理（Serve の終わりと Close）も、イベントループ、client の接続、
+// 途中の操作の待ち（Server.muxOps）との順序を守る必要があるので、Server のメソッドに置く。
+// 見比べの版のペインの幅（Server.leftWidths）は、ポップアップの状態でなく、作る条件も違うので、ここに入れない。
+type herdrAppPopup struct {
+	// popups は、herdr app の mod がポップアップを知っているかの覚えた答えである（#452）。
+	// herdr app の中で withMux がポップアップの関数を入れたときだけ作る。ほかは nil である。
+	// withMux の後は代入しないので、排他せずに読める。
+	popups *herdrPopups
+	// standby は、herdr app の中で前もって起動して待たせる中央のポップアップの部品の client である（#459。herdrstandby.go）。
+	// popups と同じく、herdr app の中で withMux がポップアップの関数を入れたときだけ作る。ほかは nil である。
+	// withMux の後は代入しないので、排他せずに読める。
+	standby *herdrStandby
+	// started は、部品の ID（uint64）ごとの、中央のポップアップを開き始めた時刻（time.Time）である（herdr app の中だけ）。
+	// 部品の client が繋いだときに、開き始めてからの長さを調べるための記録に書く（#459）。
+	started sync.Map
+	// standbyTerms は、待たせる部品の client の待ちの番号（uint64）ごとの、その client の端末の番地（string）である（herdr app の中だけ）。
+	// 調べるための記録の component_size の行に端末の番地を入れ、opened の行（窓に出した端末の番地）と突き合わせるためである（#473）。
+	// 端末を起動したら入れ、その client の接続が終わったら消す。
+	standbyTerms sync.Map
+}
+
 // herdrTraceDir は、herdr app のポップアップを調べるための記録（herdrTrace）の置き場である。空なら ~/.local/state/vi-imitation である。
 // テストは一時ディレクトリにする（利用者の記録に書かない）。テストが server を動かしたまま替えるので、atomic で持つ。
 var herdrTraceDir atomic.Pointer[string]
