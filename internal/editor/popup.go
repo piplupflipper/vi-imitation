@@ -578,12 +578,55 @@ func (e *Editor) expireFloat() {
 
 // dismissFloat は、利用者のキー k の前に、フォーカスの無い transient のポップアップを閉じる（次のキーで閉じる。基本設計 6.7）。
 // <C-w> と、<C-w> の後のキー（State がキーの列の途中）では閉じない。<C-w>w がフォーカスを入れるためである。
+//
+// ノーマルモードのキーマップに <C-w> で始まる登録があると、<C-w> は展開の層（remapper）に溜まり、State はまだ列の途中にならない。
+// このため、<C-w> で始まる列では、k を加えて展開した結果で決める（dismissFloatBefore）。展開は複製で試し、溜めた列を変えない。
 func (e *Editor) dismissFloat(k editcmd.Key) {
 	f := e.float
-	if f == nil || f.focused || !f.transient || k == ctrlW || e.cur.state.Pending() {
+	if f == nil || f.focused || !f.transient || e.cur.state.Pending() {
+		return
+	}
+	if e.mapMode() == mapNormal && (e.remap.ctrlWPending() || k == ctrlW && !e.remap.pendingKeys()) {
+		probe := *e.remap
+		keys := probe.feedTagged(mapNormal, k)
+		e.dismissFloatBefore(keys, probe.ctrlWPending())
+		return
+	}
+	if k != ctrlW {
+		e.closeFloat(true)
+	}
+}
+
+// dismissFloatBefore は、ノーマルモードで打った <C-w> で始まる列を展開した結果 keys を State へ渡す前に、
+// フォーカスの無い transient のポップアップを閉じる。次のときは閉じない。
+//
+//   - keys の最初の操作が、ポップアップへフォーカスを入れる操作（popup-focus）である
+//   - 操作がまだ決まらず、続くキーで popup-focus になりうる。keys が <C-w> で始まる列の途中か、keys が空で、
+//     展開の層が <C-w> で始まる列を溜めている（waiting）ときである
+//
+// 渡した後でなく前に閉じるのは、割り当てた働きが開いた新しいポップアップを閉じないためである。
+func (e *Editor) dismissFloatBefore(keys []remapKey, waiting bool) {
+	f := e.float
+	if f == nil || f.focused || !f.transient || e.cur.state.Pending() {
+		return
+	}
+	if len(keys) == 0 && waiting || len(keys) > 0 && e.mayFocusPopup(keys) {
 		return
 	}
 	e.closeFloat(true)
+}
+
+// mayFocusPopup は、ノーマルモードの初期状態で keys を解釈すると、最初の操作が popup-focus になるか、
+// 操作が決まらずに <C-w> で始まる列の途中で終わるかを返す。
+func (e *Editor) mayFocusPopup(keys []remapKey) bool {
+	p := input.NewParser(e.keymap)
+	for _, k := range keys {
+		if rs := p.Feed(k.key); len(rs) > 0 {
+			c := rs[0].Command
+			return rs[0].Status == editcmd.StatusDone && c.Kind == editcmd.KindAction && c.Action == editcmd.Ref{ID: "popup-focus"}
+		}
+	}
+	return keys[0].key == ctrlW
 }
 
 // ctrlW は、<C-w> のキーである。

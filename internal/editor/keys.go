@@ -421,7 +421,13 @@ func (e *Editor) handlePaste(text string) {
 
 // flushKeys は、曖昧なキーの列を、時間切れとして確定させて実行する。
 func (e *Editor) flushKeys() {
-	e.feedMapped(e.remap.flushTagged())
+	held := e.remap.ctrlWPending()
+	keys := e.remap.flushTagged()
+	if held {
+		// 溜めている間は閉じなかったカーソルの近くのポップアップを、確定した結果で閉じるかを決める（dismissFloat）。
+		e.dismissFloatBefore(keys, e.remap.ctrlWPending())
+	}
+	e.feedMapped(keys)
 	if e.suspension() == nil {
 		_ = e.handleResult(e.cur, e.cur.state.Flush()) // 失敗は handleResult が知らせる
 	}
