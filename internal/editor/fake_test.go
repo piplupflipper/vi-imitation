@@ -1649,6 +1649,10 @@ func (h *harness) cur() *bufferState { return h.e.cur }
 // 要素はポインターなので、欄への書き込み（h.clients()[0].info = …）は Editor の client に届く。端末から client を探すときは clientOf を使う。
 func (h *harness) clients() []*clientView { return h.e.clients }
 
+// floatInLoop は、読み込んでいる client のポップアップを返す。出していなければ nil である。呼ぶ goroutine と、これを通して読む理由は cur と同じである。
+// Editor が持つポインターをそのまま返し、閉じる条件（expireFloat）は確かめない。イベントループの外で呼ぶときは、中で do を呼んでコピーを返す float を使う。
+func (h *harness) floatInLoop() *floatState { return h.e.float }
+
 func (h *harness) text() string {
 	var s string
 	h.e.do(func() { s = h.cur().buf.Text() })

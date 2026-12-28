@@ -27,6 +27,8 @@ type floatInfo struct {
 	kind            floatKind
 }
 
+// float は、閉じる条件（expireFloat）を確かめてから、ポップアップの状態のコピーを返す。ポップアップが無ければ false を返す。
+// 中で do を呼ぶので、イベントループの外（テストの goroutine）で呼ぶ。do か eventually に渡す関数の中では、floatInLoop を使う。
 func (h *harness) float() (floatInfo, bool) {
 	var fi floatInfo
 	var ok bool
