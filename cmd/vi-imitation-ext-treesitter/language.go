@@ -11,7 +11,8 @@ import (
 	sitterjson "github.com/tree-sitter/tree-sitter-json/bindings/go"
 )
 
-// queryFS は、各文法の公式のハイライトのクエリ（highlights.scm）と、このリポジトリで書いたテキストオブジェクトのクエリ（textobjects.scm）である。
+// queryFS は、各文法の公式のハイライトのクエリ（highlights.scm）と、このリポジトリで書いたテキストオブジェクトのクエリ（textobjects.scm）と
+// 折りたたみのクエリ（folds.scm。foldquery.go）である。
 //
 //go:embed queries/*/*.scm
 var queryFS embed.FS
@@ -62,6 +63,8 @@ type language struct {
 	objects *sitter.Query
 	// objectCaptures は、objects のキャプチャの番号から、対象と部分への対応である。
 	objectCaptures []objectCapture
+	// folds は、折りたたみのクエリである（foldquery.go）。持たない言語では nil である。範囲を求める goroutine（folder.work）が使う。
+	folds *foldQuery
 }
 
 // precedence は、ハイライトのクエリの複数のパターンが同じ範囲に当たったときに、どのパターンを採るかである（FR-402）。
@@ -142,6 +145,9 @@ func newGrammarLanguage(name string, grammar unsafe.Pointer, queryName string, h
 func (l *language) close() {
 	if l.objects != nil {
 		l.objects.Close()
+	}
+	if l.folds != nil {
+		l.folds.query.Close()
 	}
 	l.query.Close()
 	l.parser.Close()

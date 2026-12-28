@@ -75,8 +75,10 @@ endif
 # bash と Lua の予約語で閉じる形（fi、done、end）、改行で終わるノード、複数の alternative（elif、else）は、同梱の Go と JSON の文法に出てこない。
 # 文法はリポジトリに同梱しない（#521 の 2026-12-04 の裁定）ので、make test-parsers で版を決めて取得し、C コンパイラで <名前>.so にビルドする（ネットワークを使う）。
 # すべてビルドしてあれば、make check と make test は環境変数 VI_IMITATION_TEST_PARSERS でテストに渡す。無ければ、文法の要るテストは飛ぶ。
+# yaml から dockerfile までは、折りたたみのクエリ（cmd/vi-imitation-ext-treesitter/queries/*/folds.scm）を同梱する言語である（#997）。
 # 項目は「名前,取得元,コミット,文法のディレクトリ」で、コミットは各リポジトリのタグ
-# （bash v0.25.1、python v0.25.0、typescript v0.23.2、lua v0.5.0、rust v0.24.2、c v0.24.2）のものである。
+# （bash v0.25.1、python v0.25.0、typescript と tsx v0.23.2、lua v0.5.0、rust v0.24.2、c v0.24.2、yaml v0.7.2、toml v0.7.0、html v0.23.2、
+# javascript v0.25.0、ini v1.4.0、make v1.1.1、dockerfile v0.2.0）のものである。
 # テストに言語を足したら、ここにも足す（TestMakefileTestParsers が確かめる）。
 TEST_PARSERS := \
 	bash,https://github.com/tree-sitter/tree-sitter-bash,a06c2e4415e9bc0346c6b86d401879ffb44058f7,. \
@@ -84,7 +86,15 @@ TEST_PARSERS := \
 	typescript,https://github.com/tree-sitter/tree-sitter-typescript,f975a621f4e7f532fe322e13c4f79495e0a7b2e7,typescript \
 	lua,https://github.com/tree-sitter-grammars/tree-sitter-lua,10fe0054734eec83049514ea2e718b2a56acd0c9,. \
 	rust,https://github.com/tree-sitter/tree-sitter-rust,77a3747266f4d621d0757825e6b11edcbf991ca5,. \
-	c,https://github.com/tree-sitter/tree-sitter-c,b780e47fc780ddc8da13afa35a3f4ed5c157823d,.
+	c,https://github.com/tree-sitter/tree-sitter-c,b780e47fc780ddc8da13afa35a3f4ed5c157823d,. \
+	yaml,https://github.com/tree-sitter-grammars/tree-sitter-yaml,7708026449bed86239b1cd5bce6e3c34dbca6415,. \
+	toml,https://github.com/tree-sitter-grammars/tree-sitter-toml,64b56832c2cffe41758f28e05c756a3a98d16f41,. \
+	html,https://github.com/tree-sitter/tree-sitter-html,5a5ca8551a179998360b4a4ca2c0f366a35acc03,. \
+	tsx,https://github.com/tree-sitter/tree-sitter-typescript,f975a621f4e7f532fe322e13c4f79495e0a7b2e7,tsx \
+	javascript,https://github.com/tree-sitter/tree-sitter-javascript,44c892e0be055ac465d5eeddae6d3e194424e7de,. \
+	ini,https://github.com/justinmk/tree-sitter-ini,f0285fe577ad298ad79f8633e643ad60646e3027,. \
+	make,https://github.com/tree-sitter-grammars/tree-sitter-make,5e9e8f8ff3387b0edcaa90f46ddf3629f4cfeb1d,. \
+	dockerfile,https://github.com/camdencheek/tree-sitter-dockerfile,868e44ce378deb68aac902a9db68ff82d2299dd0,.
 TEST_PARSERS_DIR ?= $(HOME)/.cache/vi-imitation-dev/test-parsers
 comma := ,
 TEST_PARSERS_LIBS := $(foreach p,$(TEST_PARSERS),$(TEST_PARSERS_DIR)/$(firstword $(subst $(comma), ,$(p))).so)

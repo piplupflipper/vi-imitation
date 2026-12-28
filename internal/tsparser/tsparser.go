@@ -11,7 +11,7 @@
 //   - D/src/<名前>/: git で取得したソース（extmgr.Checkout）。使う 1 コミットだけを取得し、履歴は取得しない（#611）。
 //     中身の欠けたソースを取得し直す間だけ、隣に .refetch-<名前>/ ができる
 //   - D/parsers/<名前>/<鍵>/: ビルドしたもの。parser.so（共有ライブラリ）、highlights.scm（ハイライトのクエリ）、build.json（BuildInfo）を置く。
-//     鍵は、コミットと path と queries から作る（BuildKey）
+//     Spec.Folds があれば folds.scm（折りたたみのクエリ）も置く。鍵は、コミットと path と queries と folds から作る（BuildKey）
 //   - D/lock: 取得とビルドを、別の本体（端末多重化ソフトの window ごとの server）の拡張機能と 1 つずつにする flock のファイル
 //   - Env.LockPath: 取得したコミットのロックファイル（Lock）
 //
@@ -70,7 +70,7 @@ type Env struct {
 	FetchTimeout, BuildTimeout time.Duration
 }
 
-// QuerySource は、ハイライトのクエリの 1 つのファイルである（FR-328）。
+// QuerySource は、ハイライトか折りたたみのクエリの 1 つのファイルである（FR-328）。
 type QuerySource struct {
 	// Parser は、ファイルを持つパーサの名前である。空なら、このパーサ自身のリポジトリである。
 	Parser string
@@ -96,17 +96,25 @@ type Spec struct {
 	Path string
 	// Queries は、ハイライトのクエリのファイルの列である。空なら、Path の下の queries/highlights.scm、無ければリポジトリの最上位のものを使う。
 	Queries []QuerySource
+	// Folds は、折りたたみのクエリのファイルの列である（FR-511）。空なら、パーサのリポジトリからは読まない。
+	// 読めなくても用意の失敗にはせず、理由を Built.FoldsErr で返す。
+	Folds []QuerySource
 }
 
-// Inherits は、spec のクエリが継ぐほかのパーサの名前を、初めて出てきた順に重ねずに返す。
+// Inherits は、spec のクエリ（Queries、Folds の順）が継ぐほかのパーサの名前を、初めて出てきた順に重ねずに返す。
 func (spec Spec) Inherits() []string {
 	var names []string
-	for _, q := range spec.Queries {
+	for _, q := range slices.Concat(spec.Queries, spec.Folds) {
 		if q.Parser != "" && !slices.Contains(names, q.Parser) {
 			names = append(names, q.Parser)
 		}
 	}
 	return names
+}
+
+// foldsOnly は、パーサ name のファイルを、折りたたみのクエリだけが継ぐかを返す。
+func (spec Spec) foldsOnly(name string) bool {
+	return !slices.ContainsFunc(spec.Queries, func(q QuerySource) bool { return q.Parser == name })
 }
 
 // Lock は、パーサのロックファイルの内容である（仮）。
@@ -181,15 +189,25 @@ type BuildInfo struct {
 const (
 	LibraryFileName    = "parser.so"
 	HighlightsFileName = "highlights.scm"
+	FoldsFileName      = "folds.scm"
 	buildInfoFileName  = "build.json"
 )
 
+// symbolPrefix は、文法の TSLanguage を返す関数の名前の、文法の名前の前の部分である。
+const symbolPrefix = "tree_sitter_"
+
 // Built は、ビルドしたものを読み込んだ結果である。
 type Built struct {
+	// Name は、文法の名前（src/grammar.json の name）である。利用者が付けたパーサの名前（Spec.Name）とは違うことがある。
+	Name string
 	// Grammar は、文法の TSLanguage へのポインターである（go-tree-sitter の NewLanguage に渡す）。
 	Grammar unsafe.Pointer
 	// Highlights は、ハイライトのクエリである。
 	Highlights []byte
+	// Folds は、Spec.Folds をつないだ折りたたみのクエリである。Spec.Folds が空か、読めなければ nil である。
+	Folds []byte
+	// FoldsErr は、Spec.Folds を読めなかったことを表す誤りである。読めなくても、ほかのものは使える。
+	FoldsErr error
 }
 
 // Preparer は、パーサを用意する（取得、ビルド、読み込み）。T は、拡張機能が読み込んだ文法から作るもの（tree-sitter の拡張機能の言語など）である。
@@ -231,6 +249,8 @@ type origin struct {
 // spec のクエリがほかのパーサのファイルを継ぐ（FR-328）ときは、継ぐパーサのリポジトリも、同じロックファイルの記録の規則で取得し、
 // そのコミットを記録する（継ぐパーサのビルドはしない）。ビルドしたものの鍵には継ぐパーサのコミットを含めるので、
 // 継ぐパーサの版が変わってコミットが変われば、つないだクエリを読み直してビルドし直す（FR-329）。
+// 折りたたみのクエリだけが継ぐパーサを取得できなければ、ログに書き、折りたたみのクエリの無いまま用意する。
+// そのパーサのコミットは記録しないので、次の Prepare で取得し直す。
 //
 // 1 つの Preparer の Prepare は、同時に呼ばない。
 //
@@ -278,7 +298,7 @@ func (p *Preparer[T]) Prepare(ctx context.Context, spec Spec) (T, error) {
 	}
 	if cached {
 		if dir := p.buildDir(spec, pinned, baseCommits); exists(filepath.Join(dir, LibraryFileName)) {
-			return p.loadBuilt(spec.Name, dir)
+			return p.loadBuilt(spec, dir)
 		}
 	}
 
@@ -293,10 +313,13 @@ func (p *Preparer[T]) Prepare(ctx context.Context, spec Spec) (T, error) {
 		p.Logf("parser %s: クエリを継ぐパーサ %s を先に取得する", spec.Name, b.Name)
 		r.phase(fmt.Sprintf("パーサ %s を取得している", b.Name))
 		c, cerr := p.checkout(ctx, b, pinnedOf(b), r)
-		if cerr != nil {
+		if cerr != nil && (ctx.Err() != nil || !spec.foldsOnly(b.Name)) {
 			return zero, fmt.Errorf("継ぐパーサ %s を取得できない: %w", b.Name, cerr)
 		}
-		baseCommits[b.Name] = c
+		if cerr != nil {
+			p.Logf("parser %s: 折りたたみのクエリを継ぐパーサ %s を取得できない: %v", spec.Name, b.Name, cerr)
+		}
+		baseCommits[b.Name] = c // 取得できなければ空
 	}
 	r.phase(fmt.Sprintf("パーサ %s を取得している", spec.Name))
 	commit, err := p.checkout(ctx, spec, pinned, r)
@@ -312,7 +335,9 @@ func (p *Preparer[T]) Prepare(ctx context.Context, spec Spec) (T, error) {
 		}
 	}
 	for _, b := range bases {
-		lock.Parsers[b.Name] = extmgr.LockEntry{Repo: b.Repo, Version: b.Version, Commit: baseCommits[b.Name]}
+		if c := baseCommits[b.Name]; c != "" {
+			lock.Parsers[b.Name] = extmgr.LockEntry{Repo: b.Repo, Version: b.Version, Commit: c}
+		}
 	}
 	lock.Parsers[spec.Name] = extmgr.LockEntry{Repo: spec.Repo, Version: spec.Version, Commit: commit}
 	for name := range lock.Parsers {
@@ -323,7 +348,7 @@ func (p *Preparer[T]) Prepare(ctx context.Context, spec Spec) (T, error) {
 	if err = writeLock(p.Env.LockPath, lock); err != nil {
 		return zero, err
 	}
-	v, err := p.loadBuilt(spec.Name, dir)
+	v, err := p.loadBuilt(spec, dir)
 	if err != nil {
 		return zero, err
 	}
@@ -384,9 +409,9 @@ func (p *Preparer[T]) buildDir(spec Spec, commit string, baseCommits map[string]
 	return filepath.Join(p.Env.DataDir, "parsers", spec.Name, BuildKey(spec, commit, baseCommits))
 }
 
-// BuildKey は、ビルドしたものを見分ける鍵である。コミット、path、queries、継ぐパーサのコミットのどれかが変われば、別のディレクトリにビルドする。
+// BuildKey は、ビルドしたものを見分ける鍵である。コミット、path、queries、folds、継ぐパーサのコミットのどれかが変われば、別のディレクトリにビルドする。
 // 同じパスの共有ライブラリを、中身を変えて dlopen し直すことはしない（読み込み済みのライブラリが使われうる）。
-// 継ぐパーサの無いパーサの鍵は、FR-328 より前と同じ値になる（前にビルドしたものをそのまま使う）。
+// 継ぐパーサも folds も無いパーサの鍵は、FR-328 と FR-511 より前と同じ値になる（前にビルドしたものをそのまま使う）。
 //
 // req: FR-329
 func BuildKey(spec Spec, commit string, baseCommits map[string]string) string {
@@ -394,6 +419,9 @@ func BuildKey(spec Spec, commit string, baseCommits map[string]string) string {
 	parts := []string{commit, spec.Path}
 	for _, q := range spec.Queries {
 		parts = append(parts, q.String())
+	}
+	for _, q := range spec.Folds {
+		parts = append(parts, "folds:"+q.String())
 	}
 	for _, name := range spec.Inherits() {
 		parts = append(parts, "inherit:"+name+"@"+baseCommits[name])
@@ -430,7 +458,7 @@ func (p *Preparer[T]) build(ctx context.Context, spec Spec, src, commit, dir str
 	if err != nil {
 		return err
 	}
-	highlights, err := readQueries(src, root, spec.Queries, p.srcDir)
+	highlights, err := readHighlights(src, root, spec.Queries, p.srcDir)
 	if err != nil {
 		return err
 	}
@@ -460,6 +488,14 @@ func (p *Preparer[T]) build(ctx context.Context, spec Spec, src, commit, dir str
 	}
 	if err := os.WriteFile(filepath.Join(tmp, HighlightsFileName), highlights, 0o600); err != nil {
 		return err
+	}
+	if len(spec.Folds) > 0 {
+		// 読めなければ folds.scm を置かない。loadBuilt が Built.FoldsErr で知らせる。
+		if folds, ferr := readQueries(src, spec.Folds, p.srcDir); ferr != nil {
+			p.Logf("parser %s: 折りたたみの%v", spec.Name, ferr)
+		} else if err := os.WriteFile(filepath.Join(tmp, FoldsFileName), folds, 0o600); err != nil {
+			return err
+		}
 	}
 	if err := os.WriteFile(filepath.Join(tmp, buildInfoFileName), append(info, '\n'), 0o600); err != nil {
 		return err
@@ -492,16 +528,12 @@ func grammarSymbol(srcDir, name string) (string, error) {
 	if !grammarName.MatchString(g) {
 		return "", fmt.Errorf("文法の名前 %q から関数の名前を作れない", g)
 	}
-	return "tree_sitter_" + g, nil
+	return symbolPrefix + g, nil
 }
 
-// readQueries は、ハイライトのクエリを読み、順につないで返す。
+// readHighlights は、ハイライトのクエリを読み、順につないで返す。
 // queries が空なら、root（path の下）の queries/highlights.scm、無ければ src（リポジトリの最上位）の queries/highlights.scm を読む。
-// ほかのパーサのファイル（FR-328）は、srcOf が返すそのパーサの取得したソースの最上位から読む。
-// 継ぐファイルの中の継ぎ（nvim-treesitter の "; inherits:" など）はたどらない。
-//
-// req: FR-328
-func readQueries(src, root string, queries []QuerySource, srcOf func(name string) string) ([]byte, error) {
+func readHighlights(src, root string, queries []QuerySource, srcOf func(name string) string) ([]byte, error) {
 	if len(queries) == 0 {
 		for _, dir := range []string{root, src} {
 			data, err := os.ReadFile(filepath.Join(dir, "queries", "highlights.scm"))
@@ -511,6 +543,19 @@ func readQueries(src, root string, queries []QuerySource, srcOf func(name string
 		}
 		return nil, errors.New("ハイライトのクエリ queries/highlights.scm が無い")
 	}
+	data, err := readQueries(src, queries, srcOf)
+	if err != nil {
+		return nil, fmt.Errorf("ハイライトの%w", err)
+	}
+	return data, nil
+}
+
+// readQueries は、queries のファイルを読み、順につないで返す。自身のファイルは、src（リポジトリの最上位）から読む。
+// ほかのパーサのファイル（FR-328）は、srcOf が返すそのパーサの取得したソースの最上位から読む。
+// 継ぐファイルの中の継ぎ（nvim-treesitter の "; inherits:" など）はたどらない。
+//
+// req: FR-328
+func readQueries(src string, queries []QuerySource, srcOf func(name string) string) ([]byte, error) {
 	var out []byte
 	for _, q := range queries {
 		base := src
@@ -519,7 +564,7 @@ func readQueries(src, root string, queries []QuerySource, srcOf func(name string
 		}
 		data, err := os.ReadFile(filepath.Join(base, q.File))
 		if err != nil {
-			return nil, fmt.Errorf("ハイライトのクエリ %s を読めない: %w", q, err)
+			return nil, fmt.Errorf("クエリ %s を読めない: %w", q, err)
 		}
 		out = append(out, data...)
 		out = append(out, '\n')
@@ -527,8 +572,8 @@ func readQueries(src, root string, queries []QuerySource, srcOf func(name string
 	return out, nil
 }
 
-// loadBuilt は、dir にビルドしたパーサを読み込み、Load で T にする。
-func (p *Preparer[T]) loadBuilt(name, dir string) (T, error) {
+// loadBuilt は、dir にビルドしたパーサ spec を読み込み、Load で T にする。
+func (p *Preparer[T]) loadBuilt(spec Spec, dir string) (T, error) {
 	var zero T
 	data, err := os.ReadFile(filepath.Join(dir, buildInfoFileName))
 	if err != nil {
@@ -546,7 +591,14 @@ func (p *Preparer[T]) loadBuilt(name, dir string) (T, error) {
 	if err != nil {
 		return zero, fmt.Errorf("読み込めない: %w", err)
 	}
-	return p.Load(name, Built{Grammar: grammar, Highlights: highlights})
+	b := Built{Name: strings.TrimPrefix(info.Symbol, symbolPrefix), Grammar: grammar, Highlights: highlights}
+	if len(spec.Folds) > 0 {
+		if b.Folds, err = os.ReadFile(filepath.Join(dir, FoldsFileName)); err != nil {
+			// 元のファイルを読めなかった理由は、ビルドしたときにログに書いた（build）。
+			b.Folds, b.FoldsErr = nil, fmt.Errorf("ファイル %v のどれかを読めない", spec.Folds)
+		}
+	}
+	return p.Load(spec.Name, b)
 }
 
 // removeStaleBuilds は、置き場所の parsers/<名前>/ の下に残ったビルドの一時ディレクトリ（.build-*）を消す。
