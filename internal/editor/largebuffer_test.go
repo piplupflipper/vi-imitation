@@ -115,7 +115,7 @@ func TestLargeBufferLongPath(t *testing.T) {
 	h.settle()
 	rng := ext.Range{End: ext.Position{Byte: 3}}
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		if h.e.host.Withheld(bs.id) {
 			t.Fatal("名前を付ける前から送っていない")
 		}
@@ -123,13 +123,13 @@ func TestLargeBufferLongPath(t *testing.T) {
 		h.e.setDecorations("x", ext.DecorationSetParams{Buffer: bs.id, Version: v, Decorations: []ext.Decoration{{Range: rng, Style: "keyword"}}})
 		h.e.setDiagnostics("x", ext.DiagnosticSetParams{Buffer: bs.id, Version: v, Diagnostics: []ext.Diagnostic{{Range: rng, Message: "m"}}})
 	})
-	h.eventually("色と診断", func() bool { return h.e.cur.decoView != nil && len(h.e.cur.diagnostics) == 1 })
+	h.eventually("色と診断", func() bool { return h.cur().decoView != nil && len(h.cur().diagnostics) == 1 })
 
 	name := strings.Repeat("n", 200) + ".txt"
 	h.keys(":w " + name + "<CR>")
 	h.settle()
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		if got := h.e.host.WithheldReason(bs.id); got != exthost.WithheldTooLarge {
 			t.Fatalf("長い名前を付けた後の WithheldReason = %v, want WithheldTooLarge", got)
 		}

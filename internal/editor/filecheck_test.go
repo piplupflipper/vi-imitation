@@ -37,7 +37,7 @@ func TestCheckStalled(t *testing.T) {
 	}
 	close(release)
 	writeExternal(t, path, "new\n")
-	h.eventually("stat が戻った後の読み直し", func() bool { return h.e.cur.buf.Text() == "new" })
+	h.eventually("stat が戻った後の読み直し", func() bool { return h.cur().buf.Text() == "new" })
 }
 
 // reloadEdits の編集を適用すると読み直した内容になり、編集は変わった行の範囲だけを置き換える。
@@ -93,19 +93,19 @@ func TestReloadKeepsSignsAndUndo(t *testing.T) {
 	path := filepath.Join(dir, "a.txt")
 	h := start(t, Config{WorkDir: dir, CheckInterval: 10 * time.Millisecond}, "a.txt")
 	h.e.do(func() {
-		h.e.cur.signs["x"] = []ext.Sign{{Line: 3}}
-		h.e.cur.diagnostics["x"] = []ext.Diagnostic{{Range: ext.Range{Start: ext.Position{Line: 4}, End: ext.Position{Line: 4, Byte: 2}}}}
+		h.cur().signs["x"] = []ext.Sign{{Line: 3}}
+		h.cur().diagnostics["x"] = []ext.Diagnostic{{Range: ext.Range{Start: ext.Position{Line: 4}, End: ext.Position{Line: 4, Byte: 2}}}}
 	})
 	writeExternal(t, path, "AGENT\nl1\nl2\nl3\nl4\n")
-	h.eventually("読み直し", func() bool { return h.e.cur.buf.Text() == "AGENT\nl1\nl2\nl3\nl4" })
+	h.eventually("読み直し", func() bool { return h.cur().buf.Text() == "AGENT\nl1\nl2\nl3\nl4" })
 	h.e.do(func() {
-		if s := h.e.cur.signs["x"]; len(s) != 1 || s[0].Line != 3 {
+		if s := h.cur().signs["x"]; len(s) != 1 || s[0].Line != 3 {
 			t.Errorf("印 = %+v", s)
 		}
-		if d := h.e.cur.diagnostics["x"]; len(d) != 1 || d[0].Range.Start.Line != 4 || d[0].Range.End.Line != 4 {
+		if d := h.cur().diagnostics["x"]; len(d) != 1 || d[0].Range.Start.Line != 4 || d[0].Range.End.Line != 4 {
 			t.Errorf("診断 = %+v", d)
 		}
-		last := h.e.cur.history[len(h.e.cur.history)-1]
+		last := h.cur().history[len(h.cur().history)-1]
 		if len(last.Edits) != 1 || last.Edits[0].Text != "AGENT" {
 			t.Errorf("読み直しの編集 = %+v", last.Edits)
 		}
@@ -115,19 +115,19 @@ func TestReloadKeepsSignsAndUndo(t *testing.T) {
 	h.keys("ddx")
 	h.settle()
 	writeExternal(t, path, "AGENT")
-	h.eventually("W12 の記録", func() bool { return strings.HasPrefix(h.e.cur.notice, "W12") })
+	h.eventually("W12 の記録", func() bool { return strings.HasPrefix(h.cur().notice, "W12") })
 	h.keys(":checktime<CR>")
 	h.eventually("W12", func() bool { return h.e.prompt != nil })
 	h.keys("l")
 	h.settle()
 	var eol bool
-	h.e.do(func() { eol = h.e.cur.buf.HasTrailingNewline() })
+	h.e.do(func() { eol = h.cur().buf.HasTrailingNewline() })
 	if got := h.text(); got != "AGENT" || eol {
 		t.Fatalf("(L)oad File: text = %q, eol = %v", got, eol)
 	}
 	h.keys("u")
 	h.settle()
-	h.e.do(func() { eol = h.e.cur.buf.HasTrailingNewline() })
+	h.e.do(func() { eol = h.cur().buf.HasTrailingNewline() })
 	if got := h.text(); got != "1\nl2\nl3\nl4" || !eol {
 		t.Errorf("u: text = %q, eol = %v", got, eol)
 	}
@@ -301,12 +301,12 @@ func TestAutoRead(t *testing.T) {
 	path := filepath.Join(dir, "a.txt")
 	h := start(t, Config{WorkDir: dir, CheckInterval: 10 * time.Millisecond}, "a.txt")
 	writeExternal(t, path, "agent\nwrote\n")
-	h.eventually("読み直し", func() bool { return h.e.cur.buf.Text() == "agent\nwrote" })
+	h.eventually("読み直し", func() bool { return h.cur().buf.Text() == "agent\nwrote" })
 	if msg := h.message(); !strings.Contains(msg, "読み直しました") {
 		t.Errorf("message = %q", msg)
 	}
 	var modified bool
-	h.e.do(func() { modified = h.e.cur.buf.Modified() })
+	h.e.do(func() { modified = h.cur().buf.Modified() })
 	if modified {
 		t.Error("読み直した後に未保存の変更がある")
 	}
@@ -335,13 +335,13 @@ func TestAutoReadWaitsForNormal(t *testing.T) {
 		t.Fatalf("インサートモードの間に読み直した: %q", got)
 	}
 	h.keys("<Esc>")
-	h.eventually("<Esc> の後の読み直し", func() bool { return h.e.cur.buf.Text() == "new" })
+	h.eventually("<Esc> の後の読み直し", func() bool { return h.cur().buf.Text() == "new" })
 }
 
 // noticeOf は、カーソルのあるバッファに記録した、まだ問うていない外での変更の問いを返す。
 func (h *harness) noticeOf() string {
 	var s string
-	h.e.do(func() { s = h.e.cur.notice })
+	h.e.do(func() { s = h.cur().notice })
 	return s
 }
 
@@ -357,7 +357,7 @@ func TestW12(t *testing.T) {
 	h.keys("x")
 	h.settle()
 	writeExternal(t, path, "Y\nb\n")
-	h.eventually("W12 の記録", func() bool { return strings.HasPrefix(h.e.cur.notice, "W12") })
+	h.eventually("W12 の記録", func() bool { return strings.HasPrefix(h.cur().notice, "W12") })
 	if p := h.promptText(); p != "" {
 		t.Fatalf("定期的な確認で問うた: %q", p)
 	}
@@ -395,7 +395,7 @@ func TestW12(t *testing.T) {
 	h.settle()
 
 	writeExternal(t, path, "Z\nz\n")
-	h.eventually("2 回目の W12 の記録", func() bool { return strings.HasPrefix(h.e.cur.notice, "W12") })
+	h.eventually("2 回目の W12 の記録", func() bool { return strings.HasPrefix(h.cur().notice, "W12") })
 	h.keys(":checktime<CR>")
 	h.eventually("2 回目の W12", func() bool { return h.e.prompt != nil })
 	h.keys("l")
@@ -432,8 +432,8 @@ func TestNoticePerBuffer(t *testing.T) {
 	h.settle()
 	h.e.do(func() {
 		a, b := h.e.findBuffer(1), h.e.findBuffer(2)
-		if h.e.cur != a || a.buf.Text() != "" || b.buf.Text() != "B" || a.notice != "" || b.notice != "" {
-			t.Errorf("(L)oad File の後: cur=%d a=%q b=%q notice=%q,%q", h.e.cur.id, a.buf.Text(), b.buf.Text(), a.notice, b.notice)
+		if h.cur() != a || a.buf.Text() != "" || b.buf.Text() != "B" || a.notice != "" || b.notice != "" {
+			t.Errorf("(L)oad File の後: cur=%d a=%q b=%q notice=%q,%q", h.cur().id, a.buf.Text(), b.buf.Text(), a.notice, b.notice)
 		}
 	})
 	// a.txt も外で変えると、:wa は書き込むかを問い、y で書き出す。
@@ -465,7 +465,7 @@ func TestNoticeAfterExtCommand(t *testing.T) {
 	h.keys("x")
 	h.settle()
 	writeExternal(t, path, "Y\n")
-	h.eventually("W12 の記録", func() bool { return strings.HasPrefix(h.e.cur.notice, "W12") })
+	h.eventually("W12 の記録", func() bool { return strings.HasPrefix(h.cur().notice, "W12") })
 	// キーに割り当てたコマンドの後は問わない（続けて打つキーを答えに取らない）。記録は残る。
 	h.keys(`\d`)
 	h.eventually("キーのコマンドの結果", func() bool { return strings.HasPrefix(h.e.message.Text, "v") })
@@ -508,7 +508,7 @@ func TestW11AndE211(t *testing.T) {
 		t.Fatalf("中身が同じなのに記録した: %q", n)
 	}
 	writeExternal(t, path, "b\n")
-	h.eventually("W11 の記録", func() bool { return strings.HasPrefix(h.e.cur.notice, "W11") })
+	h.eventually("W11 の記録", func() bool { return strings.HasPrefix(h.cur().notice, "W11") })
 	h.keys(":checktime<CR>")
 	h.settle()
 	if p := h.promptText(); !strings.HasPrefix(p, "W11") {

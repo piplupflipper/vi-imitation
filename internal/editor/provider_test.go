@@ -231,16 +231,16 @@ func TestProviderKeys(t *testing.T) {
 
 	// <C-]> と <Space>lD は定義へ移り、<Space>ld は peek を付けて問い合わせ、移らない。
 	h.keys("<C-]>")
-	h.eventually("<C-]> の移動", func() bool { return h.e.cur.state.Cursor().Line == 1 })
+	h.eventually("<C-]> の移動", func() bool { return h.cur().state.Cursor().Line == 1 })
 	h.keys("<Space>ld")
 	waitMsg("<Space>ld", `lspx definition cursor=1:0 range=- args={"peek":true} withheld=false`)
-	if l := h.e.cur.state.Cursor().Line; l != 1 {
+	if l := h.cur().state.Cursor().Line; l != 1 {
 		t.Errorf("<Space>ld の後の行 = %d, want 1", l)
 	}
 
 	// gq はオペレーターで、範囲を渡す。返った編集を適用し、u で戻せる。
 	h.keys("gqj")
-	h.eventually("gqj の整形", func() bool { return h.e.cur.buf.Text() == "abc\nDEF\nGHI" })
+	h.eventually("gqj の整形", func() bool { return h.cur().buf.Text() == "abc\nDEF\nGHI" })
 	if msg := h.message(); !strings.HasPrefix(msg, "lspx format cursor=1:0 range=1:0-2:3") {
 		t.Errorf("gqj: message = %q", msg)
 	}
@@ -252,7 +252,7 @@ func TestProviderKeys(t *testing.T) {
 	// gq はオペレーターなので、Vim の gq と同じくドットリピートで繰り返し、format を問い合わせ直す。
 	h.e.do(func() { h.e.message.Text = "" })
 	h.keys(".")
-	h.eventually("gqj の後の .", func() bool { return h.e.cur.buf.Text() == "abc\nDEF\nGHI" })
+	h.eventually("gqj の後の .", func() bool { return h.cur().buf.Text() == "abc\nDEF\nGHI" })
 	if msg := h.message(); !strings.HasPrefix(msg, "lspx format cursor=1:0 range=1:0-2:3") {
 		t.Errorf("gqj の後の .: message = %q", msg)
 	}
@@ -292,7 +292,7 @@ func TestReplayProviderWaits(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.provft": "l0\nl1\nl2\nl3\nl4\nl5\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: providerSpecs(t), FileTypes: map[string]string{".provft": "provft"}}, "a.provft")
 	// lineOf と popupOf はイベントループの goroutine で呼ぶ（eventually の cond の中か do の中）。
-	lineOf := func() int { return h.e.cur.state.Cursor().Line }
+	lineOf := func() int { return h.cur().state.Cursor().Line }
 	popupOf := func() string {
 		h.e.expireFloat() // 描く前と同じく、閉じる条件を確かめる
 		return popupText(h.e)
@@ -318,7 +318,7 @@ func TestReplayProviderWaits(t *testing.T) {
 
 	// 再生は、2 回目のステップ実行を 1 回目の停止の後に送る。再生の直後に打ったキー（x）は、再生が済んでから処理する。
 	h.keys("gg@ax")
-	h.eventually("再生の後の x", func() bool { return h.e.cur.buf.Text() == "l0\nl1\n2\nl3\nl4\nl5" })
+	h.eventually("再生の後の x", func() bool { return h.cur().buf.Text() == "l0\nl1\n2\nl3\nl4\nl5" })
 	if l := line(); l != 2 {
 		t.Errorf("再生の後の行 = %d, want 2", l)
 	}
@@ -381,7 +381,7 @@ func TestDebugExpressionKeys(t *testing.T) {
 	waitMsg("v の <Space>dh", "dapx debug.evaluate cursor=0:0 range=0:0-0:5 args= withheld=false")
 	h.settle()
 	h.e.do(func() {
-		if st := h.e.cur.state; st.Mode() != command.ModeNormal || st.Cursor() != (buffer.Position{}) {
+		if st := h.cur().state; st.Mode() != command.ModeNormal || st.Cursor() != (buffer.Position{}) {
 			t.Errorf("評価の後: mode = %v, cursor = %v", st.Mode(), st.Cursor())
 		}
 	})
@@ -396,9 +396,9 @@ func TestDebugExpressionKeys(t *testing.T) {
 		h.keys("gg0jx" + keys)
 		h.settle()
 		h.keys(".")
-		h.eventually(keys+" の後の .", func() bool { return h.e.cur.buf.Text() == "あx.y z\nf\nghi\njkl" })
+		h.eventually(keys+" の後の .", func() bool { return h.cur().buf.Text() == "あx.y z\nf\nghi\njkl" })
 		h.keys("uu")
-		h.eventually(keys+" の後の uu", func() bool { return h.e.cur.buf.Text() == "あx.y z\ndef\nghi\njkl" })
+		h.eventually(keys+" の後の uu", func() bool { return h.cur().buf.Text() == "あx.y z\ndef\nghi\njkl" })
 	}
 
 	// 閉じた範囲の上の V は、範囲の全体を渡す。
@@ -507,7 +507,7 @@ func TestDiagnosticKeys(t *testing.T) {
 	}
 
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		h.e.setDiagnostics("x", ext.DiagnosticSetParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Diagnostics: []ext.Diagnostic{
 			{Range: ext.Range{Start: ext.Position{Line: 2, Byte: 1}, End: ext.Position{Line: 2, Byte: 3}}, Severity: ext.SeverityError, Message: "bad\n\tthree", Source: "src"},
 			{Range: ext.Range{Start: ext.Position{Line: 1}, End: ext.Position{Line: 1, Byte: 3}}, Severity: ext.SeverityWarning, Message: "two"},
@@ -515,7 +515,7 @@ func TestDiagnosticKeys(t *testing.T) {
 	})
 	cursor := func() string {
 		var s string
-		h.e.do(func() { c := h.e.cur.state.Cursor(); s = fmt.Sprintf("%d:%d", c.Line, c.Byte) })
+		h.e.do(func() { c := h.cur().state.Cursor(); s = fmt.Sprintf("%d:%d", c.Line, c.Byte) })
 		return s
 	}
 	for _, step := range []struct{ keys, want string }{
@@ -532,7 +532,7 @@ func TestDiagnosticKeys(t *testing.T) {
 	h.settle()
 	var popup string
 	h.e.do(func() { popup = popupText(h.e) })
-	path := h.e.cur.path
+	path := h.cur().path
 	want := fmt.Sprintf("%s:2:1: warning two\n%s:3:2: error src: bad three", path, path)
 	if popup != want {
 		t.Errorf("<Space>le: popup = %q, want %q", popup, want)

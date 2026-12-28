@@ -42,7 +42,7 @@ func TestRegisterList(t *testing.T) {
 	}
 	var hist []string
 	h.e.do(func() {
-		for _, r := range h.e.cur.state.Registers().History() {
+		for _, r := range h.cur().state.Registers().History() {
 			hist = append(hist, r.Text)
 		}
 	})
@@ -65,7 +65,7 @@ func TestRegisterList(t *testing.T) {
 	h.screenHas("一覧の窓", regListTitle)
 	h.keys("<Esc>x")
 	h.settle()
-	h.eventually("ノーマルモード", func() bool { return h.e.regList == nil && h.e.cur.state.Mode() == command.ModeNormal })
+	h.eventually("ノーマルモード", func() bool { return h.e.regList == nil && h.cur().state.Mode() == command.ModeNormal })
 	if got := h.text(); got != "one tw" {
 		t.Errorf("<Esc>x の後 = %q", got)
 	}
@@ -79,13 +79,13 @@ func TestRegisterListLabels(t *testing.T) {
 	h := start(t, Config{})
 	var got *ui.List
 	h.e.do(func() {
-		regs := h.e.cur.state.Registers()
+		regs := h.cur().state.Registers()
 		for i := range 100 {
 			regs.Set(0, command.Register{Text: fmt.Sprint(i)})
 		}
 		regs.Set(0, command.Register{Text: "x\ny\nz", Linewise: true})
 		regs.Set('a', command.Register{Text: "A"})
-		if err := h.e.openRegisterList(h.e.cur); err != nil {
+		if err := h.e.openRegisterList(h.cur()); err != nil {
 			t.Error(err)
 			return
 		}
@@ -189,14 +189,14 @@ func TestRegisterListInMacro(t *testing.T) {
 			h := start(t, Config{WorkDir: dir}, "a.txt")
 			h.keys("jyyk")
 			h.settle()
-			h.e.do(func() { h.e.cur.state.Registers().Set('c', command.Register{Text: tt.macro}) })
+			h.e.do(func() { h.cur().state.Registers().Set('c', command.Register{Text: tt.macro}) })
 			h.keys("@c")
 			// 先頭の項目は、再生の中の yy で取った行である。
 			h.screenHas("一覧の窓", " 1  l  "+strings.SplitN(tt.want, "\n", 2)[0])
 			h.keys("<CR>")
 			h.settle()
 			h.e.do(func() {
-				if got := filepath.Base(h.e.cur.path); got != tt.file {
+				if got := filepath.Base(h.cur().path); got != tt.file {
 					t.Errorf("cur = %s, want %s", got, tt.file)
 				}
 			})

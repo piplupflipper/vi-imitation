@@ -29,11 +29,11 @@ func TestSelectAllDefaultKey(t *testing.T) {
 			h.settle()
 			var cur buffer.Position
 			var jumps string
-			h.e.do(func() { cur, jumps = h.e.cur.state.Cursor(), fst(h.e.jumpList()) })
+			h.e.do(func() { cur, jumps = h.cur().state.Cursor(), fst(h.e.jumpList()) })
 			h.keys(tt.keys)
 			h.settle()
 			h.e.do(func() {
-				st := h.e.cur.state
+				st := h.cur().state
 				start, end, linewise, ok := st.Selection()
 				if !ok || linewise || st.Mode() != command.ModeVisual || start != (buffer.Position{}) || end != (buffer.Position{Line: 2, Byte: 5}) {
 					t.Errorf("selection = %v-%v linewise %v ok %v mode %v", start, end, linewise, ok, st.Mode())
@@ -45,7 +45,7 @@ func TestSelectAllDefaultKey(t *testing.T) {
 			h.keys("y")
 			h.settle()
 			h.e.do(func() {
-				if r, _ := h.e.cur.state.Registers().Get(0); r.Text != "abc\n  de\nfghij" || r.Linewise {
+				if r, _ := h.cur().state.Registers().Get(0); r.Text != "abc\n  de\nfghij" || r.Linewise {
 					t.Errorf("register = %q linewise %v", r.Text, r.Linewise)
 				}
 			})
@@ -103,7 +103,7 @@ func TestSelectAllExternalEdit(t *testing.T) {
 			h.keys(tt.keys)
 			h.settle()
 			h.e.do(func() {
-				bs := h.e.cur
+				bs := h.cur()
 				tx := buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{tt.edit}}
 				if _, err := h.e.applyExternal(bs, tx); err != nil {
 					t.Error(err)
@@ -121,7 +121,7 @@ func TestSelectAllExternalEdit(t *testing.T) {
 			}
 			var reg string
 			h.e.do(func() {
-				r, _ := h.e.cur.state.Registers().Get(0)
+				r, _ := h.cur().state.Registers().Get(0)
 				reg = r.Text
 			})
 			if reg != tt.wantReg {
@@ -139,7 +139,7 @@ func TestSelectAllShrunkWithoutShift(t *testing.T) {
 	h.keys("<Space>a")
 	h.settle()
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		// applyExternal を通さずに、バッファだけを縮める。
 		if _, err := bs.buf.Apply(buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{
 			{Range: buffer.Range{Start: buffer.Position{Line: 0, Byte: 3}, End: buffer.Position{Line: 2, Byte: 5}}},
@@ -155,7 +155,7 @@ func TestSelectAllShrunkWithoutShift(t *testing.T) {
 	h.keys("y")
 	h.settle()
 	h.e.do(func() {
-		if r, _ := h.e.cur.state.Registers().Get(0); r.Text != "abc" {
+		if r, _ := h.cur().state.Registers().Get(0); r.Text != "abc" {
 			t.Errorf("register = %q", r.Text)
 		}
 	})

@@ -708,7 +708,7 @@ func TestScrollTallLineNeovim(t *testing.T) {
 				want := fmt.Sprintf("%d %d:%d skip %d", st.top, st.line, st.col, st.skip)
 				var got string
 				h.e.do(func() {
-					c := h.e.cur.state.Cursor()
+					c := h.cur().state.Cursor()
 					got = fmt.Sprintf("%d %d:%d skip %d", h.e.renderer.Top()+1, c.Line+1, c.Byte, h.e.renderer.Skip())
 				})
 				if got != want {
@@ -785,7 +785,7 @@ func TestScrollEdgeNeovim(t *testing.T) {
 				want := fmt.Sprintf("%d %d:%d skip %d", st.top, st.line, st.col, st.skip)
 				var got string
 				h.e.do(func() {
-					c := h.e.cur.state.Cursor()
+					c := h.cur().state.Cursor()
 					got = fmt.Sprintf("%d %d:%d skip %d", h.e.renderer.Top()+1, c.Line+1, c.Byte, h.e.renderer.Skip())
 				})
 				if got != want {
@@ -866,7 +866,7 @@ func TestScrollCountZNeovim(t *testing.T) {
 			h.settle()
 			state := func() string {
 				var s string
-				h.e.do(func() { s = fmt.Sprintf("%d %d", h.e.renderer.Top()+1, h.e.cur.state.Cursor().Line+1) })
+				h.e.do(func() { s = fmt.Sprintf("%d %d", h.e.renderer.Top()+1, h.cur().state.Cursor().Line+1) })
 				return s
 			}
 			h.keys(tc.first)
@@ -989,7 +989,7 @@ func TestScrollNeovim(t *testing.T) {
 				want := fmt.Sprintf("%d %d:%d left %d", st.top, st.line, st.col, st.left)
 				var got string
 				h.e.do(func() {
-					c := h.e.cur.state.Cursor()
+					c := h.cur().state.Cursor()
 					got = fmt.Sprintf("%d %d:%d left %d", h.e.renderer.Top()+1, c.Line+1, c.Byte, h.e.renderer.Left())
 				})
 				if got != want {

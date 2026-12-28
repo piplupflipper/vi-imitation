@@ -76,7 +76,7 @@ func TestGutterWithheldAndReplaced(t *testing.T) {
 	set := func(h *harness) {
 		t.Helper()
 		h.e.do(func() {
-			bs := h.e.cur
+			bs := h.cur()
 			if !h.e.setGutter("x", ext.GutterSetParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Highlights: []ext.GutterHighlight{{StartLine: 0, EndLine: 1, Number: &ext.GutterStyle{Style: "chunk.linenr"}}}}) {
 				t.Fatal("色を持たない")
 			}
@@ -90,8 +90,8 @@ func TestGutterWithheldAndReplaced(t *testing.T) {
 	h.keys(`gg"aP`)
 	h.settle()
 	h.e.do(func() {
-		if len(h.e.cur.gutters) != 0 || h.e.frame().Gutter != nil {
-			t.Errorf("送らなくなった後も行番号の列の色が残る: %+v", h.e.cur.gutters)
+		if len(h.cur().gutters) != 0 || h.e.frame().Gutter != nil {
+			t.Errorf("送らなくなった後も行番号の列の色が残る: %+v", h.cur().gutters)
 		}
 	})
 
@@ -99,15 +99,15 @@ func TestGutterWithheldAndReplaced(t *testing.T) {
 	r.settle()
 	set(r)
 	var id ext.BufferID
-	r.e.do(func() { id = r.e.cur.id })
+	r.e.do(func() { id = r.cur().id })
 	r.keys(":e a.txt<CR>")
 	r.settle()
 	r.e.do(func() {
-		if r.e.cur.id != id {
-			t.Fatalf("空のバッファを使い回していない（%d から %d）", id, r.e.cur.id)
+		if r.cur().id != id {
+			t.Fatalf("空のバッファを使い回していない（%d から %d）", id, r.cur().id)
 		}
-		if len(r.e.cur.gutters) != 0 {
-			t.Errorf(":e で読み込んだ後も行番号の列の色が残る: %+v", r.e.cur.gutters)
+		if len(r.cur().gutters) != 0 {
+			t.Errorf(":e で読み込んだ後も行番号の列の色が残る: %+v", r.cur().gutters)
 		}
 	})
 }
@@ -145,7 +145,7 @@ func TestGutterSet(t *testing.T) {
 	h.keys("ggOz<Esc>")
 	h.settle()
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		if g := bs.gutters["b"]; len(g) != 1 || g[0].StartLine != 2 || g[0].EndLine != 4 {
 			t.Errorf("行を足した後の範囲 = %+v, want [2, 4)", g)
 		}

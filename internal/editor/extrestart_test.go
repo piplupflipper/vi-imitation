@@ -198,7 +198,7 @@ func TestExtRestartDisabled(t *testing.T) {
 	h.keys(":ext restart fake<CR>")
 	h.waitText(restartedFake)
 	h.keys(":fake.upper<CR>")
-	h.eventually("起動し直した後の fake.upper", func() bool { return h.e.cur.buf.Text() == "ABC" })
+	h.eventually("起動し直した後の fake.upper", func() bool { return h.cur().buf.Text() == "ABC" })
 	g.wantProcesses(3)
 
 	// 失敗の回数は 0 に戻っているので、次の失敗の 1 回目では無効にならず、異常終了として知らせる。
@@ -443,7 +443,7 @@ func TestExtRestartReplay(t *testing.T) {
 	h, g := startGated(t, Config{Host: slowStop}, "abc\n")
 	play := func(keys string) {
 		t.Helper()
-		h.e.do(func() { h.e.cur.state.Registers().Set('q', command.Register{Text: keys}) })
+		h.e.do(func() { h.cur().state.Registers().Set('q', command.Register{Text: keys}) })
 		h.keys("@q")
 		h.settle()
 	}

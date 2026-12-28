@@ -194,7 +194,7 @@ func TestYankHighlightClearedByChange(t *testing.T) {
 	h.settle()
 	h.eventually("外からの編集の前", func() bool { return strings.HasPrefix(flashRows(h), "^^^^^^^") })
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		tx := buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{{Range: buffer.Range{Start: buffer.Position{Line: 1}, End: buffer.Position{Line: 1}}, Text: "x"}}}
 		if _, err := h.e.applyExternal(bs, tx); err != nil {
 			t.Error(err)

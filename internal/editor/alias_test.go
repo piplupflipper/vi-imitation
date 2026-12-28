@@ -35,14 +35,14 @@ func TestTabNewCommand(t *testing.T) {
 	}
 	var path, fileType string
 	var modified bool
-	h.e.do(func() { path, fileType, modified = h.e.cur.path, h.e.cur.fileType(), h.e.cur.buf.Modified() })
+	h.e.do(func() { path, fileType, modified = h.cur().path, h.cur().fileType(), h.cur().buf.Modified() })
 	if path != "" || fileType != "" || modified || h.text() != "" {
 		t.Errorf(":tab.new: path %q, filetype %q, modified %v, text %q", path, fileType, modified, h.text())
 	}
 	// 移る前のタブは裏のバッファになる（<C-^> で戻る）。
 	h.keys("<C-^>")
 	h.settle()
-	h.e.do(func() { path = h.e.cur.path })
+	h.e.do(func() { path = h.cur().path })
 	if filepath.Base(path) != "a.txt" {
 		t.Errorf("<C-^>: path = %q", path)
 	}
@@ -57,7 +57,7 @@ func TestTabNewCommand(t *testing.T) {
 	// ファイルを書けば :e と同じく開く。開いているファイルはそのタブへ移り、無いファイルは右の新しいタブで開く。
 	h.keys(":tab.new b.txt<CR>")
 	h.settle()
-	h.e.do(func() { path = h.e.cur.path })
+	h.e.do(func() { path = h.cur().path })
 	if got := h.viewTabs(); filepath.Base(path) != "b.txt" || got != "a.txt c.txt b.txt" {
 		t.Errorf(":tab.new b.txt: cur %q, tabs %q", path, got)
 	}
@@ -155,7 +155,7 @@ func TestConfigCommandAliases(t *testing.T) {
 	h.keys(":man<CR>")
 	h.settle()
 	var title string
-	h.e.do(func() { title = h.e.cur.title })
+	h.e.do(func() { title = h.cur().title })
 	if title != helpTitle {
 		t.Errorf(":man: title = %q (message %q)", title, h.message())
 	}

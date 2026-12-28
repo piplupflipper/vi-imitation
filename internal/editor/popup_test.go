@@ -34,7 +34,7 @@ func (h *harness) float() (floatInfo, bool) {
 		h.e.expireFloat()
 		if f := h.e.float; f != nil {
 			ok = true
-			fi = floatInfo{text: f.bs.buf.Text(), focused: f.focused && h.e.cur == f.bs, center: f.center, kind: f.kind}
+			fi = floatInfo{text: f.bs.buf.Text(), focused: f.focused && h.cur() == f.bs, center: f.center, kind: f.kind}
 		}
 	})
 	return fi, ok
@@ -77,7 +77,7 @@ func TestHoverPopupFocus(t *testing.T) {
 	h.settle()
 	var reg string
 	h.e.do(func() {
-		r, _ := h.e.cur.state.Registers().Get('a')
+		r, _ := h.cur().state.Registers().Get('a')
 		reg = r.Text
 		ls = h.e.bufferList()
 	})
@@ -97,7 +97,7 @@ func TestHoverPopupFocus(t *testing.T) {
 	h.settle()
 	var bufs int
 	var cur string
-	h.e.do(func() { bufs, cur = len(h.e.bufs), filepath.Base(h.e.cur.path) })
+	h.e.do(func() { bufs, cur = len(h.e.bufs), filepath.Base(h.cur().path) })
 	if _, ok := h.float(); ok || bufs != 1 || cur != "a.provft" {
 		t.Errorf("<Esc>: popup open %v, buffers %d, cursor in %q", ok, bufs, cur)
 	}
@@ -117,7 +117,7 @@ func TestPeekDefinition(t *testing.T) {
 	var title string
 	h.e.do(func() {
 		f := h.e.float
-		cursor, base, readOnly, title = f.bs.state.Cursor(), h.e.cur.state.Cursor(), f.bs.buf.ReadOnly(), f.title
+		cursor, base, readOnly, title = f.bs.state.Cursor(), h.cur().state.Cursor(), f.bs.buf.ReadOnly(), f.title
 	})
 	if fi, _ := h.float(); fi.text != "l0\nl1\nl2\nl3" || fi.focused || cursor.Line != 2 || base.Line != 1 || !readOnly || title != "a.provft:3" {
 		t.Errorf("<Space>ld: %+v, popup cursor %v, base cursor %v, read-only %v, title %q", fi, cursor, base, readOnly, title)
@@ -125,7 +125,7 @@ func TestPeekDefinition(t *testing.T) {
 	h.keys("<C-w>w:tabopen<CR>")
 	h.settle()
 	var tabs int
-	h.e.do(func() { base, tabs = h.e.cur.state.Cursor(), len(h.e.view.tabs) })
+	h.e.do(func() { base, tabs = h.cur().state.Cursor(), len(h.e.view.tabs) })
 	if _, ok := h.float(); ok || base.Line != 2 || tabs != 1 {
 		t.Errorf(":tabopen: popup open %v, cursor %v, tabs %d, message %q", ok, base, tabs, h.message())
 	}
@@ -143,7 +143,7 @@ func TestPeekDefinition(t *testing.T) {
 	h.keys("<C-w>w:tabopen<CR>")
 	h.settle()
 	var path string
-	h.e.do(func() { path, base, tabs = h.e.cur.path, h.e.cur.state.Cursor(), len(h.e.view.tabs) })
+	h.e.do(func() { path, base, tabs = h.cur().path, h.cur().state.Cursor(), len(h.e.view.tabs) })
 	if path != b || base != (buffer.Position{Line: 4, Byte: 1}) || tabs != 2 {
 		t.Errorf(":tabopen of b.txt: path %q, cursor %v, tabs %d, message %q", path, base, tabs, h.message())
 	}
@@ -165,7 +165,7 @@ func TestShrinkExpandTab(t *testing.T) {
 	h.settle()
 	var tabs int
 	var id ext.BufferID
-	h.e.do(func() { tabs, id = len(h.e.view.tabs), h.e.cur.id })
+	h.e.do(func() { tabs, id = len(h.e.view.tabs), h.cur().id })
 	fi, ok := h.float()
 	if !ok || !fi.focused || !fi.center || fi.text != "xb" || tabs != 1 {
 		t.Fatalf(":popup: %+v %v, tabs %d", fi, ok, tabs)
@@ -179,7 +179,7 @@ func TestShrinkExpandTab(t *testing.T) {
 	h.settle()
 	var modified bool
 	var cur ext.BufferID
-	h.e.do(func() { tabs, cur, modified = len(h.e.view.tabs), h.e.cur.id, h.e.cur.buf.Modified() })
+	h.e.do(func() { tabs, cur, modified = len(h.e.view.tabs), h.cur().id, h.cur().buf.Modified() })
 	if _, ok := h.float(); ok || tabs != 2 || cur != id || !modified || h.text() != "xby" {
 		t.Errorf(":tabopen: popup %v, tabs %d, buffer %d (want %d), modified %v, text %q", ok, tabs, cur, id, modified, h.text())
 	}
@@ -196,7 +196,7 @@ func TestShrinkExpandTab(t *testing.T) {
 	var name string
 	var order []string
 	h.e.do(func() {
-		tabs, name = len(h.e.view.tabs), filepath.Base(h.e.cur.path)
+		tabs, name = len(h.e.view.tabs), filepath.Base(h.cur().path)
 		for _, t := range h.e.view.tabs {
 			order = append(order, filepath.Base(t.path))
 		}
@@ -234,7 +234,7 @@ func TestPopupMacro(t *testing.T) {
 	reg := func(r rune) string {
 		var s string
 		h.e.do(func() {
-			v, _ := h.e.cur.state.Registers().Get(r)
+			v, _ := h.cur().state.Registers().Get(r)
 			s = v.Text
 		})
 		return s
@@ -249,7 +249,7 @@ func TestPopupMacro(t *testing.T) {
 	}
 	h.keys("gg@b")
 	h.settle()
-	h.eventually("再生の後", func() bool { return h.e.float == nil && h.e.cur.state.Cursor().Line == 1 })
+	h.eventually("再生の後", func() bool { return h.e.float == nil && h.cur().state.Cursor().Line == 1 })
 
 	// ヘルプも同じく、<Esc> で閉じるところまで再生する。ヘルプの中の q は閉じる操作なので（FR-457）、記録は開く前に始める。
 	h.keys("qd:help<CR>jj<Esc>jq")
@@ -259,7 +259,7 @@ func TestPopupMacro(t *testing.T) {
 	}
 	h.keys("gg@d")
 	h.settle()
-	h.eventually("ヘルプの再生の後", func() bool { return h.e.float == nil && h.e.cur.state.Cursor().Line == 1 })
+	h.eventually("ヘルプの再生の後", func() bool { return h.e.float == nil && h.cur().state.Cursor().Line == 1 })
 
 	// キーの一覧の <CR> も記録し、再生で選んだキーを 1 回だけ実行する。
 	h.keys("ggqe<Space>z?<CR>q")
@@ -443,7 +443,7 @@ func TestCenterTextPopupWraps(t *testing.T) {
 	yanked := func(keys string) (r command.Register) {
 		t.Helper()
 		at(keys)
-		h.e.do(func() { r, _ = h.e.cur.state.Registers().Head() })
+		h.e.do(func() { r, _ = h.cur().state.Registers().Head() })
 		return r
 	}
 	if r := yanked("0y$"); r.Text != line || r.Linewise {

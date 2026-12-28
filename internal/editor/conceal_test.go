@@ -15,7 +15,7 @@ func concealRange(line, a, b int) ext.Conceal {
 // setConceal は、カーソルのあるバッファの今の版で、拡張機能 x の隠す範囲を cs にする。
 func (h *harness) setConceal(cs ...ext.Conceal) {
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		h.e.setConceals("x", ext.ConcealSetParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Conceals: cs})
 	})
 }
@@ -51,7 +51,7 @@ func TestConcealScreenAndMotion(t *testing.T) {
 	h.settle()
 	h.screenHas("dw は hoge だけを消す", "x  y\nnext")
 	h.e.do(func() {
-		if got := h.e.cur.buf.Line(0); got != "x [](fuga/piyo.html) y" {
+		if got := h.cur().buf.Line(0); got != "x [](fuga/piyo.html) y" {
 			t.Errorf("dw = %q", got)
 		}
 	})
@@ -79,7 +79,7 @@ func TestConcealAfterEditEditor(t *testing.T) {
 	h.keys("rQ")
 	h.settle()
 	h.e.do(func() {
-		if got := h.e.cur.buf.Line(0); got != "x [hog](fuga)Qy" {
+		if got := h.cur().buf.Line(0); got != "x [hog](fuga)Qy" {
 			t.Errorf("rQ = %q", got)
 		}
 	})
@@ -113,7 +113,7 @@ func TestConcealArrivesLaterEditor(t *testing.T) {
 	h.keys("x")
 	h.settle()
 	h.e.do(func() {
-		if got := h.e.cur.buf.Line(0); got != "[oc](url) z" {
+		if got := h.cur().buf.Line(0); got != "[oc](url) z" {
 			t.Errorf("x = %q, want %q（隠した [ を消さない）", got, "[oc](url) z")
 		}
 	})
@@ -138,7 +138,7 @@ func TestConcealArrivesLaterEditor(t *testing.T) {
 	h.keys("aX<Esc>")
 	h.settle()
 	h.e.do(func() {
-		if got := h.e.cur.buf.Line(1); got != "**bold** y **c**X" {
+		if got := h.cur().buf.Line(1); got != "**bold** y **c**X" {
 			t.Errorf("aX = %q, want %q", got, "**bold** y **c**X")
 		}
 	})
@@ -159,7 +159,7 @@ func TestConcealArrivesHoldEditor(t *testing.T) {
 	h.keys("aX<Esc>")
 	h.settle()
 	h.e.do(func() {
-		if got := h.e.cur.buf.Line(2); got != "text **b**X" {
+		if got := h.cur().buf.Line(2); got != "text **b**X" {
 			t.Errorf("aX = %q, want %q", got, "text **b**X")
 		}
 	})
@@ -184,11 +184,11 @@ func TestConcealVersions(t *testing.T) {
 	h.keys("iabcdef<Esc>")
 	h.settle()
 	var old ext.Version
-	h.e.do(func() { old = ext.Version(h.e.cur.buf.Version()) })
+	h.e.do(func() { old = ext.Version(h.cur().buf.Version()) })
 	h.keys("0iZZ<Esc>")
 	h.settle()
 	h.e.do(func() {
-		e, bs := h.e, h.e.cur
+		e, bs := h.e, h.cur()
 		if !e.setConceals("x", ext.ConcealSetParams{Buffer: bs.id, Version: old, Conceals: []ext.Conceal{concealRange(0, 1, 3)}}) {
 			t.Fatal("覚えている古い版の一覧を持たない")
 		}
@@ -210,7 +210,7 @@ func TestConcealVersions(t *testing.T) {
 	h.keys("<Esc>")
 	h.screenHas("拡張機能が終わって消える", "ZZabcdef")
 	h.e.do(func() {
-		if h.e.cur.concealView != nil || h.e.cur.state.Conceal.Active() {
+		if h.cur().concealView != nil || h.cur().state.Conceal.Active() {
 			t.Error("消した後も隠した範囲が残る")
 		}
 	})

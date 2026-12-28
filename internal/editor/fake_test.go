@@ -1641,9 +1641,13 @@ func (h *harness) settle() {
 	})
 }
 
+// cur は、カーソルのあるバッファを返す。イベントループの goroutine で（do か eventually に渡す関数の中で）呼ぶ。中で do は呼ばない。
+// テストは Editor のフィールドを直接読まず、これを通して読む。フィールドを移すときに直す箇所を、ここだけにするためである（#980）。
+func (h *harness) cur() *bufferState { return h.e.cur }
+
 func (h *harness) text() string {
 	var s string
-	h.e.do(func() { s = h.e.cur.buf.Text() })
+	h.e.do(func() { s = h.cur().buf.Text() })
 	return s
 }
 

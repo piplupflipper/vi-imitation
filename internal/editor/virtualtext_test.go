@@ -17,7 +17,7 @@ func inlineVT(b int, text string) ext.VirtualText {
 // setVT は、カーソルのあるバッファの今の版で、拡張機能 x の仮想テキストを vts にする。
 func (h *harness) setVT(vts ...ext.VirtualText) {
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		h.e.setVirtualTexts("x", ext.VirtualTextSetParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), VirtualTexts: vts})
 	})
 }
@@ -92,11 +92,11 @@ func TestVirtualTextVersions(t *testing.T) {
 	h.keys("iabc<Esc>")
 	h.settle()
 	var old ext.Version
-	h.e.do(func() { old = ext.Version(h.e.cur.buf.Version()) })
+	h.e.do(func() { old = ext.Version(h.cur().buf.Version()) })
 	h.keys("0iZZ<Esc>")
 	h.settle()
 	h.e.do(func() {
-		e, bs := h.e, h.e.cur
+		e, bs := h.e, h.cur()
 		if !e.setVirtualTexts("x", ext.VirtualTextSetParams{Buffer: bs.id, Version: old, VirtualTexts: []ext.VirtualText{inlineVT(1, "V")}}) {
 			t.Fatal("覚えている古い版の一覧を持たない")
 		}
@@ -209,7 +209,7 @@ func TestVirtualTextLastLineOps(t *testing.T) {
 			h.keys("ixyz<CR>end<Esc>gg0")
 			h.settle()
 			h.e.do(func() {
-				bs := h.e.cur
+				bs := h.cur()
 				h.e.setVirtualTexts("x", ext.VirtualTextSetParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), VirtualTexts: []ext.VirtualText{
 					{Position: ext.Position{Line: 1, Byte: 3}, Placement: ext.VirtualTextInline, Chunks: []ext.VirtualTextChunk{{Text: "!"}}},
 					{Position: ext.Position{Line: 1, Byte: 3}, Placement: ext.VirtualTextEOL, Chunks: []ext.VirtualTextChunk{{Text: "tail"}}},
@@ -231,7 +231,7 @@ func TestDecorationAttrDrawn(t *testing.T) {
 	h.settle()
 	hint := &ext.TextAttr{Fg: "#8b80a8", Italic: true}
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		h.e.setDecorations("x", ext.DecorationSetParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Decorations: []ext.Decoration{
 			{Range: ext.Range{Start: ext.Position{Byte: 0}, End: ext.Position{Byte: 2}}, Attr: hint},
 			{Range: ext.Range{Start: ext.Position{Byte: 2}, End: ext.Position{Byte: 4}}, Style: "comment", Attr: &ext.TextAttr{Bg: "#FF0000"}},

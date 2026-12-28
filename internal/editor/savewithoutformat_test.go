@@ -35,7 +35,7 @@ func TestSaveWithoutFormat(t *testing.T) {
 		t.Helper()
 		h.settle()
 		var modified bool
-		h.e.do(func() { modified = h.e.cur.buf.Modified() })
+		h.e.do(func() { modified = h.cur().buf.Modified() })
 		if got := readFile(t, path); got != want+"\n" || h.text() != want || modified || h.promptText() != "" {
 			t.Fatalf("%s: file = %q, text = %q, modified = %v, prompt = %q, message = %q, want %q",
 				what, got, h.text(), modified, h.promptText(), h.message(), want)

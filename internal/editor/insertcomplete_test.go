@@ -526,7 +526,7 @@ func TestInsertCompleteChangedBeforeAccept(t *testing.T) {
 				if tt.edit == (buffer.Edit{}) {
 					return
 				}
-				bs := h.e.cur
+				bs := h.cur()
 				if _, err := h.e.applyExternal(bs, buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{tt.edit}}); err != nil {
 					t.Error(err)
 				}
@@ -699,7 +699,7 @@ func TestInsertCompleteWhenAndSettings(t *testing.T) {
 	h.keys("<Esc>:option.set completion.enabled false<CR>")
 	h.settleInsert()
 	var enabled bool
-	h.e.do(func() { enabled = h.e.cur.option(option.CompletionEnabled).Bool() })
+	h.e.do(func() { enabled = h.cur().option(option.CompletionEnabled).Bool() })
 	if enabled {
 		t.Fatalf(":option.set の後も completion.enabled が真（%q）", h.message())
 	}

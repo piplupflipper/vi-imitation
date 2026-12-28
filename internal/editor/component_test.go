@@ -675,7 +675,7 @@ func TestComponentPaneWaitHoldsTabChange(t *testing.T) {
 	release := make(chan struct{})
 	h, view := startPaneWait(t, release)
 	h.keys(":e b.txt<CR>")
-	h.eventually("b.txt を開く", func() bool { return strings.HasSuffix(h.e.cur.path, "b.txt") })
+	h.eventually("b.txt を開く", func() bool { return strings.HasSuffix(h.cur().path, "b.txt") })
 	assertHeldUntilReply(t, h, release, view, fmt.Sprintf("view %d kind=5 ", view))
 }
 

@@ -354,11 +354,11 @@ func TestCreatedBufferDisposeLastWindow(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "one\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
 	h.keys("Iunsaved <Esc>")
-	h.eventually("a.txt を変える", func() bool { return h.e.cur.buf.Text() == "unsaved one" && h.e.cur.buf.Modified() })
+	h.eventually("a.txt を変える", func() bool { return h.cur().buf.Text() == "unsaved one" && h.cur().buf.Modified() })
 	var id uint64
 	h.e.do(func() {
 		// 左のペインの client が端末を閉じて、未保存の a.txt を、どのタブでもないバッファとして残した形にする（loseClient）。
-		a := h.e.cur
+		a := h.cur()
 		bs := h.e.newBuffer(buffer.New("base"), "", "")
 		bs.title, bs.creator = "origin/main...HEAD:a.txt", "fake"
 		bs.buf.SetReadOnly(true)
@@ -374,7 +374,7 @@ func TestCreatedBufferDisposeLastWindow(t *testing.T) {
 	var quit, unnamed bool
 	h.e.do(func() {
 		clients, tabs, quit = len(h.e.clients), len(h.e.view.tabs), h.e.quit
-		unnamed = h.e.cur.path == "" && h.e.cur.title == "" && h.e.cur.buf.Text() == ""
+		unnamed = h.cur().path == "" && h.cur().title == "" && h.cur().buf.Text() == ""
 	})
 	if clients != 1 || tabs != 1 || quit || !unnamed {
 		t.Errorf("dispose の後: clients=%d tabs=%d quit=%v 名前の無い空のバッファ=%v", clients, tabs, quit, unnamed)

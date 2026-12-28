@@ -159,7 +159,7 @@ func TestExtensionOptionSet(t *testing.T) {
 	indent := func(what, want string) {
 		t.Helper()
 		h.e.do(func() {
-			if got := indentValues(h.e.cur); got != want {
+			if got := indentValues(h.cur()); got != want {
 				t.Errorf("%s: %s, want %s", what, got, want)
 			}
 		})
@@ -216,10 +216,10 @@ func TestExtensionOptionSet(t *testing.T) {
 	run(`op.set cur {"tab.width":4,"comment.string":"# %s"}`, "set ok")
 	h.keys(":op.crash<CR>")
 	h.eventually("異常で終わった後に拡張機能の値を取り下げる", func() bool {
-		return indentValues(h.e.cur) == "true 5 2" && h.e.options.Get(option.ScrollMargin).Int() == 3
+		return indentValues(h.cur()) == "true 5 2" && h.e.options.Get(option.ScrollMargin).Int() == 3
 	})
 	h.e.do(func() {
-		if got := h.e.cur.option(option.CommentString).String(); got != "" {
+		if got := h.cur().option(option.CommentString).String(); got != "" {
 			t.Errorf("取り下げた後の comment.string = %q", got)
 		}
 		if h.e.options.Get(option.LineWrapEnabled).Bool() {
@@ -250,7 +250,7 @@ func TestExtensionOptionMask(t *testing.T) {
 		t.Helper()
 		h.settle()
 		h.e.do(func() {
-			if got := indentValues(h.e.cur); got != want {
+			if got := indentValues(h.cur()); got != want {
 				t.Errorf("%s: %s, want %s", what, got, want)
 			}
 		})
@@ -272,7 +272,7 @@ func TestExtensionOptionMask(t *testing.T) {
 	run(`op.setft cur python {"tab.width":3}`)
 	indent("種類の合わない値は捨てる（go の本体の既定は useSpaces と width を隠す）", "false 4 5")
 	h.e.do(func() {
-		if got := h.e.cur.extOptions["op"][option.TabWidth]; got != option.IntValue(2) {
+		if got := h.cur().extOptions["op"][option.TabWidth]; got != option.IntValue(2) {
 			t.Errorf("種類の合わない値を段に入れた: tab.width = %v, want 2（前の値のまま）", got)
 		}
 	})
@@ -292,7 +292,7 @@ func TestExtensionOptionMask(t *testing.T) {
 	run(`op.setft cur sh {"tab.width":2}`)
 	indent("sh の最初の値で隠す", "true 7 2")
 	h.keys(":op.crash<CR>")
-	h.eventually("異常で終わった後に値を取り下げる", func() bool { return indentValues(h.e.cur) == "true 7 9" })
+	h.eventually("異常で終わった後に値を取り下げる", func() bool { return indentValues(h.cur()) == "true 7 9" })
 	h.eventually("起動し直す", func() bool {
 		st, _ := h.e.host.State("op")
 		return st == exthost.StateRunning || st == exthost.StateNotStarted
@@ -341,13 +341,13 @@ func TestFormatterIndentRetype(t *testing.T) {
 	]}`, "python", "javascript")
 	dir := writeFiles(t, map[string]string{"pyproject.toml": "[tool.ruff]\nindent-width = 2\n", "a.py": "x = 1\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: []exthost.Spec{spec}}, "a.py")
-	h.eventually("ruff の幅", func() bool { return indentValues(h.e.cur) == "false 2 2" })
+	h.eventually("ruff の幅", func() bool { return indentValues(h.cur()) == "false 2 2" })
 	for i := range 20 {
 		h.keys(":set sw=3<CR>")
-		h.eventually("sw=3", func() bool { return h.e.cur.option(option.IndentWidth).Int() == 3 })
+		h.eventually("sw=3", func() bool { return h.cur().option(option.IndentWidth).Int() == 3 })
 		h.keys(":set filetype=javascript | set filetype=python<CR>")
 		h.eventually(fmt.Sprintf("%d 回目: python に戻った後に ruff の幅が :set を隠す", i+1), func() bool {
-			return h.e.cur.fileType() == "python" && indentValues(h.e.cur) == "false 2 2"
+			return h.cur().fileType() == "python" && indentValues(h.cur()) == "false 2 2"
 		})
 	}
 }
@@ -362,7 +362,7 @@ func TestExtensionOptionOrder(t *testing.T) {
 	h.settle()
 	// fakeSpecs の順は fake、ftx、slow である。
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		bs.extOptions = mergeExtValues(bs.extOptions, "ftx", map[string]option.Value{option.IndentWidth: option.IntValue(3), option.TabWidth: option.IntValue(5)}, nil)
 		bs.extOptions = mergeExtValues(bs.extOptions, "fake", map[string]option.Value{option.IndentWidth: option.IntValue(4)}, nil)
 		h.e.refreshOptionLayers(bs)
@@ -387,7 +387,7 @@ func TestExtensionOptionOrder(t *testing.T) {
 	h.settle()
 	// go の本体の既定（indent.useSpaces false、indent.width 0）の後に拡張機能の段を当てる。tab.width の :set の値は隠さない。
 	h.e.do(func() {
-		if got := indentValues(h.e.cur); got != "false 6 2" {
+		if got := indentValues(h.cur()); got != "false 6 2" {
 			t.Errorf(":set filetype=go の後: %s, want false 6 2", got)
 		}
 	})

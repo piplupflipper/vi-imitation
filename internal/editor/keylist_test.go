@@ -182,7 +182,7 @@ func TestKeyListHeadingVisible(t *testing.T) {
 	h.keys(":keys<CR>")
 	h.settle()
 	var lines []string
-	h.e.do(func() { lines = strings.Split(h.e.cur.buf.Text(), "\n") })
+	h.e.do(func() { lines = strings.Split(h.cur().buf.Text(), "\n") })
 	n := 0
 	for i, l := range lines {
 		if l != "" {
@@ -192,7 +192,7 @@ func TestKeyListHeadingVisible(t *testing.T) {
 		h.keys("}")
 		h.settle()
 		var line int
-		h.e.do(func() { line = h.e.cur.state.Cursor().Line })
+		h.e.do(func() { line = h.cur().state.Cursor().Line })
 		if line != i {
 			t.Fatalf("%d 回目の } で %d 行目へ移った, want %d", n, line, i)
 		}
@@ -292,7 +292,7 @@ func TestKeyListGroupOverridden(t *testing.T) {
 		var open bool
 		var line, col int
 		h.e.do(func() {
-			c := h.e.cur.state.Cursor()
+			c := h.cur().state.Cursor()
 			open, line, col = h.e.float != nil, c.Line, c.Byte
 		})
 		if open || line != tt.line || col != tt.byte {

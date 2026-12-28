@@ -187,7 +187,7 @@ func TestShellInMacro(t *testing.T) {
 		t.Errorf("2@a: text = %q", got)
 	}
 	var cur string
-	h.e.do(func() { cur = h.e.cur.state.Cursor().String() })
+	h.e.do(func() { cur = h.cur().state.Cursor().String() })
 	if cur != "3:0" {
 		t.Errorf("2@a: cursor = %s, want 3:0", cur)
 	}
@@ -215,7 +215,7 @@ func TestShellInMacroUndo(t *testing.T) {
 		t.Run(tt.macro, func(t *testing.T) {
 			dir := writeFiles(t, map[string]string{"a.txt": "a1\nb2\nc3\nd4\n"})
 			h := start(t, Config{WorkDir: dir}, "a.txt")
-			h.e.do(func() { h.e.cur.state.Registers().Set('a', command.Register{Text: tt.macro}) })
+			h.e.do(func() { h.cur().state.Registers().Set('a', command.Register{Text: tt.macro}) })
 			h.keys("2@a")
 			h.waitShell()
 			if got := h.text(); got != tt.played {
@@ -240,7 +240,7 @@ func TestShellInMacroKeepsDot(t *testing.T) {
 	h := start(t, Config{WorkDir: dir}, "a.txt")
 	started := filepath.Join(dir, "started")
 	h.e.do(func() {
-		h.e.cur.state.Registers().Set('a', command.Register{Text: "x:.!touch " + started + "; sleep 0.3; tr a-z A-Z\rj."})
+		h.cur().state.Registers().Set('a', command.Register{Text: "x:.!touch " + started + "; sleep 0.3; tr a-z A-Z\rj."})
 	})
 	b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
 	h.keys("@a")

@@ -14,15 +14,15 @@ import (
 
 // setFold は、カーソルのあるバッファの版 v で、拡張機能 x の折りたためる範囲を rs にする。
 func (h *harness) setFold(v ext.Version, rs ...ext.FoldRange) {
-	h.e.do(func() { h.e.setFolds("x", ext.FoldSetParams{Buffer: h.e.cur.id, Version: v, Folds: rs}) })
+	h.e.do(func() { h.e.setFolds("x", ext.FoldSetParams{Buffer: h.cur().id, Version: v, Folds: rs}) })
 }
 
 // foldMask は、カーソルのあるバッファの行ごとの見え方を返す（"." は見える行、"#" は閉じた範囲の残る行、"-" は隠した行）。
 func (h *harness) foldMask() string {
 	var b strings.Builder
 	h.e.do(func() {
-		for l := range h.e.cur.buf.LineCount() {
-			s, ok := h.e.cur.folds.ClosedAt(l)
+		for l := range h.cur().buf.LineCount() {
+			s, ok := h.cur().folds.ClosedAt(l)
 			switch {
 			case !ok:
 				b.WriteByte('.')
@@ -189,7 +189,7 @@ const foldFuncs = "top\n\nf {\n1\n2\n}\n\ng {\n3\n4\n}\n\nh {\n5\n6\n}\nend\n"
 func (h *harness) foldBraces() {
 	h.settle()
 	h.e.do(func() {
-		b := h.e.cur.buf
+		b := h.cur().buf
 		var rs []ext.FoldRange
 		for l, start := 0, 0; l < b.LineCount(); l++ {
 			if strings.HasSuffix(b.Line(l), "{") {
@@ -198,7 +198,7 @@ func (h *harness) foldBraces() {
 				rs = append(rs, ext.FoldRange{StartLine: start, EndLine: l + 1})
 			}
 		}
-		h.e.setFolds("x", ext.FoldSetParams{Buffer: h.e.cur.id, Version: ext.Version(b.Version()), Folds: rs})
+		h.e.setFolds("x", ext.FoldSetParams{Buffer: h.cur().id, Version: ext.Version(b.Version()), Folds: rs})
 	})
 }
 
@@ -207,7 +207,7 @@ func (h *harness) edit(start, end buffer.Position, text string) {
 	h.t.Helper()
 	h.settle()
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		ed := buffer.Edit{Range: buffer.Range{Start: start, End: end}, Text: text}
 		ch, err := bs.buf.Apply(buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{ed}})
 		if err != nil {
@@ -228,7 +228,7 @@ func TestFoldInheritsOnlySameRange(t *testing.T) {
 		return func(h *harness) {
 			h.t.Helper()
 			var path string
-			h.e.do(func() { path = h.e.cur.path })
+			h.e.do(func() { path = h.cur().path })
 			if err := os.WriteFile(path, []byte(strings.Replace(foldFuncs, old, text, 1)), 0o600); err != nil {
 				h.t.Fatal(err)
 			}
@@ -344,7 +344,7 @@ func TestFoldOldListAfterAppend(t *testing.T) {
 	h.keys("zM")
 	h.checkFold("前の版の一覧", ".#--..")
 	h.e.do(func() {
-		if b := h.e.cur.noWrapLayers["x"][0]; b.Start != 1 || b.End != 5 {
+		if b := h.cur().noWrapLayers["x"][0]; b.Start != 1 || b.End != 5 {
 			t.Errorf("折り返さない塊 = [%d, %d), want [1, 5)", b.Start, b.End)
 		}
 	})
@@ -362,7 +362,7 @@ func TestFoldOpenKeepsCursorVisible(t *testing.T) {
 	h.keys("zR")
 	h.settle()
 	h.e.do(func() {
-		r, l := h.e.renderer, h.e.cur.state.Cursor().Line
+		r, l := h.e.renderer, h.cur().state.Cursor().Line
 		if l != 34 || l < r.Top() || l >= r.Botline() {
 			t.Errorf("カーソルの行 %d が表示領域 [%d, %d) の外にある", l, r.Top(), r.Botline())
 		}
@@ -378,7 +378,7 @@ func TestFoldWithheldAndReplaced(t *testing.T) {
 	empty := func(h *harness, what string) {
 		t.Helper()
 		h.e.do(func() {
-			if !h.e.cur.folds.Empty() {
+			if !h.cur().folds.Empty() {
 				t.Errorf("%s: 範囲が残っている", what)
 			}
 		})
@@ -399,15 +399,15 @@ func TestFoldWithheldAndReplaced(t *testing.T) {
 	r.settle()
 	var id ext.BufferID
 	r.e.do(func() {
-		id = r.e.cur.id
-		r.e.cur.folds = &fold.Table{}
-		r.e.cur.folds.Set("x", []fold.Span{{Start: 0, End: 3}}, 4)
+		id = r.cur().id
+		r.cur().folds = &fold.Table{}
+		r.cur().folds.Set("x", []fold.Span{{Start: 0, End: 3}}, 4)
 	})
 	r.keys(":e a.txt<CR>")
 	r.settle()
 	r.e.do(func() {
-		if r.e.cur.id != id {
-			t.Fatalf("空のバッファを使い回していない（%d から %d）", id, r.e.cur.id)
+		if r.cur().id != id {
+			t.Fatalf("空のバッファを使い回していない（%d から %d）", id, r.cur().id)
 		}
 	})
 	empty(r, ":e で読み込んだ後")
@@ -558,7 +558,7 @@ func TestFoldNotInPreview(t *testing.T) {
 	h.keys("zM")
 	h.settle()
 	h.e.do(func() {
-		st := h.e.cur.state
+		st := h.cur().state
 		vp := st.Viewport
 		st.Viewport = previewViewport{}
 		if st.Folds() != nil {

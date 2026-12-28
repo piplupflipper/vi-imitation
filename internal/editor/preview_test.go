@@ -106,7 +106,7 @@ func TestPreviewContents(t *testing.T) {
 	}
 	h, ft := startPreview(t, dir, 200, 20, nil, "b.txt")
 	var bufB *bufferState
-	h.e.do(func() { bufB = h.e.cur })
+	h.e.do(func() { bufB = h.cur() })
 	bid := bufB.id
 	p := func(rel string) string { return filepath.Join(dir, rel) }
 	items := []ext.ViewItem{
@@ -356,7 +356,7 @@ func TestPreviewFocus(t *testing.T) {
 	dir := previewDir(t)
 	h, ft := startPreview(t, dir, 200, 20, nil, "b.txt")
 	var bufB *bufferState
-	h.e.do(func() { bufB = h.e.cur })
+	h.e.do(func() { bufB = h.cur() })
 	f := openPreviewFloat(h, ext.ViewList, []ext.ViewItem{
 		{ID: "a", Label: "a.go", Preview: pvOf(filepath.Join(dir, "a.go"), 20)},
 		{ID: "b", Label: "b.txt", Preview: pvOf(filepath.Join(dir, "b.txt"))},
@@ -369,15 +369,15 @@ func TestPreviewFocus(t *testing.T) {
 	h.keys("j/line 30<CR>")
 	h.settle()
 	h.e.do(func() {
-		if h.e.cur != f.preview.bs || h.e.cur.state.Cursor().Line != 29 {
-			t.Errorf("focus in the preview: cur is preview %v, cursor %+v", h.e.cur == f.preview.bs, h.e.cur.state.Cursor())
+		if h.cur() != f.preview.bs || h.cur().state.Cursor().Line != 29 {
+			t.Errorf("focus in the preview: cur is preview %v, cursor %+v", h.cur() == f.preview.bs, h.cur().state.Cursor())
 		}
 	})
 	h.keys("<Esc>")
 	h.settle()
 	h.e.do(func() {
-		if h.e.float != f || h.e.cur != f.bs || f.preview.focus {
-			t.Errorf("<Esc> in the preview: float %v, cur is list %v", h.e.float == f, h.e.cur == f.bs)
+		if h.e.float != f || h.cur() != f.bs || f.preview.focus {
+			t.Errorf("<Esc> in the preview: float %v, cur is list %v", h.e.float == f, h.cur() == f.bs)
 		}
 	})
 	h.keys("<C-w>w")
@@ -385,7 +385,7 @@ func TestPreviewFocus(t *testing.T) {
 	h.keys("<C-w>w")
 	h.settle()
 	h.e.do(func() {
-		if h.e.cur != f.bs {
+		if h.cur() != f.bs {
 			t.Error("<C-w>w in the preview did not go back to the list")
 		}
 	})
@@ -400,7 +400,7 @@ func TestPreviewFocus(t *testing.T) {
 	h.keys("x")
 	h.settle()
 	h.e.do(func() {
-		if f.preview.bs == bufB || !f.preview.owned || h.e.cur != f.preview.bs || !f.preview.bs.buf.ReadOnly() {
+		if f.preview.bs == bufB || !f.preview.owned || h.cur() != f.preview.bs || !f.preview.bs.buf.ReadOnly() {
 			t.Errorf("focus into an open buffer: copy %v, owned %v", f.preview.bs != bufB, f.preview.owned)
 		}
 		if bufB.buf.Text() != "open b" || f.preview.bs.buf.Text() != "open b" {
@@ -410,8 +410,8 @@ func TestPreviewFocus(t *testing.T) {
 	h.keys(":q<CR>")
 	h.settle()
 	h.e.do(func() {
-		if h.e.float != nil || h.e.cur != bufB {
-			t.Errorf(":q in the preview: float %v, cur is the tab %v", h.e.float != nil, h.e.cur == bufB)
+		if h.e.float != nil || h.cur() != bufB {
+			t.Errorf(":q in the preview: float %v, cur is the tab %v", h.e.float != nil, h.cur() == bufB)
 		}
 	})
 }
@@ -461,7 +461,7 @@ func TestPreviewScroll(t *testing.T) {
 			if top != want {
 				t.Errorf("%s: preview top = %d, want %d", keys, top, want)
 			}
-			if h.e.cur != f.bs || f.bs.state.Cursor().Line != 0 || f.preview.focus || h.e.message.Text != "" {
+			if h.cur() != f.bs || f.bs.state.Cursor().Line != 0 || f.preview.focus || h.e.message.Text != "" {
 				t.Errorf("%s: focus or the list cursor moved, or a message %q", keys, h.e.message.Text)
 			}
 			if c := f.preview.bs.state.Cursor().Line; c < top || c >= top+rows {
@@ -505,7 +505,7 @@ func TestPreviewScroll(t *testing.T) {
 	h.keys(":e a.go<CR>5G")
 	h.settle()
 	var tab *bufferState
-	h.e.do(func() { tab = h.e.cur })
+	h.e.do(func() { tab = h.cur() })
 	g := openPreviewFloat(h, ext.ViewList, []ext.ViewItem{{ID: "a", Label: "a.go", Preview: pvOf(filepath.Join(dir, "a.go"), 1)}})
 	fireLast(h, ft, 2)
 	waitPreview(h, g, "p:"+filepath.Join(dir, "a.go")+"#1")
@@ -533,7 +533,7 @@ func TestPreviewScroll(t *testing.T) {
 	h.keys("<Esc><S-Down><S-Up>")
 	h.settle()
 	h.e.do(func() {
-		if h.e.float != nil || h.e.cur != tab || tab.state.Cursor().Line != 4 || h.e.message.Text != "" {
+		if h.e.float != nil || h.cur() != tab || tab.state.Cursor().Line != 4 || h.e.message.Text != "" {
 			t.Errorf("<S-Down> in a tab: cursor %+v, message %q", tab.state.Cursor(), h.e.message.Text)
 		}
 	})
@@ -790,7 +790,7 @@ func TestPreviewFocusInPane(t *testing.T) {
 			}}, "")
 			// pane/open の分割したペインと同じに置く（paneOpenRequest）。
 			h.e.floatSeq++
-			p.id, p.pane, p.base = h.e.floatSeq, true, h.e.cur
+			p.id, p.pane, p.base = h.e.floatSeq, true, h.cur()
 			p.shownTab = h.e.tab()
 			p.bs.state.Viewport = floatViewport{f: p, r: h.e.renderer}
 			h.e.panes = append(h.e.panes, p)
@@ -971,7 +971,7 @@ func TestStandardPreviewScroll(t *testing.T) {
 	h.eventually("上の端", func() bool { return topOf(h) == 0 })
 	h.e.do(func() {
 		f := h.e.float
-		if f == nil || h.e.cur != f.bs || f.bs.state.Mode() != command.ModeInsert || f.bs.buf.Line(0) != "a.go" {
+		if f == nil || h.cur() != f.bs || f.bs.state.Mode() != command.ModeInsert || f.bs.buf.Line(0) != "a.go" {
 			t.Errorf("finder after scrolling: mode or input changed")
 		}
 	})
@@ -995,7 +995,7 @@ func TestStandardPreviewScroll(t *testing.T) {
 	h.eventually("ファイラの keymap の <C-f>", func() bool { return topOf(h) > first })
 	h.e.do(func() {
 		f := h.e.float
-		if f == nil || h.e.cur != f.bs || !strings.Contains(f.bs.buf.Line(f.bs.state.Cursor().Line), "a.go") {
+		if f == nil || h.cur() != f.bs || !strings.Contains(f.bs.buf.Line(f.bs.state.Cursor().Line), "a.go") {
 			t.Errorf("filer after scrolling: focus or cursor moved")
 		}
 	})

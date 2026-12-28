@@ -83,7 +83,7 @@ func startHold(t *testing.T, place string, n int) *holdRun {
 				p := h.e.newComponentFloat(ext.ViewComponent{Kind: ext.ViewTree, Title: "tree", Items: items}, "")
 				// pane/open の分割したペインと同じに置く（paneOpenRequest）。
 				h.e.floatSeq++
-				p.id, p.pane, p.base = h.e.floatSeq, true, h.e.cur
+				p.id, p.pane, p.base = h.e.floatSeq, true, h.cur()
 				p.shownTab = h.e.tab()
 				p.bs.state.Viewport = floatViewport{f: p, r: h.e.renderer}
 				h.e.panes = append(h.e.panes, p)

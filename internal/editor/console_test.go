@@ -191,7 +191,7 @@ func TestConsoleOutputFocus(t *testing.T) {
 	h.keys("<Esc><C-w>w")
 	h.settle()
 	var onOut bool
-	h.e.do(func() { onOut = h.e.cur == h.e.float.con.out })
+	h.e.do(func() { onOut = h.cur() == h.e.float.con.out })
 	if ci, _ := h.console(); !ci.outFocus || !onOut {
 		t.Fatalf("<C-w>w で出力へ移らない: %+v %v", ci, onOut)
 	}
@@ -199,7 +199,7 @@ func TestConsoleOutputFocus(t *testing.T) {
 	h.settle()
 	var yank string
 	h.e.do(func() {
-		r, _ := h.e.cur.state.Registers().Get('a')
+		r, _ := h.cur().state.Registers().Get('a')
 		yank = r.Text
 	})
 	if yank != "alpha" {
@@ -232,7 +232,7 @@ func TestConsoleOutputFocus(t *testing.T) {
 	}
 	h.keys("<C-w>w")
 	h.settle()
-	h.e.do(func() { onOut = h.e.cur == h.e.float.con.out })
+	h.e.do(func() { onOut = h.cur() == h.e.float.con.out })
 	if ci, _ := h.console(); ci.outFocus || onOut || ci.mode != command.ModeNormal {
 		t.Errorf("入力の行へ戻らない: %+v %v", ci, onOut)
 	}
@@ -240,7 +240,7 @@ func TestConsoleOutputFocus(t *testing.T) {
 	h.keys("<C-w>w<Esc>")
 	h.waitSeen("kind=0 item= key=")
 	var cur string
-	h.e.do(func() { cur = h.e.bufferName(h.e.cur) })
+	h.e.do(func() { cur = h.e.bufferName(h.cur()) })
 	if _, ok := h.console(); ok || cur == consoleOutputName {
 		t.Errorf("出力の <Esc> の後: open=%v cur=%q", ok, cur)
 	}
@@ -308,7 +308,7 @@ func TestConsoleNewlines(t *testing.T) {
 	h.waitSeen("kind=1 item=say first line second third key=")
 	// 行単位のヤンクを入力の行の行頭へ貼る（P）と、元の中身の前に空白でつなぐ。
 	h.e.do(func() {
-		_ = h.e.cur.state.Registers().Set('a', command.Register{Text: "x\ny", Linewise: true})
+		_ = h.cur().state.Registers().Set('a', command.Register{Text: "x\ny", Linewise: true})
 	})
 	h.keys("abc<Esc>\"aP")
 	h.settle()
@@ -605,7 +605,7 @@ func TestConsoleSubmitFollowsAndRefusesFiles(t *testing.T) {
 	h.keys(":e x.txt<CR>")
 	h.settle()
 	var name string
-	h.e.do(func() { name = h.e.bufferName(h.e.cur) })
+	h.e.do(func() { name = h.e.bufferName(h.cur()) })
 	if msg := h.message(); msg != errConsoleEdit.Error() || name != consoleInputName {
 		t.Errorf(":e {ファイル}: message %q, buffer %q", msg, name)
 	}

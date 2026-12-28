@@ -13,7 +13,7 @@ import (
 // cursorLine は、カーソルのあるバッファのカーソルの行を返す。
 func (h *harness) cursorLine() string {
 	var s string
-	h.e.do(func() { s = h.e.cur.buf.Line(h.e.cur.state.Cursor().Line) })
+	h.e.do(func() { s = h.cur().buf.Line(h.cur().state.Cursor().Line) })
 	return s
 }
 
@@ -30,9 +30,9 @@ func TestHelp(t *testing.T) {
 	var readOnly, focused, center bool
 	var tabs int
 	h.e.do(func() {
-		title, readOnly, tabs = h.e.cur.title, h.e.cur.buf.ReadOnly(), len(h.e.view.tabs)
+		title, readOnly, tabs = h.cur().title, h.cur().buf.ReadOnly(), len(h.e.view.tabs)
 		if f := h.e.float; f != nil {
-			focused, center = f.focused && f.bs == h.e.cur, f.center
+			focused, center = f.focused && f.bs == h.cur(), f.center
 		}
 	})
 	if title != helpTitle || !readOnly || tabs != 1 || !focused || !center {
@@ -120,20 +120,20 @@ func TestHelp(t *testing.T) {
 	h.keys("<Esc>")
 	h.settle()
 	var closed bool
-	h.e.do(func() { closed = h.e.float == nil && h.e.cur.path != "" })
+	h.e.do(func() { closed = h.e.float == nil && h.cur().path != "" })
 	if !closed {
 		t.Errorf("<Esc> did not close the help popup")
 	}
 	h.keys(":help :readonly<CR>")
 	h.settle()
-	h.e.do(func() { title = h.e.cur.title })
+	h.e.do(func() { title = h.cur().title })
 	if title != helpTitle || !strings.HasPrefix(h.cursorLine(), ":readonly ") {
 		t.Errorf(":help from a file tab: title %q, line %q", title, h.cursorLine())
 	}
 	// :tabopen でタブへ広げる（FR-70）。
 	h.keys(":tabopen<CR>")
 	h.settle()
-	h.e.do(func() { title, tabs, closed = h.e.cur.title, len(h.e.view.tabs), h.e.float == nil })
+	h.e.do(func() { title, tabs, closed = h.cur().title, len(h.e.view.tabs), h.e.float == nil })
 	if title != helpTitle || tabs != 2 || !closed {
 		t.Errorf(":tabopen: title %q, tabs %d, popup closed %v, message %q", title, tabs, closed, h.message())
 	}
@@ -175,7 +175,7 @@ func (h *harness) listText() (head, text string) {
 		if f := h.e.float; f != nil {
 			head = f.title
 		}
-		text = "\n" + h.e.cur.buf.Text()
+		text = "\n" + h.cur().buf.Text()
 	})
 	return head, text
 }
@@ -199,7 +199,7 @@ func TestKeyList(t *testing.T) {
 	var title string
 	var readOnly, list bool
 	h.e.do(func() {
-		title, readOnly = h.e.cur.title, h.e.cur.buf.ReadOnly()
+		title, readOnly = h.cur().title, h.cur().buf.ReadOnly()
 		list = h.e.float != nil && h.e.float.kind == floatList && h.e.float.focused && h.e.float.center
 	})
 	if title != keyListTitle || !readOnly || !list {
@@ -352,12 +352,12 @@ func TestKeyListInMacro(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "abc\n"})
 	h := start(t, Config{WorkDir: dir}, "a.txt")
 	// b レジスターに <Space>d?jj を入れて再生する。
-	h.e.do(func() { h.e.cur.state.Registers().Set('b', command.Register{Text: " d?jj"}) })
+	h.e.do(func() { h.cur().state.Registers().Set('b', command.Register{Text: " d?jj"}) })
 	h.keys("@b")
 	h.settle()
 	var title string
 	var line int
-	h.e.do(func() { title, line = h.e.cur.title, h.e.cur.state.Cursor().Line })
+	h.e.do(func() { title, line = h.cur().title, h.cur().state.Cursor().Line })
 	if title != keyListTitle || line != 2 {
 		t.Errorf("@b: title %q, cursor line %d, message %q", title, line, h.message())
 	}
@@ -523,7 +523,7 @@ func TestHelpCloseKey(t *testing.T) {
 	// shown は、フォーカスのあるポップアップが出ているかと、記録中のレジスターを返す。
 	shown := func() (open bool, rec rune) {
 		h.settle()
-		h.e.do(func() { open, rec = h.e.float != nil && h.e.float.focused, h.e.cur.state.Recording() })
+		h.e.do(func() { open, rec = h.e.float != nil && h.e.float.focused, h.cur().state.Recording() })
 		return open, rec
 	}
 	for _, name := range []string{":help w<CR>", ":keys<CR>", "g?"} {
@@ -540,7 +540,7 @@ func TestHelpCloseKey(t *testing.T) {
 		}
 	}
 	var path string
-	h.e.do(func() { path = h.e.cur.path })
+	h.e.do(func() { path = h.cur().path })
 	if !strings.HasSuffix(path, "b.txt") || h.text() != "b" {
 		t.Errorf("after q: buffer %q, text %q", path, h.text())
 	}
@@ -577,8 +577,8 @@ func TestHelpCloseKeyInMacro(t *testing.T) {
 	state := func() (open bool, rec rune, reg string) {
 		h.settle()
 		h.e.do(func() {
-			open, rec = h.e.float != nil, h.e.cur.state.Recording()
-			r, _ := h.e.cur.state.Registers().Get('a')
+			open, rec = h.e.float != nil, h.cur().state.Recording()
+			r, _ := h.cur().state.Registers().Get('a')
 			reg = r.Text
 		})
 		return open, rec, reg
@@ -597,7 +597,7 @@ func TestHelpCloseKeyInMacro(t *testing.T) {
 	}
 	h.keys("q")
 
-	h.e.do(func() { h.e.cur.state.Registers().Set('a', command.Register{Text: ":help w\rqx"}) })
+	h.e.do(func() { h.cur().state.Registers().Set('a', command.Register{Text: ":help w\rqx"}) })
 	h.keys("@a")
 	if open, rec, _ := state(); open || rec != 0 || h.text() != "bc" {
 		t.Errorf("@a with q: open %v, recording %q, text %q, message %q", open, rec, h.text(), h.message())

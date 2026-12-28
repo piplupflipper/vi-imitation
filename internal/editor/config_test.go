@@ -56,15 +56,15 @@ func TestRegistersConfig(t *testing.T) {
 	var cfg command.RegisterConfig
 	var history int
 	h.e.do(func() {
-		cfg = h.e.cur.state.Registers().Config()
-		history = len(h.e.cur.state.Registers().History())
+		cfg = h.cur().state.Registers().Config()
+		history = len(h.cur().state.Registers().History())
 	})
 	if cfg.MaxEntryBytes != 3 || cfg.DeleteToHistory == nil || *cfg.DeleteToHistory {
 		t.Errorf("切り替えた先の設定 = %+v", cfg)
 	}
 	h.keys("x")
 	h.settle()
-	h.e.do(func() { history = len(h.e.cur.state.Registers().History()) })
+	h.e.do(func() { history = len(h.cur().state.Registers().History()) })
 	if history != 0 {
 		t.Errorf("deleteToHistory が偽なのに x が履歴に積んだ: %d 件", history)
 	}

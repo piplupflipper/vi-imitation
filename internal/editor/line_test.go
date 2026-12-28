@@ -49,13 +49,13 @@ func TestLineExtension(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "  one  \n  two\nthree\nfour\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: []exthost.Spec{lineExtension(t)}}, "a.txt")
 	h.keys("dil")
-	h.eventually("dil", func() bool { return h.e.cur.buf.Text() == "    \n  two\nthree\nfour" })
+	h.eventually("dil", func() bool { return h.cur().buf.Text() == "    \n  two\nthree\nfour" })
 	h.keys("j.")
 	h.settle()
 	if got := h.text(); got != "    \n  \nthree\nfour" {
 		t.Fatalf("j.: text = %q", got)
 	}
-	h.e.do(func() { h.e.cur.state.Registers().Set('q', command.Register{Text: "jcilX\x1b"}) })
+	h.e.do(func() { h.cur().state.Registers().Set('q', command.Register{Text: "jcilX\x1b"}) })
 	h.keys("2@q")
 	h.settle()
 	if got := h.text(); got != "    \n  \nX\nX" {

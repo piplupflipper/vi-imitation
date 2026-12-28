@@ -423,7 +423,7 @@ func TestInsertDocClosedByNoDoc(t *testing.T) {
 func TestInsertDocClients(t *testing.T) {
 	h := startInsertComplete(t, "\n", Config{})
 	var dir string
-	h.e.do(func() { dir = filepath.Dir(h.e.cur.path) })
+	h.e.do(func() { dir = filepath.Dir(h.cur().path) })
 	bpath := filepath.Join(dir, "b.compft")
 	if err := os.WriteFile(bpath, []byte("\n"), 0o600); err != nil {
 		t.Fatal(err)

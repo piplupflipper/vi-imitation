@@ -412,14 +412,14 @@ func TestJumpInMacro(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "a1\na2\na3\n", "b.txt": "b1\nb2\nb3\n"})
 	h := start(t, Config{WorkDir: dir}, "a.txt")
 	// レジスターの "\x0f" は <C-o> である（Vim と同じ）。
-	h.e.do(func() { h.e.cur.state.Registers().Set('q', command.Register{Text: "Gx\x0fx"}) })
+	h.e.do(func() { h.cur().state.Registers().Set('q', command.Register{Text: "Gx\x0fx"}) })
 	h.keys("@q")
 	h.settle()
 	if got := h.text(); got != "1\na2\n3" {
 		t.Errorf("Gx<C-o>x: text = %q", got)
 	}
 	h.keys(":w<CR>:e b.txt<CR>")
-	h.e.do(func() { h.e.cur.state.Registers().Set('q', command.Register{Text: "\x0fx"}) })
+	h.e.do(func() { h.cur().state.Registers().Set('q', command.Register{Text: "\x0fx"}) })
 	h.keys("@q")
 	h.settle()
 	h.e.do(func() {
@@ -470,7 +470,7 @@ func TestExBufferSwitchInMacro(t *testing.T) {
 			h.keys(":e b.txt<CR>:e c.txt<CR>:b1<CR>")
 			h.settle()
 			if tt.macro != "" {
-				h.e.do(func() { h.e.cur.state.Registers().Set('c', command.Register{Text: tt.macro}) })
+				h.e.do(func() { h.cur().state.Registers().Set('c', command.Register{Text: tt.macro}) })
 			}
 			h.keys(tt.keys)
 			h.settle()
@@ -485,7 +485,7 @@ func TestExBufferSwitchInMacro(t *testing.T) {
 						t.Errorf("%s: text = %q, want %q", name, got, want)
 					}
 				}
-				if got := filepath.Base(h.e.cur.path); got != tt.cur {
+				if got := filepath.Base(h.cur().path); got != tt.cur {
 					t.Errorf("cur = %s, want %s", got, tt.cur)
 				}
 			})
@@ -507,7 +507,7 @@ func TestExEditFromEmptyBufferInMacro(t *testing.T) {
 		t.Helper()
 		h.settle()
 		h.e.do(func() {
-			bs := h.e.cur
+			bs := h.cur()
 			if got := filepath.Base(bs.path); got != "b.txt" {
 				t.Errorf("%s: cur = %q", step, got)
 			}
@@ -522,14 +522,14 @@ func TestExEditFromEmptyBufferInMacro(t *testing.T) {
 	// 段階 3 では、最後のタブを :bd! で閉じると client が終わるので（FR-114）、名前の無い空のタブへ戻れない。
 	// 段階 2 までの「記録してから :bd! で空のバッファへ戻る」手順に代えて、記録と同じ中身をレジスターに入れ、起動したときの空のタブで再生する。
 	h := start(t, Config{WorkDir: dir})
-	h.e.do(func() { h.e.cur.state.Registers().Set('c', command.Register{Text: ":e b.txt\rix\x1b"}) })
+	h.e.do(func() { h.cur().state.Registers().Set('c', command.Register{Text: ":e b.txt\rix\x1b"}) })
 	h.keys("@c")
 	check(h, "@c", "xB1\nB2")
 	h.keys("x")
 	check(h, "x", "B1\nB2")
 	// 再生の中の yy も、作り直した State のレジスターに入る。
 	h2 := start(t, Config{WorkDir: dir})
-	h2.e.do(func() { h2.e.cur.state.Registers().Set('c', command.Register{Text: ":e b.txt\ryy"}) })
+	h2.e.do(func() { h2.cur().state.Registers().Set('c', command.Register{Text: ":e b.txt\ryy"}) })
 	h2.keys("@cP")
 	check(h2, "yy", "B1\nB1\nB2")
 }
@@ -715,7 +715,7 @@ func TestJumpFromExtensionOpen(t *testing.T) {
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt", "b.txt")
 	// b.txt の 3 行目から、fake.goto で a.txt の 2 行目へ移る。
 	h.keys(`jj\g`)
-	h.eventually("a.txt へ移る", func() bool { return h.e.cur.path == filepath.Join(dir, "a.txt") })
+	h.eventually("a.txt へ移る", func() bool { return h.cur().path == filepath.Join(dir, "a.txt") })
 	h.e.do(func() {
 		if list, idx, cur := h.e.jumpList(); list != "b.txt:3.0" || idx != 1 || cur != "a.txt:2.0" {
 			t.Errorf("fake.goto の後: jumps = [%s] idx=%d cur=%s", list, idx, cur)
@@ -730,7 +730,7 @@ func TestJumpFromExtensionOpen(t *testing.T) {
 	})
 	// 同じバッファの中の移動（fake.jump は * を入れて次の行へ移る）。
 	h.keys(`k\j`)
-	h.eventually("fake.jump の移動", func() bool { return h.e.cur.state.Cursor().Line == 2 && strings.HasPrefix(h.e.cur.buf.Line(1), "*") })
+	h.eventually("fake.jump の移動", func() bool { return h.cur().state.Cursor().Line == 2 && strings.HasPrefix(h.cur().buf.Line(1), "*") })
 	h.keys("<C-o>")
 	h.settle()
 	h.e.do(func() {

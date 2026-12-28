@@ -301,7 +301,7 @@ func TestConsoleClick(t *testing.T) {
 	h.settle()
 	var got string
 	h.e.do(func() {
-		r, _ := h.e.cur.state.Registers().Get('a')
+		r, _ := h.cur().state.Registers().Get('a')
 		got = r.Text
 	})
 	if got != "def" {

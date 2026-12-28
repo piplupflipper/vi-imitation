@@ -24,7 +24,7 @@ func hideIn(hide bool) []ext.Mode {
 // setConcealOf は、カーソルのあるバッファの今の版で、拡張機能 extID の隠す範囲を cs にする。hide なら、インサートモードの窓では使わない一覧にする。
 func (h *harness) setConcealOf(extID string, hide bool, cs ...ext.Conceal) {
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		h.e.setConceals(extID, ext.ConcealSetParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Conceals: cs, HideModes: hideIn(hide)})
 	})
 }
@@ -32,7 +32,7 @@ func (h *harness) setConcealOf(extID string, hide bool, cs ...ext.Conceal) {
 // setVirtualOf は、カーソルのあるバッファの今の版で、拡張機能 extID の仮想テキストを vs にする。hide の意味は setConcealOf と同じである。
 func (h *harness) setVirtualOf(extID string, hide bool, vs ...ext.VirtualText) {
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		h.e.setVirtualTexts(extID, ext.VirtualTextSetParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), VirtualTexts: vs, HideModes: hideIn(hide)})
 	})
 }
@@ -63,7 +63,7 @@ func TestHideInInsertScreen(t *testing.T) {
 	h.keys("<Esc>")
 	h.screenHas("抜けた最初の描画（ずらした一覧）", "ABx b @d y")
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		if bs.concealLayers["md"] == nil || bs.virtLayers["md"] == nil {
 			t.Error("インサートモードの間に一覧を消した")
 		}
@@ -103,7 +103,7 @@ func TestHideInInsertCursor(t *testing.T) {
 	// インサートモードの間も、拡張機能は打つたびに一覧を送り直す。
 	h.setConcealOf("md", true, concealRange(0, 5, 7), concealRange(0, 8, 10))
 	h.e.do(func() {
-		if q := h.e.cur.state.Conceal; q.Active() {
+		if q := h.cur().state.Conceal; q.Active() {
 			t.Error("インサートモードの State が、インサートモードで使わない一覧を使う")
 		}
 	})
@@ -116,7 +116,7 @@ func TestHideInInsertCursor(t *testing.T) {
 	h.keys("aX<Esc>")
 	h.settle()
 	h.e.do(func() {
-		if got := h.e.cur.buf.Line(0); got != "text **c**X" {
+		if got := h.cur().buf.Line(0); got != "text **c**X" {
 			t.Errorf("aX = %q, want %q", got, "text **c**X")
 		}
 	})
@@ -127,7 +127,7 @@ func TestHideInInsertCursor(t *testing.T) {
 	h.keys("<Esc>zzaY<Esc>")
 	h.settle()
 	h.e.do(func() {
-		if got := h.e.cur.buf.Line(0); got != "text **c**X **d**Y" {
+		if got := h.cur().buf.Line(0); got != "text **c**X **d**Y" {
 			t.Errorf("<Esc>zzaY = %q, want %q", got, "text **c**X **d**Y")
 		}
 	})
@@ -150,7 +150,7 @@ func TestHideInInsertDecorations(t *testing.T) {
 	var bs *bufferState
 	set := func(extID string, hide bool, b int) {
 		h.e.do(func() {
-			bs = h.e.cur
+			bs = h.cur()
 			h.e.setDecorations(extID, ext.DecorationSetParams{
 				Buffer: bs.id, Version: ext.Version(bs.buf.Version()),
 				Decorations: []ext.Decoration{{Range: ext.Range{Start: ext.Position{Byte: b}, End: ext.Position{Byte: b + 1}}, Style: "keyword"}},

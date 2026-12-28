@@ -533,7 +533,7 @@ func TestHelpKeyEffects(t *testing.T) {
 		h.keys("w" + ks)
 		h.settle()
 		r := result{text: h.text(), message: h.message()}
-		h.e.do(func() { r.cursor, r.mode = h.e.cur.state.Cursor(), h.e.cur.state.Mode() })
+		h.e.do(func() { r.cursor, r.mode = h.cur().state.Cursor(), h.cur().state.Mode() })
 		return h, r
 	}
 	for _, tt := range []struct {
@@ -721,7 +721,7 @@ func TestHelpKeyWords(t *testing.T) {
 		if err := h.e.openHelp("<C-g>"); err != nil {
 			t.Fatal(err)
 		}
-		if l := h.e.cur.buf.Line(h.e.cur.state.Cursor().Line); !strings.Contains(l, "<C-g>") {
+		if l := h.cur().buf.Line(h.cur().state.Cursor().Line); !strings.Contains(l, "<C-g>") {
 			t.Errorf(":help <C-g> の行 = %q", l)
 		}
 		p, _ := h.e.helpPage("<")

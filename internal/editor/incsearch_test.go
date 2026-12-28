@@ -91,7 +91,7 @@ func TestIncSearchScreen(t *testing.T) {
 		h.settle()
 		h.eventually(cancel+" で戻る", func() bool {
 			list, _, cur := h.e.jumpList()
-			return h.topLine() == 0 && cur == "a.txt:1.0" && list == jumps && h.e.cur.state.LastSearch().Pattern == "" &&
+			return h.topLine() == 0 && cur == "a.txt:1.0" && list == jumps && h.cur().state.LastSearch().Pattern == "" &&
 				h.marks(incAttr) == "||||" && h.marks(srchAttr) == "||||"
 		})
 	}
@@ -99,7 +99,7 @@ func TestIncSearchScreen(t *testing.T) {
 	h.settle()
 	h.eventually("<CR> で移る", func() bool {
 		list, _, cur := h.e.jumpList()
-		return cur == "a.txt:15.4" && list != jumps && h.e.cur.state.LastSearch().Pattern == "foo" &&
+		return cur == "a.txt:15.4" && list != jumps && h.cur().state.LastSearch().Pattern == "foo" &&
 			h.marks(incAttr) == "||||" && h.marks(srchAttr) == "||    ^^^ ^^^||"
 	})
 }
@@ -124,7 +124,7 @@ func TestIncSearchNoMatch(t *testing.T) {
 	h.settle()
 	h.eventually("正しくないパターン", func() bool {
 		return h.screenRow(7) == "/l2 (" && h.e.message.Text == "" && h.marks(incAttr) == "||||" &&
-			h.e.cur.state.Cursor().String() == "0:0"
+			h.cur().state.Cursor().String() == "0:0"
 	})
 	h.keys("<CR>")
 	h.settle()
@@ -167,7 +167,7 @@ func TestIncSearchModes(t *testing.T) {
 	h.eventually("2/foo<C-t><C-t>", func() bool { return h.marks(incAttr) == "|^^^|||" })
 	h.keys("<CR>")
 	h.settle()
-	h.eventually("2/foo<C-t><C-t><CR>", func() bool { return h.e.cur.state.Cursor().String() == "1:0" })
+	h.eventually("2/foo<C-t><C-t><CR>", func() bool { return h.cur().state.Cursor().String() == "1:0" })
 }
 
 // 見比べている間に / で打っても、最初の行の上の詰め物の行は残り、<Esc> で取り消した後も打つ前と同じ画面の位置に戻る
@@ -188,7 +188,7 @@ func TestIncSearchDiffFill(t *testing.T) {
 	h.eventually("打つ前の詰め物", func() bool { return diffTop() == "0+3" })
 	h.keys("/fo")
 	h.eventually("打っている間の詰め物", func() bool {
-		_, _, found := h.e.cur.state.IncSearchMatch()
+		_, _, found := h.cur().state.IncSearchMatch()
 		return found && diffTop() == "0+3"
 	})
 	h.keys("<Esc>")
@@ -196,7 +196,7 @@ func TestIncSearchDiffFill(t *testing.T) {
 	h.eventually("<Esc> の後の詰め物", func() bool { return h.e.inc == nil && diffTop() == "0+3" })
 	h.keys("/delta<CR>")
 	h.settle()
-	h.eventually("<CR> で移った後", func() bool { return h.e.cur.state.Cursor().String() == "3:0" && diffTop() == "0+3" })
+	h.eventually("<CR> で移った後", func() bool { return h.cur().state.Cursor().String() == "3:0" && diffTop() == "0+3" })
 }
 
 // findCall は、偽の findMatch の 1 回の呼び出しである。
@@ -308,12 +308,12 @@ func TestIncSearchAsync(t *testing.T) {
 	h.keys("<BS>")
 	ff.release(ff.waitLast(h, n, "fo"), context.DeadlineExceeded)
 	h.eventually("時間の上限を超えた回は一致を出さない", func() bool {
-		return h.marks(incAttr) == "||||" && h.screenRow(7) == "/fo" && h.e.cur.state.Cursor().String() == "0:0"
+		return h.marks(incAttr) == "||||" && h.screenRow(7) == "/fo" && h.cur().state.Cursor().String() == "0:0"
 	})
 	n = ff.count()
 	h.keys("<CR>")
 	h.settle()
-	h.eventually("<CR> は上限を付けずに検索する", func() bool { return h.e.cur.state.Cursor().String() == "2:3" })
+	h.eventually("<CR> は上限を付けずに検索する", func() bool { return h.cur().state.Cursor().String() == "2:3" })
 	if got := ff.count(); got != n {
 		t.Errorf("<CR> で打つたびの検索をした: %d 回から %d 回", n, got)
 	}
@@ -339,16 +339,16 @@ func TestIncSearchReplay(t *testing.T) {
 	ff.releaseAll(errors.New("unused"))
 	h.keys("<CR>")
 	h.settle()
-	h.eventually("d/foo<CR>", func() bool { return h.e.cur.buf.Text() == "a foo c foo d foo e foo" })
+	h.eventually("d/foo<CR>", func() bool { return h.cur().buf.Text() == "a foo c foo d foo e foo" })
 	n = ff.count()
 	h.keys(".")
 	h.settle()
 	h.eventually(".", func() bool {
-		return h.e.cur.buf.Text() == "a foo d foo e foo" && h.e.cur.state.Cursor().String() == "0:2"
+		return h.cur().buf.Text() == "a foo d foo e foo" && h.cur().state.Cursor().String() == "0:2"
 	})
 	h.keys("@a")
 	h.settle()
-	h.eventually("@a", func() bool { return h.e.cur.state.Cursor().String() == "0:8" })
+	h.eventually("@a", func() bool { return h.cur().state.Cursor().String() == "0:8" })
 	if got := ff.count(); got != n {
 		t.Errorf("再生の中で打つたびの検索をした: %d 回から %d 回", n, got)
 	}

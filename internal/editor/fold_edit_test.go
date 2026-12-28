@@ -35,7 +35,7 @@ type foldResult struct {
 func (h *harness) foldRun(c foldCase, keys string, check func(bs *bufferState)) (r foldResult) {
 	h.t.Helper()
 	h.e.do(func() {
-		e, bs := h.e, h.e.cur
+		e, bs := h.e, h.cur()
 		if c.macro != "" {
 			for _, k := range editcmd.MustParseKeys("qa" + c.macro + "q") {
 				e.feedKey(k)

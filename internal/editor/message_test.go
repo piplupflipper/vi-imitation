@@ -20,7 +20,7 @@ func TestPopupLines(t *testing.T) {
 	h.keys("iabc<CR>def<Esc>gg")
 	h.settle()
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		h.e.showPopup(ext.PopupShowParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Text: "func f()\n\n説明の 2 行目", Format: "markdown"})
 	})
 	// キーを送ると消えるので、送らずに待つ（イベントループは do の関数の後にも描く）。
@@ -43,7 +43,7 @@ func TestPopupMarkdownEscape(t *testing.T) {
 	const text = "```go\nc\\_d &lt;\n```\nmy\\_value\n&nbsp;&nbsp;x"
 	show := func(text string, f ext.PopupFormat) {
 		h.e.do(func() {
-			bs := h.e.cur
+			bs := h.cur()
 			h.e.showPopup(ext.PopupShowParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Position: toExtPos(bs.state.Cursor()), Text: text, Format: f})
 		})
 	}
@@ -65,7 +65,7 @@ func TestCursorDiagnosticMessage(t *testing.T) {
 	h.keys("iabc def<CR>ghi<CR>f()<Esc>gg0")
 	h.settle()
 	h.e.do(func() {
-		bs := h.e.cur
+		bs := h.cur()
 		rng := func(l, b0, b1 int) ext.Range {
 			return ext.Range{Start: ext.Position{Line: l, Byte: b0}, End: ext.Position{Line: l, Byte: b1}}
 		}
@@ -151,7 +151,7 @@ func TestHitEnterPrompt(t *testing.T) {
 	}
 	cursor := func() (line, off int) {
 		h.e.do(func() {
-			c := h.e.cur.state.Cursor()
+			c := h.cur().state.Cursor()
 			line, off = c.Line, c.Byte
 		})
 		return line, off

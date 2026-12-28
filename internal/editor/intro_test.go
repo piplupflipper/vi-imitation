@@ -296,7 +296,7 @@ func TestIntroInMappingAndMacro(t *testing.T) {
 	h.keys("qa:intro<CR>xq")
 	h.settle()
 	var reg string
-	h.e.do(func() { r, _ := h.e.cur.state.Registers().Get('a'); reg = r.Text })
+	h.e.do(func() { r, _ := h.cur().state.Registers().Get('a'); reg = r.Text })
 	if reg != ":intro\r" {
 		t.Errorf(`"a = %q（案内を消した x は記録しない）`, reg)
 	}
