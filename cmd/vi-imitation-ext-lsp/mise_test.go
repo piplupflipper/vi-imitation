@@ -480,16 +480,25 @@ func TestKillLeavesNoServer(t *testing.T) {
 	}
 }
 
-// startExtensionProcess は、テストの実行ファイルを拡張機能として、本体と同じく新しいプロセスグループの先頭で起動する。
-// PATH の先頭には偽の mise（m）のディレクトリを足す。go の言語サーバーを server の設定にして initialize し、
-// dir の a.go を開く。拡張機能のプロセスは、テストの終わりにプロセスグループごと強制終了する。
+// startExtensionProcess は、runExtensionProcess で起動した拡張機能を、go の言語サーバーを server の設定にして initialize し、
+// dir の a.go を開く。
 func startExtensionProcess(t *testing.T, m *fakeMise, dir string, server map[string]any) *exec.Cmd {
 	t.Helper()
-	raw, err := json.Marshal(map[string]any{"servers": map[string]any{"go": server}})
-	if err != nil {
-		t.Fatal(err)
+	cmd, conn := runExtensionProcess(t, m, "")
+	if err := initializeWith(t, conn, server); err != nil {
+		t.Fatalf("initialize: %v", err)
 	}
+	openGoFile(t, conn, dir)
+	return cmd
+}
+
+// runExtensionProcess は、テストの実行ファイルを拡張機能として、本体と同じく新しいプロセスグループの先頭で、
+// 作業ディレクトリを cwd（空ならテストと同じ）にして起動する。PATH の先頭には偽の mise（m）のディレクトリを足す。
+// 拡張機能のプロセスは、テストの終わりにプロセスグループごと強制終了する。
+func runExtensionProcess(t *testing.T, m *fakeMise, cwd string) (*exec.Cmd, *rpc.Conn) {
+	t.Helper()
 	cmd := exec.Command(os.Args[0]) //nolint:gosec // テストの実行ファイルを拡張機能として動かす
+	cmd.Dir = cwd
 	cmd.Env = append(os.Environ(), envRunExtension+"=1",
 		"PATH="+filepath.Dir(m.path)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -509,17 +518,90 @@ func startExtensionProcess(t *testing.T, m *fakeMise, dir string, server map[str
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_ = conn.Close()
 	})
+	return cmd, conn
+}
+
+// initializeWith は、go の言語サーバーを server の設定にして initialize を送り、応答の誤りを返す。
+func initializeWith(t *testing.T, conn *rpc.Conn, server map[string]any) error {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"servers": map[string]any{"go": server}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
 	var res ext.InitializeResult
-	if err := conn.Call(ctx, ext.MethodInitialize, ext.InitializeParams{APIVersion: ext.APIVersion, Settings: raw}, &res); err != nil {
-		t.Fatalf("initialize: %v", err)
-	}
+	return conn.Call(ctx, ext.MethodInitialize, ext.InitializeParams{APIVersion: ext.APIVersion, Settings: raw}, &res)
+}
+
+// openGoFile は、dir の a.go を開いたことを拡張機能へ送る。
+func openGoFile(t *testing.T, conn *rpc.Conn, dir string) {
+	t.Helper()
 	path := filepath.Join(dir, "a.go")
 	if err := conn.Notify(ext.MethodBufferOpen, ext.BufferOpenParams{Buffer: 1, Path: path, FileType: "go", Version: 1, Text: "a"}); err != nil {
 		t.Fatal(err)
 	}
-	return cmd
+}
+
+// TestRelativeCommandNotStarted は、command に / を含む相対パスを書くと、initialize を設定の誤りで失敗させ、
+// ワークスペースの根を起点にしたパスに実行ファイルがあっても起動しないことを確かめる（#1043）。
+// 検査が無いと根の実行ファイルが起動する、次の 2 つの条件で試す。
+//
+//   - 拡張機能の作業ディレクトリに、同じ相対パスの実行ファイルがある
+//   - 作業ディレクトリには無く、mise の道具の ID と自動で入れる設定を書き、（偽の）mise に道具が入っている
+//
+// 根の実行ファイルだけを fakels にするので、fakels のログの有無で、根のものが起動したかが分かる。
+//
+// req: FR-517
+func TestRelativeCommandNotStarted(t *testing.T) {
+	for _, viaMise := range []bool{false, true} {
+		for _, command := range []string{"tool/srv", "./srv", "../srv"} {
+			t.Run(fmt.Sprintf("viaMise=%v/%s", viaMise, command), func(t *testing.T) {
+				m := newFakeMise(t)
+				m.touch("installed", "")
+				// "../srv" も自分の一時ディレクトリの中に収まるように、根と作業ディレクトリを 1 段下に置く。
+				root, cwd := filepath.Join(t.TempDir(), "root"), filepath.Join(t.TempDir(), "cwd")
+				for _, dir := range []string{root, cwd, filepath.Dir(filepath.Join(root, command)), filepath.Dir(filepath.Join(cwd, command))} {
+					if err := os.MkdirAll(dir, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.Symlink(fakeLS, filepath.Join(root, command)); err != nil {
+					t.Fatal(err)
+				}
+				logPath := filepath.Join(root, "fakels.log")
+				server := map[string]any{"command": command, "args": []string{"-log", logPath}}
+				if viaMise {
+					server["mise"], server["autoInstall"] = testTool, true
+				} else if err := os.WriteFile(filepath.Join(cwd, command), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil { //nolint:gosec // 作業ディレクトリの側に置く、実行できるだけのファイル
+					t.Fatal(err)
+				}
+
+				_, conn := runExtensionProcess(t, m, cwd)
+				err := initializeWith(t, conn, server)
+				openGoFile(t, conn, root)
+				if err == nil {
+					(&host{t: t}).waitLogFile(logPath, "start", func(e logEntry) bool { return e.Kind == "start" })
+					t.Fatalf("command %q: initialize が成功し、根の %s が起動した", command, filepath.Join(root, command))
+				}
+				if want := fmt.Sprintf("servers.go.command %q は / を含む相対パス", command); !strings.Contains(err.Error(), want) {
+					t.Errorf("initialize = %v, want %q を含む誤り", err, want)
+				}
+				// buffer/open は届いた順に処理するので、ping の応答が届けば、処理が済んでいる。
+				ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+				defer cancel()
+				if err := conn.Call(ctx, ext.MethodPing, nil, nil); err != nil {
+					t.Fatalf("ping: %v", err)
+				}
+				if _, err := os.Stat(logPath); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("根の実行ファイルのログ: %v, want 無い（起動しない）", err)
+				}
+				if calls := m.calls(); len(calls) != 0 {
+					t.Errorf("mise calls = %q, want none", calls)
+				}
+			})
+		}
+	}
 }
 
 // TestKillWhileInstalling は、mise install の途中で、本体が拡張機能のプロセスグループへ SIGKILL を送っても（server への kill -9 や
