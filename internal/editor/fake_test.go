@@ -1653,12 +1653,28 @@ func (h *harness) clients() []*clientView { return h.e.clients }
 // Editor が持つポインターをそのまま返し、閉じる条件（expireFloat）は確かめない。イベントループの外で呼ぶときは、中で do を呼んでコピーを返す float を使う。
 func (h *harness) floatInLoop() *floatState { return h.e.float }
 
+// messageInLoop は、読み込んでいる client のメッセージの行を、値のコピーで返す。呼ぶ goroutine と、これを通して読む理由は cur と同じである。
+// イベントループの外で呼ぶときは、中で do を呼んで本文だけを返す message を使う。識別子で選んだ client の本文は clientMessageInLoop が返す。
+func (h *harness) messageInLoop() ui.Message { return h.e.message }
+
+// setMessageInLoop は、読み込んでいる client のメッセージの行を、色の種類と右に寄せる文字列も含めて m に置き換える。呼ぶ goroutine は cur と同じである。
+func (h *harness) setMessageInLoop(m ui.Message) { h.e.message = m }
+
+// clearMessageTextInLoop は、メッセージの行の本文だけを空にし、色の種類と右に寄せる文字列を残す。呼ぶ goroutine は cur と同じである。
+func (h *harness) clearMessageTextInLoop() {
+	m := h.messageInLoop()
+	m.Text = ""
+	h.setMessageInLoop(m)
+}
+
 func (h *harness) text() string {
 	var s string
 	h.e.do(func() { s = h.cur().buf.Text() })
 	return s
 }
 
+// message は、読み込んでいる client のメッセージの行の本文を返す。
+// 中で do を呼ぶので、イベントループの外（テストの goroutine）で呼ぶ。do か eventually に渡す関数の中では、messageInLoop を使う。
 func (h *harness) message() string {
 	var s string
 	h.e.do(func() { s = h.e.message.Text })
