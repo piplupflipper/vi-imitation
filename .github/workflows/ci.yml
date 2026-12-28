@@ -43,15 +43,16 @@ jobs:
           echo "VI_IMITATION_TEST_PARSERS=$HOME/test-parsers" >> "$GITHUB_ENV"
       - name: make check
         run: make check
+      # 生成物を作るターゲットは、既定では実行するコマンドを表示しない。失敗の原因をログから調べられるように、V=1 で表示する（#1048）。
       - name: make build-check
-        run: make build-check
+        run: make build-check V=1
       # 起動から最初の画面までの時間と本体の RSS（NFR-05）。20 回の中央値と、各回の値をログに出す。
       - name: make footprint-check
-        run: make footprint-check
+        run: make footprint-check V=1
       - name: make dist-check
-        run: make dist-check
+        run: make dist-check V=1
       # イメージの取得の失敗と、配布物の起動の失敗を、別のステップとして見分ける。
       - name: make dist-smoke-images
         run: make dist-smoke-images
       - name: make dist-smoke
-        run: make dist-smoke
+        run: make dist-smoke V=1
