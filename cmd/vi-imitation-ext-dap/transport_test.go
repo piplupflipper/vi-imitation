@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -84,6 +85,20 @@ func newClientSocketLink(t *testing.T) (*clientSocketLink, string) {
 	return l, path
 }
 
+// waitingInAccept は、TestClientSocketLink が起動した goroutine が、clientSocketLink.open の Accept の中で接続を待っている
+// （入出力待ちで止まっている）かを、すべての goroutine のスタックから調べて返す。
+func waitingInAccept() bool {
+	buf := make([]byte, 1<<20)
+	for s := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+		header, frames, _ := strings.Cut(s, "\n")
+		if strings.Contains(header, "[IO wait") && strings.Contains(frames, "net.(*UnixListener).Accept(") &&
+			strings.Contains(frames, ".(*clientSocketLink).open(") && strings.Contains(frames, ".TestClientSocketLink.") {
+			return true
+		}
+	}
+	return false
+}
+
 // TestClientSocketLink は、clientSocketLink が、アダプターからの接続を期限まで待ち、受け付けても受け付けなくても、待ち受けるソケットを
 // 閉じて置いたディレクトリを消すことと、待っている間の closeSocket が待ちを終わらせることを確かめる。
 func TestClientSocketLink(t *testing.T) {
@@ -126,11 +141,16 @@ func TestClientSocketLink(t *testing.T) {
 			_, err := l.open(testTimeout)
 			done <- err
 		}()
+		for deadline := time.Now().Add(testTimeout); !waitingInAccept(); runtime.Gosched() {
+			if time.Now().After(deadline) {
+				t.Fatal("open did not start waiting for a connection")
+			}
+		}
 		l.closeSocket()
 		select {
 		case err := <-done:
-			if !errors.Is(err, net.ErrClosed) {
-				t.Errorf("open = %v, want net.ErrClosed", err)
+			if !errors.Is(err, net.ErrClosed) || !strings.HasPrefix(err.Error(), "accept connection from adapter: ") {
+				t.Errorf("open = %v, want net.ErrClosed from the accept", err)
 			}
 		case <-time.After(testTimeout):
 			t.Fatal("open did not return after closeSocket")
