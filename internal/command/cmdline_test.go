@@ -3,6 +3,7 @@ package command
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
@@ -25,6 +26,82 @@ func TestCommandLine(t *testing.T) {
 	}
 	if s.Mode() != ModeNormal || s.CommandLine() != "" {
 		t.Errorf("mode = %v, line = %q", s.Mode(), s.CommandLine())
+	}
+}
+
+// <C-w> は前の単語を、<C-u> はすべてを消す。空の行で打ってもコマンドラインを抜けず、続けて打てる。
+// 検索の入力でも同じである。期待値は、2026-12-29 に手元の Vim 9.1 で getcmdline() と getcmdtype() を取って確かめた。
+//
+// req: FR-527
+func TestCommandLineDeleteKeys(t *testing.T) {
+	for _, tt := range []struct {
+		keys string
+		typ  rune
+		want string
+	}{
+		{":rename foo<C-w>", ':', "rename "},
+		{":rename foo<C-w>bar", ':', "rename bar"},
+		{":rename foo<C-u>", ':', ""},
+		{":rename 顧客の一覧<C-w><C-w>", ':', "rename 顧客"},
+		{":rename 名前<C-w>", ':', "rename "},
+		{":s/a b/c d/<C-w><C-w><C-w>", ':', "s/a b/"},
+		{`/foo\ bar<C-w>`, '/', `foo\ `},
+		{`/foo\ bar<C-w><C-w>`, '/', "foo"},
+		{"?foo bar<C-u>", '?', ""},
+		{":<C-w>", ':', ""},
+		{":<C-u>", ':', ""},
+		{"/<C-w>", '/', ""},
+		{"?<C-u>", '?', ""},
+		{":foo<C-u><C-w><C-u>x", ':', "x"},
+		// ビジュアルモードと回数の付いた : が入れた範囲も消す。
+		{"v:s<C-w>", ':', "'<,'>"},
+		{"v:s<C-w><C-w>", ':', ""},
+		{"2:<C-u>", ':', ""},
+	} {
+		s := setup(t, "|abc\ndef")
+		feedKeys(s, tt.keys)
+		if s.Mode() != ModeCommandLine || s.CommandLineType() != tt.typ || s.CommandLine() != tt.want {
+			t.Errorf("%s: mode = %v, type = %q, line = %q, want %q", tt.keys, s.Mode(), s.CommandLineType(), s.CommandLine(), tt.want)
+		}
+	}
+}
+
+// <C-w> と <C-u> はマクロに記録され、再生では、再生した時点の行を同じ規則で消す。
+//
+// req: FR-527
+func TestCommandLineDeleteKeysMacro(t *testing.T) {
+	s := setup(t, "|abc abc\nabc abc\nabc abc")
+	feedKeys(s, "qa:foo<C-u>s/abc/x y<C-w>z/<CR>q")
+	if got, want := s.buf.Text(), "x z abc\nabc abc\nabc abc"; got != want {
+		t.Fatalf("記録の後 = %q, want %q", got, want)
+	}
+	feedKeys(s, "j@aj@@")
+	if got, want := s.buf.Text(), "x z abc\nx z abc\nx z abc"; got != want {
+		t.Errorf("再生の後 = %q, want %q", got, want)
+	}
+}
+
+// <C-w> と <C-u> の後の <Up> は、消した後の行で始まる履歴をたどる。<C-u> で空にした行は、<Esc> で履歴に積まない。
+//
+// req: FR-527, FR-447
+func TestCommandLineDeleteKeysHistory(t *testing.T) {
+	s := setup(t, "|abc")
+	addHistory(t, s, ':', "echo 1", "eval 2", "echo 3")
+	for _, tt := range []struct{ keys, want string }{
+		{":echo x<C-w><Up>", "echo 3"},
+		{":echo x<C-w><Up><Up>", "echo 1"},
+		{":zzz<C-u><Up><Up>", "eval 2"},
+		// 呼び出した行を消した後は、今たどっている位置から、消した後の行で探す。
+		{":ec<Up><C-w><Up>", "echo 1"},
+		{":ec<Up><C-u><Up>", "eval 2"},
+	} {
+		if got := lineAfter(s, tt.keys); got != tt.want {
+			t.Errorf("%s = %q, want %q", tt.keys, got, tt.want)
+		}
+		feedKeys(s, "<C-u><Esc>")
+	}
+	if got, want := histTexts(s, ':'), []string{"echo 1", "eval 2", "echo 3"}; !slices.Equal(got, want) {
+		t.Errorf("履歴 = %q, want %q", got, want)
 	}
 }
 
