@@ -120,14 +120,21 @@ func (e *Editor) noteReplayOpen(extID string, bs *bufferState, focus bool) {
 //   - 待ちを始めたポップアップかタブのままか、ポップアップが閉じて、その下のタブに戻った
 //   - 問い合わせた拡張機能が、待つ間に開いた窓かファイルに移った
 //
-// ほかの拡張機能や MCP が画面を替えていたら、残りのキーが、利用者の意図しない本文を書き換える。
+// ほかの拡張機能や MCP が画面を替えていたら、残りのキーが、利用者の意図しない本文を書き換える。問い合わせた拡張機能が開いた窓でも、
+// 残りのキーが窓を閉じると下のタブに入るので、窓の下のタブも確かめる。
 //
 // req: FR-19
 func (e *Editor) replayStays(w *replayWait) bool {
 	if f := e.float; f != nil && f.focused {
-		return f == w.from || f.ext == w.ref.Extension && f.id > w.since
+		return (f == w.from || f.ext == w.ref.Extension && f.id > w.since) && w.expects(f.base)
 	}
-	return e.cur == w.home && e.cur.path == w.homePath || e.cur == w.opened
+	return w.expects(e.cur)
+}
+
+// expects は、タブ bs が、待ち w の後の再生の残りを入れてよいタブかを返す。待ちを始めたときのタブの同じファイルか、
+// 問い合わせた拡張機能が待つ間に移ったタブである。
+func (w *replayWait) expects(bs *bufferState) bool {
+	return bs == w.home && bs.path == w.homePath || bs == w.opened
 }
 
 // errReplayMoved は、待ち w の間にカーソルのある画面が替わったので、再生の残りを続けないことを、利用者へ知らせる誤りである。

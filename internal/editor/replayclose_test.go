@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"os"
@@ -135,18 +136,25 @@ func TestReplayAfterPopupClosed(t *testing.T) {
 		other bool
 		// command は、コマンドの応答でだけ起きることを表す。
 		command bool
-		a, b    string
+		// keys は、待った後の残りのキーである。空なら x である。
+		keys string
+		a, b string
 		// window は、再生の後に出ているポップアップの中身の始まりである。空なら、ポップアップは出ていない。
 		window string
 		// notice は、再生を止めた知らせの、操作の名前より後である。
 		notice string
 	}{
 		{name: "下のタブに戻る", steps: "close", a: "bc", b: "<none>"},
-		{name: "同じ拡張機能が別の窓を開く", steps: "close popup=input", a: "abc", b: "<none>", window: "ld"},
+		{name: "同じ拡張機能が別の窓を開く", steps: "close popup=input", keys: "0x", a: "abc", b: "<none>", window: "ld"},
 		{name: "同じ拡張機能が別のファイルを開く", steps: "close open=b.txt", a: "abc", b: "23"},
 		{name: "ファイルを開くとポップアップも閉じる", steps: "open=b.txt", a: "abc", b: "23"},
 		{name: "ほかの拡張機能が別のファイルへ移る", steps: "close hold", other: true, a: "abc", b: "123", notice: replayMoved},
 		{name: "同じ拡張機能が開いた後に、ほかの拡張機能が別のファイルへ移る", steps: "close open=c.txt hold", other: true, a: "abc", b: "123", notice: replayMoved},
+		{
+			name: "ほかの拡張機能が別のファイルへ移った後に、同じ拡張機能が窓を開く", steps: "close hold popup=input", other: true, keys: "\x1bx",
+			a: "abc", b: "123", window: "old", notice: replayMoved,
+		},
+		{name: "同じ拡張機能が別のファイルを開いてから、窓を開く", steps: "close open=b.txt popup=input", keys: "\x1bx", a: "abc", b: "23"},
 		{name: "open を返す", steps: "close result=b.txt", command: true, a: "abc", b: "23"},
 		{name: "編集を返す", steps: "close edit", command: true, a: "abc", b: "<none>", notice: replayMoved},
 		{name: "失敗を返す", steps: "close fail", command: true, a: "abc", b: "<none>"},
@@ -166,10 +174,7 @@ func TestReplayAfterPopupClosed(t *testing.T) {
 				if by == "steps.key" {
 					macro = ":steps.arm " + steps + "\r:steps.do popup=list\rzt"
 				}
-				if tt.window != "" {
-					macro += "0" // 入力の行のカーソルは末尾にある
-				}
-				h.setMacro(macro + "x")
+				h.setMacro(macro + cmp.Or(tt.keys, "x"))
 				h.keys("@a")
 				if tt.other {
 					h.eventually("閉じた後の待ち", func() bool {
