@@ -196,19 +196,19 @@ func TestSyncKeepsUnsavedChanges(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{name: "追跡しているファイルを名前付きパイプに替えた", want: `"long.txt"（比べられない`, prepare: func(t *testing.T, src source) {
+		{name: "追跡しているファイルを名前付きパイプに替えた", want: `"long.txt": ` + guideChanged, prepare: func(t *testing.T, src source) {
 			t.Helper()
 			remove(t, src.dir, "long.txt")
 			if err := syscall.Mkfifo(filepath.Join(src.dir, "long.txt"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{name: "入れ子の git リポジトリ", want: `"nested/"（入れ子の git リポジトリ`, prepare: func(t *testing.T, src source) {
+		{name: "入れ子の git リポジトリ", want: `"nested/": ` + guideNested, prepare: func(t *testing.T, src source) {
 			t.Helper()
 			put(t, src.dir, "nested/a.txt", "mine")
 			(&repo{t: t, dir: filepath.Join(src.dir, "nested")}).git("init", "--quiet")
 		}},
-		{name: "追跡しているディレクトリの中の git リポジトリ", want: `"sub/"（入れ子の git リポジトリ`, prepare: func(t *testing.T, src source) {
+		{name: "追跡しているディレクトリの中の git リポジトリ", want: `"sub/": ` + guideNested, prepare: func(t *testing.T, src source) {
 			t.Helper()
 			(&repo{t: t, dir: filepath.Join(src.dir, "sub")}).git("init", "--quiet")
 		}},
@@ -226,13 +226,13 @@ func TestSyncKeepsUnsavedChanges(t *testing.T) {
 			src.git("update-index", "--skip-worktree", "long.txt")
 			put(t, src.dir, "long.txt", "mine")
 		}},
-		{name: "git add した後に作業ツリーを戻した", want: `"long.txt"（git add した内容）`, prepare: func(t *testing.T, src source) {
+		{name: "git add した後に作業ツリーを戻した", want: `"long.txt": ` + guideStaged, prepare: func(t *testing.T, src source) {
 			t.Helper()
 			put(t, src.dir, "long.txt", "mine")
 			src.git("add", "long.txt")
 			put(t, src.dir, "long.txt", longV1)
 		}},
-		{name: "git add した新しいファイルを作業ツリーから消した", want: `"note.txt"（git add した内容）`, prepare: func(t *testing.T, src source) {
+		{name: "git add した新しいファイルを作業ツリーから消した", want: `"note.txt": ` + guideStaged, prepare: func(t *testing.T, src source) {
 			t.Helper()
 			put(t, src.dir, "note.txt", "mine")
 			src.git("add", "note.txt")
@@ -244,7 +244,7 @@ func TestSyncKeepsUnsavedChanges(t *testing.T) {
 			src.git("config", "filter.strip.clean", "grep -v SECRET")
 			put(t, src.dir, "long.txt", longV1+"SECRET\n")
 		}},
-		{name: "失敗するフィルター", want: `"long.txt"（比べられない`, prepare: func(t *testing.T, src source) {
+		{name: "失敗するフィルター", want: `"long.txt": git のフィルター bad が失敗した`, prepare: func(t *testing.T, src source) {
 			t.Helper()
 			put(t, src.dir, ".git/info/attributes", "long.txt filter=bad\n")
 			src.git("config", "filter.bad.smudge", "false")
@@ -296,7 +296,7 @@ func TestSyncKeepsUnreadable(t *testing.T) {
 		t.Skip("root では読めないファイルを作れない")
 	}
 	r := newUnsavedRepo(t)
-	for name, want := range map[string]string{"long.txt": `"long.txt"（比べられない`, "sub": `"sub"（読めない`} {
+	for name, want := range map[string]string{"long.txt": `"long.txt": ` + guideUnreadable, "sub": `"sub": ` + guideUnreadable} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := newEnv(t)
@@ -346,7 +346,7 @@ func TestSyncUnsavedMessage(t *testing.T) {
 	}
 	out := e.sync(t, r.spec("hello", "v2"))
 	wantOutcomes(t, out, Outcome{Name: "hello", Action: ActionFailed, Commit: r.c1})
-	want := `: "0 a b"、"1\nx"、"2メモ.txt"、"3"、"4" ほか 2 件。`
+	want := `"0 a b"、"1\nx"、"2メモ.txt" ほか 4 件: ` + guideChanged
 	if out[0].Err == nil || !strings.Contains(out[0].Err.Error(), want) {
 		t.Errorf("Err = %v, want %s を含む", out[0].Err, want)
 	}

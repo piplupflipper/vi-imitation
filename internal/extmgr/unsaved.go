@@ -23,13 +23,15 @@ import (
 
 const (
 	// maxUnsavedShown は、checkUnsaved の誤りに並べるファイルの数の上限である。
-	maxUnsavedShown = 5
+	// 直し方の違うファイルは分けて並べるので、その 1 組ごとの数である。
+	maxUnsavedShown = 3
 	// defaultFilterTimeout は、syncer.filterTimeout の既定である（仮）。
 	//
 	// フィルター（git の filter の属性の付いたファイルを変換するコマンド）は、入力を待つなどで終わらないことがある。
 	// :ext sync は、終わるまで次の :ext sync を受け付けないので、上限を付ける。
-	// 変換のある 3,000 ファイルで git を 1 回ずつ起動したときが約 5 秒だった（2026-12-29、PR #1060 のレビュー）ので、その 10 倍余りにした。
-	defaultFilterTimeout = time.Minute
+	// 1 ファイルごとの上限なのは、確かめの全体に付けると、終わるフィルターでもファイルが多いだけで超えるためである。
+	// 1 件は、手元の sh のフィルターで約 3 ミリ秒だった（2026-12-29）。ネットワークから取得するフィルターもあるので、余裕を大きく取る。
+	defaultFilterTimeout = 10 * time.Second
 	// maxUndoSize は、unsavedCheck.undo が丸ごと読むファイルの大きさの上限である（仮）。
 	// 大きいファイルは、流しながら比べる（matchFile）。
 	maxUndoSize = 16 << 20
@@ -98,10 +100,15 @@ func (e treeEntry) isRegular() bool { return e.mode == modeFile || e.mode == mod
 //     知らせずに元に戻る。コミットに無い文は消えない
 //   - filter か working-tree-encoding の属性が、中身の変わらない版の間で変わったソースは、利用者が変えていなくても誤りになる。
 //     並べたファイルを消せば、次の :ext sync は続きから進む
+//   - コミットの中身に "$Id: x $" の形の文字列があるファイルは、ident の属性が変わると、利用者が変えていなくても誤りになることがある。
+//     git はこの形も展開し直すが、writtenForms は "$Id$" だけを展開する
 //   - 確かめてから checkout がファイルを書き換えるまでの間に、ほかのプロセスが書いた変更は守れない。
 //     間を短くするために、呼び出し側は checkout の直前に呼ぶ
 //
-// フィルターが filterTimeout の間に終わらなければ、比べられないものとして誤りにする。
+// フィルターが 1 つのファイルで filterTimeout の間に終わらなければ、比べられないものとして誤りにし、残りのファイルではフィルターを実行しない。
+//
+// 誤りの 1 行目には、直し方の同じファイルごとに、ファイルの例と直し方を並べる（guideChanged など）。
+// 直し方は、そのとおりに操作して :ext sync をやり直せば、更新が進むか、次の直し方が出るものにする。
 func (s *syncer) checkUnsaved(ctx context.Context, src, commit string) error {
 	top, err := s.git(ctx, src, "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -110,9 +117,7 @@ func (s *syncer) checkUnsaved(ctx context.Context, src, commit string) error {
 	if !sameDir(strings.TrimSuffix(top, "\n"), src) {
 		return fmt.Errorf("ソース %s の git の設定（core.worktree など）が別の作業ツリー %s を指すので、取り出さない", src, strings.TrimSpace(top))
 	}
-	filterCtx, cancel := context.WithTimeout(ctx, s.filterTimeout)
-	defer cancel()
-	c := unsavedCheck{s: s, src: src, filterCtx: filterCtx, seen: map[string]bool{}}
+	c := unsavedCheck{s: s, src: src}
 	// filepath.WalkDir は、根が symlink だと中をたどらない。
 	if c.root, err = filepath.EvalSymlinks(src); err != nil {
 		return err
@@ -137,9 +142,6 @@ func (s *syncer) checkUnsaved(ctx context.Context, src, commit string) error {
 	}
 	if err := c.index(ctx); err != nil {
 		return err
-	}
-	if len(c.found) == 0 {
-		return nil
 	}
 	return c.report()
 }
@@ -216,61 +218,107 @@ type unsavedCheck struct {
 	s *syncer
 	// src はソースのディレクトリ、root は、src が symlink ならその先である。
 	src, root string
-	// filterCtx は、git のフィルターを待つ上限の付いた context である。
-	filterCtx context.Context //nolint:containedctx // 1 回の checkUnsaved の間だけ使う
 	// head と target は、HEAD と、これから取り出すコミットの項目である。
 	head, target map[string]treeEntry
 	// ignoreExec は、実行の許可属性を比べないことを表す（core.fileMode が false）。
 	ignoreExec bool
-	// found は、消えるものを誤りの文に並べる形にしたもの、seen は、そのうち作業ツリーで見つけたパスである。
-	found []string
-	seen  map[string]bool
-	// files、nested、staged は、消えるものに、作業ツリーのファイル、移すか消すしかない入れ子の git リポジトリ、git add した内容があることを表す。
-	files, nested, staged bool
-	// recurse は、消えるものに、submodule.recurse が有効な submodule があることを表す。
-	recurse bool
+	// stuck は、上限の時間で終わらないフィルターがあったことを表す。残りのファイルではフィルターを実行しない。
+	stuck bool
+	// found は、更新を止める理由になったものを、直し方ごとに、見つけた順に並べたものである。
+	found []unsavedGroup
 }
 
-// add は、消えるもの path を足す。path には空白や改行があるので、引用符で囲む。
-func (c *unsavedCheck) add(path, reason string) {
-	text := fmt.Sprintf("%q", path)
-	if reason != "" {
-		text += "（" + reason + "）"
+// unsavedGroup は、直し方の同じファイルの組である。
+type unsavedGroup struct {
+	// guide は、直し方である。誤りの文で、ファイルの名前の後に続ける。
+	guide string
+	// paths は、ファイルのソースからの相対パスである。ディレクトリは "/" で終わる。
+	paths []string
+	// detail は、初めのファイルで起きた誤りである。無ければ空。
+	detail string
+}
+
+// 直し方（unsavedGroup.guide）である。どれも、ソースのディレクトリで行う操作を書く。
+const (
+	// guideChanged は、作業ツリーのファイルの変更の直し方である。
+	// 変換（改行、ident、filter）で落ちる変更、.gitignore に当たるファイル、assume-unchanged の印の付いたファイルなどは、
+	// コミットしたつもりでも残らないので、コミットした後のことも書く。
+	guideChanged = "残すものはブランチを作ってコミットする。コミットした後も出るものと、要らないものは、別の場所へ移すか消す"
+	// guideStaged は、git add した内容の直し方である。インデックスの内容は、ファイルを移すか消しても残る。
+	guideStaged = "git add した内容がある。残すものはブランチを作ってコミットする。残さないものは、git reset を実行してから別の場所へ移すか消す"
+	// guideNested は、入れ子の git リポジトリの直し方である。
+	guideNested = "入れ子の git リポジトリなので、別の場所へ移すか消す"
+	// guideNestedRecurse は、更新で無くなる submodule の直し方である。
+	// submodule.recurse が有効なまま submodule のディレクトリを移すか消すと、次の git fetch が失敗する。
+	guideNestedRecurse = "更新で無くなる submodule なので、git config submodule.recurse false を実行してから、別の場所へ移すか消す"
+	// guideRecurse は、更新の後もある submodule の直し方である。
+	guideRecurse = "更新が submodule の中の変更を消さないように、git config submodule.recurse false を実行する"
+	// guideUnreadable は、読めないファイルの直し方である。
+	guideUnreadable = "読めないので、許可属性などを直して読めるようにする"
+	// guideBroken は、比べる相手のオブジェクトを git が読めないときの直し方である。
+	guideBroken = "ソースの git のオブジェクトを読めず、比べられない。残すものを別の場所へ移してから、ソースのディレクトリを消すと取得し直す"
+)
+
+// filterError は、git のフィルターが終わらないか失敗して、ファイルを比べられなかったことを表す。
+type filterError struct {
+	// name は、filter の属性の値である。
+	name string
+	// timeout は、待った時間である。失敗したのなら 0。
+	timeout time.Duration
+	err     error
+}
+
+func (e *filterError) Error() string { return e.err.Error() }
+
+func (e *filterError) Unwrap() error { return e.err }
+
+// guide は、直し方を返す。ファイルを消すと、取り出しがフィルターを実行して、同じ理由で止まるか失敗するので、消さないように書く。
+func (e *filterError) guide() string {
+	what := "失敗した"
+	if e.timeout > 0 {
+		what = fmt.Sprintf(" %v 秒以内に終わらない", e.timeout.Seconds())
 	}
-	c.found = append(c.found, text)
-	c.seen[path] = true
+	return fmt.Sprintf("git のフィルター %s が%sので、変更の有無を確かめられない。ファイルは消さずに、git の設定 filter.%s を直すか外す", e.name, what, e.name)
 }
 
-// addFile は、作業ツリーのファイル path を足す。
-func (c *unsavedCheck) addFile(path, reason string) {
-	c.files = true
-	c.add(path, reason)
+// add は、直し方が guide のもの path を足す。detail は、起きた誤りである。無ければ空にする。
+func (c *unsavedCheck) add(path, guide, detail string) {
+	i := slices.IndexFunc(c.found, func(g unsavedGroup) bool { return g.guide == guide })
+	if i < 0 {
+		i = len(c.found)
+		c.found = append(c.found, unsavedGroup{guide: guide, detail: detail})
+	}
+	c.found[i].paths = append(c.found[i].paths, path)
 }
 
-// report は、消えるものの例と、続ければ次の :ext sync で更新できる直し方を書いた誤りを返す。
+// report は、更新を止める理由になったものがあれば、その例と直し方を 1 行目に並べ、起きた誤りを次の行から書いた誤りを返す。
+// 直し方が複数あれば番号を付ける。名前には空白や改行があるので、引用符で囲む。
 func (c *unsavedCheck) report() error {
-	shown := strings.Join(c.found[:min(len(c.found), maxUnsavedShown)], "、")
-	if rest := len(c.found) - maxUnsavedShown; rest > 0 {
-		shown += fmt.Sprintf(" ほか %d 件", rest)
+	found := slices.DeleteFunc(c.found, func(g unsavedGroup) bool { return len(g.paths) == 0 })
+	if len(found) == 0 {
+		return nil
 	}
-	var guide string
-	if c.recurse {
-		// 有効なまま submodule のディレクトリを移すか消すと、次の git fetch が失敗する。
-		guide = "ソースのディレクトリで git config submodule.recurse false を実行する。"
+	var items, details strings.Builder
+	for i, g := range found {
+		if len(found) > 1 {
+			fmt.Fprintf(&items, "(%d) ", i+1)
+		}
+		for j, path := range g.paths[:min(len(g.paths), maxUnsavedShown)] {
+			if j > 0 {
+				items.WriteString("、")
+			}
+			fmt.Fprintf(&items, "%q", path)
+		}
+		if rest := len(g.paths) - maxUnsavedShown; rest > 0 {
+			fmt.Fprintf(&items, " ほか %d 件", rest)
+		}
+		fmt.Fprintf(&items, ": %s。", g.guide)
+		if g.detail != "" {
+			fmt.Fprintf(&details, "\n%q: %s", g.paths[0], g.detail)
+		}
 	}
-	switch {
-	case c.staged:
-		// インデックスの内容は、ファイルを移すか消しても残る。
-		guide += "残すものはブランチを作ってコミットする。コミットしないものは、git add した内容があるので、" +
-			"ソースのディレクトリで git reset を実行してから、残った変更を別の場所へ移すか消す。その後で :ext sync をやり直す"
-	case c.files:
-		guide += "残すものはブランチを作ってコミットするか別の場所へ移し、要らないものは消してから、:ext sync をやり直す"
-	case c.nested:
-		guide += "入れ子の git リポジトリを別の場所へ移すか消してから、:ext sync をやり直す"
-	default:
-		guide += "その後で :ext sync をやり直す"
-	}
-	return fmt.Errorf("ソース %s に、更新すると消える変更がある: %s。%s", c.src, shown, guide)
+	return fmt.Errorf("ソース %s に、更新すると消える変更か、確かめられないファイルがある。このディレクトリで次のとおりにしてから、:ext sync をやり直す。%s%s",
+		c.src, items.String(), details.String())
 }
 
 // walk は、作業ツリーのファイルを確かめる。空のディレクトリには消える中身が無いので問わない。
@@ -286,7 +334,7 @@ func (c *unsavedCheck) walk(ctx context.Context) error {
 		rel = filepath.ToSlash(rel)
 		switch {
 		case err != nil:
-			c.addFile(rel, "読めない: "+reason(err))
+			c.add(rel, guideUnreadable, reason(err))
 			if d != nil && d.IsDir() {
 				return fs.SkipDir
 			}
@@ -306,16 +354,22 @@ func (c *unsavedCheck) walk(ctx context.Context) error {
 			return nil
 		}
 		saved, err := c.saved(ctx, rel, path, d.Type())
-		switch {
-		case ctx.Err() != nil:
+		if ctx.Err() != nil {
 			return ctx.Err()
-		case saved:
-		case errors.Is(err, context.DeadlineExceeded):
-			c.addFile(rel, fmt.Sprintf("比べられない: git のフィルターが %v 以内に終わらない", c.s.filterTimeout))
-		case err != nil:
-			c.addFile(rel, "比べられない: "+reason(err))
-		default:
-			c.addFile(rel, "")
+		}
+		if saved {
+			return nil
+		}
+		if ferr, ok := errors.AsType[*filterError](err); ok && ferr.timeout > 0 {
+			c.add(rel, ferr.guide(), "")
+		} else if ok {
+			c.add(rel, ferr.guide(), reason(ferr))
+		} else if _, ok := errors.AsType[*fs.PathError](err); ok {
+			c.add(rel, guideUnreadable, reason(err))
+		} else if err != nil {
+			c.add(rel, guideBroken, reason(err))
+		} else {
+			c.add(rel, guideChanged, "")
 		}
 		return nil
 	})
@@ -323,23 +377,22 @@ func (c *unsavedCheck) walk(ctx context.Context) error {
 
 // nestedRepo は、入れ子の git リポジトリのディレクトリ rel を確かめる。中はたどらないので、誤りのほかは fs.SkipDir を返す。
 func (c *unsavedCheck) nestedRepo(ctx context.Context, rel string) error {
+	guide := guideNested
 	if c.head[rel].mode == modeSubmodule {
 		recurse, err := c.s.configBool(ctx, c.src, "submodule.recurse", false)
 		if err != nil {
 			return err
 		}
-		kept := c.target[rel].mode == modeSubmodule
-		if kept && !recurse {
+		switch kept := c.target[rel].mode == modeSubmodule; {
+		case kept && !recurse:
 			return fs.SkipDir
-		}
-		c.recurse = c.recurse || recurse
-		if kept {
-			c.add(rel+"/", "submodule.recurse が有効なので、取り出しが submodule の中の変更を消す")
-			return fs.SkipDir
+		case kept:
+			guide = guideRecurse
+		case recurse:
+			guide = guideNestedRecurse
 		}
 	}
-	c.nested = true
-	c.add(rel+"/", "入れ子の git リポジトリなので、コミットでは残せない")
+	c.add(rel+"/", guide, "")
 	return fs.SkipDir
 }
 
@@ -360,7 +413,7 @@ func (c *unsavedCheck) saved(ctx context.Context, rel, path string, typ fs.FileM
 		return same(target) || same(head), nil
 	}
 	if !typ.IsRegular() {
-		return false, errors.New("通常のファイルでも symlink でもない")
+		return false, nil // コミットの項目は、通常のファイルか symlink である
 	}
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -416,7 +469,7 @@ func sameBlob(path string, size int64, e treeEntry) (bool, error) {
 
 // sameForm は、path の大きさ size のファイルの中身が、e の中身を git が書き出しうる形のどれかと同じことを返す。
 // prefix が true なら、形の先頭だけのときも true を返す。
-// フィルターが失敗したか時間切れのときも、ほかの形と比べ、どれとも違えばその誤りを返す。
+// フィルターが失敗したか時間切れのときも、ほかの形と比べ、どれとも違えばその誤り（filterError）を返す。
 func (c *unsavedCheck) sameForm(ctx context.Context, rel, path string, size int64, e treeEntry, prefix bool) (bool, error) {
 	if size <= maxUndoSize {
 		data, err := os.ReadFile(path)
@@ -427,9 +480,7 @@ func (c *unsavedCheck) sameForm(ctx context.Context, rel, path string, size int6
 			return true, nil
 		}
 	}
-	same, ferr := matchFile(path, prefix, func(w io.Writer) error {
-		return c.s.runTo(c.filterCtx, c.src, nil, w, &bytes.Buffer{}, c.s.opts.Git, "cat-file", "--filters", "--path="+rel, e.oid)
-	})
+	same, ferr := c.sameFiltered(ctx, rel, path, e, prefix)
 	if same {
 		return true, nil
 	}
@@ -447,6 +498,54 @@ func (c *unsavedCheck) sameForm(ctx context.Context, rel, path string, size int6
 		}
 	}
 	return false, ferr
+}
+
+// sameFiltered は、path のファイルの中身が、e の中身を今の属性と設定で書き出す形と同じことを返す。prefix は sameForm と同じである。
+// フィルターが失敗したか終わらなければ、filterError を返す。終わらないフィルターがあった後は、フィルターの付いたファイルを比べない。
+func (c *unsavedCheck) sameFiltered(ctx context.Context, rel, path string, e treeEntry, prefix bool) (bool, error) {
+	if c.stuck {
+		if name, err := c.filterName(ctx, rel); err != nil {
+			return false, err
+		} else if name != "" {
+			return false, &filterError{name: name, timeout: c.s.filterTimeout, err: errors.New("終わらないフィルターがあったので、残りのファイルではフィルターを実行しない")}
+		}
+	}
+	fctx, cancel := context.WithTimeout(ctx, c.s.filterTimeout)
+	defer cancel()
+	same, err := matchFile(path, prefix, func(w io.Writer) error {
+		return c.s.runTo(fctx, c.src, nil, w, &bytes.Buffer{}, c.s.opts.Git, "cat-file", "--filters", "--path="+rel, e.oid)
+	})
+	if err == nil || ctx.Err() != nil {
+		return same, err
+	}
+	name, nerr := c.filterName(ctx, rel)
+	if name == "" || nerr != nil {
+		// フィルターが原因でなければ、オブジェクトを読めないことなどは、呼び出し側が中身を読むときに分かる。
+		return false, nerr
+	}
+	ferr := &filterError{name: name, err: err}
+	if fctx.Err() != nil {
+		c.stuck = true
+		ferr.timeout = c.s.filterTimeout
+	}
+	return false, ferr
+}
+
+// filterName は、ファイル rel に付いた filter の属性の値を返す。付いていなければ空。
+func (c *unsavedCheck) filterName(ctx context.Context, rel string) (string, error) {
+	out, err := c.s.git(ctx, c.src, "check-attr", "-z", "filter", "--", rel)
+	if err != nil {
+		return "", err
+	}
+	// 出力は、パス、属性の名前、値を NUL で区切ったものである。
+	fields := strings.Split(out, "\x00")
+	if len(fields) < 3 {
+		return "", fmt.Errorf("git check-attr の出力を読めない: %q", out)
+	}
+	if v := fields[2]; v != "unspecified" && v != "unset" && v != "set" {
+		return v, nil
+	}
+	return "", nil
 }
 
 // writtenForms は、中身が blob で名前が oid のファイルを、git が作業ツリーに書き出しうる形のうち、中身だけから決まるものを返す。
@@ -544,17 +643,24 @@ func (m *fileMatcher) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// index は、インデックスだけにある中身を確かめる。作業ツリーで見つけたパスは、重ねて足さない。
+// index は、インデックスだけにある中身を確かめる。
+// 作業ツリーの変更として見つけたパスは、git add した内容の組へ移す。guideStaged は、作業ツリーの変更の直し方も含む。
 func (c *unsavedCheck) index(ctx context.Context) error {
-	return c.s.eachEntry(ctx, c.src, func(path string, e treeEntry) {
-		if e.sameObject(c.target[path]) || e.sameObject(c.head[path]) {
+	staged := map[string]bool{}
+	err := c.s.eachEntry(ctx, c.src, func(path string, e treeEntry) {
+		// マージの衝突の途中では、同じパスの項目が複数ある。
+		if e.sameObject(c.target[path]) || e.sameObject(c.head[path]) || staged[path] {
 			return
 		}
-		c.staged = true
-		if !c.seen[path] {
-			c.add(path, "git add した内容")
-		}
+		staged[path] = true
+		c.add(path, guideStaged, "")
 	}, "ls-files", "--stage", "-z")
+	for i, g := range c.found {
+		if g.guide == guideChanged {
+			c.found[i].paths = slices.DeleteFunc(g.paths, func(path string) bool { return staged[path] })
+		}
+	}
+	return err
 }
 
 // newBlobHash は、大きさ size のファイルの git のオブジェクトの名前を計算する hash.Hash を返す。中身は呼び出し側が書く。

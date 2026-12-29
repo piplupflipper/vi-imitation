@@ -234,23 +234,21 @@ func TestSyncStuckFilter(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantOutcomes(t, out, Outcome{Name: "hello", Action: ActionFailed})
-	for _, want := range []string{`"x.bin"（比べられない: git のフィルターが 2s 以内に終わらない）`, `"y.bin"（比べられない: git のフィルターが 2s 以内に終わらない）`} {
-		if !strings.Contains(fmt.Sprint(out[0].Err), want) {
-			t.Errorf("Err = %v, want %s を含む", out[0].Err, want)
-		}
+	if want := `"x.bin"、"y.bin": git のフィルター slow が 2 秒以内に終わらない`; !strings.Contains(fmt.Sprint(out[0].Err), want) {
+		t.Errorf("Err = %v, want %s を含む", out[0].Err, want)
 	}
 	wantFile(t, src.dir, "x.bin", "content\n")
 
 	b, err := os.ReadFile(pids)
 	fields := strings.Fields(string(b))
-	// 期限はすべてのファイルで 1 つなので、2 つ目のファイルのフィルターは起動しない。
+	// 1 つ目のファイルで終わらなければ、2 つ目のファイルのフィルターは起動しない。
 	if err != nil || len(fields) != 2 {
 		t.Fatalf("フィルターのプロセス = %q, %v; want 2 つ", b, err)
 	}
 	for _, f := range fields {
-		pid, err := strconv.Atoi(f)
-		if err != nil {
-			t.Fatal(err)
+		pid, perr := strconv.Atoi(f)
+		if perr != nil {
+			t.Fatal(perr)
 		}
 		// 止めたプロセスは、init が回収するまでゾンビとして残ることがある。
 		for i := 0; !processGone(pid); i++ {
@@ -262,11 +260,15 @@ func TestSyncStuckFilter(t *testing.T) {
 		}
 	}
 
-	// 案内どおりにファイルを消すと、更新が進む。
-	e.opts.Env = testEnv
-	remove(t, src.dir, "x.bin")
-	remove(t, src.dir, "y.bin")
-	wantOutcomes(t, e.sync(t, Spec{Name: "hello", Repo: r.dir, Version: "v2"}), Outcome{Name: "hello", Action: ActionUpdated, Commit: c2})
+	// 上限は 1 つのファイルごとなので、遅くても終わるフィルターなら、合計が上限を超えても更新する。
+	e.setGitConfig(t, "[filter \"slow\"]\n\tsmudge = \"sleep 1.1; sed s/pointer/content/\"\n")
+	s = newSyncer(e.opts)
+	s.filterTimeout = 2 * time.Second
+	out, err = s.sync(context.Background(), []Spec{{Name: "hello", Repo: r.dir, Version: "v2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOutcomes(t, out, Outcome{Name: "hello", Action: ActionUpdated, Commit: c2})
 }
 
 // processGone は、プロセス pid が無いか、終わって回収を待っていることを返す。
@@ -282,64 +284,227 @@ func processGone(pid int) bool {
 	return strings.HasPrefix(state, "Z")
 }
 
-// 誤りの文のとおりに変更を捨てると、次の Sync で更新される（PR #1060 のレビュー）。
+// guideStep は、誤りに出る組と、そのとおりにする操作である。
+type guideStep struct {
+	// items は、誤りの 1 行目に並ぶ「ファイル: 直し方」の組の全部である。
+	items []string
+	// follow は、直し方のとおりにする操作である。
+	follow func(t *testing.T, src source)
+}
+
+// 誤りの文のとおりに操作して :ext sync をやり直すと、更新が進むか、次の直し方が出て、最後には更新される（PR #1060 のレビュー）。
 func TestSyncUnsavedGuide(t *testing.T) {
 	t.Parallel()
-	r := newUnsavedRepo(t)
+	const slowSmudge, slowClean = "sed s/pointer/content/", "sed s/content/pointer/"
+	lib := newRepo(t)
+	lib.commit(map[string]string{"lib.txt": "lib\n"})
+	r := newRepo(t)
+	for _, name := range []string{"kept", "gone"} {
+		r.git("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib.dir, name)
+	}
+	r.tagExt("v1", map[string]string{
+		".gitattributes": "*.bin filter=slow\n*.bat text eol=crlf\nid.txt ident\nstrip.txt filter=strip\n",
+		".gitignore":     "*.log\n",
+		"id.txt":         "$Id$\n", "long.txt": longV1, "run.bat": "a\n", "strip.txt": "a\n", "sub/same.txt": "same\n",
+		"x.bin": "pointer\n", "y.bin": "pointer\n",
+	})
+	r.git("rm", "--quiet", "-f", "gone")
+	c2 := r.tagExt("v2", map[string]string{"long.txt": longV2})
+
+	commit := func(t *testing.T, src source) {
+		t.Helper()
+		src.git("checkout", "--quiet", "-B", "dev")
+		src.git("add", "-A")
+		src.git("commit", "--quiet", "--allow-empty", "-m", "mine")
+	}
+	reset := func(t *testing.T, src source) { t.Helper(); src.git("reset", "--quiet") }
+	removeAll := func(names ...string) func(*testing.T, source) {
+		return func(t *testing.T, src source) {
+			t.Helper()
+			for _, name := range names {
+				remove(t, src.dir, name)
+			}
+		}
+	}
+	filter := func(smudge, required string) func(*testing.T, source) {
+		return func(t *testing.T, src source) {
+			t.Helper()
+			src.git("config", "filter.slow.smudge", smudge)
+			src.git("config", "filter.slow.required", required)
+		}
+	}
+	noFilter := func(t *testing.T, src source) { t.Helper(); src.git("config", "--remove-section", "filter.slow") }
+	noRecurse := func(t *testing.T, src source) { t.Helper(); src.git("config", "submodule.recurse", "false") }
+	mode := func(name string, m os.FileMode) func(*testing.T, source) {
+		return func(t *testing.T, src source) {
+			t.Helper()
+			path := filepath.Join(src.dir, name)
+			if err := os.Chmod(path, m); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(path, 0o755) }) //nolint:gosec // G302: t.TempDir の後始末のために戻す
+		}
+	}
+	all := func(fs ...func(*testing.T, source)) func(*testing.T, source) {
+		return func(t *testing.T, src source) {
+			t.Helper()
+			for _, f := range fs {
+				f(t, src)
+			}
+		}
+	}
+	write := func(files map[string]string) func(*testing.T, source) {
+		return func(t *testing.T, src source) {
+			t.Helper()
+			for name, body := range files {
+				put(t, src.dir, name, body)
+			}
+		}
+	}
+	submodule := func(name, recurse string) func(*testing.T, source) {
+		return func(t *testing.T, src source) {
+			t.Helper()
+			src.git("-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init", name)
+			src.git("config", "submodule.recurse", recurse)
+			put(t, src.dir, name+"/lib.txt", "mine")
+		}
+	}
+	nested := func(t *testing.T, src source) {
+		t.Helper()
+		put(t, src.dir, "nested/a", "mine")
+		(&repo{t: t, dir: filepath.Join(src.dir, "nested")}).git("init", "--quiet")
+	}
+	const stuck = `git のフィルター slow が 2 秒以内に終わらないので、変更の有無を確かめられない。ファイルは消さずに、git の設定 filter.slow を直すか外す`
+	const failed = `git のフィルター slow が失敗したので、変更の有無を確かめられない。ファイルは消さずに、git の設定 filter.slow を直すか外す`
+	hidden := map[string]string{"id.txt": "$Id: memo $\n", "run.bat": "a\r\nmine\n", "strip.txt": "a\nSECRET\n"}
+
 	for _, tt := range []struct {
 		name    string
 		prepare func(t *testing.T, src source)
-		// want と notWant は、誤りの 1 行目に含む文と、含まない文である。
-		want, notWant string
-		// remove は、文のとおりに消すファイルである。
-		remove string
+		steps   []guideStep
+		// root は、root で動くと準備できないことを表す。
+		root bool
+		// branch は、更新の後に、コミットした変更がブランチに残ることを表す。
+		branch bool
 	}{
-		{name: "追跡していないファイル", want: "消してから", notWant: "git reset", remove: "note.txt", prepare: func(t *testing.T, src source) {
-			t.Helper()
-			put(t, src.dir, "note.txt", "mine")
+		{name: "変更を消す", prepare: write(map[string]string{"debug.log": "mine", "main.go": "mine", "note.txt": "mine"}), steps: []guideStep{
+			{[]string{`"debug.log"、"main.go"、"note.txt": ` + guideChanged}, removeAll("debug.log", "main.go", "note.txt")},
 		}},
-		{name: "git add した変更", want: "git reset", remove: "main.go", prepare: func(t *testing.T, src source) {
-			t.Helper()
-			put(t, src.dir, "main.go", "mine")
-			src.git("add", "main.go")
+		{name: "変更をコミットする", branch: true, prepare: write(map[string]string{"main.go": "mine", "note.txt": "mine"}), steps: []guideStep{
+			{[]string{`"main.go"、"note.txt": ` + guideChanged}, commit},
 		}},
-		{name: "git add した新しいファイル", want: "git reset", remove: "note.txt", prepare: func(t *testing.T, src source) {
-			t.Helper()
-			put(t, src.dir, "note.txt", "mine")
-			src.git("add", "note.txt")
+		{name: "変換と gitignore で落ちる変更をコミットする", prepare: write(map[string]string{
+			"debug.log": "mine", "id.txt": hidden["id.txt"], "run.bat": hidden["run.bat"], "strip.txt": hidden["strip.txt"],
+		}), steps: []guideStep{
+			{[]string{`"debug.log"、"id.txt"、"run.bat" ほか 1 件: ` + guideChanged}, commit},
+			{[]string{`"debug.log"、"id.txt"、"run.bat" ほか 1 件: ` + guideChanged}, removeAll("debug.log", "id.txt", "run.bat", "strip.txt")},
 		}},
-		{name: "git add した後に戻した", want: "git reset", prepare: func(t *testing.T, src source) {
-			t.Helper()
-			put(t, src.dir, "long.txt", "mine")
-			src.git("add", "long.txt")
-			put(t, src.dir, "long.txt", longV1)
+		{name: "git add した内容を取り消す", prepare: all(write(map[string]string{"main.go": "mine", "long.txt": "mine", "note.txt": "mine"}),
+			func(t *testing.T, src source) { t.Helper(); src.git("add", "-A") }, write(map[string]string{"long.txt": longV1})), steps: []guideStep{
+			{[]string{`"long.txt"、"main.go"、"note.txt": ` + guideStaged}, all(reset, removeAll("main.go", "note.txt"))},
 		}},
-		{name: "入れ子の git リポジトリ", want: "別の場所へ移すか消して", notWant: "ブランチを作って", remove: "nested", prepare: func(t *testing.T, src source) {
-			t.Helper()
-			put(t, src.dir, "nested/a", "mine")
-			(&repo{t: t, dir: filepath.Join(src.dir, "nested")}).git("init", "--quiet")
+		{name: "git add した内容をコミットする", branch: true, prepare: all(write(map[string]string{"main.go": "mine"}),
+			func(t *testing.T, src source) { t.Helper(); src.git("add", "-A") }), steps: []guideStep{
+			{[]string{`"main.go": ` + guideStaged}, commit},
+		}},
+		{name: "入れ子の git リポジトリ", prepare: nested, steps: []guideStep{
+			{[]string{`"nested/": ` + guideNested}, removeAll("nested")},
+		}},
+		{name: "残る submodule", prepare: submodule("kept", "true"), steps: []guideStep{
+			{[]string{`"kept/": ` + guideRecurse}, noRecurse},
+		}},
+		{name: "無くなる submodule", prepare: submodule("gone", "false"), steps: []guideStep{
+			{[]string{`"gone/": ` + guideNested}, removeAll("gone")},
+		}},
+		{name: "recurse が有効で、無くなる submodule", prepare: submodule("gone", "true"), steps: []guideStep{
+			{[]string{`"gone/": ` + guideNestedRecurse}, all(noRecurse, removeAll("gone"))},
+		}},
+		{name: "終わらないフィルターを直す", prepare: filter("sleep 1000", "false"), steps: []guideStep{
+			{[]string{`"x.bin"、"y.bin": ` + stuck}, filter(slowSmudge, "false")},
+		}},
+		{name: "終わらないフィルターを外す", prepare: filter("sleep 1000", "false"), steps: []guideStep{
+			{[]string{`"x.bin"、"y.bin": ` + stuck}, noFilter},
+			{[]string{`"x.bin"、"y.bin": ` + guideChanged}, removeAll("x.bin", "y.bin")},
+		}},
+		{name: "失敗するフィルターを直す", prepare: filter("false", "true"), steps: []guideStep{
+			{[]string{`"x.bin"、"y.bin": ` + failed}, filter(slowSmudge, "true")},
+		}},
+		{name: "失敗するフィルターを外す", prepare: filter("false", "true"), steps: []guideStep{
+			{[]string{`"x.bin"、"y.bin": ` + failed}, noFilter},
+			{[]string{`"x.bin"、"y.bin": ` + guideChanged}, removeAll("x.bin", "y.bin")},
+		}},
+		{name: "読めないファイル", root: true, prepare: all(mode("long.txt", 0), mode("sub", 0)), steps: []guideStep{
+			{[]string{`"long.txt"、"sub": ` + guideUnreadable}, all(mode("long.txt", 0o644), mode("sub", 0o755))},
+		}},
+		{name: "読めないオブジェクト", prepare: all(write(map[string]string{"sub/same.txt": "mine"}),
+			func(t *testing.T, src source) { t.Helper(); src.removeObject("HEAD:sub/same.txt") }), steps: []guideStep{
+			{[]string{`"sub/same.txt": ` + guideBroken}, removeAll(".")},
+		}},
+		{name: "混ざった場合", root: true, prepare: all(
+			write(map[string]string{"main.go": "mine", "note.txt": "mine", "z.txt": "mine"}),
+			func(t *testing.T, src source) { t.Helper(); src.git("add", "note.txt") },
+			nested, submodule("kept", "true"), filter("sleep 1000", "false"), mode("sub", 0),
+		), steps: []guideStep{
+			{[]string{
+				`"kept/": ` + guideRecurse, `"main.go"、"z.txt": ` + guideChanged, `"nested/": ` + guideNested,
+				`"sub": ` + guideUnreadable, `"x.bin"、"y.bin": ` + stuck, `"note.txt": ` + guideStaged,
+			}, all(noRecurse, reset, removeAll("main.go", "z.txt", "nested", "note.txt"), mode("sub", 0o755), filter(slowSmudge, "false"))},
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+			if tt.root && os.Geteuid() == 0 {
+				t.Skip("root では読めないファイルを作れない")
+			}
 			e := newEnv(t)
-			e.sync(t, r.spec("hello", "v1"))
+			e.setGitConfig(t, "[filter \"slow\"]\n\tsmudge = "+slowSmudge+"\n")
+			e.sync(t, Spec{Name: "hello", Repo: r.dir, Version: "v1"})
+			e.opts.Env = testEnv
 			src := e.source(t, "hello")
+			src.git("config", "filter.slow.clean", slowClean)
+			src.git("config", "filter.slow.smudge", slowSmudge)
+			src.git("config", "filter.strip.clean", "sed /SECRET/d")
 			tt.prepare(t, src)
-			out := e.sync(t, r.spec("hello", "v2"))
-			wantOutcomes(t, out, Outcome{Name: "hello", Action: ActionFailed})
-			first, _, _ := strings.Cut(fmt.Sprint(out[0].Err), "\n")
-			if !strings.Contains(first, tt.want) || (tt.notWant != "" && strings.Contains(first, tt.notWant)) {
-				t.Errorf("誤りの 1 行目 = %q, want %q を含み、%q を含まない", first, tt.want, tt.notWant)
+
+			run := func() Outcome {
+				t.Helper()
+				s := newSyncer(e.opts)
+				s.filterTimeout = 2 * time.Second
+				out, err := s.sync(context.Background(), []Spec{{Name: "hello", Repo: r.dir, Version: "v2"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return out[0]
 			}
-			if tt.want == "git reset" {
-				src.git("reset", "--quiet")
+			for i, step := range tt.steps {
+				o := run()
+				if o.Action != ActionFailed {
+					t.Fatalf("%d 回目 = %v, want 失敗", i+1, o.Action)
+				}
+				first, _, _ := strings.Cut(o.Err.Error(), "\n")
+				_, got, _ := strings.Cut(first, ":ext sync をやり直す。")
+				want := step.items[0] + "。"
+				if len(step.items) > 1 {
+					want = ""
+					for j, item := range step.items {
+						want += fmt.Sprintf("(%d) %s。", j+1, item)
+					}
+				}
+				if got != want || !strings.Contains(first, src.dir) {
+					t.Fatalf("%d 回目の誤り:\n%v\nwant %s", i+1, o.Err, want)
+				}
+				t.Logf("%d 回目（ソースのパスを除いて %d 文字）: %v", i+1, len([]rune(strings.ReplaceAll(first, src.dir, ""))), o.Err)
+				step.follow(t, src)
 			}
-			if tt.remove != "" {
-				remove(t, src.dir, tt.remove)
+			if o := run(); o.Action != ActionUpdated || o.Commit != c2 {
+				t.Fatalf("文のとおりにした後 = %v %v, want 更新", o.Action, o.Err)
 			}
-			wantOutcomes(t, e.sync(t, r.spec("hello", "v2")), Outcome{Name: "hello", Action: ActionUpdated, Commit: r.c2})
 			e.wantRuns(t, "hello", "v2")
+			if tt.branch {
+				if got := src.git("show", "dev:main.go"); got != "mine" {
+					t.Errorf("dev の main.go = %q, want mine", got)
+				}
+			}
 		})
 	}
 }
@@ -364,10 +529,10 @@ func TestSyncSubmodule(t *testing.T) {
 	}{
 		{name: "両方にある", version: "v2"},
 		{name: "recurse を false にした", version: "v2", local: "false", global: "true"},
-		{name: "ソースの設定の recurse", version: "v2", local: "true", want: "submodule.recurse が有効"},
-		{name: "利用者の全体の設定の recurse", version: "v2", global: "true", want: "submodule.recurse が有効"},
-		{name: "目的のコミットに無い", version: "v3", want: "入れ子の git リポジトリを別の場所へ移すか消して"},
-		{name: "目的のコミットに無く、recurse が有効", version: "v3", local: "true", want: "入れ子の git リポジトリを別の場所へ移すか消して"},
+		{name: "ソースの設定の recurse", version: "v2", local: "true", want: guideRecurse},
+		{name: "利用者の全体の設定の recurse", version: "v2", global: "true", want: guideRecurse},
+		{name: "目的のコミットに無い", version: "v3", want: guideNested},
+		{name: "目的のコミットに無く、recurse が有効", version: "v3", global: "true", want: guideNestedRecurse},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -391,18 +556,11 @@ func TestSyncSubmodule(t *testing.T) {
 				return
 			}
 			wantOutcomes(t, out, Outcome{Name: "hello", Action: ActionFailed})
-			text := fmt.Sprint(out[0].Err)
-			for _, want := range []string{`"third_party/lib/"（`, tt.want} {
-				if !strings.Contains(text, want) {
-					t.Errorf("Err = %v, want %q を含む", text, want)
-				}
+			if want := `"third_party/lib/": ` + tt.want; !strings.Contains(fmt.Sprint(out[0].Err), want) {
+				t.Errorf("Err = %v, want %q を含む", out[0].Err, want)
 			}
 			// 文のとおりに操作すると、更新が進む。
-			recurse := tt.local == "true" || tt.global == "true"
-			if got := strings.Contains(text, "git config submodule.recurse false を実行する"); got != recurse {
-				t.Errorf("Err = %v, submodule.recurse の案内 = %v, want %v", text, got, recurse)
-			}
-			if recurse {
+			if tt.local == "true" || tt.global == "true" {
 				src.git("config", "submodule.recurse", "false")
 			}
 			if tt.version == "v3" {
@@ -450,7 +608,7 @@ func TestSyncSymlinkedSource(t *testing.T) {
 	put(t, clone, "note.txt", "mine")
 	out := e.sync(t, r.spec("hello", "v2"))
 	wantOutcomes(t, out, Outcome{Name: "hello", Action: ActionFailed})
-	if !strings.Contains(fmt.Sprint(out[0].Err), `: "note.txt"。`) {
+	if !strings.Contains(fmt.Sprint(out[0].Err), `をやり直す。"note.txt": `) {
 		t.Errorf("Err = %v, want note.txt だけ", out[0].Err)
 	}
 	wantFile(t, clone, "note.txt", "mine")
@@ -473,7 +631,7 @@ func TestSyncHugeFile(t *testing.T) {
 	t.Cleanup(func() { _ = os.Remove(path) })
 	out := e.sync(t, r.spec("hello", "v2"))
 	wantOutcomes(t, out, Outcome{Name: "hello", Action: ActionFailed})
-	if !strings.Contains(fmt.Sprint(out[0].Err), `"long.txt"。`) {
+	if !strings.Contains(fmt.Sprint(out[0].Err), `"long.txt": `+guideChanged) {
 		t.Errorf("Err = %v, want long.txt", out[0].Err)
 	}
 	if info, err := os.Stat(path); err != nil || info.Size() != size {

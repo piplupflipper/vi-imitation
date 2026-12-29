@@ -374,7 +374,7 @@ type syncer struct {
 	// checkoutOpts は、Checkout のときの設定である。Sync では nil である。
 	// nil でなければ、取得元からの受信の進み具合を読む（receive）。
 	checkoutOpts *CheckoutOptions
-	// filterTimeout は、checkUnsaved が 1 回の確かめで git のフィルターを待つ上限である。テストが短くするために差し替える。
+	// filterTimeout は、checkUnsaved が 1 つのファイルで git のフィルターを待つ上限である。テストが短くするために差し替える。
 	filterTimeout time.Duration
 }
 
