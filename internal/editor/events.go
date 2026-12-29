@@ -114,7 +114,7 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 		e.setBand(ev.Extension, ev.Params)
 	case *exthost.PopupOpenRequest:
 		// 窓を待っている client があれば、そこに出し、残したキーを渡す（windowwait.go）。
-		w := e.windowFor(ev.Extension, &ev.Params.Component)
+		w := e.askedWindow(ev.Extension, ev.Params.WindowToken, &ev.Params.Component)
 		c := e.windowClient(ev.Extension, w)
 		e.withView(c, func() { e.popupOpenRequest(ev, w) })
 		e.settleWindow(c.windowWait)
@@ -128,7 +128,10 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 		e.diffStartRequest(ev)
 	case *exthost.PaneOpenRequest:
 		e.extOpened(ev.Extension) // 選んだ後に取っておいたキーは、開いたペインか元の画面へ（inputask.go の startAskGap）
-		e.withView(e.extView(ev.Extension), func() { e.paneOpenRequest(ev) })
+		w := e.askedWindow(ev.Extension, ev.Params.WindowToken, &ev.Params.Component)
+		c := e.windowClient(ev.Extension, w)
+		e.withView(c, func() { e.paneOpenRequest(ev, w) })
+		e.settleWindow(c.windowWait)
 	case *exthost.EditorListRequest:
 		e.withView(e.extView(ev.Extension), func() { _ = ev.Reply(e.editorList(ev.Params.List)) })
 	case *exthost.EditorExecuteRequest:

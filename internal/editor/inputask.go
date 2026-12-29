@@ -159,6 +159,8 @@ type withdrawnQuestion struct {
 	// input は、取り下げた問いが 1 行の入力の問いか（窓を待っていたか）である。真なら <Esc> か <CR> までのキーを、
 	// 偽（選択肢の問い）なら答えになるキー（番号と <Esc>）を 1 つだけ捨てる。
 	input bool
+	// window は、窓を待っていたときの、窓を頼んだ拡張機能である。問いなら空である。その窓が後から開いたら、捨てるのをやめる（windowOpened）。
+	window string
 	// until は、キーを捨てる期限である。取り下げの時点から withdrawnDiscardWindow の後で、それより後に処理するキーは捨てない。
 	until time.Time
 	// notice は、取り下げの知らせである。キーを捨てるたびにメッセージの行に出し直す（拡張機能の異常終了の知らせなど、

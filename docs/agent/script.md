@@ -484,6 +484,7 @@ b が nil になる場合と、結果の Transaction の BaseVersion の扱い�
 - `func (s *Server) SetVirtualTexts(p ext.VirtualTextSetParams) error`: 本体へ virtualText/set を送り、バッファの位置に本文に無い文字列（仮想テキスト）を出させる
   。一覧はバッファ全体の分で、同じ拡張機能とバッファの前の一覧を置き換える。
   空の一覧で、その組の仮想テキストを消す。応答は待たない。どこから呼んでもよい。
+- `func (s *Server) Settle(ctx context.Context) error`: これまでに本体へ送ったメッセージを本体が処理し、それまでに本体が送った知らせを、OnView などのフックが処理し終えるまで待つ。
 - `func (s *Server) ShowMessage(level ext.MessageLevel, text string) error`: 本体へ message/show を送り、利用者へメッセージを表示させる。応答は待たない。どこから呼んでもよい。
 - `func (s *Server) ShowPopup(p ext.PopupShowParams) error`: 本体へ popup/show を送る。応答は待たない。どこから呼んでもよい。
 - `func (s *Server) SignatureHelp(h SignatureHelpHandler)`: signatureHelp/request のハンドラーを登録する。登録の規則は Completion と同じである。

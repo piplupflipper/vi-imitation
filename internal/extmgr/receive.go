@@ -30,6 +30,15 @@ const receiveLogInterval = time.Second
 //   - COLUMNS: 幅が行より短いと、git は進み具合の見出しと値を 2 行に分けて出す（2026-12-12 に git 2.53.0 で確かめた）
 var receiveEnv = []string{"LC_ALL=C", "COLUMNS=1000"}
 
+// fetchCommand は、receive に渡す git fetch である。git fetch が終わった後に裏で動く自動の整理（git maintenance、git gc）を止める。
+//
+// 整理は、別のセッションのプロセスになり、git fetch が終わった後も、取り消しても、本体が終わっても、ソースの .git を書き換え続ける。
+// 続く取り出しと参照のロックを取り合い、次の Sync がソースを消す途中（removeSource）と、次の Checkout が残った跡を消す処理（removeLeftovers）とも重なる（#1120）。
+// Sync と Checkout が使うほかの git のサブコマンドは、整理を起動しない（git 2.43.0 と 2.56.1 で確かめた。TestStartsNoMaintenance）。
+//
+// ソースは、利用者がその中で git を使うまで整理されない。取得 1 回で増えるのは、1 つのパックか、fetch.unpackLimit（既定は 100）個未満のオブジェクトである。
+var fetchCommand = []string{"-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch"}
+
 // receive は、dir で、取得元から受信する git のサブコマンド（clone か fetch）を実行する。
 // command はサブコマンドまでの引数、args はその後の引数である。
 //

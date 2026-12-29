@@ -103,6 +103,24 @@ func TestManifestValidate(t *testing.T) {
 			},
 			warn: []string{`contributes.commands[0].modes "insert" は、キーを割り当てられるモード（normal、visual）でないので無視する`},
 		},
+		{
+			name: "commands の opens",
+			modify: func(m *Manifest) {
+				m.Contributes.Commands = []Contribution{{ID: "c", Opens: OpensWindow}, {ID: "d", Opens: "input"}}
+			},
+			warn: []string{`contributes.commands[1].opens "input" は未知の値なので無視する`},
+		},
+		{
+			name: "commands のほかに書いた opens",
+			modify: func(m *Manifest) {
+				m.Contributes.PopupKeys = []Contribution{{ID: "del", Keys: "d"}, {ID: "pick", Keys: "p", Opens: OpensWindow}}
+				m.Contributes.Motions = []Contribution{{ID: "m", Opens: OpensWindow}}
+			},
+			warn: []string{
+				`contributes.motions[0].opens は、contributes.commands の項目にだけ書けるので無視する`,
+				`contributes.popupKeys[1].opens は、contributes.commands の項目にだけ書けるので無視する`,
+			},
+		},
 		{name: "id が空", modify: func(m *Manifest) { m.ID = "" }, want: []string{"id が空"}},
 		{name: "id が空白を含む", modify: func(m *Manifest) { m.ID = "sur round" }, want: []string{`id "sur round" が空白を含む`}},
 		{name: "command が空", modify: func(m *Manifest) { m.Command = "" }, want: []string{"command が空"}},

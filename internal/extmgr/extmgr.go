@@ -371,8 +371,10 @@ func Sync(ctx context.Context, specs []Spec, opts Options) ([]Outcome, error) {
 // syncer は、1 回の Sync の状態である。
 type syncer struct {
 	opts Options
-	// rename は、入れ替えに使うディレクトリの名前の変更である。テストが途中の失敗を起こすために差し替える。
+	// rename は、入れ替えと、ソースを消す前に移すのに使う、ディレクトリの名前の変更である。テストが途中の失敗を起こすために差し替える。
 	rename func(oldpath, newpath string) error
+	// removeAll は、ソースを消すのに使う os.RemoveAll である（removeSource）。テストが途中の失敗を起こすために差し替える。
+	removeAll func(path string) error
 	// index と total は、Event.Index と Event.Total である。
 	index, total int
 	// checkoutOpts は、Checkout のときの設定である。Sync では nil である。
@@ -392,7 +394,7 @@ func newSyncer(opts Options) *syncer {
 	if opts.Go == "" {
 		opts.Go = "go"
 	}
-	return &syncer{opts: opts, rename: os.Rename, filterTimeout: defaultFilterTimeout}
+	return &syncer{opts: opts, rename: os.Rename, removeAll: os.RemoveAll, filterTimeout: defaultFilterTimeout}
 }
 
 // target は、1 つの拡張機能について、Sync の前に決めたことである。
@@ -423,10 +425,9 @@ func (s *syncer) sync(ctx context.Context, specs []Spec) ([]Outcome, error) {
 		return nil, err
 	}
 	defer unlock()
-	// 前の Sync が途中で終わった（本体が強制終了した）ときの、ビルドと clone の途中のディレクトリを片付ける。
-	if err = os.RemoveAll(filepath.Join(s.opts.WorkDir, "tmp")); err != nil {
-		return nil, err
-	}
+	// 前の Sync が途中で終わった（本体が強制終了した）ときの、ビルドと clone の途中のディレクトリと、消しきれなかったソースを片付ける。
+	// tmp の下の名前は、使うたびに新しく作る。消せないものがあっても重ならないので、続ける。
+	_ = os.RemoveAll(filepath.Join(s.opts.WorkDir, "tmp"))
 	if err = s.removeStaleClones(); err != nil {
 		return nil, err
 	}
@@ -794,7 +795,7 @@ func (s *syncer) update(ctx context.Context, src string, t *target) (broken bool
 	} else if t.pinned && s.hasCommit(ctx, src, t.commit) {
 		return false, nil
 	}
-	return false, s.receive(ctx, src, []string{"fetch"}, "--tags", "--force", "--prune", "origin")
+	return false, s.receive(ctx, src, fetchCommand, "--tags", "--force", "--prune", "origin")
 }
 
 // hasCommit は、src にコミット commit があるかを返す。commit はロックファイルで検査した完全なハッシュである。
@@ -810,7 +811,7 @@ func (s *syncer) hasCommit(ctx context.Context, src, commit string) bool {
 func (s *syncer) resolve(ctx context.Context, src string, t *target) (string, error) {
 	if t.pinned {
 		if !s.hasCommit(ctx, src, t.commit) {
-			_ = s.receive(ctx, src, []string{"fetch"}, "origin", t.commit)
+			_ = s.receive(ctx, src, fetchCommand, "origin", t.commit)
 			if !s.hasCommit(ctx, src, t.commit) {
 				return "", fmt.Errorf("ロックファイルに記録したコミット %s が取得元に無い", t.commit)
 			}
@@ -982,7 +983,12 @@ func (s *syncer) remove(ctx context.Context, lock *Lock, name string) Outcome {
 	}
 	o.Warning = s.discardSource(ctx, name, lock.Extensions[name].Repo)
 	if ctx.Err() != nil {
-		o.Action, o.Err, o.Warning = ActionFailed, ctx.Err(), nil
+		o.Action, o.Err = ActionFailed, ctx.Err()
+		if o.Warning != nil && !errors.Is(o.Warning, ctx.Err()) {
+			// 次の Sync は、移した後に残ったものを知らせないので、場所と手順をここで伝える。
+			o.Err = fmt.Errorf("%w（%w）", ctx.Err(), o.Warning)
+		}
+		o.Warning = nil
 		return o
 	}
 	delete(lock.Extensions, name)
