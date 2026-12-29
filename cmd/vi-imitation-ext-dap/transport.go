@@ -45,18 +45,20 @@ type adapterProcess struct {
 }
 
 // adapterLink は、起動するアダプターの標準入出力の用意と、アダプターへの接続の作り方を、つなぎ方ごとに決める。
-// つなぎ方の種類ごとの型（stdioLink、clientSocketLink、dialLink、directLink）が実装する。
+// つなぎ方の種類ごとの型（stdioLink、clientSocketLink、serverPortLink、directLink）が実装する。型は session を参照しない。
 // session が 1 つ持つ。型の値を作るのは、newSession（空の stdioLink）、spawn（connectFrom、server、clientSocket、serverPort）、
 // spawnChild（親のアダプターに繋ぐ serverPort の子のセッション）である。stdio では、newSession が作った stdioLink をそのまま使う。
 //
 // session.link と、型のフィールドは、session.run を呼ぶ前に newSession、spawn、spawnChild、pipeStdio が決める。その後に変わるのは、
-// serverPort でポートを選び直したときの dialLink の dial だけで、run の goroutine が接続を作る前に替える。このため、排他制御をしない。
+// serverPort でポートを選び直したときの serverPortLink の dial と exited だけで、run の goroutine が接続を作る前に替える
+// （session.openLink が呼ぶ session.respawn）。このため、排他制御をしない。
 // アダプターの終わりを待つ goroutine（startProcess）が session.link を読むので、選び直すときも session.link は代入し直さない。
 //
 // アダプターのプロセス（session.proc）と、プロセスも替える起動し直しの関数（session.respawn）は、つなぎ方の値だけで閉じないので含めない。
 type adapterLink interface {
 	// open は、アダプターへの接続を作る。clientSocket ではアダプターからの接続を、serverPort ではアダプターが待ち受けるまでを、
 	// timeout まで待つ。server と connectFrom では、待ち受けを待たずに 1 回だけ試す。
+	// serverPort でアダプターが待ち受ける前に終わると、adapterExitedError を返す。起動し直すかは、呼び出した session.openLink が決める。
 	open(timeout time.Duration) (adapterStream, error)
 	// closeSocket は、clientSocket で待ち受けるソケットを閉じ、置いたディレクトリを消す。ほかのつなぎ方では何もしない。
 	// 複数の goroutine から、何回呼んでもよい。
@@ -165,31 +167,58 @@ func (l *clientSocketLink) pipeStdio(cmd *exec.Cmd, ends *pipeEnds) (adapterOutp
 	return adapterOutput{r: r, debuggee: true}, nil
 }
 
-// dialLink は、拡張機能が起動したアダプターが待ち受ける TCP のポートへ接続するつなぎ方（serverPort と、その子のセッション）である。
-type dialLink struct {
+// serverPortLink は、拡張機能が起動したアダプターが待ち受ける TCP のポートへ接続するつなぎ方（serverPort と、その子のセッション）である。
+type serverPortLink struct {
+	// ctx は、接続の取り消しを受け取る。session では、session.eventCtx を入れる。
+	ctx context.Context
 	// dial は、つなぐ先である。spawn がポートを決めるまで nil。
 	dial *endpoint
-	// dialAdapter は、l.dial へ TCP で繋ぐ関数である。session では、メソッド値 session.dialAdapter を入れる（newDialLink）。
-	// 試し直しと起動し直しが、アダプターのプロセスの状態と session.respawn を使うので、dialLink は、この関数を通して session を参照する。
-	dialAdapter func(l *dialLink, timeout time.Duration) (net.Conn, error)
+	// exited は、dial で待ち受けるアダプターのプロセスが終わると閉じる（adapterProc の done）。spawn がアダプターを起動するまで nil。
+	// 排他制御をしないので、session.run の goroutine（open）だけが読む。stop などのほかの goroutine からも呼ぶ処理（disconnect と
+	// hurryEnd など）は、アダプターの終わりを session.procDone で待つ。
+	exited <-chan struct{}
+	// dialTCP は、addr への TCP の接続を 1 回試す。newServerPortLink が net.Dialer の関数を入れる。テストは、試す時点を決めるために替える。
+	dialTCP func(ctx context.Context, addr string) (net.Conn, error)
 }
 
-// newDialLink は、dial へ s.dialAdapter で繋ぐ dialLink を作る。
-func (s *session) newDialLink(dial *endpoint) *dialLink {
-	return &dialLink{dial: dial, dialAdapter: s.dialAdapter}
+// newServerPortLink は、dial で待ち受けるアダプターへ繋ぐ serverPortLink を作る。引数は、同じ名前のフィールドに入れる。
+func newServerPortLink(ctx context.Context, dial *endpoint, exited <-chan struct{}) *serverPortLink {
+	var dialer net.Dialer
+	return &serverPortLink{ctx: ctx, dial: dial, exited: exited, dialTCP: func(ctx context.Context, addr string) (net.Conn, error) {
+		return dialer.DialContext(ctx, "tcp", addr)
+	}}
 }
 
-func (l *dialLink) open(timeout time.Duration) (adapterStream, error) {
-	nc, err := l.dialAdapter(l, timeout)
-	if err != nil {
-		return adapterStream{}, err
+// open は、アダプターが待ち受けるまで、dialRetryInterval の間を置いて接続を試し直す。timeout が過ぎるか、ctx が取り消されると、誤りを返す。
+// アダプターが待ち受ける前に終わったら、adapterExitedError を返す。
+func (l *serverPortLink) open(timeout time.Duration) (adapterStream, error) {
+	ctx, cancel := context.WithTimeout(l.ctx, timeout)
+	defer cancel()
+	for {
+		nc, err := l.dialTCP(ctx, l.dial.String())
+		if err == nil {
+			return adapterStream{nc, nc, nc}, nil
+		}
+		select {
+		case <-l.exited:
+			return adapterStream{}, adapterExitedError{*l.dial}
+		case <-ctx.Done():
+			return adapterStream{}, fmt.Errorf("connect to adapter %s: %w", l.dial, err)
+		case <-time.After(dialRetryInterval):
+		}
 	}
-	return adapterStream{nc, nc, nc}, nil
 }
 
-func (l *dialLink) closeSocket() {}
+// adapterExitedError は、拡張機能が起動したアダプターが、dial で待ち受ける前に終わったことを表す（serverPortLink の open）。
+type adapterExitedError struct{ dial endpoint }
 
-func (l *dialLink) pipeStdio(cmd *exec.Cmd, ends *pipeEnds) (adapterOutput, error) {
+func (e adapterExitedError) Error() string {
+	return fmt.Sprintf("adapter exited before listening on %s", e.dial)
+}
+
+func (l *serverPortLink) closeSocket() {}
+
+func (l *serverPortLink) pipeStdio(cmd *exec.Cmd, ends *pipeEnds) (adapterOutput, error) {
 	// アダプターの標準出力と標準エラー出力は、アダプターのログである。
 	r, w, err := ends.pipe()
 	if err != nil {
@@ -339,7 +368,7 @@ func spawn(d *debugger, spec *runSpec) (*session, error) {
 		if h, ok := a.launch["host"].(string); ok && h != "" && !strings.Contains(h, "${") {
 			host = h
 		}
-		link := s.newDialLink(nil)
+		link := newServerPortLink(s.eventCtx, nil, nil)
 		s.link = link
 		start := func() error {
 			port, err := freePort()
@@ -355,7 +384,11 @@ func spawn(d *debugger, spec *runSpec) (*session, error) {
 				return err
 			}
 			link.dial = &endpoint{host: host, port: port}
-			return s.startProcess(p)
+			if err := s.startProcess(p); err != nil {
+				return err
+			}
+			link.exited = s.procDone()
+			return nil
 		}
 		if err := start(); err != nil {
 			return nil, err
@@ -427,9 +460,9 @@ func spawnChild(d *debugger, parent *session, request string, config map[string]
 		p := parent.getProc()
 		p.acquire()
 		s.proc = p
-		if l, ok := parent.link.(*dialLink); ok {
+		if l, ok := parent.link.(*serverPortLink); ok {
 			ep := *l.dial
-			s.link = s.newDialLink(&ep)
+			s.link = newServerPortLink(s.eventCtx, &ep, p.done)
 		}
 		return s, nil
 	}
@@ -533,33 +566,4 @@ func (s *session) startProcess(p adapterProcess) error {
 		adapterDone()
 	}()
 	return nil
-}
-
-// dialAdapter は、l.dial へ TCP で繋ぐ。拡張機能が起動したアダプターが待ち受けるまで、timeout まで試し直す。
-func (s *session) dialAdapter(l *dialLink, timeout time.Duration) (net.Conn, error) {
-	ctx, cancel := context.WithTimeout(s.eventCtx, timeout)
-	defer cancel()
-	var dialer net.Dialer
-	for {
-		c, err := dialer.DialContext(ctx, "tcp", l.dial.String())
-		if err == nil {
-			return c, nil
-		}
-		select {
-		case <-s.procDone():
-			if s.respawn != nil {
-				respawn := s.respawn
-				s.respawn = nil
-				s.d.logf("adapter exited before listening on %s; retrying with another port", l.dial)
-				if rerr := respawn(); rerr != nil {
-					return nil, rerr
-				}
-				continue
-			}
-			return nil, fmt.Errorf("adapter exited before listening on %s", l.dial)
-		case <-ctx.Done():
-			return nil, fmt.Errorf("connect to adapter %s: %w", l.dial, err)
-		case <-time.After(dialRetryInterval):
-		}
-	}
 }

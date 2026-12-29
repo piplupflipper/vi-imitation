@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -159,33 +160,108 @@ func TestClientSocketLink(t *testing.T) {
 	})
 }
 
-// TestDialLink は、dialLink が、渡された関数で繋いだ接続と誤りをそのまま返し、closeSocket で接続を閉じないことを確かめる。
-func TestDialLink(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close() //nolint:errcheck // テストの終わりに閉じるだけ
-	ep := &endpoint{host: "127.0.0.1", port: ln.Addr().(*net.TCPAddr).Port}
-	var l adapterLink = &dialLink{dial: ep, dialAdapter: func(l *dialLink, timeout time.Duration) (net.Conn, error) {
-		return net.DialTimeout("tcp", l.dial.String(), timeout)
-	}}
-	st, err := l.open(testTimeout)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.closer.Close() //nolint:errcheck // テストの終わりに閉じるだけ
-	peer, err := ln.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer peer.Close() //nolint:errcheck // テストの終わりに閉じるだけ
-	l.closeSocket()
-	checkStream(t, st, peer)
-
+// TestServerPortLink は、serverPortLink が、アダプターが待ち受けるまで間を置いて接続を試し直すこと、アダプターが待ち受ける前に終わったら
+// adapterExitedError を返すこと、期限と取り消しで戻ること、closeSocket で接続を閉じないことを確かめる。
+func TestServerPortLink(t *testing.T) {
 	refused := errors.New("refused")
-	l = &dialLink{dial: ep, dialAdapter: func(*dialLink, time.Duration) (net.Conn, error) { return nil, refused }}
-	if _, err := l.open(testTimeout); !errors.Is(err, refused) {
-		t.Errorf("open = %v, want the error of the function", err)
+	// link は、待ち受けている ln へ繋ぐ serverPortLink を返す。接続を試すたびに、何回目か（1 から）を渡して before を呼び、
+	// 誤りが返れば、繋がずにその誤りにする。
+	link := func(ctx context.Context, t *testing.T, exited <-chan struct{}, before func(n int) error) (l *serverPortLink, ln net.Listener) {
+		t.Helper()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		l = newServerPortLink(ctx, &endpoint{host: "127.0.0.1", port: ln.Addr().(*net.TCPAddr).Port}, exited)
+		dialTCP, n := l.dialTCP, 0
+		l.dialTCP = func(ctx context.Context, addr string) (net.Conn, error) {
+			if n++; n > 100 {
+				t.Fatal("open keeps retrying")
+			}
+			if err := before(n); err != nil {
+				return nil, err
+			}
+			return dialTCP(ctx, addr)
+		}
+		return l, ln
 	}
+	// checkOpen は、l.open が ln への接続を返し、closeSocket がその接続を閉じないことを確かめる。
+	checkOpen := func(t *testing.T, l *serverPortLink, ln net.Listener) {
+		t.Helper()
+		st, err := l.open(testTimeout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.closer.Close() //nolint:errcheck // テストの終わりに閉じるだけ
+		peer, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer peer.Close() //nolint:errcheck // テストの終わりに閉じるだけ
+		l.closeSocket()
+		checkStream(t, st, peer)
+	}
+	t.Run("connect", func(t *testing.T) {
+		// アダプターの終わりは、接続に失敗した後にだけ見る。
+		exited := make(chan struct{})
+		close(exited)
+		l, ln := link(t.Context(), t, exited, func(int) error { return nil })
+		checkOpen(t, l, ln)
+	})
+	t.Run("retry", func(t *testing.T) {
+		var tried []time.Time
+		l, ln := link(t.Context(), t, nil, func(n int) error {
+			tried = append(tried, time.Now())
+			if n < 3 {
+				return refused
+			}
+			return nil
+		})
+		checkOpen(t, l, ln)
+		if len(tried) != 3 {
+			t.Fatalf("open tried %d times, want 3", len(tried))
+		}
+		for i := 1; i < len(tried); i++ {
+			if d := tried[i].Sub(tried[i-1]); d < dialRetryInterval {
+				t.Errorf("attempt %d came %v after the previous one, want at least %v", i+1, d, dialRetryInterval)
+			}
+		}
+	})
+	t.Run("exited", func(t *testing.T) {
+		exited := make(chan struct{})
+		l, _ := link(t.Context(), t, exited, func(n int) error {
+			if n == 2 {
+				close(exited)
+			}
+			return refused
+		})
+		_, err := l.open(testTimeout)
+		if e, ok := errors.AsType[adapterExitedError](err); !ok || e.dial != *l.dial || err.Error() != "adapter exited before listening on "+l.dial.String() {
+			t.Errorf("open = %v, want adapterExitedError with %s", err, l.dial)
+		}
+	})
+	t.Run("timeout", func(t *testing.T) {
+		l, _ := link(t.Context(), t, nil, func(int) error { return refused })
+		_, err := l.open(10 * time.Millisecond)
+		if !errors.Is(err, refused) || !strings.HasPrefix(err.Error(), "connect to adapter "+l.dial.String()+": ") {
+			t.Errorf("open = %v, want the error of the last attempt with the address", err)
+		}
+	})
+	t.Run("cancel", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		// 2 回目を試す前に取り消す。待ち受けているポートなので、取り消しが届かなければ繋がる。
+		l, _ := link(ctx, t, nil, func(n int) error {
+			if n == 1 {
+				return refused
+			}
+			cancel()
+			return nil
+		})
+		_, err := l.open(testTimeout)
+		if !errors.Is(err, context.Canceled) || !strings.HasPrefix(err.Error(), "connect to adapter "+l.dial.String()+": ") {
+			t.Errorf("open = %v, want the cancellation with the address", err)
+		}
+	})
 }

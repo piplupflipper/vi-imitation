@@ -272,6 +272,63 @@ func TestServerPortRespawnOnce(t *testing.T) {
 	}
 }
 
+// openFuncLink は、接続を作る処理だけを openFunc に替えた adapterLink である。
+type openFuncLink struct {
+	stdioLink
+	openFunc func(timeout time.Duration) (adapterStream, error)
+}
+
+func (l *openFuncLink) open(timeout time.Duration) (adapterStream, error) { return l.openFunc(timeout) }
+
+// TestOpenLink は、session.openLink が、アダプターが待ち受ける前に終わったときだけ、1 回だけ起動し直すこと、起動し直しの前と後を
+// 1 つの期限で数えること、起動し直す関数を持たないセッション（serverPort の子のセッション）では起動し直さないことを確かめる。
+func TestOpenLink(t *testing.T) {
+	const timeout = time.Millisecond
+	exited, other := adapterExitedError{endpoint{host: "127.0.0.1", port: 1}}, errors.New("other")
+	for _, tc := range []struct {
+		name       string
+		err        error
+		canRespawn bool
+		opens      int
+	}{
+		{"exited", exited, true, 2},
+		{"exitedChild", exited, false, 1},
+		{"other", other, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHost(t, "")
+			var log logBuffer
+			h.d.logger.SetOutput(&log)
+			s := newSession(h.d, &runSpec{name: "n"})
+			var opens []time.Duration
+			s.link = &openFuncLink{openFunc: func(d time.Duration) (adapterStream, error) {
+				opens = append(opens, d)
+				return adapterStream{}, tc.err
+			}}
+			respawns := 0
+			if tc.canRespawn {
+				s.respawn = func() error {
+					respawns++
+					time.Sleep(2 * timeout)
+					return nil
+				}
+			}
+			if _, err := s.openLink(timeout); !errors.Is(err, tc.err) {
+				t.Errorf("openLink = %v, want %v", err, tc.err)
+			}
+			if len(opens) != tc.opens || opens[0] != timeout {
+				t.Fatalf("open was called with %v, want %d calls from %v", opens, tc.opens, timeout)
+			}
+			if tc.opens == 2 && opens[1] > 0 {
+				t.Errorf("open after the respawn got %v, want no time left", opens[1])
+			}
+			if want := tc.opens - 1; respawns != want || strings.Count(log.String(), "retrying with another port") != want {
+				t.Errorf("respawned %d times, want %d with a log for each:\n%s", respawns, want, log.String())
+			}
+		})
+	}
+}
+
 // gateWriter は、拡張機能のログの書き込み先で、line を含む書き込みを、release を閉じるまで止める。止めたら reached を閉じる。
 // 止めている間は、ログを書くほかの goroutine も待つ。
 type gateWriter struct {
@@ -376,9 +433,11 @@ func TestServerPortStopBeforeListening(t *testing.T) {
 		h.d.addSessionLocked(s)
 		h.d.mu.Unlock()
 		stopped := make(chan struct{})
-		s.link.(*dialLink).dialAdapter = func(l *dialLink, timeout time.Duration) (net.Conn, error) {
+		l := s.link.(*serverPortLink)
+		dialTCP := l.dialTCP
+		l.dialTCP = func(ctx context.Context, addr string) (net.Conn, error) {
 			<-stopped
-			return s.dialAdapter(l, timeout)
+			return dialTCP(ctx, addr)
 		}
 		first := s.getProc()
 		go s.run()
@@ -643,6 +702,34 @@ func (h *host) checkAlive(s *session) {
 	h.t.Helper()
 	if err := s.getConn().call(h.ctx(), "threads", nil, nil); err != nil {
 		h.t.Errorf("threads to the parent session: %v", err)
+	}
+}
+
+// TestChildSessionServerPortExited は、serverPort の子のセッションが、親と共に使うアダプターの終わりを受け取り、接続の期限まで
+// 試し直さずに失敗することを確かめる。終わりを受け取らなければ、期限が過ぎた後に、接続を断られた誤りになる。
+func TestChildSessionServerPortExited(t *testing.T) {
+	h := newHost(t, "")
+	parent, err := spawn(h.d, startSpec(transportServerPort, "", "sh", "-c", "exit 1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.kill()
+	select {
+	case <-parent.getProc().done:
+	case <-time.After(testTimeout):
+		t.Fatal("the adapter did not exit")
+	}
+	dial := *parent.link.(*serverPortLink).dial
+	holdPort(t, dial.port)
+	h.d.mu.Lock()
+	child, err := spawnChild(h.d, parent, "launch", map[string]any{})
+	h.d.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer child.kill()
+	if err := child.connect(30 * time.Second); !errors.Is(err, adapterExitedError{dial}) {
+		t.Errorf("connect = %v, want %v", err, adapterExitedError{dial})
 	}
 }
 

@@ -177,7 +177,7 @@ func TestPipeFailureClosesPipes(t *testing.T) {
 				case transportClientSocket:
 					s.link, _ = newClientSocketLink(t)
 				case transportServerPort:
-					s.link = s.newDialLink(&endpoint{host: "127.0.0.1", port: 1})
+					s.link = newServerPortLink(s.eventCtx, &endpoint{host: "127.0.0.1", port: 1}, nil)
 				}
 				idle := s.getProc()
 				before := openPipes(t)

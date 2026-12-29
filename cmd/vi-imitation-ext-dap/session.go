@@ -331,7 +331,7 @@ func (s *session) connect(timeout time.Duration) (err error) {
 		s.events.push(dapEvent{name: reverseRequestEvent + command, body: args, seq: seq})
 		return command == "startDebugging"
 	}
-	st, err := s.link.open(timeout)
+	st, err := s.openLink(timeout)
 	if err != nil {
 		return err
 	}
@@ -352,6 +352,25 @@ func (s *session) connect(timeout time.Duration) (err error) {
 	default:
 	}
 	return nil
+}
+
+// openLink は、link でアダプターへの接続を作る。serverPort で、アダプターが待ち受ける前に終わったら（adapterExitedError）、
+// respawn で 1 回だけ起動し直し、選び直したポートへ繋ぐ。timeout は、起動し直しの前と後を合わせた期限である。
+// run の goroutine だけが呼ぶ。起動し直したプロセスは、同じ goroutine が後で必ず呼ぶ kill が止める（killWithin。#1091）。
+func (s *session) openLink(timeout time.Duration) (adapterStream, error) {
+	deadline := time.Now().Add(timeout)
+	st, err := s.link.open(timeout)
+	exited, ok := errors.AsType[adapterExitedError](err)
+	if !ok || s.respawn == nil {
+		return st, err
+	}
+	respawn := s.respawn
+	s.respawn = nil
+	s.d.logf("adapter exited before listening on %s; retrying with another port", exited.dial)
+	if err := respawn(); err != nil {
+		return adapterStream{}, err
+	}
+	return s.link.open(time.Until(deadline))
 }
 
 type multiCloser []io.Closer
