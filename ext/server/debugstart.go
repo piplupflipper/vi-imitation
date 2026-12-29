@@ -8,7 +8,7 @@ import (
 )
 
 // この節は、拡張機能が構成を渡してデバッグを始めるリクエスト（debug/start と debug/run。ext の debugstart.go。
-// API 0.56.0 から。#1137。FR-529）を扱う。
+// API 0.57.0 から。#1137。FR-532）を扱う。
 
 // StartDebug は、本体へ debug/start を送り、構成を 1 つ渡してデバッグを始める（ext.MethodDebugStart の doc）。
 // 本体は、debug.continue の提供者（標準では DAP の拡張機能）へ中継し、その結果を返す。
@@ -16,7 +16,7 @@ import (
 // 断られたとき（提供者が無い、デバッグが既に始まっている、type のアダプターが設定に無いなど）は、誤りでなく OK を false にした結果と
 // Reason で返る。
 // p が ext.DebugStartParams.Check を通らなければ、送らずに OK を false にした結果を返す。
-// 古い本体（0.55.0 まで）は MethodNotFound の誤りで答える（誤りとして返る）。
+// 古い本体（0.56.0 まで）は MethodNotFound の誤りで答える（誤りとして返る）。
 // Edit と同じく、ループの上から呼ぶと ErrEditInHandler を返す。
 func (s *Server) StartDebug(ctx context.Context, p ext.DebugStartParams) (ext.DebugStartResult, error) {
 	if err := p.Check(); err != nil {

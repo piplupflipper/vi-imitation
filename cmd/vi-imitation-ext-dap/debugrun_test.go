@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"reflect"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/ext/expand"
 )
 
 // run は、本体の役として debug/run を送り、結果を返す（本体が、ほかの拡張機能の debug/start を中継したときと同じ）。
@@ -71,7 +73,7 @@ func runHost(t *testing.T) *host {
 // TestDebugRun は、debug/run で渡した構成で、一覧を出さずにデバッグを始めてブレークポイントで止まり、構成の値を書いてあるとおりに
 // （${…} を展開せず、大きな整数を丸めずに）アダプターへ送ることと、続く debug.restart と debug.runLast が同じ構成で始めることを確かめる。
 //
-// req: FR-529
+// req: FR-532
 func TestDebugRun(t *testing.T) {
 	h := runHost(t)
 	want := map[string]any{
@@ -117,7 +119,7 @@ func TestDebugRun(t *testing.T) {
 
 // TestDebugRunRefused は、始められない debug/run が、何も始めずに、構成の中の値を含まない理由を返すことを確かめる。
 //
-// req: FR-529
+// req: FR-532
 func TestDebugRunRefused(t *testing.T) {
 	h := runHost(t)
 	with := func(extra map[string]any) string {
@@ -161,9 +163,71 @@ func TestDebugRunRefused(t *testing.T) {
 	h.stopAndWait()
 }
 
+// TestCursorVars は、cursorVars が、resolver の表の変数のうち、カーソルのあるファイルと位置で結果（値か誤り）が変わるものと
+// 過不足なく一致することと、そのどれを起動の方法に書いたアダプターでも debug/run が断ることを確かめる。
+// resolver に変数を足して cursorVars に足し忘れると失敗する。
+//
+// req: FR-532
+func TestCursorVars(t *testing.T) {
+	const folder = "/src/app"
+	// 利用者に聞く変数は、聞けない inputAsker（d が nil）で、どの文脈でも同じ誤りになる。
+	table := func(inv invocation) map[string]expand.Entry {
+		return resolver(inv, folder, newInputAsker(t.Context(), nil, nil, nil)).Vars
+	}
+	result := func(e expand.Entry) string {
+		if e.Defer {
+			return "defer"
+		}
+		v, err := e.Value("")
+		return fmt.Sprintf("%q %v", v, err)
+	}
+	// debug/run の文脈（runConfiguration と同じ、ファイルに対応しない文脈）と、ファイルと位置の違う 2 つの文脈を比べる。
+	none := table(invocation{line: 1, column: 1})
+	one := table(invocation{file: folder + "/a/one.go", fileType: "go", line: 2, column: 3})
+	two := table(invocation{file: folder + "/b/two.py", fileType: "python", line: 4, column: 5})
+	var want []string
+	for name, e := range none {
+		if r := result(e); r != result(one[name]) || r != result(two[name]) {
+			want = append(want, name)
+		}
+	}
+	got := slices.Clone(cursorVars)
+	slices.Sort(want)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("cursorVars = %q, want %q", got, want)
+	}
+
+	adapters := map[string]any{}
+	for _, name := range want {
+		adapters[name] = map[string]any{"command": fakeAdapter, "args": []string{"-x=${" + name + "}"}}
+	}
+	h := newHost(t, mustJSON(t, map[string]any{"adapters": adapters}))
+	for _, name := range want {
+		h.refused(name, mustJSON(t, map[string]any{"name": "n", "type": name, "request": "launch"}), "${"+name+"}")
+	}
+}
+
+// TestDebugRunWhileRestarting は、debug.restart で始め直している途中の debug/run を断り、始め直しは前回の構成で続くことを確かめる。
+// デバッグ対象は終わっているので、断らなければ、後始末の後に始めるデバッグとして受け付けてしまう。
+//
+// req: FR-532
+func TestDebugRunWhileRestarting(t *testing.T) {
+	h, old := endingHost(t, false)
+	h.drainOpens()
+	h.mustExec(ext.OpDebugRestart, 0)
+	h.refused("始め直しの途中", `{"name": "next", "type": "fake", "request": "launch"}`, "始め直している途中")
+	h.waitOpen()
+	ss := h.sessionsNow()
+	if len(ss) != 1 || ss[0] == old || ss[0].spec.name != old.spec.name {
+		t.Fatalf("sessions after the restart = %d; want one session of the previous configuration", len(ss))
+	}
+	h.stopAndWait()
+}
+
 // TestDebugRunFailureAfterAccept は、受け付けた後にアダプターを起動できなければ、debug/run の結果でなくメッセージで知らせることを確かめる。
 //
-// req: FR-529
+// req: FR-532
 func TestDebugRunFailureAfterAccept(t *testing.T) {
 	h := runHost(t)
 	h.mustRun(`{"name": "n", "type": "missing", "request": "launch"}`)
@@ -175,7 +239,7 @@ func TestDebugRunFailureAfterAccept(t *testing.T) {
 // TestDebugRunWhileEnding は、前のデバッグの後始末を待っている間の debug/run が、後始末の後に渡した構成で始めることと、
 // 待っている間の 2 つ目の debug/run を断ることを確かめる。
 //
-// req: FR-529
+// req: FR-532
 func TestDebugRunWhileEnding(t *testing.T) {
 	h, old := endingHost(t, false)
 	h.drainOpens()

@@ -1678,7 +1678,7 @@ debugpy で、docstring の行とコメントの行に置いたものが、両�
 
 #### ほかの拡張機能から始めるデバッグ
 
-ほかの拡張機能は、`debug/start` で構成を渡してデバッグを始める（FR-529、#1137）。
+ほかの拡張機能は、`debug/start` で構成を渡してデバッグを始める（FR-532、#1137）。
 本体は、構成の形を確かめてから、DAP の拡張機能へ `debug/run`（基本設計 5.3「構成を渡すデバッグの開始のリクエスト」）で中継する。
 DAP の拡張機能の処理は、`cmd/vi-imitation-ext-dap` の `runConfiguration`（`debugrun.go`）にある。
 

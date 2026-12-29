@@ -558,7 +558,7 @@ func runFakeExt(mode string, results fakeResults) int {
 			}()
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
-		// fake.debug は、引数の JSON（ext.DebugStartParams）で debug/start を送り、"debug ok=<OK> reason=<Reason> err=<誤り>" を出す（FR-529）。
+		// fake.debug は、引数の JSON（ext.DebugStartParams）で debug/start を送り、"debug ok=<OK> reason=<Reason> err=<誤り>" を出す（FR-532）。
 		s.Command("fake.debug", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
 			var a struct{ Text string }
 			_ = json.Unmarshal(p.Args, &a)
@@ -732,6 +732,13 @@ func runFakeExt(mode string, results fakeResults) int {
 				}()
 			}
 			switch {
+			case e.Kind == server.ViewSelected && strings.HasPrefix(e.Item, "debug "):
+				// fake.pane debug の項目。fake.debug と同じ形で結果を出す（FR-532）。
+				conf := strings.TrimPrefix(e.Item, "debug ")
+				go func() {
+					r, err := s.StartDebug(hostCtx, ext.DebugStartParams{FileType: "go", Configuration: json.RawMessage(conf)})
+					_ = s.ShowMessage(ext.MessageInfo, fmt.Sprintf("debug ok=%v reason=%s err=%v", r.OK, r.Reason, err))
+				}()
 			case e.Kind == server.ViewSelected && strings.HasPrefix(e.Item, "say "):
 				// 書き足すテキストと入力の行の組（fakePopup の console）の入力を、出力へ書き足して返す（FR-274）。
 				_ = s.AppendView(ext.ViewAppendParams{View: e.View, Text: strings.TrimPrefix(e.Item, "say ") + "\n"})
@@ -1308,6 +1315,12 @@ func fakePopup(kind string) ext.PopupOpenParams {
 		// 操作しても、拡張機能が何も知らせない木。
 		return ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{Kind: ext.ViewTree, Title: "quiet", Items: []ext.ViewItem{
 			{ID: "quiet-dir", Label: "dir", Children: []ext.ViewItem{{ID: "quiet-child", Label: "child"}}}, {ID: "quiet-leaf", Label: "leaf"},
+		}}}
+	case "debug":
+		// 選ぶと、ID の "debug " の後の構成で debug/start を送る一覧（debugstart_test.go）。
+		return ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{Kind: ext.ViewList, Title: "debug", Items: []ext.ViewItem{
+			{ID: `debug {"name":"n","type":"go","request":"launch","reject":"no"}`, Label: "reject"},
+			{ID: `debug {"name":"n","type":"go","request":"launch"}`, Label: "accept"},
 		}}}
 	case "asklist":
 		// 選ぶと input/ask で続けて聞く一覧（DAP の構成の一覧の後の inputs。#420）。

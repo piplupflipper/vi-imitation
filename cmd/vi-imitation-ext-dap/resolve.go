@@ -273,7 +273,7 @@ func (d *debugger) resolveCandidate(ctx context.Context, inv invocation, workDir
 	}
 
 	// 3. 変数の展開。構成とアダプターの起動の方法の全体を 1 回の展開にする。
-	// ほかの拡張機能が渡した構成（cand.literal）は展開せず、アダプターの起動の方法だけを展開する（FR-529）。
+	// ほかの拡張機能が渡した構成（cand.literal）は展開せず、アダプターの起動の方法だけを展開する（FR-532）。
 	unit := map[string]any{"adapter": deepCopy(a.launch)}
 	if !cand.literal {
 		unit["configuration"] = cfg

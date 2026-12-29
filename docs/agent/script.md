@@ -508,7 +508,7 @@ b が nil になる場合と、結果の Transaction の BaseVersion の扱い�
   断られたとき（提供者が無い、デバッグが既に始まっている、type のアダプターが設定に無いなど）は、誤りでなく OK を false にした結果と
   Reason で返る。
   p が ext.DebugStartParams.Check を通らなければ、送らずに OK を false にした結果を返す。
-  古い本体（0.55.0 まで）は MethodNotFound の誤りで答える（誤りとして返る）。
+  古い本体（0.56.0 まで）は MethodNotFound の誤りで答える（誤りとして返る）。
   Edit と同じく、ループの上から呼ぶと ErrEditInHandler を返す。
 - `func (s *Server) StartDiff(ctx context.Context, p ext.DiffStartParams) (ext.DiffStartResult, error)`: 本体へ diff/start を送り、2 つのバッファの見比べを始めさせる。
   p が ext.DiffStartParams.Validate を通らなければ、送らずにその誤りを返す。

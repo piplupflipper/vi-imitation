@@ -40,7 +40,7 @@ func (h *harness) debugStart(keys func(string), fileType, configuration string) 
 // 拡張機能の debug/start は、debug.continue の提供者へ debug/run で中継し、構成を書いてあるとおりに渡して、提供者の結果を返す。
 // 提供者が断ったら、OK が false の結果と理由を返す。
 //
-// req: FR-529
+// req: FR-532
 func TestDebugStartRequest(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.go": "x\n"})
 	specs := append([]exthost.Spec{bpCallerSpec(t)}, providerSpecs(t)...)
@@ -103,7 +103,7 @@ func runRawDebug() int {
 
 // 構成の形が違う debug/start は、呼ぶ側の補助（StartDebug）を通らずに届いても、提供者へ送らずに、OK が false の結果と理由を返す。
 //
-// req: FR-529
+// req: FR-532
 func TestDebugStartInvalid(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.go": "x\n"})
 	caller := bpCallerSpec(t)
@@ -132,7 +132,7 @@ func TestDebugStartInvalid(t *testing.T) {
 
 // 提供者が無いとき、ファイルの種類の合う提供者が無いとき、提供者が debug/run に対応していないときも、OK が false の結果と理由を返す。
 //
-// req: FR-529
+// req: FR-532
 func TestDebugStartRefused(t *testing.T) {
 	const conf = `{"name":"n","type":"python","request":"launch"}`
 	dir := writeFiles(t, map[string]string{"a.go": "x\n"})
@@ -160,11 +160,57 @@ func TestDebugStartRefused(t *testing.T) {
 	}
 }
 
+// ペインの一覧で選んだ後の debug/start では、提供者の後からの問いを出すペイン（extPane）を、その一覧のペインにする。
+// 提供者が断ったら、届け先の client（extClient）と一緒に、元のペインに戻す。
+//
+// req: FR-532
+func TestDebugStartPane(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.go": "x\n"})
+	var calls muxCalls
+	cfg := Config{WorkDir: dir, Extensions: append(fakeSpecs(t), providerSpecs(t)...)}
+	calls.config(&cfg)
+	h := start(t, cfg, "a.go")
+	a := h.attach(ClientInfo{ID: 2, Pane: "%9"})
+	a.keys(":fake.pane debug<CR>")
+	h.eventually("OpenPane", func() bool { _, ok := calls.last(true); return ok })
+	call, _ := calls.last(true)
+	list := h.attachComponent(call.view, true)
+	list.waitScreen("reject")
+
+	// 提供者 dapx を最後に使ったのは、最初の client の、別のペインの部品のキーだったことにする。
+	h.keys("<Space>dc")
+	h.waitShownPrefix("dapx debug.continue")
+	prev := &floatState{pane: true, remote: &component{}}
+	var first, opener *clientView
+	h.e.do(func() {
+		first, opener = h.clientOf(h.term), h.clientOf(a.term)
+		h.e.extPane["dapx"] = prev
+	})
+	check := func(what string, wantClient *clientView, wantPane func() *floatState) {
+		t.Helper()
+		h.e.do(func() {
+			if got := h.e.extClient["dapx"]; got != wantClient {
+				t.Errorf("%s: the provider's client = %p, want %p", what, got, wantClient)
+			}
+			if got, want := h.e.extPane["dapx"], wantPane(); got != want || got == nil {
+				t.Errorf("%s: the provider's pane = %p, want %p", what, got, want)
+			}
+		})
+	}
+	list.keys("<CR>")
+	h.waitShownPrefix("debug ok=false")
+	check("断られた後", first, func() *floatState { return prev })
+
+	list.keys("j<CR>")
+	h.waitShownPrefix("debug ok=true")
+	check("受け付けた後", opener, func() *floatState { return h.e.extPane["fake"] })
+}
+
 // 提供者が debug/start の後に届ける editor/open（止まった位置）は、提供者を最後に使った client でなく、debug/start を送った拡張機能を
 // 使った client のタブに開く。提供者が断ったら、届け先を元の client に戻す（別の client で動いているデバッグの位置を、断られた client に
 // 開かない）。
 //
-// req: FR-529
+// req: FR-532
 func TestDebugStartClient(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.go": "x\n", "stop.go": "s\n"})
 	specs := append([]exthost.Spec{bpCallerSpec(t)}, providerSpecs(t)...)

@@ -11,7 +11,7 @@ import (
 )
 
 // この節は、ほかの拡張機能が渡した構成でデバッグを始める処理である（本体が中継する debug/run。ext.MethodDebugStart の doc。
-// 基本設計 6.4 の「ほかの拡張機能から始めるデバッグ」。FR-529）。
+// 基本設計 6.4 の「ほかの拡張機能から始めるデバッグ」。FR-532）。
 
 // refusedRunKeys は、debug/run の構成に書かれていたら断る項目である。
 // resolveCommand と envFile は、debug/start の取り決めで扱わない。ignorableKeys は、設定の構成なら無視して続けるかを利用者に聞くが、
@@ -19,8 +19,9 @@ import (
 var refusedRunKeys = append([]string{"resolveCommand", "envFile"}, ignorableKeys...)
 
 // cursorVars は、カーソルのあるファイルから決める変数の名前である（resolver）。debug/run はどのバッファにも結び付かないので決められない。
+// resolver の表と食い違うと、TestCursorVars が失敗する。
 var cursorVars = []string{
-	"file", "fileBasename", "fileBasenameNoExtension", "fileExtname", "fileDirname", "fileDirnameBasename",
+	"file", "fileBasename", "fileBasenameNoExtension", "fileExtname", "fileDirname", "fileDirnameBasename", "fileWorkspaceFolder",
 	"relativeFile", "relativeFileDirname", "lineNumber", "columnNumber",
 }
 
@@ -37,7 +38,7 @@ var cursorVars = []string{
 //
 // 断る理由には、構成の名前と項目の名前だけを入れ、構成の中の値を入れない（resolveCandidate と同じ。#730）。
 //
-// req: FR-529
+// req: FR-532
 func (d *debugger) runConfiguration(_ context.Context, p *ext.DebugStartParams) ext.DebugStartResult {
 	refuse := func(reason string) ext.DebugStartResult { return ext.DebugStartResult{OK: false, Reason: reason} }
 	if err := p.Check(); err != nil {

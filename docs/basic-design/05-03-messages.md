@@ -992,14 +992,14 @@ DAP の拡張機能の動作は、基本設計 6.4「ほかの拡張機能から
 
 #### 構成を渡すデバッグの開始のリクエスト
 
-拡張機能は、リクエスト `debug/start` で、デバッグの構成を 1 つ渡してデバッグを始める（FR-529、拡張機能 API 0.56.0 から、#1137）。
+拡張機能は、リクエスト `debug/start` で、デバッグの構成を 1 つ渡してデバッグを始める（FR-532、拡張機能 API 0.57.0 から、#1137）。
 コードは、`ext`、`ext/server`、`internal/editor` のそれぞれの `debugstart.go` と、DAP の拡張機能の `runConfiguration` にある。
 用途は、利用者が一覧で選んだテストを動かす構成を自分で求めて、デバッグを始める、別のリポジトリの拡張機能である（#1137）。
 
 | 向き | メソッド | 種類 | 内容 | 関係する要件 |
 |---|---|---|---|---|
-| 拡張機能 → 本体 | `debug/start` | リクエスト | ファイルの種類と構成（`ext.DebugStartParams`） | FR-529 |
-| 本体 → 拡張機能 | `debug/run` | リクエスト | 本体が確かめた `debug/start` の、`debug.continue` の提供者への中継。params と result は `debug/start` と同じ形 | FR-529 |
+| 拡張機能 → 本体 | `debug/start` | リクエスト | ファイルの種類と構成（`ext.DebugStartParams`） | FR-532 |
+| 本体 → 拡張機能 | `debug/run` | リクエスト | 本体が確かめた `debug/start` の、`debug.continue` の提供者への中継。params と result は `debug/start` と同じ形 | FR-532 |
 
 params は、提供者を選ぶためのファイルの種類 `fileType` と、構成 `configuration` である。
 `configuration` は、設定の `configurations` の項目と同じ形の JSON のオブジェクトで、`name`、`type`、`request` と、アダプターへ渡す引数を同じ階層に持つ。
@@ -1032,16 +1032,17 @@ JSON として読めないときも、`encoding/json` の誤りの文は値の�
 このため、`debug/run` を送るときに、提供者の届け先（`Editor.extClient`）を、`debug/start` を送った拡張機能の届け先に替える。
 部品の項目を選んだ後に送った `debug/start` では、部品を開いた client になる。
 替えないと、利用者が別の client で最後にデバッグの操作を呼んでいたときに、止まった位置がその client に開く。
-提供者が断ったら、届け先を元に戻す。
-別の client で動いているデバッグの止まった位置を、断られた client に開かないようにするためである。
+提供者が後から出す問い（`input/ask` と `choice/ask`）のペイン（`Editor.extPane`）も、`debug/start` を送った拡張機能のペインに替える。
+提供者が断ったら、client とペインの両方を元に戻す。
+別の client で動いているデバッグの止まった位置と問いを、断られた client とペインに出さないようにするためである。
 
 端末多重化ソフトのフォーカスは、`debug/start` では動かさない。
 一覧のペインで選んだ後に始めると、止まった位置は編集の client のタブに開くが、フォーカスは一覧のペインに残る。
 呼ぶ拡張機能は、`debug/start` の前に `editor/open`（`focus` が true）を送れば、項目を選んだ後の `editor/open` として、フォーカスを編集の client のペインへ移せる（`Editor.focusAfterPane`、FR-413）。
 
-拡張機能 API 0.55.0 までの本体は、`debug/start` に MethodNotFound で答える。
-0.55.0 までの `ext/server` で作った提供者は、`debug/run` に MethodNotFound で答え、本体はそれを、対応していないという理由の `ok` が false の結果にする。
-0.56.0 からの `ext/server` は、提供者がハンドラーを登録していなければ、`ok` が false の結果で答える。
+拡張機能 API 0.56.0 までの本体は、`debug/start` に MethodNotFound で答える。
+0.56.0 までの `ext/server` で作った提供者は、`debug/run` に MethodNotFound で答え、本体はそれを、対応していないという理由の `ok` が false の結果にする。
+0.57.0 からの `ext/server` は、提供者がハンドラーを登録していなければ、`ok` が false の結果で答える。
 
 呼ぶ側の拡張機能は、`ext/server` の `Server.StartDebug` で送る。
 ループの上から呼ぶと、`ErrEditInHandler` を返す。

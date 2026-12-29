@@ -16,7 +16,7 @@ import (
 // StartDebug は debug/start を送って本体の結果を返し、構成の形が違えば、送らずに、構成の中の値を含まない理由を付けた OK が false の
 // 結果を返す。ループの上から呼ぶと ErrEditInHandler を返す。
 //
-// req: FR-529
+// req: FR-532
 func TestStartDebug(t *testing.T) {
 	good := ext.DebugStartParams{FileType: "python", Configuration: json.RawMessage(`{"name":"n","type":"python","request":"launch","args":["${x}"]}`)}
 	s := server.New()
@@ -77,7 +77,7 @@ func TestStartDebug(t *testing.T) {
 
 // debug/run は、登録したハンドラーの結果で答え、登録していなければ OK が false の結果と理由で答える。2 回登録すると panic する。
 //
-// req: FR-529
+// req: FR-532
 func TestOnDebugRun(t *testing.T) {
 	p := ext.DebugStartParams{FileType: "go", Configuration: json.RawMessage(`{"name":"n"}`)}
 	t.Run("登録した", func(t *testing.T) {

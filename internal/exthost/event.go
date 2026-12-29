@@ -429,7 +429,7 @@ func (r *BreakpointEditRequest) Reply(result ext.BreakpointEditResult) error {
 	return r.reply(result, nil)
 }
 
-// DebugStartRequest は、拡張機能からの debug/start のリクエストである（ext.MethodDebugStart の doc。#1137。FR-529）。
+// DebugStartRequest は、拡張機能からの debug/start のリクエストである（ext.MethodDebugStart の doc。#1137。FR-532）。
 // Params は読み込んだだけで、構成の形は確かめていない（ext.DebugStartParams.Check の誤りは、誤りの応答でなく OK が false の
 // 結果で返すので、イベントループが確かめる）。
 type DebugStartRequest struct {

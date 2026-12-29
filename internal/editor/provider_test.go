@@ -85,7 +85,7 @@ func registerFakeProvider(s *server.Server) {
 		}
 		return ext.BreakpointEditResult{OK: true, NotFound: nf}
 	})
-	// debug/run（FR-529）は、受け取った params を JSON で "<ID> run <JSON>" と出す。構成が reject を持てば、その値を理由にして断る。
+	// debug/run（FR-532）は、受け取った params を JSON で "<ID> run <JSON>" と出す。構成が reject を持てば、その値を理由にして断る。
 	// open を持てば、受け付けた後に、止まった位置を開く代わりに、その値のパスのファイルを editor/open で開く。
 	s.OnDebugRun(func(_ context.Context, p *ext.DebugStartParams) ext.DebugStartResult {
 		b, _ := json.Marshal(p)
