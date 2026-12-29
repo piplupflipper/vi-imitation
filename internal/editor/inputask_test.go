@@ -162,7 +162,7 @@ func TestInputAskWithdrawn(t *testing.T) {
 	h.waitInput("取り下げる問い", "", "式:")
 	h.keys("le")
 	h.waitInput("打ちかけ", "le", "式: le")
-	h.eventually("取り下げ", func() bool { return h.e.withdrawn != nil })
+	h.eventually("取り下げ", func() bool { return h.e.view.withdrawn != nil })
 	// キーを打たなくても、取り下げた時点で描き直して問いを消す（PR #411 の再レビューの推奨 2）。
 	h.eventually("問いを画面から消す", func() bool {
 		return strings.Contains(h.lastRow(), "問い「式:」は拡張機能が取り下げました") && !strings.Contains(h.term.screen(), "式: le")
@@ -210,7 +210,7 @@ func TestInputAskWithdrawn(t *testing.T) {
 	h.waitInput("打ってから待つ問い", "", "式:")
 	h.keys("q")
 	h.waitInput("打ちかけ", "q", "式: q")
-	h.eventually("待つ問いの取り下げ", func() bool { return h.e.withdrawn != nil })
+	h.eventually("待つ問いの取り下げ", func() bool { return h.e.view.withdrawn != nil })
 	time.Sleep(200 * time.Millisecond)
 	h.keys("dd@a")
 	h.settle()
@@ -334,7 +334,7 @@ func TestInputAskExtensionExit(t *testing.T) {
 	h.settle()
 	// 知らせは、拡張機能の異常終了の知らせと前後するので、後に出た方がメッセージの行に残る。捨てる状態に入ったことを確かめる。
 	h.eventually("問いを消して捨て始める", func() bool {
-		return !strings.Contains(h.term.screen(), "終わる: de") && h.e.withdrawn != nil && h.e.withdrawn.input
+		return !strings.Contains(h.term.screen(), "終わる: de") && h.e.view.withdrawn != nil && h.e.view.withdrawn.input
 	})
 	// 異常終了の知らせが届いてから打つ（捨てたキーで取り下げの知らせを出し直すことを確かめるため）。
 	h.eventually("異常終了の知らせ", func() bool {

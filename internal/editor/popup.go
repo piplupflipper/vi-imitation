@@ -201,7 +201,7 @@ type floatState struct {
 	// remote は、この部品を描いている部品の client（端末多重化ソフトのポップアップかペインの中）である。
 	// nil なら、まだ繋いでいないか、編集の client の画面の中に描く（component.go）。
 	remote *component
-	// next は、この部品の中で頼んだヘルプの一覧の窓に替わって閉じたときの、替わりに出た窓である（helpwait.go の passKeys。#759）。
+	// next は、この部品の中で頼んだ窓（ヘルプの一覧）に替わって閉じたときの、替わりに出た窓である（windowwait.go の passKeys。#759）。
 	// この部品の client が閉じる前に受けたキーは、next が受ける（componentInput）。
 	next *floatState
 	// awaitRemote は、端末多重化ソフトのポップアップを頼んで、部品の client が繋ぐのを待っている間、編集の client の画面に描かないことを表す
@@ -1616,10 +1616,11 @@ func (e *Editor) finderUpdate(f *floatState, p ext.ViewUpdateParams) {
 }
 
 // popupOpenRequest は、拡張機能の popup/open を処理する（FR-68、FR-72、FR-115）。
-// その拡張機能へ最後に問い合わせを始めた client（呼び出し側が読み込む）の画面に出し、ポップアップの番号を応答する。
+// その拡張機能へ最後に問い合わせを始めた client（呼び出し側が読み込む。windowClient）の画面に出し、ポップアップの番号を応答する。
+// w は、このポップアップを窓として頼んだ待ち（windowFor）である。無ければ nil。
 //
 // req: FR-72, FR-501
-func (e *Editor) popupOpenRequest(ev *exthost.PopupOpenRequest) {
+func (e *Editor) popupOpenRequest(ev *exthost.PopupOpenRequest, w *windowWait) {
 	p := ev.Params
 	if e.cur == nil {
 		_ = ev.ReplyError(errors.New("no client to show the popup"))
@@ -1636,7 +1637,7 @@ func (e *Editor) popupOpenRequest(ev *exthost.PopupOpenRequest) {
 		_ = ev.ReplyError(invalidParams("%v", err))
 		return
 	}
-	if e.refuseLateHelpList(ev) {
+	if e.refuseWindow(w, func(id ext.ViewID) error { return ev.Reply(ext.PopupOpenResult{View: id}) }) {
 		return
 	}
 	f := e.newComponentFloat(p.Component, ev.Extension)
@@ -1659,7 +1660,7 @@ func (e *Editor) popupOpenRequest(ev *exthost.PopupOpenRequest) {
 	case floatText, floatList, floatTree, floatInput:
 	}
 	_ = ev.Reply(ext.PopupOpenResult{View: ext.ViewID(f.id)})
-	e.helpListOpened(ev.Extension, f)
+	e.windowOpened(w, f)
 }
 
 // startFinderInsert は、開いたファインダー f の入力の行を、行末から打てるインサートモードにする（fzf と同じく開いてすぐ打てるように）。

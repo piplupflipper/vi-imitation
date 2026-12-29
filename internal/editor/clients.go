@@ -204,6 +204,10 @@ type clientView struct {
 	// windowWait は、この client が拡張機能に頼んだ窓（ヘルプの語の一覧）の待ちである。無ければ nil（windowwait.go。FR-461）。
 	// ある間は、この client のキーを、問いへの答えのほかは処理しない（keyAllowed）。
 	windowWait *windowWait
+	// withdrawn は、この client で、問いか窓に向けて打ち続けたキーを捨てている間の状態である。拡張機能が表示中の問いを取り下げた後と、
+	// 待っていた窓も代わりのものも出なかった後に置く。nil なら捨てていない（inputask.go の discardAfterWithdrawn。PR #411 のレビューの
+	// 必須 1、#791）。ほかの client のキーと問いで変わらないように、client ごとに持つ。
+	withdrawn *withdrawnQuestion
 	// mouseDown は、この client の端末でマウスのボタンを最後に押した位置の部品の種類である。ドラッグの位置をその部品へ寄せる（mouse.go）。
 	mouseDown ui.HitArea
 	// mouse は、この client（とその部品の client）が最後に受けたマウスの出来事の位置である（mouse.go）。
@@ -971,6 +975,9 @@ func (e *Editor) removeClient(c *clientView) {
 	// 他の client の利用者は、問いがどのファイルのものかを知らないので、その答えで見ていないファイルを書き出さないためである。
 	asked := e.asker == c || (e.asker == nil && e.op == c)
 	c.detached = true
+	if w := c.windowWait; w != nil {
+		e.cancelWindowWait(w) // 遅れて届いた窓を、残った client に出さない（windowwait.go）
+	}
 	e.clients = slices.DeleteFunc(e.clients, func(o *clientView) bool { return o == c })
 	cancelled := asked && (e.asking() || e.activeChoice() != nil)
 	if cancelled {

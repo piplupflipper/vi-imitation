@@ -13,6 +13,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/ext/server"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
+	"github.com/piplupflipper/vi-imitation/internal/exthost"
 )
 
 // 窓の待ち（windowwait.go）の隅のテストである。キーと、窓と問いのどちらが先に届いたかで結果が変わるので、時間の長さに頼らず、
@@ -106,9 +107,9 @@ func (g gates) open(name string) {
 	}
 }
 
-// answer は、門 name の問いが受けた答えである。まだ無ければ空である。
-func (g gates) answer(name string) string {
-	b, _ := os.ReadFile(g.path(name) + ".answer")
+// answer は、門 ask の問いが受けた答えである。まだ無ければ空である。
+func (g gates) answer() string {
+	b, _ := os.ReadFile(g.path("ask") + ".answer")
 	return string(b)
 }
 
@@ -163,8 +164,8 @@ func TestWindowWaitOtherQuestion(t *testing.T) {
 		t.Errorf("捨てた知らせ = %q", msg)
 	}
 	h.keys("ok<CR>")
-	h.eventually("一覧が出る前の答え", func() bool { return g.answer("ask") != "" })
-	if got := g.answer("ask"); got != "ok" {
+	h.eventually("一覧が出る前の答え", func() bool { return g.answer() != "" })
+	if got := g.answer(); got != "ok" {
 		t.Errorf("問いの答え = %q", got)
 	}
 	h.keys("abc")
@@ -195,7 +196,7 @@ func TestWindowWaitQuestionCancel(t *testing.T) {
 			g.open("ask")
 			h.eventually("問い", h.asked)
 			h.keys(key)
-			h.eventually("取り消しの答え", func() bool { return g.answer("ask") == "<cancelled>" })
+			h.eventually("取り消しの答え", func() bool { return g.answer() == "<cancelled>" })
 			h.keys("x")
 			g.open("list")
 			h.eventually("一覧の入力", func() bool { s, ok := h.finderInput(h.e.view); return ok && s == "x" })
@@ -240,14 +241,16 @@ func TestWindowWaitFailedDiscards(t *testing.T) {
 			h.e.do(func() { h.e.withdrawWindow = time.Minute })
 			h.keys(":help 置換<CR>")
 			h.eventually("E149", func() bool { return h.e.view.windowWait == nil && strings.HasPrefix(h.messageInLoop().Text, "E149") })
-			h.keys("dd")
-			h.paste("dd")
-			h.settle()
-			if got := h.text(); got != text {
-				t.Errorf("待ちが終わった後のキーで編集した: %q", got)
-			}
-			if msg := h.message(); !strings.HasPrefix(msg, "E149") || !strings.Contains(msg, "捨てます") {
-				t.Errorf("message = %q", msg)
+			for what, send := range map[string]func(string){"キー": h.keys, "貼り付け": h.paste} {
+				h.e.do(func() { h.setMessageInLoop(noMessage) })
+				send("dd")
+				h.settle()
+				if got := h.text(); got != text {
+					t.Errorf("待ちが終わった後の%sで編集した: %q", what, got)
+				}
+				if msg := h.message(); !strings.HasPrefix(msg, "E149") || !strings.HasSuffix(msg, windowDiscards) {
+					t.Errorf("%sの後の message = %q", what, msg)
+				}
 			}
 			h.keys(end)
 			h.settle()
@@ -271,6 +274,224 @@ func TestWindowWaitFailedDiscards(t *testing.T) {
 		h.settle()
 		if got := h.text(); got != "two\nthree" {
 			t.Errorf("間を過ぎた後の dd = %q", got)
+		}
+	})
+}
+
+// キーを捨てている間は client ごとに持つ。A の :help が E149 で終わっても、B が取り下げられた問いに向けて打つキーを捨て続け、
+// B がキーを打っても、A が続けて打つキーを捨て続ける。
+//
+// req: FR-461, FR-275
+func TestDiscardPerClient(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "a1\na2\n", "b.txt": "b1\nb2\n"})
+	h := start(t, Config{WorkDir: dir, Extensions: append(fakeSpecs(t), helpFinderSpecs(t, helpFinderRefuse)...)}, "a.txt")
+	b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
+	h.e.do(func() { h.e.withdrawWindow = time.Minute })
+
+	b.keys(":fake.inputcancel<CR>")
+	h.eventually("B の問い", h.asked)
+	b.keys("le")
+	h.eventually("B の問いの取り下げ", func() bool { return !h.asked() && h.clientOf(b.term).withdrawn != nil })
+	h.keys(":help 置換<CR>")
+	h.eventually("A の E149", func() bool { c := h.clients()[0]; return c.windowWait == nil && c.withdrawn != nil })
+	b.keys("ddx")
+	h.settle()
+	if got := h.bufferText("b.txt"); got != "b1\nb2" {
+		t.Errorf("A の E149 の後の、B の取り下げられた問いへのキー: b.txt = %q", got)
+	}
+	h.keys("dd")
+	h.settle()
+	if got := h.bufferText("a.txt"); got != "a1\na2" {
+		t.Errorf("B がキーを打った後の、A の一覧へのキー: a.txt = %q", got)
+	}
+	// 片方を <Esc> で終えても、もう片方は続く。
+	b.keys("<Esc>x")
+	h.settle()
+	h.keys("dd")
+	h.settle()
+	if a, b := h.bufferText("a.txt"), h.bufferText("b.txt"); a != "a1\na2" || b != "1\nb2" {
+		t.Errorf("B だけを終えた後: a.txt = %q, b.txt = %q", a, b)
+	}
+}
+
+// E149 の後のホイールは処理するが、続けて打つキーを捨てるのは終えない。
+//
+// req: FR-461
+func TestDiscardAfterWheel(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "one\ntwo\n"})
+	h := start(t, Config{WorkDir: dir, Extensions: helpFinderSpecs(t, helpFinderRefuse)}, "a.txt")
+	h.e.do(func() { h.e.withdrawWindow = time.Minute })
+	h.keys(":help 置換<CR>")
+	h.eventually("E149", func() bool { return h.e.view.windowWait == nil && h.e.view.withdrawn != nil })
+	h.mouse("<ScrollWheelDown>", 2, 1)
+	h.keys("dd")
+	h.settle()
+	if got := h.text(); got != "one\ntwo" {
+		t.Errorf("ホイールの後の dd = %q", got)
+	}
+}
+
+// 問いに答えている途中で待ちが E149 で終わっても、答えのキーと、答えた後のキーは捨てない。
+//
+// req: FR-461, FR-275
+func TestWindowWaitFailsDuringQuestion(t *testing.T) {
+	h, g := startGates(t)
+	h.keys(":" + gateAskCommand + "<CR>")
+	h.settle()
+	h.keys(":help 置換<CR>")
+	h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
+	g.open("ask")
+	h.eventually("問い", h.asked)
+	h.keys("ab")
+	h.settle()
+	h.e.do(func() {
+		c := h.e.view
+		for _, k := range editcmd.MustParseKeys("cd") {
+			h.e.keys.push(keyInput{c: c, key: k})
+		}
+		h.e.failWindowWait(c.windowWait, exthost.ErrTimeout)
+	})
+	h.keys("e<CR>")
+	h.eventually("答え", func() bool { return g.answer() != "" })
+	if got := g.answer(); got != "abcde" {
+		t.Errorf("問いの答え = %q", got)
+	}
+	h.keys("dd")
+	h.settle()
+	if got := h.bufferText("a.txt"); got != "two\nthree" {
+		t.Errorf("答えた後の dd = %q", got)
+	}
+}
+
+// 問いが届いた時点で、列にまだ処理していない <Esc> か <C-c> があれば、キーを捨てるだけでなく、待ちもやめる。
+//
+// req: FR-461
+func TestWindowWaitCancelledBeforeQuestion(t *testing.T) {
+	for _, interrupt := range []bool{false, true} {
+		h, g := startGates(t)
+		h.keys(":help<CR>")
+		h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
+		h.e.do(func() {
+			// キーと問いが同時に届いた場合を、イベントループの 1 回の処理の中で作る。
+			c := h.e.view
+			if interrupt {
+				h.e.keys.pushInterrupt(keyInput{c: c, key: interruptKey}, &h.e.interrupt, &c.intr)
+			} else {
+				h.e.keys.push(keyInput{c: c, key: editcmd.Esc})
+			}
+			h.e.enqueueQuestion("gate", &extQuestion{input: &exthost.InputAskRequest{}})
+			if c.windowWait != nil {
+				t.Errorf("<C-c>=%v: 待ちをやめていない", interrupt)
+			}
+			if h.e.interrupt.Load() || c.intr.Load() {
+				t.Errorf("<C-c>=%v: 中断の印が残った", interrupt)
+			}
+		})
+		g.open("list")
+		h.eventually("遅れて届いた一覧", func() bool { return len(h.e.windowWaits) == 0 })
+		if fi, ok := h.float(); ok {
+			t.Errorf("<C-c>=%v: やめた一覧が出た: %+v", interrupt, fi)
+		}
+	}
+}
+
+// 前の問いに答えた後に、次の問いのために取っておいたキー（FR-308）は、窓を待つ間でも、同じ拡張機能の次の問いの入力になる。
+//
+// req: FR-308
+func TestWindowWaitKeepsAskGap(t *testing.T) {
+	h, _ := startGates(t)
+	h.keys(":help<CR>")
+	h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
+	h.e.do(func() {
+		h.e.useClient(h.e.view)
+		for _, k := range editcmd.MustParseKeys("xy") {
+			h.e.keys.push(keyInput{c: h.e.view, key: k})
+		}
+		h.e.askGapWindow = time.Minute
+		h.e.startAskGap("gate")
+		h.e.enqueueQuestion("gate", &extQuestion{input: &exthost.InputAskRequest{}})
+	})
+	h.eventually("次の問いの入力", func() bool { q := h.e.activeChoice(); return q != nil && q.text == "xy" })
+}
+
+// 待ちを何も出せずに終えるときに、列にまだ処理していない <C-c> があれば、捨てるだけでなく印も下ろす。印が残ると、次の拡張機能の
+// 問い合わせが、利用者の打っていない <C-c> で中断する。
+//
+// req: FR-461
+func TestWindowWaitFailedClearsInterrupt(t *testing.T) {
+	h, _ := startGates(t)
+	h.keys(":help 置換<CR>")
+	h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
+	h.e.do(func() {
+		c := h.e.view
+		h.e.keys.pushInterrupt(keyInput{c: c, key: interruptKey}, &h.e.interrupt, &c.intr)
+		h.e.failWindowWait(c.windowWait, exthost.ErrTimeout)
+		if h.e.interrupt.Load() || c.intr.Load() || !h.e.keys.empty() {
+			t.Errorf("中断の印 = %v、%v、残ったキーの有無 = %v", h.e.interrupt.Load(), c.intr.Load(), !h.e.keys.empty())
+		}
+	})
+}
+
+// 窓は、頼んだ順に、待っている client に出す。client の繋いだ順ではない。頼んだものと違う見出しの窓は、待ちの窓とみなさない。
+//
+// req: FR-461
+func TestWindowForOrder(t *testing.T) {
+	h, _ := startGates(t)
+	b := h.attach(ClientInfo{ID: 2, Pane: "%9"})
+	b.keys(":help<CR>")
+	h.eventually("2 つ目の client の待ち", func() bool { return h.clientOf(b.term).windowWait != nil })
+	h.keys(":help<CR>")
+	h.eventually("1 つ目の client の待ち", func() bool { return h.clients()[0].windowWait != nil })
+	h.e.do(func() {
+		list := ext.ViewComponent{Kind: ext.ViewFinder, Title: helpListTitle + "  1/1"}
+		w := h.e.windowFor("finder", &list)
+		if w == nil || w.c != h.clientOf(b.term) || h.e.windowClient("finder", w) != w.c {
+			t.Errorf("一覧の宛先が、先に頼んだ client でない: %+v", w)
+		}
+		files := ext.ViewComponent{Kind: ext.ViewFinder, Title: "ファイル  1/1"}
+		if w := h.e.windowFor("finder", &files); w != nil {
+			t.Errorf("ほかのファインダーを、待っている一覧とみなした: %+v", w)
+		}
+	})
+}
+
+// 待っている client が終わったら、遅れて届いた一覧を、残った client に出さない。
+//
+// req: FR-461
+func TestWindowWaitClientGone(t *testing.T) {
+	h, g := startGates(t)
+	b := h.attach(ClientInfo{ID: 2, Pane: "%9"})
+	b.keys(":help<CR>")
+	h.eventually("待ち", func() bool { return h.clientOf(b.term).windowWait != nil })
+	b.term.closeInput()
+	h.eventually("client の終わり", func() bool { return len(h.clients()) == 1 })
+	g.open("list")
+	h.eventually("遅れて届いた一覧", func() bool { return len(h.e.windowWaits) == 0 })
+	if fi, ok := h.float(); ok {
+		t.Errorf("終わった client の一覧が出た: %+v", fi)
+	}
+}
+
+// 一覧の代わりに目次を出すときも、待つ間のマウスの出来事は捨てる。
+//
+// req: FR-461
+func TestWindowWaitFallbackDropsMouse(t *testing.T) {
+	h, _ := startGates(t)
+	h.keys(":help<CR>")
+	h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
+	h.e.do(func() {
+		c := h.e.view
+		h.e.keys.push(keyInput{c: c, key: editcmd.MustParseKeys("<LeftMouse>")[0], mouseRow: 3, mouseCol: 2})
+		h.e.keys.push(keyInput{c: c, key: editcmd.Rune('j')})
+		h.e.failWindowWait(c.windowWait, exthost.ErrTimeout)
+	})
+	h.eventually("目次の中の j", func() bool {
+		f := h.floatInLoop()
+		return f != nil && f.title == "ヘルプ: 目次" && f.bs.state.Cursor().Line == 1
+	})
+	h.e.do(func() {
+		if h.e.view.mouse.ok {
+			t.Errorf("待つ間のマウスの出来事を処理した: %+v", h.e.view.mouse)
 		}
 	})
 }

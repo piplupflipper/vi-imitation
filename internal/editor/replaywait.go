@@ -23,6 +23,9 @@ type heldInput struct {
 	paste string
 }
 
+// any は、止めた入力があるかを返す。
+func (h *heldInput) any() bool { return len(h.mapped) > 0 || h.paste != "" }
+
 // replayWait は、マクロとドットリピートの再生の途中で、拡張機能の結果を待っている問い合わせである（FR-19。基本設計 5.4）。
 // 問い合わせた client の clientView.replay に置き、イベントループの goroutine だけが触る。
 //

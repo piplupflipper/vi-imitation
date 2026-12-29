@@ -396,8 +396,9 @@ func (e *Editor) handlePaste(text string) {
 		e.dropChoiceInput()
 		return
 	}
-	if w := e.withdrawn; w != nil && w.input && w.c == e.op && !time.Now().After(w.until) {
-		// 取り下げた入力の問いに向けた貼り付けも、編集にしない（discardAfterWithdrawn）。
+	if w := e.op.withdrawn; w != nil && w.input && !time.Now().After(w.until) {
+		// 取り下げた入力の問いか、出なかった窓に向けた貼り付けも、編集にしない（discardAfterWithdrawn）。
+		e.message = warnMessage(w.notice)
 		return
 	}
 	e.endChoices()

@@ -31,7 +31,7 @@ const finderHelpCommand = "finder.help"
 const helpContentsWord = "目次"
 
 // helpListAction は、ref が :help で、引数の語 q.Text が一覧を開くもの（wantsHelpList）なら、一覧を頼み、done を true にして返す。
-// 窓が出るまでのキーと、一覧を開けなかったときの扱いは、helpwait.go が受け持つ。頼めなければ done を false で返す。呼び出し側は、
+// 窓が出るまでのキーの扱いは windowwait.go、一覧を開けなかったときに代わりに出すものは helpwait.go が受け持つ。頼めなければ done を false で返す。呼び出し側は、
 // 語の説明か目次を出す（helpAction）。
 //
 // 再生中は、ほかの拡張機能のコマンドと同じ再生の待ち（replaywait.go）を使い、残りのキーを一覧の入力へ渡す。一覧を開けなければ、

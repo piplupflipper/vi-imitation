@@ -20,14 +20,17 @@ import (
 //
 //   - 終わり方は、窓が出たか、出せないと決まったかの 2 つである。拡張機能の応答だけでは、出たとみなさない。
 //     拡張機能の誤り、異常終了、期限（windowWaitTimeout）で出せないと決まれば、頼んだ側が代わりの窓を出し（windowWait.fallback）、
-//     残したキーはその窓が受ける。代わりも無ければ、残したキーと、続けて打つキーを捨てる（discardKeys）
+//     残したキーはその窓が受ける。代わりも無ければ、残したキーと、続けて打つキーを捨てる（dropForWindow）
 //   - 端末多重化ソフトのポップアップの中で打ったコマンドでは、打った client と、出た窓の client が違う。残したキーの宛先を、
 //     出た窓へ引き継ぐ（passKeys）。部品の client の経路だけを使うので、どの端末多重化ソフトでも同じである
 //   - <C-c> と <Esc> は、列の中から見つけて、待ちをやめる
-//   - 期限を過ぎたか、やめた後に届いた窓は、開いてすぐ閉じたことにして、画面に出さない（refuseLateWindow）
+//   - 期限を過ぎたか、やめた後に届いた窓は、開いてすぐ閉じたことにして、画面に出さない（refuseWindow）
 //   - 待つ間に、その client に拡張機能の問いが出たら、それまでに打ったキーは窓に向けたものなので、問いの答えにせずに捨てる
 //     （dropKeysForQuestion）。問いが出ている間のキーは問いが受け、答えた後のキーはまた残す
-//   - 待つ間に別の client が同じ拡張機能を呼んでも、窓は待っている client に出す（popupClient）
+//   - 待つ間に別の client が同じ拡張機能を呼んでも、窓は待っている client に出す（windowClient）
+//
+// popup/open は、どのコマンドの結果かを持たない。頼んだ窓かどうかは、部品の中身で見分ける（windowWait.matches）。同じ窓を続けて
+// 頼んだときは、先に頼んだものの窓とみなす（windowFor）。
 //
 // イベントループの中で結果を待たない。窓を開くには、拡張機能が editor/list や popup/open を頼むので、待ちの間もそれを処理するためである。
 // 拡張機能には再生中（sync）として頼み、窓を開いてから応答させる。
@@ -43,7 +46,11 @@ const (
 	windowWaitNotice = 300 * time.Millisecond
 )
 
-// windowWait は、拡張機能が開く窓の待ちである（clientView.windowWait）。ext から fallback までは、頼む側が startWindowWait の前に入れる。
+// windowDiscards は、窓が出なかった理由の後に添える、続けて打つキーを捨てていることの知らせである。
+const windowDiscards = "（続けて打ったキーは、<Esc> か <CR> まで捨てます）"
+
+// windowWait は、拡張機能が開く窓の待ちである。待っている間は clientView.windowWait に置く。
+// ext から fallback までは、頼む側が startWindowWait の前に入れる。
 type windowWait struct {
 	heldInput
 	c *clientView
@@ -51,17 +58,19 @@ type windowWait struct {
 	ext string
 	// notice は、待っていることの知らせである。
 	notice string
-	// matches は、popup/open の params p が、この待ちの頼んだ窓かを返す。
-	matches func(p *ext.PopupOpenParams) bool
-	// opened は、ext が開いた窓 f が、この待ちを終えるものかを返す。終えるものなら、窓への引き継ぎもする。
-	opened func(f *floatState) bool
+	// matches は、開く部品 c が、この待ちの頼んだ窓かを返す。
+	matches func(c *ext.ViewComponent) bool
+	// opened は、開いた窓 f に、この待ちが持つものを引き継ぐ。
+	opened func(f *floatState)
 	// fallback は、窓を出せない理由 err を知らせ、代わりの窓を出す。出すものが無ければ誤りを返す。
 	fallback func(err error) error
 	// from は、コマンドを打ったポップアップかペインの部品である。タブの中で打ったなら nil である（passKeys）。
 	from *floatState
-	// float は、待つ間に ext が最後に開いた窓である。answered は、応答が届いたことを表す。
+	// float は、待つ間に開いた、この待ちの窓である。answered は、応答が届いたことを表す。
 	float    *floatState
 	answered bool
+	// served は、この待ちの窓とみなしたものが届いたこと、refuse は、届いても断ること（やめたか、期限を過ぎた）を表す。
+	served, refuse bool
 	// stop は、掛けたタイマーを止める。
 	stop func()
 }
@@ -82,6 +91,7 @@ func (e *Editor) startWindowWait(w *windowWait, method string, params any) error
 		return err
 	}
 	c.windowWait = w
+	e.windowWaits = append(e.windowWaits, w)
 	stop := e.stop
 	after := func(d time.Duration, f func()) func() bool {
 		return e.afterFunc(d, func() {
@@ -112,10 +122,16 @@ func (e *Editor) noteWindowWait(w *windowWait, on bool) {
 	})
 }
 
+// forgetWindowWait は、待ち w を、届いた窓を見分けるための列から外す。
+func (e *Editor) forgetWindowWait(w *windowWait) {
+	e.windowWaits = slices.DeleteFunc(e.windowWaits, func(o *windowWait) bool { return o == w })
+}
+
 // windowAnswered は、窓を頼んだ問い合わせの結果 r を受ける。窓を開いてから応答した拡張機能なら、ここで待ちを終える。
 func (e *Editor) windowAnswered(w *windowWait, r *exthost.QueryResult) {
-	e.lateWindows = slices.DeleteFunc(e.lateWindows, func(o *windowWait) bool { return o == w })
+	w.answered = true
 	if w.c.windowWait != w {
+		e.forgetWindowWait(w)
 		return
 	}
 	var res ext.CommandExecuteResult
@@ -127,38 +143,49 @@ func (e *Editor) windowAnswered(w *windowWait, r *exthost.QueryResult) {
 		e.failWindowWait(w, err)
 		return
 	}
-	w.answered = true
-	if w.float != nil {
-		e.endWindowWait(w)
-	}
+	e.settleWindow(w)
 }
 
-// windowOpened は、読み込んでいる client に、拡張機能 extID が窓 f を開いたことを、待ちに伝える。
-func (e *Editor) windowOpened(extID string, f *floatState) {
-	w := e.view.windowWait
-	if w == nil || w.ext != extID || !w.opened(f) {
-		return
-	}
-	w.float = f
-	if w.answered {
-		e.endWindowWait(w)
-	}
-}
-
-// popupClient は、popup/open の ev の窓を出す client を返す。
-//
-// ふつうは、その拡張機能へ最後に問い合わせを始めた client である（extView）。ただし、まだ窓の出ていない待ちがその窓を頼んでいれば、
-// 待っている client にする。待つ間に別の client が同じ拡張機能を呼ぶと、extView は後から呼んだ client を返し、待っている client に
-// 窓が出なくなるためである。
-//
-// req: FR-461
-func (e *Editor) popupClient(ev *exthost.PopupOpenRequest) *clientView {
-	for _, c := range e.clients {
-		if w := c.windowWait; w != nil && w.ext == ev.Extension && w.float == nil && c.attached() && w.matches(&ev.Params) {
-			return c
+// windowFor は、拡張機能 extID が開こうとしている部品 c を頼んだ待ちを返す。無ければ nil である。
+// 待っている途中のものと、待つのをやめたが応答がまだのもののうち、先に頼んだものから選ぶ。
+func (e *Editor) windowFor(extID string, c *ext.ViewComponent) *windowWait {
+	for _, w := range e.windowWaits {
+		if w.ext == extID && !w.served && w.matches(c) {
+			return w
 		}
 	}
-	return e.extView(ev.Extension)
+	return nil
+}
+
+// windowClient は、拡張機能 extID の窓を出す client を返す。w は、その窓を頼んだ待ち（windowFor）である。
+//
+// ふつうは、その拡張機能へ最後に問い合わせを始めた client である（extView）。w があれば、頼んだ client にする。待つ間に別の client が
+// 同じ拡張機能を呼ぶと、extView は後から呼んだ client を返し、待っている client に窓が出なくなるためである。
+//
+// req: FR-461
+func (e *Editor) windowClient(extID string, w *windowWait) *clientView {
+	if w != nil && w.c.attached() {
+		return w.c
+	}
+	return e.extView(extID)
+}
+
+// windowOpened は、待ち w の窓 f が開いたことを覚える。w が nil なら何もしない。待ちを終えるのは settleWindow である。
+func (e *Editor) windowOpened(w *windowWait, f *floatState) {
+	if w == nil {
+		return
+	}
+	w.served = true
+	w.float = f
+	w.opened(f)
+}
+
+// settleWindow は、待ち w の窓が出て、応答も届いていれば、待ちを終える。w が nil なら何もしない。
+// 終えると操作中の client が替わるので、窓を開くリクエストのための withView の外で呼ぶ。
+func (e *Editor) settleWindow(w *windowWait) {
+	if w != nil && w.c.windowWait == w && w.float != nil && w.answered {
+		e.endWindowWait(w)
+	}
 }
 
 // passKeys は、待ち w を始めた部品の client で受けたキーを、出た窓に受けさせる。
@@ -187,7 +214,7 @@ func (e *Editor) endWindowWait(w *windowWait) {
 	}
 	e.keys.dropMouse(w.c)
 	e.passKeys(w)
-	if len(w.mapped) == 0 && w.paste == "" {
+	if !w.any() {
 		return
 	}
 	e.useClient(w.c)
@@ -196,7 +223,7 @@ func (e *Editor) endWindowWait(w *windowWait) {
 }
 
 // failWindowWait は、窓を出せない理由 err で待ち w を終え、代わりの窓を出す。出すものが無ければ、残したキーを捨て、窓に向けて
-// 打ち続けたキーも短い間だけ捨てる（discardKeys）。窓が出ていて応答だけが無いなら、窓が出たものとして終える。
+// 打ち続けたキーも短い間だけ捨てる（dropForWindow）。窓が出ていて応答だけが無いなら、窓が出たものとして終える。
 func (e *Editor) failWindowWait(w *windowWait, err error) {
 	c := w.c
 	if c.windowWait != w {
@@ -206,22 +233,14 @@ func (e *Editor) failWindowWait(w *windowWait, err error) {
 		e.endWindowWait(w)
 		return
 	}
+	w.refuse = true
 	e.clearWindowWait(w)
-	if errors.Is(err, exthost.ErrTimeout) && !w.answered {
-		e.lateWindows = append(e.lateWindows, w)
-	}
 	if c.detached {
 		return
 	}
 	e.useClient(c)
 	if err = w.fallback(err); err != nil {
-		e.dropTyped(c)
-		e.remap.reset()
-		e.showError(err)
-		e.discardKeys(&withdrawnQuestion{
-			c: c, input: true, notice: err.Error() + "（続けて打ったキーは、<Esc> か <CR> まで捨てます）",
-			done: "窓が出なかったので、続けて打ったキーを捨てました",
-		})
+		e.dropForWindow(c, w.heldInput, err)
 		return
 	}
 	e.keys.dropMouse(c)
@@ -229,14 +248,34 @@ func (e *Editor) failWindowWait(w *windowWait, err error) {
 	e.resumeInput(w.heldInput)
 }
 
-// cancelWindowWait は、利用者がやめたので待ち w を終える。窓が出ていれば閉じる。
+// dropForWindow は、窓も代わりのものも出ないと決まった client c（読み込んでいる client）で、理由 err を知らせ、窓に向けて打ったキー
+// （列に残したものと、待ちに止めた held）を捨てる。続けて打つキーも、取り下げた問いの後と同じく短い間だけ捨てる（discardKeys）。
+// 打っている途中で待ちが終わると、残りのキーが元のバッファを編集するためである。
+//
+// c に問いを出している間は、何も捨てない。窓に向けたキーは、問いを出したときに捨ててあり（dropKeysForQuestion）、列にあるのは
+// 問いへの答えである。
+//
+// req: FR-461
+func (e *Editor) dropForWindow(c *clientView, held heldInput, err error) {
+	e.showError(err)
+	if e.asksClient(c) {
+		return
+	}
+	typed := e.dropTyped(c) || held.any()
+	e.remap.reset()
+	notice := err.Error() + windowDiscards
+	e.discardKeys(c, &withdrawnQuestion{input: true, notice: notice, done: "窓が出なかったので、続けて打ったキーを捨てました"})
+	if typed {
+		e.message = warnMessage(notice)
+	}
+}
+
+// cancelWindowWait は、利用者がやめたか、client が終わったので待ち w を終える。窓が出ていれば閉じる。
 // マクロの記録中なら、再生でも窓を閉じるように <Esc> を記録する。
 func (e *Editor) cancelWindowWait(w *windowWait) {
 	c := w.c
+	w.refuse = true
 	e.clearWindowWait(w)
-	if w.float == nil && !w.answered {
-		e.lateWindows = append(e.lateWindows, w)
-	}
 	if c.detached {
 		return
 	}
@@ -254,6 +293,9 @@ func (e *Editor) cancelWindowWait(w *windowWait) {
 func (e *Editor) clearWindowWait(w *windowWait) {
 	w.c.windowWait = nil
 	w.stop()
+	if w.answered {
+		e.forgetWindowWait(w)
+	}
 	e.noteWindowWait(w, false)
 	if !e.keys.empty() {
 		signal(e.keys.ready)
@@ -275,7 +317,7 @@ func (e *Editor) dropKeysForQuestion(c *clientView) {
 	e.escapeWindowWait()
 	typed := e.dropTyped(c)
 	if w := c.windowWait; w != nil {
-		typed = typed || len(w.mapped) > 0 || w.paste != ""
+		typed = typed || w.any()
 		w.heldInput = heldInput{}
 	}
 	if typed {
@@ -286,6 +328,7 @@ func (e *Editor) dropKeysForQuestion(c *clientView) {
 }
 
 // dropTyped は、列に残した client c の入力をすべて捨て、捨てたものがあったかを返す。<C-c> も捨てるので、その印を下ろす。
+// 下ろさないと、次の拡張機能の問い合わせが、利用者の打っていない <C-c> で中断する。
 func (e *Editor) dropTyped(c *clientView) bool {
 	had := e.keys.has(c)
 	e.keys.drop(c)
@@ -334,30 +377,30 @@ func (e *Editor) escapeWindowWait() {
 
 // windowExtensionStopped は、拡張機能 extID が止まったので、その窓を待っていれば代わりのものを出し、遅れて届く窓を忘れる。
 func (e *Editor) windowExtensionStopped(extID string) {
-	e.lateWindows = slices.DeleteFunc(e.lateWindows, func(w *windowWait) bool { return w.ext == extID })
 	for _, c := range slices.Clone(e.clients) {
 		if w := c.windowWait; w != nil && w.ext == extID {
 			w.float = nil // 止まった拡張機能の窓は閉じてある（closeExtensionFloats）
 			e.failWindowWait(w, exthost.ErrUnavailable)
 		}
 	}
+	e.windowWaits = slices.DeleteFunc(e.windowWaits, func(w *windowWait) bool { return w.ext == extID })
 }
 
-// refuseLateWindow は、popup/open の ev が、待つのをやめた窓なら、開かずに true を返す。
+// refuseWindow は、待ち w の窓を拡張機能が開こうとしたとき、w が待つのをやめたものなら、開かずに true を返す。
 // 拡張機能には、開いてすぐ閉じたと知らせる。誤りで答えると、拡張機能が開けなかったことを画面に出すためである。
+// reply は、部品の番号をリクエストに応答する。
 //
-// 同じ窓を続けて頼んだときは、先に頼んだものから届くので、やめたものの数だけ断る。
-func (e *Editor) refuseLateWindow(ev *exthost.PopupOpenRequest) bool {
-	i := slices.IndexFunc(e.lateWindows, func(w *windowWait) bool { return w.ext == ev.Extension && w.matches(&ev.Params) })
-	if i < 0 {
+// req: FR-461
+func (e *Editor) refuseWindow(w *windowWait, reply func(ext.ViewID) error) bool {
+	if w == nil || !w.refuse {
 		return false
 	}
-	e.lateWindows = slices.Delete(e.lateWindows, i, i+1)
+	w.served = true
 	e.floatSeq++
 	id := ext.ViewID(e.floatSeq)
-	_ = ev.Reply(ext.PopupOpenResult{View: id})
-	if err := e.host.Notify(ev.Extension, ext.MethodViewClosed, ext.ViewClosedParams{View: id}); err != nil && !errors.Is(err, context.Canceled) {
-		e.log.Warn("部品の知らせを送れない", "extension", ev.Extension, "err", err)
+	_ = reply(id)
+	if err := e.host.Notify(w.ext, ext.MethodViewClosed, ext.ViewClosedParams{View: id}); err != nil && !errors.Is(err, context.Canceled) {
+		e.log.Warn("部品の知らせを送れない", "extension", w.ext, "err", err)
 	}
 	return true
 }

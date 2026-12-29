@@ -7,7 +7,6 @@ import (
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/command"
-	"github.com/piplupflipper/vi-imitation/internal/exthost"
 )
 
 // ヘルプの語の一覧の窓の待ち（#759。FR-461。基本設計 7.2 の「ヘルプの語の一覧」）。
@@ -28,17 +27,10 @@ func (e *Editor) startHelpWait(bs *bufferState, b *buffer.Buffer, owner, word st
 	return e.startWindowWait(&windowWait{
 		ext: owner, notice: helpOpening,
 		// 同じ拡張機能のほかのファインダー（<Space>ff）とは、見出しと入力の中身で見分ける。
-		matches: func(p *ext.PopupOpenParams) bool {
-			c := p.Component
+		matches: func(c *ext.ViewComponent) bool {
 			return c.Kind == ext.ViewFinder && c.Text == word && strings.HasPrefix(c.Title, helpListTitle)
 		},
-		opened: func(f *floatState) bool {
-			if f.kind != floatFinder {
-				return false
-			}
-			f.helpBack = back
-			return true
-		},
+		opened: func(f *floatState) { f.helpBack = back },
 		fallback: func(err error) error {
 			e.noteHelpListFailed(word, err)
 			return e.openHelp(word)
@@ -57,9 +49,3 @@ func (e *Editor) helpTrail() []helpVisit {
 	}
 	return append(slices.Clone(f.help.back), e.helpVisit(f))
 }
-
-// helpListOpened は、拡張機能 extID が窓 f を開いたことを、窓の待ちに伝える（windowOpened）。popup/open の処理が呼ぶ。
-func (e *Editor) helpListOpened(extID string, f *floatState) { e.windowOpened(extID, f) }
-
-// refuseLateHelpList は、popup/open の ev が、待つのをやめた窓なら、開かずに true を返す（refuseLateWindow）。popup/open の処理が呼ぶ。
-func (e *Editor) refuseLateHelpList(ev *exthost.PopupOpenRequest) bool { return e.refuseLateWindow(ev) }

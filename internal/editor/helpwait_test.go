@@ -256,6 +256,12 @@ func TestHelpDropsKeysOnError(t *testing.T) {
 	if got := h.text(); got != "one\ntwo" {
 		t.Errorf("元のバッファ = %q（message %q）", got, h.message())
 	}
+	h.e.do(func() {
+		// 後から届く異常終了の知らせは、メッセージの行を上書きするので、捨てている間の状態の側で確かめる。
+		if w := h.e.view.withdrawn; w == nil || !strings.HasPrefix(w.notice, "E149") || !strings.HasSuffix(w.notice, windowDiscards) {
+			t.Errorf("捨てている知らせ = %+v", w)
+		}
+	})
 }
 
 // 一覧の窓を待つ間の <Esc> と <C-c> は、それまでに打ったキーを捨てて待ちをやめる。その後のキーは元のバッファで働き、
@@ -275,7 +281,7 @@ func TestHelpWaitCancel(t *testing.T) {
 			if got := h.cursor().Line; got != 1 || h.text() != "one\ntwo\nthree" {
 				t.Errorf("やめた後: %d 行目、%q", got, h.text())
 			}
-			h.eventually("遅れて届いた一覧", func() bool { return len(h.e.lateWindows) == 0 })
+			h.eventually("遅れて届いた一覧", func() bool { return len(h.e.windowWaits) == 0 })
 			h.e.do(func() {
 				if h.floatInLoop() != nil {
 					t.Errorf("遅れて届いた一覧が出た: %q", h.floatInLoop().title)
@@ -300,7 +306,7 @@ func TestHelpWaitLate(t *testing.T) {
 	if msg := h.message(); !strings.Contains(msg, "目次を出しました") {
 		t.Errorf("message = %q", msg)
 	}
-	h.eventually("遅れて届いた一覧", func() bool { return len(h.e.lateWindows) == 0 })
+	h.eventually("遅れて届いた一覧", func() bool { return len(h.e.windowWaits) == 0 })
 	h.e.do(func() {
 		if h.floatInLoop() == nil || h.floatInLoop().title != "ヘルプ: 目次" {
 			t.Errorf("窓 = %+v", h.floatInLoop())
@@ -328,7 +334,7 @@ func TestHelpFallbackInMacro(t *testing.T) {
 func TestHelpWaitCancelInMacro(t *testing.T) {
 	h := start(t, Config{Extensions: helpFinderSpecs(t, helpFinderSlow)})
 	h.keys("qa:help<CR><Esc>ix<Esc>q")
-	h.eventually("記録の後", func() bool { return h.e.keys.empty() && h.cur().state.Recording() == 0 && len(h.e.lateWindows) == 0 })
+	h.eventually("記録の後", func() bool { return h.e.keys.empty() && h.cur().state.Recording() == 0 && len(h.e.windowWaits) == 0 })
 	h.keys("@a")
 	h.settle()
 	h.eventually("再生の後", func() bool { return h.floatInLoop() == nil && h.cur().buf.Text() == "xx" })
