@@ -308,6 +308,8 @@ type KeyParser interface {
 	// Resolve は、溜めた曖昧なキーの列を、最長の完成した登録に決め、結果と、まだ解釈していない残りのキーを返す（State.settle）。
 	Resolve() (results []editcmd.Result, rest []editcmd.Key)
 	Pending() bool
+	// AwaitsCommand は、次のキーがコマンドの最初のキーになるかと、回数の数字の途中かを返す（State.AwaitsCommand）。
+	AwaitsCommand() (ok, counting bool)
 	// Settles は、溜めた曖昧なキーの列が、続けて next を打っても、より長い登録に進めないかを返す（State.Settles）。
 	Settles(next []editcmd.Key, timeout bool) bool
 	SetRecording(on bool)
@@ -425,6 +427,11 @@ func (s *State) Recording() rune { return s.recording }
 
 // Pending は、ノーマルモードかビジュアルモードで、キーの列の解釈が途中であるかを返す。
 func (s *State) Pending() bool { return s.parser.Pending() }
+
+// AwaitsCommand は、ノーマルモードかビジュアルモードで、次のキーがコマンドの最初のキーになるか（ok）を返す。
+// Pending が true でも、回数とレジスター（3、"a）だけを読んだ後なら ok は true である。
+// counting は、回数の数字を読んでいる途中で、続く 0 が回数の続きになるかである。
+func (s *State) AwaitsCommand() (ok, counting bool) { return s.parser.AwaitsCommand() }
 
 // Settles は、ノーマルモードかビジュアルモードで、待っている曖昧なキーの列が、続けて next を打っても、より長い登録に進めないかを返す。
 // timeout は、next の後のキーを待たないことを表す。true なら、呼び出し側は、next を渡す前に Flush で確定させる。

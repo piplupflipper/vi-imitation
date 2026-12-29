@@ -452,7 +452,7 @@ func (e *Editor) feedPending(timeout bool) {
 		e.settleState(nil)
 		return
 	}
-	keys, ok := e.remap.next(e.mapMode(), timeout)
+	keys, ok := e.remap.next(e.mapMode(), e.countPending(), timeout)
 	if !ok {
 		return
 	}
@@ -485,7 +485,7 @@ func (e *Editor) feedRow(keys []editcmd.Key) {
 			ok = e.settleState(nil)
 			continue
 		}
-		next, _ := e.remap.next(e.mapMode(), true)
+		next, _ := e.remap.next(e.mapMode(), e.countPending(), true)
 		ok = e.feedMapped(next)
 	}
 }
@@ -615,17 +615,18 @@ func (e *Editor) feedKey(k editcmd.Key) bool {
 }
 
 // mapMode は、利用者のキーマップを引くモードを返す。
-// ノーマルモードとビジュアルモードでは、キーの列の解釈の途中（"a、d の後など）では引かない。
+// ノーマルモードとビジュアルモードでは、コマンドの最初のキーでだけ引く。回数とレジスター（3、"a）の後は引き（#634）、
+// オペレーターの後と、キーの列か文字の引数の途中（d、g、f の後など）では引かない。
 func (e *Editor) mapMode() mapMode {
 	st := e.cur.state
+	first, _ := st.AwaitsCommand()
 	switch st.Mode() {
 	case command.ModeNormal:
-		// ヘルプの窓が預かっている回数の後も、State が回数を読んだ後と同じく展開しない。
-		if !st.Pending() && !e.helpCounting() {
+		if first {
 			return mapNormal
 		}
 	case command.ModeVisual, command.ModeVisualLine:
-		if !st.Pending() {
+		if first {
 			return mapVisual
 		}
 	case command.ModeInsert:
@@ -634,6 +635,19 @@ func (e *Editor) mapMode() mapMode {
 		return mapCommandLine
 	}
 	return mapNone
+}
+
+// countPending は、ノーマルモードかビジュアルモードで、回数の数字を読んでいる途中かを返す。続く 0 は、回数の続きである。
+// フォーカスのあるポップアップが、State に渡さずに預かっている回数（ヘルプの helpKey と、切り替えの部品の popupKey）も数える。
+func (e *Editor) countPending() bool {
+	switch st := e.cur.state; st.Mode() {
+	case command.ModeNormal, command.ModeVisual, command.ModeVisualLine:
+		_, counting := st.AwaitsCommand()
+		f := e.float
+		return counting || f != nil && f.focused && len(f.count) > 0
+	case command.ModeInsert, command.ModeCommandLine:
+	}
+	return false
 }
 
 // handleResult は、command.State の結果を処理し、操作の失敗（無ければ nil）を返す。

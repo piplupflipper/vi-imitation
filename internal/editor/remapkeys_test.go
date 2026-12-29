@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/command"
 )
 
 // remapText は、キーの列の割り当てのテストの本文である。
@@ -108,6 +109,60 @@ func TestKeymapMidCommand(t *testing.T) {
 			"e (two) x three four five" + rest, at(0, 0),
 		},
 	})
+}
+
+// 回数とレジスターの後でも、キーの列の割り当てを引く。回数の途中の 0 は回数の続きで、0 の割り当てを引かない（#634）。
+// 右辺が : で始まれば、回数はコマンドラインの範囲（.,.+2）になる。
+//
+// 期待値は、TestKeymapMidCommand と同じく、2026-12-29 に Vim 9.1 で確かめた。
+//
+// req: FR-41
+func TestKeymapAfterCount(t *testing.T) {
+	const rest = "\nsix seven\neight\nnine\nten"
+	at := func(line, col int) buffer.Position { return buffer.Position{Line: line, Byte: col} }
+	visual := func(lhs, rhs string) map[string]map[string]string {
+		return map[string]map[string]string{"normal": {"w": "$"}, "visual": {lhs: rhs}}
+	}
+	runRemapCases(t, []remapCase{
+		{"3w", normalKeys("w", "l"), at(0, 0), []string{"3wx"}, "one(two) x three four five" + rest, at(0, 3)},
+		{"3<F2>", normalKeys("<F2>", "x"), at(0, 0), []string{"3<F2>"}, " (two) x three four five" + rest, at(0, 0)},
+		{"右辺の回数がつながる", normalKeys("<F2>", "3x"), at(0, 0), []string{"2<F2>"}, "five" + rest, at(0, 0)},
+		{"右辺の <Esc> が回数を捨てる", normalKeys("<F2>", "<Esc>x"), at(0, 0), []string{"3<F2>"}, "ne (two) x three four five" + rest, at(0, 0)},
+		{"初めの 0 と、回数の中の 0", normalKeys("0", "x"), at(0, 8), []string{"030x"}, "one (two" + rest, at(0, 7)},
+		{"10", normalKeys("0", "$"), at(0, 0), []string{"10x"}, "x three four five" + rest, at(0, 0)},
+		{"1 と 0", normalKeys("1", "x", "0", "$"), at(0, 0), []string{"10x"}, "ne (two) x three four fiv" + rest, at(0, 24)},
+		{"0 で始まる長い割り当て", normalKeys("0x", "$"), at(0, 0), []string{"10x"}, "x three four five" + rest, at(0, 0)},
+		{"数字の列の割り当て", normalKeys("10", "$"), at(0, 0), []string{"210lx"}, "one (two) x three four five\nsix seve\neight\nnine\nten", at(1, 7)},
+		{"レジスターの後の回数", normalKeys("3", "x"), at(0, 0), []string{`"a3dd`}, "six seven\neight\nnine\nten", at(0, 0)},
+		{"レジスターと回数の後", normalKeys("d", "x"), at(0, 0), []string{`"a3dd`}, "(two) x three four five" + rest, at(0, 0)},
+		{"回数とレジスターの後の 0", normalKeys("0", "x"), at(0, 8), []string{`3"a0`}, "one (two three four five" + rest, at(0, 8)},
+		{"オペレーターの後の回数", normalKeys("0", "x", "l", "$"), at(0, 8), []string{"d10l"}, "one (twofour five" + rest, at(0, 8)},
+		{"オペレーターへの展開", normalKeys("d", `"_d`), at(0, 0), []string{"3dd"}, "nine\nten", at(0, 0)},
+		{"回数の後に外れた割り当て", normalKeys("dx", "x", "w", "$"), at(0, 0), []string{"3dw"}, ") x three four five" + rest, at(0, 0)},
+		{"回数の後の時間切れ", normalKeys("gx", "x", "g", "l"), at(0, 0), []string{"3g", keyTimeoutStep, "x"}, "one(two) x three four five" + rest, at(0, 3)},
+		{"ビジュアルモード", visual("w", "l"), at(0, 0), []string{"v3wd"}, "(two) x three four five" + rest, at(0, 0)},
+		{"ビジュアルモードの 0", visual("0", "l"), at(0, 0), []string{"v10ld"}, " three four five" + rest, at(0, 0)},
+		{"範囲になる回数", normalKeys("<F2>", ":s/^/A/<CR>"), at(0, 0), []string{"3<F2>"}, "Aone (two) x three four five\nAsix seven\nAeight\nnine\nten", at(2, 0)},
+		{"マクロとドットリピート", normalKeys("<F2>", "x"), at(0, 0), []string{"qa2<F2>q", "@a", "."}, "wo) x three four five" + rest, at(0, 0)},
+	})
+}
+
+// 同梱の設定の例の "<F2>": ":rename " を回数の後に打つと、Vim と同じく、範囲の付いたコマンドラインで止まる。
+// 続けて打った名前は、本文でなくコマンドラインに入る（#634）。
+//
+// req: FR-41
+func TestKeymapCommandLineAfterCount(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": remapText + "\n"})
+	h := start(t, Config{WorkDir: dir, Keymap: normalKeys("<F2>", ":rename "), KeyTimeout: time.Hour}, "a.txt")
+	h.typeSteps("3<F2>foo")
+	h.e.do(func() {
+		if st := h.cur().state; st.Mode() != command.ModeCommandLine || st.CommandLine() != ".,.+2rename foo" {
+			t.Errorf("3<F2>foo の後: モード %v、コマンドライン %q", st.Mode(), st.CommandLine())
+		}
+	})
+	if got := h.text(); got != remapText {
+		t.Errorf("本文 = %q", got)
+	}
 }
 
 // 割り当ての途中まで一致して外れたキーの列を記録したマクロとドットリピートは、打ったときと同じ操作を繰り返す。

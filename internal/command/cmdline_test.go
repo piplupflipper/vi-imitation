@@ -85,6 +85,34 @@ func TestVisualCommandLine(t *testing.T) {
 	}
 }
 
+// ノーマルモードの回数を付けた : は、カーソルの行から回数の行の範囲を入力した状態で始まる。ビジュアルモードでは回数を使わない。
+// 期待値は、2026-12-29 に Vim 9.1 の getcmdline() で確かめた。
+//
+// req: FR-01
+func TestCountedCommandLine(t *testing.T) {
+	for _, tt := range []struct{ keys, want string }{
+		{":", ""},
+		{"0:", ""},
+		{"1:", "."},
+		{"3:", ".,.+2"},
+		{"99:", ".,.+98"},
+		{`3"a:`, ".,.+2"},
+		{`2"a3:`, ".,.+5"},
+		{"vj3:", "'<,'>"},
+	} {
+		s := setup(t, "a\n|b\nc\nd\ne")
+		feedKeys(s, tt.keys)
+		if s.Mode() != ModeCommandLine || s.CommandLine() != tt.want {
+			t.Errorf("%s: モード %v、コマンドライン %q, want %q", tt.keys, s.Mode(), s.CommandLine(), tt.want)
+		}
+	}
+	s := setup(t, "a\n|b\nc\nd\ne")
+	feedKeys(s, "3:d<CR>")
+	if got := s.buf.Text(); got != "a\ne" {
+		t.Errorf("3:d の後の本文 = %q", got)
+	}
+}
+
 // ビジュアルモードの選択は Selection で読める。o で端を入れ替える。
 //
 // req: FR-01

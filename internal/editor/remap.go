@@ -201,6 +201,7 @@ func inputKeys(in []keyInput) []editcmd.Key {
 
 // next は、溜めた列の先頭を 1 回だけ確定させ、command.State へ渡すキーの列を返す。mode は、次のキーを読むモードである。
 // 溜めた列が空か、mode の登録の途中で続くキーを待つなら、false を返す。timeout なら、登録の途中でも待たずに確定させる。
+// counting なら、回数の数字を読んでいる途中なので、先頭の 0 は回数の続きで、割り当てを引かずにそのまま返す（3 の後の 0。Vim と同じ）。
 //
 // 溜めた列の最も長い接頭辞が登録と一致すれば、その右辺を返す。一致しなければ、先頭の 1 個をそのまま返す。残りは溜めたままにする。
 // 残りのキーがオペレーターか <C-w> の列の途中のキーになるか、別のモード（i の後のインサートモード）や問いのキーになるかは、
@@ -208,11 +209,14 @@ func inputKeys(in []keyInput) []editcmd.Key {
 // Vim も、割り当てに当たらなかったキーを 1 個ずつ取り出し、残りはそれを読む時点のモードで割り当てを引く（src/getchar.c の vgetorpeek）。
 //
 // req: FR-41
-func (r *remapper) next(mode mapMode, timeout bool) ([]remapKey, bool) {
+func (r *remapper) next(mode mapMode, counting, timeout bool) ([]remapKey, bool) {
 	if len(r.pending) == 0 {
 		return nil, false
 	}
 	keys := r.typed()
+	if counting && keys[0] == editcmd.Rune('0') {
+		mode = mapNone
+	}
 	if _, longer := r.lookup(mode, keys); longer && !timeout {
 		r.mode = mode
 		return nil, false
@@ -243,22 +247,23 @@ func (r *remapper) settles(s keySettler, ahead []editcmd.Key, timeout bool) bool
 // expand は、溜めた列を、続くキーを待つところまで確定させ、確定したキーと、それを p で解釈した結果を返す。
 // 操作を実行せずに結果を知りたいとき（ポップアップを閉じるかの判定、キーの一覧の判定）に使う。
 //
-// mode は、p が初期状態のときのモードである。p は、State の代わりに確定したキーを解釈する Parser で、キーの列の途中かを決める。
+// mode は、p がコマンドの最初のキーを待つときのモードである。p は、State の代わりに確定したキーを解釈する Parser で、キーの列の途中かを決める。
 // p が nil なら、いつも mode で引く。操作がモードを変えても（i、:）、mode のまま引く。
 // timeout なら、最初の 1 回は待たずに確定させる。
 func (r *remapper) expand(mode mapMode, p *input.Parser, timeout bool) (keys []remapKey, results []editcmd.Result) {
 	late := false
 	for {
-		m := mode
+		m, counting := mode, false
 		if p != nil {
 			if r.settles(p, nil, late) {
 				results = append(results, p.Flush()...)
 			}
-			if p.Pending() {
+			var first bool
+			if first, counting = p.AwaitsCommand(); !first {
 				m = mapNone
 			}
 		}
-		next, ok := r.next(m, timeout)
+		next, ok := r.next(m, counting, timeout)
 		if !ok {
 			return keys, results
 		}

@@ -218,7 +218,7 @@ func TestRemapperEmpty(t *testing.T) {
 			if r.settles(p, nil, true) {
 				t.Errorf("モード %d の %v: 待っている操作を先に確定させる", mode, k)
 			}
-			keys, ok := r.next(mode, false)
+			keys, ok := r.next(mode, false, false)
 			if !ok || len(keys) != 1 || keys[0] != (remapKey{key: k}) || r.pendingKeys() {
 				t.Errorf("モード %d の %v: next = %v, %v、溜めた列 %v", mode, k, keys, ok, r.pending)
 			}

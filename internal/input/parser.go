@@ -93,6 +93,16 @@ func (p *Parser) Pending() bool {
 	return p.st != stNormal || len(p.seq) > 0 || p.count > 0 || p.cur > 0 || p.cmd.Register != 0
 }
 
+// AwaitsCommand は、次のキーがコマンドの最初のキーになるか（ok）を返す。初期状態と、回数とレジスター（3、"a）だけを読んだ後が当たる。
+// オペレーターの後と、キーの列か文字の引数の途中では、ok は false である。
+// counting は、回数の数字を読んでいる途中かである。このとき、続く 0 はコマンドでなく回数の続きになる。
+//
+// 呼び出し側は、利用者のキーマップをこの間だけ引く。Vim も、回数とレジスターの後はノーマルモードの割り当てを引き、
+// 回数の途中の 0 だけは引かない（src/normal.c の normal_cmd_get_count の no_zero_mapping）。
+func (p *Parser) AwaitsCommand() (ok, counting bool) {
+	return p.st == stNormal && len(p.seq) == 0, p.cur > 0
+}
+
 // PendingRegister は、解釈の途中の入力が、回数の無い " と名前だけ（"a）であれば、その名前と true を返す。
 // 呼び出し側（command.State）は、この間に打ったキーを拡張機能のポップアップのキーに当てるかを決めるのに使う（FR-315）。
 // 名前は検査していない（stRegister と同じく、command が確かめる）。

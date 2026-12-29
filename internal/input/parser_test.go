@@ -358,6 +358,37 @@ func TestParserPending(t *testing.T) {
 	}
 }
 
+// AwaitsCommand は、初期状態と、回数とレジスターだけを読んだ後で true を返し、回数の数字の途中かも返す。
+func TestParserAwaitsCommand(t *testing.T) {
+	for _, tt := range []struct {
+		keys         string
+		ok, counting bool
+	}{
+		{"", true, false},
+		{"3", true, true},
+		{"30", true, true},
+		{`"`, false, false},
+		{`"a`, true, false},
+		{`3"a`, true, false},
+		{`"a3`, true, true},
+		{"d", false, false},
+		{"2d", false, false},
+		{"d2", false, true},
+		{"g", false, false},
+		{"3g", false, true},
+		{"f", false, false},
+		{"q", false, false},
+		{"<C-w>", false, false},
+		{"dw", true, false},
+	} {
+		p := NewParser(DefaultKeymap())
+		feed(p, tt.keys)
+		if ok, counting := p.AwaitsCommand(); ok != tt.ok || counting != tt.counting {
+			t.Errorf("%q の後の AwaitsCommand = %v, %v, want %v, %v", tt.keys, ok, counting, tt.ok, tt.counting)
+		}
+	}
+}
+
 // req: FR-02
 func TestParserCountClamp(t *testing.T) {
 	p := NewParser(DefaultKeymap())

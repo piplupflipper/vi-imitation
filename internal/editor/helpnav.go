@@ -343,17 +343,11 @@ func helpMoveKey(k editcmd.Key) bool {
 
 // helpTyped は、利用者が打ったキー k を、設定の keymap で展開せずにヘルプの窓へ渡すかを返す（handleKey）。
 // ヘルプの中の移動のキーは、設定が別の操作を割り当てていても、ヘルプの中では移動にするためである。
-// 設定の左辺の途中（g<Tab> の g の後）と、State がキーの列の途中のときは渡さない。
+// 設定の左辺の途中（g<Tab> の g の後）と、State がキーの列の途中のときは渡さない。回数の後（3<Tab>）は渡す。
 //
 // req: FR-460
 func (e *Editor) helpTyped(k editcmd.Key) bool {
-	return helpMoveKey(k) && e.helpFloat() != nil && !e.remap.pendingKeys() && (e.helpCounting() || e.mapMode() == mapNormal)
-}
-
-// helpCounting は、ヘルプの窓が、移動のキーの前の回数を預かっているか（helpKey）を返す。
-func (e *Editor) helpCounting() bool {
-	f := e.helpFloat()
-	return f != nil && len(f.count) > 0
+	return helpMoveKey(k) && e.helpFloat() != nil && !e.remap.pendingKeys() && e.mapMode() == mapNormal
 }
 
 // helpKey は、ヘルプの窓 f のノーマルモードのキー k を、次のとおりに扱い、扱ったら true を返す（floatKey）。
