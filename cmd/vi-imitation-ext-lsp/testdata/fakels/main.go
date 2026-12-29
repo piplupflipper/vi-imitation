@@ -350,10 +350,19 @@ func main() {
 	}
 	logEntry("start", map[string]int{"pid": os.Getpid(), "ppid": os.Getppid()})
 	logEntry("env", map[string]string{"virtualEnv": os.Getenv("VIRTUAL_ENV"), "exe": os.Args[0]})
+	// NewConn は、戻る前に読み取りを始める。ハンドラーは conn を使うので、conn に入れ終えるまで待たせる（#1087）。
+	ready := make(chan struct{})
 	conn = rpc.NewConn(os.Stdin, os.Stdout, rpc.HandlerFuncs{
-		Request:      request,
-		Notification: notification,
+		Request: func(ctx context.Context, req *rpc.Request, reply rpc.Replier) {
+			<-ready
+			request(ctx, req, reply)
+		},
+		Notification: func(ctx context.Context, n *rpc.Notification) {
+			<-ready
+			notification(ctx, n)
+		},
 	}, rpc.WithCancelMethod("$/cancelRequest"))
+	close(ready)
 	<-conn.Done()
 	logEntry("closed", conn.Err().Error())
 	if *linger {
