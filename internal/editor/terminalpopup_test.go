@@ -463,6 +463,72 @@ func TestTerminalPopupRelay(t *testing.T) {
 	}
 }
 
+// :terminal.popup の窓（Config.RunPopupWaits）の中の -remote（FR-342）は、窓が開いた知らせと、中継が繋いだ知らせより先に届くことがある。
+// 先に届いても、-remote の知らせを窓の案内で上書きせず、窓のコマンドが終わった後も残す（#1066）。キーは、窓のコマンドが終わるまで捨てる。
+// -remote で移っていない次の窓では、案内を出す。
+//
+// req: FR-342
+func TestTerminalPopupKeepsRemoteMessage(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "abc\n", "b.txt": "w\nx\n"})
+	runs := make(chan PopupOptions, 4)
+	release := make(chan struct{}, 4)
+	run := func(_ string, _ []string, _ string, opts PopupOptions) error {
+		runs <- opts
+		<-release
+		return nil
+	}
+	h := start(t, Config{WorkDir: dir, RunPopup: run, RunPopupWaits: true}, "a.txt")
+	file := filepath.Join(dir, "b.txt")
+	rt := &rawTerm{exitTerm: &exitTerm{fakeTerm: newFakeTerm()}}
+	h.peers = append(h.peers, rt.fakeTerm)
+	if err := h.e.Attach(rt, ClientInfo{ID: 2, WorkDir: dir, Pane: "t7", Files: []string{file}}); err != nil {
+		t.Fatalf("Attach = %v", err)
+	}
+	b := &peer{h: h, term: rt.exitTerm}
+	popup := func() PopupOptions {
+		t.Helper()
+		b.keys(":terminal.popup lazygit<CR>")
+		select {
+		case opts := <-runs:
+			return opts
+		case <-time.After(5 * time.Second):
+			t.Fatal("RunPopup が呼ばれない")
+			return PopupOptions{}
+		}
+	}
+	// held は、イベントループの上（eventually の中）で、client 2 のキーを捨てているかを返す。
+	held := func() bool { return h.e.findClient(2).popupHold != 0 }
+
+	const want = "-remote で b.txt を開きました"
+	for _, tt := range []struct {
+		name  string
+		begin func(PopupOptions)
+	}{
+		{"窓が開いた知らせ", func(opts PopupOptions) { close(opts.Opened) }},
+		{"中継が繋いだ知らせ", func(opts PopupOptions) { opts.Relay(func([]byte) {}) }},
+	} {
+		opts := popup()
+		err := h.e.Attach(&exitTerm{fakeTerm: newFakeTerm()}, ClientInfo{ID: 3, WorkDir: dir, Pane: "t7", Files: []string{file}, Remote: true})
+		if !errors.Is(err, ErrHandedOver) {
+			t.Fatalf("%s: -remote の Attach = %v, want ErrHandedOver", tt.name, err)
+		}
+		tt.begin(opts)
+		h.eventually(tt.name+"の処理", held)
+		if msg := h.clientMessage(2); msg != want {
+			t.Errorf("%sの後のメッセージ = %q, want %q", tt.name, msg, want)
+		}
+		release <- struct{}{}
+		h.eventually("窓のコマンドの終わり", func() bool { return !held() })
+		if msg := h.clientMessage(2); msg != want {
+			t.Errorf("%sの後に窓のコマンドが終わった後のメッセージ = %q, want %q", tt.name, msg, want)
+		}
+	}
+
+	close(popup().Opened)
+	h.eventually("次の窓の案内", func() bool { return h.clientMessageInLoop(2) == popupHoldMessage })
+	release <- struct{}{}
+}
+
 // キーに { "command": "terminal.popup", "args": ... } で割り当てると、コマンドラインを出さずに同じくポップアップで動かす（FR-154）。
 // マクロに記録した :terminal.popup は、再生でもポップアップを開き、ポップアップの終わりを待たずに再生の残りを続ける。
 //

@@ -169,6 +169,12 @@ type clientView struct {
 	popupHold uint64
 	// popupHoldEnded は、窓のコマンドが終わった :terminal.popup の印のうち、最も新しいものである（startPopupHold が終わった後に始めない）。
 	popupHoldEnded uint64
+	// popupRemoted は、この client のペインの上の窓からの -remote で、この client のタブへ移ったとき（handOver）に、最後に付けていた
+	// :terminal.popup の印である。印がこれ以下の窓は、後から開いた知らせと中継の知らせが届いても案内を出さない（showPopupGuide。#1066）。
+	// 印は窓が開く前に付けるので（startPopupShell）、前の窓が閉じるのを待っている次の窓も含む。待っている間に前の窓から -remote が届くと、
+	// 次の窓が開いたときの案内を出さない。中継が繋いでいなければ、<C-c> でない最初のキーで案内を出し、キーは捨てる（popupHeldKey）。
+	// 中継が繋いでいれば、キーは窓のコマンドへ届くが、中継の案内は、その窓が閉じるまで出さない。その次に開く窓では、どちらの案内も出す。
+	popupRemoted uint64
 	// popupRelay は、この client で打った :terminal.popup の窓（herdr app）の中継が繋いでいる間の、中継へ生の入力を送る先である（#517）。
 	// nil なら繋いでいない。イベントループが置き、入力を読む goroutine（forwardInput）が読む。
 	popupRelay atomic.Pointer[popupRelay]
@@ -494,6 +500,9 @@ func (e *Editor) handOver(info ClientInfo) (bool, error) {
 	e.stopKeyTimer()
 	// -remote の client はふつうポップアップの中にいる（InPopup）が、閉じるポップアップはその下のペインで決めるので、Pane を直に読む（#325 の 2026-12-02 の裁定）。
 	from, to := info.Pane, o.info.Pane
+	if from != "" && from == o.info.layoutPane() {
+		o.popupRemoted = e.popupHoldSeq
+	}
 	closeFn, focus, log := e.cfg.CloseRunPopup, e.cfg.FocusPane, e.log
 	if from == to || to == "" {
 		focus = nil
