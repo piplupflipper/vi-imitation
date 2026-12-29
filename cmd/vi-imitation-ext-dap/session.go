@@ -1061,7 +1061,9 @@ func (s *session) closeConn(p *adapterProc) {
 // stopServerPortAdapter は、serverPort のセッションをアダプターの使い手から外し、ほかに使い手が無ければ、アダプターが自分で終わるのを
 // 待たずに、アダプターだけを止める。そのうえで接続を閉じる。ほかに使い手があれば、接続だけを閉じる。
 // デバッグ対象が置いていった子孫は、ほかのつなぎ方の hurryEnd と同じく、見張りに残させ、lingerAdapter が決める時点で止める。
-// 猶予 grace までにアダプターが終わらなければ、見張りごと止める（killWithin）。
+// 見張りは guardGrace でアダプターへ SIGKILL を送るので、猶予 grace までに終わりの知らせが無いのは、見張りが動いていないときである。
+// そのときは、killWithin の猶予の後と同じく、見張りへ SIGKILL を送る。
+// もう一度 SIGTERM を送って待つと、拡張機能の終わり（shutdown）の上限が、本体の期限を超えるためである。
 //
 // 1 つのセッションについて、disconnect と run の 2 つの goroutine から呼ばれうる。アダプターを止めるシグナルを送るのは、最後の使い手として
 // 抜けた 1 回だけで、同じセッションの後の呼び出しは、アダプターの終わりを待つ。最後でないセッションは、見張りへシグナルを送らない。
@@ -1086,10 +1088,10 @@ func (s *session) stopServerPortAdapter(grace time.Duration) {
 	defer t.Stop()
 	select {
 	case <-p.done:
-		s.closeConn(p)
 	case <-t.C:
-		s.killWithin(grace)
+		_ = p.cmd.Process.Kill()
 	}
+	s.closeConn(p)
 }
 
 // killGrace は、kill で SIGTERM を送ってから SIGKILL を送るまでの猶予である。値は仮。

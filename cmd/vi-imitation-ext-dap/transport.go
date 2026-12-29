@@ -42,6 +42,9 @@ type adapterProcess struct {
 	args    []string
 	env     []string
 	cwd     string
+	// port は、serverPort で、アダプターに待ち受けさせる TCP のポートである。ほかのつなぎ方では 0。
+	// 見張りが、別のコマンド（シェルのスクリプトなど）が子として起動したアダプターを見分けるのに使う（guard_linux.go の guardPortArg）。
+	port int
 }
 
 // adapterLink は、起動するアダプターの標準入出力の用意と、アダプターへの接続の作り方を、つなぎ方ごとに決める。
@@ -383,6 +386,7 @@ func spawn(d *debugger, spec *runSpec) (*session, error) {
 			if err != nil {
 				return err
 			}
+			p.port = port
 			link.dial = &endpoint{host: host, port: port}
 			if err := s.startProcess(p); err != nil {
 				return err

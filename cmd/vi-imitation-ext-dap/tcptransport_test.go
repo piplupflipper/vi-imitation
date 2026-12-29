@@ -7,10 +7,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -258,6 +260,93 @@ func TestServerPortLeftChildren(t *testing.T) {
 			h.mustExec(cmdStart, 0)
 			checkLeft(t, pids, false)
 			h.waitSigns(bp2, exec2)
+		})
+	}
+}
+
+// TestServerPortWrapper は、serverPort のアダプターを、子として起動して待つシェル（exec しないラッパー）で包んでも、シェルだけでなく
+// アダプターも、disconnect の応答の後にすぐ止めること、デバッグ対象が置いていった子孫は残すことを確かめる（#1096）。
+//
+// アダプターが残ると、接続を開いたままなので、拡張機能は eofGrace まで待ってから接続を閉じ、終わりの知らせが遅れる。
+// 遅れは、時間を測らずに、接続がアダプターの側から終わった（EOF）ことで見る。
+//
+// req: FR-284
+func TestServerPortWrapper(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		op    ext.Operation
+		leave bool
+	}{
+		{"terminate", cmdStop, false},
+		{"exited", cmdContinue, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := map[string]any{"keepConn": true}
+			if tc.leave {
+				leaving(t, fake)
+			}
+			h := tcpHost(t, scriptDef(t.TempDir(), `"$2" -listen "127.0.0.1:$3"; exit 0`), "launch", map[string]any{"fake": fake})
+			h.mustExec(cmdStart, 0)
+			adapter := h.waitPID("adapter")
+			h.waitSigns(bp2, exec2)
+			s := h.waitSessions(1)[0]
+			h.mustExec(tc.op, 0)
+			var pids []int
+			if tc.leave {
+				pids = h.waitLeftPIDs()
+			}
+			h.waitEnded()
+			waitGone(t, "adapter under the wrapper", adapter)
+			c := s.getConn()
+			c.mu.Lock()
+			err := c.err
+			c.mu.Unlock()
+			if !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
+				t.Errorf("the connection ended with %v, want it ended by the adapter", err)
+			}
+			if tc.leave {
+				checkLingering(t, s, pids)
+			}
+		})
+	}
+}
+
+// TestPortHolders は、portHolders が、ポートで待ち受けるプロセスと、受けた接続を持つプロセスを返し、そのポートへ繋いだ側と、
+// 関わりの無いプロセスを返さないことを、IPv4 と IPv6 で確かめる。
+func TestPortHolders(t *testing.T) {
+	for _, addr := range []string{"127.0.0.1:0", "[::1]:0"} {
+		t.Run(addr, func(t *testing.T) {
+			ln, err := net.Listen("tcp", addr)
+			if err != nil {
+				t.Skipf("cannot listen on %s: %v", addr, err)
+			}
+			defer ln.Close() //nolint:errcheck // テストの終わりに閉じるだけ
+			port := ln.Addr().(*net.TCPAddr).Port
+			self := os.Getpid()
+			// 親のプロセス（go test など）は、このポートに関わらない。
+			pids := []int{os.Getppid(), self}
+			check := func(what string, port int, want ...int) {
+				t.Helper()
+				if got := portHolders(pids, port); !slices.Equal(got, want) {
+					t.Errorf("%s: portHolders = %v, want %v", what, got, want)
+				}
+			}
+			check("listening", port, self)
+
+			client, err := net.Dial("tcp", ln.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close() //nolint:errcheck // テストの終わりに閉じるだけ
+			served, err := ln.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = ln.Close()
+			check("accepted", port, self)
+			_ = served.Close()
+			// 残っているのは、そのポートへ繋いだ側だけである。
+			check("connected to the port", port)
 		})
 	}
 }
