@@ -81,6 +81,25 @@ func TestCommandLineDeleteKeysMacro(t *testing.T) {
 	}
 }
 
+// 囲みの関数名、文字列、タグの入力欄でも、<C-w> は前の単語を、<C-u> はすべてを消す。空の入力欄で打っても取り消さない。
+//
+// req: FR-527
+func TestSurroundInputDeleteKeys(t *testing.T) {
+	for _, tt := range []struct{ keys, want string }{
+		{"saiwffoo bar<C-u>baz<CR>", "baz(abc)"},
+		{"saiwfa.b<C-w>c<CR>", "a.c(abc)"},
+		{"saiwf<C-w><C-u>baz<CR>", "baz(abc)"},
+		{"saiwia b<C-w>c<CR>x<C-u><C-u>d<CR>", "a cabcd"},
+		{"saiwtdiv open<C-w><C-w>p<CR>", "<p>abc</p>"},
+	} {
+		s := setup(t, "|abc")
+		feedKeys(s, tt.keys)
+		if got := s.buf.Text(); got != tt.want || s.Mode() != ModeNormal {
+			t.Errorf("%s = %q（mode = %v）, want %q", tt.keys, got, s.Mode(), tt.want)
+		}
+	}
+}
+
 // <C-w> と <C-u> の後の <Up> は、消した後の行で始まる履歴をたどる。<C-u> で空にした行は、<Esc> で履歴に積まない。
 //
 // req: FR-527, FR-447
