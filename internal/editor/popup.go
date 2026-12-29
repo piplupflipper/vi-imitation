@@ -1764,7 +1764,7 @@ func (e *Editor) viewClose(ev *exthost.ViewClose) {
 		return
 	}
 	e.withView(c, func() { e.closeAnyFloat(f, false) })
-	e.windowClosedBy(ev.Extension, c)
+	e.windowClosedBy(f, c)
 }
 
 // componentKind は、部品の種類を floatKind にする。

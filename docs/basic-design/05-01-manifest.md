@@ -63,7 +63,7 @@
 それより古い本体は `modes` を読まずに捨て、キーをノーマルモードに割り当てる。
 
 `contributes.commands` の `opens` に `window` を書いたコマンドでは、本体は、窓が出るまでに打ったキーを出た窓に渡す（#791、基本設計 5.4「窓を開くコマンド」）。
-`window` のほかの値は、警告にして無視する。
+`window` のほかの値と、`contributes.commands` のほかの項目（`contributes.popupKeys` など）に書いた `opens` は、警告にして無視する。
 `opens` は拡張機能 API 0.56.0 で使える。
 それより古い本体は `opens` を読まずに捨て、窓が出る前に打ったキーを元のバッファに渡す。
 

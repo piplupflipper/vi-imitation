@@ -378,6 +378,9 @@ func (e *Editor) noteViewClient(f *floatState, act viewAct) {
 		return
 	}
 	e.extClient[f.ext] = e.view
+	if act != viewActOther {
+		e.noteAsk(f.ext, true) // 選んだ項目やキーで、拡張機能が次の窓を開くことがある（windowwait.go）
+	}
 	if f.pane {
 		e.notePane(f.ext, f)
 	} else {

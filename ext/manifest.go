@@ -193,7 +193,8 @@ type Contribution struct {
 	// Opens は、Contributes.Commands の項目で、コマンドが何を開くかである（#791。API 0.56.0 で足した。FR-518）。
 	// 書けるのは OpensWindow だけで、ほかの値は警告にして無視する。省くと、何も開かないコマンドとして扱う。
 	// 書いたときに拡張機能が守ることは、OpensWindow の説明にある。
-	// 古い本体は読まずに捨て、窓が出る前に打ったキーを元のバッファに渡す。ほかの種類の操作では読まない。
+	// 古い本体は読まずに捨て、窓が出る前に打ったキーを元のバッファに渡す。
+	// ほかの種類の操作と Contributes.PopupKeys の項目では読まず、書くと警告する。
 	Opens OpensKind `json:"opens,omitempty"`
 	// Description は、操作の説明文である（基本設計 5.1）。本体はキーの一覧（FR-90）とヘルプ（:help）に出す。無ければ省く。
 	// 足したのは API 0.4.0 の後だが、版は上げていない（APIVersion の doc）。
@@ -235,6 +236,9 @@ type OpensKind string
 //   - 応答に Transaction か Open を付けて、窓を開かないと、本体はそれを使わずに、失敗として知らせる
 //
 // 待つ間に利用者が <Esc> か <C-c> を打つと、本体は待つのをやめる。その後に届いた窓は出さずに、ID を応答してすぐ view/closed を送る。
+// 同じ拡張機能のほかのコマンドの窓かもしれなければ、出す。
+//
+// 本体は、窓がどのコマンドのものかを、開いた順と応答の順から決める。決められなければ、窓は出し、残したキーは捨てて知らせる。
 const OpensWindow OpensKind = "window"
 
 // Known は、k がこの版の API の知っている値か、空かを返す。
@@ -338,7 +342,7 @@ func (m *Manifest) HandlesFileType(ft string) bool {
 //   - FormatOnSaveSetting が空でなければ、"/" で始まり、参照トークンに "*" が無く、SaveHook が true で、Provides に format があること
 //
 // 未知の種類の契機と、未知の操作の名前の provides と、Contributes.PopupKeys の未知の Action と、Contributes.Commands の Modes の
-// 書けない名前と、Opens の未知の値は、誤りにせず、warnings に 1 件ずつ返す。
+// 書けない名前と、Opens の未知の値と、Contributes.Commands のほかに書いた Opens は、誤りにせず、warnings に 1 件ずつ返す。
 // API の後の版で契機の種類を足しても、古い本体が新しい拡張機能の宣言ファイルを丸ごと拒まないようにするためである。
 // 本体は未知の契機だけを無視する（KnownActivation）。
 // 契機がすべて未知なら、その拡張機能は起動しないが、誤りにはしない。
@@ -388,6 +392,21 @@ func (m *Manifest) Validate() (warnings []error, err error) {
 
 	errs = append(errs, m.validateStatusLine()...)
 
+	for _, group := range []struct {
+		field string
+		items []Contribution
+	}{
+		{"operators", m.Contributes.Operators},
+		{"motions", m.Contributes.Motions},
+		{"textObjects", m.Contributes.TextObjects},
+		{"popupKeys", m.Contributes.PopupKeys},
+	} {
+		for i, c := range group.items {
+			if c.Opens != "" {
+				warnings = append(warnings, fmt.Errorf("contributes.%s[%d].opens は、contributes.commands の項目にだけ書けるので無視する", group.field, i))
+			}
+		}
+	}
 	for i, c := range m.Contributes.Commands {
 		if !c.Opens.Known() {
 			warnings = append(warnings, fmt.Errorf("contributes.commands[%d].opens %q は未知の値なので無視する", i, c.Opens))

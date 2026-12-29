@@ -130,7 +130,10 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 		e.diffStartRequest(ev)
 	case *exthost.PaneOpenRequest:
 		e.extOpened(ev.Extension) // 選んだ後に取っておいたキーは、開いたペインか元の画面へ（inputask.go の startAskGap）
-		w := e.windowFor(ev.Extension, &ev.Params.Component)
+		var w *windowWait
+		if ev.Params.Placement == ext.PaneCenter || e.cfg.OpenPane == nil { // 分割するペインは、待っている窓ではない
+			w = e.windowFor(ev.Extension, &ev.Params.Component)
+		}
 		c := e.windowClient(ev.Extension, w)
 		e.withView(c, func() { e.paneOpenRequest(ev, w) })
 		e.settleWindow(c.windowWait)
