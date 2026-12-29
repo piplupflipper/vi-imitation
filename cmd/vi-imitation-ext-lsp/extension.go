@@ -351,6 +351,19 @@ func (x *extension) background() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(x.ctx, x.requestTimeout)
 }
 
+// offLoop は、ハンドラーの ctx が終わるか、拡張機能が終わるときに終わる ctx を返す。ハンドラーが起こした goroutine から、本体へ
+// 問い合わせる（option/get など）のに使う。
+// ハンドラーの ctx には、ループの上で呼んでいることの印が付いていて、ハンドラーが戻るまでは、別の goroutine から使っても、
+// 本体への問い合わせが server.ErrEditInHandler になる。返す ctx には、この印が無い。
+func (x *extension) offLoop(ctx context.Context) (context.Context, context.CancelFunc) {
+	out, cancel := context.WithCancel(x.ctx)
+	stop := context.AfterFunc(ctx, cancel)
+	return out, func() {
+		stop()
+		cancel()
+	}
+}
+
 // locateKind は、移動の操作の種類（定義、実装、型の定義）である。
 type locateKind struct {
 	// what は、利用者へ出す操作の名前である（「定義」など）。
