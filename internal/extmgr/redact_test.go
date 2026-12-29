@@ -141,7 +141,7 @@ func TestSyncHidesCredentials(t *testing.T) {
 	e := newEnv(t)
 	e.opts.Env = append(slices.Clone(e.opts.Env), noProxy...)
 	out := e.sync(t, Spec{Name: "hello", Repo: "http://bob:SECRET@127.0.0.1:1/x.git", Version: "main"}) //nolint:gosec // G101: 除くことを確かめる偽の値
-	if len(out) != 1 || out[0].Err == nil || !strings.Contains(out[0].Err.Error(), "clone --quiet --no-checkout -- http://127.0.0.1:1/x.git") {
+	if len(out) != 1 || out[0].Err == nil || !strings.Contains(out[0].Err.Error(), "clone --quiet --no-checkout --origin origin -- http://127.0.0.1:1/x.git") {
 		t.Fatalf("Sync = %+v, want git clone の失敗", out)
 	}
 	if strings.Contains(out[0].Err.Error(), "SECRET") || strings.Contains(out[0].Err.Error(), "bob") {

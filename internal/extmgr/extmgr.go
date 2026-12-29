@@ -274,9 +274,11 @@ type Outcome struct {
 	//   - ExtensionsDir の別のディレクトリ（specs に並べたものか、手で置いたもの）と宣言ファイルの ID が重なり、
 	//     本体（config.LoadExtensions）がこの拡張機能を使わないこと
 	//   - Options.BundledDirs の同梱の拡張機能と ID が重なり、本体が同梱のものの代わりにこの拡張機能を使うこと
+	//   - 設定に並べなくなった拡張機能（ActionRemoved、ActionKept）の、取得したソースを残したことと、その場所と理由
 	//
-	// すべての拡張機能を見てから決めるので、PhaseDone の Event.Outcome には入れず、
+	// ID の重なりは、すべての拡張機能を見てから決めるので、PhaseDone の Event.Outcome には入れず、
 	// Sync の戻り値と、その後に送る PhaseWarning の Event で知らせる。
+	// ソースを残したことは、PhaseDone の Event.Outcome と Sync の戻り値に入れる。
 	Warning error
 }
 
@@ -345,6 +347,7 @@ var repoEnvVars = map[string]bool{
 //
 // その後、ロックファイルに記録があり specs に無い名前を削除する（FR-122）。
 // 削除するのは、Sync が入れた印のあるディレクトリだけで、印の無いもの（利用者が手で置いたもの）は残す（ActionKept）。
+// 取得したソースは、利用者が作った参照、コミットに無い中身などがあれば残し、Outcome.Warning で知らせる（discardSource、#1061）。
 // ロックファイルに記録の無い名前のディレクトリには触らない。
 // KeepUnlisted が true のときと、specs に誤りのある Spec があるときは、削除を一切しない。
 // specs に並べた名前のディレクトリが、印の無いまま既にあるときも、上書きせずに失敗にする。
@@ -398,6 +401,8 @@ type target struct {
 	// pinned は、ロックファイルに使える記録があることを表す。commit がその記録である。
 	pinned bool
 	commit string
+	// fetched は、resolve が commit を名指しして取得元から取得したことを表す。
+	fetched bool
 	// installed は、入れてあるものの印の記録である。印が無ければ nil。
 	installed *LockEntry
 	// err は、Spec の誤りか、印の無いディレクトリが既にあることである。
@@ -481,13 +486,14 @@ func (s *syncer) sync(ctx context.Context, specs []Spec) ([]Outcome, error) {
 		}
 	}
 
-	if ctx.Err() == nil {
-		for i, name := range unlisted {
-			s.index = len(specs) + i + 1
-			o := s.remove(&lock, name)
-			s.done(&o)
-			outcomes = append(outcomes, o)
+	for i, name := range unlisted {
+		if ctx.Err() != nil {
+			break
 		}
+		s.index = len(specs) + i + 1
+		o := s.remove(ctx, &lock, name)
+		s.done(&o)
+		outcomes = append(outcomes, o)
 	}
 	if err := writeLock(s.opts.LockPath, &lock); err != nil {
 		return outcomes, err
@@ -681,13 +687,20 @@ func (s *syncer) install(ctx context.Context, t *target) Outcome {
 	if err = s.checkRootTree(ctx, src, commit); err != nil {
 		return fail(err)
 	}
-	// 確かめてから書き換えるまでの間を短くするために、checkout との間に処理を入れない。
+	origin := s.fromOrigin(ctx, src, commit, t.fetched)
+	// 確かめてから書き換えるまでの間を短くするために、checkout との間に時間のかかる処理を入れない。hookFiles は、数個のファイルを読むだけである。
 	if err = s.checkUnsaved(ctx, src, commit); err != nil {
 		return fail(err)
 	}
-	if err = s.checkout(ctx, src, commit); err != nil {
+	hooks, herr := hookFiles(src)
+	err = s.checkout(ctx, src, commit)
+	if herr == nil {
+		recordHooks(src, hooks) // 取り出しが失敗しても、フックは増えていることがある
+	}
+	if err != nil {
 		return fail(s.lockFileHint(ctx, src, gitError(src, err), "index.lock", "HEAD.lock"))
 	}
+	recordCheckout(src, commit, origin)
 
 	s.progress(name, PhaseBuild)
 	staging, id, err := s.build(ctx, src, LockEntry{Repo: t.spec.Repo, Version: t.spec.Version, Commit: commit})
@@ -801,6 +814,7 @@ func (s *syncer) resolve(ctx context.Context, src string, t *target) (string, er
 			if !s.hasCommit(ctx, src, t.commit) {
 				return "", fmt.Errorf("ロックファイルに記録したコミット %s が取得元に無い", t.commit)
 			}
+			t.fetched = true
 		}
 		return t.commit, nil
 	}
@@ -934,7 +948,13 @@ func (s *syncer) swap(name, newDir string) error {
 
 // remove は、ロックファイルに記録があり specs に無い name を削除し、ロックファイルの記録を消す（FR-122）。
 // 印の無いディレクトリは残す。
-func (s *syncer) remove(lock *Lock, name string) Outcome {
+//
+// 取得したソースに利用者のものがあれば、ソースを残し、場所と理由を Outcome.Warning に書く（discardSource、#1061）。
+// 拡張機能の削除は、ソースを残しても成功とする。ロックファイルの記録も消すので、次の Sync は、残したソースを確かめず、もう一度は知らせない。
+// ソースを確かめている間に ctx が終わったら、失敗にして記録を残す。次の Sync が続きを行う。
+//
+// req: FR-528
+func (s *syncer) remove(ctx context.Context, lock *Lock, name string) Outcome {
 	o := Outcome{Name: name, Action: ActionRemoved}
 	if !validName.MatchString(name) {
 		// 手で書き換えたロックファイルの名前でパスの外を消さないように、ディレクトリには触らない。
@@ -960,8 +980,11 @@ func (s *syncer) remove(lock *Lock, name string) Outcome {
 		o.Action, o.Err = ActionFailed, fmt.Errorf("拡張機能 %s の印を調べられない: %w", name, err)
 		return o
 	}
-	// 取得したソースは、削除できなくても次の Sync で取得し直すので、誤りにしない。
-	_ = os.RemoveAll(s.srcDir(name))
+	o.Warning = s.discardSource(ctx, name, lock.Extensions[name].Repo)
+	if ctx.Err() != nil {
+		o.Action, o.Err, o.Warning = ActionFailed, ctx.Err(), nil
+		return o
+	}
 	delete(lock.Extensions, name)
 	return o
 }
@@ -1019,6 +1042,11 @@ type stderrReader interface {
 
 // runTo は、標準出力を stdout に、標準エラー出力を stderr に渡し、環境変数 env を足して、run と同じことをする。
 func (s *syncer) runTo(ctx context.Context, dir string, env []string, stdout io.Writer, stderr stderrReader, name string, args ...string) error {
+	return s.runInput(ctx, dir, nil, env, stdout, stderr, name, args...)
+}
+
+// runInput は、標準入力に stdin を渡して、runTo と同じことをする。stdin が nil なら何も渡さない。
+func (s *syncer) runInput(ctx context.Context, dir string, stdin io.Reader, env []string, stdout io.Writer, stderr stderrReader, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // G204: 起動するのは git と go で、引数は Sync が組み立てたもの（repo と version は - で始まらないことを検査済み）
 	cmd.Dir = dir
 	cmd.Env = append(s.childEnv(), env...)
@@ -1030,7 +1058,7 @@ func (s *syncer) runTo(ctx context.Context, dir string, env []string, stdout io.
 		cmd.Env = append(cmd.Env, "GIT_DIR=.git")
 	}
 	cmd.WaitDelay = waitDelay
-	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	err := start(cmd)
 	if err == nil {
 		err = cmd.Wait()

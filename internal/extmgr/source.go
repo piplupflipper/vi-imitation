@@ -53,7 +53,14 @@ func (s *syncer) fetch(ctx context.Context, t *target) (string, error) {
 	if t.pinned && s.hasCommit(ctx, src, t.commit) {
 		return src, nil
 	}
-	return src, gitError(src, s.receive(ctx, src, []string{"fetch"}, "--tags", "--force", "--prune", "origin"))
+	before, lerr := s.listRefs(ctx, src)
+	if err := s.receive(ctx, src, []string{"fetch"}, "--tags", "--force", "--prune", "origin"); err != nil {
+		return src, gitError(src, err)
+	}
+	if lerr == nil {
+		s.recordFetched(ctx, src, before)
+	}
+	return src, nil
 }
 
 // openExisting は、src が git のリポジトリとして読めることを返す。
@@ -118,10 +125,13 @@ func (s *syncer) setOrigin(ctx context.Context, src, repo string) (bool, error) 
 	if err != nil {
 		return fail(err)
 	}
+	recordURL := func(r *sourceRecord) { r.URL = repo }
 	if len(used) > 0 && used[0] == repo {
+		updateRecord(src, recordURL)
 		return true, nil
 	}
 	if len(urls) <= 1 {
+		updateRecord(src, recordURL)
 		if _, err = s.git(ctx, src, "config", "--local", "remote.origin.url", repo); err != nil {
 			return fail(err)
 		}
@@ -254,17 +264,30 @@ func selfContainedConfig(src string) bool {
 
 // gitWorks は、ソースの外で、git が新しいリポジトリを作れることを返す。
 func (s *syncer) gitWorks(ctx context.Context) bool {
-	root := filepath.Join(s.opts.WorkDir, "tmp")
-	if err := os.MkdirAll(root, 0o750); err != nil {
-		return false
-	}
-	probe, err := os.MkdirTemp(root, "probe-")
+	_, cleanup, err := s.freshRepo(ctx)
 	if err != nil {
 		return false
 	}
-	defer os.RemoveAll(probe) //nolint:errcheck // 残っても次の Sync の始めに消す
-	_, err = s.git(ctx, probe, "init", "--quiet")
-	return err == nil
+	cleanup()
+	return true
+}
+
+// freshRepo は、WorkDir の tmp の下に新しいリポジトリを作り、そのディレクトリと、消す関数を返す。失敗したら、作りかけを消して誤りを返す。
+func (s *syncer) freshRepo(ctx context.Context) (dir string, cleanup func(), err error) {
+	root := filepath.Join(s.opts.WorkDir, "tmp")
+	if err = os.MkdirAll(root, 0o750); err != nil {
+		return "", nil, err
+	}
+	dir, err = os.MkdirTemp(root, "probe-")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup = func() { _ = os.RemoveAll(dir) } // 残っても次の Sync の始めに消す
+	if _, err := s.git(ctx, dir, "init", "--quiet"); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return dir, cleanup, nil
 }
 
 // exitedWithError は、err が、起動した git が自分で失敗を返して終わったことを表すかを返す。
@@ -330,9 +353,11 @@ func (s *syncer) clone(ctx context.Context, src, repo string) error {
 	}
 	tmp := filepath.Join(filepath.Dir(src), clonePrefix+filepath.Base(src))
 	defer os.RemoveAll(tmp) //nolint:errcheck // 失敗したときの後始末。残っても次の Sync の始めに消す
-	if err := s.receive(ctx, "", []string{"clone"}, "--no-checkout", "--", repo, tmp); err != nil {
+	// 利用者の全体の設定に clone.defaultRemoteName があっても、リモートの名前を origin にする。
+	if err := s.receive(ctx, "", []string{"clone"}, "--no-checkout", "--origin", "origin", "--", repo, tmp); err != nil {
 		return err
 	}
+	s.recordClone(ctx, tmp, repo)
 	// 確かめた後で src ができていれば、名前の変更は失敗し、src は残る。
 	if err := os.Rename(tmp, src); err != nil {
 		return fmt.Errorf("取得したソースを %s に置けない: %w", src, err)
