@@ -90,7 +90,7 @@ func memberHover() map[string]any {
 }
 
 // startMembers は、shop.go を membersText にして、Shop の位置のホバーがそのクラスを指すようにした hoverHost を返す。
-func startMembers(t *testing.T, o hostOptions, w hoverWant) *hoverHost {
+func startMembers(t *testing.T, o hostOptions) *hoverHost {
 	t.Helper()
 	if o.comment == nil {
 		o.comment = map[ext.BufferID]string{1: "# %s", 2: "# %s"}
@@ -99,7 +99,7 @@ func startMembers(t *testing.T, o hostOptions, w hoverWant) *hoverHost {
 	if err := os.WriteFile(h.shop, []byte(membersText), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h.answerMembers(w)
+	h.answerMembers(hoverWant{})
 	return h
 }
 
@@ -128,7 +128,7 @@ func classPopup(members string) string {
 const (
 	memberFields = "\n# 件数の上限\nlimit: int = 1  # 件\nplain = 2\na, b = 4, 5"
 	memberInit   = "\ndef __init__(self, store: Store, limit: int) -> None"
-	memberTotal  = "\n@property\n@cached\ndef total(self) -> int:  # 合計"
+	memberTotal  = "\n@property\n@cached\ndef total(self) -> int"
 )
 
 // クラスのホバーには、公開のメソッドの引数と戻り値の型と、公開のフィールドの定義の行を、ファイルの中の順に足す。
@@ -144,7 +144,7 @@ func TestHoverMembers(t *testing.T) {
 		{"go", "go\n# 件数の上限\nlimit: int = 1  # 件\nplain = 2\n_hidden = 3\na, b = 4, 5" + memberInit + read + typed + "\ndef _secret(self): ...\ndef __len__(self): ..."},
 	} {
 		t.Run(tt.languageID, func(t *testing.T) {
-			h := startMembers(t, hostOptions{extra: map[string]any{"languageId": tt.languageID}}, hoverWant{})
+			h := startMembers(t, hostOptions{extra: map[string]any{"languageId": tt.languageID}})
 			for _, sync := range []bool{false, true} {
 				p, _ := at("Shop")
 				if res := h.command(1, cmdHover, p, sync); !res.OK {
@@ -168,10 +168,10 @@ func TestHoverMembers(t *testing.T) {
 // req: FR-516
 func TestHoverMembersPartial(t *testing.T) {
 	const sources = "python" + memberFields + memberInit +
-		"\ndef read(self, report_id: UUID, *, start: datetime) -> Report" + memberTotal + "\ndef parse(self, text): return text"
+		"\ndef read(self, report_id: UUID, *, start: datetime) -> Report" + memberTotal + "\ndef parse(self, text)"
 	python := map[string]any{"languageId": "python"}
 	start := func(t *testing.T, extra time.Duration) (*hoverHost, string) {
-		h := startMembers(t, hostOptions{extra: python, hoverExtra: extra}, hoverWant{})
+		h := startMembers(t, hostOptions{extra: python, hoverExtra: extra})
 		gate := filepath.Join(h.dir, "gate")
 		h.answerMembers(hoverWant{Wait: map[string]string{lspHover + " shop.go": gate}})
 		h.hoverOn("Shop")
@@ -187,7 +187,7 @@ func TestHoverMembersPartial(t *testing.T) {
 		}
 	}
 	t.Run("上限の時間", func(t *testing.T) {
-		h, _ := start(t, 100*time.Millisecond)
+		h, _ := start(t, time.Second)
 		check(t, h, sources)
 		h.waitCount(lspHover+" cancelled", 4)
 		h.checkShopLog("open:-1", "close")
@@ -223,18 +223,24 @@ func TestHoverMembersPartial(t *testing.T) {
 //
 // req: FR-516
 func TestHoverMembersLimit(t *testing.T) {
-	for n, rest := range map[int]string{maxHoverMembers: "", maxHoverMembers + 3: "\n（ほか 3 個）"} {
-		h := startMembers(t, hostOptions{}, hoverWant{})
+	for _, tt := range []struct {
+		n int
+		// copies は、同じ名前のメソッドの宣言の数である（オーバーロード）。
+		copies int
+		rest   string
+	}{{maxHoverMembers, 1, ""}, {maxHoverMembers + 3, 1, "\n（ほか 3 個）"}, {maxHoverMembers, 2, ""}, {maxHoverMembers + 3, 2, "\n（ほか 3 個）"}} {
+		h := startMembers(t, hostOptions{})
 		var text, want strings.Builder
 		text.WriteString("class Reader:\n")
 		var children []map[string]any
-		for i := range n {
-			line := fmt.Sprintf("    def m%02d(self): ...", i)
+		for i := range tt.n * tt.copies {
+			method := fmt.Sprintf("m%02d", i/tt.copies)
+			line := "    def " + method + "(self): ..."
 			text.WriteString(line + "\n")
 			whole := lspRange{Start: lspPosition{Line: i + 1, Character: 4}, End: lspPosition{Line: i + 1, Character: len(line)}}
 			name := lspRange{Start: lspPosition{Line: i + 1, Character: 8}, End: lspPosition{Line: i + 1, Character: 11}}
-			children = append(children, sym(fmt.Sprintf("m%02d", i), 6, whole, name))
-			if i < maxHoverMembers {
+			children = append(children, sym(method, 6, whole, name))
+			if i < maxHoverMembers*tt.copies && i%tt.copies == 0 {
 				want.WriteString("\n" + strings.TrimSpace(line))
 			}
 		}
@@ -242,11 +248,11 @@ func TestHoverMembersLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.answerMembers(hoverWant{Hover: map[string]any{}, Symbols: map[string][]map[string]any{
-			"shop.go": {sym("Reader", 23, lspRange{End: lspPosition{Line: n + 1}}, spanOf(membersText, "Reader"), children...)},
+			"shop.go": {sym("Reader", 23, lspRange{End: lspPosition{Line: tt.n*tt.copies + 1}}, spanOf(membersText, "Reader"), children...)},
 		}})
 		h.hoverOn("Shop")
-		if got, want := h.popup().Text, classPopup("go"+want.String()+rest); got != want {
-			t.Errorf("%d 個: popup =\n%s\nwant\n%s", n, got, want)
+		if got, want := h.popup().Text, classPopup("go"+want.String()+tt.rest); got != want {
+			t.Errorf("%d 個: popup =\n%s\nwant\n%s", tt.n, got, want)
 		}
 		asked := 0
 		for _, e := range h.readLog() {
@@ -254,9 +260,49 @@ func TestHoverMembersLimit(t *testing.T) {
 				asked++
 			}
 		}
-		if asked != maxHoverMembers {
-			t.Errorf("%d 個: メンバーの hover の数 = %d, want %d", n, asked, maxHoverMembers)
+		if want := maxHoverMembers * tt.copies; asked != want {
+			t.Errorf("%d 個: メンバーの hover の数 = %d, want %d", tt.n, asked, want)
 		}
+	}
+}
+
+// オーバーロードのシンボルが宣言ごとに分かれ、どのシンボルの説明にも複数の宣言が入る言語サーバーで、同じ型の行を繰り返さない。
+// 説明の形は、ty 0.0.39 の応答のもので、n 番目の宣言に、1 番目から n 番目までの型が入る（2026-12-29 に確認）。
+//
+// req: FR-516
+func TestHoverMembersOverloads(t *testing.T) {
+	const text = `class Reader:
+    @overload
+    def get(self, key: int) -> str: ...
+    @overload
+    def get(self, key: str, sep: str = "(") -> int: ...
+    def get(self, key, sep="("):
+        return 0
+
+    def put(self) -> None: ...
+`
+	const a, b = "def get(self, key: int) -> str", "def get(self, key: str, sep: str = \"(\") -> int"
+	h := startMembers(t, hostOptions{extra: map[string]any{"languageId": "python"}})
+	if err := os.WriteFile(h.shop, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hovers := map[string]any{}
+	var children []map[string]any
+	for _, m := range []struct {
+		// first は、定義の全体の最初の行（デコレーターがあればその行）、line は、名前のある行である。
+		first, line int
+		name, code  string
+	}{{1, 2, "get", a}, {3, 4, "get", a + "\n" + b}, {5, 5, "get", a + "\n" + b}, {8, 8, "put", "def put(self) -> None"}} {
+		name := lspRange{Start: lspPosition{Line: m.line, Character: 8}, End: lspPosition{Line: m.line, Character: 11}}
+		children = append(children, sym(m.name, 6, lspRange{Start: lspPosition{Line: m.first, Character: 4}, End: name.End}, name))
+		hovers[fmt.Sprintf("shop.go:%d:8", m.line)] = code(m.code)
+	}
+	h.answerMembers(hoverWant{Hover: hovers, Symbols: map[string][]map[string]any{
+		"shop.go": {sym("Reader", 5, lspRange{End: lspPosition{Line: 9}}, spanOf(text, "Reader"), children...)},
+	}})
+	h.hoverOn("Shop")
+	if got, want := h.popup().Text, classPopup("python\n"+a+"\n"+b+"\ndef put(self) -> None"); got != want {
+		t.Errorf("popup =\n%s\nwant\n%s", got, want)
 	}
 }
 
@@ -267,7 +313,11 @@ func TestHoverMembersLimit(t *testing.T) {
 func TestMemberLines(t *testing.T) {
 	field := func(name string, text ...string) member { return member{name: name, text: text} }
 	method := func(name, source string, text ...string) member {
-		return member{name: name, source: source, text: text}
+		return member{name: name, method: true, source: source, text: text}
+	}
+	// 2 つのプロパティは、同じデコレーターの行を持つ。デコレーターの行は、重複として除かない。
+	property := func(name string) member {
+		return member{name: name, method: true, decorators: []string{"@property"}, text: []string{"def " + name + "(self) -> int"}}
 	}
 	owner := field("Owner", "// Owner は店主である。", "Owner string `json:\"o\"`")
 	find := method("Find", "Find(name string) (string, error)", "func (Finder) Find(name string) (string, error)")
@@ -292,6 +342,17 @@ func TestMemberLines(t *testing.T) {
 			[]string{"name: str  # 空にしない"},
 		},
 		{"説明が空", "", []member{owner}, owner.text},
+		{
+			"プロパティ", "",
+			[]member{property("a"), property("b")},
+			[]string{"@property", "def a(self) -> int", "@property", "def b(self) -> int"},
+		},
+		{
+			"オーバーロードの __init__", call,
+			[]member{method("__init__", "", init.text[0]), method("__init__", "", init.text[0], "def __init__(self) -> None")},
+			[]string{"def __init__(self) -> None"},
+		},
+		{"同じ行のフィールド", "", []member{field("a", "x: int"), field("b", "x: int")}, []string{"x: int", "x: int"}},
 	} {
 		if got := memberLines(tt.members, tt.text, "Shop"); !slices.Equal(got, tt.want) {
 			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
@@ -331,18 +392,30 @@ func TestSignatures(t *testing.T) {
 //
 // req: FR-516
 func TestDeclaration(t *testing.T) {
+	hash, slash := [2]string{"#", ""}, [2]string{"//", ""}
 	for _, tt := range []struct {
 		name, text, method string
+		comment            [2]string
 		decorators         []string
 		want               string
 	}{
-		{"1 行", "def f(self) -> int:\n    return 0", "f", nil, "def f(self) -> int"},
-		{"複数の行", "def f(\n    self,\n\n    x: int,\n) -> int:\n    return 0", "f", nil, "def f(self, x: int) -> int"},
-		{"デコレーター", "@a\n@b(\n    1)\ndef f(self): ...", "f", []string{"@a", "@b("}, "def f(self): ..."},
-		{"波括弧", "constructor(public owner: string) {}", "constructor", nil, "constructor(public owner: string)"},
-		{"波括弧の始まり", "find(name: string): string {\n  return name;\n}", "find", nil, "find(name: string): string"},
-		{"閉じない括弧", "def f(self, sep=\"(\"):\n" + strings.Repeat("    pass\n", 20), "f", nil, "def f(self, sep=\"(\")"},
-		{"ファイルの終わり", "def f(", "f", nil, "def f("},
+		{"1 行", "def f(self) -> int:\n    return 0", "f", hash, nil, "def f(self) -> int"},
+		{"複数の行", "def f(\n    self,\n\n    x: int,\n) -> int:\n    return 0", "f", hash, nil, "def f(self, x: int) -> int"},
+		{"複数の行の中のコメント", "def f(\n    self,  # (\n    # 数\n    x: int,\n) -> int:", "f", hash, nil, "def f(self, x: int) -> int"},
+		{"デコレーター", "@a\n@b(\n    1)\ndef f(self): ...", "f", hash, []string{"@a", "@b("}, "def f(self)"},
+		{"スタブの本体とコメント", "def f(self, tabsize: SupportsIndex = 8) -> str: ...  # type: ignore[misc]", "f", [2]string{}, nil, "def f(self, tabsize: SupportsIndex = 8) -> str"},
+		{"1 行の本体", "def f(self, x): return {1: x}", "f", hash, nil, "def f(self, x)"},
+		{"文字列の中の記号", "def f(self, a=\"):#\", b='(') -> Literal[\"a:b\", ':']: ...", "f", hash, nil, "def f(self, a=\"):#\", b='(') -> Literal[\"a:b\", ':']"},
+		{"文字列の型", "def f(self) -> \"Shop\": ...", "f", hash, nil, "def f(self) -> \"Shop\""},
+		{"波括弧", "constructor(public owner: string) {}", "constructor", slash, nil, "constructor(public owner: string)"},
+		{"波括弧の始まり", "find(name: string): string { // 探す\n  return name;\n}", "find", slash, nil, "find(name: string): string"},
+		{"1 行の波括弧の本体", "find(name: string): string { return name; }", "find", slash, nil, "find(name: string): string"},
+		{"オブジェクトの型", "find(): { a: number } | { b: string } { return x; }", "find", slash, nil, "find(): { a: number } | { b: string }"},
+		{"Go の空のインターフェース", "find(x int) interface{} { return x }", "find", slash, nil, "find(x int) interface{}"},
+		{"セミコロン", "find(): string; // 探す", "find", slash, nil, "find(): string"},
+		{"文字列の中の括弧", "def f(self, sep=\"(\"):\n" + strings.Repeat("    pass\n", 20), "f", hash, nil, "def f(self, sep=\"(\")"},
+		{"閉じない括弧", "def f(self, x: tuple[\n" + strings.Repeat("    int,\n", 20), "f", hash, nil, "def f(self, x: tuple["},
+		{"ファイルの終わり", "def f(", "f", hash, nil, "def f("},
 	} {
 		name := spanOf(tt.text, tt.method)
 		if tt.method == "f" {
@@ -350,9 +423,9 @@ func TestDeclaration(t *testing.T) {
 			name.Start.Character += len("def ")
 		}
 		h := &heldDoc{lines: strings.Split(tt.text, "\n")}
-		text, got := declaration(h, &documentSymbol{Range: &lspRange{End: name.End}, SelectionRange: &name})
-		if got != tt.want || !slices.Equal(text, append(tt.decorators, tt.want)) {
-			t.Errorf("%s: %q, %q, want %q, %q", tt.name, text, got, tt.decorators, tt.want)
+		decorators, got, _ := declaration(h, &documentSymbol{Range: &lspRange{End: name.End}, SelectionRange: &name}, tt.comment, tt.method == "f")
+		if got != tt.want || !slices.Equal(decorators, tt.decorators) {
+			t.Errorf("%s: %q, %q, want %q, %q", tt.name, decorators, got, tt.decorators, tt.want)
 		}
 	}
 }
