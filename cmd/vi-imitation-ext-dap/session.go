@@ -54,13 +54,15 @@ type session struct {
 	parent *session
 	// spec は、このセッションの構成とアダプターの起動の方法である。書き換えない。
 	spec *runSpec
-	// procMu は、proc を守る。serverPort でポートを選び直すとき（transport.go の respawn）に、proc を替えるためである。
+	// procMu は、proc と released を守る。serverPort でポートを選び直すとき（transport.go の respawn）に、proc を替えるためである。
+	// 持っている間は、ほかの mutex を取らず、待たない。
 	procMu sync.Mutex
 	// proc は、アダプターの子プロセス（拡張機能が起動したもの）か、既に動いているアダプターへの接続の終わりである。nil にしない。
 	// serverPort の子のセッションは、親と同じ proc を使う（adapterProc の users）。
 	proc *adapterProc
-	// released は、proc の使い手から抜けたこと（killWithin）を表す。
-	released atomic.Bool
+	// released は、このセッションが使い手から抜けた（killWithin）プロセスである。抜けていなければ nil。
+	// 抜けた後に起動し直すと proc と違う値になり、起動し直したプロセスからは、まだ抜けていないことを表す（#1091）。
+	released *adapterProc
 	// respawn は、serverPort で、アダプターが待ち受ける前に終わったときに、ポートを選び直して 1 回だけ起動し直す関数である。
 	// ほかのつなぎ方と、起動し直した後と、子のセッションでは nil。
 	respawn func() error
@@ -255,6 +257,17 @@ func (s *session) getProc() *adapterProc {
 	s.procMu.Lock()
 	defer s.procMu.Unlock()
 	return s.proc
+}
+
+// releaseProc は、今のアダプターのプロセスを返し、その使い手から s を外したものとして記録する。
+// first は、そのプロセスについて呼ぶのが 1 回目であることを表し、true を受けた側が p.release を呼ぶ。
+// プロセスを読むことと記録を 1 つの区間で行うので、間に起動し直しが入って、起動し直したプロセスを外したものと扱うことは無い。
+func (s *session) releaseProc() (p *adapterProc, first bool) {
+	s.procMu.Lock()
+	defer s.procMu.Unlock()
+	first = s.released != s.proc
+	s.released = s.proc
+	return s.proc, first
 }
 
 // procDone は、今のアダプターのプロセスが終わると閉じる通り道を返す。
@@ -965,14 +978,16 @@ func (s *session) kill() { s.killWithin(killGrace) }
 // 始める途中で debug.terminate を受けると、開始の手順の request の書き込みが、disconnect に応えて終わったアダプターへの書き込みになって
 // 失敗し、disconnect の応答を読む前に run の kill がここへ来ることがある（#781）。
 // プロセスが終わっていれば、シグナルは送らない。既に動いていたアダプター（cmd が nil）は止めず、接続だけを閉じる。
-// 使い手から外すのは 1 回だけで、2 回目からは、使い手が残っていなければ同じく止める（1 回目の猶予の後もまだ終わっていないときのため）。
+// 使い手から外すのはプロセスごとに 1 回だけで、2 回目からは、使い手が残っていなければ同じく止める（1 回目の猶予の後もまだ終わっていないときのため）。
+// serverPort のアダプターを起動し直している間に stop から呼ばれると、前のプロセスだけを外す。起動し直しは run の goroutine が行うので、
+// 起動し直したプロセスは、その後に run が呼ぶ kill が外して止める（#1091）。
 // 先に SIGTERM を送るのは、見張り（guard_linux.go）がアダプターに後始末をさせてから子孫を止めるからである
 // （dlv は SIGTERM でデバッグ対象を終わらせ、ビルドした実行ファイルを消す）。
 // 見張りが SIGKILL で終わっても、アダプターは Pdeathsig の SIGTERM を受ける。
 func (s *session) killWithin(grace time.Duration) {
-	p := s.getProc()
+	p, first := s.releaseProc()
 	var idle bool
-	if s.released.CompareAndSwap(false, true) {
+	if first {
 		idle = p.release()
 	} else {
 		idle = p.idle()

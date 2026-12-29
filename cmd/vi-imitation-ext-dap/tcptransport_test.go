@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -266,6 +267,132 @@ func TestServerPortRespawnOnce(t *testing.T) {
 	for _, r := range runs {
 		waitGone(t, "adapter", r.pid)
 	}
+}
+
+// gateWriter は、拡張機能のログの書き込み先で、line を含む書き込みを、release を閉じるまで止める。止めたら reached を閉じる。
+// 止めている間は、ログを書くほかの goroutine も待つ。
+type gateWriter struct {
+	line             string
+	reached, release chan struct{}
+	once             sync.Once
+}
+
+func (g *gateWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), g.line) {
+		g.once.Do(func() {
+			close(g.reached)
+			<-g.release
+		})
+	}
+	return len(p), nil
+}
+
+// checkGuardGone は、終わった s の、今のアダプターの見張りが残っていないことを確かめる。見張りは、アダプターを止めてから終わる。
+// 残っていれば、見張りに止めさせてから、テストを失敗にする。
+func checkGuardGone(t *testing.T, s *session) {
+	t.Helper()
+	p := s.getProc()
+	select {
+	case <-p.guardDone:
+	case <-time.After(testTimeout):
+		p.stopDescendants()
+		<-p.guardDone
+		t.Fatal("the adapter remains after the session ended")
+	}
+}
+
+// TestServerPortStopWhileRespawning は、待ち受ける前に終わったアダプターを起動し直している間に debug.terminate を受けたとき、
+// 起動し直したアダプターも止めること、開始の失敗を知らせず、もう一度始められることを確かめる（#1091）。
+//
+// 起動し直す直前のログの書き込みを止めている間に、debug.terminate に 1 つ目のアダプターの使い手から抜けさせ、その後に起動し直させる。
+//
+// req: FR-284
+func TestServerPortStopWhileRespawning(t *testing.T) {
+	dir := t.TempDir()
+	// 1 つ目は待ち受けずに終わり、2 つ目は待ち受けずに動き続ける。3 つ目は、もう一度始めたときのテスト用のデバッグアダプターである。
+	h := tcpHost(t, scriptDef(dir, `if mkdir "$1/first" 2>/dev/null; then exit 1; fi; `+
+		`if mkdir "$1/second" 2>/dev/null; then exec sleep 600; fi; exec "$2" -listen "127.0.0.1:$3"`), "launch", nil)
+	gate := &gateWriter{line: "retrying with another port", reached: make(chan struct{}), release: make(chan struct{})}
+	h.d.logger.SetOutput(gate)
+	openGate := sync.OnceFunc(func() { close(gate.release) })
+	t.Cleanup(openGate)
+	h.mustExec(cmdStart, 0)
+	select {
+	case <-gate.reached:
+	case <-time.After(testTimeout):
+		t.Fatal("the adapter was not respawned")
+	}
+	s := h.waitSessions(1)[0]
+	first := s.getProc()
+	h.mustExec(cmdStop, 0)
+	deadline := time.Now().Add(testTimeout)
+	for !first.idle() {
+		if time.Now().After(deadline) {
+			t.Fatal("debug.terminate did not release the first adapter")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	openGate()
+	h.waitEnded()
+	if s.getProc() == first {
+		t.Fatal("the adapter was not respawned after the stop")
+	}
+	checkGuardGone(t, s)
+
+	// 見張りが 2 つ目を起動する前に止まっていれば、次に起動するものが 2 つ目になるので、先に印を置いておく。
+	if err := os.Mkdir(filepath.Join(dir, "second"), 0o700); err != nil && !os.IsExist(err) {
+		t.Fatal(err)
+	}
+	h.mustExec(cmdStart, 0)
+	h.waitSigns(bp2, exec2)
+	h.nextMessages("デバッグを開始した（n、launch）", "停止した（breakpoint）")
+}
+
+// TestServerPortStopBeforeListening は、アダプターが待ち受ける前に debug.terminate を受けたとき、止めたアダプターの終わりを受けて
+// 起動し直しても、起動し直したアダプターを残さないことを確かめる（#1091）。
+//
+// 接続の試し直しは、debug.terminate による取り消しと、アダプターの終わりの両方を受け取れるとき、どちらを採るかが決まっていない。
+// 両方がそろうまで接続を試させないようにし、アダプターの終わりを採って起動し直すまで繰り返す。
+//
+// req: FR-284
+func TestServerPortStopBeforeListening(t *testing.T) {
+	h := tcpHost(t, scriptDef(t.TempDir(), "exec sleep 600"), "launch", nil)
+	h.mustExec(cmdStart, 0)
+	// 1 回目は、構成を h.d.last に入れるためのもので、起動し直しが起きるかは問わない。
+	h.waitSessions(1)
+	h.stopAndWait()
+
+	// どちらを採るかは半々なので、起動し直しが 1 回も起きない確率は 2 の -64 乗である。
+	for range 64 {
+		h.d.mu.Lock()
+		s, err := spawn(h.d, h.d.last)
+		if err != nil {
+			h.d.mu.Unlock()
+			t.Fatal(err)
+		}
+		h.d.addSessionLocked(s)
+		h.d.mu.Unlock()
+		stopped := make(chan struct{})
+		s.link.(*dialLink).dialAdapter = func(l *dialLink, timeout time.Duration) (net.Conn, error) {
+			<-stopped
+			return s.dialAdapter(l, timeout)
+		}
+		first := s.getProc()
+		go s.run()
+		h.mustExec(cmdStop, 0)
+		select {
+		case <-first.done:
+		case <-time.After(testTimeout):
+			t.Error("debug.terminate did not stop the first adapter")
+		}
+		close(stopped)
+		h.waitEnded()
+		checkGuardGone(t, s)
+		if s.getProc() != first {
+			return
+		}
+	}
+	t.Fatal("the adapter was never respawned")
 }
 
 // directTransports は、既に動いているアダプターへ TCP で直に繋ぐ 2 つのつなぎ方（server と connectFrom）で、127.0.0.1 の port へ
