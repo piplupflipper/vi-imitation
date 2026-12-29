@@ -79,28 +79,17 @@ func (x *extension) showHover(ctx context.Context, r, def *request, cursor ext.P
 	var d *hoverDefinition
 	if def != nil {
 		ectx, cancel := context.WithTimeout(ctx, x.hoverExtra)
-		d = x.hoverDefinition(ectx, def)
+		d = x.hoverDefinition(ectx, r, def, cursor)
 		cancel()
 	}
-	var res *hoverResult
-	if err := r.wait(ctx, &res); err != nil {
+	b, err := waitHoverBody(ctx, r)
+	if err != nil {
 		x.logf("%s: %v", lspHover, err)
 		x.showMessage(ext.MessageError, fmt.Sprintf("ホバーの情報を得られない: %v", err))
 		return false
 	}
-	var b hoverBody
-	if res != nil {
-		b.text, b.format = hoverText(res.Contents)
-	}
-	if strings.TrimSpace(b.text) == "" {
-		b = hoverBody{}
-	}
 	if d != nil {
-		word := ""
-		if cursor.Line < len(r.lines) {
-			word = wordAt(r.lines[cursor.Line], cursor.Byte)
-		}
-		if d.isVariable(word, b.text) {
+		if d.isVariable(hoverWord(r, cursor), b.text) {
 			b.add(r.languageID, d.definitionLines())
 		}
 		b.add("", []string{d.where})
@@ -119,6 +108,27 @@ func (x *extension) showHover(ctx context.Context, r, def *request, cursor ext.P
 // hoverBody は、ホバーの本文と形式（plaintext か markdown）である。
 type hoverBody struct {
 	text, format string
+}
+
+// waitHoverBody は、textDocument/hover の応答を待ち、本文にする。説明が空か空白だけなら、空の本文を返す。
+func waitHoverBody(ctx context.Context, r *request) (hoverBody, error) {
+	var res *hoverResult
+	if err := r.wait(ctx, &res); err != nil || res == nil {
+		return hoverBody{}, err
+	}
+	text, format := hoverText(res.Contents)
+	if strings.TrimSpace(text) == "" {
+		return hoverBody{}, nil
+	}
+	return hoverBody{text: text, format: format}, nil
+}
+
+// hoverWord は、問い合わせた文書の、カーソルの位置 cursor の識別子を返す。
+func hoverWord(r *request, cursor ext.Position) string {
+	if cursor.Line >= len(r.lines) {
+		return ""
+	}
+	return wordAt(r.lines[cursor.Line], cursor.Byte)
 }
 
 // add は、区切りの行 "---" を挟んで、行 ls を本文の後ろに足す。本文が空なら、区切りを置かずに plaintext の本文にする。
@@ -176,8 +186,13 @@ type hoverDefinition struct {
 // hoverDefinition は、textDocument/definition の応答 r を待ち、最初の定義について情報を集める。
 // 得られなければ nil を、一部だけを得られたらその分だけを返す。ctx が終わったら、そろった分で戻る。
 //
+// textDocument/hover の応答 hover が先に届いていて、カーソルの位置 cursor の識別子が関数なら、定義の場所だけを返す。
+// 関数に足すのは定義の場所だけなので、定義のファイルを言語サーバーへ開かずに済ませる。
+// 関数の多くは標準ライブラリなどの大きなファイルにあり、開くたびに言語サーバーが調べ直して、説明が遅れるためである
+// （pyright 1.1.410 の builtins.pyi。2026-12-29 に確認）。
+//
 // req: FR-515
-func (x *extension) hoverDefinition(ctx context.Context, r *request) *hoverDefinition {
+func (x *extension) hoverDefinition(ctx context.Context, hover, r *request, cursor ext.Position) *hoverDefinition {
 	var raw json.RawMessage
 	err := r.wait(ctx, &raw)
 	var locs []location
@@ -198,6 +213,13 @@ func (x *extension) hoverDefinition(ctx context.Context, r *request) *hoverDefin
 			continue
 		}
 		d := &hoverDefinition{where: fmt.Sprintf("%s:%d", workPath(path), pos.Line+1), name: l.nameRange(), whole: l.definition()}
+		select {
+		case <-hover.future.Ready():
+			if b, err := waitHoverBody(ctx, hover); err == nil && declaresFunction(firstCode(b.text), hoverWord(hover, cursor)) {
+				return d
+			}
+		default:
+		}
 		if err := x.readDefinition(ctx, r, path, d); err != nil {
 			x.logf("hover: %s: %v", path, err)
 		}
@@ -244,7 +266,7 @@ func (x *extension) readDefinition(ctx context.Context, r *request, path string,
 		return fmt.Errorf("%s: %w", lspDocumentSymbol, err)
 	}
 	var syms []documentSymbol
-	if err := q.wait(ctx, &syms); err != nil {
+	if err = q.wait(ctx, &syms); err != nil {
 		return fmt.Errorf("%s: %w", lspDocumentSymbol, err)
 	}
 	// 応答が null なら、一覧を得られなかったとみなす（vtsls 0.3.0 は、開いていない文書に null を返す）。
@@ -329,7 +351,7 @@ func (d *hoverDefinition) isVariable(word, text string) bool {
 		return variableKinds[d.symbol.Kind]
 	}
 	code := firstCode(text)
-	return word != "" && code != "" && d.nameText() == word && !declaresOther(code, word)
+	return word != "" && code != "" && d.nameText() == word && !declaresFunction(code, word) && !declaresType(code, word)
 }
 
 // nameText は、定義の名前の範囲の先頭にある、"." でつないだ識別子の、最後の識別子を返す（"self.owner" なら "owner"）。
@@ -357,12 +379,19 @@ func firstCode(text string) string {
 	return code
 }
 
-// declaresOther は、言語サーバーの説明のコード code が、name を、関数（名前の直後に括弧がある）か、
-// 型かモジュール（名前の前に宣言の語がある）として宣言しているかを返す。
-func declaresOther(code, name string) bool {
-	q := regexp.QuoteMeta(name)
-	re := regexp.MustCompile(`(^|[^\pL\pN_])` + q + `\s*[(<\[]|\b(class|struct|interface|enum|trait|type|module|package|namespace)\b[^\n]*[^\pL\pN_]` + q + `([^\pL\pN_]|$)`)
-	return re.MatchString(code)
+// declaresFunction は、言語サーバーの説明のコード code が、name を関数として宣言しているかを返す。
+// 名前の直後に括弧があり、同じ行のその前に型の宣言の語が無いことで見分ける。
+// 型を呼び出す位置の説明にも、コンストラクターの引数の括弧がある（ty と pyright の "class Shop(owner: str)"、vtsls の "new Shop(owner: string): Shop"）。
+func declaresFunction(code, name string) bool {
+	return name != "" && !declaresType(code, name) &&
+		regexp.MustCompile(`(^|[^\pL\pN_])`+regexp.QuoteMeta(name)+`\s*[(<\[]`).MatchString(code)
+}
+
+// declaresType は、言語サーバーの説明のコード code が、name を型かモジュールとして宣言している（同じ行の名前の前に宣言の語がある）かを返す。
+func declaresType(code, name string) bool {
+	return name != "" &&
+		regexp.MustCompile(`\b(class|struct|interface|enum|trait|type|new|constructor|module|package|namespace)\b[^\n(]*[^\pL\pN_]`+
+			regexp.QuoteMeta(name)+`([^\pL\pN_]|$)`).MatchString(code)
 }
 
 // definitionLines は、定義の行を、直前に続くコメントの行を付けて返す。行末のコメントも、行の全体を使うので入る。

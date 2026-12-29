@@ -87,8 +87,13 @@ func answerHover(ctx context.Context, req *rpc.Request, reply rpc.Replier) bool 
 		res = a.Hover[fmt.Sprintf("%s:%d:%d", name, p.Position.Line, p.Position.Character)]
 	}
 	wait := a.Wait[req.Method]
+	if wait == "" {
+		// 待たせない答えは、実物の言語サーバーと同じく、受け取った順に返す。
+		_ = reply(res, rerr)
+		return true
+	}
 	answerLater(ctx, func() {
-		for wait != "" {
+		for {
 			if _, err := os.Stat(wait); err == nil {
 				break
 			}

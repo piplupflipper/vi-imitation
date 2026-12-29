@@ -102,7 +102,7 @@ func readTempDoc(path string) (string, error) {
 	case st.Size() > maxTempDocBytes:
 		return "", fmt.Errorf("%s is too large (%d bytes)", path, st.Size())
 	}
-	data, err := os.ReadFile(path) //nolint:gosec // 言語サーバーが定義の場所として返したファイルである
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
 	}

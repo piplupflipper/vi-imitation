@@ -74,10 +74,10 @@ type hoverWant struct {
 	Without    []string                    `json:"without,omitempty"`
 }
 
-// spanOf は、text の n 番目（0 始まり）の word の範囲を、UTF-16 の LSP の範囲で返す。
-func spanOf(text, word string, n int) lspRange {
+// spanOf は、text に最初に現れる word の範囲を、UTF-16 の LSP の範囲で返す。
+func spanOf(text, word string) lspRange {
 	ls := lines(strings.Split(text, "\n"))
-	s := positionOf(text, word, n)
+	s := positionOf(text, word, 0)
 	nl := strings.Count(word, "\n")
 	e := pos(s.Line+nl, len(word)-strings.LastIndex(word, "\n")-1)
 	if nl == 0 {
@@ -91,23 +91,23 @@ func sym(name string, kind int, whole, sel lspRange, children ...map[string]any)
 	return map[string]any{"name": name, "kind": kind, "range": whole, "selectionRange": sel, "children": children}
 }
 
-// between は、text の中の、from の始まりから to の終わりまでの範囲を返す。
-func between(text, from, to string) lspRange {
-	return lspRange{Start: spanOf(text, from, 0).Start, End: spanOf(text, to, 0).End}
+// between は、shopText の中の、from の始まりから to の終わりまでの範囲を返す。
+func between(from, to string) lspRange {
+	return lspRange{Start: spanOf(shopText, from).Start, End: spanOf(shopText, to).End}
 }
 
 // shopSymbols は、shopText のシンボルの一覧である。ty 0.0.39 と同じく、インスタンス変数、ローカル変数、関数の中の関数は入れない。
 func shopSymbols() []map[string]any {
-	limits := between(shopText, "LIMITS", "10: 10,\n}")
+	limits := between("LIMITS", "10: 10,\n}")
 	return []map[string]any{
-		sym("MAX_IDS", 14, spanOf(shopText, "MAX_IDS = 100", 0), spanOf(shopText, "MAX_IDS", 0)),
-		sym("LIMITS", 14, limits, spanOf(shopText, "LIMITS", 0)),
-		sym("Shop", 5, between(shopText, "class Shop", "return inner(found)"), spanOf(shopText, "Shop", 0),
-			sym("shelves", 8, spanOf(shopText, "shelves: int = 3", 0), spanOf(shopText, "shelves", 0)),
-			sym("__init__", 9, between(shopText, "def __init__", "self.owner = owner"), spanOf(shopText, "__init__", 0)),
-			sym("find", 6, between(shopText, "def find", "return inner(found)"), spanOf(shopText, "find", 0)),
+		sym("MAX_IDS", 14, spanOf(shopText, "MAX_IDS = 100"), spanOf(shopText, "MAX_IDS")),
+		sym("LIMITS", 14, limits, spanOf(shopText, "LIMITS")),
+		sym("Shop", 5, between("class Shop", "return inner(found)"), spanOf(shopText, "Shop"),
+			sym("shelves", 8, spanOf(shopText, "shelves: int = 3"), spanOf(shopText, "shelves")),
+			sym("__init__", 9, between("def __init__", "self.owner = owner"), spanOf(shopText, "__init__")),
+			sym("find", 6, between("def find", "return inner(found)"), spanOf(shopText, "find")),
 		),
-		sym("total", 12, between(shopText, "def total", "sum(items)"), spanOf(shopText, "total", 0)),
+		sym("total", 12, between("def total", "sum(items)"), spanOf(shopText, "total")),
 	}
 }
 
@@ -170,7 +170,7 @@ func link(path string, whole, sel lspRange) any {
 
 // maxIDs は、MAX_IDS の定義の答えである。
 func (h *hoverHost) maxIDs() any {
-	return link(h.shop, spanOf(shopText, "MAX_IDS = 100", 0), spanOf(shopText, "MAX_IDS", 0))
+	return link(h.shop, spanOf(shopText, "MAX_IDS = 100"), spanOf(shopText, "MAX_IDS"))
 }
 
 // at は、hoverMain の中の word の位置と、-hover のファイルの Hover の鍵を返す。
@@ -255,8 +255,8 @@ func (h *hoverHost) noPopup() {
 // req: FR-515
 func TestHoverDefinition(t *testing.T) {
 	h := startHover(t, hostOptions{comment: map[ext.BufferID]string{1: "# %s"}}, hoverWant{})
-	class := between(shopText, "class Shop", "return inner(found)")
-	limits := between(shopText, "LIMITS", "10: 10,\n}")
+	class := between("class Shop", "return inner(found)")
+	limits := between("LIMITS", "10: 10,\n}")
 	py := func(s string) string { return "```python\n" + s + "\n```" }
 	where := func(line int) string { return fmt.Sprintf("\n---\n```\nshop.go:%d\n```", line) }
 	maxIDs := "# URL の長さの上限に\n# 収まる数にする\nMAX_IDS = 100  # 1 回に指定できる ID の数"
@@ -269,37 +269,37 @@ func TestHoverDefinition(t *testing.T) {
 		want       string
 		format     ext.PopupFormat
 	}{
-		{"クラス", "Shop", code("<class 'Shop'>"), link(h.shop, class, spanOf(shopText, "Shop", 0)), py("<class 'Shop'>") + where(23), md},
+		{"クラス", "Shop", code("<class 'Shop'>"), link(h.shop, class, spanOf(shopText, "Shop")), py("<class 'Shop'>") + where(23), md},
 		{
 			"関数", "total", code("def total(items) -> int"),
-			link(h.shop, between(shopText, "def total", "sum(items)"), spanOf(shopText, "total", 0)),
+			link(h.shop, between("def total", "sum(items)"), spanOf(shopText, "total")),
 			py("def total(items) -> int") + where(42), md,
 		},
 		{"定数", "MAX_IDS", code("Literal[100]"), h.maxIDs(), py("Literal[100]") + "\n---\n```go\n" + maxIDs + "\n```" + where(7), md},
 		{
 			"名前だけの Location の定数", "MAX_IDS", code("(constant) MAX_IDS: int"),
-			map[string]any{"uri": pathToURI(h.shop), "range": spanOf(shopText, "MAX_IDS", 0)},
+			map[string]any{"uri": pathToURI(h.shop), "range": spanOf(shopText, "MAX_IDS")},
 			py("(constant) MAX_IDS: int") + "\n---\n```go\n" + maxIDs + "\n```" + where(7), md,
 		},
 		{
-			"10 行を超える定数", "LIMITS", code("dict[int, int]"), link(h.shop, limits, spanOf(shopText, "LIMITS", 0)),
+			"10 行を超える定数", "LIMITS", code("dict[int, int]"), link(h.shop, limits, spanOf(shopText, "LIMITS")),
 			py("dict[int, int]") + "\n---\n```go\nLIMITS = {\n    1: 1,\n    2: 2,\n    3: 3,\n    4: 4,\n    5: 5,\n    6: 6,\n    7: 7,\n    8: 8,\n    9: 9,\n…\n```" + where(9), md,
 		},
 		{
-			"フィールド", "shelves", code("int"), link(h.shop, spanOf(shopText, "shelves: int = 3", 0), spanOf(shopText, "shelves", 0)),
+			"フィールド", "shelves", code("int"), link(h.shop, spanOf(shopText, "shelves: int = 3"), spanOf(shopText, "shelves")),
 			py("int") + "\n---\n```go\n# 棚の数\nshelves: int = 3  # 固定\n```" + where(27), md,
 		},
 		{
-			"一覧に無いインスタンス変数", "owner", code("str"), link(h.shop, spanOf(shopText, "self.owner = owner", 0), spanOf(shopText, "self.owner", 0)),
+			"一覧に無いインスタンス変数", "owner", code("str"), link(h.shop, spanOf(shopText, "self.owner = owner"), spanOf(shopText, "self.owner")),
 			py("str") + "\n---\n```go\n# 店主の名前\nself.owner = owner  # 店主\n```" + where(31), md,
 		},
 		{
-			"一覧に無いローカル変数", "found", code("str"), link(h.shop, spanOf(shopText, "𝄞, found = 1, name", 0), spanOf(shopText, "found", 0)),
+			"一覧に無いローカル変数", "found", code("str"), link(h.shop, spanOf(shopText, "𝄞, found = 1, name"), spanOf(shopText, "found")),
 			py("str") + "\n---\n```go\n𝄞, found = 1, name  # 結果\n```" + where(34), md,
 		},
 		{
 			"一覧に無い関数の中の関数", "inner", code("def inner(x) -> int"),
-			link(h.shop, between(shopText, "def inner", "return x"), spanOf(shopText, "inner", 0)),
+			link(h.shop, between("def inner", "return x"), spanOf(shopText, "inner")),
 			py("def inner(x) -> int") + where(36), md,
 		},
 		{"モジュール", "shop", code("<module 'shop'>"), link(h.shop, lspRange{}, lspRange{}), py("<module 'shop'>") + where(1), md},
@@ -323,7 +323,6 @@ func TestHoverDefinition(t *testing.T) {
 	} {
 		for _, sync := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s sync=%v", tt.name, sync), func(t *testing.T) {
-				h := &hoverHost{host: h.host, shop: h.shop}
 				p, key := at(tt.word)
 				h.answer(hoverWant{Definition: tt.definition, Hover: map[string]any{key: tt.hover}})
 				if res := h.command(1, cmdHover, p, sync); !res.OK {
@@ -342,9 +341,9 @@ func TestHoverDefinition(t *testing.T) {
 			})
 		}
 	}
-	// 定義の無い 2 組のほかは、どれも 1 回ずつ開いて閉じる。
+	// 定義の無い 2 組と、説明が先に届いて関数だと分かる 2 組のほかは、どれも 1 回ずつ開いて閉じる。
 	var want []string
-	for range 14 * 2 {
+	for range 12 * 2 {
 		want = append(want, "open:-1", "close")
 	}
 	h.checkShopLog(want...)
@@ -434,7 +433,7 @@ func TestHoverCommentSource(t *testing.T) {
 		stub:                              "MAX_IDS = 1\n---\nstub.gox:3",
 		filepath.Join(h.dir, "opened.go"): "// b\nMAX_IDS = 1\n---\nopened.go:3",
 	} {
-		sel := spanOf(text, "MAX_IDS", 0)
+		sel := spanOf(text, "MAX_IDS")
 		h.answer(hoverWant{
 			Definition: link(path, sel, sel), Hover: map[string]any{key: nil},
 			Symbols: map[string][]map[string]any{filepath.Base(path): {sym("MAX_IDS", 14, sel, sel)}},
@@ -721,33 +720,65 @@ func TestHoverTimeout(t *testing.T) {
 			t.Errorf("popup = %+v", got)
 		}
 	})
+	// 説明が定義より遅ければ、関数かが分からないので、シンボルの一覧を問い合わせる。一覧に無い関数も、変数とみなさない。
+	for word, line := range map[string]int{"total": 42, "inner": 36} {
+		t.Run("説明が遅い関数 "+word, func(t *testing.T) {
+			h := startHover(t, hostOptions{}, hoverWant{})
+			gate := filepath.Join(h.dir, "gate")
+			_, key := at(word)
+			sel := spanOf(shopText, word)
+			h.answer(hoverWant{Definition: link(h.shop, sel, sel), Hover: map[string]any{key: code("def " + word + "(x)")}, Wait: map[string]string{lspHover: gate}})
+			h.hoverOn(word)
+			h.waitLog("didClose", func(e logEntry) bool { return e.Kind == lspDidClose })
+			if err := os.WriteFile(gate, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := h.popup().Text, fmt.Sprintf("```python\ndef %s(x)\n```\n---\n```\nshop.go:%d\n```", word, line); got != want {
+				t.Errorf("popup =\n%s\nwant\n%s", got, want)
+			}
+		})
+	}
 }
 
-// 言語サーバーの説明のコードが、名前を関数か型として宣言しているかの判定を、実物の言語サーバーの説明の形で確かめる。
+// 言語サーバーの説明のコードが、名前を関数か、型かモジュールとして宣言しているかの判定を、実物の言語サーバーの説明の形で確かめる。
 //
 // req: FR-515
-func TestDeclaresOther(t *testing.T) {
-	for _, tt := range []struct {
-		code, name string
-		want       bool
-	}{
-		{"def inner(x) -> int", "inner", true},
-		{"def inner[T](x: T) -> T", "inner", true},
-		{"<class 'Local'>", "Local", true},
-		{"type Local struct {\n\tx int\n}", "Local", true},
-		{"<module 'shop'>", "shop", true},
-		{"var local int", "local", false},
-		{"var f func(x int) int", "f", false},
-		{"const local: (x: number) => void", "local", false},
-		{"int", "count", false},
-		{"def total(items) -> int", "alias", false},
-		{"type[Shop]", "Shop", true},
-		{"type[Shop]", "cls", false},
-		{"def 合計(x)", "合計", true},
-		{"def 小合計(x)", "合計", false},
+func TestDeclares(t *testing.T) {
+	const function, typ, none = "関数", "型", ""
+	for _, tt := range []struct{ code, name, want string }{
+		{"def inner(x) -> int", "inner", function},
+		{"def inner[T](x: T) -> T", "inner", function},
+		{"bound method Shop.find(\n    name: str\n) -> Item", "find", function},
+		{"(method) Shop.find(name: string): string", "find", function},
+		{"func fmt.Println(a ...any) (n int, err error)", "Println", function},
+		{"def f(type: str, name: int)", "f", function},
+		{"def 合計(x)", "合計", function},
+		{"<class 'Local'>", "Local", typ},
+		{"class Shop(\n    owner: str\n)", "Shop", typ},
+		{"(alias) new Shop(owner: string): Shop\nimport Shop", "Shop", typ},
+		{"type Local struct {\n\tx int\n}", "Local", typ},
+		{"type[Shop]", "Shop", typ},
+		{"<module 'shop'>", "shop", typ},
+		{"var local int", "local", none},
+		{"var f func(x int) int", "f", none},
+		{"const local: (x: number) => void", "local", none},
+		{"int", "count", none},
+		{"def total(items) -> int", "alias", none},
+		{"type[Shop]", "cls", none},
+		{"def 小合計(x)", "合計", none},
+		{"def total(items) -> int", "", none},
 	} {
-		if got := declaresOther(tt.code, tt.name); got != tt.want {
-			t.Errorf("declaresOther(%q, %q) = %v, want %v", tt.code, tt.name, got, tt.want)
+		got := none
+		switch f, ty := declaresFunction(tt.code, tt.name), declaresType(tt.code, tt.name); {
+		case f && ty:
+			got = "両方"
+		case f:
+			got = function
+		case ty:
+			got = typ
+		}
+		if got != tt.want {
+			t.Errorf("%q の %q = %q, want %q", tt.code, tt.name, got, tt.want)
 		}
 	}
 }
