@@ -160,7 +160,7 @@ func (p *pane) toggleException(item string) {
 	p.markDirty(secExceptions)
 	for _, s := range targets {
 		d.mu.Lock()
-		wasHalted, gen := s.halted, s.gen.Load()
+		wasHalted, gen := s.stopState.halted, s.gen.Load()
 		d.mu.Unlock()
 		ctx, cancel := p.ctx()
 		err := s.sendExceptionBreakpoints(ctx)
@@ -172,7 +172,7 @@ func (p *pane) toggleException(item string) {
 		// 決めると、動いている間に断られ、応答を受ける前に止まったとき（dlv のステップ実行は約 12 ms で止まる）に、送り直さずに誤りを出していた
 		// （PR #431 の CI の TestPaneExceptions の揺れを調べて見つけた）。
 		d.mu.Lock()
-		running := !wasHalted || !s.halted || s.gen.Load() != gen
+		running := !wasHalted || !s.stopState.halted || s.gen.Load() != gen
 		d.mu.Unlock()
 		if running {
 			// dlv 1.27.2 は、動いている間の setExceptionBreakpoints を「debuggee is running」で断る（2026-11-25 に実物で確かめた。
@@ -263,7 +263,7 @@ func (s *session) showException(ctx context.Context, st *stopInfo, body *stopped
 	}
 	switched := ""
 	s.d.mu.Lock()
-	if s.d.cur == s && s.thread == st.thread {
+	if s.d.cur == s && s.stopState.thread == st.thread {
 		switched = st.switched
 	}
 	s.d.mu.Unlock()

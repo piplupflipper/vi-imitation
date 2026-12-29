@@ -31,7 +31,7 @@ const maxReplChildren = pageSize
 func (d *debugger) sessionHalted(s *session) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return s.halted && slices.Contains(d.sessions, s)
+	return s.stopState.halted && slices.Contains(d.sessions, s)
 }
 
 // replWrite は、REPL の写しに text を書き足す。どの goroutine から呼んでもよい。style は 7.1 の色の名前（空なら色を付けない）である。

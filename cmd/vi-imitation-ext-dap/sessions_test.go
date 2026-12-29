@@ -70,7 +70,7 @@ func (h *host) waitHalted(s *session) {
 	deadline := time.Now().Add(testTimeout)
 	for time.Now().Before(deadline) {
 		h.d.mu.Lock()
-		halted := s.halted
+		halted := s.stopState.halted
 		h.d.mu.Unlock()
 		if halted {
 			return
@@ -348,7 +348,7 @@ func replayOtherSessionStops(t *testing.T, extra map[string]any) {
 		t.Fatalf("next (sync) = %+v (open %+v), want the parent's stop at line 3", res, res.Open)
 	}
 	h.d.mu.Lock()
-	childHalted := child.halted
+	childHalted := child.stopState.halted
 	h.d.mu.Unlock()
 	if !childHalted {
 		t.Fatal("the child did not stop during the replay")

@@ -140,40 +140,10 @@ type session struct {
 	closing bool
 	// configured は、初期化で setBreakpoints を送る対象を決め終えたことを表す。これより後に変わったブレークポイントは、その都度送る。
 	configured bool
-	// halted は、デバッグ対象が止まっている（stopped の後、続行かステップ実行か continued の前）ことを表す。
-	halted bool
+	// stopState は、停止と、スレッドとフレームの選択と、それを区画に出す時点の状態である（stopped.go）。
+	stopState stopState
 	// exec は、止まった位置である。止まっていないか、位置が分からなければ nil。
 	exec *execPoint
-	// thread は、選んでいるスレッド（続行、ステップ実行、一時停止の送り先）の ID である。止まったときは止まったスレッドにし、
-	// スレッドの区画の s で選び直す（FR-303）。hasThread が false なら未知。
-	// vscode-js-debug はスレッドの ID に 0 を使うので、0 を未知の印にしない（2026-11-25 に確かめた）。
-	thread    int
-	hasThread bool
-	// picked は、利用者がスレッドの区画の s で選んだスレッドである（FR-512）。停止で別のスレッドに替わったことを知らせたら nil に戻す
-	// （noticeSwitchedStop）。知らせるまで残すので、停止を表示する前に続行しても、次の停止で知らせる。
-	picked *threadPick
-	// reselected は、最後に止まった後に、利用者がこのセッションのスレッドかフレームか、このセッションを選び直したことを表す（debugger.choose）。
-	reselected bool
-	// stoppedThread は、止まった理由のあるスレッド（stopped の event の threadId。省かれたら threads の最初のスレッド）である。
-	// 選び直しでは変えない（スレッドの区画の「止まっている」の印。nvim-dap の stopped_thread_id）。hasStoppedThread が false なら未知。
-	stoppedThread    int
-	hasStoppedThread bool
-	// frame は、選んでいるフレーム（スコープの区画が出すフレーム）の ID である。止まったときは止まったスレッドの先頭のフレームにし、
-	// スレッドの区画のフレームの <CR> で選び直す。フレームを選び直しても、thread（操作の送り先）は変えない（nvim-dap の _frame_set と同じ）。
-	// hasFrame が false なら未知。
-	frame    int
-	hasFrame bool
-	// resumedAt は、最後に動き出した（続行、ステップ実行、restart を送った、continued の event を受けた）時刻である。
-	// ペインは、動き出してから runningShowDelay の間は、区画を「動いている」に作り直さない（pane.refresh）。
-	resumedAt time.Time
-	// shownAt は、最後に止まった位置を出し始めた（showStopped、stoppedWithoutSource）時刻である。続けて打っている（burst）ときは、
-	// ペインは、そこから settleDelay の間は区画を読み始めない（pane.refresh）。その間に次のステップ実行か続行が来れば、その停止の区画は読まない。
-	shownAt time.Time
-	// burst は、最後の続行かステップ実行を、その前の続行かステップ実行から burstWindow の内に送った（続けて打っている）ことを表す。
-	burst bool
-	// stopGen は、止まった位置を出し終える前（markStopped の後、showStopped か stoppedWithoutSource の前）の世代である。
-	// 0 なら出し終えた。世代が進めば（続けた、選び直した）意味を失う。ペインは、この間は区画を読まない（stopping）。
-	stopGen uint64
 	// redirected は、今のセッションが動いていたので、続行かステップ実行をこのセッションへ替えて送ったことを表す（targetLocked）。
 	// 次の停止の知らせに添えて消す。続けて出る停止の知らせで、替えたことの知らせが上書きされて読めないため（PR #414 の再レビューの推奨 B）。
 	redirected bool
@@ -741,7 +711,7 @@ func (s *session) callGen(ctx context.Context, gen uint64, command string, args,
 // threadID は、続行やステップ実行の対象のスレッドを返す。選んでいるスレッドが無ければ threads で問い合わせ、最初のスレッドにする。
 func (s *session) threadID(ctx context.Context) (int, error) {
 	s.d.mu.Lock()
-	id, ok := s.thread, s.hasThread
+	id, ok := s.stopState.thread, s.stopState.hasThread
 	s.d.mu.Unlock()
 	if ok {
 		return id, nil
@@ -813,18 +783,18 @@ func (s *session) resume(ctx context.Context, command string) error {
 	// 止まっていないことを、送る前に記録する。応答の後に記録すると、応答より先に届いた次の stopped の event（markStopped）の後で
 	// 止まっていないことにしてしまい、続行の向き先（targetLocked）を誤る。失敗したら、その間に止まっていなければ戻す。
 	s.d.mu.Lock()
-	wasHalted := s.halted
-	s.halted = false
+	wasHalted := s.stopState.halted
+	s.stopState.halted = false
 	now := time.Now()
-	s.burst = !s.resumedAt.IsZero() && now.Sub(s.resumedAt) < burstWindow
-	s.resumedAt = now
+	s.stopState.burst = !s.stopState.resumedAt.IsZero() && now.Sub(s.stopState.resumedAt) < burstWindow
+	s.stopState.resumedAt = now
 	gen := s.gen.Add(1)
 	s.d.pane.markDirty(secThreads, secScopes, secWatches)
 	s.d.mu.Unlock()
 	if err := c.call(ctx, command, threadArguments{ThreadID: tid}, nil); err != nil {
 		s.d.mu.Lock()
 		if s.gen.Load() == gen {
-			s.halted = wasHalted
+			s.stopState.halted = wasHalted
 		}
 		s.d.mu.Unlock()
 		return err
@@ -976,7 +946,7 @@ func (s *session) releaseAttached(ctx context.Context, c *dapConn) {
 	defer cancel()
 	s.d.mu.Lock()
 	paths := slices.Sorted(maps.Keys(s.d.bps))
-	halted := s.halted
+	halted := s.stopState.halted
 	s.d.mu.Unlock()
 	for _, path := range paths {
 		args := setBreakpointsArguments{Source: source{Name: filepath.Base(path), Path: path}, Breakpoints: []sourceBreakpoint{}}
@@ -1386,7 +1356,7 @@ func (s *session) stopped(body *stoppedEvent) {
 // この停止の実行位置の印とカーソルの移動を済ませた後に呼ぶ。event を処理する goroutine の中で名前の応答を待つので、
 // 待つ間に届いた event（次の停止など）の処理は、応答か timeouts.name まで遅れる。
 //
-// 名前を待つ間に s が動き出したか終わったら、何も出さない。s.picked は残るので、次の停止で知らせる。
+// 名前を待つ間に s が動き出したか終わったら、何も出さない。s.stopState.picked は残るので、次の停止で知らせる。
 // 待つ間に利用者が選び直したら、停止の知らせは出し、替わったことは、今も替わっているときだけ添える。
 //
 // req: FR-512
@@ -1394,15 +1364,15 @@ func (s *session) noticeSwitchedStop(ctx context.Context, st *stopInfo) {
 	name := s.threadName(ctx, st.thread)
 	d := s.d
 	d.mu.Lock()
-	if !s.halted || s.ending.Load() || !slices.Contains(d.sessions, s) {
+	if !s.stopState.halted || s.ending.Load() || !slices.Contains(d.sessions, s) {
 		d.mu.Unlock()
 		d.logf("session %d: the debuggee resumed or the session ended before the stop was reported; dropped", s.id)
 		return
 	}
 	st.gen = s.gen.Load()
 	if d.switchedLocked(s, st) {
-		st.switched = "。送り先: " + s.picked.name + "→" + name
-		s.picked = nil
+		st.switched = "。送り先: " + s.stopState.picked.name + "→" + name
+		s.stopState.picked = nil
 	}
 	text := d.stoppedTextLocked(s, st)
 	d.mu.Unlock()

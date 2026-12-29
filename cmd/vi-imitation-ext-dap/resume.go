@@ -30,7 +30,7 @@ func (d *debugger) pause(_ context.Context, _ *server.Buffer, p *ext.ProviderInv
 	d.mu.Lock()
 	s := d.cur
 	ready := s != nil && s.configured
-	stopped := s != nil && s.halted
+	stopped := s != nil && s.stopState.halted
 	var w *waiter
 	if ready && p.Sync && !stopped {
 		w = d.waitStopLocked(s, false)
@@ -80,8 +80,8 @@ var errNoThreads = errors.New("no threads to pause")
 // 子のセッションへ送る（PR #414 のレビューの推奨 1）。どのセッションにもスレッドが無ければ errNoThreads を返す。
 func (d *debugger) pauseTarget(ctx context.Context, s *session) (*session, int, error) {
 	d.mu.Lock()
-	if s.hasThread {
-		tid := s.thread
+	if s.stopState.hasThread {
+		tid := s.stopState.thread
 		d.mu.Unlock()
 		return s, tid, nil
 	}
