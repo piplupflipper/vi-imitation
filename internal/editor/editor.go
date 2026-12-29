@@ -512,6 +512,8 @@ type Editor struct {
 	wildMenuID uint64
 	// help は、ヘルプの状態のうち、本体の全体で 1 つだけ持つものである（help.go）。
 	help editorHelp
+	// windowCommands は、宣言ファイルの opens で、窓を開くと宣言した拡張機能のコマンドの集合である（windowwait.go。FR-518）。
+	windowCommands map[editcmd.Ref]bool
 	// windowWaits は、拡張機能の窓の待ちのうち、待っている途中のものと、待つのをやめたが応答がまだ届いていないものである。頼んだ順に並べる。
 	// 届いた窓が、どの待ちのものかを見分けるのに使う（windowwait.go の windowFor）。
 	windowWaits []*windowWait
@@ -812,6 +814,7 @@ func New(term Terminal, cfg Config) (*Editor, error) {
 	var w3 []error
 	e.exCommands, w3 = commandLineTable(cfg.Extensions)
 	warnings = append(warnings, w3...)
+	e.windowCommands = windowCommands(cfg.Extensions)
 	warnings = append(warnings, removedCommandWarnings(cfg.Keymap, e.exCommands)...)
 	e.aliases = cfg.CommandAliases
 	if cfg.IncrementWords != nil {

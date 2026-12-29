@@ -12,7 +12,7 @@ import (
 func init() {
 	Symbols["github.com/piplupflipper/vi-imitation/ext/ext"] = map[string]reflect.Value{
 		// function, constant and variable definitions
-		"APIVersion":                    reflect.ValueOf(constant.MakeFromLiteral("\"0.55.0\"", token.STRING, 0)),
+		"APIVersion":                    reflect.ValueOf(constant.MakeFromLiteral("\"0.56.0\"", token.STRING, 0)),
 		"ActivationCommand":             reflect.ValueOf(ext.ActivationCommand),
 		"ActivationFileType":            reflect.ValueOf(ext.ActivationFileType),
 		"ActivationMotion":              reflect.ValueOf(ext.ActivationMotion),
@@ -183,6 +183,7 @@ func init() {
 		"OpSignatureHelp":               reflect.ValueOf(ext.OpSignatureHelp),
 		"OpTypeDefinition":              reflect.ValueOf(ext.OpTypeDefinition),
 		"OpWorkspaceSymbols":            reflect.ValueOf(ext.OpWorkspaceSymbols),
+		"OpensWindow":                   reflect.ValueOf(ext.OpensWindow),
 		"Operations":                    reflect.ValueOf(&ext.Operations).Elem(),
 		"OptionUnset":                   reflect.ValueOf(&ext.OptionUnset).Elem(),
 		"PaneCenter":                    reflect.ValueOf(ext.PaneCenter),
@@ -334,6 +335,7 @@ func init() {
 		"MotionResolveResult":      reflect.ValueOf((*ext.MotionResolveResult)(nil)),
 		"NoWrapRegion":             reflect.ValueOf((*ext.NoWrapRegion)(nil)),
 		"NoWrapSetParams":          reflect.ValueOf((*ext.NoWrapSetParams)(nil)),
+		"OpensKind":                reflect.ValueOf((*ext.OpensKind)(nil)),
 		"Operation":                reflect.ValueOf((*ext.Operation)(nil)),
 		"OperatorApplyParams":      reflect.ValueOf((*ext.OperatorApplyParams)(nil)),
 		"OperatorApplyResult":      reflect.ValueOf((*ext.OperatorApplyResult)(nil)),

@@ -71,7 +71,11 @@ func registerGateFinder(s *server.Server, gate string) {
 			reply(ext.CommandExecuteResult{OK: true}, nil)
 		}
 		go func() { //nolint:gosec // 応答した後も続けるので、問い合わせの ctx でなく、終わらない ctx を使う
-			err := waitGate(gate)
+			own := gate
+			if args.Text != "" {
+				own += "." + args.Text // 引数を付けて呼んだものは、引数ごとの門で止める
+			}
+			err := waitGate(own)
 			if err == nil {
 				_, err = s.OpenPopup(context.Background(), ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{
 					Kind: ext.ViewFinder, Title: helpListTitle + "  1/1", Text: args.Text, Items: []ext.ViewItem{{ID: "0", Label: "dd 行を消す"}},

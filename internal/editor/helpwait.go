@@ -25,7 +25,7 @@ func (e *Editor) startHelpWait(bs *bufferState, b *buffer.Buffer, owner, word st
 	e.syncChanges(bs, bs.state.PendingChanges())
 	back := e.helpTrail()
 	return e.startWindowWait(&windowWait{
-		ext: owner, notice: helpOpening,
+		ext: owner, request: finderHelpCommand + " " + word, notice: helpOpening, substitute: true,
 		// 同じ拡張機能のほかのファインダー（<Space>ff）とは、見出しと入力の中身で見分ける。
 		matches: func(c *ext.ViewComponent) bool {
 			return c.Kind == ext.ViewFinder && c.Text == word && strings.HasPrefix(c.Title, helpListTitle)

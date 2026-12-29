@@ -201,7 +201,7 @@ type floatState struct {
 	// remote は、この部品を描いている部品の client（端末多重化ソフトのポップアップかペインの中）である。
 	// nil なら、まだ繋いでいないか、編集の client の画面の中に描く（component.go）。
 	remote *component
-	// next は、この部品の中で頼んだ窓（ヘルプの一覧）に替わって閉じたときの、替わりに出た窓である（windowwait.go の passKeys。#759）。
+	// next は、この部品の中で頼んだ窓（ヘルプの一覧など）に替わって閉じたときの、替わりに出た窓である（windowwait.go の passKeys。#759）。
 	// この部品の client が閉じる前に受けたキーは、next が受ける（componentInput）。
 	next *floatState
 	// awaitRemote は、端末多重化ソフトのポップアップを頼んで、部品の client が繋ぐのを待っている間、編集の client の画面に描かないことを表す
@@ -1659,9 +1659,7 @@ func (e *Editor) popupOpenRequest(ev *exthost.PopupOpenRequest, w *windowWait) {
 		_ = ev.ReplyError(errors.New("no client to show the popup"))
 		return
 	}
-	// ファインダーと書き足すテキストと入力の行の組は、置き場所の指定に依らず中央に出し、フォーカスを入れる（基本設計 6.9、1.4）。
-	// 組を中央にするのは、カーソルの近くの窓は低く（FR-514）、出力と入力の行を読みにくいためである。
-	center := p.Placement == ext.PopupCenter || p.Component.Kind == ext.ViewFinder || p.Component.Kind == ext.ViewConsole
+	center := opensCentered(&p)
 	if !center && e.inFocusedPopup() {
 		_ = ev.ReplyError(errFocusedPopup)
 		return
@@ -1675,7 +1673,7 @@ func (e *Editor) popupOpenRequest(ev *exthost.PopupOpenRequest, w *windowWait) {
 	}
 	f := e.newComponentFloat(p.Component, ev.Extension)
 	f.center = center
-	f.focused = f.center || p.Focus
+	f.focused = opensFocused(&p)
 	// 拡張機能は画面の幅を知らないので、読ませるための長いテキスト（DAP の値の全文。FR-501）は、本体が窓の幅で折り返して描く。
 	// 中身の行は変えない（ヤンクした文字列に改行を足さない）。切り替えの部品は、子の種類が替わるので折り返さない。
 	f.wrap = center && f.kind == floatText && f.sw == nil
@@ -1693,7 +1691,9 @@ func (e *Editor) popupOpenRequest(ev *exthost.PopupOpenRequest, w *windowWait) {
 	case floatText, floatList, floatTree, floatInput:
 	}
 	_ = ev.Reply(ext.PopupOpenResult{View: ext.ViewID(f.id)})
-	e.windowOpened(w, f)
+	if f.focused {
+		e.windowOpened(w, f)
+	}
 }
 
 // startFinderInsert は、開いたファインダー f の入力の行を、行末から打てるインサートモードにする（fzf と同じく開いてすぐ打てるように）。
@@ -1764,6 +1764,7 @@ func (e *Editor) viewClose(ev *exthost.ViewClose) {
 		return
 	}
 	e.withView(c, func() { e.closeAnyFloat(f, false) })
+	e.windowClosedBy(ev.Extension, c)
 }
 
 // componentKind は、部品の種類を floatKind にする。

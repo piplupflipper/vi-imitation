@@ -190,6 +190,11 @@ type Contribution struct {
 	// 選んだ範囲を使うコマンド（ACP の acp.ask）に書く。範囲は editor/state の Selections で取る。
 	// 古い本体は読まずに捨て、ノーマルモードだけで効かせる。ほかの種類の操作では読まない。
 	Modes []Mode `json:"modes,omitempty"`
+	// Opens は、Contributes.Commands の項目で、コマンドが何を開くかである（#791。API 0.56.0 で足した。FR-518）。
+	// 書けるのは OpensWindow だけで、ほかの値は警告にして無視する。省くと、何も開かないコマンドとして扱う。
+	// 書いたときに拡張機能が守ることは、OpensWindow の説明にある。
+	// 古い本体は読まずに捨て、窓が出る前に打ったキーを元のバッファに渡す。ほかの種類の操作では読まない。
+	Opens OpensKind `json:"opens,omitempty"`
 	// Description は、操作の説明文である（基本設計 5.1）。本体はキーの一覧（FR-90）とヘルプ（:help）に出す。無ければ省く。
 	// 足したのは API 0.4.0 の後だが、版は上げていない（APIVersion の doc）。
 	Description string `json:"description,omitempty"`
@@ -207,6 +212,33 @@ type Contribution struct {
 	// Action を書いた項目では読まない。古い本体は読まずに捨て、再生中も view/key を送る。ほかの種類の操作では読まない。
 	Sync bool `json:"sync,omitempty"`
 }
+
+// OpensKind は、contributes.commands のコマンドが開くものの種類である（Contribution の Opens）。
+type OpensKind string
+
+// OpensWindow は、フォーカスを取る窓を、popup/open か、pane/open の中央のポップアップ（PaneCenter）で開くコマンドを表す。
+//
+// 本体は、コマンドを頼んでから窓が出るまで、利用者がその画面で打ったキーを残し、出た窓に渡す。元のバッファには渡さない。
+// 本体は、再生中でなくても command/execute の sync を true にして頼む。拡張機能は、次のことを守る。
+//
+//   - sync が true のとき、窓を開くリクエストの応答を受けてから、command/execute に応答する
+//   - 窓を開かずに終わるときは、理由を message/show で知らせてから、OK を false にして応答する
+//   - 応答の Transaction と Open を使わない
+//   - 本体の応答を待つ処理を、メッセージを処理するループの上で行わない（ext/server の CommandAsync と goroutine を使う）
+//
+// 守らなかったときの本体の動作は、次のとおりである。どの場合も、残したキーは元のバッファに渡さない。
+//
+//   - 窓を開く前に応答すると、本体は窓が出ないものとして、残したキーを捨てる。続けて打つキーも、1 秒の間、<Esc> か <CR> まで捨てる。
+//     後から開いた窓は出し、その後のキーは窓に渡す
+//   - 窓も開かず応答もしないと、本体は 2 秒で待つのをやめ、残したキーを捨てて知らせる。後から開いた窓は出す
+//     （起動の期限の設定 extensions.startSyncTimeoutMs が 2 秒より長ければ、その時間まで待つ）
+//   - 応答に Transaction か Open を付けて、窓を開かないと、本体はそれを使わずに、失敗として知らせる
+//
+// 待つ間に利用者が <Esc> か <C-c> を打つと、本体は待つのをやめる。その後に届いた窓は出さずに、ID を応答してすぐ view/closed を送る。
+const OpensWindow OpensKind = "window"
+
+// Known は、k がこの版の API の知っている値か、空かを返す。
+func (k OpensKind) Known() bool { return k == "" || k == OpensWindow }
 
 // PopupKeyAction は、contributes.popupKeys のキーで、view/key の代わりに本体がする操作の名前である。
 type PopupKeyAction string
@@ -306,7 +338,7 @@ func (m *Manifest) HandlesFileType(ft string) bool {
 //   - FormatOnSaveSetting が空でなければ、"/" で始まり、参照トークンに "*" が無く、SaveHook が true で、Provides に format があること
 //
 // 未知の種類の契機と、未知の操作の名前の provides と、Contributes.PopupKeys の未知の Action と、Contributes.Commands の Modes の
-// 書けない名前は、誤りにせず、warnings に 1 件ずつ返す。
+// 書けない名前と、Opens の未知の値は、誤りにせず、warnings に 1 件ずつ返す。
 // API の後の版で契機の種類を足しても、古い本体が新しい拡張機能の宣言ファイルを丸ごと拒まないようにするためである。
 // 本体は未知の契機だけを無視する（KnownActivation）。
 // 契機がすべて未知なら、その拡張機能は起動しないが、誤りにはしない。
@@ -357,6 +389,9 @@ func (m *Manifest) Validate() (warnings []error, err error) {
 	errs = append(errs, m.validateStatusLine()...)
 
 	for i, c := range m.Contributes.Commands {
+		if !c.Opens.Known() {
+			warnings = append(warnings, fmt.Errorf("contributes.commands[%d].opens %q は未知の値なので無視する", i, c.Opens))
+		}
 		for _, mode := range c.Modes {
 			if mode != ModeNormal && mode != ModeVisual {
 				warnings = append(warnings, fmt.Errorf("contributes.commands[%d].modes %q は、キーを割り当てられるモード（normal、visual）でないので無視する", i, mode))

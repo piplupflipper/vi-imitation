@@ -25,6 +25,7 @@ const (
 	helpFinderHang        = "hang"        // 応答しない
 	helpFinderLate        = "late"        // 待つ上限を過ぎてから開く
 	helpFinderOpenHang    = "openhang"    // すぐ開き、応答しない
+	helpFinderEdit        = "edit"        // 窓を開かずに、編集を応答する
 	// helpFinderPlain は、開き方の前に付けると、標準のファインダーと違う見出しの一覧を開く。
 	helpFinderPlain = "plain:"
 )
@@ -89,6 +90,8 @@ func registerHelpFinder(s *server.Server, how string) {
 				os.Exit(1)
 			case helpFinderRefuse:
 				reply(ext.CommandExecuteResult{}, nil)
+			case helpFinderEdit:
+				reply(ext.CommandExecuteResult{OK: true, Transaction: &ext.Transaction{BaseVersion: p.Version, Edits: []ext.Edit{{Text: "編集"}}}}, nil)
 			case helpFinderHang:
 				<-ctx.Done()
 			case helpFinderOpenHang:

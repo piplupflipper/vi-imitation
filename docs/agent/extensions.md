@@ -7,7 +7,7 @@
 拡張機能の標準エラー出力は、本体の記録（`--log` のファイル）に 1 行ずつ残る（`vi-imitation --docs debugging`）。
 
 <!-- generated:api-version:begin -->
-この本体の拡張機能 API の版は `0.55.0` である（`initialize` の `apiVersion`）。
+この本体の拡張機能 API の版は `0.56.0` である（`initialize` の `apiVersion`）。
 <!-- generated:api-version:end -->
 
 Go で書くときは、Go のモジュール `github.com/piplupflipper/vi-imitation` の公開パッケージ `ext`（メッセージの型）と `ext/server`（メッセージのループ、バッファの複製、ハンドラーの登録。`vi-imitation --docs script` に一覧がある）を使える。
@@ -100,6 +100,39 @@ OK が false（項目が無い場合を含む）なら、本体は操作を失�
 f の対象の文字が見つからない場合のように該当が無いときは、OK を false にした result を返す。
 未知の ID や拡張機能の内部の誤りは JSON-RPC のエラーで返してもよく、本体はそれも操作の失敗として扱う。
 <!-- generated:ext-package:end -->
+
+### 窓を開くコマンド
+
+ファインダーや中央のファイラのように、フォーカスを取る窓を開くコマンドには、宣言ファイルの `contributes.commands` の項目に `"opens": "window"` を書く（拡張機能 API 0.56.0 から）。
+
+```json
+"commands": [{ "id": "hello.pick", "opens": "window", "description": "挨拶を選ぶ" }]
+```
+
+書かないと、窓が出る前に利用者が続けて打ったキーは、元のバッファに渡る。
+`:hello.pick` の直後に打った `dd` は、利用者のファイルの行を消す。
+書くと、本体は窓が出るまでのキーを残し、出た窓に渡す。
+
+書いたコマンドは、マクロの再生中でなくても、`command/execute` の `sync` が true で呼ばれる。
+拡張機能は、次の順に処理する。
+
+1. 別の goroutine で、`popup/open`（か、`placement` が `center` の `pane/open`）を送り、応答を受ける
+2. `command/execute` に、`ok` を true にして応答する
+
+窓を開かずに終わるときは、理由を `message/show` で知らせてから、`ok` を false にして応答する。
+分割したペインに開くコマンドと、`popup/show` やフォーカスを取らないポップアップを出すコマンドには書かない。
+
+この順を守らないときの本体の動作は、次のとおりである。
+どの場合も、残したキーを元のバッファには渡さない。
+
+| 拡張機能の動作 | 本体の動作 |
+|---|---|
+| 窓を開く前に応答する | 窓は出ないとみなし、残したキーを捨てる。続けて打つキーも、1 秒の間、`<Esc>` か `<CR>` まで捨てる。後から開いた窓は出し、その後のキーは窓に渡す |
+| 窓を開かず、応答もしない | 2 秒で待つのをやめ、残したキーを捨てて知らせる。その後のキーは元のバッファで働く。後から開いた窓は出す |
+| 窓を開かずに、`transaction` か `open` を応答する | 使わずに、失敗として知らせる |
+
+待つ間に利用者が `<Esc>` か `<C-c>` を打つと、本体は待つのをやめる。
+その後に届いた窓は画面に出さず、部品の番号を応答してから、すぐ `view/closed` を送る。
 
 ## 環境変数
 
@@ -254,6 +287,10 @@ ID と Pattern は使わない。利用者の操作もファイルを開くこ�
   ほかの名前は警告にして無視し、書ける名前が 1 つも無ければキーを割り当てない。
   選んだ範囲を使うコマンド（ACP の acp.ask）に書く。範囲は editor/state の Selections で取る。
   古い本体は読まずに捨て、ノーマルモードだけで効かせる。ほかの種類の操作では読まない。
+- `opens`（`OpensKind`、省ける）: Contributes.Commands の項目で、コマンドが何を開くかである（API 0.56.0 で足した）。
+  書けるのは OpensWindow（window） だけで、ほかの値は警告にして無視する。省くと、何も開かないコマンドとして扱う。
+  書いたときに拡張機能が守ることは、OpensWindow（window） の説明にある。
+  古い本体は読まずに捨て、窓が出る前に打ったキーを元のバッファに渡す。ほかの種類の操作では読まない。
 - `description`（`string`、省ける）: 操作の説明文である。本体はキーの一覧とヘルプ（:help）に出す。無ければ省く。
   足したのは API 0.4.0 の後だが、版は上げていない。
 - `action`（`PopupKeyAction`、省ける）: Contributes.PopupKeys の項目で、キーを打ったときに view/key を送る代わりに本体がする操作である（API 0.10.0 で足した）。
@@ -279,6 +316,27 @@ JSON の文字列である。
 - `"visualLine"`（ModeVisualLine）
 - `"visualBlock"`（ModeVisualBlock）
 - `"commandLine"`（ModeCommandLine）
+
+#### `OpensKind`
+
+JSON の文字列である。
+
+contributes.commands のコマンドが開くものの種類である（Contribution の Opens）。
+
+- `"window"`（OpensWindow）: フォーカスを取る窓を、popup/open か、pane/open の中央のポップアップ（PaneCenter（center））で開くコマンドを表す。
+  本体は、コマンドを頼んでから窓が出るまで、利用者がその画面で打ったキーを残し、出た窓に渡す。元のバッファには渡さない。
+  本体は、再生中でなくても command/execute の sync を true にして頼む。拡張機能は、次のことを守る。
+    - sync が true のとき、窓を開くリクエストの応答を受けてから、command/execute に応答する
+    - 窓を開かずに終わるときは、理由を message/show で知らせてから、OK を false にして応答する
+    - 応答の Transaction と Open を使わない
+    - 本体の応答を待つ処理を、メッセージを処理するループの上で行わない（ext/server の CommandAsync と goroutine を使う）
+  守らなかったときの本体の動作は、次のとおりである。どの場合も、残したキーは元のバッファに渡さない。
+    - 窓を開く前に応答すると、本体は窓が出ないものとして、残したキーを捨てる。続けて打つキーも、1 秒の間、<Esc> か <CR> まで捨てる。
+      後から開いた窓は出し、その後のキーは窓に渡す
+    - 窓も開かず応答もしないと、本体は 2 秒で待つのをやめ、残したキーを捨てて知らせる。後から開いた窓は出す
+      （起動の期限の設定 extensions.startSyncTimeoutMs が 2 秒より長ければ、その時間まで待つ）
+    - 応答に Transaction か Open を付けて、窓を開かないと、本体はそれを使わずに、失敗として知らせる
+  待つ間に利用者が <Esc> か <C-c> を打つと、本体は待つのをやめる。その後に届いた窓は出さずに、ID を応答してすぐ view/closed を送る。
 
 #### `PopupKeyAction`
 
