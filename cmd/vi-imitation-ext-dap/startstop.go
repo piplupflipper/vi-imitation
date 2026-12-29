@@ -115,10 +115,7 @@ func (d *debugger) restartByRequest(s *session, w *waiter) {
 		return
 	}
 	d.mu.Lock()
-	s.stopState.halted = false
-	// 始め直すと、利用者が選んだスレッドは無くなる。
-	s.stopState.picked = nil
-	s.stopState.resumedAt = time.Now()
+	s.stopState.restart(time.Now())
 	s.gen.Add(1)
 	d.pane.markDirty(secThreads, secScopes, secWatches)
 	d.mu.Unlock()

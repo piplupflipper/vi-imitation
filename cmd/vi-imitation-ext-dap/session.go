@@ -783,17 +783,14 @@ func (s *session) resume(ctx context.Context, command string) error {
 	// 止まっていないことにしてしまい、続行の向き先（targetLocked）を誤る。失敗したら、その間に止まっていなければ戻す。
 	s.d.mu.Lock()
 	wasHalted := s.stopState.halted
-	s.stopState.halted = false
-	now := time.Now()
-	s.stopState.burst = !s.stopState.resumedAt.IsZero() && now.Sub(s.stopState.resumedAt) < burstWindow
-	s.stopState.resumedAt = now
+	s.stopState.resume(time.Now())
 	gen := s.gen.Add(1)
 	s.d.pane.markDirty(secThreads, secScopes, secWatches)
 	s.d.mu.Unlock()
 	if err := c.call(ctx, command, threadArguments{ThreadID: tid}, nil); err != nil {
 		s.d.mu.Lock()
 		if s.gen.Load() == gen {
-			s.stopState.halted = wasHalted
+			s.stopState.undoResume(wasHalted)
 		}
 		s.d.mu.Unlock()
 		return err
@@ -1373,7 +1370,7 @@ func (s *session) noticeSwitchedStop(ctx context.Context, st *stopInfo) {
 	st.gen = s.gen.Load()
 	if d.switchedLocked(s, st) {
 		st.switched = "。送り先: " + s.stopState.picked.name + "→" + name
-		s.stopState.picked = nil
+		s.stopState.clearPicked()
 	}
 	text := d.stoppedTextLocked(s, st)
 	d.mu.Unlock()
