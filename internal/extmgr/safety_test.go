@@ -297,7 +297,8 @@ func packTree(t *testing.T, src source, tree string) {
 //
 //   - 根のツリーを読めない（無い、置き場所のディレクトリを読めない、持つパックを読めない、objects/info/alternates の先が無い）:
 //     取り出しの前に気づき、git checkout を打たない。ソースのファイルと .git の中身はどれも変わらない。
-//     誤りの 1 行目で、ソースのディレクトリを消してからやり直すよう案内する（#614、PR #711 のレビューの推奨 3、PR #716 のレビュー）。
+//     根のツリーが無いときは、残すものを移してからソースを消すよう案内する（#614、#718）。
+//     原因がソース自体にあると確かめられないほかの 3 つでは、消す案内を出さない（#1061）。
 //     git 2.43.0 の git checkout は、根のツリーが無いと何も取り出さずに成功を返して作業ツリーを空にするので、取り出した後では遅い。
 //     git の版に依らずに確かめるため、git checkout を打っていないことを git の呼び出しの記録で見る
 //   - 前の git が強制終了して残したロックのファイル、書き込めないディレクトリ: 取り出しが失敗する（PR #716 のレビューの必須 1）。
@@ -428,7 +429,13 @@ func TestSyncKeepsSource(t *testing.T) {
 				if after := snapshot(t, src.dir); !maps.Equal(before, after) {
 					t.Errorf("ソースが変わった:\n前 %q\n後 %q", before, after)
 				}
-				for _, want := range []string{src.dir, c2, "消してから :ext sync をやり直す"} {
+				guide := fixGuide
+				if tt.name == "根のツリーが無い" {
+					guide = "のコミット " + c2 + " のツリーを読めない（受信の途中で止まったなど）。" + unusableSourceText
+				} else if strings.Contains(first, "消") {
+					t.Errorf("誤りの 1 行目 = %q, want 消す案内を含まない", first)
+				}
+				for _, want := range []string{src.dir, guide} {
 					if !strings.Contains(first, want) {
 						t.Errorf("誤りの 1 行目 = %q, want %q を含む", first, want)
 					}

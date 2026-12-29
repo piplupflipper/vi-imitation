@@ -31,9 +31,8 @@ const defaultFetchSpec = "+refs/heads/*:refs/remotes/origin/*"
 //
 //   - 取得元（リモートの origin）の設定が無いか欠けていれば、足して続ける。足す操作では何も消えない。
 //     origin の URL は、いつも設定の repo にそろえる。利用者がほかの名前に付け替えたリモートには触らない
-//   - ソースを読めなければ、触らずに誤りを返す。ソースを消す案内を書くのは、ソース自体が読めないと確かめられたときだけである（sourceUnreadable）
-//   - git fetch など、ほかの git が失敗したときは、git の誤りを 1 行目に書いた誤りを返す（gitError）。原因は推測しない
-//   - git を起動できない、シグナルで終わった、取り消された、のときは、その誤りを返す。リポジトリが壊れているとはみなさない
+//   - ソースを読めないか、git が失敗したときは、起きた誤りを 1 行目に書いた誤りを返す（fixError、gitError）。原因は推測しない
+//   - ソースを消す案内を書くのは、原因がソース自体にあると確かめられたときだけである（sourceProbe）
 //
 // 誤りを返すときも、origin の設定は変わっていることがある。
 func (s *syncer) fetch(ctx context.Context, t *target) (string, error) {
@@ -45,7 +44,7 @@ func (s *syncer) fetch(ctx context.Context, t *target) (string, error) {
 	if exists {
 		exists, err = s.setOrigin(ctx, src, t.spec.Repo)
 		if err != nil {
-			return "", gitError(src, err)
+			return "", err
 		}
 	}
 	if !exists {
@@ -62,39 +61,29 @@ func (s *syncer) fetch(ctx context.Context, t *target) (string, error) {
 func (s *syncer) openExisting(ctx context.Context, src string) (bool, error) {
 	entries, err := os.ReadDir(src)
 	if err != nil {
-		fi, lerr := os.Lstat(src)
-		switch {
-		case errors.Is(lerr, fs.ErrNotExist):
+		if _, lerr := os.Lstat(src); errors.Is(lerr, fs.ErrNotExist) {
 			return false, nil
-		case lerr == nil && fi.Mode()&fs.ModeSymlink != 0 && errors.Is(err, fs.ErrNotExist):
-			return false, unusableSourceError(src, "は symlink で、その先が無い", err)
-		case lerr == nil && fi.Mode()&fs.ModeSymlink == 0 && !fi.IsDir():
-			return false, unusableSourceError(src, "がディレクトリでない", err)
 		}
-		return false, unusableSourceError(src, "を読めない", err)
+		return false, fixError(src, "を読めない", err)
 	}
 	if len(entries) == 0 {
 		// os.Remove は symlink も消すので、ディレクトリのときだけに使う。空でなくなっていれば失敗する。
 		if fi, lerr := os.Lstat(src); lerr != nil || !fi.IsDir() {
-			return false, unusableSourceError(src, "は symlink で、その先が空である", errors.Join(errSymlinkedSource, lerr))
+			return false, fixError(src, "を使えない", errors.Join(errSymlinkedSource, lerr))
 		}
 		return false, os.Remove(src)
 	}
 	if _, err = os.Stat(filepath.Join(src, ".git")); err != nil {
-		return false, unusableSourceError(src, "に .git が無いか、読めない", err)
+		return false, fixError(src, "の .git を読めない", err)
 	}
-	_, err = s.git(ctx, src, "rev-parse", "--git-dir")
-	switch {
-	case err == nil:
+	args := []string{"rev-parse", "--git-dir"}
+	if _, err = s.git(ctx, src, args...); err == nil {
 		return true, nil
-	case !exitedWithError(err):
-		return false, err
-	case isCloneLeftover(src):
-		return false, os.RemoveAll(src)
-	case s.sourceUnreadable(ctx, src):
-		return false, unusableSourceError(src, "を git のリポジトリとして読めない（"+gitReason(err)+"）", err)
 	}
-	return false, gitError(src, err)
+	if exitedWithError(err) && isCloneLeftover(src) {
+		return false, os.RemoveAll(src)
+	}
+	return false, s.sourceError(ctx, src, "を git のリポジトリとして読めない（"+gitReason(err)+"）", err, args...)
 }
 
 // setOrigin は、src のリモート origin の設定のうち、足りないものを足し、URL を repo にする。
@@ -104,13 +93,16 @@ func (s *syncer) openExisting(ctx context.Context, src string) (bool, error) {
 // 利用者の全体の設定に remote.origin.fetch があると、git clone が書く行が src に無いことに気づけないためである。
 // 間で止まっても次の Sync が続けられるように、URL を後に書く。
 func (s *syncer) setOrigin(ctx context.Context, src, repo string) (bool, error) {
+	fail := func(err error) (bool, error) {
+		return false, s.lockFileHint(ctx, src, gitError(src, err), "config.lock")
+	}
 	urls, err := s.localConfig(ctx, src, "remote.origin.url")
 	if err != nil {
-		return false, err
+		return fail(err)
 	}
 	specs, err := s.localConfig(ctx, src, "remote.origin.fetch")
 	if err != nil {
-		return false, err
+		return fail(err)
 	}
 	// git clone は、remote.origin.url、remote.origin.fetch の順に書いてから受信するので、途中で止まると、どちらかが無いことがある。
 	if (len(urls) == 0 || len(specs) == 0) && isCloneLeftover(src) {
@@ -118,20 +110,23 @@ func (s *syncer) setOrigin(ctx context.Context, src, repo string) (bool, error) 
 	}
 	if len(specs) == 0 {
 		if _, err = s.git(ctx, src, "config", "--local", "remote.origin.fetch", defaultFetchSpec); err != nil {
-			return false, err
+			return fail(err)
 		}
 	}
 	// git が取得に使うのは、src の外の設定も含めて、初めの URL である。
 	used, err := s.configValues(ctx, src, "remote.origin.url")
-	if err != nil || (len(used) > 0 && used[0] == repo) {
-		return err == nil, err
+	if err != nil {
+		return fail(err)
+	}
+	if len(used) > 0 && used[0] == repo {
+		return true, nil
 	}
 	if len(urls) <= 1 {
 		if _, err = s.git(ctx, src, "config", "--local", "remote.origin.url", repo); err != nil {
-			return false, err
+			return fail(err)
 		}
 		if used, err = s.configValues(ctx, src, "remote.origin.url"); err != nil {
-			return false, err
+			return fail(err)
 		}
 	}
 	// 利用者が並べた複数の URL と、src の外か include の URL は、書き換えずに残す。
@@ -168,12 +163,97 @@ func (s *syncer) configValues(ctx context.Context, src, key string, flags ...str
 	return strings.Split(strings.TrimSuffix(out, "\x00"), "\x00"), nil
 }
 
-// sourceUnreadable は、git が src をリポジトリとして読めない原因が、src 自体にあると確かめられたことを返す。
-// 利用者の全体の設定の誤りなど、src の外に原因があれば、ソースを消しても直らないので、次の両方が成り立つときだけ true を返す。
+// sourceProbe は、ソース src での git の失敗の原因が、src 自体にあるかを確かめる。
+// ソースを消す案内（unusableSourceText、guideBroken）を出してよいかは、必ず atFault で決める（#1061）。
+// 原因がほかにあれば、消しても直らず、壊れていないソースにある利用者のブランチとコミットを失わせる。
+type sourceProbe struct {
+	s   *syncer
+	src string
+	// checked は、失敗した git によらない確かめ（atFault の中の 3 つ）を済ませたこと、ok はその結果である。
+	checked, ok bool
+}
+
+// atFault は、git に args を渡した起動が err で失敗した原因が、src 自体にあると確かめられたことを返す。
+// 次のすべてが成り立つときだけ true を返す。1 つでも確かめられなければ false を返す。
 //
-//   - src の外で、git が新しいリポジトリを作れる
-//   - src の外の設定を読ませなくても、src を読めない
-func (s *syncer) sourceUnreadable(ctx context.Context, src string) bool {
+//   - git を起動でき、git が自分で失敗を返した（シグナルや取り消しで終わっていない）
+//   - src と .git の中のすべてのディレクトリに本体が入れて、すべてのファイルを読める（readableSource）
+//   - src の設定とオブジェクトの置き場が、src の外のファイルを読み込まない（readableSource、selfContainedConfig）
+//   - src の外で、git が新しいリポジトリを作れる（gitWorks）
+//   - 利用者の全体の設定を読ませずに同じ args で起動しても、git が自分で失敗を返す
+func (p *sourceProbe) atFault(ctx context.Context, err error, args ...string) bool {
+	if !exitedWithError(err) {
+		return false
+	}
+	if !p.checked {
+		p.checked, p.ok = true, readableSource(p.src) && selfContainedConfig(p.src) && p.s.gitWorks(ctx)
+	}
+	if !p.ok {
+		return false
+	}
+	// GIT_CONFIG_GLOBAL と GIT_CONFIG_SYSTEM を読まない git（2.32 より前）のために、設定を探すディレクトリも、無いパスに替える。
+	none := filepath.Join(p.s.opts.WorkDir, "tmp", "no-config")
+	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_SYSTEM=" + os.DevNull, "GIT_CONFIG_GLOBAL=" + os.DevNull, "HOME=" + none, "XDG_CONFIG_HOME=" + none}
+	return exitedWithError(p.s.runTo(ctx, p.src, env, io.Discard, &bytes.Buffer{}, p.s.opts.Git, args...))
+}
+
+// readableSource は、src と .git の中のすべてのディレクトリに入れて、すべてのファイルを読めることを返す。
+// .git がディレクトリでないか、.git の中にディレクトリへの symlink があるか、オブジェクトをほかの置き場からも読むとき
+// （objects/info/alternates）は、読むものを確かめきれないので false を返す。
+func readableSource(src string) bool {
+	if _, err := os.ReadDir(src); err != nil {
+		return false
+	}
+	gitDir := filepath.Join(src, ".git")
+	if fi, err := os.Lstat(gitDir); err != nil || !fi.IsDir() {
+		return false
+	}
+	if _, err := os.Lstat(filepath.Join(gitDir, "objects", "info", "alternates")); !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	err := filepath.WalkDir(gitDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		fi, err := os.Stat(p)
+		if err != nil {
+			return err
+		}
+		if fi.IsDir() {
+			return errUnverified
+		}
+		if !fi.Mode().IsRegular() {
+			return nil // ソケットなどは、開くと待つことがある
+		}
+		f, err := os.Open(p) //nolint:gosec // G122: 読めるかを見るだけで、中身を使わない
+		if err != nil {
+			return err
+		}
+		return f.Close()
+	})
+	return err == nil
+}
+
+// includeSection は、git の設定のファイルの、ほかのファイルを読み込む節（include、includeIf）の始まりである。
+var includeSection = regexp.MustCompile(`(?i)\[\s*include`)
+
+// selfContainedConfig は、src の設定のファイルに、ほかのファイルを読み込む節が無いことを返す。
+// 書き損じのある設定のファイルは git では調べられないので、文字列で探す。注釈の中にあるときも false を返す。
+func selfContainedConfig(src string) bool {
+	for _, name := range []string{"config", "config.worktree"} {
+		data, err := os.ReadFile(filepath.Join(src, ".git", name))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil || includeSection.Match(data) {
+			return false
+		}
+	}
+	return true
+}
+
+// gitWorks は、ソースの外で、git が新しいリポジトリを作れることを返す。
+func (s *syncer) gitWorks(ctx context.Context) bool {
 	root := filepath.Join(s.opts.WorkDir, "tmp")
 	if err := os.MkdirAll(root, 0o750); err != nil {
 		return false
@@ -183,12 +263,8 @@ func (s *syncer) sourceUnreadable(ctx context.Context, src string) bool {
 		return false
 	}
 	defer os.RemoveAll(probe) //nolint:errcheck // 残っても次の Sync の始めに消す
-	if _, err = s.git(ctx, probe, "init", "--quiet"); err != nil {
-		return false
-	}
-	// GIT_CONFIG_GLOBAL と GIT_CONFIG_SYSTEM を読まない git（2.32 より前）のために、設定を探すディレクトリも替える。
-	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_SYSTEM=" + os.DevNull, "GIT_CONFIG_GLOBAL=" + os.DevNull, "HOME=" + probe, "XDG_CONFIG_HOME=" + probe}
-	return exitedWithError(s.runTo(ctx, src, env, io.Discard, &bytes.Buffer{}, s.opts.Git, "rev-parse", "--git-dir"))
+	_, err = s.git(ctx, probe, "init", "--quiet")
+	return err == nil
 }
 
 // exitedWithError は、err が、起動した git が自分で失敗を返して終わったことを表すかを返す。
@@ -198,19 +274,35 @@ func exitedWithError(err error) bool {
 	return ok && exit.ExitCode() > 0
 }
 
-// unusableSourceError は、ソース src 自体が使えず、利用者のものがあるかもしれないので残したことを表す誤りを返す。why は src に続ける文である。
+// unusableSourceText は、ソースを消す案内である。
 // 設定の書き損じのように、直せばブランチやコミットを残せるものがあるので、直すことを先に書く。
-func unusableSourceError(src, why string, err error) error {
-	return fmt.Errorf("ソース %s %s。直すか、残すものを別の場所へ移してからソースを消して、:ext sync をやり直す（消すと取得し直す）\n%w", src, why, err)
+const unusableSourceText = "直すか、残すものを別の場所へ移してからソースを消して、:ext sync をやり直す（消すと取得し直す）"
+
+// sourceError は、ソース src で git に args を渡した起動が err で失敗したことを表す誤りを返す。
+// 原因が src 自体にあると確かめられたときだけ、why（src に続ける文）と、ソースを消す案内を書く。ほかは gitError と同じである。
+func (s *syncer) sourceError(ctx context.Context, src, why string, err error, args ...string) error {
+	if !(&sourceProbe{s: s, src: src}).atFault(ctx, err, args...) {
+		return gitError(src, err)
+	}
+	return fmt.Errorf("ソース %s %s。%s\n%w", src, why, unusableSourceText, err)
 }
 
 // gitError は、ソース src で git が失敗したときの誤り err に、git の誤りと次にすることを 1 行目に足して返す。
-// 原因は推測せず、git の文をそのまま出す。git が自分で失敗を返したのでなければ、err をそのまま返す。
+// 原因は推測せず、git の文をそのまま出す。err が nil か、取り消しを表すときは、そのまま返す。
 func gitError(src string, err error) error {
-	if !exitedWithError(err) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	return fmt.Errorf("ソース %s で git が失敗した（%s）。git の誤りを直してから、:ext sync をやり直す\n%w", src, gitReason(err), err)
+	return fmt.Errorf("ソース %s で git が失敗した（%s）。誤りを直してから、:ext sync をやり直す\n%w", src, gitReason(err), err)
+}
+
+// fixError は、ソース src のファイルを扱えなかったときの誤り err に、起きた誤りと次にすることを 1 行目に足して返す。why は src に続ける文である。
+func fixError(src, why string, err error) error {
+	cause := err
+	if perr, ok := errors.AsType[*fs.PathError](err); ok {
+		cause = perr.Err // パスは 1 行目の初めに出す
+	}
+	return fmt.Errorf("ソース %s %s（%w）。誤りを直してから、:ext sync をやり直す\n%w", src, why, cause, err)
 }
 
 // gitReason は、git の失敗 err（runTo）から、git の出力のうち、誤りを表す初めの行を返す。
@@ -305,6 +397,8 @@ var (
 	errNotLeftover = errors.New("not a clone leftover")
 	// errSymlinkedSource は、空のディレクトリへの symlink のソースを、消さずに残したことを表す。
 	errSymlinkedSource = errors.New("source is a symlink to an empty directory")
+	// errUnverified は、readableSource が読めることを確かめきれないものを見つけたことを表す。
+	errUnverified = errors.New("cannot verify that the source is readable")
 )
 
 // isTemplateFile は、.git からの相対パスが rel のファイル p が、git clone が受信の前に作るものかを返す。

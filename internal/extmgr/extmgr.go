@@ -334,7 +334,7 @@ var repoEnvVars = map[string]bool{
 //     ビルドまでを WorkDir で行い、成功してから ExtensionsDir の <名前>/ をディレクトリの名前の変更で入れ替える。
 //     途中で失敗したら、入れてあったものを元のまま残す（ActionFailed）
 //   - 取り出しの前に、目的のコミットの根のツリーが読めることを確かめる。読めなければ（受信の途中で止まった跡など）、
-//     作業ツリーを変えずに失敗にし、ソースのディレクトリを消してからやり直すよう誤りで案内する（checkRootTree）。
+//     作業ツリーを変えずに失敗にする。原因がソース自体にあると確かめられたときは、ソースを消す案内を誤りに書く（checkRootTree）。
 //   - 取り出しの直前に、ソースの中身を確かめる。今のコミット（HEAD）にも目的のコミットにも無い中身が消えるときは、
 //     ソースのファイルに触らずに失敗にし、消えるファイルの例と直し方を誤りに書く（checkUnsaved、#1055）
 //   - 取り出しが失敗したときも、ソースを入れ替えずに失敗にする。git のロックのファイルが残っていれば、消し方を誤りに足す（lockFileHint）
@@ -686,7 +686,7 @@ func (s *syncer) install(ctx context.Context, t *target) Outcome {
 		return fail(err)
 	}
 	if err = s.checkout(ctx, src, commit); err != nil {
-		return fail(lockFileHint(src, gitError(src, err)))
+		return fail(s.lockFileHint(ctx, src, gitError(src, err), "index.lock", "HEAD.lock"))
 	}
 
 	s.progress(name, PhaseBuild)
@@ -718,22 +718,23 @@ func (s *syncer) checkout(ctx context.Context, src, commit string) error {
 }
 
 // checkRootTree は、src のリポジトリで、コミット commit の指す根のツリーが読めることを確かめる。
-// 読めなければ、src に触らずに、src を消してから :ext sync をやり直すよう案内する誤りを返す。
+// 読めなければ、src の作業ツリーを変えずに誤りを返す。原因が src 自体にあると確かめられたときは、ソースを消す案内を書く（sourceError）。
 //
 // :ext sync の git fetch は、受信したオブジェクトが少ないと 1 つずつ書く（fetch.unpackLimit）ので、その途中で止まると、
 // コミットはあるが根のツリーが無いソースが残る。git 2.43.0 の git checkout は、このソースで何も取り出さずに終了コード 0 を返し、
 // 作業ツリーを空にする（checkoutWhole、#623）。取り出しの前に確かめて、これを止める。
 //
-// ツリーが無いのか、あるのに読めない（パックのファイルが読めない、objects/info/alternates の先が無いなど）のかは区別しない。
+// ツリーのファイルかパックを本体が読めないときは、消す案内を出さない。objects/info/alternates の先が無いときは、ツリーが無いときと区別しない。
 // 利用者がソースで作ったブランチやコミットを消しうるので、Checkout と違い、自分で取得し直してソースを入れ替えることはしない（PR #716 のレビュー）。
 // ロックファイルのコミットがソースにあれば Sync は取得しないので、利用者がソースを消すまで、この誤りで失敗し続ける。
 func (s *syncer) checkRootTree(ctx context.Context, src, commit string) error {
-	_, err := s.git(ctx, src, "cat-file", "-e", commit+"^{tree}")
+	args := []string{"cat-file", "-e", commit + "^{tree}"}
+	_, err := s.git(ctx, src, args...)
 	if err == nil || ctx.Err() != nil {
 		return err
 	}
 	// 利用者への知らせは誤りの 1 行目を先に読むので、次にすることを 1 行目に書く。取得元の URL は書かない（認証の情報を含みうる）。
-	return fmt.Errorf("ソース %s のコミット %s のツリーを読めない（受信の途中で止まったなど）。このディレクトリを消してから :ext sync をやり直すと取得し直す\n%w", src, commit, err)
+	return s.sourceError(ctx, src, "のコミット "+commit+" のツリーを読めない（受信の途中で止まったなど）", err, args...)
 }
 
 // srcDir は、name のソースを取得するディレクトリである。

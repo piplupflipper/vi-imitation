@@ -97,30 +97,34 @@ func TestSyncRestoresOrigin(t *testing.T) {
 	}
 }
 
-// 使えないソースは、中身を変えずに失敗にする。案内のとおりに、直すか、消してやり直すと、更新が進む（#1061）。
+// fixGuide は、原因がソース自体にあると確かめられないときの、誤りの 1 行目の終わりである。
+const fixGuide = "）。誤りを直してから、:ext sync をやり直す"
+
+// 使えないソースは、中身を変えずに失敗にする。直すか、消してやり直すと、更新が進む。
+// 消す案内を出すのは、原因がソース自体にあると確かめられたときだけである（#1061）。
 func TestSyncKeepsUnusableSource(t *testing.T) {
 	t.Parallel()
-	const reclone = "直すか、残すものを別の場所へ移してからソースを消して、:ext sync をやり直す（消すと取得し直す）"
+	const reclone = "）。" + unusableSourceText
 	r := newUnsavedRepo(t)
 	removeSource := func(t *testing.T, src source) { t.Helper(); remove(t, src.dir, ".") }
 	for _, tt := range []struct {
 		name    string
 		prepare func(t *testing.T, src source)
-		// want は、誤りの 1 行目で、ソースのパスに続く文である。
-		want   string
-		follow func(t *testing.T, src source)
+		// want は、誤りの 1 行目で、ソースのパスに続く文である。guide は、1 行目の終わりである。
+		want, guide string
+		follow      func(t *testing.T, src source)
 		// root は、root で動くと準備できないことを表す。
 		root bool
 	}{
-		{name: "HEAD を読めない", want: "を git のリポジトリとして読めない（fatal: not a git repository: '.git'）。" + reclone, follow: removeSource, prepare: func(t *testing.T, src source) {
+		{name: "HEAD を読めない", want: "を git のリポジトリとして読めない（fatal: not a git repository: '.git'", guide: reclone, follow: removeSource, prepare: func(t *testing.T, src source) {
 			t.Helper()
 			put(t, src.dir, ".git/HEAD", "")
 		}},
-		{name: "HEAD が無い", want: "を git のリポジトリとして読めない（fatal: not a git repository: '.git'）。" + reclone, follow: removeSource, prepare: func(t *testing.T, src source) {
+		{name: "HEAD が無い", want: "を git のリポジトリとして読めない（fatal: not a git repository: '.git'", guide: reclone, follow: removeSource, prepare: func(t *testing.T, src source) {
 			t.Helper()
 			remove(t, src.dir, ".git/HEAD")
 		}},
-		{name: "設定の書き損じを直す", want: "を git のリポジトリとして読めない（fatal: bad config line 1 in file .git/config）。" + reclone, prepare: func(t *testing.T, src source) {
+		{name: "設定の書き損じを直す", want: "を git のリポジトリとして読めない（fatal: bad config line 1 in file .git/config", guide: reclone, prepare: func(t *testing.T, src source) {
 			t.Helper()
 			put(t, src.dir, ".git/config", "[broken\n")
 		}, follow: func(t *testing.T, src source) {
@@ -130,20 +134,20 @@ func TestSyncKeepsUnusableSource(t *testing.T) {
 				t.Errorf("直した後の dev の main.go = %q", got)
 			}
 		}},
-		{name: "git が対応していない形式", want: "を git のリポジトリとして読めない（fatal: ", follow: removeSource, prepare: func(t *testing.T, src source) {
+		{name: "git が対応していない形式", want: "を git のリポジトリとして読めない（fatal: ", guide: reclone, follow: removeSource, prepare: func(t *testing.T, src source) {
 			t.Helper()
 			put(t, src.dir, ".git/config", "[core]\n\trepositoryformatversion = 99\n")
 		}},
-		{name: ".git が無い", want: "に .git が無いか、読めない。" + reclone, follow: removeSource, prepare: func(t *testing.T, src source) {
+		{name: ".git が無い", want: "の .git を読めない（no such file or directory", guide: fixGuide, follow: removeSource, prepare: func(t *testing.T, src source) {
 			t.Helper()
 			remove(t, src.dir, ".git")
 		}},
-		{name: ".git がファイル", want: "を git のリポジトリとして読めない（fatal: ", follow: removeSource, prepare: func(t *testing.T, src source) {
+		{name: ".git がファイル", want: "で git が失敗した（fatal: ", guide: fixGuide, follow: removeSource, prepare: func(t *testing.T, src source) {
 			t.Helper()
 			remove(t, src.dir, ".git")
 			put(t, src.dir, ".git", "gitdir: /nonexistent\n")
 		}},
-		{name: ".git に入れない", root: true, want: "を git のリポジトリとして読めない（fatal: ", prepare: func(t *testing.T, src source) {
+		{name: ".git に入れない", root: true, want: "で git が失敗した（fatal: ", guide: fixGuide, prepare: func(t *testing.T, src source) {
 			t.Helper()
 			if err := os.Chmod(filepath.Join(src.dir, ".git"), 0); err != nil {
 				t.Fatal(err)
@@ -155,21 +159,21 @@ func TestSyncKeepsUnusableSource(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{name: "ソースがファイル", want: "がディレクトリでない。" + reclone, follow: removeSource, prepare: func(t *testing.T, src source) {
+		{name: "ソースがファイル", want: "を読めない（not a directory", guide: fixGuide, follow: removeSource, prepare: func(t *testing.T, src source) {
 			t.Helper()
 			remove(t, src.dir, ".")
 			if err := os.WriteFile(src.dir, []byte("mine"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{name: "ソースが切れた symlink", want: "は symlink で、その先が無い。" + reclone, follow: removeSource, prepare: func(t *testing.T, src source) {
+		{name: "ソースが切れた symlink", want: "を読めない（no such file or directory", guide: fixGuide, follow: removeSource, prepare: func(t *testing.T, src source) {
 			t.Helper()
 			remove(t, src.dir, ".")
 			if err := os.Symlink("/nonexistent", src.dir); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{name: "ソースが空のディレクトリへの symlink", want: "は symlink で、その先が空である。" + reclone, prepare: func(t *testing.T, src source) {
+		{name: "ソースが空のディレクトリへの symlink", want: "を使えない（source is a symlink to an empty directory", guide: fixGuide, prepare: func(t *testing.T, src source) {
 			t.Helper()
 			remove(t, src.dir, ".")
 			if err := os.Symlink(t.TempDir(), src.dir); err != nil {
@@ -208,8 +212,8 @@ func TestSyncKeepsUnusableSource(t *testing.T) {
 				t.Errorf("ソースが変わった:\n前 %q %q\n後 %q %q", link, before, now, after)
 			}
 			first, _, _ := strings.Cut(fmt.Sprint(out[0].Err), "\n")
-			if !strings.Contains(first, "ソース "+src.dir+" "+tt.want) || !strings.HasSuffix(first, reclone) {
-				t.Errorf("誤りの 1 行目 = %q, want %q で始まり、%q で終わる", first, tt.want, reclone)
+			if !strings.Contains(first, "ソース "+src.dir+" "+tt.want) || !strings.HasSuffix(first, tt.guide) {
+				t.Errorf("誤りの 1 行目 = %q, want %q で始まり、%q で終わる", first, tt.want, tt.guide)
 			}
 			e.wantRuns(t, "hello", "v1")
 
@@ -220,8 +224,117 @@ func TestSyncKeepsUnusableSource(t *testing.T) {
 	}
 }
 
-// ソース自体が読めないと確かめられない失敗では、git の誤りを 1 行目に出し、ソースやリモートを消す案内を出さない。
-// 誤りを直してやり直すと、更新が進む（PR #1072 のレビュー）。
+// 壊れていないソースでは、どの git の失敗でも、ソースを消す案内を出さない。誤りを直してやり直すと、更新が進む（PR #1072 のレビュー）。
+func TestSyncRemoveGuideNeedsProof(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root では読めないファイルとディレクトリを作れない")
+	}
+	r := newUnsavedRepo(t)
+	chmod := func(t *testing.T, path string, mode os.FileMode) {
+		t.Helper()
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// killOn は、引数の初めが args の git を、シグナルで終わらせる。
+	killOn := func(args string) func(*testing.T, *env, source) {
+		return func(t *testing.T, e *env, _ source) {
+			t.Helper()
+			e.opts.Git = filepath.Join(t.TempDir(), "git")
+			writeScript(t, e.opts.Git, fmt.Sprintf("#!/bin/sh\ncase \"$*\" in '%s'*) kill -9 $$ ;; esac\nexec git \"$@\"\n", args))
+		}
+	}
+	restoreGit := func(_ *testing.T, e *env, _ source) { e.opts.Git = "" }
+	object := func(src source) string {
+		oid := src.git("rev-parse", "HEAD:long.txt")
+		return filepath.Join(src.dir, ".git", "objects", oid[:2], oid[2:])
+	}
+	for _, tt := range []struct {
+		name            string
+		prepare, follow func(t *testing.T, e *env, src source)
+		// want は、誤りの 1 行目に含む文である。
+		want string
+		// edited は、オブジェクトを読んで比べさせるために、long.txt を変えておくことを表す。
+		edited bool
+	}{
+		{name: "親のディレクトリに入れない", want: "を読めない（permission denied" + fixGuide, prepare: func(t *testing.T, _ *env, src source) {
+			t.Helper()
+			chmod(t, filepath.Dir(src.dir), 0o600)
+			t.Cleanup(func() { _ = os.Chmod(filepath.Dir(src.dir), 0o755) }) //nolint:gosec // G302: t.TempDir の後始末のために戻す
+		}, follow: func(t *testing.T, _ *env, src source) { t.Helper(); chmod(t, filepath.Dir(src.dir), 0o755) }},
+		{name: "rev-parse がシグナルで終わる", want: "（signal: killed）" + fixGuide, prepare: killOn("rev-parse --git-dir"), follow: restoreGit},
+		{name: "git がいつも失敗する", want: "で git が失敗した（fatal: broken git" + fixGuide, prepare: func(t *testing.T, e *env, _ source) {
+			t.Helper()
+			e.opts.Git = filepath.Join(t.TempDir(), "git")
+			writeScript(t, e.opts.Git, "#!/bin/sh\necho 'fatal: broken git' >&2\nexit 128\n")
+		}, follow: restoreGit},
+		{name: "ツリーを確かめる cat-file がシグナルで終わる", want: "（signal: killed）" + fixGuide, prepare: killOn("cat-file -e"), follow: restoreGit},
+		{name: "中身を読む cat-file がシグナルで終わる", want: `"long.txt": ` + guideGitFailed, edited: true, prepare: killOn("cat-file blob"), follow: restoreGit},
+		{name: "オブジェクトのファイルを読めない", want: `"long.txt": ` + guideGitFailed, edited: true, prepare: func(t *testing.T, _ *env, src source) {
+			t.Helper()
+			// git clone は、手元の取得元のオブジェクトをハードリンクする。許可属性の変更がほかのテストの取得元に及ばないように、複製に替える。
+			data, err := os.ReadFile(object(src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(object(src)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(object(src), data, 0); err != nil { //nolint:gosec // G703: テストの一時ディレクトリの中の、git のオブジェクトを書き直す
+				t.Fatal(err)
+			}
+		}, follow: func(t *testing.T, _ *env, src source) { t.Helper(); chmod(t, object(src), 0o444) }},
+		{name: "ソースの設定が読み込む、外の設定の書き損じ", want: "で git が失敗した（fatal: bad config line 1 in file ", prepare: func(t *testing.T, _ *env, src source) {
+			t.Helper()
+			outside := filepath.Join(filepath.Dir(filepath.Dir(src.dir)), "outside")
+			src.git("config", "include.path", outside)
+			if err := os.WriteFile(outside, []byte("[broken\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, follow: func(t *testing.T, _ *env, src source) {
+			t.Helper()
+			remove(t, filepath.Dir(filepath.Dir(src.dir)), "outside")
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			e.sync(t, r.spec("hello", "v1"))
+			src := e.source(t, "hello")
+			src.git("branch", "dev")
+			if tt.edited {
+				put(t, src.dir, "long.txt", "mine")
+			}
+			tt.prepare(t, e, src)
+			out := e.sync(t, r.spec("hello", "v2"))
+			wantOutcomes(t, out, Outcome{Name: "hello", Action: ActionFailed, Commit: r.c1})
+			text := fmt.Sprint(out[0].Err)
+			first, _, _ := strings.Cut(text, "\n")
+			if !strings.Contains(first, tt.want) || !strings.Contains(first, "をやり直す") {
+				t.Errorf("誤りの 1 行目 = %q, want %q を含む", first, tt.want)
+			}
+			for _, bad := range []string{"ソースを消", "ディレクトリを消"} {
+				if strings.Contains(text, bad) {
+					t.Errorf("Err = %v, want %q を含まない", text, bad)
+				}
+			}
+
+			tt.follow(t, e, src)
+			if tt.edited {
+				wantFile(t, src.dir, "long.txt", "mine")
+				remove(t, src.dir, "long.txt")
+			}
+			wantOutcomes(t, e.sync(t, r.spec("hello", "v2")), Outcome{Name: "hello", Action: ActionUpdated, Commit: r.c2})
+			if got := src.git("rev-parse", "dev"); got != r.c1 {
+				t.Errorf("dev = %s, want %s", got, r.c1)
+			}
+		})
+	}
+}
+
+// 原因がソース自体にあると確かめられない失敗では、git の誤りを 1 行目に出し、ソースやリモートを消す案内を出さない。
+// 残ったロックのファイルは、消すファイルを案内する。誤りを直してやり直すと、更新が進む（PR #1072 のレビュー）。
 func TestSyncGitErrorGuide(t *testing.T) {
 	t.Parallel()
 	r := newUnsavedRepo(t)
@@ -305,9 +418,16 @@ func TestSyncGitErrorGuide(t *testing.T) {
 
 			out := e.sync(t, spec)
 			wantOutcomes(t, out, Outcome{Name: "hello", Action: ActionFailed, Commit: r.c1})
-			first, _, _ := strings.Cut(fmt.Sprint(out[0].Err), "\n")
-			if want := "ソース " + src.dir + " で git が失敗した（" + tt.want; !strings.Contains(first, want) || !strings.HasSuffix(first, "）。git の誤りを直してから、:ext sync をやり直す") {
-				t.Errorf("誤りの 1 行目 = %q, want %q を含む", first, want)
+			first, rest, _ := strings.Cut(fmt.Sprint(out[0].Err), "\n")
+			if lock := filepath.Join(src.dir, ".git", "config.lock"); strings.HasPrefix(tt.name, "config.lock") {
+				// ロックの案内の次の行に、git の誤りがある。
+				if !strings.Contains(first, lock+" が残っている") || !strings.Contains(first, "ほかの git が動いていなければ、このファイルを消してから :ext sync をやり直す") {
+					t.Errorf("誤りの 1 行目 = %q, want %s を消す案内", first, lock)
+				}
+				first, _, _ = strings.Cut(rest, "\n")
+			}
+			if want := "ソース " + src.dir + " で git が失敗した（" + tt.want; !strings.Contains(first, want) || !strings.HasSuffix(first, fixGuide) {
+				t.Errorf("誤りの行 = %q, want %q を含む", first, want)
 			}
 			for _, bad := range []string{"消", "remote remove"} {
 				if strings.Contains(first, bad) {
@@ -331,7 +451,7 @@ func TestSyncGitErrorGuide(t *testing.T) {
 	}
 }
 
-// ソースが git worktree で、もとのリポジトリに config.lock が残っているときも、git の誤りを出す（PR #1072 のレビュー）。
+// ソースが git worktree のときは、もとのリポジトリに残った config.lock を案内する（PR #1072 のレビュー）。
 func TestSyncWorktreeSource(t *testing.T) {
 	t.Parallel()
 	r := newUnsavedRepo(t)
@@ -347,8 +467,8 @@ func TestSyncWorktreeSource(t *testing.T) {
 	put(t, main.dir, ".git/config.lock", "")
 	out := e.sync(t, r.spec("hello", "v2"))
 	wantOutcomes(t, out, Outcome{Name: "hello", Action: ActionFailed, Commit: r.c1})
-	if first, _, _ := strings.Cut(fmt.Sprint(out[0].Err), "\n"); !strings.Contains(first, "could not lock config file") || strings.Contains(first, "消") {
-		t.Errorf("誤りの 1 行目 = %q", first)
+	if first, _, _ := strings.Cut(fmt.Sprint(out[0].Err), "\n"); !strings.Contains(first, filepath.Join(main.dir, ".git", "config.lock")+" が残っている") {
+		t.Errorf("誤りの 1 行目 = %q, want もとのリポジトリの config.lock", first)
 	}
 	remove(t, main.dir, ".git/config.lock")
 	wantOutcomes(t, e.sync(t, r.spec("hello", "v2")), Outcome{Name: "hello", Action: ActionUpdated, Commit: r.c2})
@@ -417,7 +537,7 @@ func TestSyncPartialCloneWithoutOrigin(t *testing.T) {
 	out := e.sync(t, r.spec("hello", "v2"))
 	wantOutcomes(t, out, Outcome{Name: "hello", Action: ActionFailed, Commit: r.c1})
 	first, _, _ := strings.Cut(fmt.Sprint(out[0].Err), "\n")
-	if !strings.Contains(first, "で git が失敗した（") || !strings.Contains(first, "git の誤りを直してから、:ext sync をやり直す") || strings.Contains(first, "消") {
+	if !strings.Contains(first, "で git が失敗した（") || !strings.HasSuffix(first, fixGuide) || strings.Contains(first, "消") {
 		t.Errorf("誤りの 1 行目 = %q", first)
 	}
 	if got := src.git("rev-parse", "refs/heads/dev"); got != dev {
