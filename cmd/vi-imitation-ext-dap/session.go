@@ -66,7 +66,8 @@ type session struct {
 	// respawn は、serverPort で、アダプターが待ち受ける前に終わったときに、ポートを選び直して 1 回だけ起動し直す関数である。
 	// ほかのつなぎ方と、起動し直した後と、子のセッションでは nil。
 	respawn func() error
-	// link は、アダプターへの接続を作る方法である。つなぎ方の種類ごとの型を持つ（transport.go）。nil にしない。
+	// link は、起動するアダプターの標準入出力の用意と、アダプターへの接続の作り方を決める。つなぎ方の種類ごとの型を持つ
+	// （transport.go の adapterLink）。nil にしない。
 	link adapterLink
 
 	conn   *dapConn

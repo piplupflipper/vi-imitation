@@ -44,11 +44,12 @@ type adapterProcess struct {
 	cwd     string
 }
 
-// adapterLink は、アダプターへの接続を作る方法で、つなぎ方の種類ごとの型（stdioLink、clientSocketLink、dialLink）が実装する。
+// adapterLink は、起動するアダプターの標準入出力の用意と、アダプターへの接続の作り方を、つなぎ方ごとに決める。
+// つなぎ方の種類ごとの型（stdioLink、clientSocketLink、dialLink）が実装する。
 // session が 1 つ持つ。型の値を作るのは、newSession（空の stdioLink）、spawn（connectFrom、server、clientSocket、serverPort）、
 // spawnChild（親のアダプターに繋ぐ serverPort の子のセッション）である。stdio では、newSession が作った stdioLink をそのまま使う。
 //
-// session.link と、型のフィールドは、session.run を呼ぶ前に newSession、spawn、spawnChild、startProcess が決める。その後に変わるのは、
+// session.link と、型のフィールドは、session.run を呼ぶ前に newSession、spawn、spawnChild、pipeStdio が決める。その後に変わるのは、
 // serverPort でポートを選び直したときの dialLink の dial だけで、run の goroutine が接続を作る前に替える。このため、排他制御をしない。
 // アダプターの終わりを待つ goroutine（startProcess）が session.link を読むので、選び直すときも session.link は代入し直さない。
 //
@@ -60,6 +61,10 @@ type adapterLink interface {
 	// closeSocket は、clientSocket で待ち受けるソケットを閉じ、置いたディレクトリを消す。ほかのつなぎ方では何もしない。
 	// 複数の goroutine から、何回呼んでもよい。
 	closeSocket()
+	// pipeStdio は、起動する前のアダプター cmd の標準入出力につなぐパイプを作り、cmd に入れる。作った端は、作った順に ends へ足す。
+	// 途中で失敗しても閉じずに、作った分を ends に残して誤りを返す。閉じるのは、呼び出した startProcess である。
+	// 拡張機能がアダプターを起動するつなぎ方（stdio、clientSocket、serverPort）だけで呼ぶ。
+	pipeStdio(cmd *exec.Cmd, ends *pipeEnds) (adapterOutput, error)
 }
 
 // adapterStream は、アダプターへの接続の、読み取り口、書き込み口、閉じるものである。newDAPConn に渡す。
@@ -69,10 +74,31 @@ type adapterStream struct {
 	closer io.Closer
 }
 
+// pipeEnds は、アダプターの子プロセスにつなぐパイプの端を、拡張機能の側（parent）と子プロセスの側（child）に分けて、作った順に持つ。
+type pipeEnds struct {
+	parent, child []*os.File
+}
+
+// pipe は、子プロセスが w に書き、拡張機能が r から読むパイプを作り、両方の端を e に足す。
+func (e *pipeEnds) pipe() (r, w *os.File, err error) {
+	r, w, err = os.Pipe()
+	if err == nil {
+		e.parent, e.child = append(e.parent, r), append(e.child, w)
+	}
+	return r, w, err
+}
+
+// adapterOutput は、アダプターの標準出力と標準エラー出力のうち、DAP の接続に使わないものの読み取り口である。
+type adapterOutput struct {
+	r *os.File
+	// debuggee は、出力がデバッグ対象のものかである。偽なら、アダプターのログである。
+	debuggee bool
+}
+
 // stdioLink は、拡張機能が起動したアダプターの標準入出力で話すつなぎ方（stdio）である。
 // 空の stdioLink は、つなぎ方を決める前の session が持つ（newSession）。
 type stdioLink struct {
-	// stdinW と stdoutR は、子プロセスの標準入力への書き込み口と標準出力の読み取り口である。startProcess が入れる。
+	// stdinW と stdoutR は、子プロセスの標準入力への書き込み口と標準出力の読み取り口である。pipeStdio が入れる。
 	stdinW  *os.File
 	stdoutR *os.File
 }
@@ -82,6 +108,26 @@ func (l *stdioLink) open(time.Duration) (adapterStream, error) {
 }
 
 func (l *stdioLink) closeSocket() {}
+
+func (l *stdioLink) pipeStdio(cmd *exec.Cmd, ends *pipeEnds) (adapterOutput, error) {
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		return adapterOutput{}, err
+	}
+	ends.parent, ends.child = append(ends.parent, inW), append(ends.child, inR)
+	outR, outW, err := ends.pipe()
+	if err != nil {
+		return adapterOutput{}, err
+	}
+	errR, errW, err := ends.pipe()
+	if err != nil {
+		return adapterOutput{}, err
+	}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, errW
+	l.stdinW, l.stdoutR = inW, outR
+	// 標準入出力で話すときは、標準エラー出力はデバッグアダプターのログである。
+	return adapterOutput{r: errR}, nil
+}
 
 // clientSocketLink は、拡張機能が Unix ドメインソケットで待ち受け、起動したアダプターに接続させるつなぎ方（clientSocket）である。
 type clientSocketLink struct {
@@ -108,6 +154,17 @@ func (l *clientSocketLink) closeSocket() {
 	_ = os.RemoveAll(l.sockDir)
 }
 
+func (l *clientSocketLink) pipeStdio(cmd *exec.Cmd, ends *pipeEnds) (adapterOutput, error) {
+	// dlv dap は、デバッグ対象の標準出力と標準エラー出力を output の event で送らず、自分の標準出力と標準エラー出力へ書く
+	// （https://github.com/go-delve/delve/blob/master/Documentation/api/dap/README.md）。デバッグ対象の出力として書き足す。
+	r, w, err := ends.pipe()
+	if err != nil {
+		return adapterOutput{}, err
+	}
+	cmd.Stdout, cmd.Stderr = w, w
+	return adapterOutput{r: r, debuggee: true}, nil
+}
+
 // dialLink は、アダプターが待ち受ける TCP のポートへ接続するつなぎ方（serverPort、server、connectFrom）である。
 type dialLink struct {
 	// dial は、つなぐ先である。serverPort では、spawn がポートを決めるまで nil。
@@ -131,6 +188,17 @@ func (l *dialLink) open(timeout time.Duration) (adapterStream, error) {
 }
 
 func (l *dialLink) closeSocket() {}
+
+// pipeStdio は、serverPort でだけ呼ぶ。server と connectFrom は、アダプターを起動しない。
+func (l *dialLink) pipeStdio(cmd *exec.Cmd, ends *pipeEnds) (adapterOutput, error) {
+	// アダプターの標準出力と標準エラー出力は、アダプターのログである。
+	r, w, err := ends.pipe()
+	if err != nil {
+		return adapterOutput{}, err
+	}
+	cmd.Stdout, cmd.Stderr = w, w
+	return adapterOutput{r: r}, nil
+}
 
 // expandConnect は、つなぐ段階の展開（基本設計 6.7 の「DAP での使い方」）で、launch の ${port} と ${clientAddr} だけを置き換える。
 // values に無い変数（つなぎ方で使えない変数）が残れば、変数を並べた誤りにする。ほかの ${…} は文字のまま残す（展開し直さない）。
@@ -346,7 +414,8 @@ func spawnChild(d *debugger, parent *session, request string, config map[string]
 	return s, nil
 }
 
-// startProcess は、アダプターの子プロセスを起動し、つなぎ方に従って標準入出力をつなぐ。
+// startProcess は、アダプターの子プロセスを起動し、つなぎ方に従って標準入出力をつなぐ（adapterLink の pipeStdio）。
+// 起動できなければ、作ったパイプの端をすべて閉じて誤りを返す。
 func (s *session) startProcess(p adapterProcess) error {
 	d := s.d
 	// 子プロセスの実行ファイルと引数は、利用者の設定から来る。拡張機能はそれを起動するためにある。
@@ -362,62 +431,26 @@ func (s *session) startProcess(p adapterProcess) error {
 	}
 	cmd.Dir = p.cwd
 	cmd.Env = p.env
-	var parentEnds, childEnds []*os.File
+	var ends pipeEnds
 	closeAll := func(fs []*os.File) {
 		for _, f := range fs {
 			_ = f.Close()
 		}
 	}
 	fail := func(err error) error {
-		closeAll(parentEnds)
-		closeAll(childEnds)
+		closeAll(ends.parent)
+		closeAll(ends.child)
 		return err
 	}
-	pipe := func() (r, w *os.File, err error) {
-		r, w, err = os.Pipe()
-		if err == nil {
-			parentEnds, childEnds = append(parentEnds, r), append(childEnds, w)
-		}
-		return r, w, err
+	out, err := s.link.pipeStdio(cmd, &ends)
+	if err != nil {
+		return fail(err)
 	}
-	switch s.spec.adapter.transport {
-	case transportClientSocket:
-		// dlv dap は、デバッグ対象の標準出力と標準エラー出力を output の event で送らず、自分の標準出力と標準エラー出力へ書く
-		// （https://github.com/go-delve/delve/blob/master/Documentation/api/dap/README.md）。デバッグ対象の出力として書き足す。
-		r, w, err := pipe()
-		if err != nil {
-			return fail(err)
-		}
-		cmd.Stdout, cmd.Stderr = w, w
-		go s.forward(r, s.appendStream)
-	case transportServerPort:
-		// アダプターの出力はアダプターのログなので、拡張機能のログ（本体が記録する）へ書く。
-		r, w, err := pipe()
-		if err != nil {
-			return fail(err)
-		}
-		cmd.Stdout, cmd.Stderr = w, w
-		go s.forward(r, func(text string) { d.logf("adapter: %s", strings.TrimRight(text, "\n")) })
-	default:
-		inR, inW, err := os.Pipe()
-		if err != nil {
-			return fail(err)
-		}
-		parentEnds, childEnds = append(parentEnds, inW), append(childEnds, inR)
-		outR, outW, err := pipe()
-		if err != nil {
-			return fail(err)
-		}
-		errR, errW, err := pipe()
-		if err != nil {
-			return fail(err)
-		}
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, errW
-		// 標準入出力のつなぎ方では、spawn が link を替えないので、newSession が作った空の stdioLink である。
-		link := s.link.(*stdioLink)
-		link.stdinW, link.stdoutR = inW, outR
-		// 標準入出力で話すときは、標準エラー出力はデバッグアダプターのログなので、拡張機能のログ（本体が記録する）へ書く。
-		go s.forward(errR, func(text string) { d.logf("adapter: %s", strings.TrimRight(text, "\n")) })
+	if out.debuggee {
+		go s.forward(out.r, s.appendStream)
+	} else {
+		// アダプターのログは、拡張機能のログ（本体が記録する）へ書く。
+		go s.forward(out.r, func(text string) { d.logf("adapter: %s", strings.TrimRight(text, "\n")) })
 	}
 	// 見張りの下で起動するときは、アダプターが終わったことを知らせる口を渡す（guardNotifyArg。#677）。
 	// 見張りは、アダプターが終わった後も、デバッグ対象が置いていった子孫を止めるまで残りうるので、見張りの終わりでなく口の終わりで、
@@ -428,7 +461,7 @@ func (s *session) startProcess(p adapterProcess) error {
 		if err != nil {
 			return fail(err)
 		}
-		parentEnds, childEnds = append(parentEnds, r), append(childEnds, w)
+		ends.parent, ends.child = append(ends.parent, r), append(ends.child, w)
 		cmd.ExtraFiles = []*os.File{w}
 		notifyR = r
 	}
@@ -439,7 +472,7 @@ func (s *session) startProcess(p adapterProcess) error {
 	s.procMu.Lock()
 	s.proc = proc
 	s.procMu.Unlock()
-	closeAll(childEnds)
+	closeAll(ends.child)
 	var doneOnce sync.Once
 	adapterDone := func() {
 		doneOnce.Do(func() {
