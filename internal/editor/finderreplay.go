@@ -53,15 +53,12 @@ func (e *Editor) selectsSync(id string) bool {
 // req: FR-19, FR-106
 func (e *Editor) startSelectReplay(f *floatState) error {
 	c := e.view
-	if old := c.replay; old != nil {
-		old.drop()
-	}
 	e.tagSeq++
 	w := &replayWait{
-		tag: queryTag(e.tagSeq), bs: e.cur, client: c, ref: editcmd.Ref{Extension: f.ext, ID: ext.MethodViewSelectSync},
+		tag: queryTag(e.tagSeq), bs: e.cur, ref: editcmd.Ref{Extension: f.ext, ID: ext.MethodViewSelectSync},
 		key: true, float: f, selecting: true,
 	}
-	c.replay = w
+	e.startReplayWait(w)
 	timeout := e.replayTimeout()
 	w.stopTimer = e.afterFunc(timeout, func() {
 		e.later(func() {

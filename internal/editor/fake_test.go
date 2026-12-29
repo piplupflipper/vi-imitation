@@ -58,6 +58,8 @@ const (
 	fakeOldPicker = "oldpicker-"
 	// fakeHelpFinder は、finder.help だけを持つ拡張機能の動き方の名前の始まりである。後に、一覧の開き方を続ける（helpwait_test.go）。
 	fakeHelpFinder = "helpfinder-"
+	// fakeSteps は、引数の操作（窓を閉じる、ファイルを開くなど）を順に行ってから応答する拡張機能である（replayclose_test.go）。
+	fakeSteps = "steps"
 )
 
 const (
@@ -177,6 +179,9 @@ func runFakeExt(mode string, results fakeResults) int {
 	}
 	if how, ok := strings.CutPrefix(mode, fakeHelpFinder); ok {
 		return runHelpFinder(how)
+	}
+	if mode == fakeSteps {
+		return runFakeSteps()
 	}
 	s := server.New()
 	if hold := os.Getenv(fakeHoldStopEnv); hold != "" {

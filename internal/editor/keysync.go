@@ -73,15 +73,11 @@ func (e *Editor) sendKeyReplay(f *floatState, id string, p ext.ViewKeyParams) er
 	e.noteViewClient(f, viewActKey)
 	e.tagSeq++
 	tag := queryTag(e.tagSeq)
-	c := e.view
 	q, err := e.host.Send(f.ext, ext.MethodViewKeySync, p, exthost.SendOptions{Tag: tag, Timeout: max(e.cfg.ReplayTimeout, 0)})
 	if err != nil {
 		return errExtension(ref, err)
 	}
-	if old := c.replay; old != nil {
-		old.drop()
-	}
-	c.replay = &replayWait{q: q, tag: tag, bs: e.cur, client: c, ref: ref, key: true, float: f}
+	e.startReplayWait(&replayWait{q: q, tag: tag, bs: e.cur, ref: ref, key: true, float: f})
 	return command.ErrQueryPending
 }
 
@@ -122,6 +118,11 @@ func (e *Editor) keyReplayAnswered(c *clientView, w *replayWait, r *exthost.Quer
 		}
 	}
 	rest := w.rest
+	inSplit := w.float != nil && w.float.pane
+	if err == nil && !inSplit && !slices.Contains(e.bufs, w.bs) && !e.replayStays(w) {
+		// キーを打ったポップアップが閉じ、ほかの拡張機能などがカーソルのある画面を替えた（#1149）。
+		err = errReplayMoved(w)
+	}
 	if err == nil && w.exec != nil {
 		// ファインダーで選んだキーかコマンドを、再生の残りの先頭に差し込む（finderreplay.go）。
 		rest, err = e.selectedReplayRest(w)
@@ -137,11 +138,11 @@ func (e *Editor) keyReplayAnswered(c *clientView, w *replayWait, r *exthost.Quer
 	// 待つ間にペインが閉じ、元のタブで続ける理由も無ければ、続きのキーの受け手が決まらない。元のタブで続けると、ペインへのつもりの
 	// キーが本文を書き換えるので、再生を止める（PR #1100 のレビューの必須 2）。
 	inPane := false
-	if f := w.float; f != nil && f.pane && !w.leftPane && w.exec == nil {
+	if f := w.float; inSplit && !w.leftPane && w.exec == nil {
 		switch {
 		case !slices.Contains(e.panes, f):
 			if err == nil {
-				err = fmt.Errorf("拡張機能 %s の処理を待つ間にペインが閉じたので、再生を止めました", w.ref.Extension)
+				err = errReplayPaneClosed(w)
 			}
 		case e.float != f:
 			e.enterPane(f)

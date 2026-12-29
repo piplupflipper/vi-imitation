@@ -78,6 +78,66 @@ type replayWait struct {
 	// 記録したときと同じく目次か語の説明を出して続ける。helpBack は、ヘルプの中で打ったときの、見ていたところの並びである。
 	help     bool
 	helpBack []helpVisit
+	// home は、待ちを始めたときのカーソルのあるタブ（ポップアップかペインの中で始めたなら、その下のタブ）、homePath は、そのファイルの
+	// パスである。名前の無い空のバッファは、別のファイルを開くときに使い回すので、パスも比べる（replayStays）。
+	home     *bufferState
+	homePath string
+	// from は、待ちを始めたときにフォーカスのあったポップアップかペインである。無ければ nil。
+	from *floatState
+	// since は、待ちを始めたときの Editor.floatSeq である。これより番号の大きい窓は、待つ間に開いた。
+	since uint64
+	// opened は、待つ間に、問い合わせた拡張機能が editor/open で最後に移ったタブである。無ければ nil。
+	opened *bufferState
+}
+
+// startReplayWait は、読み込んでいる client の待ちを w にし、今のカーソルのある画面を w に覚える。前の待ちが残っていれば取り消す。
+func (e *Editor) startReplayWait(w *replayWait) {
+	c := e.view
+	if old := c.replay; old != nil {
+		// 1 つの client が待つのは 1 つだけである。ここに来るのは、前の待ちを State が返さなかった（holdReplay の前に失敗した）ときである。
+		old.drop()
+	}
+	w.client = c
+	w.home, w.since = e.tab(), e.floatSeq
+	w.homePath = w.home.path
+	if f := e.float; f != nil && f.focused {
+		w.from = f
+	}
+	c.replay = w
+}
+
+// noteReplayOpen は、拡張機能 extID の editor/open（focus は params の Focus）が bs を開いたことを、読み込んでいる client の待ちに伝える。
+// 移らなかった（入力の途中だった、別の client のタブだった）ものと、移るつもりの無いものは覚えない。
+func (e *Editor) noteReplayOpen(extID string, bs *bufferState, focus bool) {
+	if w := e.view.replay; w != nil && focus && w.ref.Extension == extID && e.cur == bs {
+		w.opened = bs
+	}
+}
+
+// replayStays は、待ち w の後の再生の残りを、読み込んでいる client のカーソルのある画面で続けてよいかを返す。
+// よいのは、手で同じキーを打ったときと同じ画面に残りのキーが入るとき、つまり次のどれかのときである。
+//
+//   - 待ちを始めたポップアップかタブのままか、ポップアップが閉じて、その下のタブに戻った
+//   - 問い合わせた拡張機能が、待つ間に開いた窓かファイルに移った
+//
+// ほかの拡張機能や MCP が画面を替えていたら、残りのキーが、利用者の意図しない本文を書き換える。
+//
+// req: FR-19
+func (e *Editor) replayStays(w *replayWait) bool {
+	if f := e.float; f != nil && f.focused {
+		return f == w.from || f.ext == w.ref.Extension && f.id > w.since
+	}
+	return e.cur == w.home && e.cur.path == w.homePath || e.cur == w.opened
+}
+
+// errReplayMoved は、待ち w の間にカーソルのある画面が替わったので、再生の残りを続けないことを、利用者へ知らせる誤りである。
+func errReplayMoved(w *replayWait) error {
+	return fmt.Errorf("拡張機能 %s の %s の結果を待つ間に、カーソルのある画面が替わったので、再生を止めました", w.ref.Extension, w.ref.ID)
+}
+
+// errReplayPaneClosed は、待ちを始めた分割したペインが待つ間に閉じたので、再生の残りを続けないことを、利用者へ知らせる誤りである。
+func errReplayPaneClosed(w *replayWait) error {
+	return fmt.Errorf("拡張機能 %s の処理を待つ間にペインが閉じたので、再生を止めました", w.ref.Extension)
 }
 
 // drop は、待ちを結果を受けずに捨てる。送った問い合わせは取り消し（届く結果は replayFor が引けずに捨てる）、
@@ -135,16 +195,11 @@ func (a *replayAnswers) consumed() []*exthost.QueryResult {
 //
 // req: FR-19
 func (e *Editor) sendReplay(bs *bufferState, ref editcmd.Ref, method string, params any, tag queryTag, prev *replayAnswers) error {
-	c := e.view
 	q, err := e.host.Send(ref.Extension, method, params, exthost.SendOptions{Tag: tag, Timeout: max(e.cfg.ReplayTimeout, 0)})
 	if err != nil {
 		return errExtension(ref, err)
 	}
-	if old := c.replay; old != nil {
-		// 1 つの client が待つのは 1 つだけである。ここに来るのは、前の待ちを State が返さなかった（holdReplay の前に失敗した）ときである。
-		old.drop()
-	}
-	c.replay = &replayWait{q: q, tag: tag, bs: bs, client: c, ref: ref, answers: prev.consumed()}
+	e.startReplayWait(&replayWait{q: q, tag: tag, bs: bs, ref: ref, answers: prev.consumed()})
 	return command.ErrQueryPending
 }
 
@@ -212,6 +267,7 @@ func (e *Editor) interruptReplay() {
 // 結果を得られなかった（期限を超えた、拡張機能が終わった、<C-c> で取り消した）ら、その操作を失敗にして再生を止める。
 // 中断したときは、外部のコマンドと同じく <C-c> までの先打ちのキーを捨てる。残ったキーは、この後に処理する。
 // 待つ間に止めたキーマップの展開の残りは、再生を続け終えた後に続ける（resumeInput）。
+// 待つ間に問い合わせた State のバッファが閉じていれば、残りをカーソルのあるバッファで続けるか、止めて知らせる（closedReplayErr）。
 //
 // req: FR-19
 func (e *Editor) replayAnswered(c *clientView, r *exthost.QueryResult) {
@@ -230,9 +286,7 @@ func (e *Editor) replayAnswered(c *clientView, r *exthost.QueryResult) {
 		signal(e.keys.ready)
 	}
 	bs := w.bs
-	// ペインのキーの待ち（keysync.go）では、bs はペインのバッファである。待つ間にペインが閉じたら、keyReplayAnswered が止めて知らせる。
-	paneKey := w.key && w.float != nil && w.float.pane
-	if !w.held || (!paneKey && !slices.Contains(e.bufs, bs)) || c.detached {
+	if !w.held || c.detached {
 		return
 	}
 	if w.key {
@@ -264,8 +318,23 @@ func (e *Editor) replayAnswered(c *clientView, r *exthost.QueryResult) {
 	default:
 		err = errExtension(w.ref, r.Err)
 	}
-	x := &extQuery{e: e, bs: bs, replay: &replayAnswers{list: append(slices.Clone(w.answers), r)}}
-	res := bs.state.ResumeReplay(*w.d, x, w.rest, err)
+	var res command.Result
+	if slices.Contains(e.bufs, bs) {
+		x := &extQuery{e: e, bs: bs, replay: &replayAnswers{list: append(slices.Clone(w.answers), r)}}
+		res = bs.state.ResumeReplay(*w.d, x, w.rest, err)
+	} else {
+		// 待つ間に、問い合わせた State のバッファが閉じた（ファイラを閉じるコマンドなど）。止めた操作を実行し直せないので、残りだけを
+		// カーソルのあるバッファで続ける（#1149）。
+		if err == nil {
+			err = e.closedReplayErr(w, r)
+		}
+		bs = e.cur
+		if err != nil {
+			res = bs.state.AbortReplay(w.rest, err)
+		} else {
+			res = bs.state.ContinueReplay(w.rest)
+		}
+	}
 	if errors.Is(res.Err, command.ErrStale) {
 		res.Err = fmt.Errorf("拡張機能 %s の %s の結果を待つ間にバッファかカーソルが変わったので、再生を止めました", w.ref.Extension, w.ref.ID)
 	}
@@ -276,6 +345,45 @@ func (e *Editor) replayAnswered(c *clientView, r *exthost.QueryResult) {
 		return
 	}
 	e.resumeInput(w.heldInput)
+}
+
+// closedReplayErr は、待つ間に問い合わせた State のバッファが閉じた待ち w への結果 r を読み、再生の残りを続けないなら、その理由を返す。
+//
+//   - 操作の失敗（ok が偽）は、ほかの操作の失敗と同じく、知らせずに止める（command.ErrFailed）
+//   - 分割したペインの中で始めた待ちでは、ペインが閉じると、続きのキーの受け手が決まらないので止める（#697 と同じ）
+//   - 編集、範囲、移動先を返す結果は、当てる先が無いので止める。command/execute と provider/invoke の open は、editor/open と同じく移る
+//   - カーソルのある画面が、手で同じキーを打ったときと違えば止める（replayStays）
+//
+// req: FR-19
+func (e *Editor) closedReplayErr(w *replayWait, r *exthost.QueryResult) error {
+	if r.Err != nil {
+		return errExtension(w.ref, r.Err)
+	}
+	if w.from != nil && w.from.pane {
+		return errReplayPaneClosed(w)
+	}
+	if r.Method != ext.MethodCommandExecute && r.Method != ext.MethodProviderInvoke {
+		return errReplayMoved(w)
+	}
+	var res ext.CommandExecuteResult
+	if err := r.Decode(&res); err != nil {
+		return errExtension(w.ref, err)
+	}
+	if !res.OK {
+		return fmt.Errorf("%w: extension %s command %s failed", command.ErrFailed, w.ref.Extension, w.ref.ID)
+	}
+	if err := exthost.ValidateCommandResult(&res); err != nil {
+		return errExtension(w.ref, err)
+	}
+	if res.Transaction != nil || !e.replayStays(w) {
+		return errReplayMoved(w)
+	}
+	if res.Open != nil {
+		if err := e.openFromCommand(w.ref.Extension, w.bs, *res.Open, true); err != nil && !errors.Is(err, command.ErrBufferSwitched) {
+			return err
+		}
+	}
+	return nil
 }
 
 // suspension は、操作中の client（読み込んでいる client）が、外部のコマンドの実行か再生中の拡張機能の結果か補完の候補を待っていれば、
