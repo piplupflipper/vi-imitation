@@ -93,6 +93,16 @@ func (p *Parser) Pending() bool {
 	return p.st != stNormal || len(p.seq) > 0 || p.count > 0 || p.cur > 0 || p.cmd.Register != 0
 }
 
+// AwaitsCommand は、次のキーがコマンドの最初のキーになるか（ok）を返す。初期状態と、回数とレジスター（3、"a）だけを読んだ後が当たる。
+// オペレーターの後と、キーの列か文字の引数の途中では、ok は false である。
+// counting は、回数の数字を読んでいる途中かである。このとき、続く 0 はコマンドでなく回数の続きになる。
+//
+// 呼び出し側は、利用者のキーマップをこの間だけ引く。Vim も、回数とレジスターの後はノーマルモードの割り当てを引き、
+// 回数の途中の 0 だけは引かない（src/normal.c の normal_cmd_get_count の no_zero_mapping）。
+func (p *Parser) AwaitsCommand() (ok, counting bool) {
+	return p.st == stNormal && len(p.seq) == 0, p.cur > 0
+}
+
 // PendingRegister は、解釈の途中の入力が、回数の無い " と名前だけ（"a）であれば、その名前と true を返す。
 // 呼び出し側（command.State）は、この間に打ったキーを拡張機能のポップアップのキーに当てるかを決めるのに使う（FR-315）。
 // 名前は検査していない（stRegister と同じく、command が確かめる）。
@@ -143,13 +153,47 @@ func (p *Parser) Feed(k editcmd.Key) []editcmd.Result {
 // 行単位の対象になるので、結果は gcc と同じになる。sd（sr）の後に時間が切れても、続く b は囲みの文字として読まれ、実行の側が
 // sdb（srb）と同じ意味にするので、どの列の結果も時間に依らない（見比べの do と dp は、表の列ではなく d のオペレーターの後の
 // o と p として読む。match）。
+//
+// 残りのキーも、決めた操作を実行する前のモードのまま解釈する。操作を実行する呼び出し側は、Resolve を使う。
 func (p *Parser) Flush() []editcmd.Result {
+	rs, rest := p.Resolve()
+	return append(rs, p.run(rest)...)
+}
+
+// Resolve は、Flush と同じ条件で最長の完成した登録に決め、その結果と、溜めていた残りのキー rest を返す。rest は解釈しない。
+//
+// 呼び出し側は、結果を実行した後のモードで rest を解釈する。iab を登録した表で ia と打った後に i に決めたら、
+// rest の a は、append の操作ではなく、インサートモードの文字である。
+//
+// req: FR-02
+func (p *Parser) Resolve() (results []editcmd.Result, rest []editcmd.Key) {
 	n := p.longestExact()
 	if n == 0 {
-		return nil
+		return nil, nil
 	}
-	rs, rest := p.resolve(n)
-	return append(rs, p.run(rest)...)
+	return p.resolve(n)
+}
+
+// Settles は、溜めたキーの列の接頭辞に完成した登録があり（Resolve で決まる）、続けて next を打っても、より長い登録に進めないかを返す。
+// next が登録の途中で終わるときは、timeout なら進めない、そうでなければ進めるとみなす。Parser の状態は変えない。
+//
+// 呼び出し側は、true なら、next を渡す前に確定させて実行する。操作がモードを変えると、next の解釈も変わるためである。
+func (p *Parser) Settles(next []editcmd.Key, timeout bool) bool {
+	if p.longestExact() == 0 {
+		return false
+	}
+	seq := slices.Clone(p.seq)
+	for _, k := range next {
+		seq = append(seq, k)
+		exact, longer := p.match(seq)
+		if exact != nil {
+			return false
+		}
+		if !longer {
+			return true
+		}
+	}
+	return timeout
 }
 
 func (p *Parser) run(queue []editcmd.Key) []editcmd.Result {

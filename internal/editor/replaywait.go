@@ -14,17 +14,16 @@ import (
 )
 
 // heldInput は、外部のコマンドの実行（shellJob）か、再生中の拡張機能の結果の待ち（replayWait）の間に止めた、
-// キーマップの展開の残りのキーと、貼り付けのテキストである。待ちが終わった後に、この順で続ける（resumeInput）。
+// キーマップの展開の残りのキーである。待ちが終わった後に続ける（resumeInput）。
 // 実行できなかった、中断したときは捨てる（Vim の再生とキーマップが誤りで止まるのと同じ）。
+// 利用者が続けて打ったキーと貼り付けは、ここではなく入力の列に残る（keyQueue、keyAllowed）。
 type heldInput struct {
 	// mapped は、キーマップの展開の途中で待ちを始めたときの、展開の残りのキーである（feedMapped）。
 	mapped []remapKey
-	// paste は、貼り付けの前に確定させたキーで待ちを始めたときの、貼り付けのテキストである（handlePaste）。
-	paste string
 }
 
 // any は、止めた入力があるかを返す。
-func (h *heldInput) any() bool { return len(h.mapped) > 0 || h.paste != "" }
+func (h *heldInput) any() bool { return len(h.mapped) > 0 }
 
 // replayWait は、マクロとドットリピートの再生の途中で、拡張機能の結果を待っている問い合わせである（FR-19。基本設計 5.4）。
 // 問い合わせた client の clientView.replay に置き、イベントループの goroutine だけが触る。
@@ -207,7 +206,7 @@ func (e *Editor) interruptReplay() {
 // replayAnswered は、client c が待っていた再生中の問い合わせの結果 r で、止めた再生を続ける（command.State.ResumeReplay）。
 // 結果を得られなかった（期限を超えた、拡張機能が終わった、<C-c> で取り消した）ら、その操作を失敗にして再生を止める。
 // 中断したときは、外部のコマンドと同じく <C-c> までの先打ちのキーを捨てる。残ったキーは、この後に処理する。
-// 待つ間に止めたキーマップの展開の残りと貼り付けは、再生を続け終えた後に続ける（resumeInput）。
+// 待つ間に止めたキーマップの展開の残りは、再生を続け終えた後に続ける（resumeInput）。
 //
 // req: FR-19
 func (e *Editor) replayAnswered(c *clientView, r *exthost.QueryResult) {
@@ -264,7 +263,7 @@ func (e *Editor) replayAnswered(c *clientView, r *exthost.QueryResult) {
 		res.Err = fmt.Errorf("拡張機能 %s の %s の結果を待つ間にバッファかカーソルが変わったので、再生を止めました", w.ref.Extension, w.ref.ID)
 	}
 	if e.handleResult(bs, res) != nil && e.suspension() == nil {
-		// 失敗は handleResult が知らせた。展開の残りと貼り付けは捨てる。
+		// 失敗は handleResult が知らせた。展開の残りは捨てる。
 		// 続きの中でまた待ちを始めた（ErrQueryPending、ErrShellPending）ときは、失敗ではないので、resumeInput が待ちに引き継ぐ。
 		e.remap.reset()
 		return
@@ -274,7 +273,7 @@ func (e *Editor) replayAnswered(c *clientView, r *exthost.QueryResult) {
 
 // suspension は、操作中の client（読み込んでいる client）が、外部のコマンドの実行か再生中の拡張機能の結果か補完の候補を待っていれば、
 // 待つ間に止めた入力の置き場を返す。待っていなければ nil。
-// feedMapped と handlePaste は、これが nil でなくなったら、残りのキーと貼り付けをここへ移す。
+// feedMapped は、これが nil でなくなったら、残りのキーをここへ移す（keepFeeding）。
 func (e *Editor) suspension() *heldInput {
 	c := e.view
 	// 外部のコマンドの子孫が起動した待つだけの client のタブを編集している間（FR-117 の reclaimed）は、その client は待っていない。
@@ -300,24 +299,14 @@ func (e *Editor) suspension() *heldInput {
 	return nil
 }
 
-// resumeInput は、待ちが終わった後に、止めていたキーマップの展開の残りと貼り付けを続ける。
+// resumeInput は、待ちが終わった後に、止めていたキーマップの展開の残りを続ける。
 // 続きの中でまた待ちを始めたら、まだ続けていないものをその待ちに引き継ぐ。
 func (e *Editor) resumeInput(in heldInput) {
 	if h := e.suspension(); h != nil {
 		h.mapped = append(h.mapped, in.mapped...)
-		h.paste = in.paste
 		return
 	}
-	if len(in.mapped) > 0 {
-		e.feedMapped(in.mapped)
-		if h := e.suspension(); h != nil {
-			h.paste = in.paste
-			return
-		}
-	}
-	if in.paste != "" {
-		e.handlePaste(in.paste)
-	}
+	e.feedMapped(in.mapped)
 	if e.suspension() == nil {
 		// 待ちの間に時間が来た契機は知らせていない（holdReady）ので、入力を続け終えた時点から待ち直す（cursorhold.go。FR-171）。
 		e.armHold()

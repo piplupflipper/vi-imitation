@@ -305,8 +305,13 @@ func (s *State) KeysFed() uint64 { return s.keysFed }
 // 呼び出し側（internal/editor）が New に渡す。各メソッドの意味は input.Parser の同じ名前のメソッドと同じである。
 type KeyParser interface {
 	Feed(k editcmd.Key) []editcmd.Result
-	Flush() []editcmd.Result
+	// Resolve は、溜めた曖昧なキーの列を、最長の完成した登録に決め、結果と、まだ解釈していない残りのキーを返す（State.settle）。
+	Resolve() (results []editcmd.Result, rest []editcmd.Key)
 	Pending() bool
+	// AwaitsCommand は、次のキーがコマンドの最初のキーになるかと、回数の数字の途中かを返す（State.AwaitsCommand）。
+	AwaitsCommand() (ok, counting bool)
+	// Settles は、溜めた曖昧なキーの列が、続けて next を打っても、より長い登録に進めないかを返す（State.Settles）。
+	Settles(next []editcmd.Key, timeout bool) bool
 	SetRecording(on bool)
 	SetVisual(on bool)
 	// InsertAction は、インサートモードのキー k に割り当てた操作を返す（FR-127）。insertKey が、文字、<CR>、<Tab>、<Esc> の他のキーで呼ぶ。
@@ -423,14 +428,47 @@ func (s *State) Recording() rune { return s.recording }
 // Pending は、ノーマルモードかビジュアルモードで、キーの列の解釈が途中であるかを返す。
 func (s *State) Pending() bool { return s.parser.Pending() }
 
-// Flush は、時間切れで、待っている曖昧なキーの列を確定させて実行する（KeyParser.Flush）。
+// AwaitsCommand は、ノーマルモードかビジュアルモードで、次のキーがコマンドの最初のキーになるか（ok）を返す。
+// Pending が true でも、回数とレジスター（3、"a）だけを読んだ後なら ok は true である。
+// counting は、回数の数字を読んでいる途中で、続く 0 が回数の続きになるかである。
+func (s *State) AwaitsCommand() (ok, counting bool) { return s.parser.AwaitsCommand() }
+
+// Settles は、ノーマルモードかビジュアルモードで、待っている曖昧なキーの列が、続けて next を打っても、より長い登録に進めないかを返す。
+// timeout は、next の後のキーを待たないことを表す。true なら、呼び出し側は、next を渡す前に Flush で確定させる。
+// 確定した操作はモードやカーソルのあるバッファを変えうるので、next の割り当ては、確定させた後に引く。
+func (s *State) Settles(next []editcmd.Key, timeout bool) bool {
+	return s.parser.Settles(next, timeout)
+}
+
+// Flush は、時間切れで、待っている曖昧なキーの列を確定させて実行する（settle）。
 // イベントループは、キーが一定の時間来なかったときに呼ぶ。
 func (s *State) Flush() Result {
 	s.res = Result{}
-	if s.mode == ModeNormal || s.mode.visual() {
-		s.runResults(s.parser.Flush())
-	}
+	s.settle()
 	return s.take()
+}
+
+// settle は、ノーマルモードかビジュアルモードで待っている曖昧なキーの列を確定させて実行し、溜めていた残りのキーと next を、
+// 1 個ずつ、その時点のモードで解釈する（dispatch）。確定するものが無ければ、next だけを解釈する。
+//
+// 残りのキーをまとめて Parser に解釈させると、確定した操作がモードを変えた後も、ノーマルモードのキーとして実行してしまう。
+// iab を割り当てて ia<BS> と打つと、a は文字にならずに append になり、<BS> が本文の文字を消す。
+//
+// 再生中の問い合わせの結果を待つために止めた（ErrQueryPending）ら、残りのキーは Parser に渡すだけにし、結果は実行しない（runResults）。
+func (s *State) settle(next ...editcmd.Key) {
+	var rest []editcmd.Key
+	if s.mode == ModeNormal || s.mode.visual() {
+		var rs []editcmd.Result
+		rs, rest = s.parser.Resolve()
+		s.runResults(rs)
+	}
+	for _, k := range slices.Concat(rest, next) {
+		if errors.Is(s.res.Err, ErrQueryPending) {
+			s.parser.Feed(k)
+			continue
+		}
+		s.dispatch(k)
+	}
 }
 
 // PendingChanges は、処理中の Feed、Execute、ApplyDeferred などが、その呼び出しの中でここまでに適用した変更を、適用した順に返す。
@@ -602,6 +640,11 @@ func (s *State) dispatch(k editcmd.Key) {
 			return
 		}
 	case ModeNormal:
+	}
+	if s.parser.Settles([]editcmd.Key{k}, false) {
+		// 待っている操作（i と、より長い登録 iab の i）が、k では長い方に進めない。操作を実行してから、残りのキーと k を解釈する。
+		s.settle(k)
+		return
 	}
 	s.runResults(s.parser.Feed(k))
 }

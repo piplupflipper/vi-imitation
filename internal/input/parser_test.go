@@ -358,6 +358,37 @@ func TestParserPending(t *testing.T) {
 	}
 }
 
+// AwaitsCommand は、初期状態と、回数とレジスターだけを読んだ後で true を返し、回数の数字の途中かも返す。
+func TestParserAwaitsCommand(t *testing.T) {
+	for _, tt := range []struct {
+		keys         string
+		ok, counting bool
+	}{
+		{"", true, false},
+		{"3", true, true},
+		{"30", true, true},
+		{`"`, false, false},
+		{`"a`, true, false},
+		{`3"a`, true, false},
+		{`"a3`, true, true},
+		{"d", false, false},
+		{"2d", false, false},
+		{"d2", false, true},
+		{"g", false, false},
+		{"3g", false, true},
+		{"f", false, false},
+		{"q", false, false},
+		{"<C-w>", false, false},
+		{"dw", true, false},
+	} {
+		p := NewParser(DefaultKeymap())
+		feed(p, tt.keys)
+		if ok, counting := p.AwaitsCommand(); ok != tt.ok || counting != tt.counting {
+			t.Errorf("%q の後の AwaitsCommand = %v, %v, want %v, %v", tt.keys, ok, counting, tt.ok, tt.counting)
+		}
+	}
+}
+
 // req: FR-02
 func TestParserCountClamp(t *testing.T) {
 	p := NewParser(DefaultKeymap())
@@ -535,6 +566,43 @@ func TestParserExtension(t *testing.T) {
 				t.Errorf("%s:\n got  %+v\n want %+v", tt.keys, got, tt.want)
 			}
 		})
+	}
+}
+
+// Settles は、完成した操作（x）と長い登録（xyz）の両方を待っていて、続くキーで長い方に進めないときだけ true を返し、状態を変えない。
+func TestParserSettles(t *testing.T) {
+	km := DefaultKeymap()
+	if err := km.Bind(Binding{Kind: BindAction, Keys: editcmd.MustParseKeys("xyz"), Ref: editcmd.Ref{ID: "x.y", Extension: "ext"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		keys, next    string
+		timeout, want bool
+	}{
+		{"x", "w", false, true},
+		{"x", "yw", false, true},
+		{"x", "yzw", false, false},
+		{"x", "y", false, false},
+		{"x", "y", true, true},
+		{"xy", "w", false, true},
+		{"x", "", false, false},
+		{"x", "", true, true},
+		{"gc", "w", false, true},
+		{"gc", "c", false, false},
+		{"", "w", false, false},
+		{"g", "w", false, false},
+		{"d", "w", false, false},
+		{"f", "w", true, false},
+		{"3", "w", true, false},
+	} {
+		p := NewParser(km)
+		feed(p, tt.keys)
+		if got := p.Settles(editcmd.MustParseKeys(tt.next), tt.timeout); got != tt.want {
+			t.Errorf("%q の後の Settles(%q, %v) = %v, want %v", tt.keys, tt.next, tt.timeout, got, tt.want)
+		}
+		if tt.keys != "" && !p.Pending() {
+			t.Errorf("%q の後の Settles(%q) が、解釈の途中の状態を捨てた", tt.keys, tt.next)
+		}
 	}
 }
 
