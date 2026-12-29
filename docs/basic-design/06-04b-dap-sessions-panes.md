@@ -1676,6 +1676,47 @@ debugpy で、docstring の行とコメントの行に置いたものが、両�
 
 閉じたバッファに保存していない編集があったときは、表の行が編集の後の行のまま残り、開き直したファイルの行とずれる。
 
+#### ほかの拡張機能から始めるデバッグ
+
+ほかの拡張機能は、`debug/start` で構成を渡してデバッグを始める（FR-532、#1137）。
+本体は、構成の形を確かめてから、DAP の拡張機能へ `debug/run`（基本設計 5.3「構成を渡すデバッグの開始のリクエスト」）で中継する。
+DAP の拡張機能の処理は、`cmd/vi-imitation-ext-dap` の `runConfiguration`（`debugrun.go`）にある。
+
+`runConfiguration` は、始められるかだけを確かめて答える。
+値の決定とアダプターの起動は、`debug.continue` と同じ `beginPrepareLocked` が、別の goroutine で行う。
+構成を選ぶ手順（`prepare`）だけを省き、渡された構成を `resolveCandidate` に渡す。
+このため、前回の構成の記録、デバッグのペインの自動の表示、`debug.terminate` での取り消し、開始の失敗の知らせは、`debug.continue` で始めたときと同じになる。
+
+次のどれかなら、始めずに `ok` が false の結果と理由を返す。
+
+- 構成の形が違う（`ext.DebugStartParams.Check`）。本体を介さずに届いたときのために、拡張機能の側でも確かめる
+- `resolveCommand`、`envFile`、`preLaunchTask`、`postDebugTask`、`serverReadyAction` のどれかを構成に書いている
+- `type` に合うアダプターが、設定の `adapters` に無い。1 組の設定（`adapter`、`launch`）のアダプターは選ばない
+- アダプターの起動の方法に、カーソルのあるファイルから決める変数（`${file}`、`${fileDirname}`、`${lineNumber}` など）がある
+- デバッグが既に始まっている、始める準備の途中、`debug.restart` で始め直している途中、次のデバッグが後始末を待っている
+
+`preLaunchTask` などの 3 つは、設定の構成なら無視して続けるかを利用者に聞く項目である（FR-281）。
+渡した拡張機能が構成から除けばよいので、依頼では聞かずに断る。
+
+##### 渡された構成の値
+
+構成の値は展開せず、文字列の中の `${…}` をそのままアダプターへ送る（`candidate` の `literal`）。
+アダプターの起動の方法は利用者の設定の値なので、`debug.continue` と同じく変数を展開する。
+`${workspaceFolder}` は、操作中の client の作業ディレクトリの Git の根（Git の作業ツリーの外なら、その作業ディレクトリ）になる。
+`${input:ID}` は、設定の `inputs` を使って利用者に聞く。
+
+次の扱いは、設定の構成と同じである。
+
+- 拡張機能が読む項目（`presentation`、`linux` など）を除いて送る（基本設計 6.4「構成の出どころと値の当て方」）
+- `console` が `integratedTerminal` か `externalTerminal` なら、`internalConsole` に替えて送り、そのことを知らせる
+- `connectFrom` のキーを持てば、アダプターを起動せずに、その接続先へ直接接続する
+
+##### 後始末の間の依頼
+
+すべてのセッションが終わりかけの間に依頼を受けたら、`debug.continue` と同じく後始末を早め、最後のセッションの後始末の後に始める（基本設計 6.4「後始末の間のデバッグの開始」）。
+次のデバッグが既に後始末を待っていれば、断る。
+`debug.continue` は同じ操作の打ち直しとみなして成功で答えるが、依頼の構成は、待っているデバッグの構成と違いうるためである。
+
 #### 構成のファイル
 
 設定の `configurationFiles` には、構成と `inputs` を書いた別のファイル（構成のファイル）のパスを並べる（FR-445、#722）。

@@ -12,7 +12,7 @@ import (
 func init() {
 	Symbols["github.com/piplupflipper/vi-imitation/ext/ext"] = map[string]reflect.Value{
 		// function, constant and variable definitions
-		"APIVersion":                    reflect.ValueOf(constant.MakeFromLiteral("\"0.56.0\"", token.STRING, 0)),
+		"APIVersion":                    reflect.ValueOf(constant.MakeFromLiteral("\"0.57.0\"", token.STRING, 0)),
 		"ActivationCommand":             reflect.ValueOf(ext.ActivationCommand),
 		"ActivationFileType":            reflect.ValueOf(ext.ActivationFileType),
 		"ActivationMotion":              reflect.ValueOf(ext.ActivationMotion),
@@ -105,6 +105,8 @@ func init() {
 		"MethodCompletionResolve":       reflect.ValueOf(constant.MakeFromLiteral("\"completion/resolve\"", token.STRING, 0)),
 		"MethodConcealSet":              reflect.ValueOf(constant.MakeFromLiteral("\"conceal/set\"", token.STRING, 0)),
 		"MethodConsoleComplete":         reflect.ValueOf(constant.MakeFromLiteral("\"console/complete\"", token.STRING, 0)),
+		"MethodDebugRun":                reflect.ValueOf(constant.MakeFromLiteral("\"debug/run\"", token.STRING, 0)),
+		"MethodDebugStart":              reflect.ValueOf(constant.MakeFromLiteral("\"debug/start\"", token.STRING, 0)),
 		"MethodDecorationSet":           reflect.ValueOf(constant.MakeFromLiteral("\"decoration/set\"", token.STRING, 0)),
 		"MethodDiagnosticList":          reflect.ValueOf(constant.MakeFromLiteral("\"diagnostic/list\"", token.STRING, 0)),
 		"MethodDiagnosticSet":           reflect.ValueOf(constant.MakeFromLiteral("\"diagnostic/set\"", token.STRING, 0)),
@@ -289,6 +291,8 @@ func init() {
 		"ConsoleCompletionItem":    reflect.ValueOf((*ext.ConsoleCompletionItem)(nil)),
 		"Contributes":              reflect.ValueOf((*ext.Contributes)(nil)),
 		"Contribution":             reflect.ValueOf((*ext.Contribution)(nil)),
+		"DebugStartParams":         reflect.ValueOf((*ext.DebugStartParams)(nil)),
+		"DebugStartResult":         reflect.ValueOf((*ext.DebugStartResult)(nil)),
 		"Decoration":               reflect.ValueOf((*ext.Decoration)(nil)),
 		"DecorationSetParams":      reflect.ValueOf((*ext.DecorationSetParams)(nil)),
 		"Diagnostic":               reflect.ValueOf((*ext.Diagnostic)(nil)),

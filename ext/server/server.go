@@ -74,6 +74,7 @@ const codeRequestCancelled = -32800
 //     呼ばなければ、フックが戻った後に空の結果を応答する（register.go。API 0.44.0）
 //   - breakpoint/apply: OnBreakpointApply で登録したハンドラーを呼ぶ。登録していなければ、OK を false にした結果を応答する
 //     （breakpoint.go。API 0.45.0）
+//   - debug/run: OnDebugRun で登録したハンドラーを呼ぶ。登録していなければ、OK を false にした結果を応答する（debugstart.go。API 0.57.0）
 //   - window/change: OnWindowChange で登録したフックを呼ぶ
 //   - shutdown: OnShutdown で登録したフックを呼び、送信の列を書き出してから接続を閉じ、Serve から nil を返す
 //
@@ -144,6 +145,8 @@ type Server struct {
 	registers registerQueue
 	// breakpointApply は、breakpoint/apply のハンドラーである（breakpoint.go）。nil なら登録していない。
 	breakpointApply BreakpointApplyHandler
+	// debugRun は、debug/run のハンドラーである（debugstart.go）。nil なら登録していない。
+	debugRun DebugRunHandler
 
 	started atomic.Bool
 	conn    atomic.Pointer[rpc.Conn]
@@ -429,6 +432,8 @@ func (s *Server) handleRequest(ctx context.Context, req *rpc.Request, reply rpc.
 		s.viewSelectSync(ctx, req, reply)
 	case ext.MethodBreakpointApply:
 		s.breakpointApplyRequest(ctx, req, reply)
+	case ext.MethodDebugRun:
+		s.debugRunRequest(ctx, req, reply)
 	default:
 		s.reply(req.Method, reply, nil, &rpc.Error{Code: rpc.CodeMethodNotFound, Message: "method not found: " + req.Method})
 	}

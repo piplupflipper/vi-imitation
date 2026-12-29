@@ -904,7 +904,8 @@ LSP の拡張機能の一覧と、git 連携の拡張機能の差分の一覧は
 コードは、`ext`、`ext/server`、`internal/editor` のそれぞれの `breakpoint.go` と、DAP の拡張機能の `applyBreakpointEdit` にある。
 用途は、レビュー中の変更が触れた関数の先頭にブレークポイントを一括で置く、別のリポジトリの拡張機能である（2026-12-18 の決定）。
 リクエストの形は、デバッグの提供者に依存しない。
-拡張機能からデバッグを始めるリクエストと、ブレークポイントの一覧を読むリクエストは作らない（#721）。
+ブレークポイントの一覧を読むリクエストは作らない（#721）。
+デバッグを始めるリクエストは、基本設計 5.3「構成を渡すデバッグの開始のリクエスト」にある。
 
 | 向き | メソッド | 種類 | 内容 | 関係する要件 |
 |---|---|---|---|---|
@@ -988,6 +989,67 @@ DAP の拡張機能はバッファのパスでブレークポイントを検索�
 提供者は、`Server.OnBreakpointApply` でハンドラーを登録する。
 提供者のハンドラーはループの上で同期に呼ぶので、デバッグアダプターとのやり取りは別の goroutine で行う。
 DAP の拡張機能の動作は、基本設計 6.4「ほかの拡張機能から置くブレークポイント」にある。
+
+#### 構成を渡すデバッグの開始のリクエスト
+
+拡張機能は、リクエスト `debug/start` で、デバッグの構成を 1 つ渡してデバッグを始める（FR-532、拡張機能 API 0.57.0 から、#1137）。
+コードは、`ext`、`ext/server`、`internal/editor` のそれぞれの `debugstart.go` と、DAP の拡張機能の `runConfiguration` にある。
+用途は、利用者が一覧で選んだテストを動かす構成を自分で求めて、デバッグを始める、別のリポジトリの拡張機能である（#1137）。
+
+| 向き | メソッド | 種類 | 内容 | 関係する要件 |
+|---|---|---|---|---|
+| 拡張機能 → 本体 | `debug/start` | リクエスト | ファイルの種類と構成（`ext.DebugStartParams`） | FR-532 |
+| 本体 → 拡張機能 | `debug/run` | リクエスト | 本体が確かめた `debug/start` の、`debug.continue` の提供者への中継。params と result は `debug/start` と同じ形 | FR-532 |
+
+params は、提供者を選ぶためのファイルの種類 `fileType` と、構成 `configuration` である。
+`configuration` は、設定の `configurations` の項目と同じ形の JSON のオブジェクトで、`name`、`type`、`request` と、アダプターへ渡す引数を同じ階層に持つ。
+`ext` の型は `json.RawMessage` で、本体は中身を読み直さずに提供者へ渡す。
+大きな整数の丸めと、項目の書き換えを避けるためである。
+
+result は `ok` と `reason` である（`ext.DebugStartResult`）。
+`ok` は、始める依頼を受け付けたことを表す。
+アダプターの起動、デバッグ対象の起動、最初の停止は待たない。
+デバッグ対象の起動は長く掛かることがあり、最初の停止は来ないこともあるためである。
+受け付けた後の失敗は、`debug.continue` と同じく、提供者がメッセージの行で利用者に知らせる。
+
+中継を `provider/invoke` の `debug.continue` の引数にせず、別のメッセージにした理由は、`breakpoint/apply` と同じである（基本設計 5.3「ブレークポイントの追加と削除のリクエスト」）。
+渡された構成は、カーソルのあるバッファに結び付かない。
+
+本体は、中継する前に、構成の形を `ext.DebugStartParams.Check` で確かめる。
+`configuration` がオブジェクトで、`name` と `type` が空でない文字列、`request` が `launch` か `attach` でなければ、提供者へ送らずに `ok` が false の結果で答える。
+`type` のアダプターが設定にあるかと、扱えない項目があるかは、提供者が確かめる。
+
+失敗は、`breakpoint/edit` と同じく、誤りの応答でなく、`ok` が false の結果と理由で返す。
+理由には、構成の名前と項目の名前のほかに、構成の中の値を入れない（#730）。
+`env` などに、認証の情報が書かれていることがあるためである。
+JSON として読めないときも、`encoding/json` の誤りの文は値の一部を含みうるので使わず、固定の文を返す。
+
+提供者は、`fileType` で `debug.continue` の提供者から選ぶ（`exthost.Host.Provider`、基本設計 5.5「LSP と DAP の提供者の宣言」）。
+`debug/run` は、`breakpoint/apply` と同じく `exthost.Host.Send` で送り、`QueryResult`（Tag は `debugRunTag`）で受ける。
+
+止まった位置の `editor/open`、デバッグのペインの `pane/open`、`message/show` は、提供者の拡張機能が後から送る。
+本体は、これらを、その拡張機能へ最後に問い合わせた client に出す（`Editor.extView`）。
+このため、`debug/run` を送るときに、提供者の届け先（`Editor.extClient`）を、`debug/start` を送った拡張機能の届け先に替える。
+部品の項目を選んだ後に送った `debug/start` では、部品を開いた client になる。
+替えないと、利用者が別の client で最後にデバッグの操作を呼んでいたときに、止まった位置がその client に開く。
+提供者が後から出す問い（`input/ask` と `choice/ask`）のペイン（`Editor.extPane`）も、`debug/start` を送った拡張機能のペインに替える。
+提供者が断ったら、client とペインの両方を元に戻す。
+別の client で動いているデバッグの止まった位置と問いを、断られた client とペインに出さないようにするためである。
+
+端末多重化ソフトのフォーカスは、`debug/start` では動かさない。
+一覧のペインで選んだ後に始めると、止まった位置は編集の client のタブに開くが、フォーカスは一覧のペインに残る。
+呼ぶ拡張機能は、`debug/start` の前に `editor/open`（`focus` が true）を送れば、項目を選んだ後の `editor/open` として、フォーカスを編集の client のペインへ移せる（`Editor.focusAfterPane`、FR-413）。
+
+拡張機能 API 0.56.0 までの本体は、`debug/start` に MethodNotFound で答える。
+0.56.0 までの `ext/server` で作った提供者は、`debug/run` に MethodNotFound で答え、本体はそれを、対応していないという理由の `ok` が false の結果にする。
+0.57.0 からの `ext/server` は、提供者がハンドラーを登録していなければ、`ok` が false の結果で答える。
+
+呼ぶ側の拡張機能は、`ext/server` の `Server.StartDebug` で送る。
+ループの上から呼ぶと、`ErrEditInHandler` を返す。
+`Check` が誤りを返す params は、送らずに `ok` が false の結果を返す。
+提供者は、`Server.OnDebugRun` でハンドラーを登録する。
+提供者のハンドラーはループの上で同期に呼ぶので、値の決定とアダプターの起動は別の goroutine で行う。
+DAP の拡張機能の動作は、基本設計 6.4「ほかの拡張機能から始めるデバッグ」にある。
 
 #### 行番号の列の色と仮想テキストの重ね方
 

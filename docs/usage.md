@@ -128,6 +128,7 @@ GitHub で分けたファイルを開いたときは、ほかのファイルの�
   - [テキストの部品の中のキーの位置](usage/21-04-script-input-files.md#テキストの部品の中のキーの位置)
   - [ペインの中のキーで開いたファイルへフォーカスを移す](usage/21-04-script-input-files.md#ペインの中のキーで開いたファイルへフォーカスを移す)
   - [ブレークポイントを足し、消す](usage/21-04-script-input-files.md#ブレークポイントを足し消す)
+  - [構成を渡してデバッグを始める](usage/21-04-script-input-files.md#構成を渡してデバッグを始める)
   - [ペインの幅を変える](usage/21-04-script-input-files.md#ペインの幅を変える)
   - [yaegi の制限](usage/21-05-script-limits.md)
   - [スクリプトの出力と誤り](usage/21-05-script-limits.md#スクリプトの出力と誤り)

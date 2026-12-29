@@ -273,6 +273,16 @@ console/complete に答えるハンドラーである（API 0.24.0 から）。
 `type ConsoleCompleteHandler func(ctx context.Context, p *ext.ConsoleCompleteParams) (ext.ConsoleCompleteResult, error)`
 
 
+#### `server.DebugRunHandler`
+
+debug/runに答えるハンドラーである。
+debug.continue を provides で名乗った提供者が登録する。ループの上で呼ばれるので、速やかに戻る
+（アダプターの起動と応答待ちは別の goroutine で行う）。
+始められないときは、誤りでなく OK を false にした結果と Reason を返す。Reason には、構成の中の値を入れない。
+
+`type DebugRunHandler func(ctx context.Context, p *ext.DebugStartParams) ext.DebugStartResult`
+
+
 #### `server.InitializeEvent`
 
 initialize を受け取ったことを表す。
@@ -385,6 +395,8 @@ b が nil になる場合と、結果の Transaction の BaseVersion の扱い�
 - `func (s *Server) OnBufferDidSave(f func(ctx context.Context, e *BufferDidSaveEvent))`: buffer/didSave を受け取ったときに呼ぶ関数を登録する。Serve の後に呼ぶと panic する。
   LSP の拡張機能が textDocument/didSave を、DAP の拡張機能がブレークポイントの送り直しを行うのに使う。
 - `func (s *Server) OnBufferOpen(f func(ctx context.Context, e *BufferOpenEvent))`: buffer/open で複製を作ったときに呼ぶ関数を登録する。Serve の後に呼ぶと panic する。
+- `func (s *Server) OnDebugRun(h DebugRunHandler)`: debug/run のハンドラーを登録する。2 回登録するか、Serve の後に呼ぶと panic する。
+  登録していなければ、Server は OK を false にした結果と、対応していないことを表す Reason を応答する。
 - `func (s *Server) OnInitialize(f func(ctx context.Context, e *InitializeEvent) error)`: initialize を受け取ったときに呼ぶ関数を登録する。
   f が誤りを返すと、initialize に失敗を応答する。本体はそれを起動の失敗として扱う。
   Serve の後に呼ぶと panic する。
@@ -490,6 +502,14 @@ b が nil になる場合と、結果の Transaction の BaseVersion の扱い�
 - `func (s *Server) SignatureHelp(h SignatureHelpHandler)`: signatureHelp/request のハンドラーを登録する。登録の規則は Completion と同じである。
   本体が問い合わせるのは、宣言ファイルの provides に ext.OpSignatureHelp（signatureHelp） を書いた拡張機能だけである。
 - `func (s *Server) SignatureHelpAsync(h AsyncSignatureHelpHandler)`: SignatureHelp の非同期版である。
+- `func (s *Server) StartDebug(ctx context.Context, p ext.DebugStartParams) (ext.DebugStartResult, error)`: 本体へ debug/start を送り、構成を 1 つ渡してデバッグを始める。
+  本体は、debug.continue の提供者（標準では DAP の拡張機能）へ中継し、その結果を返す。
+  OK は、始める依頼を受け付けたことを表す。最初の停止は待たず、受け付けた後の失敗はメッセージの行で利用者に知らせる。
+  断られたとき（提供者が無い、デバッグが既に始まっている、type のアダプターが設定に無いなど）は、誤りでなく OK を false にした結果と
+  Reason で返る。
+  p が ext.DebugStartParams.Check を通らなければ、送らずに OK を false にした結果を返す。
+  古い本体（0.56.0 まで）は MethodNotFound の誤りで答える（誤りとして返る）。
+  Edit と同じく、ループの上から呼ぶと ErrEditInHandler を返す。
 - `func (s *Server) StartDiff(ctx context.Context, p ext.DiffStartParams) (ext.DiffStartResult, error)`: 本体へ diff/start を送り、2 つのバッファの見比べを始めさせる。
   p が ext.DiffStartParams.Validate を通らなければ、送らずにその誤りを返す。
   見比べを始められなければ（端末多重化ソフトの外、同じ client の 2 つのタブなど）、本体は誤りで応答する。誤りの文言は画面に出せる日本語である。

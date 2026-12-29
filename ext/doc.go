@@ -249,4 +249,8 @@ package ext
 // command/execute の sync が true で呼ばれるので、窓を開いてから応答する。併せて、どのコマンドの窓かを表す番号札
 // CommandExecuteParams.WindowToken、PopupOpenParams.WindowToken、PaneOpenParams.WindowToken を足した。拡張機能は、受け取った番号札を、
 // 窓を開くリクエストに付けて返す。古い本体はどれも読まずに捨てる。拡張機能は、版を比べずに書いてよい。
-const APIVersion = "0.56.0"
+// 0.57.0 で、拡張機能が構成を渡してデバッグを始めるリクエスト debug/start（MethodDebugStart）と、本体がそれを debug.continue の提供者へ
+// 中継するリクエスト debug/run（MethodDebugRun）を足した（#1137。FR-532。debugstart.go）。
+// 古い本体は debug/start に MethodNotFound の誤りで答える。使う拡張機能は、要る版を VersionLess で apiVersion と比べるか、誤りの応答を見る。
+// 古い ext/server で作った提供者は debug/run に MethodNotFound の誤りで答え、本体は OK が false の結果にして返す。
+const APIVersion = "0.57.0"

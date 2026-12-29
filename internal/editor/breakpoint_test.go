@@ -15,7 +15,7 @@ import (
 )
 
 // runOldProvider は、0.44.0 までの ext/server で作った提供者の代役（fakeOldProvider）を動かす。
-// initialize に 0.44.0 で答え、ping に答え、ほかのリクエスト（breakpoint/apply を含む）には MethodNotFound で答える。
+// initialize に 0.44.0 で答え、ping に答え、ほかのリクエスト（breakpoint/apply と debug/run を含む）には MethodNotFound で答える。
 // shutdown を受けるか、接続が閉じたら終わる。
 func runOldProvider() int {
 	done := make(chan struct{})
@@ -44,7 +44,7 @@ func runOldProvider() int {
 	return 0
 }
 
-// bpProviderSpec は、mode の動き方で breakpoint.toggle を名乗る提供者 id の定義を返す。fileType が空でなければ、
+// bpProviderSpec は、mode の動き方で breakpoint.toggle と debug.continue を名乗る提供者 id の定義を返す。fileType が空でなければ、
 // そのファイルの種類の契機だけを持つ（そのファイルの種類のバッファでだけ提供者になる）。
 func bpProviderSpec(t *testing.T, id, mode, fileType string) exthost.Spec {
 	t.Helper()
@@ -54,7 +54,7 @@ func bpProviderSpec(t *testing.T, id, mode, fileType string) exthost.Spec {
 	}
 	m := ext.Manifest{
 		ID: id, Command: "/bin/sh", Args: []string{"-c", fmt.Sprintf(`FAKE_PROVIDER_ID=%s exec "$0" "$@"`, id), exe, fakeExtFlag, mode},
-		Provides: []ext.Operation{ext.OpBreakpointToggle},
+		Provides: []ext.Operation{ext.OpBreakpointToggle, ext.OpDebugContinue},
 	}
 	if fileType != "" {
 		m.Activation = []ext.Activation{{On: ext.ActivationFileType, Pattern: fileType}}
@@ -65,7 +65,8 @@ func bpProviderSpec(t *testing.T, id, mode, fileType string) exthost.Spec {
 	return exthost.Spec{Manifest: m, Dir: t.TempDir()}
 }
 
-// bpCallerSpec は、fake.bp で breakpoint/edit を送る拡張機能 bpcaller の定義を返す（fakeMain のハンドラーを使う）。
+// bpCallerSpec は、fake.bp で breakpoint/edit を、fake.debug で debug/start（debugstart_test.go）を送る拡張機能 bpcaller の定義を返す
+// （fakeMain のハンドラーを使う）。
 func bpCallerSpec(t *testing.T) exthost.Spec {
 	t.Helper()
 	exe, err := os.Executable()
@@ -74,8 +75,8 @@ func bpCallerSpec(t *testing.T) exthost.Spec {
 	}
 	m := ext.Manifest{
 		ID: "bpcaller", Command: exe, Args: []string{fakeExtFlag, fakeMain},
-		Activation:  []ext.Activation{{On: ext.ActivationCommand, ID: "fake.bp"}},
-		Contributes: ext.Contributes{Commands: []ext.Contribution{{ID: "fake.bp"}}},
+		Activation:  []ext.Activation{{On: ext.ActivationCommand, ID: "fake.bp"}, {On: ext.ActivationCommand, ID: "fake.debug"}},
+		Contributes: ext.Contributes{Commands: []ext.Contribution{{ID: "fake.bp"}, {ID: "fake.debug"}}},
 	}
 	if _, err := ext.ValidateManifests([]ext.Manifest{m}); err != nil {
 		t.Fatal(err)
