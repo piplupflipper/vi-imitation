@@ -103,9 +103,7 @@ func (s *State) play(cmd editcmd.Command) error {
 	s.replaying = false
 	s.playDepth++
 	s.playKeys(keys, n)
-	if s.mode == ModeNormal || s.mode.visual() {
-		s.runResults(s.parser.Flush())
-	}
+	s.settle()
 	s.playDepth--
 	s.replaying = replaying
 	if suspendsReplay(s.res.Err) {
@@ -237,9 +235,7 @@ func (s *State) ContinueReplay(segs []ReplaySegment) Result {
 	s.playDepth++
 	s.playSegments(segs)
 	s.playDepth--
-	if s.mode == ModeNormal || s.mode.visual() {
-		s.runResults(s.parser.Flush())
-	}
+	s.settle()
 	s.endPlayGroup()
 	return s.take()
 }
@@ -351,9 +347,7 @@ func (s *State) ResumeReplay(d Deferred, ext Extensions, segs []ReplaySegment, e
 	}
 	s.playSegments(segs)
 	s.playDepth = depth
-	if s.mode == ModeNormal || s.mode.visual() {
-		s.runResults(s.parser.Flush())
-	}
+	s.settle()
 	s.endPlayGroup()
 	return s.take()
 }

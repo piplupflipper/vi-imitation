@@ -538,6 +538,43 @@ func TestParserExtension(t *testing.T) {
 	}
 }
 
+// Settles は、完成した操作（x）と長い登録（xyz）の両方を待っていて、続くキーで長い方に進めないときだけ true を返し、状態を変えない。
+func TestParserSettles(t *testing.T) {
+	km := DefaultKeymap()
+	if err := km.Bind(Binding{Kind: BindAction, Keys: editcmd.MustParseKeys("xyz"), Ref: editcmd.Ref{ID: "x.y", Extension: "ext"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		keys, next    string
+		timeout, want bool
+	}{
+		{"x", "w", false, true},
+		{"x", "yw", false, true},
+		{"x", "yzw", false, false},
+		{"x", "y", false, false},
+		{"x", "y", true, true},
+		{"xy", "w", false, true},
+		{"x", "", false, false},
+		{"x", "", true, true},
+		{"gc", "w", false, true},
+		{"gc", "c", false, false},
+		{"", "w", false, false},
+		{"g", "w", false, false},
+		{"d", "w", false, false},
+		{"f", "w", true, false},
+		{"3", "w", true, false},
+	} {
+		p := NewParser(km)
+		feed(p, tt.keys)
+		if got := p.Settles(editcmd.MustParseKeys(tt.next), tt.timeout); got != tt.want {
+			t.Errorf("%q の後の Settles(%q, %v) = %v, want %v", tt.keys, tt.next, tt.timeout, got, tt.want)
+		}
+		if tt.keys != "" && !p.Pending() {
+			t.Errorf("%q の後の Settles(%q) が、解釈の途中の状態を捨てた", tt.keys, tt.next)
+		}
+	}
+}
+
 // 短い登録に決めた後、残りのキーを続けて解釈する。
 //
 // req: FR-02, FR-11
