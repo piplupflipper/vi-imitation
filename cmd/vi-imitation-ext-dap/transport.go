@@ -45,7 +45,8 @@ type adapterProcess struct {
 }
 
 // adapterLink は、アダプターへの接続を作る方法で、つなぎ方の種類ごとの型（stdioLink、clientSocketLink、dialLink）が実装する。
-// session が 1 つ持つ。transport の値から型を選ぶのは spawn だけである。
+// session が 1 つ持つ。型の値を作るのは、newSession（空の stdioLink）、spawn（connectFrom、server、clientSocket、serverPort）、
+// spawnChild（親のアダプターに繋ぐ serverPort の子のセッション）である。stdio では、newSession が作った stdioLink をそのまま使う。
 //
 // session.link と、型のフィールドは、session.run を呼ぶ前に newSession、spawn、spawnChild、startProcess が決める。その後に変わるのは、
 // serverPort でポートを選び直したときの dialLink の dial だけで、run の goroutine が接続を作る前に替える。このため、排他制御をしない。
@@ -111,8 +112,8 @@ func (l *clientSocketLink) closeSocket() {
 type dialLink struct {
 	// dial は、つなぐ先である。serverPort では、spawn がポートを決めるまで nil。
 	dial *endpoint
-	// dialAdapter は、l.dial へ TCP で繋ぐ関数（session.dialAdapter）である。試し直しと起動し直しが、アダプターのプロセスの状態と
-	// session.respawn を使うので、session を参照せずに関数で受け取る。
+	// dialAdapter は、l.dial へ TCP で繋ぐ関数である。session では、メソッド値 session.dialAdapter を入れる（newDialLink）。
+	// 試し直しと起動し直しが、アダプターのプロセスの状態と session.respawn を使うので、dialLink は、この関数を通して session を参照する。
 	dialAdapter func(l *dialLink, timeout time.Duration) (net.Conn, error)
 }
 
