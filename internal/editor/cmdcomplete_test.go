@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/option"
@@ -452,7 +453,18 @@ func TestCmdlineCompleteTypeahead(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "empt")); err == nil {
 		t.Error(":w empt<Tab><CR> が補う前の名前のファイルを作った")
 	}
-	h.keys(":tab.new<CR><Space>e")
+	// 補った語が "/" で終わるので、<CR> は実行せずにコマンドラインに残る（FR-198）。
+	if got := h.cmdline(); got != "w empty/" {
+		t.Errorf(":w empt<Tab><CR> の後のコマンドライン = %q", got)
+	}
+	// 展開の中の <Tab> で候補を集め終えるまで、settle が戻らないことも確かめる（#1022）。
+	h.e.do(func() {
+		h.e.wildCollect = func(ctx context.Context, q fileQuery) ([]string, []string, error) {
+			time.Sleep(50 * time.Millisecond)
+			return collectFiles(ctx, q)
+		}
+	})
+	h.keys("<Esc>:tab.new<CR><Space>e")
 	h.settle()
 	h.e.do(func() { name = h.e.bufferName(h.cur()) })
 	if name != "alpine.md" {

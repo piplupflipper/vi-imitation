@@ -1633,11 +1633,14 @@ func (h *harness) eventually(what string, cond func() bool) {
 }
 
 // settle は、端末から送ったキーを、イベントループがすべて処理し終えるまで待つ。
-// 再生中の拡張機能の結果を待っている（replayWait）間は、キーの処理が終わっていないものとして待つ。
+// 再生中の拡張機能の結果を待っている（replayWait）間と、コマンドラインの補完の候補を集めている（completionJob）間は、
+// キーの処理が終わっていないものとして待つ。集めている間、キーマップの展開の残りはキーの列でなく仕事の側に止まるので、
+// 列が空かを見るだけでは、展開の途中で戻る（#1022）。
 func (h *harness) settle() {
 	h.t.Helper()
 	h.eventually("キーの処理", func() bool {
-		return h.e.forwarded.Load() == h.sent && h.e.keys.empty() && !h.e.replayPending()
+		completing := slices.ContainsFunc(h.clients(), func(c *clientView) bool { return c.completionJob != nil })
+		return h.e.forwarded.Load() == h.sent && h.e.keys.empty() && !h.e.replayPending() && !completing
 	})
 }
 
