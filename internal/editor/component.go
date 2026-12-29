@@ -277,15 +277,37 @@ func (e *Editor) closePane(p *floatState, notify bool) {
 	}
 }
 
+// current は、部品 f が、中で頼んだ窓に替わって閉じたなら、替わりに出た窓（next）を、そうでなければ f を返す。
+func (f *floatState) current() *floatState {
+	for f.next != nil {
+		f = f.next
+	}
+	return f
+}
+
+// focusedFloat は、画面の状態 v の、フォーカスのある部品を返す。キーをタブで受けるなら nil である。
+// ペインの部品のキーを処理している間（enterPane から leavePane まで）は、そのペインである。
+func (v *viewFields) focusedFloat() *floatState {
+	if v.float != nil && v.float.focused {
+		return v.float
+	}
+	return nil
+}
+
+// inputFloat は、入力 in を受ける部品を返す。タブで受けるなら nil である。
+func (e *Editor) inputFloat(in keyInput) *floatState {
+	if in.comp != nil {
+		return in.comp.f.current()
+	}
+	return e.viewOf(in.c).focusedFloat()
+}
+
 // componentInput は、部品の client comp で受けたキーか貼り付け in を、元の client（読み込んで操作中にした client）の操作として処理する。
 // 部品がもう閉じたか、別の部品の client に替わっていれば捨てる。ただし、部品の中で頼んだヘルプの一覧の窓に替わって閉じたのなら、
 // 打った利用者の操作は続いているので、その窓（floatState.next）に渡す。マウスは、閉じた画面の中の位置なので渡さない。
 func (e *Editor) componentInput(in keyInput) {
-	f := in.comp.f
-	replaced := f.next != nil
-	for f.next != nil {
-		f = f.next
-	}
+	f := in.comp.f.current()
+	replaced := f != in.comp.f
 	switch {
 	case replaced && e.float == f && !in.key.IsMouse():
 		e.feedInput(in)

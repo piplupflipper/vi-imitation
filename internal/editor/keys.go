@@ -344,12 +344,14 @@ func (e *Editor) afterKey() {
 
 // armKeyTimer は、操作中の client の、曖昧なキーの列を確定させるタイマーを掛け直す。
 // 時間が来たら、keyFireCh でイベントループへ知らせる（client ごとに、他の client のキーで止まらないように持つ）。
+// 列を受けた部品とバッファも覚える（flushKeys）。
 func (e *Editor) armKeyTimer() {
 	c := e.op
 	if c.keyTimer != nil {
 		c.keyTimer.Stop()
 	}
 	c.keyGen++
+	c.keyOn, c.keyState = e.focusedFloat(), e.cur.state
 	f := keyFire{c: c, gen: c.keyGen}
 	stop := e.stop
 	c.keyTimer = time.AfterFunc(e.keyTimeout(), func() {
@@ -368,6 +370,7 @@ func (e *Editor) stopKeyTimer() {
 		c.keyTimer.Stop()
 	}
 	c.keyGen++
+	c.keyOn, c.keyState = nil, nil
 }
 
 // handleKey は、利用者のキーを 1 個処理する。
@@ -591,8 +594,12 @@ func (e *Editor) handlePaste(text string) {
 	_ = e.handleResult(bs, bs.state.Paste(text)) // 失敗は handleResult が知らせる
 }
 
-// settleBefore は、列から取り出した入力 in を、同じ client の前のキーから時間切れ（keyTimeout）以上の間を空けて受け取っていて、
-// 曖昧なキーの列が残っていれば、in を列の先頭へ戻し、曖昧な列を時間切れとして確定させて true を返す（#1119）。
+// settleBefore は、曖昧なキーの列が残っていて、列から取り出した入力 in がその続きでなければ、in を列の先頭へ戻し、
+// 曖昧な列を時間切れとして確定させて true を返す。続きでないのは、次のどれかのときである。
+//
+//   - 同じ client の前のキーから、時間切れ（keyTimeout）以上の間を空けて受け取った（#1119）
+//   - 曖昧な列を受けた部品（keyOn）と違う部品かタブで受けた（#1122）
+//   - 曖昧な列を受けた部品が、もうキーを受けない（pendingPlace）
 //
 // 間は、受け取った時刻で数える。問いや外部のコマンドの間に打って列で待ったキーは、間を空けて打っても続けて取り出すので、
 // 処理した時刻から数えるタイマー（armKeyTimer）では、続けて打ったキーと見分けられない。
@@ -601,11 +608,12 @@ func (e *Editor) handlePaste(text string) {
 // req: FR-41
 func (e *Editor) settleBefore(in keyInput) bool {
 	c := in.c
-	if in.at.IsZero() || c.keyAt.IsZero() || in.at.Sub(c.keyAt) < e.keyTimeout() {
+	if !e.viewOf(c).remap.pendingKeys() && (c.keyState == nil || !c.keyState.Settles(nil, true)) {
 		return false
 	}
-	v := e.viewOf(c)
-	if !v.remap.pendingKeys() && (v.cur == nil || !v.cur.state.Settles(nil, true)) {
+	late := !in.at.IsZero() && !c.keyAt.IsZero() && in.at.Sub(c.keyAt) >= e.keyTimeout()
+	place, on := e.pendingPlace(c)
+	if !late && place != placeGone && e.inputFloat(in) == on {
 		return false
 	}
 	e.keys.pushFront(in)
@@ -637,19 +645,49 @@ func (e *Editor) flushLate() {
 	}
 }
 
-// flushKeys は、曖昧なキーの列を、時間切れとして確定させて実行する。
-// ペインの部品で打ったキーは、paneInput と同じく、ペインのバッファで実行する。ペインが閉じていれば捨てる。
+// settlePlace は、曖昧なキーの列を確定する先の種類である。
+type settlePlace int
+
+const (
+	// placeHere は、いまキーを受けるバッファ（タブか、フォーカスのあるポップアップ）で確定することを表す。
+	placeHere settlePlace = iota
+	// placePane は、ペインの部品へ移って確定することを表す。
+	placePane
+	// placeGone は、列を受けた部品が閉じたか、フォーカスを失ったので、捨てることを表す。元のバッファで確定すると、利用者が見て打った
+	// のでない本文を編集する（#1122）。
+	placeGone
+)
+
+// pendingPlace は、client c の曖昧なキーの列を確定する先と、続きのキーを受ける部品（タブなら nil）を返す。
+// 列は、キーを打った部品（clientView.keyOn）で確定する。部品が、中で頼んだ窓に替わって閉じたなら、その窓で確定する（componentInput と同じ）。
+// タブで打った後に、フォーカスのあるポップアップが出ていれば、続きのキーと同じく、そのポップアップで確定する。
+func (e *Editor) pendingPlace(c *clientView) (settlePlace, *floatState) {
+	v := e.viewOf(c)
+	now := v.focusedFloat()
+	if c.keyOn == nil {
+		return placeHere, now
+	}
+	switch on := c.keyOn.current(); {
+	case on == now:
+		return placeHere, on
+	case on.pane && slices.Contains(v.panes, on):
+		return placePane, on
+	default:
+		return placeGone, on
+	}
+}
+
+// flushKeys は、曖昧なキーの列を、時間切れとして、列を受けた部品かタブで確定させて実行する。部品がもう無ければ捨てる（pendingPlace）。
 func (e *Editor) flushKeys() {
-	if e.remap.pendingKeys() {
-		if comp := e.remap.pending[0].comp; comp != nil && comp.f.pane {
-			if !slices.Contains(e.panes, comp.f) {
-				e.remap.reset()
-				e.afterKey()
-				return
-			}
-			e.enterPane(comp.f)
-			defer e.leavePane()
-		}
+	switch place, on := e.pendingPlace(e.op); place {
+	case placeHere:
+	case placePane:
+		e.enterPane(on)
+		defer e.leavePane()
+	case placeGone:
+		e.remap.reset()
+		e.afterKey()
+		return
 	}
 	if e.remap.ctrlWPending() {
 		// 溜めている間は閉じなかったカーソルの近くのポップアップを、確定する結果で閉じるかを決める（dismissFloat）。
