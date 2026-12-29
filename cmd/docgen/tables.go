@@ -91,7 +91,7 @@ func writeActions(w *bytes.Buffer) error {
 	type defaultKey struct {
 		label string
 		modes input.MapMode // 登録が有効なモード（normal、visual、insert の 3 つに限る）
-		// note は、キーに添える注である。操作を呼ばずにコマンドラインに入る既定のキー（<Leader>ln）に、入れる文字列を書く。
+		// note は、キーに添える注である。コマンドラインに文字列を入れて止まるキー（<Leader>ln）に、入れる文字列を書く。
 		note string
 	}
 	keys := map[string][]defaultKey{} // ID と種類から、既定のキーへ
@@ -104,7 +104,11 @@ func writeActions(w *bytes.Buffer) error {
 			if !ok {
 				return fmt.Errorf("コマンドラインに %q を入れる既定のキーの操作が無い", bd.Ref.ID)
 			}
-			id, note = op, "操作を呼ばずに、コマンドラインに "+code(":"+bd.Ref.ID)+" を入れて止まる"
+			text, word := bd.Ref.CommandLineText()
+			id, note = op, "コマンドラインに "+code(":"+text)+" を入れて止まる"
+			if word {
+				note = "コマンドラインに " + code(":"+text) + " と現在の名前を入れて止まる"
+			}
 		case !bd.Ref.Builtin() && !bd.Ref.Provider():
 			continue
 		}

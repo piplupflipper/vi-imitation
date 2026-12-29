@@ -359,9 +359,13 @@ func wordAt(line string, at int) string {
 }
 
 // rename は、本体の操作 rename を処理する（基本設計 5.5）。
-// 新しい名前はコマンドラインの引数（:rename 新しい名前）で受け取る。本体の既定のキー <leader>ln は、この操作を呼ばずに
-// コマンドラインに :rename と空白を入れて止まる（#659）。利用者が設定の keymap で操作 rename をキーに割り当てたときや、
-// :rename を引数なしで打ったときは引数が無いので、引数の渡し方を知らせて失敗する。
+// 新しい名前はコマンドラインの引数（:rename 新しい名前）で受け取る。本体の既定のキー <leader>ln と、利用者が設定の keymap で
+// 操作 rename を割り当てたキーは、コマンドラインに :rename と現在の名前を入れて止まる（#659、#726）。
+// :rename を引数なしで打ったときは、引数の渡し方を知らせて失敗する。
+//
+// 新しい名前がカーソルの位置の識別子と同じなら、言語サーバーへ問い合わせず、何も変えていないことを知らせて成功にする（<leader>ln の後に
+// そのまま <CR> を打ったとき）。同じ名前を問い合わせると、gopls v0.25.0 は誤り（old and new names are the same）を返し、pyright は中身の
+// 変わらない編集を参照の全部に返すので、開いていないファイルまで開いて書き出すことになる（2026-12-29 に確かめた）。
 //
 // textDocument/rename の WorkspaceEdit を、文書ごとのトランザクションにして buffer/edit で適用する。
 // 編集が、この拡張機能が同期していないファイル（本体で開いていないファイル）に及ぶときは、そのファイルを editor/open（focus が false）で
@@ -379,12 +383,17 @@ func wordAt(line string, at int) string {
 // 問い合わせたバッファも変えずに応答する。
 // 結果を得られないか適用できなければ、ok を false にして再生を止める。
 //
-// req: FR-94, FR-19, FR-109
-func (x *extension) rename(ctx context.Context, _ *server.Buffer, p *ext.ProviderInvokeParams, reply func(ext.ProviderInvokeResult, error)) {
+// req: FR-94, FR-19, FR-109, FR-520
+func (x *extension) rename(ctx context.Context, b *server.Buffer, p *ext.ProviderInvokeParams, reply func(ext.ProviderInvokeResult, error)) {
 	newName := strings.TrimSpace(providerArgs(p).Text)
 	if newName == "" {
 		x.showMessage(ext.MessageWarning, "新しい名前を :rename 新しい名前 で渡す")
 		reply(ext.ProviderInvokeResult{OK: false}, nil)
+		return
+	}
+	if b != nil && wordAt(b.Line(p.Cursor.Line), p.Cursor.Byte) == newName {
+		x.showMessage(ext.MessageInfo, fmt.Sprintf("名前が %s のままなので、何も変えていない", newName))
+		reply(ext.ProviderInvokeResult{OK: true}, nil)
 		return
 	}
 	cursor := p.Cursor

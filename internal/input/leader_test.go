@@ -43,13 +43,13 @@ func TestProviderKeys(t *testing.T) {
 				t.Errorf("leader %s, %s: got %+v, %v, want %s", leader, keys, b, ok, id)
 			}
 		}
-		// <Leader>ln は、操作 rename を呼ばずに、コマンドラインに :rename と空白を入れて止まる（#659）。
+		// <Leader>ln は、提供者を呼ばずに、コマンドラインに :rename と現在の名前を入れて止まる（#659、#726）。
 		ks, err := editcmd.ParseKeysLeader("<Leader>ln", lk)
 		if err != nil {
 			t.Fatal(err)
 		}
 		b, ok := km.Lookup(MapNormal, ks)
-		if !ok || b.Kind != BindAction || b.Ref != (editcmd.Ref{ID: "rename ", Extension: editcmd.CommandLineExtension}) ||
+		if !ok || b.Kind != BindAction || b.Ref != (editcmd.Ref{ID: "rename <cword>", Extension: editcmd.CommandLineExtension}) ||
 			b.NextMode != editcmd.ModeCommandLine || b.Description == "" {
 			t.Errorf("leader %s, <Leader>ln: got %+v, %v", leader, b, ok)
 		}

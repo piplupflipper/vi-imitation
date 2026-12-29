@@ -58,6 +58,12 @@ func TestUserBinding(t *testing.T) {
 	if b, _ := UserBinding(MapNormal, k("Q"), "insert"); b.NextMode != editcmd.ModeInsert {
 		t.Errorf("insert の NextMode = %v", b.NextMode)
 	}
+	// rename は、既定のキー <leader>ln と同じ、コマンドラインに :rename と現在の名前を入れて止まる操作になる（FR-520）。
+	def, ok := DefaultKeymap().Lookup(MapNormal, k("<Space>ln"))
+	if b, err := UserBinding(MapNormal, k("<F2>"), "rename"); err != nil || !ok || !b.User || !b.Ref.CommandLine() ||
+		b.Ref != def.Ref || b.NextMode != def.NextMode || b.Description != def.Description {
+		t.Errorf("rename = %+v, %v, want the same action as %+v", b, err, def)
+	}
 	for _, tt := range []struct {
 		mode     MapMode
 		keys, id string

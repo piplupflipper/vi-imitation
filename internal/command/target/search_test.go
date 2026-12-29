@@ -99,3 +99,27 @@ func TestWordPattern(t *testing.T) {
 		}
 	}
 }
+
+// WordAt は、カーソルのある単語を返し、カーソルが単語の上に無ければ、先に単語があっても空を返す。
+//
+// req: FR-520
+func TestWordAt(t *testing.T) {
+	for _, tt := range []struct {
+		line string
+		at   int
+		want string
+	}{
+		{"foo bar", 0, "foo"},
+		{"foo bar", 2, "foo"},
+		{"foo bar", 3, ""},
+		{"foo bar", 7, ""},
+		{"a.b", 1, ""},
+		{"foo_bar2", 4, "foo_bar2"},
+		{"x 名前", 5, "名前"},
+		{"", 0, ""},
+	} {
+		if got := WordAt(buffer.New(tt.line+"\n"), buffer.Position{Byte: tt.at}); got != tt.want {
+			t.Errorf("WordAt(%q, %d) = %q, want %q", tt.line, tt.at, got, tt.want)
+		}
+	}
+}

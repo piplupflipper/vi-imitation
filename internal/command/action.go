@@ -6,6 +6,7 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
+	"github.com/piplupflipper/vi-imitation/internal/command/target"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
@@ -723,22 +724,29 @@ func actCommandLine(s *State, _ editcmd.Command) error {
 	return nil
 }
 
-// startCommandLine は、コマンドラインモードへ移り、text（先頭の : を除いた文字列）を入力した状態で止まる
+// startCommandLine は、コマンドラインモードへ移り、操作 ref の文字列（editcmd.Ref.CommandLineText。先頭の : を除く）を入力した状態で止まる
 // （editcmd.CommandLineExtension の操作。<leader>ln の :rename ）。
-// 設定の keymap の右辺に ":rename " と書いたキーと同じ結果になる。続けて打った文字を足して <CR> で実行し、<Esc> で何も実行せずに戻る。
+// 続けて打った文字を足して <CR> で実行し、<Esc> で何も実行せずに戻る。
+// 文字列の後にカーソルの位置の単語を入れる操作では、* と同じ取り方の単語（target.WordAt）を足す。単語の上に無ければ何も足さない。
+// 単語はバッファの行から決め、言語サーバーには問い合わせない（打鍵の応答を待たせないため。#726）。
 // 回数は使わない。ビジュアルモードから呼ばれたら、選択を抜けてから入る（範囲は入れない。既定のキーはノーマルモードだけにある）。
 // マクロの記録は、打ったキー（<leader>ln と、続けて打った文字）を記録し、再生ではキーから同じ割り当てを引き直す。
+// このため、再生で入る単語は、再生の時点のカーソルの位置のものである。
 // CommandLineCheck が誤りを返せば、コマンドラインへ入らずにその誤りを返す（提供者の無いバッファの <leader>ln）。
 //
-// req: FR-95
-func (s *State) startCommandLine(text string) error {
+// req: FR-95, FR-520
+func (s *State) startCommandLine(ref editcmd.Ref) error {
 	if s.CommandLineCheck != nil {
-		if err := s.CommandLineCheck(text); err != nil {
+		if err := s.CommandLineCheck(ref.ID); err != nil {
 			return err
 		}
 	}
 	if s.mode.visual() {
 		s.exitVisual()
+	}
+	text, word := ref.CommandLineText()
+	if word {
+		text += target.WordAt(s.buf, s.cursor)
 	}
 	s.cmdline = append(s.cmdline[:0], []rune(text)...)
 	s.mode = ModeCommandLine
