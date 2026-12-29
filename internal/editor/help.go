@@ -454,13 +454,7 @@ func (e *Editor) selectKeyRow(r keyRow) {
 	// 選んだ <CR> はマクロに記録されている（popupStateKey）ので、選んだキーは記録せずに渡す。再生では <CR> がもう一度選ぶ。
 	e.noRecord = true
 	defer func() { e.noRecord = false }()
-	for _, k := range r.Keys {
-		e.feedMapped(e.remap.feedTagged(e.mapMode(), k))
-		if e.suspension() != nil {
-			return
-		}
-	}
-	e.feedMapped(e.remap.flushTagged())
+	e.feedRow(r.Keys)
 }
 
 // keyRows は、接頭辞 prefix で始まるキーと、分類 group の操作のキーの一覧の行（collectKeyRows）を、キーの表記の順に並べて返す（基本設計 7.2）。

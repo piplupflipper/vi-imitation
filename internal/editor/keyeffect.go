@@ -56,21 +56,14 @@ func (t *keyEffects) feed(km *input.Keymap, mapped bool, mode mapMode, keys []ed
 		r.maps = t.remap.maps
 	}
 	var out []editcmd.Result
-	send := func(ks []editcmd.Key) {
-		for _, k := range ks {
-			out = append(out, p.Feed(k)...)
-		}
-	}
 	for _, k := range keys {
-		// Editor.mapMode と同じく、キーの列の途中では展開しない。
-		m := mode
-		if p.Pending() {
-			m = mapNone
-		}
-		send(r.feed(m, k))
+		r.push(keyInput{key: k})
+		_, rs := r.expand(mode, p, false)
+		out = append(out, rs...)
 	}
 	for r.pendingKeys() {
-		send(r.flush())
+		_, rs := r.expand(mode, p, true)
+		out = append(out, rs...)
 	}
 	out = append(out, p.Flush()...)
 	if p.Pending() {

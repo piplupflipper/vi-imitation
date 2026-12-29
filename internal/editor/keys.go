@@ -28,6 +28,8 @@ type keyInput struct {
 	// at は、本体が client からキーを受け取った（列へ積んだ）時刻（Config.Now）である。プレビュー付きの一覧のキーの集計が
 	// キーの間隔に使う（listkeystats.go）。
 	at time.Time
+	// putBack は、キーマップの割り当ての途中で外れて、列の先頭へ戻した入力かである（keyQueue.putBack）。
+	putBack bool
 }
 
 // keyQueue は、端末から読んだキーと貼り付けの列である。読む goroutine が積み、イベントループが取り出す。
@@ -46,6 +48,39 @@ func (q *keyQueue) push(in keyInput) {
 	q.items = append(q.items, in)
 	q.mu.Unlock()
 	signal(q.ready)
+}
+
+// putBack は、取り出した入力 in を、列の先頭へ戻す。戻した入力は、まだ処理していない入力として、ほかの入力と同じく扱う
+// （keyAllowed で待たせ、<C-c> で捨てる）。
+func (q *keyQueue) putBack(in ...keyInput) {
+	if len(in) == 0 {
+		return
+	}
+	in = slices.Clone(in)
+	for i := range in {
+		in[i].putBack = true
+	}
+	q.mu.Lock()
+	q.items = slices.Concat(in, q.items)
+	q.mu.Unlock()
+	signal(q.ready)
+}
+
+// putBackKeys は、client c の、列へ戻した入力（putBack）の先頭から、続くキーを返す。貼り付けか、戻していない入力の手前で止める。
+func (q *keyQueue) putBackKeys(c *clientView) []editcmd.Key {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var out []editcmd.Key
+	for _, x := range q.items {
+		if x.c != c {
+			continue
+		}
+		if !x.putBack || x.paste != "" {
+			break
+		}
+		out = append(out, x.key)
+	}
+	return out
 }
 
 // pushInterrupt は、中断の印 flag と client の印 clientFlag を立て、中断のキー in を積む。3 つを錠の中で行うので、
@@ -179,6 +214,7 @@ func (e *Editor) handleKeys() {
 	// ペインの部品の client のキーで選んだときは、このキーの処理の中で立て直す。
 	clear(e.extFromPane)
 	e.useClient(in.c)
+	e.input = in
 	// プレビュー付きの一覧のカーソルを動かしたキーを数える（listkeystats.go。#491）。
 	if f, row := e.listKeyTarget(in); f != nil {
 		defer e.noteListKey(f, row, in)
@@ -298,7 +334,7 @@ func (e *Editor) handleKey(k editcmd.Key) {
 		// :intro の案内を出していれば、このキーは案内を消すだけで、コマンドとしては使わない（intro.go。FR-207）。
 		return
 	}
-	if k.IsMouse() && (e.confirm != nil || e.prompt != nil || e.activeChoice() != nil || e.regList != nil) {
+	if k.IsMouse() && e.questionOpen() {
 		// 問いと一覧の窓を出している間のマウスの出来事（ホイールなど）は、答えにも一覧の操作にもせずに捨てる（FR-184）。
 		// 答えにすると、問いの間にホイールを回しただけで y でない答え（n）になるためである。
 		return
@@ -345,35 +381,115 @@ func (e *Editor) handleKey(k editcmd.Key) {
 		e.feedMapped([]remapKey{{key: k}})
 		return
 	}
-	e.feedMapped(e.remap.feedTagged(e.mapMode(), k))
+	e.remap.push(e.typedInput(k))
+	e.feedPending(false)
 }
 
-// feedMapped は、キーマップを通した後のキーの列を、1 個ずつ command.State へ渡す。キーが失敗したら残りを捨てる。
+// typedInput は、処理しているキー k の入力を返す。キーを入力の列へ戻すとき（feedPending）に、受けた client と部品を保つために使う。
+func (e *Editor) typedInput(k editcmd.Key) keyInput {
+	in := e.input
+	if in.c != e.op {
+		in = keyInput{c: e.op}
+	}
+	in.key, in.paste = k, ""
+	return in
+}
+
+// feedPending は、remapper に溜まっているキーの先頭を 1 回だけ確定させ、command.State へ渡して実行する。
+// 続くキーを待つなら、何もしない。timeout なら、登録の途中でも待たずに確定させる（時間切れ）。
+//
+// 確定しなかった残りのキーは、先頭を渡す前に、入力の列の先頭へ戻す（keyQueue.putBack）。残りを受ける相手は、先頭のキーを実行するまで
+// 決まらない。オペレーターの続き、別のモードのキー、確認の問いへの答え、開いた一覧のキーになりうるし、外部のコマンドの終わりを
+// 待つこともある。列へ戻せば、handleKeys が、続けて打ったほかのキーと同じ判定（keyAllowed と handleKey）で相手を決める。
+// 残りのキーの結果は、割り当ての途中で外れなかったときに、続けて打った結果と同じになる（#1027）。
+//
+// State が、完成した操作（w）と、より長い登録（キーの一覧の wb?）のどちらになるかを待っていて、溜まっているキーと、列へ戻してあるキーでは
+// 長い方に進めないなら、先に操作を確定させ、溜まっているキーは列から読み直す。確定させないと、State はキーの列の途中のままで、
+// 続くキーの割り当てを引けない。
+//
+// req: FR-41
+func (e *Editor) feedPending(timeout bool) {
+	if e.remap.settles(e.cur.state, e.keys.putBackKeys(e.op), false) {
+		e.keys.putBack(e.remap.take()...)
+		e.settleState(nil)
+		return
+	}
+	keys, ok := e.remap.next(e.mapMode(), timeout)
+	if !ok {
+		return
+	}
+	e.keys.putBack(e.remap.take()...)
+	e.feedMapped(keys)
+}
+
+// settleState は、State が待っている曖昧なキーの列を確定させて実行し、展開の残りのキー rest を続けて渡してよいかを返す（keepFeeding）。
+func (e *Editor) settleState(rest []remapKey) bool {
+	err := e.handleResult(e.cur, e.cur.state.Flush()) // 失敗は handleResult が知らせる
+	return e.keepFeeding(err == nil, rest)
+}
+
+// questionOpen は、続くキーが、問い（確認の問い、本体の問い、拡張機能の問い）かレジスターの一覧の窓への入力になるかを返す（handleKey）。
+func (e *Editor) questionOpen() bool {
+	return e.asking() || e.activeChoice() != nil || e.regList != nil
+}
+
+// feedRow は、一覧で選んだ行のキー keys を、打ったときと同じく利用者のキーマップを通し、この中で最後まで実行する（selectKeyRow）。
+// マクロの再生の途中でも選ぶので、残りのキーを入力の列へ戻して後で実行することはできない。続くキーは無いので、待たずに確定させる。
+// 失敗したか、残りのキーを受ける相手が State でなくなったら、残りを捨てる。
+func (e *Editor) feedRow(keys []editcmd.Key) {
+	typed := e.remap.take() // 利用者が打ちかけたキーは、行のキーの続きではない
+	defer func() { e.remap.pending = typed }()
+	for _, k := range keys {
+		e.remap.push(e.typedInput(k))
+	}
+	for ok := true; ok && e.remap.pendingKeys(); ok = ok && e.suspension() == nil && !e.questionOpen() {
+		if e.remap.settles(e.cur.state, nil, true) {
+			ok = e.settleState(nil)
+			continue
+		}
+		next, _ := e.remap.next(e.mapMode(), true)
+		ok = e.feedMapped(next)
+	}
+}
+
+// feedMapped は、キーマップを通した後のキーの列を、1 個ずつ command.State へ渡し、すべて渡せたかを返す。
+// キーが失敗したら、列の残りを捨てる。利用者が続けて打ったキーは入力の列にあるので、捨てない（Vim の flush_buffers(FLUSH_MINIMAL) と同じ）。
 // 途中のキーで外部のコマンド（:{range}! と :r !）を始めたか、再生中の拡張機能の結果を待ち始めたら、残りのキーを待ちに持たせ、
 // 終わった後に、再び展開せずに続ける（Vim はコマンドが終わってから展開の残りを実行する）。
 // キーマップの展開から入ったキー（remapKey.mapped）は、そのことを State へ知らせる（command.State.SetKeyMapped。FR-446）。
 //
 // req: FR-446
-func (e *Editor) feedMapped(keys []remapKey) {
+func (e *Editor) feedMapped(keys []remapKey) bool {
 	for i, k := range keys {
 		if e.dismissIntro() {
 			// 展開の途中の :intro の案内は、展開の次のキーで消し、そのキーは使わない（Neovim の plain_vgetc が先行入力から読むのと同じ。intro.go）。
 			continue
+		}
+		if i > 0 && e.cur.state.Settles(untagKeys(keys[i:]), false) && !e.settleState(keys[i:]) {
+			// 展開の前のキー（hx の h）が、より長い登録（キーの一覧の ha?）を待っていて、続くキーでは進めない。まとめて解釈させると、
+			// 失敗した h の後の x を実行してしまう。
+			return false
 		}
 		// キーで別のバッファへ移っても、知らせた State の印を戻す。
 		st := e.cur.state
 		st.SetKeyMapped(k.mapped)
 		ok := e.feedKey(k.key)
 		st.SetKeyMapped(false)
-		if h := e.suspension(); h != nil {
-			h.mapped = append(h.mapped, keys[i+1:]...)
-			return
-		}
-		if !ok {
-			e.remap.reset()
-			return
+		if !e.keepFeeding(ok, keys[i+1:]) {
+			return false
 		}
 	}
+	return true
+}
+
+// keepFeeding は、キーか操作を State へ渡した後に、展開の残りのキー rest を続けて渡してよいかを返す。ok は、操作が成り立ったかである。
+// 待ちを始めたら、rest を待ちに持たせて false を返す。
+func (e *Editor) keepFeeding(ok bool, rest []remapKey) bool {
+	if h := e.suspension(); h != nil {
+		h.mapped = slices.Concat(h.mapped, rest)
+		return false
+	}
+	return ok
 }
 
 // handlePaste は、端末から貼り付けたテキストを、カーソルのあるバッファへ入れる（#114）。
@@ -408,10 +524,17 @@ func (e *Editor) handlePaste(text string) {
 		return
 	}
 	e.message = noMessage
-	e.feedMapped(e.remap.flushTagged())
-	if h := e.suspension(); h != nil {
-		// 貼り付けの前に確定させたキーで外部のコマンドか再生中の拡張機能の待ちを始めたら、貼り付けは終わった後に入れる。
-		h.paste = text
+	if pending := e.remap.pendingKeys(); pending || e.cur.state.Settles(nil, true) {
+		// 確定させたキーが問いを出したり、外部のコマンドを始めたりすると、貼り付けを受ける相手が変わる。貼り付けを列の先頭へ戻し、
+		// 待っているキーか操作を 1 つ確定させてから読み直す（feedPending と同じ考え方）。
+		in := e.typedInput(editcmd.Key{})
+		in.paste = text
+		e.keys.putBack(in)
+		if pending {
+			e.feedPending(true)
+		} else {
+			e.settleState(nil)
+		}
 		return
 	}
 	bs := e.cur
@@ -423,15 +546,16 @@ func (e *Editor) handlePaste(text string) {
 
 // flushKeys は、曖昧なキーの列を、時間切れとして確定させて実行する。
 func (e *Editor) flushKeys() {
-	held := e.remap.ctrlWPending()
-	keys := e.remap.flushTagged()
-	if held {
-		// 溜めている間は閉じなかったカーソルの近くのポップアップを、確定した結果で閉じるかを決める（dismissFloat）。
-		e.dismissFloatBefore(keys, e.remap.ctrlWPending())
+	if e.remap.ctrlWPending() {
+		// 溜めている間は閉じなかったカーソルの近くのポップアップを、確定する結果で閉じるかを決める（dismissFloat）。
+		// 展開は複製で試し、溜めた列を変えない。
+		probe := *e.remap
+		e.dismissFloatBefore(probe.flushTagged(), probe.ctrlWPending())
 	}
-	e.feedMapped(keys)
-	if e.suspension() == nil {
-		_ = e.handleResult(e.cur, e.cur.state.Flush()) // 失敗は handleResult が知らせる
+	e.feedPending(true)
+	// 列へ戻した残りのキー（ys の s）も時間切れの前に打ったので、残りだけで長い登録が完成するなら、State は待たせておく。
+	if rest := e.keys.putBackKeys(e.op); e.suspension() == nil && (len(rest) == 0 || e.cur.state.Settles(rest, true)) {
+		e.settleState(nil)
 	}
 	e.afterKey()
 }
