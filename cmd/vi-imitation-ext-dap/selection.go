@@ -91,10 +91,7 @@ func (d *debugger) selectSession(s *session) bool {
 //
 // req: FR-287
 func (d *debugger) selectThread(s *session, thread int, name string) bool {
-	return d.choose(s, func() {
-		s.stopState.thread, s.stopState.hasThread, s.stopState.frame, s.stopState.hasFrame = thread, true, 0, false
-		s.stopState.picked = &threadPick{id: thread, name: name}
-	})
+	return d.choose(s, func() { s.stopState.selectThread(thread, name) })
 }
 
 // selectThreadFrame は、selectThread と同じく s のスレッド thread を選び、フレーム frame も選ぶ（スレッドの区画の s で、
@@ -102,10 +99,7 @@ func (d *debugger) selectThread(s *session, thread int, name string) bool {
 //
 // req: FR-287
 func (d *debugger) selectThreadFrame(s *session, thread, frame int, name string) bool {
-	return d.choose(s, func() {
-		s.stopState.thread, s.stopState.hasThread, s.stopState.frame, s.stopState.hasFrame = thread, true, frame, true
-		s.stopState.picked = &threadPick{id: thread, name: name}
-	})
+	return d.choose(s, func() { s.stopState.selectThreadFrame(thread, frame, name) })
 }
 
 // selectFrame は、s を今のセッションにし、フレーム frame を選ぶ（スレッドの区画でフレームを <CR> で選んだとき）。
@@ -116,7 +110,7 @@ func (d *debugger) selectThreadFrame(s *session, thread, frame int, name string)
 //
 // req: FR-287
 func (d *debugger) selectFrame(s *session, frame int) bool {
-	return d.choose(s, func() { s.stopState.frame, s.stopState.hasFrame = frame, true })
+	return d.choose(s, func() { s.stopState.selectFrame(frame) })
 }
 
 // choose は、s を今のセッションにし、mu を持って set を呼び、s の世代を進めて、選択が変わったことを知らせる。
@@ -128,7 +122,7 @@ func (d *debugger) choose(s *session, set func()) bool {
 	}
 	d.cur = s
 	set()
-	s.stopState.reselected = true
+	s.stopState.reselect()
 	s.gen.Add(1)
 	d.pane.markDirty(secThreads, secScopes, secWatches)
 	sel := d.selectionLocked()

@@ -21,6 +21,7 @@ type execPoint struct {
 
 // stopState は、セッション 1 つの、停止と、スレッドとフレームの選択と、それを区画に出す時点の状態である。
 // session が値で持ち、debugger.mu で守る。debugger と session への参照は持たない。零値は、まだ一度も止まっておらず、何も選んでいない状態である。
+// フィールドは、状態の変化ごとのメソッドで書く。読むときは、フィールドを直接読む。
 //
 // 1 回の停止を表示する間だけの値は stopInfo に、実行位置の印にする位置は session の exec にある。
 type stopState struct {
@@ -58,6 +59,95 @@ type stopState struct {
 	stopGen uint64
 }
 
+// halt は、スレッド tid（nil は未知）が止まったことを記録する。止まったスレッドを選び、フレームの選択を外す。
+// picked と、動き出しの記録（resumedAt、burst）は変えない。debugger.mu を持って呼ぶ。
+func (ss *stopState) halt(tid *int) {
+	ss.halted, ss.reselected = true, false
+	ss.thread, ss.hasThread, ss.frame, ss.hasFrame = 0, tid != nil, 0, false
+	if tid != nil {
+		ss.thread = *tid
+	}
+	ss.stoppedThread, ss.hasStoppedThread = ss.thread, ss.hasThread
+}
+
+// resolveThread は、halt に nil を渡した停止の、止まったスレッドを tid に決める。止まった後に利用者がスレッドを選んでいれば、
+// その選択を保つ。止まっている間に、debugger.mu を持って呼ぶ。
+func (ss *stopState) resolveThread(tid int) {
+	ss.stoppedThread, ss.hasStoppedThread = tid, true
+	if !ss.hasThread {
+		ss.thread, ss.hasThread = tid, true
+	}
+}
+
+// awaitShow は、世代 gen の停止の、止まった位置をまだ出していないことを記録する（stopGen）。debugger.mu を持って呼ぶ。
+func (ss *stopState) awaitShow(gen uint64) { ss.stopGen = gen }
+
+// markShown は、時刻 now に、止まった位置（位置が分からない停止では、知らせだけ）を出し始めたことを記録し、awaitShow の記録を消す。
+// debugger.mu を持って呼ぶ。
+func (ss *stopState) markShown(now time.Time) {
+	ss.stopGen = 0
+	ss.shownAt = now
+}
+
+// defaultFrame は、止まったスレッド thread の先頭のフレーム frame を選ぶ。止まった後に利用者がフレームか別のスレッドを
+// 選んでいれば、その選択を保つ。debugger.mu を持って呼ぶ。
+func (ss *stopState) defaultFrame(thread, frame int) {
+	if !ss.hasFrame && ss.thread == thread {
+		ss.frame, ss.hasFrame = frame, true
+	}
+}
+
+// selectThread は、利用者が、名前が name のスレッド thread を選んだことを記録し、フレームの選択を外す。debugger.mu を持って呼ぶ。
+func (ss *stopState) selectThread(thread int, name string) {
+	ss.thread, ss.hasThread, ss.frame, ss.hasFrame = thread, true, 0, false
+	ss.picked = &threadPick{id: thread, name: name}
+}
+
+// selectThreadFrame は、利用者が、名前が name のスレッド thread と、そのフレーム frame を選んだことを記録する。debugger.mu を持って呼ぶ。
+func (ss *stopState) selectThreadFrame(thread, frame int, name string) {
+	ss.thread, ss.hasThread, ss.frame, ss.hasFrame = thread, true, frame, true
+	ss.picked = &threadPick{id: thread, name: name}
+}
+
+// selectFrame は、利用者がフレーム frame を選んだことを記録する。選んでいるスレッドは変えない。debugger.mu を持って呼ぶ。
+func (ss *stopState) selectFrame(frame int) { ss.frame, ss.hasFrame = frame, true }
+
+// reselect は、利用者が、このセッションのスレッドかフレームか、このセッションを選び直したことを記録する。
+// selectThread、selectThreadFrame、selectFrame は記録しないので、debugger.choose が、その後に続けて呼ぶ。debugger.mu を持って呼ぶ。
+func (ss *stopState) reselect() { ss.reselected = true }
+
+// clearPicked は、利用者が選んだスレッドから別のスレッドに替わったことを、知らせ終えたことを記録する。debugger.mu を持って呼ぶ。
+func (ss *stopState) clearPicked() { ss.picked = nil }
+
+// resume は、時刻 now に、続行かステップ実行を送ることを記録する。前に動き出してから burstWindow の内なら、burst を立てる。
+// スレッドとフレームの選択は変えない。debugger.mu を持って呼ぶ。
+func (ss *stopState) resume(now time.Time) {
+	ss.halted = false
+	ss.burst = !ss.resumedAt.IsZero() && now.Sub(ss.resumedAt) < burstWindow
+	ss.resumedAt = now
+}
+
+// undoResume は、resume で記録した続行かステップ実行が失敗したので、halted を、resume の前の値 wasHalted に戻す。
+// resumedAt と burst は戻さない。resume の後にほかの変化が無いとき（世代が進んでいないとき）に、debugger.mu を持って呼ぶ。
+func (ss *stopState) undoResume(wasHalted bool) { ss.halted = wasHalted }
+
+// continued は、時刻 now に、continued の event を受けたことを記録する。続行かステップ実行を送って既に動いていれば、
+// resumedAt は、送った時刻のまま変えない。debugger.mu を持って呼ぶ。
+func (ss *stopState) continued(now time.Time) {
+	if ss.halted {
+		ss.resumedAt = now
+	}
+	ss.halted = false
+}
+
+// restart は、時刻 now に、始め直し（restart）を送ることを記録する。始め直すと、利用者が選んだスレッドは無くなるので、picked を外す。
+// debugger.mu を持って呼ぶ。
+func (ss *stopState) restart(now time.Time) {
+	ss.halted = false
+	ss.picked = nil
+	ss.resumedAt = now
+}
+
 // stopInfo は、1 回の停止（stopped の event）を表示するための値である。event を処理する goroutine だけが触る。
 type stopInfo struct {
 	// gen は、止まったときの s の世代である。表示する前に選び直されたら、renewStop が今の世代にする。
@@ -92,17 +182,15 @@ type stopInfo struct {
 func (d *debugger) markStopped(s *session, tid *int, reason string) *stopInfo {
 	d.mu.Lock()
 	st := &stopInfo{reason: reason, hasThread: tid != nil}
-	s.stopState.halted, s.stopState.reselected = true, false
-	s.stopState.thread, s.stopState.hasThread, s.stopState.frame, s.stopState.hasFrame = 0, tid != nil, 0, false
+	s.stopState.halt(tid)
 	if tid != nil {
-		s.stopState.thread, st.thread = *tid, *tid
+		st.thread = *tid
 	}
-	s.stopState.stoppedThread, s.stopState.hasStoppedThread = s.stopState.thread, s.stopState.hasThread
 	// ペインの区画の作り直しの印は、ここでは付けない。付けると、ペインの読み込み（threads、stackTrace、scopes、variables）が、
 	// 止まった位置を出すための stackTrace より先にアダプターへ届き、カーソルの移動が遅れる（PR #423 のレビューの必須 1）。
 	// 印は、止まった位置を出し終えた後（showStopped と stoppedWithoutSource）で付ける。
 	st.gen = s.gen.Add(1)
-	s.stopState.stopGen = st.gen
+	s.stopState.awaitShow(st.gen)
 	cur := d.cur
 	focus := cur == nil || cur == s || !slices.Contains(d.sessions, cur) || !cur.stopState.halted
 	if focus && d.stopWaiter != nil && !d.inScopeLocked(s) {
@@ -135,10 +223,7 @@ func (d *debugger) resolveStopThread(s *session, st *stopInfo, tid int, known bo
 	if !s.stopState.halted {
 		return
 	}
-	s.stopState.stoppedThread, s.stopState.hasStoppedThread = tid, true
-	if !s.stopState.hasThread {
-		s.stopState.thread, s.stopState.hasThread = tid, true
-	}
+	s.stopState.resolveThread(tid)
 }
 
 // switchedLocked は、停止 st で、続行とステップ実行の送り先が、利用者が選んだスレッド（s.stopState.picked）から止まったスレッドに
@@ -164,7 +249,7 @@ func (d *debugger) renewStop(s *session, st *stopInfo) bool {
 		return false
 	}
 	st.gen = s.gen.Load()
-	s.stopState.stopGen = st.gen
+	s.stopState.awaitShow(st.gen)
 	st.focus = st.focus && !s.stopState.reselected
 	return true
 }
@@ -172,10 +257,7 @@ func (d *debugger) renewStop(s *session, st *stopInfo) bool {
 // continued は、s の continued の event を処理する。s の実行位置の印を消し、世代を進める（FR-287）。
 func (d *debugger) continued(s *session) {
 	d.mu.Lock()
-	if s.stopState.halted {
-		s.stopState.resumedAt = time.Now()
-	}
-	s.stopState.halted = false
+	s.stopState.continued(time.Now())
 	s.gen.Add(1)
 	d.pane.markDirty(secThreads, secScopes, secWatches)
 	d.mu.Unlock()
@@ -210,11 +292,8 @@ func (d *debugger) showStopped(ctx context.Context, s *session, st *stopInfo, fr
 		return false
 	}
 	s.exec = &execPoint{path: path, line: line}
-	if !s.stopState.hasFrame && s.stopState.thread == st.thread {
-		s.stopState.frame, s.stopState.hasFrame = frame, true
-	}
-	s.stopState.stopGen = 0
-	s.stopState.shownAt = time.Now()
+	s.stopState.defaultFrame(st.thread, frame)
+	s.stopState.markShown(time.Now())
 	// ペインの区画は、止まった位置への移動（editor/open か再生の応答）を済ませた後に作り直す（markStopped の doc）。
 	defer d.pane.markDirty(secThreads, secScopes, secWatches)
 	d.publishLocked(path)
@@ -353,8 +432,7 @@ func (d *debugger) stoppedWithoutSource(s *session, st *stopInfo) bool {
 		d.mu.Unlock()
 		return false
 	}
-	s.stopState.stopGen = 0
-	s.stopState.shownAt = time.Now()
+	s.stopState.markShown(time.Now())
 	defer d.pane.markDirty(secThreads, secScopes, secWatches)
 	w := d.takeStopWaiterForLocked(s)
 	text := d.stopNoticeLocked(s, st, w)
