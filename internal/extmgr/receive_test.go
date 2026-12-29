@@ -489,7 +489,7 @@ func TestCheckoutReadsTranslatedGit(t *testing.T) {
 	var env []string
 	for _, locale := range []string{"ja_JP.UTF-8", "en_US.UTF-8"} {
 		e := append(slices.Clone(testEnv), "GIT_TEXTDOMAINDIR="+catalog, "LC_ALL="+locale, "LANGUAGE=ja")
-		cmd := exec.Command("git", "-c", "fetch.unpackLimit=1", "fetch", "--progress", "--depth", "1", "file://"+r.dir, "light") //nolint:gosec // G204: テストが組み立てた引数
+		cmd := exec.Command("git", "-c", "fetch.unpackLimit=1", "-c", "maintenance.auto=false", "fetch", "--progress", "--depth", "1", "file://"+r.dir, "light") //nolint:gosec // G204: テストが組み立てた引数
 		cmd.Dir = newRepo(t).dir
 		cmd.Env = append(os.Environ(), e...)
 		out, err := cmd.CombinedOutput()

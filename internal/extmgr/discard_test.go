@@ -824,6 +824,7 @@ func TestDiscardSourceRandom(t *testing.T) {
 	fakeGo := filepath.Join(t.TempDir(), "go")
 	writeScript(t, fakeGo, "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\n: >\"$2\"\n")
 	ctx := context.Background()
+	user := newSyncer(Options{Env: userEnv})
 	deleted, kept := 0, 0
 	for i := range 60 {
 		r := newUnsavedRepo(t)
@@ -845,7 +846,7 @@ func TestDiscardSourceRandom(t *testing.T) {
 		touched := false             // 利用者が、参照、HEAD、ファイルのどれかを変えたか
 		// try は、失敗してもよい git をソースで実行する。
 		try := func(args ...string) bool {
-			_, err := s.git(ctx, src.dir, args...)
+			_, err := user.git(ctx, src.dir, args...)
 			return err == nil
 		}
 		userOps, originOps := rnd.IntN(3) > 0, rnd.IntN(4) > 0
@@ -914,7 +915,7 @@ func TestDiscardSourceRandom(t *testing.T) {
 				wt := source{t: t, dir: filepath.Join(t.TempDir(), name)}
 				src.git("worktree", "add", "--quiet", "--detach", wt.dir)
 				commits[wt.commitAll(body)] = true
-				if _, err := s.git(ctx, src.dir, "push", "--quiet", "origin", wt.git("rev-parse", "HEAD")+":refs/heads/"+name); err == nil {
+				if try("push", "--quiet", "origin", wt.git("rev-parse", "HEAD")+":refs/heads/"+name) {
 					sent = append(sent, name)
 				}
 				src.git("worktree", "remove", "--force", wt.dir)

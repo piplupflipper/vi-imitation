@@ -579,7 +579,7 @@ func TestSyncKeepsSourceWhenGitDies(t *testing.T) {
 				before := files()
 
 				git := filepath.Join(t.TempDir(), "git")
-				writeScript(t, git, fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = %s ]; then %s; fi\nexec git \"$@\"\n", command, tt.body))
+				writeScript(t, git, fmt.Sprintf("#!/bin/sh\nfor a; do if [ \"$a\" = %s ]; then %s; fi; done\nexec git \"$@\"\n", command, tt.body))
 				e.opts.Git = git
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
