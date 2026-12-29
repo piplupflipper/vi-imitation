@@ -183,6 +183,15 @@ var insertActions = map[string]func(*State){
 	},
 }
 
+// RunInsertAction は、インサートモードの操作 id（insertActions）を、キーの割り当てによらずに実行する。
+// KeyHook の中から呼び、KeyHook は done を true で返す。変更は、キーで実行したときと同じく、処理中のキーの Result に入る。
+// インサートモードでないときと、id の操作が無いときは何もしない。
+func (s *State) RunInsertAction(id string) {
+	if f, ok := insertActions[id]; ok && s.mode == ModeInsert {
+		f(s)
+	}
+}
+
 // InsertActionIDs は、実装のあるインサートモードの操作の ID を返す（順は決まらない）。
 // internal/editor のテストが、internal/input の操作の表と照合する（同じ層のパッケージどうしはテストからも import しないため）。
 func InsertActionIDs() []string {

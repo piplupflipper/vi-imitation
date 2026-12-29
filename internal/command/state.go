@@ -185,6 +185,9 @@ type State struct {
 	// コマンドラインへ入る前に呼ぶ関数である。text はその操作の Ref.ID（"rename <identifier>" など）である。誤りを返せば、コマンドラインへ入らずに操作の失敗にする。
 	// 呼び出し側（internal/editor）は、その文字列の操作を引き受ける提供者が無いバッファで、打った時点で知らせるのに使う。nil なら確かめない。
 	CommandLineCheck func(text string) error
+	// Component は、バッファが部品（ポップアップとペイン）のもので、どのタブでもないかを返す関数である。nil ならタブとして扱う。
+	// マクロの再生が部品を経由して戻ったときに、戻った後の変更を前の変更と 1 つのアンドゥの単位にするのに使う（replayundo.go）。
+	Component func() bool
 
 	buf    *buffer.Buffer
 	cursor buffer.Position
@@ -277,9 +280,11 @@ type State struct {
 	feedRecorded, hookRecorded bool
 	lastPlayed                 rune // @@ が再生するレジスター
 	playDepth                  int
-	// playUndoStart は、いちばん外側の再生（play、ContinueReplay、ResumeReplay）を始めたときのアンドゥの履歴の末尾の識別子である
-	// （buffer.Buffer.UndoTip）。止めたときの末尾と違えば、止める前の再生が単位を作っている（suspendQuery、ResumeReplay）。
+	// playUndoStart は、いちばん外側の再生（play、ContinueReplay、ResumeReplay）を始めたときの、アンドゥの単位に最後に付けた識別子である
+	// （buffer.Buffer.UndoSeq）。止めたときの末尾（UndoTip）がこれより大きければ、末尾は再生が作った単位である（replayUnit）。
 	playUndoStart uint64
+	// playUndo は、部品を経由して戻った続きを、部品へ移る前の単位へつなぐための控えである（replayundo.go）。再生の間は nil でない。
+	playUndo *replayUndo
 	// shellWait は、再生の途中の :{range}! と :r ! で外部のコマンドを待つために止めた（ErrShellPending）ときの控えである。
 	// FinishShell が使って下ろす。再生の外で外部のコマンドを求めたら nil にする（applyExResult）。
 	shellWait *shellSuspend
@@ -710,8 +715,8 @@ func (s *State) suspendQuery(d Deferred, err error) {
 		s.cursor, s.want = d.Cursor, d.want
 		// 続けるときに、止める前の再生の単位へつなぎ、ドットリピートの値などを止めたときのものに戻す（ResumeReplay）。
 		d.replay = &replaySnapshot{repeat: s.repeatState()}
-		if s.playDepth > 0 && s.buf.UndoTip() != s.playUndoStart {
-			d.replay.undoTip, d.replay.undoStart = s.buf.UndoTip(), s.playUndoStart
+		if s.playDepth > 0 {
+			d.replay.join = s.replayUnit()
 		}
 		s.res.Deferred = &d
 	}

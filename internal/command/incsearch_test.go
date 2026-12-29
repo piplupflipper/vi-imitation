@@ -117,6 +117,11 @@ func TestIncSearchSteps(t *testing.T) {
 		{"|" + text, "3/foo<C-t><CR>", "45:8"},
 		// 空のパターンの <C-g> と <C-t> は数えない（nvim 0.12.5 の /<C-g>foo<CR> は最初の一致へ移る）。
 		{"|" + text, "/<C-g><C-g><C-t>foo<CR>", "1:12"},
+		// 打ったパターンを <C-u>、<C-w>、<BS> で空にすると、動かした数を 0 に戻す（2026-12-29 に、Vim 9.1 の <C-u>、<C-w>、<BS> と、
+		// nvim 0.12.5 の <C-u> と <BS> で確かめた）。
+		{"|" + text, "/foo<C-g><C-u>foo<CR>", "1:12"},
+		{"|" + text, "/foo<C-g><C-w>foo<CR>", "1:12"},
+		{"|" + text, "/x<C-g><BS>foo<CR>", "1:12"},
 	} {
 		t.Run(tc.keys, func(t *testing.T) {
 			s := setup(t, tc.start)

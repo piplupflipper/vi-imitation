@@ -52,6 +52,8 @@ const (
 	fakeOldProvider = "oldprovider"
 	// fakeOldFormatter は、0.52.0 の ext/server で作った、保存の前に整形する拡張機能の代役である（saveskip_test.go）。
 	fakeOldFormatter = "oldformatter"
+	// fakeOldPicker は、view/selectSync を知らない拡張機能の動き方の名前の始まりである。後に、名乗る API のバージョンを続ける（oldpicker_test.go）。
+	fakeOldPicker = "oldpicker-"
 	// fakeHelpFinder は、finder.help だけを持つ拡張機能の動き方の名前の始まりである。後に、一覧の開き方を続ける（helpwait_test.go）。
 	fakeHelpFinder = "helpfinder-"
 )
@@ -165,6 +167,9 @@ func runFakeExt(mode string, results fakeResults) int {
 	if mode == fakeOldFormatter {
 		return runOldFormatter()
 	}
+	if version, ok := strings.CutPrefix(mode, fakeOldPicker); ok {
+		return runOldPicker(version)
+	}
 	if how, ok := strings.CutPrefix(mode, fakeHelpFinder); ok {
 		return runHelpFinder(how)
 	}
@@ -224,7 +229,7 @@ func runFakeExt(mode string, results fakeResults) int {
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
 		// fake.syncfinder は、fakePopup の finder を開く。再生中（sync）は、標準のファインダーと同じく、開いてから応答する（#676）。
-		// 引数が pane なら、pane/open の中央のポップアップ（選んだら本体が閉じる closeOnSelect）に開く。
+		// 引数が pane なら、pane/open の中央のポップアップ（選んだら本体が閉じる closeOnSelect）に開く。tree なら、fakePopup の tree を開く。
 		s.CommandAsync("fake.syncfinder", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams, reply func(ext.CommandExecuteResult, error)) {
 			var a struct{ Text string }
 			_ = json.Unmarshal(p.Args, &a)
@@ -234,6 +239,8 @@ func runFakeExt(mode string, results fakeResults) int {
 			}
 			go func() {
 				switch a.Text {
+				case "tree":
+					_, _ = s.OpenPopup(hostCtx, fakePopup("tree"))
 				case "pane":
 					_, _ = s.OpenPane(hostCtx, ext.PaneOpenParams{
 						Component: fakePopup("finder").Component, Placement: ext.PaneCenter, CloseOnSelect: true, Direction: ext.PaneDown, Size: 30,
@@ -622,9 +629,13 @@ func runFakeExt(mode string, results fakeResults) int {
 			if e.Kind == server.ViewKey && e.Key == "fake.yank" {
 				// ポップアップの中の zy は、カーソルの項目を、キーの前に付けたレジスターへ入れる（DAP のウォッチ式の c の形。FR-315）。
 				// 再生中（Sync）は、少し待ってから応答で返す（評価の往復の代わり）。ほかは SetRegisterAsync で、打った順に積む。
+				// 項目が lazy（fakePopup の tree）なら、再生中は、テストが fakeReleasePath のファイルを作るまで応答しない。
 				p := ext.RegisterSetParams{Register: e.Register, Text: "yank:" + e.Item, Origin: e.Origin}
-				if reply := e.Defer(); reply != nil {
+				if reply, item := e.Defer(), e.Item; reply != nil {
 					go func() {
+						if item == "lazy" {
+							_ = fakeWaitRelease(hostCtx, fakeReleasePath(os.Getppid(), item))
+						}
 						time.Sleep(20 * time.Millisecond)
 						_ = reply(ext.ViewKeyResult{Register: &p})
 					}()
@@ -755,7 +766,15 @@ func runFakeExt(mode string, results fakeResults) int {
 				// テストは、その間に別の client でキーを打つ（slow）か、選んだ時刻をフォーカスを戻す上限より前にずらす（late）。
 				// 時間で遅らせると、負荷でテストの操作と開く順が入れ替わるためである（#313）。
 				// popupKeys のキー（view/key）でも同じく開く（view/key の後はフォーカスを戻さないことを確かめるため）。
+				// 再生中の選択（view/selectSync）は、開いてから応答する（#697）。slow と late は、ファイルができるまで応答しない。
+				var reply server.ViewKeyReply
+				if e.Kind == server.ViewSelected {
+					reply = e.Defer()
+				}
 				go func() {
+					if reply != nil {
+						defer func() { _ = reply(ext.ViewKeyResult{}) }()
+					}
 					if e.Item != "open" && !fakeWaitRelease(hostCtx, fakeReleasePath(os.Getppid(), e.Item)) {
 						_ = s.ShowMessage(ext.MessageError, "open: not released: "+e.Item)
 						return

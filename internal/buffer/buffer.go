@@ -494,6 +494,10 @@ func (b *Buffer) EndUndoGroup() {
 // 末尾の単位に編集をまとめるたびに識別子は変わるので、ある時点の後に末尾の単位が変わっていないかを比べるのに使う（JoinUndoGroup）。
 func (b *Buffer) UndoTip() uint64 { return b.stateID() }
 
+// UndoSeq は、アンドゥの単位に最後に付けた識別子を返す。アンドゥとリドゥでは変わらず、戻らない。
+// ある時点の UndoSeq より大きい UndoTip は、末尾の単位が、その時点の後に作ったか編集をまとめたものであることを表す。
+func (b *Buffer) UndoSeq() uint64 { return b.nextID }
+
 // JoinUndoGroup は、BeginUndoGroup と同じくグループを開く。加えて、グループを開いていない状態から開き、
 // アンドゥの履歴の末尾の単位の識別子が tip（0 でないもの）と同じなら、このグループの編集を末尾の単位にまとめ、true を返す
 // （Vim の :undojoin に当たる）。違えば BeginUndoGroup と同じく新しい単位を作り、false を返す。
