@@ -117,7 +117,7 @@ func (s *syncer) checkUnsaved(ctx context.Context, src, commit string) error {
 	if !sameDir(strings.TrimSuffix(top, "\n"), src) {
 		return fmt.Errorf("ソース %s の git の設定（core.worktree など）が別の作業ツリー %s を指すので、取り出さない", src, strings.TrimSpace(top))
 	}
-	c := unsavedCheck{s: s, src: src}
+	c := unsavedCheck{s: s, src: src, probe: sourceProbe{s: s, src: src}}
 	// filepath.WalkDir は、根が symlink だと中をたどらない。
 	if c.root, err = filepath.EvalSymlinks(src); err != nil {
 		return err
@@ -224,6 +224,8 @@ type unsavedCheck struct {
 	ignoreExec bool
 	// stuck は、上限の時間で終わらないフィルターがあったことを表す。残りのファイルではフィルターを実行しない。
 	stuck bool
+	// probe は、オブジェクトを読めない原因が src 自体にあるかを確かめる。
+	probe sourceProbe
 	// found は、更新を止める理由になったものを、直し方ごとに、見つけた順に並べたものである。
 	found []unsavedGroup
 }
@@ -255,9 +257,21 @@ const (
 	guideRecurse = "更新が submodule の中の変更を消さないように、git config submodule.recurse false を実行する"
 	// guideUnreadable は、読めないファイルの直し方である。
 	guideUnreadable = "読めないので、許可属性などを直して読めるようにする"
-	// guideBroken は、比べる相手のオブジェクトを git が読めないときの直し方である。
-	guideBroken = "ソースの git のオブジェクトを読めず、比べられない。残すものを別の場所へ移してから、ソースのディレクトリを消すと取得し直す"
+	// guideBroken は、比べる相手のオブジェクトを git が読めず、原因がソース自体にあると確かめられたとき（sourceProbe）の直し方である。
+	guideBroken = "ソースの git のオブジェクトを読めず、比べられない。直すか、残すものを別の場所へ移してから、ソースのディレクトリを消すと取得し直す"
+	// guideGitFailed は、git が失敗して比べられず、原因がソース自体にあると確かめられないときの直し方である。
+	guideGitFailed = "git が失敗して、比べられない。2 行目からの誤りを直す"
 )
+
+// objectError は、git に args を渡してオブジェクトを読むのに失敗したことを表す。
+type objectError struct {
+	args []string
+	err  error
+}
+
+func (e *objectError) Error() string { return e.err.Error() }
+
+func (e *objectError) Unwrap() error { return e.err }
 
 // filterError は、git のフィルターが終わらないか失敗して、ファイルを比べられなかったことを表す。
 type filterError struct {
@@ -366,8 +380,10 @@ func (c *unsavedCheck) walk(ctx context.Context) error {
 			c.add(rel, ferr.guide(), reason(ferr))
 		} else if _, ok := errors.AsType[*fs.PathError](err); ok {
 			c.add(rel, guideUnreadable, reason(err))
-		} else if err != nil {
+		} else if oerr, ok := errors.AsType[*objectError](err); ok && c.probe.atFault(ctx, oerr.err, oerr.args...) {
 			c.add(rel, guideBroken, reason(err))
+		} else if err != nil {
+			c.add(rel, guideGitFailed, reason(err))
 		} else {
 			c.add(rel, guideChanged, "")
 		}
@@ -484,9 +500,10 @@ func (c *unsavedCheck) sameForm(ctx context.Context, rel, path string, size int6
 	if same {
 		return true, nil
 	}
-	blob, err := c.s.git(ctx, c.src, "cat-file", "blob", e.oid)
+	args := []string{"cat-file", "blob", e.oid}
+	blob, err := c.s.git(ctx, c.src, args...)
 	if err != nil {
-		return false, err
+		return false, &objectError{args: args, err: err}
 	}
 	for _, form := range writtenForms([]byte(blob), e.oid) {
 		same, err := matchFile(path, prefix, func(w io.Writer) error {
@@ -681,14 +698,26 @@ func blobHash(data []byte, oidLen int) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// lockFileHint は、取り出しの失敗 err に、src に残った git のロックのファイルの消し方を 1 行目に足して返す。残っていなければ err を返す。
+// lockFileHint は、git の失敗 err に、src に残った git のロックのファイルの消し方を 1 行目に足して返す。残っていなければ err を返す。
+// names は、失敗した git が使うロックのファイルの名前である。
 // 取り出しの途中で本体か git が強制終了すると、index.lock が残り、消すまで次の取り出しが失敗し続ける。
 // 利用者が動かしている git のロックかもしれないので、自動では消さない（#1055）。
-func lockFileHint(src string, err error) error {
-	for _, name := range []string{"index.lock", "HEAD.lock"} {
-		path := filepath.Join(src, ".git", name)
+func (s *syncer) lockFileHint(ctx context.Context, src string, err error, names ...string) error {
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	for _, name := range names {
+		// ソースが git worktree のとき、ロックのファイルは、もとのリポジトリの .git の下にあることがある。
+		out, perr := s.git(ctx, src, "rev-parse", "--git-path", name)
+		if perr != nil {
+			continue
+		}
+		path := strings.TrimSuffix(out, "\n")
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(src, path)
+		}
 		if _, serr := os.Lstat(path); serr == nil {
-			return fmt.Errorf("git のロックのファイル %s が残っている（前の取り出しが途中で止まったなど）。"+
+			return fmt.Errorf("git のロックのファイル %s が残っている（前の git が途中で止まったなど）。"+
 				"このソースでほかの git が動いていなければ、このファイルを消してから :ext sync をやり直す\n%w", path, err)
 		}
 	}
