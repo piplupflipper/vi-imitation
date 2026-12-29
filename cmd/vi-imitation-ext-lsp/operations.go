@@ -34,11 +34,18 @@ type referenceParams struct {
 	} `json:"context"`
 }
 
+// documentSymbolParams は、textDocument/documentSymbol の params である。
+type documentSymbolParams struct {
+	TextDocument textDocumentIdentifier `json:"textDocument"`
+}
+
 // documentSymbol は、textDocument/documentSymbol の結果の DocumentSymbol と SymbolInformation を 1 つの型で読む。
-// DocumentSymbol は selectionRange と children を、SymbolInformation は location を持つ（LSP 3.17）。
+// DocumentSymbol は range、selectionRange、children を、SymbolInformation は location を持つ（LSP 3.17）。
 type documentSymbol struct {
-	Name           string           `json:"name"`
-	Kind           int              `json:"kind"`
+	Name string `json:"name"`
+	Kind int    `json:"kind"`
+	// Range は、定義の全体の範囲である。名前の部分だけを入れる言語サーバーもある（pyright 1.1.410 の変数）。
+	Range          *lspRange        `json:"range"`
 	SelectionRange *lspRange        `json:"selectionRange"`
 	Children       []documentSymbol `json:"children"`
 	Location       *struct {
@@ -220,9 +227,7 @@ func (x *extension) documentSymbols(ctx context.Context, _ *server.Buffer, p *ex
 	r, err := x.sendFor(p, "シンボルの一覧", lspDocumentSymbol,
 		func(c *serverCapabilities) bool { return provides(c.DocumentSymbolProvider) },
 		func(uri string, _ lines, _ encoding) any {
-			return struct {
-				TextDocument textDocumentIdentifier `json:"textDocument"`
-			}{textDocumentIdentifier{URI: uri}}
+			return documentSymbolParams{TextDocument: textDocumentIdentifier{URI: uri}}
 		})
 	if err != nil {
 		reply(ext.ProviderInvokeResult{OK: false}, nil)

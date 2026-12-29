@@ -107,7 +107,10 @@ type client struct {
 
 	mu   sync.Mutex
 	docs map[ext.BufferID]*document
-	proc *proc
+	// temps は、本体が開いていないファイルのうち、問い合わせの間だけ言語サーバーへ開いている文書である（パスから。tempdoc.go）。
+	// 同じパスの文書が docs と temps の両方で言語サーバーに開かれることは無い。
+	temps map[string]*tempDoc
+	proc  *proc
 	// starting は、起動の goroutine が動いているか、再起動を待っていることを表す。
 	starting bool
 	// restarts は、異常終了から再起動した回数である。resetAfter より長く動いた後の異常終了では 0 から数え直す。
@@ -310,7 +313,9 @@ func (c *client) idle() bool {
 }
 
 // didOpen は、mu を持った状態で、d の textDocument/didOpen を送る。
+// 同じファイルを一時的に開いていれば、先に閉じる（tempdoc.go の closeTemp）。
 func (c *client) didOpen(p *proc, d *document) {
+	c.closeTemp(p, d.path)
 	if !p.sync.OpenClose {
 		return
 	}
@@ -620,6 +625,8 @@ func (c *client) watch(p *proc) {
 		return
 	}
 	c.proc = nil
+	// 一時的に開いた文書は、終わった言語サーバーのものなので、再起動した言語サーバーへ開き直さない（tempdoc.go）。
+	c.temps = nil
 	if p.stopping || c.stopped {
 		c.mu.Unlock()
 		return
