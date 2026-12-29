@@ -174,6 +174,8 @@ type serverPortLink struct {
 	// dial は、つなぐ先である。spawn がポートを決めるまで nil。
 	dial *endpoint
 	// exited は、dial で待ち受けるアダプターのプロセスが終わると閉じる（adapterProc の done）。spawn がアダプターを起動するまで nil。
+	// 排他制御をしないので、session.run の goroutine（open）だけが読む。stop などのほかの goroutine からも呼ぶ処理（disconnect と
+	// hurryEnd など）は、アダプターの終わりを session.procDone で待つ。
 	exited <-chan struct{}
 	// dialTCP は、addr への TCP の接続を 1 回試す。newServerPortLink が net.Dialer の関数を入れる。テストは、試す時点を決めるために替える。
 	dialTCP func(ctx context.Context, addr string) (net.Conn, error)
