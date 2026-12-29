@@ -165,6 +165,7 @@ func (e *Editor) shellFinished(o shellOutcome) {
 		return
 	}
 	e.useClient(c)
+	defer e.settleInterrupt(c) // 続きの途中に届いた <C-c>
 	err := o.err
 	switch {
 	case o.job.interrupted, pendingIntr:

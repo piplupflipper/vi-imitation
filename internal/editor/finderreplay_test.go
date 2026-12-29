@@ -124,9 +124,13 @@ func TestFinderSelectReplayListTimeout(t *testing.T) {
 		t.Errorf("閉じた後の行 = %d", line+1)
 	}
 
+	// 閉じた知らせが遅れて届くと、fake の出すメッセージが「中断しました」を上書きする（#1161）。
+	h.eventually("閉じた知らせ", func() bool { return h.shownPrefix("view 1 kind=0") })
+
 	h.e.do(func() { h.e.cfg.ReplayTimeout = time.Minute })
 	h.keys("@a")
-	h.eventually("一覧の待ち", func() bool { return h.e.replayPending() })
+	// :fake.syncfinder の応答の待ちでなく、開いたファインダーの一覧の待ちになってから打つ。
+	h.eventually("一覧の待ち", func() bool { w := h.e.view.replay; return w != nil && w.selecting && w.params == nil })
 	t0 := time.Now()
 	h.keys("<C-c>")
 	h.waitReplayStopped(t)

@@ -289,6 +289,46 @@ func (e *Editor) handleKeys() {
 	e.afterKey()
 }
 
+// settleInterrupt は、client c のキーか、待ちの後の続き（replayAnswered、shellFinished）を処理し終えたときに、
+// 処理の間に届いた c の <C-c> の後始末をする。
+//
+//   - 処理が c の待ち（外部のコマンド、再生中の拡張機能の応答、補完の候補、窓）を始めていれば、その待ちを中断する。
+//     知らせ（intrCh）を Run が先に取っていても、ここで中断する。後始末は、待ちの終わりに任せる
+//   - <C-c> が処理を止めていれば（interruptUsed）、印を下ろし、<C-c> までの先打ちを捨てる。捨てないと、残った <C-c> を
+//     後で <Esc> として処理して「中断しました」を消す（#202、#1161）
+//   - 止めるものが無ければ、<C-c> までのキーを列に残し、打った順に処理する。<C-c> だけを捨てると、途中のキー（d）やモードが残り、
+//     続くキーが違う操作になる（#1160）。<C-c> が既に列に無ければ、印だけを下ろす
+//
+// req: FR-19, FR-81
+func (e *Editor) settleInterrupt(c *clientView) {
+	used := e.interruptUsed
+	e.interruptUsed = false
+	if !e.keys.interrupted(c) {
+		return
+	}
+	e.interruptShell()
+	e.interruptReplay()
+	e.interruptCompletion()
+	e.interruptWindowWait()
+	if e.view == c && e.suspension() != nil {
+		return
+	}
+	if used || !e.keys.contains(interruptKey, c) {
+		e.takeInterrupt(c)
+	}
+}
+
+// takeInterrupt は、client c の <C-c> の印が立っていれば、印を下ろし、列の <C-c> までの先打ちを捨てて、true を返す。
+func (e *Editor) takeInterrupt(c *clientView) bool {
+	if !e.keys.interrupted(c) {
+		return false
+	}
+	e.interrupt.Store(false)
+	c.intr.Store(false)
+	e.keys.dropThrough(interruptKey, c)
+	return true
+}
+
 // afterKey は、キーの処理の後に、中断の後始末と、曖昧なキーの列の時間切れの準備をする。
 func (e *Editor) afterKey() {
 	e.afterFloatKey()
@@ -300,17 +340,7 @@ func (e *Editor) afterKey() {
 	e.insertSignatureAfterKey()
 	e.noteConsoleMove(e.float) // 折り返した出力の最後の行の中を読んでいるかを決め直す（consolewrap.go。FR-503）
 	e.resumeFollow(e.float)    // ビジュアルモードかキーの列を抜けたら、末尾への追従に戻す（viewappend.go。FR-272）
-	if c := e.op; e.keys.interrupted(c) {
-		// このキーで始めた外部のコマンドと再生中の拡張機能の待ちは、知らせ（intrCh）を Run が先に取っていても、ここで中断する。
-		e.interruptShell()
-		e.interruptReplay()
-		e.interruptCompletion()
-		e.interruptWindowWait()
-		// 処理の途中に <C-c> が押された。中断はもう効いたので印を下ろし、<C-c> までの先打ちを捨てる。
-		e.interrupt.Store(false)
-		c.intr.Store(false)
-		e.keys.dropThrough(interruptKey, c)
-	}
+	e.settleInterrupt(e.op)
 	if e.quit {
 		// 最後のタブを閉じた client は、この後に外す（reapClients）。
 		e.stopKeyTimer()
