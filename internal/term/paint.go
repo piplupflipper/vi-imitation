@@ -3,6 +3,8 @@ package term
 import (
 	"bytes"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
@@ -24,6 +26,8 @@ import (
 //     変わったセルから行末までが既定の空白なら、EL（行末まで消す）で消し、その行の残りは書かない。
 //     そうでなくても、変わった既定の空白の並びが、前回の全角文字の右の半分の列を含むなら、ECH（n 文字を消す）で消す。
 //     どちらも、消す前に属性を既定に戻す（EL と ECH は今の属性の背景の色で消すため）
+//   - 端末によって幅の違う文字（絵文字など。ui.Cell.WidthVaries）が今回か前回にある行は、書き直すセルの並びを先に消してから書き、
+//     その文字の後でカーソルの位置を指定し直す（paintLooseRow）。その文字と隣のセルは、片方が変わったら両方を書き直す（markLoose。#849）
 //
 // 既定の空白を消す制御シーケンスで書くのは、tmux の中で、前回の全角文字の右の半分が端末に残るのを避けるためである（#297）。
 // tmux 3.6 は、全角文字の左の半分に空白が書かれると、自分の画面の右の半分を既定の空白にし、外側の端末には知らせない。
@@ -49,6 +53,8 @@ type Painter struct {
 	cursorCol     int
 	// mouse は、端末にマウスの報告を求めてあるか（ui.Screen.Mouse）である。
 	mouse bool
+	// queue は、markLoose の作業用のスライスである。描くたびに割り当てないように使い回す。
+	queue []int
 }
 
 // Invalidate は、次の Paint で画面の全体を書き直させる。
@@ -106,11 +112,14 @@ func (p *Painter) Paint(buf *bytes.Buffer, s ui.Screen) {
 		if !markChanged(changed, cur, prev) {
 			continue
 		}
-		// tail は、行末まで既定の空白が続く並びの先頭の列である。
-		tail := w
-		for tail > 0 && isDefaultBlank(cur, tail-1) {
-			tail--
+		if anyLoose(cur) || anyLoose(prev) {
+			hide()
+			p.queue = markLoose(p.queue[:0], changed, cur, prev)
+			p.paintLooseRow(buf, &row, &col, r, cur, changed)
+			copy(prev, cur)
+			continue
 		}
+		tail := blankTail(cur)
 		for c := 0; c < w; c++ {
 			if !changed[c] {
 				continue
@@ -203,18 +212,197 @@ func markChanged(changed []bool, cur, prev []ui.Cell) bool {
 	return true
 }
 
+// anyLoose は、行 cells に、端末によって幅の違う文字（ui.Cell.WidthVaries）があるかどうかである。
+func anyLoose(cells []ui.Cell) bool {
+	for i := range cells {
+		if cells[i].WidthVaries() {
+			return true
+		}
+	}
+	return false
+}
+
+// markLoose は、端末によって幅の違う文字（ui.Cell.WidthVaries）のある行で、markChanged が書き直すと決めたセルと一緒に
+// 書き直すセルを、changed に足す。今回の行 cur と前回の行 prev のそれぞれで、書き直すセル c に対して次のセルを足す。
+//
+//   - c を含む全角文字の、残りの半分
+//   - c がその文字なら、右の 2 つのセル。端末が文字を広く描くと、次のセルを上書きする。
+//     tmux 3.4 は、U+FE0F で 2 列に広げた文字の右の半分の印を、文字の 2 列右のセルに付けるので（3.5a で直っている）、その列も書き直す
+//   - 左のセルがその文字なら、左のセル。端末が文字を広く描いていれば、c を書くと文字の右の半分が消える
+//   - c が左の文字とまとまる文字（joinsLeft）で、左のセルが ASCII でないなら、左のセル。まとまった左の文字を描き直す。
+//     1 列と数えた文字を端末が 2 列で描くと、1 つ空けた右の文字も隣になるので（1️⃣ 🇯🇵）、そのときも左のセルを足す
+//   - 右のセルが左の文字とまとまる文字なら、右のセル。c を書くと、まとめて描いた分が消える
+//
+// queue は、書き直すセルを入れる空のスライスで、入れた後のものを返す。どのセルも 1 回だけ入り、入れたセルを 1 回だけ調べるので、
+// 手間は行の長さに比例する。
+func markLoose(queue []int, changed []bool, cur, prev []ui.Cell) []int {
+	for c := range changed {
+		if changed[c] {
+			queue = append(queue, c)
+		}
+	}
+	mark := func(c int) {
+		if c >= 0 && c < len(changed) && !changed[c] {
+			changed[c] = true
+			queue = append(queue, c)
+		}
+	}
+	for i := 0; i < len(queue); i++ { // mark が queue を伸ばすので、range にしない
+		c := queue[i]
+		for _, cells := range [2][]ui.Cell{cur, prev} {
+			left := leftCell(cells, c)
+			switch cells[c].Width {
+			case 0:
+				mark(c - 1)
+			case 2:
+				mark(c + 1)
+			}
+			if cells[c].WidthVaries() {
+				mark(c + 1)
+				mark(c + 2)
+				if left >= 0 && joinsLeft(cells[c].Text) {
+					before := leftCell(cells, left)
+					if len(cells[left].Text) > 1 || before >= 0 && cells[before].Width == 1 && cells[before].WidthVaries() {
+						mark(left)
+					}
+				}
+			}
+			if left >= 0 && cells[left].WidthVaries() {
+				mark(left)
+			}
+			if right := c + cells[c].Width; right > c && right < len(cells) && joinsLeft(cells[right].Text) {
+				mark(right)
+			}
+		}
+	}
+	return queue
+}
+
+// leftCell は、行 cells の c 列目のすぐ左にある文字のセルの列を返す。全角文字の続きのセルなら、その文字のセルの列を返す。
+// 左が無ければ -1 を返す。
+func leftCell(cells []ui.Cell, c int) int {
+	left := c - 1
+	if left > 0 && cells[left].Width == 0 {
+		left--
+	}
+	return left
+}
+
+// joinsLeft は、文字 s が、端末が左の文字とまとめて描くことのある文字かどうかである。
+// 肌の色の指定（U+1F3FB〜U+1F3FF）と、国旗を作る文字（U+1F1E6〜U+1F1FF）がこれに当たる。
+// tmux 3.4 と 3.5a は、左が ASCII でない文字なら、絵文字でなくてもまとめる（→🇯🇵 の → と 🇯）。
+func joinsLeft(s string) bool {
+	if len(s) < 4 {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(s)
+	return r >= 0x1f3fb && r <= 0x1f3ff || r >= 0x1f1e6 && r <= 0x1f1ff
+}
+
+// paintLooseRow は、端末によって幅の違う文字（ui.Cell.WidthVaries）のある行 cur の、changed のセルを row 行目に書く。
+//
+// 書き直すセルの並びごとに、並びの全体を先に消してから、既定の空白のほかのセルを左から書く。
+//
+//   - 端末が文字を本体の数えた幅より狭く描いても、残りの列に前の描画の文字が残らない
+//   - 前の描画で付いた、tmux の右の半分の印も消える。印のあるセルに文字を書くと、tmux は左の文字を消す
+//     （screen_write_overwrite）。EL と ECH は、左の文字を変えずに印を消す
+//
+// 並びの後ろがどれも既定の空白なら、ECH でなく EL で行末まで消す。tmux 3.4 は、attach や window の切り替えで画面を描き直すとき、
+// U+FE0F の付いた文字の後ろを 1 列ずつ右へずらして外側の端末へ描く。並びの列だけを消すと、右へはみ出した文字が外側の端末に残る。
+func (p *Painter) paintLooseRow(buf *bytes.Buffer, curRow, curCol *int, row int, cur []ui.Cell, changed []bool) {
+	w := len(cur)
+	tail := blankTail(cur)
+	for c := 0; c < w; c++ {
+		if !changed[c] {
+			continue
+		}
+		if c == 0 || !changed[c-1] {
+			end := c + 1
+			for end < w && changed[end] {
+				end++
+			}
+			seq := "\x1b[" + strconv.Itoa(end-c) + "X"
+			if end >= tail {
+				seq = "\x1b[K"
+			}
+			p.erase(buf, curRow, curCol, row, c, seq)
+		}
+		text, width, attr, ok := outCell(cur, c)
+		if !ok || text == " " && attr == (ui.Attr{}) {
+			continue // 左の全角文字と一緒に書いたか、並びと一緒に消した
+		}
+		if width == cur[c].Width && cur[c].WidthVaries() {
+			if p.paintLoose(buf, curRow, curCol, row, c, cur) {
+				c++
+			}
+			continue
+		}
+		p.moveTo(buf, curRow, curCol, row, c, attr)
+		buf.WriteString(text)
+		*curCol = c + width
+		if *curCol >= w {
+			*curRow = -1 // 右端の後のカーソルの位置は端末によって違う
+		}
+	}
+}
+
+// paintLoose は、row 行 col 列にある、端末によって幅の違う文字（ui.Cell.WidthVaries）を書く。
+// 占める列と右の 2 列は、paintLooseRow が消してある。次のセルも一緒に書いたら、true を返す。
+//
+//   - 2 列と数えた文字に既定でない属性があれば、先に 2 列をその属性の空白にする。端末が文字を 1 列で描いても、2 列目に背景の色が付く
+//   - 1 列と数えた文字（1️⃣ など）の次のセルが空白なら、それを先に書く。文字の後に書くと、文字を 2 列で描く端末で、文字の右の半分が消える
+//   - 文字の後のカーソルの位置は端末によって違うので、curRow を -1（不明）にし、次のセルの前で位置を指定させる
+//   - U+FE0F を含む文字の後は、右の 2 列目を消す。tmux 3.4 がその列に付けた印（markLoose）を消すためである。
+//     1 列と数えた文字の次のセルが空白でなければ、そのセルも消す。tmux 3.5a 以降は次のセルに印を付けるので、
+//     消さずに次の文字を書くと、この文字が消える
+func (p *Painter) paintLoose(buf *bytes.Buffer, curRow, curCol *int, row, col int, cur []ui.Cell) (tookNext bool) {
+	w := len(cur)
+	cell := &cur[col]
+	blanks := func(c, n int, attr ui.Attr) {
+		if attr == (ui.Attr{}) {
+			return // 消してある
+		}
+		p.moveTo(buf, curRow, curCol, row, c, attr)
+		buf.WriteString("  "[:n])
+		*curRow = -1 // 右端まで書いた後のカーソルの位置は端末によって違う
+	}
+	from := col + 2 // 文字の後に消す最初の列
+	if cell.Width == 2 {
+		blanks(col, 2, cell.Attr)
+	} else if col+1 < w {
+		if text, _, attr, _ := outCell(cur, col+1); text == " " {
+			blanks(col+1, 1, attr)
+			tookNext = true
+		} else {
+			from = col + 1
+		}
+	}
+	p.moveTo(buf, curRow, curCol, row, col, cell.Attr)
+	buf.WriteString(cell.Text)
+	*curRow = -1
+	if from < w && strings.Contains(cell.Text, "\uFE0F") {
+		p.erase(buf, curRow, curCol, row, from, "\x1b["+strconv.Itoa(min(col+3, w)-from)+"X")
+	}
+	return tookNext
+}
+
+// moveTo は、端末のカーソルを row 行 col 列（0 から数える）へ移し、文字の属性を attr にする。どちらも、違うときだけ書く。
+func (p *Painter) moveTo(buf *bytes.Buffer, curRow, curCol *int, row, col int, attr ui.Attr) {
+	if *curRow != row || *curCol != col {
+		writeCUP(buf, row, col)
+		*curRow, *curCol = row, col
+	}
+	if attr != p.attr {
+		writeSGR(buf, attr)
+		p.attr = attr
+	}
+}
+
 // erase は、端末の row 行 col 列（0 から数える）へ移り、属性を既定に戻してから、消す制御シーケンス seq（EL か ECH）を書く。
 // curRow と curCol は端末のカーソルの位置の記憶で、seq はカーソルを動かさないので、row 行 col 列にする。
 func (p *Painter) erase(buf *bytes.Buffer, curRow, curCol *int, row, col int, seq string) {
-	if *curRow != row || *curCol != col {
-		writeCUP(buf, row, col)
-	}
-	if p.attr != (ui.Attr{}) {
-		writeSGR(buf, ui.Attr{})
-		p.attr = ui.Attr{}
-	}
+	p.moveTo(buf, curRow, curCol, row, col, ui.Attr{})
 	buf.WriteString(seq)
-	*curRow, *curCol = row, col
 }
 
 // outCell は、行 cur の c 列目のセルを、端末へ書く文字と、その幅（1 か 2）と属性にする。
@@ -245,6 +433,15 @@ func outCell(cur []ui.Cell, c int) (text string, width int, attr ui.Attr, ok boo
 func isDefaultBlank(cur []ui.Cell, c int) bool {
 	text, width, attr, ok := outCell(cur, c)
 	return ok && text == " " && width == 1 && attr == ui.Attr{}
+}
+
+// blankTail は、行 cur の、行末まで既定の空白が続く並びの先頭の列を返す。並びが無ければ行の幅を返す。
+func blankTail(cur []ui.Cell) int {
+	tail := len(cur)
+	for tail > 0 && isDefaultBlank(cur, tail-1) {
+		tail--
+	}
+	return tail
 }
 
 // blankRun は、c 列目から続く、変わった既定の空白の並びの長さ n を返す。

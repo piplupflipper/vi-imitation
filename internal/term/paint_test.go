@@ -139,6 +139,247 @@ func TestPaintMatchesGrid(t *testing.T) {
 	}
 }
 
+// emojiPieces は、端末によって幅の違う絵文字の並びと、その隣に置く文字である。
+var emojiPieces = []string{
+	"\U0001F6E1\uFE0F", "\u2764\uFE0F", "1\uFE0F\u20E3", "\U0001F321", "\U0001F5A5\uFE0F", "\u23ED", "\u26A1\uFE0E",
+	"\U0001F44D\U0001F3FD", "\u270A\U0001F3FD", "\U0001F1EF\U0001F1F5", "\U0001F363",
+	"a", "xyz", "`int`", " ", " ", "  ", "あ", "日本", "e\u0301", "\u2764",
+	"\uFE0F", "1\uFE0F\u20E3First", "→\U0001F1EF\U0001F1F5", "│\U0001F1EF\U0001F1F5", "é\U0001F3FD",
+}
+
+// extraStyle は、1 文字に付いた 2 つ目より後の U+FE0F に一致する。
+var extraStyle = regexp.MustCompile(`(\x{FE0F}\x{20E3}?)\x{FE0F}+`)
+
+// TestPaintEmoji は、端末が本体と違う幅で描く絵文字の並びを含む画面を続けて描き、差分だけを書いた画面が、
+// 全体を描き直した画面と毎回一致することと、絵文字の後ろの文字の列がずれないことを確かめる（#849）。
+// 画面の列は、1 つの部品の置き換え、スクロール、色の付け替え、全体の入れ替えを無作為に混ぜる。
+func TestPaintEmoji(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode emojiMode
+		tmux bool // 外側の端末に全角文字の右の半分が残る組（#297）
+	}{
+		{"asUI", emojiAsUI, false},
+		{"narrow", emojiNarrow, false},
+		{"narrow in tmux", emojiNarrow, true},
+		{"wide", emojiWide, false},
+		{"wide in tmux", emojiWide, true},
+		{"tmux 3.5a", emojiTmux35, false},
+		{"tmux 3.4", emojiTmux34, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for seed := range uint64(60) {
+				rnd := rand.New(rand.NewPCG(seed, 849)) //nolint:gosec // 再現できる無作為な画面の列を作るためで、暗号の用途ではない
+				piece := func() string { return emojiPieces[rnd.IntN(len(emojiPieces))] }
+				text := make([][]string, 12)
+				refill := func() {
+					for i := range text {
+						text[i] = make([]string, rnd.IntN(12))
+						for j := range text[i] {
+							text[i][j] = piece()
+						}
+					}
+				}
+				refill()
+				const w, h = 24, 8
+				r := &ui.Renderer{Width: w, Height: h, Theme: paintTheme()}
+				v := newVT(w, h)
+				v.emoji, v.tmux = tc.mode, tc.tmux
+				var p Painter
+				var buf bytes.Buffer
+				var hs []ui.Highlight
+				top := 0
+				for step := range 60 {
+					switch rnd.IntN(8) {
+					case 0:
+						refill()
+					case 1:
+						top = rnd.IntN(len(text) - h + 3)
+					case 2:
+						l := rnd.IntN(len(text))
+						n := len(strings.Join(text[l], ""))
+						hs = []ui.Highlight{{
+							Range: buffer.Range{Start: buffer.Position{Line: l}, End: buffer.Position{Line: l, Byte: n}},
+							Style: styles[rnd.IntN(len(styles))],
+						}}
+					default:
+						if l := text[rnd.IntN(len(text))]; len(l) > 0 {
+							l[rnd.IntN(len(l))] = piece()
+						}
+					}
+					ls := make(lines, len(text))
+					for i, l := range text {
+						// 1 文字に U+FE0F が 2 つ付く並びは、tmux 3.4 の印がさらに右へずれるので除く。
+						ls[i] = extraStyle.ReplaceAllString(strings.Join(l, ""), "$1")
+					}
+					r.SetScroll(top, 0)
+					s := r.Render(&ui.Frame{Text: ls, Cursor: buffer.Position{Line: top}, Decorations: ui.NewDecorations(hs, len(ls))})
+					buf.Reset()
+					p.Paint(&buf, s)
+					v.write(t, buf.String())
+					func() {
+						defer func() {
+							if t.Failed() {
+								t.Logf("seed %d, step %d, %q", seed, step, buf.String())
+							}
+						}()
+						v.checkEmoji(t, s)
+					}()
+				}
+			}
+		})
+	}
+}
+
+// TestPaintEmojiTmux34 は、tmux 3.4 の画面で、書き換えた行の文字が消えないことを確かめる（PR #1062）。文字が消えうるのは、次の組である。
+//
+//   - 1 列と数えた文字のすぐ後ろの半角文字は、ずれた印のある次の列へ続きを書くと消える
+//   - 記号のすぐ後ろの国旗は、記号とまとまって印を残し、書き換えた後の行の文字を消す
+func TestPaintEmojiTmux34(t *testing.T) {
+	flags := []string{"→\U0001F1EF\U0001F1F5 日本 abc", "“\U0001F1EF\U0001F1F5” の設定", "│\U0001F1EF\U0001F1F5 日本│", "é\U0001F1EF\U0001F1F5x", "abcdefghijklmnop"}
+	pairs := [][2]string{
+		{"", "1\uFE0F\u20E3First step"},
+		{"abcdefghij", "(1\uFE0F\u20E3) 開く"},
+		{"", "手順1\uFE0F\u20E3: abc"},
+		{"", "1\uFE0F\u20E3A 2\uFE0F\u20E3B 3\uFE0F\u20E3C"},
+		{"", "\uFE0Fxyz"},
+		{"1\uFE0F\u20E3 \U0001F1EF\U0001F1F5", "1\uFE0F\u20E3 \u2764x"},
+	}
+	for _, from := range flags {
+		for _, to := range flags {
+			pairs = append(pairs, [2]string{from, to})
+		}
+	}
+	for _, pair := range pairs {
+		for _, colored := range []bool{false, true} {
+			r := &ui.Renderer{Width: 24, Height: 3, Theme: paintTheme()}
+			v := newVT(24, 3)
+			v.emoji = emojiTmux34
+			var p Painter
+			for _, text := range pair {
+				f := &ui.Frame{Text: lines{text}}
+				if colored {
+					hs := []ui.Highlight{{Range: buffer.Range{End: buffer.Position{Byte: len(text)}}, Style: ui.StyleType}}
+					f.Decorations = ui.NewDecorations(hs, 1)
+				}
+				s := r.Render(f)
+				var buf bytes.Buffer
+				p.Paint(&buf, s)
+				v.write(t, buf.String())
+				row := strings.SplitN(v.String(), "\n", 2)[0]
+				if got, want := visible(row), visible(s.Grid.RowText(0)); got != want {
+					t.Errorf("%q（色 %v）: 画面 %q, want %q", pair, colored, got, want)
+				}
+			}
+		}
+	}
+}
+
+// TestPaintEmojiSequence は、端末によって幅の違う文字の書き方を確かめる（#849）。
+func TestPaintEmojiSequence(t *testing.T) {
+	cases := []struct {
+		name     string
+		from, to string
+		want     string // 1 行目を書く制御シーケンス
+	}{
+		// 書き直す並び（絵文字と次の文字）を消してから書き、次の文字の前で、tmux 3.4 の印を消して位置を指定する。
+		{"2 列の絵文字", "abcdef", "a\u2764\uFE0Fdef", "\x1b[1;2H\x1b[0m\x1b[3X\u2764\uFE0F\x1b[1;4H\x1b[1Xd"},
+		// 1 列と数える文字の次の空白は、文字の後に書かない。端末が文字を 2 列で描くと、右の半分が消えるためである。
+		{"1 列と数える文字の次の空白", "abcdef", "1\uFE0F\u20E3 cdef", "\x1b[1;1H\x1b[0m\x1b[3X1\uFE0F\u20E3\x1b[1;3H\x1b[1Xc"},
+		// 次の文字が空白でなければ、文字の右の 2 列を消してから書く。
+		{"1 列と数える文字の次の文字", "abcdef", "1\uFE0F\u20E3bcdef", "\x1b[1;1H\x1b[0m\x1b[3X1\uFE0F\u20E3\x1b[1;2H\x1b[2Xbc"},
+		// 絵文字の次の文字だけが変わっても、絵文字から書き直す。
+		{"絵文字の次の文字の変更", "\u2764\uFE0Fxyz", "\u2764\uFE0Fayz", "\x1b[1;1H\x1b[0m\x1b[3X\u2764\uFE0F\x1b[1;3H\x1b[1Xa"},
+		// 書き直す並びの後ろがどれも既定の空白なら、行末まで消す。
+		{"並びの後ろの空白", "🔧abcdef", "🔧ab", "\x1b[1;5H\x1b[0m\x1b[K"},
+		// U+FE0F の無い絵文字の後は、位置だけを指定する。
+		{"U+FE0F の無い絵文字", "abcdef", "🔧cdef", "\x1b[1;1H\x1b[0m\x1b[3X🔧\x1b[1;3Hc"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &ui.Renderer{Width: 12, Height: 3}
+			var p Painter
+			var buf bytes.Buffer
+			p.Paint(&buf, r.Render(&ui.Frame{Text: lines{tc.from}}))
+			buf.Reset()
+			p.Paint(&buf, r.Render(&ui.Frame{Text: lines{tc.to}}))
+			if out := buf.String(); !strings.Contains(out, tc.want+"\x1b[") {
+				t.Errorf("Paint = %q, want 1 行目が %q", out, tc.want)
+			}
+		})
+	}
+}
+
+// TestMarkLooseVisits は、絵文字で埋まった行の末尾の 1 文字が変わり、書き直しが行の先頭まで広がるときも、
+// markLoose が各セルを 1 回だけ調べることを確かめる。広がるたびに行の全体を調べ直すと、手間は行の長さの 2 乗になる。
+func TestMarkLooseVisits(t *testing.T) {
+	for _, emoji := range []string{"🔧", "❤\uFE0F", "1\uFE0F\u20E3"} {
+		const w = 300
+		n := (w - 2) / ui.StringWidth(emoji, 8)
+		row := func(last string) []ui.Cell {
+			r := &ui.Renderer{Width: w, Height: 3}
+			return r.Render(&ui.Frame{Text: lines{strings.Repeat(emoji, n) + last}}).Grid.Row(0)
+		}
+		cur, prev := row("a"), row("b")
+		changed := make([]bool, w)
+		if !markChanged(changed, cur, prev) {
+			t.Fatal("行が変わっていない")
+		}
+		visits := map[int]int{}
+		for _, c := range markLoose(nil, changed, cur, prev) {
+			visits[c]++
+		}
+		for c := range changed {
+			want := 0
+			if changed[c] {
+				want = 1
+			}
+			if visits[c] != want {
+				t.Fatalf("%s: %d 列目を %d 回調べた, want %d", emoji, c, visits[c], want)
+			}
+		}
+		if !changed[0] {
+			t.Errorf("%s: 書き直しが行の先頭まで広がらない", emoji)
+		}
+	}
+}
+
+// BenchmarkPaint は、本文の全部の行が違う 2 つの画面を 1 回ずつ描く時間と、出力のバイト数を測る。
+func BenchmarkPaint(b *testing.B) {
+	for name, texts := range map[string][2]string{
+		"ascii": {"func (p *Painter) Paint(buf *bytes.Buffer, s ui.Screen) {", "	for i, line := range strings.Split(text, sep) { return x"},
+		"wide":  {"画面の全体を書き直すときの時間を測るための、全角の文字の行である。", "前回に書いた格子を保持し、変わったセルだけを端末へ書き出す処理。"},
+		"emoji": {"✅ 完了 ⚠️ 注意 ❤️ 🔧 `int` 🛡️ x", "🌡 温度 1️⃣ 最初 🛡️ `string` ⚠️ 🔧 abc"},
+		// 末尾の 1 文字の違いで、行の全体を書き直す。
+		"emojiTail": {strings.Repeat("🔧", 58) + "a", strings.Repeat("🔧", 58) + "b"},
+	} {
+		b.Run(name, func(b *testing.B) {
+			r := &ui.Renderer{Width: 120, Height: 40}
+			var screens [2]ui.Screen
+			for i, s := range texts {
+				ls := make(lines, 38)
+				for j := range ls {
+					ls[j] = s
+				}
+				screens[i] = r.Render(&ui.Frame{Text: ls})
+			}
+			var p Painter
+			var buf bytes.Buffer
+			p.Paint(&buf, screens[1])
+			n := 0
+			for b.Loop() {
+				n = 0
+				for _, s := range screens {
+					buf.Reset()
+					p.Paint(&buf, s)
+					n += buf.Len()
+				}
+			}
+			b.ReportMetric(float64(n), "bytes/op")
+		})
+	}
+}
+
 // TestPaintNoChange は、同じ画面をもう一度描くと何も書かないことを確かめる。
 func TestPaintNoChange(t *testing.T) {
 	r := &ui.Renderer{Width: 20, Height: 5}
