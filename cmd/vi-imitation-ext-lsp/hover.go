@@ -58,7 +58,11 @@ func (x *extension) hover(ctx context.Context, _ *server.Buffer, p *ext.Provider
 	cursor := p.Cursor
 	if p.Sync {
 		go func() {
-			reply(ext.ProviderInvokeResult{OK: x.showHover(ctx, r, def, cursor)}, nil)
+			// ハンドラーの ctx のまま使うと、このハンドラーが戻る前に定義の情報がそろったとき、コメントの記号を本体に問い合わせられず
+			// （commentMarks）、コメントの行が抜ける（#1129）。
+			sctx, cancel := x.offLoop(ctx)
+			defer cancel()
+			reply(ext.ProviderInvokeResult{OK: x.showHover(sctx, r, def, cursor)}, nil)
 		}()
 		return
 	}
