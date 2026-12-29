@@ -7,6 +7,7 @@ import (
 	"maps"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -154,7 +155,7 @@ func TestDebugRunRefused(t *testing.T) {
 	// デバッグ中。動いているデバッグは変えない。
 	before := h.sessionsNow()
 	h.refused("デバッグ中", with(nil), "既に始まっている")
-	if after := h.sessionsNow(); !reflect.DeepEqual(before, after) {
+	if after := h.sessionsNow(); !slices.Equal(before, after) {
 		t.Errorf("sessions changed: %v, want %v", after, before)
 	}
 	h.stopAndWait()

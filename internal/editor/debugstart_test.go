@@ -75,7 +75,7 @@ func runRawDebug() int {
 				_ = json.Unmarshal(req.Params, &p)
 				_ = json.Unmarshal(p.Args, &a)
 				_ = reply(ext.CommandExecuteResult{OK: true}, nil)
-				go func() {
+				go func() { //nolint:gosec // G118: 応答した後に debug/start を送るので、ハンドラーの ctx は使わない
 					<-ready
 					var r ext.DebugStartResult
 					err := conn.Call(context.Background(), ext.MethodDebugStart, json.RawMessage(a.Text), &r)
