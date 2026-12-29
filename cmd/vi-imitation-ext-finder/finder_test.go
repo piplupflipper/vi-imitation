@@ -429,7 +429,7 @@ func TestGrepWithoutRG(t *testing.T) {
 	lookPath = func(string) (string, error) { return "", errors.New("not found") }
 	defer func() { lookPath = old }()
 	f := newFinder(context.Background())
-	if err := f.openGrep("", "", func() {}); !errors.Is(err, errNoRG) {
+	if err := f.openGrep("", "", opening{done: func() {}}); !errors.Is(err, errNoRG) {
 		t.Errorf("openGrep = %v", err)
 	}
 	if name, _ := pickFileLister(); name != "walk" {

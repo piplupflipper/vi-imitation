@@ -114,11 +114,11 @@ func newFinder(ctx context.Context) *finder {
 	})
 	// コマンドのハンドラーは、ポップアップを開き終えたら（開けなかったときも）done を 1 回呼ぶ。
 	for id, h := range map[string]commandFunc{
-		"finder.files": func(_ *server.Buffer, _ *ext.CommandExecuteParams, done func()) error {
-			return f.openFiles("", "", done)
+		"finder.files": func(_ *server.Buffer, _ *ext.CommandExecuteParams, o opening) error {
+			return f.openFiles("", "", o)
 		},
-		"finder.grep": func(_ *server.Buffer, _ *ext.CommandExecuteParams, done func()) error {
-			return f.openGrep("", "", done)
+		"finder.grep": func(_ *server.Buffer, _ *ext.CommandExecuteParams, o opening) error {
+			return f.openGrep("", "", o)
 		},
 		"finder.grepDir":   f.grepDir,
 		"finder.grepWord":  f.grepWord,
@@ -129,7 +129,7 @@ func newFinder(ctx context.Context) *finder {
 		"finder.jumps":     f.editorListCommand(ext.ListJumps),
 		"finder.help":      f.help,
 		"finder.lines":     f.lines,
-		"finder.resume":    func(_ *server.Buffer, _ *ext.CommandExecuteParams, done func()) error { return f.resume(done) },
+		"finder.resume":    func(_ *server.Buffer, _ *ext.CommandExecuteParams, o opening) error { return f.resume(o) },
 	} {
 		f.srv.CommandAsync(id, func(_ context.Context, b *server.Buffer, p *ext.CommandExecuteParams, reply func(ext.CommandExecuteResult, error)) {
 			if err := noArgs(p); err != nil && id != "finder.help" {
@@ -141,11 +141,11 @@ func newFinder(ctx context.Context) *finder {
 			// 応答の後の再生の残りのキーをポップアップへ渡す（PR #249 のレビューの必須 2）。再生中でなければ、すぐに応答する。
 			var once sync.Once
 			answer := func(ok bool) { once.Do(func() { reply(ext.CommandExecuteResult{OK: ok}, nil) }) }
-			done := func() {}
+			o := opening{token: p.WindowToken, done: func() {}}
 			if p.Sync {
-				done = func() { answer(true) }
+				o.done = func() { answer(true) }
 			}
-			if err := h(b, p, done); err != nil {
+			if err := h(b, p, o); err != nil {
 				_ = f.srv.ShowMessage(ext.MessageError, err.Error())
 				answer(false)
 				return
@@ -159,9 +159,18 @@ func newFinder(ctx context.Context) *finder {
 	return f
 }
 
+// opening は、コマンド 1 回で開くファインダーについて、コマンドから受け取ったものである。
+type opening struct {
+	// token は、コマンドの番号札である。ポップアップに付けると、本体が、開くまでに打ったキーをこのポップアップに渡す
+	// （ext.PopupOpenParams.WindowToken）。無ければ空である。
+	token string
+	// done は、ポップアップを開き終えたか、開けなかったら呼ぶ。
+	done func()
+}
+
 // commandFunc は、ファインダーを開くコマンドの中身である。b と p はハンドラーが戻るまでの間だけ読める。
-// ポップアップを開き終えたか、開けなかったら done を呼ぶ。誤りを返したときは done を呼ばない。
-type commandFunc func(b *server.Buffer, p *ext.CommandExecuteParams, done func()) error
+// ポップアップを開き終えたか、開けなかったら o.done を呼ぶ。誤りを返したときは呼ばない。
+type commandFunc func(b *server.Buffer, p *ext.CommandExecuteParams, o opening) error
 
 // noArgs は、コマンドラインから引数を付けて呼ばれたら誤りを返す（ext の doc の「引数を取らないコマンド」）。
 func noArgs(p *ext.CommandExecuteParams) error {
@@ -336,8 +345,8 @@ func (f *finder) newPicker(kind, title, dir, query string) *picker {
 
 // show は、p をポップアップに開き、picker の goroutine を始める。開く前に、今の候補で最初の一覧を作って一緒に送る。
 // 開き終えたか開けなかったら done を呼ぶ。ループの外から呼ぶ。
-func (p *picker) show(done func()) error {
-	defer done()
+func (p *picker) show(o opening) error {
+	defer o.done()
 	p.f.mu.Lock()
 	p.f.last = &resumeState{kind: p.kind, dir: p.dir, query: p.input.text}
 	if p.kind == "lines" {
@@ -345,7 +354,7 @@ func (p *picker) show(done func()) error {
 	}
 	p.f.mu.Unlock()
 	c, _ := p.component()
-	r, err := p.f.srv.OpenPopup(p.f.ctx, ext.PopupOpenParams{Placement: ext.PopupCenter, Component: c})
+	r, err := p.f.srv.OpenPopup(p.f.ctx, ext.PopupOpenParams{Placement: ext.PopupCenter, Component: c, WindowToken: o.token})
 	if err != nil {
 		p.cancel()
 		return fmt.Errorf("ファインダーを開けません: %w", err)
@@ -576,7 +585,7 @@ func (p *picker) choose(id string, selection uint64, reply server.ViewKeyReply) 
 }
 
 // openFiles は、dir の下のファイルのファインダーを開く（finder.files）。dir が空なら、操作中の client の作業ディレクトリである。
-func (f *finder) openFiles(dir, query string, done func()) error {
+func (f *finder) openFiles(dir, query string, o opening) error {
 	f.mu.Lock()
 	hidden := f.hidden
 	f.mu.Unlock()
@@ -587,7 +596,7 @@ func (f *finder) openFiles(dir, query string, done func()) error {
 		}
 		p := f.newPicker("files", "ファイル", dir, query)
 		p.loading = true
-		if err := p.show(done); err != nil {
+		if err := p.show(o); err != nil {
 			_ = f.srv.ShowMessage(ext.MessageError, err.Error())
 			return
 		}
@@ -619,7 +628,7 @@ func (f *finder) openFiles(dir, query string, done func()) error {
 
 // openGrep は、dir の下を rg で検索するファインダーを開く（finder.grep、finder.grepDir、finder.grepWord）。
 // dir が空なら、操作中の client の作業ディレクトリである。見出しには、作業ディレクトリでなければ探す場所を書く。
-func (f *finder) openGrep(dir, query string, done func()) error {
+func (f *finder) openGrep(dir, query string, o opening) error {
 	if _, err := lookPath("rg"); err != nil {
 		return errNoRG
 	}
@@ -634,7 +643,7 @@ func (f *finder) openGrep(dir, query string, done func()) error {
 		}
 		p := f.newPicker("grep", title, dir, query)
 		p.grep = true
-		if err := p.show(done); err != nil {
+		if err := p.show(o); err != nil {
 			_ = f.srv.ShowMessage(ext.MessageError, err.Error())
 		}
 	}()
@@ -735,16 +744,16 @@ func grepItem(dir string, m grepMatch) item {
 }
 
 // grepDir は、カーソルのあるバッファのファイルのディレクトリの下を検索する（finder.grepDir）。ファイルでないバッファなら作業ディレクトリである。
-func (f *finder) grepDir(b *server.Buffer, _ *ext.CommandExecuteParams, done func()) error {
+func (f *finder) grepDir(b *server.Buffer, _ *ext.CommandExecuteParams, o opening) error {
 	dir := ""
 	if b != nil && b.Path() != "" {
 		dir = filepath.Dir(b.Path())
 	}
-	return f.openGrep(dir, "", done)
+	return f.openGrep(dir, "", o)
 }
 
 // grepWord は、カーソルの下の語（英数字と _）を、正規表現の記号を逃がして入力に入れた検索を開く（finder.grepWord）。
-func (f *finder) grepWord(b *server.Buffer, p *ext.CommandExecuteParams, done func()) error {
+func (f *finder) grepWord(b *server.Buffer, p *ext.CommandExecuteParams, o opening) error {
 	if b == nil || p.Cursor.Line >= b.LineCount() {
 		return fmt.Errorf("%s: バッファを読めません", p.ID)
 	}
@@ -752,7 +761,7 @@ func (f *finder) grepWord(b *server.Buffer, p *ext.CommandExecuteParams, done fu
 	if w == "" {
 		return fmt.Errorf("%s: カーソルの下に語がありません", p.ID)
 	}
-	return f.openGrep("", regexp.QuoteMeta(w), done)
+	return f.openGrep("", regexp.QuoteMeta(w), o)
 }
 
 // wordAt は、line のバイトの位置 at にある語（文字、数字、_ の続き）を返す。at が語の上に無ければ、行の中の後ろの最初の語である（Vim の * と同じ）。
@@ -786,7 +795,7 @@ func wordAt(line string, at int) string {
 }
 
 // lines は、カーソルのあるバッファの行のファインダーを開く（finder.lines）。行は開いた時点の写しである。
-func (f *finder) lines(b *server.Buffer, p *ext.CommandExecuteParams, done func()) error {
+func (f *finder) lines(b *server.Buffer, p *ext.CommandExecuteParams, o opening) error {
 	if b == nil {
 		return fmt.Errorf("%s: バッファを読めません", p.ID)
 	}
@@ -797,15 +806,15 @@ func (f *finder) lines(b *server.Buffer, p *ext.CommandExecuteParams, done func(
 		op := &ext.EditorOpenParams{Buffer: &id, Position: &pos, Focus: true}
 		its = append(its, item{id: strconv.Itoa(i), label: fmt.Sprintf("%d: %s", i+1, b.Line(i)), open: op, preview: openPreview(op)})
 	}
-	return f.openStatic("lines", "行", its, "", done)
+	return f.openStatic("lines", "行", its, "", o)
 }
 
 // openStatic は、候補が開いた時点で決まっているファインダーを開く。
-func (f *finder) openStatic(kind, title string, its []item, query string, done func()) error {
+func (f *finder) openStatic(kind, title string, its []item, query string, o opening) error {
 	p := f.newPicker(kind, title, "", query)
 	p.add(its...)
 	go func() {
-		if err := p.show(done); err != nil {
+		if err := p.show(o); err != nil {
 			_ = f.srv.ShowMessage(ext.MessageError, err.Error())
 		}
 	}()
@@ -815,24 +824,24 @@ func (f *finder) openStatic(kind, title string, its []item, query string, done f
 // editorListCommand は、本体の一覧 kind（FR-107）を editor/list で問い合わせて、そのファインダーを開くコマンドのハンドラーを返す。
 // 問い合わせはループの外で行う（ハンドラーの中で本体の応答を待つと ErrEditInHandler になる）。
 func (f *finder) editorListCommand(kind ext.EditorListKind) commandFunc {
-	return func(_ *server.Buffer, _ *ext.CommandExecuteParams, done func()) error {
-		go f.openEditorListAsync(kind, "", done)
+	return func(_ *server.Buffer, _ *ext.CommandExecuteParams, o opening) error {
+		go f.openEditorListAsync(kind, "", o)
 		return nil
 	}
 }
 
 // openEditorListAsync は、openEditorList の誤りをメッセージの行に出す。ループの外で呼ぶ。
-func (f *finder) openEditorListAsync(kind ext.EditorListKind, query string, done func()) {
-	if err := f.openEditorList(kind, query, done); err != nil {
+func (f *finder) openEditorListAsync(kind ext.EditorListKind, query string, o opening) {
+	if err := f.openEditorList(kind, query, o); err != nil {
 		_ = f.srv.ShowMessage(ext.MessageError, err.Error())
 	}
 }
 
 // openEditorList は、本体の一覧 kind を問い合わせて、そのファインダーを開く。開き終えたか開けなかったら done を呼ぶ。ループの外で呼ぶ。
-func (f *finder) openEditorList(kind ext.EditorListKind, query string, done func()) error {
+func (f *finder) openEditorList(kind ext.EditorListKind, query string, o opening) error {
 	r, err := f.srv.ListEditor(f.ctx, kind)
 	if err != nil {
-		done()
+		o.done()
 		return fmt.Errorf("本体の一覧 %s を読めません: %w", kind, err)
 	}
 	title, its := listItems(kind, r)
@@ -849,7 +858,7 @@ func (f *finder) openEditorList(kind ext.EditorListKind, query string, done func
 	}
 	p := f.newPicker(string(kind), title, "", query)
 	p.add(its...)
-	return p.show(done)
+	return p.show(o)
 }
 
 // keyOrigin は、キーの一覧の行 k の出どころの表示である。本体の :keys と同じ「本体」「設定」「拡張機能 <ID>」にする。
@@ -1029,7 +1038,7 @@ func pastePosition(b lineSource, cur ext.Position, reg ext.ListRegister) (ext.Po
 }
 
 // resume は、最後に開いたファインダーを、最後の入力で開き直す（finder.resume）。
-func (f *finder) resume(done func()) error {
+func (f *finder) resume(o opening) error {
 	f.mu.Lock()
 	last := f.last
 	f.mu.Unlock()
@@ -1038,12 +1047,12 @@ func (f *finder) resume(done func()) error {
 	}
 	switch last.kind {
 	case "files":
-		return f.openFiles(last.dir, last.query, done)
+		return f.openFiles(last.dir, last.query, o)
 	case "grep":
-		return f.openGrep(last.dir, last.query, done)
+		return f.openGrep(last.dir, last.query, o)
 	case "lines":
-		return f.openStatic("lines", "行", last.static, last.query, done)
+		return f.openStatic("lines", "行", last.static, last.query, o)
 	}
-	go f.openEditorListAsync(ext.EditorListKind(last.kind), last.query, done)
+	go f.openEditorListAsync(ext.EditorListKind(last.kind), last.query, o)
 	return nil
 }

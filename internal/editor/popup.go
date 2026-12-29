@@ -1653,7 +1653,7 @@ func (e *Editor) finderUpdate(f *floatState, p ext.ViewUpdateParams) {
 
 // popupOpenRequest は、拡張機能の popup/open を処理する（FR-68、FR-72、FR-115）。
 // その拡張機能へ最後に問い合わせを始めた client（呼び出し側が読み込む。windowClient）の画面に出し、ポップアップの番号を応答する。
-// w は、このポップアップを窓として頼んだ待ち（windowFor）である。無ければ nil。
+// w は、このポップアップを窓として頼んだ待ち（askedWindow）である。無ければ nil。
 //
 // req: FR-72, FR-501
 func (e *Editor) popupOpenRequest(ev *exthost.PopupOpenRequest, w *windowWait) {
@@ -1767,6 +1767,7 @@ func (e *Editor) viewClose(ev *exthost.ViewClose) {
 		return
 	}
 	e.withView(c, func() { e.closeAnyFloat(f, false) })
+	e.windowClosedBy(f, c)
 }
 
 // componentKind は、部品の種類を floatKind にする。

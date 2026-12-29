@@ -173,6 +173,39 @@ func (s *Server) CloseView(id ext.ViewID) error {
 	return s.notify(ext.MethodViewClose, ext.ViewCloseParams{View: id})
 }
 
+// Settle は、これまでに本体へ送ったメッセージを本体が処理し、それまでに本体が送った知らせを、OnView などのフックが処理し終えるまで待つ。
+//
+// 応答は呼び出した goroutine へ、知らせはループへ別々に渡るので、OpenPopup や CloseView が戻った時点では、その結果の知らせを
+// まだ処理していないことがある。もう一度実行すると自分の窓を閉じるコマンドは、次のときに Settle で待つ（ext.OpensWindow）。
+//
+//   - 窓を閉じた後、command/execute に応答する前。本体は、応答と通知を、送った順に処理するとは限らない
+//   - 窓を開いた後、次のコマンドを処理する前。利用者がやめたコマンドの窓は、本体が開かずに、応答の後に view/closed を送る
+//
+// 中で editor/state を 1 回送る。ctx が終わったら ctx.Err() を、接続が終わったら誤りを返す。
+// Edit と同じく、ループの上から呼ぶと ErrEditInHandler を返す。
+//
+// req: FR-518, FR-519
+func (s *Server) Settle(ctx context.Context) error {
+	if _, err := s.EditorState(ctx); err != nil {
+		return err
+	}
+	conn, q := s.conn.Load(), s.loopq.Load()
+	if conn == nil || q == nil {
+		return ErrNotRunning
+	}
+	// 接続を読む goroutine は、応答より前に届いた知らせを、もうループに積んでいる。
+	done := make(chan struct{})
+	q.push(inbound{fn: func() { close(done) }})
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-conn.Done():
+		return ErrNotRunning
+	}
+}
+
 // ViewEventKind は、ViewEvent の種類である。
 type ViewEventKind int
 

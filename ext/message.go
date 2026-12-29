@@ -309,9 +309,14 @@ type CommandExecuteParams struct {
 	// true なら、拡張機能は結果がそろうまで応答を返さず、編集を応答の Transaction で、カーソルの移動を応答の Open で返す。
 	// 後から buffer/edit で届けた編集は、再生の次の操作でバージョン番号が進んだ後に届いて破棄されるためである。
 	// 再生の結果を変えない表示（popup/show、message/show）は、true でも後から届けてよい。
-	// ポップアップを開くコマンドは、開いてから応答する。本体の :help が finder.help を呼ぶときは、再生中でなくても true にする
-	// （窓が出るまでに打ったキーを、窓へ渡すため。FR-461）。
+	// ポップアップを開くコマンドは、開いてから応答する。宣言ファイルの opens に window を書いたコマンド（OpensWindow。API 0.56.0 から）と、
+	// 本体の :help が呼ぶ finder.help では、再生中でなくても true にする（窓が出るまでに打ったキーを、窓へ渡すため。FR-518、FR-461）。
 	Sync bool `json:"sync,omitempty"`
+	// WindowToken は、このコマンドの窓の番号札である（API 0.56.0 で足した。FR-518）。宣言ファイルの opens に window を書いたコマンド
+	// （OpensWindow）を、再生中でないときに頼むと入る。ほかでは空である。
+	// 拡張機能は、このコマンドの窓を開く popup/open か pane/open の WindowToken に、受け取った値をそのまま入れる。空なら空のまま入れてよい。
+	// 値の形は決まっていない。本体は、頼むたびに違う値にし、同じ値を使い回さない。
+	WindowToken string `json:"windowToken,omitempty"`
 	// Withheld は、本体が Buffer を不正な UTF-8 か大きすぎるために拡張機能へ送っていない（[BufferOpenParams]）ことを表す。
 	// 拡張機能は Buffer の複製を持っていないが、バッファを使わないコマンド（デバッグの再開など）は実行できる。
 	// バッファを使うコマンドは、OK を false で返す。本体は、送っていないために使えないことを利用者へ知らせる。

@@ -244,4 +244,9 @@ package ext
 // メッセージと宣言ファイルの形は変えておらず、本体の振る舞いも変わらない。どちらも拡張機能の中だけで動くので、版を比べずに使ってよい。
 // 0.55.0 で、editor/open の peek のときに抜粋にする定義の範囲 EditorOpenParams.PeekRange を足した（#1049。FR-513）。
 // 古い本体は読まずに捨て、移動先の行の 3 行前から 20 行を抜粋にする。拡張機能は、版を比べずに付けてよい。
-const APIVersion = "0.55.0"
+// 0.56.0 で、宣言ファイルの contributes.commands の項目に、窓を開くコマンドであることを表す Contribution.Opens（OpensWindow）を足した
+// （#791。FR-518、FR-519）。本体は、窓が出るまでに打ったキーを、元のバッファに渡さずに、出た窓に渡す。書いたコマンドは、再生中でなくても
+// command/execute の sync が true で呼ばれるので、窓を開いてから応答する。併せて、どのコマンドの窓かを表す番号札
+// CommandExecuteParams.WindowToken、PopupOpenParams.WindowToken、PaneOpenParams.WindowToken を足した。拡張機能は、受け取った番号札を、
+// 窓を開くリクエストに付けて返す。古い本体はどれも読まずに捨てる。拡張機能は、版を比べずに書いてよい。
+const APIVersion = "0.56.0"
