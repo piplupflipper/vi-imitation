@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -66,14 +64,8 @@ type session struct {
 	// respawn は、serverPort で、アダプターが待ち受ける前に終わったときに、ポートを選び直して 1 回だけ起動し直す関数である。
 	// ほかのつなぎ方と、起動し直した後と、子のセッションでは nil。
 	respawn func() error
-	// ln は、clientSocket で待ち受けるソケットである。ほかのつなぎ方では nil。
-	ln      *net.UnixListener
-	sockDir string
-	// dial は、TCP でつなぐ先（serverPort、server、connectFrom）である。ほかのつなぎ方では nil。
-	dial *endpoint
-	// stdio は、標準入出力で話すときの、子プロセスの標準入力への書き込み口と標準出力の読み取り口である。
-	stdinW  *os.File
-	stdoutR *os.File
+	// link は、アダプターへの接続を作るための、つなぎ方ごとの値である。
+	link adapterLink
 
 	conn   *dapConn
 	connMu sync.Mutex
@@ -322,15 +314,6 @@ func (s *session) forward(r io.ReadCloser, f func(string)) {
 	}
 }
 
-func (s *session) closeSocket() {
-	if s.ln != nil {
-		_ = s.ln.Close()
-	}
-	if s.sockDir != "" {
-		_ = os.RemoveAll(s.sockDir)
-	}
-}
-
 func (s *session) getConn() *dapConn {
 	s.connMu.Lock()
 	defer s.connMu.Unlock()
@@ -365,24 +348,24 @@ func (s *session) connect(timeout time.Duration) (err error) {
 	}
 	var c *dapConn
 	switch {
-	case s.ln != nil:
-		if err := s.ln.SetDeadline(time.Now().Add(timeout)); err != nil {
+	case s.link.ln != nil:
+		if err := s.link.ln.SetDeadline(time.Now().Add(timeout)); err != nil {
 			return err
 		}
-		nc, err := s.ln.Accept()
-		s.closeSocket()
+		nc, err := s.link.ln.Accept()
+		s.link.closeSocket()
 		if err != nil {
 			return fmt.Errorf("accept connection from adapter: %w", err)
 		}
 		c = newDAPConn(nc, nc, nc, onEvent, onRequest)
-	case s.dial != nil:
+	case s.link.dial != nil:
 		nc, err := s.dialAdapter(timeout)
 		if err != nil {
 			return err
 		}
 		c = newDAPConn(nc, nc, nc, onEvent, onRequest)
 	default:
-		c = newDAPConn(s.stdoutR, s.stdinW, multiCloser{s.stdinW, s.stdoutR}, onEvent, onRequest)
+		c = newDAPConn(s.link.stdoutR, s.link.stdinW, multiCloser{s.link.stdinW, s.link.stdoutR}, onEvent, onRequest)
 	}
 	s.connMu.Lock()
 	s.conn = c
@@ -1065,7 +1048,7 @@ func (s *session) killWithin(grace time.Duration) {
 	if p.cmd == nil {
 		p.markDone()
 	}
-	s.closeSocket()
+	s.link.closeSocket()
 }
 
 // killGrace は、kill で SIGTERM を送ってから SIGKILL を送るまでの猶予である。値は仮。

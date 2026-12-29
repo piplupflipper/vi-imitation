@@ -44,6 +44,34 @@ type adapterProcess struct {
 	cwd     string
 }
 
+// adapterLink は、アダプターへの接続を作るための、つなぎ方ごとの値である。session が 1 つ持ち、使わないフィールドは零値のままにする。
+// どのフィールドも、session.run を呼ぶ前に spawn、spawnChild、startProcess が決める。その後に変わるのは、serverPort でポートを
+// 選び直したときの dial だけで、run の goroutine が接続を作る前に替える。このため、排他制御をしない。
+//
+// アダプターのプロセス（session.proc）と、プロセスも替える起動し直しの関数（session.respawn）は、つなぎ方の値だけで閉じないので含めない。
+type adapterLink struct {
+	// ln は、clientSocket で待ち受けるソケットである。ほかのつなぎ方では nil。
+	ln *net.UnixListener
+	// sockDir は、ln のソケットを置いた一時のディレクトリである。ほかのつなぎ方では空。
+	sockDir string
+	// dial は、TCP でつなぐ先（serverPort、server、connectFrom）である。ほかのつなぎ方では nil。
+	dial *endpoint
+	// stdinW と stdoutR は、標準入出力で話すときの、子プロセスの標準入力への書き込み口と標準出力の読み取り口である。
+	stdinW  *os.File
+	stdoutR *os.File
+}
+
+// closeSocket は、clientSocket で待ち受けるソケットを閉じ、置いたディレクトリを消す。ほかのつなぎ方では何もしない。
+// 複数の goroutine から、何回呼んでもよい。
+func (l *adapterLink) closeSocket() {
+	if l.ln != nil {
+		_ = l.ln.Close()
+	}
+	if l.sockDir != "" {
+		_ = os.RemoveAll(l.sockDir)
+	}
+}
+
 // expandConnect は、つなぐ段階の展開（基本設計 6.7 の「DAP での使い方」）で、launch の ${port} と ${clientAddr} だけを置き換える。
 // values に無い変数（つなぎ方で使えない変数）が残れば、変数を並べた誤りにする。ほかの ${…} は文字のまま残す（展開し直さない）。
 //
@@ -121,7 +149,7 @@ func spawn(d *debugger, spec *runSpec) (*session, error) {
 	s := newSession(d, spec)
 	a := spec.adapter
 	if a.direct != nil {
-		s.dial = a.direct
+		s.link.dial = a.direct
 		return s, nil
 	}
 	values := map[string]string{}
@@ -135,7 +163,7 @@ func spawn(d *debugger, spec *runSpec) (*session, error) {
 		if err != nil {
 			return nil, fmt.Errorf("adapters.%s: %w", a.name, err)
 		}
-		s.dial = &ep
+		s.link.dial = &ep
 		return s, nil
 	case transportClientSocket:
 		dir, err := os.MkdirTemp("", "vi-imitation-ext-dap-")
@@ -148,7 +176,7 @@ func spawn(d *debugger, spec *runSpec) (*session, error) {
 			_ = os.RemoveAll(dir)
 			return nil, err
 		}
-		s.ln, s.sockDir = ln, dir
+		s.link.ln, s.link.sockDir = ln, dir
 		// dlv の --client-addr の書き方（unix: に続けてソケットのパス）に合わせる。
 		values["clientAddr"] = "unix:" + path
 	case transportServerPort:
@@ -169,7 +197,7 @@ func spawn(d *debugger, spec *runSpec) (*session, error) {
 			if err != nil {
 				return err
 			}
-			s.dial = &endpoint{host: host, port: port}
+			s.link.dial = &endpoint{host: host, port: port}
 			return s.startProcess(p)
 		}
 		if err := start(); err != nil {
@@ -183,16 +211,16 @@ func spawn(d *debugger, spec *runSpec) (*session, error) {
 	}
 	launch, err := expandConnect(a.launch, a.transport, values)
 	if err != nil {
-		s.closeSocket()
+		s.link.closeSocket()
 		return nil, err
 	}
 	p, err := processOf(launch)
 	if err != nil {
-		s.closeSocket()
+		s.link.closeSocket()
 		return nil, err
 	}
 	if err := s.startProcess(p); err != nil {
-		s.closeSocket()
+		s.link.closeSocket()
 		return nil, err
 	}
 	return s, nil
@@ -242,9 +270,9 @@ func spawnChild(d *debugger, parent *session, request string, config map[string]
 		p := parent.getProc()
 		p.acquire()
 		s.proc = p
-		if parent.dial != nil {
-			ep := *parent.dial
-			s.dial = &ep
+		if parent.link.dial != nil {
+			ep := *parent.link.dial
+			s.link.dial = &ep
 		}
 		return s, nil
 	}
@@ -323,7 +351,7 @@ func (s *session) startProcess(p adapterProcess) error {
 			return fail(err)
 		}
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, errW
-		s.stdinW, s.stdoutR = inW, outR
+		s.link.stdinW, s.link.stdoutR = inW, outR
 		// 標準入出力で話すときは、標準エラー出力はデバッグアダプターのログなので、拡張機能のログ（本体が記録する）へ書く。
 		go s.forward(errR, func(text string) { d.logf("adapter: %s", strings.TrimRight(text, "\n")) })
 	}
@@ -362,7 +390,7 @@ func (s *session) startProcess(p adapterProcess) error {
 			d.lingerAdapter(s, proc)
 			proc.markDone()
 			// 子プロセスが終わったら、ソケットを閉じて Accept を終わらせ、接続は、届いているメッセージを読み終えてから閉じる（#781）。
-			s.closeSocket()
+			s.link.closeSocket()
 			if c := s.getConn(); c != nil {
 				go c.closeAfterEOF(eofGrace)
 			}
@@ -383,34 +411,34 @@ func (s *session) startProcess(p adapterProcess) error {
 	return nil
 }
 
-// dialAdapter は、s.dial へ TCP で繋ぐ。拡張機能が起動したアダプター（serverPort）なら、待ち受けるまで timeout まで試し直す。
+// dialAdapter は、s.link.dial へ TCP で繋ぐ。拡張機能が起動したアダプター（serverPort）なら、待ち受けるまで timeout まで試し直す。
 // 既に動いているアダプター（server と connectFrom）は 1 回だけ試す。
 func (s *session) dialAdapter(timeout time.Duration) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(s.eventCtx, timeout)
 	defer cancel()
 	var dialer net.Dialer
 	for {
-		c, err := dialer.DialContext(ctx, "tcp", s.dial.String())
+		c, err := dialer.DialContext(ctx, "tcp", s.link.dial.String())
 		if err == nil {
 			return c, nil
 		}
 		if !s.owned() {
-			return nil, fmt.Errorf("connect to adapter %s: %w", s.dial, err)
+			return nil, fmt.Errorf("connect to adapter %s: %w", s.link.dial, err)
 		}
 		select {
 		case <-s.procDone():
 			if s.respawn != nil {
 				respawn := s.respawn
 				s.respawn = nil
-				s.d.logf("adapter exited before listening on %s; retrying with another port", s.dial)
+				s.d.logf("adapter exited before listening on %s; retrying with another port", s.link.dial)
 				if rerr := respawn(); rerr != nil {
 					return nil, rerr
 				}
 				continue
 			}
-			return nil, fmt.Errorf("adapter exited before listening on %s", s.dial)
+			return nil, fmt.Errorf("adapter exited before listening on %s", s.link.dial)
 		case <-ctx.Done():
-			return nil, fmt.Errorf("connect to adapter %s: %w", s.dial, err)
+			return nil, fmt.Errorf("connect to adapter %s: %w", s.link.dial, err)
 		case <-time.After(dialRetryInterval):
 		}
 	}
