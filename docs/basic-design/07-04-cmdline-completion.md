@@ -483,7 +483,7 @@ Vim 9.1 で、`*` の行は `/` と `?` で打った同じパターンの行と�
 |---|---|
 | 設定 | `commandLine.historyPersist`（基本設計 7.3「設定の表」）。既定は残す |
 | 読む時 | server の起動の後、最初のバッファの `State` を作り、`Editor.shared` を初めて決めるとき（`newBuffer` から `Editor.loadHistory`） |
-| 書く時 | server を終えるとき（`Editor.Close`）。カーソルの位置を残した後 |
+| 書く時 | server を終えるとき（`Editor.SaveState`）。カーソルの位置を残した後、拡張機能を止める前 |
 | 書けないとき | 終えることは止めず、ログに記録する |
 
 設定は、読むときと書くときのそれぞれで、その時点の値を読む。

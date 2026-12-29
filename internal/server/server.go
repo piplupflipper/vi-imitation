@@ -123,10 +123,12 @@ type Server struct {
 	// pane/resize の間に頼まれた分割はその終わりを待つ。pane/resize が無いときの分割は待たない。
 	layoutMu sync.RWMutex
 	// muxMu は muxClosed を守る。muxOps は、端末多重化ソフトの層の操作（muxEnter から muxLeave まで）の途中のものである。
-	// Close は muxClosed を立ててから muxOps を待ち、Close が戻った後に hc などを呼ばない（PR #462 のレビューの必須 1）。
+	// PrepareClose は muxClosed を立ててから muxOps を待ち、戻った後に hc などを呼ばない（PR #462 のレビューの必須 1）。
 	muxMu     sync.Mutex
 	muxClosed bool
 	muxOps    sync.WaitGroup
+	// prepareOnce は、PrepareClose の後始末を 1 回だけにする。
+	prepareOnce sync.Once
 	// attachGate は、attachLoop が後から繋いだ編集の client を一覧に足した後、イベントループへ足す（editor.Editor.Attach）前に呼ぶ関数である。
 	// nil なら呼ばない。テストが、イベントループへ足す前に server が終わる順を作るために入れる（#625）。Serve の前に決める。
 	attachGate func()
@@ -780,9 +782,23 @@ func (a *acceptor) stopped() bool {
 	}
 }
 
-// Close は、端末多重化ソフトの層の操作の待ちを打ち切り（muxStop）、拡張機能を止める（editor.Editor.Close）。
-// Run が戻り、client が端末を戻した後に呼ぶ。
+// Close は、PrepareClose を済ませてから、拡張機能を止める（editor.Editor.Close）。Run が戻り、client が端末を戻した後に呼ぶ。
+// 拡張機能を止める期限を ctx に付けるなら、先に PrepareClose を呼び、戻ってから期限を決める。
 func (s *Server) Close(ctx context.Context) error {
+	s.PrepareClose()
+	return s.ed.Close(ctx)
+}
+
+// PrepareClose は、拡張機能を止める前の後始末をする。端末多重化ソフトの層の操作の待ちを打ち切って（muxStop）終わりを待ち、
+// カーソルの位置と入力の履歴を残す（editor.Editor.SaveState）。2 回目からは何もしない。
+//
+// Close と分けるのは、状態のファイルのロックの待ちが、拡張機能を止める期限を使わないようにするためである。
+// 期限が先に過ぎると、拡張機能は言語サーバーなどの後始末をする前に、SIGKILL で終わる（#593）。
+func (s *Server) PrepareClose() {
+	s.prepareOnce.Do(s.prepareClose)
+}
+
+func (s *Server) prepareClose() {
 	if s.muxStop != nil {
 		s.muxStop()
 	}
@@ -802,7 +818,7 @@ func (s *Server) Close(ctx context.Context) error {
 	}
 	// 書いている途中の記録を待ってから、以後は書かない（Close が戻った後に記録のファイルを作らない）。
 	s.tracer.close()
-	return s.ed.Close(ctx)
+	s.ed.SaveState()
 }
 
 // clientTerm は、1 つの client との接続を editor.Terminal の口に合わせる。

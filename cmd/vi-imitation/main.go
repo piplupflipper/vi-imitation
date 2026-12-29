@@ -657,7 +657,17 @@ func shortProblem(err error) error {
 	return &short
 }
 
-func closeServer(srv *server.Server, logger *slog.Logger) {
+// serverCloser は、closeServer が終わらせる server である（server.Server）。テストが、呼ぶ順を確かめるために差し替える。
+type serverCloser interface {
+	PrepareClose()
+	Close(ctx context.Context) error
+}
+
+// closeServer は、srv の後始末をしてから、拡張機能を止める。
+// 拡張機能を止める期限（closeTimeout）は、カーソルの位置と入力の履歴を残し終えてから数え始める。
+// 残す処理は、状態のファイルのロックを closeTimeout より長く待つことがあるためである（server.Server.PrepareClose。#593）。
+func closeServer(srv serverCloser, logger *slog.Logger) {
+	srv.PrepareClose()
 	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
 	defer cancel()
 	if err := srv.Close(ctx); err != nil {

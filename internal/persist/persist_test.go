@@ -242,6 +242,7 @@ func TestSaveCursors(t *testing.T) {
 //
 // req: FR-166
 func TestCursorConcurrent(t *testing.T) {
+	setLockMaxWait(t, time.Hour) // 確かめるのは記録が残ることなので、ディスクの遅れで諦めさせない（#593）
 	dir := t.TempDir()
 	const n = 40
 	var wg sync.WaitGroup
@@ -265,130 +266,178 @@ func TestCursorConcurrent(t *testing.T) {
 	}
 }
 
-// shortLockTimeout は、テストの間だけ lockTimeout を d にする。
-func shortLockTimeout(t *testing.T, d time.Duration) {
+// setLockMaxWait は、テストの間だけ lockMaxWait を d にする。
+func setLockMaxWait(t *testing.T, d time.Duration) {
 	t.Helper()
-	old := lockTimeout
-	lockTimeout = d
-	t.Cleanup(func() { lockTimeout = old })
+	old := lockMaxWait
+	lockMaxWait = d
+	t.Cleanup(func() { lockMaxWait = old })
 }
 
-// 待ちの合計が lockTimeout を超えても、持ち主が順に書き換えて進んでいる間は、待ちを諦めない（#463）。
-// 負荷の下で fsync が遅いと、1 回の書き換えでロックを持つ時間が延び、同時に書く数だけ待ちが延びる。それを、ロックの中で眠ることで作る。
+// ロックの持ち主が、state.json を書き換えないまま長く持っていても、待つ側は諦めず、持ち主が外した後に自分の記録を残す（#593）。
+// ディスクが遅れて fsync が長引く持ち主を、ロックの中で眠ることで作る。
 //
-// req: FR-166
-func TestUpdateStateSlowHolders(t *testing.T) {
-	// 1 回の書き換えの間（hold と fsync）は lockTimeout より十分に短く、待ちの合計（約 1.5 秒）は lockTimeout を超える。
-	// 間の余裕は、負荷の下で fsync が遅れても足りるよう、hold の数倍にする（200 ms と 80 ms では、-count=200 の 1 回で足りなかった）。
-	shortLockTimeout(t, time.Second)
+// req: FR-166, FR-449
+func TestUpdateStateSlowHolder(t *testing.T) {
+	setLockMaxWait(t, time.Hour)
 	dir := t.TempDir()
-	const n, hold = 10, 150 * time.Millisecond
-	var wg sync.WaitGroup
-	errs := make(chan error, n)
-	for i := range n {
-		wg.Go(func() {
-			errs <- UpdateState(dir, func(st *State) error {
-				time.Sleep(hold)
-				return st.SetItem(fmt.Sprintf("k%d", i), 1, i)
-			})
+	locked := make(chan struct{})
+	holder := make(chan error, 1)
+	go func() {
+		holder <- UpdateState(dir, func(st *State) error {
+			close(locked)
+			// 書き換わらない時間が 2 秒を超えると諦める形（#593 の原因）で失敗する長さにする。
+			time.Sleep(2500 * time.Millisecond)
+			return st.SetItem("holder", 1, 1)
 		})
-	}
+	}()
+	<-locked
+	var wg sync.WaitGroup
+	var cursorErr, historyErr error
+	wg.Go(func() { cursorErr = SaveCursor(dir, "/a", Position{Line: 3}, time.Unix(1, 0)) })
+	wg.Go(func() {
+		historyErr = SaveHistory(dir, Histories{Cmd: []HistoryEntry{{Text: "w", Delim: ':', Time: time.Unix(1, 0)}}}, 10)
+	})
 	wg.Wait()
-	close(errs)
-	for err := range errs {
-		if err != nil {
-			t.Fatal(err)
-		}
+	if err := errors.Join(<-holder, cursorErr, historyErr); err != nil {
+		t.Fatal(err)
+	}
+	if p, ok, err := LoadCursor(dir, "/a"); !ok || err != nil || p.Line != 3 {
+		t.Errorf("/a: %v, %v, %v", p, ok, err)
+	}
+	if h, err := LoadHistory(dir); err != nil || len(h.Cmd) != 1 || h.Cmd[0].Text != "w" {
+		t.Errorf("history: %+v, %v", h, err)
 	}
 	st, err := ReadState(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := range n {
-		var v int
-		if ok, err := st.Item(fmt.Sprintf("k%d", i), 1, &v); !ok || err != nil || v != i {
-			t.Errorf("k%d: %v, %v, %v", i, v, ok, err)
-		}
+	var v int
+	if ok, err := st.Item("holder", 1, &v); !ok || err != nil || v != 1 {
+		t.Errorf("holder: %v, %v, %v", v, ok, err)
 	}
 }
 
-// ロックの持ち主が state.json を書き換え続けていても、待ち始めから lockMaxWait が過ぎたら、書かずに誤りを返す
-// （PR #464 のレビューの推奨 1）。持ち主は、ロックを持ったまま 30 ms おきに state.json を書き換え、3 秒で止まって外す。
-//
-// req: FR-166
-func TestUpdateStateMaxWait(t *testing.T) {
-	shortLockTimeout(t, 300*time.Millisecond)
-	oldMax := lockMaxWait
-	lockMaxWait = 600 * time.Millisecond
-	t.Cleanup(func() { lockMaxWait = oldMax })
-	dir := t.TempDir()
-	unlock, err := lockState(filepath.Join(dir, StateFileName+lockSuffix), filepath.Join(dir, StateFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	stop := make(chan struct{})
-	done := make(chan error, 1)
-	go func() {
-		defer unlock()
-		limit := time.After(3 * time.Second)
-		for i := 0; ; i++ {
-			if werr := writeFileAtomic(filepath.Join(dir, StateFileName), fmt.Appendf(nil, "{\"k\": %d}\n", i)); werr != nil {
-				done <- werr
-				return
-			}
-			select {
-			case <-stop:
-				done <- nil
-				return
-			case <-limit:
-				done <- nil
-				return
-			case <-time.After(30 * time.Millisecond):
-			}
-		}
-	}()
-	start := time.Now()
-	err = SaveCursor(dir, "/a", Position{}, time.Unix(1, 0))
-	d := time.Since(start)
-	close(stop)
-	if werr := <-done; werr != nil {
-		t.Fatal(werr)
-	}
-	if err == nil {
-		t.Fatalf("SaveCursor succeeded after %v while the holder kept writing", d)
-	}
-	if d < lockMaxWait || d > 2*time.Second {
-		t.Errorf("gave up after %v, want about %v", d, lockMaxWait)
-	}
-	if _, ok, _ := LoadCursor(dir, "/a"); ok {
-		t.Error("/a was written without the lock")
-	}
-}
-
-// ロックの持ち主が state.json を書き換えないまま lockTimeout が過ぎたら、持ち主が止まっているとみなし、書かずに誤りを返す。
+// ロックの持ち主が外さないまま、待ち始めから lockMaxWait が過ぎたら、書かずに誤りを返す。
 //
 // req: FR-166
 func TestUpdateStateStuckHolder(t *testing.T) {
-	shortLockTimeout(t, 150*time.Millisecond)
 	dir := t.TempDir()
 	if err := SaveCursor(dir, "/a", Position{}, time.Unix(1, 0)); err != nil {
 		t.Fatal(err)
 	}
-	unlock, err := lockState(filepath.Join(dir, StateFileName+lockSuffix), filepath.Join(dir, StateFileName))
+	unlock, err := lockState(filepath.Join(dir, StateFileName+lockSuffix))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer unlock()
+	setLockMaxWait(t, 150*time.Millisecond)
 	start := time.Now()
 	err = SaveCursor(dir, "/b", Position{}, time.Unix(2, 0))
 	if err == nil {
 		t.Fatal("SaveCursor succeeded while the lock was held")
 	}
-	if d := time.Since(start); d < lockTimeout || d > 10*lockTimeout {
-		t.Errorf("gave up after %v, want about %v", d, lockTimeout)
+	if d := time.Since(start); d < lockMaxWait {
+		t.Errorf("gave up after %v, want at least %v", d, lockMaxWait)
 	}
 	if _, ok, _ := LoadCursor(dir, "/b"); ok {
 		t.Error("/b was written without the lock")
+	}
+}
+
+// holdLock は、置き場 dir のロックを取り、外す関数を返す。
+func holdLock(t *testing.T, dir string) (unlock func()) {
+	t.Helper()
+	unlock, err := lockState(filepath.Join(dir, StateFileName+lockSuffix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return unlock
+}
+
+// giveUp は、ロックを取られている置き場 dir への保存を 1 度諦めさせてから、待ちの上限を 1 時間にする。
+// この後の保存は、待てばテストの時間切れになり、待たなければすぐに誤りを返す。
+func giveUp(t *testing.T, dir string) {
+	t.Helper()
+	setLockMaxWait(t, 50*time.Millisecond)
+	if err := SaveCursor(dir, "/first", Position{}, time.Unix(1, 0)); err == nil {
+		t.Fatal("SaveCursor succeeded while the lock was held")
+	}
+	setLockMaxWait(t, time.Hour)
+}
+
+// waitsForLock は、ロックを取られている置き場 dir への保存が、unlock で外されるまで待って成功することを確かめる。
+func waitsForLock(t *testing.T, dir string, unlock func()) {
+	t.Helper()
+	saved := make(chan error, 1)
+	go func() { saved <- SaveCursor(dir, "/waited", Position{Line: 5}, time.Unix(2, 0)) }()
+	select {
+	case err := <-saved:
+		unlock()
+		t.Fatalf("SaveCursor = %v before the lock was released, want to wait", err)
+	case <-time.After(100 * time.Millisecond): // 待たない形なら、この間に誤りが返る
+	}
+	unlock()
+	if err := <-saved; err != nil {
+		t.Errorf("SaveCursor = %v after the lock was released", err)
+	}
+	if p, ok, err := LoadCursor(dir, "/waited"); !ok || err != nil || p.Line != 5 {
+		t.Errorf("/waited: %v, %v, %v", p, ok, err)
+	}
+}
+
+// 1 度待って諦めたら、続く保存は、カーソルの位置も履歴も、待たずに 1 回だけ試す。待ちが保存の回数だけ重ならないためである（#593）。
+//
+// req: FR-166, FR-449
+func TestLockTriesOnceAfterGivingUp(t *testing.T) {
+	dir := t.TempDir()
+	unlock := holdLock(t, dir)
+	giveUp(t, dir)
+	for range 2 { // 1 回だけ試して取れなくても、待ちには戻らない
+		if err := SaveCursor(dir, "/b", Position{}, time.Unix(2, 0)); err == nil {
+			t.Error("SaveCursor succeeded while the lock was held")
+		}
+		if err := SaveHistory(dir, Histories{}, 10); err == nil {
+			t.Error("SaveHistory succeeded while the lock was held")
+		}
+	}
+	// 持ち主が外していれば、1 回だけ試す間も書ける。
+	unlock()
+	if err := SaveCursor(dir, "/c", Position{Line: 2}, time.Unix(3, 0)); err != nil {
+		t.Fatalf("SaveCursor = %v after the lock was released", err)
+	}
+	// 1 回成功したら、次に取られているときは、また待つ。
+	waitsForLock(t, dir, holdLock(t, dir))
+}
+
+// 諦めてから lockMaxWait が過ぎたら、また待つ。後のふつうの混み合いで、待てば取れる記録を捨てないためである（#593）。
+//
+// req: FR-166
+func TestLockWaitsAgainLater(t *testing.T) {
+	dir := t.TempDir()
+	unlock := holdLock(t, dir)
+	giveUp(t, dir)
+	path := filepath.Join(dir, StateFileName+lockSuffix)
+	gaveUp.Lock()
+	if _, ok := gaveUp.at[path]; !ok {
+		t.Error("諦めた時刻を記録していない")
+	}
+	gaveUp.at[path] = time.Now().Add(-lockMaxWait)
+	gaveUp.Unlock()
+	waitsForLock(t, dir, unlock)
+}
+
+// 諦めた記録は、置き場ごとに分ける。ほかの置き場への保存は、ふつうに待つ（#593）。
+//
+// req: FR-166
+func TestLockGiveUpPerDir(t *testing.T) {
+	stuck, busy := t.TempDir(), t.TempDir()
+	defer holdLock(t, stuck)()
+	unlock := holdLock(t, busy)
+	giveUp(t, stuck)
+	waitsForLock(t, busy, unlock)
+	if err := SaveCursor(stuck, "/b", Position{}, time.Unix(2, 0)); err == nil {
+		t.Error("SaveCursor succeeded while the lock was held")
 	}
 }
 
