@@ -786,7 +786,7 @@ func TestPaneChildEndedBeforeCleanup(t *testing.T) {
 	h.waitMessage("デバッグ対象が終了した（child、終了コード 0）")
 	c := h.waitLabel(secScopes, "x: int = 1")
 	h.d.mu.Lock()
-	n, halted, cur := len(h.d.sessions), root.halted, h.d.cur
+	n, halted, cur := len(h.d.sessions), root.stopState.halted, h.d.cur
 	h.d.mu.Unlock()
 	if n != 2 {
 		t.Errorf("the scopes showed the parent after the child's cleanup (sessions = %d); want it before the child's adapter ends", n)

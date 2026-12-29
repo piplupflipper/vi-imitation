@@ -264,7 +264,7 @@ func TestSettleOnlyInBurst(t *testing.T) {
 	hold := func() time.Duration {
 		// 止まった位置を出し始めた時刻を今にして、待ちの残りを引く。
 		h.d.mu.Lock()
-		s.shownAt = time.Now()
+		s.stopState.shownAt = time.Now()
 		h.d.mu.Unlock()
 		return h.d.runningHold()
 	}
@@ -275,7 +275,7 @@ func TestSettleOnlyInBurst(t *testing.T) {
 		deadline := time.Now().Add(testTimeout)
 		for time.Now().Before(deadline) {
 			h.d.mu.Lock()
-			done := s.halted && s.gen.Load() >= gen+2
+			done := s.stopState.halted && s.gen.Load() >= gen+2
 			h.d.mu.Unlock()
 			if done {
 				return

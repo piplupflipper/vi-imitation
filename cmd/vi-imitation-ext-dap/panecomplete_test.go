@@ -231,7 +231,7 @@ func TestPaneReplCompleteUnsupported(t *testing.T) {
 	h.stopAndWait()
 }
 
-// TestPaneReplCompleteAfterStop は、止まった位置を出し終えるまで（session.stopGen が今の世代の間）completions をアダプターへ送らずに待ち、
+// TestPaneReplCompleteAfterStop は、止まった位置を出し終えるまで（session.stopState.stopGen が今の世代の間）completions をアダプターへ送らずに待ち、
 // 出し終えたら送ることを確かめる（PR #425 の取り決め。PR #431 のレビューの必須 1）。
 // 止まった位置を出し終える前の状態は、止まった後に stopGen を今の世代に戻して作る（実際の停止では、止まった位置の stackTrace の応答を
 // 待つ間がこの状態である。止まった直後に打った問い合わせを、その間に確実に届けるのは難しいため）。
@@ -245,7 +245,7 @@ func TestPaneReplCompleteAfterStop(t *testing.T) {
 	h.waitSigns(bp2, bp5, exec2)
 	s := h.current()
 	h.d.mu.Lock()
-	s.stopGen = s.gen.Load()
+	s.stopState.stopGen = s.gen.Load()
 	h.d.mu.Unlock()
 
 	ch := make(chan ext.ConsoleCompleteResult, 1)
@@ -267,7 +267,7 @@ func TestPaneReplCompleteAfterStop(t *testing.T) {
 	}
 	// 出し終えたら送る。
 	h.d.mu.Lock()
-	s.stopGen = 0
+	s.stopState.stopGen = 0
 	h.d.mu.Unlock()
 	select {
 	case r := <-ch:
@@ -297,9 +297,9 @@ func TestPaneReplCompleteInBurst(t *testing.T) {
 	burst := func() time.Time {
 		h.d.mu.Lock()
 		defer h.d.mu.Unlock()
-		s.burst = true
-		s.shownAt = time.Now()
-		return s.shownAt
+		s.stopState.burst = true
+		s.stopState.shownAt = time.Now()
+		return s.stopState.shownAt
 	}
 
 	// 待ちが明けてから送る。

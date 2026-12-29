@@ -302,7 +302,7 @@ func TestSwitchNoticeOtherSession(t *testing.T) {
 			t.Errorf("stop notice of the child = %q", got)
 		}
 		h.d.mu.Lock()
-		thread := root.thread
+		thread := root.stopState.thread
 		h.d.mu.Unlock()
 		if thread != 9 {
 			t.Errorf("the parent's thread = %d, want 9", thread)
@@ -358,9 +358,9 @@ func TestSwitchNoticeAfterResume(t *testing.T) {
 		h.adapterCall(s, "holdStackTrace", nil)
 		h.mustExec(cmdNext, 0)
 		h.waitOutput("next thread=2")
-		h.waitState("the stop", func() bool { return s.halted && s.stopGen != 0 })
+		h.waitState("the stop", func() bool { return s.stopState.halted && s.stopState.stopGen != 0 })
 		h.mustExec(cmdNext, 0)
-		h.waitState("the second step", func() bool { return !s.halted })
+		h.waitState("the second step", func() bool { return !s.stopState.halted })
 		h.releaseStackTrace(s)
 		finish(t, h)
 	})
@@ -372,7 +372,7 @@ func TestSwitchNoticeAfterResume(t *testing.T) {
 		h.mustExec(cmdNext, 0)
 		h.waitExec(exec3)
 		h.mustExec(cmdNext, 0)
-		h.waitState("the second step", func() bool { return !s.halted })
+		h.waitState("the second step", func() bool { return !s.stopState.halted })
 		h.adapterCall(s, "setThreads", map[string]any{})
 		finish(t, h)
 	})
@@ -537,7 +537,7 @@ func TestSelectOtherSessionBeforeStopShown(t *testing.T) {
 			h.drainOpens()
 			h.adapterCall(root, "holdStackTrace", nil)
 			h.mustExec(ext.OpDebugPause, 0)
-			h.waitState("the stop of the parent", func() bool { return root.stopGen != 0 })
+			h.waitState("the stop of the parent", func() bool { return root.stopState.stopGen != 0 })
 			if !choose(h.d, child) {
 				t.Fatal("select = false")
 			}
