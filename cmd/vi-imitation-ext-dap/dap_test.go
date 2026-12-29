@@ -1222,7 +1222,7 @@ func TestSocketTransport(t *testing.T) {
 	h.waitSigns(bp2, exec2)
 	h.waitOutput("fakeadapter stdout")
 	h.d.mu.Lock()
-	dir := h.d.rootLocked().link.sockDir
+	dir := h.d.rootLocked().link.(*clientSocketLink).sockDir
 	h.d.mu.Unlock()
 	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("socket dir %s remains after accept: %v", dir, err)
