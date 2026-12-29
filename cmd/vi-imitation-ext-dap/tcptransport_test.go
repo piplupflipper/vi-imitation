@@ -705,6 +705,34 @@ func (h *host) checkAlive(s *session) {
 	}
 }
 
+// TestChildSessionServerPortExited は、serverPort の子のセッションが、親と共に使うアダプターの終わりを受け取り、接続の期限まで
+// 試し直さずに失敗することを確かめる。終わりを受け取らなければ、期限が過ぎた後に、接続を断られた誤りになる。
+func TestChildSessionServerPortExited(t *testing.T) {
+	h := newHost(t, "")
+	parent, err := spawn(h.d, startSpec(transportServerPort, "", "sh", "-c", "exit 1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.kill()
+	select {
+	case <-parent.getProc().done:
+	case <-time.After(testTimeout):
+		t.Fatal("the adapter did not exit")
+	}
+	dial := *parent.link.(*serverPortLink).dial
+	holdPort(t, dial.port)
+	h.d.mu.Lock()
+	child, err := spawnChild(h.d, parent, "launch", map[string]any{})
+	h.d.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer child.kill()
+	if err := child.connect(30 * time.Second); !errors.Is(err, adapterExitedError{dial}) {
+		t.Errorf("connect = %v, want %v", err, adapterExitedError{dial})
+	}
+}
+
 // TestChildSessionServerPortEnd は、serverPort の子のセッションのデバッグ対象が終わったとき、子の接続だけを閉じ、親と共に使う
 // アダプターを止めないこと、最後に残った親を終えるとアダプターを止めることを確かめる。
 //
