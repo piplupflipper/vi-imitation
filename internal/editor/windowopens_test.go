@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
 )
@@ -230,6 +231,11 @@ func TestWindowTokenUnique(t *testing.T) {
 	h.e.do(func() {
 		if len(h.e.windowTokens) != 3 {
 			t.Errorf("番号札の数 = %d, want 3", len(h.e.windowTokens))
+		}
+		for token := range h.e.windowTokens {
+			if h.e.askedWindow("filer", token, &ext.ViewComponent{Kind: ext.ViewTree}) != nil {
+				t.Error("別の拡張機能の番号札で、待ちを引けた")
+			}
 		}
 		h.e.windowExtensionStopped("finder")
 		old := h.e.newWindowToken()
@@ -484,7 +490,7 @@ func TestOpensWithoutToken(t *testing.T) {
 			h.eventually("窓", func() bool { _, ok := h.finderInput(h.e.view); return ok && h.e.view.windowWait == nil })
 			h.checkFinder("待ちの後", nil, helpListTitle, "")
 			h.checkText()
-			if msg := h.message(); strings.Contains(msg, "捨てました") != (typed != "") {
+			if msg := h.message(); strings.Contains(msg, "頼んだものか分からないので、窓が出る前に打ったキーを捨てました") != (typed != "") {
 				t.Errorf("message = %q", msg)
 			}
 			h.keys("x")
@@ -527,7 +533,7 @@ func TestOpensFailedWithOtherWindow(t *testing.T) {
 			}
 			h.eventually("待ちの終わり", func() bool { return h.e.view.windowWait == nil && h.e.keys.empty() })
 			h.checkFinder("待ちの後", nil, "x", "")
-			if msg := h.message(); !strings.Contains(msg, "捨てました") {
+			if msg := h.message(); !strings.Contains(msg, "捨てました") || strings.Contains(msg, "分からない") {
 				t.Errorf("message = %q", msg)
 			}
 			h.keys("y")
@@ -535,6 +541,42 @@ func TestOpensFailedWithOtherWindow(t *testing.T) {
 			h.checkText()
 		})
 	}
+}
+
+// フォーカスを取らない窓は、番号札が合っても、キーを受けられない。残したキーは、元のバッファに渡さずに捨てる。
+//
+// req: FR-519
+func TestOpensUnfocusedWindow(t *testing.T) {
+	h, g, _ := startOpensGate(t)
+	h.keys(":finder.help<CR>dd")
+	h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
+	h.arrived()
+	g.openWith("list", gateNear)
+	h.eventually("待ちの終わり", func() bool { return h.unanswered() == 0 && h.e.view.windowWait == nil && h.e.keys.empty() })
+	h.checkText()
+	if msg := h.message(); !strings.Contains(msg, "捨て") {
+		t.Errorf("message = %q", msg)
+	}
+}
+
+// 拡張機能の自分の窓の中から頼んだコマンドを <Esc> でやめても、頼む前から出ていた窓は閉じない。
+//
+// req: FR-519
+func TestOpensCancelKeepsOldWindow(t *testing.T) {
+	h, g, _ := startOpensGate(t)
+	h.keys(":" + gateOpenCommand + " x<CR>")
+	h.arrived()
+	g.open("list.x")
+	h.waitFinderInput("")
+	h.e.do(func() {
+		x := &extQuery{e: h.e, bs: h.e.cur}
+		if done, err := x.windowAction(editcmd.Ref{Extension: "finder", ID: "finder.help"}, h.e.cur.buf, command.ActionQuery{Text: "b"}); !done || err != nil {
+			t.Fatalf("windowAction = %v, %v", done, err)
+		}
+	})
+	h.keys("<Esc>")
+	h.eventually("やめた後", func() bool { return h.e.view.windowWait == nil && h.e.keys.empty() })
+	h.checkFinder("やめた後", nil, "x", "")
 }
 
 // 窓を開かずに成功を応答したら（一覧の中身が無い、もう一度打つと閉じるコマンドが、やめたコマンドの木を閉じた）、残したキーと、続けて打つ

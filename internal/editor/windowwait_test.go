@@ -45,25 +45,20 @@ const (
 	gateSkip    gateMode = "skip"    // 窓を開かずに成功する
 	gateUntoken gateMode = "untoken" // 番号札を付けずに窓を開いてから応答する
 	gateAnswer  gateMode = "answer"  // 応答してから、番号札を付けて窓を開く
+	gateNear    gateMode = "near"    // 番号札を付けて、フォーカスを取らない窓をカーソルの近くに開いてから応答する
 )
 
-func (m gateMode) Error() string { return "the gate opened with " + string(m) }
-
-// waitGate は、門のファイル paths のどれかができるまで待つ。中身があれば、それを gateMode の誤りとして返す。
-func waitGate(paths ...string) error {
+// waitGate は、門のファイル paths のどれかができるまで待ち、その中身を返す。
+func waitGate(paths ...string) (gateMode, error) {
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
 		for _, path := range paths {
 			b, err := os.ReadFile(path) //nolint:gosec // G304: テストが渡した一時ディレクトリの中のパスである
-			switch {
-			case err != nil:
-			case len(b) > 0:
-				return gateMode(b)
-			default:
-				return nil
+			if err == nil {
+				return gateMode(b), nil
 			}
 		}
 	}
-	return errors.New("the gate did not open")
+	return "", errors.New("the gate did not open")
 }
 
 // registerGateFinder は、helpFinderGate の finder.help、gate.noop、gate.open を s に登録する。
@@ -72,7 +67,7 @@ func registerGateFinder(s *server.Server, gate string) {
 		var args struct{ Text string }
 		_ = json.Unmarshal(p.Args, &args)
 		go func() { //nolint:gosec // 応答した後に開くので、問い合わせの ctx でなく、終わらない ctx を使う
-			if waitGate(gate+"."+args.Text) == nil {
+			if _, err := waitGate(gate + "." + args.Text); err == nil {
 				_, _ = s.OpenPopup(context.Background(), ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{
 					Kind: ext.ViewFinder, Title: args.Text + "  1/1",
 				}})
@@ -99,22 +94,28 @@ func registerGateFinder(s *server.Server, gate string) {
 				own += "." + args.Text // 引数を付けて呼んだものは、引数ごとの門で止める
 			}
 			_ = os.WriteFile(own+nth+".asked", nil, 0o600) //nolint:gosec // G703: テストが渡した一時ディレクトリの中のパスである
-			err := waitGate(own, own+nth)                  // own+"#2" は、同じ引数の 2 回目の呼び出しだけを通す
-			if errors.Is(err, gateAnswer) {
+			mode, err := waitGate(own, own+nth)            // own+"#2" は、同じ引数の 2 回目の呼び出しだけを通す
+			popup := ext.PopupOpenParams{Placement: ext.PopupCenter, WindowToken: token, Component: ext.ViewComponent{
+				Kind: ext.ViewFinder, Title: helpListTitle + "  1/1", Text: args.Text, Items: []ext.ViewItem{{ID: "0", Label: "dd 行を消す"}},
+			}}
+			open := err == nil
+			switch mode {
+			case gateRefuse, gateSkip:
+				open = false
+			case gateAnswer:
 				reply(ext.CommandExecuteResult{OK: true}, nil)
-				wait, err = false, nil
+				wait = false
 				time.Sleep(20 * time.Millisecond) // 本体が応答を処理するのを待つ
+			case gateUntoken:
+				popup.WindowToken = ""
+			case gateNear:
+				popup.Placement, popup.Component = ext.PopupAtCursor, ext.ViewComponent{Kind: ext.ViewText, Text: "近く"}
 			}
-			if errors.Is(err, gateUntoken) {
-				token, err = "", nil
-			}
-			if err == nil {
-				_, err = s.OpenPopup(context.Background(), ext.PopupOpenParams{Placement: ext.PopupCenter, WindowToken: token, Component: ext.ViewComponent{
-					Kind: ext.ViewFinder, Title: helpListTitle + "  1/1", Text: args.Text, Items: []ext.ViewItem{{ID: "0", Label: "dd 行を消す"}},
-				}})
+			if open {
+				_, err = s.OpenPopup(context.Background(), popup)
 			}
 			if wait {
-				reply(ext.CommandExecuteResult{OK: err == nil || errors.Is(err, gateSkip)}, nil)
+				reply(ext.CommandExecuteResult{OK: err == nil && mode != gateRefuse}, nil)
 			}
 		}()
 	})
@@ -124,7 +125,7 @@ func registerGateFinder(s *server.Server, gate string) {
 func registerGateAsk(s *server.Server, gate string) {
 	s.Command(gateAskCommand, func(context.Context, *server.Buffer, *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
 		go func() { //nolint:gosec // 応答した後に問いを出すので、問い合わせの ctx でなく、終わらない ctx を使う
-			if waitGate(gate) != nil {
+			if _, err := waitGate(gate); err != nil {
 				return
 			}
 			res, err := s.AskInput(context.Background(), ext.InputAskParams{Title: "名前: "})
@@ -169,7 +170,7 @@ func (g gates) openWith(name string, mode gateMode) {
 // 続けて頼んだ 2 つのコマンドは、拡張機能に届く順が替わることがあるので、順を決めるテストは、間で呼ぶ。
 func (g gates) asked(name string) {
 	g.t.Helper()
-	if err := waitGate(g.path(name) + ".asked"); err != nil {
+	if _, err := waitGate(g.path(name) + ".asked"); err != nil {
 		g.t.Fatalf("%s: %v", name, err)
 	}
 }
