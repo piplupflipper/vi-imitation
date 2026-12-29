@@ -88,7 +88,8 @@ func (s *State) play(cmd editcmd.Command) error {
 	n := max(cmd.Count, 1)
 	if s.playDepth == 0 {
 		// 拡張機能の結果を待つために止めたときに、止める前の再生が単位を作ったかを見分けるために控える（suspendQuery）。
-		s.playUndoStart = s.buf.UndoTip()
+		s.playUndoStart = s.buf.UndoSeq()
+		s.playUndo = &replayUndo{}
 	}
 	s.buf.BeginUndoGroup()
 	defer s.endPlayGroup()
@@ -108,7 +109,8 @@ func (s *State) play(cmd editcmd.Command) error {
 	s.replaying = replaying
 	if suspendsReplay(s.res.Err) {
 		// 再生は移った先のバッファで（外部のコマンドの後に）続くので、終わったときにドットリピートの対象を決める印を残りに積む。
-		s.res.Remaining = append(s.res.Remaining, ReplaySegment{Dot: &dot})
+		s.res.Remaining = append(s.res.Remaining, ReplaySegment{Dot: &dot, undo: s.playUndo})
+		s.noteReplayUndo()
 		return nil
 	}
 	s.finishPlayDot(&dot)
@@ -161,9 +163,9 @@ func (s *State) playKeys(keys []editcmd.Key, n int) {
 			}
 			if s.res.Err != nil {
 				if suspendsReplay(s.res.Err) {
-					s.res.Remaining = append(s.res.Remaining, ReplaySegment{Keys: keys[i+1:], Count: 1, Depth: s.playDepth})
+					s.res.Remaining = append(s.res.Remaining, ReplaySegment{Keys: keys[i+1:], Count: 1, Depth: s.playDepth, undo: s.playUndo})
 					if rest := n - iter - 1; rest > 0 {
-						s.res.Remaining = append(s.res.Remaining, ReplaySegment{Keys: keys, Count: rest, Depth: s.playDepth})
+						s.res.Remaining = append(s.res.Remaining, ReplaySegment{Keys: keys, Count: rest, Depth: s.playDepth, undo: s.playUndo})
 					}
 				}
 				return
@@ -204,6 +206,8 @@ type ReplaySegment struct {
 	Count int
 	Dot   *editcmd.Command
 	Depth int
+	// undo は、この再生が部品へ移る前に作ったアンドゥの単位の控えである（replayundo.go）。State が付け、呼び出し側は触らない。
+	undo *replayUndo
 }
 
 // ErrBufferSwitched は、マクロの再生の途中で、拡張機能の操作（再生中の command/execute の結果の open）が
@@ -218,25 +222,28 @@ var ErrBufferSwitched = errors.New("command: replay continues in another buffer"
 // （いちばん外側の再生）を対象にする（FR-57）。
 // 外部のコマンドの出力を入れた（FinishShell）直後なら、残りの変更を、出力と止める前の再生の単位へつなぐ（#235。Vim の @a と同じく
 // 再生の全体を 1 回の u で戻す）。
+// 部品（ポップアップとペイン）を経由して元のバッファへ戻った続きも、部品へ移る前の単位へつなぐ（beginContinuedGroup。#698）。
 //
 // req: FR-05, FR-07, FR-57
 func (s *State) ContinueReplay(segs []ReplaySegment) Result {
 	s.res = Result{}
+	s.playUndo = segmentsUndo(segs)
 	j := s.shellJoin
 	s.shellJoin = nil
-	if j != nil && s.buf.JoinUndoGroup(j.tip) {
+	switch {
+	case j == nil:
+		s.beginContinuedGroup()
+	case s.buf.JoinUndoGroup(j.tip):
 		s.playUndoStart = j.start
-	} else {
-		if j == nil {
-			s.buf.BeginUndoGroup()
-		}
-		s.playUndoStart = s.buf.UndoTip()
+	default:
+		s.playUndoStart = s.buf.UndoSeq()
 	}
 	s.playDepth++
 	s.playSegments(segs)
 	s.playDepth--
 	s.settle()
 	s.endPlayGroup()
+	s.noteReplayUndo()
 	return s.take()
 }
 
@@ -318,19 +325,20 @@ func (s *State) stopSegments(segs []ReplaySegment) {
 // req: FR-07, FR-19
 func (s *State) ResumeReplay(d Deferred, ext Extensions, segs []ReplaySegment, err error) Result {
 	s.res = Result{}
+	s.playUndo = segmentsUndo(segs)
 	if r := d.replay; r != nil {
 		// 待つ間に別の client の操作でドットリピートの値などが替わっていても、止めたときの値で続ける（#229 のレビュー）。
 		s.setRepeatState(r.repeat)
 	}
 	// 止める前の再生が作ったアンドゥの単位が末尾のまま（待つ間に誰もこのバッファを変えていない）なら、そこへつなぐ。
 	// 待つ間に変わっていれば、バージョン番号が変わっているので deferredReady が ErrStale で止める。
-	if r := d.replay; r != nil && r.undoTip != 0 && s.buf.JoinUndoGroup(r.undoTip) {
-		s.playUndoStart = r.undoStart
+	if r := d.replay; r != nil && r.join.tip != 0 && s.buf.JoinUndoGroup(r.join.tip) {
+		s.playUndoStart = r.join.start
 	} else {
-		if r == nil || r.undoTip == 0 {
+		if r == nil || r.join.tip == 0 {
 			s.buf.BeginUndoGroup()
 		}
-		s.playUndoStart = s.buf.UndoTip()
+		s.playUndoStart = s.buf.UndoSeq()
 	}
 	depth := s.playDepth
 	s.playDepth = segmentsDepth(segs)
@@ -349,6 +357,7 @@ func (s *State) ResumeReplay(d Deferred, ext Extensions, segs []ReplaySegment, e
 	s.playDepth = depth
 	s.settle()
 	s.endPlayGroup()
+	s.noteReplayUndo()
 	return s.take()
 }
 

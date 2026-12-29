@@ -37,9 +37,8 @@ type Deferred struct {
 
 // replaySnapshot は、再生を止めたときの控えである（suspendQuery が作り、ResumeReplay が使う）。
 type replaySnapshot struct {
-	// undoTip は、止めたときのアンドゥの履歴の末尾の識別子である。止める前の再生が単位を作っていなければ 0 で、つながない。
-	// undoStart は、その再生を始めたときの末尾の識別子である（State.playUndoStart）。
-	undoTip, undoStart uint64
+	// join は、止める前の再生が作ったアンドゥの単位である。単位を作っていなければ tip が 0 で、つながない。
+	join undoJoin
 	// repeat は、止めたときのドットリピートの値などである。
 	repeat repeatState
 }

@@ -38,6 +38,7 @@ GitHub で分けたファイルを開いたときは、ほかのファイルの�
 - [Ex コマンドの一覧](usage/04-ex-commands.md)
   - [Ex コマンドの別名を足す](usage/04-ex-commands.md#ex-コマンドの別名を足す)
   - [コマンドラインの補完](usage/04-ex-commands.md#コマンドラインの補完)
+  - [コマンドラインの文字を消すキー](usage/04-ex-commands.md#コマンドラインの文字を消すキー)
   - [コマンドラインと検索の入力の履歴](usage/04-ex-commands.md#コマンドラインと検索の入力の履歴)
   - [コマンドラインを画面の上に出す](usage/04-ex-commands.md#コマンドラインを画面の上に出す)
 - [実行中に設定を変える](usage/05-01-options.md)

@@ -270,6 +270,42 @@ func TestConsoleWrapReturn(t *testing.T) {
 	}
 }
 
+// 最後の行を離れて戻るキーの列のどこで出力が書き足されても、戻った後は追従していて、次の書き足しで末尾へ移る（#1104）。
+// k と j の間に書き足されると、j の後のカーソルは最後の行の途中の見た目の行に残るが、追従は続く。
+//
+// req: FR-503
+func TestConsoleWrapReturnDuringAppend(t *testing.T) {
+	for _, c := range []struct {
+		keys []string
+		text string // キーの途中に書き足すテキスト
+	}{
+		{[]string{"k", "j"}, "bbbb"},
+		{[]string{"k", "0", "j"}, strings.Repeat("b", 30)},
+		{[]string{"2", "k", "2", "j"}, "bbbb"},
+		{[]string{"k", "G"}, "bbbb\nnew"},
+		{[]string{"g", "k", "G"}, "bbbb\nnew"},
+		{[]string{"v", "<Esc>"}, "bbbb\nnew"},
+	} {
+		for at := range len(c.keys) + 1 {
+			before, after := strings.Join(c.keys[:at], ""), strings.Join(c.keys[at:], "")
+			t.Run(fmt.Sprintf("%s,%q,%s", before, c.text, after), func(t *testing.T) {
+				h := startWrapConsole(t, 24, 15, 0, "")
+				h.appendOutput("one\n" + strings.Repeat("a", 50))
+				h.keys("<Esc><C-w>w" + before)
+				h.appendOutputOnly(c.text)
+				h.keys(after)
+				if w := h.wrapState(); !w.shown || !w.following() {
+					t.Fatalf("戻った後: %+v\n%s", w, h.term.screen())
+				}
+				h.appendOutput("next")
+				if w := h.wrapState(); !w.shown || !w.following() || w.row != w.rows-1 {
+					t.Errorf("次の書き足しの後: %+v\n%s", w, h.term.screen())
+				}
+			})
+		}
+	}
+}
+
 // 折り返した行のヤンクに、折り返しの改行は入らない。見た目の行をまたぐ検索と選択と、続きの行のクリックは、見た目の位置と合う。
 //
 // req: FR-503

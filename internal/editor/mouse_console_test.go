@@ -30,15 +30,25 @@ func startConsole(t *testing.T, width, height, margin int, kind string) *harness
 	return h
 }
 
-// appendOutput は、中央のポップアップの組の出力に text を書き足す（拡張機能の view/append と同じ入り口を通す）。
+// appendOutput は、中央のポップアップの組の出力に text を書き足し、描き終えるのを待つ（拡張機能の view/append と同じ入り口を通す）。
+// 待たないと、続けて送ったキーが描画の前に処理されることがある。余白（scroll.margin）があるときの <C-e> は、テキストが変わった後の
+// 描画で位置を決め直すので（ui.Renderer.SetScrollHeld）、描いた後に処理したときと、表示領域の最初の行が変わる。
 func (h *harness) appendOutput(text string) {
 	h.t.Helper()
+	h.appendOutputOnly(text)
+	h.settle()     // 条件を確かめる関数は、書き足した周回の描画の後に動く
+	h.keys("<F1>") // 割り当ての無いキー。書き足した後の画面を描かせる
+}
+
+// appendOutputOnly は、appendOutput と同じく書き足すが、後にキーを送らない。キーの列の途中（回数の後など）に書き足すときに使う。
+// 送ってあるキーを処理し終えてから書き足す。do の関数は列に残ったキーを追い越すので、待たないと、キーの途中に書き足すことがある（#1104）。
+func (h *harness) appendOutputOnly(text string) {
+	h.t.Helper()
+	h.settle()
 	h.e.do(func() {
 		f := h.floatInLoop()
 		h.e.viewAppend(&exthost.ViewAppend{Extension: f.ext, Params: ext.ViewAppendParams{View: ext.ViewID(f.id), Child: f.child, Text: text}})
 	})
-	h.settle()
-	h.keys("<F1>") // 割り当ての無いキー。書き足した後の画面を描かせる
 }
 
 // numbered は、"line 0" から n 行のテキストを返す。

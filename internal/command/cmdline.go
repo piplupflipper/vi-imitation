@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
+	"github.com/piplupflipper/vi-imitation/internal/command/target"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
@@ -25,8 +26,11 @@ func (s *State) CommandLine() string { return string(s.cmdline) }
 
 // cmdlineKey は、コマンドラインモードのキーを 1 個処理する。
 //
-// 文字の追加、<BS>（空なら抜ける）、<CR>（実行）、<Esc>（取り消し）、<Up> と <Down>（入力の履歴をたどる。FR-447）だけを扱う
-// 最小の行の編集である。カーソルの移動は持たない（カーソルは常に行末にある）。
+// 文字の追加、<BS>（空なら抜ける）、<C-w>（前の単語を消す）、<C-u>（すべて消す）、<CR>（実行）、<Esc>（取り消し）、
+// <Up> と <Down>（入力の履歴をたどる。FR-447）だけを扱う最小の行の編集である。
+// カーソルの移動は持たない（カーソルは常に行末にある）。
+// <C-w> の単語の区切りは、Vim 9.1 のコマンドラインと同じである（target.CommandLineWordStart）。
+// <C-w> と <C-u> は、空の行では何もしない。空の行の <BS> と違い、コマンドラインを抜けない（Vim 9.1 と同じ）。
 // ここで行の編集を持つのは、マクロの再生（@a）で記録した :s/a/b/<CR> や :<Up><CR> のようなキーを、State の中だけで再生するためである。
 // 入力の履歴も、同じ理由でこの State が持つ（cmdhistory.go）。
 // 補完の候補の一覧を出している間の <Up> と <Down> は、呼び出し側（internal/editor の wildKey）が候補を選ぶのに使い、ここへは渡さない。
@@ -39,7 +43,7 @@ func (s *State) CommandLine() string { return string(s.cmdline) }
 //
 // 囲みの関数名と文字列の入力（surroundinput.go）も、同じ行の編集を使う。入力の履歴には積まず、<Up> と <Down> は何もしない。
 //
-// req: FR-01, FR-446, FR-447, FR-488
+// req: FR-01, FR-446, FR-447, FR-488, FR-527
 func (s *State) cmdlineKey(k editcmd.Key) {
 	walk := k.Mod == 0 && (k.Code == editcmd.CodeUp || k.Code == editcmd.CodeDown)
 	s.noteHistoryKey(!walk)
@@ -53,6 +57,10 @@ func (s *State) cmdlineKey(k editcmd.Key) {
 		s.cancelSurround()
 	case s.search != nil && k.Mod == editcmd.ModCtrl && k.Code == editcmd.CodeRune && (k.Rune == 'g' || k.Rune == 't'):
 		s.stepSearch(k.Rune == 'g')
+	case k == cmdlineDeleteWordKey:
+		s.truncateCmdline(target.CommandLineWordStart(s.cmdline))
+	case k == cmdlineDeleteAllKey:
+		s.truncateCmdline(0)
 	case k.Mod != 0:
 	case walk:
 		s.walkHistory(k.Code == editcmd.CodeUp)
@@ -84,11 +92,29 @@ func (s *State) cmdlineKey(k editcmd.Key) {
 			s.mode = ModeNormal
 			return
 		}
-		s.cmdline = s.cmdline[:len(s.cmdline)-1]
+		s.truncateCmdline(len(s.cmdline) - 1)
 	case k.Code == editcmd.CodeTab:
 		s.cmdline = append(s.cmdline, '\t')
 	case k.Code == editcmd.CodeRune:
 		s.cmdline = append(s.cmdline, k.Rune)
+	}
+}
+
+// cmdlineKey が読む、コマンドラインの文字を消すキー。
+var (
+	cmdlineDeleteWordKey = editcmd.Key{Code: editcmd.CodeRune, Rune: 'w', Mod: editcmd.ModCtrl}
+	cmdlineDeleteAllKey  = editcmd.Key{Code: editcmd.CodeRune, Rune: 'u', Mod: editcmd.ModCtrl}
+)
+
+// truncateCmdline は、コマンドラインの先頭の n 文字を残し、後ろを消す（<BS>、<C-w>、<C-u>）。
+// 検索のパターンが空になったら、<C-g> と <C-t> で動かした数を 0 に戻し、次に打つパターンを打ち始めた位置から探す
+// （Vim 9.1 と Neovim 0.12.5 の /foo<C-g><C-u>bar<CR> は、最初の bar へ移る。<BS> で空にしたときも同じ）。
+//
+// req: FR-153, FR-527
+func (s *State) truncateCmdline(n int) {
+	s.cmdline = s.cmdline[:n]
+	if n == 0 && s.search != nil {
+		s.search.steps = 0
 	}
 }
 
@@ -158,11 +184,7 @@ func (s *State) applyExResult(res ex.Result, err error) {
 			// 再生の途中なら、ErrBufferSwitched と同じく残りのキーを Result.Remaining に積んで止める。
 			// 呼び出し側は、外部のコマンドが終わって出力を入れた後に ContinueReplay で続ける。
 			// 出力と続きの変更を、止める前の再生の単位へつなぎ、ドットリピートの値などを止めたときのものに戻すために控える（FinishShell）。
-			w := &shellSuspend{repeat: s.repeatState()}
-			if tip := s.buf.UndoTip(); tip != s.playUndoStart {
-				w.join = undoJoin{tip: tip, start: s.playUndoStart}
-			}
-			s.shellWait = w
+			s.shellWait = &shellSuspend{repeat: s.repeatState(), join: s.replayUnit()}
 			s.fail(ErrShellPending)
 		}
 	}
@@ -240,7 +262,7 @@ func (s *State) FinishShell(req *ex.ShellRequest, out []byte, status int, err er
 		s.fail(err)
 		return s.take()
 	}
-	start := s.buf.UndoTip()
+	start := s.buf.UndoSeq()
 	if w != nil && w.join.tip != 0 {
 		if s.buf.JoinUndoGroup(w.join.tip) {
 			start = w.join.start
@@ -251,14 +273,15 @@ func (s *State) FinishShell(req *ex.ShellRequest, out []byte, status int, err er
 	res, err := req.Finish(s.buf, &s.Ex, s.cursor.Line, out, status)
 	s.buf.EndUndoGroup()
 	s.applyExResult(res, err)
-	if w != nil && s.res.Err == nil && s.buf.UndoTip() != start {
-		s.shellJoin = &undoJoin{tip: s.buf.UndoTip(), start: start}
+	if tip := s.buf.UndoTip(); w != nil && s.res.Err == nil && tip > start {
+		s.shellJoin = &undoJoin{tip: tip, start: start}
 	}
 	return s.take()
 }
 
 // undoJoin は、止めた再生の続きの変更をつなぐアンドゥの単位である。
-// tip はその単位の識別子（buffer.Buffer.UndoTip）、start は再生を始めたときの末尾の識別子（State.playUndoStart）である。
+// tip はその単位の識別子（buffer.Buffer.UndoTip）、start は再生を始めたときに最後に付けていた識別子（State.playUndoStart）である。
+// 再生が単位を作っていなければ、どちらも 0 である（replayUnit）。
 type undoJoin struct {
 	tip, start uint64
 }

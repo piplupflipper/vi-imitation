@@ -458,6 +458,10 @@ func (e *Editor) focusAfterPane(extID string, move, leave bool) {
 	if e.cfg.FocusPane == nil || e.cfg.PaneFocused == nil || to == "" || m.pane == "" {
 		return
 	}
+	if w := e.view.replay; w != nil && w.key && w.ref.Extension == extID {
+		// ペインで再生したキーへの応答である。再生の続きも、フォーカスと同じく元のタブへ移す（keyReplayAnswered。#697）。
+		w.leftPane = true
+	}
 	focus, focused, log := e.cfg.FocusPane, e.cfg.PaneFocused, e.log
 	go func() {
 		defer e.recoverPanic()

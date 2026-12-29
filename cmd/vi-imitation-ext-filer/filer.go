@@ -41,16 +41,23 @@ type filer struct {
 	trees map[ext.ViewID]*tree
 	// early は、OpenPane の応答より先に届いた、まだ木に結び付けていない部品の知らせである。
 	// ext/server は応答を待っている goroutine へ、知らせをループへ渡すので、応答と知らせの順は保たれない（cmd/vi-imitation-ext-finder と同じ）。
-	early map[ext.ViewID][]server.ViewEvent
+	early map[ext.ViewID][]viewEvent
 	// closed は、この拡張機能が view/close で閉じた部品の ID である。閉じた後に届いた知らせを early に溜めないために覚える。
 	closed map[ext.ViewID]bool
+}
+
+// viewEvent は、本体からの部品の知らせと、その応答の関数の組である。
+// reply は、再生中の選択（view/selectSync）の応答の関数で、ほかでは nil である。選んだファイルを開き終えてから（tree.choose）呼ぶ。
+type viewEvent struct {
+	server.ViewEvent
+	reply server.ViewKeyReply
 }
 
 // newFiler は、拡張機能を作り、コマンドと知らせのハンドラーを登録する。
 func newFiler(ctx context.Context) *filer {
 	f := &filer{
 		srv: server.New(), ctx: ctx,
-		trees: map[ext.ViewID]*tree{}, early: map[ext.ViewID][]server.ViewEvent{}, closed: map[ext.ViewID]bool{},
+		trees: map[ext.ViewID]*tree{}, early: map[ext.ViewID][]viewEvent{}, closed: map[ext.ViewID]bool{},
 	}
 	for id, split := range map[string]bool{"filer.popup": false, "filer.pane": true} {
 		f.srv.CommandAsync(id, func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams, reply func(ext.CommandExecuteResult, error)) {
@@ -195,16 +202,21 @@ func (f *filer) onView(_ context.Context, e *server.ViewEvent) {
 	if f.closed[e.View] {
 		return
 	}
+	ev := viewEvent{ViewEvent: *e}
+	if e.Kind == server.ViewSelected {
+		// 再生中（view/selectSync）は、開き終えてから応答する。応答の前に戻ると、本体は続くキーを、ファイルを開く前のタブで再生する（#697）。
+		ev.reply = e.Defer()
+	}
 	t := f.trees[e.View]
 	if t == nil {
-		f.early[e.View] = append(f.early[e.View], *e)
+		f.early[e.View] = append(f.early[e.View], ev)
 		return
 	}
-	f.dispatch(t, *e)
+	f.dispatch(t, ev)
 }
 
 // dispatch は、知らせ e を木 t の操作にして列に積む。f.mu を持って呼ぶ。
-func (f *filer) dispatch(t *tree, e server.ViewEvent) {
+func (f *filer) dispatch(t *tree, e viewEvent) {
 	switch e.Kind {
 	case server.ViewClosed:
 		delete(f.trees, t.view)
@@ -213,7 +225,7 @@ func (f *filer) dispatch(t *tree, e server.ViewEvent) {
 		t.post(func() { t.expand(e.Item, e.Expanded) })
 	case server.ViewSelected:
 		// 読み込みの列（post）に積まない（tree の doc の goroutine）。
-		t.opens.post(func() { t.choose(e.Item) })
+		t.opens.post(func() { t.choose(e.Item, e.reply) })
 	case server.ViewKey:
 		switch e.Key {
 		case keyClose:
