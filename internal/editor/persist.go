@@ -107,7 +107,7 @@ func (e *Editor) loadHistory(st *command.State) {
 }
 
 // saveHistory は、server の入力の履歴（e.shared が持つ最新のもの）を、状態のファイルへ、ほかの server が残した履歴と合わせて残す
-// （FR-449）。server を終えるとき（Close）に呼ぶ。
+// （FR-449）。server を終えるとき（SaveState）に呼ぶ。
 // Vim 9.1 と Neovim 0.12.5 と同じく、終えるときだけ書く（積むたびには書かない）。
 // 書けなくても終えることは止めず、ログに記録する（端末を戻した後なので、メッセージの行には出せない）。
 // 新しい版の本体が書いた項目（persist.ErrNewerItem）で書けないときは、ログの記録を Info にする。
@@ -171,6 +171,7 @@ func (e *Editor) restoreCursor(bs *bufferState) bool {
 	if strings.Contains(ft, "commit") || slices.Contains(cursorExcludedFileTypes, ft) {
 		return false
 	}
+	e.flushCursors() // 同じ周回で閉じたファイルを開き直すときも、閉じたときの位置を読む
 	p, ok, err := persist.LoadCursor(e.cfg.StateDir, bs.path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		e.log.Info("カーソルの位置を読めない", "err", err)
@@ -182,24 +183,19 @@ func (e *Editor) restoreCursor(bs *bufferState) bool {
 	return true
 }
 
-// saveCursor は、閉じるファイルのバッファ bs のカーソルの位置を残す（FR-166）。saveCursors の 1 つの形である。
-//
-// req: FR-166
-func (e *Editor) saveCursor(bs *bufferState) {
-	e.saveCursors([]*bufferState{bs})
+// closedCursors は、閉じたファイルのカーソルの位置のうち、まだ状態のファイルへ書いていないものである（keepCursor、flushCursors）。
+type closedCursors struct {
+	// c は、最後に閉じたときに読み込んでいた client である。書けなかった警告を、この client に出す。
+	c *clientView
+	// list は、閉じたのが新しい順の位置である（persist.SaveCursors に渡す順）。
+	list []persist.Cursor
 }
 
-// saveCursors は、閉じるファイルのバッファ bufs のカーソルの位置を、状態のファイルの 1 回の書き換えでまとめて残す（FR-166）。
-// server が終わるとき（Editor.Close）に、バッファの数だけロックと書き換えを繰り返さないためにまとめる。
+// cursorsOf は、bufs のうち、カーソルの位置を残すファイルのバッファの、今の位置を返す。設定で残さないときは空を返す。
 // 画面に出さないバッファ（FR-109）は、利用者がカーソルを動かしていないので残さない。
-//
-// 書けなくても閉じることは止めず、メッセージの行に警告を出してログに記録する（最後のタブを閉じて client が終わるときは、警告は画面に残らない）。
-// 新しい版の本体が書いた項目（persist.ErrNewerItem）で書けないときは、利用者には直せないので、警告を出さずにログだけに残す。
-//
-// req: FR-166
-func (e *Editor) saveCursors(bufs []*bufferState) {
+func (e *Editor) cursorsOf(bufs ...*bufferState) []persist.Cursor {
 	if !e.cursorRestore() {
-		return
+		return nil
 	}
 	var cs []persist.Cursor
 	for _, bs := range bufs {
@@ -209,13 +205,72 @@ func (e *Editor) saveCursors(bufs []*bufferState) {
 		c := bs.state.Cursor()
 		cs = append(cs, persist.Cursor{Path: bs.path, Pos: persist.Position{Line: c.Line, Byte: c.Byte}})
 	}
+	return cs
+}
+
+// keepCursor は、閉じるファイルのバッファ bs のカーソルの位置を取っておく（FR-166）。書くのは flushCursors である。
+// 複数のタブを閉じる操作（:qa、端末の切れた client の後始末）で、タブの数だけロックの待ちと書き換えを繰り返さないためである（#593）。
+//
+// req: FR-166
+func (e *Editor) keepCursor(bs *bufferState) {
+	if cs := e.cursorsOf(bs); len(cs) > 0 {
+		e.closed.c = e.view
+		e.closed.list = append(cs, e.closed.list...)
+	}
+}
+
+// flushCursors は、取っておいたカーソルの位置（keepCursor）を、状態のファイルの 1 回の書き換えでまとめて残す（FR-166）。無ければ何もしない。
+// イベントループの周回ごとに、終わる client を外す前と後に呼ぶ（reapAndSave）。client に終わりを知らせる前と、Run が戻る前に書き終えるので、
+// 端末が戻ってすぐに同じファイルを開いても、閉じたときの位置を読める。
+//
+// 書けなくても閉じることは止めず、ログに記録し、閉じた client が続いていれば、メッセージの行に警告を出す
+// （最後のタブを閉じて client が終わるときは、警告は画面に残らない）。
+//
+// req: FR-166
+func (e *Editor) flushCursors() {
+	p := e.closed
+	if len(p.list) == 0 {
+		return
+	}
+	e.closed = closedCursors{}
+	if err := e.writeCursors(p.list); err != nil && p.c != nil && p.c.attached() {
+		e.withView(p.c, func() {
+			e.showLaterMessage(ui.Message{Text: "カーソルの位置を残せません: " + err.Error(), Level: ui.MessageWarning})
+		})
+	}
+}
+
+// writeCursors は、カーソルの位置 cs（新しい順）を、状態のファイルの 1 回の書き換えで残す。書けなければ、ログに記録して誤りを返す。
+// 新しい版の本体が書いた項目（persist.ErrNewerItem）で書けないときは、利用者には直せないので、ログだけに残して nil を返す。
+//
+// req: FR-166
+func (e *Editor) writeCursors(cs []persist.Cursor) error {
 	err := persist.SaveCursors(e.cfg.StateDir, cs, time.Now())
 	switch {
 	case err == nil:
 	case errors.Is(err, persist.ErrNewerItem):
 		e.log.Info("新しい版の本体が書いたカーソルの位置の項目なので、残さない", "err", err)
+		return nil
 	default:
 		e.log.Warn("カーソルの位置を残せない", "err", err)
-		e.message = ui.Message{Text: "カーソルの位置を残せません: " + err.Error(), Level: ui.MessageWarning}
 	}
+	return err
+}
+
+// SaveState は、server を終えるときに、開いていたファイルのカーソルの位置（FR-166）と、コマンドラインと検索の入力の履歴（FR-449）を、
+// 状態のファイルへ残す。Run が戻った後に呼ぶ（イベントループと同時には触らない）。2 回目からは何もしない。
+//
+// 状態のファイルのロックを、カーソルの位置と履歴で 1 回ずつ、それぞれ最長 10 秒待つ（基本設計 4.10）。
+// Close も初めに呼ぶが、Close に渡す期限をこの待ちで使わせないときは、期限を決める前に呼ぶ（#593）。
+//
+// req: FR-166, FR-449
+func (e *Editor) SaveState() {
+	if e.stateSaved {
+		return
+	}
+	e.stateSaved = true
+	// タブを閉じずに終わった（端末が無くなった、ctx が終わった）ときも、開いていたファイルの位置を残す。
+	cs := append(e.cursorsOf(e.bufs...), e.closed.list...)
+	_ = e.writeCursors(cs) // 誤りは writeCursors がログに記録する。端末を戻した後なので、画面には出せない
+	e.saveHistory()
 }

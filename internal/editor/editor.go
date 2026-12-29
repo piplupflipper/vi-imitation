@@ -531,6 +531,11 @@ type Editor struct {
 	// pendingOpen は、command/execute の結果の Open のうち、別のバッファへ移るもので、Feed が戻ってから行うものである。
 	pendingOpen []openRequest
 
+	// closed は、閉じたファイルのカーソルの位置のうち、まだ状態のファイルへ書いていないものである（persist.go）。
+	closed closedCursors
+	// stateSaved は、SaveState を呼んだことを表す。
+	stateSaved bool
+
 	// msgHistory は、メッセージの履歴（本体の誤りと拡張機能の message/show）を古い順に並べたものである（:messages。messages.go）。
 	// client の間で共有する（仮）。
 	msgHistory []ui.Message
@@ -1008,12 +1013,10 @@ func (e *Editor) extCommand(id string) (string, bool) {
 //
 // 拡張機能を止めた後に、New が決めた MCP のソケットのディレクトリを消す（Config.MCPSocket）。
 // 消せなかったときは記録だけして、拡張機能の終了の結果を返す。
+//
+// 拡張機能を止める前に、カーソルの位置と入力の履歴を残す（SaveState）。先に SaveState を呼んでいれば、残さずに止め始める。
 func (e *Editor) Close(ctx context.Context) error {
-	// タブを閉じずに終わった（端末が無くなった、ctx が終わった）ときも、開いていたファイルのカーソルの位置を残す（FR-166）。
-	// Run が戻った後なので、イベントループと同時には触らない。状態のファイルは、バッファの数によらず 1 回だけ書き換える。
-	e.saveCursors(e.bufs)
-	// コマンドラインと検索の入力の履歴も、server を終えるときに残す（FR-449）。
-	e.saveHistory()
+	e.SaveState()
 	err := e.host.CloseContext(ctx)
 	if rerr := e.mcpSocket.Remove(); rerr != nil {
 		e.log.Warn("MCP のソケットのディレクトリを消せない", "err", rerr)
@@ -1084,7 +1087,7 @@ func (e *Editor) Run(ctx context.Context) error {
 	e.loadSnippets()
 	for {
 		// 終わる client（:q で最後のタブを閉じた、端末の入力が閉じた）を外す。最後の client が終われば戻る（FR-61、FR-114）。
-		if e.reapClients(); len(e.clients) == 0 {
+		if e.reapAndSave(); len(e.clients) == 0 {
 			return e.endErr
 		}
 		if ctx.Err() != nil {
@@ -1168,10 +1171,18 @@ func (e *Editor) Run(ctx context.Context) error {
 				continue // 何も変わらなければ描き直さない
 			}
 		}
-		if e.reapClients(); len(e.clients) > 0 {
+		if e.reapAndSave(); len(e.clients) > 0 {
 			e.renderIdle()
 		}
 	}
+}
+
+// reapAndSave は、終わる client を外し（reapClients）、この周回で閉じたファイルのカーソルの位置を残す（flushCursors）。
+// 外す前にも残すのは、client に終わりを知らせる前に書き終えるためである。端末の切れた client のタブは、外すときに閉じるので、後にも残す。
+func (e *Editor) reapAndSave() {
+	e.flushCursors()
+	e.reapClients()
+	e.flushCursors()
 }
 
 // renderIdle は、列に処理できるキーが無いときだけ描く。

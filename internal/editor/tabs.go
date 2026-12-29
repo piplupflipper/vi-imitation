@@ -157,7 +157,7 @@ func (e *Editor) removeTab(bs *bufferState) {
 //
 // req: FR-64, FR-16
 func (e *Editor) closeBufferState(bs *bufferState) {
-	e.saveCursor(bs)
+	e.keepCursor(bs)
 	e.closeFloatsOf(bs)
 	if o := bs.owner; o != nil {
 		e.withView(o, func() { e.removeTab(bs) })
