@@ -272,6 +272,63 @@ func TestServerPortRespawnOnce(t *testing.T) {
 	}
 }
 
+// openFuncLink は、接続を作る処理だけを openFunc に替えた adapterLink である。
+type openFuncLink struct {
+	stdioLink
+	openFunc func(timeout time.Duration) (adapterStream, error)
+}
+
+func (l *openFuncLink) open(timeout time.Duration) (adapterStream, error) { return l.openFunc(timeout) }
+
+// TestOpenLink は、session.openLink が、アダプターが待ち受ける前に終わったときだけ、1 回だけ起動し直すこと、起動し直しの前と後を
+// 1 つの期限で数えること、起動し直す関数を持たないセッション（serverPort の子のセッション）では起動し直さないことを確かめる。
+func TestOpenLink(t *testing.T) {
+	const timeout = time.Millisecond
+	exited, other := adapterExitedError{endpoint{host: "127.0.0.1", port: 1}}, errors.New("other")
+	for _, tc := range []struct {
+		name       string
+		err        error
+		canRespawn bool
+		opens      int
+	}{
+		{"exited", exited, true, 2},
+		{"exitedChild", exited, false, 1},
+		{"other", other, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHost(t, "")
+			var log logBuffer
+			h.d.logger.SetOutput(&log)
+			s := newSession(h.d, &runSpec{name: "n"})
+			var opens []time.Duration
+			s.link = &openFuncLink{openFunc: func(d time.Duration) (adapterStream, error) {
+				opens = append(opens, d)
+				return adapterStream{}, tc.err
+			}}
+			respawns := 0
+			if tc.canRespawn {
+				s.respawn = func() error {
+					respawns++
+					time.Sleep(2 * timeout)
+					return nil
+				}
+			}
+			if _, err := s.openLink(timeout); !errors.Is(err, tc.err) {
+				t.Errorf("openLink = %v, want %v", err, tc.err)
+			}
+			if len(opens) != tc.opens || opens[0] != timeout {
+				t.Fatalf("open was called with %v, want %d calls from %v", opens, tc.opens, timeout)
+			}
+			if tc.opens == 2 && opens[1] > 0 {
+				t.Errorf("open after the respawn got %v, want no time left", opens[1])
+			}
+			if want := tc.opens - 1; respawns != want || strings.Count(log.String(), "retrying with another port") != want {
+				t.Errorf("respawned %d times, want %d with a log for each:\n%s", respawns, want, log.String())
+			}
+		})
+	}
+}
+
 // gateWriter は、拡張機能のログの書き込み先で、line を含む書き込みを、release を閉じるまで止める。止めたら reached を閉じる。
 // 止めている間は、ログを書くほかの goroutine も待つ。
 type gateWriter struct {
