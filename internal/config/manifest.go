@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,6 +34,9 @@ type Extension struct {
 	// FormatOnSave は、保存の前に必ず整形すると宣言したファイルの種類の名前である（formatOnSaveTypes）。
 	// 宣言していないか、設定で整形をやめていれば空である。
 	FormatOnSave []string
+	// Declared は、宣言ファイルから読んだままの内容である。Manifest と違い、設定から作った契機と、設定の extensions.activation の契機を含まない。
+	// 本体が読んだ後に宣言ファイルが変わったかを、ManifestChanged で調べるのに使う。
+	Declared *ext.Manifest
 }
 
 // DefaultPath は、設定ファイルの置き場所（仮）を返す。
@@ -111,6 +115,32 @@ func LoadManifest(path string) (m ext.Manifest, warnings []error, err error) {
 	if err != nil {
 		return m, nil, &Error{Path: path, Msg: "宣言ファイルを読めない: " + err.Error()}
 	}
+	return parseManifest(path, data)
+}
+
+// ManifestChanged は、dir の宣言ファイルの今の内容が、本体が読んだときの内容 declared（Extension の Declared）と違うかを返す。
+//
+// 解釈した後の値で比べるので、コメント、空白、項目の順、未知の項目だけの違いでは false を返す。
+// 今の内容が宣言ファイルとして誤っているときは、本体が読んだときは誤りが無かったので、変わったとみなして true を返す。
+// ファイルを読めない（無い）ときは、変わったかを決められないので false を返す。拡張機能の入れ替えの途中と、削除の後が、これに当たる。
+// declared が nil なら false を返す。
+//
+// req: FR-524
+func ManifestChanged(dir string, declared *ext.Manifest) bool {
+	if declared == nil {
+		return false
+	}
+	path := filepath.Join(dir, ManifestFileName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	m, _, err := parseManifest(path, data)
+	return err != nil || !reflect.DeepEqual(m, *declared)
+}
+
+// parseManifest は、path から読んだ data を宣言ファイルとして解釈する。返す値は LoadManifest と同じである。
+func parseManifest(path string, data []byte) (m ext.Manifest, warnings []error, err error) {
 	s := newSource(path, data)
 	root, err := s.parseJSONC()
 	if err != nil {
@@ -228,9 +258,9 @@ func LoadExtensions(dirs []string, cfg Config) (exts []Extension, problems []err
 			problems = append(problems, e)
 		}
 		formats := formatOnSaveTypes(m.FormatOnSaveSetting, acts, settings)
-		acts = append(acts, cfg.ExtensionActivation[m.ID]...)
-		m.Activation = acts
-		exts = append(exts, Extension{Manifest: m, Dir: dir, Settings: settings, FormatOnSave: formats})
+		declared := m
+		m.Activation = slices.Concat(acts, cfg.ExtensionActivation[m.ID])
+		exts = append(exts, Extension{Manifest: m, Dir: dir, Settings: settings, FormatOnSave: formats, Declared: &declared})
 	}
 
 	ids := make([]string, 0, len(cfg.extPos))

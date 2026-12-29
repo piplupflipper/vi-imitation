@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/piplupflipper/vi-imitation/internal/config"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
 )
 
@@ -41,8 +42,10 @@ func (e *Editor) restartExtension(args []string) error {
 		return fmt.Errorf("E475: 無効な引数です: %s（この ID の拡張機能はありません）", id)
 	case e.extManage.sync != nil:
 		return errExtSyncRunning
-	case e.extManage.outdated[id]:
-		return fmt.Errorf("拡張機能 %s は、:ext sync の結果を反映するために、本体の起動し直しが要ります", id)
+	}
+	// 動いているプロセスを止めた後では、起動できずに失うので、止める前に確かめる。
+	if err := e.needsRestart(id); err != nil {
+		return err
 	}
 	if err := e.host.Restart(id); err != nil {
 		return fmt.Errorf("拡張機能 %s を起動し直せません: %w", id, err)
@@ -106,18 +109,71 @@ func (e *Editor) takeRestart(ev *exthost.StateChange) *clientView {
 	return c
 }
 
+// stoppedText は、拡張機能が止まったか、起動しなかった状態の変化 ev（再起動待ちか無効）の知らせの文を返す。
+//
+// req: FR-524
+func (e *Editor) stoppedText(ev *exthost.StateChange) string {
+	var text string
+	switch {
+	case errors.Is(ev.Err, exthost.ErrManifestChanged):
+		return fmt.Sprintf("拡張機能 %s は、宣言ファイルが変わったので起動しませんでした。使うには、本体の起動し直しが要ります", ev.Extension)
+	case ev.State == exthost.StateDisabled:
+		text = e.disabledText(ev.Extension)
+	default:
+		text = fmt.Sprintf("拡張機能 %s が異常終了しました", ev.Extension)
+	}
+	if ev.Err != nil {
+		text += ": " + ev.Err.Error()
+	}
+	return text
+}
+
 // disabledText は、失敗が続いて拡張機能 id を無効にした知らせの文を返す。戻し方を、異常の理由（呼び出し側が後に続ける）より前に書く。
 //
 // req: FR-505
 func (e *Editor) disabledText(id string) string {
 	how := fmt.Sprintf(":ext restart %s で起動し直せます", id)
-	if e.extManage.outdated[id] {
+	if e.needsRestart(id) != nil {
 		how = "本体の起動し直しが要ります"
 	}
 	return fmt.Sprintf("拡張機能 %s は失敗が続いたので無効にしました（%s）", id, how)
 }
 
-// markOutdated は、:ext sync の結果を反映するために本体の起動し直しが要る拡張機能として、id を記録する。
+// needsRestart は、使うために本体の起動し直しが要る拡張機能 id について、:ext restart を断る誤りを返す。要らなければ nil を返す。
+// 起動し直しが要るのは、:ext sync の後に Disable で止めたもの（markOutdated）と、宣言ファイルが変わったもの（manifestChanged）である。
+// 宣言ファイルは呼ぶたびに読むので、別の server の :ext sync による変更も見つける。
+//
+// req: FR-505, FR-524
+func (e *Editor) needsRestart(id string) error {
+	if e.extManage.outdated[id] {
+		return fmt.Errorf("拡張機能 %s は、:ext sync の結果を反映するために、本体の起動し直しが要ります", id)
+	}
+	for i := range e.cfg.Extensions {
+		if s := &e.cfg.Extensions[i]; s.Manifest.ID == id && manifestChanged(s) {
+			return fmt.Errorf("拡張機能 %s は、宣言ファイルが変わったので、本体の起動し直しが要ります", id)
+		}
+	}
+	return nil
+}
+
+// manifestChanged は、拡張機能 s の宣言ファイルが、本体が読んだときから変わったかを返す（config.ManifestChanged）。
+// exthost.Config.ManifestChanged に渡し、別の goroutine からも呼ぶので、エディタの状態を使わない。
+func manifestChanged(s *exthost.Spec) bool {
+	return config.ManifestChanged(s.Dir, s.Declared)
+}
+
+// changedManifests は、specs のうち、宣言ファイルが本体の読んだときから変わったものの ID の集合を返す。
+func changedManifests(specs []exthost.Spec) map[string]bool {
+	out := map[string]bool{}
+	for i := range specs {
+		if manifestChanged(&specs[i]) {
+			out[specs[i].Manifest.ID] = true
+		}
+	}
+	return out
+}
+
+// markOutdated は、:ext sync が Disable で止め、使うには本体の起動し直しが要る拡張機能として、id を記録する。
 // 本体は宣言ファイルを読み直さないので、記録は server が終わるまで残す。
 func (e *Editor) markOutdated(id string) {
 	if e.extManage.outdated == nil {

@@ -188,8 +188,9 @@ func messageLevel(l ext.MessageLevel) ui.MessageLevel {
 // stateChange は、拡張機能の状態の変化を処理する。異常で終わったら 1 行のメッセージで知らせ、表示のデータを消す（基本設計 8 章、6.7）。
 // 止まった拡張機能が option/set で入れた設定の値も捨てる（clearExtOptions。FR-190、FR-191）。
 // :ext restart による起動し直しの完了と、稼働中になる前の失敗は、コマンドを実行した client に知らせる（takeRestart）。
+// 宣言ファイルが変わったので起動しなかったことは、無効になったときに 1 回だけ知らせる。無効の拡張機能は起動の契機で起動しないので、繰り返さない。
 //
-// req: FR-505
+// req: FR-505, FR-524
 func (e *Editor) stateChange(ev *exthost.StateChange) {
 	asker := e.takeRestart(ev)
 	e.clearProgressLater(ev)
@@ -210,13 +211,7 @@ func (e *Editor) stateChange(ev *exthost.StateChange) {
 			delete(e.extManage.stopped, ev.Extension)
 			break
 		}
-		text := fmt.Sprintf("拡張機能 %s が異常終了しました", ev.Extension)
-		if ev.State == exthost.StateDisabled {
-			text = e.disabledText(ev.Extension)
-		}
-		if ev.Err != nil {
-			text += ": " + ev.Err.Error()
-		}
+		text := e.stoppedText(ev)
 		e.withView(asker, func() { e.showError(errors.New(text)) })
 	case exthost.StateNotStarted:
 		// 起動した後に未起動へ戻るのは、:ext sync が入れ替えの後に止めたとき（exthost.Host.Reload）と、

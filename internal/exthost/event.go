@@ -542,6 +542,7 @@ func MergeInto[T any](events []T, ev func(T) Event, accept func(T) bool, a *View
 
 // StateChange は、拡張機能の状態が変わったことを知らせる。
 // 異常による遷移（再起動待ちと無効）では、Err に異常の内容が入る。利用者への 1 行のメッセージに使う（基本設計 8 章）。
+// 宣言ファイルが変わったので起動しなかった無効への遷移では、Err は [ErrManifestChanged] である。
 type StateChange struct {
 	Extension string
 	State     State

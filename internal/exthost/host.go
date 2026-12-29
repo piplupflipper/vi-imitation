@@ -159,6 +159,11 @@ type Config struct {
 	// 空か、socket の契機を宣言した拡張機能が無ければ待ち受けない。
 	// 待ち受けたソケットのファイルは [Host.Close] で消す。
 	SocketPath string
+	// ManifestChanged は、拡張機能の今の宣言ファイルが、[Spec] を作ったときの内容から変わったかを返す関数である。
+	// 真を返した拡張機能は起動せず、再起動も待たずに無効にする（[ErrManifestChanged]。基本設計 5.6）。
+	// 子プロセスを起動する直前と、起動した直後（initialize を送る前）に、拡張機能ごとの監視の goroutine の上で呼ぶ。
+	// 複数の拡張機能について並行に呼ぶ。nil なら確かめない。
+	ManifestChanged func(*Spec) bool
 }
 
 // recoverPanic は、Host が起こす goroutine の始めに defer で呼ぶ（他の defer より後に書き、先に動かす）。
@@ -244,6 +249,9 @@ type Spec struct {
 	// FormatOnSave は、保存の前に必ず整形すると宣言したファイルの種類の名前である（[ext.Manifest] の FormatOnSaveSetting の doc）。
 	// 宣言していないか、設定で整形をやめていれば空である。[Host.SaveFormatters] が使う。
 	FormatOnSave []string
+	// Declared は、宣言ファイルから読んだままの内容である。Manifest と違い、設定で足した起動の契機を含まない。
+	// このパッケージは使わず、[Config.ManifestChanged] が今の宣言ファイルと比べるのに使う。nil なら比べない。
+	Declared *ext.Manifest
 }
 
 // command は、起動する実行ファイルのパスを返す。
@@ -272,7 +280,8 @@ const (
 	StateStopping
 	// StateRestartWait は、異常で子プロセスを終わらせ、再起動の待ち時間が過ぎるのを待っている状態である。
 	StateRestartWait
-	// StateDisabled は、連続の失敗が上限に達したか、[Host.Disable] で止めたので、自動では起動しない状態である。
+	// StateDisabled は、連続の失敗が上限に達したか、[Host.Disable] で止めたか、宣言ファイルが変わった（[ErrManifestChanged]）ので、
+	// 自動では起動しない状態である。
 	// [Host.Restart] で起動し直せる。
 	// 上限に達した失敗でも、いったん StateRestartWait へ移ってから、待たずにこの状態へ移る（図 4）。
 	StateDisabled
@@ -308,6 +317,9 @@ var (
 	// ErrOutboxFull は、拡張機能が標準入力を読まず、送信の列が [Config.MaxOutboxBytes] を超えたことを表す。
 	// 異常の理由として [StateChange] の Err に入る。
 	ErrOutboxFull = errors.New("exthost: extension is not reading its input (outbox limit exceeded)")
+	// ErrManifestChanged は、本体が読んだ後に宣言ファイルが変わったので、拡張機能を起動しなかったことを表す（[Config.ManifestChanged]）。
+	// 無効への [StateChange] の Err に入る。
+	ErrManifestChanged = errors.New("exthost: manifest changed since it was loaded")
 	// ErrClosed は、[Host.Close] の後に呼ばれたことを表す。
 	ErrClosed = errors.New("exthost: host closed")
 )
@@ -691,6 +703,8 @@ func (h *Host) Disable(id string) error {
 // それ以外の契機（操作、コマンド、socket）の拡張機能は、次にその契機が成り立ったときに起動する。
 //
 // 宣言ファイルは読み直さない。New に渡した Spec の起動の契機と command のパスのまま、そのパスの実行ファイルを起動する。
+// 宣言ファイルが変わっていれば、起動せずに無効にする（[Config.ManifestChanged]）。動いているプロセスも止まって戻らないので、
+// 呼び出し側は、変わっていないことを確かめてから呼ぶ。[Host.Restart] も同じである。
 func (h *Host) Reload(id string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()

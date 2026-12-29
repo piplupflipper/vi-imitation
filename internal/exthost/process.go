@@ -63,7 +63,8 @@ func (r *run) fail(err error) {
 }
 
 // supervise は、拡張機能のプロセスを起動して監視し、異常で終わったら待ち時間の後に再起動する。
-// 連続の失敗が上限に達するか、stop が閉じるか（[Host.Disable]、[Host.Reload]、[Host.Restart]）、Host が閉じると戻る（基本設計 5.2、図 4）。
+// 連続の失敗が上限に達するか、宣言ファイルが変わったので起動しないか（[ErrManifestChanged]）、
+// stop が閉じるか（[Host.Disable]、[Host.Reload]、[Host.Restart]）、Host が閉じると戻る（基本設計 5.2、図 4）。
 // stop で止めたときは、プロセスが終わってから、指示の移り先へ移す（stoppedLocked）。起動し直すなら、次のプロセスの supervise を起動して戻る。
 //
 // req: NFR-03
@@ -84,6 +85,15 @@ func (h *Host) supervise(e *extension, r *run, stop <-chan struct{}) {
 			// 止めている間に届き、まだ渡していないイベントは捨てる（Close と同じ扱い）。
 			h.purgeLocked(r)
 			h.stoppedLocked(e)
+			h.mu.Unlock()
+			return
+		}
+		if errors.Is(err, ErrManifestChanged) {
+			// 待っても戻らないので、失敗に数えず、再起動待ちを経ずに無効へ移る。無効の間は、起動の契機で起動せず、同じ知らせを繰り返さない。
+			e.run = nil
+			h.purgeLocked(r)
+			h.dropPendingLocked(e)
+			h.setStateLocked(e, StateDisabled, err)
 			h.mu.Unlock()
 			return
 		}
@@ -158,8 +168,25 @@ func (h *Host) restartDelay(failures int) time.Duration {
 // Host が閉じたとき（[ErrClosed]）と stop が閉じたとき（errStopped）は、正常な終了として [Host.terminate] の手順で止める。
 // 異常（5.2 の条件）のときは、プロセスグループごとすぐに SIGKILL を送る。
 // 異常な拡張機能は shutdown を処理できないことが多く、待つと再起動が遅れるためである。
+//
+// 宣言ファイルが変わっていれば（[Config.ManifestChanged]）、起動せずに [ErrManifestChanged] を返す。
+// すべての起動（起動の契機、問い合わせ、異常の後の再起動、[Host.Reload]、[Host.Restart]）がここへ来るので、確かめるのはここだけである。
+// 確かめてから実行ファイルを起動するまでの間に入れ替わることがあるので、起動した直後にもう一度確かめ、変わっていれば
+// initialize を送らずに SIGKILL で終わらせる。:ext sync（internal/extmgr）は、宣言ファイルと実行ファイルをディレクトリごと入れ替えるので、
+// 入れ替えた後の実行ファイルを起動したことは、2 回目の確かめで見つかる。
+//
+// 次の隙間が残る。どちらも、本体が入れ替えの全体を止めない限り無くせない。
+//
+//   - 2 回目の確かめで見つけたときは、新しい実行ファイルが、終わらせるまでの短い間だけ動く
+//   - 手でファイルを 1 つずつ替えたときは、宣言ファイルより先に替えた実行ファイルを起動しうる
+//     （2 回目の確かめの前後に、もう一度入れ替わったときも同じである）
+//
+// req: FR-524
 func (h *Host) runOnce(e *extension, r *run, stop <-chan struct{}) (err error) {
 	id := e.spec.Manifest.ID
+	if h.manifestChanged(e) {
+		return ErrManifestChanged
+	}
 	listener, conns, ok := h.takeSocketFiles(e)
 	if !ok {
 		return errStopped
@@ -205,10 +232,19 @@ func (h *Host) runOnce(e *extension, r *run, stop <-chan struct{}) (err error) {
 		<-stderrDone
 	}()
 
+	if h.manifestChanged(e) {
+		return ErrManifestChanged
+	}
 	if err := h.initialize(e, r, p, stop); err != nil {
 		return err
 	}
 	return h.monitor(r, p, stop)
+}
+
+// manifestChanged は、拡張機能 e の宣言ファイルが、本体が読んだときから変わったかを返す（[Config.ManifestChanged]）。
+// ファイルを読むので、Host.mu を持たずに呼ぶ。
+func (h *Host) manifestChanged(e *extension) bool {
+	return h.cfg.ManifestChanged != nil && h.cfg.ManifestChanged(&e.spec)
 }
 
 // terminate は、拡張機能のプロセスを正常に止める（基本設計 5.2）。

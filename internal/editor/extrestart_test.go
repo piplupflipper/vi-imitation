@@ -280,6 +280,7 @@ func TestExtRestartErrors(t *testing.T) {
 
 // :ext sync の結果を反映するために本体の起動し直しが要る拡張機能は、:ext restart を断る。
 // 実行ファイルだけの更新と、本体が使っていない同じ ID の拡張機能の更新では断らない。
+// 宣言ファイルが変わったときに断ることは、TestManifestChangedByOtherServer が確かめる。
 //
 // req: FR-505
 func TestExtRestartAfterSync(t *testing.T) {
@@ -294,7 +295,6 @@ func TestExtRestartAfterSync(t *testing.T) {
 		changed bool   // 宣言ファイルの中身が変わったか
 		refused bool
 	}{
-		{"宣言ファイルの変更", outcome(extmgr.ActionUpdated, "fake", "fake", "c"), "/ext/f", true, true},
 		{"ID の変更", outcome(extmgr.ActionUpdated, "fake", "other", "c"), "/ext/f", true, true},
 		{"削除", outcome(extmgr.ActionRemoved, "fake", "fake", ""), "/ext/f", false, true},
 		{"前のバージョンを戻せない失敗", outcome(extmgr.ActionFailed, "fake", "fake", ""), "/ext/f", false, true},

@@ -218,6 +218,57 @@ func TestLoadExtensions(t *testing.T) {
 	}
 }
 
+// 本体が読んだ後に宣言ファイルが変わったかは、設定で足した契機を除いた、解釈した後の値で比べる。
+// 動作に関わらない違いは変わったとみなさず、読めないファイルは変わったと決めない。
+//
+// req: FR-524
+func TestManifestChanged(t *testing.T) {
+	const act = `[{"on": "filetype", "pattern": "go"}, {"on": "settingsFileType", "pattern": "/types"}]`
+	const loaded = `{"id": "a", "command": "./a", "activation": ` + act + `}`
+	cfg, errs := Parse("config.jsonc", []byte(`{"extensions": {
+  "settings": {"a": {"types": ["c"]}}, "activation": {"a": [{"on": "filetype", "pattern": "python"}]}
+}}`))
+	if len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	for _, tt := range []struct {
+		name, src string
+		want      bool
+	}{
+		{"同じ", loaded, false},
+		{"コメント、空白、項目の順", "// 説明\n{\n  \"command\": \"./a\", \"id\": \"a\", // 名前\n  \"activation\": " + act + ",\n}\n", false},
+		{"未知の項目", `{"id": "a", "command": "./a", "later": 1, "activation": ` + act + `}`, false},
+		{"command", `{"id": "a", "command": "./b", "activation": ` + act + `}`, true},
+		{"起動の契機", `{"id": "a", "command": "./a", "activation": [{"on": "filetype", "pattern": "go"}]}`, true},
+		{"ID", `{"id": "b", "command": "./a", "activation": ` + act + `}`, true},
+		{"誤った宣言ファイル", `{"id": "a"`, true},
+		{"無い", "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := writeManifest(t, dir, "a", loaded)
+			exts, problems := LoadExtensions([]string{dir}, cfg)
+			if len(exts) != 1 || len(problems) != 0 {
+				t.Fatalf("exts = %+v, problems = %v", exts, problems)
+			}
+			if n, d := len(exts[0].Manifest.Activation), len(exts[0].Declared.Activation); n != 4 || d != 2 {
+				t.Errorf("契機の数 = %d、宣言のまま = %d; want 4、2", n, d)
+			}
+			if tt.src != "" {
+				writeManifest(t, dir, "a", tt.src)
+			} else if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if got := ManifestChanged(exts[0].Dir, exts[0].Declared); got != tt.want {
+				t.Errorf("ManifestChanged = %v, want %v", got, tt.want)
+			}
+			if ManifestChanged(exts[0].Dir, nil) {
+				t.Error("読んだ内容が無いのに、変わったとみなした")
+			}
+		})
+	}
+}
+
 // extensions.disabled に ID を書いた拡張機能は、利用者のディレクトリのものも同梱のものも一覧に入れない。
 // 見つからない ID と、文字列でない要素と空の ID は、設定の誤りとして知らせる。
 //
@@ -439,6 +490,7 @@ func TestExtensionFields(t *testing.T) {
 		{"Dir", reflect.TypeFor[string]()},
 		{"Settings", reflect.TypeFor[json.RawMessage]()},
 		{"FormatOnSave", reflect.TypeFor[[]string]()},
+		{"Declared", reflect.TypeFor[*ext.Manifest]()},
 	}
 	if typ.NumField() != len(want) {
 		t.Fatalf("項目の数 = %d", typ.NumField())
