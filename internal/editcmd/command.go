@@ -69,24 +69,24 @@ const ProviderExtension = " provider"
 func (r Ref) Provider() bool { return r.Extension == ProviderExtension }
 
 // CommandLineExtension は、コマンドラインに文字列を入れて止まる本体の操作の Ref.Extension に入れる値である。
-// Ref.ID には、コマンドラインに入れる文字列（先頭の : を除いたもの。"rename <cword>" など）を入れる。
-// 末尾の CommandLineWord は、カーソルの位置の単語に置き換える（CommandLineText）。
+// Ref.ID には、コマンドラインに入れる文字列（先頭の : を除いたもの。"rename <identifier>" など）を入れる。
+// 末尾の CommandLineIdentifier は、カーソルの位置の識別子に置き換える（CommandLineText）。
 // 実行の側（internal/command）は、キーで呼ばれるとコマンドラインモードへ移り、文字列を入力した状態で止まる。
 // 利用者が続けて打った文字を足して <CR> で実行し、<Esc> で何も実行せずに戻る。
 // 値は空白を含むので、宣言ファイルの拡張機能の ID（空白を含めない。ext.Manifest.Validate）と重ならない。
 const CommandLineExtension = " cmdline"
 
-// CommandLineWord は、CommandLineExtension の操作の Ref.ID の末尾に書くと、キーを打った時点のカーソルの位置の単語を表す印である
-// （Vim の <cword> と同じ名前）。
-const CommandLineWord = "<cword>"
+// CommandLineIdentifier は、CommandLineExtension の操作の Ref.ID の末尾に書くと、キーを打った時点のカーソルの位置の識別子を表す印である。
+// 識別子の取り方は internal/command/target の IdentifierAt が決める。Vim の <cword> とは、文字の種類が変わる所で切らないことが違う。
+const CommandLineIdentifier = "<identifier>"
 
 // CommandLine は、コマンドラインに文字列を入れて止まる本体の操作であるかを返す（CommandLineExtension）。
 func (r Ref) CommandLine() bool { return r.Extension == CommandLineExtension }
 
-// CommandLineText は、CommandLineExtension の操作がコマンドラインに入れる文字列のうち、決まった部分（末尾の CommandLineWord を除いたもの）と、
-// 続けてカーソルの位置の単語を入れるかを返す。
-func (r Ref) CommandLineText() (text string, word bool) {
-	return strings.CutSuffix(r.ID, CommandLineWord)
+// CommandLineText は、CommandLineExtension の操作がコマンドラインに入れる文字列のうち、決まった部分（末尾の CommandLineIdentifier を除いたもの）と、
+// 続けてカーソルの位置の識別子を入れるかを返す。
+func (r Ref) CommandLineText() (text string, identifier bool) {
+	return strings.CutSuffix(r.ID, CommandLineIdentifier)
 }
 
 // Target は、オペレーターまたはモーションの対象である。

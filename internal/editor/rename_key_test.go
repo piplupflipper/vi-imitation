@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -116,14 +117,24 @@ func TestRenameKeyListAndHelp(t *testing.T) {
 			row = &rows[i]
 		}
 	}
-	if row == nil || row.Source != sourceBuiltin || row.Extension != "" || !row.Ref.CommandLine() || row.Ref.ID != "rename <cword>" {
+	if row == nil || row.Source != sourceBuiltin || row.Extension != "" || !row.Ref.CommandLine() || row.Ref.ID != "rename <identifier>" {
 		t.Fatalf("<Space>ln row = %+v", row)
 	}
 	const desc = "名前を変える（LSP）。コマンドラインに :rename と現在の名前を入れる"
 	h.keys("<Space>l?")
 	h.settle()
-	if _, text := h.listText(); !strings.Contains(text, desc) || strings.Contains(text, " cmdline") || strings.Contains(text, "<cword>") {
+	if _, text := h.listText(); !strings.Contains(text, desc) || strings.Contains(text, " cmdline") || strings.Contains(text, "<identifier>") {
 		t.Errorf("<Space>l? list:\n%s", text)
+	}
+	// 設定の keymap で操作 rename を割り当てたキーも、<Space>l で始まらないが LSP の操作のキーなので、LSP の一覧に出る。DAP の一覧には出ない。
+	for group, want := range map[string]bool{input.KeyGroupLSP: true, input.KeyGroupDAP: false} {
+		h.e.do(func() { rows = h.e.keyRows(group, editcmd.MustParseKeys("<Space>")) })
+		got := slices.ContainsFunc(rows, func(r keyRow) bool {
+			return r.Label == "<F3>" && r.Source == sourceUser && r.Description == desc
+		})
+		if got != want {
+			t.Errorf("%s の一覧の <F3> の行 = %v, want %v", group, got, want)
+		}
 	}
 
 	for _, tt := range []struct {

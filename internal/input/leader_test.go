@@ -49,7 +49,7 @@ func TestProviderKeys(t *testing.T) {
 			t.Fatal(err)
 		}
 		b, ok := km.Lookup(MapNormal, ks)
-		if !ok || b.Kind != BindAction || b.Ref != (editcmd.Ref{ID: "rename <cword>", Extension: editcmd.CommandLineExtension}) ||
+		if !ok || b.Kind != BindAction || b.Ref != (editcmd.Ref{ID: "rename <identifier>", Extension: editcmd.CommandLineExtension}) ||
 			b.NextMode != editcmd.ModeCommandLine || b.Description == "" {
 			t.Errorf("leader %s, <Leader>ln: got %+v, %v", leader, b, ok)
 		}

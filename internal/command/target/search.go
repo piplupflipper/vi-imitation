@@ -127,19 +127,6 @@ func WordPatternAt(b *buffer.Buffer, at buffer.Position) (string, buffer.Positio
 	return pat, buffer.Position{Line: at.Line, Byte: start}, nil
 }
 
-// WordAt は、カーソルの位置 at にある単語を返す。単語の取り方は * と #（WordPattern）と同じである。
-// カーソルが単語の上に無ければ（空白、記号、行末、空の行）、行の先に単語があっても空を返す。
-//
-// req: FR-520
-func WordAt(b *buffer.Buffer, at buffer.Position) string {
-	line := b.Line(at.Line)
-	start, end, keyword, ok := identAt(line, at.Byte)
-	if !ok || !keyword || start > at.Byte {
-		return ""
-	}
-	return line[start:end]
-}
-
 // identAt は、line の at から、* と # が検索する単語か文字列の範囲 [start, end) を返す。keyword は単語であるかを表す。
 func identAt(line string, at int) (start, end int, keyword, ok bool) {
 	i := at

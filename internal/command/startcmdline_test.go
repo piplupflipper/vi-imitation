@@ -11,12 +11,12 @@ import (
 
 // newStartCommandLineState は、既定のキー（<Space>ln が :rename と現在の名前を入れて止まる）に加えて、
 // ノーマルモードの <C-d> と <C-u>（既定の half-page-down と half-page-up を置き換える）に、コマンドラインに "dup.line " を入れて止まる操作と、
-// "dup.line " とカーソルの位置の単語を入れて止まる操作（editcmd.CommandLineExtension）を割り当てた State を返す。
+// "dup.line " とカーソルの位置の識別子を入れて止まる操作（editcmd.CommandLineExtension）を割り当てた State を返す。
 // :dup.line は fakeExt の拡張機能のコマンドである（newExtCommandState）。
 func newStartCommandLineState(t *testing.T, text string) (*State, *fakeExt) {
 	t.Helper()
 	km := extKeymap(t)
-	for keys, id := range map[string]string{"<C-d>": "dup.line ", "<C-u>": "dup.line " + editcmd.CommandLineWord} {
+	for keys, id := range map[string]string{"<C-d>": "dup.line ", "<C-u>": "dup.line " + editcmd.CommandLineIdentifier} {
 		err := km.Override(input.Binding{
 			Kind: input.BindAction, Modes: input.MapNormal, Keys: editcmd.MustParseKeys(keys),
 			Ref: editcmd.Ref{ID: id, Extension: editcmd.CommandLineExtension}, NextMode: editcmd.ModeCommandLine,
@@ -52,10 +52,10 @@ func TestStartCommandLineRename(t *testing.T) {
 	}
 }
 
-// 現在の名前は、カーソルの位置の単語（* と同じ取り方）である。カーソルが単語の上に無ければ "rename " だけを入れる。
+// 現在の名前は、カーソルの位置の識別子（target.IdentifierAt）である。カーソルが識別子の上に無ければ "rename " だけを入れる。
 //
 // req: FR-520
-func TestStartCommandLineWord(t *testing.T) {
+func TestStartCommandLineIdentifier(t *testing.T) {
 	for _, tt := range []struct{ text, keys, want string }{
 		{"foo_bar(baz)", "", "rename foo_bar"},
 		{"foo_bar(baz)", "fr", "rename foo_bar"},
@@ -64,6 +64,7 @@ func TestStartCommandLineWord(t *testing.T) {
 		{"  foo", "", "rename "},
 		{"  foo", "$", "rename foo"},
 		{"x.名前 = 1", "f名", "rename 名前"},
+		{"func test顧客の一覧() {", "f顧", "rename test顧客の一覧"},
 		{"", "", "rename "},
 	} {
 		s, _ := newStartCommandLineState(t, tt.text)
@@ -76,10 +77,10 @@ func TestStartCommandLineWord(t *testing.T) {
 
 // 現在の名前を入れたコマンドラインでも、行の編集、入力の履歴、マクロは、: で打った行と同じに働く。
 // <BS> は末尾から 1 文字ずつ消し、<Up> は入っている行で始まる履歴をたどる。<Esc> で終えた行も履歴に積む。
-// マクロは打ったキーを記録し、再生では、再生の時点のカーソルの位置の単語が入る。
+// マクロは打ったキーを記録し、再生では、再生の時点のカーソルの位置の識別子が入る。
 //
 // req: FR-520
-func TestStartCommandLineWordEdit(t *testing.T) {
+func TestStartCommandLineIdentifierEdit(t *testing.T) {
 	s, ext := newStartCommandLineState(t, "foo\nbar")
 	feedKeys(s, "<Space>ln<BS>x<Esc>")
 	if s.Mode() != ModeNormal || s.CommandLine() != "" || s.buf.Text() != "foo\nbar" {
@@ -119,7 +120,7 @@ func TestStartCommandLineCheck(t *testing.T) {
 	if err := r[len(r)-1].Err; err == nil || err.Error() != "rename の提供者がありません" {
 		t.Errorf("err = %v", err)
 	}
-	if s.Mode() != ModeNormal || s.CommandLine() != "" || !slices.Equal(got, []string{"rename <cword>"}) {
+	if s.Mode() != ModeNormal || s.CommandLine() != "" || !slices.Equal(got, []string{"rename <identifier>"}) {
 		t.Errorf("mode = %v, cmdline = %q, checked = %q", s.Mode(), s.CommandLine(), got)
 	}
 	// : で打ったコマンドラインは確かめない。

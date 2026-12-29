@@ -426,7 +426,7 @@ type providerSpec struct {
 	// line は、オペレーターを重ねて行を対象にするキー（gqq）の説明文である（Binding.LineDescription）。
 	line string
 	// cmdline が空でなければ、キーは提供者をすぐに呼ばずに、コマンドラインに cmdline を入れて止まる
-	// （editcmd.CommandLineExtension の操作。#659）。末尾の editcmd.CommandLineWord は、カーソルの位置の単語になる。
+	// （editcmd.CommandLineExtension の操作。#659）。末尾の editcmd.CommandLineIdentifier は、カーソルの位置の識別子になる。
 	// 設定の keymap で id を割り当てたキーも、既定のキーと同じ動作になる（UserBinding）。
 	cmdline string
 }
@@ -449,7 +449,7 @@ var providerKeys = []providerSpec{
 	{keys: "<Leader>lt", id: ProviderPeekPrefix + "typeDefinition", kind: BindAction, desc: "型の定義をポップアップで見る（LSP）"},
 	{keys: "<Leader>lT", id: "typeDefinition", kind: BindAction, desc: "型の定義へ移る（LSP）"},
 	{keys: "<Leader>lr", id: "references", kind: BindAction, desc: "参照の一覧（LSP）"},
-	{keys: "<Leader>ln", id: "rename", kind: BindAction, desc: "名前を変える（LSP）", cmdline: "rename " + editcmd.CommandLineWord},
+	{keys: "<Leader>ln", id: "rename", kind: BindAction, desc: "名前を変える（LSP）", cmdline: "rename " + editcmd.CommandLineIdentifier},
 	{keys: "<Leader>la", id: "codeAction", kind: BindAction, desc: "コードアクション（LSP）"},
 	{keys: "<Leader>ls", id: "documentSymbols", kind: BindAction, desc: "ファイルのシンボルの一覧（LSP）"},
 	{keys: "<Leader>lS", id: "workspaceSymbols", kind: BindAction, desc: "ワークスペースのシンボルの一覧（LSP）"},
@@ -583,8 +583,8 @@ func ProviderGroup(id string) string {
 
 // ProviderOperations は、既定のキーの表（providerKeys）にある、提供者へ振り分ける操作の ID の一覧を、表の順に重なりなく返す。
 // ProviderPeekPrefix の付いたものと診断のものを含む。キーの一覧（keyListKeys）は含まない。
-// 既定のキーが操作を呼ばずにコマンドラインに入る行（cmdline。<leader>ln の rename）の ID も含む。その操作は既定のキーからは呼ばれず、
-// 設定の keymap で割り当てたキーとコマンドラインから呼ばれる。
+// キーが提供者をすぐに呼ばずにコマンドラインに入る行（cmdline。<leader>ln の rename）の ID も含む。その操作は、既定のキーからも、
+// 設定の keymap で割り当てたキーからも直に呼ばれず、コマンドライン（:rename 新しい名前）から呼ばれる。
 func ProviderOperations() []string {
 	var ids []string
 	seen := map[string]bool{}
@@ -670,9 +670,9 @@ func providerBinding(s providerSpec, keys []editcmd.Key) Binding {
 func (b *Binding) setCommandLine(cmdline string) {
 	b.Ref = editcmd.Ref{ID: cmdline, Extension: editcmd.CommandLineExtension}
 	b.NextMode = editcmd.ModeCommandLine
-	text, word := b.Ref.CommandLineText()
+	text, identifier := b.Ref.CommandLineText()
 	b.Description += "。コマンドラインに :" + strings.TrimSpace(text)
-	if word {
+	if identifier {
 		b.Description += " と現在の名前"
 	} else {
 		b.Description += " "
@@ -681,7 +681,7 @@ func (b *Binding) setCommandLine(cmdline string) {
 }
 
 // CommandLineAction は、コマンドラインに文字列を入れて止まるキーの登録（setCommandLine。Ref.ID が cmdline）について、
-// そのキーが受け持つ提供者の操作の ID（<leader>ln の "rename <cword>" なら rename）を返す。
+// そのキーが受け持つ提供者の操作の ID（<leader>ln の "rename <identifier>" なら rename）を返す。
 // 既定のキーの表（providerKeys）に cmdline の行が無ければ ok は false である。
 // internal/editor がコマンドラインへ入る前に提供者の有無を確かめるのと、文書の生成（cmd/docgen）が既定のキーを操作の ID の行に出すのに使う。
 //
