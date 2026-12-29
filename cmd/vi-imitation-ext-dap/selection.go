@@ -57,7 +57,7 @@ func (d *debugger) selectionLocked() selection {
 		return selection{}
 	}
 	s := d.cur
-	return selection{session: s, thread: s.thread, hasThread: s.hasThread, frame: s.frame, hasFrame: s.hasFrame}
+	return selection{session: s, thread: s.stopState.thread, hasThread: s.stopState.hasThread, frame: s.stopState.frame, hasFrame: s.stopState.hasFrame}
 }
 
 // currentSelection は、今のセッションと、その選んでいるスレッドとフレームを返す（後の issue のデバッグのペインが引く）。
@@ -92,8 +92,8 @@ func (d *debugger) selectSession(s *session) bool {
 // req: FR-287
 func (d *debugger) selectThread(s *session, thread int, name string) bool {
 	return d.choose(s, func() {
-		s.thread, s.hasThread, s.frame, s.hasFrame = thread, true, 0, false
-		s.picked = &threadPick{id: thread, name: name}
+		s.stopState.thread, s.stopState.hasThread, s.stopState.frame, s.stopState.hasFrame = thread, true, 0, false
+		s.stopState.picked = &threadPick{id: thread, name: name}
 	})
 }
 
@@ -103,8 +103,8 @@ func (d *debugger) selectThread(s *session, thread int, name string) bool {
 // req: FR-287
 func (d *debugger) selectThreadFrame(s *session, thread, frame int, name string) bool {
 	return d.choose(s, func() {
-		s.thread, s.hasThread, s.frame, s.hasFrame = thread, true, frame, true
-		s.picked = &threadPick{id: thread, name: name}
+		s.stopState.thread, s.stopState.hasThread, s.stopState.frame, s.stopState.hasFrame = thread, true, frame, true
+		s.stopState.picked = &threadPick{id: thread, name: name}
 	})
 }
 
@@ -116,7 +116,7 @@ func (d *debugger) selectThreadFrame(s *session, thread, frame int, name string)
 //
 // req: FR-287
 func (d *debugger) selectFrame(s *session, frame int) bool {
-	return d.choose(s, func() { s.frame, s.hasFrame = frame, true })
+	return d.choose(s, func() { s.stopState.frame, s.stopState.hasFrame = frame, true })
 }
 
 // choose は、s を今のセッションにし、mu を持って set を呼び、s の世代を進めて、選択が変わったことを知らせる。
@@ -128,7 +128,7 @@ func (d *debugger) choose(s *session, set func()) bool {
 	}
 	d.cur = s
 	set()
-	s.reselected = true
+	s.stopState.reselected = true
 	s.gen.Add(1)
 	d.pane.markDirty(secThreads, secScopes, secWatches)
 	sel := d.selectionLocked()
@@ -143,12 +143,12 @@ func (d *debugger) choose(s *session, set func()) bool {
 //
 // req: FR-285
 func (d *debugger) targetLocked() (s *session, changed bool) {
-	if d.cur != nil && d.cur.halted {
+	if d.cur != nil && d.cur.stopState.halted {
 		return d.cur, false
 	}
 	for _, x := range d.sessions {
 		// 終わりかけのセッション（ending）は、止まったまま終わりかけても送り先に選ばない（#668）。
-		if x.halted && !x.ending.Load() {
+		if x.stopState.halted && !x.ending.Load() {
 			d.cur = x
 			x.redirected = true
 			return x, true
@@ -166,7 +166,7 @@ func (d *debugger) pickCurrentLocked(ended *session) *session {
 // pickCurrent は、pickCurrentLocked の規則で、ended の代わりの今のセッションを sessions から選ぶ。mu を持って呼ぶ。
 func pickCurrent(sessions []*session, ended *session) *session {
 	for _, s := range sessions {
-		if s.halted {
+		if s.stopState.halted {
 			return s
 		}
 	}

@@ -169,11 +169,11 @@ func (p *pane) completeRepl(ctx context.Context, ticket uint64, prefix string) (
 	return ext.ConsoleCompleteResult{OK: true, Items: replCompletionItems(prefix, res.Targets)}, nil
 }
 
-// lastResumed は、セッション s に最後に続行かステップ実行を送った時刻（session.resumedAt）を返す。
+// lastResumed は、セッション s に最後に続行かステップ実行を送った時刻（session.stopState.resumedAt）を返す。
 func (d *debugger) lastResumed(s *session) time.Time {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return s.resumedAt
+	return s.stopState.resumedAt
 }
 
 // replCompletionItems は、カーソルまでの入力の行 prefix への completions の候補 targets を、本体の候補（ext.ConsoleCompletionItem）にする。

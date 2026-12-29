@@ -66,10 +66,10 @@ func (d *debugger) snapshot() (ss []sessionSnap, cur *session, started bool) {
 	}
 	for _, s := range live {
 		ss = append(ss, sessionSnap{
-			s: s, halted: s.halted, configured: s.configured, thread: s.thread, hasThread: s.hasThread,
-			frame: s.frame, hasFrame: s.hasFrame, stoppedThread: s.stoppedThread, hasStoppedThread: s.hasStoppedThread,
+			s: s, halted: s.stopState.halted, configured: s.configured, thread: s.stopState.thread, hasThread: s.stopState.hasThread,
+			frame: s.stopState.frame, hasFrame: s.stopState.hasFrame, stoppedThread: s.stopState.stoppedThread, hasStoppedThread: s.stopState.hasStoppedThread,
 			gen:                   s.gen.Load(),
-			stopping:              s.stopGen != 0 && s.stopGen == s.gen.Load(),
+			stopping:              s.stopState.stopGen != 0 && s.stopState.stopGen == s.gen.Load(),
 			supportsSetVariable:   s.supports(func(c *capabilities) bool { return c.SupportsSetVariable }),
 			supportsSetExpression: s.supports(func(c *capabilities) bool { return c.SupportsSetExpression }),
 			supportsClipboard:     s.supports(func(c *capabilities) bool { return c.SupportsClipboardContext }),
@@ -127,10 +127,10 @@ func (d *debugger) runningHold() time.Duration {
 		}
 		var left time.Duration
 		switch {
-		case !s.halted && !s.resumedAt.IsZero():
-			left = runningShowDelay - time.Since(s.resumedAt)
-		case s.halted && s.burst && !s.shownAt.IsZero():
-			left = settleDelay - time.Since(s.shownAt)
+		case !s.stopState.halted && !s.stopState.resumedAt.IsZero():
+			left = runningShowDelay - time.Since(s.stopState.resumedAt)
+		case s.stopState.halted && s.stopState.burst && !s.stopState.shownAt.IsZero():
+			left = settleDelay - time.Since(s.stopState.shownAt)
 		}
 		hold = max(hold, left)
 	}
