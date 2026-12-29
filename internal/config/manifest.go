@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tailscale/hujson"
@@ -143,6 +144,7 @@ const (
 // declared が nil なら、読まずに false と nil を返す。
 //
 // 応答の止まったファイルシステムでも、ctx が終われば戻る。このとき、読み取りの goroutine は、読み取りが戻るまで残る。
+// 同じファイルを繰り返し確かめても、残る goroutine は増えない（runManifestIO）。
 // 読み取りと読み直しの間を待つので、イベントループの上では呼ばない。
 //
 // req: FR-524
@@ -194,28 +196,81 @@ type manifestRead struct {
 	err     error
 }
 
-// readManifest は、path を別の goroutine で読む。読み取りが戻る前に ctx が終われば、待つのをやめて ok を false にする。
+// readManifest は、path を読む。読み取りが戻る前に ctx が終われば、待つのをやめて ok を false にする。
+//
+// 更新時刻は、読む前のものを取る。読む間に書き直されたら、次に読むときの更新時刻が違う。
+// 更新時刻を取る操作と中身を読む操作は、それぞれ runManifestIO で行うので、止まったファイルを何度確かめても、残る goroutine は増えない。
+// 中身を読む操作の鍵には、取った属性を入れる。止まったファイルが別のファイルに替われば、止まった読み取りを待たずに読む。
 func readManifest(ctx context.Context, path string) (r manifestRead, ok bool) {
-	if ctx.Err() != nil {
-		return r, false
+	var fi fs.FileInfo
+	var statErr error
+	if !runManifestIO(ctx, manifestIOKey{path: path}, func() { fi, statErr = os.Stat(path) }) {
+		return manifestRead{}, false
 	}
-	ch := make(chan manifestRead, 1)
-	go func() {
-		var got manifestRead
-		// 更新時刻は、読む前のものを取る。読む間に書き直されたら、次に読むときの更新時刻が違う。
-		fi, err := os.Stat(path)
-		if err == nil {
-			got.modTime = fi.ModTime()
-			got.data, err = os.ReadFile(path)
+	if statErr != nil {
+		return manifestRead{err: statErr}, true
+	}
+	var data []byte
+	var readErr error
+	key := manifestIOKey{path: path, mode: fi.Mode(), modTime: fi.ModTime().UnixNano(), size: fi.Size()}
+	if !runManifestIO(ctx, key, func() { data, readErr = os.ReadFile(path) }) {
+		return manifestRead{}, false
+	}
+	return manifestRead{data: data, modTime: fi.ModTime(), err: readErr}, true
+}
+
+// manifestIOKey は、宣言ファイルの操作のうち、同時に 1 つだけ動かすものを見分ける値である。属性を取る操作では、path のほかは空である。
+type manifestIOKey struct {
+	path          string
+	mode          fs.FileMode
+	modTime, size int64
+}
+
+// manifestIO は、動いている操作の鍵から、終わると閉じるチャネルへの表である。複数の拡張機能と goroutine から使う。
+var manifestIO = struct {
+	mu      sync.Mutex
+	running map[manifestIOKey]chan struct{}
+}{running: map[manifestIOKey]chan struct{}{}}
+
+// runManifestIO は、標準ライブラリのファイルの操作 f を別の goroutine で行い、終わるまで待つ。
+// 先に ctx が終われば、待つのをやめて false を返す。f は、操作が戻るまで残るので、呼び出し側は、false のときに f の結果を読まない。
+//
+// 同じ key の前の操作が戻っていなければ、終わるまで f を始めない。応答の止まったファイルを繰り返し確かめても、残る goroutine は key ごとに 1 つである。
+// 前の操作の結果は使わず、終わった後に f を行う。前の操作は、ファイルが入れ替わる前に始まったものかもしれず、
+// その結果を使うと、呼び出した後の内容を確かめたことにならないためである（exthost の、起動した直後の確かめ）。
+func runManifestIO(ctx context.Context, key manifestIOKey, f func()) bool {
+	done := make(chan struct{})
+	for {
+		if ctx.Err() != nil {
+			return false
 		}
-		got.err = err
-		ch <- got
+		manifestIO.mu.Lock()
+		prev, busy := manifestIO.running[key]
+		if !busy {
+			manifestIO.running[key] = done
+		}
+		manifestIO.mu.Unlock()
+		if !busy {
+			break
+		}
+		select {
+		case <-prev:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	go func() {
+		f()
+		manifestIO.mu.Lock()
+		delete(manifestIO.running, key)
+		manifestIO.mu.Unlock()
+		close(done)
 	}()
 	select {
-	case r = <-ch:
-		return r, true
+	case <-done:
+		return true
 	case <-ctx.Done():
-		return r, false
+		return false
 	}
 }
 

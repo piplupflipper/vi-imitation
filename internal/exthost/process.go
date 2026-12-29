@@ -25,8 +25,6 @@ var (
 	errConnClosed  = errors.New("exthost: connection closed")
 	// errStopped は、[Host.Disable]、[Host.Reload]、[Host.Restart] で止めたことを表す。異常ではないので、連続の失敗に数えない。
 	errStopped = errors.New("exthost: extension stopped")
-	// errManifestCheck は、期限までに宣言ファイルを確かめられなかったことを表す（[Config.CheckManifest]）。
-	errManifestCheck = errors.New("exthost: cannot check the manifest")
 )
 
 // stderrDrainTimeout は、子プロセスを終わらせた後に、標準エラー出力の残りを読み切るのを待つ上限である。
@@ -258,7 +256,7 @@ func (h *Host) runOnce(e *extension, r *run, stop <-chan struct{}) (err error) {
 }
 
 // checkManifest は、拡張機能 e の宣言ファイルが、本体が読んだときから変わっていないことを確かめる（[Config.CheckManifest]）。
-// 変わっていれば [ErrManifestChanged]、[Config.InitTimeout] までに確かめられなければ errManifestCheck を包んだ誤りを返す。
+// 変わっていれば [ErrManifestChanged]、[Config.InitTimeout] までに確かめられなければ [ErrManifestCheck] を包んだ誤りを返す。
 // 待つ間に Host が閉じたら [ErrClosed]、stop が閉じたら errStopped を返す。
 // ファイルの読み取りを待つので、Host.mu を持たずに、イベントループの外で呼ぶ。
 //
@@ -292,7 +290,7 @@ func (h *Host) checkManifest(e *extension, stop <-chan struct{}) error {
 	if ctx.Err() != nil {
 		err = context.Cause(ctx)
 	}
-	return fmt.Errorf("%w: %w", errManifestCheck, err)
+	return fmt.Errorf("%w: %w", ErrManifestCheck, err)
 }
 
 // terminate は、拡張機能のプロセスを正常に止める（基本設計 5.2）。

@@ -327,6 +327,9 @@ var (
 	// 無効への [StateChange] と、[RestartRefused] の Err に入る。
 	// これで無効になった拡張機能への問い合わせは、[ErrUnavailable] と一緒に包んだ誤りを返す。
 	ErrManifestChanged = errors.New("exthost: manifest changed since it was loaded")
+	// ErrManifestCheck は、[Config.InitTimeout] までに宣言ファイルを確かめられなかったので、拡張機能を起動しなかったか、止めなかったことを表す。
+	// 再起動待ちへの [StateChange] と、[RestartRefused] の Err に入る。起動しなかったことは、異常と同じく連続の失敗に数える。
+	ErrManifestCheck = errors.New("exthost: cannot check the manifest")
 	// ErrClosed は、[Host.Close] の後に呼ばれたことを表す。
 	ErrClosed = errors.New("exthost: host closed")
 )

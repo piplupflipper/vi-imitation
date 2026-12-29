@@ -91,7 +91,7 @@ git の出力を読む `internal/extmgr` の `gitOutput.Write` は、`recoverPan
 | `internal/extmgr` の `startWith` が使う `ext/childproc` の `OnSpawnThread` | 子プロセスを起動する `cmd.Start` |
 | `internal/editor` の `runShell` と `internal/extmgr` の `startWith` が `cmd.Cancel` に入れた関数 | 子プロセスのグループへシグナルを送る `syscall.Kill` |
 | 子プロセスの入出力を `bytes.Buffer` か `bytes.Reader` で受け渡す箇所 | 標準ライブラリの型の `Write` と `Read` |
-| `internal/config` の `readManifest` | 宣言ファイルを読む `os.Stat` と `os.ReadFile` |
+| `internal/config` の `runManifestIO` | 宣言ファイルを読む `os.Stat` と `os.ReadFile` |
 | `internal/exthost` の `Host.queryContext` | context の取り消し（`context.AfterFunc`） |
 | `internal/mux` の `Herdr.call` | ソケットを閉じる `net.Conn` の `Close`（`context.AfterFunc`） |
 

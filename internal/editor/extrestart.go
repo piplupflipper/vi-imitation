@@ -143,7 +143,7 @@ func manifestRefusal(err error, done, purpose string) string {
 	return fmt.Sprintf("宣言ファイルを確かめられないので%s: %v", done, err)
 }
 
-// notStartedText は、宣言ファイルが変わったので起動しなかった拡張機能の、理由と直し方の文を返す。
+// notStartedText は、宣言ファイルが変わったか確かめられないので起動しなかった拡張機能の、理由と直し方の文を返す。
 // 起動しなかったときの知らせ（stoppedText）と、後から操作を呼んだときの誤り（unavailableError）で同じ文を使う。
 func notStartedText(err error) string {
 	return manifestRefusal(err, "起動しませんでした", "使うには")
@@ -155,7 +155,8 @@ func notStartedText(err error) string {
 func (e *Editor) stoppedText(ev *exthost.StateChange) string {
 	var text string
 	switch {
-	case errors.Is(ev.Err, exthost.ErrManifestChanged):
+	case errors.Is(ev.Err, exthost.ErrManifestChanged), ev.State == exthost.StateRestartWait && errors.Is(ev.Err, exthost.ErrManifestCheck):
+		// どちらも、本体が起動をやめたもので、拡張機能が終わったのではないので、「異常終了しました」とは書かない。
 		return fmt.Sprintf("拡張機能 %s は、%s", ev.Extension, notStartedText(ev.Err))
 	case ev.State == exthost.StateDisabled:
 		text = e.disabledText(ev.Extension)

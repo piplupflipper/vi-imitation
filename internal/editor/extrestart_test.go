@@ -540,6 +540,11 @@ func TestExtRestartRecord(t *testing.T) {
 			"拡張機能 fake は失敗が続いたので無効にしました（:ext restart fake で起動し直せます）: boom", false,
 		},
 		{"宣言ファイルの変更", exthost.StateChange{State: exthost.StateDisabled, ByRestart: true, Err: exthost.ErrManifestChanged}, refusedFake, "", false},
+		{
+			"宣言ファイルを確かめられない",
+			exthost.StateChange{State: exthost.StateRestartWait, ByRestart: true, Err: fmt.Errorf("%w: %w", exthost.ErrManifestCheck, crash)},
+			"拡張機能 fake は、宣言ファイルを確かめられないので起動しませんでした: exthost: cannot check the manifest: boom", "", false,
+		},
 	} {
 		h.e.do(func() {
 			for _, c := range h.clients() {

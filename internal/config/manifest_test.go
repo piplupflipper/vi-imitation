@@ -7,8 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -331,17 +333,94 @@ func TestManifestChangedWhileWriting(t *testing.T) {
 }
 
 // 読み取りが戻らないファイルでも、ctx が終われば、変わったと決めずに戻る。応答の止まったファイルは、書き手のいない FIFO で代える。
+// 繰り返しても、戻らない読み取りは 1 つだけで、ファイルを置き換えれば、その読み取りを待たずに確かめられる。
 //
 // req: FR-524
 func TestManifestChangedStuck(t *testing.T) {
-	dir := t.TempDir()
-	if err := syscall.Mkfifo(filepath.Join(dir, ManifestFileName), 0o600); err != nil {
+	const loaded = `{"id": "a", "command": "./a", "activation": [{"on": "filetype", "pattern": "go"}]}`
+	root := t.TempDir()
+	dir := filepath.Join(root, "a")
+	path := writeManifest(t, root, "a", loaded)
+	declared, _, err := LoadManifest(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer cancel()
-	if got, err := ManifestChanged(ctx, dir, &ext.Manifest{ID: "a"}); got || !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("ManifestChanged = %v, %v; want false, DeadlineExceeded", got, err)
+	// running は、path の、戻っていない操作の数である。
+	running := func() (n int) {
+		manifestIO.mu.Lock()
+		defer manifestIO.mu.Unlock()
+		for k := range manifestIO.running {
+			if k.path == path {
+				n++
+			}
+		}
+		return n
+	}
+	if err = os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err = syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := runtime.NumGoroutine()
+	for range 20 {
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		if got, cerr := ManifestChanged(ctx, dir, &declared); got || !errors.Is(cerr, context.DeadlineExceeded) {
+			t.Errorf("ManifestChanged = %v, %v; want false, DeadlineExceeded", got, cerr)
+		}
+		cancel()
+	}
+	if n, g := running(), runtime.NumGoroutine()-before; n != 1 || g > 5 {
+		t.Errorf("戻らない読み取り = %d、増えた goroutine = %d; want 1、5 以下", n, g)
+	}
+
+	fifo := filepath.Join(root, "fifo")
+	if err = os.Rename(path, fifo); err != nil {
+		t.Fatal(err)
+	}
+	writeManifest(t, root, "a", loaded)
+	if got, cerr := ManifestChanged(t.Context(), dir, &declared); got || cerr != nil {
+		t.Errorf("置き換えた後の ManifestChanged = %v, %v; want false, nil", got, cerr)
+	}
+
+	// 読み取りが戻れば、残らない。
+	f, err := os.OpenFile(fifo, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	for deadline := time.Now().Add(10 * time.Second); running() != 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("読み取りが戻った後も残っている")
+		}
+	}
+}
+
+// 前の操作が戻っていなければ、終わってから自分の操作を行う。前の操作の結果を使わないので、呼び出した後の内容を読む。
+//
+// req: FR-524
+func TestRunManifestIO(t *testing.T) {
+	key := manifestIOKey{path: t.Name()}
+	started, release := make(chan struct{}), make(chan struct{})
+	first := make(chan bool, 1)
+	go func() { first <- runManifestIO(t.Context(), key, func() { close(started); <-release }) }()
+	<-started
+	var order atomic.Int32
+	second := make(chan bool, 1)
+	go func() { second <- runManifestIO(t.Context(), key, func() { order.Store(1) }) }()
+	canceled, cancel := context.WithCancel(t.Context())
+	third := make(chan bool, 1)
+	go func() { third <- runManifestIO(canceled, key, func() { t.Error("取り消した操作を始めた") }) }()
+	cancel()
+	if <-third {
+		t.Error("取り消した呼び出しが true を返した")
+	}
+	if order.Load() != 0 {
+		t.Error("前の操作が戻る前に、次の操作を始めた")
+	}
+	close(release)
+	if !<-first || !<-second || order.Load() != 1 {
+		t.Errorf("前の操作が戻った後に、次の操作を行わない（%d）", order.Load())
 	}
 }
 

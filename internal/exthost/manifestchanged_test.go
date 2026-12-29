@@ -295,8 +295,8 @@ func TestManifestCheckTimeout(t *testing.T) {
 	m.stuck.Store(true)
 	from := hs.mark()
 	hs.restart("x")
-	if err := hs.waitRestartRefused(); !errors.Is(err, errManifestCheck) || errors.Is(err, ErrManifestChanged) {
-		t.Errorf("reason = %v, want errManifestCheck", err)
+	if err := hs.waitRestartRefused(); !errors.Is(err, ErrManifestCheck) || errors.Is(err, ErrManifestChanged) {
+		t.Errorf("reason = %v, want ErrManifestCheck", err)
 	}
 	m.stuck.Store(false)
 	hs.fakeState()
@@ -307,6 +307,10 @@ func TestManifestCheckTimeout(t *testing.T) {
 	m.stuck.Store(true)
 	hs.restart("x")
 	hs.waitChanges(from, "x", "restart-wait", "not-started+", "starting+", "restart-wait+")
+	hs.waitEvent("the reason of the failed start", func(ev Event) bool {
+		sc, ok := ev.(*StateChange)
+		return ok && sc.State == StateRestartWait && errors.Is(sc.Err, ErrManifestCheck)
+	})
 	tr.checkProcesses(t, 1, 0)
 }
 
