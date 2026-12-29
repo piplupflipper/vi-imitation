@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -157,14 +158,16 @@ func (q *Query) Cancel() {
 // 期限を超えたら [ErrTimeout] を包んだ Err、起動に失敗するか応答の前に拡張機能が終わったら [ErrUnavailable] を包んだ Err の
 // QueryResult を渡す。期限を超えたか取り消した問い合わせへ後から届いた応答は捨てる。
 //
-// 稼働中の拡張機能へは、Send が戻る前に送信の列に積む。このため、Send の後に呼んだ [Host.ChangeBuffer] の buffer/change や、
-// 次の Send のリクエストより先に届く。拡張機能は、問い合わせた時点のバージョン番号の複製で答えられる。
+// 稼働中の拡張機能へは、Send が戻る前に送信の列に積む。このため、Send の後に呼んだ [Host.ChangeBuffer] の buffer/change、
+// [Host.Notify] の通知、次の Send のリクエストより先に届く。拡張機能は、問い合わせた時点のバージョン番号の複製で答えられる。
 //
-// 稼働中になる前に呼んだ Send は、稼働中になった後に、問い合わせごとの goroutine が送る。このため、次の組は、呼んだ順に届くとは限らない（#1105）。
+// 稼働中になる前に呼んだ Send は、呼んだ順に並べておき、稼働中へ移すロックの中で、その順に送信の列に積む（transmitWaitingLocked）。
+// このため、稼働中になる前に呼んだ Send どうしも、稼働中になった直後の Send、buffer/change、Notify との間も、呼んだ順に届く（#1105）。
+// 待つ間に期限を過ぎたか取り消した問い合わせは送らない。
 //
-//   - 稼働中になる前に呼んだ Send どうし
-//   - 稼働中になる前に呼んだ Send と、稼働中になった直後に呼んだ Send
-//   - 稼働中になる前に呼んだ Send と、稼働中になった直後の buffer/change。起動を待つ間に変えたバッファの内容は、必ず先に届く
+// 呼んだ順に届かないのは、稼働中になる前に呼んだ Send と、その後で稼働中になる前に変えたバッファの内容の組だけである。
+// 起動を待つ間は buffer/change を送らず、稼働中になった時点の全文を buffer/open で送るので、変えた内容が必ず先に届く。
+// 起動を待つ間の [Host.Notify] は、何も送らない。
 //
 // req: FR-18
 func (h *Host) Send(id, method string, params any, opts SendOptions) (*Query, error) {
@@ -193,15 +196,20 @@ func (h *Host) send(id, method string, params any, opts SendOptions, defaultTime
 		return nil, fmt.Errorf("exthost: send %s to %q: %w", method, id, err)
 	}
 	// 稼働中なら、ここで送信の列に積む。下の goroutine で積むと、呼び出し側が続けて送る buffer/change に追い越される（#772）。
-	var sent *rpc.Future
-	var sendErr error
-	if e.state == StateRunning {
-		sent, sendErr = e.run.conn.Go(method, params)
+	// 稼働中でなければ、呼んだ順に並べ、稼働中へ移すとき（initialize）に積む（#1105）。
+	rq := &request{method: method, params: params, done: make(chan struct{})}
+	running := e.state == StateRunning
+	if running {
+		h.transmitLocked(e.run, rq)
+	}
+	ctx, cancel := h.queryContext(context.Background(), timeout)
+	if !running {
+		rq.ctx = ctx
+		e.waiting = append(e.waiting, rq)
 	}
 	h.wg.Add(1)
 	h.mu.Unlock()
 
-	ctx, cancel := h.queryContext(context.Background(), timeout)
 	var once sync.Once
 	q := &Query{cancel: func() { once.Do(cancel) }}
 	go func() {
@@ -209,18 +217,8 @@ func (h *Host) send(id, method string, params any, opts SendOptions, defaultTime
 		defer q.cancel()
 		defer h.recoverPanic()
 		qr := &QueryResult{Extension: id, Method: method, Tag: opts.Tag}
-		switch {
-		case sendErr != nil:
-			qr.Err = h.classify(ctx, sendErr)
-		case sent != nil:
-			if err := sent.Wait(ctx, &qr.result); err != nil {
-				qr.Err = h.classify(ctx, err)
-			}
-		default:
-			qr.Err = h.sendAndWait(ctx, id, method, params, &qr.result)
-		}
-		if qr.Err != nil {
-			qr.Err = fmt.Errorf("exthost: send %s to %q: %w", method, id, qr.Err)
+		if err := h.await(ctx, e, rq, &qr.result); err != nil {
+			qr.Err = fmt.Errorf("exthost: send %s to %q: %w", method, id, err)
 		} else if opts.Into != nil {
 			if err := json.Unmarshal(qr.result, opts.Into); err != nil {
 				qr.Err = fmt.Errorf("exthost: decode %s result: %w", method, err)
@@ -237,13 +235,77 @@ func (h *Host) send(id, method string, params any, opts SendOptions, defaultTime
 	return q, nil
 }
 
-// sendAndWait は、拡張機能 id が稼働中になるのを待ってからリクエストを送り、応答を待つ（send が、まだ稼働中でない拡張機能に使う）。
-func (h *Host) sendAndWait(ctx context.Context, id, method string, params any, result *json.RawMessage) error {
-	conn, err := h.waitRunning(ctx, id)
+// request は、[Host.Send] の 1 回の問い合わせの、送るまでの状態である。
+// 送信の列に積んだか、送らないと決まったら、Host.mu の中で sent か err を入れて done を閉じる。sent と err は、done が閉じた後に読む。
+type request struct {
+	// ctx は、稼働中になるのを待つ間の期限と取り消しである。稼働中の拡張機能へすぐに送ったものでは nil。
+	ctx    context.Context
+	method string
+	params any
+	done   chan struct{}
+	sent   *rpc.Future
+	err    error
+}
+
+// settle は、問い合わせ rq を送信の列に積んだ結果（sent）か、送らなかった理由（err）を決める。Host.mu を持って、1 回だけ呼ぶ。
+func (rq *request) settle(sent *rpc.Future, err error) {
+	rq.sent, rq.err = sent, err
+	close(rq.done)
+}
+
+// transmitLocked は、問い合わせ rq を、プロセス r への送信の列に積む。書き込みの完了は待たない（[rpc.Conn.Go]）。
+func (h *Host) transmitLocked(r *run, rq *request) {
+	sent, err := r.conn.Go(rq.method, rq.params)
 	if err != nil {
-		return err
+		err = h.classify(h.ctx, err)
 	}
-	if err := conn.Call(ctx, method, params, result); err != nil {
+	rq.settle(sent, err)
+}
+
+// transmitWaitingLocked は、拡張機能 e が稼働中になるのを待っていた問い合わせを、呼んだ順に、プロセス r への送信の列に積む。
+// 期限を過ぎたか取り消したものは送らない。
+// 稼働中へ移して全文を送るのと同じロックの中で呼ぶ。後から呼んだ Send、[Host.ChangeBuffer]、[Host.Notify] は、このロックを待つので追い越さない。
+//
+// req: FR-18
+func (h *Host) transmitWaitingLocked(e *extension, r *run) {
+	waiting := e.waiting
+	e.waiting = nil
+	for _, rq := range waiting {
+		if err := rq.ctx.Err(); err != nil {
+			rq.settle(nil, h.classify(rq.ctx, err))
+			continue
+		}
+		h.transmitLocked(r, rq)
+	}
+}
+
+// failWaitingLocked は、拡張機能 e が稼働中になるのを待っていたすべての問い合わせを、送らずに err で終える。
+func (e *extension) failWaitingLocked(err error) {
+	for _, rq := range e.waiting {
+		rq.settle(nil, err)
+	}
+	e.waiting = nil
+}
+
+// await は、拡張機能 e への問い合わせ rq の結果が決まるまで待つ。まだ送っていなければ、送るのも待つ。
+// 送る前に ctx が終わったら、待つ列から外し、送らずに誤りを返す。
+func (h *Host) await(ctx context.Context, e *extension, rq *request, result *json.RawMessage) error {
+	select {
+	case <-rq.done:
+	case <-ctx.Done():
+		h.mu.Lock()
+		if i := slices.Index(e.waiting, rq); i >= 0 {
+			e.waiting = slices.Delete(e.waiting, i, i+1)
+			rq.settle(nil, h.classify(ctx, ctx.Err()))
+		}
+		h.mu.Unlock()
+		// 待つ列に無ければ、送ったか、送らないと決まった後である。done は、列から外すロックの中で閉じている。
+		<-rq.done
+	}
+	if rq.err != nil {
+		return rq.err
+	}
+	if err := rq.sent.Wait(ctx, result); err != nil {
 		return h.classify(ctx, err)
 	}
 	return nil
@@ -278,7 +340,7 @@ func (e *extension) unavailable() error {
 	return fmt.Errorf("%w: state %s", ErrUnavailable, e.state)
 }
 
-// waitRunning は、拡張機能を必要なら起動し、稼働中になるまで待って、その接続を返す。
+// waitRunning は、拡張機能を必要なら起動し、稼働中になるまで待って、その接続を返す（[Host.Call]）。
 // 待つ間に停止中か再起動待ちか無効になったら、[ErrUnavailable] を包んだ誤りを返す。
 func (h *Host) waitRunning(ctx context.Context, id string) (*rpc.Conn, error) {
 	h.mu.Lock()
