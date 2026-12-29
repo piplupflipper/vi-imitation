@@ -372,15 +372,9 @@ func TestSaveAndQuit(t *testing.T) {
 		t.Errorf("text = %q", got)
 	}
 	h.keys("x:wq<CR>")
-	select {
-	case err := <-h.done:
-		if err != nil {
-			t.Errorf("Run = %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal(":wq で終わらない")
+	if err := h.waitRun(":wq で終わらない"); err != nil {
+		t.Errorf("Run = %v", err)
 	}
-	h.done <- nil
 	b, _ = os.ReadFile(filepath.Join(dir, "a.go"))
 	if string(b) != "import FMT\n" {
 		t.Errorf("file = %q", b)
@@ -673,10 +667,9 @@ func (h *harness) waitLoop() {
 // eventuallyOff は、cond がイベントループの外で true を返すまで待つ。イベントループが Feed の中にいて e.do で待てないときに使う。
 func (h *harness) eventuallyOff(what string, cond func() bool) {
 	h.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			h.t.Fatalf("待ちきれない: %s", what)
+	for start := time.Now(); !cond(); {
+		if waited(start) > 10*time.Second {
+			h.t.Fatalf("待ちきれない: %s\n%s", what, h.stallRecord(start))
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -840,29 +833,17 @@ func TestRunStops(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	began := time.Now()
 	h.cancel()
-	select {
-	case err := <-h.done:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("Run = %v", err)
-		}
-		h.done <- nil
-	case <-time.After(5 * time.Second):
-		t.Fatal("待ちの間に ctx が終わっても戻らない")
+	if err := h.waitRun("待ちの間に ctx が終わっても戻らない"); !errors.Is(err, context.Canceled) {
+		t.Errorf("Run = %v", err)
 	}
-	if d := time.Since(began); d > time.Second {
+	if d := waited(began); d > time.Second {
 		t.Errorf("戻るまで %v", d)
 	}
 
 	h2 := start(t, Config{})
 	h2.term.closeInput()
-	select {
-	case err := <-h2.done:
-		if !errors.Is(err, ErrTerminalLost) {
-			t.Errorf("Run = %v", err)
-		}
-		h2.done <- nil
-	case <-time.After(5 * time.Second):
-		t.Fatal("端末の入力が閉じても戻らない")
+	if err := h2.waitRun("端末の入力が閉じても戻らない"); !errors.Is(err, ErrTerminalLost) {
+		t.Errorf("Run = %v", err)
 	}
 }
 
