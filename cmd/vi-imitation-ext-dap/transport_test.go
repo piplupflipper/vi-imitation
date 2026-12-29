@@ -1,0 +1,171 @@
+package main
+
+import (
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// この節は、つなぎ方の種類ごとの型（adapterLink）を、session と debugger を作らずに試すテストである。
+
+// checkStream は、st へ書いたものが peer に届き、peer が書いたものを st から読めることを確かめる。
+func checkStream(t *testing.T, st adapterStream, peer io.ReadWriter) {
+	t.Helper()
+	pass := func(name string, w io.Writer, r io.Reader) {
+		t.Helper()
+		if _, err := io.WriteString(w, "ping"); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		buf := make([]byte, 4)
+		if _, err := io.ReadFull(r, buf); err != nil || string(buf) != "ping" {
+			t.Fatalf("read %s = %q, %v", name, buf, err)
+		}
+	}
+	pass("to the adapter", st.w, peer)
+	pass("from the adapter", peer, st.r)
+}
+
+// TestStdioLink は、stdioLink が、子プロセスの標準入出力の口をそのまま接続にし、閉じると両方の口を閉じることを確かめる。
+func TestStdioLink(t *testing.T) {
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inR.Close() //nolint:errcheck // テストの終わりに閉じるだけ
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer outW.Close() //nolint:errcheck // テストの終わりに閉じるだけ
+	var l adapterLink = &stdioLink{stdinW: inW, stdoutR: outR}
+	st, err := l.open(testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkStream(t, st, struct {
+		io.Reader
+		io.Writer
+	}{inR, outW})
+	// ソケットを持たないので、closeSocket は接続を閉じない。
+	l.closeSocket()
+	if _, err := io.WriteString(st.w, "x"); err != nil {
+		t.Errorf("write after closeSocket: %v", err)
+	}
+	if err := st.closer.Close(); err != nil {
+		t.Errorf("close: %v", err)
+	}
+	for name, f := range map[string]*os.File{"stdin": inW, "stdout": outR} {
+		if err := f.Close(); !errors.Is(err, os.ErrClosed) {
+			t.Errorf("%s: second close = %v, want os.ErrClosed (closed by the closer)", name, err)
+		}
+	}
+}
+
+// newClientSocketLink は、一時のディレクトリのソケットで待ち受ける clientSocketLink と、ソケットのパスを返す。
+func newClientSocketLink(t *testing.T) (*clientSocketLink, string) {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "vi-imitation-ext-dap-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "dap.sock")
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		t.Fatal(err)
+	}
+	l := &clientSocketLink{ln: ln, sockDir: dir}
+	t.Cleanup(l.closeSocket)
+	return l, path
+}
+
+// TestClientSocketLink は、clientSocketLink が、アダプターからの接続を期限まで待ち、受け付けても受け付けなくても、待ち受けるソケットを
+// 閉じて置いたディレクトリを消すことと、待っている間の closeSocket が待ちを終わらせることを確かめる。
+func TestClientSocketLink(t *testing.T) {
+	sockGone := func(t *testing.T, l *clientSocketLink) {
+		t.Helper()
+		if _, err := os.Stat(l.sockDir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the socket dir remains: %v", err)
+		}
+	}
+	t.Run("accept", func(t *testing.T) {
+		l, path := newClientSocketLink(t)
+		peer, err := net.Dial("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer peer.Close() //nolint:errcheck // テストの終わりに閉じるだけ
+		st, err := l.open(testTimeout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.closer.Close() //nolint:errcheck // テストの終わりに閉じるだけ
+		sockGone(t, l)
+		// 受け付けた後に何回呼んでも、受け付けた接続は閉じない。
+		l.closeSocket()
+		l.closeSocket()
+		checkStream(t, st, peer)
+	})
+	t.Run("timeout", func(t *testing.T) {
+		l, _ := newClientSocketLink(t)
+		_, err := l.open(10 * time.Millisecond)
+		if !errors.Is(err, os.ErrDeadlineExceeded) || !strings.HasPrefix(err.Error(), "accept connection from adapter: ") {
+			t.Errorf("open = %v, want the deadline error of the accept", err)
+		}
+		sockGone(t, l)
+	})
+	t.Run("closeWhileWaiting", func(t *testing.T) {
+		l, _ := newClientSocketLink(t)
+		done := make(chan error, 1)
+		go func() {
+			_, err := l.open(testTimeout)
+			done <- err
+		}()
+		l.closeSocket()
+		select {
+		case err := <-done:
+			if !errors.Is(err, net.ErrClosed) {
+				t.Errorf("open = %v, want net.ErrClosed", err)
+			}
+		case <-time.After(testTimeout):
+			t.Fatal("open did not return after closeSocket")
+		}
+		sockGone(t, l)
+	})
+}
+
+// TestDialLink は、dialLink が、渡された関数で繋いだ接続と誤りをそのまま返し、closeSocket で接続を閉じないことを確かめる。
+func TestDialLink(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close() //nolint:errcheck // テストの終わりに閉じるだけ
+	ep := &endpoint{host: "127.0.0.1", port: ln.Addr().(*net.TCPAddr).Port}
+	var l adapterLink = &dialLink{dial: ep, dialAdapter: func(l *dialLink, timeout time.Duration) (net.Conn, error) {
+		return net.DialTimeout("tcp", l.dial.String(), timeout)
+	}}
+	st, err := l.open(testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.closer.Close() //nolint:errcheck // テストの終わりに閉じるだけ
+	peer, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close() //nolint:errcheck // テストの終わりに閉じるだけ
+	l.closeSocket()
+	checkStream(t, st, peer)
+
+	refused := errors.New("refused")
+	l = &dialLink{dial: ep, dialAdapter: func(*dialLink, time.Duration) (net.Conn, error) { return nil, refused }}
+	if _, err := l.open(testTimeout); !errors.Is(err, refused) {
+		t.Errorf("open = %v, want the error of the function", err)
+	}
+}
