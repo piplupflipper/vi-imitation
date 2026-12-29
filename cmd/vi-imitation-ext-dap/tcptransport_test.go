@@ -433,9 +433,11 @@ func TestServerPortStopBeforeListening(t *testing.T) {
 		h.d.addSessionLocked(s)
 		h.d.mu.Unlock()
 		stopped := make(chan struct{})
-		s.link.(*dialLink).dialAdapter = func(l *dialLink, timeout time.Duration) (net.Conn, error) {
+		l := s.link.(*serverPortLink)
+		dialTCP := l.dialTCP
+		l.dialTCP = func(ctx context.Context, addr string) (net.Conn, error) {
 			<-stopped
-			return s.dialAdapter(l, timeout)
+			return dialTCP(ctx, addr)
 		}
 		first := s.getProc()
 		go s.run()
