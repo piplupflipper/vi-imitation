@@ -525,6 +525,43 @@ func TestTabSplitFails(t *testing.T) {
 	waitSplitCall(t, calls)
 }
 
+// 本体に無い分割のコマンド（:vsplit など）は、E492 の次の行に :tab.split の案内を出す。端末多重化ソフトの外では、使える場所を書く。
+// マクロの再生は、ほかの E492 と同じくそこで止まる。
+//
+// req: FR-521
+func TestMissingSplitCommandHint(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "one\ntwo\nthree\n"})
+	calls := make(chan splitCall, 1)
+	h := startTabSplit(t, dir, calls, nil, "a.txt")
+	h.keys(":vsplit<CR>")
+	h.settle()
+	want := "E492: エディタのコマンドではありません: vsplit\n:tab.split right で、いまのタブを新しいペインへ移せます（画面は分割できません）"
+	if msg := h.message(); msg != want {
+		t.Errorf("端末多重化ソフトの中の :vsplit: message = %q, want %q", msg, want)
+	}
+	// 再生は E492 で止まり、続く j は働かない。
+	h.keys("<CR>qa:sp<CR>jq")
+	h.settle()
+	h.keys("gg@a")
+	h.settle()
+	if line := h.cursor().Line; line != 0 || !strings.HasPrefix(h.message(), "E492") {
+		t.Errorf("@a（:sp と j）の後: 行 %d、message %q（E492 で止まり 1 行目のはず）", line+1, h.message())
+	}
+	select {
+	case c := <-calls:
+		t.Errorf("案内だけのはずが、ペインを分割した: %+v", c)
+	default:
+	}
+
+	h = start(t, Config{WorkDir: dir}, "a.txt")
+	h.keys(":split<CR>")
+	h.settle()
+	want = "E492: エディタのコマンドではありません: split\ntmux か herdr の中では、:tab.split down で、いまのタブを新しいペインへ移せます"
+	if msg := h.message(); msg != want {
+		t.Errorf("端末多重化ソフトの外の :split: message = %q, want %q", msg, want)
+	}
+}
+
 // 新しい client が繋ぐ前に、切り出すタブが閉じられた、別の client へ送られた、元の client が終わった（最後のタブを送った、端末が失われた）ら、
 // 待ちを捨て、後から繋いだ client は空のタブで始めずに断る。外した client を持ち主にするバッファも残さない。
 //
