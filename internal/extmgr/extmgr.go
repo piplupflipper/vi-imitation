@@ -347,7 +347,7 @@ var repoEnvVars = map[string]bool{
 //
 // その後、ロックファイルに記録があり specs に無い名前を削除する（FR-122）。
 // 削除するのは、Sync が入れた印のあるディレクトリだけで、印の無いもの（利用者が手で置いたもの）は残す（ActionKept）。
-// 取得したソースは、コミットに無い中身か、取得元に無いコミットなどがあれば残し、Outcome.Warning で知らせる（discardSource、#1061）。
+// 取得したソースは、利用者が作った参照、コミットに無い中身などがあれば残し、Outcome.Warning で知らせる（discardSource、#1061）。
 // ロックファイルに記録の無い名前のディレクトリには触らない。
 // KeepUnlisted が true のときと、specs に誤りのある Spec があるときは、削除を一切しない。
 // specs に並べた名前のディレクトリが、印の無いまま既にあるときも、上書きせずに失敗にする。
@@ -401,6 +401,8 @@ type target struct {
 	// pinned は、ロックファイルに使える記録があることを表す。commit がその記録である。
 	pinned bool
 	commit string
+	// fetched は、resolve が commit を名指しして取得元から取得したことを表す。
+	fetched bool
 	// installed は、入れてあるものの印の記録である。印が無ければ nil。
 	installed *LockEntry
 	// err は、Spec の誤りか、印の無いディレクトリが既にあることである。
@@ -685,6 +687,8 @@ func (s *syncer) install(ctx context.Context, t *target) Outcome {
 	if err = s.checkRootTree(ctx, src, commit); err != nil {
 		return fail(err)
 	}
+	// 取り出しが途中で止まっても、残ったファイルが Sync の取り出したものと分かるように、先に記録する。
+	s.recordCheckout(ctx, src, commit, t.fetched)
 	// 確かめてから書き換えるまでの間を短くするために、checkout との間に処理を入れない。
 	if err = s.checkUnsaved(ctx, src, commit); err != nil {
 		return fail(err)
@@ -805,6 +809,7 @@ func (s *syncer) resolve(ctx context.Context, src string, t *target) (string, er
 			if !s.hasCommit(ctx, src, t.commit) {
 				return "", fmt.Errorf("ロックファイルに記録したコミット %s が取得元に無い", t.commit)
 			}
+			t.fetched = true
 		}
 		return t.commit, nil
 	}

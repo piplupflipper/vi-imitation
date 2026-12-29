@@ -1,7 +1,6 @@
 package extmgr
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,19 +13,22 @@ import (
 	"strings"
 )
 
-// originRefsFileName は、取得元にあった参照の記録のファイルの名前である。ソースの .git の直下に置く（recordOriginRefs）。
-const originRefsFileName = "vi-imitation-origin-refs"
-
 // discardSource は、設定から外した拡張機能 name のソースを、利用者のものが無いと確かめられたときだけ消す（#1061）。
 // repo は、ロックファイルに記録した取得元である。
 // 消さずに残したか、消しきれなかったら、ソースの場所と理由を書いた誤りを返す。消したか、初めから無ければ nil を返す。
 //
 // ソースを残すのは、次のどれかがあるときである。
 //
-//   - 取得元にあると確かめられないコミットかタグを指す、参照か HEAD（discardCheck.refs）
-//   - 作業ツリーかインデックスにあり、HEAD のコミットに無い中身（unsavedCheck）。入れ子の git リポジトリを含む
-//   - 利用者が .git に足した設定、フック、git worktree など（discardCheck.gitDir、discardCheck.config）
+//   - 利用者が作った参照（ブランチ、タグ、stash など）か git worktree（discardCheck.refs）。指すコミットが取得元にあるかは問わない。
+//     取得元がブランチを消すか書き換えた後では、最後に取得した情報から、取り戻せるかを決められないためである
+//   - Sync が取り出したコミットでも、取得元から来たコミットでもないものを指す HEAD（discardCheck.head）
+//   - 作業ツリーかインデックスにあり、HEAD のコミットにも、Sync が取り出したコミットにも無い中身（discardCheck.worktree）。
+//     入れ子の git リポジトリを含む
+//   - 利用者が .git に足した設定、フック、途中の操作の記録（discardCheck.gitDir、discardCheck.config）
 //   - 読めないか、git が失敗したか、フィルターが終わらないために、上のどれかを確かめられないもの
+//
+// Sync と git clone が置いたものは、sourceRecord の記録で見分ける。見分けられないものは、利用者のものとみなす。
+// .git の中の知らないファイル（git とフィルターのキャッシュ、ロックのファイルなど）は、残す理由にしない。
 //
 // git のリポジトリでないものは、次のとおりにする。
 //
@@ -34,8 +36,6 @@ const originRefsFileName = "vi-imitation-origin-refs"
 //   - 空のディレクトリと、受信の前か途中で止まった git clone の跡（isCloneLeftover）は消す
 //   - .git が無くて中身があるディレクトリと、ディレクトリでないものは残す
 //   - .git がディレクトリでないもの（git worktree など）は残す。Sync は作らないので、利用者が置いたものである
-//
-// 取得元に問い合わせないので、「取得元にある」は、最後に取得したときのことである。
 //
 // 次の制限がある。
 //
@@ -74,7 +74,7 @@ func (s *syncer) discardSource(ctx context.Context, name, repo string) error {
 	case !fi.IsDir():
 		return keptSource(src, ".git が別の場所のリポジトリを指している（git worktree など）")
 	}
-	d := discardCheck{s: s, src: src, repo: repo}
+	d := discardCheck{s: s, src: src, gitPath: filepath.Join(src, ".git"), repo: repo, record: readRecord(src)}
 	if err := d.run(ctx); err != nil {
 		d.unverified = append(d.unverified, gitReason(err))
 	}
@@ -105,16 +105,24 @@ func unverifiedText(err error) string {
 	return "変更の有無を確かめられない: " + err.Error()
 }
 
-// discardCheck は、1 回の discardSource で見つけた、ソースを残す理由である。
+// discardCheck は、1 回の discardSource の状態と、見つけた、ソースを残す理由である。
 type discardCheck struct {
-	s         *syncer
-	src, repo string
-	// refNames は、取得元にあると確かめられないコミットかタグを指すものの名前である。
+	s *syncer
+	// gitPath は、ソース src の .git である。
+	src, gitPath, repo string
+	record             sourceRecord
+	// remotes は、設定にあるリモートの名前である。
+	remotes []string
+	// refNames は、利用者が作ったか、取得したものと見分けられない参照と git worktree の名前である。
 	refNames []string
+	// ownHead は、HEAD が、Sync が取り出したとも取得元から来たとも確かめられないコミットを指すことを表す。
+	ownHead bool
 	// contents は、コミットに無い中身のファイルの名前である。
 	contents []string
-	// settings は、利用者が .git に足した設定の名前と、ファイルの .git からの相対パスである。
+	// settings は、利用者が足した設定の名前と、ファイルの .git からの相対パスである。
 	settings []string
+	// ownURL は、origin の URL が、Sync の書いたものでないことを表す。
+	ownURL bool
 	// unverified は、確かめられなかったものと、その理由である。
 	unverified []string
 }
@@ -122,26 +130,29 @@ type discardCheck struct {
 // reasons は、ソースを残す理由の文を返す。無ければ空である。
 func (d *discardCheck) reasons() []string {
 	var out []string
-	for _, r := range []struct {
-		label string
-		items []string
-	}{
-		{"取得元にあると確かめられないコミットかタグがある", d.refNames},
-		{"コミットに無い中身がある", d.contents},
-		{"取得と取り出しでは作らないものが .git にある", d.settings},
-		{"変更の有無を確かめられない", d.unverified},
-	} {
-		if len(r.items) > 0 {
-			out = append(out, r.label+": "+examples(r.items))
+	list := func(label string, items []string) {
+		if len(items) > 0 {
+			out = append(out, label+": "+examples(items))
 		}
 	}
+	list("利用者が作ったか、取得したものと見分けられない参照がある", d.refNames)
+	if d.ownHead {
+		// 設定に戻すと、Sync が別のコミットを取り出し、このコミットを指す名前が無くなる。
+		out = append(out, "HEAD が、取得したと確かめられないコミットを指している。このコミットを残すなら、設定に戻す前に、このディレクトリで git branch <名前> を実行する")
+	}
+	list("コミットに無い中身がある", d.contents)
+	list("利用者が .git に足したものがある", d.settings)
+	if d.ownURL {
+		out = append(out, "origin の URL が、:ext sync の書いたものと違う")
+	}
+	list("変更の有無を確かめられない", d.unverified)
 	return out
 }
 
 // run は、.git のファイル、設定、参照、作業ツリーの順に確かめる。git が失敗したら、残りを確かめずに誤りを返す。
 func (d *discardCheck) run(ctx context.Context) error {
-	// init.templateDir のフックや設定は、git clone がどのソースにも置く。利用者がこのソースに足したものと区別するために、
-	// 同じ設定で作った新しいリポジトリと比べる。
+	// init.templateDir のフックや設定は、git clone がどのソースにも置く。記録の無いソースでも、利用者がこのソースに足したものと
+	// 区別するために、同じ設定で作った新しいリポジトリとも比べる。
 	fresh, cleanup, err := d.s.freshRepo(ctx)
 	if err != nil {
 		return err
@@ -160,221 +171,200 @@ func (d *discardCheck) run(ctx context.Context) error {
 	return d.worktree(ctx)
 }
 
-// gitManaged は、.git の直下にあり、git か本体が取得と取り出しとコミットで作るものである。
-// 中身を別に確かめるもの（config、index、参照）と、利用者のものとして扱わないもの（reflog など。discardSource の doc）を含む。
-var gitManaged = map[string]bool{
-	"HEAD": true, "config": true, "index": true, "packed-refs": true, "refs": true, "reftable": true,
-	"objects": true, "logs": true, "FETCH_HEAD": true, "ORIG_HEAD": true, "COMMIT_EDITMSG": true,
-	"description": true, "gc.log": true, originRefsFileName: true,
+// userOperations は、.git の直下にあり、利用者が始めた操作の途中だけにあるものと、submodule のリポジトリの置き場である。
+// 途中の操作の記録は、どの参照も指さないコミット（自動の stash など）を指すことがある。
+var userOperations = []string{
+	"rebase-merge", "rebase-apply", "sequencer", "MERGE_HEAD", "MERGE_AUTOSTASH", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "modules",
 }
 
-// gitDir は、ソースの .git に、git と本体が作るもののほかに、ファイルがあるかを確かめる。freshDir は、新しいリポジトリの .git である。
-// 知らないものは、利用者のものとして扱う。途中のリベース（rebase-merge）、git worktree（worktrees）、submodule のリポジトリ（modules）、
-// 前の git が残したロックのファイルなどが、これに当たる。
+// gitDir は、利用者が足したフック、info/exclude、info/attributes と、途中の操作の記録があるかを確かめる。
+// freshDir は、新しいリポジトリの .git である。
 func (d *discardCheck) gitDir(freshDir string) error {
-	gitDir := filepath.Join(d.src, ".git")
-	entries, err := os.ReadDir(gitDir)
+	fresh := map[string]string{}
+	if err := userFiles(freshDir, func(rel, hash string) { fresh[rel] = hash }); err != nil {
+		return err
+	}
+	err := userFiles(d.gitPath, func(rel, hash string) {
+		if d.record.Files[rel] != hash && fresh[rel] != hash {
+			d.settings = append(d.settings, fmt.Sprintf("%q", rel))
+		}
+	})
 	if err != nil {
 		return err
 	}
-	for _, e := range entries {
-		top := e.Name()
-		if gitManaged[top] {
-			continue
-		}
-		// 新しいリポジトリにもあるディレクトリ（hooks、info など）は、ファイルごとに名前を出す。
-		_, ferr := os.Lstat(filepath.Join(freshDir, top))
-		err := filepath.WalkDir(filepath.Join(gitDir, top), func(p string, e fs.DirEntry, err error) error {
-			if err != nil || e.IsDir() {
-				return err
-			}
-			rel, err := filepath.Rel(gitDir, p)
-			if err != nil {
-				return err
-			}
-			rel = filepath.ToSlash(rel)
-			if e.Type().IsRegular() && (rel == "info/refs" || isTemplateFile(p, rel) || sameFile(p, filepath.Join(freshDir, rel))) {
-				return nil
-			}
-			if ferr != nil && rel != top {
-				d.settings = append(d.settings, fmt.Sprintf("%q", top+"/"))
-				return fs.SkipAll
-			}
-			d.settings = append(d.settings, fmt.Sprintf("%q", rel))
-			return nil
-		})
-		if err != nil {
+	for _, name := range userOperations {
+		_, err := os.Lstat(filepath.Join(d.gitPath, name))
+		if err == nil {
+			d.settings = append(d.settings, fmt.Sprintf("%q", name))
+		} else if !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
 	return nil
 }
 
-// sameFile は、a と b がどちらも読めて、中身が同じことを返す。
-func sameFile(a, b string) bool {
-	da, err := os.ReadFile(a)
-	if err != nil {
-		return false
-	}
-	db, err := os.ReadFile(b)
-	return err == nil && bytes.Equal(da, db)
-}
+var (
+	// cloneConfigKey は、git clone と、利用者の全体の設定で動く git が、.git/config に書く設定の名前である。
+	// ブランチごとの設定は、ブランチを refs が確かめるので、ここでは問わない。
+	cloneConfigKey = regexp.MustCompile(`^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks)|extensions\.(objectformat|refstorage)|branch\..*\.(remote|merge|rebase)|lfs\.repositoryformatversion)$`)
+	// remoteConfigKey は、git clone がリモートごとに書く設定の名前である。
+	remoteConfigKey = regexp.MustCompile(`^remote\.(.*)\.(url|fetch)$`)
+	// blockingConfigKey は、git の動作を変えて、残りの確かめを誤らせるか、ネットワークに出させる設定の名前である。
+	//
+	//   - core.worktree: 作業ツリーが、ソースと別のディレクトリになる
+	//   - partial clone の設定: 欠けたオブジェクトを、読むときに取得する
+	blockingConfigKey = regexp.MustCompile(`^(core\.worktree|extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$`)
+)
 
-// cloneConfigKey は、git clone と、利用者の全体の設定で動く git が、.git/config に書く設定の名前である。
-// origin の設定は、値も確かめるので、ここに入れない。
-var cloneConfigKey = regexp.MustCompile(`^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks)|extensions\.(objectformat|refstorage)|branch\..*\.(remote|merge|rebase)|lfs\.repositoryformatversion)$`)
-
-// blockingConfigKey は、git の動作を変えて、残りの確かめを誤らせるか、ネットワークに出させる設定の名前である。
+// config は、ソースの設定に、git clone と Sync が書くもののほかがあるかを確かめる。fresh は、新しいリポジトリである。
+// 残りを確かめてはならない設定（blockingConfigKey）があれば、残す理由に足し、stop を true で返す。
 //
-//   - core.worktree: 作業ツリーが、ソースと別のディレクトリになる
-//   - partial clone の設定: 欠けたオブジェクトを、読むときに取得する
-var blockingConfigKey = regexp.MustCompile(`^(core\.worktree|extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$`)
-
-// config は、ソースの設定に、git clone と本体が書くもののほかがあるかを確かめる。fresh は、新しいリポジトリである。
-// 残りを確かめてはならない設定（blockingConfigKey）があれば、stop を true で返す。
-//
-// origin の URL が repo と違えば、利用者が変えたものとして扱う。リモートの追跡のブランチが、取得元のものでないことがあるためである。
+// リモートの URL は、ロックファイルの取得元か、Sync が最後に書いたものなら、利用者のものとみなさない。
+// 設定の repo を変えた後の Sync が失敗すると、2 つは違う。リモートの名前は、clone.defaultRemoteName で origin のほかになることがある。
 func (d *discardCheck) config(ctx context.Context, fresh string) (stop bool, err error) {
-	list := func(dir string) ([]string, error) {
-		out, lerr := d.s.git(ctx, dir, "config", "--local", "--no-includes", "-z", "--list")
-		return strings.Split(strings.TrimSuffix(out, "\x00"), "\x00"), lerr
-	}
-	template, err := list(fresh)
+	known, err := d.s.configItems(ctx, fresh)
 	if err != nil {
 		return false, err
 	}
-	items, err := list(d.src)
+	known = slices.Concat(known, d.record.Config)
+	items, err := d.s.configItems(ctx, d.src)
 	if err != nil {
 		return false, err
 	}
-	allowed := slices.Concat(template, []string{"", "remote.origin.url\n" + d.repo, "remote.origin.fetch\n" + defaultFetchSpec})
 	for _, item := range items {
-		key, _, _ := strings.Cut(item, "\n")
-		if slices.Contains(allowed, item) || cloneConfigKey.MatchString(key) {
+		key, value, _ := strings.Cut(item, "\n")
+		blocking := blockingConfigKey.MatchString(key)
+		stop = stop || blocking
+		remote := remoteConfigKey.FindStringSubmatch(key)
+		if remote != nil {
+			d.remotes = append(d.remotes, remote[1])
+		}
+		switch {
+		case blocking:
+		case remote != nil && remote[2] == "url" && (value == d.repo || value == d.record.URL):
+			continue
+		case key == "remote.origin.url":
+			d.ownURL = true
+			continue
+		case remote != nil && value == "+refs/heads/*:refs/remotes/"+remote[1]+"/*",
+			slices.Contains(known, item), cloneConfigKey.MatchString(key):
 			continue
 		}
 		// 値は、認証の情報を含みうるので出さない。
 		if name := fmt.Sprintf("%q", key); !slices.Contains(d.settings, name) {
 			d.settings = append(d.settings, name)
 		}
-		stop = stop || blockingConfigKey.MatchString(key)
 	}
 	return stop, nil
 }
 
-// refs は、すべての参照（ブランチ、タグ、stash など）と、ブランチを選んでいない HEAD が、取得元にあるものだけを指すかを確かめる。
+// refs は、利用者が作った参照と git worktree があるかと、ブランチを選んでいない HEAD が利用者のコミットを指すかを確かめる。
 //
-// 取得元にあるとみなすのは、次のものと、そこから辿れるコミットである。
+// 次の参照は、利用者のものとみなさない。
 //
-//   - リモートの追跡のブランチ（refs/remotes/origin/）
-//   - 最後に取得したときに、取得元のブランチかタグが指していたもの（recordOriginRefs の記録）
-//
-// refs/tags/ には、取得したタグと利用者が作ったタグが混ざり、git の情報だけでは区別できないので、記録と比べる。
-// 記録の無いソース（記録を書かない版が取得して、その後に取得していないもの）では、注釈付きのタグと、
-// 取得元のブランチから辿れないタグを、区別できないものとして残す理由にする。
-//
-// git clone が作ったまま動いていないブランチは、取得元から辿れなくなっていても、利用者のものとして扱わない（untouchedClone）。
-//
-// Sync がブランチを選ばずに取り出したコミットは、ふつう上のどれかから辿れる。
-// 取得元が履歴を書き換えて辿れなくなったコミットは、利用者がハッシュで指定した自分のコミットと区別できないので、残す理由にする。
+//   - 設定にあるリモートの追跡のブランチ。利用者が足したリモートは、config が残す理由にする
+//   - Sync の取得で届いたタグ。refs/tags/ には、取得したタグと利用者のタグが混ざり、git の情報だけでは区別できないので、
+//     名前と指すものの組を記録と比べる
+//   - git clone が作ったまま動いていないブランチ（untouchedClone）
 func (d *discardCheck) refs(ctx context.Context) error {
-	// 壊れた参照があると、git は警告を出して読み飛ばし、終了コード 0 を返す。見落とさないように、出力があれば失敗とみなす。
-	var stdout, stderr bytes.Buffer
-	err := d.s.runTo(ctx, d.src, nil, &stdout, &stderr, d.s.opts.Git, "--no-replace-objects", "for-each-ref", "--format=%(objectname) %(objecttype) %(refname)")
+	refs, err := d.s.listRefs(ctx, d.src)
 	if err != nil {
 		return err
 	}
-	if msg := strings.TrimSpace(stderr.String()); msg != "" {
-		return errors.New(msg)
-	}
-	origin := originRefs(d.src)
-	var input strings.Builder
-	type tip struct{ oid, ref string }
-	var tips []tip
-	for line := range strings.Lines(stdout.String()) {
-		fields := strings.SplitN(strings.TrimSuffix(line, "\n"), " ", 3)
-		if len(fields) != 3 {
-			return fmt.Errorf("git for-each-ref の出力を読めない: %q", line)
-		}
-		oid, typ, name := fields[0], fields[1], fields[2]
+	for _, ref := range refs {
 		switch {
-		case origin[oid], strings.HasPrefix(name, "refs/remotes/origin/"):
-			fmt.Fprintf(&input, "^%s\n", oid)
-		case typ == "commit":
-			tips = append(tips, tip{oid, name})
-		default:
-			d.refNames = append(d.refNames, refLabel(name))
-		}
-	}
-	// HEAD がブランチを指していれば、そのブランチは上で確かめている。
-	if _, err = d.s.git(ctx, d.src, "symbolic-ref", "--quiet", "HEAD"); err != nil {
-		if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
-			return err
-		}
-		head, herr := d.s.git(ctx, d.src, "rev-parse", "--verify", "HEAD^{commit}")
-		if herr != nil {
-			return herr
-		}
-		tips = append(tips, tip{strings.TrimSpace(head), "HEAD"})
-	}
-	if len(tips) == 0 {
-		return nil
-	}
-	for _, t := range tips {
-		input.WriteString(t.oid + "\n")
-	}
-	// 取得元から辿れないコミットがすべて出る。参照の指すコミットがその中にあれば、取得元に無い。
-	stdout.Reset()
-	err = d.s.runInput(ctx, d.src, strings.NewReader(input.String()), nil, &stdout, &bytes.Buffer{}, d.s.opts.Git, "--no-replace-objects", "rev-list", "--stdin")
-	if err != nil {
-		return err
-	}
-	missing := map[string]bool{}
-	for line := range strings.Lines(stdout.String()) {
-		missing[strings.TrimSpace(line)] = true
-	}
-	for _, t := range tips {
-		if !missing[t.oid] {
+		case d.isTracking(ref.name):
 			continue
-		}
-		if strings.HasPrefix(t.ref, "refs/heads/") {
-			cloned, err := d.untouchedClone(ctx, t.ref, t.oid)
-			if err != nil {
-				return err
+		case strings.HasPrefix(ref.name, "refs/heads/"):
+			untouched, uerr := d.untouchedClone(ctx, ref)
+			if uerr != nil {
+				return uerr
 			}
-			if cloned {
+			if untouched {
 				continue
 			}
+		case d.record.Refs[ref.name] == ref.oid:
+			continue
 		}
-		d.refNames = append(d.refNames, refLabel(t.ref))
+		d.refNames = append(d.refNames, refLabel(ref.name))
 	}
-	return nil
+	worktrees, err := os.ReadDir(filepath.Join(d.gitPath, "worktrees"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for _, w := range worktrees {
+		d.refNames = append(d.refNames, fmt.Sprintf("git worktree %q", w.Name()))
+	}
+	d.ownHead, err = d.head(ctx, refs)
+	return err
 }
 
-// untouchedClone は、ブランチ ref が、取得元からの git clone が作ったコミット oid を指したままであることを、ref の reflog で確かめて返す。
+// isTracking は、参照 name が、設定にあるリモートの追跡のブランチであることを返す。
+func (d *discardCheck) isTracking(name string) bool {
+	rest, ok := strings.CutPrefix(name, "refs/remotes/")
+	return ok && (strings.HasPrefix(rest, "origin/") ||
+		slices.ContainsFunc(d.remotes, func(remote string) bool { return strings.HasPrefix(rest, remote+"/") }))
+}
+
+// untouchedClone は、ブランチ ref が、git clone の作ったまま動いていないことを返す。
 //
-// git clone は、取得元の既定のブランチと同じ名前のブランチを作る。Sync はこれを動かさないので、取得元が履歴を書き換えると、
-// 取得元から辿れなくなる。このコミットは取得元が作ったもので、利用者のものではない。
-// clone の元がロックファイルの取得元と違えば、false を返す。利用者が自分のリポジトリから clone して置いたソースがありうるためである。
-func (d *discardCheck) untouchedClone(ctx context.Context, ref, oid string) (bool, error) {
-	out, err := d.s.git(ctx, d.src, "--no-replace-objects", "log", "--walk-reflogs", "--no-show-signature", "--format=%H %gs", ref, "--")
+// git clone は、取得元の既定のブランチと同じ名前のブランチを作り、Sync はこれを動かさない。
+// 作ったときのコミットは、記録と、取得元からの git clone の reflog の行で確かめる。reflog の行は、古くなると git が消す。
+// reflog にほかの操作があれば、同じコミットに戻っていても、利用者が動かしたものとみなす。
+func (d *discardCheck) untouchedClone(ctx context.Context, ref gitRef) (bool, error) {
+	entries, err := d.s.reflog(ctx, d.src, ref.name)
 	if err != nil {
 		return false, err
 	}
-	for line := range strings.Lines(out) {
-		if strings.TrimSuffix(line, "\n") == oid+" clone: from "+d.repo {
-			return true, nil
+	cloned := d.record.Refs[ref.name] == ref.oid
+	for _, e := range entries {
+		if e.commit != ref.oid || !strings.HasPrefix(e.message, "clone: from ") {
+			return false, nil
 		}
+		// 利用者が自分のリポジトリから clone して置いたソースは、clone の元が取得元と違う。
+		cloned = cloned || e.message == "clone: from "+d.repo
 	}
-	return false, nil
+	return cloned, nil
+}
+
+// head は、ブランチを選んでいない HEAD が、利用者のものかもしれないコミットを指すことを返す。refs は、すべての参照である。
+//
+// 利用者のものとみなさないのは、次のどちらかである。
+//
+//   - Sync が取り出したコミット（sourceRecord の Checkouts）
+//   - 取得元の追跡のブランチか、Sync の取得で届いたタグから辿れ、reflog によれば、このソースで作られずに取り出されたコミット。
+//     利用者がここで作って取得元へ送ったコミットは、取得元がブランチを消すと失われるので、辿れても利用者のものとみなす
+//
+// ロックファイルのコミットは、それだけでは Sync が取得元から取り出したものとみなさない。
+// 利用者がソースで作ったコミットのハッシュを version に書くと、ロックファイルのコミットが利用者のものになるためである。
+func (d *discardCheck) head(ctx context.Context, refs []gitRef) (bool, error) {
+	// HEAD がブランチを指していれば、そのブランチを refs が確かめている。
+	_, err := d.s.git(ctx, d.src, "symbolic-ref", "--quiet", "HEAD")
+	if err == nil {
+		return false, nil
+	}
+	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
+		return false, err
+	}
+	out, err := d.s.git(ctx, d.src, "--no-replace-objects", "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return false, err
+	}
+	commit := strings.TrimSpace(out)
+	if slices.Contains(d.record.Checkouts, commit) {
+		return false, nil
+	}
+	moves, err := d.s.headMoves(ctx, d.src, commit)
+	if err != nil || moves.created || !moves.arrived {
+		return true, err
+	}
+	reaches, err := d.s.reachesOrigin(ctx, d.src, refs, commit)
+	return !reaches, err
 }
 
 // refLabel は、参照 name を、残した理由の文に並べる形にする。
 func refLabel(name string) string {
-	switch name {
-	case "HEAD":
-		return "HEAD"
-	case "refs/stash":
+	if name == "refs/stash" {
 		return "stash"
 	}
 	if b, ok := strings.CutPrefix(name, "refs/heads/"); ok {
@@ -386,10 +376,14 @@ func refLabel(name string) string {
 	return fmt.Sprintf("%q", name)
 }
 
-// worktree は、作業ツリーとインデックスに、HEAD のコミットに無い中身があるかを確かめる。
-// HEAD のコミットが取得元にあるかは、refs が確かめる。
+// worktree は、作業ツリーとインデックスに、HEAD のコミットにも、Sync が取り出したコミットにも無い中身があるかを確かめる。
+// Sync の取り出しが途中で止まると、HEAD は前のコミットのままで、ファイルは取り出すコミットのものになる。
 func (d *discardCheck) worktree(ctx context.Context) error {
-	c, err := d.s.newUnsavedCheck(ctx, d.src, d.s.commitOf(ctx, d.src, "HEAD"))
+	commit := d.s.commitOf(ctx, d.src, "HEAD")
+	if c := d.record.Checkouts; len(c) > 0 && d.s.hasCommit(ctx, d.src, c[0]) {
+		commit = c[0]
+	}
+	c, err := d.s.newUnsavedCheck(ctx, d.src, commit)
 	if err != nil {
 		return err
 	}
@@ -416,51 +410,4 @@ func (d *discardCheck) worktree(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-// recordOriginRefs は、取得元のブランチとタグが指すオブジェクトの名前を、ソース src の .git に記録する。
-// discardSource が、取得したタグと、利用者が作ったタグを区別するのに使う。
-// 取得が成功した直後に呼ぶ。cloned は、git clone の直後であることを表す。このときは、すべてのタグが取得元のものである。
-// 記録できなくても、ソースを消すときに残す側になるだけなので、誤りにしない。
-func (s *syncer) recordOriginRefs(ctx context.Context, src string, cloned bool) {
-	for _, dir := range []string{src, filepath.Join(src, ".git")} {
-		if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
-			return // 利用者のリポジトリへの symlink と git worktree は、消すときに記録を使わない
-		}
-	}
-	var list string
-	if cloned {
-		out, err := s.git(ctx, src, "for-each-ref", "--format=%(objectname)", "refs/tags")
-		if err != nil {
-			return
-		}
-		list = out
-	} else {
-		// git fetch --tags は、変わらなかったものを含めて、取得元のすべてのタグを FETCH_HEAD に書く。各行はオブジェクトの名前で始まる。
-		data, err := os.ReadFile(filepath.Join(src, ".git", "FETCH_HEAD"))
-		if err != nil {
-			return
-		}
-		list = string(data)
-	}
-	var b strings.Builder
-	for line := range strings.Lines(list) {
-		if oid, _, _ := strings.Cut(strings.TrimSpace(line), "\t"); fullHash.MatchString(oid) {
-			b.WriteString(oid + "\n")
-		}
-	}
-	_ = os.WriteFile(filepath.Join(src, ".git", originRefsFileName), []byte(b.String()), 0o600)
-}
-
-// originRefs は、recordOriginRefs の記録を読む。記録が無ければ空である。
-func originRefs(src string) map[string]bool {
-	oids := map[string]bool{}
-	data, err := os.ReadFile(filepath.Join(src, ".git", originRefsFileName))
-	if err != nil {
-		return oids
-	}
-	for line := range strings.Lines(string(data)) {
-		oids[strings.TrimSuffix(line, "\n")] = true
-	}
-	return oids
 }

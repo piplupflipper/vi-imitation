@@ -53,10 +53,13 @@ func (s *syncer) fetch(ctx context.Context, t *target) (string, error) {
 	if t.pinned && s.hasCommit(ctx, src, t.commit) {
 		return src, nil
 	}
+	before, lerr := s.listRefs(ctx, src)
 	if err := s.receive(ctx, src, []string{"fetch"}, "--tags", "--force", "--prune", "origin"); err != nil {
 		return src, gitError(src, err)
 	}
-	s.recordOriginRefs(ctx, src, false)
+	if lerr == nil {
+		recordTags(src, before)
+	}
 	return src, nil
 }
 
@@ -122,10 +125,13 @@ func (s *syncer) setOrigin(ctx context.Context, src, repo string) (bool, error) 
 	if err != nil {
 		return fail(err)
 	}
+	recordURL := func(r *sourceRecord) { r.URL = repo }
 	if len(used) > 0 && used[0] == repo {
+		updateRecord(src, recordURL)
 		return true, nil
 	}
 	if len(urls) <= 1 {
+		updateRecord(src, recordURL)
 		if _, err = s.git(ctx, src, "config", "--local", "remote.origin.url", repo); err != nil {
 			return fail(err)
 		}
@@ -347,10 +353,11 @@ func (s *syncer) clone(ctx context.Context, src, repo string) error {
 	}
 	tmp := filepath.Join(filepath.Dir(src), clonePrefix+filepath.Base(src))
 	defer os.RemoveAll(tmp) //nolint:errcheck // 失敗したときの後始末。残っても次の Sync の始めに消す
-	if err := s.receive(ctx, "", []string{"clone"}, "--no-checkout", "--", repo, tmp); err != nil {
+	// 利用者の全体の設定に clone.defaultRemoteName があっても、リモートの名前を origin にする。
+	if err := s.receive(ctx, "", []string{"clone"}, "--no-checkout", "--origin", "origin", "--", repo, tmp); err != nil {
 		return err
 	}
-	s.recordOriginRefs(ctx, tmp, true)
+	s.recordClone(ctx, tmp, repo)
 	// 確かめた後で src ができていれば、名前の変更は失敗し、src は残る。
 	if err := os.Rename(tmp, src); err != nil {
 		return fmt.Errorf("取得したソースを %s に置けない: %w", src, err)
