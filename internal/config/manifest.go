@@ -1,6 +1,8 @@
 package config
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tailscale/hujson"
 
@@ -118,25 +121,102 @@ func LoadManifest(path string) (m ext.Manifest, warnings []error, err error) {
 	return parseManifest(path, data)
 }
 
+// 誤った宣言ファイルを、書き直しの途中でなく、誤ったまま置かれたものとみなすまでの、続けて読む回数と間隔（仮）。
+//
+// cp や os.WriteFile は、ファイルを空にしてから書くので、その間に読むと、空か途中までの内容になる。
+// 小さいファイルの書き直しは 1 ミリ秒もかからないが、負荷の高い機械では、書く側のプロセスが途中で数十ミリ秒待たされうる。
+// 全体で 200 ミリ秒空ければ、その待ちをまたぐと見込む。待つのは誤った内容を読んだときだけなので、ふだんの起動は遅くならない。
+const (
+	manifestReads        = 3
+	manifestReadInterval = 100 * time.Millisecond
+)
+
 // ManifestChanged は、dir の宣言ファイルの今の内容が、本体が読んだときの内容 declared（Extension の Declared）と違うかを返す。
 //
-// 解釈した後の値で比べるので、コメント、空白、項目の順、未知の項目だけの違いでは false を返す。
-// 今の内容が宣言ファイルとして誤っているときは、本体が読んだときは誤りが無かったので、変わったとみなして true を返す。
-// ファイルを読めない（無い）ときは、変わったかを決められないので false を返す。拡張機能の入れ替えの途中と、削除の後が、これに当たる。
-// declared が nil なら false を返す。
+//   - 違わないとき: false と nil を返す。解釈した後の値で比べるので、コメント、空白、項目の順、未知の項目だけの違いは、違いにしない
+//   - 違うとき: true と nil を返す
+//   - 宣言ファイルとして誤っているとき（空を含む）: true と、誤りの内容（*Error。Path は拡張機能のディレクトリの名前から始まる）を返す。
+//     書き直しの途中かもしれないので、manifestReadInterval の間隔で読み直し、同じ内容と更新時刻が manifestReads 回続いたときだけ誤りとみなす
+//   - 読めない（無い）とき: 変わったかを決められないので、false と nil を返す。拡張機能の入れ替えの途中と、削除の後が、これに当たる
+//   - ctx が終わったとき: 決められないので、false と ctx の誤りを返す
+//
+// declared が nil なら、読まずに false と nil を返す。
+//
+// 応答の止まったファイルシステムでも、ctx が終われば戻る。このとき、読み取りの goroutine は、読み取りが戻るまで残る。
+// 読み取りと読み直しの間を待つので、イベントループの上では呼ばない。
 //
 // req: FR-524
-func ManifestChanged(dir string, declared *ext.Manifest) bool {
+func ManifestChanged(ctx context.Context, dir string, declared *ext.Manifest) (changed bool, err error) {
+	return manifestChanged(ctx, dir, declared, func() {
+		t := time.NewTimer(manifestReadInterval)
+		defer t.Stop()
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+		}
+	})
+}
+
+// manifestChanged は、ManifestChanged の本体である。pause は、読み直すまで待つ。
+func manifestChanged(ctx context.Context, dir string, declared *ext.Manifest, pause func()) (changed bool, err error) {
 	if declared == nil {
-		return false
+		return false, nil
 	}
-	path := filepath.Join(dir, ManifestFileName)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return false
+	var last manifestRead
+	for same := 0; ; {
+		r, ok := readManifest(ctx, filepath.Join(dir, ManifestFileName))
+		if !ok {
+			return false, ctx.Err()
+		}
+		if r.err != nil {
+			return false, nil //nolint:nilerr // 読めないときは、変わったかを決めない（doc コメントのとおり）
+		}
+		m, _, perr := parseManifest(filepath.Join(filepath.Base(dir), ManifestFileName), r.data)
+		if perr == nil {
+			return !reflect.DeepEqual(m, *declared), nil
+		}
+		if same > 0 && (!bytes.Equal(r.data, last.data) || !r.modTime.Equal(last.modTime)) {
+			same = 0
+		}
+		same++
+		if same >= manifestReads {
+			return true, perr
+		}
+		last = r
+		pause()
 	}
-	m, _, err := parseManifest(path, data)
-	return err != nil || !reflect.DeepEqual(m, *declared)
+}
+
+// manifestRead は、宣言ファイルを 1 回読んだ結果である。
+type manifestRead struct {
+	data    []byte
+	modTime time.Time
+	err     error
+}
+
+// readManifest は、path を別の goroutine で読む。読み取りが戻る前に ctx が終われば、待つのをやめて ok を false にする。
+func readManifest(ctx context.Context, path string) (r manifestRead, ok bool) {
+	if ctx.Err() != nil {
+		return r, false
+	}
+	ch := make(chan manifestRead, 1)
+	go func() {
+		var got manifestRead
+		// 更新時刻は、読む前のものを取る。読む間に書き直されたら、次に読むときの更新時刻が違う。
+		fi, err := os.Stat(path)
+		if err == nil {
+			got.modTime = fi.ModTime()
+			got.data, err = os.ReadFile(path)
+		}
+		got.err = err
+		ch <- got
+	}()
+	select {
+	case r = <-ch:
+		return r, true
+	case <-ctx.Done():
+		return r, false
+	}
 }
 
 // parseManifest は、path から読んだ data を宣言ファイルとして解釈する。返す値は LoadManifest と同じである。

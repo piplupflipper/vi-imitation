@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,10 +27,13 @@ const (
 
 // 知らせの文である。
 const (
-	refusedFake    = "拡張機能 fake は、宣言ファイルが変わったので起動しませんでした。使うには、本体の起動し直しが要ります"
-	needsStartFake = "拡張機能 fake は、宣言ファイルが変わったので、本体の起動し直しが要ります"
-	declReport     = "f: 宣言ファイルが変わったので、本体を起動し直すと反映する"
-	pendingReport  = "f: 更新した。前の :ext sync の結果をまだ反映していないので、本体を起動し直すと反映する"
+	refusedFake   = "拡張機能 fake は、宣言ファイルが変わったので起動しませんでした。使うには、本体の起動し直しが要ります"
+	keptFake      = "拡張機能 fake は、宣言ファイルが変わったので起動し直しませんでした。反映するには、本体の起動し直しが要ります"
+	unusableFake  = "拡張機能 fake の fake.echo は使えません: 宣言ファイルが変わったので起動しませんでした。使うには、本体の起動し直しが要ります"
+	declReport    = "f: 宣言ファイルが変わったので、本体を起動し直すと反映する"
+	pendingReport = "f: 更新した。本体が起動した後に宣言ファイルが変わっているので、本体を起動し直すと反映する"
+	stillRuns     = "（それまでは前の版が動く）"
+	stillStopped  = "（それまでは使えない）"
 )
 
 // writeDeclaration は、拡張機能のディレクトリ dir の宣言ファイルを src にする。
@@ -81,7 +85,7 @@ func (d *declaredExt) write(src string) {
 func (d *declaredExt) finish(before string) (report string) {
 	d.t.Helper()
 	res := extSyncResult{
-		extDir: d.extDir, before: map[string][]byte{}, after: readManifests(d.extDir), changed: changedManifests(d.e.cfg.Extensions),
+		extDir: d.extDir, before: map[string][]byte{}, after: readManifests(d.extDir), changed: changedManifests(d.t.Context(), d.e.cfg.Extensions),
 		outcomes: []extmgr.Outcome{{Name: "f", Action: extmgr.ActionUpdated, ID: "fake", Commit: "c"}},
 	}
 	if before != "" {
@@ -131,13 +135,18 @@ func TestManifestChangedByOtherServer(t *testing.T) {
 	d := startDeclared(t, exthost.Config{})
 	d.runFake()
 	d.write(declChanged)
-	if got := d.finish(declChanged); !strings.HasSuffix(got, pendingReport) {
-		t.Errorf("内訳 = %q, want %q", got, pendingReport)
+	if got := d.finish(declChanged); !strings.HasSuffix(got, pendingReport+stillRuns) {
+		t.Errorf("内訳 = %q, want %q", got, pendingReport+stillRuns)
 	}
 	d.wantState(exthost.StateRunning, 1)
 	d.keys(":ext restart fake<CR>")
-	d.waitText(needsStartFake)
+	d.waitText(keptFake)
 	d.wantState(exthost.StateRunning, 1)
+	d.e.do(func() {
+		if err := d.e.restartingError(); err != nil {
+			t.Errorf("断った後も、起動し直しの途中とみなした: %v", err)
+		}
+	})
 	d.runFake()
 }
 
@@ -156,6 +165,7 @@ func TestManifestChangedThenCrash(t *testing.T) {
 }
 
 // 宣言ファイルが変わった後に、未起動の拡張機能の起動の契機が成り立っても、起動しない。知らせるのは 1 回だけである。
+// その後にコマンドを呼ぶと、誤りに理由と直し方を書き、実行ファイルだけの更新の内訳には、使えないことを書く。
 // 宣言ファイルが、本体が読んだ内容に戻れば、:ext restart で起動できる。
 //
 // req: FR-524
@@ -170,12 +180,145 @@ func TestManifestChangedThenActivated(t *testing.T) {
 	if n := d.refusals(); n != 1 {
 		t.Errorf("起動しなかった知らせ = %d 回, want 1 回", n)
 	}
+	if msg := d.message(); msg != unusableFake {
+		t.Errorf("無効の間の fake.echo: message = %q, want %q", msg, unusableFake)
+	}
+	if got := d.finish(declChanged); !strings.HasSuffix(got, pendingReport+stillStopped) {
+		t.Errorf("内訳 = %q, want %q", got, pendingReport+stillStopped)
+	}
 	d.keys(":ext restart fake<CR>")
-	d.waitText(needsStartFake)
+	d.waitText(refusedFake)
 	d.write(declLoaded)
 	d.keys(":ext restart fake<CR>")
 	d.waitText(restartedFake)
 	d.wantState(exthost.StateRunning, 1)
+}
+
+// 宣言ファイルを書き損じたときは、変わったことでなく、誤りの内容を知らせる。元の内容に戻せば、:ext restart で起動できる。
+//
+// req: FR-524, FR-505
+func TestManifestInvalid(t *testing.T) {
+	const why = "宣言ファイルに誤りがあるので起動しませんでした: f/manifest.json:1:"
+	d := startDeclared(t, exthost.Config{})
+	d.write(declLoaded[:40])
+	d.keys(":fake.echo x<CR>")
+	d.waitShownPrefix("拡張機能 fake は、" + why)
+	d.settle()
+	d.keys(":fake.echo x<CR>")
+	d.settle()
+	if msg, want := d.message(), "拡張機能 fake の fake.echo は使えません: "+why; !strings.HasPrefix(msg, want) {
+		t.Errorf("無効の間の fake.echo: message = %q, want %q", msg, want)
+	}
+	d.wantState(exthost.StateDisabled, 0)
+	d.write(declLoaded)
+	d.keys(":ext restart fake<CR>")
+	d.waitText(restartedFake)
+
+	d.write(declLoaded[:40])
+	d.keys(":ext restart fake<CR>")
+	d.waitShownPrefix("拡張機能 fake は、宣言ファイルに誤りがあるので起動し直しませんでした: f/manifest.json:1:")
+	d.wantState(exthost.StateRunning, 1)
+}
+
+// stick は、fake の宣言ファイルを、書き手のいない FIFO に替え、読み取りを戻らなくする。
+// 返す関数は、宣言ファイルを declLoaded に戻し、FIFO を読んでいるものに declLoaded を渡す。
+func (d *declaredExt) stick() (unstick func()) {
+	d.t.Helper()
+	path := filepath.Join(d.extDir, "f", config.ManifestFileName)
+	fifo := filepath.Join(d.extDir, "fifo")
+	if err := os.Remove(path); err != nil {
+		d.t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		d.t.Fatal(err)
+	}
+	return func() {
+		d.t.Helper()
+		if err := os.Rename(path, fifo); err != nil {
+			d.t.Fatal(err)
+		}
+		d.write(declLoaded)
+		// O_RDWR なら、読み手がいなくても待たされない。
+		f, err := os.OpenFile(fifo, os.O_RDWR, 0)
+		if err != nil {
+			d.t.Fatal(err)
+		}
+		if _, err := f.WriteString(declLoaded); err != nil {
+			d.t.Fatal(err)
+		}
+		_ = f.Close()
+	}
+}
+
+// 宣言ファイルの読み取りが戻らない間も、:ext restart はキーの処理を止めない。応答の止まったファイルは FIFO で代える。
+// 読み取りが戻るまでは、前のプロセスが動き続け、:ext sync は断り、2 回目の :ext restart は後の client に結果を知らせる。
+// 実行した client が終わっていれば、操作中の client に知らせる。
+//
+// req: FR-505, FR-524
+func TestExtRestartStuckManifest(t *testing.T) {
+	d := startDeclared(t, exthost.Config{InitTimeout: time.Minute})
+	b := d.attach(ClientInfo{ID: 2})
+	d.runFake()
+	unstick := d.stick()
+	d.keys(":ext restart fake<CR>")
+	d.waitText(restartingFake)
+	d.keys("ihello<Esc>")
+	d.settle()
+	if got := d.text(); got != "hello" {
+		t.Errorf("読み取りを待つ間の入力: text = %q", got)
+	}
+	d.keys(":ext sync<CR>")
+	d.settle()
+	if msg, want := d.message(), restartingFake+"。終わってから実行してください"; msg != want {
+		t.Errorf("読み取りを待つ間の :ext sync: message = %q, want %q", msg, want)
+	}
+	b.keys(":ext restart fake<CR>")
+	d.eventually("client 2 の受け付け", func() bool { return d.clientMessageInLoop(2) == restartingFake })
+	d.wantState(exthost.StateRunning, 1)
+	b.term.closeInput()
+	d.eventually("client 2 の終わり", func() bool { return len(d.clients()) == 1 })
+	d.keys("l")
+	d.settle()
+	unstick()
+	d.waitText(restartedFake)
+	d.wantState(exthost.StateRunning, 2)
+}
+
+// 宣言ファイルの読み取りが戻らない間に終わらせても、エディタは読み取りを待たずに終わる。
+// :ext restart で止める前の確かめと、異常終了の後の起動の前の確かめのどちらでも同じである。
+//
+// req: FR-524
+func TestQuitWithStuckManifest(t *testing.T) {
+	for name, begin := range map[string]func(*declaredExt){
+		":ext restart": func(d *declaredExt) { d.keys(":ext restart fake<CR>"); d.waitText(restartingFake) },
+		"異常終了": func(d *declaredExt) {
+			if err := syscall.Kill(d.g.pids()[0], syscall.SIGKILL); err != nil {
+				d.t.Fatal(err)
+			}
+			d.eventually("起動し直しの始まり", func() bool { return d.state("fake") == exthost.StateStarting })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := startDeclared(t, exthost.Config{InitTimeout: time.Hour, RestartDelay: time.Millisecond})
+			d.runFake()
+			unstick := d.stick()
+			begin(d)
+			d.keys(":qa!<CR>")
+			select {
+			case err := <-d.done:
+				d.done <- err // 後始末も受け取る
+			case <-time.After(30 * time.Second):
+				t.Error("読み取りが戻らないと、エディタが終わらない")
+			}
+			// 拡張機能を止める Close も戻らないと、server のプロセスが残る。ctx で打ち切られたら誤りになる。
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			if err := d.e.Close(ctx); err != nil {
+				t.Errorf("Close = %v", err)
+			}
+			unstick()
+		})
+	}
 }
 
 // 入っていた宣言ファイルを読めないまま、宣言ファイルの変わる版へ更新した後に、実行ファイルだけを更新しても、起動し直さない。
@@ -185,11 +328,11 @@ func TestManifestChangedFromUnreadable(t *testing.T) {
 	d := startDeclared(t, exthost.Config{})
 	d.runFake()
 	d.write(declChanged)
-	if got, want := d.finish(""), declReport+"（それまでは前の版が動く）"; !strings.HasSuffix(got, want) {
+	if got, want := d.finish(""), declReport+stillRuns; !strings.HasSuffix(got, want) {
 		t.Errorf("1 回目の内訳 = %q, want %q", got, want)
 	}
-	if got := d.finish(declChanged); !strings.HasSuffix(got, pendingReport) {
-		t.Errorf("2 回目の内訳 = %q, want %q", got, pendingReport)
+	if got := d.finish(declChanged); !strings.HasSuffix(got, pendingReport+stillRuns) {
+		t.Errorf("2 回目の内訳 = %q, want %q", got, pendingReport+stillRuns)
 	}
 	d.wantState(exthost.StateRunning, 1)
 }
@@ -203,7 +346,7 @@ func TestManifestChangedDuringSync(t *testing.T) {
 	d.write(declChanged)
 	d.keys(":fake.echo x<CR>")
 	d.wantState(exthost.StateDisabled, 0)
-	if got, want := d.finish(declLoaded), declReport+"（それまでは使えない）"; !strings.HasSuffix(got, want) {
+	if got, want := d.finish(declLoaded), declReport+stillStopped; !strings.HasSuffix(got, want) {
 		t.Errorf("内訳 = %q, want %q", got, want)
 	}
 	d.wantState(exthost.StateDisabled, 0)

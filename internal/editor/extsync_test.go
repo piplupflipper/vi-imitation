@@ -232,7 +232,8 @@ func TestExtSyncOutdatedTwice(t *testing.T) {
 		extDir       = "/ext"
 		changed      = "f: 宣言ファイルが変わったので、本体を起動し直すと反映する（それまでは前の版が動く）"
 		changedStop  = "f: 宣言ファイルが変わったので、本体を起動し直すと反映する（それまでは使えない）"
-		stillPending = "f: 更新した。前の :ext sync の結果をまだ反映していないので、本体を起動し直すと反映する"
+		stillPending = "f: 更新した。本体が起動した後に宣言ファイルが変わっているので、本体を起動し直すと反映する（それまでは前の版が動く）"
+		stillRetired = "f: 更新した。前の :ext sync の結果をまだ反映していないので、本体を起動し直すと反映する（それまでは使えない）"
 		restartHint  = "。本体を起動し直すと反映します"
 	)
 	// step は、1 回の :ext sync の結果である。before と after は、f の宣言ファイルの中身である。本体が読んだ中身は "1" である。
@@ -262,7 +263,7 @@ func TestExtSyncOutdatedTwice(t *testing.T) {
 		}}, exthost.StateRunning},
 		{"ID の変更の後の更新", []step{
 			{one(f(extmgr.ActionUpdated, "fake", "other")), "1", "2", changedStop},
-			{one(f(extmgr.ActionUpdated, "other", "other")), "2", "2", stillPending},
+			{one(f(extmgr.ActionUpdated, "other", "other")), "2", "2", stillRetired},
 			{one(f(extmgr.ActionUpdated, "other", "other")), "2", "3", changedStop},
 		}, exthost.StateDisabled},
 		{"ID が元に戻る更新", []step{
@@ -273,7 +274,7 @@ func TestExtSyncOutdatedTwice(t *testing.T) {
 		{"削除して入れ直した後の更新", []step{
 			{one(f(extmgr.ActionRemoved, "fake", "fake")), "1", "", ""},
 			{one(f(extmgr.ActionInstalled, "", "fake")), "", "1", "f: 入れた。本体を起動し直すと使える"},
-			{one(updated), "1", "1", stillPending},
+			{one(updated), "1", "1", stillRetired},
 		}, exthost.StateDisabled},
 		{"新しく追加した拡張機能の更新", []step{
 			{one(extmgr.Outcome{Name: "n", Action: extmgr.ActionInstalled, ID: "new", Commit: "c"}), "1", "1", "n: 入れた。本体を起動し直すと使える"},
@@ -294,7 +295,9 @@ func TestExtSyncOutdatedTwice(t *testing.T) {
 				}
 				if s.after != "" {
 					res.after["f"] = []byte(s.after)
-					res.changed = map[string]bool{"fake": s.after != "1"}
+					if s.after != "1" {
+						res.changed = map[string]error{"fake": exthost.ErrManifestChanged}
+					}
 				}
 				h.e.do(func() {
 					h.e.extSyncFinished(res)
@@ -343,7 +346,7 @@ func TestExtSyncUntilRestart(t *testing.T) {
 		res := extSyncResult{extDir: "/ext", outcomes: []extmgr.Outcome{o}, before: map[string][]byte{"f": []byte("1")}, after: map[string][]byte{"f": []byte("1")}}
 		if changed {
 			res.after["f"] = []byte("2")
-			res.changed = map[string]bool{"fake": true}
+			res.changed = map[string]error{"fake": exthost.ErrManifestChanged}
 		}
 		h.e.do(func() {
 			h.e.extSyncFinished(res)

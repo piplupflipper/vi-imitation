@@ -2,6 +2,7 @@ package exthost
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,8 @@ var (
 	errConnClosed  = errors.New("exthost: connection closed")
 	// errStopped は、[Host.Disable]、[Host.Reload]、[Host.Restart] で止めたことを表す。異常ではないので、連続の失敗に数えない。
 	errStopped = errors.New("exthost: extension stopped")
+	// errManifestCheck は、期限までに宣言ファイルを確かめられなかったことを表す（[Config.CheckManifest]）。
+	errManifestCheck = errors.New("exthost: cannot check the manifest")
 )
 
 // stderrDrainTimeout は、子プロセスを終わらせた後に、標準エラー出力の残りを読み切るのを待つ上限である。
@@ -106,9 +109,22 @@ func (h *Host) supervise(e *extension, r *run, stop <-chan struct{}) {
 		// 図 4 のとおり、異常ではいったん再起動待ちへ移り、連続の失敗が上限に達していれば待たずに無効へ移る。
 		h.setStateLocked(e, StateRestartWait, err)
 		if e.failures >= h.cfg.MaxFailures {
-			h.dropPendingLocked(e)
-			h.setStateLocked(e, StateDisabled, fmt.Errorf("%w (%d consecutive failures)", err, e.failures))
+			// 動いている間に宣言ファイルが変わっていれば、Restart でも戻らないので、そのことを無効の理由にする。
 			h.mu.Unlock()
+			changed := h.checkManifest(e, stop)
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			switch {
+			case h.closing:
+			case e.stopping:
+				h.stoppedLocked(e)
+			case errors.Is(changed, ErrManifestChanged):
+				h.dropPendingLocked(e)
+				h.setStateLocked(e, StateDisabled, changed)
+			default:
+				h.dropPendingLocked(e)
+				h.setStateLocked(e, StateDisabled, fmt.Errorf("%w (%d consecutive failures)", err, e.failures))
+			}
 			return
 		}
 		failures := e.failures
@@ -169,8 +185,8 @@ func (h *Host) restartDelay(failures int) time.Duration {
 // 異常（5.2 の条件）のときは、プロセスグループごとすぐに SIGKILL を送る。
 // 異常な拡張機能は shutdown を処理できないことが多く、待つと再起動が遅れるためである。
 //
-// 宣言ファイルが変わっていれば（[Config.ManifestChanged]）、起動せずに [ErrManifestChanged] を返す。
-// すべての起動（起動の契機、問い合わせ、異常の後の再起動、[Host.Reload]、[Host.Restart]）がここへ来るので、確かめるのはここだけである。
+// 宣言ファイルが変わっていれば（checkManifest）、起動せずに [ErrManifestChanged] を返す。期限までに確かめられないときも、起動せずに異常とする。
+// すべての起動（起動の契機、問い合わせ、異常の後の再起動、[Host.Reload]、[Host.Restart]）がここへ来るので、起動の前に確かめるのはここだけである。
 // 確かめてから実行ファイルを起動するまでの間に入れ替わることがあるので、起動した直後にもう一度確かめ、変わっていれば
 // initialize を送らずに SIGKILL で終わらせる。:ext sync（internal/extmgr）は、宣言ファイルと実行ファイルをディレクトリごと入れ替えるので、
 // 入れ替えた後の実行ファイルを起動したことは、2 回目の確かめで見つかる。
@@ -184,8 +200,8 @@ func (h *Host) restartDelay(failures int) time.Duration {
 // req: FR-524
 func (h *Host) runOnce(e *extension, r *run, stop <-chan struct{}) (err error) {
 	id := e.spec.Manifest.ID
-	if h.manifestChanged(e) {
-		return ErrManifestChanged
+	if err = h.checkManifest(e, stop); err != nil {
+		return err
 	}
 	listener, conns, ok := h.takeSocketFiles(e)
 	if !ok {
@@ -232,8 +248,8 @@ func (h *Host) runOnce(e *extension, r *run, stop <-chan struct{}) (err error) {
 		<-stderrDone
 	}()
 
-	if h.manifestChanged(e) {
-		return ErrManifestChanged
+	if err := h.checkManifest(e, stop); err != nil {
+		return err
 	}
 	if err := h.initialize(e, r, p, stop); err != nil {
 		return err
@@ -241,10 +257,42 @@ func (h *Host) runOnce(e *extension, r *run, stop <-chan struct{}) (err error) {
 	return h.monitor(r, p, stop)
 }
 
-// manifestChanged は、拡張機能 e の宣言ファイルが、本体が読んだときから変わったかを返す（[Config.ManifestChanged]）。
-// ファイルを読むので、Host.mu を持たずに呼ぶ。
-func (h *Host) manifestChanged(e *extension) bool {
-	return h.cfg.ManifestChanged != nil && h.cfg.ManifestChanged(&e.spec)
+// checkManifest は、拡張機能 e の宣言ファイルが、本体が読んだときから変わっていないことを確かめる（[Config.CheckManifest]）。
+// 変わっていれば [ErrManifestChanged]、[Config.InitTimeout] までに確かめられなければ errManifestCheck を包んだ誤りを返す。
+// 待つ間に Host が閉じたら [ErrClosed]、stop が閉じたら errStopped を返す。
+// ファイルの読み取りを待つので、Host.mu を持たずに、イベントループの外で呼ぶ。
+//
+// req: FR-524
+func (h *Host) checkManifest(e *extension, stop <-chan struct{}) error {
+	if h.cfg.CheckManifest == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeoutCause(h.ctx, h.cfg.InitTimeout, fmt.Errorf("timed out after %s", h.cfg.InitTimeout))
+	defer cancel()
+	go func() {
+		defer h.recoverPanic()
+		select {
+		case <-stop:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	err := h.cfg.CheckManifest(ctx, &e.spec)
+	if err == nil || errors.Is(err, ErrManifestChanged) {
+		return err
+	}
+	if h.ctx.Err() != nil {
+		return ErrClosed
+	}
+	select {
+	case <-stop:
+		return errStopped
+	default:
+	}
+	if ctx.Err() != nil {
+		err = context.Cause(ctx)
+	}
+	return fmt.Errorf("%w: %w", errManifestCheck, err)
 }
 
 // terminate は、拡張機能のプロセスを正常に止める（基本設計 5.2）。

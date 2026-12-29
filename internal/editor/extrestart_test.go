@@ -148,9 +148,7 @@ func TestExtRestartRunning(t *testing.T) {
 	g.hold(holdStop)
 	h.keys(":ext restart fake<CR>")
 	h.waitText(restartingFake)
-	if st := h.state("fake"); st != exthost.StateStopping {
-		t.Errorf("状態 = %v, want 停止中", st)
-	}
+	h.eventually("停止中", func() bool { return h.state("fake") == exthost.StateStopping })
 	g.wantProcesses(1)
 	g.release(holdStop)
 	h.waitText(restartedFake)
@@ -455,9 +453,10 @@ func TestExtRestartReplay(t *testing.T) {
 
 	g.hold(holdStop)
 	play(":ext restart fake\rA1\x1b")
-	if got := h.text(); got != "ABC!1" || h.state("fake") != exthost.StateStopping {
-		t.Errorf("待たずに進む再生: text = %q, 状態 = %v", got, h.state("fake"))
+	if got := h.text(); got != "ABC!1" {
+		t.Errorf("待たずに進む再生: text = %q", got)
 	}
+	h.eventually("停止中", func() bool { return h.state("fake") == exthost.StateStopping })
 	play(":ext restart fake\r:fake.echo x\rA2\x1b")
 	if got, msg := h.text(), h.message(); got != "ABC!1" || !strings.HasPrefix(msg, "拡張機能 fake の fake.echo は使えません") {
 		t.Errorf("止めている間のコマンドで止まる再生: text = %q, message = %q", got, msg)
@@ -540,6 +539,7 @@ func TestExtRestartRecord(t *testing.T) {
 			"",
 			"拡張機能 fake は失敗が続いたので無効にしました（:ext restart fake で起動し直せます）: boom", false,
 		},
+		{"宣言ファイルの変更", exthost.StateChange{State: exthost.StateDisabled, ByRestart: true, Err: exthost.ErrManifestChanged}, refusedFake, "", false},
 	} {
 		h.e.do(func() {
 			for _, c := range h.clients() {

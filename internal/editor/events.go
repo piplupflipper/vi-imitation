@@ -79,6 +79,8 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 		// それ以外は、期限を超えたか取り消した問い合わせの結果なので捨てる（FR-17）。
 	case *exthost.StateChange:
 		e.stateChange(ev)
+	case *exthost.RestartRefused:
+		e.restartRefused(ev)
 	case *exthost.EditRequest:
 		e.editRequest(ev)
 	case *exthost.MessageShow:

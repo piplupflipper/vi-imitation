@@ -159,11 +159,17 @@ type Config struct {
 	// 空か、socket の契機を宣言した拡張機能が無ければ待ち受けない。
 	// 待ち受けたソケットのファイルは [Host.Close] で消す。
 	SocketPath string
-	// ManifestChanged は、拡張機能の今の宣言ファイルが、[Spec] を作ったときの内容から変わったかを返す関数である。
-	// 真を返した拡張機能は起動せず、再起動も待たずに無効にする（[ErrManifestChanged]。基本設計 5.6）。
-	// 子プロセスを起動する直前と、起動した直後（initialize を送る前）に、拡張機能ごとの監視の goroutine の上で呼ぶ。
-	// 複数の拡張機能について並行に呼ぶ。nil なら確かめない。
-	ManifestChanged func(*Spec) bool
+	// CheckManifest は、拡張機能の今の宣言ファイルが、[Spec] を作ったときの内容から変わっていないことを確かめる関数である（基本設計 5.6）。
+	// 変わっていなければ nil を、変わっていれば [ErrManifestChanged] を包んだ誤りを、ctx が終わるまでに確かめられなければ、ほかの誤りを返す。
+	// ctx が終わったら、読み取りが終わっていなくても戻る関数にする。戻らないと、[Host.Close] も戻らない。
+	// ctx は、[Config.InitTimeout] が過ぎるか、拡張機能を止める指示が来るか、Host が閉じると終わる。
+	//
+	// 次のときに、Host の goroutine の上で、Host.mu を持たずに呼ぶ。複数の拡張機能について並行に呼ぶ。nil なら確かめない。
+	//
+	//   - 子プロセスを起動する直前と、起動した直後（initialize を送る前）。変わっていれば起動せず、再起動も待たずに無効にする
+	//   - [Host.Restart] が、起動中か稼働中の拡張機能を止める前。変わっているか確かめられなければ止めない（[RestartRefused]）
+	//   - 連続の失敗が上限に達して無効にする前。変わっていれば、無効の理由を [ErrManifestChanged] にする
+	CheckManifest func(ctx context.Context, s *Spec) error
 }
 
 // recoverPanic は、Host が起こす goroutine の始めに defer で呼ぶ（他の defer より後に書き、先に動かす）。
@@ -250,7 +256,7 @@ type Spec struct {
 	// 宣言していないか、設定で整形をやめていれば空である。[Host.SaveFormatters] が使う。
 	FormatOnSave []string
 	// Declared は、宣言ファイルから読んだままの内容である。Manifest と違い、設定で足した起動の契機を含まない。
-	// このパッケージは使わず、[Config.ManifestChanged] が今の宣言ファイルと比べるのに使う。nil なら比べない。
+	// このパッケージは使わず、[Config.CheckManifest] が今の宣言ファイルと比べるのに使う。nil なら比べない。
 	Declared *ext.Manifest
 }
 
@@ -317,8 +323,9 @@ var (
 	// ErrOutboxFull は、拡張機能が標準入力を読まず、送信の列が [Config.MaxOutboxBytes] を超えたことを表す。
 	// 異常の理由として [StateChange] の Err に入る。
 	ErrOutboxFull = errors.New("exthost: extension is not reading its input (outbox limit exceeded)")
-	// ErrManifestChanged は、本体が読んだ後に宣言ファイルが変わったので、拡張機能を起動しなかったことを表す（[Config.ManifestChanged]）。
-	// 無効への [StateChange] の Err に入る。
+	// ErrManifestChanged は、本体が読んだ後に宣言ファイルが変わったので、拡張機能を起動しなかったことを表す（[Config.CheckManifest]）。
+	// 無効への [StateChange] と、[RestartRefused] の Err に入る。
+	// これで無効になった拡張機能への問い合わせは、[ErrUnavailable] と一緒に包んだ誤りを返す。
 	ErrManifestChanged = errors.New("exthost: manifest changed since it was loaded")
 	// ErrClosed は、[Host.Close] の後に呼ばれたことを表す。
 	ErrClosed = errors.New("exthost: host closed")
@@ -378,6 +385,11 @@ type extension struct {
 	halted bool
 	// retired は、最後の指示が [Host.Disable]（取得をやめた拡張機能を止めるなど）であることを表す。連続の失敗で無効になったときは偽である。
 	retired bool
+	// restartCheck は、[Host.Restart] が、動いているプロセスを止める前に宣言ファイルを確かめている間の印である。確かめていなければ nil。
+	// 後の指示が確かめを要らなくしたら nil にし、確かめる goroutine は、自分の印でなくなっていたら結果を捨てる。
+	restartCheck *struct{ _ byte }
+	// refused は、宣言ファイルが変わったので無効にした理由（[ErrManifestChanged] を包んだ誤り）である。ほかの状態と、ほかの理由の無効では nil。
+	refused error
 	// apiVersion は、最後に稼働中になったプロセスが initialize で答えた拡張機能 API のバージョンである。一度も稼働中になっていなければ空。
 	apiVersion string
 }
@@ -501,7 +513,7 @@ func (h *Host) Rank(id string) int {
 // Provider は、本体の操作 op を、ファイルの種類 fileType のバッファで引き受ける拡張機能（提供者）の ID を返す（基本設計 5.5。FR-94）。
 // 選び方は [ext.Manifest] の Provides の doc のとおりで、op を provides で名乗り、fileType の候補になる
 // （[ext.Manifest.HandlesFileType]）拡張機能のうち、未起動か起動中か稼働中のものを、specs の順に探して最初のものを返す。
-// 停止中、再起動待ち、無効の拡張機能は飛ばす（その操作には使えないので、次の候補を使う）。
+// 停止中、再起動待ち、無効の拡張機能と、[Host.Restart] で止める前の確かめの途中の拡張機能は飛ばす（その操作には使えないので、次の候補を使う）。
 // 候補が無ければ ok は false である。拡張機能は起動しない（問い合わせの [Host.Send] が起動する）。
 //
 // req: FR-94
@@ -510,7 +522,7 @@ func (h *Host) Provider(op ext.Operation, fileType string) (id string, ok bool) 
 	defer h.mu.Unlock()
 	for _, e := range h.order {
 		m := &e.spec.Manifest
-		if !m.ProvidesOp(op) || !m.HandlesFileType(fileType) {
+		if !m.ProvidesOp(op) || !m.HandlesFileType(fileType) || e.restartCheck != nil {
 			continue
 		}
 		switch e.state {
@@ -621,13 +633,16 @@ func (h *Host) Start(id string) error {
 // 止めるのも起動も非同期で、待たずに戻る。
 //
 //   - 未起動か無効: 戻る前に起動中へ移す
-//   - 起動中か稼働中: すぐに [StateStopping] へ移し、[Host.Disable] と同じ手順で止め、プロセスが終わったら、未起動を経て起動中へ移す
+//   - 起動中か稼働中: [StateStopping] へ移し、[Host.Disable] と同じ手順で止め、プロセスが終わったら、未起動を経て起動中へ移す。
+//     [Config.CheckManifest] があれば、止める前に別の goroutine で確かめる。変わっているか確かめられなければ、止めずに [RestartRefused] を渡す。
+//     確かめる間、プロセスは動き続けるが、問い合わせは停止中と同じく断る
 //   - 停止中: 先の指示（Disable、Reload、Restart）で止まった後に、未起動を経て起動中へ移す
 //   - 再起動待ち: 残りの待ち時間も、起動の契機 socket の接続も待たずに、未起動を経て起動中へ移す。
 //     移すのは監視の goroutine なので、戻った時点ではまだ再起動待ちのことがある
 //
 // 前のプロセスが終わってから次を起動するので、同じ拡張機能のプロセスが 2 つ動くことは無い。
-// 止まる前に [Host.Disable] か [Host.Reload] が呼ばれたら、後の指示に従う。止まる前に Restart が重なっても、起動し直すのは 1 回である。
+// 止まる前（確かめる間を含む）に [Host.Disable] か [Host.Reload] が呼ばれたら、後の指示に従う。止まる前に Restart が重なっても、起動し直すのは 1 回である。
+// 確かめる間にプロセスが異常で終わったら、確かめが済んだ後に、そのときの状態から起動し直す。
 // 止めたことは連続の失敗に数えない。起動し直しによる状態の変化では、[StateChange] の ByRestart が真になる。
 //
 // req: FR-505
@@ -638,13 +653,45 @@ func (h *Host) Restart(id string) error {
 	if err != nil {
 		return err
 	}
-	h.restartLocked(e)
+	if h.cfg.CheckManifest == nil || e.state != StateStarting && e.state != StateRunning {
+		// 止めるプロセスが無いか、もう止めている。宣言ファイルは、起動するときに確かめる（runOnce）。
+		h.restartLocked(e)
+		return nil
+	}
+	if e.restartCheck == nil {
+		e.restartCheck = &struct{ _ byte }{}
+		h.wg.Add(1)
+		go h.restartAfterCheck(e, e.restartCheck, e.stop)
+	}
 	return nil
 }
 
-// restartLocked は、Restart の本体である。
+// restartAfterCheck は、動いている拡張機能 e の宣言ファイルを確かめ、変わっていなければ起動し直す。
+// check は、この確かめの印（e.restartCheck）、stop は、確かめ始めたときの e.stop である。
+//
+// req: FR-505, FR-524
+func (h *Host) restartAfterCheck(e *extension, check *struct{ _ byte }, stop <-chan struct{}) {
+	defer h.wg.Done()
+	defer h.recoverPanic()
+	err := h.checkManifest(e, stop)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closing || e.restartCheck != check {
+		return
+	}
+	if err != nil {
+		e.restartCheck = nil
+		h.log.Warn("extension restart refused", "extension", e.spec.Manifest.ID, "error", err)
+		_ = h.pushLocked(&RestartRefused{Extension: e.spec.Manifest.ID, Err: err}, nil)
+		return
+	}
+	h.restartLocked(e)
+}
+
+// restartLocked は、宣言ファイルを確かめずに、拡張機能 e を今の状態から起動し直す（Restart の doc の、状態ごとの動作）。
 func (h *Host) restartLocked(e *extension) {
 	e.retired = false
+	e.restartCheck = nil
 	switch e.state {
 	case StateNotStarted, StateDisabled:
 		e.failures = 0
@@ -676,6 +723,7 @@ func (h *Host) Disable(id string) error {
 		return err
 	}
 	e.retired = true
+	e.restartCheck = nil
 	switch e.state {
 	case StateNotStarted:
 		h.setStateLocked(e, StateDisabled, nil)
@@ -703,8 +751,8 @@ func (h *Host) Disable(id string) error {
 // それ以外の契機（操作、コマンド、socket）の拡張機能は、次にその契機が成り立ったときに起動する。
 //
 // 宣言ファイルは読み直さない。New に渡した Spec の起動の契機と command のパスのまま、そのパスの実行ファイルを起動する。
-// 宣言ファイルが変わっていれば、起動せずに無効にする（[Config.ManifestChanged]）。動いているプロセスも止まって戻らないので、
-// 呼び出し側は、変わっていないことを確かめてから呼ぶ。[Host.Restart] も同じである。
+// 宣言ファイルが変わっていれば、起動せずに無効にする（[Config.CheckManifest]）。[Host.Restart] と違い、動いているプロセスを止める前には
+// 確かめないので、呼び出し側は、変わっていないことを確かめてから呼ぶ。
 func (h *Host) Reload(id string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -713,6 +761,7 @@ func (h *Host) Reload(id string) error {
 		return err
 	}
 	e.retired = false
+	e.restartCheck = nil
 	switch e.state {
 	case StateNotStarted:
 	case StateStarting, StateRunning:
@@ -862,10 +911,16 @@ func (h *Host) setStateLocked(e *extension, st State, cause error) {
 	} else {
 		h.log.Info("extension state changed", "extension", id, "state", st.String())
 	}
+	e.refused = nil
 	switch st {
 	case StateStopping, StateDisabled:
-		// Disable、Reload、もう 1 度の Restart が、起動し直しの途中で止めた。
-		e.byRestart = false
+		if errors.Is(cause, ErrManifestChanged) {
+			// 起動し直しの結果なので、byRestart は、イベントを積んだ後に消す。
+			e.refused = cause
+		} else {
+			// Disable、Reload、もう 1 度の Restart が、起動し直しの途中で止めた。
+			e.byRestart = false
+		}
 		e.halted = true
 	case StateRestartWait:
 		e.halted = true
@@ -874,10 +929,10 @@ func (h *Host) setStateLocked(e *extension, st State, cause error) {
 	// 拡張機能から届いたイベントではない（r が nil）ので、上限で拒まれることは無い。
 	_ = h.pushLocked(&StateChange{Extension: id, State: st, Err: cause, ByRestart: e.byRestart}, nil)
 	switch st {
-	case StateRunning, StateRestartWait:
+	case StateRunning, StateRestartWait, StateDisabled:
 		// 起動し直しの結果が出たので、この後の異常と自動の再起動は、起動し直しによる変化にしない。
 		e.byRestart = false
-	case StateNotStarted, StateStarting, StateStopping, StateDisabled:
+	case StateNotStarted, StateStarting, StateStopping:
 	}
 }
 

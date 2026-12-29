@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -8,7 +9,9 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
 )
@@ -259,13 +262,86 @@ func TestManifestChanged(t *testing.T) {
 			} else if err := os.Remove(path); err != nil {
 				t.Fatal(err)
 			}
-			if got := ManifestChanged(exts[0].Dir, exts[0].Declared); got != tt.want {
-				t.Errorf("ManifestChanged = %v, want %v", got, tt.want)
+			got, err := ManifestChanged(t.Context(), exts[0].Dir, exts[0].Declared)
+			if got != tt.want {
+				t.Errorf("ManifestChanged = %v, %v; want %v", got, err, tt.want)
 			}
-			if ManifestChanged(exts[0].Dir, nil) {
-				t.Error("読んだ内容が無いのに、変わったとみなした")
+			// 誤りの内容を返すのは、宣言ファイルとして誤っているときだけである。位置と、拡張機能の名前から始まるパスが付く。
+			var ce *Error
+			if invalid := tt.name == "誤った宣言ファイル"; invalid != (err != nil) || invalid && (!errors.As(err, &ce) || ce.Path != "a/manifest.json" || ce.Line != 1) {
+				t.Errorf("誤り = %v", err)
+			}
+			if got, err := ManifestChanged(t.Context(), exts[0].Dir, nil); got || err != nil {
+				t.Errorf("読んだ内容が無いとき = %v, %v; want false, nil", got, err)
 			}
 		})
+	}
+}
+
+// 宣言ファイルを空にしてから書き直す途中に当たっても、書き終われば変わったとみなさない。
+// 誤った内容は、内容と更新時刻が同じまま続けて読めたときだけ、誤りとみなす。
+//
+// req: FR-524
+func TestManifestChangedWhileWriting(t *testing.T) {
+	const loaded = `{"id": "a", "command": "./a", "activation": [{"on": "filetype", "pattern": "go"}]}`
+	base := time.Now().Add(-time.Hour)
+	type write struct {
+		src string
+		at  int // 更新時刻（base からの秒）
+	}
+	for _, tt := range []struct {
+		name string
+		// writes は、1 回目に読む前と、読み直しの前ごとに書く内容である。終わったら、最後の内容のままにする。
+		writes  []write
+		want    bool
+		invalid bool
+		pauses  int
+	}{
+		{"変わらない内容", []write{{loaded, 0}}, false, false, 0},
+		{"空にした後に書き終わる", []write{{"", 1}, {loaded, 2}}, false, false, 1},
+		{"空が 2 回続いた後に書き終わる", []write{{"", 1}, {"", 1}, {loaded, 2}}, false, false, 2},
+		{"少しずつ書く", []write{{"", 1}, {loaded[:9], 2}, {loaded[:20], 3}, {loaded[:40], 4}, {loaded, 5}}, false, false, 4},
+		{"空にするのを繰り返す", []write{{"", 1}, {"", 2}, {"", 3}, {"", 4}, {loaded, 5}}, false, false, 4},
+		{"違う内容を書き終わる", []write{{"", 1}, {strings.Replace(loaded, "./a", "./b", 1), 2}}, true, false, 1},
+		{"空のまま", []write{{"", 1}}, true, true, manifestReads - 1},
+		{"誤ったまま", []write{{loaded[:20], 1}}, true, true, manifestReads - 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			step := func(i int) {
+				w := tt.writes[min(i, len(tt.writes)-1)]
+				p := writeManifest(t, dir, "a", w.src)
+				at := base.Add(time.Duration(w.at) * time.Second)
+				if err := os.Chtimes(p, at, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			declared, _, err := LoadManifest(writeManifest(t, dir, "a", loaded))
+			if err != nil {
+				t.Fatal(err)
+			}
+			step(0)
+			pauses := 0
+			got, err := manifestChanged(t.Context(), filepath.Join(dir, "a"), &declared, func() { pauses++; step(pauses) })
+			if got != tt.want || (err != nil) != tt.invalid || pauses != tt.pauses {
+				t.Errorf("manifestChanged = %v, %v（待ち %d 回）; want %v、誤り %v、待ち %d 回", got, err, pauses, tt.want, tt.invalid, tt.pauses)
+			}
+		})
+	}
+}
+
+// 読み取りが戻らないファイルでも、ctx が終われば、変わったと決めずに戻る。応答の止まったファイルは、書き手のいない FIFO で代える。
+//
+// req: FR-524
+func TestManifestChangedStuck(t *testing.T) {
+	dir := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(dir, ManifestFileName), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if got, err := ManifestChanged(ctx, dir, &ext.Manifest{ID: "a"}); got || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("ManifestChanged = %v, %v; want false, DeadlineExceeded", got, err)
 	}
 }
 
