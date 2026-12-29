@@ -64,7 +64,7 @@ type session struct {
 	// respawn は、serverPort で、アダプターが待ち受ける前に終わったときに、ポートを選び直して 1 回だけ起動し直す関数である。
 	// ほかのつなぎ方と、起動し直した後と、子のセッションでは nil。
 	respawn func() error
-	// link は、アダプターへの接続を作るための、つなぎ方ごとの値である。
+	// link は、アダプターへの接続を作る方法である。つなぎ方の種類ごとの型を持つ（transport.go）。nil にしない。
 	link adapterLink
 
 	conn   *dapConn
@@ -167,6 +167,7 @@ func newSession(d *debugger, spec *runSpec) *session {
 		ended:        make(chan struct{}),
 		hurryCh:      make(chan struct{}),
 		proc:         newAdapterProc(nil),
+		link:         &stdioLink{},
 		output:       server.NewTextLog(d.srv),
 	}
 	s.eventCtx, s.cancelEvents = context.WithCancel(context.Background())
@@ -316,27 +317,11 @@ func (s *session) connect(timeout time.Duration) (err error) {
 		s.events.push(dapEvent{name: reverseRequestEvent + command, body: args, seq: seq})
 		return command == "startDebugging"
 	}
-	var c *dapConn
-	switch {
-	case s.link.ln != nil:
-		if err := s.link.ln.SetDeadline(time.Now().Add(timeout)); err != nil {
-			return err
-		}
-		nc, err := s.link.ln.Accept()
-		s.link.closeSocket()
-		if err != nil {
-			return fmt.Errorf("accept connection from adapter: %w", err)
-		}
-		c = newDAPConn(nc, nc, nc, onEvent, onRequest)
-	case s.link.dial != nil:
-		nc, err := s.dialAdapter(timeout)
-		if err != nil {
-			return err
-		}
-		c = newDAPConn(nc, nc, nc, onEvent, onRequest)
-	default:
-		c = newDAPConn(s.link.stdoutR, s.link.stdinW, multiCloser{s.link.stdinW, s.link.stdoutR}, onEvent, onRequest)
+	st, err := s.link.open(timeout)
+	if err != nil {
+		return err
 	}
+	c := newDAPConn(st.r, st.w, st.closer, onEvent, onRequest)
 	s.connMu.Lock()
 	s.conn = c
 	s.connMu.Unlock()
