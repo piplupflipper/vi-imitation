@@ -43,10 +43,15 @@ type extQuestion struct {
 	typed bool
 	// ext は、問いを出した拡張機能である（startAskGap）。
 	ext string
+	// done は、テストが替える、Done の中身である。nil ならリクエストの Done を使う。確かめの途中で閉じる問いを作るのに使う。
+	done func() <-chan struct{}
 }
 
 // Done は、問いのリクエストが取り消されたか、拡張機能の接続が閉じたか、応答した後に閉じるチャネルを返す（request）。
 func (q *extQuestion) Done() <-chan struct{} {
+	if q.done != nil {
+		return q.done()
+	}
 	if q.input != nil {
 		return q.input.Done()
 	}
@@ -82,10 +87,13 @@ func (q *extQuestion) title() string {
 // 問いを出していなければ、問いはその拡張機能へ問い合わせを始めた client に出す（基本設計 1.2。extView）。
 // その問い合わせがペインの部品の client のキーから始まったなら、そのペインを覚えておき、ペインの画面に出す（questionPane）。
 func (e *Editor) enqueueQuestion(extID string, q *extQuestion) {
-	if e.asker == nil && !e.asking() && e.activeChoice() == nil {
+	// 前の問いが取り下げられた直後は、asker がその問いの client のまま残っている（syncAsker はまだ呼ばれていない）ので、決め直す。
+	// 2 回確かめると、その間に取り下げられた問いの client へ q を出すので、1 回だけ確かめる（PR #1108）。
+	first := e.activeChoice() == nil
+	if first && !e.asking() {
 		e.asker = e.extView(extID)
 	}
-	if g := e.askGap; e.activeChoice() == nil && (g == nil || g.ext != extID) {
+	if g := e.askGap; first && (g == nil || g.ext != extID) {
 		// 窓を待つ間に打ったキーを、この問いの答えにしない（windowwait.go）。前の問いに答えた後に取っておいたキーは、この問いに渡す。
 		e.dropKeysForQuestion(e.asker)
 	}
@@ -165,7 +173,7 @@ type withdrawnQuestion struct {
 // （PR #411 の再レビューの推奨 1 へのオーケストレータの決め）。
 const withdrawnDiscardWindow = time.Second
 
-// noteWithdrawn は、表示中の問い q を拡張機能が取り下げた（Done が閉じた）ことを知らせる（activeChoice から呼ぶ）。
+// noteWithdrawn は、表示中の問い q を拡張機能が取り下げた（Done が閉じた）ことを、問いを出していた client に知らせる（activeChoice から呼ぶ）。
 // 待たせている問いが無く、入力の問いなら利用者がそこへ何かを打っていれば（選択肢の問いならいつでも）、問いを出していた client が
 // 取り下げから withdrawnDiscardWindow の間に打つキーを捨てる（discardAfterWithdrawn）。
 // 入力の問いに式やパスを続けて打っている途中で取り下げられると、残りの文字がノーマルモードのコマンドになってバッファを
@@ -174,8 +182,11 @@ const withdrawnDiscardWindow = time.Second
 // req: FR-275
 func (e *Editor) noteWithdrawn(q *extQuestion) {
 	title := strings.TrimSpace(q.title())
+	c := cmp.Or(e.asker, e.op, e.view)
+	// 描画は client を順に読み込む間にも activeChoice を呼ぶので、読み込んでいる client が問いを出した client とは限らない（PR #1108）。
+	v := e.viewOf(c)
 	if len(e.choices) > 0 || (q.input != nil && !q.typed) {
-		e.message = warnMessage(fmt.Sprintf("問い「%s」は拡張機能が取り下げました", title))
+		v.message = warnMessage(fmt.Sprintf("問い「%s」は拡張機能が取り下げました", title))
 		return
 	}
 	what := "直後に打った番号か <Esc> は捨てます"
@@ -183,10 +194,10 @@ func (e *Editor) noteWithdrawn(q *extQuestion) {
 		what = "直後に打ったキーは、<Esc> か <CR> まで捨てます"
 	}
 	notice := fmt.Sprintf("問い「%s」は拡張機能が取り下げました（%s）", title, what)
-	if c := cmp.Or(e.asker, e.op); c != nil {
+	if c != nil {
 		e.discardKeys(c, &withdrawnQuestion{input: q.input != nil, notice: notice, done: "取り下げた問いに向けて打ったキーを捨てました"})
 	}
-	e.message = warnMessage(notice)
+	v.message = warnMessage(notice)
 }
 
 // discardKeys は、client c が withdrawnDiscardWindow の間に打つキーを、w のとおりに捨て始める（discardAfterWithdrawn）。

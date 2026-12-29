@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/command"
+	"github.com/piplupflipper/vi-imitation/internal/exthost"
 	"github.com/piplupflipper/vi-imitation/internal/option"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
@@ -393,6 +395,101 @@ func TestDropWithdrawnClosing(t *testing.T) {
 	}
 	if rest, head := dropWithdrawn(nil, func(*extQuestion) bool { return true }); len(rest) != 0 || head != nil {
 		t.Errorf("空の列: %v, %v", rest, head)
+	}
+}
+
+// closingQuestion は、閉じているかを open 回確かめた後に取り下げられる、利用者が打ちかけた 1 行の入力の問いを返す。
+func closingQuestion(open int) *extQuestion {
+	gone := make(chan struct{})
+	close(gone)
+	q := &extQuestion{input: &exthost.InputAskRequest{Params: ext.InputAskParams{Title: "式: "}}, text: "le", typed: true}
+	q.done = func() <-chan struct{} {
+		if open--; open < 0 {
+			return gone
+		}
+		return nil
+	}
+	return q
+}
+
+const withdrawnNotice = "問い「式:」は拡張機能が取り下げました"
+
+// activeChoice の途中で問いが取り下げられても、取り下げを 1 回だけ知らせ、問いに向けて打ったキーを捨て始める（#1081）。
+// ほかの client を読み込んでいる間（描画の途中など）に気づいても、知らせは問いを出していた client にだけ出す（PR #1108）。
+//
+// req: FR-275
+func TestInputAskWithdrawnWhileChecking(t *testing.T) {
+	for closeAt := range 4 {
+		for _, typed := range []bool{true, false} {
+			dir := writeFiles(t, map[string]string{"a.txt": "abc\n", "b.txt": "bb\n"})
+			h := start(t, Config{WorkDir: dir}, "a.txt")
+			b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
+			h.e.do(func() {
+				h.e.withdrawWindow = time.Minute
+				ca, cb := h.clients()[0], h.clientOf(b.term)
+				q := closingQuestion(closeAt)
+				q.typed = typed
+				h.e.asker, h.e.choices = ca, []*extQuestion{q}
+				h.e.withView(cb, func() {
+					for i := range closeAt + 1 {
+						if got := h.e.activeChoice(); (got == nil) != (i == closeAt) {
+							t.Errorf("%d 回目の後に取り下げ: %d 回目の activeChoice = %v", closeAt, i+1, got)
+						}
+					}
+				})
+				if h.e.choiceDone != 1 {
+					t.Errorf("%d 回目の後に取り下げ: 終えた問い = %d, want 1", closeAt, h.e.choiceDone)
+				}
+				if got := h.e.viewOf(ca).message.Text; !strings.HasPrefix(got, withdrawnNotice) {
+					t.Errorf("%d 回目の後に取り下げ: 問いを出した client の message = %q", closeAt, got)
+				}
+				if got := h.e.viewOf(cb).message.Text; got != "" {
+					t.Errorf("%d 回目の後に取り下げ: ほかの client の message = %q", closeAt, got)
+				}
+				if (ca.withdrawn != nil) != typed || cb.withdrawn != nil {
+					t.Errorf("%d 回目の後に取り下げ（打ったか %v）: 捨てる状態 = %v, %v", closeAt, typed, ca.withdrawn, cb.withdrawn)
+				}
+			})
+			h.eventually("問いを出した client の画面の知らせ", func() bool { return strings.Contains(h.term.screen(), withdrawnNotice) })
+		}
+	}
+}
+
+// 問いが取り下げられた直後に、ほかの client が頼んだ問いが届いたら、頼んだ client に出す。取り下げられた問いに向けて打ったキーは、
+// 新しい問いの答えにも、本文の編集にもしない（PR #1108）。
+//
+// req: FR-275
+func TestInputAskWithdrawnThenOtherClient(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "abc\n", "b.txt": "bb\n"})
+	h := start(t, Config{WorkDir: dir}, "a.txt")
+	b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
+	gone := make(chan struct{})
+	h.e.do(func() {
+		h.e.withdrawWindow = time.Minute
+		ca, cb := h.clients()[0], h.clientOf(b.term)
+		h.e.asker, h.e.choices = ca, []*extQuestion{closingQuestion(0)}
+		h.e.extClient["other"] = cb
+		h.e.enqueueQuestion("other", &extQuestion{
+			input: &exthost.InputAskRequest{Params: ext.InputAskParams{Title: "名前: "}},
+			done:  func() <-chan struct{} { return gone },
+		})
+		if h.e.asker != cb || ca.withdrawn == nil {
+			t.Errorf("問いを出す client = %p, want %p（A は %p）。A の捨てる状態 = %v", h.e.asker, cb, ca, ca.withdrawn)
+		}
+	})
+	h.keys("x")
+	h.arrived()
+	b.keys("ok")
+	h.eventually("B の入力", func() bool {
+		q := h.e.activeChoice()
+		return q != nil && q.text == "ok" && strings.Contains(b.term.screen(), "名前: ok")
+	})
+	// B の問いも終え、B の次のキーで、待たせた A の x を処理させる。
+	close(gone)
+	b.keys("<Esc>")
+	h.settle()
+	if got := h.bufferText("a.txt"); got != "abc" {
+		t.Errorf("取り下げられた問いに向けた x で編集した: a.txt = %q", got)
 	}
 }
 
