@@ -1,0 +1,418 @@
+//go:build linux
+
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/piplupflipper/vi-imitation/ext"
+)
+
+// この節は、TCP でつなぐつなぎ方（serverPort、server、connectFrom）の、終了、異常終了、接続の失敗、起動し直しのテストである
+// （基本設計 6.4 の「アダプターのつなぎ方」と「終了と切断」。#985）。
+//
+// 終了の手順が、アダプターの終わりを期限まで待っていないことは、時間を測らずに、期限を testTimeout よりずっと長くして確かめる
+// （tcpHost）。期限まで待つ形に変わると、後始末が終わらず、waitEnded が失敗する。
+
+// tcpHost は、アダプター def と、request（launch か attach）で始める構成 cfg で拡張機能を初期化し、srcPath を開いて、
+// 2 行目にブレークポイントを置いた本体の役を返す。アダプターの終わりを待つ期限（timeouts.stop と timeouts.hurry）は 1 時間にする。
+func tcpHost(t *testing.T, def map[string]any, request string, cfg map[string]any) *host {
+	t.Helper()
+	c := map[string]any{"name": "n", "type": "fake", "request": request}
+	for k, v := range cfg {
+		c[k] = v
+	}
+	h := newHost(t, mustJSON(t, map[string]any{
+		"adapters":       map[string]any{"fake": def},
+		"configurations": map[string]any{"go": []any{c}},
+	}))
+	h.d.timeouts.stop, h.d.timeouts.hurry = time.Hour, time.Hour
+	h.openFT(srcPath, "go")
+	h.mustExec(cmdToggleBreakpoint, 2)
+	h.waitSigns(bp2)
+	return h
+}
+
+// serverPortDef は、テスト用のデバッグアダプターを serverPort で使う adapters の項目である。
+func serverPortDef() map[string]any {
+	return fakeDef(transportServerPort, "-listen", "127.0.0.1:${port}")
+}
+
+// logBuffer は、拡張機能のログを受け取る。
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// wait は、text を含むログが書かれるまで待つ。
+func (b *logBuffer) wait(t *testing.T, text string) {
+	t.Helper()
+	deadline := time.Now().Add(testTimeout)
+	for time.Now().Before(deadline) {
+		if strings.Contains(b.String(), text) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("log %q did not arrive:\n%s", text, b.String())
+}
+
+// holdPort は、127.0.0.1 の port（0 なら空いたポート）を、待ち受けずにテストの終わりまで取っておき、その番号を返す。
+// このポートへの接続は必ず断られ、ほかのプロセスはこのポートで待ち受けられない。
+func holdPort(t *testing.T, port int) int {
+	t.Helper()
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Close(fd) })
+	if err = syscall.Bind(fd, &syscall.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		t.Fatalf("bind port %d: %v", port, err)
+	}
+	sa, err := syscall.Getsockname(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sa.(*syscall.SockaddrInet4).Port
+}
+
+// scriptRun は、scriptDef のアダプターの起動 1 回の、プロセス ID と、渡されたポートである。
+type scriptRun struct{ pid, port int }
+
+// scriptDef は、起動のたびに dir の runs へプロセス ID とポートを書いてから、sh の script を続ける serverPort のアダプターの項目を返す。
+// script では、$1 が dir、$2 がテスト用のデバッグアダプター、$3 がポートである。
+// 実行ファイルを書いてすぐ起動すると text file busy で失敗することがある（#1007）ので、ファイルに書かずに sh -c で渡す。
+func scriptDef(dir, script string) map[string]any {
+	return map[string]any{
+		"transport": transportServerPort, "command": "sh",
+		"args": []string{"-c", `echo "$$ $3" >> "$1/runs"; ` + script, "sh", dir, fakeAdapter, "${port}"},
+	}
+}
+
+// waitRuns は、dir の runs に n 回以上の起動が書かれるまで待ち、書かれたすべての起動を返す。
+func waitRuns(t *testing.T, dir string, n int) []scriptRun {
+	t.Helper()
+	deadline := time.Now().Add(testTimeout)
+	var data []byte
+	for time.Now().Before(deadline) {
+		data, _ = os.ReadFile(filepath.Join(dir, "runs"))
+		if strings.Count(string(data), "\n") >= n {
+			var runs []scriptRun
+			for line := range strings.Lines(string(data)) {
+				var r scriptRun
+				if _, err := fmt.Sscanf(line, "%d %d\n", &r.pid, &r.port); err != nil {
+					t.Fatalf("runs line %q: %v", line, err)
+				}
+				runs = append(runs, r)
+			}
+			return runs
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("adapter runs = %q, want %d lines", data, n)
+	return nil
+}
+
+// TestServerPortEnd は、serverPort のアダプターが、接続の終わりの後も次の接続を待ち続けても、デバッグの終わりに、アダプターが自分で
+// 終わるのを待たずに止め、アダプターも見張りもデバッグ対象も残さないことを確かめる。
+//
+//   - terminate: debug.terminate。disconnect に応答しても接続を閉じないアダプターを、接続を閉じる前に、SIGTERM で止める
+//   - exited: デバッグ対象が最後まで動いた。terminated を受けて送る disconnect の後に、同じく止める
+//   - dropped: アダプターが接続だけを閉じた。disconnect を送らないので、止めるのは session.run である
+//
+// req: FR-284
+func TestServerPortEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fake map[string]any
+		op   ext.Operation
+		want []string
+	}{
+		{"terminate", map[string]any{"keepConn": true}, cmdStop, []string{"デバッグを終了した"}},
+		{"exited", map[string]any{"keepConn": true}, cmdContinue, []string{"デバッグ対象が終了した（終了コード 0）", "デバッグを終了した（終了コード 0）"}},
+		{"dropped", map[string]any{"dropOn": "continue"}, cmdContinue, []string{"デバッグアダプターが異常終了した"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.fake["child"] = true
+			h := tcpHost(t, serverPortDef(), "launch", map[string]any{"fake": tc.fake})
+			var log logBuffer
+			h.d.logger.SetOutput(&log)
+			h.mustExec(cmdStart, 0)
+			adapter, child := h.waitPID("adapter"), h.waitPID("child")
+			h.waitSigns(bp2, exec2)
+			h.nextMessages("デバッグを開始した（n、launch）", "停止した（breakpoint）")
+			s := h.waitSessions(1)[0]
+
+			h.mustExec(tc.op, 0)
+			h.nextMessages(tc.want...)
+			h.waitEnded()
+			h.waitSigns(bp2)
+			if tc.name != "dropped" {
+				h.waitOutput("disconnect terminateDebuggee=true after launch")
+				log.wait(t, "SIGTERM: connection open=true")
+			}
+			waitGone(t, "adapter", adapter)
+			waitGone(t, "debuggee", child)
+			guardState(t, s)
+		})
+	}
+}
+
+// TestServerPortCrash は、つながった後に serverPort のアダプターのプロセスが先に終わったとき、利用者に知らせて実行位置の印を消し、
+// もう一度始められること、置いていかれたデバッグ対象が、次のデバッグを始めた後に残らないことを確かめる。
+//
+// req: FR-284
+func TestServerPortCrash(t *testing.T) {
+	h := tcpHost(t, serverPortDef(), "launch", map[string]any{"fake": map[string]any{"child": true, "crashOn": "continue"}})
+	h.mustExec(cmdStart, 0)
+	adapter, child := h.waitPID("adapter"), h.waitPID("child")
+	h.waitSigns(bp2, exec2)
+	h.mustExec(cmdContinue, 0)
+	if m := h.waitMessage("デバッグアダプターが異常終了した"); m.Level != ext.MessageError {
+		t.Errorf("level = %q, want error", m.Level)
+	}
+	h.waitEnded()
+	h.waitSigns(bp2)
+	waitGone(t, "adapter", adapter)
+
+	h.mustExec(cmdStart, 0)
+	if again := h.waitPID("adapter"); again == adapter {
+		t.Errorf("adapter pid = %d again, want another process", again)
+	}
+	h.waitSigns(bp2, exec2)
+	waitGone(t, "debuggee of the crashed adapter", child)
+}
+
+// TestServerPortRespawn は、決めたポートを、アダプターが待ち受ける前にほかのプロセスに取られ、アダプターが待ち受けられずに終わったとき、
+// ポートを選び直して起動し直し、2 つ目のアダプターにつながってデバッグが始まることを確かめる。起動し直したことはログにだけ書く。
+//
+// 起動し直しは session.run の goroutine が行い、その間に、1 つ目のアダプターの終わりを待つ goroutine が session.link を読む。
+// 起動し直すときに session.link を代入し直すと、-race で流したこのテストがデータ競合を報告する（adapterLink の doc）。
+//
+// req: FR-279
+func TestServerPortRespawn(t *testing.T) {
+	dir := t.TempDir()
+	// 1 つ目は、テストがポートを取る（taken を置く）まで待ってから、テスト用のデバッグアダプターになる。
+	h := tcpHost(t, scriptDef(dir, `if mkdir "$1/first" 2>/dev/null; then while [ ! -e "$1/taken" ]; do sleep 0.01; done; fi; `+
+		`exec "$2" -listen "127.0.0.1:$3"`), "launch", nil)
+	var log logBuffer
+	h.d.logger.SetOutput(&log)
+	h.mustExec(cmdStart, 0)
+	first := waitRuns(t, dir, 1)[0]
+	holdPort(t, first.port)
+	writeFile(t, filepath.Join(dir, "taken"), "")
+
+	adapter := h.waitPID("adapter")
+	h.waitSigns(bp2, exec2)
+	h.nextMessages("デバッグを開始した（n、launch）", "停止した（breakpoint）")
+	runs := waitRuns(t, dir, 2)
+	if len(runs) != 2 || runs[1].pid != adapter || runs[1].port == first.port {
+		t.Errorf("adapter runs = %v, connected to pid %d; want the second run on another port", runs, adapter)
+	}
+	waitGone(t, "first adapter", first.pid)
+	want := fmt.Sprintf("adapter exited before listening on 127.0.0.1:%d; retrying with another port", first.port)
+	if n := strings.Count(log.String(), want); n != 1 {
+		t.Errorf("log has %q %d times, want once:\n%s", want, n, log.String())
+	}
+
+	h.stopAndWait()
+	h.nextMessages("デバッグを終了した")
+	waitGone(t, "second adapter", adapter)
+}
+
+// TestServerPortRespawnOnce は、起動し直したアダプターも待ち受ける前に終わったら、もう起動し直さず、2 つ目のポートを添えて、
+// 開始に失敗したことを知らせて終わることを確かめる。
+//
+// req: FR-279
+func TestServerPortRespawnOnce(t *testing.T) {
+	dir := t.TempDir()
+	h := tcpHost(t, scriptDef(dir, "exit 1"), "launch", nil)
+	var log logBuffer
+	h.d.logger.SetOutput(&log)
+	h.mustExec(cmdStart, 0)
+	m := h.waitMessage("デバッグを開始できない")
+	h.waitEnded()
+	runs := waitRuns(t, dir, 2)
+	if len(runs) != 2 {
+		t.Fatalf("adapter runs = %v, want 2", runs)
+	}
+	want := fmt.Sprintf("デバッグを開始できない: adapter exited before listening on 127.0.0.1:%d", runs[1].port)
+	if m.Text != want || m.Level != ext.MessageError {
+		t.Errorf("message = %+v, want %q as an error", m, want)
+	}
+	if n := strings.Count(log.String(), "retrying with another port"); n != 1 {
+		t.Errorf("log has %d retries, want 1:\n%s", n, log.String())
+	}
+	for _, r := range runs {
+		waitGone(t, "adapter", r.pid)
+	}
+}
+
+// directTransports は、既に動いているアダプターへ TCP で直に繋ぐ 2 つのつなぎ方（server と connectFrom）で、127.0.0.1 の port へ
+// attach する本体の役を作る関数である。
+var directTransports = map[string]func(t *testing.T, port int, fake map[string]any) *host{
+	"server": func(t *testing.T, port int, fake map[string]any) *host {
+		t.Helper()
+		return tcpHost(t, map[string]any{"transport": transportServer, "host": "127.0.0.1", "port": port}, "attach", map[string]any{"fake": fake})
+	},
+	"connectFrom": func(t *testing.T, port int, fake map[string]any) *host {
+		t.Helper()
+		def := map[string]any{"transport": transportStdio, "command": "/nonexistent/adapter", "connectFrom": "connect"}
+		return tcpHost(t, def, "attach", map[string]any{"fake": fake, "connect": map[string]any{"host": "127.0.0.1", "port": port}})
+	},
+}
+
+// TestDirectEnd は、既に動いているアダプターへ直に繋いだデバッグが終わるとき、アダプターの終わりを待たずに接続を閉じ、
+// アダプターを止めずに、同じアダプターへもう一度繋げることを確かめる。場面は TestServerPortEnd と同じ 3 つである。
+//
+// req: FR-284
+func TestDirectEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fake map[string]any
+		op   ext.Operation
+		want []string
+	}{
+		// attach なので、止まっているデバッグ対象を、disconnect の前に続行させる。続行の後は動き続ける。
+		{"terminate", map[string]any{"keepConn": true, "runForever": true}, cmdStop, []string{"デバッグを終了した"}},
+		{"exited", map[string]any{"keepConn": true}, cmdContinue, []string{"デバッグ対象が終了した（終了コード 0）", "デバッグを終了した（終了コード 0）"}},
+		{"dropped", map[string]any{"dropOn": "continue"}, cmdContinue, []string{"デバッグアダプターが異常終了した"}},
+	} {
+		for transport, start := range directTransports {
+			t.Run(transport+"/"+tc.name, func(t *testing.T) {
+				port, server := startFakeServer(t)
+				h := start(t, port, tc.fake)
+				h.mustExec(cmdStart, 0)
+				h.waitSigns(bp2, exec2)
+				h.nextMessages("デバッグを開始した（n、attach）", "停止した（breakpoint）")
+
+				h.mustExec(tc.op, 0)
+				h.nextMessages(tc.want...)
+				h.waitEnded()
+				h.waitSigns(bp2)
+				if tc.name != "dropped" {
+					h.waitOutput("disconnect terminateDebuggee=false after attach")
+				}
+
+				h.drainOutputs()
+				h.mustExec(cmdStart, 0)
+				if pid := h.waitPID("adapter"); pid != server.Process.Pid {
+					t.Errorf("adapter pid = %d, want the running adapter %d", pid, server.Process.Pid)
+				}
+				h.waitSigns(bp2, exec2)
+			})
+		}
+	}
+}
+
+// drainOutputs は、届いたデバッグ対象の出力を読み捨てる。
+func (h *host) drainOutputs() {
+	for {
+		select {
+		case <-h.outputs:
+		default:
+			return
+		}
+	}
+}
+
+// TestDirectConnectRefused は、既に動いているアダプターへ直に繋ぐつなぎ方で、待ち受けていないポートへの接続を 1 回だけ試し、
+// 接続の期限（timeouts.initialize。1 時間にする）を待たずに、開始に失敗したことを知らせて終わることを確かめる。
+func TestDirectConnectRefused(t *testing.T) {
+	for transport, start := range directTransports {
+		t.Run(transport, func(t *testing.T) {
+			port := holdPort(t, 0)
+			h := start(t, port, nil)
+			h.d.timeouts.initialize = time.Hour
+			h.mustExec(cmdStart, 0)
+			m := h.waitMessage("デバッグを開始できない")
+			want := fmt.Sprintf("デバッグを開始できない: connect to adapter 127.0.0.1:%d: ", port)
+			if !strings.HasPrefix(m.Text, want) || !strings.Contains(m.Text, "connection refused") || m.Level != ext.MessageError {
+				t.Errorf("message = %+v, want %q with the refusal as an error", m, want)
+			}
+			h.waitEnded()
+		})
+	}
+}
+
+// checkAlive は、s のアダプターが request に応答することを確かめる。
+func (h *host) checkAlive(s *session) {
+	h.t.Helper()
+	if err := s.getConn().call(h.ctx(), "threads", nil, nil); err != nil {
+		h.t.Errorf("threads to the parent session: %v", err)
+	}
+}
+
+// TestChildSessionServerPortEnd は、serverPort の子のセッションのデバッグ対象が終わったとき、子の接続だけを閉じ、親と共に使う
+// アダプターを止めないこと、最後に残った親を終えるとアダプターを止めることを確かめる。
+//
+// req: FR-284, FR-285
+func TestChildSessionServerPortEnd(t *testing.T) {
+	h := tcpHost(t, serverPortDef(), "launch", map[string]any{"fake": map[string]any{
+		"startDebugging": true, "childConfig": map[string]any{"type": "fake", "name": "child", "fake": map[string]any{"keepConn": true}},
+	}})
+	h.mustExec(cmdStart, 0)
+	adapter := h.waitPID("adapter")
+	h.waitSigns(bp2, exec2)
+	root := h.waitSessions(2)[0]
+
+	h.mustExec(cmdContinue, 0)
+	h.waitMessage("デバッグ対象が終了した（child、終了コード 0）")
+	if left := h.waitSessions(1)[0]; left != root {
+		t.Fatalf("session %d remains, want the parent %d", left.id, root.id)
+	}
+	h.checkAlive(root)
+
+	h.stopAndWait()
+	waitGone(t, "adapter", adapter)
+	guardState(t, root)
+}
+
+// TestChildSessionConnectFromEnd は、親のアダプターの待ち受けへ直に繋いだ子のセッション（debugpy の子のプロセスの形）の
+// デバッグ対象が終わったとき、子の接続を閉じて子のセッションだけを終え、親のアダプターを止めないことを確かめる。
+//
+// req: FR-284, FR-285
+func TestChildSessionConnectFromEnd(t *testing.T) {
+	h := connectFromChild(t, nil, map[string]any{"moveBy": 1, "keepConn": true})
+	h.d.timeouts.stop, h.d.timeouts.hurry = time.Hour, time.Hour
+	h.mustExec(cmdStart, 0)
+	adapter := h.waitPID("adapter")
+	h.waitSigns(bp2, bp5, exec2, exec3)
+	ss := h.waitSessions(2)
+	root, child := ss[0], ss[1]
+	if !h.d.selectSession(child) {
+		t.Fatal("selectSession(child) = false")
+	}
+	h.mustExec(cmdContinue, 0)
+	h.waitSigns(bp2, bp5, exec2, exec6)
+
+	h.mustExec(cmdContinue, 0)
+	h.waitMessage("デバッグ対象が終了した（Subprocess 1、終了コード 0）")
+	if left := h.waitSessions(1)[0]; left != root {
+		t.Fatalf("session %d remains, want the parent %d", left.id, root.id)
+	}
+	h.checkAlive(root)
+
+	h.stopAndWait()
+	waitGone(t, "adapter", adapter)
+}

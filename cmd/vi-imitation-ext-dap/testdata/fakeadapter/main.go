@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -170,6 +171,13 @@ type fakeOptions struct {
 	AnyThread bool `json:"anyThread"`
 	// ThreadNames は、threads が返すスレッドの名前（ID から）である。無ければ main と worker。
 	ThreadNames map[int]string `json:"threadNames"`
+	// KeepConn は、TCP で待ち受けたとき（-listen と ChildListen）に、disconnect に応答した後も接続を閉じない。
+	// 拡張機能の側から接続を閉じるか、アダプターを止めることを、アダプターが先に接続を閉じた場合と分けて確かめる（#985）。
+	// SIGTERM を受けたら、その時点で拡張機能が接続を閉じていないかを "SIGTERM: connection open=<bool>" で標準出力へ書いてから終わる。
+	KeepConn bool `json:"keepConn"`
+	// DropOn は、この request を受け取ったら応答せずに接続だけを閉じるコマンドの名前である。TCP で待ち受けたときだけ使い、
+	// プロセスは終わらずに次の接続を待つ（#985）。
+	DropOn string `json:"dropOn"`
 }
 
 // threadsArgs は、request の setThreads（DAP に無い、テスト用の名前）の引数である。これより後の threads の応答を変える。
@@ -344,6 +352,7 @@ func serve(addr string, terminate bool) {
 	signal.Notify(sigs, syscall.SIGTERM)
 	go func() {
 		<-sigs
+		reportKeptConns()
 		killAllServed()
 		os.Exit(0)
 	}()
@@ -363,6 +372,34 @@ func killAllServed() {
 	for _, a := range served {
 		a.killChild()
 	}
+}
+
+// reportKeptConns は、KeepConn の接続ごとに、拡張機能が接続を閉じていないかを標準出力へ書く。
+func reportKeptConns() {
+	servedMu.Lock()
+	defer servedMu.Unlock()
+	for _, a := range served {
+		a.stateMu.Lock()
+		keep := a.opts.KeepConn
+		a.stateMu.Unlock()
+		if keep {
+			fmt.Printf("SIGTERM: connection open=%v\n", isOpen(a.conn))
+		}
+	}
+}
+
+// isOpen は、相手が c を閉じていないかを、届いているデータを読まずに調べて返す。読み取りの goroutine が終わりを読んで c を閉じた後なら false。
+func isOpen(c net.Conn) bool {
+	raw, err := c.(*net.TCPConn).SyscallConn()
+	if err != nil {
+		return false
+	}
+	open := false
+	err = raw.Control(func(fd uintptr) {
+		n, _, rerr := syscall.Recvfrom(int(fd), make([]byte, 1), syscall.MSG_PEEK|syscall.MSG_DONTWAIT)
+		open = n > 0 || errors.Is(rerr, syscall.EAGAIN)
+	})
+	return err == nil && open
 }
 
 // acceptLoop は、ln で接続を受け、接続ごとに DAP を話す。ln が閉じたら戻る。
@@ -471,6 +508,10 @@ func (a *adapter) handle(m *message) {
 	}
 	if a.opts.CrashOn == m.Command {
 		os.Exit(3)
+	}
+	if a.conn != nil && a.opts.DropOn == m.Command {
+		_ = a.conn.Close()
+		return
 	}
 	if slices.Contains(a.opts.Ignore, m.Command) {
 		return
@@ -977,7 +1018,9 @@ func (a *adapter) handle(m *message) {
 		}
 		if a.conn != nil {
 			// 待ち受けたアダプターは終わらずに、次の接続を待つ。
-			_ = a.conn.Close()
+			if !a.opts.KeepConn {
+				_ = a.conn.Close()
+			}
 			return
 		}
 		if a.opts.LingerAfterDisconnect {
