@@ -371,7 +371,7 @@ func Sync(ctx context.Context, specs []Spec, opts Options) ([]Outcome, error) {
 // syncer は、1 回の Sync の状態である。
 type syncer struct {
 	opts Options
-	// rename は、入れ替えに使うディレクトリの名前の変更である。テストが途中の失敗を起こすために差し替える。
+	// rename は、入れ替えと、ソースを消す前に移すのに使う、ディレクトリの名前の変更である。テストが途中の失敗を起こすために差し替える。
 	rename func(oldpath, newpath string) error
 	// removeAll は、ソースを消すのに使う os.RemoveAll である（removeSource）。テストが途中の失敗を起こすために差し替える。
 	removeAll func(path string) error
@@ -425,10 +425,9 @@ func (s *syncer) sync(ctx context.Context, specs []Spec) ([]Outcome, error) {
 		return nil, err
 	}
 	defer unlock()
-	// 前の Sync が途中で終わった（本体が強制終了した）ときの、ビルドと clone の途中のディレクトリを片付ける。
-	if err = os.RemoveAll(filepath.Join(s.opts.WorkDir, "tmp")); err != nil {
-		return nil, err
-	}
+	// 前の Sync が途中で終わった（本体が強制終了した）ときの、ビルドと clone の途中のディレクトリと、消しきれなかったソースを片付ける。
+	// tmp の下の名前は、使うたびに新しく作る。消せないものがあっても重ならないので、続ける。
+	_ = os.RemoveAll(filepath.Join(s.opts.WorkDir, "tmp"))
 	if err = s.removeStaleClones(); err != nil {
 		return nil, err
 	}
