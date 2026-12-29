@@ -295,10 +295,8 @@ func (c *Conn) Go(method string, params any) (*Future, error) {
 	return f, nil
 }
 
-// Call は、相手へリクエストを送り、応答を待つ。結果の扱いは [Future.Result] と同じである。
-//
-// ctx の期限を超えるか ctx が取り消されたら、応答を待つのをやめて ctx.Err() を包んだ誤りを返し、
-// 相手へ取り消しの通知を送る。その後に届いた応答は捨てる。
+// Call は、相手へリクエストを送り、応答を待つ。結果と ctx の扱いは [Future.Wait] と同じである。
+// 呼んだ時点で ctx が終わっていれば、何も送らずに ctx.Err() を包んだ誤りを返す。
 //
 // req: FR-17
 func (c *Conn) Call(ctx context.Context, method string, params, result any) error {
@@ -309,6 +307,17 @@ func (c *Conn) Call(ctx context.Context, method string, params, result any) erro
 	if err != nil {
 		return err
 	}
+	return f.Wait(ctx, result)
+}
+
+// Wait は、結果が決まるか ctx が終わるまで待つ。結果の扱いは [Future.Result] と同じである。
+//
+// ctx の期限を超えるか ctx が取り消されたら、応答を待つのをやめて ctx.Err() を包んだ誤りを返し、
+// 相手へ取り消しの通知を送る。その後に届いた応答は捨てる。
+// [Conn.Go] と組にすると、送る順を決める goroutine と、応答を待つ goroutine を分けられる。
+//
+// req: FR-17
+func (f *Future) Wait(ctx context.Context, result any) error {
 	select {
 	case <-f.ready:
 	case <-ctx.Done():

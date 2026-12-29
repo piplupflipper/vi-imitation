@@ -157,6 +157,15 @@ func (q *Query) Cancel() {
 // 期限を超えたら [ErrTimeout] を包んだ Err、起動に失敗するか応答の前に拡張機能が終わったら [ErrUnavailable] を包んだ Err の
 // QueryResult を渡す。期限を超えたか取り消した問い合わせへ後から届いた応答は捨てる。
 //
+// 稼働中の拡張機能へは、Send が戻る前に送信の列に積む。このため、Send の後に呼んだ [Host.ChangeBuffer] の buffer/change や、
+// 次の Send のリクエストより先に届く。拡張機能は、問い合わせた時点のバージョン番号の複製で答えられる。
+//
+// 稼働中になる前に呼んだ Send は、稼働中になった後に、問い合わせごとの goroutine が送る。このため、次の組は、呼んだ順に届くとは限らない（#1105）。
+//
+//   - 稼働中になる前に呼んだ Send どうし
+//   - 稼働中になる前に呼んだ Send と、稼働中になった直後に呼んだ Send
+//   - 稼働中になる前に呼んだ Send と、稼働中になった直後の buffer/change。起動を待つ間に変えたバッファの内容は、必ず先に届く
+//
 // req: FR-18
 func (h *Host) Send(id, method string, params any, opts SendOptions) (*Query, error) {
 	return h.send(id, method, params, opts, h.cfg.SendTimeout, h.ensureStartedLocked)
@@ -183,6 +192,12 @@ func (h *Host) send(id, method string, params any, opts SendOptions, defaultTime
 		h.mu.Unlock()
 		return nil, fmt.Errorf("exthost: send %s to %q: %w", method, id, err)
 	}
+	// 稼働中なら、ここで送信の列に積む。下の goroutine で積むと、呼び出し側が続けて送る buffer/change に追い越される（#772）。
+	var sent *rpc.Future
+	var sendErr error
+	if e.state == StateRunning {
+		sent, sendErr = e.run.conn.Go(method, params)
+	}
 	h.wg.Add(1)
 	h.mu.Unlock()
 
@@ -194,7 +209,16 @@ func (h *Host) send(id, method string, params any, opts SendOptions, defaultTime
 		defer q.cancel()
 		defer h.recoverPanic()
 		qr := &QueryResult{Extension: id, Method: method, Tag: opts.Tag}
-		qr.Err = h.sendAndWait(ctx, id, method, params, &qr.result)
+		switch {
+		case sendErr != nil:
+			qr.Err = h.classify(ctx, sendErr)
+		case sent != nil:
+			if err := sent.Wait(ctx, &qr.result); err != nil {
+				qr.Err = h.classify(ctx, err)
+			}
+		default:
+			qr.Err = h.sendAndWait(ctx, id, method, params, &qr.result)
+		}
 		if qr.Err != nil {
 			qr.Err = fmt.Errorf("exthost: send %s to %q: %w", method, id, qr.Err)
 		} else if opts.Into != nil {
@@ -213,6 +237,7 @@ func (h *Host) send(id, method string, params any, opts SendOptions, defaultTime
 	return q, nil
 }
 
+// sendAndWait は、拡張機能 id が稼働中になるのを待ってからリクエストを送り、応答を待つ（send が、まだ稼働中でない拡張機能に使う）。
 func (h *Host) sendAndWait(ctx context.Context, id, method string, params any, result *json.RawMessage) error {
 	conn, err := h.waitRunning(ctx, id)
 	if err != nil {
