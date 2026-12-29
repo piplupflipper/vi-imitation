@@ -762,7 +762,7 @@ DAP の拡張機能は、そのとき、値が大きすぎて入れられない�
 - 元のタブで続けると、ペインで `qqj"Azykq` を記録した後の `@q` の `k` が元のタブで動き、続く `3@q` がペインのキーとして働かない（2026-11-26 に実物の debugpy で確認、`TestRegisterSetReplayInPane`）
 - 期限（`Config.ReplayTimeout`）までに応答が無い、拡張機能が誤りで応答した、`<C-c>` で取り消した、応答の `register` が使えない名前、のどれかなら、その位置で再生を止め、残りを再生しない（`State.AbortReplay`）。ドットリピートの対象は、`ContinueReplay` の失敗と同じに決める
 - 待ちを挟む再帰のマクロ（`qr"Azy@rq` の後の `@r`）は、残りの区切りが入れ子の深さ（`ReplaySegment.Depth`）を持つので、待ちを挟まない再帰と同じく入れ子の上限で止まり、`<C-c>` でも止まる（`TestRegisterSetReplayRecursion`）
-- 待ちの前後の変更は、`ErrBufferSwitched` の続きと同じく、1 回の `u` でまとめて戻らない。外部のコマンドの待ちと違って、アンドゥの単位をつながない
+- 待ちの前後の変更は、1 つのアンドゥの単位につなぎ、1 回の `u` でまとめて戻す（基本設計 5.4「キー入力ごとに結果が要る問い合わせ」、#698）
 - `ext/server` では、`view/keySync` は `OnView` のフックに、`Sync` を真にした `ViewKey` の `ViewEvent` として届く。フックは `ViewEvent.Defer` で応答を後に回し、返った関数（`ViewKeyReply`）で応答する。`Defer` を呼ばずに戻れば、空の結果で応答する
 - 再生でないときは `view/key` を送り、待たない。`sync` を扱わない本体は、`sync` を読まずに捨て、再生中も `view/key` を送る
 
@@ -771,11 +771,12 @@ DAP の拡張機能は、そのとき、値が大きすぎて入れられない�
 #### 再生中のファインダーの選択
 
 マクロとドットリピートの再生中に、ファインダー（`ext.ViewFinder`）の項目を `<CR>` で選んだとき、本体は、拡張機能が選んだ項目を処理し終えるまで再生を止める（FR-19、FR-106、拡張機能 API 0.44.0 から、#676）。
+一覧（`ext.ViewList`）と木（`ext.ViewTree`）の項目を選んだときも、同じリクエストで待つ（FR-105、#697）。
 コードは、`ext` の `view.go`、`ext/server` の `register.go`、`internal/editor` の `finderreplay.go` にある。
 
 | 向き | メソッド | 種類 | 内容 | 関係する要件 |
 |---|---|---|---|---|
-| 本体 → 拡張機能 | `view/selectSync` | リクエスト | 再生中のファインダーの選択の知らせ。params は `view/select` と同じ（`ext.ViewSelectParams`）。result は空のオブジェクト | FR-19、FR-106 |
+| 本体 → 拡張機能 | `view/selectSync` | リクエスト | 再生中のファインダー、一覧、木の選択の知らせ。params は `view/select` と同じ（`ext.ViewSelectParams`）。result は空のオブジェクト | FR-19、FR-106 |
 | 拡張機能 → 本体 | `view/update` の `loading` | 通知の項目 | ファインダーの一覧で、`seq` の入力への候補をまだ足している途中であることの印（`ext.ViewUpdateParams.Loading`） | FR-19、FR-106 |
 
 `view/selectSync` を受けた拡張機能は、選んだ項目への処理（`editor/open`、`editor/execute`、`buffer/edit` など）を終えてから応答する。
@@ -852,19 +853,41 @@ LSP の拡張機能の一覧と、git 連携の拡張機能の差分の一覧は
 選んだキーの `@b` は、入れ子の深さ 0 から数えて上限で止まらない。
 選んだキーの誤りの後も、残りを続ける。
 
-待つ前の変更と続きの変更は、`sync` の `popupKeys` のキーと同じく、別のアンドゥの単位になる。
-1 回の `u` では、まとめて戻らない。
-続きの `ContinueReplay` は、拡張機能の結果の待ち（`ResumeReplay`）と外部のコマンドの待ち（`FinishShell` の `shellJoin`）と違い、止める前の単位へつながない。
-このため、`sync` のキーとファインダーの選択の待ちは、再生の後の 1 回の `u` で全体を戻す規則（基本設計 5.4「キー入力ごとに結果が要る問い合わせ」）を守っていない。
+待つ前の変更と続きの変更は、`sync` の `popupKeys` のキーと同じく、1 つのアンドゥの単位につなぐ（基本設計 5.4「キー入力ごとに結果が要る問い合わせ」、#698）。
 
-拡張機能が `view/selectSync` に MethodNotFound で答えたら、本体は `view/select` を送り直し、待たずに続ける。
-拡張機能 API 0.43.0 までの `ext/server` で作った拡張機能がこれに当たり、動作は 0.43.0 までの本体と同じになる。
+拡張機能が前提にする拡張機能 API が 0.44.0 より古ければ、本体は `view/selectSync` を送らず、再生中でも `view/select` を送って、待たずに続ける。
+バージョンは、`initialize` の応答の値（`exthost.Host.APIVersion`）で判定する（`selectsSync`）。
+送ってから MethodNotFound を受けて `view/select` を送り直す形では、`closeOnSelect` の部品を閉じた `view/closed` が先に届き、拡張機能は閉じた部品への選択を処理しない。
+
+0.44.0 以降の拡張機能が MethodNotFound で答えたら、本体は `view/select` を送り直し、待たずに続ける。
+選んだときに `closeOnSelect` で部品を閉じていれば、同じ理由で選択が処理されないので、送り直さずに再生を止めて知らせる。
 
 `ext/server` では、`view/selectSync` は `OnView` のフックに、`Sync` を真にした `ViewSelected` の `ViewEvent` として届く。
 フックは `ViewEvent.Defer` で応答を後に回し、選んだ項目への処理を終えてから、返った関数で応答する。
 関数に渡す結果は読まない。
 `Defer` を呼ばずに戻れば、戻った後に空の結果で応答する。
-標準のファインダー、LSP の拡張機能の参照とシンボルの一覧、git 連携の拡張機能の差分の一覧は、開き終えてから応答する。
+標準のファインダー、ファイラ、LSP の拡張機能の参照とシンボルの一覧、git 連携の拡張機能の差分の一覧、DAP の拡張機能のペインは、開き終えてから応答する。
+
+一覧と木では、項目を選ぶキー（`<CR>` と、`action` が `select` の `popupKeys`）を処理した時点で、`view/selectSync` を送る（`selectFloat`）。
+入力の行が無く、待つ一覧が無いためである。
+木の子を持つ項目の開閉は `view/expand` で知らせ、再生を止めない。
+このため、開いたときに子を読む項目（`hasChildren`）では、続くキーが、子の行が届く前の木で動く。
+
+本体は `view/selectSync` を送った後に、`closeOnSelect` の部品を閉じて `view/closed` を送る。
+`exthost.Host.Send` は送った順に届ける（基本設計 5.4「キー入力ごとに結果が要る問い合わせ」）ので、拡張機能は、閉じた知らせより先に選択を受ける。
+
+分割したペインの一覧と木では、待つ間の `editor/open` が端末多重化ソフトのフォーカスを元の client へ戻したら（`focusAfterPane`）、続きを元のタブで再生する（`replayWait.leftPane`）。
+戻さなければ、続きをペインで再生する。
+どちらも、記録のときに続けて打ったキーが届く先と同じである。
+ファイルを開けなかったときは、フォーカスがペインに残る。
+`view/keySync` の応答の前に、`leavePane` を付けた `editor/open` でフォーカスを戻したときも、続きは元のタブになる。
+
+フォーカスを戻さないまま、待つ間にペインが閉じたら、続くキーの受け手が決まらない。
+元のタブで続けると、ペインへ打つはずのキーが本文を書き換えるので、本体は再生を止め、「拡張機能 X の処理を待つ間にペインが閉じたので、再生を止めました」と出す。
+`view/keySync` の待ちでも同じである。
+
+`pane/open` の `wait` の応答を返す前の部品では、`view/selectSync` を使わず、`view/select` を溜めて待たずに続ける。
+拡張機能が、部品の ID をまだ受け取っていないためである。
 
 再生でないときは、通知の `view/select` を送る。
 応答も、打鍵ごとの一覧も待たない。

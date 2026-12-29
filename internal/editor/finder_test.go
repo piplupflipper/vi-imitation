@@ -379,8 +379,7 @@ func TestFinderMacroKeysAfterSelect(t *testing.T) {
 func TestFinderMacroExecuteThenKeys(t *testing.T) {
 	spec := buildFinder(t)
 	lines := "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve"
-	// コマンドとキーの場面は、本体を起動し直して分ける（待ちを挟んだ再生は 1 回の u で全体が戻らないので、u で戻して続けると、
-	// 戻し終える前の中身を基準にして揺れた）。
+	// コマンドとキーの場面は、本体を起動し直して分ける（前の場面の変更を u で戻して続けると、戻し終える前の中身を基準にして揺れた）。
 	var h *harness
 	reset := func(t *testing.T) {
 		dir := writeFiles(t, map[string]string{"a.txt": lines + "\n"})
@@ -573,7 +572,7 @@ func TestFinderMacroSelectedInReplay(t *testing.T) {
 		if n < 90 || n > 101 {
 			t.Errorf("上限: 1 行目の . が %d 個（約 100 個で止まるはず）", n)
 		}
-		// 待ちを挟んだ再生は 1 回の u で全体が戻らないので、戻さずに、2 回目の再生で増えた数を数える。
+		// 戻さずに、2 回目の再生で増えた数を数える。
 		base := dots()
 		h.keys("gg@b")
 		h.eventually("再生の待ち", func() bool { return h.e.replayPending() })

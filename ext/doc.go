@@ -197,10 +197,12 @@ package ext
 // 新しい規則のものに近づく。
 // 0.44.0 で、マクロとドットリピートの再生中にファインダーの項目を選んだときに、view/select の代わりに送るリクエスト view/selectSync
 // （MethodViewSelectSync）を足した（#676。FR-19、FR-106）。拡張機能は、選んだ項目への処理を終えてから応答する。
-// 古い本体は送らない。古い ext/server で作った拡張機能は MethodNotFound の誤りで答え、本体は view/select を送って待たずに再生を続ける
-// （0.43.0 までと同じ振る舞い）。ext/server は、これを Sync を真にした ViewSelected の ViewEvent にしてフックへ渡す。
+// 古い本体は送らない。本体は、initialize の応答の apiVersion が 0.44.0 より古い拡張機能へは送らず、view/select を送って待たずに再生を続ける
+// （0.43.0 までの本体と同じ振る舞い。#697）。ext/server は、これを Sync を真にした ViewSelected の ViewEvent にしてフックへ渡す。
 // 同じ版で、ファインダーの view/update に、候補をまだ足している途中であることを表す ViewUpdateParams.Loading を足した。
 // 再生中の <CR> は、今の入力に答えて Loading が偽の一覧で確定し、空なら空の Item で選ぶ。古い本体は読まずに捨てる。
+// #697 で本体が、一覧（ViewList）と木（ViewTree）の項目を選んだときも view/selectSync を送るようにしたが、バージョンは上げていない。
+// メッセージの形は変えていない。拡張機能は、Sync の ViewSelected で Defer を呼んだら、部品の種類に依らず応答する。
 // 0.45.0 で、拡張機能がファイルと行を指定してブレークポイントを足し、消すリクエスト breakpoint/edit（MethodBreakpointEdit）と、
 // 本体がそれを breakpoint.toggle の提供者へ中継するリクエスト breakpoint/apply（MethodBreakpointApply）を足した
 // （#721。FR-443、FR-444。breakpoint.go）。古い本体は breakpoint/edit に MethodNotFound の誤りで答える。
