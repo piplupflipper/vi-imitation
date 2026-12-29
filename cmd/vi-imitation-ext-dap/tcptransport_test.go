@@ -511,8 +511,13 @@ func waitOpen(t *testing.T, done <-chan error) error {
 }
 
 // stalledPort は、127.0.0.1 の、接続の要求に応えないポートを返す。テストの終わりまで取っておく。
-// 受け付けを待つ接続の上限を 0 にして待ち受け、1 つ繋いで上限を超えさせる。上限を超えた後の接続の要求を、Linux は捨てる
-// （tcp(7) の tcp_abort_on_overflow が 0 のとき）ので、次の接続は、期限か取り消しまで終わらない。
+// 待ち受けて受け付けずに、受け付けを待つ接続の列が埋まるまで繋ぐ。列が埋まると、Linux は接続の要求を捨てるので、次の接続は、
+// 期限か取り消しまで終わらない。
+//
+// 列に入る数は、カーネルの版と設定で変わりうるので決め打ちせず、短い期限の中で 2 回続けてつながらないことを確かめてから戻る。
+// 1 回では、機械が遅くて期限を過ぎただけのことがある。
+// 埋まった列への接続を、捨てずに断るカーネルの設定（tcp(7) の tcp_abort_on_overflow）では、この場面を作れないことがある。
+// 断られたら、テストを飛ばす。
 func stalledPort(t *testing.T) int {
 	t.Helper()
 	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
@@ -523,7 +528,7 @@ func stalledPort(t *testing.T) int {
 	if err = syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
 		t.Fatal(err)
 	}
-	if err = syscall.Listen(fd, 0); err != nil {
+	if err = syscall.Listen(fd, 1); err != nil {
 		t.Fatal(err)
 	}
 	sa, err := syscall.Getsockname(fd)
@@ -531,16 +536,32 @@ func stalledPort(t *testing.T) int {
 		t.Fatal(err)
 	}
 	port := sa.(*syscall.SockaddrInet4).Port
-	c, err := net.DialTimeout("tcp", endpoint{host: "127.0.0.1", port: port}.String(), testTimeout)
-	if err != nil {
-		t.Fatal(err)
+	const maxConns = 16
+	for conns, stalled := 0, 0; stalled < 2; {
+		c, err := net.DialTimeout("tcp", endpoint{host: "127.0.0.1", port: port}.String(), 100*time.Millisecond)
+		var ne net.Error
+		switch {
+		case err == nil:
+			t.Cleanup(func() { _ = c.Close() })
+			stalled = 0
+			if conns++; conns > maxConns {
+				t.Fatalf("port %d still accepts connections after %d of them", port, conns)
+			}
+		case errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET):
+			t.Skipf("the kernel rejects connections to a full queue instead of dropping them (see tcp_abort_on_overflow in tcp(7)): %v", err)
+		case errors.As(err, &ne) && ne.Timeout():
+			stalled++
+		default:
+			t.Fatal(err)
+		}
 	}
-	t.Cleanup(func() { _ = c.Close() })
 	return port
 }
 
 // connecting は、directLink.open を呼んだ goroutine が、TCP の接続の完了を待っている（入出力待ちで止まっている）かを、
 // すべての goroutine のスタックから調べて返す。
+// 接続の途中であることは、Go の標準ライブラリの内部の関数の名前 net.(*netFD).connect で見分ける（Go 1.27.4 で確かめた）。
+// Go の更新でこの名前が変わると、いつも偽を返す。
 func connecting() bool {
 	buf := make([]byte, 1<<20)
 	for s := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
@@ -606,7 +627,8 @@ func TestDirectLink(t *testing.T) {
 		done := openAsync(l, time.Hour)
 		for deadline := time.Now().Add(testTimeout); !connecting(); runtime.Gosched() {
 			if time.Now().After(deadline) {
-				t.Fatal("open did not start waiting for the connection")
+				t.Fatalf("no goroutine waits in net.(*netFD).connect under directLink.open: open did not start waiting for the connection, "+
+					"or %s renamed that internal function (see connecting)", runtime.Version())
 			}
 		}
 		cancel()
