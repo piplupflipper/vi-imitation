@@ -33,6 +33,19 @@ import (
 // 元のタブで続け、戻さなければ（ファイルを開けなかった、開くものでなかった）ペインで続ける。記録のときに続くキーを受けた先と同じである。
 // 待つ前の入れ子の深さは、再生の残り（command.ReplaySegment.Depth）が持つので、続きもその深さで再生する。
 
+//
+// view/selectSync を知らない古い拡張機能（selectSyncSince より前）へは送らず、再生中でも view/select を送って待たずに続ける。
+// 送って MethodNotFound を受けてから view/select を送り直すと、選んだ後に部品を閉じた知らせ（view/closed）が先に届き、
+// 拡張機能は閉じた部品への選択を処理しない（PR #1100 のレビューの必須 1）。
+
+// selectSyncSince は、view/selectSync（ext.MethodViewSelectSync）を足した拡張機能 API のバージョンである。
+const selectSyncSince = "0.44.0"
+
+// selectsSync は、拡張機能 id が view/selectSync に答えられるかを、拡張機能が前提にした API のバージョンで返す。
+func (e *Editor) selectsSync(id string) bool {
+	return !ext.VersionLess(e.host.APIVersion(id), selectSyncSince)
+}
+
 // startSelectReplay は、再生中にファインダーか一覧か木 f で項目を選んだときに、選んだ項目への拡張機能の処理を待つ replayWait を置き、
 // command.ErrQueryPending を返す。view/selectSync はまだ送らない（sendSelectReplay が送る）。
 // 送るまでの期限は再生の期限（Config.ReplayTimeout）で、超えたら再生を止めて知らせる。
@@ -77,10 +90,29 @@ func (e *Editor) selectWaitOf(f *floatState) *replayWait {
 // sendSelectReplay は、待ち w の view/selectSync（params p）を送り、部品 f を閉じる（closeSelected。selectFloat の再生中の形）。
 // 送れなければ再生を止める。選んだキーの処理の中（State がまだ止まっていない）なら、誤りを f.keyErr で State へ返す。
 // 閉じた知らせ（view/closed）は view/selectSync の後に届く（exthost.Host.Send が送信の順を保つ）ので、拡張機能は選んだ項目を先に受ける。
+// 拡張機能が view/selectSync を知らなければ（selectsSync）、view/select を送り、応答を待たずに再生を続ける。
 //
 // req: FR-19, FR-105, FR-106
 func (e *Editor) sendSelectReplay(w *replayWait, f *floatState, p ext.ViewSelectParams) {
 	c := e.view
+	if !e.selectsSync(f.ext) {
+		if w.stopTimer != nil {
+			w.stopTimer()
+			w.stopTimer = nil
+		}
+		// 閉じる前に params を入れる。入れないと、選ぶ前に閉じたものとして止まる（selectClosed）。
+		w.params, w.notified = &p, true
+		e.notifyView(f, ext.MethodViewSelect, p)
+		e.closeSelected(f)
+		w.bs = f.base
+		if !w.held {
+			// 選んだキーの処理の中なので、待ちを置かずに次のキーへ進む。
+			c.replay, f.keyErr = nil, nil
+			return
+		}
+		e.replayAnswered(c, &exthost.QueryResult{Tag: w.tag})
+		return
+	}
 	// 項目を選んだことに数える（notifyView と同じ）。続く editor/open のフォーカスの扱いに使う。
 	e.noteViewClient(f, viewActSelect)
 	q, err := e.host.Send(f.ext, ext.MethodViewSelectSync, p, exthost.SendOptions{Tag: w.tag, Timeout: max(e.cfg.ReplayTimeout, 0)})
@@ -203,14 +235,15 @@ func replayDepth(segs []command.ReplaySegment) int {
 }
 
 // selectAnswerErr は、view/selectSync の待ち w への結果の誤り rerr を、利用者に知らせる誤りにする（keyReplayAnswered）。
-// 送る前に止めた（finishSelectWait）誤りは、そのまま知らせる。拡張機能が view/selectSync を知らなければ（API 0.43.0 までの
-// ext/server で作った拡張機能）、view/select を送り直して nil を返す（待たずに続ける。0.43.0 までの本体と同じ振る舞い）。
+// 送る前に止めた（finishSelectWait）誤りは、そのまま知らせる。selectSyncSince 以降の API を名乗る拡張機能が MethodNotFound で
+// 答えたら、view/select を送り直して nil を返す（待たずに続ける）。選んだときに部品を閉じていれば、拡張機能は閉じた知らせを先に
+// 受けていて、送り直した選択を処理しないので、送り直さずに誤りを返して再生を止める。
 func (e *Editor) selectAnswerErr(w *replayWait, rerr error) error {
 	var re *rpc.Error
 	switch {
 	case w.params == nil:
 		return rerr
-	case errors.As(rerr, &re) && re.Code == rpc.CodeMethodNotFound:
+	case errors.As(rerr, &re) && re.Code == rpc.CodeMethodNotFound && (!w.float.closeOnSelect || w.float.pane):
 		e.sendViewNotify(w.float, ext.MethodViewSelect, *w.params)
 		return nil
 	}

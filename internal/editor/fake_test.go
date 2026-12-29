@@ -52,6 +52,8 @@ const (
 	fakeOldProvider = "oldprovider"
 	// fakeOldFormatter は、0.52.0 の ext/server で作った、保存の前に整形する拡張機能の代役である（saveskip_test.go）。
 	fakeOldFormatter = "oldformatter"
+	// fakeOldPicker は、view/selectSync を知らない拡張機能の動き方の名前の始まりである。後に、名乗る API のバージョンを続ける（oldpicker_test.go）。
+	fakeOldPicker = "oldpicker-"
 	// fakeHelpFinder は、finder.help だけを持つ拡張機能の動き方の名前の始まりである。後に、一覧の開き方を続ける（helpwait_test.go）。
 	fakeHelpFinder = "helpfinder-"
 )
@@ -164,6 +166,9 @@ func runFakeExt(mode string, results fakeResults) int {
 	}
 	if mode == fakeOldFormatter {
 		return runOldFormatter()
+	}
+	if version, ok := strings.CutPrefix(mode, fakeOldPicker); ok {
+		return runOldPicker(version)
 	}
 	if how, ok := strings.CutPrefix(mode, fakeHelpFinder); ok {
 		return runHelpFinder(how)
@@ -622,9 +627,13 @@ func runFakeExt(mode string, results fakeResults) int {
 			if e.Kind == server.ViewKey && e.Key == "fake.yank" {
 				// ポップアップの中の zy は、カーソルの項目を、キーの前に付けたレジスターへ入れる（DAP のウォッチ式の c の形。FR-315）。
 				// 再生中（Sync）は、少し待ってから応答で返す（評価の往復の代わり）。ほかは SetRegisterAsync で、打った順に積む。
+				// 項目が lazy（fakePopup の tree）なら、再生中は、テストが fakeReleasePath のファイルを作るまで応答しない。
 				p := ext.RegisterSetParams{Register: e.Register, Text: "yank:" + e.Item, Origin: e.Origin}
-				if reply := e.Defer(); reply != nil {
+				if reply, item := e.Defer(), e.Item; reply != nil {
 					go func() {
+						if item == "lazy" {
+							_ = fakeWaitRelease(hostCtx, fakeReleasePath(os.Getppid(), item))
+						}
 						time.Sleep(20 * time.Millisecond)
 						_ = reply(ext.ViewKeyResult{Register: &p})
 					}()

@@ -858,8 +858,12 @@ LSP の拡張機能の一覧と、git 連携の拡張機能の差分の一覧は
 続きの `ContinueReplay` は、拡張機能の結果の待ち（`ResumeReplay`）と外部のコマンドの待ち（`FinishShell` の `shellJoin`）と違い、止める前の単位へつながない。
 このため、`sync` のキーとファインダーの選択の待ちは、再生の後の 1 回の `u` で全体を戻す規則（基本設計 5.4「キー入力ごとに結果が要る問い合わせ」）を守っていない。
 
-拡張機能が `view/selectSync` に MethodNotFound で答えたら、本体は `view/select` を送り直し、待たずに続ける。
-拡張機能 API 0.43.0 までの `ext/server` で作った拡張機能がこれに当たり、動作は 0.43.0 までの本体と同じになる。
+拡張機能が前提にする拡張機能 API が 0.44.0 より古ければ、本体は `view/selectSync` を送らず、再生中でも `view/select` を送って、待たずに続ける。
+バージョンは、`initialize` の応答の値（`exthost.Host.APIVersion`）で判定する（`selectsSync`）。
+送ってから MethodNotFound を受けて `view/select` を送り直す形では、`closeOnSelect` の部品を閉じた `view/closed` が先に届き、拡張機能は閉じた部品への選択を処理しない。
+
+0.44.0 以降の拡張機能が MethodNotFound で答えたら、本体は `view/select` を送り直し、待たずに続ける。
+選んだときに `closeOnSelect` で部品を閉じていれば、同じ理由で選択が処理されないので、送り直さずに再生を止めて知らせる。
 
 `ext/server` では、`view/selectSync` は `OnView` のフックに、`Sync` を真にした `ViewSelected` の `ViewEvent` として届く。
 フックは `ViewEvent.Defer` で応答を後に回し、選んだ項目への処理を終えてから、返った関数で応答する。
@@ -880,6 +884,10 @@ LSP の拡張機能の一覧と、git 連携の拡張機能の差分の一覧は
 どちらも、記録のときに続けて打ったキーが届く先と同じである。
 ファイルを開けなかったときは、フォーカスがペインに残る。
 `view/keySync` の応答の前に、`leavePane` を付けた `editor/open` でフォーカスを戻したときも、続きは元のタブになる。
+
+フォーカスを戻さないまま、待つ間にペインが閉じたら、続くキーの受け手が決まらない。
+元のタブで続けると、ペインへ打つはずのキーが本文を書き換えるので、本体は再生を止め、「拡張機能 X の処理を待つ間にペインが閉じたので、再生を止めました」と出す。
+`view/keySync` の待ちでも同じである。
 
 `pane/open` の `wait` の応答を返す前の部品では、`view/selectSync` を使わず、`view/select` を溜めて待たずに続ける。
 拡張機能が、部品の ID をまだ受け取っていないためである。

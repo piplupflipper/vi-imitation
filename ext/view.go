@@ -64,7 +64,9 @@ const (
 	// 拡張機能は、選んだ項目への処理（editor/open、editor/execute、buffer/edit など）を終えてから応答する。
 	// 本体は応答を待つ間も拡張機能からのリクエストを処理するので、処理の中で本体へのリクエストを待ってよい。
 	// 期限（本体の再生の期限）までに応答が無いか、誤りで応答したら、本体はその位置で再生を止める。
-	// MethodNotFound の誤りで応答した（このメソッドを知らない古い拡張機能）ら、本体は view/select を送り、待たずに再生を続ける。
+	// initialize の応答の apiVersion が 0.44.0 より古い拡張機能へは送らず、view/select を送って、待たずに再生を続ける。
+	// 0.44.0 以降の拡張機能が MethodNotFound の誤りで応答したら、本体は view/select を送り、待たずに再生を続ける。
+	// ただし、選んだときに CloseOnSelect で部品を閉じていれば、送り直さずに再生を止める。
 	MethodViewSelectSync = "view/selectSync"
 	// MethodInputChange は、本体から拡張機能への通知である。params は InputChangeParams。
 	MethodInputChange = "input/change"

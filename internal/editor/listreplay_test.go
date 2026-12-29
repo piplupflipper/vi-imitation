@@ -148,6 +148,57 @@ func TestFilerSelectReplayPane(t *testing.T) {
 	})
 }
 
+// 応答を待つ間にペインが閉じ、ファイルも開かなかったら、再生を止めて知らせる。続くキーを元のタブで働かせると、ペインへのつもりの x が
+// 本文を消す（PR #1100 のレビューの必須 2）。選択（view/selectSync）と Sync のキー（view/keySync）のどちらの待ちでも同じである。
+//
+// req: FR-19, FR-105, FR-115
+func TestPaneClosedDuringReplayWait(t *testing.T) {
+	// 選んだ late は、自分を指すリンクを開こうとして失敗する。どちらの項目も、テストがファイルを作るまで応答しない。
+	opened := fakeOpenedPath(os.Getpid())
+	if err := os.Symlink(filepath.Base(opened), opened); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(opened) })
+	for _, tt := range []struct{ name, kind, item, macro string }{
+		{"選択", "files", "late", "G\rx"}, {"Sync のキー", "tree", "lazy", "/lazy\rzyx"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			release := fakeReleasePath(os.Getpid(), tt.item)
+			t.Cleanup(func() { _ = os.Remove(release) })
+			dir := writeFiles(t, map[string]string{"a.txt": "one\n"})
+			var calls muxCalls
+			cfg := Config{WorkDir: dir, Extensions: fakeSpecs(t), ReplayTimeout: 30 * time.Second}
+			calls.config(&cfg)
+			h := start(t, cfg)
+			a := h.attach(ClientInfo{ID: 2, Pane: "%9", Files: []string{filepath.Join(dir, "a.txt")}})
+			a.keys(":fake.pane " + tt.kind + "<CR>")
+			h.eventually("OpenPane", func() bool { _, ok := calls.last(true); return ok })
+			call, _ := calls.last(true)
+			comp := h.attachComponent(call.view, true)
+			comp.waitScreen(tt.item)
+			h.setMacro(tt.macro)
+			comp.keys("@a")
+			h.eventually("応答の待ち", func() bool { return h.e.replayPending() })
+			// 端末多重化ソフトでペインを閉じて、部品の client が終わる。
+			h.e.do(func() {
+				c := h.clientOf(a.term)
+				h.e.componentGone(c, c.replay.float.remote)
+			})
+			if err := os.WriteFile(release, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			h.waitReplayStopped(t)
+			if got := h.bufferText("a.txt"); got != "one" {
+				t.Errorf("a.txt = %q（変わらないはず）", got)
+			}
+			// 履歴に積むのは描くときなので、待つ。
+			h.eventually("止めた知らせ", func() bool {
+				return h.shownPrefix("拡張機能 fake の処理を待つ間にペインが閉じたので、再生を止めました")
+			})
+		})
+	}
+}
+
 // 拡張機能が選んだ項目に応答しなければ、再生の期限（Config.ReplayTimeout）か <C-c> で再生を止め、続くキーを働かせない。
 //
 // req: FR-19, FR-105
