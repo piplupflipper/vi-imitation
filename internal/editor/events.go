@@ -565,10 +565,7 @@ func (e *Editor) diagnosticList(p ext.DiagnosticListParams) ext.DiagnosticListRe
 func (e *Editor) activeChoice() *extQuestion {
 	n := len(e.choices)
 	var head *extQuestion
-	if n > 0 && closed(e.choices[0]) {
-		head = e.choices[0]
-	}
-	e.choices = slices.DeleteFunc(e.choices, func(c *extQuestion) bool { return closed(c) })
+	e.choices, head = dropWithdrawn(e.choices, func(q *extQuestion) bool { return closed(q) })
 	e.choiceDone += n - len(e.choices)
 	if head != nil {
 		e.noteWithdrawn(head)
@@ -577,6 +574,21 @@ func (e *Editor) activeChoice() *extQuestion {
 		return nil
 	}
 	return e.choices[0]
+}
+
+// dropWithdrawn は、問いの列 qs から取り下げられた問い（gone が真）を除いた列と、除いた中に列の先頭があればその問いを返す。
+// 問いの Done は、拡張機能の接続を読む goroutine が、イベントループの処理の途中でも閉じる。1 件の問いに gone を 2 回呼ぶと、
+// その間に閉じた先頭の問いを、head に入れずに列から除く。知らせが出ず、続けて打ったキーがバッファを編集するので、1 回だけ呼ぶ（#1081）。
+func dropWithdrawn(qs []*extQuestion, gone func(*extQuestion) bool) (rest []*extQuestion, head *extQuestion) {
+	if len(qs) == 0 {
+		return qs, nil
+	}
+	first := qs[0]
+	rest = slices.DeleteFunc(qs, gone)
+	if len(rest) == 0 || rest[0] != first {
+		head = first
+	}
+	return rest, head
 }
 
 // endChoices は、一続きの問いを終え、何件目かの数と知らせを消す。問いを出していない間に、利用者のキーか貼り付けを

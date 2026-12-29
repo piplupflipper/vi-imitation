@@ -263,21 +263,27 @@ func TestInputAskQueue(t *testing.T) {
 	h.eventually("3 つの問い", func() bool { return len(h.e.choices) == 3 && h.e.activeChoice().choice != nil })
 	h.settle()
 	h.screenHas("選択肢の問いが先", "\nこの後に 2 件の問いが待っています\nどれ?\n[1] A\n[2] B\n問い 1: 1〜2 で選ぶか <Esc> で取り消し")
+	// 拡張機能 fake は、答えを問いごとの goroutine で結果に書くので、続けて答えると、書く順が答えた順と入れ替わる（#1081）。
+	// 1 つ答えるたびに、その答えが書かれるのを待つ。
+	var answers string
+	answered := func(want string) {
+		t.Helper()
+		var got string
+		h.eventually("拡張機能へ返った答え "+want, func() bool { got = h.outputOf("ask"); return len(got) > len(answers) })
+		if answers += want + "\n"; got != answers {
+			t.Fatalf("答え = %q, want %q", got, answers)
+		}
+	}
 	h.keys("2")
+	answered("choice selected=b cancelled=false err=<nil>")
 	h.waitInput("2 件目の入力の問い", "x", "問い 2: 式: x")
 	h.screenHas("2 件目の知らせ", "\n問い 1 に「B」と答えました\nこの後に 1 件の問いが待っています\n問い 2: 式: x")
 	h.keys("+1<CR>")
+	answered(`input1 value="x+1" cancelled=false err=<nil>`)
 	h.waitInput("3 件目の入力の問い", "", "問い 3: 値:")
 	h.screenHas("3 件目の知らせ", "\n問い 2 に「x+1」と答えました\n問い 3: 値:")
 	h.keys("<Esc>")
-	want := "choice selected=b cancelled=false err=<nil>\n" +
-		"input1 value=\"x+1\" cancelled=false err=<nil>\n" +
-		"input2 value=\"\" cancelled=true err=<nil>\n"
-	var got string
-	h.eventually("拡張機能へ返った答え", func() bool { got = h.outputOf("ask"); return strings.Count(got, "\n") == 3 })
-	if got != want {
-		t.Errorf("答え = %q, want %q", got, want)
-	}
+	answered(`input2 value="" cancelled=true err=<nil>`)
 	h.eventually("最後の答え", func() bool {
 		return h.messageInLoop().Text == "問い 3 を取り消しました" && h.e.activeChoice() == nil
 	})
@@ -354,6 +360,39 @@ func TestInputAskExtensionExit(t *testing.T) {
 	h.settle()
 	if got := h.text(); got != "bc" {
 		t.Errorf("捨て終えた後の x = %q, want bc", got)
+	}
+}
+
+// 列から問いを除く処理の途中で、拡張機能の接続を読む goroutine が問いの Done を閉じても、除いた先頭の問いを必ず返す。
+// 返さないと、取り下げを知らせず、問いに向けて打ったキーを捨て始めない（#1081）。
+func TestDropWithdrawnClosing(t *testing.T) {
+	for closeAt := range 4 { // 閉じているかを closeAt 回確かめた後に、先頭の問いが閉じる
+		first, second := &extQuestion{text: "1"}, &extQuestion{text: "2"}
+		qs := []*extQuestion{first, second}
+		checks, reported := 0, 0
+		gone := func(q *extQuestion) bool {
+			if q != first {
+				return false
+			}
+			checks++
+			return checks > closeAt
+		}
+		for range closeAt + 1 {
+			rest, head := dropWithdrawn(qs, gone)
+			if removed := len(rest) < len(qs); removed != (head == first) {
+				t.Fatalf("%d 回目の後に閉じた問い: 除いたか = %v, 返した先頭 = %+v", closeAt, removed, head)
+			}
+			if head != nil {
+				reported++
+			}
+			qs = rest
+		}
+		if reported != 1 || !slices.Equal(qs, []*extQuestion{second}) {
+			t.Errorf("%d 回目の後に閉じた問い: 返した回数 = %d, 残り %d 件", closeAt, reported, len(qs))
+		}
+	}
+	if rest, head := dropWithdrawn(nil, func(*extQuestion) bool { return true }); len(rest) != 0 || head != nil {
+		t.Errorf("空の列: %v, %v", rest, head)
 	}
 }
 
