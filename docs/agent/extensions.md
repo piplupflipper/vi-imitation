@@ -527,6 +527,7 @@ params と result の型の項目は、`vi-imitation --docs extension-types <型
 - `completion/request`: リクエスト。params は `CompletionRequestParams`、result は `CompletionRequestResult`。カーソルの位置の補完の候補を問い合わせる。
 - `completion/resolve`: リクエスト。params は `CompletionResolveParams`、result は `CompletionResolveResult`。completion/request で答えた候補 1 つの、説明と追加の編集を問い合わせる（LSP の completionItem/resolve に当たる）。
 - `console/complete`: リクエスト。params は `ConsoleCompleteParams`、result は `ConsoleCompleteResult`。
+- `debug/run`: リクエスト。params は `DebugStartParams`、result は `DebugStartResult`。本体が、拡張機能から受けた debug/start を、debug.continue を provides で名乗った提供者へ中継する（API 0.56.0 で足した）。提供者は、始められるかだけを確かめて答え、アダプターの起動と最初の停止を待たない。
 - `initialize`: リクエスト。params は `InitializeParams`、result は `InitializeResult`。応答が届いた時点で、拡張機能は稼働中になる。
 - `input/change`: 通知。params は `InputChangeParams`。
 - `motion/resolve`: リクエスト。params は `MotionResolveParams`、result は `MotionResolveResult`。
@@ -558,6 +559,7 @@ params と result の型の項目は、`vi-imitation --docs extension-types <型
 - `buffer/update`: リクエスト。params は `BufferUpdateParams`、result は `BufferUpdateResult`。
 - `choice/ask`: リクエスト。params は `ChoiceAskParams`、result は `ChoiceAskResult`。利用者の応答を待つので、本体はキー入力ごとの問い合わせの期限を適用しない。
 - `conceal/set`: 通知。params は `ConcealSetParams`。バッファの範囲を画面に出さない（隠す）ようにする（Neovim 0.12.5 の extmark のconceal に "" を付け、conceallevel を 3、concealcursor を nvic にしたときの見え方）。markdown の描画の拡張機能が、強調の記号やリンクの URL を隠すのに使う。隠した範囲の文字は描かず、後ろの本文を左へ詰める。行の折り返し、gj と gk、横のスクロール、タブ文字の幅、ルーラーの列、望みの列、マウスで押した位置は、隠した後の見た目で数える。ノーマルモードとビジュアルモードの移動と編集のコマンドは、カーソルを隠した文字の上に置かない（着地点が隠した文字なら、見えている文字へ移す）。一覧が届いたときに、カーソル（ビジュアルモードでは選択の両端）が隠した文字の上にあれば、同じく見えている文字へ移す（ファイルを開いた直後や、:N、G、検索で一覧の届いていない行へ移った後。Neovim は動かさない）。コマンドラインモードの間に届いた一覧では、ノーマルモードへ戻ってから移す。ただし、インサートモードを抜けた位置のカーソルは、抜けてからカーソルが動くかバッファが変わるまでの間に一覧が届いても動かさず（スクロールや :w を挟んでも）、次のコマンドはその位置に働く（Neovim と同じ。行末の **bold** の閉じの * の上の a は、強調の後ろに入る）。オペレーターの後の移動（dw など）は、隠した文字も本文の文字として数える。インサートモードの間も隠したままにする（隠した範囲の中にもカーソルを置ける）。インサートモードの窓では素の本文を見せたい拡張機能は、HideModes に ModeInsert（insert） を書く（0.32.0 から）。古い本体では、空の一覧を送って戻す。隠すのは編集の client の画面のバッファの表示領域だけで、ポップアップとプレビューの中には素の本文を描く。範囲の代わりに文字列を出したいときは、範囲の始まりの位置に inline の仮想テキスト（virtualText/set）を置く。隠した範囲の中の位置の inline の仮想テキストは隠さず、範囲の後ろの最初の見える文字の前に出る。一覧は、送った拡張機能とバッファの組ごとに持ち、同じ組の前の一覧だけを置き換える。空の一覧を送ると、その組の範囲を消す（隠さなくなる）。位置は、診断（diagnostic/set）と同じく、本体がバッファへ編集を適用するたびにその編集に合わせてずらす。ずらし方は Neovim の extmark の既定と同じく、範囲の始まりへの挿入は範囲の前に、終わりへの挿入は範囲の後ろに入って隠さず、範囲の内側への挿入は範囲を広げて隠す。ずらして空になった範囲と、改行を入れて 2 行に分かれた範囲は捨てる。Version の扱いも診断と同じである（現在より新しい番号の一覧は捨て、本体が覚えている編集より古い番号の空でない一覧も捨てる）。拡張機能が異常で終わるか止まったら、本体はその拡張機能の範囲をすべて消す。古い本体（0.30.0 まで）は、知らない通知として捨てる（ログに残すだけ）ので、何も隠さない。使う拡張機能は、要る版を VersionLess で initialize の apiVersion と比べ、古い本体では隠さずに描く形に代える。
+- `debug/start`: リクエスト。params は `DebugStartParams`、result は `DebugStartResult`。拡張機能が、構成を 1 つ渡してデバッグを始める（API 0.56.0 で足した）。本体は、構成の形を確かめた後、ファイルの種類で debug.continue の提供者を選び、debug/run で中継する。提供者が無いか、構成の形が違えば、提供者へ送らずに OK を false にした結果と理由を返す。OK は、始める依頼を受け付けたことを表し、最初の停止は待たない。受け付けた後の失敗は、メッセージの行で利用者に知らせる。
 - `decoration/set`: 通知。params は `DecorationSetParams`。
 - `diagnostic/list`: リクエスト。params は `DiagnosticListParams`、result は `DiagnosticListResult`。
 - `diagnostic/set`: 通知。params は `DiagnosticSetParams`。
