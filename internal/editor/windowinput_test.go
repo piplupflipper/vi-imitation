@@ -13,6 +13,7 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/ext/server"
+	"github.com/piplupflipper/vi-imitation/internal/config"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
 )
 
@@ -23,7 +24,7 @@ import (
 const helpFinderList = "references:"
 
 // registerGateList は、helpFinderList の references を s に登録する。引数が many なら番号札を付けて一覧を開き、one ならバッファの
-// 3 行目への移動を応答し、edit なら編集を応答し、none なら知らせて失敗する。
+// 3 行目への移動を応答し、open:<パス> ならそのファイルへの移動を応答し、edit なら編集を応答し、none なら知らせて失敗する。
 func registerGateList(s *server.Server, gate string) {
 	s.ProviderAsync(ext.OpReferences, func(_ context.Context, _ *server.Buffer, p *ext.ProviderInvokeParams, reply func(ext.ProviderInvokeResult, error)) {
 		var args ext.ProviderArgs
@@ -32,6 +33,11 @@ func registerGateList(s *server.Server, gate string) {
 		go func() { //nolint:gosec // 応答した後も続けるので、問い合わせの ctx でなく、終わらない ctx を使う
 			if _, err := waitGate(gate); err != nil {
 				reply(ext.ProviderInvokeResult{}, err)
+				return
+			}
+			path, other := strings.CutPrefix(args.Text, "open:")
+			if other {
+				reply(ext.ProviderInvokeResult{OK: true, Open: &ext.EditorOpenParams{Path: path, Focus: true}}, nil)
 				return
 			}
 			switch args.Text {
@@ -293,7 +299,8 @@ func TestOpensStandardAsk(t *testing.T) {
 	}
 	s["ask"] = map[string]any{"prompt": ""}
 	spec.Settings, _ = json.Marshal(s)
-	h := start(t, Config{WorkDir: writeFiles(t, map[string]string{"a.txt": opensText + "\n"}), Extensions: []exthost.Spec{spec}}, "a.txt")
+	dir := writeFiles(t, map[string]string{"a.txt": opensText + "\n"})
+	h := start(t, Config{WorkDir: dir, StartSyncTimeout: time.Minute, Extensions: []exthost.Spec{spec}}, "a.txt")
 	for range 2 { // 1 回目は拡張機能の起動を含む
 		h.keys("ggVj<Space>kdead code?")
 		h.waitAnswer("dead code?")
@@ -344,6 +351,26 @@ func TestOpensOperation(t *testing.T) {
 		h, g, _ := begin(t, "many", "dd")
 		g.open("list")
 		h.waitFinderInput("dd")
+		h.checkText()
+	})
+	t.Run("一覧が、上限の後", func(t *testing.T) {
+		h, g, ft := begin(t, "many", "dd")
+		ft.fire(ft.limit(t))
+		h.eventually("上限", func() bool { return h.e.view.windowWait == nil && h.e.keys.empty() })
+		if msg := h.message(); !strings.Contains(msg, "待っても出ませんでした") || !strings.Contains(msg, "捨てました") {
+			t.Errorf("message = %q", msg)
+		}
+		g.open("list")
+		h.waitFinderInput("")
+		h.checkText()
+	})
+	t.Run("一覧が、やめた後", func(t *testing.T) {
+		h, g, _ := begin(t, "many", "dd")
+		h.keys("<Esc>")
+		h.eventually("やめた後", func() bool { return h.e.view.windowWait == nil })
+		g.open("list")
+		h.eventually("応答", func() bool { return h.unanswered() == 0 })
+		h.checkFinder("やめた後", nil, "", "")
 		h.checkText()
 	})
 	t.Run("候補が 1 つ", func(t *testing.T) {
@@ -405,6 +432,31 @@ func TestOpensOperation(t *testing.T) {
 	}
 }
 
+// インサートモードのキーに割り当てた一覧の操作で、候補が 1 つで別のファイルへ移ったら、利用者のキーで呼んだほかのコマンドと同じく、
+// 移った先でインサートモードを続ける。
+//
+// req: FR-530, FR-154
+func TestOpensOperationInsert(t *testing.T) {
+	g := gates{t: t, dir: t.TempDir()}
+	spec := helpFinderSpecs(t, helpFinderList+g.path("list"))[0]
+	spec.Manifest.ID, spec.Manifest.Provides = "refs", []ext.Operation{ext.OpReferences}
+	spec.Manifest.Activation, spec.Manifest.Contributes = nil, ext.Contributes{}
+	dir := writeFiles(t, map[string]string{"a.txt": opensText + "\n", "b.txt": "b\n"})
+	h := start(t, Config{
+		WorkDir: dir, Extensions: []exthost.Spec{spec}, StartSyncTimeout: time.Minute,
+		KeymapCommands: map[string]map[string]config.KeymapCommand{"insert": {"<F5>": {Name: "references", Args: "open:" + filepath.Join(dir, "b.txt")}}},
+	}, "a.txt")
+	g.open("list")
+	h.keys("i<F5>")
+	h.eventually("移動", func() bool { return filepath.Base(h.cur().path) == "b.txt" && h.e.view.windowWait == nil })
+	h.keys("x")
+	h.settle()
+	h.checkText()
+	if got := h.bufferText("b.txt"); got != "xb" {
+		t.Errorf("移った先 = %q, want %q", got, "xb")
+	}
+}
+
 // マクロの再生の中の一覧の操作は、ほかの操作と同じ再生の待ちを使う。続く記録のキーは、捨てずに、移った先で働く。
 //
 // req: FR-530, FR-19
@@ -450,7 +502,10 @@ func TestOpensStandardLists(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte(opensText+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{WorkDir: dir, Extensions: []exthost.Spec{buildStdExt(t, "vi-imitation-ext-git"), buildStdExt(t, "vi-imitation-ext-memusage")}}
+	cfg := Config{
+		WorkDir: dir, StartSyncTimeout: time.Minute, // 遅い機械で、待つ上限（既定は 2 秒）を過ぎないようにする
+		Extensions: []exthost.Spec{buildStdExt(t, "vi-imitation-ext-git"), buildStdExt(t, "vi-imitation-ext-memusage")},
+	}
 	var calls muxCalls
 	calls.config(&cfg)
 	cfg.SplitPane = func(string, string, string, string, SplitOptions) error { return nil } // 見比べられる所でだけ、一覧を出す

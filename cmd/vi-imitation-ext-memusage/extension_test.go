@@ -216,7 +216,7 @@ func TestShow(t *testing.T) {
 		defer cancel()
 		// 宣言ファイルの noBufferSync のとおり、本体はバッファを送らず、command/execute の Withheld を立てる。
 		var res ext.CommandExecuteResult
-		p := ext.CommandExecuteParams{Buffer: 1, Version: 1, ID: cmdShow, Sync: sync, Withheld: true}
+		p := ext.CommandExecuteParams{Buffer: 1, Version: 1, ID: cmdShow, Sync: sync, WindowToken: "window-1", Withheld: true}
 		if err := h.conn.Call(ctx, ext.MethodCommandExecute, p, &res); err != nil || !res.OK {
 			t.Fatalf("command/execute = %+v, %v", res, err)
 		}
@@ -232,7 +232,7 @@ func TestShow(t *testing.T) {
 		h.mu.Lock()
 		got := h.popups[0]
 		h.mu.Unlock()
-		if got.Placement != ext.PopupCenter || got.Component.Kind != ext.ViewText || !strings.Contains(got.Component.Text, "lsp               101") ||
+		if got.WindowToken != "window-1" || got.Placement != ext.PopupCenter || got.Component.Kind != ext.ViewText || !strings.Contains(got.Component.Text, "lsp               101") ||
 			!strings.Contains(got.Component.Text, "gopls serve") {
 			t.Errorf("popup/open = %+v", got)
 		}
