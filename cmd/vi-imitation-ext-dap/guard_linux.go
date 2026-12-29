@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -34,7 +35,7 @@ import (
 // その後に、残った子孫へ SIGKILL を送る。
 // attach の相手（アダプターの子孫でないプロセス）は止めない。
 
-// guardArg は、見張りとして起動するときの最初の引数である。続けて（guardNotifyArg と）-- とアダプターのコマンドと引数を渡す。
+// guardArg は、見張りとして起動するときの最初の引数である。続けて（guardNotifyArg と guardPortArg と）-- とアダプターのコマンドと引数を渡す。
 const guardArg = "--vi-imitation-ext-dap-guard"
 
 // guardNotifyArg は、見張りに、ファイル記述子 3 を知らせの口として渡したことを表す引数である（#677）。
@@ -47,7 +48,16 @@ const guardNotifyArg = "--notify"
 // guardNotifyFD は、知らせの口のファイル記述子である（exec.Cmd の ExtraFiles の最初）。
 const guardNotifyFD = 3
 
-// guardStopAdapterSignal は、見張りに、子孫を残してアダプターだけを止めさせるシグナルである（#677。session.hurryEnd）。
+// guardPortArg は、見張りに、続く引数が、アダプターに待ち受けさせるポート（serverPort。adapterProcess の port）であることを表す引数である。
+//
+// 見張りは、起動したコマンドをアダプターとして扱う。コマンドが、アダプターを子として起動して待つもの（exec しないシェルのスクリプト、npx など）
+// だと、それだけを止めても、アダプターは次の接続を待ち続け、デバッグ対象が置いていった子孫と見分けられない。
+// ポートを渡されていれば、アダプターだけを止めるときに、そのポートのソケットを持つ子孫も、アダプターとして止める（portHolders）。
+// 接続を閉じれば終わるつなぎ方（stdio と clientSocket）では渡さない。
+const guardPortArg = "--port"
+
+// guardStopAdapterSignal は、見張りに、子孫を残してアダプターだけを止めさせるシグナルである（#677。session.hurryEnd と
+// session.stopServerPortAdapter）。
 const guardStopAdapterSignal = syscall.SIGUSR1
 
 // stopAdapterOnly は、見張り guard に、デバッグ対象が置いていった子孫を残してアダプターだけを止めさせる（#677）。
@@ -82,7 +92,11 @@ func guardCommand(p adapterProcess) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	args := append([]string{guardArg, guardNotifyArg, "--", command}, p.args...)
+	args := []string{guardArg, guardNotifyArg}
+	if p.port != 0 {
+		args = append(args, guardPortArg, strconv.Itoa(p.port))
+	}
+	args = append(append(args, "--", command), p.args...)
 	return exec.Command(self, args...), nil //nolint:gosec // 拡張機能の実行ファイルを見張りとして起動する
 }
 
@@ -97,14 +111,20 @@ func maybeRunGuard() {
 	if notify {
 		rest = rest[1:]
 	}
+	port := 0
+	if len(rest) >= 2 && rest[0] == guardPortArg {
+		port, _ = strconv.Atoi(rest[1])
+		rest = rest[2:]
+	}
 	if len(rest) >= 2 && rest[0] == "--" {
-		os.Exit(runGuard(rest[1:], notify))
+		os.Exit(runGuard(rest[1:], notify, port))
 	}
 }
 
 // runGuard は、argv のアダプターを起動して見張り、終了コードを返す。
 // notify なら、ファイル記述子 guardNotifyFD を知らせの口として使う（guardNotifyArg の doc）。
-func runGuard(argv []string, notify bool) int {
+// port は、アダプターに待ち受けさせるポート（guardPortArg の doc）で、無ければ 0 である。
+func runGuard(argv []string, notify bool, port int) int {
 	runtime.LockOSThread()
 	var notifyW *os.File
 	if notify {
@@ -115,7 +135,9 @@ func runGuard(argv []string, notify bool) int {
 	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, prSetChildSubreaper, 1, 0); errno != 0 {
 		fmt.Fprintf(os.Stderr, "guard: PR_SET_CHILD_SUBREAPER: %v\n", errno)
 	}
-	sigs := make(chan os.Signal, 1)
+	// 溜める数を 1 にすると、guardStopAdapterSignal を読む前に届いた SIGTERM を失い、残した子孫を止める者がいなくなる（signal.Notify は、
+	// 溢れたシグナルを捨てる）。
+	sigs := make(chan os.Signal, 16)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, guardStopAdapterSignal)
 	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec // 利用者が設定したデバッグアダプターを起動する
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -134,10 +156,20 @@ func runGuard(argv []string, notify bool) int {
 	select {
 	case <-done:
 	case sig := <-sigs:
-		_ = syscall.Kill(cmd.Process.Pid, syscall.SIGTERM)
+		var holders []int
+		if sig == guardStopAdapterSignal && port != 0 {
+			// 止めた後ではソケットが閉じて見分けられないので、シグナルを送る前に調べる。
+			holders = portHolders(descendants(os.Getpid()), port)
+			holders = slices.DeleteFunc(holders, func(pid int) bool { return pid == cmd.Process.Pid })
+		}
+		deadline := time.Now().Add(guardGrace)
+		for _, pid := range append(holders, cmd.Process.Pid) {
+			_ = syscall.Kill(pid, syscall.SIGTERM)
+		}
+		waitHolders(holders, deadline)
 		select {
 		case <-done:
-		case <-time.After(guardGrace):
+		case <-time.After(time.Until(deadline)):
 			if sig == guardStopAdapterSignal {
 				// アダプターだけを止める。アダプターのプロセスグループの子孫は、下の残す規則に従う。
 				_ = syscall.Kill(cmd.Process.Pid, syscall.SIGKILL)
@@ -161,6 +193,56 @@ func runGuard(argv []string, notify bool) int {
 		code = cmd.ProcessState.ExitCode()
 	}
 	return code
+}
+
+// waitHolders は、見張りの子孫 pids（portHolders）が終わるまで待つ。deadline を過ぎても終わらなければ、SIGKILL を送る。
+// pids は見張りの直接の子とは限らないので、子の終わりを受け取らずに、/proc で見る。
+func waitHolders(pids []int, deadline time.Time) {
+	for len(pids) > 0 {
+		alive := descendants(os.Getpid())
+		pids = slices.DeleteFunc(pids, func(pid int) bool { return !slices.Contains(alive, pid) })
+		if time.Now().After(deadline) {
+			for _, pid := range pids {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+			return
+		}
+		if len(pids) > 0 {
+			time.Sleep(2 * time.Millisecond)
+		}
+	}
+}
+
+// portHolders は、pids のうち、自分の側のポートが port の TCP のソケット（待ち受けるものと、受けた接続）を持つプロセスを返す。
+// デバッグ対象からアダプターへの接続は、相手の側のポートが port なので、当てはまらない。
+// ソケットを引き継いだ子孫も返す。引き継いだ接続が開いたままだと、アダプターを止めても、拡張機能の読み取りが EOF に着かないためである。
+// /proc を読めないプロセスは返さない。
+func portHolders(pids []int, port int) []int {
+	inodes := map[string]bool{}
+	for _, table := range []string{"/proc/self/net/tcp", "/proc/self/net/tcp6"} {
+		data, err := os.ReadFile(table)
+		if err != nil {
+			continue
+		}
+		suffix := fmt.Sprintf(":%04X", port)
+		for line := range strings.Lines(string(data)) {
+			// 2 つ目の欄が自分の側のアドレス（16 進の IP とポート）、10 個目の欄が inode である（proc(5)）。
+			if f := strings.Fields(line); len(f) > 9 && strings.HasSuffix(f[1], suffix) && f[9] != "0" {
+				inodes["socket:["+f[9]+"]"] = true
+			}
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(pids), func(pid int) bool {
+		dir := fmt.Sprintf("/proc/%d/fd", pid)
+		fds, err := os.ReadDir(dir)
+		if err != nil {
+			return true
+		}
+		return !slices.ContainsFunc(fds, func(fd os.DirEntry) bool {
+			to, err := os.Readlink(filepath.Join(dir, fd.Name()))
+			return err == nil && inodes[to]
+		})
+	})
 }
 
 // releaseStdio は、見張りがアダプターと共に持つ標準入出力（stdio のアダプターでは DAP の接続）を手放す（#781）。
