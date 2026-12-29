@@ -96,6 +96,44 @@ func TestReplayAfterTabSwitched(t *testing.T) {
 	}
 }
 
+// 待つ間に、ほかの拡張機能か MCP が b.txt へ移り、その後に、問い合わせた拡張機能が自分の窓を開いたら、再生を止めて知らせる。
+// 残りのキーが窓を閉じると、続く x が、見えない a.txt か、意図しない b.txt を書き換えるためである。
+//
+// req: FR-19
+func TestReplayAfterTabSwitchedUnderWindow(t *testing.T) {
+	for _, tt := range []struct{ name, macro, ref string }{
+		{"コマンドが一覧を開く", ":steps.do hold popup=list\r\x1bx", "steps.do"},
+		{"コマンドがファインダーを開く", ":steps.do hold popup=finder\r\x1b\x1bx", "steps.do"},
+		{"項目を選ぶと別の窓を開く", ":steps.arm close hold popup=input\r:steps.do popup=list\r\r\x1bx", ext.MethodViewSelectSync},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{"a.txt": "abc\n", "b.txt": "123\n"})
+			h := start(t, Config{WorkDir: dir, Extensions: []exthost.Spec{fakeStepsSpec(t)}, ReplayTimeout: 30 * time.Second}, "a.txt")
+			h.keys(":steps.arm<CR>") // 拡張機能を起動しておく
+			h.settle()
+			h.setMacro(tt.macro)
+			h.keys("@a")
+			h.eventually("窓の無い待ち", func() bool {
+				w := h.e.view.replay
+				return w != nil && w.ref.ID == tt.ref && h.floatInLoop() == nil && (tt.ref == "steps.do" || h.e.floatSeq > 0)
+			})
+			h.openElsewhere(t, filepath.Join(dir, "b.txt"))
+			releaseSteps(t)
+			h.waitReplayStopped(t)
+			h.settle()
+			if a, b := h.bufferText("a.txt"), h.bufferText("b.txt"); a != "abc" || b != "123" {
+				t.Errorf("a.txt = %q, b.txt = %q（どちらも変わらないはず）", a, b)
+			}
+			h.eventually("止めた知らせ", func() bool { return h.shownPrefix("拡張機能 steps の " + tt.ref + " " + replayMoved) })
+			h.e.do(func() {
+				if h.floatInLoop() == nil {
+					t.Error("止めた後に、開いた窓が残っていない")
+				}
+			})
+		})
+	}
+}
+
 // 名前の無い空のバッファからの待ちで、問い合わせた拡張機能がそのバッファを使い回して別のファイルを開いても、残りのキーを開いたファイルで
 // 働かせる。待ちを始めたときのタブと、バッファが同じでファイルが違う場面である。
 //
