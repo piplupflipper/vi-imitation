@@ -4,10 +4,13 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -480,6 +483,137 @@ func TestDirectConnectRefused(t *testing.T) {
 			h.waitEnded()
 		})
 	}
+}
+
+// openAsync は、l.open(timeout) を別の goroutine で呼び、その誤りを受け取る通り道を返す。接続できたら、接続を閉じる。
+func openAsync(l adapterLink, timeout time.Duration) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		st, err := l.open(timeout)
+		if err == nil {
+			_ = st.closer.Close()
+		}
+		done <- err
+	}()
+	return done
+}
+
+// waitOpen は、openAsync で呼んだ open が戻るのを待ち、その誤りを返す。
+func waitOpen(t *testing.T, done <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(testTimeout):
+		t.Fatal("open did not return")
+		return nil
+	}
+}
+
+// stalledPort は、127.0.0.1 の、接続の要求に応えないポートを返す。テストの終わりまで取っておく。
+// 受け付けを待つ接続の上限を 0 にして待ち受け、1 つ繋いで上限を超えさせる。上限を超えた後の接続の要求を、Linux は捨てる
+// （tcp(7) の tcp_abort_on_overflow が 0 のとき）ので、次の接続は、期限か取り消しまで終わらない。
+func stalledPort(t *testing.T) int {
+	t.Helper()
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Close(fd) })
+	if err = syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = syscall.Listen(fd, 0); err != nil {
+		t.Fatal(err)
+	}
+	sa, err := syscall.Getsockname(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := sa.(*syscall.SockaddrInet4).Port
+	c, err := net.DialTimeout("tcp", endpoint{host: "127.0.0.1", port: port}.String(), testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return port
+}
+
+// connecting は、directLink.open を呼んだ goroutine が、TCP の接続の完了を待っている（入出力待ちで止まっている）かを、
+// すべての goroutine のスタックから調べて返す。
+func connecting() bool {
+	buf := make([]byte, 1<<20)
+	for s := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+		header, frames, _ := strings.Cut(s, "\n")
+		if strings.Contains(header, "[IO wait") && strings.Contains(frames, "net.(*netFD).connect(") &&
+			strings.Contains(frames, ".(*directLink).open(") {
+			return true
+		}
+	}
+	return false
+}
+
+// TestDirectLink は、directLink が、session を作らずに、待ち受けているアダプターへ繋ぐこと、待ち受けていないポートでは期限を待たずに
+// 失敗すること、応えないポートでは期限か取り消しで戻ることを確かめる。
+func TestDirectLink(t *testing.T) {
+	link := func(ctx context.Context, port int) (*directLink, string) {
+		ep := endpoint{host: "127.0.0.1", port: port}
+		return &directLink{ctx: ctx, dial: ep}, fmt.Sprintf("connect to adapter 127.0.0.1:%d: ", port)
+	}
+	t.Run("connect", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close() //nolint:errcheck // テストの終わりに閉じるだけ
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		l, _ := link(ctx, ln.Addr().(*net.TCPAddr).Port)
+		st, err := l.open(testTimeout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.closer.Close() //nolint:errcheck // テストの終わりに閉じるだけ
+		peer, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer peer.Close() //nolint:errcheck // テストの終わりに閉じるだけ
+		// 繋いだ後の closeSocket と取り消しは、接続を閉じない。
+		l.closeSocket()
+		cancel()
+		checkStream(t, st, peer)
+	})
+	t.Run("refused", func(t *testing.T) {
+		l, prefix := link(t.Context(), holdPort(t, 0))
+		err := waitOpen(t, openAsync(l, time.Hour))
+		if !errors.Is(err, syscall.ECONNREFUSED) || !strings.HasPrefix(err.Error(), prefix) {
+			t.Errorf("open = %v, want %q with ECONNREFUSED", err, prefix)
+		}
+	})
+	t.Run("timeout", func(t *testing.T) {
+		l, prefix := link(t.Context(), stalledPort(t))
+		err := waitOpen(t, openAsync(l, 10*time.Millisecond))
+		var ne net.Error
+		if !errors.As(err, &ne) || !ne.Timeout() || !strings.HasPrefix(err.Error(), prefix) {
+			t.Errorf("open = %v, want %q with a timeout", err, prefix)
+		}
+	})
+	t.Run("cancel", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		l, prefix := link(ctx, stalledPort(t))
+		done := openAsync(l, time.Hour)
+		for deadline := time.Now().Add(testTimeout); !connecting(); runtime.Gosched() {
+			if time.Now().After(deadline) {
+				t.Fatal("open did not start waiting for the connection")
+			}
+		}
+		cancel()
+		if err := waitOpen(t, done); !errors.Is(err, context.Canceled) || !strings.HasPrefix(err.Error(), prefix) {
+			t.Errorf("open = %v, want %q with the cancellation", err, prefix)
+		}
+	})
 }
 
 // checkAlive は、s のアダプターが request に応答することを確かめる。
