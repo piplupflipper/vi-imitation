@@ -21,8 +21,8 @@ import (
 //
 //   - 利用者が作った参照（ブランチ、タグ、stash など）か git worktree（discardCheck.refs）。指すコミットが取得元にあるかは問わない。
 //     取得元がブランチを消すか書き換えた後では、最後に取得した情報から、取り戻せるかを決められないためである
-//   - Sync が取り出したコミットでも、取得元から来たコミットでもないものを指す HEAD（discardCheck.head）
-//   - 作業ツリーかインデックスにあり、HEAD のコミットにも、Sync が取り出したコミットにも無い中身（discardCheck.worktree）。
+//   - Sync が取り出したと記録したコミットのほかを指す HEAD（discardCheck.head）。取得元にあるかは問わない
+//   - 作業ツリーかインデックスにあり、HEAD のコミットに無い中身（discardCheck.worktree）。
 //     入れ子の git リポジトリを含む
 //   - 利用者が .git に足した設定、フック、途中の操作の記録（discardCheck.gitDir、discardCheck.config）
 //   - 読めないか、git が失敗したか、フィルターが終わらないために、上のどれかを確かめられないもの
@@ -41,6 +41,7 @@ import (
 //
 //   - reflog、ORIG_HEAD、FETCH_HEAD だけが指すコミットは、確かめない。git は、取得元の変更に Sync が追従したときと、
 //     利用者がコミットを作り直したときにも、前のコミットを reflog に残すので、残すつもりのものかを区別できないためである
+//   - 利用者がここで作って取得元へ送ったコミットでも、Sync が version のブランチとして取り出したものは、取得元から来たものとして扱う（fromOrigin）
 //   - 確かめてから消すまでの間に、ほかのプロセスが書いたものは守れない。間を短くするために、作業ツリーを最後に確かめる
 func (s *syncer) discardSource(ctx context.Context, name, repo string) error {
 	src := s.srcDir(name)
@@ -138,7 +139,7 @@ func (d *discardCheck) reasons() []string {
 	list("利用者が作ったか、取得したものと見分けられない参照がある", d.refNames)
 	if d.ownHead {
 		// 設定に戻すと、Sync が別のコミットを取り出し、このコミットを指す名前が無くなる。
-		out = append(out, "HEAD が、取得したと確かめられないコミットを指している。このコミットを残すなら、設定に戻す前に、このディレクトリで git branch <名前> を実行する")
+		out = append(out, "HEAD が、:ext sync が取り出したと確かめられないコミットを指している。このコミットを残すなら、設定に戻す前に、このディレクトリで git branch <名前> を実行する")
 	}
 	list("コミットに無い中身がある", d.contents)
 	list("利用者が .git に足したものがある", d.settings)
@@ -263,7 +264,7 @@ func (d *discardCheck) config(ctx context.Context, fresh string) (stop bool, err
 // 次の参照は、利用者のものとみなさない。
 //
 //   - 設定にあるリモートの追跡のブランチ。利用者が足したリモートは、config が残す理由にする
-//   - Sync の取得で届いたタグ。refs/tags/ には、取得したタグと利用者のタグが混ざり、git の情報だけでは区別できないので、
+//   - Sync の取得で届いたタグなどの参照。refs/tags/ には、取得したタグと利用者のタグが混ざり、git の情報だけでは区別できないので、
 //     名前と指すものの組を記録と比べる
 //   - git clone が作ったまま動いていないブランチ（untouchedClone）
 func (d *discardCheck) refs(ctx context.Context) error {
@@ -295,7 +296,7 @@ func (d *discardCheck) refs(ctx context.Context) error {
 	for _, w := range worktrees {
 		d.refNames = append(d.refNames, fmt.Sprintf("git worktree %q", w.Name()))
 	}
-	d.ownHead, err = d.head(ctx, refs)
+	d.ownHead, err = d.head(ctx)
 	return err
 }
 
@@ -327,17 +328,14 @@ func (d *discardCheck) untouchedClone(ctx context.Context, ref gitRef) (bool, er
 	return cloned, nil
 }
 
-// head は、ブランチを選んでいない HEAD が、利用者のものかもしれないコミットを指すことを返す。refs は、すべての参照である。
+// head は、ブランチを選んでいない HEAD が、Sync が取り出したと記録したコミット（sourceRecord の Checkout）のほかを指すことを返す。
 //
-// 利用者のものとみなさないのは、次のどちらかである。
-//
-//   - Sync が取り出したコミット（sourceRecord の Checkouts）
-//   - 取得元の追跡のブランチか、Sync の取得で届いたタグから辿れ、reflog によれば、このソースで作られずに取り出されたコミット。
-//     利用者がここで作って取得元へ送ったコミットは、取得元がブランチを消すと失われるので、辿れても利用者のものとみなす
+// 取得元の参照から辿れるコミットも、利用者のものとみなす。利用者がここで作って取得元へ送ったコミットは、
+// 取得元がブランチを消すと失われるが、取得元から来たものと確かに見分ける情報が、ソースに無いためである。
 //
 // ロックファイルのコミットは、それだけでは Sync が取得元から取り出したものとみなさない。
 // 利用者がソースで作ったコミットのハッシュを version に書くと、ロックファイルのコミットが利用者のものになるためである。
-func (d *discardCheck) head(ctx context.Context, refs []gitRef) (bool, error) {
+func (d *discardCheck) head(ctx context.Context) (bool, error) {
 	// HEAD がブランチを指していれば、そのブランチを refs が確かめている。
 	_, err := d.s.git(ctx, d.src, "symbolic-ref", "--quiet", "HEAD")
 	if err == nil {
@@ -350,16 +348,7 @@ func (d *discardCheck) head(ctx context.Context, refs []gitRef) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	commit := strings.TrimSpace(out)
-	if slices.Contains(d.record.Checkouts, commit) {
-		return false, nil
-	}
-	moves, err := d.s.headMoves(ctx, d.src, commit)
-	if err != nil || moves.created || !moves.arrived {
-		return true, err
-	}
-	reaches, err := d.s.reachesOrigin(ctx, d.src, refs, commit)
-	return !reaches, err
+	return strings.TrimSpace(out) != d.record.Checkout, nil
 }
 
 // refLabel は、参照 name を、残した理由の文に並べる形にする。
@@ -376,14 +365,10 @@ func refLabel(name string) string {
 	return fmt.Sprintf("%q", name)
 }
 
-// worktree は、作業ツリーとインデックスに、HEAD のコミットにも、Sync が取り出したコミットにも無い中身があるかを確かめる。
-// Sync の取り出しが途中で止まると、HEAD は前のコミットのままで、ファイルは取り出すコミットのものになる。
+// worktree は、作業ツリーとインデックスに、HEAD のコミットに無い中身があるかを確かめる。
+// HEAD のコミットが利用者のものかは、refs が確かめる。
 func (d *discardCheck) worktree(ctx context.Context) error {
-	commit := d.s.commitOf(ctx, d.src, "HEAD")
-	if c := d.record.Checkouts; len(c) > 0 && d.s.hasCommit(ctx, d.src, c[0]) {
-		commit = c[0]
-	}
-	c, err := d.s.newUnsavedCheck(ctx, d.src, commit)
+	c, err := d.s.newUnsavedCheck(ctx, d.src, d.s.commitOf(ctx, d.src, "HEAD"))
 	if err != nil {
 		return err
 	}

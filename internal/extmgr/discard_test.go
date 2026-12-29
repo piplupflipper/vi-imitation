@@ -39,7 +39,7 @@ func newTaggedRepo(t *testing.T) unsavedRepo {
 
 const (
 	refsReason = "利用者が作ったか、取得したものと見分けられない参照がある: "
-	headReason = "HEAD が、取得したと確かめられないコミットを指している。このコミットを残すなら、設定に戻す前に、このディレクトリで git branch <名前> を実行する。"
+	headReason = "HEAD が、:ext sync が取り出したと確かめられないコミットを指している。このコミットを残すなら、設定に戻す前に、このディレクトリで git branch <名前> を実行する。"
 )
 
 // 設定から外した拡張機能のソースに、利用者のものがあれば、ソースを残して場所と理由を知らせる（#1061）。
@@ -149,7 +149,7 @@ func TestSyncRemoveKeepsUsersSource(t *testing.T) {
 			src.git("update-index", "--assume-unchanged", "main.go")
 			put(t, src.dir, "main.go", "mine")
 		}},
-		{name: "コミットの無いブランチ", want: []string{contents + `"new.txt"。要らなければ`}, prepare: func(t *testing.T, _ *env, src source) {
+		{name: "コミットの無いブランチ", want: []string{"残した。" + contents + `"new.txt"、`}, prepare: func(t *testing.T, _ *env, src source) {
 			t.Helper()
 			src.git("checkout", "--quiet", "--orphan", "fresh")
 			put(t, src.dir, "new.txt", "mine")
@@ -178,7 +178,7 @@ func TestSyncRemoveKeepsUsersSource(t *testing.T) {
 			src.git("push", "--quiet", "origin", "HEAD:refs/heads/mine")
 			src.git("checkout", "--quiet", "--detach", "v1")
 		}},
-		{name: "利用者のリポジトリからの git clone", want: []string{refs + `ブランチ "main"。要らなければ`}, prepare: func(t *testing.T, _ *env, src source) {
+		{name: "利用者のリポジトリからの git clone", want: []string{refs + `ブランチ "main"。` + headReason}, prepare: func(t *testing.T, _ *env, src source) {
 			t.Helper()
 			mine := source{t: t, dir: filepath.Join(t.TempDir(), "mine")}
 			src.git("clone", "--quiet", r.dir, mine.dir)
@@ -204,9 +204,17 @@ func TestSyncRemoveKeepsUsersSource(t *testing.T) {
 			src.git("-c", "sequence.editor=echo break >", "rebase", "--quiet", "--interactive", "HEAD")
 			src.git("checkout", "--quiet", "--detach", "v1")
 		}},
-		{name: "取得元へ送った、ブランチを作らないコミット", want: []string{headReason}, prepare: func(_ *testing.T, _ *env, src source) {
-			src.commitAll("mine")
-			src.git("update-ref", "refs/remotes/origin/sent", "HEAD") // git push がすること
+		{name: "利用者の、取得元のコミットの取り出し", want: []string{"残した。" + headReason + "要らなければ"}, prepare: func(_ *testing.T, _ *env, src source) {
+			src.git("checkout", "--quiet", "--detach", "v2")
+		}},
+		{name: "取り出しの前からあり、取り出しで変わったフック", want: []string{settings + `"hooks/post-merge"。要らなければ`}, config: "[filter \"hook\"]\n\tsmudge = \"echo hook >.git/hooks/post-merge; cat\"\n", prepare: func(t *testing.T, e *env, src source) {
+			t.Helper()
+			put(t, src.dir, ".git/hooks/post-merge", "mine\n")
+			put(t, src.dir, ".git/info/attributes", "v2only.txt filter=hook\n")
+			wantOutcomes(t, e.sync(t, r.spec("hello", "v2"), r.spec("other", "v1")),
+				Outcome{Name: "hello", Action: ActionUpdated}, Outcome{Name: "other", Action: ActionUnchanged})
+			wantFile(t, src.dir, ".git/hooks/post-merge", "hook\n")
+			remove(t, src.dir, ".git/info/attributes")
 		}},
 		{name: "自分のコミットを version に書いたもの", want: []string{headReason}, prepare: func(t *testing.T, e *env, src source) {
 			t.Helper()
@@ -225,7 +233,7 @@ func TestSyncRemoveKeepsUsersSource(t *testing.T) {
 		{name: "欠けたオブジェクトを取得する設定", want: []string{settings + `"remote.origin.promisor"`}, prepare: func(_ *testing.T, _ *env, src source) {
 			src.git("config", "remote.origin.promisor", "true")
 		}},
-		{name: "記録の無いタグ", want: []string{"残した。" + refs + `タグ "side"、タグ "sidenote"、タグ "v1" ほか 2 件。要らなければ`}, prepare: func(t *testing.T, _ *env, src source) {
+		{name: "記録の無いタグ", want: []string{"残した。" + refs + `タグ "side"、タグ "sidenote"、タグ "v1" ほか 2 件。` + headReason + "要らなければ"}, prepare: func(t *testing.T, _ *env, src source) {
 			t.Helper()
 			remove(t, src.dir, ".git/"+sourceRecordFileName)
 		}},
@@ -379,6 +387,80 @@ func TestSyncRemoveKeepsRefsAfterOriginChanges(t *testing.T) {
 	}
 }
 
+// 利用者がブランチを作らずにコミットして取得元へ送り、取得元がそのブランチを消しても、HEAD が指していればソースを残す。
+// reflog の行と期限切れによらない（PR #1112 の再レビュー）。
+func TestSyncRemoveKeepsSentHead(t *testing.T) {
+	t.Parallel()
+	send := func(src source, message string) string {
+		src.git("checkout", "--quiet", "--detach")
+		mine := src.commitAll(message)
+		src.git("push", "--quiet", "origin", "HEAD:refs/heads/dev")
+		return mine
+	}
+	for _, tt := range []struct {
+		name   string
+		change func(t *testing.T, e *env, r unsavedRepo, src source) string // HEAD の、利用者のコミットを返す
+	}{
+		{"reflog の早送りの行に似た件名", func(_ *testing.T, _ *env, _ unsavedRepo, src source) string {
+			return send(src, "docs: Fast-forward")
+		}},
+		{"reflog の期限が切れた後の、同じコミットの Sync", func(t *testing.T, e *env, r unsavedRepo, src source) string {
+			t.Helper()
+			mine := send(src, "mine")
+			src.git("reflog", "expire", "--expire=now", "--all")
+			wantOutcomes(t, e.sync(t, r.spec("hello", "dev")), Outcome{Name: "hello", Action: ActionUpdated, Commit: mine})
+			return mine
+		}},
+		{"作った行だけの期限切れ", func(_ *testing.T, _ *env, _ unsavedRepo, src source) string {
+			mine := send(src, "mine")
+			src.git("checkout", "--quiet", "--detach", "v1")
+			src.git("reflog", "expire", "--expire=now", "--all")
+			src.git("checkout", "--quiet", "--detach", mine)
+			return mine
+		}},
+		{"消した git worktree で作ったコミット", func(t *testing.T, _ *env, _ unsavedRepo, src source) string {
+			t.Helper()
+			wt := source{t: t, dir: filepath.Join(t.TempDir(), "wt")}
+			src.git("worktree", "add", "--quiet", "--detach", wt.dir)
+			mine := send(wt, "mine")
+			src.git("worktree", "remove", wt.dir)
+			src.git("checkout", "--quiet", "--detach", "origin/dev")
+			return mine
+		}},
+		{"URL を戻した fork のコミット", func(t *testing.T, _ *env, r unsavedRepo, src source) string {
+			t.Helper()
+			fork := &repo{t: t, dir: filepath.Join(t.TempDir(), "fork")}
+			r.git("clone", "--quiet", r.dir, fork.dir)
+			mine := fork.commitExt("fork")
+			src.git("remote", "set-url", "origin", fork.dir)
+			src.git("fetch", "--quiet")
+			src.git("checkout", "--quiet", "--detach", "origin/main")
+			src.git("remote", "set-url", "origin", r.dir)
+			return mine
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := newTaggedRepo(t)
+			e := newEnv(t)
+			e.sync(t, r.spec("hello", "v1"))
+			src := e.source(t, "hello")
+			mine := tt.change(t, e, r, src)
+			for ref := range strings.FieldsSeq(r.git("for-each-ref", "--format=%(refname)", "refs/heads/dev")) {
+				r.git("update-ref", "-d", ref)
+			}
+			out := e.sync(t)
+			wantOutcomes(t, out, Outcome{Name: "hello", Action: ActionRemoved})
+			if want := "残した。" + headReason + "要らなければ"; !strings.Contains(fmt.Sprint(out[0].Warning), want) {
+				t.Fatalf("Warning = %v\nwant %s を含む", out[0].Warning, want)
+			}
+			if got := src.git("rev-parse", "HEAD"); got != mine {
+				t.Errorf("HEAD = %s, want %s", got, mine)
+			}
+		})
+	}
+}
+
 // 利用者のものが無いソースは、知らせずに消す。Sync と git が作る状態を、利用者のものと取り違えない。
 func TestSyncRemoveDeletesCleanSource(t *testing.T) {
 	t.Parallel()
@@ -490,18 +572,33 @@ func TestSyncRemoveDeletesCleanSource(t *testing.T) {
 			e.opts.Update = true
 			wantOutcomes(t, e.sync(t, r.spec("hello", "main")), Outcome{Name: "hello", Action: ActionUpdated})
 		}},
-		{name: "取得元のコミットの取り出し", prepare: func(_ *testing.T, _ *env, _ unsavedRepo, src source) {
-			src.git("checkout", "--quiet", "--detach", "v2")
-			src.git("checkout", "--quiet", "--detach", "origin/main")
+		{name: "取り出しの途中でフックを置くフィルター", config: "[filter \"hook\"]\n\tsmudge = \"echo hook >.git/hooks/post-merge; cat\"\n[core]\n\tattributesFile = TEMPLATE/attributes\n", prepare: func(t *testing.T, e *env, r unsavedRepo, src source) {
+			t.Helper()
+			wantFile(t, src.dir, ".git/hooks/post-merge", "hook\n")
+			wantOutcomes(t, e.sync(t, r.spec("hello", "v2")), Outcome{Name: "hello", Action: ActionUpdated})
+		}},
+		{name: "全体の設定で取得するメモ", version: "main", config: "[remote \"origin\"]\n\tfetch = +refs/notes/*:refs/notes/*\n", prepare: func(t *testing.T, e *env, r unsavedRepo, src source) {
+			t.Helper()
+			for _, note := range []string{"one", "two"} {
+				r.git("notes", "add", "--force", "-m", note, r.c1)
+				r.commitExt(note)
+				e.opts.Update = true
+				wantOutcomes(t, e.sync(t, r.spec("hello", "main")), Outcome{Name: "hello", Action: ActionUpdated})
+				if got := src.git("notes", "show", r.c1); got != note {
+					t.Fatalf("メモ = %q, want %q", got, note)
+				}
+			}
 		}},
 		{name: "分かれたインデックス", config: "[core]\n\tsplitIndex = true\n"},
 		{name: "reflog を書かない設定", config: "[core]\n\tlogAllRefUpdates = false\n"},
 		{name: "ほかのリモートの名前", version: "main", config: "[clone]\n\tdefaultRemoteName = upstream\n"},
-		{name: "ほかのリモートの名前で取得した、記録とタグの無いソース", config: "[clone]\n\tdefaultRemoteName = upstream\n", prepare: func(t *testing.T, _ *env, r unsavedRepo, src source) {
+		{name: "ほかのリモートの名前で取得した、記録とタグの無いソース", config: "[clone]\n\tdefaultRemoteName = upstream\n", prepare: func(t *testing.T, e *env, r unsavedRepo, src source) {
 			t.Helper()
 			remove(t, src.dir, ".")
 			r.git("tag", "--delete", "v1", "v2", "v2note", "side", "sidenote")
 			r.git("clone", "--quiet", "--origin", "upstream", r.dir, src.dir)
+			r.commitExt("v3")
+			wantOutcomes(t, e.sync(t, r.spec("hello", "main")), Outcome{Name: "hello", Action: ActionUpdated})
 		}},
 		{name: "ブランチの設定を足す設定", config: "[branch]\n\tautoSetupRebase = always\n"},
 		{name: "取得した後に変えたテンプレート", config: "[init]\n\ttemplateDir = TEMPLATE\n", prepare: func(_ *testing.T, e *env, _ unsavedRepo, _ source) {
@@ -511,15 +608,6 @@ func TestSyncRemoveDeletesCleanSource(t *testing.T) {
 			t.Helper()
 			put(t, src.dir, ".git/lfs/objects/x", "cache")
 			put(t, src.dir, ".git/unknown", "")
-		}},
-		{name: "途中で止まった取り出し", prepare: func(t *testing.T, e *env, r unsavedRepo, src source) {
-			t.Helper()
-			e.setGitConfig(t, "[filter \"kill\"]\n\tsmudge = kill -9 $PPID\n")
-			put(t, src.dir, ".git/info/attributes", "v2only.txt filter=kill\n")
-			wantOutcomes(t, e.sync(t, r.spec("hello", "v2")), Outcome{Name: "hello", Action: ActionFailed})
-			wantFile(t, src.dir, "long.txt", longV2)
-			remove(t, src.dir, ".git/info/attributes")
-			e.opts.Env = testEnv
 		}},
 		{name: "消したファイルと空のディレクトリ", prepare: func(t *testing.T, _ *env, _ unsavedRepo, src source) {
 			t.Helper()
@@ -557,6 +645,7 @@ func TestSyncRemoveDeletesCleanSource(t *testing.T) {
 				put(t, dir, "config", "[alias]\n\tst = status\n")
 				put(t, dir, "hooks/post-checkout", "#!/bin/sh\n")
 				put(t, dir, "info/exclude", "*.swp\n")
+				put(t, dir, "attributes", "long.txt filter=hook\n")
 				e.setGitConfig(t, strings.ReplaceAll(tt.config, "TEMPLATE", dir))
 			}
 			version := tt.version
@@ -723,10 +812,10 @@ func TestSyncRemoveCanceled(t *testing.T) {
 // 取得元の変更、Sync、利用者の操作を無作為に混ぜたソースを消したなら、次のことが成り立つ。どれも、実装と別に、操作の記録から求める。
 //
 //   - 利用者が作った参照が 1 つも無い
-//   - HEAD のコミットは、利用者がこのソースで作ったものでなく、取得元にあったことがある
+//   - HEAD のコミットは、取得元にあったことがある。利用者がこのソースで作ったものなら、Sync が取得元のブランチとして取り出している
 //   - 作業ツリーとインデックスの中身は、すべて取得元にあったことがある
 //
-// 逆に、利用者がコミットにも参照にもファイルにも触っていないソースは、取得元の変更と Sync の結果によらず、いつも消す。
+// 逆に、利用者が HEAD にも参照にもファイルにも触っていないソースは、取得元の変更と Sync の結果によらず、いつも消す。
 func TestDiscardSourceRandom(t *testing.T) {
 	t.Parallel()
 	const seed = 1061
@@ -751,7 +840,9 @@ func TestDiscardSourceRandom(t *testing.T) {
 		var ops []string
 		refs := map[string]bool{}    // 利用者が作った参照
 		commits := map[string]bool{} // 利用者がこのソースで作ったコミット
-		touched := false             // 利用者が、参照、コミット、ファイルのどれかを変えたか
+		taken := map[string]bool{}   // Sync が HEAD をほかから動かして取り出したコミット
+		var sent []string            // 利用者のコミットを送った、取得元のブランチ
+		touched := false             // 利用者が、参照、HEAD、ファイルのどれかを変えたか
 		// try は、失敗してもよい git をソースで実行する。
 		try := func(args ...string) bool {
 			_, err := s.git(ctx, src.dir, args...)
@@ -760,8 +851,11 @@ func TestDiscardSourceRandom(t *testing.T) {
 		userOps, originOps := rnd.IntN(3) > 0, rnd.IntN(4) > 0
 		for n := range 1 + rnd.IntN(7) {
 			name, body := fmt.Sprintf("n%d", n), fmt.Sprintf("mine %d %d\n", i, n)
-			choices := []string{"sync", "update", "update", "fetch", "checkout", "gc"}
-			changes := []string{"edit", "new", "stage", "commit", "branch", "tag", "note tag", "stash", "push", "pull", "unref", "restore", "worktree"}
+			choices := []string{"sync", "update", "update", "fetch", "gc"}
+			changes := []string{
+				"edit", "new", "stage", "commit", "branch", "tag", "note tag", "stash", "push", "pull", "unref", "restore", "worktree",
+				"checkout", "send", "send", "expire", "sent worktree",
+			}
 			if originOps {
 				choices = append(choices, "origin commit", "origin rewrite", "origin branch", "origin delete", "origin tag")
 			}
@@ -788,8 +882,12 @@ func TestDiscardSourceRandom(t *testing.T) {
 				r.git("tag", "-a", "-m", body, "o"+name, r.git("commit-tree", "-m", body, tree))
 			case "sync", "update":
 				e.opts.Update = op == "update"
-				if _, err := Sync(ctx, []Spec{r.spec("hello", []string{"v1", "v2", "main", "main", "nosuch"}[rnd.IntN(5)])}, e.opts); err != nil {
+				versions := append([]string{"v1", "v2", "main", "main", "nosuch"}, sent...)
+				if _, err := Sync(ctx, []Spec{r.spec("hello", versions[rnd.IntN(len(versions))])}, e.opts); err != nil {
 					t.Fatal(err)
+				}
+				if now := src.git("rev-parse", "HEAD"); now != before {
+					taken[now] = true
 				}
 			case "fetch":
 				// 利用者の git fetch で届いたタグは、利用者のものと見分けられない。
@@ -797,7 +895,30 @@ func TestDiscardSourceRandom(t *testing.T) {
 				try("fetch", "--quiet", "--prune", "origin")
 				touched = touched || src.git("tag") != tags
 			case "checkout":
-				try("checkout", "--quiet", "--detach", []string{"v1", "origin/main"}[rnd.IntN(2)])
+				targets := []string{"v1", "origin/main"}
+				for _, name := range sent {
+					targets = append(targets, "origin/"+name)
+				}
+				try("checkout", "--quiet", "--detach", targets[rnd.IntN(len(targets))])
+			case "send":
+				// ブランチを作らずにコミットして、取得元へ送る。件名は、reflog の早送りの行に似せる。
+				src.git("checkout", "--quiet", "--detach")
+				commits[src.commitAll(body+": Fast-forward")] = true
+				if try("push", "--quiet", "origin", "HEAD:refs/heads/"+name) {
+					sent = append(sent, name)
+				}
+			case "expire":
+				src.git("reflog", "expire", "--expire=now", "--all")
+			case "sent worktree":
+				// コミットを作った reflog は、git worktree と一緒に消える。
+				wt := source{t: t, dir: filepath.Join(t.TempDir(), name)}
+				src.git("worktree", "add", "--quiet", "--detach", wt.dir)
+				commits[wt.commitAll(body)] = true
+				if _, err := s.git(ctx, src.dir, "push", "--quiet", "origin", wt.git("rev-parse", "HEAD")+":refs/heads/"+name); err == nil {
+					sent = append(sent, name)
+				}
+				src.git("worktree", "remove", "--force", wt.dir)
+				try("checkout", "--quiet", "--detach", "origin/"+name)
 			case "gc":
 				src.git("gc", "--quiet")
 			case "edit":
@@ -862,7 +983,7 @@ func TestDiscardSourceRandom(t *testing.T) {
 			}
 		}
 		head := src.git("rev-parse", "HEAD")
-		if commits[head] {
+		if commits[head] && !taken[head] {
 			problems = append(problems, "利用者のコミット "+head)
 		}
 		objects := []string{head}

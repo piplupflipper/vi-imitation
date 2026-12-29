@@ -58,7 +58,7 @@ func (s *syncer) fetch(ctx context.Context, t *target) (string, error) {
 		return src, gitError(src, err)
 	}
 	if lerr == nil {
-		recordTags(src, before)
+		s.recordFetched(ctx, src, before)
 	}
 	return src, nil
 }

@@ -687,15 +687,20 @@ func (s *syncer) install(ctx context.Context, t *target) Outcome {
 	if err = s.checkRootTree(ctx, src, commit); err != nil {
 		return fail(err)
 	}
-	// 取り出しが途中で止まっても、残ったファイルが Sync の取り出したものと分かるように、先に記録する。
-	s.recordCheckout(ctx, src, commit, t.fetched)
-	// 確かめてから書き換えるまでの間を短くするために、checkout との間に処理を入れない。
+	origin := s.fromOrigin(ctx, src, commit, t.fetched)
+	// 確かめてから書き換えるまでの間を短くするために、checkout との間に時間のかかる処理を入れない。hookFiles は、数個のファイルを読むだけである。
 	if err = s.checkUnsaved(ctx, src, commit); err != nil {
 		return fail(err)
 	}
-	if err = s.checkout(ctx, src, commit); err != nil {
+	hooks, herr := hookFiles(src)
+	err = s.checkout(ctx, src, commit)
+	if herr == nil {
+		recordHooks(src, hooks) // 取り出しが失敗しても、フックは増えていることがある
+	}
+	if err != nil {
 		return fail(s.lockFileHint(ctx, src, gitError(src, err), "index.lock", "HEAD.lock"))
 	}
+	recordCheckout(src, commit, origin)
 
 	s.progress(name, PhaseBuild)
 	staging, id, err := s.build(ctx, src, LockEntry{Repo: t.spec.Repo, Version: t.spec.Version, Commit: commit})

@@ -7,10 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 )
@@ -27,12 +25,12 @@ const sourceRecordFileName = "vi-imitation-source.json"
 type sourceRecord struct {
 	// URL は、Sync が origin に書いた URL である。
 	URL string `json:"url,omitempty"`
-	// Checkouts は、Sync が最後に取り出したか、取り出そうとしたコミットと、そのときに HEAD が指していた、前に取り出したコミットである。
-	// 取得元から来たと確かめたものだけを書く。
-	Checkouts []string `json:"checkouts,omitempty"`
-	// Refs は、git clone が作ったブランチと、Sync の取得で届いたタグの、参照の名前から、指すオブジェクトの名前への対応である。
+	// Checkout は、Sync が最後に取り出しを終えたコミットである。取得元から来たとみなせないもの（fromOrigin）なら空にする。
+	Checkout string `json:"checkout,omitempty"`
+	// Refs は、git clone が作ったブランチと、Sync の取得で届いたタグなどの、参照の名前から、指すオブジェクトの名前への対応である。
 	Refs map[string]string `json:"refs,omitempty"`
-	// Files は、git clone の直後の userFiles のファイルの、.git からの相対パスから、中身のハッシュ（blobHash）への対応である。
+	// Files は、git clone の直後の userFiles のファイルと、Sync の取り出しの間に増えたフックの、
+	// .git からの相対パスから、中身のハッシュ（blobHash）への対応である。
 	Files map[string]string `json:"files,omitempty"`
 	// Config は、git clone の直後の .git/config の項目（configItems の形）である。
 	Config []string `json:"config,omitempty"`
@@ -67,20 +65,19 @@ func updateRecord(src string, f func(r *sourceRecord)) {
 		return
 	}
 	r := readRecord(src)
-	old := r
-	old.Refs = maps.Clone(r.Refs)
+	old, err := json.Marshal(r)
+	if err != nil {
+		return
+	}
 	if r.Refs == nil {
 		r.Refs = map[string]string{}
 	}
+	if r.Files == nil {
+		r.Files = map[string]string{}
+	}
 	f(&r)
-	if len(r.Refs) == 0 {
-		r.Refs = nil
-	}
-	if reflect.DeepEqual(old, r) {
-		return
-	}
 	data, err := json.Marshal(r)
-	if err != nil {
+	if err != nil || bytes.Equal(old, data) {
 		return
 	}
 	path := filepath.Join(src, ".git", sourceRecordFileName)
@@ -119,66 +116,107 @@ func (s *syncer) recordClone(ctx context.Context, src, repo string) {
 	})
 }
 
-// recordTags は、git fetch --tags が成功した直後のソース src に、その取得で届いたタグを記録する。before は、取得の前の参照である。
+// recordFetched は、git fetch が成功した直後のソース src に、その取得で届いたタグと、refs/notes/ などの参照を記録する。
+// before は、取得の前の参照である。
 //
-// git fetch は、取得元のすべてのタグを FETCH_HEAD に書く。そのうち、取得の前から同じものを指していて、記録に無いタグは、
-// 利用者が作って取得元へ送ったものかもしれないので、記録しない。
-func recordTags(src string, before []gitRef) {
+// git fetch は、取得した参照の名前と指すものを、変わらなかったものを含めて FETCH_HEAD に書く。
+// 取得の間に利用者が作った参照を混ぜないように、FETCH_HEAD にあるものだけを記録する。
+// 取得の前から同じものを指していて、記録に無い参照は、利用者が作って取得元へ送ったものかもしれないので、記録しない。
+func (s *syncer) recordFetched(ctx context.Context, src string, before []gitRef) {
 	data, err := os.ReadFile(filepath.Join(src, ".git", "FETCH_HEAD"))
 	if err != nil {
 		return
 	}
-	had := map[string]string{}
-	for _, ref := range before {
-		had[ref.name] = ref.oid
+	after, err := s.listRefs(ctx, src)
+	if err != nil {
+		return
+	}
+	tags, oids := map[gitRef]bool{}, map[string]bool{}
+	for line := range strings.Lines(string(data)) {
+		// 各行は「<オブジェクトの名前>\t<not-for-merge か空>\t<説明>」の形で、タグの説明は「tag '<名前>' of <URL>」である。
+		fields := strings.SplitN(strings.TrimSuffix(line, "\n"), "\t", 3)
+		if len(fields) != 3 {
+			continue
+		}
+		oids[fields[0]] = true
+		rest, ok := strings.CutPrefix(fields[2], "tag '")
+		if i := strings.LastIndex(rest, "' of "); ok && i >= 0 {
+			tags[gitRef{name: "refs/tags/" + rest[:i], oid: fields[0]}] = true
+		}
 	}
 	updateRecord(src, func(r *sourceRecord) {
-		for line := range strings.Lines(string(data)) {
-			// 各行は「<オブジェクトの名前>\t<not-for-merge か空>\ttag '<名前>' of <URL>」の形である。
-			fields := strings.SplitN(strings.TrimSuffix(line, "\n"), "\t", 3)
-			if len(fields) != 3 || !fullHash.MatchString(fields[0]) {
+		for _, ref := range after {
+			switch {
+			case slices.Contains(before, ref), ref.name == "refs/stash",
+				strings.HasPrefix(ref.name, "refs/heads/"), strings.HasPrefix(ref.name, "refs/remotes/"):
 				continue
-			}
-			rest, ok := strings.CutPrefix(fields[2], "tag '")
-			i := strings.LastIndex(rest, "' of ")
-			if !ok || i < 0 {
-				continue
-			}
-			if name := "refs/tags/" + rest[:i]; had[name] != fields[0] {
-				r.Refs[name] = fields[0]
+			case tags[ref], !strings.HasPrefix(ref.name, "refs/tags/") && oids[ref.oid]:
+				r.Refs[ref.name] = ref.oid
 			}
 		}
 	})
 }
 
-// recordCheckout は、これから取り出すコミット commit を、取得元から来たと確かめられれば記録する。確かめられなければ記録しない。
-// fetched は、commit を名指しした取得で届いたことを表す。
+// fromOrigin は、これから Sync が取り出すコミット commit が、利用者がこのソースで作ったものでなく、取得元から来たとみなせることを返す。
+// fetched は、commit を名指しした取得で届いたことを表す。取り出しの前に呼ぶ。
 //
-// 利用者は、ソースで作ったコミットのハッシュを version に書ける。これを Sync の取り出しとして記録すると、
-// ソースを消すときに利用者のコミットを失うので、確かめてから書く。
-func (s *syncer) recordCheckout(ctx context.Context, src, commit string, fetched bool) {
-	if !recordable(src) {
+// 利用者は、ソースで作ったコミットのハッシュか、それを取得元へ送ったブランチを、version に書ける。
+// 取得元の参照から辿れないコミットと、Sync が取り出していないのに HEAD が既に指しているコミットは、取得元から来たとみなさない。
+//
+// 利用者が作って取得元へ送ったコミットでも、HEAD がほかを指していれば、取得元から来たものと区別できず、true を返す。
+func (s *syncer) fromOrigin(ctx context.Context, src, commit string, fetched bool) bool {
+	if fetched || readRecord(src).Checkout == commit {
+		return true
+	}
+	if s.commitOf(ctx, src, "HEAD") == commit {
+		// git clone の直後の HEAD は、git clone が作ったブランチを指していて、まだ取り出していない。
+		_, err := os.Lstat(filepath.Join(src, ".git", "index"))
+		if !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+	}
+	refs, err := s.listRefs(ctx, src)
+	if err != nil {
+		return false
+	}
+	reaches, err := s.reachesOrigin(ctx, src, refs, commit)
+	return err == nil && reaches
+}
+
+// recordCheckout は、Sync が取り出しを終えたコミット commit を記録する。
+// origin は、取り出しの前の fromOrigin の結果である。false なら、前の記録も消す。
+func recordCheckout(src, commit string, origin bool) {
+	if !origin {
+		commit = ""
+	}
+	updateRecord(src, func(r *sourceRecord) { r.Checkout = commit })
+}
+
+// hookFiles は、ソース src の、見本でないフックの、.git からの相対パスから、中身のハッシュへの対応を返す。読めなければ誤りを返す。
+func hookFiles(src string) (map[string]string, error) {
+	hooks := map[string]string{}
+	err := userFiles(filepath.Join(src, ".git"), func(rel, hash string) {
+		if strings.HasPrefix(rel, "hooks/") {
+			hooks[rel] = hash
+		}
+	})
+	return hooks, err
+}
+
+// recordHooks は、Sync の取り出しの間にソース src に増えたフックを記録する。before は、取り出しの直前の hookFiles である。
+// git-lfs は、git checkout が呼ぶフィルターの中で、フックを置く。
+// 取り出しの前からあったフックは、取り出しの間に変わっても、利用者のものかもしれないので記録しない。
+func recordHooks(src string, before map[string]string) {
+	after, err := hookFiles(src)
+	if err != nil {
 		return
 	}
-	if !fetched {
-		refs, err := s.listRefs(ctx, src)
-		if err == nil {
-			fetched, err = s.reachesOrigin(ctx, src, refs, commit)
-		}
-		moves, lerr := s.headMoves(ctx, src, commit)
-		if err != nil || lerr != nil || moves.created {
-			fetched = false
-		}
-	}
-	head := s.commitOf(ctx, src, "HEAD")
 	updateRecord(src, func(r *sourceRecord) {
-		// 取り出しの前に失敗すると、HEAD は前に取り出したコミットのままになる。
-		kept := slices.DeleteFunc(slices.Clone(r.Checkouts), func(c string) bool { return c != head || c == commit })
-		r.Checkouts = nil
-		if fetched {
-			r.Checkouts = []string{commit}
+		for rel, hash := range after {
+			if _, ok := before[rel]; !ok {
+				r.Files[rel] = hash
+			}
 		}
-		r.Checkouts = append(r.Checkouts, kept...)
 	})
 }
 
@@ -211,7 +249,7 @@ func (s *syncer) listRefs(ctx context.Context, src string) ([]gitRef, error) {
 }
 
 // reachesOrigin は、commit が、origin の追跡のブランチか、Sync の取得で届いたタグから辿れることを返す。refs は、src のすべての参照である。
-// 利用者が取得元へ送ったコミットも辿れるので、これだけでは、取得元から来たことにならない（headMoves）。
+// 利用者が取得元へ送ったコミットも辿れるので、これだけでは、取得元から来たことにならない（fromOrigin）。
 func (s *syncer) reachesOrigin(ctx context.Context, src string, refs []gitRef, commit string) (bool, error) {
 	record := readRecord(src)
 	var input strings.Builder
@@ -225,29 +263,6 @@ func (s *syncer) reachesOrigin(ctx context.Context, src string, refs []gitRef, c
 	// 置き換えの参照（refs/replace/）は、辿り方を変えるので使わせない。
 	err := s.runInput(ctx, src, strings.NewReader(input.String()), nil, &stdout, &bytes.Buffer{}, s.opts.Git, "--no-replace-objects", "rev-list", "--max-count=1", "--stdin")
 	return err == nil && stdout.Len() == 0, err
-}
-
-// headMoves は、HEAD の reflog から分かる、HEAD が 1 つのコミットへ動いた操作の種類である。
-type headMoves struct {
-	// arrived は、既にあるコミットを取り出した操作があること、created は、このソースでコミットを作った操作（分からないものを含む）があることを表す。
-	arrived, created bool
-}
-
-// headMoves は、src の HEAD が commit へ動いた操作を調べる。
-func (s *syncer) headMoves(ctx context.Context, src, commit string) (headMoves, error) {
-	entries, err := s.reflog(ctx, src, "HEAD")
-	var m headMoves
-	for _, e := range entries {
-		switch {
-		case e.commit != commit:
-		case strings.HasPrefix(e.message, "checkout: moving "), strings.HasPrefix(e.message, "clone: from "),
-			strings.HasPrefix(e.message, "reset: moving "), strings.HasSuffix(e.message, ": Fast-forward"):
-			m.arrived = true
-		default:
-			m.created = true
-		}
-	}
-	return m, err
 }
 
 // reflogEntry は、reflog の 1 行である。
