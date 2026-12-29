@@ -60,7 +60,7 @@ type session struct {
 	// proc は、アダプターの子プロセス（拡張機能が起動したもの）か、既に動いているアダプターへの接続の終わりである。nil にしない。
 	// serverPort の子のセッションは、親と同じ proc を使う（adapterProc の users）。
 	proc *adapterProc
-	// released は、このセッションが使い手から抜けた（killWithin）プロセスである。抜けていなければ nil。
+	// released は、このセッションが使い手から抜けた（killWithin と stopServerPortAdapter）プロセスである。抜けていなければ nil。
 	// 抜けた後に起動し直すと proc と違う値になり、起動し直したプロセスからは、まだ抜けていないことを表す（#1091）。
 	released *adapterProc
 	// respawn は、serverPort で、アダプターが待ち受ける前に終わったときに、ポートを選び直して 1 回だけ起動し直す関数である。
@@ -422,11 +422,15 @@ func (s *session) run() {
 	}
 	// 親のセッションが終わったら、子のセッションも終える（FR-285）。stop から来たときは、子は既に終えてある。
 	s.stopChildren(context.Background(), killGrace)
-	if s.spec.adapter.transport != transportServerPort || !s.owned() {
+	if s.spec.adapter.transport == transportServerPort && s.owned() {
 		// serverPort のアダプターは、接続が終わっても次の接続を待ち続けるので、待たずに止める（ほかに使い手が無ければ）。
+		// 応答の前に接続が終わったアダプターも応答したものとして扱い（FR-284）、デバッグ対象が置いていった子孫は残す。
+		// disconnect を処理する goroutine より先にここへ来ることもあるので、応答を受けたかでは分けない。
+		s.stopServerPortAdapter(killGrace)
+	} else {
 		<-s.procDoneOrTimeout()
+		s.kill()
 	}
-	s.kill()
 	s.events.close()
 	<-handled
 	abnormal := err == nil && !s.stopping.Load() && !s.terminated.Load()
@@ -901,6 +905,7 @@ func (s *session) terminate(ctx context.Context) {
 // 拡張機能が起動したアダプターなら、子プロセスが終わるのを timeouts.stop と ctx の早い方まで待ち、終わらなければ猶予 grace で強制終了する。
 // ただし disconnect の応答を受けた（応答の前に接続が終わった）なら、接続を閉じて timeouts.hurry まで待つ（hurryEnd。#677）。
 // serverPort のアダプターは次の接続を待ち続けるので、待たずに止める（ほかのセッションが同じアダプターに繋いでいれば止めない）。
+// 応答を受けていれば、デバッグ対象が置いていった子孫は残す（stopServerPortAdapter）。
 // 既に動いていたアダプターなら、接続を閉じるだけで止めない。
 //
 // attach で繋いだデバッグ対象が止まっていれば、disconnect の前に continue を送って動かす。
@@ -911,6 +916,7 @@ func (s *session) terminate(ctx context.Context) {
 //
 // req: FR-284
 func (s *session) disconnect(ctx context.Context, grace time.Duration) {
+	replied := false
 	if c := s.getConn(); c != nil {
 		if !s.launched() {
 			s.releaseAttached(ctx, c)
@@ -926,6 +932,7 @@ func (s *session) disconnect(ctx context.Context, grace time.Duration) {
 			// 終わりを timeouts.stop まで待たずに早める（hurryEnd。#677）。応答が来ずに期限を過ぎたときは、今までどおり待つ。
 			s.disconnectedAt.CompareAndSwap(0, time.Now().UnixNano())
 			s.hurry()
+			replied = true
 		}
 		if !s.owned() {
 			c.close()
@@ -933,7 +940,12 @@ func (s *session) disconnect(ctx context.Context, grace time.Duration) {
 		}
 	}
 	if s.owned() && s.spec.adapter.transport == transportServerPort {
-		s.killWithin(grace)
+		if replied {
+			s.stopServerPortAdapter(grace)
+		} else {
+			// 接続がまだ無いか、応答が来ないか、失敗の応答を受けた。デバッグ対象が終わったか分からないので、見張りごと止める。
+			s.killWithin(grace)
+		}
 		return
 	}
 	wait := time.NewTimer(s.d.timeouts.stop)
@@ -1025,17 +1037,59 @@ func (s *session) killWithin(grace time.Duration) {
 			}
 		}
 	}
-	if c := s.getConn(); c != nil {
-		if p.cmd != nil && s.exited() {
-			go c.closeAfterEOF(eofGrace)
-		} else {
-			c.close()
-		}
-	}
+	s.closeConn(p)
 	if p.cmd == nil {
 		p.markDone()
 	}
 	s.link.closeSocket()
+}
+
+// closeConn は、アダプター p への接続を閉じる。拡張機能が起動したアダプターが終わっていれば、届いているメッセージを読み終えてから閉じる
+// （closeAfterEOF。閉じるのを待たずに戻る）。
+func (s *session) closeConn(p *adapterProc) {
+	c := s.getConn()
+	if c == nil {
+		return
+	}
+	if p.cmd != nil && s.exited() {
+		go c.closeAfterEOF(eofGrace)
+	} else {
+		c.close()
+	}
+}
+
+// stopServerPortAdapter は、serverPort のセッションをアダプターの使い手から外し、ほかに使い手が無ければ、アダプターが自分で終わるのを
+// 待たずに、アダプターだけを止める。そのうえで接続を閉じる。ほかに使い手があれば、接続だけを閉じる。
+// デバッグ対象が置いていった子孫は、ほかのつなぎ方の hurryEnd と同じく、見張りに残させ、lingerAdapter が決める時点で止める。
+// 猶予 grace までにアダプターが終わらなければ、見張りごと止める（killWithin）。
+//
+// 1 つのセッションについて、disconnect と run の 2 つの goroutine から呼ばれうる。アダプターを止めるシグナルを送るのは、最後の使い手として
+// 抜けた 1 回だけで、同じセッションの後の呼び出しは、アダプターの終わりを待つ。最後でないセッションは、見張りへシグナルを送らない。
+// 見張りの無い環境（Linux 以外）では、アダプターだけを止める手段が無いので、killWithin と同じである。
+//
+// req: FR-284
+func (s *session) stopServerPortAdapter(grace time.Duration) {
+	if !guardAvailable {
+		s.killWithin(grace)
+		return
+	}
+	p, first := s.releaseProc()
+	last := first && p.release()
+	if !last && !p.idle() {
+		s.closeConn(p)
+		return
+	}
+	if last {
+		_ = stopAdapterOnly(p.cmd.Process)
+	}
+	t := time.NewTimer(grace)
+	defer t.Stop()
+	select {
+	case <-p.done:
+		s.closeConn(p)
+	case <-t.C:
+		s.killWithin(grace)
+	}
 }
 
 // killGrace は、kill で SIGTERM を送ってから SIGKILL を送るまでの猶予である。値は仮。

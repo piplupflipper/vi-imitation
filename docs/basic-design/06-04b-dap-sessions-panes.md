@@ -642,6 +642,7 @@ REPL と補完は、同じ状態の複製を使うので、終わりかけのセ
 - dlv 1.27.2 は、`service/dap/server.go` の `onDisconnectRequest` が `stopDebugSession` の後に応答する
 
 vscode-js-debug の `serverPort` のアダプターは、応答の後に待たずに止める。
+止めるのはアダプターだけで、見張りへ同じ SIGUSR1 を送る（`session.stopServerPortAdapter`）。
 nvim-dap（コミット cfa2d58f）も、`terminated` で `disconnect` を送らずに接続を閉じ、`disconnect` の応答（か 3 秒の期限）の後にも閉じる。
 
 終わりの知らせ（「デバッグを終了した」）には、対象が自分で終わったときだけ終了コードを添える。
@@ -652,8 +653,13 @@ debugpy が、止めた対象の終了コードを 247 のような数で送る�
 
 デバッグ対象が終わる前に起動して残したプロセス（アダプターの子孫）は、アダプターを早めて終わらせても、すぐには止めない（PR #701）。
 止めるのは、`disconnect` の応答から `timeouts.stop` の後である。
+応答の後に待たずに止める `serverPort` のアダプターでも、子孫を止める時点は同じである。
+`disconnect` を送る前に接続だけが切れた `serverPort` のアダプターでは、アダプターの終わりから `timeouts.stop` の後に止める。
 
-見張りは、アダプターが自分で終わったら、拡張機能が渡したファイル記述子 3（`guardNotifyArg`）を閉じて、アダプターの終わりを知らせる。
+`disconnect` に応答が来なかったときは、子孫をアダプターと一緒に止める（`session.killWithin`）。
+デバッグ対象が終わったかが分からないためである。
+
+見張りは、アダプターが自分で終わるか、SIGUSR1 を受けてアダプターだけを止めたら、拡張機能が渡したファイル記述子 3（`guardNotifyArg`）を閉じて、アダプターの終わりを知らせる。
 残った子孫は、見張りが SIGTERM を受けるか、子孫が自分で終わるまで残す。
 拡張機能は、このファイル記述子が閉じたらアダプターが終わったと見て後始末（`sessionEnded`）を進め、次のデバッグを始められるようにする。
 `disconnect` の応答から `timeouts.stop` の後に、見張りへ SIGTERM を送り、残った子孫を止めさせる（`debugger.lingerAdapter`）。

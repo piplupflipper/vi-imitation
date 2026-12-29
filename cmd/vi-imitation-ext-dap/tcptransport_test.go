@@ -182,6 +182,139 @@ func TestServerPortEnd(t *testing.T) {
 	}
 }
 
+// leaving は、偽のデバッグアダプターの項目 fake に、デバッグ対象が終わる（か、dropOn で接続を閉じる）前に、終わらない子を 2 つ置いていく
+// 指定を足す。置いていった子は、テストの終わりに残っていれば止める。
+func leaving(t *testing.T, fake map[string]any) {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "left")
+	fake["leaveChildren"], fake["leaveDelayMs"] = out, time.Hour.Milliseconds()
+	t.Cleanup(func() {
+		for _, pid := range procsWithArg(out) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+}
+
+// waitLeftPIDs は、置いていった 2 つの子の pid を、アダプターの出力から読む。子が既に止まっていても読める。
+func (h *host) waitLeftPIDs() []int {
+	h.t.Helper()
+	return []int{h.waitPID("left -same"), h.waitPID("left -new")}
+}
+
+// checkLeft は、置いていった子 pids が、kept なら動いていること、でなければ止まることを確かめる。
+func checkLeft(t *testing.T, pids []int, kept bool) {
+	t.Helper()
+	for _, pid := range pids {
+		if !kept {
+			waitGone(t, "left child", pid)
+		} else if gone(pid) {
+			t.Errorf("the left child (pid %d) was stopped with the adapter, want it kept until timeouts.stop", pid)
+		}
+	}
+}
+
+// checkLingering は、終わった s のアダプターの見張りが、置いていった子 pids を残していることを確かめる。
+// 見張りは、アダプターだけが終わったときに標準出力を /dev/null へ付け替えてから終わりを知らせ、子孫も一緒に止めるときは付け替えない
+// （releaseStdio）。子が動いているかだけを見ると、一緒に止めていても、止まる前に確かめたときに見逃す。
+func checkLingering(t *testing.T, s *session, pids []int) {
+	t.Helper()
+	to, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/1", s.getProc().cmd.Process.Pid))
+	if err != nil || to != os.DevNull {
+		t.Errorf("stdout of the guard = %q (%v), want %s (the guard keeps the left children)", to, err, os.DevNull)
+	}
+	checkLeft(t, pids, true)
+}
+
+// TestServerPortLeftChildren は、serverPort のアダプターを、終わるのを待たずに止めても、デバッグ対象が置いていった子孫を、一緒には止めず、
+// ほかのつなぎ方と同じ時点で止めることを確かめる（#1096）。アダプターを待つ期限は 1 時間（tcpHost）なので、待つ形に変わると waitEnded が
+// 失敗する。
+//
+//   - replied: disconnect の応答を受けた
+//   - closed: disconnect に応答せずに、接続を閉じた
+//   - dropped: disconnect を送る前に、接続だけを閉じた
+//
+// どの場面でも、次のデバッグを始めると、その時点で止まる。
+//
+// req: FR-284
+func TestServerPortLeftChildren(t *testing.T) {
+	for name, fake := range map[string]map[string]any{
+		"replied": {"keepConn": true},
+		"closed":  {"dropOn": "disconnect"},
+		"dropped": {"dropOn": "continue"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			leaving(t, fake)
+			h := tcpHost(t, serverPortDef(), "launch", map[string]any{"fake": fake})
+			h.mustExec(cmdStart, 0)
+			adapter := h.waitPID("adapter")
+			h.waitSigns(bp2, exec2)
+			s := h.waitSessions(1)[0]
+			h.mustExec(cmdContinue, 0)
+			pids := h.waitLeftPIDs()
+			h.waitEnded()
+			waitGone(t, "adapter", adapter)
+			checkLingering(t, s, pids)
+
+			h.mustExec(cmdStart, 0)
+			checkLeft(t, pids, false)
+			h.waitSigns(bp2, exec2)
+		})
+	}
+}
+
+// TestServerPortLeftChildrenDeadline は、serverPort で、デバッグ対象が置いていった子孫が、何もしなくても、disconnect の応答から
+// timeouts.stop の後に止まることを確かめる（#1096）。
+//
+// req: FR-284
+func TestServerPortLeftChildrenDeadline(t *testing.T) {
+	fake := map[string]any{}
+	leaving(t, fake)
+	h := tcpHost(t, serverPortDef(), "launch", map[string]any{"fake": fake})
+	h.d.timeouts.stop = 2 * time.Second
+	h.mustExec(cmdStart, 0)
+	h.waitSigns(bp2, exec2)
+	s := h.waitSessions(1)[0]
+	h.mustExec(cmdContinue, 0)
+	pids := h.waitLeftPIDs()
+	h.waitEnded()
+	checkLeft(t, pids, false)
+	replied := s.disconnectedAt.Load()
+	if replied == 0 {
+		t.Fatal("no response to disconnect was recorded")
+	}
+	// 止まった時点より後に測るので、遅い環境でも、早く止めたときだけ期限を下回る。100 ミリ秒は、時計の誤差の分である。
+	if kept := time.Since(time.Unix(0, replied)); kept < h.d.timeouts.stop-100*time.Millisecond {
+		t.Errorf("the left children were stopped %v after the response to disconnect, want %v", kept, h.d.timeouts.stop)
+	}
+	guardState(t, s)
+}
+
+// TestServerPortNoReply は、serverPort のアダプターが disconnect に応答しないとき、応答の期限の後に、アダプターの終わりを待たずに、
+// デバッグ対象が置いていった子孫も一緒に止めることを確かめる。デバッグ対象が終わったかが分からないためである。
+// timeouts.stop は 1 時間のままにし、応答を待つ期限は、session.stop に渡す ctx で短くする。
+//
+// req: FR-284
+func TestServerPortNoReply(t *testing.T) {
+	fake := map[string]any{"noDisconnectReply": true}
+	leaving(t, fake)
+	h := tcpHost(t, serverPortDef(), "launch", map[string]any{"fake": fake})
+	h.mustExec(cmdStart, 0)
+	adapter := h.waitPID("adapter")
+	h.waitSigns(bp2, exec2)
+	s := h.waitSessions(1)[0]
+	h.mustExec(cmdContinue, 0)
+	pids := h.waitLeftPIDs()
+	h.waitOutput("disconnect ignored")
+	checkLeft(t, pids, true)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	s.stop(ctx, killGrace)
+	h.waitEnded()
+	waitGone(t, "adapter", adapter)
+	checkLeft(t, pids, false)
+}
+
 // TestServerPortCrash は、つながった後に serverPort のアダプターのプロセスが先に終わったとき、利用者に知らせて実行位置の印を消し、
 // もう一度始められること、置いていかれたデバッグ対象が、次のデバッグを始めた後に残らないことを確かめる。
 //
@@ -756,6 +889,50 @@ func TestChildSessionServerPortEnd(t *testing.T) {
 	h.stopAndWait()
 	waitGone(t, "adapter", adapter)
 	guardState(t, root)
+}
+
+// TestChildSessionServerPortLeftChildren は、serverPort の子のセッションのデバッグ対象が置いていった子孫を、子のセッションが終わっても
+// 止めないこと、最後に残った親を終えるときは、debug.terminate では残し、debug.restart と拡張機能の終わりでは、すぐ止めることを確かめる
+// （#1096）。
+//
+// req: FR-284, FR-285
+func TestChildSessionServerPortLeftChildren(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		end  func(h *host)
+		kept bool
+	}{
+		{"terminate", (*host).stopAndWait, true},
+		{"restart", func(h *host) { h.mustExec(ext.OpDebugRestart, 0) }, false},
+		{"shutdown", func(h *host) { h.shutdown() }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := map[string]any{"keepConn": true}
+			leaving(t, fake)
+			h := tcpHost(t, serverPortDef(), "launch", map[string]any{"fake": map[string]any{
+				"startDebugging": true, "childConfig": map[string]any{"type": "fake", "name": "child", "fake": fake},
+			}})
+			h.mustExec(cmdStart, 0)
+			adapter := h.waitPID("adapter")
+			h.waitSigns(bp2, exec2)
+			root := h.waitSessions(2)[0]
+			h.mustExec(cmdContinue, 0)
+			pids := h.waitLeftPIDs()
+			if left := h.waitSessions(1)[0]; left != root {
+				t.Fatalf("session %d remains, want the parent %d", left.id, root.id)
+			}
+			h.checkAlive(root)
+			checkLeft(t, pids, true)
+
+			tc.end(h)
+			waitGone(t, "adapter", adapter)
+			if tc.kept {
+				checkLingering(t, root, pids)
+			} else {
+				checkLeft(t, pids, false)
+			}
+		})
+	}
 }
 
 // TestChildSessionConnectFromEnd は、親のアダプターの待ち受けへ直に繋いだ子のセッション（debugpy の子のプロセスの形）の

@@ -47,7 +47,8 @@ const guardNotifyArg = "--notify"
 // guardNotifyFD は、知らせの口のファイル記述子である（exec.Cmd の ExtraFiles の最初）。
 const guardNotifyFD = 3
 
-// guardStopAdapterSignal は、見張りに、子孫を残してアダプターだけを止めさせるシグナルである（#677。session.hurryEnd）。
+// guardStopAdapterSignal は、見張りに、子孫を残してアダプターだけを止めさせるシグナルである（#677。session.hurryEnd と
+// session.stopServerPortAdapter）。
 const guardStopAdapterSignal = syscall.SIGUSR1
 
 // stopAdapterOnly は、見張り guard に、デバッグ対象が置いていった子孫を残してアダプターだけを止めさせる（#677）。
@@ -115,7 +116,9 @@ func runGuard(argv []string, notify bool) int {
 	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, prSetChildSubreaper, 1, 0); errno != 0 {
 		fmt.Fprintf(os.Stderr, "guard: PR_SET_CHILD_SUBREAPER: %v\n", errno)
 	}
-	sigs := make(chan os.Signal, 1)
+	// 溜める数を 1 にすると、guardStopAdapterSignal を読む前に届いた SIGTERM を失い、残した子孫を止める者がいなくなる（signal.Notify は、
+	// 溢れたシグナルを捨てる）。
+	sigs := make(chan os.Signal, 16)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, guardStopAdapterSignal)
 	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec // 利用者が設定したデバッグアダプターを起動する
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
