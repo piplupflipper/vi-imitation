@@ -1,15 +1,20 @@
 package config
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/tailscale/hujson"
 
@@ -33,6 +38,9 @@ type Extension struct {
 	// FormatOnSave は、保存の前に必ず整形すると宣言したファイルの種類の名前である（formatOnSaveTypes）。
 	// 宣言していないか、設定で整形をやめていれば空である。
 	FormatOnSave []string
+	// Declared は、宣言ファイルから読んだままの内容である。Manifest と違い、設定から作った契機と、設定の extensions.activation の契機を含まない。
+	// 本体が読んだ後に宣言ファイルが変わったかを、ManifestChanged で調べるのに使う。
+	Declared *ext.Manifest
 }
 
 // DefaultPath は、設定ファイルの置き場所（仮）を返す。
@@ -111,6 +119,163 @@ func LoadManifest(path string) (m ext.Manifest, warnings []error, err error) {
 	if err != nil {
 		return m, nil, &Error{Path: path, Msg: "宣言ファイルを読めない: " + err.Error()}
 	}
+	return parseManifest(path, data)
+}
+
+// 誤った宣言ファイルを、書き直しの途中でなく、誤ったまま置かれたものとみなすまでの、続けて読む回数と間隔（仮）。
+//
+// cp や os.WriteFile は、ファイルを空にしてから書くので、その間に読むと、空か途中までの内容になる。
+// 小さいファイルの書き直しは 1 ミリ秒もかからないが、負荷の高い機械では、書く側のプロセスが途中で数十ミリ秒待たされうる。
+// 全体で 200 ミリ秒空ければ、その待ちをまたぐと見込む。待つのは誤った内容を読んだときだけなので、ふだんの起動は遅くならない。
+const (
+	manifestReads        = 3
+	manifestReadInterval = 100 * time.Millisecond
+)
+
+// ManifestChanged は、dir の宣言ファイルの今の内容が、本体が読んだときの内容 declared（Extension の Declared）と違うかを返す。
+//
+//   - 違わないとき: false と nil を返す。解釈した後の値で比べるので、コメント、空白、項目の順、未知の項目だけの違いは、違いにしない
+//   - 違うとき: true と nil を返す
+//   - 宣言ファイルとして誤っているとき（空を含む）: true と、誤りの内容（*Error。Path は拡張機能のディレクトリの名前から始まる）を返す。
+//     書き直しの途中かもしれないので、manifestReadInterval の間隔で読み直し、同じ内容と更新時刻が manifestReads 回続いたときだけ誤りとみなす
+//   - 読めない（無い）とき: 変わったかを決められないので、false と nil を返す。拡張機能の入れ替えの途中と、削除の後が、これに当たる
+//   - ctx が終わったとき: 決められないので、false と ctx の誤りを返す
+//
+// declared が nil なら、読まずに false と nil を返す。
+//
+// 応答の止まったファイルシステムでも、ctx が終われば戻る。このとき、読み取りの goroutine は、読み取りが戻るまで残る。
+// 同じファイルを繰り返し確かめても、残る goroutine は増えない（runManifestIO）。
+// 読み取りと読み直しの間を待つので、イベントループの上では呼ばない。
+//
+// req: FR-524
+func ManifestChanged(ctx context.Context, dir string, declared *ext.Manifest) (changed bool, err error) {
+	return manifestChanged(ctx, dir, declared, func() {
+		t := time.NewTimer(manifestReadInterval)
+		defer t.Stop()
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+		}
+	})
+}
+
+// manifestChanged は、ManifestChanged の本体である。pause は、読み直すまで待つ。
+func manifestChanged(ctx context.Context, dir string, declared *ext.Manifest, pause func()) (changed bool, err error) {
+	if declared == nil {
+		return false, nil
+	}
+	var last manifestRead
+	for same := 0; ; {
+		r, ok := readManifest(ctx, filepath.Join(dir, ManifestFileName))
+		if !ok {
+			return false, ctx.Err()
+		}
+		if r.err != nil {
+			return false, nil //nolint:nilerr // 読めないときは、変わったかを決めない（doc コメントのとおり）
+		}
+		m, _, perr := parseManifest(filepath.Join(filepath.Base(dir), ManifestFileName), r.data)
+		if perr == nil {
+			return !reflect.DeepEqual(m, *declared), nil
+		}
+		if same > 0 && (!bytes.Equal(r.data, last.data) || !r.modTime.Equal(last.modTime)) {
+			same = 0
+		}
+		same++
+		if same >= manifestReads {
+			return true, perr
+		}
+		last = r
+		pause()
+	}
+}
+
+// manifestRead は、宣言ファイルを 1 回読んだ結果である。
+type manifestRead struct {
+	data    []byte
+	modTime time.Time
+	err     error
+}
+
+// readManifest は、path を読む。読み取りが戻る前に ctx が終われば、待つのをやめて ok を false にする。
+//
+// 更新時刻は、読む前のものを取る。読む間に書き直されたら、次に読むときの更新時刻が違う。
+// 更新時刻を取る操作と中身を読む操作は、それぞれ runManifestIO で行うので、止まったファイルを何度確かめても、残る goroutine は増えない。
+// 中身を読む操作の鍵には、取った属性を入れる。止まったファイルが別のファイルに替われば、止まった読み取りを待たずに読む。
+func readManifest(ctx context.Context, path string) (r manifestRead, ok bool) {
+	var fi fs.FileInfo
+	var statErr error
+	if !runManifestIO(ctx, manifestIOKey{path: path}, func() { fi, statErr = os.Stat(path) }) {
+		return manifestRead{}, false
+	}
+	if statErr != nil {
+		return manifestRead{err: statErr}, true
+	}
+	var data []byte
+	var readErr error
+	key := manifestIOKey{path: path, mode: fi.Mode(), modTime: fi.ModTime().UnixNano(), size: fi.Size()}
+	if !runManifestIO(ctx, key, func() { data, readErr = os.ReadFile(path) }) {
+		return manifestRead{}, false
+	}
+	return manifestRead{data: data, modTime: fi.ModTime(), err: readErr}, true
+}
+
+// manifestIOKey は、宣言ファイルの操作のうち、同時に 1 つだけ動かすものを見分ける値である。属性を取る操作では、path のほかは空である。
+type manifestIOKey struct {
+	path          string
+	mode          fs.FileMode
+	modTime, size int64
+}
+
+// manifestIO は、動いている操作の鍵から、終わると閉じるチャネルへの表である。複数の拡張機能と goroutine から使う。
+var manifestIO = struct {
+	mu      sync.Mutex
+	running map[manifestIOKey]chan struct{}
+}{running: map[manifestIOKey]chan struct{}{}}
+
+// runManifestIO は、標準ライブラリのファイルの操作 f を別の goroutine で行い、終わるまで待つ。
+// 先に ctx が終われば、待つのをやめて false を返す。f は、操作が戻るまで残るので、呼び出し側は、false のときに f の結果を読まない。
+//
+// 同じ key の前の操作が戻っていなければ、終わるまで f を始めない。応答の止まったファイルを繰り返し確かめても、残る goroutine は key ごとに 1 つである。
+// 前の操作の結果は使わず、終わった後に f を行う。前の操作は、ファイルが入れ替わる前に始まったものかもしれず、
+// その結果を使うと、呼び出した後の内容を確かめたことにならないためである（exthost の、起動した直後の確かめ）。
+func runManifestIO(ctx context.Context, key manifestIOKey, f func()) bool {
+	done := make(chan struct{})
+	for {
+		if ctx.Err() != nil {
+			return false
+		}
+		manifestIO.mu.Lock()
+		prev, busy := manifestIO.running[key]
+		if !busy {
+			manifestIO.running[key] = done
+		}
+		manifestIO.mu.Unlock()
+		if !busy {
+			break
+		}
+		select {
+		case <-prev:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	go func() {
+		f()
+		manifestIO.mu.Lock()
+		delete(manifestIO.running, key)
+		manifestIO.mu.Unlock()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// parseManifest は、path から読んだ data を宣言ファイルとして解釈する。返す値は LoadManifest と同じである。
+func parseManifest(path string, data []byte) (m ext.Manifest, warnings []error, err error) {
 	s := newSource(path, data)
 	root, err := s.parseJSONC()
 	if err != nil {
@@ -228,9 +393,9 @@ func LoadExtensions(dirs []string, cfg Config) (exts []Extension, problems []err
 			problems = append(problems, e)
 		}
 		formats := formatOnSaveTypes(m.FormatOnSaveSetting, acts, settings)
-		acts = append(acts, cfg.ExtensionActivation[m.ID]...)
-		m.Activation = acts
-		exts = append(exts, Extension{Manifest: m, Dir: dir, Settings: settings, FormatOnSave: formats})
+		declared := m
+		m.Activation = slices.Concat(acts, cfg.ExtensionActivation[m.ID])
+		exts = append(exts, Extension{Manifest: m, Dir: dir, Settings: settings, FormatOnSave: formats, Declared: &declared})
 	}
 
 	ids := make([]string, 0, len(cfg.extPos))

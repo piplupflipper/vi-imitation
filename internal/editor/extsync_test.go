@@ -42,6 +42,18 @@ func extSyncEnv(t *testing.T) []string {
 
 const extSyncCommand = "vi-imitation-ext-hello"
 
+// extSyncManifest は、extSyncRepo の拡張機能の、版 v の宣言ファイルの中身を返す。
+// v3 で宣言ファイルを変える（コマンドを足す）。v4 と v5 の宣言ファイルは v3 と同じで、実行ファイルだけが変わる。
+func extSyncManifest(v string) string {
+	cmds := `[{"id": "hello.run"}]`
+	if v >= "v3" {
+		cmds = `[{"id": "hello.run"}, {"id": "hello.more"}]`
+	}
+	return `{"id": "hello", "command": "./` + extSyncCommand + `",
+  "activation": [{"on": "command", "id": "hello.run"}], "contributes": {"commands": ` + cmds + `}}
+`
+}
+
 // extSyncRepo は、実行すると版の名前を出す拡張機能（ID は hello）の v1 から v5 のタグを持つ git のリポジトリを作り、パスを返す。
 func extSyncRepo(t *testing.T, env []string) string {
 	t.Helper()
@@ -57,17 +69,10 @@ func extSyncRepo(t *testing.T, env []string) string {
 	}
 	git("init", "--quiet", "--initial-branch=main")
 	for _, v := range []string{"v1", "v2", "v3", "v4", "v5"} {
-		cmds := `[{"id": "hello.run"}]`
-		if v >= "v3" {
-			// v3 は宣言ファイルを変える（コマンドを足す）。v4 と v5 の宣言ファイルは v3 と同じで、実行ファイルだけが変わる。
-			cmds = `[{"id": "hello.run"}, {"id": "hello.more"}]`
-		}
 		files := map[string]string{
-			"go.mod":  "module example.com/hello\n\ngo 1.21\n",
-			"main.go": fmt.Sprintf("package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Print(%q) }\n", v),
-			extmgr.ManifestFileName: `{"id": "hello", "command": "./` + extSyncCommand + `",
-  "activation": [{"on": "command", "id": "hello.run"}], "contributes": {"commands": ` + cmds + `}}
-`,
+			"go.mod":                "module example.com/hello\n\ngo 1.21\n",
+			"main.go":               fmt.Sprintf("package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Print(%q) }\n", v),
+			extmgr.ManifestFileName: extSyncManifest(v),
 		}
 		for name, body := range files {
 			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
@@ -132,8 +137,9 @@ func TestExtSync(t *testing.T) {
 		}
 	}
 
-	// 本体が使っている拡張機能 hello は、入れるディレクトリの宣言ファイルを読んだものとして作る（実行ファイルはテストの偽の拡張機能）。
+	// 本体が使っている拡張機能 hello は、入れるディレクトリの v1 の宣言ファイルを読んだものとして作る（実行ファイルはテストの偽の拡張機能）。
 	spec := fakeSpecs(t)[0]
+	declare(t, &spec, t.TempDir(), extSyncManifest("v1"))
 	spec.Manifest.ID = "hello"
 	spec.Dir = filepath.Join(extDir, "hello")
 	h := start(t, Config{
@@ -226,11 +232,11 @@ func TestExtSyncOutdatedTwice(t *testing.T) {
 		extDir       = "/ext"
 		changed      = "f: 宣言ファイルが変わったので、本体を起動し直すと反映する（それまでは前の版が動く）"
 		changedStop  = "f: 宣言ファイルが変わったので、本体を起動し直すと反映する（それまでは使えない）"
-		changedOnly  = "f: 宣言ファイルが変わったので、本体を起動し直すと反映する"
-		stillPending = "f: 更新した。前の :ext sync の結果をまだ反映していないので、本体を起動し直すと反映する"
+		stillPending = "f: 更新した。本体が起動した後に宣言ファイルが変わっているので、本体を起動し直すと反映する（それまでは前の版が動く）"
+		stillRetired = "f: 更新した。前の :ext sync の結果をまだ反映していないので、本体を起動し直すと反映する（それまでは使えない）"
 		restartHint  = "。本体を起動し直すと反映します"
 	)
-	// step は、1 回の :ext sync の結果である。before と after は、f の宣言ファイルの中身である。
+	// step は、1 回の :ext sync の結果である。before と after は、f の宣言ファイルの中身である。本体が読んだ中身は "1" である。
 	type step struct {
 		outcomes      []extmgr.Outcome
 		before, after string
@@ -250,25 +256,25 @@ func TestExtSyncOutdatedTwice(t *testing.T) {
 		{"実行ファイルだけの更新", []step{declChanged, {one(updated), "2", "2", stillPending}}, exthost.StateRunning},
 		{"実行ファイルだけの更新を 2 回", []step{declChanged, {one(updated), "2", "2", stillPending}, {one(updated), "2", "2", stillPending}}, exthost.StateRunning},
 		{"宣言ファイルをもう一度変える更新", []step{declChanged, {one(updated), "2", "3", changed}}, exthost.StateRunning},
-		{"宣言ファイルが元に戻る更新", []step{declChanged, {one(updated), "2", "1", changed}, {one(updated), "1", "1", stillPending}}, exthost.StateRunning},
+		{"宣言ファイルが元に戻る更新", []step{declChanged, {one(updated), "2", "1", ""}, {one(updated), "1", "1", ""}}, exthost.StateNotStarted},
 		{"別の拡張機能だけの更新", []step{declChanged, {
 			[]extmgr.Outcome{f(extmgr.ActionUnchanged, "fake", "fake"), {Name: "g", Action: extmgr.ActionUpdated, PreviousID: "ftx", ID: "ftx", Commit: "c"}},
 			"2", "2", "",
 		}}, exthost.StateRunning},
 		{"ID の変更の後の更新", []step{
 			{one(f(extmgr.ActionUpdated, "fake", "other")), "1", "2", changedStop},
-			{one(f(extmgr.ActionUpdated, "other", "other")), "2", "2", stillPending},
-			{one(f(extmgr.ActionUpdated, "other", "other")), "2", "3", changedOnly},
+			{one(f(extmgr.ActionUpdated, "other", "other")), "2", "2", stillRetired},
+			{one(f(extmgr.ActionUpdated, "other", "other")), "2", "3", changedStop},
 		}, exthost.StateDisabled},
 		{"ID が元に戻る更新", []step{
 			{one(f(extmgr.ActionUpdated, "fake", "other")), "1", "2", changedStop},
-			{one(f(extmgr.ActionUpdated, "other", "fake")), "2", "1", changedOnly},
-			{one(updated), "1", "3", changedOnly},
+			{one(f(extmgr.ActionUpdated, "other", "fake")), "2", "1", changedStop},
+			{one(updated), "1", "3", changedStop},
 		}, exthost.StateDisabled},
 		{"削除して入れ直した後の更新", []step{
 			{one(f(extmgr.ActionRemoved, "fake", "fake")), "1", "", ""},
 			{one(f(extmgr.ActionInstalled, "", "fake")), "", "1", "f: 入れた。本体を起動し直すと使える"},
-			{one(updated), "1", "1", stillPending},
+			{one(updated), "1", "1", stillRetired},
 		}, exthost.StateDisabled},
 		{"新しく追加した拡張機能の更新", []step{
 			{one(extmgr.Outcome{Name: "n", Action: extmgr.ActionInstalled, ID: "new", Commit: "c"}), "1", "1", "n: 入れた。本体を起動し直すと使える"},
@@ -289,6 +295,9 @@ func TestExtSyncOutdatedTwice(t *testing.T) {
 				}
 				if s.after != "" {
 					res.after["f"] = []byte(s.after)
+					if s.after != "1" {
+						res.changed = map[string]error{"fake": exthost.ErrManifestChanged}
+					}
 				}
 				h.e.do(func() {
 					h.e.extSyncFinished(res)
@@ -316,10 +325,10 @@ func TestExtSyncOutdatedTwice(t *testing.T) {
 }
 
 // 本体の起動し直しを求める内訳に、起動し直すまでの状態を添えるのは、確かなときだけにする。
-// 「それまでは前の版が動く」は、そのプロセスが稼働中か起動中のときだけ、「それまでは使えない」は、この回に ID の変更で止めたときと、
-// 本体が使っていないときだけ添える。
+// 「それまでは前の版が動く」は、そのプロセスが稼働中のとき、「それまでは使えない」は、プロセスが無いか止めている途中のときと、
+// 本体が使っていないときに添え、起動中には添えない。
 //
-// req: FR-121
+// req: FR-121, FR-524
 func TestExtSyncUntilRestart(t *testing.T) {
 	const (
 		only  = "f: 宣言ファイルが変わったので、本体を起動し直すと反映する"
@@ -331,11 +340,13 @@ func TestExtSyncUntilRestart(t *testing.T) {
 	}
 	updated := out(extmgr.ActionUpdated, "fake", "fake")
 	notRestored := extmgr.Outcome{Name: "f", Action: extmgr.ActionFailed, PreviousID: "fake", Err: errors.New("boom")}
-	// sync は、結果が o の :ext sync の終わりを処理し、内訳を 1 行にして返す。changed は、f の宣言ファイルの中身が変わったかである。
+	// sync は、結果が o の :ext sync の終わりを処理し、内訳を 1 行にして返す。
+	// changed は、f の宣言ファイルの中身が、この :ext sync の前とも、本体が読んだ宣言とも違うかである。
 	sync := func(h *harness, o extmgr.Outcome, changed bool) (text string) {
 		res := extSyncResult{extDir: "/ext", outcomes: []extmgr.Outcome{o}, before: map[string][]byte{"f": []byte("1")}, after: map[string][]byte{"f": []byte("1")}}
 		if changed {
 			res.after["f"] = []byte("2")
+			res.changed = map[string]error{"fake": exthost.ErrManifestChanged}
 		}
 		h.e.do(func() {
 			h.e.extSyncFinished(res)
@@ -378,15 +389,15 @@ func TestExtSyncUntilRestart(t *testing.T) {
 		want    string // 内訳の最後の文。空なら内訳を出さない
 	}{
 		{"稼働中", exthost.Config{}, running, exthost.StateRunning, "/ext/f", updated, true, runs},
-		{"起動中", slowStop, starting, exthost.StateStarting, "/ext/f", updated, true, runs},
-		{"再起動待ち", later, waiting, exthost.StateRestartWait, "/ext/f", updated, true, only},
-		{"Reload で停止中", slowStop, stopping, exthost.StateStopping, "/ext/f", updated, true, only},
-		{"未起動", exthost.Config{}, nil, exthost.StateNotStarted, "/ext/f", updated, true, only},
-		{"失敗が続いて無効", once, disabled, exthost.StateDisabled, "/ext/f", updated, true, only},
+		{"起動中", slowStop, starting, exthost.StateStarting, "/ext/f", updated, true, only},
+		{"再起動待ち", later, waiting, exthost.StateRestartWait, "/ext/f", updated, true, stops},
+		{"Reload で停止中", slowStop, stopping, exthost.StateStopping, "/ext/f", updated, true, stops},
+		{"未起動", exthost.Config{}, nil, exthost.StateNotStarted, "/ext/f", updated, true, stops},
+		{"失敗が続いて無効", once, disabled, exthost.StateDisabled, "/ext/f", updated, true, stops},
 		{"ID の変更", exthost.Config{}, running, exthost.StateRunning, "/ext/f", out(extmgr.ActionUpdated, "fake", "other"), true, stops},
-		{"別の server が ID を変えた後", exthost.Config{}, running, exthost.StateRunning, "/ext/f", out(extmgr.ActionUpdated, "other", "other"), true, only},
-		{"別の server が変えた ID が元に戻る", exthost.Config{}, running, exthost.StateRunning, "/ext/f", out(extmgr.ActionUpdated, "other", "fake"), true, only},
-		{"入っていた宣言ファイルを読めない", exthost.Config{}, running, exthost.StateRunning, "/ext/f", out(extmgr.ActionUpdated, "", "fake"), true, only},
+		{"別の server が ID を変えた後", exthost.Config{}, running, exthost.StateRunning, "/ext/f", out(extmgr.ActionUpdated, "other", "other"), true, runs},
+		{"別の server が変えた ID が元に戻る", exthost.Config{}, running, exthost.StateRunning, "/ext/f", out(extmgr.ActionUpdated, "other", "fake"), true, runs},
+		{"入っていた宣言ファイルを読めない", exthost.Config{}, running, exthost.StateRunning, "/ext/f", out(extmgr.ActionUpdated, "", "fake"), true, runs},
 		{"本体が使っていない。同じ ID の同梱のほうが稼働中", exthost.Config{}, running, exthost.StateRunning, "/bundled/f", updated, true, stops},
 		{"新しく追加した後の、宣言ファイルの変わる更新", exthost.Config{}, nil, exthost.StateNotStarted, "/ext/g", out(extmgr.ActionUpdated, "new", "new"), true, stops},
 		{"新しく追加した後の、実行ファイルだけの更新", exthost.Config{}, nil, exthost.StateNotStarted, "/ext/g", out(extmgr.ActionUpdated, "new", "new"), false, ""},

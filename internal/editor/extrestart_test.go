@@ -148,9 +148,7 @@ func TestExtRestartRunning(t *testing.T) {
 	g.hold(holdStop)
 	h.keys(":ext restart fake<CR>")
 	h.waitText(restartingFake)
-	if st := h.state("fake"); st != exthost.StateStopping {
-		t.Errorf("状態 = %v, want 停止中", st)
-	}
+	h.eventually("停止中", func() bool { return h.state("fake") == exthost.StateStopping })
 	g.wantProcesses(1)
 	g.release(holdStop)
 	h.waitText(restartedFake)
@@ -280,6 +278,7 @@ func TestExtRestartErrors(t *testing.T) {
 
 // :ext sync の結果を反映するために本体の起動し直しが要る拡張機能は、:ext restart を断る。
 // 実行ファイルだけの更新と、本体が使っていない同じ ID の拡張機能の更新では断らない。
+// 宣言ファイルが変わったときに断ることは、TestManifestChangedByOtherServer が確かめる。
 //
 // req: FR-505
 func TestExtRestartAfterSync(t *testing.T) {
@@ -294,7 +293,6 @@ func TestExtRestartAfterSync(t *testing.T) {
 		changed bool   // 宣言ファイルの中身が変わったか
 		refused bool
 	}{
-		{"宣言ファイルの変更", outcome(extmgr.ActionUpdated, "fake", "fake", "c"), "/ext/f", true, true},
 		{"ID の変更", outcome(extmgr.ActionUpdated, "fake", "other", "c"), "/ext/f", true, true},
 		{"削除", outcome(extmgr.ActionRemoved, "fake", "fake", ""), "/ext/f", false, true},
 		{"前のバージョンを戻せない失敗", outcome(extmgr.ActionFailed, "fake", "fake", ""), "/ext/f", false, true},
@@ -455,9 +453,10 @@ func TestExtRestartReplay(t *testing.T) {
 
 	g.hold(holdStop)
 	play(":ext restart fake\rA1\x1b")
-	if got := h.text(); got != "ABC!1" || h.state("fake") != exthost.StateStopping {
-		t.Errorf("待たずに進む再生: text = %q, 状態 = %v", got, h.state("fake"))
+	if got := h.text(); got != "ABC!1" {
+		t.Errorf("待たずに進む再生: text = %q", got)
 	}
+	h.eventually("停止中", func() bool { return h.state("fake") == exthost.StateStopping })
 	play(":ext restart fake\r:fake.echo x\rA2\x1b")
 	if got, msg := h.text(), h.message(); got != "ABC!1" || !strings.HasPrefix(msg, "拡張機能 fake の fake.echo は使えません") {
 		t.Errorf("止めている間のコマンドで止まる再生: text = %q, message = %q", got, msg)
@@ -539,6 +538,12 @@ func TestExtRestartRecord(t *testing.T) {
 			exthost.StateChange{State: exthost.StateDisabled, Err: crash},
 			"",
 			"拡張機能 fake は失敗が続いたので無効にしました（:ext restart fake で起動し直せます）: boom", false,
+		},
+		{"宣言ファイルの変更", exthost.StateChange{State: exthost.StateDisabled, ByRestart: true, Err: exthost.ErrManifestChanged}, refusedFake, "", false},
+		{
+			"宣言ファイルを確かめられない",
+			exthost.StateChange{State: exthost.StateRestartWait, ByRestart: true, Err: fmt.Errorf("%w: %w", exthost.ErrManifestCheck, crash)},
+			"拡張機能 fake は、宣言ファイルを確かめられないので起動しませんでした: exthost: cannot check the manifest: boom", "", false,
 		},
 	} {
 		h.e.do(func() {

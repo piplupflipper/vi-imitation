@@ -121,6 +121,7 @@ var noRecover = map[string]struct {
 	count int
 	calls string
 }{
+	"config/runManifestIO/func":   {1, "readManifest が渡す os.Stat と os.ReadFile"},
 	"exthost/startProcess/func":   {1, "cmd.Wait"},
 	"exthost/queryContext/cancel": {1, "context の取り消しの関数"},
 	"mux/OpenPopup/func":          {1, "cmd.Wait"},

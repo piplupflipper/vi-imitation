@@ -27,17 +27,19 @@ import (
 // コマンドラインの表（exCommands）に、拡張機能の ID の代わりに extManagerExtension を入れ、extQuery.Action が受け取る。
 // 引数を行末まで取ること、範囲と ! を取らないことは、拡張機能のコマンドと同じである。
 //
-// 終わった後の扱いは次のとおりにする（仮）。宣言ファイルは読み直さない。
+// 終わった後の扱いは次のとおりにする（仮）。宣言ファイルを読み直して反映することはしない。
 //
 //   - 更新したもの（extmgr.ActionUpdated）が本体の使っている拡張機能なら、exthost.Host.Reload で止め、新しい実行ファイルを起動し直す
 //     （開いているバッファのファイルの種類で起動するものはすぐに、それ以外は次の起動の契機で）。
-//     宣言ファイルの中身が変わったとき（キー、コマンド、起動の契機）は Reload せず、稼働中か起動中なら前の版を動かし続け、本体を起動し直すまで反映しない。
-//     ID が変わったときは前の ID の拡張機能を止め、本体を起動し直すまで新しい版は使えない。
-//     どちらの後も、本体を起動し直すまでは、次の更新で宣言ファイルが変わらなくても、変わる前に戻っても Reload しない
+//     今の宣言ファイルが、本体が読んだ宣言と違うとき（キー、コマンド、起動の契機）は Reload せず、稼働中なら前の版を動かし続け、
+//     本体を起動し直すまで反映しない。比べる相手は、この :ext sync の前のファイルではなく、本体が読んだ宣言なので、
+//     前の :ext sync と、別の server の :ext sync が変えたものも見つける（checkManifest）。
+//     ID が変わったときは前の ID の拡張機能を止め、本体を起動し直すまで新しい版は使えない
 //   - 新しく入れたもの（extmgr.ActionInstalled）は、本体を起動し直すと使える
 //   - 削除したもの（extmgr.ActionRemoved）が本体の使っている拡張機能なら、exthost.Host.Disable で止める
 //
-// 本体の使っている拡張機能のうち、宣言ファイルか ID が変わったものと、Disable で止めたものは、markOutdated で記録し、:ext restart を断る。
+// 宣言ファイルが変わった拡張機能は、どの契機でも、異常の後の再起動でも、exthost が起動しない（exthost.ErrManifestChanged）。
+// Disable で止めたものは、markOutdated で記録する。どちらも、:ext restart では起動し直さない（extrestart.go）。
 // 起動し直しが要るものがあれば、結果の知らせにその旨を書く。
 // 起動したままの差し替え（exthost と、キーマップとコマンドラインの表を作り直すこと）は、段階 3 の範囲では持たない。
 
@@ -80,7 +82,8 @@ type editorExtManage struct {
 	stopped map[string]bool
 	// restarts は、:ext restart の起動し直しの途中の拡張機能の ID から、コマンドを実行した client への表である（extrestart.go。FR-505）。
 	restarts map[string]*clientView
-	// outdated は、:ext sync の結果を反映するために本体の起動し直しが要る拡張機能の ID である（markOutdated）。
+	// outdated は、:ext sync が Disable で止め、使うには本体の起動し直しが要る拡張機能の ID である（markOutdated）。
+	// 宣言ファイルが変わった拡張機能は、記録せずに、要るときに今のファイルと比べる（checkManifest）。
 	outdated map[string]bool
 }
 
@@ -102,6 +105,9 @@ type extSyncResult struct {
 	before map[string][]byte
 	// after は、Sync の後の同じ対応である。
 	after map[string][]byte
+	// changed は、本体が使っている拡張機能のうち、Sync の後の宣言ファイルが、本体が読んだ宣言と違うか、確かめられなかったものの、
+	// ID から理由への対応である（changedManifests）。
+	changed map[string]error
 }
 
 // addExtManagerCommand は、コマンドラインの表に :ext を足す。拡張機能が同じ ID のコマンドを宣言していれば、本体の :ext を優先し、誤りを返す。
@@ -178,6 +184,7 @@ func (e *Editor) startExtSync(update bool) error {
 	e.extManage.sync = &extSyncJob{cancel: cancel}
 	e.message = infoMessage("拡張機能を取得しています（:ext sync）")
 	mc := e.cfg.ExtManager
+	used := e.cfg.Extensions // New の後は変えないので、goroutine で読んでよい
 	stop := e.stop
 	post := func(f func()) bool {
 		select {
@@ -220,6 +227,7 @@ func (e *Editor) startExtSync(update bool) error {
 		}
 		res.outcomes, res.err = extmgr.Sync(ctx, specs, opts)
 		res.after = readManifests(dirs[0])
+		res.changed = changedManifests(ctx, used)
 		post(func() { e.extSyncFinished(res) })
 	}()
 	if stop != nil {
@@ -286,29 +294,29 @@ func (e *Editor) usedIn(dir string) string {
 	return ""
 }
 
-// untilRestart は、dir の拡張機能の宣言ファイルが変わった更新 o の知らせに添える、本体を起動し直すまでの状態の文を返す。
-// 更新した拡張機能を止めるか記録した後に呼ぶ。確かなときだけ文を返し、ほかの場合は空を返す。
+// untilRestart は、すぐに反映しない更新の知らせに添える、本体を起動し直すまでの状態の文を返す。
+// used は、更新したディレクトリの拡張機能を本体が使っているときの ID で、使っていなければ空である（usedIn）。
+// 本体が使っているものは、宣言ファイルが本体の読んだ宣言と違うか、Disable で止めた後に呼ぶ。
 //
-//   - 前の版が動く: 本体が使っている拡張機能の更新で、そのプロセスが稼働中か起動中である
-//   - 使えない: この更新で ID が変わって止めた（retireExtension）か、本体がこの拡張機能を使っていない
+//   - 前の版が動く: プロセスが稼働中である。宣言ファイルが変わった後には起動しないので、変わる前の版のプロセスである
+//   - 使えない: 本体がこの拡張機能を使っていないか、プロセスが無いか、止めている途中である。次に起動しようとしても起動しない
 //
-// 未起動、再起動待ち、停止中、無効と、入っていた宣言ファイルの ID が本体の使っているものと違う場合（別の server が変えた後と、
-// 宣言ファイルを読めない場合を含む）は、空を返す。
-func (e *Editor) untilRestart(o *extmgr.Outcome, dir string) string {
+// 起動中は、宣言ファイルを確かめる前か後かをここでは決められず、どちらになるかが確かでないので、空を返す。
+//
+// req: FR-524
+func (e *Editor) untilRestart(used string) string {
 	const unusable = "（それまでは使えない）"
-	used := e.usedIn(dir)
-	switch {
-	case used == "":
-		return unusable
-	case o.PreviousID != used:
-		return ""
-	case o.ID != used:
+	if used == "" {
 		return unusable
 	}
-	if st, _ := e.host.State(used); st == exthost.StateRunning || st == exthost.StateStarting {
+	switch st, _ := e.host.State(used); st {
+	case exthost.StateRunning:
 		return "（それまでは前の版が動く）"
+	case exthost.StateStarting:
+		return ""
+	case exthost.StateNotStarted, exthost.StateStopping, exthost.StateRestartWait, exthost.StateDisabled:
 	}
-	return ""
+	return unusable
 }
 
 // extSyncFinished は、:ext sync の結果を知らせ、入れ替えた拡張機能と削除した拡張機能を止める。
@@ -330,27 +338,31 @@ func (e *Editor) extSyncFinished(res extSyncResult) {
 		dir := filepath.Join(res.extDir, o.Name)
 		switch o.Action {
 		case extmgr.ActionUpdated:
-			manifestChanged := !bytes.Equal(res.before[o.Name], res.after[o.Name])
-			switch {
-			case !e.usedSpec(o.PreviousID, dir):
-			case o.ID != o.PreviousID:
-				e.retireExtension(o.PreviousID)
-			case manifestChanged:
-				e.markOutdated(o.PreviousID)
-			case e.extManage.outdated[o.PreviousID]:
-				// 宣言ファイルは前の :ext sync の後と同じだが、本体が読んだ宣言とは違いうるので、Reload しない（#959）。
-			default:
-				e.stopExtension(o.PreviousID, e.host.Reload)
+			used := e.usedIn(dir)
+			rewritten := o.ID != o.PreviousID || !bytes.Equal(res.before[o.Name], res.after[o.Name])
+			if used != "" && o.PreviousID == used && o.ID != used {
+				e.retireExtension(used)
 			}
-			// 宣言ファイルが変わったら（command のパスが変わりうる）、Reload すると前の宣言のまま新しい版を起動して失敗しうるので、
+			// 宣言ファイルが変わったら（command のパスが変わりうる）、Reload しても exthost は起動せず、動いている前の版を失うだけなので、
 			// 前の版のプロセスを動かし続け、起動し直しを求める（PR #220 のレビューの推奨 3）。
+			// 本体が使っているものは、この :ext sync の前のファイルでなく、本体が読んだ宣言と比べて決める（#959、#970）。
+			changed, outdated := res.changed[used], e.extManage.outdated[used]
+			why := ""
 			switch {
-			case o.ID != o.PreviousID || manifestChanged:
+			case used != "" && changed == nil && !outdated:
+				e.stopExtension(used, e.host.Reload)
+			case changed != nil && !errors.Is(changed, exthost.ErrManifestChanged):
+				why = "更新した。" + manifestRefusal(changed, "まだ反映していない", "")
+			case rewritten:
+				why = "宣言ファイルが変わったので、本体を起動し直すと反映する"
+			case outdated:
+				why = "更新した。前の :ext sync の結果をまだ反映していないので、本体を起動し直すと反映する"
+			case used != "":
+				why = "更新した。本体が起動した後に宣言ファイルが変わっているので、本体を起動し直すと反映する"
+			}
+			if why != "" {
 				restart = true
-				report = append(report, fmt.Sprintf("%s: 宣言ファイルが変わったので、本体を起動し直すと反映する%s", o.Name, e.untilRestart(&o, dir)))
-			case e.extManage.outdated[e.usedIn(dir)]:
-				restart = true
-				report = append(report, fmt.Sprintf("%s: 更新した。前の :ext sync の結果をまだ反映していないので、本体を起動し直すと反映する", o.Name))
+				report = append(report, fmt.Sprintf("%s: %s%s", o.Name, why, e.untilRestart(used)))
 			}
 		case extmgr.ActionInstalled:
 			restart = true

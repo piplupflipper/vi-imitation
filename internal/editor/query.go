@@ -74,12 +74,17 @@ func errExtension(ref editcmd.Ref, err error) error {
 
 // unavailableError は、拡張機能が無効か、停止の途中か、再起動の待ちか、問い合わせの途中で終わったので、操作を使えなかったことを表す。
 // 文言は利用者に表示するので日本語にする。errors.Is で exthost.ErrUnavailable を判定できる。
+// 宣言ファイルが変わったので起動しなかった拡張機能なら、その理由と直し方を文にする。起動しなかったときの知らせは 1 回しか出ないためである。
 type unavailableError struct {
 	ref editcmd.Ref
 	err error
 }
 
+// req: FR-524
 func (e *unavailableError) Error() string {
+	if errors.Is(e.err, exthost.ErrManifestChanged) {
+		return fmt.Sprintf("拡張機能 %s の %s は使えません: %s", e.ref.Extension, e.ref.ID, notStartedText(e.err))
+	}
 	return fmt.Sprintf("拡張機能 %s の %s は使えません: 拡張機能が動いていません（無効、停止の途中、異常終了の後の再起動の待ちのどれか）", e.ref.Extension, e.ref.ID)
 }
 

@@ -745,6 +745,7 @@ func New(term Terminal, cfg Config) (*Editor, error) {
 	if cfg.Host.SocketPath == "" {
 		cfg.Host.SocketPath = cfg.MCPSocket
 	}
+	cfg.Host.CheckManifest = checkManifest
 	host, err := exthost.New(cfg.Extensions, cfg.Host)
 	if err != nil {
 		_ = sock.Remove()

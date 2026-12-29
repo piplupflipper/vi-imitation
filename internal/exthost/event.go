@@ -542,15 +542,23 @@ func MergeInto[T any](events []T, ev func(T) Event, accept func(T) bool, a *View
 
 // StateChange は、拡張機能の状態が変わったことを知らせる。
 // 異常による遷移（再起動待ちと無効）では、Err に異常の内容が入る。利用者への 1 行のメッセージに使う（基本設計 8 章）。
+// 宣言ファイルが変わったので起動しなかった無効への遷移では、Err は [ErrManifestChanged] を包む。
 type StateChange struct {
 	Extension string
 	State     State
 	Err       error
 	// ByRestart は、利用者の起動し直しの指示（[Host.Restart]）による変化であることを表す（基本設計 5.6）。
 	// 真になるのは、起動し直すための未起動と起動中への変化と、そのプロセスの最初の結果
-	// （稼働中への変化か、稼働中になる前に異常で終わった再起動待ちへの変化）だけである。
+	// （稼働中への変化、稼働中になる前に異常で終わった再起動待ちへの変化、宣言ファイルが変わったので起動しなかった無効への変化）だけである。
 	// 止めるための停止中への変化、稼働中になった後の異常、自動の再起動、[Host.Disable] と [Host.Reload] による変化では偽である。
 	ByRestart bool
+}
+
+// RestartRefused は、[Host.Restart] の指示の後に宣言ファイルを確かめた結果、動いている拡張機能を止めなかったことを知らせる（基本設計 5.6）。
+// 拡張機能の状態は変わらない。Err は、宣言ファイルが変わっていれば [ErrManifestChanged] を包み、期限までに確かめられなければほかの誤りである。
+type RestartRefused struct {
+	Extension string
+	Err       error
 }
 
 // QueryResult は、[Host.Send] で送った問い合わせの結果である（FR-18）。
@@ -627,6 +635,7 @@ func (*ViewUpdate) isEvent()            {}
 func (*ViewClose) isEvent()             {}
 func (*ViewAppend) isEvent()            {}
 func (*StateChange) isEvent()           {}
+func (*RestartRefused) isEvent()        {}
 func (*QueryResult) isEvent()           {}
 
 // queued は、イベントループへ渡す前の列の 1 件である。

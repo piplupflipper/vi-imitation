@@ -225,7 +225,11 @@ func (h *Host) sendAndWait(ctx context.Context, id, method string, params any, r
 }
 
 // ensureStartedLocked は、未起動の拡張機能を起動する。停止中か再起動待ちか無効なら誤りを返す。
+// [Host.Restart] で止める前の確かめの途中も、停止中と同じく誤りにする。
 func (h *Host) ensureStartedLocked(e *extension) error {
+	if e.restartCheck != nil {
+		return fmt.Errorf("%w: restart requested", ErrUnavailable)
+	}
 	switch e.state {
 	case StateNotStarted:
 		h.startLocked(e)
@@ -236,9 +240,17 @@ func (h *Host) ensureStartedLocked(e *extension) error {
 			return fmt.Errorf("%w: state %s", ErrUnavailable, e.state)
 		}
 	case StateStopping, StateDisabled:
-		return fmt.Errorf("%w: state %s", ErrUnavailable, e.state)
+		return e.unavailable()
 	}
 	return nil
+}
+
+// unavailable は、停止中か無効の拡張機能 e への問い合わせを断る誤りを返す。宣言ファイルが変わったので無効なら、その理由も包む。
+func (e *extension) unavailable() error {
+	if e.refused != nil {
+		return fmt.Errorf("%w: %w", ErrUnavailable, e.refused)
+	}
+	return fmt.Errorf("%w: state %s", ErrUnavailable, e.state)
 }
 
 // waitRunning は、拡張機能を必要なら起動し、稼働中になるまで待って、その接続を返す。
@@ -265,9 +277,9 @@ func (h *Host) waitRunning(ctx context.Context, id string) (*rpc.Conn, error) {
 				return nil, fmt.Errorf("%w: state %s", ErrUnavailable, StateRestartWait)
 			}
 		case StateStopping, StateDisabled:
-			st := e.state
+			err := e.unavailable()
 			h.mu.Unlock()
-			return nil, fmt.Errorf("%w: state %s", ErrUnavailable, st)
+			return nil, err
 		case StateNotStarted, StateStarting:
 		}
 		changed := e.changed
