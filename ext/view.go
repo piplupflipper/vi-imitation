@@ -58,8 +58,9 @@ const (
 	// MethodViewSelect は、本体から拡張機能への通知である。params は ViewSelectParams。
 	MethodViewSelect = "view/select"
 	// MethodViewSelectSync は、本体から拡張機能へのリクエストである。params は ViewSelectParams、result は空のオブジェクト。
-	// マクロとドットリピートの再生中に、ファインダー（ViewFinder）の項目を <CR> で選んだとき、本体は view/select の代わりにこれを送り、
-	// 応答を待ってから再生の次のキーへ進む（FR-19、FR-106。#676。API 0.44.0 で足した）。再生中でなければ view/select を送る。
+	// マクロとドットリピートの再生中に、ファインダー（ViewFinder）、一覧（ViewList）、木（ViewTree）の項目を選んだとき、本体は
+	// view/select の代わりにこれを送り、応答を待ってから再生の次のキーへ進む（FR-19、FR-105、FR-106。#676、#697。API 0.44.0 で足した）。
+	// 再生中でなければ view/select を送る。
 	// 拡張機能は、選んだ項目への処理（editor/open、editor/execute、buffer/edit など）を終えてから応答する。
 	// 本体は応答を待つ間も拡張機能からのリクエストを処理するので、処理の中で本体へのリクエストを待ってよい。
 	// 期限（本体の再生の期限）までに応答が無いか、誤りで応答したら、本体はその位置で再生を止める。

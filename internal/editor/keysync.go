@@ -101,7 +101,7 @@ func (e *Editor) keyReplayAnswered(c *clientView, w *replayWait, r *exthost.Quer
 	case c.inputClosed:
 		err = errors.New("端末が閉じたので、再生を止めました")
 	case w.selecting && r.Err != nil && !errors.Is(r.Err, exthost.ErrTimeout):
-		// ファインダーの <CR> の待ち（finderreplay.go。#676）。
+		// ファインダー、一覧、木で選んだ項目の待ち（finderreplay.go。#676、#697）。
 		err = e.selectAnswerErr(w, r.Err)
 	case errors.Is(r.Err, exthost.ErrTimeout):
 		err = fmt.Errorf("再生の途中で拡張機能 %s の %s の結果を %s 待ったので、再生を止めました", w.ref.Extension, w.ref.ID, e.replayTimeout())
@@ -130,8 +130,10 @@ func (e *Editor) keyReplayAnswered(c *clientView, w *replayWait, r *exthost.Quer
 	// 分割したペインで打ったキーなら、続きもそのペインで再生する。ペインのキーは、処理する間だけペインを元の client のフォーカスのある
 	// ポップアップにし、処理し終えたら元のタブへ戻す（paneInput）ので、待つ間にカーソルのあるバッファは元のタブに戻っている。
 	// 戻したまま続けると、残りのキー（qqj"Azykq の k）を元のタブで再生し、ペインのキーが効かなかった。
+	// 待つ間の editor/open がフォーカスを元の client へ戻したとき（leftPane）と、選んだ項目の editor/execute を差し込んだとき
+	// （記録のときも元のタブで実行する）は、元のタブのまま続ける（#697）。
 	inPane := false
-	if f := w.float; f != nil && f.pane && slices.Contains(e.panes, f) && e.float != f {
+	if f := w.float; f != nil && f.pane && !w.leftPane && w.exec == nil && slices.Contains(e.panes, f) && e.float != f {
 		e.enterPane(f)
 		inPane = true
 	}

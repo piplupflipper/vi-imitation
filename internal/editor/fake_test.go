@@ -755,7 +755,15 @@ func runFakeExt(mode string, results fakeResults) int {
 				// テストは、その間に別の client でキーを打つ（slow）か、選んだ時刻をフォーカスを戻す上限より前にずらす（late）。
 				// 時間で遅らせると、負荷でテストの操作と開く順が入れ替わるためである（#313）。
 				// popupKeys のキー（view/key）でも同じく開く（view/key の後はフォーカスを戻さないことを確かめるため）。
+				// 再生中の選択（view/selectSync）は、開いてから応答する（#697）。slow と late は、ファイルができるまで応答しない。
+				var reply server.ViewKeyReply
+				if e.Kind == server.ViewSelected {
+					reply = e.Defer()
+				}
 				go func() {
+					if reply != nil {
+						defer func() { _ = reply(ext.ViewKeyResult{}) }()
+					}
 					if e.Item != "open" && !fakeWaitRelease(hostCtx, fakeReleasePath(os.Getppid(), e.Item)) {
 						_ = s.ShowMessage(ext.MessageError, "open: not released: "+e.Item)
 						return

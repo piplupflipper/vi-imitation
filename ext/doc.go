@@ -201,6 +201,8 @@ package ext
 // （0.43.0 までと同じ振る舞い）。ext/server は、これを Sync を真にした ViewSelected の ViewEvent にしてフックへ渡す。
 // 同じ版で、ファインダーの view/update に、候補をまだ足している途中であることを表す ViewUpdateParams.Loading を足した。
 // 再生中の <CR> は、今の入力に答えて Loading が偽の一覧で確定し、空なら空の Item で選ぶ。古い本体は読まずに捨てる。
+// #697 で本体が、一覧（ViewList）と木（ViewTree）の項目を選んだときも view/selectSync を送るようにしたが、バージョンは上げていない。
+// メッセージの形は変えていない。拡張機能は、Sync の ViewSelected で Defer を呼んだら、部品の種類に依らず応答する。
 // 0.45.0 で、拡張機能がファイルと行を指定してブレークポイントを足し、消すリクエスト breakpoint/edit（MethodBreakpointEdit）と、
 // 本体がそれを breakpoint.toggle の提供者へ中継するリクエスト breakpoint/apply（MethodBreakpointApply）を足した
 // （#721。FR-443、FR-444。breakpoint.go）。古い本体は breakpoint/edit に MethodNotFound の誤りで答える。

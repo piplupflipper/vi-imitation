@@ -55,10 +55,13 @@ type replayWait struct {
 	key bool
 	// float は、key の待ちのキーを打ったポップアップかペインである。分割したペインなら、続きをそのペインで再生する（keyReplayAnswered）。
 	float *floatState
+	// leftPane は、待つ間の editor/open が、端末多重化ソフトのフォーカスを float のペインから元の client へ戻したことを表す
+	// （focusAfterPane。FR-105、FR-413）。利用者が続けて打つキーも元の client に入るので、続きはペインでなく元のタブで再生する（#697）。
+	leftPane bool
 	// held は、State が止まったことを返し、holdReplay が rest（と d）を結びつけたことを表す。
 	held bool
-	// selecting は、key の待ちのうち、ファインダー（float）の <CR> で選んだ項目への拡張機能の処理の待ちであることを表す
-	// （finderreplay.go。FR-19、FR-106。#676）。一覧がまだ今の入力に答えていなければ、答えた一覧が届くまで view/selectSync を送らない。
+	// selecting は、key の待ちのうち、ファインダーか一覧か木（float）で選んだ項目への拡張機能の処理の待ちであることを表す
+	// （finderreplay.go。FR-19、FR-106。#676、#697）。ファインダーでは、一覧がまだ今の入力に答えていなければ、答えた一覧が届くまで view/selectSync を送らない。
 	// その間は q が nil で、期限は stopTimer のタイマーが受け持つ。
 	selecting bool
 	// params は、selecting の待ちで送った view/selectSync の params である。送る前は nil である。

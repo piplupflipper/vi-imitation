@@ -12,7 +12,9 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/rpc"
 )
 
-// この節は、マクロとドットリピートの再生の中で、ファインダーの項目を <CR> で選んだときの待ちを持つ（FR-19、FR-106。#676）。
+// この節は、マクロとドットリピートの再生の中で、ファインダー、一覧、木の項目を <CR> か action が select の popupKeys のキーで選んだときの
+// 待ちを持つ（FR-19、FR-105、FR-106。#676、#697）。一覧と木の項目は、打った入力で絞り込まないので、選んだ時点ですぐに
+// view/selectSync を送る（selectFloat）。今の入力に答えた一覧を待つのは、ファインダーだけである。
 //
 // 再生は画面を描かずにキーを続けて解釈するので、待たないと、<CR> の後のキーが次のどちらかを追い越す。
 //
@@ -27,9 +29,11 @@ import (
 // 閉じるかどうかは記録のときと同じく拡張機能に任せる。
 // 応答が届いたら、keyReplayAnswered が再生の残りをその時点のカーソルのあるバッファ（ふつうは、拡張機能が選んだ項目の処理の中で
 // ファインダーを閉じた後の元のタブ）で続ける。
+// 分割したペインの一覧と木では、選んだ項目への editor/open が端末多重化ソフトのフォーカスを元の client へ戻したら（replayWait.leftPane）
+// 元のタブで続け、戻さなければ（ファイルを開けなかった、開くものでなかった）ペインで続ける。記録のときに続くキーを受けた先と同じである。
 // 待つ前の入れ子の深さは、再生の残り（command.ReplaySegment.Depth）が持つので、続きもその深さで再生する。
 
-// startSelectReplay は、再生中にファインダー f で <CR> を打ったときに、選んだ項目への拡張機能の処理を待つ replayWait を置き、
+// startSelectReplay は、再生中にファインダーか一覧か木 f で項目を選んだときに、選んだ項目への拡張機能の処理を待つ replayWait を置き、
 // command.ErrQueryPending を返す。view/selectSync はまだ送らない（sendSelectReplay が送る）。
 // 送るまでの期限は再生の期限（Config.ReplayTimeout）で、超えたら再生を止めて知らせる。
 //
@@ -70,10 +74,11 @@ func (e *Editor) selectWaitOf(f *floatState) *replayWait {
 	return nil
 }
 
-// sendSelectReplay は、待ち w の view/selectSync（params p）を送り、ファインダー f を閉じる（selectFloat の再生中の形）。
-// 送れなければ再生を止める。<CR> の処理の中（State がまだ止まっていない）なら、誤りを f.keyErr で State へ返す。
+// sendSelectReplay は、待ち w の view/selectSync（params p）を送り、部品 f を閉じる（closeSelected。selectFloat の再生中の形）。
+// 送れなければ再生を止める。選んだキーの処理の中（State がまだ止まっていない）なら、誤りを f.keyErr で State へ返す。
+// 閉じた知らせ（view/closed）は view/selectSync の後に届く（exthost.Host.Send が送信の順を保つ）ので、拡張機能は選んだ項目を先に受ける。
 //
-// req: FR-19, FR-106
+// req: FR-19, FR-105, FR-106
 func (e *Editor) sendSelectReplay(w *replayWait, f *floatState, p ext.ViewSelectParams) {
 	c := e.view
 	// 項目を選んだことに数える（notifyView と同じ）。続く editor/open のフォーカスの扱いに使う。

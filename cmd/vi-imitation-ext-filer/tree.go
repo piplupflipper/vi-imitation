@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/ext/server"
 )
 
 // tree は、開いた木 1 つ（pane/open で開いた部品 1 つ）である。
@@ -360,8 +361,14 @@ func (t *tree) follow(path string) {
 // ディレクトリなら何もしない（開閉は本体が view/expand で知らせる）。os.Stat が失敗したもの（行き先の無いリンク、自分を指すリンク）は
 // ファイルとして editor/open に渡し、開けない理由を本体に出させる（readDir もこれらをファイルとして木に出す）。
 //
-// req: FR-105
-func (t *tree) choose(item string) {
+// reply は、再生中の選択（view/selectSync）の応答の関数で、ほかでは nil である。開き終えてから（開けなかったときと、ディレクトリのときも）
+// 応答する。応答しないと、本体は再生の期限まで待ち、再生を止める（#697）。
+//
+// req: FR-19, FR-105
+func (t *tree) choose(item string, reply server.ViewKeyReply) {
+	if reply != nil {
+		defer func() { _ = reply(ext.ViewKeyResult{}) }()
+	}
 	if fi, err := os.Stat(item); err == nil && fi.IsDir() {
 		return
 	}

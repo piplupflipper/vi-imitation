@@ -1053,8 +1053,15 @@ func (e *Editor) selectFloat(f *floatState) {
 		f.onSelect(row)
 		return
 	}
-	e.notifyView(f, ext.MethodViewSelect, ext.ViewSelectParams{View: ext.ViewID(f.id), Item: r.id, Selection: e.selectionFor(f), Child: f.child})
-	e.closeSelected(f)
+	p := ext.ViewSelectParams{View: ext.ViewID(f.id), Item: r.id, Selection: e.selectionFor(f), Child: f.child}
+	if f.ext != "" && !f.replyPending && f.bs.state.Replaying() {
+		// 再生中は、ファインダーと同じく view/selectSync を送り、応答を待ってから再生を続ける（finderreplay.go。#697）。
+		f.keyErr = e.startSelectReplay(f)
+		e.sendSelectReplay(e.view.replay, f, p)
+	} else {
+		e.notifyView(f, ext.MethodViewSelect, p)
+		e.closeSelected(f)
+	}
 	if f.ext != "" {
 		// 選んだ後に拡張機能が問いを続ける（DAP の構成の一覧の後の inputs）ときに、先打ちのキーを次の問いへ回す（inputask.go。#420）。
 		e.startAskGap(f.ext)
