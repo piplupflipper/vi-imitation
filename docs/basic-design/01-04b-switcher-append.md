@@ -983,9 +983,9 @@ blink.cmp の `completion.accept.dot_repeat` に近い動作である。
 | 項目 | 決めたこと |
 |---|---|
 | メソッド | 拡張機能から本体へのリクエスト `input/ask`（`ext.InputAskParams` と `ext.InputAskResult`） |
-| params | `title`（問いの文）と、省ける `default`（入力の初めの中身） |
+| params | `title`（問いの文）と、省ける `default`（入力の初めの中身）、`windowToken`（基本設計 5.4「窓を開くコマンド」の番号札） |
 | result | `value`（確定した中身）と `cancelled`（取り消したら true） |
-| 出す client | その拡張機能へ最後に問い合わせを始めた client |
+| 出す client | その拡張機能へ最後に問い合わせを始めた client。番号札が合えば、コマンドを実行した client |
 | 出し方 | コマンドラインの行か、画面の上のポップアップ |
 | 編集 | `:` のコマンドラインのキーと、行の中の移動と削除のキー |
 | 確定と取り消し | `<CR>` で確定、`<Esc>` と `<C-c>` で取り消し |

@@ -90,7 +90,7 @@ func newExtension() *extension {
 	x.newSource = defaultSource()
 	x.server.OnInitialize(x.initialize)
 	x.server.OnShutdown(func(context.Context, *server.ShutdownEvent) { x.stop() })
-	x.server.Command(cmdShow, x.show)
+	x.server.CommandAsync(cmdShow, x.show)
 	return x
 }
 
@@ -180,26 +180,38 @@ func (x *extension) collect(ctx context.Context) (report, error) {
 
 // show は、memusage.show を受け付け、別の goroutine で集計して内訳をポップアップに出す。
 // ポップアップを開く popup/open は本体の応答を待つので、ハンドラーの上では送れない（ext/server の OpenPopup の doc）。
-// バッファもカーソルも変えないので、マクロの再生中（sync）も受け付けたことだけを返す。
 //
-// req: FR-228
-func (x *extension) show(_ context.Context, _ *server.Buffer, _ *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
-	go x.showDetail(x.ctx)
-	return ext.CommandExecuteResult{OK: true}, nil
+// sync が true なら、ポップアップを開いてから応答する。宣言ファイルの opens に window を書いてあるので（ext.OpensWindow）、本体は、
+// マクロの再生中でなくても sync を true にし、開くまでに打ったキーを、開いたポップアップに渡す。
+// opens を扱わない古い本体は、応答を待つ間に popup/open を処理しないので、sync が false なら受け付けた時点で応答する。
+//
+// req: FR-228, FR-518
+func (x *extension) show(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams, reply func(ext.CommandExecuteResult, error)) {
+	token := p.WindowToken // p は、ハンドラーが戻るまでの間だけ読める
+	if !p.Sync {
+		reply(ext.CommandExecuteResult{OK: true}, nil)
+		go x.showDetail(x.ctx, token)
+		return
+	}
+	go func() { reply(ext.CommandExecuteResult{OK: x.showDetail(x.ctx, token)}, nil) }()
 }
 
-// showDetail は、集計して、内訳を画面の中央のポップアップに出す。集計できなければ message/show で知らせる。
-func (x *extension) showDetail(ctx context.Context) {
+// showDetail は、集計して、内訳を画面の中央のポップアップに出し、出せたかを返す。出せなければ、理由を message/show で知らせる。
+// token は、コマンドの番号札である（ext.PopupOpenParams.WindowToken）。
+func (x *extension) showDetail(ctx context.Context, token string) bool {
 	r, err := x.collect(ctx)
 	if err != nil {
 		_ = x.server.ShowMessage(ext.MessageError, "memusage: "+err.Error())
-		return
+		return false
 	}
 	_, err = x.server.OpenPopup(ctx, ext.PopupOpenParams{
-		Component: ext.ViewComponent{Kind: ext.ViewText, Title: "メモリの使用量（RSS）", Text: detailText(&r)},
-		Placement: ext.PopupCenter,
+		Component:   ext.ViewComponent{Kind: ext.ViewText, Title: "メモリの使用量（RSS）", Text: detailText(&r)},
+		Placement:   ext.PopupCenter,
+		WindowToken: token,
 	})
 	if err != nil {
 		_ = x.server.ShowMessage(ext.MessageError, "memusage: 内訳を出せない: "+err.Error())
+		return false
 	}
+	return true
 }
