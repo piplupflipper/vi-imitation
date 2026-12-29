@@ -21,14 +21,17 @@ import (
 // 偽の拡張機能（runHelpFinder）の、門のファイルを使う動き方の名前の始まりである。後に門のパスを続ける。
 const (
 	// helpFinderGate は、門が開いてから一覧を開く finder.help である。再生中（sync）でなければ、標準のファインダーと同じく、
-	// 開く前に応答する。
+	// 開く前に応答する。何もせずに応答するコマンド gate.noop も持つ。
 	helpFinderGate = "gate:"
 	// helpFinderAsk は、コマンド gate.ask にすぐ応答し、門が開いてから 1 行の入力の問いを出す拡張機能である。
 	// 受けた答えは、門のパスに .answer を付けたファイルに書く。取り消されたら <cancelled> と書く。
 	helpFinderAsk = "ask:"
 )
 
-const gateAskCommand = "gate.ask"
+const (
+	gateAskCommand  = "gate.ask"
+	gateNoopCommand = "gate.noop"
+)
 
 // waitGate は、門のファイル path ができるまで待つ。
 func waitGate(path string) error {
@@ -40,8 +43,11 @@ func waitGate(path string) error {
 	return errors.New("the gate did not open")
 }
 
-// registerGateFinder は、helpFinderGate の finder.help を s に登録する。
+// registerGateFinder は、helpFinderGate の finder.help と gate.noop を s に登録する。
 func registerGateFinder(s *server.Server, gate string) {
+	s.Command(gateNoopCommand, func(context.Context, *server.Buffer, *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
+		return ext.CommandExecuteResult{OK: true}, nil
+	})
 	s.CommandAsync(finderHelpCommand, func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams, reply func(ext.CommandExecuteResult, error)) {
 		var args struct{ Text string }
 		_ = json.Unmarshal(p.Args, &args)
@@ -111,6 +117,7 @@ func startGates(t *testing.T) (*harness, gates) {
 	t.Helper()
 	g := gates{t: t, dir: t.TempDir()}
 	specs := helpFinderSpecs(t, helpFinderGate+g.path("list"))
+	specs[0].Manifest.Contributes.Commands = append(specs[0].Manifest.Contributes.Commands, ext.Contribution{ID: gateNoopCommand})
 	ask := helpFinderSpecs(t, helpFinderAsk+g.path("ask"))[0]
 	ask.Manifest.ID = "gate"
 	ask.Manifest.Activation = []ext.Activation{{On: ext.ActivationCommand, ID: gateAskCommand}}
@@ -205,13 +212,14 @@ func TestWindowWaitOtherClient(t *testing.T) {
 	h.keys(":help<CR>dd")
 	h.eventually("待ち", func() bool { return h.clients()[0].windowWait != nil })
 	h.arrived()
-	b.keys(":" + finderHelpCommand + "<CR>")
+	b.keys(":" + gateNoopCommand + "<CR>")
 	h.eventually("別の client が呼んだこと", func() bool { return h.e.extClient["finder"] == h.clientOf(b.term) })
 	g.open("list")
-	h.eventually("両方の client の一覧", func() bool {
-		mine, ok1 := h.finderInput(h.clients()[0])
-		other, ok2 := h.finderInput(h.clientOf(b.term))
-		return ok1 && ok2 && mine == "dd" && other == ""
+	h.eventually("一覧の入力", func() bool { s, ok := h.finderInput(h.clients()[0]); return ok && s == "dd" })
+	h.e.do(func() {
+		if _, ok := h.finderInput(h.clientOf(b.term)); ok {
+			t.Error("一覧が、別の client に出た")
+		}
 	})
 	if got := h.bufferText("a.txt"); got != "one\ntwo\nthree" {
 		t.Errorf("元のバッファ = %q", got)
