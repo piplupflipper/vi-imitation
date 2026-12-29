@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/ext/server"
 )
 
 // shopText は、ホバーの対象を定義するファイルの全文である。中身は Python の形で、名前は shop.go にする（fakels は go のファイルを受け持つ）。
@@ -378,6 +379,42 @@ func TestHoverDefinition(t *testing.T) {
 	h.hoverOn("MAX_IDS")
 	if m := receive(t, h.msgs, "message/show"); m.Level != ext.MessageInfo || m.Text != "ホバーの情報が無い" {
 		t.Errorf("message = %+v", m)
+	}
+}
+
+// 再生中（sync）のホバーは、ハンドラーが戻る前に定義の情報がそろっても、コメントの記号を本体に問い合わせ、コメントの行を出す（#1129）。
+// 順を決めるために、この拡張機能が使わない操作に、hover を呼んで、その応答の後まで戻らないハンドラーを登録する。
+//
+// req: FR-19, FR-515, FR-516
+func TestHoverSyncBeforeHandlerReturns(t *testing.T) {
+	const op = ext.OpDebugStepOver
+	register := func(x *extension) {
+		x.srv.ProviderAsync(op, func(ctx context.Context, b *server.Buffer, p *ext.ProviderInvokeParams, reply func(ext.ProviderInvokeResult, error)) {
+			replied := make(chan struct{})
+			x.hover(ctx, b, p, func(res ext.ProviderInvokeResult, err error) {
+				reply(res, err)
+				close(replied)
+			})
+			<-replied
+		})
+	}
+	h := startHover(t, hostOptions{comment: map[ext.BufferID]string{1: "# %s"}, register: register}, hoverWant{})
+	for _, tt := range []struct {
+		word       string
+		definition any
+		want       string
+	}{
+		{"MAX_IDS", h.maxIDs(), "# 収まる数にする\nMAX_IDS = 100"},
+		{"Shop", link(h.shop, between("class Shop", "return inner(found)"), spanOf(shopText, "Shop")), "# 棚の数\nshelves: int = 3"},
+	} {
+		p, key := at(tt.word)
+		h.answer(hoverWant{Definition: tt.definition, Hover: map[string]any{key: code("int")}})
+		if res := h.command(1, op, p, true); !res.OK {
+			t.Fatalf("%s: ok = false", tt.word)
+		}
+		if got := h.popup().Text; !strings.Contains(got, tt.want) {
+			t.Errorf("%s: popup =\n%s\nwant to contain\n%s", tt.word, got, tt.want)
+		}
 	}
 }
 

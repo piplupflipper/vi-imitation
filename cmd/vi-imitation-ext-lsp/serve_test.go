@@ -138,6 +138,8 @@ type hostOptions struct {
 	hoverExtra time.Duration
 	// comment は、option/get の comment.string に答える値である（バッファの番号から）。無いバッファには誤りを答える。
 	comment map[ext.BufferID]string
+	// register は、nil でなければ、拡張機能を動かす前に呼び、テスト用のハンドラーを足させる。
+	register func(x *extension)
 }
 
 // simBuffer は、本体の役が持つバッファの状態である（editor/state、sim の buffer/edit）。
@@ -223,6 +225,9 @@ func startHost(t *testing.T, o hostOptions) *host {
 		if o.inlayInterval > 0 {
 			c.inlayInterval = o.inlayInterval
 		}
+	}
+	if o.register != nil {
+		o.register(x)
 	}
 	served := make(chan error, 1)
 	go func() { served <- x.srv.Serve(ctx, extR, extW) }()
