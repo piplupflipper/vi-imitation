@@ -469,11 +469,16 @@ func (e *Editor) dropTyped(c *clientView) bool {
 	return had
 }
 
-// dropMouse は、列から client c のマウスの出来事を捨てる。待つ間に受けた出来事の位置は、窓が出る前の画面のものだからである。
+// dropMouse は、列から、client c の端末で受けたマウスの出来事を捨てる。待つ間に受けた出来事の位置は、窓が出る前の画面のものだからである。
+//
+// 部品の client（keyInput.comp）で受けたものは残す。位置はその部品の画面の中のもので、窓が出ても変わらない。部品が閉じたか、
+// ほかの窓に替わっていれば、処理するときに捨てる（componentInput）。
 func (q *keyQueue) dropMouse(c *clientView) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.items = slices.DeleteFunc(q.items, func(k keyInput) bool { return k.c == c && k.paste == "" && k.key.IsMouse() })
+	q.items = slices.DeleteFunc(q.items, func(k keyInput) bool {
+		return k.c == c && k.comp == nil && k.paste == "" && k.key.IsMouse()
+	})
 }
 
 // interruptWindowWait は、窓を待っている client の <C-c> の印が立っていれば、待ちをやめ、<C-c> までに打ったキーを捨てる。

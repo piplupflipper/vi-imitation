@@ -3,6 +3,7 @@ package editor
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -394,7 +395,65 @@ func TestOpensPaneNotAsked(t *testing.T) {
 	}
 }
 
+// click は、端末 term の画面の row 行目を押して離したことを送る。
+func (m *splitMux) click(term *exitTerm, row int) {
+	for _, k := range editcmd.MustParseKeys("<LeftMouse><LeftRelease>") {
+		term.in <- TermEvent{Key: k, MouseRow: row, MouseCol: 5}
+		m.h.sent++
+	}
+}
+
+// フォーカスの通知を待つ間に、木の画面でしたマウスの操作は、キーと同じ順で木が受ける。元の端末でしたものは、窓が出る前の画面の
+// 位置なので捨てる。
+//
+// req: FR-531, FR-185
+func TestOpensPaneMouse(t *testing.T) {
+	m := startFilerSplit(t, nil)
+	m.focus(m.peer.term, true)
+	m.h.eventually("フォーカス", func() bool { return m.c.focus.v.Load() == focusIn })
+	m.peer.keys("<Space>E")
+	m.waiting()
+	comp := m.split()
+	comp.waitScreen("c.txt")
+	comp.keys("j")
+	m.click(comp.term, 3) // c.txt。0 行目はディレクトリである
+	comp.keys("k")
+	m.click(m.peer.term, 1) // 元の画面の 2 行目
+	m.h.arrived()
+	m.h.e.do(func() {
+		if m.c.windowWait == nil || m.tree() != "a.txt" {
+			t.Fatalf("待つ間に処理した: 木のカーソル %s", m.tree())
+		}
+	})
+	m.focus(m.peer.term, false)
+	m.waitTree("b.txt") // クリックが失われると a.txt、k より後に働くと c.txt になる
+}
+
+// ほかの窓を待つ間に、出ているペインの画面でしたマウスの操作も、窓が出た後に、そのペインが受ける。
+//
+// req: FR-518, FR-185
+func TestOpensPaneMouseOtherWindow(t *testing.T) {
+	gate := gates{t: t, dir: t.TempDir()}
+	m := startSplit(t, nil, append(opensSpecs(t, helpFinderGate+gate.path("list")), buildStdExt(t, "vi-imitation-ext-filer"))...)
+	m.peer.keys("<Space>E")
+	comp := m.split()
+	comp.waitScreen("c.txt")
+	m.waitTree("a.txt")
+	m.peer.keys(":finder.help<CR>dd")
+	m.waiting()
+	m.click(comp.term, 3)
+	m.click(m.peer.term, 1)
+	m.h.arrived()
+	gate.open("list")
+	m.h.eventually("一覧の入力と、木のカーソル", func() bool {
+		s, ok := m.h.finderInput(m.c)
+		return ok && s == "dd" && m.h.e.keys.empty() && m.tree() == "c.txt"
+	})
+	m.checkOrigin(0)
+}
+
 // moveTo は、ほかで受けた入力を、部品の client の受けた入力より前に置き、ほかの client の入力の位置を変えない。
+// 別の部品の client で受けたマウスの出来事は、宛先を変えない。
 //
 // req: FR-531
 func TestKeyQueueMoveTo(t *testing.T) {
@@ -417,5 +476,11 @@ func TestKeyQueueMoveTo(t *testing.T) {
 	}
 	if got != "1x23y4" {
 		t.Errorf("順 = %q, want 1x23y4", got)
+	}
+	other := &component{}
+	q.push(keyInput{c: a, comp: other, key: editcmd.Special(editcmd.CodeLeftMouse)})
+	q.moveTo(a, comp)
+	if i := slices.IndexFunc(q.items, func(k keyInput) bool { return k.key.IsMouse() }); q.items[i].comp != other {
+		t.Error("別の部品の client のマウスの宛先を変えた")
 	}
 }

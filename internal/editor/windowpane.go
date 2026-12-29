@@ -121,6 +121,7 @@ func (e *Editor) passToPane(w *windowWait, f *floatState) {
 
 // moveTo は、列の中の client c の入力を、部品の client comp で受けたものにする。comp が受けた入力は、ほかで受けたものの後へ移す。
 // フォーカスは、ほかの端末から comp の端末へ移ったので、comp が受けた入力は後から打ったものである。
+// ほかの部品の client で受けたマウスの出来事は、その画面の中の位置なので、宛先を変えない。
 func (q *keyQueue) moveTo(c *clientView, comp *component) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -131,7 +132,9 @@ func (q *keyQueue) moveTo(c *clientView, comp *component) {
 		case k.comp == comp:
 			after = append(after, k)
 		default:
-			k.comp = comp
+			if k.paste != "" || !k.key.IsMouse() {
+				k.comp = comp
+			}
 			before = append(before, k)
 		}
 	}
