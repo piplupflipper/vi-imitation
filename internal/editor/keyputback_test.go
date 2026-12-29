@@ -143,6 +143,21 @@ func TestKeymapPutBackPasteQuestion(t *testing.T) {
 	}
 }
 
+// 溜めたキーが外部のコマンドを始めたら、貼り付けは、コマンドの出力と展開の残りの後に入れる。
+//
+// req: FR-41, FR-81
+func TestKeymapPutBackPasteShell(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "one\ntwo\n"})
+	h := start(t, Config{WorkDir: dir, Keymap: normalKeys("Q", ":r !sleep 0.05; echo new<CR>rN", "Qd<F9>", "x"), KeyTimeout: time.Hour}, "a.txt")
+	h.keysQueued("Q")
+	h.paste("Z")
+	h.keys("$x")
+	h.waitIdle()
+	if got, want := h.text(), "one\nZNe\ntwo"; got != want {
+		t.Errorf("Q、貼り付け、$x の後の本文 = %q, want %q", got, want)
+	}
+}
+
 // キーの一覧の <CR> が別の割り当ての途中まで一致しても、選んだ行のキーを先に実行し、続けて打ったキーはその後に実行する。
 // マクロの記録と再生でも同じである。
 //
