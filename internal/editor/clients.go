@@ -266,7 +266,7 @@ var ErrHandedOver = errors.New("editor: the files are shown in the clients that 
 func (e *Editor) newClientView(term Terminal, remap *remapper) *clientView {
 	if remap == nil {
 		// 設定の誤りは最初の client を作るときに知らせたので、ここでは捨てる。
-		remap, _ = newRemapper(e.cfg.Keymap, e.leader)
+		remap, _ = newRemapper(e.cfg.Keymap, e.leader, e.keymap)
 	}
 	c := &clientView{}
 	c.v.term, c.v.renderer, c.v.remap = term, e.newRenderer(), remap

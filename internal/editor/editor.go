@@ -443,6 +443,8 @@ type Editor struct {
 	bufs   []*bufferState
 	nextID ext.BufferID
 
+	// input は、handleKeys が処理している（処理し終えた）入力である。イベントループだけが触る（typedInput）。
+	input     keyInput
 	keys      *keyQueue
 	interrupt atomic.Bool
 	// forwarded は、端末から読んで列に積んだキーの数である。テストが、送ったキーを処理し終えたかを知るために使う。
@@ -818,7 +820,7 @@ func New(term Terminal, cfg Config) (*Editor, error) {
 	warnings = append(warnings, e.collectStatusExtensions()...)
 	var w2 []error
 	var remap *remapper
-	remap, w2 = newRemapper(cfg.Keymap, leader)
+	remap, w2 = newRemapper(cfg.Keymap, leader, e.keymap)
 	warnings = append(warnings, w2...)
 	user := userKeymap{
 		actions: cfg.KeymapActions, commands: cfg.KeymapCommands,

@@ -1,6 +1,7 @@
 package command
 
 import (
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -712,12 +713,19 @@ func (s *State) undoCursor(u buffer.UndoInfo) buffer.Position {
 }
 
 // actCommandLine は、: である。コマンドラインモードへ移る。
-// ビジュアルモードからは、選択を抜けて、選択した行の範囲 '<,'> を入力した状態で始める（Vim と同じ）。
-func actCommandLine(s *State, _ editcmd.Command) error {
+// ビジュアルモードからは、選択を抜けて、選択した行の範囲 '<,'> を入力した状態で始める（Vim と同じ）。回数は使わない。
+// ノーマルモードの回数は、カーソルの行からの行数の範囲にして入力した状態で始める。3: は .,.+2、1: は . である（Vim 9.1 と同じ。#634）。
+// 範囲を取らないコマンドを続けて打つと、範囲の誤り（E481）になる。
+func actCommandLine(s *State, c editcmd.Command) error {
 	s.cmdline = s.cmdline[:0]
-	if s.mode.visual() {
+	switch {
+	case s.mode.visual():
 		s.exitVisual()
 		s.cmdline = append(s.cmdline, []rune("'<,'>")...)
+	case c.CountGiven && c.Count > 1:
+		s.cmdline = append(s.cmdline, []rune(fmt.Sprintf(".,.+%d", c.Count-1))...)
+	case c.CountGiven:
+		s.cmdline = append(s.cmdline, '.')
 	}
 	s.mode = ModeCommandLine
 	s.beginHistory()

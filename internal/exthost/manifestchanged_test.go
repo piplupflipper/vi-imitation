@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/rpc"
 )
 
 // 宣言ファイルが変わった拡張機能を起動しないことと、確かめが戻らないときの扱い（Config.CheckManifest。基本設計 5.6）を確かめる。
@@ -44,13 +46,13 @@ func (m *manifestCheck) config(c *Config) {
 	}
 }
 
-// waitStuck は、これまでに n 回待たせるまで待つ。
-func (m *manifestCheck) waitStuck(t *testing.T, n int32) {
+// waitStuck は、確かめを 1 回待たせるまで待つ。
+func (m *manifestCheck) waitStuck(t *testing.T) {
 	t.Helper()
 	deadline := time.Now().Add(waitTimeout)
-	for m.waiting.Load() < n {
+	for m.waiting.Load() < 1 {
 		if time.Now().After(deadline) {
-			t.Fatalf("manifest checks waiting = %d, want %d", m.waiting.Load(), n)
+			t.Fatal("no manifest check is waiting")
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -221,7 +223,7 @@ func TestRestartWhileChecking(t *testing.T) {
 	m.stuck.Store(true)
 	from := hs.mark()
 	hs.restart("x")
-	m.waitStuck(t, 1)
+	m.waitStuck(t)
 	hs.restart("x")
 	if err := hs.h.Call(ctx, "x", methodState, nil, callTimeout, nil); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("Call while checking = %v, want ErrUnavailable", err)
@@ -235,6 +237,40 @@ func TestRestartWhileChecking(t *testing.T) {
 		t.Errorf("checks that waited = %d, want 1", n)
 	}
 	tr.checkProcesses(t, 2, 1)
+}
+
+// 確かめが戻らない間も、前のプロセスは動いているので、保存の前の処理（SendWillSave）は前のプロセスへ届く（基本設計 5.6）。
+// 同じ間の Send は、停止中と同じく断る。
+//
+// req: FR-505
+func TestWillSaveWhileChecking(t *testing.T) {
+	m := newManifestCheck()
+	tr := newTracked(t, "", modeNormal)
+	tr.spec.Manifest.SaveHook = true
+	hs := newHarness(t, []Spec{tr.spec}, m.config, true)
+	if err := hs.h.OpenBuffer(snapshot(1, "", buffer.New("a"))); err != nil {
+		t.Fatal(err)
+	}
+	hs.startTracked()
+	m.stuck.Store(true)
+	hs.restart("x")
+	m.waitStuck(t)
+	if _, err := hs.h.Send("x", ext.MethodMotionResolve, ext.MotionResolveParams{Buffer: 1}, SendOptions{}); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("Send while checking = %v, want ErrUnavailable", err)
+	}
+	if _, err := hs.h.SendWillSave("x", ext.BufferWillSaveParams{Buffer: 1}, SendOptions{Tag: "save"}); err != nil {
+		t.Fatalf("SendWillSave while checking = %v", err)
+	}
+	qr := hs.waitEvent("the result of buffer/willSave", func(ev Event) bool {
+		q, ok := ev.(*QueryResult)
+		return ok && q.Tag == "save"
+	}).(*QueryResult)
+	// 偽の拡張機能は buffer/willSave を知らないので、届けば MethodNotFound で答える。届かなければ、別の誤り（ErrUnavailable）になる。
+	var re *rpc.Error
+	if !errors.As(qr.Err, &re) || re.Code != rpc.CodeMethodNotFound {
+		t.Errorf("result = %v, want the answer of the extension", qr.Err)
+	}
+	m.release()
 }
 
 // 確かめの途中にほかの指示か異常が来たら、後の指示か、そのときの状態に従う。
@@ -272,7 +308,7 @@ func TestRestartInterruptedWhileChecking(t *testing.T) {
 			m.stuck.Store(true)
 			from := hs.mark()
 			hs.restart("x")
-			m.waitStuck(t, 1)
+			m.waitStuck(t)
 			tt.do(hs)
 			hs.waitChanges(from, "x", tt.before...)
 			if tt.released {
@@ -327,7 +363,7 @@ func TestCloseWhileCheckingManifest(t *testing.T) {
 		}
 		m.stuck.Store(true)
 		hs.restart("x")
-		m.waitStuck(t, 1)
+		m.waitStuck(t)
 		done := make(chan error, 1)
 		go func() { done <- hs.h.Close() }()
 		select {

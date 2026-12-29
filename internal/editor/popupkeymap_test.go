@@ -83,6 +83,9 @@ func TestPopupFocusWithCtrlWKeymap(t *testing.T) {
 		{"<C-w>p に popup-focus", sub, map[string]string{"<C-w>p": "popup-focus"}, []string{"<C-w>p"}, focused, plain},
 		{"<C-w><C-w> に popup-focus", sub, map[string]string{"<C-w><C-w>": "popup-focus"}, []string{"<C-w><C-w>"}, focused, plain},
 		{"3 個のキーの列に <C-w>w", with("<C-w>ab", "<C-w>w"), nil, []string{"<C-w>a", "b"}, focused, plain},
+		// 3 個目のキー（c）にも割り当てがあっても、<C-w>ac の途中のキーなので展開しない（#1027）。
+		{"3 個のキーの列に popup-focus", map[string]string{"<C-w>ab": "x", "c": "x"}, map[string]string{"<C-w>ac": "popup-focus"}, []string{"<C-w>ac"}, focused, plain},
+		{"3 個のキーの列の途中の時間切れ", map[string]string{"<C-w>ab": "x", "c": "x"}, map[string]string{"<C-w>ac": "popup-focus"}, []string{"<C-w>a", keyTimeoutStep, "c"}, focused, plain},
 		{"長い列のある <C-w>p の時間切れ", map[string]string{"<C-w>p": "<C-w>w", "<C-w>pp": "x"}, nil, []string{"<C-w>p", keyTimeoutStep}, focused, plain},
 
 		{"<C-w>v", sub, nil, []string{"<C-w>v"}, closed, replaced},

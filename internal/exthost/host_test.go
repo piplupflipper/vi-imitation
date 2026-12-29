@@ -659,6 +659,56 @@ func TestSendDeliversResultLater(t *testing.T) {
 	}
 }
 
+// 稼働中の拡張機能への問い合わせは、Send の後の変更（buffer/change）にも次の Send にも追い越されず、送った順に届く（#772）。
+// 追い越されると、拡張機能の複製のバージョン番号が問い合わせより進み、ext/server が問い合わせを誤りにする。
+//
+// req: FR-18
+func TestSendKeepsOrder(t *testing.T) {
+	hs := newHarness(t, []Spec{fakeSpec(t, "x", modeNormal, "")}, nil, true)
+	b := buffer.New("a")
+	if err := hs.h.OpenBuffer(snapshot(1, "", b)); err != nil {
+		t.Fatal(err)
+	}
+	hs.h.Activate(ext.ActivationTextObject, "x.obj")
+	hs.waitState("x", StateRunning)
+
+	const n = 200
+	var want []string
+	for i := range n {
+		// 問い合わせを 2 つ続けて送ってから変更を送る。偽の拡張機能は command/execute の ID を記録するので、問い合わせどうしの順も分かる。
+		for j := range 2 {
+			p := ext.CommandExecuteParams{Buffer: 1, Version: ext.Version(b.Version()), ID: fmt.Sprintf("q%d", 2*i+j)}
+			if _, err := hs.h.Send("x", ext.MethodCommandExecute, p, SendOptions{Tag: p.ID}); err != nil {
+				t.Fatal(err)
+			}
+			want = append(want, "command:"+p.ID+":withheld=false")
+		}
+		c, err := b.Apply(buffer.Transaction{BaseVersion: b.Version(), Edits: []buffer.Edit{{Text: "z"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := hs.h.ChangeBuffer(1, c); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, fmt.Sprintf("change:1:%d->%d", c.Before, c.After))
+	}
+
+	var got []string
+	for _, l := range hs.fakeState().Log {
+		if strings.HasPrefix(l, "command:") || strings.HasPrefix(l, "change:") {
+			got = append(got, l)
+		}
+	}
+	for i := range min(len(got), len(want)) {
+		if got[i] != want[i] {
+			t.Fatalf("%d 件目 = %s, want %s（送った順に届いていない）", i, got[i], want[i])
+		}
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%d 件が届いた、want %d 件", len(got), len(want))
+	}
+}
+
 // SendOptions.Into を渡すと、応答を受け取った goroutine で結果を読み込み、QueryResult.Value で渡す（基本設計 6.3 の 2/2 の
 // 「絞り込みとキーの応答」）。読み込めない結果は Err にし、Value は nil である。
 func TestSendDecodesInto(t *testing.T) {

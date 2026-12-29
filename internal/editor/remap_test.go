@@ -32,7 +32,7 @@ func TestRemapperLeader(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r, errs := newRemapper(keymap, leader)
+		r, errs := newRemapper(keymap, leader, input.DefaultKeymap())
 		if len(errs) != 0 {
 			t.Fatalf("leader %q: errs = %v", c.leader, errs)
 		}
@@ -142,7 +142,7 @@ func TestRemapperDuplicateLHS(t *testing.T) {
 		"normal": {"<leader>w": "yy", "<Space>w": "x", "<Leader>w": "dd", "<space>w": "p"},
 	}
 	for range 50 {
-		r, errs := newRemapper(keymap, nil)
+		r, errs := newRemapper(keymap, nil, input.DefaultKeymap())
 		if len(errs) != 3 {
 			t.Fatalf("errs = %v", errs)
 		}
@@ -168,7 +168,7 @@ func TestRemapper(t *testing.T) {
 	r, errs := newRemapper(map[string]map[string]string{
 		"normal": {"ab": "X", "abc": "Y", "Q": "ab", "<Foo>": "x", "<F5>": "dd", "<Insert>": "i"},
 		"nomode": {"a": "b"},
-	}, nil)
+	}, nil, input.DefaultKeymap())
 	if len(errs) != 2 {
 		t.Errorf("errs = %v", errs)
 	}
@@ -205,11 +205,43 @@ func TestRemapper(t *testing.T) {
 	}
 }
 
-// ノーマルモードの <C-w> で始まる登録に進めなくなったら、<C-w> と、続く 1 個のキーを展開せずに渡す（#1025）。
-// その後のキーと、ほかのモードでは、今までどおり読み直して展開する。
+// 割り当てが 1 つも無ければ、どのモードでも、打ったキーを溜めずに 1 個ずつそのまま渡し、State が待っている操作も先に確定させない。
+func TestRemapperEmpty(t *testing.T) {
+	r, errs := newRemapper(map[string]map[string]string{}, nil, input.DefaultKeymap())
+	if len(errs) != 0 {
+		t.Fatalf("errs = %v", errs)
+	}
+	for _, mode := range []mapMode{mapNone, mapNormal, mapVisual, mapInsert, mapCommandLine} {
+		p := input.NewParser(input.DefaultKeymap())
+		for _, k := range editcmd.MustParseKeys(`3"adwgccgc<C-w>w<Esc>`) {
+			r.push(keyInput{key: k})
+			if r.settles(p, nil, true) {
+				t.Errorf("モード %d の %v: 待っている操作を先に確定させる", mode, k)
+			}
+			keys, ok := r.next(mode, false, false)
+			if !ok || len(keys) != 1 || keys[0] != (remapKey{key: k}) || r.pendingKeys() {
+				t.Errorf("モード %d の %v: next = %v, %v、溜めた列 %v", mode, k, keys, ok, r.pending)
+			}
+			p.Feed(k)
+		}
+	}
+}
+
+// ノーマルモードの登録に進めなくなったら、先頭のキーを渡し、残りは、先頭のキーの列が続く間は展開せずに渡す（#1025、#1027）。
+// 列が終わった後のキーと、ほかのモードでは、読み直して展開する。
+// <C-w>a は、操作の表に <C-w>a で始まる登録が無ければ 2 個で終わる列なので、続く w を展開する（Vim 9.1 と同じ）。
+// 登録（<C-w>ac）があれば、続くキーは列の途中のキーなので、展開しない。
+//
+// req: FR-41
 func TestRemapperCtrlW(t *testing.T) {
-	keymap := map[string]string{"<C-w>v": "X", "<C-w>ab": "Y", "w": "b", "gz": "Z"}
-	r, errs := newRemapper(map[string]map[string]string{"normal": keymap, "insert": keymap}, nil)
+	keymap := map[string]string{"<C-w>v": "X", "<C-w>ab": "Y", "<C-w>pb": "Y", "w": "b", "c": "x", "gz": "Z"}
+	km := input.DefaultKeymap()
+	if err := km.Bind(input.Binding{
+		Keys: editcmd.MustParseKeys("<C-w>pc"), Modes: input.MapNormal, Kind: input.BindAction, Ref: editcmd.Ref{ID: "popup-focus"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r, errs := newRemapper(map[string]map[string]string{"normal": keymap, "insert": keymap}, nil, km)
 	if len(errs) != 0 {
 		t.Fatalf("errs = %v", errs)
 	}
@@ -223,9 +255,12 @@ func TestRemapperCtrlW(t *testing.T) {
 		{mapNormal, "<C-w><C-w>", "<C-w><C-w>", ""},
 		{mapNormal, "<C-w>g", "<C-w>g", ""},
 		{mapNormal, "<C-w>aw", "<C-w>ab", ""},
+		{mapNormal, "<C-w>pc", "<C-w>pc", ""},
+		{mapNormal, "<C-w>pcw", "<C-w>pcb", ""},
 		{mapNormal, "<C-w>", "", "<C-w>"},
 		{mapNormal, "<C-w>a", "", "<C-w>a"},
-		{mapNormal, "gw", "gb", ""},
+		{mapNormal, "gw", "gw", ""},
+		{mapNormal, "gww", "gwb", ""},
 		{mapInsert, "<C-w>w", "<C-w>b", ""},
 	} {
 		var out []editcmd.Key

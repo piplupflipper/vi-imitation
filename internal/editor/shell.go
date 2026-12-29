@@ -47,7 +47,7 @@ type shellJob struct {
 	// interrupted は、<C-c> で中断したかである。
 	interrupted bool
 	// replay は、マクロの再生の途中で始めたときの、再生の残りである（command.ErrShellPending）。
-	// heldInput は、キーマップの展開の残りと貼り付けである。
+	// heldInput は、キーマップの展開の残りである。
 	// どれも、出力を入れ終えた後に、この順で続ける。実行できなかった、中断したときは捨てる（Vim の再生とキーマップが誤りで止まるのと同じ）。
 	replay []command.ReplaySegment
 	heldInput
@@ -186,7 +186,7 @@ func (e *Editor) shellFinished(o shellOutcome) {
 // コマンドを打ったバッファ bs の command.State.FinishShell へ渡し、止めていたマクロの再生の残り replay を続ける。
 // :! と :{range}! の終わり（shellFinished）と、:terminal.popup の起動を頼んだ後（startPopupShell）が、同じ手順で終えるための関数である。
 // FinishShell が失敗したら（中断、実行できない、バッファが変わった）、失敗は handleResult が知らせ、再生とキーマップの展開の残りを捨てて false を返す。
-// キーマップの展開の残りと貼り付け（heldInput）は続けない。外部のコマンドの実行の間に止めていたもの（shellJob.heldInput）は
+// キーマップの展開の残り（heldInput）は続けない。外部のコマンドの実行の間に止めていたもの（shellJob.heldInput）は
 // 呼び出し側が resumeInput で続ける。:terminal.popup は外部のコマンドの実行として持たず、止めていないので、続けるものが無い。
 func (e *Editor) finishShellRequest(bs *bufferState, req *ex.ShellRequest, out []byte, status int, err error, replay []command.ReplaySegment) bool {
 	if e.handleResult(bs, bs.state.FinishShell(req, out, status, err)) != nil {
