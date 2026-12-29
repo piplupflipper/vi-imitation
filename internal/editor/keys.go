@@ -37,6 +37,10 @@ type keyInput struct {
 type keyQueue struct {
 	mu    sync.Mutex
 	items []keyInput
+	// front は、items と同じ配列の、items のすぐ前にある、取り出した後の空きである。長さが空きの数を表す。
+	// 列へ戻す入力（putBack）を、列の残りを複製せずに置くために使う。items を別の配列に作り直すと（append で伸びたときを含む）、
+	// items のすぐ前でなくなる。このため、front は frontRoom で確かめてから使い、items だけを書き換える関数は front に触れなくてよい。
+	front []keyInput
 	// ready は、列が空でないことを知らせる。容量 1 で、取り出した後も残っていれば知らせ直す。
 	ready chan struct{}
 }
@@ -52,8 +56,12 @@ func (q *keyQueue) push(in keyInput) {
 
 // putBack は、取り出した入力 in を、列の先頭へ戻す。戻した入力は、まだ処理していない入力として、ほかの入力と同じく扱う
 // （keyAllowed で待たせ、<C-c> で捨てる）。
+//
+// 戻す入力は先に取り出したものなので、ふつうは items の前に空きがあり、列の長さに依らない手間で戻せる。
+// 空きが足りないのは、取り出した後に読む goroutine が積んで、items が別の配列へ移ったときだけである。
 func (q *keyQueue) putBack(in ...keyInput) {
-	if len(in) == 0 {
+	n := len(in)
+	if n == 0 {
 		return
 	}
 	in = slices.Clone(in)
@@ -61,9 +69,39 @@ func (q *keyQueue) putBack(in ...keyInput) {
 		in[i].putBack = true
 	}
 	q.mu.Lock()
-	q.items = slices.Concat(in, q.items)
+	if room := q.frontRoom(); room >= n {
+		q.items = q.front[room-n : room+len(q.items)]
+		copy(q.items, in)
+		q.front = q.front[:room-n]
+	} else {
+		q.items = slices.Concat(in, q.items)
+	}
 	q.mu.Unlock()
 	signal(q.ready)
+}
+
+// frontRoom は、items のすぐ前にある空きの数を返す。front が items のすぐ前でなくなっていれば 0 である。q.mu を持って呼ぶ。
+func (q *keyQueue) frontRoom() int {
+	n := len(q.front)
+	if len(q.items) == 0 || cap(q.front) <= n || &q.front[:n+1][n] != &q.items[0] {
+		return 0
+	}
+	return n
+}
+
+// remove は、items の i 番目を取り除く。後ろをずらさずに、前の i 個を 1 つ後ろへずらし、先頭の 1 個を空き（front）にする。
+// 取り出すのはほとんどが先頭（i が 0）なので、列の長さに依らない手間で済む。q.mu を持って呼ぶ。
+func (q *keyQueue) remove(i int) {
+	room := q.frontRoom()
+	if room == 0 {
+		q.front = q.items[:0]
+	}
+	copy(q.items[1:i+1], q.items[:i])
+	q.items[0] = keyInput{} // 取り出した入力の client を、配列に残さない
+	q.front, q.items = q.front[:room+1], q.items[1:]
+	if len(q.items) == 0 {
+		q.items, q.front = q.front[:0], nil // 空になったら、配列を初めから使い直す
+	}
 }
 
 // putBackKeys は、client c の、列へ戻した入力（putBack）の先頭から、続くキーを返す。貼り付けか、戻していない入力の手前で止める。
@@ -116,7 +154,7 @@ func (q *keyQueue) popFor(allowed func(*clientView) bool) (keyInput, bool) {
 		if !allowed(k.c) {
 			continue
 		}
-		q.items = slices.Delete(q.items, i, i+1)
+		q.remove(i)
 		if len(q.items) > 0 {
 			signal(q.ready)
 		}
