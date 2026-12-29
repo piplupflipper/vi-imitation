@@ -11,22 +11,35 @@ import (
 //
 // req: FR-07, FR-81
 func TestReplayUndoKeepsEarlierUnit(t *testing.T) {
-	s := setup(t, "|abcdef")
-	feedKeys(s, "xx")
-	s.registers.named[0] = Register{Text: "u:.!cat\rx", keys: editcmd.MustParseKeys("u:.!cat<CR>x"), filled: true}
-	res := feedKeys(s, "@a")
-	last := res[len(res)-1]
-	for steps := 0; last.Shell != nil && steps < 5; steps++ {
-		out, status, err := shCommand(last.Shell.Cmd, last.Shell.Input)
-		if fin := s.FinishShell(last.Shell, out, status, err); fin.Err != nil {
-			t.Fatalf("FinishShell: %v", fin.Err)
+	for _, tt := range []struct {
+		macro string
+		// want は、再生の後と、u を 1 回ずつ打った後の本文である。
+		want []string
+	}{
+		{"u:.!cat<CR>x", []string{"cdef", "bcdef", "abcdef"}},
+		// 再生が作った単位でも、u と <C-r> の後の変更はつながない。
+		{"xu<C-r>:.!cat<CR>x", []string{"ef", "def", "cdef", "bcdef"}},
+	} {
+		s := setup(t, "|abcdef")
+		feedKeys(s, "xx")
+		keys := editcmd.MustParseKeys(tt.macro)
+		s.registers.named[0] = Register{Text: rawText(keys), keys: keys, filled: true}
+		res := feedKeys(s, "@a")
+		last := res[len(res)-1]
+		for steps := 0; last.Shell != nil && steps < 5; steps++ {
+			out, status, err := shCommand(last.Shell.Cmd, last.Shell.Input)
+			if fin := s.FinishShell(last.Shell, out, status, err); fin.Err != nil {
+				t.Fatalf("FinishShell: %v", fin.Err)
+			}
+			last = s.ContinueReplay(last.Remaining)
 		}
-		last = s.ContinueReplay(last.Remaining)
-	}
-	for _, step := range []struct{ key, want string }{{"", "cdef"}, {"u", "bcdef"}, {"u", "abcdef"}} {
-		feedKeys(s, step.key)
-		if got := s.buf.Text(); got != step.want {
-			t.Fatalf("%q の後 = %q, want %q", step.key, got, step.want)
+		for i, want := range tt.want {
+			if i > 0 {
+				feedKeys(s, "u")
+			}
+			if got := s.buf.Text(); got != want {
+				t.Fatalf("%s の後に u を %d 回 = %q, want %q", tt.macro, i, got, want)
+			}
 		}
 	}
 }

@@ -677,6 +677,8 @@ func actUndo(redo bool) actionFunc {
 			}
 			return failf("already at oldest change")
 		}
+		// 再生の中の u と <C-r> の後の変更は、その前の単位へつながない（Vim 9.1 と同じ。replayundo.go の replayUnit）。
+		s.playUndoStart = s.buf.UndoSeq()
 		s.setCursorNormal(s.cursor)
 		return nil
 	}

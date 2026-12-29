@@ -46,6 +46,8 @@ func TestReplayUndoAcrossComponents(t *testing.T) {
 		{"再生の前の変更", "x", "x" + find + "x", "", "@a", "defgh", []string{"bcdefgh", text}, []string{"bcdefgh", "defgh"}},
 		{"待ちの後だけの変更と、再生の前の変更", "x", find + "x", "", "@a", "cdefgh", []string{"bcdefgh", text}, []string{"bcdefgh", "cdefgh"}},
 		{"再生の中の u の後の待ち", "xx", "u" + find + "x", "", "@a", "cdefgh", []string{"bcdefgh", text}, []string{"bcdefgh", "cdefgh"}},
+		{"再生の中の u と <C-r> の後の待ち", "xx", "xu\x12" + find + "x", "", "@a", "efgh", []string{"defgh", "cdefgh", "bcdefgh", text}, []string{"bcdefgh", "cdefgh", "defgh", "efgh"}},
+		{"u と <C-r> の後の変更と待ち", "xx", "xu\x12x" + find + "x", "", "@a", "fgh", []string{"defgh", "cdefgh"}, []string{"defgh", "fgh"}},
 		{"回数付きの再生", "", "x" + find + "x", "", "2@a", "efgh", []string{text}, []string{"efgh"}},
 		{"入れ子のマクロ", "", "x@bx", "x" + find + "x", "@a", "efgh", []string{text}, []string{"efgh"}},
 		{"2 回の再生", "", "x" + find + "x", "", "@a@a", "efgh", []string{"cdefgh", text}, []string{"cdefgh", "efgh"}},

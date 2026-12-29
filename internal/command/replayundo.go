@@ -59,6 +59,7 @@ func (s *State) beginContinuedGroup() {
 // replayUnit は、アンドゥの履歴の末尾の単位を、いちばん外側の再生が作っていれば、それをつなぐ単位として返す。作っていなければ 0 を返す。
 // 再生が u で前の変更を取り消した後の末尾は、再生より前の変更の単位なので返さない。返すと、続きの変更が、再生より前の変更と
 // 1 つの単位になり、1 回の u で両方が戻る。
+// u と <C-r> は playUndoStart を進める（actUndo）ので、再生が作った単位でも、その後に u か <C-r> を打っていれば返さない。
 func (s *State) replayUnit() undoJoin {
 	if tip := s.buf.UndoTip(); tip > s.playUndoStart {
 		return undoJoin{tip: tip, start: s.playUndoStart}
