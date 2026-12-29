@@ -270,7 +270,7 @@ func TestHoverDefinition(t *testing.T) {
 		want       string
 		format     ext.PopupFormat
 	}{
-		{"クラス", "Shop", code("<class 'Shop'>"), link(h.shop, class, spanOf(shopText, "Shop")), py("<class 'Shop'>") + where(23), md},
+		{"クラス", "Shop", code("<class 'Shop'>"), link(h.shop, class, spanOf(shopText, "Shop")), py("<class 'Shop'>") + "\n---\n```go\n# 棚の数\nshelves: int = 3  # 固定\ndef __init__(self, owner)\ndef find(self, name)\n```" + where(23), md},
 		{
 			"関数", "total", code("def total(items) -> int"),
 			link(h.shop, between("def total", "sum(items)"), spanOf(shopText, "total")),

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"flag"
@@ -56,7 +57,8 @@ type hoverAnswers struct {
 	Symbols map[string]json.RawMessage `json:"symbols"`
 	// Hover は、"ファイルの名前:行:文字" から、textDocument/hover の答えへの対応である。
 	Hover map[string]json.RawMessage `json:"hover"`
-	// Wait は、メソッドから、そのファイルができるまで答えを待たせるパスへの対応である。
+	// Wait は、メソッド（"textDocument/hover"）か、メソッドとファイルの名前（"textDocument/hover shop.go"）から、
+	// そのファイルができるまで答えを待たせるパスへの対応である。
 	// 待つ間に取り消されたら、"<メソッド> cancelled" の行を書いて誤りを返す。
 	Wait map[string]string `json:"wait"`
 	// Fail は、誤りを返すメソッドである。
@@ -116,7 +118,7 @@ func answerHover(ctx context.Context, req *rpc.Request, reply rpc.Replier) bool 
 	default:
 		res = a.Hover[fmt.Sprintf("%s:%d:%d", name, p.Position.Line, p.Position.Character)]
 	}
-	wait := a.Wait[req.Method]
+	wait := cmp.Or(a.Wait[req.Method+" "+name], a.Wait[req.Method])
 	if wait == "" {
 		// 待たせない答えは、実物の言語サーバーと同じく、受け取った順に返す。
 		_ = reply(res, rerr)

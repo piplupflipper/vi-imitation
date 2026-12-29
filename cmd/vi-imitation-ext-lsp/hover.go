@@ -17,9 +17,10 @@ import (
 	"github.com/piplupflipper/vi-imitation/ext/server"
 )
 
-// ホバー（本体の操作 hover）を処理する（基本設計 6.3 の「ホバーに足す情報」。FR-30、FR-515）。
+// ホバー（本体の操作 hover）を処理する（基本設計 6.3 の「ホバーに足す情報」。FR-30、FR-515、FR-516）。
 //
 // 言語サーバーの説明（textDocument/hover）の後に、定義の場所と、対象が定数、変数、フィールドなら定義の行を足す。
+// 対象がクラスなら、公開メソッドの型と公開フィールドの定義の行を足す（hovermembers.go）。
 // 足す情報は、textDocument/definition と、定義のファイルの textDocument/documentSymbol から作る。
 
 // hoverExtraTimeout は、ホバーに足す情報を待つ時間の上限である（仮。#1050）。過ぎたら、そろった分だけを出す。
@@ -118,8 +119,11 @@ func (x *extension) addDefinition(ctx context.Context, r, def *request, word str
 		return
 	}
 	text := b.text
-	if d.isVariable(word, text) {
+	switch {
+	case d.isVariable(word, text):
 		b.add(r.languageID, d.definitionLines(text))
+	case len(d.members) > 0:
+		b.add(r.languageID, memberLines(d.members, text, word))
 	}
 	b.add("", []string{d.where})
 }
@@ -200,6 +204,8 @@ type hoverDefinition struct {
 	symbol *documentSymbol
 	// comment は、設定 comment.string のコメントの記号の、前と後ろである。分からなければどちらも空である。
 	comment [2]string
+	// members は、定義がクラスなら、ホバーに出すメンバーである（hovermembers.go）。
+	members []member
 }
 
 // hoverDefinition は、textDocument/definition の応答 r を待ち、最初の定義について情報を集める。
@@ -284,6 +290,11 @@ func (x *extension) readDefinition(ctx context.Context, r *request, path string,
 	d.listed = syms != nil
 	d.symbol = symbolAt(syms, d.name.Start)
 	d.comment, err = x.commentMarks(ctx, r, h)
+	if d.symbol != nil && classKinds[d.symbol.Kind] {
+		var merr error
+		d.members, merr = collectMembers(ctx, h, d.symbol.Children, d.comment, r.languageID == "python")
+		err = errors.Join(err, merr)
+	}
 	return err
 }
 
