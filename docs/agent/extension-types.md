@@ -229,9 +229,10 @@ command/execute の params である。
   再生の結果を変えない表示（popup/show、message/show）は、true でも後から届けてよい。
   ポップアップを開くコマンドは、開いてから応答する。宣言ファイルの opens に window を書いたコマンド（OpensWindow（window）。API 0.56.0 から）と、
   本体の :help が呼ぶ finder.help では、再生中でなくても true にする（窓が出るまでに打ったキーを、窓へ渡すため）。
-- `windowToken`（`string`、省ける）: このコマンドの窓の番号札である（API 0.56.0 で足した）。宣言ファイルの opens に window を書いたコマンド
-  （OpensWindow（window））を、再生中でないときに頼むと入る。ほかでは空である。
-  拡張機能は、このコマンドの窓を開く popup/open か pane/open の WindowToken に、受け取った値をそのまま入れる。空なら空のまま入れてよい。
+- `windowToken`（`string`、省ける）: このコマンドの窓か入力の問いの番号札である（API 0.56.0 で足した）。宣言ファイルに opens を書いた
+  コマンド（OpensWindow（window）、OpensInput（input））を、再生中でないときに頼むと入る。ほかでは空である。
+  拡張機能は、このコマンドの窓を開く popup/open か pane/open か、問いを出す input/ask の WindowToken に、受け取った値をそのまま入れる。
+  空なら空のまま入れてよい。
   値の形は決まっていない。本体は、頼むたびに違う値にし、同じ値を使い回さない。
 - `withheld`（`bool`、省ける）: 本体が Buffer を不正な UTF-8 か大きすぎるために拡張機能へ送っていない（[BufferOpenParams]）ことを表す。
   拡張機能は Buffer の複製を持っていないが、バッファを使わないコマンド（デバッグの再開など）は実行できる。
@@ -635,6 +636,11 @@ provider/invoke の params である。
 - `count`（`int`）: 回数である。0 は省略を表す。
 - `args`（`json.RawMessage`、省ける）: 操作の引数である。無ければ省く。形は `vi-imitation --docs extensions Operation` にある（{"peek":true}、{"text":"..."}）。
 - `sync`（`bool`、省ける）: CommandExecuteParams.Sync と同じく、本体がマクロかドットリピートを再生していることを表す。
+  一覧の操作（OpReferences（references）、OpDocumentSymbols（documentSymbols）、OpWorkspaceSymbols（workspaceSymbols））では、API 0.58.0 から、再生中でなくても true にする。
+  窓が出るまでに打ったキーを、一覧の窓へ渡すためである。提供者は、窓を popup/open で開いてから応答する（OpensWindow（window） の取り決めと
+  同じ）。候補が 1 つなら、窓を開かずに、移動先を応答の Open で返してよい。本体は、残したキーを捨てて移る。
+- `windowToken`（`string`、省ける）: CommandExecuteParams.WindowToken と同じ、一覧の窓の番号札である（API 0.58.0 で足した）。
+  一覧の操作を、再生中でないときに頼むと入る。ほかでは空である。提供者は、一覧を開く popup/open の WindowToken に入れる。
 - `withheld`（`bool`、省ける）: CommandExecuteParams.Withheld と同じく、本体が Buffer を拡張機能へ送っていないことを表す。
   デバッグの続行のように、バッファを使わない操作はそのまま行える。
 
@@ -1539,6 +1545,9 @@ choice/ask と同じ 1 本の列に並べ、一度に 1 つの問いだけを出
 
 - `title`（`string`）: 問いの文である。入力の前置きとして出す（"式: " のように、区切りの空白も含めて渡す）。改行を含めない。
 - `default`（`string`、省ける）: 入力の初めの中身（既定値）である。省ける。改行を含めない。
+- `windowToken`（`string`、省ける）: この問いを頼んだコマンドの番号札（CommandExecuteParams.WindowToken）である（API 0.58.0 で足した）。
+  本体は、番号札の合う問いだけを、そのコマンドの問いとみなし、頼んだ client に出して、問いが届くまでに打ったキーを答えにする。
+  省くか、本体の知らない値なら、どのコマンドの問いでもないものとして出す。古い本体は読まずに捨てる。
 
 #### `InputAskResult`
 

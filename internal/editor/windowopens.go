@@ -31,34 +31,51 @@ import (
 // 届いた順と応答の順からは、どのコマンドの窓かを推測しない。拡張機能はコマンドを並行に処理してよく、頼まれた順と違う順で窓を開き、
 // 応答するので、順からは決まらない場合が残るためである。
 
-// windowCommands は、宣言ファイルの opens で、窓を開くと宣言したコマンドの集合を作る。
-func windowCommands(specs []exthost.Spec) map[editcmd.Ref]bool {
-	out := map[editcmd.Ref]bool{}
+// windowCommands は、宣言ファイルの opens で、窓か入力の行を開くと宣言したコマンドから、開くものの種類への表を作る。
+func windowCommands(specs []exthost.Spec) map[editcmd.Ref]ext.OpensKind {
+	out := map[editcmd.Ref]ext.OpensKind{}
 	for _, s := range specs {
 		for _, c := range s.Manifest.Contributes.Commands {
-			if c.Opens == ext.OpensWindow {
-				out[editcmd.Ref{Extension: s.Manifest.ID, ID: c.ID}] = true
+			if c.Opens != "" && c.Opens.Known() {
+				out[editcmd.Ref{Extension: s.Manifest.ID, ID: c.ID}] = c.Opens
 			}
 		}
 	}
 	return out
 }
 
-// windowAction は、窓を開くと宣言したコマンド ref を頼み、窓が出るのを待ち始める。宣言していなければ、done を偽にして返す。
+// windowAction は、窓か入力の行を開くと宣言したコマンド ref を頼み、出るのを待ち始める。宣言していなければ、done を偽にして返す。
 // 再生中は、ほかのコマンドと同じ再生の待ち（replaywait.go）を使うので、呼び出し側が呼ばない。
 //
-// req: FR-518
+// 入力の行を開くコマンドには、sync を付けない。問いの答えはマクロに記録されないので、拡張機能は、sync が付いていれば断るためである。
+//
+// req: FR-518, FR-529
 func (x *extQuery) windowAction(ref editcmd.Ref, b *buffer.Buffer, q command.ActionQuery) (done bool, err error) {
-	e, bs := x.e, x.bs
-	if !e.windowCommands[ref] {
+	opens, ok := x.e.windowCommands[ref]
+	if !ok {
 		return false, nil
 	}
+	what := "窓"
+	if opens == ext.OpensInput {
+		what = "入力の行"
+	}
+	w := &windowWait{token: x.e.newWindowToken()}
+	return true, x.awaitWindow(ref, w, what, ext.MethodCommandExecute, ext.CommandExecuteParams{
+		Buffer: x.bs.id, Version: ext.Version(b.Version()), ID: ref.ID, Cursor: toExtPos(q.Cursor), Count: count(q.Count, q.CountGiven),
+		Args: commandArgs(q), Sync: opens == ext.OpensWindow, WindowToken: w.token, Withheld: x.e.host.Withheld(x.bs.id),
+	})
+}
+
+// awaitWindow は、番号札を入れた待ち w で、操作 ref を method と params で頼み、what（窓か入力の行）が出るのを待ち始める。
+// 頼めなければ、理由を知らせてから、知らせない失敗（command.ErrFailed）を返す。
+func (x *extQuery) awaitWindow(ref editcmd.Ref, w *windowWait, what, method string, params any) error {
+	e, bs := x.e, x.bs
 	e.syncChanges(bs, bs.state.PendingChanges())
-	w := &windowWait{ext: ref.Extension, token: e.newWindowToken(), notice: fmt.Sprintf("%s の窓を待っています（<Esc> でやめる）", ref.ID)}
+	w.ext, w.notice = ref.Extension, fmt.Sprintf("%s の%sを待っています（<Esc> でやめる）", ref.ID, what)
 	w.fallback = func(err error) error {
 		switch {
 		case errors.Is(err, exthost.ErrTimeout):
-			return fmt.Errorf("拡張機能 %s の %s の窓が、%s 待っても出ませんでした", ref.Extension, ref.ID, e.windowTimeout())
+			return fmt.Errorf("拡張機能 %s の %s の%sが、%s 待っても出ませんでした", ref.Extension, ref.ID, what, e.windowTimeout())
 		case e.host.Withheld(bs.id):
 			// 拡張機能の返す理由より、バッファを送っていないことを知らせる（invokeResult と同じ）。
 			return e.errWithheld(bs.id, ref)
@@ -67,16 +84,12 @@ func (x *extQuery) windowAction(ref editcmd.Ref, b *buffer.Buffer, q command.Act
 		}
 		return errExtension(ref, err)
 	}
-	err = e.startWindowWait(w, ext.MethodCommandExecute, ext.CommandExecuteParams{
-		Buffer: bs.id, Version: ext.Version(b.Version()), ID: ref.ID, Cursor: toExtPos(q.Cursor), Count: count(q.Count, q.CountGiven),
-		Args: commandArgs(q), Sync: true, WindowToken: w.token, Withheld: e.host.Withheld(bs.id),
-	})
-	if err != nil {
+	if err := e.startWindowWait(w, method, params); err != nil {
 		// 拡張機能が動いていない。理由はここで知らせるので、呼び出し側には、知らせない失敗として返す。
 		e.dropForWindow(e.view, ref.Extension, heldInput{}, w.fallback(err), true)
-		return true, command.ErrFailed
+		return command.ErrFailed
 	}
-	return true, nil
+	return nil
 }
 
 // newWindowToken は、新しい番号札を作る。本体が動いている間は、同じ値を 2 度作らない。
@@ -94,9 +107,10 @@ func (e *Editor) keepWindowToken(w *windowWait) {
 	e.windowTokens[w.token] = w
 }
 
-// opensAnswered は、窓を開くと宣言したコマンドの、待っている途中の待ち w への応答 res（err があれば失敗）を受ける。
-// 番号札の合う窓が出ていれば、待ちは終わっているので（settleWindow）、ここに来たなら、窓を開かずに終わっている。
+// opensAnswered は、番号札のある、待っている途中の待ち w への応答 res（err があれば失敗）を受ける。
+// 番号札の合う窓か問いが出ていれば、待ちは終わっているので（settleWindow、questionOpened）、ここに来たなら、開かずに終わっている。
 //
+//   - 一覧を開く操作の提供者が、移動先を返したなら、移る（windowMoved）
 //   - 番号札の無い窓が出ているなら、それが頼んだ窓かを決められないので、残したキーだけを捨てる。続けて打つキーは、出ている窓が受ける
 //   - 頼む前から出ていた自分の窓を閉じたなら、残したキーを、閉じた後の画面に渡す
 //   - ほかは、残したキーと、続けて打つキーを捨てる
@@ -107,8 +121,11 @@ func (e *Editor) opensAnswered(w *windowWait, res *ext.CommandExecuteResult, err
 	case err != nil:
 	case !res.OK:
 		err = command.ErrFailed
+	case w.moves && res.Transaction == nil && res.Open != nil:
+		e.windowMoved(w, res)
+		return
 	case res.Transaction != nil || res.Open != nil:
-		err = errors.New("窓を開くと宣言したコマンドの応答の transaction と open は使えません")
+		err = errors.New("窓か入力の行を開くコマンドの応答の transaction と open は使えません")
 	case e.opensSince(w):
 		held := w.heldInput
 		e.clearWindowWait(w)

@@ -114,7 +114,8 @@ func (x *extension) changesCommand(id, fixed string) server.AsyncCommandHandler 
 		}
 		var once sync.Once
 		answer := func(ok bool) { once.Do(func() { reply(ext.CommandExecuteResult{OK: ok}, nil) }) }
-		go func() { answer(x.openChanges(x.ctx, dir, spec)) }()
+		token := p.WindowToken
+		go func() { answer(x.openChanges(x.ctx, dir, spec, token)) }()
 		if !p.Sync {
 			answer(true)
 		}
@@ -139,7 +140,7 @@ func argText(args json.RawMessage) (string, error) {
 // ポップアップを開いたか、差分が無いことを知らせたら true を返す。開けない理由は message/show で知らせる。ループの外で呼ぶ。
 //
 // req: FR-250, FR-252
-func (x *extension) openChanges(ctx context.Context, dir, spec string) bool {
+func (x *extension) openChanges(ctx context.Context, dir, spec, token string) bool {
 	st, err := x.server.EditorState(ctx)
 	if err != nil {
 		_ = x.server.ShowMessage(ext.MessageError, fmt.Sprintf("編集の状態を問い合わせられません: %s", remoteMessage(err)))
@@ -183,13 +184,13 @@ func (x *extension) openChanges(ctx context.Context, dir, spec string) bool {
 		// git はパスのバイトをそのまま出すので、改行も不正な UTF-8 も起こりうる。置き換えでバイトの長さが変わっても、ID は添字なので選べる。
 		p.labels = append(p.labels, listtext.CleanLabel(c.label()))
 	}
-	return x.showPicker(ctx, p, "差分の一覧")
+	return x.showPicker(ctx, p, "差分の一覧", token)
 }
 
 // showPicker は、一覧 p を中央のポップアップのファインダーに出す。開けたら true を返す。開けなければ、what（一覧の名前）を含む
-// 理由を message/show で知らせる。ループの外で呼ぶ。
-func (x *extension) showPicker(ctx context.Context, pk picker, what string) bool {
-	r, err := x.server.OpenPopup(ctx, ext.PopupOpenParams{Placement: ext.PopupCenter, Component: pk.component("")})
+// 理由を message/show で知らせる。ループの外で呼ぶ。token は、コマンドの番号札である（ext.PopupOpenParams.WindowToken）。
+func (x *extension) showPicker(ctx context.Context, pk picker, what, token string) bool {
+	r, err := x.server.OpenPopup(ctx, ext.PopupOpenParams{Placement: ext.PopupCenter, WindowToken: token, Component: pk.component("")})
 	if err != nil {
 		_ = x.server.ShowMessage(ext.MessageError, fmt.Sprintf("%sを開けません: %s", what, remoteMessage(err)))
 		return false

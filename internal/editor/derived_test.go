@@ -48,13 +48,18 @@ func (h *harness) splitVersion(calls <-chan diffCall, dir string, id ClientID, p
 }
 
 // runEnded は、Run が wait までに戻ったかと、その戻り値を返す。戻っていれば、後始末（harness の Cleanup）が読めるよう戻り値を置き直す。
+// このプロセスが止まっていた時間は、wait に数えない（waited）。
 func (h *harness) runEnded(wait time.Duration) (bool, error) {
-	select {
-	case err := <-h.done:
-		h.done <- err
-		return true, err
-	case <-time.After(wait):
-		return false, nil
+	for start := time.Now(); ; {
+		select {
+		case err := <-h.done:
+			h.done <- err
+			return true, err
+		case <-time.After(min(wait, 100*time.Millisecond)):
+			if waited(start) >= wait {
+				return false, nil
+			}
+		}
 	}
 }
 

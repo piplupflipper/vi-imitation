@@ -312,7 +312,7 @@ func (h *host) request(_ context.Context, req *rpc.Request, reply rpc.Replier) {
 		h.nextView++
 		id := h.nextView
 		h.mu.Unlock()
-		h.views <- viewMsg{view: id, open: true, c: p.Component}
+		h.views <- viewMsg{view: id, open: true, c: p.Component, token: p.WindowToken}
 		_ = reply(ext.PopupOpenResult{View: id}, nil)
 	case ext.MethodOptionGet:
 		p := decode[ext.OptionGetParams](h.t, req.Params)
@@ -355,6 +355,8 @@ type viewMsg struct {
 	open bool
 	seq  uint64
 	c    ext.ViewComponent
+	// token は、popup/open の番号札である。
+	token string
 }
 
 // notify は、本体の役から拡張機能へ通知を送る。
@@ -1117,6 +1119,26 @@ func TestReplayReferences(t *testing.T) {
 	}
 	if m := receive(t, h.msgs, "message/show"); m.Text != "参照が見つからない" {
 		t.Errorf("message/show = %q", m.Text)
+	}
+}
+
+// TestListWindowToken は、一覧の操作が、受け取った番号札をファインダーに付け、開いてから応答することを確かめる。
+// 偽の言語サーバーが答えない documentSymbols も、同じ runList を通る。
+//
+// req: FR-530, FR-418
+func TestListWindowToken(t *testing.T) {
+	h := startHost(t, hostOptions{maxRestarts: -1})
+	h.open(1, "a.go", "TARGET one TARGET")
+	h.diagnosticsAt(1, 1)
+	for _, op := range []ext.Operation{ext.OpReferences, ext.OpWorkspaceSymbols} {
+		token := "window-" + string(op)
+		res := h.invoke(ext.ProviderInvokeParams{Operation: op, Buffer: 1, Version: h.vers[1], Sync: true, WindowToken: token})
+		if !res.OK || res.Open != nil || len(h.views) == 0 {
+			t.Fatalf("%s = %+v, popup/open %d", op, res, len(h.views))
+		}
+		if v := receive(t, h.views, "popup/open"); !v.open || v.token != token {
+			t.Errorf("%s: popup/open の番号札 = %q, want %q", op, v.token, token)
+		}
 	}
 }
 

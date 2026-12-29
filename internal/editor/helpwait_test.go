@@ -41,6 +41,8 @@ func runHelpFinder(how string) int {
 		registerGateFinder(s, gate)
 	case asks:
 		registerGateAsk(s, askGate)
+	case strings.HasPrefix(how, helpFinderList):
+		registerGateList(s, strings.TrimPrefix(how, helpFinderList))
 	default:
 		registerHelpFinder(s, how)
 	}
