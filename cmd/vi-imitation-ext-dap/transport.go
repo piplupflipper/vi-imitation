@@ -44,7 +44,8 @@ type adapterProcess struct {
 	cwd     string
 }
 
-// adapterLink は、アダプターへの接続を作る方法で、つなぎ方の種類ごとの型（stdioLink、clientSocketLink、dialLink）が実装する。
+// adapterLink は、起動するアダプターの標準入出力の用意と、アダプターへの接続の作り方を、つなぎ方ごとに決める。
+// つなぎ方の種類ごとの型（stdioLink、clientSocketLink、dialLink）が実装する。
 // session が 1 つ持つ。型の値を作るのは、newSession（空の stdioLink）、spawn（connectFrom、server、clientSocket、serverPort）、
 // spawnChild（親のアダプターに繋ぐ serverPort の子のセッション）である。stdio では、newSession が作った stdioLink をそのまま使う。
 //

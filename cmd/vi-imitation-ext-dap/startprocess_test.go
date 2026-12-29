@@ -81,6 +81,8 @@ func waitNoPipesSince(t *testing.T, before map[string]int) {
 }
 
 // withFreeFDs は、このプロセスが新しく開けるファイル記述子を n 個だけにして f を呼び、戻ったら元に戻す。
+// 並列のテスト（t.Parallel）では使えない。下げる上限（RLIMIT_NOFILE）はプロセスの全体に効くので、f を呼んでいる間は、同じプロセスの
+// ほかのテストと goroutine も、ファイルを開けない。
 func withFreeFDs(t *testing.T, n int, f func()) {
 	t.Helper()
 	entries, err := os.ReadDir("/proc/self/fd")
