@@ -404,7 +404,7 @@ func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) ([]str
 				continue
 			}
 			skipped = slices.DeleteFunc(skipped, func(s string) bool { return s == id })
-			r := e.wait(q, tag)
+			r := e.wait(q, tag, false) // 端末が閉じても、整形しないまま保存しないように、結果を待つ
 			var res ext.BufferWillSaveResult
 			if err := r.Decode(&res); err != nil {
 				notes = append(notes, e.willSaveNote(id, err))

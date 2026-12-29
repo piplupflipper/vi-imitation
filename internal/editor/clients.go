@@ -52,7 +52,9 @@ import (
 // ホバー（popup/show）は、そのバッファをカーソルのあるタブに持つ client に出す。
 // 外部のコマンド（:{range}! と :r !）の実行中は、コマンドを打った client のキーだけを列に残し、他の client のキーは処理する（仮。基本設計 4.9）。
 // 外部のコマンドと、再生中の拡張機能の応答の待ち（replayWait）は、待っている client の <C-c> だけで中断する（interruptShell、interruptReplay）。
-// マクロの再生のキーを解釈している間と、再生中でない応答の待ち（Editor.wait）は、イベントループを止めるので、どの client の <C-c> でも中断する。
+// マクロの再生のキーを解釈している間と、再生中でない応答の待ち（Editor.wait）は、イベントループを止めるが、操作中の client の <C-c> だけで中断する。
+// マクロの再生は、操作中の client の端末の入力が閉じていれば、ほかの client の <C-c> でも中断する（replayInterrupted）。
+// Editor.wait の間のほかの client の <C-c> は、その client の外部のコマンドをその場で、ほかの待ちを Editor.wait の後で中断する。
 //
 // # client の終わり
 //
@@ -180,6 +182,8 @@ type clientView struct {
 	popupRelay atomic.Pointer[popupRelay]
 	// inputClosed は、端末の入力が閉じたことを表す。残ったキーを処理し終えたら、reapClients が外す。
 	inputClosed bool
+	// inputLost は、inputClosed と同じことを、イベントループが goneCh を受ける前に表す。入力を読む goroutine が立てる（replayInterrupted）。
+	inputLost atomic.Bool
 	// detached は、Editor から外したことを表す。
 	detached bool
 	// keyTimer と keyGen は、曖昧なキーの列を確定させるタイマーと、その世代である（armKeyTimer）。
@@ -711,6 +715,7 @@ func (e *Editor) forwardInput(c *clientView, term Terminal, comp *component) {
 			}
 			return
 		}
+		c.inputLost.Store(true)
 		select {
 		case e.goneCh <- c:
 		case <-e.stop:

@@ -444,8 +444,10 @@ type Editor struct {
 	nextID ext.BufferID
 
 	// input は、handleKeys が処理している（処理し終えた）入力である。イベントループだけが触る（typedInput）。
-	input     keyInput
-	keys      *keyQueue
+	input keyInput
+	keys  *keyQueue
+	// interrupt は、どれかの client の <C-c> を受けたことを表す。中断の判定には使わず、client ごとの印（clientView.intr）を見る。
+	// 読む箇所が無いので、#1147 で消す。
 	interrupt atomic.Bool
 	// forwarded は、端末から読んで列に積んだキーの数である。テストが、送ったキーを処理し終えたかを知るために使う。
 	forwarded atomic.Int64
@@ -1304,7 +1306,7 @@ func (e *Editor) initState(bs *bufferState) {
 	bs.state.Ex.Aliases = e.aliases
 	bs.state.Ex.FileEnv = editorFileEnv{e: e}
 	bs.state.Ex.CanTabSplit = func() bool { return e.tabSplitRefused(bs) == nil }
-	bs.state.Interrupted = e.interrupt.Load
+	bs.state.Interrupted = e.replayInterrupted
 	bs.state.KeyHook = func(k editcmd.Key, insert bool) (bool, []editcmd.Key, error) { return e.popupStateKey(bs, k, insert) }
 	bs.state.CommandLineCheck = func(text string) error { return e.commandLineProvider(bs, text) }
 	bs.state.Component = func() bool { return bs.popup }
