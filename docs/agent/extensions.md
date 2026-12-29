@@ -319,6 +319,8 @@ JSON の文字列である。
 移らずに移動先の周りをポップアップに出す。
 OpFormat（format） は、gq{モーション} から呼ばれたときは ProviderInvokeParams.Range に範囲が入る。範囲が無ければバッファの全体を整形する。
 OpRename（rename） は、Args の text が新しい名前である（コマンドラインの :rename 新しい名前）。
+本体は <leader>ln でコマンドラインに現在の名前を入れるので、利用者が直さずに <CR> を打つと、今の名前と同じ text が届く。
+本体は同じ名前かを判定しない。同じ名前のときに何も変えないようにするには、拡張機能が判定する。
 OpBreakpointConditional（breakpoint.conditional） は、Args の text が条件の式である（:breakpoint.conditional i > 3）。
 
 診断の一覧と移動（<leader>le、<leader>lj など）は、本体が diagnostic/set で受け取った診断から作るので、操作の名前を持たない。
