@@ -185,6 +185,11 @@ type clientView struct {
 	// keyTimer と keyGen は、曖昧なキーの列を確定させるタイマーと、その世代である（armKeyTimer）。
 	keyTimer *time.Timer
 	keyGen   uint64
+	// keyLate は、時間切れになったタイマーの世代である。keyGen と同じ間は、曖昧なキーの列をまだ確定させていない（flushLate）。
+	keyLate uint64
+	// keyAt は、最後に処理したキーを受け取った時刻（keyInput.at）である。次のキーが続けて打ったものかを決めるのに使う（settleBefore）。
+	// 本体が作ったキーを処理した後は零値である。
+	keyAt time.Time
 	// holdStop と holdGen は、カーソルが止まった契機のタイマーを止める関数と、その世代である（cursorhold.go の armHold）。
 	// 掛けていなければ holdStop は nil である。
 	holdStop func() bool

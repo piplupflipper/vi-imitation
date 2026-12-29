@@ -1115,10 +1115,9 @@ func (e *Editor) Run(ctx context.Context) error {
 		case req := <-e.attachCh:
 			e.attach(req)
 		case f := <-e.keyFireCh:
-			// 外部のコマンドか再生中の拡張機能の結果を待っている client は、待ちが終わってから次のキーで掛け直す（keyAllowed）。
-			if f.c.attached() && f.gen == f.c.keyGen && e.keyAllowed(f.c) {
-				e.useClient(f.c)
-				e.flushKeys()
+			// この周回の終わりに確定させる。キーを処理できない client では、処理できるようになった周回まで残す（flushLate）。
+			if f.gen == f.c.keyGen {
+				f.c.keyLate = f.gen
 			}
 		case <-e.keys.ready:
 			e.handleKeys()
@@ -1175,6 +1174,7 @@ func (e *Editor) Run(ctx context.Context) error {
 				continue // 何も変わらなければ描き直さない
 			}
 		}
+		e.flushLate()
 		if e.reapAndSave(); len(e.clients) > 0 {
 			e.renderIdle()
 		}
