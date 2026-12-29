@@ -590,7 +590,7 @@ func TestSyncFetchesFullHistory(t *testing.T) {
 	quiet := func(lines []string) []string {
 		t.Helper()
 		for _, l := range lines {
-			if f := strings.Fields(l); (f[0] == "clone" || f[0] == "fetch") && (f[1] != "--quiet" || slices.Contains(f, "--progress")) {
+			if len(networkCalls([]string{l})) > 0 && (!strings.Contains(l, "clone --quiet ") && !strings.Contains(l, "fetch --quiet ") || strings.Contains(l, "--progress")) {
 				t.Errorf("git の引数 = %q, want --quiet", l)
 			}
 		}
