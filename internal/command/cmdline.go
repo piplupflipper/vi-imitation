@@ -158,11 +158,7 @@ func (s *State) applyExResult(res ex.Result, err error) {
 			// 再生の途中なら、ErrBufferSwitched と同じく残りのキーを Result.Remaining に積んで止める。
 			// 呼び出し側は、外部のコマンドが終わって出力を入れた後に ContinueReplay で続ける。
 			// 出力と続きの変更を、止める前の再生の単位へつなぎ、ドットリピートの値などを止めたときのものに戻すために控える（FinishShell）。
-			w := &shellSuspend{repeat: s.repeatState()}
-			if tip := s.buf.UndoTip(); tip != s.playUndoStart {
-				w.join = undoJoin{tip: tip, start: s.playUndoStart}
-			}
-			s.shellWait = w
+			s.shellWait = &shellSuspend{repeat: s.repeatState(), join: s.replayUnit()}
 			s.fail(ErrShellPending)
 		}
 	}
@@ -240,7 +236,7 @@ func (s *State) FinishShell(req *ex.ShellRequest, out []byte, status int, err er
 		s.fail(err)
 		return s.take()
 	}
-	start := s.buf.UndoTip()
+	start := s.buf.UndoSeq()
 	if w != nil && w.join.tip != 0 {
 		if s.buf.JoinUndoGroup(w.join.tip) {
 			start = w.join.start
@@ -251,14 +247,15 @@ func (s *State) FinishShell(req *ex.ShellRequest, out []byte, status int, err er
 	res, err := req.Finish(s.buf, &s.Ex, s.cursor.Line, out, status)
 	s.buf.EndUndoGroup()
 	s.applyExResult(res, err)
-	if w != nil && s.res.Err == nil && s.buf.UndoTip() != start {
-		s.shellJoin = &undoJoin{tip: s.buf.UndoTip(), start: start}
+	if tip := s.buf.UndoTip(); w != nil && s.res.Err == nil && tip > start {
+		s.shellJoin = &undoJoin{tip: tip, start: start}
 	}
 	return s.take()
 }
 
 // undoJoin は、止めた再生の続きの変更をつなぐアンドゥの単位である。
-// tip はその単位の識別子（buffer.Buffer.UndoTip）、start は再生を始めたときの末尾の識別子（State.playUndoStart）である。
+// tip はその単位の識別子（buffer.Buffer.UndoTip）、start は再生を始めたときに最後に付けていた識別子（State.playUndoStart）である。
+// 再生が単位を作っていなければ、どちらも 0 である（replayUnit）。
 type undoJoin struct {
 	tip, start uint64
 }

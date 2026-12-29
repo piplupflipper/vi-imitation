@@ -229,7 +229,7 @@ func runFakeExt(mode string, results fakeResults) int {
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
 		// fake.syncfinder は、fakePopup の finder を開く。再生中（sync）は、標準のファインダーと同じく、開いてから応答する（#676）。
-		// 引数が pane なら、pane/open の中央のポップアップ（選んだら本体が閉じる closeOnSelect）に開く。
+		// 引数が pane なら、pane/open の中央のポップアップ（選んだら本体が閉じる closeOnSelect）に開く。tree なら、fakePopup の tree を開く。
 		s.CommandAsync("fake.syncfinder", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams, reply func(ext.CommandExecuteResult, error)) {
 			var a struct{ Text string }
 			_ = json.Unmarshal(p.Args, &a)
@@ -239,6 +239,8 @@ func runFakeExt(mode string, results fakeResults) int {
 			}
 			go func() {
 				switch a.Text {
+				case "tree":
+					_, _ = s.OpenPopup(hostCtx, fakePopup("tree"))
 				case "pane":
 					_, _ = s.OpenPane(hostCtx, ext.PaneOpenParams{
 						Component: fakePopup("finder").Component, Placement: ext.PaneCenter, CloseOnSelect: true, Direction: ext.PaneDown, Size: 30,
