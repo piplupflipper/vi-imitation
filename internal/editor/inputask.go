@@ -84,6 +84,10 @@ func (e *Editor) enqueueQuestion(extID string, q *extQuestion) {
 	if e.asker == nil && !e.asking() && e.activeChoice() == nil {
 		e.asker = e.extView(extID)
 	}
+	if g := e.askGap; e.activeChoice() == nil && (g == nil || g.ext != extID) {
+		// 窓を待つ間に打ったキーを、この問いの答えにしない（windowwait.go）。前の問いに答えた後に取っておいたキーは、この問いに渡す。
+		e.dropKeysForQuestion(e.asker)
+	}
 	q.cursor = len(q.text)
 	q.pane = e.extPane[extID]
 	q.ext = extID
@@ -138,17 +142,20 @@ func (e *Editor) questionPane() *floatState {
 }
 
 // withdrawnQuestion は、拡張機能が取り下げた問いと、その後に捨てるキーの扱いである（noteWithdrawn）。
+// 拡張機能の窓を待つのを、何も出せずに終えた後のキーも、同じ扱いで捨てる（windowwait.go の failWindowWait）。
 type withdrawnQuestion struct {
-	// c は、問いを出していた client である。この client のキーだけを捨てる。
+	// c は、問いを出していた（窓を待っていた）client である。この client のキーだけを捨てる。
 	c *clientView
-	// input は、取り下げた問いが 1 行の入力の問いかである。真なら <Esc> か <CR> までのキーを、偽（選択肢の問い）なら
-	// 答えになるキー（番号と <Esc>）を 1 つだけ捨てる。
+	// input は、取り下げた問いが 1 行の入力の問いか（窓を待っていたか）である。真なら <Esc> か <CR> までのキーを、
+	// 偽（選択肢の問い）なら答えになるキー（番号と <Esc>）を 1 つだけ捨てる。
 	input bool
 	// until は、キーを捨てる期限である。取り下げの時点から withdrawnDiscardWindow の後で、それより後に処理するキーは捨てない。
 	until time.Time
 	// notice は、取り下げの知らせである。キーを捨てるたびにメッセージの行に出し直す（拡張機能の異常終了の知らせなど、
 	// 後から届いたメッセージに上書きされていても、キーを捨てている理由が見えるようにするため）。
 	notice string
+	// done は、<Esc> か <CR> を捨てて、捨てるのを終えたときの知らせである。
+	done string
 }
 
 // withdrawnDiscardWindow は、拡張機能が問いを取り下げた後に、問いに向けて打ち続けたキーとみなして捨てる間である（仮）。
@@ -178,12 +185,18 @@ func (e *Editor) noteWithdrawn(q *extQuestion) {
 		what = "直後に打ったキーは、<Esc> か <CR> まで捨てます"
 	}
 	notice := fmt.Sprintf("問い「%s」は拡張機能が取り下げました（%s）", title, what)
+	e.discardKeys(&withdrawnQuestion{c: c, input: q.input != nil, notice: notice, done: "取り下げた問いに向けて打ったキーを捨てました"})
+	e.message = warnMessage(notice)
+}
+
+// discardKeys は、w の client が withdrawnDiscardWindow の間に打つキーを、w のとおりに捨て始める（discardAfterWithdrawn）。
+func (e *Editor) discardKeys(w *withdrawnQuestion) {
 	window := withdrawnDiscardWindow
 	if e.withdrawWindow > 0 {
 		window = e.withdrawWindow
 	}
-	e.withdrawn = &withdrawnQuestion{c: c, input: q.input != nil, until: time.Now().Add(window), notice: notice}
-	e.message = warnMessage(notice)
+	w.until = time.Now().Add(window)
+	e.withdrawn = w
 }
 
 // discardAfterWithdrawn は、取り下げた問いに向けて打ったキー k を捨てるかを決め、捨てるなら true を返す（handleKey から呼ぶ）。
@@ -205,7 +218,7 @@ func (e *Editor) discardAfterWithdrawn(k editcmd.Key) bool {
 	}
 	if k == editcmd.Esc || k == editcmd.Special(editcmd.CodeEnter) {
 		e.withdrawn = nil
-		e.message = infoMessage("取り下げた問いに向けて打ったキーを捨てました")
+		e.message = infoMessage(w.done)
 		return true
 	}
 	e.message = warnMessage(w.notice)

@@ -510,6 +510,8 @@ type Editor struct {
 	wildMenuID uint64
 	// help は、ヘルプの状態のうち、本体の全体で 1 つだけ持つものである（help.go）。
 	help editorHelp
+	// lateWindows は、待つのをやめた、拡張機能の窓の待ちである（windowwait.go）。遅れて届いた窓を画面に出さないために残す。
+	lateWindows []*windowWait
 	// effects は、設定の keymap の下でキーが元の操作になるかの判定（keyeffect.go）である。最初に使うときに作る。
 	effects *keyEffects
 	// wildCollect は、ファイルの補完の候補を集める関数である。nil なら collectFiles を使う。テストが、集め終えない関数に差し替える。
@@ -1133,7 +1135,7 @@ func (e *Editor) Run(ctx context.Context) error {
 			e.interruptShell()
 			e.interruptReplay()
 			e.interruptCompletion()
-			e.interruptHelpWait()
+			e.interruptWindowWait()
 		case o := <-e.shellDone:
 			e.shellFinished(o)
 		case r := <-e.termCh:

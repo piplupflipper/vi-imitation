@@ -48,14 +48,12 @@ const (
 )
 
 // editorHelp は、ヘルプの状態のうち、本体の全体で 1 つだけ持つものである（Editor.help）。
-// ヘルプの窓が出しているもの（helpState）は窓が、一覧の窓の待ち（helpWait）は client ごとの状態（clientView）が持つ。
+// ヘルプの窓が出しているもの（helpState）は窓が、一覧の窓の待ち（windowWait）は client ごとの状態（clientView）が持つ。
 type editorHelp struct {
 	// source は、語の説明の材料である（Editor.helpSource）。最初に使うときに作る。
 	source *helpSource
 	// words は、語の一覧である（Editor.helpWordList）。最初に使うときに作る。
 	words []ext.ListHelpWord
-	// late は、待つのをやめた、語の一覧の待ちである（helpwait.go）。遅れて届いた一覧を画面に出さないために残す。
-	late []*helpWait
 }
 
 // addHelpCommands は、コマンドラインの表に :help、:h、:keys を足す。

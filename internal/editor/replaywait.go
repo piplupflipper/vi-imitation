@@ -290,9 +290,9 @@ func (e *Editor) suspension() *heldInput {
 		// インサートモードの補完で確定した候補の解決の答えを待っている（insertcomplete.go。FR-425）。
 		return &c.resolveWait.heldInput
 	}
-	if c != nil && c.helpWait != nil {
-		// ヘルプの語の一覧の窓を待っている（helpwait.go。FR-461）。
-		return &c.helpWait.heldInput
+	if c != nil && c.windowWait != nil {
+		// 拡張機能の窓を待っている（windowwait.go。FR-461）。
+		return &c.windowWait.heldInput
 	}
 	return nil
 }

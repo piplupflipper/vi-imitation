@@ -57,8 +57,8 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 			e.withView(c, func() { e.applyDeferred(p, ev) })
 		} else if c := e.replayFor(ev.Tag); c != nil {
 			e.replayAnswered(c, ev)
-		} else if t, ok := ev.Tag.(helpListTag); ok {
-			e.helpListAnswered(t.w, ev) // ヘルプの語の一覧（helpwait.go。FR-461）
+		} else if t, ok := ev.Tag.(windowWaitTag); ok {
+			e.windowAnswered(t.w, ev) // 拡張機能が開く窓の待ち（windowwait.go。FR-461）
 		} else if t, ok := ev.Tag.(completeTag); ok {
 			e.consoleCompleted(t, ev) // 書き足すテキストと入力の行の組の補完（consolecomplete.go。FR-297）
 		} else if t, ok := ev.Tag.(insertCompleteTag); ok {
@@ -110,7 +110,7 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 	case *exthost.BandSet:
 		e.setBand(ev.Extension, ev.Params)
 	case *exthost.PopupOpenRequest:
-		e.withView(e.extView(ev.Extension), func() { e.popupOpenRequest(ev) })
+		e.withView(e.popupClient(ev), func() { e.popupOpenRequest(ev) }) // 窓を待っている client があれば、そこに出す（windowwait.go）
 	case *exthost.BufferCreateRequest:
 		e.bufferCreateRequest(ev)
 	case *exthost.BufferUpdateRequest:
@@ -231,7 +231,7 @@ func (e *Editor) stateChange(ev *exthost.StateChange) {
 	case exthost.StateStarting, exthost.StateStopping:
 		return
 	}
-	e.helpExtensionStopped(ev.Extension)
+	e.windowExtensionStopped(ev.Extension)
 }
 
 // editRequest は、buffer/edit を処理する。元にしたバージョン番号が現在と一致した場合だけ適用する（FR-15）。

@@ -165,7 +165,7 @@ func (q *keyQueue) dropThrough(k editcmd.Key, c *clientView) {
 // <C-c> による外部のコマンドの中断は intrCh で受ける（shell.go）。
 func (e *Editor) handleKeys() {
 	e.syncAsker()
-	e.escapeHelpWait()
+	e.escapeWindowWait()
 	in, ok := e.keys.popFor(e.keyAllowed)
 	if !ok || in.c.detached {
 		return
@@ -222,7 +222,7 @@ func (e *Editor) afterKey() {
 		e.interruptShell()
 		e.interruptReplay()
 		e.interruptCompletion()
-		e.interruptHelpWait()
+		e.interruptWindowWait()
 		// 処理の途中に <C-c> が押された。中断はもう効いたので印を下ろし、<C-c> までの先打ちを捨てる。
 		e.interrupt.Store(false)
 		c.intr.Store(false)
