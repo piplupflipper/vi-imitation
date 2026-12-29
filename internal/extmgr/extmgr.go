@@ -724,7 +724,8 @@ func (s *syncer) checkout(ctx context.Context, src, commit string) error {
 // コミットはあるが根のツリーが無いソースが残る。git 2.43.0 の git checkout は、このソースで何も取り出さずに終了コード 0 を返し、
 // 作業ツリーを空にする（checkoutWhole、#623）。取り出しの前に確かめて、これを止める。
 //
-// ツリーのファイルかパックを本体が読めないときは、消す案内を出さない。objects/info/alternates の先が無いときは、ツリーが無いときと区別しない。
+// ツリーのファイルかパックを本体が読めないときと、objects/info/alternates があるときは、
+// 原因がソース自体にあると確かめられないので、消す案内を出さず、起きた誤りだけを出す（readableSource）。
 // 利用者がソースで作ったブランチやコミットを消しうるので、Checkout と違い、自分で取得し直してソースを入れ替えることはしない（PR #716 のレビュー）。
 // ロックファイルのコミットがソースにあれば Sync は取得しないので、利用者がソースを消すまで、この誤りで失敗し続ける。
 func (s *syncer) checkRootTree(ctx context.Context, src, commit string) error {
