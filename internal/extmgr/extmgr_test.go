@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -16,6 +17,15 @@ import (
 
 // testEnv は、テストの git と go の子プロセスに渡す環境変数である（package の doc の「テストの環境」）。
 var testEnv []string
+
+// userEnv は、テストが取得元とソースで直接動かす git（取得元の用意と、利用者の操作の代わり）に渡す環境変数である。
+//
+// testEnv に、git commit などの後に裏で動く自動の整理（git maintenance、git gc）を止める設定を足したものである。
+// git 2.56.1 では、整理が git commit の終わった後も .git/objects/maintenance.lock を持ち、少し後に消すので、
+// ソースのファイルを読むテストと、一時ディレクトリの後始末が、その間に失敗することがある（#1120）。
+//
+// Sync と Checkout に渡す testEnv には、この設定を入れない。本体が自分で止めていることを、TestStartsNoMaintenance が確かめるためである。
+var userEnv []string
 
 func TestMain(m *testing.M) {
 	os.Exit(runTests(m))
@@ -45,6 +55,13 @@ func runTests(m *testing.M) int {
 		"GIT_COMMITTER_NAME=test",
 		"GIT_COMMITTER_EMAIL=test@example.com",
 	}
+	// 環境変数で渡すので、git push が手元の取得元で起動する git にも伝わる。
+	config := filepath.Join(root, "user-gitconfig")
+	if err := os.WriteFile(config, []byte("[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n"), 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	userEnv = append(slices.Clone(testEnv), "GIT_CONFIG_GLOBAL="+config)
 	return m.Run()
 }
 
@@ -65,7 +82,7 @@ func (r *repo) git(args ...string) string {
 	r.t.Helper()
 	cmd := exec.Command("git", args...) //nolint:gosec // G204: テストの取得元を作る git の引数はテストが組み立てたもの
 	cmd.Dir = r.dir
-	cmd.Env = append(os.Environ(), testEnv...)
+	cmd.Env = append(os.Environ(), userEnv...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		r.t.Fatalf("git %v: %v\n%s", args, err, out)

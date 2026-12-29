@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // discardSource は、設定から外した拡張機能 name のソースを、利用者のものが無いと確かめられたときだけ消す（#1061）。
@@ -85,7 +87,37 @@ func (s *syncer) discardSource(ctx context.Context, name, repo string) error {
 	if reasons := d.reasons(); len(reasons) > 0 {
 		return keptSource(src, reasons...)
 	}
-	return notRemoved(src, os.RemoveAll(src))
+	return notRemoved(src, s.removeSource(ctx, src))
+}
+
+const (
+	// removeRetries と removeInterval は、removeSource がやり直す回数の上限と間隔である。
+	removeRetries  = 20
+	removeInterval = 50 * time.Millisecond
+)
+
+// removeSource は、利用者のものが無いと確かめたソース src を消す。
+//
+// 利用者がソースで git を使うと、その git が終わった後も、自動の整理（git gc など）が裏で .git に書き込むことがある。
+// 消す途中に .git へファイルが増えると、os.RemoveAll は「空でない」で失敗し、.git の一部だけのソースが残る（#1120）。
+// 整理は、.git の中身が消えると間もなく終わるので、少し待ってやり直す。
+// やり直しでは、.git と空になった src だけを消す。確かめた後に利用者が置いたファイルを消さないためである。
+func (s *syncer) removeSource(ctx context.Context, src string) error {
+	err := s.removeAll(src)
+	for range removeRetries {
+		if !errors.Is(err, syscall.ENOTEMPTY) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(removeInterval):
+		}
+		if err = s.removeAll(filepath.Join(src, ".git")); err == nil {
+			return os.Remove(src)
+		}
+	}
+	return err
 }
 
 // keptSource は、ソース src を reasons の理由で残したことを表す誤りを返す。

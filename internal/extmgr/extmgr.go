@@ -373,6 +373,8 @@ type syncer struct {
 	opts Options
 	// rename は、入れ替えに使うディレクトリの名前の変更である。テストが途中の失敗を起こすために差し替える。
 	rename func(oldpath, newpath string) error
+	// removeAll は、ソースを消すのに使う os.RemoveAll である（removeSource）。テストが途中の失敗を起こすために差し替える。
+	removeAll func(path string) error
 	// index と total は、Event.Index と Event.Total である。
 	index, total int
 	// checkoutOpts は、Checkout のときの設定である。Sync では nil である。
@@ -392,7 +394,7 @@ func newSyncer(opts Options) *syncer {
 	if opts.Go == "" {
 		opts.Go = "go"
 	}
-	return &syncer{opts: opts, rename: os.Rename, filterTimeout: defaultFilterTimeout}
+	return &syncer{opts: opts, rename: os.Rename, removeAll: os.RemoveAll, filterTimeout: defaultFilterTimeout}
 }
 
 // target は、1 つの拡張機能について、Sync の前に決めたことである。
@@ -794,7 +796,7 @@ func (s *syncer) update(ctx context.Context, src string, t *target) (broken bool
 	} else if t.pinned && s.hasCommit(ctx, src, t.commit) {
 		return false, nil
 	}
-	return false, s.receive(ctx, src, []string{"fetch"}, "--tags", "--force", "--prune", "origin")
+	return false, s.receive(ctx, src, fetchCommand, "--tags", "--force", "--prune", "origin")
 }
 
 // hasCommit は、src にコミット commit があるかを返す。commit はロックファイルで検査した完全なハッシュである。
@@ -810,7 +812,7 @@ func (s *syncer) hasCommit(ctx context.Context, src, commit string) bool {
 func (s *syncer) resolve(ctx context.Context, src string, t *target) (string, error) {
 	if t.pinned {
 		if !s.hasCommit(ctx, src, t.commit) {
-			_ = s.receive(ctx, src, []string{"fetch"}, "origin", t.commit)
+			_ = s.receive(ctx, src, fetchCommand, "origin", t.commit)
 			if !s.hasCommit(ctx, src, t.commit) {
 				return "", fmt.Errorf("ロックファイルに記録したコミット %s が取得元に無い", t.commit)
 			}

@@ -284,9 +284,9 @@ func (s *syncer) commitOf(ctx context.Context, dir, rev string) string {
 //   - 受信したものを、数によらず 1 つのパックにさせる（unpackLimit）。既定では 100 個未満のオブジェクトを受信しながら 1 つずつ書くので、
 //     途中で止まると、コミットはあるが中身の欠けたソースが残る。パックは、すべて受信してから使えるようになる。
 //     fetch と transfer の両方を渡すのは、両方が設定にあるときにどちらを優先するかに頼らないためである
-//   - git fetch が終わった後に裏で動く自動の整理（gc）を止める。動いていると、次の Checkout の removeLeftovers がその途中のファイルを消す
+//   - 裏で動く自動の整理を止める（fetchCommand）
 func (s *syncer) fetchDepth1(ctx context.Context, src, from, name string) error {
-	command := []string{"-c", "fetch.unpackLimit=1", "-c", "transfer.unpackLimit=1", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch"}
+	command := append([]string{"-c", "fetch.unpackLimit=1", "-c", "transfer.unpackLimit=1"}, fetchCommand...)
 	return s.receive(ctx, src, command, "--depth", "1", "--no-tags", from, name)
 }
 

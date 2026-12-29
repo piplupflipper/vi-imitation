@@ -54,7 +54,7 @@ func (s *syncer) fetch(ctx context.Context, t *target) (string, error) {
 		return src, nil
 	}
 	before, lerr := s.listRefs(ctx, src)
-	if err := s.receive(ctx, src, []string{"fetch"}, "--tags", "--force", "--prune", "origin"); err != nil {
+	if err := s.receive(ctx, src, fetchCommand, "--tags", "--force", "--prune", "origin"); err != nil {
 		return src, gitError(src, err)
 	}
 	if lerr == nil {
