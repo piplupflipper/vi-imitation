@@ -110,40 +110,55 @@ func (e treeEntry) isRegular() bool { return e.mode == modeFile || e.mode == mod
 // 誤りの 1 行目には、直し方の同じファイルごとに、ファイルの例と直し方を並べる（guideChanged など）。
 // 直し方は、そのとおりに操作して :ext sync をやり直せば、更新が進むか、次の直し方が出るものにする。
 func (s *syncer) checkUnsaved(ctx context.Context, src, commit string) error {
-	top, err := s.git(ctx, src, "rev-parse", "--show-toplevel")
+	c, err := s.newUnsavedCheck(ctx, src, commit)
 	if err != nil {
 		return err
 	}
-	if !sameDir(strings.TrimSuffix(top, "\n"), src) {
-		return fmt.Errorf("ソース %s の git の設定（core.worktree など）が別の作業ツリー %s を指すので、取り出さない", src, strings.TrimSpace(top))
+	if err := c.collect(ctx); err != nil {
+		return err
 	}
-	c := unsavedCheck{s: s, src: src, probe: sourceProbe{s: s, src: src}}
+	return c.report()
+}
+
+// newUnsavedCheck は、src を HEAD とコミット commit に比べる確かめを用意する。commit が空なら、HEAD とだけ比べる。
+func (s *syncer) newUnsavedCheck(ctx context.Context, src, commit string) (*unsavedCheck, error) {
+	top, err := s.git(ctx, src, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return nil, err
+	}
+	if !sameDir(strings.TrimSuffix(top, "\n"), src) {
+		return nil, fmt.Errorf("ソース %s の git の設定（core.worktree など）が別の作業ツリー %s を指すので、取り出さない", src, strings.TrimSpace(top))
+	}
+	c := &unsavedCheck{s: s, src: src, probe: sourceProbe{s: s, src: src}}
 	// filepath.WalkDir は、根が symlink だと中をたどらない。
 	if c.root, err = filepath.EvalSymlinks(src); err != nil {
-		return err
+		return nil, err
 	}
-	if c.target, err = s.tree(ctx, src, commit); err != nil {
-		return err
+	if commit != "" {
+		if c.target, err = s.tree(ctx, src, commit); err != nil {
+			return nil, err
+		}
 	}
 	// 取得したばかりのソースの HEAD は、コミットを指さないことがある。このときは commit とだけ比べる。
 	if s.commitOf(ctx, src, "HEAD") != "" {
 		if c.head, err = s.tree(ctx, src, "HEAD"); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	fileMode, err := s.configBool(ctx, src, "core.fileMode", true)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	c.ignoreExec = !fileMode
+	return c, nil
+}
 
+// collect は、作業ツリーとインデックスを確かめ、どのコミットにも無いものと確かめられないものを c.found に集める。
+func (c *unsavedCheck) collect(ctx context.Context) error {
 	if err := c.walk(ctx); err != nil {
 		return err
 	}
-	if err := c.index(ctx); err != nil {
-		return err
-	}
-	return c.report()
+	return c.index(ctx)
 }
 
 // sameDir は、a と b が同じディレクトリを指すことを返す。
@@ -222,6 +237,8 @@ type unsavedCheck struct {
 	head, target map[string]treeEntry
 	// ignoreExec は、実行の許可属性を比べないことを表す（core.fileMode が false）。
 	ignoreExec bool
+	// discard は、ソースを丸ごと消すための確かめ（discardSource）であることを表す。入れ子の git リポジトリを、どれも残す理由にする。
+	discard bool
 	// stuck は、上限の時間で終わらないフィルターがあったことを表す。残りのファイルではフィルターを実行しない。
 	stuck bool
 	// probe は、オブジェクトを読めない原因が src 自体にあるかを確かめる。
@@ -317,22 +334,31 @@ func (c *unsavedCheck) report() error {
 		if len(found) > 1 {
 			fmt.Fprintf(&items, "(%d) ", i+1)
 		}
-		for j, path := range g.paths[:min(len(g.paths), maxUnsavedShown)] {
-			if j > 0 {
-				items.WriteString("、")
-			}
-			fmt.Fprintf(&items, "%q", path)
-		}
-		if rest := len(g.paths) - maxUnsavedShown; rest > 0 {
-			fmt.Fprintf(&items, " ほか %d 件", rest)
-		}
-		fmt.Fprintf(&items, ": %s。", g.guide)
+		fmt.Fprintf(&items, "%s: %s。", quoted(g.paths), g.guide)
 		if g.detail != "" {
 			fmt.Fprintf(&details, "\n%q: %s", g.paths[0], g.detail)
 		}
 	}
 	return fmt.Errorf("ソース %s に、更新すると消える変更か、確かめられないファイルがある。このディレクトリで次のとおりにしてから、:ext sync をやり直す。%s%s",
 		c.src, items.String(), details.String())
+}
+
+// quoted は、paths の先頭の maxUnsavedShown 件を引用符で囲んで並べ、残りの件数を書く。
+func quoted(paths []string) string {
+	items := make([]string, len(paths))
+	for i, path := range paths {
+		items[i] = fmt.Sprintf("%q", path)
+	}
+	return examples(items)
+}
+
+// examples は、items の先頭の maxUnsavedShown 件を並べ、残りの件数を書く。
+func examples(items []string) string {
+	shown := strings.Join(items[:min(len(items), maxUnsavedShown)], "、")
+	if rest := len(items) - maxUnsavedShown; rest > 0 {
+		shown += fmt.Sprintf(" ほか %d 件", rest)
+	}
+	return shown
 }
 
 // walk は、作業ツリーのファイルを確かめる。空のディレクトリには消える中身が無いので問わない。
@@ -394,7 +420,7 @@ func (c *unsavedCheck) walk(ctx context.Context) error {
 // nestedRepo は、入れ子の git リポジトリのディレクトリ rel を確かめる。中はたどらないので、誤りのほかは fs.SkipDir を返す。
 func (c *unsavedCheck) nestedRepo(ctx context.Context, rel string) error {
 	guide := guideNested
-	if c.head[rel].mode == modeSubmodule {
+	if !c.discard && c.head[rel].mode == modeSubmodule {
 		recurse, err := c.s.configBool(ctx, c.src, "submodule.recurse", false)
 		if err != nil {
 			return err
