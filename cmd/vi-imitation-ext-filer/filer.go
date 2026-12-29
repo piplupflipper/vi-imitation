@@ -31,11 +31,15 @@ type filer struct {
 	// ctx は、拡張機能が終わるまで続く ctx である。本体へのリクエスト（OpenPane など）はループの外からこの ctx で送る。
 	ctx context.Context
 
-	// toggling は、toggle を 1 つずつ順に動かす。開きかけの木（pane/open の応答を待っている木）は f.trees にまだ無いので、
-	// その間に次の toggle が f.trees を見ると、開いた木が無いと見てもう 1 つ開いてしまう（#316）。
-	// 次の toggle は、前の toggle が開き終える（応答を受けて f.trees に入れる）まで待ち、開き終えた木を閉じる。
+	// commands は、コマンドを届いた順に 1 つずつ処理する列である。ハンドラーは届いた順に呼ばれるので（ext/server のループ）、その中で積む。
+	//
+	//   - コマンドごとに goroutine を始めると、始めた順に動くとは限らない。利用者がやめた 1 回目が、2 回目の開いた木を閉じ、
+	//     続けて打ったキーが元のバッファを編集する（#791）
+	//   - 開きかけの木（pane/open の応答を待っている木）は f.trees にまだ無いので、その間に次の toggle が f.trees を見ると、
+	//     開いた木が無いと見てもう 1 つ開いてしまう（#316）。次の toggle は、前の toggle が開き終えてから、その木を閉じる
+	//
 	// cmd/vi-imitation-ext-dap の debug.toggleUI（pane.toggle）が、開け閉めを 1 つの列で順に動かすのと同じ形である。
-	toggling sync.Mutex
+	commands *serial
 
 	mu    sync.Mutex
 	trees map[ext.ViewID]*tree
@@ -56,9 +60,10 @@ type viewEvent struct {
 // newFiler は、拡張機能を作り、コマンドと知らせのハンドラーを登録する。
 func newFiler(ctx context.Context) *filer {
 	f := &filer{
-		srv: server.New(), ctx: ctx,
+		srv: server.New(), ctx: ctx, commands: newSerial(),
 		trees: map[ext.ViewID]*tree{}, early: map[ext.ViewID][]viewEvent{}, closed: map[ext.ViewID]bool{},
 	}
+	go f.commands.run()
 	for id, split := range map[string]bool{"filer.popup": false, "filer.pane": true} {
 		f.srv.CommandAsync(id, func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams, reply func(ext.CommandExecuteResult, error)) {
 			if err := noArgs(p); err != nil {
@@ -73,7 +78,7 @@ func newFiler(ctx context.Context) *filer {
 			if !replay {
 				reply(ext.CommandExecuteResult{OK: true}, nil)
 			}
-			go func() {
+			f.commands.post(func() {
 				err := f.toggle(split, token)
 				if err != nil {
 					_ = f.srv.ShowMessage(ext.MessageError, err.Error())
@@ -81,7 +86,10 @@ func newFiler(ctx context.Context) *filer {
 				if replay {
 					reply(ext.CommandExecuteResult{OK: err == nil}, nil)
 				}
-			}()
+				// 利用者がやめたコマンドの木は、本体が出さずに、応答の後に view/closed を送る。それを処理してから次のコマンドに進む。
+				// 進むのが先だと、次の toggle は、出ていない木を閉じて終わる。
+				_ = f.srv.Settle(f.ctx)
+			})
 		})
 	}
 	f.srv.OnView(f.onView)
@@ -101,8 +109,8 @@ func noArgs(p *ext.CommandExecuteParams) error {
 }
 
 // toggle は、filer.popup（split が false）と filer.pane（true）の中身である。同じコマンドで開いた木があれば閉じ、無ければ開く
-// （neo-tree の toggle。オーナーの nvim の <leader>e と <leader>E は toggle = true）。ループの外で呼ぶ。
-// 前の toggle が開いている最中（pane/open の応答を待っている間）に呼ばれたら、開き終えるのを待ってから閉じる（f.toggling）。
+// （neo-tree の toggle。オーナーの nvim の <leader>e と <leader>E は toggle = true）。f.commands の列で呼ぶ。
+// 前の toggle が開いている最中（pane/open の応答を待っている間）に届いたコマンドは、開き終えてから、その木を閉じる。
 // 開いている最中の木を数えて閉じに回る形にしないのは、応答を受ける前は部品の ID が分からず、view/close を送れないためである。
 // token は、コマンドの番号札である（ext.PaneOpenParams.WindowToken）。
 //
@@ -111,8 +119,6 @@ func noArgs(p *ext.CommandExecuteParams) error {
 //
 // req: FR-105
 func (f *filer) toggle(split bool, token string) error {
-	f.toggling.Lock()
-	defer f.toggling.Unlock()
 	f.mu.Lock()
 	var open []*tree
 	for id, t := range f.trees {
@@ -128,7 +134,7 @@ func (f *filer) toggle(split bool, token string) error {
 			t.end()
 			_ = f.srv.CloseView(t.view)
 		}
-		_, _ = f.srv.EditorState(f.ctx) // 通知とリクエストは送った順に処理されるので、応答が届けば view/close も済んでいる
+		_ = f.srv.Settle(f.ctx)
 		return nil
 	}
 	return f.open(split, token)
@@ -191,8 +197,9 @@ func (f *filer) register(t *tree, id ext.ViewID) {
 	}
 }
 
-// closeAll は、すべての木の goroutine と子プロセスを止める。
+// closeAll は、コマンドの列と、すべての木の goroutine と子プロセスを止める。
 func (f *filer) closeAll() {
+	f.commands.stop()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for id, t := range f.trees {

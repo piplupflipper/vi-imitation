@@ -52,6 +52,8 @@ type host struct {
 	paneGate chan struct{}
 	// stateGate が nil でなければ、本体の役は editor/state の応答を、指すチャネルが閉じるまで遅らせる。
 	stateGate atomic.Pointer[chan struct{}]
+	// closeGate が nil でなければ、本体の役は view/close を受けた時から、それを stateGate にする。
+	closeGate atomic.Pointer[chan struct{}]
 }
 
 // newHostState は、接続の無い本体の役を作る。workDir は作業ディレクトリ、current はカーソルのあるバッファのファイルである。
@@ -125,6 +127,9 @@ func (h *host) notification(_ context.Context, n *rpc.Notification) {
 	case ext.MethodViewUpdate:
 		h.updates <- decode[ext.ViewUpdateParams](h.t, n.Params)
 	case ext.MethodViewClose:
+		if gate := h.closeGate.Load(); gate != nil {
+			h.stateGate.Store(gate)
+		}
 		h.closes <- decode[ext.ViewCloseParams](h.t, n.Params).View
 	case ext.MethodMessageShow:
 		h.msgs <- decode[ext.MessageShowParams](h.t, n.Params)
@@ -511,7 +516,8 @@ func TestToggleToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	gate := make(chan struct{})
-	h.stateGate.Store(&gate)
+	release := sync.OnceFunc(func() { close(gate) })
+	h.closeGate.Store(&gate)
 	answered = call("window-2")
 	select {
 	case <-h.closes:
@@ -520,12 +526,92 @@ func TestToggleToken(t *testing.T) {
 	}
 	select {
 	case err := <-answered:
-		t.Errorf("view/close が処理されたかを確かめる前に応答した: %v", err)
+		release()
+		t.Fatalf("view/close が処理されたかを確かめる前に応答した: %v", err)
 	case <-time.After(100 * time.Millisecond):
 	}
-	close(gate)
+	release()
 	if err := <-answered; err != nil {
 		t.Error(err)
+	}
+}
+
+// 続けて届いたコマンドは、届いた順に 1 つずつ処理する。順が替わると、利用者がやめたコマンドが、後のコマンドの開いた木を閉じる。
+//
+// req: FR-105, FR-518
+func TestToggleInOrder(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{"a.txt": ""})
+	fakeGit(t, "exit 1")
+	h := newHost(t, dir, "")
+	const rounds = 40
+	var calls []*rpc.Future
+	for i := range 2 * rounds {
+		f, err := h.conn.Go(ext.MethodCommandExecute, ext.CommandExecuteParams{ID: "filer.popup", Withheld: true, Sync: true, WindowToken: fmt.Sprint(i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls = append(calls, f)
+	}
+	for i := range rounds {
+		if got, want := h.pane().WindowToken, fmt.Sprint(2*i); got != want {
+			t.Fatalf("%d 回目に開いた木の番号札 = %q, want %q", i+1, got, want)
+		}
+		select {
+		case <-h.closes:
+		case <-time.After(testTimeout):
+			t.Fatal("no view/close")
+		}
+	}
+	for _, f := range calls {
+		var res ext.CommandExecuteResult
+		if err := f.Wait(h.ctx(), &res); err != nil || !res.OK {
+			t.Fatalf("command/execute: %+v %v", res, err)
+		}
+	}
+}
+
+// 利用者がやめたコマンドの木は、本体が出さずに、部品の番号を応答してから view/closed を送る。次のコマンドは、その知らせを処理した後に
+// 処理し、出ていない木を閉じずに、新しい木を開く。
+//
+// req: FR-105, FR-519
+func TestToggleAfterRefused(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{"a.txt": ""})
+	fakeGit(t, "exit 1")
+	gate := make(chan struct{})
+	h := newGatedHost(t, dir, "", gate)
+	var calls []*rpc.Future
+	for _, token := range []string{"cancelled", "next"} {
+		f, err := h.conn.Go(ext.MethodCommandExecute, ext.CommandExecuteParams{ID: "filer.popup", Withheld: true, Sync: true, WindowToken: token})
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls = append(calls, f)
+	}
+	if p := h.pane(); p.WindowToken != "cancelled" {
+		t.Fatalf("windowToken = %q", p.WindowToken)
+	}
+	// 本体は、応答と view/closed を続けて送り、その後のリクエストに答える。間を空けて、応答だけが届いた時点を作る。
+	state := make(chan struct{})
+	h.stateGate.Store(&state)
+	close(gate)
+	if err := calls[0].Wait(h.ctx(), nil); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	h.notify(ext.MethodViewClosed, ext.ViewClosedParams{View: testView})
+	close(state)
+	if p := h.pane(); p.WindowToken != "next" {
+		t.Errorf("windowToken = %q", p.WindowToken)
+	}
+	if err := calls[1].Wait(h.ctx(), nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case v := <-h.closes:
+		t.Errorf("出ていない木 %d を閉じた", v)
+	default:
 	}
 }
 

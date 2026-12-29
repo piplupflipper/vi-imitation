@@ -149,9 +149,60 @@ s.CommandAsync("hello.pick", func(_ context.Context, _ *server.Buffer, p *ext.Co
 別のコマンドの窓に使い回さない。
 
 窓を開かずに終わるときは、理由を `message/show` で知らせてから、`ok` を false にして応答する。
-もう一度実行すると自分の窓を閉じるコマンドは、`view/close` を送り、別のリクエスト（`editor/state` など）の応答を受けてから、`ok` を true にして応答する。
-応答と通知は、送った順に処理されるとは限らない。
 分割したペインに開くコマンドと、`popup/show` やフォーカスを取らないポップアップを出すコマンドには書かない。
+
+もう一度実行すると自分の窓を閉じるコマンドは、次のことも守る。
+
+- コマンドを、届いた順に 1 つずつ処理する。
+  コマンドごとに goroutine を始めただけでは、始めた順に動くとは限らない。
+  利用者が 1 回目を `<Esc>` でやめて 2 回目を実行したとき、2 回目が先に動くと、2 回目の開いた窓を 1 回目が閉じ、続けて打ったキーが利用者のファイルを編集する
+- 窓を開いた後は、次のコマンドを処理する前に `Settle` で待つ。
+  利用者がやめたコマンドの窓には、応答の後に `view/closed` が届く。
+  それを処理する前に次のコマンドへ進むと、出ていない窓を閉じるだけで終わる
+- 窓を閉じた後は、`ok` を true にして応答する前に `Settle` で待つ。
+  本体は、応答と通知を、送った順に処理するとは限らない。
+  応答が先に処理されると、本体は窓が開かなかったものとして、残したキーを捨てる
+
+`Settle` は、`editor/state` の応答を受け、それまでに届いた知らせを `OnView` などが処理し終えるまで待つ関数である。
+
+次は、`hello.toggle` を登録するコードの例である。
+ハンドラーは届いた順に呼ばれるので、ハンドラーの中で、前のコマンドの終わりを待つ順を決める。
+
+```go
+var view atomic.Uint64 // 出ている窓の番号。無ければ 0
+s.OnView(func(_ context.Context, e *server.ViewEvent) {
+	if e.Kind == server.ViewClosed {
+		view.CompareAndSwap(uint64(e.View), 0)
+	}
+})
+prev := make(chan struct{}) // 前のコマンドの処理が終わると閉じる
+close(prev)
+s.CommandAsync("hello.toggle", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams, reply func(ext.CommandExecuteResult, error)) {
+	token, wait, done := p.WindowToken, prev, make(chan struct{})
+	prev = done
+	go func() {
+		defer close(done)
+		<-wait
+		ctx := context.Background()
+		if id := view.Swap(0); id != 0 {
+			_ = s.CloseView(ext.ViewID(id))
+			_ = s.Settle(ctx)
+			reply(ext.CommandExecuteResult{OK: true}, nil)
+			return
+		}
+		_, err := s.OpenPopupThen(ctx, ext.PopupOpenParams{
+			Placement:   ext.PopupCenter,
+			WindowToken: token,
+			Component:   ext.ViewComponent{Kind: ext.ViewText, Text: "こんにちは"},
+		}, func(id ext.ViewID) { view.Store(uint64(id)) })
+		if err != nil {
+			_ = s.ShowMessage(ext.MessageError, "hello.toggle: "+err.Error())
+		}
+		reply(ext.CommandExecuteResult{OK: err == nil}, nil)
+		_ = s.Settle(ctx)
+	}()
+})
+```
 
 この順を守らないときの本体の動作は、次のとおりである。
 どの場合も、残したキーを元のバッファには渡さない。
@@ -362,8 +413,9 @@ contributes.commands のコマンドが開くものの種類である（Contribu
   本体は、再生中でなくても command/execute の sync を true にして頼む。拡張機能は、次のことを守る。
     - 窓を開くリクエスト（PopupOpenParams、PaneOpenParams）の WindowToken に、CommandExecuteParams.WindowToken で受け取った番号札を入れる
     - sync が true のとき、窓を開くリクエストの応答を受けてから、command/execute に応答する
-    - もう一度実行すると自分の窓を閉じるコマンドでは、view/close の後に別のリクエストの応答を受けてから、command/execute に応答する。
-      応答と通知は、送った順に処理されるとは限らない
+    - もう一度実行すると自分の窓を閉じるコマンドは、届いた順に 1 つずつ処理する。順が替わると、利用者がやめたコマンドが、
+      後のコマンドの開いた窓を閉じる。窓を開いた後は次のコマンドを処理する前に、窓を閉じた後は command/execute に応答する前に、
+      ext/server の Settle で待つ
     - 窓を開かずに終わるときは、理由を message/show で知らせてから、OK を false にして応答する
     - 応答の Transaction と Open を使わない
     - 本体の応答を待つ処理を、メッセージを処理するループの上で行わない（ext/server の CommandAsync と goroutine を使う）

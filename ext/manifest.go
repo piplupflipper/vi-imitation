@@ -224,8 +224,9 @@ type OpensKind string
 //
 //   - 窓を開くリクエスト（PopupOpenParams、PaneOpenParams）の WindowToken に、CommandExecuteParams.WindowToken で受け取った番号札を入れる
 //   - sync が true のとき、窓を開くリクエストの応答を受けてから、command/execute に応答する
-//   - もう一度実行すると自分の窓を閉じるコマンドでは、view/close の後に別のリクエストの応答を受けてから、command/execute に応答する。
-//     応答と通知は、送った順に処理されるとは限らない
+//   - もう一度実行すると自分の窓を閉じるコマンドは、届いた順に 1 つずつ処理する。順が替わると、利用者がやめたコマンドが、
+//     後のコマンドの開いた窓を閉じる。窓を開いた後は次のコマンドを処理する前に、窓を閉じた後は command/execute に応答する前に、
+//     ext/server の Settle で待つ
 //   - 窓を開かずに終わるときは、理由を message/show で知らせてから、OK を false にして応答する
 //   - 応答の Transaction と Open を使わない
 //   - 本体の応答を待つ処理を、メッセージを処理するループの上で行わない（ext/server の CommandAsync と goroutine を使う）
