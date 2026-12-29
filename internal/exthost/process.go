@@ -348,7 +348,8 @@ func (h *Host) terminate(id string, r *run, p *process) {
 	}
 }
 
-// initialize は、initialize を送って応答を待ち、届いたら稼働中にして、開いているバッファの全文を送る。
+// initialize は、initialize を送って応答を待ち、届いたら稼働中にして、開いているバッファの全文と、
+// 稼働中になるのを待っていた問い合わせを、この順に送る。
 func (h *Host) initialize(e *extension, r *run, p *process, stop <-chan struct{}) error {
 	f, err := r.conn.Go(ext.MethodInitialize, ext.InitializeParams{
 		APIVersion: ext.APIVersion, Settings: e.spec.Settings, NoBufferSync: !e.syncsBuffers(),
@@ -414,6 +415,7 @@ func (h *Host) initialize(e *extension, r *run, p *process, stop <-chan struct{}
 			h.notifyLocked(id, r, ext.MethodBufferOpen, d.openParams())
 		}
 	}
+	h.transmitWaitingLocked(e, r)
 	return nil
 }
 

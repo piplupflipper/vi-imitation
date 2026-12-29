@@ -375,6 +375,10 @@ type extension struct {
 	failures int
 	// changed は、状態が変わると閉じ、新しいチャネルに取り替える。状態の変化を待つのに使う。
 	changed chan struct{}
+	// waiting は、稼働中になるのを待っている [Host.Send] の問い合わせで、呼んだ順に並ぶ。稼働中になるときに順に送り
+	// （transmitWaitingLocked）、停止中、再起動待ち、無効のどれかになるときにすべて誤りで終える（setStateLocked）。
+	// このため、空でないのは、未起動、起動中と、起動の契機 socket の接続を待たずに起動させた後（kickLocked）の再起動待ちの間だけである。
+	waiting []*request
 	// stop は、[Host.Disable]、[Host.Reload]、[Host.Restart] で止めるときに閉じる。起動するたびに新しいチャネルにする。
 	// 監視の goroutine はこれで止める。
 	stop chan struct{}
@@ -904,6 +908,7 @@ func (h *Host) lookupLocked(id string) (*extension, error) {
 }
 
 // setStateLocked は、拡張機能の状態を変え、状態の変化を待つ者を起こし、StateChange のイベントを積む。
+// 停止中、再起動待ち、無効へ移すときは、稼働中になるのを待っていた問い合わせを、すべて誤りで終える。
 func (h *Host) setStateLocked(e *extension, st State, cause error) {
 	e.state = st
 	close(e.changed)
@@ -925,8 +930,10 @@ func (h *Host) setStateLocked(e *extension, st State, cause error) {
 			e.byRestart = false
 		}
 		e.halted = true
+		e.failWaitingLocked(e.unavailable())
 	case StateRestartWait:
 		e.halted = true
+		e.failWaitingLocked(e.unavailable())
 	case StateNotStarted, StateStarting, StateRunning:
 	}
 	// 拡張機能から届いたイベントではない（r が nil）ので、上限で拒まれることは無い。
