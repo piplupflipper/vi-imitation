@@ -210,9 +210,11 @@ type floatState struct {
 	// closeOnSelect は、pane/open の CloseOnSelect で、中央のポップアップに出したときに、項目を選んだら閉じることを表す
 	// （FR-147。selectFloat）。分割したペイン（pane）では読まない。
 	closeOnSelect bool
-	// acted は、利用者がこの部品で項目を選んだか、popupKeys のキーを打ったことを、拡張機能へ知らせたことを表す（noteViewClient）。
-	// 拡張機能がその答えを message/show で出しうるので、開けない知らせを譲るかを決めるのに使う（messages.go の showPopupNotice）。
-	acted bool
+	// acted は、利用者がこの部品で操作した（項目を選んだ、木を開閉した、popupKeys のキーを打った）ことを、拡張機能へ知らせたことを表す
+	// （messages.go の noteActed）。拡張機能がその答えを message/show で出しうるので、開けない知らせの扱いを決めるのに使う（showPopupNotice）。
+	// beforeAct は、最初の操作のときにメッセージの行に出ていた知らせである。操作への答えと見分けるのに使う。
+	acted     bool
+	beforeAct ui.Message
 	// shownTab と shownPath は、分割したペインの部品で、元の client のカーソルのあるタブとして最後に知らせた（開いたときはその時点の）
 	// タブとそのパスである（view/tabChange。notifyPaneTabs）。
 	shownTab  *bufferState
@@ -1145,6 +1147,10 @@ func (e *Editor) notifyView(f *floatState, method string, params any) {
 		act = viewActSelect
 	case method == ext.MethodViewKey:
 		act = viewActKey
+	}
+	if method == ext.MethodViewExpand || method == ext.MethodViewSelect {
+		// フォーカスを戻す印（act）には数えない開閉と入力の送信も、利用者の操作である。
+		e.noteActed(f)
 	}
 	e.noteViewClient(f, act)
 	e.sendViewNotify(f, method, params)

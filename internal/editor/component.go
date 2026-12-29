@@ -399,7 +399,9 @@ func (e *Editor) noteViewClient(f *floatState, act viewAct) {
 	if f.ext == "" || e.view == nil {
 		return
 	}
-	f.acted = f.acted || act != viewActOther
+	if act != viewActOther {
+		e.noteActed(f)
+	}
 	e.extClient[f.ext] = e.view
 	if f.pane {
 		e.notePane(f.ext, f)
