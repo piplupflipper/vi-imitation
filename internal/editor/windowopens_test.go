@@ -781,6 +781,65 @@ func TestOpensPutBackKeys(t *testing.T) {
 	}
 }
 
+// 窓を待つ間に、割り当ての途中のキー（xq の x）が時間切れになっても、待ちがどう終わっても、x は元のバッファで働かない。窓が出れば、
+// 窓が受ける。待ちの後まで残って、後から働くこともない。
+//
+// 待ちの前に打った <F2> が、時間切れで確定して待ちを始める場面では、続く x は列へ戻したキーである。
+//
+// req: FR-518, FR-519, FR-41
+func TestOpensKeyGap(t *testing.T) {
+	keymap := map[string]map[string]string{"normal": {"<F2>": ":finder.help<CR>", "<F2>xz": "dd", "xq": "dd"}}
+	for _, begin := range []string{":finder.help<CR> x ~", ":finder.help<CR> x ~ q", ":finder.help<CR> x q ~", "<F2> x ~", "<F2> x ~ q", "<F2> x ~ ~ q ~"} {
+		for _, end := range []string{"窓", "番号札の無い窓", "失敗", "窓を開かない成功", "上限", "<Esc>", "<C-c>", "異常終了"} {
+			t.Run(begin+"、"+end, func(t *testing.T) {
+				gate := gates{t: t, dir: t.TempDir()}
+				g := startGap(t, Config{
+					WorkDir:    writeFiles(t, map[string]string{"a.txt": opensText + "\n"}),
+					Extensions: opensSpecs(t, helpFinderGate+gate.path("list")), Keymap: keymap,
+				}, "a.txt")
+				ft := &fakeTimers{}
+				g.e.do(func() { g.e.afterFunc, g.e.withdrawWindow = ft.after, time.Minute })
+				for _, s := range strings.Fields(begin) {
+					g.step(s)
+				}
+				g.eventually("待ち", func() bool { return g.a.windowWait != nil })
+				g.arrived()
+				gate.asked("list#1")
+				g.checkText()
+				switch end {
+				case "窓":
+					gate.open("list")
+					want := "x"
+					if strings.Contains(begin, "q") {
+						want = "xq"
+					}
+					g.waitFinderInput(want)
+				case "番号札の無い窓":
+					gate.openWith("list", gateUntoken)
+				case "失敗":
+					gate.openWith("list", gateRefuse)
+				case "窓を開かない成功":
+					gate.openWith("list", gateSkip)
+				case "上限":
+					ft.fire(ft.limit(t))
+				case "異常終了":
+					g.e.do(func() { g.e.windowExtensionStopped("finder") })
+				default:
+					g.keys(end)
+				}
+				g.eventually("待ちの終わり", func() bool { return g.a.windowWait == nil && g.e.keys.empty() })
+				g.step("~")
+				g.checkText()
+				g.e.do(func() {
+					if g.e.viewOf(g.a).remap.pendingKeys() {
+						t.Error("途中のキーが残った")
+					}
+				})
+			})
+		}
+	}
+}
+
 // 標準の中央のファイラは、もう一度打つと閉じる。閉じるときに続けて打ったキーは、捨てずに元のタブに渡す。
 //
 // req: FR-518, FR-105
