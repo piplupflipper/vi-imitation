@@ -84,6 +84,7 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
+	go pauses.watch()
 	os.Exit(testenv.Run(m))
 }
 
@@ -1603,13 +1604,12 @@ func startTermWith(t *testing.T, term *fakeTerm, cfg Config, open func(e *Editor
 	go func() { h.done <- e.Run(ctx) }()
 	t.Cleanup(func() {
 		cancel()
-		select {
-		case err := <-h.done:
-			if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrTerminalLost) {
-				t.Errorf("Run = %v", err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Error("Run が終わらない")
+		began := time.Now()
+		switch ended, err := h.runEnded(5 * time.Second); {
+		case !ended:
+			t.Errorf("Run が終わらない\n%s", h.stallRecord(began))
+		case err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrTerminalLost):
+			t.Errorf("Run = %v", err)
 		}
 		// 入力を読む goroutine（forwardInput）を残さないよう、偽の端末の入力を閉じる（PR #223 のレビューの並行処理の節）。
 		term.closeInput()
@@ -1635,17 +1635,20 @@ func (h *harness) keys(s string) {
 }
 
 // eventually は、cond がイベントループの goroutine で true を返すまで待つ。
+// 10 秒待っても返さなければ、原因を見分けるための記録（stallRecord）を出して失敗する。このプロセスが止まっていた時間は数えない（waited）。
+// イベントループが 30 秒の間 cond を受け取らないときも、記録を出して失敗する。
 func (h *harness) eventually(what string, cond func() bool) {
 	h.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	for start := time.Now(); ; {
 		var ok bool
-		h.e.do(func() { ok = cond() })
+		if !h.tryDo(func() { ok = cond() }, 30*time.Second) {
+			h.t.Fatalf("イベントループが応じない: %s\n%s", what, h.stallRecord(start))
+		}
 		if ok {
 			return
 		}
-		if time.Now().After(deadline) {
-			h.t.Fatalf("待ちきれない: %s（text=%q, message=%q）", what, h.text(), h.message())
+		if waited(start) > 10*time.Second {
+			h.t.Fatalf("待ちきれない: %s（text=%q, message=%q）\n%s", what, h.text(), h.message(), h.stallRecord(start))
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

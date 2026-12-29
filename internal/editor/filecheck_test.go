@@ -258,15 +258,9 @@ func TestWriteChangedOnDisk(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 	h.keys("y")
-	select {
-	case err := <-h.done:
-		if err != nil {
-			t.Errorf("Run = %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal(":wq に y と答えても終わらない")
+	if err := h.waitRun(":wq に y と答えても終わらない"); err != nil {
+		t.Errorf("Run = %v", err)
 	}
-	h.done <- nil
 	if got := readFile(t, path); got != "xxxxa\n" {
 		t.Errorf(":wq: file = %q", got)
 	}
