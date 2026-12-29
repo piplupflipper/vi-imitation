@@ -375,12 +375,25 @@ func (l *location) target() (uri string, pos lspPosition, ok bool) {
 	return "", lspPosition{}, false
 }
 
+// nameRange は、移動先の名前などの範囲を返す。始まりは target の位置と同じである。target の ok が false なら空の範囲を返す。
+func (l *location) nameRange() lspRange {
+	switch {
+	case l.TargetURI != "" && l.TargetSelectionRange != nil:
+		return *l.TargetSelectionRange
+	case l.TargetURI != "" && l.TargetRange != nil:
+		return *l.TargetRange
+	case l.URI != "" && l.Range != nil:
+		return *l.Range
+	}
+	return lspRange{}
+}
+
 // definition は、定義の全体の範囲（LocationLink の targetRange）を返す。分からなければ nil である。
 // Location の range は、名前の部分だけを指すサーバー（pyright 1.1.410 など）があり、定義の全体と見分けられないので返さない（#1049）。
 //
 // targetRange にも、targetSelectionRange と同じ、名前の部分だけの範囲を入れるサーバーがある（lua-language-server 3.18.2 の definition）。
 // このため、2 つが等しく、1 行に収まるときも返さない。等しくても複数の行にわたるなら、名前だけではなく定義の全体なので返す
-// （lua-language-server の typeDefinition、ty 0.0.39 がモジュールに返す範囲）。
+// （lua-language-server と ty 0.0.39 が textDocument/typeDefinition に返す範囲。ty はモジュールに、ファイルの全体の範囲を返す）。
 func (l *location) definition() *lspRange {
 	r, name := l.TargetRange, l.TargetSelectionRange
 	switch {

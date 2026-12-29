@@ -56,6 +56,39 @@ func TestPopupMarkdownEscape(t *testing.T) {
 	}
 }
 
+// popup/show は、問い合わせてから届くまでの間にカーソルが動いたか編集されていれば、出さない（ホバーは、足す情報を待ってから届く。#1050）。
+//
+// req: FR-30
+func TestPopupStale(t *testing.T) {
+	h := start(t, Config{TabLine: ui.TabLineMultiple})
+	h.keys("iabc<Esc>gg0")
+	h.settle()
+	for _, tt := range []struct {
+		name, keys string
+		want       bool
+	}{
+		{"何もしない", "", true},
+		{"カーソルを動かす", "l", false},
+		{"編集する", "x", false},
+	} {
+		var p ext.PopupShowParams
+		h.e.do(func() {
+			bs := h.cur()
+			p = ext.PopupShowParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Position: toExtPos(bs.state.Cursor()), Text: "説明"}
+		})
+		if tt.keys != "" {
+			h.keys(tt.keys)
+			h.settle()
+		}
+		h.e.do(func() { h.e.showPopup(p) })
+		if got := popupText(h.e) == "説明"; got != tt.want {
+			t.Errorf("%s: 出たか = %v, want %v", tt.name, got, tt.want)
+		}
+		h.keys("0")
+		h.settle()
+	}
+}
+
 // カーソルの行に診断があれば、他に出すメッセージが無いときに、その本文をメッセージの行に出す。
 // 行に複数あれば、カーソルの位置を含むものを先に、その中で重いものを選ぶ。メッセージがあれば、そちらを出す。
 //

@@ -107,7 +107,10 @@ type client struct {
 
 	mu   sync.Mutex
 	docs map[ext.BufferID]*document
-	proc *proc
+	// temps は、本体が開いていないファイルのうち、問い合わせの間だけ言語サーバーへ開いている文書である（パスから。tempdoc.go）。
+	// 同じパスの文書が docs と temps の両方で言語サーバーに開かれることは無い。
+	temps map[string]*tempDoc
+	proc  *proc
 	// starting は、起動の goroutine が動いているか、再起動を待っていることを表す。
 	starting bool
 	// restarts は、異常終了から再起動した回数である。resetAfter より長く動いた後の異常終了では 0 から数え直す。
@@ -228,6 +231,7 @@ func (c *client) open(b *server.Buffer, reopen bool) {
 				TextDocument:   versionedTextDocumentIdentifier{URI: d.uri, Version: lspVersion(b.Version())},
 				ContentChanges: []contentChange{{Text: d.lspText()}},
 			})
+			d.inlay.modified = 0
 			c.scheduleInlay(p, d)
 			c.schedulePull(p, d)
 			c.scheduleInterFile(p, d)
@@ -310,7 +314,9 @@ func (c *client) idle() bool {
 }
 
 // didOpen は、mu を持った状態で、d の textDocument/didOpen を送る。
+// 同じファイルを一時的に開いていれば、先に閉じる（tempdoc.go の closeTemp）。
 func (c *client) didOpen(p *proc, d *document) {
+	c.closeTemp(p, d.path)
 	if !p.sync.OpenClose {
 		return
 	}
@@ -355,6 +361,7 @@ func (c *client) change(e *server.BufferChangeEvent) {
 		TextDocument:   versionedTextDocumentIdentifier{URI: d.uri, Version: lspVersion(e.ToVersion)},
 		ContentChanges: changes,
 	})
+	d.inlay.modified = 0
 	c.scheduleInlay(p, d)
 	d.pull.timeouts = 0
 	c.schedulePull(p, d)
@@ -620,6 +627,8 @@ func (c *client) watch(p *proc) {
 		return
 	}
 	c.proc = nil
+	// 一時的に開いた文書は、終わった言語サーバーのものなので、再起動した言語サーバーへ開き直さない（tempdoc.go）。
+	c.temps = nil
 	if p.stopping || c.stopped {
 		c.mu.Unlock()
 		return
@@ -933,12 +942,17 @@ func (c *client) send(
 var errUnsupported = errors.New("language server does not support the request")
 
 // wait は、応答を待ち、結果を out へ読み込む。ctx が終わったら、言語サーバーへ $/cancelRequest を送って待つのをやめる。
+// 応答が届いていれば、ctx が終わっていても応答を返す。
 func (r *request) wait(ctx context.Context, out any) error {
 	select {
 	case <-r.future.Ready():
 	case <-ctx.Done():
-		_ = r.future.Cancel()
-		return ctx.Err()
+		select {
+		case <-r.future.Ready():
+		default:
+			_ = r.future.Cancel()
+			return ctx.Err()
+		}
 	}
 	return r.future.Result(out)
 }

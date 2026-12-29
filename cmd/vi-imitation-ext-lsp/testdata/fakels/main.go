@@ -35,6 +35,11 @@
 //     そのまま答える（resolve が無ければ params をそのまま返す）。ファイルの答えは、実物の言語サーバーの答えを写したもの（testdata の
 //     completion-*.json）である。-completion-delay の分だけ textDocument/completion の応答を遅らせ、取り消されたら
 //     "completion cancelled" の行を書く
+//   - -hover なら、そのファイルの JSON（hoverAnswers の形。hover.go）で textDocument/definition、documentSymbol、hover に答え、
+//     documentSymbolProvider を能力に入れる
+//   - -content-modified なら、文書の didOpen、didChange、didClose を受け取ったときに待たせている hover、definition、inlayHint に、
+//     ContentModified（-32801）で答え、"<メソッド> modified" の行を書く
+//   - 開いている文書の didOpen と、開いていない文書の didClose を受け取ったら、"protocol error" の行を書く
 //
 // 受け取ったメッセージと、各時点の文書の全文は、-log のファイルへ JSON の行で書き足す。
 // 起動したときに、自分と親（拡張機能）のプロセス ID を "start" の行で、環境変数 VIRTUAL_ENV と起動されたパス（os.Args[0]）を "env" の行で書く。
@@ -376,6 +381,9 @@ func main() {
 
 func request(ctx context.Context, req *rpc.Request, reply rpc.Replier) {
 	logEntry(req.Method, req.Params)
+	if answerHover(ctx, req, reply) {
+		return
+	}
 	switch req.Method {
 	case "initialize":
 		var ip struct {
@@ -415,6 +423,12 @@ func request(ctx context.Context, req *rpc.Request, reply rpc.Replier) {
 			}
 			if answers.SignatureHelpProvider != nil {
 				caps["signatureHelpProvider"] = answers.SignatureHelpProvider
+			}
+		}
+		if a := readHover(); a != nil {
+			caps["documentSymbolProvider"] = true
+			for _, k := range a.Without {
+				delete(caps, k)
 			}
 		}
 		go func() {
@@ -578,10 +592,14 @@ func request(ctx context.Context, req *rpc.Request, reply rpc.Replier) {
 		text := docs[p.TextDocument.URI]
 		mu.Unlock()
 		hints := inlayHints(text, p.Range)
+		changed := untilModified()
 		answerLater(ctx, func() {
 			if *inlayDelay > 0 {
 				select {
 				case <-time.After(*inlayDelay):
+				case <-changed:
+					replyModified(req.Method, reply)
+					return
 				case <-ctx.Done():
 					logEntry("inlayHint cancelled", nil)
 					_ = reply(nil, &rpc.Error{Code: -32800, Message: "cancelled"})
@@ -720,6 +738,7 @@ func formatEdits(text string) []map[string]any {
 
 func notification(_ context.Context, n *rpc.Notification) {
 	logEntry(n.Method, n.Params)
+	markModified(n.Method)
 	switch n.Method {
 	case "initialized":
 		go func() {
@@ -761,9 +780,13 @@ func notification(_ context.Context, n *rpc.Notification) {
 		}
 		_ = json.Unmarshal(n.Params, &p)
 		mu.Lock()
+		_, dup := docs[p.TextDocument.URI]
 		docs[p.TextDocument.URI] = p.TextDocument.Text
 		vers[p.TextDocument.URI] = p.TextDocument.Version
 		mu.Unlock()
+		if dup {
+			logEntry("protocol error", "didOpen for an open document: "+p.TextDocument.URI)
+		}
 		logEntry("text", map[string]any{"uri": p.TextDocument.URI, "version": p.TextDocument.Version, "text": p.TextDocument.Text})
 		publish(p.TextDocument.URI)
 	case "textDocument/didChange":
@@ -853,7 +876,11 @@ func notification(_ context.Context, n *rpc.Notification) {
 			logEntry("published on close", p.TextDocument.URI)
 		}
 		mu.Lock()
+		_, open := docs[p.TextDocument.URI]
 		delete(docs, p.TextDocument.URI)
 		mu.Unlock()
+		if !open {
+			logEntry("protocol error", "didClose for a closed document: "+p.TextDocument.URI)
+		}
 	}
 }

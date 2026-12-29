@@ -94,6 +94,8 @@ type host struct {
 	// texts は、本体の役が持つバッファの全文である。
 	texts map[ext.BufferID]string
 	vers  map[ext.BufferID]ext.Version
+	// comment は、hostOptions の同じ名前の項目である。
+	comment map[ext.BufferID]string
 }
 
 // hostOptions は、startHost の設定である。
@@ -132,6 +134,10 @@ type hostOptions struct {
 	requestTimeout time.Duration
 	// apiVersion は、空でなければ、本体の役が initialize で名乗る拡張機能 API の版である。
 	apiVersion string
+	// hoverExtra は、正なら拡張機能の hoverExtra（ホバーに足す情報を待つ時間の上限）を置き換える。
+	hoverExtra time.Duration
+	// comment は、option/get の comment.string に答える値である（バッファの番号から）。無いバッファには誤りを答える。
+	comment map[ext.BufferID]string
 }
 
 // simBuffer は、本体の役が持つバッファの状態である（editor/state、sim の buffer/edit）。
@@ -157,7 +163,7 @@ func startHost(t *testing.T, o hostOptions) *host {
 		saves: make(chan ext.BufferSaveParams, 100), vtexts: make(chan ext.VirtualTextSetParams, 100), offscreen: map[string]ext.BufferID{},
 		views: make(chan viewMsg, 100), closes: make(chan ext.ViewID, 100),
 		bufs: map[ext.BufferID]*simBuffer{}, sim: o.sim, readOnly: map[string]bool{}, failEdit: map[string]bool{},
-		choose: o.choose, texts: map[ext.BufferID]string{}, vers: map[ext.BufferID]ext.Version{},
+		choose: o.choose, texts: map[ext.BufferID]string{}, vers: map[ext.BufferID]ext.Version{}, comment: o.comment,
 	}
 	for _, n := range o.readOnly {
 		h.readOnly[n] = true
@@ -204,6 +210,8 @@ func startHost(t *testing.T, o hostOptions) *host {
 	if o.requestTimeout > 0 {
 		x.requestTimeout = o.requestTimeout
 	}
+	// ホバーの本文を確かめるテストが、負荷の高い機械で上限の時間に掛からないように、既定より長くする。
+	x.hoverExtra = cmp.Or(o.hoverExtra, testTimeout)
 	x.tune = func(c *client) {
 		c.restartDelay = 10 * time.Millisecond
 		if o.resetAfter > 0 {
@@ -301,6 +309,15 @@ func (h *host) request(_ context.Context, req *rpc.Request, reply rpc.Replier) {
 		h.mu.Unlock()
 		h.views <- viewMsg{view: id, open: true, c: p.Component}
 		_ = reply(ext.PopupOpenResult{View: id}, nil)
+	case ext.MethodOptionGet:
+		p := decode[ext.OptionGetParams](h.t, req.Params)
+		cs, ok := h.comment[p.Buffer]
+		if !ok || !slices.Equal(p.Names, []string{"comment.string"}) {
+			_ = reply(nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "option/get"})
+			return
+		}
+		raw, _ := json.Marshal(cs)
+		_ = reply(ext.OptionGetResult{Values: map[string]json.RawMessage{"comment.string": raw}}, nil)
 	default:
 		_ = reply(nil, &rpc.Error{Code: rpc.CodeMethodNotFound, Message: req.Method})
 	}

@@ -48,6 +48,8 @@ type extension struct {
 	ctx context.Context
 	// requestTimeout は、sync が false のコマンドが言語サーバーの応答を待つ時間の上限である。
 	requestTimeout time.Duration
+	// hoverExtra は、ホバーに足す情報を待つ時間の上限である（hover.go。FR-515）。
+	hoverExtra time.Duration
 	// cfg は、initialize で読んだ設定である。その後は変えない。
 	cfg *config
 	// noSnippets は、本体の拡張機能 API の版が snippetAPIVersion より古いことである。initialize で決め、その後は変えない。
@@ -96,6 +98,7 @@ func newExtension(ctx context.Context) *extension {
 		log:            log.New(os.Stderr, "vi-imitation-ext-lsp: ", log.LstdFlags),
 		ctx:            ctx,
 		requestTimeout: defaultRequestTimeout,
+		hoverExtra:     hoverExtraTimeout,
 		byBuffer:       make(map[ext.BufferID]*client),
 		clients:        make(map[clientKey]*client),
 		pins:           make(map[string][]string),
@@ -582,62 +585,6 @@ func (c *client) resolve(r *request, path string, pos lspPosition, def *lspRange
 	}
 	t.label = path + t.where
 	return t
-}
-
-// hover は、本体の操作 hover を処理する（基本設計 5.5、6.3）。
-// カーソル位置で textDocument/hover を送り、受け付けたことだけを ok で応答する。
-// 結果の本文は popup/show で、問い合わせた版の番号とカーソル位置と一緒に送る。
-//
-// sync が true（マクロとドットリピートの再生中）なら、popup/show を送り終えてから応答する（FR-19）。
-// 本体は応答を待つ間に popup/show を出し、再生の続きのキーを解釈したら消す（基本設計 6.7）。
-// このため、再生の途中のホバーは、記録したときと同じく次のキーで消え、再生の後に残らない（#210、#224）。
-// 結果を得られなければ ok を false にして、再生を止める。
-//
-// req: FR-30, FR-94, FR-19
-func (x *extension) hover(ctx context.Context, _ *server.Buffer, p *ext.ProviderInvokeParams, reply func(ext.ProviderInvokeResult, error)) {
-	r, err := x.sendFor(p, "ホバー", lspHover,
-		func(c *serverCapabilities) bool { return provides(c.HoverProvider) }, positionParams(p.Cursor))
-	if err != nil {
-		reply(ext.ProviderInvokeResult{OK: false}, nil)
-		return
-	}
-	cursor := p.Cursor
-	if p.Sync {
-		go func() {
-			reply(ext.ProviderInvokeResult{OK: x.showHover(ctx, r, cursor)}, nil)
-		}()
-		return
-	}
-	reply(ext.ProviderInvokeResult{OK: true}, nil)
-	go func() {
-		ctx, cancel := x.background()
-		defer cancel()
-		x.showHover(ctx, r, cursor)
-	}()
-}
-
-// showHover は、textDocument/hover の応答を待ち、本文を popup/show で出す。情報が無ければそのことを知らせる。
-// 応答を得られなければ知らせて false を返す。
-func (x *extension) showHover(ctx context.Context, r *request, cursor ext.Position) bool {
-	var res *hoverResult
-	if err := r.wait(ctx, &res); err != nil {
-		x.logf("%s: %v", lspHover, err)
-		x.showMessage(ext.MessageError, fmt.Sprintf("ホバーの情報を得られない: %v", err))
-		return false
-	}
-	var text, format string
-	if res != nil {
-		text, format = hoverText(res.Contents)
-	}
-	if strings.TrimSpace(text) == "" {
-		x.showMessage(ext.MessageInfo, "ホバーの情報が無い")
-		return true
-	}
-	popup := ext.PopupShowParams{Buffer: r.buffer, Version: r.version, Position: cursor, Text: text, Format: ext.PopupFormat(format)}
-	if err := x.srv.ShowPopup(popup); err != nil {
-		x.logf("popup/show: %v", err)
-	}
-	return true
 }
 
 // formattingParams は、textDocument/formatting の params を作る関数を返す。
