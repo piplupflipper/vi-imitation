@@ -24,19 +24,48 @@ const (
 	helpFinderRefuse      = "refuse"      // 開けないと答える
 	helpFinderHang        = "hang"        // 応答しない
 	helpFinderLate        = "late"        // 待つ上限を過ぎてから開く
+	helpFinderOpenHang    = "openhang"    // すぐ開き、応答しない
+	// helpFinderPlain は、開き方の前に付けると、標準のファインダーと違う見出しの一覧を開く。
+	helpFinderPlain = "plain:"
 )
 
 // runHelpFinder は、偽のファインダーを、一覧の開き方 how で動かす。
 func runHelpFinder(how string) int {
 	s := server.New()
 	s.OnView(func(context.Context, *server.ViewEvent) {})
+	gate, gated := strings.CutPrefix(how, helpFinderGate)
+	askGate, asks := strings.CutPrefix(how, helpFinderAsk)
+	switch {
+	case gated:
+		registerGateFinder(s, gate)
+	case asks:
+		registerGateAsk(s, askGate)
+	default:
+		registerHelpFinder(s, how)
+	}
+	if how == helpFinderSlowStart {
+		time.Sleep(500 * time.Millisecond)
+	}
+	if err := s.Run(context.Background()); err != nil {
+		return 1
+	}
+	return 0
+}
+
+// registerHelpFinder は、一覧を how のとおりに開く finder.help を s に登録する。
+func registerHelpFinder(s *server.Server, how string) {
+	title := helpListTitle
+	how, plain := strings.CutPrefix(how, helpFinderPlain)
+	if plain {
+		title = "Help"
+	}
 	s.CommandAsync(finderHelpCommand, func(ctx context.Context, _ *server.Buffer, p *ext.CommandExecuteParams, reply func(ext.CommandExecuteResult, error)) {
 		var args struct{ Text string }
 		_ = json.Unmarshal(p.Args, &args)
 		open := func(after time.Duration) {
 			time.Sleep(after)
 			_, _ = s.OpenPopup(context.Background(), ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{
-				Kind: ext.ViewFinder, Title: helpListTitle + "  1/1", Text: args.Text, Items: []ext.ViewItem{{ID: "0", Label: "dd 行を消す"}},
+				Kind: ext.ViewFinder, Title: title + "  1/1", Text: args.Text, Items: []ext.ViewItem{{ID: "0", Label: "dd 行を消す"}},
 			}})
 		}
 		ok := ext.CommandExecuteResult{OK: true}
@@ -62,19 +91,15 @@ func runHelpFinder(how string) int {
 				reply(ext.CommandExecuteResult{}, nil)
 			case helpFinderHang:
 				<-ctx.Done()
+			case helpFinderOpenHang:
+				open(0)
+				<-ctx.Done()
 			case helpFinderLate:
-				open(helpListTimeout + 500*time.Millisecond)
+				open(windowWaitTimeout + 500*time.Millisecond)
 				reply(ok, nil)
 			}
 		}()
 	})
-	if how == helpFinderSlowStart {
-		time.Sleep(500 * time.Millisecond)
-	}
-	if err := s.Run(context.Background()); err != nil {
-		return 1
-	}
-	return 0
 }
 
 // helpFinderSpecs は、偽のファインダーを、一覧の開き方 how で動かす宣言を返す。how が空なら、ファインダーは無い。
@@ -109,7 +134,7 @@ func TestHelpHoldsKeys(t *testing.T) {
 			dir := writeFiles(t, map[string]string{"a.txt": text})
 			h := start(t, Config{WorkDir: dir, Extensions: helpFinderSpecs(t, how)}, "a.txt")
 			h.keys(":help<CR>dd")
-			h.eventually("窓", func() bool { return h.floatInLoop() != nil && h.e.keys.empty() && h.e.view.helpWait == nil })
+			h.eventually("窓", func() bool { return h.floatInLoop() != nil && h.e.keys.empty() && h.e.view.windowWait == nil })
 			h.settle()
 			h.e.do(func() {
 				f := h.floatInLoop()
@@ -237,11 +262,17 @@ func TestHelpDropsKeysOnError(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "one\ntwo\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: helpFinderSpecs(t, helpFinderCrash)}, "a.txt")
 	h.keys(":help 置換<CR>dd")
-	h.eventually("キーの後", func() bool { return h.e.view.helpWait == nil && h.e.keys.empty() && h.messageInLoop().Text != "" })
+	h.eventually("キーの後", func() bool { return h.e.view.windowWait == nil && h.e.keys.empty() && h.messageInLoop().Text != "" })
 	h.settle()
 	if got := h.text(); got != "one\ntwo" {
 		t.Errorf("元のバッファ = %q（message %q）", got, h.message())
 	}
+	h.e.do(func() {
+		// 後から届く異常終了の知らせは、メッセージの行を上書きするので、捨てている間の状態の側で確かめる。
+		if w := h.e.view.withdrawn; w == nil || !strings.HasPrefix(w.notice, "E149") || !strings.HasSuffix(w.notice, windowDiscards) {
+			t.Errorf("捨てている知らせ = %+v", w)
+		}
+	})
 }
 
 // 一覧の窓を待つ間の <Esc> と <C-c> は、それまでに打ったキーを捨てて待ちをやめる。その後のキーは元のバッファで働き、
@@ -254,14 +285,14 @@ func TestHelpWaitCancel(t *testing.T) {
 			dir := writeFiles(t, map[string]string{"a.txt": "one\ntwo\nthree\n"})
 			h := start(t, Config{WorkDir: dir, Extensions: helpFinderSpecs(t, helpFinderSlow)}, "a.txt")
 			h.keys(":help<CR>")
-			h.eventually("待ち", func() bool { return h.e.view.helpWait != nil })
+			h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
 			h.keys("dd" + key + "j")
-			h.eventually("やめた後", func() bool { return h.e.view.helpWait == nil && h.e.keys.empty() })
+			h.eventually("やめた後", func() bool { return h.e.view.windowWait == nil && h.e.keys.empty() })
 			h.settle()
 			if got := h.cursor().Line; got != 1 || h.text() != "one\ntwo\nthree" {
 				t.Errorf("やめた後: %d 行目、%q", got, h.text())
 			}
-			h.eventually("遅れて届いた一覧", func() bool { return len(h.e.help.late) == 0 })
+			h.eventually("遅れて届いた一覧", func() bool { return len(h.e.windowWaits) == 0 })
 			h.e.do(func() {
 				if h.floatInLoop() != nil {
 					t.Errorf("遅れて届いた一覧が出た: %q", h.floatInLoop().title)
@@ -286,7 +317,7 @@ func TestHelpWaitLate(t *testing.T) {
 	if msg := h.message(); !strings.Contains(msg, "目次を出しました") {
 		t.Errorf("message = %q", msg)
 	}
-	h.eventually("遅れて届いた一覧", func() bool { return len(h.e.help.late) == 0 })
+	h.eventually("遅れて届いた一覧", func() bool { return len(h.e.windowWaits) == 0 })
 	h.e.do(func() {
 		if h.floatInLoop() == nil || h.floatInLoop().title != "ヘルプ: 目次" {
 			t.Errorf("窓 = %+v", h.floatInLoop())
@@ -314,7 +345,7 @@ func TestHelpFallbackInMacro(t *testing.T) {
 func TestHelpWaitCancelInMacro(t *testing.T) {
 	h := start(t, Config{Extensions: helpFinderSpecs(t, helpFinderSlow)})
 	h.keys("qa:help<CR><Esc>ix<Esc>q")
-	h.eventually("記録の後", func() bool { return h.e.keys.empty() && h.cur().state.Recording() == 0 && len(h.e.help.late) == 0 })
+	h.eventually("記録の後", func() bool { return h.e.keys.empty() && h.cur().state.Recording() == 0 && len(h.e.windowWaits) == 0 })
 	h.keys("@a")
 	h.settle()
 	h.eventually("再生の後", func() bool { return h.floatInLoop() == nil && h.cur().buf.Text() == "xx" })

@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -84,10 +85,16 @@ func (e *Editor) enqueueQuestion(extID string, q *extQuestion) {
 	if e.asker == nil && !e.asking() && e.activeChoice() == nil {
 		e.asker = e.extView(extID)
 	}
+	if g := e.askGap; e.activeChoice() == nil && (g == nil || g.ext != extID) {
+		// 窓を待つ間に打ったキーを、この問いの答えにしない（windowwait.go）。前の問いに答えた後に取っておいたキーは、この問いに渡す。
+		e.dropKeysForQuestion(e.asker)
+	}
 	q.cursor = len(q.text)
 	q.pane = e.extPane[extID]
 	q.ext = extID
-	e.withdrawn = nil
+	if c := cmp.Or(e.asker, e.op); c != nil {
+		c.withdrawn = nil // 問いを出す client のキーは、この問いの答えになる
+	}
 	e.choices = append(e.choices, q)
 	// 前の問いに答えた後に取っておいたキーは、この問いの入力にする（startAskGap。#420）。
 	e.stopAskGap()
@@ -137,18 +144,20 @@ func (e *Editor) questionPane() *floatState {
 	return q.pane
 }
 
-// withdrawnQuestion は、拡張機能が取り下げた問いと、その後に捨てるキーの扱いである（noteWithdrawn）。
+// withdrawnQuestion は、拡張機能が取り下げた問いの後に捨てるキーの扱いである（noteWithdrawn）。問いを出していた client に置き
+// （clientView.withdrawn）、その client のキーだけを捨てる。
+// 拡張機能の窓を待つのを、何も出せずに終えた後のキーも、同じ扱いで捨てる（windowwait.go の dropForWindow）。
 type withdrawnQuestion struct {
-	// c は、問いを出していた client である。この client のキーだけを捨てる。
-	c *clientView
-	// input は、取り下げた問いが 1 行の入力の問いかである。真なら <Esc> か <CR> までのキーを、偽（選択肢の問い）なら
-	// 答えになるキー（番号と <Esc>）を 1 つだけ捨てる。
+	// input は、取り下げた問いが 1 行の入力の問いか（窓を待っていたか）である。真なら <Esc> か <CR> までのキーを、
+	// 偽（選択肢の問い）なら答えになるキー（番号と <Esc>）を 1 つだけ捨てる。
 	input bool
 	// until は、キーを捨てる期限である。取り下げの時点から withdrawnDiscardWindow の後で、それより後に処理するキーは捨てない。
 	until time.Time
 	// notice は、取り下げの知らせである。キーを捨てるたびにメッセージの行に出し直す（拡張機能の異常終了の知らせなど、
 	// 後から届いたメッセージに上書きされていても、キーを捨てている理由が見えるようにするため）。
 	notice string
+	// done は、<Esc> か <CR> を捨てて、捨てるのを終えたときの知らせである。
+	done string
 }
 
 // withdrawnDiscardWindow は、拡張機能が問いを取り下げた後に、問いに向けて打ち続けたキーとみなして捨てる間である（仮）。
@@ -169,43 +178,51 @@ func (e *Editor) noteWithdrawn(q *extQuestion) {
 		e.message = warnMessage(fmt.Sprintf("問い「%s」は拡張機能が取り下げました", title))
 		return
 	}
-	c := e.asker
-	if c == nil {
-		c = e.op
-	}
 	what := "直後に打った番号か <Esc> は捨てます"
 	if q.input != nil {
 		what = "直後に打ったキーは、<Esc> か <CR> まで捨てます"
 	}
 	notice := fmt.Sprintf("問い「%s」は拡張機能が取り下げました（%s）", title, what)
+	if c := cmp.Or(e.asker, e.op); c != nil {
+		e.discardKeys(c, &withdrawnQuestion{input: q.input != nil, notice: notice, done: "取り下げた問いに向けて打ったキーを捨てました"})
+	}
+	e.message = warnMessage(notice)
+}
+
+// discardKeys は、client c が withdrawnDiscardWindow の間に打つキーを、w のとおりに捨て始める（discardAfterWithdrawn）。
+func (e *Editor) discardKeys(c *clientView, w *withdrawnQuestion) {
 	window := withdrawnDiscardWindow
 	if e.withdrawWindow > 0 {
 		window = e.withdrawWindow
 	}
-	e.withdrawn = &withdrawnQuestion{c: c, input: q.input != nil, until: time.Now().Add(window), notice: notice}
-	e.message = warnMessage(notice)
+	w.until = time.Now().Add(window)
+	c.withdrawn = w
 }
 
-// discardAfterWithdrawn は、取り下げた問いに向けて打ったキー k を捨てるかを決め、捨てるなら true を返す（handleKey から呼ぶ）。
-// 問いを出していた client の、取り下げから withdrawnDiscardWindow の間に処理する、マウスでないキーだけを捨てる。
-// 入力の問いなら <Esc> か <CR> まで（そのキーも含めて）、選択肢の問いなら答えになるキー（1〜9 と <Esc>）を 1 つだけ捨てる。
-// ほかのキーが来たら、捨てるのをやめてそのキーを処理する。
+// discardAfterWithdrawn は、取り下げた問いか、出なかった窓に向けて打ったキー k を捨てるかを決め、捨てるなら true を返す（handleKey から呼ぶ）。
+// 操作中の client が捨てている途中なら、捨て始めてから withdrawnDiscardWindow の間に処理する、マウスでないキーだけを捨てる。
+// 入力の問いと窓なら <Esc> か <CR> まで（そのキーも含めて）、選択肢の問いなら答えになるキー（1〜9 と <Esc>）を 1 つだけ捨てる。
+// 選択肢の問いの後にほかのキーが来たら、捨てるのをやめてそのキーを処理する。マウスの出来事は処理し、捨てるのは続ける。
 func (e *Editor) discardAfterWithdrawn(k editcmd.Key) bool {
-	w := e.withdrawn
+	c := e.op
+	w := c.withdrawn
 	if w == nil {
 		return false
 	}
-	if w.c != e.op || k.IsMouse() || time.Now().After(w.until) {
-		e.withdrawn = nil
+	if time.Now().After(w.until) {
+		c.withdrawn = nil
+		return false
+	}
+	if k.IsMouse() {
 		return false
 	}
 	if !w.input {
-		e.withdrawn = nil
+		c.withdrawn = nil
 		return k == editcmd.Esc || (k.Plain() && k.Rune >= '1' && k.Rune <= '9')
 	}
 	if k == editcmd.Esc || k == editcmd.Special(editcmd.CodeEnter) {
-		e.withdrawn = nil
-		e.message = infoMessage("取り下げた問いに向けて打ったキーを捨てました")
+		c.withdrawn = nil
+		e.message = infoMessage(w.done)
 		return true
 	}
 	e.message = warnMessage(w.notice)

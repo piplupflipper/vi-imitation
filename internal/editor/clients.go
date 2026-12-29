@@ -201,9 +201,13 @@ type clientView struct {
 	// resolveWait は、この client で確定したインサートモードの補完の候補の、解決の答えの待ちである。無ければ nil（insertcomplete.go。FR-425）。
 	// ある間は、この client のキーを処理しない（keyAllowed）。
 	resolveWait *resolveWait
-	// helpWait は、この client の :help が頼んだ、ヘルプの語の一覧の窓の待ちである。無ければ nil（helpwait.go。FR-461）。
-	// ある間は、この client のキーを処理しない（keyAllowed）。
-	helpWait *helpWait
+	// windowWait は、この client が拡張機能に頼んだ窓（ヘルプの語の一覧）の待ちである。無ければ nil（windowwait.go。FR-461）。
+	// ある間は、この client のキーを、問いへの答えのほかは処理しない（keyAllowed）。
+	windowWait *windowWait
+	// withdrawn は、この client で、問いか窓に向けて打ち続けたキーを捨てている間の状態である。拡張機能が表示中の問いを取り下げた後と、
+	// 待っていた窓も代わりのものも出なかった後に置く。nil なら捨てていない（inputask.go の discardAfterWithdrawn。PR #411 のレビューの
+	// 必須 1、#791）。ほかの client のキーと問いで変わらないように、client ごとに持つ。
+	withdrawn *withdrawnQuestion
 	// mouseDown は、この client の端末でマウスのボタンを最後に押した位置の部品の種類である。ドラッグの位置をその部品へ寄せる（mouse.go）。
 	mouseDown ui.HitArea
 	// mouse は、この client（とその部品の client）が最後に受けたマウスの出来事の位置である（mouse.go）。
@@ -971,6 +975,9 @@ func (e *Editor) removeClient(c *clientView) {
 	// 他の client の利用者は、問いがどのファイルのものかを知らないので、その答えで見ていないファイルを書き出さないためである。
 	asked := e.asker == c || (e.asker == nil && e.op == c)
 	c.detached = true
+	if w := c.windowWait; w != nil {
+		e.cancelWindowWait(w) // 遅れて届いた窓を、残った client に出さない（windowwait.go）
+	}
 	e.clients = slices.DeleteFunc(e.clients, func(o *clientView) bool { return o == c })
 	cancelled := asked && (e.asking() || e.activeChoice() != nil)
 	if cancelled {
@@ -1137,7 +1144,8 @@ func (e *Editor) showsQuestion() bool {
 // 再生中の拡張機能の結果を待っている client のキーも、続け終えるまで処理しない（replayWait）。
 // 補完の候補を集めている client のキーも、集め終えて補うまで処理しない（completionJob。FR-199）。
 // インサートモードの補完で確定した候補の解決の答えを待っている client のキーも、候補を入れるまで処理しない（resolveWait。FR-425）。
-// ヘルプの語の一覧の窓を待っている client のキーも、窓が出るまで処理しない（helpWait。FR-461）。
+// 拡張機能の窓を待っている client のキーも、窓が出るまで処理しない（windowWait。FR-461）。ただし、その client に拡張機能の問いを
+// 出している間は、答えられるように処理する（asksClient）。
 func (e *Editor) keyAllowed(c *clientView) bool {
 	if c.detached {
 		return true // 外した client のキーは、取り出して捨てる
@@ -1154,5 +1162,5 @@ func (e *Editor) keyAllowed(c *clientView) bool {
 		return false
 	}
 	return (e.shell == nil || e.shell.client != c || e.shell.reclaimed) && c.replay == nil && c.completionJob == nil && c.resolveWait == nil &&
-		c.helpWait == nil
+		(c.windowWait == nil || e.asksClient(c))
 }

@@ -23,6 +23,9 @@ type heldInput struct {
 	paste string
 }
 
+// any は、止めた入力があるかを返す。
+func (h *heldInput) any() bool { return len(h.mapped) > 0 || h.paste != "" }
+
 // replayWait は、マクロとドットリピートの再生の途中で、拡張機能の結果を待っている問い合わせである（FR-19。基本設計 5.4）。
 // 問い合わせた client の clientView.replay に置き、イベントループの goroutine だけが触る。
 //
@@ -290,9 +293,9 @@ func (e *Editor) suspension() *heldInput {
 		// インサートモードの補完で確定した候補の解決の答えを待っている（insertcomplete.go。FR-425）。
 		return &c.resolveWait.heldInput
 	}
-	if c != nil && c.helpWait != nil {
-		// ヘルプの語の一覧の窓を待っている（helpwait.go。FR-461）。
-		return &c.helpWait.heldInput
+	if c != nil && c.windowWait != nil {
+		// 拡張機能の窓を待っている（windowwait.go。FR-461）。
+		return &c.windowWait.heldInput
 	}
 	return nil
 }

@@ -510,6 +510,9 @@ type Editor struct {
 	wildMenuID uint64
 	// help は、ヘルプの状態のうち、本体の全体で 1 つだけ持つものである（help.go）。
 	help editorHelp
+	// windowWaits は、拡張機能の窓の待ちのうち、待っている途中のものと、待つのをやめたが応答がまだ届いていないものである。頼んだ順に並べる。
+	// 届いた窓が、どの待ちのものかを見分けるのに使う（windowwait.go の windowFor）。
+	windowWaits []*windowWait
 	// effects は、設定の keymap の下でキーが元の操作になるかの判定（keyeffect.go）である。最初に使うときに作る。
 	effects *keyEffects
 	// wildCollect は、ファイルの補完の候補を集める関数である。nil なら collectFiles を使う。テストが、集め終えない関数に差し替える。
@@ -554,10 +557,8 @@ type Editor struct {
 	choiceNote string
 	// choiceDropped は、表示中の問いに対して、答えにならずに捨てたキーと貼り付けの数である。答えるたびに 0 に戻す（#151）。
 	choiceDropped int
-	// withdrawn は、拡張機能が表示中の問いを取り下げた後に、問いに向けて打ち続けたキーを捨てている間の状態である。nil なら捨てていない
-	// （discardAfterWithdrawn。PR #411 のレビューの必須 1）。
-	withdrawn *withdrawnQuestion
-	// withdrawWindow は、テストが替える、取り下げの後のキーを捨てる間である。0 なら withdrawnDiscardWindow を使う。
+	// withdrawWindow は、テストが替える、問いの取り下げの後と、窓が出なかった後にキーを捨てる間（clientView.withdrawn）である。
+	// 0 なら withdrawnDiscardWindow を使う。
 	withdrawWindow time.Duration
 	// askGap は、拡張機能の問いに答えた後、次の問いが届くのを待って、利用者のキーを列に取っておいている間の状態である。
 	// nil なら取っておいていない（keyAllowed。#420）。
@@ -1133,7 +1134,7 @@ func (e *Editor) Run(ctx context.Context) error {
 			e.interruptShell()
 			e.interruptReplay()
 			e.interruptCompletion()
-			e.interruptHelpWait()
+			e.interruptWindowWait()
 		case o := <-e.shellDone:
 			e.shellFinished(o)
 		case r := <-e.termCh:

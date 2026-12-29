@@ -165,7 +165,7 @@ func (q *keyQueue) dropThrough(k editcmd.Key, c *clientView) {
 // <C-c> による外部のコマンドの中断は intrCh で受ける（shell.go）。
 func (e *Editor) handleKeys() {
 	e.syncAsker()
-	e.escapeHelpWait()
+	e.escapeWindowWait()
 	in, ok := e.keys.popFor(e.keyAllowed)
 	if !ok || in.c.detached {
 		return
@@ -222,7 +222,7 @@ func (e *Editor) afterKey() {
 		e.interruptShell()
 		e.interruptReplay()
 		e.interruptCompletion()
-		e.interruptHelpWait()
+		e.interruptWindowWait()
 		// 処理の途中に <C-c> が押された。中断はもう効いたので印を下ろし、<C-c> までの先打ちを捨てる。
 		e.interrupt.Store(false)
 		c.intr.Store(false)
@@ -396,8 +396,10 @@ func (e *Editor) handlePaste(text string) {
 		e.dropChoiceInput()
 		return
 	}
-	if w := e.withdrawn; w != nil && w.input && w.c == e.op && !time.Now().After(w.until) {
-		// 取り下げた入力の問いに向けた貼り付けも、編集にしない（discardAfterWithdrawn）。
+	if w := e.op.withdrawn; w != nil && w.input && !time.Now().After(w.until) {
+		// 取り下げた入力の問いか、出なかった窓に向けた貼り付けも、編集にしない（discardAfterWithdrawn）。キーと同じく、捨てるたびに
+		// 知らせを出し直す。後から出た別の知らせ（拡張機能の異常終了など）を上書きするのは、捨てている理由が見えるようにするためである。
+		e.message = warnMessage(w.notice)
 		return
 	}
 	e.endChoices()
