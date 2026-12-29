@@ -85,6 +85,23 @@ func registerFakeProvider(s *server.Server) {
 		}
 		return ext.BreakpointEditResult{OK: true, NotFound: nf}
 	})
+	// debug/run（FR-529）は、受け取った params を JSON で "<ID> run <JSON>" と出す。構成が reject を持てば、その値を理由にして断る。
+	// open を持てば、受け付けた後に、止まった位置を開く代わりに、その値のパスのファイルを editor/open で開く。
+	s.OnDebugRun(func(_ context.Context, p *ext.DebugStartParams) ext.DebugStartResult {
+		b, _ := json.Marshal(p)
+		_ = s.ShowMessage(ext.MessageInfo, fmt.Sprintf("%s run %s", os.Getenv("FAKE_PROVIDER_ID"), b))
+		var c struct{ Reject, Open string }
+		_ = json.Unmarshal(p.Configuration, &c)
+		if c.Reject != "" {
+			return ext.DebugStartResult{OK: false, Reason: c.Reject}
+		}
+		if c.Open != "" {
+			go func() { //nolint:gosec // G118: 応答した後に editor/open を送るので、ハンドラーの ctx は使わない
+				_, _ = s.OpenEditor(context.Background(), ext.EditorOpenParams{Path: c.Open, Focus: true})
+			}()
+		}
+		return ext.DebugStartResult{OK: true}
+	})
 	// hover は、LSP の拡張機能と同じく、本文を問い合わせた位置の popup/show で出す。
 	s.Provider(ext.OpHover, func(_ context.Context, _ *server.Buffer, p *ext.ProviderInvokeParams) (ext.ProviderInvokeResult, error) {
 		show(p)

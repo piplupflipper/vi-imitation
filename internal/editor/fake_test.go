@@ -50,6 +50,8 @@ const (
 	fakeSlowWindow = "slowwindow"
 	// fakeOldProvider は、0.44.0 までの ext/server で作った breakpoint.toggle の提供者の代役である（breakpoint_test.go）。
 	fakeOldProvider = "oldprovider"
+	// fakeRawDebug は、ext/server を使わずに debug/start を送る拡張機能の代役である（debugstart_test.go）。
+	fakeRawDebug = "rawdebug"
 	// fakeOldFormatter は、0.52.0 の ext/server で作った、保存の前に整形する拡張機能の代役である（saveskip_test.go）。
 	fakeOldFormatter = "oldformatter"
 	// fakeOldPicker は、view/selectSync を知らない拡張機能の動き方の名前の始まりである。後に、名乗る API のバージョンを続ける（oldpicker_test.go）。
@@ -163,6 +165,9 @@ func (h *harness) outputOf(name string) string {
 func runFakeExt(mode string, results fakeResults) int {
 	if mode == fakeOldProvider {
 		return runOldProvider()
+	}
+	if mode == fakeRawDebug {
+		return runRawDebug()
 	}
 	if mode == fakeOldFormatter {
 		return runOldFormatter()
@@ -550,6 +555,20 @@ func runFakeExt(mode string, results fakeResults) int {
 					nf = " notFound=" + string(b)
 				}
 				_ = s.ShowMessage(ext.MessageInfo, fmt.Sprintf("bp ok=%v reason=%s%s err=%v", r.OK, r.Reason, nf, err))
+			}()
+			return ext.CommandExecuteResult{OK: true}, nil
+		})
+		// fake.debug は、引数の JSON（ext.DebugStartParams）で debug/start を送り、"debug ok=<OK> reason=<Reason> err=<誤り>" を出す（FR-529）。
+		s.Command("fake.debug", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
+			var a struct{ Text string }
+			_ = json.Unmarshal(p.Args, &a)
+			var dp ext.DebugStartParams
+			if err := json.Unmarshal([]byte(a.Text), &dp); err != nil {
+				return ext.CommandExecuteResult{}, err
+			}
+			go func() {
+				r, err := s.StartDebug(hostCtx, dp)
+				_ = s.ShowMessage(ext.MessageInfo, fmt.Sprintf("debug ok=%v reason=%s err=%v", r.OK, r.Reason, err))
 			}()
 			return ext.CommandExecuteResult{OK: true}, nil
 		})

@@ -223,6 +223,9 @@ func requestEvent(ctx context.Context, id string, req *rpc.Request, reply rpc.Re
 	case ext.MethodBreakpointEdit:
 		ev := &BreakpointEditRequest{Extension: id, replyOnce: ro}
 		return decode(ev, &ev.Params)
+	case ext.MethodDebugStart:
+		ev := &DebugStartRequest{Extension: id, replyOnce: ro}
+		return decode(ev, &ev.Params)
 	case ext.MethodPaneResize:
 		ev := &PaneResizeRequest{Extension: id, replyOnce: ro}
 		return decode(ev, &ev.Params)

@@ -79,13 +79,8 @@ func (d *debugger) startAfterCleanup(b *server.Buffer, p *ext.ProviderInvokePara
 		d.mu.Unlock()
 		return d.fail("再生の中では構成を選べない（前回のデバッグが無い）")
 	}
-	// デバッグ対象は終わっているので、アダプターの後始末を timeouts.stop まで待たずに早める（session.hurry）。
-	for _, s := range d.sessions {
-		s.hurry()
-	}
-	// 前のデバッグの対象が置いていった子孫は、次のデバッグと取り合わないよう、残さずに止める（#677）。
-	d.stopLingeringLocked()
 	if p.Sync {
+		d.hurryPreviousLocked()
 		job := &afterEndJob{spec: d.last, w: newWaiter()}
 		d.afterEnd = job
 		d.watchAfterEndLocked(job)
@@ -93,11 +88,8 @@ func (d *debugger) startAfterCleanup(b *server.Buffer, p *ext.ProviderInvokePara
 		return ext.ProviderInvokeResult{}, job.w
 	}
 	inv := newInvocation(b, p)
-	ctx, cancel := context.WithCancel(context.Background())
-	job := &prepJob{cancel: cancel, afterCleanup: true}
-	d.preparing = job
+	d.beginPrepareLocked(func(ctx context.Context) (*runSpec, error) { return d.prepare(ctx, inv) })
 	d.mu.Unlock()
-	go d.prepareAndStart(ctx, job, inv)
 	return ok()
 }
 

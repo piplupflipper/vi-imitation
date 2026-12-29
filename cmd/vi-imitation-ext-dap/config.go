@@ -435,6 +435,9 @@ type candidate struct {
 	inputs inputTable
 	// written は、構成に利用者に聞く変数が書かれた順である（聞く順。FR-298）。1 組の設定の構成では nil。
 	written []expand.Var
+	// literal は、ほかの拡張機能が debug/start で渡した構成（debugrun.go。FR-529）であることを表す。構成の値を展開せず、
+	// 文字列の中の ${…} をそのままアダプターへ送る。
+	literal bool
 }
 
 // label は、一覧の項目の文字列である。

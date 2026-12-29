@@ -60,6 +60,7 @@ func init() {
 		"CompletionHandler":             reflect.ValueOf((*server.CompletionHandler)(nil)),
 		"CompletionResolveHandler":      reflect.ValueOf((*server.CompletionResolveHandler)(nil)),
 		"ConsoleCompleteHandler":        reflect.ValueOf((*server.ConsoleCompleteHandler)(nil)),
+		"DebugRunHandler":               reflect.ValueOf((*server.DebugRunHandler)(nil)),
 		"InitializeEvent":               reflect.ValueOf((*server.InitializeEvent)(nil)),
 		"MotionHandler":                 reflect.ValueOf((*server.MotionHandler)(nil)),
 		"OperatorHandler":               reflect.ValueOf((*server.OperatorHandler)(nil)),

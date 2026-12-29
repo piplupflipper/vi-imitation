@@ -273,7 +273,11 @@ func (d *debugger) resolveCandidate(ctx context.Context, inv invocation, workDir
 	}
 
 	// 3. 変数の展開。構成とアダプターの起動の方法の全体を 1 回の展開にする。
-	unit := map[string]any{"configuration": cfg, "adapter": deepCopy(a.launch)}
+	// ほかの拡張機能が渡した構成（cand.literal）は展開せず、アダプターの起動の方法だけを展開する（FR-529）。
+	unit := map[string]any{"adapter": deepCopy(a.launch)}
+	if !cand.literal {
+		unit["configuration"] = cfg
+	}
 	// ${input:ID} は、launch.json の構成ならその inputs を先に、無ければ設定の inputs を引く（FR-298）。
 	// アダプターの起動の方法の ${input:ID} は、設定の inputs だけを引く（checkAdapter）。
 	asker := newInputAsker(ctx, d, cand.inputs, s.inputs)
@@ -319,7 +323,9 @@ func (d *debugger) resolveCandidate(ctx context.Context, inv invocation, workDir
 		return nil, failStart("構成 %s を始めない: %v", cand.name, err)
 	}
 	unit = asker.spliceSplit(v, unitBefore).(map[string]any)
-	cfg = numberWholeVar(unit["configuration"], unitBefore.(map[string]any)["configuration"], "pickProcess").(map[string]any)
+	if !cand.literal {
+		cfg = numberWholeVar(unit["configuration"], unitBefore.(map[string]any)["configuration"], "pickProcess").(map[string]any)
+	}
 	launch := unit["adapter"].(map[string]any)
 
 	// 4. envFile。
@@ -360,12 +366,15 @@ func (d *debugger) resolveCandidate(ctx context.Context, inv invocation, workDir
 	}
 	// ${port} と ${clientAddr} は、アダプターの command、args、env、cwd でだけ使える。
 	// ほかの ${…} が残るのは外部のコマンドが返した値の中だけで、展開し直さずに文字のまま送る（基本設計 6.7。#408 のレビューの推奨 1）。
-	left, err := connectVars(cfg)
-	if err != nil {
-		return nil, failStart("構成 %s を始めない: %v", cand.name, err)
-	}
-	if len(left) > 0 {
-		return nil, failStart("構成 %s を始めない: %s はアダプターの command、args、env、cwd でだけ使える", cand.name, varList(left))
+	// ほかの拡張機能が渡した構成（cand.literal）の ${…} は変数でなく文字なので、確かめずに送る。
+	if !cand.literal {
+		left, err := connectVars(cfg)
+		if err != nil {
+			return nil, failStart("構成 %s を始めない: %v", cand.name, err)
+		}
+		if len(left) > 0 {
+			return nil, failStart("構成 %s を始めない: %s はアダプターの command、args、env、cwd でだけ使える", cand.name, varList(left))
+		}
 	}
 	spec := &runSpec{
 		name:    cand.name,

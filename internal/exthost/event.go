@@ -15,7 +15,7 @@ import (
 //   - 拡張機能からのリクエスト: [EditRequest]、[EditorStateRequest]、[EditorOpenRequest]、[BufferSaveRequest]、
 //     [DiagnosticListRequest]、[ChoiceAskRequest]、[InputAskRequest]、[PopupOpenRequest]、[BufferCreateRequest]、[BufferUpdateRequest]、
 //     [BufferDisposeRequest]、[DiffStartRequest]、[PaneOpenRequest]、[EditorListRequest]、[EditorExecuteRequest]、
-//     [OptionSetRequest]、[OptionGetRequest]、[RegisterSetRequest]、[BreakpointEditRequest]、[PaneResizeRequest]
+//     [OptionSetRequest]、[OptionGetRequest]、[RegisterSetRequest]、[BreakpointEditRequest]、[DebugStartRequest]、[PaneResizeRequest]
 //   - 拡張機能からの通知: [DecorationSet]、[MessageShow]、[DiagnosticSet]、[SignSet]、[PopupShow]、
 //     [ViewUpdate]、[ViewClose]、[ViewAppend]、[BandSet]、[VirtualTextSet]、[GutterSet]、[ConcealSet]、[NoWrapSet]、[FoldSet]
 //   - Host が作るもの: [StateChange]、[QueryResult]
@@ -429,6 +429,20 @@ func (r *BreakpointEditRequest) Reply(result ext.BreakpointEditResult) error {
 	return r.reply(result, nil)
 }
 
+// DebugStartRequest は、拡張機能からの debug/start のリクエストである（ext.MethodDebugStart の doc。#1137。FR-529）。
+// Params は読み込んだだけで、構成の形は確かめていない（ext.DebugStartParams.Check の誤りは、誤りの応答でなく OK が false の
+// 結果で返すので、イベントループが確かめる）。
+type DebugStartRequest struct {
+	Extension string
+	Params    ext.DebugStartParams
+	replyOnce
+}
+
+// Reply は、拡張機能へ debug/start の結果を返す。
+func (r *DebugStartRequest) Reply(result ext.DebugStartResult) error {
+	return r.reply(result, nil)
+}
+
 // PaneResizeRequest は、拡張機能からの pane/resize のリクエストである（ext.MethodPaneResize の doc。#736。FR-451）。
 // Params は ext.PaneResizeParams.Validate を通したものである。
 // イベントループは、ペインを引いて端末多重化ソフトの層へ渡し、境目を動かし終えてから [PaneResizeRequest.Reply] か ReplyError で返す。
@@ -630,6 +644,7 @@ func (*OptionSetRequest) isEvent()      {}
 func (*OptionGetRequest) isEvent()      {}
 func (*RegisterSetRequest) isEvent()    {}
 func (*BreakpointEditRequest) isEvent() {}
+func (*DebugStartRequest) isEvent()     {}
 func (*PaneResizeRequest) isEvent()     {}
 func (*ViewUpdate) isEvent()            {}
 func (*ViewClose) isEvent()             {}
