@@ -2,6 +2,7 @@ package editor
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -114,14 +115,16 @@ func TestInterruptShellDuringOtherWait(t *testing.T) {
 	h.noInterruptLeft()
 }
 
-// 待っている B の端末が閉じたら、問い合わせを取り消し、B を外す。待ちの間に受けた A の <C-c> は失わない。
-// B のキーが列に残っていれば、それを処理し終えるまで B を外さないので、問い合わせを取り消さない。
+// 待っている B の端末が閉じても、問い合わせの結果か期限まで待ち、残りの入力をすべて処理してから B を外す。
+// 待ちの間に受けた A の <C-c> は失わない。
 //
 // req: FR-17, FR-58, FR-81
 func TestWaitingClientGone(t *testing.T) {
-	t.Run("残ったキーが無い", func(t *testing.T) {
+	t.Run("別の client の <C-c>", func(t *testing.T) {
 		h, b, _ := startWaitPair(t)
 		a := h.peerOf(h.term)
+		// 端末が閉じた B の待ちは、期限で終わる。
+		h.e.do(func() { h.e.cfg.SyncTimeout = durationPtr(3 * time.Second) })
 		// A の待ちは、Run に戻ってから中断する補完の候補にする。外部のコマンドの中断は、待ちの間に済むためである。
 		release := h.holdCompletion()
 		defer release()
@@ -133,30 +136,60 @@ func TestWaitingClientGone(t *testing.T) {
 		h.eventually("A の補完の中断", func() bool { return a.completionJob == nil })
 		h.noInterruptLeft()
 	})
-	t.Run("残ったキーがある", func(t *testing.T) {
-		h, b, dir := startWaitPair(t)
-		b.keys("jdiz:w<CR>") // fake.slow は slowDelay の後に答える
-		b.term.closeInput()
-		h.eventually("B の終わり", func() bool { return len(h.clients()) == 1 })
-		if got := readFile(t, filepath.Join(dir, "b.txt")); got != "\n\n" {
-			t.Errorf("b.txt = %q（問い合わせを取り消して、続きの :w だけを処理した）", got)
-		}
-	})
-	t.Run("保存の前の問い合わせ", func(t *testing.T) {
-		// fake は、本文が willSaveProgress なら、進み具合を送ってから、ファイル release ができるまで答えない。
-		dir := writeFiles(t, map[string]string{"a.txt": "abc\n", "b.txt": "willSaveProgress\n"})
+	// 打ったキーの残り（列）と、キーの割り当ての右辺の残り（feedMapped）を、結果を待ってから処理して保存する。
+	// fake.slow（iz）は slowDelay の後に答える。
+	for _, tt := range []struct {
+		name, keys string
+		alone      bool // client が 1 つだけである（終わると Run が戻る）
+	}{
+		{"列の残り", "jdiz:w<CR>", false},
+		{"列の残り、client が 1 つ", "jdiz:w<CR>", true},
+		{"割り当ての残り", "<C-k>", false},
+		{"割り当ての残り、client が 1 つ", "<C-k>", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{"a.txt": "abc\n", "b.txt": "def\nghi\n"})
+			h := start(t, Config{
+				WorkDir: dir, Extensions: fakeSpecs(t), Keymap: normalKeys("<C-k>", "jdiz:w<CR>"),
+				SyncTimeout: durationPtr(time.Minute), StartSyncTimeout: time.Minute,
+			}, map[bool]string{false: "a.txt", true: "b.txt"}[tt.alone])
+			if tt.alone {
+				h.keys(tt.keys)
+				h.term.closeInput()
+				if err := h.waitRun("端末が閉じても終わらない"); !errors.Is(err, ErrTerminalLost) {
+					t.Errorf("Run = %v", err)
+				}
+			} else {
+				b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
+				b.keys(tt.keys)
+				b.term.closeInput()
+				h.eventually("B の終わり", func() bool { return len(h.clients()) == 1 })
+			}
+			if got := readFile(t, filepath.Join(dir, "b.txt")); got != "def\n\n" {
+				t.Errorf("b.txt = %q, want %q", got, "def\n\n")
+			}
+		})
+	}
+	// 再生の途中の :w が、保存の前の問い合わせの応答を待つ間に端末が閉じても、再生の残りを処理して保存する。
+	t.Run("再生の残り", func(t *testing.T) {
+		// fake は、1 行目が willSaveProgress なら、ファイル release ができるまで答えない。fmt は FMT に整形する。
+		dir := writeFiles(t, map[string]string{"a.txt": "abc\n", "b.txt": "willSaveProgress\nfmt\n"})
 		h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), Host: exthost.Config{WillSaveTimeout: time.Minute}}, "a.txt")
 		b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
 		b.keys(`\d`)
 		h.eventually("拡張機能の稼働", func() bool { return h.state("fake") == exthost.StateRunning })
 		h.settle()
-		b.keys(":w<CR>")
-		h.eventuallyOff("保存の前の待ち", func() bool { return h.e.forwarded.Load() == h.sent && h.e.keys.empty() })
+		h.e.do(func() { h.cur().state.Registers().Set('a', command.Register{Text: ":w\rdd:w\r"}) })
+		b.keys("@a")
+		h.eventuallyOff("再生の始まり", func() bool { return h.e.forwarded.Load() == h.sent && h.e.keys.empty() })
 		h.stillWaiting("保存の前の待ち")
 		b.term.closeInput()
 		h.stillWaiting("端末が閉じた後")
 		writeExternal(t, filepath.Join(dir, "release"), "")
 		h.eventually("B の終わり", func() bool { return len(h.clients()) == 1 })
+		if got := readFile(t, filepath.Join(dir, "b.txt")); got != "FMT\n" {
+			t.Errorf("b.txt = %q, want %q", got, "FMT\n")
+		}
 	})
 }
 

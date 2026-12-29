@@ -174,7 +174,7 @@ func (e *Editor) query(bs *bufferState, ref editcmd.Ref, method string, params a
 	if err != nil {
 		return errExtension(ref, err)
 	}
-	r := e.wait(q, tag, true)
+	r := e.wait(q, tag)
 	if err := r.Decode(out); err != nil {
 		return errExtension(ref, err)
 	}
@@ -200,12 +200,12 @@ func (e *Editor) replayInterrupted() bool {
 // キーは列に残したままにし、待ちが終わってから処理する。
 // ほかの client の <C-c> では、その client の外部のコマンドをその場で中断する。画面かキーの状態を変えるほかの待ちの中断は、
 // この待ちが終わった後に Run が行う。
-// abandon が真なら、操作中の client の端末の入力が閉じ、その client のキーが列に残っていないときも、問い合わせを取り消す。
-// キーが残っていれば、reapClients がそれを処理し終えるまで client を外さないので、続くキーの前提になる結果を待つ。
+// 操作中の client の端末の入力が閉じても、結果を待つ。残りの入力（列のキー、キーの割り当ての右辺の残り、再生の残り）は、
+// この結果を前提にするので、取り消すと、続く :w が違う内容を保存するか、保存しないまま client が終わる。
 // Run の ctx が終わったら、問い合わせを取り消し、結果を待たずに ctx.Err() の結果を返す。
 //
 // req: FR-17, FR-58, FR-81
-func (e *Editor) wait(q *exthost.Query, tag queryTag, abandon bool) *exthost.QueryResult {
+func (e *Editor) wait(q *exthost.Query, tag queryTag) *exthost.QueryResult {
 	e.waiting++
 	interrupted := false
 	defer func() {
@@ -220,12 +220,10 @@ func (e *Editor) wait(q *exthost.Query, tag queryTag, abandon bool) *exthost.Que
 		done = e.ctx.Done()
 	}
 	for {
-		if e.opInterrupted() || abandon && e.op != nil && e.op.inputClosed && !e.keys.has(e.op) {
+		if e.opInterrupted() {
 			q.Cancel()
 		}
 		select {
-		case c := <-e.goneCh:
-			c.inputClosed = true // 外すのは、待ちの後の Run である（reapClients）
 		case <-done:
 			q.Cancel()
 			return &exthost.QueryResult{Err: e.ctx.Err()}
