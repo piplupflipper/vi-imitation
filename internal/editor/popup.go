@@ -210,6 +210,9 @@ type floatState struct {
 	// closeOnSelect は、pane/open の CloseOnSelect で、中央のポップアップに出したときに、項目を選んだら閉じることを表す
 	// （FR-147。selectFloat）。分割したペイン（pane）では読まない。
 	closeOnSelect bool
+	// acted は、利用者がこの部品で項目を選んだか、popupKeys のキーを打ったことを、拡張機能へ知らせたことを表す（noteViewClient）。
+	// 拡張機能がその答えを message/show で出しうるので、開けない知らせを譲るかを決めるのに使う（messages.go の showPopupNotice）。
+	acted bool
 	// shownTab と shownPath は、分割したペインの部品で、元の client のカーソルのあるタブとして最後に知らせた（開いたときはその時点の）
 	// タブとそのパスである（view/tabChange。notifyPaneTabs）。
 	shownTab  *bufferState

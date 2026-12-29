@@ -15,6 +15,8 @@ import (
 // 本体の誤りは、利用者が次のキーを打つと消える（handleKey）ので、上書きしないのはそれまでである。
 // 起動したときの設定の誤りが、Go のファイルを開いた直後から届く言語サーバーの知らせで見えなくなる（#211）のと、
 // 再生を止めた誤りが、待つ間に届いた拡張機能の知らせで見えなくなる（#224）のを避けるためである。
+// 端末多重化ソフトのポップアップを開けない知らせだけは、利用者がそのポップアップで項目を選んだ後に届いたら、開いた拡張機能の
+// message/show に譲る（showPopupNotice）。
 
 // maxMessageHistory は、メッセージの履歴に残す件数の上限である（仮）。超えたら古いものから捨てる。
 const maxMessageHistory = 200
@@ -61,6 +63,34 @@ func (e *Editor) showExtMessage(m ui.Message) {
 	}
 	e.message = m
 	e.extMessage = m
+}
+
+// popupNotice は、端末多重化ソフトのポップアップを開けない知らせと、そのポップアップを開いた拡張機能の ID である。
+type popupNotice struct {
+	msg ui.Message
+	ext string
+}
+
+// showPopupNotice は、ポップアップ f を端末多重化ソフトに出せず、画面の中に描く知らせ err を、本体の誤りとして出す。
+//
+// 開けないことは、別の goroutine が後から知らせるので、利用者が f の項目を選んだ直後に届くことがある。本体の誤りのままにすると、
+// 選んだ項目への拡張機能の答え（「サブモジュールなので見比べられません」など）が、次のキーを打つまで出ない（#1133）。
+// このため、利用者が f で項目を選んだかキーを打った後（floatState.acted。一覧が届いてから選ぶ pendingSelect を含む）なら、
+// f を開いた拡張機能の message/show には譲る（yieldPopupNotice）。選ぶ前と、ほかの拡張機能の知らせには、本体の誤りと同じく譲らない。
+func (e *Editor) showPopupNotice(f *floatState, err error) {
+	e.showError(err)
+	e.popupNotice = popupNotice{}
+	if f.acted || f.pendingSelect {
+		e.popupNotice = popupNotice{msg: e.message, ext: f.ext}
+	}
+}
+
+// yieldPopupNotice は、拡張機能 extID の message/show を出す前に呼ぶ。メッセージの行に、extID が開いたポップアップについての
+// showPopupNotice の知らせが出ていれば、showExtMessage が上書きできるようにする。知らせは履歴に残っている。
+func (e *Editor) yieldPopupNotice(extID string) {
+	if n := e.popupNotice; n.ext == extID && n.msg.Text != "" && e.message == n.msg {
+		e.extMessage = e.message
+	}
 }
 
 // showLaterMessage は、利用者のキーによらずに後から起きたこと（別の client の操作、拡張機能の diff/start で分割したペインの client が

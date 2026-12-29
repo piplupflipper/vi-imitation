@@ -85,6 +85,7 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 		e.editRequest(ev)
 	case *exthost.MessageShow:
 		e.withView(e.extView(ev.Extension), func() {
+			e.yieldPopupNotice(ev.Extension)
 			e.showExtMessage(ui.Message{Text: ev.Params.Text, Level: messageLevel(ev.Params.Level)})
 		})
 	case *exthost.DecorationSet:

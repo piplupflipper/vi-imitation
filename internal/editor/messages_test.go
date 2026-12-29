@@ -6,7 +6,9 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
@@ -119,6 +121,91 @@ func TestExtMessageKeepsEditorError(t *testing.T) {
 	if msg := h.message(); msg != "ext info 2" {
 		t.Errorf("拡張機能の誤りの後の知らせ: message = %q", msg)
 	}
+}
+
+// 端末多重化ソフトのポップアップを開けない知らせが、利用者が項目を選んだ後、拡張機能の答えより先に届いても、拡張機能の答えは
+// メッセージの行に出る（#1133）。ほかの拡張機能の知らせには上書きさせない。どちらも履歴に残る。
+//
+// req: FR-67
+func TestPopupNoticeYieldsToOwner(t *testing.T) {
+	opened, late := fakeOpenedPath(os.Getpid()), fakeReleasePath(os.Getpid(), "late")
+	for _, tt := range []struct {
+		name, notice string
+		err          error
+	}{
+		{"開けない", "端末多重化ソフトのポップアップを開けないので、この画面の中に出します: no popup", errors.New("no popup")},
+		{"部品の client が繋がない", "端末多重化ソフトのポップアップに部品が出ないので、この画面の中に出します", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := os.WriteFile(opened, []byte("x\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _, _ = os.Remove(opened), os.Remove(late) })
+			gate := make(chan struct{})
+			release := sync.OnceFunc(func() { close(gate) })
+			h := start(t, Config{
+				Extensions: fakeSpecs(t), PopupAwaitRemote: tt.err == nil, PopupAwaitTimeout: time.Millisecond,
+				OpenPopup: func(string, uint64, string, PopupOptions) error {
+					<-gate
+					return tt.err
+				},
+			})
+			t.Cleanup(release)
+			peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
+			message := func() string { return h.e.viewOf(h.clientOf(peer.term)).message.Text }
+			peer.keys(":fake.popup files<CR>")
+			var view uint64
+			h.eventually("ポップアップ", func() bool {
+				f := h.e.viewOf(h.clientOf(peer.term)).float
+				if f != nil {
+					view = f.id
+				}
+				return f != nil
+			})
+			h.waitPopupOpened(view)
+			// late は、テストがファイルを作るまで答えない（答えは "picked late"）。
+			peer.keys("G<CR>")
+			h.eventually("選んだ知らせ", func() bool { return strings.HasSuffix(message(), "item=late key=") })
+			release()
+			h.eventually("開けない知らせ", func() bool { return message() == tt.notice })
+			h.e.do(func() {
+				h.e.handleEvent(&exthost.MessageShow{Extension: "other", Params: ext.MessageShowParams{Level: ext.MessageWarning, Text: "other"}})
+				if got := message(); got != tt.notice {
+					t.Errorf("ほかの拡張機能の知らせの後 = %q", got)
+				}
+			})
+			if err := os.WriteFile(late, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// 答えの後に、閉じた知らせ（fake が出す "view … kind=0"）が続けて届くこともある。どちらも、開けない知らせの代わりに出る。
+			h.eventually("選んだ項目への答え", func() bool { return h.shownPrefix("picked late") && message() != tt.notice })
+			h.e.do(func() {
+				if got := message(); got != "picked late" && !strings.Contains(got, "kind=0") {
+					t.Errorf("答えの後 = %q", got)
+				}
+				if !h.shownPrefix(tt.notice) || !h.shownPrefix("other") {
+					t.Errorf("履歴 = %v", h.e.msgHistory)
+				}
+			})
+		})
+	}
+}
+
+// 利用者が項目を選ぶ前に届いた、ポップアップを開けない知らせは、開いた拡張機能の知らせにも上書きさせない。
+//
+// req: FR-67
+func TestPopupNoticeKeptBeforeSelect(t *testing.T) {
+	const notice = "端末多重化ソフトのポップアップを開けないので、この画面の中に出します: no popup"
+	h := start(t, Config{Extensions: fakeSpecs(t), OpenPopup: func(string, uint64, string, PopupOptions) error { return errors.New("no popup") }})
+	peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
+	peer.keys(":fake.popup files<CR>")
+	h.waitShown(notice)
+	h.e.do(func() {
+		h.e.handleEvent(&exthost.MessageShow{Extension: "fake", Params: ext.MessageShowParams{Level: ext.MessageWarning, Text: "from owner"}})
+		if got := h.e.viewOf(h.clientOf(peer.term)).message.Text; got != notice {
+			t.Errorf("message = %q", got)
+		}
+	})
 }
 
 // hit-enter の問いで待っている本体の複数行のメッセージ（:ls の一覧）は、後から届いた本体の知らせ（diff/start で分割したペインの

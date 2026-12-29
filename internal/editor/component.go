@@ -399,6 +399,7 @@ func (e *Editor) noteViewClient(f *floatState, act viewAct) {
 	if f.ext == "" || e.view == nil {
 		return
 	}
+	f.acted = f.acted || act != viewActOther
 	e.extClient[f.ext] = e.view
 	if f.pane {
 		e.notePane(f.ext, f)
@@ -568,7 +569,7 @@ func (e *Editor) requestPopup(f *floatState) {
 					f.awaitRemote = false
 					e.log.Warn("端末多重化ソフトのポップアップの部品の client が繋がない", "view", id)
 					e.withView(c, func() {
-						e.showError(errors.New("端末多重化ソフトのポップアップに部品が出ないので、この画面の中に出します"))
+						e.showPopupNotice(f, errors.New("端末多重化ソフトのポップアップに部品が出ないので、この画面の中に出します"))
 					})
 				})
 			}
@@ -588,7 +589,7 @@ func (e *Editor) requestPopup(f *floatState) {
 			}
 			if c.attached() && e.viewOf(c).float == f && f.remote == nil {
 				e.withView(c, func() {
-					e.showError(fmt.Errorf("端末多重化ソフトのポップアップを開けないので、この画面の中に出します: %w", err))
+					e.showPopupNotice(f, fmt.Errorf("端末多重化ソフトのポップアップを開けないので、この画面の中に出します: %w", err))
 				})
 			}
 		})
