@@ -119,8 +119,8 @@ func (e *Editor) keyReplayAnswered(c *clientView, w *replayWait, r *exthost.Quer
 	}
 	rest := w.rest
 	inSplit := w.float != nil && w.float.pane
-	if err == nil && !inSplit && !slices.Contains(e.bufs, w.bs) && !e.replayStays(w) {
-		// キーを打ったポップアップが閉じ、ほかの拡張機能などがカーソルのある画面を替えた（#1149）。
+	if err == nil && (!inSplit || w.leftPane || w.exec != nil) && !e.replayStays(w) {
+		// ほかの拡張機能などが、カーソルのある画面を替えた（#1149、#1150）。続きをペインで再生するときは、元のタブが替わっていてもよい。
 		err = errReplayMoved(w)
 	}
 	if err == nil && w.exec != nil {

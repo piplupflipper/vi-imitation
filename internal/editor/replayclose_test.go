@@ -20,8 +20,9 @@ import (
 
 // runFakeSteps は、fakeSteps の拡張機能として動く。
 //
-// コマンド steps.do は、引数の空白で区切った操作を順に行ってから応答する。steps.arm は、引数の操作を、次の popupKeys の zt（steps.key。
-// 再生中は view/keySync で届く）で行うものとして覚える。操作は次のとおりである。
+// コマンド steps.do は、引数の空白で区切った操作を順に行ってから応答する。steps.arm は、引数の操作を、次のどれかで行うものとして覚える。
+// 再生中の popupKeys の zt（steps.key。view/keySync）、再生中の項目の選択（view/selectSync）、<Space>r（steps.run）である。
+// 操作は次のとおりである。
 //
 //   - popup=<部品>、pane=<部品>: fakePopup の部品を、中央のポップアップか、分割したペインに出す
 //   - close: 最後に出した部品を閉じ、本体が処理するのを待つ
@@ -64,7 +65,7 @@ func runFakeSteps() int {
 		return res
 	}
 	s.OnView(func(_ context.Context, e *server.ViewEvent) {
-		if e.Kind != server.ViewKey {
+		if e.Kind != server.ViewKey && e.Kind != server.ViewSelected {
 			return
 		}
 		if steps, reply := armed.Swap(nil), e.Defer(); steps != nil && reply != nil {
@@ -82,6 +83,14 @@ func runFakeSteps() int {
 	s.CommandAsync("steps.do", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams, reply func(ext.CommandExecuteResult, error)) {
 		steps := text(p)
 		go func() { reply(do(steps), nil) }()
+	})
+	s.CommandAsync("steps.run", func(_ context.Context, _ *server.Buffer, _ *ext.CommandExecuteParams, reply func(ext.CommandExecuteResult, error)) {
+		steps := armed.Swap(nil)
+		if steps == nil {
+			reply(ext.CommandExecuteResult{OK: true}, nil)
+			return
+		}
+		go func() { reply(do(*steps), nil) }()
 	})
 	s.Command("steps.arm", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
 		steps := text(p)
@@ -103,9 +112,11 @@ func fakeStepsSpec(t *testing.T) exthost.Spec {
 	}
 	return exthost.Spec{Dir: t.TempDir(), Manifest: ext.Manifest{
 		ID: "steps", Command: exe, Args: []string{fakeExtFlag, fakeSteps},
-		Activation: []ext.Activation{{On: ext.ActivationCommand, ID: "steps.do"}, {On: ext.ActivationCommand, ID: "steps.arm"}},
+		Activation: []ext.Activation{
+			{On: ext.ActivationCommand, ID: "steps.do"}, {On: ext.ActivationCommand, ID: "steps.arm"}, {On: ext.ActivationCommand, ID: "steps.run"},
+		},
 		Contributes: ext.Contributes{
-			Commands:  []ext.Contribution{{ID: "steps.do"}, {ID: "steps.arm"}},
+			Commands:  []ext.Contribution{{ID: "steps.do"}, {ID: "steps.arm"}, {ID: "steps.run", Keys: "<Space>r"}},
 			PopupKeys: []ext.Contribution{{ID: "steps.key", Keys: "zt", Sync: true}},
 		},
 	}}
