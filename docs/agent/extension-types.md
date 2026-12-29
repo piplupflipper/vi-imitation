@@ -518,6 +518,22 @@ console/complete の result である。
 - `end`（`int`）
 - `kind`（`string`、省ける）: 候補の種類（DAP の CompletionItemType の "function"、"variable" など）である。省ける。一覧の項目の右に出す。改行を含めない。
 
+#### `DebugStartParams`
+
+debug/start と debug/run の params である。
+
+- `fileType`（`string`、省ける）: 提供者を選ぶためのファイルの種類（python など）である。省くと、ファイルの種類の決まらないバッファと同じ選び方をする。
+- `configuration`（`json.RawMessage`）: 構成の JSON のオブジェクトである。設定の configurations の項目と同じ形で、name、type、request と、
+  アダプターへ渡す引数を同じ階層に書く。name と type は空でない文字列、request は launch か attach にする。
+  値は書いてあるとおりに使い、文字列の中の ${…} を展開しない。
+
+#### `DebugStartResult`
+
+debug/start と debug/run の result である。
+
+- `ok`（Go では `OK`、`bool`）: 始める依頼を受け付けたかである。デバッグ対象が動き出したことは表さない。
+- `reason`（`string`、省ける）: OK が false のときの理由である。利用者に見せてよい文である。
+
 #### `InitializeParams`
 
 initialize の params である。

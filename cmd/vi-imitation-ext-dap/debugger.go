@@ -201,6 +201,7 @@ func (d *debugger) newServer() *server.Server {
 	s.ProviderAsync(ext.OpDebugWatch, d.asyncProvider(d.watch))
 	s.ConsoleCompleteAsync(d.onConsoleComplete)
 	s.OnBreakpointApply(d.applyBreakpointEdit)
+	s.OnDebugRun(d.runConfiguration)
 	s.OnShutdown(func(context.Context, *server.ShutdownEvent) { d.shutdown() })
 	return s
 }

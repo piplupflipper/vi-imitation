@@ -17,7 +17,8 @@ import (
 // debug.terminate と shutdown で cancel を呼んで取り消す（FR-282 の取り消し）。
 type prepJob struct {
 	cancel context.CancelFunc
-	// afterCleanup は、すべてのセッションが終わりかけの間の debug.continue で始めた準備（startAfterCleanup）であることを表す（#677）。
+	// afterCleanup は、すべてのセッションが終わりかけの間の debug.continue（startAfterCleanup）か debug/run（runConfiguration）で
+	// 始めた準備であることを表す（#677）。
 	// この準備がある間は、前のデバッグの後始末が終わってもペインを閉じない（sessionEnded）。作った後は変えない。
 	afterCleanup bool
 }
@@ -152,21 +153,37 @@ func (d *debugger) start(_ context.Context, b *server.Buffer, p *ext.ProviderInv
 	if d.preparing != nil || len(d.sessions) > 0 {
 		return d.fail("デバッグは既に始まっている")
 	}
-	// 前のデバッグの対象が置いていった子孫は、次のデバッグと取り合わないよう、残さずに止める（#677）。
-	d.stopLingeringLocked()
 	// 本体が不正な UTF-8 のためにバッファを送っていない（p.Withheld）なら b は nil で、ファイルに対応しないバッファと同じに扱う。
 	inv := newInvocation(b, p)
-	ctx, cancel := context.WithCancel(context.Background())
-	job := &prepJob{cancel: cancel}
-	d.preparing = job
-	go d.prepareAndStart(ctx, job, inv)
+	d.beginPrepareLocked(func(ctx context.Context) (*runSpec, error) { return d.prepare(ctx, inv) })
 	return ok()
 }
 
-// prepareAndStart は、構成を選んで値を決め、アダプターにつないでデバッグを始める。start の後に別の goroutine で呼ぶ。
-func (d *debugger) prepareAndStart(ctx context.Context, job *prepJob, inv invocation) {
+// hurryPreviousLocked は、次のデバッグを始める前に、終わりかけのセッションがあればその後始末を timeouts.stop まで待たずに早め
+// （session.hurry）、前のデバッグの対象が置いていった子孫を、次のデバッグと取り合わないよう、残さずに止める（#677）。
+// セッションがあるときは、すべてが終わりかけ（allEndingLocked）であることを確かめてから、mu を持って呼ぶ。
+func (d *debugger) hurryPreviousLocked() {
+	for _, s := range d.sessions {
+		s.hurry()
+	}
+	d.stopLingeringLocked()
+}
+
+// beginPrepareLocked は、prepare で値を決めてデバッグを始める準備を、別の goroutine で始める（prepareAndStart）。
+// すべてのセッションが終わりかけなら、後始末の後に始める（prepJob.afterCleanup）。
+// 始める準備の途中でないことと、動いているセッションが無いことを確かめてから、mu を持って呼ぶ。
+func (d *debugger) beginPrepareLocked(prepare func(context.Context) (*runSpec, error)) {
+	d.hurryPreviousLocked()
+	ctx, cancel := context.WithCancel(context.Background())
+	job := &prepJob{cancel: cancel, afterCleanup: len(d.sessions) > 0}
+	d.preparing = job
+	go d.prepareAndStart(ctx, job, prepare)
+}
+
+// prepareAndStart は、prepare で構成を選んで値を決め、アダプターにつないでデバッグを始める。beginPrepareLocked が別の goroutine で呼ぶ。
+func (d *debugger) prepareAndStart(ctx context.Context, job *prepJob, prepare func(context.Context) (*runSpec, error)) {
 	defer job.cancel()
-	spec, err := d.prepare(ctx, inv)
+	spec, err := prepare(ctx)
 	d.mu.Lock()
 	current := d.preparing == job
 	if current {

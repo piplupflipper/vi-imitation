@@ -46,9 +46,15 @@ func TestMessageJSON(t *testing.T) {
 
 	t.Run("initialize", func(t *testing.T) {
 		roundTrip(t, InitializeParams{APIVersion: APIVersion, Settings: json.RawMessage(`{"a":1}`)},
-			`{"apiVersion":"0.56.0","settings":{"a":1}}`)
-		roundTrip(t, InitializeParams{APIVersion: APIVersion}, `{"apiVersion":"0.56.0"}`)
-		roundTrip(t, InitializeResult{APIVersion: APIVersion}, `{"apiVersion":"0.56.0"}`)
+			`{"apiVersion":"0.57.0","settings":{"a":1}}`)
+		roundTrip(t, InitializeParams{APIVersion: APIVersion}, `{"apiVersion":"0.57.0"}`)
+		roundTrip(t, InitializeResult{APIVersion: APIVersion}, `{"apiVersion":"0.57.0"}`)
+	})
+	t.Run("debug/start", func(t *testing.T) {
+		roundTrip(t, DebugStartParams{FileType: "python", Configuration: json.RawMessage(`{"name":"n","args":["${file}"]}`)},
+			`{"fileType":"python","configuration":{"name":"n","args":["${file}"]}}`)
+		roundTrip(t, DebugStartResult{OK: true}, `{"ok":true}`)
+		roundTrip(t, DebugStartResult{Reason: "x"}, `{"ok":false,"reason":"x"}`)
 	})
 	t.Run("pane/resize", func(t *testing.T) {
 		roundTrip(t, PaneResizeParams{Panes: []PaneSize{{View: 3, Percent: 30}, {Buffer: 5}, {Buffer: 6, Cells: 40}}},

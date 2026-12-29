@@ -317,7 +317,7 @@ s.OnView(func(_ context.Context, e *server.ViewEvent) {
 デバッグアダプターが行を確かめたかは、結果に入らない。
 行の左の印が `B` か `b` かで見る。
 
-ブレークポイントの一覧を読むリクエストと、デバッグを始めるリクエストは無い。
+ブレークポイントの一覧を読むリクエストは無い。
 自分が置いた行だけを後で消すときは、置いた一覧を拡張機能の側で保持しておく。
 
 ```go
@@ -338,6 +338,69 @@ case !res.OK:
 ```
 
 拡張機能 API が 0.45.0 より古い本体は、`EditBreakpoints` に誤り（method not found）を返す。
+
+### 構成を渡してデバッグを始める
+
+拡張機能が求めた構成でデバッグを始めるには、`StartDebug` を使う（拡張機能 API の 0.57.0 から、FR-532）。
+`FileType` にファイルの種類（`python` など）を、`Configuration` に構成の JSON を書く。
+本体は、DAP の拡張機能（デバッグの操作の提供者）へ渡す。
+構成の一覧は出ず、渡した構成ですぐに始まる。
+
+構成は、設定の `configurations` の項目と同じ形である（[デバッグアダプターと構成](#デバッグアダプターと構成)）。
+`name`、`type`、`request`（`launch` か `attach`）は省けない。
+値は、次のとおりに扱う。
+
+- 値は書いてあるとおりに使う。文字列の中の `${file}` などの変数は展開せず、文字のままアダプターへ送る
+- アダプターは、`type` で、利用者の設定の `adapters`（`aliases` を含む）から選ぶ。`StartDebug` からアダプターの起動の方法は指定できない
+- `resolveCommand`、`envFile`、`preLaunchTask`、`postDebugTask`、`serverReadyAction` は書けない。拡張機能の側で値を決めてから渡す
+
+`OK` は、始める依頼を受け付けたことを表す。
+ブレークポイントで止まるのは待たない。
+受け付けた後の失敗（アダプターを起動できないなど）は、メッセージの行に出て、`StartDebug` の結果には入らない。
+
+次のときは始まらず、結果の `OK` が `false` になり、`Reason` に理由が入る（Go の `error` は `nil` である）。
+理由には、`env` の値など、構成に書いた値は入らない。
+
+- デバッグの提供者が無い（DAP の拡張機能を使わない設定など）
+- デバッグが既に始まっている、始める準備の途中
+- `type` のアダプターが設定の `adapters` に無い。何も設定していないときに使う Delve も、`adapters` に書くまで選べない
+- 構成の形が違う、書けない項目がある
+- 選んだアダプターの `command`、`args`、`env`、`cwd` に、`${fileDirname}` のような、カーソルのあるファイルから決める変数がある
+
+デバッグが動いている間は断られるので、`<leader>dc` で続行した直後でも、デバッグ対象が終わるまでは「デバッグは既に始まっている」になる。
+利用者には、デバッグ対象が終わるのを待って選び直すように知らせる。
+デバッグ対象が終わり、アダプターの後始末を待っている間なら、断られずに、後始末の後に始まる。
+
+止まった位置は、一覧のペインでなく、一覧を開いた編集のペインに開く。
+デバッグの情報のペインも、その編集のペインを分割して開く。
+ただし、端末多重化ソフトのフォーカスは一覧のペインに残る。
+編集のペインへ移すには、項目を選んだ後、`StartDebug` の前に、`OpenEditor`（`Focus` が `true`）でテストのファイルなどを開く。
+
+```go
+// 一覧で選んだテストを始める。ループの上（ハンドラーの中）からは呼べないので、goroutine から呼ぶ。
+_, _ = s.OpenEditor(ctx, ext.EditorOpenParams{Path: "/srv/app/tests/test_user.py", Focus: true})
+conf, err := json.Marshal(map[string]any{
+	"name": "test_user", "type": "python", "request": "launch",
+	"module": "pytest", "args": []string{"tests/test_user.py::test_create"},
+	"python": []string{"/srv/app/.venv/bin/python"}, "cwd": "/srv/app",
+	"env": map[string]string{"APP_ENV": "test"}, "justMyCode": true,
+})
+if err != nil {
+	return
+}
+res, err := s.StartDebug(ctx, ext.DebugStartParams{FileType: "python", Configuration: conf})
+switch {
+case err != nil:
+	// 本体が古い（0.56.0 まで）か、通信の誤り。
+case !res.OK:
+	_ = s.ShowMessage(ext.MessageError, "デバッグを始められない: "+res.Reason)
+}
+```
+
+始めたデバッグの停止と終了を、拡張機能へ知らせるリクエストは無い。
+止まった位置と終わりは、利用者がメッセージの行とデバッグの情報のペインで見る。
+
+拡張機能 API が 0.57.0 より古い本体は、`StartDebug` に誤り（method not found）を返す。
 
 ### ペインの幅を変える
 
