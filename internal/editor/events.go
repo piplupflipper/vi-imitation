@@ -112,8 +112,9 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 	case *exthost.PopupOpenRequest:
 		// 窓を待っている client があれば、そこに出し、残したキーを渡す（windowwait.go）。
 		w := e.windowFor(ev.Extension, &ev.Params.Component)
-		e.withView(e.windowClient(ev.Extension, w), func() { e.popupOpenRequest(ev, w) })
-		e.settleWindow(w)
+		c := e.windowClient(ev.Extension, w)
+		e.withView(c, func() { e.popupOpenRequest(ev, w) })
+		e.settleWindow(c.windowWait)
 	case *exthost.BufferCreateRequest:
 		e.bufferCreateRequest(ev)
 	case *exthost.BufferUpdateRequest:

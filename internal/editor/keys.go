@@ -397,7 +397,8 @@ func (e *Editor) handlePaste(text string) {
 		return
 	}
 	if w := e.op.withdrawn; w != nil && w.input && !time.Now().After(w.until) {
-		// 取り下げた入力の問いか、出なかった窓に向けた貼り付けも、編集にしない（discardAfterWithdrawn）。
+		// 取り下げた入力の問いか、出なかった窓に向けた貼り付けも、編集にしない（discardAfterWithdrawn）。キーと同じく、捨てるたびに
+		// 知らせを出し直す。後から出た別の知らせ（拡張機能の異常終了など）を上書きするのは、捨てている理由が見えるようにするためである。
 		e.message = warnMessage(w.notice)
 		return
 	}

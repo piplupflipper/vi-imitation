@@ -22,7 +22,8 @@ import (
 // 偽の拡張機能（runHelpFinder）の、門のファイルを使う動き方の名前の始まりである。後に門のパスを続ける。
 const (
 	// helpFinderGate は、門が開いてから一覧を開く finder.help である。再生中（sync）でなければ、標準のファインダーと同じく、
-	// 開く前に応答する。何もせずに応答するコマンド gate.noop も持つ。
+	// 開く前に応答する。何もせずに応答するコマンド gate.noop と、すぐ応答し、引数を門のパスの後に付けた門が開いてから、引数を見出しにした
+	// ファインダーを開くコマンド gate.open も持つ。
 	helpFinderGate = "gate:"
 	// helpFinderAsk は、コマンド gate.ask にすぐ応答し、門が開いてから 1 行の入力の問いを出す拡張機能である。
 	// 受けた答えは、門のパスに .answer を付けたファイルに書く。取り消されたら <cancelled> と書く。
@@ -32,6 +33,7 @@ const (
 const (
 	gateAskCommand  = "gate.ask"
 	gateNoopCommand = "gate.noop"
+	gateOpenCommand = "gate.open"
 )
 
 // waitGate は、門のファイル path ができるまで待つ。
@@ -44,8 +46,20 @@ func waitGate(path string) error {
 	return errors.New("the gate did not open")
 }
 
-// registerGateFinder は、helpFinderGate の finder.help と gate.noop を s に登録する。
+// registerGateFinder は、helpFinderGate の finder.help、gate.noop、gate.open を s に登録する。
 func registerGateFinder(s *server.Server, gate string) {
+	s.Command(gateOpenCommand, func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
+		var args struct{ Text string }
+		_ = json.Unmarshal(p.Args, &args)
+		go func() { //nolint:gosec // 応答した後に開くので、問い合わせの ctx でなく、終わらない ctx を使う
+			if waitGate(gate+"."+args.Text) == nil {
+				_, _ = s.OpenPopup(context.Background(), ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{
+					Kind: ext.ViewFinder, Title: args.Text + "  1/1",
+				}})
+			}
+		}()
+		return ext.CommandExecuteResult{OK: true}, nil
+	})
 	s.Command(gateNoopCommand, func(context.Context, *server.Buffer, *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
 		return ext.CommandExecuteResult{OK: true}, nil
 	})
@@ -118,7 +132,7 @@ func startGates(t *testing.T) (*harness, gates) {
 	t.Helper()
 	g := gates{t: t, dir: t.TempDir()}
 	specs := helpFinderSpecs(t, helpFinderGate+g.path("list"))
-	specs[0].Manifest.Contributes.Commands = append(specs[0].Manifest.Contributes.Commands, ext.Contribution{ID: gateNoopCommand})
+	specs[0].Manifest.Contributes.Commands = append(specs[0].Manifest.Contributes.Commands, ext.Contribution{ID: gateNoopCommand}, ext.Contribution{ID: gateOpenCommand})
 	ask := helpFinderSpecs(t, helpFinderAsk+g.path("ask"))[0]
 	ask.Manifest.ID = "gate"
 	ask.Manifest.Activation = []ext.Activation{{On: ext.ActivationCommand, ID: gateAskCommand}}
@@ -452,6 +466,103 @@ func TestWindowForOrder(t *testing.T) {
 		if w := h.e.windowFor("finder", &files); w != nil {
 			t.Errorf("ほかのファインダーを、待っている一覧とみなした: %+v", w)
 		}
+	})
+}
+
+// 標準のファインダーに代わる拡張機能が、違う見出しの一覧を出しても、:help の直後に打ったキーはその一覧に入る。窓を開いてから応答しても、
+// 応答してから開いても、開いて応答しなくても（期限で待ちを終える）同じである。
+//
+// req: FR-461
+func TestHelpOtherFinderTitle(t *testing.T) {
+	for _, how := range []string{helpFinderFast, helpFinderSlow, helpFinderAnswerSlow, helpFinderOpenHang} {
+		for _, word := range []string{"", "置換"} {
+			t.Run(how+"、"+word, func(t *testing.T) {
+				t.Parallel()
+				dir := writeFiles(t, map[string]string{"a.txt": "one\ntwo\n"})
+				cfg := Config{WorkDir: dir, Extensions: helpFinderSpecs(t, helpFinderPlain+how)}
+				if how != helpFinderOpenHang {
+					cfg.StartSyncTimeout = time.Minute // 期限で終わったものを、応答で終わったものと取り違えない
+				}
+				h := start(t, cfg, "a.txt")
+				h.keys(strings.TrimSuffix(":help "+word, " ") + "<CR>ddabc")
+				h.eventually("一覧の入力", func() bool {
+					s, ok := h.finderInput(h.e.view)
+					return ok && s == word+"ddabc" && h.e.view.windowWait == nil
+				})
+				if got := h.bufferText("a.txt"); got != "one\ntwo" {
+					t.Errorf("元のバッファ = %q", got)
+				}
+			})
+		}
+	}
+}
+
+// 違う見出しの一覧が出た後、応答を待つ間の <Esc> は、その一覧を閉じる。
+//
+// req: FR-461
+func TestHelpOtherFinderTitleCancel(t *testing.T) {
+	h := start(t, Config{Extensions: helpFinderSpecs(t, helpFinderPlain+helpFinderOpenHang), StartSyncTimeout: time.Minute})
+	h.keys(":help<CR>")
+	h.eventually("一覧", func() bool { _, ok := h.finderInput(h.e.view); return ok && h.e.view.windowWait != nil })
+	h.keys("<Esc>")
+	h.eventually("閉じた一覧", func() bool { return h.floatInLoop() == nil && h.e.view.windowWait == nil })
+}
+
+// 前に頼んだほかのファインダー（<Space>ff）の窓が、:help の一覧より先に届いても、残したキーは渡さず、後から出た一覧に渡す。
+// 見出しで見分けられない一覧でも、先に開いた窓とは取り違えない。
+//
+// req: FR-461
+func TestWindowWaitEarlierFinder(t *testing.T) {
+	// waitTitle は、見出しが title で始まるファインダーが出るまで待ち、待ちが続いているかを返す。
+	waitTitle := func(h *harness, title string) (waiting bool) {
+		t.Helper()
+		h.eventually("見出し "+title, func() bool {
+			waiting = h.e.view.windowWait != nil
+			_, ok := h.finderInput(h.e.view)
+			return ok && strings.HasPrefix(h.floatInLoop().title, title)
+		})
+		return waiting
+	}
+	input := func(h *harness) (s string) {
+		h.e.do(func() { s, _ = h.finderInput(h.e.view) })
+		return s
+	}
+
+	h, g := startGates(t)
+	h.keys(":" + gateOpenCommand + " Files<CR>")
+	h.settle()
+	h.keys(":help<CR>dd")
+	h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
+	h.arrived()
+	g.open("list.Files")
+	if waiting, s := waitTitle(h, "Files"), input(h); !waiting || s != "" {
+		t.Errorf("先に届いた窓: 待ち = %v、入力 = %q", waiting, s)
+	}
+	g.open("list")
+	waitTitle(h, helpListTitle)
+	h.eventually("一覧の入力", func() bool { s, _ := h.finderInput(h.e.view); return s == "dd" })
+
+	h, g = startGates(t)
+	h.keys(":" + gateOpenCommand + " Files<CR>:" + gateOpenCommand + " Help<CR>")
+	h.settle()
+	h.keys(":help<CR>dd")
+	h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
+	h.arrived()
+	for _, title := range []string{"Files", "Help"} {
+		g.open("list." + title)
+		if waiting, s := waitTitle(h, title), input(h); !waiting || s != "" {
+			t.Errorf("応答の前の窓 %s: 待ち = %v、入力 = %q", title, waiting, s)
+		}
+	}
+	h.e.do(func() {
+		// 見出しの違う一覧（Help）を開いた後に、成功の応答が届いたことにする。
+		w := h.e.view.windowWait
+		w.answered = true
+		h.e.settleWindow(w)
+	})
+	h.eventually("後に開いた一覧の入力", func() bool {
+		s, ok := h.finderInput(h.e.view)
+		return ok && s == "dd" && strings.HasPrefix(h.floatInLoop().title, "Help") && h.e.view.windowWait == nil
 	})
 }
 

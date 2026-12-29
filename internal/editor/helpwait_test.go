@@ -24,6 +24,9 @@ const (
 	helpFinderRefuse      = "refuse"      // 開けないと答える
 	helpFinderHang        = "hang"        // 応答しない
 	helpFinderLate        = "late"        // 待つ上限を過ぎてから開く
+	helpFinderOpenHang    = "openhang"    // すぐ開き、応答しない
+	// helpFinderPlain は、開き方の前に付けると、標準のファインダーと違う見出しの一覧を開く。
+	helpFinderPlain = "plain:"
 )
 
 // runHelpFinder は、偽のファインダーを、一覧の開き方 how で動かす。
@@ -51,13 +54,18 @@ func runHelpFinder(how string) int {
 
 // registerHelpFinder は、一覧を how のとおりに開く finder.help を s に登録する。
 func registerHelpFinder(s *server.Server, how string) {
+	title := helpListTitle
+	how, plain := strings.CutPrefix(how, helpFinderPlain)
+	if plain {
+		title = "Help"
+	}
 	s.CommandAsync(finderHelpCommand, func(ctx context.Context, _ *server.Buffer, p *ext.CommandExecuteParams, reply func(ext.CommandExecuteResult, error)) {
 		var args struct{ Text string }
 		_ = json.Unmarshal(p.Args, &args)
 		open := func(after time.Duration) {
 			time.Sleep(after)
 			_, _ = s.OpenPopup(context.Background(), ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{
-				Kind: ext.ViewFinder, Title: helpListTitle + "  1/1", Text: args.Text, Items: []ext.ViewItem{{ID: "0", Label: "dd 行を消す"}},
+				Kind: ext.ViewFinder, Title: title + "  1/1", Text: args.Text, Items: []ext.ViewItem{{ID: "0", Label: "dd 行を消す"}},
 			}})
 		}
 		ok := ext.CommandExecuteResult{OK: true}
@@ -82,6 +90,9 @@ func registerHelpFinder(s *server.Server, how string) {
 			case helpFinderRefuse:
 				reply(ext.CommandExecuteResult{}, nil)
 			case helpFinderHang:
+				<-ctx.Done()
+			case helpFinderOpenHang:
+				open(0)
 				<-ctx.Done()
 			case helpFinderLate:
 				open(windowWaitTimeout + 500*time.Millisecond)

@@ -30,7 +30,7 @@ import (
 //   - 待つ間に別の client が同じ拡張機能を呼んでも、窓は待っている client に出す（windowClient）
 //
 // popup/open は、どのコマンドの結果かを持たない。頼んだ窓かどうかは、部品の中身で見分ける（windowWait.matches）。同じ窓を続けて
-// 頼んだときは、先に頼んだものの窓とみなす（windowFor）。
+// 頼んだときは、先に頼んだものの窓とみなす（windowFor）。中身で見つからなければ、応答が届いた時点で開いている窓で決める（adoptWindow）。
 //
 // イベントループの中で結果を待たない。窓を開くには、拡張機能が editor/list や popup/open を頼むので、待ちの間もそれを処理するためである。
 // 拡張機能には再生中（sync）として頼み、窓を開いてから応答させる。
@@ -69,6 +69,8 @@ type windowWait struct {
 	// float は、待つ間に開いた、この待ちの窓である。answered は、応答が届いたことを表す。
 	float    *floatState
 	answered bool
+	// other は、待つ間に ext がこの client に最後に開いたファインダーのうち、matches に合わないものである（adoptWindow）。無ければ nil。
+	other *floatState
 	// served は、この待ちの窓とみなしたものが届いたこと、refuse は、届いても断ること（やめたか、期限を過ぎた）を表す。
 	served, refuse bool
 	// stop は、掛けたタイマーを止める。
@@ -170,9 +172,13 @@ func (e *Editor) windowClient(extID string, w *windowWait) *clientView {
 	return e.extView(extID)
 }
 
-// windowOpened は、待ち w の窓 f が開いたことを覚える。w が nil なら何もしない。待ちを終えるのは settleWindow である。
+// windowOpened は、読み込んでいる client に開いた窓 f が、待ち w の窓であることを覚える。w が nil なら、中身で見分けられる待ちの窓では
+// ないので、その client が待っていれば、後で決めるために覚える（adoptWindow）。待ちを終えるのは settleWindow である。
 func (e *Editor) windowOpened(w *windowWait, f *floatState) {
 	if w == nil {
+		if o := e.view.windowWait; o != nil && o.ext == f.ext && f.kind == floatFinder {
+			o.other = f
+		}
 		return
 	}
 	w.served = true
@@ -180,10 +186,30 @@ func (e *Editor) windowOpened(w *windowWait, f *floatState) {
 	w.opened(f)
 }
 
+// adoptWindow は、待ち w の窓が中身で見つかっていないとき、w を頼んだ後に、その拡張機能が同じ client に開いたファインダーが
+// まだ開いていれば、w の窓とみなす。成功の応答が届いた時点か、期限を過ぎた時点で呼ぶ。拡張機能は窓を開いてから応答するので、
+// 応答が届いたなら、頼んだ窓は開いている。標準のファインダーに代わる拡張機能が、違う見出しの一覧を出しても、キーを渡すためである。
+//
+// 複数開いていたら、最後のものを選ぶ。先に頼んだコマンド（<Space>ff）の窓は、先に開くので除ける。拡張機能がコマンドを並行に処理して
+// 順が替わると、除けない。このときも、残したキーは <Space>ff の窓の入力に入り、元のバッファには入らない。
+// 中身で見分けられる一覧（標準のファインダー）では、この選び方を使わないので、取り違えない。
+func (e *Editor) adoptWindow(w *windowWait) {
+	if w.float != nil || w.other == nil || e.viewOf(w.c).float != w.other {
+		return
+	}
+	w.served = true
+	w.float = w.other
+	w.opened(w.float)
+}
+
 // settleWindow は、待ち w の窓が出て、応答も届いていれば、待ちを終える。w が nil なら何もしない。
 // 終えると操作中の client が替わるので、窓を開くリクエストのための withView の外で呼ぶ。
 func (e *Editor) settleWindow(w *windowWait) {
-	if w != nil && w.c.windowWait == w && w.float != nil && w.answered {
+	if w == nil || w.c.windowWait != w || !w.answered {
+		return
+	}
+	e.adoptWindow(w)
+	if w.float != nil {
 		e.endWindowWait(w)
 	}
 }
@@ -228,6 +254,9 @@ func (e *Editor) failWindowWait(w *windowWait, err error) {
 	c := w.c
 	if c.windowWait != w {
 		return
+	}
+	if errors.Is(err, exthost.ErrTimeout) && !c.detached {
+		e.adoptWindow(w)
 	}
 	if w.float != nil && !c.detached && e.viewOf(c).float == w.float {
 		e.endWindowWait(w)
@@ -280,6 +309,7 @@ func (e *Editor) cancelWindowWait(w *windowWait) {
 		return
 	}
 	e.useClient(c)
+	e.adoptWindow(w)
 	if w.float != nil && e.float == w.float {
 		e.closeFloat(true)
 	}
