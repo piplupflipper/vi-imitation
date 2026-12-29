@@ -23,6 +23,7 @@ func (h *harness) typeSteps(steps ...string) {
 		var f keyFire
 		h.e.do(func() { f = keyFire{c: h.e.op, gen: h.e.op.keyGen} })
 		h.e.keyFireCh <- f
+		h.e.do(func() {}) // 周回の終わりに確定させるのを待つ。先に次のキーが列に届くと、続けて打ったキーとして扱う（flushLate）
 	}
 	h.settle()
 }

@@ -313,6 +313,10 @@ func (e *Editor) resumeInput(in heldInput) {
 		h.mapped = append(h.mapped, in.mapped...)
 		return
 	}
+	if !e.remap.pendingKeys() {
+		// 待ちの後の State の途中のキーは、展開か再生の残りなので、次のキーとの間を数えない（settleBefore）。
+		e.op.keyAt = time.Time{}
+	}
 	e.feedMapped(in.mapped)
 	if e.suspension() == nil {
 		// 待ちの間に時間が来た契機は知らせていない（holdReady）ので、入力を続け終えた時点から待ち直す（cursorhold.go。FR-171）。

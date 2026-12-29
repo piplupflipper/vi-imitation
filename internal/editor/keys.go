@@ -26,7 +26,7 @@ type keyInput struct {
 	// 部品の client で受けた入力は、元の client c の操作として扱う（基本設計 1.2）。
 	comp *component
 	// at は、本体が client からキーを受け取った（列へ積んだ）時刻（Config.Now）である。プレビュー付きの一覧のキーの集計が
-	// キーの間隔に使う（listkeystats.go）。
+	// キーの間隔（listkeystats.go）と、続けて打ったキーかの判定（settleBefore）に使う。貼り付けと、本体が作ったキーでは零値である。
 	at time.Time
 	// putBack は、キーマップの割り当ての途中で外れて、列の先頭へ戻した入力かである（keyQueue.putBack）。
 	putBack bool
@@ -55,18 +55,23 @@ func (q *keyQueue) push(in keyInput) {
 }
 
 // putBack は、取り出した入力 in を、列の先頭へ戻す。戻した入力は、まだ処理していない入力として、ほかの入力と同じく扱う
-// （keyAllowed で待たせ、<C-c> で捨てる）。
-//
-// 戻す入力は先に取り出したものなので、ふつうは items の前に空きがあり、列の長さに依らない手間で戻せる。
-// 空きが足りないのは、取り出した後に読む goroutine が積んで、items が別の配列へ移ったときだけである。
+// （keyAllowed で待たせ、<C-c> で捨てる）。受け取った時刻（at）は変えない。
 func (q *keyQueue) putBack(in ...keyInput) {
-	n := len(in)
-	if n == 0 {
-		return
-	}
 	in = slices.Clone(in)
 	for i := range in {
 		in[i].putBack = true
+	}
+	q.pushFront(in...)
+}
+
+// pushFront は、取り出した入力 in を、戻した印（keyInput.putBack）を変えずに、列の先頭へ置く。
+//
+// 戻す入力は先に取り出したものなので、ふつうは items の前に空きがあり、列の長さに依らない手間で戻せる。
+// 空きが足りないのは、取り出した後に読む goroutine が積んで、items が別の配列へ移ったときだけである。
+func (q *keyQueue) pushFront(in ...keyInput) {
+	n := len(in)
+	if n == 0 {
+		return
 	}
 	q.mu.Lock()
 	if room := q.frontRoom(); room >= n {
@@ -248,6 +253,10 @@ func (e *Editor) handleKeys() {
 		e.popupHeldKey(in)
 		return
 	}
+	if e.settleBefore(in) {
+		return
+	}
+	in.c.keyAt = in.at
 	// 利用者がどれかの client でキーを打ったら、ペインで選んだ後のフォーカスを戻す印を下ろす（focusAfterPane。PR #248 の再レビューの必須）。
 	// ペインの部品の client のキーで選んだときは、このキーの処理の中で立て直す。
 	clear(e.extFromPane)
@@ -582,8 +591,66 @@ func (e *Editor) handlePaste(text string) {
 	_ = e.handleResult(bs, bs.state.Paste(text)) // 失敗は handleResult が知らせる
 }
 
+// settleBefore は、列から取り出した入力 in を、同じ client の前のキーから時間切れ（keyTimeout）以上の間を空けて受け取っていて、
+// 曖昧なキーの列が残っていれば、in を列の先頭へ戻し、曖昧な列を時間切れとして確定させて true を返す（#1119）。
+//
+// 間は、受け取った時刻で数える。問いや外部のコマンドの間に打って列で待ったキーは、間を空けて打っても続けて取り出すので、
+// 処理した時刻から数えるタイマー（armKeyTimer）では、続けて打ったキーと見分けられない。
+// 貼り付けと本体が作ったキー（at が零値）と、その次のキーでは、間を数えない。
+//
+// req: FR-41
+func (e *Editor) settleBefore(in keyInput) bool {
+	c := in.c
+	if in.at.IsZero() || c.keyAt.IsZero() || in.at.Sub(c.keyAt) < e.keyTimeout() {
+		return false
+	}
+	v := e.viewOf(c)
+	if !v.remap.pendingKeys() && (v.cur == nil || !v.cur.state.Settles(nil, true)) {
+		return false
+	}
+	e.keys.pushFront(in)
+	e.useClient(c)
+	e.flushKeys()
+	return true
+}
+
+// flushLate は、時間切れになった（clientView.keyLate）曖昧なキーの列を、時間切れとして確定させる。イベントループの周回の終わりに呼ぶ。
+//
+// キーを処理できない client（keyAllowed）の列は、処理できるようになるまで残す（#1119）。
+// 次のキーが列にあれば、続けて打ったキーかを、そのキーを取り出すときに時刻で決める（settleBefore）。タイマーは処理した時刻から数えるので、
+// 時間切れの前に受け取ったキーが、まだ列にあることがある。
+// 後のキーでタイマーを掛け直すか止めると、世代が変わり、覚えた時間切れは無効になる。
+//
+// req: FR-41
+func (e *Editor) flushLate() {
+	for _, c := range slices.Clone(e.clients) {
+		if c.keyLate == 0 || c.keyLate != c.keyGen {
+			continue
+		}
+		e.syncAsker() // 取り下げられた問いと、前の client の確定で出た問いを反映する
+		if c.detached || !e.keyAllowed(c) || e.keys.has(c) {
+			continue
+		}
+		c.keyLate = 0
+		e.useClient(c)
+		e.flushKeys()
+	}
+}
+
 // flushKeys は、曖昧なキーの列を、時間切れとして確定させて実行する。
+// ペインの部品で打ったキーは、paneInput と同じく、ペインのバッファで実行する。ペインが閉じていれば捨てる。
 func (e *Editor) flushKeys() {
+	if e.remap.pendingKeys() {
+		if comp := e.remap.pending[0].comp; comp != nil && comp.f.pane {
+			if !slices.Contains(e.panes, comp.f) {
+				e.remap.reset()
+				e.afterKey()
+				return
+			}
+			e.enterPane(comp.f)
+			defer e.leavePane()
+		}
+	}
 	if e.remap.ctrlWPending() {
 		// 溜めている間は閉じなかったカーソルの近くのポップアップを、確定する結果で閉じるかを決める（dismissFloat）。
 		// 展開は複製で試し、溜めた列を変えない。
