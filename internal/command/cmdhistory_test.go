@@ -437,7 +437,7 @@ func uniqueHistoryRef(l []HistoryEntry) []HistoryEntry {
 
 // uniqueHistory を線形の時間にしても、重複と空の行を含む並びで、元の形と同じ結果になる。
 // SetHistories の結果（重複を除いてから上限で切る）も、元の形で除いてから切ったものと同じになる。
-// 10000 件ずつの並びでも、SetHistories は件数の 2 乗の時間にならない（元の形は 10000 件で約 0.37 秒かかった）。
+// 時間が件数の 2 乗で伸びないことは、TestSetHistoriesGrowth（cmdhistorygrowth_linux_test.go）で確かめる。
 //
 // req: FR-449
 func TestSetHistoriesUnique(t *testing.T) {
@@ -467,18 +467,6 @@ func TestSetHistoriesUnique(t *testing.T) {
 		if !slices.Equal(s.hist.search, want) {
 			t.Fatalf("%d 回目: SetHistories（上限 %d）= %v, want %v", round, limit, s.hist.search, want)
 		}
-	}
-
-	big := make([]HistoryEntry, 10000)
-	for i := range big {
-		big[i] = HistoryEntry{Text: fmt.Sprint("echo ", i), Time: time.Unix(int64(i), 0)}
-	}
-	s := setup(t, "|abc")
-	start := time.Now()
-	s.SetHistories(big, slices.Clone(big))
-	// 上限は、-race と make check の負荷の下でも線形の形が収まり、2 乗の形（-race の無い本体の起動で約 0.37 秒）が収まらない値にした。
-	if d := time.Since(start); d > 250*time.Millisecond {
-		t.Errorf("10000 件ずつの SetHistories に %v かかった", d)
 	}
 }
 

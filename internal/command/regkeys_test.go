@@ -3,7 +3,6 @@ package command
 import (
 	"reflect"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
@@ -175,11 +174,12 @@ func TestKeysFromTextLiteral(t *testing.T) {
 
 // 壊れた内部の列が並んだテキストも、長さに比例する時間で読む（PR #508 のレビューの必須 2）。
 // 直す前は、修飾キーの列を入れ子に読み直したので、"\x80\xfc\x04" の繰り返しの 192,000 バイトに 18.4 秒かかった（レビューの測定）。
-// 1 MiB（FR-53 の 1 件の上限の既定）の悪い入力ごとに、時間の上限を置く。
+// 時間で見ると、遅い機械や負荷のある機械で落ちるので、キーを読む関数を呼んだ回数で見る（#1116）。
+// 1 つのキーにつき、修飾キーの列の外側と内側の 2 回までである。重ねて読み直す実装では、回数が長さの 2 乗に比例する。
 //
 // req: FR-350
 func TestKeysFromTextLinear(t *testing.T) {
-	const size = 1 << 20
+	const size = 1 << 15
 	repeat := func(unit string) string {
 		b := make([]byte, 0, size+len(unit))
 		for len(b) < size {
@@ -195,10 +195,10 @@ func TestKeysFromTextLinear(t *testing.T) {
 		"読める修飾キーの列":       repeat("\x80\xfc\x04\x80kl"),
 	}
 	for name, text := range inputs {
-		start := time.Now()
-		keys := keysFromText(text)
-		if d := time.Since(start); d > 3*time.Second {
-			t.Errorf("%s: %d バイトの解読に %v かかった", name, len(text), d)
+		r := rawKeyReader{text: text}
+		keys := r.all()
+		if limit := 2 * len(keys); r.reads > limit {
+			t.Errorf("%s: %d バイト（キー %d 個）の解読で %d 回読んだ, want %d 回以下", name, len(text), len(keys), r.reads, limit)
 		}
 		if len(keys) == 0 || len(keys) > len(text) {
 			t.Errorf("%s: キーの数 %d", name, len(keys))

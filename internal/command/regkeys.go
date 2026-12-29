@@ -214,52 +214,63 @@ func writeRawBase(sb *strings.Builder, k editcmd.Key) {
 //
 // req: FR-350
 func keysFromText(text string) []editcmd.Key {
-	keys := make([]editcmd.Key, 0, len(text))
-	for i := 0; i < len(text); {
-		k, n := rawKeyAt(text, i)
+	r := rawKeyReader{text: text}
+	return r.all()
+}
+
+// rawKeyReader は、keysFromText の読み手である。
+type rawKeyReader struct {
+	text string
+	// reads は、keyAt を呼んだ回数である。時間が長さに比例することを、テストが回数で確かめるのに使う（#1116）。
+	reads int
+}
+
+// all は、text の全体をキーの列にする。
+// 1 つのキーを読むのに見るバイトは、修飾キーの列（3 バイト）と、その後の 1 つのキー（4 バイトまで）までなので、
+// 時間はテキストの長さに比例する。
+func (r *rawKeyReader) all() []editcmd.Key {
+	keys := make([]editcmd.Key, 0, len(r.text))
+	for i := 0; i < len(r.text); {
+		k, n := r.keyAt(i, true)
 		keys = append(keys, k)
 		i += n
 	}
 	return keys
 }
 
-// rawKeyAt は、text の i バイト目から始まるキーを 1 つ読み、読んだバイト数を返す。
-// 1 つのキーを読むのに見るバイトは、修飾キーの列（3 バイト）と、その後の 1 つのキー（4 バイトまで）までなので、
-// keysFromText の時間はテキストの長さに比例する。
-func rawKeyAt(text string, i int) (editcmd.Key, int) {
-	return keyAt(text, i, true)
-}
-
-// keyAt は、rawKeyAt の本体である。modifier が偽なら、修飾キーの列（0x80 0xfc）を読まない。
+// keyAt は、text の i バイト目から始まるキーを 1 つ読み、読んだバイト数を返す。modifier が偽なら、修飾キーの列（0x80 0xfc）を読まない。
 // 修飾キーの列の後のキーは modifier を偽にして読み、修飾キーの列を重ねない（Vim も重ねた列を作らない）。
 // 重ねると、読めなかったときに 1 バイト進んで同じ列を読み直すので、0x80 0xfc の繰り返しで時間が長さの 2 乗を超えて延びる
 // （PR #508 のレビューの必須 2）。重ねた列の外側は、内部の列として読めない 0x80 として扱う。
-func keyAt(text string, i int, modifier bool) (editcmd.Key, int) {
+func (r *rawKeyReader) keyAt(i int, modifier bool) (editcmd.Key, int) {
+	r.reads++
+	text := r.text
 	if text[i] == vimSpecial {
-		if k, n, ok := specialKeyAt(text, i, modifier); ok {
+		if k, n, ok := r.specialKeyAt(i, modifier); ok {
 			return k, n
 		}
 		return editcmd.Rune(utf8.RuneError), 1
 	}
-	r, n := utf8.DecodeRuneInString(text[i:])
+	c, n := utf8.DecodeRuneInString(text[i:])
 	switch {
-	case r == 0x1b:
+	case c == 0x1b:
 		return editcmd.Special(editcmd.CodeEsc), n
-	case r == '\r' || r == '\n':
+	case c == '\r' || c == '\n':
 		return editcmd.Special(editcmd.CodeEnter), n
-	case r == '\t':
+	case c == '\t':
 		return editcmd.Special(editcmd.CodeTab), n
-	case r == 0x08 || r == 0x7f:
+	case c == 0x08 || c == 0x7f:
 		return editcmd.Special(editcmd.CodeBackspace), n
-	case r >= 1 && r <= 26:
-		return editcmd.Key{Code: editcmd.CodeRune, Rune: 'a' + r - 1, Mod: editcmd.ModCtrl}.Normalize(), n
+	case c >= 1 && c <= 26:
+		return editcmd.Key{Code: editcmd.CodeRune, Rune: 'a' + c - 1, Mod: editcmd.ModCtrl}.Normalize(), n
 	}
-	return editcmd.Rune(r), n
+	return editcmd.Rune(c), n
 }
 
 // specialKeyAt は、text の i バイト目（0x80）から始まる内部の列を 1 つのキーとして読む。読めなければ ok は false である。
 // modifier が偽なら、修飾キーの列は読めない列とする（keyAt）。
-func specialKeyAt(text string, i int, modifier bool) (k editcmd.Key, n int, ok bool) {
+func (r *rawKeyReader) specialKeyAt(i int, modifier bool) (k editcmd.Key, n int, ok bool) {
+	text := r.text
 	if i+2 >= len(text) {
 		return editcmd.Key{}, 0, false
 	}
@@ -268,7 +279,7 @@ func specialKeyAt(text string, i int, modifier bool) (k editcmd.Key, n int, ok b
 		if !modifier || i+3 >= len(text) {
 			return editcmd.Key{}, 0, false // 修飾キーの列が重なったか、修飾キーの後にキーが無い
 		}
-		base, bn := keyAt(text, i+3, false)
+		base, bn := r.keyAt(i+3, false)
 		if base.Code == editcmd.CodeRune && base.Rune == utf8.RuneError && bn == 1 {
 			return editcmd.Key{}, 0, false // 修飾キーの後が読めないバイト
 		}

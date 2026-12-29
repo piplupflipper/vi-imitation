@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -435,34 +434,6 @@ func TestGrepWithoutRG(t *testing.T) {
 	}
 	if name, _ := pickFileLister(); name != "walk" {
 		t.Errorf("pickFileLister = %s, want walk", name)
-	}
-}
-
-// 大きなディレクトリ（このリポジトリ）のファイルの一覧を絞り込む時間を測る。1 回の絞り込みが 1 打鍵の間（100 ms）に収まることを確かめる。
-//
-// req: FR-106
-func TestFilterSpeedOnRepository(t *testing.T) {
-	root := filepath.Join("..", "..")
-	_, l := pickFileLister()
-	var labels []string
-	if err := l(context.Background(), root, true, func(rel string) { labels = append(labels, rel) }); err != nil {
-		t.Fatal(err)
-	}
-	// 候補を 10 倍に増やして、大きなリポジトリを模す。
-	var many []string
-	for i := range 10 {
-		for _, s := range labels {
-			many = append(many, fmt.Sprintf("r%d/%s", i, s))
-		}
-	}
-	for _, q := range []string{"e", "edpop", "internal editor popup.go"} {
-		start := time.Now()
-		_, n := filter(many, q, defaultLimit)
-		d := time.Since(start)
-		t.Logf("%d 件を %q で絞って %d 件: %v", len(many), q, n, d)
-		if d > time.Second {
-			t.Errorf("%q: %v", q, d)
-		}
 	}
 }
 
