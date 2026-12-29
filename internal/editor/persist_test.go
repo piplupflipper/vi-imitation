@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
@@ -23,19 +22,11 @@ func persistConfig(dir, stateDir string, undo, cursor bool) Config {
 	}}
 }
 
-// quit は、:q などで Run が戻るのを待ち、後始末（t.Cleanup）が待つ値を戻す。
+// quit は、:q などのキーを送り、Run が戻るのを待つ（waitEnd）。
 func (h *harness) quit(keys string) {
 	h.t.Helper()
 	h.keys(keys)
-	select {
-	case err := <-h.done:
-		if err != nil {
-			h.t.Errorf("Run = %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		h.t.Fatalf("%s で終わらない", keys)
-	}
-	h.done <- nil
+	h.waitEnd(keys)
 }
 
 func (h *harness) cursor() buffer.Position {

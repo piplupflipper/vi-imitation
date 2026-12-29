@@ -1,8 +1,10 @@
 package editor
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -37,16 +39,85 @@ func (h *harness) peerMessage(p *peer) string {
 }
 
 // waitEnd は、Run が終わるまで待つ。終わった値は、後始末（startTermWith の Cleanup）のために置き直す。
+//
+// 終わらないことは、経過した時間でなく、送ったキーをすべて処理し終えたのに Run が続いていることで決める。
+// 終える前の保存は fsync を含み、ディスクが遅れると何秒も掛かる（#750）。決まったら、終わらない理由が分かるように、
+// メッセージの行と未保存のバッファを添えて、すぐにテストを失敗にする。
 func (h *harness) waitEnd(what string) {
 	h.t.Helper()
+	refused := make(chan string, 1)
+	go func() {
+		// イベントループが保存で止まっている間は do が戻らないので、テストの goroutine とは別に確かめる。
+		for {
+			why, ended := h.whyRunning()
+			if ended {
+				return
+			}
+			if why != "" {
+				refused <- why
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
 	select {
 	case err := <-h.done:
 		if err != nil {
 			h.t.Errorf("%s: Run = %v", what, err)
 		}
 		h.done <- nil
-	case <-time.After(5 * time.Second):
-		h.t.Fatalf("%s で server が終わらない", what)
+	case why := <-refused:
+		h.t.Fatalf("%s を処理し終えたのに server が終わらない: %s", what, why)
+	case <-time.After(time.Minute):
+		// イベントループが止まったままのときに、止まっている箇所を残して終わらせるための上限である。
+		buf := make([]byte, 1<<20)
+		h.t.Fatalf("%s を処理し終えない:\n%s", what, buf[:runtime.Stack(buf, true)])
+	}
+}
+
+// whyRunning は、送ったキーをイベントループがすべて処理し終えたのに Run が続いていれば、クライアントごとのメッセージの行と
+// 未保存のバッファを並べた文を返す。まだ処理の途中なら空を、Run が終わっていれば ended を true にして返す。
+// 終える印の立った client は、キーを処理した周回の終わりに外れる（reapClients）。do の関数は次の周回から後に動くので、
+// ここで Run が続いていれば、もう終わらない。
+func (h *harness) whyRunning() (why string, ended bool) {
+	h.e.do(func() {
+		select {
+		case <-h.e.finished:
+			ended = true
+			return
+		default:
+		}
+		if h.e.forwarded.Load() != h.sent || !h.e.keys.empty() || h.e.replayPending() {
+			return
+		}
+		var b strings.Builder
+		for _, c := range h.clients() {
+			fmt.Fprintf(&b, "client %d のメッセージ %q。", c.info.ID, h.e.viewOf(c).message.Text)
+		}
+		for _, bs := range h.e.bufs {
+			if bs.buf.Modified() {
+				fmt.Fprintf(&b, "未保存のバッファ %q。", h.e.bufferName(bs))
+			}
+		}
+		why = b.String()
+	})
+	return why, ended
+}
+
+// 閉じるのを断られて Run が続くとき、whyRunning は、キーを処理し終えた時点で、断った理由を返す（#750）。
+func TestWhyRunning(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "A\n"})
+	h := start(t, Config{WorkDir: dir}, filepath.Join(dir, "a.txt"))
+	h.keys("ix<Esc>:qa<CR>")
+	h.settle()
+	why, ended := h.whyRunning()
+	if ended || !strings.Contains(why, "E37") || !strings.Contains(why, `未保存のバッファ "a.txt"`) {
+		t.Errorf("whyRunning = %q, %v", why, ended)
+	}
+	h.keys(":qa!<CR>")
+	h.waitEnd(":qa!")
+	if why, ended := h.whyRunning(); !ended || why != "" {
+		t.Errorf("終わった後の whyRunning = %q, %v", why, ended)
 	}
 }
 
