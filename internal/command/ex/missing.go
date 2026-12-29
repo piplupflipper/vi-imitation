@@ -9,7 +9,9 @@ import "strings"
 type missingCommand struct {
 	name string // Vim の省略しない名前
 	min  int    // Vim で省略できる最短の長さ
-	// hint は、案内の文を返す（Error.Hint）。st は、案内を選ぶのに使う実行中の状態である。
+	// hint は、E492 の文の後ろに括弧で付ける案内を返す。st は、案内を選ぶのに使う実行中の状態である。空なら案内を付けない。
+	// 本体は 1 行のメッセージを画面の幅で切るので、引数の無いコマンドの誤りが 80 桁に収まる長さにする。改行は含めない
+	// （2 行にすると、続けるためのキーを待つ問いが出て、続けて打った <Space> と <CR> を消費する）。
 	hint func(st *State) string
 }
 
@@ -29,14 +31,13 @@ var missingCommands = []missingCommand{
 
 // splitHint は、分割のコマンドの代わりに、向き d の :tab.split を案内する関数を返す。
 // :tab.split は、同じバッファを 2 つの窓に出す Vim の :split と違い、タブを新しいペインへ移すので、そのことを文に書く。
-// 端末多重化ソフトの外では :tab.split も使えないので、使える場所を先に書く。
+// :tab.split を実行しても断られる場所（端末多重化ソフトの外、ポップアップの中、見比べのペインなど。State.CanTabSplit）では、案内しない。
 func splitHint(d SplitDir) func(st *State) string {
 	return func(st *State) string {
-		cmd := ":" + tabSplitName + " " + splitDirWords[d]
-		if st.CanSplit == nil || !st.CanSplit() {
-			return "tmux か herdr の中では、" + cmd + " で、いまのタブを新しいペインへ移せます"
+		if st.CanTabSplit == nil || !st.CanTabSplit() {
+			return ""
 		}
-		return cmd + " で、いまのタブを新しいペインへ移せます（画面は分割できません）"
+		return ":" + tabSplitName + " " + splitDirWords[d] + " でタブを移す"
 	}
 }
 
@@ -48,7 +49,9 @@ func (c *execCtx) notEditorCommand(pos int, name, src string) *Error {
 	err := errAt(pos, codeNotEditorCommand, "エディタのコマンドではありません: %s", strings.TrimSpace(src))
 	for _, m := range missingCommands {
 		if len(name) >= m.min && strings.HasPrefix(m.name, name) {
-			err.Hint = m.hint(c.st)
+			if hint := m.hint(c.st); hint != "" {
+				err.Msg += "（" + hint + "）"
+			}
 			break
 		}
 	}

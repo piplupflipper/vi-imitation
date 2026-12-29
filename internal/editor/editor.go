@@ -1285,7 +1285,7 @@ func (e *Editor) initState(bs *bufferState) {
 	bs.state.Ex.Options = optionAccess{e: e, bs: bs}
 	bs.state.Ex.Aliases = e.aliases
 	bs.state.Ex.FileEnv = editorFileEnv{e: e}
-	bs.state.Ex.CanSplit = func() bool { return e.canSplit(e.view) }
+	bs.state.Ex.CanTabSplit = func() bool { return e.tabSplitRefused(bs) == nil }
 	bs.state.Interrupted = e.interrupt.Load
 	bs.state.KeyHook = func(k editcmd.Key, insert bool) (bool, []editcmd.Key, error) { return e.popupStateKey(bs, k, insert) }
 	bs.state.CommandLineCheck = func(text string) error { return e.commandLineProvider(bs, text) }

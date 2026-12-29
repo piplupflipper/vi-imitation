@@ -7,14 +7,15 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 )
 
-// 本体に無い分割のコマンドは、E492 のまま、代わりの :tab.split を次の行で案内する。
+// 本体に無い分割のコマンドは、E492 のまま、文の後ろに代わりの :tab.split の案内を付ける。
 // 省略できる長さは Vim 9.1 と同じで、案内する向きは、Vim の既定で窓が並ぶ向きに合わせる。
+// :tab.split が断られる場所（State.CanTabSplit が偽か nil）では、案内を付けない。
 //
 // req: FR-521
 func TestMissingSplitCommands(t *testing.T) {
 	const (
-		down  = ":tab.split down で、いまのタブを新しいペインへ移せます（画面は分割できません）"
-		right = ":tab.split right で、いまのタブを新しいペインへ移せます（画面は分割できません）"
+		down  = "（:tab.split down でタブを移す）"
+		right = "（:tab.split right でタブを移す）"
 	)
 	for _, tt := range []struct{ cmdline, name, hint string }{
 		{"split", "split", down},
@@ -34,24 +35,20 @@ func TestMissingSplitCommands(t *testing.T) {
 		{"news", "news", ""},
 		{"foo", "foo", ""},
 	} {
-		_, err := Execute(buffer.New("a\n"), &State{CanSplit: func() bool { return true }}, 0, tt.cmdline)
-		want := "E492: エディタのコマンドではありません: " + tt.name
-		if tt.hint != "" {
-			want += "\n" + tt.hint
-		}
-		var e *Error
-		if !errors.As(err, &e) || e.Code != "E492" || e.Error() != want {
-			t.Errorf(":%s = %q, want %q", tt.cmdline, err, want)
-		}
-	}
-
-	// 端末多重化ソフトの外（State.CanSplit が偽か nil）では、:tab.split を使える場所を書く。
-	for _, st := range []*State{nil, {CanSplit: func() bool { return false }}} {
-		_, err := Execute(buffer.New("a\n"), st, 0, "vsplit")
-		want := "E492: エディタのコマンドではありません: vsplit\n" +
-			"tmux か herdr の中では、:tab.split right で、いまのタブを新しいペインへ移せます"
-		if err == nil || err.Error() != want {
-			t.Errorf("端末多重化ソフトの外の :vsplit = %q, want %q", err, want)
+		plain := "E492: エディタのコマンドではありません: " + tt.name
+		for _, c := range []struct {
+			st   *State
+			want string
+		}{
+			{&State{CanTabSplit: func() bool { return true }}, plain + tt.hint},
+			{&State{CanTabSplit: func() bool { return false }}, plain},
+			{nil, plain},
+		} {
+			_, err := Execute(buffer.New("a\n"), c.st, 0, tt.cmdline)
+			var e *Error
+			if !errors.As(err, &e) || e.Code != "E492" || e.Error() != c.want {
+				t.Errorf(":%s = %q, want %q", tt.cmdline, err, c.want)
+			}
 		}
 	}
 }

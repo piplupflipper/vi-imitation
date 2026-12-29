@@ -12,21 +12,14 @@ type Error struct {
 	Pos int
 	// Msg は、誤りの内容である。
 	Msg string
-	// Hint は、代わりにできることの案内である（missingCommands）。空なら案内は無い。
-	Hint string
 }
 
-// Error は、"E37: 最後の変更が保存されていません" の形で誤りを返す。Hint があれば、改行を挟んで続ける。
-// 本体は 1 行のメッセージを画面の幅で切るので、案内は、誤りと別の行にして読めるようにする。
+// Error は、"E37: 最後の変更が保存されていません" の形で誤りを返す。
 func (e *Error) Error() string {
-	s := e.Msg
-	if e.Code != "" {
-		s = e.Code + ": " + s
+	if e.Code == "" {
+		return e.Msg
 	}
-	if e.Hint != "" {
-		s += "\n" + e.Hint
-	}
-	return s
+	return e.Code + ": " + e.Msg
 }
 
 // Vim のエラー番号。

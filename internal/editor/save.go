@@ -197,10 +197,20 @@ func displayName(bs *bufferState) string {
 	return bs.path
 }
 
+// focusedFloatOf は、読み込んでいる client のフォーカスのあるポップアップかペインの部品が、バッファ bs を出していれば、それを返す。
+// 出していなければ nil を返す。
+func (e *Editor) focusedFloatOf(bs *bufferState) *floatState {
+	f := e.float
+	if f != nil && f.focused && (bs == f.bs || (bs == f.preview.bs && f.preview.focus) || (f.con != nil && bs == f.con.out)) {
+		return f
+	}
+	return nil
+}
+
 // doAction は、Ex コマンドが求めるエディタの動作を 1 つ行う（:w、:q、:e）。
 // ファイルの引数（:w、:e、:tab.new、:diffsplit の File）の先頭の "~" と環境変数は、ex が展開している（ex.State.FileEnv。FR-200）。
 func (e *Editor) doAction(bs *bufferState, a ex.Action) error {
-	if f := e.float; f != nil && f.focused && (bs == f.bs || (bs == f.preview.bs && f.preview.focus) || (f.con != nil && bs == f.con.out)) {
+	if f := e.focusedFloatOf(bs); f != nil {
 		// フォーカスのあるポップアップの中で打った、タブに関わるコマンド（popup.go）。
 		if err := consoleFileAction(f, a); err != nil {
 			return err
@@ -223,11 +233,7 @@ func (e *Editor) doAction(bs *bufferState, a ex.Action) error {
 			}
 			return errTabSendInPopup
 		case ex.ActionTabSplit:
-			// :tab.send と同じく、ポップアップとペインの部品の中では切り出さない（FR-410）。
-			if f == e.paneActive {
-				return errTabSplitInPane
-			}
-			return errTabSplitInPopup
+			// ポップアップとペインの部品の中では、下の tabSplit が断る（tabSplitRefused。FR-410）。
 		case ex.ActionQuitAll, ex.ActionTabMove, ex.ActionDiff, ex.ActionTabNew:
 			// タブを対象にするコマンドは、ポップアップを閉じてから、開いたときのタブで行う。
 			e.closeFloat(true)
