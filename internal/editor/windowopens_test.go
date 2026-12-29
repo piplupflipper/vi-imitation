@@ -156,10 +156,17 @@ func (ft *fakeTimers) limit(t *testing.T) int {
 // タイマーを偽物に差し替える。
 func startOpensGate(t *testing.T) (*harness, gates, *fakeTimers) {
 	t.Helper()
+	return startOpensGateWith(t, nil)
+}
+
+// startOpensGateWith は、startOpensGate と同じエディタを、利用者のキーマップ keymap を付けて起動する。
+func startOpensGateWith(t *testing.T, keymap map[string]map[string]string) (*harness, gates, *fakeTimers) {
+	t.Helper()
 	g := gates{t: t, dir: t.TempDir()}
 	specs := opensSpecs(t, helpFinderGate+g.path("list"))
 	specs[0].Manifest.Contributes.Commands = append(specs[0].Manifest.Contributes.Commands, ext.Contribution{ID: gateOpenCommand})
-	h := start(t, Config{WorkDir: writeFiles(t, map[string]string{"a.txt": opensText + "\n"}), Extensions: specs}, "a.txt")
+	dir := writeFiles(t, map[string]string{"a.txt": opensText + "\n"})
+	h := start(t, Config{WorkDir: dir, Extensions: specs, Keymap: keymap}, "a.txt")
 	ft := &fakeTimers{}
 	h.e.do(func() { h.e.afterFunc = ft.after })
 	return h, g, ft
@@ -818,6 +825,38 @@ func TestOpensStandardFinder(t *testing.T) {
 		h.eventually("再生の後", func() bool { return h.floatInLoop() == nil && h.cur().state.Cursor().Line == 1 })
 		h.checkText()
 	})
+}
+
+// 長い割り当ての途中で外れて、入力の列へ戻したキー（keyQueue.putBack）も、窓が出るまで残す。出た窓には、右辺の続き、戻したキー、
+// 後から打ったキーの順に渡す。戻したキーの中の <Esc> は、待ちをやめる。
+//
+// req: FR-518, FR-41
+func TestOpensPutBackKeys(t *testing.T) {
+	for _, tt := range []struct{ rhs, typed, want string }{
+		{":finder.help<CR>", "xdd", "xdd"},
+		{":finder.help<CR>ab", "xdd", "abxdd"},
+		{":finder.help<CR>ab", "x<Esc>j", ""},
+	} {
+		t.Run(tt.rhs+"、"+tt.typed, func(t *testing.T) {
+			h, g, _ := startOpensGateWith(t, map[string]map[string]string{"normal": {"<F2>": tt.rhs, "<F2>xq": "dd"}})
+			h.keys("<F2>" + tt.typed)
+			if tt.want != "" {
+				h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
+				h.arrived()
+				g.open("list")
+				h.waitFinderInput(tt.want)
+				h.checkText()
+				return
+			}
+			h.eventually("やめた後の j", func() bool {
+				return h.e.view.windowWait == nil && h.e.keys.empty() && h.cur().state.Cursor().Line == 1
+			})
+			g.open("list")
+			h.eventually("遅れて届いた窓", func() bool { return len(h.e.windowWaits) == 0 })
+			h.checkFinder("やめた後", nil, "", "")
+			h.checkText()
+		})
+	}
 }
 
 // 標準の中央のファイラは、もう一度打つと閉じる。閉じるときに続けて打ったキーは、捨てずに元のタブに渡す。
