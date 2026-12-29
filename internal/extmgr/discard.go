@@ -108,14 +108,22 @@ const (
 //
 // 利用者がソースで git を使うと、その git が終わった後も、自動の整理（git gc など）が裏で .git に書き込むことがある。
 // 消す途中に .git へファイルが増えると、os.RemoveAll は「空でない」で失敗する（#1120）。
-// 整理は、.git の中身が消えると間もなく終わるので、少し待って、移した先の .git と空になったディレクトリを消し直す。
+// 整理は、.git の中身が消えると間もなく終わるので、少し待って、移した先を消し直す。
+//
+// 移す前に src が無くなっていれば、消し終えたものとして nil を返す。
 func (s *syncer) removeSource(ctx context.Context, src string, checked fs.FileInfo) error {
 	// 確かめている間に置き換わったものは、確かめていない。symlink に替わったときも、これに当たる。
-	if now, err := os.Lstat(src); err != nil || !os.SameFile(now, checked) {
+	now, err := os.Lstat(src)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return keptSource(src, unverifiedText(err))
+	case !os.SameFile(now, checked):
 		return keptSource(src, "確かめている間に、別のものに置き換わった")
 	}
 	root := filepath.Join(s.opts.WorkDir, "tmp")
-	if err := os.MkdirAll(root, 0o750); err != nil {
+	if err = os.MkdirAll(root, 0o750); err != nil {
 		return keptSource(src, "消すために移す場所を作れない: "+err.Error())
 	}
 	parent, err := os.MkdirTemp(root, "removed-")
@@ -125,6 +133,10 @@ func (s *syncer) removeSource(ctx context.Context, src string, checked fs.FileIn
 	defer os.Remove(parent) //nolint:errcheck // 消しきれなかったソースがあれば、空でないので残る
 	dir := filepath.Join(parent, filepath.Base(src))
 	if err = s.rename(src, dir); err != nil {
+		// 移す先の親が無いときも ErrNotExist になるので、src を見て決める。
+		if _, serr := os.Lstat(src); errors.Is(err, fs.ErrNotExist) && errors.Is(serr, fs.ErrNotExist) {
+			return nil
+		}
 		return keptSource(src, "消すために移せない: "+err.Error())
 	}
 
@@ -136,15 +148,18 @@ func (s *syncer) removeSource(ctx context.Context, src string, checked fs.FileIn
 		select {
 		case <-ctx.Done():
 		case <-time.After(removeInterval):
-			if err = s.removeAll(filepath.Join(dir, ".git")); err == nil {
-				err = os.Remove(dir)
-			}
+			// .git だけでなく全体を消し直す。「空でない」に隠れていた、ほかの誤り（許可など）が分かる。
+			err = s.removeAll(dir)
 		}
 	}
-	if err != nil {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, syscall.ENOTEMPTY):
 		return fmt.Errorf("ソース %s を消しきれなかった。残りは %s にあり、次の :ext sync で消す: %w", src, dir, err)
 	}
-	return nil
+	// 許可が無いなどの誤りでは、次の Sync も消せない。次からは知らせないので、ここで手順を書く。
+	return fmt.Errorf("ソース %s を消しきれなかった。残りは %s にある。誤りの原因（許可など）を直してから、このディレクトリを手で消す: %w", src, dir, err)
 }
 
 // keptSource は、ソース src を reasons の理由で残したことを表す誤りを返す。

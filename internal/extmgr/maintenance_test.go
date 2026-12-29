@@ -207,7 +207,7 @@ func TestSyncRemoveLeftover(t *testing.T) {
 		}
 		wantOutcomes(t, out, Outcome{Name: "hello", Action: ActionRemoved})
 		left := (*calls)[0]
-		if want := "消しきれなかった。残りは " + left + " にあり"; len(*calls) != removeRetries+1 || !strings.Contains(fmt.Sprint(out[0].Warning), want) {
+		if want := "消しきれなかった。残りは " + left + " にあり、次の :ext sync で消す: "; len(*calls) != removeRetries+1 || !strings.Contains(fmt.Sprint(out[0].Warning), want) {
 			t.Errorf("Warning = %v（%d 回）, want %s を含む", out[0].Warning, len(*calls), want)
 		}
 		wantFile(t, left, ".git/gc.log", "")
@@ -257,6 +257,110 @@ func TestSyncRemoveLeftover(t *testing.T) {
 	})
 }
 
+// ソースの中に書き込めないディレクトリがあると、次の Sync でも消せない。残った場所と、手で消す手順を知らせる（PR #1125 の再レビュー）。
+// 裏の整理の「空でない」が先に出たときと、取り消したときも、同じである。
+func TestSyncRemoveReadOnlySource(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root では消せないディレクトリを作れない")
+	}
+	r := newUnsavedRepo(t)
+	for _, tt := range []struct {
+		name         string
+		busy, cancel bool
+	}{
+		{name: "許可の誤りだけ"},
+		{name: "空でない誤りの後", busy: true},
+		{name: "取り消し", cancel: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			e.sync(t, r.spec("hello", "v1"))
+			if err := os.Chmod(filepath.Join(e.source(t, "hello").dir, "sub"), 0o500); err != nil { //nolint:gosec // G302: 中を消せないディレクトリを作る
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			s := newSyncer(e.opts)
+			var left string
+			s.removeAll = func(path string) error {
+				first := left == ""
+				left = path
+				t.Cleanup(func() { _ = os.Chmod(filepath.Join(path, "sub"), 0o700) }) //nolint:gosec // G302: t.TempDir の後始末のために戻す
+				if first && tt.busy {
+					return &fs.PathError{Op: "unlinkat", Path: path, Err: syscall.ENOTEMPTY}
+				}
+				if tt.cancel {
+					cancel()
+				}
+				return os.RemoveAll(path)
+			}
+			out, err := s.sync(ctx, nil)
+			if tt.cancel != errors.Is(err, context.Canceled) || (!tt.cancel && err != nil) {
+				t.Fatalf("Sync = %v", err)
+			}
+			got := out[0].Warning
+			if tt.cancel {
+				wantOutcomes(t, out, Outcome{Name: "hello", Action: ActionFailed})
+				got = out[0].Err
+			} else {
+				wantOutcomes(t, out, Outcome{Name: "hello", Action: ActionRemoved})
+			}
+			want := "消しきれなかった。残りは " + left + " にある。誤りの原因（許可など）を直してから、このディレクトリを手で消す: "
+			if msg := fmt.Sprint(got); !strings.Contains(msg, want) || !errors.Is(got, fs.ErrPermission) || strings.Contains(msg, "次の :ext sync") {
+				t.Errorf("知らせ = %v\nwant %s と許可の誤り", got, want)
+			}
+			wantFile(t, left, "sub/same.txt", "same\n")
+
+			// 次の Sync は、消せないものが残っていても続け、もう一度は知らせない。
+			for _, o := range e.sync(t) {
+				if o.Action != ActionRemoved || o.Warning != nil {
+					t.Errorf("次の Sync = %+v", o)
+				}
+			}
+			wantFile(t, left, "sub/same.txt", "same\n")
+		})
+	}
+}
+
+// 移す直前にソースが無くなっていれば、消し終えたものとして扱い、知らせない。
+func TestSyncRemoveVanishedSource(t *testing.T) {
+	t.Parallel()
+	r := newUnsavedRepo(t)
+	for _, name := range []string{"確かめた後", "名前の変更の直前"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			e.sync(t, r.spec("hello", "v1"))
+			src, moved := e.source(t, "hello"), filepath.Join(t.TempDir(), "moved")
+			s := newSyncer(e.opts)
+			if name == "確かめた後" {
+				// 作業ツリーを最後に確かめる git ls-files の後で、ソースを移す。
+				s.opts.Git = filepath.Join(t.TempDir(), "git")
+				writeScript(t, s.opts.Git, fmt.Sprintf("#!/bin/sh\ngit \"$@\"; code=$?\ncase \"$*\" in *ls-files*) mv '%s' '%s' ;; esac\nexit $code\n", src.dir, moved))
+			} else {
+				s.rename = func(oldpath, newpath string) error {
+					if err := os.Rename(oldpath, moved); err != nil {
+						t.Error(err)
+					}
+					return os.Rename(oldpath, newpath)
+				}
+			}
+			out, err := s.sync(context.Background(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantOutcomes(t, out, Outcome{Name: "hello", Action: ActionRemoved})
+			if out[0].Warning != nil {
+				t.Errorf("Warning = %v", out[0].Warning)
+			}
+			wantFile(t, moved, "main.go", extFiles("v1")["main.go"])
+			assertNoLeftovers(t, e)
+		})
+	}
+}
+
 // 移せないソースと、確かめている間に置き換わったソースは、消さずに残し、場所と理由を知らせる。
 func TestSyncRemoveKeepsUnmovedSource(t *testing.T) {
 	t.Parallel()
@@ -268,6 +372,11 @@ func TestSyncRemoveKeepsUnmovedSource(t *testing.T) {
 		{"別のファイルシステム", "消すために移せない: ", func(_ *testing.T, _ *env, s *syncer, _ source) {
 			s.rename = func(oldpath, newpath string) error {
 				return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: syscall.EXDEV}
+			}
+		}},
+		{"移す先の親が無い", "消すために移せない: ", func(_ *testing.T, _ *env, s *syncer, _ source) {
+			s.rename = func(oldpath, newpath string) error {
+				return os.Rename(oldpath, filepath.Join(newpath, "none", "x"))
 			}
 		}},
 		{"書き込めない置き場所", "消すために移せない: ", func(t *testing.T, _ *env, _ *syncer, src source) {

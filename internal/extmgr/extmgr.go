@@ -983,7 +983,12 @@ func (s *syncer) remove(ctx context.Context, lock *Lock, name string) Outcome {
 	}
 	o.Warning = s.discardSource(ctx, name, lock.Extensions[name].Repo)
 	if ctx.Err() != nil {
-		o.Action, o.Err, o.Warning = ActionFailed, ctx.Err(), nil
+		o.Action, o.Err = ActionFailed, ctx.Err()
+		if o.Warning != nil && !errors.Is(o.Warning, ctx.Err()) {
+			// 次の Sync は、移した後に残ったものを知らせないので、場所と手順をここで伝える。
+			o.Err = fmt.Errorf("%w（%w）", ctx.Err(), o.Warning)
+		}
+		o.Warning = nil
 		return o
 	}
 	delete(lock.Extensions, name)
