@@ -1194,10 +1194,17 @@ func (e *Editor) reapAndSave() {
 // renderIdle は、列に処理できるキーが無いときだけ描く。
 // 貼り付けのようにキーがまとめて届いたときは、溜まったキーを処理し終えてから 1 回描く。
 // 外部のコマンドの実行中や問いの間に止めている client のキー（keyAllowed）は数えない。
+//
+// 処理できるキーがあれば、描く代わりに、列の知らせ（ready）を立てる。止めていたキーは、積んだときの知らせがもう使われているので、
+// 止める理由がキーのほかの出来事（拡張機能が問いを取り下げたなど）で無くなったときに立てないと、次のキーが届くまで処理されない（#1114）。
+// 問いを出している client（asker）は、取り下げの後もそのまま残っているので、先に決め直す。
 func (e *Editor) renderIdle() {
-	if !e.keys.any(e.keyAllowed) {
-		e.render()
+	e.syncAsker()
+	if e.keys.any(e.keyAllowed) {
+		signal(e.keys.ready)
+		return
 	}
+	e.render()
 }
 
 // recoverPanic は、Editor が起こす goroutine の始めに defer で呼ぶ（他の defer より後に書き、先に動かす）。

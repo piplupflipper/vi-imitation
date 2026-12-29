@@ -484,12 +484,41 @@ func TestInputAskWithdrawnThenOtherClient(t *testing.T) {
 		q := h.e.activeChoice()
 		return q != nil && q.text == "ok" && strings.Contains(b.term.screen(), "名前: ok")
 	})
-	// B の問いも終え、B の次のキーで、待たせた A の x を処理させる。
-	close(gone)
-	b.keys("<Esc>")
+	close(gone) // B の問いも終え、待たせた A の x を処理させる
 	h.settle()
 	if got := h.bufferText("a.txt"); got != "abc" {
 		t.Errorf("取り下げられた問いに向けた x で編集した: a.txt = %q", got)
+	}
+}
+
+// 別の client の問いの間に打ったキーは、問いが終わったら、どの client も次のキーを打たなくても処理する（#1114）。
+// 直す前は、拡張機能が問いを取り下げるか終わったときに、次のキーが届くまで処理しなかった。
+//
+// req: FR-275
+func TestQuestionEndResumesOtherClient(t *testing.T) {
+	for _, c := range []struct{ name, ask, end string }{
+		{"入力の問いの取り下げ", ":fake.inputcancel<CR>", ""},
+		{"選択肢の問いの取り下げ", ":fake.inputcancel choice<CR>", ""},
+		{"問いを出した拡張機能の終わり", `\x`, ""},
+		{"答え", `\i`, "<CR>"},
+		{"取り消し", `\i`, "<Esc>"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{"a.txt": "abc\n", "b.txt": "bb\n"})
+			h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
+			b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
+			b.keys(c.ask)
+			h.eventually("B の問い", h.asked)
+			h.keys("x")
+			h.arrived()
+			if c.end != "" {
+				if got := h.bufferText("a.txt"); got != "abc" {
+					t.Errorf("問いの間に A の x を処理した: a.txt = %q", got)
+				}
+				b.keys(c.end)
+			}
+			h.waitBuffer("待たせた A の x", "a.txt", "bc")
+		})
 	}
 }
 
