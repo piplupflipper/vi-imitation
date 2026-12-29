@@ -24,8 +24,8 @@
 //
 //   - Options.ExtensionsDir: 拡張機能を置くディレクトリ。<名前>/ の下に、宣言ファイル（manifest.json）と、
 //     宣言ファイルの command の名前でビルドした実行ファイルと、Sync が入れた印（MarkerFileName）を置く
-//   - Options.WorkDir: 取得したソース（src/<名前>/ に git clone したもの）、ビルドの途中のディレクトリ（tmp/。Sync の始めに消す）、
-//     入れ替えで退けた前の版（old/）、ロックのファイル（lock）。
+//   - Options.WorkDir: 取得したソース（src/<名前>/ に git clone したもの）、clone とビルドの途中のディレクトリ
+//     （src/.clone-<名前>/ と tmp/。Sync の始めに消す）、入れ替えで退けた前の版（old/）、ロックのファイル（lock）。
 //     入れ替えをディレクトリの名前の変更で行うので、ExtensionsDir と同じファイルシステムに置く。
 //     ExtensionsDir の下に置かないのは、本体（config.LoadExtensions）が途中のディレクトリを拡張機能として読まないようにするためである。
 //     退けた前の版は、入れ替えが済めば消す。戻せなかったときは消さずに残し、誤りの文言にパスを出す
@@ -340,7 +340,8 @@ var repoEnvVars = map[string]bool{
 //   - 取り出しが失敗したときも、ソースを入れ替えずに失敗にする。git のロックのファイルが残っていれば、消し方を誤りに足す（lockFileHint）
 //
 // git には、取得したソースの .git だけをリポジトリとして使わせる（環境変数 GIT_DIR）。
-// .git がリポジトリとして読めなくても、WorkDir を含む利用者のリポジトリには触らず、ソースを消して clone し直す（#614）。
+// .git がリポジトリとして読めなくても、WorkDir を含む利用者のリポジトリには触らない（#614）。
+// 既にあるソースを消して clone し直すのは、利用者のものが無いと確かめられたときだけである。ほかは失敗にして、直し方を誤りに書く（fetch、#1061）。
 //
 // その後、ロックファイルに記録があり specs に無い名前を削除する（FR-122）。
 // 削除するのは、Sync が入れた印のあるディレクトリだけで、印の無いもの（利用者が手で置いたもの）は残す（ActionKept）。
@@ -417,8 +418,11 @@ func (s *syncer) sync(ctx context.Context, specs []Spec) ([]Outcome, error) {
 		return nil, err
 	}
 	defer unlock()
-	// 前の Sync が途中で終わった（本体が強制終了した）ときのビルドの途中のディレクトリを片付ける。
+	// 前の Sync が途中で終わった（本体が強制終了した）ときの、ビルドと clone の途中のディレクトリを片付ける。
 	if err = os.RemoveAll(filepath.Join(s.opts.WorkDir, "tmp")); err != nil {
+		return nil, err
+	}
+	if err = s.removeStaleClones(); err != nil {
 		return nil, err
 	}
 	lock, err := ReadLock(s.opts.LockPath)
@@ -682,7 +686,7 @@ func (s *syncer) install(ctx context.Context, t *target) Outcome {
 		return fail(err)
 	}
 	if err = s.checkout(ctx, src, commit); err != nil {
-		return fail(lockFileHint(src, err))
+		return fail(lockFileHint(src, err, "index.lock", "HEAD.lock"))
 	}
 
 	s.progress(name, PhaseBuild)
@@ -737,17 +741,9 @@ func (s *syncer) srcDir(name string) string {
 	return filepath.Join(s.opts.WorkDir, "src", name)
 }
 
-// fetch は、取得元を WorkDir の src/<名前> に git clone するか、既にあれば git fetch する。
-// ロックファイルの記録を使うときは、記録したコミットが既にあれば取得しない。
-// 既にあるソースが git のリポジトリとして読めなければ（git remote get-url が失敗する。中断した clone などで壊れたとき）、
-// 消して 1 回だけ clone し直す。
-// 取得元に届かない（ネットワークに出られない）だけで git fetch が失敗したときは、ソースを消さずに誤りを返す（#213）。
-// 取得したディレクトリを返す。
-func (s *syncer) fetch(ctx context.Context, t *target) (string, error) {
-	return s.fetchTo(ctx, s.srcDir(t.spec.Name), t)
-}
-
-// fetchTo は、fetch の取得先のディレクトリを src にしたものである。
+// fetchTo は、Checkout（fetchAll）のために、取得元を src に git clone するか、既にあれば git fetch する。取得したディレクトリを返す。
+// 既にある src の取得元をそろえられなければ、消して 1 回だけ clone し直す。
+// 利用者が書き換えないソースだけに使う。Sync のソースには、消さない fetch を使う（#1061）。
 func (s *syncer) fetchTo(ctx context.Context, src string, t *target) (string, error) {
 	if _, err := os.Stat(filepath.Join(src, ".git")); err == nil {
 		broken, err := s.update(ctx, src, t)
@@ -768,7 +764,8 @@ func (s *syncer) fetchTo(ctx context.Context, src string, t *target) (string, er
 }
 
 // update は、既にある src の取得元を t の repo にそろえ、要るなら git fetch する。
-// src が git のリポジトリとして読めない（git remote get-url か git remote set-url が失敗した）ときは、broken を true で返す。
+// 取得元をそろえられない（git remote get-url か git remote set-url が失敗した）ときは、broken を true で返す。
+// broken は、リポジトリが壊れていることを表すとは限らない。origin の URL が複数あるときや、.git/config.lock が残っているときも true になる。
 // git は src の .git だけを見る（runTo の GIT_DIR）ので、.git が読めないときに親のディレクトリのリポジトリを使うことはない。
 func (s *syncer) update(ctx context.Context, src string, t *target) (broken bool, err error) {
 	url, err := s.git(ctx, src, "remote", "get-url", "origin")

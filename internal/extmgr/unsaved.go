@@ -681,14 +681,15 @@ func blobHash(data []byte, oidLen int) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// lockFileHint は、取り出しの失敗 err に、src に残った git のロックのファイルの消し方を 1 行目に足して返す。残っていなければ err を返す。
+// lockFileHint は、git の失敗 err に、src に残った git のロックのファイルの消し方を 1 行目に足して返す。残っていなければ err を返す。
+// names は、失敗した git が使う、.git の下のロックのファイルの名前である。
 // 取り出しの途中で本体か git が強制終了すると、index.lock が残り、消すまで次の取り出しが失敗し続ける。
 // 利用者が動かしている git のロックかもしれないので、自動では消さない（#1055）。
-func lockFileHint(src string, err error) error {
-	for _, name := range []string{"index.lock", "HEAD.lock"} {
+func lockFileHint(src string, err error, names ...string) error {
+	for _, name := range names {
 		path := filepath.Join(src, ".git", name)
 		if _, serr := os.Lstat(path); serr == nil {
-			return fmt.Errorf("git のロックのファイル %s が残っている（前の取り出しが途中で止まったなど）。"+
+			return fmt.Errorf("git のロックのファイル %s が残っている（前の git が途中で止まったなど）。"+
 				"このソースでほかの git が動いていなければ、このファイルを消してから :ext sync をやり直す\n%w", path, err)
 		}
 	}

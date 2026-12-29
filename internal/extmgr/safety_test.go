@@ -126,7 +126,7 @@ func TestSyncLockSymlink(t *testing.T) {
 	}
 }
 
-// 取得したソースが壊れていたら、消して clone し直す。
+// 取得したソースが壊れていたら、消さずに失敗にし、案内どおりに消してやり直すと clone し直す（#1061）。
 func TestSyncBrokenSource(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -136,10 +136,19 @@ func TestSyncBrokenSource(t *testing.T) {
 	r.git("tag", "v2")
 	e := newEnv(t)
 	e.sync(t, Spec{Name: "hello", Repo: r.dir, Version: "v1"})
-	head := filepath.Join(filepath.Dir(e.opts.ExtensionsDir), "extmgr", "src", "hello", ".git", "HEAD")
-	if err := os.WriteFile(head, []byte("garbage\n"), 0o600); err != nil {
-		t.Fatal(err)
+	src := e.source(t, "hello")
+	put(t, src.dir, ".git/HEAD", "garbage\n")
+	put(t, src.dir, "note.txt", "mine")
+	before := snapshot(t, src.dir)
+	out := e.sync(t, Spec{Name: "hello", Repo: r.dir, Version: "v2"})
+	wantOutcomes(t, out, Outcome{Name: "hello", Action: ActionFailed})
+	if after := snapshot(t, src.dir); !maps.Equal(before, after) {
+		t.Errorf("ソースが変わった:\n前 %q\n後 %q", before, after)
 	}
+	if first, _, _ := strings.Cut(fmt.Sprint(out[0].Err), "\n"); !strings.Contains(first, src.dir) || !strings.Contains(first, "消してから :ext sync をやり直す") {
+		t.Errorf("誤りの 1 行目 = %q, want ソースを消してやり直す案内", first)
+	}
+	remove(t, src.dir, ".")
 	wantOutcomes(t, e.sync(t, Spec{Name: "hello", Repo: r.dir, Version: "v2"}), Outcome{Name: "hello", Action: ActionUpdated, Commit: c2})
 	e.wantRuns(t, "hello", "v2")
 }

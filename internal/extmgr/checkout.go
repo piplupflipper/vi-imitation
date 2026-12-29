@@ -290,7 +290,7 @@ func (s *syncer) fetchDepth1(ctx context.Context, src, from, name string) error 
 	return s.receive(ctx, src, command, "--depth", "1", "--no-tags", from, name)
 }
 
-// fetchAll は、Sync と同じ全履歴の取得（fetchTo）と版の解決（resolve）で、t の目的のコミットを src に取得し、そのハッシュを返す。
+// fetchAll は、全履歴の取得（fetchTo）と、Sync と同じ版の解決（resolve）で、t の目的のコミットを src に取得し、そのハッシュを返す。
 // 1 コミットだけの取得ができないとき（短縮したハッシュ、ハッシュを名指しした取得に応じない取得元）に使う。
 //
 // 1 コミットだけを取得してあるリポジトリは、fetchTo の git fetch では古い履歴が増えず、古いコミットを探せない。
