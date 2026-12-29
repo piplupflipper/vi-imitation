@@ -219,8 +219,8 @@ func (e *Editor) insertSignatureAnswered(t insertSigTag, r *exthost.QueryResult)
 	res, _ := r.Value().(*ext.SignatureHelpResult)
 	switch {
 	case r.Err == nil && res != nil && !res.OK && bs.buf.Version() != t.version:
-		// 拡張機能の写しが問い合わせの版と違った（ext/server の口が ok を偽で答える）かもしれない。問い合わせは別の goroutine から
-		// 送るので、続けて打った文字の buffer/change が問い合わせより先に届きうる。言語サーバーがシグネチャを持たないときの ok の偽と
+		// 拡張機能の写しが問い合わせの版と違った（ext/server の口が ok を偽で答える）かもしれない。起動中の拡張機能へは
+		// 稼働してから送る（exthost.Host.Send）ので、その間に打った文字の中身が問い合わせより先に届く。言語サーバーがシグネチャを持たないときの ok の偽と
 		// 見分けられないので、送った後に中身が変わっていれば、今の中身で同じ契機のまま問い合わせ直す。窓は閉じない。
 		e.requestSignature(s, bs, t.trig)
 	case r.Err != nil:
