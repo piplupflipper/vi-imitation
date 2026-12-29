@@ -10,6 +10,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/command"
+	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
 // lockedLog は、エディタのログを、複数の goroutine から書けるように溜める。
@@ -525,6 +529,96 @@ func TestTabSplitFails(t *testing.T) {
 	waitSplitCall(t, calls)
 }
 
+// 本体に無い分割のコマンド（:vsplit など）は、:tab.split を使える場所では、E492 の文の後ろに :tab.split の案内を付ける。
+// 文は 1 行で、引数が無ければ 80 桁に収まる。マクロの再生は、ほかの E492 と同じくそこで止まる。
+// :tab.split を断る場所で案内を付けないことは、TestTabSplitRefused が確かめる。
+//
+// req: FR-521
+func TestMissingSplitCommandHint(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "one\ntwo\nthree\n", "w.txt": "W\n"})
+	calls := make(chan splitCall, 1)
+	h := startTabSplit(t, dir, calls, nil, "a.txt")
+	for name, dir := range map[string]string{"split": "down", "vsplit": "right", "new": "down", "vnew": "right"} {
+		h.keys(":" + name + "<CR>")
+		h.settle()
+		want := "E492: エディタのコマンドではありません: " + name + "（:tab.split " + dir + " でタブを移す）"
+		if msg := h.message(); msg != want || ui.StringWidth(msg, 8) > 80 {
+			t.Errorf(":%s: message = %q（%d 桁）, want %q（80 桁まで）", name, msg, ui.StringWidth(msg, 8), want)
+		}
+	}
+	// 再生は E492 で止まり、続く j は働かない。
+	h.keys("qa:sp<CR>jq")
+	h.settle()
+	h.keys("gg@a")
+	h.settle()
+	if line := h.cursor().Line; line != 0 || !strings.HasPrefix(h.message(), "E492") {
+		t.Errorf("@a（:sp と j）の後: 行 %d、message %q（E492 で止まり 1 行目のはず）", line+1, h.message())
+	}
+	select {
+	case c := <-calls:
+		t.Errorf("案内だけのはずが、ペインを分割した: %+v", c)
+	default:
+	}
+	// 待つだけの client（git commit など）が閉じるのを待っているタブは、:tab.split が断るので、案内を付けない。
+	if _, err := h.e.Wait(t.Context(), WaitInfo{Files: []string{filepath.Join(dir, "w.txt")}, Parent: 1, Done: func(string) {}}); err != nil {
+		t.Fatal(err)
+	}
+	h.settle()
+	h.keys(":vs<CR>")
+	h.settle()
+	if msg := h.message(); clientTabs(h, 0) != "a.txt [w.txt]" || msg != "E492: エディタのコマンドではありません: vs" {
+		t.Errorf("待っているタブの :vs: タブ = %s、message = %q", clientTabs(h, 0), msg)
+	}
+}
+
+// 本体に無い分割のコマンドの名前と省略形は、:help で、:tab.split を説明する節を開く。
+//
+// req: FR-459, FR-521
+func TestMissingSplitCommandHelp(t *testing.T) {
+	h := start(t, Config{})
+	for _, word := range []string{":split", ":sp", ":vsplit", ":vs", ":new", ":vnew", ":vne"} {
+		h.e.do(func() {
+			p, ok := h.e.helpPage(word)
+			if !ok {
+				t.Errorf(":help %s のページが無い", word)
+				return
+			}
+			if text := pageText(p, 80); !strings.HasPrefix(text, "同じ window の複数の client") || !strings.Contains(text, "エディタの中で画面を分割する機能は無い") {
+				t.Errorf(":help %s のページ:\n%.200s", word, text)
+			}
+		})
+	}
+}
+
+// 案内の付いた E492 の直後に続けて打ったキーは、案内の無い E492（知らないコマンド）の直後と同じ結果になる。
+// 続けるためのキーを待つ問いを出さないので、<Space> と <CR> を消費しない。
+//
+// req: FR-521
+func TestMissingSplitCommandTypeahead(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "foo one\nfoo two\nfoo three\n"})
+	type result struct {
+		text   string
+		cursor buffer.Position
+		mode   command.Mode
+	}
+	run := func(cmd, keys string) result {
+		h := startTabSplit(t, dir, make(chan splitCall, 1), nil, "a.txt")
+		h.keys("w" + cmd + "<CR>" + keys)
+		h.settle()
+		var mode command.Mode
+		h.e.do(func() { mode = h.cur().state.Mode() })
+		return result{h.text(), h.cursor(), mode}
+	}
+	for _, keys := range []string{"dd", "<Space>dd", "<Space>x", "<Space>db", "<CR>dd", "<CR>x", "jx", "ihello", ":2d<CR>"} {
+		want := run(":nosuch", keys)
+		for _, cmd := range []string{":vs", ":split"} {
+			if got := run(cmd, keys); got != want {
+				t.Errorf("%s<CR>%s = %+v, want %+v（:nosuch の後と同じ）", cmd, keys, got, want)
+			}
+		}
+	}
+}
+
 // 新しい client が繋ぐ前に、切り出すタブが閉じられた、別の client へ送られた、元の client が終わった（最後のタブを送った、端末が失われた）ら、
 // 待ちを捨て、後から繋いだ client は空のタブで始めずに断る。外した client を持ち主にするバッファも残さない。
 //
@@ -602,8 +696,9 @@ func TestTabSplitStale(t *testing.T) {
 
 // 次の場合は分割せずに誤りを出す。端末多重化ソフトの外、ポップアップの中の client、拡張機能の diff/start が分割したペインの client、
 // 前の :tab.split の待ちがある、フォーカスのあるポップアップの中で打った。
+// 同じ場合に、本体に無い :vs の誤りは、:tab.split の案内を付けない（FR-521）。
 //
-// req: FR-410
+// req: FR-410, FR-521
 func TestTabSplitRefused(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "A\n", "b.txt": "B\n"})
 	calls := make(chan splitCall, 4)
@@ -618,6 +713,14 @@ func TestTabSplitRefused(t *testing.T) {
 			t.Errorf("%s: A のタブ = %s", what, got)
 		}
 	}
+	noHint := func(what string) {
+		t.Helper()
+		h.keys(":vs<CR>")
+		h.settle()
+		if msg := clientMessage(h, 0); msg != "E492: エディタのコマンドではありません: vs" {
+			t.Errorf("%s: :vs のメッセージ = %q, want 案内の無い E492", what, msg)
+		}
+	}
 
 	h.keys(":tab.split up<CR>")
 	check("知らない向き", "E475: 無効な引数です: up")
@@ -625,10 +728,12 @@ func TestTabSplitRefused(t *testing.T) {
 	h.e.do(func() { h.clients()[0].info.Pane = "" })
 	h.keys(":tab.split<CR>")
 	check("端末多重化ソフトの外", "端末多重化ソフト（tmux、herdr）の外では、タブを新しいペインへ切り出せません")
+	noHint("端末多重化ソフトの外")
 
 	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir, InPopup: true} })
 	h.keys(":tab.split<CR>")
 	check("ポップアップの中の client", "この client はポップアップの中の client なので、タブを切り出せません")
+	noHint("ポップアップの中の client")
 
 	h.e.do(func() {
 		h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1", WorkDir: dir}
@@ -636,6 +741,7 @@ func TestTabSplitRefused(t *testing.T) {
 	})
 	h.keys(":tab.split<CR>")
 	check("diff/start のペインの client", "この client は拡張機能が見比べのために開いたペインの client なので、タブを切り出せません")
+	noHint("diff/start のペインの client")
 	h.e.do(func() { h.clients()[0].origin = nil })
 
 	// :popup で縮めたタブの中で打った。
@@ -644,6 +750,7 @@ func TestTabSplitRefused(t *testing.T) {
 	if msg := clientMessage(h, 0); !strings.Contains(msg, "ポップアップの中ではタブを切り出せません") {
 		t.Errorf("ポップアップの中: メッセージ = %q", msg)
 	}
+	noHint("ポップアップの中")
 	h.keys(":tabopen<CR>")
 	h.settle()
 	select {
@@ -661,6 +768,7 @@ func TestTabSplitRefused(t *testing.T) {
 	if msg := clientMessage(h, 0); !strings.Contains(msg, "前に切り出したタブのペインの client が繋ぐのを待っています") {
 		t.Errorf("待ちの間の :tab.split: メッセージ = %q", msg)
 	}
+	noHint("前の :tab.split の待ちの間")
 	select {
 	case c := <-calls:
 		t.Fatalf("待ちの間に SplitPane を呼んだ: %+v", c)

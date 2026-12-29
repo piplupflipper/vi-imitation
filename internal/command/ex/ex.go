@@ -378,6 +378,9 @@ type State struct {
 	Aliases *Aliases
 	// FileEnv は、ファイルの引数の先頭の "~" と環境変数を展開する口である（ExpandFileArg。FR-200）。nil なら展開しない。
 	FileEnv FileEnv
+	// CanTabSplit は、いま :tab.split を実行すれば断られずにタブを切り出せるかを返す。nil なら、切り出せないものとする。
+	// 本体に無い分割のコマンド（:split など）の誤りに、:tab.split の案内を付けるかを決めるのに使う（missingCommands。FR-521）。
+	CanTabSplit func() bool
 }
 
 // Notice は、Ex コマンドが利用者に知らせる 1 行の通知である（"3 行をフィルターしました" など）。
@@ -618,7 +621,7 @@ func (c *execCtx) runOne(src string, base int) (next string, nextPos int, more b
 		}
 		cmd = c.resolve(name)
 		if cmd == nil {
-			return "", 0, false, errAt(namePos, codeNotEditorCommand, "エディタのコマンドではありません: %s", strings.TrimSpace(src))
+			return "", 0, false, c.notEditorCommand(namePos, name, src)
 		}
 	}
 	if c.inGlobal && !cmd.inGlobal {

@@ -46,8 +46,8 @@
       "<C-S-F10>": { "action": "peek.definition" },
       "<C-F12>": { "action": "implementation" }, // 実装へ移る
       "<S-F12>": { "action": "references" }, // 参照の一覧
-      // 名前を変える。コマンドラインに :rename と空白を入れて止まるので、新しい名前を打って <CR> で実行する
-      "<F2>": ":rename ",
+      // 名前を変える。コマンドラインに :rename と現在の名前を入れて止まるので、新しい名前に直して <CR> で実行する（<leader>ln と同じ）
+      "<F2>": { "action": "rename" },
       "<F8>": { "action": "diagnostic.next" }, // 次の診断へ移る
       "<S-F8>": { "action": "diagnostic.prev" }, // 前の診断へ移る
 

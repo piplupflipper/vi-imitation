@@ -53,8 +53,8 @@ func (x *extQuery) provider(op ext.Operation) (string, error) {
 	return id, nil
 }
 
-// commandLineProvider は、コマンドラインに text を入れて止まる既定のキー（<leader>ln の "rename "。editcmd.CommandLineExtension）で、
-// コマンドラインへ入る前に、bs でその操作を引き受ける提供者があるかを確かめる（command.State.CommandLineCheck）。
+// commandLineProvider は、コマンドラインに文字列を入れて止まる操作（<leader>ln と、設定の keymap で操作 rename を割り当てたキー。
+// editcmd.CommandLineExtension。text はその Ref.ID）で、コマンドラインへ入る前に、bs でその操作を引き受ける提供者があるかを確かめる（command.State.CommandLineCheck）。
 // 無ければ、操作を直接呼んだときと同じ文言（errNoProvider）を返し、コマンドラインへ入らせない。打った名前が無駄にならないよう、
 // キーを打った時点で知らせる（#659 のレビューの推奨 5）。
 // text が既定のキーの表の行に当たらなければ確かめない。:rename を手で打ったときと、設定の keymap の展開（"<F2>": ":rename "）は

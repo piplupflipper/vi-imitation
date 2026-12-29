@@ -497,13 +497,15 @@ func (e *Editor) parserKeyRows() []keyRow { return slices.Clone(e.keyEffects().p
 
 // collectKeyRows は、接頭辞 prefix で始まるキーと、分類 group の操作のキーの行を、登録した順（keyEffects.collectRows）に返す。
 // group が空でなければ、その分類の LSP か DAP の操作のキー（K、gq、<C-]> など）も、接頭辞で始まらなくても出す
-// （input.ProviderGroup。#227 のオーケストレータの決定）。
+// （input.ProviderGroup。#227 のオーケストレータの決定）。設定の keymap で操作 rename を割り当てたキーのように、コマンドラインに
+// 文字列を入れて止まる操作（editcmd.CommandLineExtension）も、受け持つ操作（helpRowID）の分類で出す。
 //
 // req: FR-90, FR-456
 func (e *Editor) collectKeyRows(group string, prefix []editcmd.Key) []keyRow {
 	var rows []keyRow
 	for _, r := range e.keyEffects().rows {
-		if hasKeyPrefix(r.Keys, prefix) || group != "" && r.Ref.Provider() && input.ProviderGroup(r.Ref.ID) == group {
+		inGroup := group != "" && (r.Ref.Provider() || r.Ref.CommandLine()) && input.ProviderGroup(helpRowID(r)) == group
+		if inGroup || hasKeyPrefix(r.Keys, prefix) {
 			rows = append(rows, r)
 		}
 	}

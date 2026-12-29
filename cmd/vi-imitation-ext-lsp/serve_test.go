@@ -1126,6 +1126,32 @@ func TestReplayRename(t *testing.T) {
 	}
 }
 
+// TestRenameSameName は、新しい名前が今の名前と同じなら、言語サーバーへ問い合わせず（fakels は同じ名前でも編集を返す）、
+// 何も変えていないことを知らせて成功にすることを確かめる。再生中（sync）でも再生を止めない。
+//
+// req: FR-520
+func TestRenameSameName(t *testing.T) {
+	h := startHost(t, hostOptions{maxRestarts: -1})
+	h.open(1, "a.go", "var TARGET = 1")
+	h.diagnosticsAt(1, 1)
+	for _, sync := range []bool{false, true} {
+		res := h.invoke(ext.ProviderInvokeParams{
+			Operation: ext.OpRename, Buffer: 1, Version: h.vers[1], Cursor: pos(0, 6), Args: json.RawMessage(`{"text":"TARGET"}`), Sync: sync,
+		})
+		if !res.OK || res.Transaction != nil {
+			t.Errorf("sync %v: rename = %+v, want ok without a transaction", sync, res)
+		}
+		if m := receive(t, h.msgs, "message/show"); m.Text != "名前が TARGET のままなので、何も変えていない" {
+			t.Errorf("sync %v: message/show = %q", sync, m.Text)
+		}
+	}
+	select {
+	case e := <-h.edits:
+		t.Errorf("buffer/edit = %+v", e)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
 // TestRenameUnopened は、名前の変更が本体で開いていないファイルに及ぶとき、そのファイルを editor/open（focus が false）で
 // 本体の画面に出さないバッファとして開き、届いた複製の版で buffer/edit を送り、知らせの後に skipHooks の buffer/save で書き出させることを確かめる
 // （FR-109。基本設計 4.4、6.3）。開いていたファイル（a.go）は書き出させない。sync が true（再生中）でも同じである。

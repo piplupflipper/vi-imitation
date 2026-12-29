@@ -38,7 +38,7 @@ var (
 	// errTabSplitPending は、前の :tab.split のペインの client を待っている間に、次の :tab.split を打ったことを表す。
 	errTabSplitPending = errors.New("前に切り出したタブのペインの client が繋ぐのを待っています（30 秒まで）")
 	// errTabSplitInPopup と errTabSplitInPane は、フォーカスのあるポップアップの中と、ペインの部品（pane/open）の中で
-	// :tab.split を打ったことを表す（doAction。:tab.send と同じ扱い）。
+	// :tab.split を打ったことを表す（tabSplitRefused。:tab.send と同じ扱い）。
 	errTabSplitInPopup = errors.New("ポップアップの中ではタブを切り出せません（:tabopen でタブへ広げるか、ポップアップを閉じてから切り出します）")
 	errTabSplitInPane  = errors.New("ペインの部品の中ではタブを切り出せません（切り出すタブのある client のペインへ移ってから切り出します）")
 )
@@ -86,16 +86,24 @@ func splitDirection(d ex.SplitDir) SplitDirection {
 	return SplitRight
 }
 
-// tabSplit は、:tab.split [right|down|left] を行う（ex.ActionTabSplit）。bs はカーソルのあるタブのバッファである。
-// 読み込んでいる client のペインを a.Split の向きに分割し、新しいペインへフォーカスを移して、そこで新しい編集の client を起動するよう頼む。
-// タブを引き取らせるのは、新しい client が繋いだとき（tabSplitAdopt）である。
-// 次の場合は分割せずに誤りを返す。端末多重化ソフトの外、ポップアップの中の client と拡張機能の diff/start が分割したペインの client
-// （sendUnfit）、:tab.send で送れないタブと client の状態（sendBlocked）、前の :tab.split の待ちがある。
-// 名前の無い空のタブ 1 つだけの client でも分割する（Vim の <C-w>v が空のバッファの窓も割るのと同じ。#650）。
-// 空のタブが新しいペインへ移り、元の client には新しい空のタブが残る（tabSplitAdopt）。
+// tabSplitRefused は、読み込んでいる client が、バッファ bs のタブで :tab.split を実行すると断られるなら、その誤りを返す。
+// 断られなければ nil を返す。状態は変えない。
 //
-// req: FR-410
-func (e *Editor) tabSplit(bs *bufferState, a ex.Action) error {
+// 次の場合に断る。フォーカスのあるポップアップかペインの部品の中、この client のタブでないバッファ、ポップアップの中の client と拡張機能の
+// diff/start が分割したペインの client（sendUnfit）、端末多重化ソフトの外、:tab.send で送れないタブと client の状態（sendBlocked）、
+// 前の :tab.split の待ちがある。
+//
+// :tab.split（tabSplit）と、本体に無い分割のコマンド（:split など）の誤りに :tab.split の案内を付けるかの判定（ex.State.CanTabSplit）で使う。
+// 断る条件を足すときは、ここに足す。
+//
+// req: FR-410, FR-521
+func (e *Editor) tabSplitRefused(bs *bufferState) error {
+	if f := e.focusedFloatOf(bs); f != nil {
+		if f == e.paneActive {
+			return errTabSplitInPane
+		}
+		return errTabSplitInPopup
+	}
 	from := e.view
 	if !slices.Contains(from.tabs, bs) {
 		return fmt.Errorf("%s はこの client のタブではないので切り出せません", e.bufferName(bs))
@@ -109,10 +117,26 @@ func (e *Editor) tabSplit(bs *bufferState, a ex.Action) error {
 	if err := e.sendBlocked(from, []*bufferState{bs}); err != nil {
 		return err
 	}
+	if p := e.splitTab.pending; p != nil && e.tabSplitStale(p) == "" {
+		return errTabSplitPending
+	}
+	return nil
+}
+
+// tabSplit は、:tab.split [right|down|left] を行う（ex.ActionTabSplit）。bs はカーソルのあるタブのバッファである。
+// 読み込んでいる client のペインを a.Split の向きに分割し、新しいペインへフォーカスを移して、そこで新しい編集の client を起動するよう頼む。
+// タブを引き取らせるのは、新しい client が繋いだとき（tabSplitAdopt）である。
+// tabSplitRefused が断る場合は、分割せずにその誤りを返す。
+// 名前の無い空のタブ 1 つだけの client でも分割する（Vim の <C-w>v が空のバッファの窓も割るのと同じ。#650）。
+// 空のタブが新しいペインへ移り、元の client には新しい空のタブが残る（tabSplitAdopt）。
+//
+// req: FR-410
+func (e *Editor) tabSplit(bs *bufferState, a ex.Action) error {
+	if err := e.tabSplitRefused(bs); err != nil {
+		return err
+	}
+	from := e.view
 	if p := e.splitTab.pending; p != nil {
-		if e.tabSplitStale(p) == "" {
-			return errTabSplitPending
-		}
 		// 前の待ちのタブが閉じたか、元の client が終わっている。後から繋ぐその client は断る。
 		e.dropTabSplit(p)
 	}

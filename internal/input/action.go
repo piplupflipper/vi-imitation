@@ -26,6 +26,7 @@ type Action struct {
 	surrounds int // Binding.Surrounds に入れる数
 	next      editcmd.Mode
 	line      string // Binding.LineDescription に入れる説明文
+	cmdline   string // providerSpec.cmdline
 }
 
 // Actions は、設定の keymap の右辺に書ける本体の操作を、ID の一覧の順（本体の操作の表の順、提供者へ振り分ける操作の表の順）に返す。
@@ -62,7 +63,7 @@ func Actions() []Action {
 			if modes == 0 {
 				modes = defaultModes[s.kind]
 			}
-			add(Action{ID: s.id, Kind: s.kind, Modes: modes, Provider: true, Description: s.desc, line: s.line})
+			add(Action{ID: s.id, Kind: s.kind, Modes: modes, Provider: true, Description: s.desc, line: s.line, cmdline: s.cmdline})
 		}
 	}
 	return out
@@ -80,7 +81,9 @@ func Actions() []Action {
 // ノーマルモードに割り当てたモーションは、オペレーターの後（MapOperatorPending）には効かない（Vim の nmap と同じ。
 // 設定の keymap の右辺をキーの列で書いた割り当ても、オペレーターの後では展開しない）。
 //
-// req: FR-126
+// 新しい名前を受け取る rename は、既定のキー <leader>ln と同じく、コマンドラインに :rename と現在の名前を入れて止まる操作にする（FR-520）。
+//
+// req: FR-126, FR-520
 func UserBinding(mode MapMode, keys []editcmd.Key, id string) (Binding, error) {
 	if mode != MapNormal && mode != MapVisual && mode != MapInsert {
 		return Binding{}, fmt.Errorf("操作を割り当てられないモードである: %04b", mode)
@@ -101,6 +104,9 @@ func UserBinding(mode MapMode, keys []editcmd.Key, id string) (Binding, error) {
 		}
 		if a.Provider {
 			b.Ref.Extension = ProviderExtension
+		}
+		if a.cmdline != "" {
+			b.setCommandLine(a.cmdline)
 		}
 		if err := normalizeBinding(&b); err != nil {
 			return Binding{}, err

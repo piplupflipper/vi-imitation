@@ -11,6 +11,7 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/docs"
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
 	"github.com/piplupflipper/vi-imitation/internal/config"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
@@ -575,7 +576,7 @@ func (s *helpSource) keyEntry(label string, r keyRow) helpEntry {
 		rhs := editcmd.KeysString(r.RHS)
 		h.desc = code(rhs) + " と打つのと同じ"
 		h.addItems("関連", helpWords(s.knownRHS(rhs)))
-	case r.Ref.CommandLine() && r.Source == sourceUser:
+	case r.Ref.Extension == command.ExCommandExtension && r.Source == sourceUser:
 		line := strings.TrimPrefix(r.Description, ":")
 		h.desc = code(":"+line) + " を実行する"
 		if c, ok := s.typedCommand(":" + line); ok {
