@@ -145,7 +145,7 @@ func TestSyncBrokenSource(t *testing.T) {
 	if after := snapshot(t, src.dir); !maps.Equal(before, after) {
 		t.Errorf("ソースが変わった:\n前 %q\n後 %q", before, after)
 	}
-	if first, _, _ := strings.Cut(fmt.Sprint(out[0].Err), "\n"); !strings.Contains(first, src.dir) || !strings.Contains(first, "消してから :ext sync をやり直す") {
+	if first, _, _ := strings.Cut(fmt.Sprint(out[0].Err), "\n"); !strings.Contains(first, src.dir) || !strings.Contains(first, "ソースを消して、:ext sync をやり直す") {
 		t.Errorf("誤りの 1 行目 = %q, want ソースを消してやり直す案内", first)
 	}
 	remove(t, src.dir, ".")

@@ -334,7 +334,7 @@ var repoEnvVars = map[string]bool{
 //     ビルドまでを WorkDir で行い、成功してから ExtensionsDir の <名前>/ をディレクトリの名前の変更で入れ替える。
 //     途中で失敗したら、入れてあったものを元のまま残す（ActionFailed）
 //   - 取り出しの前に、目的のコミットの根のツリーが読めることを確かめる。読めなければ（受信の途中で止まった跡など）、
-//     ソースに触らずに失敗にし、ソースのディレクトリを消してからやり直すよう誤りで案内する（checkRootTree）。
+//     作業ツリーを変えずに失敗にし、ソースのディレクトリを消してからやり直すよう誤りで案内する（checkRootTree）。
 //   - 取り出しの直前に、ソースの中身を確かめる。今のコミット（HEAD）にも目的のコミットにも無い中身が消えるときは、
 //     ソースのファイルに触らずに失敗にし、消えるファイルの例と直し方を誤りに書く（checkUnsaved、#1055）
 //   - 取り出しが失敗したときも、ソースを入れ替えずに失敗にする。git のロックのファイルが残っていれば、消し方を誤りに足す（lockFileHint）
@@ -686,7 +686,7 @@ func (s *syncer) install(ctx context.Context, t *target) Outcome {
 		return fail(err)
 	}
 	if err = s.checkout(ctx, src, commit); err != nil {
-		return fail(lockFileHint(src, err, "index.lock", "HEAD.lock"))
+		return fail(lockFileHint(src, gitError(src, err)))
 	}
 
 	s.progress(name, PhaseBuild)
