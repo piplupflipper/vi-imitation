@@ -165,15 +165,14 @@ func TestRefusedQuitAllKeepsCursorState(t *testing.T) {
 	checkCursorLines(t, stateDir, paths)
 }
 
-// 続けて閉じて開き直すファイルのカーソルは、閉じたときの位置に戻る。キーをまとめて処理するマクロの中でも同じである。
+// 1 行に書いた :bd | e は、閉じるのと開き直すのを、イベントループの同じ周回で行う。
+// このときも、開き直す前に位置を書くので（restoreCursor）、カーソルは閉じたときの位置に戻る。
 //
 // req: FR-166
-func TestReopenInMacroRestoresCursor(t *testing.T) {
+func TestReopenInSameIterationRestoresCursor(t *testing.T) {
 	dir, paths := fiveFiles(t)
-	h := start(t, persistConfig(dir, t.TempDir(), false, true), paths[0], paths[1])
-	h.keys("qa:bd<CR>:e f0.txt<CR>q") // 記録の間に 1 度、閉じて開き直す
-	h.settle()
-	h.keys("7G@a")
+	h := start(t, persistConfig(dir, t.TempDir(), false, true), paths[1], paths[0])
+	h.keys("7G:bd | e f0.txt<CR>")
 	h.settle()
 	h.e.do(func() {
 		if got := h.cur().path; got != paths[0] {
@@ -182,6 +181,42 @@ func TestReopenInMacroRestoresCursor(t *testing.T) {
 	})
 	if got := h.cursor(); got.Line != 6 {
 		t.Errorf("開き直した後の行 = %d, want 6", got.Line)
+	}
+}
+
+// exitHook は、終わりを知らされたときに onExit を呼ぶ偽の端末である。
+type exitHook struct {
+	*exitTerm
+	onExit func()
+}
+
+func (x *exitHook) Exit(reason string) {
+	x.onExit()
+	x.exitTerm.Exit(reason)
+}
+
+// ほかの client が残るときの :q は、閉じたファイルの位置を書いてから、client に終わりを知らせる。
+// 端末が戻ってすぐに、別の server で同じファイルを開いても、閉じたときの位置を読めるようにするためである。
+//
+// req: FR-166
+func TestCursorWrittenBeforeExit(t *testing.T) {
+	dir, paths := fiveFiles(t)
+	stateDir := t.TempDir()
+	h := start(t, persistConfig(dir, stateDir, false, true), filepath.Join(dir, "other.txt"))
+	term := &exitHook{exitTerm: &exitTerm{fakeTerm: newFakeTerm()}}
+	atExit := make(chan string, 1)
+	term.onExit = func() {
+		p, ok, err := persist.LoadCursor(stateDir, paths[0])
+		atExit <- fmt.Sprintf("行 %d, %v, %v", p.Line, ok, err)
+	}
+	h.peers = append(h.peers, term.fakeTerm)
+	if err := h.e.Attach(term, ClientInfo{ID: 2, Files: paths[:1]}); err != nil {
+		t.Fatal(err)
+	}
+	(&peer{h: h, term: term.exitTerm}).keys("4G:q<CR>")
+	h.eventually("client 2 の終わり", func() bool { return len(term.exits()) == 1 })
+	if got, want := <-atExit, "行 3, true, <nil>"; got != want {
+		t.Errorf("終わりを知らせた時点の位置 = %s, want %s", got, want)
 	}
 }
 

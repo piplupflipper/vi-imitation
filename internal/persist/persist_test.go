@@ -345,6 +345,102 @@ func TestUpdateStateStuckHolder(t *testing.T) {
 	}
 }
 
+// holdLock は、置き場 dir のロックを取り、外す関数を返す。
+func holdLock(t *testing.T, dir string) (unlock func()) {
+	t.Helper()
+	unlock, err := lockState(filepath.Join(dir, StateFileName+lockSuffix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return unlock
+}
+
+// giveUp は、ロックを取られている置き場 dir への保存を 1 度諦めさせてから、待ちの上限を 1 時間にする。
+// この後の保存は、待てばテストの時間切れになり、待たなければすぐに誤りを返す。
+func giveUp(t *testing.T, dir string) {
+	t.Helper()
+	setLockMaxWait(t, 50*time.Millisecond)
+	if err := SaveCursor(dir, "/first", Position{}, time.Unix(1, 0)); err == nil {
+		t.Fatal("SaveCursor succeeded while the lock was held")
+	}
+	setLockMaxWait(t, time.Hour)
+}
+
+// waitsForLock は、ロックを取られている置き場 dir への保存が、unlock で外されるまで待って成功することを確かめる。
+func waitsForLock(t *testing.T, dir string, unlock func()) {
+	t.Helper()
+	saved := make(chan error, 1)
+	go func() { saved <- SaveCursor(dir, "/waited", Position{Line: 5}, time.Unix(2, 0)) }()
+	select {
+	case err := <-saved:
+		unlock()
+		t.Fatalf("SaveCursor = %v before the lock was released, want to wait", err)
+	case <-time.After(100 * time.Millisecond): // 待たない形なら、この間に誤りが返る
+	}
+	unlock()
+	if err := <-saved; err != nil {
+		t.Errorf("SaveCursor = %v after the lock was released", err)
+	}
+	if p, ok, err := LoadCursor(dir, "/waited"); !ok || err != nil || p.Line != 5 {
+		t.Errorf("/waited: %v, %v, %v", p, ok, err)
+	}
+}
+
+// 1 度待って諦めたら、続く保存は、カーソルの位置も履歴も、待たずに 1 回だけ試す。待ちが保存の回数だけ重ならないためである（#593）。
+//
+// req: FR-166, FR-449
+func TestLockTriesOnceAfterGivingUp(t *testing.T) {
+	dir := t.TempDir()
+	unlock := holdLock(t, dir)
+	giveUp(t, dir)
+	for range 2 { // 1 回だけ試して取れなくても、待ちには戻らない
+		if err := SaveCursor(dir, "/b", Position{}, time.Unix(2, 0)); err == nil {
+			t.Error("SaveCursor succeeded while the lock was held")
+		}
+		if err := SaveHistory(dir, Histories{}, 10); err == nil {
+			t.Error("SaveHistory succeeded while the lock was held")
+		}
+	}
+	// 持ち主が外していれば、1 回だけ試す間も書ける。
+	unlock()
+	if err := SaveCursor(dir, "/c", Position{Line: 2}, time.Unix(3, 0)); err != nil {
+		t.Fatalf("SaveCursor = %v after the lock was released", err)
+	}
+	// 1 回成功したら、次に取られているときは、また待つ。
+	waitsForLock(t, dir, holdLock(t, dir))
+}
+
+// 諦めてから lockMaxWait が過ぎたら、また待つ。後のふつうの混み合いで、待てば取れる記録を捨てないためである（#593）。
+//
+// req: FR-166
+func TestLockWaitsAgainLater(t *testing.T) {
+	dir := t.TempDir()
+	unlock := holdLock(t, dir)
+	giveUp(t, dir)
+	path := filepath.Join(dir, StateFileName+lockSuffix)
+	gaveUp.Lock()
+	if _, ok := gaveUp.at[path]; !ok {
+		t.Error("諦めた時刻を記録していない")
+	}
+	gaveUp.at[path] = time.Now().Add(-lockMaxWait)
+	gaveUp.Unlock()
+	waitsForLock(t, dir, unlock)
+}
+
+// 諦めた記録は、置き場ごとに分ける。ほかの置き場への保存は、ふつうに待つ（#593）。
+//
+// req: FR-166
+func TestLockGiveUpPerDir(t *testing.T) {
+	stuck, busy := t.TempDir(), t.TempDir()
+	defer holdLock(t, stuck)()
+	unlock := holdLock(t, busy)
+	giveUp(t, stuck)
+	waitsForLock(t, busy, unlock)
+	if err := SaveCursor(stuck, "/b", Position{}, time.Unix(2, 0)); err == nil {
+		t.Error("SaveCursor succeeded while the lock was held")
+	}
+}
+
 // 知らない名前の項目と、記録の知らない項目は、書き換えた後も残る。壊れた状態のファイルと、古い版や壊れた項目は、捨てて書き直す。
 //
 // req: FR-166

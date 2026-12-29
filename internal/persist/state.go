@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -18,7 +19,7 @@ var ErrNewerItem = errors.New("persist: state item was written by a newer versio
 
 // lockMaxWait は、1 回の UpdateState が、ロックを待ち始めてから待つ時間の上限である（lockState）。
 // UpdateState を呼ぶカーソルの位置の保存は、エディタのループの上で同期に待つので、上限を置く。
-// 1 回の操作で UpdateState を繰り返し呼ぶと、待ちはその回数だけ重なるので、呼び出し側は 1 回にまとめる（editor.Editor.flushCursors）。
+// 諦めた後の lockMaxWait の間は、待たずに 1 回だけ試す（gaveUp）。続けて呼んでも、同じ持ち主を待つ時間は重ならない。
 // 持ち主が止まっているかは、時間から推測しない。state.json が書き換わらない時間で見分けると、fsync で待っている持ち主を
 // 止まっているとみなし、待つ側の記録を捨てる（#593）。持ち主のプロセスが終われば、カーネルがロックを外す。
 // 値は 10 秒にした（仮）。40 の書き手が同時に書く TestCursorConcurrent を 16 個のプロセスで同時に動かすと、中央値は 0.5 秒、
@@ -138,20 +139,61 @@ func UpdateState(dir string, fn func(*State) error) error {
 	return writeFileAtomic(filepath.Join(dir, StateFileName), append(data, '\n'))
 }
 
+// gaveUp は、ロックのファイルのパスごとの、待って諦めた時刻である（lockState）。
+//
+// server を終えるときは、閉じたファイルのカーソルの位置、残っていたファイルの位置、入力の履歴を続けて残す。
+// 諦めた相手は止まっている見込みが高いので、そのたびに lockMaxWait を待つと、結果が変わらないまま、待ちが回数だけ重なる（#593）。
+// パスごとに分けるのは、置き場の違う書き手（並行して動くテストなど）の間で混ざらないようにするためである。
+var gaveUp = struct {
+	sync.Mutex
+	at map[string]time.Time
+}{at: map[string]time.Time{}}
+
+// lockWait は、ロックのファイル path を待つ時間の上限を返す。待って諦めてから lockMaxWait が過ぎるまでは 0（1 回だけ試す）である。
+// 時間が過ぎたら待ちに戻すのは、後のふつうの混み合いで、待てば取れる記録を捨てないためである。
+func lockWait(path string) time.Duration {
+	gaveUp.Lock()
+	defer gaveUp.Unlock()
+	if at, ok := gaveUp.at[path]; ok && time.Since(at) < lockMaxWait {
+		return 0
+	}
+	return lockMaxWait
+}
+
+// noteLock は、ロックのファイル path を待った結果を記録する。取れたら諦めた記録を消し、wait まで待って取れなければ時刻を記録する。
+// 1 回だけ試して（wait が 0）取れなかったときは、時刻を変えない。変えると、続けて試す間は、待ちに戻らなくなる。
+func noteLock(path string, wait time.Duration, ok bool) {
+	gaveUp.Lock()
+	defer gaveUp.Unlock()
+	switch {
+	case ok:
+		delete(gaveUp.at, path)
+	case wait > 0:
+		gaveUp.at[path] = time.Now()
+	}
+}
+
 // lockState は、ロックのファイル path を、無ければ 0600 で作り、排他の flock を掛ける。掛けたら外す関数を返す。
 // 他のプロセスか goroutine が持っていれば待ち、待ち始めから lockMaxWait が過ぎたら誤りを返す。
+// 誤りを返した後の lockMaxWait の間は、待たずに 1 回だけ試す。その間に取れたら、次からはまた待つ。
 func lockState(path string) (func(), error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_CLOEXEC, filePerm)
 	if err != nil {
 		return nil, fmt.Errorf("persist: lock: %w", err)
 	}
-	deadline := time.Now().Add(lockMaxWait)
+	wait := lockWait(path)
+	deadline := time.Now().Add(wait)
 	for {
 		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
+			noteLock(path, wait, true)
 			return func() { _ = f.Close() }, nil // 閉じるとロックも外れる。閉じる誤りは扱えない
 		}
-		if !errors.Is(err, unix.EWOULDBLOCK) || time.Now().After(deadline) {
+		busy := errors.Is(err, unix.EWOULDBLOCK)
+		if !busy || !time.Now().Before(deadline) {
+			if busy {
+				noteLock(path, wait, false)
+			}
 			_ = f.Close() // ロックを掛けられなかったファイルを閉じる。誤りは扱えない
 			return nil, fmt.Errorf("persist: lock: %w", err)
 		}

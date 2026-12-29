@@ -1178,7 +1178,9 @@ func (e *Editor) Run(ctx context.Context) error {
 }
 
 // reapAndSave は、終わる client を外し（reapClients）、この周回で閉じたファイルのカーソルの位置を残す（flushCursors）。
-// 外す前にも残すのは、client に終わりを知らせる前に書き終えるためである。端末の切れた client のタブは、外すときに閉じるので、後にも残す。
+// 外す前にも残すのは、:q などで終わる client に終わりを知らせる前に書き終えるためである。
+// 端末の切れた client と、見比べで分割したペインの client（closeDerived）のタブは、外すときに閉じるので、後にも残す。
+// 分割したペインの client だけは、終わりを知らせた後に書くことになる。
 func (e *Editor) reapAndSave() {
 	e.flushCursors()
 	e.reapClients()
