@@ -253,4 +253,10 @@ package ext
 // 中継するリクエスト debug/run（MethodDebugRun）を足した（#1137。FR-532。debugstart.go）。
 // 古い本体は debug/start に MethodNotFound の誤りで答える。使う拡張機能は、要る版を VersionLess で apiVersion と比べるか、誤りの応答を見る。
 // 古い ext/server で作った提供者は debug/run に MethodNotFound の誤りで答え、本体は OK が false の結果にして返す。
-const APIVersion = "0.57.0"
+// 0.58.0 で、Contribution.Opens に、1 行の入力の問い（input/ask）を出すコマンドであることを表す OpensInput と、問いに付ける番号札
+// InputAskParams.WindowToken を足した（#791。FR-529）。本体は、問いが届くまでに打ったキーを、問いの答えにする。
+// 0.56.0 と 0.57.0 の本体は OpensInput を警告にして無視し、番号札を渡さない。より古い本体は読まずに捨てる。
+// 併せて、本体は、一覧の操作（OpReferences、OpDocumentSymbols、OpWorkspaceSymbols）を、再生中でなくても provider/invoke の sync を true に
+// して頼み、番号札 ProviderInvokeParams.WindowToken を渡す（FR-530）。提供者は、番号札を付けて一覧の窓を開いてから応答し、候補が 1 つなら
+// 移動先を応答の Open で返す。古い本体は、番号札を渡さず、sync を再生中だけ true にする。拡張機能は、版を比べずに書いてよい。
+const APIVersion = "0.58.0"

@@ -517,8 +517,9 @@ type Editor struct {
 	// windowWaits は、:help の一覧の待ちのうち、待っている途中のものと、待つのをやめたが応答がまだ届いていないものである。頼んだ順に並べる。
 	// 届いた窓が、どの待ちのものかを見分けるのに使う（windowwait.go の windowFor）。
 	windowWaits []*windowWait
-	// windowCommands は、宣言ファイルの opens で、窓を開くと宣言した拡張機能のコマンドの集合である（windowopens.go。FR-518）。
-	windowCommands map[editcmd.Ref]bool
+	// windowCommands は、宣言ファイルの opens で、窓か入力の行を開くと宣言した拡張機能のコマンドから、開くものの種類への表である
+	// （windowopens.go。FR-518、FR-529）。
+	windowCommands map[editcmd.Ref]ext.OpensKind
 	// windowTokens は、そのコマンドの番号札から待ちへの表、windowTokenSeq は、番号札を最後に作った番号である（windowopens.go）。
 	windowTokens   map[string]*windowWait
 	windowTokenSeq uint64

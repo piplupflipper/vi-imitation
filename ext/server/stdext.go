@@ -86,6 +86,72 @@ func (s *Server) AskInput(ctx context.Context, p ext.InputAskParams) (ext.InputA
 	return call[ext.InputAskResult](ctx, s, ext.MethodInputAsk, p)
 }
 
+// InputQuestion は、StartInput で送り、本体が受け取った問いである。
+type InputQuestion struct{ f *rpc.Future }
+
+// Answer は、利用者の答え（取り消しを含む）を待つ。ctx が終わると、問いを取り下げて誤りを返す。
+// 利用者の答えを待つので、フックとハンドラーの中（ループの上）から呼ばない。
+//
+// req: FR-529
+func (q *InputQuestion) Answer(ctx context.Context) (ext.InputAskResult, error) {
+	var res ext.InputAskResult
+	err := q.f.Wait(ctx, &res)
+	return res, err
+}
+
+// Answered は、利用者の答え（取り消しを含む）が届くか、接続が終わると閉じるチャネルを返す。
+//
+// 同時に 1 つの問いしか出さないコマンドが、次の問いを断るかを決めるのに使う（ext.OpensInput）。本体が送った順に届くので、
+// 答えの後に頼まれたコマンドのハンドラーでは、前の問いのチャネルが閉じている。
+//
+// req: FR-529
+func (q *InputQuestion) Answered() <-chan struct{} { return q.f.Ready() }
+
+// StartInput は、AskInput と同じ input/ask を送り、本体が問いを受け取ったら、利用者の答えを待たずに戻る。答えは、返した問いの
+// Answer で待つ。本体が問いを断ったら（改行を含む Title、input/ask を扱わない古い本体など）、その誤りを返す。
+//
+// 入力の行を開くコマンド（ext.OpensInput）は、これが戻ってから command/execute に応答する。利用者の答えを待ってから応答すると、
+// 答えが 1 分を過ぎたときに、本体が command/execute を打ち切る。
+//
+// 誤りを返したとき、問いは nil である。返さなかったら、Answer を 1 回呼ぶ。ctx が終わると、戻る前なら問いを取り下げる。
+// 戻った後に取り下げるときは、Answer に渡した ctx を取り消す。利用者が、問いの出る前にやめていれば、戻った時に、取り消しの答えが
+// 届いている（Answered）。
+//
+// Edit と同じく、ループの上から呼ぶと ErrEditInHandler を返す。ループの上かは、フックとハンドラーの受け取った ctx で見分ける。
+// フックとハンドラーの中で、ほかの ctx（context.Background() など）を渡すと見分けられず、渡した ctx か接続が終わるまで戻らない。
+// ハンドラーの中で始めた別の goroutine から呼ぶ。
+//
+// req: FR-529
+func (s *Server) StartInput(ctx context.Context, p ext.InputAskParams) (*InputQuestion, error) {
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	if onLoop(ctx, s) {
+		return nil, ErrEditInHandler
+	}
+	conn := s.conn.Load()
+	if conn == nil {
+		return nil, ErrNotRunning
+	}
+	f, err := conn.Go(ext.MethodInputAsk, p)
+	if err != nil {
+		return nil, err
+	}
+	// 送ったリクエストは積んだ順に届き、本体は届いた順に処理するので、後から送った editor/state の応答が届けば、問いも届いている。
+	if err = s.Settle(ctx); err != nil {
+		_ = f.Cancel()
+		return nil, err
+	}
+	select {
+	case <-f.Ready():
+		if err = f.Result(nil); err != nil {
+			return nil, err
+		}
+	default:
+	}
+	return &InputQuestion{f: f}, nil
+}
+
 // SetDiagnostics は、本体へ diagnostic/set を送る。応答は待たない。どこから呼んでもよい。
 func (s *Server) SetDiagnostics(p ext.DiagnosticSetParams) error {
 	return s.notify(ext.MethodDiagnosticSet, p)

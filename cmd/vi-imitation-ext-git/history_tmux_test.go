@@ -253,8 +253,10 @@ func TestFileHistoryUnavailableInTmux(t *testing.T) {
 	ts.waitPane(p, "u.txt を開いた画面", func(s string) bool { return strings.Contains(s, "untracked") })
 	ts.run("send-keys", "-t", p, "-l", " gh")
 	ts.waitPane(p, "履歴が無い知らせ", func(s string) bool { return strings.Contains(s, "u.txt を変えたコミットがありません") })
+	ts.endDiscard(p)
 	ts.run("send-keys", "-t", p, ":git.fileHistory x", "Enter")
 	ts.waitPane(p, "引数を断った知らせ", func(s string) bool { return strings.Contains(s, "git.fileHistory: 引数を取らない") })
+	ts.endDiscard(p)
 	ts.run("send-keys", "-t", p, ":help", "Enter")
 	// 端末の繋がっていないセッションでは tmux のポップアップを開けず、その誤りは、ヘルプを画面の中に描いた後から届く。
 	// 本体の誤りは次のキーまで拡張機能の知らせで上書きされない（基本設計 8 章）ので、誤りが出るのを待ってから打つ。

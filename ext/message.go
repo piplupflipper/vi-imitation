@@ -312,9 +312,10 @@ type CommandExecuteParams struct {
 	// ポップアップを開くコマンドは、開いてから応答する。宣言ファイルの opens に window を書いたコマンド（OpensWindow。API 0.56.0 から）と、
 	// 本体の :help が呼ぶ finder.help では、再生中でなくても true にする（窓が出るまでに打ったキーを、窓へ渡すため。FR-518、FR-461）。
 	Sync bool `json:"sync,omitempty"`
-	// WindowToken は、このコマンドの窓の番号札である（API 0.56.0 で足した。FR-518）。宣言ファイルの opens に window を書いたコマンド
-	// （OpensWindow）を、再生中でないときに頼むと入る。ほかでは空である。
-	// 拡張機能は、このコマンドの窓を開く popup/open か pane/open の WindowToken に、受け取った値をそのまま入れる。空なら空のまま入れてよい。
+	// WindowToken は、このコマンドの窓か入力の問いの番号札である（API 0.56.0 で足した。FR-518、FR-529）。宣言ファイルに opens を書いた
+	// コマンド（OpensWindow、OpensInput）を、再生中でないときに頼むと入る。ほかでは空である。
+	// 拡張機能は、このコマンドの窓を開く popup/open か pane/open か、問いを出す input/ask の WindowToken に、受け取った値をそのまま入れる。
+	// 空なら空のまま入れてよい。
 	// 値の形は決まっていない。本体は、頼むたびに違う値にし、同じ値を使い回さない。
 	WindowToken string `json:"windowToken,omitempty"`
 	// Withheld は、本体が Buffer を不正な UTF-8 か大きすぎるために拡張機能へ送っていない（[BufferOpenParams]）ことを表す。
@@ -884,6 +885,10 @@ type InputAskParams struct {
 	Title string `json:"title"`
 	// Default は、入力の初めの中身（既定値）である。省ける。改行を含めない。
 	Default string `json:"default,omitempty"`
+	// WindowToken は、この問いを頼んだコマンドの番号札（CommandExecuteParams.WindowToken）である（API 0.58.0 で足した。FR-529）。
+	// 本体は、番号札の合う問いだけを、そのコマンドの問いとみなし、頼んだ client に出して、問いが届くまでに打ったキーを答えにする。
+	// 省くか、本体の知らない値なら、どのコマンドの問いでもないものとして出す。古い本体は読まずに捨てる。
+	WindowToken string `json:"windowToken,omitempty"`
 }
 
 // Validate は、params が本体の受け付ける形かを確かめる。Title と Default は改行を含めない（1 行に出すため）。

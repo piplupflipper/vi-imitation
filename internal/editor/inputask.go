@@ -86,14 +86,24 @@ func (q *extQuestion) title() string {
 // enqueueQuestion は、拡張機能 extID から届いた問い q を列の末尾に足す。
 // 問いを出していなければ、問いはその拡張機能へ問い合わせを始めた client に出す（基本設計 1.2。extView）。
 // その問い合わせがペインの部品の client のキーから始まったなら、そのペインを覚えておき、ペインの画面に出す（questionPane）。
+//
+// 入力の行を開くと宣言したコマンドの問いなら、コマンドを実行した client に出し、待つ間に残したキーを答えにする（windowinput.go。FR-529）。
 func (e *Editor) enqueueQuestion(extID string, q *extQuestion) {
+	w := e.askedQuestion(extID, q)
+	if e.refuseQuestion(w, q) {
+		return
+	}
 	// 前の問いが取り下げられた直後は、asker がその問いの client のまま残っている（syncAsker はまだ呼ばれていない）ので、決め直す。
 	// 2 回確かめると、その間に取り下げられた問いの client へ q を出すので、1 回だけ確かめる（PR #1108）。
 	first := e.activeChoice() == nil
 	if first && !e.asking() {
 		e.asker = e.extView(extID)
+		if w != nil {
+			e.asker = w.c
+		}
 	}
-	if g := e.askGap; first && (g == nil || g.ext != extID) {
+	mine := w != nil && w.c == e.asker && w.c.windowWait == w
+	if g := e.askGap; first && !mine && (g == nil || g.ext != extID) {
 		// 窓を待つ間に打ったキーを、この問いの答えにしない（windowwait.go）。前の問いに答えた後に取っておいたキーは、この問いに渡す。
 		e.dropKeysForQuestion(e.asker)
 	}
@@ -106,6 +116,9 @@ func (e *Editor) enqueueQuestion(extID string, q *extQuestion) {
 	e.choices = append(e.choices, q)
 	// 前の問いに答えた後に取っておいたキーは、この問いの入力にする（startAskGap。#420）。
 	e.stopAskGap()
+	if w != nil {
+		e.questionOpened(w, q)
+	}
 	go e.watchQuestion(q)
 }
 

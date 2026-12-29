@@ -101,12 +101,14 @@ type client struct {
 	work, question *conversation
 	// oldHost は、本体の拡張機能 API の版が minAPIVersion より古いときの、その版である。古くなければ空である。
 	oldHost string
+	// askOpened は、最後に届いた acp.ask が、問いを本体に渡し終えるか、断ると閉じるチャネルである。ハンドラー（ループの上）だけが使う。
+	askOpened chan struct{}
 
 	mu sync.Mutex
 	// last は、最後に送った会話である。まだ送っていなければ nil である。
 	last *conversation
-	// asking は、acp.ask が質問の入力を待っていることを表す。
-	asking bool
+	// asking は、acp.ask が質問の入力を待っている問いである。待っていなければ nil である。
+	asking *askInput
 	// unsent は、入力の行で受けたが、質問の会話が処理中で送れなかった質問である。次の acp.ask の入力の行に入れる。
 	unsent string
 	// paths は、開いているバッファのパスから番号への対応である（基本設計 6.7 のバッファのパス）。
@@ -123,7 +125,9 @@ func newClient() *client {
 		getenv:     os.Getenv,
 		executable: os.Executable,
 		paths:      make(map[string]ext.BufferID),
+		askOpened:  make(chan struct{}),
 	}
+	close(c.askOpened)
 	c.unopened = openAsBuffer{c: c}
 	c.srv = c.newServer()
 	c.work = newConversation(c, cmdPrompt, "プロンプト", "エージェント", "> ", false)
@@ -140,7 +144,7 @@ func (c *client) newServer() *server.Server {
 	s.OnBufferClose(c.onBufferClose)
 	s.OnView(c.onView)
 	s.Command(cmdPrompt, c.supported(c.prompt))
-	s.Command(cmdAsk, c.supported(c.noArgs(cmdAsk, c.ask)))
+	s.CommandAsync(cmdAsk, c.ask)
 	s.Command(cmdCancel, c.noArgs(cmdCancel, c.cancel))
 	s.Command(cmdShow, c.supported(c.noArgs(cmdShow, c.show)))
 	s.OnShutdown(func(context.Context, *server.ShutdownEvent) { c.stop() })
