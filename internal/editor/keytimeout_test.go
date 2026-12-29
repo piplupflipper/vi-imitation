@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
 )
@@ -452,9 +453,7 @@ func TestPendingKeyPlace(t *testing.T) {
 	acts := map[string]func(e *Editor, f *floatState){
 		"拡張機能が閉じる": func(e *Editor, f *floatState) { e.closeAnyFloat(f, false) },
 		"利用者が閉じる":  func(e *Editor, f *floatState) { e.closeAnyFloat(f, true) },
-		"置き換わる": func(e *Editor, _ *floatState) {
-			e.openFloat(&floatState{floatContent: &floatContent{kind: floatText, bs: e.newPopupBuffer("別", "o1\no2", "", true)}, scratch: true, center: true, focused: true})
-		},
+		"置き換わる":    func(e *Editor, _ *floatState) { openOther(e) },
 		"フォーカスを失う": func(e *Editor, _ *floatState) { e.unfocusFloat() },
 	}
 	const cut = "ne\ntwo\nthree" // x
@@ -522,6 +521,192 @@ func TestPendingKeyPlace(t *testing.T) {
 			})
 		}
 	}
+}
+
+// タブで打った途中のキーは、打ったバッファの State が今と違えば捨て、移った先のファイルを編集しない。続きのキーは、移った先で単独のキーになる。
+// State を作り直さない変更（読み直し、外からの編集）では捨てない（#1122）。
+//
+// req: FR-41
+func TestPendingKeyMovedTab(t *testing.T) {
+	const text = "one\ntwo\nthree"
+	open := func(g *gapHarness) {
+		if _, err := g.e.openFile(filepath.Join(g.e.cfg.WorkDir, "b.txt"), true); err != nil {
+			g.t.Error(err)
+		}
+	}
+	for _, tt := range []struct {
+		name   string
+		file   string // 初めに開くファイル。空なら名前の無い空のバッファ
+		before string // 起こすことの前に打つキー
+		act    func(g *gapHarness)
+		after  string // gapHarness.step の手順
+		a, b   string // 終わった後の本文
+		rec    rune   // 今のタブの記録中のレジスター
+		line   int    // 今のタブのカーソルの行
+		left   bool   // a.txt の State にキーの途中が残るか
+	}{
+		{name: "別のタブへ移る", file: "a.txt", before: "x", act: open, after: "~", a: text, b: text},
+		{name: "移った後の続きのキー", file: "a.txt", before: "x", act: open, after: "q z", a: text, b: text, rec: 'z'},
+		{name: "移った後の同じキー", file: "a.txt", before: "x", act: open, after: "x ~", a: text, b: "ne\ntwo\nthree"},
+		{name: "長い登録を待つ操作", file: "a.txt", before: "j", act: open, after: "~", a: text, b: text},
+		{name: "回数の付いた途中のキー", file: "a.txt", before: "2x", act: open, after: "~", a: text, b: text},
+		{name: "組み込みのキーの途中", file: "a.txt", before: "d", act: open, after: "~", a: text, b: text, left: true},
+		{name: "打ったタブが閉じる", file: "a.txt", before: "x", act: func(g *gapHarness) {
+			open(g)
+			b := g.e.cur
+			g.e.switchTo(g.file("a.txt"))
+			g.e.removeTab(g.e.cur)
+			if g.e.cur != b {
+				g.t.Error("b.txt のタブへ移っていない")
+			}
+		}, after: "~", a: text, b: text},
+		{name: "空のバッファを別のファイルに使い直す", before: "x", act: open, after: "~", b: text},
+		{name: "外での変更の読み直し", file: "a.txt", before: "x", act: func(g *gapHarness) {
+			g.e.reloadFromDisk(g.e.cur, buffer.New("ONE\ntwo\nthree\nfour\n"))
+		}, after: "~", a: "NE\ntwo\nthree\nfour"},
+		{name: "拡張機能の編集", file: "a.txt", before: "j", act: func(g *gapHarness) {
+			bs := g.e.cur
+			if _, err := g.e.applyExternal(bs, buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{{
+				Range: buffer.Range{Start: buffer.Position{Line: 2}, End: buffer.Position{Line: 2}}, Text: "  ",
+			}}}); err != nil {
+				g.t.Error(err)
+			}
+		}, after: "~", a: "one\ntwo\n  three", line: 1},
+		// 出たポップアップで確定する。元のタブは編集しない。
+		{name: "フォーカスのあるポップアップが出る", file: "a.txt", before: "G", act: func(g *gapHarness) { openOther(g.e) }, after: "~", a: text, line: 1},
+		// State が待つ操作は、ポップアップへ移せないので捨てる。a.txt に残さない。
+		{name: "長い登録を待つ操作とポップアップ", file: "a.txt", before: "j", act: func(g *gapHarness) { openOther(g.e) }, after: "~", a: text},
+		{name: "長い登録を待つ操作とポップアップの続きのキー", file: "a.txt", before: "j", act: func(g *gapHarness) { openOther(g.e) }, after: "l ~", a: text},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var files []string
+			if tt.file != "" {
+				files = []string{tt.file}
+			}
+			g := startGap(t, Config{
+				WorkDir: writeFiles(t, map[string]string{"a.txt": text + "\n", "b.txt": text + "\n"}),
+				Keymap:  normalKeys("xq", "dd", "Gq", "dd"), KeymapActions: map[string]map[string]string{"normal": {"jl": "undo"}},
+			}, files...)
+			g.keys(tt.before)
+			g.ran()
+			g.e.do(func() { tt.act(g) })
+			for _, s := range strings.Fields(tt.after) {
+				g.step(s)
+				g.ran()
+			}
+			for name, want := range map[string]string{"a.txt": tt.a, "b.txt": tt.b} {
+				if want == "" {
+					continue
+				}
+				if got := g.bufferText(name); got != want && got != "<none>" {
+					t.Errorf("%s = %q, want %q", name, got, want)
+				}
+			}
+			g.e.do(func() {
+				st := g.e.cur.state
+				if st.Recording() != tt.rec || st.Cursor().Line != tt.line {
+					t.Errorf("記録 %q、行 %d, want %q、%d", st.Recording(), st.Cursor().Line, tt.rec, tt.line)
+				}
+				if bs := g.file("a.txt"); bs != nil && bs.state.Pending() != tt.left {
+					t.Errorf("a.txt のキーの途中 = %v, want %v", bs.state.Pending(), tt.left)
+				}
+				if g.a.keyOn != nil || g.a.keyState != nil {
+					t.Error("打った先を覚えたまま残した")
+				}
+			})
+		})
+	}
+}
+
+// file は、作業ディレクトリのファイル name のバッファを返す。無ければ nil である。イベントループの goroutine で呼ぶ。
+func (g *gapHarness) file(name string) *bufferState {
+	return g.e.findPath(filepath.Join(g.e.cfg.WorkDir, name))
+}
+
+// openOther は、読み込んでいる client に、フォーカスのある 2 行のポップアップを出す。
+func openOther(e *Editor) *floatState {
+	f := &floatState{floatContent: &floatContent{kind: floatText, bs: e.newPopupBuffer("別", "o1\no2", "", true)}, scratch: true, center: true, focused: true}
+	e.openFloat(f)
+	return f
+}
+
+// 部品の中でも、打ったバッファの State と違えば捨てる。部品が、中で頼んだ窓に替わって閉じたときは、その窓で確定する。
+// 捨てた部品の State にも、途中のキーを残さない（#1122）。
+//
+// req: FR-41, FR-269
+func TestPendingKeyMovedPart(t *testing.T) {
+	keys := Config{Keymap: normalKeys("jq", "dd"), KeymapActions: map[string]map[string]string{"normal": {"kl": "undo"}}}
+	for _, kind := range []partPlace{inPane, inMuxPopup, inScreen} {
+		t.Run(string(kind)+"、切り替えの部品の子", func(t *testing.T) {
+			t.Parallel()
+			g, f, part, _ := openPart(t, kind, "switcher", keys)
+			part("j")
+			g.ran()
+			g.e.do(func() { g.e.withView(g.a, func() { g.e.selectChild(f, 1, false) }) })
+			g.step("~")
+			g.e.do(func() {
+				if n := f.bs.state.Cursor().Line; n != 0 {
+					t.Errorf("替わった子のカーソルの行 = %d, want 0", n)
+				}
+			})
+		})
+		if kind == inPane {
+			continue
+		}
+		t.Run(string(kind)+"、中で頼んだ窓", func(t *testing.T) {
+			t.Parallel()
+			g, f, part, _ := openPart(t, kind, "list", keys)
+			part("j")
+			g.ran()
+			var other *floatState
+			g.e.do(func() {
+				g.e.withView(g.a, func() {
+					other = openOther(g.e)
+					f.next = other
+				})
+			})
+			g.step("~")
+			g.e.do(func() {
+				if n := other.bs.state.Cursor().Line; n != 1 {
+					t.Errorf("窓のカーソルの行 = %d, want 1", n)
+				}
+			})
+		})
+		t.Run(string(kind)+"、フォーカスを失う", func(t *testing.T) {
+			t.Parallel()
+			g, f, part, _ := openPart(t, kind, "list", keys)
+			part("k") // k か kl かを、State が待つ
+			g.ran()
+			g.e.do(func() { g.e.withView(g.a, g.e.unfocusFloat) })
+			g.step("~")
+			g.e.do(func() {
+				if f.bs.state.Pending() {
+					t.Error("部品の State に途中のキーが残った")
+				}
+			})
+		})
+	}
+	// ペインの部品で、時間切れの対象でない回数だけを打って止まっても、時間切れのたびにタイマーを掛け直さず、回数は残す。
+	t.Run("ペインの回数", func(t *testing.T) {
+		t.Parallel()
+		g, f, part, _ := openPart(t, inPane, "list", keys)
+		part("2")
+		g.ran()
+		g.fire()
+		g.e.do(func() {
+			if g.a.keyOn != nil {
+				t.Error("タイマーを掛け直した")
+			}
+		})
+		part("j")
+		g.step("~")
+		g.e.do(func() {
+			if n := f.bs.state.Cursor().Line; n != 2 {
+				t.Errorf("2j の後の行 = %d, want 2", n)
+			}
+		})
+	})
 }
 
 // キーを文字として受けるファインダーの入力の行でも、途中のキーは入力の行で確定する。

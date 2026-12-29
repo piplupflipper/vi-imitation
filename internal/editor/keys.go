@@ -598,8 +598,8 @@ func (e *Editor) handlePaste(text string) {
 // 曖昧な列を時間切れとして確定させて true を返す。続きでないのは、次のどれかのときである。
 //
 //   - 同じ client の前のキーから、時間切れ（keyTimeout）以上の間を空けて受け取った（#1119）
-//   - 曖昧な列を受けた部品（keyOn）と違う部品かタブで受けた（#1122）
-//   - 曖昧な列を受けた部品が、もうキーを受けない（pendingPlace）
+//   - 曖昧な列を確定する部品かタブと、違う所で受けた（#1122）
+//   - 曖昧な列を捨てる（pendingPlace が placeGone を返す）
 //
 // 間は、受け取った時刻で数える。問いや外部のコマンドの間に打って列で待ったキーは、間を空けて打っても続けて取り出すので、
 // 処理した時刻から数えるタイマー（armKeyTimer）では、続けて打ったキーと見分けられない。
@@ -608,7 +608,7 @@ func (e *Editor) handlePaste(text string) {
 // req: FR-41
 func (e *Editor) settleBefore(in keyInput) bool {
 	c := in.c
-	if !e.viewOf(c).remap.pendingKeys() && (c.keyState == nil || !c.keyState.Settles(nil, true)) {
+	if !e.keysAmbiguous(c) {
 		return false
 	}
 	late := !in.at.IsZero() && !c.keyAt.IsZero() && in.at.Sub(c.keyAt) >= e.keyTimeout()
@@ -653,39 +653,75 @@ const (
 	placeHere settlePlace = iota
 	// placePane は、ペインの部品へ移って確定することを表す。
 	placePane
-	// placeGone は、列を受けた部品が閉じたか、フォーカスを失ったので、捨てることを表す。元のバッファで確定すると、利用者が見て打った
-	// のでない本文を編集する（#1122）。
+	// placeGone は、列を捨てることを表す。
 	placeGone
 )
 
+// keysAmbiguous は、client c に、時間切れで確定する曖昧なキーの列（割り当ての途中か、完成した操作と長い登録のどちらかを待つもの）が
+// 残っているかを返す。d の後のように、時間切れの対象でない途中のキーだけなら偽である。
+func (e *Editor) keysAmbiguous(c *clientView) bool {
+	return e.viewOf(c).remap.pendingKeys() || c.keyState != nil && c.keyState.Settles(nil, true)
+}
+
 // pendingPlace は、client c の曖昧なキーの列を確定する先と、続きのキーを受ける部品（タブなら nil）を返す。
-// 列は、キーを打った部品（clientView.keyOn）で確定する。部品が、中で頼んだ窓に替わって閉じたなら、その窓で確定する（componentInput と同じ）。
-// タブで打った後に、フォーカスのあるポップアップが出ていれば、続きのキーと同じく、そのポップアップで確定する。
+//
+// 列は、打った先で確定する。打った先は、キーを受けた部品（clientView.keyOn。タブなら nil）と、バッファの State（keyState）の組である。
+// どちらかが今と違えば、捨てる（placeGone）。今キーを受けるバッファで確定すると、利用者が見て打ったのでない本文を編集するためである（#1122）。
+// 次のときが、これに当たる。
+//
+//   - 部品が閉じたか、別の部品に替わったか、フォーカスを失った。切り替えの部品の子が替わった
+//   - 別のタブへ移ったか、打ったタブが閉じた
+//   - 同じ番号のバッファが、別のファイルか版の中身になった（replaceBuffer は State を作り直す）
+//
+// 外での変更の読み直し、整形、名前の変更、折りたたみの更新は、State を作り直さないので、捨てない。
+//
+// 次の 2 つでは、打った先と違っても、出た窓で確定する。続けて打った文字の一部だけが窓に入るのを避けるためである。
+//
+//   - タブで打った後に、フォーカスのあるポップアップが出た
+//   - 部品が、その中で頼んだ窓に替わって閉じた（floatState.current。componentInput も同じ窓へキーを渡す）
+//
+// ただし、打った先の State が待っている操作（j と jl の割り当てがあるときの j）は、窓へ移せないので捨てる。
 func (e *Editor) pendingPlace(c *clientView) (settlePlace, *floatState) {
 	v := e.viewOf(c)
 	now := v.focusedFloat()
+	same := v.cur != nil && v.cur.state == c.keyState
+	movable := c.keyState == nil || !c.keyState.Settles(nil, true)
 	if c.keyOn == nil {
-		return placeHere, now
+		if same || now != nil && movable {
+			return placeHere, now
+		}
+		return placeGone, now
 	}
 	switch on := c.keyOn.current(); {
-	case on == now:
+	case on == now && (same || on != c.keyOn && movable):
 		return placeHere, on
-	case on.pane && slices.Contains(v.panes, on):
+	case on != now && on.pane && slices.Contains(v.panes, on) && e.partBuffer(on).state == c.keyState:
 		return placePane, on
 	default:
 		return placeGone, on
 	}
 }
 
-// flushKeys は、曖昧なキーの列を、時間切れとして、列を受けた部品かタブで確定させて実行する。部品がもう無ければ捨てる（pendingPlace）。
+// flushKeys は、曖昧なキーの列を、時間切れとして、打った先で確定させて実行するか、捨てる（pendingPlace）。
 func (e *Editor) flushKeys() {
-	switch place, on := e.pendingPlace(e.op); place {
+	c := e.op
+	switch place, on := e.pendingPlace(c); place {
 	case placeHere:
 	case placePane:
+		if !e.keysAmbiguous(c) {
+			// d や 2 の後など、確定するものが無い。タイマーを掛け直すと、時間切れのたびにペインへ移ることになる。
+			e.stopKeyTimer()
+			return
+		}
 		e.enterPane(on)
 		defer e.leavePane()
 	case placeGone:
-		e.remap.reset()
+		if e.keysAmbiguous(c) {
+			e.remap.reset()
+			if c.keyState != nil {
+				c.keyState.DropPending() // 途中のキーの前に打った回数とレジスターも捨てる
+			}
+		}
 		e.afterKey()
 		return
 	}
