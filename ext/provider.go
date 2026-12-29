@@ -123,8 +123,9 @@ type ProviderInvokeResult = CommandExecuteResult
 // ProviderArgs は、provider/invoke の Args の形である（仮）。
 type ProviderArgs struct {
 	// Peek は、移動の操作で、移らずにポップアップで見ることを表す（FR-110）。
-	// 提供者は、移動先の場所だけを、Peek を true にした EditorOpenParams で本体へ渡す（editor/open か、再生中なら応答の Open）。
-	// 本体は、移動先の周りの行の抜粋を、編集を禁止したバッファとしてポップアップに出す。
+	// 提供者は、移動先の場所を、Peek を true にした EditorOpenParams で本体へ渡す（editor/open か、再生中なら応答の Open）。
+	// 定義の全体の範囲が分かれば、EditorOpenParams の PeekRange に入れる（API 0.55.0 から。FR-513）。
+	// 本体は、その範囲の行（無ければ移動先の周りの行）の抜粋を、編集を禁止したバッファとしてポップアップに出す。
 	Peek bool `json:"peek,omitempty"`
 	// Text は、コマンドラインから呼んだときの、操作の名前の後の引数の文字列である（:rename 新しい名前）。
 	Text string `json:"text,omitempty"`

@@ -620,11 +620,25 @@ type EditorOpenParams struct {
 	// Focus は、true ならそのバッファをカーソルのあるバッファにする。false なら開くだけでカーソルを移さない。
 	Focus bool `json:"focus,omitempty"`
 	// Peek は、開かずに「ポップアップで見る」ことを表す（FR-110。基本設計 1.4）。
-	// 本体は、Path か Buffer の Position の周りの行の写しを、編集を禁止したファイルでないバッファとして、
+	// 本体は、Path か Buffer の行の抜粋を、編集を禁止したファイルでないバッファとして、
 	// 問い合わせを始めた client のカーソルの近くのポップアップに出す。Position は省けない。Focus は読まない。
-	// 写しのポップアップを :tabopen でタブへ広げると、本物のファイルを開いて Position へ移る。
-	// 応答の Buffer は写しのバッファの番号、Moved は false である。
+	// 抜粋にする行は、PeekRange があればその範囲の行、無ければ Position の行の 3 行前から 20 行である。
+	// 抜粋のポップアップを :tabopen でタブへ広げると、本物のファイルを開いて Position へ移る。
+	// 応答の Buffer は抜粋のバッファの番号、Moved は false である。
 	Peek bool `json:"peek,omitempty"`
+	// PeekRange は、Peek のときに抜粋にする、定義の範囲である（API 0.55.0 から。#1049。FR-513）。Peek が false なら読まない。
+	// Position は定義の名前の位置、PeekRange は定義の全体（関数なら、宣言から本体の終わりまで）を指す。
+	// 名前の部分だけの範囲しか分からないときは省く。
+	//
+	// 本体は、範囲の最初の行から最後の行までを、行の全体で抜粋にする。End が行の先頭（Byte が 0）なら、その行は含めない。
+	// ファイルの末尾を越える End は、末尾までにする。
+	// 次のどれかなら、PeekRange を省いたときと同じ抜粋にする。
+	//   - 範囲が Position を含まない（End が Start より前のときと、空の範囲を含む）
+	//   - 開いているバッファで、Version が現在のバージョン番号と一致しない
+	//   - 開いているバッファに保存していない変更があり、Version が無い
+	//
+	// API 0.54.0 までの本体は PeekRange を読まずに捨てる。拡張機能は、本体のバージョンを比べずに付けてよい。
+	PeekRange *Range `json:"peekRange,omitempty"`
 	// Tab は、Focus が false のときも、開いたバッファをタブにすることを表す（API 0.38.0 から。#591。FR-394）。
 	// 本体は、Focus が true のときと同じ client の、カーソルのあるタブの右にタブを足し、カーソルとフォーカスは動かさない。
 	// 既にどれかの client のタブになっているバッファは、タブを動かさずにそのバッファを返す。

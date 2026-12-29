@@ -375,6 +375,23 @@ func (l *location) target() (uri string, pos lspPosition, ok bool) {
 	return "", lspPosition{}, false
 }
 
+// definition は、定義の全体の範囲（LocationLink の targetRange）を返す。分からなければ nil である。
+// Location の range は、名前の部分だけを指すサーバー（pyright 1.1.410 など）があり、定義の全体と見分けられないので返さない（#1049）。
+//
+// targetRange にも、targetSelectionRange と同じ、名前の部分だけの範囲を入れるサーバーがある（lua-language-server 3.18.2 の definition）。
+// このため、2 つが等しく、1 行に収まるときも返さない。等しくても複数の行にわたるなら、名前だけではなく定義の全体なので返す
+// （lua-language-server の typeDefinition、ty 0.0.39 がモジュールに返す範囲）。
+func (l *location) definition() *lspRange {
+	r, name := l.TargetRange, l.TargetSelectionRange
+	switch {
+	case l.TargetURI == "" || r == nil:
+		return nil
+	case name != nil && *r == *name && r.Start.Line == r.End.Line:
+		return nil
+	}
+	return r
+}
+
 // parseLocations は、textDocument/definition の結果（Location、Location[]、LocationLink[]、null）を読む。
 func parseLocations(raw json.RawMessage) ([]location, error) {
 	raw = bytes.TrimSpace(raw)

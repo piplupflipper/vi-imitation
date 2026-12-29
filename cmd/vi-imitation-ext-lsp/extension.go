@@ -378,11 +378,12 @@ var (
 // sync が false なら、受け付けたことだけを ok で応答し、結果は後から送る。
 // 候補が 1 つなら editor/open でその位置へ移動し、複数なら choice/ask で利用者に選ばせる。候補が無ければ message/show で知らせる。
 // args の peek が true なら、移らずに、移動先を editor/open の peek で本体に見せる（要件定義 4.11 の「ポップアップで見る」。FR-110）。
-// 本体が、移動先の周りの行の写しを、編集を禁止したバッファとしてカーソルの近くのポップアップに出す。
+// 言語サーバーが定義の全体の範囲を返していれば、それも渡す（target.params）。
+// 本体が、範囲の行（無ければ移動先の周りの行）の抜粋を、編集を禁止したバッファとしてカーソルの近くのポップアップに出す。
 // sync が true（マクロとドットリピートの再生中）なら、結果がそろってから、最初の候補への移動（peek なら peek を付けたもの）を応答の open で返す。
 // choice/ask への答えはマクロに記録されないので、再生中は選ばせない。候補が無ければ ok を false にする。
 //
-// req: FR-30, FR-94, FR-110
+// req: FR-30, FR-94, FR-110, FR-513
 func (x *extension) locate(k locateKind) server.AsyncProviderHandler {
 	return func(ctx context.Context, _ *server.Buffer, p *ext.ProviderInvokeParams, reply func(ext.ProviderInvokeResult, error)) {
 		r, err := x.sendFor(p, k.what+"へ移動", k.method, k.has, positionParams(p.Cursor))
@@ -390,6 +391,8 @@ func (x *extension) locate(k locateKind) server.AsyncProviderHandler {
 			reply(ext.ProviderInvokeResult{OK: false}, nil)
 			return
 		}
+		// 文書の版を変える通知は、このハンドラーと同じループが順に処理するので、ここで読む版は送った時点のものである。
+		r.sent = r.c.versions()
 		peek := providerArgs(p).Peek
 		if p.Sync {
 			go func() {
@@ -401,8 +404,7 @@ func (x *extension) locate(k locateKind) server.AsyncProviderHandler {
 					reply(ext.ProviderInvokeResult{OK: false}, nil)
 					return
 				}
-				open := targets[0].open
-				open.Peek = peek
+				open := targets[0].params(peek)
 				reply(ext.ProviderInvokeResult{OK: true, Open: &open}, nil)
 			}()
 			return
@@ -425,8 +427,7 @@ func (x *extension) locate(k locateKind) server.AsyncProviderHandler {
 			if !ok {
 				return
 			}
-			t.open.Peek = peek
-			x.open(t.open, k.what+"へ移動できない")
+			x.open(t.params(peek), k.what+"へ移動できない")
 		}()
 	}
 }
@@ -482,8 +483,20 @@ type target struct {
 	// where は、label のうちパスの後ろの位置（":行:列"、行だけなら ":行"）である。一覧のファインダーがパスを根からの相対にして表示を作り直すのに使う。
 	file, where string
 	// lines は、移動先の行（1 行）である。参照の一覧のラベルに使う。ファイルを読めなければ nil。
-	// 「ポップアップで見る」の周りの行は、本体が editor/open の peek で写す（FR-110）ので、ここでは持たない。
+	// 「ポップアップで見る」の抜粋の行は、本体が editor/open の peek で作る（FR-110）ので、ここでは持たない。
 	lines []string
+	// def は、定義の全体の範囲である。分からなければ nil である（location.definition、client.resolve）。
+	def *ext.Range
+}
+
+// params は、候補へ移る editor/open の params を返す。
+// peek が true なら、移らずに抜粋をポップアップに出すものにし、定義の全体の範囲が分かれば付ける（FR-513）。
+func (t *target) params(peek bool) ext.EditorOpenParams {
+	open := t.open
+	if peek {
+		open.Peek, open.PeekRange = true, t.def
+	}
+	return open
 }
 
 // locationTargets は、Location、Location[]、LocationLink[] を返すリクエストの応答を待ち、候補を本体の位置にして返す。
@@ -506,7 +519,7 @@ func (x *extension) locationTargets(ctx context.Context, r *request) ([]target, 
 		if !ok {
 			continue
 		}
-		t := r.c.resolve(r, path, pos)
+		t := r.c.resolve(r, path, pos, l.definition())
 		if slices.ContainsFunc(targets, func(u target) bool { return u.label == t.label }) {
 			continue
 		}
@@ -521,7 +534,11 @@ func (x *extension) locationTargets(ctx context.Context, r *request) ([]target, 
 //     本体は、その間にバッファが変わっていれば、開くだけでカーソルを動かさない
 //   - この client が同期している他の文書なら、その現在の版の行で変換し、バッファの番号と版の番号を指定する
 //   - 開いていないファイルなら、ファイルを読んで変換し、パスを指定する。読めなければ位置を指定せずに開く
-func (c *client) resolve(r *request, path string, pos lspPosition) target {
+//
+// def は、言語サーバーの示した定義の全体の範囲で、分からなければ nil である。位置と同じ行で変換して target.def に入れる。
+// 他の文書が、問い合わせを送った後（request.sent）に変わっていれば、範囲がどの版のものかが分からないので入れない。
+// 問い合わせた文書が変わっていれば、本体が版の番号で見分けて範囲を使わない。
+func (c *client) resolve(r *request, path string, pos lspPosition, def *lspRange) target {
 	t := target{open: ext.EditorOpenParams{Focus: true}, file: path}
 	var ls lines
 	var version ext.Version
@@ -536,6 +553,9 @@ func (c *client) resolve(r *request, path string, pos lspPosition) target {
 			ls, version = cur.lines, cur.version
 			id := d.buffer
 			t.open.Buffer = &id
+			if v, ok := r.sent[id]; !ok || v != version {
+				def = nil
+			}
 		}
 		c.mu.Unlock()
 	}
@@ -554,6 +574,10 @@ func (c *client) resolve(r *request, path string, pos lspPosition) target {
 		t.where = fmt.Sprintf(":%d:%d", at.Line+1, at.Byte+1)
 		if at.Line < len(ls) {
 			t.lines = slices.Clone(ls[at.Line : at.Line+1])
+		}
+		if def != nil {
+			rg := ls.rangeFromLSP(*def, r.enc)
+			t.def = &rg
 		}
 	}
 	t.label = path + t.where

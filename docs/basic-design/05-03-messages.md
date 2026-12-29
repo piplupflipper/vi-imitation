@@ -281,6 +281,7 @@ params は、`selection` と、`keys` か `command` である。
 | 本体 → 拡張機能 | `view/key` | 通知 | 拡張機能のポップアップの中で `contributes.popupKeys` のキーが打たれたことの知らせ | FR-69、FR-412 |
 | 本体 → 拡張機能 | `view/expand` | 通知 | 木の項目を利用者が開閉したことの知らせ | FR-72、FR-105、FR-108 |
 | 拡張機能 → 本体 | `editor/open` の `peek` | リクエストの項目 | 移動先の抜粋を、カーソルの近くのポップアップに出す指定 | FR-110 |
+| 拡張機能 → 本体 | `editor/open` の `peekRange` | リクエストの項目 | `peek` の抜粋にする定義の範囲 | FR-513 |
 | 拡張機能 → 本体 | `editor/open` の `leavePane` | リクエストの項目 | 端末多重化ソフトのフォーカスを元の client のペインへ移す指定 | FR-413 |
 
 `view/key` は、項目の ID とカーソルの行の項目の ID を持つ。
@@ -291,6 +292,12 @@ params は、`selection` と、`keys` か `command` である。
 
 `editor/open` の `peek` では、本体は、ファイルを開かずに抜粋のバッファを作る。
 応答の `buffer` は、そのバッファの番号である。
+
+`editor/open` の `peekRange` は、定義の全体の範囲で、拡張機能 API 0.55.0 から使える（#1049）。
+`position` には定義の名前の位置を、`peekRange` にはその位置を含む範囲を入れる。
+本体は、`peek` が true のときだけ `peekRange` を読む。
+`peekRange` を使わずに、移動先の周りの行を抜粋にする条件は、基本設計 1.4「編集の client の画面の中のポップアップ」にある。
+古い本体は `peekRange` を読まずに捨てるので、拡張機能は `apiVersion` を比べずに付けてよい。
 
 `editor/open` の `leavePane` は、分割したペインの中の `view/key` と `view/keySync` への応答で開いたときに使う（基本設計 5.3「ペインの中のキーで開いた後のフォーカス」、#653）。
 
