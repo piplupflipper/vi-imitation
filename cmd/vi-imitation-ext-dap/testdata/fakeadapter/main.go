@@ -176,7 +176,7 @@ type fakeOptions struct {
 	// SIGTERM を受けたら、その時点で拡張機能が接続を閉じていないかを "SIGTERM: connection open=<bool>" で標準出力へ書いてから終わる。
 	KeepConn bool `json:"keepConn"`
 	// DropOn は、この request を受け取ったら応答せずに接続だけを閉じるコマンドの名前である。TCP で待ち受けたときだけ使い、
-	// プロセスは終わらずに次の接続を待つ（#985）。
+	// プロセスは終わらずに次の接続を待つ（#985）。LeaveChildren もあれば、disconnect のほかでは、閉じる前に子を置いていく。
 	DropOn string `json:"dropOn"`
 }
 
@@ -510,6 +510,9 @@ func (a *adapter) handle(m *message) {
 		os.Exit(3)
 	}
 	if a.conn != nil && a.opts.DropOn == m.Command {
+		if a.opts.LeaveChildren != "" && m.Command != "disconnect" {
+			a.leaveChildren()
+		}
 		_ = a.conn.Close()
 		return
 	}

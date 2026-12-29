@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -137,6 +138,48 @@ func TestKillTerminatesDebuggee(t *testing.T) {
 	waitGone(t, "debuggee", child)
 	if ws, ok := guardState(t, s).Sys().(syscall.WaitStatus); !ok || ws.Signaled() {
 		t.Errorf("adapter exit = %v, want exit by itself on SIGTERM", guardState(t, s))
+	}
+}
+
+// TestGuardKeepsSigterm は、アダプターが終わって子孫を残している見張りが、アダプターだけを止めるシグナルの直後に届いた SIGTERM を
+// 失わず、子孫を止めて終わることを確かめる（#1096）。見張りは /proc を読む間シグナルを読まないので、その間に 2 つが続けて届くまで繰り返す。
+//
+// req: FR-284
+func TestGuardKeepsSigterm(t *testing.T) {
+	for range 10 {
+		cmd, err := guardCommand(adapterProcess{command: "sh", args: []string{"-c", "sleep 600 >/dev/null 2>&1 &"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd.ExtraFiles = []*os.File{w}
+		if err := startAdapter(cmd); err != nil {
+			t.Fatal(err)
+		}
+		_ = w.Close()
+		// アダプターが終わると、見張りが口を閉じる。
+		_, _ = io.Copy(io.Discard, r)
+		_ = r.Close()
+		for range 3 {
+			_ = stopAdapterOnly(cmd.Process)
+			time.Sleep(time.Millisecond)
+		}
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		done := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(testTimeout):
+			_ = cmd.Process.Signal(syscall.SIGTERM)
+			<-done
+			t.Fatal("the guard lost SIGTERM")
+		}
 	}
 }
 
