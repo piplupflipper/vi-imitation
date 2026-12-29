@@ -407,14 +407,17 @@ func (e *Editor) focusFloat() {
 	f.focused = true
 	f.transient = false
 	e.switchFocus(f.bs)
-	if pv := f.preview.bs; f.preview.focus && pv != nil && f.preview.owned && slices.Contains(e.bufs, pv) {
-		// プレビューにフォーカスを入れていたペインの部品（paneInput はキーのたびにフォーカスを入れ直す）。FR-149。
-		e.switchFocus(pv)
+	e.switchFocus(e.partBuffer(f))
+}
+
+// partBuffer は、部品 f にフォーカスを入れたときに、キーを受けるバッファを返す。
+// プレビューにフォーカスを入れていたペインの部品（paneInput はキーのたびにフォーカスを入れ直す。FR-149）ではプレビュー、
+// 出力へフォーカスを移していた書き足すテキストと入力の行の組（FR-274）では出力である。
+func (e *Editor) partBuffer(f *floatState) *bufferState {
+	if pv := f.preview.bs; f.con == nil && f.preview.focus && pv != nil && f.preview.owned && slices.Contains(e.bufs, pv) {
+		return pv
 	}
-	if f.con != nil && f.con.outFocus && slices.Contains(e.bufs, f.con.out) {
-		// 出力へフォーカスを移していた書き足すテキストと入力の行の組（FR-274）。
-		e.switchFocus(f.con.out)
-	}
+	return e.focusBuffer(f.floatContent)
 }
 
 // unfocusFloat は、ポップアップのフォーカスを外し、開いたときのタブへ戻す。ポップアップは閉じずに残す。

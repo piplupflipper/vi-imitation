@@ -317,6 +317,8 @@ type KeyParser interface {
 	AwaitsCommand() (ok, counting bool)
 	// Settles は、溜めた曖昧なキーの列が、続けて next を打っても、より長い登録に進めないかを返す（State.Settles）。
 	Settles(next []editcmd.Key, timeout bool) bool
+	// Drop は、解釈の途中の入力を、実行せずに捨てる（State.DropPending）。
+	Drop()
 	SetRecording(on bool)
 	SetVisual(on bool)
 	// InsertAction は、インサートモードのキー k に割り当てた操作を返す（FR-127）。insertKey が、文字、<CR>、<Tab>、<Esc> の他のキーで呼ぶ。
@@ -444,6 +446,9 @@ func (s *State) AwaitsCommand() (ok, counting bool) { return s.parser.AwaitsComm
 func (s *State) Settles(next []editcmd.Key, timeout bool) bool {
 	return s.parser.Settles(next, timeout)
 }
+
+// DropPending は、解釈の途中の入力（回数、レジスター、待っているキーの列）を、実行せずに捨てる。モードと選択は変えない。
+func (s *State) DropPending() { s.parser.Drop() }
 
 // Flush は、時間切れで、待っている曖昧なキーの列を確定させて実行する（settle）。
 // イベントループは、キーが一定の時間来なかったときに呼ぶ。

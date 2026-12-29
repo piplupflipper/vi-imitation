@@ -190,6 +190,11 @@ type clientView struct {
 	// keyAt は、最後に処理したキーを受け取った時刻（keyInput.at）である。次のキーが続けて打ったものかを決めるのに使う（settleBefore）。
 	// 本体が作ったキーを処理した後は零値である。
 	keyAt time.Time
+	// keyOn は、曖昧なキーの列を受けた、フォーカスのある部品（ペインかポップアップ）で、nil ならタブである。keyState は、そのキーを受けた
+	// バッファの State である。どちらもタイマーを掛けるときに覚え、列を確定する先を決めるのに使う（armKeyTimer、flushKeys）。
+	// 列が無ければ、どちらも nil である。
+	keyOn    *floatState
+	keyState *command.State
 	// holdStop と holdGen は、カーソルが止まった契機のタイマーを止める関数と、その世代である（cursorhold.go の armHold）。
 	// 掛けていなければ holdStop は nil である。
 	holdStop func() bool

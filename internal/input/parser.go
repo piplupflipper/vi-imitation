@@ -174,6 +174,9 @@ func (p *Parser) Resolve() (results []editcmd.Result, rest []editcmd.Key) {
 	return p.resolve(n)
 }
 
+// Drop は、解釈の途中の入力（回数、レジスター、溜めたキーの列）を、実行せずに捨てて初期状態に戻す。
+func (p *Parser) Drop() { p.reset() }
+
 // Settles は、溜めたキーの列の接頭辞に完成した登録があり（Resolve で決まる）、続けて next を打っても、より長い登録に進めないかを返す。
 // next が登録の途中で終わるときは、timeout なら進めない、そうでなければ進めるとみなす。Parser の状態は変えない。
 //

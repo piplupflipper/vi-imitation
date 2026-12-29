@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
 )
@@ -391,47 +392,353 @@ func TestKeyGapDiscarded(t *testing.T) {
 	})
 }
 
-// ペインの部品で打ったキーの割り当ての途中が時間切れになったら、ペインのバッファで実行し、元の client のタブを編集しない。
-// ペインが先に閉じていれば捨てる。
-//
-// req: FR-41, FR-115
-func TestKeyTimeoutInPane(t *testing.T) {
-	for _, closed := range []bool{false, true} {
-		var calls muxCalls
-		dir := writeFiles(t, map[string]string{"a.txt": "one\n"})
-		cfg := Config{WorkDir: dir, Extensions: fakeSpecs(t), Keymap: normalKeys("jq", "dd", "xq", "dd")}
+// partPlace は、部品を出す場所である。
+type partPlace string
+
+const (
+	inPane     partPlace = "ペイン"
+	inMuxPopup partPlace = "端末多重化ソフトのポップアップ"
+	inScreen   partPlace = "画面の中のポップアップ"
+)
+
+// openPart は、cfg のエディタに a.txt（本文は partText）を開いた client a を繋ぎ、偽の拡張機能の部品 what を kind の場所に出す。
+// 部品と、部品とタブへキーを送る関数を返す。
+func openPart(t *testing.T, kind partPlace, what string, cfg Config) (g *gapHarness, f *floatState, part, tab func(string)) {
+	t.Helper()
+	var calls muxCalls
+	cfg.WorkDir, cfg.Extensions = writeFiles(t, map[string]string{"a.txt": partText + "\n"}), fakeSpecs(t)
+	if kind != inScreen {
 		calls.config(&cfg)
-		g := startGap(t, cfg)
-		peer := g.attach(ClientInfo{ID: 2, Pane: "%9", Files: []string{filepath.Join(dir, "a.txt")}})
-		peer.keys(":fake.pane list<CR>")
-		g.eventually("OpenPane", func() bool { _, ok := calls.last(true); return ok })
-		call, _ := calls.last(true)
-		g.waitPaneOpened(call.view)
-		comp := g.attachComponent(call.view, true)
-		comp.waitScreen("close me")
-		g.e.do(func() { g.a = g.clientOf(peer.term) })
-		line := func() (n int) {
-			g.e.do(func() { n = comp0(g).f.bs.state.Cursor().Line })
-			return n
+	}
+	g = startGap(t, cfg)
+	peer := g.attach(ClientInfo{ID: 2, Pane: "%9", Files: []string{filepath.Join(cfg.WorkDir, "a.txt")}})
+	g.e.do(func() { g.a = g.clientOf(peer.term) })
+	tab = peer.keys
+	if kind == inPane {
+		tab(":fake.pane " + what + "<CR>")
+	} else {
+		tab(":fake.popup " + what + "<CR>")
+	}
+	g.eventually("部品", func() bool {
+		v := g.e.viewOf(g.a)
+		if f = v.float; kind == inPane && len(v.panes) > 0 {
+			f = v.panes[0]
 		}
-		if !closed {
-			comp.keys("j")
-			g.step("~")
-			if n := line(); n != 1 {
-				t.Errorf("ペインの j の時間切れの後の行 = %d, want 1", n)
-			}
+		return f != nil
+	})
+	if kind == inScreen {
+		g.waitPopupOpened(f.id)
+		return g, f, tab, tab
+	}
+	g.eventually("端末多重化ソフトへの頼み", func() bool { _, ok := calls.last(kind == inPane); return ok })
+	if kind == inPane {
+		g.waitPaneOpened(f.id)
+	} else {
+		g.waitPopupOpened(f.id)
+	}
+	comp := g.attachComponent(f.id, kind == inPane)
+	g.eventually("部品の client", func() bool { return f.remote != nil })
+	return g, f, comp.keys, tab
+}
+
+const partText = "one\ntwo\nthree"
+
+// 部品で打った途中のキーは、割り当て（xq）の途中でも、完成した操作と長い登録（j と jl）のどちらかを待つものでも、打った部品で確定する。
+// 部品が先に閉じるか、別の部品に替わるか、フォーカスを失えば捨て、元のタブを編集しない（#1122）。
+//
+// p: で始まるものは部品で、t: で始まるものはタブで打つキーで、ほかは gapHarness.step の手順か、部品に起こすことである。
+//
+// req: FR-41, FR-68, FR-115
+func TestPendingKeyPlace(t *testing.T) {
+	acts := map[string]func(e *Editor, f *floatState){
+		"拡張機能が閉じる": func(e *Editor, f *floatState) { e.closeAnyFloat(f, false) },
+		"利用者が閉じる":  func(e *Editor, f *floatState) { e.closeAnyFloat(f, true) },
+		"置き換わる":    func(e *Editor, _ *floatState) { openOther(e) },
+		"フォーカスを失う": func(e *Editor, _ *floatState) { e.unfocusFloat() },
+	}
+	const cut = "ne\ntwo\nthree" // x
+	for _, tt := range []struct {
+		steps string
+		kinds []partPlace // 空なら、すべての場所
+		tab   string      // タブの本文。空なら変わらない
+		line  int         // 部品のカーソルの行
+	}{
+		{steps: "p:j ~", line: 1},
+		{steps: "p:j ~ p:j ~", line: 2},
+		{steps: "p:x ~"},
+		{steps: "p:x 拡張機能が閉じる ~"},
+		{steps: "p:x 利用者が閉じる ~"},
+		{steps: "p:x 置き換わる ~"},
+		{steps: "p:x 拡張機能が閉じる t:q"}, // xq（dd）にしない
+		{steps: "p:x 利用者が閉じる t:x ~", tab: cut},
+		{steps: "p:x 拡張機能が閉じる p:j ~", kinds: []partPlace{inPane, inMuxPopup}}, // 閉じた部品から遅れて届いたキー
+		{steps: "p:x フォーカスを失う ~", kinds: []partPlace{inMuxPopup, inScreen}},
+		{steps: "p:x フォーカスを失う t:q", kinds: []partPlace{inMuxPopup, inScreen}},
+		// ペインの部品とタブの間を移っても、続けて打ったものとして扱わない。
+		{steps: "p:x t:q", kinds: []partPlace{inPane}},
+		{steps: "p:x t:x ~", kinds: []partPlace{inPane}, tab: cut},
+		{steps: "t:x p:j ~", kinds: []partPlace{inPane}, tab: cut, line: 1},
+		{steps: "p:j t:x ~", kinds: []partPlace{inPane}, tab: cut, line: 1},
+		{steps: "t:x p:q", kinds: []partPlace{inPane}, tab: cut},
+		{steps: "t:d p:j t:d ~", kinds: []partPlace{inPane}, tab: "two\nthree", line: 1},
+	} {
+		if tt.kinds == nil {
+			tt.kinds = []partPlace{inPane, inMuxPopup, inScreen}
 		}
-		comp.keys("x")
-		g.ran()
-		if closed {
-			g.e.do(func() { g.e.withView(g.a, func() { g.e.closePane(g.e.panes[0], true) }) })
+		if tt.tab == "" {
+			tt.tab = partText
 		}
-		g.step("~")
-		if got := g.bufferText("a.txt"); got != "one" {
-			t.Errorf("ペインを閉じたか %v: 元のタブ = %q", closed, got)
+		for _, kind := range tt.kinds {
+			t.Run(string(kind)+"、"+tt.steps, func(t *testing.T) {
+				t.Parallel()
+				g, f, part, tab := openPart(t, kind, "list", Config{
+					Keymap: normalKeys("xq", "dd"), KeymapActions: map[string]map[string]string{"normal": {"jl": "undo"}},
+				})
+				bs := f.bs
+				for _, s := range strings.Fields(tt.steps) {
+					act := acts[s]
+					switch {
+					case act != nil:
+						g.ran()
+						g.e.do(func() { g.e.withView(g.a, func() { act(g.e, f) }) })
+					case strings.HasPrefix(s, "p:"):
+						part(s[2:])
+					case strings.HasPrefix(s, "t:"):
+						tab(s[2:])
+					default:
+						g.step(s)
+					}
+					g.ran()
+				}
+				if got := g.bufferText("a.txt"); got != tt.tab {
+					t.Errorf("タブ = %q, want %q", got, tt.tab)
+				}
+				g.e.do(func() {
+					if n := bs.state.Cursor().Line; n != tt.line {
+						t.Errorf("部品のカーソルの行 = %d, want %d", n, tt.line)
+					}
+				})
+			})
 		}
 	}
 }
 
-// comp0 は、a の 1 つ目のペインの部品の client を返す。イベントループの goroutine で呼ぶ。
-func comp0(g *gapHarness) *component { return g.e.viewOf(g.a).panes[0].remote }
+// タブで打った途中のキーは、打ったバッファの State が今と違えば捨て、移った先のファイルを編集しない。続きのキーは、移った先で単独のキーになる。
+// State を作り直さない変更（読み直し、外からの編集）では捨てない（#1122）。
+//
+// req: FR-41
+func TestPendingKeyMovedTab(t *testing.T) {
+	const text = "one\ntwo\nthree"
+	open := func(g *gapHarness) {
+		if _, err := g.e.openFile(filepath.Join(g.e.cfg.WorkDir, "b.txt"), true); err != nil {
+			g.t.Error(err)
+		}
+	}
+	for _, tt := range []struct {
+		name   string
+		file   string // 初めに開くファイル。空なら名前の無い空のバッファ
+		before string // 起こすことの前に打つキー
+		act    func(g *gapHarness)
+		after  string // gapHarness.step の手順
+		a, b   string // 終わった後の本文
+		rec    rune   // 今のタブの記録中のレジスター
+		line   int    // 今のタブのカーソルの行
+		left   bool   // a.txt の State にキーの途中が残るか
+	}{
+		{name: "別のタブへ移る", file: "a.txt", before: "x", act: open, after: "~", a: text, b: text},
+		{name: "移った後の続きのキー", file: "a.txt", before: "x", act: open, after: "q z", a: text, b: text, rec: 'z'},
+		{name: "移った後の同じキー", file: "a.txt", before: "x", act: open, after: "x ~", a: text, b: "ne\ntwo\nthree"},
+		{name: "長い登録を待つ操作", file: "a.txt", before: "j", act: open, after: "~", a: text, b: text},
+		{name: "回数の付いた途中のキー", file: "a.txt", before: "2x", act: open, after: "~", a: text, b: text},
+		{name: "組み込みのキーの途中", file: "a.txt", before: "d", act: open, after: "~", a: text, b: text, left: true},
+		{name: "打ったタブが閉じる", file: "a.txt", before: "x", act: func(g *gapHarness) {
+			open(g)
+			b := g.e.cur
+			g.e.switchTo(g.file("a.txt"))
+			g.e.removeTab(g.e.cur)
+			if g.e.cur != b {
+				g.t.Error("b.txt のタブへ移っていない")
+			}
+		}, after: "~", a: text, b: text},
+		{name: "空のバッファを別のファイルに使い直す", before: "x", act: open, after: "~", b: text},
+		{name: "外での変更の読み直し", file: "a.txt", before: "x", act: func(g *gapHarness) {
+			g.e.reloadFromDisk(g.e.cur, buffer.New("ONE\ntwo\nthree\nfour\n"))
+		}, after: "~", a: "NE\ntwo\nthree\nfour"},
+		{name: "拡張機能の編集", file: "a.txt", before: "j", act: func(g *gapHarness) {
+			bs := g.e.cur
+			if _, err := g.e.applyExternal(bs, buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{{
+				Range: buffer.Range{Start: buffer.Position{Line: 2}, End: buffer.Position{Line: 2}}, Text: "  ",
+			}}}); err != nil {
+				g.t.Error(err)
+			}
+		}, after: "~", a: "one\ntwo\n  three", line: 1},
+		// 出たポップアップで確定する。元のタブは編集しない。
+		{name: "フォーカスのあるポップアップが出る", file: "a.txt", before: "G", act: func(g *gapHarness) { openOther(g.e) }, after: "~", a: text, line: 1},
+		// State が待つ操作は、ポップアップへ移せないので捨てる。a.txt に残さない。
+		{name: "長い登録を待つ操作とポップアップ", file: "a.txt", before: "j", act: func(g *gapHarness) { openOther(g.e) }, after: "~", a: text},
+		{name: "長い登録を待つ操作とポップアップの続きのキー", file: "a.txt", before: "j", act: func(g *gapHarness) { openOther(g.e) }, after: "l ~", a: text},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var files []string
+			if tt.file != "" {
+				files = []string{tt.file}
+			}
+			g := startGap(t, Config{
+				WorkDir: writeFiles(t, map[string]string{"a.txt": text + "\n", "b.txt": text + "\n"}),
+				Keymap:  normalKeys("xq", "dd", "Gq", "dd"), KeymapActions: map[string]map[string]string{"normal": {"jl": "undo"}},
+			}, files...)
+			g.keys(tt.before)
+			g.ran()
+			g.e.do(func() { tt.act(g) })
+			for _, s := range strings.Fields(tt.after) {
+				g.step(s)
+				g.ran()
+			}
+			for name, want := range map[string]string{"a.txt": tt.a, "b.txt": tt.b} {
+				if want == "" {
+					continue
+				}
+				if got := g.bufferText(name); got != want && got != "<none>" {
+					t.Errorf("%s = %q, want %q", name, got, want)
+				}
+			}
+			g.e.do(func() {
+				st := g.e.cur.state
+				if st.Recording() != tt.rec || st.Cursor().Line != tt.line {
+					t.Errorf("記録 %q、行 %d, want %q、%d", st.Recording(), st.Cursor().Line, tt.rec, tt.line)
+				}
+				if bs := g.file("a.txt"); bs != nil && bs.state.Pending() != tt.left {
+					t.Errorf("a.txt のキーの途中 = %v, want %v", bs.state.Pending(), tt.left)
+				}
+				if g.a.keyOn != nil || g.a.keyState != nil {
+					t.Error("打った先を覚えたまま残した")
+				}
+			})
+		})
+	}
+}
+
+// file は、作業ディレクトリのファイル name のバッファを返す。無ければ nil である。イベントループの goroutine で呼ぶ。
+func (g *gapHarness) file(name string) *bufferState {
+	return g.e.findPath(filepath.Join(g.e.cfg.WorkDir, name))
+}
+
+// openOther は、読み込んでいる client に、フォーカスのある 2 行のポップアップを出す。
+func openOther(e *Editor) *floatState {
+	f := &floatState{floatContent: &floatContent{kind: floatText, bs: e.newPopupBuffer("別", "o1\no2", "", true)}, scratch: true, center: true, focused: true}
+	e.openFloat(f)
+	return f
+}
+
+// 部品の中でも、打ったバッファの State と違えば捨てる。部品が、中で頼んだ窓に替わって閉じたときは、その窓で確定する。
+// 捨てた部品の State にも、途中のキーを残さない（#1122）。
+//
+// req: FR-41, FR-269
+func TestPendingKeyMovedPart(t *testing.T) {
+	keys := Config{Keymap: normalKeys("jq", "dd"), KeymapActions: map[string]map[string]string{"normal": {"kl": "undo"}}}
+	for _, kind := range []partPlace{inPane, inMuxPopup, inScreen} {
+		t.Run(string(kind)+"、切り替えの部品の子", func(t *testing.T) {
+			t.Parallel()
+			g, f, part, _ := openPart(t, kind, "switcher", keys)
+			part("j")
+			g.ran()
+			g.e.do(func() { g.e.withView(g.a, func() { g.e.selectChild(f, 1, false) }) })
+			g.step("~")
+			g.e.do(func() {
+				if n := f.bs.state.Cursor().Line; n != 0 {
+					t.Errorf("替わった子のカーソルの行 = %d, want 0", n)
+				}
+			})
+		})
+		if kind == inPane {
+			continue
+		}
+		t.Run(string(kind)+"、中で頼んだ窓", func(t *testing.T) {
+			t.Parallel()
+			g, f, part, _ := openPart(t, kind, "list", keys)
+			part("j")
+			g.ran()
+			var other *floatState
+			g.e.do(func() {
+				g.e.withView(g.a, func() {
+					other = openOther(g.e)
+					f.next = other
+				})
+			})
+			g.step("~")
+			g.e.do(func() {
+				if n := other.bs.state.Cursor().Line; n != 1 {
+					t.Errorf("窓のカーソルの行 = %d, want 1", n)
+				}
+			})
+		})
+		t.Run(string(kind)+"、フォーカスを失う", func(t *testing.T) {
+			t.Parallel()
+			g, f, part, _ := openPart(t, kind, "list", keys)
+			part("k") // k か kl かを、State が待つ
+			g.ran()
+			g.e.do(func() { g.e.withView(g.a, g.e.unfocusFloat) })
+			g.step("~")
+			g.e.do(func() {
+				if f.bs.state.Pending() {
+					t.Error("部品の State に途中のキーが残った")
+				}
+			})
+		})
+	}
+	// ペインの部品で、時間切れの対象でない回数だけを打って止まっても、時間切れのたびにタイマーを掛け直さず、回数は残す。
+	t.Run("ペインの回数", func(t *testing.T) {
+		t.Parallel()
+		g, f, part, _ := openPart(t, inPane, "list", keys)
+		part("2")
+		g.ran()
+		g.fire()
+		g.e.do(func() {
+			if g.a.keyOn != nil {
+				t.Error("タイマーを掛け直した")
+			}
+		})
+		part("j")
+		g.step("~")
+		g.e.do(func() {
+			if n := f.bs.state.Cursor().Line; n != 2 {
+				t.Errorf("2j の後の行 = %d, want 2", n)
+			}
+		})
+	})
+}
+
+// キーを文字として受けるファインダーの入力の行でも、途中のキーは入力の行で確定する。
+//
+// req: FR-41, FR-106
+func TestPendingKeyInFinder(t *testing.T) {
+	for _, kind := range []partPlace{inMuxPopup, inScreen} {
+		for steps, want := range map[string]string{
+			"j ~":   "f:j",
+			"j ~ k": "f:jk",
+			"j k":   "f:", // <Esc> になる
+		} {
+			t.Run(string(kind)+"、"+steps, func(t *testing.T) {
+				t.Parallel()
+				g, f, part, _ := openPart(t, kind, "finder", Config{Keymap: map[string]map[string]string{"insert": {"jk": "<Esc>"}}})
+				for _, s := range strings.Fields(steps) {
+					if s == "~" {
+						g.step(s)
+					} else {
+						part(s)
+					}
+					g.ran()
+				}
+				g.e.do(func() {
+					if got := f.bs.buf.Text(); got != want {
+						t.Errorf("入力 = %q, want %q", got, want)
+					}
+				})
+				if got := g.bufferText("a.txt"); got != partText {
+					t.Errorf("タブ = %q", got)
+				}
+			})
+		}
+	}
+}
