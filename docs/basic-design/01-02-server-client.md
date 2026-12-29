@@ -37,7 +37,8 @@ server は、部品の client ごとに、その部品を開いた編集の clie
 問い合わせは、`command/execute`、`provider/invoke` などである。
 定義へ移動の応答を待つ間に別のペインで 1 キー打っても、結果は問い合わせたペインに出る。
 始めた client が終わっているか、その拡張機能へまだ問い合わせていなければ（DAP の停止の知らせなど）、操作中の client に出す（`internal/editor` の `extView`）。
-ただし、ヘルプの語の一覧の窓は、待つ間に別の client が同じ拡張機能を呼んでも、`:help` を実行した client に出す（`windowClient`、#791、基本設計 7.2「ヘルプの語の一覧」）。
+ただし、本体が待っている窓は、待つ間に別の client が同じ拡張機能を呼んでも、コマンドを実行した client に出す（`windowClient`、#791）。
+待つのをやめたコマンドの窓の扱いは、基本設計 5.4「窓を開くコマンド」にある。
 
 拡張機能の問い（`choice/ask`、`input/ask`）は、元の client の画面と一緒に、ペインの部品の client の画面にも出すことがある（#409、`internal/editor` の `questionPane`）。
 対象は、問い合わせがペインの部品の client のキーから始まった問いである。

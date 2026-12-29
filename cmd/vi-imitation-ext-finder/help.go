@@ -24,8 +24,8 @@ const helpWordWidth = 12
 // help は、ヘルプの語のファインダーを開く（finder.help）。引数があれば、入力に入れて開く。
 //
 // req: FR-461
-func (f *finder) help(_ *server.Buffer, p *ext.CommandExecuteParams, done func()) error {
-	go f.openEditorListAsync(ext.ListHelp, argText(p), done)
+func (f *finder) help(_ *server.Buffer, p *ext.CommandExecuteParams, o opening) error {
+	go f.openEditorListAsync(ext.ListHelp, argText(p), o)
 	return nil
 }
 

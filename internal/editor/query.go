@@ -554,6 +554,7 @@ func (x *extQuery) Operator(ref editcmd.Ref, b *buffer.Buffer, q command.Operato
 
 // Action は、command/execute を問い合わせる。
 // 再生中（FR-19）は params の Sync を true にし、結果の Open（カーソルの移動）も、次の操作の前に行う。
+// 窓を開くと宣言したコマンドは、再生中でなければ、結果をここで待たずに、窓が出るまでキーを残す（windowAction。FR-518）。
 func (x *extQuery) Action(ref editcmd.Ref, b *buffer.Buffer, q command.ActionQuery, info command.QueryInfo) (buffer.Transaction, error) {
 	if tx, done, err := x.helpListAction(ref, b, q, info); done {
 		return tx, err
@@ -579,6 +580,11 @@ func (x *extQuery) Action(ref editcmd.Ref, b *buffer.Buffer, q command.ActionQue
 	}
 	if ref.Extension == introExtension {
 		return extManagerTx(b), x.e.showIntro(q.Text, info.Replaying)
+	}
+	if !info.Replaying {
+		if done, err := x.windowAction(ref, b, q); done {
+			return buffer.Transaction{BaseVersion: b.Version()}, err
+		}
 	}
 	p := ext.CommandExecuteParams{
 		Buffer: x.bs.id, Version: ext.Version(b.Version()), ID: ref.ID,

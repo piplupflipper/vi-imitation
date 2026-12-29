@@ -46,9 +46,9 @@ func TestMessageJSON(t *testing.T) {
 
 	t.Run("initialize", func(t *testing.T) {
 		roundTrip(t, InitializeParams{APIVersion: APIVersion, Settings: json.RawMessage(`{"a":1}`)},
-			`{"apiVersion":"0.55.0","settings":{"a":1}}`)
-		roundTrip(t, InitializeParams{APIVersion: APIVersion}, `{"apiVersion":"0.55.0"}`)
-		roundTrip(t, InitializeResult{APIVersion: APIVersion}, `{"apiVersion":"0.55.0"}`)
+			`{"apiVersion":"0.56.0","settings":{"a":1}}`)
+		roundTrip(t, InitializeParams{APIVersion: APIVersion}, `{"apiVersion":"0.56.0"}`)
+		roundTrip(t, InitializeResult{APIVersion: APIVersion}, `{"apiVersion":"0.56.0"}`)
 	})
 	t.Run("pane/resize", func(t *testing.T) {
 		roundTrip(t, PaneResizeParams{Panes: []PaneSize{{View: 3, Percent: 30}, {Buffer: 5}, {Buffer: 6, Cells: 40}}},
@@ -223,6 +223,8 @@ func TestStdExtMessageJSON(t *testing.T) {
 	t.Run("command/execute", func(t *testing.T) {
 		roundTrip(t, CommandExecuteParams{Buffer: 1, Version: 2, ID: "c", Sync: true},
 			`{"buffer":1,"version":2,"id":"c","cursor":{"line":0,"byte":0},"count":0,"sync":true}`)
+		roundTrip(t, CommandExecuteParams{Buffer: 1, Version: 2, ID: "c", WindowToken: "t"},
+			`{"buffer":1,"version":2,"id":"c","cursor":{"line":0,"byte":0},"count":0,"windowToken":"t"}`)
 		roundTrip(t, CommandExecuteResult{OK: true, Open: &EditorOpenParams{Buffer: &buf, Position: &pos, Focus: true}},
 			`{"ok":true,"open":{"buffer":4,"position":{"line":1,"byte":2},"focus":true}}`)
 	})

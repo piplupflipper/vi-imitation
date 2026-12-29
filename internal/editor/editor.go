@@ -512,9 +512,14 @@ type Editor struct {
 	wildMenuID uint64
 	// help は、ヘルプの状態のうち、本体の全体で 1 つだけ持つものである（help.go）。
 	help editorHelp
-	// windowWaits は、拡張機能の窓の待ちのうち、待っている途中のものと、待つのをやめたが応答がまだ届いていないものである。頼んだ順に並べる。
+	// windowWaits は、:help の一覧の待ちのうち、待っている途中のものと、待つのをやめたが応答がまだ届いていないものである。頼んだ順に並べる。
 	// 届いた窓が、どの待ちのものかを見分けるのに使う（windowwait.go の windowFor）。
 	windowWaits []*windowWait
+	// windowCommands は、宣言ファイルの opens で、窓を開くと宣言した拡張機能のコマンドの集合である（windowopens.go。FR-518）。
+	windowCommands map[editcmd.Ref]bool
+	// windowTokens は、そのコマンドの番号札から待ちへの表、windowTokenSeq は、番号札を最後に作った番号である（windowopens.go）。
+	windowTokens   map[string]*windowWait
+	windowTokenSeq uint64
 	// effects は、設定の keymap の下でキーが元の操作になるかの判定（keyeffect.go）である。最初に使うときに作る。
 	effects *keyEffects
 	// wildCollect は、ファイルの補完の候補を集める関数である。nil なら collectFiles を使う。テストが、集め終えない関数に差し替える。
@@ -780,6 +785,7 @@ func New(term Terminal, cfg Config) (*Editor, error) {
 		extClient:     map[string]*clientView{},
 		extFromPane:   map[string]paneMark{},
 		extPane:       map[string]*floatState{},
+		windowTokens:  map[string]*windowWait{},
 		finished:      make(chan struct{}),
 		questionGone:  make(chan struct{}, 1),
 		askGapEnd:     make(chan *askGap, 1),
@@ -812,6 +818,7 @@ func New(term Terminal, cfg Config) (*Editor, error) {
 	var w3 []error
 	e.exCommands, w3 = commandLineTable(cfg.Extensions)
 	warnings = append(warnings, w3...)
+	e.windowCommands = windowCommands(cfg.Extensions)
 	warnings = append(warnings, removedCommandWarnings(cfg.Keymap, e.exCommands)...)
 	e.aliases = cfg.CommandAliases
 	if cfg.IncrementWords != nil {

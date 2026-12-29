@@ -17,18 +17,18 @@
   ],
   "contributes": {
     "commands": [
-      { "id": "finder.files", "keys": "<Leader>ff", "description": "ファイルを探して開く" },
-      { "id": "finder.grep", "keys": "<Leader>fg", "description": "作業ディレクトリの下を rg で検索する" },
-      { "id": "finder.grepDir", "keys": "<Leader>f.", "description": "いまのファイルのディレクトリの下を rg で検索する" },
-      { "id": "finder.grepWord", "keys": "<Leader>fw", "description": "カーソルの下の語を rg で検索する" },
-      { "id": "finder.buffers", "keys": "<Leader>fb", "description": "タブを探して移る" },
-      { "id": "finder.lines", "keys": "<Leader>fl", "description": "いまのバッファの行を探して移る" },
-      { "id": "finder.keys", "keys": "<Leader>fk", "description": "キーの一覧を探す" },
-      { "id": "finder.commands", "keys": "<Leader>fc", "description": "コマンドを探す" },
-      { "id": "finder.registers", "keys": "<Leader>fr", "description": "レジスターと履歴を探して貼る" },
-      { "id": "finder.jumps", "keys": "<Leader>fj", "description": "ジャンプリストを探して移る" },
-      { "id": "finder.help", "keys": "<Leader>fh", "description": "ヘルプの語を探して :help で開く" },
-      { "id": "finder.resume", "keys": "<Leader>fp", "description": "最後のファインダーを最後の入力で開き直す" }
+      { "id": "finder.files", "keys": "<Leader>ff", "opens": "window", "description": "ファイルを探して開く" },
+      { "id": "finder.grep", "keys": "<Leader>fg", "opens": "window", "description": "作業ディレクトリの下を rg で検索する" },
+      { "id": "finder.grepDir", "keys": "<Leader>f.", "opens": "window", "description": "いまのファイルのディレクトリの下を rg で検索する" },
+      { "id": "finder.grepWord", "keys": "<Leader>fw", "opens": "window", "description": "カーソルの下の語を rg で検索する" },
+      { "id": "finder.buffers", "keys": "<Leader>fb", "opens": "window", "description": "タブを探して移る" },
+      { "id": "finder.lines", "keys": "<Leader>fl", "opens": "window", "description": "いまのバッファの行を探して移る" },
+      { "id": "finder.keys", "keys": "<Leader>fk", "opens": "window", "description": "キーの一覧を探す" },
+      { "id": "finder.commands", "keys": "<Leader>fc", "opens": "window", "description": "コマンドを探す" },
+      { "id": "finder.registers", "keys": "<Leader>fr", "opens": "window", "description": "レジスターと履歴を探して貼る" },
+      { "id": "finder.jumps", "keys": "<Leader>fj", "opens": "window", "description": "ジャンプリストを探して移る" },
+      { "id": "finder.help", "keys": "<Leader>fh", "opens": "window", "description": "ヘルプの語を探して :help で開く" },
+      { "id": "finder.resume", "keys": "<Leader>fp", "opens": "window", "description": "最後のファインダーを最後の入力で開き直す" }
     ]
   }
 }
