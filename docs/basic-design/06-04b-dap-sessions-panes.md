@@ -152,7 +152,20 @@ debugpy 1.8.20 のソースを読んだ見込み（省いたときも `runInTerm
 
 #### 複数のセッション
 
-複数のセッションの処理は、`cmd/vi-imitation-ext-dap` の `session.go`、`debugger.go`、`transport.go` の `spawnChild` にある（#412）。
+複数のセッションの処理は、`cmd/vi-imitation-ext-dap` の次のファイルにある（#412）。
+
+| ファイル | 処理 |
+|---|---|
+| `session.go` | 子のセッションの開始と、親を終えるときの子の終了 |
+| `transport.go` | 子のセッションのつなぎ方の決定（`spawnChild`） |
+| `selection.go` | 動いているセッションの一覧と、今のセッションの選択 |
+| `stopped.go` | 止まったセッションの記録と、止まった位置の表示 |
+| `resume.go` | 続行、ステップ実行、一時停止の送信 |
+| `breakpoints.go` | 全セッションへのブレークポイントの送信と、応答の統合 |
+| `waiter.go` | 再生中の操作が停止を待つセッションの判定 |
+| `startstop.go` | 最上位のセッションの開始、始め直し、終了 |
+| `cleanup.go` | 終わったセッションの後始末 |
+
 この処理は、基本設計 6.4「セッションと状態の分離」と「capabilities に応じた操作」の取り決めを実装している。
 
 スレッドの ID が未知かどうかは、ID とは別の項目に持つ。
