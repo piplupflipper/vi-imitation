@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -230,6 +233,58 @@ func TestInlayHintsOneInFlight(t *testing.T) {
 		if e.Kind == "inlayHint cancelled" {
 			t.Error("an inlayHint request was cancelled")
 		}
+	}
+}
+
+// TestInlayHintsContentModified は、ホバーが開いていないファイルを一時的に開いたために、文書が変わっていないのに ContentModified で終わった
+// 問い合わせを送り直し、ヒントを出すことを確かめる。続けて送り直すのは maxInlayRetries 回までで、文書を変えると数え直す。
+//
+// req: FR-256
+func TestInlayHintsContentModified(t *testing.T) {
+	h := startHost(t, hostOptions{
+		args: []string{"-inlay", "-inlay-delay", "1s", "-content-modified"}, maxRestarts: -1, settings: map[string]any{"inlayHints": true},
+		inlayInterval: 10 * time.Millisecond,
+	})
+	h.open(1, "a.go", "HINT")
+	other := filepath.Join(h.dir, "other.go")
+	if err := os.WriteFile(other, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	// interrupt は、次の問い合わせが届くのを待ち、答えの前に、別のファイルを一時的に開いて閉じる。
+	interrupt := func() {
+		t.Helper()
+		asked++
+		h.waitLog(fmt.Sprintf("%d 回目の inlayHint", asked), func(logEntry) bool { return h.inlayRequests() == asked })
+		_, p, ok := h.client().readyCaps()
+		if !ok {
+			t.Fatal("言語サーバーが稼働していない")
+		}
+		d, err := h.client().hold(p, other, "go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.release()
+	}
+	interrupt()
+	if got := h.virtualTextsAt(1, 1); len(got.VirtualTexts) != 1 {
+		t.Errorf("送り直した後のヒント = %+v, want 1 個", got)
+	}
+	asked++
+
+	// 応答が届くと数え直す。続けて取りやめられると、最初の問い合わせと maxInlayRetries 回の送り直しで止まる。
+	h.client().refreshInlay()
+	for range 1 + maxInlayRetries {
+		interrupt()
+	}
+	h.noVirtualTexts("送り直しの上限の後", 500*time.Millisecond)
+	if n := h.inlayRequests(); n != asked {
+		t.Errorf("textDocument/inlayHint の数 = %d, want %d", n, asked)
+	}
+	h.change(1, edit(0, 0, 0, 0, "b"))
+	interrupt()
+	if got := h.virtualTextsAt(1, 2); len(got.VirtualTexts) != 1 || got.VirtualTexts[0].Position != pos(0, 5) {
+		t.Errorf("編集の後のヒント = %+v", got)
 	}
 }
 

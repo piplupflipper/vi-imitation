@@ -35,6 +35,9 @@ import (
 // inlayInterval は、1 つの文書の textDocument/inlayHint を続けて送るときの間隔の下限である（仮）。
 const inlayInterval = 150 * time.Millisecond
 
+// maxInlayRetries は、文書が変わっていないのに ContentModified で終わった問い合わせを、続けて送り直す回数の上限である（仮）。
+const maxInlayRetries = 3
+
 // styleInlayHint は、インレイヒントの文字列に付ける色の種類の名前である（internal/ui の StyleInlayHint。FR-258）。
 // 本体の表に名前が無ければ（古い本体）、色を付けずに描く。
 const styleInlayHint = "inlayHint"
@@ -135,6 +138,8 @@ type inlayState struct {
 	dirty bool
 	// seq は、問い合わせを送るたびと、ヒントを消すたび（resetInlay）に増やす番号である。応答は、送ったときの番号が今の番号と同じときだけ使う。
 	seq uint64
+	// modified は、文書が変わっていないのに ContentModified で終わった応答が続いた回数である。応答が届くか、文書を変えたら 0 に戻す。
+	modified int
 	// shown は、空でない一覧を本体へ送ったまま、消していないことを表す。
 	shown bool
 }
@@ -216,6 +221,10 @@ func (c *client) fireInlay(d *document, gen uint64) {
 // 待っている間に契機が来ていれば（dirty）、もう一度問い合わせる。
 // 取り消し（RequestCancelled）と、言語サーバーが文書の変更で計算をやめた応答（ContentModified）は、ログに書かずに捨てる。
 //
+// ContentModified で終わり、この文書の版が問い合わせたときのままなら、続けて maxInlayRetries 回までは問い合わせ直す。
+// 言語サーバーは、ほかの文書を開くか閉じたときにも計算をやめる（ty 0.0.39。2026-12-29 に確認）。ホバーは、開いていないファイルを
+// 一時的に開いて閉じる（tempdoc.go）ので、この文書の次の契機（編集など）が来ないまま、古いヒントが残りうるためである。
+//
 // req: FR-255, FR-256
 func (c *client) awaitInlay(d *document, r *request, seq uint64) {
 	ctx, cancel := c.x.background()
@@ -236,9 +245,17 @@ func (c *client) awaitInlay(d *document, r *request, seq uint64) {
 	}
 	st.future = nil
 	live := c.docs[d.buffer] == d && st.seq == seq
+	if err == nil {
+		st.modified = 0
+	}
 	var rerr *rpc.Error
 	switch {
-	case err != nil && errors.As(err, &rerr) && (rerr.Code == codeRequestCancelled || rerr.Code == codeContentModified):
+	case err != nil && errors.As(err, &rerr) && rerr.Code == codeContentModified:
+		if d.current().version == r.version && st.modified < maxInlayRetries {
+			st.modified++
+			st.dirty = true
+		}
+	case err != nil && errors.As(err, &rerr) && rerr.Code == codeRequestCancelled:
 	case err != nil:
 		c.logf("%s: %s: %v", c.name(), lspInlayHint, err)
 	case live && c.inlayEnabled():

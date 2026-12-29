@@ -37,6 +37,8 @@
 //     "completion cancelled" の行を書く
 //   - -hover なら、そのファイルの JSON（hoverAnswers の形。hover.go）で textDocument/definition、documentSymbol、hover に答え、
 //     documentSymbolProvider を能力に入れる
+//   - -content-modified なら、文書の didOpen、didChange、didClose を受け取ったときに待たせている hover、definition、inlayHint に、
+//     ContentModified（-32801）で答え、"<メソッド> modified" の行を書く
 //   - 開いている文書の didOpen と、開いていない文書の didClose を受け取ったら、"protocol error" の行を書く
 //
 // 受け取ったメッセージと、各時点の文書の全文は、-log のファイルへ JSON の行で書き足す。
@@ -590,10 +592,14 @@ func request(ctx context.Context, req *rpc.Request, reply rpc.Replier) {
 		text := docs[p.TextDocument.URI]
 		mu.Unlock()
 		hints := inlayHints(text, p.Range)
+		changed := untilModified()
 		answerLater(ctx, func() {
 			if *inlayDelay > 0 {
 				select {
 				case <-time.After(*inlayDelay):
+				case <-changed:
+					replyModified(req.Method, reply)
+					return
 				case <-ctx.Done():
 					logEntry("inlayHint cancelled", nil)
 					_ = reply(nil, &rpc.Error{Code: -32800, Message: "cancelled"})
@@ -732,6 +738,7 @@ func formatEdits(text string) []map[string]any {
 
 func notification(_ context.Context, n *rpc.Notification) {
 	logEntry(n.Method, n.Params)
+	markModified(n.Method)
 	switch n.Method {
 	case "initialized":
 		go func() {

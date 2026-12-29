@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -275,6 +276,19 @@ func TestHoverDefinition(t *testing.T) {
 			link(h.shop, between("def total", "sum(items)"), spanOf(shopText, "total")),
 			py("def total(items) -> int") + where(42), md,
 		},
+		{
+			"説明から関数だと言える関数", "total", code("(function) def total(items) -> int"),
+			link(h.shop, between("def total", "sum(items)"), spanOf(shopText, "total")),
+			py("(function) def total(items) -> int") + where(42), md,
+		},
+		{
+			"関数の型の定数（pyright）", "MAX_IDS", code("(constant) def MAX_IDS(int) -> int"), h.maxIDs(),
+			py("(constant) def MAX_IDS(int) -> int") + "\n---\n```go\n" + maxIDs + "\n```" + where(7), md,
+		},
+		{
+			"スライスの変数（gopls）", "MAX_IDS", code("var MAX_IDS []string"), h.maxIDs(),
+			py("var MAX_IDS []string") + "\n---\n```go\n" + maxIDs + "\n```" + where(7), md,
+		},
 		{"定数", "MAX_IDS", code("Literal[100]"), h.maxIDs(), py("Literal[100]") + "\n---\n```go\n" + maxIDs + "\n```" + where(7), md},
 		{
 			"名前だけの Location の定数", "MAX_IDS", code("(constant) MAX_IDS: int"),
@@ -301,6 +315,11 @@ func TestHoverDefinition(t *testing.T) {
 			"一覧に無い関数の中の関数", "inner", code("def inner(x) -> int"),
 			link(h.shop, between("def inner", "return x"), spanOf(shopText, "inner")),
 			py("def inner(x) -> int") + where(36), md,
+		},
+		{
+			"一覧に無い関数の中の型", "inner", code("type inner struct {\n\tx int\n}"),
+			link(h.shop, between("def inner", "return x"), spanOf(shopText, "inner")),
+			py("type inner struct {\n\tx int\n}") + where(36), md,
 		},
 		{"モジュール", "shop", code("<module 'shop'>"), link(h.shop, lspRange{}, lspRange{}), py("<module 'shop'>") + where(1), md},
 		{
@@ -341,9 +360,9 @@ func TestHoverDefinition(t *testing.T) {
 			})
 		}
 	}
-	// 定義の無い 2 組と、説明が先に届いて関数だと分かる 2 組のほかは、どれも 1 回ずつ開いて閉じる。
+	// 定義の無い 2 組と、説明から関数だと言える 1 組のほかは、どれも 1 回ずつ開いて閉じる。
 	var want []string
-	for range 12 * 2 {
+	for range 17 * 2 {
 		want = append(want, "open:-1", "close")
 	}
 	h.checkShopLog(want...)
@@ -360,6 +379,157 @@ func TestHoverDefinition(t *testing.T) {
 	if m := receive(t, h.msgs, "message/show"); m.Level != ext.MessageInfo || m.Text != "ホバーの情報が無い" {
 		t.Errorf("message = %+v", m)
 	}
+}
+
+// シンボルの一覧に無いローカル変数は、型がスライス、配列、チャネル、関数でも、定義の行を出す。
+// 説明の形は、gopls 0.25.0、ty 0.0.39、pyright 1.1.410 の応答のものである（2026-12-29 に確認）。
+//
+// req: FR-515
+func TestHoverUnlistedVariable(t *testing.T) {
+	_, key := at("found")
+	h := startHover(t, hostOptions{comment: map[ext.BufferID]string{1: "# %s"}}, hoverWant{})
+	for _, c := range []string{
+		"var found []int", "var found [2]int", "var found chan int", "var found <-chan int", "var found func(x int) int", "var found map[string]int",
+		"(int, /) -> int", "def total(x: int) -> int", "(variable) def found(int) -> int",
+	} {
+		h.answer(hoverWant{
+			Definition: link(h.shop, spanOf(shopText, "𝄞, found = 1, name"), spanOf(shopText, "found")),
+			Hover:      map[string]any{key: code(c)},
+		})
+		h.hoverOn("found")
+		want := "```python\n" + c + "\n```\n---\n```go\n𝄞, found = 1, name  # 結果\n```\n---\n```\nshop.go:34\n```"
+		if got := h.popup().Text; got != want {
+			t.Errorf("popup =\n%s\nwant\n%s", got, want)
+		}
+	}
+}
+
+// 直前のコメントの全体が言語サーバーの説明に既にあれば、コメントの行を足さず、定義の行（行末のコメントを含む）だけを出す。
+// 一部だけがあるときは、すべて出す。
+//
+// req: FR-515
+func TestHoverDescribedComment(t *testing.T) {
+	_, key := at("MAX_IDS")
+	h := startHover(t, hostOptions{comment: map[ext.BufferID]string{1: "# %s"}}, hoverWant{})
+	const line, comment = "MAX_IDS = 100  # 1 回に指定できる ID の数", "# URL の長さの上限に\n# 収まる数にする\n"
+	for text, want := range map[string]string{
+		"URL の長さの上限に収まる数にする":             line,
+		"URL の長さの上限に\n収まる数にする\n\n[a](b)": line,
+		"URL の長さの上限に":                    comment + line,
+		"URL の長さの上限に収まる数にする。":            comment + line,
+	} {
+		text = "```go\nconst MAX_IDS untyped int = 100\n```\n\n---\n\n" + text
+		h.answer(hoverWant{Definition: h.maxIDs(), Hover: map[string]any{key: markdown(text)}})
+		h.hoverOn("MAX_IDS")
+		if got, whole := h.popup().Text, text+"\n---\n```go\n"+want+"\n```\n---\n```\nshop.go:7\n```"; got != whole {
+			t.Errorf("popup =\n%s\nwant\n%s", got, whole)
+		}
+	}
+}
+
+// コメントの中身が言語サーバーの説明に既にあるかは、空白と改行と Markdown のエスケープの違いを無視し、行の始まりから終わりまでの並びで比べる。
+//
+// req: FR-515
+func TestDescribes(t *testing.T) {
+	slash, hash, block := [2]string{"//", ""}, [2]string{"#", ""}, [2]string{"/*", "*/"}
+	for _, tt := range []struct {
+		name, text, comment string
+		marks               [2]string
+		want                bool
+	}{
+		{"同じ 1 行", "const A = 1\n\nA は、数である。\n", "// A は、数である。", slash, true},
+		{"字下げと空白の違い", "A  は、\t数である。", "\t//A は、数である。", slash, true},
+		{"説明の改行の違い", "一つ目。\n二つ目。", "// 一つ目。二つ目。", slash, true},
+		{"コメントの改行と空の行の違い", "一つ目。二つ目。", "// 一つ目。\n//\n// 二つ目。", slash, true},
+		{"説明の空の行を挟む", "一つ目。\n\n二つ目。\n三つ目。", "// 一つ目。\n// 二つ目。", slash, true},
+		{"エスケープ", `my\_value は \*p の値。`, "// my_value は *p の値。", slash, true},
+		{"文字参照", "a &lt; b&nbsp;&nbsp;c", "// a < b  c", slash, true},
+		{"エスケープされない説明", `C:\_x の場所`, `// C:\_x の場所`, slash, true},
+		{"前と後ろの記号", "数。", "/* 数。 */", block, true},
+		{"行の途中の一致（後ろ）", "棚の数を返す。", "# 棚", hash, false},
+		{"行の途中の一致（前）", "これは棚", "# 棚", hash, false},
+		{"一部の行だけ", "一つ目。", "// 一つ目。\n// 二つ目。", slash, false},
+		{"行の終わりの途中で終わる並び", "一つ目。\n二つ目。続き", "// 一つ目。\n// 二つ目。", slash, false},
+		{"記号だけのコメント", "a\n\nb", "//\n//", slash, false},
+		{"コメントが無い", "a", "", slash, false},
+		{"説明が空", "", "// a", slash, false},
+	} {
+		if got := describes(tt.text, strings.Split(tt.comment, "\n"), tt.marks); got != tt.want {
+			t.Errorf("%s: describes = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// 開いていないファイルを一時的に開くのは、言語サーバーの説明が届いてからにする。先に開くと、ty は計算中の説明を取りやめる。
+// 足す情報を待つ時間は、説明が届いた時点から数える。説明が誤りで終わったら、開かずに、残りの問い合わせを取り消す。
+//
+// req: FR-515
+func TestHoverContentModified(t *testing.T) {
+	_, key := at("MAX_IDS")
+	h := startHover(t, hostOptions{args: []string{"-content-modified"}, comment: map[ext.BufferID]string{1: "# %s"}, hoverExtra: time.Second}, hoverWant{})
+	gate := filepath.Join(h.dir, "gate")
+	w := hoverWant{Definition: h.maxIDs(), Hover: map[string]any{key: code("int")}, Wait: map[string]string{lspHover: gate}}
+	h.answer(w)
+	h.hoverOn("MAX_IDS")
+	h.waitCount(lspDefinition, 1)
+	// 足す情報の上限（1 秒）より長く、説明を待たせる。
+	time.Sleep(1200 * time.Millisecond)
+	h.noPopup()
+	if got := h.shopLog(); len(got) != 0 {
+		t.Errorf("説明を待つ間の shop.go の didOpen と didClose = %q, want none", got)
+	}
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if p := h.popup(); !strings.Contains(p.Text, "# 収まる数にする\nMAX_IDS = 100") || !strings.HasSuffix(p.Text, "shop.go:7\n```") {
+		t.Errorf("popup =\n%s", p.Text)
+	}
+	h.checkShopLog("open:-1", "close")
+
+	w.Fail, w.Wait = []string{lspHover}, map[string]string{lspDefinition: filepath.Join(h.dir, "never")}
+	h.answer(w)
+	h.hoverOn("MAX_IDS")
+	if m := receive(t, h.msgs, "message/show"); m.Level != ext.MessageError || !strings.HasPrefix(m.Text, "ホバーの情報を得られない") {
+		t.Errorf("message = %+v", m)
+	}
+	h.waitLog("取り消し", func(e logEntry) bool { return e.Kind == lspDefinition+" cancelled" })
+	h.checkShopLog("open:-1", "close")
+	if n := len(h.popups); n != 0 {
+		t.Errorf("popup/show が %d 個届いた", n)
+	}
+}
+
+// request.wait は、応答が届いていれば、ctx が終わっていても応答を返す。
+//
+// req: FR-515
+func TestRequestWaitReady(t *testing.T) {
+	_, key := at("MAX_IDS")
+	h := startHover(t, hostOptions{}, hoverWant{Hover: map[string]any{key: code("int")}})
+	p, _ := at("MAX_IDS")
+	r, err := h.client().send(1, 1, lspHover, func(*serverCapabilities) bool { return true }, positionParams(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-r.future.Ready()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range 100 {
+		var res *hoverResult
+		if err := r.wait(ctx, &res); err != nil || res == nil {
+			t.Fatalf("wait = %v, %v, want the answer", res, err)
+		}
+	}
+}
+
+// client は、fakels の client を返す。
+func (h *host) client() *client {
+	h.x.mu.Lock()
+	defer h.x.mu.Unlock()
+	for _, c := range h.x.clients {
+		return c
+	}
+	h.t.Fatal("client が無い")
+	return nil
 }
 
 // 足す情報の一部を得られなければ、得られた分だけを出し、誤りを知らせない。
@@ -609,12 +779,7 @@ func TestHoverServerExit(t *testing.T) {
 // req: FR-515
 func TestTempDocReferences(t *testing.T) {
 	h := startHover(t, hostOptions{}, hoverWant{})
-	h.x.mu.Lock()
-	var c *client
-	for _, v := range h.x.clients {
-		c = v
-	}
-	h.x.mu.Unlock()
+	c := h.client()
 	hold := func() *heldDoc {
 		t.Helper()
 		_, p, ok := c.readyCaps()
@@ -687,7 +852,7 @@ func TestHoverTimeout(t *testing.T) {
 		{lspDocumentSymbol, literal + where, []string{"open:-1", "close"}},
 	} {
 		t.Run(tt.method, func(t *testing.T) {
-			h := startHover(t, hostOptions{hoverExtra: 50 * time.Millisecond}, hoverWant{})
+			h := startHover(t, hostOptions{hoverExtra: 500 * time.Millisecond}, hoverWant{})
 			h.answer(hoverWant{Definition: h.maxIDs(), Hover: map[string]any{key: code("int")}, Wait: map[string]string{tt.method: filepath.Join(h.dir, "never")}})
 			h.hoverOn("MAX_IDS")
 			if got := h.popup().Text; got != tt.want {
@@ -705,8 +870,7 @@ func TestHoverTimeout(t *testing.T) {
 		gate := filepath.Join(h.dir, "gate")
 		h.answer(hoverWant{Definition: h.maxIDs(), Hover: map[string]any{key: code("int")}, Wait: map[string]string{lspHover: gate}})
 		h.hoverOn("MAX_IDS")
-		// 足す情報はそろった（一時的な文書を閉じた）が、説明を待つ。
-		h.waitLog("didClose", func(e logEntry) bool { return e.Kind == lspDidClose })
+		h.waitCount(lspDefinition, 1)
 		h.noPopup()
 		h.change(1, edit(0, 0, 0, 0, "x"))
 		if got := h.waitText(2); !strings.HasPrefix(got, "xShop") {
@@ -720,39 +884,37 @@ func TestHoverTimeout(t *testing.T) {
 			t.Errorf("popup = %+v", got)
 		}
 	})
-	// 説明が定義より遅ければ、関数かが分からないので、シンボルの一覧を問い合わせる。一覧に無い関数も、変数とみなさない。
-	for word, line := range map[string]int{"total": 42, "inner": 36} {
-		t.Run("説明が遅い関数 "+word, func(t *testing.T) {
-			h := startHover(t, hostOptions{}, hoverWant{})
-			gate := filepath.Join(h.dir, "gate")
-			_, key := at(word)
-			sel := spanOf(shopText, word)
-			h.answer(hoverWant{Definition: link(h.shop, sel, sel), Hover: map[string]any{key: code("def " + word + "(x)")}, Wait: map[string]string{lspHover: gate}})
-			h.hoverOn(word)
-			h.waitLog("didClose", func(e logEntry) bool { return e.Kind == lspDidClose })
-			if err := os.WriteFile(gate, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if got, want := h.popup().Text, fmt.Sprintf("```python\ndef %s(x)\n```\n---\n```\nshop.go:%d\n```", word, line); got != want {
-				t.Errorf("popup =\n%s\nwant\n%s", got, want)
-			}
-		})
-	}
 }
 
 // 言語サーバーの説明のコードが、名前を関数か、型かモジュールとして宣言しているかの判定を、実物の言語サーバーの説明の形で確かめる。
 //
 // req: FR-515
 func TestDeclares(t *testing.T) {
-	const function, typ, none = "関数", "型", ""
+	// callable は、関数の形だが、関数の型の変数と区別できないものである。
+	const function, callable, typ, none = "関数", "関数の形", "型", ""
 	for _, tt := range []struct{ code, name, want string }{
-		{"def inner(x) -> int", "inner", function},
-		{"def inner[T](x: T) -> T", "inner", function},
-		{"bound method Shop.find(\n    name: str\n) -> Item", "find", function},
+		{"(function) def print(\n    *values: object\n) -> None", "print", function},
+		{"(method) async def load(self) -> None", "load", function},
 		{"(method) Shop.find(name: string): string", "find", function},
+		{"(alias) function total(x: number): number\nimport total", "total", function},
 		{"func fmt.Println(a ...any) (n int, err error)", "Println", function},
-		{"def f(type: str, name: int)", "f", function},
-		{"def 合計(x)", "合計", function},
+		{"func (s *Shop) Find(name string) (string, error)", "Find", function},
+		{"func Map(x []int) []int // func[T any, U ~[]T](x U) U", "Map", function},
+		{"func Map[T any](x []T) []T", "Map", function},
+		{"def inner(x) -> int", "inner", callable},
+		{"def inner[T](x: T) -> T", "inner", callable},
+		{"bound method Shop.find(\n    name: str\n) -> Item", "find", callable},
+		{"def f(type: str, name: int)", "f", callable},
+		{"def 合計(x)", "合計", callable},
+		{"(constant) def HANDLER(int) -> int", "HANDLER", none},
+		{"(variable) def hook(int) -> int", "hook", none},
+		{"(int, /) -> int", "hook", none},
+		{"var Names []string", "Names", none},
+		{"field Items []string", "Items", none},
+		{"var Codes [3]int", "Codes", none},
+		{"var ch chan int", "ch", none},
+		{"var in <-chan int", "in", none},
+		{"field Hook func(int) int", "Hook", none},
 		{"<class 'Local'>", "Local", typ},
 		{"class Shop(\n    owner: str\n)", "Shop", typ},
 		{"(alias) new Shop(owner: string): Shop\nimport Shop", "Shop", typ},
@@ -772,10 +934,14 @@ func TestDeclares(t *testing.T) {
 		switch f, ty := declaresFunction(tt.code, tt.name), declaresType(tt.code, tt.name); {
 		case f && ty:
 			got = "両方"
+		case f && !declaresCallable(tt.code, tt.name):
+			got = "関数だが、関数の形でない"
 		case f:
 			got = function
 		case ty:
 			got = typ
+		case declaresCallable(tt.code, tt.name):
+			got = callable
 		}
 		if got != tt.want {
 			t.Errorf("%q の %q = %q, want %q", tt.code, tt.name, got, tt.want)

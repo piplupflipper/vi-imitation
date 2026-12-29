@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -72,27 +73,25 @@ func (x *extension) hover(ctx context.Context, _ *server.Buffer, p *ext.Provider
 // 1 つの本文にして popup/show で出す。どちらの情報も無ければそのことを知らせる。
 // r の応答を得られなければ知らせて false を返す。足す情報を得られないことは、ログに書くだけで知らせない。
 //
-// 足す情報を待つのは hoverExtra までである。r の応答がそれより遅ければ、その応答が届いた時点で出す。
+// 足す情報は、r の応答が届いてから集める。定義のファイルを一時的に開くと、言語サーバーが計算中の r を取りやめることがあるためである
+// （ty 0.0.39 は、文書を開くか閉じると、計算中の textDocument/hover を ContentModified で終える。2026-12-29 に確認）。
+// 足す情報を待つのは、r の応答が届いてから hoverExtra までである。
 //
 // req: FR-515
 func (x *extension) showHover(ctx context.Context, r, def *request, cursor ext.Position) bool {
-	var d *hoverDefinition
-	if def != nil {
-		ectx, cancel := context.WithTimeout(ctx, x.hoverExtra)
-		d = x.hoverDefinition(ectx, r, def, cursor)
-		cancel()
-	}
 	b, err := waitHoverBody(ctx, r)
 	if err != nil {
+		if def != nil {
+			_ = def.future.Cancel()
+		}
 		x.logf("%s: %v", lspHover, err)
 		x.showMessage(ext.MessageError, fmt.Sprintf("ホバーの情報を得られない: %v", err))
 		return false
 	}
-	if d != nil {
-		if d.isVariable(hoverWord(r, cursor), b.text) {
-			b.add(r.languageID, d.definitionLines())
-		}
-		b.add("", []string{d.where})
+	if def != nil {
+		ectx, cancel := context.WithTimeout(ctx, x.hoverExtra)
+		defer cancel()
+		x.addDefinition(ectx, r, def, hoverWord(r, cursor), &b)
 	}
 	if b.text == "" {
 		x.showMessage(ext.MessageInfo, "ホバーの情報が無い")
@@ -103,6 +102,26 @@ func (x *extension) showHover(ctx context.Context, r, def *request, cursor ext.P
 		x.logf("popup/show: %v", err)
 	}
 	return true
+}
+
+// addDefinition は、textDocument/definition の応答 def から、カーソルの位置の識別子 word の定義の情報を集め、本文 b の後ろに足す。
+//
+// 言語サーバーの説明から関数だと確かに言えるとき（declaresFunction）は、定義の場所だけを足す。
+// 関数に足すのは定義の場所だけなので、定義のファイルを言語サーバーへ開かずに済ませる。
+// 関数の多くは標準ライブラリなどの大きなファイルにあり、開くたびに言語サーバーが調べ直して、説明が遅れるためである
+// （pyright 1.1.410 の builtins.pyi。2026-12-29 に確認）。
+//
+// req: FR-515
+func (x *extension) addDefinition(ctx context.Context, r, def *request, word string, b *hoverBody) {
+	d := x.hoverDefinition(ctx, def, declaresFunction(firstCode(b.text), word))
+	if d == nil {
+		return
+	}
+	text := b.text
+	if d.isVariable(word, text) {
+		b.add(r.languageID, d.definitionLines(text))
+	}
+	b.add("", []string{d.where})
 }
 
 // hoverBody は、ホバーの本文と形式（plaintext か markdown）である。
@@ -185,14 +204,10 @@ type hoverDefinition struct {
 
 // hoverDefinition は、textDocument/definition の応答 r を待ち、最初の定義について情報を集める。
 // 得られなければ nil を、一部だけを得られたらその分だけを返す。ctx が終わったら、そろった分で戻る。
-//
-// textDocument/hover の応答 hover が先に届いていて、カーソルの位置 cursor の識別子が関数なら、定義の場所だけを返す。
-// 関数に足すのは定義の場所だけなので、定義のファイルを言語サーバーへ開かずに済ませる。
-// 関数の多くは標準ライブラリなどの大きなファイルにあり、開くたびに言語サーバーが調べ直して、説明が遅れるためである
-// （pyright 1.1.410 の builtins.pyi。2026-12-29 に確認）。
+// whereOnly が true なら、定義のファイルを読まずに、定義の場所だけを返す。
 //
 // req: FR-515
-func (x *extension) hoverDefinition(ctx context.Context, hover, r *request, cursor ext.Position) *hoverDefinition {
+func (x *extension) hoverDefinition(ctx context.Context, r *request, whereOnly bool) *hoverDefinition {
 	var raw json.RawMessage
 	err := r.wait(ctx, &raw)
 	var locs []location
@@ -213,12 +228,8 @@ func (x *extension) hoverDefinition(ctx context.Context, hover, r *request, curs
 			continue
 		}
 		d := &hoverDefinition{where: fmt.Sprintf("%s:%d", workPath(path), pos.Line+1), name: l.nameRange(), whole: l.definition()}
-		select {
-		case <-hover.future.Ready():
-			if b, err := waitHoverBody(ctx, hover); err == nil && declaresFunction(firstCode(b.text), hoverWord(hover, cursor)) {
-				return d
-			}
-		default:
+		if whereOnly {
+			return d
 		}
 		if err := x.readDefinition(ctx, r, path, d); err != nil {
 			x.logf("hover: %s: %v", path, err)
@@ -351,7 +362,7 @@ func (d *hoverDefinition) isVariable(word, text string) bool {
 		return variableKinds[d.symbol.Kind]
 	}
 	code := firstCode(text)
-	return word != "" && code != "" && d.nameText() == word && !declaresFunction(code, word) && !declaresType(code, word)
+	return word != "" && code != "" && d.nameText() == word && !declaresCallable(code, word) && !declaresType(code, word)
 }
 
 // nameText は、定義の名前の範囲の先頭にある、"." でつないだ識別子の、最後の識別子を返す（"self.owner" なら "owner"）。
@@ -379,12 +390,26 @@ func firstCode(text string) string {
 	return code
 }
 
-// declaresFunction は、言語サーバーの説明のコード code が、name を関数として宣言しているかを返す。
-// 名前の直後に括弧があり、同じ行のその前に型の宣言の語が無いことで見分ける。
-// 型を呼び出す位置の説明にも、コンストラクターの引数の括弧がある（ty と pyright の "class Shop(owner: str)"、vtsls の "new Shop(owner: string): Shop"）。
+// declaresFunction は、言語サーバーの説明のコード code から、name が関数だと確かに言えるかを返す。
+//
+// 行の先頭に関数の種類の表示（pyright と vtsls の "(function)"、"(method)"）か宣言の語（gopls の "func"、vtsls の "function"）があり、
+// 名前の直後に引数か型の引数の括弧があるときだけ true を返す。
+// ty 0.0.39 の "def total(x: int) -> int" は、同じ名前の別の変数に関数を入れたときの説明と区別できないので、false にする。
+// pyright 1.1.410 の "(constant) def HANDLER(int) -> int" は、Callable の変数である（2026-12-29 に確認）。
 func declaresFunction(code, name string) bool {
-	return name != "" && !declaresType(code, name) &&
-		regexp.MustCompile(`(^|[^\pL\pN_])`+regexp.QuoteMeta(name)+`\s*[(<\[]`).MatchString(code)
+	return name != "" &&
+		regexp.MustCompile(`(?m)^(\((function|method)\)|(\(alias\) )?function|func)[^\n]*[^\pL\pN_]`+regexp.QuoteMeta(name)+`[(<\[]`).MatchString(code)
+}
+
+// variableLabel は、言語サーバーが変数の説明の前に付ける種類の表示である（pyright の "(variable) def hook(int) -> int"）。
+var variableLabel = regexp.MustCompile(`^\s*\((variable|constant|parameter|property|field)\) `)
+
+// declaresCallable は、言語サーバーの説明のコード code が、name を関数の形（名前の直後に引数の括弧がある）で宣言しているかを返す。
+// 関数の型の変数も当てはまりうるので、シンボルの一覧に無い名前を、変数と言えないものとして扱うのに使う。
+// Go の "var rows []int" と "var hook func(x int) int" は、名前の直後が空白なので当てはまらない。
+func declaresCallable(code, name string) bool {
+	return name != "" && !variableLabel.MatchString(code) &&
+		regexp.MustCompile(`(^|[^\pL\pN_])`+regexp.QuoteMeta(name)+`(\[[^\n]*\]|<[^\n]*>)?\(`).MatchString(code)
 }
 
 // declaresType は、言語サーバーの説明のコード code が、name を型かモジュールとして宣言している（同じ行の名前の前に宣言の語がある）かを返す。
@@ -399,9 +424,10 @@ func declaresType(code, name string) bool {
 // 行の範囲は、定義の全体の範囲（シンボルの範囲か、textDocument/definition の範囲）で決め、分からなければ名前のある行だけにする。
 // コメントを除いて maxDefinitionLines 行を超えたら、残りの代わりに "…" の行を置く。
 // 字下げは、どの行にも共通する分を除く。
+// 直前のコメントの全体が言語サーバーの説明 text に既にあれば（describes）、コメントの行を付けない。
 //
 // req: FR-515
-func (d *hoverDefinition) definitionLines() []string {
+func (d *hoverDefinition) definitionLines(text string) []string {
 	rg := d.name
 	switch {
 	case d.symbol != nil && d.symbol.Range != nil:
@@ -409,8 +435,59 @@ func (d *hoverDefinition) definitionLines() []string {
 	case d.whole != nil:
 		rg = *d.whole
 	}
-	return definitionLines(d.doc.lines, d.doc.lines.rangeFromLSP(rg, d.doc.enc), d.comment)
+	at, comment := d.doc.lines.rangeFromLSP(rg, d.doc.enc), d.comment
+	if top := commentTop(d.doc.lines, at.Start.Line, comment); describes(text, d.doc.lines[top:at.Start.Line], comment) {
+		comment = [2]string{}
+	}
+	return definitionLines(d.doc.lines, at, comment)
 }
+
+// commentTop は、行 first の直前に続くコメントの行（comment の記号で囲む行）の最初の行を返す。無ければ first を返す。
+func commentTop(ls lines, first int, comment [2]string) int {
+	for first > 0 && isComment(ls[first-1], comment) {
+		first--
+	}
+	return first
+}
+
+// describes は、コメントの行 ls の中身（記号 marks を除いたもの）の全体が、言語サーバーの説明 text に既にあるかを返す。
+//
+// 空白と改行の違いは無視するが、説明の中の、行の始まりから行の終わりまでの並びと等しいときだけ、あるとみなす。
+// 行の途中の一致で、短いコメント（"棚"）を、別の文（"棚の数を返す。"）の一部とみなさないためである。
+// 言語サーバーは、Markdown の説明の記号をエスケープして返す（my\_value、&nbsp;）ので、解いたものとも比べる。
+// 中身が空なら false を返す。
+//
+// req: FR-515
+func describes(text string, ls []string, marks [2]string) bool {
+	squash := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	var want strings.Builder
+	for _, l := range ls {
+		l = strings.TrimSpace(l)
+		want.WriteString(squash(strings.TrimSuffix(strings.TrimPrefix(l, marks[0]), marks[1])))
+	}
+	if want.Len() == 0 {
+		return false
+	}
+	for _, t := range []string{text, html.UnescapeString(markdownEscape.ReplaceAllString(text, "$1"))} {
+		have := strings.Split(t, "\n")
+		for i := range have {
+			rest := want.String()
+			for _, l := range have[i:] {
+				var ok bool
+				if rest, ok = strings.CutPrefix(rest, squash(l)); !ok {
+					break
+				}
+				if rest == "" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// markdownEscape は、Markdown のバックスラッシュのエスケープ（ASCII の記号の前のもの）である。
+var markdownEscape = regexp.MustCompile("\\\\([!-/:-@\\[-`{-~])")
 
 // definitionLines は、ls のうち範囲 rg のある行と、直前に続くコメントの行（comment の記号で囲む行）を返す（hoverDefinition.definitionLines の doc）。
 func definitionLines(ls lines, rg ext.Range, comment [2]string) []string {
@@ -418,12 +495,8 @@ func definitionLines(ls lines, rg ext.Range, comment [2]string) []string {
 	if last > first && rg.End.Byte == 0 {
 		last--
 	}
-	top := first
-	for top > 0 && isComment(ls[top-1], comment) {
-		top--
-	}
 	var out []string
-	for _, l := range ls[top:min(last+1, first+maxDefinitionLines)] {
+	for _, l := range ls[commentTop(ls, first, comment):min(last+1, first+maxDefinitionLines)] {
 		out = append(out, strings.TrimRight(l, " \t\r"))
 	}
 	out = dedent(out)

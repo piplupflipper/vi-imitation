@@ -13,7 +13,37 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/rpc"
 )
 
-var hoverFile = flag.String("hover", "", "ホバーに使う問い合わせの答えのファイル（hoverAnswers の形の JSON）。問い合わせのたびに読む")
+var (
+	hoverFile       = flag.String("hover", "", "ホバーに使う問い合わせの答えのファイル（hoverAnswers の形の JSON）。問い合わせのたびに読む")
+	contentModified = flag.Bool("content-modified", false, "文書の didOpen、didChange、didClose を受け取ったら、待たせている hover、definition、inlayHint の答えを ContentModified（-32801）にする（ty 0.0.39 の代役）")
+)
+
+// modified は、-content-modified の通知を次に受け取ったときに閉じるチャネルである。mu で守る。
+var modified = make(chan struct{})
+
+// untilModified は、-content-modified の通知を次に受け取ったときに閉じるチャネルを返す。
+func untilModified() <-chan struct{} {
+	mu.Lock()
+	defer mu.Unlock()
+	return modified
+}
+
+// markModified は、文書の通知 method を受け取ったことを、答えを待たせているリクエストへ知らせる。
+func markModified(method string) {
+	if !*contentModified || method != "textDocument/didOpen" && method != "textDocument/didChange" && method != "textDocument/didClose" {
+		return
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	close(modified)
+	modified = make(chan struct{})
+}
+
+// replyModified は、method のリクエストに ContentModified で答え、"<method> modified" の行を書く。
+func replyModified(method string, reply rpc.Replier) {
+	logEntry(method+" modified", nil)
+	_ = reply(nil, &rpc.Error{Code: -32801, Message: "content modified"})
+}
 
 // hoverAnswers は、-hover のファイルの形である。
 //
@@ -92,6 +122,10 @@ func answerHover(ctx context.Context, req *rpc.Request, reply rpc.Replier) bool 
 		_ = reply(res, rerr)
 		return true
 	}
+	changed := untilModified()
+	if req.Method == "textDocument/documentSymbol" {
+		changed = nil // 一時的な文書への問い合わせなので、待つ間のほかの文書の通知では取りやめない（-content-modified の対象にしない）。
+	}
 	answerLater(ctx, func() {
 		for {
 			if _, err := os.Stat(wait); err == nil {
@@ -99,6 +133,9 @@ func answerHover(ctx context.Context, req *rpc.Request, reply rpc.Replier) bool 
 			}
 			select {
 			case <-time.After(2 * time.Millisecond):
+			case <-changed:
+				replyModified(req.Method, reply)
+				return
 			case <-ctx.Done():
 				logEntry(req.Method+" cancelled", nil)
 				_ = reply(nil, &rpc.Error{Code: -32800, Message: "cancelled"})

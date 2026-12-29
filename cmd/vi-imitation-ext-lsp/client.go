@@ -231,6 +231,7 @@ func (c *client) open(b *server.Buffer, reopen bool) {
 				TextDocument:   versionedTextDocumentIdentifier{URI: d.uri, Version: lspVersion(b.Version())},
 				ContentChanges: []contentChange{{Text: d.lspText()}},
 			})
+			d.inlay.modified = 0
 			c.scheduleInlay(p, d)
 			c.schedulePull(p, d)
 			c.scheduleInterFile(p, d)
@@ -360,6 +361,7 @@ func (c *client) change(e *server.BufferChangeEvent) {
 		TextDocument:   versionedTextDocumentIdentifier{URI: d.uri, Version: lspVersion(e.ToVersion)},
 		ContentChanges: changes,
 	})
+	d.inlay.modified = 0
 	c.scheduleInlay(p, d)
 	d.pull.timeouts = 0
 	c.schedulePull(p, d)
@@ -940,12 +942,17 @@ func (c *client) send(
 var errUnsupported = errors.New("language server does not support the request")
 
 // wait は、応答を待ち、結果を out へ読み込む。ctx が終わったら、言語サーバーへ $/cancelRequest を送って待つのをやめる。
+// 応答が届いていれば、ctx が終わっていても応答を返す。
 func (r *request) wait(ctx context.Context, out any) error {
 	select {
 	case <-r.future.Ready():
 	case <-ctx.Done():
-		_ = r.future.Cancel()
-		return ctx.Err()
+		select {
+		case <-r.future.Ready():
+		default:
+			_ = r.future.Cancel()
+			return ctx.Err()
+		}
 	}
 	return r.future.Result(out)
 }
