@@ -38,7 +38,7 @@
 //
 //   - definition、implementation、typeDefinition: textDocument/definition、implementation、typeDefinition の結果へ editor/open で移動する。
 //     候補が複数なら choice/ask で選ばせる。args の peek が true なら、editor/open の peek で移動先の写しを本体のポップアップに出させる
-//   - hover: textDocument/hover の結果を popup/show で表示させる
+//   - hover: textDocument/hover の結果に、定義の場所と、変数なら定義の行を足して、popup/show で表示させる（hover.go。FR-515）
 //   - references、documentSymbols、workspaceSymbols: 候補が 1 つならその場所へ移り、複数ならファインダーのポップアップで選ばせて、選んだ場所へ移る（finder.go。FR-418、FR-419）
 //   - format: textDocument/formatting（範囲があり言語サーバーが対応すれば textDocument/rangeFormatting）の結果をトランザクションにする
 //   - rename: args の text を新しい名前にして textDocument/rename を送り、結果を buffer/edit で適用する。
