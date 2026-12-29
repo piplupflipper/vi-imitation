@@ -157,7 +157,7 @@ func (e *Editor) popupRelayed(c *clientView, hold uint64, send func([]byte)) {
 // 窓の中の -remote で c のタブへ既に移っていれば（clientView.popupRemoted）、出さない。窓が開いた知らせと中継の知らせは、
 // 窓のコマンドの動作と並行に届くので、-remote の後に届くことがあり、出すと -remote の知らせを上書きする（#1066）。
 //
-// req: FR-342
+// req: FR-325, FR-342
 func (e *Editor) showPopupGuide(c *clientView, hold uint64, m ui.Message) {
 	if hold <= c.popupRemoted {
 		return
