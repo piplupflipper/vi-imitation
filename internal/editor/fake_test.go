@@ -566,6 +566,10 @@ func runFakeExt(mode string, results fakeResults) int {
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
 		s.OnView(func(_ context.Context, e *server.ViewEvent) {
+			if strings.HasPrefix(e.Item, "quiet") {
+				// fakePopup の quiet の項目では、何も知らせず、何もしない（知らせの順をテストが決めるため。popupnotice_test.go）。
+				return
+			}
 			// 再生中のファインダーの選択（view/selectSync。#676）。cherry（c）を入力 f:ch で選んだら応答しない（再生の期限で止まる）。
 			// 入力 f:cherr で選んだら、応答せずに拡張機能のプロセスを終わらせる。banana（b）を選んだら、fakeOpenedPath のファイルを
 			// editor/open で開き終えてから応答する。
@@ -1281,6 +1285,11 @@ func fakePopup(kind string) ext.PopupOpenParams {
 	case "files":
 		return ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{Kind: ext.ViewList, Title: "files", Items: []ext.ViewItem{
 			{ID: "open", Label: "opened.txt"}, {ID: "slow", Label: "slow"}, {ID: "late", Label: "late"},
+		}}}
+	case "quiet":
+		// 操作しても、拡張機能が何も知らせない木。
+		return ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{Kind: ext.ViewTree, Title: "quiet", Items: []ext.ViewItem{
+			{ID: "quiet-dir", Label: "dir", Children: []ext.ViewItem{{ID: "quiet-child", Label: "child"}}}, {ID: "quiet-leaf", Label: "leaf"},
 		}}}
 	case "asklist":
 		// 選ぶと input/ask で続けて聞く一覧（DAP の構成の一覧の後の inputs。#420）。
