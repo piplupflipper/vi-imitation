@@ -686,7 +686,7 @@ func TestOpensAnswerFirst(t *testing.T) {
 //
 // req: FR-518
 func TestOpensUndeclared(t *testing.T) {
-	for _, opens := range []ext.OpensKind{"", "input"} {
+	for _, opens := range []ext.OpensKind{"", "panel"} {
 		specs := helpFinderSpecs(t, helpFinderAnswerSlow)
 		specs[0].Manifest.Contributes.Commands[0].Opens = opens
 		if got := windowCommands(specs); len(got) != 0 {

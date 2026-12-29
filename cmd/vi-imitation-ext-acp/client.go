@@ -140,7 +140,7 @@ func (c *client) newServer() *server.Server {
 	s.OnBufferClose(c.onBufferClose)
 	s.OnView(c.onView)
 	s.Command(cmdPrompt, c.supported(c.prompt))
-	s.Command(cmdAsk, c.supported(c.noArgs(cmdAsk, c.ask)))
+	s.CommandAsync(cmdAsk, c.ask)
 	s.Command(cmdCancel, c.noArgs(cmdCancel, c.cancel))
 	s.Command(cmdShow, c.supported(c.noArgs(cmdShow, c.show)))
 	s.OnShutdown(func(context.Context, *server.ShutdownEvent) { c.stop() })

@@ -37,6 +37,19 @@ func (ts *testTmux) run(args ...string) string {
 	return strings.TrimSpace(out.String())
 }
 
+// popupRefused は、画面 s に、tmux のポップアップを開けない誤りが出ているかを返す。端末の繋がっていないセッションでは、一覧を画面の中に
+// 描いた後から、この誤りが届く。待たずに次のキーを打つと、後から届いた誤りが、拡張機能の知らせを上書きする（#787）。
+func popupRefused(s string) bool {
+	return strings.Contains(s, "ポップアップを開けないので")
+}
+
+// endDiscard は、一覧が出ないと決まった後に、本体が続けて打つキーを捨てている間（FR-519。1 秒）を、<CR> で終える。
+// 次に打つキーを、本体に受け取らせるために呼ぶ。
+func (ts *testTmux) endDiscard(pane string) {
+	ts.t.Helper()
+	ts.run("send-keys", "-t", pane, "Enter")
+}
+
 // waitPane は、ペインの画面が cond を満たすまで待ち、その画面を返す。
 func (ts *testTmux) waitPane(pane, what string, cond func(screen string) bool) string {
 	ts.t.Helper()
@@ -561,10 +574,13 @@ func TestChangesNoDiffInTmux(t *testing.T) {
 	ts.waitPane(p, "a.txt を開いた画面", func(s string) bool { return strings.Contains(s, "one") })
 	ts.run("send-keys", "-t", p, "-l", " gv")
 	ts.waitPane(p, "差分が無い知らせ", func(s string) bool { return strings.Contains(s, "HEAD との差分はありません") })
+	ts.endDiscard(p)
 	ts.run("send-keys", "-t", p, ":git.changesHead x", "Enter")
 	ts.waitPane(p, "引数を断った知らせ", func(s string) bool { return strings.Contains(s, "git.changesHead: 引数を取らない") })
+	ts.endDiscard(p)
 	ts.run("send-keys", "-t", p, ":git.changes main..HEAD", "Enter")
 	ts.waitPane(p, "範囲を断った知らせ", func(s string) bool { return strings.Contains(s, "範囲 main..HEAD は使えません") })
+	ts.endDiscard(p)
 	if n := len(ts.panes()); n != 1 {
 		t.Errorf("ペイン = %d, want 1", n)
 	}
@@ -579,6 +595,7 @@ func TestChangesNoDiffInTmux(t *testing.T) {
 	if s := ts.run("capture-pane", "-p", "-t", q); strings.Contains(s, "git の差分") {
 		t.Errorf("端末多重化ソフトの外で一覧が開いた:\n%s", s)
 	}
+	ts.endDiscard(q)
 	ts.run("send-keys", "-t", q, ":q!", "Enter")
 }
 
@@ -632,7 +649,7 @@ func TestChangesWorktreeInTmux(t *testing.T) {
 	ts.run("send-keys", "-t", p1, "-l", " gV")
 	ts.waitPane(p1, "差分の一覧", func(s string) bool {
 		return strings.Contains(s, "git の差分 main...HEAD  3/3") && strings.Contains(s, "M  a.txt") && strings.Contains(s, "A  sub") &&
-			strings.Contains(s, "?  nested/")
+			strings.Contains(s, "?  nested/") && popupRefused(s)
 	})
 	ts.run("send-keys", "-t", p1, "-l", "sub")
 	ts.waitPane(p1, "絞り込んだ一覧", func(s string) bool { return strings.Contains(s, "1/3") })
@@ -641,7 +658,7 @@ func TestChangesWorktreeInTmux(t *testing.T) {
 		return strings.Contains(s, "sub はサブモジュールなので見比べられません")
 	})
 	ts.run("send-keys", "-t", p1, "-l", " gV")
-	ts.waitPane(p1, "差分の一覧", func(s string) bool { return strings.Contains(s, "3/3") })
+	ts.waitPane(p1, "差分の一覧", func(s string) bool { return strings.Contains(s, "3/3") && popupRefused(s) })
 	ts.run("send-keys", "-t", p1, "-l", "nested")
 	ts.waitPane(p1, "絞り込んだ一覧", func(s string) bool { return strings.Contains(s, "1/3") })
 	ts.run("send-keys", "-t", p1, "Enter")

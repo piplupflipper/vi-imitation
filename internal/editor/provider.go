@@ -75,7 +75,7 @@ func (e *Editor) commandLineProvider(bs *bufferState, text string) error {
 }
 
 // providerAction は、キーかコマンドラインから呼んだ、提供者へ振り分ける操作を行う。
-// 結果の扱いは command/execute（Action）と同じである。
+// 結果の扱いは command/execute（Action）と同じである。一覧を開く操作では、再生中でなければ、窓が出るまでキーを残す（windowinput.go）。
 //
 // req: FR-94
 func (x *extQuery) providerAction(ref editcmd.Ref, b *buffer.Buffer, q command.ActionQuery, info command.QueryInfo) (buffer.Transaction, error) {
@@ -90,6 +90,9 @@ func (x *extQuery) providerAction(ref editcmd.Ref, b *buffer.Buffer, q command.A
 	p := ext.ProviderInvokeParams{
 		Operation: op, Buffer: x.bs.id, Version: ext.Version(b.Version()),
 		Cursor: toExtPos(q.Cursor), Count: count(q.Count, q.CountGiven), Args: args, Sync: info.Replaying,
+	}
+	if windowOperations[op] && !info.Replaying {
+		return buffer.Transaction{BaseVersion: b.Version()}, x.windowOperation(editcmd.Ref{Extension: extID, ID: string(op)}, p)
 	}
 	return x.invokeResult(editcmd.Ref{Extension: extID, ID: string(op)}, ext.MethodProviderInvoke, p, b, q, info)
 }

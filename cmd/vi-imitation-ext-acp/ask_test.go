@@ -208,7 +208,9 @@ func TestAskSendsNothing(t *testing.T) {
 func TestAskRefused(t *testing.T) {
 	check := func(t *testing.T, h *host, want string) {
 		t.Helper()
-		h.exec(cmdAsk, nil)
+		if res := h.exec(cmdAsk, nil); res.OK {
+			t.Error("ok = true, want false when no input/ask follows")
+		}
 		h.waitMessage(want)
 		h.waitIdle()
 		if len(h.inputs) != 0 {
@@ -503,6 +505,24 @@ func TestAskWorkDir(t *testing.T) {
 	if !strings.Contains(out, `"cwd":"/work"`) || !strings.Contains(out, "\n  a.go:1\n") {
 		t.Errorf("output = %q, want the working directory of the client", out)
 	}
+}
+
+// TestAskFirst は、opens の input を扱わない本体では、editor/state の応答を待たずに、受け付けた時点で応答することを確かめる。
+// 古い本体は、command/execute の応答を待つ間に editor/state を処理しない。
+func TestAskFirst(t *testing.T) {
+	h := askHost(t, fakeSettings(), "x")
+	h.called = func(p *ext.CommandExecuteParams) { p.WindowToken = "" }
+	answered := make(chan struct{})
+	h.mu.Lock()
+	h.stateHook = func() { <-answered }
+	h.mu.Unlock()
+	if res := h.exec(cmdAsk, nil); !res.OK {
+		t.Errorf("ok = false; messages = %v", h.messages())
+	}
+	close(answered)
+	<-h.inputs
+	h.inputAnswers <- ext.InputAskResult{Cancelled: true}
+	h.waitIdle()
 }
 
 // TestOldHost は、返答のペインの部品を持たない古い本体では、送らずに、要る版を知らせることを確かめる。

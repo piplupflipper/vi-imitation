@@ -47,7 +47,7 @@
 |---|---|---|
 | `contributes` の各項目の `description` | 操作の説明文。キーの一覧（基本設計 7.2「キーの既定値とヘルプ」）とヘルプに表示 | FR-90 |
 | `contributes.commands` の `modes` | 既定のキー（`keys`）を割り当てるモードの列 | FR-497 |
-| `contributes.commands` の `opens` | コマンドが開くものの種類。書ける値は、フォーカスを取る窓を表す `window` だけ | FR-518 |
+| `contributes.commands` の `opens` | コマンドが開くものの種類。書ける値は、フォーカスを取る窓を表す `window` と、1 行の入力の問いを表す `input` | FR-518、FR-529 |
 | `provides` | 引き受ける本体の操作の名前の列（`["definition", "hover"]` など、基本設計 5.5「LSP と DAP の提供者の宣言」） | FR-94 |
 | `contributes.popupKeys` | ポップアップの中だけで受け付けるキーと ID の組の列 | FR-69、FR-105、FR-269、FR-271 |
 | `contributes.statusline` | ステータス行とタブ行に足す部品の ID と説明文（基本設計 7.1「見た目の設定」） | FR-92 |
@@ -64,8 +64,10 @@
 
 `contributes.commands` の `opens` に `window` を書いたコマンドでは、本体は、窓が出るまでに打ったキーを出た窓に渡す（#791、基本設計 5.4「窓を開くコマンド」）。
 拡張機能は、`command/execute` の `windowToken` で受け取った番号札を、窓を開くリクエストの `windowToken` に付けて返す。
-`window` のほかの値と、`contributes.commands` のほかの項目（`contributes.popupKeys` など）に書いた `opens` は、警告にして無視する。
-`opens` は拡張機能 API 0.56.0 で使える。
+`input` を書いたコマンドでは、1 行の入力の問い（`input/ask`）が届くまでに打ったキーを、問いの答えにする（FR-529）。
+番号札は、`input/ask` の `windowToken` に付けて返す。
+ほかの値と、`contributes.commands` のほかの項目（`contributes.popupKeys` など）に書いた `opens` は、警告にして無視する。
+`opens` は拡張機能 API 0.56.0 で、値 `input` は 0.58.0 で使える。
 それより古い本体は `opens` を読まずに捨て、窓が出る前に打ったキーを元のバッファに渡す。
 
 `contributes.popupKeys` の項目は、`contributes` のほかの項目と同じ形（`id`、`keys`、`description`）で書く（#236）。

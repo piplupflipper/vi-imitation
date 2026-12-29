@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,6 +12,54 @@ import (
 	"github.com/piplupflipper/vi-imitation/ext/server"
 	"github.com/piplupflipper/vi-imitation/internal/rpc"
 )
+
+// StartInput は、本体が問いを受け取ってから、利用者の答えを待たずに戻る。本体が問いを断ったら、その誤りを返す。
+//
+// req: FR-529
+func TestStartInput(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("断る=%v", refused), func(t *testing.T) {
+			s := server.New()
+			var asked atomic.Pointer[rpc.Replier]
+			h := startWith(t, s, func(req *rpc.Request, reply rpc.Replier) bool {
+				switch req.Method {
+				case ext.MethodInputAsk:
+					time.Sleep(20 * time.Millisecond) // 本体が処理するまでの間
+					asked.Store(&reply)
+					if refused {
+						_ = reply(nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "refused"})
+					}
+				case ext.MethodEditorState:
+					_ = reply(ext.EditorStateResult{}, nil)
+				default:
+					return false
+				}
+				return true
+			})
+			h.ping(t) // Serve が動き出すのを待つ。
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			answer, err := s.StartInput(ctx, ext.InputAskParams{Title: "名前: ", WindowToken: "t"})
+			if refused {
+				if err == nil || answer != nil {
+					t.Fatalf("StartInput = %v, want the refusal", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply := asked.Load()
+			if reply == nil {
+				t.Fatal("本体が問いを受け取る前に戻った")
+			}
+			_ = (*reply)(ext.InputAskResult{Value: "a"}, nil)
+			if res, err := answer(ctx); err != nil || res.Value != "a" {
+				t.Errorf("answer = %+v, %v", res, err)
+			}
+		})
+	}
+}
 
 // Settle は、本体が応答の前に送った知らせを、OnView が処理し終えてから戻る。応答は知らせと別の goroutine へ渡るので、
 // OnView に時間がかかると、応答を受けただけでは、まだ処理していない。

@@ -106,9 +106,9 @@ func TestManifestValidate(t *testing.T) {
 		{
 			name: "commands の opens",
 			modify: func(m *Manifest) {
-				m.Contributes.Commands = []Contribution{{ID: "c", Opens: OpensWindow}, {ID: "d", Opens: "input"}}
+				m.Contributes.Commands = []Contribution{{ID: "c", Opens: OpensWindow}, {ID: "d", Opens: "panel"}, {ID: "e", Opens: OpensInput}}
 			},
-			warn: []string{`contributes.commands[1].opens "input" は未知の値なので無視する`},
+			warn: []string{`contributes.commands[1].opens "panel" は未知の値なので無視する`},
 		},
 		{
 			name: "commands のほかに書いた opens",

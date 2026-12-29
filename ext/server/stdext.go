@@ -86,6 +86,51 @@ func (s *Server) AskInput(ctx context.Context, p ext.InputAskParams) (ext.InputA
 	return call[ext.InputAskResult](ctx, s, ext.MethodInputAsk, p)
 }
 
+// StartInput は、AskInput と同じ input/ask を送り、本体が問いを受け取ったら、利用者の答えを待たずに戻る。答えは、返した answer で待つ。
+// 本体が問いを断ったら（改行を含む Title、input/ask を扱わない古い本体など）、その誤りを返す。
+//
+// 入力の行を開くコマンド（ext.OpensInput）は、これが戻ってから command/execute に応答する。利用者の答えを待ってから応答すると、
+// 答えが 1 分を過ぎたときに、本体が command/execute を打ち切る。
+//
+// 誤りを返したとき、answer は nil である。返さなかったら、answer を 1 回呼ぶ。ctx が終わると、戻る前なら問いを取り下げる。
+// 戻った後に取り下げるときは、answer に渡した ctx を取り消す。
+// Edit と同じく、ループの上から呼ぶと ErrEditInHandler を返す。answer も、ループの上から呼ばない。
+//
+// req: FR-529
+func (s *Server) StartInput(ctx context.Context, p ext.InputAskParams) (answer func(ctx context.Context) (ext.InputAskResult, error), err error) {
+	if err = p.Validate(); err != nil {
+		return nil, err
+	}
+	if onLoop(ctx, s) {
+		return nil, ErrEditInHandler
+	}
+	conn := s.conn.Load()
+	if conn == nil {
+		return nil, ErrNotRunning
+	}
+	f, err := conn.Go(ext.MethodInputAsk, p)
+	if err != nil {
+		return nil, err
+	}
+	// 送ったリクエストは積んだ順に届き、本体は届いた順に処理するので、後から送った editor/state の応答が届けば、問いも届いている。
+	if err = s.Settle(ctx); err != nil {
+		_ = f.Cancel()
+		return nil, err
+	}
+	select {
+	case <-f.Ready():
+		if err = f.Result(nil); err != nil {
+			return nil, err
+		}
+	default:
+	}
+	return func(ctx context.Context) (ext.InputAskResult, error) {
+		var res ext.InputAskResult
+		err := f.Wait(ctx, &res)
+		return res, err
+	}, nil
+}
+
 // SetDiagnostics は、本体へ diagnostic/set を送る。応答は待たない。どこから呼んでもよい。
 func (s *Server) SetDiagnostics(p ext.DiagnosticSetParams) error {
 	return s.notify(ext.MethodDiagnosticSet, p)

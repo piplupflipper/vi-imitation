@@ -128,20 +128,24 @@ type listResult struct {
 // 集めるのに失敗したら、failText に理由を付けて知らせる。
 // 候補が無ければ none を知らせ、1 つなら一覧を出さずにその候補へ移り（FR-419）、2 つ以上ならファインダーを開く（FR-418）。
 //
-// sync が false なら、受け付けたことだけを ok で応答し、集めて選ばせるのは後から行う。
-// sync が true（マクロの再生中）なら、集め終えてから応答する（FR-19）。
+// sync が false なら、受け付けたことだけを ok で応答し、集めて選ばせるのは後から行う。API 0.58.0 からの本体は、false で頼まない。
+// sync が true なら、集め終えてから応答する（FR-19）。本体は、再生中でなくても、窓が出るまでに打ったキーをファインダーへ渡すために、
+// 一覧の操作を true で頼む（FR-530）。
 // 候補が 1 つなら、その候補への移動を応答の open で返す。候補が無ければ、そのことを知らせて ok を false にし、再生を止める。
 // 2 つ以上なら、ファインダーを開いてから ok で応答する。本体は応答を待つ間に popup/open を処理してポップアップへフォーカスを移し、
 // 再生の残りのキー（記録したときにファインダーへ打った絞り込みの文字と <CR>）をポップアップへ渡す（ファジーファインダーの拡張機能と同じ。#246）。
 // 開けなければ ok を false にする。
 //
 // req: FR-418, FR-419, FR-19
-func (x *extension) runList(ctx context.Context, sync bool, reply func(ext.ProviderInvokeResult, error), method, failText string,
+func (x *extension) runList(ctx context.Context, p *ext.ProviderInvokeParams, reply func(ext.ProviderInvokeResult, error), method, failText string,
 	collect func(ctx context.Context) (listResult, error),
 ) {
-	if sync {
+	token := p.WindowToken // p は、ハンドラーが戻るまでの間だけ読める
+	if p.Sync {
 		go func() {
-			res, err := collect(ctx)
+			wctx, cancel := context.WithTimeout(ctx, x.requestTimeout)
+			defer cancel()
+			res, err := collect(wctx)
 			if err != nil {
 				x.logf("%s: %v", method, err)
 				x.showMessage(ext.MessageError, fmt.Sprintf("%s: %v", failText, err))
@@ -156,7 +160,7 @@ func (x *extension) runList(ctx context.Context, sync bool, reply func(ext.Provi
 				open := res.targets[0].open
 				reply(ext.ProviderInvokeResult{OK: true, Open: &open}, nil)
 			default:
-				reply(ext.ProviderInvokeResult{OK: x.openList(res)}, nil)
+				reply(ext.ProviderInvokeResult{OK: x.openList(res, token)}, nil)
 			}
 		}()
 		return
@@ -177,7 +181,7 @@ func (x *extension) runList(ctx context.Context, sync bool, reply func(ext.Provi
 		case 1:
 			x.open(res.targets[0].open, res.title+"の項目へ移れない")
 		default:
-			x.openList(res)
+			x.openList(res, token)
 		}
 	}()
 }
@@ -201,7 +205,7 @@ func (x *extension) references(ctx context.Context, _ *server.Buffer, p *ext.Pro
 		reply(ext.ProviderInvokeResult{OK: false}, nil)
 		return
 	}
-	x.runList(ctx, p.Sync, reply, lspReferences, "参照の一覧を得られない", func(ctx context.Context) (listResult, error) {
+	x.runList(ctx, p, reply, lspReferences, "参照の一覧を得られない", func(ctx context.Context) (listResult, error) {
 		targets, err := x.locationTargets(ctx, r)
 		if err != nil {
 			return listResult{}, err
@@ -233,7 +237,7 @@ func (x *extension) documentSymbols(ctx context.Context, _ *server.Buffer, p *ex
 		reply(ext.ProviderInvokeResult{OK: false}, nil)
 		return
 	}
-	x.runList(ctx, p.Sync, reply, lspDocumentSymbol, "シンボルの一覧を得られない", func(ctx context.Context) (listResult, error) {
+	x.runList(ctx, p, reply, lspDocumentSymbol, "シンボルの一覧を得られない", func(ctx context.Context) (listResult, error) {
 		var syms []documentSymbol
 		if err := r.wait(ctx, &syms); err != nil {
 			return listResult{}, err
@@ -297,7 +301,7 @@ func (x *extension) workspaceSymbols(ctx context.Context, b *server.Buffer, p *e
 		reply(ext.ProviderInvokeResult{OK: false}, nil)
 		return
 	}
-	x.runList(ctx, p.Sync, reply, lspWorkspaceSymbol, "シンボルの一覧を得られない", func(ctx context.Context) (listResult, error) {
+	x.runList(ctx, p, reply, lspWorkspaceSymbol, "シンボルの一覧を得られない", func(ctx context.Context) (listResult, error) {
 		var syms []documentSymbol
 		if err := r.wait(ctx, &syms); err != nil {
 			return listResult{}, err

@@ -439,6 +439,9 @@ func (h *host) exec(id string, args any) ext.CommandExecuteResult {
 	h.mu.Lock()
 	p := ext.CommandExecuteParams{Buffer: 1, Version: b.version, ID: id, Cursor: h.state.Cursor}
 	h.mu.Unlock()
+	if id == cmdAsk {
+		p.WindowToken = "window-1" // 宣言ファイルの opens に input を書いてある
+	}
 	if h.called != nil {
 		h.called(&p)
 	}
@@ -540,7 +543,7 @@ func (h *host) selectRange(mode ext.Mode, rs ...ext.Range) {
 	}
 }
 
-// ask は、acp.ask を呼び、出た input/ask を返す。
+// ask は、acp.ask を呼び、出た input/ask を返す。acp.ask は、番号札を付けた input/ask を送った後、答えを待たずに応答する。
 func (h *host) ask() ext.InputAskParams {
 	h.t.Helper()
 	if res := h.exec(cmdAsk, nil); !res.OK {
@@ -548,9 +551,12 @@ func (h *host) ask() ext.InputAskParams {
 	}
 	select {
 	case p := <-h.inputs:
+		if p.WindowToken != "window-1" {
+			h.t.Errorf("windowToken = %q", p.WindowToken)
+		}
 		return p
-	case <-time.After(testTimeout):
-		h.t.Fatalf("input/ask did not arrive; messages = %v", h.messages())
+	default:
+		h.t.Fatalf("input/ask had not arrived when %s was answered; messages = %v", cmdAsk, h.messages())
 		return ext.InputAskParams{}
 	}
 }
