@@ -659,7 +659,7 @@ func TestSendDeliversResultLater(t *testing.T) {
 	}
 }
 
-// 稼働中の拡張機能への問い合わせは、Send の後の変更（buffer/change）に追い越されず、送った順に届く（#772）。
+// 稼働中の拡張機能への問い合わせは、Send の後の変更（buffer/change）にも次の Send にも追い越されず、送った順に届く（#772）。
 // 追い越されると、拡張機能の複製のバージョン番号が問い合わせより進み、ext/server が問い合わせを誤りにする。
 //
 // req: FR-18
@@ -672,12 +672,16 @@ func TestSendKeepsOrder(t *testing.T) {
 	hs.h.Activate(ext.ActivationTextObject, "x.obj")
 	hs.waitState("x", StateRunning)
 
-	const n = 300
+	const n = 200
 	var want []string
 	for i := range n {
-		p := ext.MotionResolveParams{Buffer: 1, Version: ext.Version(b.Version())}
-		if _, err := hs.h.Send("x", ext.MethodMotionResolve, p, SendOptions{Tag: i}); err != nil {
-			t.Fatal(err)
+		// 問い合わせを 2 つ続けて送ってから変更を送る。偽の拡張機能は command/execute の ID を記録するので、問い合わせどうしの順も分かる。
+		for j := range 2 {
+			p := ext.CommandExecuteParams{Buffer: 1, Version: ext.Version(b.Version()), ID: fmt.Sprintf("q%d", 2*i+j)}
+			if _, err := hs.h.Send("x", ext.MethodCommandExecute, p, SendOptions{Tag: p.ID}); err != nil {
+				t.Fatal(err)
+			}
+			want = append(want, "command:"+p.ID+":withheld=false")
 		}
 		c, err := b.Apply(buffer.Transaction{BaseVersion: b.Version(), Edits: []buffer.Edit{{Text: "z"}}})
 		if err != nil {
@@ -686,12 +690,12 @@ func TestSendKeepsOrder(t *testing.T) {
 		if err := hs.h.ChangeBuffer(1, c); err != nil {
 			t.Fatal(err)
 		}
-		want = append(want, "request:"+ext.MethodMotionResolve, fmt.Sprintf("change:1:%d->%d", c.Before, c.After))
+		want = append(want, fmt.Sprintf("change:1:%d->%d", c.Before, c.After))
 	}
 
 	var got []string
 	for _, l := range hs.fakeState().Log {
-		if l == "request:"+ext.MethodMotionResolve || strings.HasPrefix(l, "change:") {
+		if strings.HasPrefix(l, "command:") || strings.HasPrefix(l, "change:") {
 			got = append(got, l)
 		}
 	}

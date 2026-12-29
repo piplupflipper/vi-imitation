@@ -159,7 +159,12 @@ func (q *Query) Cancel() {
 //
 // 稼働中の拡張機能へは、Send が戻る前に送信の列に積む。このため、Send の後に呼んだ [Host.ChangeBuffer] の buffer/change や、
 // 次の Send のリクエストより先に届く。拡張機能は、問い合わせた時点のバージョン番号の複製で答えられる。
-// 起動中の拡張機能へは、稼働中になった後に別の goroutine で送るので、起動を待つ間に変えたバッファの内容が先に届く。
+//
+// 稼働中になる前に呼んだ Send は、稼働中になった後に、問い合わせごとの goroutine が送る。このため、次の組は、呼んだ順に届くとは限らない（#1105）。
+//
+//   - 稼働中になる前に呼んだ Send どうし
+//   - 稼働中になる前に呼んだ Send と、稼働中になった直後に呼んだ Send
+//   - 稼働中になる前に呼んだ Send と、稼働中になった直後の buffer/change。起動を待つ間に変えたバッファの内容は、必ず先に届く
 //
 // req: FR-18
 func (h *Host) Send(id, method string, params any, opts SendOptions) (*Query, error) {
