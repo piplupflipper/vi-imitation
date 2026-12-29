@@ -316,6 +316,49 @@ func TestAskAgainBeforeInput(t *testing.T) {
 	}
 }
 
+// TestUnsentAnsweredEarly は、送れなかった質問を入れた入力の行に、<CR> をすぐ答えて送ったら、その質問を次の入力の行に残さないことを
+// 確かめる。続けて打った <Space>k<CR> では、StartInput が戻る前に答えが届く。その後の <Space>knew?<CR> は、new? だけを送る。
+//
+// req: FR-500, FR-529
+func TestUnsentAnsweredEarly(t *testing.T) {
+	s := fakeSettings()
+	s.Ask.Prompt = new(string) // 定型文は空
+	h := askHost(t, s, "x")
+	h.c.unsent = `{"op":"echo"}`
+	typed := map[string]string{"w1": "", "w2": "new?"}
+	h.asked = func(p ext.InputAskParams, reply rpc.Replier) {
+		_ = reply(ext.InputAskResult{Value: p.Default + typed[p.WindowToken]}, nil)
+	}
+	h.waitOK(h.askAgain("w1"), true)
+	h.waitOutput(`> {"op":"echo"}`)
+	h.waitIdle()
+	h.waitOK(h.askAgain("w2"), true)
+	h.waitOutput("new?")
+	h.waitIdle()
+	if out := h.outputText(); !strings.Contains(out, "> new?") {
+		t.Errorf("sent = %q, want only %q", out, "new?")
+	}
+}
+
+// TestUnsentInputFailed は、入力の行を出せなかった acp.ask が、送れなかった質問を失わせないことを確かめる。
+//
+// req: FR-500
+func TestUnsentInputFailed(t *testing.T) {
+	h := askHost(t, fakeSettings(), "x")
+	h.c.unsent = "typed before"
+	h.asked = func(_ ext.InputAskParams, reply rpc.Replier) {
+		_ = reply(nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "refused"})
+	}
+	h.waitOK(h.askAgain("w1"), false)
+	h.waitIdle()
+	h.asked = nil
+	if p := h.ask(); p.Default != "typed before" {
+		t.Errorf("default = %q, want the unsent question", p.Default)
+	}
+	h.inputAnswers <- ext.InputAskResult{Cancelled: true}
+	h.waitIdle()
+}
+
 // TestAskAgainAfterInput は、入力の行が出た後に続けて頼まれた acp.ask を、前の問いの答えで決めることを確かめる。取り消した直後なら受け付け、
 // 答えた直後なら、その質問を処理しているので断り、答えが届いていなければ断る。断った後も、次の acp.ask を受け付ける。
 // 番号札の空な古い本体でも同じである。

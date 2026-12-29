@@ -174,8 +174,8 @@ func (c *client) runAsk(in *askInput, buffer ext.BufferID, cursor ext.Position, 
 	question, err := c.srv.StartInput(ctx, ext.InputAskParams{Title: "質問: ", Default: initial, WindowToken: token})
 	c.mu.Lock()
 	in.question = question
-	if (err != nil || answered(question)) && c.unsent == "" {
-		c.unsent = unsent // 入力の行は出ていない（利用者が、出る前にやめた）ので、次の入力の行に入れる
+	if err != nil {
+		c.unsent = unsent // 入力の行は出ていないので、次の入力の行に入れる
 	}
 	c.mu.Unlock()
 	if err != nil {
@@ -183,6 +183,9 @@ func (c *client) runAsk(in *askInput, buffer ext.BufferID, cursor ext.Position, 
 		answer(false)
 		return
 	}
+	// 利用者が出る前にやめた問いには、本体が、受け取った時に取り消しを応答するので、もう届いている。続けて打った <CR> の答えも、
+	// もう届いていることがあるので、取り消しかどうかは、答えの中身で見る。
+	early := answered(question)
 	answer(true)
 	res, err := question.Answer(ctx)
 	if err != nil {
@@ -190,6 +193,11 @@ func (c *client) runAsk(in *askInput, buffer ext.BufferID, cursor ext.Position, 
 		return
 	}
 	if res.Cancelled {
+		if early {
+			c.mu.Lock()
+			c.unsent = unsent // 入力の行は出ていないので、次の入力の行に入れる
+			c.mu.Unlock()
+		}
 		return
 	}
 	q := strings.TrimSpace(res.Value)
