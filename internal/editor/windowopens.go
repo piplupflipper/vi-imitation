@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
@@ -21,7 +22,8 @@ import (
 // 本体は、コマンドを頼むたびに番号札を作り、command/execute に入れて渡す。拡張機能は、そのコマンドの窓を開く popup/open か pane/open に、
 // 受け取った番号札を付けて返す。届いた窓は、次のとおりに扱う。
 //
-//   - 待っているコマンドの番号札なら、頼んだ client に出し、残したキーを渡して待ちを終える
+//   - 待っているコマンドの番号札なら、頼んだ client に出し、残したキーを渡して待ちを終える。フォーカスを移して分割するペインでは、
+//     部品の client が繋いだ時に渡す（windowpane.go。FR-531）
 //   - 期限を過ぎたコマンドの番号札なら、頼んだ client に出すだけにする
 //   - 利用者がやめたコマンドか、終わった client のコマンドの番号札なら、断る（refuseWindow）
 //   - 番号札が無いか、知らない番号札なら、待ちと関係の無い窓として、待ちが無いときと同じに出す（extView の client）。残したキーは渡さない
@@ -108,7 +110,8 @@ func (e *Editor) keepWindowToken(w *windowWait) {
 }
 
 // opensAnswered は、番号札のある、待っている途中の待ち w への応答 res（err があれば失敗）を受ける。
-// 番号札の合う窓か問いが出ていれば、待ちは終わっているので（settleWindow、questionOpened）、ここに来たなら、開かずに終わっている。
+// 番号札の合う窓か問いが出ていれば、待ちは終わっているので（settleWindow、questionOpened）、開きかけのペイン（windowpane.go）のほかで
+// ここに来たなら、開かずに終わっている。開きかけのペインなら、応答に依らず、部品の client が繋ぐまで待ち続ける。
 //
 //   - 一覧を開く操作の提供者が、移動先を返したなら、移る（windowMoved）
 //   - 番号札の無い窓が出ているなら、それが頼んだ窓かを決められないので、残したキーだけを捨てる。続けて打つキーは、出ている窓が受ける
@@ -117,6 +120,9 @@ func (e *Editor) keepWindowToken(w *windowWait) {
 //
 // req: FR-519
 func (e *Editor) opensAnswered(w *windowWait, res *ext.CommandExecuteResult, err error) {
+	if w.float != nil {
+		return
+	}
 	switch {
 	case err != nil:
 	case !res.OK:
@@ -126,7 +132,7 @@ func (e *Editor) opensAnswered(w *windowWait, res *ext.CommandExecuteResult, err
 		return
 	case res.Transaction != nil || res.Open != nil:
 		err = errors.New("窓か入力の行を開くコマンドの応答の transaction と open は使えません")
-	case e.opensSince(w):
+	case e.openedSince(w) != nil:
 		held := w.heldInput
 		e.clearWindowWait(w)
 		if !e.asksClient(w.c) && (e.dropTyped(w.c) || held.any()) {
@@ -145,10 +151,17 @@ func (e *Editor) opensAnswered(w *windowWait, res *ext.CommandExecuteResult, err
 	e.failWindowWait(w, err)
 }
 
-// opensSince は、待ち w を頼んだ後に、その拡張機能が開いた窓が、w の client に出ているかを返す。
-func (e *Editor) opensSince(w *windowWait) bool {
-	f := e.viewOf(w.c).float
-	return f != nil && f.ext == w.ext && f.focused && f.id > w.since
+// openedSince は、待ち w を頼んだ後に、その拡張機能が開いて w の client に出ている、キーを受ける窓を返す。無ければ nil である。
+func (e *Editor) openedSince(w *windowWait) *floatState {
+	v := e.viewOf(w.c)
+	since := func(f *floatState) bool { return f != nil && f.ext == w.ext && f.takesKeys() && f.id > w.since }
+	if since(v.float) {
+		return v.float
+	}
+	if i := slices.IndexFunc(v.panes, since); i >= 0 {
+		return v.panes[i]
+	}
+	return nil
 }
 
 // windowClosedBy は、拡張機能が client c の自分の窓 f を閉じたことを、c の待ちに伝える。
@@ -159,4 +172,5 @@ func (e *Editor) windowClosedBy(f *floatState, c *clientView) {
 	if w := c.windowWait; w != nil && w.ext == f.ext && f.id <= w.since {
 		w.closed = true
 	}
+	e.paneClosed(f, c)
 }

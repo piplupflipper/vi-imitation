@@ -46,6 +46,10 @@ const (
 	gateUntoken gateMode = "untoken" // 番号札を付けずに窓を開いてから応答する
 	gateAnswer  gateMode = "answer"  // 応答してから、番号札を付けて窓を開く
 	gateNear    gateMode = "near"    // 番号札を付けて、フォーカスを取らない窓をカーソルの近くに開いてから応答する
+
+	gatePanePlain gateMode = "pane-plain" // 番号札を付けずに、フォーカスを移して分割するペインを頼んでから応答する
+	gatePaneBack  gateMode = "pane-back"  // 番号札を付けて、フォーカスを移さずに分割するペインを頼んでから応答する
+	gatePaneClose gateMode = "pane-close" // 番号札を付けて分割するペインを頼み、すぐに閉じてから応答する
 )
 
 // waitGate は、門のファイル paths のどれかができるまで待ち、その中身を返す。
@@ -110,6 +114,19 @@ func registerGateFinder(s *server.Server, gate string) {
 				popup.WindowToken = ""
 			case gateNear:
 				popup.Placement, popup.Component = ext.PopupAtCursor, ext.ViewComponent{Kind: ext.ViewText, Text: "近く"}
+			case gatePanePlain, gatePaneBack, gatePaneClose:
+				open = false
+				pane := ext.PaneOpenParams{Focus: mode != gatePaneBack, WindowToken: token, Component: ext.ViewComponent{
+					Kind: ext.ViewList, Items: []ext.ViewItem{{ID: "0", Label: "p0"}, {ID: "1", Label: "p1"}},
+				}}
+				if mode == gatePanePlain {
+					pane.WindowToken = ""
+				}
+				var r ext.PaneOpenResult
+				if r, err = s.OpenPane(context.Background(), pane); err == nil && mode == gatePaneClose {
+					_ = s.CloseView(r.View)
+					err = s.Settle(context.Background())
+				}
 			}
 			if open {
 				_, err = s.OpenPopup(context.Background(), popup)

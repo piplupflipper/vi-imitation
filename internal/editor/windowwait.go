@@ -79,10 +79,14 @@ type windowWait struct {
 	// command.ErrFailed を返す。
 	fallback func(err error) error
 	// from は、コマンドを打ったポップアップかペインの部品である。タブの中で打ったなら nil である（passKeys）。
+	// comp は、そのときの部品の client である。本体が画面の中に描く部品とタブでは nil である。
 	from *floatState
+	comp *component
 	// float は、待つ間に開いた、この待ちの窓である。answered は、応答が届いたことを表す。
 	float    *floatState
 	answered bool
+	// focusOver は、float のペインに部品の client が繋いだ後、元の端末がフォーカスを失うのを待つ上限を過ぎたことを表す（windowReady）。
+	focusOver bool
 	// at は、頼んだ時刻、since は、頼んだときの Editor.floatSeq である。これより番号の大きい窓は、頼んだ後に開いた。
 	at    time.Time
 	since uint64
@@ -108,6 +112,9 @@ func (e *Editor) startWindowWait(w *windowWait, method string, params any) error
 	delete(e.extFromPane, w.ext)
 	e.notePane(w.ext, e.paneActive)
 	w.c, w.from = c, e.float
+	if w.from != nil {
+		w.comp = w.from.remote
+	}
 	w.at, w.since = time.Now(), e.floatSeq
 	if _, err := e.host.Send(w.ext, method, params, exthost.SendOptions{Tag: windowWaitTag{w}, Timeout: windowWaitForget}); err != nil {
 		return err
@@ -118,19 +125,21 @@ func (e *Editor) startWindowWait(w *windowWait, method string, params any) error
 	} else {
 		e.windowWaits = append(e.windowWaits, w)
 	}
-	stop := e.stop
-	after := func(d time.Duration, f func()) func() bool {
-		return e.afterFunc(d, func() {
-			select {
-			case e.inspect <- f:
-			case <-stop:
-			}
-		})
-	}
-	stopNotice := after(windowWaitNotice, func() { e.noteWindowWait(w, true) })
-	stopLimit := after(e.windowTimeout(), func() { e.failWindowWait(w, exthost.ErrTimeout) })
+	stopNotice := e.afterInLoop(windowWaitNotice, func() { e.noteWindowWait(w, true) })
+	stopLimit := e.afterInLoop(e.windowTimeout(), func() { e.failWindowWait(w, exthost.ErrTimeout) })
 	w.stop = func() { stopNotice(); stopLimit() }
 	return nil
+}
+
+// afterInLoop は、d が過ぎたら f をイベントループで実行するタイマーを掛け、止める関数を返す。
+func (e *Editor) afterInLoop(d time.Duration, f func()) (stop func() bool) {
+	over := e.stop
+	return e.afterFunc(d, func() {
+		select {
+		case e.inspect <- f:
+		case <-over:
+		}
+	})
 }
 
 // windowTimeout は、窓が出るのを待つ上限である。
@@ -220,7 +229,7 @@ func (e *Editor) windowClient(extID string, w *windowWait) *clientView {
 // windowOpened は、読み込んでいる client に開いた窓 f が、待ち w の窓であることを覚える。w が nil なら、中身で見分けられる待ちの窓では
 // ないので、その client が待っていれば、後で決めるために覚える（adoptWindow）。待ちを終えるのは settleWindow である。
 func (e *Editor) windowOpened(w *windowWait, f *floatState) {
-	if d := e.view.withdrawn; d != nil && d.window == f.ext && f.focused {
+	if d := e.view.withdrawn; d != nil && d.window == f.ext && f.takesKeys() {
 		e.view.withdrawn = nil // 窓が出ないと決めた後に開いた窓でも、出た後のキーは窓が受ける
 	}
 	switch {
@@ -229,7 +238,7 @@ func (e *Editor) windowOpened(w *windowWait, f *floatState) {
 			o.other = f
 		}
 	case w.token != "":
-		if w.c.windowWait == w && f.focused {
+		if w.c.windowWait == w && f.takesKeys() {
 			w.float = f // 期限を過ぎた後に届いた窓と、フォーカスを取らない窓は、出すだけにする
 		}
 	default:
@@ -255,14 +264,15 @@ func (e *Editor) adoptWindow(w *windowWait) {
 	w.opened(w.float)
 }
 
-// settleWindow は、待ち w の窓が出ていれば、待ちを終える。:help の待ちは、応答も届いてから終える。w が nil なら何もしない。
+// settleWindow は、待ち w の窓が出ていて、残したキーを受けられれば（windowReady）、待ちを終える。:help の待ちは、応答も届いてから終える。
+// w が nil なら何もしない。
 // 終えると操作中の client が替わるので、窓を開くリクエストのための withView の外で呼ぶ。
 func (e *Editor) settleWindow(w *windowWait) {
 	if w == nil || w.c.windowWait != w {
 		return
 	}
 	if w.token != "" {
-		if w.float != nil {
+		if e.windowReady(w) {
 			e.endWindowWait(w) // 番号札が合ったので、応答を待たずに決まる
 		}
 		return
@@ -283,14 +293,16 @@ func (e *Editor) settleWindow(w *windowWait) {
 //
 //   - ポップアップは、頼んだ窓に替わって閉じる。その client が終わるまでに受けるキーも、出た窓が受ける（floatState.next）
 //   - ペインは開いたままなので、残したキーだけを移す。後から打つキーは、利用者がペインに戻って打ったものである
+//
+// もう一度実行すると閉じるコマンドを、閉じるペインの中で打ったなら（w.closed）、残したキーは、閉じた後の元のタブに移す。
 func (e *Editor) passKeys(w *windowWait) {
 	from, to := w.from, e.viewOf(w.c).float
 	switch {
-	case from == nil || to == nil || from == to:
-	case !from.pane:
+	case from == nil || from == to:
+	case from.pane && w.comp != nil && (to != nil || w.closed):
+		e.keys.detach(w.comp)
+	case !from.pane && to != nil:
 		from.next = to
-	case from.remote != nil:
-		e.keys.detach(from.remote)
 	}
 }
 
@@ -301,6 +313,10 @@ func (e *Editor) endWindowWait(w *windowWait) {
 		return
 	}
 	e.keys.dropMouse(w.c)
+	if f := w.float; f != nil && f.pane {
+		e.passToPane(w, f)
+		return
+	}
 	e.passKeys(w)
 	if !w.any() {
 		return
@@ -326,7 +342,7 @@ func (e *Editor) failWindowWait(w *windowWait, err error) {
 	if late && !c.detached {
 		e.adoptWindow(w)
 	}
-	if w.float != nil && !c.detached && e.viewOf(c).float == w.float {
+	if f := w.float; f != nil && !c.detached && (e.viewOf(c).float == f || f.pane && f.remote != nil) {
 		e.endWindowWait(w)
 		return
 	}
@@ -339,7 +355,7 @@ func (e *Editor) failWindowWait(w *windowWait, err error) {
 	if err = w.fallback(err); err != nil {
 		window, follow := "", true
 		if w.token != "" {
-			window, follow = w.ext, !late && !e.opensSince(w)
+			window, follow = w.ext, !late && e.openedSince(w) == nil
 		}
 		e.dropForWindow(c, window, w.heldInput, err, follow)
 		return
@@ -389,8 +405,13 @@ func (e *Editor) cancelWindowWait(w *windowWait) {
 	}
 	e.useClient(c)
 	e.adoptWindow(w)
-	if w.float != nil && e.float == w.float || w.token != "" && e.opensSince(w) {
-		e.closeFloat(true)
+	// 開きかけのペインも閉じる。後から繋ぐ部品の client は、部品が無いので終わる（attachComponent）。
+	f := w.float
+	if f == nil && w.token != "" {
+		f = e.openedSince(w)
+	}
+	if f != nil {
+		e.closeAnyFloat(f, true)
 	}
 	e.remap.reset()
 	if e.float == nil && e.cur.state.Recording() != 0 {
@@ -460,7 +481,7 @@ func (q *keyQueue) dropMouse(c *clientView) {
 func (e *Editor) interruptWindowWait() {
 	for _, c := range e.clients {
 		w := c.windowWait
-		if w == nil || e.asksClient(c) || !e.keys.interrupted(c) {
+		if w == nil || e.asksClient(c) || !e.keys.interrupted(c) || w.attached() {
 			continue
 		}
 		e.interrupt.Store(false)
@@ -477,7 +498,7 @@ func (e *Editor) interruptWindowWait() {
 // 窓が出ていれば <Esc> は窓を閉じるので、待つ間の <Esc> も同じ結果にする。問いを出している client の <Esc> は、問いへの答えである。
 func (e *Editor) escapeWindowWait() {
 	for _, c := range e.clients {
-		if w := c.windowWait; w != nil && !e.asksClient(c) && e.keys.contains(editcmd.Esc, c) {
+		if w := c.windowWait; w != nil && !e.asksClient(c) && !w.attached() && e.keys.contains(editcmd.Esc, c) {
 			e.keys.dropThrough(editcmd.Esc, c)
 			e.cancelWindowWait(w)
 		}

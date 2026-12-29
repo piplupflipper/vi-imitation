@@ -7,7 +7,7 @@
 拡張機能の標準エラー出力は、本体の記録（`--log` のファイル）に 1 行ずつ残る（`vi-imitation --docs debugging`）。
 
 <!-- generated:api-version:begin -->
-この本体の拡張機能 API の版は `0.58.0` である（`initialize` の `apiVersion`）。
+この本体の拡張機能 API の版は `0.59.0` である（`initialize` の `apiVersion`）。
 <!-- generated:api-version:end -->
 
 Go で書くときは、Go のモジュール `github.com/piplupflipper/vi-imitation` の公開パッケージ `ext`（メッセージの型）と `ext/server`（メッセージのループ、バッファの複製、ハンドラーの登録。`vi-imitation --docs script` に一覧がある）を使える。
@@ -154,7 +154,13 @@ s.CommandAsync("hello.pick", func(_ context.Context, _ *server.Buffer, p *ext.Co
 本体は、どちらでも、窓が開かなかったものとして扱う。
 `ok` が true なら、マクロの再生は止まらずに続く。
 
-分割したペインに開くコマンドと、`popup/show` やフォーカスを取らないポップアップを出すコマンドには書かない。
+フォーカスを移して分割するペイン（`pane/open` の `focus` が true）を開くコマンドにも、同じ `"opens": "window"` を書く（拡張機能 API 0.59.0 から）。
+番号札は、`pane/open` の `windowToken` に入れる。
+端末多重化ソフトの外では、本体が同じ部品を中央のポップアップに出すので、書き分けなくてよい。
+応答は、`pane/open` の応答を受けてから行う。
+分割が終わるまで待つ必要は無い。
+
+フォーカスを移さずに分割するペインを開くコマンドと、`popup/show` やフォーカスを取らないポップアップを出すコマンドには書かない。
 
 もう一度実行すると自分の窓を閉じるコマンドは、次のことも守る。
 
@@ -489,7 +495,10 @@ JSON の文字列である。
 
 contributes.commands のコマンドが開くものの種類である（Contribution の Opens）。
 
-- `"window"`（OpensWindow）: フォーカスを取る窓を、popup/open か、pane/open の中央のポップアップ（PaneCenter（center））で開くコマンドを表す。
+- `"window"`（OpensWindow）: フォーカスを取る窓を、popup/open か pane/open で開くコマンドを表す。
+  pane/open の窓は、中央のポップアップ（PaneCenter（center））と、API 0.59.0 からは、Focus を true にして分割したペインである。
+  分割したペインを端末多重化ソフトの外で頼むと、本体が中央のポップアップに出すので、同じ宣言がどちらでも働く。
+  0.56.0 から 0.58.0 までの本体は、分割したペインを窓とみなさない。残したキーと、1 秒の間に続けて打つキーを捨て、窓が出なかったと知らせる。
   本体は、コマンドを頼んでから窓が出るまで、利用者がその画面で打ったキーを残し、出た窓に渡す。元のバッファには渡さない。
   本体は、再生中でなくても command/execute の sync を true にして頼む。拡張機能は、次のことを守る。
     - 窓を開くリクエスト（PopupOpenParams、PaneOpenParams）の WindowToken に、CommandExecuteParams.WindowToken で受け取った番号札を入れる

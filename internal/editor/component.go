@@ -195,6 +195,7 @@ func (e *Editor) attachComponent(term Terminal, info ComponentInfo) error {
 		f.remote = comp
 		e.log.Info("部品の client を繋いだ", "view", view, "client", c.info.ID, "pane", f.pane)
 		go e.forwardInput(c, term, comp)
+		e.paneAttached(c, f)
 		return nil
 	}
 	return ErrUnknownView
@@ -251,6 +252,7 @@ func (e *Editor) componentGone(c *clientView, comp *component) {
 		f.remote = nil
 		e.closeAnyFloat(f, true)
 	})
+	e.paneClosed(f, c)
 }
 
 // closeAnyFloat は、読み込んでいる client の部品 f を閉じる。f がポップアップなら closeFloat、ペインなら closePane である。
@@ -624,7 +626,8 @@ func (e *Editor) later(f func()) {
 // Cells（#642）があれば、割るペインの client の端末の大きさと併せて、新しいペインの桁数（行数）を渡す（paneSize）。
 // Focus が false で、端末多重化ソフトが中のペインへフォーカスの通知を送る設定（Config.PaneFocusEvents）なら、
 // 部品の client の初めの状態を「フォーカスを失った」にさせる（floatState.startUnfocused。#669）。
-// w は、この部品を窓として頼んだ待ち（askedWindow）である。無ければ nil。中央のポップアップに出したときだけ、待ちの窓が出たものとする。
+// w は、この部品を窓として頼んだ待ち（askedWindow）である。無ければ nil。フォーカスを移して分割するペインでは、部品の client が繋いだ時か、
+// 中央のポップアップへ移した時に、待ちを終える（windowpane.go）。
 //
 // req: FR-115, FR-123, FR-147, FR-354, FR-392, FR-393, FR-411, FR-417
 func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest, w *windowWait) {
@@ -658,12 +661,13 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest, w *windowWait) {
 	}
 	e.floatSeq++
 	f.id = e.floatSeq
-	f.pane = true
+	f.pane, f.paneFocus = true, p.Focus
 	f.base = e.cur
 	f.shownTab = e.tab()
 	f.shownPath = f.shownTab.path
 	e.bindViewports(f)
 	e.panes = append(e.panes, f)
+	e.windowOpened(w, f)
 	e.startConsoleInsert(f)
 	// Wait（#575）なら、分割が戻って（失敗なら中央のポップアップへ移して）から、イベントループで応答する。
 	// 応答の Placement は、応答の時点で出している場所である（中央のポップアップへ移したら PaneCenter）。
@@ -691,12 +695,18 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest, w *windowWait) {
 		// （cursorhold.go の leaveFocus。PR #333 の再レビューの推奨 1）。開けなかったら、中央のポップアップが元の client のフォーカスを取る。
 		e.leaveFocus()
 	}
+	// 待っている窓で、打った端末がまだフォーカスの通知を受けていなければ、通知が届くかを、分割の前に端末多重化ソフトの設定で確かめる
+	// （windowpane.go）。1 回でも通知を受けていれば確かめない。
+	unknown := w != nil && w.float == f && w.c.windowWait == w && w.focus().v.Load() == focusUnknown
 	go func() {
 		defer e.recoverPanic()
 		// フォーカスを移さずに開くペインは、端末多重化ソフトが通知を送る設定なら、部品の client の初めの状態を「失った」にする
 		// （focus.go。FR-417）。設定は、部品の client を起動する前に、ここで 1 回だけ読む。
 		if !opts.Focus && focusEvents != nil && focusEvents() {
 			f.startUnfocused.Store(true)
+		}
+		if unknown && focusEvents != nil && focusEvents() {
+			f.focusEvents.Store(true)
 		}
 		err := open(pane, f.id, dir, opts)
 		if err == nil {
@@ -720,6 +730,7 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest, w *windowWait) {
 				e.openFloat(f)
 				e.showError(fmt.Errorf("ペインを開けないので、中央のポップアップに出します: %w", err))
 			})
+			e.settleWindow(w)
 		})
 	}()
 }

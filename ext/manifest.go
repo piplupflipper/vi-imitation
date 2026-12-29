@@ -217,7 +217,11 @@ type Contribution struct {
 // OpensKind は、contributes.commands のコマンドが開くものの種類である（Contribution の Opens）。
 type OpensKind string
 
-// OpensWindow は、フォーカスを取る窓を、popup/open か、pane/open の中央のポップアップ（PaneCenter）で開くコマンドを表す。
+// OpensWindow は、フォーカスを取る窓を、popup/open か pane/open で開くコマンドを表す。
+//
+// pane/open の窓は、中央のポップアップ（PaneCenter）と、API 0.59.0 からは、Focus を true にして分割したペインである（FR-531）。
+// 分割したペインを端末多重化ソフトの外で頼むと、本体が中央のポップアップに出すので、同じ宣言がどちらでも働く。
+// 0.56.0 から 0.58.0 までの本体は、分割したペインを窓とみなさない。残したキーと、1 秒の間に続けて打つキーを捨て、窓が出なかったと知らせる。
 //
 // 本体は、コマンドを頼んでから窓が出るまで、利用者がその画面で打ったキーを残し、出た窓に渡す。元のバッファには渡さない。
 // 本体は、再生中でなくても command/execute の sync を true にして頼む。拡張機能は、次のことを守る。

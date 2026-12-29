@@ -145,6 +145,11 @@ type floatState struct {
 	// 部品の client が繋いだら、その端末の初めの状態を「フォーカスを失った」にする（attachComponent）。
 	// tmux は、フォーカスの無いペインのプログラムが通知を求めても、失った通知を送らないためである。
 	startUnfocused atomic.Bool
+	// paneFocus は、pane/open でフォーカスを移して開いたペインであることを表す（takesKeys）。
+	paneFocus bool
+	// focusEvents は、コマンドを打った端末がまだフォーカスの通知を受けていないが、端末多重化ソフトが通知を送る設定なので、
+	// このペインへフォーカスが移ると失った通知が届くことを表す（windowReady）。OpenPane を呼ぶ goroutine が、OpenPane の前に置く。
+	focusEvents atomic.Bool
 	// anchor は、開いたときの base のカーソルである。transient のポップアップは、base のカーソルがここから動いたら閉じる。
 	anchor buffer.Position
 	// keys と trackKeys は、popup/show（ホバー）と popup/open のフォーカスの無いポップアップで、base の State が解釈したキーの数

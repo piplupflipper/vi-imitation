@@ -1135,6 +1135,9 @@ func (e *Editor) Run(ctx context.Context) error {
 			e.applySize()
 		case <-e.focusCh:
 			// 端末のフォーカスの状態が変わった（focus.go）。この周回の終わりの描画で、ステータス行を描き直す。
+			for _, c := range slices.Clone(e.clients) {
+				e.settleWindow(c.windowWait) // 開いたペインへフォーカスが移るのを待っていれば、終える（windowpane.go）
+			}
 		case <-e.questionGone:
 			// 取り下げた問いを列から外して知らせる（activeChoice の noteWithdrawn）。この後の描画で問いを画面から消す。
 			e.activeChoice()

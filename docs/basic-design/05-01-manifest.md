@@ -64,6 +64,7 @@
 
 `contributes.commands` の `opens` に `window` を書いたコマンドでは、本体は、窓が出るまでに打ったキーを出た窓に渡す（#791、基本設計 5.4「窓を開くコマンド」）。
 拡張機能は、`command/execute` の `windowToken` で受け取った番号札を、窓を開くリクエストの `windowToken` に付けて返す。
+窓は、フォーカスを取るポップアップと、フォーカスを移して分割するペイン（FR-531、拡張機能 API 0.59.0 から）である。
 `input` を書いたコマンドでは、1 行の入力の問い（`input/ask`）が届くまでに打ったキーを、問いの答えにする（FR-529）。
 番号札は、`input/ask` の `windowToken` に付けて返す。
 ほかの値と、`contributes.commands` のほかの項目（`contributes.popupKeys` など）に書いた `opens` は、警告にして無視する。
