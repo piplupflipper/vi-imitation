@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/internal/rpc"
 )
 
 // rng は、0 から数えた行とバイトの範囲を作る。
@@ -263,6 +264,96 @@ func TestAskRefused(t *testing.T) {
 		}
 		h.waitMessage("マクロの再生の中では使えない")
 	})
+}
+
+// askAgain は、番号札 token の acp.ask を送り、応答を待たずに戻る。
+func (h *host) askAgain(token string) *rpc.Future {
+	h.t.Helper()
+	f, err := h.conn.Go(ext.MethodCommandExecute, ext.CommandExecuteParams{Buffer: 1, Version: 1, ID: cmdAsk, WindowToken: token})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return f
+}
+
+// waitOK は、acp.ask の応答 f を待ち、ok が want であることを確かめる。
+func (h *host) waitOK(f *rpc.Future, want bool) {
+	h.t.Helper()
+	var res ext.CommandExecuteResult
+	if err := f.Wait(h.ctx(), &res); err != nil || res.OK != want {
+		h.t.Fatalf("res = %+v, %v, want ok = %v; messages = %v", res, err, want, h.messages())
+	}
+}
+
+// TestAskAgainBeforeInput は、入力の行が出る前にやめてすぐ頼み直した acp.ask を、断らないことを確かめる。2 回目は、本体が 1 回目の問いに
+// 取り消しを応答するより先に届く。送れなかった質問があれば、出なかった 1 回目でなく、2 回目の入力の行に入れる。
+//
+// req: FR-529, FR-500
+func TestAskAgainBeforeInput(t *testing.T) {
+	h := askHost(t, fakeSettings(), "x")
+	h.c.unsent = "typed before"
+	shown := make(chan ext.InputAskParams, 1)
+	h.asked = func(p ext.InputAskParams, reply rpc.Replier) {
+		if p.WindowToken != "w2" { // 利用者がやめた
+			_ = reply(ext.InputAskResult{Cancelled: true}, nil)
+			return
+		}
+		shown <- p
+		_ = reply(ext.InputAskResult{Cancelled: true}, nil)
+	}
+	second := make(chan *rpc.Future, 1)
+	h.mu.Lock()
+	h.stateHook = func() { second <- h.askAgain("w2") } // 1 回目が対象を問い合わせている間に届く
+	h.mu.Unlock()
+	h.askAgain("w1")
+	h.waitOK(<-second, true)
+	if p := <-shown; p.Default != "typed before" {
+		t.Errorf("default = %q, want the unsent question", p.Default)
+	}
+	h.waitIdle()
+	if msgs := h.messages(); len(msgs) != 0 {
+		t.Errorf("messages = %v", msgs)
+	}
+}
+
+// TestAskAgainAfterInput は、入力の行が出た後に続けて頼まれた acp.ask を、前の問いの答えで決めることを確かめる。取り消した直後なら受け付け、
+// 答えた直後なら、その質問を処理しているので断り、答えが届いていなければ断る。断った後も、次の acp.ask を受け付ける。
+// 番号札の空な古い本体でも同じである。
+//
+// req: FR-529, FR-497
+func TestAskAgainAfterInput(t *testing.T) {
+	for _, token := range []string{"w", ""} {
+		t.Run("番号札="+token, func(t *testing.T) {
+			h := askHost(t, fakeSettings(), "x")
+			replies := make(chan rpc.Replier, 1)
+			h.asked = func(_ ext.InputAskParams, reply rpc.Replier) { replies <- reply }
+			ask := func() rpc.Replier {
+				t.Helper()
+				h.waitOK(h.askAgain(token), true)
+				if token == "" { // 受け付けた時点の応答なので、問いを本体が受け取るまで待つ
+					h.waitFor(func() bool {
+						h.c.mu.Lock()
+						defer h.c.mu.Unlock()
+						return h.c.asking.question != nil
+					})
+				}
+				return <-replies
+			}
+			for range 50 { // 取り消しの直後
+				_ = ask()(ext.InputAskResult{Cancelled: true}, nil)
+			}
+			reply := ask()
+			h.waitOK(h.askAgain(token), false)
+			h.waitMessage("質問の入力を待っている")
+			_ = reply(ext.InputAskResult{Value: `{"op":"hang"}`}, nil)
+			h.waitOK(h.askAgain(token), false)
+			h.waitMessage("前の質問を処理している（acp.cancel で取り消せる）")
+			h.waitFor(func() bool { return h.exec(cmdCancel, nil).OK })
+			h.waitIdle()
+			_ = ask()(ext.InputAskResult{Cancelled: true}, nil)
+			h.waitIdle()
+		})
+	}
 }
 
 // TestAskReadOnly は、質問の会話でエージェントに書き込みをさせないことを確かめる。書き込みの能力と MCP サーバーを渡さず、

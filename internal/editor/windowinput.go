@@ -35,6 +35,7 @@ func (x *extQuery) windowOperation(ref editcmd.Ref, p ext.ProviderInvokeParams) 
 //
 // 残したキーは、一覧の絞り込みに向けて打ったものなので、移った先に渡さずに捨てて知らせる。このとき、続けて打つキーも短い間だけ捨てる。
 // 何も打っていなければ、続くキーは移った先で働く。
+// 移れなければ、窓を出せなかったときと同じく、開けない理由を知らせてキーを捨てる（dropForWindow）。
 //
 // 期限を過ぎていても移る（後から届いた窓を出すのと同じ）。利用者がやめたか、client が終わっていれば移らない。
 //
@@ -44,24 +45,30 @@ func (e *Editor) windowMoved(w *windowWait, res *ext.CommandExecuteResult) {
 	if w.refuse || c.detached {
 		return
 	}
-	move := func() {
+	move := func() error {
 		err := exthost.ValidateCommandResult(res)
 		if err == nil {
 			_, _, err = e.editorOpen(*res.Open)
 		}
-		if err != nil {
-			e.showError(w.fallback(err))
-		}
+		return err
 	}
 	if c.windowWait != w {
-		e.withView(c, move) // 利用者は操作を続けている。拡張機能の editor/open と同じ扱いにする
+		e.withView(c, func() { // 利用者は操作を続けている。拡張機能の editor/open と同じ扱いにする
+			if err := move(); err != nil {
+				e.showError(w.fallback(err))
+			}
+		})
 		return
 	}
 	e.clearWindowWait(w)
 	e.useClient(c)
 	e.keyActions++ // 利用者のキーで頼んだ移動である（doPendingOpens と同じ）
-	move()
+	err := move()
 	e.keyActions--
+	if err != nil {
+		e.dropForWindow(c, w.ext, w.heldInput, w.fallback(err), true)
+		return
+	}
 	if e.asksClient(c) || !e.dropTyped(c) && !w.any() {
 		return
 	}

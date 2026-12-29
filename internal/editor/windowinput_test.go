@@ -310,6 +310,16 @@ func TestOpensStandardAsk(t *testing.T) {
 		h.keys("<Esc>")
 		h.settle()
 	}
+	// 入力の行が出る前にやめて頼み直すと、前の問いを断った後に、頼み直した方の入力の行を出す。
+	for range 5 {
+		h.keys("ggVj<Space>kold<Esc><Space>kwhy?")
+		h.waitAnswer("why?")
+		h.checkText()
+		h.keys("<Esc>")
+		h.eventually("取り消し", func() bool { return h.e.activeChoice() == nil })
+		h.keys("<Esc>")
+		h.settle()
+	}
 	// 範囲を選ばずに呼ぶと、入力の行を出さずに断り、続けて打ったキーを捨てる。
 	h.keys(":acp.ask<CR>dd")
 	h.eventually("断り", func() bool {
@@ -399,6 +409,19 @@ func TestOpensOperation(t *testing.T) {
 			t.Errorf("移った後の dd = %q", got)
 		}
 	})
+	for _, typed := range []string{"dd", ""} {
+		t.Run("候補が 1 つで、移れない、"+typed, func(t *testing.T) {
+			h, g, _ := begin(t, "open:"+t.TempDir(), typed) // ディレクトリは、ファイルとして開けない
+			g.open("list")
+			h.eventually("待ちの終わり", func() bool { return h.e.view.windowWait == nil && h.e.keys.empty() })
+			if msg := h.message(); !strings.Contains(msg, "を開けない") || strings.Contains(msg, "移りました") || strings.Contains(msg, "捨てます") != (typed != "") {
+				t.Errorf("message = %q", msg)
+			}
+			h.keys("dd")
+			h.settle()
+			h.checkText()
+		})
+	}
 	t.Run("候補が 1 つで、上限の後", func(t *testing.T) {
 		h, g, ft := begin(t, "one", "dd")
 		ft.fire(ft.limit(t))

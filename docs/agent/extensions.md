@@ -254,6 +254,17 @@ s.CommandAsync("hello.toggle", func(_ context.Context, _ *server.Buffer, p *ext.
 待つ間に、番号札の合わない問い（ほかの拡張機能の問い、同じ拡張機能の `choice/ask` など）が届くと、それまでのキーは捨てられる。
 利用者がやめた後に届いた問いには、本体が `cancelled` を true にして応答する。
 
+前の問いを待つ間に次のコマンドを断る拡張機能は、次のことも守る。
+守らないと、利用者が問いの出る前に `<Esc>` でやめてすぐ実行し直したときに、2 回目を断り、続けて打った答えを捨てる。
+下の `hello.greet` の例のように、コマンドごとに問いを出すだけなら要らない。
+番号札で見分けるので、どちらの問いが先に届いてもよい。
+
+- コマンドを、届いた順に 1 つずつ、`StartInput` が戻るまで処理する。
+  順を決めるコードは、「窓を開くコマンド」の `hello.toggle` の例と同じである
+- 前の問いの答えがもう届いているかを、`StartInput` の返した問いの `Answered` で見る。
+  届いていれば（取り消しを含む）、前の問いの処理を終えてから、次のコマンドを受け付ける。
+  断るのは、届いていないときだけにする
+
 次は、`hello.greet` を登録するコードの例である。
 
 ```go
@@ -269,7 +280,7 @@ s.CommandAsync("hello.greet", func(_ context.Context, _ *server.Buffer, p *ext.C
 	}
 	go func() {
 		ctx := context.Background()
-		answer, err := s.StartInput(ctx, ext.InputAskParams{Title: "名前: ", WindowToken: token})
+		question, err := s.StartInput(ctx, ext.InputAskParams{Title: "名前: ", WindowToken: token})
 		if err != nil {
 			_ = s.ShowMessage(ext.MessageError, "hello.greet: "+err.Error())
 		}
@@ -279,7 +290,7 @@ s.CommandAsync("hello.greet", func(_ context.Context, _ *server.Buffer, p *ext.C
 		if err != nil {
 			return
 		}
-		res, err := answer(ctx)
+		res, err := question.Answer(ctx)
 		if err != nil || res.Cancelled {
 			return
 		}
@@ -509,6 +520,9 @@ contributes.commands のコマンドが開くものの種類である（Contribu
     - 問いを出さずに終わるときは、理由を message/show で知らせてから、OK を false にして応答する
     - 応答の Transaction と Open を使わない
     - 番号札が空なら、受け付けた時点で応答する。この宣言を扱わない古い本体は、応答を待つ間に、拡張機能からのリクエストを処理しない
+    - 前の問いを待つ間に次のコマンドを断るなら、コマンドを届いた順に 1 つずつ処理し、前の問いの答えが届いているか
+      （ext/server の InputQuestion.Answered）を見てから決める。利用者がやめてすぐ頼み直すと、前の問いを本体が断るより先に、
+      次のコマンドが届く
   待つ間に利用者が <Esc> か <C-c> を打つと、本体は待つのをやめる。その後に届いた、そのコマンドの番号札の問いは出さずに、
   Cancelled を true にして応答する。
 

@@ -39,9 +39,9 @@ func TestStartInput(t *testing.T) {
 			h.ping(t) // Serve が動き出すのを待つ。
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
-			answer, err := s.StartInput(ctx, ext.InputAskParams{Title: "名前: ", WindowToken: "t"})
+			q, err := s.StartInput(ctx, ext.InputAskParams{Title: "名前: ", WindowToken: "t"})
 			if refused {
-				if err == nil || answer != nil {
+				if err == nil || q != nil {
 					t.Fatalf("StartInput = %v, want the refusal", err)
 				}
 				return
@@ -53,10 +53,16 @@ func TestStartInput(t *testing.T) {
 			if reply == nil {
 				t.Fatal("本体が問いを受け取る前に戻った")
 			}
-			_ = (*reply)(ext.InputAskResult{Value: "a"}, nil)
-			if res, err := answer(ctx); err != nil || res.Value != "a" {
-				t.Errorf("answer = %+v, %v", res, err)
+			select {
+			case <-q.Answered():
+				t.Error("答えの前に Answered が閉じた")
+			default:
 			}
+			_ = (*reply)(ext.InputAskResult{Value: "a"}, nil)
+			if res, err := q.Answer(ctx); err != nil || res.Value != "a" {
+				t.Errorf("Answer = %+v, %v", res, err)
+			}
+			<-q.Answered()
 		})
 	}
 }

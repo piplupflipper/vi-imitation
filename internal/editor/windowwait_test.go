@@ -148,12 +148,12 @@ func registerGateAsk(s *server.Server, base string) {
 				reply(ext.CommandExecuteResult{}, nil)
 				return
 			}
-			wait, err := s.StartInput(context.Background(), ext.InputAskParams{Title: "名前: ", WindowToken: token})
+			q, err := s.StartInput(context.Background(), ext.InputAskParams{Title: "名前: ", WindowToken: token})
 			reply(ext.CommandExecuteResult{OK: err == nil}, nil)
 			if err != nil {
 				return
 			}
-			res, err := wait(context.Background())
+			res, err := q.Answer(context.Background())
 			if err != nil {
 				return
 			}

@@ -41,25 +41,46 @@ var (
 // 本体が input/ask を受け取ってから応答し、入力の行を出せないと分かったら、ok を false にして応答する。
 // 番号札が空なら（opens の input を扱わない古い本体）、受け付けた時点で応答する。応答を待つ間に editor/state を処理しないためである。
 //
+// 番号札があれば、届いた順に 1 つずつ、本体が問いを受け取るか、断ると決まるまで処理する。待つ間に利用者がやめて頼み直すと、
+// 前の問いが断られる前に次の acp.ask が届くので、前の問いの答えを見ずに決めると、頼み直した方を断ってしまう。
+//
 // req: FR-497, FR-529
 func (c *client) ask(ctx context.Context, b *server.Buffer, p *ext.CommandExecuteParams, reply func(ext.CommandExecuteResult, error)) {
-	res, err := c.supported(c.noArgs(cmdAsk, c.acceptAsk))(ctx, b, p)
+	res, err := c.supported(c.noArgs(cmdAsk, c.checkAsk))(ctx, b, p)
 	if err != nil || !res.OK {
 		reply(res, err)
 		return
 	}
-	answer := func(ok bool) { reply(ext.CommandExecuteResult{OK: ok}, nil) }
-	if p.WindowToken == "" {
-		answer(true)
-		answer = func(bool) {}
+	buffer, cursor, token := p.Buffer, p.Cursor, p.WindowToken // p は、ハンドラーが戻るまでの間だけ読める
+	if token == "" {
+		in, err := c.acceptAsk()
+		reply(ext.CommandExecuteResult{OK: err == nil}, nil)
+		if err == nil {
+			go c.runAsk(in, buffer, cursor, "", func(bool) {}) //nolint:gosec // G118: ハンドラーの ctx は戻ると無効になるので引き継がない
+		}
+		return
 	}
-	go c.runAsk(p.Buffer, p.Cursor, p.WindowToken, answer) //nolint:gosec // G118: ハンドラーの ctx は戻ると無効になるので引き継がない
+	prev, opened := c.askOpened, make(chan struct{})
+	c.askOpened = opened
+	go func() {
+		<-prev
+		answer := func(ok bool) {
+			reply(ext.CommandExecuteResult{OK: ok}, nil)
+			close(opened)
+		}
+		in, err := c.acceptAsk()
+		if err != nil {
+			answer(false)
+			return
+		}
+		c.runAsk(in, buffer, cursor, token, answer)
+	}()
 }
 
-// acceptAsk は、acp.ask を受け付けられるかを確かめ、受け付けたら、質問の入力を待っている印を立てる。印は runAsk が下ろす。
+// checkAsk は、acp.ask を、前の質問に関わらず断る場面かを確かめる。
 //
 // マクロの再生中は断る。input/ask の答えのキーはマクロに記録されないので、再生の中では送らない取り決めである（ext.InputAskParams）。
-func (c *client) acceptAsk(_ context.Context, b *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
+func (c *client) checkAsk(_ context.Context, b *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
 	if p.Sync {
 		return c.fail(cmdAsk + ": マクロの再生の中では使えない")
 	}
@@ -67,35 +88,70 @@ func (c *client) acceptAsk(_ context.Context, b *server.Buffer, p *ext.CommandEx
 		// 本体がバッファを送っていない（Withheld）。使えない理由は本体が知らせる。
 		return ext.CommandExecuteResult{OK: false}, nil
 	}
+	return ext.CommandExecuteResult{OK: true}, nil
+}
+
+// askInput は、acp.ask の 1 つの問いである。
+type askInput struct {
+	// question は、本体が受け取った問いである。受け取るまでは nil である。c.mu で守る。
+	question *server.InputQuestion
+	// done は、答えの後始末（質問を送るか、やめる）が済むと閉じる。
+	done chan struct{}
+}
+
+// acceptAsk は、今 acp.ask を受け付けられるかを確かめ、受け付けたら、質問の入力を待っている問いを作って c.asking に置く。
+// runAsk が外す。受け付けられなければ、理由を知らせて誤りを返す。
+//
+// 前の問いの答え（取り消しを含む）が届いていれば、その後始末が済むのを待ってから決める。答えの後に頼まれた acp.ask を、答えを待つ
+// goroutine が動く前に処理しても、断らないためである。
+//
+// req: FR-529
+func (c *client) acceptAsk() (*askInput, error) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if in := c.asking; in != nil && in.question != nil && answered(in.question) {
+		c.mu.Unlock()
+		<-in.done
+		c.mu.Lock()
+	}
 	err := c.question.readyLocked()
-	if err == nil && c.asking {
+	if err == nil && c.asking != nil {
 		err = errors.New("質問の入力を待っている")
 	}
-	if err == nil {
-		c.asking = true
-	}
-	c.mu.Unlock()
 	if err != nil {
-		return c.fail(cmdAsk + ": " + err.Error())
+		c.showError(cmdAsk + ": " + err.Error())
+		return nil, err
 	}
-	return ext.CommandExecuteResult{OK: true}, nil
+	c.asking = &askInput{done: make(chan struct{})}
+	return c.asking, nil
+}
+
+// answered は、問い q の答え（取り消しを含む）が届いているかを返す。
+func answered(q *server.InputQuestion) bool {
+	select {
+	case <-q.Answered():
+		return true
+	default:
+		return false
+	}
 }
 
 // runAsk は、選択範囲とそのテキストを取ってから、入力の行を出し、答えを質問の会話へ送る。
 // 入力の行を出している間に選択とバッファが変わっても、送るのは呼んだときの範囲とテキストである。
-// buffer と cursor は、呼んだときのバッファとカーソルである（selection）。token は、コマンドの番号札である
-// （ext.InputAskParams.WindowToken）。answer は、入力の行を出せたかを command/execute に応答する。利用者の答えを待つ前に呼ぶ。
+// in は、acceptAsk の返した問いである。buffer と cursor は、呼んだときのバッファとカーソルである（selection）。
+// token は、コマンドの番号札である（ext.InputAskParams.WindowToken）。answer は、入力の行を出せたかを command/execute に応答する。
+// 利用者の答えを待つ前に、1 回だけ呼ぶ。
 //
 // 入力を待つ間に、ペインの入力の行から次の質問が始まっていると、送れない。打った質問を失わせないように覚え、
 // 次の acp.ask の入力の行に、定型文の代わりに入れる。
 //
 // req: FR-497, FR-498
-func (c *client) runAsk(buffer ext.BufferID, cursor ext.Position, token string, answer func(ok bool)) {
+func (c *client) runAsk(in *askInput, buffer ext.BufferID, cursor ext.Position, token string, answer func(ok bool)) {
 	defer func() {
 		c.mu.Lock()
-		c.asking = false
+		c.asking = nil
 		c.mu.Unlock()
+		close(in.done)
 	}()
 	sel, err := c.selection(buffer, cursor)
 	if err != nil {
@@ -108,23 +164,29 @@ func (c *client) runAsk(buffer ext.BufferID, cursor ext.Position, token string, 
 	if p := c.settings.Ask.Prompt; p != nil {
 		initial = *p
 	}
-	if c.unsent != "" {
-		initial, c.unsent = c.unsent, ""
+	unsent := c.unsent
+	if unsent != "" {
+		initial, c.unsent = unsent, ""
 	}
 	c.mu.Unlock()
 	// 利用者の答えを待つので、期限を付けない。本体が終われば、接続が閉じて戻る。
 	ctx := context.Background()
-	wait, err := c.srv.StartInput(ctx, ext.InputAskParams{Title: "質問: ", Default: initial, WindowToken: token})
-	var res ext.InputAskResult
-	if err == nil {
-		answer(true)
-		res, err = wait(ctx)
+	question, err := c.srv.StartInput(ctx, ext.InputAskParams{Title: "質問: ", Default: initial, WindowToken: token})
+	c.mu.Lock()
+	in.question = question
+	if (err != nil || answered(question)) && c.unsent == "" {
+		c.unsent = unsent // 入力の行は出ていない（利用者が、出る前にやめた）ので、次の入力の行に入れる
 	}
+	c.mu.Unlock()
 	if err != nil {
 		c.showError(cmdAsk + ": 質問の入力の行を出せない: " + err.Error())
-		if wait == nil {
-			answer(false)
-		}
+		answer(false)
+		return
+	}
+	answer(true)
+	res, err := question.Answer(ctx)
+	if err != nil {
+		c.showError(cmdAsk + ": 質問の入力の行を出せない: " + err.Error())
 		return
 	}
 	if res.Cancelled {

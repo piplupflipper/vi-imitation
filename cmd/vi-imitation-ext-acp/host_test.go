@@ -110,6 +110,8 @@ type host struct {
 	// inputs は、届いた input/ask である。inputAnswers に積んだ応答で答える。
 	inputs       chan ext.InputAskParams
 	inputAnswers chan ext.InputAskResult
+	// asked は、nil でなければ、届いた input/ask を inputs に積む代わりに受け、応答する時を決める。
+	asked func(ext.InputAskParams, rpc.Replier)
 	// asks は、届いた choice/ask である。answers に積んだ応答で答える。
 	asks    chan ext.ChoiceAskParams
 	answers chan ext.ChoiceAskResult
@@ -245,7 +247,12 @@ func (h *host) request(ctx context.Context, req *rpc.Request, reply rpc.Replier)
 			}
 		}()
 	case ext.MethodInputAsk:
-		h.inputs <- decodeJSON[ext.InputAskParams](h.t, req.Params)
+		p := decodeJSON[ext.InputAskParams](h.t, req.Params)
+		if h.asked != nil {
+			h.asked(p, reply)
+			return
+		}
+		h.inputs <- p
 		go func() {
 			select {
 			case a := <-h.inputAnswers:
@@ -611,7 +618,7 @@ func (h *host) waitIdle() {
 	h.waitFor(func() bool {
 		h.c.mu.Lock()
 		defer h.c.mu.Unlock()
-		return h.c.work.turn == nil && h.c.question.turn == nil && !h.c.asking
+		return h.c.work.turn == nil && h.c.question.turn == nil && h.c.asking == nil
 	})
 }
 
