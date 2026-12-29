@@ -229,6 +229,10 @@ command/execute の params である。
   再生の結果を変えない表示（popup/show、message/show）は、true でも後から届けてよい。
   ポップアップを開くコマンドは、開いてから応答する。宣言ファイルの opens に window を書いたコマンド（OpensWindow（window）。API 0.56.0 から）と、
   本体の :help が呼ぶ finder.help では、再生中でなくても true にする（窓が出るまでに打ったキーを、窓へ渡すため）。
+- `windowToken`（`string`、省ける）: このコマンドの窓の番号札である（API 0.56.0 で足した）。宣言ファイルの opens に window を書いたコマンド
+  （OpensWindow（window））を、再生中でないときに頼むと入る。ほかでは空である。
+  拡張機能は、このコマンドの窓を開く popup/open か pane/open の WindowToken に、受け取った値をそのまま入れる。空なら空のまま入れてよい。
+  値の形は決まっていない。本体は、頼むたびに違う値にし、同じ値を使い回さない。
 - `withheld`（`bool`、省ける）: 本体が Buffer を不正な UTF-8 か大きすぎるために拡張機能へ送っていない（[BufferOpenParams]）ことを表す。
   拡張機能は Buffer の複製を持っていないが、バッファを使わないコマンド（デバッグの再開など）は実行できる。
   バッファを使うコマンドは、OK を false で返す。本体は、送っていないために使えないことを利用者へ知らせる。
@@ -1680,6 +1684,8 @@ Placement が PaneCenter（center） のときと、端末多重化ソフトの�
   中央のポップアップに出すとき（PaneCenter（center）、端末多重化ソフトの外、ペインを開けなかったとき）は読まない。
   API 0.39.0 までの本体は Cells を読まずに捨て、Size で割る。拡張機能は、上限のつもりの百分率を Size に入れておけば、
   古い本体でもその百分率で開く。
+- `windowToken`（`string`、省ける）: この部品を頼んだコマンドの番号札（CommandExecuteParams.WindowToken）である（API 0.56.0 で足した）。
+  扱いは PopupOpenParams.WindowToken と同じである。キーを渡すのは、中央のポップアップに出したときだけである。
 
 #### `ViewComponent`
 
@@ -1906,6 +1912,9 @@ popup/open の params である。
 - `component`（`ViewComponent`）
 - `placement`（`PopupPlacement`、省ける）: 置き場所である。省くと PopupAtCursor（cursor） である。
 - `focus`（`bool`、省ける）: PopupAtCursor（cursor） のポップアップに、開いた時点でフォーカスを入れるかである。PopupCenter（center） では常に入れる。
+- `windowToken`（`string`、省ける）: この窓を頼んだコマンドの番号札（CommandExecuteParams.WindowToken）である（API 0.56.0 で足した）。
+  本体は、番号札の合う窓だけを、そのコマンドの窓とみなし、頼んだ client に出して、窓が出るまでに打ったキーを渡す。
+  省くか、本体の知らない値なら、どのコマンドの窓でもないものとして出す。古い本体は読まずに捨てる。
 
 #### `PopupPlacement`
 

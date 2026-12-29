@@ -223,6 +223,8 @@ func TestStdExtMessageJSON(t *testing.T) {
 	t.Run("command/execute", func(t *testing.T) {
 		roundTrip(t, CommandExecuteParams{Buffer: 1, Version: 2, ID: "c", Sync: true},
 			`{"buffer":1,"version":2,"id":"c","cursor":{"line":0,"byte":0},"count":0,"sync":true}`)
+		roundTrip(t, CommandExecuteParams{Buffer: 1, Version: 2, ID: "c", WindowToken: "t"},
+			`{"buffer":1,"version":2,"id":"c","cursor":{"line":0,"byte":0},"count":0,"windowToken":"t"}`)
 		roundTrip(t, CommandExecuteResult{OK: true, Open: &EditorOpenParams{Buffer: &buf, Position: &pos, Focus: true}},
 			`{"ok":true,"open":{"buffer":4,"position":{"line":1,"byte":2},"focus":true}}`)
 	})

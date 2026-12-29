@@ -151,7 +151,6 @@ func (e *Editor) query(bs *bufferState, ref editcmd.Ref, method string, params a
 	e.extClient[ref.Extension] = e.view
 	delete(e.extFromPane, ref.Extension)
 	e.notePane(ref.Extension, e.paneActive)
-	e.noteAsk(ref.Extension, true)
 	e.tagSeq++
 	tag := queryTag(e.tagSeq)
 	timeout := e.syncTimeout()

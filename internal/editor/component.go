@@ -378,9 +378,6 @@ func (e *Editor) noteViewClient(f *floatState, act viewAct) {
 		return
 	}
 	e.extClient[f.ext] = e.view
-	if act != viewActOther {
-		e.noteAsk(f.ext, true) // 選んだ項目やキーで、拡張機能が次の窓を開くことがある（windowwait.go）
-	}
 	if f.pane {
 		e.notePane(f.ext, f)
 	} else {
@@ -602,7 +599,7 @@ func (e *Editor) later(f func()) {
 // Cells（#642）があれば、割るペインの client の端末の大きさと併せて、新しいペインの桁数（行数）を渡す（paneSize）。
 // Focus が false で、端末多重化ソフトが中のペインへフォーカスの通知を送る設定（Config.PaneFocusEvents）なら、
 // 部品の client の初めの状態を「フォーカスを失った」にさせる（floatState.startUnfocused。#669）。
-// w は、この部品を窓として頼んだ待ち（windowFor）である。無ければ nil。中央のポップアップに出したときだけ、待ちの窓が出たものとする。
+// w は、この部品を窓として頼んだ待ち（askedWindow）である。無ければ nil。中央のポップアップに出したときだけ、待ちの窓が出たものとする。
 //
 // req: FR-115, FR-123, FR-147, FR-354, FR-392, FR-393, FR-411, FR-417
 func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest, w *windowWait) {
@@ -621,13 +618,12 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest, w *windowWait) {
 		_ = ev.ReplyError(err)
 		return
 	}
-	center := p.Placement == ext.PaneCenter || e.cfg.OpenPane == nil || pane == ""
-	if center && e.refuseWindow(w, func(id ext.ViewID) error { return ev.Reply(ext.PaneOpenResult{View: id, Placement: ext.PaneCenter}) }) {
+	if e.refuseWindow(w, func(id ext.ViewID) error { return ev.Reply(ext.PaneOpenResult{View: id, Placement: ext.PaneCenter}) }) {
 		return
 	}
 	f := e.newComponentFloat(p.Component, ev.Extension)
 	f.closeOnSelect = p.CloseOnSelect
-	if center {
+	if p.Placement == ext.PaneCenter || e.cfg.OpenPane == nil || pane == "" {
 		f.center, f.focused = true, true
 		e.openFloat(f)
 		e.startConsoleInsert(f)

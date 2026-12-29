@@ -114,12 +114,43 @@ f の対象の文字が見つからない場合のように該当が無いとき
 書くと、本体は窓が出るまでのキーを残し、出た窓に渡す。
 
 書いたコマンドは、マクロの再生中でなくても、`command/execute` の `sync` が true で呼ばれる。
+`windowToken` には、本体が頼むたびに作る番号札が入る。
+本体は、同じ番号札の付いた窓だけを、そのコマンドの窓とみなす。
 拡張機能は、次の順に処理する。
 
-1. 別の goroutine で、`popup/open`（か、`placement` が `center` の `pane/open`）を送り、応答を受ける
-2. `command/execute` に、`ok` を true にして応答する
+1. ハンドラーの中で、`command/execute` の `windowToken` の値をコピーする
+2. 別の goroutine で、`popup/open`（か、`placement` が `center` の `pane/open`）を、`windowToken` にその値を入れて送り、応答を受ける
+3. `command/execute` に、`ok` を true にして応答する
+
+次は、`hello.pick` を登録するコードの例である。
+
+```go
+s.CommandAsync("hello.pick", func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams, reply func(ext.CommandExecuteResult, error)) {
+	token := p.WindowToken // p は、ハンドラーが戻るまでの間だけ読める
+	go func() {
+		_, err := s.OpenPopup(context.Background(), ext.PopupOpenParams{
+			Placement:   ext.PopupCenter,
+			WindowToken: token,
+			Component: ext.ViewComponent{Kind: ext.ViewList, Title: "挨拶", Items: []ext.ViewItem{
+				{ID: "hello", Label: "こんにちは"}, {ID: "bye", Label: "さようなら"},
+			}},
+		})
+		if err != nil {
+			_ = s.ShowMessage(ext.MessageError, "hello.pick: "+err.Error())
+		}
+		reply(ext.CommandExecuteResult{OK: err == nil}, nil)
+	}()
+})
+```
+
+番号札は、マクロの再生中と、`opens` を扱わない古い本体では空である。
+空のときも、同じコードで空のまま入れてよい。
+値の形は決まっていないので、中身を読まない。
+別のコマンドの窓に使い回さない。
 
 窓を開かずに終わるときは、理由を `message/show` で知らせてから、`ok` を false にして応答する。
+もう一度実行すると自分の窓を閉じるコマンドは、`view/close` を送り、別のリクエスト（`editor/state` など）の応答を受けてから、`ok` を true にして応答する。
+応答と通知は、送った順に処理されるとは限らない。
 分割したペインに開くコマンドと、`popup/show` やフォーカスを取らないポップアップを出すコマンドには書かない。
 
 この順を守らないときの本体の動作は、次のとおりである。
@@ -127,18 +158,14 @@ f の対象の文字が見つからない場合のように該当が無いとき
 
 | 拡張機能の動作 | 本体の動作 |
 |---|---|
+| 窓に番号札を付けない | 窓は、その拡張機能を最後に呼んだ画面に出す。残したキーは、応答が届いたときに捨てて知らせる。その後のキーは窓に渡す |
 | 窓を開く前に応答する | 窓は出ないとみなし、残したキーを捨てる。続けて打つキーも、1 秒の間、`<Esc>` か `<CR>` まで捨てる。後から開いた窓は出し、その後のキーは窓に渡す |
 | 窓を開かず、応答もしない | 2 秒で待つのをやめ、残したキーを捨てて知らせる。その後のキーは元のバッファで働く。後から開いた窓は出す |
 | 窓を開かずに、`transaction` か `open` を応答する | 使わずに、失敗として知らせる |
 
 待つ間に利用者が `<Esc>` か `<C-c>` を打つと、本体は待つのをやめる。
-その後に届いた窓は画面に出さず、部品の番号を応答してから、すぐ `view/closed` を送る。
-ただし、利用者がその後に同じ拡張機能の別のコマンドを実行していて、その窓がまだ届いていなければ、届いた窓を出す。
-
-`popup/open` と `pane/open` は、どのコマンドの窓かを本体に伝えない。
-本体は、窓が開いた順と応答の順から決める。
-決められないときは、窓は出し、残したキーは捨てて知らせる。
-利用者のキーが捨てられる場面を減らすには、フォーカスを取る窓を開くコマンドのすべてに `opens` を書き、窓を開いたらすぐに応答する。
+その後に届いた、そのコマンドの番号札の付いた窓は画面に出さず、部品の番号を応答してから、すぐ `view/closed` を送る。
+番号札の無い窓は、やめたコマンドのものでも出る。
 
 ## 環境変数
 
@@ -333,19 +360,22 @@ contributes.commands のコマンドが開くものの種類である（Contribu
 - `"window"`（OpensWindow）: フォーカスを取る窓を、popup/open か、pane/open の中央のポップアップ（PaneCenter（center））で開くコマンドを表す。
   本体は、コマンドを頼んでから窓が出るまで、利用者がその画面で打ったキーを残し、出た窓に渡す。元のバッファには渡さない。
   本体は、再生中でなくても command/execute の sync を true にして頼む。拡張機能は、次のことを守る。
+    - 窓を開くリクエスト（PopupOpenParams、PaneOpenParams）の WindowToken に、CommandExecuteParams.WindowToken で受け取った番号札を入れる
     - sync が true のとき、窓を開くリクエストの応答を受けてから、command/execute に応答する
+    - もう一度実行すると自分の窓を閉じるコマンドでは、view/close の後に別のリクエストの応答を受けてから、command/execute に応答する。
+      応答と通知は、送った順に処理されるとは限らない
     - 窓を開かずに終わるときは、理由を message/show で知らせてから、OK を false にして応答する
     - 応答の Transaction と Open を使わない
     - 本体の応答を待つ処理を、メッセージを処理するループの上で行わない（ext/server の CommandAsync と goroutine を使う）
   守らなかったときの本体の動作は、次のとおりである。どの場合も、残したキーは元のバッファに渡さない。
+    - 番号札を付けないと、本体は、窓を出すが、頼んだ窓かを決められないので、残したキーを捨てて知らせる
     - 窓を開く前に応答すると、本体は窓が出ないものとして、残したキーを捨てる。続けて打つキーも、1 秒の間、<Esc> か <CR> まで捨てる。
       後から開いた窓は出し、その後のキーは窓に渡す
     - 窓も開かず応答もしないと、本体は 2 秒で待つのをやめ、残したキーを捨てて知らせる。後から開いた窓は出す
       （起動の期限の設定 extensions.startSyncTimeoutMs が 2 秒より長ければ、その時間まで待つ）
     - 応答に Transaction か Open を付けて、窓を開かないと、本体はそれを使わずに、失敗として知らせる
-  待つ間に利用者が <Esc> か <C-c> を打つと、本体は待つのをやめる。その後に届いた窓は出さずに、ID を応答してすぐ view/closed を送る。
-  同じ拡張機能のほかのコマンドの窓かもしれなければ、出す。
-  本体は、窓がどのコマンドのものかを、開いた順と応答の順から決める。決められなければ、窓は出し、残したキーは捨てて知らせる。
+  待つ間に利用者が <Esc> か <C-c> を打つと、本体は待つのをやめる。その後に届いた、そのコマンドの番号札の窓は出さずに、ID を応答して
+  すぐ view/closed を送る。
 
 #### `PopupKeyAction`
 

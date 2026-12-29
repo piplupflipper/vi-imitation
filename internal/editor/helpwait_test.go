@@ -63,9 +63,10 @@ func registerHelpFinder(s *server.Server, how string) {
 	s.CommandAsync(finderHelpCommand, func(ctx context.Context, _ *server.Buffer, p *ext.CommandExecuteParams, reply func(ext.CommandExecuteResult, error)) {
 		var args struct{ Text string }
 		_ = json.Unmarshal(p.Args, &args)
+		token := p.WindowToken // :help では空である
 		open := func(after time.Duration) {
 			time.Sleep(after)
-			_, _ = s.OpenPopup(context.Background(), ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{
+			_, _ = s.OpenPopup(context.Background(), ext.PopupOpenParams{Placement: ext.PopupCenter, WindowToken: token, Component: ext.ViewComponent{
 				Kind: ext.ViewFinder, Title: title + "  1/1", Text: args.Text, Items: []ext.ViewItem{{ID: "0", Label: "dd 行を消す"}},
 			}})
 		}

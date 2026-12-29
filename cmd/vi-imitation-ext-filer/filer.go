@@ -68,12 +68,13 @@ func newFiler(ctx context.Context) *filer {
 			}
 			// 再生中（sync）は、木を開いてから応答する。本体は応答を待つ間に pane/open を処理して中央のポップアップへフォーカスを移し、
 			// 再生の残りのキーをポップアップへ渡す（cmd/vi-imitation-ext-finder と同じ。PR #249 のレビューの必須 2）。
-			replay := p.Sync
+			// 宣言ファイルの opens に window を書いた filer.popup では、再生中でなくても true である（ext.OpensWindow）。
+			replay, token := p.Sync, p.WindowToken
 			if !replay {
 				reply(ext.CommandExecuteResult{OK: true}, nil)
 			}
 			go func() {
-				err := f.toggle(split)
+				err := f.toggle(split, token)
 				if err != nil {
 					_ = f.srv.ShowMessage(ext.MessageError, err.Error())
 				}
@@ -103,9 +104,13 @@ func noArgs(p *ext.CommandExecuteParams) error {
 // （neo-tree の toggle。オーナーの nvim の <leader>e と <leader>E は toggle = true）。ループの外で呼ぶ。
 // 前の toggle が開いている最中（pane/open の応答を待っている間）に呼ばれたら、開き終えるのを待ってから閉じる（f.toggling）。
 // 開いている最中の木を数えて閉じに回る形にしないのは、応答を受ける前は部品の ID が分からず、view/close を送れないためである。
+// token は、コマンドの番号札である（ext.PaneOpenParams.WindowToken）。
+//
+// 閉じたときは、本体が view/close を処理し終えるのを待ってから戻る。本体は、応答と通知を、送った順に処理するとは限らない。
+// command/execute の応答が先に処理されると、本体は、木を閉じたのでなく、窓が開かなかったものとして、続けて打ったキーを捨てる。
 //
 // req: FR-105
-func (f *filer) toggle(split bool) error {
+func (f *filer) toggle(split bool, token string) error {
 	f.toggling.Lock()
 	defer f.toggling.Unlock()
 	f.mu.Lock()
@@ -123,9 +128,10 @@ func (f *filer) toggle(split bool) error {
 			t.end()
 			_ = f.srv.CloseView(t.view)
 		}
+		_, _ = f.srv.EditorState(f.ctx) // 通知とリクエストは送った順に処理されるので、応答が届けば view/close も済んでいる
 		return nil
 	}
-	return f.open(split)
+	return f.open(split, token)
 }
 
 // open は、操作中の client の作業ディレクトリを根にした木を、カーソルのあるファイルの場所まで開いて、pane/open で出す。
@@ -134,7 +140,7 @@ func (f *filer) toggle(split bool) error {
 // 選んだら閉じさせるためである（分割したペインは選んでも閉じない。ext.PaneOpenParams.CloseOnSelect）。
 //
 // req: FR-105, FR-147
-func (f *filer) open(split bool) error {
+func (f *filer) open(split bool, token string) error {
 	st, err := f.srv.EditorState(f.ctx)
 	if err != nil {
 		return fmt.Errorf("ファイラを開けません: %w", err)
@@ -158,7 +164,7 @@ func (f *filer) open(split bool) error {
 	for _, d := range opened {
 		force[d] = true
 	}
-	p := ext.PaneOpenParams{Component: t.component(cursor, force), CloseOnSelect: true, Focus: true, Size: paneSize}
+	p := ext.PaneOpenParams{Component: t.component(cursor, force), CloseOnSelect: true, Focus: true, Size: paneSize, WindowToken: token}
 	if !split {
 		p.Placement = ext.PaneCenter
 	}

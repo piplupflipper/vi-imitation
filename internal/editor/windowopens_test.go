@@ -11,7 +11,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
 )
 
-// 宣言ファイルの opens に window を書いたコマンドのテストである（windowwait.go の windowAction。FR-518、FR-519）。
+// 宣言ファイルの opens に window を書いたコマンドのテストである（windowopens.go。FR-518、FR-519）。
 // 偽の拡張機能は、helpwait_test.go と windowwait_test.go の finder.help を、opens を書いた宣言で、:finder.help から呼ぶ
 // （:help の待ちは通らない）。
 
@@ -50,11 +50,50 @@ func (h *harness) checkText() {
 	}
 }
 
-// 窓を開くと宣言したコマンドの直後に打ったキーは、窓が出たら窓に入り、元のバッファを変えない。起動と応答が遅くても同じである。
+// unanswered は、窓を開くと宣言したコマンドのうち、応答がまだ届いていないものの数である。イベントループの goroutine で呼ぶ。
+func (h *harness) unanswered() (n int) {
+	for _, w := range h.e.windowTokens {
+		if !w.answered {
+			n++
+		}
+	}
+	return n
+}
+
+// clientPair は、初めの client と、Attach で足した peer の client を返す。
+func (h *harness) clientPair(p *peer) (first, second *clientView) {
+	h.t.Helper()
+	h.e.do(func() { first, second = h.clients()[0], h.clientOf(p.term) })
+	return first, second
+}
+
+// checkFinder は、client c がファインダーを出していて、見出しが title で始まり、入力が text であることを確かめる。title が空なら、
+// ファインダーを出していないことを確かめる。c が nil なら、初めの client を見る。
+func (h *harness) checkFinder(what string, c *clientView, title, text string) {
+	h.t.Helper()
+	h.e.do(func() {
+		if c == nil {
+			c = h.clients()[0]
+		}
+		s, ok := h.finderInput(c)
+		if title == "" {
+			if ok {
+				h.t.Errorf("%s: 窓 %q が出た", what, h.e.viewOf(c).float.title)
+			}
+			return
+		}
+		if !ok || s != text || !strings.HasPrefix(h.e.viewOf(c).float.title, title) {
+			h.t.Errorf("%s: 窓の入力 = %q（%v）, want %q の %q（message %q）", what, s, ok, title, text, h.e.viewOf(c).message.Text)
+		}
+	})
+}
+
+// 窓を開くと宣言したコマンドの直後に打ったキーは、窓が出たら窓に入り、元のバッファを変えない。起動と応答が遅くても、窓を開いた後に
+// 応答しなくても同じである。
 //
 // req: FR-518
 func TestOpensHoldsKeys(t *testing.T) {
-	for _, how := range []string{helpFinderFast, helpFinderSlow, helpFinderSlowStart} {
+	for _, how := range []string{helpFinderFast, helpFinderSlow, helpFinderSlowStart, helpFinderOpenHang} {
 		for _, typed := range []string{"dd", "abc"} {
 			t.Run(how+"、"+typed, func(t *testing.T) {
 				t.Parallel()
@@ -112,6 +151,11 @@ func TestOpensUnavailable(t *testing.T) {
 	if msg := h.message(); !strings.Contains(msg, "動いていません") || !strings.Contains(msg, "捨てます") {
 		t.Errorf("message = %q", msg)
 	}
+	h.e.do(func() {
+		if len(h.e.windowTokens) != 0 {
+			t.Errorf("止まった拡張機能の番号札が残った: %d", len(h.e.windowTokens))
+		}
+	})
 }
 
 // 窓を開かず応答もしない拡張機能を待つ上限は 2 秒である。上限を過ぎたら、残したキーを捨てて知らせ、その後のキーは元のバッファで働く。
@@ -172,6 +216,53 @@ func startOpensGateWith(t *testing.T, keymap map[string]map[string]string) (*har
 	return h, g, ft
 }
 
+// 番号札は、頼むたびに違う値で、使い回さない。
+//
+// req: FR-518
+func TestWindowTokenUnique(t *testing.T) {
+	h, _, _ := startOpensGate(t)
+	for range 3 {
+		h.keys(":finder.help a<CR>")
+		h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
+		h.keys("<Esc>")
+		h.eventually("やめた後", func() bool { return h.e.view.windowWait == nil })
+	}
+	h.e.do(func() {
+		if len(h.e.windowTokens) != 3 {
+			t.Errorf("番号札の数 = %d, want 3", len(h.e.windowTokens))
+		}
+		h.e.windowExtensionStopped("finder")
+		old := h.e.newWindowToken()
+		if h.e.askedWindow("finder", old, &ext.ViewComponent{Kind: ext.ViewFinder}) != nil {
+			t.Error("止まった拡張機能の番号札で、待ちを引けた")
+		}
+		if next := h.e.newWindowToken(); next == old {
+			t.Errorf("番号札 %q を 2 度作った", next)
+		}
+	})
+}
+
+// 応答が届いて 1 分が過ぎた番号札は、次に頼むときに忘れる。応答がまだのものと、待っている途中のものは残す。
+func TestWindowTokenForget(t *testing.T) {
+	h, _, _ := startOpensGate(t)
+	h.e.do(func() {
+		c := h.e.view
+		old := time.Now().Add(-2 * windowWaitForget)
+		waiting := &windowWait{c: c, token: "waiting", at: old, answered: true}
+		c.windowWait = waiting
+		for _, w := range []*windowWait{waiting, {c: c, token: "unanswered", at: old}, {c: c, token: "new", at: time.Now(), answered: true}, {c: c, token: "old", at: old, answered: true}} {
+			h.e.windowTokens[w.token] = w
+		}
+		h.e.keepWindowToken(&windowWait{c: c, token: "next"})
+		c.windowWait = nil
+		for token, want := range map[string]bool{"waiting": true, "unanswered": true, "new": true, "next": true, "old": false} {
+			if _, ok := h.e.windowTokens[token]; ok != want {
+				t.Errorf("番号札 %s が残っている = %v, want %v", token, ok, want)
+			}
+		}
+	})
+}
+
 // 上限を過ぎた後に届いた窓は出す。残したキーは渡さず、出た後のキーは窓が受ける。
 //
 // req: FR-519
@@ -189,54 +280,33 @@ func TestOpensLateWindow(t *testing.T) {
 	h.checkText()
 }
 
-// 応答しないまま上限を過ぎたコマンドの後に、別のコマンドを頼み直すと、頼み直した窓が先に届いても、残したキーはその窓に入る。
-// 届いた時点では前のコマンドの窓とみなすが、応答が届いたときに、頼み直したものの窓だと分かる。
+// 上限を過ぎたコマンドの後に、別のコマンドを頼み直すと、窓がどちらの順で届いても、残したキーは頼み直した窓に入る。
 //
 // req: FR-519
 func TestOpensAfterLimit(t *testing.T) {
-	h, g, ft := startOpensGate(t)
-	h.keys(":finder.help a<CR>")
-	h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
-	ft.fire(ft.limit(t))
-	h.eventually("上限", func() bool { return h.e.view.windowWait == nil })
-	h.keys(":finder.help b<CR>dd")
-	h.eventually("頼み直した待ち", func() bool { return h.e.view.windowWait != nil })
-	h.arrived()
-	g.open("list.b")
-	h.waitFinderInput("bdd")
-	h.checkText()
-}
-
-// 上限を過ぎた前のコマンドの窓が、頼み直したコマンドを待つ間に届き、応答も届いたら、その窓は前のコマンドのものと分かる。
-// 頼み直したコマンドの窓とはみなさず、残したキーは、後から出た窓に渡す。
-//
-// req: FR-519
-func TestOpensAfterLimitBoth(t *testing.T) {
-	h, g, ft := startOpensGate(t)
-	h.keys(":finder.help a<CR>")
-	h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
-	ft.fire(ft.limit(t))
-	h.eventually("上限", func() bool { return h.e.view.windowWait == nil })
-	h.keys(":finder.help b<CR>dd")
-	h.eventually("頼み直した待ち", func() bool { return h.e.view.windowWait != nil })
-	h.arrived()
-	g.open("list.a")
-	h.eventually("前のコマンドの窓と応答", func() bool {
-		s, ok := h.finderInput(h.e.view)
-		return ok && s == "a" && len(h.e.windowWaits) == 1
-	})
-	h.e.do(func() {
-		if w := h.e.view.windowWait; w == nil || w.float != nil {
-			t.Errorf("前のコマンドの窓を、頼み直したコマンドの窓とみなした: %+v", w)
-		}
-	})
-	g.open("list.b")
-	h.waitFinderInput("bdd")
-	h.checkText()
+	for _, first := range []bool{false, true} { // 上限を過ぎたコマンドの窓が、先に届くか
+		t.Run(fmt.Sprintf("上限を過ぎた窓が先=%v", first), func(t *testing.T) {
+			h, g, ft := startOpensGate(t)
+			h.keys(":finder.help a<CR>")
+			h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
+			ft.fire(ft.limit(t))
+			h.eventually("上限", func() bool { return h.e.view.windowWait == nil })
+			h.keys(":finder.help b<CR>dd")
+			h.eventually("頼み直した待ち", func() bool { return h.e.view.windowWait != nil })
+			h.arrived()
+			if first {
+				g.open("list.a")
+				h.eventually("上限を過ぎた窓", func() bool { s, ok := h.finderInput(h.e.view); return ok && s == "a" && h.unanswered() == 1 })
+			}
+			g.open("list.b")
+			h.waitFinderInput("bdd")
+			h.checkText()
+		})
+	}
 }
 
 // 待つ間の <Esc> と <C-c> は、それまでのキーを捨てて待ちをやめる。後のキーは元のバッファで働き、遅れて届いた窓は出ない。
-// すぐに同じコマンドを頼み直すと、頼み直した窓が出て、続けて打ったキーを受ける。
+// すぐに同じコマンドを頼み直すと、頼み直した窓が出て、続けて打ったキーを受ける。やめたコマンドの窓は、先に届いても後に届いても出ない。
 //
 // req: FR-519
 func TestOpensCancel(t *testing.T) {
@@ -253,498 +323,308 @@ func TestOpensCancel(t *testing.T) {
 				t.Errorf("やめた後の j: %d 行目", got)
 			}
 			g.open("list")
-			h.eventually("遅れて届いた窓", func() bool { return len(h.e.windowWaits) == 0 })
-			if fi, ok := h.float(); ok {
-				t.Errorf("やめた窓が出た: %+v", fi)
-			}
-
-			h, g, _ = startOpensGate(t)
-			h.keys(":finder.help<CR>")
-			h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
-			h.keys(key + ":finder.help<CR>xy")
-			h.eventually("頼み直した待ち", func() bool { return h.e.view.windowWait != nil && len(h.e.windowWaits) == 2 })
-			h.arrived()
-			g.open("list")
-			h.waitFinderInput("xy")
-			h.eventually("両方の応答", func() bool { return len(h.e.windowWaits) == 0 })
-			h.checkText()
+			h.eventually("遅れて届いた窓", func() bool { return h.unanswered() == 0 })
+			h.checkFinder("やめた後", nil, "", "")
 		})
-	}
-}
-
-// clientPair は、初めの client と、Attach で足した peer の client を返す。
-func (h *harness) clientPair(p *peer) (first, second *clientView) {
-	h.t.Helper()
-	h.e.do(func() { first, second = h.clients()[0], h.clientOf(p.term) })
-	return first, second
-}
-
-// checkFinder は、client c がファインダーを出していて、見出しが title で始まり、入力が text であることを確かめる。title が空なら、
-// ファインダーを出していないことを確かめる。c が nil なら、初めの client を見る。
-func (h *harness) checkFinder(what string, c *clientView, title, text string) {
-	h.t.Helper()
-	h.e.do(func() {
-		if c == nil {
-			c = h.clients()[0]
-		}
-		s, ok := h.finderInput(c)
-		if title == "" {
-			if ok {
-				h.t.Errorf("%s: 窓 %q が出た", what, h.e.viewOf(c).float.title)
-			}
-			return
-		}
-		if !ok || s != text || !strings.HasPrefix(h.e.viewOf(c).float.title, title) {
-			h.t.Errorf("%s: 窓の入力 = %q（%v）, want %q の %q（message %q）", what, s, ok, title, text, h.e.viewOf(c).message.Text)
-		}
-	})
-}
-
-// opensUnsure は、どの窓に向けたキーか決められずに捨てたことの知らせの一部である。
-const opensUnsure = "どちらに向けたキーか決められない"
-
-// 2 つの client が待っている間に届いた窓は、先に頼んだ client に出し、残したキーは、成功の応答でその client の窓だと決まってから渡す。
-// 後から頼んだほうの窓が先に開いたら、窓は入れ替わって出る。client が違えば、同じコマンドでも中身が違いうる（作業ディレクトリなど）ので、
-// 残したキーは渡さずに捨てて知らせる。後から頼んだ client は、残りの窓が届くまで待ち続ける。
-//
-// req: FR-518, FR-519
-func TestOpensTwoClients(t *testing.T) {
-	for _, tt := range []struct {
-		name    string
-		args    [2]string // 2 つの client が付ける引数
-		gates   [2]string // 2 つの client のコマンドが止まる門
-		swapped bool      // 2 つ目の client の窓を先に開くか
-		want    [2]string // 2 つの client の窓の入力
-	}{
-		{"同じコマンドを頼んだ順", [2]string{"", ""}, [2]string{"list#1", "list#2"}, false, [2]string{"dd", "xx"}},
-		{"同じコマンドを逆の順", [2]string{"", ""}, [2]string{"list#1", "list#2"}, true, [2]string{"", ""}},
-		{"違うコマンドを頼んだ順", [2]string{" a", " b"}, [2]string{"list.a#1", "list.b#1"}, false, [2]string{"add", "bxx"}},
-		{"違うコマンドを逆の順", [2]string{" a", " b"}, [2]string{"list.a#1", "list.b#1"}, true, [2]string{"b", "a"}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			h, g, _ := startOpensGate(t)
-			peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
-			a, b := h.clientPair(peer)
-			h.keys(":finder.help" + tt.args[0] + "<CR>dd")
-			h.eventually("1 つ目の待ち", func() bool { return a.windowWait != nil })
-			g.asked(tt.gates[0])
-			peer.keys(":finder.help" + tt.args[1] + "<CR>xx")
-			h.eventually("2 つ目の待ち", func() bool { return b.windowWait != nil })
-			g.asked(tt.gates[1])
-			h.arrived()
-			order := tt.gates
-			if tt.swapped {
-				order[0], order[1] = order[1], order[0]
-			}
-			g.open(order[0])
-			h.eventually("先の窓とその応答", func() bool {
-				_, ok := h.finderInput(a)
-				return ok && len(h.e.windowWaits) == 1
+		for _, order := range [][2]string{{"list#1", "list#2"}, {"list#2", "list#1"}} {
+			t.Run(key+"、頼み直し、"+order[0], func(t *testing.T) {
+				h, g, _ := startOpensGate(t)
+				h.keys(":finder.help<CR>")
+				h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
+				g.asked("list#1")
+				h.keys(key + ":finder.help<CR>xy")
+				h.eventually("頼み直した待ち", func() bool { return h.e.view.windowWait != nil && h.unanswered() == 2 })
+				h.arrived()
+				g.open(order[0])
+				h.eventually("先の応答", func() bool { return h.unanswered() == 1 })
+				g.open(order[1])
+				h.eventually("両方の応答", func() bool { return h.unanswered() == 0 })
+				h.waitFinderInput("xy")
+				h.checkText()
 			})
-			h.e.do(func() {
-				if a.windowWait != nil || b.windowWait == nil {
-					t.Error("先の窓の後に、1 つ目の client が待ち続けているか、2 つ目の client が待っていない")
-				}
-				if msg := h.e.viewOf(a).message.Text; strings.Contains(msg, opensUnsure) != tt.swapped {
-					t.Errorf("1 つ目の client の message = %q", msg)
-				}
-			})
-			g.open(order[1])
-			h.eventually("後の窓とその応答", func() bool {
-				_, ok := h.finderInput(b)
-				return ok && len(h.e.windowWaits) == 0
-			})
-			h.settle()
-			h.checkText()
-			h.checkFinder("1 つ目の client", a, helpListTitle, tt.want[0])
-			h.checkFinder("2 つ目の client", b, helpListTitle, tt.want[1])
-			h.e.do(func() {
-				if msg := h.e.viewOf(b).message.Text; strings.Contains(msg, opensUnsure) != tt.swapped {
-					t.Errorf("2 つ目の client の message = %q", msg)
-				}
-			})
-		})
-	}
-}
-
-// 応答しないコマンドをやめたか、上限を過ぎた後に、同じ拡張機能の別のコマンドを実行すると、その窓は、実行した client に出る。
-// やめたか上限を過ぎたコマンドの窓とはみなさない。opens を書いていないコマンドでも、別の client が実行しても同じである。
-// opens を書いたコマンドでは、残したキーも窓に入る。
-//
-// req: FR-518, FR-519
-func TestOpensStaleThenOther(t *testing.T) {
-	for _, end := range []string{"<Esc>", "上限"} {
-		for _, other := range []bool{false, true} {
-			for _, opens := range []bool{true, false} {
-				t.Run(fmt.Sprintf("%s、別の client=%v、opens=%v", end, other, opens), func(t *testing.T) {
-					h, g, ft := startOpensGate(t)
-					peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
-					a, b := h.clientPair(peer)
-					h.keys(":finder.help slow<CR>")
-					h.eventually("待ち", func() bool { return a.windowWait != nil })
-					if end == "上限" {
-						ft.fire(ft.limit(t))
-					} else {
-						h.keys(end)
-					}
-					h.eventually("待ちの終わり", func() bool { return a.windowWait == nil })
-					send, asker, idle := h.keys, a, b
-					if other {
-						send, asker, idle = peer.keys, b, a
-					}
-					title, text := "pick", ""
-					if opens {
-						send(":finder.help pick<CR>dd")
-						h.eventually("頼み直した待ち", func() bool { return asker.windowWait != nil })
-						title, text = helpListTitle, "pickdd"
-					} else {
-						send(":" + gateOpenCommand + " pick<CR>")
-						h.settle()
-					}
-					h.arrived()
-					g.open("list.pick")
-					h.eventually("頼んだ窓", func() bool {
-						s, ok := h.finderInput(asker)
-						return ok && s == text && asker.windowWait == nil
-					})
-					h.checkFinder("頼んだ client", asker, title, text)
-					h.checkFinder("頼んでいない client", idle, "", "")
-					h.checkText()
-
-					// 応答しなかったコマンドの遅れた窓は、opens を書いたコマンドの窓が出た後なら、どの頼みのものかが決まる。
-					// 上限を過ぎたものは頼んだ client に出し、やめたものは出さない。
-					g.open("list.slow")
-					h.eventually("遅れた窓と応答", func() bool { return len(h.e.windowWaits) == 0 })
-					switch {
-					case !opens:
-						// 決まらないので、最後に頼んだ client に出す。
-						h.checkFinder("最後に頼んだ client", asker, helpListTitle, "slow")
-						h.checkFinder("頼んでいない client", idle, "", "")
-					case end == "<Esc>":
-						h.checkFinder("頼んだ client", asker, title, text)
-						h.checkFinder("頼んでいない client", idle, "", "")
-					default:
-						h.checkFinder("上限を過ぎた client", a, helpListTitle, "slow")
-					}
-					h.checkText()
-				})
-			}
 		}
 	}
 }
 
-// 応答しないコマンドが残っている間に、別の client が opens の無いコマンドを実行した後、元の client が自分の窓に文字を打っても、
-// 窓は最後にコマンドを実行した client に出る。
+// 応答してから窓を開いても、やめたコマンドの窓は出ない。
 //
 // req: FR-519
-func TestOpensStaleAskerNotTyper(t *testing.T) {
+func TestOpensCancelAnswerFirst(t *testing.T) {
 	h, g, _ := startOpensGate(t)
-	peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
-	a, b := h.clientPair(peer)
-	peer.keys(":finder.help slow<CR>")
-	h.eventually("B の待ち", func() bool { return b.windowWait != nil })
-	peer.keys("<Esc>")
-	h.eventually("B がやめた後", func() bool { return b.windowWait == nil })
-	h.keys(":finder.help a<CR>")
-	h.eventually("A の待ち", func() bool { return a.windowWait != nil })
-	g.open("list.a")
-	h.eventually("A の窓", func() bool { s, ok := h.finderInput(a); return ok && s == "a" && a.windowWait == nil })
-	peer.keys(":" + gateOpenCommand + " x<CR>")
-	h.settle()
-	h.keys("y")
-	h.eventually("届け先が A に戻ること", func() bool { return h.e.extClient["finder"] == a })
-	g.open("list.x")
-	h.eventually("B の窓", func() bool { _, ok := h.finderInput(b); return ok })
-	h.checkFinder("A", a, helpListTitle, "ay")
-	h.checkFinder("B", b, "x", "")
-}
-
-// 2 つのコマンドの窓がまだ届いていない間に 1 つが届いたら、後から頼んだ client に出す。後から頼んだほうも上限を過ぎていて、
-// 先に届いたのがやめたコマンドの窓でも、頼んだ窓は後から出る。
-//
-// req: FR-519
-func TestOpensStaleTwice(t *testing.T) {
-	h, g, ft := startOpensGate(t)
-	peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
-	a, b := h.clientPair(peer)
-	h.keys(":finder.help slow<CR>")
-	h.eventually("A の待ち", func() bool { return a.windowWait != nil })
-	h.keys("<Esc>")
-	h.eventually("A がやめた後", func() bool { return a.windowWait == nil })
-	peer.keys(":finder.help pick<CR>")
-	h.eventually("B の待ち", func() bool { return b.windowWait != nil })
-	ft.fire(ft.limit(t))
-	h.eventually("B の上限", func() bool { return b.windowWait == nil })
-	g.open("list.slow")
-	h.eventually("やめたコマンドの窓", func() bool { _, ok := h.finderInput(b); return ok && len(h.e.windowWaits) == 1 })
-	g.open("list.pick")
-	h.eventually("頼んだ窓", func() bool { s, ok := h.finderInput(b); return ok && s == "pick" })
-	h.checkFinder("A", a, "", "")
-	h.checkText()
-}
-
-// 窓を開く前に応答する（取り決めを守らない）コマンドの窓も、その前にやめたコマンドのものとはみなさずに出す。
-//
-// req: FR-519
-func TestOpensStaleThenAnswerFirst(t *testing.T) {
-	h, g, _ := startOpensGate(t)
-	h.keys(":finder.help slow<CR>")
+	h.keys(":finder.help<CR>")
 	h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
 	h.keys("<Esc>")
 	h.eventually("やめた後", func() bool { return h.e.view.windowWait == nil })
-	h.keys(":finder.help pick<CR>dd")
-	h.eventually("頼み直した待ち", func() bool { return h.e.view.windowWait != nil })
-	h.arrived()
-	g.skip("list.pick")
-	h.eventually("待ちの終わり", func() bool { return h.e.view.windowWait == nil && len(h.e.windowWaits) == 1 })
-	g.open("list.slow") // 応答した後に届く窓の代わりである。本体からは見分けられない
-	h.eventually("後から届いた窓", func() bool { _, ok := h.finderInput(h.e.view); return ok })
-	h.checkText()
+	before := uint64(0)
+	h.e.do(func() { before = h.e.floatSeq })
+	g.openWith("list", gateAnswer)
+	h.eventually("断った窓", func() bool { return h.e.floatSeq > before })
+	h.checkFinder("やめた後", nil, "", "")
 }
 
-// 拡張機能の窓で項目を選ぶことも、窓を開きうる頼みに数える。選んだ後に届いた窓を、前にやめたコマンドのものとはみなさずに出す。
+// 2 つの client が待っている間に、窓と応答がどの順で届いても、窓は頼んだ client に出て、その client のキーを受ける。
 //
-// req: FR-519
-func TestOpensStaleThenSelect(t *testing.T) {
-	h, g, _ := startOpensGate(t)
-	peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
-	a, b := h.clientPair(peer)
-	h.keys(":finder.help a<CR>")
-	h.eventually("A の待ち", func() bool { return a.windowWait != nil })
-	g.open("list.a")
-	h.eventually("A の窓", func() bool { _, ok := h.finderInput(a); return ok && a.windowWait == nil })
-	peer.keys(":finder.help slow<CR>")
-	h.eventually("B の待ち", func() bool { return b.windowWait != nil })
-	peer.keys("<Esc>")
-	h.eventually("B がやめた後", func() bool { return b.windowWait == nil })
-	h.e.do(func() { h.e.withView(a, func() { h.e.noteViewClient(h.e.float, viewActSelect) }) })
-	g.open("list.slow") // 選んだ結果の窓の代わりである。本体からは見分けられない
-	h.eventually("選んだ client の窓", func() bool { s, ok := h.finderInput(a); return ok && s == "slow" })
-	h.checkFinder("B", b, "", "")
-}
-
-// やめたコマンドの窓とみなすのは、その後に頼んだものの窓が、どれも届いたと決まっているときだけである。頼み直した待ちの窓として 1 つ出していても、
-// 応答が届くまでは、次に届いた窓を、やめたコマンドのものとはみなさない。
-//
-// req: FR-519
-func TestWindowForStale(t *testing.T) {
-	h, _, _ := startOpensGate(t)
-	h.keys(":finder.help slow<CR>")
-	h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
-	h.keys("<Esc>:finder.help pick<CR>")
-	h.eventually("頼み直した待ち", func() bool { return h.e.view.windowWait != nil && len(h.e.windowWaits) == 2 })
-	h.e.do(func() {
-		c := &ext.ViewComponent{Kind: ext.ViewFinder, Title: "x"}
-		stale, w := h.e.windowWaits[0], h.e.windowWaits[1]
-		if got := h.e.windowFor("finder", c); got != w {
-			t.Errorf("1 つ目の窓 = %+v, want 頼み直した待ち", got)
-		}
-		w.float = &floatState{}
-		if got := h.e.windowFor("finder", c); got != nil {
-			t.Errorf("応答が届く前の 2 つ目の窓 = %+v, want nil", got)
-		}
-		w.claimed = true
-		if got := h.e.windowFor("finder", c); got != stale {
-			t.Errorf("頼み直した窓が決まった後の窓 = %+v, want やめた待ち", got)
-		}
-	})
-}
-
-// 分割したペインに開く部品は、待っている窓とはみなさず、頼んだ client に出す。
-//
-// req: FR-518, FR-115
-func TestOpensIgnoresSplitPane(t *testing.T) {
-	var calls muxCalls
-	cfg := Config{Extensions: fakeSpecs(t)}
-	calls.config(&cfg)
-	h := start(t, cfg)
-	peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
-	a, b := h.clientPair(peer)
-	h.e.do(func() {
-		// 応答しないまま待っている、同じ拡張機能の窓である。
-		w := &windowWait{c: a, ext: "fake", command: "fake.window", seq: h.e.noteAsk("fake", false), stop: func() {}}
-		a.windowWait, h.e.windowWaits = w, append(h.e.windowWaits, w)
-	})
-	peer.keys(":fake.pane list<CR>")
-	h.eventually("OpenPane", func() bool { _, ok := calls.last(true); return ok })
-	h.e.do(func() {
-		if n, m := len(h.e.viewOf(a).panes), len(h.e.viewOf(b).panes); n != 0 || m != 1 {
-			t.Errorf("ペインの数 = %d、%d", n, m)
-		}
-		if a.windowWait == nil || a.windowWait.float != nil {
-			t.Errorf("分割したペインを、待っている窓とみなした: %+v", a.windowWait)
-		}
-	})
-}
-
-// 上限を過ぎた後に client が終わったら、その遅れた窓は、残った client に出さない。残った client が、その後に同じ拡張機能の別のコマンドを
-// 実行していれば、その窓は出る。
-//
-// req: FR-519
-func TestOpensLateAfterClientGone(t *testing.T) {
-	for _, asked := range []bool{false, true} {
-		t.Run(fmt.Sprintf("残った client が実行した=%v", asked), func(t *testing.T) {
-			h, g, ft := startOpensGate(t)
-			peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
-			a, b := h.clientPair(peer)
-			peer.keys(":finder.help slow<CR>")
-			h.eventually("待ち", func() bool { return b.windowWait != nil })
-			ft.fire(ft.limit(t))
-			h.eventually("上限", func() bool { return b.windowWait == nil })
-			peer.term.closeInput()
-			h.eventually("client の終わり", func() bool { return len(h.clients()) == 1 })
-			if asked {
-				h.keys(":" + gateOpenCommand + " x<CR>")
+// req: FR-518
+func TestOpensTwoClients(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		args  [2]string // 2 つの client が付ける引数
+		gates [2]string // 2 つの client のコマンドが止まる門
+		want  [2]string // 2 つの client の窓の入力
+	}{
+		{"同じコマンド", [2]string{"", ""}, [2]string{"list#1", "list#2"}, [2]string{"dd", "xx"}},
+		{"違うコマンド", [2]string{" a", " b"}, [2]string{"list.a#1", "list.b#1"}, [2]string{"add", "bxx"}},
+	} {
+		for _, reverse := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s、後から頼んだ窓が先=%v", tt.name, reverse), func(t *testing.T) {
+				h, g, _ := startOpensGate(t)
+				peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
+				a, b := h.clientPair(peer)
+				h.keys(":finder.help" + tt.args[0] + "<CR>dd")
+				h.eventually("1 つ目の待ち", func() bool { return a.windowWait != nil })
+				g.asked(tt.gates[0])
+				peer.keys(":finder.help" + tt.args[1] + "<CR>xx")
+				h.eventually("2 つ目の待ち", func() bool { return b.windowWait != nil })
+				g.asked(tt.gates[1])
+				h.arrived()
+				first, second := 0, 1
+				if reverse {
+					first, second = 1, 0
+				}
+				cs := []*clientView{a, b}
+				g.open(tt.gates[first])
+				h.eventually("先の窓", func() bool { _, ok := h.finderInput(cs[first]); return ok && h.unanswered() == 1 })
+				h.e.do(func() {
+					if cs[first].windowWait != nil || cs[second].windowWait == nil {
+						t.Error("先の窓の後に、出た client が待ち続けているか、もう片方が待っていない")
+					}
+				})
+				g.open(tt.gates[second])
+				h.eventually("後の窓", func() bool { _, ok := h.finderInput(cs[second]); return ok && h.unanswered() == 0 })
 				h.settle()
+				h.checkText()
+				h.checkFinder("1 つ目の client", a, helpListTitle, tt.want[0])
+				h.checkFinder("2 つ目の client", b, helpListTitle, tt.want[1])
+			})
+		}
+	}
+}
+
+// 待っているか、やめたか、上限を過ぎたコマンドが残っている間に、同じ拡張機能の、opens を書いていないコマンドを実行すると、その窓は、
+// 待ちが無いときと同じく、最後に実行した client に出る。前に実行したものの窓が後から届いても、断らない。残したキーは渡さない。
+//
+// req: FR-518, FR-519
+func TestOpensUndeclaredWindow(t *testing.T) {
+	for _, state := range []string{"待ち", "<Esc>", "上限"} {
+		for _, before := range []bool{false, true} { // opens を書いていないコマンドを、先に実行するか
+			t.Run(fmt.Sprintf("%s、先に実行=%v", state, before), func(t *testing.T) {
+				h, g, ft := startOpensGate(t)
+				peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
+				a, b := h.clientPair(peer)
+				if before {
+					peer.keys(":" + gateOpenCommand + " x<CR>")
+					h.settle()
+				}
+				h.keys(":finder.help slow<CR>dd")
+				h.eventually("待ち", func() bool { return a.windowWait != nil })
+				h.arrived()
+				switch state {
+				case "<Esc>":
+					h.keys("<Esc>")
+				case "上限":
+					ft.fire(ft.limit(t))
+				}
+				h.eventually("待ちの状態", func() bool { return (a.windowWait != nil) == (state == "待ち") })
+				if !before {
+					peer.keys(":" + gateOpenCommand + " x<CR>")
+					h.eventually("B が実行したこと", func() bool { return h.e.extClient["finder"] == b })
+				}
+				last, other := b, a // 最後に実行した client と、もう片方
+				if before {
+					last, other = a, b
+				}
 				g.open("list.x")
-				h.eventually("残った client の窓", func() bool { _, ok := h.finderInput(a); return ok })
-				h.checkFinder("残った client", a, "x", "")
-				return
+				h.eventually("宣言していないコマンドの窓", func() bool { _, ok := h.finderInput(last); return ok })
+				h.checkFinder("最後に実行した client", last, "x", "")
+				h.checkFinder("もう片方の client", other, "", "")
+				h.checkText()
+
+				g.open("list.slow")
+				h.eventually("宣言したコマンドの応答", func() bool { return h.unanswered() == 0 && a.windowWait == nil && h.e.keys.empty() })
+				switch state {
+				case "待ち":
+					h.checkFinder("待っていた client", a, helpListTitle, "slowdd")
+				case "上限":
+					h.checkFinder("上限を過ぎた client", a, helpListTitle, "slow")
+				default:
+					if before {
+						h.checkFinder("やめた client", a, "x", "")
+					} else {
+						h.checkFinder("やめた client", a, "", "")
+					}
+				}
+				h.checkText()
+			})
+		}
+	}
+}
+
+// 番号札を付けない拡張機能の窓は出すが、頼んだ窓かを決められないので、残したキーは捨てて知らせる。続けて打つキーは、出た窓が受ける。
+// 何も打っていなければ、何も知らせない。
+//
+// req: FR-519
+func TestOpensWithoutToken(t *testing.T) {
+	for _, typed := range []string{"dd", ""} {
+		t.Run("続けて打ったキー="+typed, func(t *testing.T) {
+			h, g, _ := startOpensGate(t)
+			h.keys(":finder.help<CR>" + typed)
+			h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
+			h.arrived()
+			g.openWith("list", gateUntoken)
+			h.eventually("窓", func() bool { _, ok := h.finderInput(h.e.view); return ok && h.e.view.windowWait == nil })
+			h.checkFinder("待ちの後", nil, helpListTitle, "")
+			h.checkText()
+			if msg := h.message(); strings.Contains(msg, "捨てました") != (typed != "") {
+				t.Errorf("message = %q", msg)
 			}
-			g.open("list.slow")
-			h.eventually("遅れた窓と応答", func() bool { return len(h.e.windowWaits) == 0 })
-			h.checkFinder("残った client", a, "", "")
+			h.keys("x")
+			h.waitFinderInput("x")
 			h.checkText()
 		})
 	}
 }
 
-// opens を書いていないコマンドの窓は、応答の後のいつでも届く。その後に opens を書いたコマンドを待つ間に窓が届いたら、出すだけにして、
-// 残したキーは、成功の応答で頼んだ窓だと決まってから渡す。応答までに 2 つの窓が届くか、窓が出たまま上限を過ぎたら、捨てて知らせる。
-// 出ている窓は、待つ間の <Esc> で閉じる。
+// 頼んだ窓でない窓が、待つ間に同じ client に出ているとき、頼んだ窓が開かなければ、残したキーだけを捨て、続けて打つキーは、出ている窓に
+// 渡す。待つ間の <Esc> は、出ている窓を閉じる。
 //
 // req: FR-519
-func TestOpensAfterUndeclared(t *testing.T) {
-	begin := func(t *testing.T) (*harness, gates, *fakeTimers) {
-		h, g, ft := startOpensGate(t)
-		h.keys(":" + gateOpenCommand + " x<CR>")
-		h.settle()
-		h.keys(":finder.help b<CR>dd")
-		h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
-		h.arrived()
-		return h, g, ft
-	}
-	other := func(h *harness, g gates) {
-		g.open("list.x")
-		h.eventually("宣言していないコマンドの窓", func() bool { _, ok := h.finderInput(h.e.view); return ok })
-		h.checkFinder("待つ間", nil, "x", "")
-		h.e.do(func() {
-			if h.e.view.windowWait == nil {
-				t.Error("宣言していないコマンドの窓で、待ちを終えた")
+func TestOpensFailedWithOtherWindow(t *testing.T) {
+	for _, end := range []string{"失敗", "上限", "<Esc>"} {
+		t.Run(end, func(t *testing.T) {
+			h, g, ft := startOpensGate(t)
+			h.keys(":" + gateOpenCommand + " x<CR>")
+			h.settle()
+			h.keys(":finder.help b<CR>dd")
+			h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
+			h.arrived()
+			g.open("list.x")
+			h.eventually("ほかのコマンドの窓", func() bool { _, ok := h.finderInput(h.e.view); return ok })
+			h.e.do(func() {
+				if h.e.view.windowWait == nil {
+					t.Error("ほかのコマンドの窓で、待ちを終えた")
+				}
+			})
+			switch end {
+			case "失敗":
+				g.openWith("list.b", gateRefuse)
+			case "上限":
+				ft.fire(ft.limit(t))
+			default:
+				h.keys(end)
+				h.eventually("閉じた窓", func() bool { return h.floatInLoop() == nil && h.e.view.windowWait == nil })
+				h.checkText()
+				return
 			}
+			h.eventually("待ちの終わり", func() bool { return h.e.view.windowWait == nil && h.e.keys.empty() })
+			h.checkFinder("待ちの後", nil, "x", "")
+			if msg := h.message(); !strings.Contains(msg, "捨てました") {
+				t.Errorf("message = %q", msg)
+			}
+			h.keys("y")
+			h.waitFinderInput("y")
+			h.checkText()
 		})
 	}
-	unsure := func(t *testing.T, h *harness, title, text string) {
-		t.Helper()
-		h.eventually("待ちの終わり", func() bool { return h.e.view.windowWait == nil && h.e.keys.empty() })
-		h.checkFinder("待ちの後", nil, title, text)
-		if msg := h.message(); !strings.Contains(msg, opensUnsure) {
-			t.Errorf("message = %q", msg)
+}
+
+// 窓を開かずに成功を応答したら（一覧の中身が無い、もう一度打つと閉じるコマンドが、やめたコマンドの木を閉じた）、残したキーと、続けて打つ
+// キーを捨てる。応答が、窓を閉じる通知より先に処理されても、後でも、元のバッファを変えない。
+//
+// 上限を過ぎた a の窓が出ている間に、b がそれを閉じて終わる場面である。やめた a の窓は出ないので、閉じる通知は届いても捨てる。
+//
+// req: FR-519
+func TestOpensClosedNewWindow(t *testing.T) {
+	for _, order := range []string{"応答が先", "通知が先"} {
+		for _, cancel := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s、a をやめた=%v", order, cancel), func(t *testing.T) {
+				h, g, ft := startOpensGate(t)
+				h.e.do(func() { h.e.withdrawWindow = time.Minute })
+				h.keys(":finder.help a<CR>")
+				h.eventually("a の待ち", func() bool { return h.e.view.windowWait != nil })
+				if cancel {
+					h.keys("<Esc>")
+				} else {
+					ft.fire(ft.limit(t))
+				}
+				h.eventually("a の終わり", func() bool { return h.e.view.windowWait == nil })
+				h.keys(":finder.help b<CR>dd")
+				h.eventually("b の待ち", func() bool { return h.e.view.windowWait != nil })
+				h.arrived()
+				g.open("list.a")
+				h.eventually("a の応答", func() bool { return h.unanswered() == 1 })
+				closeView := func() {
+					id := ext.ViewID(h.e.floatSeq) // やめた a の窓にも、番号は振ってある
+					h.e.handleEvent(&exthost.ViewClose{Extension: "finder", Params: ext.ViewCloseParams{View: id}})
+				}
+				if order == "通知が先" {
+					h.e.do(closeView)
+				}
+				g.openWith("list.b", gateSkip)
+				h.eventually("b の応答", func() bool { return h.unanswered() == 0 && h.e.view.windowWait == nil && h.e.keys.empty() })
+				if order == "応答が先" {
+					h.e.do(closeView)
+				}
+				h.settle()
+				h.checkText()
+				h.checkFinder("閉じた後", nil, "", "")
+				if msg := h.message(); !strings.Contains(msg, "捨て") {
+					t.Errorf("message = %q", msg)
+				}
+			})
 		}
-		h.checkText()
 	}
-	t.Run("頼んだ窓だけ", func(t *testing.T) {
-		h, g, _ := begin(t)
-		g.open("list.b")
-		h.waitFinderInput("bdd")
-		h.checkText()
-	})
-	t.Run("両方", func(t *testing.T) {
-		h, g, _ := begin(t)
-		other(h, g)
-		g.open("list.b")
-		unsure(t, h, helpListTitle, "b")
-	})
-	t.Run("上限", func(t *testing.T) {
-		h, g, ft := begin(t)
-		other(h, g)
-		ft.fire(ft.limit(t))
-		unsure(t, h, "x", "")
-	})
-	t.Run("失敗", func(t *testing.T) {
-		h, g, _ := begin(t)
-		other(h, g)
-		g.refuse("list.b")
-		h.eventually("待ちの終わり", func() bool { return h.e.view.windowWait == nil && h.e.keys.empty() })
-		h.checkFinder("失敗の後", nil, "x", "")
-		h.keys("y") // 続けて打つキーは、出ている窓が受ける
-		h.waitFinderInput("y")
-		h.checkText()
-	})
-	// 頼んだ後に開いた窓を拡張機能が閉じても、もう一度打つと閉じるコマンドの結果（FR-519）とはみなさない。
-	t.Run("閉じた", func(t *testing.T) {
-		h, g, _ := begin(t)
-		other(h, g)
-		h.e.do(func() {
-			h.e.withdrawWindow = time.Minute
-			h.e.handleEvent(&exthost.ViewClose{Extension: "finder", Params: ext.ViewCloseParams{View: ext.ViewID(h.floatInLoop().id)}})
-		})
-		g.skip("list.b")
-		h.eventually("待ちの終わり", func() bool { return h.e.view.windowWait == nil && h.floatInLoop() == nil })
-		h.keys("dd")
-		h.settle()
-		h.checkText()
-		if msg := h.message(); !strings.Contains(msg, "窓が出ませんでした") || !strings.Contains(msg, "捨てます") {
-			t.Errorf("message = %q", msg)
-		}
-	})
-	t.Run("Esc", func(t *testing.T) {
-		h, g, _ := begin(t)
-		other(h, g)
-		h.keys("<Esc>")
-		h.eventually("閉じた窓", func() bool { return h.floatInLoop() == nil && h.e.view.windowWait == nil })
-		h.checkText()
-	})
+}
+
+// 上限を過ぎた後に client が終わったら、その遅れた窓は、残った client に出さない。
+//
+// req: FR-519
+func TestOpensLateAfterClientGone(t *testing.T) {
+	h, g, ft := startOpensGate(t)
+	peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
+	a, b := h.clientPair(peer)
+	peer.keys(":finder.help slow<CR>")
+	h.eventually("待ち", func() bool { return b.windowWait != nil })
+	ft.fire(ft.limit(t))
+	h.eventually("上限", func() bool { return b.windowWait == nil })
+	peer.term.closeInput()
+	h.eventually("client の終わり", func() bool { return len(h.clients()) == 1 })
+	g.open("list.slow")
+	h.eventually("遅れた窓と応答", func() bool { return h.unanswered() == 0 })
+	h.checkFinder("残った client", a, "", "")
+	h.checkText()
 }
 
 // B の窓を待つ間に、A が先に出た自分の窓に文字を打っても、B の窓は B に出て、A の窓と打った文字は残る。A が打つと、入力の知らせで
-// 拡張機能の届け先（extClient）が A に戻るので、待ちの無いコマンドの窓は、このとき A に出る（noteViewClient）。
+// 拡張機能の届け先（extClient）が A に戻るので、番号札の無い窓は、このとき A に出る（noteViewClient）。
 //
 // req: FR-518
 func TestOpensAfterOtherClientTypes(t *testing.T) {
 	h, g, _ := startOpensGate(t)
-	b := h.attach(ClientInfo{ID: 2, Pane: "%9"})
+	peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
+	a, b := h.clientPair(peer)
 	h.keys(":finder.help a<CR>")
-	h.eventually("A の待ち", func() bool { return h.clients()[0].windowWait != nil })
-	b.keys(":finder.help b<CR>")
-	h.eventually("B の待ち", func() bool { return h.clientOf(b.term).windowWait != nil })
+	h.eventually("A の待ち", func() bool { return a.windowWait != nil })
+	peer.keys(":finder.help b<CR>")
+	h.eventually("B の待ち", func() bool { return b.windowWait != nil })
 	g.open("list.a")
-	h.eventually("A の窓", func() bool { s, ok := h.finderInput(h.clients()[0]); return ok && s == "a" })
+	h.eventually("A の窓", func() bool { s, ok := h.finderInput(a); return ok && s == "a" })
 	h.keys("dd")
-	h.eventually("届け先が A に戻ること", func() bool { return h.e.extClient["finder"] == h.clients()[0] })
-	b.keys("x")
+	h.eventually("届け先が A に戻ること", func() bool { return h.e.extClient["finder"] == a })
+	peer.keys("x")
 	h.arrived()
 	g.open("list.b")
-	h.eventually("B の窓", func() bool { s, ok := h.finderInput(h.clientOf(b.term)); return ok && s == "bx" })
-	h.e.do(func() {
-		if s, ok := h.finderInput(h.clients()[0]); !ok || s != "add" {
-			t.Errorf("A の窓の入力 = %q（%v）", s, ok)
-		}
-	})
-}
-
-// 待つのをやめてから、違うコマンドを頼み直したとき、窓がどちらの順で開いても、残したキーは頼み直した窓に入り、最後に出ているのも
-// その窓である。
-//
-// req: FR-519
-func TestOpensCancelThenOther(t *testing.T) {
-	for _, order := range []string{"ab", "ba"} {
-		t.Run(order, func(t *testing.T) {
-			h, g, _ := startOpensGate(t)
-			h.keys(":finder.help a<CR>")
-			h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
-			h.keys("<Esc>:finder.help b<CR>dd")
-			h.eventually("頼み直した待ち", func() bool { return h.e.view.windowWait != nil && len(h.e.windowWaits) == 2 })
-			h.arrived()
-			g.open("list." + order[:1])
-			h.eventually("先の応答", func() bool { return len(h.e.windowWaits) == 1 })
-			g.open("list." + order[1:])
-			h.eventually("後の応答", func() bool { return len(h.e.windowWaits) == 0 && h.e.view.windowWait == nil })
-			h.settle()
-			h.checkText()
-			h.checkFinder("後の応答の後", nil, helpListTitle, "bdd")
-		})
-	}
+	h.eventually("B の窓", func() bool { s, ok := h.finderInput(b); return ok && s == "bx" })
+	h.checkFinder("A", a, helpListTitle, "add")
 }
 
 // 応答してから窓を開く（取り決めを守らない）拡張機能でも、元のバッファを変えない。開いた後のキーは、窓が受ける。
@@ -774,7 +654,7 @@ func TestOpensUndeclared(t *testing.T) {
 		h.keys(":finder.help<CR>iab<Esc>")
 		h.settle()
 		h.e.do(func() {
-			if h.e.view.windowWait != nil || len(h.e.windowWaits) != 0 {
+			if h.e.view.windowWait != nil || len(h.e.windowTokens) != 0 {
 				t.Errorf("opens %q で窓を待った", opens)
 			}
 		})
@@ -852,7 +732,7 @@ func TestOpensPutBackKeys(t *testing.T) {
 				return h.e.view.windowWait == nil && h.e.keys.empty() && h.cur().state.Cursor().Line == 1
 			})
 			g.open("list")
-			h.eventually("遅れて届いた窓", func() bool { return len(h.e.windowWaits) == 0 })
+			h.eventually("遅れて届いた窓", func() bool { return h.unanswered() == 0 })
 			h.checkFinder("やめた後", nil, "", "")
 			h.checkText()
 		})
@@ -865,19 +745,21 @@ func TestOpensPutBackKeys(t *testing.T) {
 func TestOpensStandardFiler(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": opensText + "\n", "b.txt": "b\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: []exthost.Spec{buildStdExt(t, "vi-imitation-ext-filer")}, Options: noIcons}, "a.txt")
-	h.keys("<Space>ej")
-	h.eventually("木の中の j", func() bool {
-		text, item := filerTree(h.floatInLoop())
-		return text != "" && strings.HasSuffix(item, "b.txt")
-	})
-	h.checkText()
-	h.keys("<Space>ej")
-	h.eventually("閉じた後の j", func() bool { return h.floatInLoop() == nil && h.cur().state.Cursor().Line == 1 })
-	h.checkText()
+	for range 5 {
+		h.keys("gg<Space>ej")
+		h.eventually("木の中の j", func() bool {
+			text, item := filerTree(h.floatInLoop())
+			return text != "" && strings.HasSuffix(item, "b.txt")
+		})
+		h.checkText()
+		h.keys("<Space>ej")
+		h.eventually("閉じた後の j", func() bool { return h.floatInLoop() == nil && h.cur().state.Cursor().Line == 1 })
+		h.checkText()
+	}
 	// 木が出る前に <Esc> でやめ、すぐに開き直して打ったキーは、木が出ても出なくても、元のバッファを変えない。
 	for range 5 {
 		h.keys("<Space>e<Esc><Space>edd")
-		h.eventually("両方の応答", func() bool { return len(h.e.windowWaits) == 0 && h.e.view.windowWait == nil })
+		h.eventually("両方の応答", func() bool { return h.unanswered() == 0 && h.e.view.windowWait == nil })
 		h.settle()
 		h.checkText()
 		h.keys("<Esc><Esc>")

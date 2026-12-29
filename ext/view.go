@@ -550,6 +550,10 @@ type PopupOpenParams struct {
 	Placement PopupPlacement `json:"placement,omitempty"`
 	// Focus は、PopupAtCursor のポップアップに、開いた時点でフォーカスを入れるかである。PopupCenter では常に入れる。
 	Focus bool `json:"focus,omitempty"`
+	// WindowToken は、この窓を頼んだコマンドの番号札（CommandExecuteParams.WindowToken）である（API 0.56.0 で足した。FR-518）。
+	// 本体は、番号札の合う窓だけを、そのコマンドの窓とみなし、頼んだ client に出して、窓が出るまでに打ったキーを渡す。
+	// 省くか、本体の知らない値なら、どのコマンドの窓でもないものとして出す。古い本体は読まずに捨てる。
+	WindowToken string `json:"windowToken,omitempty"`
 }
 
 // Validate は、Component と Placement を検査する。
@@ -684,6 +688,9 @@ type PaneOpenParams struct {
 	// API 0.39.0 までの本体は Cells を読まずに捨て、Size で割る。拡張機能は、上限のつもりの百分率を Size に入れておけば、
 	// 古い本体でもその百分率で開く。
 	Cells int `json:"cells,omitempty"`
+	// WindowToken は、この部品を頼んだコマンドの番号札（CommandExecuteParams.WindowToken）である（API 0.56.0 で足した。FR-518）。
+	// 扱いは PopupOpenParams.WindowToken と同じである。キーを渡すのは、中央のポップアップに出したときだけである。
+	WindowToken string `json:"windowToken,omitempty"`
 }
 
 // Validate は、Component、Placement、Direction、Size、Cells を検査する。

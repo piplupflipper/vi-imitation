@@ -37,26 +37,27 @@ const (
 	gateOpenCommand = "gate.open"
 )
 
-// 門のファイルの中身である。gateRefuse なら、待っている処理を失敗させ、gateSkip なら、窓を開かずに成功させる（gates.refuse、gates.skip）。
+// gateMode は、門のファイルの中身で選ぶ、finder.help の動き方である。空なら、番号札を付けて窓を開いてから応答する。
+type gateMode string
+
 const (
-	gateRefuse = "refuse"
-	gateSkip   = "skip"
+	gateRefuse  gateMode = "refuse"  // 窓を開かずに失敗する
+	gateSkip    gateMode = "skip"    // 窓を開かずに成功する
+	gateUntoken gateMode = "untoken" // 番号札を付けずに窓を開いてから応答する
+	gateAnswer  gateMode = "answer"  // 応答してから、番号札を付けて窓を開く
 )
 
-// errGateSkip は、門のファイルの中身が gateSkip だったことを表す。
-var errGateSkip = errors.New("the gate skips the window")
+func (m gateMode) Error() string { return "the gate opened with " + string(m) }
 
-// waitGate は、門のファイル paths のどれかができるまで待つ。
+// waitGate は、門のファイル paths のどれかができるまで待つ。中身があれば、それを gateMode の誤りとして返す。
 func waitGate(paths ...string) error {
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
 		for _, path := range paths {
 			b, err := os.ReadFile(path) //nolint:gosec // G304: テストが渡した一時ディレクトリの中のパスである
 			switch {
 			case err != nil:
-			case string(b) == gateRefuse:
-				return errors.New("the gate refused")
-			case string(b) == gateSkip:
-				return errGateSkip
+			case len(b) > 0:
+				return gateMode(b)
 			default:
 				return nil
 			}
@@ -88,7 +89,7 @@ func registerGateFinder(s *server.Server, gate string) {
 		_ = json.Unmarshal(p.Args, &args)
 		calls[args.Text]++
 		nth := fmt.Sprintf("#%d", calls[args.Text])
-		wait := p.Sync
+		wait, token := p.Sync, p.WindowToken
 		if !wait {
 			reply(ext.CommandExecuteResult{OK: true}, nil)
 		}
@@ -99,13 +100,21 @@ func registerGateFinder(s *server.Server, gate string) {
 			}
 			_ = os.WriteFile(own+nth+".asked", nil, 0o600) //nolint:gosec // G703: テストが渡した一時ディレクトリの中のパスである
 			err := waitGate(own, own+nth)                  // own+"#2" は、同じ引数の 2 回目の呼び出しだけを通す
+			if errors.Is(err, gateAnswer) {
+				reply(ext.CommandExecuteResult{OK: true}, nil)
+				wait, err = false, nil
+				time.Sleep(20 * time.Millisecond) // 本体が応答を処理するのを待つ
+			}
+			if errors.Is(err, gateUntoken) {
+				token, err = "", nil
+			}
 			if err == nil {
-				_, err = s.OpenPopup(context.Background(), ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{
+				_, err = s.OpenPopup(context.Background(), ext.PopupOpenParams{Placement: ext.PopupCenter, WindowToken: token, Component: ext.ViewComponent{
 					Kind: ext.ViewFinder, Title: helpListTitle + "  1/1", Text: args.Text, Items: []ext.ViewItem{{ID: "0", Label: "dd 行を消す"}},
 				}})
 			}
 			if wait {
-				reply(ext.CommandExecuteResult{OK: err == nil || errors.Is(err, errGateSkip)}, nil)
+				reply(ext.CommandExecuteResult{OK: err == nil || errors.Is(err, gateSkip)}, nil)
 			}
 		}()
 	})
@@ -141,19 +150,14 @@ type gates struct {
 func (g gates) path(name string) string { return filepath.Join(g.dir, name) }
 
 // open は、門 name を開く。
-func (g gates) open(name string) { g.t.Helper(); g.write(name, "") }
+func (g gates) open(name string) { g.t.Helper(); g.openWith(name, "") }
 
-// refuse は、門 name を待っているコマンドを、窓を開かずに失敗させる。
-func (g gates) refuse(name string) { g.t.Helper(); g.write(name, gateRefuse) }
-
-// skip は、門 name を待っているコマンドを、窓を開かずに成功させる。
-func (g gates) skip(name string) { g.t.Helper(); g.write(name, gateSkip) }
-
-// write は、門のファイル name を、中身 text で作る。書きかけを読まれないように、別の名前で書いてから名前を変える。
-func (g gates) write(name, text string) {
+// openWith は、門 name を開き、待っている finder.help を mode のとおりに動かす。書きかけを読まれないように、別の名前で書いてから
+// 名前を変える。
+func (g gates) openWith(name string, mode gateMode) {
 	g.t.Helper()
 	tmp := g.path("." + name)
-	if err := os.WriteFile(tmp, []byte(text), 0o600); err != nil {
+	if err := os.WriteFile(tmp, []byte(mode), 0o600); err != nil {
 		g.t.Fatal(err)
 	}
 	if err := os.Rename(tmp, g.path(name)); err != nil {

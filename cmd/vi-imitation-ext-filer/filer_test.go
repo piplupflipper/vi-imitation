@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,6 +50,8 @@ type host struct {
 	// paneGate が nil でなければ、本体の役は pane/open の応答を、paneGate が閉じるまで遅らせる
 	// （本体がポップアップを出した後、応答が拡張機能に届くまでの間を延ばす。#316）。接続の前に入れる。
 	paneGate chan struct{}
+	// stateGate が nil でなければ、本体の役は editor/state の応答を、指すチャネルが閉じるまで遅らせる。
+	stateGate atomic.Pointer[chan struct{}]
 }
 
 // newHostState は、接続の無い本体の役を作る。workDir は作業ディレクトリ、current はカーソルのあるバッファのファイルである。
@@ -134,7 +137,13 @@ const testView ext.ViewID = 7
 func (h *host) request(_ context.Context, req *rpc.Request, reply rpc.Replier) {
 	switch req.Method {
 	case ext.MethodEditorState:
-		_ = reply(ext.EditorStateResult{Buffer: 1, Buffers: []ext.BufferInfo{{Buffer: 1, Path: h.current}}, WorkDir: h.workDir}, nil)
+		gate := h.stateGate.Load()
+		go func() {
+			if gate != nil {
+				<-*gate
+			}
+			_ = reply(ext.EditorStateResult{Buffer: 1, Buffers: []ext.BufferInfo{{Buffer: 1, Path: h.current}}, WorkDir: h.workDir}, nil)
+		}()
 	case ext.MethodPaneOpen:
 		h.panes <- decode[ext.PaneOpenParams](h.t, req.Params)
 		if h.paneGate == nil {
@@ -470,6 +479,53 @@ func TestToggleWhileOpening(t *testing.T) {
 			case <-time.After(100 * time.Millisecond):
 			}
 		})
+	}
+}
+
+// 開くときは、コマンドの番号札を pane/open に付ける。もう一度呼ぶと、view/close を送り、続けて送ったリクエストの応答を受けてから、
+// コマンドに応答する。応答と通知は、本体が送った順に処理するとは限らないためである。
+//
+// req: FR-518, FR-105
+func TestToggleToken(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{"a.txt": ""})
+	fakeGit(t, "exit 1")
+	h := newHost(t, dir, "")
+	call := func(token string) chan error {
+		answered := make(chan error, 1)
+		go func() {
+			var res ext.CommandExecuteResult
+			err := h.conn.Call(h.ctx(), ext.MethodCommandExecute, ext.CommandExecuteParams{ID: "filer.popup", Withheld: true, Sync: true, WindowToken: token}, &res)
+			if err == nil && !res.OK {
+				err = errors.New("ok = false")
+			}
+			answered <- err
+		}()
+		return answered
+	}
+	answered := call("window-1")
+	if p := h.pane(); p.WindowToken != "window-1" {
+		t.Errorf("windowToken = %q", p.WindowToken)
+	}
+	if err := <-answered; err != nil {
+		t.Fatal(err)
+	}
+	gate := make(chan struct{})
+	h.stateGate.Store(&gate)
+	answered = call("window-2")
+	select {
+	case <-h.closes:
+	case <-time.After(testTimeout):
+		t.Fatal("no view/close")
+	}
+	select {
+	case err := <-answered:
+		t.Errorf("view/close が処理されたかを確かめる前に応答した: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(gate)
+	if err := <-answered; err != nil {
+		t.Error(err)
 	}
 }
 
