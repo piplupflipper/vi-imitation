@@ -85,7 +85,7 @@ func (e *Editor) askedQuestion(extID string, q *extQuestion) *windowWait {
 	if q.input == nil {
 		return nil // choice/ask は番号札を持たない
 	}
-	if w := e.windowTokens[q.input.Params.WindowToken]; w != nil && w.ext == extID {
+	if w := e.windowWaiting.tokens[q.input.Params.WindowToken]; w != nil && w.ext == extID {
 		return w
 	}
 	return nil

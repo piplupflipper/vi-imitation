@@ -96,17 +96,17 @@ func (x *extQuery) awaitWindow(ref editcmd.Ref, w *windowWait, what, method stri
 
 // newWindowToken は、新しい番号札を作る。本体が動いている間は、同じ値を 2 度作らない。
 func (e *Editor) newWindowToken() string {
-	e.windowTokenSeq++
-	return fmt.Sprintf("window-%d", e.windowTokenSeq)
+	e.windowWaiting.tokenSeq++
+	return fmt.Sprintf("window-%d", e.windowWaiting.tokenSeq)
 }
 
 // keepWindowToken は、待ち w を番号札で引けるようにする。待つのをやめた後と、応答が届いた後の窓も見分けられるように、応答が届いて、
 // 頼んでから windowWaitForget が過ぎるまで残す。過ぎた後に届いた窓は、知らない番号札の窓になる。
 func (e *Editor) keepWindowToken(w *windowWait) {
-	maps.DeleteFunc(e.windowTokens, func(_ string, o *windowWait) bool {
+	maps.DeleteFunc(e.windowWaiting.tokens, func(_ string, o *windowWait) bool {
 		return o.answered && o.c.windowWait != o && time.Since(o.at) > windowWaitForget
 	})
-	e.windowTokens[w.token] = w
+	e.windowWaiting.tokens[w.token] = w
 }
 
 // opensAnswered は、番号札のある、待っている途中の待ち w への応答 res（err があれば失敗）を受ける。
