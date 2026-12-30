@@ -1132,10 +1132,10 @@ func (e *Editor) closeSelected(f *floatState) {
 	if !f.closeOnSelect || f.pane || e.float != f {
 		return
 	}
-	g, granted := e.execGrants[f.ext]
+	g, granted := e.execGrants.byExt[f.ext]
 	e.closeFloat(true)
 	if granted {
-		e.execGrants[f.ext] = g
+		e.execGrants.byExt[f.ext] = g
 	}
 }
 
@@ -1146,9 +1146,9 @@ func (e *Editor) selectionFor(f *floatState) uint64 {
 		return 0
 	}
 	n := e.grantExecute(f.ext)
-	g := e.execGrants[f.ext]
+	g := e.execGrants.byExt[f.ext]
 	g.helpBack = f.helpBack
-	e.execGrants[f.ext] = g
+	e.execGrants.byExt[f.ext] = g
 	return n
 }
 
