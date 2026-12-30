@@ -114,8 +114,8 @@ func pasteable(text string) string {
 
 // record は、マクロの記録中なら keys を記録する。
 func (s *State) record(keys ...editcmd.Key) {
-	if s.recording != 0 {
-		s.recorded = append(s.recorded, keys...)
+	if s.macroRecord.recording != 0 {
+		s.macroRecord.recorded = append(s.macroRecord.recorded, keys...)
 	}
 }
 

@@ -16,10 +16,10 @@ func (s *State) TakeOver(prev *State) {
 		return
 	}
 	s.TakeOverShared(prev)
-	s.recording, s.recorded = prev.recording, prev.recorded
-	s.parser.SetRecording(s.recording != 0)
-	if prev.recording != 0 {
-		prev.recording, prev.recorded = 0, nil
+	s.macroRecord.recording, s.macroRecord.recorded = prev.macroRecord.recording, prev.macroRecord.recorded
+	s.parser.SetRecording(s.macroRecord.recording != 0)
+	if prev.macroRecord.recording != 0 {
+		prev.macroRecord.recording, prev.macroRecord.recorded = 0, nil
 		prev.parser.SetRecording(false)
 	}
 }

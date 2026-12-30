@@ -10,16 +10,25 @@ import (
 // maxPlayDepth は、マクロの再生の入れ子の上限である。マクロが自分を呼ぶ（qa@aq）と、失敗するまで再帰するための歯止めである。
 const maxPlayDepth = 100
 
+// macroRecordState は、マクロの記録の状態である。
+type macroRecordState struct {
+	recording rune // マクロの記録先。0 なら記録していない
+	recorded  []editcmd.Key
+	// feedRecorded は、Feed が次に feed へ渡すキーをマクロに記録したことを表す。hookRecorded は、KeyHook を呼んでいるキーを
+	// 記録したことを表す（SubstituteKey が記録を置き換えるかを決める）。
+	feedRecorded, hookRecorded bool
+}
+
 // startRecording は、q{reg} である。以後 Feed に渡したキーを記録する（FR-05）。
 func (s *State) startRecording(name rune) error {
-	if s.recording != 0 {
+	if s.macroRecord.recording != 0 {
 		return failf("already recording")
 	}
 	if !recordable(name) {
 		return failf("invalid register %q", name)
 	}
-	s.recording = name
-	s.recorded = nil
+	s.macroRecord.recording = name
+	s.macroRecord.recorded = nil
 	s.parser.SetRecording(true)
 	return nil
 }
@@ -34,24 +43,24 @@ func recordable(name rune) bool {
 //
 // req: FR-05
 func (s *State) stopRecording() {
-	if s.recording == 0 {
+	if s.macroRecord.recording == 0 {
 		return
 	}
-	keys := s.recorded
+	keys := s.macroRecord.recorded
 	if n := len(keys); n > 0 {
 		keys = keys[:n-1]
 	}
 	// qaq のように何も記録しなかった場合も、Vim と同じく空のテキストを書き込む（レジスターを空にする用途）。
 	reg := Register{Text: rawText(keys), keys: append([]editcmd.Key{}, keys...), filled: true}
-	name := s.recording
+	name := s.macroRecord.recording
 	if p := s.registers.slot(name); p != nil {
 		if name >= 'A' && name <= 'Z' {
 			reg = p.appendTo(reg)
 		}
 		*p = reg
 	}
-	s.recording = 0
-	s.recorded = nil
+	s.macroRecord.recording = 0
+	s.macroRecord.recorded = nil
 	s.parser.SetRecording(false)
 }
 
