@@ -101,6 +101,13 @@ func (e *Editor) enqueueQuestion(extID string, q *extQuestion) {
 		if w != nil {
 			e.asker = w.c
 		}
+		asker := e.asker
+		e.passOthers(asker)
+		if asker != nil && !asker.attached() {
+			q.cancel()
+			return
+		}
+		e.asker = asker
 	}
 	mine := w != nil && w.c == e.asker && w.c.windowWait == w
 	if g := e.askGap; first && !mine && (g == nil || g.ext != extID) {
@@ -174,6 +181,9 @@ type withdrawnQuestion struct {
 	input bool
 	// window は、窓を待っていたときの、窓を頼んだ拡張機能である。問いなら空である。その窓が後から開いたら、捨てるのをやめる（windowOpened）。
 	window string
+	// wait は、窓を待っていたときの待ちである。問いなら nil である。窓に向けたキーだけを捨て、ほかの部品の client のキーは捨てない
+	// （discards）。
+	wait *windowWait
 	// until は、キーを捨てる期限である。取り下げの時点から withdrawnDiscardWindow の後で、それより後に処理するキーは捨てない。
 	until time.Time
 	// notice は、取り下げの知らせである。キーを捨てるたびにメッセージの行に出し直す（拡張機能の異常終了の知らせなど、
@@ -239,7 +249,7 @@ func (e *Editor) discardAfterWithdrawn(k editcmd.Key) bool {
 		c.withdrawn = nil
 		return false
 	}
-	if k.IsMouse() {
+	if k.IsMouse() || !w.discards(e.input) {
 		return false
 	}
 	if !w.input {
@@ -253,6 +263,11 @@ func (e *Editor) discardAfterWithdrawn(k editcmd.Key) bool {
 	}
 	e.message = warnMessage(w.notice)
 	return true
+}
+
+// discards は、処理している入力 in が、捨てる対象の端末で受けたものかを返す。
+func (w *withdrawnQuestion) discards(in keyInput) bool {
+	return w.wait == nil || w.wait.dest(in) != destStay
 }
 
 // askGap は、拡張機能の問いに答えた直後か、拡張機能の一覧と木の項目を選んだ直後の、次の問いを待つ間である（startAskGap）。

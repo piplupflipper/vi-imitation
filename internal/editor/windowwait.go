@@ -27,6 +27,7 @@ import (
 //     残したキーはその窓が受ける。代わりも無ければ、残したキーと、続けて打つキーを捨てる（dropForWindow）
 //   - 端末多重化ソフトのポップアップの中で打ったコマンドでは、打った client と、出た窓の client が違う。残したキーの宛先を、
 //     出た窓へ引き継ぐ（passKeys）。部品の client の経路だけを使うので、どの端末多重化ソフトでも同じである
+//   - 待つ間に別のペインで受けた入力と、マウスの出来事の行き先は、受けた端末で決める（windowdest.go）
 //   - <C-c> と <Esc> は、列の中から見つけて、待ちをやめる
 //   - やめた後に届いた窓は、開いてすぐ閉じたことにして、画面に出さない（refuseWindow）。:help では、代わりの窓を押しのけないように、
 //     期限を過ぎた後に届いた窓も出さない
@@ -82,6 +83,8 @@ type windowWait struct {
 	// comp は、そのときの部品の client である。本体が画面の中に描く部品とタブでは nil である。
 	from *floatState
 	comp *component
+	// page は、from がヘルプの窓なら、そのとき出していた画面である（replaced）。
+	page *helpPage
 	// float は、待つ間に開いた、この待ちの窓である。answered は、応答が届いたことを表す。
 	float    *floatState
 	answered bool
@@ -111,7 +114,7 @@ func (e *Editor) startWindowWait(w *windowWait, method string, params any) error
 	e.extClient[w.ext] = c
 	delete(e.extFromPane, w.ext)
 	e.notePane(w.ext, e.paneActive)
-	w.c, w.from = c, e.float
+	w.c, w.from, w.page = c, e.float, e.float.helpPage()
 	if w.from != nil {
 		w.comp = w.from.remote
 	}
@@ -300,7 +303,7 @@ func (e *Editor) passKeys(w *windowWait) {
 	switch {
 	case from == nil || from == to:
 	case from.pane && w.comp != nil && (to != nil || w.closed):
-		e.keys.detach(w.comp)
+		e.keys.detach(w)
 	case !from.pane && to != nil:
 		from.next = to
 	}
@@ -312,12 +315,13 @@ func (e *Editor) endWindowWait(w *windowWait) {
 	if w.c.detached {
 		return
 	}
-	e.keys.dropMouse(w.c)
 	if f := w.float; f != nil && f.pane {
+		e.keys.dropMouse(w)
 		e.passToPane(w, f)
 		return
 	}
 	e.passKeys(w)
+	e.keys.dropMouse(w)
 	if !w.any() {
 		return
 	}
@@ -357,16 +361,16 @@ func (e *Editor) failWindowWait(w *windowWait, err error) {
 		if w.token != "" {
 			window, follow = w.ext, !late && e.openedSince(w) == nil
 		}
-		e.dropForWindow(c, window, w.heldInput, err, follow)
+		e.dropForWindow(w, window, err, follow)
 		return
 	}
-	e.keys.dropMouse(c)
 	e.passKeys(w)
+	e.keys.dropMouse(w)
 	e.resumeInput(w.heldInput)
 }
 
-// dropForWindow は、窓も代わりのものも出ないと決まった client c（読み込んでいる client）で、理由 err を知らせ、窓に向けて打ったキー
-// （列に残したものと、待ちに止めた held）を捨てる。follow なら、続けて打つキーも、取り下げた問いの後と同じく短い間だけ捨てる（discardKeys）。
+// dropForWindow は、窓も代わりのものも出ないと決まった待ち w の client（読み込んでいる client）で、理由 err を知らせ、窓に向けて打ったキー
+// （列に残したものと、待ちに止めたもの）を捨てる。follow なら、続けて打つキーも、取り下げた問いの後と同じく短い間だけ捨てる（discardKeys）。
 // 打っている途中で待ちが終わると、残りのキーが元のバッファを編集するためである。window は、窓を頼んだ拡張機能で、その窓が後から
 // 開いたら、捨てるのをやめる（windowOpened）。
 //
@@ -376,18 +380,19 @@ func (e *Editor) failWindowWait(w *windowWait, err error) {
 // 問いへの答えである。
 //
 // req: FR-461, FR-519
-func (e *Editor) dropForWindow(c *clientView, window string, held heldInput, err error, follow bool) {
+func (e *Editor) dropForWindow(w *windowWait, window string, err error, follow bool) {
+	c := w.c
 	e.reportError(err)
 	if e.asksClient(c) {
 		return
 	}
-	typed := e.dropTyped(c) || held.any()
+	typed := e.dropTyped(w) || w.any()
 	e.remap.reset()
 	reason := cmp.Or(e.message.Text, "窓が出ませんでした")
 	notice := reason + "（窓が出る前に打ったキーは捨てました）"
 	if follow {
 		notice = reason + windowDiscards
-		e.discardKeys(c, &withdrawnQuestion{window: window, input: true, notice: notice, done: "窓が出なかったので、続けて打ったキーを捨てました"})
+		e.discardKeys(c, &withdrawnQuestion{wait: w, window: window, input: true, notice: notice, done: "窓が出なかったので、続けて打ったキーを捨てました"})
 	}
 	if typed {
 		e.message = warnMessage(notice)
@@ -445,11 +450,12 @@ func (e *Editor) dropKeysForQuestion(c *clientView) {
 	}
 	e.interruptWindowWait()
 	e.escapeWindowWait()
-	typed := e.dropTyped(c)
-	if w := c.windowWait; w != nil {
-		typed = typed || w.any()
-		w.heldInput = heldInput{}
+	w := c.windowWait
+	if w == nil {
+		return // <C-c> か <Esc> でやめた
 	}
+	typed := e.dropTyped(w) || w.any()
+	w.heldInput = heldInput{}
 	if typed {
 		e.withView(c, func() {
 			e.message = warnMessage("問いが出たので、窓が出る前に打ったキーを捨てました")
@@ -457,32 +463,23 @@ func (e *Editor) dropKeysForQuestion(c *clientView) {
 	}
 }
 
-// dropTyped は、列に残した client c の入力をすべて捨て、捨てたものがあったかを返す。<C-c> も捨てるので、その印を下ろす。
+// dropTyped は、列に残した、待ち w に向けた入力を捨て（keyQueue.dropFor）、捨てたものがあったかを返す。<C-c> も捨てたら、その印を下ろす。
 // 下ろさないと、次の拡張機能の問い合わせが、利用者の打っていない <C-c> で中断する。
-func (e *Editor) dropTyped(c *clientView) bool {
-	had := e.keys.has(c)
-	e.keys.drop(c)
-	if e.keys.interrupted(c) {
+func (e *Editor) dropTyped(w *windowWait) bool {
+	c := w.c
+	had := e.keys.dropFor(w)
+	if e.keys.interrupted(c) && !e.keys.contains(interruptKey, c) {
 		e.interrupt.Store(false)
 		c.intr.Store(false)
 	}
 	return had
 }
 
-// dropMouse は、列から、client c の端末で受けたマウスの出来事を捨てる。待つ間に受けた出来事の位置は、窓が出る前の画面のものだからである。
-//
-// 部品の client（keyInput.comp）で受けたものは残す。位置はその部品の画面の中のもので、窓が出ても変わらない。部品が閉じたか、
-// ほかの窓に替わっていれば、処理するときに捨てる（componentInput）。
-func (q *keyQueue) dropMouse(c *clientView) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.items = slices.DeleteFunc(q.items, func(k keyInput) bool {
-		return k.c == c && k.comp == nil && k.paste == "" && k.key.IsMouse()
-	})
-}
-
 // interruptWindowWait は、窓を待っている client の <C-c> の印が立っていれば、待ちをやめ、<C-c> までに打ったキーを捨てる。
 // 問いを出している client の <C-c> は、問いへの答え（取り消し）なので、待ちをやめない。
+//
+// <C-c> は、受けた端末を区別しない（windowWait.dest）。ほかの部品の client で打っても、その client の再生や外部のコマンドと同じく、
+// 待ちも中断し、その前の先打ちを捨てる。
 func (e *Editor) interruptWindowWait() {
 	for _, c := range e.clients {
 		w := c.windowWait
@@ -503,8 +500,7 @@ func (e *Editor) interruptWindowWait() {
 // 窓が出ていれば <Esc> は窓を閉じるので、待つ間の <Esc> も同じ結果にする。問いを出している client の <Esc> は、問いへの答えである。
 func (e *Editor) escapeWindowWait() {
 	for _, c := range e.clients {
-		if w := c.windowWait; w != nil && !e.asksClient(c) && !w.attached() && e.keys.contains(editcmd.Esc, c) {
-			e.keys.dropThrough(editcmd.Esc, c)
+		if w := c.windowWait; w != nil && !e.asksClient(c) && !w.attached() && e.keys.dropEscape(w) {
 			e.cancelWindowWait(w)
 		}
 	}

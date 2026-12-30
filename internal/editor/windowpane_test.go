@@ -3,7 +3,6 @@ package editor
 import (
 	"errors"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -358,7 +357,7 @@ func TestOpensPaneClosed(t *testing.T) {
 }
 
 // 番号札の無いペインは、頼んだ窓かを決められないので、残したキーだけを捨てて知らせる。続けて打つキーは、ペインが受ける。
-// フォーカスを移さないペインは、窓とみなさず、続けて打つキーも捨てる。
+// フォーカスを移さないペインは、窓とみなさず、元の端末で続けて打つキーも捨てる。そのペインへ移って打ったキーは、ペインが受ける。
 //
 // req: FR-531, FR-519
 func TestOpensPaneNotAsked(t *testing.T) {
@@ -379,15 +378,14 @@ func TestOpensPaneNotAsked(t *testing.T) {
 				}
 			})
 			comp := m.split()
-			comp.keys("j")
-			line := 1
 			if mode == gatePaneBack {
-				line = 0
+				m.peer.keys("dd")
 			}
+			comp.keys("j")
 			m.h.settle()
 			m.h.e.do(func() {
-				if got := m.h.e.viewOf(m.c).panes[0].bs.state.Cursor().Line; got != line {
-					t.Errorf("ペインのカーソル = %d 行目, want %d", got, line)
+				if got := m.h.e.viewOf(m.c).panes[0].bs.state.Cursor().Line; got != 1 {
+					t.Errorf("ペインのカーソル = %d 行目, want 1", got)
 				}
 			})
 			m.checkOrigin(0)
@@ -427,60 +425,4 @@ func TestOpensPaneMouse(t *testing.T) {
 	})
 	m.focus(m.peer.term, false)
 	m.waitTree("b.txt") // クリックが失われると a.txt、k より後に働くと c.txt になる
-}
-
-// ほかの窓を待つ間に、出ているペインの画面でしたマウスの操作も、窓が出た後に、そのペインが受ける。
-//
-// req: FR-518, FR-185
-func TestOpensPaneMouseOtherWindow(t *testing.T) {
-	gate := gates{t: t, dir: t.TempDir()}
-	m := startSplit(t, nil, append(opensSpecs(t, helpFinderGate+gate.path("list")), buildStdExt(t, "vi-imitation-ext-filer"))...)
-	m.peer.keys("<Space>E")
-	comp := m.split()
-	comp.waitScreen("c.txt")
-	m.waitTree("a.txt")
-	m.peer.keys(":finder.help<CR>dd")
-	m.waiting()
-	m.click(comp.term, 3)
-	m.click(m.peer.term, 1)
-	m.h.arrived()
-	gate.open("list")
-	m.h.eventually("一覧の入力と、木のカーソル", func() bool {
-		s, ok := m.h.finderInput(m.c)
-		return ok && s == "dd" && m.h.e.keys.empty() && m.tree() == "c.txt"
-	})
-	m.checkOrigin(0)
-}
-
-// moveTo は、ほかで受けた入力を、部品の client の受けた入力より前に置き、ほかの client の入力の位置を変えない。
-// 別の部品の client で受けたマウスの出来事は、宛先を変えない。
-//
-// req: FR-531
-func TestKeyQueueMoveTo(t *testing.T) {
-	a, b, comp := &clientView{}, &clientView{}, &component{}
-	q := newKeyQueue()
-	for _, in := range []struct {
-		c    *clientView
-		comp *component
-		key  rune
-	}{{a, nil, '1'}, {b, nil, 'x'}, {a, comp, '3'}, {a, nil, '2'}, {b, nil, 'y'}, {a, comp, '4'}} {
-		q.push(keyInput{c: in.c, comp: in.comp, key: editcmd.Rune(in.key)})
-	}
-	q.moveTo(a, comp)
-	got := ""
-	for _, k := range q.items {
-		got += string(k.key.Rune)
-		if (k.comp == comp) != (k.c == a) {
-			t.Errorf("%c の宛先が違う", k.key.Rune)
-		}
-	}
-	if got != "1x23y4" {
-		t.Errorf("順 = %q, want 1x23y4", got)
-	}
-	other := &component{}
-	q.push(keyInput{c: a, comp: other, key: editcmd.Special(editcmd.CodeLeftMouse)})
-	q.moveTo(a, comp)
-	if i := slices.IndexFunc(q.items, func(k keyInput) bool { return k.key.IsMouse() }); q.items[i].comp != other {
-		t.Error("別の部品の client のマウスの宛先を変えた")
-	}
 }

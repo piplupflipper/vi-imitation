@@ -153,10 +153,15 @@ func (q *keyQueue) interrupted(c *clientView) bool {
 // popFor は、列の中で allowed が true を返す client の最初の入力を取り出す。
 // 取り出した後も列に入力が残っていれば、ready で知らせ直す。
 func (q *keyQueue) popFor(allowed func(*clientView) bool) (keyInput, bool) {
+	return q.pop(func(k keyInput) bool { return allowed(k.c) })
+}
+
+// pop は、列の中で match が true を返す最初の入力を取り出す。知らせ直しは popFor と同じである。
+func (q *keyQueue) pop(match func(keyInput) bool) (keyInput, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for i, k := range q.items {
-		if !allowed(k.c) {
+		if !match(k) {
 			continue
 		}
 		q.remove(i)
@@ -200,18 +205,6 @@ func (q *keyQueue) drop(c *clientView) {
 	q.items = slices.DeleteFunc(q.items, func(k keyInput) bool { return k.c == c })
 }
 
-// detach は、列の中の、部品の client comp で受けたキーと貼り付けを、元の client で受けたものにする。
-// マウスは、comp の画面の中の位置なので、そのまま残す。
-func (q *keyQueue) detach(comp *component) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	for i, k := range q.items {
-		if k.comp == comp && !k.key.IsMouse() {
-			q.items[i].comp = nil
-		}
-	}
-}
-
 // dropThrough は、列の中の client c の入力のうち、先頭から k までのキー（k を含む）と、その間の貼り付けを捨てる。
 // c の k が無ければ何もしない。他の client の入力は残す。
 // 中断（<C-c>）の後に、中断の前に先打ちしたキーを実行しないために使う（Vim と同じ）。
@@ -244,8 +237,14 @@ func (q *keyQueue) dropThrough(k editcmd.Key, c *clientView) {
 func (e *Editor) handleKeys() {
 	e.syncAsker()
 	e.escapeWindowWait()
-	in, ok := e.keys.popFor(e.keyAllowed)
-	if !ok || in.c.detached {
+	if in, ok := e.keys.popFor(e.keyAllowed); ok {
+		e.handleInput(in)
+	}
+}
+
+// handleInput は、列から取り出した入力 in を、受けた端末の部品かタブで処理する。
+func (e *Editor) handleInput(in keyInput) {
+	if in.c.detached {
 		return
 	}
 	if in.comp == nil && in.c.popupHold != 0 {
@@ -562,7 +561,7 @@ func (e *Editor) handlePaste(text string) {
 		e.dropChoiceInput()
 		return
 	}
-	if w := e.op.withdrawn; w != nil && w.input && !time.Now().After(w.until) {
+	if w := e.op.withdrawn; w != nil && w.input && !time.Now().After(w.until) && w.discards(e.input) {
 		// 取り下げた入力の問いか、出なかった窓に向けた貼り付けも、編集にしない（discardAfterWithdrawn）。キーと同じく、捨てるたびに
 		// 知らせを出し直す。後から出た別の知らせ（拡張機能の異常終了など）を上書きするのは、捨てている理由が見えるようにするためである。
 		e.message = warnMessage(w.notice)

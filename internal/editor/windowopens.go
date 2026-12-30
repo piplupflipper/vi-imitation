@@ -88,7 +88,7 @@ func (x *extQuery) awaitWindow(ref editcmd.Ref, w *windowWait, what, method stri
 	}
 	if err := e.startWindowWait(w, method, params); err != nil {
 		// 拡張機能が動いていない。理由はここで知らせるので、呼び出し側には、知らせない失敗として返す。
-		e.dropForWindow(e.view, ref.Extension, heldInput{}, w.fallback(err), true)
+		e.dropForWindow(w, ref.Extension, w.fallback(err), true)
 		return command.ErrFailed
 	}
 	return nil
@@ -135,7 +135,7 @@ func (e *Editor) opensAnswered(w *windowWait, res *ext.CommandExecuteResult, err
 	case e.openedSince(w) != nil:
 		held := w.heldInput
 		e.clearWindowWait(w)
-		if !e.asksClient(w.c) && (e.dropTyped(w.c) || held.any()) {
+		if !e.asksClient(w.c) && (e.dropTyped(w) || held.any()) {
 			e.withView(w.c, func() {
 				e.message = warnMessage("出ている窓が頼んだものか分からないので、窓が出る前に打ったキーを捨てました")
 			})
