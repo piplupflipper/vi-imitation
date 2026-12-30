@@ -122,7 +122,7 @@ func TestFloatIgnoresHighlights(t *testing.T) {
 		Highlights: []Highlight{{Range: buffer.Range{Start: pos(0, 0), End: pos(0, 3)}, Style: StyleYank}},
 	}
 	r := &Renderer{Width: 20, Height: 8, Theme: highlightTheme}
-	s := r.Render(&Frame{Text: buffer.New("x\n"), Float: &Float{View: view, Center: true}})
+	s := r.Render(&Frame{Text: buffer.New("x\n"), Float: &Float{View: view.content(), Center: true}})
 	for row := range 8 {
 		if got := marks(s, row, yank); got != "" {
 			t.Errorf("%d 行目に範囲の色 = %q（%q）", row, got, s.Grid.RowText(row))

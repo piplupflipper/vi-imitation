@@ -136,7 +136,7 @@ func TestGoldenBorder(t *testing.T) {
 		{"下に置く", Frame{Text: b, Cursor: pos(0, 2), Float: textFloat("func f()\nok")}},
 		{"下に収まらなければ上に置く", Frame{Text: b, Cursor: pos(6, 0), Float: textFloat("a\nb")}},
 		{"右の端で左へ寄せる", Frame{Text: b, Cursor: pos(1, 4), Float: textFloat("abcdefghijkl")}},
-		{"見出しは上の枠線に重ねる", Frame{Text: b, Cursor: pos(0, 0), Float: &Float{View: &Frame{Text: buffer.New("x")}, Title: "T"}}},
+		{"見出しは上の枠線に重ねる", Frame{Text: b, Cursor: pos(0, 0), Float: &Float{View: &Content{Text: buffer.New("x")}, Title: "T"}}},
 		{"選択の一覧", Frame{Text: b, Cursor: pos(0, 0), List: &List{Title: "reg", Items: []string{"a", "b"}, Selected: 1}}},
 	}))
 }

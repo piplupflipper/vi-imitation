@@ -137,7 +137,7 @@ func TestHitTestConsole(t *testing.T) {
 	}
 
 	// 補完の一覧は、出力と見出しの行に重なっても、下の部品に解かない。
-	fl.View = &Frame{Text: buffer.New("a"), Cursor: pos(0, 1), Mode: ModeInsert}
+	fl.View = &Content{Text: buffer.New("a"), Cursor: pos(0, 1), Mode: ModeInsert}
 	fl.Console.Menu = &CompletionMenu{ID: 1, Items: []string{"a1", "a2", "a3", "a4", "a5", "a6"}, Selected: -1}
 	s = r.Render(fr)
 	for _, row := range []int{1, 2, 6} {
@@ -168,7 +168,7 @@ func TestHitTestFloat(t *testing.T) {
 	inner := buffer.New("item 1\nitem 2\nitem 3\n")
 	r := newRenderer(20, 6)
 	r.TabLine = TabLineNever
-	fr := &Frame{Text: b, Cursor: pos(0, 0), Float: &Float{View: &Frame{Text: inner, Cursor: pos(1, 0)}, Fill: true, Title: "T"}}
+	fr := &Frame{Text: b, Cursor: pos(0, 0), Float: &Float{View: &Content{Text: inner, Cursor: pos(1, 0)}, Fill: true, Title: "T"}}
 	r.Render(fr)
 	tests := []struct {
 		row, col int

@@ -6,8 +6,8 @@ import (
 
 // 書き足すテキストと入力の行の組の出力の折り返しと、折り返しているときの末尾の追従（FR-503。基本設計 1.4 の「出力の折り返し」）。
 //
-// 折り返すかは、本文と同じ設定（lineWrap.enabled）の今の値で決める。見た目の行の数え方は screenLines、描き方は ui.Frame.Wrap で、
-// どちらも本文と同じ ui の折り返しの部品を使う。縦の位置は、見た目の行の単位で持つ（ui.Frame.SmoothScroll、command.SmoothViewport）。
+// 折り返すかは、本文と同じ設定（lineWrap.enabled）の今の値で決める。見た目の行の数え方は screenLines、描き方は ui.Content.Wrap で、
+// どちらも本文と同じ ui の折り返しの部品を使う。縦の位置は、見た目の行の単位で持つ（ui.Content.SmoothScroll、command.SmoothViewport）。
 //
 // 折り返さないときの追従は、カーソルが最後の行にあるかだけで決まる（FR-272）。折り返すと、最後の行が窓より高いことも、
 // 最後の行の途中に少しずつ書き足されることもあるので、次のように決める。
@@ -35,7 +35,7 @@ func (f *floatContent) readingTail() bool { return f.con != nil && f.con.wrap.on
 
 // followingTail は、組の中身 f の出力を折り返していて、末尾に追従しているかを返す。カーソルが最後の行にあり、読んでいるのでも、
 // ビジュアルモードかキーの列の途中に書き足されて追従を止めているのでもないときである。
-// 追従している間は、描いた窓に、いつも最後の行の最後の見た目の行が見えている（ui.Frame.ShowTail、settleConsoleTails）。
+// 追従している間は、描いた窓に、いつも最後の行の最後の見た目の行が見えている（ui.Content.ShowTail、settleConsoleTails）。
 func (f *floatContent) followingTail() bool {
 	if f.con == nil || !f.con.wrap.on || f.con.wrap.reading || f.followHeld {
 		return false
@@ -100,7 +100,7 @@ func (e *Editor) syncConsoleWrap(f *floatState) {
 //     （command の moveMotion）、行の高さと今までの状態によらずここに当たる
 //   - 上の行から最後の行へ移ってきたら、その行の全体が窓に入るなら追従し（FR-272 の「最後の行へ戻すと、また追従する」）、
 //     窓より高ければ、読み進めている途中として追従しない。追従するときは、カーソルの列を変えずに、描くときに行の全体が入るまで
-//     窓を送る（ui.Frame.ShowTail）
+//     窓を送る（ui.Content.ShowTail）
 //   - 最後の行の中で、上の見た目の行へ動いたら、追従しない
 //   - 窓を利用者の指した所に置く操作（ホイール、<C-e>、<C-y>、上へ送る <C-u> と <C-b>、クリックとドラッグ。
 //     command.State.TakeViewMoved）では、末尾を見せるために窓を送り直さない。操作の後に最後の見た目の行が見えていなければ、

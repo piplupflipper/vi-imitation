@@ -136,7 +136,8 @@ func stateInput(st *command.State) *ui.Input {
 
 // bufferFrame は、client の画面（バッファの表示領域のある画面）の描画の入力を作る。frame に行番号の列の出し方、検索の一致のパターン、
 // 一時的な色付け（タブのバッファのものなら。flashHighlights。FR-140）を足したものである。
-// 行番号を出すかは、この 1 か所で決める。部品の client の画面とポップアップの窓の中の Frame は、ここを通らないので行番号が載らない。
+// 行番号を出すかは、この 1 か所で決める。部品の client の画面の Frame は、ここを通らないので行番号が載らない。
+// ポップアップの窓の中の入力（ui.Content）は、行番号の列の出し方を持たない。
 // / か ? でパターンを打っている間は、打つたびの検索で出す一致を足す（incSearchFrame。FR-153）。
 //
 // 行を折り返すか（ui.Frame.Wrap）も、描くたびに設定の今の値（lineWrap.enabled）から詰める（FR-156）。
@@ -228,7 +229,7 @@ func (e *Editor) uiLineNumbers() ui.LineNumbers {
 
 // margins は、カーソルの上下と左右に残す余白を、エディタ全体の設定の今の値（scroll.margin、scroll.sideMargin）から作る（FR-174）。
 // 描くたびに読むので、:set scrolloff= などで値を変えたときに呼ぶ処理は無い（基本設計 7.3）。
-// client の画面のバッファ（frame）と、ポップアップの中のバッファ（floatFrame）と、プレビューの中身（uiPreview）の Frame に詰める。
+// client の画面のバッファ（frame）の ui.Frame と、ポップアップの中のバッファ（floatFrame）とプレビューの中身（uiPreview）の ui.Content に詰める。
 // ファインダーの一覧（fzf に当たる部品）には詰めない。スクロールの操作（internal/command）は、同じ設定を State の設定の口から読む。
 //
 // req: FR-174
@@ -263,7 +264,7 @@ func (e *Editor) lineWrap() bool {
 
 // lineLayout は、バッファ bs の行の文字の並べ方（ui.LineLayout）を、設定の今の値（tab.width と whitespace.show）から作る。
 // onScreen は、client の画面のバッファの表示領域に描く（または、そこに描くバッファの列を数える）かである。
-// 描画（frame、bufferFrame、ポップアップとプレビューの中身の Frame）、gj と gk（screenLines）、望みの列（wrapColumns）は、どれもこの 1 か所で作るので、
+// 描画（frame、bufferFrame、ポップアップとプレビューの中身の ui.Content）、gj と gk（screenLines）、望みの列（wrapColumns）は、どれもこの 1 か所で作るので、
 // 並べ方に項目を足しても、描き方と列の数え方が食い違わない（PR #334 のレビューの推奨 3 と再レビューの推奨）。
 // 描くたびと、列を数えるたびに読むので、:set list や :set tabstop= で値を変えたときに呼ぶ処理は無い（基本設計 7.3）。
 //

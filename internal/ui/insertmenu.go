@@ -45,12 +45,12 @@ func (r *Renderer) placeInsertMenu(m *CompletionMenu, lineTop, lineBot, col, row
 // 置いた一覧の矩形（左の空白とスクロールバーを含む）を返す。置けなければ ok が false である。
 //
 // req: FR-420
-func (r *Renderer) drawInsertMenu(g *Grid, theme Theme, m *CompletionMenu, text Text, f *Frame, curRow, curCol, rows int) (rect, bool) {
+func (r *Renderer) drawInsertMenu(g *Grid, theme Theme, m *CompletionMenu, text Text, c *Content, curRow, curCol, rows int) (rect, bool) {
 	col := curCol
-	if text != nil && f.Cursor.Line >= 0 && f.Cursor.Line < text.LineCount() {
-		line, at := text.Line(f.Cursor.Line), f.Cursor.Byte
+	if text != nil && c.Cursor.Line >= 0 && c.Cursor.Line < text.LineCount() {
+		line, at := text.Line(c.Cursor.Line), c.Cursor.Byte
 		if start := m.Start; start >= 0 && start < at && at <= len(line) {
-			col = r.startColumn(f.Cursor.Line, line, start)
+			col = r.startColumn(c.Cursor.Line, line, start)
 		}
 	}
 	lineTop, lineBot := r.cursorLineRows(curRow, rows)

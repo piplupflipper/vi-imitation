@@ -51,7 +51,7 @@ type wrapper struct {
 // x はその見た目の行の左の端（本文の左の端）からの列である。続きの見た目の行は、記号の列（sbw）から文字を置く。
 type wrapPos struct{ row, x int }
 
-// wrapper は、直前の layout の本文の幅と、記号の設定と、描いている Frame の規則（r.rule）で、行の分け方を返す。
+// wrapper は、直前の layout の本文の幅と、記号の設定と、描いているバッファの規則（r.rule）で、行の分け方を返す。
 func (r *Renderer) wrapper() wrapper {
 	w := max(r.textWidth(), 1)
 	sbw := StringWidth(r.symbol(SymbolShowBreak), DefaultTabStop)
@@ -412,7 +412,7 @@ type viewRow struct {
 // 閉じた範囲の隠した行は、高さ 0 として範囲ごとに飛ばす（FR-465）。閉じた範囲が最後まで描いた行なら、r.bot は範囲の次の行である。
 //
 // req: FR-465
-func (r *Renderer) buildView(text Text, f *Frame, rows int) {
+func (r *Renderer) buildView(text Text, b *body, rows int) {
 	r.view = r.view[:0]
 	n := text.LineCount()
 	for range min(r.topFill, rows) {
@@ -421,7 +421,7 @@ func (r *Renderer) buildView(text Text, f *Frame, rows int) {
 	r.bot = r.top
 	for line := r.top; len(r.view) < rows; line = r.folds.Next(line) {
 		if line > r.top {
-			for k := f.Diff.fill(line); k > 0 && len(r.view) < rows; k-- {
+			for k := b.Diff.fill(line); k > 0 && len(r.view) < rows; k-- {
 				r.view = append(r.view, viewRow{line: -1, owner: line})
 			}
 			if len(r.view) >= rows {
@@ -458,20 +458,20 @@ func (r *Renderer) rowLine(i int) int {
 
 // cursorScreen は、カーソルを置く画面の行と列を返す。行を折り返すときは、カーソルの見た目の行と、その行の中の列から数える。
 // カーソルが閉じた範囲にあれば、残る行の、本文の 0 列目である（Neovim 0.12.5 と同じ。fold.go）。
-func (r *Renderer) cursorScreen(text Text, f *Frame, cur cursorPlace) (row, col int) {
+func (r *Renderer) cursorScreen(text Text, b *body, cur cursorPlace) (row, col int) {
 	if cur.fold {
-		return r.screenRow(text, f, cur.line), r.textLeft()
+		return r.screenRow(text, b, cur.line), r.textLeft()
 	}
 	if !r.wrap {
-		return r.screenRow(text, f, cur.line), r.textLeft() + cur.col - r.left
+		return r.screenRow(text, b, cur.line), r.textLeft() + cur.col - r.left
 	}
 	if g := r.block(cur.line); g != nil && cur.nowrap {
 		// 折り返さない塊の行は、塊の今の横の位置（描画で動かした後のもの）から数える（FR-388）。
 		// 空の行は塊の位置を動かさないので、行末のセルと同じく本文の 0 列目に置く（FR-389。drawUnwrapped の行末のセル）。
 		if cur.blank {
-			return r.screenRow(text, f, cur.line), r.textLeft()
+			return r.screenRow(text, b, cur.line), r.textLeft()
 		}
-		return r.screenRow(text, f, cur.line), r.textLeft() + cur.col - g.left()
+		return r.screenRow(text, b, cur.line), r.textLeft() + cur.col - g.left()
 	}
-	return r.screenRow(text, f, cur.line) + cur.row, r.textLeft() + cur.x
+	return r.screenRow(text, b, cur.line) + cur.row, r.textLeft() + cur.x
 }

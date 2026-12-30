@@ -44,13 +44,14 @@ type BandSpan struct {
 //   - 最後の行には、列の全体に StyleBandBottom を重ねる（render.lua の highlight_bottom の TreesitterContextBottom）
 //   - 描いた行の場所と、行ごとのバッファの行を hitState に残す（帯を押してその行へ移る。FR-238）
 //
+// under は、帯の下の本文を描いた入力（render の b）で、text と cur と合わせて、カーソルの行を求めるのに使う。
+//
 // req: FR-237, FR-239
-func (r *Renderer) drawBand(g *Grid, theme Theme, f *Frame, text Text, cur cursorPlace, area textArea) {
-	b := f.Band
+func (r *Renderer) drawBand(g *Grid, theme Theme, b *Band, under *body, text Text, cur cursorPlace, area textArea) {
 	if b == nil || len(b.Lines) == 0 || area.rows <= 0 || area.width <= 0 {
 		return
 	}
-	curRow, _ := r.cursorScreen(text, f, cur)
+	curRow, _ := r.cursorScreen(text, under, cur)
 	n := min(len(b.Lines), curRow-area.top, area.rows)
 	if n <= 0 {
 		return

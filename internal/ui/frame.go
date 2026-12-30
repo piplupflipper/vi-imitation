@@ -165,11 +165,8 @@ type List struct {
 type Float struct {
 	// ID は、窓を見分ける番号である。替わったら窓の中のスクロールの位置を決め直す。0 も 1 つの窓として扱う。
 	ID uint64
-	// View は、窓の中に描くバッファの Frame である。Text、Cursor、Mode、Selection、Decorations、Diagnostics、Wrap を読み、
-	// Tabs、Output、List、Choice、Input、Float、Diff、Message、LineNumbers、Search、Highlights、Progress、Scrollbar、Intro、Band は読まない。Folds は nil にする
-	// （窓の中に行番号と検索の一致の色とヤンクした範囲の色とスクロールバーと起動の案内は出さない）。
-	// Text が nil なら窓を出さない。
-	View *Frame
+	// View は、窓の中に描くバッファである。nil か Text が nil なら窓を出さない。
+	View *Content
 	// Title は、窓の見出しである。空なら出さない。
 	Title string
 	// Footer は、窓の下に出す、使えるキーなどの案内である。空なら出さない。枠線があれば下の枠線に重ね、無ければ窓の最後の行に描く。
@@ -188,10 +185,10 @@ type Float struct {
 	// 端末多重化ソフトのポップアップとペインの中の部品の client（基本設計 1.2）の画面に使う。
 	// 端末多重化ソフトが枠線を描くので、二重にしないためである。Center と幅と行数の上限は読まない。
 	Fill bool
-	// List は、入力の行と一覧の組（ファインダー。FR-106）の一覧のバッファの Frame である。nil でなければ、View を入力の行として
-	// 窓の最初の行に、List を区切りの行の下に描く（drawFinder）。Text、Cursor、Decorations を読む。
+	// List は、入力の行と一覧の組（ファインダー。FR-106）の一覧のバッファである。nil でなければ、View を入力の行として
+	// 窓の最初の行に、List を区切りの行の下に描く（drawFinder）。Text、Cursor、Decorations だけを読む。
 	// 一覧のカーソルの行は StylePopupSelected で描き、端末のカーソルは入力の行に置く。
-	List *Frame
+	List *Content
 	// ListCount は、List の項目の数である。0 なら一覧の場所に空であることを書く。
 	ListCount int
 	// Preview は、一覧、木、ファインダーのカーソルの項目のプレビュー（FR-149）である。nil なら出さない。
@@ -230,8 +227,8 @@ type SwitcherChild struct {
 
 // Console は、書き足すテキストと入力の行の組（Float.Console。FR-274）の、入力の行のほかの部分である。
 type Console struct {
-	// Output は、出力のバッファの Frame である。Text、Cursor、Mode、Selection、OperatorPending、Decorations、LineLayout、Wrap を読む。
-	Output *Frame
+	// Output は、出力のバッファである。nil なら空の出力として描く。
+	Output *Content
 	// Prompt は、入力の行の前に置く前置きである。空なら置かない。
 	Prompt string
 	// OutputFocused は、キーを出力のバッファが受けていることを表す。Float.Focused なら、端末のカーソルを出力のカーソルに置く。
@@ -370,17 +367,11 @@ type Frame struct {
 	// Wrap は、長い行を本文の幅で折り返して描くかである（FR-156。Vim の 'wrap'）。false なら折り返さずに横にスクロールする。
 	// internal/editor が、描くたびに設定の今の値（lineWrap.enabled）を詰める。描き方は wrap.go の doc にある。
 	Wrap bool
-	// SmoothScroll は、行を折り返すときに、どの行も途中の見た目の行から見せ、見た目の行の単位で送るかである（FR-503。smoothscroll.go）。
-	// Wrap が false なら読まない。internal/editor が、書き足すテキストと入力の行の組の出力（Console.Output）にだけ詰める。
-	SmoothScroll bool
-	// ShowTail は、SmoothScroll のときに、カーソルが窓から出ない限り、最後の見た目の行を見せるかである（FR-503）。
-	// カーソルの上下の余白より優先する。internal/editor が、出力の末尾に追従している間だけ立てる。
-	ShowTail bool
 	// LineLayout は、Text の行の文字を画面の列に並べるときの入力（タブ文字の表示幅 TabStop と、空白の記号を描くか Whitespace）である
 	// （FR-161、FR-170。whitespace.go）。internal/editor が、描くたびに Text のバッファの設定の今の値（tab.width、whitespace.show）を詰める。
 	// 本文、カーソルの位置、折り返し、ルーラーの列は、どれもこの並べ方で数える。ステータス行とポップアップの窓の幅など、
 	// 描画の中のほかのタブ幅も TabStop を使う（Renderer.tabStop）。空白の記号は、client の画面のバッファの表示領域の Frame でだけ描く。
-	// ポップアップとプレビューの中身（Float.View、Preview.View）は、それぞれの Frame の値で描く。
+	// ポップアップとプレビューの中身（Float.View、Preview.View）は、それぞれの Content の値で描く。
 	LineLayout
 	// Folds は、Text の折りたためる範囲と開閉の状態（拡張機能の fold/set と、za などの開閉。FR-465。fold.go）である。nil なら折りたたまない。
 	// internal/editor が、client の画面のバッファ（bufferFrame）にだけ詰める。見比べの間は、閉じた範囲が隠した差分の行の数も持つ（fold.Table の Changed。FR-508）。

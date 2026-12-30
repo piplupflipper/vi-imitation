@@ -61,9 +61,9 @@ type Preview struct {
 	ID uint64
 	// Title は、プレビューの欄の最初の行に出す見出し（パスと行）である。
 	Title string
-	// View は、中身のバッファの Frame である。Text、Cursor、Decorations、Mode、Selection、Wrap を読む。
+	// View は、中身のバッファである。
 	// nil か Text が nil なら、中身を出さずに Note を出す（読めないファイル、項目にプレビューが無い）。
-	View *Frame
+	View *Content
 	// Line は、色（StylePreviewLine）を付ける行である。負なら付けない。
 	Line int
 	// Note は、中身を出さないときに、見出しの下に出す理由である。
@@ -136,16 +136,9 @@ func (r *Renderer) drawPreview(g *Grid, theme Theme, p *Preview, top, x, w, h in
 	sub := r.floatPreview
 	sub.Width, sub.Height = w-PreviewPadding, rows+2
 	sub.Theme, sub.Symbols = theme, r.Symbols
-	view := *p.View
-	view.Tabs, view.List, view.Choice, view.Float, view.Diff = nil, nil, nil, nil, nil
-	view.Message, view.HitEnter, view.LineNumbers, view.Search, view.Highlights = Message{}, false, LineNumbers{}, nil, nil
-	view.Scrollbar, view.Intro, view.Band, view.Input = nil, nil, nil, nil
-	if view.Mode == ModeCommandLine {
-		view.Mode = ModeNormal
-	}
-	inner := sub.render(&view)
+	inner := sub.renderContent(p.View)
 	la := a.Over(theme.attr(StylePreviewLine))
-	n := view.Text.LineCount()
+	n := p.View.Text.LineCount()
 	for i := range rows {
 		// 中身を折り返して描いたとき（View.Wrap。FR-156）も、表示領域の行ごとの行の番号（rowLine）で、色を付ける行と最終行より後の行を見分ける。
 		line := sub.rowLine(i)
