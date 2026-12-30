@@ -3,6 +3,7 @@ package editor
 import (
 	"math/rand"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
@@ -40,11 +41,15 @@ func TestKeyQueuePutBackKeepsRest(t *testing.T) {
 }
 
 // keyQueue は、積む、取り出す、戻す、捨てるをどの順に混ぜても、入力を複製して持つ素直な列と同じ中身になる。
+// 中断の印（clientView.intr）は、その client の <C-c> が列にあるときだけ立っている（#1152）。
 func TestKeyQueueModel(t *testing.T) {
 	rnd := rand.New(rand.NewSource(1)) //nolint:gosec // 再現できる入力を作るためで、秘密には使わない
 	clients := []*clientView{{}, {}, {}}
 	for round := range 300 {
 		q := newKeyQueue()
+		for _, c := range clients {
+			c.intr.Store(false)
+		}
 		var model, taken []keyInput
 		next := 0
 		for step := range 200 {
@@ -55,7 +60,12 @@ func TestKeyQueueModel(t *testing.T) {
 				for range 1 + rnd.Intn(4) {
 					in := keyInput{c: c, key: editcmd.Rune(rune('a' + next%26)), mouseRow: next}
 					next++
-					q.push(in)
+					if rnd.Intn(8) == 0 {
+						in.key = interruptKey
+						q.pushInterrupt(in, new(atomic.Bool), &c.intr)
+					} else {
+						q.push(in)
+					}
 					model = append(slices.Clone(model), in)
 				}
 			case op < 15:
@@ -72,6 +82,7 @@ func TestKeyQueueModel(t *testing.T) {
 				if ok {
 					model = slices.Delete(slices.Clone(model), i, i+1)
 					taken = append(taken, got)
+					q.syncInterrupt(got.c)
 				}
 			case op < 18:
 				n := min(len(taken), 1+rnd.Intn(3))
@@ -83,10 +94,19 @@ func TestKeyQueueModel(t *testing.T) {
 				}
 				model = slices.Concat(back, model)
 			case op == 18:
-				q.drop(c)
-				model = slices.DeleteFunc(slices.Clone(model), func(x keyInput) bool { return x.c == c })
+				drop := func(x keyInput) bool { return x.c == c }
+				if rnd.Intn(2) == 0 {
+					q.drop(c)
+				} else {
+					drop = func(x keyInput) bool { return x.c == c && x.mouseRow%2 == 0 }
+					q.dropDest(drop)
+				}
+				model = slices.DeleteFunc(slices.Clone(model), drop)
 			default:
 				k := editcmd.Rune('a' + rnd.Int31n(26))
+				if rnd.Intn(2) == 0 {
+					k = interruptKey
+				}
 				q.dropThrough(k, c)
 				if end := slices.IndexFunc(model, func(x keyInput) bool { return x.c == c && x.key == k }); end >= 0 {
 					var kept []keyInput
@@ -100,6 +120,11 @@ func TestKeyQueueModel(t *testing.T) {
 			}
 			if !slices.Equal(q.items, model) {
 				t.Fatalf("round %d、step %d（操作 %d）: 列 = %+v\nwant %+v", round, step, op, q.items, model)
+			}
+			for i, x := range clients {
+				if want := slices.ContainsFunc(model, func(in keyInput) bool { return in.c == x && in.interrupts() }); x.intr.Load() != want {
+					t.Fatalf("round %d、step %d（操作 %d）: client %d の中断の印 = %v, want %v", round, step, op, i, !want, want)
+				}
 			}
 			if room := q.frontRoom(); slices.ContainsFunc(q.front[:room], func(x keyInput) bool { return x != keyInput{} }) {
 				t.Fatalf("round %d、step %d: 空きに入力が残る", round, step)

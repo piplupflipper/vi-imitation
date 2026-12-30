@@ -462,18 +462,7 @@ func (e *Editor) dropKeysForQuestion(c *clientView) {
 
 // dropTyped は、列に残した、待ち w に向けた入力を捨て、捨てたものがあったかを返す。
 func (e *Editor) dropTyped(w *windowWait) bool {
-	return e.dropInput(w.c, func(k keyInput) bool { return w.dest(k) != destStay })
-}
-
-// dropInput は、列に残した client c の入力のうち、drop が true を返すものを捨て、捨てたものがあったかを返す。<C-c> も捨てたら、
-// その印を下ろす。下ろさないと、次の拡張機能の問い合わせが、利用者の打っていない <C-c> で中断する。
-func (e *Editor) dropInput(c *clientView, drop func(keyInput) bool) bool {
-	had := e.keys.dropDest(drop)
-	if e.keys.interrupted(c) && !e.keys.contains(interruptKey, c) {
-		e.interrupt.Store(false)
-		c.intr.Store(false)
-	}
-	return had
+	return e.keys.dropDest(func(k keyInput) bool { return w.dest(k) != destStay })
 }
 
 // interruptWindowWait は、窓を待っている client の <C-c> の印が立っていれば、待ちをやめ、<C-c> までに打ったキーを捨てる。
@@ -484,12 +473,9 @@ func (e *Editor) dropInput(c *clientView, drop func(keyInput) bool) bool {
 func (e *Editor) interruptWindowWait() {
 	for _, c := range e.clients {
 		w := c.windowWait
-		if w == nil || e.asksClient(c) || !e.keys.interrupted(c) || w.attached() {
+		if w == nil || e.asksClient(c) || w.attached() || !e.takeInterrupt(c) {
 			continue
 		}
-		e.interrupt.Store(false)
-		c.intr.Store(false)
-		e.keys.dropThrough(interruptKey, c)
 		e.cancelWindowWait(w)
 		if !c.detached {
 			e.reportError(command.ErrInterrupted)

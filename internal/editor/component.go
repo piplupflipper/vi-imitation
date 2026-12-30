@@ -584,12 +584,11 @@ func (e *Editor) requestPopup(f *floatState) {
 			// 編集の client の画面の中に描くので、その画面の幅で判定する。
 			f.screen = 0
 			f.awaitRemote = false
-			if c.attached() && c.replay != nil {
+			if w := c.replay; c.attached() && w != nil && !w.interrupted {
 				// マクロの再生の途中で開けなかった（端末多重化ソフトが消えたなど）。再生を続けると、開けないポップアップを開き直し続けるので、
-				// <C-c> と同じく再生を止める（PR #249 の 4 回目の確認の必須）。
-				e.interrupt.Store(true)
-				c.intr.Store(true)
-				e.interruptReplay()
+				// <C-c> と同じく再生を止める（PR #249 の 4 回目の確認の必須）。中断の印（intr）は、列の <C-c> を表すので立てない。
+				w.interrupted = true
+				e.cancelReplay(c, w)
 			}
 			if c.attached() && e.viewOf(c).float == f && f.remote == nil {
 				e.withView(c, func() {
