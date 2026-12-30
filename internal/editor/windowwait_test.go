@@ -347,7 +347,7 @@ func TestWindowWaitFailedDiscards(t *testing.T) {
 			dir := writeFiles(t, map[string]string{"a.txt": text + "\n"})
 			h := start(t, Config{WorkDir: dir, Extensions: helpFinderSpecs(t, helpFinderRefuse)}, "a.txt")
 			// 負荷で遅れても捨てる間が切れないように、捨てる間を長くしておく。
-			h.e.do(func() { h.e.withdrawWindow = time.Minute })
+			h.e.do(func() { h.e.extAsk.withdrawWindow = time.Minute })
 			h.keys(":help 置換<CR>")
 			h.eventually("E149", func() bool { return h.e.view.windowWait == nil && strings.HasPrefix(h.messageInLoop().Text, "E149") })
 			for what, send := range map[string]func(string){"キー": h.keys, "貼り付け": h.paste} {
@@ -376,7 +376,7 @@ func TestWindowWaitFailedDiscards(t *testing.T) {
 	t.Run("間を過ぎた後", func(t *testing.T) {
 		dir := writeFiles(t, map[string]string{"a.txt": text + "\n"})
 		h := start(t, Config{WorkDir: dir, Extensions: helpFinderSpecs(t, helpFinderRefuse)}, "a.txt")
-		h.e.do(func() { h.e.withdrawWindow = time.Nanosecond })
+		h.e.do(func() { h.e.extAsk.withdrawWindow = time.Nanosecond })
 		h.keys(":help 置換<CR>")
 		h.eventually("E149", func() bool { return h.e.view.windowWait == nil && strings.HasPrefix(h.messageInLoop().Text, "E149") })
 		h.keys("dd")
@@ -395,7 +395,7 @@ func TestDiscardPerClient(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "a1\na2\n", "b.txt": "b1\nb2\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: append(fakeSpecs(t), helpFinderSpecs(t, helpFinderRefuse)...)}, "a.txt")
 	b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
-	h.e.do(func() { h.e.withdrawWindow = time.Minute })
+	h.e.do(func() { h.e.extAsk.withdrawWindow = time.Minute })
 
 	b.keys(":fake.inputcancel<CR>")
 	h.eventually("B の問い", h.asked)
@@ -429,7 +429,7 @@ func TestDiscardPerClient(t *testing.T) {
 func TestDiscardAfterWheel(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "one\ntwo\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: helpFinderSpecs(t, helpFinderRefuse)}, "a.txt")
-	h.e.do(func() { h.e.withdrawWindow = time.Minute })
+	h.e.do(func() { h.e.extAsk.withdrawWindow = time.Minute })
 	h.keys(":help 置換<CR>")
 	h.eventually("E149", func() bool { return h.e.view.windowWait == nil && h.e.view.withdrawn != nil })
 	h.mouse("<ScrollWheelDown>", 2, 1)
@@ -516,7 +516,7 @@ func TestWindowWaitKeepsAskGap(t *testing.T) {
 		for _, k := range editcmd.MustParseKeys("xy") {
 			h.e.keys.push(keyInput{c: h.e.view, key: k})
 		}
-		h.e.askGapWindow = time.Minute
+		h.e.extAsk.gapWindow = time.Minute
 		h.e.startAskGap("gate")
 		h.e.enqueueQuestion("gate", &extQuestion{input: &exthost.InputAskRequest{}})
 	})

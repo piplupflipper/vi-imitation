@@ -118,7 +118,7 @@ func TestOpensFailedDropsKeys(t *testing.T) {
 		t.Run(how, func(t *testing.T) {
 			t.Parallel()
 			h := startOpens(t, how, Config{StartSyncTimeout: time.Minute})
-			h.e.do(func() { h.e.withdrawWindow = time.Minute })
+			h.e.do(func() { h.e.extAsk.withdrawWindow = time.Minute })
 			h.keys(":finder.help<CR>dd")
 			h.eventually("待ちの終わり", func() bool { return h.e.view.windowWait == nil && h.e.view.withdrawn != nil })
 			h.keys("dd")
@@ -141,7 +141,7 @@ func TestOpensFailedDropsKeys(t *testing.T) {
 // req: FR-519
 func TestOpensUnavailable(t *testing.T) {
 	h := startOpens(t, helpFinderAnswerCrash, Config{})
-	h.e.do(func() { h.e.withdrawWindow = time.Minute })
+	h.e.do(func() { h.e.extAsk.withdrawWindow = time.Minute })
 	h.keys(":finder.help<CR>")
 	h.eventually("異常終了", func() bool { st, _ := h.e.host.State("finder"); return st == exthost.StateRestartWait })
 	h.keys("<Esc>")
@@ -596,7 +596,7 @@ func TestOpensClosedNewWindow(t *testing.T) {
 		for _, cancel := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s、a をやめた=%v", order, cancel), func(t *testing.T) {
 				h, g, ft := startOpensGate(t)
-				h.e.do(func() { h.e.withdrawWindow = time.Minute })
+				h.e.do(func() { h.e.extAsk.withdrawWindow = time.Minute })
 				h.keys(":finder.help a<CR>")
 				h.eventually("a の待ち", func() bool { return h.e.view.windowWait != nil })
 				if cancel {
@@ -680,7 +680,7 @@ func TestOpensAfterOtherClientTypes(t *testing.T) {
 // req: FR-519
 func TestOpensAnswerFirst(t *testing.T) {
 	h := startOpens(t, helpFinderAnswerSlow, Config{StartSyncTimeout: time.Minute})
-	h.e.do(func() { h.e.withdrawWindow = time.Minute })
+	h.e.do(func() { h.e.extAsk.withdrawWindow = time.Minute })
 	h.keys(":finder.help<CR>dd")
 	h.waitFinderInput("")
 	h.keys("x")
@@ -804,7 +804,7 @@ func TestOpensKeyGap(t *testing.T) {
 					Extensions: opensSpecs(t, helpFinderGate+gate.path("list")), Keymap: keymap,
 				}, "a.txt")
 				ft := &fakeTimers{}
-				g.e.do(func() { g.e.afterFunc, g.e.withdrawWindow = ft.after, time.Minute })
+				g.e.do(func() { g.e.afterFunc, g.e.extAsk.withdrawWindow = ft.after, time.Minute })
 				for _, s := range strings.Fields(begin) {
 					g.step(s)
 				}

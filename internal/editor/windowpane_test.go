@@ -53,7 +53,7 @@ func startSplit(t *testing.T, keymap map[string]map[string]string, specs ...exth
 	cfg.PaneFocusEvents = m.events.Load
 	m.h = start(t, cfg)
 	t.Cleanup(func() { close(m.done) })
-	m.h.e.do(func() { m.h.e.afterFunc, m.h.e.withdrawWindow = m.ft.after, time.Minute })
+	m.h.e.do(func() { m.h.e.afterFunc, m.h.e.extAsk.withdrawWindow = m.ft.after, time.Minute })
 	m.peer = m.h.attach(ClientInfo{ID: 2, Pane: "%9", Files: []string{filepath.Join(dir, "a.txt")}})
 	m.h.settle()
 	_, m.c = m.h.clientPair(m.peer)

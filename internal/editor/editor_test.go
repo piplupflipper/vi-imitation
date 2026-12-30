@@ -456,12 +456,12 @@ func TestUIChoice(t *testing.T) {
 	for i := range 11 {
 		chs = append(chs, ext.Choice{ID: fmt.Sprint(i), Label: fmt.Sprint("L", i)})
 	}
-	e := &Editor{choices: []*extQuestion{{choice: &exthost.ChoiceAskRequest{Params: ext.ChoiceAskParams{Title: "t", Choices: chs}}}}}
+	e := &Editor{extAsk: editorExtAsk{choices: []*extQuestion{{choice: &exthost.ChoiceAskRequest{Params: ext.ChoiceAskParams{Title: "t", Choices: chs}}}}}}
 	c := e.uiChoice()
 	if c.Title != "t" || len(c.Labels) != 9 || c.Labels[8] != "L8" || c.Omitted != 2 || c.Index != 0 || c.Note != "" {
 		t.Errorf("uiChoice = %+v", c)
 	}
-	e.choices[0].choice.Params.Choices = chs[:2]
+	e.extAsk.choices[0].choice.Params.Choices = chs[:2]
 	c = e.uiChoice()
 	if len(c.Labels) != 2 || c.Omitted != 0 {
 		t.Errorf("uiChoice(2) = %+v", c)
@@ -477,7 +477,7 @@ func TestChoiceQueue(t *testing.T) {
 	// 6 行の偽の端末に問いを描くので、タブが 1 つのときはタブの行を出さない。
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), TabLine: ui.TabLineMultiple}, "a.txt")
 	h.keys(`\3`)
-	h.eventually("3 つの問い", func() bool { return h.e.activeChoice() != nil && len(h.e.choices) == 3 })
+	h.eventually("3 つの問い", func() bool { return h.e.activeChoice() != nil && len(h.e.extAsk.choices) == 3 })
 	h.settle()
 	h.screenHas("1 件目の案内", "\nこの後に 2 件の問いが待っています\nどれ?\n[1] A\n[2] B\n問い 1: 1〜2 で選ぶか <Esc> で取り消し")
 	// コマンドラインのキー（8 個）と貼り付け（1 回）は、答えにも編集にもせずに捨て、捨てた数を出す。
