@@ -324,6 +324,17 @@ func setWithdrawContext(t *testing.T, expired int) (calls func() int) {
 	return func() int { return n }
 }
 
+// 取り下げのときに hc を呼ぶ ctx には、herdrAppWithdrawWait 以内の期限がある（差し替えていない herdrAppWithdrawContext を見る）。
+// 期限が無いと、応答しない hc を、ask と server の終わりがいつまでも待つ。
+func TestHerdrAppWithdrawContextDeadline(t *testing.T) {
+	ctx, cancel := herdrAppWithdrawContext(t.Context())
+	defer cancel()
+	latest := time.Now().Add(herdrAppWithdrawWait)
+	if deadline, ok := ctx.Deadline(); !ok || deadline.After(latest) {
+		t.Errorf("期限 = %v, %v; want %v 以前の期限（今から %v 以内）", deadline, ok, latest, herdrAppWithdrawWait)
+	}
+}
+
 // 待ちを打ち切って取り下げるときの hc の期限は、1 回の呼び出しごとに付ける。hc get か hc kill が期限を使い切っても、最後の hc label を
 // 呼び、依頼のラベルを消す（#1181。1 つの期限を分け合っていたときは、依頼が残り、mod が後から引き受けてペインを開けた）。
 // hc get が期限を使い切ったときは、mod ごとの引き受けの印を読めないので、それだけが残る。

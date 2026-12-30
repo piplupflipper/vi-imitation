@@ -1409,6 +1409,7 @@ mrreview-vi は、木が中央のポップアップになったら、見比べ�
 中央のポップアップに出すとき（`placement` が `center`、端末多重化ソフトの外、ポップアップの中の client）は、`wait` の値に関わらず、その場で応答する。
 
 応答は、端末多重化ソフトの操作を待つ期限（tmux と herdr は 2 秒、herdr app は 40 秒）まで遅れうる。
+herdr app の 40 秒は、期限を過ぎた後に本体が依頼を取り下げる時間（最大 3 秒）を含まない。
 拡張機能は、それより短い期限の ctx を渡さない（`ext/server` の `Server.OpenPane` の doc）。
 
 拡張機能 API 0.35.0 までの本体は、`wait` を読まずに捨て、分割を頼む前に応答する。
@@ -2006,6 +2007,7 @@ tmux で順を変えた形は試していない。
 本体は、境目を動かし終えてから応答する。
 `pane/open` の `wait` と同じ考え方である。
 待つ上限は分割と同じで、tmux は 2 秒、herdr app は mod の結果を 40 秒待つ。
+この 40 秒も、期限を過ぎた後に本体が依頼を取り下げる時間（最大 3 秒）を含まない。
 イベントループは待たない。
 `Config.ResizePanes` を別の goroutine で呼び、その goroutine から応答する（`TestPaneResizeDoesNotBlock`）。
 

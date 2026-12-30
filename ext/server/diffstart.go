@@ -46,6 +46,7 @@ func (s *Server) DisposeBuffer(ctx context.Context, id ext.BufferID) error {
 //
 // p.Wait（API 0.27.0 から）を付けると、見比べが始まるまで応答が来ない。新しい client が繋ぐのを待つ期限（30 秒）か、
 // herdr app の mod が分割を終えるのを待つ期限（40 秒）まで遅れうるので、それより短い期限の ctx を渡さない。
+// この 40 秒は、期限を過ぎた後に本体が依頼を取り下げる時間（最大 3 秒）を含まない。
 // 古い本体（API 0.26.0 まで）は Wait を読まずに捨て、分割を頼んだ時点で応答する（ext.DiffStartParams.Wait の doc）。
 func (s *Server) StartDiff(ctx context.Context, p ext.DiffStartParams) (ext.DiffStartResult, error) {
 	if err := p.Validate(); err != nil {

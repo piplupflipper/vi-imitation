@@ -117,6 +117,7 @@ func isViewMethod(method string) bool {
 //
 // p.Wait（API 0.36.0 から）を付けると、端末多重化ソフトの分割が終わるまで応答が来ない。herdr app の mod が分割を終えるのを
 // 待つ期限（40 秒）まで遅れうるので、それより短い期限の ctx を渡さない。
+// この 40 秒は、期限を過ぎた後に本体が依頼を取り下げる時間（最大 3 秒）を含まない。
 // 古い本体（API 0.35.0 まで）は Wait を読まずに捨て、分割を頼む前に応答する（ext.PaneOpenParams.Wait の doc）。
 //
 // p.Anchor（API 0.37.0 から。#584）に buffer/create で作ったバッファ（見比べの版など）の ID を入れると、そのバッファをタブに持つ client の

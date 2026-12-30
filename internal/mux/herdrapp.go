@@ -932,8 +932,9 @@ func hcErrorLine(line []byte) bool {
 	return json.Unmarshal(line, &t) == nil && len(t.Error) > 0 && string(t.Error) != "null"
 }
 
-// herdrAppWithdrawWait は、withdraw が hc の 1 回の呼び出しを待つ上限である。withdraw は hc を最大 3 回呼ぶので、
-// hc が応答しなければ、待ちを打ち切ってから最大でこの 3 倍だけ、ask の戻りと server の終わり（server.Server.PrepareClose）が遅れる。
+// herdrAppWithdrawWait は、withdraw が hc の 1 回の呼び出しを待つ上限である。
+// withdraw は、hc get、hc kill、hc label の最大 3 回を続けて呼ぶ。ask の戻りと server の終わり（server.Server.PrepareClose）が、待ちを
+// 打ち切った後に遅れる長さの上限は、この 3 倍である。hc がまったく応答しないときは、hc get が失敗して hc kill を呼ばないので、2 回分になる。
 const herdrAppWithdrawWait = time.Second
 
 // herdrAppWithdrawContext は、withdraw が hc を 1 回呼ぶごとに、その 1 回だけに使う ctx を作る（期限は herdrAppWithdrawWait）。
