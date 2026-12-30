@@ -69,7 +69,9 @@ func TestShellBufferReused(t *testing.T) {
 				want := text
 				if by == "後に打ったキー" {
 					p.keys("x")
-					want = text[1:]
+					if !terminal { // 端末を渡している間は、使い回された画面が見えていないので、後に打ったキーも捨てる（#1158）
+						want = text[1:]
+					}
 				}
 				if terminal {
 					p.reply(TerminalResult{ID: id})
@@ -82,7 +84,7 @@ func TestShellBufferReused(t *testing.T) {
 				if got := h.bufferText("b.txt"); got != want {
 					t.Errorf("b.txt = %q, want %q（message %q）", got, want, msg)
 				}
-				if by == "後に打ったキー" {
+				if by == "後に打ったキー" && !terminal {
 					return // 続きのキーが知らせを消す
 				}
 				wantMsg := "E319: 外部のコマンドの実行中に、バッファが別のファイルに替わったので、出力と続きのキーを捨てました"

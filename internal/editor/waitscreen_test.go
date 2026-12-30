@@ -49,7 +49,8 @@ func (h *harness) change(t *testing.T, how, dir string) {
 }
 
 // 外部のコマンドの実行中に画面かバッファが替わったら、残りのキーを働かせずに、止めて知らせる。出力は、a.txt が変わるか閉じていなければ
-// 入れる。替わらないか、替わってから戻れば、残りを続ける。替わった後に打ったキーは、替わった画面で働く。
+// 入れる。替わらないか、替わってから戻れば、残りを続ける。替わった後に打ったキーは、:r ! では替わった画面で働き、端末を渡している :! では、
+// 替わった画面が見えていないので捨てる。
 //
 // req: FR-80, FR-81
 func TestShellScreenChanged(t *testing.T) {
@@ -112,7 +113,9 @@ func TestShellScreenChanged(t *testing.T) {
 					if by == "後に打ったキー" {
 						p.keys("x")
 						h.arrived()
-						b = tt.b
+						if !terminal { // 端末を渡している間は、替わった画面が見えていないので、後に打ったキーも捨てる
+							b = tt.b
+						}
 					}
 					if terminal {
 						p.reply(TerminalResult{ID: id})
@@ -129,7 +132,7 @@ func TestShellScreenChanged(t *testing.T) {
 					if got, gotB := h.bufferText("a.txt"), h.bufferText("b.txt"); got != want || gotB != b {
 						t.Errorf("a.txt = %q, want %q。b.txt = %q, want %q（message %q）", got, want, gotB, b, msg)
 					}
-					if by == "後に打ったキー" {
+					if by == "後に打ったキー" && !terminal {
 						return // 続きのキーが知らせを消す
 					}
 					wantMsg := ""
@@ -340,6 +343,80 @@ func TestShellWaiterEditsOrigin(t *testing.T) {
 			t.Errorf("マクロ = %v: message = %q", macro, msg)
 		}
 	}
+}
+
+// 待つだけの client のタブを開いている間は、画面が利用者に見えている。その前に画面が替わっていても、その間に打ったキーは捨てない。
+// 端末を渡し直した後に画面が替わったら、替わる前と後のどちらに打ったキーも捨てて知らせる。
+//
+// req: FR-80, FR-117
+func TestShellWaiterScreenChanged(t *testing.T) {
+	for _, tt := range []struct {
+		when, b string
+		dropped bool
+	}{
+		{"タブを開く前", "1\nb2\nb3", false},
+		{"端末を渡し直した後", waitTextB, true},
+	} {
+		t.Run(tt.when, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{"a.txt": waitTextA + "\n", "b.txt": waitTextB + "\n", "MSG": "# comment\n"})
+			h := start(t, Config{WorkDir: dir})
+			p := h.attachHandover(dir, filepath.Join(dir, "a.txt"), filepath.Join(dir, "b.txt"))
+			change := func(when string) {
+				if when != tt.when {
+					return
+				}
+				h.e.do(func() { h.e.withView(h.e.findClient(2), func() { h.change(t, "タブ", dir) }) })
+				h.e.do(func() {})
+			}
+			p.keys(":!git commit<CR>")
+			id := p.job().ID
+			change("タブを開く前")
+			if _, err := h.e.Wait(t.Context(), WaitInfo{Files: []string{filepath.Join(dir, "MSG")}, Parent: 2, Done: func(string) {}}); err != nil {
+				t.Fatal(err)
+			}
+			keys := ":b b.txt<CR>:bd MSG<CR>x" // x は、b.txt を見て打つ
+			if tt.dropped {
+				keys = ":q<CR>"
+			}
+			p.keys(keys)
+			h.eventually("MSG が閉じること", func() bool { return h.e.findPath(filepath.Join(dir, "MSG")) == nil })
+			p.reply(TerminalResult{ID: id, Released: true})
+			if tt.dropped {
+				p.keys("x")
+				h.arrived()
+			}
+			change("端末を渡し直した後")
+			if tt.dropped {
+				p.keys("x")
+			}
+			h.arrived()
+			p.reply(TerminalResult{ID: id})
+			h.waitShell()
+			msg := h.clientMessage(2)
+			if a, b := h.bufferText("a.txt"), h.bufferText("b.txt"); a != waitTextA || b != tt.b {
+				t.Errorf("a.txt = %q, want %q。b.txt = %q, want %q（message %q）", a, waitTextA, b, tt.b, msg)
+			}
+			if got := strings.Contains(msg, "カーソルのある画面が替わったので、続きのキーを捨てました"); got != tt.dropped {
+				t.Errorf("message = %q", msg)
+			}
+		})
+	}
+}
+
+// 捨てるキーの中に <C-c> があれば、中断の印も下ろす。残すと、次の問い合わせが、利用者の打っていない <C-c> で中断する。
+//
+// req: FR-81
+func TestSettleTypedInterrupt(t *testing.T) {
+	h := start(t, Config{})
+	h.e.do(func() {
+		c := h.e.view
+		s := h.e.waitScreen()
+		h.e.keys.push(keyInput{c: c, key: interruptKey, passed: true})
+		c.intr.Store(true)
+		if !h.e.settleTyped(c, &s, true, false) || !h.e.keys.empty() || c.intr.Load() {
+			t.Errorf("列が空 = %v、中断の印 = %v", h.e.keys.empty(), c.intr.Load())
+		}
+	})
 }
 
 // 再生中の拡張機能の問い合わせの間に、画面かバッファが替わって再生を止めたら、替わる前に打ったキーも捨てて知らせる。替わった後に打った

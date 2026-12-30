@@ -13,6 +13,8 @@ import (
 // キーマップの右辺、待つ間に打ったキー）を続けると、利用者の意図しない本文を書き換えるので、残りを止め、先に打ったキーを捨てる。
 //
 // 先に打ったキーのうち捨てるのは、画面が替わる前に受け取ったものだけである。替わった後のキーは、新しい画面を見て打ったものである。
+// ただし、:! で端末をコマンドに渡している間は、エディタの画面が端末に出ていないので、替わった後のキーも捨てる（shellJob.unseen）。
+//
 // 替わった時点は、イベントループの周回の始めに、前の周回の画面と比べて記録する（noteWaits）。タブ、窓、本文、バッファの開閉を変える処理は
 // どれもイベントループの上で動くので、個々の処理に記録を足さなくても漏れない。
 //
@@ -115,9 +117,10 @@ func (e *Editor) stays(c *clientView, s *waitScreen, to waitTarget) bool {
 func (e *Editor) noteWaits() {
 	if job := e.shell; job != nil && job.save == nil && job.home != nil {
 		if job.reclaimed {
-			job.seen = nil // 利用者が、待つだけの client のタブを編集している。キーは処理しているので、返すまでは比べない
-		} else {
-			e.noteWait(job.client, job.bs, &job.waitScreen, func() bool { return e.shellMoved(job) })
+			// 利用者が、待つだけの client のタブを編集している。画面は見えていて、キーは処理しているので、端末を返すまでは比べない。
+			job.seen, job.unseen = nil, false
+		} else if e.noteWait(job.client, job.bs, &job.waitScreen, func() bool { return e.shellMoved(job) }) {
+			job.unseen = job.terminal
 		}
 	}
 	for _, c := range e.clients {
@@ -128,10 +131,10 @@ func (e *Editor) noteWaits() {
 }
 
 // noteWait は、バッファ bs で始めた client c の待ち s について、noteWaits の処理をする。moved は、残りを続けられない画面に替わったかを返す。
-// 続けられる替わり方（ポップアップが閉じて下のタブに戻った、待ちの相手が移った）では、印を付けない。
-func (e *Editor) noteWait(c *clientView, bs *bufferState, s *waitScreen, moved func() bool) {
+// 続けられる替わり方（ポップアップが閉じて下のタブに戻った、待ちの相手が移った）では、印を付けない。印を付ける替わり方なら true を返す。
+func (e *Editor) noteWait(c *clientView, bs *bufferState, s *waitScreen, moved func() bool) bool {
 	if c.detached {
-		return
+		return false
 	}
 	now := e.screenOf(c, bs)
 	if s.start == nil {
@@ -139,22 +142,26 @@ func (e *Editor) noteWait(c *clientView, bs *bufferState, s *waitScreen, moved f
 	}
 	first := s.seen == nil
 	if !first && *s.seen == now {
-		return
+		return false
 	}
 	s.seen = &now
-	if !first && moved() {
-		e.keys.markPassed(inputSource{c, s.comp})
+	if first || !moved() {
+		return false
 	}
+	e.keys.markPassed(inputSource{c, s.comp})
+	return true
 }
 
 // settleTyped は、client c の待ち s が終わったときに呼び、残りを止めるなら（moved）、画面が替わる前に受け取ったキーを捨てて、
-// 捨てたものがあったかを返す。
+// 捨てたものがあったかを返す。unseen なら、替わった後に受け取ったキーも捨てる。
 // ほかの部品の client（別のペイン）で受けたものは、画面が替わっても、受けた部品が処理するので残す（inputSource）。
 //
 // 続けるときも、印は外さなくてよい。残ったキーが次の待ちまで残っても、その待ちの間に画面が替わる前に受け取ったものだからである。
-func (e *Editor) settleTyped(c *clientView, s *waitScreen, moved bool) bool {
+func (e *Editor) settleTyped(c *clientView, s *waitScreen, moved, unseen bool) bool {
 	src := inputSource{c, s.comp}
-	return moved && e.dropInput(c, func(k keyInput) bool { return k.passed && src.has(k) })
+	dropped := moved && e.keys.dropDest(func(k keyInput) bool { return (k.passed || unseen) && src.has(k) })
+	e.keys.syncInterrupt(c) // 捨てた中に <C-c> があれば、印を下ろす
+	return dropped
 }
 
 // markPassed は、列の中の、画面 src で受けた入力に、画面が替わる前に受け取った印を付ける。

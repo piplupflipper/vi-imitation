@@ -69,6 +69,9 @@ type shellJob struct {
 	save *elevatedSave
 	// replaced は、実行中に、bs の内容が別のファイルのものに置き換わったことを表す（shellReplaced）。
 	replaced bool
+	// unseen は、端末を渡している間に画面かバッファが替わったことを表す（noteWaits）。エディタの画面は、コマンドが終わり、利用者が
+	// 「続けるには ENTER を押してください」に答えるまで端末に出ない。その間に受け取ったキーは、替わった画面を見て打ったものではない。
+	unseen bool
 }
 
 // shellReplaced は、バッファ bs の内容を別のファイルのものに置き換える前に呼ぶ（replaceBuffer）。bs で外部のコマンドを実行していれば、
@@ -231,7 +234,7 @@ func (e *Editor) shellFinished(o shellOutcome) {
 		return
 	}
 	reason, lost := e.shellStop(job)
-	dropped := e.settleTyped(c, &job.waitScreen, reason != "")
+	dropped := e.settleTyped(c, &job.waitScreen, reason != "", job.unseen)
 	e.useClient(c)
 	defer e.settleInterrupt(c) // 続きの途中に届いた <C-c>
 	var stop error
