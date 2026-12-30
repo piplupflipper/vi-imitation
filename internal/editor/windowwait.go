@@ -436,7 +436,7 @@ func (e *Editor) clearWindowWait(w *windowWait) {
 }
 
 // asksClient は、拡張機能の問いを client c に出しているかを返す。activeChoice と違い、取り下げられた問いを片付けない。
-func (e *Editor) asksClient(c *clientView) bool { return len(e.choices) > 0 && e.asker == c }
+func (e *Editor) asksClient(c *clientView) bool { return len(e.extAsk.choices) > 0 && e.asker == c }
 
 // dropKeysForQuestion は、拡張機能の問いを client c に出す前に呼ぶ。c が窓を待っていれば、それまでに打ったキーを捨てる。
 // 窓に向けて打ったもので、残しておくと、問いの答えになるためである。それまでに <Esc> か <C-c> を打っていれば、待ちもやめる。

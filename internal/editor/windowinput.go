@@ -128,7 +128,7 @@ func (e *Editor) questionOpened(w *windowWait, q *extQuestion) {
 	// 割り当ての右辺の続き（:acp.ask<CR>質問 の「質問」）も、列のキーより先に、問いの答えにする。
 	e.useClient(c)
 	rest := w.mapped
-	for len(rest) > 0 && len(e.choices) > 0 && e.choices[0] == q {
+	for len(rest) > 0 && len(e.extAsk.choices) > 0 && e.extAsk.choices[0] == q {
 		e.choiceKey(rest[0].key)
 		rest = rest[1:]
 	}

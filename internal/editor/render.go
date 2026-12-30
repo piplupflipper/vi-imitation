@@ -89,7 +89,7 @@ func (e *Editor) frame() *ui.Frame {
 		f.Message = ui.Message{Text: e.confirm.Prompt, Level: ui.MessageWarning}
 	case question && e.prompt != nil:
 		f.Message = ui.Message{Text: e.prompt.text, Level: ui.MessageWarning}
-	case question && e.activeChoice() != nil && e.choices[0].input != nil:
+	case question && e.activeChoice() != nil && e.extAsk.choices[0].input != nil:
 		// 1 行の入力の問い（input/ask。FR-275）は、コマンドラインの行か画面の上のポップアップに出す（ui の drawInput）。
 		// 本体の入力欄（stateInput）を出している間に届いたら、拡張機能の問いを先に出す（キーも問いが先に受ける）。
 		f.Input = e.uiInput()

@@ -957,12 +957,12 @@ func (e *Editor) cancelQuestions() {
 		e.prompt = nil
 		p.answer(editcmd.Esc)
 	}
-	for _, ch := range e.choices {
+	for _, ch := range e.extAsk.choices {
 		if !closed(ch) {
 			ch.cancel() // 拡張機能が先に取り下げていれば届かない
 		}
 	}
-	e.choices = nil
+	e.extAsk.choices = nil
 	e.endChoices()
 }
 
@@ -1174,7 +1174,7 @@ func (e *Editor) keyAllowed(c *clientView) bool {
 	if q := e.asker; q != nil && q != c {
 		return false
 	}
-	if g := e.askGap; g != nil && g.c == c {
+	if g := e.extAsk.gap; g != nil && g.c == c {
 		// 拡張機能の問いに答えた直後に列に残っていたキーは、次の問いが届くまで取っておく（inputask.go の startAskGap。#420）。
 		return false
 	}
