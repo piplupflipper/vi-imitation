@@ -118,7 +118,7 @@ func (e *Editor) replayStays(w *replayWait) bool {
 //
 // req: FR-19
 func (e *Editor) replayMoved(w *replayWait) bool {
-	changed := w.changed(e.screenOf(w.client, w.bs))
+	changed := w.changed(e.screenOf(w.client, w.bs, &w.waitScreen))
 	switch {
 	case w.key && w.resumesInPane():
 		return !slices.Contains(e.viewOf(w.client).panes, w.float)

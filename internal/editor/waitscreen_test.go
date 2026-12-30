@@ -71,7 +71,7 @@ func TestShellScreenChanged(t *testing.T) {
 		{"窓", waitTextA, read, waitTextB, "カーソルのある画面が替わった", false},
 		{"編集", "new\n" + waitTextA, "new\n" + waitTextA, waitTextB, "バッファが変わった", true},
 		{"閉じる", "<none>", "<none>", "1\nb2\nb3", "バッファが閉じた", true},
-		{"カーソル", waitTextA, read, waitTextB, "カーソルが動いた", false},
+		{"カーソル", waitTextA, "a1\nUT\na2\na3", waitTextB, "カーソルが動いた", false}, // :r ! は、カーソルの位置を自分で決めるので続ける
 	} {
 		for _, terminal := range []bool{true, false} {
 			for _, by := range []string{"先に打ったキー", "マクロ", "キーマップ", "後に打ったキー"} {
@@ -136,7 +136,7 @@ func TestShellScreenChanged(t *testing.T) {
 						return // 続きのキーが知らせを消す
 					}
 					wantMsg := ""
-					if tt.reason != "" {
+					if tt.reason != "" && (terminal || tt.how != "カーソル") {
 						wantMsg = "E319: 外部のコマンドの実行中に、" + tt.reason + "ので、" + out + "続きのキーを捨てました"
 						if terminal || !tt.lost {
 							wantMsg = strings.Replace(wantMsg, out, "", 1)
@@ -147,6 +147,134 @@ func TestShellScreenChanged(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+// 見比べ（:diffsplit）の片側で :r ! と :{範囲}! を待つ間に、相手の側でカーソルを動かすと、待っている側のカーソルも動く。
+// 出力を入れた後のカーソルの位置はコマンドが決めるので、残りのキーを続ける。
+//
+// req: FR-81
+func TestShellDiffCursor(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+	const wait = "touch started; while [ ! -e go ]; do sleep 0.01; done; echo OUT"
+	const text = "l0\nl1\nl2\nl3\nl4\nl5"
+	for _, tt := range []struct{ cmd, want string }{
+		{":r !" + wait, text},                          // 入れた OUT を消す
+		{":%!cat; " + wait, "l1\nl2\nl3\nl4\nl5\nOUT"}, // 最初の行を消す
+	} {
+		for _, macro := range []bool{false, true} {
+			for _, move := range []string{"j", "G", "<C-e><C-e>"} {
+				t.Run(tt.cmd[:3]+"、"+move, func(t *testing.T) {
+					h, p, dir, _ := startDiffPair(t, map[string]string{"a.txt": text + "\n", "b.txt": text + "\n"})
+					h.keys("2G")
+					h.settle()
+					if macro {
+						h.setMacro(tt.cmd + "\rdd")
+						h.keys("@a")
+					} else {
+						h.keys(tt.cmd + "<CR>dd")
+					}
+					waitFile(t, filepath.Join(dir, "started"))
+					h.arrived()
+					line := h.clientLine(1)
+					p.keys(move)
+					h.eventually("相手のカーソル", func() bool { return h.e.viewOf(h.clients()[1]).cur.state.Cursor().Line != line })
+					h.e.do(func() {})
+					if h.clientLine(0) == 1 {
+						t.Fatal("待っている側のカーソルが動かない（確かめたい場面にならない）")
+					}
+					if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+					h.waitShell()
+					if got, msg := h.bufferText("a.txt"), h.message(); got != tt.want || strings.Contains(msg, "E319") {
+						t.Errorf("a.txt = %q, want %q（message %q）", got, tt.want, msg)
+					}
+				})
+			}
+		}
+	}
+}
+
+// 待つ間に、画面が何度も替わるか、裏の a.txt が変わるときも、捨てるのは、見えている画面が最後に替わる前に打ったキーだけである。
+// 外部のコマンドと、再生中の拡張機能の問い合わせのどちらでも同じである。端末を渡している :! では、替わった後のキーも捨てる。
+//
+// req: FR-19, FR-80, FR-81
+func TestWaitScreenChangeOrder(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+	const edited = "new\n" + waitTextA
+	for _, tt := range []struct {
+		// steps は、起きる順の並びである。x は、x を打つことを表す。
+		steps string
+		a, b  string
+		// blindA は、:! の後の a.txt である。打った x はどれも働かないので、b.txt は変わらない。
+		blindA string
+	}{
+		{"タブ x 編集", edited, "1\nb2\nb3", edited},
+		{"タブ x カーソル", waitTextA, "1\nb2\nb3", waitTextA},
+		{"タブ x 閉じる", "<none>", "1\nb2\nb3", "<none>"},
+		{"x タブ x 編集 x", edited, "\nb2\nb3", edited},
+		{"タブ x 編集 タブが戻る x", "new\n1\na2\na3", waitTextB, edited},
+		{"x タブ x タブが戻る x タブ x", waitTextA, "1\nb2\nb3", waitTextA},
+		{"タブ x タブが戻る x 編集 x", "new\n1\na2\na3", waitTextB, edited},
+		{"窓 x 編集", edited, waitTextB, edited},
+	} {
+		for _, kind := range []string{":r !", ":!", "拡張機能"} {
+			t.Run(tt.steps+"、"+kind, func(t *testing.T) {
+				dir := writeFiles(t, map[string]string{"a.txt": waitTextA + "\n", "b.txt": waitTextB + "\n"})
+				h := start(t, Config{WorkDir: dir, Extensions: []exthost.Spec{fakeStepsSpec(t)}, ReplayTimeout: 30 * time.Second})
+				p := h.attachHandover(dir, filepath.Join(dir, "a.txt"), filepath.Join(dir, "b.txt"))
+				var id uint64
+				switch kind {
+				case ":!":
+					p.keys(":!true<CR>")
+					id = p.job().ID
+				case ":r !":
+					p.keys(":r !touch started; while [ ! -e go ]; do sleep 0.01; done; echo OUT<CR>")
+					waitFile(t, filepath.Join(dir, "started"))
+				default:
+					p.keys(":steps.arm hold<CR>")
+					h.settle()
+					h.e.do(func() { h.e.shared.Registers().Set('a', command.Register{Text: " rx"}) })
+					p.keys("@a")
+					h.eventually("待ち", func() bool { return h.e.replayPending() })
+				}
+				for step := range strings.FieldsSeq(tt.steps) {
+					if step == "x" {
+						p.keys("x")
+						h.arrived()
+						continue
+					}
+					h.e.do(func() { h.e.withView(h.e.findClient(2), func() { h.change(t, step, dir) }) })
+					h.e.do(func() {})
+				}
+				switch kind {
+				case ":!":
+					p.reply(TerminalResult{ID: id})
+					h.waitShell()
+				case ":r !":
+					if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+					h.waitShell()
+				default:
+					releaseSteps(t)
+					h.waitReplayStopped(t)
+				}
+				h.settle()
+				a, b := tt.a, tt.b
+				if kind == ":!" {
+					a, b = tt.blindA, waitTextB
+				}
+				gotA, gotB := h.bufferText("a.txt"), h.bufferText("b.txt")
+				if kind == ":r !" {
+					gotA = strings.Replace(gotA, "a1\nOUT\n", "a1\n", 1) // 出力は、a.txt の本文が変わっていなければ入る
+				}
+				if gotA != a || gotB != b {
+					t.Errorf("a.txt = %q, want %q。b.txt = %q, want %q（message %q）", gotA, a, gotB, b, h.clientMessage(2))
+				}
+			})
 		}
 	}
 }

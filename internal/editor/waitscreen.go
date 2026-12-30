@@ -31,17 +31,30 @@ type waitScreen struct {
 	comp *component
 	// since は、そのときの Editor.floatSeq である。これより番号の大きい窓は、待つ間に開いた。
 	since uint64
+	// anyCursor は、待ちを始めたバッファのカーソルが動いても、残りを続けてよいことを表す（:r ! と :{範囲}!。終わったときに、カーソルの位置を
+	// 自分で決める）。見比べ（:diffsplit）では、相手の側を動かすだけで、待っている側のカーソルも動く。
+	anyCursor bool
 	// start と seen は、待ちを始めたときと、最後に見たときの画面の状態である（noteWait）。まだ見ていなければ nil である。
 	start, seen *screenState
 }
 
-// screenState は、替わったかを比べる、画面の状態である。
+// screenState は、替わったかを比べる、画面と、待ちを始めたバッファの状態である。
 type screenState struct {
-	// cur と path は、カーソルのあるバッファと、そのファイルのパス、float は、フォーカスのあるポップアップである。
+	shownScreen
+	waitedBuffer
+}
+
+// shownScreen は、利用者に見えている画面である。cur と path は、カーソルのあるバッファと、そのファイルのパス、float は、フォーカスのある
+// ポップアップである。
+type shownScreen struct {
 	cur   *bufferState
 	path  string
 	float *floatState
-	// open は、待ちを始めたバッファが開いているか、version と cursor は、そのバージョン番号とカーソルである。
+}
+
+// waitedBuffer は、待ちを始めたバッファの状態である。open は、開いているか、version と cursor は、バージョン番号とカーソルである。
+// カーソルの位置を問わない待ち（waitScreen.anyCursor）では、cursor は零値である。
+type waitedBuffer struct {
 	open    bool
 	version uint64
 	cursor  buffer.Position
@@ -65,10 +78,10 @@ func (s *waitScreen) changed(now screenState) bool {
 	return s.start != nil && now.open && (now.version != s.start.version || now.cursor != s.start.cursor)
 }
 
-// screenOf は、待ちを始めたバッファ bs について、client c の今の画面の状態を返す。
-func (e *Editor) screenOf(c *clientView, bs *bufferState) screenState {
+// screenOf は、バッファ bs で始めた待ち s について、client c の今の画面と、bs の状態を返す。
+func (e *Editor) screenOf(c *clientView, bs *bufferState, s *waitScreen) screenState {
 	v := e.viewOf(c)
-	now := screenState{cur: v.cur, open: slices.Contains(e.bufs, bs)}
+	now := screenState{shownScreen{cur: v.cur}, waitedBuffer{open: slices.Contains(e.bufs, bs)}}
 	if v.cur != nil {
 		now.path = v.cur.path
 	}
@@ -76,7 +89,10 @@ func (e *Editor) screenOf(c *clientView, bs *bufferState) screenState {
 		now.float = v.float
 	}
 	if now.open {
-		now.version, now.cursor = bs.buf.Version(), bs.state.Cursor()
+		now.version = bs.buf.Version()
+		if !s.anyCursor {
+			now.cursor = bs.state.Cursor()
+		}
 	}
 	return now
 }
@@ -131,21 +147,26 @@ func (e *Editor) noteWaits() {
 }
 
 // noteWait は、バッファ bs で始めた client c の待ち s について、noteWaits の処理をする。moved は、残りを続けられない画面に替わったかを返す。
-// 続けられる替わり方（ポップアップが閉じて下のタブに戻った、待ちの相手が移った）では、印を付けない。印を付ける替わり方なら true を返す。
+//
+// 印を付けるのは、利用者に見えているものが替わったときだけである。カーソルのある画面が別のファイルに替わった後は、裏の bs が変わっても、
+// 利用者はその画面を見て打っている。裏の変化は、残りを続けるか（moved）の判断だけに使う。
+// 続けられる替わり方（ポップアップが閉じて下のタブに戻った、待ちの相手が移った）でも、印を付けない。印を付ける替わり方なら true を返す。
 func (e *Editor) noteWait(c *clientView, bs *bufferState, s *waitScreen, moved func() bool) bool {
 	if c.detached {
 		return false
 	}
-	now := e.screenOf(c, bs)
+	now := e.screenOf(c, bs, s)
 	if s.start == nil {
 		s.start = &now
 	}
-	first := s.seen == nil
-	if !first && *s.seen == now {
+	seen := s.seen
+	s.seen = &now
+	if seen == nil || *seen == now {
 		return false
 	}
-	s.seen = &now
-	if first || !moved() {
+	// 分割したペインは、元のタブとは別に出ているので、開いていれば見えている。
+	shown := now.cur == bs || s.fromPane()
+	if now.shownScreen == seen.shownScreen && !shown || !moved() {
 		return false
 	}
 	e.keys.markPassed(inputSource{c, s.comp})

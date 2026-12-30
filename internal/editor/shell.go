@@ -86,7 +86,8 @@ func (e *Editor) shellReplaced(bs *bufferState) {
 // 打ったキー）を続けられないかを返す。続けられないのは、次のどれかのときである。
 //
 //   - カーソルのある画面が替わった（stays）。ポップアップの中で打った :! の間に、そのポップアップが閉じて下のタブに戻ったときは続ける
-//   - コマンドを打ったバッファの本文かカーソルが変わった、別のファイルに替わった、閉じた
+//   - コマンドを打ったバッファの本文が変わった、別のファイルに替わった、閉じた
+//   - :! の間に、そのバッファのカーソルが動いた。:r ! と :{範囲}! では、動いても続ける（waitScreen.anyCursor）
 //   - コマンドを打った分割したペインが閉じた。開いていれば、元のタブが替わっても、続きはペインで働かせるので続ける
 //
 // req: FR-81
@@ -97,7 +98,7 @@ func (e *Editor) shellMoved(job *shellJob) bool {
 
 // shellStop は、shellMoved のときに、残りのキーを続けない理由と、コマンドの出力も使えないか（lost）を返す。続けられるなら、理由は空である。
 func (e *Editor) shellStop(job *shellJob) (reason string, lost bool) {
-	now := e.screenOf(job.client, job.bs)
+	now := e.screenOf(job.client, job.bs, &job.waitScreen)
 	output := !job.terminal // :! の出力は、端末に出してある
 	stays := e.stays(job.client, &job.waitScreen, waitTarget{})
 	switch {
@@ -170,6 +171,7 @@ func (e *Editor) startShell(bs *bufferState, req *ex.ShellRequest, replay []comm
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	job := &shellJob{bs: bs, client: e.op, waitScreen: e.waitScreen(), req: req, cancel: cancel, replay: replay}
+	job.anyCursor = true
 	e.shell = job
 	e.message = infoMessage("外部のコマンドを実行しています（<C-c> で中断します）")
 	stop := e.stop
