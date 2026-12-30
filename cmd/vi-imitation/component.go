@@ -2,9 +2,11 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/piplupflipper/vi-imitation/internal/client"
 	"github.com/piplupflipper/vi-imitation/internal/protocol"
@@ -48,6 +50,21 @@ func component(kind protocol.ClientKind, view uint64, in, out *os.File, logPath,
 		// herdr のポップアップの中には入らない（#177 の「参考」）が、ポップアップではフォーカスを戻さないので要らない。
 		// herdr app のペインには、その端末の番地が HC_TERMINAL_ID に入る（#440）。
 		pane := cmp.Or(os.Getenv("TMUX_PANE"), os.Getenv("HERDR_PANE_ID"), os.Getenv("HC_TERMINAL_ID"))
-		return clientUntil(ctx, conn, func() error { return client.RunComponent(tm, conn, kind, view, pane, logger) })
+		return componentUntil(ctx, tm, conn, func() error { return client.RunComponent(tm, conn, kind, view, pane, logger) })
 	})
+}
+
+// componentFinishWait は、シグナルを受けた部品の client が、端末に届いていたキーを server へ送り終えるのを待つ上限である（仮）。
+const componentFinishWait = 500 * time.Millisecond
+
+// componentUntil は、部品の client として動く run を、ctx が終わったら終わらせる形で動かす。
+// 端末多重化ソフトがポップアップかペインを閉じると、シグナルが届く。server が tmux のポップアップを閉じるときも同じである。閉じる前に
+// 端末へ届いていたキーは、server が元の client のキーとして扱うので、送り終えてから接続を閉じる（#1143）。
+// 送り終えなければ、componentFinishWait で接続を閉じる。閉じられて終わるのは誤りではないので、シグナルで終わったことは返さない。
+func componentUntil(ctx context.Context, tm *term.Terminal, conn protocol.ClientConn, run func() error) error {
+	defer context.AfterFunc(ctx, func() {
+		tm.Finish() // 送り終えると、client.RunComponent が接続を閉じて戻る
+		time.AfterFunc(componentFinishWait, func() { _ = conn.Close() })
+	})()
+	return run()
 }

@@ -324,6 +324,8 @@ type readGate struct {
 	paused, parked bool
 	// stopped は、Close で止められたことを、done は読み取りの goroutine が終わったことを表す。
 	stopped, done bool
+	// finishing は、Finish で、届いている入力を読み終えたら終わるよう頼まれていることを表す。
+	finishing bool
 }
 
 func (g *readGate) init() error {
@@ -354,7 +356,7 @@ func (g *readGate) wake() {
 }
 
 // wait は、fd が読めるようになるまで待ち、true を返す。止めるよう頼まれていれば、再開されるまで待つ。
-// 止められた（stop）ら false を返す。
+// 止められた（stop）ら false を返す。終わるよう頼まれていれば（finish）、待たずに、読めるものが無ければ false を返す。
 func (g *readGate) wait(fd int) bool {
 	for {
 		g.mu.Lock()
@@ -366,14 +368,20 @@ func (g *readGate) wait(fd int) bool {
 			g.cond.Wait()
 		}
 		g.parked = false
-		stopped := g.stopped
+		stopped, finishing := g.stopped, g.finishing
 		g.mu.Unlock()
 		if stopped {
 			return false
 		}
 		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}, {Fd: int32(g.wakeRfd), Events: unix.POLLIN}} //nolint:gosec // ファイル記述子は int32 に収まる
-		_, err := unix.Poll(fds, -1)
+		timeout := -1
+		if finishing {
+			timeout = 0
+		}
+		n, err := unix.Poll(fds, timeout)
 		switch {
+		case finishing && n == 0 && err == nil:
+			return false
 		case errors.Is(err, unix.EINTR):
 			continue
 		case err != nil:
@@ -427,6 +435,14 @@ func (g *readGate) stop() {
 	g.mu.Lock()
 	g.stopped = true
 	g.cond.Broadcast()
+	g.mu.Unlock()
+	g.wake()
+}
+
+// finish は、読み取りの goroutine を、届いている入力を読み終えたら終わらせる（Finish）。
+func (g *readGate) finish() {
+	g.mu.Lock()
+	g.finishing = true
 	g.mu.Unlock()
 	g.wake()
 }

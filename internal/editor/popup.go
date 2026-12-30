@@ -220,6 +220,10 @@ type floatState struct {
 	// beforeAct は、最初の操作のときにメッセージの行に出ていた知らせである。操作への答えと見分けるのに使う。
 	acted     bool
 	beforeAct ui.Message
+	// asked は、この部品の中で打ったコマンドを、最後に頼んだ拡張機能である。canceled は、利用者が、待っていたこの窓をやめたことを表す。
+	// どちらも、部品を利用者のキーで閉じたかを決めるのに使う（closedByUser）。
+	asked    string
+	canceled bool
 	// shownTab と shownPath は、分割したペインの部品で、元の client のカーソルのあるタブとして最後に知らせた（開いたときはその時点の）
 	// タブとそのパスである（view/tabChange。notifyPaneTabs）。
 	shownTab  *bufferState
@@ -452,6 +456,7 @@ func (e *Editor) closeFloat(notify bool) {
 	if f == nil {
 		return
 	}
+	e.passClosedInput(f, f.remote)
 	e.float = nil
 	if notify {
 		// 利用者か本体が閉じた（拡張機能の view/close でない）ら、この client の選択への editor/execute を無効にする（revokeExecute）。

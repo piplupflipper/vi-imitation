@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,51 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/protocol"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
+
+// popupMux は、ポップアップを開いた回数だけ数え、閉じたペインを記録する、kind の端末多重化ソフトの偽物である。
+type popupMux struct {
+	mux.None
+	kind   mux.Kind
+	closed []string
+}
+
+func (m *popupMux) Kind() mux.Kind                                    { return m.kind }
+func (m *popupMux) OpenPopup(context.Context, mux.PopupOptions) error { return nil }
+func (m *popupMux) ClosePopup(_ context.Context, target string) error {
+	m.closed = append(m.closed, target)
+	return nil
+}
+
+// closeComponentPopup は、tmux では、その部品のために開いたポップアップだけを 1 回閉じる。display-popup -C は、誰が開いたかを問わず
+// 閉じるので、同じペインに次に開いたもの（:terminal.popup のものを含む）を閉じてはならない。tmux のほかでは閉じない（#1143）。
+//
+// req: FR-67
+func TestCloseComponentPopup(t *testing.T) {
+	for _, kind := range []mux.Kind{mux.KindTmux, mux.KindHerdr} {
+		m, s := &popupMux{kind: kind}, &Server{}
+		open := func(target string, view uint64) {
+			t.Helper()
+			if err := s.openPopupRetry(m, mux.PopupOptions{Target: target}, view); err != nil {
+				t.Fatal(err)
+			}
+		}
+		open("%1", 1)
+		open("%2", 2)
+		s.closeComponentPopup(1)
+		s.closeComponentPopup(1)
+		open("%1", 3)
+		s.closeComponentPopup(1)
+		open("%2", 0)
+		s.closeComponentPopup(2)
+		var want []string
+		if kind == mux.KindTmux {
+			want = []string{"%1"}
+		}
+		if !slices.Equal(m.closed, want) {
+			t.Errorf("%v で閉じたポップアップ = %q, want %q", kind, m.closed, want)
+		}
+	}
+}
 
 // 端末多重化ソフトのポップアップの幅は、本体が渡した百分率（プレビューを出す部品の preview.windowWidthPercent）で、
 // 渡さなければ既定の 80% である。高さは 80% のままである。
@@ -122,9 +168,13 @@ func TestServeComponentClient(t *testing.T) {
 	if ex, _ := recvType[protocol.Exit](t, popup); ex.Reason != "" {
 		t.Errorf("popup client exit = %+v, want no reason", ex)
 	}
+	// 終わりの知らせの後も、部品の client が接続を閉じるまで、閉じる前に端末へ届いていたキーを受け、元の client で働かせる（#1143）。
+	sendKeys(t, popup, "ilate<Esc>")
+	waitScreen(t, c, "late")
+	_ = popup.Close()
 	// 閉じた後は、元の client で編集を続けられる。
-	sendKeys(t, c, "iok<Esc>")
-	waitScreen(t, c, "ok")
+	sendKeys(t, c, "aok<Esc>")
+	waitScreen(t, c, "lateok")
 	sendKeys(t, c, ":q!<CR>")
 	select {
 	case err := <-done:

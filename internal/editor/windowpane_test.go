@@ -254,7 +254,7 @@ func TestOpensPaneFails(t *testing.T) {
 }
 
 // 部品の client が繋ぐ前の <Esc> と <C-c> は、それまでのキーを捨て、開きかけのペインを閉じる。後のキーは元のタブで働く。
-// 遅れて繋ごうとした部品の client は断る。もう一度打つと、新しい木を開く。
+// 遅れて繋いだ部品の client は終わらせ、その中で打ったキーは元のタブで働かせる（#1143）。もう一度打つと、新しい木を開く。
 //
 // req: FR-531, FR-519
 func TestOpensPaneCancel(t *testing.T) {
@@ -270,11 +270,20 @@ func TestOpensPaneCancel(t *testing.T) {
 				return m.c.windowWait == nil && m.h.e.keys.empty() && len(v.panes) == 0 && v.cur.state.Cursor().Line == 1
 			})
 			m.done <- nil
+			// 端末多重化ソフトがまだ出していないもの（herdr app の待たせた client）は、繋がない。
 			if err := m.h.e.AttachComponent(newFakeTerm(), ComponentInfo{View: view, Pane: true}); !errors.Is(err, ErrUnknownView) {
 				t.Errorf("やめた部品への AttachComponent = %v", err)
 			}
-			m.checkOrigin(1)
-			m.peer.keys("k<Space>Ej")
+			late := &exitTerm{fakeTerm: newFakeTerm()}
+			m.h.peers = append(m.h.peers, late.fakeTerm)
+			if err := m.h.e.AttachComponent(late, ComponentInfo{View: view, Pane: true, Shown: true}); err != nil {
+				t.Fatalf("やめたペインの中の部品の client = %v", err)
+			}
+			(&compPeer{h: m.h, term: late}).keys("j")
+			m.h.eventually("やめたペインの中の j", func() bool { return m.h.e.viewOf(m.c).cur.state.Cursor().Line == 2 })
+			late.closeInput()
+			m.checkOrigin(2)
+			m.peer.keys("kk<Space>Ej")
 			m.waiting()
 			m.split()
 			m.waitTree("b.txt")

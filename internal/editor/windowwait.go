@@ -413,6 +413,7 @@ func (e *Editor) cancelWindowWait(w *windowWait) {
 		f = e.openedSince(w)
 	}
 	if f != nil {
+		f.canceled = true
 		e.closeAnyFloat(f, true)
 	}
 	e.remap.reset()

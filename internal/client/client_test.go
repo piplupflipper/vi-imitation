@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -217,6 +218,48 @@ func TestStartContinue(t *testing.T) {
 	if len(tm.draws) != 1 || tm.restored != 1 {
 		t.Errorf("draws %d, restored %d; want 1, 1", len(tm.draws), tm.restored)
 	}
+}
+
+// finishTerm は、Finish を持つ端末である。Finish は、届いていた late を送り終えてから入力を閉じる。
+type finishTerm struct {
+	*fakeTerm
+	late []editcmd.Key
+}
+
+func (f *finishTerm) Finish() {
+	go func() {
+		for _, k := range f.late {
+			f.in <- term.Event{Key: k}
+		}
+		close(f.in)
+	}()
+}
+
+// 部品の client は、終わりの知らせを受けても、端末に届いていたキーを server へ送り終えてから接続を閉じる（#1143）。
+//
+// req: FR-67
+func TestRunComponentFinishesKeys(t *testing.T) {
+	keys := editcmd.MustParseKeys(strings.Repeat("jk", 50))
+	tm := &finishTerm{fakeTerm: newFakeTerm(), late: keys}
+	c, s := protocol.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- RunComponent(tm, c, protocol.KindPopup, 7, "", nil) }()
+	if m, err := s.Recv(); err != nil || m.(protocol.Hello).View != 7 {
+		t.Fatalf("最初のメッセージ = %+v, %v", m, err)
+	}
+	if err := s.Send(protocol.Exit{}); err != nil {
+		t.Fatal(err)
+	}
+	defer time.AfterFunc(5*time.Second, func() { _ = s.Close() }).Stop() // 届かなければ、Recv を誤りで戻す
+	for i, k := range keys {
+		if ev, err := s.Recv(); err != nil || ev != (protocol.Event{Key: k}) {
+			t.Fatalf("%d 個目 = %+v, %v; want %v", i, ev, err, k)
+		}
+	}
+	if m, err := s.Recv(); err == nil {
+		t.Errorf("送り終えた後のメッセージ = %+v", m)
+	}
+	wait(t, done)
 }
 
 // Start は、server が Hello を読まずに理由付きの終わりの知らせを送って閉じたときも、その知らせを返す。
