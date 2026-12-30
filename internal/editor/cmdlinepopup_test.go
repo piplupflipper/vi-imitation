@@ -72,6 +72,7 @@ func TestCmdlinePopupComponents(t *testing.T) {
 	comp.waitScreen("▸ dir")
 	comp.keys("/di")
 	comp.waitScreen(" Search forward ")
+	comp.waitScreen(" /di ") // 題は / だけを処理した画面にも出るので、打ち終えた後の画面を待つ
 	if rows := strings.Split(comp.term.screen(), "\n"); !strings.Contains(rows[3], " /di ") || strings.TrimSpace(rows[5]) != "" {
 		t.Errorf("ペインの部品の client の画面:\n%s", comp.term.screen())
 	}
