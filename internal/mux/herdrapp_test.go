@@ -305,10 +305,75 @@ func TestHerdrAppArgvClosesOwnTerminal(t *testing.T) {
 	}
 }
 
+// setWithdrawContext は、テストの間、withdraw が hc を呼ぶときの ctx を、期限の無いものにする。expired は、始めから終わっている ctx を
+// 渡す呼び出しの番号（1 から）で、その呼び出しが期限を使い切ったことにする。0 なら、どの呼び出しも偽の hc が終わるまで待つ。
+// withdraw が消すものを、偽の hc が 1 回にかかる長さに依らずに確かめるためである（#1181）。返す関数は、withdraw が ctx を作った回数を返す。
+func setWithdrawContext(t *testing.T, expired int) (calls func() int) {
+	t.Helper()
+	old := herdrAppWithdrawContext
+	t.Cleanup(func() { herdrAppWithdrawContext = old })
+	n := 0
+	herdrAppWithdrawContext = func(ctx context.Context) (context.Context, context.CancelFunc) {
+		n++
+		cctx, cancel := context.WithCancel(ctx)
+		if n == expired {
+			cancel()
+		}
+		return cctx, cancel
+	}
+	return func() int { return n }
+}
+
+// 取り下げのときに hc を呼ぶ ctx には、herdrAppWithdrawWait 以内の期限がある（差し替えていない herdrAppWithdrawContext を見る）。
+// 期限が無いと、応答しない hc を、ask と server の終わりがいつまでも待つ。
+func TestHerdrAppWithdrawContextDeadline(t *testing.T) {
+	ctx, cancel := herdrAppWithdrawContext(t.Context())
+	defer cancel()
+	latest := time.Now().Add(herdrAppWithdrawWait)
+	if deadline, ok := ctx.Deadline(); !ok || deadline.After(latest) {
+		t.Errorf("期限 = %v, %v; want %v 以前の期限（今から %v 以内）", deadline, ok, latest, herdrAppWithdrawWait)
+	}
+}
+
+// 待ちを打ち切って取り下げるときの hc の期限は、1 回の呼び出しごとに付ける。hc get か hc kill が期限を使い切っても、最後の hc label を
+// 呼び、依頼のラベルを消す（#1181。1 つの期限を分け合っていたときは、依頼が残り、mod が後から引き受けてペインを開けた）。
+// hc get が期限を使い切ったときは、mod ごとの引き受けの印を読めないので、それだけが残る。
+func TestHerdrAppWithdrawDeadlinePerCall(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		expired int
+		calls   int
+		want    map[string]string
+	}{
+		{"get", 1, 2, map[string]string{"x": "1", herdrAppClaimPrefix + "1-1.aaa": "1"}},
+		{"kill", 2, 3, map[string]string{"x": "1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, hc := newHerdrApp(t)
+			hc.SetLabels(t, "t8", map[string]string{
+				HerdrAppRequestPrefix + "1-1": "{}", HerdrAppReplyPrefix + "1-1": `{"id":"1-1","terminal":"t9"}`,
+				herdrAppClaimPrefix + "1-1": "aaa", herdrAppClaimPrefix + "1-1.aaa": "1", "x": "1",
+			})
+			calls := setWithdrawContext(t, tc.expired)
+			a.withdraw(t.Context(), "t8", HerdrAppRequestPrefix+"1-1", HerdrAppReplyPrefix+"1-1")
+			if n := calls(); n != tc.calls {
+				t.Errorf("期限を付けた回数 = %d, want %d（hc の呼び出しごと）", n, tc.calls)
+			}
+			if killed := hc.Killed(t); len(killed) != 0 {
+				t.Errorf("hc kill = %v, want なし（期限を使い切った）", killed)
+			}
+			if labels := hc.Labels(t, "t8"); !reflect.DeepEqual(labels, tc.want) {
+				t.Errorf("ラベル = %v, want %v", labels, tc.want)
+			}
+		})
+	}
+}
+
 // 待ちを打ち切って取り下げるときに、mod が既に結果を書いていれば、開いたペインを hc kill で閉じ、依頼と結果のラベルを消す
 // （PR #441 のレビューの推奨 3）。
 func TestHerdrAppWithdrawClosesLatePane(t *testing.T) {
 	a, hc := newHerdrApp(t)
+	setWithdrawContext(t, 0)
 	hc.SetLabels(t, "t8", map[string]string{
 		HerdrAppRequestPrefix + "1-1": "{}", HerdrAppReplyPrefix + "1-1": `{"id":"1-1","terminal":"t9"}`,
 		herdrAppClaimPrefix + "1-1": "other", "x": "1",
@@ -327,6 +392,7 @@ func TestHerdrAppWithdrawClosesLatePane(t *testing.T) {
 // 待ちを打ち切って取り下げるときに、mod ごとの引き受けの印もすべて消す（#793）。番号の前が同じだけの、ほかの依頼の印は消さない。
 func TestHerdrAppWithdrawClearsModClaims(t *testing.T) {
 	a, hc := newHerdrApp(t)
+	setWithdrawContext(t, 0)
 	other := map[string]string{
 		HerdrAppRequestPrefix + "1-10": "{}", herdrAppClaimPrefix + "1-10": "aaa", herdrAppClaimPrefix + "1-10.aaa": "1",
 	}
