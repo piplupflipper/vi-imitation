@@ -1,8 +1,11 @@
 package editor
 
 import (
+	"context"
 	"fmt"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +16,9 @@ import (
 )
 
 // <C-c> の後始末（settleInterrupt）のテストである。
+
+// stoppedClock は、進まない時計である。負荷で処理が遅れても、<C-c> の順番を待つ上限（interruptLimit）に当たらないようにする。
+func stoppedClock() time.Time { return time.Unix(1000, 0) }
 
 // batch は、keys がまとめて列に届いた形を作る。
 func (h *harness) batch(keys string) {
@@ -40,11 +46,20 @@ func TestInterruptTypedAhead(t *testing.T) {
 		{"xx<C-c>x", " two\ntwo\nthree"},
 		{"g<C-c>x", "ne two\ntwo\nthree"}, // キーの割り当て（gx）の途中
 		{"ij<C-c>x", "one two\ntwo\nthree"},
+		// <C-c> が 2 つある列では、2 つ目の <C-c> の印が、間のキーの処理を誤って止めない。
+		{"j<C-c>ihello<C-c>", "one two\nhellotwo\nthree"},
+		{"ihe<C-c>allo<C-c>x", "hellone two\ntwo\nthree"},
+		{"d<C-c>cw<C-c>x", "two\ntwo\nthree"},
+		{"d<C-c><C-c>j", "one two\ntwo\nthree"},
+		{"<C-c><C-c>x", "ne two\ntwo\nthree"},
+		{":s/a<C-c>vj<C-c>x", "one two\nwo\nthree"},
+		{"g<C-c>g<C-c>x", "ne two\ntwo\nthree"},
+		{"ddu<C-c>ddp<C-c>x", "two\nne two\nthree"},
 	} {
 		t.Run(tt.keys, func(t *testing.T) {
 			var got [2]string
 			for i := range got {
-				h := start(t, Config{WorkDir: writeFiles(t, map[string]string{"a.txt": "one two\ntwo\nthree\n"}), Keymap: normalKeys("gx", "dd")}, "a.txt")
+				h := start(t, Config{Now: stoppedClock, WorkDir: writeFiles(t, map[string]string{"a.txt": "one two\ntwo\nthree\n"}), Keymap: normalKeys("gx", "dd")}, "a.txt")
 				if i == 0 {
 					for _, k := range editcmd.MustParseKeys(tt.keys) {
 						h.term.in <- TermEvent{Key: k}
@@ -74,13 +89,147 @@ func TestInterruptTypedAhead(t *testing.T) {
 //
 // req: FR-05
 func TestInterruptDropsTypedAhead(t *testing.T) {
-	h := start(t, Config{WorkDir: writeFiles(t, map[string]string{"a.txt": "a\nb\n"})}, "a.txt")
+	h := start(t, Config{Now: stoppedClock, WorkDir: writeFiles(t, map[string]string{"a.txt": "a\nb\n"})}, "a.txt")
 	h.setMacro("jk")
 	h.batch("999999999@add<C-c>x")
 	if got := h.text(); got != "\nb" {
 		t.Errorf("text = %q（dd を捨て、x を処理するはず）", got)
 	}
 	h.noInterruptLeft()
+}
+
+// 列に <C-c> が 2 つあるとき、2 つ目は、1 つ目を処理した後も、間のキーで始めた処理を止める。
+// 1 つ目の <C-c> が、単独で処理される、再生を止める、外部のコマンドを止める、補完の候補の待ちを止める、のどのときも同じである。
+//
+// req: FR-05, FR-19, FR-81, FR-199
+func TestInterruptSecond(t *testing.T) {
+	const loop = "999999999@a"
+	for _, tt := range []struct{ name, keys, text string }{
+		{"単独", "j<C-c>" + loop + "<C-c>x", "a\n"},
+		{"再生", loop + "<C-c>" + loop + "<C-c>x", "\nb"},
+		{"外部のコマンド", ":r !sleep 30<CR><C-c>" + loop + "<C-c>x", "\nb"},
+		{"補完", ":e a<Tab><C-c><C-u>s/a/a/<CR>" + loop + "<C-c>x", "\nb"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SHELL", "/bin/sh")
+			h := start(t, Config{Now: stoppedClock, WorkDir: writeFiles(t, map[string]string{"a.txt": "a\nb\n"})}, "a.txt")
+			h.setMacro("0^") // 失敗しないので、中断しない限り終わらない
+			h.e.do(func() {
+				h.e.wildCollect = func(ctx context.Context, _ fileQuery) ([]string, []string, error) {
+					<-ctx.Done()
+					return nil, nil, ctx.Err()
+				}
+			})
+			h.keysQueued(tt.keys)
+			h.eventually("2 つ目の <C-c> の中断", func() bool { return h.e.keys.empty() && h.e.shell == nil && h.e.op.completionJob == nil })
+			if got := h.text(); got != tt.text {
+				t.Errorf("text = %q, want %q", got, tt.text)
+			}
+			h.noInterruptLeft()
+		})
+	}
+}
+
+// <C-c> を受け取ってから上限（interruptLimit）が過ぎたら、その client の、<C-c> より前の入力だけを捨てる。
+//
+// req: FR-41, FR-58
+func TestKeyQueueDropStale(t *testing.T) {
+	a, b := &clientView{}, &clientView{}
+	comp := &component{}
+	t0 := time.Unix(1000, 0)
+	key := func(c *clientView, r rune) keyInput { return keyInput{c: c, key: editcmd.Rune(r), at: t0} }
+	intr := func(c *clientView, at time.Time) keyInput { return keyInput{c: c, key: interruptKey, at: at} }
+	late := t0.Add(50 * time.Millisecond)
+	for _, tt := range []struct {
+		name string
+		in   []keyInput
+		// before と after は、t0 から上限の 1 ns 前と、上限ちょうどの時点に残る入力の番号である。
+		before, after []int
+	}{
+		{"1 つの client", []keyInput{key(a, 'i'), key(a, 'x'), intr(a, t0), key(a, 'y')}, []int{0, 1, 2, 3}, []int{2, 3}},
+		{"<C-c> が無い", []keyInput{key(a, 'i'), key(a, 'x')}, []int{0, 1}, []int{0, 1}},
+		{"別の client のキーが間にある", []keyInput{key(a, 'i'), key(b, 'x'), key(a, 'x'), intr(a, t0), key(b, 'y')}, []int{0, 1, 2, 3, 4}, []int{1, 3, 4}},
+		{"別の client の <C-c>", []keyInput{key(a, 'i'), key(b, 'x'), intr(b, t0), intr(a, late)}, []int{0, 1, 2, 3}, []int{0, 2, 3}},
+		{"部品の client のキー", []keyInput{{c: a, comp: comp, key: editcmd.Rune('j'), at: t0}, key(a, 'x'), {c: a, comp: comp, key: interruptKey, at: t0}}, []int{0, 1, 2}, []int{2}},
+		{"貼り付け", []keyInput{{c: a, paste: "text"}, {c: b, paste: "text"}, intr(a, t0), {c: a, paste: "text"}}, []int{0, 1, 2, 3}, []int{1, 2, 3}},
+		{"2 つの <C-c> の 1 つ目だけが上限", []keyInput{key(a, 'i'), intr(a, t0), key(a, 'x'), intr(a, late)}, []int{0, 1, 2, 3}, []int{1, 2, 3}},
+		{"2 つの <C-c> の両方が上限", []keyInput{key(a, 'i'), intr(a, t0), key(a, 'x'), intr(a, t0), key(a, 'y')}, []int{0, 1, 2, 3, 4}, []int{1, 3, 4}},
+		{"時刻の無い <C-c>", []keyInput{key(a, 'i'), intr(a, time.Time{})}, []int{0, 1}, []int{0, 1}},
+	} {
+		for _, putBack := range []bool{false, true} {
+			q := newKeyQueue()
+			if putBack {
+				q.putBack(tt.in...) // 列へ戻しても、時刻は元のままである
+			} else {
+				for _, in := range tt.in {
+					if in.interrupts() {
+						q.pushInterrupt(in, new(atomic.Bool), &in.c.intr)
+					} else {
+						q.push(in)
+					}
+				}
+			}
+			for _, step := range []struct {
+				now  time.Time
+				want []int
+			}{{t0.Add(interruptLimit - 1), tt.before}, {t0.Add(interruptLimit), tt.after}} {
+				q.dropStale(step.now, interruptLimit)
+				var want []keyInput
+				for _, i := range step.want {
+					in := tt.in[i]
+					in.putBack = putBack
+					want = append(want, in)
+				}
+				if !slices.Equal(q.items, want) {
+					t.Errorf("%s（列へ戻した = %v）、%v の後: %d 個, want %v 番目", tt.name, putBack, step.now.Sub(t0), len(q.items), step.want)
+				}
+			}
+			for _, c := range []*clientView{a, b} {
+				q.syncInterrupt(c)
+				if want := slices.ContainsFunc(tt.in, func(in keyInput) bool { return in.c == c && in.interrupts() }); c.intr.Load() != want {
+					t.Errorf("%s: 印 = %v, want %v", tt.name, !want, want)
+				}
+			}
+		}
+	}
+}
+
+// 溜まったキーの処理で <C-c> の順番が上限までに来なければ、<C-c> より前のキーを捨て、<C-c> は処理する。途中のキーとモードは残らない。
+//
+// req: FR-41
+func TestInterruptLimit(t *testing.T) {
+	for _, tt := range []struct {
+		name, keys string
+		// spend は、1 つ目のキーの処理にかかった時間である。
+		spend time.Duration
+		text  string
+	}{
+		{"上限の手前", "ihello<C-c>x", interruptLimit - 1, "hellone two\ntwo"},
+		{"上限", "ihello<C-c>x", interruptLimit, "ne two\ntwo"},
+		{"途中のキー、上限の手前", "dj<C-c>x", interruptLimit - 1, ""},
+		{"途中のキー、上限", "dj<C-c>x", interruptLimit, "ne two\ntwo"},
+		{"割り当ての途中、上限", "gx<C-c>x", interruptLimit, "ne two\ntwo"},
+		{"2 つの <C-c>、上限", "ihe<C-c>dd<C-c>x", interruptLimit, "ne two\ntwo"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := startGap(t, Config{WorkDir: writeFiles(t, map[string]string{"a.txt": "one two\ntwo\n"}), Keymap: normalKeys("gx", "dd")}, "a.txt")
+			g.e.do(func() {
+				g.keys(tt.keys)
+				for g.e.forwarded.Load() != g.sent {
+					time.Sleep(time.Millisecond)
+				}
+				// 1 つ目のキーを処理し、その間に時間がたった形を作る。
+				g.e.handleKeys()
+				g.clk.add(tt.spend)
+			})
+			g.ran()
+			text, mode, _ := g.state()
+			if text != tt.text || mode != command.ModeNormal {
+				t.Errorf("text = %q、%v, want %q", text, mode, tt.text)
+			}
+			g.noInterruptLeft()
+		})
+	}
 }
 
 // interruptWhen は、sts のどれかが再生の次のキーへ進む前の確かめ（command.State.Interrupted）で when が真になったときに、
