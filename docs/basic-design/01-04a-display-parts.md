@@ -76,7 +76,22 @@ tmux 3.4 の `tmux(1)` の `display-popup` に「Panes are not updated while a p
 
 #### 編集の client の画面の中のポップアップ
 
-編集の client の画面の中のポップアップは、`internal/editor` の `popup.go` にある（#236）。
+編集の client の画面の中のポップアップは、`internal/editor` の次のファイルにある（#236）。
+
+| ファイル | 処理 |
+|---|---|
+| `popup.go` | ポップアップの開閉とフォーカスの移動 |
+| `popupstate.go` | 部品の種類、中身、状態の型 |
+| `popupkeys.go` | フォーカスのあるポップアップのキーの処理 |
+| `popupkeybinding.go` | 宣言ファイルの `contributes.popupKeys` の読み込み |
+| `popupselect.go` | 項目の選択と、拡張機能への通知 |
+| `popuplines.go` | 部品の中身から、バッファの行と色を付ける範囲への変換 |
+| `popupcontent.go` | 部品とファインダーの組み立てと、中身の置き換え |
+| `popuprequest.go` | 拡張機能の `popup/open`、`view/update`、`view/close`、`popup/show` の処理 |
+| `popuppeek.go` | 「ポップアップで見る」の抜粋の表示 |
+| `popuptab.go` | `:popup` と `:tabopen` によるタブとの間の移動 |
+| `popupframe.go` | 描画の入力（`ui.Float`）の組み立て |
+
 端末多重化ソフトのポップアップとペインに出す部品の client（FR-66、FR-67、FR-115、FR-123）は、基本設計 1.2「部品の client」にある（#244）。
 
 テキスト、一覧、木、入力の行の部品は、どれも本体のバッファにして出す。
@@ -470,7 +485,7 @@ FIFO などの通常のファイルでないものは、読むと止まりうる
 拡張機能 API 0.12.0 から使える。
 拡張機能はファイルかディレクトリかとパスを付けるだけにし、文字と色は本体が決める。
 アイコンの表はデータだけで持ち、ファイルの種類の名前で分岐する処理は書かない。
-実装は、`internal/editor` の `popup.go` の `floatLines` と `itemIcons`、`internal/ui` の `icons.go` と `icons_default.go` にある。
+実装は、`internal/editor` の `popuplines.go` の `floatLines` と `itemIcons`、`internal/ui` の `icons.go` と `icons_default.go` にある。
 
 | 項目 | 決めたこと |
 |---|---|

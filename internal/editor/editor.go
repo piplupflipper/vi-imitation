@@ -364,7 +364,7 @@ type Editor struct {
 	optionOwners editorOptionOwners
 	// fixEOL は、開くバッファに設定する末尾の改行の補い（Config.FixEndOfLine）である。
 	fixEOL bool
-	// popupKeys は、拡張機能の ID から、その拡張機能の contributes.popupKeys のキーへの表である（FR-69。popup.go）。
+	// popupKeys は、拡張機能の ID から、その拡張機能の contributes.popupKeys のキーへの表である（FR-69。popupkeybinding.go）。
 	popupKeys map[string][]popupKeyBinding
 	// floatSeq は、最後に開いたポップアップの番号である（floatState.id）。
 	floatSeq uint64
@@ -595,7 +595,7 @@ type bufferState struct {
 	// 作り直す前の State が返す結果は捨てたバッファのものなので、handleResult はその変更を exthost へ送らず、
 	// 再生の残りを作り直した State で続ける（PR #173 のレビュー）。handleResult が読んで下ろす。
 	replacedInReplay bool
-	// popup は、ポップアップのために作ったバッファ（popup.go の newPopupBuffer）であることを表す。どのタブにもならず、:ls に出さない。
+	// popup は、ポップアップのために作ったバッファ（popupcontent.go の newPopupBuffer）であることを表す。どのタブにもならず、:ls に出さない。
 	popup bool
 	// history は、直近の変更である（基本設計 6.7 の表示のデータ）。
 	history []buffer.Change

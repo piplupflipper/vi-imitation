@@ -20,7 +20,7 @@ import (
 // # 部品の client
 //
 // 部品の client は、端末多重化ソフト（tmux、herdr）のポップアップかペインの中で動く、端末を持つ client である。
-// 描くのは部品（floatState。popup.go）1 つだけで、タブの行を持たない。部品はどれも、それを開いた編集の client（元の client）の
+// 描くのは部品（floatState。popupstate.go）1 つだけで、タブの行を持たない。部品はどれも、それを開いた編集の client（元の client）の
 // viewFields に置いたまま（中央のポップアップは float、ペインは panes）で、部品の client は描く場所だけを替える（floatState.remote）。
 //
 //   - 中央のポップアップ: 元の client の float の中央のポップアップを開いたら、Config.OpenPopup で端末多重化ソフトのポップアップを開き、
