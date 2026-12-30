@@ -866,6 +866,8 @@ mod を読み込み直す（herdr app を起動し直す）と戻る。
 
 mod が無いとき、期限までに結果が無ければ、本体は依頼、結果、引き受けの印のラベルを消して `mux.ErrHerdrAppNoReply` を返す。
 依頼を書く `hc label` が終わる前に期限が過ぎたときも同じである。
+消す前に読んだラベルに、引き受けの印か結果があれば、`mux.ErrHerdrAppNoReply` の代わりに `mux.ErrHerdrAppSlow` を返す。
+依頼を書く前に期限が過ぎていれば、消すラベルが無いので、`hc` を呼ばずに `mux.ErrHerdrAppNoReply` を返す。
 ラベルを消す `hc label` が失敗したら、返す誤りにその誤りも含める。
 消す印には、下で述べる mod ごとの印を含む。
 打ち切る直前に mod が結果を書いていれば、その新しいペインを `hc kill` で閉じる。
