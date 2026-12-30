@@ -97,7 +97,7 @@ func TestFinderSelectReplayListTimeout(t *testing.T) {
 		if f := h.floatInLoop(); f != nil {
 			base, input = f.base.state.Cursor().Line, f.bs.buf.Line(0)
 		}
-		selections = h.e.selectionSeq
+		selections = h.e.execGrants.seq
 	})
 	if !shown {
 		t.Errorf("期限で止めた知らせが無い（message %q）", h.message())
@@ -114,7 +114,7 @@ func TestFinderSelectReplayListTimeout(t *testing.T) {
 	})
 	h.settle()
 	h.e.do(func() {
-		if h.e.selectionSeq != selections {
+		if h.e.execGrants.seq != selections {
 			t.Errorf("止めた後に届いた一覧で選んだ")
 		}
 	})

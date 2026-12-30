@@ -1049,7 +1049,7 @@ func TestPanePlacementAndCloseOnSelect(t *testing.T) {
 	peer.keys("G<CR>")
 	h.eventually("選んで閉じたポップアップ", func() bool { return popup() == nil })
 	h.e.do(func() {
-		if _, ok := h.e.execGrants["fake"]; !ok {
+		if _, ok := h.e.execGrants.byExt["fake"]; !ok {
 			t.Error("closing on select revoked the editor/execute grant of the selection")
 		}
 	})
