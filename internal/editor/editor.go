@@ -446,9 +446,6 @@ type Editor struct {
 	// input は、handleKeys が処理している（処理し終えた）入力である。イベントループだけが触る（typedInput）。
 	input keyInput
 	keys  *keyQueue
-	// interrupt は、どれかの client の <C-c> を受けたことを表す。中断の判定には使わず、client ごとの印（clientView.intr）を見る。
-	// 読む箇所が無いので、#1147 で消す。
-	interrupt atomic.Bool
 	// forwarded は、端末から読んで列に積んだキーの数である。テストが、送ったキーを処理し終えたかを知るために使う。
 	forwarded atomic.Int64
 	intrCh    chan struct{}

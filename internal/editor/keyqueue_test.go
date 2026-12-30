@@ -3,7 +3,6 @@ package editor
 import (
 	"math/rand"
 	"slices"
-	"sync/atomic"
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
@@ -62,7 +61,7 @@ func TestKeyQueueModel(t *testing.T) {
 					next++
 					if rnd.Intn(8) == 0 {
 						in.key = interruptKey
-						q.pushInterrupt(in, new(atomic.Bool), &c.intr)
+						q.pushInterrupt(in)
 					} else {
 						q.push(in)
 					}

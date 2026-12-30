@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -165,7 +164,7 @@ func TestKeyQueueDropStale(t *testing.T) {
 			} else {
 				for _, in := range tt.in {
 					if in.interrupts() {
-						q.pushInterrupt(in, new(atomic.Bool), &in.c.intr)
+						q.pushInterrupt(in)
 					} else {
 						q.push(in)
 					}
@@ -246,7 +245,7 @@ func (h *harness) interruptWhen(fired *bool, c *clientView, late bool, when func
 				return before
 			}
 			*fired = true
-			h.e.keys.pushInterrupt(keyInput{c: c, key: interruptKey, at: h.e.cfg.Now()}, &h.e.interrupt, &c.intr)
+			h.e.keys.pushInterrupt(keyInput{c: c, key: interruptKey, at: h.e.cfg.Now()})
 			signal(h.e.intrCh)
 			if late {
 				return before
@@ -477,7 +476,7 @@ func TestInterruptDuringReplayNotice(t *testing.T) {
 				push := func() {
 					fired = true
 					// 知らせ（intrCh）は送らず、Run が先に結果を取り出した形にする。
-					h.e.keys.pushInterrupt(keyInput{c: c, key: interruptKey, at: stoppedClock()}, &h.e.interrupt, &c.intr)
+					h.e.keys.pushInterrupt(keyInput{c: c, key: interruptKey, at: stoppedClock()})
 				}
 				h.e.do(func() {
 					if during {
@@ -530,7 +529,7 @@ func TestEscapeWindowWaitClearsInterrupt(t *testing.T) {
 				for _, k := range editcmd.MustParseKeys(keys) {
 					in := keyInput{c: c, key: k, at: stoppedClock()}
 					if in.interrupts() {
-						h.e.keys.pushInterrupt(in, &h.e.interrupt, &c.intr)
+						h.e.keys.pushInterrupt(in)
 					} else {
 						h.e.keys.push(in)
 					}

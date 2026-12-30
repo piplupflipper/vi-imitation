@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/internal/command"
@@ -137,13 +136,12 @@ func (q *keyQueue) putBackKeys(c *clientView) []editcmd.Key {
 	return out
 }
 
-// pushInterrupt は、中断の印 flag と client の印 clientFlag を立て、中断のキー in を積む。3 つを錠の中で行うので、
+// pushInterrupt は、受けた client の中断の印（clientView.intr）を立て、中断のキー in を積む。2 つを錠の中で行うので、
 // 印が立ったのを見てから dropThrough を呼べば、in はもう列にある。
-// client の印は、錠の外から読まずに interrupted で読む（#294）。
-func (q *keyQueue) pushInterrupt(in keyInput, flag, clientFlag *atomic.Bool) {
+// 後始末をするかの判定では、印を錠の外から読まずに interrupted で読む（#294）。
+func (q *keyQueue) pushInterrupt(in keyInput) {
 	q.mu.Lock()
-	flag.Store(true)
-	clientFlag.Store(true)
+	in.c.intr.Store(true)
 	q.items = append(q.items, in)
 	q.intr = true
 	q.mu.Unlock()
@@ -229,10 +227,9 @@ func (q *keyQueue) dropStale(now time.Time, limit time.Duration) {
 
 // interrupted は、client c の中断の印（c.intr）が立っているかを、列の錠の中で読む。
 //
-// 再生は、中断の印（Editor.interrupt）を錠の外から読んで止まる。その時点の読む goroutine は、pushInterrupt の錠の中で
-// 中断の印だけを立て、client の印と <C-c> をまだ置いていないことがある。錠の外から client の印を読むと、再生は止まったのに
-// 後始末（印を下ろして <C-c> までを捨てる）を飛ばし、残った <C-c> を後で <Esc> として処理して「中断しました」を消す（#294）。
-// 錠の中で読めば、pushInterrupt が終わるのを待つので、中断の印を見た後なら client の印も <C-c> もそろっている。
+// 再生は、印を錠の外から読んで止まる。その時点の読む goroutine は、pushInterrupt の錠の中で印だけを立て、<C-c> をまだ
+// 置いていないことがある。そのまま後始末をすると、<C-c> までを捨て損ね、残った <C-c> を後で <Esc> として処理して
+// 「中断しました」を消す（#294）。錠の中で読めば、pushInterrupt が終わるのを待つので、<C-c> は列にある。
 func (q *keyQueue) interrupted(c *clientView) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -405,7 +402,6 @@ func (e *Editor) takeInterrupt(c *clientView) bool {
 	if !e.keys.interrupted(c) {
 		return false
 	}
-	e.interrupt.Store(false)
 	e.keys.dropThrough(interruptKey, c)
 	return true
 }
@@ -487,8 +483,7 @@ func (e *Editor) stopKeyTimer() {
 // handleKey は、利用者のキーを 1 個処理する。
 func (e *Editor) handleKey(k editcmd.Key) {
 	if k == interruptKey {
-		e.interrupt.Store(false) // client の印は、handleKeys がそろえた
-		k = editcmd.Esc
+		k = editcmd.Esc // 中断の印は、handleInput がそろえた
 	}
 	if e.dismissIntro() {
 		// :intro の案内を出していれば、このキーは案内を消すだけで、コマンドとしては使わない（intro.go。FR-207）。

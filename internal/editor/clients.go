@@ -770,7 +770,7 @@ func (e *Editor) forwardInput(c *clientView, term Terminal, comp *component) {
 		if k == interruptKey {
 			// 印と <C-c> のキーは、列の錠の中で一緒に置く。印を先に見た afterKey の dropThrough が、
 			// まだ積んでいない <C-c> を捨て損ね、後でそれを <Esc> として処理して「中断しました」を消すのを防ぐ（#202）。
-			e.keys.pushInterrupt(keyInput{c: c, key: k, comp: comp, at: e.cfg.Now()}, &e.interrupt, &c.intr)
+			e.keys.pushInterrupt(keyInput{c: c, key: k, comp: comp, at: e.cfg.Now()})
 			signal(e.intrCh)
 			e.forwarded.Add(1)
 			continue
