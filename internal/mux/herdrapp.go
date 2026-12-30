@@ -719,7 +719,7 @@ func (a *HerdrApp) ask(ctx context.Context, target string, req herdrAppRequest) 
 	if _, err := a.run(ctx, "label", target, reqKey+"="+string(b), HerdrAppPendingLabel+"=1"); err != nil {
 		if ctx.Err() != nil {
 			// hc label が終わる前に ctx が終わった。hc が書いた後に止めたなら依頼が残っているので、結果を待つ間に終わったときと同じく取り下げる。
-			return herdrAppReply{}, a.giveUp(ctx, target, req, false, fmt.Errorf("%w: could not write the request: %w", ctx.Err(), err))
+			return herdrAppReply{}, a.giveUp(ctx, target, req, false, fmt.Errorf("%w: could not write the request: %w", ctx.Err(), err), nil)
 		}
 		return herdrAppReply{}, err
 	}
@@ -736,7 +736,7 @@ func (a *HerdrApp) ask(ctx context.Context, target string, req herdrAppRequest) 
 		var labels map[string]string
 		select {
 		case <-ctx.Done():
-			return herdrAppReply{}, a.giveUp(ctx, target, req, claimed, ctx.Err())
+			return herdrAppReply{}, a.giveUp(ctx, target, req, claimed, ctx.Err(), nil)
 		case l, ok := <-events:
 			if !ok {
 				// hc events が終わった。読みに行く形に戻す。
@@ -768,7 +768,8 @@ func (a *HerdrApp) ask(ctx context.Context, target string, req herdrAppRequest) 
 		}
 		if !ok && !claimed && time.Since(started) >= herdrAppClaimWait {
 			// HerdrAppWait の間、どの mod も引き受けない。mod が入っていないとみなす。
-			return herdrAppReply{}, a.giveUp(ctx, target, req, false, fmt.Errorf("no mod claimed the request in %v", herdrAppClaimWait))
+			return herdrAppReply{}, a.giveUp(ctx, target, req, false, fmt.Errorf("no mod claimed the request in %v", herdrAppClaimWait),
+				fmt.Errorf("a mod claimed the request just as the %v limit for a claim passed", herdrAppClaimWait))
 		}
 		if !ok {
 			if time.Since(marked) >= herdrAppMark && labels[HerdrAppPendingLabel] != "1" {
@@ -801,11 +802,16 @@ func (a *HerdrApp) ask(ctx context.Context, target string, req herdrAppRequest) 
 // 誤りは、mod が依頼を引き受けたのを見ていれば（待つ間に見たことを claimed で受けるか、取り下げのときに見れば）ErrHerdrAppSlow を、
 // 見ていなければ ErrHerdrAppNoReply を包む。取り下げの hc label が失敗してラベルが残ったかもしれないときは、その誤りも包む
 // （この層は記録を持たないので、呼び出し側が記録と画面に出す誤りに残す）。
-func (a *HerdrApp) giveUp(ctx context.Context, target string, req herdrAppRequest, claimed bool, why error) error {
+// whySeen は、取り下げのときに引き受けを見た場合に、why の代わりに包む理由である。why が「引き受けなかった」ことを述べるときに渡す。
+// nil なら why のままにする。
+func (a *HerdrApp) giveUp(ctx context.Context, target string, req herdrAppRequest, claimed bool, why, whySeen error) error {
 	seen, werr := a.withdraw(ctx, target, HerdrAppRequestPrefix+req.ID, HerdrAppReplyPrefix+req.ID)
 	kind := ErrHerdrAppNoReply
 	if claimed || seen {
 		kind = ErrHerdrAppSlow
+	}
+	if seen && whySeen != nil {
+		why = whySeen
 	}
 	err := fmt.Errorf("%w (%s %s): %w", kind, req.Op, target, why)
 	if werr != nil {
