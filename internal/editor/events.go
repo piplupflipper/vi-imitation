@@ -413,6 +413,7 @@ func (e *Editor) editorOpenRequest(ev *exthost.EditorOpenRequest) {
 	// Peek の写しのバッファはどのタブでもない（owner が nil）ので move も偽になるが、Peek の扱いを変えたときに備えて明示して外す
 	// （TestPaneKeyLeavePanePeek）。
 	e.focusAfterPane(ev.Extension, p.Focus && bs.owner == e.view, p.LeavePane && !p.Peek)
+	e.noteReplayOpen(ev.Extension, bs, p.Focus)
 	_ = ev.Reply(ext.EditorOpenResult{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Moved: moved})
 }
 
