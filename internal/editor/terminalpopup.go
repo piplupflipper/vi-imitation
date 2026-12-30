@@ -190,16 +190,11 @@ func (e *Editor) stopPopupRelay(c *clientView) {
 func (e *Editor) popupHeldKey(in keyInput) {
 	c := in.c
 	e.useClient(c)
+	e.keys.syncInterrupt(c) // in が <C-c> なら、ここで印を下ろす
 	if c.popupRelay.Load() != nil {
-		if in.paste == "" && in.key == interruptKey {
-			e.interrupt.Store(false)
-			c.intr.Store(false)
-		}
 		return
 	}
-	if in.paste == "" && in.key == interruptKey {
-		e.interrupt.Store(false)
-		c.intr.Store(false)
+	if in.interrupts() {
 		c.popupHold = 0
 		e.message = ui.Message{Text: "このペインのキーを使います（herdr app の窓は開いたままです）"}
 		return

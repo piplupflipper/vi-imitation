@@ -96,9 +96,7 @@ func (q *keyQueue) dropMouse(w *windowWait) {
 func (q *keyQueue) dropDest(drop func(keyInput) bool) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	n := len(q.items)
-	q.items = slices.DeleteFunc(q.items, drop)
-	return len(q.items) < n
+	return q.discard(func(_ int, k keyInput) bool { return drop(k) })
 }
 
 // detach は、列の中の、待ち w の窓に渡すキーと貼り付けを、元の client の端末で受けたものにする。
@@ -144,17 +142,7 @@ func (q *keyQueue) dropEscape(w *windowWait) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	end := slices.IndexFunc(q.items, func(k keyInput) bool { return k.paste == "" && k.key == editcmd.Esc && w.dest(k) == destWindow })
-	if end < 0 {
-		return false
-	}
-	kept := q.items[:0:0]
-	for i, k := range q.items {
-		if i > end || w.dest(k) == destStay {
-			kept = append(kept, k)
-		}
-	}
-	q.items = kept
-	return true
+	return q.discard(func(i int, k keyInput) bool { return i <= end && w.dest(k) != destStay })
 }
 
 // passOthers は、client c が窓を待つ間に、ほかの部品の client で受けて列に残した入力を、受けた部品で処理する。c に問いを出す前に呼ぶ。

@@ -484,7 +484,7 @@ func TestWindowWaitCancelledBeforeQuestion(t *testing.T) {
 			// キーと問いが同時に届いた場合を、イベントループの 1 回の処理の中で作る。
 			c := h.e.view
 			if interrupt {
-				h.e.keys.pushInterrupt(keyInput{c: c, key: interruptKey}, &h.e.interrupt, &c.intr)
+				h.e.keys.pushInterrupt(keyInput{c: c, key: interruptKey})
 			} else {
 				h.e.keys.push(keyInput{c: c, key: editcmd.Esc})
 			}
@@ -492,7 +492,7 @@ func TestWindowWaitCancelledBeforeQuestion(t *testing.T) {
 			if c.windowWait != nil {
 				t.Errorf("<C-c>=%v: 待ちをやめていない", interrupt)
 			}
-			if h.e.interrupt.Load() || c.intr.Load() {
+			if c.intr.Load() {
 				t.Errorf("<C-c>=%v: 中断の印が残った", interrupt)
 			}
 		})
@@ -533,10 +533,10 @@ func TestWindowWaitFailedClearsInterrupt(t *testing.T) {
 	h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
 	h.e.do(func() {
 		c := h.e.view
-		h.e.keys.pushInterrupt(keyInput{c: c, key: interruptKey}, &h.e.interrupt, &c.intr)
+		h.e.keys.pushInterrupt(keyInput{c: c, key: interruptKey})
 		h.e.failWindowWait(c.windowWait, exthost.ErrTimeout)
-		if h.e.interrupt.Load() || c.intr.Load() || !h.e.keys.empty() {
-			t.Errorf("中断の印 = %v、%v、残ったキーの有無 = %v", h.e.interrupt.Load(), c.intr.Load(), !h.e.keys.empty())
+		if c.intr.Load() || !h.e.keys.empty() {
+			t.Errorf("中断の印 = %v、残ったキーの有無 = %v", c.intr.Load(), !h.e.keys.empty())
 		}
 	})
 }

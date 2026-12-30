@@ -159,9 +159,7 @@ func (e *Editor) noteWait(c *clientView, bs *bufferState, s *waitScreen, moved f
 // 続けるときも、印は外さなくてよい。残ったキーが次の待ちまで残っても、その待ちの間に画面が替わる前に受け取ったものだからである。
 func (e *Editor) settleTyped(c *clientView, s *waitScreen, moved, unseen bool) bool {
 	src := inputSource{c, s.comp}
-	dropped := moved && e.keys.dropDest(func(k keyInput) bool { return (k.passed || unseen) && src.has(k) })
-	e.keys.syncInterrupt(c) // 捨てた中に <C-c> があれば、印を下ろす
-	return dropped
+	return moved && e.keys.dropDest(func(k keyInput) bool { return (k.passed || unseen) && src.has(k) })
 }
 
 // markPassed は、列の中の、画面 src で受けた入力に、画面が替わる前に受け取った印を付ける。
