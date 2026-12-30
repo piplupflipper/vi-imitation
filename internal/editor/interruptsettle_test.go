@@ -609,8 +609,20 @@ func (h *harness) interruptAll(fired *bool, st *command.State, late bool, ins ..
 	}
 }
 
+// expectOperating は、c が、読み込んでいる client で、操作中の client でもあることを確かめる。片方だけが c だと、処理の続きが、c の画面の
+// 状態と、別の client のキーのタイマー（armKeyTimer）を組み合わせて使う。
+func (h *harness) expectOperating(c *clientView) {
+	h.t.Helper()
+	h.e.do(func() {
+		if h.e.view != c || h.e.op != c {
+			h.t.Errorf("読み込んでいる client = %d、操作中の client = %d, want どちらも %d", h.e.view.info.ID, h.e.op.info.ID, c.info.ID)
+		}
+	})
+}
+
 // ペインの部品でキーを処理している間に、A の <C-c> と、補完の候補、窓、ファインダーの一覧のどれかを待っている別の client B の <C-c> が
 // 届いても、A をペインから元のタブへ戻す（#1194）。戻さないと、A がタブで打つキーが、ペインのバッファか、A の別のタブを編集する。
+// A がタブでキーを処理していたときも含めて、A を操作中の client のままにする。
 //
 // req: FR-58, FR-115
 func TestInterruptPaneWithOtherWait(t *testing.T) {
@@ -621,10 +633,12 @@ func TestInterruptPaneWithOtherWait(t *testing.T) {
 			name, keys, macro string
 			late              bool // <C-c> は、何も止めない
 			timeout           bool // keys の後に、キーの時間切れで確定する
+			inTab             bool // A は、ペインでなくタブで打つ
 		}{
 			{name: "再生を止めた", keys: "99999@a", macro: "0$"},
 			{name: "止めるものが無い", keys: "@a", macro: "0", late: true},
 			{name: "時間切れで確定したキー", keys: "Q", macro: "0$", timeout: true},
+			{name: "タブで再生を止めた", keys: "99999@a", macro: "0$", inTab: true},
 		} {
 			t.Run(wait+"、"+tt.name, func(t *testing.T) {
 				gate := gates{t: t, dir: t.TempDir()}
@@ -668,15 +682,24 @@ func TestInterruptPaneWithOtherWait(t *testing.T) {
 				g.e.do(func() {
 					f := g.e.viewOf(ac).panes[0]
 					tab, pane = g.cur(), f.bs
+					if tt.inTab {
+						g.interruptAll(&fired, tab.state, tt.late, keyInput{c: bc}, keyInput{c: ac})
+						return
+					}
 					g.interruptAll(&fired, pane.state, tt.late, keyInput{c: bc}, keyInput{c: ac, comp: f.remote})
 				})
-				comp.keys(tt.keys)
+				if tt.inTab {
+					peer.keys(tt.keys)
+				} else {
+					comp.keys(tt.keys)
+				}
 				g.settleOther()
 				if tt.timeout {
 					g.step("~")
 				}
 				g.eventually("両方の中断", func() bool { return fired && !waiting() && g.e.keys.empty() })
 				g.noInterruptLeft()
+				g.expectOperating(ac)
 
 				check := func(what, wantTab, wantPane string) {
 					t.Helper()
@@ -723,6 +746,7 @@ func TestInterruptPassToPaneWithOtherWait(t *testing.T) {
 	comp := m.h.attachComponent(view, true)
 	m.h.eventually("両方の中断", func() bool { return fired && bc.completionJob == nil && m.c.windowWait == nil })
 	m.h.noInterruptLeft()
+	m.h.expectOperating(m.c)
 	m.peer.keys("x")
 	m.h.settle()
 	if got := m.h.bufferText("a.txt"); got != "oe\ntwo\nthree" {
