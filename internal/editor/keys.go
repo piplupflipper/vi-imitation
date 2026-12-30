@@ -388,6 +388,8 @@ func (e *Editor) handleInput(in keyInput) {
 //
 // 印は、その client の <C-c> が列にある間だけ立てておく（syncInterrupt）。
 //
+// 同じ間に別の client の <C-c> も届いていれば、その client の待ちも、ここで中断する。戻るときは、c を操作中の client にしておく。
+//
 // req: FR-19, FR-81
 func (e *Editor) settleInterrupt(c *clientView) {
 	used := e.interruptUsed
@@ -399,6 +401,11 @@ func (e *Editor) settleInterrupt(c *clientView) {
 	e.interruptReplay()
 	e.interruptCompletion()
 	e.interruptWindowWait()
+	if e.op != c && c.attached() {
+		// 別の client の待ちを中断すると、その client が操作中になる。呼び出し元の続き（ペインの部品から元のタブへ戻す leavePane など）は
+		// c の状態を読み書きするので、c に戻す。
+		e.useClient(c)
+	}
 	if e.view == c && e.suspension() != nil {
 		return
 	}
