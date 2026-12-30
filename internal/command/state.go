@@ -195,16 +195,11 @@ type State struct {
 	mode   Mode
 
 	conceal concealState
+	mouse   mouseState
 
 	// scrollAmount は、回数を付けた <C-d> と <C-u> が決めた、送る行数（Vim の 'scroll'）である。0 なら決めていない。
 	// scrollAmountRows は、決めたときの表示領域の行数で、表示領域の行数が変わったら決めていないとして扱う（halfAmount）。
 	scrollAmount, scrollAmountRows int
-	// mouseAnchor は、マウスのボタンを押した位置（ドラッグで選ぶ範囲の始まり）である。ボタンを押していなければ nil である（mouse.go）。
-	mouseAnchor *buffer.Position
-	// mouseDragging は、ボタンを押した後にドラッグで選び始め、まだ離していないことを表す（MouseDragging）。
-	mouseDragging bool
-	// mouseBar は、スクロールバーのつまみを押してから離すまでの、つまみのドラッグの状態である。押していなければ nil である（mouse.go）。
-	mouseBar *mouseBarDrag
 
 	parser    KeyParser
 	registers Registers
@@ -562,9 +557,9 @@ func (s *State) feedKey(k editcmd.Key) {
 	s.viewMoved = false
 	recorded := s.feedRecorded
 	s.feedRecorded = false
-	if s.mouseBar != nil && !k.IsMouse() {
+	if s.mouse.bar != nil && !k.IsMouse() {
 		// スクロールバーのつまみのドラッグの途中でマウスでないキーを受けたら、ドラッグを終える（FR-210。mouse.go の mouseBarMove）。
-		s.mouseBar = nil
+		s.mouse.bar = nil
 	}
 	if h := s.KeyHook; h != nil && (s.mode == ModeInsert || (s.mode == ModeNormal && (!s.parser.Pending() || s.hasPendingRegister()))) {
 		s.hookRecorded = recorded

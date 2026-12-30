@@ -89,6 +89,16 @@ type Mouse interface {
 	Wheel(down bool) bool
 }
 
+// mouseState は、マウスのボタンを押してから離すまでの状態である。
+type mouseState struct {
+	// anchor は、マウスのボタンを押した位置（ドラッグで選ぶ範囲の始まり）である。ボタンを押していなければ nil である（mouse.go）。
+	anchor *buffer.Position
+	// dragging は、ボタンを押した後にドラッグで選び始め、まだ離していないことを表す（MouseDragging）。
+	dragging bool
+	// bar は、スクロールバーのつまみを押してから離すまでの、つまみのドラッグの状態である。押していなければ nil である（mouse.go）。
+	bar *mouseBarDrag
+}
+
 // HorizontalViewport は、行を折り返さないときに横の位置も動かせる表示領域である（ホイールの横のスクロール。FR-182）。
 // State.Viewport がこれを満たさなければ、横のスクロールは何もしない。
 type HorizontalViewport interface {
@@ -148,7 +158,7 @@ func insertMouse(id string) func(*State) {
 //
 // req: FR-181
 func (s *State) mouseClick() error {
-	s.mouseAnchor, s.mouseDragging, s.mouseBar = nil, false, nil
+	s.mouse.anchor, s.mouse.dragging, s.mouse.bar = nil, false, nil
 	if s.Mouse == nil {
 		return nil
 	}
@@ -177,7 +187,7 @@ func (s *State) mouseClick() error {
 	}
 	s.mouseMove(t)
 	at := s.cursor
-	s.mouseAnchor = &at
+	s.mouse.anchor = &at
 	return nil
 }
 
@@ -208,7 +218,7 @@ func (s *State) MoveToMouse(t MouseTarget) {
 	}
 	s.mouseMove(t)
 	at := s.cursor
-	s.mouseAnchor = &at
+	s.mouse.anchor = &at
 }
 
 // mousePos は、t の位置に当たるカーソルの位置を、今のモードで返す。インサートモードでは行末の位置にも置く（insertByteAt）。
@@ -251,11 +261,11 @@ func (s *State) mouseMove(t MouseTarget) {
 //
 // req: FR-183
 func (s *State) mouseDrag() error {
-	if s.Mouse != nil && s.mouseBar != nil {
+	if s.Mouse != nil && s.mouse.bar != nil {
 		s.mouseBarMove()
 		return nil
 	}
-	if s.Mouse == nil || s.mouseAnchor == nil {
+	if s.Mouse == nil || s.mouse.anchor == nil {
 		return nil
 	}
 	t := s.Mouse.Target(true)
@@ -263,7 +273,7 @@ func (s *State) mouseDrag() error {
 		return nil
 	}
 	if s.mode.visual() {
-		s.mouseDragging = true
+		s.mouse.dragging = true
 	}
 	if t.Over != 0 {
 		if v, ok := s.scrollView(); ok && v.Smooth {
@@ -274,17 +284,17 @@ func (s *State) mouseDrag() error {
 		}
 	}
 	if !s.mode.visual() {
-		if s.mousePos(t) == *s.mouseAnchor {
+		if s.mousePos(t) == *s.mouse.anchor {
 			return nil // 押した文字の上から動いていない
 		}
-		anchor := *s.mouseAnchor
+		anchor := *s.mouse.anchor
 		if s.mode == ModeInsert {
 			s.finishInsert()
 		}
 		s.mode = ModeVisual
 		s.visual.anchor = s.clampNormal(s.clampPos(anchor))
 		s.parser.SetVisual(true)
-		s.mouseDragging = true
+		s.mouse.dragging = true
 	}
 	s.mouseMove(t)
 	return nil
@@ -292,7 +302,7 @@ func (s *State) mouseDrag() error {
 
 // MouseDragging は、マウスのボタンを押した後にドラッグで選び始め、まだ離していないかを返す（FR-183）。
 // その間は、描画もスクロールの数え方も、上下の余白（scroll.margin）を残さない（internal/editor の marginsFor と scrollMargin）。
-func (s *State) MouseDragging() bool { return s.mouseAnchor != nil && s.mouseDragging }
+func (s *State) MouseDragging() bool { return s.mouse.anchor != nil && s.mouse.dragging }
 
 // mouseDragScroll は、ドラッグの位置が表示領域の上（over が負）か下（正）へはみ出した行の数だけ表示領域を送り、
 // 送った後の表示領域の端（上へなら最初の行、下へなら最後まで見える最後の行）の行を返す。表示領域が無ければ ok は false である。
@@ -316,15 +326,15 @@ func (s *State) mouseDragScroll(over int) (line int, ok bool) {
 //
 // req: FR-183, FR-211
 func (s *State) mouseRelease() error {
-	bar := s.mouseBar
-	s.mouseAnchor, s.mouseDragging, s.mouseBar = nil, false, nil
+	bar := s.mouse.bar
+	s.mouse.anchor, s.mouse.dragging, s.mouse.bar = nil, false, nil
 	if bar != nil && !bar.moved && len(bar.marks) > 0 {
 		s.mouseMarkJump(bar.marks)
 	}
 	return nil
 }
 
-// mouseBarDrag は、スクロールバーのつまみを押してから離すまでの状態である（State.mouseBar）。
+// mouseBarDrag は、スクロールバーのつまみを押してから離すまでの状態である（mouseState.bar）。
 type mouseBarDrag struct {
 	// offset は、つまみの最初の行から押した行を引いた行の数である。ドラッグの間、マウスの行とつまみの最初の行の差をこの値に保つ。
 	offset int
@@ -373,7 +383,7 @@ func (s *State) mouseBarPress(t MouseTarget) {
 	if w := s.screenWidth(); w > 0 {
 		d.cursorCol %= w
 	}
-	s.mouseBar = d
+	s.mouse.bar = d
 }
 
 // mouseBarMove は、つまみを押した後のドラッグ（<LeftDrag>）である（FR-210）。nvim-scrollview の handle_mouse に合わせた。
@@ -393,7 +403,7 @@ func (s *State) mouseBarPress(t MouseTarget) {
 //
 // req: FR-210
 func (s *State) mouseBarMove() {
-	d := s.mouseBar
+	d := s.mouse.bar
 	t := s.Mouse.Target(true)
 	if t.Kind != MouseScrollbar {
 		return
@@ -492,7 +502,7 @@ func (s *State) mouseBandJump(line int) {
 //
 // req: FR-183, FR-211
 func (s *State) mouseSelect(line bool) error {
-	s.mouseAnchor, s.mouseDragging, s.mouseBar = nil, false, nil
+	s.mouse.anchor, s.mouse.dragging, s.mouse.bar = nil, false, nil
 	if s.Mouse == nil {
 		return nil
 	}
@@ -536,7 +546,7 @@ func (s *State) mouseSelect(line bool) error {
 		s.followCursor()
 	}
 	at := s.visual.anchor
-	s.mouseAnchor = &at
+	s.mouse.anchor = &at
 	return nil
 }
 
