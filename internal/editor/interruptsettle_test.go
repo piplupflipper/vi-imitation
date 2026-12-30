@@ -586,6 +586,176 @@ func TestReplayStopsWhenPopupFails(t *testing.T) {
 	}
 }
 
+// interruptAll は、st の再生の 1 個目のキーを処理する直前に、<C-c> の入力 ins が順に届いた形を 1 回だけ作り、作ったら *fired を真にする。
+// late なら、中断の確かめの直後に届き、1 個目のキーは処理される。イベントループの goroutine で呼ぶ。
+func (h *harness) interruptAll(fired *bool, st *command.State, late bool, ins ...keyInput) {
+	orig, checks := st.Interrupted, 0
+	st.Interrupted = func() bool {
+		before := orig()
+		// 再生は、くり返しの始めと、1 個目のキーの前に確かめる（command.State の playKeys）。
+		if checks++; *fired || checks < 2 {
+			return before
+		}
+		*fired = true
+		for _, in := range ins {
+			in.key, in.at = interruptKey, h.e.cfg.Now()
+			h.e.keys.pushInterrupt(in)
+		}
+		signal(h.e.intrCh)
+		if late {
+			return before
+		}
+		return orig()
+	}
+}
+
+// expectOperating は、c が、読み込んでいる client で、操作中の client でもあることを確かめる。片方だけが c だと、処理の続きが、c の画面の
+// 状態と、別の client のキーのタイマー（armKeyTimer）を組み合わせて使う。
+func (h *harness) expectOperating(c *clientView) {
+	h.t.Helper()
+	h.e.do(func() {
+		if h.e.view != c || h.e.op != c {
+			h.t.Errorf("読み込んでいる client = %d、操作中の client = %d, want どちらも %d", h.e.view.info.ID, h.e.op.info.ID, c.info.ID)
+		}
+	})
+}
+
+// ペインの部品でキーを処理している間に、A の <C-c> と、補完の候補、窓、ファインダーの一覧のどれかを待っている別の client B の <C-c> が
+// 届いても、A をペインから元のタブへ戻す（#1194）。戻さないと、A がタブで打つキーが、ペインのバッファか、A の別のタブを編集する。
+// A がタブでキーを処理していたときも含めて、A を操作中の client のままにする。
+//
+// req: FR-58, FR-115
+func TestInterruptPaneWithOtherWait(t *testing.T) {
+	const other = "def\nghi"
+	const completion, window, list = "補完", "窓", "再生中のファインダーの一覧"
+	for _, wait := range []string{completion, window, list} {
+		for _, tt := range []struct {
+			name, keys, macro string
+			late              bool // <C-c> は、何も止めない
+			timeout           bool // keys の後に、キーの時間切れで確定する
+			inTab             bool // A は、ペインでなくタブで打つ
+		}{
+			{name: "再生を止めた", keys: "99999@a", macro: "0$"},
+			{name: "止めるものが無い", keys: "@a", macro: "0", late: true},
+			{name: "時間切れで確定したキー", keys: "Q", macro: "0$", timeout: true},
+			{name: "タブで再生を止めた", keys: "99999@a", macro: "0$", inTab: true},
+		} {
+			t.Run(wait+"、"+tt.name, func(t *testing.T) {
+				gate := gates{t: t, dir: t.TempDir()}
+				dir := writeFiles(t, map[string]string{"a.txt": opensText + "\n", "b.txt": other + "\n", "c.txt": "c\n"})
+				cfg := Config{
+					WorkDir: dir, Keymap: normalKeys("Q", "99999@a", "Qx", "dd"), StartSyncTimeout: time.Minute,
+					Extensions: append(helpFinderSpecs(t, helpFinderGate+gate.path("list")), fakeSpecs(t)...),
+				}
+				var calls muxCalls
+				calls.config(&cfg)
+				g := startGap(t, cfg, "b.txt")
+				peer := g.attach(ClientInfo{ID: 2, Pane: "%9", Files: []string{filepath.Join(dir, "c.txt"), filepath.Join(dir, "a.txt")}})
+				bc, ac := g.clientPair(peer)
+				g.a = ac
+				peer.keys(":e a.txt<CR>") // 並びの先頭でないタブにする
+				peer.keys(":fake.pane input<CR>")
+				g.eventually("ペイン", func() bool { _, ok := calls.last(true); return ok && len(g.e.viewOf(ac).panes) == 1 })
+				call, _ := calls.last(true)
+				g.waitPaneOpened(call.view)
+				comp := g.attachComponent(call.view, true)
+
+				switch wait {
+				case completion:
+					defer g.holdCompletion()()
+				case window:
+					g.keys(":help<CR>")
+				case list:
+					g.keys("l")
+					g.settle()
+					g.setMacro(":fake.syncfinder\rhold\r")
+					g.keys("@a")
+					g.eventually("一覧の待ち", func() bool { return bc.replay != nil && bc.replay.selecting && bc.replay.params == nil })
+				}
+				waiting := func() bool { return bc.completionJob != nil || bc.windowWait != nil || bc.replay != nil }
+				g.eventually("B の待ち", waiting)
+				peer.keys("l") // レジスターは操作中の client の State が持つので、A を操作中にする
+				g.settleOther()
+				g.setMacro(tt.macro)
+				var fired bool
+				var pane, tab *bufferState
+				g.e.do(func() {
+					f := g.e.viewOf(ac).panes[0]
+					tab, pane = g.cur(), f.bs
+					if tt.inTab {
+						g.interruptAll(&fired, tab.state, tt.late, keyInput{c: bc}, keyInput{c: ac})
+						return
+					}
+					g.interruptAll(&fired, pane.state, tt.late, keyInput{c: bc}, keyInput{c: ac, comp: f.remote})
+				})
+				if tt.inTab {
+					peer.keys(tt.keys)
+				} else {
+					comp.keys(tt.keys)
+				}
+				g.settleOther()
+				if tt.timeout {
+					g.step("~")
+				}
+				g.eventually("両方の中断", func() bool { return fired && !waiting() && g.e.keys.empty() })
+				g.noInterruptLeft()
+				g.expectOperating(ac)
+
+				check := func(what, wantTab, wantPane string) {
+					t.Helper()
+					g.settle()
+					g.e.do(func() {
+						if v := g.e.viewOf(ac); v.cur != tab || v.float != nil {
+							t.Errorf("%s: カーソルのあるバッファ = %q、ペインがポップアップのまま = %v（元のタブに戻るはず）", what, v.cur.path, v.float != nil)
+						}
+						got := []string{tab.buf.Text(), pane.buf.Text(), g.bufferTextInLoop("c.txt"), g.bufferTextInLoop("b.txt")}
+						if want := []string{wantTab, wantPane, "c", other}; !slices.Equal(got, want) {
+							t.Errorf("%s: タブ、ペイン、A の別のタブ、B のタブ = %q, want %q", what, got, want)
+						}
+					})
+				}
+				check("中断の後", opensText, "old")
+				peer.keys("iZ<Esc>")
+				check("タブで打ったキー", "oZne\ntwo\nthree", "old")
+				comp.keys("0iY<Esc>")
+				check("ペインで打ったキー", "oZne\ntwo\nthree", "Yold")
+			})
+		}
+	}
+}
+
+// ペインの部品の client が繋ぐまで止めていたキー（passToPane）を、ペインで処理している間に、2 つの client の <C-c> が届いたときも、
+// A を元のタブへ戻す（#1194）。
+//
+// req: FR-58, FR-531
+func TestInterruptPassToPaneWithOtherWait(t *testing.T) {
+	m := startFilerSplit(t, map[string]map[string]string{"normal": {"<F2>": ":filer.pane<CR>99999@a"}})
+	bc := m.h.peerOf(m.h.term)
+	defer m.h.holdCompletion()()
+	m.peer.keys("l") // レジスターは操作中の client の State が持つので、A を操作中にする
+	m.h.settleOther()
+	m.h.setMacro("0$")
+	m.peer.keys("<F2>")
+	m.waiting()
+	view := m.view()
+	var fired bool
+	m.h.e.do(func() {
+		m.h.interruptAll(&fired, m.h.e.viewOf(m.c).panes[0].bs.state, false, keyInput{c: bc}, keyInput{c: m.c})
+	})
+	m.done <- nil
+	comp := m.h.attachComponent(view, true)
+	m.h.eventually("両方の中断", func() bool { return fired && bc.completionJob == nil && m.c.windowWait == nil })
+	m.h.noInterruptLeft()
+	m.h.expectOperating(m.c)
+	m.peer.keys("x")
+	m.h.settle()
+	if got := m.h.bufferText("a.txt"); got != "oe\ntwo\nthree" {
+		t.Errorf("タブで打った x の後の a.txt = %q", got)
+	}
+	comp.keys("j")
+	m.h.eventually("木のカーソル b.txt", func() bool { return m.tree() == "b.txt" })
+}
+
 // settleOther は、ほかの client が再生の途中で待っている間に、送ったキーを処理し終えるまで待つ（settle は、どの client の待ちも終わるまで待つ）。
 func (h *harness) settleOther() {
 	h.t.Helper()
