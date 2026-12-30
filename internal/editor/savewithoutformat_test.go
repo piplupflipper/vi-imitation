@@ -120,9 +120,13 @@ func TestSaveWithoutFormatElevated(t *testing.T) {
 	setMode(t, ro, 0o500)
 
 	b.keys("A!<Esc>:buffer.saveWithoutFormat<CR>")
-	h.eventually("書き込むかの問い", func() bool { return h.e.prompt != nil && strings.HasPrefix(h.e.prompt.text, "警告:") })
+	h.eventually("書き込むかの問い", func() bool {
+		return h.e.confirming.prompt != nil && strings.HasPrefix(h.e.confirming.prompt.text, "警告:")
+	})
 	b.keys("y")
-	h.eventually("権限を上げる問い", func() bool { return h.e.prompt != nil && strings.HasPrefix(h.e.prompt.text, "権限を上げて") })
+	h.eventually("権限を上げる問い", func() bool {
+		return h.e.confirming.prompt != nil && strings.HasPrefix(h.e.confirming.prompt.text, "権限を上げて")
+	})
 	b.keys("y")
 	j := b.job()
 	if len(j.Commands) != 1 || string(j.Commands[0].Input) != "fmt!\n" {

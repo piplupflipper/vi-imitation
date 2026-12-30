@@ -117,7 +117,7 @@ func TestReloadKeepsSignsAndUndo(t *testing.T) {
 	writeExternal(t, path, "AGENT")
 	h.eventually("W12 の記録", func() bool { return strings.HasPrefix(h.cur().notice, "W12") })
 	h.keys(":checktime<CR>")
-	h.eventually("W12", func() bool { return h.e.prompt != nil })
+	h.eventually("W12", func() bool { return h.e.confirming.prompt != nil })
 	h.keys("l")
 	h.settle()
 	var eol bool
@@ -193,8 +193,8 @@ func readFile(t *testing.T, path string) string {
 func (h *harness) promptText() string {
 	var s string
 	h.e.do(func() {
-		if h.e.prompt != nil {
-			s = h.e.prompt.text
+		if h.e.confirming.prompt != nil {
+			s = h.e.confirming.prompt.text
 		}
 	})
 	return s
@@ -391,7 +391,7 @@ func TestW12(t *testing.T) {
 	writeExternal(t, path, "Z\nz\n")
 	h.eventually("2 回目の W12 の記録", func() bool { return strings.HasPrefix(h.cur().notice, "W12") })
 	h.keys(":checktime<CR>")
-	h.eventually("2 回目の W12", func() bool { return h.e.prompt != nil })
+	h.eventually("2 回目の W12", func() bool { return h.e.confirming.prompt != nil })
 	h.keys("l")
 	h.settle()
 	if got := h.text(); got != "Z\nz" {
@@ -479,7 +479,9 @@ func TestNoticeAfterExtCommand(t *testing.T) {
 		t.Fatalf("先読みのキーがあるときのコマンドの後: prompt = %q, notice = %q", p, n)
 	}
 	h.keys(":fake.dump<CR>")
-	h.eventually("コマンドラインのコマンドの後の問い", func() bool { return h.e.prompt != nil && strings.HasPrefix(h.e.prompt.text, "W12") })
+	h.eventually("コマンドラインのコマンドの後の問い", func() bool {
+		return h.e.confirming.prompt != nil && strings.HasPrefix(h.e.confirming.prompt.text, "W12")
+	})
 	h.keys("a")
 	h.settle()
 	if got := h.text(); got != "Y" {

@@ -588,7 +588,7 @@ func TestMouseWhileAsking(t *testing.T) {
 	}
 	// 逆順の範囲の確認の問いの間のホイールは、n の答えにしない。
 	h.keys(":3,1d<CR>")
-	h.eventually("問い", func() bool { return h.e.confirm != nil })
+	h.eventually("問い", func() bool { return h.e.confirming.ex != nil })
 	h.mouse("<ScrollWheelDown>", 3, 3)
 	h.click(3, 3)
 	h.keys("y")

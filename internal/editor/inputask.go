@@ -29,7 +29,7 @@ import (
 // 利用者の応答を待つので、キー入力ごとの問い合わせの期限（FR-17）は当てない（応答の期限は exthost が持たない）。
 
 // editorExtAsk は、拡張機能の問い（choice/ask と input/ask）の状態のうち、本体の全体で 1 つだけ持つものである（Editor.extAsk）。
-// 問いを出している client は、本体の確認の問い（Editor.confirm と Editor.prompt）と共用の Editor.asker が、
+// 問いを出している client は、本体の確認の問い（Editor.confirming）と共用の Editor.asker が、
 // 取り下げの後にキーを捨てている途中の状態は、client ごとの clientView.withdrawn が持つ。
 // 2 つのチャネル（gone と gapEnd）は New が作り、後から替えない。チャネルへ送るのは別の goroutine（watchQuestion と、startAskGap の
 // タイマー）で、受けるのはイベントループである。ほかのフィールドを読み書きするのは、イベントループの goroutine だけである。

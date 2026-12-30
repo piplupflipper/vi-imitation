@@ -319,16 +319,16 @@ func TestElevatedSave(t *testing.T) {
 	// ファイルは書けてディレクトリだけが書けないときは、問わずにその場で書く（Vim 9.1 と同じ。PR #234 のレビューの推奨 3）。
 	b.keys("ccin place<Esc>:w<CR>")
 	h.settle()
-	if got, _ := os.ReadFile(w); string(got) != "in place\n" || h.e.prompt != nil {
-		t.Fatalf("w.txt = %q, prompt = %v", got, h.e.prompt != nil)
+	if got, _ := os.ReadFile(w); string(got) != "in place\n" || h.e.confirming.prompt != nil {
+		t.Fatalf("w.txt = %q, prompt = %v", got, h.e.confirming.prompt != nil)
 	}
 	b.keys("<Tab>")
 
 	// 失敗: E212 を出し、未保存のまま残す。問いと tee には、シンボリックリンクをたどった先のパスを使う（推奨 2）。
 	b.keys("ccnew<Esc>:w<CR>")
 	h.eventually("権限を上げる問い", func() bool {
-		return h.e.prompt != nil && strings.HasPrefix(h.e.prompt.text, "権限を上げて書き込みますか (y/n)?") &&
-			strings.Contains(h.e.prompt.text, f) && strings.Contains(h.e.prompt.text, "/fake/doas -n で書きます")
+		return h.e.confirming.prompt != nil && strings.HasPrefix(h.e.confirming.prompt.text, "権限を上げて書き込みますか (y/n)?") &&
+			strings.Contains(h.e.confirming.prompt.text, f) && strings.Contains(h.e.confirming.prompt.text, "/fake/doas -n で書きます")
 	})
 	b.keys("y")
 	j := b.job()
@@ -350,7 +350,7 @@ func TestElevatedSave(t *testing.T) {
 
 	// 成功: :wq の :w を権限を上げて書き、保存済みにして、続きの :q でタブを閉じる。
 	b.keys(":wq<CR>")
-	h.eventually("権限を上げる問い", func() bool { return h.e.prompt != nil })
+	h.eventually("権限を上げる問い", func() bool { return h.e.confirming.prompt != nil })
 	b.keys("y")
 	h.eventually("2 回目の頼み", func() bool { j2, _ := b.ho.lastJob(); return j2.ID != j.ID })
 	j, _ = b.ho.lastJob()
@@ -372,7 +372,9 @@ func TestElevatedSave(t *testing.T) {
 	// ディレクトリが無ければ、先に mkdir -p を動かす（FR-116）。閉じたタブの後は w.txt（裏のタブ）にいるので、g.txt へ移る。
 	setMode(t, ro, 0o500)
 	b.keys("<Tab>ig<Esc>:w<CR>")
-	h.eventually("ディレクトリの問い", func() bool { return h.e.prompt != nil && strings.Contains(h.e.prompt.text, "ディレクトリ") })
+	h.eventually("ディレクトリの問い", func() bool {
+		return h.e.confirming.prompt != nil && strings.Contains(h.e.confirming.prompt.text, "ディレクトリ")
+	})
 	b.keys("y")
 	h.eventually("3 回目の頼み", func() bool { j3, _ := b.ho.lastJob(); return j3.ID != j.ID })
 	j, _ = b.ho.lastJob()

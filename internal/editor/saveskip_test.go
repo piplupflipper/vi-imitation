@@ -715,7 +715,7 @@ func TestSaveSkippedElevated(t *testing.T) {
 	g.crash()
 	h.waitState("fmta", exthost.StateRestartWait)
 	b.keys("Ax<Esc>:w<CR>")
-	h.eventually("権限を上げる問い", func() bool { return h.e.prompt != nil })
+	h.eventually("権限を上げる問い", func() bool { return h.e.confirming.prompt != nil })
 	b.keys("y")
 	j := b.job()
 	b.reply(TerminalResult{ID: j.ID})

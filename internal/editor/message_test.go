@@ -156,7 +156,7 @@ func TestMessageOrderAfterWrite(t *testing.T) {
 	h.keys(":w! " + dir + "|2,1d<CR>")
 	h.settle()
 	var asked bool
-	h.e.do(func() { asked = h.e.confirm != nil })
+	h.e.do(func() { asked = h.e.confirming.ex != nil })
 	if msg := h.message(); asked || !strings.HasPrefix(msg, "E212") {
 		t.Errorf(":w! dir|2,1d: 問い = %v, message = %q, want 問いなしの E212", asked, msg)
 	}

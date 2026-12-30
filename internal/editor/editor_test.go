@@ -556,7 +556,7 @@ func TestConfirm(t *testing.T) {
 	h.keys(":3,1d<CR>")
 	h.settle()
 	var cf bool
-	h.e.do(func() { cf = h.e.confirm != nil })
+	h.e.do(func() { cf = h.e.confirming.ex != nil })
 	if !cf {
 		t.Fatalf("確認を求めない: message = %q", h.message())
 	}

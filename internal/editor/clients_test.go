@@ -299,9 +299,9 @@ func TestQuestionHoldsOtherClients(t *testing.T) {
 	h := start(t, Config{WorkDir: dir}, "a.txt")
 	b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
 	h.keys(":2,1d<CR>")
-	h.eventually("問い", func() bool { return h.e.confirm != nil })
+	h.eventually("問い", func() bool { return h.e.confirming.ex != nil })
 	var prompt string
-	h.e.do(func() { prompt = h.e.confirm.Prompt })
+	h.e.do(func() { prompt = h.e.confirming.ex.Prompt })
 	b.keys("x")
 	time.Sleep(50 * time.Millisecond)
 	if got := h.bufferText("b.txt"); got != "bb" {
@@ -409,12 +409,12 @@ func TestQuestionCancelledWhenAskerGone(t *testing.T) {
 	h.settle()
 	writeExternal(t, path, "alpha\next\n")
 	h.keys(":w<CR>")
-	h.eventually("書き込みの問い", func() bool { return h.e.prompt != nil })
+	h.eventually("書き込みの問い", func() bool { return h.e.confirming.prompt != nil })
 	h.term.closeInput()
 	h.eventually("A を外す", func() bool { return len(h.clients()) == 1 })
 	h.e.do(func() {
-		if h.e.prompt != nil || h.e.asker != nil {
-			t.Errorf("問いが残った: prompt = %v, asker = %v", h.e.prompt != nil, h.e.asker)
+		if h.e.confirming.prompt != nil || h.e.asker != nil {
+			t.Errorf("問いが残った: prompt = %v, asker = %v", h.e.confirming.prompt != nil, h.e.asker)
 		}
 	})
 	if msg := h.message(); !strings.Contains(msg, "問いを取り下げました") || !strings.Contains(msg, "a.txt") {
@@ -440,7 +440,7 @@ func TestHeldKeysResumeAfterQuestion(t *testing.T) {
 		h := start(t, Config{WorkDir: dir}, "a.txt")
 		b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
 		h.keys(":2,1d<CR>")
-		h.eventually("問い", func() bool { return h.e.confirm != nil })
+		h.eventually("問い", func() bool { return h.e.confirming.ex != nil })
 		b.keys("x")
 		time.Sleep(50 * time.Millisecond)
 		if got := h.bufferText("b.txt"); got != "bb" {
@@ -477,7 +477,7 @@ func TestHeldClientShowsWhy(t *testing.T) {
 	h.e.do(func() { h.clients()[0].info.ID = 1 })
 	b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
 	h.keys(":2,1d<CR>")
-	h.eventually("問い", func() bool { return h.e.confirm != nil })
+	h.eventually("問い", func() bool { return h.e.confirming.ex != nil })
 	h.e.do(func() { h.e.render() })
 	if s := b.term.screen(); !strings.Contains(s, "client 1 の問いの答えを待っています") {
 		t.Errorf("B の画面:\n%s", s)

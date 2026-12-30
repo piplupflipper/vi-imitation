@@ -148,7 +148,7 @@ func TestRemoteHandOver(t *testing.T) {
 	<-closed
 
 	// client 1 が問いに答えている途中なら移れないので、ポップアップを閉じずに、理由の誤りで断る。
-	h.e.do(func() { h.e.prompt = &prompt{text: "q", answer: func(editcmd.Key) bool { return true }} })
+	h.e.do(func() { h.e.confirming.prompt = &prompt{text: "q", answer: func(editcmd.Key) bool { return true }} })
 	err = h.e.Attach(&exitTerm{fakeTerm: newFakeTerm()}, ClientInfo{ID: 6, Pane: "%1", WorkDir: dir, Files: []string{filepath.Join(dir, "a.txt")}, Remote: true})
 	if err == nil || errors.Is(err, ErrHandedOver) || !strings.Contains(err.Error(), "移れません") {
 		t.Errorf("問いの途中の Attach = %v, want 移れない理由の誤り", err)
@@ -161,7 +161,7 @@ func TestRemoteHandOver(t *testing.T) {
 		t.Errorf("移れないのにポップアップを閉じた: %q", p)
 	case <-time.After(200 * time.Millisecond):
 	}
-	h.e.do(func() { h.e.prompt = nil })
+	h.e.do(func() { h.e.confirming.prompt = nil })
 
 	// symlink のディレクトリの下のパス（lazygit が渡す、symlink をたどった先の形の逆）でも、同じファイルのタブへ移る
 	// （実体で比べる。PR #505 のレビューの必須 2）。

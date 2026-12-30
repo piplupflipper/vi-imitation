@@ -310,9 +310,9 @@ func TestTabSendRefused(t *testing.T) {
 	// 送る元の client が問いに答えている途中なら送らない（キーでは打てないので、問いを出した状態で直に呼ぶ）。
 	h.e.do(func() {
 		h.e.withView(h.clients()[0], func() {
-			h.e.prompt = &prompt{text: "?", answer: func(editcmd.Key) bool { return true }}
+			h.e.confirming.prompt = &prompt{text: "?", answer: func(editcmd.Key) bool { return true }}
 			err := h.e.tabSend(h.cur(), ex.Action{Kind: ex.ActionTabSend, Count: 2})
-			h.e.prompt = nil
+			h.e.confirming.prompt = nil
 			if err == nil || !strings.Contains(err.Error(), "問いに答えている途中なので") {
 				t.Errorf("問いの途中の :tab.send 2: err = %v", err)
 			}

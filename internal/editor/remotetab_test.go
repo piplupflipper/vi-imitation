@@ -141,7 +141,7 @@ func TestRemoteTabBlocked(t *testing.T) {
 	}
 	before := nbufs()
 
-	h.e.do(func() { h.e.prompt = &prompt{text: "q", answer: func(editcmd.Key) bool { return true }} })
+	h.e.do(func() { h.e.confirming.prompt = &prompt{text: "q", answer: func(editcmd.Key) bool { return true }} })
 	err := h.e.Attach(&exitTerm{fakeTerm: newFakeTerm()}, remoteTabInfo(dir, "%1", true, true, 0, "c.txt"))
 	if err == nil || errors.Is(err, ErrHandedOver) || !strings.Contains(err.Error(), "問いに答えている途中なので開けません") {
 		t.Errorf("問いの途中の Attach = %v, want 開けない理由の誤り", err)
@@ -153,7 +153,7 @@ func TestRemoteTabBlocked(t *testing.T) {
 		t.Errorf("問いの途中のバッファの数 = %d, want %d（開かない）", n, before)
 	}
 	expectClosed(t, closed, "")
-	h.e.do(func() { h.e.prompt = nil })
+	h.e.do(func() { h.e.confirming.prompt = nil })
 
 	err = h.e.Attach(&exitTerm{fakeTerm: newFakeTerm()}, remoteTabInfo(dir, "%1", true, true, 0, "c.txt", "sub"))
 	if err == nil || errors.Is(err, ErrHandedOver) || !strings.Contains(err.Error(), "sub を開けません: ディレクトリです") {

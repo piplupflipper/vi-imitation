@@ -25,7 +25,7 @@ const DefaultCheckInterval = time.Second
 var errChangedOnDisk = errors.New("読み込んだ後にファイルが変更されています")
 
 // editorFileCheck は、外での変更の確認の状態のうち、本体の全体で 1 つだけ持つものである（Editor.fileCheck）。
-// バッファごとの状態（disk、seen、notice）は bufferState が、表示中の問いは、ほかの問いと共用の Editor.prompt が持つ。
+// バッファごとの状態（disk、seen、notice）は bufferState が、表示中の問いは、ほかの問いと共用の Editor.confirming の prompt が持つ。
 // 読み書きするのはイベントループの goroutine だけである。確かめる goroutine には、始めるときに done と stat の値を渡す（startCheck）。
 type editorFileCheck struct {
 	// done は、別の goroutine で確かめた外での変更の結果を、イベントループへ渡す（startCheck）。
@@ -89,26 +89,13 @@ func resolvePath(path string) string {
 	return path
 }
 
-// prompt は、本体が出す問い（:w の上書きの確認、W11〜W13）である。問いの間は、Ex の確認の問い（Editor.confirm）と同じく、
-// 拡張機能のイベントを処理せずに取っておき、外での変更も確かめない。
-type prompt struct {
-	text string
-	// answer は、利用者のキーを受け取り、答えとして受け付けたら true を返す。受け付けないキーでは何もしない（問いは続く）。
-	answer func(k editcmd.Key) bool
-}
-
-// asking は、確認の問い（Ex の確認か、本体の問い）を出しているかを返す。
-func (e *Editor) asking() bool {
-	return e.confirm != nil || e.prompt != nil
-}
-
 // promptKey は、本体の問いへのキーを処理する。答えの処理が新しい問いを出すことがある（:w|w のような続きの動作）。
 func (e *Editor) promptKey(k editcmd.Key) {
-	p := e.prompt
-	e.prompt = nil
+	p := e.confirming.prompt
+	e.confirming.prompt = nil
 	e.message = noMessage
 	if !p.answer(k) {
-		e.prompt = p
+		e.confirming.prompt = p
 	}
 }
 
@@ -143,7 +130,7 @@ func (e *Editor) runActions(bs *bufferState, acts []ex.Action) bool {
 //
 // req: FR-08
 func (e *Editor) askWrite(bs *bufferState, a ex.Action, rest []ex.Action) {
-	e.prompt = &prompt{
+	e.confirming.prompt = &prompt{
 		text: "警告: 読み込んだ後にファイルが変更されています!!! 本当に書き込みますか (y/n)?",
 		answer: func(k editcmd.Key) bool {
 			switch k {
@@ -355,7 +342,7 @@ func (e *Editor) askNotice() bool {
 		}
 		text := bs.notice
 		bs.notice = ""
-		e.prompt = &prompt{
+		e.confirming.prompt = &prompt{
 			text: text + " [O]K, (L)oad File:",
 			answer: func(k editcmd.Key) bool {
 				switch k {
