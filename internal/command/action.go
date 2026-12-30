@@ -120,8 +120,11 @@ func init() {
 		"diff-prev":        actDiff(ex.DiffPrev),
 		"diff-obtain":      actDiff(ex.DiffObtain),
 		"diff-put":         actDiff(ex.DiffPut),
-		"popup-focus":      actPopupFocus,
-		"suspend":          actSuspend,
+
+		"diff-fold-unchanged": actDiff(ex.DiffFoldUnchanged),
+
+		"popup-focus": actPopupFocus,
+		"suspend":     actSuspend,
 		// * と # は、移らずに検索のパターンと向きを決める（FR-139。search.go）。
 		"search-word-forward":  actSearchWord(false),
 		"search-word-backward": actSearchWord(true),

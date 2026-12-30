@@ -146,7 +146,10 @@ func (d *drawer) slots(first, last, rows int) (lo, hi int) {
 // 見比べの間に、隠した行（もう片側だけにある行を含む）に変更があれば、「⋯ N 行」の後に「（変更 M 行）」を続ける。
 // もう片側だけにある範囲を閉じると、この側では隠した行が無く、「⋯ 0 行」になることがある。
 //
-// req: FR-465, FR-508
+// 変更の無い行の並びを閉じた行（fold.Table の Unchanged）には、最後の行の閉じの部分をつながない。並びは構文のまとまりではなく、
+// 最初の行と最後の行の括弧が対応しないためである。
+//
+// req: FR-465, FR-508, FR-533
 func (d *drawer) drawFold(row int, s fold.Span) {
 	idx := d.slot(s.Start)
 	w, x0 := d.r.textWidth(), d.r.textLeft()
@@ -173,7 +176,7 @@ func (d *drawer) drawFold(row int, s fold.Span) {
 	}
 	put(n, d.theme.attr(StyleFold))
 	last := s.End - 1
-	if last >= d.text.LineCount() || last == s.Start {
+	if last >= d.text.LineCount() || last == s.Start || d.r.folds.Unchanged(s.Start) {
 		return
 	}
 	text := d.text.Line(last)

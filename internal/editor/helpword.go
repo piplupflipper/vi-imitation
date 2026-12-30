@@ -1094,7 +1094,7 @@ var helpGroups = [][]string{
 	{"insert", "append", "insert-line-start", "append-line-end", "open-below", "open-above"},
 	{"lowercase", "uppercase", "toggle-case"},
 	{"search-forward", "search-backward", "search-next", "search-prev", "search-word-forward", "search-word-backward"},
-	{"diff-next", "diff-prev", "do", "dp"},
+	{"diff-next", "diff-prev", "do", "dp", "diff-fold-unchanged"},
 	{"jump-older", "jump-newer", "alternate-buffer"},
 	{"visual", "visual-line", "visual-reselect", "select-all"},
 	{"page-down", "page-up", "half-page-down", "half-page-up"},
