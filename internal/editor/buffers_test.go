@@ -653,14 +653,8 @@ func TestWriteAllQuitAllDelete(t *testing.T) {
 	h.eventually("buffer/close", func() bool { return strings.Contains(h.messageInLoop().Text, "close 1") })
 	// 段階 3 では、最後のタブを閉じると client が終わり、最後の client なので Run が戻る（FR-114、FR-61）。
 	h.keys(":bd<CR>:bd<CR>")
-	select {
-	case err := <-h.done:
-		if err != nil {
-			t.Errorf("最後のタブを :bd で閉じた後の Run = %v", err)
-		}
-		h.done <- err
-	case <-time.After(5 * time.Second):
-		t.Error("最後のタブを :bd で閉じても終わらない")
+	if err := h.waitRun("最後のタブを :bd で閉じても終わらない"); err != nil {
+		t.Errorf("最後のタブを :bd で閉じた後の Run = %v", err)
 	}
 
 	h2 := start(t, Config{WorkDir: dir})

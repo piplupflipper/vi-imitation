@@ -56,7 +56,7 @@ func (x *extension) fileHistoryCommand(_ context.Context, b *server.Buffer, p *e
 		reply(ext.CommandExecuteResult{OK: false}, nil)
 		return
 	}
-	path, id := b.Path(), b.ID()
+	path, id, token := b.Path(), b.ID(), p.WindowToken
 	var once sync.Once
 	answer := func(ok bool) { once.Do(func() { reply(ext.CommandExecuteResult{OK: ok}, nil) }) }
 	go func() {
@@ -70,7 +70,7 @@ func (x *extension) fileHistoryCommand(_ context.Context, b *server.Buffer, p *e
 			answer(false)
 			return
 		}
-		answer(x.openHistory(x.ctx, path))
+		answer(x.openHistory(x.ctx, path, token))
 	}()
 	if !p.Sync {
 		answer(true)
@@ -91,7 +91,7 @@ func (x *extension) lastBaseFile(id ext.BufferID) string {
 // ポップアップを開いたら true を返す。開けない理由は message/show で知らせる。ループの外で呼ぶ。
 //
 // req: FR-442
-func (x *extension) openHistory(ctx context.Context, path string) bool {
+func (x *extension) openHistory(ctx context.Context, path, token string) bool {
 	st, err := x.server.EditorState(ctx)
 	if err != nil {
 		_ = x.server.ShowMessage(ext.MessageError, fmt.Sprintf("編集の状態を問い合わせられません: %s", remoteMessage(err)))
@@ -112,7 +112,7 @@ func (x *extension) openHistory(ctx context.Context, path string) bool {
 		return false
 	}
 	p := &historyPicker{x: x, path: path, hist: h, commits: h.Commits, labels: historyLabels(h.Commits, h.Name)}
-	return x.showPicker(ctx, p, "更新履歴の一覧")
+	return x.showPicker(ctx, p, "更新履歴の一覧", token)
 }
 
 // component は、入力 query で絞り込んだ更新履歴の一覧の部品である。行の全体（日付、ハッシュ、作者、件名）を絞り込みの対象にし、

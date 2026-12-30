@@ -292,6 +292,14 @@ initialize を受け取ったことを表す。
 - `NoBufferSync bool`: 本体がこの拡張機能へバッファの同期を送らない（宣言ファイルの noBufferSync）ことを表す。
   true なら、ハンドラーの b はいつも nil で、WaitBuffer は ErrNoBufferSync を返す。
 
+#### `server.InputQuestion`
+
+StartInput で送り、本体が受け取った問いである。
+
+- `func (q *InputQuestion) Answer(ctx context.Context) (ext.InputAskResult, error)`: 利用者の答え（取り消しを含む）を待つ。ctx が終わると、問いを取り下げて誤りを返す。
+  利用者の答えを待つので、フックとハンドラーの中（ループの上）から呼ばない。
+- `func (q *InputQuestion) Answered() <-chan struct{}`: 利用者の答え（取り消しを含む）が届くか、接続が終わると閉じるチャネルを返す。
+
 #### `server.MotionHandler`
 
 motion/resolve に答えるハンドラーである。
@@ -514,6 +522,8 @@ b が nil になる場合と、結果の Transaction の BaseVersion の扱い�
   p が ext.DiffStartParams.Validate を通らなければ、送らずにその誤りを返す。
   見比べを始められなければ（端末多重化ソフトの外、同じ client の 2 つのタブなど）、本体は誤りで応答する。誤りの文言は画面に出せる日本語である。
   Edit と同じく、ループの上から呼ぶと ErrEditInHandler を返す。
+- `func (s *Server) StartInput(ctx context.Context, p ext.InputAskParams) (*InputQuestion, error)`: AskInput と同じ input/ask を送り、本体が問いを受け取ったら、利用者の答えを待たずに戻る。答えは、返した問いの
+  Answer で待つ。本体が問いを断ったら（改行を含む Title、input/ask を扱わない古い本体など）、その誤りを返す。
 - `func (s *Server) TextObject(id string, h TextObjectHandler)`: 宣言ファイルの contributes.textObjects に書いた id のテキストオブジェクトのハンドラーを登録する。
   同じ id を 2 回登録するか（TextObjectAsync との重複を含む）、Serve の後に呼ぶと panic する。
 - `func (s *Server) TextObjectAsync(id string, h AsyncTextObjectHandler)`: TextObject の非同期版である。

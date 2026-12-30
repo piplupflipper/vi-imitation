@@ -113,7 +113,13 @@ type ProviderInvokeParams struct {
 	// Args は、操作の引数である。無ければ省く。形は Operation の定数の doc にある（{"peek":true}、{"text":"..."}）。
 	Args json.RawMessage `json:"args,omitempty"`
 	// Sync は、CommandExecuteParams.Sync と同じく、本体がマクロかドットリピートを再生していることを表す（FR-19）。
+	// 一覧の操作（OpReferences、OpDocumentSymbols、OpWorkspaceSymbols）では、API 0.58.0 から、再生中でなくても true にする（FR-530）。
+	// 窓が出るまでに打ったキーを、一覧の窓へ渡すためである。提供者は、窓を popup/open で開いてから応答する（OpensWindow の取り決めと
+	// 同じ）。候補が 1 つなら、窓を開かずに、移動先を応答の Open で返してよい。本体は、残したキーを捨てて移る。
 	Sync bool `json:"sync,omitempty"`
+	// WindowToken は、CommandExecuteParams.WindowToken と同じ、一覧の窓の番号札である（API 0.58.0 で足した。FR-530）。
+	// 一覧の操作を、再生中でないときに頼むと入る。ほかでは空である。提供者は、一覧を開く popup/open の WindowToken に入れる。
+	WindowToken string `json:"windowToken,omitempty"`
 	// Withheld は、CommandExecuteParams.Withheld と同じく、本体が Buffer を拡張機能へ送っていないことを表す。
 	// デバッグの続行のように、バッファを使わない操作はそのまま行える。
 	Withheld bool `json:"withheld,omitempty"`
