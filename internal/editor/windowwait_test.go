@@ -121,14 +121,39 @@ func registerGateFinder(s *server.Server, gate string) {
 	})
 }
 
-// registerGateAsk は、helpFinderAsk の gate.ask を s に登録する。
-func registerGateAsk(s *server.Server, gate string) {
-	s.Command(gateAskCommand, func(context.Context, *server.Buffer, *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
-		go func() { //nolint:gosec // 応答した後に問いを出すので、問い合わせの ctx でなく、終わらない ctx を使う
-			if _, err := waitGate(gate); err != nil {
+// registerGateAsk は、helpFinderAsk の gate.ask を s に登録する。番号札を受け取ったら、問いに付け、本体が問いを受け取ってから応答する。
+// 引数を付けて呼ぶと、門に引数を続けた別の門（gate.引数）で止まる。
+func registerGateAsk(s *server.Server, base string) {
+	s.CommandAsync(gateAskCommand, func(_ context.Context, _ *server.Buffer, p *ext.CommandExecuteParams, reply func(ext.CommandExecuteResult, error)) {
+		var args struct{ Text string }
+		_ = json.Unmarshal(p.Args, &args)
+		token, gate := p.WindowToken, base
+		if args.Text != "" {
+			gate += "." + args.Text
+		}
+		if token == "" {
+			reply(ext.CommandExecuteResult{OK: true}, nil)
+			reply = func(ext.CommandExecuteResult, error) {}
+		}
+		go func() { //nolint:gosec // 応答した後も続けるので、問い合わせの ctx でなく、終わらない ctx を使う
+			_ = os.WriteFile(gate+".asked", nil, 0o600) //nolint:gosec // G703: テストが渡した一時ディレクトリの中のパスである
+			mode, err := waitGate(gate)
+			if mode == gateRefuse {
+				_ = s.ShowMessage(ext.MessageWarning, "問えない")
+			}
+			if mode == gateUntoken {
+				token = ""
+			}
+			if err != nil || mode == gateRefuse {
+				reply(ext.CommandExecuteResult{}, nil)
 				return
 			}
-			res, err := s.AskInput(context.Background(), ext.InputAskParams{Title: "名前: "})
+			q, err := s.StartInput(context.Background(), ext.InputAskParams{Title: "名前: ", WindowToken: token})
+			reply(ext.CommandExecuteResult{OK: err == nil}, nil)
+			if err != nil {
+				return
+			}
+			res, err := q.Answer(context.Background())
 			if err != nil {
 				return
 			}
@@ -138,7 +163,6 @@ func registerGateAsk(s *server.Server, gate string) {
 			}
 			_ = os.WriteFile(gate+".answer", []byte(answer), 0o600) //nolint:gosec // G703: テストが渡した一時ディレクトリの中のパスである
 		}()
-		return ext.CommandExecuteResult{OK: true}, nil
 	})
 }
 

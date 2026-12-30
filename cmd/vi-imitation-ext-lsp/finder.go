@@ -38,10 +38,10 @@ type listPicker struct {
 }
 
 // openList は、res の候補をファインダーで中央のポップアップに開く。開けたら true を返す。開けなければ理由を知らせる。
-// 選ぶのを待つので、拡張機能の寿命の ctx で開く。ループの外で呼ぶ。
+// 選ぶのを待つので、拡張機能の寿命の ctx で開く。ループの外で呼ぶ。token は、操作の番号札である（ext.PopupOpenParams.WindowToken）。
 //
 // req: FR-418
-func (x *extension) openList(res listResult) bool {
+func (x *extension) openList(res listResult, token string) bool {
 	p := &listPicker{x: x, title: res.title, targets: res.targets, labels: make([]string, len(res.targets))}
 	for i, t := range res.targets {
 		label := t.label
@@ -50,7 +50,7 @@ func (x *extension) openList(res listResult) bool {
 		}
 		p.labels[i] = listtext.CleanLabel(label)
 	}
-	_, err := x.srv.OpenPopupThen(x.ctx, ext.PopupOpenParams{Placement: ext.PopupCenter, Component: p.component("")}, func(id ext.ViewID) {
+	_, err := x.srv.OpenPopupThen(x.ctx, ext.PopupOpenParams{Placement: ext.PopupCenter, WindowToken: token, Component: p.component("")}, func(id ext.ViewID) {
 		// ループの上で、この ID の知らせ（onView）より先に呼ばれる。
 		p.view = id
 		x.listMu.Lock()

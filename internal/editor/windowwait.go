@@ -67,6 +67,8 @@ type windowWait struct {
 	ext string
 	// token は、頼んだコマンドの番号札である（ext.CommandExecuteParams.WindowToken）。:help の待ちでは空である。
 	token string
+	// moves は、窓を開かずに、移動先を応答の open で返してよい操作の待ちであることを表す（windowOperation）。
+	moves bool
 	// notice は、待っていることの知らせである。
 	notice string
 	// matches は、開く部品 c が、この待ちの頼んだ窓かを返す。
@@ -157,12 +159,15 @@ func (e *Editor) forgetWindowWait(w *windowWait) {
 // windowAnswered は、窓を頼んだ問い合わせの結果 r を受ける。窓を開いてから応答した拡張機能なら、ここで待ちを終える。
 func (e *Editor) windowAnswered(w *windowWait, r *exthost.QueryResult) {
 	w.answered = true
-	if w.c.windowWait != w {
-		e.forgetWindowWait(w)
-		return
-	}
 	var res ext.CommandExecuteResult
 	err := r.Decode(&res)
+	if w.c.windowWait != w {
+		e.forgetWindowWait(w)
+		if w.moves && err == nil && res.OK && res.Transaction == nil && res.Open != nil {
+			e.windowMoved(w, &res)
+		}
+		return
+	}
 	if w.token != "" {
 		e.opensAnswered(w, &res, err)
 		return

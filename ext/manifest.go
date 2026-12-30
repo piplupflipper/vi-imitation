@@ -191,8 +191,8 @@ type Contribution struct {
 	// 古い本体は読まずに捨て、ノーマルモードだけで効かせる。ほかの種類の操作では読まない。
 	Modes []Mode `json:"modes,omitempty"`
 	// Opens は、Contributes.Commands の項目で、コマンドが何を開くかである（#791。API 0.56.0 で足した。FR-518）。
-	// 書けるのは OpensWindow だけで、ほかの値は警告にして無視する。省くと、何も開かないコマンドとして扱う。
-	// 書いたときに拡張機能が守ることは、OpensWindow の説明にある。
+	// 書けるのは OpensWindow と OpensInput（API 0.58.0 から）で、ほかの値は警告にして無視する。省くと、何も開かないコマンドとして扱う。
+	// 書いたときに拡張機能が守ることは、それぞれの値の説明にある。
 	// 古い本体は読まずに捨て、窓が出る前に打ったキーを元のバッファに渡す。
 	// ほかの種類の操作と Contributes.PopupKeys の項目では読まず、書くと警告する。
 	Opens OpensKind `json:"opens,omitempty"`
@@ -227,7 +227,8 @@ type OpensKind string
 //   - もう一度実行すると自分の窓を閉じるコマンドは、届いた順に 1 つずつ処理する。順が替わると、利用者がやめたコマンドが、
 //     後のコマンドの開いた窓を閉じる。窓を開いた後は次のコマンドを処理する前に、窓を閉じた後は command/execute に応答する前に、
 //     ext/server の Settle で待つ
-//   - 窓を開かずに終わるときは、理由を message/show で知らせてから、OK を false にして応答する
+//   - 窓を開かずに終わるときは、理由を message/show で知らせてから応答する。失敗なら OK を false にする。失敗でなければ（一覧の中身が
+//     無いなど）true でもよく、マクロの再生はそこで止まらない。どちらでも、本体は、窓が開かなかったものとして扱う
 //   - 応答の Transaction と Open を使わない
 //   - 本体の応答を待つ処理を、メッセージを処理するループの上で行わない（ext/server の CommandAsync と goroutine を使う）
 //
@@ -244,8 +245,29 @@ type OpensKind string
 // すぐ view/closed を送る。
 const OpensWindow OpensKind = "window"
 
+// OpensInput は、1 行の入力の問い（input/ask）を出すコマンドを表す（API 0.58.0 で足した。FR-529）。0.56.0 と 0.57.0 の本体は警告にして無視する。
+//
+// 本体は、コマンドを頼んでから問いが届くまで、利用者がその画面で打ったキーを残し、問いの答えにする。番号札の扱い、2 秒の上限、
+// 残したキーを捨てるときの扱いは、OpensWindow と同じである。待つ間に、番号札の合わない問いが届いたら、それまでのキーは捨てる。
+//
+// 答えはマクロに記録されないので（InputAskParams）、本体は command/execute の sync を、再生中だけ true にする。
+// 拡張機能は、次のことを守る。
+//
+//   - input/ask の WindowToken に、CommandExecuteParams.WindowToken で受け取った番号札を入れる
+//   - 本体が問いを受け取ってから、command/execute に応答する（ext/server の StartInput が戻った後）。利用者の答えは待たない
+//   - 問いを出さずに終わるときは、理由を message/show で知らせてから、OK を false にして応答する
+//   - 応答の Transaction と Open を使わない
+//   - 番号札が空なら、受け付けた時点で応答する。この宣言を扱わない古い本体は、応答を待つ間に、拡張機能からのリクエストを処理しない
+//   - 前の問いを待つ間に次のコマンドを断るなら、コマンドを届いた順に 1 つずつ処理し、前の問いの答えが届いているか
+//     （ext/server の InputQuestion.Answered）を見てから決める。利用者がやめてすぐ頼み直すと、前の問いを本体が断るより先に、
+//     次のコマンドが届く
+//
+// 待つ間に利用者が <Esc> か <C-c> を打つと、本体は待つのをやめる。その後に届いた、そのコマンドの番号札の問いは出さずに、
+// Cancelled を true にして応答する。
+const OpensInput OpensKind = "input"
+
 // Known は、k がこの版の API の知っている値か、空かを返す。
-func (k OpensKind) Known() bool { return k == "" || k == OpensWindow }
+func (k OpensKind) Known() bool { return k == "" || k == OpensWindow || k == OpensInput }
 
 // PopupKeyAction は、contributes.popupKeys のキーで、view/key の代わりに本体がする操作の名前である。
 type PopupKeyAction string

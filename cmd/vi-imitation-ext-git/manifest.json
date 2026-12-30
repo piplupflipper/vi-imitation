@@ -11,10 +11,10 @@
   "contributes": {
     "commands": [
       { "id": "git.diffHead", "keys": "<Leader>gd", "description": "バッファのファイルを git の HEAD の版と見比べる" },
-      { "id": "git.changes", "keys": "<Leader>gV", "description": "比べる元（省けば既定のブランチとの merge-base）との差分があるファイルの一覧から開いて見比べる" },
-      { "id": "git.changesHead", "keys": "<Leader>gv", "description": "HEAD との差分（作業ツリーの変更）があるファイルの一覧から開いて見比べる" },
+      { "id": "git.changes", "keys": "<Leader>gV", "opens": "window", "description": "比べる元（省けば既定のブランチとの merge-base）との差分があるファイルの一覧から開いて見比べる" },
+      { "id": "git.changesHead", "keys": "<Leader>gv", "opens": "window", "description": "HEAD との差分（作業ツリーの変更）があるファイルの一覧から開いて見比べる" },
       { "id": "git.blameLine", "keys": "<Leader>gb", "description": "カーソル行を最後に変えたコミット（短いハッシュ、作者、日時、メッセージ）をポップアップに出す" },
-      { "id": "git.fileHistory", "keys": "<Leader>gh", "description": "バッファのファイルを変えたコミットの一覧から、選んだコミットの版と見比べる" }
+      { "id": "git.fileHistory", "keys": "<Leader>gh", "opens": "window", "description": "バッファのファイルを変えたコミットの一覧から、選んだコミットの版と見比べる" }
     ]
   }
 }
