@@ -255,6 +255,8 @@ const (
 	DiffObtain
 	// DiffPut は、相手の差分をカーソルの差分の内容で置き換える（dp）。キーの操作だけが使う。
 	DiffPut
+	// DiffFoldUnchanged は、変更の無い行の並びをまとめて閉じるか、すべて開く（<Leader>z）。キーの操作だけが使う。
+	DiffFoldUnchanged
 )
 
 // BufferOp は、ActionBuffer の操作である。

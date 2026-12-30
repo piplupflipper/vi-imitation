@@ -164,6 +164,30 @@ func (l Layout) LinesIn(first, end int) (start, stop int) {
 // HunkRows は、i 番目の塊（Result.Hunks）が占める画面の行の範囲を返す。両側で同じである。
 func (l Layout) HunkRows(i int) Span { return l.hunks[i] }
 
+// Unchanged は、塊に入らない画面の行の並びから、塊の前後の context 行を除いて残る、2 行以上の範囲を、上から並べて返す。両側で同じである。
+// 塊が無ければ nil を返す。詰め物の行は塊に入るので、返す範囲の行は、両側ともテキストの行である。
+// 範囲の決め方は、Neovim 0.12.5 の foldmethod=diff（context は 'diffopt' の context）と同じである。
+//
+// req: FR-533
+func (l Layout) Unchanged(context int) []Span {
+	if len(l.hunks) == 0 {
+		return nil
+	}
+	var out []Span
+	start := 0
+	add := func(end int) {
+		if end-start >= 2 {
+			out = append(out, Span{Start: start, End: end})
+		}
+	}
+	for _, h := range l.hunks {
+		add(h.Start - context)
+		start = h.End + context
+	}
+	add(l.Rows())
+	return out
+}
+
 // Changed は、画面の行 [first, end) のうち、塊に入る行（詰め物を含む）の数を返す。両側で同じである。
 func (l Layout) Changed(first, end int) int {
 	// through は、画面の行 row より前の、塊に入る行の数である。

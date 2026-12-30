@@ -53,6 +53,8 @@ var keepsTextActions = map[string]bool{
 	"diff-next": true,
 	"diff-prev": true,
 	"diff-put":  true,
+	// 変更の無い行の開閉（FR-533）は、見え方とカーソルだけを変える。
+	"diff-fold-unchanged": true,
 }
 
 // checkReadOnly は、編集を禁止したバッファで、cmd がテキストを変える操作かインサートモードへ移る操作なら、
