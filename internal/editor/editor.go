@@ -407,6 +407,7 @@ type Editor struct {
 	// searchRegexp は、検索の一致の色付け（uiSearch）が直前にコンパイルしたパターンである。
 	searchRegexp searchRegexp
 	// asker は、確認の問いか選択肢の問いを出している client である。問いが無ければ nil（syncAsker）。
+	// 本体の確認の問い（confirming）と拡張機能の問い（extAsk）で共用する。
 	asker *clientView
 	// extClient は、拡張機能の ID から、その拡張機能へ最後に問い合わせ（command/execute、provider/invoke など）を始めた client への表である。
 	// 拡張機能が後から届ける editor/open、message/show、choice/ask を、その client に出すのに使う（extView。基本設計 1.2）。
@@ -554,11 +555,8 @@ type Editor struct {
 
 	// extAsk は、拡張機能の問い（choice/ask と input/ask）の状態のうち、本体の全体で 1 つだけ持つものである（inputask.go）。
 	extAsk editorExtAsk
-	// confirm は、表示中の Ex の確認の問いと、問いを出したバッファである。
-	confirm   *ex.Confirm
-	confirmBS *bufferState
-	// prompt は、表示中の本体の問い（外で変わったファイルへの :w の確認、W11〜W13）である。
-	prompt *prompt
+	// confirming は、本体の確認の問い（Ex の確認と、本体の問い）の状態である（confirm.go）。
+	confirming editorConfirm
 	// statusParts は、拡張機能がステータス行とタブ行に足す部品の状態である（statusparts.go）。
 	statusParts editorStatusParts
 	// progress は、拡張機能が知らせた進み具合の状態である（progress.go）。

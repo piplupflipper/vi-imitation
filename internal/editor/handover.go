@@ -533,7 +533,7 @@ func (e *Editor) askElevate(bs *bufferState, a ex.Action, rest []ex.Action, pe *
 		what = fmt.Sprintf("ディレクトリ \"%s\" を作れません", pe.dir)
 	}
 	// パスとコマンドが長くても問いの部分が画面の幅で切れないよう、問いを先に置く（PR #234 のレビューの推奨 4）。
-	e.prompt = &prompt{
+	e.confirming.prompt = &prompt{
 		text: fmt.Sprintf("権限を上げて書き込みますか (y/n)? 権限が足りないので%s（%s で書きます）", what, strings.Join(e.elevateCommand(), " ")),
 		answer: func(k editcmd.Key) bool {
 			switch k {

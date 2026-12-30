@@ -85,10 +85,10 @@ func (e *Editor) frame() *ui.Frame {
 	// 問いは、問いを出した client の画面にだけ出す（clients.go の doc）。
 	question := e.showsQuestion()
 	switch {
-	case question && e.confirm != nil:
-		f.Message = ui.Message{Text: e.confirm.Prompt, Level: ui.MessageWarning}
-	case question && e.prompt != nil:
-		f.Message = ui.Message{Text: e.prompt.text, Level: ui.MessageWarning}
+	case question && e.confirming.ex != nil:
+		f.Message = ui.Message{Text: e.confirming.ex.Prompt, Level: ui.MessageWarning}
+	case question && e.confirming.prompt != nil:
+		f.Message = ui.Message{Text: e.confirming.prompt.text, Level: ui.MessageWarning}
 	case question && e.activeChoice() != nil && e.extAsk.choices[0].input != nil:
 		// 1 行の入力の問い（input/ask。FR-275）は、コマンドラインの行か画面の上のポップアップに出す（ui の drawInput）。
 		// 本体の入力欄（stateInput）を出している間に届いたら、拡張機能の問いを先に出す（キーも問いが先に受ける）。

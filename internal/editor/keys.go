@@ -508,16 +508,16 @@ func (e *Editor) handleKey(k editcmd.Key) {
 		return
 	}
 	e.dismissFloat(k)
-	if e.confirm != nil {
+	if e.confirming.ex != nil {
 		// 答えは、問いを出したバッファの State へ渡す。問いの間は拡張機能のイベントを取っておくので、そのバッファと範囲は変わっていない。
-		cf, bs := e.confirm, e.confirmBS
-		e.confirm, e.confirmBS = nil, nil
+		cf, bs := e.confirming.ex, e.confirming.buf
+		e.confirming.ex, e.confirming.buf = nil, nil
 		e.message = noMessage
 		yes := k == editcmd.Rune('y')
 		_ = e.handleResult(bs, bs.state.Confirm(cf, yes)) // 失敗は handleResult が知らせる
 		return
 	}
-	if e.prompt != nil {
+	if e.confirming.prompt != nil {
 		e.promptKey(k)
 		return
 	}
@@ -964,7 +964,7 @@ func (e *Editor) handleResult(bs *bufferState, res command.Result) error {
 	case res.Confirm != nil && !actionFailed:
 		// Err は確認を求めた E493 なので知らせず、問いを出す（render）。
 		// 左の動作が失敗したら問いを出さない（:w! dir|3,1d。Vim 9.1 は :w が失敗すると右のコマンドを実行しない）。
-		e.confirm, e.confirmBS = res.Confirm, bs
+		e.confirming.ex, e.confirming.buf = res.Confirm, bs
 	case res.Err != nil && !switched && !shellPending && !queryPending && !actionFailed:
 		e.reportError(res.Err)
 	}

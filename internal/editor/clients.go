@@ -947,14 +947,14 @@ func (e *Editor) notifyAll(text string) {
 // cancelQuestions は、出している問いをすべて取り下げる。確認の問いは n、本体の問いは <Esc>（書き出さない、読み直さない）、
 // 拡張機能の選択肢の問いは取り消し（Cancelled）で答えたものとする。
 func (e *Editor) cancelQuestions() {
-	if cf, bs := e.confirm, e.confirmBS; cf != nil {
-		e.confirm, e.confirmBS = nil, nil
+	if cf, bs := e.confirming.ex, e.confirming.buf; cf != nil {
+		e.confirming.ex, e.confirming.buf = nil, nil
 		if bs != nil && slices.Contains(e.bufs, bs) {
 			_ = e.handleResult(bs, bs.state.Confirm(cf, false)) // 失敗は handleResult が知らせる
 		}
 	}
-	if p := e.prompt; p != nil {
-		e.prompt = nil
+	if p := e.confirming.prompt; p != nil {
+		e.confirming.prompt = nil
 		p.answer(editcmd.Esc)
 	}
 	for _, ch := range e.extAsk.choices {
