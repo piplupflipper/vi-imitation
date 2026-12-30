@@ -8,7 +8,7 @@
   "contributes": {
     "commands": [
       { "id": "filer.popup", "keys": "<Leader>e", "opens": "window", "description": "ファイルの木を中央のポップアップに出す（選んだら閉じる）" },
-      { "id": "filer.pane", "keys": "<Leader>E", "description": "ファイルの木を分割したペインに出しっぱなしにする（もう一度で閉じる）" }
+      { "id": "filer.pane", "keys": "<Leader>E", "opens": "window", "description": "ファイルの木を分割したペインに出しっぱなしにする（もう一度で閉じる）" }
     ],
     "popupKeys": [
       { "id": "filer.open", "keys": "l", "action": "select", "description": "ディレクトリを開閉するか、ファイルを開く" },

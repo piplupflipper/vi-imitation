@@ -45,6 +45,41 @@ func wantKeys(t *testing.T, tm *Terminal, want string) {
 	}
 }
 
+// TestOpenCookedEnter は、CookedEnter を付けて開くと、raw モードにする前に届いていた <CR>（端末が LF に変えたもの）を <CR> と読み、
+// raw モードにした後の <C-j> は変えないことを確かめる。付けなければ、LF は <C-j> のままである。
+//
+// req: FR-531
+func TestOpenCookedEnter(t *testing.T) {
+	for cooked, want := range map[bool]string{true: "j<CR><CR>k", false: "j<C-j><C-j>k"} {
+		master, tty := ptytest.Open(t, 80, 24)
+		ptytest.StartCapture(master)
+		if _, err := master.WriteString("j\r\rk"); err != nil {
+			t.Fatal(err)
+		}
+		// 端末の行の規律が、master に書いたものを tty の入力に入れ終えるまで待つ。
+		deadline := time.Now().Add(5 * time.Second)
+		for n := 0; n < len("j\r\r"); time.Sleep(time.Millisecond) {
+			rc, err := tty.SyscallConn()
+			if err != nil || time.Now().After(deadline) {
+				t.Fatalf("届いた入力 = %d バイト, %v", n, err)
+			}
+			_ = rc.Control(func(fd uintptr) { n, _ = unix.IoctlGetInt(int(fd), unix.TIOCINQ) })
+		}
+		tm, err := Open(tty, tty, Options{CookedEnter: cooked})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantKeys(t, tm, want)
+		if _, err := master.WriteString("\n\r"); err != nil {
+			t.Fatal(err)
+		}
+		wantKeys(t, tm, "<C-j><CR>")
+		if err := errors.Join(tm.Restore(), tm.Close()); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 // TestTerminalPTY は、偽の端末の上で、raw モードへの切り替えと復元、キーの解読、ESC の時間切れ、
 // 貼り付け、リサイズ、Close で Input が閉じることを確かめる。
 func TestTerminalPTY(t *testing.T) {

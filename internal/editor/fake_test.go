@@ -1543,12 +1543,18 @@ type fakeTerm struct {
 	w, h int
 	// onDraw は、nil でなければ、Draw のたびに（描いた画面を持った後、mu を持たずに）呼ぶ。Run の前に入れる。
 	onDraw func()
+	// onClipboard は、nil でなければ、次の SetClipboard で 1 回だけ（mu を持たずに）呼ぶ。イベントループの goroutine で入れる。
+	onClipboard func()
 }
 
 // closeInput は、端末の入力を閉じる（端末が失われた）。何度呼んでもよい。
 func (f *fakeTerm) closeInput() { f.closeIn.Do(func() { close(f.in) }) }
 
 func (f *fakeTerm) SetClipboard(text string) error {
+	if g := f.onClipboard; g != nil {
+		f.onClipboard = nil
+		g()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.clips = append(f.clips, text)

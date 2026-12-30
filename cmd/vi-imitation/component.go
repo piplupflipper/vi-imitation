@@ -27,21 +27,22 @@ func component(kind protocol.ClientKind, view uint64, in, out *os.File, logPath,
 	defer closeLog()
 	ctx, stop, renotify := signalContext()
 	defer stop()
-	conn, err := protocol.Dial(sock)
-	if err != nil {
-		return fmt.Errorf("server に繋げない: %w", err)
-	}
-	tm, err := term.Open(in, out, term.Options{})
+	// 端末は、server に繋ぐ前に raw モードにする。利用者は、ペインかポップアップが開いた時からキーを打てる。raw モードにする前は、
+	// <CR> が LF に変わり、<C-c> がこのプロセスを終わらせるので、その間を短くする（#791。FR-531）。
+	tm, err := term.Open(in, out, term.Options{CookedEnter: true})
 	if errors.Is(err, term.ErrNotTerminal) {
-		_ = conn.Close()
 		return errNotTerminal
 	}
 	if err != nil {
-		_ = conn.Close()
 		return fmt.Errorf("端末を開けない: %w", err)
 	}
 	tm.SetInterruptRestore(renotify)
 	defer func() { _ = tm.Close() }() // Close は誤りを返さない
+	conn, err := protocol.Dial(sock)
+	if err != nil {
+		_ = tm.Restore() // 繋げない理由を返す
+		return fmt.Errorf("server に繋げない: %w", err)
+	}
 	return guard(tm.Restore, func() error {
 		// 部品の client のペイン（tmux の分割したペインには TMUX_PANE が、herdr のプラグインのペインには HERDR_PANE_ID が入る）。
 		// herdr のポップアップの中には入らない（#177 の「参考」）が、ポップアップではフォーカスを戻さないので要らない。

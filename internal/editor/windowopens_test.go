@@ -186,14 +186,20 @@ func TestOpensLimit(t *testing.T) {
 // limit は、最後に掛けた、窓を待つ上限（windowWaitTimeout）のタイマーの番号を返す。
 func (ft *fakeTimers) limit(t *testing.T) int {
 	t.Helper()
+	return ft.last(t, windowWaitTimeout)
+}
+
+// last は、長さ d の、最後に掛けたタイマーの番号を返す。
+func (ft *fakeTimers) last(t *testing.T, d time.Duration) int {
+	t.Helper()
 	ft.mu.Lock()
 	defer ft.mu.Unlock()
 	for i := len(ft.ds) - 1; i >= 0; i-- {
-		if ft.ds[i] == windowWaitTimeout {
+		if ft.ds[i] == d {
 			return i
 		}
 	}
-	t.Fatalf("上限のタイマーを掛けていない: %v", ft.ds)
+	t.Fatalf("%v のタイマーを掛けていない: %v", d, ft.ds)
 	return 0
 }
 

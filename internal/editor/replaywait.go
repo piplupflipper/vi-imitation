@@ -301,13 +301,7 @@ func (e *Editor) replayAnswered(c *clientView, r *exthost.QueryResult) {
 	c.replay = nil
 	// 結果が届いたのと同じ頃に <C-c> を打っていた（Run が intrCh より先に結果を取り出した）ら、結果が届いていても中断として扱う。
 	// 中断の印だけを下ろして続けると、待ちを挟む再帰のマクロが <C-c> で止まらない（PR #249 の 4 回目の確認の必須）。
-	interrupted := w.interrupted
-	if e.keys.interrupted(c) {
-		interrupted = true
-		e.interrupt.Store(false)
-		c.intr.Store(false)
-		e.keys.dropThrough(interruptKey, c)
-	}
+	interrupted := e.takeInterrupt(c) || w.interrupted
 	if !e.keys.empty() {
 		signal(e.keys.ready)
 	}
@@ -315,6 +309,7 @@ func (e *Editor) replayAnswered(c *clientView, r *exthost.QueryResult) {
 	if !w.held || c.detached {
 		return
 	}
+	defer e.settleInterrupt(c) // 続きの途中に届いた <C-c>（keyReplayAnswered の続きを含む）
 	if w.key {
 		// Sync の popupKeys のキーの待ち（keysync.go。FR-315）。
 		e.keyReplayAnswered(c, w, r, interrupted)

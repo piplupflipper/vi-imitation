@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
 	xterm "golang.org/x/term"
 
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
@@ -65,6 +66,12 @@ type Event struct {
 type Options struct {
 	// EscTimeout は、ESC で始まる列の続きを待つ時間である。0 以下なら DefaultEscTimeout を使う。
 	EscTimeout time.Duration
+	// CookedEnter は、raw モードにした時点で既に届いていた入力の LF を、<CR> と読むことを表す。
+	//
+	// raw モードの前の端末は、利用者の打った <CR> を LF に変える（termios の ICRNL）。端末多重化ソフトが開いたペインとポップアップでは、
+	// 中の client が動き出す前から利用者がキーを打てるので、そのままでは <CR> が <C-j> になる。その間に打った <C-j> とは区別できない。
+	// 端末で直接起動した client では使わない。起動の前に打った入力は、シェルに向けたものかもしれないためである。
+	CookedEnter bool
 }
 
 // ErrNotTerminal は、Open に渡したファイルが端末でないことを表す。
@@ -157,6 +164,11 @@ func Open(in, out *os.File, opts Options) (*Terminal, error) {
 	if err != nil {
 		return nil, fmt.Errorf("term: make raw: %w", err)
 	}
+	cooked := 0
+	if opts.CookedEnter {
+		// 読めなければ、<CR> が <C-j> になるだけなので、端末は開く。
+		cooked, _ = unix.IoctlGetInt(inFd, unix.TIOCINQ)
+	}
 	t := &Terminal{
 		in:         in,
 		out:        out,
@@ -183,7 +195,7 @@ func Open(in, out *os.File, opts Options) (*Terminal, error) {
 	}
 	signal.Notify(t.winch, syscall.SIGWINCH, syscall.SIGTSTP, syscall.SIGCONT)
 	chunks := make(chan []byte, 16)
-	go t.read(chunks)
+	go t.read(chunks, cooked)
 	go t.loop(chunks)
 	return t, nil
 }
@@ -346,7 +358,8 @@ func fdOf(f *os.File) (int, error) {
 
 // read は、in を読み、読んだバイト列を chunks へ送る。読み取りが誤りで終わると chunks を閉じる。
 // 読む前に、in が読めるようになるのを poll(2) で待つ（readGate.wait）。端末を子プロセスへ渡している間は、そこで止まる。
-func (t *Terminal) read(chunks chan<- []byte) {
+// 初めの cooked バイトは、raw モードにした時点で既に届いていた入力なので、LF を CR に戻す（Options.CookedEnter）。
+func (t *Terminal) read(chunks chan<- []byte, cooked int) {
 	defer close(t.readerDone)
 	defer close(chunks)
 	defer t.gate.exited()
@@ -361,8 +374,13 @@ func (t *Terminal) read(chunks chan<- []byte) {
 			continue // poll の後に別の読み手が読んだ（起きない想定）か、偽の目覚め
 		}
 		if n > 0 {
+			chunk := append([]byte(nil), buf[:n]...)
+			if head := min(cooked, n); head > 0 {
+				copy(chunk, bytes.ReplaceAll(chunk[:head], []byte("\n"), []byte("\r")))
+				cooked -= head
+			}
 			select {
-			case chunks <- append([]byte(nil), buf[:n]...):
+			case chunks <- chunk:
 			case <-t.stop:
 				return
 			}

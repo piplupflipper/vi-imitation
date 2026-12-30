@@ -1710,7 +1710,8 @@ Placement が PaneCenter（center） のときと、端末多重化ソフトの�
   API 0.39.0 までの本体は Cells を読まずに捨て、Size で割る。拡張機能は、上限のつもりの百分率を Size に入れておけば、
   古い本体でもその百分率で開く。
 - `windowToken`（`string`、省ける）: この部品を頼んだコマンドの番号札（CommandExecuteParams.WindowToken）である（API 0.56.0 で足した）。
-  扱いは PopupOpenParams.WindowToken と同じである。キーを渡すのは、中央のポップアップに出したときだけである。
+  扱いは PopupOpenParams.WindowToken と同じである。キーを渡すのは、中央のポップアップに出したときと、API 0.59.0 からは、
+  Focus を true にして分割したペインに出したときである。ペインには、本体が中で部品を描き始めた時に渡す。
 
 #### `ViewComponent`
 

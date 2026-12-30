@@ -537,6 +537,8 @@ type Editor struct {
 	held editorHeld
 	// waiting は、入れ子の待ちの深さである。
 	waiting int
+	// interruptUsed は、Run のこの周回で、操作中の client の <C-c> が処理（Editor.wait かマクロの再生）を止めたことを表す（settleInterrupt）。
+	interruptUsed bool
 	// tagSeq は、問い合わせの Tag の連番である。
 	tagSeq uint64
 	// deferred は、期限 0 の設定で結果を待たずに戻った問い合わせである（FR-18）。
@@ -1100,6 +1102,7 @@ func (e *Editor) Run(ctx context.Context) error {
 	e.startResidentExtensions()
 	e.loadSnippets()
 	for {
+		e.interruptUsed = false
 		// 終わる client（:q で最後のタブを閉じた、端末の入力が閉じた）を外す。最後の client が終われば戻る（FR-61、FR-114）。
 		if e.reapAndSave(); len(e.clients) == 0 {
 			return e.endErr
@@ -1135,6 +1138,9 @@ func (e *Editor) Run(ctx context.Context) error {
 			e.applySize()
 		case <-e.focusCh:
 			// 端末のフォーカスの状態が変わった（focus.go）。この周回の終わりの描画で、ステータス行を描き直す。
+			for _, c := range slices.Clone(e.clients) {
+				e.settleWindow(c.windowWait) // 開いたペインへフォーカスが移るのを待っていれば、終える（windowpane.go）
+			}
 		case <-e.questionGone:
 			// 取り下げた問いを列から外して知らせる（activeChoice の noteWithdrawn）。この後の描画で問いを画面から消す。
 			e.activeChoice()

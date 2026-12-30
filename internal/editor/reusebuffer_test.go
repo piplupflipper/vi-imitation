@@ -99,6 +99,51 @@ func TestShellBufferReused(t *testing.T) {
 	}
 }
 
+// 外部のコマンドの実行中にバッファが使い回されても、別のペインの部品で打ったキーは捨てず、終わった後に、その部品で処理する。
+// コマンドを打った画面で打ったキーは捨てる。
+//
+// req: FR-81, FR-115
+func TestShellBufferReusedOtherPane(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+	dir := writeFiles(t, map[string]string{"b.txt": "b1\nb2\n"})
+	var calls muxCalls
+	cfg := Config{WorkDir: dir, Extensions: fakeSpecs(t)}
+	calls.config(&cfg)
+	h := start(t, cfg)
+	p := h.attach(ClientInfo{ID: 2, Pane: "%9", WorkDir: dir})
+	p.keys(":fake.pane list<CR>")
+	h.eventually("OpenPane", func() bool { _, ok := calls.last(true); return ok })
+	call, _ := calls.last(true)
+	h.waitPaneOpened(call.view)
+	comp := h.attachComponent(call.view, true)
+	line := func() int { return h.e.viewOf(h.e.findClient(2)).panes[0].bs.state.Cursor().Line }
+	p.keys(":r !touch started; while [ ! -e go ]; do sleep 0.01; done; echo OUT<CR>x")
+	waitFile(t, filepath.Join(dir, "started"))
+	comp.keys("j")
+	h.arrived()
+	h.e.do(func() {
+		h.e.withView(h.e.findClient(2), func() { h.reuseFor(t, filepath.Join(dir, "b.txt")) })
+		if got := line(); got != 0 {
+			t.Errorf("実行中のペインのカーソル = %d 行目, want 0", got)
+		}
+		if job := h.e.shell; job == nil || !job.dropped {
+			t.Error("コマンドを打った画面のキーを捨てなかった")
+		}
+	})
+	if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.waitShell()
+	h.e.do(func() {
+		if got := line(); got != 1 {
+			t.Errorf("終わった後のペインのカーソル = %d 行目, want 1", got)
+		}
+	})
+	if got := h.bufferText("b.txt"); got != "b1\nb2" {
+		t.Errorf("b.txt = %q", got)
+	}
+}
+
 // 使い回したバッファのバージョン番号は、使い回す前の番号の続きから数える。前の番号をもとにした buffer/edit は入れず、
 // 前の番号の診断と、カーソルの移動は受け付けない。
 //

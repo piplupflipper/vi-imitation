@@ -66,15 +66,15 @@ func (e *Editor) windowMoved(w *windowWait, res *ext.CommandExecuteResult) {
 	err := move()
 	e.keyActions--
 	if err != nil {
-		e.dropForWindow(c, w.ext, w.heldInput, w.fallback(err), true)
+		e.dropForWindow(w, w.ext, w.fallback(err), true)
 		return
 	}
-	if e.asksClient(c) || !e.dropTyped(c) && !w.any() {
+	if e.asksClient(c) || !e.dropTyped(w) && !w.any() {
 		return
 	}
 	e.remap.reset()
 	notice := "窓を出さずに、ただ 1 つの候補へ移りました" + windowDiscards
-	e.discardKeys(c, &withdrawnQuestion{window: w.ext, input: true, notice: notice, done: "窓を出さずに移ったので、続けて打ったキーを捨てました"})
+	e.discardKeys(c, &withdrawnQuestion{wait: w, window: w.ext, input: true, notice: notice, done: "窓を出さずに移ったので、続けて打ったキーを捨てました"})
 	e.message = warnMessage(notice)
 }
 
@@ -118,10 +118,10 @@ func (e *Editor) questionOpened(w *windowWait, q *extQuestion) {
 		if e.asksClient(c) {
 			err = errors.New("本体の問いに答えているので、入力の行はその後に出ます")
 		}
-		e.withView(c, func() { e.dropForWindow(c, "", w.heldInput, err, true) })
+		e.withView(c, func() { e.dropForWindow(w, "", err, true) })
 		return
 	}
-	e.keys.dropMouse(c)
+	e.keys.dropMouse(w)
 	if !w.any() {
 		return
 	}

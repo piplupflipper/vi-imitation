@@ -41,7 +41,9 @@ type shellJob struct {
 	bs *bufferState
 	// client は、コマンドを打った client である。実行中は、この client のキーだけを列に残す（keyAllowed）。
 	client *clientView
-	req    *ex.ShellRequest
+	// comp は、コマンドを打った部品の client である。タブで打ったなら nil である（typedComp）。
+	comp *component
+	req  *ex.ShellRequest
 	// cancel は、子プロセスのプロセスグループを終わらせる。
 	cancel context.CancelFunc
 	// interrupted は、<C-c> で中断したかである。
@@ -71,7 +73,8 @@ type shellJob struct {
 }
 
 // shellReplaced は、バッファ bs の内容を別のファイルのものに置き換える前に呼ぶ（replaceBuffer）。bs で外部のコマンドを実行していれば、
-// 出力を入れず、残りのキーを続けないことを覚える。打った client の、列に残したキーは、置き換わる前の画面に向けたものなので、ここで捨てる。
+// 出力を入れず、残りのキーを続けないことを覚える。コマンドを打った画面で受けて、列に残した入力は、置き換わる前の画面に向けたものなので、
+// ここで捨てる。ほかの部品の client（別のペイン）で受けたものは残し、終わった後にその部品で処理する（inputSource）。
 // <C-c> を打っていれば、中断の後始末（shellFinished）が捨てるので、ここでは捨てない。
 // 待つだけの client のタブを開いて、その client のキーを処理している間（reclaimed）は、列のキーは、置き換えたキーに続くものなので捨てない。
 func (e *Editor) shellReplaced(bs *bufferState) {
@@ -81,7 +84,7 @@ func (e *Editor) shellReplaced(bs *bufferState) {
 	}
 	job.replaced = true
 	if !job.reclaimed && !e.keys.interrupted(job.client) {
-		job.dropped = e.dropTyped(job.client)
+		job.dropped = e.dropInput(job.client, inputSource{job.client, job.comp}.has)
 	}
 }
 
@@ -133,7 +136,7 @@ func (e *Editor) startShell(bs *bufferState, req *ex.ShellRequest, replay []comm
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	job := &shellJob{bs: bs, client: e.op, req: req, cancel: cancel, replay: replay}
+	job := &shellJob{bs: bs, client: e.op, comp: e.typedComp(), req: req, cancel: cancel, replay: replay}
 	e.shell = job
 	e.message = infoMessage("外部のコマンドを実行しています（<C-c> で中断します）")
 	stop := e.stop
@@ -197,6 +200,7 @@ func (e *Editor) shellFinished(o shellOutcome) {
 		return
 	}
 	e.useClient(c)
+	defer e.settleInterrupt(c) // 続きの途中に届いた <C-c>
 	err := o.err
 	switch {
 	case o.job.interrupted, pendingIntr:

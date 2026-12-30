@@ -14,6 +14,9 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
+// interruptLimit は、<C-c> を受け取ってから、列で順番を待つ上限（仮）である。過ぎたら、<C-c> より前のキーを捨てる（handleKeys）。
+const interruptLimit = 200 * time.Millisecond
+
 // keyInput は、端末から届いた入力 1 件である。paste が空でなければ貼り付けで、key は読まない。
 type keyInput struct {
 	// c は、入力を受けた client である。
@@ -41,6 +44,8 @@ type keyQueue struct {
 	// 列へ戻す入力（putBack）を、列の残りを複製せずに置くために使う。items を別の配列に作り直すと（append で伸びたときを含む）、
 	// items のすぐ前でなくなる。このため、front は frontRoom で確かめてから使い、items だけを書き換える関数は front に触れなくてよい。
 	front []keyInput
+	// intr は、列に <C-c> があるかもしれないことを表す。偽なら無い。<C-c> が無い間、キーのたびに列を調べないために使う。
+	intr bool
 	// ready は、列が空でないことを知らせる。容量 1 で、取り出した後も残っていれば知らせ直す。
 	ready chan struct{}
 }
@@ -81,6 +86,7 @@ func (q *keyQueue) pushFront(in ...keyInput) {
 	} else {
 		q.items = slices.Concat(in, q.items)
 	}
+	q.intr = q.intr || slices.ContainsFunc(in, keyInput.interrupts)
 	q.mu.Unlock()
 	signal(q.ready)
 }
@@ -134,8 +140,61 @@ func (q *keyQueue) pushInterrupt(in keyInput, flag, clientFlag *atomic.Bool) {
 	flag.Store(true)
 	clientFlag.Store(true)
 	q.items = append(q.items, in)
+	q.intr = true
 	q.mu.Unlock()
 	signal(q.ready)
+}
+
+// interrupts は、入力が中断のキー（<C-c>）かを返す。
+func (in keyInput) interrupts() bool { return in.paste == "" && in.key == interruptKey }
+
+// syncInterrupt は、client c の中断の印を、列に c の <C-c> があるかにそろえる。
+// 列に <C-c> が 2 つあるときに、1 つ目の後始末で下ろした印を立て直し、2 つ目が、間のキーで始めた処理を止められるようにする。
+func (q *keyQueue) syncInterrupt(c *clientView) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	has, other := false, false
+	if q.intr {
+		for _, x := range q.items {
+			if x.interrupts() {
+				has, other = has || x.c == c, other || x.c != c
+			}
+		}
+		q.intr = has || other
+	}
+	c.intr.Store(has)
+}
+
+// dropStale は、時刻 now に、受け取ってから limit 以上たった <C-c> が列にあれば、それを打った client の、その <C-c> より前の入力を捨てる。
+// <C-c> は捨てない。時刻の無い（本体が作った）<C-c> は数えない。
+func (q *keyQueue) dropStale(now time.Time, limit time.Duration) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !q.intr {
+		return
+	}
+	var stale []*clientView
+	drop := make(map[int]bool)
+	for i, x := range slices.Backward(q.items) {
+		switch {
+		case x.interrupts():
+			if !x.at.IsZero() && now.Sub(x.at) >= limit && !slices.Contains(stale, x.c) {
+				stale = append(stale, x.c)
+			}
+		case slices.Contains(stale, x.c):
+			drop[i] = true
+		}
+	}
+	if len(drop) == 0 {
+		return
+	}
+	kept := q.items[:0:0]
+	for i, x := range q.items {
+		if !drop[i] {
+			kept = append(kept, x)
+		}
+	}
+	q.items = kept
 }
 
 // interrupted は、client c の中断の印（c.intr）が立っているかを、列の錠の中で読む。
@@ -153,10 +212,15 @@ func (q *keyQueue) interrupted(c *clientView) bool {
 // popFor は、列の中で allowed が true を返す client の最初の入力を取り出す。
 // 取り出した後も列に入力が残っていれば、ready で知らせ直す。
 func (q *keyQueue) popFor(allowed func(*clientView) bool) (keyInput, bool) {
+	return q.pop(func(k keyInput) bool { return allowed(k.c) })
+}
+
+// pop は、列の中で match が true を返す最初の入力を取り出す。知らせ直しは popFor と同じである。
+func (q *keyQueue) pop(match func(keyInput) bool) (keyInput, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for i, k := range q.items {
-		if !allowed(k.c) {
+		if !match(k) {
 			continue
 		}
 		q.remove(i)
@@ -200,18 +264,6 @@ func (q *keyQueue) drop(c *clientView) {
 	q.items = slices.DeleteFunc(q.items, func(k keyInput) bool { return k.c == c })
 }
 
-// detach は、列の中の、部品の client comp で受けたキーと貼り付けを、元の client で受けたものにする。
-// マウスは、comp の画面の中の位置なので、そのまま残す。
-func (q *keyQueue) detach(comp *component) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	for i, k := range q.items {
-		if k.comp == comp && !k.key.IsMouse() {
-			q.items[i].comp = nil
-		}
-	}
-}
-
 // dropThrough は、列の中の client c の入力のうち、先頭から k までのキー（k を含む）と、その間の貼り付けを捨てる。
 // c の k が無ければ何もしない。他の client の入力は残す。
 // 中断（<C-c>）の後に、中断の前に先打ちしたキーを実行しないために使う（Vim と同じ）。
@@ -241,11 +293,21 @@ func (q *keyQueue) dropThrough(k editcmd.Key, c *clientView) {
 // 1 個ずつにするのは、キーの間に届いた拡張機能のイベントも、届いた順に近く処理するためである。
 // 外部のコマンドの実行中は、それを打った client のキーを列に残して終わってから処理し、問いの間は、問いを出した client のキーだけを処理する（keyAllowed）。
 // <C-c> による外部のコマンドの中断は intrCh で受ける（shell.go）。
+//
+// 重い操作のキーが溜まっていて、<C-c> を受け取ってから interruptLimit が過ぎても順番が来なければ、<C-c> より前のキーを捨てる。
+// 溜まったキーをすべて処理するまで、<C-c> が効かないのを防ぐ。1 つのキーの処理の途中では止めない。
 func (e *Editor) handleKeys() {
 	e.syncAsker()
+	e.keys.dropStale(e.cfg.Now(), interruptLimit)
 	e.escapeWindowWait()
-	in, ok := e.keys.popFor(e.keyAllowed)
-	if !ok || in.c.detached {
+	if in, ok := e.keys.popFor(e.keyAllowed); ok {
+		e.handleInput(in)
+	}
+}
+
+// handleInput は、列から取り出した入力 in を、受けた端末の部品かタブで処理する。
+func (e *Editor) handleInput(in keyInput) {
+	if in.c.detached {
 		return
 	}
 	if in.comp == nil && in.c.popupHold != 0 {
@@ -256,6 +318,7 @@ func (e *Editor) handleKeys() {
 	if e.settleBefore(in) {
 		return
 	}
+	e.keys.syncInterrupt(in.c) // in が <C-c> なら、ここで印を下ろす
 	in.c.keyAt = in.at
 	// 利用者がどれかの client でキーを打ったら、ペインで選んだ後のフォーカスを戻す印を下ろす（focusAfterPane。PR #248 の再レビューの必須）。
 	// ペインの部品の client のキーで選んだときは、このキーの処理の中で立て直す。
@@ -289,6 +352,51 @@ func (e *Editor) handleKeys() {
 	e.afterKey()
 }
 
+// settleInterrupt は、client c のキーか、待ちの後の続き（replayAnswered、shellFinished）を処理し終えたときに、
+// 処理の間に届いた c の <C-c> の後始末をする。
+//
+//   - 処理が c の待ち（外部のコマンド、再生中の拡張機能の応答、補完の候補、窓）を始めていれば、その待ちを中断する。
+//     知らせ（intrCh）を Run が先に取っていても、ここで中断する。後始末は、待ちの終わりに任せる
+//   - <C-c> が処理を止めていれば（interruptUsed）、印を下ろし、<C-c> までの先打ちを捨てる。捨てないと、残った <C-c> を
+//     後で <Esc> として処理して「中断しました」を消す（#202、#1161）
+//   - 止めるものが無ければ、<C-c> までのキーを列に残し、打った順に処理する。<C-c> だけを捨てると、途中のキー（d）やモードが残り、
+//     続くキーが違う操作になる（#1160）
+//
+// 印は、その client の <C-c> が列にある間だけ立てておく（syncInterrupt）。
+//
+// req: FR-19, FR-81
+func (e *Editor) settleInterrupt(c *clientView) {
+	used := e.interruptUsed
+	e.interruptUsed = false
+	if !e.keys.interrupted(c) {
+		return
+	}
+	e.interruptShell()
+	e.interruptReplay()
+	e.interruptCompletion()
+	e.interruptWindowWait()
+	if e.view == c && e.suspension() != nil {
+		return
+	}
+	if used {
+		e.takeInterrupt(c)
+		return
+	}
+	e.keys.syncInterrupt(c)
+}
+
+// takeInterrupt は、client c の <C-c> の印が立っていれば、列の <C-c> までの先打ちを捨て、印を下ろして、true を返す。
+// 列に次の <C-c> が残っていれば、印は立てたままにする。
+func (e *Editor) takeInterrupt(c *clientView) bool {
+	if !e.keys.interrupted(c) {
+		return false
+	}
+	e.interrupt.Store(false)
+	e.keys.dropThrough(interruptKey, c)
+	e.keys.syncInterrupt(c)
+	return true
+}
+
 // afterKey は、キーの処理の後に、中断の後始末と、曖昧なキーの列の時間切れの準備をする。
 func (e *Editor) afterKey() {
 	e.afterFloatKey()
@@ -300,17 +408,7 @@ func (e *Editor) afterKey() {
 	e.insertSignatureAfterKey()
 	e.noteConsoleMove(e.float) // 折り返した出力の最後の行の中を読んでいるかを決め直す（consolewrap.go。FR-503）
 	e.resumeFollow(e.float)    // ビジュアルモードかキーの列を抜けたら、末尾への追従に戻す（viewappend.go。FR-272）
-	if c := e.op; e.keys.interrupted(c) {
-		// このキーで始めた外部のコマンドと再生中の拡張機能の待ちは、知らせ（intrCh）を Run が先に取っていても、ここで中断する。
-		e.interruptShell()
-		e.interruptReplay()
-		e.interruptCompletion()
-		e.interruptWindowWait()
-		// 処理の途中に <C-c> が押された。中断はもう効いたので印を下ろし、<C-c> までの先打ちを捨てる。
-		e.interrupt.Store(false)
-		c.intr.Store(false)
-		e.keys.dropThrough(interruptKey, c)
-	}
+	e.settleInterrupt(e.op)
 	if e.quit {
 		// 最後のタブを閉じた client は、この後に外す（reapClients）。
 		e.stopKeyTimer()
@@ -376,8 +474,7 @@ func (e *Editor) stopKeyTimer() {
 // handleKey は、利用者のキーを 1 個処理する。
 func (e *Editor) handleKey(k editcmd.Key) {
 	if k == interruptKey {
-		e.interrupt.Store(false)
-		e.op.intr.Store(false)
+		e.interrupt.Store(false) // client の印は、handleKeys がそろえた
 		k = editcmd.Esc
 	}
 	if e.dismissIntro() {
@@ -562,7 +659,7 @@ func (e *Editor) handlePaste(text string) {
 		e.dropChoiceInput()
 		return
 	}
-	if w := e.op.withdrawn; w != nil && w.input && !time.Now().After(w.until) {
+	if w := e.op.withdrawn; w != nil && w.input && !time.Now().After(w.until) && w.discards(e.input) {
 		// 取り下げた入力の問いか、出なかった窓に向けた貼り付けも、編集にしない（discardAfterWithdrawn）。キーと同じく、捨てるたびに
 		// 知らせを出し直す。後から出た別の知らせ（拡張機能の異常終了など）を上書きするのは、捨てている理由が見えるようにするためである。
 		e.message = warnMessage(w.notice)
