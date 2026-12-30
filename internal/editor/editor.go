@@ -360,11 +360,8 @@ type Editor struct {
 	// layers は、バッファごとの設定の項目の初めの値の段を当てる順に並べたものである（options.go の optionLayers の写し）。
 	// テストは、後で足す段を、この末尾に足して確かめる。
 	layers []optionLayer
-	// extOptions は、拡張機能が option/set で入れた範囲がエディタ全体の項目の値を、拡張機能の ID ごとに持つ（options.go。FR-191）。
-	extOptions map[string]map[string]option.Value
-	// userOptions は、範囲がエディタ全体の項目のうち、利用者が :option.set と :set で変えた項目の名前である（options.go。FR-191）。
-	// この項目には、拡張機能の値を当てない。
-	userOptions map[string]bool
+	// optionOwners は、範囲がエディタ全体の項目の値を、拡張機能と利用者のどちらが変えたかの状態である（options.go）。
+	optionOwners editorOptionOwners
 	// fixEOL は、開くバッファに設定する末尾の改行の補い（Config.FixEndOfLine）である。
 	fixEOL bool
 	// popupKeys は、拡張機能の ID から、その拡張機能の contributes.popupKeys のキーへの表である（FR-69。popup.go）。

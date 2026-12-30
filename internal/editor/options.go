@@ -16,8 +16,8 @@ import (
 
 // 設定の項目の値（基本設計 7.3。FR-131〜FR-134、FR-163）。
 //
-// 範囲がエディタ全体の項目の値は Editor.options に持つ。拡張機能が option/set で入れた値は Editor.extOptions に分けて持ち、
-// 利用者が :set で変えていない項目（Editor.userOptions に無い項目）だけ、Editor.options に写す（applyEditorOption。FR-191）。
+// 範囲がエディタ全体の項目の値は Editor.options に持つ。拡張機能が option/set で入れた値は Editor.optionOwners の ext に分けて持ち、
+// 利用者が :set で変えていない項目（Editor.optionOwners の user に無い項目）だけ、Editor.options に写す（applyEditorOption。FR-191）。
 // 範囲がバッファごとの項目の値は、バッファごとに 2 つに分けて持つ。
 //
 //   - bufferState.layered: 初めの値の段（optionLayers）を順に当てた値。段の値が変わったら（バッファを開き直した、名前を付けた、
@@ -32,6 +32,17 @@ import (
 // どちらの Values を使うかは項目の範囲で決め、項目の名前では分けない。
 // 範囲がエディタ全体の項目は、使う側が使うたびに今の値を読む。範囲がバッファごとの項目を変えたら、
 // 項目の名前によらず、拡張機能へバッファの属性を知らせ直す（notifyBufferAttrs）。
+
+// editorOptionOwners は、範囲がエディタ全体の項目の値を、拡張機能と利用者のどちらが変えたかの状態である（Editor.optionOwners）。
+// 本体の全体で 1 つだけ持つ。使う値は Editor.options が、範囲がバッファごとの項目の値は bufferState が持つ。
+// 読み書きするのはイベントループの goroutine だけである。2 つの表は、最初に書き込むときに作る（mergeExtValues と optionAccess.Set）。
+type editorOptionOwners struct {
+	// ext は、拡張機能が option/set で入れた範囲がエディタ全体の項目の値を、拡張機能の ID ごとに持つ（options.go。FR-191）。
+	ext map[string]map[string]option.Value
+	// user は、範囲がエディタ全体の項目のうち、利用者が :option.set と :set で変えた項目の名前である（options.go。FR-191）。
+	// この項目には、拡張機能の値を当てない。
+	user map[string]bool
+}
 
 // optionAccess は、バッファ bs で実行する Ex コマンドが、設定の値を読み書きする口（ex.Options）である。
 // バッファごとの項目は bs の値を、エディタ全体の項目はエディタに 1 つの値を読み書きする。
@@ -65,7 +76,7 @@ func (o optionAccess) Get(d option.Def) option.Value {
 // 項目の名前では分けず、ファイルの種類の値が変わったかで決める。
 //
 // 拡張機能へ buffer/open を送り直すと、拡張機能が option/set で値を送り直すことがあるが、その値は optionLayers の最後の段に入り、
-// ここで入れた値より負ける（FR-190）。範囲がエディタ全体の項目は、利用者が変えた項目として覚え（Editor.userOptions）、
+// ここで入れた値より負ける（FR-190）。範囲がエディタ全体の項目は、利用者が変えた項目として覚え（Editor.optionOwners の user）、
 // 拡張機能の値を当てない（FR-191）。
 //
 // req: FR-132, FR-134, FR-163, FR-191
@@ -74,10 +85,10 @@ func (o optionAccess) Set(d option.Def, v option.Value) error {
 		return err
 	}
 	if d.Scope == option.ScopeEditor {
-		if o.e.userOptions == nil {
-			o.e.userOptions = map[string]bool{}
+		if o.e.optionOwners.user == nil {
+			o.e.optionOwners.user = map[string]bool{}
 		}
-		o.e.userOptions[d.Name] = true
+		o.e.optionOwners.user[d.Name] = true
 	}
 	if d.Scope == option.ScopeBuffer {
 		delete(o.bs.masked, d.Name)
@@ -306,7 +317,7 @@ func editorOptions(vals map[string]option.Value) option.Values {
 
 // 拡張機能から設定を変える口（option/set）と読む口（option/get）（ext.MethodOptionSet の doc。基本設計 5.3、7.3。#349）。
 //
-// 拡張機能の値は拡張機能の ID ごとに分けて持ち（バッファごとの項目は bufferState.extOptions、エディタ全体の項目は Editor.extOptions）、
+// 拡張機能の値は拡張機能の ID ごとに分けて持ち（バッファごとの項目は bufferState.extOptions、エディタ全体の項目は Editor.optionOwners の ext）、
 // 同じ項目に複数の拡張機能が値を入れたら、宣言ファイルを先に読んだ拡張機能（exthost.Host.Rank の小さいもの）の値を使う
 // （本体の操作の提供者の選び方と同じ順。基本設計 5.5）。届いた順にしないのは、拡張機能の起動の速さで値が変わらないようにするためである。
 // どちらの範囲も、利用者が :set で変えた値には勝たない。拡張機能が止まったら、その拡張機能の値をすべて捨てる（clearExtOptions）。
@@ -358,7 +369,7 @@ func (e *Editor) optionSetRequest(ev *exthost.OptionSetRequest) {
 		bs.extMask.received(ev.Extension, ev.Params.FileType, bs.fileType(), set, unset)
 		e.refreshOptionLayers(bs)
 	} else {
-		e.extOptions = mergeExtValues(e.extOptions, ev.Extension, set, unset)
+		e.optionOwners.ext = mergeExtValues(e.optionOwners.ext, ev.Extension, set, unset)
 		for _, name := range slices.Concat(slices.Collect(maps.Keys(set)), unset) {
 			e.applyEditorOption(name)
 		}
@@ -506,20 +517,20 @@ func (e *Editor) extLayerValues(all map[string]map[string]option.Value) map[stri
 }
 
 // applyEditorOption は、範囲がエディタ全体の項目 name の値を、拡張機能の値（無ければ設定ファイルの値か表の既定値）にする（FR-191）。
-// 利用者が :set で変えた項目（Editor.userOptions）は変えない。値が今と同じなら入れない（option.Values.Revision を増やさない）。
+// 利用者が :set で変えた項目（Editor.optionOwners の user）は変えない。値が今と同じなら入れない（option.Values.Revision を増やさない）。
 //
 // req: FR-191
 func (e *Editor) applyEditorOption(name string) {
 	d, ok := option.Lookup(name)
-	if !ok || d.Scope != option.ScopeEditor || e.userOptions[name] {
+	if !ok || d.Scope != option.ScopeEditor || e.optionOwners.user[name] {
 		return
 	}
 	v := d.Default
 	if c, ok := e.cfg.Options[name]; ok && d.Check(c) == nil {
 		v = c
 	}
-	for _, id := range e.extOrder(e.extOptions) {
-		if x, ok := e.extOptions[id][name]; ok {
+	for _, id := range e.extOrder(e.optionOwners.ext) {
+		if x, ok := e.optionOwners.ext[id][name]; ok {
 			v = x
 		}
 	}
@@ -541,8 +552,8 @@ func (e *Editor) clearExtOptions(extID string) {
 			e.refreshOptionLayers(bs)
 		}
 	}
-	if m, ok := e.extOptions[extID]; ok {
-		delete(e.extOptions, extID)
+	if m, ok := e.optionOwners.ext[extID]; ok {
+		delete(e.optionOwners.ext, extID)
 		for name := range m {
 			e.applyEditorOption(name)
 		}
