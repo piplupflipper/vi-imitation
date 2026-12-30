@@ -22,9 +22,9 @@ import (
 //
 // イベントループは server に 1 つで、どの client のキーも、届いた順に 1 件ずつこの Editor が処理する（基本設計 2.1）。
 // 画面に関わる状態（viewFields: 端末、描画の部品、カーソルのあるタブ、裏のタブ、ジャンプリスト、メッセージ、ホバー、
-// レジスターの一覧の窓、キーマップの途中の状態）は client ごとに持つ。
-// イベントループは、扱う client の viewFields を Editor に埋め込んだ欄へ読み込み（switchView）、他の client のものは
-// clientView に退避する。段階 2 までのコードは、Editor の欄を読み書きしたまま、扱っている client の状態を扱える。
+// レジスターの一覧の窓、キーマップの途中の状態）は client ごとに持つ。置き場所は、client ごとの clientView.v だけである。
+// Editor は、扱う client の clientView.v を指すポインターを埋め込む。ポインターを client のものに替えることを「読み込む」と呼ぶ
+// （switchView）。e.cur のような Editor の欄の参照は、読み込んでいる client の状態を読み書きする。
 //
 // キーを処理するときは、そのキーの client を読み込み（useClient）、操作中の client（op）にする。
 // 拡張機能のイベント（editor/open など）は、操作中の client の状態で処理する。
@@ -109,7 +109,7 @@ func (i ClientInfo) layoutPane() string {
 	return i.Pane
 }
 
-// viewFields は、編集の client ごとの画面の状態である。イベントループが扱う client のものを Editor に埋め込み、他は clientView に退避する。
+// viewFields は、編集の client ごとの画面の状態である。clientView.v に置き、Editor は、読み込んでいる client のものを指す。
 type viewFields struct {
 	term     Terminal
 	renderer *ui.Renderer
@@ -158,7 +158,7 @@ type viewFields struct {
 // clientView は、繋いでいる編集の client 1 つである。
 type clientView struct {
 	info ClientInfo
-	// v は、この client がイベントループに読み込まれていない間の viewFields である。読み込まれている間は Editor の欄が正である。
+	// v は、この client の画面の状態である。この client を読み込んでいる間は、Editor の欄（e.cur など）も、この v を指す。
 	v viewFields
 	// tabs は、この client のタブの並びである（FR-62）。各バッファの owner はこの client である。
 	tabs []*bufferState
@@ -794,17 +794,13 @@ func (e *Editor) applySize() {
 	})
 }
 
-// switchView は、イベントループの扱う画面の状態を client c のものにする。c が nil か、既に読み込んでいれば何もしない。
+// switchView は、client c を読み込む（Editor の欄が c の画面の状態を指すようにする）。c が nil か、既に読み込んでいれば何もしない。
 // レジスターなどの共有する状態は引き継がない（キーを処理するときは useClient を使う）。
 func (e *Editor) switchView(c *clientView) {
 	if c == nil || c == e.view {
 		return
 	}
-	if e.view != nil && e.view.attached() {
-		e.view.v = e.viewFields
-	}
-	e.viewFields = c.v
-	e.view = c
+	e.viewFields, e.view = &c.v, c
 }
 
 // useClient は、client c のキーを処理する前に、c を読み込んで操作中の client にし、共有する状態を c のカーソルのあるタブの State へ引き継ぐ。
@@ -836,13 +832,8 @@ func (e *Editor) eachView(f func(c *clientView)) {
 	}
 }
 
-// viewOf は、client c の viewFields を指すポインターを返す。c が読み込まれていれば Editor の欄を指す。
-func (e *Editor) viewOf(c *clientView) *viewFields {
-	if c == e.view {
-		return &e.viewFields
-	}
-	return &c.v
-}
+// viewOf は、client c の画面の状態を指すポインターを返す。c を読み込んでいるかによらず、同じものを指す。
+func (e *Editor) viewOf(c *clientView) *viewFields { return &c.v }
 
 // reapClients は、終わる client を外す。:q などで最後のタブを閉じた client と、端末の入力が閉じて残りのキーを処理し終えた client である。
 func (e *Editor) reapClients() {
@@ -985,9 +976,6 @@ func (e *Editor) removeClient(c *clientView) {
 	e.stopHold(c)
 	// 窓の帯を消す。閉じた窓の知らせは、次の描画の後に送る（window.go の flushWindows）。
 	delete(e.bands, windowIDOf(c))
-	if c == e.view {
-		c.v = e.viewFields
-	}
 	// 問いを出した client が終わったら、問いを他の client へ移さずに取り下げる（PR #223 のレビューの必須 2）。
 	// 他の client の利用者は、問いがどのファイルのものかを知らないので、その答えで見ていないファイルを書き出さないためである。
 	asked := e.asker == c || (e.asker == nil && e.op == c)
@@ -1043,13 +1031,11 @@ func (e *Editor) removeClient(c *clientView) {
 		e.focused = nil
 	}
 	if e.view == c {
-		e.view = nil
 		next := e.op
 		if next == nil {
 			next = e.clients[len(e.clients)-1]
 		}
-		e.viewFields = next.v
-		e.view = next
+		e.switchView(next)
 	}
 	if e.op == nil {
 		e.useClient(e.view)

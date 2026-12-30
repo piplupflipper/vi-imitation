@@ -334,8 +334,8 @@ type Config struct {
 // Editor は、イベントループと、編集の状態の全体である。New で作り、Run で動かし、Close で終える。
 // Run 以外のメソッド（Open）は、Run の前に、Run と同じ goroutine から呼ぶ。
 //
-// 編集の client ごとの画面の状態（viewFields）は、イベントループが扱っている client のものを Editor に埋め込んだ欄に置き、
-// 他の client のものは clientView に退避する（clients.go。基本設計 1.2、4.4 の段階 3）。
+// 編集の client ごとの画面の状態（viewFields）は clientView に置き、Editor には、イベントループが扱っている client のものを指す
+// ポインターを埋め込む（clients.go。基本設計 1.2、4.4 の段階 3）。
 type Editor struct {
 	cfg    Config
 	log    *slog.Logger
@@ -383,11 +383,12 @@ type Editor struct {
 	// mcpSocket は、New が決めた MCP のソケットのパスである。Config.MCPSocket を指定したときと、決められなかったときは nil。
 	mcpSocket *exthost.MCPSocket
 
-	// viewFields は、いま読み込んでいる client（view）の画面の状態である。
-	viewFields
+	// viewFields は、いま読み込んでいる client（view）の画面の状態（clientView.v）を指す。New が最初の client のものにし、
+	// 後は switchView が view と一緒に替えるので、New が返した Editor では nil にならない。
+	*viewFields
 	// clients は、繋いでいる編集の client を、繋いだ順に並べたものである（clients.go）。
 	clients []*clientView
-	// view は、viewFields を読み込んでいる client である。描画は client ごとに読み込み直す（render）。
+	// view は、いま読み込んでいる client である。描画は client ごとに読み込み直す（render）。
 	view *clientView
 	// op は、操作中の client（最後にキーを受けた編集の client。基本設計 1.2）である。拡張機能の editor/open などはこの client のタブに開く。
 	op *clientView
@@ -793,8 +794,8 @@ func New(term Terminal, cfg Config) (*Editor, error) {
 	// 最初の編集の client は term である（server では、最初に繋いだ client。後の client は Attach で足す）。
 	first := e.newClientView(term, remap)
 	e.clients = []*clientView{first}
-	e.view, e.op = first, first
-	e.viewFields = first.v
+	e.op = first
+	e.switchView(first)
 	for _, w := range warnings {
 		lg.Warn("設定の誤り", "err", w)
 		e.noteMessage(ui.Message{Text: w.Error(), Level: ui.MessageError})
