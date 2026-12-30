@@ -1100,6 +1100,7 @@ func (e *Editor) Run(ctx context.Context) error {
 	e.loadSnippets()
 	for {
 		e.interruptUsed = false
+		e.noteWaits()
 		// 終わる client（:q で最後のタブを閉じた、端末の入力が閉じた）を外す。最後の client が終われば戻る（FR-61、FR-114）。
 		if e.reapAndSave(); len(e.clients) == 0 {
 			return e.endErr

@@ -55,7 +55,7 @@ func (w *windowWait) dest(in keyInput) inputDest {
 }
 
 // inputSource は、コマンドを打った画面である。client c の端末と、コマンドを打った部品の client comp（タブで打ったなら nil）からなる。
-// 窓を待つ間（windowWait.dest）と、外部のコマンドの実行中（shellReplaced）に受けた入力が、その画面に続けて打ったものかを見分ける。
+// 窓を待つ間（windowWait.dest）と、外部のコマンドの実行中（settleTyped）に受けた入力が、その画面に続けて打ったものかを見分ける。
 type inputSource struct {
 	c    *clientView
 	comp *component
