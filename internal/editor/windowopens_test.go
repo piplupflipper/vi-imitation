@@ -53,7 +53,7 @@ func (h *harness) checkText() {
 
 // unanswered は、窓を開くと宣言したコマンドのうち、応答がまだ届いていないものの数である。イベントループの goroutine で呼ぶ。
 func (h *harness) unanswered() (n int) {
-	for _, w := range h.e.windowTokens {
+	for _, w := range h.e.windowWaiting.tokens {
 		if !w.answered {
 			n++
 		}
@@ -153,8 +153,8 @@ func TestOpensUnavailable(t *testing.T) {
 		t.Errorf("message = %q", msg)
 	}
 	h.e.do(func() {
-		if len(h.e.windowTokens) != 0 {
-			t.Errorf("止まった拡張機能の番号札が残った: %d", len(h.e.windowTokens))
+		if len(h.e.windowWaiting.tokens) != 0 {
+			t.Errorf("止まった拡張機能の番号札が残った: %d", len(h.e.windowWaiting.tokens))
 		}
 	})
 }
@@ -235,10 +235,10 @@ func TestWindowTokenUnique(t *testing.T) {
 		h.eventually("やめた後", func() bool { return h.e.view.windowWait == nil })
 	}
 	h.e.do(func() {
-		if len(h.e.windowTokens) != 3 {
-			t.Errorf("番号札の数 = %d, want 3", len(h.e.windowTokens))
+		if len(h.e.windowWaiting.tokens) != 3 {
+			t.Errorf("番号札の数 = %d, want 3", len(h.e.windowWaiting.tokens))
 		}
-		for token := range h.e.windowTokens {
+		for token := range h.e.windowWaiting.tokens {
 			if h.e.askedWindow("filer", token, &ext.ViewComponent{Kind: ext.ViewTree}) != nil {
 				t.Error("別の拡張機能の番号札で、待ちを引けた")
 			}
@@ -263,12 +263,12 @@ func TestWindowTokenForget(t *testing.T) {
 		waiting := &windowWait{c: c, token: "waiting", at: old, answered: true}
 		c.windowWait = waiting
 		for _, w := range []*windowWait{waiting, {c: c, token: "unanswered", at: old}, {c: c, token: "new", at: time.Now(), answered: true}, {c: c, token: "old", at: old, answered: true}} {
-			h.e.windowTokens[w.token] = w
+			h.e.windowWaiting.tokens[w.token] = w
 		}
 		h.e.keepWindowToken(&windowWait{c: c, token: "next"})
 		c.windowWait = nil
 		for token, want := range map[string]bool{"waiting": true, "unanswered": true, "new": true, "next": true, "old": false} {
-			if _, ok := h.e.windowTokens[token]; ok != want {
+			if _, ok := h.e.windowWaiting.tokens[token]; ok != want {
 				t.Errorf("番号札 %s が残っている = %v, want %v", token, ok, want)
 			}
 		}
@@ -702,7 +702,7 @@ func TestOpensUndeclared(t *testing.T) {
 		h.keys(":finder.help<CR>iab<Esc>")
 		h.settle()
 		h.e.do(func() {
-			if h.e.view.windowWait != nil || len(h.e.windowTokens) != 0 {
+			if h.e.view.windowWait != nil || len(h.e.windowWaiting.tokens) != 0 {
 				t.Errorf("opens %q で窓を待った", opens)
 			}
 		})

@@ -497,7 +497,7 @@ func TestWindowWaitCancelledBeforeQuestion(t *testing.T) {
 			}
 		})
 		g.open("list")
-		h.eventually("遅れて届いた一覧", func() bool { return len(h.e.windowWaits) == 0 })
+		h.eventually("遅れて届いた一覧", func() bool { return len(h.e.windowWaiting.waits) == 0 })
 		if fi, ok := h.float(); ok {
 			t.Errorf("<C-c>=%v: やめた一覧が出た: %+v", interrupt, fi)
 		}
@@ -672,7 +672,7 @@ func TestWindowWaitClientGone(t *testing.T) {
 	b.term.closeInput()
 	h.eventually("client の終わり", func() bool { return len(h.clients()) == 1 })
 	g.open("list")
-	h.eventually("遅れて届いた一覧", func() bool { return len(h.e.windowWaits) == 0 })
+	h.eventually("遅れて届いた一覧", func() bool { return len(h.e.windowWaiting.waits) == 0 })
 	if fi, ok := h.float(); ok {
 		t.Errorf("終わった client の一覧が出た: %+v", fi)
 	}

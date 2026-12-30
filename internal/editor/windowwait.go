@@ -40,7 +40,7 @@ import (
 // :help だけは、番号札を使わない。標準でないファインダーが、番号札を付けずに一覧を出しても、代わりの窓に替えずにキーを渡すためである。
 // 部品の中身で見分け（windowWait.matches）、同じ窓を続けて頼んだときは、先に頼んだものの窓とみなす（windowFor）。中身で見つからなければ、
 // 応答が届いた時点で開いている窓で決める（adoptWindow）。開く窓が 1 種類なので、中身で決まらないのは、見出しの違う一覧だけである。
-// Editor.windowWaits、windowWait の matches、opened、other、served は、この見分けのためのもので、番号札の待ちでは使わない。
+// Editor.windowWaiting の waits、windowWait の matches、opened、other、served は、この見分けのためのもので、番号札の待ちでは使わない。
 //
 // イベントループの中で結果を待たない。窓を開くには、拡張機能が editor/list や popup/open を頼むので、待ちの間もそれを処理するためである。
 // 拡張機能には再生中（sync）として頼み、窓を開いてから応答させる。
@@ -58,6 +58,18 @@ const (
 
 // windowDiscards は、窓が出なかった理由の後に添える、続けて打つキーを捨てていることの知らせである。
 const windowDiscards = "（続けて打ったキーは、<Esc> か <CR> まで捨てます）"
+
+// editorWindowWait は、拡張機能が開く窓の待ちの状態のうち、本体の全体で 1 つだけ持つものである（Editor.windowWaiting）。
+// 待っている途中の待ちは、client ごとの clientView.windowWait も持つ。窓を開くと宣言したコマンドの表は、Editor.windowCommands が持つ。
+// 読み書きするのは、New と、イベントループの goroutine だけである。tokens は New が作る。
+type editorWindowWait struct {
+	// waits は、:help の一覧の待ちのうち、待っている途中のものと、待つのをやめたが応答がまだ届いていないものである。頼んだ順に並べる。
+	// 届いた窓が、どの待ちのものかを見分けるのに使う（windowwait.go の windowFor）。
+	waits []*windowWait
+	// tokens は、窓か入力の行を開くと宣言したコマンドの番号札から待ちへの表、tokenSeq は、番号札を最後に作った番号である（windowopens.go）。
+	tokens   map[string]*windowWait
+	tokenSeq uint64
+}
 
 // windowWait は、拡張機能が開く窓の待ちである。待っている間は clientView.windowWait に置く。
 // ext から fallback までは、頼む側が startWindowWait の前に入れる。
@@ -123,7 +135,7 @@ func (e *Editor) startWindowWait(w *windowWait, method string, params any) error
 	if w.token != "" {
 		e.keepWindowToken(w)
 	} else {
-		e.windowWaits = append(e.windowWaits, w)
+		e.windowWaiting.waits = append(e.windowWaiting.waits, w)
 	}
 	stopNotice := e.afterInLoop(windowWaitNotice, func() { e.noteWindowWait(w, true) })
 	stopLimit := e.afterInLoop(e.windowTimeout(), func() { e.failWindowWait(w, exthost.ErrTimeout) })
@@ -162,7 +174,7 @@ func (e *Editor) noteWindowWait(w *windowWait, on bool) {
 
 // forgetWindowWait は、待ち w を、届いた窓を見分けるための列から外す。
 func (e *Editor) forgetWindowWait(w *windowWait) {
-	e.windowWaits = slices.DeleteFunc(e.windowWaits, func(o *windowWait) bool { return o == w })
+	e.windowWaiting.waits = slices.DeleteFunc(e.windowWaiting.waits, func(o *windowWait) bool { return o == w })
 }
 
 // windowAnswered は、窓を頼んだ問い合わせの結果 r を受ける。窓を開いてから応答した拡張機能なら、ここで待ちを終える。
@@ -196,7 +208,7 @@ func (e *Editor) windowAnswered(w *windowWait, r *exthost.QueryResult) {
 //
 // req: FR-518, FR-461
 func (e *Editor) askedWindow(extID, token string, c *ext.ViewComponent) *windowWait {
-	if w := e.windowTokens[token]; w != nil && w.ext == extID {
+	if w := e.windowWaiting.tokens[token]; w != nil && w.ext == extID {
 		return w
 	}
 	return e.windowFor(extID, c)
@@ -205,7 +217,7 @@ func (e *Editor) askedWindow(extID, token string, c *ext.ViewComponent) *windowW
 // windowFor は、拡張機能 extID が開こうとしている部品 c を頼んだ、:help の待ちを返す。無ければ nil である。
 // 待っている途中のものと、待つのをやめたが応答がまだのもののうち、先に頼んだものから選ぶ。
 func (e *Editor) windowFor(extID string, c *ext.ViewComponent) *windowWait {
-	for _, w := range e.windowWaits {
+	for _, w := range e.windowWaiting.waits {
 		if w.ext == extID && !w.served && w.matches(c) {
 			return w
 		}
@@ -508,8 +520,8 @@ func (e *Editor) windowExtensionStopped(extID string) {
 			e.failWindowWait(w, err)
 		}
 	}
-	e.windowWaits = slices.DeleteFunc(e.windowWaits, func(w *windowWait) bool { return w.ext == extID })
-	maps.DeleteFunc(e.windowTokens, func(_ string, w *windowWait) bool { return w.ext == extID })
+	e.windowWaiting.waits = slices.DeleteFunc(e.windowWaiting.waits, func(w *windowWait) bool { return w.ext == extID })
+	maps.DeleteFunc(e.windowWaiting.tokens, func(_ string, w *windowWait) bool { return w.ext == extID })
 	for _, c := range e.clients {
 		d := c.withdrawn
 		if d == nil || d.window != extID || time.Now().After(d.until) {

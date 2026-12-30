@@ -298,7 +298,7 @@ func TestHelpWaitCancel(t *testing.T) {
 			if got := h.cursor().Line; got != 1 || h.text() != "one\ntwo\nthree" {
 				t.Errorf("やめた後: %d 行目、%q", got, h.text())
 			}
-			h.eventually("遅れて届いた一覧", func() bool { return len(h.e.windowWaits) == 0 })
+			h.eventually("遅れて届いた一覧", func() bool { return len(h.e.windowWaiting.waits) == 0 })
 			h.e.do(func() {
 				if h.floatInLoop() != nil {
 					t.Errorf("遅れて届いた一覧が出た: %q", h.floatInLoop().title)
@@ -323,7 +323,7 @@ func TestHelpWaitLate(t *testing.T) {
 	if msg := h.message(); !strings.Contains(msg, "目次を出しました") {
 		t.Errorf("message = %q", msg)
 	}
-	h.eventually("遅れて届いた一覧", func() bool { return len(h.e.windowWaits) == 0 })
+	h.eventually("遅れて届いた一覧", func() bool { return len(h.e.windowWaiting.waits) == 0 })
 	h.e.do(func() {
 		if h.floatInLoop() == nil || h.floatInLoop().title != "ヘルプ: 目次" {
 			t.Errorf("窓 = %+v", h.floatInLoop())
@@ -351,7 +351,9 @@ func TestHelpFallbackInMacro(t *testing.T) {
 func TestHelpWaitCancelInMacro(t *testing.T) {
 	h := start(t, Config{Extensions: helpFinderSpecs(t, helpFinderSlow)})
 	h.keys("qa:help<CR><Esc>ix<Esc>q")
-	h.eventually("記録の後", func() bool { return h.e.keys.empty() && h.cur().state.Recording() == 0 && len(h.e.windowWaits) == 0 })
+	h.eventually("記録の後", func() bool {
+		return h.e.keys.empty() && h.cur().state.Recording() == 0 && len(h.e.windowWaiting.waits) == 0
+	})
 	h.keys("@a")
 	h.settle()
 	h.eventually("再生の後", func() bool { return h.floatInLoop() == nil && h.cur().buf.Text() == "xx" })
