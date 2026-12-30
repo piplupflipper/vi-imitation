@@ -401,6 +401,7 @@ Vim の `ggVG` と違い、カーソルは動かず、画面もスクロール�
 | `put-newer` | 操作 | `normal` | 貼った直後に、履歴の新しい項目に貼り直す |
 | `diff-next` | 操作 | `normal` | 見比べで、次の差分へ |
 | `diff-prev` | 操作 | `normal` | 見比べで、前の差分へ |
+| `diff-fold-unchanged` | 操作 | `normal` | 見比べで、変更の無い行をまとめて閉じる、開く |
 | `search-word-forward` | 操作 | `normal`、`visual` | カーソルの単語を前方への検索のパターンにする（移らない） |
 | `search-word-backward` | 操作 | `normal`、`visual` | カーソルの単語を後方への検索のパターンにする（移らない） |
 | `mouse.click` | 操作 | `normal`、`visual`、`insert` | マウスの位置へ移る（タブの行ならそのタブへ、スクロールバーの印ならその行へ移り、つまみならドラッグを始める） |

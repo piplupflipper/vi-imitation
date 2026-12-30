@@ -133,3 +133,55 @@ func TestLayoutFoldMatchesNaive(t *testing.T) {
 		t.Error("片側がすべて詰め物の範囲を試していない")
 	}
 }
+
+// 変更の無い行の並び（Unchanged）を、画面の行を 1 行ずつ数える素直な実装と、無作為なテキストで比べる。両側で同じ範囲になり、
+// 範囲の画面の行は、どちらの側でも詰め物でない。
+//
+// req: FR-533
+func TestLayoutUnchangedMatchesNaive(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1056, 2)) //nolint:gosec // 再現できる無作為の入力が要る。暗号の用途ではない。
+	found := 0
+	for range 5000 {
+		a, b := randomText(rng, rng.IntN(20)), randomText(rng, rng.IntN(20))
+		if rng.IntN(4) == 0 {
+			b = a
+		}
+		r := Compute(Parse(a), Parse(b))
+		sides := [2]Layout{r.Layout(A), r.Layout(B)}
+		n, context := sides[0].Rows(), rng.IntN(3)
+		near := make([]bool, n) // 塊に入る行と、その前後に残す行
+		for i := range r.Hunks {
+			h := sides[0].HunkRows(i)
+			for row := max(h.Start-context, 0); row < min(h.End+context, n); row++ {
+				near[row] = true
+			}
+		}
+		var want []Span
+		for row := 0; row < n && len(r.Hunks) > 0; row++ {
+			end := row
+			for end < n && !near[end] {
+				end++
+			}
+			if end-row >= 2 {
+				want = append(want, Span{row, end})
+			}
+			row = end
+		}
+		for side, l := range sides {
+			got := l.Unchanged(context)
+			if !slices.Equal(got, want) {
+				t.Fatalf("%q %q: 側 %d の Unchanged(%d) = %v, want %v", a, b, side, context, got, want)
+			}
+			rows := rowsOf(l)
+			for _, u := range got {
+				if slices.Contains(rows[u.Start:u.End], -1) {
+					t.Fatalf("%q %q: 側 %d の %v に詰め物がある", a, b, side, u)
+				}
+			}
+		}
+		found += len(want)
+	}
+	if found < 100 {
+		t.Errorf("試した範囲が %d 個しか無い", found)
+	}
+}

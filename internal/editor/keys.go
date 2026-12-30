@@ -32,6 +32,8 @@ type keyInput struct {
 	at time.Time
 	// putBack は、キーマップの割り当ての途中で外れて、列の先頭へ戻した入力かである（keyQueue.putBack）。
 	putBack bool
+	// passed は、待つ間に列に残っている入力のうち、カーソルのある画面が替わる前に受け取ったものかである（waitscreen.go）。
+	passed bool
 }
 
 // keyQueue は、端末から読んだキーと貼り付けの列である。読む goroutine が積み、イベントループが取り出す。

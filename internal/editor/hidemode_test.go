@@ -172,6 +172,7 @@ func TestHideInInsertDecorations(t *testing.T) {
 		t.Error("書いた一覧の無いバッファで、インサートモードに同じ表を渡さない")
 	}
 	h.keys("<Esc>")
+	h.settle()
 	set("md", true, 3)
 	h.eventually("2 つの表を受け取る", func() bool { return built() && bs.decoSplit })
 	normal := frame().Decorations
@@ -184,6 +185,7 @@ func TestHideInInsertDecorations(t *testing.T) {
 		t.Errorf("インサートモードの表 = %p, want decoInsert（%p）", ins, bs.decoInsert)
 	}
 	h.keys("<Esc>")
+	h.settle()
 	h.e.do(func() { h.e.clearExtension("ts") })
 	h.eventually("ts を消した表", func() bool { return built() && bs.decoView != normal })
 	h.keys("i")

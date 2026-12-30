@@ -41,7 +41,7 @@ func (t *Table) ready() {
 // has は、行 line の開閉に関わる範囲があるかを返す。
 func (t *Table) has(line int) bool {
 	if t != nil && t.pair != nil {
-		return len(t.pair.chain(t.side, line)) > 0
+		return t.pair.has(t.side, line)
 	}
 	return t.inner(line) >= 0
 }
@@ -176,7 +176,9 @@ func (t *Table) OpenAll() { t.setAll(false) }
 func (t *Table) CloseAll() { t.setAll(true) }
 
 // setAll は、すべての範囲の状態を closed にする。編集で使えなくなって items に入っていない範囲も、アンドゥで戻ったときのために変える。
-// 見比べの間の表では、両側のすべての範囲を変える。
+// 見比べの間の表では、両側のすべての範囲を変える。変更の無い行の並びをまとめて閉じる切り替えを始めていれば、未変更の範囲も変える。
+//
+// req: FR-534
 func (t *Table) setAll(closed bool) {
 	if t == nil || len(t.owners) == 0 && t.pair == nil {
 		return
@@ -194,8 +196,12 @@ func (t *Table) setAll(closed bool) {
 			}
 		}
 	}
-	if t.pair != nil && t.pair.valid {
-		t.pair.resolve()
+	if p := t.pair; p != nil && p.valid {
+		p.resolve()
+		p.shuts = nil
+		if closed && p.blocks {
+			p.shutAll()
+		}
 	}
 	t.refresh()
 }

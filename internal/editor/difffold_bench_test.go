@@ -77,9 +77,9 @@ func diffFoldBenchEditor(b *testing.B, layout string) *Editor {
 }
 
 // BenchmarkDiffFoldKey は、1 回のキーの時間を、範囲の開閉ごとに測る。draw は描画だけ、move は j、toggle は za の 2 回、all は zM と
-// zR の組、edit はファイルの先頭に行を足して消す編集である。j は 1 回ごとに 1 行進むので、回数は -benchtime で、見えている行の数の半分（1,000 回）より少なくする。
+// zR の組、unchanged は <Leader>z の 2 回、edit はファイルの先頭に行を足して消す編集である。j は 1 回ごとに 1 行進むので、回数は -benchtime で、見えている行の数の半分（1,000 回）より少なくする。
 func BenchmarkDiffFoldKey(b *testing.B) {
-	for _, op := range []struct{ name, keys string }{{"draw", ""}, {"move", "j"}, {"toggle", "zaza"}, {"all", "zMzR"}, {"edit", "ggOx<Esc>dd"}} {
+	for _, op := range []struct{ name, keys string }{{"draw", ""}, {"move", "j"}, {"toggle", "zaza"}, {"all", "zMzR"}, {"unchanged", "<Space>z<Space>z"}, {"edit", "ggOx<Esc>dd"}} {
 		for _, layout := range []string{"none", "open", "closed"} {
 			b.Run(op.name+"/"+layout, func(b *testing.B) {
 				e := diffFoldBenchEditor(b, layout)

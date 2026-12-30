@@ -64,6 +64,8 @@ type head struct {
 	before int
 	// changed は、見比べの間に、隠した画面の行のうち、差分の塊に入る行の数である（pair.go）。
 	changed int
+	// plain は、未変更の範囲を閉じたものかである（unchanged.go）。
+	plain bool
 }
 
 // hidden は、範囲が隠す行の数を返す。
@@ -328,9 +330,11 @@ func (t *Table) refresh() {
 }
 
 // Empty は、折りたためる範囲が 1 つも無いかを返す。見比べの間の表では、両側に無いかを返す。
+// 変更の無い行の並びをまとめて閉じる切り替えを始めていれば、未変更の範囲も数える。
 func (t *Table) Empty() bool {
 	if t != nil && t.pair != nil {
-		return t.pair.tables[0].none() && t.pair.tables[1].none()
+		p := t.pair
+		return p.tables[0].none() && p.tables[1].none() && (!p.blocks || len(p.unchanged) == 0)
 	}
 	return t.none()
 }

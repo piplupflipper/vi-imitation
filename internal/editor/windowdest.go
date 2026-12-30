@@ -58,7 +58,7 @@ func (w *windowWait) dest(in keyInput) inputDest {
 }
 
 // inputSource は、コマンドを打った画面である。client c の端末と、コマンドを打った部品の client comp（タブで打ったなら nil）からなる。
-// 窓を待つ間（windowWait.dest）と、外部のコマンドの実行中（shellReplaced）に受けた入力が、その画面に続けて打ったものかを見分ける。
+// 窓を待つ間（windowWait.dest）と、外部のコマンドの実行中（settleTyped）に受けた入力が、その画面に続けて打ったものかを見分ける。
 type inputSource struct {
 	c    *clientView
 	comp *component
@@ -95,11 +95,17 @@ func (q *keyQueue) dropMouse(w *windowWait) {
 	q.dropDest(func(k keyInput) bool { return w.dest(k) == destDrop })
 }
 
-// dropDest は、列から drop が true を返す入力を捨て、捨てたものがあったかを返す。
+// dropDest は、列と、取っておいているもの（closingInput）から、drop が true を返す入力を捨て、捨てたものがあったかを返す。
 func (q *keyQueue) dropDest(drop func(keyInput) bool) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return q.discard(func(_ int, k keyInput) bool { return drop(k) })
+	had := q.discard(func(_ int, k keyInput) bool { return drop(k) })
+	for _, cl := range q.closing {
+		n := len(cl.kept)
+		cl.kept = slices.DeleteFunc(cl.kept, drop) // <C-c> は取っておかない（add）ので、中断の印には関わらない
+		had = had || len(cl.kept) < n
+	}
+	return had
 }
 
 // detach は、列の中の、待ち w の窓に渡すキーと貼り付けを、元の client の端末で受けたものにする。

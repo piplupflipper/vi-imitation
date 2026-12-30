@@ -2,6 +2,7 @@ package editor
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -221,6 +222,46 @@ func TestClosingPopupKeepsOrder(t *testing.T) {
 		m.h.eventually("捨てた知らせ", func() bool { return strings.Contains(m.h.e.viewOf(m.c).message.Text, windowDiscards) })
 		m.wantText("遅れた dd", "ne\ntwo\nthree")
 	})
+}
+
+// 閉じかけの部品の client の接続が終わるまで取っておいたキーも、外部のコマンドの実行中に画面が替わったら、替わる前に受け取ったものだけを
+// 捨てる（waitscreen.go。#1158）。接続が終わるのは、実行が終わった後である。元の client のものにした、部品の client のキー（取っておかずに
+// 列に入るもの）も同じである。
+//
+// req: FR-67, FR-81
+func TestClosingPopupKeptScreenChanged(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+	for _, by := range []string{"元の client", "部品の client"} {
+		t.Run(by, func(t *testing.T) {
+			m := startClosing(t)
+			dir := m.h.e.cfg.WorkDir
+			typed := m.peer.keys
+			if by == "部品の client" {
+				typed = m.comp.keys
+			}
+			m.comp.keys("<Esc>:r !touch started; while [ ! -e go ]; do sleep 0.01; done<CR>")
+			waitFile(t, filepath.Join(dir, "started"))
+			typed("dd")
+			m.h.arrived()
+			m.h.e.do(func() {
+				m.h.e.withView(m.c, func() {
+					if _, _, err := m.h.e.editorOpen(ext.EditorOpenParams{Path: filepath.Join(dir, "b.txt"), Focus: true}); err != nil {
+						t.Error(err)
+					}
+				})
+			})
+			m.h.e.do(func() {}) // 替わったことを記録する、次の周回を待つ（noteWaits）
+			typed("x")
+			m.h.arrived()
+			if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			m.h.eventually("外部のコマンドの終わり", func() bool { return m.h.e.shell == nil })
+			m.comp.term.closeInput()
+			m.h.eventually("替わった後の x", func() bool { return m.h.e.keys.empty() && m.h.bufferTextInLoop("b.txt") == "ne\ntwo\nthree" })
+			m.wantText("元のファイル", opensText)
+		})
+	}
 }
 
 // 閉じかけの部品の client で受けた <C-c> を、元の client の端末で受けたことにしても、中断の印は列とそろう（#1152 と同じ。印だけが残ると、

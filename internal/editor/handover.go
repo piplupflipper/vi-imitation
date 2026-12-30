@@ -137,7 +137,7 @@ func (e *Editor) startTerminalShell(bs *bufferState, req *ex.ShellRequest, repla
 		return
 	}
 	e.termSeq++
-	job := &shellJob{bs: bs, client: e.op, comp: e.typedComp(), req: req, cancel: func() {}, replay: replay, terminal: true, id: e.termSeq}
+	job := &shellJob{bs: bs, client: e.op, waitScreen: e.waitScreen(), req: req, cancel: func() {}, replay: replay, terminal: true, id: e.termSeq}
 	e.shell = job
 	h.RunInTerminal(TerminalJob{
 		ID:       job.id,
@@ -601,7 +601,7 @@ func (e *Editor) startElevatedSave(bs *bufferState, a ex.Action, rest []ex.Actio
 	cmds = append(cmds, TerminalCommand{Argv: argv("tee", pe.path), Input: data.Bytes(), PipeInput: true, DiscardOutput: true})
 	e.termSeq++
 	job := &shellJob{
-		bs: target, client: e.op, comp: e.typedComp(), cancel: func() {}, terminal: true, id: e.termSeq,
+		bs: target, client: e.op, waitScreen: e.waitScreen(), cancel: func() {}, terminal: true, id: e.termSeq,
 		save: &elevatedSave{path: pe.path, own: pe.own, made: pe.dir, version: target.buf.Version(), skipped: pe.skipped, action: a, rest: rest, from: bs},
 	}
 	e.shell = job

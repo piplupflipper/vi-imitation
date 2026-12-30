@@ -284,11 +284,14 @@ func (f *floatContent) appendable() bool {
 const popupDecorationOwner = " popup"
 
 // tab は、読み込んでいる client のカーソルのあるタブを返す。フォーカスのあるポップアップがあれば、それを開いたときのタブである。
-func (e *Editor) tab() *bufferState {
-	if f := e.float; f != nil && f.focused {
+func (e *Editor) tab() *bufferState { return e.viewFields.tab() }
+
+// tab は、画面の状態 v の、カーソルのあるタブを返す（Editor.tab）。
+func (v *viewFields) tab() *bufferState {
+	if f := v.float; f != nil && f.focused {
 		return f.base
 	}
-	return e.cur
+	return v.cur
 }
 
 // floatViewport は、ポップアップのバッファのページ単位のスクロール（command.State.Viewport）を、窓の表示領域につなぐ口である。

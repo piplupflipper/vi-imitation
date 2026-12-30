@@ -67,6 +67,7 @@ GitHub で分けたファイルを開いたときは、ほかのファイルの�
 - [タブとジャンプ](usage/09-tabs-jumps.md)
   - [同じ window の複数の client](usage/09-tabs-jumps.md#同じ-window-の複数の-client)
   - [2 つのファイルを見比べる](usage/09-tabs-jumps.md#2-つのファイルを見比べる)
+  - [変更の無い行をまとめて閉じる](usage/09-tabs-jumps.md#変更の無い行をまとめて閉じる)
 - [囲みと行のずらし](usage/10-surround.md)
   - [タグで囲む](usage/10-surround.md#タグで囲む)
   - [囲みのテキストオブジェクト](usage/10-surround.md#囲みのテキストオブジェクト)

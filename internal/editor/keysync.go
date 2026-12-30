@@ -118,8 +118,7 @@ func (e *Editor) keyReplayAnswered(c *clientView, w *replayWait, r *exthost.Quer
 		}
 	}
 	rest := w.rest
-	inSplit := w.float != nil && w.float.pane
-	if err == nil && (!inSplit || w.leftPane || w.exec != nil) && !e.replayStays(w) {
+	if err == nil && !w.resumesInPane() && !e.replayStays(w) {
 		// ほかの拡張機能などが、カーソルのある画面を替えた（#1149、#1150）。続きをペインで再生するときは、元のタブが替わっていてもよい。
 		err = errReplayMoved(w)
 	}
@@ -138,7 +137,7 @@ func (e *Editor) keyReplayAnswered(c *clientView, w *replayWait, r *exthost.Quer
 	// 待つ間にペインが閉じ、元のタブで続ける理由も無ければ、続きのキーの受け手が決まらない。元のタブで続けると、ペインへのつもりの
 	// キーが本文を書き換えるので、再生を止める（PR #1100 のレビューの必須 2）。
 	inPane := false
-	if f := w.float; inSplit && !w.leftPane && w.exec == nil {
+	if f := w.float; w.resumesInPane() {
 		switch {
 		case !slices.Contains(e.panes, f):
 			if err == nil {
