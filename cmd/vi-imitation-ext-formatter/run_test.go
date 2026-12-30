@@ -333,7 +333,8 @@ func TestRunFormatter(t *testing.T) {
 	writeScript(t, root, "bin/upper", `tr a-z A-Z; echo "$1|$(pwd)" >&2`)
 	writeScript(t, root, "bin/args", `printf '%s\n' "$@"; pwd`)
 	writeScript(t, root, "bin/fail", `printf '\n\033[31merror\033[0m: line 3: unexpected token\nmore\n' >&2; exit 3`)
-	writeScript(t, root, "bin/slow", `sleep 10`)
+	// 自分では終わらない整形ツール。走り始めたら、作業ディレクトリに started を作る。
+	writeScript(t, root, "bin/endless", `: >started; while :; do sleep 60; done`)
 	writeScript(t, root, "bin/empty", `cat >/dev/null`)
 	writeScript(t, root, "bin/binary", `printf '\377\n'`)
 	t.Setenv("VIRTUAL_ENV", "")
@@ -341,7 +342,10 @@ func TestRunFormatter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.timeout = 300 * time.Millisecond
+	// 時間の上限を確かめる整形ツール（endless）のほかは、上限に頼らない。上限は、整形ツールが止まったときにテストを終わらせるためだけに使う。
+	cfg.timeout = time.Minute
+	short := *cfg
+	short.timeout = 300 * time.Millisecond
 	path := filepath.Join(root, "src", "a b.txt")
 	if err = os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -366,25 +370,22 @@ func TestRunFormatter(t *testing.T) {
 
 	for _, c := range []struct {
 		name string
+		cfg  *config
 		f    formatterConfig
 		path string
 		want string
 	}{
-		{"見つからない", formatterConfig{Name: "nosuch", Command: "nosuch"}, path, "整形ツール nosuch が見つからない（node_modules/.bin、.venv/bin、PATH を探した）"},
-		{"失敗", formatterConfig{Name: "fail", Command: "fail"}, path, "整形ツール fail が失敗した（終了コード 3）: error: line 3: unexpected token"},
-		{"時間の上限", formatterConfig{Name: "slow", Command: "slow"}, path, "整形ツール slow が 300ms で終わらなかった"},
-		{"空の出力", formatterConfig{Name: "empty", Command: "empty"}, path, "整形ツール empty が空の出力を返したので、適用しなかった"},
-		{"正しくない UTF-8", formatterConfig{Name: "binary", Command: "binary"}, path, "整形ツール binary が正しくない UTF-8 を出力したので、適用しなかった"},
-		{"パスの要る整形ツール", formatterConfig{Name: "args", Command: "args", Args: []string{"{path}"}}, "", "整形ツール args は引数にファイルのパスが要るので、ファイルの無いバッファを整形できない"},
+		{"見つからない", cfg, formatterConfig{Name: "nosuch", Command: "nosuch"}, path, "整形ツール nosuch が見つからない（node_modules/.bin、.venv/bin、PATH を探した）"},
+		{"失敗", cfg, formatterConfig{Name: "fail", Command: "fail"}, path, "整形ツール fail が失敗した（終了コード 3）: error: line 3: unexpected token"},
+		{"時間の上限", &short, formatterConfig{Name: "endless", Command: "endless"}, path, "整形ツール endless が 300ms で終わらなかった"},
+		{"空の出力", cfg, formatterConfig{Name: "empty", Command: "empty"}, path, "整形ツール empty が空の出力を返したので、適用しなかった"},
+		{"正しくない UTF-8", cfg, formatterConfig{Name: "binary", Command: "binary"}, path, "整形ツール binary が正しくない UTF-8 を出力したので、適用しなかった"},
+		{"パスの要る整形ツール", cfg, formatterConfig{Name: "args", Command: "args", Args: []string{"{path}"}}, "", "整形ツール args は引数にファイルのパスが要るので、ファイルの無いバッファを整形できない"},
 	} {
-		start := time.Now()
-		_, err := runFormatter(ctx, cfg, c.f, c.path, "abc\n")
+		_, err := runFormatter(ctx, c.cfg, c.f, c.path, "abc\n")
 		var fe *formatError
 		if !errors.As(err, &fe) || fe.Error() != c.want {
 			t.Errorf("%s: %v, want %q", c.name, err, c.want)
-		}
-		if d := time.Since(start); d > 5*time.Second {
-			t.Errorf("%s: %v かかった", c.name, d)
 		}
 	}
 
@@ -393,16 +394,73 @@ func TestRunFormatter(t *testing.T) {
 		t.Errorf("空の入力の empty = %q, %v", out, err)
 	}
 
-	// 本体が取り消したら（$/cancel）、整形ツールを止めて ctx の誤りを返す。
-	cctx, cancel := context.WithCancel(ctx)
-	time.AfterFunc(50*time.Millisecond, cancel)
-	cfg.timeout = 10 * time.Second
-	start := time.Now()
-	if _, err := runFormatter(cctx, cfg, formatterConfig{Name: "slow", Command: "slow"}, path, ""); !errors.Is(err, context.Canceled) {
-		t.Errorf("取り消した slow: %v, want context.Canceled", err)
+	// 本体が取り消したら（$/cancel）、整形ツールを止めて ctx の誤りを返す。取り消すのは、整形ツールが走り始めてからである。
+	canceledPath := filepath.Join(root, "canceled", "a.txt")
+	if err := os.MkdirAll(filepath.Dir(canceledPath), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Errorf("取り消した slow が %v かかった", d)
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := runFormatter(cctx, cfg, formatterConfig{Name: "endless", Command: "endless"}, canceledPath, "")
+		done <- err
+	}()
+	for started := filepath.Join(filepath.Dir(canceledPath), "started"); ; {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("取り消す前に endless が終わった: %v", err)
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Errorf("取り消した endless: %v, want context.Canceled", err)
+	}
+}
+
+// 整形ツールを起動する前に、本体が取り消したか（$/cancel）、時間の上限を超えたときも、起動した後と同じ誤りを返し、整形ツールを起動しない。
+// 起動できないという知らせにすると、マクロとドットリピートの再生の gq を <C-c> で取り消した利用者に、整形ツールの不具合のように見える（#1184）。
+// 起動できない整形ツールは、起動できないと知らせる。
+//
+// req: FR-175
+func TestRunFormatterStoppedBeforeStart(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PATH", "/usr/bin:/bin")
+	ran := filepath.Join(root, "ran")
+	touch := formatterConfig{Name: "touch", Command: writeScript(t, root, "bin/touch", `: >"`+ran+`"`)}
+	cfg, err := parseSettings(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "a.txt")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := runFormatter(ctx, cfg, touch, path, "x\n"); !errors.Is(err, context.Canceled) {
+		t.Errorf("起動の前の取り消し: %v, want context.Canceled", err)
+	}
+
+	expired := *cfg
+	expired.timeout = 0
+	var fe *formatError
+	if _, err := runFormatter(context.Background(), &expired, touch, path, "x\n"); !errors.As(err, &fe) || fe.Error() != "整形ツール touch が 0s で終わらなかった" {
+		t.Errorf("起動の前の時間の上限: %v, want 時間の上限の誤り", err)
+	}
+	if _, err := os.Stat(ran); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("整形ツールを起動した（%v）", err)
+	}
+
+	// 1 行目に書いた解釈のプログラムが無いスクリプト。
+	bad := filepath.Join(root, "bin", "bad")
+	if err := os.WriteFile(bad, []byte("#!"+filepath.Join(root, "nosuch")+"\n"), 0o700); err != nil { //nolint:gosec // テストの整形ツールは実行できるファイルにする
+		t.Fatal(err)
+	}
+	if _, err := runFormatter(context.Background(), cfg, formatterConfig{Name: "bad", Command: bad}, path, "x\n"); !errors.As(err, &fe) || !strings.HasPrefix(fe.Error(), "整形ツール bad を起動できない: ") {
+		t.Errorf("起動できない整形ツール: %v, want 起動できない誤り", err)
 	}
 }
 
