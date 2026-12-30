@@ -71,17 +71,17 @@ type Renderer struct {
 	// TabLine は、タブの行（Frame.Tabs）を出す場合である（設定の tabline.show）。ゼロ値はタブが 1 つでも出す（TabLineAlways）。
 	TabLine TabLineMode
 
-	// tabStop は、Render（render）が描いている Frame の TabStop（タブ文字の表示幅。FR-161）である。0 以下なら DefaultTabStop を使う。
-	// Render の始めに入れ、描画の中でタブ幅を使う箇所（本文、ステータス行、ポップアップの幅など）が読む。
+	// tabStop は、描いている Frame か Content の TabStop（タブ文字の表示幅。FR-161）である。0 以下なら DefaultTabStop を使う。
+	// Render と drawBody の始めに入れ、描画の中でタブ幅を使う箇所（本文、ステータス行、ポップアップの幅など）が読む。
 	tabStop int
-	// rule は、render が描いている Frame のバッファの行を並べる規則（タブ文字の幅と、空白の記号。whitespace.go）である。
-	// render の始めに Frame の TabStop と Whitespace から作り、本文、カーソルの位置、折り返し（wrapper）が読む。
+	// rule は、drawBody が描いているバッファの行を並べる規則（タブ文字の幅と、空白の記号。whitespace.go）である。
+	// drawBody の始めに LineLayout から作り、本文、カーソルの位置、折り返し（wrapper）が読む。
 	rule lineRule
-	// nowrap は、render が描いている Frame の折り返さない塊（LineLayout.NoWrap。nowrap.go）である。行を折り返すときだけ読む（block）。
-	// 次の render までは、直前の描画の塊として、マウスの横のホイール（NoWrapBlock、SetNoWrapLeft）が読む。
+	// nowrap は、drawBody が描いているバッファの折り返さない塊（LineLayout.NoWrap。nowrap.go）である。行を折り返すときだけ読む（block）。
+	// 次の drawBody までは、直前の描画の塊として、マウスの横のホイール（NoWrapBlock、SetNoWrapLeft）が読む。
 	nowrap *NoWraps
-	// folds は、render が描いている Frame の折りたたみの表（Frame.Folds。fold.go）である。
-	// 次の render までは、スクロールバーのつまみの位置（ScrollbarTop）を数えるのに使う。
+	// folds は、drawBody が描いているバッファの折りたたみの表（Frame.Folds。fold.go）である。
+	// 次の drawBody までは、スクロールバーのつまみの位置（ScrollbarTop）を数えるのに使う。
 	folds *fold.Table
 
 	// top は、表示領域の最初の行の番号（0 から数える）である。閉じた範囲の中の行にはならない（残る行にする。setView）。
@@ -99,15 +99,15 @@ type Renderer struct {
 	// skip は、行を折り返すとき、最初の行（top）を折り返した見た目の行のうち、表示領域より上に隠す行数である
 	// （Vim の w_skipcol を見た目の行で数えたもの）。最初の行が表示領域より高く、カーソルがその行にあるときだけ 0 でない（scroll）。
 	skip int
-	// margins は、render が描いている Frame の余白（Frame.Margins。FR-174）である。scroll が読む。
+	// margins は、drawBody が描いているバッファの余白（Content.Margins。FR-174）である。scroll が読む。
 	margins Margins
 	// valid は、直前に縦の位置をカーソルに合わせて決めたときの入力である。次の描画で同じなら、最初の行を決め直さない（scroll）。
 	// スクロールの位置を変える口（SetScroll など）は、ゼロ値に戻して決め直させる。
 	valid topKey
-	// smooth は、render が描いている Frame が、行を折り返し、どの行も途中の見た目の行から見せる（Frame.SmoothScroll。smoothscroll.go）ことを
+	// smooth は、drawBody が、行を折り返し、どの行も途中の見た目の行から見せて描いている（Content.SmoothScroll。smoothscroll.go）ことを
 	// 表す。このときは、上の skip が、カーソルの行と行の高さによらず 0 でなくなる。
 	smooth bool
-	// showTail は、render が描いている Frame の ShowTail である。smooth のときだけ読む。
+	// showTail は、drawBody が描いているバッファの Content.ShowTail である。smooth のときだけ読む。
 	showTail bool
 	// smoothAt は、smooth のときに、直前に縦の位置を決めたときの入力である。smooth でない描画でゼロ値に戻す。
 	smoothAt smoothKey
@@ -123,7 +123,7 @@ type Renderer struct {
 	// heights は、1 回の Render の中で数えた、行の見た目の行の数の覚え（行の番号から数）である。Render の始めに空にする。
 	heights map[int]int
 	// curMemo は、1 回の描画の中で求めたカーソルの配置（placeCursor）の覚えである。本文とタブの行（ルーラーの部品）が
-	// 同じ Frame のカーソルを求めるので、長い行を 2 回数えないようにする。render の始めに空にする。
+	// 同じ入力（body）のカーソルを求めるので、長い行を 2 回数えないようにする。drawBody の始めに空にする。
 	curMemo cursorMemo
 
 	// gutter と numWidth は、直前の Render（layout）で決めた、印の列の列数と、行番号の列の列数（出さなければ 0）である。
@@ -300,30 +300,38 @@ type cursorPlace struct {
 // タブの行を出すとき（f.Tabs と TabLine。tabLineShown）は、一番上の行をタブの行にし、残りをその下に描く。
 func (r *Renderer) Render(f *Frame) Screen {
 	r.tabStop = f.TabStop
+	b := newBody(f)
 	if r.tabLineShown(f) {
-		return r.renderWithTabLine(f)
+		return r.renderWithTabLine(f, b)
 	}
 	r.tabRows = 0
-	return r.render(f)
+	return r.render(f, b)
 }
 
-// render は、タブの行を除いた Render である。
-func (r *Renderer) render(f *Frame) Screen {
-	theme := r.Theme
-	if theme == nil {
-		theme = DefaultTheme()
+// themeOrDefault は、描画に使う色の対応（Theme。nil なら DefaultTheme）を返す。
+func (r *Renderer) themeOrDefault() Theme {
+	if r.Theme == nil {
+		return DefaultTheme()
 	}
-	r.tabStop = f.TabStop
-	r.rule = newLineRule(f.LineLayout, r.symbol)
-	r.nowrap = f.NoWrap
-	r.folds = f.Folds
-	r.margins = f.Margins
-	text := f.Text
+	return r.Theme
+}
+
+// drawBody は、画面の大きさの格子を作り、バッファの表示領域に b の本文、印の列、行番号の列を描く。
+// カーソルが表示領域に収まるように、縦と横のスクロールの位置を更新する。描いた格子とバッファ（b.Text が nil なら空のバッファ）と、
+// カーソルの配置を返す。画面の全体（render）と、窓の中（renderContent）が使う。
+func (r *Renderer) drawBody(b *body) (*Grid, Text, cursorPlace) {
+	theme := r.themeOrDefault()
+	r.tabStop = b.TabStop
+	r.rule = newLineRule(b.LineLayout, r.symbol)
+	r.nowrap = b.NoWrap
+	r.folds = b.Folds
+	r.margins = b.Margins
+	text := b.Text
 	if text == nil {
 		text = emptyText{}
 	}
 	g := NewGrid(r.Width, r.Height)
-	r.layout(f)
+	r.layout(b)
 	r.hits.reset()
 	r.hits.lines = text.LineCount()
 	if r.heights == nil {
@@ -331,24 +339,24 @@ func (r *Renderer) render(f *Frame) Screen {
 	}
 	clear(r.heights)
 	r.curMemo = cursorMemo{}
-	cur := r.placeCursor(text, f)
+	cur := r.placeCursor(text, &b.Content)
 	prevTop := r.top
-	r.smooth, r.showTail = r.wrap && f.SmoothScroll, f.ShowTail
+	r.smooth, r.showTail = r.wrap && b.SmoothScroll, b.ShowTail
 	resized := !r.smooth && r.fitHeight(text, cur) // smooth のときの大きさの変化は、scrollSmooth が扱う
 	if r.center {
 		r.center = false
 		r.centerCursor(text, cur)
 	}
 	r.scroll(text, cur)
-	r.fitDiff(f, text, cur, prevTop)
+	r.fitDiff(b, text, cur, prevTop)
 	if resized {
 		r.fracRow = r.cursorRow(text, cur) + 1
 	}
 	r.rendered, r.rows = true, r.textRows()
 
 	rows := r.textRows()
-	r.buildView(text, f, rows)
-	d := drawer{r: r, g: g, theme: theme, text: text, f: f, cur: cur}
+	r.buildView(text, b, rows)
+	d := drawer{r: r, g: g, theme: theme, text: text, f: b, cur: cur}
 	if cur.fold {
 		// 閉じた範囲のカーソルは、残る行の先頭の文字に描く（cursorScreen）。
 		d.cur.line, d.cur.byte = r.folds.Head(cur.line), 0
@@ -386,12 +394,32 @@ func (r *Renderer) render(f *Frame) Screen {
 		}
 	}
 	d.drawMarks(rows)
+	return g, text, cur
+}
+
+// bodyCursor は、表示領域の row 行目、col 列目に置く端末のカーソルを、b のモードに合わせた形にして返す。
+func (r *Renderer) bodyCursor(b *body, row, col int) Cursor {
+	c := Cursor{Row: row, Col: col, Shape: CursorBlock, Visible: r.textRows() > 0 && r.textWidth() > 0}
+	switch {
+	case b.Mode == ModeInsert:
+		c.Shape = CursorBar
+	case b.OperatorPending:
+		c.Shape = CursorUnderline
+	}
+	return c
+}
+
+// render は、タブの行を除いた Render である。b は、newBody で f から作ったものである。
+func (r *Renderer) render(f *Frame, b *body) Screen {
+	theme := r.themeOrDefault()
+	g, text, cur := r.drawBody(b)
+	rows := r.textRows()
 	area := textArea{top: 0, rows: rows, width: r.Width}
 	r.drawIntro(g, f.Intro, area)
-	r.drawBand(g, theme, f, text, cur, area)
+	r.drawBand(g, theme, f.Band, b, text, cur, area)
 	r.drawScrollbar(g, theme, f.Scrollbar, text, area)
 	r.drawProgress(g, theme, f.Progress, area)
-	curRow, curCol := r.cursorScreen(text, f, cur)
+	curRow, curCol := r.cursorScreen(text, b, cur)
 	var listCursor *Cursor
 	switch {
 	case f.List != nil && rows > 0:
@@ -414,7 +442,7 @@ func (r *Renderer) render(f *Frame) Screen {
 		var menu rect
 		hasMenu := false
 		if m := f.InsertCompletion; m != nil {
-			menu, hasMenu = r.drawInsertMenu(g, theme, m, text, f, curRow, curCol, rows)
+			menu, hasMenu = r.drawInsertMenu(g, theme, m, text, &b.Content, curRow, curCol, rows)
 			if hasMenu && f.InsertCompletionDoc != nil {
 				r.drawInsertDoc(g, theme, f.InsertCompletionDoc, menu, curRow, rows)
 			}
@@ -423,16 +451,7 @@ func (r *Renderer) render(f *Frame) Screen {
 			r.drawSignature(g, theme, f.Signature, menu, hasMenu, curRow, curCol, rows)
 		}
 	}
-	screen := Screen{Grid: g, Cursor: Cursor{
-		Row: curRow, Col: curCol, Shape: CursorBlock,
-		Visible: rows > 0 && r.textWidth() > 0,
-	}}
-	switch {
-	case f.Mode == ModeInsert:
-		screen.Cursor.Shape = CursorBar
-	case f.OperatorPending:
-		screen.Cursor.Shape = CursorUnderline
-	}
+	screen := Screen{Grid: g, Cursor: r.bodyCursor(b, curRow, curCol)}
 	if listCursor != nil {
 		screen.Cursor = *listCursor
 	}
@@ -476,39 +495,39 @@ func (r *Renderer) render(f *Frame) Screen {
 // 行を折り返すとき（layout が決めた r.wrap）は、見た目の行と、その行の中の列も求める（wrapper.cursor）。
 // そのときの表示の列（ルーラーに出す列）は、">" の列も数える折り返すときの列（wrapper.vcolAt の doc）にする（Vim と同じ）。
 // 折り返すときは、行の先頭から 1 回だけ数える（行の先頭からの表示の列は使わないので数えない）。
-// 同じ Render の中で同じ Frame と同じ並び（折り返すか、本文の幅）なら、前に求めた配置を返す（curMemo）。
-func (r *Renderer) placeCursor(text Text, f *Frame) cursorPlace {
-	key := cursorMemo{ok: true, f: f, wrap: r.wrap, width: r.textWidth()}
-	if m := r.curMemo; m.ok && m.f == key.f && m.wrap == key.wrap && m.width == key.width {
+// 同じ Render の中で同じ c と同じ並び（折り返すか、本文の幅）なら、前に求めた配置を返す（curMemo）。
+func (r *Renderer) placeCursor(text Text, c *Content) cursorPlace {
+	key := cursorMemo{ok: true, c: c, wrap: r.wrap, width: r.textWidth()}
+	if m := r.curMemo; m.ok && m.c == key.c && m.wrap == key.wrap && m.width == key.width {
 		return m.p
 	}
 	var p cursorPlace
-	line := min(max(f.Cursor.Line, 0), text.LineCount()-1)
+	line := min(max(c.Cursor.Line, 0), text.LineCount()-1)
 	if g := r.block(line); g != nil {
 		// 折り返さない塊の行は、折り返さないときと同じく数える（FR-388）。
-		p = r.placeColumn(text, f)
+		p = r.placeColumn(text, c)
 		p.nowrap = true
 		p.blank = text.Line(line) == ""
 		p.x = p.col - g.left()
-		if r.heights != nil && f.Text != nil {
+		if r.heights != nil && c.Text != nil {
 			r.heights[line] = 1
 		}
 	} else if r.wrap {
 		w := r.wrapper()
 		// 行の見た目の行の数も同じ 1 回で数えて覚える（スクロールがカーソルの行の高さを数え直さないため）。
-		off, c, rows := w.cursorRows(line, text.Line(line), max(f.Cursor.Byte, 0), f.Mode != ModeInsert)
-		p = cursorPlace{line: line, byte: off, row: c.row, x: c.x, col: w.vcol(c)}
+		off, at, rows := w.cursorRows(line, text.Line(line), max(c.Cursor.Byte, 0), c.Mode != ModeInsert)
+		p = cursorPlace{line: line, byte: off, row: at.row, x: at.x, col: w.vcol(at)}
 		p.end = p.col + 1
-		if r.heights != nil && f.Text != nil {
+		if r.heights != nil && c.Text != nil {
 			r.heights[line] = rows
 		}
 	} else {
-		p = r.placeColumn(text, f)
+		p = r.placeColumn(text, c)
 	}
 	p.at = p.byte
-	if s := text.Line(p.line); r.rule.conceal.Hidden(p.line, s, f.Cursor.Byte) {
+	if s := text.Line(p.line); r.rule.conceal.Hidden(p.line, s, c.Cursor.Byte) {
 		// 隠した文字の上のカーソルは、後ろの見える文字のセルに描き、ルーラーには実際の位置を出す（FR-369）。
-		p.at = f.Cursor.Byte
+		p.at = c.Cursor.Byte
 	}
 	if r.folded(p.line) {
 		p.fold, p.row, p.x = true, 0, 0
@@ -521,7 +540,7 @@ func (r *Renderer) placeCursor(text Text, f *Frame) cursorPlace {
 // cursorMemo は、placeCursor の覚えである（Renderer.curMemo）。
 type cursorMemo struct {
 	ok    bool
-	f     *Frame
+	c     *Content
 	wrap  bool
 	width int
 	p     cursorPlace
@@ -532,10 +551,10 @@ type cursorMemo struct {
 // 仮想テキストの前に置く。行末の位置も、行末の位置の仮想テキストの前に置く（Neovim 0.12.5 と同じ。FR-232）。
 //
 // req: FR-232
-func (r *Renderer) placeColumn(text Text, f *Frame) cursorPlace {
-	line := min(max(f.Cursor.Line, 0), text.LineCount()-1)
+func (r *Renderer) placeColumn(text Text, c *Content) cursorPlace {
+	line := min(max(c.Cursor.Line, 0), text.LineCount()-1)
 	s := text.Line(line)
-	return r.placeColumnAt(line, s, min(max(f.Cursor.Byte, 0), len(s)), f.Mode == ModeInsert)
+	return r.placeColumnAt(line, s, min(max(c.Cursor.Byte, 0), len(s)), c.Mode == ModeInsert)
 }
 
 // placeColumnAt は、placeColumn の、line 行目（テキスト s）のバイトの位置 b にカーソルを置く部分である。insert ならインサートモードの
@@ -686,7 +705,7 @@ type drawer struct {
 	g     *Grid
 	theme Theme
 	text  Text
-	f     *Frame
+	f     *body // 描く入力
 	cur   cursorPlace
 	// lines は、表示領域の最初の行から下へ並ぶ、見えるバッファの行の番号である（collectLines。fold.go）。
 	// diags、hls、sel と、印と行番号の列の色（signsByLine、gutterByLine）は、この並びの何番目か（slot）で引く。

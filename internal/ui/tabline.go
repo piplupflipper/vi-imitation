@@ -98,10 +98,10 @@ func (r *Renderer) tabLineSegs(ids []string, theme Theme, base Attr, text Text, 
 // 幅が足りなければ、ステータス行と同じく右の部品を優先し、左の部品を右の端で切る。
 // ステータス行の部品の色は、StyleTabLineFill の色の上に重ねる。
 //
-// タブの見出しは drawTabs が描く。
+// タブの見出しは drawTabs が描く。b は、本文を描いた入力（render の b）で、ルーラーの部品のカーソルの配置を求めるのに使う。
 //
 // req: FR-62, FR-87, FR-92
-func (r *Renderer) drawTabLine(g *Grid, theme Theme, f *Frame) {
+func (r *Renderer) drawTabLine(g *Grid, theme Theme, f *Frame, b *body) {
 	fill := theme.attr(StyleTabLineFill)
 	for c := range r.Width {
 		g.set(0, c, blank(fill))
@@ -114,7 +114,7 @@ func (r *Renderer) drawTabLine(g *Grid, theme Theme, f *Frame) {
 	if text == nil {
 		text = emptyText{}
 	}
-	cur := r.placeCursor(text, f)
+	cur := r.placeCursor(text, &b.Content)
 	// タブの見出しの並びは、左、右の順で最初のものだけを残す。
 	seen := false
 	keepFirstTabs := func(segs []statusSeg) []statusSeg {
@@ -245,22 +245,18 @@ func sumTo(widths []int, from, to int) int {
 
 // renderWithTabLine は、タブの行を出すときの Render である。バッファの表示領域からステータス行とコマンドラインの行までを、
 // 1 行低い画面として描き、その下に 1 行ずらして置き、空いた一番上の行にタブの行を描く。
-func (r *Renderer) renderWithTabLine(f *Frame) Screen {
+func (r *Renderer) renderWithTabLine(f *Frame, b *body) Screen {
 	r.Height--
 	r.tabRows, r.bodyTop = 0, 1
-	body := r.render(f)
+	below := r.render(f, b)
 	r.Height++
 	r.tabRows, r.bodyTop = 1, 0
-	theme := r.Theme
-	if theme == nil {
-		theme = DefaultTheme()
-	}
 	g := NewGrid(r.Width, r.Height)
-	for i := range body.Grid.Height() {
-		g.SetRow(i+1, body.Grid.Row(i))
+	for i := range below.Grid.Height() {
+		g.SetRow(i+1, below.Grid.Row(i))
 	}
-	r.drawTabLine(g, theme, f)
-	cur := body.Cursor
+	r.drawTabLine(g, r.themeOrDefault(), f, b)
+	cur := below.Cursor
 	cur.Row++
 	return Screen{Grid: g, Cursor: cur}
 }

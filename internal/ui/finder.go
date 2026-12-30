@@ -69,16 +69,8 @@ func (r *Renderer) drawFinder(g *Grid, theme Theme, fl *Float) (Cursor, bool) {
 	for _, s := range []*Renderer{in, list} {
 		s.Theme, s.Symbols = theme, r.Symbols
 	}
-	view := *fl.View
-	view.Tabs, view.List, view.Choice, view.Float, view.Diff = nil, nil, nil, nil, nil
-	view.Message, view.HitEnter, view.LineNumbers, view.Search = Message{}, false, LineNumbers{}, nil
-	view.Scrollbar, view.Intro, view.Band, view.Input = nil, nil, nil, nil
-	if view.Mode == ModeCommandLine {
-		view.Mode = ModeNormal
-	}
-	inner := in.render(&view)
-	lv := Frame{Text: fl.List.Text, Cursor: fl.List.Cursor, Decorations: fl.List.Decorations}
-	listed := list.render(&lv)
+	inner := in.renderContent(fl.View)
+	listed := list.renderContent(&Content{Text: fl.List.Text, Cursor: fl.List.Cursor, Decorations: fl.List.Decorations})
 
 	a := theme.attr(StylePopup)
 	sel := theme.attr(StylePopupSelected)

@@ -714,10 +714,10 @@ DAP の REPL も同じ設定で折り返す（2026-12-24、#830）。
 | 設定の切り替え | 描く前に、設定の今の値と比較（`syncConsoleWrap`） |
 | 速さ | カーソルから表示領域の行数の数倍までの行だけを計算 |
 
-`uiConsole` が出力の `ui.Frame.Wrap` を立て、`screenLines` が、出力の表示領域（`consoleOutViewport`）を描く子の Renderer につなぐ。
+`uiConsole` が出力の `ui.Content.Wrap` を立て、`screenLines` が、出力の表示領域（`consoleOutViewport`）を描く子の Renderer につなぐ。
 このため、描画、`gj` と `gk`、スクロール、クリックの位置は、同じ数え方になる。
 
-出力は、どの行も途中の見た目の行から見せる（`ui.Frame.SmoothScroll`、`command.SmoothViewport`、`internal/scroll` の `smooth.go`）。
+出力は、どの行も途中の見た目の行から見せる（`ui.Content.SmoothScroll`、`command.SmoothViewport`、`internal/scroll` の `smooth.go`）。
 本文は、Neovim の `'smoothscroll'` がオフのときと同じ動作である。
 出力も本文と同じにすると、窓より高い返答の後に短い行が 1 つ付いただけで、短い行だけが見えて残りが空き、ホイールでは高い行の途中を見せられない。
 出力の動作は、Neovim の `'smoothscroll'` をオンにしたときの考え方に近いが、Neovim の実装は移植していない。
@@ -746,7 +746,7 @@ DAP の REPL も同じ設定で折り返す（2026-12-24、#830）。
 窓に収まる最後の行へキーで戻ったときは、FR-272 のとおり追従する。
 
 追従しているなら、描いた窓に最後の見た目の行がいつも見えている。
-窓に収まる最後の行へ `j`、検索、`gj` などのキーで来たときは、カーソルの列を変えずに、行の全体が入るまで窓を送る（`ui.Frame.ShowTail`）。
+窓に収まる最後の行へ `j`、検索、`gj` などのキーで来たときは、カーソルの列を変えずに、行の全体が入るまで窓を送る（`ui.Content.ShowTail`）。
 行の全体を入れることを、余白より優先する。
 Neovim 0.12.5 の `gg50j` も、行の全体を見せる。
 

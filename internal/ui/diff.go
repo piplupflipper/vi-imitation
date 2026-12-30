@@ -67,16 +67,16 @@ func (r *Renderer) SetDiffTop(line, fill int) {
 // screenRow は、行 line（表示の最初の行より後ろ）の最初の見た目の行を描く、表示領域の中の行の番号を返す。詰め物の行を数に入れる。
 // 行を折り返すときは、行の高さ（見た目の行の数）を足す。最初の行の途中から描いていれば、隠した見た目の行を引く。
 // line が閉じた範囲に入っていれば、残る行を描く行の番号である。
-func (r *Renderer) screenRow(text Text, f *Frame, line int) int {
+func (r *Renderer) screenRow(text Text, b *body, line int) int {
 	line = r.folds.Head(line)
-	if f.Diff == nil && !r.wrap {
+	if b.Diff == nil && !r.wrap {
 		return r.folds.Index(line) - r.folds.Index(r.top)
 	}
 	row := r.topFill - r.skip
 	for n := r.top; n < line; {
 		row += r.height(text, n)
 		n = r.folds.Next(n)
-		row += f.Diff.fill(n)
+		row += b.Diff.fill(n)
 	}
 	return row
 }
@@ -86,8 +86,8 @@ func (r *Renderer) screenRow(text Text, f *Frame, line int) int {
 //
 // 最初の行が変わったか、見比べを始めたら、その上の詰め物は見せない。ただし最初の行が 0 行目なら全部を見せる（Vim でファイルの先頭まで戻ったときと同じ）。
 // 詰め物の行のためにカーソルの行が表示領域の下に出たら、出なくなるまで 1 行ずつ下へスクロールする。
-func (r *Renderer) fitDiff(f *Frame, text Text, cur cursorPlace, prevTop int) {
-	if f.Diff == nil {
+func (r *Renderer) fitDiff(b *body, text Text, cur cursorPlace, prevTop int) {
+	if b.Diff == nil {
 		r.topFill, r.diffOn = 0, false
 		return
 	}
@@ -95,19 +95,19 @@ func (r *Renderer) fitDiff(f *Frame, text Text, cur cursorPlace, prevTop int) {
 		r.diffOn = true
 		r.topFill = 0
 		if r.top == 0 {
-			r.topFill = f.Diff.fill(0)
+			r.topFill = b.Diff.fill(0)
 		}
 	}
-	r.topFill = min(r.topFill, f.Diff.fill(r.top))
+	r.topFill = min(r.topFill, b.Diff.fill(r.top))
 	rows, line := r.textRows(), r.folds.Head(cur.line)
-	for rows > 0 && r.top < line && r.screenRow(text, f, cur.line)+r.height(text, cur.line)-1 >= rows {
+	for rows > 0 && r.top < line && r.screenRow(text, b, cur.line)+r.height(text, cur.line)-1 >= rows {
 		// 1 画面の行ずつ送る。次の行へ進んだら、その上の詰め物を全部見せた状態から送る。
 		// 行を折り返すときは、カーソルの行の最後の見た目の行が入るまで送る（scrollWrapped と同じく、カーソルの行の全体を見せる）。
 		if r.topFill > 0 {
 			r.topFill--
 		} else {
 			r.top = r.folds.Next(r.top)
-			r.topFill = f.Diff.fill(r.top)
+			r.topFill = b.Diff.fill(r.top)
 		}
 	}
 }

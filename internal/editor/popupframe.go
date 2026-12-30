@@ -10,7 +10,7 @@ import (
 // floatFrame は、ポップアップ f の描画の入力を作る。
 func (e *Editor) floatFrame(f *floatState) *ui.Float {
 	st := f.bs.state
-	view := &ui.Frame{
+	view := &ui.Content{
 		Text:        f.bs.buf,
 		LineLayout:  e.lineLayout(f.bs, false),
 		Margins:     e.marginsFor(st),
@@ -38,7 +38,7 @@ func (e *Editor) floatFrame(f *floatState) *ui.Float {
 		fl.Wide, fl.Footer = true, helpFooter(f.help.width)
 	}
 	if f.kind == floatFinder {
-		fl.List = &ui.Frame{Text: f.list.buf, LineLayout: e.lineLayout(f.list, false), Cursor: f.list.state.Cursor(), Decorations: f.list.decoView}
+		fl.List = &ui.Content{Text: f.list.buf, LineLayout: e.lineLayout(f.list, false), Cursor: f.list.state.Cursor(), Decorations: f.list.decoView}
 		fl.ListCount = len(f.rows)
 	}
 	if f.kind == floatConsole {

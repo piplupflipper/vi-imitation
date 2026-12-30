@@ -81,26 +81,14 @@ func (r *Renderer) drawConsole(g *Grid, theme Theme, fl *Float) (Cursor, bool) {
 	for _, s := range []*Renderer{in, out} {
 		s.Theme, s.Symbols = theme, r.Symbols
 	}
-	strip := func(v *Frame) {
-		v.Tabs, v.List, v.Choice, v.Float, v.Diff = nil, nil, nil, nil, nil
-		v.Message, v.HitEnter, v.LineNumbers, v.Search, v.Highlights = Message{}, false, LineNumbers{}, nil, nil
-		v.Scrollbar, v.Intro, v.Band, v.Input = nil, nil, nil, nil
-		if v.Mode == ModeCommandLine {
-			// コマンドラインは画面の最後の行に描く（Render）。窓の中は、コマンドラインに入る前のノーマルモードとして描く。
-			v.Mode = ModeNormal
-		}
+	inner := in.renderContent(fl.View)
+	outView := con.Output
+	if outView == nil {
+		outView = &Content{}
 	}
-	view := *fl.View
-	strip(&view)
-	inner := in.render(&view)
-	var outView Frame
-	if con.Output != nil {
-		outView = *con.Output
-	}
-	strip(&outView)
 	var outScr Screen
 	if outRows > 0 {
-		outScr = out.render(&outView)
+		outScr = out.renderContent(outView)
 	}
 
 	a := theme.attr(StylePopup)
@@ -197,7 +185,7 @@ func (r *Renderer) drawConsole(g *Grid, theme Theme, fl *Float) (Cursor, bool) {
 // 窓の NormalFloat と違う Pmenu の色になるのと同じく、窓と違う色にする）。
 //
 // req: FR-297
-func (r *Renderer) drawConsoleMenu(g *Grid, theme Theme, m *CompletionMenu, view *Frame, curCol, inRow, top, left, right int) {
+func (r *Renderer) drawConsoleMenu(g *Grid, theme Theme, m *CompletionMenu, view *Content, curCol, inRow, top, left, right int) {
 	col := curCol
 	if view != nil && view.Text != nil && view.Text.LineCount() > 0 {
 		line, at := view.Text.Line(0), view.Cursor.Byte

@@ -120,15 +120,7 @@ func (r *Renderer) drawFloat(g *Grid, theme Theme, fl *Float, curRow, curCol int
 	sub := r.float
 	sub.Width, sub.Height = layout.text.w, box.h-head-layout.footRows+2
 	sub.Theme, sub.Symbols = theme, r.Symbols
-	view := *fl.View
-	view.Tabs, view.List, view.Choice, view.Float, view.Diff = nil, nil, nil, nil, nil
-	view.Message, view.HitEnter, view.LineNumbers, view.Search, view.Highlights = Message{}, false, LineNumbers{}, nil, nil
-	view.Scrollbar, view.Intro, view.Band, view.Input = nil, nil, nil, nil
-	if view.Mode == ModeCommandLine {
-		// コマンドラインは画面の最後の行に描く（Render）。窓の中は、コマンドラインに入る前のノーマルモードとして描く。
-		view.Mode = ModeNormal
-	}
-	inner := sub.render(&view)
+	inner := sub.renderContent(fl.View)
 	// マウスの出来事の位置を解くために、窓の場所と、中のテキストの場所を残す（mouse.go）。「残り N 行」の行はテキストに数えない。
 	r.hits.cover(layout.covered.top, layout.covered.left, layout.covered.h, layout.covered.w)
 	r.hits.float, r.hits.floatOK = layout.text, layout.text.h > 0
@@ -201,9 +193,9 @@ type floatLayout struct {
 	note      string
 }
 
-// wrappedRows は、窓の中のバッファの Frame view を width 列で折り返して描くときの見た目の行の数を返す。limit 行に届いたら、そこで数えるのをやめる
+// wrappedRows は、窓の中のバッファ view を width 列で折り返して描くときの見た目の行の数を返す。limit 行に届いたら、そこで数えるのをやめる
 // （窓は画面より高くならないので、残りを数えても窓の高さは変わらない）。
-func (r *Renderer) wrappedRows(view *Frame, width, limit int) int {
+func (r *Renderer) wrappedRows(view *Content, width, limit int) int {
 	sub := Renderer{Width: width, Symbols: r.Symbols}
 	w := sub.WrapLines(view.LineLayout)
 	n := 0

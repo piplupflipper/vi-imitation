@@ -38,21 +38,21 @@ var (
 	}
 )
 
-// layout は、f に合わせて、印の列と行番号の列の幅と、行を折り返すかを決める。Render の最初に呼ぶ。
+// layout は、b に合わせて、印の列と行番号の列の幅と、行を折り返すかを決める。drawBody の最初に呼ぶ。
 //
 // 印の列は、Vim の 'signcolumn' の既定（auto）と同じく、印か診断が 1 つでもあれば出し、無ければ出さない。
-// 行番号の列（f.LineNumbers）は、印の列の右に置き、幅は描くたびに f.Text の行数から決める（LineNumbers.width）。
-func (r *Renderer) layout(f *Frame) {
+// 行番号の列（b.LineNumbers）は、印の列の右に置き、幅は描くたびに b.Text の行数から決める（LineNumbers.width）。
+func (r *Renderer) layout(b *body) {
 	r.gutter = max(r.GutterWidth, 0)
-	if len(f.Signs) > 0 || len(f.Diagnostics) > 0 {
+	if len(b.Signs) > 0 || len(b.Diagnostics) > 0 {
 		r.gutter = max(r.gutter, signColumnWidth)
 	}
 	lineCount := 1
-	if f.Text != nil {
-		lineCount = f.Text.LineCount()
+	if b.Text != nil {
+		lineCount = b.Text.LineCount()
 	}
-	r.numWidth = f.LineNumbers.width(lineCount)
-	r.wrap = f.Wrap
+	r.numWidth = b.LineNumbers.width(lineCount)
+	r.wrap = b.Wrap
 }
 
 // TextRows は、直前の Render でバッファの表示領域に使った行数を返す。

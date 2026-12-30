@@ -472,7 +472,7 @@ func (e *Editor) uiConsole(f *floatState) *ui.Console {
 	con := f.con
 	out := con.out
 	st := out.state
-	view := &ui.Frame{
+	view := &ui.Content{
 		Text:         out.buf,
 		Wrap:         con.wrap.on,
 		SmoothScroll: true,
