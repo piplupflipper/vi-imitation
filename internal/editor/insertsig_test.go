@@ -215,7 +215,7 @@ func (h *harness) waitSig(label, active string) {
 
 // sigSentCount は、送った signatureHelp/request の数を返す。
 func (h *harness) sigSentCount() (n uint64) {
-	h.e.do(func() { n = h.e.sigSent })
+	h.e.do(func() { n = h.e.insertSig.sent })
 	return n
 }
 
@@ -369,7 +369,7 @@ func TestInsertSignatureSlowServer(t *testing.T) {
 
 	// 取り消しを無視して遅れて届く古い答えは、窓に出さない。
 	var seq uint64
-	h.e.do(func() { seq = h.e.sigSeq })
+	h.e.do(func() { seq = h.e.insertSig.seq })
 	h.keys("<Esc>ostubborn(")
 	h.settleInsert()
 	time.Sleep(50 * time.Millisecond)
@@ -621,7 +621,7 @@ func TestInsertSignatureMultiLine(t *testing.T) {
 	var seq uint64
 	h.keys("<Esc>Gostubborn(")
 	h.settleInsert()
-	h.e.do(func() { seq = h.e.sigSeq })
+	h.e.do(func() { seq = h.e.insertSig.seq })
 	h.keys("<CR>")
 	old, cur := fmt.Sprintf("stubborn(seq=%d)", seq), fmt.Sprintf("stubborn(seq=%d)", seq+1)
 	deadline := time.Now().Add(sigSlowDelay * 3)

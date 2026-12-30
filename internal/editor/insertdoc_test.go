@@ -141,7 +141,7 @@ func (h *harness) waitScreen(what string, cond func(scr string) bool) {
 
 // resolveSentCount は、送った completion/resolve の数を返す。
 func (h *harness) resolveSentCount() (n uint64) {
-	h.e.do(func() { n = h.e.resolveSent })
+	h.e.do(func() { n = h.e.insertComplete.resolveSent })
 	return n
 }
 

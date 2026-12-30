@@ -293,7 +293,7 @@ func TestLSPSnippetUnreadable(t *testing.T) {
 func TestLSPSnippetWithConfigured(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"s.json": `{ "s": { "prefix": "sn_aroundx", "body": "{$1|$2}" } }`})
 	h := startInsertComplete(t, "\n", Config{Snippets: []config.SnippetSource{{Path: filepath.Join(dir, "s.json"), FileTypes: []string{"compft"}}}})
-	h.eventually("スニペットの読み込み", func() bool { return h.e.snippets != nil })
+	h.eventually("スニペットの読み込み", func() bool { return h.e.insertComplete.snippets != nil })
 	h.keys("ix sn_around")
 	h.waitIMenu("sn_around,sn_aroundx")
 	h.keys("<Tab><Tab><CR>")

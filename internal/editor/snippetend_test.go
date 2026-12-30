@@ -278,7 +278,7 @@ func TestSnippetForeignOutside(t *testing.T) {
 
 	dir := writeFiles(t, map[string]string{"s.json": `{"s": {"prefix": "s1", "body": "( $1 ;$2)"}}`})
 	h = startInsertComplete(t, "\n", Config{Snippets: []config.SnippetSource{{Path: filepath.Join(dir, "s.json"), FileTypes: []string{"compft"}}}})
-	h.eventually("スニペットの読み込み", func() bool { return h.e.snippets != nil })
+	h.eventually("スニペットの読み込み", func() bool { return h.e.insertComplete.snippets != nil })
 	h.keys("i")
 	h.expand(1)
 	h.keys("zzi")
@@ -305,7 +305,7 @@ func TestSnippetOtherClient(t *testing.T) {
 		WorkDir: dir, SplitPane: recordSplit(calls),
 		Snippets: []config.SnippetSource{{Path: filepath.Join(dir, "s.json"), FileTypes: []string{"markdown"}}},
 	}, "a.md")
-	h.eventually("スニペットの読み込み", func() bool { return h.e.snippets != nil })
+	h.eventually("スニペットの読み込み", func() bool { return h.e.insertComplete.snippets != nil })
 	h.e.do(func() { h.clients()[0].info = ClientInfo{ID: 1, Pane: "%1"} })
 	h.keys(":diffsplit b.md<CR>")
 	h.settle()

@@ -51,7 +51,7 @@ func startSnippets(t *testing.T, name, text string, cfg Config) *harness {
 	term := newFakeTerm()
 	term.w, term.h = 80, 24
 	h := startTerm(t, term, cfg, name)
-	h.eventually("スニペットの読み込み", func() bool { return h.e.snippets != nil })
+	h.eventually("スニペットの読み込み", func() bool { return h.e.insertComplete.snippets != nil })
 	return h
 }
 
@@ -203,7 +203,7 @@ func TestSnippetWithProvider(t *testing.T) {
 }`})
 	cfg := Config{Snippets: []config.SnippetSource{{Path: filepath.Join(dir, "s.json"), FileTypes: []string{"compft"}}}}
 	h := startInsertComplete(t, "\n", cfg)
-	h.eventually("スニペットの読み込み", func() bool { return h.e.snippets != nil })
+	h.eventually("スニペットの読み込み", func() bool { return h.e.insertComplete.snippets != nil })
 	h.keys("ifo")
 	h.waitIMenu("foobar,fooqux,fob,fabo")
 	h.keys("<Tab><CR>")
