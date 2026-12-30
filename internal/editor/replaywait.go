@@ -78,14 +78,8 @@ type replayWait struct {
 	// 記録したときと同じく目次か語の説明を出して続ける。helpBack は、ヘルプの中で打ったときの、見ていたところの並びである。
 	help     bool
 	helpBack []helpVisit
-	// home は、待ちを始めたときのカーソルのあるタブ（ポップアップかペインの中で始めたなら、その下のタブ）、homePath は、そのファイルの
-	// パスである。名前の無い空のバッファは、別のファイルを開くときに使い回すので、パスも比べる（replayStays）。
-	home     *bufferState
-	homePath string
-	// from は、待ちを始めたときにフォーカスのあったポップアップかペインである。無ければ nil。
-	from *floatState
-	// since は、待ちを始めたときの Editor.floatSeq である。これより番号の大きい窓は、待つ間に開いた。
-	since uint64
+	// waitScreen は、待ちを始めたときのカーソルのある画面である（replayStays）。
+	waitScreen
 	// opened は、待つ間に、問い合わせた拡張機能が editor/open で最後に移ったタブである。無ければ nil。
 	opened *bufferState
 }
@@ -97,12 +91,7 @@ func (e *Editor) startReplayWait(w *replayWait) {
 		// 1 つの client が待つのは 1 つだけである。ここに来るのは、前の待ちを State が返さなかった（holdReplay の前に失敗した）ときである。
 		old.drop()
 	}
-	w.client = c
-	w.home, w.since = e.tab(), e.floatSeq
-	w.homePath = w.home.path
-	if f := e.float; f != nil && f.focused {
-		w.from = f
-	}
+	w.client, w.waitScreen = c, e.waitScreen()
 	c.replay = w
 }
 
@@ -114,28 +103,38 @@ func (e *Editor) noteReplayOpen(extID string, bs *bufferState, focus bool) {
 	}
 }
 
-// replayStays は、待ち w の後の再生の残りを、読み込んでいる client のカーソルのある画面で続けてよいかを返す。
-// よいのは、手で同じキーを打ったときと同じ画面に残りのキーが入るとき、つまり次のどれかのときである。
-//
-//   - 待ちを始めたポップアップかタブのままか、ポップアップが閉じて、その下のタブに戻った
-//   - 問い合わせた拡張機能が、待つ間に開いた窓かファイルに移った
-//
-// ほかの拡張機能や MCP が画面を替えていたら、残りのキーが、利用者の意図しない本文を書き換える。問い合わせた拡張機能が開いた窓でも、
-// 残りのキーが窓を閉じると下のタブに入るので、窓の下のタブも確かめる。
+// replayStays は、待ち w の後の再生の残りを、待った client のカーソルのある画面で続けてよいかを返す（stays）。
+// 問い合わせた拡張機能が、待つ間に開いた窓かファイルに移ったときも、続けてよい。
 //
 // req: FR-19
 func (e *Editor) replayStays(w *replayWait) bool {
-	if w.expects(e.cur) {
-		return true
-	}
-	f := e.float
-	return f != nil && f.focused && (f == w.from || f.ext == w.ref.Extension && f.id > w.since) && w.expects(f.base)
+	return e.stays(w.client, &w.waitScreen, waitTarget{ext: w.ref.Extension, opened: w.opened})
 }
 
-// expects は、タブ bs が、待ち w の後の再生の残りを入れてよいタブかを返す。待ちを始めたときのタブの同じファイルか、
-// 問い合わせた拡張機能が待つ間に移ったタブである。
-func (w *replayWait) expects(bs *bufferState) bool {
-	return bs == w.home && bs.path == w.homePath || bs == w.opened
+// replayMoved は、待ち w の間に画面かバッファが替わったので、再生の残りを続けられないかを返す。
+//
+//   - 部品のキーと項目の選択の待ち（key）では、続きを部品のペインで再生するなら、そのペインが閉じた。ほかは、カーソルのある画面が替わった
+//   - 操作の待ちでは、カーソルのある画面が替わったか、問い合わせた State のバッファの本文かカーソルが変わった（command.ErrStale）
+//
+// req: FR-19
+func (e *Editor) replayMoved(w *replayWait) bool {
+	changed := w.changed(e.screenOf(w.client, w.bs))
+	switch {
+	case w.key && w.resumesInPane():
+		return !slices.Contains(e.viewOf(w.client).panes, w.float)
+	case w.key:
+		return !e.replayStays(w)
+	case e.replayLeft(w):
+		return w.fromPane() || !e.replayStays(w)
+	case w.fromPane():
+		return changed
+	}
+	return changed || !e.replayStays(w)
+}
+
+// resumesInPane は、key の待ちの続きを、元のタブでなく、キーを打った分割したペインで再生するかを返す（keyReplayAnswered）。
+func (w *replayWait) resumesInPane() bool {
+	return w.float != nil && w.float.pane && !w.leftPane && w.exec == nil
 }
 
 // replayLeft は、待ち w の間に、問い合わせた State のバッファを離れたので、止めた操作を実行し直さずに、残りだけをカーソルのあるバッファで
@@ -150,11 +149,9 @@ func (e *Editor) replayLeft(w *replayWait) bool {
 	if !slices.Contains(e.bufs, w.bs) {
 		return true
 	}
-	return !w.fromPane() && w.opened != nil && e.tab() == w.opened && (w.opened != w.home || w.home.path != w.homePath)
+	v := e.viewOf(w.client)
+	return !w.fromPane() && w.opened != nil && v.tab() == w.opened && (w.opened != w.home || w.home.path != w.homePath)
 }
-
-// fromPane は、分割したペインの中で始めた待ちかを返す。
-func (w *replayWait) fromPane() bool { return w.from != nil && w.from.pane }
 
 // errReplayMoved は、待ち w の間にカーソルのある画面が替わったので、再生の残りを続けないことを、利用者へ知らせる誤りである。
 func errReplayMoved(w *replayWait) error {
@@ -297,6 +294,7 @@ func (e *Editor) interruptReplay() {
 //
 // req: FR-19
 func (e *Editor) replayAnswered(c *clientView, r *exthost.QueryResult) {
+	e.noteWaits()
 	w := c.replay
 	c.replay = nil
 	// 結果が届いたのと同じ頃に <C-c> を打っていた（Run が intrCh より先に結果を取り出した）ら、結果が届いていても中断として扱う。
@@ -310,6 +308,9 @@ func (e *Editor) replayAnswered(c *clientView, r *exthost.QueryResult) {
 		return
 	}
 	defer e.settleInterrupt(c) // 続きの途中に届いた <C-c>（keyReplayAnswered の続きを含む）
+	if e.settleTyped(c, &w.waitScreen, e.replayMoved(w)) {
+		defer e.noteTypedDropped()
+	}
 	if w.key {
 		// Sync の popupKeys のキーの待ち（keysync.go。FR-315）。
 		e.keyReplayAnswered(c, w, r, interrupted)
@@ -367,6 +368,16 @@ func (e *Editor) replayAnswered(c *clientView, r *exthost.QueryResult) {
 		return
 	}
 	e.resumeInput(w.heldInput)
+}
+
+// noteTypedDropped は、再生を止めた知らせに、待つ間に打ったキーも捨てたことを添える（settleTyped）。
+func (e *Editor) noteTypedDropped() {
+	const what = "待つ間に画面が替わったので、その前に打ったキーを捨てました"
+	if e.message.Text == "" {
+		e.message = warnMessage(what)
+		return
+	}
+	e.message.Text += "（" + what + "）"
 }
 
 // leftReplayErr は、待つ間に問い合わせた State のバッファを離れた（replayLeft）待ち w への結果 r を読み、再生の残りを続けないなら、その理由を返す。

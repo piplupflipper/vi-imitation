@@ -65,6 +65,7 @@ func TestShellBufferReused(t *testing.T) {
 				}
 				h.eventually("列に残ったキー", func() bool { return h.e.forwarded.Load() == h.sent })
 				inClient(func() { h.reuseFor(t, filepath.Join(dir, "b.txt")) })
+				h.e.do(func() {}) // 画面が替わったことを記録する、次の周回を待つ（noteWaits）
 				want := text
 				if by == "後に打ったキー" {
 					p.keys("x")
@@ -85,11 +86,13 @@ func TestShellBufferReused(t *testing.T) {
 					return // 続きのキーが知らせを消す
 				}
 				wantMsg := "E319: 外部のコマンドの実行中に、バッファが別のファイルに替わったので、出力と続きのキーを捨てました"
-				if terminal {
+				switch {
+				case terminal && by == "コマンドだけ":
+					wantMsg = "" // 捨てたものが無い
+				case terminal:
 					wantMsg = strings.Replace(wantMsg, "出力と", "", 1)
-					if by == "コマンドだけ" {
-						wantMsg = "" // 捨てたものが無い
-					}
+				case by == "コマンドだけ":
+					wantMsg = strings.Replace(wantMsg, "と続きのキー", "", 1)
 				}
 				if msg != wantMsg {
 					t.Errorf("message = %q, want %q", msg, wantMsg)
@@ -125,9 +128,6 @@ func TestShellBufferReusedOtherPane(t *testing.T) {
 		h.e.withView(h.e.findClient(2), func() { h.reuseFor(t, filepath.Join(dir, "b.txt")) })
 		if got := line(); got != 0 {
 			t.Errorf("実行中のペインのカーソル = %d 行目, want 0", got)
-		}
-		if job := h.e.shell; job == nil || !job.dropped {
-			t.Error("コマンドを打った画面のキーを捨てなかった")
 		}
 	})
 	if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {

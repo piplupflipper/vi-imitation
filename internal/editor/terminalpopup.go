@@ -106,7 +106,7 @@ func (e *Editor) startPopupShell(bs *bufferState, req *ex.ShellRequest, replay [
 	// :! が終わったとき（shellFinished）と同じ手順で、求めを終えてから再生の残りを続ける。
 	// 外部のコマンドの実行（e.shell）として持たないので、他の client の :{range}! の実行中でも動かせ、キーマップの展開の残りも止めていない
 	// （resumeInput で続けるものが無い）。
-	e.finishShellRequest(bs, req, nil, 0, nil, replay)
+	e.finishShellRequest(bs, req, nil, 0, nil, nil, replay)
 	return true
 }
 

@@ -2,6 +2,7 @@ package editor
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -41,9 +42,9 @@ type shellJob struct {
 	bs *bufferState
 	// client は、コマンドを打った client である。実行中は、この client のキーだけを列に残す（keyAllowed）。
 	client *clientView
-	// comp は、コマンドを打った部品の client である。タブで打ったなら nil である（typedComp）。
-	comp *component
-	req  *ex.ShellRequest
+	// waitScreen は、コマンドを打ったときのカーソルのある画面である（shellMoved）。
+	waitScreen
+	req *ex.ShellRequest
 	// cancel は、子プロセスのプロセスグループを終わらせる。
 	cancel context.CancelFunc
 	// interrupted は、<C-c> で中断したかである。
@@ -68,37 +69,66 @@ type shellJob struct {
 	save *elevatedSave
 	// replaced は、実行中に、bs の内容が別のファイルのものに置き換わったことを表す（shellReplaced）。
 	replaced bool
-	// dropped は、replaced になったときに、client が待つ間に打っていたキーを捨てたことを表す。
-	dropped bool
 }
 
 // shellReplaced は、バッファ bs の内容を別のファイルのものに置き換える前に呼ぶ（replaceBuffer）。bs で外部のコマンドを実行していれば、
-// 出力を入れず、残りのキーを続けないことを覚える。コマンドを打った画面で受けて、列に残した入力は、置き換わる前の画面に向けたものなので、
-// ここで捨てる。ほかの部品の client（別のペイン）で受けたものは残し、終わった後にその部品で処理する（inputSource）。
-// <C-c> を打っていれば、中断の後始末（shellFinished）が捨てるので、ここでは捨てない。
-// 待つだけの client のタブを開いて、その client のキーを処理している間（reclaimed）は、列のキーは、置き換えたキーに続くものなので捨てない。
+// 出力を入れず、残りのキーを続けないことを覚える（shellStop）。
 func (e *Editor) shellReplaced(bs *bufferState) {
-	job := e.shell
-	if job == nil || job.bs != bs || job.replaced {
-		return
-	}
-	job.replaced = true
-	if !job.reclaimed && !e.keys.interrupted(job.client) {
-		job.dropped = e.dropInput(job.client, inputSource{job.client, job.comp}.has)
+	if job := e.shell; job != nil && job.bs == bs {
+		job.replaced = true
 	}
 }
 
-// errShellReplaced は、実行中にバッファの内容が別のファイルのものに置き換わったので、外部のコマンドの結果を使わないことを、
-// 利用者へ知らせる誤りである。
-func errShellReplaced(job *shellJob) error {
-	what := "出力と続きのキーを捨てました"
-	if job.terminal {
-		what = "続きのキーを捨てました"
+// shellMoved は、外部のコマンドの実行中に画面かバッファが替わったので、残りのキー（マクロの残り、キーマップの展開の残り、待つ間に
+// 打ったキー）を続けられないかを返す。続けられないのは、次のどれかのときである。
+//
+//   - カーソルのある画面が替わった（stays）。ポップアップの中で打った :! の間に、そのポップアップが閉じて下のタブに戻ったときは続ける
+//   - コマンドを打ったバッファの本文かカーソルが変わった、別のファイルに替わった、閉じた
+//   - コマンドを打った分割したペインが閉じた。開いていれば、元のタブが替わっても、続きはペインで働かせるので続ける
+//
+// req: FR-81
+func (e *Editor) shellMoved(job *shellJob) bool {
+	reason, _ := e.shellStop(job)
+	return reason != ""
+}
+
+// shellStop は、shellMoved のときに、残りのキーを続けない理由と、コマンドの出力も使えないか（lost）を返す。続けられるなら、理由は空である。
+func (e *Editor) shellStop(job *shellJob) (reason string, lost bool) {
+	now := e.screenOf(job.client, job.bs)
+	output := !job.terminal // :! の出力は、端末に出してある
+	stays := e.stays(job.client, &job.waitScreen, waitTarget{})
+	switch {
+	case job.replaced:
+		return "バッファが別のファイルに替わった", output
+	case job.fromPane() && !slices.Contains(e.viewOf(job.client).panes, job.from):
+		return "ペインが閉じた", output
+	case !now.open && (output || job.from == nil):
+		return "バッファが閉じた", output
+	case job.changed(now) && now.version != job.start.version:
+		return "バッファが変わった", output
+	case !stays && !job.fromPane():
+		return "カーソルのある画面が替わった", false
+	case job.changed(now):
+		return "カーソルが動いた", false
 	}
-	if job.terminal && !job.dropped && len(job.replay) == 0 && !job.any() {
-		return nil // :! の出力は端末に出してあり、捨てるものが無い
+	return "", false
+}
+
+// errShellStopped は、外部のコマンドの実行中に reason が起きたので、出力（lost）か、残りのキー（keys）を捨てたことを、利用者へ知らせる
+// 誤りである。捨てるものが無ければ nil である。
+func errShellStopped(reason string, lost, keys bool) error {
+	var what string
+	switch {
+	case lost && keys:
+		what = "出力と続きのキー"
+	case lost:
+		what = "出力"
+	case keys:
+		what = "続きのキー"
+	default:
+		return nil
 	}
-	return fmt.Errorf("E319: 外部のコマンドの実行中に、バッファが別のファイルに替わったので、%s", what)
+	return fmt.Errorf("E319: 外部のコマンドの実行中に、%sので、%sを捨てました", reason, what)
 }
 
 // shellOutcome は、外部のコマンドを動かす goroutine からイベントループへ送る結果である。
@@ -136,7 +166,7 @@ func (e *Editor) startShell(bs *bufferState, req *ex.ShellRequest, replay []comm
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	job := &shellJob{bs: bs, client: e.op, comp: e.typedComp(), req: req, cancel: cancel, replay: replay}
+	job := &shellJob{bs: bs, client: e.op, waitScreen: e.waitScreen(), req: req, cancel: cancel, replay: replay}
 	e.shell = job
 	e.message = infoMessage("外部のコマンドを実行しています（<C-c> で中断します）")
 	stop := e.stop
@@ -176,14 +206,16 @@ func (e *Editor) interruptShell() {
 
 // shellFinished は、外部のコマンドの結果を、コマンドを打ったバッファへ入れる（command.State.FinishShell）。
 // 中断したときは、Vim と同じく <C-c> までの先打ちのキーを捨てる。残ったキーは、この後に処理する。
+// 実行中に画面かバッファが替わっていれば、残りのキーを止めて知らせる（shellStop）。
 //
 // req: FR-81
 func (e *Editor) shellFinished(o shellOutcome) {
 	if o.job != e.shell {
 		return
 	}
+	e.noteWaits()
 	e.shell = nil
-	c := o.job.client
+	job, c := o.job, o.job.client
 	// 終わったのと同じ頃に <C-c> を打っていた（Run が intrCh より先に終わりを取り出した）ら、中断として扱い、再生を続けない。
 	// 印だけを下ろして続けると、外部のコマンドを挟む再帰のマクロが <C-c> で止まらない（PR #249 の 4 回目の確認の必須）。
 	pendingIntr := e.keys.interrupted(c)
@@ -195,39 +227,64 @@ func (e *Editor) shellFinished(o shellOutcome) {
 	if !e.keys.empty() {
 		signal(e.keys.ready)
 	}
-	bs := o.job.bs
-	if !slices.Contains(e.bufs, bs) || c.detached {
+	if c.detached {
 		return
 	}
+	reason, lost := e.shellStop(job)
+	dropped := e.settleTyped(c, &job.waitScreen, reason != "")
 	e.useClient(c)
 	defer e.settleInterrupt(c) // 続きの途中に届いた <C-c>
+	var stop error
+	if reason != "" {
+		stop = errShellStopped(reason, lost, dropped || len(job.replay) > 0 || job.any())
+	}
 	err := o.err
 	switch {
-	case o.job.interrupted, pendingIntr:
+	case job.interrupted, pendingIntr:
 		err = command.ErrInterrupted
 	case errors.Is(err, errShellOutputLimit):
 		err = fmt.Errorf("外部のコマンドの出力が上限の %d バイトを超えたので、止めました", shellOutputLimit)
 	case err != nil:
 		err = fmt.Errorf("外部のコマンドを実行できません: %w", err)
-	case o.job.replaced:
-		err = errShellReplaced(o.job)
+	case lost:
+		err = stop
 	}
 	e.message = noMessage
-	if !e.finishShellRequest(bs, o.job.req, o.out, o.status, err, o.job.replay) {
+	// 分割したペインで打ったコマンドなら、続きもそのペインで働かせる（keyReplayAnswered と同じ）。元のタブで続けると、ペインに向けたキーが
+	// 本文を書き換える。
+	if f := job.from; job.fromPane() && slices.Contains(e.panes, f) && e.float != f {
+		e.enterPane(f)
+		defer func() {
+			e.afterFloatKey()
+			e.leavePane()
+		}()
+	}
+	if !e.finishShellRequest(job.bs, job.req, o.out, o.status, err, stop, job.replay) {
 		return
 	}
 	// 続きの中でまた外部のコマンドを始めたか、再生中の拡張機能の結果を待ち始めたら、まだ続けていないものをその待ちに引き継ぐ（resumeInput）。
-	e.resumeInput(o.job.heldInput)
+	e.resumeInput(job.heldInput)
 }
 
 // finishShellRequest は、外部のコマンドの求め req の結果（出力 out、終了コード status、実行の誤り err）を、
 // コマンドを打ったバッファ bs の command.State.FinishShell へ渡し、止めていたマクロの再生の残り replay を続ける。
 // :! と :{range}! の終わり（shellFinished）と、:terminal.popup の起動を頼んだ後（startPopupShell）が、同じ手順で終えるための関数である。
 // FinishShell が失敗したら（中断、実行できない、バッファが変わった）、失敗は handleResult が知らせ、再生とキーマップの展開の残りを捨てて false を返す。
+// stop が nil でなければ、結果を渡した後に、残りを続けずに stop を知らせて false を返す（shellStop）。
+// bs が閉じていれば、結果は渡さず、残りをカーソルのあるバッファで続けるか、止めて知らせる。
 // キーマップの展開の残り（heldInput）は続けない。外部のコマンドの実行の間に止めていたもの（shellJob.heldInput）は
 // 呼び出し側が resumeInput で続ける。:terminal.popup は外部のコマンドの実行として持たず、止めていないので、続けるものが無い。
-func (e *Editor) finishShellRequest(bs *bufferState, req *ex.ShellRequest, out []byte, status int, err error, replay []command.ReplaySegment) bool {
-	if e.handleResult(bs, bs.state.FinishShell(req, out, status, err)) != nil {
+func (e *Editor) finishShellRequest(
+	bs *bufferState, req *ex.ShellRequest, out []byte, status int, err, stop error, replay []command.ReplaySegment,
+) bool {
+	if !slices.Contains(e.bufs, bs) {
+		bs, stop = e.cur, cmp.Or(err, stop)
+	} else if e.handleResult(bs, bs.state.FinishShell(req, out, status, err)) != nil {
+		e.remap.reset()
+		return false
+	}
+	if stop != nil {
+		_ = e.handleResult(bs, bs.state.AbortReplay(replay, stop)) // stop は handleResult が知らせる
 		e.remap.reset()
 		return false
 	}
