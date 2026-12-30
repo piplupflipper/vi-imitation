@@ -99,7 +99,7 @@ func splitDirection(d ex.SplitDir) SplitDirection {
 // req: FR-410, FR-521
 func (e *Editor) tabSplitRefused(bs *bufferState) error {
 	if f := e.focusedFloatOf(bs); f != nil {
-		if f == e.paneActive {
+		if f == e.activePane.part {
 			return errTabSplitInPane
 		}
 		return errTabSplitInPopup

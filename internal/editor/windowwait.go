@@ -125,7 +125,7 @@ func (e *Editor) startWindowWait(w *windowWait, method string, params any) error
 	// この拡張機能が後から頼む一覧と窓は、この client のものとして扱う（extView。query と同じ）。
 	e.extClient[w.ext] = c
 	delete(e.extFromPane, w.ext)
-	e.notePane(w.ext, e.paneActive)
+	e.notePane(w.ext, e.activePane.part)
 	w.c, w.from, w.comp, w.page = c, e.float, e.typedComp(), e.float.helpPage()
 	w.at, w.since = time.Now(), e.floatSeq
 	if _, err := e.host.Send(w.ext, method, params, exthost.SendOptions{Tag: windowWaitTag{w}, Timeout: windowWaitForget}); err != nil {

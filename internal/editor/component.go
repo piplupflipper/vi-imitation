@@ -283,7 +283,7 @@ func (e *Editor) closeAnyFloat(f *floatState, notify bool) {
 // フォーカスのある元の client のポップアップは、そのまま残す。
 func (e *Editor) closePane(p *floatState, notify bool) {
 	saved := e.float
-	if p != e.paneActive {
+	if p != e.activePane.part {
 		e.float = p
 	}
 	e.closeFloat(notify)
@@ -364,12 +364,21 @@ func (e *Editor) paneInput(p *floatState, in keyInput) {
 	e.leavePane()
 }
 
+// editorActivePane は、ペインの部品の client のキーを処理している間（paneInput）の、ペインの状態である（Editor.activePane）。
+// 本体の全体で 1 つだけ持つ。2 つとも enterPane が入れ、leavePane と closeFloat が nil に戻す。
+// 読み書きするのはイベントループの goroutine だけである。
+type editorActivePane struct {
+	// part と saved は、ペインの部品の client のキーを処理している間（paneInput）の、そのペインの部品と、
+	// 退避した元の client のポップアップである（component.go）。処理していなければ nil である。
+	part, saved *floatState
+}
+
 // enterPane は、ペインの部品 p を、元の client のフォーカスのあるポップアップにし、キーを受けるバッファを p のバッファにする
 // （元の client のポップアップは退避する）。leavePane で元へ戻す。paneInput と、ペインで止めた再生の続き（keysync.go）が使う。
 func (e *Editor) enterPane(p *floatState) {
 	// 利用者はペインを見ているので、元の client の画面の診断のポップアップを閉じ、カーソルが止まった契機を知らせない（cursorhold.go）。
 	e.leaveFocus()
-	e.paneSaved, e.paneActive = e.float, p
+	e.activePane.saved, e.activePane.part = e.float, p
 	p.base = e.cur
 	p.focused = false
 	e.float = p
@@ -379,11 +388,11 @@ func (e *Editor) enterPane(p *floatState) {
 // leavePane は、paneInput の途中なら、キーを受けるバッファをペインのバッファから元のタブ（フォーカスのあったポップアップ）へ戻し、
 // 退避していた元の client のポップアップを戻す。ペインは閉じない。
 func (e *Editor) leavePane() {
-	p, saved := e.paneActive, e.paneSaved
+	p, saved := e.activePane.part, e.activePane.saved
 	if p == nil {
 		return
 	}
-	e.paneActive, e.paneSaved = nil, nil
+	e.activePane.part, e.activePane.saved = nil, nil
 	if e.float != p {
 		return
 	}
@@ -423,9 +432,9 @@ func (e *Editor) noteViewClient(f *floatState, act viewAct) {
 	if f.pane {
 		e.notePane(f.ext, f)
 	} else {
-		e.notePane(f.ext, e.paneActive)
+		e.notePane(f.ext, e.activePane.part)
 	}
-	if act != viewActOther && f.pane && f == e.paneActive {
+	if act != viewActOther && f.pane && f == e.activePane.part {
 		mp := ""
 		if f.remote != nil {
 			mp = f.remote.muxPane

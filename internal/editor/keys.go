@@ -445,7 +445,7 @@ func (e *Editor) afterKey() {
 	}
 	// キーを打ったので、カーソルが止まった契機を待ち直す（cursorhold.go。FR-171）。
 	// ペインの部品の client のキー（paneInput の途中）では待ち直さず、元の client のタイマーを止める（利用者はペインを見ている）。
-	if e.paneActive != nil {
+	if e.activePane.part != nil {
 		e.stopHold(e.view)
 	} else {
 		e.armHold()

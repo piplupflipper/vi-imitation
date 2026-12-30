@@ -27,7 +27,7 @@ var (
 //
 // req: FR-453
 func (e *Editor) suspendClient() error {
-	if f := e.float; f != nil && (f.remote != nil || f == e.paneActive) {
+	if f := e.float; f != nil && (f.remote != nil || f == e.activePane.part) {
 		// 部品の client が開いているポップアップか、キーを処理しているペインである。
 		// 部品の client は端末多重化ソフトが起動していて、fg で続けさせるシェルが無い。
 		// 元の client を止めても、利用者が見ているのは部品なので、止めない。

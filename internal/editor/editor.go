@@ -372,9 +372,8 @@ type Editor struct {
 	popupHoldSeq uint64
 	// previewSeq は、最後に付けたプレビューの中身の番号である（previewState.id。preview.go）。
 	previewSeq uint64
-	// paneActive と paneSaved は、ペインの部品の client のキーを処理している間（paneInput）の、そのペインの部品と、
-	// 退避した元の client のポップアップである（component.go）。処理していなければ nil である。
-	paneActive, paneSaved *floatState
+	// activePane は、ペインの部品の client のキーを処理している間（paneInput）の、ペインの状態である（component.go）。
+	activePane editorActivePane
 	// execGrants は、利用者の選択 1 回ごとに拡張機能へ与える、editor/execute の許しの状態である（list.go）。
 	execGrants editorExecGrants
 	// noRecord は、feedKey がマクロに記録せずに State へ渡す間であることを表す（キーの一覧で選んだキー。selectKeyRow）。
