@@ -484,11 +484,8 @@ type Editor struct {
 	decoDone chan decoBuilt
 	// fileCheck は、外での変更の確認の状態のうち、本体の全体で 1 つだけ持つものである（filecheck.go）。
 	fileCheck editorFileCheck
-	// extRan は、直前のキーの処理で拡張機能のコマンド（command/execute）を実行したかである。
-	// 実行した後は、記録した外での変更の問いを出してよい時点である（afterKey）。
-	extRan bool
-	// fromCmdline は、直前に処理した利用者のキーを、コマンドラインモードで打ったかである（handleKey）。
-	fromCmdline bool
+	// keyOutcome は、直前のキーの処理が残した、記録した外での変更の問いを出すかを決める印である（keys.go の afterKey）。
+	keyOutcome editorKeyOutcome
 	// wildMenuID は、コマンドラインの補完の候補の一覧を出すたびに進める番号である（cmdcomplete.go の wildShowMenu）。
 	wildMenuID uint64
 	// help は、ヘルプの状態のうち、本体の全体で 1 つだけ持つものである（help.go）。
