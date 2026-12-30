@@ -41,7 +41,9 @@ type shellJob struct {
 	bs *bufferState
 	// client は、コマンドを打った client である。実行中は、この client のキーだけを列に残す（keyAllowed）。
 	client *clientView
-	req    *ex.ShellRequest
+	// comp は、コマンドを打った部品の client である。タブで打ったなら nil である（typedComp）。
+	comp *component
+	req  *ex.ShellRequest
 	// cancel は、子プロセスのプロセスグループを終わらせる。
 	cancel context.CancelFunc
 	// interrupted は、<C-c> で中断したかである。
@@ -64,6 +66,39 @@ type shellJob struct {
 	releasing []*waiter
 	// save は、権限を上げた保存（FR-79、FR-116）のときの、終わった後の処理である。:! なら nil。
 	save *elevatedSave
+	// replaced は、実行中に、bs の内容が別のファイルのものに置き換わったことを表す（shellReplaced）。
+	replaced bool
+	// dropped は、replaced になったときに、client が待つ間に打っていたキーを捨てたことを表す。
+	dropped bool
+}
+
+// shellReplaced は、バッファ bs の内容を別のファイルのものに置き換える前に呼ぶ（replaceBuffer）。bs で外部のコマンドを実行していれば、
+// 出力を入れず、残りのキーを続けないことを覚える。コマンドを打った画面で受けて、列に残した入力は、置き換わる前の画面に向けたものなので、
+// ここで捨てる。ほかの部品の client（別のペイン）で受けたものは残し、終わった後にその部品で処理する（inputSource）。
+// <C-c> を打っていれば、中断の後始末（shellFinished）が捨てるので、ここでは捨てない。
+// 待つだけの client のタブを開いて、その client のキーを処理している間（reclaimed）は、列のキーは、置き換えたキーに続くものなので捨てない。
+func (e *Editor) shellReplaced(bs *bufferState) {
+	job := e.shell
+	if job == nil || job.bs != bs || job.replaced {
+		return
+	}
+	job.replaced = true
+	if !job.reclaimed && !e.keys.interrupted(job.client) {
+		job.dropped = e.dropInput(job.client, inputSource{job.client, job.comp}.has)
+	}
+}
+
+// errShellReplaced は、実行中にバッファの内容が別のファイルのものに置き換わったので、外部のコマンドの結果を使わないことを、
+// 利用者へ知らせる誤りである。
+func errShellReplaced(job *shellJob) error {
+	what := "出力と続きのキーを捨てました"
+	if job.terminal {
+		what = "続きのキーを捨てました"
+	}
+	if job.terminal && !job.dropped && len(job.replay) == 0 && !job.any() {
+		return nil // :! の出力は端末に出してあり、捨てるものが無い
+	}
+	return fmt.Errorf("E319: 外部のコマンドの実行中に、バッファが別のファイルに替わったので、%s", what)
 }
 
 // shellOutcome は、外部のコマンドを動かす goroutine からイベントループへ送る結果である。
@@ -101,7 +136,7 @@ func (e *Editor) startShell(bs *bufferState, req *ex.ShellRequest, replay []comm
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	job := &shellJob{bs: bs, client: e.op, req: req, cancel: cancel, replay: replay}
+	job := &shellJob{bs: bs, client: e.op, comp: e.typedComp(), req: req, cancel: cancel, replay: replay}
 	e.shell = job
 	e.message = infoMessage("外部のコマンドを実行しています（<C-c> で中断します）")
 	stop := e.stop
@@ -173,6 +208,8 @@ func (e *Editor) shellFinished(o shellOutcome) {
 		err = fmt.Errorf("外部のコマンドの出力が上限の %d バイトを超えたので、止めました", shellOutputLimit)
 	case err != nil:
 		err = fmt.Errorf("外部のコマンドを実行できません: %w", err)
+	case o.job.replaced:
+		err = errShellReplaced(o.job)
 	}
 	e.message = noMessage
 	if !e.finishShellRequest(bs, o.job.req, o.out, o.status, err, o.job.replay) {

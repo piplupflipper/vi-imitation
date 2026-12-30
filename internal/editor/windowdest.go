@@ -42,26 +42,36 @@ const (
 // req: FR-518, FR-531
 func (w *windowWait) dest(in keyInput) inputDest {
 	mouse := in.paste == "" && in.key.IsMouse()
+	typed := inputSource{w.c, w.comp}.has(in)
 	switch {
-	case in.c != w.c:
-		return destStay
-	case in.comp == nil:
-		if mouse {
-			return destDrop // 位置が、窓が出る前の画面のものである
-		}
+	case typed && !mouse:
 		return destWindow
-	case in.comp == w.comp:
-		switch {
-		case !mouse:
-			return destWindow
-		case w.replaced():
-			return destDrop
-		}
-		return destStay
-	case w.float != nil && in.comp == w.float.remote && !mouse:
+	case typed && (in.comp == nil || w.replaced()):
+		return destDrop // 位置が、窓が出る前の画面のものである
+	case !typed && !mouse && in.c == w.c && w.float != nil && in.comp == w.float.remote:
 		return destWindow // 待ちを終える前に、出た窓の中で打った
 	}
 	return destStay
+}
+
+// inputSource は、コマンドを打った画面である。client c の端末と、コマンドを打った部品の client comp（タブで打ったなら nil）からなる。
+// 窓を待つ間（windowWait.dest）と、外部のコマンドの実行中（shellReplaced）に受けた入力が、その画面に続けて打ったものかを見分ける。
+type inputSource struct {
+	c    *clientView
+	comp *component
+}
+
+// has は、入力 in を、コマンドを打った画面で受けたかを返す。ほかの部品の client（別のペイン）で受けたものは含まない。
+func (s inputSource) has(in keyInput) bool {
+	return in.c == s.c && (in.comp == nil || in.comp == s.comp)
+}
+
+// typedComp は、読み込んでいる client で実行しているコマンドを打った、部品の client を返す。タブで打ったなら nil である。
+func (e *Editor) typedComp() *component {
+	if e.float == nil {
+		return nil
+	}
+	return e.float.remote
 }
 
 // replaced は、コマンドを打った部品が閉じて別の窓に替わったか、同じ部品の中身が別のヘルプに差し替わったか（showHelp）を返す。
@@ -80,11 +90,6 @@ func (f *floatState) helpPage() *helpPage {
 // dropMouse は、列から、待ち w の間に受けた、窓が出た後には位置の合わないマウスの出来事を捨てる。窓を出した後に呼ぶ。
 func (q *keyQueue) dropMouse(w *windowWait) {
 	q.dropDest(func(k keyInput) bool { return w.dest(k) == destDrop })
-}
-
-// dropFor は、列から、窓を出せなかった待ち w に向けた入力を捨て、捨てたものがあったかを返す。
-func (q *keyQueue) dropFor(w *windowWait) bool {
-	return q.dropDest(func(k keyInput) bool { return w.dest(k) != destStay })
 }
 
 // dropDest は、列から drop が true を返す入力を捨て、捨てたものがあったかを返す。

@@ -1448,12 +1448,15 @@ func reusable(bs *bufferState) bool {
 }
 
 // replaceBuffer は、バッファ bs の内容を b に置き換える。番号は変えず、拡張機能へは同じ番号で buffer/close と buffer/open を送り直す。
-// バージョン番号は b のもの（読み込んだばかりなら 0）から数え直し、アンドゥの履歴と、診断と印と色は消す。
+// アンドゥの履歴と、診断と印と色は消す。バージョン番号は、前の内容の番号の続きから数える。数え直すと、置き換える前の番号をもとに計算した
+// 編集（拡張機能の buffer/edit と応答、外部のコマンドの出力）が、番号の比較を通って、置き換えた後の内容に入る（#1157）。
 // エディタ全体に 1 つの状態（command.State.TakeOver）とカーソルの位置は引き継ぐ。bs.path とファイルの種類（setFileType）は、呼ぶ前に新しい値にしておく。
 func (e *Editor) replaceBuffer(bs *bufferState, b *buffer.Buffer) {
 	if err := e.host.CloseBuffer(bs.id); err != nil {
 		e.log.Error("buffer/close を送れない", "err", err)
 	}
+	e.shellReplaced(bs)
+	b.FollowVersion(bs.buf)
 	old := bs.state
 	bs.buf = b
 	bs.history = nil

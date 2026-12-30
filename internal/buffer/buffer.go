@@ -249,6 +249,13 @@ func (b *Buffer) Version() uint64 {
 	return b.version
 }
 
+// FollowVersion は、b のバージョン番号を、prev の番号より大きくする。b で prev を置き換えるとき（同じ番号のバッファを別のファイルに
+// 使い回すときなど）に、b を編集する前に呼ぶ。
+// 番号が重なると、prev の番号をもとに計算した編集が、b にも適用できてしまう。
+func (b *Buffer) FollowVersion(prev *Buffer) {
+	b.version += prev.version + 1
+}
+
 // LineCount は、行の数を返す。末尾の改行は行として数えない。空のバッファでも 1 以上である。
 func (b *Buffer) LineCount() int {
 	return len(b.lines)

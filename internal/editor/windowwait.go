@@ -114,10 +114,7 @@ func (e *Editor) startWindowWait(w *windowWait, method string, params any) error
 	e.extClient[w.ext] = c
 	delete(e.extFromPane, w.ext)
 	e.notePane(w.ext, e.paneActive)
-	w.c, w.from, w.page = c, e.float, e.float.helpPage()
-	if w.from != nil {
-		w.comp = w.from.remote
-	}
+	w.c, w.from, w.comp, w.page = c, e.float, e.typedComp(), e.float.helpPage()
 	w.at, w.since = time.Now(), e.floatSeq
 	if _, err := e.host.Send(w.ext, method, params, exthost.SendOptions{Tag: windowWaitTag{w}, Timeout: windowWaitForget}); err != nil {
 		return err
@@ -463,11 +460,15 @@ func (e *Editor) dropKeysForQuestion(c *clientView) {
 	}
 }
 
-// dropTyped は、列に残した、待ち w に向けた入力を捨て（keyQueue.dropFor）、捨てたものがあったかを返す。<C-c> も捨てたら、その印を下ろす。
-// 下ろさないと、次の拡張機能の問い合わせが、利用者の打っていない <C-c> で中断する。
+// dropTyped は、列に残した、待ち w に向けた入力を捨て、捨てたものがあったかを返す。
 func (e *Editor) dropTyped(w *windowWait) bool {
-	c := w.c
-	had := e.keys.dropFor(w)
+	return e.dropInput(w.c, func(k keyInput) bool { return w.dest(k) != destStay })
+}
+
+// dropInput は、列に残した client c の入力のうち、drop が true を返すものを捨て、捨てたものがあったかを返す。<C-c> も捨てたら、
+// その印を下ろす。下ろさないと、次の拡張機能の問い合わせが、利用者の打っていない <C-c> で中断する。
+func (e *Editor) dropInput(c *clientView, drop func(keyInput) bool) bool {
+	had := e.keys.dropDest(drop)
 	if e.keys.interrupted(c) && !e.keys.contains(interruptKey, c) {
 		e.interrupt.Store(false)
 		c.intr.Store(false)
