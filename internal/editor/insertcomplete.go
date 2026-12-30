@@ -58,6 +58,22 @@ var insertCompleteOptions = complete.Options{
 // completion.accept.resolve_timeout_ms の既定と同じ）。
 const resolveTimeout = 100 * time.Millisecond
 
+// editorInsertComplete は、インサートモードの補完の状態のうち、本体の全体で 1 つだけ持つものである（Editor.insertComplete）。
+// client ごとの状態（一覧、覚えた解決、説明の窓）は、insertCompletion が持つ。
+// 読み書きするのはイベントループの goroutine だけである。スニペットのファイルを読む goroutine は、表を使い始める関数を inspect で送り、
+// イベントループに実行させる（loadSnippets）。
+type editorInsertComplete struct {
+	// seq は、インサートモードの補完の問い合わせ（completion/request）に最後に振った番号である。エディタ全体で 1 つの数を増やし、
+	// 同じ拡張機能へ送る問い合わせの間で重ならないようにする（insertcomplete.go。#679）。sent は、送れた問い合わせの数である
+	// （テストが、再生で問い合わせないことを確かめるのに読む）。
+	seq, sent uint64
+	// snippets は、ファイルの種類ごとの、補完の候補に出すスニペットの表である（snippet.go。FR-492）。読み終わるまでは nil である。
+	snippets map[string]*snippetTable
+	// resolveSent は、送れた候補の解決（completion/resolve）の数である（テストが、選ぶ候補を替え続けたときに読む）。
+	// docSeq は、補完の候補の説明の窓の本文に最後に振った番号である（insertdoc.go の setInsertDoc。ui.CompletionDoc.ID）。
+	resolveSent, docSeq uint64
+}
+
 // insertCompletion は、1 つの client のインサートモードの補完の状態である（viewFields.icomp）。
 type insertCompletion struct {
 	comp complete.State
@@ -313,8 +329,8 @@ func (e *Editor) requestInsertCompletion(ic *insertCompletion, bs *bufferState, 
 	text := bs.buf.Line(cur.Line)
 	c := e.view
 	ic.comp.Request(text, cur.Byte, func(local uint64) (func(), bool) {
-		e.completeSeq++
-		seq := e.completeSeq
+		e.insertComplete.seq++
+		seq := e.insertComplete.seq
 		version := bs.buf.Version()
 		p := ext.CompletionRequestParams{
 			Buffer: bs.id, Version: ext.Version(version), Position: toExtPos(cur), Seq: seq, Trigger: extTrigger(trig),
@@ -325,7 +341,7 @@ func (e *Editor) requestInsertCompletion(ic *insertCompletion, bs *bufferState, 
 			e.log.Warn("completion/request を送れない", "extension", extID, "err", err)
 			return nil, false
 		}
-		e.completeSent++
+		e.insertComplete.sent++
 		return q.Cancel, true
 	})
 }
@@ -561,7 +577,7 @@ func (e *Editor) sendResolve(ic *insertCompletion, key resolveKey) *resolveEntry
 		return entry
 	}
 	entry.q = q
-	e.resolveSent++
+	e.insertComplete.resolveSent++
 	return entry
 }
 

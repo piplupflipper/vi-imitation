@@ -297,7 +297,7 @@ func (h *harness) settleInsert() {
 
 // completeSentCount は、送った completion/request の数を返す。
 func (h *harness) completeSentCount() (n uint64) {
-	h.e.do(func() { n = h.e.completeSent })
+	h.e.do(func() { n = h.e.insertComplete.sent })
 	return n
 }
 

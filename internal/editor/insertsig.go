@@ -40,6 +40,15 @@ import (
 //
 // 窓の状態は client ごとに持つ（viewFields.isig）。窓の置き場所は internal/ui が描くときに決める（ui.drawSignature）。
 
+// editorInsertSig は、シグネチャの問い合わせの状態のうち、本体の全体で 1 つだけ持つものである（Editor.insertSig）。
+// client ごとの状態（窓と、答えを待っている問い合わせ）は、insertSignature が持つ。
+// 読み書きするのはイベントループの goroutine だけである。
+type editorInsertSig struct {
+	// seq は、シグネチャの問い合わせ（signatureHelp/request）に最後に振った番号で、エディタ全体で 1 つの数を増やす（insertsig.go）。
+	// sent は、送れた問い合わせの数である（テストが、再生と設定で問い合わせないことを確かめるのに読む）。
+	seq, sent uint64
+}
+
 // insertSignature は、1 つの client のシグネチャの窓の状態である（viewFields.isig）。
 type insertSignature struct {
 	// bs は、窓が見ているバッファである。line と lineVersion は、見ているカーソルの行と、それを覚えたときの版である。
@@ -182,8 +191,8 @@ func (e *Editor) requestSignature(s *insertSignature, bs *bufferState, trig ext.
 	}
 	cur := bs.state.Cursor()
 	version := bs.buf.Version()
-	e.sigSeq++
-	seq := e.sigSeq
+	e.insertSig.seq++
+	seq := e.insertSig.seq
 	p := ext.SignatureHelpParams{Buffer: bs.id, Version: ext.Version(version), Position: toExtPos(cur), Seq: seq, Trigger: trig}
 	tag := insertSigTag{c: e.view, s: s, seq: seq, line: cur.Line, version: version, trig: trig}
 	q, err := e.host.Send(extID, ext.MethodSignatureHelpRequest, p, exthost.SendOptions{Tag: tag, Into: &ext.SignatureHelpResult{}})
@@ -193,7 +202,7 @@ func (e *Editor) requestSignature(s *insertSignature, bs *bufferState, trig ext.
 		return
 	}
 	s.pending, s.cancel = seq, q.Cancel
-	e.sigSent++
+	e.insertSig.sent++
 }
 
 // insertSignatureAnswered は、signatureHelp/request の答え r を、問い合わせた client の窓（t.s）に当てる（FR-428）。

@@ -297,7 +297,7 @@ func TestSnippetReplay(t *testing.T) {
 		t.Errorf("@b = %q, want %q", got, want)
 	}
 	h.e.do(func() {
-		if h.cur().snips != nil || h.e.completeSent != 0 {
+		if h.cur().snips != nil || h.e.insertComplete.sent != 0 {
 			t.Errorf("再生が移動の状態を作ったか、問い合わせた")
 		}
 	})
