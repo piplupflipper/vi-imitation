@@ -932,21 +932,40 @@ func hcErrorLine(line []byte) bool {
 	return json.Unmarshal(line, &t) == nil && len(t.Error) > 0 && string(t.Error) != "null"
 }
 
-// withdraw は、待ちを打ち切った依頼を取り下げる。期限を過ぎた ctx では hc を呼べないので、短い期限で呼ぶ。
+// herdrAppWithdrawWait は、withdraw が hc の 1 回の呼び出しを待つ上限である。withdraw は hc を最大 3 回呼ぶので、
+// hc が応答しなければ、待ちを打ち切ってから最大でこの 3 倍だけ、ask の戻りと server の終わり（server.Server.PrepareClose）が遅れる。
+const herdrAppWithdrawWait = time.Second
+
+// herdrAppWithdrawContext は、withdraw が hc を 1 回呼ぶごとに、その 1 回だけに使う ctx を作る（期限は herdrAppWithdrawWait）。
+// テストは、期限の無い ctx と、始めから終わっている ctx に替え、機械の速さに依らずに確かめる。
+var herdrAppWithdrawContext = func(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, herdrAppWithdrawWait)
+}
+
+// withdraw は、待ちを打ち切った依頼を取り下げる。期限を過ぎた ctx では hc を呼べないので、ctx の終わりを引き継がず、短い期限で呼ぶ。
+// 期限は、hc の 1 回の呼び出しごとに付ける（herdrAppWithdrawContext）。1 つの期限を分け合うと、hc get と hc kill が遅いだけで、
+// 最後の hc label を呼べずに依頼が残り、後から引き受けた mod が、待つ人のいないペインを開くことがある（#1181）。
 // 依頼と結果のラベルを消す。打ち切る直前に mod が処理を終えていて、結果に新しいペインの端末があれば、そのペインを hc kill で閉じる
 // （待つ人のいない新しいペインを残さない。PR #441 のレビューの推奨 3）。
 // mod が処理の途中なら、その後に書く結果とペインは残りうる（mod は pane.split の直前に依頼のラベルを読み直して、この窓を狭める）。
 // 引き受けの印は、mod ごとの印（herdrAppClaimPrefix）も、読んだラベルにあるものをすべて消す（#793）。読んだ後に書かれた印は、書いた mod が
 // 依頼の無いことに気づくか、処理を終えたときに消す。
 func (a *HerdrApp) withdraw(ctx context.Context, target, reqKey, repKey string) {
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), herdrAppMark)
-	defer cancel()
+	ctx = context.WithoutCancel(ctx)
+	run := func(args ...string) {
+		cctx, cancel := herdrAppWithdrawContext(ctx)
+		defer cancel()
+		_, _ = a.run(cctx, args...)
+	}
 	claimKey := herdrAppClaimPrefix + strings.TrimPrefix(reqKey, HerdrAppRequestPrefix)
 	args := []string{"label", target, reqKey + "=", repKey + "=", claimKey + "="}
-	if labels, err := a.labels(cctx, target); err == nil {
+	getCtx, cancel := herdrAppWithdrawContext(ctx)
+	labels, err := a.labels(getCtx, target)
+	cancel()
+	if err == nil {
 		var rep herdrAppReply
 		if v, ok := labels[repKey]; ok && json.Unmarshal([]byte(v), &rep) == nil && rep.Terminal != "" && rep.Terminal != target {
-			_, _ = a.run(cctx, "kill", rep.Terminal)
+			run("kill", rep.Terminal)
 		}
 		for _, k := range slices.Sorted(maps.Keys(labels)) {
 			if strings.HasPrefix(k, claimKey+".") {
@@ -954,7 +973,7 @@ func (a *HerdrApp) withdraw(ctx context.Context, target, reqKey, repKey string) 
 			}
 		}
 	}
-	_, _ = a.run(cctx, args...)
+	run(args...)
 }
 
 // herdrAppClaimPrefix は、mod が依頼を引き受けた印のラベルの名前の前置きである（後ろに依頼の番号）。
