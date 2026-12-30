@@ -150,7 +150,7 @@ func TestOpensInputAskAgain(t *testing.T) {
 				cancelled()
 			}
 			h.e.do(func() {
-				if n := len(h.e.choices); n != 1 {
+				if n := len(h.e.extAsk.choices); n != 1 {
 					t.Errorf("問いの数 = %d, want 1", n)
 				}
 			})
@@ -188,7 +188,7 @@ func TestOpensInputLimit(t *testing.T) {
 // req: FR-529
 func TestOpensInputRefused(t *testing.T) {
 	h, g, _ := startInputGate(t, nil)
-	h.e.do(func() { h.e.withdrawWindow = time.Minute })
+	h.e.do(func() { h.e.extAsk.withdrawWindow = time.Minute })
 	h.keys(":" + gateAskCommand + "<CR>dd")
 	h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
 	h.arrived()
@@ -239,7 +239,7 @@ func TestOpensInputOtherQuestion(t *testing.T) {
 				if !h.e.keys.empty() || h.e.view.windowWait == nil || !strings.Contains(h.e.message.Text, "捨てました") {
 					t.Errorf("残したキー = %v、待ち = %v、message = %q", !h.e.keys.empty(), h.e.view.windowWait != nil, h.e.message.Text)
 				}
-				h.e.choices, h.e.asker = nil, nil // 答えたことにする
+				h.e.extAsk.choices, h.e.asker = nil, nil // 答えたことにする
 			})
 			h.keys("ab")
 			h.arrived()
@@ -270,7 +270,7 @@ func TestOpensInputOtherClient(t *testing.T) {
 				}
 			})
 			g.open("ask")
-			h.eventually("問い", func() bool { return a.windowWait == nil && len(h.e.choices) > 0 })
+			h.eventually("問い", func() bool { return a.windowWait == nil && len(h.e.extAsk.choices) > 0 })
 			h.e.do(func() {
 				if !busy {
 					return
@@ -278,7 +278,7 @@ func TestOpensInputOtherClient(t *testing.T) {
 				if h.e.asker != b || h.e.keys.has(a) || !strings.Contains(h.e.viewOf(a).message.Text, "別の画面で問いに答えている") {
 					t.Errorf("message = %q、残したキー = %v", h.e.viewOf(a).message.Text, h.e.keys.has(a))
 				}
-				h.e.choices, h.e.asker = nil, nil
+				h.e.extAsk.choices, h.e.asker = nil, nil
 			})
 			if !busy {
 				h.eventually("問いの入力", func() bool { return h.e.asker == a && h.e.activeChoice().text == "dd" })
@@ -338,7 +338,7 @@ func startOperation(t *testing.T) (*harness, gates, *fakeTimers) {
 	spec.Manifest.Activation, spec.Manifest.Contributes = nil, ext.Contributes{}
 	h := start(t, Config{WorkDir: writeFiles(t, map[string]string{"a.txt": opensText + "\n"}), Extensions: []exthost.Spec{spec}}, "a.txt")
 	ft := &fakeTimers{}
-	h.e.do(func() { h.e.afterFunc, h.e.withdrawWindow = ft.after, time.Minute })
+	h.e.do(func() { h.e.afterFunc, h.e.extAsk.withdrawWindow = ft.after, time.Minute })
 	return h, g, ft
 }
 
@@ -555,7 +555,7 @@ func TestOpensStandardLists(t *testing.T) {
 		p.keys("<Esc>")
 		h.eventually("閉じた内訳", func() bool { return h.e.viewOf(c).float == nil && h.e.keys.empty() })
 	}
-	h.e.do(func() { h.e.withdrawWindow = time.Minute })
+	h.e.do(func() { h.e.extAsk.withdrawWindow = time.Minute })
 	git("commit", "-qam", "2")
 	p.keys("<Space>gvdd")
 	h.eventually("差分が無い知らせ", func() bool {

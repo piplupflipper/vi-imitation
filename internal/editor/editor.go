@@ -430,9 +430,6 @@ type Editor struct {
 	endErr error
 	// finished は、Run が戻ると閉じる。Attach が、イベントループの終わりを知るために使う。
 	finished chan struct{}
-	// questionGone は、拡張機能の問いの Done が閉じたことを、イベントループへ知らせる（watchQuestion。容量は 1）。
-	// 拡張機能が問いを取り下げた時点で、問いを画面から消して知らせるために使う（PR #411 の再レビューの推奨 2）。
-	questionGone chan struct{}
 	// diff は、見比べ（diff.go。基本設計 6.8）の状態である。
 	diff *diffState
 	// splitTab は、:tab.split（tabsplit.go。FR-410）の、分割したペインの client を待つ状態である。
@@ -555,25 +552,8 @@ type Editor struct {
 	// origins は、拡張機能のポップアップのキー（view/key）に付けた番号と、そのキーを打った client の組である（keysync.go。FR-315）。
 	origins keyOrigins
 
-	// choices は、拡張機能の問い（choice/ask と input/ask。FR-275）の 1 本の列である。先頭の 1 つだけを出し、残りは届いた順に待たせる。
-	choices []*extQuestion
-	// choiceDone は、続けて届いた問い（choices が空になるまでの一続き）のうち、答えたか取り下げられた問いの数である。
-	// 表示中の問いが何件目か（choiceDone+1）を出すのに使い、choices が空になったら 0 に戻す（#151）。
-	choiceDone int
-	// choiceNote は、表示中の問いの上に出す知らせ（前の問いへの答え、捨てたキーの数）である。空なら出さない（#151）。
-	choiceNote string
-	// choiceDropped は、表示中の問いに対して、答えにならずに捨てたキーと貼り付けの数である。答えるたびに 0 に戻す（#151）。
-	choiceDropped int
-	// withdrawWindow は、テストが替える、問いの取り下げの後と、窓が出なかった後にキーを捨てる間（clientView.withdrawn）である。
-	// 0 なら withdrawnDiscardWindow を使う。
-	withdrawWindow time.Duration
-	// askGap は、拡張機能の問いに答えた後、次の問いが届くのを待って、利用者のキーを列に取っておいている間の状態である。
-	// nil なら取っておいていない（keyAllowed。#420）。
-	askGap *askGap
-	// askGapWindow は、テストが替える、問いに答えた後にキーを取っておく間である。0 なら askGapDefault を使う。
-	askGapWindow time.Duration
-	// askGapEnd は、取っておく間が過ぎたことを、イベントループへ知らせる（endAskGap。容量は 1）。
-	askGapEnd chan *askGap
+	// extAsk は、拡張機能の問い（choice/ask と input/ask）の状態のうち、本体の全体で 1 つだけ持つものである（inputask.go）。
+	extAsk editorExtAsk
 	// confirm は、表示中の Ex の確認の問いと、問いを出したバッファである。
 	confirm   *ex.Confirm
 	confirmBS *bufferState
@@ -787,8 +767,7 @@ func New(term Terminal, cfg Config) (*Editor, error) {
 		extPane:       map[string]*floatState{},
 		windowTokens:  map[string]*windowWait{},
 		finished:      make(chan struct{}),
-		questionGone:  make(chan struct{}, 1),
-		askGapEnd:     make(chan *askGap, 1),
+		extAsk:        editorExtAsk{gone: make(chan struct{}, 1), gapEnd: make(chan *askGap, 1)},
 		diff:          newDiffState(),
 		nextID:        1,
 		statusParts:   editorStatusParts{contents: map[string]ui.ExtPart{}},
@@ -1137,10 +1116,10 @@ func (e *Editor) Run(ctx context.Context) error {
 			for _, c := range slices.Clone(e.clients) {
 				e.settleWindow(c.windowWait) // 開いたペインへフォーカスが移るのを待っていれば、終える（windowpane.go）
 			}
-		case <-e.questionGone:
+		case <-e.extAsk.gone:
 			// 取り下げた問いを列から外して知らせる（activeChoice の noteWithdrawn）。この後の描画で問いを画面から消す。
 			e.activeChoice()
-		case g := <-e.askGapEnd:
+		case g := <-e.extAsk.gapEnd:
 			// 問いに答えた後に次の問いが届かなかったので、取っておいたキーをふつうのキーとして処理する（inputask.go の startAskGap）。
 			e.endAskGap(g)
 		case <-e.intrCh:

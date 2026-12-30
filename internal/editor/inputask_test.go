@@ -117,7 +117,7 @@ func TestInputAskCursor(t *testing.T) {
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
 	cursor := func() int {
 		var c int
-		h.e.do(func() { c = h.e.choices[0].cursor })
+		h.e.do(func() { c = h.e.extAsk.choices[0].cursor })
 		return c
 	}
 	h.keys(":fake.input --port 5678 -v<CR>")
@@ -159,7 +159,7 @@ func TestInputAskWithdrawn(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "abc\ndef\nghi\njkl\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
 	// 負荷で遅れても捨てる間が切れないように、捨てる間を長くしておく。
-	h.e.do(func() { h.e.withdrawWindow = time.Minute })
+	h.e.do(func() { h.e.extAsk.withdrawWindow = time.Minute })
 	h.keys(":fake.inputcancel<CR>")
 	h.waitInput("取り下げる問い", "", "式:")
 	h.keys("le")
@@ -205,7 +205,7 @@ func TestInputAskWithdrawn(t *testing.T) {
 
 	// 取り下げから捨てる間が過ぎた後に打った dd と @a は、<Esc> を打たなくても効く。
 	h.e.do(func() {
-		h.e.withdrawWindow = 100 * time.Millisecond
+		h.e.extAsk.withdrawWindow = 100 * time.Millisecond
 		h.cur().state.Registers().Set('a', command.Register{Text: "x"})
 	})
 	h.keys(":fake.inputcancel<CR>")
@@ -221,7 +221,7 @@ func TestInputAskWithdrawn(t *testing.T) {
 	}
 
 	// 選択肢の問いの取り下げの後は、番号のキーを 1 つだけ捨て、次のキーから元どおりに処理する。
-	h.e.do(func() { h.e.withdrawWindow = time.Minute })
+	h.e.do(func() { h.e.extAsk.withdrawWindow = time.Minute })
 	h.keys(":fake.inputcancel choice<CR>")
 	h.eventually("選択肢の問い", func() bool { q := h.e.activeChoice(); return q != nil && q.choice != nil })
 	h.eventually("選択肢の問いの取り下げ", func() bool { return h.e.activeChoice() == nil })
@@ -262,7 +262,7 @@ func TestInputAskQueue(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "abc\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), TabLine: ui.TabLineMultiple}, "a.txt")
 	h.keys(`\m`)
-	h.eventually("3 つの問い", func() bool { return len(h.e.choices) == 3 && h.e.activeChoice().choice != nil })
+	h.eventually("3 つの問い", func() bool { return len(h.e.extAsk.choices) == 3 && h.e.activeChoice().choice != nil })
 	h.settle()
 	h.screenHas("選択肢の問いが先", "\nこの後に 2 件の問いが待っています\nどれ?\n[1] A\n[2] B\n問い 1: 1〜2 で選ぶか <Esc> で取り消し")
 	// 拡張機能 fake は、答えを問いごとの goroutine で結果に書くので、続けて答えると、書く順が答えた順と入れ替わる（#1081）。
@@ -333,7 +333,7 @@ func TestInputAskOtherClient(t *testing.T) {
 func TestInputAskExtensionExit(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "abc\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
-	h.e.do(func() { h.e.withdrawWindow = time.Minute })
+	h.e.do(func() { h.e.extAsk.withdrawWindow = time.Minute })
 	h.keys(`\x`)
 	h.waitInput("終わる拡張機能の問い", "d", "終わる: d")
 	h.keys("e")
@@ -425,11 +425,11 @@ func TestInputAskWithdrawnWhileChecking(t *testing.T) {
 			h := start(t, Config{WorkDir: dir}, "a.txt")
 			b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
 			h.e.do(func() {
-				h.e.withdrawWindow = time.Minute
+				h.e.extAsk.withdrawWindow = time.Minute
 				ca, cb := h.clients()[0], h.clientOf(b.term)
 				q := closingQuestion(closeAt)
 				q.typed = typed
-				h.e.asker, h.e.choices = ca, []*extQuestion{q}
+				h.e.asker, h.e.extAsk.choices = ca, []*extQuestion{q}
 				h.e.withView(cb, func() {
 					for i := range closeAt + 1 {
 						if got := h.e.activeChoice(); (got == nil) != (i == closeAt) {
@@ -437,8 +437,8 @@ func TestInputAskWithdrawnWhileChecking(t *testing.T) {
 						}
 					}
 				})
-				if h.e.choiceDone != 1 {
-					t.Errorf("%d 回目の後に取り下げ: 終えた問い = %d, want 1", closeAt, h.e.choiceDone)
+				if h.e.extAsk.choiceDone != 1 {
+					t.Errorf("%d 回目の後に取り下げ: 終えた問い = %d, want 1", closeAt, h.e.extAsk.choiceDone)
 				}
 				if got := h.e.viewOf(ca).message.Text; !strings.HasPrefix(got, withdrawnNotice) {
 					t.Errorf("%d 回目の後に取り下げ: 問いを出した client の message = %q", closeAt, got)
@@ -465,9 +465,9 @@ func TestInputAskWithdrawnThenOtherClient(t *testing.T) {
 	b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
 	gone := make(chan struct{})
 	h.e.do(func() {
-		h.e.withdrawWindow = time.Minute
+		h.e.extAsk.withdrawWindow = time.Minute
 		ca, cb := h.clients()[0], h.clientOf(b.term)
-		h.e.asker, h.e.choices = ca, []*extQuestion{closingQuestion(0)}
+		h.e.asker, h.e.extAsk.choices = ca, []*extQuestion{closingQuestion(0)}
 		h.e.extClient["other"] = cb
 		h.e.enqueueQuestion("other", &extQuestion{
 			input: &exthost.InputAskRequest{Params: ext.InputAskParams{Title: "名前: "}},
@@ -614,7 +614,7 @@ func TestInputAskPopupAndComponent(t *testing.T) {
 func (h *harness) passAskGap() {
 	h.t.Helper()
 	h.e.do(func() {
-		if g := h.e.askGap; g != nil {
+		if g := h.e.extAsk.gap; g != nil {
 			h.e.endAskGap(g)
 		}
 	})
@@ -658,7 +658,7 @@ func TestInputAskTypeahead(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "abc\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
 	// 負荷で拡張機能の往復が遅れても取っておく間が切れないように、間を長くしておく。
-	h.e.do(func() { h.e.askGapWindow = time.Minute })
+	h.e.do(func() { h.e.extAsk.gapWindow = time.Minute })
 	h.keys(":fake.inputseq<CR>")
 	h.waitInput("1 つ目の問い", "", "モジュール:")
 	// 1 つ目の答えと 2 つ目の答えを、1 回で続けて送る（tmux send-keys 'pkg.worker' Enter 'a b' Enter と同じ）。
@@ -684,7 +684,7 @@ func TestInputAskTypeahead(t *testing.T) {
 	}
 }
 
-// 問いが 1 つだけで、答えと一緒に列に届いていたキーは、取っておく間（askGapWindow）が過ぎるまで処理せず、
+// 問いが 1 つだけで、答えと一緒に列に届いていたキーは、取っておく間（gapWindow）が過ぎるまで処理せず、
 // 過ぎた後にふつうのキーとして処理する。答えの時点で列にキーが無ければ（手で打つキー）、取っておかずにすぐ処理する
 // （PR #422 のレビューの裁定要 1）。取り消し（<Esc>）の後も取っておかない。
 //
@@ -692,12 +692,12 @@ func TestInputAskTypeahead(t *testing.T) {
 func TestInputAskTypeaheadSingle(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "abc\ndef\nghi\njkl\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
-	h.e.do(func() { h.e.askGapWindow = time.Minute })
+	h.e.do(func() { h.e.extAsk.gapWindow = time.Minute })
 	h.keys(`\i`)
 	h.waitInput("1 つだけの問い", "", "名前:")
 	h.keysQueued("v<CR>dd")
 	h.eventually("答え", func() bool { return strings.Contains(h.outputOf("input"), `value="v" cancelled=false`) })
-	h.eventually("取っておく間", func() bool { return h.e.askGap != nil && h.e.keys.has(h.e.askGap.c) })
+	h.eventually("取っておく間", func() bool { return h.e.extAsk.gap != nil && h.e.keys.has(h.e.extAsk.gap.c) })
 	if got := h.text(); got != "abc\ndef\nghi\njkl" {
 		t.Errorf("取っておく間に dd を処理した: %q", got)
 	}
@@ -714,7 +714,7 @@ func TestInputAskTypeaheadSingle(t *testing.T) {
 	h.eventually("手で打った答え", func() bool { return strings.Contains(h.outputOf("input"), `value="w" cancelled=false`) })
 	h.settle()
 	h.e.do(func() {
-		if h.e.askGap != nil {
+		if h.e.extAsk.gap != nil {
 			t.Errorf("列が空なのに取っておく間を始めた")
 		}
 	})
@@ -741,13 +741,13 @@ func TestInputAskTypeaheadOtherClient(t *testing.T) {
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
 	h.e.do(func() {
 		h.clients()[0].info.ID = 1
-		h.e.askGapWindow = time.Minute
+		h.e.extAsk.gapWindow = time.Minute
 	})
 	b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
 	h.keys(`\i`)
 	h.waitInput("A の問い", "", "名前:")
 	h.keysQueued("v<CR>dd")
-	h.eventually("A の取っておく間", func() bool { return h.e.askGap != nil })
+	h.eventually("A の取っておく間", func() bool { return h.e.extAsk.gap != nil })
 	b.keys("x")
 	h.waitBuffer("取っておく間の B の x", "b.txt", "b")
 	if got := h.bufferText("a.txt"); got != "abc\ndef" {
@@ -770,7 +770,7 @@ func TestInputAskTypeaheadAfterSelect(t *testing.T) {
 	t.Cleanup(func() { _ = os.Remove(opened) })
 	dir := writeFiles(t, map[string]string{"a.txt": "abc\ndef\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t)}, "a.txt")
-	h.e.do(func() { h.e.askGapWindow = time.Minute })
+	h.e.do(func() { h.e.extAsk.gapWindow = time.Minute })
 	h.keys(":fake.popup asklist<CR>")
 	h.eventually("問いを続ける一覧", func() bool { return h.floatInLoop() != nil && h.floatInLoop().ext == "fake" })
 	h.keysQueued("<CR>a b<CR>")

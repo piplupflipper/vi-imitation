@@ -576,17 +576,17 @@ func (e *Editor) diagnosticList(p ext.DiagnosticListParams) ext.DiagnosticListRe
 // 待たせている問いからも捨て、答えた問いと同じく choiceDone に数える。
 // 表示中の問い（列の先頭）を取り下げたなら、そのことを知らせ、問いに向けて打ち続けるキーを捨て始める（noteWithdrawn）。
 func (e *Editor) activeChoice() *extQuestion {
-	n := len(e.choices)
+	n := len(e.extAsk.choices)
 	var head *extQuestion
-	e.choices, head = dropWithdrawn(e.choices, func(q *extQuestion) bool { return closed(q) })
-	e.choiceDone += n - len(e.choices)
+	e.extAsk.choices, head = dropWithdrawn(e.extAsk.choices, func(q *extQuestion) bool { return closed(q) })
+	e.extAsk.choiceDone += n - len(e.extAsk.choices)
 	if head != nil {
 		e.noteWithdrawn(head)
 	}
-	if len(e.choices) == 0 {
+	if len(e.extAsk.choices) == 0 {
 		return nil
 	}
-	return e.choices[0]
+	return e.extAsk.choices[0]
 }
 
 // dropWithdrawn は、問いの列 qs から取り下げられた問い（gone が真）を除いた列と、除いた中に列の先頭があればその問いを返す。
@@ -611,7 +611,7 @@ func dropWithdrawn(qs []*extQuestion, gone func(*extQuestion) bool) (rest []*ext
 // 前の問いの答えを受け取ってから次を送る（2026-11-16 に手元で確かめた）ので、次の問いが届くまでの間に待ちの列が空になる。
 // 利用者が問いの他に何もしていなければ、届いた問いを同じ一続きの次の問いとして数え、前の問いへの答えを添える。
 func (e *Editor) endChoices() {
-	e.choiceDone, e.choiceNote, e.choiceDropped = 0, "", 0
+	e.extAsk.choiceDone, e.extAsk.choiceNote, e.extAsk.choiceDropped = 0, "", 0
 }
 
 // choiceKey は、表示中の問いへのキーを処理する。選択肢の問いは 1〜9 で選び、<Esc> で取り消す。
@@ -620,7 +620,7 @@ func (e *Editor) endChoices() {
 // 選択肢の問いの他のキーは、Vim 9.1 の confirm() の問いと同じく答えにせずに捨てるが、Vim と違って捨てた数を問いの上に出す
 // （dropChoiceInput）。
 func (e *Editor) choiceKey(k editcmd.Key) {
-	q := e.choices[0]
+	q := e.extAsk.choices[0]
 	if q.input != nil {
 		e.inputKey(k)
 		return
@@ -643,8 +643,8 @@ func (e *Editor) choiceKey(k editcmd.Key) {
 
 // questionName は、表示中の問いを答えの知らせで指す名前（"問い" か、一続きの問いなら "問い 2 "）を返す（#151）。
 func (e *Editor) questionName() string {
-	if e.choiceDone > 0 || len(e.choices) > 1 {
-		return fmt.Sprintf("問い %d ", e.choiceDone+1)
+	if e.extAsk.choiceDone > 0 || len(e.extAsk.choices) > 1 {
+		return fmt.Sprintf("問い %d ", e.extAsk.choiceDone+1)
 	}
 	return "問い"
 }
@@ -652,17 +652,17 @@ func (e *Editor) questionName() string {
 // answered は、表示中の問いに答えた（取り消した）後に、問いを列から外し、答えの知らせ ack をメッセージの行と、
 // 次の問いの上の知らせの行に出す（#151）。
 func (e *Editor) answered(ack string) {
-	e.choices = e.choices[1:]
-	e.choiceDone++
-	e.choiceDropped = 0
-	e.choiceNote = ack
+	e.extAsk.choices = e.extAsk.choices[1:]
+	e.extAsk.choiceDone++
+	e.extAsk.choiceDropped = 0
+	e.extAsk.choiceNote = ack
 	e.message = infoMessage(ack)
 }
 
 // dropChoiceInput は、問いの答えにならないキーか貼り付けを捨てたことを数える。数は問いの上の知らせの行に出す（#151）。
 // コマンドラインの入力（:delete<CR> など）を問いの間に打つと、何も起きずに捨てられたように見えるためである。
 func (e *Editor) dropChoiceInput() {
-	e.choiceDropped++
+	e.extAsk.choiceDropped++
 }
 
 // maxChoiceKeys は、choice/ask の選択肢を選べる番号のキーの数（1〜9）である。
@@ -672,7 +672,7 @@ const maxChoiceKeys = 9
 // 一続きの問いの 2 件目以降か、後に待たせている問いがあれば何件目かを出し、前の問いへの答え、待たせている問いの数、
 // 捨てた入力の数を知らせの行に添える（#151）。
 func (e *Editor) uiChoice() *ui.Choice {
-	c := e.choices[0].choice
+	c := e.extAsk.choices[0].choice
 	chs := c.Params.Choices
 	n := min(len(chs), maxChoiceKeys)
 	labels := make([]string, n)
@@ -682,8 +682,8 @@ func (e *Editor) uiChoice() *ui.Choice {
 	uc := &ui.Choice{Title: c.Params.Title, Labels: labels, Omitted: len(chs) - n}
 	uc.Index = e.questionIndex()
 	notes := e.questionNotes()
-	if e.choiceDropped > 0 {
-		notes = append(notes, fmt.Sprintf("番号と <Esc> 以外の入力は捨てます（捨てた数: %d）", e.choiceDropped))
+	if e.extAsk.choiceDropped > 0 {
+		notes = append(notes, fmt.Sprintf("番号と <Esc> 以外の入力は捨てます（捨てた数: %d）", e.extAsk.choiceDropped))
 	}
 	uc.Note = strings.Join(notes, "\n")
 	return uc
@@ -692,8 +692,8 @@ func (e *Editor) uiChoice() *ui.Choice {
 // questionIndex は、表示中の問いが一続きの問いの何件目か（1 から）を返す。一続きの問いの 2 件目以降でなく、
 // 後に待たせている問いも無ければ 0（何件目かを出さない）である（#151）。
 func (e *Editor) questionIndex() int {
-	if e.choiceDone > 0 || len(e.choices) > 1 {
-		return e.choiceDone + 1
+	if e.extAsk.choiceDone > 0 || len(e.extAsk.choices) > 1 {
+		return e.extAsk.choiceDone + 1
 	}
 	return 0
 }
@@ -701,10 +701,10 @@ func (e *Editor) questionIndex() int {
 // questionNotes は、表示中の問いの上に出す知らせ（前の問いへの答えと、待たせている問いの数）の行を返す（#151）。
 func (e *Editor) questionNotes() []string {
 	var notes []string
-	if e.choiceNote != "" {
-		notes = append(notes, e.choiceNote)
+	if e.extAsk.choiceNote != "" {
+		notes = append(notes, e.extAsk.choiceNote)
 	}
-	if w := len(e.choices) - 1; w > 0 {
+	if w := len(e.extAsk.choices) - 1; w > 0 {
 		notes = append(notes, fmt.Sprintf("この後に %d 件の問いが待っています", w))
 	}
 	return notes

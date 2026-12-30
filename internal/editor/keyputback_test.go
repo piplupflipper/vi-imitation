@@ -186,7 +186,7 @@ func TestKeymapPutBackOnce(t *testing.T) {
 		WorkDir: dir, Extensions: fakeSpecs(t), KeyTimeout: time.Hour,
 		Keymap: normalKeys("Q", "x", "Qd<F9>", "x", "<CR>a<F9>", "x"),
 	}, "a.txt")
-	h.e.do(func() { h.e.askGapWindow = time.Minute })
+	h.e.do(func() { h.e.extAsk.gapWindow = time.Minute })
 	h.keys("qaQddq")
 	h.waitIdle()
 	var reg string

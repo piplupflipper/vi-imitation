@@ -17,7 +17,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
-// 拡張機能の問いの列（Editor.choices）と、1 行の入力を聞く問い（input/ask。基本設計 1.4 の「1 行の入力を聞くリクエスト」。FR-275）。
+// 拡張機能の問いの列（Editor.extAsk の choices）と、1 行の入力を聞く問い（input/ask。基本設計 1.4 の「1 行の入力を聞くリクエスト」。FR-275）。
 //
 // choice/ask と input/ask は 1 本の列に届いた順に並べ、先頭の 1 つだけを、問いを出した client（asker）に出す。
 // 問いを頼んだキーがペインの部品の client から来たなら、そのペインの画面に出す（questionPane）。
@@ -27,6 +27,36 @@ import (
 // 問いを出した拡張機能が再起動するか問いを取り消したら、その問いの Done が閉じるので、列から外して取り下げる（activeChoice）。
 // 取り下げたことはメッセージの行に知らせ、問いに向けて打ち続けたキーを編集のコマンドにしない（noteWithdrawn）。
 // 利用者の応答を待つので、キー入力ごとの問い合わせの期限（FR-17）は当てない（応答の期限は exthost が持たない）。
+
+// editorExtAsk は、拡張機能の問い（choice/ask と input/ask）の状態のうち、本体の全体で 1 つだけ持つものである（Editor.extAsk）。
+// 問いを出している client は、本体の確認の問い（Editor.confirm と Editor.prompt）と共用の Editor.asker が、
+// 取り下げの後にキーを捨てている途中の状態は、client ごとの clientView.withdrawn が持つ。
+// 2 つのチャネル（gone と gapEnd）は New が作り、後から替えない。チャネルへ送るのは別の goroutine（watchQuestion と、startAskGap の
+// タイマー）で、受けるのはイベントループである。ほかのフィールドを読み書きするのは、イベントループの goroutine だけである。
+type editorExtAsk struct {
+	// choices は、拡張機能の問い（choice/ask と input/ask。FR-275）の 1 本の列である。先頭の 1 つだけを出し、残りは届いた順に待たせる。
+	choices []*extQuestion
+	// choiceDone は、続けて届いた問い（choices が空になるまでの一続き）のうち、答えたか取り下げられた問いの数である。
+	// 表示中の問いが何件目か（choiceDone+1）を出すのに使い、choices が空になったら 0 に戻す（#151）。
+	choiceDone int
+	// choiceNote は、表示中の問いの上に出す知らせ（前の問いへの答え、捨てたキーの数）である。空なら出さない（#151）。
+	choiceNote string
+	// choiceDropped は、表示中の問いに対して、答えにならずに捨てたキーと貼り付けの数である。答えるたびに 0 に戻す（#151）。
+	choiceDropped int
+	// gone は、拡張機能の問いの Done が閉じたことを、イベントループへ知らせる（watchQuestion。容量は 1）。
+	// 拡張機能が問いを取り下げた時点で、問いを画面から消して知らせるために使う（PR #411 の再レビューの推奨 2）。
+	gone chan struct{}
+	// withdrawWindow は、テストが替える、問いの取り下げの後と、窓が出なかった後にキーを捨てる間（clientView.withdrawn）である。
+	// 0 なら withdrawnDiscardWindow を使う。
+	withdrawWindow time.Duration
+	// gap は、拡張機能の問いに答えた後、次の問いが届くのを待って、利用者のキーを列に取っておいている間の状態である。
+	// nil なら取っておいていない（keyAllowed。#420）。
+	gap *askGap
+	// gapWindow は、テストが替える、問いに答えた後にキーを取っておく間である。0 なら askGapDefault を使う。
+	gapWindow time.Duration
+	// gapEnd は、取っておく間が過ぎたことを、イベントループへ知らせる（endAskGap。容量は 1）。
+	gapEnd chan *askGap
+}
 
 // extQuestion は、拡張機能の問いの列の 1 件である。choice と input のどちらか一方だけを持つ。
 type extQuestion struct {
@@ -110,7 +140,7 @@ func (e *Editor) enqueueQuestion(extID string, q *extQuestion) {
 		e.asker = asker
 	}
 	mine := w != nil && w.c == e.asker && w.c.windowWait == w
-	if g := e.askGap; first && !mine && (g == nil || g.ext != extID) {
+	if g := e.extAsk.gap; first && !mine && (g == nil || g.ext != extID) {
 		// 窓を待つ間に打ったキーを、この問いの答えにしない（windowwait.go）。前の問いに答えた後に取っておいたキーは、この問いに渡す。
 		e.dropKeysForQuestion(e.asker)
 	}
@@ -120,7 +150,7 @@ func (e *Editor) enqueueQuestion(extID string, q *extQuestion) {
 	if c := cmp.Or(e.asker, e.op); c != nil {
 		c.withdrawn = nil // 問いを出す client のキーは、この問いの答えになる
 	}
-	e.choices = append(e.choices, q)
+	e.extAsk.choices = append(e.extAsk.choices, q)
 	// 前の問いに答えた後に取っておいたキーは、この問いの入力にする（startAskGap。#420）。
 	e.stopAskGap()
 	if w != nil {
@@ -137,7 +167,7 @@ func (e *Editor) watchQuestion(q *extQuestion) {
 	select {
 	case <-q.Done():
 		select {
-		case e.questionGone <- struct{}{}:
+		case e.extAsk.gone <- struct{}{}:
 		default: // 既に知らせてある
 		}
 	case <-e.finished:
@@ -213,7 +243,7 @@ func (e *Editor) noteWithdrawn(q *extQuestion) {
 	c := cmp.Or(e.asker, e.op, e.view)
 	// 描画は client を順に読み込む間にも activeChoice を呼ぶので、読み込んでいる client が問いを出した client とは限らない（PR #1108）。
 	v := e.viewOf(c)
-	if len(e.choices) > 0 || (q.input != nil && !q.typed) {
+	if len(e.extAsk.choices) > 0 || (q.input != nil && !q.typed) {
 		v.message = warnMessage(fmt.Sprintf("問い「%s」は拡張機能が取り下げました", title))
 		return
 	}
@@ -231,8 +261,8 @@ func (e *Editor) noteWithdrawn(q *extQuestion) {
 // discardKeys は、client c が withdrawnDiscardWindow の間に打つキーを、w のとおりに捨て始める（discardAfterWithdrawn）。
 func (e *Editor) discardKeys(c *clientView, w *withdrawnQuestion) {
 	window := withdrawnDiscardWindow
-	if e.withdrawWindow > 0 {
-		window = e.withdrawWindow
+	if e.extAsk.withdrawWindow > 0 {
+		window = e.extAsk.withdrawWindow
 	}
 	w.until = time.Now().Add(window)
 	c.withdrawn = w
@@ -283,7 +313,7 @@ type askGap struct {
 	// ext は、答えた問いを出した（選んだ項目の部品を開いた）拡張機能である。この拡張機能がファイルかペインを開いたら
 	// （editor/open、pane/open）、次は問いでないので、間を終えて取っておいたキーを処理する（extOpened）。
 	ext string
-	// timer は、取っておく間が過ぎたことを askGapEnd へ送るタイマーである。間の途中で次の問いが届いたら止める。
+	// timer は、取っておく間が過ぎたことを gapEnd へ送るタイマーである。間の途中で次の問いが届いたら止める。
 	timer *time.Timer
 }
 
@@ -309,7 +339,7 @@ const askGapDefault = 300 * time.Millisecond
 //
 // req: FR-308
 func (e *Editor) startAskGap(extID string) {
-	if len(e.choices) > 0 {
+	if len(e.extAsk.choices) > 0 {
 		return // 次の問いを待たせているので、そのまま出す
 	}
 	e.stopAskGap()
@@ -318,27 +348,27 @@ func (e *Editor) startAskGap(extID string) {
 		return
 	}
 	window := askGapDefault
-	if e.askGapWindow > 0 {
-		window = e.askGapWindow
+	if e.extAsk.gapWindow > 0 {
+		window = e.extAsk.gapWindow
 	}
 	g := &askGap{c: c, ext: extID}
 	stop := e.stop
 	g.timer = time.AfterFunc(window, func() {
 		defer e.recoverPanic()
 		select {
-		case e.askGapEnd <- g:
+		case e.extAsk.gapEnd <- g:
 		case <-stop:
 		}
 	})
-	e.askGap = g
+	e.extAsk.gap = g
 }
 
-// endAskGap は、取っておく間 g が過ぎたときに（askGapEnd）、取っておくのをやめ、取っておいたキーの処理を始める。
+// endAskGap は、取っておく間 g が過ぎたときに（gapEnd）、取っておくのをやめ、取っておいたキーの処理を始める。
 // 既に次の問いが届いて終えた間なら、何もしない。
 //
 // req: FR-308
 func (e *Editor) endAskGap(g *askGap) {
-	if e.askGap != g {
+	if e.extAsk.gap != g {
 		return
 	}
 	e.stopAskGap()
@@ -350,7 +380,7 @@ func (e *Editor) endAskGap(g *askGap) {
 //
 // req: FR-308
 func (e *Editor) extOpened(extID string) {
-	if g := e.askGap; g != nil && g.ext == extID {
+	if g := e.extAsk.gap; g != nil && g.ext == extID {
 		e.stopAskGap()
 	}
 }
@@ -358,12 +388,12 @@ func (e *Editor) extOpened(extID string) {
 // stopAskGap は、取っておく間を終え、列に残したキーがあればイベントループに処理させる。間でなければ何もしない。
 // 取っておいている間の keyAllowed は偽を返すので、popFor は列のキーを取り出さず、知らせ直しもしない。ここで知らせ直す。
 func (e *Editor) stopAskGap() {
-	g := e.askGap
+	g := e.extAsk.gap
 	if g == nil {
 		return
 	}
 	g.timer.Stop()
-	e.askGap = nil
+	e.extAsk.gap = nil
 	if !e.keys.empty() {
 		signal(e.keys.ready)
 	}
@@ -382,7 +412,7 @@ func (e *Editor) stopAskGap() {
 //
 // req: FR-275
 func (e *Editor) inputKey(k editcmd.Key) {
-	q := e.choices[0]
+	q := e.extAsk.choices[0]
 	q.typed = true
 	switch {
 	case k == editcmd.Esc:
@@ -469,7 +499,7 @@ func nextCharEnd(text string, at int) int {
 // inputPaste は、表示中の 1 行の入力の問いへ、端末から貼り付けたテキストをカーソルの位置に入れる（FR-275）。
 // 改行は空白にし、タブ文字の他の制御文字は捨てる（答えを 1 行に保つため。: の貼り付けと同じく制御文字は入れない）。
 func (e *Editor) inputPaste(text string) {
-	q := e.choices[0]
+	q := e.extAsk.choices[0]
 	q.typed = true
 	var b strings.Builder
 	for _, r := range strings.ReplaceAll(text, "\r\n", "\n") {
@@ -509,7 +539,7 @@ func prevWordStart(text string) int {
 // uiInput は、表示中の 1 行の入力の問いを描画の入力にする。何件目かと、前の問いへの答えと待たせている問いの数の知らせは、
 // 選択肢の問い（uiChoice）と同じく添える（#151）。
 func (e *Editor) uiInput() *ui.Input {
-	q := e.choices[0]
+	q := e.extAsk.choices[0]
 	return &ui.Input{
 		Prompt: q.input.Params.Title,
 		Text:   q.text,

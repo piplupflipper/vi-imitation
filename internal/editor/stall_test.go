@@ -165,7 +165,7 @@ func (h *harness) loopState() string {
 		}
 		fmt.Fprintf(&b, "  列のキー %s: client %d、部品 %v、戻した %v、処理できる %v\n", cmp.Or(k.key.String(), "貼り付け"), k.c.info.ID, k.comp != nil, k.putBack, e.keyAllowed(k.c))
 	}
-	fmt.Fprintf(&b, "  問い: 確認 %v、本体 %v、拡張機能 %d、答えの後の間 %v、外部のコマンド %v\n", e.confirm != nil, e.prompt != nil, len(e.choices), e.askGap != nil, e.shell != nil)
+	fmt.Fprintf(&b, "  問い: 確認 %v、本体 %v、拡張機能 %d、答えの後の間 %v、外部のコマンド %v\n", e.confirm != nil, e.prompt != nil, len(e.extAsk.choices), e.extAsk.gap != nil, e.shell != nil)
 	for _, c := range e.clients {
 		v := e.viewOf(c)
 		fmt.Fprintf(&b, "  client %d: 終わる %v、入力が閉じた %v、待ち（再生 %v、補完 %v、解決 %v、窓 %v）、キーを捨てる %v、途中のキー %v、時間切れ %v、message %q\n",

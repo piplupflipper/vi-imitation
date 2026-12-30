@@ -921,7 +921,7 @@ func (e *Editor) paneComponentFrame(p *floatState) *ui.Frame {
 	var choice *ui.Choice
 	if e.showsQuestion() && e.questionPane() == p {
 		// このペインのキーから頼んだ拡張機能の問いは、このペインの画面にも出す（inputask.go の questionPane。PR #411 の裁定要 1）。
-		if e.choices[0].input != nil {
+		if e.extAsk.choices[0].input != nil {
 			input = e.uiInput()
 		} else {
 			choice = e.uiChoice()

@@ -41,7 +41,7 @@ func startClosingArmed(t *testing.T, open, arm string) *closingMux {
 	cfg := Config{WorkDir: dir, Extensions: []exthost.Spec{spec}}
 	calls.config(&cfg)
 	m := &closingMux{h: start(t, cfg), ft: &fakeTimers{}}
-	m.h.e.do(func() { m.h.e.afterFunc, m.h.e.withdrawWindow = m.ft.after, time.Minute })
+	m.h.e.do(func() { m.h.e.afterFunc, m.h.e.extAsk.withdrawWindow = m.ft.after, time.Minute })
 	m.peer = m.h.attach(ClientInfo{ID: 2, Pane: "%9", Files: []string{filepath.Join(dir, "a.txt")}})
 	_, m.c = m.h.clientPair(m.peer)
 	if arm != "" {

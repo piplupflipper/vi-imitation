@@ -339,7 +339,7 @@ func TestKeyGapDiscarded(t *testing.T) {
 	t.Run("窓が出なかった", func(t *testing.T) {
 		dir := writeFiles(t, map[string]string{"a.txt": "one\n"})
 		g := startGap(t, Config{WorkDir: dir, Extensions: helpFinderSpecs(t, helpFinderRefuse), Keymap: normalKeys("xq", "dd")}, "a.txt")
-		g.e.do(func() { g.e.withdrawWindow = time.Minute })
+		g.e.do(func() { g.e.extAsk.withdrawWindow = time.Minute })
 		g.keys(":help 置換<CR>x")
 		g.step("~")
 		g.keys("q")
