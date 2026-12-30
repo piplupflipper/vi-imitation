@@ -291,6 +291,66 @@ func TestLostClientKeepsModifiedBuffers(t *testing.T) {
 	})
 }
 
+// client の画面の状態の置き場所は 1 つである。client を読み込む前に viewOf で取ったポインターと、読み込んでいる間の Editor の欄は、
+// 同じ状態を読み書きし、ほかの client の状態には書かない。
+func TestViewOfAndEditorShareState(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "A\n", "b.txt": "B\n"})
+	h := start(t, Config{WorkDir: dir}, "a.txt")
+	h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
+	h.e.do(func() {
+		a, b := h.clients()[0], h.clients()[1]
+		h.e.useClient(a)
+		va, vb := h.e.viewOf(a), h.e.viewOf(b)
+		h.setMessageInLoop(infoMessage("A"))
+		vb.message = infoMessage("viewOf で書いた")
+		h.e.withView(b, func() {
+			if got := h.messageInLoop().Text; got != "viewOf で書いた" {
+				t.Errorf("B を読み込んだ後の Editor の欄 = %q", got)
+			}
+			h.setMessageInLoop(infoMessage("Editor の欄で書いた"))
+			if got := vb.message.Text; got != "Editor の欄で書いた" {
+				t.Errorf("B を読み込んでいる間の、前に取ったポインターの先 = %q", got)
+			}
+			if got := va.message.Text; got != "A" {
+				t.Errorf("B を読み込んでいる間の A = %q", got)
+			}
+		})
+		if a, b := h.messageInLoop().Text, vb.message.Text; a != "A" || b != "Editor の欄で書いた" {
+			t.Errorf("A に戻した後: A = %q, B = %q", a, b)
+		}
+	})
+}
+
+// 読み込んでいる client を外すと、残った client を読み込む。外した client の状態への書き込みは、残った client の状態に入らない。
+func TestRemovedClientStateIsSeparate(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "A\n", "b.txt": "B\n"})
+	h := start(t, Config{WorkDir: dir}, "a.txt")
+	h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
+	h.e.do(func() {
+		a, b := h.clients()[0], h.clients()[1]
+		h.e.useClient(b)
+		vb := h.e.viewOf(b)
+		h.e.loseClient(b)
+		if h.e.view != a || h.e.op != a || len(h.clients()) != 1 {
+			t.Errorf("B を外した後: view が A = %v, op が A = %v, client の数 = %d", h.e.view == a, h.e.op == a, len(h.clients()))
+			return
+		}
+		h.setMessageInLoop(infoMessage("A"))
+		vb.message, vb.cur, vb.quit = infoMessage("外した後"), nil, true
+		if got := h.messageInLoop().Text; got != "A" || h.e.quit || filepath.Base(h.cur().path) != "a.txt" {
+			t.Errorf("B に書いた後の A: message = %q, quit = %v, cur = %v", got, h.e.quit, h.cur())
+		}
+	})
+	if t.Failed() {
+		return // A の quit が立っていれば、Run が戻っている
+	}
+	h.keys("ix<Esc>")
+	h.settle()
+	if got := h.bufferText("a.txt"); got != "xA" {
+		t.Errorf("B を外した後の A の編集 = %q, want xA", got)
+	}
+}
+
 // 確認の問い（逆順の範囲の E493 の問い）は、問いを出した client の画面にだけ出し、答えるまで他の client のキーを処理しない（仮）。
 //
 // req: FR-58
