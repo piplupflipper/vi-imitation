@@ -177,7 +177,7 @@ func (e *Editor) sendBlocked(from *clientView, tabs []*bufferState) error {
 		if bs.owner != from {
 			return fmt.Errorf("%s はこの client のタブではないので送れません", e.bufferName(bs))
 		}
-		for _, w := range e.waiters {
+		for _, w := range e.waiters.list {
 			if !w.ended && slices.Contains(w.bufs, bs) {
 				return fmt.Errorf("%s は外のコマンド（git commit など）が閉じるのを待っているタブなので、送れません", e.bufferName(bs))
 			}
