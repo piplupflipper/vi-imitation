@@ -40,9 +40,9 @@ func (e *Editor) suspendClient() error {
 	if e.view.suspendID != 0 {
 		return nil // 頼んである（続けて打った <C-z>）
 	}
-	e.termSeq++
-	e.view.suspendID = e.termSeq
-	s.SuspendTerminal(e.termSeq)
+	e.termJobs.seq++
+	e.view.suspendID = e.termJobs.seq
+	s.SuspendTerminal(e.termJobs.seq)
 	return nil
 }
 

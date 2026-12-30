@@ -100,6 +100,18 @@ type TerminalResult struct {
 	Err    string
 }
 
+// editorTermJobs は、client の端末に頼む実行の番号と結果の状態である（Editor.termJobs）。本体の全体で 1 つだけ持つ。
+// 頼むのは、端末を子プロセスへ渡す実行（:! と権限を上げた保存）と、シェルの背面へ移すこと（suspend.go）で、どちらも同じ連番を使い、
+// 結果は同じチャネルで届く（terminalResult が分ける）。実行中のもの（shellJob）は Editor.shell が持つ。
+// resultCh は New が作り、後から替えない。送るのは client の端末の入力を読む goroutine（forwardInput）で、受けるのはイベントループである。
+// seq を読み書きするのは、イベントループの goroutine だけである。
+type editorTermJobs struct {
+	// seq は、端末を子プロセスへ渡す実行の ID の連番である（handover.go）。
+	seq uint64
+	// resultCh は、client の端末から届いた、端末を渡した実行の結果を、イベントループへ送る（forwardInput）。
+	resultCh chan termResult
+}
+
 // termResult は、client c の端末から届いた TerminalResult である。
 type termResult struct {
 	c *clientView
@@ -136,8 +148,8 @@ func (e *Editor) startTerminalShell(bs *bufferState, req *ex.ShellRequest, repla
 		e.showError(errors.New("E319: この client の端末は子プロセスへ渡せないので、:! を使えません"))
 		return
 	}
-	e.termSeq++
-	job := &shellJob{bs: bs, client: e.op, waitScreen: e.waitScreen(), req: req, cancel: func() {}, replay: replay, terminal: true, id: e.termSeq}
+	e.termJobs.seq++
+	job := &shellJob{bs: bs, client: e.op, waitScreen: e.waitScreen(), req: req, cancel: func() {}, replay: replay, terminal: true, id: e.termJobs.seq}
 	e.shell = job
 	h.RunInTerminal(TerminalJob{
 		ID:       job.id,
@@ -609,9 +621,9 @@ func (e *Editor) startElevatedSave(bs *bufferState, a ex.Action, rest []ex.Actio
 	}
 	// パスは絶対パス（"/" で始まる）なので、"-" で始まってオプションと取り違えられることは無い。
 	cmds = append(cmds, TerminalCommand{Argv: argv("tee", pe.path), Input: data.Bytes(), PipeInput: true, DiscardOutput: true})
-	e.termSeq++
+	e.termJobs.seq++
 	job := &shellJob{
-		bs: target, client: e.op, waitScreen: e.waitScreen(), cancel: func() {}, terminal: true, id: e.termSeq,
+		bs: target, client: e.op, waitScreen: e.waitScreen(), cancel: func() {}, terminal: true, id: e.termJobs.seq,
 		save: &elevatedSave{path: pe.path, own: pe.own, made: pe.dir, version: target.buf.Version(), skipped: pe.skipped, action: a, rest: rest, from: bs},
 	}
 	e.shell = job

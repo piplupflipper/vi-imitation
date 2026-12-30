@@ -447,10 +447,8 @@ type Editor struct {
 	// shell は、実行中の外部のコマンド（:{range}! と :r !）である。無ければ nil。shellDone へ結果が届く（shell.go）。
 	shell     *shellJob
 	shellDone chan shellOutcome
-	// termSeq は、端末を子プロセスへ渡す実行の ID の連番である（handover.go）。
-	termSeq uint64
-	// termCh は、client の端末から届いた、端末を渡した実行の結果を、イベントループへ送る（forwardInput）。
-	termCh chan termResult
+	// termJobs は、client の端末に頼む実行の番号と結果の状態である（handover.go、suspend.go）。
+	termJobs editorTermJobs
 	// waiters は、待つだけの client（FR-83）の状態である（handover.go）。
 	waiters editorWaiters
 	// extManage は、:ext による拡張機能の管理の状態である（extsync.go、extrestart.go）。
@@ -729,7 +727,7 @@ func New(term Terminal, cfg Config) (*Editor, error) {
 		keys:      newKeyQueue(),
 		intrCh:    make(chan struct{}, 1),
 		shellDone: make(chan shellOutcome, 1),
-		termCh:    make(chan termResult),
+		termJobs:  editorTermJobs{resultCh: make(chan termResult)},
 		waiters:   editorWaiters{addCh: make(chan waitRequest), goneCh: make(chan *waiter)},
 		resizeCh:  make(chan struct{}, 1),
 		focusCh:   make(chan struct{}, 1),
@@ -1112,7 +1110,7 @@ func (e *Editor) Run(ctx context.Context) error {
 			e.interruptWindowWait()
 		case o := <-e.shellDone:
 			e.shellFinished(o)
-		case r := <-e.termCh:
+		case r := <-e.termJobs.resultCh:
 			e.terminalResult(r)
 		case req := <-e.waiters.addCh:
 			e.addWaiter(req)
