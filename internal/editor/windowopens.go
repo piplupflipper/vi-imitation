@@ -164,13 +164,12 @@ func (e *Editor) openedSince(w *windowWait) *floatState {
 	return nil
 }
 
-// windowClosedBy は、拡張機能が client c の自分の窓 f を閉じたことを、c の待ちに伝える。
+// windowClosing は、拡張機能が client c の自分の窓 f を閉じることを、c の待ちに伝える。閉じる前に呼ぶ（closedByUser）。
 // 頼んだ後に開いた窓なら、伝えない。利用者は開くつもりで打っているので、残したキーを閉じた後の画面に渡すと、元のバッファを編集する。
 //
 // req: FR-519
-func (e *Editor) windowClosedBy(f *floatState, c *clientView) {
+func (e *Editor) windowClosing(f *floatState, c *clientView) {
 	if w := c.windowWait; w != nil && w.ext == f.ext && f.id <= w.since {
 		w.closed = true
 	}
-	e.paneClosed(f, c)
 }

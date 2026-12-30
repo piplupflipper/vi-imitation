@@ -47,6 +47,8 @@ type keyQueue struct {
 	front []keyInput
 	// intr は、列に <C-c> があるかもしれないことを表す。偽なら無い。<C-c> が無い間、キーのたびに列を調べないために使う。
 	intr bool
+	// closing は、閉じかけの部品の client の入力を元の client のものにしている間の状態である（closinginput.go）。
+	closing []*closingInput
 	// ready は、列が空でないことを知らせる。容量 1 で、取り出した後も残っていれば知らせ直す。
 	ready chan struct{}
 }
@@ -55,7 +57,7 @@ func newKeyQueue() *keyQueue { return &keyQueue{ready: make(chan struct{}, 1)} }
 
 func (q *keyQueue) push(in keyInput) {
 	q.mu.Lock()
-	q.items = append(q.items, in)
+	q.add(in)
 	q.mu.Unlock()
 	signal(q.ready)
 }
@@ -144,8 +146,7 @@ func (q *keyQueue) putBackKeys(c *clientView) []editcmd.Key {
 func (q *keyQueue) pushInterrupt(in keyInput) {
 	q.mu.Lock()
 	in.c.intr.Store(true)
-	q.items = append(q.items, in)
-	q.intr = true
+	q.add(in)
 	q.mu.Unlock()
 	signal(q.ready)
 }
@@ -261,10 +262,11 @@ func (q *keyQueue) pop(match func(keyInput) bool) (keyInput, bool) {
 	return keyInput{}, false
 }
 
+// empty は、列に、取っておいているもの（closingInput）も含めて、入力が無いかを返す。
 func (q *keyQueue) empty() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return len(q.items) == 0
+	return len(q.items) == 0 && !slices.ContainsFunc(q.closing, func(cl *closingInput) bool { return len(cl.kept) > 0 })
 }
 
 // any は、列に allowed が true を返す client の入力があるかを返す。
@@ -274,9 +276,12 @@ func (q *keyQueue) any(allowed func(*clientView) bool) bool {
 	return slices.ContainsFunc(q.items, func(k keyInput) bool { return allowed(k.c) })
 }
 
-// has は、列に client c の入力があるかを返す。
+// has は、列に、取っておいているもの（closingInput）も含めて、client c の入力があるかを返す。
 func (q *keyQueue) has(c *clientView) bool {
-	return q.any(func(o *clientView) bool { return o == c })
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return slices.ContainsFunc(q.items, func(k keyInput) bool { return k.c == c }) ||
+		slices.ContainsFunc(q.closing, func(cl *closingInput) bool { return cl.c == c && len(cl.kept) > 0 })
 }
 
 // drop は、列から client c の入力をすべて捨てる。
@@ -284,6 +289,11 @@ func (q *keyQueue) drop(c *clientView) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.discard(func(_ int, k keyInput) bool { return k.c == c })
+	for _, cl := range q.closing {
+		if cl.c == c {
+			cl.kept = nil // <C-c> は取っておかない（add）ので、中断の印には関わらない
+		}
+	}
 }
 
 // dropThrough は、列の中の client c の入力のうち、先頭から k までのキー（k を含む）と、その間の貼り付けを捨てる。
@@ -338,6 +348,7 @@ func (e *Editor) handleInput(in keyInput) {
 	clear(e.extFromPane)
 	e.useClient(in.c)
 	e.input = in
+	defer e.typedBy(in.c)()
 	// プレビュー付きの一覧のカーソルを動かしたキーを数える（listkeystats.go。#491）。
 	if f, row := e.listKeyTarget(in); f != nil {
 		defer e.noteListKey(f, row, in)
@@ -617,6 +628,7 @@ func (e *Editor) feedRow(keys []editcmd.Key) {
 //
 // req: FR-446
 func (e *Editor) feedMapped(keys []remapKey) bool {
+	defer e.typedBy(e.view)() // 時間切れで確定させたキーと、待ちの後の続きも、利用者のキーである
 	for i, k := range keys {
 		if e.dismissIntro() {
 			// 展開の途中の :intro の案内は、展開の次のキーで消し、そのキーは使わない（Neovim の plain_vgetc が先行入力から読むのと同じ。intro.go）。

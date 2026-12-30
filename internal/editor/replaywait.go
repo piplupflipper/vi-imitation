@@ -308,6 +308,7 @@ func (e *Editor) replayAnswered(c *clientView, r *exthost.QueryResult) {
 		return
 	}
 	defer e.settleInterrupt(c) // 続きの途中に届いた <C-c>（keyReplayAnswered の続きを含む）
+	defer e.typedBy(c)()       // 再生するキーも、利用者のキーである（closedByUser）
 	if e.settleTyped(c, &w.waitScreen, e.replayMoved(w), false) {
 		defer e.noteTypedDropped()
 	}

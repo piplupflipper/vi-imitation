@@ -122,8 +122,9 @@ tmux 用の実装が開いたポップアップが開いている間は、同じ
 
 herdr の `popup.close` は引数を取らず、`plugin.pane.open` はポップアップのペインの ID を返さず、ポップアップは `pane.list` にも出なかった（2026-11-18、herdr 0.9.0）。
 このため herdr では、`internal/mux` が開いたポップアップかを確かめられず、利用者が入れた他のプラグイン（starkeep など）のポップアップも閉じうる。
-server が自分のポップアップを閉じるときは、ポップアップの部品の client へ server のソケットで終わりを伝える形を基本にする。
-`Mux.ClosePopup` は、部品の client が応答しないときの最後の手段にする。
+このため herdr では、server が自分のポップアップを閉じるときは、ポップアップの部品の client へ server のソケットで終わりを伝える。
+tmux では、先に `Mux.ClosePopup` で閉じる（#1143、基本設計 1.2「部品の client」）。
+閉じる処理の間に次のポップアップを開くと、`-C` が次のポップアップを閉じうるので、server は、tmux のポップアップを開く処理と閉じる処理を 1 つずつ行う（`internal/server` の `popupMu`）。
 
 ポップアップが開いたか分かる前に呼び出しの期限が切れたときは、tmux 用の実装は誤りを返し、その後も `display-popup` を見張って、開いたら `-C` で閉じる。
 このため、誤りが返った後に中のコマンドが一瞬起動して閉じられることはあるが、開いたまま残ることはない。
@@ -739,7 +740,7 @@ tmux と herdr では、繋ぐまでは画面の中に描く。
 
 `OpenPopup` が誤りを返したら、すぐ画面の中に描いて理由を出す。
 成功しても、`Config.PopupAwaitTimeout`（既定 5 秒）までに部品の client が繋がなければ、画面の中に描いて知らせる。
-部品の client が繋ぐ前に利用者がポップアップを閉じると（続けて打った `<Leader>e` など）、遅れて繋いだ部品の client を断る（`unknown view for a component client`）。
+部品の client が繋ぐ前に利用者がポップアップを閉じると（続けて打った `<Leader>e` など）、遅れて繋いだ部品の client は、その中で打ったキーを元の client に渡して終わらせる（#1143、基本設計 1.2「部品の client」）。
 その端末が終わって、窓も閉じる。
 
 server は、中央のポップアップの部品の client を 1 つ、画面に出さない端末で前もって起動して待たせる（FR-332、#459、`internal/server` の `herdrStandby`）。

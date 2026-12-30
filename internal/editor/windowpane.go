@@ -36,6 +36,7 @@ const paneFocusWait = 200 * time.Millisecond
 func (f *floatState) takesKeys() bool { return f.focused || f.pane && f.paneFocus }
 
 // windowReady は、待ち w の窓が、残したキーを受けられるかを返す。ポップアップは、開いた時から受けられる。
+// 先にやめたペインが閉じかけなら、その部品の client が受けたキーが列に入るまで、受けられない（closingPane。#1143）。
 //
 // req: FR-531
 func (e *Editor) windowReady(w *windowWait) bool {
@@ -43,7 +44,7 @@ func (e *Editor) windowReady(w *windowWait) bool {
 	if f == nil || !f.pane {
 		return f != nil
 	}
-	if f.remote == nil {
+	if f.remote == nil || e.closingPane(w.c) {
 		return false
 	}
 	switch w.focus().v.Load() {

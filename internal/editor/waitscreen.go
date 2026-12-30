@@ -183,13 +183,19 @@ func (e *Editor) settleTyped(c *clientView, s *waitScreen, moved, unseen bool) b
 	return moved && e.keys.dropDest(func(k keyInput) bool { return (k.passed || unseen) && src.has(k) })
 }
 
-// markPassed は、列の中の、画面 src で受けた入力に、画面が替わる前に受け取った印を付ける。
+// markPassed は、列の中と、取っておいているもの（closingInput）の中の、画面 src で受けた入力に、画面が替わる前に受け取った印を付ける。
 func (q *keyQueue) markPassed(src inputSource) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	for i, k := range q.items {
-		if src.has(k) {
-			q.items[i].passed = true
+	mark := func(items []keyInput) {
+		for i, k := range items {
+			if src.has(k) {
+				items[i].passed = true
+			}
 		}
+	}
+	mark(q.items)
+	for _, cl := range q.closing {
+		mark(cl.kept)
 	}
 }

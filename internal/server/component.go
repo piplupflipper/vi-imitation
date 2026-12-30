@@ -127,20 +127,80 @@ func (s *Server) openPopup(from string, view uint64, dir string, opts editor.Pop
 			return werr
 		}
 	}
-	err = s.openPopupRetry(m, po)
+	err = s.openPopupRetry(m, po, view)
 	if err != nil {
 		s.appPopup.started.Delete(view)
 	}
 	return err
 }
 
-// openPopupRetry は、m で中央のポップアップ po を開く（open を渡したら、m.OpenPopup の代わりにそれで開く）。ポップアップが既に開いていれば（mux.ErrPopupBusy）、popupBusyWait まで
+// shownPopup は、openPopupRetry が tmux の元のペインの上に開いたポップアップである。
+type shownPopup struct {
+	// view は、中の部品の ID である。:terminal.popup のコマンドなら 0 である。
+	view uint64
+	// m は、開いた層である。tmux の層は、自分が開いたポップアップだけを覚えて閉じる。
+	m mux.Mux
+}
+
+// popupCloseWait は、closeComponentPopup がポップアップの閉じるのを待つ上限である（仮）。
+const popupCloseWait = time.Second
+
+// closeComponentPopup は、部品 view を描く部品の client のいる tmux のポップアップを、display-popup -C で閉じる。
+//
+// 部品の client が終わることで閉じる形では、部品の client が端末を読むのをやめてから、tmux がポップアップを閉じるまで（実測で 2〜3 ms）に
+// 打ったキーが、どのプロセスにも届かずに消える（#1143）。先に閉じれば、部品の client は、閉じる時まで読み続けられる。
+// tmux は、閉じるときに中のプロセスにシグナルを送るので、部品の client は、届いていたキーを送り終えて終わる。
+//
+// tmux のほか（herdr と herdr app）では何もしない。herdr の popup.close は、ほかのプラグインのポップアップも閉じうる。
+//
+// req: FR-67
+func (s *Server) closeComponentPopup(view uint64) {
+	if !s.muxEnter() {
+		return
+	}
+	defer s.muxLeave()
+	s.popupMu.Lock()
+	defer s.popupMu.Unlock()
+	for target, p := range s.shownPopups {
+		if p.view != view {
+			continue
+		}
+		delete(s.shownPopups, target)
+		ctx, cancel := context.WithTimeout(s.muxContext(), popupCloseWait)
+		defer cancel()
+		if err := p.m.ClosePopup(ctx, target); err != nil {
+			s.log.Warn("ポップアップを閉じられないので、部品の client を終わらせて閉じる", "view", view, "err", err)
+		}
+		return
+	}
+}
+
+// openPopupOnce は、open でポップアップ po を 1 回開く。tmux なら、閉じる処理と重ならないように開き、開いたポップアップを覚える
+// （closeComponentPopup）。
+func (s *Server) openPopupOnce(ctx context.Context, m mux.Mux, po mux.PopupOptions, view uint64, open func(context.Context, mux.PopupOptions) error) error {
+	if m.Kind() != mux.KindTmux {
+		return open(ctx, po)
+	}
+	s.popupMu.Lock()
+	defer s.popupMu.Unlock()
+	if err := open(ctx, po); err != nil {
+		return err
+	}
+	if s.shownPopups == nil {
+		s.shownPopups = map[string]shownPopup{}
+	}
+	s.shownPopups[po.Target] = shownPopup{view: view, m: m}
+	return nil
+}
+
+// openPopupRetry は、m で中央のポップアップ po を開く（open を渡したら、m.OpenPopup の代わりにそれで開く）。view は、中の部品の ID で、
+// :terminal.popup のコマンドなら 0 である。ポップアップが既に開いていれば（mux.ErrPopupBusy）、popupBusyWait まで
 // popupBusyRetry ごとに開き直す。部品の client（openPopup）と :terminal.popup（runPopup）が同じ扱いにするためにまとめた。
 // 1 回に待つ上限は、ペインの分割と同じ（splitWait。herdr app では mod の結果を待つ。#452）で、server の終わりで打ち切る。
 // herdr app の mod が無いか古くて開けなければ、次からは client の画面の中に描くように覚え直す（herdrPopups.fail）。
 //
 // req: FR-326
-func (s *Server) openPopupRetry(m mux.Mux, po mux.PopupOptions, open ...func(context.Context, mux.PopupOptions) error) error {
+func (s *Server) openPopupRetry(m mux.Mux, po mux.PopupOptions, view uint64, open ...func(context.Context, mux.PopupOptions) error) error {
 	openFn := m.OpenPopup
 	if len(open) > 0 && open[0] != nil {
 		openFn = open[0]
@@ -160,7 +220,7 @@ func (s *Server) openPopupRetry(m mux.Mux, po mux.PopupOptions, open ...func(con
 			ctx = mux.WithHerdrAppTiming(ctx, &tm)
 			load = readLoad()
 		}
-		err := openFn(ctx, po)
+		err := s.openPopupOnce(ctx, m, po, view, openFn)
 		cancel()
 		if herdrApp {
 			// 各段の長さ（#465）。ms は頼んでから戻るまで、ほかは mux.HerdrAppTiming の段である（#459 の前と後で比べる）。
@@ -222,14 +282,14 @@ func (s *Server) runPopup(from string, argv []string, dir string, opts editor.Po
 	// -remote（と -remote-tab）の client が、このポップアップの下の client にファイルを見せたら、同じ層で閉じる（closeRunPopup。FR-342、FR-355）。
 	s.runPopups.Store(from, m)
 	if !waits {
-		return s.openPopupRetry(m, po)
+		return s.openPopupRetry(m, po, 0)
 	}
 	defer s.runPopups.CompareAndDelete(from, m)
 	// herdr app では、窓を開いた後も、窓のコマンドが終わるまで戻らない（editor.Config.RunPopupWaits）。
 	// herdr app には窓の端末へキーボードを移す命令が無く、キーボードは元のペインに残るので、その間 editor は元の client のキーを編集に使わない
 	// （PR #453 の再レビューの必須 2）。待てなくなったら（hc get が続けて失敗、server の終わり）、待つのをやめて戻る。
 	var term string
-	err := s.openPopupRetry(m, po, func(ctx context.Context, po mux.PopupOptions) error {
+	err := s.openPopupRetry(m, po, 0, func(ctx context.Context, po mux.PopupOptions) error {
 		t, err := pw.OpenPopupTerminal(ctx, po)
 		term = t
 		return err
@@ -476,8 +536,11 @@ func herdrHint(err error) error {
 func (s *Server) newComponentTerm(h protocol.Hello) (*clientTerm, editor.ClientID) {
 	t := s.newTerm()
 	id := editor.ClientID(s.nextID.Add(1))
+	t.gone = make(chan struct{})
 	if h.Kind == protocol.KindPane {
 		s.watchWidth(t, id, h)
+	} else {
+		t.closeWindow = func() { s.closeComponentPopup(h.View) }
 	}
 	return t, id
 }
@@ -517,7 +580,7 @@ func (s *Server) serveComponent(a *acceptor, conn protocol.ServerConn, h protoco
 		// herdr app の中で前もって起動した部品の client（#459）。部品に繋がずに待たせる。
 		return
 	}
-	err := s.ed.AttachComponent(t, editor.ComponentInfo{View: h.View, Pane: h.Kind == protocol.KindPane, MuxPane: h.Pane})
+	err := s.ed.AttachComponent(t, editor.ComponentInfo{View: h.View, Pane: h.Kind == protocol.KindPane, MuxPane: h.Pane, Shown: true})
 	if s.appPopup.popups != nil {
 		// 中央のポップアップを開き始めてから繋ぐまでの長さを、#459 の前と後で比べられるように書く。
 		var ms any
@@ -528,6 +591,11 @@ func (s *Server) serveComponent(a *acceptor, conn protocol.ServerConn, h protoco
 	}
 	if err != nil {
 		s.log.Info("部品の client を断った", "kind", h.Kind, "view", h.View, "err", err)
+		go func() {
+			defer recoverPanic(s.onPanic)
+			for range t.events { // 接続が閉じるまでに届くキーは、受け手が無いので捨てる
+			}
+		}()
 		t.end("")
 		return
 	}

@@ -451,7 +451,7 @@ func (s *Server) openWarmPopup(m mux.PopupStandby, po mux.PopupOptions, view uin
 	// 繋いだときの桁と行は、窓に出る前の（待つ間に知らされた最後の）大きさである。窓に出た後の大きさは component_size の行に出る（#473）。
 	s.trace("warm_attached", "view", view, "terminal", sb.term, "cols", sb.conn.width, "rows", sb.conn.height, "ms", msSince(start))
 	outdated := false
-	err = s.openPopupRetry(m, po, func(ctx context.Context, po mux.PopupOptions) error {
+	err = s.openPopupRetry(m, po, view, func(ctx context.Context, po mux.PopupOptions) error {
 		serr := m.ShowPopupTerminal(ctx, po, sb.term)
 		if errors.Is(serr, mux.ErrHerdrAppModOutdated) {
 			outdated = true

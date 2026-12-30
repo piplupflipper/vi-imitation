@@ -15,6 +15,9 @@ import (
 //
 // 窓を出せなければ、出た窓に渡すはずのキーを捨てる。
 //
+// 利用者のキーで部品が閉じた後に、その部品の client で受けたキーは、元の client の端末で受けたキーと同じに扱う（closinginput.go。#1143）。
+// 列の中の受けた端末を書き換えるので、この表は変わらない。
+//
 // ほかの部品の client で受けた入力も、待つ間は列に残す（keyAllowed）。行き先は決まっているが、待つ間に処理すると、次のことが起きる。
 //
 //   - 木を閉じるコマンドに続けて打った dd は、閉じた後の元のタブで働く。その前に、別のペインで選んだファイルを元のタブで開くと、
@@ -92,11 +95,17 @@ func (q *keyQueue) dropMouse(w *windowWait) {
 	q.dropDest(func(k keyInput) bool { return w.dest(k) == destDrop })
 }
 
-// dropDest は、列から drop が true を返す入力を捨て、捨てたものがあったかを返す。
+// dropDest は、列と、取っておいているもの（closingInput）から、drop が true を返す入力を捨て、捨てたものがあったかを返す。
 func (q *keyQueue) dropDest(drop func(keyInput) bool) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return q.discard(func(_ int, k keyInput) bool { return drop(k) })
+	had := q.discard(func(_ int, k keyInput) bool { return drop(k) })
+	for _, cl := range q.closing {
+		n := len(cl.kept)
+		cl.kept = slices.DeleteFunc(cl.kept, drop) // <C-c> は取っておかない（add）ので、中断の印には関わらない
+		had = had || len(cl.kept) < n
+	}
+	return had
 }
 
 // detach は、列の中の、待ち w の窓に渡すキーと貼り付けを、元の client の端末で受けたものにする。

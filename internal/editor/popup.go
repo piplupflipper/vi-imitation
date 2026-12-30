@@ -220,6 +220,14 @@ type floatState struct {
 	// beforeAct は、最初の操作のときにメッセージの行に出ていた知らせである。操作への答えと見分けるのに使う。
 	acted     bool
 	beforeAct ui.Message
+	// canceled は、利用者が、待っていたこの窓をやめたことを表す。部品を利用者のキーで閉じたかを決めるのに使う（closedByUser）。
+	canceled bool
+	// landed は、閉じるのと同じ処理の中で、別のタブへ移ったか、本体の一覧の項目を選んだことを表す。resultsAt は、閉じたときの
+	// Editor.extResults である。どちらも、閉じた後のキーの扱いを決めるのに使う（floatSettled）。
+	// closedMsg は、閉じたときにメッセージの行に出ていた知らせである。閉じた理由の知らせ（異常終了など）と見分ける（dropClosedInput）。
+	landed    bool
+	resultsAt int
+	closedMsg ui.Message
 	// shownTab と shownPath は、分割したペインの部品で、元の client のカーソルのあるタブとして最後に知らせた（開いたときはその時点の）
 	// タブとそのパスである（view/tabChange。notifyPaneTabs）。
 	shownTab  *bufferState
@@ -455,6 +463,7 @@ func (e *Editor) closeFloat(notify bool) {
 	if f == nil {
 		return
 	}
+	e.passClosedInput(f, f.remote)
 	e.float = nil
 	if notify {
 		// 利用者か本体が閉じた（拡張機能の view/close でない）ら、この client の選択への editor/execute を無効にする（revokeExecute）。
@@ -1058,6 +1067,7 @@ func loadPopupKeys(specs []exthost.Spec, leader []editcmd.Key) (map[string][]pop
 // selectFloat は、ポップアップ f のカーソルの行の項目を選ぶ。木で子を持つ項目なら開閉する。
 // 本体の一覧なら onSelect を呼び、拡張機能のポップアップなら view/select を送る。入力の行は中身を送る。
 func (e *Editor) selectFloat(f *floatState) {
+	defer e.typedBy(nil)() // 選んだ後のキーは、選んだものに向けたものなので、窓をやめて閉じたとはみなさない（closedByUser）
 	if f.kind == floatConsole {
 		e.submitConsole(f)
 		return
@@ -1092,6 +1102,7 @@ func (e *Editor) selectFloat(f *floatState) {
 		return
 	}
 	if f.onSelect != nil {
+		f.landed = true
 		f.onSelect(row)
 		return
 	}
@@ -1783,8 +1794,9 @@ func (e *Editor) viewClose(ev *exthost.ViewClose) {
 	if f == nil {
 		return
 	}
+	e.windowClosing(f, c)
 	e.withView(c, func() { e.closeAnyFloat(f, false) })
-	e.windowClosedBy(f, c)
+	e.paneClosed(f, c)
 }
 
 // componentKind は、部品の種類を floatKind にする。

@@ -184,6 +184,9 @@ type withdrawnQuestion struct {
 	// wait は、窓を待っていたときの待ちである。問いなら nil である。窓に向けたキーだけを捨て、ほかの部品の client のキーは捨てない
 	// （discards）。
 	wait *windowWait
+	// from は、閉じた部品の client で打ったキーを捨てたときの、その部品である（dropClosedInput）。ほかでは nil である。
+	// 続けて打ったキーのうち、元の client の端末で受けたものだけを捨てる（discards）。
+	from *floatState
 	// until は、キーを捨てる期限である。取り下げの時点から withdrawnDiscardWindow の後で、それより後に処理するキーは捨てない。
 	until time.Time
 	// notice は、取り下げの知らせである。キーを捨てるたびにメッセージの行に出し直す（拡張機能の異常終了の知らせなど、
@@ -267,6 +270,9 @@ func (e *Editor) discardAfterWithdrawn(k editcmd.Key) bool {
 
 // discards は、処理している入力 in が、捨てる対象の端末で受けたものかを返す。
 func (w *withdrawnQuestion) discards(in keyInput) bool {
+	if w.from != nil {
+		return in.comp == nil
+	}
 	return w.wait == nil || w.wait.dest(in) != destStay
 }
 

@@ -47,6 +47,10 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 	if r, ok := ev.(request); ok && closed(r) {
 		return
 	}
+	defer e.typedBy(nil)() // 拡張機能が動かしている間は、利用者のキーの処理ではない（closedByUser）
+	if extID := selectionResult(ev); extID != "" {
+		defer e.settleClosed(extID)
+	}
 	switch ev := ev.(type) {
 	case *exthost.QueryResult:
 		if p := e.deferred; p != nil && ev.Tag == p.tag {

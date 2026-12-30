@@ -342,6 +342,11 @@ func (t *Terminal) Close() error {
 	return nil
 }
 
+// Finish は、端末に届いている入力を読み終え、解読したイベントをすべて Input へ送ってから、Input のチャネルを閉じさせる。待たずに戻る。
+// Close と違い、読んだが送っていない入力を捨てない。端末を子プロセスへ渡している間（Release の後）は、取り戻すまで終わらない。
+// 使い終えたら、この後も Close を呼ぶ。
+func (t *Terminal) Finish() { t.gate.finish() }
+
 // fdOf は、f のファイル記述子を返す。
 // os.File.Fd は、ファイルを blocking のモードにして SetReadDeadline を効かなくするので、使わない（Close が読み取りを戻せなくなる）。
 func fdOf(f *os.File) (int, error) {

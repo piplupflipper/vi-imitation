@@ -108,6 +108,11 @@ type Server struct {
 	// -remote（FR-342）の編集の client がポップアップの下の client にファイルを見せたときに、同じ層の ClosePopup で閉じる（closeRunPopup）。
 	// tmux の層は、自分が開いたポップアップだけを覚えて閉じるので、開いた層そのものを残す。開くたびに置き換え、herdr app では窓のコマンドが終わったら消す。
 	runPopups sync.Map
+	// popupMu は shownPopups を守り、tmux のポップアップを開く処理と閉じる処理（closeComponentPopup）を 1 つずつにする。
+	// display-popup -C は、誰が開いたポップアップかを問わず閉じるので、閉じる間に次のポップアップを開かせないためである。
+	popupMu sync.Mutex
+	// shownPopups は、tmux の元のペインごとの、最後に開いたポップアップである（openPopupRetry）。
+	shownPopups map[string]shownPopup
 	// relays は、herdr app の :terminal.popup の中継の ID（uint64）ごとの、中継が繋ぐのを待つ editor.PopupOptions.Relay（func(func([]byte))）である
 	// （#517。relay.go）。runPopup が窓を開く前に入れ、中継が繋いだか、窓のコマンドが終わったら消す。
 	relays sync.Map
@@ -864,9 +869,20 @@ type clientTerm struct {
 	// onEnding は、server の側から接続を終わらせ始めるとき（Exit と end）に呼ぶ関数である（見比べの版の閉じる直前の幅をその時点で
 	// 決めるため。#735。Server.watchWidth）。nil なら呼ばない。attach の前に決め、後から変えない。
 	onEnding func()
+	// gone は、部品の client の接続で、接続が閉じて read が終わると閉じる。end は、終わりの知らせを送った後、部品の client が、端末に
+	// 届いていたキーを送り終えて接続を閉じるのを待つ（componentDrain まで）。先に閉じると、その間のキーを失う（#1143）。
+	// ほかの client では nil で、待たない。attach の前に決め、後から変えない。
+	gone chan struct{}
+	// closeWindow は、部品の client のいるポップアップを、端末多重化ソフトに閉じさせる関数である（closeComponentPopup）。Exit が、終わりの
+	// 知らせを送る前に呼ぶ。nil なら、部品の client が終わることで閉じる。attach の前に決め、後から変えない。
+	closeWindow func()
 }
 
+// componentDrain は、部品の client に終わりの知らせを送った後、接続が閉じるのを待つ上限である（仮。clientTerm.gone）。
+const componentDrain = 500 * time.Millisecond
+
 // end は、まだ送っていないクリップボードへの書き込みと、終わりの知らせ（理由 reason）を送り（finish）、接続を閉じる。
+// 部品の client では、閉じる前に、届いていたキーを送り終えるのを待つ（gone）。
 // 2 回目からは何もしない。attach の前に呼んだら、接続を閉じるだけにする。
 func (t *clientTerm) end(reason string) {
 	if t.onEnding != nil {
@@ -879,6 +895,12 @@ func (t *clientTerm) end(reason string) {
 		}
 		if t.out.stop != nil {
 			t.finish(reason)
+			if t.gone != nil {
+				select {
+				case <-t.gone:
+				case <-time.After(componentDrain):
+				}
+			}
 		}
 		_ = t.conn.Close() // 閉じる誤りは、client の側の Recv の誤りで分かる
 	})
@@ -896,6 +918,9 @@ func (t *clientTerm) Exit(reason string) {
 	}
 	go func() {
 		defer recoverPanic(t.onPanic)
+		if t.closeWindow != nil {
+			t.closeWindow()
+		}
 		t.end(reason)
 	}()
 }
@@ -986,6 +1011,9 @@ func (t *clientTerm) read() {
 			}
 			if t.onGone != nil {
 				t.onGone()
+			}
+			if t.gone != nil {
+				close(t.gone)
 			}
 			return
 		}

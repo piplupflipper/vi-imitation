@@ -46,8 +46,10 @@ import (
 // 部品を閉じたら（<Esc>、:q、view/close、元の client が終わった）、部品の client に理由の無い終わりの知らせを送る（ClientExiter）。
 // 部品の client が終わると、端末多重化ソフトのポップアップとペインも閉じる（tmux の display-popup -E、herdr の plugin.pane.open）。
 // 部品の client の接続が先に切れたら（利用者が端末多重化ソフトでペインを閉じた）、部品を閉じ、拡張機能の部品なら view/closed を送る（componentGone）。
-// 部品の client を server の外から閉じる手段（mux.Mux.ClosePopup と ClosePane）は使わない（herdr の popup.close は他のプラグインのポップアップも閉じうる。
-// 基本設計 1.3）。
+// tmux のポップアップでは、server が、部品の client を終わらせる前に、端末多重化ソフトの層で閉じる（internal/server の closeComponentPopup。#1143）。
+// ほかでは、部品の client を server の外から閉じる手段（mux.Mux.ClosePopup と ClosePane）を使わない（herdr の popup.close は他のプラグインの
+// ポップアップも閉じうる。基本設計 1.3）。
+// 閉じかけの部品の client が受けたキーの扱いは、closinginput.go にある。
 //
 // # id 付き通知の組の取り決め
 //
@@ -118,6 +120,10 @@ type component struct {
 	focus termFocus
 	// mouseDown は、この部品の client の端末でマウスのボタンを最後に押した位置の部品の種類である（mouse.go）。イベントループだけが使う。
 	mouseDown ui.HitArea
+	// stopClosing は、この client の入力を元の client のものにしている間（passFrom）の、上限のタイマーを止める関数である。ほかでは nil である。
+	stopClosing func() bool
+	// told は、部品が閉じた後に受けたキーを捨てたことを、もう知らせたことを表す（dropClosedInput）。
+	told bool
 }
 
 // exit は、部品の client に理由の無い終わりの知らせを送らせる（ClientExiter）。送り終えるのを待たない。
@@ -141,6 +147,9 @@ type ComponentInfo struct {
 	// MuxPane は、部品の client のいる端末多重化ソフトのペインの識別子（TMUX_PANE、HERDR_PANE_ID）である。知らなければ空である。
 	// ペインで選んだ後にフォーカスを戻す前に、利用者がまだそのペインにいるかを確かめるのに使う（focusAfterPane）。
 	MuxPane string
+	// Shown は、端末多重化ソフトが、部品の client のいるポップアップかペインをもう出していることを表す。利用者はその中で打てるので、
+	// 部品を先に閉じていても、受けたキーを元の client のものにするために繋ぐ（attachClosed）。
+	Shown bool
 }
 
 // AttachComponent は、部品 info.View を描く部品の client の端末 term を繋ぐ（基本設計 1.2。FR-67、FR-115）。
@@ -198,6 +207,9 @@ func (e *Editor) attachComponent(term Terminal, info ComponentInfo) error {
 		e.paneAttached(c, f)
 		return nil
 	}
+	if info.Shown && e.attachClosed(term, info) {
+		return nil
+	}
 	return ErrUnknownView
 }
 
@@ -244,6 +256,7 @@ func (e *Editor) DetachComponent(term Terminal) error {
 // 部品がまだその client で描いていれば（利用者が端末多重化ソフトでペインかポップアップを閉じた）、部品を閉じ、
 // 拡張機能の部品なら view/closed を送る（基本設計 1.2）。部品を先に閉じていれば（閉じたので部品の client が終わった）何もしない。
 func (e *Editor) componentGone(c *clientView, comp *component) {
+	e.releaseFrom(c, comp)
 	f := comp.f
 	if !c.attached() || f.remote != comp {
 		return
@@ -305,8 +318,9 @@ func (e *Editor) inputFloat(in keyInput) *floatState {
 }
 
 // componentInput は、部品の client comp で受けたキーか貼り付け in を、元の client（読み込んで操作中にした client）の操作として処理する。
-// 部品がもう閉じたか、別の部品の client に替わっていれば捨てる。ただし、部品の中で頼んだヘルプの一覧の窓に替わって閉じたのなら、
-// 打った利用者の操作は続いているので、その窓（floatState.next）に渡す。マウスは、閉じた画面の中の位置なので渡さない。
+// 利用者のキーで閉じた部品の client の入力は、元の client のものになっているので、ここには来ない（keyQueue.passFrom）。
+// ほかの理由で部品がもう閉じたか、別の部品の client に替わっていれば捨てる（dropClosedInput）。ただし、部品の中で頼んだヘルプの一覧の窓に
+// 替わって閉じたのなら、打った利用者の操作は続いているので、その窓（floatState.next）に渡す。マウスは、閉じた画面の中の位置なので渡さない。
 func (e *Editor) componentInput(in keyInput) {
 	f := in.comp.f.current()
 	replaced := f != in.comp.f
@@ -315,6 +329,7 @@ func (e *Editor) componentInput(in keyInput) {
 		e.feedInput(in)
 		e.afterKey()
 	case f.remote != in.comp:
+		e.dropClosedInput(in)
 		e.afterKey() // 中断の印を下ろす
 	case f.pane && slices.Contains(e.panes, f):
 		e.paneInput(f, in)

@@ -408,3 +408,32 @@ func TestOpenNotTerminal(t *testing.T) {
 		t.Errorf("Open(pipe) = %v, want ErrNotTerminal", err)
 	}
 }
+
+// Finish は、端末に届いていた入力をすべて Input へ送ってから、Input を閉じる。受け手が遅くても捨てない（#1143）。
+//
+// req: FR-67
+func TestTerminalFinish(t *testing.T) {
+	master, tty := ptytest.Open(t, 80, 24)
+	ptytest.StartCapture(master)
+	tm, err := Open(tty, tty, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tm.Close() }()
+	want := strings.Repeat("jk", 300)
+	if _, err := master.WriteString(want); err != nil {
+		t.Fatal(err)
+	}
+	wantKeys(t, tm, "j") // 残りは、読む goroutine か、端末の入力に残っている
+	tm.Finish()
+	time.Sleep(20 * time.Millisecond)
+	wantKeys(t, tm, want[1:])
+	select {
+	case ev, ok := <-tm.Input():
+		if ok {
+			t.Errorf("余分なイベント %+v", ev)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("Finish の後に Input が閉じない")
+	}
+}

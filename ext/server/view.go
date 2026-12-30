@@ -182,7 +182,11 @@ func (s *Server) CloseView(id ext.ViewID) error {
 //   - 窓を開いた後、次のコマンドを処理する前。利用者がやめたコマンドの窓は、本体が開かずに、応答の後に view/closed を送る
 //
 // 中で editor/state を 1 回送る。ctx が終わったら ctx.Err() を、接続が終わったら誤りを返す。
-// Edit と同じく、ループの上から呼ぶと ErrEditInHandler を返す。
+//
+// Edit と同じく、ループの上から呼ぶと ErrEditInHandler を返す。ループの上かは、フックとハンドラーの受け取った ctx で見分ける。
+// フックとハンドラーの中で、ほかの ctx（context.Background() など）を渡すと見分けられず、渡した ctx か接続が終わるまで戻らない。
+// フックとハンドラーの中で、Settle を呼んだ goroutine の終わりを待っても、同じく戻らない。どちらも、待つ間はループが次の知らせを
+// 処理できないためである。ハンドラーの中で始めた別の goroutine から呼び、その終わりをハンドラーの中で待たない。
 //
 // req: FR-518, FR-519
 func (s *Server) Settle(ctx context.Context) error {

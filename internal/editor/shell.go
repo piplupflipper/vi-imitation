@@ -289,6 +289,7 @@ func (e *Editor) finishShellRequest(
 		return false
 	}
 	if len(replay) > 0 {
+		defer e.typedBy(e.view)() // 再生するキーも、利用者のキーである（closedByUser）
 		next := e.cur
 		_ = e.handleResult(next, next.state.ContinueReplay(replay)) // 失敗は handleResult が知らせる
 	}
