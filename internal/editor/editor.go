@@ -477,18 +477,10 @@ type Editor struct {
 	// :ext sync の進み具合と結果を渡すのと（extsync.go）、一時的な色付けの時間が来たタイマーが色を外すのに使う（flash.go の addFlash）。
 	// 受け取った関数を実行した後に描き直す（Run）ので、外した色は次の描画で画面から消える。
 	inspect chan func()
-	// completeSeq は、インサートモードの補完の問い合わせ（completion/request）に最後に振った番号である。エディタ全体で 1 つの数を増やし、
-	// 同じ拡張機能へ送る問い合わせの間で重ならないようにする（insertcomplete.go。#679）。completeSent は、送れた問い合わせの数である
-	// （テストが、再生で問い合わせないことを確かめるのに読む）。
-	completeSeq, completeSent uint64
-	// snippets は、ファイルの種類ごとの、補完の候補に出すスニペットの表である（snippet.go。FR-492）。読み終わるまでは nil である。
-	snippets map[string]*snippetTable
-	// resolveSent は、送れた候補の解決（completion/resolve）の数である（テストが、選ぶ候補を替え続けたときに読む）。
-	// docSeq は、補完の候補の説明の窓の本文に最後に振った番号である（insertdoc.go の setInsertDoc。ui.CompletionDoc.ID）。
-	resolveSent, docSeq uint64
-	// sigSeq は、シグネチャの問い合わせ（signatureHelp/request）に最後に振った番号で、エディタ全体で 1 つの数を増やす（insertsig.go）。
-	// sigSent は、送れた問い合わせの数である（テストが、再生と設定で問い合わせないことを確かめるのに読む）。
-	sigSeq, sigSent uint64
+	// insertComplete は、インサートモードの補完の状態のうち、本体の全体で 1 つだけ持つものである（insertcomplete.go）。
+	insertComplete editorInsertComplete
+	// insertSig は、シグネチャの問い合わせの状態のうち、本体の全体で 1 つだけ持つものである（insertsig.go）。
+	insertSig editorInsertSig
 	// afterFunc は、時間が来たら f を別の goroutine で呼ぶタイマーを掛け、止める関数を返す（flash.go）。既定は time.AfterFunc で、
 	// テストが時間を待たずに確かめるために差し替える。
 	afterFunc func(d time.Duration, f func()) (stop func() bool)

@@ -160,10 +160,10 @@ func (t *snippetTable) starts(text string, at int) (starts []int, angle int) {
 
 // snippetTable は、バッファ bs のファイルの種類のスニペットの表を返す。無ければ nil である。
 func (e *Editor) snippetTable(bs *bufferState) *snippetTable {
-	if len(e.snippets) == 0 {
+	if len(e.insertComplete.snippets) == 0 {
 		return nil
 	}
-	return e.snippets[bs.fileType()]
+	return e.insertComplete.snippets[bs.fileType()]
 }
 
 // loadSnippets は、設定の snippets のファイルを別の goroutine で読み、終わったらイベントループに表を渡す（snippetsLoaded）。
@@ -191,7 +191,7 @@ func (e *Editor) loadSnippets() {
 //
 // req: FR-492
 func (e *Editor) snippetsLoaded(tables map[string]*snippetTable, problems, skipped []error) {
-	e.snippets = tables
+	e.insertComplete.snippets = tables
 	for _, s := range skipped {
 		e.log.Info("スニペットを候補に出さない", "reason", s)
 	}

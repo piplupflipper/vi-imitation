@@ -136,8 +136,8 @@ func (e *Editor) setInsertDoc(d *insertDoc, doc *ui.CompletionDoc) {
 		d.shown, d.scroll = nil, 0
 	case d.shown != nil && d.shown.Text == doc.Text && d.shown.Markdown == doc.Markdown:
 	default:
-		e.docSeq++
-		doc.ID = e.docSeq
+		e.insertComplete.docSeq++
+		doc.ID = e.insertComplete.docSeq
 		d.shown, d.scroll = doc, 0
 	}
 }
