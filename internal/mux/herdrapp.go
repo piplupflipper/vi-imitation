@@ -69,7 +69,7 @@ const (
 )
 
 // ErrHerdrAppNoReply は、herdr app の mod に頼んだ操作の結果が期限までに届かなかったことを表す。
-// mod を herdr app に入れていないか、herdr app が動いていない。
+// mod を herdr app に入れていないか、herdr app が動いていない。hc が遅く、期限までに依頼を書き終えなかったときも、これを返す（#1199）。
 var ErrHerdrAppNoReply = errors.New("mux: no reply from the vi-imitation mod of the herdr app")
 
 // ErrHerdrAppModOutdated は、herdr app の mod が依頼の操作を知らない（古い mod）ことを表す（#452）。
@@ -679,7 +679,8 @@ func (a *HerdrApp) PaneFocused(ctx context.Context, pane string) (bool, error) {
 }
 
 // ask は、端末 target に依頼 req を書き、mod の結果を待って返す。
-// ctx が終わるまでに結果が無ければ、依頼のラベルを消して ErrHerdrAppNoReply を包んだ誤りを返す。
+// ctx が終わるまでに結果が無ければ、依頼のラベルを消して ErrHerdrAppNoReply（mod が引き受けていれば ErrHerdrAppSlow）を包んだ誤りを返す
+// （giveUp）。依頼を書く hc label の途中で ctx が終わったときも、同じく ErrHerdrAppNoReply にする（#1199）。
 // 結果の Error が空でなければ、それを誤りにして返す。
 // 結果は、target のラベルの変化を hc events で待って読む（watchLabels。#465）。待てなければ herdrAppPoll ごとに hc get で読む。
 // ctx に HerdrAppTiming があれば（WithHerdrAppTiming）、各段の長さを書く。
@@ -710,6 +711,10 @@ func (a *HerdrApp) ask(ctx context.Context, target string, req herdrAppRequest) 
 		tm.Op, tm.Events, tm.Watch, tm.Terminal = req.Op, w != nil, time.Since(begun), req.Terminal
 	}
 	if _, err := a.run(ctx, "label", target, reqKey+"="+string(b), HerdrAppPendingLabel+"=1"); err != nil {
+		if ctx.Err() != nil {
+			// hc label が終わる前に ctx が終わった。hc が書いた後に止めたなら依頼が残っているので、結果を待つ間に終わったときと同じく取り下げる。
+			return herdrAppReply{}, a.giveUp(ctx, target, req, ErrHerdrAppNoReply, fmt.Errorf("%w: could not write the request: %w", ctx.Err(), err))
+		}
 		return herdrAppReply{}, err
 	}
 	claimKey := herdrAppClaimPrefix + req.ID
@@ -725,11 +730,11 @@ func (a *HerdrApp) ask(ctx context.Context, target string, req herdrAppRequest) 
 		var labels map[string]string
 		select {
 		case <-ctx.Done():
-			a.withdraw(ctx, target, reqKey, repKey)
+			kind := ErrHerdrAppNoReply
 			if claimed {
-				return herdrAppReply{}, fmt.Errorf("%w (%s %s): %w", ErrHerdrAppSlow, req.Op, target, ctx.Err())
+				kind = ErrHerdrAppSlow
 			}
-			return herdrAppReply{}, fmt.Errorf("%w (%s %s): %w", ErrHerdrAppNoReply, req.Op, target, ctx.Err())
+			return herdrAppReply{}, a.giveUp(ctx, target, req, kind, ctx.Err())
 		case l, ok := <-events:
 			if !ok {
 				// hc events が終わった。読みに行く形に戻す。
@@ -761,8 +766,7 @@ func (a *HerdrApp) ask(ctx context.Context, target string, req herdrAppRequest) 
 		}
 		if !ok && !claimed && time.Since(started) >= herdrAppClaimWait {
 			// HerdrAppWait の間、どの mod も引き受けない。mod が入っていないとみなす。
-			a.withdraw(ctx, target, reqKey, repKey)
-			return herdrAppReply{}, fmt.Errorf("%w (%s %s): no mod claimed the request in %v", ErrHerdrAppNoReply, req.Op, target, herdrAppClaimWait)
+			return herdrAppReply{}, a.giveUp(ctx, target, req, ErrHerdrAppNoReply, fmt.Errorf("no mod claimed the request in %v", herdrAppClaimWait))
 		}
 		if !ok {
 			if time.Since(marked) >= herdrAppMark && labels[HerdrAppPendingLabel] != "1" {
@@ -789,6 +793,17 @@ func (a *HerdrApp) ask(ctx context.Context, target string, req herdrAppRequest) 
 		}
 		return rep, nil
 	}
+}
+
+// giveUp は、端末 target に書いた依頼 req の待ちを打ち切る。依頼を取り下げ（withdraw）、kind（ErrHerdrAppNoReply か ErrHerdrAppSlow）と
+// 打ち切った理由 why を包んだ誤りを返す。取り下げの hc label が失敗してラベルが残ったかもしれないときは、その誤りも包む
+// （この層は記録を持たないので、呼び出し側が記録と画面に出す誤りに残す）。
+func (a *HerdrApp) giveUp(ctx context.Context, target string, req herdrAppRequest, kind, why error) error {
+	err := fmt.Errorf("%w (%s %s): %w", kind, req.Op, target, why)
+	if werr := a.withdraw(ctx, target, HerdrAppRequestPrefix+req.ID, HerdrAppReplyPrefix+req.ID); werr != nil {
+		return fmt.Errorf("%w (could not withdraw the request: %w)", err, werr)
+	}
+	return err
 }
 
 // herdrAppWatchPoll は、hc events でラベルの変化を待てているときに、念のため hc get で読みに行く間隔である（#465）。
@@ -951,12 +966,14 @@ var herdrAppWithdrawContext = func(ctx context.Context) (context.Context, contex
 // mod が処理の途中なら、その後に書く結果とペインは残りうる（mod は pane.split の直前に依頼のラベルを読み直して、この窓を狭める）。
 // 引き受けの印は、mod ごとの印（herdrAppClaimPrefix）も、読んだラベルにあるものをすべて消す（#793）。読んだ後に書かれた印は、書いた mod が
 // 依頼の無いことに気づくか、処理を終えたときに消す。
-func (a *HerdrApp) withdraw(ctx context.Context, target, reqKey, repKey string) {
+// ラベルを消す hc label の誤りを返す。誤りなら、依頼のラベルが残っているかもしれない。
+func (a *HerdrApp) withdraw(ctx context.Context, target, reqKey, repKey string) error {
 	ctx = context.WithoutCancel(ctx)
-	run := func(args ...string) {
+	run := func(args ...string) error {
 		cctx, cancel := herdrAppWithdrawContext(ctx)
 		defer cancel()
-		_, _ = a.run(cctx, args...)
+		_, err := a.run(cctx, args...)
+		return err
 	}
 	claimKey := herdrAppClaimPrefix + strings.TrimPrefix(reqKey, HerdrAppRequestPrefix)
 	args := []string{"label", target, reqKey + "=", repKey + "=", claimKey + "="}
@@ -966,7 +983,7 @@ func (a *HerdrApp) withdraw(ctx context.Context, target, reqKey, repKey string) 
 	if err == nil {
 		var rep herdrAppReply
 		if v, ok := labels[repKey]; ok && json.Unmarshal([]byte(v), &rep) == nil && rep.Terminal != "" && rep.Terminal != target {
-			run("kill", rep.Terminal)
+			_ = run("kill", rep.Terminal)
 		}
 		for _, k := range slices.Sorted(maps.Keys(labels)) {
 			if strings.HasPrefix(k, claimKey+".") {
@@ -974,7 +991,7 @@ func (a *HerdrApp) withdraw(ctx context.Context, target, reqKey, repKey string) 
 			}
 		}
 	}
-	run(args...)
+	return run(args...)
 }
 
 // herdrAppClaimPrefix は、mod が依頼を引き受けた印のラベルの名前の前置きである（後ろに依頼の番号）。
