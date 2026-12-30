@@ -331,6 +331,7 @@ func (e *Editor) enter(bs *bufferState) {
 	}
 	if f := e.float; f != nil && f.focused {
 		// フォーカスのあるポップアップから別のタブへ移るときは、ポップアップを閉じてから移る（popup.go）。
+		f.landed = true
 		e.closeFloat(true)
 		if e.cur == bs {
 			return

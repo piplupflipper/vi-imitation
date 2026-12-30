@@ -21,10 +21,11 @@ import (
 // runFakeSteps は、fakeSteps の拡張機能として動く。
 //
 // コマンド steps.do は、引数の空白で区切った操作を順に行ってから応答する。steps.arm は、引数の操作を、次のどれかで行うものとして覚える。
-// 再生中の popupKeys の zt（steps.key。view/keySync）、再生中の項目の選択（view/selectSync）、<Space>r（steps.run）である。
+// popupKeys の zt（steps.key。再生中は view/keySync）、項目の選択（再生中は view/selectSync）、<Space>r（steps.run）である。
 // 操作は次のとおりである。
 //
 //   - popup=<部品>、pane=<部品>: fakePopup の部品を、中央のポップアップか、分割したペインに出す
+//   - center=<部品>: 部品を、項目を選ぶと本体が閉じる（CloseOnSelect）中央のポップアップに出す
 //   - close: 最後に出した部品を閉じ、本体が処理するのを待つ
 //   - open=<パス>: editor/open でファイルへ移る
 //   - hold: テストが fakeReleasePath のファイルを作るまで待つ
@@ -45,6 +46,11 @@ func runFakeSteps() int {
 				}
 			case "pane":
 				if r, err := s.OpenPane(ctx, ext.PaneOpenParams{Component: fakePopup(arg).Component, Direction: ext.PaneDown, Size: 30}); err == nil {
+					view.Store(uint64(r.View))
+				}
+			case "center":
+				p := ext.PaneOpenParams{Component: fakePopup(arg).Component, Placement: ext.PaneCenter, Direction: ext.PaneDown, Size: 30, CloseOnSelect: true, Focus: true}
+				if r, err := s.OpenPane(ctx, p); err == nil {
 					view.Store(uint64(r.View))
 				}
 			case "close":
@@ -68,10 +74,12 @@ func runFakeSteps() int {
 		if e.Kind != server.ViewKey && e.Kind != server.ViewSelected {
 			return
 		}
-		if steps, reply := armed.Swap(nil), e.Defer(); steps != nil && reply != nil {
+		if steps, reply := armed.Swap(nil), e.Defer(); steps != nil {
 			go func() {
 				do(*steps)
-				_ = reply(ext.ViewKeyResult{})
+				if reply != nil {
+					_ = reply(ext.ViewKeyResult{})
+				}
 			}()
 		}
 	})

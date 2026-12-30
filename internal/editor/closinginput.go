@@ -4,16 +4,24 @@ import (
 	"cmp"
 	"slices"
 	"time"
+
+	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
 // 閉じかけの部品の client が受けた入力の扱い（#1143）。
 //
 // 部品を閉じても、部品の client のいるポップアップかペインは、端末多重化ソフトが閉じるまで残り、その間のキーは部品の client に届く。
-// 端末多重化ソフトの外では、部品を閉じた後のキーは元のタブが受ける。中でも同じになるように、次のとおりに扱う。
+// このキーを元の client のものにするのは、利用者が、窓をやめて元の画面に戻るために閉じたときだけである（closedByUser）。
 //
-//	閉じた理由                              キーと貼り付け                        マウス
-//	利用者のキー（closedByUser）            元の client の端末で受けたものにする  捨てる
-//	ほか（拡張機能の異常終了など）          捨てて知らせる（dropClosedInput）     捨てる
+//	閉じ方                                                    キーと貼り付け                        マウス
+//	<Esc>、q、:q など、利用者のキーを本体が処理して閉じた     元の client の端末で受けたものにする  捨てる
+//	もう一度打つと閉じるコマンドで閉じた                      元の client の端末で受けたものにする  捨てる
+//	窓を待つのをやめた（<Space>E<Esc> など）                  元の client の端末で受けたものにする  捨てる
+//	項目を選んで閉じた（本体が閉じても、拡張機能が閉じても）  捨てて知らせる（dropClosedInput）     捨てる
+//	拡張機能が自分から閉じた、異常終了、別の client の操作    捨てて知らせる（dropClosedInput）     捨てる
+//
+// 項目を選んだ後のキーは、これから開くファイルに向けたものである。開く時点を本体は知れないので、元の client に渡すと、元のファイルを編集する。
+// 開いたファイルに渡す形は #1068 で扱う。
 //
 // 元の client のものにするのは、列の中である（keyQueue.passFrom）。後の処理（windowWait.dest など）は、受けた端末だけを見ればよい。
 //
@@ -129,39 +137,46 @@ func (e *Editor) typedBy(c *clientView) (done func()) {
 	return func() { e.typing = prev }
 }
 
-// actedBy は、拡張機能 extID のイベントで画面を替える処理 f の間を、extID が動かしているもの（Editor.acting）とする。
-func (e *Editor) actedBy(extID string, f func()) {
-	prev := e.acting
-	e.acting = extID
-	defer func() { e.acting = prev }()
-	f()
-}
-
-// closedByUser は、読み込んでいる client の部品 f を、利用者のキーで閉じるところかを返す。closeFloat が閉じる前に呼ぶ。次のどれかである。
+// closedByUser は、読み込んでいる client の部品 f を、利用者が、窓をやめて元の画面に戻るために閉じるところかを返す。
+// closeFloat が閉じる前に呼ぶ。次のどれかである。
 //
-//   - その client のキーを処理している（<Esc>、:q、項目の選択）か、窓を待つのをやめた（cancelWindowWait）
-//   - 利用者が f で項目を選んだか popupKeys のキーを打った後に、f の拡張機能が f を閉じたか、別の窓かファイルに替えた
-//   - f の中で頼んだコマンドの拡張機能が、f を閉じたか、別の窓かファイルに替えた
-//   - f の拡張機能のコマンドを、別の端末で頼んだ（もう一度打つと閉じるコマンド）
-//   - マクロの再生が閉じた
+//   - 本体が、その client のキーを処理して閉じる（<Esc>、q、:q）。マクロの再生のキーも同じである。項目を選ぶ処理（selectFloat）と、
+//     拡張機能のイベントの処理（handleEvent）の間は、当たらない
+//   - もう一度打つと閉じるコマンドを利用者が打ち、それを待つ間に、拡張機能が閉じる（windowWait.closed）
+//   - 利用者が、窓を待つのをやめた（cancelWindowWait）
+//
+// 利用者が前に f で操作したこと（floatState.acted）は、根拠にしない。拡張機能は、操作とは別の理由で、後から閉じることがある。
 func (e *Editor) closedByUser(f *floatState) bool {
 	c := e.view
-	if e.typing == c || f.canceled || f.bs.state.Replaying() {
-		return true
+	w := c.windowWait
+	return e.typing == c || f.canceled || w != nil && w.token != "" && w.closed && w.ext == f.ext && f.id <= w.since
+}
+
+// settleClosed は、拡張機能 extID がファイルか窓を開いた後に呼ぶ。extID の閉じた窓に向けて打ったキーの続きを捨てるのを終える
+// （dropClosedInput）。この後のキーは、利用者が、開いたものを見て打ったものである。
+func (e *Editor) settleClosed(extID string) {
+	if e.extOpens == nil {
+		e.extOpens = map[string]int{}
 	}
-	by := e.acting
-	if by == "" {
-		return false
+	e.extOpens[extID]++
+	for _, c := range e.clients {
+		if w := c.withdrawn; w != nil && w.from != nil && w.from.ext == extID {
+			c.withdrawn = nil
+		}
 	}
-	w, r := c.windowWait, c.replay
-	return f.asked == by || f.acted && f.ext == by ||
-		w != nil && w.ext == by && (w.from == f || f.ext == by) || r != nil && r.ref.Extension == by
+}
+
+// floatSettled は、閉じた部品 f の後の画面が決まっているかを返す。別のタブへ移って閉じたか、閉じた後に f の拡張機能がファイルか
+// 窓を開いたときである。
+func (e *Editor) floatSettled(f *floatState) bool {
+	return f.landed || f.ext != "" && e.extOpens[f.ext] != f.openedAt
 }
 
 // passClosedInput は、読み込んでいる client の部品 f を閉じるときに、その部品の client comp（繋いでいなければ nil）の入力の扱いを決める。
 //
 // req: FR-67, FR-115
 func (e *Editor) passClosedInput(f *floatState, comp *component) {
+	f.openedAt, f.closedMsg = e.extOpens[f.ext], e.message
 	if !e.closedByUser(f) {
 		return
 	}
@@ -229,18 +244,39 @@ func (e *Editor) attachClosed(term Terminal, info ComponentInfo) bool {
 	return true
 }
 
-// dropClosedInput は、閉じた部品の client で受けた入力 in を捨てる。利用者のキーで閉じたのでなければ、窓に向けて打っている途中なので、
-// 捨てたことを知らせ、続けて打つキーも短い間だけ捨てる（discardKeys）。続きのキーだけが元のタブに届くと、本文を書き換えるためである。
+// dropClosedInput は、閉じた部品の client で受けた入力 in を捨て、捨てたことを 1 回だけ知らせる。窓か、選んだ項目に向けて打ったものである。
+//
+// 元の client の端末で続けて打つキーも、短い間だけ捨てる（discardKeys）。続きのキー（dd の 2 つ目の d など）だけが元のタブに届くと、
+// 本文を書き換えるためである。次のときは、続きを捨てない。
+//
+//   - 閉じた後の画面が決まっている（floatSettled）。続きは、選んだファイルを見て打ったものでありうる
+//   - <Esc>、<C-c>、<CR> を捨てた。打っていた列は、そこで終わっている
 func (e *Editor) dropClosedInput(in keyInput) {
-	comp := in.comp
-	if in.isMouse() || comp.told || comp.f == e.float || slices.Contains(e.panes, comp.f) {
+	comp, f := in.comp, in.comp.f
+	if in.isMouse() || f == e.float || slices.Contains(e.panes, f) {
 		return
 	}
 	if comp.stopClosing != nil {
 		return // 元の client の <C-c> が待つのを終えた（keyQueue.add）。<C-c> より前に打ったものなので、続けて打つキーは捨てない
 	}
+	quits := in.paste == "" && (in.key == editcmd.Esc || in.key == interruptKey)
+	ends := quits || in.paste == "" && in.key == editcmd.Special(editcmd.CodeEnter)
+	if w := in.c.withdrawn; ends && w != nil && w.from == f {
+		in.c.withdrawn = nil
+	}
+	if quits || comp.told {
+		return
+	}
 	comp.told = true
-	notice := cmp.Or(e.message.Text, "窓が閉じました") + windowDiscards
-	e.discardKeys(in.c, &withdrawnQuestion{input: true, notice: notice, done: "窓が閉じたので、続けて打ったキーを捨てました"})
+	if ends || e.floatSettled(f) {
+		e.message = warnMessage("閉じた窓で打ったキーを捨てました")
+		return
+	}
+	reason := "窓が閉じました"
+	if e.message != f.closedMsg {
+		reason = cmp.Or(e.message.Text, reason) // 閉じた後に出た知らせ（拡張機能の異常終了など）は、残して添える
+	}
+	notice := reason + windowDiscards
+	e.discardKeys(in.c, &withdrawnQuestion{from: f, window: f.ext, input: true, notice: notice, done: "窓が閉じたので、続けて打ったキーを捨てました"})
 	e.message = warnMessage(notice)
 }

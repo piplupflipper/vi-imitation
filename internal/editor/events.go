@@ -47,6 +47,7 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 	if r, ok := ev.(request); ok && closed(r) {
 		return
 	}
+	defer e.typedBy(nil)() // 拡張機能が動かしている間は、利用者のキーの処理ではない（closedByUser）
 	switch ev := ev.(type) {
 	case *exthost.QueryResult:
 		if p := e.deferred; p != nil && ev.Tag == p.tag {
@@ -118,7 +119,8 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 		// 窓を待っている client があれば、そこに出し、残したキーを渡す（windowwait.go）。
 		w := e.askedWindow(ev.Extension, ev.Params.WindowToken, &ev.Params.Component)
 		c := e.windowClient(ev.Extension, w)
-		e.withView(c, func() { e.actedBy(ev.Extension, func() { e.popupOpenRequest(ev, w) }) })
+		e.withView(c, func() { e.popupOpenRequest(ev, w) })
+		e.settleClosed(ev.Extension)
 		e.settleWindow(c.windowWait)
 	case *exthost.BufferCreateRequest:
 		e.bufferCreateRequest(ev)
@@ -132,7 +134,8 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 		e.extOpened(ev.Extension) // 選んだ後に取っておいたキーは、開いたペインか元の画面へ（inputask.go の startAskGap）
 		w := e.askedWindow(ev.Extension, ev.Params.WindowToken, &ev.Params.Component)
 		c := e.windowClient(ev.Extension, w)
-		e.withView(c, func() { e.actedBy(ev.Extension, func() { e.paneOpenRequest(ev, w) }) })
+		e.withView(c, func() { e.paneOpenRequest(ev, w) })
+		e.settleClosed(ev.Extension)
 		e.settleWindow(c.windowWait)
 	case *exthost.EditorListRequest:
 		e.withView(e.extView(ev.Extension), func() { _ = ev.Reply(e.editorList(ev.Params.List)) })
@@ -153,14 +156,15 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 	case *exthost.ViewUpdate:
 		e.viewUpdate(ev)
 	case *exthost.ViewClose:
-		e.actedBy(ev.Extension, func() { e.viewClose(ev) })
+		e.viewClose(ev)
 	case *exthost.ViewAppend:
 		e.viewAppend(ev)
 	case *exthost.EditorStateRequest:
 		_ = ev.Reply(e.editorState())
 	case *exthost.EditorOpenRequest:
 		e.extOpened(ev.Extension) // 選んだ後に取っておいたキーは、開いたファイルへ（inputask.go の startAskGap）
-		e.withView(e.extView(ev.Extension), func() { e.actedBy(ev.Extension, func() { e.editorOpenRequest(ev) }) })
+		e.withView(e.extView(ev.Extension), func() { e.editorOpenRequest(ev) })
+		e.settleClosed(ev.Extension)
 	case *exthost.BufferSaveRequest:
 		e.bufferSaveRequest(ev)
 	case *exthost.DiagnosticListRequest:

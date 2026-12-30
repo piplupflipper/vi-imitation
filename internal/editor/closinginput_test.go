@@ -1,11 +1,13 @@
 package editor
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
 )
@@ -24,15 +26,27 @@ type closingMux struct {
 // startClosing は、a.txt（opensText）を開いた client で、fakeSteps の拡張機能のポップアップ（fakePopup の list）を開き、部品の client を繋ぐ。
 func startClosing(t *testing.T) *closingMux {
 	t.Helper()
-	dir := writeFiles(t, map[string]string{"a.txt": opensText + "\n"})
+	return startClosingArmed(t, "popup=list", "")
+}
+
+// startClosingArmed は、startClosing と同じで、ポップアップを steps.do の操作 open で開き、項目の選択、zt、<Space>r の後の操作を arm にする。
+// arm の「b.txt」は、opensText と同じ中身の b.txt のパスに替える。<Space>r は、窓を開くと宣言したコマンドである。
+func startClosingArmed(t *testing.T, open, arm string) *closingMux {
+	t.Helper()
+	dir := writeFiles(t, map[string]string{"a.txt": opensText + "\n", "b.txt": opensText + "\n"})
 	var calls muxCalls
-	cfg := Config{WorkDir: dir, Extensions: []exthost.Spec{fakeStepsSpec(t)}}
+	spec := fakeStepsSpec(t)
+	spec.Manifest.Contributes.Commands[2].Opens = ext.OpensWindow
+	cfg := Config{WorkDir: dir, Extensions: []exthost.Spec{spec}}
 	calls.config(&cfg)
 	m := &closingMux{h: start(t, cfg), ft: &fakeTimers{}}
 	m.h.e.do(func() { m.h.e.afterFunc, m.h.e.withdrawWindow = m.ft.after, time.Minute })
 	m.peer = m.h.attach(ClientInfo{ID: 2, Pane: "%9", Files: []string{filepath.Join(dir, "a.txt")}})
 	_, m.c = m.h.clientPair(m.peer)
-	m.peer.keys(":steps.do popup=list<CR>")
+	if arm != "" {
+		m.peer.keys(":steps.arm " + strings.ReplaceAll(arm, "b.txt", filepath.Join(dir, "b.txt")) + "<CR>")
+	}
+	m.peer.keys(":steps.do " + open + "<CR>")
 	m.h.eventually("OpenPopup", func() bool { _, ok := calls.last(false); return ok })
 	call, _ := calls.last(false)
 	m.comp = m.h.attachComponent(call.view, false)
@@ -63,11 +77,17 @@ func (m *closingMux) message() (s string) {
 //
 // req: FR-67
 func TestClosingPopupPassesKeys(t *testing.T) {
-	for _, tt := range []struct{ name, keys string }{
-		{"<Esc>", "<Esc>"}, {":q", ":q<CR>"}, {"もう一度打つと閉じるコマンド", ":steps.do close<CR>"},
+	for _, tt := range []struct{ name, arm, keys, macro string }{
+		{name: "<Esc>", keys: "<Esc>"},
+		{name: ":q", keys: ":q<CR>"},
+		{name: "もう一度打つと閉じるコマンド", arm: "close", keys: "<Space>r"},
+		{name: "前に操作した窓の <Esc>", arm: "fail", keys: "<CR>zt<Esc>"},
+		{name: "マクロの再生の <Esc>", keys: "@a", macro: "\x1b"},
+		{name: "マクロの再生の待ちの後の <Esc>", arm: "fail", keys: "@a", macro: "zt\x1b"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			m := startClosing(t)
+			m := startClosingArmed(t, "popup=list", tt.arm)
+			m.h.setMacro(tt.macro)
 			m.comp.keys(tt.keys + "x")
 			m.closed()
 			m.wantText("続けて送った x", "ne\ntwo\nthree")
@@ -84,6 +104,81 @@ func TestClosingPopupPassesKeys(t *testing.T) {
 				t.Errorf("message = %q", msg)
 			}
 		})
+	}
+}
+
+// 利用者が前に操作した窓を、拡張機能が後から自分で閉じたら、窓に向けて打ったキーは元のタブで働かせない（PR #1171 のレビューの必須 1）。
+// 窓を開くと宣言していないコマンドの処理で閉じたときも、利用者が閉じたのかを見分けられないので、同じである。
+//
+// req: FR-67
+func TestClosingPopupByExtensionDropsKeys(t *testing.T) {
+	for _, tt := range []struct{ name, arm, keys, macro string }{
+		{name: "項目を選んだ", arm: "hold close", keys: "<CR>"},
+		{name: "popupKeys のキーを打った", arm: "hold close", keys: "zt"},
+		{name: "宣言していないコマンドを打った", keys: ":steps.do hold close<CR>"},
+		{name: "マクロの再生で項目を選んだ", arm: "hold close", keys: "@a", macro: "\r"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := startClosingArmed(t, "popup=list", tt.arm)
+			m.h.setMacro(tt.macro)
+			m.comp.keys(tt.keys)
+			m.h.arrived()
+			releaseSteps(t)
+			m.closed()
+			m.comp.keys("ddx")
+			m.wantText("閉じた後の ddx", opensText)
+			m.h.eventually("捨てた知らせ", func() bool { return strings.Contains(m.h.e.viewOf(m.c).message.Text, windowDiscards) })
+			m.peer.keys("<Esc>x")
+			m.wantText("<Esc> の後の x", "ne\ntwo\nthree")
+		})
+	}
+}
+
+// 項目を選んで閉じたら、本体が閉じても、拡張機能が閉じても、選んだファイルが開くまでに打ったキーは、元のファイルで働かせない
+// （PR #1171 のレビューの必須 2）。ファイルが開いた後に元の client の端末で打ったキーは、捨てずに、開いたファイルで働く。
+// その後に、閉じた部品の client から遅れて届いたキーは捨て、元の client のキーは捨てない。
+//
+// req: FR-67, FR-147
+func TestClosingPopupSelectDropsKeys(t *testing.T) {
+	for _, tt := range []struct{ name, open, arm string }{
+		{"本体が閉じる", "center=list", "hold open=b.txt"},
+		{"拡張機能が閉じる", "popup=list", "close hold open=b.txt"},
+	} {
+		// typed は、開く前にキーを打つことを表す。打たなければ、開いた後に初めて届く。
+		for _, typed := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s、開く前に打つ=%v", tt.name, typed), func(t *testing.T) {
+				m := startClosingArmed(t, tt.open, tt.arm)
+				m.comp.keys("<CR>")
+				m.closed()
+				if typed {
+					m.comp.keys("dd")
+					m.h.eventually("捨てた知らせ", func() bool { return strings.Contains(m.h.e.viewOf(m.c).message.Text, windowDiscards) })
+					m.peer.keys("dd")
+					m.wantText("開く前の dd", opensText)
+				}
+				releaseSteps(t)
+				m.h.eventually("b.txt", func() bool { return filepath.Base(m.h.e.viewOf(m.c).cur.path) == "b.txt" })
+				if !typed {
+					m.comp.keys("dd")
+					m.h.eventually("捨てた知らせ", func() bool { return strings.Contains(m.h.e.viewOf(m.c).message.Text, "捨てました") })
+				}
+				m.peer.keys("x")
+				m.h.eventually("開いた後の x", func() bool { return m.h.bufferTextInLoop("b.txt") == "ne\ntwo\nthree" })
+				m.wantText("元のファイル", opensText)
+			})
+		}
+	}
+}
+
+// 項目を選んで閉じても、キーを捨てていなければ、知らせず、元の client の端末で打つキーも捨てない。
+func TestClosingPopupSelectQuiet(t *testing.T) {
+	m := startClosingArmed(t, "center=list", "fail")
+	m.comp.keys("<CR>")
+	m.closed()
+	m.peer.keys("x")
+	m.wantText("選んだ後の x", "ne\ntwo\nthree")
+	if msg := m.message(); strings.Contains(msg, "捨て") {
+		t.Errorf("message = %q", msg)
 	}
 }
 

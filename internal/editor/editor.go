@@ -446,10 +446,10 @@ type Editor struct {
 	// input は、handleKeys が処理している（処理し終えた）入力である。イベントループだけが触る（typedInput）。
 	input keyInput
 	keys  *keyQueue
-	// typing は、キーを処理している client（typedBy）、acting は、イベントで画面を替えている拡張機能（actedBy）である。
-	// どちらも処理の間だけ入り、部品を利用者のキーで閉じたかを決めるのに使う（closedByUser）。
+	// typing は、キーを処理している client である。処理の間だけ入り、部品を利用者のキーで閉じたかを決めるのに使う（typedBy、closedByUser）。
 	typing *clientView
-	acting string
+	// extOpens は、拡張機能ごとの、ファイルか窓を開いた回数である（settleClosed）。
+	extOpens map[string]int
 	// closedViews は、部品の client が繋ぐ前に、利用者のキーで閉じた部品である（closedView）。
 	closedViews []*closedView
 	// forwarded は、端末から読んで列に積んだキーの数である。テストが、送ったキーを処理し終えたかを知るために使う。
