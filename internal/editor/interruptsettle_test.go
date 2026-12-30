@@ -3,6 +3,7 @@ package editor
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -410,6 +411,100 @@ func TestInterruptResumeOtherClient(t *testing.T) {
 			}
 			h.noInterruptLeft()
 		})
+	}
+}
+
+// 再生の待ちの間に画面が替わったか、ペインが閉じて、残りを止めて知らせる（errReplayMoved、leftReplayErr、errReplayPaneClosed）ときも、
+// 同じ頃に届いた <C-c> の印とキーは残らず、残りのキー（x）はどのファイルも書き換えない。
+// 結果より先に届いた <C-c> は、中断として扱う。止めて知らせる処理の途中に届いた <C-c> は、止めた後に打ったキーとして処理する。
+//
+// req: FR-19
+func TestInterruptDuringReplayNotice(t *testing.T) {
+	const closed = "拡張機能 steps の処理を待つ間にペインが閉じたので、再生を止めました"
+	for _, tt := range []struct {
+		name, macro string
+		pane        bool // a.txt のペインの部品の中で再生する
+		ready       func(h *harness, w *replayWait) bool
+		move        bool // 待つ間に、ほかの拡張機能の代わりに b.txt へ移る
+		notice      string
+	}{
+		{name: "待ちを始めたバッファが残り、画面だけが替わった", macro: ":steps.do hold\rx", move: true, notice: "拡張機能 steps の steps.do " + replayMoved},
+		{
+			name: "バッファを離れ、使えない結果が届いた", macro: ":steps.do open=B hold edit\rx",
+			ready: func(h *harness, _ *replayWait) bool { return filepath.Base(h.cur().path) == "b.txt" }, notice: "拡張機能 steps の steps.do " + replayMoved,
+		},
+		{
+			name: "項目の選択を待つ間に、画面が替わった", macro: ":steps.arm close hold\r:steps.do popup=list\r\rx", move: true,
+			ready: func(h *harness, w *replayWait) bool {
+				return w.ref.ID == ext.MethodViewSelectSync && h.floatInLoop() == nil
+			},
+			notice: "拡張機能 steps の " + ext.MethodViewSelectSync + " " + replayMoved,
+		},
+		{
+			name: "コマンドを待つ間に、ペインが閉じた", macro: ":steps.do close hold\rx", pane: true,
+			ready: func(h *harness, _ *replayWait) bool { return len(h.e.panes) == 0 }, notice: closed,
+		},
+	} {
+		for _, during := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s、処理の途中=%v", tt.name, during), func(t *testing.T) {
+				dir := writeFiles(t, map[string]string{"a.txt": "abc\n", "b.txt": "123\n"})
+				b := filepath.Join(dir, "b.txt")
+				var calls muxCalls
+				cfg := Config{Now: stoppedClock, WorkDir: dir, Extensions: []exthost.Spec{fakeStepsSpec(t)}, ReplayTimeout: 30 * time.Second}
+				calls.config(&cfg)
+				h := start(t, cfg)
+				p := h.attach(ClientInfo{ID: 2, Pane: "%9", Files: []string{filepath.Join(dir, "a.txt")}})
+				c := h.peerOf(p.term)
+				p.keys("yy") // クリップボードへ送るものを作る（onClipboard）
+				h.settle()
+				play := p.keys
+				if tt.pane {
+					p.keys(":steps.do pane=list<CR>")
+					h.eventually("OpenPane", func() bool { _, ok := calls.last(true); return ok })
+					call, _ := calls.last(true)
+					comp := h.attachComponent(call.view, true)
+					comp.waitScreen("first")
+					play = comp.keys
+				}
+				h.setMacro(strings.ReplaceAll(tt.macro, "=B", "="+b))
+				play("@a")
+				h.eventually("待ち", func() bool { return c.replay != nil && (tt.ready == nil || tt.ready(h, c.replay)) })
+				if tt.move {
+					h.openElsewhere(t, b)
+				}
+				fired := false
+				push := func() {
+					fired = true
+					// 知らせ（intrCh）は送らず、Run が先に結果を取り出した形にする。
+					h.e.keys.pushInterrupt(keyInput{c: c, key: interruptKey, at: stoppedClock()}, &h.e.interrupt, &c.intr)
+				}
+				h.e.do(func() {
+					if during {
+						p.term.onClipboard = push
+						h.e.clipPushes = 0
+					} else {
+						push()
+					}
+				})
+				releaseSteps(t)
+				h.eventually("再生の終わり", func() bool { return fired && c.replay == nil })
+				h.noInterruptLeft()
+				h.e.do(func() {
+					if got := h.shownPrefix(tt.notice); got != during {
+						t.Errorf("止めた知らせ = %v, want %v（message %q）", got, during, h.e.viewOf(c).message.Text)
+					}
+					if got := h.e.viewOf(c).message.Text; !during && got != "中断しました" {
+						t.Errorf("message = %q", got)
+					}
+					if !h.e.keys.empty() {
+						t.Error("列にキーが残った")
+					}
+				})
+				if a, b := h.bufferText("a.txt"), h.bufferText("b.txt"); a != "abc" || b != "123" && b != "<none>" {
+					t.Errorf("a.txt = %q, b.txt = %q（どちらも変わらないはず）", a, b)
+				}
+			})
+		}
 	}
 }
 
