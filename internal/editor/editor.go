@@ -444,12 +444,8 @@ type Editor struct {
 	// input は、handleKeys が処理している（処理し終えた）入力である。イベントループだけが触る（typedInput）。
 	input keyInput
 	keys  *keyQueue
-	// typing は、キーを処理している client である。処理の間だけ入り、部品を利用者のキーで閉じたかを決めるのに使う（typedBy、closedByUser）。
-	typing *clientView
-	// extResults は、拡張機能ごとの、選んだ項目への結果を伝えた回数である（settleClosed）。
-	extResults map[string]int
-	// closedViews は、部品の client が繋ぐ前に、利用者のキーで閉じた部品である（closedView）。
-	closedViews []*closedView
+	// closedInput は、閉じかけの部品の client が受けた入力の扱いを決める状態である（closinginput.go）。
+	closedInput editorClosedInput
 	// forwarded は、端末から読んで列に積んだキーの数である。テストが、送ったキーを処理し終えたかを知るために使う。
 	forwarded atomic.Int64
 	intrCh    chan struct{}

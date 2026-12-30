@@ -36,6 +36,18 @@ const closingLimit = 500 * time.Millisecond
 // closedViewKeep は、部品の client が繋ぐ前に閉じた部品を覚えておく長さである（仮。closedView）。
 const closedViewKeep = 10 * time.Second
 
+// editorClosedInput は、閉じかけの部品の client が受けた入力の扱いを決める状態である（Editor.closedInput）。本体の全体で 1 つだけ持つ。
+// 入力を元の client のものにしている間の状態（closingInput）は、キーの列（keyQueue）が持つ。
+// 読み書きするのはイベントループの goroutine だけである。extResults は、最初に書き込むときに作る（settleClosed）。
+type editorClosedInput struct {
+	// typing は、キーを処理している client である。処理の間だけ入り、部品を利用者のキーで閉じたかを決めるのに使う（typedBy、closedByUser）。
+	typing *clientView
+	// extResults は、拡張機能ごとの、選んだ項目への結果を伝えた回数である（settleClosed）。
+	extResults map[string]int
+	// views は、部品の client が繋ぐ前に、利用者のキーで閉じた部品である（closedView）。
+	views []*closedView
+}
+
 // closingInput は、利用者のキーで閉じた部品の client comp の入力を、元の client c のものにしている間の状態である。
 type closingInput struct {
 	c    *clientView
@@ -131,11 +143,11 @@ func (q *keyQueue) closingFor(c *clientView) bool {
 // isMouse は、入力がマウスの出来事かを返す。
 func (in keyInput) isMouse() bool { return in.paste == "" && in.key.IsMouse() }
 
-// typedBy は、client c のキーを処理している間（Editor.typing）にし、元へ戻す関数を返す。
+// typedBy は、client c のキーを処理している間（Editor.closedInput の typing）にし、元へ戻す関数を返す。
 func (e *Editor) typedBy(c *clientView) (done func()) {
-	prev := e.typing
-	e.typing = c
-	return func() { e.typing = prev }
+	prev := e.closedInput.typing
+	e.closedInput.typing = c
+	return func() { e.closedInput.typing = prev }
 }
 
 // closedByUser は、読み込んでいる client の部品 f を、利用者が、窓をやめて元の画面に戻るために閉じるところかを返す。
@@ -150,7 +162,7 @@ func (e *Editor) typedBy(c *clientView) (done func()) {
 func (e *Editor) closedByUser(f *floatState) bool {
 	c := e.view
 	w := c.windowWait
-	return e.typing == c || f.canceled || w != nil && w.token != "" && w.closed && w.ext == f.ext && f.id <= w.since
+	return e.closedInput.typing == c || f.canceled || w != nil && w.token != "" && w.closed && w.ext == f.ext && f.id <= w.since
 }
 
 // selectionResult は、イベント ev が、拡張機能が選んだ項目への結果を本体に伝えるものなら、その拡張機能を、ほかなら空を返す。
@@ -178,10 +190,10 @@ func selectionResult(ev exthost.Event) string {
 // 打ったキーの続きを捨てるのを終える（dropClosedInput）。この後のキーは、利用者が、結果の出た画面を見て打ったものである。
 // 処理の前に呼ぶと、ファイルが開く前に、元のファイルを編集する。
 func (e *Editor) settleClosed(extID string) {
-	if e.extResults == nil {
-		e.extResults = map[string]int{}
+	if e.closedInput.extResults == nil {
+		e.closedInput.extResults = map[string]int{}
 	}
-	e.extResults[extID]++
+	e.closedInput.extResults[extID]++
 	for _, c := range e.clients {
 		if w := c.withdrawn; w != nil && w.from != nil && w.from.ext == extID {
 			c.withdrawn = nil
@@ -192,14 +204,14 @@ func (e *Editor) settleClosed(extID string) {
 // floatSettled は、閉じた部品 f の後の画面が決まっているかを返す。別のタブへ移って閉じたか、閉じた後に f の拡張機能が、選んだ項目への
 // 結果を伝えたとき（settleClosed）である。
 func (e *Editor) floatSettled(f *floatState) bool {
-	return f.landed || f.ext != "" && e.extResults[f.ext] != f.resultsAt
+	return f.landed || f.ext != "" && e.closedInput.extResults[f.ext] != f.resultsAt
 }
 
 // passClosedInput は、読み込んでいる client の部品 f を閉じるときに、その部品の client comp（繋いでいなければ nil）の入力の扱いを決める。
 //
 // req: FR-67, FR-115
 func (e *Editor) passClosedInput(f *floatState, comp *component) {
-	f.resultsAt, f.closedMsg = e.extResults[f.ext], e.message
+	f.resultsAt, f.closedMsg = e.closedInput.extResults[f.ext], e.message
 	if !e.closedByUser(f) {
 		return
 	}
@@ -210,9 +222,9 @@ func (e *Editor) passClosedInput(f *floatState, comp *component) {
 	}
 	if f.pane && f.paneFocus || f.center && e.cfg.OpenPopup != nil {
 		now := time.Now()
-		e.closedViews = slices.DeleteFunc(e.closedViews, func(v *closedView) bool { return now.Sub(v.at) > closedViewKeep })
+		e.closedInput.views = slices.DeleteFunc(e.closedInput.views, func(v *closedView) bool { return now.Sub(v.at) > closedViewKeep })
 		v := &closedView{c: c, f: f, at: now}
-		e.closedViews = append(e.closedViews, v)
+		e.closedInput.views = append(e.closedInput.views, v)
 		if f.pane {
 			// 次のペインを待っていれば、このペインの部品の client が繋ぐのを、上限まで待つ（closingPane）。
 			e.afterInLoop(closingLimit, func() {
@@ -226,7 +238,7 @@ func (e *Editor) passClosedInput(f *floatState, comp *component) {
 // closingPane は、client c の閉じかけのペインの部品の client が、まだ入力を送りうるかを返す。その入力は、次に開くペインの部品の client が
 // 受ける入力より先に打ったものなので、ペインの待ちは、これが偽になるまで終えない（windowReady）。
 func (e *Editor) closingPane(c *clientView) bool {
-	return e.keys.closingFor(c) || slices.ContainsFunc(e.closedViews, func(v *closedView) bool { return v.c == c && v.f.pane && !v.over })
+	return e.keys.closingFor(c) || slices.ContainsFunc(e.closedInput.views, func(v *closedView) bool { return v.c == c && v.f.pane && !v.over })
 }
 
 // passFrom は、部品の client comp の入力を client c のものにし始め、comp の接続が終わらないときのために上限のタイマーを掛ける。
@@ -251,12 +263,12 @@ func (e *Editor) releaseFrom(c *clientView, comp *component) {
 //
 // req: FR-67, FR-115
 func (e *Editor) attachClosed(term Terminal, info ComponentInfo) bool {
-	i := slices.IndexFunc(e.closedViews, func(v *closedView) bool { return v.f.id == info.View && v.f.pane == info.Pane })
+	i := slices.IndexFunc(e.closedInput.views, func(v *closedView) bool { return v.f.id == info.View && v.f.pane == info.Pane })
 	if i < 0 {
 		return false
 	}
-	v := e.closedViews[i]
-	e.closedViews = slices.Delete(e.closedViews, i, i+1)
+	v := e.closedInput.views[i]
+	e.closedInput.views = slices.Delete(e.closedInput.views, i, i+1)
 	if !v.c.attached() {
 		return false
 	}

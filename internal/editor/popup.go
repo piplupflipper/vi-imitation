@@ -223,7 +223,7 @@ type floatState struct {
 	// canceled は、利用者が、待っていたこの窓をやめたことを表す。部品を利用者のキーで閉じたかを決めるのに使う（closedByUser）。
 	canceled bool
 	// landed は、閉じるのと同じ処理の中で、別のタブへ移ったか、本体の一覧の項目を選んだことを表す。resultsAt は、閉じたときの
-	// Editor.extResults である。どちらも、閉じた後のキーの扱いを決めるのに使う（floatSettled）。
+	// Editor.closedInput の extResults である。どちらも、閉じた後のキーの扱いを決めるのに使う（floatSettled）。
 	// closedMsg は、閉じたときにメッセージの行に出ていた知らせである。閉じた理由の知らせ（異常終了など）と見分ける（dropClosedInput）。
 	landed    bool
 	resultsAt int
