@@ -189,7 +189,7 @@ func BenchmarkSearchCountNext(b *testing.B) {
 				b.ResetTimer()
 				for range b.N {
 					if mode == "miss" {
-						s.matchCache = nil
+						s.search.matchCache = nil
 					}
 					if r := s.Feed(n); r.Err != nil {
 						b.Fatal(r.Err)
