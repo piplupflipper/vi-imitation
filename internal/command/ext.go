@@ -166,7 +166,7 @@ func (s *State) resolveMotion(t editcmd.Target, cmd editcmd.Command, op target.O
 	switch {
 	case t.Ref.Builtin() && searchMotionIDs[t.Ref.ID]:
 		err = s.searchResult(t, res, err)
-		s.concealAhead = s.concealAhead || err == nil
+		s.conceal.ahead = s.conceal.ahead || err == nil
 	case errors.Is(err, target.ErrNoTarget):
 		err = failf("%v", err)
 	}

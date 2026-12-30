@@ -194,28 +194,7 @@ type State struct {
 	want   int
 	mode   Mode
 
-	// concealAhead は、処理中のキーで検索のモーションが成り立ったかである。隠した文字の上に着いたカーソルを、動いた向きによらず後ろの
-	// 見える文字へ移す（feed と conceal.go の avoidConceal）。一致の始まりが隠れていても、一致の中の見える文字に置くためである。
-	concealAhead bool
-	// concealMoved は、処理中のキーでモーションがカーソルを動かした（moveMotion か visualRight が成り立った）かである。
-	// 隠した文字の上から見える文字へ移すのは、モーションの着地点だけにする（feed）。
-	concealMoved bool
-	// concealFrom は、検索のモーションで隠した文字に着いたカーソルを見える文字へ移したときの、移す前の位置と移した先と、そのときのバージョン番号である。
-	// カーソルが移した先にある間の検索のモーション（n、N など）は、移す前の位置（一致の始まり）から検索する（conceal.go の searchCursor）。
-	// 移した先から検索すると、N が同じ一致の始まりに戻り、また同じ見える文字へ移されて進まないためである。
-	concealFrom *concealShift
-	// concealHold は、インサートモードを抜けた位置のカーソルを、拡張機能の一覧が後から届いても動かさない間かである（conceal.go の ConcealChanged）。
-	// インサートモードを抜けたとき（concealNote と SuspendMode）に、そのときのカーソルとバージョン番号（holdAt と holdVersion）と一緒に立てる。
-	// カーソルがそこから動くか、バッファが変わったら終わる（concealHeld。スクロール、:w、モードの出入りだけでは終わらない）。
-	concealHold bool
-	holdAt      buffer.Position
-	holdVersion uint64
-	// concealPending は、一覧が届いたときに、コマンドラインモードかキーの列の途中で移せなかったかである。
-	// ノーマルモードかビジュアルモードで次のキーを解釈する前か、キーの列の途中でないノーマルモードかビジュアルモードへ戻ったキーの後に移す（feed）。
-	concealPending bool
-	// searchLanded は、直前に解釈したキーの検索のモーションが成り立ったときの、カーソルの位置とバージョン番号である（from と version だけを使う）。
-	// 一覧が後から届いて、検索で着いた隠した文字から見える文字へ移すときに、concealFrom を記録するのに使う（ConcealChanged）。
-	searchLanded *concealShift
+	conceal concealState
 
 	// scrollAmount は、回数を付けた <C-d> と <C-u> が決めた、送る行数（Vim の 'scroll'）である。0 なら決めていない。
 	// scrollAmountRows は、決めたときの表示領域の行数で、表示領域の行数が変わったら決めていないとして扱う（halfAmount）。
@@ -548,19 +527,19 @@ func (s *State) FeedUnrecorded(k editcmd.Key) Result {
 // 隠した文字の上に残すと、次の x や . が画面に見えない文字を書き換えるので、Neovim と違って移す（PR #526 の再レビューの必須 1）。
 // 範囲が後から届いた位置のカーソルは、ConcealChanged で移す（FR-374）。そのための記録（concealNote）は、隠した文字の無い
 // バッファでも付ける。一覧がまだ 1 つも届いていないバッファ（開いてすぐ）でも、インサートモードを抜けた位置を覚えておくためである。
-// 一覧が届いたときにコマンドラインモードかキーの列の途中で移せなかった（concealPending）なら、ノーマルモードかビジュアルモードで
+// 一覧が届いたときにコマンドラインモードかキーの列の途中で移せなかった（concealState.pending）なら、ノーマルモードかビジュアルモードで
 // 次のキーを解釈する前か、キーの列の途中でないノーマルモードかビジュアルモードへ戻ったキーの後に移す（concealArrive）。
 //
 // req: FR-370
 func (s *State) feed(k editcmd.Key) {
 	before, want, version, mode := s.cursor, s.want, s.buf.Version(), s.mode
-	s.concealAhead, s.concealMoved = false, false
+	s.conceal.ahead, s.conceal.moved = false, false
 	if !s.concealActive() {
 		s.feedKey(k)
 		s.concealNote(mode)
 		return
 	}
-	if s.concealPending && (mode == ModeNormal || mode.visual()) {
+	if s.conceal.pending && (mode == ModeNormal || mode.visual()) {
 		s.concealArrive()
 		before, want = s.cursor, s.want
 	}
@@ -569,10 +548,10 @@ func (s *State) feed(k editcmd.Key) {
 	if mode == ModeInsert {
 		return
 	}
-	if s.concealMoved || s.cursor != before || s.buf.Version() != version {
-		s.avoidConceal(s.concealAhead || !s.cursor.Less(before), s.want == want)
+	if s.conceal.moved || s.cursor != before || s.buf.Version() != version {
+		s.avoidConceal(s.conceal.ahead || !s.cursor.Less(before), s.want == want)
 	}
-	if s.concealPending && (s.mode == ModeNormal || s.mode.visual()) && !s.parser.Pending() {
+	if s.conceal.pending && (s.mode == ModeNormal || s.mode.visual()) && !s.parser.Pending() {
 		s.concealArrive()
 	}
 }

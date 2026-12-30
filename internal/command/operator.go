@@ -95,7 +95,7 @@ func (s *State) moveMotion(cmd editcmd.Command) error {
 	if err != nil {
 		return err
 	}
-	s.concealMoved = true
+	s.conceal.moved = true
 	s.cursor = s.clampNormal(s.clampPos(res.Pos))
 	s.want = res.Want
 	if s.mode.visual() {

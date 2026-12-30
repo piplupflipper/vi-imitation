@@ -45,6 +45,32 @@ type Conceal interface {
 	Hidden(n int, line string, byteOff int) bool
 }
 
+// concealState は、隠した文字の上にカーソルを置かない規則のために、キーをまたいで持つ状態と、処理中のキーの印である。
+type concealState struct {
+	// ahead は、処理中のキーで検索のモーションが成り立ったかである。隠した文字の上に着いたカーソルを、動いた向きによらず後ろの
+	// 見える文字へ移す（feed と conceal.go の avoidConceal）。一致の始まりが隠れていても、一致の中の見える文字に置くためである。
+	ahead bool
+	// moved は、処理中のキーでモーションがカーソルを動かした（moveMotion か visualRight が成り立った）かである。
+	// 隠した文字の上から見える文字へ移すのは、モーションの着地点だけにする（feed）。
+	moved bool
+	// from は、検索のモーションで隠した文字に着いたカーソルを見える文字へ移したときの、移す前の位置と移した先と、そのときのバージョン番号である。
+	// カーソルが移した先にある間の検索のモーション（n、N など）は、移す前の位置（一致の始まり）から検索する（conceal.go の searchCursor）。
+	// 移した先から検索すると、N が同じ一致の始まりに戻り、また同じ見える文字へ移されて進まないためである。
+	from *concealShift
+	// hold は、インサートモードを抜けた位置のカーソルを、拡張機能の一覧が後から届いても動かさない間かである（conceal.go の ConcealChanged）。
+	// インサートモードを抜けたとき（concealNote と SuspendMode）に、そのときのカーソルとバージョン番号（holdAt と holdVersion）と一緒に立てる。
+	// カーソルがそこから動くか、バッファが変わったら終わる（concealHeld。スクロール、:w、モードの出入りだけでは終わらない）。
+	hold        bool
+	holdAt      buffer.Position
+	holdVersion uint64
+	// pending は、一覧が届いたときに、コマンドラインモードかキーの列の途中で移せなかったかである。
+	// ノーマルモードかビジュアルモードで次のキーを解釈する前か、キーの列の途中でないノーマルモードかビジュアルモードへ戻ったキーの後に移す（feed）。
+	pending bool
+	// searchLanded は、直前に解釈したキーの検索のモーションが成り立ったときの、カーソルの位置とバージョン番号である（from と version だけを使う）。
+	// 一覧が後から届いて、検索で着いた隠した文字から見える文字へ移すときに、concealState.from を記録するのに使う（ConcealChanged）。
+	searchLanded *concealShift
+}
+
 // concealRepeat は、着地点が隠した文字なら同じ動作を繰り返すモーションの ID である（FR-371）。
 var concealRepeat = map[string]bool{
 	"left": true, "right": true,
@@ -119,8 +145,8 @@ func (s *State) avoidConceal(forward, keepWant bool) {
 	if p == s.cursor {
 		return
 	}
-	if s.concealAhead {
-		s.concealFrom = &concealShift{from: s.cursor, to: p, version: s.buf.Version()}
+	if s.conceal.ahead {
+		s.conceal.from = &concealShift{from: s.cursor, to: p, version: s.buf.Version()}
 	}
 	s.cursor = p
 	s.followCursor()
@@ -141,7 +167,7 @@ func (s *State) avoidConceal(forward, keepWant bool) {
 // 強調の後ろに入る（Neovim 0.12.5 と同じ。PR #526 のレビューの必須 1、PR #534 のレビューの必須 1）。
 //
 // 一覧が届いたのがコマンドラインモードの間か、キーの列の途中（回数、レジスターの名前、オペレーターの待ち）なら、その場では移さず覚えておき
-// （concealPending）、ノーマルモードかビジュアルモードで次のキーを解釈する前か、そこへ戻ったキーの後に移す（feed の concealArrive）。
+// （concealState.pending）、ノーマルモードかビジュアルモードで次のキーを解釈する前か、そこへ戻ったキーの後に移す（feed の concealArrive）。
 // 移さずに捨てると、一覧は次に送り直されるまで届かないので、:9998<CR> の直後に : を打ち、<Esc> で戻った後の x が、隠した [ を消す
 // （PR #534 のレビューの必須 2）。インサートモードの間に届いた一覧では何もしない（抜けた位置は上の「動かさない」の扱いになる）。
 //
@@ -156,36 +182,36 @@ func (s *State) avoidConceal(forward, keepWant bool) {
 func (s *State) ConcealChanged() {
 	switch {
 	case s.concealHeld():
-		s.concealPending = false
+		s.conceal.pending = false
 	case s.mode == ModeInsert:
 	case (s.mode == ModeNormal || s.mode.visual()) && !s.parser.Pending():
 		s.concealArrive()
 	default:
-		s.concealPending = true
+		s.conceal.pending = true
 	}
 }
 
-// concealHeld は、インサートモードを抜けた位置からカーソルが動かず、バッファも変わっていないか（concealHold の間か）を返す。
-// 終わっていれば concealHold を降ろす。feed を通らない動き（SetCursor、拡張機能の編集の ShiftPositions）でも、位置と版で終わりが分かる。
+// concealHeld は、インサートモードを抜けた位置からカーソルが動かず、バッファも変わっていないか（concealState.hold の間か）を返す。
+// 終わっていれば concealState.hold を降ろす。feed を通らない動き（SetCursor、拡張機能の編集の ShiftPositions）でも、位置と版で終わりが分かる。
 func (s *State) concealHeld() bool {
-	if s.concealHold && (s.cursor != s.holdAt || s.buf.Version() != s.holdVersion) {
-		s.concealHold = false
+	if s.conceal.hold && (s.cursor != s.conceal.holdAt || s.buf.Version() != s.conceal.holdVersion) {
+		s.conceal.hold = false
 	}
-	return s.concealHold
+	return s.conceal.hold
 }
 
-// holdConceal は、インサートモードを抜けた今のカーソルの位置で concealHold を立てる（concealNote と SuspendMode）。
+// holdConceal は、インサートモードを抜けた今のカーソルの位置で concealState.hold を立てる（concealNote と SuspendMode）。
 func (s *State) holdConceal() {
-	s.concealHold, s.holdAt, s.holdVersion = true, s.cursor, s.buf.Version()
-	s.concealPending = false
+	s.conceal.hold, s.conceal.holdAt, s.conceal.holdVersion = true, s.cursor, s.buf.Version()
+	s.conceal.pending = false
 }
 
 // concealArrive は、一覧が届いた後のカーソルとビジュアルモードの選択の始まりを、隠した文字の上から見える文字へ移す（ConcealChanged の doc）。
-// concealHold の間は移さない。
+// concealState.hold の間は移さない。
 //
 // req: FR-374
 func (s *State) concealArrive() {
-	s.concealPending = false
+	s.conceal.pending = false
 	if s.concealHeld() || !s.concealActive() {
 		return
 	}
@@ -195,11 +221,11 @@ func (s *State) concealArrive() {
 			s.visual.anchor = s.visibleNear(a, !s.cursor.Less(a))
 		}
 	}
-	ahead := s.concealAhead
-	l := s.searchLanded
-	s.concealAhead = l != nil && l.from == s.cursor && l.version == s.buf.Version()
+	ahead := s.conceal.ahead
+	l := s.conceal.searchLanded
+	s.conceal.ahead = l != nil && l.from == s.cursor && l.version == s.buf.Version()
 	s.avoidConceal(true, true)
-	s.concealAhead = ahead
+	s.conceal.ahead = ahead
 }
 
 // concealReselect は、gv が選び直す選択の始まり start と終わり end（どちらも丸めた位置）のうち、ビジュアルモードを抜けたときには
@@ -295,7 +321,7 @@ func (s *State) visibleWithin(start, end buffer.Position, forward bool) (buffer.
 }
 
 // concealNote は、feed がキーを 1 個解釈した後に、一覧が後から届いたときの扱い（ConcealChanged）のための記録を付ける。
-// mode は、キーを解釈する前のモードである。インサートモードで解釈したキーがインサートモードを抜けたら、その位置で concealHold を立てる。
+// mode は、キーを解釈する前のモードである。インサートモードで解釈したキーがインサートモードを抜けたら、その位置で concealState.hold を立てる。
 // それ以外のキーの後は、カーソルが動いたかバッファが変わったかを確かめ、変わっていれば降ろす（concealHeld）。
 func (s *State) concealNote(mode Mode) {
 	if mode == ModeInsert {
@@ -305,13 +331,13 @@ func (s *State) concealNote(mode Mode) {
 	} else {
 		s.concealHeld()
 	}
-	s.searchLanded = nil
-	if s.concealAhead {
-		s.searchLanded = &concealShift{from: s.cursor, to: s.cursor, version: s.buf.Version()}
+	s.conceal.searchLanded = nil
+	if s.conceal.ahead {
+		s.conceal.searchLanded = &concealShift{from: s.cursor, to: s.cursor, version: s.buf.Version()}
 	}
 }
 
-// concealShift は、検索のモーションの後に、隠した文字の上のカーソルを見える文字へ移したことの記録である（State.concealFrom）。
+// concealShift は、検索のモーションの後に、隠した文字の上のカーソルを見える文字へ移したことの記録である（concealState.from）。
 type concealShift struct {
 	from, to buffer.Position
 	version  uint64
@@ -323,7 +349,7 @@ type concealShift struct {
 //
 // req: FR-370
 func (s *State) searchCursor() buffer.Position {
-	if c := s.concealFrom; c != nil && c.to == s.cursor && c.version == s.buf.Version() {
+	if c := s.conceal.from; c != nil && c.to == s.cursor && c.version == s.buf.Version() {
 		return c.from
 	}
 	return s.cursor

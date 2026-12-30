@@ -277,7 +277,7 @@ func (s *State) visualRight(cmd editcmd.Command) error {
 	if err != nil {
 		return err
 	}
-	s.concealMoved = true
+	s.conceal.moved = true
 	s.cursor = s.clampPos(res.Pos)
 	s.want = res.Want
 	return nil
