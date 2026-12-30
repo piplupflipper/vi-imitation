@@ -118,7 +118,7 @@ func TestBandColorLinks(t *testing.T) {
 	}
 }
 
-// 帯は、スクロールバーと進み具合の下に描き、ポップアップの窓の中の Frame には描かない（layers.go の表の 2.7）。
+// 帯は、スクロールバーと進み具合の下に描き、ポップアップの窓の中には描かない（layers.go の表の 2.7）。
 //
 // req: FR-239
 func TestBandLayers(t *testing.T) {
@@ -138,7 +138,7 @@ func TestBandLayers(t *testing.T) {
 	if a := s.Grid.At(0, 19).Attr; !a.Reverse {
 		t.Errorf("帯の上のスクロールバーのつまみの色 = %+v", a)
 	}
-	// ポップアップの窓の中の Frame の帯は描かない。
+	// ポップアップの窓の中には、帯を描かない（Content は Band を持たない）。
 	r = &Renderer{Width: 30, Height: 10, Theme: theme}
 	s = r.Render(&Frame{Text: bandText(5), Float: &Float{Center: true, View: (&Frame{
 		Text: buffer.New("one\ntwo\nthree\n"), Cursor: buffer.Position{Line: 2}, Band: band,

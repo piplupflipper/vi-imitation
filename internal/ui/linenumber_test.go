@@ -129,7 +129,7 @@ func TestRenderLineNumbersOnlyInBuffer(t *testing.T) {
 	b := buffer.New("abc\ndef\nghi\n")
 	ln := LineNumbers{Show: true, MinWidth: 4}
 
-	// 浮かべた窓。窓の中のバッファの Frame に LineNumbers が入っていても読まない。
+	// 浮かべた窓。窓の中には、行番号の列を描かない（Content は LineNumbers を持たない）。
 	// 窓（左右に 1 列の余白）は、行番号の列の分だけ右にずれたカーソルの列（4 + 1）から置く。
 	r := &Renderer{Width: 20, Height: 8}
 	view := &Frame{Text: buffer.New("pq\nrs\n"), LineNumbers: ln}

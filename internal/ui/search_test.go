@@ -116,7 +116,7 @@ func TestRenderSearchLayers(t *testing.T) {
 	}
 }
 
-// 浮かべた窓の中には、窓の中のバッファの Frame に Search が入っていても一致の色を付けない（行番号の列と同じ）。
+// 浮かべた窓の中には、検索の一致の色を付けない（行番号の列と同じく、Content は Search を持たない）。
 //
 // req: FR-137
 func TestRenderSearchNotInFloat(t *testing.T) {
