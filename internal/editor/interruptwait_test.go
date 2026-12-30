@@ -306,7 +306,7 @@ func TestInterruptWindowWaitAfterWait(t *testing.T) {
 	}
 	h.noInterruptLeft()
 	g.open("list")
-	h.eventually("遅れて届いた一覧", func() bool { return len(h.e.windowWaits) == 0 })
+	h.eventually("遅れて届いた一覧", func() bool { return len(h.e.windowWaiting.waits) == 0 })
 }
 
 // B のマクロの再生は、A の <C-c> では止まらず、B の <C-c> で止まる。

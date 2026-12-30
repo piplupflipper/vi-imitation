@@ -135,7 +135,7 @@ func TestOpensInputAskAgain(t *testing.T) {
 			h.keys(":" + gateAskCommand + " a<CR>")
 			h.eventually("待ち", func() bool { return h.e.view.windowWait != nil })
 			h.keys("<Esc>:" + gateAskCommand + " b<CR>dd")
-			h.eventually("頼み直した待ち", func() bool { return h.e.view.windowWait != nil && len(h.e.windowTokens) == 2 })
+			h.eventually("頼み直した待ち", func() bool { return h.e.view.windowWait != nil && len(h.e.windowWaiting.tokens) == 2 })
 			h.arrived()
 			cancelled := func() {
 				g.open("ask.a")
