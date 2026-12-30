@@ -20,7 +20,7 @@ import (
 //
 // 切り替えの部品は、子ごとに部品の中身（floatContent。バッファ、カーソルのある項目、木の開閉、入力の行と履歴、書き足しの状態）を持ち、
 // 選んでいる子の中身を floatState.floatContent に置く。キーを受けるのも、描くのも、その中身である。
-// このため、一覧、木、テキスト、書き足すテキストと入力の行の組の処理（popup.go、console.go、viewappend.go）は、
+// このため、一覧、木、テキスト、書き足すテキストと入力の行の組の処理（popupkeys.go、popupselect.go、popupcontent.go、popupframe.go、console.go、viewappend.go）は、
 // 切り替えの部品の子でも、子でない部品と同じ関数がそのまま働く。
 // 子を切り替えるのは、floatState.floatContent を別の子の中身へ替えることで、前の子の中身は捨てない（カーソル、木の開閉、入力の行を保つ）。
 // 見えていない子への view/update と view/append は、その間だけ floatState.floatContent をその子の中身にして当てる（withContent）。
