@@ -191,7 +191,11 @@ func (e *Editor) opInterrupted() bool { return e.op != nil && e.op.intr.Load() }
 //
 // req: FR-58
 func (e *Editor) replayInterrupted() bool {
-	return e.opInterrupted() || e.op != nil && e.op.inputLost.Load() &&
+	if e.opInterrupted() {
+		e.interruptUsed = true // 再生は、真を返せば必ず止まる
+		return true
+	}
+	return e.op != nil && e.op.inputLost.Load() &&
 		slices.ContainsFunc(e.clients, func(c *clientView) bool { return c.intr.Load() })
 }
 
@@ -219,9 +223,11 @@ func (e *Editor) wait(q *exthost.Query, tag queryTag) *exthost.QueryResult {
 	if e.ctx != nil {
 		done = e.ctx.Done()
 	}
+	cancelled := false
 	for {
 		if e.opInterrupted() {
 			q.Cancel()
+			cancelled = true
 		}
 		select {
 		case <-done:
@@ -232,6 +238,9 @@ func (e *Editor) wait(q *exthost.Query, tag queryTag) *exthost.QueryResult {
 				return &exthost.QueryResult{Err: exthost.ErrClosed}
 			}
 			if r, ok := ev.(*exthost.QueryResult); ok && r.Tag == tag {
+				if cancelled && r.Err != nil {
+					e.interruptUsed = true // 取り消す前に届いた結果は使うので、<C-c> は何も止めていない
+				}
 				return r
 			}
 			if e.hold(ev) {
