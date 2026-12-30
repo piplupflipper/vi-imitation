@@ -194,8 +194,9 @@ type State struct {
 	want   int
 	mode   Mode
 
-	conceal concealState
-	mouse   mouseState
+	conceal     concealState
+	mouse       mouseState
+	macroRecord macroRecordState
 
 	// scrollAmount は、回数を付けた <C-d> と <C-u> が決めた、送る行数（Vim の 'scroll'）である。0 なら決めていない。
 	// scrollAmountRows は、決めたときの表示領域の行数で、表示領域の行数が変わったら決めていないとして扱う（halfAmount）。
@@ -247,13 +248,8 @@ type State struct {
 	searchBackward bool
 	// matchCache は、検索の一致の件数（FR-167）のために最後に集めた一致の一覧である（searchCount）。無ければ nil。
 	matchCache *matchCache
-	recording  rune // マクロの記録先。0 なら記録していない
-	recorded   []editcmd.Key
-	// feedRecorded は、Feed が次に feed へ渡すキーをマクロに記録したことを表す。hookRecorded は、KeyHook を呼んでいるキーを
-	// 記録したことを表す（SubstituteKey が記録を置き換えるかを決める）。
-	feedRecorded, hookRecorded bool
-	lastPlayed                 rune // @@ が再生するレジスター
-	playDepth                  int
+	lastPlayed rune // @@ が再生するレジスター
+	playDepth  int
 	// playUndoStart は、いちばん外側の再生（play、ContinueReplay、ResumeReplay）を始めたときの、アンドゥの単位に最後に付けた識別子である
 	// （buffer.Buffer.UndoSeq）。止めたときの末尾（UndoTip）がこれより大きければ、末尾は再生が作った単位である（replayUnit）。
 	playUndoStart uint64
@@ -404,7 +400,7 @@ func (s *State) Registers() *Registers { return &s.registers }
 func (s *State) LastFind() target.Find { return s.lastFind }
 
 // Recording は、マクロを記録しているレジスターを返す。記録していなければ 0 を返す。
-func (s *State) Recording() rune { return s.recording }
+func (s *State) Recording() rune { return s.macroRecord.recording }
 
 // Pending は、ノーマルモードかビジュアルモードで、キーの列の解釈が途中であるかを返す。
 func (s *State) Pending() bool { return s.parser.Pending() }
@@ -480,9 +476,9 @@ func (s *State) take() Result {
 func (s *State) Feed(k editcmd.Key) Result {
 	s.res = Result{}
 	s.shellJoin = nil
-	if s.recording != 0 {
-		s.recorded = append(s.recorded, k)
-		s.feedRecorded = true
+	if s.macroRecord.recording != 0 {
+		s.macroRecord.recorded = append(s.macroRecord.recorded, k)
+		s.macroRecord.feedRecorded = true
 	}
 	s.feed(k)
 	return s.take()
@@ -496,9 +492,9 @@ func (s *State) Feed(k editcmd.Key) Result {
 // 拡張機能の答えで決まる入力（書き足すテキストと入力の行の組の補完で入れた候補。internal/editor）を、答えでなく入れた文字列として
 // 記録し、再生とドットリピートが答えの届く時機に依らずに同じ文字列を入れるために使う（#427）。
 func (s *State) SubstituteKey(record, keys []editcmd.Key) {
-	if s.hookRecorded && len(s.recorded) > 0 {
-		s.recorded = append(s.recorded[:len(s.recorded)-1], record...)
-		s.hookRecorded = false
+	if s.macroRecord.hookRecorded && len(s.macroRecord.recorded) > 0 {
+		s.macroRecord.recorded = append(s.macroRecord.recorded[:len(s.macroRecord.recorded)-1], record...)
+		s.macroRecord.hookRecorded = false
 	}
 	for _, k := range keys {
 		s.dispatch(k)
@@ -555,16 +551,16 @@ func (s *State) feed(k editcmd.Key) {
 func (s *State) feedKey(k editcmd.Key) {
 	s.keysFed++
 	s.viewMoved = false
-	recorded := s.feedRecorded
-	s.feedRecorded = false
+	recorded := s.macroRecord.feedRecorded
+	s.macroRecord.feedRecorded = false
 	if s.mouse.bar != nil && !k.IsMouse() {
 		// スクロールバーのつまみのドラッグの途中でマウスでないキーを受けたら、ドラッグを終える（FR-210。mouse.go の mouseBarMove）。
 		s.mouse.bar = nil
 	}
 	if h := s.KeyHook; h != nil && (s.mode == ModeInsert || (s.mode == ModeNormal && (!s.parser.Pending() || s.hasPendingRegister()))) {
-		s.hookRecorded = recorded
+		s.macroRecord.hookRecorded = recorded
 		done, held, err := h(k, s.mode == ModeInsert)
-		s.hookRecorded = false
+		s.macroRecord.hookRecorded = false
 		if done {
 			if err != nil {
 				s.fail(err)

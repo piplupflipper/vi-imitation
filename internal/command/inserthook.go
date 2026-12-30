@@ -67,11 +67,11 @@ func (s *State) DropRecordedTail(keys []editcmd.Key) bool {
 	if len(keys) == 0 {
 		return true
 	}
-	n := len(s.recorded)
-	if s.recording == 0 || n < len(keys) || !slices.Equal(s.recorded[n-len(keys):], keys) {
+	n := len(s.macroRecord.recorded)
+	if s.macroRecord.recording == 0 || n < len(keys) || !slices.Equal(s.macroRecord.recorded[n-len(keys):], keys) {
 		return false
 	}
-	s.recorded = s.recorded[:n-len(keys)]
+	s.macroRecord.recorded = s.macroRecord.recorded[:n-len(keys)]
 	return true
 }
 
