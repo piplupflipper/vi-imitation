@@ -45,7 +45,7 @@ type incShown struct {
 //
 // req: FR-153
 func (s *State) IncSearch() (IncSearch, bool) {
-	ps := s.search
+	ps := s.search.pending
 	if ps == nil || s.Replaying() {
 		return IncSearch{}, false
 	}
@@ -74,7 +74,7 @@ func (s *State) ShowIncSearch(q IncSearch, m target.Match, found bool) bool {
 	if !ok || cur != q {
 		return false
 	}
-	s.search.shown = &incShown{q: q, match: m, found: found}
+	s.search.pending.shown = &incShown{q: q, match: m, found: found}
 	return true
 }
 
@@ -87,7 +87,7 @@ func (s *State) IncSearchMatch() (sr target.Search, m target.Match, ok bool) {
 	if _, cur := s.IncSearch(); !cur {
 		return target.Search{}, target.Match{}, false
 	}
-	sh := s.search.shown
+	sh := s.search.pending.shown
 	if sh == nil || !sh.found {
 		return target.Search{}, target.Match{}, false
 	}
@@ -104,13 +104,13 @@ func (s *State) IncSearchMatch() (sr target.Search, m target.Match, ok bool) {
 //
 // req: FR-153
 func (s *State) stepSearch(next bool) {
-	if pat, _, _ := target.SplitSearch(string(s.cmdline), s.search.delim); pat == "" {
+	if pat, _, _ := target.SplitSearch(string(s.cmdline), s.search.pending.delim); pat == "" {
 		return
 	}
 	if next {
-		s.search.steps++
+		s.search.pending.steps++
 	} else {
-		s.search.steps--
+		s.search.pending.steps--
 	}
 }
 

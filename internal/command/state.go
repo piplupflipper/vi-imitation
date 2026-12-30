@@ -197,6 +197,7 @@ type State struct {
 	conceal     concealState
 	mouse       mouseState
 	macroRecord macroRecordState
+	search      searchState
 
 	// scrollAmount は、回数を付けた <C-d> と <C-u> が決めた、送る行数（Vim の 'scroll'）である。0 なら決めていない。
 	// scrollAmountRows は、決めたときの表示領域の行数で、表示領域の行数が変わったら決めていないとして扱う（halfAmount）。
@@ -237,19 +238,14 @@ type State struct {
 	walk histWalk
 	// keyMapped は、処理しているキーが、利用者のキーマップの展開から入ったキーかである（SetKeyMapped）。
 	keyMapped bool
-	search    *pendingSearch // / か ? でパターンを入力している間の値。Ex コマンドの入力中は nil
 	// surround は、囲みの関数名か文字列を入力している間の値である（surroundinput.go。FR-488）。入力していなければ nil である。
 	surround *surroundInput
 	// lastSurrounds は、直前に入力欄で入力した囲みである（囲みの文字の I。FR-488）。TakeOverShared で引き継ぐ。
 	lastSurrounds lastSurrounds
-	// searchGen は、/ か ? の入力を始めた回数である（pendingSearch.gen）。
-	searchGen uint64
 	// searchBackward は、直前の検索（/、?、*、#）が後ろ向きだったかである。n と N の向きを決める。
 	searchBackward bool
-	// matchCache は、検索の一致の件数（FR-167）のために最後に集めた一致の一覧である（searchCount）。無ければ nil。
-	matchCache *matchCache
-	lastPlayed rune // @@ が再生するレジスター
-	playDepth  int
+	lastPlayed     rune // @@ が再生するレジスター
+	playDepth      int
 	// playUndoStart は、いちばん外側の再生（play、ContinueReplay、ResumeReplay）を始めたときの、アンドゥの単位に最後に付けた識別子である
 	// （buffer.Buffer.UndoSeq）。止めたときの末尾（UndoTip）がこれより大きければ、末尾は再生が作った単位である（replayUnit）。
 	playUndoStart uint64

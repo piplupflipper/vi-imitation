@@ -248,8 +248,8 @@ func (s *State) finishSurround(text string) {
 func (s *State) baseMode() Mode {
 	if s.mode == ModeCommandLine {
 		switch {
-		case s.search != nil:
-			return s.search.back
+		case s.search.pending != nil:
+			return s.search.pending.back
 		case s.surround != nil:
 			return s.surround.back
 		}

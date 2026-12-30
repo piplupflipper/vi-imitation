@@ -39,6 +39,15 @@ const (
 // 45 ms のファイルでは "[?/??]" になり、この値と合う。テストが差し替える。
 var searchCountTimeout = 40 * time.Millisecond
 
+// searchState は、パターンの入力と、一致の件数のための状態である。n と N が繰り返す直前の検索は含まない（LastSearch）。
+type searchState struct {
+	pending *pendingSearch // / か ? でパターンを入力している間の値。Ex コマンドの入力中は nil
+	// gen は、/ か ? の入力を始めた回数である（pendingSearch.gen）。
+	gen uint64
+	// matchCache は、検索の一致の件数（FR-167）のために最後に集めた一致の一覧である（searchCount）。無ければ nil。
+	matchCache *matchCache
+}
+
 // matchCache は、集めた一致の一覧（target.Matches）と、集めたときのバッファ、バージョン番号、パターン、大文字と小文字を区別したか、
 // 件数の上限である（SearchMatches）。
 // バッファが変わらず、同じパターンで n を続けて押したときに、集め直さずに件数を出すために持つ。
@@ -62,7 +71,7 @@ type matchCache struct {
 //
 // req: FR-167, FR-475
 func (s *State) SearchMatches(sr target.Search, limit int, timeout time.Duration) (target.Matches, error) {
-	if c := s.matchCache; c != nil && c.buf == s.buf && c.version == s.buf.Version() &&
+	if c := s.search.matchCache; c != nil && c.buf == s.buf && c.version == s.buf.Version() &&
 		c.pattern == sr.Pattern && c.ignoreCase == sr.IgnoreCase && c.limit == limit {
 		return c.matches, nil
 	}
@@ -72,7 +81,7 @@ func (s *State) SearchMatches(sr target.Search, limit int, timeout time.Duration
 	if err != nil {
 		return target.Matches{}, err
 	}
-	s.matchCache = &matchCache{
+	s.search.matchCache = &matchCache{
 		buf: s.buf, version: s.buf.Version(), pattern: sr.Pattern, ignoreCase: sr.IgnoreCase, limit: limit, matches: ms,
 	}
 	return ms, nil
@@ -134,7 +143,7 @@ type pendingSearch struct {
 	back Mode
 	// delim は、コマンドラインの先頭の文字（'/' か '?'）である。
 	delim rune
-	// gen は、入力を始めるたびに進む番号（State.searchGen）である。打つたびの検索の問い（IncSearch.Gen）に入れる。
+	// gen は、入力を始めるたびに進む番号（searchState.gen）である。打つたびの検索の問い（IncSearch.Gen）に入れる。
 	gen uint64
 	// steps は、<C-g> を打った数から <C-t> を打った数を引いたものである（target.Request.SearchSteps。FR-153）。
 	steps int
@@ -227,8 +236,8 @@ func actSearchWord(backward bool) actionFunc {
 // input() と同じ '@' である。コマンドラインモードでなければ ':' を返す。
 func (s *State) CommandLineType() rune {
 	switch {
-	case s.search != nil:
-		return s.search.delim
+	case s.search.pending != nil:
+		return s.search.pending.delim
 	case s.surround != nil:
 		return '@'
 	}
@@ -241,8 +250,8 @@ func (s *State) CommandLineType() rune {
 //
 // req: FR-01, FR-03
 func (s *State) startSearch(cmd editcmd.Command, delim rune) {
-	s.searchGen++
-	s.search = &pendingSearch{cmd: cmd, back: s.mode, delim: delim, gen: s.searchGen}
+	s.search.gen++
+	s.search.pending = &pendingSearch{cmd: cmd, back: s.mode, delim: delim, gen: s.search.gen}
 	s.cmdline = s.cmdline[:0]
 	s.mode = ModeCommandLine
 	s.beginHistory()
@@ -251,8 +260,8 @@ func (s *State) startSearch(cmd editcmd.Command, delim rune) {
 // cancelSearch は、パターンの入力を取り消し、入力を始めたモードへ戻る（<Esc> と、空の行の <BS>）。
 // オペレーターの後なら、オペレーターも取り消す。ビジュアルモードから始めたなら、選択を残したままビジュアルモードへ戻る（Vim と同じ）。
 func (s *State) cancelSearch() {
-	s.mode = s.search.back
-	s.search = nil
+	s.mode = s.search.pending.back
+	s.search.pending = nil
 	s.cmdline = s.cmdline[:0]
 }
 
@@ -268,9 +277,9 @@ func (s *State) cancelSearch() {
 //
 // req: FR-03, FR-09, FR-153, FR-476
 func (s *State) finishSearch(text string) {
-	ps := s.search
+	ps := s.search.pending
 	s.mode = ps.back
-	s.search = nil
+	s.search.pending = nil
 	typed, offset, _ := target.SplitSearch(text, ps.delim)
 	if offset != "" {
 		s.fail(&ex.Error{Code: "E319", Msg: "検索のオフセットは使えません: " + offset})

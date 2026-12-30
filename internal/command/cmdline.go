@@ -55,7 +55,7 @@ func (s *State) cmdlineKey(k editcmd.Key) {
 		s.finishSurround(line)
 	case s.surround != nil && (k == editcmd.Esc || k == editcmd.Special(editcmd.CodeBackspace) && len(s.cmdline) == 0):
 		s.cancelSurround()
-	case s.search != nil && k.Mod == editcmd.ModCtrl && k.Code == editcmd.CodeRune && (k.Rune == 'g' || k.Rune == 't'):
+	case s.search.pending != nil && k.Mod == editcmd.ModCtrl && k.Code == editcmd.CodeRune && (k.Rune == 'g' || k.Rune == 't'):
 		s.stepSearch(k.Rune == 'g')
 	case k == cmdlineDeleteWordKey:
 		s.truncateCmdline(target.CommandLineWordStart(s.cmdline))
@@ -66,7 +66,7 @@ func (s *State) cmdlineKey(k editcmd.Key) {
 		s.walkHistory(k.Code == editcmd.CodeUp)
 	case k.Code == editcmd.CodeEsc:
 		s.pushHistory(s.CommandLineType(), string(s.cmdline))
-		if s.search != nil {
+		if s.search.pending != nil {
 			s.cancelSearch()
 			return
 		}
@@ -77,7 +77,7 @@ func (s *State) cmdlineKey(k editcmd.Key) {
 		s.cmdline = s.cmdline[:0]
 		// 実行する前に積む（Vim と同じ）。:e のように別のバッファへ移るコマンドでも、移った先の State へ引き継ぐ（TakeOver）。
 		s.pushHistory(s.CommandLineType(), line)
-		if s.search != nil {
+		if s.search.pending != nil {
 			s.finishSearch(line)
 			return
 		}
@@ -85,7 +85,7 @@ func (s *State) cmdlineKey(k editcmd.Key) {
 		s.runCommandLine(line)
 	case k.Code == editcmd.CodeBackspace:
 		if len(s.cmdline) == 0 {
-			if s.search != nil {
+			if s.search.pending != nil {
 				s.cancelSearch()
 				return
 			}
@@ -113,8 +113,8 @@ var (
 // req: FR-153, FR-527
 func (s *State) truncateCmdline(n int) {
 	s.cmdline = s.cmdline[:n]
-	if n == 0 && s.search != nil {
-		s.search.steps = 0
+	if n == 0 && s.search.pending != nil {
+		s.search.pending.steps = 0
 	}
 }
 
@@ -125,7 +125,7 @@ func (s *State) truncateCmdline(n int) {
 // req: FR-01
 func (s *State) ExecuteCommandLine(line string) Result {
 	s.res = Result{}
-	if s.search != nil {
+	if s.search.pending != nil {
 		// 検索のパターンの入力の途中に Ex コマンドの実行を求められたら、検索を取り消してから実行する。
 		s.cancelSearch()
 	}
