@@ -614,7 +614,7 @@ Neovim は、`indent_size` を書くと `'softtabstop'` を `-1`（`'shiftwidth'
 | 今の値を読むリクエスト | `option/get`。`editor/state` には足さない |
 | バッファの属性の知らせ直し | `option/set` では `notifyBufferAttrs` を呼ばない |
 
-拡張機能ごとの値は、`bufferState.extOptions` と `Editor.extOptions` に持つ。
+拡張機能ごとの値は、`bufferState.extOptions` と `Editor.optionOwners.ext` に持つ。
 同じ項目に複数の拡張機能が値を入れたら、宣言ファイルを先に読んだ拡張機能（`exthost.Host.Rank` の小さいもの）の値を使う。
 届いた順で決めると、拡張機能の起動の速さで値が変わる。
 宣言ファイルを読んだ順は、本体の操作の提供者の選び方（基本設計 5.5「LSP と DAP の提供者の宣言」）と同じ順で、利用者の拡張機能のディレクトリに置いた拡張機能を、同梱のものより優先する。
@@ -670,7 +670,7 @@ A から B、B から A と続けて変わったとき、本体は A に戻っ�
 このため、拡張機能の値を捨てると、拡張機能に値を送り直させるきっかけが無い。
 
 エディタ全体の項目では、拡張機能の値を、設定ファイルの値より優先する。
-利用者が `:option.set` と `:set` で変えた項目（`Editor.userOptions`）には当てない（`applyEditorOption`）。
+利用者が `:option.set` と `:set` で変えた項目（`Editor.optionOwners.user`）には当てない（`applyEditorOption`）。
 優先の順は、バッファごとの項目の段（設定ファイル、拡張機能、`:set` の順に後を優先）と同じにした。
 エディタ全体の項目も変えられるようにしたのは、設定を拡張機能 API から変えられるようにする方針による（#349）。
 エディタ全体の項目には段が無いので、拡張機能の値は `Editor.options` にコピーする。

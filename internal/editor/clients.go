@@ -740,7 +740,7 @@ func (e *Editor) forwardInput(c *clientView, term Terminal, comp *component) {
 		}
 		if ev.Terminal != nil {
 			select {
-			case e.termCh <- termResult{c: c, r: *ev.Terminal}:
+			case e.termJobs.resultCh <- termResult{c: c, r: *ev.Terminal}:
 			case <-e.stop:
 				return
 			}

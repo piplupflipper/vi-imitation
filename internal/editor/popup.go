@@ -354,7 +354,7 @@ func (e *Editor) newPopupBuffer(title, text, fileType string, readOnly bool) *bu
 // f.id が 0 なら新しい番号を付ける（ペインを開けずに中央のポップアップへ移すときは、ペインの番号を保つ。component.go）。
 // 中央のポップアップなら、端末多重化ソフトのポップアップを開くよう頼む（requestPopup。FR-67）。
 func (e *Editor) openFloat(f *floatState) {
-	if e.paneActive != nil && e.float == e.paneActive {
+	if e.activePane.part != nil && e.float == e.activePane.part {
 		// ペインの部品のキーの途中で開いた（ペインの中で <Leader>? を打ったなど）。ペインは閉じずに元のタブへ戻し、
 		// 退避していた元の client のポップアップを置き換える（component.go）。
 		e.leavePane()
@@ -469,9 +469,9 @@ func (e *Editor) closeFloat(notify bool) {
 		// 利用者か本体が閉じた（拡張機能の view/close でない）ら、この client の選択への editor/execute を無効にする（revokeExecute）。
 		e.revokeExecute(e.view)
 	}
-	if f == e.paneActive {
-		e.float = e.paneSaved
-		e.paneActive, e.paneSaved = nil, nil
+	if f == e.activePane.part {
+		e.float = e.activePane.saved
+		e.activePane.part, e.activePane.saved = nil, nil
 	}
 	e.panes = slices.DeleteFunc(e.panes, func(o *floatState) bool { return o == f })
 	if c := f.remote; c != nil {

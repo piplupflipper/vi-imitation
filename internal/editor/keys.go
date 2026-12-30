@@ -419,6 +419,17 @@ func (e *Editor) takeInterrupt(c *clientView) bool {
 	return true
 }
 
+// editorKeyOutcome は、直前のキーの処理が残した、記録した外での変更の問いを出すかを決める印である（Editor.keyOutcome）。
+// 本体の全体で 1 つだけ持つ。afterKey が読み、キーの処理の終わりに 2 つとも下ろす。
+// 読み書きするのはイベントループの goroutine だけである。
+type editorKeyOutcome struct {
+	// extRan は、直前のキーの処理で拡張機能のコマンド（command/execute）を実行したかである。
+	// 実行した後は、記録した外での変更の問いを出してよい時点である（afterKey）。
+	extRan bool
+	// fromCmdline は、直前に処理した利用者のキーを、コマンドラインモードで打ったかである（handleKey）。
+	fromCmdline bool
+}
+
 // afterKey は、キーの処理の後に、中断の後始末と、曖昧なキーの列の時間切れの準備をする。
 func (e *Editor) afterKey() {
 	e.afterFloatKey()
@@ -435,7 +446,7 @@ func (e *Editor) afterKey() {
 		// 最後のタブを閉じた client は、この後に外す（reapClients）。
 		e.stopKeyTimer()
 		e.stopHold(e.op)
-		e.extRan, e.fromCmdline = false, false
+		e.keyOutcome.extRan, e.keyOutcome.fromCmdline = false, false
 		return
 	}
 	if e.remap.pendingKeys() || e.cur.state.Pending() {
@@ -445,21 +456,21 @@ func (e *Editor) afterKey() {
 	}
 	// キーを打ったので、カーソルが止まった契機を待ち直す（cursorhold.go。FR-171）。
 	// ペインの部品の client のキー（paneInput の途中）では待ち直さず、元の client のタイマーを止める（利用者はペインを見ている）。
-	if e.paneActive != nil {
+	if e.activePane.part != nil {
 		e.stopHold(e.view)
 	} else {
 		e.armHold()
 	}
-	if e.extRan {
+	if e.keyOutcome.extRan {
 		// コマンドラインから実行した拡張機能のコマンドの後は、記録した外での変更の問いを出してよい時点である（askNotice）。
 		// ノーマルモードのキーに割り当てたコマンドの後は出さない。続けて打つ l や o を答えに取らないためである（PR #149 の再レビュー）。
 		// 出さなかった問い、打ちかけのキーや先読みのキーがあって出せなかった問いは、記録したまま次の安全な時点へ回る。
-		e.extRan = false
-		if e.fromCmdline {
+		e.keyOutcome.extRan = false
+		if e.keyOutcome.fromCmdline {
 			e.askNotice()
 		}
 	}
-	e.fromCmdline = false
+	e.keyOutcome.fromCmdline = false
 }
 
 // armKeyTimer は、操作中の client の、曖昧なキーの列を確定させるタイマーを掛け直す。
@@ -544,7 +555,7 @@ func (e *Editor) handleKey(k editcmd.Key) {
 	e.message = noMessage
 	// 利用者がコマンドラインで打ったキー（:acp.prompt ...<CR> の <CR>）かを覚える。afterKey が、拡張機能のコマンドの後に
 	// 記録した問いを出してよいかを決めるのに使う。キーマップの展開で入ったコマンドラインは、利用者のキーがノーマルモードなので数えない。
-	e.fromCmdline = e.cur.state.Mode() == command.ModeCommandLine
+	e.keyOutcome.fromCmdline = e.cur.state.Mode() == command.ModeCommandLine
 	if e.helpTyped(k) {
 		e.feedMapped([]remapKey{{key: k}})
 		return

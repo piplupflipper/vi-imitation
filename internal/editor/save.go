@@ -228,7 +228,7 @@ func (e *Editor) doAction(bs *bufferState, a ex.Action) error {
 		case ex.ActionTabSend:
 			// 送るのは開いたときのタブなので、利用者が見ているポップアップのバッファ（:popup で縮めたタブなど）と違うものが動く。
 			// ポップアップの中では送らない（PR #644 のレビューの必須 2）。ペインの部品の中では、案内を替える。
-			if f == e.paneActive {
+			if f == e.activePane.part {
 				return errTabSendInPane
 			}
 			return errTabSendInPopup

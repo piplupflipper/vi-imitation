@@ -150,7 +150,7 @@ func (e *Editor) query(bs *bufferState, ref editcmd.Ref, method string, params a
 	// この拡張機能が後から届ける editor/open などは、問い合わせを始めた client に出す（extView。基本設計 1.2）。
 	e.extClient[ref.Extension] = e.view
 	delete(e.extFromPane, ref.Extension)
-	e.notePane(ref.Extension, e.paneActive)
+	e.notePane(ref.Extension, e.activePane.part)
 	e.tagSeq++
 	tag := queryTag(e.tagSeq)
 	timeout := e.syncTimeout()
@@ -634,7 +634,7 @@ func (x *extQuery) Action(ref editcmd.Ref, b *buffer.Buffer, q command.ActionQue
 // 2 つの result は同じ形（ext.ProviderInvokeResult は ext.CommandExecuteResult）である。
 func (x *extQuery) invokeResult(ref editcmd.Ref, method string, params any, b *buffer.Buffer, q command.ActionQuery, info command.QueryInfo) (buffer.Transaction, error) {
 	var r ext.CommandExecuteResult
-	x.e.extRan = true
+	x.e.keyOutcome.extRan = true
 	x.e.popupMark = popupMark{state: x.bs.state, keys: x.bs.state.KeysFed()}
 	err := x.call(ref, method, params, info, &r)
 	if (err != nil || !r.OK) && x.e.host.Withheld(x.bs.id) && !errors.Is(err, context.Canceled) &&

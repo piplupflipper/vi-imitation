@@ -360,11 +360,8 @@ type Editor struct {
 	// layers は、バッファごとの設定の項目の初めの値の段を当てる順に並べたものである（options.go の optionLayers の写し）。
 	// テストは、後で足す段を、この末尾に足して確かめる。
 	layers []optionLayer
-	// extOptions は、拡張機能が option/set で入れた範囲がエディタ全体の項目の値を、拡張機能の ID ごとに持つ（options.go。FR-191）。
-	extOptions map[string]map[string]option.Value
-	// userOptions は、範囲がエディタ全体の項目のうち、利用者が :option.set と :set で変えた項目の名前である（options.go。FR-191）。
-	// この項目には、拡張機能の値を当てない。
-	userOptions map[string]bool
+	// optionOwners は、範囲がエディタ全体の項目の値を、拡張機能と利用者のどちらが変えたかの状態である（options.go）。
+	optionOwners editorOptionOwners
 	// fixEOL は、開くバッファに設定する末尾の改行の補い（Config.FixEndOfLine）である。
 	fixEOL bool
 	// popupKeys は、拡張機能の ID から、その拡張機能の contributes.popupKeys のキーへの表である（FR-69。popup.go）。
@@ -375,9 +372,8 @@ type Editor struct {
 	popupHoldSeq uint64
 	// previewSeq は、最後に付けたプレビューの中身の番号である（previewState.id。preview.go）。
 	previewSeq uint64
-	// paneActive と paneSaved は、ペインの部品の client のキーを処理している間（paneInput）の、そのペインの部品と、
-	// 退避した元の client のポップアップである（component.go）。処理していなければ nil である。
-	paneActive, paneSaved *floatState
+	// activePane は、ペインの部品の client のキーを処理している間（paneInput）の、ペインの状態である（component.go）。
+	activePane editorActivePane
 	// execGrants は、利用者の選択 1 回ごとに拡張機能へ与える、editor/execute の許しの状態である（list.go）。
 	execGrants editorExecGrants
 	// noRecord は、feedKey がマクロに記録せずに State へ渡す間であることを表す（キーの一覧で選んだキー。selectKeyRow）。
@@ -450,10 +446,8 @@ type Editor struct {
 	// shell は、実行中の外部のコマンド（:{range}! と :r !）である。無ければ nil。shellDone へ結果が届く（shell.go）。
 	shell     *shellJob
 	shellDone chan shellOutcome
-	// termSeq は、端末を子プロセスへ渡す実行の ID の連番である（handover.go）。
-	termSeq uint64
-	// termCh は、client の端末から届いた、端末を渡した実行の結果を、イベントループへ送る（forwardInput）。
-	termCh chan termResult
+	// termJobs は、client の端末に頼む実行の番号と結果の状態である（handover.go、suspend.go）。
+	termJobs editorTermJobs
 	// waiters は、待つだけの client（FR-83）の状態である（handover.go）。
 	waiters editorWaiters
 	// extManage は、:ext による拡張機能の管理の状態である（extsync.go、extrestart.go）。
@@ -490,11 +484,8 @@ type Editor struct {
 	decoDone chan decoBuilt
 	// fileCheck は、外での変更の確認の状態のうち、本体の全体で 1 つだけ持つものである（filecheck.go）。
 	fileCheck editorFileCheck
-	// extRan は、直前のキーの処理で拡張機能のコマンド（command/execute）を実行したかである。
-	// 実行した後は、記録した外での変更の問いを出してよい時点である（afterKey）。
-	extRan bool
-	// fromCmdline は、直前に処理した利用者のキーを、コマンドラインモードで打ったかである（handleKey）。
-	fromCmdline bool
+	// keyOutcome は、直前のキーの処理が残した、記録した外での変更の問いを出すかを決める印である（keys.go の afterKey）。
+	keyOutcome editorKeyOutcome
 	// wildMenuID は、コマンドラインの補完の候補の一覧を出すたびに進める番号である（cmdcomplete.go の wildShowMenu）。
 	wildMenuID uint64
 	// help は、ヘルプの状態のうち、本体の全体で 1 つだけ持つものである（help.go）。
@@ -732,7 +723,7 @@ func New(term Terminal, cfg Config) (*Editor, error) {
 		keys:      newKeyQueue(),
 		intrCh:    make(chan struct{}, 1),
 		shellDone: make(chan shellOutcome, 1),
-		termCh:    make(chan termResult),
+		termJobs:  editorTermJobs{resultCh: make(chan termResult)},
 		waiters:   editorWaiters{addCh: make(chan waitRequest), goneCh: make(chan *waiter)},
 		resizeCh:  make(chan struct{}, 1),
 		focusCh:   make(chan struct{}, 1),
@@ -1115,7 +1106,7 @@ func (e *Editor) Run(ctx context.Context) error {
 			e.interruptWindowWait()
 		case o := <-e.shellDone:
 			e.shellFinished(o)
-		case r := <-e.termCh:
+		case r := <-e.termJobs.resultCh:
 			e.terminalResult(r)
 		case req := <-e.waiters.addCh:
 			e.addWaiter(req)
