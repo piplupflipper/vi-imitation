@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/internal/command"
@@ -86,7 +85,12 @@ func (q *keyQueue) pushFront(in ...keyInput) {
 	} else {
 		q.items = slices.Concat(in, q.items)
 	}
-	q.intr = q.intr || slices.ContainsFunc(in, keyInput.interrupts)
+	for _, x := range in {
+		if x.interrupts() {
+			q.intr = true
+			x.c.intr.Store(true)
+		}
+	}
 	q.mu.Unlock()
 	signal(q.ready)
 }
@@ -132,13 +136,12 @@ func (q *keyQueue) putBackKeys(c *clientView) []editcmd.Key {
 	return out
 }
 
-// pushInterrupt は、中断の印 flag と client の印 clientFlag を立て、中断のキー in を積む。3 つを錠の中で行うので、
+// pushInterrupt は、受けた client の中断の印（clientView.intr）を立て、中断のキー in を積む。2 つを錠の中で行うので、
 // 印が立ったのを見てから dropThrough を呼べば、in はもう列にある。
-// client の印は、錠の外から読まずに interrupted で読む（#294）。
-func (q *keyQueue) pushInterrupt(in keyInput, flag, clientFlag *atomic.Bool) {
+// 後始末をするかの判定では、印を錠の外から読まずに interrupted で読む（#294）。
+func (q *keyQueue) pushInterrupt(in keyInput) {
 	q.mu.Lock()
-	flag.Store(true)
-	clientFlag.Store(true)
+	in.c.intr.Store(true)
 	q.items = append(q.items, in)
 	q.intr = true
 	q.mu.Unlock()
@@ -150,9 +153,17 @@ func (in keyInput) interrupts() bool { return in.paste == "" && in.key == interr
 
 // syncInterrupt は、client c の中断の印を、列に c の <C-c> があるかにそろえる。
 // 列に <C-c> が 2 つあるときに、1 つ目の後始末で下ろした印を立て直し、2 つ目が、間のキーで始めた処理を止められるようにする。
+//
+// 印がそろわなくなるのは、<C-c> を取り出したとき（pop）だけなので、取り出した入力を処理する前に呼ぶ（handleInput、popupHeldKey）。
+// 積むときは pushInterrupt と pushFront が、捨てるときは discard がそろえる。
 func (q *keyQueue) syncInterrupt(c *clientView) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	q.syncLocked(c)
+}
+
+// syncLocked は、syncInterrupt の中身である。q.mu を持って呼ぶ。
+func (q *keyQueue) syncLocked(c *clientView) {
 	has, other := false, false
 	if q.intr {
 		for _, x := range q.items {
@@ -163,6 +174,30 @@ func (q *keyQueue) syncInterrupt(c *clientView) {
 		q.intr = has || other
 	}
 	c.intr.Store(has)
+}
+
+// discard は、列から drop が true を返す入力（i は列の中の番号）を捨て、捨てたものがあったかを返す。q.mu を持って呼ぶ。
+// 列から入力を捨てる関数は、必ずこれを通す。<C-c> を捨てたら、その client の中断の印を、残った列にそろえる。
+// 印だけが残ると、次の問い合わせが、利用者の打っていない <C-c> で中断する（#1152）。
+func (q *keyQueue) discard(drop func(i int, in keyInput) bool) bool {
+	var lost []*clientView
+	kept := q.items[:0:0]
+	for i, x := range q.items {
+		switch {
+		case !drop(i, x):
+			kept = append(kept, x)
+		case x.interrupts() && !slices.Contains(lost, x.c):
+			lost = append(lost, x.c)
+		}
+	}
+	if len(kept) == len(q.items) {
+		return false
+	}
+	q.items = kept
+	for _, c := range lost {
+		q.syncLocked(c)
+	}
+	return true
 }
 
 // dropStale は、時刻 now に、受け取ってから limit 以上たった <C-c> が列にあれば、それを打った client の、その <C-c> より前の入力を捨てる。
@@ -185,24 +220,16 @@ func (q *keyQueue) dropStale(now time.Time, limit time.Duration) {
 			drop[i] = true
 		}
 	}
-	if len(drop) == 0 {
-		return
+	if len(drop) > 0 {
+		q.discard(func(i int, _ keyInput) bool { return drop[i] })
 	}
-	kept := q.items[:0:0]
-	for i, x := range q.items {
-		if !drop[i] {
-			kept = append(kept, x)
-		}
-	}
-	q.items = kept
 }
 
 // interrupted は、client c の中断の印（c.intr）が立っているかを、列の錠の中で読む。
 //
-// 再生は、中断の印（Editor.interrupt）を錠の外から読んで止まる。その時点の読む goroutine は、pushInterrupt の錠の中で
-// 中断の印だけを立て、client の印と <C-c> をまだ置いていないことがある。錠の外から client の印を読むと、再生は止まったのに
-// 後始末（印を下ろして <C-c> までを捨てる）を飛ばし、残った <C-c> を後で <Esc> として処理して「中断しました」を消す（#294）。
-// 錠の中で読めば、pushInterrupt が終わるのを待つので、中断の印を見た後なら client の印も <C-c> もそろっている。
+// 再生は、印を錠の外から読んで止まる。その時点の読む goroutine は、pushInterrupt の錠の中で印だけを立て、<C-c> をまだ
+// 置いていないことがある。そのまま後始末をすると、<C-c> までを捨て損ね、残った <C-c> を後で <Esc> として処理して
+// 「中断しました」を消す（#294）。錠の中で読めば、pushInterrupt が終わるのを待つので、<C-c> は列にある。
 func (q *keyQueue) interrupted(c *clientView) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -250,18 +277,11 @@ func (q *keyQueue) has(c *clientView) bool {
 	return q.any(func(o *clientView) bool { return o == c })
 }
 
-// contains は、列に client c のキー k があるかを返す。
-func (q *keyQueue) contains(k editcmd.Key, c *clientView) bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return slices.ContainsFunc(q.items, func(x keyInput) bool { return x.c == c && x.paste == "" && x.key == k })
-}
-
 // drop は、列から client c の入力をすべて捨てる。
 func (q *keyQueue) drop(c *clientView) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.items = slices.DeleteFunc(q.items, func(k keyInput) bool { return k.c == c })
+	q.discard(func(_ int, k keyInput) bool { return k.c == c })
 }
 
 // dropThrough は、列の中の client c の入力のうち、先頭から k までのキー（k を含む）と、その間の貼り付けを捨てる。
@@ -277,16 +297,7 @@ func (q *keyQueue) dropThrough(k editcmd.Key, c *clientView) {
 			break
 		}
 	}
-	if end < 0 {
-		return
-	}
-	kept := q.items[:0:0]
-	for i, x := range q.items {
-		if i > end || x.c != c {
-			kept = append(kept, x)
-		}
-	}
-	q.items = kept
+	q.discard(func(i int, x keyInput) bool { return i <= end && x.c == c })
 }
 
 // handleKeys は、列からキーを 1 個取り出して処理する。残りがあれば ready が知らせ直すので、次の周回で処理する。
@@ -391,9 +402,7 @@ func (e *Editor) takeInterrupt(c *clientView) bool {
 	if !e.keys.interrupted(c) {
 		return false
 	}
-	e.interrupt.Store(false)
 	e.keys.dropThrough(interruptKey, c)
-	e.keys.syncInterrupt(c)
 	return true
 }
 
@@ -474,8 +483,7 @@ func (e *Editor) stopKeyTimer() {
 // handleKey は、利用者のキーを 1 個処理する。
 func (e *Editor) handleKey(k editcmd.Key) {
 	if k == interruptKey {
-		e.interrupt.Store(false) // client の印は、handleKeys がそろえた
-		k = editcmd.Esc
+		k = editcmd.Esc // 中断の印は、handleInput がそろえた
 	}
 	if e.dismissIntro() {
 		// :intro の案内を出していれば、このキーは案内を消すだけで、コマンドとしては使わない（intro.go。FR-207）。

@@ -2,11 +2,11 @@ package editor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -164,7 +164,7 @@ func TestKeyQueueDropStale(t *testing.T) {
 			} else {
 				for _, in := range tt.in {
 					if in.interrupts() {
-						q.pushInterrupt(in, new(atomic.Bool), &in.c.intr)
+						q.pushInterrupt(in)
 					} else {
 						q.push(in)
 					}
@@ -245,7 +245,7 @@ func (h *harness) interruptWhen(fired *bool, c *clientView, late bool, when func
 				return before
 			}
 			*fired = true
-			h.e.keys.pushInterrupt(keyInput{c: c, key: interruptKey, at: h.e.cfg.Now()}, &h.e.interrupt, &c.intr)
+			h.e.keys.pushInterrupt(keyInput{c: c, key: interruptKey, at: h.e.cfg.Now()})
 			signal(h.e.intrCh)
 			if late {
 				return before
@@ -476,7 +476,7 @@ func TestInterruptDuringReplayNotice(t *testing.T) {
 				push := func() {
 					fired = true
 					// 知らせ（intrCh）は送らず、Run が先に結果を取り出した形にする。
-					h.e.keys.pushInterrupt(keyInput{c: c, key: interruptKey, at: stoppedClock()}, &h.e.interrupt, &c.intr)
+					h.e.keys.pushInterrupt(keyInput{c: c, key: interruptKey, at: stoppedClock()})
 				}
 				h.e.do(func() {
 					if during {
@@ -505,6 +505,84 @@ func TestInterruptDuringReplayNotice(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// 窓を待つ間に <C-c> と <Esc> が続けて届き、<Esc> で待ちをやめたら、一緒に捨てた <C-c> の印も下ろす（#1152）。
+// 印が残ると、キーを挟まずに始まる問い合わせ（拡張機能と MCP の buffer/save の、保存の前の整形）が中断し、整形しないまま保存する。
+//
+// req: FR-461
+func TestEscapeWindowWaitClearsInterrupt(t *testing.T) {
+	for _, keys := range []string{"<C-c><Esc>", "x<C-c>y<Esc>", "<C-c><C-c><Esc>"} {
+		t.Run(keys, func(t *testing.T) {
+			g := gates{t: t, dir: t.TempDir()}
+			dir := writeFiles(t, map[string]string{"a.txt": "fmt\ntwo\n"})
+			specs := append(helpFinderSpecs(t, helpFinderGate+g.path("list")), fakeSpecs(t)...)
+			h := start(t, Config{Now: stoppedClock, WorkDir: dir, Extensions: specs, StartSyncTimeout: time.Minute, Host: exthost.Config{WillSaveTimeout: time.Minute}}, "a.txt")
+			h.keys(`\d`) // fake を起動しておく
+			h.eventually("拡張機能の稼働", func() bool { return h.state("fake") == exthost.StateRunning })
+			h.settle()
+			h.keys(":help<CR>")
+			h.eventually("窓の待ち", func() bool { return h.e.view.windowWait != nil })
+			h.e.do(func() {
+				c := h.e.view
+				for _, k := range editcmd.MustParseKeys(keys) {
+					in := keyInput{c: c, key: k, at: stoppedClock()}
+					if in.interrupts() {
+						h.e.keys.pushInterrupt(in)
+					} else {
+						h.e.keys.push(in)
+					}
+				}
+				h.e.handleKeys() // Run が、中断の知らせ（intrCh）より先に、キーの知らせを受けた形
+				if c.windowWait != nil || c.intr.Load() {
+					t.Errorf("待ち = %v、印 = %v（どちらも残らないはず）", c.windowWait != nil, c.intr.Load())
+				}
+				bs := h.cur()
+				if err := h.e.save(bs, bs.path, false); err != nil {
+					t.Error(err)
+				}
+			})
+			if got := readFile(t, filepath.Join(dir, "a.txt")); got != "FMT\ntwo\n" {
+				t.Errorf("保存した a.txt = %q（整形が中断した）", got)
+			}
+			h.noInterruptLeft()
+		})
+	}
+}
+
+// 再生の途中で開いたポップアップを端末多重化ソフトで開けなければ、<C-c> を打ったときと同じく再生を止める。
+// <C-c> は打っていないので、中断の印は立てない（#1152）。
+//
+// req: FR-19
+func TestReplayStopsWhenPopupFails(t *testing.T) {
+	var calls muxCalls
+	cfg := Config{WorkDir: writeFiles(t, map[string]string{"a.txt": "abc\n"}), Extensions: []exthost.Spec{fakeStepsSpec(t)}, ReplayTimeout: time.Minute}
+	calls.config(&cfg)
+	fail := make(chan struct{})
+	cfg.OpenPopup = func(string, uint64, string, PopupOptions) error {
+		<-fail
+		return errors.New("no popup")
+	}
+	h := start(t, cfg)
+	p := h.attach(ClientInfo{ID: 2, Pane: "%9", Files: []string{filepath.Join(cfg.WorkDir, "a.txt")}})
+	c := h.peerOf(p.term)
+	p.keys("l") // レジスターは操作中の client の State が持つので、c を操作中にする
+	h.settle()
+	h.setMacro(":steps.do popup=list hold\rx")
+	p.keys("@a")
+	h.eventually("ポップアップの後の待ち", func() bool { return c.replay != nil && h.e.viewOf(c).float != nil })
+	close(fail)
+	h.eventually("再生の中断", func() bool { return c.replay == nil })
+	h.e.do(func() {
+		if c.intr.Load() {
+			t.Error("打っていない <C-c> の印が立った")
+		}
+	})
+	releaseSteps(t)
+	h.settle()
+	if got := h.bufferText("a.txt"); got != "abc" {
+		t.Errorf("a.txt = %q（残りの x は働かないはず）", got)
 	}
 }
 

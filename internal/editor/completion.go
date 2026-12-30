@@ -114,9 +114,7 @@ func (e *Editor) interruptCompletion() {
 func (e *Editor) abortCompletion(c *clientView, job *completionJob) {
 	job.cancel()
 	c.completionJob = nil
-	e.interrupt.Store(false)
-	c.intr.Store(false)
-	e.keys.dropThrough(interruptKey, c)
+	e.takeInterrupt(c)
 	if !e.keys.empty() {
 		signal(e.keys.ready)
 	}
