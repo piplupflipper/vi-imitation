@@ -230,7 +230,7 @@ func TestPopupMacro(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.provft": "l0\nl1\nl2\nl3\nl4\n"})
 	cfg := Config{
 		WorkDir: dir, Extensions: providerSpecs(t), FileTypes: map[string]string{".provft": "provft"},
-		Keymap: map[string]map[string]string{"normal": {"<Leader>zz": "dd"}},
+		Keymap: map[string]map[string]string{"normal": {"<Leader>yy": "dd"}},
 	}
 	h := start(t, cfg, "a.provft")
 	reg := func(r rune) string {
@@ -264,7 +264,7 @@ func TestPopupMacro(t *testing.T) {
 	h.eventually("ヘルプの再生の後", func() bool { return h.floatInLoop() == nil && h.cur().state.Cursor().Line == 1 })
 
 	// キーの一覧の <CR> も記録し、再生で選んだキーを 1 回だけ実行する。
-	h.keys("ggqe<Space>z?<CR>q")
+	h.keys("ggqe<Space>y?<CR>q")
 	h.settle()
 	if got := h.text(); got != "l1\nl2\nl3\nl4" {
 		t.Fatalf("<CR> in the key list: text %q", got)

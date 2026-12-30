@@ -470,7 +470,7 @@ func (e *Editor) diffCommand(bs *bufferState, a ex.Action) error {
 			e.freshDiff(s)
 		}
 		return nil
-	case ex.DiffNext, ex.DiffPrev, ex.DiffObtain, ex.DiffPut:
+	case ex.DiffNext, ex.DiffPrev, ex.DiffObtain, ex.DiffPut, ex.DiffFoldUnchanged:
 		// command.State が Navigator で行うので、Result.Actions には入らない。来たら内部の誤りである。
 		return errors.New("内部の誤り: 差分への移動と取り込みが本体の動作として渡された")
 	}
@@ -485,7 +485,7 @@ var errOutsideMux = errors.New("端末多重化ソフト（tmux、herdr）の外
 // （PR #514 のレビューの推奨 1）。
 var errDiffInPopup = errors.New("ポップアップの中では見比べのペインを分けられず、相手の :diffthis も待てません（先に下の client で :diffthis を打っておけば、ここでの :diffthis で見比べます）")
 
-// errNotInDiff は、見比べていないタブで do と dp を打ったことを表す（Vim 9.1 の E99）。
+// errNotInDiff は、見比べていないタブで do と dp を打つか、変更の無い行を閉じようとしたことを表す（Vim 9.1 の E99）。
 var errNotInDiff = errors.New("E99: このタブは見比べていません")
 
 // diffSplit は、:diffsplit を行う（基本設計 6.8）。
@@ -645,7 +645,7 @@ func (e *Editor) diffThis(bs *bufferState) error {
 	return nil
 }
 
-// diffNavigate は、]c、[c、do、dp を行う（command.Navigator.Navigate）。bs はカーソルのあるタブのバッファ、cursor はそのカーソルである。
+// diffNavigate は、]c、[c、do、dp と、変更の無い行の開閉（foldUnchanged）を行う（command.Navigator.Navigate）。bs はカーソルのあるタブのバッファ、cursor はそのカーソルである。
 // ]c と [c は、移る先の位置と true を返す（State がカーソルを動かす）。移る先が無ければ command.ErrFailed を包んだエラーを返す
 // （Vim と同じくメッセージは出さない）。回数が残りの差分の数より多ければ、最後の差分へ移る（Vim 9.1 と同じ）。
 // do と dp は、Vim の範囲を付けない :diffget と :diffput と同じ塊（diff.Result.HunkAt）を、アンドゥの 1 単位として置き換える。
@@ -656,7 +656,7 @@ func (e *Editor) diffThis(bs *bufferState) error {
 func (e *Editor) diffNavigate(bs *bufferState, a ex.Action, cursor buffer.Position) (buffer.Position, bool, error) {
 	s, side := e.diffOf(bs)
 	if s == nil {
-		if a.Diff == ex.DiffObtain || a.Diff == ex.DiffPut {
+		if a.Diff == ex.DiffObtain || a.Diff == ex.DiffPut || a.Diff == ex.DiffFoldUnchanged {
 			return buffer.Position{}, false, errNotInDiff
 		}
 		return buffer.Position{}, false, fmt.Errorf("%w: not in diff mode", command.ErrFailed)
@@ -709,6 +709,9 @@ func (e *Editor) diffNavigate(bs *bufferState, a ex.Action, cursor buffer.Positi
 			return buffer.Position{}, false, err
 		}
 		e.freshDiff(s)
+		return buffer.Position{}, false, nil
+	case ex.DiffFoldUnchanged:
+		e.foldUnchanged(s)
 		return buffer.Position{}, false, nil
 	case ex.DiffSplit, ex.DiffThis, ex.DiffOff, ex.DiffUpdate:
 	}

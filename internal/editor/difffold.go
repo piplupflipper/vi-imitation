@@ -1,6 +1,8 @@
 package editor
 
 import (
+	"fmt"
+
 	"github.com/piplupflipper/vi-imitation/internal/diff"
 	"github.com/piplupflipper/vi-imitation/internal/fold"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
@@ -14,6 +16,7 @@ import (
 //   - 差分を計算するたびに、両側の行と画面の行の対応（diff.Layout）を渡す（setFoldRows）
 //   - 閉じた範囲を 1 行に詰めた画面の行の並び（diff.Layout.Fold）を作り、詰め物の数（ui.Diff.Fill）と、両側のそろえ（syncSession）に使う
 //   - 片側の開閉でもう片側のカーソルが隠れたら、残る行へ移す（settleDiffCursors）
+//   - 変更の無い行の並びをまとめて開閉する（foldUnchanged。FR-533）。状態は fold.Pair が持つので、組を作り直すと、すべて開いた状態に戻る
 //
 // 行の数を変える編集の後、差分を計算し直すまでは、両側の対応が古い。その間は、隠した行を編集に合わせてずらした表と、前の詰め物で描く。
 // 途中の版の差分が届いても、閉じた範囲があれば使わない。今の行と対応しないので、隠す行を決められないためである（diffBuilt）。
@@ -36,7 +39,34 @@ func (s *diffSession) setFoldRows() {
 	for _, bs := range s.bs {
 		bs.shiftPendingFolds(bs.state)
 	}
-	s.keepCursors(func() { s.folds.SetRows(s.layout[0], s.layout[1]) })
+	var unchanged []fold.Span
+	for _, u := range s.layout[0].Unchanged(diffFoldContext) {
+		unchanged = append(unchanged, fold.Span(u))
+	}
+	s.keepCursors(func() { s.folds.SetRows(s.layout[0], s.layout[1], unchanged...) })
+}
+
+// diffFoldContext は、変更の無い行の並びをまとめて閉じるときに、変更のある行の前後に残す行の数である。
+// Vim と Neovim の foldmethod=diff の既定（'diffopt' の context を書かないとき）と同じ 6 行にする。
+const diffFoldContext = 6
+
+// foldUnchanged は、組 s の変更の無い行の並びを、両側でまとめて閉じる。閉じた並びが画面に 1 つでもあれば、代わりにすべて開く。
+// 結果を、読み込んでいる client のメッセージの行に出す。隠れた行にあるカーソルは、打った側は command.State が、もう片側は
+// settleDiffCursors が、残る行へ移す。
+//
+// req: FR-533
+func (e *Editor) foldUnchanged(s *diffSession) {
+	text := "変更の無い行を閉じました"
+	switch {
+	case s.folds.HidesUnchanged():
+		s.folds.OpenUnchanged()
+		text = "変更の無い行を開きました"
+	case len(s.res.Hunks) == 0:
+		text = "違いが無いので、変更の無い行を閉じません"
+	case !s.folds.CloseUnchanged():
+		text = fmt.Sprintf("閉じる行がありません（変更の前後 %d 行は残します）", diffFoldContext)
+	}
+	e.message = infoMessage(text)
 }
 
 // keepCursors は、利用者の開閉でなく範囲が変わる処理 f を行い、f が両側のカーソルの行を隠したら、範囲を開く。規則は setFolds と同じである。

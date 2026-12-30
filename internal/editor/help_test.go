@@ -146,7 +146,7 @@ func TestHelpExtensions(t *testing.T) {
 	specs := fakeSpecs(t)
 	specs[0].Manifest.Contributes.TextObjects[0].Description = "行のテスト用の説明"
 	c := &specs[0].Manifest.Contributes
-	c.Commands = append(c.Commands, ext.Contribution{ID: "fake.leader", Keys: "<Leader>z"})
+	c.Commands = append(c.Commands, ext.Contribution{ID: "fake.leader", Keys: "<Leader>y"})
 	h := start(t, Config{Extensions: specs, Leader: ","})
 	for _, tt := range []struct {
 		word string
@@ -155,9 +155,9 @@ func TestHelpExtensions(t *testing.T) {
 		{"fake.line", []string{"拡張機能の操作（テキストオブジェクト）\n行のテスト用の説明\n", "キー       il\n", "出どころ   拡張機能 fake\n"}},
 		{"il", []string{"キー（ビジュアル、オペレーターの後）\n行のテスト用の説明\n", "（dil、vil）\n", "出どころ   拡張機能 fake\n"}},
 		// 宣言の <Leader> は、キーの一覧と同じく設定の leader に置き換えて出す。コマンドは : の有無のどちらでも引ける（PR #309 のレビューの必須 1）。
-		{"fake.leader", []string{"コマンド\n拡張機能 fake のコマンド\n", "キー       ,z\n"}},
-		{":fake.leader", []string{"コマンド\n拡張機能 fake のコマンド\n", "キー       ,z\n"}},
-		{"<lt>leader>z", []string{"キー（ノーマル）\n拡張機能 fake のコマンド\n", "コマンド   :fake.leader\n"}},
+		{"fake.leader", []string{"コマンド\n拡張機能 fake のコマンド\n", "キー       ,y\n"}},
+		{":fake.leader", []string{"コマンド\n拡張機能 fake のコマンド\n", "キー       ,y\n"}},
+		{"<lt>leader>y", []string{"キー（ノーマル）\n拡張機能 fake のコマンド\n", "コマンド   :fake.leader\n"}},
 	} {
 		h.keys(":help " + tt.word + "<CR>")
 		h.settle()
@@ -323,19 +323,19 @@ func TestKeyListKeepsSearch(t *testing.T) {
 // req: FR-90
 func TestKeyListSelect(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "one\ntwo\nthree\n"})
-	cfg := Config{WorkDir: dir, Keymap: map[string]map[string]string{"normal": {"<Leader>zz": "dd"}}}
+	cfg := Config{WorkDir: dir, Keymap: map[string]map[string]string{"normal": {"<Leader>yy": "dd"}}}
 	h := start(t, cfg, "a.txt")
-	h.keys("<Space>z?")
+	h.keys("<Space>y?")
 	h.settle()
-	if _, text := h.listText(); !strings.HasPrefix(text, "\n<Space>zz  n  設定  → dd\n") {
-		t.Fatalf("<Space>z?: %q (message %q)", text, h.message())
+	if _, text := h.listText(); !strings.HasPrefix(text, "\n<Space>yy  n  設定  → dd\n") {
+		t.Fatalf("<Space>y?: %q (message %q)", text, h.message())
 	}
 	h.keys("<CR>")
 	h.settle()
 	var closed bool
 	h.e.do(func() { closed = h.floatInLoop() == nil })
 	if got := h.text(); got != "two\nthree" || !closed {
-		t.Errorf("<CR> on <Space>zz: text %q, popup closed %v, message %q", got, closed, h.message())
+		t.Errorf("<CR> on <Space>yy: text %q, popup closed %v, message %q", got, closed, h.message())
 	}
 
 	h.keys(":keys<CR>/1〜9<CR><CR>")

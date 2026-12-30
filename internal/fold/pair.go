@@ -21,6 +21,7 @@ import "slices"
 //   - 閉じた範囲どうしは、入れ子になるか重ならない。閉じようとする範囲が、閉じた範囲と入れ子にならずに重なれば、先に閉じていたほうを開く。
 //     まとめて閉じるとき（zM）と、対応が変わって重なったときは、下から始まるほうを開く
 //   - za と zc は、最初の画面の行が隠れている範囲を閉じない。隠れた中で閉じるだけで、画面が変わらないことがあるためである（toggle、closeInner）
+//   - 変更の無い行の並びも、まとめて閉じられる（unchanged.go）
 //
 // # 対応が古い間
 //
@@ -70,10 +71,19 @@ type Pair struct {
 	// joints は、始まりの画面の行の順に並べた範囲である。始まりはどれも違う。
 	joints []joint
 	// groups は、画面に 1 行で出す閉じた範囲（ほかの閉じた範囲の中に無いもの）の画面の行を、上から並べたものである。
+	// plain は、groups の添字ごとの、未変更の範囲を閉じたものか（unchanged.go）である。
 	groups []Span
+	plain  []bool
 	gen    uint64
 	// refreshRows は、差分を計算し直して SetRows を呼ぶ関数である。
 	refreshRows func()
+
+	// 残りは、変更の無い行の並びをまとめて閉じる切り替えの状態である（unchanged.go）。unchanged は、今の差分での未変更の範囲、
+	// blocks は、切り替えを始めているか、shuts は、閉じている所を上から並べたものである。outer は、arrange の作業用の領域である。
+	unchanged []Span
+	blocks    bool
+	shuts     []shut
+	outer     []Span
 }
 
 // NewPair は、a と b の範囲を写した、すべて開いた表の組を作る。a と b は変えない（nil でもよい）。
@@ -114,7 +124,7 @@ func (t *Table) Clear() {
 	t.owners, t.index = nil, nil
 	t.arrange()
 	t.setHeads(nil)
-	t.pair.valid = false
+	t.pair.valid, t.pair.shuts = false, nil
 }
 
 // Table は、side の側（0 か 1）の表を返す。
@@ -146,9 +156,12 @@ func (p *Pair) GroupAt(row int) (g Span, ok bool) {
 //
 // 同じ画面の行から始まるようになった 2 つの範囲は、どちらかが閉じていれば両方を閉じる。
 //
+// unchanged は、CloseUnchanged が閉じる、変更の無い行の並びの画面の行の範囲である。上から並べ、重ならず、詰め物の行を含まないこと。
+//
 // req: FR-507
-func (p *Pair) SetRows(a, b RowMap) {
-	p.maps, p.valid = [2]RowMap{a, b}, true
+func (p *Pair) SetRows(a, b RowMap, unchanged ...Span) {
+	p.maps, p.valid, p.unchanged = [2]RowMap{a, b}, true, unchanged
+	p.remapShuts()
 	p.join()
 }
 
@@ -230,19 +243,14 @@ func (p *Pair) resolve() {
 // refresh は、開閉の状態から、groups と両側の表の heads を作り直す。
 func (p *Pair) refresh() {
 	p.gen++
-	p.groups = p.groups[:0]
-	for i := range p.joints {
-		j := &p.joints[i]
-		if n := len(p.groups); j.closed() && (n == 0 || p.groups[n-1].End <= j.Start) {
-			p.groups = append(p.groups, j.Span)
-		}
-	}
+	p.arrange()
+	p.setShutLines()
 	for side, t := range p.tables {
 		m := p.maps[side]
 		heads := make([]head, 0, len(p.groups))
-		for _, g := range p.groups {
+		for i, g := range p.groups {
 			if start, stop := m.LinesIn(g.Start, g.End); start < stop {
-				heads = append(heads, head{Span: Span{Start: start, End: stop}, changed: m.Changed(g.Start+1, g.End)})
+				heads = append(heads, head{Span: Span{Start: start, End: stop}, changed: m.Changed(g.Start+1, g.End), plain: p.plain[i]})
 			}
 		}
 		t.setHeads(heads)
@@ -268,6 +276,7 @@ func (t *Table) setHeads(heads []head) {
 // 規則は ShiftEdits と同じで、ずらした後に前の範囲と行を分け合うものは開く。
 func (p *Pair) shift(t *Table, edits []Edit) {
 	p.valid = false
+	p.shiftShuts(t.side, edits)
 	if len(t.heads) == 0 {
 		return
 	}
@@ -279,7 +288,7 @@ func (p *Pair) shift(t *Table, edits []Edit) {
 	end := 0
 	for i, s := range ShiftSpans(spans, edits) {
 		if s.End > s.Start && s.Start >= end {
-			heads = append(heads, head{Span: s, changed: t.heads[i].changed})
+			heads = append(heads, head{Span: s, changed: t.heads[i].changed, plain: t.heads[i].plain})
 			end = s.End
 		}
 	}
@@ -307,28 +316,49 @@ func (p *Pair) chain(side, line int) []int {
 	return out
 }
 
+// has は、side の側の行 line の開閉に関わる範囲があるかを返す。
+func (p *Pair) has(side, line int) bool {
+	return p.valid && (len(p.chain(side, line)) > 0 || p.inBlock(p.maps[side].Row(line)))
+}
+
 // step は、Table の step の、見比べの間の動きである。
 //
 // chain には、終わりを上のほうにしたために line を隠していない閉じた範囲と、最初の行が隠れている範囲も入る。1 段だけ閉じるときの選び方は
 // closeInner に、za が最初の 1 段で開くか閉じるかは toggle にある。
 //
-// req: FR-507
+// req: FR-507, FR-534
 func (p *Pair) step(side, line int, opening, recurse bool) (changed bool) {
-	chain := p.chain(side, line)
+	if !p.valid {
+		return false
+	}
+	chain, row := p.chain(side, line), p.maps[side].Row(line)
 	if opening {
+		if i := p.coverAt(row); i >= 0 {
+			p.openShut(i, recurse)
+			return true
+		}
 		i := p.outermost(side, line, chain)
 		if i < 0 {
 			return false
 		}
-		end := p.joints[i].End
+		s := p.joints[i].Span
 		p.joints[i].set(false)
-		for k := i + 1; recurse && k < len(p.joints) && p.joints[k].Start < end; k++ {
+		for k := i + 1; recurse && k < len(p.joints) && p.joints[k].Start < s.End; k++ {
 			p.joints[k].set(false)
 		}
+		if recurse {
+			p.openShutsIn(s)
+		}
+		p.settle()
 		return true
 	}
 	if !recurse {
-		return p.closeInner(chain) >= 0
+		_, ok := p.closeInner(side, line, chain)
+		return ok
+	}
+	if s, ok := p.openBlock(row); ok {
+		p.shutBlock(s)
+		changed = true
 	}
 	for _, i := range chain {
 		if !p.joints[i].closed() {
@@ -360,23 +390,37 @@ func (p *Pair) hider(i int) int {
 //   - 閉じていれば、開く。line は、終わりを上のほうにしたために見えている、範囲の末尾の行である
 //   - どちらでもなければ、閉じる
 //
+// line が、開いた未変更の範囲（openBlock）の最初の行なら、その範囲を閉じる。za で開いた後に同じ行でもう一度打つと、元に戻る。
+// 未変更の範囲のほかの行では、構文の範囲を先に選び、無いときだけ未変更の範囲を閉じる。
+//
 // どの場合も、画面に 1 行で出す閉じた範囲の並び（groups）が必ず変わる。line を含む範囲が無ければ、found を false にして返す。
+// 前後の閉じた範囲に挟まれて 1 行だけ見えている未変更の範囲の行では、found を true にして、何も変えない。
 // count が 2 以上なら、開くか閉じるかを最初の 1 段で決め、残りの段は step を続ける。
 //
-// req: FR-507
+// req: FR-507, FR-534
 func (p *Pair) toggle(side, line, count int) (found bool) {
-	chain := p.chain(side, line)
-	if len(chain) == 0 {
+	if !p.has(side, line) {
 		return false
 	}
-	i, opening := chain[len(chain)-1], true
-	if k := p.hider(i); k >= 0 {
-		p.joints[k].set(false)
-	} else if p.joints[i].closed() {
-		p.joints[i].set(false)
-	} else {
-		p.close(i)
+	chain, row, opening := p.chain(side, line), p.maps[side].Row(line), true
+	if s, ok := p.openBlock(row); ok && (s.Start == row || len(chain) == 0) {
+		p.shutBlock(s)
 		opening = false
+	} else if len(chain) == 0 {
+		return true
+	} else {
+		i := chain[len(chain)-1]
+		if h := p.hidingShut(p.joints[i].Span); h >= 0 {
+			p.openShut(h, false)
+		} else if k := p.hider(i); k >= 0 {
+			p.joints[k].set(false)
+		} else if p.joints[i].closed() {
+			p.joints[i].set(false)
+		} else {
+			p.close(i)
+			opening = false
+		}
+		p.settle()
 	}
 	for range count - 1 {
 		if !p.step(side, line, opening, false) {
@@ -387,18 +431,25 @@ func (p *Pair) toggle(side, line, count int) (found bool) {
 	return true
 }
 
-// closeInner は、chain の中の、最初の画面の行が見えている最も内側の開いた範囲を閉じ、その添字を返す。無ければ -1 を返す。
+// closeInner は、side の側の行 line の chain の中の、最初の画面の行が見えている最も内側の開いた範囲を閉じ、その側の範囲の最後の行を返す。
+// 無ければ、line を含む開いた未変更の範囲（openBlock）を閉じ、それも無ければ ok を false にして返す。
 //
 // 最初の行が隠れている範囲は、閉じても画面が変わらないことがあるので選ばない。閉じた行の上では、閉じた範囲の中の範囲がこれに当たるので、
 // その 1 つ外を閉じることになる。
-func (p *Pair) closeInner(chain []int) int {
+func (p *Pair) closeInner(side, line int, chain []int) (last int, ok bool) {
 	for _, i := range slices.Backward(chain) {
-		if !p.joints[i].closed() && p.hider(i) < 0 {
+		if j := &p.joints[i]; !j.closed() && p.hidingShut(j.Span) < 0 && p.hider(i) < 0 {
 			p.close(i)
-			return i
+			return j.items[side].End - 1, true
 		}
 	}
-	return -1
+	s, ok := p.openBlock(p.maps[side].Row(line))
+	if !ok {
+		return 0, false
+	}
+	p.shutBlock(s)
+	_, stop := p.maps[side].LinesIn(s.Start, s.End)
+	return stop - 1, true
 }
 
 // closeRange は、Table の Range の、行 first から last までを 1 段だけ閉じるとき（選択の zc）の、見比べの間の動きである。
@@ -413,14 +464,13 @@ func (p *Pair) closeRange(side, first, last int) (found bool) {
 	}
 	changed := false
 	for line := first; line <= last; {
-		chain := p.chain(side, line)
-		i := p.closeInner(chain)
+		found = found || p.has(side, line)
+		end, ok := p.closeInner(side, line, p.chain(side, line))
 		next := p.closedEnd(side, line)
-		if i >= 0 {
+		if ok {
 			changed = true
-			next = max(next, p.joints[i].items[side].End-1)
+			next = max(next, end)
 		}
-		found = found || len(chain) > 0
 		line = next + 1
 	}
 	if changed {
@@ -461,10 +511,17 @@ func (p *Pair) close(i int) {
 		}
 	}
 	p.joints[i].set(true)
+	p.settle()
 }
 
-// closedEnd は、Table の closedEnd の、見比べの間の動きである。
+// closedEnd は、Table の closedEnd の、見比べの間の動きである。閉じている未変更の範囲の行では、その最後の行を返す。
 func (p *Pair) closedEnd(side, line int) int {
+	if p.valid {
+		if i := p.coverAt(p.maps[side].Row(line)); i >= 0 {
+			_, stop := p.maps[side].LinesIn(p.groups[i].Start, p.groups[i].End)
+			return stop - 1
+		}
+	}
 	chain := p.chain(side, line)
 	if i := p.outermost(side, line, chain); i >= 0 && p.joints[i].covers(p.maps[side].Row(line)) {
 		_, stop := p.maps[side].LinesIn(p.joints[i].Start, p.joints[i].End)
@@ -481,6 +538,9 @@ func (p *Pair) openWhere(f func(s Span) bool) (opened bool) {
 			opened = true
 		}
 	}
+	n := len(p.shuts)
+	p.shuts = slices.DeleteFunc(p.shuts, func(s shut) bool { return f(s.Span) })
+	opened = opened || len(p.shuts) < n
 	if opened {
 		p.refresh()
 	}

@@ -26,6 +26,8 @@ type diffFoldRun struct {
 	braces bool
 	// margin は、カーソルの上下に余白（scroll.margin）を残すかである。
 	margin bool
+	// more は、step の操作に足すキーの列である。
+	more []string
 	// seen は、試した状態の数である。どれも 0 のまま終わったら、入力の作り方が悪い。
 	seen map[string]int
 }
@@ -227,6 +229,9 @@ func (r *diffFoldRun) check() string {
 	if len(want[0]) != len(want[1]) {
 		return fmt.Sprintf("画面の行の数が違う: %d と %d", len(want[0]), len(want[1]))
 	}
+	if msg := r.checkUnchanged(); msg != "" {
+		return msg
+	}
 	for k, a := range want[0] {
 		b := want[1][k]
 		switch {
@@ -241,6 +246,42 @@ func (r *diffFoldRun) check() string {
 		}
 	}
 	return r.checkScreens(want)
+}
+
+// checkUnchanged は、未変更の範囲を閉じた行が、差分の塊と、その前後の 6 行を含まず、両側で同じ数の行を隠すかを確かめる。
+func (r *diffFoldRun) checkUnchanged() string {
+	s := r.session()
+	plain, syntax := false, false
+	for _, g := range s.folds.Groups() {
+		var hidden [2]int
+		for i := range hidden {
+			start, stop := s.layout[i].LinesIn(g.Start, g.End)
+			hidden[i] = stop - start
+			if !s.folds.Table(i).Unchanged(start) {
+				syntax = true
+				hidden[i] = -1
+			}
+		}
+		if hidden[0] != hidden[1] {
+			return fmt.Sprintf("画面の行 %v を閉じた行が、両側で違う: %v", g, hidden)
+		}
+		if hidden[0] < 0 {
+			continue
+		}
+		plain = true
+		for i := range s.res.Hunks {
+			if h := s.layout[0].HunkRows(i); g.Start < h.End+6 && h.Start-6 < g.End {
+				return fmt.Sprintf("未変更の範囲 %v が、塊 %v か、その前後の 6 行を含む", g, h)
+			}
+		}
+	}
+	if plain {
+		r.seen["未変更の範囲を閉じた行"]++
+	}
+	if plain && syntax {
+		r.seen["両方の閉じた行"]++
+	}
+	return ""
 }
 
 // checkScreens は、両側の画面が、同じ画面の行から始まり、want のとおりに描かれているかを確かめる。
@@ -268,7 +309,9 @@ func (r *diffFoldRun) checkScreens(want [2][]shownEntry) string {
 					if en.changed > 0 {
 						text += fmt.Sprintf("（変更 %d 行）", en.changed)
 					}
-					if last := strings.TrimSpace(bs.buf.Line(en.line + en.hidden)); en.hidden > 0 && strings.HasSuffix(got, " "+last) {
+					// 未変更の範囲を閉じた行には、最後の行をつながない（FR-533）。
+					tail := en.hidden > 0 && !s.folds.Table(i).Unchanged(en.line)
+					if last := strings.TrimSpace(bs.buf.Line(en.line + en.hidden)); tail && strings.HasSuffix(got, " "+last) {
 						text += " " + last // 閉じの部分をつなぐかは、internal/ui のテストで確かめる
 					}
 				}
@@ -308,6 +351,7 @@ func (r *diffFoldRun) step() string {
 		"]c", "[c", "3]c", "do", "dp", "do", "dp", "/w1<CR>", "?w2<CR>", "n",
 		"x", "dd", "2dd", "u", "u", "<C-r>", "onew<Esc>", "Onew {<CR>  y<CR>}<Esc>", "yyp", "J", "Vjd", ">>", "ddzc", "jddkzc", "ix<Esc>zM",
 	}
+	keys = append(keys, r.more...)
 	i, k := r.rng.IntN(2), keys[r.rng.IntN(len(keys))]
 	r.e.useClient(r.session().bs[i].owner)
 	for _, key := range editcmd.MustParseKeys(k) {
@@ -348,12 +392,18 @@ func TestDiffFoldRandom(t *testing.T) {
 	}
 }
 
-// checkDiffFolds は、種 seed で作ったテキストで、無作為な操作を steps 回行い、そのたびに check で確かめる。行を折り返すかと余白も種で変える。
+// checkDiffFolds は、種 seed で作ったテキストで、無作為な操作を steps 回行い、そのたびに確かめる（diffFoldRun の run）。
 func checkDiffFolds(t *testing.T, seed uint64, steps int, seen map[string]int) {
 	t.Helper()
 	rng := rand.New(rand.NewPCG(996, seed)) //nolint:gosec // テストの入力を作るだけで、暗号には使わない
 	a, b := randomPair(rng)
 	h, r := startDiffFoldRun(t, rng, a, b, 8+rng.IntN(20))
+	r.run(t, h, seed, steps, seen)
+}
+
+// run は、無作為な操作を steps 回行い、そのたびに check で確かめる。行を折り返すかと余白を、種 seed で変える。
+func (r *diffFoldRun) run(t *testing.T, h *harness, seed uint64, steps int, seen map[string]int) {
+	t.Helper()
 	if seed%2 == 1 {
 		h.keys(":set wrap<CR>")
 	}

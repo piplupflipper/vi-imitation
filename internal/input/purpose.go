@@ -63,7 +63,7 @@ var purposes = []struct {
 		"tab-next", "tab-prev", "alternate-buffer", "jump-older", "jump-newer",
 	}},
 	{"差分の見比べ", []string{
-		"diff-next", "diff-prev", "do", "dp",
+		"diff-next", "diff-prev", "do", "dp", "diff-fold-unchanged",
 	}},
 	{"コマンドラインとシェル", []string{
 		"command-line", "suspend",

@@ -310,6 +310,8 @@ var (
 		// do と dp は、Vim と同じく d のオペレーターの後の o と p として Parser が読む（Parser.match）ので、表には置かない。
 		{keys: "]c", id: "diff-next", modes: MapNormal, desc: "見比べで、次の差分へ"},
 		{keys: "[c", id: "diff-prev", modes: MapNormal, desc: "見比べで、前の差分へ"},
+		// 既定のキーは、mrreview.nvim の未変更行の開閉と同じである（#1056）。
+		{keys: "<Leader>z", id: "diff-fold-unchanged", modes: MapNormal, desc: "見比べで、変更の無い行をまとめて閉じる、開く"},
 		// * と # は、カーソルの単語を検索のパターンと向きにするだけで、カーソルを動かさない（FR-139）。次の一致へは n で移る。
 		// 移らないのでモーションでなく操作にし、オペレーターの後には使えない（d* は誤りになる）。ID はモーションだったときのまま変えない。
 		{keys: "*", id: "search-word-forward", modes: MapNormal | MapVisual, desc: "カーソルの単語を前方への検索のパターンにする（移らない）"},
