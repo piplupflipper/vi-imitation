@@ -237,8 +237,8 @@ func TestDrawPreviewWrap(t *testing.T) {
 	text := buffer.New("short\n" + strings.Repeat("x", 60) + "\nend")
 	r := &Renderer{Width: 60, Height: 14, Theme: theme}
 	s := r.Render(&Frame{Text: buffer.New("x"), Float: &Float{
-		ID: 1, View: &Frame{Text: buffer.New("one")}, Center: true, CursorLine: true, PreviewRule: rule,
-		Preview: &Preview{ID: 1, Title: "t", View: &Frame{Text: text, Cursor: pos(1, 0), Wrap: true}, Line: 1},
+		ID: 1, View: &Content{Text: buffer.New("one")}, Center: true, CursorLine: true, PreviewRule: rule,
+		Preview: &Preview{ID: 1, Title: "t", View: &Content{Text: text, Cursor: pos(1, 0), Wrap: true}, Line: 1},
 	}})
 	rows := strings.Split(s.Grid.String(), "\n")
 	// プレビューは 30 列目から 30 列で、中身は 28 列。60 文字の行は 28、28、4 文字の 3 行になる。

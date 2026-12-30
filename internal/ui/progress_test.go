@@ -106,7 +106,7 @@ func TestRenderProgress(t *testing.T) {
 	}
 
 	// ポップアップは進み具合の上に描く。
-	s = render(30, 8, &Frame{Progress: items, Float: &Float{View: &Frame{Text: buffer.New("popup\n")}, Center: true}})
+	s = render(30, 8, &Frame{Progress: items, Float: &Float{View: &Content{Text: buffer.New("popup\n")}, Center: true}})
 	if !strings.Contains(strings.Join(rowTexts(s, 6), "\n"), "popup") {
 		t.Errorf("ポップアップが無い:\n%s", strings.Join(rowTexts(s, 6), "\n"))
 	}

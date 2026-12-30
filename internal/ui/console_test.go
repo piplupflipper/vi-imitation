@@ -11,9 +11,9 @@ import (
 func consoleFloat(out, in string, outCur, inCur buffer.Position) *Float {
 	return &Float{
 		ID:      7,
-		View:    &Frame{Text: buffer.New(in), Cursor: inCur, Mode: ModeInsert},
+		View:    &Content{Text: buffer.New(in), Cursor: inCur, Mode: ModeInsert},
 		Focused: true,
-		Console: &Console{Prompt: "> ", Output: &Frame{Text: buffer.New(out), Cursor: outCur}},
+		Console: &Console{Prompt: "> ", Output: &Content{Text: buffer.New(out), Cursor: outCur}},
 	}
 }
 
@@ -175,7 +175,7 @@ func TestConsoleMenu(t *testing.T) {
 
 	// 右の端に収まらなければ、窓の右の端に寄せる。
 	long := strings.Repeat("y", 30) + ".a"
-	fl.View = &Frame{Text: buffer.New(long), Cursor: pos(0, len(long)), Mode: ModeInsert}
+	fl.View = &Content{Text: buffer.New(long), Cursor: pos(0, len(long)), Mode: ModeInsert}
 	fl.Console.Menu = &CompletionMenu{ID: 3, Items: []string{"abc"}, Selected: -1, Start: len(long) - 1}
 	s = r.Render(&Frame{Float: fl})
 	if got := s.Grid.RowText(4)[23:]; got != " abc"+strings.Repeat(" ", 13) {

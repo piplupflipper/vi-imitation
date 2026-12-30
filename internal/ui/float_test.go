@@ -10,7 +10,7 @@ import (
 
 // textFloat は、s をテキストのバッファにした、フォーカスの無いカーソルの近くのポップアップである。
 func textFloat(s string) *Float {
-	return &Float{View: &Frame{Text: buffer.New(s)}}
+	return &Float{View: &Content{Text: buffer.New(s)}}
 }
 
 // ポップアップは、カーソルの下（収まらなければ上）に浮かべて描き、フォーカスが無ければ、収まらない行は最後の行に残りの行数を書く。
@@ -32,11 +32,11 @@ func TestGoldenPopup(t *testing.T) {
 		{"全角文字の半分に掛かる端", Frame{Text: buffer.New("xyz\nあいうえ\n"), Cursor: pos(0, 1), Float: textFloat("q")}},
 		// フォーカスを入れると、端末のカーソルを窓の中に置き、カーソルの行が見えるまでスクロールする。残りの行数は書かない（FR-68）。
 		{"フォーカスを入れてスクロールする", Frame{Text: b, Cursor: pos(1, 0), Float: &Float{
-			ID: 1, View: &Frame{Text: seven, Cursor: pos(5, 0)}, Focused: true,
+			ID: 1, View: &Content{Text: seven, Cursor: pos(5, 0)}, Focused: true,
 		}}},
 		// 見出しは、枠線が無ければ窓の最初の行に描く。一覧はカーソルの行を選んでいる項目の色で描く。
 		{"見出しと一覧", Frame{Text: b, Cursor: pos(0, 0), Float: &Float{
-			ID: 2, View: &Frame{Text: buffer.New("one\ntwo\n"), Cursor: pos(1, 0)}, Title: "list", CursorLine: true,
+			ID: 2, View: &Content{Text: buffer.New("one\ntwo\n"), Cursor: pos(1, 0)}, Title: "list", CursorLine: true,
 		}}},
 	}))
 }

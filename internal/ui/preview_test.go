@@ -66,12 +66,12 @@ func TestDrawPreview(t *testing.T) {
 	rule := PreviewRule{MinWindowWidth: 40, WidthPercent: 50, WindowWidthPercent: 100}
 	list := func(pv *Preview) *Frame {
 		return &Frame{Text: buffer.New("x"), Float: &Float{
-			ID: 1, View: &Frame{Text: buffer.New("one\ntwo"), Cursor: pos(1, 0)}, Center: true, Focused: true, CursorLine: true,
+			ID: 1, View: &Content{Text: buffer.New("one\ntwo"), Cursor: pos(1, 0)}, Center: true, Focused: true, CursorLine: true,
 			Preview: pv, PreviewRule: rule,
 		}}
 	}
 	r := &Renderer{Width: 60, Height: 14, Theme: theme}
-	s := r.Render(list(&Preview{ID: 7, Title: "a.go:21", View: &Frame{Text: previewText(40), Cursor: pos(20, 0)}, Line: 20}))
+	s := r.Render(list(&Preview{ID: 7, Title: "a.go:21", View: &Content{Text: previewText(40), Cursor: pos(20, 0)}, Line: 20}))
 	rows := strings.Split(s.Grid.String(), "\n")
 	// 窓は 60 列の全体で、プレビューは 30 列、一覧は 29 列、縦の線は 29 列目である。表示領域は 12 行で、プレビューの中身は 11 行。
 	sub := r.PreviewRenderer()
@@ -109,7 +109,7 @@ func TestDrawPreview(t *testing.T) {
 	}
 
 	// フォーカスがプレビューにあれば、端末のカーソルをプレビューの中に置く。
-	s = r.Render(list(&Preview{ID: 7, Title: "a.go:21", View: &Frame{Text: previewText(40), Cursor: pos(21, 2)}, Line: 20, Focused: true}))
+	s = r.Render(list(&Preview{ID: 7, Title: "a.go:21", View: &Content{Text: previewText(40), Cursor: pos(21, 2)}, Line: 20, Focused: true}))
 	if !s.Cursor.Visible || s.Cursor.Col != 30+1+2 || s.Cursor.Row != lineRow+1 {
 		t.Errorf("focused preview cursor = %+v, want row %d col %d", s.Cursor, lineRow+1, 33)
 	}
@@ -122,7 +122,7 @@ func TestDrawPreview(t *testing.T) {
 
 	// 出すかは渡す側が決めるので、境目を超えない窓でも、渡されたプレビューは描く（判定を 2 か所で行わない。PR #298 のレビューの必須 1）。
 	rule.MinWindowWidth = 60
-	s = r.Render(list(&Preview{ID: 9, Title: "a.go:21", View: &Frame{Text: previewText(40), Cursor: pos(20, 0)}, Line: 20}))
+	s = r.Render(list(&Preview{ID: 9, Title: "a.go:21", View: &Content{Text: previewText(40), Cursor: pos(20, 0)}, Line: 20}))
 	if g := s.Grid.String(); !strings.Contains(g, "row 20") || !strings.Contains(g, previewSeparator) {
 		t.Errorf("a given preview was not drawn:\n%s", g)
 	}
@@ -138,10 +138,10 @@ func TestDrawPreview(t *testing.T) {
 // req: FR-149
 func TestDrawPreviewFinderAndFill(t *testing.T) {
 	rule := PreviewRule{MinWindowWidth: 40, WidthPercent: 50, WindowWidthPercent: 100}
-	pv := &Preview{ID: 1, Title: "t", View: &Frame{Text: previewText(3)}, Line: -1}
+	pv := &Preview{ID: 1, Title: "t", View: &Content{Text: previewText(3)}, Line: -1}
 	r := &Renderer{Width: 60, Height: 10, Theme: testTheme()}
 	s := r.Render(&Frame{Text: buffer.New("x"), Float: &Float{
-		ID: 1, View: &Frame{Text: buffer.New("q"), Mode: ModeInsert}, List: &Frame{Text: buffer.New("a\nb")}, ListCount: 2,
+		ID: 1, View: &Content{Text: buffer.New("q"), Mode: ModeInsert}, List: &Content{Text: buffer.New("a\nb")}, ListCount: 2,
 		Center: true, Focused: true, Preview: pv, PreviewRule: rule,
 	}})
 	rows := strings.Split(s.Grid.String(), "\n")
@@ -153,7 +153,7 @@ func TestDrawPreviewFinderAndFill(t *testing.T) {
 	}
 	r = &Renderer{Width: 60, Height: 10, Theme: testTheme()}
 	s = r.Render(&Frame{Float: &Float{
-		ID: 2, View: &Frame{Text: buffer.New("one")}, Fill: true, CursorLine: true, Preview: pv, PreviewRule: rule,
+		ID: 2, View: &Content{Text: buffer.New("one")}, Fill: true, CursorLine: true, Preview: pv, PreviewRule: rule,
 	}})
 	if s.Grid.At(0, 29).Text != previewSeparator || !strings.Contains(strings.Split(s.Grid.String(), "\n")[1], "row 0") {
 		t.Errorf("fill with a preview:\n%s", s.Grid.String())

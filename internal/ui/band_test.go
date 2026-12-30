@@ -140,9 +140,9 @@ func TestBandLayers(t *testing.T) {
 	}
 	// ポップアップの窓の中の Frame の帯は描かない。
 	r = &Renderer{Width: 30, Height: 10, Theme: theme}
-	s = r.Render(&Frame{Text: bandText(5), Float: &Float{Center: true, View: &Frame{
+	s = r.Render(&Frame{Text: bandText(5), Float: &Float{Center: true, View: (&Frame{
 		Text: buffer.New("one\ntwo\nthree\n"), Cursor: buffer.Position{Line: 2}, Band: band,
-	}}})
+	}).content()}})
 	if strings.Contains(s.Grid.String(), "AAAA") {
 		t.Errorf("ポップアップの中に帯を描いた:\n%s", s.Grid.String())
 	}

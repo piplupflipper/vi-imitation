@@ -124,7 +124,7 @@ func TestRenderSearchNotInFloat(t *testing.T) {
 	re := regexp.MustCompile("foo")
 	r := &Renderer{Width: 20, Height: 8, Theme: searchTheme}
 	view := &Frame{Text: buffer.New("foo\nfoo\n"), Search: re}
-	s := r.Render(&Frame{Text: buffer.New("abc\ndef\nghi\n"), Search: re, Float: &Float{View: view}})
+	s := r.Render(&Frame{Text: buffer.New("abc\ndef\nghi\n"), Search: re, Float: &Float{View: view.content()}})
 	if got := rowTexts(s, 3); !strings.Contains(got[1]+got[2], "foo") {
 		t.Fatalf("窓が出ていない: %q", got)
 	}
@@ -161,7 +161,7 @@ func TestSearchSpansVisibleRange(t *testing.T) {
 		{`$`, 0, 2990, nil},
 	}
 	for _, tt := range tests {
-		d := &drawer{f: &Frame{Search: regexp.MustCompile(tt.pattern)}, theme: searchTheme}
+		d := &drawer{f: &body{Search: regexp.MustCompile(tt.pattern)}, theme: searchTheme}
 		var got []int
 		for _, sp := range d.searchSpans(nil, line, tt.from, tt.to) {
 			got = append(got, sp.start)

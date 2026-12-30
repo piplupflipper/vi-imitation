@@ -133,7 +133,7 @@ func TestRenderLineNumbersOnlyInBuffer(t *testing.T) {
 	// 窓（左右に 1 列の余白）は、行番号の列の分だけ右にずれたカーソルの列（4 + 1）から置く。
 	r := &Renderer{Width: 20, Height: 8}
 	view := &Frame{Text: buffer.New("pq\nrs\n"), LineNumbers: ln}
-	s := r.Render(&Frame{Text: b, Cursor: pos(0, 1), LineNumbers: ln, Float: &Float{View: view}})
+	s := r.Render(&Frame{Text: b, Cursor: pos(0, 1), LineNumbers: ln, Float: &Float{View: view.content()}})
 	if got, want := rowTexts(s, 3), []string{"  1 abc", "  2 d pq", "  3 g rs"}; strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("浮かべた窓: rows = %q, want %q", got, want)
 	}

@@ -17,7 +17,7 @@ func switcherFloat(n, sel int, text string) *Float {
 		}
 		sw.Children = append(sw.Children, c)
 	}
-	return &Float{ID: 3, View: &Frame{Text: buffer.New(text)}, Focused: true, Fill: true, Switcher: sw}
+	return &Float{ID: 3, View: &Content{Text: buffer.New(text)}, Focused: true, Fill: true, Switcher: sw}
 }
 
 // 切り替えの部品は、窓の最初の行（見出しの後）に子の名前とキーを並べ、選んでいる子を StyleViewChildSelected、ほかを StyleViewChild で描き、
@@ -97,7 +97,7 @@ func TestSwitcherBarNarrow(t *testing.T) {
 			sw.Children = append(sw.Children, SwitcherChild{ID: n, Title: n, Key: keys[i]})
 		}
 		r := &Renderer{Width: width, Height: 6, Theme: testTheme()}
-		s := r.Render(&Frame{Float: &Float{ID: 1, View: &Frame{Text: buffer.New("x")}, Fill: true, Switcher: sw}})
+		s := r.Render(&Frame{Float: &Float{ID: 1, View: &Content{Text: buffer.New("x")}, Fill: true, Switcher: sw}})
 		return screenRows(s)[0]
 	}
 	for _, tt := range []struct {
@@ -128,7 +128,7 @@ func TestSwitcherBarWide(t *testing.T) {
 			sw.Children = append(sw.Children, SwitcherChild{ID: n, Title: n, Key: keys[i]})
 		}
 		r := &Renderer{Width: width, Height: 6, Theme: testTheme()}
-		s := r.Render(&Frame{Float: &Float{ID: 1, View: &Frame{Text: buffer.New("x")}, Fill: true, Switcher: sw}})
+		s := r.Render(&Frame{Float: &Float{ID: 1, View: &Content{Text: buffer.New("x")}, Fill: true, Switcher: sw}})
 		return screenRows(s)[0]
 	}
 	ja := []string{"ウォッチ式", "スコープ", "例外", "ブレークポイント", "スレッド", "REPL", "出力"}
