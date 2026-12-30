@@ -214,6 +214,16 @@ type WaitInfo struct {
 	Done func(reason string)
 }
 
+// editorWaiters は、待つだけの client（FR-83）の状態である（Editor.waiters）。本体の全体で 1 つだけ持つ。
+// 2 つのチャネル（addCh と goneCh）は New が作り、後から替えない。チャネルへ送るのは Wait と Wait の cancel を呼んだ goroutine で、
+// 受けるのはイベントループである。list を読み書きするのは、イベントループの goroutine だけである。
+type editorWaiters struct {
+	// list は、待つだけの client（FR-83）である。addCh と goneCh で足し、外す（handover.go）。
+	list   []*waiter
+	addCh  chan waitRequest
+	goneCh chan *waiter
+}
+
 // waiter は、待つだけの client 1 つである。
 type waiter struct {
 	target *clientView
@@ -241,7 +251,7 @@ type waitReply struct {
 func (e *Editor) Wait(ctx context.Context, info WaitInfo) (cancel func(), err error) {
 	req := waitRequest{info: info, reply: make(chan waitReply, 1)}
 	select {
-	case e.waitCh <- req:
+	case e.waiters.addCh <- req:
 	case <-e.finished:
 		return nil, ErrStopped
 	case <-ctx.Done():
@@ -258,7 +268,7 @@ func (e *Editor) Wait(ctx context.Context, info WaitInfo) (cancel func(), err er
 	}
 	return func() {
 		select {
-		case e.waitGoneCh <- r.w:
+		case e.waiters.goneCh <- r.w:
 		case <-e.finished:
 		}
 	}, nil
@@ -303,7 +313,7 @@ func (e *Editor) addWaiter(req waitRequest) {
 		req.reply <- waitReply{err: err}
 		return
 	}
-	e.waiters = append(e.waiters, w)
+	e.waiters.list = append(e.waiters.list, w)
 	e.reclaim(target, explicit)
 	req.reply <- waitReply{w: w}
 }
@@ -383,7 +393,7 @@ func (e *Editor) reclaim(c *clientView, explicit bool) {
 // reapWaiters は、ファイルのタブがすべて閉じられた待つだけの client を終わらせる。
 // タブを開いた client が終わっていれば、理由を付けて終わらせる（待つだけの client は 0 でない終了コードで終わり、git はコミットをやめる）。
 func (e *Editor) reapWaiters() {
-	for _, w := range slices.Clone(e.waiters) {
+	for _, w := range slices.Clone(e.waiters.list) {
 		switch {
 		case w.target.detached:
 			e.finishWaiter(w, fmt.Sprintf("タブを開いた client %d が終わった", w.target.info.ID))
@@ -397,9 +407,9 @@ func (e *Editor) reapWaiters() {
 // w のタブを開いた client が端末を取り戻していて、その client の待つだけの client が他にいなければ、端末を子プロセスへ渡し直させ、
 // 渡し直したことを受けてから終わらせる（子プロセスが端末を使い始める前に、こちらが端末を手放すため）。
 func (e *Editor) finishWaiter(w *waiter, reason string) {
-	e.waiters = slices.DeleteFunc(e.waiters, func(o *waiter) bool { return o == w })
+	e.waiters.list = slices.DeleteFunc(e.waiters.list, func(o *waiter) bool { return o == w })
 	job := e.shell
-	if job == nil || job.client != w.target || !job.reclaimed || slices.ContainsFunc(e.waiters, func(o *waiter) bool { return o.target == w.target }) {
+	if job == nil || job.client != w.target || !job.reclaimed || slices.ContainsFunc(e.waiters.list, func(o *waiter) bool { return o.target == w.target }) {
 		e.endWaiter(w, reason)
 		return
 	}
@@ -431,7 +441,7 @@ func (e *Editor) endWaiter(w *waiter, reason string) {
 // waiterGone は、待つだけの client の接続が切れたとき（Wait の cancel）に、一覧から外す。開いたタブは閉じない。
 // その client が端末を取り戻させていたなら、他に待つだけの client がいなければ、端末を渡し直させる。
 func (e *Editor) waiterGone(w *waiter) {
-	if w.ended || !slices.Contains(e.waiters, w) {
+	if w.ended || !slices.Contains(e.waiters.list, w) {
 		return
 	}
 	w.ended = true // 接続はもう無いので、Done は呼ばない

@@ -456,10 +456,8 @@ type Editor struct {
 	termSeq uint64
 	// termCh は、client の端末から届いた、端末を渡した実行の結果を、イベントループへ送る（forwardInput）。
 	termCh chan termResult
-	// waiters は、待つだけの client（FR-83）である。waitCh と waitGoneCh で足し、外す（handover.go）。
-	waiters    []*waiter
-	waitCh     chan waitRequest
-	waitGoneCh chan *waiter
+	// waiters は、待つだけの client（FR-83）の状態である（handover.go）。
+	waiters editorWaiters
 	// extManage は、:ext による拡張機能の管理の状態である（extsync.go、extrestart.go）。
 	extManage editorExtManage
 	// formatRecords は、この server で、拡張機能が保存の前に整形したファイルの種類の記録である（save.go の recordFormat。FR-506）。
@@ -729,19 +727,18 @@ func New(term Terminal, cfg Config) (*Editor, error) {
 		return nil, err
 	}
 	e := &Editor{
-		cfg:        cfg,
-		log:        lg,
-		host:       host,
-		mcpSocket:  sock,
-		keys:       newKeyQueue(),
-		intrCh:     make(chan struct{}, 1),
-		shellDone:  make(chan shellOutcome, 1),
-		termCh:     make(chan termResult),
-		waitCh:     make(chan waitRequest),
-		waitGoneCh: make(chan *waiter),
-		resizeCh:   make(chan struct{}, 1),
-		focusCh:    make(chan struct{}, 1),
-		inspect:    make(chan func()),
+		cfg:       cfg,
+		log:       lg,
+		host:      host,
+		mcpSocket: sock,
+		keys:      newKeyQueue(),
+		intrCh:    make(chan struct{}, 1),
+		shellDone: make(chan shellOutcome, 1),
+		termCh:    make(chan termResult),
+		waiters:   editorWaiters{addCh: make(chan waitRequest), goneCh: make(chan *waiter)},
+		resizeCh:  make(chan struct{}, 1),
+		focusCh:   make(chan struct{}, 1),
+		inspect:   make(chan func()),
 		// listFlushKeys は、キーの集計の途中の書き出しの数の既定である（listkeystats.go）。
 		listFlushKeys: listStatsFlushKeys,
 		// holdListeners は、フィールドの初期化子で入れる。パッケージの変数にすると初期化の循環になる（defaultHoldListeners）。
@@ -1122,9 +1119,9 @@ func (e *Editor) Run(ctx context.Context) error {
 			e.shellFinished(o)
 		case r := <-e.termCh:
 			e.terminalResult(r)
-		case req := <-e.waitCh:
+		case req := <-e.waiters.addCh:
 			e.addWaiter(req)
-		case w := <-e.waitGoneCh:
+		case w := <-e.waiters.goneCh:
 			e.waiterGone(w)
 		case ev, ok := <-e.host.Events():
 			if !ok {
