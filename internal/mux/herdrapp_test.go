@@ -249,16 +249,229 @@ func TestHerdrAppSplitPaneErrors(t *testing.T) {
 // req: FR-316
 func TestHerdrAppNoMod(t *testing.T) {
 	a, hc := newHerdrApp(t)
+	setWithdrawContext(t, 0)
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	_, err := a.SplitPane(ctx, SplitOptions{Target: "t8", Command: Command{Args: []string{"true"}}})
 	if !errors.Is(err, ErrHerdrAppNoReply) {
 		t.Fatalf("SplitPane = %v, want ErrHerdrAppNoReply", err)
 	}
-	for k := range hc.Labels(t, "t8") {
-		if strings.HasPrefix(k, HerdrAppRequestPrefix) {
-			t.Errorf("依頼のラベル %s が残った", k)
+	if keys := requestLabels(hc.Labels(t, "t8")); len(keys) != 0 {
+		t.Errorf("依頼のラベル %v が残った", keys)
+	}
+}
+
+// requestLabels は、labels のうち、依頼、結果、引き受けの印のラベルの名前を名前の順に返す。
+func requestLabels(labels map[string]string) []string {
+	var keys []string
+	for _, k := range slices.Sorted(maps.Keys(labels)) {
+		if strings.HasPrefix(k, HerdrAppRequestPrefix) || strings.HasPrefix(k, HerdrAppReplyPrefix) || strings.HasPrefix(k, herdrAppClaimPrefix) {
+			keys = append(keys, k)
 		}
+	}
+	return keys
+}
+
+// endOnDoneContext は、Done が初めて呼ばれたときに終わる ctx である。HerdrApp.ask では、watchLabels が hc events の ctx を作るときに
+// 初めて呼ぶので、hc events を待つ間に ctx が終わったことを、時間に頼らずに真似る。
+type endOnDoneContext struct {
+	context.Context
+	cancel context.CancelFunc
+}
+
+// Done は、ctx を終わらせてから、そのチャネルを返す。
+func (c endOnDoneContext) Done() <-chan struct{} {
+	c.cancel()
+	return c.Context.Done()
+}
+
+// 依頼を書く前に ctx が終わっていれば、ErrHerdrAppNoReply を返し、書いていない依頼の取り下げで hc を呼ばない。
+// 取り下げをすると、server の終わりで、順を待っていた操作の数だけ hc の待ちが足される（PR #1201 のレビューの推奨 1）。
+// hc events を待つ間に ctx が終わったときも同じである。
+//
+// req: FR-316
+func TestHerdrAppAskEndedContext(t *testing.T) {
+	inner, cancelInner := context.WithCancel(t.Context())
+	defer cancelInner()
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, cancelExpired := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancelExpired()
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		want error
+	}{
+		{"取り消し", canceled, context.Canceled},
+		{"期限", expired, context.DeadlineExceeded},
+		{"hc events を待つ間", endOnDoneContext{inner, cancelInner}, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, hc := newHerdrApp(t)
+			setWithdrawContext(t, 0)
+			_, err := a.SplitPane(tc.ctx, SplitOptions{Target: "t8", Command: Command{Args: []string{"true"}}})
+			if !errors.Is(err, ErrHerdrAppNoReply) || !errors.Is(err, tc.want) {
+				t.Errorf("SplitPane = %v, want ErrHerdrAppNoReply と %v", err, tc.want)
+			}
+			if calls := hc.Calls(t); len(calls) != 0 {
+				t.Errorf("hc の呼び出し = %v, want なし", calls)
+			}
+		})
+	}
+}
+
+// 待つ間に mod の引き受けを見ていれば、取り下げの hc get が期限を使い切って印を読めなくても、ErrHerdrAppSlow を返す。
+// ErrHerdrAppNoReply にすると、mod が動いているのに、server が 1 分の間ポップアップを mod の窓に出さない（PR #1201 の再レビューの推奨 1）。
+//
+// req: FR-316
+func TestHerdrAppGiveUpKeepsClaim(t *testing.T) {
+	a, hc := newHerdrApp(t)
+	hc.SetLabels(t, "t8", map[string]string{HerdrAppRequestPrefix + "1-1": "{}", herdrAppClaimPrefix + "1-1": "aaa"})
+	setWithdrawContext(t, 1)
+	err := a.giveUp(t.Context(), "t8", herdrAppRequest{ID: "1-1", Op: "split"}, true, context.DeadlineExceeded, nil)
+	if !errors.Is(err, ErrHerdrAppSlow) || errors.Is(err, ErrHerdrAppNoReply) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("giveUp = %v, want 期限の誤りを添えた ErrHerdrAppSlow", err)
+	}
+}
+
+// 引き受けを待つ上限を過ぎたら、ErrHerdrAppNoReply と「引き受けなかった」という理由を返す。最後にラベルを読んだ後、取り下げで
+// 読むまでの間に mod が引き受けていれば、ErrHerdrAppSlow を返し、理由も「引き受けなかった」と言わない（PR #1201 の再レビューの推奨 2）。
+// 上限を 0 にして、最初に読んだときに過ぎたことにする。mod の印は、取り下げの hc get の直前（herdrAppWithdrawContext）に書く。
+//
+// req: FR-316
+func TestHerdrAppClaimLimit(t *testing.T) {
+	old := herdrAppClaimWait
+	herdrAppClaimWait = 0
+	t.Cleanup(func() { herdrAppClaimWait = old })
+	const unclaimed = "no mod claimed the request in 0s"
+	for _, tc := range []struct {
+		name    string
+		claimed bool
+		want    error
+		why     string
+	}{
+		{"引き受けなし", false, ErrHerdrAppNoReply, unclaimed},
+		{"取り下げの直前に引き受けた", true, ErrHerdrAppSlow, "a mod claimed the request just as the 0s limit for a claim passed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, hc := newHerdrApp(t)
+			setWithdrawContext(t, 0)
+			withdraw := herdrAppWithdrawContext
+			first := true
+			herdrAppWithdrawContext = func(ctx context.Context) (context.Context, context.CancelFunc) {
+				if first && tc.claimed {
+					keys := requestLabels(hc.Labels(t, "t8"))
+					if len(keys) != 1 {
+						t.Errorf("取り下げの前の依頼のラベル = %v, want 1 個", keys)
+					} else {
+						hc.SetLabels(t, "t8", map[string]string{herdrAppClaimPrefix + strings.TrimPrefix(keys[0], HerdrAppRequestPrefix): "aaa"})
+					}
+				}
+				first = false
+				return withdraw(ctx)
+			}
+			_, err := a.SplitPane(t.Context(), SplitOptions{Target: "t8", Command: Command{Args: []string{"true"}}})
+			if !errors.Is(err, tc.want) || !strings.Contains(err.Error(), tc.why) || (tc.claimed && strings.Contains(err.Error(), unclaimed)) {
+				t.Errorf("SplitPane = %v, want 「%v」と理由「%s」", err, tc.want, tc.why)
+			}
+			if keys := requestLabels(hc.Labels(t, "t8")); len(keys) != 0 {
+				t.Errorf("残ったラベル = %v, want なし", keys)
+			}
+		})
+	}
+}
+
+// 依頼を書く hc label の途中で ctx が終わっても、結果を待つ間に終わったときと同じ誤りを返し、依頼を取り下げる
+// （#1199。hc label の誤りをそのまま返していたときは、server が mod の案内を足さず、書けていた依頼のラベルも残った）。
+// hc label が終わる前に mod が引き受けたか結果を書いていれば ErrHerdrAppSlow を、そうでなければ ErrHerdrAppNoReply を返す。
+// 結果に新しいペインの端末があれば、hc kill で閉じる。取り下げの hc label が失敗したら、依頼が残ったかもしれないことを誤りに含める。
+// hc label は、ラベルを書いた後に、ctx の終わりで止められるまで終わらない偽物にする。書いた印のファイルを見てから、mod の代わりに
+// ラベルを書き、その後に ctx を終わらせる。
+//
+// req: FR-316
+func TestHerdrAppRequestLabelInterrupted(t *testing.T) {
+	const withdrawFailed = "could not withdraw the request"
+	claim := func(id string) map[string]string {
+		return map[string]string{herdrAppClaimPrefix + id: "aaa", herdrAppClaimPrefix + id + ".aaa": "1"}
+	}
+	reply := func(id string) map[string]string {
+		return map[string]string{HerdrAppReplyPrefix + id: `{"id":"` + id + `","terminal":"t9"}`}
+	}
+	for _, tc := range []struct {
+		name string
+		// mod は、依頼が書かれた後に、mod が書くラベルを返す。nil なら何も書かない。
+		mod func(id string) map[string]string
+		// expired は、期限を使い切ったことにする取り下げの呼び出しの番号である（setWithdrawContext）。1 はラベルを読む hc get、
+		// 2 は（結果が無いとき）依頼を消す hc label である。
+		expired int
+		want    error
+		killed  []string
+		left    int
+		// failed は、取り下げの失敗が誤りに入るかである。
+		failed bool
+	}{
+		{name: "引き受けなし", want: ErrHerdrAppNoReply},
+		{name: "取り下げも失敗する", expired: 2, want: ErrHerdrAppNoReply, left: 1, failed: true},
+		{name: "引き受けあり", mod: claim, want: ErrHerdrAppSlow},
+		{name: "結果あり", mod: reply, want: ErrHerdrAppSlow, killed: []string{"t9"}},
+		// 引き受けを読めなければ、見ていない扱いにする。mod ごとの印だけが残る。
+		{name: "引き受けを読めない", mod: claim, expired: 1, want: ErrHerdrAppNoReply, left: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, hc := newHerdrApp(t)
+			setWithdrawContext(t, tc.expired)
+			dir := t.TempDir()
+			marker, bin := filepath.Join(dir, "written"), filepath.Join(dir, "hc")
+			// 依頼を書く hc label（値が JSON）だけを、書いた後に止める。ほかの呼び出しは、偽の hc に替わる。
+			script := "#!/bin/sh\ncase \"$1 $3\" in\n\"label " + HerdrAppRequestPrefix + "\"*=\\{*) '" + a.Bin + "' \"$@\" && : > '" + marker + "'; exec sleep 60;;\nesac\nexec '" + a.Bin + "' \"$@\"\n"
+			if err := os.WriteFile(bin, []byte(script), 0o700); err != nil { //nolint:gosec // テストの偽の hc
+				t.Fatal(err)
+			}
+			a.Bin = bin
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := a.SplitPane(ctx, SplitOptions{Target: "t8", Command: Command{Args: []string{"true"}}})
+				done <- err
+			}()
+			var err error
+			for wait := true; wait; {
+				select {
+				case err = <-done:
+					wait = false
+				case <-time.After(5 * time.Millisecond):
+					if _, serr := os.Stat(marker); serr != nil || ctx.Err() != nil {
+						continue
+					}
+					if tc.mod != nil {
+						keys := requestLabels(hc.Labels(t, "t8"))
+						if len(keys) != 1 {
+							t.Fatalf("書いた後の依頼のラベル = %v, want 1 個", keys)
+						}
+						hc.SetLabels(t, "t8", tc.mod(strings.TrimPrefix(keys[0], HerdrAppRequestPrefix)))
+					}
+					cancel()
+				}
+			}
+			other := ErrHerdrAppSlow
+			if errors.Is(tc.want, ErrHerdrAppSlow) {
+				other = ErrHerdrAppNoReply
+			}
+			if !errors.Is(err, tc.want) || errors.Is(err, other) || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "hc label") {
+				t.Errorf("SplitPane = %v, want hc label の誤りを添えた「%v」", err, tc.want)
+			}
+			if got := strings.Contains(err.Error(), withdrawFailed); got != tc.failed {
+				t.Errorf("SplitPane = %v, 取り下げの失敗を含む = %v, want %v", err, got, tc.failed)
+			}
+			if killed := hc.Killed(t); !slices.Equal(killed, tc.killed) {
+				t.Errorf("hc kill = %v, want %v", killed, tc.killed)
+			}
+			if keys := requestLabels(hc.Labels(t, "t8")); len(keys) != tc.left {
+				t.Errorf("残ったラベル = %v, want %d 個", keys, tc.left)
+			}
+		})
 	}
 }
 
@@ -355,7 +568,11 @@ func TestHerdrAppWithdrawDeadlinePerCall(t *testing.T) {
 				herdrAppClaimPrefix + "1-1": "aaa", herdrAppClaimPrefix + "1-1.aaa": "1", "x": "1",
 			})
 			calls := setWithdrawContext(t, tc.expired)
-			a.withdraw(t.Context(), "t8", HerdrAppRequestPrefix+"1-1", HerdrAppReplyPrefix+"1-1")
+			// hc get が期限を使い切れば、引き受けを見ていない（claimed が false）。
+			claimed, err := a.withdraw(t.Context(), "t8", HerdrAppRequestPrefix+"1-1", HerdrAppReplyPrefix+"1-1")
+			if want := tc.expired != 1; err != nil || claimed != want {
+				t.Errorf("withdraw = %v, %v; want %v, nil（hc label は成功した）", claimed, err, want)
+			}
 			if n := calls(); n != tc.calls {
 				t.Errorf("期限を付けた回数 = %d, want %d（hc の呼び出しごと）", n, tc.calls)
 			}
@@ -380,7 +597,9 @@ func TestHerdrAppWithdrawClosesLatePane(t *testing.T) {
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	a.withdraw(ctx, "t8", HerdrAppRequestPrefix+"1-1", HerdrAppReplyPrefix+"1-1")
+	if _, err := a.withdraw(ctx, "t8", HerdrAppRequestPrefix+"1-1", HerdrAppReplyPrefix+"1-1"); err != nil {
+		t.Errorf("withdraw = %v", err)
+	}
 	if killed := hc.Killed(t); !slices.Equal(killed, []string{"t9"}) {
 		t.Errorf("hc kill = %v, want [t9]", killed)
 	}
@@ -402,7 +621,9 @@ func TestHerdrAppWithdrawClearsModClaims(t *testing.T) {
 		herdrAppClaimPrefix + "1-1.aaa": "1", herdrAppClaimPrefix + "1-1.bbb": "1",
 	})
 	hc.SetLabels(t, "t8", labels)
-	a.withdraw(t.Context(), "t8", HerdrAppRequestPrefix+"1-1", HerdrAppReplyPrefix+"1-1")
+	if _, err := a.withdraw(t.Context(), "t8", HerdrAppRequestPrefix+"1-1", HerdrAppReplyPrefix+"1-1"); err != nil {
+		t.Errorf("withdraw = %v", err)
+	}
 	if got := hc.Labels(t, "t8"); !reflect.DeepEqual(got, other) {
 		t.Errorf("ラベル = %v, want %v", got, other)
 	}
@@ -939,8 +1160,8 @@ func TestHerdrAppShowPopupTerminal(t *testing.T) {
 		defer mu.Unlock()
 		return reply
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	// 偽の係は必ず結果を書くので、期限を付けずに結果を待つ。依頼 6 つで 1 つの期限を分け合うと、機械が遅いときに途中で期限が切れる（#1199）。
+	ctx := t.Context()
 	if ops, err := a.ModOps(ctx, "t8"); err != nil || !slices.Contains(ops, HerdrAppShowOp) {
 		t.Errorf("ModOps = %q, %v; want popup_show を含む", ops, err)
 	}
