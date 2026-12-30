@@ -165,7 +165,7 @@ func (p *Pair) coverAt(row int) int {
 }
 
 // hidingShut は、構文の範囲 j の最初の画面の行を隠しているか、j の全体を 1 行にしている閉じている所の、groups の中の添字を返す。
-// 無ければ -1 を返す。閉じた行から始まり、それより下まで続く範囲は、閉じると画面が変わるので、隠れていないとする。
+// 無ければ -1 を返す。閉じた行から始まり、それより下まで続く範囲は、最初の行が見えているので、隠れていないとする。
 func (p *Pair) hidingShut(j Span) int {
 	if i := p.coverAt(j.Start); i >= 0 && (p.groups[i].Start < j.Start || j.End <= p.groups[i].End) {
 		return i

@@ -360,7 +360,21 @@ func (r *diffFoldRun) step() string {
 			r.e.render() // 差分を計算し直す前の画面も描く
 		}
 	}
+	if strings.HasPrefix(k, "zR<Space>z") && strings.HasSuffix(k, "zc") && r.trimmed() {
+		r.seen["zc で縮めた並び"]++
+	}
 	return fmt.Sprintf("%d:%s", i, k)
+}
+
+// trimmed は、未変更の範囲を閉じた行に、今の差分の未変更の範囲より手前で終わるものがあるかを返す。
+func (r *diffFoldRun) trimmed() bool {
+	s := r.session()
+	r.e.freshDiff(s)
+	all := s.layout[0].Unchanged(diffFoldContext)
+	return slices.ContainsFunc(s.folds.Groups(), func(g fold.Span) bool {
+		start, _ := s.layout[0].LinesIn(g.Start, g.End)
+		return s.folds.Table(0).Unchanged(start) && !slices.ContainsFunc(all, func(u diff.Span) bool { return u.End == g.End })
+	})
 }
 
 // startDiffFoldRun は、a と b を見比べている diffFoldRun を作る。

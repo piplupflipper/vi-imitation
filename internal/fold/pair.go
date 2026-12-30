@@ -21,7 +21,7 @@ import "slices"
 //   - 閉じた範囲どうしは、入れ子になるか重ならない。閉じようとする範囲が、閉じた範囲と入れ子にならずに重なれば、先に閉じていたほうを開く。
 //     まとめて閉じるとき（zM）と、対応が変わって重なったときは、下から始まるほうを開く
 //   - za と zc は、最初の画面の行が隠れている範囲を閉じない。隠れた中で閉じるだけで、画面が変わらないことがあるためである（toggle、closeInner）
-//   - 変更の無い行の並びも、まとめて閉じられる（unchanged.go）
+//   - 変更の無い行の並びも、まとめて閉じられる（unchanged.go）。閉じた並びの途中から始まって外へ出る範囲は、zc で閉じる（closeInner）
 //
 // # 対応が古い間
 //
@@ -353,7 +353,7 @@ func (p *Pair) step(side, line int, opening, recurse bool) (changed bool) {
 		return true
 	}
 	if !recurse {
-		_, ok := p.closeInner(side, line, chain)
+		_, ok := p.closeInner(side, line, chain, false)
 		return ok
 	}
 	if s, ok := p.openBlock(row); ok {
@@ -395,7 +395,7 @@ func (p *Pair) hider(i int) int {
 //
 // どの場合も、画面に 1 行で出す閉じた範囲の並び（groups）が必ず変わる。line を含む範囲が無ければ、found を false にして返す。
 // 前後の閉じた範囲に挟まれて 1 行だけ見えている未変更の範囲の行では、found を true にして、何も変えない。
-// count が 2 以上なら、開くか閉じるかを最初の 1 段で決め、残りの段は step を続ける。
+// count が 2 以上なら、開くか閉じるかを最初の 1 段で決め、残りの段で続ける。閉じるときは、最初の行が見えている範囲だけを選ぶ。
 //
 // req: FR-507, FR-534
 func (p *Pair) toggle(side, line, count int) (found bool) {
@@ -423,7 +423,13 @@ func (p *Pair) toggle(side, line, count int) (found bool) {
 		p.settle()
 	}
 	for range count - 1 {
-		if !p.step(side, line, opening, false) {
+		ok := false
+		if opening {
+			ok = p.step(side, line, true, false)
+		} else {
+			_, ok = p.closeInner(side, line, p.chain(side, line), true)
+		}
+		if !ok {
 			break
 		}
 	}
@@ -431,14 +437,20 @@ func (p *Pair) toggle(side, line, count int) (found bool) {
 	return true
 }
 
-// closeInner は、side の側の行 line の chain の中の、最初の画面の行が見えている最も内側の開いた範囲を閉じ、その側の範囲の最後の行を返す。
+// closeInner は、side の側の行 line の chain の中の、最も内側の開いた範囲を閉じ、その側の範囲の最後の行を返す。
 // 無ければ、line を含む開いた未変更の範囲（openBlock）を閉じ、それも無ければ ok を false にして返す。
 //
-// 最初の行が隠れている範囲は、閉じても画面が変わらないことがあるので選ばない。閉じた行の上では、閉じた範囲の中の範囲がこれに当たるので、
-// その 1 つ外を閉じることになる。
-func (p *Pair) closeInner(side, line int, chain []int) (last int, ok bool) {
+// 最初の行が閉じた構文の範囲に隠れているものと、全体が閉じている未変更の範囲に入るものは、閉じても画面が変わらないことがあるので選ばない。
+// 閉じた行の上では、閉じた範囲の中の範囲がこれに当たるので、その 1 つ外を閉じることになる。
+// 閉じている未変更の範囲の途中から始まって外へ出るものは、zC と同じく閉じる。未変更の範囲は、その手前までに縮む（trimShuts）。
+// za では、隠れた行から始まるものを選ばない（shown が true）。za は、先に未変更の範囲を開くためである（toggle）。
+//
+// req: FR-534
+func (p *Pair) closeInner(side, line int, chain []int, shown bool) (last int, ok bool) {
 	for _, i := range slices.Backward(chain) {
-		if j := &p.joints[i]; !j.closed() && p.hidingShut(j.Span) < 0 && p.hider(i) < 0 {
+		j := &p.joints[i]
+		h := p.hidingShut(j.Span)
+		if !j.closed() && (h < 0 || !shown && j.End > p.groups[h].End) && p.hider(i) < 0 {
 			p.close(i)
 			return j.items[side].End - 1, true
 		}
@@ -465,7 +477,7 @@ func (p *Pair) closeRange(side, first, last int) (found bool) {
 	changed := false
 	for line := first; line <= last; {
 		found = found || p.has(side, line)
-		end, ok := p.closeInner(side, line, p.chain(side, line))
+		end, ok := p.closeInner(side, line, p.chain(side, line), false)
 		next := p.closedEnd(side, line)
 		if ok {
 			changed = true

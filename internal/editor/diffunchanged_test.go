@@ -94,6 +94,11 @@ func TestDiffFoldUnchanged(t *testing.T) {
 	h.checkClosed(p, "zR", "", "")
 	h.keys("10Gza<Space>z")
 	h.checkClosed(p, "関数だけが閉じているとき", both, both)
+	h.keys("30Gzc")
+	h.checkClosed(p, "最初の行が隠れた関数の zc", "1-9 10-50 51-60", "1-9 10-50 51-60")
+	line("最初の行が隠れた関数の zc", 10, 10)
+	h.keys("<Space>z<Space>z30GVjzc")
+	h.checkClosed(p, "選択の zc", "1-9 10-50 51-60", "1-9 10-50 51-60")
 	h.keys("zRzM")
 	h.checkClosed(p, "zM", "1-9 10-50 51-60", "1-9 10-50 51-60")
 
@@ -285,13 +290,23 @@ func TestDiffFoldUnchangedRandom(t *testing.T) {
 					a.WriteString(same)
 					b.WriteString(same)
 				}
+				if rng.IntN(2) == 0 {
+					// 最初の行が、変更の 7 行以上前にある関数。閉じた並びに、関数の最初の行が隠れる。
+					head := fmt.Sprintf("l%d {\n%s", i, strings.Repeat("  a\n", 7+rng.IntN(4)))
+					tail := strings.Repeat("  b\n", rng.IntN(12)) + "}\n\n"
+					a.WriteString(head + "  mid1\n" + tail)
+					b.WriteString(head + "  mid2\n" + tail)
+				}
 			}
 			h, r := startDiffFoldRun(t, rng, a.String(), b.String(), 8+rng.IntN(20))
-			r.more = []string{"<Space>z", "<Space>z", "<Space>z", "<Space>z", "za", "za", "zaza", "zRzM", "u"}
+			r.more = []string{
+				"<Space>z", "<Space>z", "<Space>z", "<Space>z", "za", "za", "zaza", "zRzM", "u",
+				"zR<Space>z/mid<CR>zc", "zR<Space>z/mid<CR>2zc", "zR<Space>z/mid<CR>Vjzc", "zR<Space>z]czC",
+			}
 			r.run(t, h, seed, 60, seen)
 		})
 	}
-	for _, k := range []string{"未変更の範囲を閉じた行", "両方の閉じた行"} {
+	for _, k := range []string{"未変更の範囲を閉じた行", "両方の閉じた行", "zc で縮めた並び"} {
 		if seen[k] == 0 {
 			t.Errorf("試していない状態がある: %s", k)
 		}

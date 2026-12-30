@@ -58,6 +58,38 @@ func (p *pairTest) shown() string {
 	return strings.Join(out, " ")
 }
 
+// crossesShut は、side の側の行 line を含む開いた構文の範囲に、閉じた並びの途中から始まって外へ出るものがあるかを返す。
+// 閉じた構文の範囲に最初の行が隠れているものは除く。
+func (p *pairTest) crossesShut(side, line int) bool {
+	return slices.ContainsFunc(p.chain(side, line), func(i int) bool {
+		j := &p.joints[i]
+		g := spanAt(p.groups, j.Start)
+		return !j.closed() && g >= 0 && p.plain[g] && p.groups[g].Start < j.Start && p.groups[g].End < j.End && p.hider(i) < 0
+	})
+}
+
+// nested は、side の側の行 line の開閉に関わる構文の範囲が、画面の行の範囲として入れ子になっていて、最初の行が、閉じた構文の範囲に
+// 隠れていないかを返す。両側の範囲が違うと、構文の範囲どうしが一部だけ重なり、zc では閉じず、zC では閉じることがある（FR-507）。
+func (p *pairTest) nested(side, line int) bool {
+	chain := p.chain(side, line)
+	for k, i := range chain {
+		if p.hider(i) >= 0 || k > 0 && p.joints[i].End > p.joints[chain[k-1]].End {
+			return false
+		}
+	}
+	return true
+}
+
+// syntax は、画面に 1 行で出す閉じた構文の範囲を返す。
+func (p *pairTest) syntax() (out []Span) {
+	for i, g := range p.groups {
+		if !p.plain[i] {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
 // changedAt は、n 行のうち、rows（1 から数える）の行だけが違う画面の行を、両側の分を返す。
 func changedAt(n int, rows ...int) (a, b string) {
 	la, lb := []byte(strings.Repeat("=", n)), []byte(strings.Repeat("=", n))
@@ -147,6 +179,46 @@ func TestUnchangedSameRows(t *testing.T) {
 		p := newUnchangedTest(t, a, b, tt.spans, nil, 6)
 		for _, k := range tt.keys {
 			p.unchangedKey(0, k, 37)
+		}
+		if got := p.shown(); got != tt.want {
+			t.Errorf("%s: %v の後 = %q, want %q", tt.name, tt.keys, got, tt.want)
+		}
+	}
+}
+
+// 最初の行が閉じた並びに隠れた範囲の zc は、zC と同じく、並びをその手前までに縮めて閉じる。zC との違いは、閉じる段の数だけである。
+// 変更は 30 行目にあり、範囲は、5 行目から 55 行目、10 行目から 50 行目、20 行目から 40 行目、28 行目から 32 行目が入れ子になっている。
+//
+// req: FR-534
+func TestUnchangedCloseHiddenStart(t *testing.T) {
+	a, b := changedAt(60, 30)
+	spans := []Span{{4, 55}, {9, 50}, {19, 40}, {27, 32}}
+	for _, tt := range []struct {
+		name  string
+		first int // 選択の始まり。1 から数える
+		last  int // 選択の終わり。0 ならノーマルモードで打つ
+		count int
+		keys  []string
+		want  string
+	}{
+		{"最初の行が見えている範囲を先に閉じる", 30, 0, 1, []string{"zc"}, "~1-23 28-32 ~37-60"},
+		{"2 回目は、隠れた行から始まる範囲を閉じる", 30, 0, 1, []string{"zc", "zc"}, "~1-19 20-40 ~41-60"},
+		{"回数", 30, 0, 3, []string{"zc"}, "~1-9 10-50 ~51-60"},
+		{"段の数を超える回数は、zC と同じになる", 30, 0, 9, []string{"zc"}, "~1-4 5-55 ~56-60"},
+		{"zC", 30, 0, 1, []string{"zC"}, "~1-4 5-55 ~56-60"},
+		{"zo で開くと、並びは縮んだままである", 30, 0, 1, []string{"zc", "zc", "zo"}, "~1-19 28-32 ~37-60"},
+		{"選択", 33, 35, 1, []string{"zc"}, "~1-19 20-40 ~41-60"},
+		{"閉じた並びから始まる選択", 1, 35, 1, []string{"zc"}, "~1-19 20-40 ~41-60"},
+		{"閉じた並びの上では、隠れた中から始まる範囲を閉じない", 1, 0, 1, []string{"zc"}, "~1-23 ~37-60"},
+		{"za は、先に並びを開く", 33, 0, 1, []string{"za"}, "~37-60"},
+		{"回数の付いた za も、隠れた行から始まる範囲を閉じない", 30, 0, 2, []string{"za"}, "~1-23 28-32 ~37-60"},
+	} {
+		p := newUnchangedTest(t, a, b, spans, spans, 6)
+		p.CloseUnchanged()
+		for _, k := range tt.keys {
+			if !runKey(p.Table(0), k, tt.first-1, tt.last-1, tt.count) {
+				t.Errorf("%s: %s が、範囲を見つけない", tt.name, k)
+			}
 		}
 		if got := p.shown(); got != tt.want {
 			t.Errorf("%s: %v の後 = %q, want %q", tt.name, tt.keys, got, tt.want)
@@ -257,6 +329,7 @@ func TestUnchangedNewDiff(t *testing.T) {
 //   - 閉じた構文の範囲の最初の行は、画面に 1 行で出す範囲のどれかに入る
 //   - za は、行を含む範囲があれば、画面を必ず変える。前後の閉じた範囲に挟まれて 1 行だけ見えている行では、変えないことがある
 //   - 未変更の範囲の全体を閉じた行の za を 2 回打つと、元に戻る
+//   - 閉じた並びの途中から始まって外へ出る開いた範囲の中では、zc は画面を必ず変える。段が無くなるまで打つと、zC と同じ範囲が閉じる
 //   - Reveal の後、行は閉じた範囲に入らず、Show の後、行は隠れない。zR の後は、すべて見える
 //   - 差分だけが変わったとき、見えていた行は隠れず、変更のある行とその前後は、未変更の範囲を閉じた行に入らない
 //   - 両側の表の見え方は、画面の行の範囲と合う
@@ -309,7 +382,7 @@ func TestUnchangedInvariants(t *testing.T) {
 			side := rng.IntN(2)
 			tb, line := p.Table(side), rng.IntN(n[side])
 			row := p.maps[side].Row(line)
-			ops := []string{"<Leader>z", "<Leader>z", "za", "za", "za", "za", "zc", "zc", "zo", "zO", "zC", "zM", "zR", "Reveal", "Show", "差分", "差分", "一覧", "zazc"}
+			ops := []string{"<Leader>z", "<Leader>z", "za", "za", "za", "za", "zc", "zc", "zo", "zO", "zC", "zM", "zR", "Reveal", "Show", "差分", "差分", "一覧", "zazc", "zc の繰り返し"}
 			op := ops[rng.IntN(len(ops))]
 			before, blocks, was := p.shown(), p.blocks, hidden()
 			if op != "差分" {
@@ -345,6 +418,26 @@ func TestUnchangedInvariants(t *testing.T) {
 						done = append(done, op)
 						fail("2 回の za で %q に戻らない", before)
 					}
+				}
+			case "zc":
+				crossing := p.crossesShut(side, line)
+				runKey(tb, op, line, -1, 1)
+				if crossing {
+					seen["隠れた行から始まる範囲の zc"]++
+					if p.shown() == before {
+						fail("zc で画面が変わらない")
+					}
+				}
+			case "zc の繰り返し":
+				// 段が無くなるまで zc を打つと、zC と同じ構文の範囲が閉じる。
+				crossing, nested := p.crossesShut(side, line), p.nested(side, line)
+				runKey(tb, "zc", line, -1, 30)
+				got := p.syntax()
+				if runKey(tb, "zC", line, -1, 1); nested && !slices.Equal(got, p.syntax()) {
+					fail("zc の繰り返しで閉じた構文の範囲 %v が、zC の %v と違う", got, p.syntax())
+				}
+				if crossing && nested {
+					seen["zC と比べた zc"]++
 				}
 			case "zazc":
 				runKey(tb, "za", line, line, 1)
@@ -430,7 +523,7 @@ func TestUnchangedInvariants(t *testing.T) {
 			}
 		}
 	}
-	for _, k := range []string{"閉じる", "2 回の za", "zM", "両方が閉じている", "縮めた"} {
+	for _, k := range []string{"閉じる", "2 回の za", "zM", "両方が閉じている", "縮めた", "隠れた行から始まる範囲の zc", "zC と比べた zc"} {
 		if seen[k] < 10 {
 			t.Errorf("試した数が少ない: %s（%v）", k, seen)
 		}
