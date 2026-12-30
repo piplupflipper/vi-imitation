@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -28,12 +29,14 @@ import (
 //   - center=<部品>: 部品を、項目を選ぶと本体が閉じる（CloseOnSelect）中央のポップアップに出す
 //   - close: 最後に出した部品を閉じ、本体が処理するのを待つ
 //   - open=<パス>: editor/open でファイルへ移る
+//   - exec=<コマンド>、paste=<文字列>、message=<文>: 選んだ項目への応答として、editor/execute でコマンドを実行する、buffer/edit で
+//     カーソルのあるバッファの先頭に入れる、message/show で知らせる
 //   - hold: テストが fakeReleasePath のファイルを作るまで待つ
 //   - fail、edit、result=<パス>: 失敗、編集、open を、応答で返す
 func runFakeSteps() int {
 	s := server.New()
 	ctx := context.Background()
-	var view atomic.Uint64
+	var view, selection atomic.Uint64
 	var armed atomic.Pointer[string]
 	do := func(steps string) ext.CommandExecuteResult {
 		res := ext.CommandExecuteResult{OK: true}
@@ -58,6 +61,15 @@ func runFakeSteps() int {
 				_ = s.Settle(ctx)
 			case "open":
 				_, _ = s.OpenEditor(ctx, ext.EditorOpenParams{Path: arg, Focus: true})
+			case "exec":
+				_ = s.Execute(ctx, ext.EditorExecuteParams{Selection: selection.Load(), Command: arg})
+			case "paste":
+				if st, err := s.EditorState(ctx); err == nil {
+					i := slices.IndexFunc(st.Buffers, func(b ext.BufferInfo) bool { return b.Buffer == st.Buffer })
+					_, _ = s.Edit(ctx, ext.BufferEditParams{Buffer: st.Buffer, Transaction: ext.Transaction{BaseVersion: st.Buffers[i].Version, Edits: []ext.Edit{{Text: arg}}}})
+				}
+			case "message":
+				_ = s.ShowMessage(ext.MessageInfo, arg)
 			case "hold":
 				_ = fakeWaitRelease(ctx, fakeReleasePath(os.Getppid(), "steps"))
 			case "fail":
@@ -74,6 +86,7 @@ func runFakeSteps() int {
 		if e.Kind != server.ViewKey && e.Kind != server.ViewSelected {
 			return
 		}
+		selection.Store(e.Selection)
 		if steps, reply := armed.Swap(nil), e.Defer(); steps != nil {
 			go func() {
 				do(*steps)

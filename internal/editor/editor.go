@@ -448,8 +448,8 @@ type Editor struct {
 	keys  *keyQueue
 	// typing は、キーを処理している client である。処理の間だけ入り、部品を利用者のキーで閉じたかを決めるのに使う（typedBy、closedByUser）。
 	typing *clientView
-	// extOpens は、拡張機能ごとの、ファイルか窓を開いた回数である（settleClosed）。
-	extOpens map[string]int
+	// extResults は、拡張機能ごとの、選んだ項目への結果を伝えた回数である（settleClosed）。
+	extResults map[string]int
 	// closedViews は、部品の client が繋ぐ前に、利用者のキーで閉じた部品である（closedView）。
 	closedViews []*closedView
 	// forwarded は、端末から読んで列に積んだキーの数である。テストが、送ったキーを処理し終えたかを知るために使う。

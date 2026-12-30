@@ -171,6 +171,73 @@ func TestClosingPopupSelectDropsKeys(t *testing.T) {
 	}
 }
 
+// ファイルを開かない項目を選んだときも、拡張機能が選んだ項目への結果を伝えたら、その後に元の client の端末で打ったキーは捨てない
+// （PR #1171 の再レビューの必須 1）。結果の前に打ったキーは捨てる。結果の後に、閉じた部品の client から遅れて届いたキーだけを捨てたときも、
+// 元の client のキーは捨てない。
+//
+// 選んだ後、結果の前に次のキーを打つと、本体は editor/execute を断る（revokeExecute）。断ったことを知らせるので、これも結果とみなす。
+//
+// req: FR-67, FR-147
+func TestClosingPopupSelectResult(t *testing.T) {
+	for _, tt := range []struct {
+		name, arm string
+		// a は、結果の後の a.txt、after は、その後に打った x の後の a.txt、notice は、結果の前にキーを打ったときの、結果の知らせである。
+		a, after, notice string
+	}{
+		{"コマンドを実行する", "close hold exec=nohlsearch message=done", opensText, "ne\ntwo\nthree", errExecuteNotSelected.Error()},
+		{"本文を編集する", "close hold paste=Z", "Zone\ntwo\nthree", "Zne\ntwo\nthree", ""},
+	} {
+		for _, typed := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s、結果の前に打つ=%v", tt.name, typed), func(t *testing.T) {
+				m := startClosingArmed(t, "popup=list", tt.arm)
+				dropped := func(want string) {
+					t.Helper()
+					m.comp.keys("j")
+					m.h.eventually("捨てた知らせ", func() bool { return strings.Contains(m.h.e.viewOf(m.c).message.Text, want) })
+				}
+				m.comp.keys("<CR>")
+				m.closed()
+				notice := "done"
+				if typed {
+					notice = tt.notice
+					dropped(windowDiscards)
+					m.peer.keys("x")
+					m.wantText("結果の前の x", opensText)
+				}
+				releaseSteps(t)
+				m.wantText("結果", tt.a)
+				if strings.Contains(tt.arm, "exec=") {
+					m.h.eventually("実行の知らせ", func() bool { return strings.Contains(m.h.e.viewOf(m.c).message.Text, notice) })
+				}
+				if !typed {
+					dropped("捨てました")
+				}
+				m.peer.keys("x")
+				m.wantText("結果の後の x", tt.after)
+			})
+		}
+	}
+}
+
+// 知らせ（message/show）が、選んだファイルが開く前に届いても、それまでに打ったキーは、元のファイルで働かせない。知らせは、選んだ項目と
+// 関係が無いことがある（LSP の拡張機能は、言語サーバーの window/showMessage をそのまま流す）。
+//
+// req: FR-67
+func TestClosingPopupMessageBeforeOpen(t *testing.T) {
+	m := startClosingArmed(t, "popup=list", "close message=done hold open=b.txt")
+	m.comp.keys("<CR>")
+	m.closed()
+	m.h.eventually("知らせ", func() bool { return m.h.e.viewOf(m.c).message.Text == "done" })
+	m.comp.keys("d")
+	m.h.arrived()
+	m.peer.keys("dd")
+	m.wantText("開く前の dd", opensText)
+	releaseSteps(t)
+	m.h.eventually("b.txt", func() bool { return filepath.Base(m.h.e.viewOf(m.c).cur.path) == "b.txt" })
+	m.peer.keys("x")
+	m.h.eventually("開いた後の x", func() bool { return m.h.bufferTextInLoop("b.txt") == "ne\ntwo\nthree" })
+}
+
 // 項目を選んで閉じても、キーを捨てていなければ、知らせず、元の client の端末で打つキーも捨てない。
 func TestClosingPopupSelectQuiet(t *testing.T) {
 	m := startClosingArmed(t, "center=list", "fail")

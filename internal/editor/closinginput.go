@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
+	"github.com/piplupflipper/vi-imitation/internal/exthost"
 )
 
 // 閉じかけの部品の client が受けた入力の扱い（#1143）。
@@ -152,13 +153,35 @@ func (e *Editor) closedByUser(f *floatState) bool {
 	return e.typing == c || f.canceled || w != nil && w.token != "" && w.closed && w.ext == f.ext && f.id <= w.since
 }
 
-// settleClosed は、拡張機能 extID がファイルか窓を開いた後に呼ぶ。extID の閉じた窓に向けて打ったキーの続きを捨てるのを終える
-// （dropClosedInput）。この後のキーは、利用者が、開いたものを見て打ったものである。
-func (e *Editor) settleClosed(extID string) {
-	if e.extOpens == nil {
-		e.extOpens = map[string]int{}
+// selectionResult は、イベント ev が、拡張機能が選んだ項目への結果を本体に伝えるものなら、その拡張機能を、ほかなら空を返す。
+// 結果は、ファイルか窓を開く、操作かコマンドを実行する、本文を編集する（レジスターを貼る項目も同じ）のどれかである。
+//
+// 知らせ（message/show）は含めない。選んだ項目と関係の無い知らせ（LSP の拡張機能が流す言語サーバーの知らせなど）が、選んだファイルを
+// 開く前に届くと、続きのキーが元のファイルを編集するためである。
+func selectionResult(ev exthost.Event) string {
+	switch ev := ev.(type) {
+	case *exthost.EditorOpenRequest:
+		return ev.Extension
+	case *exthost.PopupOpenRequest:
+		return ev.Extension
+	case *exthost.PaneOpenRequest:
+		return ev.Extension
+	case *exthost.EditorExecuteRequest:
+		return ev.Extension
+	case *exthost.EditRequest:
+		return ev.Extension
 	}
-	e.extOpens[extID]++
+	return ""
+}
+
+// settleClosed は、拡張機能 extID が選んだ項目への結果を伝え（selectionResult）、本体が処理し終えた後に呼ぶ。extID の閉じた窓に向けて
+// 打ったキーの続きを捨てるのを終える（dropClosedInput）。この後のキーは、利用者が、結果の出た画面を見て打ったものである。
+// 処理の前に呼ぶと、ファイルが開く前に、元のファイルを編集する。
+func (e *Editor) settleClosed(extID string) {
+	if e.extResults == nil {
+		e.extResults = map[string]int{}
+	}
+	e.extResults[extID]++
 	for _, c := range e.clients {
 		if w := c.withdrawn; w != nil && w.from != nil && w.from.ext == extID {
 			c.withdrawn = nil
@@ -166,17 +189,17 @@ func (e *Editor) settleClosed(extID string) {
 	}
 }
 
-// floatSettled は、閉じた部品 f の後の画面が決まっているかを返す。別のタブへ移って閉じたか、閉じた後に f の拡張機能がファイルか
-// 窓を開いたときである。
+// floatSettled は、閉じた部品 f の後の画面が決まっているかを返す。別のタブへ移って閉じたか、閉じた後に f の拡張機能が、選んだ項目への
+// 結果を伝えたとき（settleClosed）である。
 func (e *Editor) floatSettled(f *floatState) bool {
-	return f.landed || f.ext != "" && e.extOpens[f.ext] != f.openedAt
+	return f.landed || f.ext != "" && e.extResults[f.ext] != f.resultsAt
 }
 
 // passClosedInput は、読み込んでいる client の部品 f を閉じるときに、その部品の client comp（繋いでいなければ nil）の入力の扱いを決める。
 //
 // req: FR-67, FR-115
 func (e *Editor) passClosedInput(f *floatState, comp *component) {
-	f.openedAt, f.closedMsg = e.extOpens[f.ext], e.message
+	f.resultsAt, f.closedMsg = e.extResults[f.ext], e.message
 	if !e.closedByUser(f) {
 		return
 	}

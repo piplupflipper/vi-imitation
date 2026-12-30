@@ -48,6 +48,9 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 		return
 	}
 	defer e.typedBy(nil)() // 拡張機能が動かしている間は、利用者のキーの処理ではない（closedByUser）
+	if extID := selectionResult(ev); extID != "" {
+		defer e.settleClosed(extID)
+	}
 	switch ev := ev.(type) {
 	case *exthost.QueryResult:
 		if p := e.deferred; p != nil && ev.Tag == p.tag {
@@ -120,7 +123,6 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 		w := e.askedWindow(ev.Extension, ev.Params.WindowToken, &ev.Params.Component)
 		c := e.windowClient(ev.Extension, w)
 		e.withView(c, func() { e.popupOpenRequest(ev, w) })
-		e.settleClosed(ev.Extension)
 		e.settleWindow(c.windowWait)
 	case *exthost.BufferCreateRequest:
 		e.bufferCreateRequest(ev)
@@ -135,7 +137,6 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 		w := e.askedWindow(ev.Extension, ev.Params.WindowToken, &ev.Params.Component)
 		c := e.windowClient(ev.Extension, w)
 		e.withView(c, func() { e.paneOpenRequest(ev, w) })
-		e.settleClosed(ev.Extension)
 		e.settleWindow(c.windowWait)
 	case *exthost.EditorListRequest:
 		e.withView(e.extView(ev.Extension), func() { _ = ev.Reply(e.editorList(ev.Params.List)) })
@@ -164,7 +165,6 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 	case *exthost.EditorOpenRequest:
 		e.extOpened(ev.Extension) // 選んだ後に取っておいたキーは、開いたファイルへ（inputask.go の startAskGap）
 		e.withView(e.extView(ev.Extension), func() { e.editorOpenRequest(ev) })
-		e.settleClosed(ev.Extension)
 	case *exthost.BufferSaveRequest:
 		e.bufferSaveRequest(ev)
 	case *exthost.DiagnosticListRequest:
