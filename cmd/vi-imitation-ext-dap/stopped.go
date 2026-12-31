@@ -453,11 +453,17 @@ func (d *debugger) stoppedWithoutSource(s *session, st *stopInfo) bool {
 	return true
 }
 
-// clearExecution は、s の実行位置の印を消し、消す前の位置を返す（基本設計 6.4 の continued と terminated）。
-// ほかのセッションの印は消さない（FR-285）。
-func (d *debugger) clearExecution(s *session) *execPoint {
+// clearExecution は、s の実行位置の印を消す（基本設計 6.4 の continued と terminated）。mu を持たずに呼ぶ。
+func (d *debugger) clearExecution(s *session) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.clearExecutionLocked(s)
+}
+
+// clearExecutionLocked は、s の実行位置の印を消し、消す前の位置を返す。ほかのセッションの印は消さない（FR-285）。
+// 動き出したことで消すときは、世代を先に進めるか、同じ区間で進める。進める前に消すと、止まった位置を出す途中の showStopped が、
+// 消した後に印を付け直す（#1127）。mu を持って呼ぶ。
+func (d *debugger) clearExecutionLocked(s *session) *execPoint {
 	prev := s.exec
 	if prev != nil {
 		s.exec = nil
@@ -466,13 +472,12 @@ func (d *debugger) clearExecution(s *session) *execPoint {
 	return prev
 }
 
-// restoreExecution は、clearExecution で消した s の位置を戻す。その後に別の位置で止まっていれば何もしない。
-func (d *debugger) restoreExecution(s *session, prev *execPoint) {
+// restoreExecutionLocked は、clearExecutionLocked で消した s の位置 prev を戻す。prev が nil か、その後に別の位置で止まっていれば
+// 何もしない。mu を持って呼ぶ。
+func (d *debugger) restoreExecutionLocked(s *session, prev *execPoint) {
 	if prev == nil {
 		return
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
 	if s.exec == nil && slices.Contains(d.sessions, s) {
 		s.exec = prev
 		d.publishLocked(prev.path)
