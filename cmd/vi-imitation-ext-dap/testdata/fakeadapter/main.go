@@ -186,6 +186,8 @@ type threadsArgs struct {
 	Mode string `json:"mode"`
 	// Names があれば、ThreadNames に置き換える。
 	Names map[int]string `json:"names"`
+	// Release は、保留していた threads のうち、受けた順に、Mode に依らず名前を返す数である。残りは Mode に従う。
+	Release int `json:"release"`
 }
 
 type message struct {
@@ -725,16 +727,24 @@ func (a *adapter) handle(m *message) {
 	case "setThreads":
 		var targs threadsArgs
 		_ = json.Unmarshal(m.Arguments, &targs)
-		a.threadsMode = targs.Mode
 		if targs.Names != nil {
 			a.opts.ThreadNames = targs.Names
 		}
 		held := a.heldThreads
 		a.heldThreads = nil
-		for _, x := range held {
+		a.threadsMode = ""
+		for i, x := range held {
+			if i >= targs.Release {
+				a.threadsMode = targs.Mode
+			}
 			a.handle(x)
 		}
+		a.threadsMode = targs.Mode
 		a.respond(m, nil)
+	case "heldThreads":
+		// 保留している threads の数を返す（DAP に無い、テスト用の名前）。停止の処理が応答を待つ間は、拡張機能が出力の event を
+		// 処理しないので、保留したことを出力では知らせられない。
+		a.respond(m, map[string]any{"count": len(a.heldThreads)})
 	case "holdStackTrace":
 		// 次の stackTrace（止まったスレッドのもの）から、HoldStackTrace と同じく保留する。
 		a.opts.HoldStackTrace, a.holdDone = true, false
