@@ -111,8 +111,7 @@ func (d *debugger) pauseTarget(ctx context.Context, s *session) (*session, int, 
 
 // resume は、続行とステップ実行の操作（debug.continue、debug.stepOver、debug.stepIn、debug.stepOut）を、
 // DAP の continue、next、stepIn、stepOut で送る（基本設計 6.4）。
-// 送る前に実行位置の印を消す。DAP の仕様では、続行を意味する request の後に continued の event は届かないためである。
-// request が失敗したら、印を戻して利用者に知らせる。
+// 実行位置の印は、session.resume が、送る前に消し、失敗したら戻す。失敗は利用者に知らせる。
 //
 // 送る先は、今のセッションが止まっていればそのセッション、止まっていなければ止まっているセッション（targetLocked）の、
 // 選んでいるスレッドである（FR-285）。今のセッションが動き出した後も、ほかに止まっているセッションを続けられる。
@@ -140,7 +139,6 @@ func (d *debugger) resume(_ context.Context, _ *server.Buffer, p *ext.ProviderIn
 	if !ready {
 		return d.fail("デバッグを始めていない")
 	}
-	prev := d.clearExecution(s)
 	go func() { //nolint:gosec // G118: ハンドラーの ctx は応答すると取り消されるので引き継がない
 		ctx, cancel := context.WithTimeout(context.Background(), d.timeouts.request)
 		defer cancel()
@@ -152,7 +150,6 @@ func (d *debugger) resume(_ context.Context, _ *server.Buffer, p *ext.ProviderIn
 			}
 			d.dropStopWaiter(w)
 			w.resolve(ext.ProviderInvokeResult{OK: false})
-			d.restoreExecution(s, prev)
 			d.showError(fmt.Sprintf("%s に失敗した: %v", command, err))
 		}
 	}()
