@@ -654,6 +654,7 @@ func (e *Editor) elevatedDone(job *shellJob, r TerminalResult) {
 	if s.own {
 		if bs.buf.Version() == s.version {
 			bs.buf.MarkSaved()
+			bs.saves++
 			// 書いた中身は今のバッファと同じなので、:w と同じくアンドゥの履歴を残す（FR-165）。
 			undoNote = e.saveUndo(bs)
 		}

@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -223,6 +224,135 @@ func TestBufferSaveOffscreenHeld(t *testing.T) {
 			s.waitShown("saved=true err=<nil>")
 			s.checkHeld(sc.leave, "拡張機能 fake が 1 個のファイルを変えました: c.txt")
 		})
+	}
+}
+
+// 出せない間に、画面に出さないバッファを続けて保存したら、最後の 1 つの一覧に、ほかの件数を添える。一覧はどれも履歴に残る。
+//
+// req: FR-109
+func TestBufferSaveOffscreenHeldTwice(t *testing.T) {
+	s := startHeldSave(t, Config{})
+	var gates []string
+	for i, name := range []string{"c.txt", "d.txt"} {
+		s.gate = filepath.Join(t.TempDir(), "gate")
+		if err := syscall.Mkfifo(s.gate, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		gates = append(gates, s.gate)
+		s.b.keys(":e " + name + "<CR>ix<Esc>")
+		s.ask("")
+		s.e.do(func() {
+			s.e.withView(s.second, func() {
+				bs := s.e.cur
+				s.e.removeTab(bs)
+				bs.offscreen = true
+			})
+		})
+		if got := s.bufferText(name); got != "x" {
+			t.Fatalf("%d 個目の %s = %q", i+1, name, got)
+		}
+	}
+	s.b.keys(":abc")
+	s.settle()
+	s.operateFirst()
+	for i, name := range []string{"c.txt", "d.txt"} {
+		s.gate = gates[i]
+		s.release()
+		s.waitShown("拡張機能 fake が 1 個のファイルを変えました: " + name)
+		// 保存の応答の後に fake が出す知らせは、コマンドラインを抜けた後に届くと、一覧を上書きする。届くまで待つ。
+		s.eventually("fake の知らせ", func() bool {
+			n := 0
+			for _, m := range s.e.msgHistory {
+				if m.Text == "saved=true err=<nil>" {
+					n++
+				}
+			}
+			return n == i+1
+		})
+	}
+	s.b.keys("<Esc>")
+	s.settle()
+	if got, want := s.clientMessage(2), "拡張機能 fake が 1 個のファイルを変えました: d.txt（ほか 1 件。:messages）"; got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+}
+
+// 取っておいた保存の誤りは、出すまでの間に、そのバッファを書き終えたか閉じたら、済んだ誤りなので出さない。
+// 書き終えたと言えないとき（別のバッファか別のファイルへ書いた、問いに n と答えた、読み直しただけ）は、出す。
+func TestBufferSaveErrorSettled(t *testing.T) {
+	const refused = "拡張機能の保存を断りました"
+	for _, tt := range []struct {
+		name string
+		// before は、保存を頼んだ後に打つキー、enter は、誤りが届くまでに打つキー、leave は、届いた後に打つキーである。
+		before, enter, leave string
+		want                 string // client 2 のメッセージの行に含まれる文。空なら、メッセージが無い
+		settled              bool
+	}{
+		{"書き込み", "", ":w!", "<CR>", `b.txt" を書き込みました`, true},
+		{"問いに y", "", ":w", "<CR>y", `b.txt" を書き込みました`, true},
+		{"閉じる", ":e c.txt<CR>:b b.txt<CR>", ":bd!", "<CR>", "", true},
+		{"問いに n", "", ":w", "<CR>n", refused, false},
+		{"別のファイルへの書き込み", "", ":w other.txt", "<CR>", refused, false},
+		{"別のバッファの書き込み", ":e c.txt<CR>ix<Esc>", ":w", "<CR>", refused, false},
+		{"同じ名前の別のバッファの書き込み", ":e sub/b.txt<CR>ix<Esc>", ":w", "<CR>", refused, false},
+		{"読み直し", "", ":e!", "<CR>", refused, false},
+		{"何もしない", "", ":abc", "<Esc>", refused, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := startHeldSave(t, Config{})
+			s.b.keys("x")
+			s.ask("")
+			s.b.keys(tt.before + tt.enter)
+			s.settle()
+			writeExternal(t, filepath.Join(s.dir, "b.txt"), "new\n")
+			s.operateFirst()
+			s.release()
+			s.waitShown("saved=false err=<nil>")
+			s.b.keys(tt.leave)
+			s.settle()
+			if got := s.clientMessage(2); !strings.Contains(got, tt.want) || strings.Contains(got, refused) == tt.settled {
+				t.Errorf("message = %q, want %q", got, tt.want)
+			}
+			if n := s.inHistory(refused); n != 1 {
+				t.Errorf("履歴の誤り = %d 件, want 1 件", n)
+			}
+		})
+	}
+	t.Run("書けないファイルを書き終える", func(t *testing.T) {
+		s := startHeldSave(t, Config{})
+		s.b.keys("x")
+		s.ask("")
+		s.breakDir()
+		s.b.keys(":w")
+		s.settle()
+		s.operateFirst()
+		s.release()
+		s.waitShown("saved=false err=<nil>")
+		if err := os.Remove(s.dir); err != nil {
+			t.Fatal(err)
+		}
+		s.b.keys("<CR>")
+		s.settle()
+		if got := s.clientMessage(2); strings.Contains(got, "E212") || !strings.Contains(got, "を書き込みました") {
+			t.Errorf("message = %q", got)
+		}
+	})
+}
+
+// 保存の誤りを出した後に、別の client の -remote がこの client のタブを開いても、誤りは消えない。
+func TestBufferSaveErrorKeptByRemote(t *testing.T) {
+	s := startHeldSave(t, Config{})
+	s.b.keys("x")
+	s.ask("")
+	writeExternal(t, filepath.Join(s.dir, "b.txt"), "new\n")
+	s.operateFirst()
+	s.release()
+	s.waitShown("saved=false err=<nil>")
+	if err := s.remoteTo(s.dir, 0, "b.txt"); !errors.Is(err, ErrHandedOver) {
+		t.Fatalf("Attach = %v", err)
+	}
+	if got := s.clientMessage(2); !strings.Contains(got, "拡張機能の保存を断りました") {
+		t.Errorf("message = %q", got)
 	}
 }
 

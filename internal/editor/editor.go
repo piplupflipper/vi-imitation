@@ -642,6 +642,8 @@ type bufferState struct {
 	// disk は、バッファとファイルの内容が最後に一致した時点（読み込み、書き出し、読み直し）のファイルの状態である。
 	// :w の前に、外で変わっていないかをこれと比べる（Vim の b_mtime_read に当たる）。
 	disk fileStamp
+	// saves は、バッファの中身をそのファイルへ書き終えた回数である。保存に失敗した誤りを取っておく間に、書き終えたかを見分ける（savedOrClosed）。
+	saves int
 	// resolved は、path の symlink をたどった先の絶対パス（たどれなければ path）で、読み込み、書き出し、読み直しの時点に求める（setDisk）。
 	// -remote（FR-342）の受け渡しが、symlink をたどった先のパスを渡す道具（lazygit）と比べるのに使う（handOver）。
 	// 探すたびに求め直さないので、イベントループの上でほかのバッファのファイルシステムを触らない。

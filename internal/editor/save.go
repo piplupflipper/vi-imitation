@@ -449,6 +449,7 @@ func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) ([]str
 		bs.setDisk(st)
 	}
 	bs.buf.MarkSaved()
+	bs.saves++
 	// アンドゥの履歴は、Vim の 'undofile' と同じく、バッファのファイルへ書いたときに残す（FR-165）。書けなくても保存は失敗にしない。
 	undoNote := e.saveUndo(bs)
 	if err := e.host.DidSave(ext.BufferDidSaveParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Path: path}); err != nil {

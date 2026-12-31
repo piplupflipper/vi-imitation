@@ -539,18 +539,34 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 	default:
 		e.showSkipped(skipped, 0)
 	}
-	if hidden {
-		n := heldNotice{msg: e.message}
-		if conflict != nil {
-			n.redo = func() ui.Message {
+	n := heldNotice{msg: e.message}
+	if saves := bs.saves; err != nil {
+		n.redo = func() ui.Message {
+			switch {
+			case e.savedOrClosed(bs, saves):
+				return noMessage
+			case conflict != nil:
 				// 出すまでの間に、カーソルのあるタブが替わりうる。
 				return ui.Message{Text: e.refusedSave(bs, conflict).Error(), Level: ui.MessageError}
 			}
+			return n.msg
 		}
+	}
+	switch {
+	case hidden:
 		e.message = prev
 		e.showNotice(n)
+	case e.message != prev:
+		e.shownNotice = shownNotice{msg: e.message, n: n}
 	}
 	_ = ev.Reply(ext.BufferSaveResult{Saved: err == nil, Version: version})
+}
+
+// savedOrClosed は、バッファ bs の保存に失敗した誤りに、利用者が対処し終えたと言えるかを返す。saves は、失敗した時点の bs.saves である。
+// bs の中身をそのファイルへ書き終えたか、bs を閉じていれば真である。別のバッファか別のファイルへ書いたとき、:e! で読み直しただけの
+// とき、外での変更が元に戻ったときは、書き終えたと言えないので数えない。
+func (e *Editor) savedOrClosed(bs *bufferState, saves int) bool {
+	return bs.saves != saves || !slices.Contains(e.bufs, bs)
 }
 
 // refusedSave は、外で変わったファイルのバッファ bs への拡張機能の保存を断った誤りを、読み込んでいる client に出す文で返す。

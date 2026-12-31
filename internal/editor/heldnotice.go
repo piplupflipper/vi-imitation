@@ -26,6 +26,7 @@ import (
 type heldNotice struct {
 	msg ui.Message
 	// redo は、出す時点の client の状態に合わせて文を作り直す関数である。nil なら msg をそのまま出す。
+	// 空の文を返したら、もう当たらない知らせとして、出さずに捨てる。
 	redo func() ui.Message
 }
 
@@ -115,10 +116,16 @@ func (e *Editor) showHeldNotices() {
 		if n.redo != nil {
 			text = n.redo()
 		}
+		if text.Text == "" {
+			continue
+		}
 		count++
 		if count == 1 || urgent(text) || !urgent(m) {
 			pick, m = n, text
 		}
+	}
+	if count == 0 {
+		return
 	}
 	if now.Text != "" {
 		if !urgent(m) {
