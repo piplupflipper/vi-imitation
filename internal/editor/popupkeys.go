@@ -77,6 +77,10 @@ func (f *floatState) takeKeyErr() error {
 // popupKeys の列の途中で当たらなかったら、預かっていたキーを 2 つ目の戻り値で返す（popupKey）。
 // State がノーマルモードでキーの列の途中でないときか、インサートモードのときに呼ばれる（popupStateKey）。
 //
+// キーを見る順は、"a の後のキー、部品の種類ごとのキー（floatPart.keyFirst）、インサートモードならプレビューのスクロール、
+// ノーマルモードなら contributes.popupKeys、ヘルプのキー、閉じるキー（<Esc>、q）、部品の種類ごとの残りのキー（floatPart.keyLast）
+// である。次に、扱うキーを挙げる。ファインダーと組のほかのキーは、finderKey と consoleKey の doc にある。
+//
 //   - contributes.popupKeys のキー（拡張機能のポップアップの、ノーマルモード）: 持ち主へ view/key を送る（FR-69）
 //   - ノーマルモードの <Esc>: ポップアップを閉じる（FR-68）
 //   - ヘルプとキーの一覧（closeOnQ）のノーマルモードの q: <Esc> と同じく閉じる（FR-457）。マクロを記録している間は扱わず、
@@ -123,13 +127,8 @@ func (e *Editor) floatKey(f *floatState, k editcmd.Key, insert bool) (bool, []ed
 	case k == editcmd.Rune('q') && f.closeOnQ && f.bs.state.Recording() == 0:
 		e.closeFloat(true)
 		return true, nil
-	case k == editcmd.Special(editcmd.CodeEnter) && f.kind != floatText:
-		e.selectFloat(f)
-		return true, nil
-	case f.kind == floatConsole:
-		return e.consoleNormalKey(f, k), nil
 	}
-	return false, nil
+	return f.kind.part().keyLast(e, f, k), nil
 }
 
 // midKeys は、部品 f が popupKeys の列か回数の途中である（次のキーを popupKey が続きとして見る）かを返す。
