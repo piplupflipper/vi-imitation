@@ -223,6 +223,8 @@ func (e *Editor) leaveClosedFloat(f *floatState) {
 
 // closeFloatBuffers は、閉じる部品 f のバッファを片付ける。:popup で縮めたタブはタブの並びへ戻し、部品のために作ったバッファ
 // （ファインダーの一覧、組の出力、プレビュー、切り替えの部品の見えていない子のものを含む）は閉じる。
+// バッファのほかに、プレビューのタイマーを止め、一覧のキーの集計を記録に書き（closePreview）、答えを待っている補完の問い合わせを
+// 取り消す（cancelCompletion）。
 // closeFloat が、フォーカスを外した（leaveClosedFloat）後に呼ぶ。
 func (e *Editor) closeFloatBuffers(f *floatState) {
 	switch {

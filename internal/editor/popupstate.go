@@ -118,11 +118,13 @@ type floatTraits struct {
 	appendable bool
 	// expandable は、:tabopen でタブへ広げられることを表す（expandFloat）。
 	expandable bool
-	// wide は、窓を上限の幅にすることを表す（ui.Float.Wide）。
+	// wide は、窓を上限の幅にすることを表す（ui.Float.Wide）。ファインダーの値は、描画では読まない。
+	// ui.Float.Wide を読むのは layoutFloat だけで、ファインダーの窓はそこを通らずに drawFinder が描くためである（internal/ui）。
 	wide bool
 	// cursorLine は、カーソルの行を帯にすることを表す（ui.Float.CursorLine）。
 	cursorLine bool
 	// staysOnSelect は、view/select を送った後も部品で打ち続けるので、項目を選んだことに数えないことを表す（notifyView）。
+	// 部品を閉じるかどうかとは関係が無い。閉じるかは floatState.closeOnSelect で決まる（closeSelected）。
 	staysOnSelect bool
 }
 
