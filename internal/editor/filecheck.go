@@ -271,7 +271,7 @@ func (e *Editor) applyCheck(rs []fileResult) bool {
 		if !slices.Contains(e.bufs, r.bs) || r.bs.path != r.path || r.bs.seen.differs(r.seen) || !r.now.differs(r.seen) {
 			continue
 		}
-		e.checkFile(r)
+		e.checkFile(r, ask)
 		changed = true
 	}
 	if ask && e.askNotice() {
@@ -290,18 +290,26 @@ func (e *Editor) applyCheck(rs []fileResult) bool {
 // 一度知らせた変更は、ファイルがまた変わるまで知らせない（Vim と同じ）。ただし問いで読み込まなかった変更は、
 // :w の確認（writeConflict）では変わったままに扱う（Vim 9.1 で、W11 に OK と答えた後の :w は警告を出す）。
 //
+// 誤りと警告は、操作中の client に出し、バッファをタブに持つ client にも出す（showBoth）。読み直した知らせは、バッファをタブに持つ client に
+// 出す（tellAsker）。どの client のタブでもなければ、どれも操作中の client に出す。
+// ask（:checktime が求めた確認で、続けて askNotice が問う）なら、W11〜W13 の警告は、問いを出す操作中の client だけに出す。
+// バッファの client にも出すと、操作中の client で問いに答えた後も、済んだ変更の警告がその画面に残るためである。
+//
 // req: FR-08
-func (e *Editor) checkFile(r fileResult) {
+func (e *Editor) checkFile(r fileResult, ask bool) {
 	bs, now := r.bs, r.now
 	bs.seen = now
-	name := e.shortName(bs)
 	if !now.exists {
-		e.message = ui.Message{Text: fmt.Sprintf("E211: ファイル \"%s\" はもう存在しません", name), Level: ui.MessageWarning}
+		e.showBoth(bs.owner, func() ui.Message {
+			return warnMessage(fmt.Sprintf("E211: ファイル \"%s\" はもう存在しません", e.shortName(bs)))
+		})
 		return
 	}
 	if !bs.buf.Modified() {
 		if r.readErr != nil {
-			e.showError(fmt.Errorf("%s を読めません: %w", name, r.readErr))
+			e.showBoth(bs.owner, func() ui.Message {
+				return ui.Message{Text: fmt.Sprintf("%s を読めません: %v", e.shortName(bs), r.readErr), Level: ui.MessageError}
+			})
 			return
 		}
 		if sameContent(bs.buf, r.b) {
@@ -312,19 +320,30 @@ func (e *Editor) checkFile(r fileResult) {
 			r.b.SetFixEndOfLine(bs.buf.FixEndOfLine())
 			e.reloadFromDisk(bs, r.b)
 			bs.setDisk(now)
-			e.message = infoMessage(fmt.Sprintf("\"%s\" は外で変更されたので読み直しました", name))
+			e.tellAsker(bs.owner, func() ui.Message {
+				return infoMessage(fmt.Sprintf("\"%s\" は外で変更されたので読み直しました", e.shortName(bs)))
+			})
 			return
 		}
 	}
+	bs.notice = e.changedText(bs)
+	owner := bs.owner
+	if ask {
+		owner = nil
+	}
+	e.showBoth(owner, func() ui.Message { return warnMessage(e.changedText(bs) + " (:checktime で確かめる)") })
+}
+
+// changedText は、外で変わったファイルのバッファ bs の、W11〜W13 の警告の文を、読み込んでいる client に出す形で返す。
+func (e *Editor) changedText(bs *bufferState) string {
+	name := e.shortName(bs)
 	switch {
 	case bs.buf.Modified():
-		bs.notice = fmt.Sprintf("W12: 警告: ファイル \"%s\" が変更され、バッファも変更されています", name)
+		return fmt.Sprintf("W12: 警告: ファイル \"%s\" が変更され、バッファも変更されています", name)
 	case !bs.disk.exists:
-		bs.notice = fmt.Sprintf("W13: 警告: 編集を始めた後にファイル \"%s\" が作成されました", name)
-	default:
-		bs.notice = fmt.Sprintf("W11: 警告: 編集を始めた後にファイル \"%s\" が変更されました", name)
+		return fmt.Sprintf("W13: 警告: 編集を始めた後にファイル \"%s\" が作成されました", name)
 	}
-	e.message = ui.Message{Text: bs.notice + " (:checktime で確かめる)", Level: ui.MessageWarning}
+	return fmt.Sprintf("W11: 警告: 編集を始めた後にファイル \"%s\" が変更されました", name)
 }
 
 // askNotice は、記録した外での変更の問い（W11〜W13）を、出してよい時点（idle）なら 1 つ出す。出したら true を返す。

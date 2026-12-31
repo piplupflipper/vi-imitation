@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
@@ -130,6 +131,90 @@ func (e *Editor) showLaterMessage(m ui.Message) {
 		return
 	}
 	e.message = m
+}
+
+// 利用者のキーから始まらない知らせ（拡張機能の buffer/save、:ext sync、外での変更）を、それを頼んだ client に出す規則（#979）。
+//
+// 頼んだ client が、読み込んでいる client（操作中の client）と違うときは、次のとおりにする。違わなければ、操作中の client だけに出す。
+//
+//   - 誤りと警告は、操作中の client に出し、頼んだ client にも足して出す（showBoth）。履歴には 1 回だけ残す
+//   - ふつうの知らせは、頼んだ client だけに出す（showAsked）
+//
+// 頼んだ client が、メッセージの行に出しても見えない状態（hidesNotice）か、本体の誤りを出しているときは、message/show と同じく、
+// 上書きせずに履歴だけにする。知らせは取っておかない。誤りと警告は、操作中の client に出ている。
+// 頼んだ client には、必ず 1 行で出す。複数行にすると hit-enter の問いになり、その client で次に打った <CR> か <Space> を捨てるためである。
+
+// otherAsker は、知らせを頼んだ client c が、読み込んでいる client と別の、繋いでいる client なら c を返す。
+// c が無い、外れたか終わる途中である、読み込んでいる client と同じである、のどれかなら nil を返す。
+func (e *Editor) otherAsker(c *clientView) *clientView {
+	if c == nil || c == e.view || c.detached || c.inputClosed || e.viewOf(c).quit {
+		return nil
+	}
+	return c
+}
+
+// hidesNotice は、読み込んでいる client のメッセージの行に、今は知らせを出しても見えないかを返す。次のどれかのときである。
+//
+//   - 問いを出している（どの client の問いでも、すべての client のメッセージの行を問いか案内で替える）
+//   - 複数行のメッセージを hit-enter の問いで出しているか、コマンドラインモードである
+//   - キーの処理を止めて、外部のコマンド、マクロの再生、補完、窓などを待っている（keyAllowed）。終わりに、続きの処理が行を替える
+//   - キーマップの途中のキーが、時間切れで確定するのを待っている
+//   - :terminal.popup の窓のために、この client のキーを捨てている（行に案内を出す）か、シェルの背面で止まっている
+func (e *Editor) hidesNotice() bool {
+	c := e.view
+	return e.asking() || e.activeChoice() != nil || c.popupHold != 0 || c.suspendID != 0 ||
+		e.hitEnter() || e.cur.state.Mode() == command.ModeCommandLine || e.remap.pendingKeys() || !e.keyAllowed(c)
+}
+
+// showAsked は、別の client で起きたことのふつうの知らせ m を、頼んだ client（読み込んでいる client）のメッセージの行に出す。
+// 見えないか、本体の誤りを出していれば、履歴に残すだけにする。行に出したかを返す。
+func (e *Editor) showAsked(m ui.Message) bool {
+	m.Text = singleLine(m.Text)
+	if e.hidesNotice() || e.showsEditorError() {
+		e.noteMessage(m)
+		return false
+	}
+	e.message = m
+	return true
+}
+
+// tellAsker は、ふつうの知らせを、頼んだ client c に出す。c が otherAsker でなければ、読み込んでいる client に出す。
+// m は、出す client を読み込んで呼ぶ。ファイルの名前を、その client の作業ディレクトリからの相対パスにするためである（shortName）。
+func (e *Editor) tellAsker(c *clientView, m func() ui.Message) {
+	if c = e.otherAsker(c); c == nil {
+		e.message = m()
+		return
+	}
+	e.withView(c, func() { e.showAsked(m()) })
+}
+
+// showBoth は、誤りか警告を、読み込んでいる client のメッセージの行に出し、頼んだ client c にも足して出す（copyNotice）。
+// 誤りと、c にも出すものを、履歴に 1 回だけ残す。m は tellAsker と同じである。
+func (e *Editor) showBoth(c *clientView, m func() ui.Message) {
+	e.message = m()
+	if e.message.Level == ui.MessageError || e.otherAsker(c) != nil {
+		e.noteMessage(e.message)
+	}
+	e.copyNotice(c, m)
+}
+
+// copyNotice は、読み込んでいる client に出した誤りか警告を、頼んだ client c のメッセージの行にも出す。
+// c が otherAsker でないか、c に出しても見えないか、c が本体の誤りを出していれば、何もしない。
+func (e *Editor) copyNotice(c *clientView, m func() ui.Message) {
+	if c = e.otherAsker(c); c == nil {
+		return
+	}
+	e.withView(c, func() {
+		if !e.hidesNotice() && !e.showsEditorError() {
+			e.message = m()
+			e.message.Text = singleLine(e.message.Text)
+		}
+	})
+}
+
+// singleLine は、text の改行を空白にして 1 行にする。
+func singleLine(text string) string {
+	return strings.ReplaceAll(strings.TrimRight(text, "\n"), "\n", " ")
 }
 
 // keepsHitEnter は、読み込んでいる client が、hit-enter の問いで本体の複数行のメッセージ（拡張機能のメッセージでないもの）を出して

@@ -469,6 +469,9 @@ func (e *Editor) editorOpen(p ext.EditorOpenParams) (*bufferState, bool, error) 
 // 画面に出さないバッファ（FR-109）は、書き出せたら、応答の前に閉じる（closeOffscreen）。
 // 止まっている拡張機能の整形を省いたことは、タブのバッファなら :w と同じく知らせ、画面に出さないバッファなら変えたファイルの一覧に添える。
 //
+// 誤りと警告は、操作中の client と、拡張機能が操作していた client（message/show と同じ extClient）の両方に出し、書き込んだ知らせと
+// 整形を省いた知らせは、拡張機能が操作していた client に出す（messages.go の規則。#979）。
+//
 // req: FR-109, FR-506
 func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 	bs := e.findBuffer(ev.Params.Buffer)
@@ -485,18 +488,10 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 		return
 	}
 	// 外で変わったファイルへは書き出さない。拡張機能の応答を待たせたまま利用者に問うと、問いの間に取っておくイベントが溜まるので、
-	// 問わずに断り、利用者が :w か :w! で決める（基本設計 6.7）。
+	// 問わずに断り、利用者が決める（基本設計 6.7。refusedSave）。
 	offscreen := bs.offscreen && bs.owner == nil
 	err := writeConflict(bs)
-	conflict := errors.Is(err, errChangedOnDisk)
-	if conflict {
-		how := ":w! で上書きします"
-		if offscreen {
-			// 画面に出さないバッファは、カーソルのあるタブではないので、:w! の前にタブにする。
-			how = fmt.Sprintf(":b %d で開いてから :w! で上書きします", bs.id)
-		}
-		err = fmt.Errorf("警告: 読み込んだ後にファイル \"%s\" が変更されているので、拡張機能の保存を断りました (%s)", e.shortName(bs), how)
-	}
+	conflict := err
 	if err == nil && offscreen && sameAsFile(bs) {
 		// 画面に出さないバッファの中身がファイルと同じ（拡張機能が編集を元に戻した。LSP の名前の変更の取り消し）なら、
 		// 書き出さずに閉じ、変えたファイルの一覧にも入れない。
@@ -515,12 +510,25 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 	if err == nil {
 		skipped, err = e.saveBuffer(bs, bs.path, ev.Params.SkipHooks)
 	}
+	asker := e.extClient[ev.Extension]
 	if err != nil {
-		if offscreen && !conflict && slices.Contains(e.bufs, bs) {
-			// 画面に出さないバッファは、変更を失わないように残す。利用者が見たことの無いバッファで :qa が E162 になるので、ここで知らせる。
-			err = fmt.Errorf("%w（タブの無いバッファ %d として残しました。:b %d で開けます）", err, bs.id, bs.id)
+		text := func(hint bool) ui.Message {
+			t := err.Error()
+			if conflict != nil {
+				t = e.refusedSave(bs, conflict, hint)
+			}
+			if offscreen && slices.Contains(e.bufs, bs) {
+				// 画面に出さないバッファは、変更を失わないように残す。利用者が見たことの無いバッファで :qa が E162 になるので、ここで知らせる。
+				t += fmt.Sprintf("（タブの無いバッファ %d として残しました。:b %d で開けます）", bs.id, bs.id)
+			}
+			return ui.Message{Text: t, Level: ui.MessageError}
 		}
-		e.showError(err)
+		// 上書きの案内は、操作中の client に出す分だけに付ける。
+		op, hint := e.view, e.writesCurrent(bs)
+		if conflict != nil && hint {
+			e.writeHint = writeHint{bs: bs, msg: text(true), plain: text(false)}
+		}
+		e.showBoth(asker, func() ui.Message { return text(hint && e.view == op) })
 	}
 	version := ext.Version(bs.buf.Version())
 	// 保存の前の処理（buffer/willSave）を待つ間に、利用者がタブにしたか閉じたかもしれないので、改めて確かめる。
@@ -536,10 +544,68 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 			e.message = prev
 		}
 		e.closeOffscreen(ev.Extension, bs, made, len(skipped) > 0)
-	default:
+	case e.otherAsker(asker) == nil:
 		e.showSkipped(skipped, 0)
+	default:
+		m := withSkipped(e.message, skipped, 0)
+		if e.message.Level != ui.MessageInfo {
+			// 保存の前の処理の失敗などの警告は、両方の client に出す。
+			e.showBoth(asker, func() ui.Message { return m })
+			if len(skipped) > 0 {
+				e.skipNotice = skipNotice{msg: e.message, ids: skipped}
+			}
+			break
+		}
+		e.message = prev // 書き込んだ知らせは、頼んだ client だけに出す
+		e.withView(asker, func() {
+			if e.showAsked(m) && len(skipped) > 0 {
+				e.skipNotice = skipNotice{msg: e.message, ids: skipped}
+				e.noteMessage(e.message)
+			}
+		})
 	}
 	_ = ev.Reply(ext.BufferSaveResult{Saved: err == nil, Version: version})
+}
+
+// refusedSave は、外で変わったファイルのバッファ bs への拡張機能の保存を断った誤りの文を、読み込んでいる client に出す形で返す。
+// conflict は writeConflict の誤りである。hint なら、! で上書きする案内を付け、そうでなければファイルの名前だけを書く。
+func (e *Editor) refusedSave(bs *bufferState, conflict error, hint bool) string {
+	switch {
+	case errors.Is(conflict, errChangedOnDisk):
+		text := fmt.Sprintf("警告: 読み込んだ後にファイル \"%s\" が変更されているので、拡張機能の保存を断りました", e.shortName(bs))
+		if hint {
+			text += " (:w! で上書きします)"
+		}
+		return text
+	case hint:
+		return conflict.Error()
+	}
+	return fmt.Sprintf("E13: ファイルが存在します: %s", e.shortName(bs))
+}
+
+// writesCurrent は、読み込んでいる client で :w! を打つと、バッファ bs を書くかを返す。bs がカーソルのあるタブのときである。
+// フォーカスのあるポップアップが、別のファイルのバッファを出していれば、:w! はそれを書くので、偽を返す。
+func (e *Editor) writesCurrent(bs *bufferState) bool {
+	return e.cur == bs || e.tab() == bs && e.cur.path == ""
+}
+
+// writeHint は、上書きの案内を付けてメッセージの行に出した、バッファ bs の保存を断った誤り msg と、案内の無い同じ誤り plain である。
+type writeHint struct {
+	bs         *bufferState
+	msg, plain ui.Message
+}
+
+// dropWriteHint は、案内を付けた誤りを出したまま、別の client の :e や拡張機能の editor/open でカーソルのあるタブが替わっていれば、
+// 案内だけを外す。残すと、案内のとおりに打った :w! が、断ったファイルでなく、替わった後のタブのファイルを上書きする。描く前に呼ぶ（render）。
+func (e *Editor) dropWriteHint() {
+	h := e.writeHint
+	switch {
+	case h.bs == nil:
+	case e.message != h.msg:
+		e.writeHint = writeHint{} // もう出していない
+	case !e.writesCurrent(h.bs):
+		e.message, e.writeHint = h.plain, writeHint{}
+	}
 }
 
 // diagnosticList は、diagnostic/list の結果を作る。位置は編集に合わせてずらした、現在のバージョン番号の位置である。

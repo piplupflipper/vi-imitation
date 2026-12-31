@@ -881,11 +881,29 @@ func runFakeExt(mode string, results fakeResults) int {
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
 		// fake.save は、カーソルのあるバッファを buffer/save（skipHooks）で保存させ、結果を表示する。
-		s.Command("fake.save", func(_ context.Context, b *server.Buffer, _ *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
+		// 引数は、空白で区切った次の指定と、最後に置くパスである。パスがあれば、その FIFO に書かれるまで待ってから保存させる。
+		// -hooks は skipHooks を付けない。-quiet は結果を表示しない。-ask は、結果を表示する前に choice/ask で問う。
+		s.Command("fake.save", func(_ context.Context, b *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
+			var args struct{ Text string }
+			if err := json.Unmarshal(p.Args, &args); len(p.Args) > 0 && err != nil {
+				return ext.CommandExecuteResult{}, err
+			}
+			words := strings.Fields(args.Text)
 			id := b.ID()
 			go func() {
-				r, err := s.SaveBuffer(hostCtx, ext.BufferSaveParams{Buffer: id, SkipHooks: true})
-				_ = s.ShowMessage(ext.MessageInfo, fmt.Sprintf("saved=%v err=%v", r.Saved, err))
+				if n := len(words); n > 0 && filepath.IsAbs(words[n-1]) {
+					if _, err := os.ReadFile(words[n-1]); err != nil {
+						_ = s.ShowMessage(ext.MessageError, err.Error())
+						return
+					}
+				}
+				r, err := s.SaveBuffer(hostCtx, ext.BufferSaveParams{Buffer: id, SkipHooks: !slices.Contains(words, "-hooks")})
+				if slices.Contains(words, "-ask") {
+					_, _ = s.AskChoice(hostCtx, ext.ChoiceAskParams{Title: "どれ?", Choices: []ext.Choice{{ID: "a", Label: "A"}, {ID: "b", Label: "B"}}})
+				}
+				if !slices.Contains(words, "-quiet") {
+					_ = s.ShowMessage(ext.MessageInfo, fmt.Sprintf("saved=%v err=%v", r.Saved, err))
+				}
 			}()
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
