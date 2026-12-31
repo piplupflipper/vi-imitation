@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/internal/command"
+	"github.com/piplupflipper/vi-imitation/internal/extmgr"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
@@ -44,7 +45,7 @@ func (p *noticePair) operateFirst() {
 	p.settle()
 	p.e.do(func() {
 		if p.e.op != p.first || p.e.viewOf(p.first).message.Text != "" {
-			p.t.Fatalf("client 1 を操作中にできない（message = %q）", p.e.viewOf(p.first).message.Text)
+			p.t.Errorf("client 1 を操作中にできない（message = %q）", p.e.viewOf(p.first).message.Text)
 		}
 	})
 }
@@ -71,6 +72,47 @@ func (p *noticePair) inHistory(text string) (n int) {
 		n = len(slices.DeleteFunc(slices.Clone(p.e.msgHistory), func(m ui.Message) bool { return !strings.Contains(m.Text, text) }))
 	})
 	return n
+}
+
+// hiddenScenes は、メッセージの行に知らせを出せない場面である。enter で場面に入り、leave で抜ける。
+var hiddenScenes = []struct{ name, enter, leave string }{
+	{"一覧", ":ls<CR>", "<CR>"},
+	{"コマンドライン", ":abc", "<Esc>"},
+	{"検索", "/abc", "<Esc>"},
+}
+
+// checkHeld は、want を含む知らせが、どの client の画面にもまだ出ていないことを確かめてから、client 2 で leave を打ち、
+// client 2 の画面に出ること、履歴には 1 件だけあること、次のキーで消えることを確かめる。
+func (p *noticePair) checkHeld(leave, want string) {
+	p.t.Helper()
+	head := string([]rune(want)[:min(len([]rune(want)), 12)]) // 長い知らせは、画面の幅で切れる
+	p.e.do(func() {
+		for i, term := range []*fakeTerm{p.term, p.b.term.fakeTerm} {
+			// 内訳のポップアップを出していれば、その中に同じ文がある。
+			if s := term.screen(); strings.Contains(s, head) && p.e.viewOf(p.clients()[i]).float == nil {
+				p.t.Errorf("client %d の画面に、出せない間の %q が出た:\n%s", i+1, want, s)
+			}
+		}
+	})
+	p.b.keys(leave)
+	p.settle()
+	if got := p.clientMessage(2); !strings.Contains(got, want) {
+		p.t.Fatalf("%s の後の client 2 の message = %q, want %q", leave, got, want)
+	}
+	p.eventually("client 2 の画面の "+want, func() bool { return strings.Contains(p.b.term.screen(), head) })
+	p.e.do(func() {
+		if got := p.e.viewOf(p.first).message.Text; got != "" {
+			p.t.Errorf("client 1 の message = %q", got)
+		}
+	})
+	if n := p.inHistory(want); n != 1 {
+		p.t.Errorf("履歴の %q = %d 件, want 1 件", want, n)
+	}
+	p.b.keys("l")
+	p.settle()
+	if got := p.clientMessage(2); got != "" {
+		p.t.Errorf("次のキーの後の client 2 の message = %q", got)
+	}
 }
 
 // heldSync は、テストが合図するまで進まない :ext sync を、client 2 で実行できるエディタである。
@@ -191,8 +233,30 @@ func TestExtSyncClient(t *testing.T) {
 	})
 }
 
+// 内訳の無い全体の失敗（ポップアップを開かない）が、実行した client の一覧かコマンドラインの間に届いたら、閉じた後にメッセージの行に出す。
+//
+// req: FR-102
+func TestExtSyncClientFailedHeld(t *testing.T) {
+	for _, sc := range hiddenScenes {
+		t.Run(sc.name, func(t *testing.T) {
+			s := startHeldSync(t)
+			lock := filepath.Join(filepath.Dir(s.conf), extmgr.LockFileName)
+			if err := os.WriteFile(lock, []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s.begin()
+			s.b.keys(sc.enter)
+			s.settle()
+			s.operateFirst()
+			s.readConfig(oneInstall)
+			s.eventually("結果", func() bool { return s.e.extManage.sync == nil })
+			s.checkHeld(sc.leave, "拡張機能の取得に失敗しました: ")
+		})
+	}
+}
+
 // 実行した client が、結果の届いた時点で、hit-enter の問いで一覧を出しているか、コマンドラインを打っている途中なら、それを壊さない。
-// 一覧を出しているときの結果は、履歴に残す。
+// 結果は、履歴に残し、一覧を閉じるかコマンドラインを抜けた後に出す。
 //
 // req: FR-102
 func TestExtSyncClientBusy(t *testing.T) {
@@ -218,6 +282,7 @@ func TestExtSyncClientBusy(t *testing.T) {
 		if n := s.inHistory("[1/1]"); n != 0 {
 			t.Errorf("履歴の進み具合 = %d 件, want 残さない", n)
 		}
+		s.checkHeld("<Esc>", "失敗 1") // 内訳のポップアップと一覧を閉じる
 	})
 	t.Run("一覧。失敗の無い結果", func(t *testing.T) {
 		s := startHeldSync(t)
@@ -234,6 +299,7 @@ func TestExtSyncClientBusy(t *testing.T) {
 		if n := s.inHistory(syncedNone); n != 1 {
 			t.Errorf("履歴の結果 = %d 件, want 1 件", n)
 		}
+		s.checkHeld("<CR>", syncedNone)
 	})
 	t.Run("コマンドライン", func(t *testing.T) {
 		s := startHeldSync(t)
@@ -251,10 +317,10 @@ func TestExtSyncClientBusy(t *testing.T) {
 		s.settle()
 		s.operateFirst()
 		s.readConfig("{}")
-		s.waitNotice(s.second, syncedNone)
+		s.eventually("結果", func() bool { return s.e.extManage.sync == nil })
 		typing("結果の後")
+		s.checkHeld("<Esc>", syncedNone)
 
-		s.b.keys("<Esc>")
 		s.begin()
 		s.b.keys(":abc")
 		s.settle()

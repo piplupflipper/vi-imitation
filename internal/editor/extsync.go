@@ -242,14 +242,14 @@ func (e *Editor) startExtSync(update bool) error {
 }
 
 // showSyncProgress は、:ext sync の進み具合 text を、コマンドを実行した client のメッセージの行に出す。
-// その client が hit-enter の問いで一覧を出していれば、出さずに捨てる（keepsHitEnter）。結果は後で必ず知らせるので、履歴にも残さない。
+// その client が一覧を出しているかコマンドラインを打っていれば、出さずに捨てる（hidesNotice）。結果は後で必ず知らせるので、取っておかず、履歴にも残さない。
 func (e *Editor) showSyncProgress(text string) {
 	job := e.extManage.sync
 	if job == nil {
 		return
 	}
 	e.withView(e.askedClient(job.client), func() {
-		if !e.keepsHitEnter() {
+		if !e.hidesNotice() {
 			e.message = infoMessage(text)
 		}
 	})
@@ -432,20 +432,17 @@ func (e *Editor) extSyncFinished(res extSyncResult) {
 }
 
 // showSyncResult は、:ext sync の結果 m と内訳 report を、読み込んでいる client のメッセージの行とポップアップに出す。
-// 本体の複数行のメッセージ（:ls の一覧など）が hit-enter の問いで待っていれば、m は上書きせずに履歴に残す（showLaterMessage と同じ）。
+// 一覧かコマンドラインの間に届いた m は、後で出す（showNotice）。
 func (e *Editor) showSyncResult(m ui.Message, report []string) {
-	kept := e.keepsHitEnter()
-	if !kept {
-		e.message = m
-	}
 	if m.Level == ui.MessageError {
 		// 本体の誤りは、:messages で読み直せるように履歴に残す（messages.go。#229 のレビューの推奨 6）。内訳も 1 行ずつ残す。
 		e.noteMessage(m)
+	}
+	e.showNotice(heldNotice{msg: m})
+	if m.Level == ui.MessageError {
 		for _, r := range report {
 			e.noteMessage(ui.Message{Text: r, Level: m.Level})
 		}
-	} else if kept {
-		e.noteMessage(m)
 	}
 	if len(report) > 0 && e.cur != nil {
 		// 1 行に収まらない内訳（失敗の理由、警告、起動し直しの要るもの）は、画面の中央のポップアップに出す。

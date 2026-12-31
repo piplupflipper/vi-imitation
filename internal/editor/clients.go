@@ -134,6 +134,8 @@ type viewFields struct {
 	skipNotice skipNotice
 	// offscreenNote は、メッセージの行に出した、画面に出さないバッファを閉じた知らせである（offscreen.go）。
 	offscreenNote offscreenNote
+	// heldNotices は、一覧かコマンドラインの間に届いたので、後で出す知らせである（heldnotice.go）。届いた順に並ぶ。
+	heldNotices []heldNotice
 	// float は、出しているポップアップである（popup.go）。nil なら出していない。
 	float *floatState
 	// panes は、この client を元の client にして、拡張機能が pane/open で端末多重化ソフトのペインに開いた部品を、開いた順に並べたものである
@@ -1041,6 +1043,7 @@ func (e *Editor) removeClient(c *clientView) {
 	if e.op == nil {
 		e.useClient(e.view)
 	}
+	e.passNotices(c)
 	// c のために拡張機能が diff/start で分割したペインの client も閉じる（FR-400）。
 	// c のために pane/open で開いたペインの部品は、上で c の panes として閉じた。
 	e.closeDerived(c)

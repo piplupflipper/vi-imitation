@@ -1157,6 +1157,7 @@ func (e *Editor) renderIdle() {
 		signal(e.keys.ready)
 		return
 	}
+	e.flushNotices()
 	e.render()
 }
 
