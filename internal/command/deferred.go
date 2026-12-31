@@ -83,9 +83,10 @@ type HeldRepeat struct{ repeat repeatState }
 
 // HoldRepeat は、再生を止めた（ErrQueryPending）直後の値の控えを返す。
 //
-// 止めた操作を実行し直さずに、残りだけを ContinueReplay で続けるか AbortReplay で止める呼び出し側が使う。続ける State は、止めた State と
-// 同じとは限らず、待つ間に別の client の値を引き継いで（TakeOverShared）いることがあるので、続ける前に RestoreRepeat で戻す。
-// 操作を実行し直すとき（ResumeReplay）は、Deferred が控えを持つので要らない。
+// 残りを続ける State は、止めた State と同じとは限らず、待つ間に別の client の値を引き継いで（TakeOverShared）いることがあるので、
+// 呼び出し側（internal/editor）が、続けるか止める前に RestoreRepeat で戻す。
+// 操作を実行し直す State には、ResumeReplay が Deferred の控えを戻す。その操作が別の State（待つ間に開いたポップアップ）へ移って
+// 続くことがあるので、呼び出し側は、このときも移る先の State に戻す。
 //
 // req: FR-19
 func (s *State) HoldRepeat() HeldRepeat { return HeldRepeat{repeat: s.repeatState()} }
