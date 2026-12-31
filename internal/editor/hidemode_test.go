@@ -64,13 +64,13 @@ func TestHideInInsertScreen(t *testing.T) {
 	h.screenHas("抜けた最初の描画（ずらした一覧）", "ABx b @d y")
 	h.e.do(func() {
 		bs := h.cur()
-		if bs.concealLayers["md"] == nil || bs.virtLayers["md"] == nil {
+		if bs.conceals.layers["md"] == nil || bs.virtualTexts.layers["md"] == nil {
 			t.Error("インサートモードの間に一覧を消した")
 		}
 	})
 }
 
-// インサートモードの窓の仮想テキストの表（virtInsert）も、インサートモードの間の編集でずらした後に覚えを捨てる。
+// インサートモードの窓の仮想テキストの表（displayLayers の insert）も、インサートモードの間の編集でずらした後に覚えを捨てる。
 // 2 つの拡張機能の仮想テキストが同じ行にあると、表はその行の合わせた描く形を覚える（ui.VirtualTexts の merged）ので、
 // 捨てないと、打つ前の位置で描き続ける。
 //

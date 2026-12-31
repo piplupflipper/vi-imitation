@@ -39,7 +39,7 @@ func vtBenchEditor(b *testing.B, n, perLine int) (*Editor, *bufferState) {
 
 // vtBenchRender は、cur の位置にカーソルを置いた画面を描く。
 func vtBenchRender(r *ui.Renderer, bs *bufferState, cur buffer.Position) {
-	r.Render(&ui.Frame{Text: bs.buf, LineLayout: ui.LineLayout{TabStop: 8, Virtual: bs.virtView}, Cursor: cur, Mode: ui.ModeInsert})
+	r.Render(&ui.Frame{Text: bs.buf, LineLayout: ui.LineLayout{TabStop: 8, Virtual: bs.virtualTexts.view}, Cursor: cur, Mode: ui.ModeInsert})
 }
 
 // benchVirtualTextInsert は、n 行のバッファの中ほどの行に 1 文字ずつ入れる時間を測る。
