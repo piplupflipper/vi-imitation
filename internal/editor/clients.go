@@ -50,6 +50,7 @@ import (
 //
 // editor/open、message/show、choice/ask、期限 0 の問い合わせの結果は、その拡張機能へ最後に問い合わせを始めた client に出す（extView。仮）。
 // ホバー（popup/show）は、そのバッファをカーソルのあるタブに持つ client に出す。
+// :ext sync の進み具合と結果、:ext restart の結果は、コマンドを実行した client に出す（askedClient）。
 // 外部のコマンド（:{range}! と :r !）の実行中は、コマンドを打った client のキーだけを列に残し、他の client のキーは処理する（仮。基本設計 4.9）。
 // 外部のコマンドと、再生中の拡張機能の応答の待ち（replayWait）は、待っている client の <C-c> だけで中断する（interruptShell、interruptReplay）。
 // マクロの再生のキーを解釈している間と、再生中でない応答の待ち（Editor.wait）は、イベントループを止めるが、操作中の client の <C-c> だけで中断する。

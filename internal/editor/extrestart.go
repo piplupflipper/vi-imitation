@@ -109,22 +109,14 @@ func (e *Editor) takeRestart(ev *exthost.StateChange) *clientView {
 		return e.op
 	}
 	delete(e.extManage.restarts, ev.Extension)
-	return e.restartAsker(c)
-}
-
-// restartAsker は、:ext restart の結果を知らせる client を返す。記録した client の c が無いか終わっていれば、操作中の client にする。
-func (e *Editor) restartAsker(c *clientView) *clientView {
-	if c == nil || c.detached {
-		return e.op
-	}
-	return c
+	return e.askedClient(c)
 }
 
 // restartRefused は、:ext restart が、宣言ファイルを確かめた結果、動いている拡張機能を止めなかったことを、実行した client に知らせる。
 //
 // req: FR-505, FR-524
 func (e *Editor) restartRefused(ev *exthost.RestartRefused) {
-	c := e.restartAsker(e.extManage.restarts[ev.Extension])
+	c := e.askedClient(e.extManage.restarts[ev.Extension])
 	delete(e.extManage.restarts, ev.Extension)
 	text := fmt.Sprintf("拡張機能 %s は、%s", ev.Extension, manifestRefusal(ev.Err, "起動し直しませんでした", "反映するには"))
 	e.withView(c, func() { e.showError(errors.New(text)) })

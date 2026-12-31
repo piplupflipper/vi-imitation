@@ -132,6 +132,15 @@ func (e *Editor) showLaterMessage(m ui.Message) {
 	e.message = m
 }
 
+// askedClient は、利用者のキーから始まらない知らせを、それを頼んだ client c に出すときに、出す client を返す（#979）。
+// c が無いか終わっていれば、操作中の client にする。知らせがどの client にも出ないことを避けるためである。
+func (e *Editor) askedClient(c *clientView) *clientView {
+	if c == nil || c.detached {
+		return e.op
+	}
+	return c
+}
+
 // keepsHitEnter は、読み込んでいる client が、hit-enter の問いで本体の複数行のメッセージ（拡張機能のメッセージでないもの）を出して
 // 待っているかを返す。そのメッセージは、利用者が次のキーを打つまで、後から届いた知らせで上書きしない。
 // 利用者が打った :ls の一覧が、続けて届いた知らせ（diff/start の「見比べます」）で、読む前に消えたため
