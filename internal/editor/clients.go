@@ -134,8 +134,10 @@ type viewFields struct {
 	skipNotice skipNotice
 	// offscreenNote は、メッセージの行に出した、画面に出さないバッファを閉じた知らせである（offscreen.go）。
 	offscreenNote offscreenNote
-	// heldNotices は、一覧かコマンドラインの間に届いたので、後で出す知らせである（heldnotice.go）。届いた順に並ぶ。
+	// heldNotices は、出せない間に届いたので、後で出す知らせである（heldnotice.go）。届いた順に並ぶ。
 	heldNotices []heldNotice
+	// shownNotice は、最後にメッセージの行に出した知らせである（heldnotice.go）。message と違えば、もう出していない。
+	shownNotice shownNotice
 	// float は、出しているポップアップである（popup.go）。nil なら出していない。
 	float *floatState
 	// panes は、この client を元の client にして、拡張機能が pane/open で端末多重化ソフトのペインに開いた部品を、開いた順に並べたものである
@@ -683,6 +685,7 @@ func (e *Editor) escapeInput() {
 	}
 	e.dismissFloat(editcmd.Esc)
 	e.regList = nil
+	e.reholdNotice()
 	e.message = noMessage
 	for range escapeInputMax {
 		st := e.cur.state

@@ -249,6 +249,7 @@ func (e *Editor) shellFinished(o shellOutcome) {
 	case lost:
 		err = stop
 	}
+	e.reholdNotice() // 待つだけの client のタブを編集していた間（reclaimed）に出した知らせ
 	e.message = noMessage
 	// 分割したペインで打ったコマンドなら、続きもそのペインで働かせる（keyReplayAnswered と同じ）。元のタブで続けると、ペインに向けたキーが
 	// 本文を書き換える。

@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -10,10 +11,14 @@ import (
 
 // 見せられない間に届いた、利用者のキーから始まらない知らせを取っておく仕組みである（#979。基本設計 8 章）。
 //
-// client が一覧（:ls など）を hit-enter の問いで出している間は、知らせで一覧を上書きしない。コマンドラインか検索を打っている間は、
-// メッセージの行を描かず、次のキーでメッセージを消す。:! に端末を渡している間は、何も描かない。どの間に届いた知らせも、そのままでは利用者に見えないので、
-// client ごとに取っておき（showNotice）、一覧を閉じるかコマンドラインを抜けた後の描画の前に、メッセージの行に出す（flushNotices）。
+// 本体は、メッセージの行を描かない間（コマンドラインの入力、問いなど）と、利用者のキーを待たずにメッセージの行を消すか替える間
+// （外部のコマンドの終わりを待つ間など）がある。その間に届いた知らせは、そのままでは利用者に見えない。
+// そこで、client ごとに取っておき（showNotice）、出せるようになった後の描画の前に、メッセージの行に出す（flushNotices）。
+// 一覧（hit-enter の問い）を出している間も、一覧を上書きせずに取っておく。どの間かは hidesNotice が決める。
 // 履歴（:messages）には、届いた時点で 1 回だけ残す。
+//
+// 出すときは、必ず 1 行にする。複数行にすると hit-enter の問いになり、利用者が続けて打った <CR> か <Space> を飲み込んで、
+// 編集の結果が変わるためである（PR #1214 の再レビュー）。
 //
 // 対象は、:ext sync の結果である。進み具合と、拡張機能の message/show は取っておかない。
 
@@ -24,13 +29,30 @@ type heldNotice struct {
 	redo func() ui.Message
 }
 
-// hidesNotice は、読み込んでいる client のメッセージの行に、今は知らせを出せないかを返す。
-// 一覧を出している、コマンドラインモードである、端末を外部のコマンド（:!）に渡している、のどれかのときである。
+// shownNotice は、メッセージの行に出した知らせである。キーによらずに消すときに、取っておき直すのに使う（reholdNotice）。
+type shownNotice struct {
+	// msg は、メッセージの行に出した文で、n は元の知らせである。
+	msg ui.Message
+	n   heldNotice
+}
+
+// hidesNotice は、読み込んでいる client のメッセージの行に、今は知らせを出せないかを返す。次のどれかのときである。
+//
+//   - 問いを出している（どの client の問いでも、すべての client のメッセージの行を問いか案内で替える）
+//   - 複数行のメッセージを hit-enter の問いで出しているか、コマンドラインモード（: と / と ?、囲みの文字列の入力）である
+//   - キーの処理を止めて、外部のコマンド、マクロの再生、補完、窓などを待っている（keyAllowed）。終わりに、続きの処理が行を替える
+//   - キーマップの途中のキーが、時間切れで確定するのを待っている
+//   - :terminal.popup の窓のために、この client のキーを捨てている（行に案内を出す）か、シェルの背面で止まっている
+//   - client が終わる途中である。外すときに、ほかの client へ引き継ぐ（passNotices）
 func (e *Editor) hidesNotice() bool {
-	if s := e.shell; s != nil && s.client == e.view && s.terminal && !s.reclaimed {
-		return true // 終わったときに、shellFinished がメッセージの行を消す
+	c := e.view
+	switch {
+	case e.asking() || e.activeChoice() != nil,
+		e.quit || c.inputClosed,
+		c.popupHold != 0 || c.suspendID != 0:
+		return true
 	}
-	return e.keepsHitEnter() || e.cur != nil && e.cur.state.Mode() == command.ModeCommandLine
+	return e.hitEnter() || e.cur.state.Mode() == command.ModeCommandLine || e.remap.pendingKeys() || !e.keyAllowed(c)
 }
 
 // showNotice は、利用者のキーから始まらない知らせ n を、読み込んでいる client のメッセージの行に出す。
@@ -38,7 +60,7 @@ func (e *Editor) hidesNotice() bool {
 // 呼び出し側が n を履歴の最後に残してあれば、二重には残さない。
 func (e *Editor) showNotice(n heldNotice) {
 	if !e.hidesNotice() {
-		e.message = n.msg
+		e.message, e.shownNotice = n.msg, shownNotice{msg: n.msg, n: n}
 		return
 	}
 	if h := e.msgHistory; len(h) == 0 || h[len(h)-1] != n.msg {
@@ -47,81 +69,73 @@ func (e *Editor) showNotice(n heldNotice) {
 	e.holdNotice(n)
 }
 
-// holdNotice は、読み込んでいる client に n を取っておく。同じ文を既に取っておいてあれば、足さない。
+// holdNotice は、読み込んでいる client に n を、最後に届いたものとして取っておく。同じ文を既に取っておいてあれば、それと入れ替える。
 func (e *Editor) holdNotice(n heldNotice) {
-	if !slices.ContainsFunc(e.heldNotices, func(o heldNotice) bool { return o.msg == n.msg }) {
-		e.heldNotices = append(e.heldNotices, n)
+	e.heldNotices = append(slices.DeleteFunc(e.heldNotices, func(o heldNotice) bool { return o.msg == n.msg }), n)
+}
+
+// reholdNotice は、読み込んでいる client のメッセージの行を、その client のキーによらずに消す前に呼ぶ。
+// 知らせを出したままなら、取っておき直し、次の描画の前にもう一度出す。
+func (e *Editor) reholdNotice() {
+	if s := e.shownNotice; s.msg.Text != "" && e.message == s.msg {
+		e.holdNotice(s.n)
 	}
 }
 
 // flushNotices は、取っておいた知らせを、出せるようになったすべての client のメッセージの行に出す。描画の前に呼ぶ（renderIdle）。
-// 問いに答えている間と、外部のコマンドやマクロの再生などを待ってキーの処理を止めている間（suspension）は、
-// 続く処理がメッセージの行を替えるので、終わるまで取っておく。
 func (e *Editor) flushNotices() {
 	if !slices.ContainsFunc(e.clients, func(c *clientView) bool { return len(e.viewOf(c).heldNotices) > 0 }) {
 		return
 	}
-	if e.asking() || e.activeChoice() != nil {
-		return
-	}
 	e.eachView(func(*clientView) {
-		if len(e.heldNotices) > 0 && !e.quit && e.suspension() == nil && !e.hidesNotice() {
+		if len(e.heldNotices) > 0 && !e.hidesNotice() {
 			e.showHeldNotices()
 		}
 	})
 }
 
-// showHeldNotices は、読み込んでいる client の、取っておいた知らせを、次の規則でメッセージの行に出す。
+// showHeldNotices は、読み込んでいる client の、取っておいた知らせから 1 件を選び、1 行でメッセージの行に出す。
 //
-//   - 誤りと警告があれば、それだけを出す。2 件以上なら、:messages と同じく 1 件 1 行にし、hit-enter の問いで待つ
-//   - 無ければ、ふつうの知らせの最後の 1 件を出す
+//   - 誤りと警告を、ふつうの知らせより優先する。同じ優先なら、最後に届いたものを選ぶ
+//   - ほかの件数を「（ほか N 件。:messages）」と後ろに足す。大事な文を先に置き、画面の幅で切れても読めるようにする
 //
 // コマンドラインを抜けたキーのコマンドなどが、メッセージの行に先に出したもの（now）があれば、次のとおりにする。
 //
-//   - now がふつうの知らせなら、誤りと警告で上書きし、now（検索の件数を除く）を履歴に残す
-//   - now も誤りか警告なら、now を 1 行目にし、取っておいたものを後に続ける
-//   - 取っておいたのがふつうの知らせだけなら、now を残す（取っておいたものは、届いた時点で履歴に残してある）
+//   - 誤りか警告を取っておいたなら、それを出し、now（検索の件数を除く）を履歴に残す。now も誤りか警告なら、ほかの件数に数える
+//   - ふつうの知らせだけなら、now を残す（取っておいたものは、届いた時点で履歴に残してある）
 func (e *Editor) showHeldNotices() {
 	held, now := e.heldNotices, e.message
 	e.heldNotices = nil
-	var urgent []ui.Message
-	var last ui.Message
+	urgent := func(m ui.Message) bool { return m.Level != ui.MessageInfo }
+	var pick heldNotice
+	var m ui.Message
+	count := 0
 	for _, n := range held {
-		m := n.msg
+		text := n.msg
 		if n.redo != nil {
-			m = n.redo()
+			text = n.redo()
 		}
-		last = m
-		if m.Level != ui.MessageInfo {
-			urgent = append(urgent, m)
-		}
-	}
-	switch {
-	case len(urgent) == 0 && now.Text != "":
-		return
-	case len(urgent) == 0:
-		e.message = last
-		return
-	case now.Text == "":
-	case now.Level != ui.MessageInfo:
-		if !slices.Contains(urgent, now) {
-			urgent = slices.Insert(urgent, 0, now)
-		}
-	case now.Right == "" && !slices.Contains(e.msgHistory, now): // 検索の件数（Right のあるもの）は残さない
-		e.noteMessage(now)
-	}
-	if len(urgent) == 1 {
-		e.message = urgent[0]
-		return
-	}
-	lines, level := make([]string, len(urgent)), ui.MessageWarning
-	for i, m := range urgent {
-		lines[i] = strings.ReplaceAll(m.Text, "\n", " ")
-		if m.Level == ui.MessageError {
-			level = ui.MessageError
+		count++
+		if count == 1 || urgent(text) || !urgent(m) {
+			pick, m = n, text
 		}
 	}
-	e.message = ui.Message{Text: strings.Join(lines, "\n"), Level: level}
+	if now.Text != "" {
+		if !urgent(m) {
+			return
+		}
+		if now.Right == "" && !slices.Contains(e.msgHistory, now) { // Right のあるものは、検索の件数である
+			e.noteMessage(now)
+		}
+		if urgent(now) && now != m {
+			count++
+		}
+	}
+	m.Text = strings.ReplaceAll(strings.TrimRight(m.Text, "\n"), "\n", " ")
+	if count > 1 {
+		m.Text += fmt.Sprintf("（ほか %d 件。:messages）", count-1)
+	}
+	e.message, e.shownNotice = m, shownNotice{msg: m, n: pick}
 }
 
 // passNotices は、外した client c に取っておいた誤りと警告を、操作中の client に引き継ぐ。どの画面にも出ないことを避けるためである。
