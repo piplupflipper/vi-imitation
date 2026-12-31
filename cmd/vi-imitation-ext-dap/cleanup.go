@@ -46,7 +46,7 @@ func (d *debugger) shutdown() {
 		after := d.afterEnd
 		d.afterEnd = nil
 		// 拡張機能が終わるので、対象が置いていった子孫も残さない（main でも、本体の終了で拡張機能が終わり、子孫も止まった。#677）。
-		d.stopLingeringLocked()
+		d.stopLingeringLocked(nil)
 		d.mu.Unlock()
 		d.endAfterEnd(after, "")
 		if s == nil {
@@ -99,9 +99,15 @@ func (d *debugger) lingerAdapter(s *session, p *adapterProc) {
 // stopLingeringLocked は、利用者が次のデバッグを始めるか、始め直すか、拡張機能が終わるときに、前のデバッグの見張りが残している
 // 子孫をすぐ止めさせる（#677）。今のセッションには noLinger を立て、アダプターが終わったらすぐ止めさせる。
 // 次のデバッグと、ポートやファイルを取り合わないためである。mu を持って呼ぶ。
-func (d *debugger) stopLingeringLocked() {
+//
+// restarted は、restart の request で始め直し、次の実行でも同じアダプターを使い続けるセッションである（無ければ nil）。noLinger を立てない。
+// 立てると、アダプターが終わるときに、次の実行の対象が置いていった子孫まで、すぐ止めることになる（#1154）。
+// 前の実行の対象が置いていった子孫も、このアダプターが動いている間は止めない（#1216）。
+func (d *debugger) stopLingeringLocked(restarted *session) {
 	for _, s := range d.sessions {
-		s.noLinger.Store(true)
+		if s != restarted {
+			s.noLinger.Store(true)
+		}
 	}
 	for p := range d.lingering {
 		p.stopDescendants()

@@ -139,6 +139,8 @@ type fakeOptions struct {
 	// LeaveStdout は、LeaveChildren の sh に、アダプターの標準出力（stdio では DAP の接続の書き込み口）を引き継がせる（#781）。
 	// 無ければ、sh の標準入出力は /dev/null である。
 	LeaveStdout bool `json:"leaveStdout"`
+	// LeaveOnRestart は、restart を受けたときに、始め直す前のデバッグ対象も LeaveChildren の子を置いていく（#1154）。
+	LeaveOnRestart bool `json:"leaveOnRestart"`
 	// NoDisconnectReply は、disconnect に応答せず、終わらない（応答の来ないアダプターの代役。#677）。
 	NoDisconnectReply bool `json:"noDisconnectReply"`
 	// ExitCodeOnStop は、0 でなければ、terminateDebuggee を true にした disconnect で、応答の前に、この終了コードの exited の event を
@@ -553,6 +555,9 @@ func (a *adapter) handle(m *message) {
 		a.output("console", fmt.Sprintf("initialize supportsStartDebuggingRequest=%v\n", args.SupportsStartDebuggingRequest))
 	case "restart":
 		a.output("console", fmt.Sprintf("restart args %s\n", m.Arguments))
+		if a.opts.LeaveOnRestart {
+			a.leaveChildren()
+		}
 		a.respond(m, nil)
 		if flagCaps.restartFail {
 			// dlv 1.27.2 の onRestartRequest と同じく、成功の応答の後に、同じ request へ失敗の応答を送り、セッションを終える。

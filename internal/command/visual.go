@@ -547,8 +547,13 @@ func (s *State) visualOperator(cmd editcmd.Command) error {
 	}
 	// 範囲の大きさは、. が繰り返す値（s.dot）と組で使うので、. の対象になる値のときだけ記録する。
 	// ヤンクや失敗したオペレーターで上書きすると、直前の変更の . が別の大きさの範囲に働く（Vim の vld0vllly0. は 2 文字を消す。#167）。
-	// c のようにインサートモードへ移る値は、s.dot をインサートモードを抜けるときに記録するが、範囲の大きさはここで記録しておく。
-	if err == nil && repeatable(cmd) {
+	// c のようにインサートモードへ移る値は、s.dot をインサートモードを抜けるときに記録するので、範囲の大きさも入力の状態に預けて、
+	// 一緒に記録する（recordInsertDot）。
+	switch {
+	case err != nil || !repeatable(cmd):
+	case s.mode == ModeInsert:
+		s.insert.visual = &ext
+	default:
 		s.dotVisual = ext
 	}
 	return err
