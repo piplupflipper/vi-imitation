@@ -115,6 +115,31 @@ func TestClientsShareRegistersMacroDot(t *testing.T) {
 	}
 }
 
+// A がビジュアルモードの c で入力している間に、B で打った . は、A の直前のオペレーター（Vjjd）を、3 行の範囲に実行する。
+// c の範囲の大きさ（1 文字）は、A が入力を終えるまで使わない（#1212）。
+//
+// req: FR-06, FR-58
+func TestClientsShareDotDuringVisualChange(t *testing.T) {
+	const text = "1\n2\n3\n4\n5\n"
+	dir := writeFiles(t, map[string]string{"a.txt": text, "b.txt": text})
+	h := start(t, Config{WorkDir: dir}, "a.txt")
+	b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
+	h.keys("Vjjdvc")
+	h.settle()
+	b.keys(".")
+	h.settle()
+	if got := h.bufferText("b.txt"); got != "4\n5" {
+		t.Errorf("A の入力の途中の B の .: b.txt = %q, want %q", got, "4\n5")
+	}
+	h.keys("X<Esc>")
+	h.settle()
+	b.keys(".")
+	h.settle()
+	if a, b := h.bufferText("a.txt"), h.bufferText("b.txt"); a != "X\n5" || b != "X\n5" {
+		t.Errorf("A の入力の後の B の .: a.txt = %q, b.txt = %q, want %q", a, b, "X\n5")
+	}
+}
+
 // マクロの記録の途中に他の client で打ったキーは、記録しない（基本設計 10 章の仮の扱い）。
 // 記録しているのは記録を始めた client だけで、ステータス行の recording もその client にだけ出す。
 //
