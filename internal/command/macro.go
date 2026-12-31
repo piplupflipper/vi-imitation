@@ -272,8 +272,19 @@ func (s *State) AbortReplay(segs []ReplaySegment, err error) Result {
 // 区切りの Dot の印に来たら、ドットリピートの対象をその値にする。
 // 再生がまた止まった（suspendsReplay）ら、まだ再生していない区切りを Result.Remaining に足す。
 // 失敗したら（呼ぶ前に失敗していた場合も）、残りの印のうち最後のもの（いちばん外側の再生）を対象にする（FR-57）。
+//
+// 印を処理する前に、play と同じく、待っている曖昧なキーの列（操作の表に xp があるときの x）を確定させて実行する（settle）。
+// 後で実行すると、その変更が、再生した値の代わりにドットリピートの対象になる。入れ子の内側の再生では、外側のキーとつながって、
+// 別の操作にもなる（#1211）。その実行が再生を止めたら（suspendsReplay）、印は Result.Remaining に残る。
+//
+// req: FR-57
 func (s *State) playSegments(segs []ReplaySegment) {
+	outer := s.playDepth
+	defer func() { s.playDepth = outer }()
 	for i, seg := range segs {
+		if (seg.Dot != nil || s.res.Err != nil) && !suspendsReplay(s.res.Err) {
+			s.settle()
+		}
 		if s.res.Err != nil {
 			s.stopSegments(segs[i:])
 			return
@@ -282,11 +293,9 @@ func (s *State) playSegments(segs []ReplaySegment) {
 			s.finishPlayDot(seg.Dot)
 			continue
 		}
-		// 止める前に再生していた深さで続ける（ReplaySegment.Depth）。
-		depth := s.playDepth
+		// 止める前に再生していた深さで続ける（ReplaySegment.Depth）。続く印の前の settle も、この深さで実行する。
 		s.playDepth = max(seg.Depth, 1)
 		s.playKeys(seg.Keys, seg.Count)
-		s.playDepth = depth
 	}
 }
 
