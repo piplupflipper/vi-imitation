@@ -97,24 +97,10 @@ func (e *Editor) floatKey(f *floatState, k editcmd.Key, insert bool) (bool, []ed
 		}
 		return e.popupKey(f, k, f.bs.state)
 	}
-	if f.kind == floatFinder && len(f.pending) == 0 && len(f.count) == 0 {
-		if done := e.finderKey(f, k, insert); done {
-			return true, nil
-		}
-	}
-	if f.kind == floatConsole && len(f.pending) == 0 && len(f.count) == 0 {
-		if done, held := e.consoleKey(f, k, insert); done || len(held) > 0 {
-			return done, held
-		}
+	if done, held := f.kind.part().keyFirst(e, f, k, insert); done || len(held) > 0 {
+		return done, held
 	}
 	if insert {
-		if f.kind == floatInput && k == editcmd.Special(editcmd.CodeEnter) {
-			e.selectFloat(f)
-			return true, nil
-		}
-		if (f.kind == floatInput || f.kind == floatFinder) && e.inputLineKey(f, k) {
-			return true, nil
-		}
 		// プレビューのスクロール（<S-Down> など。FR-159）。インサートモードの State は提供者へ振り分ける操作を実行しないので、ここで引く。
 		return e.previewInsertKey(f, k), nil
 	}
@@ -144,6 +130,18 @@ func (e *Editor) floatKey(f *floatState, k editcmd.Key, insert bool) (bool, []ed
 		return e.consoleNormalKey(f, k), nil
 	}
 	return false, nil
+}
+
+// midKeys は、部品 f が popupKeys の列か回数の途中である（次のキーを popupKey が続きとして見る）かを返す。
+func (f *floatState) midKeys() bool { return len(f.pending) > 0 || len(f.count) > 0 }
+
+// selectKey は、キー k が <CR> なら、部品 f のカーソルの行の項目か、入力の行の中身を選び（selectFloat）、true を返す。
+func (e *Editor) selectKey(f *floatState, k editcmd.Key) bool {
+	if k != editcmd.Special(editcmd.CodeEnter) {
+		return false
+	}
+	e.selectFloat(f)
+	return true
 }
 
 // ファインダーの一覧のカーソルを動かすキー（fzf の既定の割り当てに合わせた。仮）。
