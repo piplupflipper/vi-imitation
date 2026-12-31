@@ -291,7 +291,8 @@ func (e *Editor) applyCheck(rs []fileResult) bool {
 // :w の確認（writeConflict）では変わったままに扱う（Vim 9.1 で、W11 に OK と答えた後の :w は警告を出す）。
 //
 // 知らせは、バッファをタブに持つ client に出す（#979）。どの client のタブでもなければ、操作中の client に出す（askedClient）。
-// その client が hit-enter の問いで一覧を出していれば、上書きせずに履歴に残す（showLaterMessage）。
+// その client が一覧を出しているかコマンドラインを打っていれば、履歴に残し、出せるようになるまで取っておく（showNotice）。
+// 取っておく間に、別の client で W11〜W13 の問いに答えたか、書き出しか読み直しで食い違いが無くなったら、その警告は出さない。
 // ask（:checktime が求めた確認で、続けて askNotice が問う）なら、W11〜W13 の警告だけは、問いと同じく操作中の client に出す。
 // バッファの client に出すと、別の client で問いに答えた後も、済んだ変更の警告がその画面に残るためである。
 //
@@ -303,13 +304,17 @@ func (e *Editor) checkFile(r fileResult, ask bool) {
 	owner := e.askedClient(bs.owner)
 	if !now.exists {
 		e.withView(owner, func() {
-			e.showLaterMessage(warnMessage(fmt.Sprintf("E211: ファイル \"%s\" はもう存在しません", e.shortName(bs))))
+			e.showNotice(heldNotice{msg: warnMessage(fmt.Sprintf("E211: ファイル \"%s\" はもう存在しません", e.shortName(bs)))})
 		})
 		return
 	}
 	if !bs.buf.Modified() {
 		if r.readErr != nil {
-			e.withView(owner, func() { e.showLaterError(fmt.Errorf("%s を読めません: %w", e.shortName(bs), r.readErr)) })
+			e.withView(owner, func() {
+				m := ui.Message{Text: fmt.Sprintf("%s を読めません: %v", e.shortName(bs), r.readErr), Level: ui.MessageError}
+				e.noteMessage(m) // showError と同じく、いつも履歴に残す
+				e.showNotice(heldNotice{msg: m})
+			})
 			return
 		}
 		if sameContent(bs.buf, r.b) {
@@ -321,7 +326,7 @@ func (e *Editor) checkFile(r fileResult, ask bool) {
 			e.reloadFromDisk(bs, r.b)
 			bs.setDisk(now)
 			e.withView(owner, func() {
-				e.showLaterMessage(infoMessage(fmt.Sprintf("\"%s\" は外で変更されたので読み直しました", e.shortName(bs))))
+				e.showNotice(heldNotice{msg: infoMessage(fmt.Sprintf("\"%s\" は外で変更されたので読み直しました", e.shortName(bs)))})
 			})
 			return
 		}
@@ -331,7 +336,15 @@ func (e *Editor) checkFile(r fileResult, ask bool) {
 	if ask {
 		owner = e.op
 	}
-	e.withView(owner, func() { e.showLaterMessage(warnMessage(e.changedText(bs) + " (:checktime で確かめる)")) })
+	e.withView(owner, func() {
+		m := warnMessage(e.changedText(bs) + " (:checktime で確かめる)")
+		e.showNotice(heldNotice{msg: m, redo: func() ui.Message {
+			if bs.notice == "" {
+				return noMessage
+			}
+			return m
+		}})
+	})
 }
 
 // changedText は、外で変わったファイルのバッファ bs の、W11〜W13 の警告の文を返す。

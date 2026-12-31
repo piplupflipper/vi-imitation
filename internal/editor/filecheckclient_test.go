@@ -134,4 +134,90 @@ func TestFileCheckClientKeepsListing(t *testing.T) {
 	if n := p.inHistory("読み直しました"); n != 1 {
 		t.Errorf("履歴の知らせ = %d 件, want 1 件", n)
 	}
+	p.checkHeld("<CR>", "読み直しました")
+}
+
+// バッファをタブに持つ client が一覧、コマンドライン、検索の間に届いた知らせは、抜けた後に、その client のメッセージの行に出す。
+//
+// req: FR-08
+func TestFileCheckClientHeld(t *testing.T) {
+	no := false
+	rewrite := func(p *noticePair, path string) { writeExternal(p.t, path, "new\n") }
+	remove := func(p *noticePair, path string) {
+		if err := os.Remove(path); err != nil {
+			p.t.Fatal(err)
+		}
+	}
+	for _, kind := range []struct {
+		name   string
+		cfg    Config
+		keys   string
+		change func(p *noticePair, path string)
+		want   string
+	}{
+		{"読み直し", Config{}, "l", rewrite, `"b.txt" は外で変更されたので読み直しました`},
+		{"消えたファイル", Config{}, "l", remove, `E211: ファイル "b.txt" はもう存在しません`},
+		{"読めないファイル", Config{}, "l", func(p *noticePair, path string) {
+			remove(p, path)
+			if err := os.Mkdir(path, 0o700); err != nil {
+				p.t.Fatal(err)
+			}
+		}, "b.txt を読めません: "},
+		{"W11", Config{AutoRead: &no}, "l", rewrite, `W11: 警告: 編集を始めた後にファイル "b.txt" が変更されました (:checktime で確かめる)`},
+		{"W12", Config{}, "x", rewrite, `W12: 警告: ファイル "b.txt" が変更され、バッファも変更されています (:checktime で確かめる)`},
+	} {
+		for _, sc := range hiddenScenes {
+			t.Run(kind.name+"/"+sc.name, func(t *testing.T) {
+				kind.cfg.CheckInterval = -1
+				p := startNoticePair(t, kind.cfg)
+				p.b.keys(kind.keys + sc.enter)
+				p.settle()
+				p.operateFirst()
+				kind.change(p, filepath.Join(p.dir, "b.txt"))
+				p.checkFiles()
+				p.checkHeld(sc.leave, kind.want)
+			})
+		}
+	}
+	t.Run("W13", func(t *testing.T) {
+		p := startNoticePair(t, Config{CheckInterval: -1, AutoRead: &no})
+		p.b.keys(":e c.txt<CR>:abc")
+		p.settle()
+		p.operateFirst()
+		writeExternal(t, filepath.Join(p.dir, "c.txt"), "new\n")
+		p.checkFiles()
+		p.checkHeld("<Esc>", `W13: 警告: 編集を始めた後にファイル "c.txt" が作成されました (:checktime で確かめる)`)
+	})
+}
+
+// checkFiles は、外での変更を 1 回確かめ、結果を反映し終えるまで待つ。
+func (p *noticePair) checkFiles() {
+	p.t.Helper()
+	p.e.do(func() { p.e.startCheck(false) })
+	p.eventually("外での変更の確認", func() bool { return !p.e.fileCheck.running })
+}
+
+// 取っておいた W11〜W13 の警告は、出すまでの間に別の client で問いに答えたら、済んだ変更の警告なので出さない。
+//
+// req: FR-08
+func TestFileCheckClientHeldAnswered(t *testing.T) {
+	no := false
+	p := startNoticePair(t, Config{CheckInterval: -1, AutoRead: &no})
+	p.b.keys(":abc")
+	p.settle()
+	p.operateFirst()
+	writeExternal(t, filepath.Join(p.dir, "b.txt"), "new\n")
+	p.checkFiles()
+	p.keys(":checktime<CR>")
+	p.settle()
+	if q := p.promptText(); !strings.HasPrefix(q, "W11") {
+		t.Fatalf(":checktime の問い = %q", q)
+	}
+	p.keys("l")
+	p.settle()
+	p.b.keys("<Esc>")
+	p.settle()
+	if got := p.clientMessage(2); got != "" {
+		t.Errorf("client 2 の message = %q", got)
+	}
 }

@@ -20,7 +20,7 @@ import (
 // 出すときは、必ず 1 行にする。複数行にすると hit-enter の問いになり、利用者が続けて打った <CR> か <Space> を飲み込んで、
 // 編集の結果が変わるためである（PR #1214 の再レビュー）。
 //
-// 対象は、:ext sync の結果と、拡張機能の buffer/save の誤りと知らせである。:ext sync の進み具合と、拡張機能の message/show は取っておかない。
+// 対象は、:ext sync の結果、拡張機能の buffer/save の誤りと知らせ、外での変更の知らせである。:ext sync の進み具合と、拡張機能の message/show は取っておかない。
 
 // heldNotice は、取っておいた知らせである。
 type heldNotice struct {

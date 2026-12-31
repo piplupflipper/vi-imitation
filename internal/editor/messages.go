@@ -132,15 +132,6 @@ func (e *Editor) showLaterMessage(m ui.Message) {
 	e.message = m
 }
 
-// showLaterError は、showLaterMessage の、誤り err を出す形である。showError と同じく、いつも履歴に残す。
-func (e *Editor) showLaterError(err error) {
-	m := ui.Message{Text: err.Error(), Level: ui.MessageError}
-	e.noteMessage(m)
-	if !e.keepsHitEnter() {
-		e.message = m
-	}
-}
-
 // askedClient は、利用者のキーから始まらない知らせを、それを頼んだ client c に出すときに、出す client を返す（#979）。
 // c が無いか終わっていれば、操作中の client にする。知らせがどの client にも出ないことを避けるためである。
 func (e *Editor) askedClient(c *clientView) *clientView {
