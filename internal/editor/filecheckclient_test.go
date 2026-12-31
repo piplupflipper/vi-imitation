@@ -1,0 +1,137 @@
+package editor
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// 外での変更の知らせは、操作中の client でなく、そのバッファをタブに持つ client に出す。
+// 警告の後の :checktime の問いは、これまでどおり :checktime を実行した client に出る。
+//
+// req: FR-08
+func TestFileCheckClient(t *testing.T) {
+	no := false
+	rewrite := func(t *testing.T, path string) { t.Helper(); writeExternal(t, path, "new\n") }
+	remove := func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct {
+		name   string
+		cfg    Config
+		keys   string // 外での変更の前に、client 2 で打つキー
+		change func(t *testing.T, path string)
+		want   string // client 2 のメッセージの行に含まれる文
+	}{
+		{"読み直し", Config{}, "l", rewrite, `"b.txt" は外で変更されたので読み直しました`},
+		{"消えたファイル", Config{}, "l", remove, `E211: ファイル "b.txt" はもう存在しません`},
+		{"読めないファイル", Config{}, "l", func(t *testing.T, path string) {
+			t.Helper()
+			remove(t, path)
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, "b.txt を読めません: "},
+		{"未変更のバッファの警告", Config{AutoRead: &no}, "l", rewrite, `W11: 警告: 編集を始めた後にファイル "b.txt" が変更されました (:checktime で確かめる)`},
+		{"変更のあるバッファの警告", Config{}, "x", rewrite, `W12: 警告: ファイル "b.txt" が変更され、バッファも変更されています (:checktime で確かめる)`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.cfg.CheckInterval = 10 * time.Millisecond
+			p := startNoticePair(t, tt.cfg)
+			p.b.keys(tt.keys)
+			p.settle()
+			p.operateFirst()
+			tt.change(t, filepath.Join(p.dir, "b.txt"))
+			p.waitNotice(p.second, tt.want)
+			p.e.do(func() {
+				if p.e.op != p.first || p.e.view != p.first {
+					t.Error("操作中の client が替わった")
+				}
+			})
+			if !strings.HasPrefix(tt.want, "W1") {
+				return
+			}
+			p.b.keys(":checktime<CR>")
+			p.settle()
+			if q := p.promptText(); !strings.HasPrefix(q, tt.want[:3]) {
+				t.Fatalf(":checktime の問い = %q", q)
+			}
+			p.eventually("client 2 の画面の問い", func() bool { return strings.Contains(p.b.term.screen(), "(L)oad File:") })
+			p.b.keys("l")
+			p.settle()
+			if got := p.bufferText("b.txt"); got != "new" {
+				t.Errorf("(L)oad File の後の b.txt = %q", got)
+			}
+		})
+	}
+}
+
+// :checktime が見つけた変更は、すぐに問うので、警告も問いも、:checktime を実行した client に出す。
+// 警告だけをバッファの client に出すと、問いに答えた後も、済んだ変更の警告がその画面に残る。
+//
+// req: FR-08
+func TestFileCheckClientAsk(t *testing.T) {
+	no := false
+	p := startNoticePair(t, Config{CheckInterval: -1, AutoRead: &no})
+	writeExternal(t, filepath.Join(p.dir, "b.txt"), "new\n")
+	p.keys(":checktime<CR>")
+	p.eventually("client 1 の画面の問い", func() bool {
+		return p.e.confirming.prompt != nil && strings.Contains(p.term.screen(), "(L)oad File:")
+	})
+	p.keys("l")
+	p.settle()
+	if got := p.bufferText("b.txt"); got != "new" {
+		t.Errorf("(L)oad File の後の b.txt = %q", got)
+	}
+	if got := p.clientMessage(2); got != "" {
+		t.Errorf("問いに答えた後の client 2 の message = %q", got)
+	}
+}
+
+// 知らせのファイルの名前は、出す client の作業ディレクトリからの相対パスにする。
+func TestFileCheckClientWorkDir(t *testing.T) {
+	p := startNoticePair(t, Config{CheckInterval: -1})
+	p.e.do(func() { p.second.info.WorkDir = filepath.Dir(p.dir) })
+	p.operateFirst()
+	writeExternal(t, filepath.Join(p.dir, "b.txt"), "new\n")
+	p.e.do(func() { p.e.startCheck(false) })
+	p.waitNotice(p.second, `"`+filepath.Join(filepath.Base(p.dir), "b.txt")+`" は外で変更されたので読み直しました`)
+}
+
+// どの client のタブでもないバッファの知らせは、操作中の client に出す。
+//
+// req: FR-08
+func TestFileCheckClientNoOwner(t *testing.T) {
+	p := startNoticePair(t, Config{CheckInterval: 10 * time.Millisecond})
+	p.b.keys("x")
+	p.settle()
+	p.b.term.closeInput() // 未保存の変更があるので、b.txt のバッファは残る
+	p.eventually("client 2 の終わり", func() bool { return len(p.clients()) == 1 })
+	p.operateFirst()
+	writeExternal(t, filepath.Join(p.dir, "b.txt"), "new\n")
+	p.waitNotice(p.first, `W12: 警告: ファイル "b.txt" が変更され、バッファも変更されています`)
+}
+
+// バッファをタブに持つ client が hit-enter の問いで一覧を出していれば、知らせは一覧を上書きせず、履歴に残る。
+//
+// req: FR-08
+func TestFileCheckClientKeepsListing(t *testing.T) {
+	p := startNoticePair(t, Config{CheckInterval: 10 * time.Millisecond})
+	p.b.keys(":ls<CR>")
+	p.settle()
+	listing := p.clientMessage(2)
+	p.operateFirst()
+	writeExternal(t, filepath.Join(p.dir, "b.txt"), "new\n")
+	p.eventually("読み直し", func() bool { return p.e.viewOf(p.second).cur.buf.Text() == "new" })
+	if got := p.clientMessage(2); got != listing || !strings.Contains(listing, "\n") {
+		t.Errorf("一覧が替わった: %q, want %q", got, listing)
+	}
+	if n := p.inHistory("読み直しました"); n != 1 {
+		t.Errorf("履歴の知らせ = %d 件, want 1 件", n)
+	}
+}
