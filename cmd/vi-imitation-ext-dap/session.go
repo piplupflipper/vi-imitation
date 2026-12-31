@@ -105,7 +105,8 @@ type session struct {
 	disconnectedAt atomic.Int64
 	// noLinger は、アダプターが終わった後に、デバッグ対象が置いていった子孫を残さずにすぐ止めることを表す（#677）。
 	// 利用者が次のデバッグを始めた（startAfterCleanup）か、始め直した（restart）か、拡張機能が終わる（shutdown）ときに、
-	// debugger.mu を持って立てる。
+	// debugger.mu を持って立てる。立てたら下ろさない。restart の request で始め直し、次の実行にも使うセッションには立てない
+	// （stopLingeringLocked の restarted）。
 	noLinger atomic.Bool
 	// exitCode は、exited の event の終了コードである。hasExitCode が false なら受けていない（終わりの知らせに添える。exitCodeText）。
 	exitCode    atomic.Int64

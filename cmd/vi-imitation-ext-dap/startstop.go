@@ -80,7 +80,12 @@ func (d *debugger) restart(ctx context.Context, b *server.Buffer, p *ext.Provide
 	}
 	byRequest := s.supports(func(c *capabilities) bool { return c.SupportsRestartRequest })
 	// 始め直すので、前のデバッグの対象が置いていった子孫は残さずに止める（#677。main でも、始め直しは子孫を止めてから始まっていた）。
-	d.stopLingeringLocked()
+	// restart の request で始め直すなら、s は次の実行にも使う。終わることが決まっていれば（clearEnding の条件と同じ）、次の実行は無い。
+	var restarted *session
+	if byRequest && !s.terminated.Load() && !s.stopping.Load() {
+		restarted = s
+	}
+	d.stopLingeringLocked(restarted)
 	var w *waiter
 	switch {
 	case byRequest && p.Sync:
@@ -166,7 +171,7 @@ func (d *debugger) hurryPreviousLocked() {
 	for _, s := range d.sessions {
 		s.hurry()
 	}
-	d.stopLingeringLocked()
+	d.stopLingeringLocked(nil)
 }
 
 // beginPrepareLocked は、prepare で値を決めてデバッグを始める準備を、別の goroutine で始める（prepareAndStart）。
@@ -224,7 +229,7 @@ func (d *debugger) startLocked(spec *runSpec, sync bool) (ext.ProviderInvokeResu
 	if len(d.sessions) > 0 {
 		return d.fail("デバッグは既に始まっている")
 	}
-	d.stopLingeringLocked()
+	d.stopLingeringLocked(nil)
 	s, err := spawn(d, spec)
 	if err != nil {
 		return d.fail(fmt.Sprintf("デバッグアダプター %s を起動できない: %v", spec.adapter.name, err))
