@@ -41,6 +41,14 @@ type Event interface {
 	isEvent()
 }
 
+// DisplaySet は、拡張機能がバッファに付ける表示のデータ（基本設計 6.7）の一覧の通知である。
+// 受け取った側は、拡張機能とバッファの組ごとに一覧を持ち、編集に合わせてずらし、拡張機能が止まったら消す。
+// 種類ごとの処理は、イベントループの側の表（internal/editor の displayKinds）にある。
+type DisplaySet interface {
+	Event
+	isDisplaySet()
+}
+
 // replyOnce は、リクエストのイベントが持つ応答の関数と、取り消しの知らせである。
 type replyOnce struct {
 	reply rpc.Replier
@@ -652,6 +660,15 @@ func (*ViewAppend) isEvent()            {}
 func (*StateChange) isEvent()           {}
 func (*RestartRefused) isEvent()        {}
 func (*QueryResult) isEvent()           {}
+
+func (*DecorationSet) isDisplaySet()  {}
+func (*DiagnosticSet) isDisplaySet()  {}
+func (*SignSet) isDisplaySet()        {}
+func (*VirtualTextSet) isDisplaySet() {}
+func (*GutterSet) isDisplaySet()      {}
+func (*ConcealSet) isDisplaySet()     {}
+func (*NoWrapSet) isDisplaySet()      {}
+func (*FoldSet) isDisplaySet()        {}
 
 // queued は、イベントループへ渡す前の列の 1 件である。
 // r は、拡張機能から届いたイベントなら、それを受け取ったプロセスである。それ以外は nil。

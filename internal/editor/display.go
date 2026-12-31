@@ -48,18 +48,9 @@ func (e *Editor) commitChange(bs *bufferState, ch buffer.Change) {
 		e.clearWithheld(bs)
 		e.warnTooLarge(bs)
 	}
-	for id, ds := range bs.diagnostics {
-		bs.diagnostics[id] = shiftDiagnostics(ds, ch.Edits)
+	for i := range displayKinds {
+		displayKinds[i].shift(bs, ch)
 	}
-	for id, ss := range bs.signs {
-		bs.signs[id] = shiftSigns(ss, ch.Edits)
-	}
-	bs.shiftAllGutters(ch.Edits)
-	bs.shiftAllDecorations(ch)
-	bs.shiftAllVirtualTexts(ch)
-	bs.shiftAllConceals(ch)
-	bs.shiftAllNoWraps(ch.Edits)
-	bs.shiftAllFolds(ch)
 	e.shiftJumps(bs, ch)
 	bs.shiftSnippets(ch)
 	bs.history = append(bs.history, ch)
@@ -130,6 +121,32 @@ func shiftSigns(ss []ext.Sign, eds []buffer.Edit) []ext.Sign {
 	return out
 }
 
+// shiftAllDiagnostics は、バッファ bs のすべての拡張機能の診断を、適用した変更 ch の編集に合わせてずらす。
+func (bs *bufferState) shiftAllDiagnostics(ch buffer.Change) {
+	for id, ds := range bs.diagnostics {
+		bs.diagnostics[id] = shiftDiagnostics(ds, ch.Edits)
+	}
+}
+
+// removeDiagnostics は、拡張機能 extID の診断を消す。
+func (bs *bufferState) removeDiagnostics(extID string) { delete(bs.diagnostics, extID) }
+
+// clearDiagnostics は、バッファ bs のすべての診断を消す。
+func (bs *bufferState) clearDiagnostics() { clear(bs.diagnostics) }
+
+// shiftAllSigns は、バッファ bs のすべての拡張機能の行の印を、適用した変更 ch の編集に合わせてずらす。
+func (bs *bufferState) shiftAllSigns(ch buffer.Change) {
+	for id, ss := range bs.signs {
+		bs.signs[id] = shiftSigns(ss, ch.Edits)
+	}
+}
+
+// removeSigns は、拡張機能 extID の行の印を消す。
+func (bs *bufferState) removeSigns(extID string) { delete(bs.signs, extID) }
+
+// clearSigns は、バッファ bs のすべての行の印を消す。
+func (bs *bufferState) clearSigns() { clear(bs.signs) }
+
 // tooLargeReason は、大きすぎて拡張機能へ送っていないバッファで、拡張機能の操作が使えない理由の文言である（errWithheld）。
 const tooLargeReason = "このバッファは大きすぎるので、拡張機能へ送っていません"
 
@@ -168,14 +185,9 @@ func formatBytes(n int) string {
 // すべての拡張機能の色と診断と印を消す。
 // 送らない間は拡張機能から新しい一覧が届かず、古い一覧が残ると、本文と合わなくなっていく（編集でずらしても、拡張機能が付け直す色や診断は来ない）。
 func (e *Editor) clearWithheld(bs *bufferState) {
-	clear(bs.diagnostics)
-	clear(bs.signs)
-	bs.gutters = nil
-	bs.clearVirtualTexts()
-	bs.clearConceals()
-	bs.clearNoWraps()
-	bs.clearFolds()
-	bs.clearDecorations()
+	for _, k := range displayKindsEdgeLast {
+		k.clear(bs)
+	}
 }
 
 // withheldBuffer は、id のバッファを拡張機能へ送っていない（不正な UTF-8 を含む）かを返す。
@@ -251,14 +263,9 @@ func (e *Editor) clearExtension(extID string) {
 	e.clearStatusParts(extID)
 	e.clearBands(extID)
 	for _, bs := range e.bufs {
-		delete(bs.diagnostics, extID)
-		delete(bs.signs, extID)
-		delete(bs.gutters, extID)
-		bs.removeVirtualTexts(extID)
-		bs.removeConceals(extID)
-		bs.removeNoWraps(extID)
-		bs.removeFolds(extID)
-		bs.removeDecorations(extID)
+		for _, k := range displayKindsEdgeLast {
+			k.remove(bs, extID)
+		}
 	}
 }
 

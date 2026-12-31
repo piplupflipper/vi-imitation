@@ -83,12 +83,18 @@ func shiftEnd(p buffer.Position, ed buffer.Edit) buffer.Position {
 	return shiftPos(p, ed)
 }
 
-// shiftAllGutters は、バッファ bs のすべての拡張機能の行番号の列の色を、編集の列 eds に合わせてずらす。
-func (bs *bufferState) shiftAllGutters(eds []buffer.Edit) {
+// shiftAllGutters は、バッファ bs のすべての拡張機能の行番号の列の色を、適用した変更 ch の編集に合わせてずらす。
+func (bs *bufferState) shiftAllGutters(ch buffer.Change) {
 	for id, hs := range bs.gutters {
-		bs.gutters[id] = shiftGutter(hs, eds)
+		bs.gutters[id] = shiftGutter(hs, ch.Edits)
 	}
 }
+
+// removeGutters は、拡張機能 extID の行番号の列の色を消す。
+func (bs *bufferState) removeGutters(extID string) { delete(bs.gutters, extID) }
+
+// clearGutters は、バッファ bs のすべての行番号の列の色を消す。
+func (bs *bufferState) clearGutters() { bs.gutters = nil }
 
 // uiGutter は、バッファの行番号の列の色を、拡張機能の ID の順（同じ拡張機能の中では一覧の順）に並べた描画の形にする。
 // 後ろのものほど上に重ねる（composeDecorations と同じ並べ方）。

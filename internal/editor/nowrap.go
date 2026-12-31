@@ -65,17 +65,17 @@ func (e *Editor) setNoWraps(extID string, p ext.NoWrapSetParams) {
 	bs.setNoWrapLayers()
 }
 
-// shiftAllNoWraps は、バッファ bs のすべての拡張機能の折り返さない塊の行を、編集の列 eds に合わせてずらす（shiftLineSpan）。
+// shiftAllNoWraps は、バッファ bs のすべての拡張機能の折り返さない塊の行を、適用した変更 ch の編集に合わせてずらす（shiftLineSpan）。
 // ずらして空になった塊は、拡張機能が次の一覧で置き換えるまで並びに残し、描画では使わない（ui.NoWraps.Changed）。
 //
 // req: FR-388
-func (bs *bufferState) shiftAllNoWraps(eds []buffer.Edit) {
-	if len(bs.noWrapLayers) == 0 || len(eds) == 0 {
+func (bs *bufferState) shiftAllNoWraps(ch buffer.Change) {
+	if len(bs.noWrapLayers) == 0 || len(ch.Edits) == 0 {
 		return
 	}
 	for _, blocks := range bs.noWrapLayers {
 		for _, b := range blocks {
-			b.Start, b.End = shiftLineSpan(b.Start, b.End, eds)
+			b.Start, b.End = shiftLineSpan(b.Start, b.End, ch.Edits)
 		}
 	}
 	if bs.noWrapView != nil {

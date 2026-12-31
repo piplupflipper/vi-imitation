@@ -1416,14 +1416,9 @@ func (e *Editor) replaceBuffer(bs *bufferState, b *buffer.Buffer) {
 	bs.buf = b
 	bs.history = nil
 	bs.snips, bs.foreignEdit = nil, 0
-	bs.clearDecorations()
-	bs.diagnostics = map[string][]ext.Diagnostic{}
-	bs.signs = map[string][]ext.Sign{}
-	bs.gutters = nil
-	bs.clearVirtualTexts()
-	bs.clearConceals()
-	bs.clearNoWraps()
-	bs.clearFolds()
+	for _, k := range displayKindsEdgeFirst {
+		k.clear(bs)
+	}
 	bs.toldTooLarge = false
 	e.initState(bs)
 	bs.state.TakeOver(old)
