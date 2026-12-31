@@ -270,6 +270,8 @@ func (e *Editor) shellFinished(o shellOutcome) {
 // コマンドを打ったバッファ bs の command.State.FinishShell へ渡し、止めていたマクロの再生の残り replay を続ける。
 // :! と :{range}! の終わり（shellFinished）と、:terminal.popup の起動を頼んだ後（startPopupShell）が、同じ手順で終えるための関数である。
 // FinishShell が失敗したら（中断、実行できない、バッファが変わった）、失敗は handleResult が知らせ、再生とキーマップの展開の残りを捨てて false を返す。
+// 残りを捨てるときも、残りにある再生の終わりの印は処理し、ドットリピートの対象を再生した値（@a）にする（command.State.AbortReplay。FR-57、#1210）。
+// カーソルのあるバッファの State で処理するのは、実行中にタブが替わっていても、続けて打つ . がその State の値を使うためである。
 // stop が nil でなければ、結果を渡した後に、残りを続けずに stop を知らせて false を返す（shellStop）。
 // bs が閉じていれば、結果は渡さず、残りをカーソルのあるバッファで続けるか、止めて知らせる。
 // キーマップの展開の残り（heldInput）は続けない。外部のコマンドの実行の間に止めていたもの（shellJob.heldInput）は
@@ -279,7 +281,8 @@ func (e *Editor) finishShellRequest(
 ) bool {
 	if !slices.Contains(e.bufs, bs) {
 		bs, stop = e.cur, cmp.Or(err, stop)
-	} else if e.handleResult(bs, bs.state.FinishShell(req, out, status, err)) != nil {
+	} else if ferr := e.handleResult(bs, bs.state.FinishShell(req, out, status, err)); ferr != nil {
+		_ = e.cur.state.AbortReplay(replay, ferr) // ferr は handleResult が知らせたので、結果は使わない
 		e.remap.reset()
 		return false
 	}

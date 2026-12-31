@@ -952,7 +952,7 @@ func (e *Editor) handleResult(bs *bufferState, res command.Result) error {
 	// 再生の途中で拡張機能の結果を待つために止めた。誤りではないので知らせない（残りは replayAnswered が続ける）。
 	queryPending := errors.Is(res.Err, command.ErrQueryPending)
 	if queryPending {
-		if err := e.holdReplay(res); err != nil {
+		if err := e.holdReplay(bs, res); err != nil {
 			res.Err = err
 			queryPending = false
 		}

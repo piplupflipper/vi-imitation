@@ -256,6 +256,64 @@ func TestShellInMacroKeepsDot(t *testing.T) {
 	}
 }
 
+// マクロの再生が、外部のコマンドの待ちで中断か失敗で止まった後の . は、拡張機能の応答の待ちと同じく、マクロの全体（いちばん外側の再生）を
+// 繰り返す（#1210）。. の対象は、止まった後にレジスターを ~（a）と 2 個の ~（b）に置き換えて見分ける。
+//
+// req: FR-57, FR-81
+func TestShellStoppedMacroDot(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+	old := shellOutputLimit
+	shellOutputLimit = 1 << 20
+	defer func() { shellOutputLimit = old }()
+	const hold = ":.!touch started; sleep 30\r"
+	for _, tt := range []struct {
+		name, a, b, keys string
+		// interrupt は、子プロセスが動き出してから <C-c> を打つことを、tab は、その前にタブが b.txt へ替わることを表す。
+		interrupt, tab bool
+		stopped, want  string // 止まった後と、. の後の a.txt
+	}{
+		{name: "中断", a: "x" + hold + "j", keys: "@a", interrupt: true, stopped: "bcd\nabcd", want: "Bcd\nabcd"},
+		{name: "入れ子の内側の中断", a: "x" + hold + "j", b: "@aj", keys: "@b", interrupt: true, stopped: "bcd\nabcd", want: "BCd\nabcd"},
+		{name: "タブが替わった後の中断", a: "x" + hold + "j", keys: "@a", interrupt: true, tab: true, stopped: "bcd\nabcd", want: "bcd\nabcd"},
+		{name: "出力の上限", a: "x:.!yes\rj", keys: "@a", stopped: "bcd\nabcd", want: "Bcd\nabcd"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{"a.txt": "abcd\nabcd\n", "b.txt": "wxyz\n"})
+			h := start(t, Config{WorkDir: dir}, "b.txt", "a.txt")
+			set := func(a, b string) {
+				h.e.do(func() {
+					h.cur().state.Registers().Set('a', command.Register{Text: a})
+					h.cur().state.Registers().Set('b', command.Register{Text: b})
+				})
+			}
+			set(tt.a, tt.b)
+			h.keys(tt.keys)
+			if tt.interrupt {
+				waitFile(t, filepath.Join(dir, "started"))
+			}
+			if tt.tab {
+				h.e.do(func() { h.change(t, "タブ", dir) })
+			}
+			if tt.interrupt {
+				h.keys("<C-c>")
+			}
+			h.waitShell()
+			if got := h.bufferText("a.txt"); got != tt.stopped {
+				t.Fatalf("止まった後: a.txt = %q, want %q（message %q）", got, tt.stopped, h.message())
+			}
+			set("~", "~~")
+			h.keys(".")
+			h.settle()
+			if got := h.bufferText("a.txt"); got != tt.want {
+				t.Errorf(".: a.txt = %q, want %q", got, tt.want)
+			}
+			if got, want := h.bufferText("b.txt"), map[bool]string{false: "wxyz", true: "Wxyz"}[tt.tab]; got != want {
+				t.Errorf(".: b.txt = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // 出力が上限を超えたら、子を止めてバッファを変えずに誤りを出す。
 //
 // req: FR-81

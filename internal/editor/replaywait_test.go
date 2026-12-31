@@ -115,6 +115,52 @@ func TestReplayWaitKeepsDot(t *testing.T) {
 	}
 }
 
+// コマンドの応答を待つ間に、その拡張機能がポップアップを開き、再生が中断か失敗で止まったら、ポップアップを閉じた後の . は、
+// マクロの全体（いちばん外側の再生）を繰り返す（#1210）。. の対象は、止まった後にレジスターを ~（a）と 2 個の ~（b）に置き換えて見分ける。
+//
+// req: FR-19, FR-57
+func TestReplayStoppedUnderPopupDot(t *testing.T) {
+	for _, tt := range []struct {
+		name, a, b, keys string
+		interrupt        bool
+		want             string
+	}{
+		{"中断", "x:steps.do popup=list hold\rj", "", "@a", true, "Bcd\nabcd"},
+		{"入れ子の内側の中断", "x:steps.do popup=list hold\rj", "@aj", "@b", true, "BCd\nabcd"},
+		{"応答の失敗", "x:steps.do popup=list fail\rj", "", "@a", false, "Bcd\nabcd"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{"a.txt": "abcd\nabcd\n"})
+			h := start(t, Config{WorkDir: dir, Extensions: []exthost.Spec{fakeStepsSpec(t)}, ReplayTimeout: 30 * time.Second}, "a.txt")
+			set := func(a, b string) {
+				h.e.do(func() {
+					h.cur().state.Registers().Set('a', command.Register{Text: a})
+					h.cur().state.Registers().Set('b', command.Register{Text: b})
+				})
+			}
+			set(tt.a, tt.b)
+			h.keys(tt.keys)
+			h.eventually("ポップアップ", func() bool { return h.floatInLoop() != nil })
+			if tt.interrupt {
+				h.keys("<C-c>")
+			}
+			h.waitReplayStopped(t)
+			releaseSteps(t)
+			if got := h.bufferText("a.txt"); got != "bcd\nabcd" {
+				t.Fatalf("止まった後: a.txt = %q（message %q）", got, h.message())
+			}
+			set("~", "~~")
+			h.keys("<Esc>")
+			h.eventually("閉じたポップアップ", func() bool { return h.floatInLoop() == nil })
+			h.keys(".")
+			h.settle()
+			if got := h.bufferText("a.txt"); got != tt.want {
+				t.Errorf(".: a.txt = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // 再生の途中で結果を待つ間に、止めた操作のバッファが変わったら、届いた結果を使わずに再生を止めて知らせる。
 //
 // req: FR-19
