@@ -710,6 +710,28 @@ func (s *session) supports(f func(*capabilities) bool) bool {
 	return c != nil && f(c)
 }
 
+// acceptsRestart は、restart の request で始め直せるかを返す。アダプターが対応していて、セッションが終わりかけておらず（ending。
+// exited か terminated を受けた）、終わらせてもおらず（stopping）、アダプターのプロセスも接続も終わっていないときだけ真である。
+//
+// exited だけを受けたときも偽にするのは、多くのアダプターが、すぐ後に terminated を送って終わるためである。その間に restart を送ると、
+// 失敗するか、成功の応答の後にセッションが終わり、次の実行が始まらない。
+// アダプターのプロセスを見るのは、terminated を送らずに終わっても、接続の終わりを待つ間（最長で eofGrace）、セッションが残るためである。
+func (s *session) acceptsRestart() bool {
+	if !s.supports(func(c *capabilities) bool { return c.SupportsRestartRequest }) || s.ending.Load() || s.stopping.Load() || s.exited() {
+		return false
+	}
+	c := s.getConn()
+	if c == nil {
+		return false
+	}
+	select {
+	case <-c.doneCh():
+		return false
+	default:
+		return true
+	}
+}
+
 // errStale は、送った後に世代が進んだ（止まった、続けた、選び直した）ので、応答を表示に使わずに捨てたことを表す（FR-287）。
 var errStale = errors.New("dap: stale response")
 

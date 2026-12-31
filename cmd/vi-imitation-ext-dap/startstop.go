@@ -67,7 +67,8 @@ func (d *debugger) runLast(_ context.Context, _ *server.Buffer, p *ext.ProviderI
 // デバッグ中でなければ、runLast と同じく前回の構成で始める。
 // 最上位のセッションのアダプターが restart に対応していれば（supportsRestartRequest）、そのセッションへ restart を送る（FR-286）。
 // 引数は、前回の構成（DAP の仕様の RestartArguments の「The latest version of the launch or attach configuration」）である。
-// 対応していなければ、debug.terminate と同じ手順で終えてから、終わった後（sessionEnded）に前回の構成で始める。
+// 対応していないか、送っても届かない（セッションかアダプターが終わった。acceptsRestart）なら、debug.terminate と同じ手順で終えてから、
+// 終わった後（sessionEnded）に前回の構成で始める。
 // 再生中（sync）なら、始め直したデバッグ対象が最初に止まるまで応答を遅らせる（start と同じ）。
 //
 // req: FR-94, FR-286
@@ -78,11 +79,11 @@ func (d *debugger) restart(ctx context.Context, b *server.Buffer, p *ext.Provide
 		d.mu.Unlock()
 		return d.runLast(ctx, b, p)
 	}
-	byRequest := s.supports(func(c *capabilities) bool { return c.SupportsRestartRequest })
+	byRequest := s.acceptsRestart()
 	// 始め直すので、前のデバッグの対象が置いていった子孫は残さずに止める（#677。main でも、始め直しは子孫を止めてから始まっていた）。
-	// restart の request で始め直すなら、s は次の実行にも使う。終わることが決まっていれば（clearEnding の条件と同じ）、次の実行は無い。
+	// restart の request で始め直すなら、s は次の実行にも使う。
 	var restarted *session
-	if byRequest && !s.terminated.Load() && !s.stopping.Load() {
+	if byRequest {
 		restarted = s
 	}
 	d.stopLingeringLocked(restarted)

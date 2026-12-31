@@ -3,6 +3,8 @@
 package main
 
 import (
+	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -131,8 +133,8 @@ func TestRestartByRequestTwiceLeftChildren(t *testing.T) {
 	}
 }
 
-// TestRestartWhileEndingStopsLeftChildren は、終わることが決まったセッションを始め直すと、restart に対応するアダプターでも、置いていった
-// 子孫を残さない（noLinger を立てる）ことを確かめる。そのセッションに、次の実行は無いためである。
+// TestRestartWhileEndingStopsLeftChildren は、終わりかけのセッションを始め直すと、restart に対応するアダプターでも、restart を送らずに終えて
+// から始めることと、置いていった子孫を残さない（noLinger を立てる）ことを確かめる。そのセッションに、次の実行は無いためである。
 // アダプターが disconnect に応答しないので、始め直す時点で、後始末は終わっていない。
 //
 // req: FR-284
@@ -155,7 +157,131 @@ func TestRestartWhileEndingStopsLeftChildren(t *testing.T) {
 			if !s.noLinger.Load() {
 				t.Error("noLinger is not set by restarting an ending session")
 			}
+			h.d.mu.Lock()
+			pending := h.d.restartPending
+			h.d.mu.Unlock()
+			if !pending {
+				t.Error("the ending session was restarted by a request, want the next session started after it ends")
+			}
 		})
+	}
+}
+
+// TestAcceptsRestart は、restart の request で始め直せるかを、アダプターの対応、セッションの終わりかけ、アダプターのプロセスの終わり、
+// 接続の終わりで決めることを確かめる。
+//
+// req: FR-286
+func TestAcceptsRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(s *session)
+		want bool
+	}{
+		{"running", func(*session) {}, true},
+		{"not supported", func(s *session) { s.caps.Store(&capabilities{}) }, false},
+		{"not initialized", func(s *session) { s.caps.Store(nil) }, false},
+		{"exited or terminated event", func(s *session) { s.markEnding() }, false},
+		{"restarted after the exited event", func(s *session) { s.markEnding(); s.clearEnding() }, true},
+		{"stopping", func(s *session) { s.stopping.Store(true) }, false},
+		{"adapter exited", func(s *session) { s.markProcDone() }, false},
+		{"connection closed", func(s *session) { s.conn.close() }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, w := io.Pipe()
+			defer w.Close() //nolint:errcheck // テストの終わりに閉じるだけ
+			s := newSession(newDebugger(), &runSpec{})
+			s.caps.Store(&capabilities{SupportsRestartRequest: true})
+			s.conn = newDAPConn(r, io.Discard, r, nil, nil)
+			tc.set(s)
+			if got := s.acceptsRestart(); got != tc.want {
+				t.Errorf("acceptsRestart = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestRestartAfterAdapterExit は、アダプターのプロセスが終わった後、終わりの知らせの前に始め直すと、終わったアダプターへ restart を
+// 送らずに、次のデバッグを始めることを確かめる。
+//
+// 置いていった子孫がアダプターの標準出力（DAP の接続）を引き継ぐので、セッションは、接続の終わりを eofGrace まで待って残る。その間に
+// 始め直す。遅い環境で、始め直す前にセッションが終わっていれば、前回の構成で始めるので、同じく次のデバッグが始まる。
+//
+//   - firstRun: 一度も始め直していない実行のデバッグ対象が終わり、アダプターも自分で終わった
+//   - afterRestart: restart の request で始め直した後の実行で、同じく終わった
+//   - crashed: 始め直した後の実行で、アダプターが terminated を送らずに終わった
+//
+// req: FR-94, FR-286
+func TestRestartAfterAdapterExit(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		fake    map[string]any
+		restart bool
+		end     ext.Operation
+	}{
+		{"firstRun", map[string]any{"exitAtEnd": true}, false, cmdContinue},
+		{"afterRestart", map[string]any{"exitAtEnd": true}, true, cmdContinue},
+		{"crashed", map[string]any{"leaveOnRestart": true, "crashOn": "next"}, true, cmdNext},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.fake["leaveStdout"] = true
+			leaving(t, tc.fake)
+			h := tcpHost(t, restartDef(transportStdio), "launch", map[string]any{"fake": tc.fake})
+			h.mustExec(cmdStart, 0)
+			h.waitSigns(bp2, exec2)
+			s := h.waitSessions(1)[0]
+			if tc.restart {
+				h.restartByRequest()
+			}
+			h.mustExec(tc.end, 0)
+			pids := h.waitLeftPIDs()
+			h.waitSigns(bp2)
+			h.waitState("the exit of the adapter", s.exited)
+
+			h.mustExec(ext.OpDebugRestart, 0)
+			h.waitNextSession(s)
+			checkLeft(t, pids, false)
+		})
+	}
+}
+
+// waitNextSession は、s の次のセッションが始まり、2 行目で止まるまで待つ。restart の失敗が知らされたら失敗にする。
+func (h *host) waitNextSession(s *session) {
+	h.t.Helper()
+	for deadline := time.Now().Add(testTimeout); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		for len(h.msgs) > 0 {
+			if m := <-h.msgs; strings.Contains(m.Text, "restart に失敗した") {
+				h.t.Fatalf("message/show %q, want the next session started", m.Text)
+			}
+		}
+		if ss := h.sessionsNow(); len(ss) == 1 && ss[0] != s {
+			if halted, exec := h.execState(ss[0]); halted && exec.line == 2 && exec.path != "" {
+				return
+			}
+		}
+	}
+	h.t.Fatal("the next session did not stop")
+}
+
+// TestRestartRightAfterEnd は、デバッグ対象が自分で終わった直後と、debug.terminate の直後に始め直すと、restart に対応するアダプターでも、
+// 次のデバッグが始まることを確かめる。
+//
+// req: FR-94, FR-286
+func TestRestartRightAfterEnd(t *testing.T) {
+	for _, tr := range startTransports {
+		for name, end := range map[string]func(h *host){
+			"exited":     func(h *host) { h.mustExec(cmdContinue, 0); h.waitMessage("デバッグ対象が終了した") },
+			"terminated": func(h *host) { h.mustExec(cmdStop, 0) },
+		} {
+			t.Run(tr.transport+"/"+name, func(t *testing.T) {
+				h := tcpHost(t, restartDef(tr.transport), "launch", nil)
+				h.mustExec(cmdStart, 0)
+				h.waitSigns(bp2, exec2)
+				s := h.waitSessions(1)[0]
+				end(h)
+				h.mustExec(ext.OpDebugRestart, 0)
+				h.waitNextSession(s)
+			})
+		}
 	}
 }
 
