@@ -210,7 +210,7 @@ func TestConcealVersions(t *testing.T) {
 	h.keys("<Esc>")
 	h.screenHas("拡張機能が終わって消える", "ZZabcdef")
 	h.e.do(func() {
-		if h.cur().concealView != nil || h.cur().state.Conceal.Active() {
+		if h.cur().conceals.view != nil || h.cur().state.Conceal.Active() {
 			t.Error("消した後も隠した範囲が残る")
 		}
 	})

@@ -94,22 +94,8 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 			e.yieldPopupNotice(ev.Extension)
 			e.showExtMessage(ui.Message{Text: ev.Params.Text, Level: messageLevel(ev.Params.Level)})
 		})
-	case *exthost.DecorationSet:
-		e.setDecorations(ev.Extension, ev.Params)
-	case *exthost.DiagnosticSet:
-		e.setDiagnostics(ev.Extension, ev.Params)
-	case *exthost.SignSet:
-		e.setSigns(ev.Extension, ev.Params)
-	case *exthost.VirtualTextSet:
-		e.setVirtualTexts(ev.Extension, ev.Params)
-	case *exthost.GutterSet:
-		e.setGutter(ev.Extension, ev.Params)
-	case *exthost.ConcealSet:
-		e.setConceals(ev.Extension, ev.Params)
-	case *exthost.NoWrapSet:
-		e.setNoWraps(ev.Extension, ev.Params)
-	case *exthost.FoldSet:
-		e.setFolds(ev.Extension, ev.Params)
+	case exthost.DisplaySet:
+		e.receiveDisplay(ev)
 	case *exthost.PopupShow:
 		e.showPopup(ev.Params)
 	case *exthost.StatusLineSet:

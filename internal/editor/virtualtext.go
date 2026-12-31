@@ -1,9 +1,7 @@
 package editor
 
 import (
-	"maps"
 	"math"
-	"slices"
 	"strings"
 
 	"github.com/piplupflipper/vi-imitation/ext"
@@ -13,8 +11,8 @@ import (
 
 // 拡張機能の仮想テキスト（virtualText/set。基本設計 6.1 の「仮想テキスト」。FR-231〜FR-234）と、範囲に直に付ける色（FR-230）。
 //
-// 仮想テキストは、拡張機能とバッファの組ごとに ui.VirtualLayer で持ち（bufferState.virtLayers）、バッファの全体の並び
-// （bufferState.virtView。ui.VirtualTexts）を描画と列の数え方に渡す。持ち方は ui の virtuallayer.go の doc にある。
+// 仮想テキストは、拡張機能とバッファの組ごとに ui.VirtualLayer で持ち（bufferState.virtualTexts。displayLayers）、バッファの全体の並び
+// （その view。ui.VirtualTexts）を描画と列の数え方に渡す。持ち方は ui の virtuallayer.go の doc にある。
 //
 //   - 一覧が届いたら、その拡張機能の VirtualLayer だけを作り直す。版の番号の扱いは診断と同じで、古い版の一覧は今の版へずらす（displayEdits）
 //   - 編集のたびに、どの VirtualLayer も、編集の範囲の行だけをずらし、後ろの行は行の番号を足す（commitChange の shiftAllVirtualTexts）
@@ -22,25 +20,16 @@ import (
 // 前は、編集のたびと一覧が届くたびに、全部の拡張機能の一覧から表を一から作り直し、3 万行に 9 万個のインレイヒントで 1 文字ごとに約 58 ms
 // かかった（PR #378 のレビューの必須 1）。
 
-// setVirtualTexts は、virtualText/set の一覧を、diagnostic/set と同じ規則で、バージョン番号に応じてずらすか捨てて持つ（displayEdits）。
-// 空の一覧はその組の一覧を消す。持ったかを返す。拡張機能へ送っていないバッファの一覧は捨てる（withheldBuffer）。
-// 作り直すのは、送ってきた拡張機能の VirtualLayer だけである。
+// setVirtualTexts は、virtualText/set の一覧を、diagnostic/set と同じ規則で、変更 chs でずらして持つ（receiveDisplay）。
+// 空の一覧はその組の一覧を消す。作り直すのは、送ってきた拡張機能の VirtualLayer だけである。
 //
 // req: FR-231
-func (e *Editor) setVirtualTexts(extID string, p ext.VirtualTextSetParams) bool {
-	bs := e.findBuffer(p.Buffer)
-	if bs == nil || e.withheldBuffer(p.Buffer) {
-		return false
-	}
-	eds, ok := bs.displayEdits(p.Version, len(p.VirtualTexts) == 0)
-	if !ok {
-		return false
-	}
+func (bs *bufferState) setVirtualTexts(extID string, p ext.VirtualTextSetParams, chs []buffer.Change) {
 	if len(p.VirtualTexts) == 0 {
 		bs.removeVirtualTexts(extID)
-		return true
+		return
 	}
-	bs.virtHide = markHide(bs.virtHide, extID, hidesInInsert(p.HideModes))
+	eds := changeEdits(chs)
 	// 古い版の位置は、ずらす前は今の行の数より後ろの行を指しうるので、行の数で切るのはずらした後にする。
 	lines := bs.buf.LineCount()
 	if len(eds) > 0 {
@@ -52,12 +41,7 @@ func (e *Editor) setVirtualTexts(extID string, p ext.VirtualTextSetParams) bool 
 		l.ApplyEdit(ed, false)
 	}
 	l.Clip(bs.buf.LineCount())
-	if bs.virtLayers == nil {
-		bs.virtLayers = map[string]*ui.VirtualLayer{}
-	}
-	bs.virtLayers[extID] = l
-	bs.setVirtLayers()
-	return true
+	bs.virtualTexts.put(extID, l, hidesInInsert(p.HideModes))
 }
 
 // uiVirtualTexts は、拡張機能の仮想テキストの一覧を描画の値にする。同じ値の直の色は、色の文字列を 1 回だけ読む。
@@ -90,12 +74,12 @@ func uiVirtualTexts(vs []ext.VirtualText) []ui.VirtualText {
 //
 // req: FR-231
 func (bs *bufferState) shiftAllVirtualTexts(ch buffer.Change) {
-	if len(bs.virtLayers) == 0 {
+	if len(bs.virtualTexts.layers) == 0 {
 		return
 	}
 	atEOL := bs.eolInsert(ch)
 	changed := false
-	for _, l := range bs.virtLayers {
+	for _, l := range bs.virtualTexts.layers {
 		for _, ed := range ch.Edits {
 			if l.ApplyEdit(ed, atEOL) {
 				changed = true
@@ -103,10 +87,7 @@ func (bs *bufferState) shiftAllVirtualTexts(ch buffer.Change) {
 		}
 	}
 	if changed {
-		bs.virtView.Changed()
-		if bs.virtInsert != nil {
-			bs.virtInsert.Changed()
-		}
+		bs.virtualTexts.changed()
 	}
 }
 
@@ -132,55 +113,10 @@ func (bs *bufferState) eolInsert(ch buffer.Change) bool {
 }
 
 // removeVirtualTexts は、拡張機能 extID の仮想テキストを消す。消すものが無ければ何もしない。
-func (bs *bufferState) removeVirtualTexts(extID string) {
-	if _, ok := bs.virtLayers[extID]; !ok {
-		return
-	}
-	delete(bs.virtLayers, extID)
-	delete(bs.virtHide, extID)
-	bs.setVirtLayers()
-}
+func (bs *bufferState) removeVirtualTexts(extID string) { bs.virtualTexts.remove(extID) }
 
 // clearVirtualTexts は、バッファ bs のすべての仮想テキストを消す。
-func (bs *bufferState) clearVirtualTexts() {
-	bs.virtLayers = nil
-	bs.virtView = nil
-	bs.virtHide = nil
-	bs.virtInsert = nil
-}
-
-// setVirtLayers は、拡張機能ごとの VirtualLayer を、拡張機能の ID の順に並べて virtView にする。同じ位置のものは ID の順、
-// 同じ拡張機能の中では一覧の順に描く（composeDecorations と同じ並べ方）。仮想テキストが無くなれば virtView を nil にする。
-// インサートモードの窓では描かない一覧（virtHide）があれば、それを除いた並びを virtInsert にする（hidemode.go。FR-382）。
-// 2 つの表は同じ VirtualLayer を指すので、編集でずらすのは 1 回で済む（shiftAllVirtualTexts）。
-func (bs *bufferState) setVirtLayers() {
-	layers := make([]*ui.VirtualLayer, 0, len(bs.virtLayers))
-	var shown []*ui.VirtualLayer
-	for _, id := range slices.Sorted(maps.Keys(bs.virtLayers)) {
-		layers = append(layers, bs.virtLayers[id])
-		if !bs.virtHide[id] {
-			shown = append(shown, bs.virtLayers[id])
-		}
-	}
-	bs.virtView = setVirtualView(bs.virtView, layers)
-	if len(bs.virtHide) > 0 {
-		bs.virtInsert = setVirtualView(bs.virtInsert, shown)
-	} else {
-		bs.virtInsert = nil
-	}
-}
-
-// setVirtualView は、v（nil なら新しく作る）の並びを layers にして返す。仮想テキストが無ければ nil を返す。
-func setVirtualView(v *ui.VirtualTexts, layers []*ui.VirtualLayer) *ui.VirtualTexts {
-	if v == nil {
-		v = &ui.VirtualTexts{}
-	}
-	v.SetLayers(layers)
-	if v.Empty() {
-		return nil
-	}
-	return v
-}
+func (bs *bufferState) clearVirtualTexts() { bs.virtualTexts.clear() }
 
 // uiPlacement は、仮想テキストの置き方を描画の値にする。知らない置き方は exthost が Validate で断っている。
 func uiPlacement(p ext.VirtualTextPlacement) ui.VirtualPlacement {

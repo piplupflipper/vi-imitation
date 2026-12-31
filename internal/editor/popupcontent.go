@@ -6,6 +6,7 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/exthost"
 )
 
 // この節は、部品とファインダーのポップアップの組み立てと、その中身の置き換えである。
@@ -103,7 +104,10 @@ func (e *Editor) drawFloatContent(f *floatState, c ext.ViewComponent) {
 
 // setPopupDecorations は、ポップアップのバッファ bs の色を付ける範囲を decs にする。
 func (e *Editor) setPopupDecorations(bs *bufferState, decs []ext.Decoration) {
-	e.setDecorations(popupDecorationOwner, ext.DecorationSetParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Decorations: decs})
+	e.receiveDisplay(&exthost.DecorationSet{
+		Extension: popupDecorationOwner,
+		Params:    ext.DecorationSetParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Decorations: decs},
+	})
 }
 
 // newComponentFloat は、部品 c を中身にしたポップアップを作る。ext は持ち主の拡張機能の ID（本体の部品なら空）である。

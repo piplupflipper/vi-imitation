@@ -1,9 +1,7 @@
 package editor
 
 import (
-	"maps"
 	"math"
-	"slices"
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
@@ -13,8 +11,8 @@ import (
 
 // 拡張機能が隠した範囲（conceal/set。基本設計 6.1 の「隠した範囲」。FR-367〜FR-373）。
 //
-// 持ち方は仮想テキスト（virtualtext.go）と同じく、拡張機能とバッファの組ごとに ui.ConcealLayer で持ち（bufferState.concealLayers）、
-// バッファの全体の並び（bufferState.concealView。ui.Conceals）を、描画と列の数え方（lineLayout）と、カーソルを隠した文字に置かない規則
+// 持ち方は仮想テキスト（virtualtext.go）と同じく、拡張機能とバッファの組ごとに ui.ConcealLayer で持ち（bufferState.conceals。displayLayers）、
+// バッファの全体の並び（その view。ui.Conceals）を、描画と列の数え方（lineLayout）と、カーソルを隠した文字に置かない規則
 // （command.State.Conceal。concealQuery）に渡す。
 //
 //   - 一覧が届いたら、その拡張機能の ConcealLayer だけを作り直す。版の番号の扱いは診断と同じで、古い版の一覧は今の版へずらす（displayEdits）
@@ -22,24 +20,16 @@ import (
 //   - 拡張機能が止まったとき（clearExtension）、バッファを拡張機能へ送らなくなったとき（clearWithheld）、名前の無い空のバッファを
 //     使い回したとき（replaceBuffer）は消す。仮想テキストと同じ契機である
 
-// setConceals は、conceal/set の一覧を、diagnostic/set と同じ規則で、バージョン番号に応じてずらすか捨てて持つ（displayEdits）。
-// 空の一覧はその組の一覧を消す。持ったかを返す。拡張機能へ送っていないバッファの一覧は捨てる（withheldBuffer）。
+// setConceals は、conceal/set の一覧を、diagnostic/set と同じ規則で、変更 chs でずらして持つ（receiveDisplay）。
+// 空の一覧はその組の一覧を消す。
 //
 // req: FR-367
-func (e *Editor) setConceals(extID string, p ext.ConcealSetParams) bool {
-	bs := e.findBuffer(p.Buffer)
-	if bs == nil || e.withheldBuffer(p.Buffer) {
-		return false
-	}
-	eds, ok := bs.displayEdits(p.Version, len(p.Conceals) == 0)
-	if !ok {
-		return false
-	}
+func (bs *bufferState) setConceals(extID string, p ext.ConcealSetParams, chs []buffer.Change) {
 	if len(p.Conceals) == 0 {
 		bs.removeConceals(extID)
-		return true
+		return
 	}
-	bs.concealHide = markHide(bs.concealHide, extID, hidesInInsert(p.HideModes))
+	eds := changeEdits(chs)
 	// 古い版の位置は、ずらす前は今の行の数より後ろの行を指しうるので、行の数で切るのはずらした後にする。
 	lines := bs.buf.LineCount()
 	if len(eds) > 0 {
@@ -54,14 +44,9 @@ func (e *Editor) setConceals(extID string, p ext.ConcealSetParams) bool {
 		l.ApplyEdit(ed)
 	}
 	l.Clip(bs.buf.LineCount())
-	if bs.concealLayers == nil {
-		bs.concealLayers = map[string]*ui.ConcealLayer{}
-	}
-	bs.concealLayers[extID] = l
 	bs.concealVersion = bs.buf.Version()
-	bs.setConcealLayers()
+	bs.conceals.put(extID, l, hidesInInsert(p.HideModes))
 	bs.concealArrived()
-	return true
 }
 
 // concealArrived は、バッファ bs の隠した範囲の一覧が届いた後に、そのバッファの State のカーソルが隠した文字の上にあれば、見える文字へ移す
@@ -70,7 +55,7 @@ func (e *Editor) setConceals(extID string, p ext.ConcealSetParams) bool {
 //
 // req: FR-374
 func (bs *bufferState) concealArrived() {
-	if bs.state != nil && bs.concealView != nil {
+	if bs.state != nil && bs.conceals.view != nil {
 		bs.state.ConcealChanged()
 	}
 }
@@ -86,11 +71,11 @@ func (bs *bufferState) shiftAllConceals(ch buffer.Change) {
 		return
 	}
 	bs.concealVersion = ch.After
-	if len(bs.concealLayers) == 0 {
+	if len(bs.conceals.layers) == 0 {
 		return
 	}
 	changed := false
-	for _, l := range bs.concealLayers {
+	for _, l := range bs.conceals.layers {
 		for _, ed := range ch.Edits {
 			if l.ApplyEdit(ed) {
 				changed = true
@@ -98,63 +83,17 @@ func (bs *bufferState) shiftAllConceals(ch buffer.Change) {
 		}
 	}
 	if changed {
-		bs.concealView.Changed()
-		if bs.concealInsert != nil {
-			bs.concealInsert.Changed()
-		}
+		bs.conceals.changed()
 	}
 }
 
 // removeConceals は、拡張機能 extID の隠した範囲を消す。消すものが無ければ何もしない。
-func (bs *bufferState) removeConceals(extID string) {
-	if _, ok := bs.concealLayers[extID]; !ok {
-		return
-	}
-	delete(bs.concealLayers, extID)
-	delete(bs.concealHide, extID)
-	bs.setConcealLayers()
-}
+func (bs *bufferState) removeConceals(extID string) { bs.conceals.remove(extID) }
 
 // clearConceals は、バッファ bs のすべての隠した範囲を消す。
 func (bs *bufferState) clearConceals() {
-	bs.concealLayers = nil
-	bs.concealView = nil
-	bs.concealHide = nil
-	bs.concealInsert = nil
+	bs.conceals.clear()
 	bs.concealVersion = 0
-}
-
-// setConcealLayers は、拡張機能ごとの ConcealLayer を、拡張機能の ID の順に並べて concealView にする。
-// 隠した範囲が無くなれば concealView を nil にする（隠した範囲の無いバッファの描画と移動は、今までと同じ道を通る）。
-// インサートモードの窓では使わない一覧（concealHide）があれば、それを除いた並びを concealInsert にする（hidemode.go。FR-382）。
-// 2 つの表は同じ ConcealLayer を指すので、編集でずらすのは 1 回で済む（shiftAllConceals）。
-func (bs *bufferState) setConcealLayers() {
-	layers := make([]*ui.ConcealLayer, 0, len(bs.concealLayers))
-	var shown []*ui.ConcealLayer
-	for _, id := range slices.Sorted(maps.Keys(bs.concealLayers)) {
-		layers = append(layers, bs.concealLayers[id])
-		if !bs.concealHide[id] {
-			shown = append(shown, bs.concealLayers[id])
-		}
-	}
-	bs.concealView = setConcealView(bs.concealView, layers)
-	if len(bs.concealHide) > 0 {
-		bs.concealInsert = setConcealView(bs.concealInsert, shown)
-	} else {
-		bs.concealInsert = nil
-	}
-}
-
-// setConcealView は、c（nil なら新しく作る）の並びを layers にして返す。隠した範囲が無ければ nil を返す。
-func setConcealView(c *ui.Conceals, layers []*ui.ConcealLayer) *ui.Conceals {
-	if c == nil {
-		c = &ui.Conceals{}
-	}
-	c.SetLayers(layers)
-	if c.Empty() {
-		return nil
-	}
-	return c
 }
 
 // concealQuery は、State st のバッファ bs の隠した文字の問い合わせ（command.State.Conceal）を、隠した範囲の表につなぐ口である。

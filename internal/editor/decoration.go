@@ -67,19 +67,11 @@ type decoBuilt struct {
 	layer *ui.DecoLayer
 }
 
-// setDecorations は、decoration/set の一覧を、diagnostic/set と同じ規則で、バージョン番号に応じて持つか捨てる（displayEdits）。
-// 持つ一覧は、その拡張機能の層をイベントループの外で作り直す（startDecoBuild）。空の一覧はその組の色を待たずに消す。
-// 拡張機能へ送っていないバッファの一覧は捨てる（withheldBuffer）。
+// setDecorations は、decoration/set の一覧を、diagnostic/set と同じ規則で、受け取ったもの（receiveDisplay）を持つ。
+// その拡張機能の層は、イベントループの外で作り直す（startDecoBuild）。空の一覧はその組の色を待たずに消す。
 //
 // req: FR-383
-func (e *Editor) setDecorations(extID string, p ext.DecorationSetParams) {
-	bs := e.findBuffer(p.Buffer)
-	if bs == nil || e.withheldBuffer(p.Buffer) {
-		return
-	}
-	if _, ok := bs.displayEdits(p.Version, len(p.Decorations) == 0); !ok {
-		return
-	}
+func (bs *bufferState) setDecorations(e *Editor, extID string, p ext.DecorationSetParams) {
 	if len(p.Decorations) == 0 {
 		bs.removeDecorations(extID)
 		return

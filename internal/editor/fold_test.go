@@ -344,7 +344,7 @@ func TestFoldOldListAfterAppend(t *testing.T) {
 	h.keys("zM")
 	h.checkFold("前の版の一覧", ".#--..")
 	h.e.do(func() {
-		if b := h.cur().noWrapLayers["x"][0]; b.Start != 1 || b.End != 5 {
+		if b := h.cur().noWraps.layers["x"][0]; b.Start != 1 || b.End != 5 {
 			t.Errorf("折り返さない塊 = [%d, %d), want [1, 5)", b.Start, b.End)
 		}
 	})
