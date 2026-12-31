@@ -873,10 +873,22 @@ func runFakeExt(mode string, results fakeResults) int {
 			return ext.CommandExecuteResult{OK: true}, nil
 		})
 		// fake.save は、カーソルのあるバッファを buffer/save（skipHooks）で保存させ、結果を表示する。
-		s.Command("fake.save", func(_ context.Context, b *server.Buffer, _ *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
+		// 引数の先頭が -hooks なら、skipHooks を付けない。引数にパスがあれば、その FIFO に書かれるまで待ってから保存させる。
+		s.Command("fake.save", func(_ context.Context, b *server.Buffer, p *ext.CommandExecuteParams) (ext.CommandExecuteResult, error) {
+			var args struct{ Text string }
+			if err := json.Unmarshal(p.Args, &args); len(p.Args) > 0 && err != nil {
+				return ext.CommandExecuteResult{}, err
+			}
+			gate, hooks := strings.CutPrefix(args.Text, "-hooks ")
 			id := b.ID()
 			go func() {
-				r, err := s.SaveBuffer(hostCtx, ext.BufferSaveParams{Buffer: id, SkipHooks: true})
+				if gate != "" {
+					if _, err := os.ReadFile(gate); err != nil {
+						_ = s.ShowMessage(ext.MessageError, err.Error())
+						return
+					}
+				}
+				r, err := s.SaveBuffer(hostCtx, ext.BufferSaveParams{Buffer: id, SkipHooks: !hooks})
 				_ = s.ShowMessage(ext.MessageInfo, fmt.Sprintf("saved=%v err=%v", r.Saved, err))
 			}()
 			return ext.CommandExecuteResult{OK: true}, nil

@@ -152,7 +152,7 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 		e.extOpened(ev.Extension) // 選んだ後に取っておいたキーは、開いたファイルへ（inputask.go の startAskGap）
 		e.withView(e.extView(ev.Extension), func() { e.editorOpenRequest(ev) })
 	case *exthost.BufferSaveRequest:
-		e.bufferSaveRequest(ev)
+		e.withView(e.extView(ev.Extension), func() { e.bufferSaveRequest(ev) })
 	case *exthost.DiagnosticListRequest:
 		_ = ev.Reply(e.diagnosticList(ev.Params))
 	case *exthost.ChoiceAskRequest:
@@ -164,7 +164,7 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 	}
 }
 
-// extView は、拡張機能 extID が後から届けるもの（editor/open、message/show、choice/ask）を出す client を返す。
+// extView は、拡張機能 extID が後から届けるもの（editor/open、message/show、choice/ask）と、buffer/save の知らせを出す client を返す。
 // その拡張機能へ最後に問い合わせを始めた client で、その client が終わっていれば（または問い合わせていなければ）操作中の client である
 // （PR #223 のレビューの裁定要 2 へのオーケストレータの決定。仮）。
 func (e *Editor) extView(extID string) *clientView {
@@ -469,6 +469,9 @@ func (e *Editor) editorOpen(p ext.EditorOpenParams) (*bufferState, bool, error) 
 // 画面に出さないバッファ（FR-109）は、書き出せたら、応答の前に閉じる（closeOffscreen）。
 // 止まっている拡張機能の整形を省いたことは、タブのバッファなら :w と同じく知らせ、画面に出さないバッファなら変えたファイルの一覧に添える。
 //
+// 保存の知らせは、読み込んでいる client に出す。呼び出し側が、message/show と同じ client（extView）を読み込む（#979）。
+// その client が hit-enter の問いで一覧を出していれば、message/show と同じく、上書きせずに履歴に残す（keepsHitEnter）。
+//
 // req: FR-109, FR-506
 func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 	bs := e.findBuffer(ev.Params.Buffer)
@@ -505,7 +508,7 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 		_ = ev.Reply(ext.BufferSaveResult{Saved: true, Version: version})
 		return
 	}
-	prev := e.message
+	prev, listing := e.message, e.keepsHitEnter()
 	// 保存がディレクトリを作るか（FR-78）を、作る前に調べる（makeParentDir は path の親が無ければそれを作る）。
 	var made string
 	if _, serr := os.Stat(filepath.Dir(bs.path)); errors.Is(serr, fs.ErrNotExist) {
@@ -538,6 +541,13 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 		e.closeOffscreen(ev.Extension, bs, made, len(skipped) > 0)
 	default:
 		e.showSkipped(skipped, 0)
+	}
+	if listing && e.message != prev {
+		// 書き込んだ知らせのほかは、出すときに履歴に残している。
+		if h := e.msgHistory; len(h) == 0 || h[len(h)-1] != e.message {
+			e.noteMessage(e.message)
+		}
+		e.message = prev
 	}
 	_ = ev.Reply(ext.BufferSaveResult{Saved: err == nil, Version: version})
 }

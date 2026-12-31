@@ -48,7 +48,8 @@ import (
 //
 // # 拡張機能が後から届けるもの
 //
-// editor/open、message/show、choice/ask、期限 0 の問い合わせの結果は、その拡張機能へ最後に問い合わせを始めた client に出す（extView。仮）。
+// editor/open、message/show、choice/ask、期限 0 の問い合わせの結果と、buffer/save の誤りと知らせは、
+// その拡張機能へ最後に問い合わせを始めた client に出す（extView。仮）。
 // ホバー（popup/show）は、そのバッファをカーソルのあるタブに持つ client に出す。
 // :ext sync の進み具合と結果、:ext restart の結果は、コマンドを実行した client に出す（askedClient）。
 // 外部のコマンド（:{range}! と :r !）の実行中は、コマンドを打った client のキーだけを列に残し、他の client のキーは処理する（仮。基本設計 4.9）。
