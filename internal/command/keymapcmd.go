@@ -47,6 +47,7 @@ type ModeCarry struct {
 	text   []editcmd.InsertInput
 	repeat int
 	moved  bool
+	visual *visualExtent
 }
 
 // SuspendMode は、カーソルのあるバッファがこの State から別のバッファへ移るときに、このバッファのモードを終え、
@@ -87,7 +88,7 @@ func (s *State) SuspendMode() ModeCarry {
 	s.setCursorNormal(s.cursor)
 	// <Esc> で抜けたときと同じく、抜けた位置のカーソルを、後から届いた一覧で動かさない（conceal.go の ConcealChanged。FR-374）。
 	s.holdConceal()
-	return ModeCarry{ok: true, cmd: in.cmd, text: slices.Clone(in.text), repeat: in.repeat, moved: in.moved}
+	return ModeCarry{ok: true, cmd: in.cmd, text: slices.Clone(in.text), repeat: in.repeat, moved: in.moved, visual: in.visual}
 }
 
 // ResumeMode は、SuspendMode で終えた入力 c を引き継いで、このバッファのカーソルの位置からインサートモードを続ける（FR-154）。
@@ -107,7 +108,7 @@ func (s *State) ResumeMode(c ModeCarry) {
 	}
 	s.mode = ModeInsert
 	s.cursor = s.clampPos(s.cursor)
-	s.insert = insertState{cmd: c.cmd, text: c.text, repeat: c.repeat, moved: c.moved, lines: visualExtent{lines: 1}}
+	s.insert = insertState{cmd: c.cmd, text: c.text, repeat: c.repeat, moved: c.moved, visual: c.visual, lines: visualExtent{lines: 1}}
 	if !c.moved {
 		s.buf.BeginUndoGroup()
 	}
