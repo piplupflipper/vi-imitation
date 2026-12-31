@@ -48,6 +48,9 @@ type replayWait struct {
 	// handleResult が holdReplay で入れる。d が nil の間は、State がまだ止まったことを返していない。
 	d    *command.Deferred
 	rest []command.ReplaySegment
+	// repeat は、State が止まったときの、ドットリピートの値などの控えである。holdReplay が入れる。
+	// 止めた操作を実行し直さずに残りを続けるか止めるとき（keyReplayAnswered、replayLeft）に、待つ間に別の client が替えた値を戻す（#1209）。
+	repeat command.HeldRepeat
 	// interrupted は、<C-c> で問い合わせを取り消したかである。
 	interrupted bool
 	// key は、操作の問い合わせでなく、Sync の popupKeys のキーの view/keySync の待ちであることを表す（keysync.go。FR-315）。
@@ -226,15 +229,17 @@ func (e *Editor) sendReplay(bs *bufferState, ref editcmd.Ref, method string, par
 	return command.ErrQueryPending
 }
 
-// holdReplay は、State が再生中の問い合わせのために止めた（command.ErrQueryPending）結果 res を、待っている問い合わせに結びつける。
+// holdReplay は、バッファ bs の State が再生中の問い合わせのために止めた（command.ErrQueryPending）結果 res を、待っている問い合わせに
+// 結びつける。bs は、待ちの間に閉じる部品のことがあるので、ドットリピートの値などはここで控える。
 // 結びつく問い合わせが無ければ、State が止めた操作を続ける手立てが無いので、誤りを返す。
-func (e *Editor) holdReplay(res command.Result) error {
+func (e *Editor) holdReplay(bs *bufferState, res command.Result) error {
 	w := e.view.replay
 	if w == nil || w.held || (res.Deferred == nil) != w.key {
 		return errors.New("再生の続きを待てません（内部の誤り）")
 	}
 	w.d = res.Deferred
 	w.rest = res.Remaining
+	w.repeat = bs.state.HoldRepeat()
 	w.held = true
 	return nil
 }
@@ -353,6 +358,7 @@ func (e *Editor) replayAnswered(c *clientView, r *exthost.QueryResult) {
 			err = e.leftReplayErr(w, r)
 		}
 		bs = e.cur
+		bs.state.RestoreRepeat(w.repeat)
 		if err != nil {
 			res = bs.state.AbortReplay(w.rest, err)
 		} else {
