@@ -70,6 +70,21 @@ func TestHideInInsertScreen(t *testing.T) {
 	})
 }
 
+// hideModes の無い一覧の後に、hideModes に insert を書いた別の拡張機能の一覧が届いても、インサートモードの窓で消えるのは後の一覧だけで、
+// 先の一覧は描き続ける。インサートモードの窓の表は、後の一覧の印を付けてから並べる（displayLayers.put）。
+//
+// req: FR-382
+func TestHideInInsertAfterOther(t *testing.T) {
+	h := start(t, Config{})
+	h.keys("ix **b** [d](u) y<Esc>0")
+	h.settle()
+	h.setConcealOf("other", false, concealRange(0, 8, 9), concealRange(0, 10, 14))
+	h.setConcealOf("md", true, concealRange(0, 2, 4), concealRange(0, 5, 7))
+	h.screenHas("ノーマルモード", "x b d y")
+	h.keys("i")
+	h.screenHas("インサートモード", "x **b** d y")
+}
+
 // インサートモードの窓の仮想テキストの表（displayLayers の insert）も、インサートモードの間の編集でずらした後に覚えを捨てる。
 // 2 つの拡張機能の仮想テキストが同じ行にあると、表はその行の合わせた描く形を覚える（ui.VirtualTexts の merged）ので、
 // 捨てないと、打つ前の位置で描き続ける。

@@ -12,7 +12,13 @@ import (
 //
 // 種類を足すときは、displayKinds に 1 行を足す。通知を受け取る（handleEvent）、編集に合わせてずらす（commitChange）、
 // 消す（clearWithheld、clearExtension、replaceBuffer）の処理は、この表を順に呼ぶので、直さなくてよい。
-// このほかに要るのは、通知の型（exthost.DisplaySet）、状態を持つ bufferState のフィールド、描画へ渡す行である。
+// このほかに、その種類だけのファイルの外で、次を足す。
+//
+//   - internal/editor: 状態を持つ bufferState のフィールドと、描画へ渡す行（lineLayout か frame）。
+//     hideModes を持つ種類では、インサートモードの窓の表を選ぶ関数も足す（hidemode.go の shown*）
+//   - internal/exthost: 通知の型と、その isEvent と Target（event.go。DisplaySet）、通知を読み込む case（handler.go）。
+//     case を忘れると、通知は Debug の記録だけを残して捨てられ、receiveDisplay まで届かない
+//   - ext: APIVersion（doc.go）
 
 // displayKind は、表示のデータの 1 つの種類の処理である。
 // 表の行はフィールドの名前を書かずに並べ、足し忘れた処理があればコンパイルが失敗するようにする。
