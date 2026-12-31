@@ -190,6 +190,42 @@ func TestFileCheckClientHeld(t *testing.T) {
 	})
 }
 
+// ブランチの切り替えなどで、タブのファイルがいくつも消えたときの警告は、抜けた後に 1 行で出す。続けて打ったキーは、ふだんどおり動く。
+//
+// req: FR-08
+func TestFileCheckClientHeldMany(t *testing.T) {
+	p := startNoticePair(t, Config{CheckInterval: -1})
+	for _, name := range []string{"c.txt", "d.txt"} {
+		if err := os.WriteFile(filepath.Join(p.dir, name), []byte("ccc\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.b.keys(":e c.txt<CR>:e d.txt<CR>:b b.txt<CR>:ls<CR>")
+	p.settle()
+	p.operateFirst()
+	for _, name := range []string{"b.txt", "c.txt", "d.txt"} {
+		if err := os.Remove(filepath.Join(p.dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.checkFiles()
+	p.b.keys("A") // 一覧を閉じ、行末で入力を始める
+	p.settle()
+	if got, want := p.clientMessage(2), `E211: ファイル "d.txt" はもう存在しません（ほか 2 件。:messages）`; got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+	if n := p.inHistory("E211"); n != 3 {
+		t.Errorf("履歴の警告 = %d 件, want 3 件", n)
+	}
+	p.b.keys("<Space>")
+	p.settle()
+	p.b.keys("z<Esc>")
+	p.settle()
+	if got := p.bufferText("b.txt"); got != "bbb z" {
+		t.Errorf("A の後の <Space> と z: b.txt = %q", got)
+	}
+}
+
 // checkFiles は、外での変更を 1 回確かめ、結果を反映し終えるまで待つ。
 func (p *noticePair) checkFiles() {
 	p.t.Helper()
