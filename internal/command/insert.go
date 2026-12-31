@@ -32,6 +32,10 @@ type insertState struct {
 	// 行単位の選択なら、オペレーターの . と同じく見えている行で数える。使うのは linewise と lines だけである。
 	// ドットリピートで同じ大きさの範囲に位置を置き直すために、記録と組で残す（recordInsertDot）。
 	lines visualExtent
+	// visual は、cmd がビジュアルモードの c のときの、選択の大きさである（visualOperator）。ほかの入力では nil である。
+	// State.dotVisual は . の対象（State.dot）と組で使うので、入力を始めた時点では書かず、cmd を対象にするときに書く
+	// （recordInsertDot）。先に書くと、入力の途中に別の client が打った . が、前の対象をこの大きさの範囲に実行する（#1212）。
+	visual *visualExtent
 	// typedSpace は、このインサートでスペースを打ったかである（Vim の inserted_space。softBackspace）。
 	// <Tab> と、字下げの幅の単位で消した <BS> で戻す。
 	typedSpace bool
@@ -327,14 +331,18 @@ func (s *State) breakInsert() {
 	s.buf.EndUndoGroup()
 	cmd := s.insert.cmd
 	cmd.Inserted = slices.Clone(s.insert.text)
-	s.recordInsertDot(cmd, s.insert.lines)
+	s.recordInsertDot(cmd, s.insert)
 }
 
-// recordInsertDot は、インサートモードの入力の記録 cmd をドットリピートの対象にし、入力の位置を置いた行の範囲の大きさ lines を組で残す
-// （FR-141）。. は、cmd がまだ対象のときだけ lines を使う（repeat）。
-func (s *State) recordInsertDot(cmd editcmd.Command, lines visualExtent) {
+// recordInsertDot は、インサートモードの入力 in の記録 cmd をドットリピートの対象にし、入力の位置を置いた行の範囲の大きさ in.lines を組で残す
+// （FR-141）。. は、cmd がまだ対象のときだけ in.lines を使う（repeat）。
+// cmd がビジュアルモードの c なら、選択の大きさ in.visual も残す。. の再実行（repeat）では in.visual が nil なので、大きさは元のままである。
+func (s *State) recordInsertDot(cmd editcmd.Command, in insertState) {
 	s.dot = &cmd
-	s.dotLines = dotLines{cmd: s.dot, lines: lines}
+	s.dotLines = dotLines{cmd: s.dot, lines: in.lines}
+	if in.visual != nil {
+		s.dotVisual = *in.visual
+	}
 }
 
 // endSites は、同時の入力（FR-141）を終え、その後の入力をカーソルの位置だけに入れる。同時の入力でなければ何もしない。
@@ -353,6 +361,7 @@ func (s *State) resumeInsert() {
 	s.insert.text = nil
 	s.insert.repeat = 1
 	s.insert.lines = visualExtent{lines: 1}
+	s.insert.visual = nil
 	s.insert.typedSpace = false
 	s.insert.cmd = editcmd.Command{Kind: editcmd.KindAction, Action: editcmd.Ref{ID: "insert"}, Count: 1, Mode: editcmd.ModeInsert}
 }
@@ -711,7 +720,7 @@ func (s *State) finishInsert() {
 		s.buf.EndUndoGroup()
 		cmd := in.cmd
 		cmd.Inserted = slices.Clone(in.text)
-		s.recordInsertDot(cmd, in.lines)
+		s.recordInsertDot(cmd, in)
 	}
 	s.insert = insertState{}
 }
