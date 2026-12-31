@@ -133,7 +133,7 @@ func TestOffscreenBufferMakesDir(t *testing.T) {
 }
 
 // 画面に出さないバッファの保存が失敗したら、変更を失わないようにタブの無いバッファとして残し、そのことと開き方を知らせる。
-// 外で変わったファイルへの保存を断ったときの案内は、:w! の前に :b でタブにする形にする（PR #240 のレビューの推奨 3、4）。
+// 外で変わったファイルへの保存を断ったときも、同じく :b での開き方を知らせる（PR #240 のレビューの推奨 3、4）。
 //
 // req: FR-109
 func TestOffscreenBufferSaveFails(t *testing.T) {
@@ -183,7 +183,8 @@ func TestOffscreenBufferSaveFails(t *testing.T) {
 	h.keys(":fake.write " + y + "<CR>")
 	h.waitWrite()
 	h.settle()
-	if got, want := h.message(), fmt.Sprintf("(:b %d で開いてから :w! で上書きします)", id); !strings.HasSuffix(got, want) {
+	// 上書きの手順（:w!）は書かない。カーソルのあるバッファでないので、:w! だけを打つと別のバッファを書く（PR #1218 のレビュー）。
+	if got, want := h.message(), fmt.Sprintf("拡張機能の保存を断りました（タブの無いバッファ %d として残しました。:b %d で開けます）", id, id); !strings.HasSuffix(got, want) {
 		t.Errorf("message = %q, want …%q", got, want)
 	}
 }

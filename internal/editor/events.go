@@ -470,7 +470,7 @@ func (e *Editor) editorOpen(p ext.EditorOpenParams) (*bufferState, bool, error) 
 // 止まっている拡張機能の整形を省いたことは、タブのバッファなら :w と同じく知らせ、画面に出さないバッファなら変えたファイルの一覧に添える。
 //
 // 保存の知らせは、読み込んでいる client に出す。呼び出し側が、message/show と同じ client（extView）を読み込む（#979）。
-// その client が hit-enter の問いで一覧を出していれば、message/show と同じく、上書きせずに履歴に残す（keepsHitEnter）。
+// その client が一覧を出しているかコマンドラインを打っていれば、履歴に残し、出せるようになるまで取っておく（showNotice）。
 //
 // req: FR-109, FR-506
 func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
@@ -488,17 +488,12 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 		return
 	}
 	// 外で変わったファイルへは書き出さない。拡張機能の応答を待たせたまま利用者に問うと、問いの間に取っておくイベントが溜まるので、
-	// 問わずに断り、利用者が :w か :w! で決める（基本設計 6.7）。
+	// 問わずに断り、利用者が決める（基本設計 6.7。refusedSave）。
 	offscreen := bs.offscreen && bs.owner == nil
-	err := writeConflict(bs)
-	conflict := errors.Is(err, errChangedOnDisk)
-	if conflict {
-		how := ":w! で上書きします"
-		if offscreen {
-			// 画面に出さないバッファは、カーソルのあるタブではないので、:w! の前にタブにする。
-			how = fmt.Sprintf(":b %d で開いてから :w! で上書きします", bs.id)
-		}
-		err = fmt.Errorf("警告: 読み込んだ後にファイル \"%s\" が変更されているので、拡張機能の保存を断りました (%s)", e.shortName(bs), how)
+	conflict := writeConflict(bs)
+	err := conflict
+	if conflict != nil {
+		err = e.refusedSave(bs, conflict)
 	}
 	if err == nil && offscreen && sameAsFile(bs) {
 		// 画面に出さないバッファの中身がファイルと同じ（拡張機能が編集を元に戻した。LSP の名前の変更の取り消し）なら、
@@ -508,7 +503,7 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 		_ = ev.Reply(ext.BufferSaveResult{Saved: true, Version: version})
 		return
 	}
-	prev, listing := e.message, e.keepsHitEnter()
+	prev, hidden := e.message, e.hidesNotice()
 	// 保存がディレクトリを作るか（FR-78）を、作る前に調べる（makeParentDir は path の親が無ければそれを作る）。
 	var made string
 	if _, serr := os.Stat(filepath.Dir(bs.path)); errors.Is(serr, fs.ErrNotExist) {
@@ -519,9 +514,8 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 		skipped, err = e.saveBuffer(bs, bs.path, ev.Params.SkipHooks)
 	}
 	if err != nil {
-		if offscreen && !conflict && slices.Contains(e.bufs, bs) {
-			// 画面に出さないバッファは、変更を失わないように残す。利用者が見たことの無いバッファで :qa が E162 になるので、ここで知らせる。
-			err = fmt.Errorf("%w（タブの無いバッファ %d として残しました。:b %d で開けます）", err, bs.id, bs.id)
+		if conflict == nil && offscreen && slices.Contains(e.bufs, bs) {
+			err = keptOffscreen(bs, err)
 		}
 		e.showError(err)
 	}
@@ -535,21 +529,58 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 		if made != "" && e.message.Level == ui.MessageInfo || len(skipped) > 0 {
 			e.noteMessage(withSkipped(e.message, skipped, 0))
 		}
-		if e.message.Level == ui.MessageInfo {
+		switch {
+		case hidden:
+			e.message = noMessage // 変えたファイルの一覧も、下で取っておく
+		case e.message.Level == ui.MessageInfo:
 			e.message = prev
 		}
 		e.closeOffscreen(ev.Extension, bs, made, len(skipped) > 0)
 	default:
 		e.showSkipped(skipped, 0)
 	}
-	if listing && e.message != prev {
-		// 書き込んだ知らせのほかは、出すときに履歴に残している。
-		if h := e.msgHistory; len(h) == 0 || h[len(h)-1] != e.message {
-			e.noteMessage(e.message)
+	if hidden {
+		n := heldNotice{msg: e.message}
+		if conflict != nil {
+			n.redo = func() ui.Message {
+				// 出すまでの間に、カーソルのあるタブが替わりうる。
+				return ui.Message{Text: e.refusedSave(bs, conflict).Error(), Level: ui.MessageError}
+			}
 		}
 		e.message = prev
+		e.showNotice(n)
 	}
 	_ = ev.Reply(ext.BufferSaveResult{Saved: err == nil, Version: version})
+}
+
+// refusedSave は、外で変わったファイルのバッファ bs への拡張機能の保存を断った誤りを、読み込んでいる client に出す文で返す。
+// conflict は、writeConflict の誤りである。
+//
+// ! で上書きする案内は、bs がカーソルのあるタブで、案内のとおりに :w! を打てば bs を書くときだけ付ける。
+// ほかのタブか、どのタブでもないときに付けると、:w! が、断ったファイルでなく、カーソルのあるバッファを書く（PR #1218 のレビュー）。
+// フォーカスのあるポップアップが別のファイルのバッファを出していれば、:w! はそれを書くので、付けない。
+func (e *Editor) refusedSave(bs *bufferState, conflict error) error {
+	err, here := conflict, e.cur == bs || e.tab() == bs && e.cur.path == ""
+	switch {
+	case errors.Is(conflict, errChangedOnDisk):
+		text := fmt.Sprintf("警告: 読み込んだ後にファイル \"%s\" が変更されているので、拡張機能の保存を断りました", e.shortName(bs))
+		if here {
+			text += " (:w! で上書きします)"
+		}
+		err = errors.New(text)
+	case !here:
+		err = fmt.Errorf("E13: ファイルが存在します: %s", e.shortName(bs))
+	}
+	if bs.offscreen && bs.owner == nil && slices.Contains(e.bufs, bs) {
+		err = keptOffscreen(bs, err)
+	}
+	return err
+}
+
+// keptOffscreen は、保存に失敗した誤り err に、画面に出さないバッファ bs を、変更を失わないように残したことを足す。
+// 利用者が見たことの無いバッファで :qa が E162 になるので、ここで知らせる。
+func keptOffscreen(bs *bufferState, err error) error {
+	return fmt.Errorf("%w（タブの無いバッファ %d として残しました。:b %d で開けます）", err, bs.id, bs.id)
 }
 
 // diagnosticList は、diagnostic/list の結果を作る。位置は編集に合わせてずらした、現在のバージョン番号の位置である。

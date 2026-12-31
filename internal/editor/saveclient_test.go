@@ -45,6 +45,17 @@ func (s *heldSave) release() {
 	}
 }
 
+// breakDir は、a.txt と b.txt の親のディレクトリをファイルに替える。外での変更としては見つからず、書き出しだけが失敗する。
+func (s *heldSave) breakDir() {
+	s.t.Helper()
+	if err := os.RemoveAll(s.dir); err != nil {
+		s.t.Fatal(err)
+	}
+	if err := os.WriteFile(s.dir, nil, 0o600); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
 // 拡張機能の buffer/save の誤りと、整形を省いた知らせは、操作中の client でなく、その拡張機能へ最後に問い合わせを始めた client に出す。
 // その client が先に終わっていれば、操作中の client に出す（message/show と同じ）。
 //
@@ -82,13 +93,7 @@ func TestBufferSaveNoticeClient(t *testing.T) {
 		s := startHeldSave(t, Config{})
 		s.b.keys("x")
 		s.ask("")
-		// 親のディレクトリをファイルに替えると、外での変更としては見つからず、書き出しだけが失敗する。
-		if err := os.RemoveAll(s.dir); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(s.dir, nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		s.breakDir()
 		s.operateFirst()
 		s.release()
 		s.waitNotice(s.second, "E212: ")
@@ -157,6 +162,153 @@ func TestBufferSaveNoticeKeepsListing(t *testing.T) {
 			if n := s.inHistory(tt.want); n != 1 {
 				t.Errorf("履歴の知らせ = %d 件, want 1 件", n)
 			}
+			s.checkHeld("<CR>", tt.want)
 		})
 	}
+}
+
+// 頼んだ client が一覧、コマンドライン、検索の間に届いた保存の誤りと知らせは、抜けた後に、その client のメッセージの行に出す。
+func TestBufferSaveNoticeHeld(t *testing.T) {
+	for _, kind := range []struct {
+		name string
+		// spoil は、保存を失敗させる。
+		spoil func(t *testing.T, s *heldSave)
+		want  string
+	}{
+		{"断った誤り", func(t *testing.T, s *heldSave) {
+			t.Helper()
+			writeExternal(t, filepath.Join(s.dir, "b.txt"), "new\n")
+		}, `ファイル "b.txt" が変更されているので、拡張機能の保存を断りました (:w! で上書きします)`},
+		{"書けないファイル", func(t *testing.T, s *heldSave) { t.Helper(); s.breakDir() }, "/b.txt を書けません"},
+		{"書き込み", func(*testing.T, *heldSave) {}, `b.txt" を書き込みました`},
+	} {
+		for _, sc := range hiddenScenes {
+			t.Run(kind.name+"/"+sc.name, func(t *testing.T) {
+				s := startHeldSave(t, Config{})
+				s.b.keys("x")
+				s.ask("")
+				kind.spoil(t, s)
+				s.b.keys(sc.enter)
+				s.settle()
+				s.operateFirst()
+				s.release()
+				s.eventually("fake の知らせ", func() bool { return strings.HasPrefix(s.e.msgHistory[len(s.e.msgHistory)-1].Text, "saved=") })
+				s.checkHeld(sc.leave, kind.want)
+			})
+		}
+	}
+}
+
+// 画面に出さないバッファの、変えたファイルの一覧も、一覧とコマンドラインの間に届いたら、抜けた後に出す。
+//
+// req: FR-109
+func TestBufferSaveOffscreenHeld(t *testing.T) {
+	for _, sc := range hiddenScenes {
+		t.Run(sc.name, func(t *testing.T) {
+			s := startHeldSave(t, Config{})
+			s.b.keys(":e c.txt<CR>ix<Esc>")
+			s.ask("")
+			s.e.do(func() {
+				// 頼んだ後に、c.txt を画面に出さないバッファにする。
+				s.e.withView(s.second, func() {
+					bs := s.e.cur
+					s.e.removeTab(bs)
+					bs.offscreen = true
+				})
+			})
+			s.b.keys(sc.enter)
+			s.settle()
+			s.operateFirst()
+			s.release()
+			s.waitShown("saved=true err=<nil>")
+			s.checkHeld(sc.leave, "拡張機能 fake が 1 個のファイルを変えました: c.txt")
+		})
+	}
+}
+
+// 上書きの案内（:w!）は、断ったバッファが、誤りを出す client のカーソルのあるタブのときだけ付ける。
+// そうでないときに案内のとおり :w! を打つと、カーソルのある別のバッファを書くためである。
+//
+// req: FR-08
+func TestBufferSaveRefusedHint(t *testing.T) {
+	const plain = `警告: 読み込んだ後にファイル "b.txt" が変更されているので、拡張機能の保存を断りました`
+	const hint = " (:w! で上書きします)"
+	change := func(t *testing.T, s *heldSave, name string) {
+		t.Helper()
+		writeExternal(t, filepath.Join(s.dir, name), "new\n")
+	}
+	check := func(t *testing.T, s *heldSave, c *clientView, want string) {
+		t.Helper()
+		s.waitNotice(c, "断りました")
+		s.e.do(func() {
+			if got := s.e.viewOf(c).message.Text; got != want {
+				t.Errorf("message = %q, want %q", got, want)
+			}
+		})
+	}
+	t.Run("カーソルのあるタブ", func(t *testing.T) {
+		s := startHeldSave(t, Config{})
+		s.b.keys("x")
+		s.ask("")
+		change(t, s, "b.txt")
+		s.operateFirst()
+		s.release()
+		check(t, s, s.second, plain+hint)
+	})
+	t.Run("同じ client のほかのタブ", func(t *testing.T) {
+		s := startHeldSave(t, Config{})
+		s.b.keys("x")
+		s.ask("")
+		change(t, s, "b.txt")
+		s.b.keys(":e c.txt<CR>")
+		s.settle()
+		s.operateFirst()
+		s.release()
+		check(t, s, s.second, plain)
+	})
+	t.Run("別の client のタブ", func(t *testing.T) {
+		// client 1 が a.txt の保存を頼んだ後に、client 2 が同じ拡張機能を呼ぶ。
+		s := startHeldSave(t, Config{})
+		s.keys("x:fake.save " + s.gate + "<CR>")
+		s.settle()
+		s.b.keys("x:fake.echo y<CR>")
+		s.settle()
+		s.b.keys("l")
+		s.settle()
+		change(t, s, "a.txt")
+		change(t, s, "b.txt")
+		s.operateFirst()
+		s.release()
+		check(t, s, s.second, strings.ReplaceAll(plain, "b.txt", "a.txt"))
+	})
+	t.Run("出すまでの間に移ったタブ", func(t *testing.T) {
+		s := startHeldSave(t, Config{})
+		s.b.keys("x")
+		s.ask("")
+		change(t, s, "b.txt")
+		s.b.keys(":e c.txt")
+		s.settle()
+		s.operateFirst()
+		s.release()
+		s.waitShown("saved=false err=<nil>")
+		s.b.keys("<CR>")
+		s.settle()
+		check(t, s, s.second, plain)
+	})
+	t.Run("後から作られたファイル", func(t *testing.T) {
+		s := startHeldSave(t, Config{})
+		s.b.keys(":e c.txt<CR>ix<Esc>")
+		s.ask("")
+		change(t, s, "c.txt")
+		s.operateFirst()
+		s.release()
+		s.waitNotice(s.second, "E13: ファイルが存在します (! を付けると上書きします)")
+
+		s.ask("")
+		s.b.keys("<Tab>")
+		s.settle()
+		s.operateFirst()
+		s.release()
+		s.waitNotice(s.second, "E13: ファイルが存在します: c.txt")
+	})
 }
