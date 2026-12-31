@@ -44,7 +44,7 @@ type replaySnapshot struct {
 }
 
 // repeatState は、client の間で引き継ぐ状態（TakeOverShared）のうち、レジスターを除いたものである。
-// 再生を止めている間に別の client の操作で替わっても、再生の続きは止めたときの値で続ける（ResumeReplay）。
+// 再生を止めている間に別の client の操作で替わっても、再生の続きは止めたときの値で続ける（ResumeReplay、FinishShell、RestoreRepeat）。
 // レジスターは、client の間で共有するもの（FR-58）として引き継いだ値のまま使う。
 type repeatState struct {
 	lastPattern    pattern.Pattern
@@ -76,6 +76,25 @@ func (s *State) setRepeatState(r repeatState) {
 	s.lastFind, s.dot, s.lastChange, s.dotVisual, s.lastPlayed = r.lastFind, r.dot, r.lastChange, r.dotVisual, r.lastPlayed
 	s.dotLines, s.lastSurrounds = r.dotLines, r.lastSurrounds
 }
+
+// HeldRepeat は、再生を止めたときの、ドットリピートの値、直前の検索、直前の :s、直前の f、@@ のレジスターなどの控えである
+// （State.HoldRepeat が作り、State.RestoreRepeat が使う）。レジスターは含まない。
+type HeldRepeat struct{ repeat repeatState }
+
+// HoldRepeat は、再生を止めた（ErrQueryPending）直後の値の控えを返す。
+//
+// 残りを続ける State は、止めた State と同じとは限らず、待つ間に別の client の値を引き継いで（TakeOverShared）いることがあるので、
+// 呼び出し側（internal/editor）が、続けるか止める前に RestoreRepeat で戻す。
+// 操作を実行し直す State には、ResumeReplay が Deferred の控えを戻す。その操作が別の State（待つ間に開いたポップアップ）へ移って
+// 続くことがあるので、呼び出し側は、このときも移る先の State に戻す。
+//
+// req: FR-19
+func (s *State) HoldRepeat() HeldRepeat { return HeldRepeat{repeat: s.repeatState()} }
+
+// RestoreRepeat は、HoldRepeat の控え h をこの State に戻す（HoldRepeat の doc）。
+//
+// req: FR-19
+func (s *State) RestoreRepeat(h HeldRepeat) { s.setRepeatState(h.repeat) }
 
 // ApplyDeferred は、保留した操作 d を、届いた結果で実行し直す（FR-18、基本設計 5.4 の「期限が 0」）。
 //
