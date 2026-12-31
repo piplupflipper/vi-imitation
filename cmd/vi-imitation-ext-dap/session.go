@@ -792,7 +792,9 @@ type threadPick struct {
 	name string
 }
 
-// resume は、command（continue、next、stepIn、stepOut）を、選んでいるスレッドへ送る。送る前に世代を進める（FR-287）。
+// resume は、command（continue、next、stepIn、stepOut）を、選んでいるスレッドへ送る。送る前に、止まっていないことを記録し、
+// 実行位置の印を消し、世代を進める（FR-287）。DAP の仕様では、続行を意味する request の後に continued の event は届かないためである。
+// 失敗したら、印を戻す。アダプターが終わった（errDAPClosed）ときは戻さない。
 func (s *session) resume(ctx context.Context, command string) error {
 	c := s.getConn()
 	if c == nil {
@@ -804,16 +806,21 @@ func (s *session) resume(ctx context.Context, command string) error {
 	}
 	// 止まっていないことを、送る前に記録する。応答の後に記録すると、応答より先に届いた次の stopped の event（markStopped）の後で
 	// 止まっていないことにしてしまい、続行の向き先（targetLocked）を誤る。失敗したら、その間に止まっていなければ戻す。
+	// 印は、世代を進めるのと同じ区間で消す。スレッドの問い合わせを待つ間に showStopped が付けた印も、ここで消える（#1127）。
 	s.d.mu.Lock()
 	wasHalted := s.stopState.halted
 	s.stopState.resume(time.Now())
 	gen := s.gen.Add(1)
+	prev := s.d.clearExecutionLocked(s)
 	s.d.pane.markDirty(secThreads, secScopes, secWatches)
 	s.d.mu.Unlock()
 	if err := c.call(ctx, command, threadArguments{ThreadID: tid}, nil); err != nil {
 		s.d.mu.Lock()
 		if s.gen.Load() == gen {
 			s.stopState.undoResume(wasHalted)
+		}
+		if !errors.Is(err, errDAPClosed) {
+			s.d.restoreExecutionLocked(s, prev)
 		}
 		s.d.mu.Unlock()
 		return err
