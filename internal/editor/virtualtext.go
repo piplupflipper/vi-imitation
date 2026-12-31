@@ -22,24 +22,16 @@ import (
 // 前は、編集のたびと一覧が届くたびに、全部の拡張機能の一覧から表を一から作り直し、3 万行に 9 万個のインレイヒントで 1 文字ごとに約 58 ms
 // かかった（PR #378 のレビューの必須 1）。
 
-// setVirtualTexts は、virtualText/set の一覧を、diagnostic/set と同じ規則で、バージョン番号に応じてずらすか捨てて持つ（displayEdits）。
-// 空の一覧はその組の一覧を消す。持ったかを返す。拡張機能へ送っていないバッファの一覧は捨てる（withheldBuffer）。
-// 作り直すのは、送ってきた拡張機能の VirtualLayer だけである。
+// setVirtualTexts は、virtualText/set の一覧を、diagnostic/set と同じ規則で、変更 chs でずらして持つ（receiveDisplay）。
+// 空の一覧はその組の一覧を消す。作り直すのは、送ってきた拡張機能の VirtualLayer だけである。
 //
 // req: FR-231
-func (e *Editor) setVirtualTexts(extID string, p ext.VirtualTextSetParams) bool {
-	bs := e.findBuffer(p.Buffer)
-	if bs == nil || e.withheldBuffer(p.Buffer) {
-		return false
-	}
-	eds, ok := bs.displayEdits(p.Version, len(p.VirtualTexts) == 0)
-	if !ok {
-		return false
-	}
+func (bs *bufferState) setVirtualTexts(extID string, p ext.VirtualTextSetParams, chs []buffer.Change) {
 	if len(p.VirtualTexts) == 0 {
 		bs.removeVirtualTexts(extID)
-		return true
+		return
 	}
+	eds := changeEdits(chs)
 	bs.virtHide = markHide(bs.virtHide, extID, hidesInInsert(p.HideModes))
 	// 古い版の位置は、ずらす前は今の行の数より後ろの行を指しうるので、行の数で切るのはずらした後にする。
 	lines := bs.buf.LineCount()
@@ -57,7 +49,6 @@ func (e *Editor) setVirtualTexts(extID string, p ext.VirtualTextSetParams) bool 
 	}
 	bs.virtLayers[extID] = l
 	bs.setVirtLayers()
-	return true
 }
 
 // uiVirtualTexts は、拡張機能の仮想テキストの一覧を描画の値にする。同じ値の直の色は、色の文字列を 1 回だけ読む。

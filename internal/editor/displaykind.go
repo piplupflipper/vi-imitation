@@ -17,8 +17,9 @@ import (
 // displayKind は、表示のデータの 1 つの種類の処理である。
 // 表の行はフィールドの名前を書かずに並べ、足し忘れた処理があればコンパイルが失敗するようにする。
 type displayKind struct {
-	// receive は、ev がこの種類の通知なら処理して true を返す。ほかの種類の通知なら、何もせずに false を返す。
-	receive func(e *Editor, ev exthost.DisplaySet) bool
+	// receive は、ev がこの種類の通知なら、その一覧をバッファ bs に持って true を返す。ほかの種類の通知なら、何もせずに false を返す。
+	// chs は、一覧を計算した版から今までの変更である（空の一覧では nil。displayEdits）。持つかどうかは、呼ぶ前に決めてある（receiveDisplay）。
+	receive func(e *Editor, bs *bufferState, ev exthost.DisplaySet, chs []buffer.Change) bool
 	// shift は、適用した変更 ch の編集に合わせて、すべての拡張機能の分の位置をずらす。
 	shift func(bs *bufferState, ch buffer.Change)
 	// remove は、拡張機能 extID の分を消す。
@@ -42,35 +43,51 @@ const (
 // displayKinds は、表示のデータの種類の表である。並びは、編集に合わせてずらす順（commitChange）である。
 var displayKinds = [...]displayKind{
 	{
-		on(func(e *Editor, ev *exthost.DiagnosticSet) { e.setDiagnostics(ev.Extension, ev.Params) }),
+		on(func(_ *Editor, bs *bufferState, ev *exthost.DiagnosticSet, chs []buffer.Change) {
+			bs.setDiagnostics(ev.Extension, ev.Params, chs)
+		}),
 		(*bufferState).shiftAllDiagnostics, (*bufferState).removeDiagnostics, (*bufferState).clearDiagnostics, clearInTableOrder,
 	},
 	{
-		on(func(e *Editor, ev *exthost.SignSet) { e.setSigns(ev.Extension, ev.Params) }),
+		on(func(_ *Editor, bs *bufferState, ev *exthost.SignSet, chs []buffer.Change) {
+			bs.setSigns(ev.Extension, ev.Params, chs)
+		}),
 		(*bufferState).shiftAllSigns, (*bufferState).removeSigns, (*bufferState).clearSigns, clearInTableOrder,
 	},
 	{
-		on(func(e *Editor, ev *exthost.GutterSet) { e.setGutter(ev.Extension, ev.Params) }),
+		on(func(_ *Editor, bs *bufferState, ev *exthost.GutterSet, chs []buffer.Change) {
+			bs.setGutter(ev.Extension, ev.Params, chs)
+		}),
 		(*bufferState).shiftAllGutters, (*bufferState).removeGutters, (*bufferState).clearGutters, clearInTableOrder,
 	},
 	{
-		on(func(e *Editor, ev *exthost.DecorationSet) { e.setDecorations(ev.Extension, ev.Params) }),
+		on(func(e *Editor, bs *bufferState, ev *exthost.DecorationSet, _ []buffer.Change) {
+			bs.setDecorations(e, ev.Extension, ev.Params) // 層を作り始めるときに、変更を引き直す（startDecoBuild）
+		}),
 		(*bufferState).shiftAllDecorations, (*bufferState).removeDecorations, (*bufferState).clearDecorations, clearAtEdge,
 	},
 	{
-		on(func(e *Editor, ev *exthost.VirtualTextSet) { e.setVirtualTexts(ev.Extension, ev.Params) }),
+		on(func(_ *Editor, bs *bufferState, ev *exthost.VirtualTextSet, chs []buffer.Change) {
+			bs.setVirtualTexts(ev.Extension, ev.Params, chs)
+		}),
 		(*bufferState).shiftAllVirtualTexts, (*bufferState).removeVirtualTexts, (*bufferState).clearVirtualTexts, clearInTableOrder,
 	},
 	{
-		on(func(e *Editor, ev *exthost.ConcealSet) { e.setConceals(ev.Extension, ev.Params) }),
+		on(func(_ *Editor, bs *bufferState, ev *exthost.ConcealSet, chs []buffer.Change) {
+			bs.setConceals(ev.Extension, ev.Params, chs)
+		}),
 		(*bufferState).shiftAllConceals, (*bufferState).removeConceals, (*bufferState).clearConceals, clearInTableOrder,
 	},
 	{
-		on(func(e *Editor, ev *exthost.NoWrapSet) { e.setNoWraps(ev.Extension, ev.Params) }),
+		on(func(_ *Editor, bs *bufferState, ev *exthost.NoWrapSet, chs []buffer.Change) {
+			bs.setNoWraps(ev.Extension, ev.Params, chs)
+		}),
 		(*bufferState).shiftAllNoWraps, (*bufferState).removeNoWraps, (*bufferState).clearNoWraps, clearInTableOrder,
 	},
 	{
-		on(func(e *Editor, ev *exthost.FoldSet) { e.setFolds(ev.Extension, ev.Params) }),
+		on(func(e *Editor, bs *bufferState, ev *exthost.FoldSet, chs []buffer.Change) {
+			bs.setFolds(e, ev.Extension, ev.Params, chs)
+		}),
 		(*bufferState).shiftAllFolds, (*bufferState).removeFolds, (*bufferState).clearFolds, clearInTableOrder,
 	},
 }
@@ -93,22 +110,35 @@ func edgeOrders(kinds []displayKind) (last, first []displayKind) {
 }
 
 // on は、通知の型が E のときだけ f を呼ぶ、displayKind.receive の関数を作る。
-func on[E exthost.DisplaySet](f func(e *Editor, ev E)) func(*Editor, exthost.DisplaySet) bool {
-	return func(e *Editor, ev exthost.DisplaySet) bool {
+func on[E exthost.DisplaySet](f func(e *Editor, bs *bufferState, ev E, chs []buffer.Change)) func(*Editor, *bufferState, exthost.DisplaySet, []buffer.Change) bool {
+	return func(e *Editor, bs *bufferState, ev exthost.DisplaySet, chs []buffer.Change) bool {
 		s, ok := ev.(E)
 		if ok {
-			f(e, s)
+			f(e, bs, s, chs)
 		}
 		return ok
 	}
 }
 
-// receiveDisplay は、表示のデータの通知 ev を、その種類の処理へ渡す。
-func (e *Editor) receiveDisplay(ev exthost.DisplaySet) {
+// receiveDisplay は、表示のデータの通知 ev の一覧を持つかを決め、持つなら、その種類の処理へ渡す。持ったかを返す。
+//
+// どの種類も、バッファが無いか、拡張機能へ送っていないバッファ（withheldBuffer）の一覧は捨て、残りを、バージョン番号に応じて
+// 持つか捨てる（displayEdits）。種類ごとの処理には、バッファと、一覧をずらすための変更を渡す。
+func (e *Editor) receiveDisplay(ev exthost.DisplaySet) bool {
+	t := ev.Target()
+	bs := e.findBuffer(t.Buffer)
+	if bs == nil || e.withheldBuffer(t.Buffer) {
+		return false
+	}
+	chs, ok := bs.displayEdits(t.Version, t.Empty)
+	if !ok {
+		return false
+	}
 	for i := range displayKinds {
-		if displayKinds[i].receive(e, ev) {
-			return
+		if displayKinds[i].receive(e, bs, ev, chs) {
+			return true
 		}
 	}
 	e.log.Error("表示のデータの種類の表に無い通知を捨てる", "type", fmt.Sprintf("%T", ev))
+	return false
 }

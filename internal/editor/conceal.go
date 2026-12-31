@@ -22,23 +22,16 @@ import (
 //   - 拡張機能が止まったとき（clearExtension）、バッファを拡張機能へ送らなくなったとき（clearWithheld）、名前の無い空のバッファを
 //     使い回したとき（replaceBuffer）は消す。仮想テキストと同じ契機である
 
-// setConceals は、conceal/set の一覧を、diagnostic/set と同じ規則で、バージョン番号に応じてずらすか捨てて持つ（displayEdits）。
-// 空の一覧はその組の一覧を消す。持ったかを返す。拡張機能へ送っていないバッファの一覧は捨てる（withheldBuffer）。
+// setConceals は、conceal/set の一覧を、diagnostic/set と同じ規則で、変更 chs でずらして持つ（receiveDisplay）。
+// 空の一覧はその組の一覧を消す。
 //
 // req: FR-367
-func (e *Editor) setConceals(extID string, p ext.ConcealSetParams) bool {
-	bs := e.findBuffer(p.Buffer)
-	if bs == nil || e.withheldBuffer(p.Buffer) {
-		return false
-	}
-	eds, ok := bs.displayEdits(p.Version, len(p.Conceals) == 0)
-	if !ok {
-		return false
-	}
+func (bs *bufferState) setConceals(extID string, p ext.ConcealSetParams, chs []buffer.Change) {
 	if len(p.Conceals) == 0 {
 		bs.removeConceals(extID)
-		return true
+		return
 	}
+	eds := changeEdits(chs)
 	bs.concealHide = markHide(bs.concealHide, extID, hidesInInsert(p.HideModes))
 	// 古い版の位置は、ずらす前は今の行の数より後ろの行を指しうるので、行の数で切るのはずらした後にする。
 	lines := bs.buf.LineCount()
@@ -61,7 +54,6 @@ func (e *Editor) setConceals(extID string, p ext.ConcealSetParams) bool {
 	bs.concealVersion = bs.buf.Version()
 	bs.setConcealLayers()
 	bs.concealArrived()
-	return true
 }
 
 // concealArrived は、バッファ bs の隠した範囲の一覧が届いた後に、そのバッファの State のカーソルが隠した文字の上にあれば、見える文字へ移す

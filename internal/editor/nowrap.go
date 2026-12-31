@@ -26,24 +26,16 @@ import (
 // 拡張機能へは知らせない（window/change の範囲に入れない）。markdown の描画の拡張機能は、塊の行の全体を描いて送るので、
 // 本体がどこまで横にずらしたかを知らなくても描ける。要る拡張機能が出てきたら、window/change の省ける項目として足す。
 
-// setNoWraps は、noWrap/set の一覧を、diagnostic/set と同じ規則で、バージョン番号に応じてずらすか捨てて持つ（displayEdits）。
-// 空の一覧はその組の一覧を消す。拡張機能へ送っていないバッファの一覧は捨てる（withheldBuffer）。
-// バッファの外の行は切り、空になった塊は捨てる。
+// setNoWraps は、noWrap/set の一覧を、diagnostic/set と同じ規則で、変更 chs でずらして持つ（receiveDisplay）。
+// 空の一覧はその組の一覧を消す。バッファの外の行は切り、空になった塊は捨てる。
 //
 // req: FR-388
-func (e *Editor) setNoWraps(extID string, p ext.NoWrapSetParams) {
-	bs := e.findBuffer(p.Buffer)
-	if bs == nil || e.withheldBuffer(p.Buffer) {
-		return
-	}
-	eds, ok := bs.displayEdits(p.Version, len(p.Regions) == 0)
-	if !ok {
-		return
-	}
+func (bs *bufferState) setNoWraps(extID string, p ext.NoWrapSetParams, chs []buffer.Change) {
 	if len(p.Regions) == 0 {
 		bs.removeNoWraps(extID)
 		return
 	}
+	eds := changeEdits(chs)
 	bs.noWrapHide = markHide(bs.noWrapHide, extID, hidesInInsert(p.HideModes))
 	lines := bs.buf.LineCount()
 	blocks := make([]*ui.NoWrapBlock, 0, len(p.Regions))

@@ -46,7 +46,17 @@ type Event interface {
 // 種類ごとの処理は、イベントループの側の表（internal/editor の displayKinds）にある。
 type DisplaySet interface {
 	Event
-	isDisplaySet()
+	// Target は、一覧を付けるバッファと、一覧を計算したバージョン番号と、一覧が空かを返す。
+	Target() DisplayTarget
+}
+
+// DisplayTarget は、表示のデータの通知を受け取るかを決めるのに要る値である（[DisplaySet]）。
+type DisplayTarget struct {
+	Buffer ext.BufferID
+	// Version は、拡張機能が一覧を計算したもとのバージョン番号である。
+	Version ext.Version
+	// Empty は、一覧が空（その拡張機能の分を消す通知）かである。
+	Empty bool
 }
 
 // replyOnce は、リクエストのイベントが持つ応答の関数と、取り消しの知らせである。
@@ -661,14 +671,45 @@ func (*StateChange) isEvent()           {}
 func (*RestartRefused) isEvent()        {}
 func (*QueryResult) isEvent()           {}
 
-func (*DecorationSet) isDisplaySet()  {}
-func (*DiagnosticSet) isDisplaySet()  {}
-func (*SignSet) isDisplaySet()        {}
-func (*VirtualTextSet) isDisplaySet() {}
-func (*GutterSet) isDisplaySet()      {}
-func (*ConcealSet) isDisplaySet()     {}
-func (*NoWrapSet) isDisplaySet()      {}
-func (*FoldSet) isDisplaySet()        {}
+// Target は [DisplaySet] の実装である。
+func (s *DecorationSet) Target() DisplayTarget {
+	return DisplayTarget{s.Params.Buffer, s.Params.Version, len(s.Params.Decorations) == 0}
+}
+
+// Target は [DisplaySet] の実装である。
+func (s *DiagnosticSet) Target() DisplayTarget {
+	return DisplayTarget{s.Params.Buffer, s.Params.Version, len(s.Params.Diagnostics) == 0}
+}
+
+// Target は [DisplaySet] の実装である。
+func (s *SignSet) Target() DisplayTarget {
+	return DisplayTarget{s.Params.Buffer, s.Params.Version, len(s.Params.Signs) == 0}
+}
+
+// Target は [DisplaySet] の実装である。
+func (s *VirtualTextSet) Target() DisplayTarget {
+	return DisplayTarget{s.Params.Buffer, s.Params.Version, len(s.Params.VirtualTexts) == 0}
+}
+
+// Target は [DisplaySet] の実装である。
+func (s *GutterSet) Target() DisplayTarget {
+	return DisplayTarget{s.Params.Buffer, s.Params.Version, len(s.Params.Highlights) == 0}
+}
+
+// Target は [DisplaySet] の実装である。
+func (s *ConcealSet) Target() DisplayTarget {
+	return DisplayTarget{s.Params.Buffer, s.Params.Version, len(s.Params.Conceals) == 0}
+}
+
+// Target は [DisplaySet] の実装である。
+func (s *NoWrapSet) Target() DisplayTarget {
+	return DisplayTarget{s.Params.Buffer, s.Params.Version, len(s.Params.Regions) == 0}
+}
+
+// Target は [DisplaySet] の実装である。
+func (s *FoldSet) Target() DisplayTarget {
+	return DisplayTarget{s.Params.Buffer, s.Params.Version, len(s.Params.Folds) == 0}
+}
 
 // queued は、イベントループへ渡す前の列の 1 件である。
 // r は、拡張機能から届いたイベントなら、それを受け取ったプロセスである。それ以外は nil。

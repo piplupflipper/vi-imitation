@@ -63,10 +63,15 @@ func (e *Editor) commitChange(bs *bufferState, ch buffer.Change) {
 // v が覚えている変更の範囲より古いか、現在より新しければ ok が false である。
 func (bs *bufferState) editsSince(v uint64) (eds []buffer.Edit, ok bool) {
 	chs, ok := bs.changesSince(v)
+	return changeEdits(chs), ok
+}
+
+// changeEdits は、変更 chs の編集を、適用した順に 1 つの列にして返す。
+func changeEdits(chs []buffer.Change) (eds []buffer.Edit) {
 	for _, c := range chs {
 		eds = append(eds, c.Edits...)
 	}
-	return eds, ok
+	return eds
 }
 
 // changesSince は、editsSince の編集を、適用した変更の並びのまま返す。返したスライスは書き換えない。
@@ -197,64 +202,46 @@ func (e *Editor) withheldBuffer(id ext.BufferID) bool {
 	return e.host != nil && e.host.Withheld(id)
 }
 
-// displayEdits は、拡張機能から届いた表示のデータ（診断、印）の一覧を持つかを、バージョン番号 v で決める（基本設計 6.7 の表）。
-// 持つなら、v から現在までの編集（ずらしに使う）と true を返す。
+// displayEdits は、拡張機能から届いた表示のデータの一覧を持つかを、バージョン番号 v で決める（基本設計 6.7 の表）。
+// 持つなら、v から現在までの変更（ずらしに使う。書き換えない）と true を返す。
 //
 // 現在より新しい v は、空の一覧でも捨てる（拡張機能の誤り）。
-// 空の一覧（empty が true）は、v が覚えている編集の範囲より古くても受け付け、編集は返さない。
+// 空の一覧（empty が true）は、v が覚えている編集の範囲より古くても受け付け、変更は返さない。
 // 空の一覧はずらす位置を持たないので、どの版から計算しても結果は同じだからである。
 // 捨てると、拡張機能は空の一覧を送り直さないので、古い一覧が残り続ける
 // （#267。:set filetype=text の直後にマクロで 100 を超える編集が続くと、LSP の拡張機能が送る空の診断が古い版になった）。
-// 空でない一覧は、覚えている編集の範囲より古ければ捨てる（editsSince）。
+// 空でない一覧は、覚えている編集の範囲より古ければ捨てる（changesSince）。
 //
 // req: FR-30
-func (bs *bufferState) displayEdits(v ext.Version, empty bool) ([]buffer.Edit, bool) {
+func (bs *bufferState) displayEdits(v ext.Version, empty bool) ([]buffer.Change, bool) {
 	if uint64(v) > bs.buf.Version() {
 		return nil, false
 	}
 	if empty {
 		return nil, true
 	}
-	return bs.editsSince(uint64(v))
+	return bs.changesSince(uint64(v))
 }
 
-// setDiagnostics は、diagnostic/set の一覧を、バージョン番号に応じてずらすか捨てて持つ（displayEdits、基本設計 6.7 の表）。
-// 空の一覧はその組の一覧を消す。持ったかを返す。拡張機能へ送っていないバッファの一覧は捨てる（withheldBuffer）。
+// setDiagnostics は、diagnostic/set の一覧を、変更 chs でずらして持つ（receiveDisplay、基本設計 6.7 の表）。
+// 空の一覧はその組の一覧を消す。
 //
 // req: FR-30
-func (e *Editor) setDiagnostics(extID string, p ext.DiagnosticSetParams) bool {
-	bs := e.findBuffer(p.Buffer)
-	if bs == nil || e.withheldBuffer(p.Buffer) {
-		return false
-	}
-	eds, ok := bs.displayEdits(p.Version, len(p.Diagnostics) == 0)
-	if !ok {
-		return false
-	}
+func (bs *bufferState) setDiagnostics(extID string, p ext.DiagnosticSetParams, chs []buffer.Change) {
 	if len(p.Diagnostics) == 0 {
 		delete(bs.diagnostics, extID)
-		return true
+		return
 	}
-	bs.diagnostics[extID] = shiftDiagnostics(p.Diagnostics, eds)
-	return true
+	bs.diagnostics[extID] = shiftDiagnostics(p.Diagnostics, changeEdits(chs))
 }
 
-// setSigns は、sign/set の一覧を、diagnostic/set と同じ規則で持つ（displayEdits）。
-func (e *Editor) setSigns(extID string, p ext.SignSetParams) bool {
-	bs := e.findBuffer(p.Buffer)
-	if bs == nil || e.withheldBuffer(p.Buffer) {
-		return false
-	}
-	eds, ok := bs.displayEdits(p.Version, len(p.Signs) == 0)
-	if !ok {
-		return false
-	}
+// setSigns は、sign/set の一覧を、diagnostic/set と同じ規則で持つ（setDiagnostics）。
+func (bs *bufferState) setSigns(extID string, p ext.SignSetParams, chs []buffer.Change) {
 	if len(p.Signs) == 0 {
 		delete(bs.signs, extID)
-		return true
+		return
 	}
-	bs.signs[extID] = shiftSigns(p.Signs, eds)
-	return true
+	bs.signs[extID] = shiftSigns(p.Signs, changeEdits(chs))
 }
 
 // clearExtension は、異常で終わった拡張機能の表示のデータを、すべてのバッファから消す（基本設計 6.7）。

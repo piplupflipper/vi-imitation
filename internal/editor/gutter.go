@@ -12,28 +12,19 @@ import (
 // 拡張機能が行の範囲ごとに付ける、行番号の列の色（gutter/set。基本設計 6.7 の「行番号の列の色」。#397、FR-347）。
 // 持ち方とずらし方は印（sign/set）と同じで、拡張機能とバッファの組ごとに一覧を持ち、編集のたびに行の番号をずらす。
 
-// setGutter は、gutter/set の一覧を、diagnostic/set と同じ規則で、バージョン番号に応じてずらすか捨てて持つ（displayEdits）。
-// 空の一覧はその組の一覧を消す。持ったかを返す。拡張機能へ送っていないバッファの一覧は捨てる（withheldBuffer）。
+// setGutter は、gutter/set の一覧を、diagnostic/set と同じ規則で、変更 chs でずらして持つ（receiveDisplay）。
+// 空の一覧はその組の一覧を消す。
 //
 // req: FR-347
-func (e *Editor) setGutter(extID string, p ext.GutterSetParams) bool {
-	bs := e.findBuffer(p.Buffer)
-	if bs == nil || e.withheldBuffer(p.Buffer) {
-		return false
-	}
-	eds, ok := bs.displayEdits(p.Version, len(p.Highlights) == 0)
-	if !ok {
-		return false
-	}
+func (bs *bufferState) setGutter(extID string, p ext.GutterSetParams, chs []buffer.Change) {
 	if len(p.Highlights) == 0 {
 		delete(bs.gutters, extID)
-		return true
+		return
 	}
 	if bs.gutters == nil {
 		bs.gutters = map[string][]ext.GutterHighlight{}
 	}
-	bs.gutters[extID] = shiftGutter(p.Highlights, eds)
-	return true
+	bs.gutters[extID] = shiftGutter(p.Highlights, changeEdits(chs))
 }
 
 // shiftGutter は、行の範囲を編集の列でずらした写しを返す。範囲の始まりと終わり（最後の行の次の行。半開）は、どちらも行の先頭の位置として扱い、
