@@ -109,7 +109,7 @@ func (e *Editor) setPopupDecorations(bs *bufferState, decs []ext.Decoration) {
 // newComponentFloat は、部品 c を中身にしたポップアップを作る。ext は持ち主の拡張機能の ID（本体の部品なら空）である。
 // 開くのは呼び出し側が openFloat で行う。
 func (e *Editor) newComponentFloat(c ext.ViewComponent, extID string) *floatState {
-	f := &floatState{floatContent: &floatContent{hasPreview: c.HasPreview()}, ext: extID, title: c.Title, scratch: true}
+	f := &floatState{floatContent: &floatContent{itemState: itemState{hasPreview: c.HasPreview()}}, ext: extID, title: c.Title, scratch: true}
 	switch c.Kind {
 	case ext.ViewList:
 		f.kind = floatList
@@ -171,7 +171,8 @@ const finderBufferName = "[ファインダー]"
 // 入力の行のバッファ（bs。編集できる）と一覧のバッファ（list。編集を禁止したファイルでないバッファ）の 2 つを作る。
 // キーを受けるのは入力の行で、一覧のカーソルは finderKey が動かす。置き場所は常に中央で、開いた時点でフォーカスを入れる（popupOpenRequest）。
 func (e *Editor) newFinderFloat(c ext.ViewComponent, extID string) *floatState {
-	f := &floatState{floatContent: &floatContent{kind: floatFinder, input: c.Text, hasPreview: c.HasPreview()}, ext: extID, title: c.Title, scratch: true}
+	ct := &floatContent{kind: floatFinder, itemState: itemState{hasPreview: c.HasPreview()}, lineState: lineState{input: c.Text}}
+	f := &floatState{floatContent: ct, ext: extID, title: c.Title, scratch: true}
 	// バッファの名前（ステータス行に出る）は、件数を含みうる見出しにせず、決まった名前にする（見出しは view/update で変わるため。
 	// PR #249 のレビューの推奨 7）。
 	f.bs = e.newPopupBuffer(finderBufferName, c.Text, "", false)

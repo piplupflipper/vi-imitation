@@ -152,7 +152,7 @@ func (e *Editor) previewRule() ui.PreviewRule {
 
 // previewCapable は、部品 f がプレビューの欄を持つ一覧、木、ファインダーかを返す。
 func (e *Editor) previewCapable(f *floatState) bool {
-	return f.hasPreview && (f.kind == floatList || f.kind == floatTree || f.kind == floatFinder)
+	return f.hasPreview && f.kind.traits().preview
 }
 
 // previewShown は、部品 f の窓にプレビューを出すかを返す。ui の描き方と同じ規則（ui.PreviewRule.Layout）で決める。
@@ -192,11 +192,7 @@ func (e *Editor) previewShown(f *floatState) bool {
 
 // cursorPreview は、部品 f のカーソルの項目のプレビューに出すものを返す。無ければ nil である。
 func cursorPreview(f *floatState) *ext.ViewPreview {
-	src := f.bs
-	if f.kind == floatFinder {
-		src = f.list
-	}
-	if row := src.state.Cursor().Line; row < len(f.rows) {
+	if row := f.itemBuf().state.Cursor().Line; row < len(f.rows) {
 		return f.rows[row].preview
 	}
 	return nil

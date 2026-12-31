@@ -81,7 +81,7 @@ tmux 3.4 の `tmux(1)` の `display-popup` に「Panes are not updated while a p
 | ファイル | 処理 |
 |---|---|
 | `popup.go` | ポップアップの開閉とフォーカスの移動 |
-| `popupstate.go` | 部品の種類、中身、状態の型 |
+| `popupstate.go` | 部品の種類、中身、状態の型と、種類ごとに値だけが違う性質の表（`floatKind.traits`） |
 | `popupkeys.go` | フォーカスのあるポップアップのキーの処理 |
 | `popupkeybinding.go` | 宣言ファイルの `contributes.popupKeys` の読み込み |
 | `popupselect.go` | 項目の選択と、拡張機能への通知 |

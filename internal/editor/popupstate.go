@@ -45,23 +45,21 @@ type floatContent struct {
 	child string
 	// bs は、ポップアップに出すバッファである（書き足すテキストと入力の行の組では入力の行、ファインダーでは入力の行）。
 	bs *bufferState
-	// rows は、一覧と木の行ごとの項目である。tree と expanded は、木の元の項目と開閉の状態である。
-	rows     []floatRow
-	tree     []ext.ViewItem
-	expanded map[string]bool
-	// input は、入力の行の、最後に input/change で知らせた（または開いたときの）中身である。
-	input string
-	// inputSeq は、最後に送った input/change の番号（ext.InputChangeParams.Seq）である。開いたときは 0 である。
-	inputSeq uint64
-	// list は、ファインダー（floatFinder）の一覧のバッファである（編集を禁止したファイルでないバッファ。1 項目を 1 行）。
-	// rows は、この一覧の行ごとの項目である。listSeq は、いま出している一覧が答えた入力の番号（ext.ViewUpdateParams.Seq）である。
-	list    *bufferState
-	listSeq uint64
-	// pendingSelect は、今の入力に答えた一覧が届く前に <CR> を打ったので、届いたら選ぶことを表す（finderKey）。
-	pendingSelect bool
-	// listLoading は、いま出している一覧が、拡張機能がまだ候補を足している途中のもの（ext.ViewUpdateParams.Loading）であることを表す。
-	// 再生中の <CR>（finderreplay.go）は、これが偽の一覧で確定し、空なら空の項目で選ぶ（#676）。
-	listLoading bool
+	// 次の埋め込みは、使う種類で分けた状態のまとまりである。どの種類が使うかは、それぞれの型の doc にある（コンパイラーは検査しない）。
+	itemState
+	treeState
+	lineState
+	finderState
+	textState
+	tailState
+	// con は、書き足すテキストと入力の行の組（floatConsole）の、入力の行（bs）のほかの状態である（console.go）。ほかの部品では nil である。
+	con *consoleState
+}
+
+// itemState は、項目を並べる部品（一覧、木、ファインダー）の、項目とプレビューの状態である。
+type itemState struct {
+	// rows は、項目を並べたバッファ（itemBuf）の行ごとの項目である。
+	rows []floatRow
 	// hasPreview は、部品がプレビューの欄を持つこと（ext.ViewComponent.HasPreview。FR-149）を表す。
 	// 開いたときと view/update のたびに決め直す。preview は、カーソルの項目のプレビューの状態である（preview.go）。
 	hasPreview bool
@@ -69,17 +67,90 @@ type floatContent struct {
 	// iconColumn は、一覧と木の行にアイコンの列を置くこと（FR-152）を表す。開いてから一度でもファイルを指す項目が来たら true にし、
 	// その後は戻さない（iconColumnFor）。
 	iconColumn bool
-	// tailState は、末尾へ書き足す部品（テキストと、書き足すテキストと入力の行の組の出力）の書き足しと追従の状態である（viewappend.go）。
-	tailState
-	// textLines は、テキストの部品のバッファの行ごとの、元の Text の行の番号である（textLineMap。Markdown の部品だけ。-1 は元の行が無い）。
-	// nil なら、バッファの行と Text の行は同じである。view/key の Cursor を Highlights と同じ数え方にするのに使う（FR-412）。
+}
+
+// treeState は、木の部品の、元の項目 tree と、項目の ID ごとの開閉の状態 expanded である。
+type treeState struct {
+	tree     []ext.ViewItem
+	expanded map[string]bool
+}
+
+// lineState は、入力の行を持つ部品（入力の行、ファインダー、書き足すテキストと入力の行の組）の、中身の変更の知らせの状態である。
+type lineState struct {
+	// input は、入力の行の、最後に input/change で知らせた（または開いたときの）中身である。
+	input string
+	// inputSeq は、最後に送った input/change の番号（ext.InputChangeParams.Seq）である。開いたときは 0 である。
+	inputSeq uint64
+}
+
+// finderState は、ファインダー（floatFinder）の一覧の状態である。
+type finderState struct {
+	// list は、一覧のバッファである（編集を禁止したファイルでないバッファ。1 項目を 1 行）。
+	// listSeq は、いま出している一覧が答えた入力の番号（ext.ViewUpdateParams.Seq）である。
+	list    *bufferState
+	listSeq uint64
+	// pendingSelect は、今の入力に答えた一覧が届く前に <CR> を打ったので、届いたら選ぶことを表す（finderKey）。
+	pendingSelect bool
+	// listLoading は、いま出している一覧が、拡張機能がまだ候補を足している途中のもの（ext.ViewUpdateParams.Loading）であることを表す。
+	// 再生中の <CR>（finderreplay.go）は、これが偽の一覧で確定し、空なら空の項目で選ぶ（#676）。
+	listLoading bool
+}
+
+// textState は、テキストの部品の、view/key に入れるカーソルの位置を数えるための状態である（FR-412）。
+type textState struct {
+	// textLines は、バッファの行ごとの、元の Text の行の番号である（textLineMap。Markdown の部品だけ。-1 は元の行が無い）。
+	// nil なら、バッファの行と Text の行は同じである。view/key の Cursor を Highlights と同じ数え方にするのに使う。
 	textLines []int
 	// seq は、いま出している中身を最後に置き換えた view/update の Seq（ext.ViewUpdateParams.Seq）である。開いたときの中身は 0 である。
-	// テキストの部品の view/key に Cursor と対で入れ、拡張機能が、位置をどの中身で数えたかを見分けられるようにする（FR-412）。
+	// テキストでない部品でも入れるが、読むのはテキストの部品だけである。view/key に Cursor と対で入れ、拡張機能が、
+	// 位置をどの中身で数えたかを見分けられるようにする。
 	// view/append では変えない。ファインダーの一覧の番号は listSeq で、これとは別である。
 	seq uint64
-	// con は、書き足すテキストと入力の行の組（floatConsole）の、入力の行（bs）のほかの状態である（console.go）。ほかの部品では nil である。
-	con *consoleState
+}
+
+// floatTraits は、部品の種類ごとに値だけが違う性質である（floatKind.traits）。
+type floatTraits struct {
+	// name は、一覧のキーの集計の記録に書く種類の名前である（listStatsLine.Kind）。
+	name string
+	// preview は、項目のプレビューの欄を持てることを表す（previewCapable）。
+	preview bool
+	// appendable は、view/append で書き足せることを表す（floatContent.appendable）。
+	appendable bool
+	// expandable は、:tabopen でタブへ広げられることを表す（expandFloat）。
+	expandable bool
+	// wide は、窓を上限の幅にすることを表す（ui.Float.Wide）。
+	wide bool
+	// cursorLine は、カーソルの行を帯にすることを表す（ui.Float.CursorLine）。
+	cursorLine bool
+	// staysOnSelect は、view/select を送った後も部品で打ち続けるので、項目を選んだことに数えないことを表す（notifyView）。
+	staysOnSelect bool
+}
+
+// traits は、種類 k の性質を返す。
+func (k floatKind) traits() floatTraits {
+	switch k {
+	case floatText:
+		return floatTraits{name: "other", appendable: true, expandable: true}
+	case floatList:
+		return floatTraits{name: "list", preview: true, cursorLine: true}
+	case floatTree:
+		return floatTraits{name: "tree", preview: true, cursorLine: true}
+	case floatInput:
+		return floatTraits{name: "other", wide: true}
+	case floatFinder:
+		return floatTraits{name: "finder", preview: true, wide: true}
+	case floatConsole:
+		return floatTraits{name: "other", appendable: true, staysOnSelect: true}
+	}
+	return floatTraits{name: "other"}
+}
+
+// itemBuf は、部品 f の項目を並べたバッファを返す。ファインダーでは一覧のバッファ、ほかの部品では bs である。
+func (f *floatContent) itemBuf() *bufferState {
+	if f.kind == floatFinder {
+		return f.list
+	}
+	return f.bs
 }
 
 // floatState は、client が出しているポップアップである。
@@ -193,7 +264,7 @@ type floatState struct {
 	stats *listKeyStats
 }
 
-// tailState は、末尾へ書き足す部品の書き足しと追従の状態である（FR-272）。
+// tailState は、末尾へ書き足す部品（テキストと、書き足すテキストと入力の行の組の出力）の書き足しと追従の状態である（viewappend.go。FR-272）。
 // 切り替えの部品（FR-269）では子ごとに持つので、floatState に直に並べずに 1 つにまとめた。
 type tailState struct {
 	// textEOL は、テキストの部品（floatText）の中身の末尾が改行で終わっていることを表す（ext.SplitViewText の eol）。
@@ -228,7 +299,7 @@ func (f *floatContent) textBuf() *bufferState {
 
 // appendable は、部品 f が view/append で書き足せる部品（テキストか、書き足すテキストと入力の行の組）かを返す。
 func (f *floatContent) appendable() bool {
-	return f.kind == floatText || f.kind == floatConsole
+	return f.kind.traits().appendable
 }
 
 // floatViewport は、ポップアップのバッファのページ単位のスクロール（command.State.Viewport）を、窓の表示領域につなぐ口である。

@@ -210,6 +210,7 @@ DAP の 7 つの区画を 1 つの部品に代える形が決まらず、ウォ�
 | `server.TextLog` | `Rebind` と `Open` が、子を指す `view/update` を送信 |
 
 `floatContent` は、部品の中身（バッファ、一覧と木の行、木の開閉、入力の行、プレビュー、書き足しと追従の状態、組の状態）をまとめた型である。
+状態は、使う部品の種類ごとの構造体（`itemState`、`treeState`、`lineState`、`finderState`、`textState`、`tailState`、`consoleState`）に分ける。
 選んでいる子の中身を部品（`floatState`）に置くので、一覧、木、テキスト、組の処理は、子でも子でない部品と同じ関数で働く。
 見えていない子への `view/update` と `view/append` は、その間だけ部品の中身をその子の中身に替えて当てる（`withContent`）。
 
