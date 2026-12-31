@@ -46,6 +46,7 @@ var fakeCompleteWords = []struct{ word, kind string }{
 //   - none を含む: 候補を 0 件にする
 //   - slow を含む: slowDelay の後に答える（その前に取り消されたら誤りで答える）
 //   - hang を含む: 取り消されるまで答えない
+//   - watch を含む: 取り消されるまで答えず、取り消されたら "complete cancelled text=<中身>" と出す
 func fakeComplete(ctx context.Context, s *server.Server, p *ext.ConsoleCompleteParams, reply func(ext.ConsoleCompleteResult, error)) {
 	_ = s.ShowMessage(ext.MessageInfo, fmt.Sprintf("complete seq=%d text=%s cursor=%d", p.Seq, p.Text, p.Cursor))
 	before := p.Text[:min(max(p.Cursor, 0), len(p.Text))]
@@ -62,6 +63,13 @@ func fakeComplete(ctx context.Context, s *server.Server, p *ext.ConsoleCompleteP
 	case strings.Contains(p.Text, "hang"):
 		go func() {
 			<-ctx.Done()
+			reply(ext.ConsoleCompleteResult{}, ctx.Err())
+		}()
+	case strings.Contains(p.Text, "watch"):
+		text := p.Text
+		go func() {
+			<-ctx.Done()
+			_ = s.ShowMessage(ext.MessageInfo, "complete cancelled text="+text)
 			reply(ext.ConsoleCompleteResult{}, ctx.Err())
 		}()
 	case strings.Contains(p.Text, "slow"):

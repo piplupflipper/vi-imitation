@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -655,6 +656,13 @@ func runFakeExt(mode string, results fakeResults) int {
 				}
 			}
 			_ = s.ShowMessage(ext.MessageInfo, msg)
+			if e.Kind == server.ViewClosed {
+				// 閉じた知らせを受けた時点で開いているバッファ（buffer/open と buffer/close の届いた分で数える）を、結果 viewclosed に書き足す。
+				mu.Lock()
+				ids := slices.Sorted(maps.Keys(opened))
+				mu.Unlock()
+				results.add("viewclosed", fmt.Sprintf("view %d open=%v\n", e.View, ids))
+			}
 			if e.Kind == server.ViewKey && e.Key == "fake.yank" {
 				// ポップアップの中の zy は、カーソルの項目を、キーの前に付けたレジスターへ入れる（DAP のウォッチ式の c の形。FR-315）。
 				// 再生中（Sync）は、少し待ってから応答で返す（評価の往復の代わり）。ほかは SetRegisterAsync で、打った順に積む。
@@ -1348,6 +1356,16 @@ func fakePopup(kind string) ext.PopupOpenParams {
 		return ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{
 			Kind: ext.ViewText, Title: "wtext", Text: "あいう x\n\nend\n",
 		}}
+	case "openfinder":
+		// 選ぶと fakeOpenedPath のファイルを開く項目 open だけのファインダー（files のファインダーの形）。
+		return ext.PopupOpenParams{Component: ext.ViewComponent{Kind: ext.ViewFinder, Title: "openfinder", Items: []ext.ViewItem{{ID: "open", Label: "opened.txt"}}}}
+	case "saytree", "sayfinder":
+		// 選ぶと view/append を送り返す項目 say だけの木とファインダー（書き足せない部品への書き足し）。
+		c := ext.ViewComponent{Kind: ext.ViewTree, Title: "say", Items: []ext.ViewItem{{ID: "say hello", Label: "item"}}}
+		if kind == "sayfinder" {
+			c.Kind = ext.ViewFinder
+		}
+		return ext.PopupOpenParams{Placement: ext.PopupCenter, Component: c}
 	case "longtext":
 		// 1 行が画面より長いテキスト（DAP の値の全文。FR-501）。
 		return ext.PopupOpenParams{Placement: ext.PopupCenter, Component: ext.ViewComponent{Kind: ext.ViewText, Title: "long", Text: fakeLongText}}
