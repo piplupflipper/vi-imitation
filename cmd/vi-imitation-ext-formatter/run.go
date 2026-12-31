@@ -209,6 +209,8 @@ func notFoundMessage(f formatterConfig, dir string, localBinDirs []string, err e
 // 失敗は *formatError で返す。見つからない、起動できない、終了コードが 0 でない、時間の上限（cfg.timeout）を超えた、
 // 正しくない UTF-8 を出力した、空でない入力に空白だけの出力を返した（conform.nvim と同じく、対象外のファイルで何も出さない整形ツールのため）
 // のどれかである。ctx が取り消されたら（本体の $/cancel）、ctx.Err() を返す。
+// 整形ツールを起動する前に取り消されたときと、時間の上限を超えたときも、起動した後と同じ誤りを返す（#1184）。
+// 整形ツールが見つからないか、引数に要るパスが無いときは、取り消されていても、その失敗を返す。
 //
 // req: FR-175
 func runFormatter(ctx context.Context, cfg *config, f formatterConfig, path, input string) (string, error) {
@@ -244,7 +246,15 @@ func runFormatter(ctx context.Context, cfg *config, f formatterConfig, path, inp
 		killFormatter(cmd)
 		return nil
 	}
+	timedOut := func() error { return failf("整形ツール %s が %v で終わらなかった", f.Name, cfg.timeout) }
 	if err = startFormatter(cmd); err != nil {
+		// exec.Cmd の Start は、呼んだ時点で runCtx が終わっていると、起動せずに runCtx の誤りを返す。整形ツールを起動できないのではない。
+		switch {
+		case ctx.Err() != nil:
+			return "", ctx.Err()
+		case errors.Is(err, context.DeadlineExceeded):
+			return "", timedOut()
+		}
 		return "", failf("整形ツール %s を起動できない: %v", f.Name, err)
 	}
 	err = cmd.Wait()
@@ -257,7 +267,7 @@ func runFormatter(ctx context.Context, cfg *config, f formatterConfig, path, inp
 	case ctx.Err() != nil:
 		return "", ctx.Err()
 	case runCtx.Err() != nil:
-		return "", failf("整形ツール %s が %v で終わらなかった", f.Name, cfg.timeout)
+		return "", timedOut()
 	case err != nil:
 		msg := fmt.Sprintf("整形ツール %s が失敗した", f.Name)
 		var exit *exec.ExitError
