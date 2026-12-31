@@ -621,29 +621,14 @@ type bufferState struct {
 	signs       map[string][]ext.Sign
 	// gutters は、拡張機能ごとの行番号の列の色（gutter/set。位置は今の版のもの。gutter.go）である。nil の map でもよい。
 	gutters map[string][]ext.GutterHighlight
-	// virtLayers は、拡張機能ごとの仮想テキスト（virtualText/set。位置は今の版のもの）で、virtView はそれを並べた描画の表である
-	// （virtualtext.go）。仮想テキストが無ければ virtView は nil である。
-	virtLayers map[string]*ui.VirtualLayer
-	virtView   *ui.VirtualTexts
-	// virtHide は、インサートモードの窓では描かない（hideModes に insert を書いた）仮想テキストの一覧を送った拡張機能の ID である。
-	// virtInsert は、それを除いて並べた、インサートモードの窓の描画の表である（hidemode.go。FR-382）。virtHide が空なら使わない。
-	virtHide   map[string]bool
-	virtInsert *ui.VirtualTexts
-	// concealLayers は、拡張機能ごとの隠した範囲（conceal/set。位置は今の版のもの）で、concealView はそれを並べた描画の表である
-	// （conceal.go）。隠した範囲が無ければ concealView は nil である。
-	concealLayers map[string]*ui.ConcealLayer
-	concealView   *ui.Conceals
-	// concealHide と concealInsert は、隠した範囲の virtHide と virtInsert である。
-	concealHide   map[string]bool
-	concealInsert *ui.Conceals
-	// concealVersion は、concealLayers を編集に合わせてずらし終えたバージョン番号である（shiftAllConceals）。
+	// virtualTexts は、拡張機能の仮想テキスト（virtualText/set。virtualtext.go）である。
+	virtualTexts displayLayers[*ui.VirtualLayer, ui.VirtualTexts, *ui.VirtualTexts]
+	// conceals は、拡張機能が隠した範囲（conceal/set。conceal.go）である。
+	// concealVersion は、それを編集に合わせてずらし終えたバージョン番号である（shiftAllConceals）。
+	conceals       displayLayers[*ui.ConcealLayer, ui.Conceals, *ui.Conceals]
 	concealVersion uint64
-	// noWrapLayers は、拡張機能ごとの折り返さない塊（noWrap/set。行は今の版のもの）で、noWrapView はそれを並べた描画の表である
-	// （nowrap.go）。塊が無ければ noWrapView は nil である。noWrapHide と noWrapInsert は、隠した範囲の concealHide と concealInsert に当たる。
-	noWrapLayers map[string][]*ui.NoWrapBlock
-	noWrapView   *ui.NoWraps
-	noWrapHide   map[string]bool
-	noWrapInsert *ui.NoWraps
+	// noWraps は、拡張機能が指定した折り返さない塊（noWrap/set。nowrap.go）である。拡張機能ごとの層は、塊の並びである。
+	noWraps displayLayers[[]*ui.NoWrapBlock, ui.NoWraps, *ui.NoWraps]
 	// folds は、折りたためる範囲と開閉の状態（fold/set と za など。行は今の版のもの。fold.go）である。一覧が届くまでは nil である。
 	// diffFolds は、見比べの間だけ folds の代わりに使う、見比べの組の表（difffold.go）で、見比べていなければ nil である。
 	// foldVersion は、folds と diffFolds を編集に合わせてずらし終えたバージョン番号である（shiftAllFolds）。
@@ -1416,14 +1401,9 @@ func (e *Editor) replaceBuffer(bs *bufferState, b *buffer.Buffer) {
 	bs.buf = b
 	bs.history = nil
 	bs.snips, bs.foreignEdit = nil, 0
-	bs.clearDecorations()
-	bs.diagnostics = map[string][]ext.Diagnostic{}
-	bs.signs = map[string][]ext.Sign{}
-	bs.gutters = nil
-	bs.clearVirtualTexts()
-	bs.clearConceals()
-	bs.clearNoWraps()
-	bs.clearFolds()
+	for _, k := range displayKindsEdgeFirst {
+		k.clear(bs)
+	}
 	bs.toldTooLarge = false
 	e.initState(bs)
 	bs.state.TakeOver(old)

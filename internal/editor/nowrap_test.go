@@ -210,7 +210,7 @@ func TestNoWrapShiftAndModes(t *testing.T) {
 	h.settle()
 	h.e.do(func() {
 		h.e.clearExtension("x")
-		if h.cur().noWrapView != nil || len(h.cur().noWrapLayers) > 0 {
+		if h.cur().noWraps.view != nil || len(h.cur().noWraps.layers) > 0 {
 			t.Error("拡張機能が止まった後に塊が残る")
 		}
 	})

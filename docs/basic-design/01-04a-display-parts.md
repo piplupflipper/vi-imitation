@@ -81,7 +81,7 @@ tmux 3.4 の `tmux(1)` の `display-popup` に「Panes are not updated while a p
 | ファイル | 処理 |
 |---|---|
 | `popup.go` | ポップアップの開閉とフォーカスの移動 |
-| `popupstate.go` | 部品の種類、中身、状態の型 |
+| `popupstate.go` | 部品の種類、中身、状態の型と、種類ごとに値だけが違う性質の表（`floatKind.traits`） |
 | `popupkeys.go` | フォーカスのあるポップアップのキーの処理 |
 | `popupkeybinding.go` | 宣言ファイルの `contributes.popupKeys` の読み込み |
 | `popupselect.go` | 項目の選択と、拡張機能への通知 |
@@ -454,7 +454,7 @@ FIFO などの通常のファイルでないものは、読むと止まりうる
 境目は、プレビュー付きの一覧でキーを集計するときの、間隔の幅と「押し続けの切れ目」と同じである。
 1 回ずつ押して進むとき（300〜450 ms ごとなど）は、押し続けに入らない。
 
-プレビューのために作ったバッファは、閉じる時点で閉じる（`closeFloat` の `closePreview`）。
+プレビューのために作ったバッファは、閉じる時点で閉じる（`closeFloatBuffers` の `closePreview`）。
 閉じる時点は、別の項目のプレビューに替えたとき、窓が狭くなって出さなくなったとき、ポップアップかペインを閉じたときである。
 掛けたタイマーも止める。
 

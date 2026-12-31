@@ -27,10 +27,11 @@ func (e *Editor) floatFrame(f *floatState) *ui.Float {
 			view.Selection = ui.Selection{Active: true, Start: start, End: end, Linewise: linewise}
 		}
 	}
+	tr := f.kind.traits()
 	fl := &ui.Float{
 		ID: f.id, View: view, Title: f.title, Center: f.center, Focused: f.focused,
-		CursorLine: f.kind == floatList || f.kind == floatTree,
-		Wide:       f.kind == floatInput || f.kind == floatFinder,
+		CursorLine: tr.cursorLine,
+		Wide:       tr.wide,
 		Switcher:   f.uiSwitcher(),
 	}
 	if f.help != nil {

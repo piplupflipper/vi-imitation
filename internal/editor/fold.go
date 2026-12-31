@@ -22,8 +22,8 @@ import (
 //   - 見比べの間は、組ごとの別の表（bufferState.diffFolds。difffold.go）を使う。範囲の一覧と編集は、バッファの表にも反映し続けるので、
 //     見比べを終えると、始める前の開閉の状態に戻る
 
-// setFolds は、fold/set の一覧を、diagnostic/set と同じ規則で、バージョン番号に応じてずらすか捨てて持つ（displayEdits）。
-// 空の一覧はその組の範囲を消す。拡張機能へ送っていないバッファの一覧は捨てる（withheldBuffer）。
+// setFolds は、fold/set の一覧を、diagnostic/set と同じ規則で、変更 chs でずらして持つ（receiveDisplay）。
+// 空の一覧はその組の範囲を消す。
 //
 // 閉じている範囲は、新しい一覧で最後の行が下へ動くと広がる。カーソルの行が閉じた範囲に入るときは、一覧の前の状態で分ける。
 //
@@ -34,16 +34,7 @@ import (
 //     ShowCursorLine）
 //
 // req: FR-464, FR-468
-func (e *Editor) setFolds(extID string, p ext.FoldSetParams) {
-	bs := e.findBuffer(p.Buffer)
-	if bs == nil || e.withheldBuffer(p.Buffer) {
-		return
-	}
-	if _, ok := bs.displayEdits(p.Version, len(p.Folds) == 0); !ok {
-		return
-	}
-	// 空の一覧は、覚えている変更より古くても受けるので、変更が引けなくてよい。
-	chs, _ := bs.changesSince(uint64(p.Version))
+func (bs *bufferState) setFolds(e *Editor, extID string, p ext.FoldSetParams, chs []buffer.Change) {
 	if bs.folds == nil {
 		if len(p.Folds) == 0 {
 			return

@@ -190,20 +190,43 @@ func (e *Editor) closeFloat(notify bool) {
 		f.remote = nil
 		c.exit()
 	}
-	if f.focused {
-		f.focused = false
-		base := f.base
-		switch g := e.float; {
-		case g != nil && g.focused:
-			// ペインを閉じて、フォーカスのあった元の client のポップアップへ戻る。
-			base = g.bs
-		case !slices.Contains(e.view.tabs, base):
-			base = e.firstTab()
-		}
-		if base != nil {
-			e.switchFocus(base)
-		}
+	e.leaveClosedFloat(f)
+	e.closeFloatBuffers(f)
+	if notify && f.ext != "" {
+		e.noteViewClient(f, viewActOther)
+		e.sendViewNotify(f, ext.MethodViewClosed, ext.ViewClosedParams{View: ext.ViewID(f.id)})
 	}
+	// 再生中の <CR> が答えた一覧を待っていたなら、選べないので再生を止める（finderreplay.go。#676）。
+	e.selectClosed(f)
+}
+
+// leaveClosedFloat は、閉じる部品 f にフォーカスがあれば外し、開いたときのタブへ戻す。そのタブが無くなっていれば最初のタブへ戻す。
+// ペインを閉じて、フォーカスのあった元の client のポップアップが戻っていれば、そのポップアップへ戻す。
+// closeFloat が、Editor.float から f を外した（戻すポップアップがあれば戻した）後に呼ぶ。
+func (e *Editor) leaveClosedFloat(f *floatState) {
+	if !f.focused {
+		return
+	}
+	f.focused = false
+	base := f.base
+	switch g := e.float; {
+	case g != nil && g.focused:
+		// ペインを閉じて、フォーカスのあった元の client のポップアップへ戻る。
+		base = g.bs
+	case !slices.Contains(e.view.tabs, base):
+		base = e.firstTab()
+	}
+	if base != nil {
+		e.switchFocus(base)
+	}
+}
+
+// closeFloatBuffers は、閉じる部品 f のバッファを片付ける。:popup で縮めたタブはタブの並びへ戻し、部品のために作ったバッファ
+// （ファインダーの一覧、組の出力、プレビュー、切り替えの部品の見えていない子のものを含む）は閉じる。
+// バッファのほかに、プレビューのタイマーを止め、一覧のキーの集計を記録に書き（closePreview）、答えを待っている補完の問い合わせを
+// 取り消す（cancelCompletion）。
+// closeFloat が、フォーカスを外した（leaveClosedFloat）後に呼ぶ。
+func (e *Editor) closeFloatBuffers(f *floatState) {
 	switch {
 	case f.shrunk:
 		e.restoreTab(f.bs, f.tabIndex)
@@ -225,12 +248,6 @@ func (e *Editor) closeFloat(notify bool) {
 		// 切り替えの部品の見えていない子のバッファも閉じる（switcher.go）。
 		e.closeContent(f, ct)
 	}
-	if notify && f.ext != "" {
-		e.noteViewClient(f, viewActOther)
-		e.sendViewNotify(f, ext.MethodViewClosed, ext.ViewClosedParams{View: ext.ViewID(f.id)})
-	}
-	// 再生中の <CR> が答えた一覧を待っていたなら、選べないので再生を止める（finderreplay.go。#676）。
-	e.selectClosed(f)
 }
 
 // firstTab は、読み込んでいる client の最初のタブを返す。タブが無ければ nil である。

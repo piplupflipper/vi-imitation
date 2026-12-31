@@ -164,7 +164,7 @@ markdown の描画の拡張機能は、インサートモードの窓では使�
 2026-12-03 に、`ab[cd]ef` の `[cd]` を隠し、`c` の前で `iX` を打って、extmark が `ab[Xcd]` の範囲になることを確かめた。
 
 隠した範囲の持ち方（FR-367）は、仮想テキストと同じである。
-一覧は、拡張機能とバッファの組ごとに、行ごとに分けて持つ（`bufferState.concealLayers`、`ui.ConcealLayer`）。
+一覧は、拡張機能とバッファの組ごとに、行ごとに分けて持つ（`bufferState.conceals`、`ui.ConcealLayer`）。
 バッファの全体（`ui.Conceals`）は、それを拡張機能の ID の順に並べたものである。
 一覧のバージョン番号は、診断と同じに扱う（基本設計 6.7「表示のデータ」）。
 
@@ -177,7 +177,7 @@ Neovim は、2 行にまたがる範囲のまま隠す（[Vim との違い](../v
 隠した範囲は、仮想テキストと同じときに消す（基本設計 6.1「仮想テキスト」）。
 拡張機能が異常で終わったとき、バッファを拡張機能へ送らなくなったとき、名前の無い空のバッファを使い回したときなどが当たる。
 
-隠した範囲が無ければ、`bufferState.concealView` を nil にし、`State.Conceal.Active` が偽を返す。
+隠した範囲が無ければ、バッファの全体の表（`bufferState.conceals` の `view`）を nil にし、`State.Conceal.Active` が偽を返す。
 走査は、範囲の無い行では、文字ごとに比べる数が 1 つ増えるだけである。
 次に隠す範囲の始まりを、`noConceal` にしてあるためである。
 `State.feed` は、隠した範囲の無いバッファでは、キーの解釈のほかに、一覧が後から届いたとき（FR-374）のための記録だけを行う。
@@ -195,13 +195,15 @@ Neovim は、2 行にまたがる範囲のまま隠す（[Vim との違い](../v
 拡張機能がこの知らせを受けてから一覧を空にすると、入った直後の約 120 ms は、記号を隠したまま打った文字が描かれ、素に戻るときに本文が右へずれる（基本設計 6.13「markdown の描画」）。
 
 指定の付いた一覧は、消さずに持つ。
-拡張機能とバッファの組ごとの層（`bufferState.decoLayers`、`virtLayers`、`concealLayers`）に対して、インサートモードの窓で描かない組の印（`decoHide`、`virtHide`、`concealHide`）を持つ。
+拡張機能とバッファの組ごとの層に対して、インサートモードの窓で描かない組の印を持つ。
+仮想テキストと隠した範囲は、層、印、次に書く 2 つの表を、同じ型 `displayLayers`（`internal/editor` の `displaylayers.go`）で持つ（`bufferState.virtualTexts`、`conceals`）。
+範囲の色は、`bufferState` の別々のフィールド（`decoLayers`、`decoHide`、`decoView`、`decoInsert`）で持つ。
 編集でずらす処理は、印の有無によらず同じで、範囲の色もずらす（#529）。
 
 バッファごとに、窓のモードで使い分ける 2 つの表を持つ。
 
-- インサートモードでない窓の表は、`decoView`、`virtView`、`concealView` である
-- インサートモードの窓の表は、印の付いた組を除いた `decoInsert`、`virtInsert`、`concealInsert` である
+- インサートモードでない窓の表は、`decoView` と、`displayLayers` の `view` である
+- インサートモードの窓の表は、印の付いた組を除いた `decoInsert` と、`displayLayers` の `insert` である
 
 印の付いた組が無ければ、インサートモードの窓の表は作らず、インサートモードでない窓の表を使う。
 2 つの表は、同じ層（`ui.DecoLayer`、`ui.VirtualLayer`、`ui.ConcealLayer`）を並べたものなので、編集でずらすのは 1 回で済む。
