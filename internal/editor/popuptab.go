@@ -109,7 +109,7 @@ func (e *Editor) expandFloat() error {
 	if f == nil {
 		return errors.New("ポップアップがありません")
 	}
-	if f.kind != floatText || f.sw != nil {
+	if !f.kind.traits().expandable || f.sw != nil {
 		return errors.New("一覧、木、入力の行、出力と入力の行の組、切り替えの部品のポップアップはタブへ広げられません")
 	}
 	switch {

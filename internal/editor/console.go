@@ -79,7 +79,7 @@ const (
 //
 // req: FR-274
 func (e *Editor) newConsoleFloat(c ext.ViewComponent, extID string) *floatState {
-	f := &floatState{floatContent: &floatContent{kind: floatConsole, input: c.Input}, ext: extID, title: c.Title, scratch: true}
+	f := &floatState{floatContent: &floatContent{kind: floatConsole, lineState: lineState{input: c.Input}}, ext: extID, title: c.Title, scratch: true}
 	con := &consoleState{prompt: c.Prompt, history: initialConsoleHistory(c.History), complete: c.Complete}
 	con.walk.pos = len(con.history)
 	con.comp = newConsoleCompletion(c.Input)

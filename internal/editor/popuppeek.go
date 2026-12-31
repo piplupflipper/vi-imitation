@@ -59,9 +59,36 @@ func peekRangeStale(p *ext.EditorOpenParams, src *bufferState) bool {
 	return src.buf.Modified()
 }
 
+// peekSource は、editor/open の peek の移動先の、開いているバッファ src（無ければ nil）、パス path（ファイルでないバッファなら空）、
+// 行 lines を返す。移動先が開いているバッファなら、その今の行を返す。開いていなければファイルを読む。
+// 知らないバッファか、読めないファイルなら誤りを返す。
+func (e *Editor) peekSource(p *ext.EditorOpenParams) (src *bufferState, path string, lines []string, err error) {
+	path = p.Path
+	if p.Buffer != nil {
+		src = e.findBuffer(*p.Buffer)
+		if src == nil {
+			return nil, "", nil, invalidParams("unknown buffer %d", *p.Buffer)
+		}
+		path = src.path
+	} else {
+		src = e.findPath(e.absPath(p.Path))
+	}
+	if src != nil {
+		for i := range src.buf.LineCount() {
+			lines = append(lines, src.buf.Line(i))
+		}
+		return src, path, lines, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, "", nil, fmt.Errorf("%s を読めない: %w", path, err)
+	}
+	return nil, path, strings.Split(strings.TrimSuffix(string(data), "\n"), "\n"), nil
+}
+
 // peekOpen は、editor/open の peek（FR-110）を処理する。移動先の行の抜粋（peekLines）を、編集を禁止したファイルでないバッファとして、
 // 読み込んでいる client のカーソルの近くのポップアップに出し、その抜粋のバッファを返す。カーソルは移動先の位置に置く。
-// 移動先が開いているバッファなら、その今の行を使う。開いていなければファイルを読む。
+// 移動先の行は peekSource が読む。
 // :tabopen で広げると、抜粋を閉じて本物のファイルを開き、移動先の位置へ移る（expandFloat）。
 //
 // req: FR-110
@@ -70,28 +97,9 @@ func (e *Editor) peekOpen(p ext.EditorOpenParams) (*bufferState, error) {
 		e.showError(errFocusedPopup)
 		return nil, errFocusedPopup
 	}
-	var src *bufferState
-	path := p.Path
-	if p.Buffer != nil {
-		src = e.findBuffer(*p.Buffer)
-		if src == nil {
-			return nil, invalidParams("unknown buffer %d", *p.Buffer)
-		}
-		path = src.path
-	} else {
-		src = e.findPath(e.absPath(p.Path))
-	}
-	var lines []string
-	if src != nil {
-		for i := range src.buf.LineCount() {
-			lines = append(lines, src.buf.Line(i))
-		}
-	} else {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, fmt.Errorf("%s を読めない: %w", path, err)
-		}
-		lines = strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	src, path, lines, err := e.peekSource(&p)
+	if err != nil {
+		return nil, err
 	}
 	pos := *p.Position
 	at := min(max(pos.Line, 0), max(len(lines)-1, 0))

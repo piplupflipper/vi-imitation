@@ -11,11 +11,7 @@ import (
 
 // floatItem は、一覧、木、ファインダーのポップアップ f のカーソルの行の項目の ID を返す。項目が無ければ空である。
 func floatItem(f *floatState) string {
-	src := f.bs
-	if f.kind == floatFinder {
-		src = f.list
-	}
-	if row := src.state.Cursor().Line; row < len(f.rows) {
+	if row := f.itemBuf().state.Cursor().Line; row < len(f.rows) {
 		return f.rows[row].id
 	}
 	return ""
@@ -119,7 +115,7 @@ func (e *Editor) notifyView(f *floatState, method string, params any) {
 	}
 	act := viewActOther
 	switch {
-	case method == ext.MethodViewSelect && f.kind != floatConsole:
+	case method == ext.MethodViewSelect && !f.kind.traits().staysOnSelect:
 		act = viewActSelect
 	case method == ext.MethodViewKey:
 		act = viewActKey

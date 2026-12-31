@@ -193,10 +193,7 @@ func (e *Editor) noteListShown(f *floatState, shown bool) {
 
 // listCursorRow は、部品 f の一覧のカーソルの行を返す（ファインダーでは一覧のバッファ）。無ければ -1 である。
 func listCursorRow(f *floatState) int {
-	src := f.bs
-	if f.kind == floatFinder {
-		src = f.list
-	}
+	src := f.itemBuf()
 	if src == nil {
 		return -1
 	}
@@ -332,20 +329,6 @@ type listStatsLine struct {
 	KeyMaxUs     int64 `json:"keyToSentMaxUs"`
 }
 
-// floatKindName は、記録に書く部品の種類の名前である。
-func floatKindName(k floatKind) string {
-	switch k {
-	case floatList:
-		return "list"
-	case floatTree:
-		return "tree"
-	case floatFinder:
-		return "finder"
-	case floatText, floatInput, floatConsole:
-	}
-	return "other"
-}
-
 // closeListStats は、部品 f を閉じるときに、集計を 1 行書いて捨てる。移動のキーもプレビューを開いた回も無ければ書かない。
 func (e *Editor) closeListStats(f *floatState) {
 	if f.stats == nil {
@@ -364,7 +347,7 @@ func (e *Editor) writeListStats(f *floatState, partial bool) {
 	frames, bytes, maxBytes, unknown, keyMax := st.meter.Take()
 	line := listStatsLine{
 		Time: now.UTC().Format(time.RFC3339Nano), Event: "list-keys", Version: version.String(), PID: os.Getpid(),
-		Ext: f.ext, Kind: floatKindName(f.kind), Route: st.route, Cols: st.cols, Preview: st.shown, Partial: partial,
+		Ext: f.ext, Kind: f.kind.traits().name, Route: st.route, Cols: st.cols, Preview: st.shown, Partial: partial,
 		OpenMs: now.Sub(st.start).Milliseconds(), Keys: st.keys, Gaps: st.gaps[:], Breaks: st.breaks,
 		PreviewOpens: st.previewOpens, MidHold: st.midHold,
 		Frames: frames, Bytes: bytes, BytesMax: maxBytes, BytesKnown: !unknown && frames > 0,
