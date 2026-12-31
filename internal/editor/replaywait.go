@@ -362,6 +362,12 @@ func (e *Editor) replayAnswered(c *clientView, r *exthost.QueryResult) {
 	if errors.Is(res.Err, command.ErrStale) {
 		res.Err = fmt.Errorf("拡張機能 %s の %s の結果を待つ間にバッファかカーソルが変わったので、再生を止めました", w.ref.Extension, w.ref.ID)
 	}
+	if res.Err != nil && len(res.Remaining) == 0 && e.cur != bs && (interrupted || e.replayStays(w)) {
+		// 再生が止まった。ResumeReplay は bs の State の . の対象を再生した値にするが、待つ間にポップアップが開いていれば、続けて打つキーは
+		// カーソルのあるバッファの State の値を使うので、そちらの対象も同じにする（FR-57、#1210）。誤りは handleResult が知らせる。
+		// ほかの拡張機能などがタブを替えて止まった（中断でない）ときは、ここでは扱わない（#1230）。
+		_ = e.cur.state.AbortReplay(w.rest, res.Err)
+	}
 	if e.handleResult(bs, res) != nil && e.suspension() == nil {
 		// 失敗は handleResult が知らせた。展開の残りは捨てる。
 		// 続きの中でまた待ちを始めた（ErrQueryPending、ErrShellPending）ときは、失敗ではないので、resumeInput が待ちに引き継ぐ。
