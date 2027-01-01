@@ -90,7 +90,9 @@ type finderState struct {
 	list    *bufferState
 	listSeq uint64
 	// pendingSelect は、今の入力に答えた一覧が届く前に <CR> を打ったので、届いたら選ぶことを表す（finderKey）。
+	// pendingSeq は、その <CR> を打ったときの入力の番号（lineState.inputSeq）である。届くまでに入力が変わっていれば、選ばない（#1243）。
 	pendingSelect bool
+	pendingSeq    uint64
 	// listLoading は、いま出している一覧が、拡張機能がまだ候補を足している途中のもの（ext.ViewUpdateParams.Loading）であることを表す。
 	// 再生中の <CR>（finderreplay.go）は、これが偽の一覧で確定し、空なら空の項目で選ぶ（#676）。
 	listLoading bool

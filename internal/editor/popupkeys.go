@@ -179,7 +179,7 @@ func (e *Editor) finderKey(f *floatState, k editcmd.Key, insert bool) bool {
 		// 再生中は、今の入力に答えていても、拡張機能がまだ候補を足している途中の一覧なら（空でなくても）、足し終えるのを待つ。
 		// 途中の一覧の項目を選ぶと、足し終えた後の並びと違う項目を選びうるためである（PR #694 の再レビューの推奨 2）。
 		if f.listSeq < f.inputSeq || (replaying && f.listLoading) {
-			f.pendingSelect = true
+			f.pendingSelect, f.pendingSeq = true, f.inputSeq
 			break
 		}
 		e.selectFloat(f)
