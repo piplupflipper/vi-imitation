@@ -434,6 +434,7 @@ func (e *Editor) bufferArg(a ex.Action) (*bufferState, error) {
 // カーソルのあるタブを閉じるときは、裏のタブ、無ければ右の（無ければ左の）タブへ移る。
 // 最後のタブを閉じたら、その client を終える（FR-114。基本設計 4.4 の「client ごとのタブとバッファ」）。
 // 別の client のタブは閉じない。
+// ペインの部品の中で打ったときは、ペインを出て元の client の画面に戻してから閉じ、ペインが残っていれば戻る（leavePaneToClose、returnToPane）。
 //
 // Vim の :bd は、バッファを一覧から外すだけで番号とジャンプリストの項目を残すが、ここでは閉じたバッファを持たないので、
 // その項目もジャンプリストから消す。
@@ -452,6 +453,9 @@ func (e *Editor) deleteBuffer(bs *bufferState, a ex.Action) error {
 	}
 	if !a.Force && target.buf.Modified() {
 		return fmt.Errorf("E89: バッファ %d の変更は保存されていません (! を付けると破棄します)", target.id)
+	}
+	if p := e.leavePaneToClose(); p != nil {
+		defer e.returnToPane(p)
 	}
 	e.closeBufferState(target)
 	return nil

@@ -410,6 +410,31 @@ func (e *Editor) leavePane() {
 	}
 }
 
+// leavePaneToClose は、ペインの部品のキーの途中（paneInput）なら、leavePane で元の client の画面に戻し、離れたペインを返す。途中でなければ nil を返す。
+// 利用者がペインの中から元の client のバッファを閉じる操作（:bdelete。deleteBuffer）が、閉じる前に呼び、閉じた後に returnToPane でペインへ戻る。
+// 戻してから閉じるので、編集の client で打った :bdelete と同じ結果になる（#1237）。
+//
+// 戻さないと、closeFloatsOf は、退避した元の client のポップアップを見つけられず、ペインの部品を、タブの上に開いたポップアップとして閉じる。
+// removeTab も、ペインの下のタブを、カーソルのあるタブと見なせない。
+func (e *Editor) leavePaneToClose() *floatState {
+	p := e.activePane.part
+	if p == nil || e.float != p {
+		return nil
+	}
+	e.leavePane()
+	return p
+}
+
+// returnToPane は、leavePaneToClose で離れたペイン p の、キーの処理に戻る。1 つのキーの処理の残り（マクロの再生の続きなど）を、
+// 閉じた後に移ったタブでなく、ペインで受けるためである。
+// 最後のタブを閉じて client が終わるときと、p を閉じたときは戻らない。
+func (e *Editor) returnToPane(p *floatState) {
+	if e.quit || !slices.Contains(e.panes, p) {
+		return
+	}
+	e.enterPane(p)
+}
+
 // noteViewClient は、部品 f の持ち主の拡張機能へ利用者の操作の知らせ（view/select、view/key、view/expand、input/change、view/closed）を
 // 送る前に、その拡張機能が後から届けるもの（editor/open、message/show など）の届け先を、部品を開いた client（読み込んでいる client）にする
 // （extView。基本設計 1.2 の「部品の client で受けたキーと、一覧や木で選んだ結果は、元の client の操作として扱う」。PR #248 のレビューの必須）。
