@@ -84,8 +84,11 @@ func TestPopupClosedAfterBaseTabClosed(t *testing.T) {
 			if got := h.bufferText(tt.base); got != "<none>" {
 				t.Fatalf("ペインの :bdelete の後の %s = %q, want 閉じている", tt.base, got)
 			}
-			a.keys("<Esc>")
-			h.eventually("ポップアップを閉じる", func() bool { return float() == nil })
+			h.e.do(func() {
+				if float() != nil {
+					t.Error("ペインの :bdelete の後に、ポップアップが残っている")
+				}
+			})
 			a.keys("x")
 			h.settle()
 			h.e.do(func() {
