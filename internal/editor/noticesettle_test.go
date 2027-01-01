@@ -369,7 +369,7 @@ func TestSaveRetriedElevated(t *testing.T) {
 }
 
 // 外での変更の問いに答えたら、頼んだ client に出ている、同じ変更の警告を消す。
-// 別のバッファの警告と、問いが取り下げられたか読み直せなかったときの警告は残す。
+// 別のバッファの警告、問いより古い変更の警告と、問いが取り下げられたか読み直せなかったときの警告は残す。
 //
 // req: FR-08
 func TestNoticeAnswered(t *testing.T) {
@@ -430,6 +430,35 @@ func TestNoticeAnswered(t *testing.T) {
 		p.keys("l")
 		p.settle()
 		warned(t, p, "c.txt")
+	})
+	t.Run("問いより古い変更の警告", func(t *testing.T) {
+		// 1 つ目の変更の警告を client 1 と client 2 に出した後に、client 3 へ移る。2 つ目の変更の警告は client 3 と client 2 に出て、
+		// client 1 には 1 つ目の変更の警告が残る。
+		p := startNoticePair(t, Config{CheckInterval: -1})
+		third := p.attach(ClientInfo{ID: 3, Files: []string{filepath.Join(p.dir, "c.txt")}})
+		p.b.keys("x")
+		p.settle()
+		p.operateFirst()
+		rewriteB(p)
+		p.checkFiles()
+		p.waitMessages("W12", "W12")
+		third.keys("l")
+		p.settle()
+		rewriteB(p)
+		p.checkFiles()
+		third.keys(":checktime<CR>")
+		p.settle()
+		if q := p.promptText(); !strings.HasPrefix(q, "W12") {
+			t.Fatalf("問い = %q", q)
+		}
+		third.keys("o")
+		p.settle()
+		if got := p.clientMessage(2); got != "" {
+			t.Errorf("client 2 の message = %q, want 空", got)
+		}
+		if got := p.clientMessage(1); !strings.HasPrefix(got, "W12") {
+			t.Errorf("client 1 の message = %q, want 1 つ目の変更の警告", got)
+		}
 	})
 	t.Run("読み直せない", func(t *testing.T) {
 		p := ask(t, "b.txt")
