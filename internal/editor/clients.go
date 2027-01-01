@@ -134,8 +134,8 @@ type viewFields struct {
 	popupNotice popupNotice
 	// skipNotice は、最後に出した、保存の前の整形を省いた知らせである（save.go の showSkipped）。
 	skipNotice skipNotice
-	// writeHint は、最後に出した、:w! で上書きする案内を付けた誤りである（events.go の dropWriteHint）。
-	writeHint writeHint
+	// notice は、拡張機能の保存、:ext sync、外での変更の知らせのうち、最後に出したものである（messages.go の shownNotice）。
+	notice shownNotice
 	// offscreenNote は、メッセージの行に出した、画面に出さないバッファを閉じた知らせである（offscreen.go）。
 	offscreenNote offscreenNote
 	// float は、出しているポップアップである（popup.go）。nil なら出していない。

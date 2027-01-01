@@ -523,12 +523,12 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 			}
 			return ui.Message{Text: t, Level: ui.MessageError}
 		}
-		// 上書きの案内は、操作中の client に出す分だけに付ける。
-		op, hint := e.view, e.writesCurrent(bs)
-		if conflict != nil && hint {
-			e.writeHint = writeHint{bs: bs, msg: text(true), plain: text(false)}
+		e.showBoth(asker, bs, func() ui.Message { return text(false) })
+		if conflict != nil && e.writesCurrent(bs) {
+			// 上書きの案内は、操作中の client のメッセージの行だけに付ける。頼んだ client の行と、後から読む履歴には付けない。
+			e.notice.msg, e.notice.plain = text(true), e.message
+			e.message = e.notice.msg
 		}
-		e.showBoth(asker, func() ui.Message { return text(hint && e.view == op) })
 	}
 	version := ext.Version(bs.buf.Version())
 	// 保存の前の処理（buffer/willSave）を待つ間に、利用者がタブにしたか閉じたかもしれないので、改めて確かめる。
@@ -550,17 +550,30 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 		m := withSkipped(e.message, skipped, 0)
 		if e.message.Level != ui.MessageInfo {
 			// 保存の前の処理の失敗などの警告は、両方の client に出す。
-			e.showBoth(asker, func() ui.Message { return m })
+			e.showBoth(asker, bs, func() ui.Message { return m })
 			if len(skipped) > 0 {
 				e.skipNotice = skipNotice{msg: e.message, ids: skipped}
 			}
 			break
 		}
-		e.message = prev // 書き込んだ知らせは、頼んだ client だけに出す
-		e.withView(asker, func() {
-			if e.showAsked(m) && len(skipped) > 0 {
+		// 書き込んだ知らせは、頼んだ client だけに出す。操作中の client に bs の失敗が出ていれば、そこも書き込んだ知らせに替える。
+		e.message = prev
+		shown := func() {
+			if len(skipped) > 0 {
 				e.skipNotice = skipNotice{msg: e.message, ids: skipped}
-				e.noteMessage(e.message)
+			}
+		}
+		if e.showsFailure(bs) {
+			e.settleFailure(bs, func() ui.Message { return m })
+			shown()
+		}
+		e.withView(asker, func() {
+			ok := e.showAsked(shownNotice{msg: m})
+			if ok {
+				shown()
+			}
+			if !ok || len(skipped) > 0 {
+				e.noteMessage(m)
 			}
 		})
 	}
@@ -587,25 +600,6 @@ func (e *Editor) refusedSave(bs *bufferState, conflict error, hint bool) string 
 // フォーカスのあるポップアップが、別のファイルのバッファを出していれば、:w! はそれを書くので、偽を返す。
 func (e *Editor) writesCurrent(bs *bufferState) bool {
 	return e.cur == bs || e.tab() == bs && e.cur.path == ""
-}
-
-// writeHint は、上書きの案内を付けてメッセージの行に出した、バッファ bs の保存を断った誤り msg と、案内の無い同じ誤り plain である。
-type writeHint struct {
-	bs         *bufferState
-	msg, plain ui.Message
-}
-
-// dropWriteHint は、案内を付けた誤りを出したまま、別の client の :e や拡張機能の editor/open でカーソルのあるタブが替わっていれば、
-// 案内だけを外す。残すと、案内のとおりに打った :w! が、断ったファイルでなく、替わった後のタブのファイルを上書きする。描く前に呼ぶ（render）。
-func (e *Editor) dropWriteHint() {
-	h := e.writeHint
-	switch {
-	case h.bs == nil:
-	case e.message != h.msg:
-		e.writeHint = writeHint{} // もう出していない
-	case !e.writesCurrent(h.bs):
-		e.message, e.writeHint = h.plain, writeHint{}
-	}
 }
 
 // diagnosticList は、diagnostic/list の結果を作る。位置は編集に合わせてずらした、現在のバージョン番号の位置である。

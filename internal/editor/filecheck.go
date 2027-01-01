@@ -292,22 +292,24 @@ func (e *Editor) applyCheck(rs []fileResult) bool {
 //
 // 誤りと警告は、操作中の client に出し、バッファをタブに持つ client にも出す（showBoth）。読み直した知らせは、バッファをタブに持つ client に
 // 出す（tellAsker）。どの client のタブでもなければ、どれも操作中の client に出す。
+// 読み直したときに、同じバッファの誤りか警告（消えたファイルの E211 など）が行に出ていれば、読み直した知らせに替える（settleFailure）。
 // ask（:checktime が求めた確認で、続けて askNotice が問う）なら、W11〜W13 の警告は、問いを出す操作中の client だけに出す。
 // バッファの client にも出すと、操作中の client で問いに答えた後も、済んだ変更の警告がその画面に残るためである。
+// ただし、バッファの client に前の警告（E211 など）が出ていれば、もう当たらないので、そこも今の警告に替える。
 //
 // req: FR-08
 func (e *Editor) checkFile(r fileResult, ask bool) {
 	bs, now := r.bs, r.now
 	bs.seen = now
 	if !now.exists {
-		e.showBoth(bs.owner, func() ui.Message {
+		e.showBoth(bs.owner, bs, func() ui.Message {
 			return warnMessage(fmt.Sprintf("E211: ファイル \"%s\" はもう存在しません", e.shortName(bs)))
 		})
 		return
 	}
 	if !bs.buf.Modified() {
 		if r.readErr != nil {
-			e.showBoth(bs.owner, func() ui.Message {
+			e.showBoth(bs.owner, bs, func() ui.Message {
 				return ui.Message{Text: fmt.Sprintf("%s を読めません: %v", e.shortName(bs), r.readErr), Level: ui.MessageError}
 			})
 			return
@@ -320,18 +322,20 @@ func (e *Editor) checkFile(r fileResult, ask bool) {
 			r.b.SetFixEndOfLine(bs.buf.FixEndOfLine())
 			e.reloadFromDisk(bs, r.b)
 			bs.setDisk(now)
-			e.tellAsker(bs.owner, func() ui.Message {
+			text := func() ui.Message {
 				return infoMessage(fmt.Sprintf("\"%s\" は外で変更されたので読み直しました", e.shortName(bs)))
-			})
+			}
+			e.settleFailure(bs, text) // E211 などを出したままなら、操作中の client でも替える
+			e.tellAsker(bs.owner, text)
 			return
 		}
 	}
 	bs.notice = e.changedText(bs)
 	owner := bs.owner
-	if ask {
+	if ask && owner != nil && !e.viewOf(owner).showsFailure(bs) {
 		owner = nil
 	}
-	e.showBoth(owner, func() ui.Message { return warnMessage(e.changedText(bs) + " (:checktime で確かめる)") })
+	e.showBoth(owner, bs, func() ui.Message { return warnMessage(e.changedText(bs) + " (:checktime で確かめる)") })
 }
 
 // changedText は、外で変わったファイルのバッファ bs の、W11〜W13 の警告の文を、読み込んでいる client に出す形で返す。

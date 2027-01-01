@@ -42,7 +42,7 @@ func (s *heldSave) ask(flags string) {
 // 保存するバッファは、操作中の client 1 のタブになる。
 func (s *heldSave) askFirst() {
 	s.t.Helper()
-	s.keys("x:fake.save " + s.gate + "<CR>")
+	s.keys("x:fake.save -quiet " + s.gate + "<CR>")
 	s.settle()
 	s.b.keys("x:fake.echo y<CR>")
 	s.settle()
@@ -268,6 +268,16 @@ func TestBufferSaveErrorStays(t *testing.T) {
 	})
 }
 
+// noHintInHistory は、上書きの案内が履歴に残っていないことを確かめる。履歴は後から読むので、案内に従うと、そのときのカーソルのあるタブを書く。
+func (s *heldSave) noHintInHistory() {
+	s.t.Helper()
+	for _, hint := range []string{overwriteHint, "! を付けると"} {
+		if n := s.inHistory(hint); n != 0 {
+			s.t.Errorf("案内 %q のある履歴 = %d 件", hint, n)
+		}
+	}
+}
+
 // 上書きの案内（:w!）は、操作中の client に出す誤りだけに、断ったバッファがその client のカーソルのあるタブのときだけ付ける。
 // そうでないときに案内のとおり :w! を打つと、カーソルのある別のバッファを書くためである。
 //
@@ -282,6 +292,7 @@ func TestBufferSaveRefusedHint(t *testing.T) {
 		if got := s.clientMessage(2); got != second {
 			t.Errorf("client 2 の message = %q, want %q", got, second)
 		}
+		s.noHintInHistory()
 	}
 	t.Run("操作中の client のカーソルのあるタブ", func(t *testing.T) {
 		s := startHeldSave(t, Config{})
@@ -350,10 +361,11 @@ func TestBufferSaveRefusedHint(t *testing.T) {
 			s.settle()
 			s.release()
 			s.eventually(tt.want, func() bool { return s.messageInLoop().Text == tt.want })
-			if got := s.inHistory(tt.want); got == 0 {
-				t.Errorf("履歴に %q が無い", tt.want)
-			}
 		}
+		if got := s.inHistory(refused("a.txt")); got != 2 {
+			t.Errorf("履歴の誤り = %d 件, want 2 件", got)
+		}
+		s.noHintInHistory()
 	})
 }
 

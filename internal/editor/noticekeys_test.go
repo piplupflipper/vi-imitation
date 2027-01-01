@@ -20,7 +20,7 @@ func (p *noticePair) deliver(ms ...ui.Message) {
 			if m.Level == ui.MessageInfo {
 				p.e.tellAsker(p.second, func() ui.Message { return m })
 			} else {
-				p.e.showBoth(p.second, func() ui.Message { return m })
+				p.e.showBoth(p.second, nil, func() ui.Message { return m })
 			}
 		}
 	})

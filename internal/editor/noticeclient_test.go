@@ -301,6 +301,9 @@ func TestExtSyncClientHidden(t *testing.T) {
 			if n := s.inHistory("x: 失敗: "); n != 1 {
 				t.Errorf("履歴の内訳 = %d 件, want 1 件", n)
 			}
+			if n := s.inHistory("[1/1]"); n != 0 {
+				t.Errorf("履歴の進み具合 = %d 件, want 残さない", n)
+			}
 		})
 		t.Run("件数/"+sc.name, func(t *testing.T) {
 			s := startHeldSync(t)

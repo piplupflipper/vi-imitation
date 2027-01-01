@@ -221,7 +221,7 @@ func (e *Editor) startExtSync(update bool) error {
 				if text := extSyncProgress(ev); text != "" {
 					post(func() {
 						if job := e.extManage.sync; job != nil {
-							e.tellAsker(job.client, func() ui.Message { return infoMessage(text) })
+							e.showSyncProgress(job.client, infoMessage(text))
 						}
 					})
 				}
@@ -243,6 +243,16 @@ func (e *Editor) startExtSync(update bool) error {
 		}()
 	}
 	return nil
+}
+
+// showSyncProgress は、進み具合 m を、コマンドを実行した client asker のメッセージの行に出す。出せなければ捨てる（showAsked）。
+// 履歴に残すと、拡張機能の数が多いときに、ほかの誤りが履歴の上限から押し出される。結果は後で必ず知らせる。
+func (e *Editor) showSyncProgress(asker *clientView, m ui.Message) {
+	if c := e.otherAsker(asker); c != nil {
+		e.withView(c, func() { e.showAsked(shownNotice{msg: m}) })
+		return
+	}
+	e.message = m
 }
 
 // extSyncProgress は、進み具合 ev をメッセージの行の文にする。出さないものは空を返す。
@@ -428,7 +438,7 @@ func (e *Editor) extSyncFinished(res extSyncResult) {
 func (e *Editor) showSyncResult(asker *clientView, m ui.Message, report []string) {
 	show := func() ui.Message { return m }
 	if m.Level == ui.MessageError {
-		e.showBoth(asker, show)
+		e.showBoth(asker, nil, show)
 	} else {
 		e.tellAsker(asker, show)
 	}
