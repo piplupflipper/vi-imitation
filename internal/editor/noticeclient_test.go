@@ -323,7 +323,9 @@ func TestExtSyncClientHidden(t *testing.T) {
 		if n := s.inHistory("x: 入れた。本体を起動し直すと使える"); n != 1 {
 			t.Errorf("履歴の内訳 = %d 件, want 1 件", n)
 		}
-		s.readConfig("{}") // 止めている goroutine を終わらせる
+		// 止めている本物の同期を進め、終わるまで待つ。待たないと、同期がファイルを作る間に、一時ディレクトリの片付けが走る。
+		s.readConfig("{}")
+		s.eventually("止めていた同期の終わり", func() bool { return strings.Contains(s.messageInLoop().Text, syncedNone) })
 	})
 }
 

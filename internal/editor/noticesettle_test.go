@@ -4,11 +4,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
+	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
 )
 
@@ -287,6 +290,205 @@ func TestSaveRetriedOffscreen(t *testing.T) {
 	s.failSave(gate)
 	s.release()
 	s.waitMessages("/c.txt を書けません", "拡張機能 fake が 1 個のファイルを変えました: c.txt")
+}
+
+// 権限を上げた書き出しの間に届いた保存の失敗は、書き終えた中身が、バッファの今の中身と同じときだけ、書き込んだ知らせに替わる。
+// 書き出しの間に拡張機能がバッファを編集していれば、書いたのは古い中身で、新しい中身は書けていないので、失敗を残す。
+//
+// req: FR-79
+func TestSaveRetriedElevated(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root は権限の不足にならない")
+	}
+	for _, tt := range []struct {
+		name   string
+		edited bool
+		want   string // 書き出しが終わった後の、client 1 のメッセージの行
+	}{
+		{"変わっていない", false, writtenB},
+		{"書き出しの間の編集", true, failedB},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{"a.txt": "aaa\n", "ro/b.txt": "bbb\n"})
+			ro := filepath.Join(dir, "ro")
+			path := filepath.Join(ro, "b.txt")
+			if err := os.Chmod(path, 0o400); err != nil {
+				t.Fatal(err)
+			}
+			setMode(t, ro, 0o500)
+			t.Cleanup(func() { _ = os.Chmod(ro, 0o700) }) //nolint:gosec // 一時ディレクトリを消せるように書き込みを戻すだけである
+			h := start(t, Config{
+				WorkDir: dir, CheckInterval: -1, Extensions: fakeSpecs(t)[:1], ElevateCommand: []string{"/fake/doas"},
+			}, "a.txt")
+			b := h.attachHandover(dir, path)
+			s := &heldSave{noticePair: &noticePair{harness: h, dir: ro, b: b.peer}}
+			s.e.do(func() { s.first, s.second = s.clients()[0], s.clients()[1] })
+			s.nextGate()
+			s.runFake()
+
+			s.b.keys("ccnew<Esc>")
+			s.ask("-quiet ")
+			s.b.keys(":w<CR>")
+			s.eventually("権限を上げる問い", func() bool { return s.e.confirming.prompt != nil })
+			s.b.keys("y")
+			j := b.job()
+			s.operateFirst()
+			if tt.edited {
+				s.e.do(func() {
+					bs := s.e.findPath(path)
+					all := buffer.Range{End: buffer.Position{Byte: len("new")}}
+					tx := buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{{Range: all, Text: "NEWER"}}}
+					if _, err := s.e.applyExternal(bs, tx); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			s.release()
+			s.eventually("保存の失敗", func() bool { return strings.Contains(s.e.viewOf(s.first).message.Text, failedB) })
+
+			// 権限を上げたコマンドの代わりに、頼まれた中身を書いてから、終わりを知らせる。
+			setMode(t, path, 0o600)
+			if err := os.WriteFile(path, j.Commands[0].Input, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			b.reply(TerminalResult{ID: j.ID})
+			s.eventually("権限を上げた保存の終わり", func() bool { return s.e.shell == nil })
+			if got := s.clientMessage(1); !strings.Contains(got, tt.want) {
+				t.Errorf("client 1 の message = %q, want %q", got, tt.want)
+			}
+			if got := readFile(t, path); got != "new\n" {
+				t.Errorf("b.txt = %q", got)
+			}
+			s.e.do(func() {
+				if got := s.e.findPath(path).buf.Modified(); got != tt.edited {
+					t.Errorf("未保存の変更 = %v, want %v", got, tt.edited)
+				}
+			})
+		})
+	}
+}
+
+// 外での変更の問いに答えたら、頼んだ client に出ている、同じ変更の警告を消す。
+// 別のバッファの警告と、問いが取り下げられたか読み直せなかったときの警告は残す。
+//
+// req: FR-08
+func TestNoticeAnswered(t *testing.T) {
+	// ask は、client 2 の names のファイルの警告を両方の client に出してから、client 1 の :checktime で問いを出す。
+	ask := func(t *testing.T, names ...string) *noticePair {
+		t.Helper()
+		p := startNoticePair(t, Config{CheckInterval: -1})
+		for _, name := range names {
+			p.b.keys(":e " + name + "<CR>ix<Esc>")
+		}
+		p.settle()
+		p.operateFirst()
+		at := time.Now().Add(time.Hour)
+		for _, name := range names {
+			writeExternal(t, filepath.Join(p.dir, name), "new\n")
+			// ファイルの状態（更新時刻と大きさ）をそろえ、バッファで見分けることを確かめる。
+			if err := os.Chtimes(filepath.Join(p.dir, name), at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p.checkFiles()
+		p.waitMessages(names[len(names)-1], names[len(names)-1])
+		p.keys(":checktime<CR>")
+		p.settle()
+		if q := p.promptText(); !strings.Contains(q, names[0]) {
+			t.Fatalf("問い = %q", q)
+		}
+		return p
+	}
+	warned := func(t *testing.T, p *noticePair, name string) {
+		t.Helper()
+		if got := p.clientMessage(2); !strings.HasPrefix(got, "W1") || !strings.Contains(got, name) {
+			t.Errorf("client 2 の message = %q, want %s の警告", got, name)
+		}
+	}
+	for _, k := range []string{"l", "o", "<Esc>"} {
+		t.Run(k, func(t *testing.T) {
+			p := ask(t, "b.txt")
+			warned(t, p, "b.txt")
+			p.keys(k)
+			p.settle()
+			if got := p.clientMessage(2); got != "" {
+				t.Errorf("client 2 の message = %q, want 空", got)
+			}
+			if n := p.inHistory("W12"); n != 1 {
+				t.Errorf("履歴の警告 = %d 件, want 1 件", n)
+			}
+		})
+	}
+	t.Run("受け付けないキー", func(t *testing.T) {
+		p := ask(t, "b.txt")
+		p.keys("z")
+		p.settle()
+		warned(t, p, "b.txt")
+	})
+	t.Run("別のバッファの警告", func(t *testing.T) {
+		p := ask(t, "b.txt", "c.txt")
+		p.keys("l")
+		p.settle()
+		warned(t, p, "c.txt")
+	})
+	t.Run("読み直せない", func(t *testing.T) {
+		p := ask(t, "b.txt")
+		p.remove("b.txt")
+		if err := os.Mkdir(filepath.Join(p.dir, "b.txt"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		p.keys("l")
+		p.settle()
+		warned(t, p, "b.txt")
+	})
+	t.Run("問いの取り下げ", func(t *testing.T) {
+		p := ask(t, "b.txt")
+		p.term.closeInput()
+		p.eventually("client 1 の終わり", func() bool { return len(p.clients()) == 1 })
+		warned(t, p, "b.txt")
+	})
+}
+
+// 利用者が client 2 を操作していた間の警告は、履歴に無い。client 1 へ移った後に別の警告で上書きするときは、先に履歴へ残す。
+//
+// req: FR-08
+func TestNoticeOverwrittenInHistory(t *testing.T) {
+	p := startNoticePair(t, Config{CheckInterval: -1})
+	names := []string{"b.txt", "c.txt", "d.txt"}
+	for _, name := range names[1:] {
+		if err := os.WriteFile(filepath.Join(p.dir, name), []byte("ccc\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		p.b.keys(":e " + name + "<CR>")
+	}
+	p.settle()
+	p.remove("b.txt")
+	p.checkFiles()
+	if got := p.clientMessage(2); !strings.Contains(got, `"b.txt"`) {
+		t.Fatalf("client 2 の message = %q", got)
+	}
+	if n := p.inHistory("E211"); n != 0 {
+		t.Errorf("上書きする前の履歴の警告 = %d 件", n)
+	}
+	p.operateFirst()
+	for _, name := range names[1:] {
+		p.remove(name)
+		p.checkFiles()
+		p.waitMessages(name, name)
+	}
+	var got []string
+	p.e.do(func() {
+		for _, m := range p.e.msgHistory {
+			got = append(got, m.Text)
+		}
+	})
+	var want []string
+	for _, name := range names {
+		want = append(want, `E211: ファイル "`+name+`" はもう存在しません`)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("履歴 = %q, want %q", got, want)
+	}
 }
 
 // 別のバッファを書き終えたか読み直したときと、利用者のキーの後に別の知らせが出ているときは、替えない。

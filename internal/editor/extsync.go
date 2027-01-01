@@ -438,7 +438,7 @@ func (e *Editor) extSyncFinished(res extSyncResult) {
 func (e *Editor) showSyncResult(asker *clientView, m ui.Message, report []string) {
 	show := func() ui.Message { return m }
 	if m.Level == ui.MessageError {
-		e.showBoth(asker, nil, show)
+		e.showBoth(asker, shownNotice{}, show)
 	} else {
 		e.tellAsker(asker, show)
 	}

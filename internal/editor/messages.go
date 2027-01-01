@@ -145,7 +145,8 @@ func (e *Editor) showLaterMessage(m ui.Message) {
 // 頼んだ client には、必ず 1 行で出す。複数行にすると hit-enter の問いになり、その client で次に打った <CR> か <Space> を捨てるためである。
 //
 // ふつうの知らせは操作中の client に出さないので、保存の失敗の後に同じバッファを書けても、そのままでは失敗が残る。
-// そこで、バッファを書き終えたか読み直したら、そのバッファの失敗を出している行を、その知らせに替える（settleFailure）。
+// そこで、バッファの今の中身を書き終えたか読み直したら、そのバッファの失敗を出している行を、その知らせに替える（settleFailure）。
+// 外での変更の問い（W11〜W13）に答えたら、ほかの client に出ているその変更の警告を消す（clearAnswered）。
 
 // shownNotice は、client のメッセージの行に、上の規則で最後に出した知らせである（viewFields.notice）。
 // 行の文が msg と違えば、もう出していない。行を消すときには空にせず、描く前に空にする（dropWriteHint）。
@@ -156,6 +157,10 @@ type shownNotice struct {
 	bs     *bufferState
 	// plain は、msg に :w! で上書きする案内を付けたときの、案内の無い文である。付けていなければ空である。
 	plain ui.Message
+	// changed は、W11〜W13 の警告のときに、知らせた変更のファイルの状態である。ほかの知らせでは nil である。
+	changed *fileStamp
+	// noted は、履歴に残してあることを表す。
+	noted bool
 }
 
 // otherAsker は、知らせを頼んだ client c が、読み込んでいる client と別の、繋いでいる client なら c を返す。
@@ -189,10 +194,13 @@ func (e *Editor) yieldsTo(failed bool) bool {
 	return e.message.Level == ui.MessageInfo || e.message == e.notice.msg && (failed || !e.notice.failed)
 }
 
+// canShow は、頼んだ client（読み込んでいる client）のメッセージの行に、この規則の知らせを今出せるかを返す。failed は yieldsTo と同じである。
+func (e *Editor) canShow(failed bool) bool { return !e.hidesNotice() && e.yieldsTo(failed) }
+
 // showAsked は、別の client で起きたことの知らせ n を、頼んだ client（読み込んでいる client）のメッセージの行に 1 行で出す。
 // 出しても見えないか、上書きしてよい文でなければ、何もしない。行に出したかを返す。
 func (e *Editor) showAsked(n shownNotice) bool {
-	if e.hidesNotice() || !e.yieldsTo(n.failed) {
+	if !e.canShow(n.failed) {
 		return false
 	}
 	n.msg.Text = singleLine(n.msg.Text)
@@ -215,17 +223,37 @@ func (e *Editor) tellAsker(c *clientView, m func() ui.Message) {
 }
 
 // showBoth は、誤りか警告を、読み込んでいる client のメッセージの行に出し、頼んだ client c が otherAsker なら、c にも足して出す。
-// 誤りと、c があるときの警告を、履歴に 1 回だけ残す。bs は、どのバッファの失敗かで、バッファの失敗でなければ nil である。
-// m は tellAsker と同じである。
-func (e *Editor) showBoth(c *clientView, bs *bufferState, m func() ui.Message) {
+// 誤りと、c があるときの警告を、履歴に 1 回だけ残す。c で上書きする前の警告が履歴に無ければ、先に残す（noteShown）。
+// n は、どのバッファの失敗かなどの記録で、bs と changed だけを入れて渡す。m は tellAsker と同じである。
+func (e *Editor) showBoth(c *clientView, n shownNotice, m func() ui.Message) {
 	c = e.otherAsker(c)
-	e.message = m()
-	e.notice = shownNotice{msg: e.message, failed: true, bs: bs}
-	if e.message.Level == ui.MessageError || c != nil {
-		e.noteMessage(e.message)
+	if c != nil {
+		e.withView(c, func() {
+			if e.canShow(true) {
+				e.noteShown()
+			}
+		})
+	}
+	n.msg, n.failed = m(), true
+	n.noted = n.msg.Level == ui.MessageError || c != nil
+	e.message, e.notice = n.msg, n
+	if n.noted {
+		e.noteMessage(n.msg)
 	}
 	if c != nil {
-		e.withView(c, func() { e.showAsked(shownNotice{msg: m(), failed: true, bs: bs}) })
+		e.withView(c, func() {
+			n.msg = m()
+			e.showAsked(n)
+		})
+	}
+}
+
+// noteShown は、読み込んでいる client に出ているこの規則の誤りか警告が、まだ履歴に無ければ残す。
+// 警告は、操作中の client だけに出したときは履歴に残さないので、利用者がほかの client へ移った後に上書きすると、どこにも残らないためである。
+func (e *Editor) noteShown() {
+	if n := &e.notice; n.failed && !n.noted && e.message == n.msg {
+		e.noteMessage(n.msg)
+		n.noted = true
 	}
 }
 
@@ -237,7 +265,14 @@ func (v *viewFields) showsFailure(bs *bufferState) bool {
 // settleFailure は、バッファ bs を書き終えたか読み直したときに、bs の失敗をメッセージの行に出しているすべての client で、
 // それをふつうの知らせに替える。ほかのバッファの失敗と、ほかの誤り（利用者が打ったコマンドの誤りなど）は替えない。
 // 履歴には残さない。m は tellAsker と同じである。
+//
+// 呼び出し側は、ファイルに書いた（ファイルから読んだ）中身が、bs の今の中身と同じだと確かに言えるときだけ呼ぶ。
+// 書き出しの間に bs が変わりうる経路（elevatedDone）で確かめずに呼ぶと、後から出た、新しい中身の保存の失敗を、
+// 古い中身を書いた知らせで消す。bs に未保存の変更があれば、同じとは言えないので、ここでも何もしない。
 func (e *Editor) settleFailure(bs *bufferState, m func() ui.Message) {
+	if bs.buf.Modified() {
+		return
+	}
 	current := e.view
 	e.eachView(func(c *clientView) {
 		if !e.showsFailure(bs) {
@@ -248,6 +283,17 @@ func (e *Editor) settleFailure(bs *bufferState, m func() ui.Message) {
 			n.Text = singleLine(n.Text)
 		}
 		e.message, e.notice = n, shownNotice{msg: n}
+	})
+}
+
+// clearAnswered は、バッファ bs の外での変更の問いに利用者が答えたときに、ほかの client に出ている、同じ変更の警告を消す。
+// changed は、問うた変更のファイルの状態である。bs の W11〜W13 の警告でも、別の変更のものは消さない。
+func (e *Editor) clearAnswered(bs *bufferState, changed fileStamp) {
+	current := e.view
+	e.eachView(func(c *clientView) {
+		if at := e.notice.changed; c != current && at != nil && !at.differs(changed) && e.showsFailure(bs) {
+			e.message, e.notice = noMessage, shownNotice{}
+		}
 	})
 }
 

@@ -523,7 +523,7 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 			}
 			return ui.Message{Text: t, Level: ui.MessageError}
 		}
-		e.showBoth(asker, bs, func() ui.Message { return text(false) })
+		e.showBoth(asker, shownNotice{bs: bs}, func() ui.Message { return text(false) })
 		if conflict != nil && e.writesCurrent(bs) {
 			// 上書きの案内は、操作中の client のメッセージの行だけに付ける。頼んだ client の行と、後から読む履歴には付けない。
 			e.notice.msg, e.notice.plain = text(true), e.message
@@ -550,7 +550,7 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 		m := withSkipped(e.message, skipped, 0)
 		if e.message.Level != ui.MessageInfo {
 			// 保存の前の処理の失敗などの警告は、両方の client に出す。
-			e.showBoth(asker, bs, func() ui.Message { return m })
+			e.showBoth(asker, shownNotice{bs: bs}, func() ui.Message { return m })
 			if len(skipped) > 0 {
 				e.skipNotice = skipNotice{msg: e.message, ids: skipped}
 			}

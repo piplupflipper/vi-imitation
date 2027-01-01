@@ -22,6 +22,8 @@ type prompt struct {
 	text string
 	// answer は、利用者のキーを受け取り、答えとして受け付けたら true を返す。受け付けないキーでは何もしない（問いは続く）。
 	answer func(k editcmd.Key) bool
+	// answered は、利用者が答えた後に呼ぶ。問いの取り下げ（cancelQuestions）では呼ばない。nil なら何もしない。
+	answered func()
 }
 
 // asking は、確認の問い（Ex の確認か、本体の問い）を出しているかを返す。
