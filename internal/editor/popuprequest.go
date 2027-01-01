@@ -38,7 +38,14 @@ func (e *Editor) finderUpdate(f *floatState, p ext.ViewUpdateParams) {
 		// 番号は、入力が変わるたびに進み、元の文字列に戻しても戻らない。再生中は、<CR> の後のキーを処理しない（keyAllowed）ので、変わらない。
 		// 知らせるのを、変えたキーの処理の中でなく、一覧が届いた時にするのは、続けて打った次のキーで知らせが消えるためである。
 		f.pendingSelect = false
-		e.showLaterMessage(warnMessage(selectCanceled))
+		// 行に本体の誤りが出ていれば、上書きせずに履歴に残す。<CR> は利用者の操作なので、後から届く、ポップアップを開けない知らせ
+		// （showPopupNotice）が、この知らせも本体の誤りも上書きしないように、操作したことを先に記録する。
+		e.noteActed(f)
+		if m := warnMessage(selectCanceled); e.showsEditorError() {
+			e.noteMessage(m)
+		} else {
+			e.showLaterMessage(m)
+		}
 	}
 	// 空の一覧では選ばずに待ち続ける。拡張機能が候補を読みながら同じ番号の一覧を送り直す（ファイルの読み込み中）ので、
 	// 読み終える前の空の一覧で選ぶと、記録したときと違って何も選ばないためである。

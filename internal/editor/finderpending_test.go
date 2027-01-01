@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
+	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
 // この節は、ファインダーの一覧が今の入力に答える前に打った <CR>（floatState.pendingSelect）を確かめる（#1243）。
@@ -119,6 +121,78 @@ func TestFinderPendingSelect(t *testing.T) {
 				}
 				if got := p.messageInLoop().Text == selectCanceled; got != tt.canceled {
 					t.Errorf("メッセージの行 = %q, やめた知らせ = %v, want %v", p.messageInLoop().Text, got, tt.canceled)
+				}
+			})
+		})
+	}
+}
+
+// やめた知らせは、行に出ている本体の誤りを上書きせずに、履歴に残す。後から届いた、ポップアップを開けない知らせは、行に出ている
+// やめた知らせも、本体の誤りも上書きしない。
+//
+// req: FR-67, FR-106
+func TestFinderPendingSelectNotice(t *testing.T) {
+	// 一覧は、今の入力に答えた一覧が届いて、選ぶのをやめることを表す。ほかは noticeHarness.step のとおりである。
+	for _, tt := range []struct {
+		steps, want string
+		// history は、行に出なかった知らせで、履歴に残るものである。
+		history string
+	}{
+		{"ほか 一覧", selectCanceled, "ほか"},
+		{"本体の誤り 一覧", "本体の誤り", selectCanceled},
+		{"一覧 本体の誤り", "本体の誤り", ""},
+		{"開けない 一覧", "開けない", selectCanceled},
+		{"一覧 開けない", selectCanceled, "開けない"},
+		{"本体の誤り 一覧 開けない", "本体の誤り", "開けない"},
+	} {
+		t.Run(tt.steps, func(t *testing.T) {
+			n := startNotice(t, "finder", false)
+			// fake は、入力 f:hold に一覧を返さず、何も知らせない。その前の入力には知らせを出すので、出し終えるまで待つ。
+			n.e.do(func() { // 一覧が届く前に、すべてのキーを処理する
+				c := n.clientOf(n.peer.term)
+				for _, k := range editcmd.MustParseKeys("holx<CR><BS>d") {
+					n.e.keys.push(keyInput{c: c, key: k})
+				}
+				for !n.e.keys.empty() {
+					n.e.handleKeys()
+				}
+				if f := n.view().float; !f.pendingSelect || f.bs.buf.Line(0) != "f:hold" {
+					t.Errorf("<CR> が一覧を待っていない（試験の前提が崩れた）。入力の行 = %q", f.bs.buf.Line(0))
+				}
+			})
+			n.eventually("fake の最後の知らせ", func() bool {
+				return slices.ContainsFunc(n.e.msgHistory, func(m ui.Message) bool { return strings.Contains(m.Text, "item=f:hol key= seq=5") })
+			})
+			// fake の知らせが行に残っていると、開けない知らせは行に出ない（showPopupNotice）ので、行を空にしてから始める。
+			n.e.do(func() { n.e.withView(n.clientOf(n.peer.term), func() { n.setMessageInLoop(ui.Message{}) }) })
+			text := func(s string) string {
+				if s == "開けない" {
+					return n.notice
+				}
+				return s
+			}
+			for s := range strings.FieldsSeq(tt.steps) {
+				if s != "一覧" {
+					n.step(s)
+					continue
+				}
+				n.e.do(func() {
+					f := n.view().float
+					n.e.handleEvent(&exthost.ViewUpdate{Extension: "fake", Params: ext.ViewUpdateParams{
+						View: ext.ViewID(f.id), Seq: f.inputSeq,
+						Component: ext.ViewComponent{Kind: ext.ViewFinder, Items: []ext.ViewItem{{ID: "quiet-leaf", Label: "leaf"}}},
+					}})
+					if f.pendingSelect {
+						t.Error("一覧が届いても、選ぶのをやめていない")
+					}
+				})
+			}
+			n.e.do(func() {
+				if got, want := n.view().message.Text, text(tt.want); got != want {
+					t.Errorf("メッセージの行 = %q, want %q", got, want)
+				}
+				if tt.history != "" && !n.shownPrefix(text(tt.history)) {
+					t.Errorf("%q が履歴に無い: %v", text(tt.history), n.e.msgHistory)
 				}
 			})
 		})

@@ -244,6 +244,7 @@ type floatState struct {
 	closeOnSelect bool
 	// acted は、利用者がこの部品で操作した（項目を選んだ、木を開閉した、popupKeys のキーを打った）ことを、拡張機能へ知らせたことを表す
 	// （messages.go の noteActed）。拡張機能がその答えを message/show で出しうるので、開けない知らせの扱いを決めるのに使う（showPopupNotice）。
+	// 拡張機能へ知らせないが、一覧を待つ <CR> で選ぶのをやめたとき（finderUpdate）も、やめた知らせを隠さないために立てる（#1243）。
 	// beforeAct は、最初の操作のときにメッセージの行に出ていた知らせである。操作への答えと見分けるのに使う。
 	acted     bool
 	beforeAct ui.Message
