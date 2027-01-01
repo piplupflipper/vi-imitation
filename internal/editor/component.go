@@ -410,16 +410,15 @@ func (e *Editor) leavePane() {
 	}
 }
 
-// leavePaneToClose は、ペインの部品のキーの途中（paneInput）で、元の client のポップアップを退避していれば、leavePane で元の client の画面に
-// 戻し、離れたペインを返す。バッファを閉じる処理（closeBufferState）が、閉じる前に呼び、閉じた後に returnToPane でペインへ戻る。
-// 退避したポップアップが無ければ、何もせずに nil を返す。
+// leavePaneToClose は、ペインの部品のキーの途中（paneInput）なら、leavePane で元の client の画面に戻し、離れたペインを返す。途中でなければ nil を返す。
+// 利用者がペインの中から元の client のバッファを閉じる操作（:bdelete。deleteBuffer）が、閉じる前に呼び、閉じた後に returnToPane でペインへ戻る。
+// 戻してから閉じるので、編集の client で打った :bdelete と同じ結果になる（#1237）。
 //
-// 退避したままだと、closeFloatsOf が、閉じるバッファを出しているか、そのタブの上に開いたポップアップを見つけられない。
-// removeTab も、ポップアップの下のタブを、カーソルのあるタブと見なせない。
-// 戻してから閉じるので、ポップアップの中で打った :bdelete と同じ結果になる（#1237）。
+// 戻さないと、closeFloatsOf は、退避した元の client のポップアップを見つけられず、ペインの部品を、タブの上に開いたポップアップとして閉じる。
+// removeTab も、ペインの下のタブを、カーソルのあるタブと見なせない。
 func (e *Editor) leavePaneToClose() *floatState {
 	p := e.activePane.part
-	if p == nil || e.activePane.saved == nil || e.float != p {
+	if p == nil || e.float != p {
 		return nil
 	}
 	e.leavePane()

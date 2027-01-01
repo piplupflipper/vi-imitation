@@ -105,21 +105,23 @@ func TestPopupClosedAfterBaseTabClosed(t *testing.T) {
 	}
 }
 
-// popupWithPane は、ファイル files（コンマで区切る）を順にタブで開き、ペインの部品を分割して出した編集の client に、キー open で
-// ポップアップを出した状態を作る。編集の client と、ペインの部品の client を返す。
-func popupWithPane(t *testing.T, h *harness, calls *muxCalls, files, open string) (*peer, *compPeer) {
+// popupWithPane は、ファイル files（コンマで区切る）を順にタブで開き、ペインの部品 pane（fakePopup の種類）を分割して出した編集の client に、
+// キー open でポップアップを出した状態を作る。open が空なら出さない。編集の client と、ペインの部品の client を返す。
+func popupWithPane(t *testing.T, h *harness, calls *muxCalls, files, pane, open string) (*peer, *compPeer) {
 	t.Helper()
 	a := h.attach(ClientInfo{ID: 2, Pane: "%9"})
 	for _, f := range strings.Split(files, ",") {
 		a.keys(":e " + f + "<CR>")
 	}
-	a.keys(":fake.pane files<CR>")
+	a.keys(":fake.pane " + pane + "<CR>")
 	h.eventually("OpenPane", func() bool { _, ok := calls.last(true); return ok })
 	call, _ := calls.last(true)
 	comp := h.attachComponent(call.view, true)
 	h.waitPaneOpened(call.view)
-	a.keys(open)
-	h.eventually("ポップアップ", func() bool { return h.e.viewOf(h.clientOf(a.term)).float != nil })
+	if open != "" {
+		a.keys(open)
+		h.eventually("ポップアップ", func() bool { return h.e.viewOf(h.clientOf(a.term)).float != nil })
+	}
 	return a, comp
 }
 
@@ -140,6 +142,7 @@ func TestPaneBdeleteClosesPopup(t *testing.T) {
 		{"縮めたタブの下のタブ", ":popup<CR>", "c.txt", "a.txt,b.txt", "b.txt"},
 		{"縮めたタブ", ":popup<CR>", "b.txt", "a.txt,c.txt", "c.txt"},
 		{"フォーカスを外したカーソルの近くのポップアップの下のタブ", ":fake.popup text<CR>", "b.txt", "a.txt,c.txt", "c.txt"},
+		{"ポップアップ無し", "", "b.txt", "a.txt,c.txt", "c.txt"},
 	} {
 		for _, from := range []string{"ペイン", "編集の client"} {
 			t.Run(tt.name+"/"+from, func(t *testing.T) {
@@ -148,7 +151,7 @@ func TestPaneBdeleteClosesPopup(t *testing.T) {
 				cfg := Config{WorkDir: dir, Extensions: fakeSpecs(t)}
 				calls.config(&cfg)
 				h := start(t, cfg)
-				a, comp := popupWithPane(t, h, &calls, "a.txt,c.txt,b.txt", tt.open)
+				a, comp := popupWithPane(t, h, &calls, "a.txt,c.txt,b.txt", "files", tt.open)
 				if strings.Contains(tt.open, "text") {
 					// 一度フォーカスを入れて外すと、次のキーで閉じなくなる。
 					a.keys("<C-w>w<C-w>w")
@@ -206,7 +209,7 @@ func TestPaneBdeleteLastTabUnderPopup(t *testing.T) {
 	cfg := Config{WorkDir: dir, Extensions: fakeSpecs(t)}
 	calls.config(&cfg)
 	h := start(t, cfg)
-	a, comp := popupWithPane(t, h, &calls, "a.txt", ":fake.popup list<CR>")
+	a, comp := popupWithPane(t, h, &calls, "a.txt", "files", ":fake.popup list<CR>")
 	comp.keys(":bdelete a.txt<CR>")
 	h.settle()
 	h.e.do(func() {
@@ -222,35 +225,156 @@ func TestPaneBdeleteLastTabUnderPopup(t *testing.T) {
 	}
 }
 
-// ペインの部品の中で再生したマクロの :bdelete が、ポップアップの下のタブを閉じても、再生の残り（jdd）はペインで働く。
-// 移った先のタブの本文を書き換えない（#1237）。
-func TestPaneBdeleteKeepsReplayInPane(t *testing.T) {
-	dir := writeFiles(t, map[string]string{"a.txt": "a1\na2\n", "b.txt": "bbb\n"})
+// ペインの部品の中の :bdelete で元の client のタブを閉じても、ペインは残り、続くキー（jdd）はペインで働く。続けて 2 つ以上閉じたときと、
+// マクロで再生したときも同じである。残ったタブと、閉じたバッファの本文を書き換えない。
+// 最後のタブを閉じたら client が終わるので、続くキーはどこでも働かない（#1237）。
+//
+// req: FR-64, FR-114
+func TestPaneBdeleteKeepsKeysInPane(t *testing.T) {
+	for _, tt := range []struct {
+		// pre は、ポップアップを出す前に b.txt で打つキー、keys は、ペインで jdd の前に打つキーである。
+		name, pre, keys string
+		// tabs は、閉じた後のタブの並びである。空なら client が終わる。
+		tabs string
+	}{
+		{"1 つ", "", ":bdelete b.txt<CR>", "a.txt,d.txt,c.txt"},
+		{"続けて 2 つ", "", ":bdelete b.txt<CR>:bdelete c.txt<CR>", "a.txt,d.txt"},
+		{"続けて 3 つ", "", ":bdelete b.txt<CR>:bdelete c.txt<CR>:bdelete d.txt<CR>", "a.txt"},
+		{"変更を捨てる", "x", ":bdelete! b.txt<CR>:bdelete c.txt<CR>", "a.txt,d.txt"},
+		{"全部", "", ":bdelete b.txt<CR>:bdelete c.txt<CR>:bdelete d.txt<CR>:bdelete a.txt<CR>", ""},
+	} {
+		for _, open := range []string{"", ":fake.popup list<CR>", ":popup<CR>"} {
+			for _, replay := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/再生=%v", tt.name, open, replay), func(t *testing.T) {
+					dir := writeFiles(t, map[string]string{"a.txt": "a1\na2\n", "b.txt": "b1\nb2\n", "c.txt": "c1\nc2\n", "d.txt": "d1\nd2\n"})
+					var calls muxCalls
+					cfg := Config{WorkDir: dir, Extensions: fakeSpecs(t)}
+					calls.config(&cfg)
+					h := start(t, cfg)
+					a, comp := popupWithPane(t, h, &calls, "a.txt,d.txt,c.txt,b.txt", "files", "")
+					a.keys(tt.pre + open)
+					if open != "" {
+						h.eventually("ポップアップ", func() bool { return h.e.viewOf(h.clientOf(a.term)).float != nil })
+					}
+					h.settle()
+					texts := map[*bufferState]string{}
+					h.e.do(func() {
+						for _, bs := range h.e.bufs {
+							if bs.path != "" {
+								texts[bs] = bs.buf.Text()
+							}
+						}
+					})
+					keys := tt.keys + "jdd"
+					if replay {
+						h.e.do(func() {
+							r := command.Register{Text: strings.ReplaceAll(keys, "<CR>", "\r")}
+							h.e.viewOf(h.clientOf(a.term)).cur.state.Registers().Set('a', r)
+						})
+						keys = "@a"
+					}
+					comp.keys(keys)
+					h.settle()
+					h.e.do(func() {
+						for bs, want := range texts {
+							if got := bs.buf.Text(); got != want {
+								t.Errorf("%s = %q, want %q（書き換えない）", filepath.Base(bs.path), got, want)
+							}
+						}
+						c := h.clientOf(a.term)
+						if c == nil {
+							if tt.tabs != "" {
+								t.Errorf("client が終わった, want タブ %s が残る", tt.tabs)
+							}
+							return
+						}
+						var tabs []string
+						for _, bs := range c.tabs {
+							tabs = append(tabs, filepath.Base(bs.path))
+						}
+						if got := strings.Join(tabs, ","); tt.tabs == "" || got != tt.tabs {
+							t.Errorf("閉じた後のタブ = %q, want %q（空なら client が終わる）", got, tt.tabs)
+						}
+						v := h.e.viewOf(c)
+						if len(v.panes) != 1 {
+							t.Errorf("ペイン = %d 個, want 1", len(v.panes))
+							return
+						}
+						if line := v.panes[0].bs.state.Cursor().Line; line != 1 {
+							t.Errorf("ペインのカーソルの行 = %d, want 2（続く j）", line+1)
+						}
+					})
+				})
+			}
+		}
+	}
+}
+
+// 変更のあるタブは、ペインの部品の中の ! の無い :bdelete では閉じず、ポップアップとペインも変えない（#1237）。
+func TestPaneBdeleteModifiedTab(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "aaa\n", "b.txt": "bbb\n"})
 	var calls muxCalls
 	cfg := Config{WorkDir: dir, Extensions: fakeSpecs(t)}
 	calls.config(&cfg)
 	h := start(t, cfg)
-	a, comp := popupWithPane(t, h, &calls, "a.txt,b.txt", ":fake.popup list<CR>")
-	h.e.do(func() {
-		h.e.viewOf(h.clientOf(a.term)).cur.state.Registers().Set('a', command.Register{Text: ":bdelete b.txt\rjdd"})
-	})
-	comp.keys("@a")
+	a, comp := popupWithPane(t, h, &calls, "a.txt,b.txt", "files", "x:fake.popup list<CR>")
+	comp.keys(":bdelete b.txt<CR>")
 	h.settle()
-	if got := h.bufferText("b.txt"); got != "<none>" {
-		t.Fatalf("再生した :bdelete の後の b.txt = %q, want 閉じている", got)
-	}
-	if got, want := h.bufferText("a.txt"), "a1\na2"; got != want {
-		t.Errorf("再生の後の a.txt = %q, want %q（残りのキーはペインで働く）", got, want)
-	}
 	h.e.do(func() {
 		v := h.e.viewOf(h.clientOf(a.term))
-		if len(v.panes) != 1 {
-			t.Fatalf("ペイン = %d 個, want 1", len(v.panes))
+		if !strings.HasPrefix(v.message.Text, "E89: ") {
+			t.Errorf("メッセージ = %q, want E89", v.message.Text)
 		}
-		if line := v.panes[0].bs.state.Cursor().Line; line != 1 {
-			t.Errorf("ペインのカーソルの行 = %d, want 2（再生の残りの j）", line+1)
+		if f := v.float; f == nil || !f.focused || filepath.Base(f.base.path) != "b.txt" || len(v.panes) != 1 {
+			t.Errorf("ポップアップ = %v、ペイン = %d 個, want b.txt の上の一覧、1", f, len(v.panes))
 		}
 	})
+	if got, want := h.bufferText("b.txt"), "bb"; got != want {
+		t.Errorf("b.txt = %q, want %q", got, want)
+	}
+}
+
+// 元の client がポップアップを出しているときに、切り替えの部品のペインで、プレビューを出している子から別の子へマクロで移ると、
+// 再生の残りは移った先の子で働く。前の子のプレビューを閉じる処理が、フォーカスを前の子へ戻さない（#1237）。
+//
+// req: FR-269
+func TestPaneSwitchChildWithPreviewUnderPopup(t *testing.T) {
+	for _, open := range []string{"", ":fake.popup list<CR>", ":popup<CR>"} {
+		t.Run(open, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{"a.txt": "aaa\n", "b.txt": "bbb\n", "p.txt": "ppp\n"})
+			var calls muxCalls
+			cfg := Config{WorkDir: dir, Extensions: fakeSpecs(t)}
+			calls.config(&cfg)
+			h := start(t, cfg)
+			a, comp := popupWithPane(t, h, &calls, "a.txt,b.txt", "switcher", open)
+			// pane は、ペインの部品を返す。イベントループの goroutine で呼ぶ。
+			pane := func() *floatState { return h.e.viewOf(h.clientOf(a.term)).panes[0] }
+			h.e.do(func() {
+				p := pane()
+				p.hasPreview = true
+				for i := range p.rows {
+					p.rows[i].preview = &ext.ViewPreview{Path: filepath.Join(dir, "p.txt")}
+				}
+			})
+			comp.keys("j")
+			h.settle()
+			h.eventually("木の子のプレビュー", func() bool { p := pane(); return p.preview.bs != nil && p.preview.owned })
+			h.e.do(func() {
+				h.e.viewOf(h.clientOf(a.term)).cur.state.Registers().Set('a', command.Register{Text: "Rihello\x1b"})
+			})
+			comp.keys("@a")
+			h.settle()
+			h.e.do(func() {
+				p := pane()
+				if got := p.sw.cur().id; got != "repl" {
+					t.Errorf("選んだ子 = %s, want repl", got)
+				}
+				if got := p.bs.buf.Text(); got != "hello" {
+					t.Errorf("組の入力の行 = %q, want hello", got)
+				}
+			})
+		})
+	}
 }
 
 // マクロの再生中のファインダーの <CR> が、答えた一覧を待つ間に、拡張機能がファインダーを閉じたら、再生を止める。

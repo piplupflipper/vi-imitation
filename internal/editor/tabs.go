@@ -155,13 +155,11 @@ func (e *Editor) removeTab(bs *bufferState) {
 // 一覧と、すべての client の裏のタブとジャンプリストから除く。未保存の変更は確かめない（呼び出し側が確かめる）。
 // 閉じる前に、ファイルのバッファのカーソルの位置を取っておく（設定の cursor.restore が真のとき。FR-166）。
 // 状態のファイルへ書くのは、イベントループの周回の終わりか、同じ周回でファイルを開くときである（flushCursors）。
-// ペインの部品のキーの途中で、元の client のポップアップを退避していれば、閉じる間だけ元の client の画面に戻す（leavePaneToClose）。
+// ペインの部品のキーの途中（paneInput）で、元の client のタブを閉じる呼び出し側は、先にペインを出る（leavePaneToClose）。
+// ここで出入りすると、切り替えの部品の子を替える途中（selectChild）でプレビューを閉じたときに、フォーカスが前の子へ移る。
 //
 // req: FR-64, FR-16
 func (e *Editor) closeBufferState(bs *bufferState) {
-	if p := e.leavePaneToClose(); p != nil {
-		defer e.returnToPane(p)
-	}
 	e.keepCursor(bs)
 	e.closeFloatsOf(bs)
 	if o := bs.owner; o != nil {
