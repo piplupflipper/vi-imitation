@@ -11,10 +11,15 @@ import (
 
 // この節は、ポップアップについての拡張機能のリクエストと通知（popup/open、view/update、view/close、popup/show）の受け口である。
 
+// selectCanceled は、一覧が届く前に打った <CR> で選ぶのをやめたことの知らせである（finderUpdate）。
+const selectCanceled = "<CR> の後に入力が変わったので、選ぶのをやめました"
+
 // finderUpdate は、ファインダー f への view/update を処理する（FR-106）。
 // p.Seq が最後に送った input/change の番号より小さければ、古い入力への一覧なので捨てる（基本設計 6.9）。
 // 前の一覧より新しい入力への一覧なら一覧のカーソルを先頭へ置き、同じ入力への一覧（候補を読みながらの送り直し）なら項目の ID で保つ。
 // 入力の行の中身は替えない（利用者が打ち続けているため）。
+// 一覧が届く前に打った <CR>（finderKey の pendingSelect）は、その後に入力が変わっていなければ、届いた一覧の先頭の項目を選ぶ。
+// 変わっていれば、<CR> を打ったときと違う項目を選ぶので、選ばずに知らせる（#1243）。
 //
 // req: FR-106
 func (e *Editor) finderUpdate(f *floatState, p ext.ViewUpdateParams) {
@@ -29,6 +34,19 @@ func (e *Editor) finderUpdate(f *floatState, p ext.ViewUpdateParams) {
 	f.hasPreview = p.Component.HasPreview()
 	e.setFinderList(f, p.Component.Items, top)
 	f.listLoading = p.Loading
+	if f.pendingSelect && f.pendingSeq != f.inputSeq {
+		// 番号は、入力が変わるたびに進み、元の文字列に戻しても戻らない。再生中は、<CR> の後のキーを処理しない（keyAllowed）ので、変わらない。
+		// 知らせるのを、変えたキーの処理の中でなく、一覧が届いた時にするのは、続けて打った次のキーで知らせが消えるためである。
+		f.pendingSelect = false
+		// 行に本体の誤りが出ていれば、上書きせずに履歴に残す。<CR> は利用者の操作なので、後から届く、ポップアップを開けない知らせ
+		// （showPopupNotice）が、この知らせも本体の誤りも上書きしないように、操作したことを先に記録する。
+		e.noteActed(f)
+		if m := warnMessage(selectCanceled); e.showsEditorError() {
+			e.noteMessage(m)
+		} else {
+			e.showLaterMessage(m)
+		}
+	}
 	// 空の一覧では選ばずに待ち続ける。拡張機能が候補を読みながら同じ番号の一覧を送り直す（ファイルの読み込み中）ので、
 	// 読み終える前の空の一覧で選ぶと、記録したときと違って何も選ばないためである。
 	// ただし再生中の <CR>（finderreplay.go）は、拡張機能が足し終えた（Loading が偽の）一覧で選び、空なら空の項目で選ぶ。
