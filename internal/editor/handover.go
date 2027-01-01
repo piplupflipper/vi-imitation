@@ -669,6 +669,12 @@ func (e *Editor) elevatedDone(job *shellJob, r TerminalResult) {
 		e.message = ui.Message{Text: fmt.Sprintf("%s（%s で書き込みました。%s）", writtenText(s.path, s.made), elev, undoNote), Level: ui.MessageWarning}
 	}
 	e.showSkipped(s.skipped, 0)
+	if s.own && bs.buf.Version() == s.version {
+		// ほかの client に出ている bs の失敗を替える（saveBuffer と同じ）。書き出しの間に bs が変わっていれば、書いたのは古い中身なので、
+		// 後から出た、新しい中身の保存の失敗を残す。
+		written := e.message
+		e.settleFailure(bs, func() ui.Message { return written })
+	}
 	next := s.rest
 	if s.action.Kind == ex.ActionWriteAll {
 		// :wa は、残りの未保存のバッファも書き出す（書き出し済みのバッファは変更が無いので書かない）。

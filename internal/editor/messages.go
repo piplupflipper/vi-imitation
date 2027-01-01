@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/ui"
 )
 
@@ -130,6 +131,189 @@ func (e *Editor) showLaterMessage(m ui.Message) {
 		return
 	}
 	e.message = m
+}
+
+// 利用者のキーから始まらない知らせ（拡張機能の buffer/save、:ext sync、外での変更）を、それを頼んだ client に出す規則（#979）。
+//
+// 頼んだ client が、読み込んでいる client（操作中の client）と違うときは、次のとおりにする。違わなければ、操作中の client だけに出す。
+//
+//   - 誤りと警告は、操作中の client に出し、頼んだ client にも足して出す（showBoth）。履歴には 1 回だけ残す
+//   - ふつうの知らせは、頼んだ client だけに出す（showAsked）
+//
+// 頼んだ client が、メッセージの行に出しても見えない状態（hidesNotice）か、ほかの誤りか警告を出しているとき（yieldsTo）は、
+// 上書きせずに履歴だけにする。知らせは取っておかない。誤りと警告は、操作中の client に出ている。
+// 頼んだ client には、必ず 1 行で出す。複数行にすると hit-enter の問いになり、その client で次に打った <CR> か <Space> を捨てるためである。
+//
+// ふつうの知らせは操作中の client に出さないので、保存の失敗の後に同じバッファを書けても、そのままでは失敗が残る。
+// そこで、バッファの今の中身を書き終えたか読み直したら、そのバッファの失敗を出している行を、その知らせに替える（settleFailure）。
+// 外での変更の問い（W11〜W13）に答えたら、ほかの client に出ているその変更の警告を消す（clearAnswered）。
+
+// shownNotice は、client のメッセージの行に、上の規則で最後に出した知らせである（viewFields.notice）。
+// 行の文が msg と違えば、もう出していない。行を消すときには空にせず、描く前に空にする（dropWriteHint）。
+type shownNotice struct {
+	msg ui.Message
+	// failed は、誤りか警告であることを、bs は、それがどのバッファの保存かファイルの失敗かを表す。:ext sync の失敗なら bs は nil である。
+	failed bool
+	bs     *bufferState
+	// plain は、msg に :w! で上書きする案内を付けたときの、案内の無い文である。付けていなければ空である。
+	plain ui.Message
+	// changed は、W11〜W13 の警告のときに、知らせた変更のファイルの状態である。ほかの知らせでは nil である。
+	changed *fileStamp
+	// noted は、履歴に残してあることを表す。
+	noted bool
+}
+
+// otherAsker は、知らせを頼んだ client c が、読み込んでいる client と別の、繋いでいる client なら c を返す。
+// c が無い、外れたか終わる途中である、読み込んでいる client と同じである、のどれかなら nil を返す。
+func (e *Editor) otherAsker(c *clientView) *clientView {
+	if c == nil || c == e.view || c.detached || c.inputClosed || e.viewOf(c).quit {
+		return nil
+	}
+	return c
+}
+
+// hidesNotice は、読み込んでいる client のメッセージの行に、今は知らせを出しても見えないかを返す。次のどれかのときである。
+//
+//   - 問いを出している（どの client の問いでも、すべての client のメッセージの行を問いか案内で替える）
+//   - 複数行のメッセージを hit-enter の問いで出しているか、コマンドラインモードである
+//   - キーの処理を止めて、外部のコマンド、マクロの再生、補完、窓などを待っている（keyAllowed）。終わりに、続きの処理が行を替える
+//   - キーマップの途中のキーが、時間切れで確定するのを待っている
+//   - :terminal.popup の窓のために、この client のキーを捨てている（行に案内を出す）か、シェルの背面で止まっている
+func (e *Editor) hidesNotice() bool {
+	c := e.view
+	return e.asking() || e.activeChoice() != nil || c.popupHold != 0 || c.suspendID != 0 ||
+		e.hitEnter() || e.cur.state.Mode() == command.ModeCommandLine || e.remap.pendingKeys() || !e.keyAllowed(c)
+}
+
+// yieldsTo は、頼んだ client（読み込んでいる client）のメッセージの行に今ある文を、この規則の知らせで上書きしてよいかを返す。
+// failed は、上書きする知らせが誤りか警告であることである。
+//
+// 上書きしてよいのは、誤りでも警告でもない文と、この規則で最後に出した知らせである。本体の誤りと警告、拡張機能の message/show の
+// 誤りと警告は、利用者が読む前に消えないように残す。この規則で出した誤りと警告も、ふつうの知らせでは上書きしない。
+func (e *Editor) yieldsTo(failed bool) bool {
+	return e.message.Level == ui.MessageInfo || e.message == e.notice.msg && (failed || !e.notice.failed)
+}
+
+// canShow は、頼んだ client（読み込んでいる client）のメッセージの行に、この規則の知らせを今出せるかを返す。failed は yieldsTo と同じである。
+func (e *Editor) canShow(failed bool) bool { return !e.hidesNotice() && e.yieldsTo(failed) }
+
+// showAsked は、別の client で起きたことの知らせ n を、頼んだ client（読み込んでいる client）のメッセージの行に 1 行で出す。
+// 出しても見えないか、上書きしてよい文でなければ、何もしない。行に出したかを返す。
+func (e *Editor) showAsked(n shownNotice) bool {
+	if !e.canShow(n.failed) {
+		return false
+	}
+	n.msg.Text = singleLine(n.msg.Text)
+	e.message, e.notice = n.msg, n
+	return true
+}
+
+// tellAsker は、ふつうの知らせを、頼んだ client c に出す。出せなければ履歴に残す。c が otherAsker でなければ、読み込んでいる client に出す。
+// m は、出す client を読み込んで呼ぶ。ファイルの名前を、その client の作業ディレクトリからの相対パスにするためである（shortName）。
+func (e *Editor) tellAsker(c *clientView, m func() ui.Message) {
+	if c = e.otherAsker(c); c == nil {
+		e.message = m()
+		return
+	}
+	e.withView(c, func() {
+		if n := m(); !e.showAsked(shownNotice{msg: n}) {
+			e.noteMessage(n)
+		}
+	})
+}
+
+// showBoth は、誤りか警告を、読み込んでいる client のメッセージの行に出し、頼んだ client c が otherAsker なら、c にも足して出す。
+// 誤りと、c があるときの警告を、履歴に 1 回だけ残す。c で上書きする前の警告が履歴に無ければ、先に残す（noteShown）。
+// n は、どのバッファの失敗かなどの記録で、bs と changed だけを入れて渡す。m は tellAsker と同じである。
+func (e *Editor) showBoth(c *clientView, n shownNotice, m func() ui.Message) {
+	c = e.otherAsker(c)
+	if c != nil {
+		e.withView(c, func() {
+			if e.canShow(true) {
+				e.noteShown()
+			}
+		})
+	}
+	n.msg, n.failed = m(), true
+	n.noted = n.msg.Level == ui.MessageError || c != nil
+	e.message, e.notice = n.msg, n
+	if n.noted {
+		e.noteMessage(n.msg)
+	}
+	if c != nil {
+		e.withView(c, func() {
+			n.msg = m()
+			e.showAsked(n)
+		})
+	}
+}
+
+// noteShown は、読み込んでいる client に出ているこの規則の誤りか警告が、まだ履歴に無ければ残す。
+// 警告は、操作中の client だけに出したときは履歴に残さないので、利用者がほかの client へ移った後に上書きすると、どこにも残らないためである。
+func (e *Editor) noteShown() {
+	if n := &e.notice; n.failed && !n.noted && e.message == n.msg {
+		e.noteMessage(n.msg)
+		n.noted = true
+	}
+}
+
+// showsFailure は、画面の状態 v のメッセージの行に、この規則で出したバッファ bs の失敗が出ているかを返す。
+func (v *viewFields) showsFailure(bs *bufferState) bool {
+	return v.notice.failed && v.notice.bs == bs && v.message == v.notice.msg
+}
+
+// settleFailure は、バッファ bs を書き終えたか読み直したときに、bs の失敗をメッセージの行に出しているすべての client で、
+// それをふつうの知らせに替える。ほかのバッファの失敗と、ほかの誤り（利用者が打ったコマンドの誤りなど）は替えない。
+// 履歴には残さない。m は tellAsker と同じである。
+//
+// 呼び出し側は、ファイルに書いた（ファイルから読んだ）中身が、bs の今の中身と同じだと確かに言えるときだけ呼ぶ。
+// 書き出しの間に bs が変わりうる経路（elevatedDone）で確かめずに呼ぶと、後から出た、新しい中身の保存の失敗を、
+// 古い中身を書いた知らせで消す。bs に未保存の変更があれば、同じとは言えないので、ここでも何もしない。
+func (e *Editor) settleFailure(bs *bufferState, m func() ui.Message) {
+	if bs.buf.Modified() {
+		return
+	}
+	current := e.view
+	e.eachView(func(c *clientView) {
+		if !e.showsFailure(bs) {
+			return
+		}
+		n := m()
+		if c != current {
+			n.Text = singleLine(n.Text)
+		}
+		e.message, e.notice = n, shownNotice{msg: n}
+	})
+}
+
+// clearAnswered は、バッファ bs の外での変更の問いに利用者が答えたときに、ほかの client に出ている、同じ変更の警告を消す。
+// changed は、問うた変更のファイルの状態である。bs の W11〜W13 の警告でも、別の変更のものは消さない。
+func (e *Editor) clearAnswered(bs *bufferState, changed fileStamp) {
+	current := e.view
+	e.eachView(func(c *clientView) {
+		if at := e.notice.changed; c != current && at != nil && !at.differs(changed) && e.showsFailure(bs) {
+			e.message, e.notice = noMessage, shownNotice{}
+		}
+	})
+}
+
+// dropWriteHint は、案内を付けた誤りを出したまま、別の client の :e や拡張機能の editor/open でカーソルのあるタブが替わっていれば、
+// 案内だけを外す。残すと、案内のとおりに打った :w! が、断ったファイルでなく、替わった後のタブのファイルを上書きする。描く前に呼ぶ（render）。
+// 知らせをもう出していなければ、その記録も空にする。
+func (e *Editor) dropWriteHint() {
+	switch n := &e.notice; {
+	case n.msg.Text == "":
+	case e.message != n.msg:
+		*n = shownNotice{}
+	case n.plain.Text != "" && !e.writesCurrent(n.bs):
+		n.msg, n.plain = n.plain, ui.Message{}
+		e.message = n.msg
+	}
+}
+
+// singleLine は、text の改行を空白にして 1 行にする。
+func singleLine(text string) string {
+	return strings.ReplaceAll(strings.TrimRight(text, "\n"), "\n", " ")
 }
 
 // keepsHitEnter は、読み込んでいる client が、hit-enter の問いで本体の複数行のメッセージ（拡張機能のメッセージでないもの）を出して

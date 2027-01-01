@@ -1483,5 +1483,6 @@ func (e *Editor) keyTimeout() time.Duration {
 // 次のキーで消えるまで、拡張機能の message/show はこれを上書きしない（showExtMessage）。
 func (e *Editor) showError(err error) {
 	e.message = ui.Message{Text: err.Error(), Level: ui.MessageError}
+	e.notice = shownNotice{} // 同じ文でも、messages.go の規則で出した知らせではない（showsFailure）
 	e.noteMessage(e.message)
 }

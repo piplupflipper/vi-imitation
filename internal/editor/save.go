@@ -471,6 +471,8 @@ func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) ([]str
 	default:
 		e.message = infoMessage(writtenText(path, made))
 	}
+	written := e.message
+	e.settleFailure(bs, func() ui.Message { return written }) // ほかの client に出ている bs の失敗
 	return skipped, nil
 }
 

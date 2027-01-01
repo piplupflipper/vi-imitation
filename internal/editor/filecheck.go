@@ -94,8 +94,11 @@ func (e *Editor) promptKey(k editcmd.Key) {
 	p := e.confirming.prompt
 	e.confirming.prompt = nil
 	e.message = noMessage
-	if !p.answer(k) {
+	switch {
+	case !p.answer(k):
 		e.confirming.prompt = p
+	case p.answered != nil:
+		p.answered()
 	}
 }
 
@@ -271,7 +274,7 @@ func (e *Editor) applyCheck(rs []fileResult) bool {
 		if !slices.Contains(e.bufs, r.bs) || r.bs.path != r.path || r.bs.seen.differs(r.seen) || !r.now.differs(r.seen) {
 			continue
 		}
-		e.checkFile(r)
+		e.checkFile(r, ask)
 		changed = true
 	}
 	if ask && e.askNotice() {
@@ -290,18 +293,28 @@ func (e *Editor) applyCheck(rs []fileResult) bool {
 // 一度知らせた変更は、ファイルがまた変わるまで知らせない（Vim と同じ）。ただし問いで読み込まなかった変更は、
 // :w の確認（writeConflict）では変わったままに扱う（Vim 9.1 で、W11 に OK と答えた後の :w は警告を出す）。
 //
+// 誤りと警告は、操作中の client に出し、バッファをタブに持つ client にも出す（showBoth）。読み直した知らせは、バッファをタブに持つ client に
+// 出す（tellAsker）。どの client のタブでもなければ、どれも操作中の client に出す。
+// 読み直したときに、同じバッファの誤りか警告（消えたファイルの E211 など）が行に出ていれば、読み直した知らせに替える（settleFailure）。
+// ask（:checktime が求めた確認で、続けて askNotice が問う）なら、W11〜W13 の警告は、問いを出す操作中の client だけに出す。
+// 続けて出る問いが同じ文を含むためである。
+// ただし、バッファの client に前の警告（E211 など）が出ていれば、もう当たらないので、そこも今の警告に替える。
+//
 // req: FR-08
-func (e *Editor) checkFile(r fileResult) {
+func (e *Editor) checkFile(r fileResult, ask bool) {
 	bs, now := r.bs, r.now
 	bs.seen = now
-	name := e.shortName(bs)
 	if !now.exists {
-		e.message = ui.Message{Text: fmt.Sprintf("E211: ファイル \"%s\" はもう存在しません", name), Level: ui.MessageWarning}
+		e.showBoth(bs.owner, shownNotice{bs: bs}, func() ui.Message {
+			return warnMessage(fmt.Sprintf("E211: ファイル \"%s\" はもう存在しません", e.shortName(bs)))
+		})
 		return
 	}
 	if !bs.buf.Modified() {
 		if r.readErr != nil {
-			e.showError(fmt.Errorf("%s を読めません: %w", name, r.readErr))
+			e.showBoth(bs.owner, shownNotice{bs: bs}, func() ui.Message {
+				return ui.Message{Text: fmt.Sprintf("%s を読めません: %v", e.shortName(bs), r.readErr), Level: ui.MessageError}
+			})
 			return
 		}
 		if sameContent(bs.buf, r.b) {
@@ -312,19 +325,32 @@ func (e *Editor) checkFile(r fileResult) {
 			r.b.SetFixEndOfLine(bs.buf.FixEndOfLine())
 			e.reloadFromDisk(bs, r.b)
 			bs.setDisk(now)
-			e.message = infoMessage(fmt.Sprintf("\"%s\" は外で変更されたので読み直しました", name))
+			text := func() ui.Message {
+				return infoMessage(fmt.Sprintf("\"%s\" は外で変更されたので読み直しました", e.shortName(bs)))
+			}
+			e.settleFailure(bs, text) // E211 などを出したままなら、操作中の client でも替える
+			e.tellAsker(bs.owner, text)
 			return
 		}
 	}
+	bs.notice = e.changedText(bs)
+	owner := bs.owner
+	if ask && owner != nil && !e.viewOf(owner).showsFailure(bs) {
+		owner = nil
+	}
+	e.showBoth(owner, shownNotice{bs: bs, changed: &now}, func() ui.Message { return warnMessage(e.changedText(bs) + " (:checktime で確かめる)") })
+}
+
+// changedText は、外で変わったファイルのバッファ bs の、W11〜W13 の警告の文を、読み込んでいる client に出す形で返す。
+func (e *Editor) changedText(bs *bufferState) string {
+	name := e.shortName(bs)
 	switch {
 	case bs.buf.Modified():
-		bs.notice = fmt.Sprintf("W12: 警告: ファイル \"%s\" が変更され、バッファも変更されています", name)
+		return fmt.Sprintf("W12: 警告: ファイル \"%s\" が変更され、バッファも変更されています", name)
 	case !bs.disk.exists:
-		bs.notice = fmt.Sprintf("W13: 警告: 編集を始めた後にファイル \"%s\" が作成されました", name)
-	default:
-		bs.notice = fmt.Sprintf("W11: 警告: 編集を始めた後にファイル \"%s\" が変更されました", name)
+		return fmt.Sprintf("W13: 警告: 編集を始めた後にファイル \"%s\" が作成されました", name)
 	}
-	e.message = ui.Message{Text: bs.notice + " (:checktime で確かめる)", Level: ui.MessageWarning}
+	return fmt.Sprintf("W11: 警告: 編集を始めた後にファイル \"%s\" が変更されました", name)
 }
 
 // askNotice は、記録した外での変更の問い（W11〜W13）を、出してよい時点（idle）なら 1 つ出す。出したら true を返す。
@@ -332,6 +358,7 @@ func (e *Editor) checkFile(r fileResult) {
 // 定期的な確認の時点では出さない。利用者がノーマルモードのコマンドを打っている途中に割り込み、
 // 続くキー（o や l）を答えとして取ってしまうためである（PR #149 のレビュー）。
 // :w の前は、書き込むかの問い（askWrite）が同じ変更を問うので、ここでは出さない。
+// 利用者が答えたら、ほかの client に出ている同じ変更の警告を消す（clearAnswered）。読み直せなければ、食い違いが残っているので消さない。
 func (e *Editor) askNotice() bool {
 	if !e.idle() {
 		return false
@@ -342,13 +369,20 @@ func (e *Editor) askNotice() bool {
 		}
 		text := bs.notice
 		bs.notice = ""
+		changed, failed := bs.seen, false // 読み直すと bs.seen が変わるので、問うた変更の状態を取っておく
 		e.confirming.prompt = &prompt{
 			text: text + " [O]K, (L)oad File:",
+			answered: func() {
+				if !failed {
+					e.clearAnswered(bs, changed)
+				}
+			},
 			answer: func(k editcmd.Key) bool {
 				switch k {
 				case editcmd.Rune('l'), editcmd.Rune('L'), editcmd.Rune('a'), editcmd.Rune('A'):
 					// a（Vim の Load File (a)nd Options）は、読み直すオプションが無いので l と同じにする。
 					if err := e.reloadFile(bs); err != nil {
+						failed = true // 食い違いは残っている
 						e.showError(err)
 					}
 				case editcmd.Rune('o'), editcmd.Rune('O'), editcmd.Esc, editcmd.Special(editcmd.CodeEnter):

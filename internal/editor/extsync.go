@@ -90,6 +90,8 @@ type editorExtManage struct {
 // extSyncJob は、実行中の :ext sync である。イベントループの goroutine だけが触る。
 type extSyncJob struct {
 	cancel context.CancelFunc
+	// client は、コマンドを実行した client である。進み具合と結果を出す（messages.go の otherAsker）。
+	client *clientView
 }
 
 // extSyncResult は、:ext sync の goroutine からイベントループへ渡す結果である。
@@ -181,7 +183,7 @@ func (e *Editor) startExtSync(update bool) error {
 		return err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	e.extManage.sync = &extSyncJob{cancel: cancel}
+	e.extManage.sync = &extSyncJob{cancel: cancel, client: e.view}
 	e.message = infoMessage("拡張機能を取得しています（:ext sync）")
 	mc := e.cfg.ExtManager
 	used := e.cfg.Extensions // New の後は変えないので、goroutine で読んでよい
@@ -218,8 +220,8 @@ func (e *Editor) startExtSync(update bool) error {
 			Progress: func(ev extmgr.Event) {
 				if text := extSyncProgress(ev); text != "" {
 					post(func() {
-						if e.extManage.sync != nil {
-							e.message = infoMessage(text)
+						if job := e.extManage.sync; job != nil {
+							e.showSyncProgress(job.client, infoMessage(text))
 						}
 					})
 				}
@@ -241,6 +243,16 @@ func (e *Editor) startExtSync(update bool) error {
 		}()
 	}
 	return nil
+}
+
+// showSyncProgress は、進み具合 m を、コマンドを実行した client asker のメッセージの行に出す。出せなければ捨てる（showAsked）。
+// 履歴に残すと、拡張機能の数が多いときに、ほかの誤りが履歴の上限から押し出される。結果は後で必ず知らせる。
+func (e *Editor) showSyncProgress(asker *clientView, m ui.Message) {
+	if c := e.otherAsker(asker); c != nil {
+		e.withView(c, func() { e.showAsked(shownNotice{msg: m}) })
+		return
+	}
+	e.message = m
 }
 
 // extSyncProgress は、進み具合 ev をメッセージの行の文にする。出さないものは空を返す。
@@ -319,10 +331,14 @@ func (e *Editor) untilRestart(used string) string {
 	return unusable
 }
 
-// extSyncFinished は、:ext sync の結果を知らせ、入れ替えた拡張機能と削除した拡張機能を止める。
+// extSyncFinished は、:ext sync の結果を知らせ（showSyncResult）、入れ替えた拡張機能と削除した拡張機能を止める。
 //
 // req: FR-102, FR-103, FR-121, FR-122
 func (e *Editor) extSyncFinished(res extSyncResult) {
+	var asker *clientView
+	if job := e.extManage.sync; job != nil {
+		asker = job.client
+	}
 	e.extManage.sync = nil
 	var report []string
 	for _, ce := range res.configErrs {
@@ -410,22 +426,52 @@ func (e *Editor) extSyncFinished(res extSyncResult) {
 			summary += "。本体を起動し直すと反映します"
 		}
 	}
-	e.message = ui.Message{Text: summary, Level: level}
-	if level == ui.MessageError {
-		// 本体の誤りは、:messages で読み直せるように履歴に残す（messages.go。#229 のレビューの推奨 6）。内訳も 1 行ずつ残す。
-		e.noteMessage(e.message)
+	e.showSyncResult(asker, ui.Message{Text: summary, Level: level}, report)
+	e.log.Info("ext sync finished", "summary", summary, "details", strings.Join(report, "; "))
+}
+
+// showSyncResult は、:ext sync の結果 m と内訳 report を知らせる。asker は、コマンドを実行した client である。
+//
+// m が誤りなら、操作中の client と asker の両方のメッセージの行に、誤りでなければ asker のメッセージの行に出す（messages.go の規則）。
+// 内訳のポップアップは asker に出す。asker が操作中の client でなく、今は知らせが見えないか、フォーカスのあるポップアップを
+// 出していれば、asker の入力の途中のものを壊さないように、ポップアップを出さずに、内訳を履歴に残す。
+func (e *Editor) showSyncResult(asker *clientView, m ui.Message, report []string) {
+	show := func() ui.Message { return m }
+	if m.Level == ui.MessageError {
+		e.showBoth(asker, shownNotice{}, show)
+	} else {
+		e.tellAsker(asker, show)
+	}
+	note := func() {
 		for _, r := range report {
-			e.noteMessage(ui.Message{Text: r, Level: level})
+			e.noteMessage(ui.Message{Text: r, Level: m.Level})
 		}
 	}
-	if len(report) > 0 && e.cur != nil {
-		// 1 行に収まらない内訳（失敗の理由、警告、起動し直しの要るもの）は、画面の中央のポップアップに出す。
-		// #179 の裁定の ACP と DAP の出力と同じ扱い（オーケストレータの仮の決定）で、端末多重化ソフトの中ではペインに出すが、
-		// ペインを開く口がまだ無いので、中でも外の規則（client の画面の中央）で出す。
-		// 段階 3 のポップアップの部品（#236）では、中央のポップアップにフォーカスを入れて出し、<Esc> で閉じる。
-		e.openTextFloat(":ext sync", summary+"\n\n"+strings.Join(report, "\n"), true)
+	if m.Level == ui.MessageError {
+		// 本体の誤りは、:messages で読み直せるように履歴に残す（messages.go。#229 のレビューの推奨 6）。内訳も 1 行ずつ残す。
+		note()
 	}
-	e.log.Info("ext sync finished", "summary", summary, "details", strings.Join(report, "; "))
+	if len(report) == 0 || e.cur == nil {
+		return
+	}
+	// 1 行に収まらない内訳（失敗の理由、警告、起動し直しの要るもの）は、画面の中央のポップアップに出す。
+	// #179 の裁定の ACP と DAP の出力と同じ扱い（オーケストレータの仮の決定）で、端末多重化ソフトの中ではペインに出すが、
+	// ペインを開く口がまだ無いので、中でも外の規則（client の画面の中央）で出す。
+	// 段階 3 のポップアップの部品（#236）では、中央のポップアップにフォーカスを入れて出し、<Esc> で閉じる。
+	open := func() { e.openTextFloat(":ext sync", m.Text+"\n\n"+strings.Join(report, "\n"), true) }
+	c := e.otherAsker(asker)
+	if c == nil {
+		open()
+		return
+	}
+	e.withView(c, func() {
+		switch {
+		case !e.hidesNotice() && !e.inFocusedPopup():
+			open()
+		case m.Level != ui.MessageError:
+			note()
+		}
+	})
 }
 
 // retireExtension は、本体を起動し直すまで使えなくなった拡張機能 id を、exthost.Host.Disable で止め、:ext restart を断るように記録する。

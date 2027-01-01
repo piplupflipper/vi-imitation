@@ -468,6 +468,7 @@ func (e *Editor) render() {
 	e.refreshDiffs()
 	e.settleDiffCursors()
 	e.eachView(func(*clientView) {
+		e.dropWriteHint()
 		e.expireFloat()
 		e.notifyPaneTabs()
 		e.syncPreviews()

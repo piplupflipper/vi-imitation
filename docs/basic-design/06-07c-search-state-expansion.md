@@ -575,6 +575,8 @@ DAP のデバッグ対象の出力（基本設計 6.4「DAP」）と ACP の返�
 
 操作の結果と失敗は、その操作のキーを送った client に出す。
 拡張機能からの `message/show` は、`choice/ask` と同じく、その拡張機能へ最後に問い合わせを始めた client に出し、無ければ操作中の client に出す。
+拡張機能の `buffer/save` の誤りは、操作中の client と、`message/show` と同じ client の両方に出す。
+書き込んだ知らせと整形を省いた知らせは、`message/show` と同じ client に出す（基本設計 8「エラーの扱い」、#979）。
 
 #### 編集の状態とバッファの操作
 
