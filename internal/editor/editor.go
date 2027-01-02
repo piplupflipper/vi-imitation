@@ -1218,6 +1218,7 @@ func (e *Editor) newBuffer(b *buffer.Buffer, path, fileType string) *bufView {
 	e.applyOptionLayers(bs)
 	e.nextID++
 	e.initState(v)
+	e.announce(bs)
 	e.bufs = append(e.bufs, bs)
 	if e.cur == nil {
 		e.addTab(v)
@@ -1226,13 +1227,25 @@ func (e *Editor) newBuffer(b *buffer.Buffer, path, fileType string) *bufView {
 	return v
 }
 
-// initState は、bs.buf を編集する command.State を作り、exthost へ buffer/open で知らせる。
+// announce は、バッファ bs を buffer/open で exthost へ知らせ、知らせたバージョン番号（bufferState.sent）を今のものにする。
+// バッファを作ったときと、中身を別のファイルのものに置き換えたときに呼ぶ。表示を足すときと外すときには呼ばない。
+func (e *Editor) announce(bs *bufferState) {
+	b := bs.buf
+	bs.sent = b.Version()
+	if err := e.host.OpenBuffer(exthost.BufferSnapshot{
+		ID: bs.id, Path: bs.path, FileType: bs.fileType(), Version: b.Version(), Text: b.Text(),
+		NoFinalNewline: !finalNewline(b),
+	}); err != nil {
+		e.log.Error("buffer/open を送れない", "err", err)
+	}
+	e.warnTooLarge(bs)
+}
+
+// initState は、bs.buf を編集する command.State を作る。
 // State のうち client に依存するもの（スクロールする描画の部品と、記録している途中のマクロ）は、読み込んでいる client のものにする。
 // 部品（ポップアップとペイン）のバッファは、部品を出す client を読み込んで作るので、このままでよい。タブのバッファは、clientView.own が替える。
 func (e *Editor) initState(bs *bufView) {
-	b := bs.buf
-	bs.sent = b.Version()
-	bs.state = command.New(b, input.NewParser(e.keymap), commandOperations())
+	bs.state = command.New(bs.buf, input.NewParser(e.keymap), commandOperations())
 	bs.state.Attach(e.shared)
 	bs.state.AttachRecorder(e.view.recorder)
 	bs.state.Viewport = viewport{r: e.renderer}
@@ -1254,13 +1267,6 @@ func (e *Editor) initState(bs *bufView) {
 	bs.state.KeyHook = func(k editcmd.Key, insert bool) (bool, []editcmd.Key, error) { return e.popupStateKey(bs, k, insert) }
 	bs.state.CommandLineCheck = func(text string) error { return e.commandLineProvider(bs.bufferState, text) }
 	bs.state.Component = func() bool { return bs.popup }
-	if err := e.host.OpenBuffer(exthost.BufferSnapshot{
-		ID: bs.id, Path: bs.path, FileType: bs.fileType(), Version: b.Version(), Text: b.Text(),
-		NoFinalNewline: !finalNewline(b),
-	}); err != nil {
-		e.log.Error("buffer/open を送れない", "err", err)
-	}
-	e.warnTooLarge(bs.bufferState)
 }
 
 // finalNewline は、拡張機能へ送る buffer/open の finalNewline（書き出したときに最後の行の後に改行が付くか）を返す。
@@ -1407,6 +1413,7 @@ func (e *Editor) replaceBuffer(bs *bufView, b *buffer.Buffer) {
 	}
 	bs.toldTooLarge = false
 	e.initState(bs)
+	e.announce(bs.bufferState)
 	bs.state.SetCursor(old.Cursor())
 	if bs.owner != nil {
 		// 別の client のタブを置き換えることもある（拡張機能の buffer/update）。
