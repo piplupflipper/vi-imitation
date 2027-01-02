@@ -139,10 +139,11 @@ type diffSession struct {
 	lastRow [2]int
 	lastCur [2]int
 	// lastSide は、最後にもう片側のカーソルを合わせた側（その側のカーソルの行に、もう片側が対応する）である。まだ合わせていないか、
-	// その後にもう片側のカーソルが別の理由で動いていれば -1 である。lastFold は、最後にそろえたときの folds の世代の番号である。
-	// 利用者の開閉でない処理（keepCursors）が進めた分は、そろえた後の開閉に数えない。
-	lastSide int
-	lastFold uint64
+	// その後にもう片側のカーソルが別の理由で動いていれば -1 である（settleSide）。
+	// lastGroups は、toggled が開閉を見つけるために比べる、前の閉じた範囲の並びで、lastFold は、そのときの folds の世代の番号である。
+	lastSide   int
+	lastFold   uint64
+	lastGroups []fold.Span
 	// folds は、見比べの間の折りたたみの表の組である（difffold.go）。folded と foldedView は、閉じた範囲を 1 行に詰めた画面の行の並びと、
 	// 描画に渡す色と詰め物で、foldedGen は、それを作ったときの folds の世代の番号である（shown）。
 	folds      *fold.Pair
@@ -770,15 +771,12 @@ func (e *Editor) syncSession(s *diffSession) {
 		return
 	}
 	o := 1 - d
-	// follow は、もう片側のカーソルも合わせるかである。合わせる側のカーソルの行が変わったときと、前に合わせた後に利用者が開閉したとき
-	// （対応する行が変わることがある）に合わせる。開閉の前に描いたかどうかで、もう片側のカーソルの行が変わらないようにするためである。
-	// もう片側のカーソルが前に合わせた行に無ければ、開閉だけでは動かさない（lastSide）。
-	follow := cur[d] != s.lastCur[d] || s.lastSide == d && s.lastFold != s.folds.Gen()
-	if !follow && cur[o] != s.lastCur[o] {
-		s.lastSide = -1
-	}
+	// follow は、もう片側のカーソルも合わせるかである。合わせる側のカーソルの行が変わったときと、前に合わせた後に利用者がその側で
+	// 開閉したとき（対応する行が変わることがある）に合わせる。開閉の前に描いたかどうかで、もう片側のカーソルの行が変わらないように
+	// するためである。ほかの開閉は、settleSide と keepCursors が toggled から除いてある。
+	follow := cur[d] != s.lastCur[d] || s.toggled()
 	if row[o] == row[d] && !follow {
-		s.lastRow, s.lastCur, s.lastFold = row, cur, s.folds.Gen()
+		s.lastRow, s.lastCur = row, cur
 		return
 	}
 	ob := s.bs[o]
@@ -812,8 +810,9 @@ func (e *Editor) syncSession(s *diffSession) {
 	top, fill := e.viewOf(ob.owner).renderer.DiffTop()
 	row[o] = s.shownRow(o, top, fill)
 	cur[o] = ob.state.Cursor().Line
-	s.lastRow, s.lastCur, s.lastFold = row, cur, s.folds.Gen()
+	s.lastRow, s.lastCur = row, cur
 	if follow {
 		s.lastSide = d
+		s.noteFolds()
 	}
 }

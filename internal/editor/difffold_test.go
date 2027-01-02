@@ -395,33 +395,63 @@ func TestDiffFoldEdges(t *testing.T) {
 	}
 }
 
-// もう片側のカーソルは、開閉だけでは、次のときに動かない。どちらも、A のカーソルの行に対応する行にいないときである。
+// A で開閉しても、B のカーソルを合わせ直さない場合と、利用者が A で開閉したのではないので、B のカーソルを合わせ直さない場合である。
 //
-//   - B で、B だけにある関数の中へ移った後に、A で開閉したとき
-//   - A の編集で行の対応が変わった後に、構文の範囲が届いたとき（Vim 9.1 の dd の後も、もう片側のカーソルは動かない）
+//   - B でカーソルを動かした後に、A で開閉したとき
+//   - A が入力の途中か、別のタブを出している間に、B で開閉したとき（A へ戻ったときに、B のカーソルを動かさない）
+//   - B で開閉したとき
+//   - 範囲の一覧が届いたとき、拡張機能が止まって範囲が消えたとき、何も開閉しない zR を打ったとき。A の dd の後は、行の対応が変わっても、
+//     B のカーソルは動かない（Vim 9.1 と同じ）ので、合わせ直すと B のカーソルの行が変わる
 //
 // req: FR-507
 func TestDiffFoldKeepsOtherCursor(t *testing.T) {
+	// 2 行目の "f {" に対応する B の行は、開いていれば 1 行目、閉じていれば 2 行目である。
+	const fillA, fillB = "n\nx\nf {\n  1\n  same\n}\n", "n\ny\n  same\n}\n"
 	for _, tc := range []struct {
-		name, keysB, keysA string
-		line               [2]int
+		name, a, b string
+		// steps は、順に行う操作である。"A:" か "B:" で始まるものは、その側で打つキーの列で、キーごとに描く。
+		// "braces" は範囲の一覧が届くこと、"clear" は範囲を送った拡張機能が止まることである。
+		steps []string
+		line  [2]int
 	}{
-		{name: "B で移った後の A の zM", keysB: "15G", keysA: "zM", line: [2]int{15, 13}}, // 隠れたので、残る行へは移る
-		{name: "A の dd の後に届いた範囲", keysA: "13Gdd", line: [2]int{12, 9}},
+		{name: "B で移った後の A の zM", steps: []string{"B:15G", "A:zM"}, line: [2]int{15, 13}}, // 隠れたので、残る行へは移る
+		{name: "A の i の間の B の移動と za", steps: []string{"A:8Gi", "B:15Gza", "A:<Esc>"}, line: [2]int{7, 13}},
+		{name: "A の V の間の B の移動と za", steps: []string{"A:8GV", "B:15Gza", "A:<Esc>"}, line: [2]int{7, 13}},
+		{name: "A の回数の間の B の移動と za", steps: []string{"A:8G3", "B:15Gza", "A:<Esc>"}, line: [2]int{7, 13}},
+		{name: "A のコマンドラインの間の B の移動と za", steps: []string{"A:8G:", "B:15Gza", "A:<Esc>"}, line: [2]int{7, 13}},
+		{name: "A の V の間の B の移動の後の、A の zc", steps: []string{"A:8GV", "B:15G", "A:zc"}, line: [2]int{7, 14}},
+		{name: "A の別のタブの間の B の移動と za", steps: []string{"A:8G:e c.txt<CR>", "B:15Gza", "A::b a.txt<CR>"}, line: [2]int{7, 13}},
+		{name: "A の V の間の B の zM", a: fillA, b: fillB, steps: []string{"A:3GV", "B:zM", "A:<Esc>"}, line: [2]int{2, 1}},
+		{name: "A の別のタブの間の B の zM", a: fillA, b: fillB, steps: []string{"A:3G:e c.txt<CR>", "B:zM", "A::b a.txt<CR>"}, line: [2]int{2, 1}},
+		{name: "B の zM", a: fillA, b: fillB, steps: []string{"A:3G", "B:zM", "A:l"}, line: [2]int{2, 1}},
+		{name: "A の dd の後に届いた範囲", steps: []string{"A:13Gdd", "braces"}, line: [2]int{12, 9}},
+		{name: "A の dd の後の、何も開閉しない zR", steps: []string{"A:13Gdd", "A:zR"}, line: [2]int{12, 9}},
+		{name: "A の dd の後に止まった拡張機能", steps: []string{"A:13Gdd", "clear"}, line: [2]int{12, 9}},
+		{name: "閉じた後に止まった拡張機能", a: fillA, b: fillB, steps: []string{"A:3Gzc", "clear"}, line: [2]int{2, 2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, _ := diffFoldPair(t, diffFoldA, diffFoldB)
-			h.e.do(func() {
-				for i, ks := range []string{tc.keysB, tc.keysA} {
-					h.e.useClient(h.clients()[1-i])
-					for _, k := range editcmd.MustParseKeys(ks) {
-						h.e.handleKey(k)
-						h.e.render()
-					}
+			if tc.a == "" {
+				tc.a, tc.b = diffFoldA, diffFoldB
+			}
+			h, _ := diffFoldPair(t, tc.a, tc.b)
+			for _, step := range tc.steps {
+				switch side, keys, _ := strings.Cut(step, ":"); side {
+				case "braces":
+					h.sendBraces()
+				case "clear":
+					h.e.do(func() { h.e.clearExtension("x") })
+				default:
+					h.e.do(func() {
+						h.e.useClient(h.clients()[strings.Index("AB", side)])
+						for _, k := range editcmd.MustParseKeys(keys) {
+							h.e.handleKey(k)
+							h.e.render()
+						}
+					})
 				}
-			})
-			h.eventually("差分の計算", func() bool { return !h.e.diff.sessions[0].stale() })
-			h.sendBraces()
+				h.eventually("差分の計算", func() bool { return !h.e.diff.sessions[0].stale() })
+			}
+			h.e.do(func() { h.e.render() })
 			if got := [2]int{h.clientLine(0), h.clientLine(1)}; got != tc.line {
 				t.Errorf("カーソルの行 = %v, want %v", got, tc.line)
 			}

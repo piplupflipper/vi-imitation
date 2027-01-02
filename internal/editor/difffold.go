@@ -2,6 +2,7 @@ package editor
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/piplupflipper/vi-imitation/internal/diff"
 	"github.com/piplupflipper/vi-imitation/internal/fold"
@@ -75,8 +76,8 @@ func (e *Editor) foldUnchanged(s *diffSession) {
 //
 // req: FR-468, FR-507
 func (s *diffSession) keepCursors(f func()) {
-	if s.lastFold == s.folds.Gen() {
-		defer func() { s.lastFold = s.folds.Gen() }()
+	if !s.toggled() {
+		defer s.noteFolds()
 	}
 	var closed, hidden [2]bool
 	for i, bs := range s.bs {
@@ -97,6 +98,35 @@ func (s *diffSession) keepCursors(f func()) {
 	}
 }
 
+// toggled は、閉じた範囲の並びが、最後に noteFolds を呼んだときから変わったかを返す。何も開閉しない zR では変わらない。
+func (s *diffSession) toggled() bool {
+	return s.lastFold != s.folds.Gen() && !slices.Equal(s.lastGroups, s.folds.Groups())
+}
+
+// noteFolds は、今の閉じた範囲の並びを、toggled が比べる相手にする。
+func (s *diffSession) noteFolds() {
+	if s.lastFold != s.folds.Gen() {
+		s.lastFold, s.lastGroups = s.folds.Gen(), append(s.lastGroups[:0], s.folds.Groups()...)
+	}
+}
+
+// settleSide は、もう片側のカーソルを合わせ直さない開閉を、toggled から除く。op は操作中の client である。隠れたカーソルを移す前に呼ぶ。
+//
+// 合わせ直すのは、もう片側のカーソルが前に合わせた行にあり、合わせた側で利用者が開閉したときだけである。もう片側で移動した後に合わせ直すと、
+// 利用者が選んだ行から動く。syncSession は、片側が入力の途中か別のタブを出している間は途中で戻るので、ここで描くたびに確かめる。
+//
+// req: FR-507
+func (s *diffSession) settleSide(op *clientView) {
+	d := s.lastSide
+	if d >= 0 && s.bs[1-d].state.Cursor().Line != s.lastCur[1-d] {
+		d = -1
+	}
+	s.lastSide = d
+	if d < 0 || s.bs[d].owner != op {
+		s.noteFolds()
+	}
+}
+
 // settleDiffCursors は、閉じた範囲の隠した行にあるカーソルを、残る行へ移す。片側の開閉で、もう片側のカーソルが隠れたときに働く。描く前に呼ぶ。
 // もう片側の client が入力の途中（viewIdle が false）なら移さない。インサートモードなどで打っていた位置を変えないためで、
 // 次のキーを処理した後に、その側の State が範囲を開くか残る行へ移す（command.State の settleFold）。
@@ -104,6 +134,7 @@ func (s *diffSession) keepCursors(f func()) {
 // req: FR-507
 func (e *Editor) settleDiffCursors() {
 	for _, s := range e.diff.sessions {
+		s.settleSide(e.op)
 		if !s.folds.Folded() {
 			continue
 		}
