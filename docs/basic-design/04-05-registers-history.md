@@ -195,9 +195,14 @@ tmux の `set-clipboard on` で受けると、`li�kDx^[` になった（2026-1
 #### client の間のレジスターの共有
 
 レジスターとその履歴は、同じ server の全ての client で共有する（FR-04、FR-58）。
-`Registers` は、カーソルのあるバッファの `command.State` が持つ。
-キーを打つ client が替わると、`internal/editor` の `Editor.useClient` が、最後に使った `State` から、`State.TakeOverShared` でレジスターを引き継ぐ。
+`Registers` は、ドットリピートの値や入力の履歴と一緒に、`command.Shared` が持つ。
+各バッファの `command.State` は、値を複製せず、同じ `Shared` を指す。
+キーを打つ client が替わると、`internal/editor` の `Editor.useClient` が `State.TakeOverShared` を呼び、最後に使った `State` と同じ `Shared` を指させる。
 `State.TakeOverShared` は、バッファの切り替えの引き継ぎ（`State.TakeOver`）のうち、マクロの記録を除いたものを引き継ぐ。
+
+期限 0 の問い合わせの結果（FR-18）は、問い合わせた client が別のバッファへ移った後に届くことがある。
+このとき本体は、元のバッファの本文だけを変え、消した文字列をレジスターに残さない（`State.DetachShared`）。
+残すと、移った先のバッファで次に打つ `p` が、そのバッファでヤンクした文字列でなく、元のバッファから消した文字列を貼るためである。
 
 `:registers` の一覧は、client ごとの浮かべた窓（`internal/editor` の `regListState`）に出る。
 

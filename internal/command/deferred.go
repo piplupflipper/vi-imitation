@@ -121,6 +121,19 @@ func (s *State) ApplyDeferred(d Deferred, ext Extensions) Result {
 	return s.take()
 }
 
+// DetachShared は、この State が指す Shared を使い捨ての複製に差し替え、元の Shared へ戻す関数を返す。
+// 戻すまでの間、この State でのレジスターやドットリピートの対象への書き込みは、ほかの State から見えず、戻すと捨てる。
+//
+// カーソルの無いバッファに、保留した操作の結果が後から届いたときに、呼び出し側（internal/editor）が ApplyDeferred の前後で使う。
+// 利用者は別のバッファで操作を続けているので、消した文字列をレジスターの履歴の先頭に積むと、続けて打つ p が貼る文字列が替わる。
+//
+// req: FR-18, FR-51
+func (s *State) DetachShared() (restore func()) {
+	saved := s.Shared
+	s.Shared = saved.clone()
+	return func() { s.Shared = saved }
+}
+
 // deferredReady は、保留した操作 d を実行し直せるか（バッファのバージョン番号、カーソル、モードが保留したときと同じか）を返す。
 func (s *State) deferredReady(d Deferred) bool {
 	if s.buf.Version() != d.Version || s.cursor != d.Cursor {

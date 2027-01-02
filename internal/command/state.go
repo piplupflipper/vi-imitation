@@ -2,7 +2,8 @@
 // （基本設計 2 章、3 章）。
 //
 // 編集の状態（バッファ、カーソル、望みの列、モード、レジスター、ドットリピートとマクロの記録、直前の f の検索、Ex の状態）は
-// State 1 つにまとめる。State はイベントループの goroutine 1 つだけが触る前提で、排他制御をしない（基本設計 2.1）。
+// State にまとめる。このうち、レジスター、ドットリピート、直前の f の検索など、エディタ全体に 1 つの値は Shared に置き、
+// 全ての State が同じ Shared を指す。State と Shared はイベントループの goroutine 1 つだけが触る前提で、排他制御をしない（基本設計 2.1）。
 // 端末にも拡張機能のプロセスにも依存しない。拡張機能への問い合わせは Extensions を通して呼び出し側が差し込む。
 //
 // # 使い方
@@ -139,6 +140,10 @@ type Yanked struct {
 // State は、1 つのバッファを編集する状態である。
 // ゼロ値は使わず、New で作る。
 type State struct {
+	// Shared は、エディタ全体に 1 つの値（レジスター、ドットリピートの値、入力の履歴など）である。nil にならない。
+	// ほかの State と同じものを指す（TakeOverShared）。
+	*Shared
+
 	// Columns は、望みの列の数え方である。nil なら target.CharColumns を使う。
 	// 表示幅で数える実装（internal/ui）は、呼び出し側が差し込む。
 	Columns target.Columns
@@ -203,9 +208,7 @@ type State struct {
 	// scrollAmountRows は、決めたときの表示領域の行数で、表示領域の行数が変わったら決めていないとして扱う（halfAmount）。
 	scrollAmount, scrollAmountRows int
 
-	parser    KeyParser
-	registers Registers
-	lastFind  target.Find
+	parser KeyParser
 
 	// res は、処理中の Feed などの結果を溜める。
 	res Result
@@ -217,14 +220,6 @@ type State struct {
 	undoAt    buffer.Position
 	undoAtSet bool
 
-	// ドットリピート（FR-06）。
-	dot *editcmd.Command
-	// lastChange は、再生（@a）ではない直前の変更である。マクロの再生の置き場の初期値にする（FR-57）。
-	// State.dot が再生ではない値の間は、dot より古いことがある（再生の始まりと終わりの noteChange で追いつく）。
-	lastChange *editcmd.Command
-	dotVisual  visualExtent
-	// dotLines は、インサートモードの入力の記録をドットリピートの対象にしたときの、入力の位置を置いた行の範囲の大きさである（FR-141）。
-	dotLines dotLines
 	// repeatLines は、. が行ごとに入力の位置を置く操作（I と A）を繰り返している間の、位置を置く行の範囲の大きさである（repeat）。
 	// lines が 0 なら繰り返しの中ではない。actInsert が読む。
 	repeatLines visualExtent
@@ -232,20 +227,13 @@ type State struct {
 	insert      insertState
 	visual      visualState
 	cmdline     []rune
-	// hist は、コマンドラインと検索の入力の履歴である（cmdhistory.go。FR-446）。TakeOverShared で引き継ぐ。
-	hist histories
 	// walk は、入力している行の、履歴をたどる状態である（cmdhistory.go。FR-447）。引き継がない。
 	walk histWalk
 	// keyMapped は、処理しているキーが、利用者のキーマップの展開から入ったキーかである（SetKeyMapped）。
 	keyMapped bool
 	// surround は、囲みの関数名か文字列を入力している間の値である（surroundinput.go。FR-488）。入力していなければ nil である。
-	surround *surroundInput
-	// lastSurrounds は、直前に入力欄で入力した囲みである（囲みの文字の I。FR-488）。TakeOverShared で引き継ぐ。
-	lastSurrounds lastSurrounds
-	// searchBackward は、直前の検索（/、?、*、#）が後ろ向きだったかである。n と N の向きを決める。
-	searchBackward bool
-	lastPlayed     rune // @@ が再生するレジスター
-	playDepth      int
+	surround  *surroundInput
+	playDepth int
 	// playUndoStart は、いちばん外側の再生（play、ContinueReplay、ResumeReplay）を始めたときの、アンドゥの単位に最後に付けた識別子である
 	// （buffer.Buffer.UndoSeq）。止めたときの末尾（UndoTip）がこれより大きければ、末尾は再生が作った単位である（replayUnit）。
 	playUndoStart uint64
@@ -300,8 +288,9 @@ type KeyParser interface {
 // New は、バッファ b を編集する State を、ノーマルモード、カーソルは先頭で作る。
 // p は、キーを解釈する口である（ふつうは input.NewParser に、拡張機能の操作を足したキーマップを渡したもの）。
 // マクロの再生も p を通すので、p は State 専用のものを渡す。
+// エディタ全体に 1 つの値（Shared）は、空の専用のものを持つ。ほかの State と同じものにするには、TakeOver か TakeOverShared を呼ぶ。
 func New(b *buffer.Buffer, p KeyParser) *State {
-	s := &State{buf: b, parser: p}
+	s := &State{Shared: &Shared{}, buf: b, parser: p}
 	s.Ex.Mark = s.mark
 	s.Ex.ClosedFold = s.closedFoldInEx
 	return s

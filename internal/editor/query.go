@@ -368,6 +368,7 @@ func (e *Editor) trackDeferred(bs *bufferState, d *command.Deferred) {
 // applyDeferred は、期限 0 の設定で保留した問い合わせの結果 r を適用する（FR-18）。
 // バージョン番号とカーソル位置が問い合わせたときと同じ場合だけ適用し、違えば破棄する（command.State.ApplyDeferred）。
 // 破棄したら、メッセージの行で知らせる（showDiscarded）。
+// 問い合わせた client のカーソルが別のバッファへ移っていれば、本文だけを変え、消した文字列をレジスターに残さない（command.State.DetachShared）。
 //
 // req: FR-18
 func (e *Editor) applyDeferred(p *pendingQuery, r *exthost.QueryResult) {
@@ -389,6 +390,9 @@ func (e *Editor) applyDeferred(p *pendingQuery, r *exthost.QueryResult) {
 			}
 		}
 		return
+	}
+	if p.bs != e.cur {
+		defer p.bs.state.DetachShared()()
 	}
 	x := &extQuery{e: e, bs: p.bs, answer: r, answerMethod: p.method}
 	res := p.bs.state.ApplyDeferred(*p.d, x)

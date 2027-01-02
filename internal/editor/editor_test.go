@@ -762,7 +762,7 @@ func TestReplaySwitchesBuffer(t *testing.T) {
 }
 
 // バッファを切り替えた後に、切り替える前のバッファで期限 0 の結果を適用しても、今のバッファのレジスターの履歴は変わらない
-// （TakeOver が履歴の配列を複製する。PR #166 の再レビューの再現）。
+// （applyDeferred が、適用の間だけレジスターを複製に差し替える。PR #166 の再レビューの再現）。
 //
 // req: FR-51
 func TestDeferredAfterSwitchKeepsHistory(t *testing.T) {
@@ -800,6 +800,33 @@ func TestDeferredAfterSwitchKeepsHistory(t *testing.T) {
 	h.settle()
 	if got := h.text(); got != "B\nB" {
 		t.Errorf("p の後の text = %q", got)
+	}
+}
+
+// 期限 0 の結果が、別の client がキーを打った後に届いても、問い合わせた client がそのバッファに居れば、
+// 消した文字列はレジスターの履歴に残り、どちらの client の p でも貼れる。
+//
+// req: FR-18, FR-51, FR-58
+func TestDeferredAfterOtherClientKeepsRegister(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "aaa\n", "b.txt": "bbb\n"})
+	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), SyncTimeout: durationPtr(0)}, "a.txt")
+	b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
+	h.keys("diz")
+	h.settle()
+	b.keys("yy")
+	h.settle()
+	if got := h.bufferText("a.txt"); got != "aaa" {
+		t.Fatalf("B の yy の前に結果が届いた: a.txt = %q", got)
+	}
+	h.eventually("a.txt での後からの適用", func() bool {
+		return h.e.findPath(filepath.Join(dir, "a.txt")).buf.Text() == ""
+	})
+	h.keys("p")
+	h.settle()
+	b.keys("P")
+	h.settle()
+	if a, b := h.bufferText("a.txt"), h.bufferText("b.txt"); a != "aaa" || b != "aaabbb" {
+		t.Errorf("p の後の a.txt = %q、P の後の b.txt = %q, want %q, %q", a, b, "aaa", "aaabbb")
 	}
 }
 
