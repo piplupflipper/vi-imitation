@@ -245,7 +245,7 @@ func (e *Editor) editRequest(ev *exthost.EditRequest) {
 	if bs.buf.ReadOnly() {
 		// 編集を禁止したバッファは、編集の無い（noLines と endOfLine だけの）要求も断る（FR-118。readOnlyError の doc）。
 		// 画面に出さないバッファ（FR-109）なら、拡張機能はこの後も保存しないので、変更の無いまま残さずに閉じる。
-		if bs.offscreen && !bs.inTab() && !bs.buf.Modified() {
+		if bs.offscreen && !bs.buf.Modified() {
 			e.closeBufferState(bs)
 		}
 		_ = ev.ReplyError(readOnlyError())
@@ -286,8 +286,9 @@ func (e *Editor) applyLineState(bs *bufferState, p ext.BufferEditParams) {
 // applyExternal は、利用者の操作でない編集（buffer/edit、buffer/willSave）を、アンドゥの 1 単位として適用する。
 // カーソルとビジュアルモードの選択の両端は、診断と同じ規則で編集に合わせてずらす。
 // アンドゥの単位には、適用する前のカーソルを記録する（Vim で setline() の変更を u で取り消したときと同じ位置へ戻る）。
+// 表示の無いバッファでは、最後のカーソルを記録し、ずらす（shiftCursor）。
 func (e *Editor) applyExternal(bs *bufferState, tx buffer.Transaction) (buffer.Change, error) {
-	before := bs.view.state.Cursor()
+	before := bs.cursor()
 	ch, err := bs.buf.Apply(tx)
 	if err != nil {
 		return ch, err
@@ -298,7 +299,7 @@ func (e *Editor) applyExternal(bs *bufferState, tx buffer.Transaction) (buffer.C
 	bs.foreignEdit = ch.After // 本文の外でも、スニペットの入力位置の移動を終えない（snippetsession.go。FR-495）
 	e.commitChange(bs, ch)
 	// カーソルとビジュアルモードの選択の両端を、それぞれ編集に合わせてずらす（select-all の後に末尾の行を消しても、選択がバッファの外を指さない）。
-	bs.view.state.ShiftPositions(func(p buffer.Position) (buffer.Position, bool) { return shiftKept(p, ch.Edits) })
+	bs.shiftCursor(ch.Edits)
 	return ch, nil
 }
 
@@ -400,7 +401,7 @@ func (e *Editor) editorOpenRequest(ev *exthost.EditorOpenRequest) {
 		bs.offscreen = true
 	}
 	// LeavePane は、ペインの部品の中のキーへの応答で、フォーカスを元の client のペインへ移す指定である（FR-413）。Peek では読まない。
-	// Peek の写しのバッファはどのタブでもない（owner が nil）ので move も偽になるが、Peek の扱いを変えたときに備えて明示して外す
+	// Peek の写しのバッファはどのタブでもないので move も偽になるが、Peek の扱いを変えたときに備えて明示して外す
 	// （TestPaneKeyLeavePanePeek）。
 	e.focusAfterPane(ev.Extension, p.Focus && bs.tabOwner() == e.view, p.LeavePane && !p.Peek)
 	e.noteReplayOpen(ev.Extension, bs, p.Focus)
@@ -416,13 +417,13 @@ func (e *Editor) editorOpenRequest(ev *exthost.EditorOpenRequest) {
 // 既にどれかの client のタブなら、タブを動かさない。command/execute の結果の Open（openFromCommand と doPendingOpens）も、ここを通る。
 //
 // req: FR-394
-func (e *Editor) editorOpen(p ext.EditorOpenParams) (*bufView, bool, error) {
+func (e *Editor) editorOpen(p ext.EditorOpenParams) (*bufferState, bool, error) {
 	bs, moved, _, err := e.openTarget(p)
 	return bs, moved, err
 }
 
 // openTarget は、editorOpen の本体である。移る動作が別の client へ頼んだだけで戻ったか（enter の結果）も返す。
-func (e *Editor) openTarget(p ext.EditorOpenParams) (bs *bufView, moved bool, out outcome, err error) {
+func (e *Editor) openTarget(p ext.EditorOpenParams) (bs *bufferState, moved bool, out outcome, err error) {
 	if err = p.Validate(); err != nil {
 		return nil, false, outcome{}, invalidParams("%v", err)
 	}
@@ -430,9 +431,9 @@ func (e *Editor) openTarget(p ext.EditorOpenParams) (bs *bufView, moved bool, ou
 		bs, err = e.peekOpen(p)
 		return bs, false, outcome{}, err
 	}
-	prev, reused := e.cur, false
+	prev, reused := e.cur.bufferState, false
 	if p.Buffer != nil {
-		bs = e.findBuffer(*p.Buffer).viewOrNil()
+		bs = e.findBuffer(*p.Buffer)
 		if bs == nil {
 			return nil, false, outcome{}, invalidParams("unknown buffer %d", *p.Buffer)
 		}
@@ -454,14 +455,14 @@ func (e *Editor) openTarget(p ext.EditorOpenParams) (bs *bufView, moved bool, ou
 	// カーソルのあるバッファの中の移動は、ジャンプとして記録する（定義へ移動の後の <C-o> で戻れるように）。
 	// 別のバッファへ移るときと、使い直したときは、openFile か enter が移る前の位置を記録するので、移った先のバッファの中の移動は記録しない。
 	jump := prev == bs && !reused
-	if p.Focus && e.cur != bs {
+	if p.Focus && e.cur.bufferState != bs {
 		mode := e.cur.state.Mode()
 		inputting := mode == command.ModeCommandLine || (mode == command.ModeInsert && e.keyActions == 0)
 		if inputting {
 			// 外からの要求（拡張機能の editor/open）では、入力の途中のバッファからは移さない。開くことと、そのバッファのカーソルを動かすことだけを行う。
 			// 利用者のキーで呼んだコマンドの結果の Open（keymap の Ex コマンドをインサートモードで呼んだとき。doPendingOpens と openFromCommand。FR-154）は、
 			// :tab.new と同じく移り、インサートモードを移った先で続ける（switchTo。Vim 9.1 の <Cmd>buffer b.txt<CR> と同じ）。
-			e.message = infoMessage(fmt.Sprintf("%s を開きました", displayName(bs.bufferState)))
+			e.message = infoMessage(fmt.Sprintf("%s を開きました", displayName(bs)))
 		} else {
 			out = e.enter(bs)
 		}
@@ -493,7 +494,7 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 	}
 	// 外で変わったファイルへは書き出さない。拡張機能の応答を待たせたまま利用者に問うと、問いの間に取っておくイベントが溜まるので、
 	// 問わずに断り、利用者が決める（基本設計 6.7。refusedSave）。
-	offscreen := bs.offscreen && !bs.inTab()
+	offscreen := bs.offscreen // 保存の前の処理を待つ間に、タブになると下りる
 	err := writeConflict(bs)
 	conflict := err
 	if err == nil && offscreen && sameAsFile(bs) {
@@ -513,7 +514,7 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 	var skipped []string
 	if err == nil {
 		var r saveResult
-		r, err = e.saveBuffer(bs.view, bs.path, ev.Params.SkipHooks)
+		r, err = e.saveBuffer(bs, bs.path, ev.Params.SkipHooks)
 		skipped = r.skipped
 	}
 	asker := e.extClient[ev.Extension]
@@ -540,7 +541,7 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 	// 保存の前の処理（buffer/willSave）を待つ間に、利用者がタブにしたか閉じたかもしれないので、改めて確かめる。
 	switch {
 	case err != nil:
-	case bs.offscreen && !bs.inTab() && slices.Contains(e.bufs, bs):
+	case bs.offscreen && slices.Contains(e.bufs, bs):
 		// 書き込みの知らせは、変えたファイルの一覧（closeOffscreen）にまとめるので出さない。保存の前の処理の警告は残す。
 		// ディレクトリを作った知らせ（FR-78）と、止まっている拡張機能の整形を省いた知らせ（FR-506）は、一覧に添え、履歴にも残す。
 		if made != "" && e.message.Level == ui.MessageInfo || len(skipped) > 0 {

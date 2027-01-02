@@ -361,7 +361,7 @@ func TestPaneSwitchChildWithPreviewUnderPopup(t *testing.T) {
 			})
 			comp.keys("j")
 			h.settle()
-			h.eventually("木の子のプレビュー", func() bool { p := pane(); return p.preview.bs != nil && p.preview.owned })
+			h.eventually("木の子のプレビュー", func() bool { p := pane(); return p.preview.copied != nil })
 			h.e.do(func() {
 				h.e.viewOf(h.clientOf(a.term)).cur.state.Registers().Set('a', command.Register{Text: "Rihello\x1b"})
 			})

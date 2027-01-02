@@ -409,7 +409,7 @@ func TestReloadMovesNoClosedMarkRandom(t *testing.T) {
 				fs[i] += "}\n\n"
 			}
 			file := func() string { return "package p\n\n" + strings.Join(fs, "") + "end\n" }
-			e.replaceBuffer(bs, buffer.New(file()))
+			e.replaceBuffer(bs.bufferState, buffer.New(file()))
 			sendBraceFolds(e, bs.bufferState)
 			closed := map[string]bool{}
 			for l := range bs.buf.LineCount() {
@@ -420,7 +420,7 @@ func TestReloadMovesNoClosedMarkRandom(t *testing.T) {
 			}
 			i := r.IntN(len(fs) - 1)
 			fs[i], fs[i+1] = fs[i+1], fs[i]
-			e.reloadFromDisk(bs, buffer.New(file()))
+			e.reloadFromDisk(bs.bufferState, buffer.New(file()))
 			sendBraceFolds(e, bs.bufferState)
 			for _, l := range bs.folds.ClosedStarts() {
 				if s := bs.buf.Line(l); strings.HasPrefix(s, "func ") && !closed[s] {

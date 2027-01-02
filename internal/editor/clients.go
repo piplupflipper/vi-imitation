@@ -34,7 +34,7 @@ import (
 // # client の間で共有する状態
 //
 // レジスターとその履歴、コマンドラインと検索の入力の履歴、直前の検索、直前の :s、直前の f、ドットリピートの値、@@、直前に入力した囲みは、
-// server に 1 つで共有する（FR-58）。Editor.shared（command.Shared）が持ち、全てのバッファの command.State が同じものを指す（initState）。
+// server に 1 つで共有する（FR-58）。Editor.shared（command.Shared）が持ち、全ての表示の command.State が同じものを指す（bufView.bind）。
 // 拡張機能の応答か外部のコマンドを待つために止めた操作と再生は、止めたときの値を自分で持つ。待つ間に別の client が打ったキーの値は、
 // 止めた操作に混ざらない。止めた操作が後から書く値も、待つ間に始めた操作の値を上書きしない（command パッケージの repeat.go）。
 // 記録している途中のマクロは共有せず、client ごとに持つ（clientView.recorder）。記録は、記録を始めた client のキーだけを記録する。
@@ -167,10 +167,10 @@ type clientView struct {
 	info ClientInfo
 	// v は、この client の画面の状態である。この client を読み込んでいる間は、Editor の欄（e.cur など）も、この v を指す。
 	v viewFields
-	// tabs は、この client のタブの並びである（FR-62）。各タブの owner はこの client である。
+	// tabs は、この client のタブの並びである（FR-62）。各タブの client はこの client で、place は atTab である。
 	tabs []*bufView
-	// recorder は、この client が記録している途中のマクロである。この client のタブ（own）と、この client が出すポップアップとペインの
-	// 部品（initState）の State が、受けたキーをここに記録する。client が終わると、記録の途中の列は捨て、レジスターは変えない。
+	// recorder は、この client が記録している途中のマクロである。この client のタブと、この client が出すポップアップとペインの
+	// 部品の State が、受けたキーをここに記録する（bufView.bind）。client が終わると、記録の途中の列は捨て、レジスターは変えない。
 	recorder *command.Recorder
 	// size は、端末から届いた最新の大きさ（[2]int）である。入力を読む goroutine が置き、イベントループが読む。
 	size atomic.Value
@@ -379,7 +379,7 @@ func (e *Editor) attach(req attachRequest) {
 // stdin が nil でなければ、その中身の名前の無いバッファ（FR-158）を、files より前のタブとして開く。
 // line が 0 でなければ、最初のタブのカーソルをその行に置く（FR-344。startLine）。
 func (e *Editor) openClientFiles(stdin *string, files []string, readOnly bool, line int) error {
-	var firstTab *bufView
+	var firstTab *bufferState
 	if stdin != nil {
 		// req: FR-158
 		firstTab = e.newStdinBuffer(*stdin, readOnly)
@@ -402,8 +402,8 @@ func (e *Editor) openClientFiles(stdin *string, files []string, readOnly bool, l
 			firstTab = bs
 		}
 	}
-	if firstTab != nil && e.cur != firstTab {
-		e.switchTo(firstTab)
+	if firstTab != nil && e.cur.bufferOrNil() != firstTab {
+		e.switchTo(firstTab.view)
 	}
 	if firstTab != nil {
 		startLine(firstTab, line)
@@ -418,7 +418,7 @@ func (e *Editor) openClientFiles(stdin *string, files []string, readOnly bool, l
 // 別の client が開いているタブを見せるとき（handOver）は、その行を隠している閉じた範囲を開く。
 //
 // req: FR-344
-func startLine(bs *bufView, line int) {
+func startLine(bs *bufferState, line int) {
 	if line <= 0 {
 		return
 	}
@@ -428,7 +428,7 @@ func startLine(bs *bufView, line int) {
 	if b < 0 {
 		b = len(text)
 	}
-	bs.state.JumpTo(buffer.Position{Line: l, Byte: b})
+	bs.jumpTo(buffer.Position{Line: l, Byte: b})
 }
 
 // handOver は、-remote（FR-342）の編集の client info が開こうとしたファイルが、すべて別の編集の client のタブなら、
@@ -463,7 +463,7 @@ func (e *Editor) handOver(info ClientInfo) (bool, error) {
 	}
 	below := e.belowClient(info)
 	// first は最初のファイルのバッファ（誰のタブでもなければ下の client に開いた後に決める）、open は下の client に開くファイルである。
-	var first *bufView
+	var first *bufferState
 	var open []remoteTabFile
 	for i, f := range info.Files {
 		if !filepath.IsAbs(f) {
@@ -475,10 +475,10 @@ func (e *Editor) handOver(info ClientInfo) (bool, error) {
 			if below == nil {
 				return false, nil
 			}
-			open = append(open, remoteTabFile{path: f, bs: bs.viewOrNil()})
+			open = append(open, remoteTabFile{path: f, bs: bs})
 		}
 		if i == 0 {
-			first = bs.viewOrNil()
+			first = bs
 		}
 	}
 	o := below
@@ -487,7 +487,7 @@ func (e *Editor) handOver(info ClientInfo) (bool, error) {
 	}
 	var name string
 	if first != nil {
-		name = e.bufferName(first.bufferState)
+		name = e.bufferName(first)
 	} else {
 		name = e.bufferName(&bufferState{path: open[0].path})
 	}
@@ -521,7 +521,7 @@ func (e *Editor) handOver(info ClientInfo) (bool, error) {
 		e.useClient(o)
 	}
 	e.escapeInput()
-	if e.cur != first {
+	if e.cur.bufferOrNil() != first {
 		e.enter(first)
 		e.escapeInput()
 	}
@@ -563,7 +563,7 @@ type remoteTabFile struct {
 	// path は、渡されたファイルの絶対パスである。
 	path string
 	// bs は、そのファイルの、誰のタブでもないバッファ（未保存の変更を残したもの）である。無ければ nil で、openBelow が開いたものを入れる。
-	bs *bufView
+	bs *bufferState
 }
 
 // belowClient は、-remote-tab（FR-355）の編集の client info が :terminal.popup のポップアップの中（InPopup）にいるときに、
@@ -888,15 +888,18 @@ func (e *Editor) detachClient(c *clientView, reason string) {
 
 // loseClient は、端末の入力が閉じた client c を外す。c のタブのうち、未保存の変更の無いバッファは閉じ、
 // 未保存の変更のあるバッファは、どのタブにもならないバッファとして残して、他の client に知らせる（仮。パッケージの doc）。
+// 残したバッファの表示は、removeClient が、c の問いと待ちを終えた後に終える。タブに戻したときに戻るのは、カーソルだけである。
 func (e *Editor) loseClient(c *clientView) {
 	if c.detached {
 		return // 元の client と一緒に閉じた（closeDerived）
 	}
+	if f := e.viewOf(c).float; f != nil && f.shrunk {
+		// :popup で縮めたタブは、先にタブの並びへ戻し、ほかのタブと同じに扱う。
+		e.withView(c, func(e session) { e.closeFloat(true) })
+	}
 	var kept []string
 	for _, bs := range slices.Clone(c.tabs) {
 		if bs.buf.Modified() {
-			c.tabs = slices.DeleteFunc(c.tabs, func(o *bufView) bool { return o == bs })
-			bs.place = atNowhere
 			kept = append(kept, e.bufferName(bs.bufferState))
 			continue
 		}
@@ -916,7 +919,7 @@ func (e *Editor) loseClient(c *clientView) {
 func (e *Editor) unsavedOrphans() []string {
 	var names []string
 	for _, bs := range e.bufs {
-		if !bs.inTab() && !bs.role.forPart() && bs.buf.Modified() {
+		if bs.view == nil && bs.buf.Modified() {
 			names = append(names, e.bufferName(bs))
 		}
 	}
@@ -1026,6 +1029,13 @@ func (e *Editor) removeClient(c *clientView) {
 		e.cancelReplay(c, c.replay)
 	}
 	e.keys.drop(c)
+	// 残っているタブは、未保存の変更のあるもの（loseClient）である。バッファを残して、表示を終える。
+	// c の問い、再生、外部のコマンドの待ちを上で終えた後なので、表示の State は処理の途中でない。
+	// 下の closeDerived が、残したバッファを、どのタブでもない未保存のバッファとして数える（unsavedOrphans）。
+	for _, v := range c.tabs {
+		e.leaveView(v)
+	}
+	c.tabs = nil
 	if len(e.clients) == 0 {
 		return
 	}
@@ -1104,7 +1114,7 @@ func (e *Editor) closeDerived(c *clientView) {
 }
 
 // ownerName は、bs をタブに持つ client を、メッセージに出す形で返す。
-func ownerName(bs *bufView) string {
+func ownerName(bs *bufferState) string {
 	return fmt.Sprintf("client %d", bs.tabOwner().info.ID)
 }
 

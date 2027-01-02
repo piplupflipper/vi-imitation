@@ -277,19 +277,25 @@ func (e *Editor) lineWrap() bool {
 //
 // req: FR-161, FR-170, FR-234, FR-367, FR-382, FR-388
 func (e *Editor) lineLayout(bs *bufView, onScreen bool) ui.LineLayout {
-	l := ui.LineLayout{
-		TabStop:    bs.tabWidth(),
-		Whitespace: onScreen && e.options.Get(option.WhitespaceShow).Bool(),
-		// 単語の切れ目での折り返し（FR-385）は折り返し方の設定なので、プレビューの中身も本文と同じ値で切る（lineWrap.enabled と同じ）。
-		WordBreak: e.options.Get(option.LineWrapWordBreak).Bool(),
-	}
+	l := e.partLayout(bs.bufferState)
 	if onScreen {
 		insert := bs.inInsert()
+		l.Whitespace = e.options.Get(option.WhitespaceShow).Bool()
 		l.Virtual = bs.shownVirtual(insert)
 		l.Conceal = bs.shownConceals(insert)
 		l.NoWrap = bs.shownNoWraps(insert)
 	}
 	return l
+}
+
+// partLayout は、lineLayout の onScreen が false のときの並べ方を返す。プレビューに出す開いているバッファは、表示が無いことがあるので、
+// 表示でなくバッファから作る。
+func (e *Editor) partLayout(bs *bufferState) ui.LineLayout {
+	return ui.LineLayout{
+		TabStop: bs.tabWidth(),
+		// 単語の切れ目での折り返し（FR-385）は折り返し方の設定なので、プレビューの中身も本文と同じ値で切る（lineWrap.enabled と同じ）。
+		WordBreak: e.options.Get(option.LineWrapWordBreak).Bool(),
+	}
 }
 
 // screenLines は、行を折り返して描くときの見た目の行の数え方（command.State.ScreenLines。gj と gk、ページ単位のスクロール）を、

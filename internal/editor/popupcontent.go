@@ -76,7 +76,7 @@ func (e *Editor) drawFloatContent(f *floatState, c ext.ViewComponent) {
 	follow := f.kind == floatText && (cursor.Line >= f.bs.buf.LineCount()-1 || c.Tail)
 	lines, rows, decs := floatLines(c, f.expanded, e.itemIcons(f.iconColumnFor(c.Items)))
 	f.rows = rows
-	e.reload(f.bs, buffer.New(floatBufferText(lines)))
+	e.reload(f.bs.bufferState, buffer.New(floatBufferText(lines)))
 	line := min(cursor.Line, f.bs.buf.LineCount()-1)
 	if follow {
 		line = f.bs.buf.LineCount() - 1
@@ -192,7 +192,7 @@ func (e *Editor) setFinderList(f *floatState, items []ext.ViewItem, top bool) {
 	line := f.list.state.Cursor().Line
 	lines, rows, decs := floatLines(ext.ViewComponent{Kind: ext.ViewFinder, Items: items}, nil, e.itemIcons(f.iconColumnFor(items)))
 	f.rows = rows
-	e.reload(f.list, buffer.New(strings.Join(lines, "\n")))
+	e.reload(f.list.bufferState, buffer.New(strings.Join(lines, "\n")))
 	switch {
 	case top:
 		line = 0

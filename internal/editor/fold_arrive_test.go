@@ -361,7 +361,7 @@ func checkFoldArrive(t *testing.T, seed uint64, count int) (compared int) {
 	h.e.do(func() {
 		for range count {
 			e, bs := h.e, h.cur()
-			e.replaceBuffer(bs, buffer.New(strings.Join(randomIndentLines(rng), "\n")+"\n"))
+			e.replaceBuffer(bs.bufferState, buffer.New(strings.Join(randomIndentLines(rng), "\n")+"\n"))
 			a := &foldArrival{t: t, e: e, bs: bs, rng: rng}
 			a.late = []int{0, 0, 5, 11}[rng.IntN(4)]
 			if rng.IntN(3) == 0 {

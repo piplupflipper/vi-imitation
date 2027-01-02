@@ -171,7 +171,7 @@ func TestDiffFoldKeys(t *testing.T) {
 				h.e.render()
 				s := h.e.diff.sessions[0]
 				h.checkDiffMask("キーの後", tc.maskA, tc.maskB)
-				if got := [2]int{s.bs[last].state.Cursor().Line, s.bs[1-last].state.Cursor().Line}; got != tc.line {
+				if got := [2]int{s.bs[last].view.state.Cursor().Line, s.bs[1-last].view.state.Cursor().Line}; got != tc.line {
 					t.Errorf("カーソルの行 = %v, want %v", got, tc.line)
 				}
 				for i, want := range []string{tc.a, tc.b} {
@@ -207,7 +207,7 @@ func TestDiffFoldRestoresState(t *testing.T) {
 	var a, b *bufView
 	h.e.do(func() {
 		a, b = h.e.viewOf(h.clients()[0]).cur, h.e.viewOf(h.clients()[1]).cur
-		h.e.startDiff(a, b)
+		h.e.startDiff(a.bufferState, b.bufferState)
 	})
 	h.keys("j")
 	h.screenHas("見比べの初め", "a\nf {\n1\n}\nb\n~")
@@ -234,7 +234,7 @@ func TestDiffFoldRestoresState(t *testing.T) {
 	h.keys("zak:diffoff<CR>")
 	ended("見比べの後", ".#--.", 0)
 	h.screenHas("見比べの後", "a\nf { ⋯ 2 行 }\nb\n~")
-	h.e.do(func() { h.e.startDiff(a, b) })
+	h.e.do(func() { h.e.startDiff(a.bufferState, b.bufferState) })
 	h.keys("2j:diffoff<CR>")
 	ended("隠れる行にカーソルを置いて終えた後", ".....", 2)
 	h.screenHas("隠れる行にカーソルを置いて終えた後", "a\nf {\n1\n}\nb\n~")
@@ -242,7 +242,7 @@ func TestDiffFoldRestoresState(t *testing.T) {
 	// 相手の client が終えたときも、こちらの隠れる行のカーソルを見せる。
 	h.e.do(func() {
 		a.folds.CloseAll()
-		h.e.startDiff(a, b)
+		h.e.startDiff(a.bufferState, b.bufferState)
 	})
 	// 両側のカーソルは、操作している client の側にそろう（FR-100）。そろう前に相手のキーが届くと、こちらが相手の行へ動くので、待つ。
 	h.keys("gg2j")
@@ -560,7 +560,7 @@ func TestDiffFoldAfterEdit(t *testing.T) {
 	h.settle()
 	h.e.do(func() {
 		h.checkDiffMask("B の入力の途中の zc", ".."+loadA, loadB)
-		if got := h.e.diff.sessions[0].bs[1].state.Cursor().Line; got != 4 {
+		if got := h.e.diff.sessions[0].bs[1].view.state.Cursor().Line; got != 4 {
 			t.Errorf("入力の途中のカーソルの行 = %d, want 4", got)
 		}
 	})

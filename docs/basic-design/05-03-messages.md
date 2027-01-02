@@ -1429,7 +1429,7 @@ herdr app では、1 回の分割に 0.5〜1.2 秒かかる。
 拡張機能は端末多重化ソフトのペインを扱わない（FR-115）が、比べる元のバッファの ID は `buffer/create` の応答で受け取っている。
 比べる元のペインの client は、比べる元のバッファだけをタブに持つ。
 
-`internal/editor` の `paneAnchor` は、そのバッファの表示の持ち主（`bufView.owner`。タブに持つ編集の client）のペイン（`layoutPane`）を、割るペインにする。
+`internal/editor` の `paneAnchor` は、そのバッファをタブに持つ編集の client（`bufferState` の `tabOwner`）のペイン（`layoutPane`）を、割るペインにする。
 バッファは、カーソルのあるタブに限らず、その client のどのタブにあってもよい。
 client ごとにペインは 1 つなので、どのタブでも割るペインは同じである。
 

@@ -305,7 +305,7 @@ func (m mouseLocator) Activate() error {
 			return nil
 		}
 		if to := e.view.tabs[h.Tab]; to != e.tab() {
-			e.gotoBuffer(m.bs, to)
+			e.gotoBuffer(m.bs, to.bufferState)
 		}
 	case ui.HitChild:
 		// 切り替えの部品の見出しの行の子の名前を押すと、その子に切り替える（FR-269。nvim-dap-view の on_click）。

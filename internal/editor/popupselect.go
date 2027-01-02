@@ -183,7 +183,7 @@ func (e *Editor) afterFloatKey() {
 	if f.bs.buf.LineCount() > 1 {
 		// 入力の行は 1 行だけにする（o や行単位の p で増えた行を捨てる。PR #242 のレビューの推奨 3）。
 		// カーソルは 1 行目の末尾に置く（o の後に打った文字は、1 行目の末尾に入る）。
-		e.reload(f.bs, buffer.New(f.bs.buf.Line(0)))
+		e.reload(f.bs.bufferState, buffer.New(f.bs.buf.Line(0)))
 		f.bs.state.SetCursor(buffer.Position{Byte: len(f.bs.buf.Line(0))})
 		e.message = infoMessage("入力の行は 1 行だけです")
 	}

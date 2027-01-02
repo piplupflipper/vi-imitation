@@ -312,52 +312,54 @@ func (e *Editor) jumpBy(bs *bufView, cursor buffer.Position, count int) (buffer.
 	if target.inTab() && target.tabOwner() != e.view {
 		// その client が入力の途中なら、タブもカーソルも替えない（focusOwner）。
 		if e.focusOwner(target.view) {
-			target.view.state.JumpTo(j.pos)
+			target.jumpTo(j.pos)
 		}
 		return buffer.Position{}, false, nil
 	}
 	if !target.inTab() {
-		e.addTab(target.view)
+		e.addTab(target)
 	}
 	e.alt = bs
 	e.switchTo(target.view)
-	target.view.state.JumpTo(j.pos)
+	target.jumpTo(j.pos)
 	return buffer.Position{}, false, command.ErrBufferSwitched
 }
 
 // enter は、カーソルのあるタブを bs にする。別のタブから移るときは、移る前の位置をジャンプリストに足し、
 // 移る前のタブを裏のタブ（<C-^> の移り先）にする。
 // bs が別の client のタブなら、移らずにその client のペインへフォーカスを移す（FR-63。focusOwner）。
-// このときだけ、別の所へ頼んだことを表す結果（stopHandedOff）を返す。ほかのときは、移らずに済んだときも、bs を outcome の next に入れて返す。
-// bs がどのタブでもなければ、読み込んでいる client の新しいタブにする（FR-113）。
+// このときだけ、別の所へ頼んだことを表す結果（stopHandedOff）を返す。ほかのときは、移らずに済んだときも、bs の表示を outcome の next に
+// 入れて返す。
+// bs がどのタブでもなければ、読み込んでいる client の新しいタブにする（FR-113）。表示が無ければ作る（addTab）ので、stopHandedOff でない
+// 結果を返した後は、bs に表示がある。
 //
 // req: FR-62, FR-113
-func (e *Editor) enter(bs *bufView) outcome {
-	if e.cur == bs {
-		return movedTo(bs)
+func (e *Editor) enter(bs *bufferState) outcome {
+	if e.cur.bufferOrNil() == bs {
+		return movedTo(e.cur)
 	}
 	if e.activePane.part != nil && e.float == e.activePane.part {
 		// ペインの部品の中で打ったコマンドで移る（:e など）。ペインは閉じずに元の client のタブへ戻ってから移る（component.go）。
 		e.leavePane()
-		if e.cur == bs {
-			return movedTo(bs)
+		if e.cur.bufferOrNil() == bs {
+			return movedTo(e.cur)
 		}
 	}
 	if f := e.float; f != nil && f.focused {
 		// フォーカスのあるポップアップから別のタブへ移るときは、ポップアップを閉じてから移る（popup.go）。
 		f.landed = true
 		e.closeFloat(true)
-		if e.cur == bs {
-			return movedTo(bs)
+		if e.cur.bufferOrNil() == bs {
+			return movedTo(e.cur)
 		}
 	}
 	if bs.inTab() && bs.tabOwner() != e.view {
-		e.focusOwner(bs)
+		e.focusOwner(bs.view)
 		where := ownerName(bs) + " のタブ"
 		if bs.tabOwner().suspendID != 0 {
 			where += "（fg で戻れます）" // suspendedNote を、知らせに収まる長さにしたものである（FR-455）
 		}
-		return handedOff(e.bufferName(bs.bufferState), " は "+where+"なので")
+		return handedOff(e.bufferName(bs), " は "+where+"なので")
 	}
 	if !bs.inTab() {
 		e.addTab(bs)
@@ -366,8 +368,8 @@ func (e *Editor) enter(bs *bufView) outcome {
 		e.markJumpAt(e.cur, e.cur.state.Cursor())
 		e.alt = e.cur
 	}
-	e.switchTo(bs)
-	return movedTo(bs)
+	e.switchTo(bs.view)
+	return movedTo(bs.view)
 }
 
 // gotoBuffer は、from（カーソルのあるタブ）から target へ移る（:b、:bn、:bp、<C-^>、<Tab>）。target が from なら何もしない。
@@ -375,26 +377,26 @@ func (e *Editor) enter(bs *bufView) outcome {
 // 返す値は、enter のものである。
 //
 // req: FR-08, FR-98
-func (e *Editor) gotoBuffer(from, target *bufView) outcome {
-	if target == from {
+func (e *Editor) gotoBuffer(from *bufView, target *bufferState) outcome {
+	if target == from.bufferState {
 		return outcome{}
 	}
 	return e.enter(target)
 }
 
 // alternate は、<C-^> の移り先を返す。n が 0 より大きければ番号 n のバッファ、そうでなければ裏のバッファである。
-func (e *Editor) alternate(n int) (*bufView, error) {
+func (e *Editor) alternate(n int) (*bufferState, error) {
 	if n > 0 {
 		bs := e.findBuffer(ext.BufferID(n))
 		if bs == nil {
 			return nil, fmt.Errorf("E92: バッファ %d が見つかりません", n)
 		}
-		return bs.view, nil
+		return bs, nil
 	}
 	if e.alt == nil || e.findBuffer(e.alt.id) != e.alt.bufferState {
 		return nil, errNoAlternate
 	}
-	return e.alt, nil
+	return e.alt.bufferState, nil
 }
 
 // bufferAction は、:ls、:b、:bn、:bp を行う。
@@ -418,7 +420,7 @@ func (e *Editor) bufferAction(bs *bufView, a ex.Action) (outcome, error) {
 			step = -step
 		}
 		if next := e.nextTab(bs, step); next != nil {
-			return e.gotoBuffer(bs, next), nil
+			return e.gotoBuffer(bs, next.bufferState), nil
 		}
 		return outcome{}, nil
 	case ex.BufferAlternate:
@@ -432,18 +434,19 @@ func (e *Editor) bufferAction(bs *bufView, a ex.Action) (outcome, error) {
 }
 
 // bufferArg は、:b と :bd の引数（ex.Action の Count の番号か Text の名前）に当たるバッファを返す。
-// 引数が無ければ nil を返す。番号のバッファが無ければ E86 を返す。
-func (e *Editor) bufferArg(a ex.Action) (*bufView, error) {
+// nil を返すのは、引数が無いときだけである。番号のバッファが無ければ E86 を、名前のバッファが無ければ E94 を返す。
+// 返すバッファには、表示が無いことがある。表示を返さないのは、表示の無いバッファを指した :bd! 3 が、引数の無い :bd! として、
+// カーソルのあるバッファを変更ごと閉じないようにするためである。
+func (e *Editor) bufferArg(a ex.Action) (*bufferState, error) {
 	switch {
 	case a.Count > 0:
 		target := e.findBuffer(ext.BufferID(a.Count))
 		if target == nil {
 			return nil, fmt.Errorf("E86: バッファ %d はありません", a.Count)
 		}
-		return target.view, nil
+		return target, nil
 	case a.Text != "":
-		target, err := e.bufferByName(a.Text)
-		return target.viewOrNil(), err
+		return e.bufferByName(a.Text)
 	}
 	return nil, nil
 }
@@ -468,7 +471,7 @@ func (e *Editor) deleteBuffer(bs *bufView, a ex.Action) (outcome, error) {
 		return outcome{}, err
 	}
 	if target == nil {
-		target = bs
+		target = bs.bufferState
 	}
 	if target.inTab() && target.tabOwner() != e.view {
 		return outcome{}, fmt.Errorf("バッファ %d は %s のタブなので、閉じません", target.id, ownerName(target))
@@ -478,7 +481,7 @@ func (e *Editor) deleteBuffer(bs *bufView, a ex.Action) (outcome, error) {
 	}
 	here := e.cur == bs
 	p := e.leavePaneToClose()
-	e.closeBufferState(target.bufferState)
+	e.closeBufferState(target)
 	if p != nil {
 		e.returnToPane(p)
 	}
@@ -572,12 +575,12 @@ func (e *Editor) bufferList() string {
 		}
 		head := fmt.Sprintf("%3d %c%c %c \"%s\"", bs.id, cur, active, mod, e.bufferName(bs))
 		pad := max(40-ui.StringWidth(head, 8), 1)
-		line := fmt.Sprintf("%s%sline %d", head, strings.Repeat(" ", pad), bs.view.state.Cursor().Line+1)
+		line := fmt.Sprintf("%s%sline %d", head, strings.Repeat(" ", pad), bs.cursor().Line+1)
 		switch {
 		case !bs.inTab():
 			line += " [タブなし]"
 		case bs.tabOwner() != e.view:
-			line += " [" + ownerName(bs.view) + "]"
+			line += " [" + ownerName(bs) + "]"
 		}
 		lines = append(lines, line)
 	}

@@ -30,7 +30,7 @@ func (h *harness) peek(p ext.EditorOpenParams) (text string, cursor buffer.Posit
 			h.t.Errorf("editor/open peek: %v", err)
 			return
 		}
-		text, cursor, title = bs.buf.Text(), bs.state.Cursor(), bs.title
+		text, cursor, title = bs.buf.Text(), bs.view.state.Cursor(), bs.title
 	})
 	return text, cursor, title
 }

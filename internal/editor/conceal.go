@@ -52,10 +52,14 @@ func (bs *bufferState) setConceals(extID string, p ext.ConcealSetParams, chs []b
 // concealArrived は、バッファ bs の隠した範囲の一覧が届いた後に、そのバッファの State のカーソルが隠した文字の上にあれば、見える文字へ移す
 // （command.State.ConcealChanged。FR-374）。バッファをタブに持つ client は 1 つで（FR-62）、カーソルは表示の State の 1 つなので、
 // それを移せば、そのバッファを見ている client のカーソルを移したことになる。
+// 表示が無ければ、届いたことだけを覚え、表示を作ったときに移す（newView）。
 //
 // req: FR-374
 func (bs *bufferState) concealArrived() {
-	if bs.view != nil && bs.conceals.view != nil {
+	switch {
+	case bs.view == nil:
+		bs.concealLater = true
+	case bs.conceals.view != nil:
 		bs.view.state.ConcealChanged()
 	}
 }

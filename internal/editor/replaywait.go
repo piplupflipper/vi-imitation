@@ -97,9 +97,9 @@ func (e *Editor) startReplayWait(w *replayWait) {
 
 // noteReplayOpen は、拡張機能 extID の editor/open（focus は params の Focus）が bs を開いたことを、読み込んでいる client の待ちに伝える。
 // 移らなかった（入力の途中だった、別の client のタブだった）ものと、移るつもりの無いものは覚えない。
-func (e *Editor) noteReplayOpen(extID string, bs *bufView, focus bool) {
-	if w := e.view.replay; w != nil && focus && w.ref.Extension == extID && e.cur == bs {
-		w.opened = bs
+func (e *Editor) noteReplayOpen(extID string, bs *bufferState, focus bool) {
+	if w := e.view.replay; w != nil && focus && w.ref.Extension == extID && e.cur.bufferState == bs {
+		w.opened = e.cur
 	}
 }
 

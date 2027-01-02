@@ -26,11 +26,11 @@ func (h *harness) change(t *testing.T, how, dir string) {
 	switch how {
 	case "":
 	case "タブ":
-		e.enter(open("b.txt"))
+		e.enter(open("b.txt").bufferState)
 	case "タブが替わる": // 戻すのは、次の周回の「タブが戻る」
-		e.enter(open("b.txt"))
+		e.enter(open("b.txt").bufferState)
 	case "タブが戻る":
-		e.enter(open("a.txt"))
+		e.enter(open("a.txt").bufferState)
 	case "窓":
 		e.openTextFloat("ほかの窓", "w1\nw2", true)
 	case "編集":

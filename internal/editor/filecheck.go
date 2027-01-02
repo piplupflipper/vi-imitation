@@ -406,7 +406,7 @@ func (e *Editor) checkFile(r fileResult, ask bool) {
 		}
 		if e.autoRead() {
 			r.b.SetFixEndOfLine(bs.buf.FixEndOfLine())
-			e.reloadFromDisk(bs.view, r.b)
+			e.reloadFromDisk(bs, r.b)
 			bs.setDisk(now)
 			text := func(e session) ui.Message {
 				return infoMessage(fmt.Sprintf("\"%s\" は外で変更されたので読み直しました", e.shortName(bs)))
@@ -464,7 +464,7 @@ func (e *Editor) askNotice() bool {
 				switch k {
 				case editcmd.Rune('l'), editcmd.Rune('L'), editcmd.Rune('a'), editcmd.Rune('A'):
 					// a（Vim の Load File (a)nd Options）は、読み直すオプションが無いので l と同じにする。
-					if err := e.reloadFile(bs.view); err != nil {
+					if err := e.reloadFile(bs); err != nil {
 						failed = true // 食い違いは残っている
 						e.showError(err)
 					}
@@ -551,7 +551,7 @@ func sameContent(a, b *buffer.Buffer) bool {
 
 // reloadFile は、バッファ bs をファイルから読み直す（:e、:e!、W11〜W13 の問いの (L)oad File）。
 // ファイルが無ければ、行の無いバッファにする。読み直したときのファイルの状態を記録する。
-func (e *Editor) reloadFile(bs *bufView) error {
+func (e *Editor) reloadFile(bs *bufferState) error {
 	st, _ := statFile(bs.path)
 	b, err := buffer.ReadFile(bs.path)
 	switch {

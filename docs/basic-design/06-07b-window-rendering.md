@@ -581,7 +581,7 @@ Neovim 0.12.5 の `nv_screengo`（`src/nvim/normal.c`）の実装を、上の表
 折り返しの位置は、表示幅と画面の幅で決まる。
 `internal/ui` は `internal/command` と同じ層なので、`target.Columns` と同じく、数え方を差し込む。
 本文の幅と記号の列数と行の高さは `target.ScreenLines`、表示の列は `State.Columns` で受け取る。
-`internal/editor` の `screenLines` と `wrapColumns` が、State の表示領域（`State.Viewport`）を描く描画の部品の `ui.WrapLines` へつなぎ、設定の今の値をそのつど読む。
+`internal/editor` の `screenLines` と `wrapColumns` が、表示を描く描画の部品（`bufView.renderer`）の `ui.WrapLines` へつなぎ、設定の今の値をそのつど読む。
 ポップアップの中のバッファのうち、折り返して描かないものは、折り返さないとして数える。
 折り返して描くことがあるのは、プレビュー、書き足すテキストと入力の行の組の出力、拡張機能が中央に出したテキストで、描画と同じ条件で数える。
 
@@ -1200,12 +1200,10 @@ Vim 9.1 は、上と下に足した見た目の行の数をそろえるので、
 
 表示の位置は描画の側（`ui.Renderer`）が持つので、操作は、インターフェース `command.Viewport` で読み書きする。
 `command.Viewport` は、最初の行、隠す見た目の行の数、表示領域の行数を返し、決めた位置を受け取る。
-`internal/editor` の次の型が、それぞれの窓を描く `ui.Renderer` につなぐ。
-
-- client の画面の `viewport`
-- ポップアップの `floatViewport`
-- プレビューの `previewViewport`
-- 書き足すテキストと入力の行の組で、出力を描く窓の `consoleOutViewport`
+`internal/editor` の `viewport` が、表示を描く `ui.Renderer` につなぐ。
+描く `ui.Renderer` は、表示の置き場所（`bufView.place`）から使うたびに求める（`bufView.renderer`）。
+置き場所は、client の画面、ポップアップとペインの部品、プレビュー、書き足すテキストと入力の行の組の出力である。
+表示が `:popup` と `:tabopen` でタブとポップアップの間を移っても、`State.Viewport` は入れ直さない。
 
 見えている範囲は、`ui.Renderer` の `Top`、`Skip`、`Botline` で読める。
 `Botline` は、直前の描画で最後まで描いた行の次の行で、Vim の `w_botline` に当たる。

@@ -98,7 +98,7 @@ func splitDirection(d ex.SplitDir) SplitDirection {
 //
 // req: FR-410, FR-521
 func (e *Editor) tabSplitRefused(bs *bufView) error {
-	if f := e.focusedFloatOf(bs.bufferState); f != nil {
+	if f := e.focusedFloatOf(bs); f != nil {
 		if f == e.activePane.part {
 			return errTabSplitInPane
 		}
@@ -275,7 +275,7 @@ func (e *Editor) tabSplitAdopt(c *clientView, token string) bool {
 	}
 	e.transferTabs(from, tabs, c)
 	e.withView(c, func(e session) {
-		e.enter(bs)
+		e.enter(bs.bufferState)
 		e.message = infoMessage(fmt.Sprintf("client %d から %s を切り出しました", from.info.ID, name))
 	})
 	if !e.viewOf(from).quit {

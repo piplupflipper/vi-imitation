@@ -115,7 +115,7 @@ func TestOutcomeNext(t *testing.T) {
 	h := start(t, Config{WorkDir: dir, CheckInterval: -1}, a, d)
 	h.e.do(func() {
 		from, to := h.e.findPath(a), h.e.findPath(d)
-		h.e.enter(to.view)
+		h.e.enter(to)
 		for _, tt := range []struct {
 			act  ex.Action
 			next *bufferState
@@ -232,7 +232,7 @@ func TestExLineTargetPopup(t *testing.T) {
 	j := p.job()
 	h.e.do(func() {
 		h.e.withView(h.e.findClient(2), func(session) {
-			f := &floatContent{kind: floatText, bs: h.e.newUnnamedBuffer("窓\n")}
+			f := &floatContent{kind: floatText, bs: h.e.newView(h.e.newUnnamedBuffer("窓\n"), h.e.view, atFloat)}
 			h.e.openFloat(&floatState{floatContent: f, title: "窓", center: true, focused: true})
 		})
 	})

@@ -127,7 +127,7 @@ func (e *Editor) setConsoleContent(f *floatState, c ext.ViewComponent) {
 	cursor := out.state.Cursor()
 	follow := cursor.Line >= out.buf.LineCount()-1 && !f.readingTail() || c.Tail
 	lines, _, decs := floatLines(c, nil, nil)
-	e.reload(out, buffer.New(floatBufferText(lines)))
+	e.reload(out.bufferState, buffer.New(floatBufferText(lines)))
 	n := out.buf.LineCount()
 	line := min(cursor.Line, n-1)
 	if follow {
@@ -397,7 +397,7 @@ func (e *Editor) joinConsoleInput(f *floatState) {
 	}
 	raw := b.String()
 	text := consoleInputText(raw)
-	e.reload(f.bs, buffer.New(text))
+	e.reload(f.bs.bufferState, buffer.New(text))
 	f.bs.state.SetCursor(buffer.Position{Byte: min(len(consoleInputText(raw[:at])), len(text))})
 }
 
@@ -407,7 +407,7 @@ func (e *Editor) deleteConsoleInput(f *floatState, from, to int) {
 	if from >= to || to > len(text) {
 		return
 	}
-	e.reload(f.bs, buffer.New(text[:from]+text[to:]))
+	e.reload(f.bs.bufferState, buffer.New(text[:from]+text[to:]))
 	f.bs.state.SetCursor(buffer.Position{Byte: from})
 }
 
@@ -439,7 +439,7 @@ func consoleFileAction(f *floatState, a ex.Action) error {
 // 補完の一覧は閉じ、替えた中身では問い合わせない（noteConsoleInput。FR-297）。
 func (e *Editor) setConsoleInput(f *floatState, text string) {
 	if f.bs.buf.Line(0) != text || f.bs.buf.LineCount() != 1 {
-		e.reload(f.bs, buffer.New(text))
+		e.reload(f.bs.bufferState, buffer.New(text))
 	}
 	f.bs.state.SetCursor(buffer.Position{Byte: len(text)})
 	e.noteConsoleInput(f.con, text)

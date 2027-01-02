@@ -137,8 +137,8 @@ func TestPreviewContents(t *testing.T) {
 	pv := show(0)
 	var first *bufferState
 	h.e.do(func() {
-		first = pv.bs.bufferState
-		if pv.bs == nil || !pv.owned || pv.bs.buf.Line(0) != "package main" || pv.bs.fileType() != "go" || !pv.bs.buf.ReadOnly() || pv.line != -1 || pv.title != "a.go" {
+		first = pv.bs
+		if pv.bs == nil || pv.copied.bufferOrNil() != pv.bs || pv.bs.buf.Line(0) != "package main" || pv.bs.fileType() != "go" || !pv.bs.buf.ReadOnly() || pv.line != -1 || pv.title != "a.go" {
 			t.Errorf("file preview: %+v", pv)
 		}
 	})
@@ -147,8 +147,8 @@ func TestPreviewContents(t *testing.T) {
 	// 同じファイルの別の行へ移ると、読み直さずに、その行を真ん中に置いて色を付ける。
 	pv = show(1)
 	h.e.do(func() {
-		if pv.bs.bufferState != first || pv.line != 20 || pv.title != "a.go:21" {
-			t.Errorf("same file, another line: %+v (buffer changed: %v)", pv, pv.bs.bufferState != first)
+		if pv.bs != first || pv.line != 20 || pv.title != "a.go:21" {
+			t.Errorf("same file, another line: %+v (buffer changed: %v)", pv, pv.bs != first)
 		}
 	})
 	h.eventually("行のプレビュー", func() bool {
@@ -185,7 +185,7 @@ func TestPreviewContents(t *testing.T) {
 	for _, row := range []int{7, 8} {
 		pv = show(row)
 		h.e.do(func() {
-			if pv.bs.bufferState != bufB || pv.owned {
+			if pv.bs != bufB || pv.copied != nil {
 				t.Errorf("row %d: open buffer preview: %+v", row, pv)
 			}
 		})
@@ -253,7 +253,7 @@ func TestPreviewWidthRule(t *testing.T) {
 		return strings.Contains(s, "│") && strings.Contains(s, "package main")
 	})
 	var bs *bufferState
-	h.e.do(func() { bs = f.preview.bs.bufferState })
+	h.e.do(func() { bs = f.preview.bs })
 
 	// 狭くしたら、プレビューを閉じる。
 	setOpt(option.PreviewWindowWidthPercent, 80)
@@ -320,7 +320,7 @@ func TestPreviewDelayAndClose(t *testing.T) {
 	ft.fire(2)
 	waitPreview(h, f, key("x3.txt"))
 	var bs *bufferState
-	h.e.do(func() { bs = f.preview.bs.bufferState })
+	h.e.do(func() { bs = f.preview.bs })
 
 	// 閉じたら、掛けたタイマーを止め、プレビューのバッファを閉じる。
 	h.keys("k")
@@ -369,8 +369,8 @@ func TestPreviewFocus(t *testing.T) {
 	h.keys("j/line 30<CR>")
 	h.settle()
 	h.e.do(func() {
-		if h.cur() != f.preview.bs || h.cur().state.Cursor().Line != 29 {
-			t.Errorf("focus in the preview: cur is preview %v, cursor %+v", h.cur() == f.preview.bs, h.cur().state.Cursor())
+		if h.cur() != f.preview.copied || h.cur().state.Cursor().Line != 29 {
+			t.Errorf("focus in the preview: cur is preview %v, cursor %+v", h.cur() == f.preview.copied, h.cur().state.Cursor())
 		}
 	})
 	h.keys("<Esc>")
@@ -400,8 +400,8 @@ func TestPreviewFocus(t *testing.T) {
 	h.keys("x")
 	h.settle()
 	h.e.do(func() {
-		if f.preview.bs.bufferState == bufB || !f.preview.owned || h.cur() != f.preview.bs || !f.preview.bs.buf.ReadOnly() {
-			t.Errorf("focus into an open buffer: copy %v, owned %v", f.preview.bs.bufferState != bufB, f.preview.owned)
+		if f.preview.bs == bufB || f.preview.copied == nil || h.cur() != f.preview.copied || !f.preview.bs.buf.ReadOnly() {
+			t.Errorf("focus into an open buffer: copy %v, owned %v", f.preview.bs != bufB, f.preview.copied != nil)
 		}
 		if bufB.buf.Text() != "open b" || f.preview.bs.buf.Text() != "open b" {
 			t.Errorf("edits in the preview: tab %q, preview %q", bufB.buf.Text(), f.preview.bs.buf.Text())
@@ -464,7 +464,7 @@ func TestPreviewScroll(t *testing.T) {
 			if h.cur() != f.bs || f.bs.state.Cursor().Line != 0 || f.preview.focus || h.messageInLoop().Text != "" {
 				t.Errorf("%s: focus or the list cursor moved, or a message %q", keys, h.messageInLoop().Text)
 			}
-			if c := f.preview.bs.state.Cursor().Line; c < top || c >= top+rows {
+			if c := f.preview.bs.view.state.Cursor().Line; c < top || c >= top+rows {
 				t.Errorf("%s: preview cursor %d is outside %d..%d", keys, c, top, top+rows-1)
 			}
 		})
@@ -509,7 +509,7 @@ func TestPreviewScroll(t *testing.T) {
 	g := openPreviewFloat(h, ext.ViewList, []ext.ViewItem{{ID: "a", Label: "a.go", Preview: pvOf(filepath.Join(dir, "a.go"), 1)}})
 	fireLast(h, ft, 2)
 	waitPreview(h, g, "p:"+filepath.Join(dir, "a.go")+"#1")
-	h.eventually("開いているバッファのプレビュー", func() bool { _, _, ok := previewTop(h.e, g); return ok && !g.preview.owned })
+	h.eventually("開いているバッファのプレビュー", func() bool { _, _, ok := previewTop(h.e, g); return ok && g.preview.copied == nil })
 	h.keys("<S-Down><S-Down>")
 	h.settle()
 	h.e.do(func() {

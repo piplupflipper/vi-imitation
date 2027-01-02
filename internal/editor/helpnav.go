@@ -285,7 +285,7 @@ func (e session) layoutHelp(f *floatState) {
 	h.width = e.helpWidth(f)
 	h.lines = h.page.layout(h.width)
 	text, decs := helpBuffer(h.lines)
-	e.reload(f.bs, buffer.New(text))
+	e.reload(f.bs.bufferState, buffer.New(text))
 	e.setPopupDecorations(f.bs.bufferState, decs)
 }
 

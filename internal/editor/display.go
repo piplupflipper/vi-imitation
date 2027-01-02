@@ -52,7 +52,9 @@ func (e *Editor) commitChange(bs *bufferState, ch buffer.Change) {
 		displayKinds[i].shift(bs, ch)
 	}
 	e.shiftJumps(bs, ch)
-	bs.shiftSnippets(ch)
+	if bs.view != nil {
+		bs.view.shiftSnippets(ch)
+	}
 	bs.history = append(bs.history, ch)
 	if n := len(bs.history); n > maxHistory {
 		bs.history = append([]buffer.Change(nil), bs.history[n-maxHistory:]...)
@@ -159,7 +161,7 @@ const tooLargeReason = "このバッファは大きすぎるので、拡張機�
 // バッファごとに 1 回だけ警告で知らせ、メッセージの履歴に残す（FR-346）。
 // 構文の色付け、LSP、整形、git の差分の印などが黙って働かないと、利用者は拡張機能の不具合と区別できないためである。
 // 送っているバッファと、不正な UTF-8 のために送っていないバッファでは何もしない。
-// 開いたとき（initState）、編集で上限を超えたとき（commitChange）、パスが変わったとき（notifyBufferAttrs）に呼ぶ。
+// 開いたとき（announce）、編集で上限を超えたとき（commitChange）、パスが変わったとき（notifyBufferAttrs）に呼ぶ。
 // 上限を下回って送り直した後にもう一度超えても、2 回目は知らせない。
 //
 // req: FR-346
@@ -172,7 +174,7 @@ func (e *Editor) warnTooLarge(bs *bufferState) {
 	m := warnMessage(fmt.Sprintf("警告: %s は大きすぎる（拡張機能へ送る 1 件の上限 %s を超える）ので、拡張機能へ送りません。"+
 		"このバッファでは拡張機能の機能（構文の色付け、LSP、整形、git など）が働きません", e.shortName(bs), formatBytes(limit)))
 	e.noteMessage(m)
-	// 起動の引数の最初のファイルでは、まだカーソルのあるバッファが無い（newBuffer が e.cur を決める前に initState を呼ぶ）。
+	// 起動の引数の最初のファイルでは、まだカーソルのあるバッファが無い（newBuffer が e.cur を決める前に announce を呼ぶ）。
 	if e.cur == nil || !e.keepsHitEnter() {
 		e.message = m
 	}

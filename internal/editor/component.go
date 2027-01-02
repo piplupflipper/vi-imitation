@@ -938,7 +938,7 @@ func (e *Editor) popupComponentFrame(f *floatState) *ui.Frame {
 // req: FR-149
 func (e *Editor) paneComponentFrame(p *floatState) *ui.Frame {
 	bs := p.bs
-	if pv := p.preview.bs; p.preview.focus && pv != nil && slices.Contains(e.bufs, pv.bufferState) {
+	if pv := p.preview.copied; p.preview.focus && pv != nil && slices.Contains(e.bufs, pv.bufferState) {
 		bs = pv
 	}
 	if p.con != nil && p.con.outFocus && slices.Contains(e.bufs, p.con.out.bufferState) {

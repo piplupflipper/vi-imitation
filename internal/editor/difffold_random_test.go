@@ -193,7 +193,7 @@ func (r *diffFoldRun) check() string {
 	for i, bs := range s.bs {
 		want[i] = wantRows(s.res, s.folds.Groups(), diff.Side(i))
 		t := s.folds.Table(i)
-		view := r.e.uiDiff(bs.bufferState)
+		view := r.e.uiDiff(bs)
 		var got []shownEntry
 		seen := 0
 		for line := 0; ; line = t.Next(line) {
@@ -222,7 +222,7 @@ func (r *diffFoldRun) check() string {
 				return fmt.Sprintf("側 %d の詰め物 = %v", i, view.Fill)
 			}
 		}
-		if c := bs.state.Cursor().Line; t.Head(c) != c {
+		if c := bs.view.state.Cursor().Line; t.Head(c) != c {
 			return fmt.Sprintf("側 %d のカーソルが、隠した行 %d にある", i, c)
 		}
 	}

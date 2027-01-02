@@ -28,7 +28,7 @@ func (e *Editor) popupStateKey(bs *bufView, k editcmd.Key, insert bool) (bool, [
 	}
 	f := e.float
 	_, regPending := bs.state.PendingRegister()
-	if f != nil && f.focused && f.preview.bs == bs && f.preview.focus {
+	if f != nil && f.focused && f.preview.copied == bs && f.preview.focus {
 		// プレビューのバッファでは、ノーマルモードの <Esc> でフォーカスを一覧へ戻す。ほかのキーは通常のキーである（FR-149、FR-71）。
 		// "a の後の <Esc> は、通常のキーとして " と名前を捨てる。
 		if insert || k != editcmd.Esc || regPending {

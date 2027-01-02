@@ -31,7 +31,7 @@ func TestFoldOpensOnExtensionMove(t *testing.T) {
 		move func(h *harness)
 	}{
 		{"editor/open", func(h *harness) {
-			h.e.do(func() { h.e.moveCursor(h.cur(), ext.EditorOpenParams{Position: at, Focus: true}, true) })
+			h.e.do(func() { h.e.moveCursor(h.cur().bufferState, ext.EditorOpenParams{Position: at, Focus: true}, true) })
 		}},
 		{"次の診断", func(h *harness) {
 			h.e.do(func() {
@@ -43,7 +43,7 @@ func TestFoldOpensOnExtensionMove(t *testing.T) {
 			h.keys("<Space>lj")
 		}},
 		{"起動の引数の +{行番号}", func(h *harness) {
-			h.e.do(func() { startLine(h.cur(), 4) })
+			h.e.do(func() { startLine(h.cur().bufferState, 4) })
 			h.keys("ll")
 		}},
 		{"別のバッファからの <C-o>", func(h *harness) {

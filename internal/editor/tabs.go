@@ -14,21 +14,27 @@ import (
 // タブ（基本設計 4.4 の「client ごとのタブとバッファ」）。
 //
 // 各編集の client は 1 本のタブの行を持ち（clientView.tabs）、1 つのバッファはどれか 1 つの client のタブになる（FR-62）。
-// バッファの表示の持ち主（bufView.owner）は、そのバッファをタブに持つ client で、どのタブでもないバッファ（拡張機能が focus を false にして開いたもの。
-// 端末の入力が閉じた client の未保存のバッファ）では nil である。
-// 隠れたバッファは持たない（FR-64）。タブを閉じるとバッファも閉じる。タブを移るときは、未保存の変更があっても E37 で断らない。
+// バッファをタブに持つ client は tabOwner で、タブであるかは inTab で調べる。どのタブでもないバッファ（拡張機能が focus を false にして開いたもの。
+// 端末の入力が閉じた client の未保存のバッファ）には、表示が無い（bufview.go）。
+// 利用者が隠したバッファは持たない（FR-64）。タブを閉じるとバッファも閉じる。タブを移るときは、未保存の変更があっても E37 で断らない。
 
-// addTab は、どのタブでもないバッファ bs を、読み込んでいる client のタブにする。カーソルのあるタブの右に置く。
-func (e *Editor) addTab(bs *bufView) {
+// addTab は、どのタブでもないバッファ bs を、読み込んでいる client のタブにし、その表示を返す。カーソルのあるタブの右に置く。
+// 表示が無ければ、最後のカーソルに置いて作る。部品のバッファ（:tabopen で広げたもの、番号で指したもの）なら、今の表示をタブへ移す。
+func (e *Editor) addTab(bs *bufferState) *bufView {
 	c := e.view
-	i := slices.Index(c.tabs, e.tab())
-	c.tabs = slices.Insert(c.tabs, i+1, bs)
-	bs.place, bs.part = atTab, viewPart{}
-	if bs.client != c {
-		bs.bind(e, c)
+	v := bs.view
+	switch {
+	case v == nil:
+		v = e.newView(bs, c, atTab)
+	case v.client != c:
+		v.bind(e, c)
 	}
+	v.place, v.part = atTab, viewPart{}
+	i := slices.Index(c.tabs, e.tab())
+	c.tabs = slices.Insert(c.tabs, i+1, v)
 	// 画面に出さないバッファを利用者がタブにしたら、保存の後に閉じる扱いを外す（FR-109。基本設計 4.4）。
 	bs.offscreen = false
+	return v
 }
 
 // newTab は、名前の無い空のバッファを作り、カーソルのあるタブの右に新しいタブとして開いて、そのタブへ移る（:tab.new。FR-151）。
@@ -46,7 +52,7 @@ func (e *Editor) newTab() outcome {
 // 名前の無いバッファはすべてここで作る（起動したときと client を繋いだときの空のバッファ、待つだけの client の空のタブ、:tab.new、
 // 起動の引数の - で読んだ中身。FR-158）。名前の無いバッファの扱いを変えるときは、ここを変えればどの経路も同じに動く。
 // 中身は buffer.New で行に分ける（ファイルを読むときと同じ。基本設計 4.1）。種類は空で、:set filetype= で決める。
-func (e *Editor) newUnnamedBuffer(text string) *bufView {
+func (e *Editor) newUnnamedBuffer(text string) *bufferState {
 	b := buffer.New(text)
 	b.SetFixEndOfLine(e.fixEOL)
 	return e.newBuffer(b, "", "")
@@ -88,7 +94,7 @@ func (e *Editor) focusOwner(bs *bufView) bool {
 		case e.cur == bs:
 			switched = true
 		case e.viewIdle():
-			e.enter(bs)
+			e.enter(bs.bufferState)
 			switched = true
 		default:
 			e.message = infoMessage(fmt.Sprintf("client %d が %s を開こうとしました（入力の途中なのでタブは替えません）", asker, name))
@@ -96,10 +102,10 @@ func (e *Editor) focusOwner(bs *bufView) bool {
 	})
 	to := o.info.layoutPane()
 	if e.cfg.FocusPane == nil || from == "" || to == "" {
-		e.message = infoMessage(fmt.Sprintf("%s は %s のタブです", name, ownerName(bs)) + suspendedNote(o))
+		e.message = infoMessage(fmt.Sprintf("%s は %s のタブです", name, ownerName(bs.bufferState)) + suspendedNote(o))
 		return switched
 	}
-	e.message = infoMessage(fmt.Sprintf("%s は %s のタブです（そのペインへ移ります）", name, ownerName(bs)) + suspendedNote(o))
+	e.message = infoMessage(fmt.Sprintf("%s は %s のタブです（そのペインへ移ります）", name, ownerName(bs.bufferState)) + suspendedNote(o))
 	// フォーカスはこの client のペインから離れるので、診断のポップアップを閉じ、カーソルが止まった契機を知らせない（cursorhold.go の leaveFocus）。
 	e.leaveFocus()
 	// スクロールバーを今の client だけに出す設定（scrollbar.currentOnly。FR-186）では、フォーカスを移す先の client にバーを移す。
@@ -127,6 +133,7 @@ func (e *Editor) viewIdle() bool {
 
 // removeTab は、読み込んでいる client のタブから bs を外す。bs がカーソルのあるタブなら、裏のタブ、無ければ右の（無ければ左の）タブへ移る。
 // 残るタブが無ければ、client を終える印（quit）を立てる（FR-114）。カーソルのあるタブは、閉じた bs のまま残す（reapClients が client を外す）。
+// 表示は終えない。呼び出し側が、バッファを閉じる（closeBufferState）か、別の client のタブにする（transferTabs）。
 func (e *Editor) removeTab(bs *bufView) {
 	c := e.view
 	i := slices.Index(c.tabs, bs)
@@ -147,15 +154,15 @@ func (e *Editor) removeTab(bs *bufView) {
 			// req: FR-114
 			e.quit = true
 		} else {
-			e.enter(next)
+			e.enter(next.bufferState)
 		}
 	}
 	c.tabs = slices.Delete(c.tabs, i, i+1)
 	bs.place = atNowhere
 }
 
-// closeBufferState は、バッファ bs を閉じる（FR-64）。タブなら持ち主の client のタブから外し、拡張機能へ buffer/close を送り、
-// 一覧と、すべての client の裏のタブとジャンプリストから除く。未保存の変更は確かめない（呼び出し側が確かめる）。
+// closeBufferState は、バッファ bs を閉じる（FR-64）。表示があれば終え（タブなら、先に持ち主の client のタブから外す）、
+// 拡張機能へ buffer/close を送り、一覧と、すべての client の裏のタブとジャンプリストから除く。未保存の変更は確かめない（呼び出し側が確かめる）。
 // 閉じる前に、ファイルのバッファのカーソルの位置を取っておく（設定の cursor.restore が真のとき。FR-166）。
 // 状態のファイルへ書くのは、イベントループの周回の終わりか、同じ周回でファイルを開くときである（flushCursors）。
 // ペインの部品のキーの途中（paneInput）で、元の client のタブを閉じる呼び出し側は、先にペインを出る（leavePaneToClose）。
@@ -164,17 +171,17 @@ func (e *Editor) removeTab(bs *bufView) {
 // req: FR-64, FR-16
 func (e *Editor) closeBufferState(bs *bufferState) {
 	e.keepCursor(bs)
-	e.closeFloatsOf(bs.view)
-	if o := bs.tabOwner(); o != nil {
-		e.withView(o, func(e session) { e.removeTab(bs.view) })
+	e.closeFloatsOf(bs)
+	if v := bs.view; v != nil {
+		if o := v.tabOwner(); o != nil {
+			e.withView(o, func(e session) { e.removeTab(v) })
+		}
+		e.endView(v)
 	}
 	if err := e.host.CloseBuffer(bs.id); err != nil {
 		e.log.Error("buffer/close を送れない", "err", err)
 	}
 	e.bufs = slices.DeleteFunc(e.bufs, func(o *bufferState) bool { return o == bs })
-	if e.deferred != nil && e.deferred.bs.bufferState == bs {
-		e.deferred = nil
-	}
 	e.diffClosed(bs)
 	e.eachView(func(*clientView) {
 		if e.alt.bufferOrNil() == bs {

@@ -196,7 +196,7 @@ tmux の `set-clipboard on` で受けると、`li�kDx^[` になった（2026-1
 
 レジスターとその履歴は、同じ server の全ての client で共有する（FR-04、FR-58）。
 `Registers` は、コマンドラインと検索の入力の履歴と一緒に、`command.Shared` が持つ。
-`internal/editor` の `New` が `Shared` を 1 つ作り、`Editor.initState` が、作った `command.State` の全てに同じものを指させる（`State.Attach`）。
+`internal/editor` の `New` が `Shared` を 1 つ作り、`bufView.bind` が、作った `command.State` の全てに同じものを指させる（`State.Attach`）。
 
 直前の操作を繰り返すための次の値も、`Shared` が持つ（`command.Repeat`、#1269）。
 

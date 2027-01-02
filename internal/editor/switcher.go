@@ -93,9 +93,9 @@ func (ct *floatContent) buffers() []*bufView {
 }
 
 // hasBuffer は、部品 f のどれかの中身（切り替えの部品なら、見えていない子を含む）が bs を出しているかを返す。
-func (f *floatState) hasBuffer(bs *bufView) bool {
+func (f *floatState) hasBuffer(bs *bufferState) bool {
 	for _, ct := range f.contents() {
-		if slices.Contains(ct.buffers(), bs) {
+		if slices.ContainsFunc(ct.buffers(), func(v *bufView) bool { return v.bufferOrNil() == bs }) {
 			return true
 		}
 	}
@@ -210,7 +210,7 @@ func (e *Editor) selectChild(f *floatState, i int, user bool) {
 	f.pending, f.count = nil, nil
 	ch := sw.cur()
 	f.floatContent = ch.content
-	if f.focused && (old == nil || slices.Contains(old.buffers(), e.cur) || (old.preview.bs != nil && e.cur == old.preview.bs)) {
+	if f.focused && (old == nil || slices.Contains(old.buffers(), e.cur) || (old.preview.copied != nil && e.cur == old.preview.copied)) {
 		e.switchFocus(e.focusBuffer(f.floatContent))
 	}
 	if old != nil {

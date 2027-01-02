@@ -48,9 +48,9 @@ func BenchmarkReload(b *testing.B) {
 						e := reloadBenchEditor(b, base)
 						b.StartTimer()
 						if mode == "single" {
-							e.reload(e.cur, next)
+							e.reload(e.cur.bufferState, next)
 						} else {
-							e.reloadFromDisk(e.cur, next)
+							e.reloadFromDisk(e.cur.bufferState, next)
 						}
 						b.StopTimer()
 						if e.cur.buf.Text()+"\n" != c.text {

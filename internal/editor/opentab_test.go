@@ -25,7 +25,7 @@ func (h *harness) waitOutputDone(name string, n int) string {
 
 // tabState は、バッファ bs がどの client のタブか（client 0 なら 0、どのタブでもなければ -1）と、画面に出さないバッファかを、
 // 失敗の表示に使う短い文字列にする。bs が nil なら "nil" を返す。
-func (h *harness) tabState(bs *bufView) string {
+func (h *harness) tabState(bs *bufferState) string {
 	if bs == nil {
 		return "nil"
 	}
@@ -89,7 +89,7 @@ func TestEditorOpenTabOrder(t *testing.T) {
 		for _, p := range paths {
 			bs := h.e.findPath(p)
 			if bs == nil || bs.tabOwner() != h.clients()[0] || bs.offscreen {
-				t.Errorf("%s のバッファ = %s, want client 0 のタブ", filepath.Base(p), h.tabState(bs.viewOrNil()))
+				t.Errorf("%s のバッファ = %s, want client 0 のタブ", filepath.Base(p), h.tabState(bs))
 			}
 		}
 		if m := h.cur().state.Mode(); m != command.ModeNormal {
@@ -184,7 +184,7 @@ func TestEditorOpenTabOffscreen(t *testing.T) {
 	}
 	h.e.do(func() {
 		if bs := h.e.findPath(w); bs == nil || !bs.offscreen || bs.inTab() {
-			t.Fatalf("w.txt のバッファ = %s, want 画面に出さないバッファ", h.tabState(bs.viewOrNil()))
+			t.Fatalf("w.txt のバッファ = %s, want 画面に出さないバッファ", h.tabState(bs))
 		}
 	})
 	second := h.openp(2, fmt.Sprintf(`{"path":%q,"tab":true}`, w))
@@ -199,7 +199,7 @@ func TestEditorOpenTabOffscreen(t *testing.T) {
 	}
 	h.e.do(func() {
 		if bs := h.e.findPath(w); bs == nil || bs.offscreen || bs.tabOwner() != h.clients()[0] {
-			t.Errorf("w.txt のバッファ = %s, want client 0 のふつうのタブ", h.tabState(bs.viewOrNil()))
+			t.Errorf("w.txt のバッファ = %s, want client 0 のふつうのタブ", h.tabState(bs))
 		}
 	})
 }

@@ -164,8 +164,8 @@ var cursorExcludedFileTypes = []string{"xxd", "gitrebase", "tutor"}
 // ジャンプリストには記録しない（g`" と同じ）。位置へ置いたら true を返す。
 //
 // req: FR-166
-func (e *Editor) restoreCursor(bs *bufView) bool {
-	if !e.cursorRestore() || !persistable(bs.bufferState) {
+func (e *Editor) restoreCursor(bs *bufferState) bool {
+	if !e.cursorRestore() || !persistable(bs) {
 		return false
 	}
 	ft := bs.fileType()
@@ -180,7 +180,7 @@ func (e *Editor) restoreCursor(bs *bufView) bool {
 	if !ok || p.Line >= bs.buf.LineCount() {
 		return false
 	}
-	bs.state.SetCursor(buffer.Position{Line: p.Line, Byte: p.Byte})
+	bs.setCursor(buffer.Position{Line: p.Line, Byte: p.Byte})
 	return true
 }
 
@@ -203,7 +203,7 @@ func (e *Editor) cursorsOf(bufs ...*bufferState) []persist.Cursor {
 		if !persistable(bs) || bs.offscreen {
 			continue
 		}
-		c := bs.view.state.Cursor()
+		c := bs.cursor()
 		cs = append(cs, persist.Cursor{Path: bs.path, Pos: persist.Position{Line: c.Line, Byte: c.Byte}})
 	}
 	return cs

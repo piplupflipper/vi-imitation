@@ -261,7 +261,7 @@ func TestQuitAllServerClientWithoutTabs(t *testing.T) {
 	h.e.do(func() {
 		c := h.clientOf(b.term)
 		for _, bs := range c.tabs {
-			bs.place = atNowhere
+			h.e.leaveView(bs)
 		}
 		c.tabs = nil
 	})

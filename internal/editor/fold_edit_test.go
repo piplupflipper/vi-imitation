@@ -41,7 +41,7 @@ func (h *harness) foldRun(c foldCase, keys string, check func(bs *bufView)) (r f
 				e.feedKey(k)
 			}
 		}
-		e.replaceBuffer(bs, buffer.New(strings.Join(c.lines, "\n")+"\n"))
+		e.replaceBuffer(bs.bufferState, buffer.New(strings.Join(c.lines, "\n")+"\n"))
 		regs := bs.state.Registers()
 		macro, _ := regs.Get('a')
 		cfg := regs.Config()

@@ -239,9 +239,10 @@ type editorWaiters struct {
 // waiter は、待つだけの client 1 つである。
 type waiter struct {
 	target *clientView
-	bufs   []*bufView
-	done   func(reason string)
-	ended  bool
+	// bufs は、閉じるのを待つファイルのバッファである。別の client のタブで、その接続が切れて表示が無くなっても、タブに戻れば、また待つ。
+	bufs  []*bufferState
+	done  func(reason string)
+	ended bool
 }
 
 type waitRequest struct {
@@ -319,7 +320,7 @@ func (e *Editor) addWaiter(req waitRequest) {
 	if err != nil {
 		for _, bs := range w.bufs {
 			if bs.tabOwner() == target && !bs.buf.Modified() {
-				e.closeBufferState(bs.bufferState)
+				e.closeBufferState(bs)
 			}
 		}
 		req.reply <- waitReply{err: err}
@@ -334,7 +335,7 @@ func (e *Editor) addWaiter(req waitRequest) {
 // 起動したときの名前の無い空のタブを、開いたファイルのものに使い直さない（使い直すと、そのタブを閉じたときに client の最後のタブになりうる）。
 // 他の client のタブになっているファイルは、そのタブのまま待つ（タブとバッファの 1 対 1 を保つ。FR-62）。
 func (e *Editor) openWaiterFiles(w *waiter, info WaitInfo) error {
-	var first *bufView
+	var first *bufferState
 	switch {
 	case info.Stdin != nil:
 		// req: FR-158
@@ -378,7 +379,7 @@ func (e *Editor) openWaiterFiles(w *waiter, info WaitInfo) error {
 		e.escapeInput()
 		startLine(first, info.Line)
 	} else {
-		e.message = infoMessage(fmt.Sprintf("%s は %s のタブです（閉じるまで待ちます）", e.bufferName(first.bufferState), ownerName(first)) + suspendedNote(first.tabOwner()))
+		e.message = infoMessage(fmt.Sprintf("%s は %s のタブです（閉じるまで待ちます）", e.bufferName(first), ownerName(first)) + suspendedNote(first.tabOwner()))
 	}
 	return nil
 }
@@ -409,7 +410,7 @@ func (e *Editor) reapWaiters() {
 		switch {
 		case w.target.detached:
 			e.finishWaiter(w, fmt.Sprintf("タブを開いた client %d が終わった", w.target.info.ID))
-		case !slices.ContainsFunc(w.bufs, func(bs *bufView) bool { return slices.Contains(e.bufs, bs.bufferState) && bs.inTab() }):
+		case !slices.ContainsFunc(w.bufs, func(bs *bufferState) bool { return slices.Contains(e.bufs, bs) && bs.inTab() }):
 			e.finishWaiter(w, "")
 		}
 	}
@@ -469,14 +470,15 @@ type permissionError struct {
 	err error
 	// buf は、書こうとしたバッファである（:wa では、カーソルのあるバッファと違いうる）。own は、それがバッファのファイルへの保存
 	// （保存の流れ）であることを表す。false なら別のファイルへの書き出し（:w 名前）で、成功してもバッファは保存済みにしない。
-	buf *bufView
+	// 表示が無いことがある（:wa で書く、どのタブでもないバッファ）。
+	buf *bufferState
 	own bool
 	// skipped は、止まっていて保存の前の整形を省いた拡張機能の ID である（saveBuffer）。権限を上げて書けた後に知らせる（FR-506）。
 	skipped []string
 }
 
 // forBuffer は、err が permissionError なら、書こうとしたバッファ bs と、保存の流れか（own）を入れて返す。そうでなければ err を返す。
-func forBuffer(err error, bs *bufView, own bool) error {
+func forBuffer(err error, bs *bufferState, own bool) error {
 	var pe *permissionError
 	if errors.As(err, &pe) {
 		pe.buf, pe.own = bs, own
@@ -575,6 +577,8 @@ func (e *Editor) askElevate(bs *bufView, a ex.Action, rest []ex.Action, pe *perm
 // elevatedSave は、権限を上げた保存の、終わった後の処理に要るものである。
 type elevatedSave struct {
 	path string
+	// buf は、書き出したバッファである。行 line を打ったバッファ（shellJob の bs と、from）と違うことがあり、表示が無いこともある。
+	buf *bufferState
 	// own は、バッファのファイルへの保存（保存の流れ）であることを表す。false なら別のファイルへの書き出し（:w 名前）で、バッファは保存済みにしない。
 	own bool
 	// made は、権限を上げて作ったディレクトリである。
@@ -599,8 +603,8 @@ type elevatedSave struct {
 // req: FR-79, FR-116
 func (e *Editor) startElevatedSave(from linePlace, a ex.Action, rest []ex.Action, pe *permissionError, line *command.ExLine) {
 	target := pe.buf
-	if target == nil || !slices.Contains(e.bufs, target.bufferState) {
-		target = from.bs
+	if target == nil || !slices.Contains(e.bufs, target) {
+		target = from.bs.bufferState
 	}
 	if e.shell != nil {
 		e.showError(errShellBusy)
@@ -626,8 +630,8 @@ func (e *Editor) startElevatedSave(from linePlace, a ex.Action, rest []ex.Action
 	cmds = append(cmds, TerminalCommand{Argv: argv("tee", pe.path), Input: data.Bytes(), PipeInput: true, DiscardOutput: true})
 	e.termJobs.seq++
 	job := &shellJob{
-		bs: target, client: e.op, waitScreen: e.waitScreen(), cancel: func() {}, terminal: true, id: e.termJobs.seq,
-		save: &elevatedSave{path: pe.path, own: pe.own, made: pe.dir, version: target.buf.Version(), skipped: pe.skipped, action: a, rest: rest, line: line, from: from},
+		bs: from.bs, client: e.op, waitScreen: e.waitScreen(), cancel: func() {}, terminal: true, id: e.termJobs.seq,
+		save: &elevatedSave{path: pe.path, buf: target, own: pe.own, made: pe.dir, version: target.buf.Version(), skipped: pe.skipped, action: a, rest: rest, line: line, from: from},
 	}
 	e.shell = job
 	h.RunInTerminal(TerminalJob{ID: job.id, Commands: cmds, Env: e.terminalEnv(e.op)})
@@ -648,7 +652,7 @@ func (e *Editor) startElevatedSave(from linePlace, a ex.Action, rest []ex.Action
 //
 // req: FR-79, FR-116
 func (e *Editor) elevatedDone(job *shellJob, r TerminalResult) {
-	s, bs := job.save, job.bs
+	s, bs := job.save, job.save.buf
 	if job.client.detached {
 		return
 	}
@@ -660,13 +664,13 @@ func (e *Editor) elevatedDone(job *shellJob, r TerminalResult) {
 	case r.Status != 0:
 		failed = fmt.Errorf("E212: %s を書けません: %s が %d を返しました", s.path, elev, r.Status)
 	}
-	if !slices.Contains(e.bufs, bs.bufferState) {
+	if !slices.Contains(e.bufs, bs) {
 		e.withView(job.client, func(e session) {
 			if failed != nil {
 				e.showError(failed)
 				return
 			}
-			e.dropRest(e.whyClosed(bs.bufferState), s.rest, s.line)
+			e.dropRest(e.whyClosed(bs), s.rest, s.line)
 		})
 		return
 	}
@@ -680,7 +684,7 @@ func (e *Editor) elevatedDone(job *shellJob, r TerminalResult) {
 		if bs.buf.Version() == s.version {
 			bs.buf.MarkSaved()
 			// 書いた中身は今のバッファと同じなので、:w と同じくアンドゥの履歴を残す（FR-165）。
-			undoNote = e.saveUndo(bs.bufferState)
+			undoNote = e.saveUndo(bs)
 		}
 		if st, err := statFile(s.path); err == nil {
 			bs.setDisk(st)
@@ -698,7 +702,7 @@ func (e *Editor) elevatedDone(job *shellJob, r TerminalResult) {
 		// ほかの client に出ている bs の失敗を替える（saveBuffer と同じ）。書き出しの間に bs が変わっていれば、書いたのは古い中身なので、
 		// 後から出た、新しい中身の保存の失敗を残す。
 		written := e.message
-		e.settleFailure(bs.bufferState, func() ui.Message { return written })
+		e.settleFailure(bs, func() ui.Message { return written })
 	}
 	// 書いたのは編集の前の中身なので、書き出しの間に bs が編集されていれば、閉じるか読み直すと編集を失う。行に記録し、続きの :q と :e を
 	// prepareAction が断る。別のファイルへの書き出しでは、編集した拡張機能がバッファのファイルへの保存も終えていれば、失うものは無い。

@@ -90,7 +90,7 @@ func (e *Editor) shrinkTab(bs *bufView) error {
 	default:
 		next = c.tabs[i-1]
 	}
-	e.enter(next)
+	e.enter(next.bufferState)
 	c.tabs = slices.Delete(c.tabs, i, i+1)
 	bs.place = atShrunk
 	f := &floatState{floatContent: &floatContent{kind: floatText, bs: bs}, title: e.bufferName(bs.bufferState), shrunk: true, tabIndex: i, center: true, focused: true}
@@ -129,10 +129,10 @@ func (e *Editor) expandFloat() (outcome, error) {
 		f.shrunk = false
 		e.closeFloat(true)
 		e.restoreTab(f.bs, f.tabIndex)
-		return e.enter(f.bs), nil
+		return e.enter(f.bs.bufferState), nil
 	}
 	f.scratch = false
 	e.closeFloat(true)
 	f.bs.role = roleFile
-	return e.enter(f.bs), nil
+	return e.enter(f.bs.bufferState), nil
 }

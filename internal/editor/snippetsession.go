@@ -18,7 +18,7 @@ import (
 // スニペット（snippet.go）は insertSnippet で確定のキーの中で入れ、提供者の返すスニペットの候補（FR-496）は、解決の待ちと追加の編集を
 // 挟むので、insertCandidate（insertcomplete.go）が同じ部品（planSnippet、startSnippet）で入れる。
 //
-// 入力位置は、バッファごとの移動の状態（snippetSession）の積み重ね（bufferState.snips）に持つ。スニペットの中で別のスニペットを確定すると
+// 入力位置は、入力を始めた表示ごとの移動の状態（snippetSession）の積み重ね（bufView.snips）に持つ。スニペットの中で別のスニペットを確定すると
 // 上に積み、内側の移動が終わると、外側の次の入力位置へ移れる。
 //
 //   - 位置のずらし方: バッファに入ったすべての編集（この client のキー、拡張機能の編集、整形）を、適用した順に commitChange から受けて
@@ -145,8 +145,8 @@ func (s *snippetSession) shift(ch buffer.Change, foreign bool) {
 	}
 }
 
-// shiftSnippets は、バッファ bs に適用した変更 ch で、入力位置をずらす。commitChange が、すべての変更について 1 回ずつ呼ぶ。
-func (bs *bufferState) shiftSnippets(ch buffer.Change) {
+// shiftSnippets は、表示 bs のバッファに適用した変更 ch で、入力位置をずらす。commitChange が、すべての変更について 1 回ずつ呼ぶ。
+func (bs *bufView) shiftSnippets(ch buffer.Change) {
 	for _, s := range bs.snips {
 		s.shift(ch, ch.After == bs.foreignEdit)
 	}
@@ -183,7 +183,7 @@ func (bs *bufView) settleSnippets() {
 }
 
 // topSnippet は、積み重ねの一番上の移動の状態を返す。無ければ nil である。
-func (bs *bufferState) topSnippet() *snippetSession {
+func (bs *bufView) topSnippet() *snippetSession {
 	if n := len(bs.snips); n > 0 {
 		return bs.snips[n-1]
 	}
@@ -244,7 +244,7 @@ func (p *snippetPlan) placed(bs *bufView, base buffer.Position, before uint64) b
 // 次の入力位置も選ぶ文字列も無ければ、始めない。
 //
 // req: FR-494, FR-495
-func (bs *bufferState) startSnippet(p *snippetPlan, base buffer.Position) {
+func (bs *bufView) startSnippet(p *snippetPlan, base buffer.Position) {
 	first := p.Stops[0]
 	s := &snippetSession{
 		version: bs.buf.Version(), start: base, end: p.at(base, len(p.Text)), selected: first.Start != first.End, done: len(p.Stops) == 1,

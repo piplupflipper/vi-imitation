@@ -562,7 +562,7 @@ func TestPendingKeyMovedTab(t *testing.T) {
 		}, after: "~", a: text, b: text},
 		{name: "空のバッファを別のファイルに使い直す", before: "x", act: open, after: "~", b: text},
 		{name: "外での変更の読み直し", file: "a.txt", before: "x", act: func(g *gapHarness) {
-			g.e.reloadFromDisk(g.e.cur, buffer.New("ONE\ntwo\nthree\nfour\n"))
+			g.e.reloadFromDisk(g.e.cur.bufferState, buffer.New("ONE\ntwo\nthree\nfour\n"))
 		}, after: "~", a: "NE\ntwo\nthree\nfour"},
 		{name: "拡張機能の編集", file: "a.txt", before: "j", act: func(g *gapHarness) {
 			bs := g.e.cur
@@ -619,9 +619,12 @@ func TestPendingKeyMovedTab(t *testing.T) {
 	}
 }
 
-// file は、作業ディレクトリのファイル name のバッファを返す。無ければ nil である。イベントループの goroutine で呼ぶ。
+// file は、作業ディレクトリのファイル name のタブの表示を返す。開いていなければ nil である。イベントループの goroutine で呼ぶ。
 func (g *gapHarness) file(name string) *bufView {
-	return g.e.findPath(filepath.Join(g.e.cfg.WorkDir, name)).viewOrNil()
+	if bs := g.e.findPath(filepath.Join(g.e.cfg.WorkDir, name)); bs != nil {
+		return bs.view
+	}
+	return nil
 }
 
 // openOther は、読み込んでいる client に、フォーカスのある 2 行のポップアップを出す。

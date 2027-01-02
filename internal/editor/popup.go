@@ -46,7 +46,7 @@ import (
 //
 // # タブとの行き来（FR-70）
 //
-// :popup は、カーソルのあるタブをポップアップへ縮める。縮めたバッファは、その client のタブとして数えたまま（owner を保ち、FR-62 の 1 対 1 を崩さない）
+// :popup は、カーソルのあるタブをポップアップへ縮める。縮めたバッファは、その client のタブとして数えたまま（atShrunk。FR-62 の 1 対 1 を崩さない）
 // タブの並びから外し、ポップアップを閉じたらタブの並びへ戻す。:tabopen は、ポップアップのバッファをタブへ広げる。
 // 「ポップアップで見る」の写し（FR-110）を広げたときは、写しを閉じて本物のファイルを開く。
 
@@ -137,7 +137,7 @@ func (e *Editor) focusFloat() {
 // プレビューにフォーカスを入れていたペインの部品（paneInput はキーのたびにフォーカスを入れ直す。FR-149）ではプレビュー、
 // 出力へフォーカスを移していた書き足すテキストと入力の行の組（FR-274）では出力である。
 func (e *Editor) partBuffer(f *floatState) *bufView {
-	if pv := f.preview.bs; f.con == nil && f.preview.focus && pv != nil && f.preview.owned && slices.Contains(e.bufs, pv.bufferState) {
+	if pv := f.preview.copied; f.con == nil && f.preview.focus && pv != nil && slices.Contains(e.bufs, pv.bufferState) {
 		return pv
 	}
 	return e.focusBuffer(f.floatContent)
@@ -250,12 +250,12 @@ func (e *Editor) firstTab() *bufView {
 
 // closeFloatsOf は、すべての client のポップアップのうち、バッファ bs を出しているか、bs のタブの上に開いたものを閉じる。
 // バッファを閉じる前に呼ぶ（closeBufferState）。
-func (e *Editor) closeFloatsOf(bs *bufView) {
+func (e *Editor) closeFloatsOf(bs *bufferState) {
 	for _, c := range slices.Clone(e.clients) {
 		if c.detached {
 			continue
 		}
-		if f := e.viewOf(c).float; f != nil && (f.base == bs || f.hasBuffer(bs)) {
+		if f := e.viewOf(c).float; f != nil && (f.base.bufferOrNil() == bs || f.hasBuffer(bs)) {
 			e.withView(c, func(e session) { e.closeFloat(true) })
 		}
 		for _, p := range slices.Clone(e.viewOf(c).panes) {
@@ -265,10 +265,10 @@ func (e *Editor) closeFloatsOf(bs *bufView) {
 		}
 		// プレビューに出している開いたバッファを閉じたら、プレビューを空にする（次の描画で開き直す。FR-149）。
 		if f := e.viewOf(c).float; f != nil {
-			f.preview.forget(bs.bufferState)
+			f.preview.forget(bs)
 		}
 		for _, p := range e.viewOf(c).panes {
-			p.preview.forget(bs.bufferState)
+			p.preview.forget(bs)
 		}
 	}
 }

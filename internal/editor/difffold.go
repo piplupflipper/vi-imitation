@@ -26,20 +26,26 @@ import (
 //
 // req: FR-507
 func (e *Editor) startFolds(s *diffSession) {
-	for _, bs := range s.bs {
-		bs.shiftPendingFolds(bs.state)
-	}
+	s.shiftPendingFolds()
 	s.folds = fold.NewPair(s.bs[0].folds, s.bs[1].folds, func() { e.freshDiff(s) })
 	for i, bs := range s.bs {
 		bs.diffFolds = s.folds.Table(i)
 	}
 }
 
+// shiftPendingFolds は、両側の範囲を、処理中の Feed がバッファへ適用した変更で、先にずらす（bufferState の shiftPendingFolds）。
+// 表示の無いバッファには、処理中の Feed が無い。
+func (s *diffSession) shiftPendingFolds() {
+	for _, bs := range s.bs {
+		if v := bs.view; v != nil {
+			bs.shiftPendingFolds(v.state)
+		}
+	}
+}
+
 // setFoldRows は、今のテキストで計算した差分の、両側の行の対応を、折りたたみに渡す。
 func (s *diffSession) setFoldRows() {
-	for _, bs := range s.bs {
-		bs.shiftPendingFolds(bs.state)
-	}
+	s.shiftPendingFolds()
 	var unchanged []fold.Span
 	for _, u := range s.layout[0].Unchanged(diffFoldContext) {
 		unchanged = append(unchanged, fold.Span(u))
@@ -81,14 +87,14 @@ func (s *diffSession) keepCursors(f func()) {
 	}
 	var closed, hidden [2]bool
 	for i, bs := range s.bs {
-		line := bs.state.Cursor().Line
+		line := bs.cursor().Line
 		var g fold.Span
 		g, closed[i] = s.folds.Table(i).ClosedAt(line)
 		hidden[i] = closed[i] && g.Start != line
 	}
 	f()
 	for i, bs := range s.bs {
-		t, line := s.folds.Table(i), bs.state.Cursor().Line
+		t, line := s.folds.Table(i), bs.cursor().Line
 		switch {
 		case !closed[i]:
 			t.Reveal(line)
@@ -118,7 +124,7 @@ func (s *diffSession) noteFolds() {
 // req: FR-507
 func (s *diffSession) settleSide(op *clientView) {
 	d := s.lastSide
-	if d >= 0 && s.bs[1-d].state.Cursor().Line != s.lastCur[1-d] {
+	if d >= 0 && s.bs[1-d].cursor().Line != s.lastCur[1-d] {
 		d = -1
 	}
 	s.lastSide = d
@@ -141,10 +147,10 @@ func (e *Editor) settleDiffCursors() {
 		for _, bs := range s.bs {
 			idle := true
 			if c := bs.tabOwner(); c != nil && c.attached() {
-				e.withView(c, func(e session) { idle = e.cur != bs || e.viewIdle() })
+				e.withView(c, func(e session) { idle = e.cur != bs.view || e.viewIdle() })
 			}
 			if idle {
-				bs.state.LeaveHidden()
+				bs.leaveHidden()
 			}
 		}
 	}

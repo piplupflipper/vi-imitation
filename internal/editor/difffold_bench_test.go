@@ -58,7 +58,7 @@ func diffFoldBenchEditor(b *testing.B, layout string) *Editor {
 	for i, c := range e.clients {
 		bs[i] = e.viewOf(c).cur
 	}
-	e.startDiff(bs[0], bs[1])
+	e.startDiff(bs[0].bufferState, bs[1].bufferState)
 	if layout != "none" {
 		for i := range bs {
 			lines := make([]string, bs[i].buf.LineCount())

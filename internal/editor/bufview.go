@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/input"
@@ -10,11 +11,30 @@ import (
 // bufView は、1 つの client が 1 つのバッファを見せている表示である。カーソル、選択、モードと、表示を持つ client は、ここに置く。
 // 本文、パス、設定の値、診断、折りたたみなど、バッファに付くものは、埋め込んだ bufferState が持つ。
 //
+// # 表示の無いバッファ
+//
+// 1 つのバッファの表示は、多くても 1 つである（bufferState.view。FR-62）。次のバッファには、表示が無い。どれも、利用者か拡張機能が
+// タブにすると（addTab）、表示を作る。拡張機能へは、バッファを開いたときに知らせてあるので（announce）、表示を作っても知らせ直さない。
+//
+//   - 拡張機能が editor/open の focus を偽にして開いた、画面に出さないバッファ（FR-109。offscreen.go）と、入力の途中の client へ
+//     focus を真にして開いたバッファ
+//   - 端末の接続が切れた client の、未保存の変更のあるバッファ（loseClient）
+//   - 拡張機能が buffer/create で作り、まだタブにしていないバッファ（diffstart.go）
+//
+// 表示が無い間は、最後のカーソルだけを bufferState.lastCursor に持ち、外からの編集でずらす。表示の有無によらずカーソルを読み書きするときは、
+// bufferState の cursor、setCursor、jumpTo などを使う。
+//
+// # 型の使い分け
+//
 // 関数の引数とフィールドの型は、次のとおりに決める。
 //
-//   - カーソル、選択、モード、State、持ち主の client のどれかを読み書きするものは、*bufView にする
-//   - 本文、パス、設定の値など、バッファに付くものだけを読み書きするものは、*bufferState にする
-//   - どのタブでもないバッファも受けるもの（Editor.bufs、findBuffer、applyExternal、closeBufferState など）は、*bufferState にする
+//   - 選択、モード、State、表示を持つ client のどれかを読み書きするものは、*bufView にする。必ず表示のあるものだけを受ける
+//   - 本文、パス、設定の値など、バッファに付くものだけを読み書きするものと、どのタブでもないバッファも受けるもの（Editor.bufs、findBuffer、
+//     enter、applyExternal、closeBufferState など）は、*bufferState にする
+//   - イベントをまたいで持ち、表示を終えた後も使うもの（見比べの組、待つだけの client のバッファなど）は、*bufferState にする。
+//     表示を終えると、前の *bufView は atNowhere になり、タブにし直しても別の *bufView になる
+//
+// 番号、パス、名前でバッファを探す関数は *bufferState を返し、nil は、見つからないことだけを表す。表示が無いことは inTab で調べる。
 type bufView struct {
 	*bufferState
 	// state は、表示の編集の状態である。名前の無い空のバッファを使い回すときは、作り直す（replaceBuffer）。
@@ -25,6 +45,8 @@ type bufView struct {
 	place viewPlace
 	// part は、部品の表示（atShrunk から atPreview まで）が出ている欄である。ほかの置き場所では使わない。
 	part viewPart
+	// snips は、スニペットの入力位置の移動の状態の積み重ねである（snippetsession.go。FR-495）。最後の要素が一番上（内側）で、無ければ nil である。
+	snips []*snippetSession
 }
 
 // viewPlace は、表示の置き場所である。
@@ -38,9 +60,10 @@ const (
 	// atFloat と atPane は、ポップアップの部品と、端末多重化ソフトのペインの部品である。
 	atFloat
 	atPane
-	// atPreview は、部品のプレビューの欄である。プレビューのために作った写しの表示だけが、この値になる（previewState.owned）。
+	// atPreview は、部品のプレビューの欄である。プレビューのために作った写しの表示だけが、この値になる（previewState.copied）。
+	// 開いているバッファをそのまま出すときは、表示を作らない（previewState.open）。
 	atPreview
-	// atNowhere は、どこにも置いていないことを表す。どのタブでもないバッファの表示と、別の client へ送る途中の表示の値である。
+	// atNowhere は、どこにも置いていないことを表す。終えた表示（endView）と、別の client へ送る途中で、タブの並びから外した表示の値である。
 	atNowhere
 )
 
@@ -75,12 +98,39 @@ const (
 // forPart は、部品に出すために作ったバッファかを返す。どのタブにもならず、:ls に出さず、状態のファイルに残さない。
 func (r bufferRole) forPart() bool { return r != roleFile }
 
-// newView は、バッファ bs の表示を、client c の置き場所 at に作る。カーソルは先頭に置く。
+// newView は、表示の無いバッファ bs の表示を、client c の置き場所 at に作る。カーソルは、最後のカーソルに置く。
+// 表示の無い間に隠した範囲の一覧が届いていれば、カーソルを隠した文字から動かす（FR-374）。
 func (e *Editor) newView(bs *bufferState, c *clientView, at viewPlace) *bufView {
 	v := &bufView{bufferState: bs, place: at}
 	bs.view = v
 	e.newState(v, c)
+	v.state.SetCursor(bs.lastCursor)
+	if bs.concealLater {
+		bs.concealLater = false
+		bs.concealArrived()
+	}
 	return v
+}
+
+// endView は、表示 v を終える。バッファには、最後のカーソルだけを残す。v がタブなら、呼び出し側が先にタブの並びから外す。
+//
+// 表示を終えるのは、バッファを閉じるとき（closeBufferState）と、バッファを残すとき（leaveView）で、どちらもここを通る。
+// v で期限 0 の結果（FR-18）を待っていれば、受ける表示が無くなるので、届いても捨てる。
+func (e *Editor) endView(v *bufView) {
+	v.lastCursor = v.state.Cursor()
+	v.place, v.part = atNowhere, viewPart{}
+	v.view = nil
+	if e.deferred != nil && e.deferred.bs == v {
+		e.deferred = nil
+	}
+}
+
+// leaveView は、バッファを開いたまま、表示 v を終える。先に、入力とビジュアルモードを終え、アンドゥの単位を閉じる
+// （command.State.SuspendMode）。閉じないと、この後に入る編集が、終える前の入力と同じ単位になり、1 回のアンドゥで両方が戻る。
+// v の問いと、再生と外部のコマンドの待ちは、呼び出し側が先に終える（removeClient）。
+func (e *Editor) leaveView(v *bufView) {
+	v.state.SuspendMode()
+	e.endView(v)
 }
 
 // newState は、表示 v の State を作り直し、client c に結び付ける（bind）。表示を作ったときと、バッファの中身を別のファイルのものに
@@ -214,22 +264,65 @@ func (bs *bufferState) tabOwner() *clientView { return bs.view.tabOwner() }
 // inTab は、バッファ bs がどれかの client のタブかを返す。
 func (bs *bufferState) inTab() bool { return bs.view.inTab() }
 
+// cursor は、バッファ bs のカーソルを返す。表示が無ければ、最後のカーソルである。
+func (bs *bufferState) cursor() buffer.Position {
+	if bs.view == nil {
+		return bs.lastCursor
+	}
+	return bs.view.state.Cursor()
+}
+
+// setCursor は、バッファ bs のカーソルを p へ移す。丸め方と、閉じた範囲の扱いは、表示の有無によらず command.State の SetCursor と同じである。
+func (bs *bufferState) setCursor(p buffer.Position) {
+	bs.updateCursor(func(st *command.State) { st.SetCursor(p) })
+}
+
+// jumpTo は、バッファ bs のカーソルを、利用者に見せる位置 p へ移す（command.State の JumpTo）。その行を隠している閉じた範囲を開く。
+func (bs *bufferState) jumpTo(p buffer.Position) {
+	bs.updateCursor(func(st *command.State) { st.JumpTo(p) })
+}
+
+// leaveHidden は、バッファ bs のカーソルが閉じた範囲の隠した行にあれば、残る行へ移す（command.State の LeaveHidden）。
+func (bs *bufferState) leaveHidden() { bs.updateCursor((*command.State).LeaveHidden) }
+
+// showCursorLine は、バッファ bs のカーソルの行が見えるまで、閉じた範囲を開く（command.State の ShowCursorLine）。
+func (bs *bufferState) showCursorLine() { bs.updateCursor((*command.State).ShowCursorLine) }
+
+// shiftCursor は、利用者の操作でない編集 eds を適用した後に、バッファ bs のカーソルをずらす（shiftKept）。
+// 表示があれば、選択の両端と、同時の入力の位置もずらす（command.State の ShiftPositions）。
+func (bs *bufferState) shiftCursor(eds []buffer.Edit) {
+	shift := func(p buffer.Position) (buffer.Position, bool) { return shiftKept(p, eds) }
+	if bs.view != nil {
+		bs.view.state.ShiftPositions(shift)
+		return
+	}
+	bs.lastCursor, _ = shift(bs.lastCursor)
+	bs.showCursorLine()
+}
+
+// updateCursor は、表示の State を受ける move で、バッファ bs のカーソルを動かす。
+// 表示が無ければ、最後のカーソルを入れた使い捨ての State を move に渡し、動かした後のカーソルを覚える。位置を丸める規則と、閉じた範囲の行を
+// 避ける規則を、表示があるときと同じにするためである。使い捨ての State にはキーを渡さないので、解釈の口と操作の表は持たせない。
+func (bs *bufferState) updateCursor(move func(st *command.State)) {
+	if bs.view != nil {
+		move(bs.view.state)
+		return
+	}
+	st := command.New(bs.buf, nil, nil)
+	st.Columns = ui.Columns{LineLayout: ui.LineLayout{TabStop: bs.tabWidth()}}
+	st.SetCursor(bs.lastCursor)
+	st.Folds = bs.shownFolds
+	move(st)
+	bs.lastCursor = st.Cursor()
+}
+
 // bufferOrNil は、表示 v のバッファを返す。v が nil なら nil を返す。
-// nil になりうる表示（裏のタブ、プレビューなど）を、バッファと比べるときに使う。
+// nil になりうる表示（裏のタブなど）を、バッファと比べるときに使う。
 func (v *bufView) bufferOrNil() *bufferState {
 	if v == nil {
 		return nil
 	}
 	return v.bufferState
-}
-
-// viewOrNil は、バッファ bs の表示を返す。bs が nil なら nil を返す。
-// 探して見つからなかったバッファ（findBuffer など）を、表示を受ける所へそのまま渡すときに使う。
-func (bs *bufferState) viewOrNil() *bufView {
-	if bs == nil {
-		return nil
-	}
-	return bs.view
 }
 
 // buffersOf は、表示の並び vs のバッファを、同じ順に並べた新しいスライスを返す。

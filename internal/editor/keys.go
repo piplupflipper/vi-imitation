@@ -965,7 +965,7 @@ func (e *Editor) handleResult(bs *bufView, res command.Result) error {
 			e.endReplay(bs, res.Remaining, err)
 		}
 	} else {
-		e.trackDeferred(bs.bufferState, res.Deferred)
+		e.trackDeferred(bs, res.Deferred)
 		e.dropOrphanReplay()
 	}
 	if res.Message.Text != "" {

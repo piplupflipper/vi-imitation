@@ -78,7 +78,7 @@ import (
 //
 // ファイルとディレクトリの中身は、編集を禁止したファイルでないバッファ（ポップアップのバッファと同じく :ls に出さない）にして出す。
 // ファイルの種類はファイルの名前から決めるので、tree-sitter が構文の色を付ける。開いているバッファ（ファイルのバッファを含む）は、
-// 写さずにそのバッファを出し、カーソルとスクロールだけをプレビューの側に持つ（previewState.owned が false）。
+// 写さずにそのバッファを出し、カーソルとスクロールだけをプレビューの側に持つ（previewState.copied が nil）。
 // プレビューのバッファは、別の項目のプレビューに替えたときと、ポップアップを閉じたときに閉じる。
 //
 // # フォーカス
@@ -113,10 +113,11 @@ type previewState struct {
 	gen uint64
 	// stop は、掛けたタイマーを止める。
 	stop func() bool
-	// bs は、出しているバッファである。owned なら、このプレビューのために作ったバッファで、替えるときと閉じるときに閉じる。
-	// owned でなければ、開いているバッファをそのまま出している。source は、bs の中身の出どころ（previewSource）である。
-	bs     *bufView
-	owned  bool
+	// bs は、出しているバッファである。無ければ nil である。source は、bs の中身の出どころ（previewSource）である。
+	// copied は、bs がこのプレビューのために作ったバッファなら、その表示（atPreview）である。替えるときと閉じるときに閉じる。
+	// nil なら、開いているバッファをそのまま出している。そのバッファには、タブの表示があるか、表示が無い。
+	bs     *bufferState
+	copied *bufView
 	source string
 	// line は、色を付ける行（0 から）で、負なら付けない。title は見出し、note は中身を出さない理由である。
 	line  int
@@ -126,7 +127,7 @@ type previewState struct {
 	id uint64
 	// focus は、フォーカスをプレビューへ移したことを表す。キーは bs の State へ入る。
 	focus bool
-	// anchor は、開いているバッファを出しているとき（owned でない）に、スクロール（scrollPreview）で動かした中身のカーソルの行で、
+	// anchor は、開いているバッファを出しているとき（copied が nil）に、スクロール（scrollPreview）で動かした中身のカーソルの行で、
 	// anchored がそれを持っていることを表す。持っていなければ、中身のカーソルは色を付ける行（line）に置く。
 	// 開いているバッファのカーソルはタブのカーソルなので動かさず、プレビューの側に持つ。出すものを替えたら捨てる。
 	anchor   int
@@ -135,10 +136,10 @@ type previewState struct {
 
 // forget は、閉じたバッファ bs をプレビューに出していれば、出していないことにする。次の描画で出し直す。
 func (p *previewState) forget(bs *bufferState) {
-	if p.bs.bufferOrNil() != bs {
+	if p.bs != bs {
 		return
 	}
-	p.bs, p.owned, p.source, p.key, p.focus = nil, false, "", "", false
+	p.bs, p.copied, p.source, p.key, p.focus = nil, nil, "", "", false
 }
 
 // previewRule は、設定の表の preview.* の今の値を返す（基本設計 7.3 の「エディタ全体」の項目は、使うたびに読む）。
@@ -354,22 +355,22 @@ func (e *Editor) loadPreview(c *clientView, f *floatState, gen uint64, pv *ext.V
 			line = *pv.Line
 		}
 		source := e.previewSource(pv)
-		if p.bs != nil && p.source == source && slices.Contains(e.bufs, p.bs.bufferState) {
+		if p.bs != nil && p.source == source && slices.Contains(e.bufs, p.bs) {
 			e.movePreviewLine(f, key, line, pv)
 			return
 		}
-		var open *bufView
+		var open *bufferState
 		if pv.Buffer != nil {
-			open = e.findBuffer(*pv.Buffer).viewOrNil()
+			open = e.findBuffer(*pv.Buffer)
 			if open == nil {
 				e.setPreview(f, key, previewContent{note: fmt.Sprintf("バッファ %d は開いていません", *pv.Buffer)}, nil, source)
 				return
 			}
 		} else if bs := e.findPath(e.absPath(pv.Path)); bs != nil && !bs.role.forPart() {
-			open = bs.view
+			open = bs
 		}
 		if open != nil {
-			e.setPreview(f, key, previewContent{line: line, title: e.previewTitle(e.bufferName(open.bufferState), open.path, line)}, open, source)
+			e.setPreview(f, key, previewContent{line: line, title: e.previewTitle(e.bufferName(open), open.path, line)}, open, source)
 			return
 		}
 		path := e.absPath(pv.Path)
@@ -420,17 +421,17 @@ func (e *Editor) movePreviewLine(f *floatState, key string, line int, pv *ext.Vi
 	p.line, p.anchored = line, false
 	name := ""
 	if p.bs.path == "" {
-		name = e.bufferName(p.bs.bufferState)
+		name = e.bufferName(p.bs)
 	}
 	path := p.bs.path
-	if p.owned && pv.Path != "" {
+	if p.copied != nil && pv.Path != "" {
 		path = e.absPath(pv.Path)
 	}
 	p.title = e.previewTitle(name, path, line)
 	e.noteListPreviewOpen(f)
-	if p.owned && p.bs.buf.LineCount() > 0 {
+	if p.copied != nil && p.bs.buf.LineCount() > 0 {
 		at := max(line, 0)
-		p.bs.state.SetCursor(buffer.Position{Line: min(at, p.bs.buf.LineCount()-1)})
+		p.copied.state.SetCursor(buffer.Position{Line: min(at, p.bs.buf.LineCount()-1)})
 	}
 	e.previewSeq++
 	p.id = e.previewSeq
@@ -455,7 +456,7 @@ type previewContent struct {
 // open が nil でなければ、開いているバッファ open をそのまま出す。そうでなく content.note が空なら、content.text を中身にした
 // 編集を禁止したファイルでないバッファを作る（ファイルの種類 content.fileType で拡張機能が起動して構文の色を付ける）。
 // フォーカスがプレビューにあれば、一覧へ戻してから替える。
-func (e *Editor) setPreview(f *floatState, key string, content previewContent, open *bufView, source string) {
+func (e *Editor) setPreview(f *floatState, key string, content previewContent, open *bufferState, source string) {
 	p := &f.preview
 	e.dropPreviewBuffer(f)
 	p.key, p.pending, p.loading = key, "", false
@@ -470,13 +471,13 @@ func (e *Editor) setPreview(f *floatState, key string, content previewContent, o
 	case key == "":
 		p.title = ""
 	case open != nil:
-		p.bs, p.owned, p.line = open, false, content.line
+		p.bs, p.line = open, content.line
 	case content.note == "":
 		bs := e.newPreviewBuffer(f, content.title, content.text, content.fileType)
 		if len(content.decorations) > 0 {
 			e.setPopupDecorations(bs.bufferState, content.decorations)
 		}
-		p.bs, p.owned, p.line = bs, true, content.line
+		p.bs, p.copied, p.line = bs.bufferState, bs, content.line
 		if content.dir {
 			p.line = -1
 		}
@@ -509,10 +510,10 @@ func (e *Editor) dropPreviewBuffer(f *floatState) {
 	if p.focus {
 		e.leavePreview(f)
 	}
-	bs, owned := p.bs, p.owned
-	p.bs, p.owned, p.source = nil, false, ""
-	if owned && bs != nil && slices.Contains(e.bufs, bs.bufferState) {
-		e.closeBufferState(bs.bufferState)
+	copied := p.copied
+	p.bs, p.copied, p.source = nil, nil, ""
+	if copied != nil && slices.Contains(e.bufs, copied.bufferState) {
+		e.closeBufferState(copied.bufferState)
 	}
 }
 
@@ -538,10 +539,10 @@ func (e *Editor) togglePreviewFocus(f *floatState) error {
 		e.leavePreview(f)
 		return nil
 	}
-	if p.bs == nil || !slices.Contains(e.bufs, p.bs.bufferState) {
+	if p.bs == nil || !slices.Contains(e.bufs, p.bs) {
 		return errors.New("プレビューに中身がありません")
 	}
-	if !p.owned {
+	if p.copied == nil {
 		src := p.bs
 		lines := make([]string, src.buf.LineCount())
 		for i := range lines {
@@ -551,10 +552,10 @@ func (e *Editor) togglePreviewFocus(f *floatState) error {
 		if n := bs.buf.LineCount(); n > 0 {
 			bs.state.SetCursor(buffer.Position{Line: min(max(p.line, 0), n-1)})
 		}
-		p.bs, p.owned = bs, true
+		p.bs, p.copied = bs.bufferState, bs
 	}
 	p.focus = true
-	e.switchFocus(p.bs)
+	e.switchFocus(p.copied)
 	return nil
 }
 
@@ -562,7 +563,7 @@ func (e *Editor) togglePreviewFocus(f *floatState) error {
 func (e *Editor) leavePreview(f *floatState) {
 	p := &f.preview
 	p.focus = false
-	if p.bs != nil && e.cur == p.bs {
+	if p.copied != nil && e.cur == p.copied {
 		e.switchFocus(f.bs)
 	}
 }
@@ -572,7 +573,7 @@ func (e *Editor) uiPreview(f *floatState) *ui.Preview {
 	p := &f.preview
 	out := &ui.Preview{ID: p.id, Title: p.title, Note: p.note, Line: -1, Focused: p.focus}
 	bs := p.bs
-	if bs == nil || !slices.Contains(e.bufs, bs.bufferState) {
+	if bs == nil || !slices.Contains(e.bufs, bs) {
 		out.Focused = false
 		return out
 	}
@@ -580,10 +581,10 @@ func (e *Editor) uiPreview(f *floatState) *ui.Preview {
 	if p.line >= 0 && n > 0 {
 		out.Line = min(p.line, n-1)
 	}
-	view := &ui.Content{Text: bs.buf, LineLayout: e.lineLayout(bs, false), Margins: e.margins(), Decorations: bs.decoView}
+	view := &ui.Content{Text: bs.buf, LineLayout: e.partLayout(bs), Margins: e.margins(), Decorations: bs.decoView}
 	switch {
-	case p.owned:
-		st := bs.state
+	case p.copied != nil:
+		st := p.copied.state
 		view.Cursor = st.Cursor()
 		if p.focus {
 			view.Mode = uiMode(st.Mode())
@@ -621,7 +622,7 @@ func (e *Editor) previewScrollAction(bs *bufferState, ref editcmd.Ref, n int) bo
 		return false
 	}
 	f := e.float
-	if f == nil || !f.focused || (f.bs.bufferState != bs && (!f.preview.focus || f.preview.bs.bufferOrNil() != bs)) {
+	if f == nil || !f.focused || (f.bs.bufferState != bs && (!f.preview.focus || f.preview.copied.bufferOrNil() != bs)) {
 		return true
 	}
 	e.scrollPreview(f, how, max(n, 1))
@@ -657,7 +658,7 @@ func (e *Editor) previewInsertKey(f *floatState, k editcmd.Key) bool {
 // req: FR-159
 func (e *Editor) scrollPreview(f *floatState, how string, n int) {
 	p := &f.preview
-	if !e.previewShown(f) || p.bs == nil || !slices.Contains(e.bufs, p.bs.bufferState) {
+	if !e.previewShown(f) || p.bs == nil || !slices.Contains(e.bufs, p.bs) {
 		return
 	}
 	sub := f.previewRenderer(e.renderer)
@@ -696,13 +697,13 @@ func (e *Editor) scrollPreview(f *floatState, how string, n int) {
 	// 動かす。PR #338 のレビューの推奨 3）。送る量（1 画面）は、#308 のとおり行の数で数える。
 	var ls scroll.Lines = uniformLines(lines)
 	if e.lineWrap() && sub.TextWidth() > 0 {
-		ls = previewLines{buf: p.bs.buf, wl: sub.WrapLines(e.lineLayout(p.bs, false))}
+		ls = previewLines{buf: p.bs.buf, wl: sub.WrapLines(e.partLayout(p.bs))}
 	}
 	v := scroll.View{Lines: ls, Height: rows, Margin: e.margins().Rows, Top: next}
-	if p.owned {
-		cur := p.bs.state.Cursor()
+	if p.copied != nil {
+		cur := p.copied.state.Cursor()
 		if l := v.CursorCorrect(cur.Line); l != cur.Line {
-			p.bs.state.SetCursor(buffer.Position{Line: l})
+			p.copied.state.SetCursor(buffer.Position{Line: l})
 		}
 		return
 	}

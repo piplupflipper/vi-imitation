@@ -365,7 +365,7 @@ func TestCreatedBufferDisposeLastWindow(t *testing.T) {
 		h.e.enter(bs)
 		c := h.e.view
 		c.tabs = slices.DeleteFunc(c.tabs, func(o *bufView) bool { return o == a })
-		a.place = atNowhere
+		h.e.leaveView(a)
 		id = uint64(bs.id)
 	})
 	h.keys(fmt.Sprintf(":fake.headdiff dispose %d<CR>", id))
@@ -600,7 +600,7 @@ func TestDiffStartDisposedBeforeAttach(t *testing.T) {
 
 // 新しい client が繋ぐ時点で、待っているバッファが閉じずに別の client のタブになっていた（diffAdopt が待ちを捨てる場合）も、
 // その client を断り、空のタブの client を残さない（#448 のレビューの推奨 3。#446）。
-// 待ちのバッファが別の client のタブになる経路（拡張機能の editor/open など）の代わりに、持ち主を直に入れて真似る。
+// 待ちのバッファが別の client のタブになる経路（拡張機能の editor/open など）の代わりに、直にタブへ足す。
 //
 // req: FR-318
 func TestDiffStartAdoptStale(t *testing.T) {
@@ -612,15 +612,12 @@ func TestDiffStartAdoptStale(t *testing.T) {
 	h.keys(":fake.headdiff base<CR>")
 	h.waitMessage("headdiff buf=")
 	call := waitSplit(t, calls)
-	var buf *bufView
 	h.e.do(func() {
-		buf = h.e.diff.pending.buf.view
-		buf.place = atTab
+		h.e.withView(h.clients()[0], func(e session) { e.addTab(e.diff.pending.buf) })
 	})
 	term := &exitTerm{fakeTerm: newFakeTerm()}
 	h.peers = append(h.peers, term.fakeTerm)
 	err := h.e.Attach(term, ClientInfo{ID: 2, Pane: "%2", WorkDir: dir, Env: call.env()})
-	h.e.do(func() { buf.place = atNowhere })
 	if !errors.Is(err, ErrSplitCanceled) {
 		t.Fatalf("Attach = %v, want ErrSplitCanceled", err)
 	}

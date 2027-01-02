@@ -360,13 +360,13 @@ func TestSnippetReload(t *testing.T) {
 	h.keys("<Esc>o")
 	h.expand(1)
 	h.steps(sessionStep{"x", "ab\n\t\n(x|)()"})
-	h.e.do(func() { h.e.reloadFromDisk(h.cur(), buffer.New("AB\n\t\n(x)()\n")) })
+	h.e.do(func() { h.e.reloadFromDisk(h.cur().bufferState, buffer.New("AB\n\t\n(x)()\n")) })
 	h.steps(sessionStep{"<Tab>", "AB\n\t\n(x\t|)()"})
 	// 本文の中の、入力位置の無い行だけが変わった読み直しでも終わる。
 	h.keys("<Esc>o")
 	h.expand(2)
 	h.steps(sessionStep{"x", "AB\n\t\n(x\t)()\n(x|\nmid\n)"})
-	h.e.do(func() { h.e.reloadFromDisk(h.cur(), buffer.New("AB\n\t\n(x\t)()\n(x\nMID\n)\n")) })
+	h.e.do(func() { h.e.reloadFromDisk(h.cur().bufferState, buffer.New("AB\n\t\n(x\t)()\n(x\nMID\n)\n")) })
 	h.steps(sessionStep{"<Tab>", "AB\n\t\n(x\t)()\n(x\t|\nMID\n)"}, sessionStep{"<Esc>3dd", "AB\n\t\n|(x\t)()"})
 
 	h.keys("<Esc>o")
@@ -374,7 +374,7 @@ func TestSnippetReload(t *testing.T) {
 	h.steps(sessionStep{"x", "AB\n\t\n(x\t)()\n(x|)()"})
 	h.e.do(func() {
 		bs := h.cur()
-		h.e.replaceBuffer(bs, buffer.New("new\n"))
+		h.e.replaceBuffer(bs.bufferState, buffer.New("new\n"))
 		if bs.snips != nil || bs.foreignEdit != 0 {
 			t.Errorf("差し替えた後も移動の状態が残る: %d 個、%d", len(bs.snips), bs.foreignEdit)
 		}

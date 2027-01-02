@@ -62,7 +62,7 @@ func (r *recRun) step(t *testing.T, s string) {
 	case "Bのタブの置き換え": // A を読み込んでいる間に、B のカーソルのあるタブの中身を置き換える（buffer/update と同じ）
 		r.h.e.do(func() {
 			bs := r.h.e.viewOf(r.h.clientOf(r.b.term)).cur
-			r.h.e.withView(r.h.clientOf(r.h.term), func(e session) { e.replaceBuffer(bs, buffer.New("new\nnew\n")) })
+			r.h.e.withView(r.h.clientOf(r.h.term), func(e session) { e.replaceBuffer(bs.bufferState, buffer.New("new\nnew\n")) })
 		})
 	default:
 		t.Fatalf("unknown step %q", s)
@@ -299,15 +299,14 @@ func TestRecorderResolveMoved(t *testing.T) {
 		var from, other *bufView
 		h.e.do(func() {
 			from = h.cur()
-			other = h.e.newUnnamedBuffer("other\n")
-			h.e.addTab(other)
+			other = h.e.addTab(h.e.newUnnamedBuffer("other\n"))
 		})
 		h.keys("qaimy_slo")
 		h.waitIMenu("my_slow")
 		h.keys("<Tab><CR>")
 		h.eventually("解決の待ち", func() bool { return h.clients()[0].resolveWait != nil })
 		if tt.moved {
-			h.e.do(func() { h.e.enter(other) })
+			h.e.do(func() { h.e.enter(other.bufferState) })
 		}
 		h.settleInsert()
 		h.keys("<Esc>lq")

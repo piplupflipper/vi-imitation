@@ -397,7 +397,7 @@ type Editor struct {
 	// nil なら op を使う。
 	focused *clientView
 	// shared は、全ての client とバッファで共有する編集の値（レジスター、直前の検索、ドットリピートの値など。FR-58）である。
-	// New が 1 つ作り、initState が全ての State に指させる。
+	// New が 1 つ作り、bufView.bind が全ての State に指させる。
 	shared *command.Shared
 	// searchRegexp は、検索の一致の色付け（uiSearch）が直前にコンパイルしたパターンである。
 	searchRegexp searchRegexp
@@ -549,10 +549,15 @@ type Editor struct {
 
 // bufferState は、開いているバッファ 1 つの状態である。カーソルとモードと、見せている client は、表示（bufView）が持つ。
 type bufferState struct {
-	// view は、このバッファの表示である（bufview.go）。newBuffer が作り、後から替えない。
+	// view は、このバッファの表示である（bufview.go）。どの client も見せていなければ nil である。
 	view *bufView
+	// lastCursor は、表示の無い間の、最後のカーソルである。表示がある間は使わない。読み書きは cursor、setCursor などのメソッドで行う。
+	lastCursor buffer.Position
+	// concealLater は、表示の無い間に隠した範囲の一覧（conceal/set）が届いたので、表示を作ったときに、カーソルを隠した文字から
+	// 動かすことを表す（concealArrived）。
+	concealLater bool
 	// offscreen は、拡張機能が editor/open（focus が false）で、どのタブにもしないまま開いた、画面に出さないバッファであることを表す
-	// （FR-109。offscreen.go）。拡張機能の buffer/save で書き出したら閉じる。タブにしたら下ろす（addTab）。
+	// （FR-109。offscreen.go）。拡張機能の buffer/save で書き出したら閉じる。タブにしたら下ろす（addTab）ので、真なら表示は無い。
 	offscreen bool
 	id        ext.BufferID
 	buf       *buffer.Buffer
@@ -599,8 +604,6 @@ type bufferState struct {
 	role bufferRole
 	// history は、直近の変更である（基本設計 6.7 の表示のデータ）。
 	history []buffer.Change
-	// snips は、スニペットの入力位置の移動の状態の積み重ねである（snippetsession.go。FR-495）。最後の要素が一番上（内側）で、無ければ nil である。
-	snips []*snippetSession
 	// foreignEdit は、最後に入った、利用者のキーでない変更（applyExternal と、補完の追加の編集）の後の版である。無ければ 0 である。
 	// shiftSnippets が、本文の外の利用者の編集と見分けるのに使う。
 	foreignEdit uint64
@@ -1008,7 +1011,7 @@ func (e *Editor) OpenWith(path string, readOnly bool) error {
 // req: FR-344
 func (e *Editor) StartLine(line int) {
 	if e.cur != nil {
-		startLine(e.cur, line)
+		startLine(e.cur.bufferState, line)
 	}
 }
 
@@ -1196,15 +1199,14 @@ func (e *Editor) do(f func()) {
 	}
 }
 
-// newBuffer は、利用者が開くバッファを作り（addBuffer）、表示を返す。カーソルのあるバッファがまだ無ければ、読み込んでいる client のタブにし、
-// カーソルのあるバッファにする。ほかのバッファがあるときは移らない（移るのは呼び出し側が enter で行う）。
-func (e *Editor) newBuffer(b *buffer.Buffer, path, fileType string) *bufView {
-	v := e.newView(e.addBuffer(b, path, fileType), e.view, atNowhere)
+// newBuffer は、利用者が開くバッファを作る（addBuffer）。カーソルのあるバッファがまだ無ければ、読み込んでいる client のタブにし、
+// カーソルのあるバッファにする。あれば、表示を作らず、移らない。表示を作って移るのは、呼び出し側が enter で行う。
+func (e *Editor) newBuffer(b *buffer.Buffer, path, fileType string) *bufferState {
+	bs := e.addBuffer(b, path, fileType)
 	if e.cur == nil {
-		e.addTab(v)
-		e.cur = v
+		e.cur = e.addTab(bs)
 	}
-	return v
+	return bs
 }
 
 // addBuffer は、表示の無いバッファを作り、開いた状態に加え、exthost へ知らせる。
@@ -1304,21 +1306,22 @@ func (e *Editor) absPath(path string) string {
 // focus が true ならカーソルのあるバッファにし、移る前の位置をジャンプリストに足す（enter）。
 // focus が true で、カーソルのあるバッファが起動したときの空の名前の無いバッファ（reusable）なら、
 // 新しい番号を作らずにそのバッファを開いたファイルのものにする（Vim と同じく、:ls に [No Name] を残さない）。
-func (e *Editor) openFile(path string, focus bool) (*bufView, error) {
+//
+// 返すバッファは、focus が false のときと、別の client のタブのとき（enter がその client へ頼む）も、読み込んでいる client のタブとは限らない。
+// 開いたばかりのバッファには、表示が無い。
+func (e *Editor) openFile(path string, focus bool) (*bufferState, error) {
 	bs, _, err := e.openPath(path, focus)
 	return bs, err
 }
 
 // openPath は、openFile の本体である。移る動作が別の client へ頼んだだけで戻ったか（enter の結果）も返す。
-func (e *Editor) openPath(path string, focus bool) (bs *bufView, out outcome, err error) {
+func (e *Editor) openPath(path string, focus bool) (bs *bufferState, out outcome, err error) {
 	abs := e.absPath(path)
-	for _, bs := range e.bufs {
-		if bs.path == abs {
-			if focus {
-				out = e.enter(bs.view)
-			}
-			return bs.view, out, nil
+	if bs := e.findPath(abs); bs != nil {
+		if focus {
+			out = e.enter(bs)
 		}
+		return bs, out, nil
 	}
 	// 状態は読む前に得る。読む間に書き換えられても、次の確認で変更として見つかる（読んだ後に得ると、その変更を見逃す）。
 	st, _ := statFile(abs)
@@ -1339,18 +1342,17 @@ func (e *Editor) openPath(path string, focus bool) (bs *bufView, out outcome, er
 	b.SetFixEndOfLine(e.fixEOL)
 	// req: FR-120
 	b.SetReadOnly(underReadOnlyPath(abs, e.cfg.ReadOnlyPaths))
-	prev := e.cur
-	if focus && reusable(prev.bufferOrNil()) {
+	if prev := e.cur.bufferOrNil(); focus && reusable(prev) {
 		// Vim 9.1 と同じく、移る前の位置（1 行目）をジャンプリストに足す。番号が同じなので、開いたファイルの 1 行目を指す。
-		e.markJumpAt(prev, prev.state.Cursor())
+		e.markJumpAt(e.cur, e.cur.state.Cursor())
 		prev.path = abs
 		// 使い回す前に名前の無いバッファで決めた設定の値は、開いたファイルへ引き継がない。
-		e.resetBufferOptions(prev.bufferState, b)
+		e.resetBufferOptions(prev, b)
 		e.replaceBuffer(prev, b)
 		prev.setDisk(st)
 		if e.restoreCursor(prev) && prev.inTab() {
 			// 新しいバッファは enter が画面の位置を決め直すが、使い回したバッファは移らないので、ここで戻した位置を中ほどに置く。
-			e.viewOf(prev.tabOwner()).renderer.EnterBuffer(b.LineCount(), prev.state.Cursor().Line)
+			e.viewOf(prev.tabOwner()).renderer.EnterBuffer(b.LineCount(), prev.cursor().Line)
 		}
 		return prev, outcome{}, nil
 	}
@@ -1373,24 +1375,26 @@ func reusable(bs *bufferState) bool {
 // アンドゥの履歴と、診断と印と色は消す。バージョン番号は、前の内容の番号の続きから数える。数え直すと、置き換える前の番号をもとに計算した
 // 編集（拡張機能の buffer/edit と応答、外部のコマンドの出力）が、番号の比較を通って、置き換えた後の内容に入る（#1157）。
 // カーソルの位置は引き継ぐ。記録している途中のマクロは client が持つので、作り直した State で続く。bs.path とファイルの種類（setFileType）は、呼ぶ前に新しい値にしておく。
-func (e *Editor) replaceBuffer(bs *bufView, b *buffer.Buffer) {
+func (e *Editor) replaceBuffer(bs *bufferState, b *buffer.Buffer) {
 	if err := e.host.CloseBuffer(bs.id); err != nil {
 		e.log.Error("buffer/close を送れない", "err", err)
 	}
-	e.shellReplaced(bs.bufferState)
+	e.shellReplaced(bs)
 	b.FollowVersion(bs.buf)
-	old := bs.state
+	cursor := bs.cursor()
 	bs.buf = b
-	bs.history = nil
-	bs.snips, bs.foreignEdit = nil, 0
+	bs.history, bs.foreignEdit = nil, 0
 	for _, k := range displayKindsEdgeFirst {
-		k.clear(bs.bufferState)
+		k.clear(bs)
 	}
-	bs.toldTooLarge = false
-	// 別の client のタブを置き換えることもある（拡張機能の buffer/update）ので、表示を持つ client のまま作り直す。
-	e.newState(bs, bs.client)
-	e.announce(bs.bufferState)
-	bs.state.SetCursor(old.Cursor())
+	bs.toldTooLarge, bs.concealLater = false, false
+	if v := bs.view; v != nil {
+		// 別の client のタブを置き換えることもある（拡張機能の buffer/update）ので、表示を持つ client のまま作り直す。
+		v.snips = nil
+		e.newState(v, v.client)
+	}
+	e.announce(bs)
+	bs.setCursor(cursor)
 }
 
 // detectFileType は、path のファイルの種類を判定する（基本設計 6.7 のファイルの種類の判定）。firstLine は、ファイルの内容の 1 行目である。

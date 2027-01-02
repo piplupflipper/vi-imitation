@@ -715,7 +715,7 @@ DAP の REPL も同じ設定で折り返す（2026-12-24、#830）。
 | 設定の切り替え | 描く前に、設定の今の値と比較（`syncConsoleWrap`） |
 | 速さ | カーソルから表示領域の行数の数倍までの行だけを計算 |
 
-`uiConsole` が出力の `ui.Content.Wrap` を立て、`screenLines` が、出力の表示領域（`consoleOutViewport`）を描く子の Renderer につなぐ。
+`uiConsole` が出力の `ui.Content.Wrap` を立て、`screenLines` が、出力の表示領域を描く子の Renderer（`bufView.renderer`）につなぐ。
 このため、描画、`gj` と `gk`、スクロール、クリックの位置は、同じ数え方になる。
 
 出力は、どの行も途中の見た目の行から見せる（`ui.Content.SmoothScroll`、`command.SmoothViewport`、`internal/scroll` の `smooth.go`）。

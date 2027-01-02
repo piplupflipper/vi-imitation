@@ -354,14 +354,14 @@ func (e *Editor) mergeHeldAppend(a *exthost.ViewAppend) bool {
 	return exthost.MergeInto(e.held.events, func(ev exthost.Event) exthost.Event { return ev }, nil, a)
 }
 
-// trackDeferred は、Feed などが保留した操作 d を、送った問い合わせと結びつける。
+// trackDeferred は、表示 bs の Feed などが保留した操作 d を、bs から送った問い合わせと結びつける。
 // 結びつく操作が無ければ（保留が失敗として扱われた場合）、問い合わせを取り消す。
-func (e *Editor) trackDeferred(bs *bufferState, d *command.Deferred) {
+func (e *Editor) trackDeferred(bs *bufView, d *command.Deferred) {
 	p := e.deferred
 	if p == nil || p.d != nil {
 		return
 	}
-	if d == nil || p.bs.bufferState != bs {
+	if d == nil || p.bs != bs {
 		p.q.Cancel()
 		e.deferred = nil
 		return
@@ -701,7 +701,7 @@ func (e *Editor) openFromCommand(extID string, bs *bufView, p ext.EditorOpenPara
 	}
 	same := (p.Buffer != nil && *p.Buffer == bs.id) || (p.Path != "" && p.Path == bs.path)
 	if same && (!p.Focus || e.cur == bs) {
-		e.moveCursor(bs, p, e.cur == bs)
+		e.moveCursor(bs.bufferState, p, e.cur == bs)
 		return nil
 	}
 	if !replaying || !p.Focus {
@@ -725,7 +725,7 @@ func (e *Editor) openFromCommand(extID string, bs *bufView, p ext.EditorOpenPara
 // 動かした先の行を隠している閉じた範囲は開く（command.State.JumpTo。Vim の 'foldopen' の tag と quickfix に当たる）。
 //
 // req: FR-468
-func (e *Editor) moveCursor(bs *bufView, p ext.EditorOpenParams, jump bool) bool {
+func (e *Editor) moveCursor(bs *bufferState, p ext.EditorOpenParams, jump bool) bool {
 	if p.Position == nil {
 		return false
 	}
@@ -733,9 +733,9 @@ func (e *Editor) moveCursor(bs *bufView, p ext.EditorOpenParams, jump bool) bool
 		return false
 	}
 	if jump {
-		e.markJumpAt(bs, bs.state.Cursor())
+		e.markJumpAt(bs.view, bs.cursor()) // カーソルのあるバッファなので、表示がある
 	}
-	bs.state.JumpTo(fromExtPos(*p.Position))
+	bs.jumpTo(fromExtPos(*p.Position))
 	return true
 }
 

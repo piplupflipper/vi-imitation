@@ -179,7 +179,7 @@ func (e *Editor) sendBlocked(from *clientView, tabs []*bufView) error {
 			return fmt.Errorf("%s はこの client のタブではないので送れません", e.bufferName(bs.bufferState))
 		}
 		for _, w := range e.waiters.list {
-			if !w.ended && slices.Contains(w.bufs, bs) {
+			if !w.ended && slices.Contains(w.bufs, bs.bufferState) {
 				return fmt.Errorf("%s は外のコマンド（git commit など）が閉じるのを待っているタブなので、送れません", e.bufferName(bs.bufferState))
 			}
 		}
@@ -281,7 +281,7 @@ func (e *Editor) showSent(from *clientView, tabs []*bufView, bs *bufView, to *cl
 			e.showLaterMessage(infoMessage(fmt.Sprintf("client %d から %s が届きました（入力の途中なのでタブは替えません）", asker, names)))
 			return
 		}
-		e.enter(bs)
+		e.enter(bs.bufferState)
 		e.showLaterMessage(infoMessage(fmt.Sprintf("client %d から %s が届きました", asker, names)))
 	})
 	pane := to.info.layoutPane()

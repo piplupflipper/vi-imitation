@@ -140,7 +140,7 @@ func TestDiffFoldClear(t *testing.T) {
 	h.e.do(func() {
 		s := h.e.diff.sessions[0]
 		h.checkDiffMask("消す前", ".......#--........", openB)
-		h.e.clearWithheld(s.bs[0].bufferState)
+		h.e.clearWithheld(s.bs[0])
 		if got := h.e.diffMask(0); got != openA {
 			t.Errorf("消した直後 = %s, want %s", got, openA)
 		}
@@ -170,7 +170,7 @@ func TestDiffFoldKeepsCursorHead(t *testing.T) {
 		h.checkDiffMask("一覧の前", "#-#--..", "#-#--..")
 		set(ext.FoldRange{StartLine: 0, EndLine: 6}, inner)
 		h.checkDiffMask("外側が広がった後", "..#--..", "..#--..")
-		if c := h.e.diff.sessions[0].bs[0].state.Cursor().Line; c != 2 {
+		if c := h.e.diff.sessions[0].bs[0].view.state.Cursor().Line; c != 2 {
 			t.Errorf("カーソルの行 = %d, want 2", c)
 		}
 	})

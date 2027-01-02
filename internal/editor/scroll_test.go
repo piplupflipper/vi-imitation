@@ -943,7 +943,7 @@ func TestScrollInPopupAndPreview(t *testing.T) {
 		state := func() (top, rows, line int, ok bool) {
 			h.e.do(func() {
 				top, rows, ok = previewTop(h.e, f)
-				line = f.preview.bs.state.Cursor().Line
+				line = f.preview.bs.view.state.Cursor().Line
 			})
 			return top, rows, line, ok
 		}

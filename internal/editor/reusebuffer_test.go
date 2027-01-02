@@ -174,7 +174,7 @@ func TestReusedBufferVersion(t *testing.T) {
 				t.Errorf("前の番号 %d の診断を受け付けた", v)
 			}
 			ver := ext.Version(v)
-			if h.e.moveCursor(bs, ext.EditorOpenParams{Position: &ext.Position{Line: 1}, Version: &ver}, false) {
+			if h.e.moveCursor(bs.bufferState, ext.EditorOpenParams{Position: &ext.Position{Line: 1}, Version: &ver}, false) {
 				t.Errorf("前の番号 %d の位置へカーソルを動かした", v)
 			}
 		}
