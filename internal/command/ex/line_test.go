@@ -99,6 +99,40 @@ func TestLineRest(t *testing.T) {
 	}
 }
 
+// QuitNext は、次のコマンドが、範囲の無い :q かを、Execute と同じ名前の読み方で返す。
+//
+// req: FR-08
+func TestLineQuitNext(t *testing.T) {
+	for _, tt := range []struct {
+		rest string
+		want bool
+	}{
+		{"q", true},
+		{" : quit|1d", true},
+		{"q!|w", true},
+		{"|qui", true},
+		{"qa", false},
+		{"2q", false},
+		{"wq", false},
+		{"bd", false},
+		{"1d|q", false},
+		{"s/q/x/", false},
+		{"", false},
+		{`"q`, false},
+	} {
+		l := NewLine("w|" + tt.rest)
+		if l.QuitNext() {
+			t.Errorf(":w|%s: 実行の前に真", tt.rest)
+		}
+		if _, err := Execute(buffer.New("a\n"), nil, 0, l); err != nil {
+			t.Fatalf(":w|%s: %v", tt.rest, err)
+		}
+		if got := l.QuitNext(); got != tt.want {
+			t.Errorf(":w|%s: QuitNext = %v, want %v", tt.rest, got, tt.want)
+		}
+	}
+}
+
 // 書き出しの間に編集されたと記録したバッファでは、! の無い :q と読み直しの :e を E37 にせず、断るのを呼び出し側に任せる。
 // 記録を消すか、別のバッファなら、未保存の変更で E37 にする。
 //

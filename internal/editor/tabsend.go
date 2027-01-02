@@ -3,7 +3,6 @@ package editor
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -63,7 +62,7 @@ func (e *Editor) tabSend(bs *bufferState, a ex.Action) (outcome, error) {
 	}
 	// 最後のタブを送ったら、この client は終わる（quit）ので、知らせは出す先が無い。
 	e.message = infoMessage(text)
-	return handedOff(fmt.Sprintf("%s を client %d へ送ったので", filepath.Base(e.bufferName(bs)), to.info.ID)), nil
+	return handedOff(e.bufferName(bs), fmt.Sprintf(" を client %d へ送ったので", to.info.ID)), nil
 }
 
 // tabNames は、タブ tabs の名前（bufferName）を「、」でつないで返す。

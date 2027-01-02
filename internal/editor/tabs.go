@@ -43,10 +43,11 @@ func (c *clientView) own(bs *bufferState) {
 // バッファは起動したときの名前の無いバッファと同じもの（行の無い空のバッファ。種類は空）で、:w ファイル で名前を付け、
 // :set filetype= で種類を決められる。:e ファイル で開くタブと同じく、移る前の位置をジャンプリストに足し、裏のバッファにする（enter）。
 // カーソルのあるタブが起動したときの空のバッファでも、使い直さずに新しいタブを足す（Vim 9.1 の :tabnew と同じ）。
+// 返す値は、enter のものである。
 //
 // req: FR-151
-func (e *Editor) newTab() {
-	e.enter(e.newUnnamedBuffer(""))
+func (e *Editor) newTab() outcome {
+	return e.enter(e.newUnnamedBuffer(""))
 }
 
 // newUnnamedBuffer は、text を中身にする名前の無いバッファを作る（タブにはしない）。

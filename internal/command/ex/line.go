@@ -29,6 +29,8 @@ type Line struct {
 	edited []*buffer.Buffer
 	// interrupted は、この行の動作の途中で、利用者が待ちをやめたかである（NoteInterrupted）。
 	interrupted bool
+	// left は、待つ間に、行を打った画面が替わった理由の文である（NoteLeft）。替わっていなければ空である。
+	left string
 }
 
 // NewLine は、コマンドラインの文字列 cmdline を、先頭のコマンドから実行する Line を返す。
@@ -63,6 +65,24 @@ func (l *Line) NoteInterrupted() { l.interrupted = true }
 
 // Interrupted は、この行の動作の途中で、利用者が待ちをやめたか（NoteInterrupted）を返す。
 func (l *Line) Interrupted() bool { return l.interrupted }
+
+// NoteLeft は、この行の動作が問いか端末を渡した書き出しを待つ間に、行を打った画面が、行の動作によらずに替わったことを記録する。
+// why は、利用者への知らせに使う理由の文である。呼び出し側は、行の残りを実行しない。続けて何度待っても判定できるように、行が持つ。
+func (l *Line) NoteLeft(why string) { l.left = why }
+
+// Left は、NoteLeft で記録した理由の文を返す。記録が無ければ空を返す。
+func (l *Line) Left() string { return l.left }
+
+// QuitNext は、次に実行するコマンドが、範囲の無い :q（省略形と ! の付いたものを含む）かを返す。
+// 名前は、Execute と同じ読み方で読み、本体の Ex コマンドの表で引く。別名は :q とみなさない。
+func (l *Line) QuitNext() bool {
+	rest, ok := l.Rest()
+	if !ok {
+		return false
+	}
+	cmd := lookup(readName(&scanner{src: rest}))
+	return cmd != nil && cmd == lookup("quit")
+}
 
 // Did は、呼び出し側が、この行の動作 a を行い終えたことを記録する。
 func (l *Line) Did(a Action) { l.done = append(l.done, a) }

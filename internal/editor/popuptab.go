@@ -38,10 +38,11 @@ func (e *Editor) floatAction(bs *bufferState, a ex.Action) (outcome, error) {
 		case f.focused && f.kind == floatConsole:
 			// 書き足すテキストと入力の行の組では、出力と入力の行の間でフォーカスを移す（FR-274）。
 			e.toggleConsoleFocus(f)
-			return outcome{}, nil
 		case f.focused && e.previewShown(f):
 			// プレビューを出している窓では、一覧（入力の行）とプレビューの間でフォーカスを移す（FR-149）。
-			return outcome{}, e.togglePreviewFocus(f)
+			if err := e.togglePreviewFocus(f); err != nil {
+				return outcome{}, err
+			}
 		case f.focused && f.center:
 			// 中央のポップアップは、開いている間はそれだけを操作する（FR-68）。
 			return outcome{}, errors.New("中央のポップアップからは移れません（<Esc> で閉じます）")
@@ -50,9 +51,12 @@ func (e *Editor) floatAction(bs *bufferState, a ex.Action) (outcome, error) {
 		default:
 			e.focusFloat()
 		}
-		return outcome{}, nil
+		return movedTo(e.cur), nil
 	case ex.PopupShrink:
-		return outcome{}, e.shrinkTab(bs)
+		if err := e.shrinkTab(bs); err != nil {
+			return outcome{}, err
+		}
+		return movedTo(bs), nil
 	case ex.PopupExpand:
 		return e.expandFloat()
 	}
@@ -116,6 +120,9 @@ func (e *Editor) expandFloat() (outcome, error) {
 		target := *f.peek
 		e.closeFloat(true)
 		_, _, out, err := e.openTarget(target)
+		if out.stop == stopNone {
+			out.next = e.cur // 本物がポップアップの下のタブなら、openTarget は移らない
+		}
 		return out, err
 	case f.shrunk:
 		f.shrunk = false

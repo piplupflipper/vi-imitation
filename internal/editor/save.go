@@ -51,15 +51,21 @@ func (e *Editor) endsServer() bool {
 // ! が無く、閉じると server が終わるとき（最後の client の最後のタブ）は、Vim 9.1 の :q と同じく、
 // 他に未保存の変更のあるバッファがあれば E162 で閉じない。
 //
+// カーソルが bs にあれば、閉じて移った先を outcome の next に入れて返す。待つ間に画面が替わっていれば、bs を閉じるだけで、移らない。
+//
 // req: FR-64, FR-114
-func (e *Editor) quitTab(bs *bufferState, force bool) error {
+func (e *Editor) quitTab(bs *bufferState, force bool) (outcome, error) {
 	if !force && len(e.view.tabs) <= 1 && e.endsServer() {
 		if err := e.checkOthersSaved(bs, e.bufs); err != nil {
-			return err
+			return outcome{}, err
 		}
 	}
+	here := e.cur == bs
 	e.closeBufferState(bs)
-	return nil
+	if here {
+		return movedTo(e.cur), nil
+	}
+	return outcome{}, nil
 }
 
 // quitsServer は、:qa、:wqa、:xa の範囲を server に繋いだすべての編集の client に広げるか（設定 quitAll.allClients。FR-399）を返す。
@@ -326,10 +332,16 @@ func (e *Editor) focusedFloatOf(bs *bufferState) *floatState {
 
 // doAction は、Ex コマンドが求めるエディタの動作を 1 つ行う（:w、:q、:e）。
 // 成り立った動作が、操作した client の中で済んだか、別の所へ頼んだだけかは、動作の側が outcome で返す。別の所へ頼むだけで戻る動作を足すときは、
-// その動作の関数から handedOff を返す。
+// その動作の関数から handedOff を返す。カーソルを別のバッファへ移す動作を足すときは、movedTo を返す。
 // ファイルの引数（:w、:e、:tab.new、:diffsplit の File）の先頭の "~" と環境変数は、ex が展開している（ex.State.FileEnv。FR-200）。
-func (e *Editor) doAction(bs *bufferState, a ex.Action) (outcome, error) {
+func (e *Editor) doAction(bs *bufferState, a ex.Action) (out outcome, err error) {
 	if f := e.focusedFloatOf(bs); f != nil {
+		typed := bs
+		defer func() {
+			if bs != typed && out.next == nil {
+				out.next = bs // ポップアップを閉じて、下のタブで行った動作
+			}
+		}()
 		// フォーカスのあるポップアップの中で打った、タブに関わるコマンド（popup.go）。
 		if err := consoleFileAction(f, a); err != nil {
 			return outcome{}, err
@@ -338,11 +350,11 @@ func (e *Editor) doAction(bs *bufferState, a ex.Action) (outcome, error) {
 		case ex.ActionQuit:
 			// Vim で浮かべた窓を :q で閉じるのと同じく、ポップアップを閉じる。:popup で縮めたタブは、閉じずにタブの並びへ戻す。
 			e.closeFloat(true)
-			return outcome{}, nil
+			return movedTo(e.cur), nil
 		case ex.ActionBufferDelete:
 			if a.Count == 0 && a.Text == "" {
 				e.closeFloat(true)
-				return outcome{}, nil
+				return movedTo(e.cur), nil
 			}
 		case ex.ActionTabSend:
 			// 送るのは開いたときのタブなので、利用者が見ているポップアップのバッファ（:popup で縮めたタブなど）と違うものが動く。
@@ -373,7 +385,7 @@ func (e *Editor) doAction(bs *bufferState, a ex.Action) (outcome, error) {
 	case ex.ActionWrite:
 		return e.write(bs, a)
 	case ex.ActionQuit:
-		return outcome{}, e.quitTab(bs, a.Force)
+		return e.quitTab(bs, a.Force)
 	case ex.ActionQuitAll:
 		return outcome{}, e.quitAll(bs, a.Force)
 	case ex.ActionWriteAll:
@@ -384,12 +396,11 @@ func (e *Editor) doAction(bs *bufferState, a ex.Action) (outcome, error) {
 	case ex.ActionDiff:
 		return e.diffCommand(bs, a)
 	case ex.ActionBufferDelete:
-		return outcome{}, e.deleteBuffer(bs, a)
+		return e.deleteBuffer(bs, a)
 	case ex.ActionEdit:
 		return e.edit(bs, a)
 	case ex.ActionTabNew:
-		e.newTab()
-		return outcome{}, nil
+		return e.newTab(), nil
 	case ex.ActionTabSend:
 		return e.tabSend(bs, a)
 	case ex.ActionTabSplit:

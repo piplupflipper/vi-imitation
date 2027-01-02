@@ -528,13 +528,17 @@ func (e *Editor) handleKey(k editcmd.Key) {
 	e.dismissFloat(k)
 	if e.confirming.ex != nil {
 		// 答えは、問いを出したバッファの State へ渡す。問いの間は拡張機能のイベントを取っておくので、そのバッファと範囲は変わっていない。
-		cf, bs := e.confirming.ex, e.confirming.buf
-		e.confirming.ex, e.confirming.buf = nil, nil
+		// 待つだけの client がファイルを開いて、画面が替わっていれば、答えが y でも実行しない（resumeLine と同じ）。
+		cf, at := e.confirming.ex, e.confirming.at
+		e.confirming.ex, e.confirming.at = nil, linePlace{}
 		e.message = noMessage
-		yes := k == editcmd.Rune('y')
-		_ = e.handleResult(bs, bs.state.Confirm(cf, yes)) // 失敗は handleResult が知らせる
-		if !yes {
-			e.message = warnMessage("範囲を入れ替えなかったので、実行していません: " + cf.Refused())
+		why := e.whyLeft(at)
+		if k != editcmd.Rune('y') {
+			why = "範囲を入れ替えなかったので"
+		}
+		_ = e.handleResult(at.bs, at.bs.state.Confirm(cf, why == "")) // 失敗は handleResult が知らせる
+		if why != "" {
+			e.message = warnMessage(why + "、実行していません: " + cf.Refused())
 		}
 		return
 	}
@@ -989,7 +993,7 @@ func (e *Editor) handleResult(bs *bufferState, res command.Result) error {
 	switch {
 	case res.Confirm != nil && !actionFailed:
 		// Err は確認を求めた E493 なので知らせず、問いを出す（render）。
-		e.confirming.ex, e.confirming.buf = res.Confirm, bs
+		e.confirming.ex, e.confirming.at = res.Confirm, e.linePlace(bs)
 	case res.Err != nil && !switched && !shellPending && !queryPending && !actionFailed:
 		e.reportError(res.Err)
 	}
@@ -1009,16 +1013,18 @@ func (e *Editor) handleResult(bs *bufferState, res command.Result) error {
 		e.endReplay(bs, shellRest, command.ErrFailed) // 左の動作の失敗は、runActions が知らせた
 	}
 	e.doPendingOpens()
+	if switched {
+		next = e.switchedTo(res.Err)
+	}
 	if switched && len(res.Remaining) > 0 {
-		if e.cur == bs && !replaced {
+		if next == bs && !replaced {
 			e.endReplay(bs, res.Remaining, command.ErrFailed) // 移った先が無いので、続けられない
 			return nil
 		}
-		next = e.cur
 		return e.handleResult(next, next.state.ContinueReplay(res.Remaining))
 	}
 	if switched {
-		next, res.Err = e.cur, nil
+		res.Err = nil
 	}
 	if res.Line != nil && res.Err == nil && !actionFailed {
 		return e.continueLine(next, res.Line)

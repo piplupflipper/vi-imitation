@@ -7,11 +7,11 @@ import (
 
 // editorConfirm は、本体の確認の問い（Ex の確認と、本体の問い）の状態である（Editor.confirming）。本体の全体で 1 つだけ持つ。
 // 問いを出している client は、拡張機能の問い（Editor.extAsk）と共用の Editor.asker が持つ。
-// 読み書きするのはイベントループの goroutine だけである。3 つとも、ゼロ値（nil）から始まる。
+// 読み書きするのはイベントループの goroutine だけである。3 つとも、ゼロ値から始まる。
 type editorConfirm struct {
-	// ex と buf は、表示中の Ex の確認の問いと、問いを出したバッファである。
-	ex  *ex.Confirm
-	buf *bufferState
+	// ex と at は、表示中の Ex の確認の問いと、問いを出したときのカーソルのあるバッファである。
+	ex *ex.Confirm
+	at linePlace
 	// prompt は、表示中の本体の問い（外で変わったファイルへの :w の確認、W11〜W13）である。
 	prompt *prompt
 }

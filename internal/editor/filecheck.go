@@ -103,7 +103,7 @@ func (e *Editor) promptKey(k editcmd.Key) {
 }
 
 // runActions は、行 line の Ex コマンドが求めた動作（:w、:q、:e など）を順に行う。すべて行えたら ok は true で、next は、行の残りを
-// 実行するバッファである。動作がカーソルのあるバッファを替えたら替えた先、替えなければ bs になる。
+// 実行するバッファである。動作の結果が移った先（outcome の next）を持てばそのバッファ、持たなければ bs になる。
 // 動作が失敗したら誤りを知らせ、残りの動作と行の残りを捨てて false を返す（Vim は :w が失敗すると右のコマンドを実行しない）。
 // :w が外での変更を見つけたら、書き込むかを問い（askWrite）、残りは答えが y のときに行う。このときも false を返す。
 // 動作が、残りを続けない形で済んだ（lineStop）ら、残りを実行しなかったことを知らせて false を返す。
@@ -120,7 +120,6 @@ func (e *Editor) runActions(bs *bufferState, acts []ex.Action, line *command.ExL
 			out outcome
 			err error
 			pe  *permissionError
-			cur = e.cur
 		)
 		acts, out, err = e.runAction(bs, acts, i, line)
 		a := acts[i]
@@ -130,8 +129,8 @@ func (e *Editor) runActions(bs *bufferState, acts []ex.Action, line *command.ExL
 				e.tellStopped(s)
 				return next, false
 			}
-			if e.cur != cur {
-				next = e.cur
+			if out.next != nil {
+				next = out.next
 			}
 			continue
 		case errors.Is(err, errChangedOnDisk):
@@ -150,8 +149,9 @@ func (e *Editor) runActions(bs *bufferState, acts []ex.Action, line *command.ExL
 // runAction は、バッファ bs で打った行 line が求めた動作 acts の i 番目を、待つ間に届いた編集を失わないかを確かめてから（prepareAction）行い、
 // 結果を行に記録する。返す acts は、i 番目の前に動作を足すことがある。そのときの i 番目は、足した動作である。
 //
-//   - 成り立ったら、行い終えた動作として記録する（ex.Line の Did）。ファイルと同じ中身にしたバッファ（outcome の synced）では、
-//     前の書き出しの間に編集された記録（ex.Line の NoteEdited）を消す
+//   - 成り立ったら、行い終えた動作として記録する（ex.Line の Did）
+//   - ファイルと同じ中身にしたバッファ（outcome の synced）では、動作の成否によらず、前の書き出しの間に編集された記録（ex.Line の NoteEdited）を
+//     消す。:wa が、書き終えた後に、ほかのバッファの問いで止まったときも、書き終えたバッファは失うものが無いためである
 //   - 利用者が <C-c> で待ちをやめたら、動作の成否によらず記録する（ex.Line の NoteInterrupted）。問いの答えの後に書けたときも、残りを止めるためである
 func (e *Editor) runAction(bs *bufferState, acts []ex.Action, i int, line *command.ExLine) ([]ex.Action, outcome, error) {
 	acts, err := e.prepareAction(bs, acts, i, line)
@@ -162,20 +162,24 @@ func (e *Editor) runAction(bs *bufferState, acts []ex.Action, i int, line *comma
 	if out.stop == stopInterrupted {
 		line.NoteInterrupted()
 	}
+	for _, o := range out.synced {
+		line.NoteEdited(o.buf, false)
+	}
 	if err != nil {
 		return acts, out, err
 	}
 	line.Did(acts[i])
-	for _, o := range out.synced {
-		line.NoteEdited(o.buf, false)
-	}
 	return acts, out, nil
 }
 
-// resumeLine は、問いか端末を渡した書き出しを待つために止めた行 line を続ける。残りの動作 acts をバッファ bs で行い、
-// すべて成り立ったら、行の残りを実行する。
-func (e *Editor) resumeLine(bs *bufferState, acts []ex.Action, line *command.ExLine) {
-	if next, ok := e.runActions(bs, acts, line); ok {
+// resumeLine は、問いか端末を渡した書き出しを待つために、at で止めた行 line を続ける。止めたコマンドの残りの動作 acts（:wq の :q など）を、
+// 行を打ったバッファで行い、すべて成り立ったら、行の残りを実行する。
+// 待つ間に、行を打った画面が替わっていれば（whyLeft）、そのことを行に記録する（ex.Line の NoteLeft）。行の残りは continueLine が止める。
+func (e *Editor) resumeLine(at linePlace, acts []ex.Action, line *command.ExLine) {
+	if why := e.whyLeft(at); why != "" {
+		line.NoteLeft(why)
+	}
+	if next, ok := e.runActions(at.bs, acts, line); ok {
 		_ = e.continueLine(next, line) // 失敗は handleResult が知らせる
 	}
 }
@@ -184,6 +188,10 @@ func (e *Editor) resumeLine(bs *bufferState, acts []ex.Action, line *command.ExL
 // 残りが無いか、前の動作（:q など）で client が終わるなら、何もしない。
 // bs が閉じていて、カーソルが別のバッファにあれば（権限を上げた書き出しの間にタブが替わった :w|q|1d の 1d）、残りを実行せずに知らせる。
 //
+// 待つ間に、行を打った画面が替わっていれば（ex.Line の Left）、替わった先が :b の移る先と同じでも、残りを実行せずに知らせる。
+// 次のコマンドが :q なら実行する。利用者が指した bs のタブを閉じるだけで、本文もファイルも変えないためである。ただし、カーソルが bs にあれば、
+// bs が別のファイルに使い直されたか、次の待ちの間に画面が元へ戻ったので、:q も実行しない。
+//
 // req: FR-08
 func (e *Editor) continueLine(bs *bufferState, line *command.ExLine) error {
 	if !line.More() || e.quit {
@@ -191,6 +199,10 @@ func (e *Editor) continueLine(bs *bufferState, line *command.ExLine) error {
 	}
 	if bs != e.cur && !slices.Contains(e.bufs, bs) {
 		e.dropRest(e.whyClosed(bs), nil, line)
+		return nil
+	}
+	if why := line.Left(); why != "" && (bs == e.cur || !line.QuitNext()) {
+		e.dropRest(why, nil, line)
 		return nil
 	}
 	return e.handleResult(bs, bs.state.ContinueLine(line))
@@ -202,13 +214,14 @@ func (e *Editor) continueLine(bs *bufferState, line *command.ExLine) error {
 //
 // req: FR-08
 func (e *Editor) askWrite(bs *bufferState, a ex.Action, rest []ex.Action, line *command.ExLine) {
+	at := e.linePlace(bs)
 	e.confirming.prompt = &prompt{
 		text: "警告: 読み込んだ後にファイルが変更されています!!! 本当に書き込みますか (y/n)?",
 		answer: func(k editcmd.Key) bool {
 			switch k {
 			case editcmd.Rune('y'):
 				a.Force = true
-				e.resumeLine(bs, append([]ex.Action{a}, rest...), line)
+				e.resumeLine(at, append([]ex.Action{a}, rest...), line)
 			case editcmd.Rune('n'), editcmd.Esc:
 				e.dropRest("書き込まなかったので", rest, line)
 			default:
