@@ -84,7 +84,7 @@ func (e *Editor) withView(c *clientView, f func(e session)) {
 //
 // req: FR-63, FR-354
 func (e *Editor) focusOwner(bs *bufView) bool {
-	o := bs.owner
+	o := bs.tabOwner()
 	// ポップアップの中の client（FR-354）は、その client からも、その client へもフォーカスを移さない。
 	// 下のペインと同じ識別子なので、移しても画面は変わらない（#325 の 2 件目）。
 	from := e.view.info.layoutPane()
@@ -144,7 +144,7 @@ func (e *Editor) removeTab(bs *bufView) {
 	if bs == e.cur {
 		var next *bufView
 		switch {
-		case e.alt != nil && e.alt != bs && e.alt.owner == c:
+		case e.alt != nil && e.alt != bs && e.alt.tabOwner() == c:
 			next = e.alt
 		case i+1 < len(c.tabs):
 			next = c.tabs[i+1]
@@ -173,7 +173,7 @@ func (e *Editor) removeTab(bs *bufView) {
 func (e *Editor) closeBufferState(bs *bufferState) {
 	e.keepCursor(bs)
 	e.closeFloatsOf(bs.view)
-	if o := bs.view.owner; o != nil {
+	if o := bs.tabOwner(); o != nil {
 		e.withView(o, func(e session) { e.removeTab(bs.view) })
 	}
 	if err := e.host.CloseBuffer(bs.id); err != nil {

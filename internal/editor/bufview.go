@@ -23,6 +23,23 @@ type bufView struct {
 	owner *clientView
 }
 
+// tabOwner は、表示 v をタブに持つ client を返す（FR-62）。タブでないか、v が nil なら nil を返す。
+func (v *bufView) tabOwner() *clientView {
+	if v == nil {
+		return nil
+	}
+	return v.owner
+}
+
+// inTab は、表示 v がどれかの client のタブかを返す。
+func (v *bufView) inTab() bool { return v.tabOwner() != nil }
+
+// tabOwner は、バッファ bs をタブに持つ client を返す。どのタブでもなければ nil を返す。
+func (bs *bufferState) tabOwner() *clientView { return bs.view.tabOwner() }
+
+// inTab は、バッファ bs がどれかの client のタブかを返す。
+func (bs *bufferState) inTab() bool { return bs.view.inTab() }
+
 // bufferOrNil は、表示 v のバッファを返す。v が nil なら nil を返す。
 // nil になりうる表示（裏のタブ、プレビューなど）を、バッファと比べるときに使う。
 func (v *bufView) bufferOrNil() *bufferState {

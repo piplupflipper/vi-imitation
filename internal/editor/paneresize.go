@@ -112,16 +112,16 @@ func (e *Editor) resizeTarget(extID string, s ext.PaneSize) (string, error) {
 		return f.remote.muxPane, nil
 	}
 	bs := e.findBuffer(s.Buffer)
-	if bs == nil || bs.view.owner == nil || !bs.view.owner.attached() {
+	if bs == nil || !bs.inTab() || !bs.tabOwner().attached() {
 		return "", invalidParams("buffer %d is not a tab of any client", s.Buffer)
 	}
-	if bs.view.owner.info.InPopup {
+	if bs.tabOwner().info.InPopup {
 		return "", invalidParams("buffer %d is a tab of a client in a popup", s.Buffer)
 	}
-	if bs.view.owner.info.Pane == "" {
+	if bs.tabOwner().info.Pane == "" {
 		return "", fmt.Errorf("buffer %d: %w", s.Buffer, errResizeNoPane)
 	}
-	return bs.view.owner.info.Pane, nil
+	return bs.tabOwner().info.Pane, nil
 }
 
 // inMultiplexer は、どれかの client がペインを知らせている（端末多重化ソフトの中で動いている）かを返す。

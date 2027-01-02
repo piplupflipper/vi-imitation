@@ -388,14 +388,14 @@ func (e *Editor) checkFile(r fileResult, ask bool) {
 	bs, now := r.bs, r.now
 	bs.seen = now
 	if !now.exists {
-		e.showBoth(bs.view.owner, shownNotice{bs: bs}, func(e session) ui.Message {
+		e.showBoth(bs.tabOwner(), shownNotice{bs: bs}, func(e session) ui.Message {
 			return warnMessage(fmt.Sprintf("E211: ファイル \"%s\" はもう存在しません", e.shortName(bs)))
 		})
 		return
 	}
 	if !bs.buf.Modified() {
 		if r.readErr != nil {
-			e.showBoth(bs.view.owner, shownNotice{bs: bs}, func(e session) ui.Message {
+			e.showBoth(bs.tabOwner(), shownNotice{bs: bs}, func(e session) ui.Message {
 				return ui.Message{Text: fmt.Sprintf("%s を読めません: %v", e.shortName(bs), r.readErr), Level: ui.MessageError}
 			})
 			return
@@ -412,12 +412,12 @@ func (e *Editor) checkFile(r fileResult, ask bool) {
 				return infoMessage(fmt.Sprintf("\"%s\" は外で変更されたので読み直しました", e.shortName(bs)))
 			}
 			e.settleFailure(bs, func() ui.Message { return text(e.here()) }) // E211 などを出したままなら、操作中の client でも替える
-			e.tellAsker(bs.view.owner, text)
+			e.tellAsker(bs.tabOwner(), text)
 			return
 		}
 	}
 	bs.notice = e.changedText(bs)
-	owner := bs.view.owner
+	owner := bs.tabOwner()
 	if ask && owner != nil && !e.viewOf(owner).showsFailure(bs) {
 		owner = nil
 	}

@@ -197,10 +197,10 @@ func (e *Editor) viewClose(ev *exthost.ViewClose) {
 // req: FR-30, FR-19, FR-68
 func (e *Editor) showPopup(p ext.PopupShowParams) {
 	bs := e.findBuffer(p.Buffer)
-	if bs == nil || bs.view.owner == nil || uint64(p.Version) != bs.buf.Version() || bs.view.state.Cursor() != fromExtPos(p.Position) {
+	if bs == nil || !bs.inTab() || uint64(p.Version) != bs.buf.Version() || bs.view.state.Cursor() != fromExtPos(p.Position) {
 		return
 	}
-	e.withView(bs.view.owner, func(e session) {
+	e.withView(bs.tabOwner(), func(e session) {
 		if e.cur.bufferOrNil() != bs {
 			return
 		}

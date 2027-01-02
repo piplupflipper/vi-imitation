@@ -139,7 +139,7 @@ func (e *Editor) bufferDisposeRequest(ev *exthost.BufferDisposeRequest) {
 		_ = ev.ReplyError(err)
 		return
 	}
-	if o := bs.view.owner; o != nil && len(e.clients) == 1 && e.clients[0] == o && len(o.tabs) == 1 {
+	if o := bs.tabOwner(); o != nil && len(e.clients) == 1 && e.clients[0] == o && len(o.tabs) == 1 {
 		e.withView(o, func(e session) { e.enter(e.newUnnamedBuffer("")) })
 	}
 	e.closeBufferState(bs)
@@ -151,7 +151,7 @@ func (e *Editor) bufferDisposeRequest(ev *exthost.BufferDisposeRequest) {
 //
 // req: FR-64
 func (e *Editor) discardCreated(bs *bufferState, extID string) {
-	if bs != nil && extID != "" && bs.creator == extID && bs.view.owner == nil && slices.Contains(e.bufs, bs) {
+	if bs != nil && extID != "" && bs.creator == extID && !bs.inTab() && slices.Contains(e.bufs, bs) {
 		e.closeBufferState(bs)
 	}
 }
@@ -206,26 +206,26 @@ func (e *Editor) diffStart(extID string, p ext.DiffStartParams, reply func(error
 		}
 	}
 	switch {
-	case a.view.owner != nil && b.view.owner != nil:
-		if a.view.owner == b.view.owner {
+	case a.inTab() && b.inTab():
+		if a.tabOwner() == b.tabOwner() {
 			return ext.DiffStartResult{}, fmt.Errorf("%s と %s は同じ client のタブです（見比べるには別の client のタブにしてください）", e.bufferName(a), e.bufferName(b))
 		}
 		e.startDiff(a.view, b.view)
 		switch {
-		case e.isDiffPane(a.view.owner, b.view.owner, true):
+		case e.isDiffPane(a.tabOwner(), b.tabOwner(), true):
 			e.showDiffTab(a.view)
-		case e.isDiffPane(b.view.owner, a.view.owner, false):
+		case e.isDiffPane(b.tabOwner(), a.tabOwner(), false):
 			e.showDiffTab(b.view)
 		}
 		return ext.DiffStartResult{}, nil
-	case a.view.owner == nil && b.view.owner == nil:
+	case !a.inTab() && !b.inTab():
 		return ext.DiffStartResult{}, errNoTab
 	}
 	from, other, swap := a, b, false
-	if a.view.owner == nil {
+	if !a.inTab() {
 		from, other, swap = b, a, true
 	}
-	c := from.view.owner
+	c := from.tabOwner()
 	if pane := e.reusableDiffPane(c, swap); pane != nil {
 		e.diffReuse(pane, from.view, other.view, swap)
 		return ext.DiffStartResult{}, nil
@@ -275,7 +275,7 @@ func (e *Editor) diffReuse(c *clientView, from, other *bufView, swap bool) {
 		e.startDiff(from, other)
 	}
 	e.showDiffTab(other)
-	e.useClient(from.owner)
+	e.useClient(from.tabOwner())
 }
 
 // showDiffTab は、見比べを始めたタブ bs を、その client のカーソルのあるタブにする。
@@ -284,7 +284,7 @@ func (e *Editor) diffReuse(c *clientView, from, other *bufView, swap bool) {
 //
 // req: FR-509
 func (e *Editor) showDiffTab(bs *bufView) {
-	c := bs.owner
+	c := bs.tabOwner()
 	e.withView(c, func(e session) {
 		switch {
 		case e.tab() == bs:
@@ -307,7 +307,7 @@ func (e *Editor) showDiffTab(bs *bufView) {
 //
 // req: FR-510
 func (e *Editor) diffPutBlocked(bs, other *bufView) error {
-	c := bs.owner
+	c := bs.tabOwner()
 	if c == nil || !c.diffSplit {
 		return nil
 	}
@@ -328,7 +328,7 @@ func (e *Editor) diffDropStale(token string) {
 	if p == nil || p.buf == nil || token == "" || token != p.token {
 		return
 	}
-	if p.buf.view.owner != nil || !slices.Contains(e.bufs, p.buf) {
+	if p.buf.inTab() || !slices.Contains(e.bufs, p.buf) {
 		e.dropPending(p)
 	}
 }
@@ -340,7 +340,7 @@ func (e *Editor) diffAdopt(token string) {
 	if p == nil || p.buf == nil || token == "" || token != p.token {
 		return
 	}
-	if p.buf.view.owner != nil || !slices.Contains(e.bufs, p.buf) {
+	if p.buf.inTab() || !slices.Contains(e.bufs, p.buf) {
 		e.dropPending(p)
 		return
 	}

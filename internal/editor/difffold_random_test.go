@@ -289,7 +289,7 @@ func (r *diffFoldRun) checkScreens(want [2][]shownEntry) string {
 	s := r.session()
 	var top [2]int
 	for i, bs := range s.bs {
-		rd := r.e.viewOf(bs.owner).renderer
+		rd := r.e.viewOf(bs.tabOwner()).renderer
 		line, fill := rd.DiffTop()
 		top[i] = s.shownRow(i, line, fill)
 		r.terms[i].mu.Lock()
@@ -337,7 +337,7 @@ func (r *diffFoldRun) checkScreens(want [2][]shownEntry) string {
 		low = 1
 	}
 	bs := s.bs[low]
-	if line, _ := r.e.viewOf(bs.owner).renderer.DiffTop(); top[0] != top[1] && line != s.folds.Table(low).Head(bs.buf.LineCount()-1) {
+	if line, _ := r.e.viewOf(bs.tabOwner()).renderer.DiffTop(); top[0] != top[1] && line != s.folds.Table(low).Head(bs.buf.LineCount()-1) {
 		return fmt.Sprintf("最初の画面の行が違う: %d と %d", top[0], top[1])
 	}
 	return ""
@@ -353,7 +353,7 @@ func (r *diffFoldRun) step() string {
 	}
 	keys = append(keys, r.more...)
 	i, k := r.rng.IntN(2), keys[r.rng.IntN(len(keys))]
-	r.e.useClient(r.session().bs[i].owner)
+	r.e.useClient(r.session().bs[i].tabOwner())
 	for _, key := range editcmd.MustParseKeys(k) {
 		r.e.handleKey(key)
 		if r.rng.IntN(4) == 0 {

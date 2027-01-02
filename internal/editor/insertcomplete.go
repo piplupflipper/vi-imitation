@@ -196,7 +196,7 @@ func (e session) insertCompleteActive(bs *bufView) bool {
 // insertQueryTarget は、対象の client のカーソルのあるバッファ bs が、インサートモードの補完とシグネチャ（insertsig.go）の
 // 問い合わせを受ける場面かを返す（FR-421、FR-429）。提供者の有無は見ない。insertCompleteActive の doc の条件のうち、提供者のほかの全部である。
 func (e session) insertQueryTarget(bs *bufView) bool {
-	if bs == nil || bs != e.keyView() || bs.popup || bs.owner != e.view || (e.float != nil && e.float.focused) {
+	if bs == nil || bs != e.keyView() || bs.popup || bs.tabOwner() != e.view || (e.float != nil && e.float.focused) {
 		return false
 	}
 	st := bs.state

@@ -245,7 +245,7 @@ func (e *Editor) editRequest(ev *exthost.EditRequest) {
 	if bs.buf.ReadOnly() {
 		// 編集を禁止したバッファは、編集の無い（noLines と endOfLine だけの）要求も断る（FR-118。readOnlyError の doc）。
 		// 画面に出さないバッファ（FR-109）なら、拡張機能はこの後も保存しないので、変更の無いまま残さずに閉じる。
-		if bs.offscreen && bs.view.owner == nil && !bs.buf.Modified() {
+		if bs.offscreen && !bs.inTab() && !bs.buf.Modified() {
 			e.closeBufferState(bs)
 		}
 		_ = ev.ReplyError(readOnlyError())
@@ -375,7 +375,7 @@ func (e *Editor) editorState() ext.EditorStateResult {
 	}
 	// diff/start で分割できるか（ext.EditorStateResult.CanSplit。#245）。カーソルのあるタブの client のペインで決める。
 	c := e.view
-	if o := e.tab().owner; o != nil {
+	if o := e.tab().tabOwner(); o != nil {
 		c = o
 	}
 	res.CanSplit = e.canSplit(c)
@@ -396,13 +396,13 @@ func (e *Editor) editorOpenRequest(ev *exthost.EditorOpenRequest) {
 		_ = ev.ReplyError(err)
 		return
 	}
-	if fresh && bs.owner == nil {
+	if fresh && !bs.inTab() {
 		bs.offscreen = true
 	}
 	// LeavePane は、ペインの部品の中のキーへの応答で、フォーカスを元の client のペインへ移す指定である（FR-413）。Peek では読まない。
 	// Peek の写しのバッファはどのタブでもない（owner が nil）ので move も偽になるが、Peek の扱いを変えたときに備えて明示して外す
 	// （TestPaneKeyLeavePanePeek）。
-	e.focusAfterPane(ev.Extension, p.Focus && bs.owner == e.view, p.LeavePane && !p.Peek)
+	e.focusAfterPane(ev.Extension, p.Focus && bs.tabOwner() == e.view, p.LeavePane && !p.Peek)
 	e.noteReplayOpen(ev.Extension, bs, p.Focus)
 	_ = ev.Reply(ext.EditorOpenResult{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Moved: moved})
 }
@@ -447,7 +447,7 @@ func (e *Editor) openTarget(p ext.EditorOpenParams) (bs *bufView, moved bool, ou
 		}
 		reused = reuse && bs == prev
 	}
-	if p.Tab && !p.Focus && bs.owner == nil {
+	if p.Tab && !p.Focus && !bs.inTab() {
 		// 画面に出さないバッファ（FR-109）も、addTab が offscreen を下ろしてふつうのタブにする。
 		e.addTab(bs)
 	}
@@ -493,7 +493,7 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 	}
 	// 外で変わったファイルへは書き出さない。拡張機能の応答を待たせたまま利用者に問うと、問いの間に取っておくイベントが溜まるので、
 	// 問わずに断り、利用者が決める（基本設計 6.7。refusedSave）。
-	offscreen := bs.offscreen && bs.view.owner == nil
+	offscreen := bs.offscreen && !bs.inTab()
 	err := writeConflict(bs)
 	conflict := err
 	if err == nil && offscreen && sameAsFile(bs) {
@@ -540,7 +540,7 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 	// 保存の前の処理（buffer/willSave）を待つ間に、利用者がタブにしたか閉じたかもしれないので、改めて確かめる。
 	switch {
 	case err != nil:
-	case bs.offscreen && bs.view.owner == nil && slices.Contains(e.bufs, bs):
+	case bs.offscreen && !bs.inTab() && slices.Contains(e.bufs, bs):
 		// 書き込みの知らせは、変えたファイルの一覧（closeOffscreen）にまとめるので出さない。保存の前の処理の警告は残す。
 		// ディレクトリを作った知らせ（FR-78）と、止まっている拡張機能の整形を省いた知らせ（FR-506）は、一覧に添え、履歴にも残す。
 		if made != "" && e.message.Level == ui.MessageInfo || len(skipped) > 0 {

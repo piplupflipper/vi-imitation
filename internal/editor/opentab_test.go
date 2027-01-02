@@ -29,7 +29,7 @@ func (h *harness) tabState(bs *bufView) string {
 	if bs == nil {
 		return "nil"
 	}
-	return fmt.Sprintf("client=%d offscreen=%v", slices.Index(h.clients(), bs.owner), bs.offscreen)
+	return fmt.Sprintf("client=%d offscreen=%v", slices.Index(h.clients(), bs.tabOwner()), bs.offscreen)
 }
 
 // curTab は、読み込んでいる client のカーソルのあるタブのファイル名を返す。
@@ -88,7 +88,7 @@ func TestEditorOpenTabOrder(t *testing.T) {
 	h.e.do(func() {
 		for _, p := range paths {
 			bs := h.e.findPath(p)
-			if bs == nil || bs.view.owner != h.clients()[0] || bs.offscreen {
+			if bs == nil || bs.tabOwner() != h.clients()[0] || bs.offscreen {
 				t.Errorf("%s のバッファ = %s, want client 0 のタブ", filepath.Base(p), h.tabState(bs.viewOrNil()))
 			}
 		}
@@ -183,7 +183,7 @@ func TestEditorOpenTabOffscreen(t *testing.T) {
 		t.Fatalf("tab を付けずに開いた後のタブ = %q, want a.txt", got)
 	}
 	h.e.do(func() {
-		if bs := h.e.findPath(w); bs == nil || !bs.offscreen || bs.view.owner != nil {
+		if bs := h.e.findPath(w); bs == nil || !bs.offscreen || bs.inTab() {
 			t.Fatalf("w.txt のバッファ = %s, want 画面に出さないバッファ", h.tabState(bs.viewOrNil()))
 		}
 	})
@@ -198,7 +198,7 @@ func TestEditorOpenTabOffscreen(t *testing.T) {
 		t.Errorf("カーソルのあるタブ = %q, want a.txt", got)
 	}
 	h.e.do(func() {
-		if bs := h.e.findPath(w); bs == nil || bs.offscreen || bs.view.owner != h.clients()[0] {
+		if bs := h.e.findPath(w); bs == nil || bs.offscreen || bs.tabOwner() != h.clients()[0] {
 			t.Errorf("w.txt のバッファ = %s, want client 0 のふつうのタブ", h.tabState(bs.viewOrNil()))
 		}
 	})

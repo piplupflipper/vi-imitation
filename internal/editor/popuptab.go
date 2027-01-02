@@ -83,7 +83,7 @@ func (e *Editor) shrinkTab(bs *bufView) error {
 	}
 	var next *bufView
 	switch {
-	case e.alt != nil && e.alt != bs && e.alt.owner == c && slices.Contains(c.tabs, e.alt):
+	case e.alt != nil && e.alt != bs && e.alt.tabOwner() == c && slices.Contains(c.tabs, e.alt):
 		next = e.alt
 	case i+1 < len(c.tabs):
 		next = c.tabs[i+1]

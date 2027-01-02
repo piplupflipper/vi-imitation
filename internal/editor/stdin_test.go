@@ -120,7 +120,7 @@ func TestStdinOfAttachedClients(t *testing.T) {
 		c := h.e.findClient(2)
 		tabs = len(c.tabs)
 		bs := c.tabs[0]
-		owner = bs.owner.info.ID
+		owner = bs.tabOwner().info.ID
 		got = stdinState{path: bs.path, text: bs.buf.Text(), eol: bs.buf.HasTrailingNewline(), modified: bs.buf.Modified()}
 	})
 	if want := (stdinState{text: "piped", eol: true, modified: true}); got != want || owner != 2 || tabs != 1 {

@@ -22,8 +22,8 @@ func (h *harness) createdBuffer(title string) (readOnly bool, owner ClientID, n 
 			if bs.title == title {
 				readOnly, n = bs.buf.ReadOnly(), n+1
 				owner = 0
-				if bs.view.owner != nil {
-					owner = bs.view.owner.info.ID
+				if bs.inTab() {
+					owner = bs.tabOwner().info.ID
 				}
 			}
 		}
@@ -189,7 +189,7 @@ func TestDiffStartBaseLeft(t *testing.T) {
 		if got := h.e.editorState().Buffer; got != s.bs[1].id {
 			t.Errorf("左に開いた直後の editor/state の buffer = %d, want a.txt の %d", got, s.bs[1].id)
 		}
-		if h.e.op != s.bs[1].owner {
+		if h.e.op != s.bs[1].tabOwner() {
 			t.Errorf("操作中の client = client %d, want a.txt の client", h.e.op.info.ID)
 		}
 	})

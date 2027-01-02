@@ -786,7 +786,7 @@ func TestPaneSelectionGoesToOpener(t *testing.T) {
 					t.Logf("history: %s", m.Text)
 				}
 				for _, b := range h.e.bufs {
-					t.Logf("buf %d %q owner=%v", b.id, b.path, b.view.owner != nil)
+					t.Logf("buf %d %q owner=%v", b.id, b.path, b.inTab())
 				}
 			})
 		}

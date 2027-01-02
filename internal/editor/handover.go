@@ -318,7 +318,7 @@ func (e *Editor) addWaiter(req waitRequest) {
 	e.withView(target, func(e session) { err = e.openWaiterFiles(w, req.info) })
 	if err != nil {
 		for _, bs := range w.bufs {
-			if bs.owner == target && !bs.buf.Modified() {
+			if bs.tabOwner() == target && !bs.buf.Modified() {
 				e.closeBufferState(bs.bufferState)
 			}
 		}
@@ -365,11 +365,11 @@ func (e *Editor) openWaiterFiles(w *waiter, info WaitInfo) error {
 		return nil
 	}
 	for _, bs := range w.bufs {
-		if bs.owner == nil {
+		if !bs.inTab() {
 			e.addTab(bs)
 		}
 	}
-	if first.owner == e.view {
+	if first.tabOwner() == e.view {
 		// 外から開かれたファイルへは、元のタブと開いたファイルのどちらも入力の途中の状態を捨ててから移る
 		// （打ちかけのオペレーターや回数が残ると、移った後の最初のキーで見ていない位置を書き換える。PR #505 の再レビュー。main からあった）。
 		// 問いと外部のコマンドの実行中は、その client のキーを処理していないので、捨てるものは無い（escapeInput は何もしない）。
@@ -378,7 +378,7 @@ func (e *Editor) openWaiterFiles(w *waiter, info WaitInfo) error {
 		e.escapeInput()
 		startLine(first, info.Line)
 	} else {
-		e.message = infoMessage(fmt.Sprintf("%s は %s のタブです（閉じるまで待ちます）", e.bufferName(first.bufferState), ownerName(first)) + suspendedNote(first.owner))
+		e.message = infoMessage(fmt.Sprintf("%s は %s のタブです（閉じるまで待ちます）", e.bufferName(first.bufferState), ownerName(first)) + suspendedNote(first.tabOwner()))
 	}
 	return nil
 }
@@ -409,7 +409,7 @@ func (e *Editor) reapWaiters() {
 		switch {
 		case w.target.detached:
 			e.finishWaiter(w, fmt.Sprintf("タブを開いた client %d が終わった", w.target.info.ID))
-		case !slices.ContainsFunc(w.bufs, func(bs *bufView) bool { return slices.Contains(e.bufs, bs.bufferState) && bs.owner != nil }):
+		case !slices.ContainsFunc(w.bufs, func(bs *bufView) bool { return slices.Contains(e.bufs, bs.bufferState) && bs.inTab() }):
 			e.finishWaiter(w, "")
 		}
 	}

@@ -334,12 +334,12 @@ func (e *Editor) startDiff(a, b *bufView) {
 	e.diff.sessions = append(e.diff.sessions, s)
 	e.startFolds(s)
 	e.freshDiff(s)
-	text := fmt.Sprintf("%s と %s（client %d）を見比べます", e.bufferName(a.bufferState), e.bufferName(b.bufferState), b.owner.info.ID)
+	text := fmt.Sprintf("%s と %s（client %d）を見比べます", e.bufferName(a.bufferState), e.bufferName(b.bufferState), b.tabOwner().info.ID)
 	// どちらの client も、利用者のキーで始めたとは限らない（diff/start で分割したペインの client が後から繋いだときなど）ので、
 	// hit-enter の問いで待っている一覧を上書きしない（showLaterMessage）。キーで始めたなら、キーでメッセージが消えているので出る。
-	e.withView(a.owner, func(e session) { e.showLaterMessage(infoMessage(text)) })
-	text = fmt.Sprintf("%s と %s（client %d）を見比べます", e.bufferName(b.bufferState), e.bufferName(a.bufferState), a.owner.info.ID)
-	e.withView(b.owner, func(e session) { e.showLaterMessage(infoMessage(text)) })
+	e.withView(a.tabOwner(), func(e session) { e.showLaterMessage(infoMessage(text)) })
+	text = fmt.Sprintf("%s と %s（client %d）を見比べます", e.bufferName(b.bufferState), e.bufferName(a.bufferState), a.tabOwner().info.ID)
+	e.withView(b.tabOwner(), func(e session) { e.showLaterMessage(infoMessage(text)) })
 }
 
 // endDiff は、bs が入っている組を終える。入っていなければ何もしない。終えたかを返す。
@@ -358,9 +358,9 @@ func (e *Editor) endDiff(bs *bufferState, why string) bool {
 		b.diffFolds = nil
 		b.state.ShowCursorLine()
 	}
-	if o := s.bs[side.Other()]; why != "" && o.owner != nil && o.owner.attached() {
+	if o := s.bs[side.Other()]; why != "" && o.inTab() && o.tabOwner().attached() {
 		text := fmt.Sprintf("%s の見比べが終わりました（%s）", e.bufferName(o.bufferState), why)
-		e.withView(o.owner, func(e session) { e.showLaterMessage(infoMessage(text)) })
+		e.withView(o.tabOwner(), func(e session) { e.showLaterMessage(infoMessage(text)) })
 	}
 	return true
 }
@@ -417,7 +417,7 @@ func (e *Editor) diffAttached(c *clientView, token string) {
 			}
 		}
 	}
-	if other == nil || p.from.view.owner == nil || p.from.view.owner == c || !slices.Contains(e.bufs, p.from) {
+	if other == nil || !p.from.inTab() || p.from.tabOwner() == c || !slices.Contains(e.bufs, p.from) {
 		e.discardCreated(p.buf, p.ext)
 		p.finish(errDiffDropped)
 		return
@@ -427,7 +427,7 @@ func (e *Editor) diffAttached(c *clientView, token string) {
 		// 左に開いたペインの client では、フォーカスは元のペインに残る（splitForDiff）。attach がこの client を操作中にしたままだと、
 		// 利用者がキーを打つまで editor/state が左の版のバッファを返し、拡張機能がカーソルの位置を取り違える（PR #438 のレビューの推奨 1）。
 		// このため操作中の client を元のタブの client に戻す。
-		if o := p.from.view.owner; o.attached() {
+		if o := p.from.tabOwner(); o.attached() {
 			e.useClient(o)
 		}
 	} else {
@@ -449,7 +449,7 @@ func (e *Editor) diffAttached(c *clientView, token string) {
 //
 // req: FR-400
 func (e *Editor) adoptOrigin(c *clientView, p *diffPending) {
-	o := p.from.view.owner
+	o := p.from.tabOwner()
 	if o == nil || o == c || !o.attached() {
 		return
 	}
@@ -502,8 +502,8 @@ func (e *Editor) diffSplit(bs *bufView, file string) (outcome, error) {
 	if abs == bs.path {
 		return outcome{}, fmt.Errorf("%s はこのタブのファイルです（別のファイルを指定してください）", file)
 	}
-	if o := e.findPath(abs); o != nil && o.view.owner != nil {
-		if o.view.owner == bs.owner {
+	if o := e.findPath(abs); o != nil && o.inTab() {
+		if o.tabOwner() == bs.tabOwner() {
 			// 同じ client の 2 つのタブは同時に画面に出ないので、見比べられない（基本設計 6.8）。
 			return outcome{}, fmt.Errorf("%s はこの client のタブです（見比べるには別の client のタブにしてください）", e.bufferName(o))
 		}
@@ -633,7 +633,7 @@ func (e *Editor) diffThis(bs *bufView) error {
 		return nil
 	}
 	t := e.diff.this
-	waiting := t != nil && slices.Contains(e.bufs, t.bufferState) && t.owner != nil && t.owner != bs.owner
+	waiting := t != nil && slices.Contains(e.bufs, t.bufferState) && t.inTab() && t.tabOwner() != bs.tabOwner()
 	if e.view.info.InPopup && !waiting {
 		// ポップアップの中の client は、相手を待たずに断る。ポップアップが開いている間は下の client にキーを打てず、
 		// ポップアップを閉じると中の client も終わるので、相手の :diffthis を打つ手段が無い（PR #514 のレビューの推奨 2。FR-354）。
@@ -742,7 +742,7 @@ func (e *Editor) syncDiffScroll() {
 func (e *Editor) syncSession(s *diffSession) {
 	var row, cur [2]int
 	for i, bs := range s.bs {
-		c := bs.owner
+		c := bs.tabOwner()
 		if c == nil || !c.attached() {
 			return
 		}
@@ -757,7 +757,7 @@ func (e *Editor) syncSession(s *diffSession) {
 	// 合わせる側（driver）は、操作中の client の側。どちらでもなければ、最初の行かカーソルの行が変わった側。
 	d := -1
 	for i, bs := range s.bs {
-		if bs.owner == e.op {
+		if bs.tabOwner() == e.op {
 			d = i
 		}
 	}
@@ -783,7 +783,7 @@ func (e *Editor) syncSession(s *diffSession) {
 	}
 	ob := s.bs[o]
 	moved := false
-	e.withView(ob.owner, func(e session) {
+	e.withView(ob.tabOwner(), func(e session) {
 		if !e.viewIdle() || e.cur != ob {
 			return
 		}
@@ -809,7 +809,7 @@ func (e *Editor) syncSession(s *diffSession) {
 	if !moved {
 		return
 	}
-	top, fill := e.viewOf(ob.owner).renderer.DiffTop()
+	top, fill := e.viewOf(ob.tabOwner()).renderer.DiffTop()
 	row[o] = s.shownRow(o, top, fill)
 	cur[o] = ob.state.Cursor().Line
 	s.lastRow, s.lastCur = row, cur

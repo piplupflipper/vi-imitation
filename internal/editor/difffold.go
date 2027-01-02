@@ -122,7 +122,7 @@ func (s *diffSession) settleSide(op *clientView) {
 		d = -1
 	}
 	s.lastSide = d
-	if d < 0 || s.bs[d].owner != op {
+	if d < 0 || s.bs[d].tabOwner() != op {
 		s.noteFolds()
 	}
 }
@@ -140,7 +140,7 @@ func (e *Editor) settleDiffCursors() {
 		}
 		for _, bs := range s.bs {
 			idle := true
-			if c := bs.owner; c != nil && c.attached() {
+			if c := bs.tabOwner(); c != nil && c.attached() {
 				e.withView(c, func(e session) { idle = e.cur != bs || e.viewIdle() })
 			}
 			if idle {

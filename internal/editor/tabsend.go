@@ -175,7 +175,7 @@ func (e *Editor) sendBlocked(from *clientView, tabs []*bufView) error {
 		return err
 	}
 	for _, bs := range tabs {
-		if bs.owner != from {
+		if bs.tabOwner() != from {
 			return fmt.Errorf("%s はこの client のタブではないので送れません", e.bufferName(bs.bufferState))
 		}
 		for _, w := range e.waiters.list {
@@ -216,7 +216,7 @@ func (e *Editor) transferTabs(from *clientView, tabs []*bufView, to *clientView)
 // detachTabs は、transferTabs の、送る元の client（読み込んでいる client）からタブ tabs を外す側である。to は送り先の client である。
 func (e *Editor) detachTabs(tabs []*bufView, to *clientView) {
 	for _, bs := range tabs {
-		if s, side := e.diffOf(bs.bufferState); s != nil && s.bs[side.Other()].owner == to {
+		if s, side := e.diffOf(bs.bufferState); s != nil && s.bs[side.Other()].tabOwner() == to {
 			e.endDiff(bs.bufferState, fmt.Sprintf("%s がこの client へ送られました", e.bufferName(bs.bufferState)))
 		}
 		if f := e.float; f != nil && f.base == bs {

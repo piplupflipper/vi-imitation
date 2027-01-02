@@ -798,13 +798,13 @@ func (e *Editor) paneAnchor(anchor ext.BufferID) (pane, keep string, split *clie
 		return pane, "", e.view, nil
 	}
 	bs := e.findBuffer(anchor)
-	if bs == nil || bs.view.owner == nil || !bs.view.owner.attached() {
+	if bs == nil || !bs.inTab() || !bs.tabOwner().attached() {
 		return "", "", nil, invalidParams("anchor buffer %d is not a tab of any client", anchor)
 	}
-	if bs.view.owner == e.view {
+	if bs.tabOwner() == e.view {
 		return pane, "", e.view, nil
 	}
-	return bs.view.owner.info.layoutPane(), pane, bs.view.owner, nil
+	return bs.tabOwner().info.layoutPane(), pane, bs.tabOwner(), nil
 }
 
 // paneChromeRows は、ペインの部品の client の画面のうち、部品の窓の下に描く行（ステータス行とコマンドライン）の数である

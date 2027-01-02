@@ -309,14 +309,14 @@ func (e *Editor) jumpBy(bs *bufView, cursor buffer.Position, count int) (buffer.
 	if target == bs.bufferState {
 		return j.pos, true, nil
 	}
-	if target.view.owner != nil && target.view.owner != e.view {
+	if target.inTab() && target.tabOwner() != e.view {
 		// その client が入力の途中なら、タブもカーソルも替えない（focusOwner）。
 		if e.focusOwner(target.view) {
 			target.view.state.JumpTo(j.pos)
 		}
 		return buffer.Position{}, false, nil
 	}
-	if target.view.owner == nil {
+	if !target.inTab() {
 		e.addTab(target.view)
 	}
 	e.alt = bs
@@ -351,15 +351,15 @@ func (e *Editor) enter(bs *bufView) outcome {
 			return movedTo(bs)
 		}
 	}
-	if bs.owner != nil && bs.owner != e.view {
+	if bs.inTab() && bs.tabOwner() != e.view {
 		e.focusOwner(bs)
 		where := ownerName(bs) + " のタブ"
-		if bs.owner.suspendID != 0 {
+		if bs.tabOwner().suspendID != 0 {
 			where += "（fg で戻れます）" // suspendedNote を、知らせに収まる長さにしたものである（FR-455）
 		}
 		return handedOff(e.bufferName(bs.bufferState), " は "+where+"なので")
 	}
-	if bs.owner == nil {
+	if !bs.inTab() {
 		e.addTab(bs)
 	}
 	if e.cur != nil {
@@ -470,7 +470,7 @@ func (e *Editor) deleteBuffer(bs *bufView, a ex.Action) (outcome, error) {
 	if target == nil {
 		target = bs
 	}
-	if target.owner != nil && target.owner != e.view {
+	if target.inTab() && target.tabOwner() != e.view {
 		return outcome{}, fmt.Errorf("バッファ %d は %s のタブなので、閉じません", target.id, ownerName(target))
 	}
 	if !a.Force && target.buf.Modified() {
@@ -564,7 +564,7 @@ func (e *Editor) bufferList() string {
 		case e.alt.bufferOrNil():
 			cur = '#'
 		}
-		if o := bs.view.owner; o != nil && e.viewOf(o).cur.bufferOrNil() == bs {
+		if o := bs.tabOwner(); o != nil && e.viewOf(o).cur.bufferOrNil() == bs {
 			active = 'a'
 		}
 		if bs.buf.Modified() {
@@ -574,9 +574,9 @@ func (e *Editor) bufferList() string {
 		pad := max(40-ui.StringWidth(head, 8), 1)
 		line := fmt.Sprintf("%s%sline %d", head, strings.Repeat(" ", pad), bs.view.state.Cursor().Line+1)
 		switch {
-		case bs.view.owner == nil:
+		case !bs.inTab():
 			line += " [タブなし]"
-		case bs.view.owner != e.view:
+		case bs.tabOwner() != e.view:
 			line += " [" + ownerName(bs.view) + "]"
 		}
 		lines = append(lines, line)

@@ -1373,9 +1373,9 @@ func (e *Editor) openPath(path string, focus bool) (bs *bufView, out outcome, er
 		e.resetBufferOptions(prev.bufferState, b)
 		e.replaceBuffer(prev, b)
 		prev.setDisk(st)
-		if e.restoreCursor(prev) && prev.owner != nil {
+		if e.restoreCursor(prev) && prev.inTab() {
 			// 新しいバッファは enter が画面の位置を決め直すが、使い回したバッファは移らないので、ここで戻した位置を中ほどに置く。
-			e.viewOf(prev.owner).renderer.EnterBuffer(b.LineCount(), prev.state.Cursor().Line)
+			e.viewOf(prev.tabOwner()).renderer.EnterBuffer(b.LineCount(), prev.state.Cursor().Line)
 		}
 		return prev, outcome{}, nil
 	}
@@ -1415,9 +1415,9 @@ func (e *Editor) replaceBuffer(bs *bufView, b *buffer.Buffer) {
 	e.initState(bs)
 	e.announce(bs.bufferState)
 	bs.state.SetCursor(old.Cursor())
-	if bs.owner != nil {
+	if bs.inTab() {
 		// 別の client のタブを置き換えることもある（拡張機能の buffer/update）。
-		bs.owner.own(bs)
+		bs.tabOwner().own(bs)
 	}
 }
 

@@ -387,8 +387,8 @@ func (e *Editor) openClientFiles(stdin *string, files []string, readOnly bool, l
 	}
 	for _, f := range files {
 		abs := e.absPath(f)
-		if o := e.findPath(abs); o != nil && o.view.owner != nil && o.view.owner != e.view {
-			e.message = infoMessage(fmt.Sprintf("%s は client %d のタブなので、このタブには開きません", e.bufferName(o), o.view.owner.info.ID) + suspendedNote(o.view.owner))
+		if o := e.findPath(abs); o != nil && o.inTab() && o.tabOwner() != e.view {
+			e.message = infoMessage(fmt.Sprintf("%s は client %d のタブなので、このタブには開きません", e.bufferName(o), o.tabOwner().info.ID) + suspendedNote(o.tabOwner()))
 			continue
 		}
 		bs, err := e.openFile(f, true)
@@ -471,7 +471,7 @@ func (e *Editor) handOver(info ClientInfo) (bool, error) {
 		}
 		f = filepath.Clean(f)
 		bs := e.findResolved(f)
-		if bs == nil || bs.view.owner == nil {
+		if bs == nil || !bs.inTab() {
 			if below == nil {
 				return false, nil
 			}
@@ -482,8 +482,8 @@ func (e *Editor) handOver(info ClientInfo) (bool, error) {
 		}
 	}
 	o := below
-	if first != nil && first.owner != nil {
-		o = first.owner
+	if first != nil && first.inTab() {
+		o = first.tabOwner()
 	}
 	var name string
 	if first != nil {
@@ -505,7 +505,7 @@ func (e *Editor) handOver(info ClientInfo) (bool, error) {
 	e.useClient(o)
 	if blocked := e.handOverBlocked(); blocked != "" {
 		restore()
-		if first == nil || first.owner == nil {
+		if first == nil || !first.inTab() {
 			return true, fmt.Errorf("%s を client %d のタブに開こうとしましたが、その client が%sなので開けません", name, o.info.ID, blocked)
 		}
 		return true, fmt.Errorf("%s は client %d のタブですが、その client が%sなので移れません", name, o.info.ID, blocked)
@@ -916,7 +916,7 @@ func (e *Editor) loseClient(c *clientView) {
 func (e *Editor) unsavedOrphans() []string {
 	var names []string
 	for _, bs := range e.bufs {
-		if bs.view.owner == nil && !bs.popup && bs.buf.Modified() {
+		if !bs.inTab() && !bs.popup && bs.buf.Modified() {
 			names = append(names, e.bufferName(bs))
 		}
 	}
@@ -1105,7 +1105,7 @@ func (e *Editor) closeDerived(c *clientView) {
 
 // ownerName は、bs をタブに持つ client を、メッセージに出す形で返す。
 func ownerName(bs *bufView) string {
-	return fmt.Sprintf("client %d", bs.owner.info.ID)
+	return fmt.Sprintf("client %d", bs.tabOwner().info.ID)
 }
 
 // workDirOf は、client c の作業ディレクトリを返す。知らせていないか、c が nil なら Config.WorkDir である。

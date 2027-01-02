@@ -218,7 +218,7 @@ func (e *Editor) tabSplitStale(p *tabSplitPending) string {
 		return "タブが閉じられました"
 	case !e.sendable(p.from):
 		return "元の client が終わりました"
-	case p.bs.owner != p.from:
+	case p.bs.tabOwner() != p.from:
 		return "タブが別の client へ移りました"
 	}
 	if err := e.sendBlocked(p.from, []*bufView{p.bs}); err != nil {

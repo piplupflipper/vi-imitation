@@ -209,7 +209,7 @@ func TestWaiterReclaimsTerminal(t *testing.T) {
 	}
 	h.eventually("端末を取り戻す頼み", func() bool { return slices.Contains(b.ho.log(), "reclaim") })
 	var owner ClientID
-	h.e.do(func() { owner = h.e.findPath(filepath.Join(dir, "MSG")).view.owner.info.ID })
+	h.e.do(func() { owner = h.e.findPath(filepath.Join(dir, "MSG")).tabOwner().info.ID })
 	if owner != 2 {
 		t.Errorf("MSG のタブの client = %d, want 2", owner)
 	}
@@ -263,7 +263,7 @@ func TestWaiterWithoutParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	var owner ClientID
-	h.e.do(func() { owner = h.e.findPath(filepath.Join(dir, "x.txt")).view.owner.info.ID })
+	h.e.do(func() { owner = h.e.findPath(filepath.Join(dir, "x.txt")).tabOwner().info.ID })
 	if owner != 2 {
 		t.Errorf("x.txt のタブの client = %d, want 2（操作中の client）", owner)
 	}

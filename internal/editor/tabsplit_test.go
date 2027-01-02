@@ -184,8 +184,8 @@ func (h *harness) noDetachedOwner() {
 	h.t.Helper()
 	h.e.do(func() {
 		for _, bs := range h.e.bufs {
-			if bs.view.owner != nil && (bs.view.owner.detached || !slices.Contains(h.clients(), bs.view.owner)) {
-				h.t.Errorf("%s の持ち主が外した client %d のまま", h.e.bufferName(bs), bs.view.owner.info.ID)
+			if bs.inTab() && (bs.tabOwner().detached || !slices.Contains(h.clients(), bs.tabOwner())) {
+				h.t.Errorf("%s の持ち主が外した client %d のまま", h.e.bufferName(bs), bs.tabOwner().info.ID)
 			}
 		}
 	})
@@ -324,7 +324,7 @@ func checkKeptSource(t *testing.T, h *harness, moved string) {
 			t.Errorf("元の client の裏のタブ = %s, want なし（切り出したタブを残さない）", h.e.bufferName(v.alt.bufferState))
 		}
 		for _, j := range v.jumps {
-			if bs := h.e.findBuffer(j.buf); bs == nil || bs.view.owner != a {
+			if bs := h.e.findBuffer(j.buf); bs == nil || bs.tabOwner() != a {
 				t.Errorf("元の client のジャンプリストに、そのタブでないバッファ %d が残った（%s を切り出した）", j.buf, moved)
 			}
 		}
@@ -687,7 +687,7 @@ func TestTabSplitStale(t *testing.T) {
 		h.e.do(func() {
 			// 未保存の b.txt は、端末が失われた client と同じく、どのタブでもないバッファとして残る（loseClient）。
 			bs := h.e.findPath(filepath.Join(dir, "b.txt"))
-			if bs == nil || bs.view.owner != nil || !bs.buf.Modified() {
+			if bs == nil || bs.inTab() || !bs.buf.Modified() {
 				t.Errorf("b.txt = %+v, want どのタブでもない未保存のバッファ", bs)
 			}
 		})
