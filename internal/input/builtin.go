@@ -1,6 +1,7 @@
 package input
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -8,421 +9,358 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
-// spec は、本体の操作の表の 1 行で、既定のキーと操作の対応を表す。
-//
-// inTable が真の行は、宣言（種類、割り当てられるモード、説明文など）が操作の表（editcmd.Table）にある操作を指す。keys と id と、要れば modes と
-// desc だけを書く。
-// 偽の行は、まだ操作の表に移していない操作で、残りの項目に宣言を書く。どちらの行も resolve で読む。
+// spec は、本体の既定のキーの表（defaultKeys）の 1 行で、キーと操作の対応を表す。
+// 操作の宣言（種類、割り当てられるモード、説明文など）は、操作の表（editcmd.Table）にある。
 type spec struct {
 	keys string // editcmd.ParseKeysLeader の表記。<Leader> を含んでよい（tableKeymap）
-	id   string
-	// inTable は、操作の宣言が操作の表にあることを表す。
-	inTable bool
-	args    editcmd.CharArgs // 文字の引数の取り方
-	next    editcmd.Mode     // 実行の後のモード
-	// modes は、このキーが働くモードである。0 なら、inTable の行では操作の宣言のモード、ほかの行では種類ごとの既定（defaultModes）である。
+	id   string // 操作の ID
+	// modes は、このキーが働くモードである。省くと、操作の宣言のモードの全部になる。
 	// 操作を割り当てられるモードの一部だけで働くキー（ノーマルモードでは別の操作のキーである、ビジュアルモードの x など）に書く。
 	modes MapMode
-	// desc は、キーの一覧（FR-90）に出す説明文である（Binding.Description）。
-	// inTable の行では、省くと宣言の説明文になる。宣言と違う説明文を出すキー（ビジュアルモードの x の「選択を消す」など）だけに書く。
+	// desc は、キーの一覧（FR-90）に出す説明文である（Binding.Description）。省くと、宣言の説明文になる。
+	// 宣言と違う説明文を出すキー（ビジュアルモードの x の「選択を消す」など）だけに書く。
 	desc string
-	// line は、オペレーターを重ねて行を対象にするキー（dd）の説明文である（Binding.LineDescription）。
-	// ノーマルモードのオペレーターの行にはどれも書く（テストが確かめる）。
-	line string
 }
 
-// resolvedSpec は、操作の宣言を引いた行である（spec.resolve）。
-type resolvedSpec struct {
-	keys string
-	// modes は、このキーが働くモード、desc は、このキーの説明文である。
-	modes MapMode
-	desc  string
-	// op は、操作の宣言である。操作の表に移していない操作では、行に書いた宣言から作るので、Modes はこの行のモードだけになる
-	// （操作の全部のモードは、同じ ID の行を合わせたものになる。Actions）。性質（Traits）は入らない。
-	op editcmd.Operation
-}
-
-// resolve は、行 s の操作の宣言を引く。inTable の行では操作の表 ops の宣言を、ほかの行では行に書いた宣言と、行のある表の種類 kind を使う。
+// binding は、行 s を、操作の表 ops の宣言を引いて、キーの列 keys の登録にする。行を対象にするキー（dd）はノーマルモードだけに
+// あるので、その説明文は、ノーマルモードで働くキーだけに入れる。
 // 次の行は、表を書いたプログラムの誤りなので panic する。
-//   - inTable の行で、宣言が ops に無いか、行にも宣言（宣言と同じ説明文を含む）が書いてあるか、modes が宣言のモードに含まれない
-//   - inTable でない行で、宣言が ops にもある
-func (s spec) resolve(kind BindingKind, ops *editcmd.Table) resolvedSpec {
+//   - 宣言が ops に無いか、利用者に見せない操作（editcmd.Operation.Internal）である
+//   - 宣言と同じ説明文を書いてある
+//   - modes が、宣言のモードに含まれない
+func (s spec) binding(ops *editcmd.Table, keys []editcmd.Key) Binding {
 	op, ok := ops.Get(s.id)
-	if !s.inTable {
-		if ok {
-			panic(fmt.Sprintf("操作 %s の宣言が、操作の表と既定のキーの表の両方にある", s.id))
-		}
-		if s.modes == 0 {
-			s.modes = defaultModes[kind]
-		}
-		return resolvedSpec{keys: s.keys, modes: s.modes, desc: s.desc, op: editcmd.Operation{
-			ID: s.id, Kind: kind, Modes: s.modes, Description: s.desc, LineDescription: s.line, Args: s.args, NextMode: s.next,
-		}}
-	}
 	switch {
-	case !ok:
-		panic(fmt.Sprintf("既定のキー %q の操作 %s の宣言が、操作の表に無い", s.keys, s.id))
-	case s != spec{keys: s.keys, id: s.id, inTable: true, modes: s.modes, desc: s.desc} || s.desc == op.Description:
-		panic(fmt.Sprintf("操作 %s の宣言が、操作の表と既定のキーの表の両方にある", s.id))
+	case !ok || op.Internal:
+		panic(fmt.Sprintf("既定のキー %q の操作 %s の宣言が、操作の表に無いか、利用者に見せないものである", s.keys, s.id))
+	case s.desc == op.Description:
+		panic(fmt.Sprintf("既定のキー %q の説明文が、操作 %s の宣言と同じである", s.keys, s.id))
 	case s.modes&^op.Modes != 0:
 		panic(fmt.Sprintf("既定のキー %q のモード（%04b）が、操作 %s を割り当てられるモード（%04b）に含まれない", s.keys, s.modes, s.id, op.Modes))
 	}
-	r := resolvedSpec{keys: s.keys, modes: s.modes, desc: s.desc, op: op}
-	if r.modes == 0 {
-		r.modes = op.Modes
-	}
-	if r.desc == "" {
-		r.desc = op.Description
-	}
-	return r
-}
-
-// binding は、行をキーの列 keys の登録にする。行を対象にするキー（dd）はノーマルモードだけにあるので、その説明文は、
-// ノーマルモードで働くキーだけに入れる。
-func (r resolvedSpec) binding(keys []editcmd.Key) Binding {
 	b := Binding{
-		Kind: r.op.Kind, Modes: r.modes, Keys: keys, Ref: editcmd.Ref{ID: r.op.ID},
-		Args: r.op.Args, NextMode: r.op.NextMode, Description: r.desc,
+		Kind: op.Kind, Modes: cmp.Or(s.modes, op.Modes), Keys: keys, Ref: editcmd.Ref{ID: op.ID},
+		Args: op.Args, NextMode: op.NextMode, Description: cmp.Or(s.desc, op.Description),
 	}
-	if r.modes&MapNormal != 0 {
-		b.LineDescription = r.op.LineDescription
+	if b.Modes&MapNormal != 0 {
+		b.LineDescription = op.LineDescription
 	}
 	return b
 }
 
-// 本体の操作の一覧。
-// 一覧は issue #9 の「3.」の案（段階 1）で、裁定待ちである。
-// 追加・削除はこの表の行の変更だけで済み、Parser には手を入れなくてよい。
-// 実行の側（internal/command）がこの ID で実装を引く。
-// 操作の宣言は、実装を持つパッケージの操作の表（internal/command の operationRows）へ移していく（#1257）。移した操作の行には inTable を書く。
-// ID は公開のインターフェイスである。利用者は設定の keymap の右辺に { "action": "<ID>" } と書いて、キーに操作を割り当てる
-// （FR-126。UserBinding）。ID の名前を変えると利用者の設定が壊れるので、変えない。消すときは要件定義の ID と同じく欠番にする。
-// ID の一覧は docs/usage.md の「操作の ID の一覧」にあり、テスト（TestActionIDDoc）が表と照合する。
-// desc はキーの一覧（FR-90。基本設計 7.2）に出す説明文で、inTable の行のほかは、どの行にも書く（テストが確かめる）。
-// キーの一覧を分ける用途の分類（FR-463）は、purpose.go の表に ID で書く。ID を足したら、そちらにも足す（テストが確かめる）。
+// defaultKeys は、本体の既定のキーの表である。キーの追加と削除は、この表の行の変更だけで済み、Parser には手を入れなくてよい。
+// 操作は、実装を持つパッケージの操作の表（internal/command の operationRows）が宣言する。既定のキーの無い操作は、ここには書かない。
+// キーの一覧を分ける用途の分類（FR-463）は、purpose.go の表に操作の ID で書く。
 //
 // ~ は Vim の既定（tildeop が off）に合わせ、対象を取らない操作にした。大文字と小文字のオペレーターは g~、gu、gU である。
 // マクロ（q、@）とドットリピート（.）は、Parser が記録中かどうかで読み方を変えるので、表ではなく Parser が持つ。
 // その説明文は parserKeys にある。
-// 有効なモードは、modes を書かない行では、inTable の行なら宣言のモード、ほかの行なら種類ごとの既定（defaultModes）である。
-// ビジュアルモードでは、オペレーター（d、c、y など）は選択を対象にする。ビジュアルモードだけの登録は modes に MapVisual を書く。
+// ビジュアルモードでは、オペレーター（d、c、y など）は選択を対象にする。
 //
 // 英字 1 文字の大文字のキーは、同じモードの小文字のキーの操作の、向きを逆にしたもの（n と N）、単位を大きくしたもの（w と W）、
 // 行の端まで広げたもの（d と D）のどれかにする（FR-144）。例外は J（行をつなげる）と K（ホバー）だけである。
 // 大文字のキーを足すときは、TestUppercaseKeys の表にその関係を書く。
 //
 // req: FR-03, FR-144
-var (
-	builtinMotions = []spec{
-		{keys: "h", id: "left", inTable: true},
-		{keys: "j", id: "down", inTable: true},
-		{keys: "k", id: "up", inTable: true},
-		{keys: "l", id: "right", inTable: true},
-		{keys: "gj", id: "display-down", inTable: true},
-		{keys: "gk", id: "display-up", inTable: true},
-		{keys: "w", id: "word-next", inTable: true},
-		{keys: "b", id: "word-prev", inTable: true},
-		{keys: "e", id: "word-end", inTable: true},
-		{keys: "W", id: "bigword-next", inTable: true},
-		{keys: "B", id: "bigword-prev", inTable: true},
-		{keys: "E", id: "bigword-end", inTable: true},
-		{keys: "0", id: "line-start", inTable: true},
-		{keys: "^", id: "line-first-nonblank", inTable: true},
-		{keys: "$", id: "line-end", inTable: true},
-		{keys: "gg", id: "file-start", inTable: true},
-		{keys: "G", id: "file-end", inTable: true},
-		{keys: "f", id: "find-forward", inTable: true},
-		{keys: "F", id: "find-backward", inTable: true},
-		{keys: "t", id: "till-forward", inTable: true},
-		{keys: "T", id: "till-backward", inTable: true},
-		{keys: ";", id: "find-repeat", inTable: true},
-		{keys: ",", id: "find-repeat-reverse", inTable: true},
-		{keys: "%", id: "match-pair", inTable: true},
-		{keys: "{", id: "paragraph-prev", inTable: true},
-		{keys: "}", id: "paragraph-next", inTable: true},
-		// 検索。* と # は移らない操作なので、モーションではなく、対象を取らない操作の側にある。
-		{keys: "/", id: "search-forward", inTable: true},
-		{keys: "?", id: "search-backward", inTable: true},
-		{keys: "n", id: "search-next", inTable: true},
-		{keys: "N", id: "search-prev", inTable: true},
-		// 矢印キーと Home、End は、Vim 9.1 の既定（'whichwrap' に < > が無い）と同じく h、j、k、l、0、$ と同じ働きにする。
-		// 修飾キーの付いたもの（<S-Right> の w、<C-Home> の gg など）は登録しない。
-		{keys: "<Left>", id: "left", inTable: true},
-		{keys: "<Down>", id: "down", inTable: true},
-		{keys: "<Up>", id: "up", inTable: true},
-		{keys: "<Right>", id: "right", inTable: true},
-		{keys: "<Home>", id: "line-start", inTable: true},
-		{keys: "<End>", id: "line-end", inTable: true},
-	}
+var defaultKeys = []spec{
+	// モーション。
+	{keys: "h", id: "left"},
+	{keys: "j", id: "down"},
+	{keys: "k", id: "up"},
+	{keys: "l", id: "right"},
+	{keys: "gj", id: "display-down"},
+	{keys: "gk", id: "display-up"},
+	{keys: "w", id: "word-next"},
+	{keys: "b", id: "word-prev"},
+	{keys: "e", id: "word-end"},
+	{keys: "W", id: "bigword-next"},
+	{keys: "B", id: "bigword-prev"},
+	{keys: "E", id: "bigword-end"},
+	{keys: "0", id: "line-start"},
+	{keys: "^", id: "line-first-nonblank"},
+	{keys: "$", id: "line-end"},
+	{keys: "gg", id: "file-start"},
+	{keys: "G", id: "file-end"},
+	{keys: "f", id: "find-forward"},
+	{keys: "F", id: "find-backward"},
+	{keys: "t", id: "till-forward"},
+	{keys: "T", id: "till-backward"},
+	{keys: ";", id: "find-repeat"},
+	{keys: ",", id: "find-repeat-reverse"},
+	{keys: "%", id: "match-pair"},
+	{keys: "{", id: "paragraph-prev"},
+	{keys: "}", id: "paragraph-next"},
+	// 検索。* と # は移らない操作なので、モーションではなく、対象を取らない操作の側にある。
+	{keys: "/", id: "search-forward"},
+	{keys: "?", id: "search-backward"},
+	{keys: "n", id: "search-next"},
+	{keys: "N", id: "search-prev"},
+	// 矢印キーと Home、End は、Vim 9.1 の既定（'whichwrap' に < > が無い）と同じく h、j、k、l、0、$ と同じ働きにする。
+	// 修飾キーの付いたもの（<S-Right> の w、<C-Home> の gg など）は登録しない。
+	{keys: "<Left>", id: "left"},
+	{keys: "<Down>", id: "down"},
+	{keys: "<Up>", id: "up"},
+	{keys: "<Right>", id: "right"},
+	{keys: "<Home>", id: "line-start"},
+	{keys: "<End>", id: "line-end"},
 
-	builtinOperators = []spec{
-		{keys: "d", id: "delete", inTable: true},
-		{keys: "c", id: "change", inTable: true},
-		{keys: "y", id: "yank", inTable: true},
-		{keys: "g~", id: "toggle-case", inTable: true},
-		{keys: "gu", id: "lowercase", inTable: true},
-		{keys: "gU", id: "uppercase", inTable: true},
-		// 行のコメントを切り替える（Neovim 0.12.5 の gc。FR-169）。ビジュアルモードでは選んだ行を切り替える。
-		// ビジュアルモードの <C-_> と <C-/> は、オーナーの nvim の割り当て（ビジュアルモードでは gc）に合わせた。
-		// 端末は Ctrl-/ を多くの場合 0x1f で送り、internal/term は <C-_> と読む。<C-/> は CSI u で区別して送る端末のための登録である。
-		// req: FR-169
-		{keys: "gc", id: "comment", inTable: true},
-		{keys: "<C-_>", id: "comment", inTable: true, modes: MapVisual, desc: "選んだ行のコメントを切り替える（gc）"},
-		{keys: "<C-/>", id: "comment", inTable: true, modes: MapVisual, desc: "選んだ行のコメントを切り替える（gc）"},
-		// 囲みを足す（vim-sandwich の sa。FR-73、FR-484、基本設計 4.8）。対象の後に囲みの文字を、sa の前の回数の数だけ取る（FR-487）。
-		// ビジュアルモードの s は、囲みの操作の接頭辞にした（要件定義 1.1）。選択を消して入力する操作は c にある。
-		// req: FR-484, FR-487
-		{keys: "sa", id: "surround-add", inTable: true},
-		// ビジュアルモードの sd と sr は、選択の両端にある囲みを対象にする（FR-484）。カーソルを含む囲みを探すノーマルモードの sd と sr
-		// （surround-delete と surround-replace）とは対象の決め方と取る文字の数が違うので、ID を分ける。
-		// req: FR-484
-		{keys: "sd", id: "surround-delete-edges", inTable: true},
-		{keys: "sr", id: "surround-replace-edges", inTable: true},
-		// > と < は、ビジュアルモードだけのオペレーターである。ノーマルモードの > と < は、モーションを待たずに
-		// 行をずらす操作（indent-line と dedent-line。FR-76、要件定義 1.1）にする。
-		{keys: ">", id: "indent", inTable: true},
-		{keys: "<", id: "dedent", inTable: true},
-		// ビジュアルモードだけの別名。x は d に当たる。~、u、U は選択の大文字と小文字を変える。
-		// Vim の v_s（c と同じ）は、囲みの操作の接頭辞にしたので無い。
-		{keys: "x", id: "delete", inTable: true, modes: MapVisual, desc: "選択を消す"},
-		{keys: "~", id: "toggle-case", inTable: true, modes: MapVisual, desc: "選択の大文字と小文字を入れ替える"},
-		{keys: "u", id: "lowercase", inTable: true, modes: MapVisual, desc: "選択を小文字にする"},
-		{keys: "U", id: "uppercase", inTable: true, modes: MapVisual, desc: "選択を大文字にする"},
-		// ビジュアルモードの D、C、S、Y は、選択を行単位にしてから d、c、c、y を働かせる（Vim の v_D、v_C、v_S、v_Y）。
-		// 文字単位の選択でも、選択した行の全体を対象にする。
-		{keys: "D", id: "delete-lines", inTable: true},
-		{keys: "C", id: "change-lines", inTable: true},
-		{keys: "S", id: "change-lines", inTable: true},
-		{keys: "Y", id: "yank-lines", inTable: true},
-		// ビジュアルモードの J と gJ は、選んだ行をつなぐ（Vim の v_J と v_gJ。1 行だけなら次の行とつなぐ。FR-340）。
-		// ノーマルモードの J と gJ（join-lines と join-lines-keep-spaces）と同じ規則でつなぐ。回数は使わない。
-		// req: FR-340
-		{keys: "J", id: "join", inTable: true},
-		{keys: "gJ", id: "join-keep-spaces", inTable: true},
-		// ビジュアルモードの <C-a> と <C-x> は、選んだ各行の最初の数値、日付、語を増減する（Vim の v_CTRL-A。FR-480）。
-		// g を付けると、行ごとに増減の量を増やして連番を作る（Vim の v_g_CTRL-A）。
-		// req: FR-480
-		{keys: "<C-a>", id: "increment-lines", inTable: true},
-		{keys: "<C-x>", id: "decrement-lines", inTable: true},
-		{keys: "g<C-a>", id: "increment-sequence", inTable: true},
-		{keys: "g<C-x>", id: "decrement-sequence", inTable: true},
-	}
+	// オペレーター。
+	{keys: "d", id: "delete"},
+	{keys: "c", id: "change"},
+	{keys: "y", id: "yank"},
+	{keys: "g~", id: "toggle-case"},
+	{keys: "gu", id: "lowercase"},
+	{keys: "gU", id: "uppercase"},
+	// 行のコメントを切り替える（Neovim 0.12.5 の gc。FR-169）。ビジュアルモードでは選んだ行を切り替える。
+	// ビジュアルモードの <C-_> と <C-/> は、オーナーの nvim の割り当て（ビジュアルモードでは gc）に合わせた。
+	// 端末は Ctrl-/ を多くの場合 0x1f で送り、internal/term は <C-_> と読む。<C-/> は CSI u で区別して送る端末のための登録である。
+	// req: FR-169
+	{keys: "gc", id: "comment"},
+	{keys: "<C-_>", id: "comment", modes: MapVisual, desc: "選んだ行のコメントを切り替える（gc）"},
+	{keys: "<C-/>", id: "comment", modes: MapVisual, desc: "選んだ行のコメントを切り替える（gc）"},
+	// 囲みを足す（vim-sandwich の sa。FR-73、FR-484、基本設計 4.8）。対象の後に囲みの文字を、sa の前の回数の数だけ取る（FR-487）。
+	// ビジュアルモードの s は、囲みの操作の接頭辞にした（要件定義 1.1）。選択を消して入力する操作は c にある。
+	// req: FR-484, FR-487
+	{keys: "sa", id: "surround-add"},
+	// ビジュアルモードの sd と sr は、選択の両端にある囲みを対象にする（FR-484）。カーソルを含む囲みを探すノーマルモードの sd と sr
+	// （surround-delete と surround-replace）とは対象の決め方と取る文字の数が違うので、ID を分ける。
+	// req: FR-484
+	{keys: "sd", id: "surround-delete-edges"},
+	{keys: "sr", id: "surround-replace-edges"},
+	// > と < は、ビジュアルモードだけのオペレーターである。ノーマルモードの > と < は、モーションを待たずに
+	// 行をずらす操作（indent-line と dedent-line。FR-76、要件定義 1.1）にする。
+	{keys: ">", id: "indent"},
+	{keys: "<", id: "dedent"},
+	// ビジュアルモードだけの別名。x は d に当たる。~、u、U は選択の大文字と小文字を変える。
+	// Vim の v_s（c と同じ）は、囲みの操作の接頭辞にしたので無い。
+	{keys: "x", id: "delete", modes: MapVisual, desc: "選択を消す"},
+	{keys: "~", id: "toggle-case", modes: MapVisual, desc: "選択の大文字と小文字を入れ替える"},
+	{keys: "u", id: "lowercase", modes: MapVisual, desc: "選択を小文字にする"},
+	{keys: "U", id: "uppercase", modes: MapVisual, desc: "選択を大文字にする"},
+	// ビジュアルモードの D、C、S、Y は、選択を行単位にしてから d、c、c、y を働かせる（Vim の v_D、v_C、v_S、v_Y）。
+	// 文字単位の選択でも、選択した行の全体を対象にする。
+	{keys: "D", id: "delete-lines"},
+	{keys: "C", id: "change-lines"},
+	{keys: "S", id: "change-lines"},
+	{keys: "Y", id: "yank-lines"},
+	// ビジュアルモードの J と gJ は、選んだ行をつなぐ（Vim の v_J と v_gJ。1 行だけなら次の行とつなぐ。FR-340）。
+	// ノーマルモードの J と gJ（join-lines と join-lines-keep-spaces）と同じ規則でつなぐ。回数は使わない。
+	// req: FR-340
+	{keys: "J", id: "join"},
+	{keys: "gJ", id: "join-keep-spaces"},
+	// ビジュアルモードの <C-a> と <C-x> は、選んだ各行の最初の数値、日付、語を増減する（Vim の v_CTRL-A。FR-480）。
+	// g を付けると、行ごとに増減の量を増やして連番を作る（Vim の v_g_CTRL-A）。
+	// req: FR-480
+	{keys: "<C-a>", id: "increment-lines"},
+	{keys: "<C-x>", id: "decrement-lines"},
+	{keys: "g<C-a>", id: "increment-sequence"},
+	{keys: "g<C-x>", id: "decrement-sequence"},
 
-	builtinTextObjects = []spec{
-		{keys: "iw", id: "inner-word", inTable: true},
-		{keys: "aw", id: "a-word", inTable: true},
-		{keys: "iW", id: "inner-bigword", inTable: true},
-		{keys: "aW", id: "a-bigword", inTable: true},
-		{keys: `i"`, id: "inner-double-quote", inTable: true},
-		{keys: `a"`, id: "a-double-quote", inTable: true},
-		{keys: "i'", id: "inner-single-quote", inTable: true},
-		{keys: "a'", id: "a-single-quote", inTable: true},
-		// 括弧のテキストオブジェクトは、Vim と同じく閉じ括弧と B の別名を持つ。
-		// ib と ab は、(…) でなく、最も近い囲みを選ぶ（下の inner-surround-auto。FR-486）。
-		{keys: "i(", id: "inner-paren", inTable: true},
-		{keys: "i)", id: "inner-paren", inTable: true},
-		{keys: "a(", id: "a-paren", inTable: true},
-		{keys: "a)", id: "a-paren", inTable: true},
-		{keys: "i[", id: "inner-bracket", inTable: true},
-		{keys: "i]", id: "inner-bracket", inTable: true},
-		{keys: "a[", id: "a-bracket", inTable: true},
-		{keys: "a]", id: "a-bracket", inTable: true},
-		{keys: "i{", id: "inner-brace", inTable: true},
-		{keys: "i}", id: "inner-brace", inTable: true},
-		{keys: "iB", id: "inner-brace", inTable: true},
-		{keys: "a{", id: "a-brace", inTable: true},
-		{keys: "a}", id: "a-brace", inTable: true},
-		{keys: "aB", id: "a-brace", inTable: true},
-		// 囲み（vim-sandwich の ib、ab、is、as。FR-486、基本設計 4.8）。
-		// req: FR-486
-		{keys: "ib", id: "inner-surround-auto", inTable: true},
-		{keys: "ab", id: "a-surround-auto", inTable: true},
-		{keys: "is", id: "inner-surround", inTable: true},
-		{keys: "as", id: "a-surround", inTable: true},
-		{keys: "ip", id: "inner-paragraph", inTable: true},
-		{keys: "ap", id: "a-paragraph", inTable: true},
-		// ビジュアルモードの gc はオペレーター（comment）なので、既定のキーはオペレーターの後だけに置く。
-		// 操作はビジュアルモードでも働くので、設定の keymap の visual で割り当てられる。
-		// req: FR-169
-		{keys: "gc", id: "commented-lines", inTable: true, modes: MapOperatorPending},
-	}
+	// テキストオブジェクト。
+	{keys: "iw", id: "inner-word"},
+	{keys: "aw", id: "a-word"},
+	{keys: "iW", id: "inner-bigword"},
+	{keys: "aW", id: "a-bigword"},
+	{keys: `i"`, id: "inner-double-quote"},
+	{keys: `a"`, id: "a-double-quote"},
+	{keys: "i'", id: "inner-single-quote"},
+	{keys: "a'", id: "a-single-quote"},
+	// 括弧のテキストオブジェクトは、Vim と同じく閉じ括弧と B の別名を持つ。
+	// ib と ab は、(…) でなく、最も近い囲みを選ぶ（下の inner-surround-auto。FR-486）。
+	{keys: "i(", id: "inner-paren"},
+	{keys: "i)", id: "inner-paren"},
+	{keys: "a(", id: "a-paren"},
+	{keys: "a)", id: "a-paren"},
+	{keys: "i[", id: "inner-bracket"},
+	{keys: "i]", id: "inner-bracket"},
+	{keys: "a[", id: "a-bracket"},
+	{keys: "a]", id: "a-bracket"},
+	{keys: "i{", id: "inner-brace"},
+	{keys: "i}", id: "inner-brace"},
+	{keys: "iB", id: "inner-brace"},
+	{keys: "a{", id: "a-brace"},
+	{keys: "a}", id: "a-brace"},
+	{keys: "aB", id: "a-brace"},
+	// 囲み（vim-sandwich の ib、ab、is、as。FR-486、基本設計 4.8）。
+	// req: FR-486
+	{keys: "ib", id: "inner-surround-auto"},
+	{keys: "ab", id: "a-surround-auto"},
+	{keys: "is", id: "inner-surround"},
+	{keys: "as", id: "a-surround"},
+	{keys: "ip", id: "inner-paragraph"},
+	{keys: "ap", id: "a-paragraph"},
+	// ビジュアルモードの gc はオペレーター（comment）なので、既定のキーはオペレーターの後だけに置く。
+	// 操作はビジュアルモードでも働くので、設定の keymap の visual で割り当てられる。
+	// req: FR-169
+	{keys: "gc", id: "commented-lines", modes: MapOperatorPending},
 
-	builtinActions = []spec{
-		// ID は、オペレーターの g~（toggle-case）と分ける（#257 のレビューの必須 1。操作の ID は一意にする）。
-		{keys: "~", id: "toggle-case-char", inTable: true},
-		{keys: "p", id: "put-after", inTable: true},
-		{keys: "P", id: "put-before", inTable: true},
-		{keys: "x", id: "delete-char", inTable: true},
-		{keys: "X", id: "delete-char-before", inTable: true},
-		{keys: "r", id: "replace-char", inTable: true},
-		// 省略形のコマンド。D は d$、C は c$、S は cc、Y は y$ に当たり、実行の側（internal/command）が
-		// オペレーターと対象の組に置き換えて実行する。オペレーターの表ではなく操作の表に置くのは、
-		// 対象を待たずに 1 キーで完結するからである。ビジュアルモードの D、C、S、Y は、オペレーターの表のビジュアルモードだけの行である。
-		// ノーマルモードの s（cl）は、囲みの操作（sa、sd、sr）に使うので割り当てない（要件定義 1.1）。
-		// Y は、D と C にそろえて行の末尾までヤンクする（FR-146。Vim の Y は yy で、Neovim の既定は y$）。
-		// yy に当たる yank-line は既定のキーを持たず、設定の keymap で Y に割り当てれば Vim の Y に戻る。
-		// req: FR-146
-		{keys: "D", id: "delete-to-line-end", inTable: true},
-		{keys: "C", id: "change-to-line-end", inTable: true},
-		{keys: "S", id: "substitute-line", inTable: true},
-		{keys: "Y", id: "yank-to-line-end", inTable: true},
-		{keys: "", id: "yank-line", inTable: true},
-		// ノーマルモードの > と < は、Vim の >> と << と同じく、回数の行数だけ行をずらす（FR-76）。次のキーを待たないので、
-		// >> と打つと 2 回ずれる（#177 のコメントの決定）。
-		{keys: ">", id: "indent-line", inTable: true},
-		{keys: "<", id: "dedent-line", inTable: true},
-		// 囲みを消す（sd{文字}）と替える（sr{前の文字}{後の文字}）。vim-sandwich の sd と sr に当たる（FR-74、FR-75、基本設計 4.8）。
-		// sdb と srb は、囲みの文字を指定せずに、最も近い囲みを対象にする（FR-485）。sd と sr の後の b も同じ意味にしてある
-		// （internal/command の surroundReady）ので、sd の後に時間を置いて b を打っても、設定で sd を別のキーに割り当てても、同じになる。
-		{keys: "sd", id: "surround-delete", inTable: true},
-		{keys: "sr", id: "surround-replace", inTable: true},
-		// req: FR-485
-		{keys: "sdb", id: "surround-delete-auto", inTable: true},
-		{keys: "srb", id: "surround-replace-auto", inTable: true},
-		// gcc は、Neovim 0.12.5 と同じく gc の後の行単位の対象（回数は行数）に当たる省略形にする（FR-169）。
-		// gc（オペレーター）と gcc の両方があるので、gc の後は次のキーを待つ（Parser の説明。Neovim の gc と gcc の割り当てと同じ）。
-		// <C-_> と <C-/> は、オーナーの nvim の割り当て（ノーマルモードでは gcc）に合わせた。
-		// req: FR-169
-		{keys: "gcc", id: "comment-line", inTable: true},
-		{keys: "<C-_>", id: "comment-line", inTable: true},
-		{keys: "<C-/>", id: "comment-line", inTable: true},
-		{keys: "J", id: "join-lines", inTable: true},
-		// gJ は、J と違い、空白を足さず、次の行の先頭の空白も消さずにつなぐ（Vim の gJ。FR-340）。
-		// req: FR-340
-		{keys: "gJ", id: "join-lines-keep-spaces", inTable: true},
-		// カーソルの下か、行の右側で最も近い数値、日付、語を増減する（Vim の CTRL-A と CTRL-X。FR-477〜FR-479）。
-		// ID は、ビジュアルモードの increment-lines、設定の項目の increment と分ける。
-		// req: FR-477
-		{keys: "<C-a>", id: "increment-at-cursor", inTable: true},
-		{keys: "<C-x>", id: "decrement-at-cursor", inTable: true},
-		{keys: "o", id: "open-below", inTable: true},
-		{keys: "O", id: "open-above", inTable: true},
-		{keys: "i", id: "insert", inTable: true},
-		{keys: "a", id: "append", inTable: true},
-		// I と A は、ビジュアルモードでは選んだ行ごとに同じ位置から同時に入力する（FR-141）。文字単位と行単位で同じである。
-		{keys: "I", id: "insert-line-start", inTable: true},
-		{keys: "A", id: "append-line-end", inTable: true},
-		// U は、u の向きを逆にしたリドゥである（FR-145）。Vim の U（最後に変えた 1 行をまとめて戻す）は本体に無い。
-		// ビジュアルモードの U（選択を大文字にする）は、オペレーターの表のビジュアルモードだけの行で、変えない。
-		// req: FR-145
-		{keys: "u", id: "undo", inTable: true},
-		{keys: "U", id: "redo", inTable: true},
-		{keys: "<C-r>", id: "redo", inTable: true},
-		// Ex コマンド（:w など）の一覧と解釈はコマンドラインの担当で、ここでは切り替えだけを持つ。
-		// ビジュアルモードの : は、選択した行の範囲（'<,'>）を入力した状態で始める。
-		{keys: ":", id: "command-line", inTable: true},
-		// ビジュアルモードへの出入り。ビジュアルモードの中では、同じ種類なら抜け、違う種類なら切り替える。
-		{keys: "v", id: "visual", inTable: true},
-		{keys: "V", id: "visual-line", inTable: true},
-		// ビジュアルモードの o は、カーソルを選択の反対の端へ移す。
-		{keys: "o", id: "visual-swap", inTable: true},
-		// 最後に抜けたビジュアルモードの選択を選び直す（Vim の gv。FR-341）。ビジュアルモードの中では、今の選択と入れ替える（v_gv）。
-		// req: FR-341
-		{keys: "gv", id: "visual-reselect", inTable: true},
-		// バッファの全体を文字単位のビジュアルモードで選ぶ。カーソルも画面も動かさない（FR-130。#263）。
-		// 既定のキーは、ノーマルモードとビジュアルモードの <Leader>a である（オーナーの決め。#364）。
-		// <Leader> は、LSP と DAP の既定のキー（providerKeys）と同じく、キーマップを作る時点の leader にする（tableKeymap）。
-		// req: FR-130
-		{keys: "<Leader>a", id: "select-all", inTable: true},
-		// スクロールの操作（FR-173）。画面の表示領域を動かすので、モーションではなく操作にする。
-		// Vim と同じく、オペレーターの後では使えない（d<PageDown>、d<C-d>、dzt は誤りになる）。
-		// <PageDown> と <C-f>、<PageUp> と <C-b> は、Vim 9.1 と Neovim 0.12.5 と同じく同じ操作である（Neovim の nv_page。#337）。
-		// req: FR-173
-		{keys: "<PageDown>", id: "page-down", inTable: true},
-		{keys: "<C-f>", id: "page-down", inTable: true},
-		{keys: "<PageUp>", id: "page-up", inTable: true},
-		{keys: "<C-b>", id: "page-up", inTable: true},
-		{keys: "<C-d>", id: "half-page-down", inTable: true},
-		{keys: "<C-u>", id: "half-page-up", inTable: true},
-		{keys: "<C-e>", id: "scroll-line-down", inTable: true},
-		{keys: "<C-y>", id: "scroll-line-up", inTable: true},
-		{keys: "zt", id: "scroll-cursor-top", inTable: true},
-		{keys: "z<CR>", id: "scroll-cursor-top-first-nonblank", inTable: true},
-		{keys: "zz", id: "scroll-cursor-center", inTable: true},
-		{keys: "z.", id: "scroll-cursor-center-first-nonblank", inTable: true},
-		{keys: "zb", id: "scroll-cursor-bottom", inTable: true},
-		{keys: "z-", id: "scroll-cursor-bottom-first-nonblank", inTable: true},
-		// 折りたたみの開閉（FR-467。基本設計 6.7 の「折りたたみ」）。範囲は拡張機能が fold/set で渡す。キーと動きは Vim と同じである。
-		// req: FR-467
-		{keys: "za", id: "fold-toggle", inTable: true},
-		{keys: "zc", id: "fold-close", inTable: true},
-		{keys: "zo", id: "fold-open", inTable: true},
-		{keys: "zC", id: "fold-close-recursive", inTable: true},
-		{keys: "zO", id: "fold-open-recursive", inTable: true},
-		{keys: "zM", id: "fold-close-all", inTable: true},
-		{keys: "zR", id: "fold-open-all", inTable: true},
-		// カーソルの近くのポップアップ（ホバーなど）へフォーカスを入れ、入っていれば元のタブへ戻す（FR-68。基本設計 1.4。キーは仮）。
-		// Vim で次のウィンドウへ移るキーである。
-		{keys: "<C-w>w", id: "popup-focus", inTable: true},
-		// ジャンプリスト（Vim の CTRL-O と CTRL-I）と、裏のバッファへの切り替え（CTRL-^）。
-		// 端末は CTRL-I を Tab と同じ 0x09 で送り、internal/term は <Tab> に読む。<Tab> はタブの移動に使うので（FR-98）、
-		// 既定では端末から CTRL-I でジャンプリストを進められない（要件定義 1.1）。
-		// <C-i> は、CTRL-I を区別して送る端末（CSI u）と、設定の keymap で別のキーを <C-i> に展開したときのための登録である。
-		{keys: "<C-o>", id: "jump-older", inTable: true},
-		{keys: "<C-i>", id: "jump-newer", inTable: true},
-		{keys: "<C-^>", id: "alternate-buffer", inTable: true},
-		// client の中の次と前のタブへ移る（FR-98。基本設計 4.4 の「client ごとのタブとバッファ」）。
-		{keys: "<Tab>", id: "tab-next", inTable: true},
-		{keys: "<S-Tab>", id: "tab-prev", inTable: true},
-		// シェルの背面へ移す（FR-453）。インサートモードでは Vim と同じく文字の入力なので置かない。
-		{keys: "<C-z>", id: "suspend", inTable: true},
-		// 貼り付けの直後に、貼ったテキストを履歴の古いほう（<C-p>）、新しいほう（<C-n>）の項目に置き換える（FR-55。キーは仮。基本設計 4.5）。
-		// Vim のノーマルモードの CTRL-P と CTRL-N は k と j と同じ移動で、ここでは移動に割り当てていない。
-		{keys: "<C-p>", id: "put-older", inTable: true},
-		{keys: "<C-n>", id: "put-newer", inTable: true},
-		// 見比べ（基本設計 6.8。FR-101）。Vim と同じキーで、次と前の差分へ移る。
-		// do と dp は、Vim と同じく d のオペレーターの後の o と p として Parser が読む（Parser.match）ので、表には置かない。
-		{keys: "]c", id: "diff-next", inTable: true},
-		{keys: "[c", id: "diff-prev", inTable: true},
-		// 既定のキーは、mrreview.nvim の未変更行の開閉と同じである（#1056）。
-		{keys: "<Leader>z", id: "diff-fold-unchanged", inTable: true},
-		// * と # は、カーソルの単語を検索のパターンと向きにするだけで、カーソルを動かさない（FR-139）。次の一致へは n で移る。
-		// 移らないのでモーションでなく操作にし、オペレーターの後には使えない（d* は誤りになる）。ID はモーションだったときのまま変えない。
-		{keys: "*", id: "search-word-forward", inTable: true},
-		{keys: "#", id: "search-word-backward", inTable: true},
-		// マウスの出来事（FR-181〜FR-184）。設定の mouse.enabled が真の間だけ端末から届く。Neovim 0.12.5 の mouse=a の既定の働きに合わせ、
-		// ノーマルモード、ビジュアルモード、インサートモードに同じ操作の ID で置く（インサートモードの操作の ID の insert. は付けない。
-		// どのモードでも「マウスの位置へ移る」などの同じ操作で、モードごとの違いは実装の側が持つ。internal/command の mouse.go）。
-		// オペレーターの後には置かない（d<LeftMouse> は誤りになる）。<4-LeftMouse> は、矩形のビジュアルモードが無いので 1 回目と同じにした。
-		// 中と右のボタンの出来事（<MiddleMouse>、<RightMouse> など）と、修飾キーの付いた出来事は、既定では割り当てない。
-		// 右端のスクロールバーのつまみのドラッグと印のクリック（FR-210、FR-211）は、別の ID にせず、mouse.click、mouse.drag、mouse.release が
-		// 位置で分ける（Neovim の <LeftMouse> が、押した位置で窓、ステータス行、タブの行の働きを分けるのと同じ）。
-		// req: FR-181, FR-182, FR-183, FR-184
-		{keys: "<LeftMouse>", id: "mouse.click", inTable: true},
-		{keys: "<4-LeftMouse>", id: "mouse.click", inTable: true},
-		{keys: "<LeftDrag>", id: "mouse.drag", inTable: true},
-		{keys: "<LeftRelease>", id: "mouse.release", inTable: true},
-		{keys: "<2-LeftMouse>", id: "mouse.select-word", inTable: true},
-		{keys: "<3-LeftMouse>", id: "mouse.select-line", inTable: true},
-		{keys: "<ScrollWheelDown>", id: "mouse.scroll-down", inTable: true},
-		{keys: "<ScrollWheelUp>", id: "mouse.scroll-up", inTable: true},
-		{keys: "<ScrollWheelRight>", id: "mouse.scroll-right", inTable: true},
-		{keys: "<ScrollWheelLeft>", id: "mouse.scroll-left", inTable: true},
-	}
+	// 対象を取らない操作。
+	// ~ の ID は、オペレーターの g~（toggle-case）と分ける（#257 のレビューの必須 1。操作の ID は一意にする）。
+	{keys: "~", id: "toggle-case-char"},
+	{keys: "p", id: "put-after"},
+	{keys: "P", id: "put-before"},
+	{keys: "x", id: "delete-char"},
+	{keys: "X", id: "delete-char-before"},
+	{keys: "r", id: "replace-char"},
+	// 省略形のコマンド。D は d$、C は c$、S は cc、Y は y$ に当たり、実行の側（internal/command）が
+	// オペレーターと対象の組に置き換えて実行する。オペレーターではなく対象を取らない操作にするのは、
+	// 対象を待たずに 1 キーで完結するからである。ビジュアルモードの D、C、S、Y は、上のオペレーターの delete-lines などである。
+	// ノーマルモードの s（cl）は、囲みの操作（sa、sd、sr）に使うので割り当てない（要件定義 1.1）。
+	// Y は、D と C にそろえて行の末尾までヤンクする（FR-146。Vim の Y は yy で、Neovim の既定は y$）。
+	// yy に当たる yank-line は既定のキーを持たず、設定の keymap で Y に割り当てれば Vim の Y に戻る。
+	// req: FR-146
+	{keys: "D", id: "delete-to-line-end"},
+	{keys: "C", id: "change-to-line-end"},
+	{keys: "S", id: "substitute-line"},
+	{keys: "Y", id: "yank-to-line-end"},
+	// ノーマルモードの > と < は、Vim の >> と << と同じく、回数の行数だけ行をずらす（FR-76）。次のキーを待たないので、
+	// >> と打つと 2 回ずれる（#177 のコメントの決定）。
+	{keys: ">", id: "indent-line"},
+	{keys: "<", id: "dedent-line"},
+	// 囲みを消す（sd{文字}）と替える（sr{前の文字}{後の文字}）。vim-sandwich の sd と sr に当たる（FR-74、FR-75、基本設計 4.8）。
+	// sdb と srb は、囲みの文字を指定せずに、最も近い囲みを対象にする（FR-485）。sd と sr の後の b も同じ意味にしてある
+	// （internal/command の surroundReady）ので、sd の後に時間を置いて b を打っても、設定で sd を別のキーに割り当てても、同じになる。
+	{keys: "sd", id: "surround-delete"},
+	{keys: "sr", id: "surround-replace"},
+	// req: FR-485
+	{keys: "sdb", id: "surround-delete-auto"},
+	{keys: "srb", id: "surround-replace-auto"},
+	// gcc は、Neovim 0.12.5 と同じく gc の後の行単位の対象（回数は行数）に当たる省略形にする（FR-169）。
+	// gc（オペレーター）と gcc の両方があるので、gc の後は次のキーを待つ（Parser の説明。Neovim の gc と gcc の割り当てと同じ）。
+	// <C-_> と <C-/> は、オーナーの nvim の割り当て（ノーマルモードでは gcc）に合わせた。
+	// req: FR-169
+	{keys: "gcc", id: "comment-line"},
+	{keys: "<C-_>", id: "comment-line"},
+	{keys: "<C-/>", id: "comment-line"},
+	{keys: "J", id: "join-lines"},
+	// gJ は、J と違い、空白を足さず、次の行の先頭の空白も消さずにつなぐ（Vim の gJ。FR-340）。
+	// req: FR-340
+	{keys: "gJ", id: "join-lines-keep-spaces"},
+	// カーソルの下か、行の右側で最も近い数値、日付、語を増減する（Vim の CTRL-A と CTRL-X。FR-477〜FR-479）。
+	// ID は、ビジュアルモードの increment-lines、設定の項目の increment と分ける。
+	// req: FR-477
+	{keys: "<C-a>", id: "increment-at-cursor"},
+	{keys: "<C-x>", id: "decrement-at-cursor"},
+	{keys: "o", id: "open-below"},
+	{keys: "O", id: "open-above"},
+	{keys: "i", id: "insert"},
+	{keys: "a", id: "append"},
+	// I と A は、ビジュアルモードでは選んだ行ごとに同じ位置から同時に入力する（FR-141）。文字単位と行単位で同じである。
+	{keys: "I", id: "insert-line-start"},
+	{keys: "A", id: "append-line-end"},
+	// U は、u の向きを逆にしたリドゥである（FR-145）。Vim の U（最後に変えた 1 行をまとめて戻す）は本体に無い。
+	// ビジュアルモードの U は、上のオペレーターの uppercase（選択を大文字にする）である。
+	// req: FR-145
+	{keys: "u", id: "undo"},
+	{keys: "U", id: "redo"},
+	{keys: "<C-r>", id: "redo"},
+	// Ex コマンド（:w など）の一覧と解釈はコマンドラインの担当で、ここでは切り替えだけを持つ。
+	// ビジュアルモードの : は、選択した行の範囲（'<,'>）を入力した状態で始める。
+	{keys: ":", id: "command-line"},
+	// ビジュアルモードへの出入り。ビジュアルモードの中では、同じ種類なら抜け、違う種類なら切り替える。
+	{keys: "v", id: "visual"},
+	{keys: "V", id: "visual-line"},
+	// ビジュアルモードの o は、カーソルを選択の反対の端へ移す。
+	{keys: "o", id: "visual-swap"},
+	// 最後に抜けたビジュアルモードの選択を選び直す（Vim の gv。FR-341）。ビジュアルモードの中では、今の選択と入れ替える（v_gv）。
+	// req: FR-341
+	{keys: "gv", id: "visual-reselect"},
+	// バッファの全体を文字単位のビジュアルモードで選ぶ。カーソルも画面も動かさない（FR-130。#263）。
+	// 既定のキーは、ノーマルモードとビジュアルモードの <Leader>a である（オーナーの決め。#364）。
+	// <Leader> は、LSP と DAP の既定のキー（providerKeys）と同じく、キーマップを作る時点の leader にする（tableKeymap）。
+	// req: FR-130
+	{keys: "<Leader>a", id: "select-all"},
+	// スクロールの操作（FR-173）。画面の表示領域を動かすので、モーションではなく操作にする。
+	// Vim と同じく、オペレーターの後では使えない（d<PageDown>、d<C-d>、dzt は誤りになる）。
+	// <PageDown> と <C-f>、<PageUp> と <C-b> は、Vim 9.1 と Neovim 0.12.5 と同じく同じ操作である（Neovim の nv_page。#337）。
+	// req: FR-173
+	{keys: "<PageDown>", id: "page-down"},
+	{keys: "<C-f>", id: "page-down"},
+	{keys: "<PageUp>", id: "page-up"},
+	{keys: "<C-b>", id: "page-up"},
+	{keys: "<C-d>", id: "half-page-down"},
+	{keys: "<C-u>", id: "half-page-up"},
+	{keys: "<C-e>", id: "scroll-line-down"},
+	{keys: "<C-y>", id: "scroll-line-up"},
+	{keys: "zt", id: "scroll-cursor-top"},
+	{keys: "z<CR>", id: "scroll-cursor-top-first-nonblank"},
+	{keys: "zz", id: "scroll-cursor-center"},
+	{keys: "z.", id: "scroll-cursor-center-first-nonblank"},
+	{keys: "zb", id: "scroll-cursor-bottom"},
+	{keys: "z-", id: "scroll-cursor-bottom-first-nonblank"},
+	// 折りたたみの開閉（FR-467。基本設計 6.7 の「折りたたみ」）。範囲は拡張機能が fold/set で渡す。キーと動きは Vim と同じである。
+	// req: FR-467
+	{keys: "za", id: "fold-toggle"},
+	{keys: "zc", id: "fold-close"},
+	{keys: "zo", id: "fold-open"},
+	{keys: "zC", id: "fold-close-recursive"},
+	{keys: "zO", id: "fold-open-recursive"},
+	{keys: "zM", id: "fold-close-all"},
+	{keys: "zR", id: "fold-open-all"},
+	// カーソルの近くのポップアップ（ホバーなど）へフォーカスを入れ、入っていれば元のタブへ戻す（FR-68。基本設計 1.4。キーは仮）。
+	// Vim で次のウィンドウへ移るキーである。
+	{keys: "<C-w>w", id: "popup-focus"},
+	// ジャンプリスト（Vim の CTRL-O と CTRL-I）と、裏のバッファへの切り替え（CTRL-^）。
+	// 端末は CTRL-I を Tab と同じ 0x09 で送り、internal/term は <Tab> に読む。<Tab> はタブの移動に使うので（FR-98）、
+	// 既定では端末から CTRL-I でジャンプリストを進められない（要件定義 1.1）。
+	// <C-i> は、CTRL-I を区別して送る端末（CSI u）と、設定の keymap で別のキーを <C-i> に展開したときのための登録である。
+	{keys: "<C-o>", id: "jump-older"},
+	{keys: "<C-i>", id: "jump-newer"},
+	{keys: "<C-^>", id: "alternate-buffer"},
+	// client の中の次と前のタブへ移る（FR-98。基本設計 4.4 の「client ごとのタブとバッファ」）。
+	{keys: "<Tab>", id: "tab-next"},
+	{keys: "<S-Tab>", id: "tab-prev"},
+	// シェルの背面へ移す（FR-453）。インサートモードでは Vim と同じく文字の入力なので置かない。
+	{keys: "<C-z>", id: "suspend"},
+	// 貼り付けの直後に、貼ったテキストを履歴の古いほう（<C-p>）、新しいほう（<C-n>）の項目に置き換える（FR-55。キーは仮。基本設計 4.5）。
+	// Vim のノーマルモードの CTRL-P と CTRL-N は k と j と同じ移動で、ここでは移動に割り当てていない。
+	{keys: "<C-p>", id: "put-older"},
+	{keys: "<C-n>", id: "put-newer"},
+	// 見比べ（基本設計 6.8。FR-101）。Vim と同じキーで、次と前の差分へ移る。
+	// do と dp は、Vim と同じく d のオペレーターの後の o と p として Parser が読む（Parser.match）ので、表には置かない。
+	{keys: "]c", id: "diff-next"},
+	{keys: "[c", id: "diff-prev"},
+	// 既定のキーは、mrreview.nvim の未変更行の開閉と同じである（#1056）。
+	{keys: "<Leader>z", id: "diff-fold-unchanged"},
+	// * と # は、カーソルの単語を検索のパターンと向きにするだけで、カーソルを動かさない（FR-139）。次の一致へは n で移る。
+	// 移らないのでモーションでなく操作にし、オペレーターの後には使えない（d* は誤りになる）。ID はモーションだったときのまま変えない。
+	{keys: "*", id: "search-word-forward"},
+	{keys: "#", id: "search-word-backward"},
+	// マウスの出来事（FR-181〜FR-184）。設定の mouse.enabled が真の間だけ端末から届く。Neovim 0.12.5 の mouse=a の既定の働きに合わせ、
+	// ノーマルモード、ビジュアルモード、インサートモードに同じ操作の ID で置く（インサートモードの操作の ID の insert. は付けない。
+	// どのモードでも「マウスの位置へ移る」などの同じ操作で、モードごとの違いは実装の側が持つ。internal/command の mouse.go）。
+	// オペレーターの後には置かない（d<LeftMouse> は誤りになる）。<4-LeftMouse> は、矩形のビジュアルモードが無いので 1 回目と同じにした。
+	// 中と右のボタンの出来事（<MiddleMouse>、<RightMouse> など）と、修飾キーの付いた出来事は、既定では割り当てない。
+	// 右端のスクロールバーのつまみのドラッグと印のクリック（FR-210、FR-211）は、別の ID にせず、mouse.click、mouse.drag、mouse.release が
+	// 位置で分ける（Neovim の <LeftMouse> が、押した位置で窓、ステータス行、タブの行の働きを分けるのと同じ）。
+	// req: FR-181, FR-182, FR-183, FR-184
+	{keys: "<LeftMouse>", id: "mouse.click"},
+	{keys: "<4-LeftMouse>", id: "mouse.click"},
+	{keys: "<LeftDrag>", id: "mouse.drag"},
+	{keys: "<LeftRelease>", id: "mouse.release"},
+	{keys: "<2-LeftMouse>", id: "mouse.select-word"},
+	{keys: "<3-LeftMouse>", id: "mouse.select-line"},
+	{keys: "<ScrollWheelDown>", id: "mouse.scroll-down"},
+	{keys: "<ScrollWheelUp>", id: "mouse.scroll-up"},
+	{keys: "<ScrollWheelRight>", id: "mouse.scroll-right"},
+	{keys: "<ScrollWheelLeft>", id: "mouse.scroll-left"},
 
-	// builtinInsert は、インサートモードのカーソルの移動と削除の操作である（FR-127）。internal/command の State.runInsert が実装を引く。
-	// ID には接頭辞 insert. を付け、ノーマルモードのモーションの ID と分ける（$ と <End> は止まる位置が違うため。#257 の決定）。
-	// keys が空の行は、既定のキーを持たない操作で、設定の keymap で割り当てたときだけ使える。
+	// インサートモードのカーソルの移動と削除（FR-127）。
 	// 文字の入力、<CR>、<Tab>、<Esc> は、1 文字の入力の速さに触れないために表を通さない（要件定義 8.1。checkInsertKeys）。
-	// 前の単語と行の先頭までを消す 2 つの操作（insert.delete-prev-word、insert.delete-to-line-start）は #260 で足した（FR-128）。
+	// 行末までを消す操作などには、既定のキーを割り当てない（insert.delete-to-line-end。FR-127、FR-128）。
 	//
 	// req: FR-127, FR-128
-	builtinInsert = []spec{
-		{keys: "<Left>", id: "insert.left", inTable: true},
-		{keys: "<Right>", id: "insert.right", inTable: true},
-		{keys: "<Up>", id: "insert.up", inTable: true},
-		{keys: "<Down>", id: "insert.down", inTable: true},
-		{keys: "<Home>", id: "insert.line-start", inTable: true},
-		{keys: "<End>", id: "insert.line-end", inTable: true},
-		{keys: "<PageUp>", id: "insert.page-up", inTable: true},
-		{keys: "<PageDown>", id: "insert.page-down", inTable: true},
-		{keys: "<BS>", id: "insert.delete-prev-char", inTable: true},
-		{keys: "<Del>", id: "insert.delete-char", inTable: true},
-		{keys: "", id: "insert.delete-to-line-end", inTable: true},
-		{keys: "", id: "insert.delete-prev-word", inTable: true},
-		{keys: "", id: "insert.delete-to-line-start", inTable: true},
-	}
-)
+	{keys: "<Left>", id: "insert.left"},
+	{keys: "<Right>", id: "insert.right"},
+	{keys: "<Up>", id: "insert.up"},
+	{keys: "<Down>", id: "insert.down"},
+	{keys: "<Home>", id: "insert.line-start"},
+	{keys: "<End>", id: "insert.line-end"},
+	{keys: "<PageUp>", id: "insert.page-up"},
+	{keys: "<PageDown>", id: "insert.page-down"},
+	{keys: "<BS>", id: "insert.delete-prev-char"},
+	{keys: "<Del>", id: "insert.delete-char"},
+}
 
 // parserKeys は、表を引く前に読むキー（回数、レジスター、マクロ、ドットリピート、<Esc>）の、キーの一覧（FR-90）に出す説明である。
 // これらは Keymap に登録しないので（Keymap.Bind の doc）、一覧を作る側が Bindings の後に足す。
@@ -675,7 +613,7 @@ func DefaultKeymap(ops *editcmd.Table) *Keymap {
 	return m
 }
 
-// DefaultKeymapLeader は、DefaultKeymap と同じだが、本体の操作の表（builtinActions の <Leader>a など）と、
+// DefaultKeymapLeader は、DefaultKeymap と同じだが、本体の既定のキー（defaultKeys の <Leader>a など）と、
 // LSP と DAP の操作の既定のキー（providerKeys）と、キーの一覧の既定のキー（keyListKeys）の <Leader> を leader にする。
 // leader が nil なら既定の leader を使う。
 // 利用者の leader によって、先に登録した既定のキーと同じキーの列になった既定のキーは登録せず、errs に返す
@@ -683,7 +621,7 @@ func DefaultKeymap(ops *editcmd.Table) *Keymap {
 //
 // req: FR-03, FR-95, FR-96, FR-97
 func DefaultKeymapLeader(ops *editcmd.Table, leader []editcmd.Key) (m *Keymap, errs []error) {
-	m, errs = tableKeymap(builtinTables, ops, leader)
+	m, errs = tableKeymap(defaultKeys, ops, leader)
 	for _, s := range providerKeys {
 		keys, err := editcmd.ParseKeysLeader(s.keys, leader)
 		if err == nil {
@@ -764,42 +702,20 @@ func CommandLineAction(cmdline string) (id string, ok bool) {
 	return "", false
 }
 
-// keyTable は、既定のキーの表の 1 つである。kind は、操作の表に移していない行の操作の種類である。
-type keyTable struct {
-	kind  BindingKind
-	specs []spec
-}
-
-// builtinTables は、本体の操作の表と、その種類である。順は、ID から操作を引くとき（UserBinding）の優先の順でもある。
-var builtinTables = []keyTable{
-	{BindMotion, builtinMotions},
-	{BindOperator, builtinOperators},
-	{BindTextObject, builtinTextObjects},
-	{BindAction, builtinActions},
-	{BindAction, builtinInsert},
-}
-
-// tableKeymap は、既定のキーの表 tables（本体では builtinTables）の行を登録したキーマップを返す。行の操作の宣言は ops から引く（spec.resolve）。
-// keys が空の行（既定のキーの無い操作）は登録しない。
+// tableKeymap は、既定のキーの表 specs（本体では defaultKeys）の行を登録したキーマップを返す。行の操作の宣言は ops から引く（spec.binding）。
 // keys の <Leader> は leader（nil なら既定の leader）にする（editcmd.ParseKeysLeader）。
 // <Leader> を含む行は、利用者の leader によっては先に登録した行と同じキーの列になる（leader が s なら <Leader>a は sa になる）ので、
 // 登録できなかった行は panic せずに errs に返す（providerKeys と同じ扱い）。
 // 既定の leader で errs が空であること（表の誤りが無いこと）は、internal/editor のテスト（TestOperations）が確かめる。
-func tableKeymap(tables []keyTable, ops *editcmd.Table, leader []editcmd.Key) (m *Keymap, errs []error) {
+func tableKeymap(specs []spec, ops *editcmd.Table, leader []editcmd.Key) (m *Keymap, errs []error) {
 	m = NewKeymap()
-	for _, t := range tables {
-		for _, row := range t.specs {
-			if row.keys == "" {
-				continue
-			}
-			r := row.resolve(t.kind, ops)
-			keys, err := editcmd.ParseKeysLeader(r.keys, leader)
-			if err == nil {
-				err = m.Bind(r.binding(keys))
-			}
-			if err != nil {
-				errs = append(errs, fmt.Errorf("本体の操作 %s の既定のキー %s を登録できない: %w", r.op.ID, r.keys, err))
-			}
+	for _, s := range specs {
+		keys, err := editcmd.ParseKeysLeader(s.keys, leader)
+		if err == nil {
+			err = m.Bind(s.binding(ops, keys))
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("本体の操作 %s の既定のキー %s を登録できない: %w", s.id, s.keys, err))
 		}
 	}
 	return m, errs

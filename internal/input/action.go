@@ -8,18 +8,20 @@ import (
 )
 
 // Action は、設定の keymap の右辺に ID で書ける本体の操作の 1 件である（FR-126）。
-// ID は公開のインターフェイスで、名前を変えると利用者の設定が壊れる（builtinMotions などの表の doc）。
+// ID は公開のインターフェイスである。利用者は設定の keymap の右辺に { "action": "<ID>" } と書いて、キーに操作を割り当てる。
+// 名前を変えると利用者の設定が壊れるので、変えない。消すときは要件定義の ID と同じく欠番にする。
+// ID の一覧は docs/usage.md の「操作の ID の一覧」にあり、テスト（TestActionIDDoc）が Actions と照合する。
 type Action struct {
 	// ID は、操作の ID である（line-start、insert.delete-char、hover など）。
 	ID string
 	// Kind は、操作の種類である。
 	Kind BindingKind
-	// Modes は、操作を割り当てられるモードの集合である。操作の表（editcmd.Table）にある操作では、宣言のモードである。
-	// ほかの操作では、既定のキーの表で、その ID の行が有効なモードを合わせたものである。
+	// Modes は、操作を割り当てられるモードの集合である。操作の表（editcmd.Table）の操作では、宣言のモードである。
+	// 提供者へ振り分ける操作では、既定のキーの表で、その ID の行が有効なモードを合わせたものである。
 	Modes MapMode
 	// Provider は、提供者（LSP と DAP の拡張機能）へ振り分ける操作であるかを表す（ProviderExtension）。
 	Provider bool
-	// Description は、操作の説明文である。操作の表にある操作では宣言の説明文、ほかの操作では、既定のキーの表の最初の行の説明文である。
+	// Description は、操作の説明文である。操作の表の操作では宣言の説明文、提供者へ振り分ける操作では、既定のキーの表の最初の行の説明文である。
 	Description string
 
 	args    editcmd.CharArgs
@@ -28,8 +30,9 @@ type Action struct {
 	cmdline string // providerSpec.cmdline
 }
 
-// Actions は、設定の keymap の右辺に書ける本体の操作を、ID の一覧の順（本体の操作の表の順、提供者へ振り分ける操作の表の順）に返す。
-// 同じ ID の行（0 と <Home> の line-start、d とビジュアルモードの x の delete など。同じ操作を複数のキーに載せたもの）は 1 件にまとめる。
+// Actions は、設定の keymap の右辺に書ける本体の操作を、ID の一覧の順（操作の表 ops の順、提供者へ振り分ける操作の表の順）に返す。
+// 操作の表からは、利用者に見せない操作（editcmd.Operation.Internal）を除く。既定のキーの無い操作（yank-line など）も返す。
+// 提供者へ振り分ける操作では、同じ ID の行（K と <Leader>lh の hover など。同じ操作を複数のキーに載せたもの）を 1 件にまとめる。
 // ID は種類をまたいで一意である（TestActionIDUnique。#257 のレビューの必須 1 で、操作の ~ を toggle-case-char に分けた）。
 // ただし debug.evaluate と debug.watch は、ノーマルモードの操作とビジュアルモードのオペレーターの 2 件になる（モードは重ならない。#814）。
 // キーの一覧の操作（KeyListPrefix で始まる ID）は、接頭辞ごとに作るので含めない。
@@ -37,36 +40,25 @@ type Action struct {
 //
 // req: FR-126
 func Actions(ops *editcmd.Table) []Action {
-	return tableActions(builtinTables, ops, providerKeys, previewKeys, viewChildKeys)
-}
-
-// tableActions は、既定のキーの表 tables と providers の行の操作を、行の順に、ID と種類ごとに 1 件にまとめて返す（Actions）。
-func tableActions(tables []keyTable, ops *editcmd.Table, providers ...[]providerSpec) []Action {
 	var out []Action
-	index := map[string]int{} // ID と種類から out の添字へ
-	add := func(a Action) {
-		key := fmt.Sprintf("%s\x00%d", a.ID, a.Kind)
+	for _, op := range ops.All() {
+		if !op.Internal {
+			out = append(out, Action{ID: op.ID, Kind: op.Kind, Modes: op.Modes, Description: op.Description, args: op.Args, next: op.NextMode, line: op.LineDescription})
+		}
+	}
+	index := map[string]int{} // 提供者へ振り分ける操作の、ID と種類から out の添字へ
+	for _, s := range slices.Concat(providerKeys, previewKeys, viewChildKeys) {
+		modes := s.modes
+		if modes == 0 {
+			modes = defaultModes[s.kind]
+		}
+		key := fmt.Sprintf("%s\x00%d", s.id, s.kind)
 		if i, ok := index[key]; ok {
-			out[i].Modes |= a.Modes
-			return
+			out[i].Modes |= modes
+			continue
 		}
 		index[key] = len(out)
-		out = append(out, a)
-	}
-	for _, t := range tables {
-		for _, row := range t.specs {
-			op := row.resolve(t.kind, ops).op
-			add(Action{ID: op.ID, Kind: op.Kind, Modes: op.Modes, Description: op.Description, args: op.Args, next: op.NextMode, line: op.LineDescription})
-		}
-	}
-	for _, ss := range providers {
-		for _, s := range ss {
-			modes := s.modes
-			if modes == 0 {
-				modes = defaultModes[s.kind]
-			}
-			add(Action{ID: s.id, Kind: s.kind, Modes: modes, Provider: true, Description: s.desc, line: s.line, cmdline: s.cmdline})
-		}
+		out = append(out, Action{ID: s.id, Kind: s.kind, Modes: modes, Provider: true, Description: s.desc, line: s.line, cmdline: s.cmdline})
 	}
 	return out
 }
@@ -87,16 +79,11 @@ func tableActions(tables []keyTable, ops *editcmd.Table, providers ...[]provider
 //
 // req: FR-126, FR-520
 func UserBinding(ops *editcmd.Table, mode MapMode, keys []editcmd.Key, id string) (Binding, error) {
-	return userBinding(Actions(ops), mode, keys, id)
-}
-
-// userBinding は、actions から操作を引く UserBinding である。
-func userBinding(actions []Action, mode MapMode, keys []editcmd.Key, id string) (Binding, error) {
 	if mode != MapNormal && mode != MapVisual && mode != MapInsert {
 		return Binding{}, fmt.Errorf("操作を割り当てられないモードである: %04b", mode)
 	}
 	found := false
-	for _, a := range actions {
+	for _, a := range Actions(ops) {
 		if a.ID != id {
 			continue
 		}

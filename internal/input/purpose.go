@@ -2,12 +2,11 @@ package input
 
 // purposes は、接頭辞で絞らないキーの一覧（:keys。FR-463）を分ける、本体の操作の用途の分類である。分類も ids も、一覧に出す順に並べる。
 //
-// ids は、本体の操作の表（builtinTables）と提供者へ振り分ける操作の表（providerKeys、previewKeys、viewChildKeys）の行の id と、
+// ids は、操作の表（editcmd.Table）の操作の ID、提供者へ振り分ける操作の表（providerKeys、previewKeys、viewChildKeys）の行の id と、
 // Parser が先に読むキー（parserKeys）の Keys である。本体の操作は、どれか 1 つの分類にちょうど 1 回書く。
-// 操作の表に行を足して、ここに ID を書き忘れると、TestPurposes が失敗する（一覧からは消えず、「その他」に出る）。
+// 操作を足して、ここに ID を書き忘れると、internal/editor の TestPurposes が失敗する（一覧からは消えず、「その他」に出る）。
 //
-// 操作の表の行の項目にせずに別の表にしたのは、1 つの操作が複数の行（h と <Left>、d とビジュアルモードの x）を持つためと、
-// 一覧の並びが操作の表の並び（モーション、オペレーターなどの種類ごと）と違うためである。
+// 操作の宣言の項目にせずに別の表にしたのは、一覧の並びが操作の表の並び（モーション、オペレーターなどの種類ごと）と違うためである。
 // ids は、よく使うものを先にし、対になる操作（w と b、p と P）を隣に置く。
 var purposes = []struct {
 	name string
@@ -114,6 +113,15 @@ func PurposeNames() []string {
 	out := make([]string, len(purposes))
 	for i, p := range purposes {
 		out[i] = p.name
+	}
+	return out
+}
+
+// PurposeIDs は、用途の分類に書いた ID の全部を、一覧に出す順に返す。internal/editor のテストが、操作の表と照合する。
+func PurposeIDs() []string {
+	var out []string
+	for _, p := range purposes {
+		out = append(out, p.ids...)
 	}
 	return out
 }

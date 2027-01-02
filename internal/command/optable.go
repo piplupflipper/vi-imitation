@@ -26,7 +26,8 @@ var (
 	editsRepeats = editcmd.Traits{Edits: editcmd.EditsText, Repeats: true}
 )
 
-// operationRows は、このパッケージが実装を持つ操作の、宣言と実装の行を返す。NewOperations が検査して表にする。
+// operationRows は、本体の操作の、宣言と実装の行を返す。NewOperations が検査して表にする。
+// 行の順は、操作の ID の一覧（internal/input の Actions、docs/usage/）に出す順である。
 func operationRows() []operation {
 	motions, textObjects := targetRows()
 	return slices.Concat(motions, operatorRows(), textObjects, editRows(), enterRows(), viewRows(), mouseRows(), insertRows())
@@ -51,7 +52,7 @@ var toLineEnd = editcmd.Target{Kind: editcmd.TargetMotion, Ref: editcmd.Ref{ID: 
 // wholeLine は、行単位の対象である（S、>、<、gcc の cc、>>、<<、gc_）。
 var wholeLine = editcmd.Target{Kind: editcmd.TargetLine}
 
-// editRows は、対象を取らない操作のうち、ノーマルモードのまま本文を変えるもの（とヤンク）の行である。
+// editRows は、対象を取らない操作のうち、カーソルの位置か行を編集するもの（とヤンク）の行である。
 //
 // req: FR-02
 func editRows() []operation {
@@ -61,6 +62,14 @@ func editRows() []operation {
 			ID: "toggle-case-char", Kind: kind, Modes: inNormal, Traits: editsRepeats,
 			Description: "カーソルの文字の大文字と小文字を入れ替える",
 		}, impl{action: actToggleCase}},
+		{editcmd.Operation{
+			ID: "put-after", Kind: kind, Modes: inNormal, Traits: editsRepeats,
+			Description: "カーソルの後に貼る",
+		}, impl{action: actPut(true)}},
+		{editcmd.Operation{
+			ID: "put-before", Kind: kind, Modes: inNormal, Traits: editsRepeats,
+			Description: "カーソルの前に貼る",
+		}, impl{action: actPut(false)}},
 		{editcmd.Operation{
 			ID: "delete-char", Kind: kind, Modes: inNormal, Traits: editsRepeats,
 			Description: "カーソルの文字を消す",
@@ -74,14 +83,21 @@ func editRows() []operation {
 			Description: "カーソルの文字を {文字} に置き換える",
 		}, impl{action: actReplaceChar}},
 
-		// 省略形のコマンド（actShorthand）。回数とレジスターは、置き換えたオペレーターへそのまま渡す。インサートモードへ移る C と S は
-		// enterRows にある。Y の y$ は、D の d$ と同じく回数を y$ の回数として渡す（3Y は 3y$。FR-146）。
-		// gcc は gc の行単位の対象に当たる（Neovim の gcc は gc_。3gcc は 3 行）。ドットリピートには省略形の値のまま記録する（FR-169）。
-		// req: FR-76, FR-146, FR-169
+		// 省略形のコマンド（actShorthand）。回数とレジスターは、置き換えたオペレーターへそのまま渡す。
+		// Y の y$ は、D の d$ と同じく回数を y$ の回数として渡す（3Y は 3y$。FR-146）。
+		// req: FR-76, FR-146
 		{editcmd.Operation{
 			ID: "delete-to-line-end", Kind: kind, Modes: inNormal, Traits: editsRepeats,
 			Description: "行の末尾まで消す（d$）",
 		}, impl{action: actShorthand("delete", toLineEnd)}},
+		{editcmd.Operation{
+			ID: "change-to-line-end", Kind: kind, Modes: inNormal, NextMode: editcmd.ModeInsert, Traits: editsText,
+			Description: "行の末尾まで消して入力する（c$）",
+		}, impl{action: actShorthand("change", toLineEnd)}},
+		{editcmd.Operation{
+			ID: "substitute-line", Kind: kind, Modes: inNormal, NextMode: editcmd.ModeInsert, Traits: editsText,
+			Description: "行を消して入力する（cc）",
+		}, impl{action: actShorthand("change", wholeLine)}},
 		{editcmd.Operation{
 			ID: "yank-to-line-end", Kind: kind, Modes: inNormal, Traits: keepsText,
 			Description: "行の末尾までヤンクする（y$）",
@@ -98,10 +114,6 @@ func editRows() []operation {
 			ID: "dedent-line", Kind: kind, Modes: inNormal, Traits: editsRepeats,
 			Description: "行を左へずらす（<<。回数は行数）",
 		}, impl{action: actShorthand("dedent", wholeLine)}},
-		{editcmd.Operation{
-			ID: "comment-line", Kind: kind, Modes: inNormal, Traits: editsRepeats,
-			Description: "行のコメントを切り替える（gcc。回数は行数）",
-		}, impl{action: actShorthand("comment", wholeLine)}},
 
 		// 囲みを消す、替える（surround.go）。-auto は sdb と srb である（FR-485）。
 		{editcmd.Operation{
@@ -109,17 +121,24 @@ func editRows() []operation {
 			Description: "{文字} の囲みを消す（sd{文字}）",
 		}, impl{action: actSurroundDelete(false)}},
 		{editcmd.Operation{
-			ID: "surround-delete-auto", Kind: kind, Modes: inNormal, Traits: editsRepeats,
-			Description: "最も近い囲みを消す",
-		}, impl{action: actSurroundDelete(true)}},
-		{editcmd.Operation{
 			ID: "surround-replace", Kind: kind, Modes: inNormal, Args: editcmd.Surrounds(2), Traits: editsRepeats,
 			Description: "囲みを替える（sr{前の文字}{後の文字}）",
 		}, impl{action: actSurroundReplace(false)}},
 		{editcmd.Operation{
+			ID: "surround-delete-auto", Kind: kind, Modes: inNormal, Traits: editsRepeats,
+			Description: "最も近い囲みを消す",
+		}, impl{action: actSurroundDelete(true)}},
+		{editcmd.Operation{
 			ID: "surround-replace-auto", Kind: kind, Modes: inNormal, Args: editcmd.Surrounds(1), Traits: editsRepeats,
 			Description: "最も近い囲みを {文字} の囲みに替える（srb{文字}）",
 		}, impl{action: actSurroundReplace(true)}},
+
+		// gcc は gc の行単位の対象に当たる（Neovim の gcc は gc_。3gcc は 3 行）。ドットリピートには省略形の値のまま記録する（FR-169）。
+		// req: FR-169
+		{editcmd.Operation{
+			ID: "comment-line", Kind: kind, Modes: inNormal, Traits: editsRepeats,
+			Description: "行のコメントを切り替える（gcc。回数は行数）",
+		}, impl{action: actShorthand("comment", wholeLine)}},
 
 		// gJ は、J と違い、空白を足さず消さずにつなぐ（FR-340）。
 		{editcmd.Operation{
@@ -140,43 +159,25 @@ func editRows() []operation {
 			ID: "decrement-at-cursor", Kind: kind, Modes: inNormal, Traits: editsRepeats,
 			Description: "カーソルか右側の数値か日付を減らす（true と false などの語は前の語にする）",
 		}, impl{action: actIncrement(-1)}},
-
-		// 貼り付けと、貼り付けの置き換え（FR-55）。置き換えは、直前の貼り付けだけを対象にするので、ドットリピートで繰り返さない。
-		{editcmd.Operation{
-			ID: "put-after", Kind: kind, Modes: inNormal, Traits: editsRepeats,
-			Description: "カーソルの後に貼る",
-		}, impl{action: actPut(true)}},
-		{editcmd.Operation{
-			ID: "put-before", Kind: kind, Modes: inNormal, Traits: editsRepeats,
-			Description: "カーソルの前に貼る",
-		}, impl{action: actPut(false)}},
-		{editcmd.Operation{
-			ID: "put-older", Kind: kind, Modes: inNormal, Traits: editsText,
-			Description: "貼った直後に、履歴の古い項目に貼り直す",
-		}, impl{action: actPutCycle(true)}},
-		{editcmd.Operation{
-			ID: "put-newer", Kind: kind, Modes: inNormal, Traits: editsText,
-			Description: "貼った直後に、履歴の新しい項目に貼り直す",
-		}, impl{action: actPutCycle(false)}},
-
-		{editcmd.Operation{
-			ID: "undo", Kind: kind, Modes: inNormal, Traits: editcmd.Traits{Edits: editcmd.EditsText, Fold: editcmd.FoldOpen},
-			Description: "アンドゥ",
-		}, impl{action: actUndo(false)}},
-		{editcmd.Operation{
-			ID: "redo", Kind: kind, Modes: inNormal, Traits: editcmd.Traits{Edits: editcmd.EditsText, Fold: editcmd.FoldOpen},
-			Description: "リドゥ",
-		}, impl{action: actUndo(true)}},
 	}
 }
 
-// enterRows は、対象を取らない操作のうち、ほかのモードへ移るもの（とビジュアルモードの選択を変えるもの）の行である。
+// enterRows は、対象を取らない操作のうち、インサートモードへ移るもの（C と S を除く）、アンドゥとリドゥ、コマンドラインへ移るもの、
+// ビジュアルモードへ移るか選択を変えるものの行である。
 // インサートモードへ移る操作は、インサートモードを抜けた時点でドットリピートに記録するので、Repeats を偽にする。
 //
 // req: FR-02
 func enterRows() []operation {
 	const kind, toInsert = editcmd.OpAction, editcmd.ModeInsert
 	return []operation{
+		{editcmd.Operation{
+			ID: "open-below", Kind: kind, Modes: inNormal, NextMode: toInsert, Traits: editsText,
+			Description: "下に行を足して入力する",
+		}, impl{action: actOpen(true)}},
+		{editcmd.Operation{
+			ID: "open-above", Kind: kind, Modes: inNormal, NextMode: toInsert, Traits: editsText,
+			Description: "上に行を足して入力する",
+		}, impl{action: actOpen(false)}},
 		{editcmd.Operation{
 			ID: "insert", Kind: kind, Modes: inNormal, NextMode: toInsert, Traits: editsText,
 			Description: "カーソルの前から入力する",
@@ -194,22 +195,15 @@ func enterRows() []operation {
 			ID: "append-line-end", Kind: kind, Modes: inNormalVisual, NextMode: toInsert, Traits: editsText,
 			Description: "行の末尾から入力する（ビジュアルモードでは選んだ行ごと）",
 		}, impl{action: actInsertLines(atLineEnd)}},
+
 		{editcmd.Operation{
-			ID: "open-below", Kind: kind, Modes: inNormal, NextMode: toInsert, Traits: editsText,
-			Description: "下に行を足して入力する",
-		}, impl{action: actOpen(true)}},
+			ID: "undo", Kind: kind, Modes: inNormal, Traits: editcmd.Traits{Edits: editcmd.EditsText, Fold: editcmd.FoldOpen},
+			Description: "アンドゥ",
+		}, impl{action: actUndo(false)}},
 		{editcmd.Operation{
-			ID: "open-above", Kind: kind, Modes: inNormal, NextMode: toInsert, Traits: editsText,
-			Description: "上に行を足して入力する",
-		}, impl{action: actOpen(false)}},
-		{editcmd.Operation{
-			ID: "change-to-line-end", Kind: kind, Modes: inNormal, NextMode: toInsert, Traits: editsText,
-			Description: "行の末尾まで消して入力する（c$）",
-		}, impl{action: actShorthand("change", toLineEnd)}},
-		{editcmd.Operation{
-			ID: "substitute-line", Kind: kind, Modes: inNormal, NextMode: toInsert, Traits: editsText,
-			Description: "行を消して入力する（cc）",
-		}, impl{action: actShorthand("change", wholeLine)}},
+			ID: "redo", Kind: kind, Modes: inNormal, Traits: editcmd.Traits{Edits: editcmd.EditsText, Fold: editcmd.FoldOpen},
+			Description: "リドゥ",
+		}, impl{action: actUndo(true)}},
 
 		{editcmd.Operation{
 			ID: "command-line", Kind: kind, Modes: inNormalVisual, NextMode: editcmd.ModeCommandLine, Traits: keepsText,
@@ -239,7 +233,8 @@ func enterRows() []operation {
 	}
 }
 
-// viewRows は、対象を取らない操作のうち、本文を変えずに、表示領域、折りたたみ、カーソル、タブなどを変えるものの行である。
+// viewRows は、対象を取らない操作のうち、表示領域、折りたたみ、タブ、見比べ、検索のパターンなどを扱うものの行である。
+// 本文を変えるのは、貼り付けの置き換えと、見比べの do だけである。
 //
 // req: FR-02
 func viewRows() []operation {
@@ -351,6 +346,22 @@ func viewRows() []operation {
 			Description: "前のタブへ移る",
 		}, impl{action: actTab(-1)}},
 
+		// Ex コマンドの :suspend と :stop も、この操作を呼ぶ（ex.ActionOperation）。
+		{editcmd.Operation{
+			ID: "suspend", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "シェルの背面へ移す（シェルの fg で戻る）",
+		}, impl{action: actSuspend}},
+
+		// 貼り付けの置き換え（FR-55）。直前の貼り付けだけを対象にするので、ドットリピートで繰り返さない。
+		{editcmd.Operation{
+			ID: "put-older", Kind: kind, Modes: inNormal, Traits: editsText,
+			Description: "貼った直後に、履歴の古い項目に貼り直す",
+		}, impl{action: actPutCycle(true)}},
+		{editcmd.Operation{
+			ID: "put-newer", Kind: kind, Modes: inNormal, Traits: editsText,
+			Description: "貼った直後に、履歴の新しい項目に貼り直す",
+		}, impl{action: actPutCycle(false)}},
+
 		// 見比べ（基本設計 6.8）。do と dp は、Parser が d の後の o と p から直接作るので、利用者に見せない（Internal）。
 		// dp はこのバッファでなく相手のバッファを変える。相手が編集を禁止していれば、呼び出し側が断る。
 		{editcmd.Operation{ID: "diff-obtain", Kind: kind, Modes: inNormal, Traits: editsText, Internal: true}, impl{action: actDiff(ex.DiffObtain)}},
@@ -377,12 +388,6 @@ func viewRows() []operation {
 			ID: "search-word-backward", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
 			Description: "カーソルの単語を後方への検索のパターンにする（移らない）",
 		}, impl{action: actSearchWord(true)}},
-
-		// Ex コマンドの :suspend と :stop も、この操作を呼ぶ（ex.ActionOperation）。
-		{editcmd.Operation{
-			ID: "suspend", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
-			Description: "シェルの背面へ移す（シェルの fg で戻る）",
-		}, impl{action: actSuspend}},
 	}
 }
 
