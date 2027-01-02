@@ -473,7 +473,7 @@ func operatorRows() []operation {
 		{editcmd.Operation{
 			ID: "comment", Kind: kind, Modes: inNormalVisual, Traits: editsRepeats,
 			Description: "行のコメントを切り替える", LineDescription: "行のコメントを切り替える",
-		}, impl{operator: opComment}},
+		}, impl{operator: opComment, lines: true}},
 
 		// 囲みの操作（surround.go）。-edges は、選択の両端にある囲みを対象にする（FR-484）。
 		{editcmd.Operation{
@@ -492,11 +492,11 @@ func operatorRows() []operation {
 		{editcmd.Operation{
 			ID: "indent", Kind: kind, Modes: inVisual, Traits: editsRepeats,
 			Description: "選んだ行を右へずらす（選択は残す）",
-		}, impl{operator: opShift(1)}},
+		}, impl{operator: opShift(1), lines: true}},
 		{editcmd.Operation{
 			ID: "dedent", Kind: kind, Modes: inVisual, Traits: editsRepeats,
 			Description: "選んだ行を左へずらす（選択は残す）",
-		}, impl{operator: opShift(-1)}},
+		}, impl{operator: opShift(-1), lines: true}},
 
 		// D、C（S）、Y は、選択を行単位にしてから d、c、y として働く（visualOperator）。
 		{editcmd.Operation{
@@ -516,11 +516,11 @@ func operatorRows() []operation {
 		{editcmd.Operation{
 			ID: "join", Kind: kind, Modes: inVisual, Traits: editsRepeats,
 			Description: "選んだ行をつなげる（1 行なら次の行と）",
-		}, impl{operator: opJoin(true)}},
+		}, impl{operator: opJoin(true), lines: true}},
 		{editcmd.Operation{
 			ID: "join-keep-spaces", Kind: kind, Modes: inVisual, Traits: editsRepeats,
 			Description: "選んだ行を、空白を足さず消さずにつなげる（1 行なら次の行と）",
-		}, impl{operator: opJoin(false)}},
+		}, impl{operator: opJoin(false), lines: true}},
 
 		// <C-a>、<C-x> と g<C-a>、g<C-x>（FR-480。increment.go）。
 		{editcmd.Operation{

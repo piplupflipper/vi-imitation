@@ -18,21 +18,18 @@ import (
 // 編集は、行単位なら閉じた範囲の全体を対象にし、文字単位なら範囲を開いてから、カーソルの文字から行う。
 //
 //   - 行単位の対象（dd、dj、dG、dip、行単位のビジュアルモードなど）は、両端を閉じた範囲の端まで広げる（wholeSpan、wholeFolds）。
-//     > と < と gc は行に働くので、文字単位の対象（gcw など）でも行の範囲を同じく広げる（foldLineOperators）
+//     > と < と gc は行に働くので、文字単位の対象（gcw など）でも行の範囲を同じく広げる（lineOperator）
 //   - 文字単位の対象（dw、di{、d/pat など）は、閉じた範囲が無いときと同じ範囲に働き、一部だけが掛かる閉じた範囲を開く（openPartial）。
 //     全体が掛かる範囲は、見えている行ごと消えるか変わるので、開かない
 //
 // Neovim は、文字単位の対象も閉じた範囲の全体に広げる（閉じた関数の上の x が関数を消す）。ほかに変えた所は docs/vim-differences.md にある。
 // 変えたのは、Neovim の動きでは、見えていない行だけか、色の付いた行と違う行が書き換わる所である。
 
-// foldLineOperators は、対象の行の全体に働く本体のオペレーターである。文字単位の対象でも、閉じた範囲の全体に広げる。
-var foldLineOperators = map[string]bool{
-	"indent": true, "dedent": true, "comment": true, "join": true, "join-keep-spaces": true,
-}
-
-// lineOperator は、cmd のオペレーターが foldLineOperators のどれかを返す。
-func lineOperator(cmd editcmd.Command) bool {
-	return cmd.Operator.Builtin() && foldLineOperators[cmd.Operator.ID]
+// lineOperator は、cmd のオペレーターが、対象の行の全体に働く本体のオペレーター（impl.lines）かを返す。
+// 文字単位の対象でも、閉じた範囲の全体に広げる。
+func (s *State) lineOperator(cmd editcmd.Command) bool {
+	op, _ := s.ops.lookup(cmd.Operator)
+	return op.impl.lines
 }
 
 // opensFold は、成り立った操作 cmd が、カーソルのある閉じた範囲を開くかを返す。before は、操作の前のカーソルである。
@@ -178,14 +175,14 @@ func (s *State) wholeSpan(sp target.Span) target.Span {
 }
 
 // foldSpan は、行単位でないモーションかテキストオブジェクトから求めた対象 sp に、閉じた範囲の規則を当てる。
-// 行に働くオペレーター（foldLineOperators）で、行の範囲が閉じた範囲に掛かれば、範囲の全体の行単位の対象にして返す。
+// 行に働くオペレーター（lineOperator）で、行の範囲が閉じた範囲に掛かれば、範囲の全体の行単位の対象にして返す。
 // それ以外は、一部だけが掛かる閉じた範囲を開き、対象は変えない。排他的な対象が行単位になったもの（d} や d/pat。`:help exclusive`）も、
 // 広げると移動先より後ろの行まで消すので、広げずに開く。
 //
 // req: FR-469
 func (s *State) foldSpan(cmd editcmd.Command, sp target.Span) target.Span {
 	r := sp.Range(s.buf)
-	if !lineOperator(cmd) {
+	if !s.lineOperator(cmd) {
 		s.openPartial(r, sp.Kind == target.Linewise, joinsLines(cmd))
 		return sp
 	}
@@ -211,7 +208,7 @@ func lastTouched(r buffer.Range, linewise bool) int {
 func (s *State) foldRegion(cmd editcmd.Command, rg region) region {
 	switch {
 	case rg.linewise:
-	case !lineOperator(cmd):
+	case !s.lineOperator(cmd):
 		s.openPartial(rg.r, false, joinsLines(cmd))
 	default:
 		if f, l := s.wholeFolds(rg.r.Start.Line, rg.endLine); f != rg.r.Start.Line || l != rg.endLine {
@@ -234,7 +231,7 @@ func (s *State) foldRegion(cmd editcmd.Command, rg region) region {
 //
 // req: FR-469
 func (s *State) motionFolds(cmd editcmd.Command) *fold.Table {
-	if cmd.Kind != editcmd.KindOperator || lineOperator(cmd) {
+	if cmd.Kind != editcmd.KindOperator || s.lineOperator(cmd) {
 		return s.folds()
 	}
 	switch cmd.Target.Ref.ID {

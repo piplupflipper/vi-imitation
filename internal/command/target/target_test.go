@@ -117,7 +117,7 @@ func count(n int) (int, bool) {
 }
 
 // すべてのモーションとテキストオブジェクトに、internal/input の既定のキーがある。
-// 逆の向き（既定のキーの指す操作に宣言があること）は、キーマップを作るときの検査（internal/input の spec.resolve）が確かめる。
+// 逆の向き（既定のキーの指す操作に宣言があること）は、キーマップを作るときの検査（internal/input の spec.binding）が確かめる。
 //
 // req: FR-03
 func TestDefaultKeys(t *testing.T) {

@@ -27,6 +27,9 @@ type impl struct {
 	// linewise は、ビジュアルモードだけのオペレーターを、ほかのオペレーターで表すときの、その ID である。選択を行単位にしてから、
 	// そのオペレーターとして働く（D は d。visualOperator）。operator の代わりに書く。
 	linewise string
+	// lines は、オペレーターが、対象の行の全体に働くこと（>、gc、J）を表す。文字単位の対象でも、閉じた範囲の全体に広げる（lineOperator）。
+	// 見るのはこのパッケージだけなので、宣言の性質（editcmd.Traits）でなく、ここに置く。
+	lines bool
 	// motion と textObject は、モーションとテキストオブジェクトを、バッファの上の位置と範囲に解決する関数である。
 	// 宣言と一緒に、internal/command/target が持つ（targetRows）。
 	motion     target.MotionFunc
@@ -42,7 +45,7 @@ func (op operation) check() error {
 	case (im.motion != nil) != (op.Kind == editcmd.OpMotion),
 		(im.textObject != nil) != (op.Kind == editcmd.OpTextObject),
 		(im.operator != nil || linewise) != (op.Kind == editcmd.OpOperator),
-		linewise && (im.operator != nil || op.Modes != editcmd.MapVisual),
+		linewise && (im.operator != nil || op.Modes != editcmd.MapVisual), im.lines && im.operator == nil,
 		(im.action != nil) != (action && op.Modes&(editcmd.MapNormal|editcmd.MapVisual) != 0),
 		(im.insert != nil) != (action && op.Modes&editcmd.MapInsert != 0):
 		return fmt.Errorf("operation %q: implementation does not match kind %v and modes %04b", op.ID, op.Kind, op.Modes)
