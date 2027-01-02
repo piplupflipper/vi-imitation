@@ -295,6 +295,25 @@ func TestMarkdownStyles(t *testing.T) {
 	}
 }
 
+// 起動の案内の色の名前は、設定の colors に書け、既定は issue #1300 で決めた色である。
+//
+// req: FR-205
+func TestIntroStyles(t *testing.T) {
+	def := DefaultTheme()
+	for name, want := range map[string]Color{
+		"intro.version": RGB(0x7a, 0x82, 0xa5),
+		"intro.quit":    RGB(0xff, 0x50, 0x8c),
+		"intro.help":    RGB(0x46, 0xe1, 0xf5),
+		"intro.enter":   RGB(0x7a, 0x82, 0xa5),
+		"intro.label":   RGB(0x7a, 0x82, 0xa5),
+		"intro.path":    RGB(0x5f, 0x96, 0xff),
+	} {
+		if !IsStyleName(name) || def.attr(name) != (Attr{Fg: want}) {
+			t.Errorf("%s = %+v, want 文字の色の %x だけ", name, def.attr(name), want)
+		}
+	}
+}
+
 // ブロックの範囲の罫線の色の名前は、設定の colors に書け、既定は hlchunk.nvim の chunk の style の既定と同じ色である。
 //
 // req: FR-267

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/internal/option"
+	"github.com/piplupflipper/vi-imitation/internal/ui"
 	"github.com/piplupflipper/vi-imitation/internal/version"
 )
 
@@ -57,16 +58,19 @@ func screenHasIntro(t *testing.T, screen string, cfg introConfigFile) {
 }
 
 // 引数なしで起動したら、画面の中央に、名前と版、:q と :help の案内、設定ファイルの場所を出す。
-// 設定ファイルが無ければ、置く場所として出す。行の並びは、表示領域の行の中ほどに置く。
+// 設定ファイルが無ければ、置く場所として出す。80 列 24 行の端末では、上に 11 行のロゴを出し、全体を表示領域の行の中ほどに置く。
 //
-// req: FR-205
+// req: FR-205, FR-535
 func TestIntroAtStartup(t *testing.T) {
 	h, conf := startIntro(t, Config{})
 	scr := h.term.screen()
 	screenHasIntro(t, scr, introConfigFile{path: conf})
+	if n := logoRows(scr); n != 11 {
+		t.Errorf("ロゴ = %d 行, want 11:\n%s", n, scr)
+	}
 	// タブの行の下が表示領域（端末の 24 行から、タブの行、ステータス行、コマンドラインの行を除いた 21 行）である。
-	n := len(introLines(version.String(), introConfigFile{path: conf}))
-	if row := strings.Split(scr, "\n")[1+(21-n)/2]; !strings.HasPrefix(row, "~") || !strings.Contains(row, "vi-imitation") {
+	n := 11 + 1 + len(introLines(version.String(), introConfigFile{path: conf}))
+	if row := strings.Split(scr, "\n")[1+(21-n)/2+12]; !strings.HasPrefix(row, "~") || !strings.Contains(row, "vi-imitation") {
 		t.Errorf("案内の最初の行の位置が違う:\n%s", scr)
 	}
 
@@ -77,6 +81,99 @@ func TestIntroAtStartup(t *testing.T) {
 	}
 	h2 := startIntroWide(t, conf)
 	screenHasIntro(t, h2.term.screen(), introConfigFile{path: conf, exists: true})
+}
+
+// logoRows は、screen のうち、ロゴの点字の文字のある行の数を返す。
+func logoRows(screen string) int {
+	n := 0
+	for _, row := range strings.Split(screen, "\n") {
+		if strings.ContainsFunc(row, func(r rune) bool { return r > 0x2800 && r <= 0x28ff }) {
+			n++
+		}
+	}
+	return n
+}
+
+// 端末の大きさを変えると、起動の案内も :intro も、収まるロゴを選び直す。
+//
+// req: FR-535
+func TestIntroLogoResize(t *testing.T) {
+	sizes := []struct{ width, height, logo int }{{100, 30, 16}, {80, 24, 11}, {60, 20, 0}, {78, 29, 16}, {78, 28, 11}, {78, 23, 0}, {80, 24, 11}}
+	check := func(h *harness, what string) {
+		t.Helper()
+		for _, s := range sizes {
+			h.e.do(func() { h.e.setSize(s.width, s.height) })
+			if !introShown(h) {
+				t.Errorf("%s: %d 列 %d 行で案内を出していない:\n%s", what, s.width, s.height, h.term.screen())
+			}
+			if n := logoRows(h.term.screen()); n != s.logo {
+				t.Errorf("%s: %d 列 %d 行のロゴ = %d 行, want %d:\n%s", what, s.width, s.height, n, s.logo, h.term.screen())
+			}
+		}
+	}
+	h, _ := startIntro(t, Config{})
+	check(h, "起動の案内")
+	h, _ = startIntro(t, Config{}, "a.txt")
+	h.keys(":intro<CR>")
+	check(h, ":intro")
+}
+
+// 文面は英語で、場所を決められないときは、その理由を 2 行で出す。
+// 名前は文字ごとに固定の色で、バージョン、コマンド、<Enter>、設定ファイルの見出しとパスは色の名前で描き、説明には色を付けない。
+//
+// req: FR-205
+func TestIntroLines(t *testing.T) {
+	// marked は、行の文字を、範囲ごとに「{色の名前:文字}」の形にして返す。固定の色の範囲は、文字だけを返す。
+	marked := func(l ui.IntroLine) string {
+		var b strings.Builder
+		pos := 0
+		for _, sp := range l.Spans {
+			b.WriteString(l.Text[pos:sp.Start])
+			if text := l.Text[sp.Start:sp.End]; sp.Style == "" {
+				b.WriteString(text)
+			} else {
+				b.WriteString("{" + sp.Style + ":" + text + "}")
+			}
+			pos = sp.End
+		}
+		return strings.TrimRight(b.String()+l.Text[pos:], " ")
+	}
+	head := []string{
+		"vi-imitation {intro.version:v1}",
+		"",
+		"{intro.quit::q}{intro.enter:<Enter>}     to quit",
+		"{intro.help::help}{intro.enter:<Enter>}  to look up commands and keys",
+		"",
+	}
+	for _, c := range []struct {
+		cfg  introConfigFile
+		want []string
+	}{
+		{introConfigFile{path: "~/c", exists: true}, []string{"{intro.label:Config file}", "{intro.path:~/c}"}},
+		{introConfigFile{path: "~/c"}, []string{"{intro.label:Config file (not created yet)}", "{intro.path:~/c}"}},
+		{introConfigFile{}, []string{"{intro.label:Cannot locate the config file}", "{intro.label:(XDG_CONFIG_HOME and HOME are not set)}"}},
+	} {
+		var got []string
+		for _, l := range introLines("v1", c.cfg) {
+			got = append(got, marked(l))
+		}
+		if want := append(slices.Clone(head), c.want...); !slices.Equal(got, want) {
+			t.Errorf("introLines(%+v) =\n%s\nwant\n%s", c.cfg, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
+
+	// 名前の 12 文字は、4 つの端の色の間を 11 等分した位置の色になる。
+	spans := introLines("v1", introConfigFile{})[0].Spans
+	for i, want := range map[int]ui.Color{
+		0:  ui.RGB(0x25, 0xeb, 0xff),
+		1:  ui.RGB(53, 209, 255),  // 1 つ目の端から 3/11
+		4:  ui.RGB(104, 135, 255), // 2 つ目の端から 1/11
+		11: ui.RGB(0xff, 0x3c, 0x8c),
+	} {
+		if sp := spans[i]; sp.Start != i || sp.End != i+1 || sp.Attr != (ui.Attr{Fg: want}) {
+			t.Errorf("名前の %d 文字目 = %+v, want %x", i, sp, want)
+		}
+	}
 }
 
 // startIntroWide は、一時ディレクトリのパス（テストの名前を含んで長い）も詰めずに収まる 200 列の端末で、

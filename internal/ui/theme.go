@@ -159,6 +159,19 @@ const (
 	// StyleChunkLineNr は、tree-sitter の拡張機能が、罫線のまとまりの行の行番号の列に重ねる色（FR-268。gutter/set の number）である
 	// （hlchunk.nvim の line_num の HLLineNum1）。StyleLineNr の上に重ねるので、背景を書かなければ行番号の列の背景が残る。
 	StyleChunkLineNr = "chunk.linenr"
+	// StyleIntroVersion から StyleIntroPath は、起動の案内（FR-205）の部分の色である。
+	// 名前の vi-imitation の文字とロゴ（FR-535）は固定の色で描くので、色の名前が無い。「to quit」などの説明は、端末の既定の色で描く。
+	//
+	//   - StyleIntroVersion は、バージョン
+	//   - StyleIntroQuit と StyleIntroHelp は、:q と :help
+	//   - StyleIntroEnter は、コマンドの後の <Enter>
+	//   - StyleIntroLabel は、設定ファイルの見出し（場所を決められないときの 2 行を含む）。StyleIntroPath は、設定ファイルのパス
+	StyleIntroVersion = "intro.version"
+	StyleIntroQuit    = "intro.quit"
+	StyleIntroHelp    = "intro.help"
+	StyleIntroEnter   = "intro.enter"
+	StyleIntroLabel   = "intro.label"
+	StyleIntroPath    = "intro.path"
 	// StyleStatusLineMode などは、ステータス行の部品ごとの色である。名前は "statusline." と部品の ID（StatusPart...）をつないだもの。
 	// 部品は StyleStatusLine の上に重ねて描く（Attr.Over）ので、文字の色だけを変えることもできる。既定の対応には無い。
 	StyleStatusLineMode      = "statusline.mode"
@@ -268,6 +281,7 @@ var styleNames = []string{
 	StyleBand, StyleBandLineNr, StyleBandBottom,
 	StyleInlayHint,
 	StyleChunk, StyleChunkError, StyleChunkLineNr,
+	StyleIntroVersion, StyleIntroQuit, StyleIntroHelp, StyleIntroEnter, StyleIntroLabel, StyleIntroPath,
 	StyleSignBreakpoint, StyleSignBreakpointUnverified, StyleSignExecutionPoint,
 	StyleSignDiagnosticError, StyleSignDiagnosticWarning, StyleSignDiagnosticInfo, StyleSignDiagnosticHint,
 	StyleStatusLineMode, StyleStatusLineName, StyleStatusLineModified, StyleStatusLineReadOnly, StyleStatusLineFileType,
@@ -494,6 +508,14 @@ func DefaultTheme() Theme {
 		// まとまりの行の行番号は、hlchunk.nvim の line_num の style の既定（"#806d9c"。lua/hlchunk/mods/line_num/line_num_conf.lua）と
 		// 同じ文字の色にした。構文の誤りを含むまとまりの行番号には、tree-sitter の拡張機能が色を付けない（hlchunk.nvim と同じ）ので、誤りの色は持たない。
 		StyleChunkLineNr: {Fg: RGB(0x80, 0x6d, 0x9c)},
+
+		// 起動の案内の色は、24 ビットの色で描くロゴ（introLogoFiles）と並べて見えるので、同じ系統の 24 ビットの色にした（#1300）。
+		StyleIntroVersion: {Fg: RGB(0x7a, 0x82, 0xa5)},
+		StyleIntroQuit:    {Fg: RGB(0xff, 0x50, 0x8c)},
+		StyleIntroHelp:    {Fg: RGB(0x46, 0xe1, 0xf5)},
+		StyleIntroEnter:   {Fg: RGB(0x7a, 0x82, 0xa5)},
+		StyleIntroLabel:   {Fg: RGB(0x7a, 0x82, 0xa5)},
+		StyleIntroPath:    {Fg: RGB(0x5f, 0x96, 0xff)},
 
 		// Markdown の要素の色（#548）は、Vim 9.1 の syntax/markdown.vim のリンク先のグループの、暗い背景の 16 色の既定の番号にした
 		// （2026-12-04 に TERM=xterm-256color、background=dark、t_Co=16 の :hi で確かめた）。リンク先が本体の色の名前に当たるもの（引用など）は、

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -109,8 +110,56 @@ func TestRenderIntroElide(t *testing.T) {
 		}
 	}
 	// 全角の文字の途中では切らない。
-	if got := elideLeft("あいうえお", 6, DefaultTabStop); StringWidth(got, DefaultTabStop) > 6 || !strings.HasSuffix(got, "えお") {
+	if got := elideLeft(IntroLine{Text: "あいうえお"}, 6, DefaultTabStop).Text; StringWidth(got, DefaultTabStop) > 6 || !strings.HasSuffix(got, "えお") {
 		t.Errorf("elideLeft(あいうえお, 6) = %q", got)
+	}
+}
+
+// 案内の行の範囲には、色の名前の今の配色での色と固定の色を付け、範囲の外は端末の既定の色で描く。
+// 詰めた行では、残した文字の色を変えず、省略の印には省いた最後の文字の色を付ける。
+//
+// req: FR-205
+func TestRenderIntroColors(t *testing.T) {
+	fixed, named := Attr{Fg: RGB(1, 2, 3)}, Attr{Fg: RGB(4, 5, 6)}
+	theme := DefaultTheme().WithColors(map[string]Attr{StyleIntroPath: named})
+	line := IntroLine{Text: "あbcdefgh", Spans: []IntroSpan{
+		{Start: 0, End: 3, Attr: fixed},                    // あ
+		{Start: 4, End: 7, Style: StyleIntroPath},          // cde
+		{Start: 9, End: 10, Style: "no.such", Attr: fixed}, // h
+	}}
+	attrs := func(width int, l IntroLine) (string, []Attr) {
+		r := &Renderer{Width: width, Height: 5, Theme: theme}
+		g := r.Render(&Frame{Text: buffer.New(""), Intro: &Intro{Lines: []IntroLine{l}}}).Grid
+		var text strings.Builder
+		var as []Attr
+		for x := 1; x < width; x++ {
+			if c := g.At(1, x); strings.TrimSpace(c.Text) != "" {
+				text.WriteString(c.Text)
+				as = append(as, c.Attr)
+			}
+		}
+		return text.String(), as
+	}
+	for _, c := range []struct {
+		width int
+		elide bool
+		text  string
+		want  []Attr
+	}{
+		{20, false, "あbcdefgh", []Attr{fixed, {}, named, named, named, {}, {}, fixed}},
+		{20, true, "あbcdefgh", []Attr{fixed, {}, named, named, named, {}, {}, fixed}},
+		{9, true, "…cdefgh", []Attr{{}, named, named, named, {}, {}, fixed}},
+		{8, true, "…defgh", []Attr{named, named, named, {}, {}, fixed}},
+		{7, true, "…efgh", []Attr{named, named, {}, {}, fixed}},
+		{5, true, "…gh", []Attr{{}, {}, fixed}},
+		{3, true, "…", []Attr{fixed}},
+	} {
+		l := line
+		l.Elide = c.elide
+		text, got := attrs(c.width, l)
+		if text != c.text || !slices.Equal(got, c.want) {
+			t.Errorf("%d 列（詰める = %v）= %q %+v, want %q %+v", c.width, c.elide, text, got, c.text, c.want)
+		}
 	}
 }
 

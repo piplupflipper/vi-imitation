@@ -8,7 +8,7 @@ package ui
 //	順   部品                                                         描く所
 //	1    バッファの行（本文、印の列、行番号の列、見比べの詰め物、"~" の行）  render の行の繰り返し（drawGutter、drawLine、drawFiller）
 //	2    行を折り返すときの表示領域の端の印（"<<<"、"@@@"）               drawer.drawMarks
-//	2.5  起動の案内（Frame.Intro。FR-205、FR-207）                         drawIntro
+//	2.5  起動の案内とロゴ（Frame.Intro。FR-205、FR-207、FR-535）          drawIntro
 //	2.7  表示領域の上の端の帯（Frame.Band。FR-237、FR-239）                 drawBand
 //	3    右端のスクロールバーと印（Frame.Scrollbar。FR-186、FR-187）       drawScrollbar
 //	4    拡張機能の進み具合（Frame.Progress。FR-178）                      drawProgress

@@ -1,0 +1,82 @@
+0 #481057
+1 #231969
+2 #661260
+3 #791366
+4 #871469
+5 #9e166d
+6 #1f3285
+7 #b0196d
+8 #c41d69
+9 #d52165
+A #4b3488
+B #e4255f
+C #1e3f93
+D #fe2c55
+E #f82963
+F #b33c7a
+G #ef2576
+H #1b4ea3
+I #505092
+J #e52283
+K #7a1eaa
+L #8e1ea6
+M #a21ea1
+N #d52090
+O #b21e9e
+P #c01f99
+Q #8a5090
+R #9c558c
+S #1860b5
+T #1f74ae
+U #6a63a2
+V #80689c
+W #4534d3
+X #187ac5
+Y #3d47dc
+Z #5e7eb0
+a #335de7
+b #1c96cf
+c #42a2c8
+d #2b77ef
+e #1eabd8
+f #2c90ec
+g #258df6
+h #20c0df
+i #22a8f7
+j #22c8f5
+k #24ddf2
+l #25f3ee
+
+                            ⢀  ⠠   ⢀  ⠠⠐⣠⣶⣶⣤⣄⠈ ⢠  ⡀ ⣠⣾⣿⣷⡶⠄⢀
+                   ⠄           ⠄ ⠄⠁ ⠈⠉⠊⢸⣿⣿⡿⠋  ⠑⢤⣄ ⢀⠂⢿⣿⣿⠋   ⠑⣶⣄⢀⡀
+ ⢀                 ⡀ ⠁⠄⠠       ⢁      ⠁⠄⠝⢿⣇    ⣸⣿⣷⡄⠨⡀⡝⠿⢄   ⣠⣿⣿⣷ ⡒⢀
+ ⠂⠠⢅ ⠤ ⢠⢁   ⠄         ⡠⢰⡢⠠   ⠐ ⠈  ⠠⠎ ⡀⠤    ⠕ ⢤⣾⣿⣿⡿⠃⠄⠂⠂  ⢁⠐⠾⢿⣿⡿⡫⠈⠅⢪⠁⠢
+  ⠨⠱ ⢀⣥⣶⣶⣶⣤⣄⡀⠠⢀⠈⠈⡀ ⠂ ⠔⠄ ⠠⠆⣴⣿⣿⣶⠮ ⡢⣆ ⡀⡔⢡⣾⣿⣷⡶⠔⢁⠈ ⣀⠉⠩⣠⣾⣿⣷⡶⠄⢁⠁ ⠉⠁  ⠡⠌⠄   ⠄
+ ⠐ ⡁⣰⣿⣿⣿⠟⠉     ⢔⡀⠨⠄⠡⢀⠘⡀⠠ ⣼⣿⣿⡿⠁  ⠈⣶⣦⣠⣴⣿⣿⣿⠏   ⢱⣶⣌⢀⣼⣿⣿⡿⠋   ⢱⣶⣄ ⠠⠒⢀  ⢀   ⠁⢐
+ ⠠⠮⣱⣿⣿⣿⠃       ⠈⢿⣷⡄ ⠂⠓⠂⠨⣰⣿⣿⣿⠁    ⠻⠿⣿⡿⠿⠋⠁    ⣼⣿⣿⣿⣿⣿⡟⠁    ⣼⣿⣿⡇⠲⠐⢠⡂ ⣠⣄⣁
+ ⠐ ⠙⠿⢿⠃ ⢀⣴⣶⣶⡄   ⠘⣿⣿⡄⡄⣓⡆⣰⣿⣿⣿⠃   ⢀⡀     ⢀    ⢰⣿⣿⣿⣿⣿⠟     ⢰⣿⣿⣿⠡⣄⡌⠃⣠⣾⣿⣿⡿⠃⣰⣄⣀
+     ⠄⠡⠜⠿⢿⣿⣿⣷    ⢹⣿⣷⠡⡧⣰⣿⣿⣿⠃    ⣾⣿⣿⣖⣶⣶⣾⠇   ⢀⣿⣿⣿⣿⣿⠏     ⢀⣿⣿⣿⢇⣦⢆⣴⣾⣿⣿⡿⠋⢀⣴⣿⣿⣿⠃
+    ⠂  ⡈⠈⠡ ⢿⣿⣇    ⢿⣿⣇⣵⣿⣿⣿⠃   ⢀⣼⣿⣿⡿⣼⣿⣿⡟    ⣼⣿⣿⣿⡿⠁      ⣼⣿⣿⡟⣠⣴⣿⣿⣿⠟⠁ ⣠⣾⣿⣿⡟⡁   ⢀
+     ⠁⠁  ⠈⠈⠘⣿⣿⡄   ⠘⣿⣿⣿⣿⡿⠁   ⢀⣾⣿⣿⡟⠅⣿⣿⣿⠁   ⢰⣿⣿⣿⠟       ⢰⣿⣿⣿⣿⣿⣿⡿⠋⠁ ⢀⣴⣿⣿⣿⠫⠠⡁⡊⠌⠠
+          ⠂⠡⠸⣿⣷⡀   ⠘⣿⣿⠏    ⢠⣾⣿⣿⡟⣀⠂⣿⣿⣿    ⣾⣿⠟⠁        ⣾⣿⣿⣿⡿⠛⠁  ⢀⣴⣿⣿⣿⠟⢁⢀⠙⠁⢁⠄⠄⠁
+         ⠁ ⠁⠒⢝⢿⣧    ⠈⠁    ⣴⣿⣿⣿⠏⢂⠈⢄⠜⣿⣿⡀   ⠘⠁    ⢠⣾⡀   ⠘⠋⠉    ⢀⣴⣿⣿⣿⠟⠁⡰⡒⠂⠁   ⢀
+              ⠁⠙⢷⣄      ⣠⣾⣿⣿⡿⠁⢠⠄ ⡀⠃⠎⠻⣷⡀      ⣠⣴⣿⣿⣧⡀       ⣀⣴⣿⣿⣿⠟⡅⢄⢑⠁⢉ ⠨⢀  ⠄
+                ⠁ ⠑ ⢤⣤⣴⣾⣿⣿⡿⠋⠈  ⠑ ⠔ ⢄  ⠈⠂⠠⣤⣤⣴⣾⣿⣿⡿⡋⠁⢌⡂⠠⣤⣤⣤⣶⣿⣿⣿⠿⠛⠁⠨⢄⠂⡀ ⢄⠄⠨ ⠁
+                      ⠉⠉⠉⠁                ⠈⠉⠉⠉⠁⠐ ⠈    ⠈⠉⠉⠉⠉  ⠂⠁⠠⠈⠁  ⠂
+
+                            1  C   X  heWYdijS b  h WYdijjD
+                   C           1 11 eeTWaijk  DGO BeYgjk   DJOB9
+ S                 S HSX       S      b6agk    DJOKU7ail   EENL 98
+ beb h hh   1         bTeh   S X  bT eh    l GGJPLK999  lGGJPLKB9877
+  ee WWadfijiC6HSX 1 XX eeWagjj De beWYdijjDX TKKWYdijjD6 AB  998   4
+ e hWYgjkk     DMCSXXbeh Waikl  DEPWYagjl   DNOWWaijk   DNO XXX  e   52
+ bbWaijl       DGPL XeehWaikl    ENiijkl    EJOYdikl    EJOKReUe Wai
+ 6 Ygjl DEGkl   DGOKbQIWaijl   Dl     D    DGNagjk     DGNLKZZUWYdijkDGO
+     ClEGNMdk    DJM9FWaijl    EJOOYGkl   DEJOgjl     DEJMKcWWadijkDEGNLK
+    C  XXe Yil    EPLWaijl   DEGPKWdik    EJNikl      EJPKWYagjkl EEJOKK   8
+     6H  beWajl   DGOdikl   DEJOKKYgkl   DGijk       DGNLadijkl DEGNLKBB989
+          ehYdjl   DGjl    DEJOKVeYgk    Ekkl        EJiijkl  DEGNMKK8987778
+         C beYdk    Dl    EGNMK9h8Yajl   Dl    DEl   Dkk    DEGNMKK9807   4
+              bafj      EEJPKK89 77adil      EGGNil       EEGNMKK9988 23  4
+                h l GGGGJPLKB  9 7 7  llGGGGGJPLKKllGGGGGGNOMKK9798 745 3
+                      KKKK                KKKKK9 9    KKKKK  87875  3

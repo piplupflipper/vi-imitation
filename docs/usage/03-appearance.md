@@ -172,6 +172,10 @@ Vim の `:colorscheme` に当たるコマンドは無いので、配色を変え
 | `help.code`、`help.code.block` | 整形した文書の、`` ` `` で囲んだ語と、コードブロックの中身 | `help.code` は端末の 16 色の 14、`help.code.block` は書かなければ `help.code` の今の色を引き継ぐ。同梱の iceberg は `#b4be82` |
 | `help.link` | 整形した文書のリンクの文字列 | 下線。同梱の iceberg は `#89b8c2` と下線 |
 | `help.strong`、`help.emphasis` | 整形した文書の強調 | 順に太字、斜体 |
+| `intro.version` | [起動の案内](#起動の案内)のバージョン | `#7a82a5`。同梱の iceberg も書かない |
+| `intro.quit`、`intro.help` | 起動の案内の `:q` と `:help` | 順に `#ff508c`、`#46e1f5`。同梱の iceberg も書かない |
+| `intro.enter` | 起動の案内の、コマンドの後の `<Enter>` | `#7a82a5`。同梱の iceberg も書かない |
+| `intro.label`、`intro.path` | 起動の案内の、設定ファイルの見出しとパス | 順に `#7a82a5`、`#5f96ff`。同梱の iceberg も書かない |
 
 構文の色、ステータス行、検索とヤンクの色の補足は、次のとおりである。
 
