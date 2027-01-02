@@ -189,6 +189,111 @@ func (e *Editor) writeAll(force, clientOnly bool) (first error) {
 	return first
 }
 
+// prepareAction は、続けて行う動作 acts の i 番目を行う直前に呼ぶ。i 番目がバッファを閉じるか本文を捨てる動作（:q、:qa、:bd、:e）で、
+// ! が無ければ、待つ間に届いた編集を失わないように、次を行う（#1265）。
+//
+// 保存の前の整形と問いを待つ間に届いた拡張機能の編集は、まだ本文に入っていない（hold）。ex が済ませた未保存の変更の確認（E37）にも、
+// 書き出した中身にも入っていないので、そのまま閉じると失う。そこで、先に本文へ適用する（applyHeldEdits）。適用して本文が変わったら、
+//
+//   - 前に :wa があれば、i 番目の前に :wa をもう 1 つ入れた動作の列を返し、編集も書き出してから続けさせる（:wqa、:wa|q）。
+//     保存のたびに編集する拡張機能があっても終わるように、入れるのは 1 回だけにする
+//   - :q と :e が bs の変更を捨てるなら、E37 を返す（quitTab と edit は確かめないため）。:qa と :bd と、:q がほかのバッファの
+//     変更を捨てるときは、それぞれの動作が自分で確かめて断る
+//
+// 保存が自分で適用した整形の結果は、書き出した中身に入っているので、断る理由にしない。
+//
+// req: FR-08
+func (e *Editor) prepareAction(bs *bufferState, acts []ex.Action, i int) ([]ex.Action, error) {
+	a := acts[i]
+	changed, own := false, false
+	for _, o := range e.discardedBy(bs, a) {
+		if e.applyHeldEdits(o) && o.buf.Modified() {
+			changed = true
+			own = own || o == bs
+		}
+	}
+	if !changed {
+		return acts, nil
+	}
+	isWriteAll := func(a ex.Action) bool { return a.Kind == ex.ActionWriteAll }
+	if j := slices.IndexFunc(acts[:i], isWriteAll); j >= 0 && !slices.ContainsFunc(acts[j+1:i], isWriteAll) {
+		return slices.Insert(slices.Clone(acts), i, acts[j]), nil
+	}
+	if !own || !discardsUnchecked(a) {
+		return acts, nil
+	}
+	wrote := func(a ex.Action) bool { return a.Kind == ex.ActionWrite || isWriteAll(a) }
+	if !slices.ContainsFunc(acts[:i], wrote) {
+		// 書き出しは別のコマンドだった（マクロの :w<CR>:q<CR>）ので、:q だけを打ったときと同じ文で断る。
+		return acts, errNoWrite
+	}
+	return acts, e.editedMeanwhile(bs, a)
+}
+
+// discardedBy は、動作 a が閉じるか本文を捨てるバッファのうち、! が無いので未保存の変更を確かめるものを返す。無ければ空を返す。
+// 最後の client が終わると、どのタブでもないバッファの変更も失うので、それも入れる（endsServer）。
+func (e *Editor) discardedBy(bs *bufferState, a ex.Action) []*bufferState {
+	if a.Force {
+		return nil
+	}
+	switch {
+	case a.Kind == ex.ActionQuit && len(e.view.tabs) <= 1 && e.endsServer(),
+		a.Kind == ex.ActionQuitAll && (e.quitsServer() || e.endsServer()):
+		return slices.Clone(e.bufs)
+	case a.Kind == ex.ActionQuitAll:
+		// :popup で縮めたタブは、タブの並びに無いが、doAction が並びへ戻してから閉じるので、bs も入れる。
+		return append(slices.DeleteFunc(slices.Clone(e.view.tabs), func(o *bufferState) bool { return o == bs }), bs)
+	case a.Kind == ex.ActionBufferDelete:
+		if target, err := e.bufferArg(a); err != nil {
+			return nil // deleteBuffer が同じ誤りを返す
+		} else if target != nil {
+			return []*bufferState{target}
+		}
+		return []*bufferState{bs}
+	case discardsUnchecked(a):
+		return []*bufferState{bs}
+	}
+	return nil
+}
+
+// discardsUnchecked は、動作 a が、コマンドを打ったバッファの本文を、未保存の変更を確かめずに捨てるか（! の無い :q と、読み直しの :e）を返す。
+// この 2 つの未保存の変更の確認は、ex がコマンドを実行した時点で済ませている。
+func discardsUnchecked(a ex.Action) bool {
+	return !a.Force && (a.Kind == ex.ActionQuit || a.Kind == ex.ActionEdit && a.File == "")
+}
+
+// editedMeanwhile は、書き出しの間に bs が編集されたので、続きの動作 a（discardsUnchecked）を行わないことを知らせる E37 を返す。
+func (e *Editor) editedMeanwhile(bs *bufferState, a ex.Action) error {
+	refused := "閉じません"
+	if a.Kind == ex.ActionEdit {
+		refused = "読み直しません"
+	}
+	return fmt.Errorf("E37: %s は書き込みの間に編集されたので%s（:w で保存）", filepath.Base(e.bufferName(bs)), refused)
+}
+
+// applyHeldEdits は、取っておいたイベント（hold）のうち、バッファ bs への編集（buffer/edit）だけを、届いた順に処理して列から除く。
+// 本文のバージョン番号が変わったかを返す。
+//
+// ほかのイベントを追い越すが、編集は元にした版が今の版と同じときだけ適用する（editRequest）ので、違う本文には当たらない。
+// 先に届いた保存の頼み（buffer/save）も追い越すが、版を付けた頼みは、編集で版が進むと saved=false で断る（bufferSaveRequest）ので、
+// 頼んだ拡張機能が知らない本文を書き出すことは無い。
+// ほかのイベントは、窓を開くなど続きの動作の途中で行えないものがあるので、列に残す。
+func (e *Editor) applyHeldEdits(bs *bufferState) bool {
+	before := bs.buf.Version()
+	var edits []exthost.Event
+	e.held.events = slices.DeleteFunc(e.held.events, func(ev exthost.Event) bool {
+		r, ok := ev.(*exthost.EditRequest)
+		if ok = ok && r.Params.Buffer == bs.id; ok {
+			edits = append(edits, ev)
+		}
+		return ok
+	})
+	for _, ev := range edits {
+		e.handleEvent(ev)
+	}
+	return bs.buf.Version() != before
+}
+
 // displayName は、バッファの名前（パス、無ければ "[No Name]"）を返す。
 func displayName(bs *bufferState) string {
 	if bs.path == "" {
