@@ -454,7 +454,7 @@ func TestConfigInPTY(t *testing.T) {
 }
 
 // TestColorSchemeInPTY は、設定の colorscheme で同梱の iceberg を選ぶと iceberg の色で描き、
-// 設定の colors に書いた名前だけがその上で置き換わることを確かめる。設定ファイルが無ければ 24 ビットの色を送らない（既定の 16 色のまま）。
+// 設定の colors に書いた名前だけがその上で置き換わることを確かめる。設定ファイルが無ければ、起動の案内のほかは 24 ビットの色を送らない（既定の 16 色のまま）。
 //
 // req: FR-125
 func TestColorSchemeInPTY(t *testing.T) {
@@ -481,8 +481,9 @@ func TestColorSchemeInPTY(t *testing.T) {
 	}
 	p.checkRestored(t, before)
 
-	p = startEditor(t)
-	p.out.WaitForString(t, "[No Name]")
+	// 起動の案内とロゴは、配色によらず 24 ビットの色で描く（FR-205、FR-535）ので、ファイルを開いて案内を出さない画面で確かめる。
+	p = startEditor(t, filepath.Join(t.TempDir(), "plain.txt"))
+	p.out.WaitForString(t, "plain.txt")
 	p.write(t, ":q\r")
 	if err := p.wait(t); err != nil {
 		t.Fatalf("エディタの終了 = %v", err)

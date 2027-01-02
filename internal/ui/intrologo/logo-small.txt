@@ -1,0 +1,72 @@
+0 #3c0f55
+1 #58115d
+2 #231a69
+3 #6f1363
+4 #8d156a
+5 #af186e
+6 #ba1b6b
+7 #c91f68
+8 #d62264
+9 #e22560
+A #fe2c56
+B #f52869
+C #db2677
+D #1e509a
+E #eb2479
+F #781eaa
+G #dd2286
+H #c02092
+I #9a4687
+J #931ea5
+K #d12090
+L #a51ea0
+M #b01f9c
+N #1a56ab
+O #bd1e9c
+P #4632d2
+Q #176bbd
+R #7c74a2
+S #3d45dc
+T #1980c7
+U #3755e3
+V #1b91ce
+W #2e6cec
+X #1da3d5
+Y #307fe8
+Z #2b7cf0
+a #1eb0da
+b #2790f4
+c #2da1ea
+d #1fbdde
+e #25a0f5
+f #2ab6ed
+g #21cce3
+h #22aff7
+i #22bdf6
+j #23cff4
+k #23def2
+l #25f4ee
+
+         ⠄                       ⠈ ⡀⠒⡀ ⣠⣤⣄ ⢀⠁⠄ ⣠⣶⣶⠄⢀
+       ⠠⢀ ⠐            ⠂ ⢀       ⢀ ⠈  ⠸⣿⡟⠁ ⠑⣬⡐⠂⠻⣿⠁  ⢱⣦⡀
+  ⠈       ⢌⡐⠃  ⠪⠠⡀   ⠁⢀⠁ ⢈⠈⠂⡁⠠ ⠤ ⠂⠈⠁  ⠐⠈⠑⠄⢀⣴⣿⡿⠠  ⠑ ⢴⣿⡿⡃⢦⡔⠁⡀
+        ⠐ ⠤⢀⢂⠦⠄⣠⣶⣶⠶⠦⠄⠁ ⡄⠂⠄ ⡈⠂⣵⣿⡿⠂⠠⡐ ⢉⣾⣿⠟⠂⠠⡂⠉⢉⣴⣿⡿⠂⠠⡀⠄⡀⠈ ⠈ ⠈⠙⠂
+           ⠐⠂⠂⣼⣿⡟⠁    ⢳⣤ ⢙⠔⡉⣰⣿⡿   ⠻⣷⣿⠿⠋  ⢀⣿⣷⣾⣿⠏   ⣿⣷⢀⢔⣀ ⣀⡀ ⠈⠔
+             ⠈⠛⢟⢀⣠⣶⣶⡀  ⢿⣧⠊⡄⣱⣿⡿⠁  ⣄⡀  ⣀   ⣼⣿⣿⣿⠃   ⣸⣿⡟⡄⢐⣢⣾⣿⠟⢀⣦⣀⢀ ⡀   ⠁
+                ⠔⡙⢋⢿⣧  ⠈⣿⣆⣱⣿⡿⠁  ⣰⣿⡿⣿⣿⠇  ⢰⣿⣿⡿⠁   ⢠⣿⣿⣁⣴⣿⡿⠋⠁⣠⣿⣿⠋⢀⠁⢀⠂
+                ⢁⠈⠔⠘⣿⡆  ⠸⣿⣿⡟⠁  ⣴⣿⡿⢱⣿⡿   ⣿⣿⠏     ⣾⣿⣿⡿⠟⠉ ⢀⣼⣿⡟⠁⠸⠔⢀⡀⠈
+                 ⠐⠁⢐⠝⣿⡀  ⠹⠋  ⢀⣼⣿⡟⢈⢄⢿⣧  ⠘⠟⠁  ⣠   ⠿⠛⠉  ⢀⣴⣿⡿⡋⠄⢄⡄  ⡀
+                     ⠈⠛⢄   ⢀⣠⣿⣿⢋⠈⡉⡀⡊⠻⢆    ⣠⣾⣿⢆     ⣀⣴⣿⡿⠋⣀⢉ ⠌⠄  ⠈⠈ ⠈
+                         ⠐⠲⠿⠿⠋⠁      ⠁⠁⠐⠶⠿⠿⠛⡁⠁ ⠐⠲⠾⠿⠟⠛⠉   ⡀⠁ ⠄
+
+         N                       Q Xag SZe XXa SWehA
+       NN Q            N V       Q a  PZjl ACFdSfl  AMF
+  2       TVV  dag   NQT VdVad T XXX  NPllEBGJ9  l EGMF8885
+        T VXaadSWebeWQ DQX dgSZhhAA PUeehAAOJUZhhAA988 7 665
+           gaaSbjl    AL dgdSZj   BHbhk  ABJWek   BJX67 UW 54
+             PWkAEEkl  BJRRSZjl  Bl  l   BKZil   AGJRPUWejABJ9 8   0
+                VKLUk  ACJSZjl  BGJUil  AGbjl   AELUUZiilBEMJ1987
+                VVaPYl  AHbjl  BGLPZj   Bik     BKZejj ABKJF87656
+                 VadScl  Bk  ABKJ9RUk  AEl  A   Bij  ABGMJ988  5
+                     Pfl   AEEMJ8I7PYl    BEHl     BBGMJ99 75  45 3
+                         OGGOLF      4lEKGHMF9 OGGKHMJ   67 6

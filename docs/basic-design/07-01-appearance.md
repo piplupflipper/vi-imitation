@@ -67,6 +67,10 @@
 | `markdown.` で始まる 22 個 | Markdown の要素（FR-384、基本設計 6.13「markdown の描画」） | 後の段落 | #548 |
 | `surround.add`、`surround.delete` | 囲みの操作が足した囲みと消した囲み（FR-489、基本設計 4.8「足した囲みと消した囲みの色付け」） | vim-sandwich の `OperatorSandwichAdd` と `OperatorSandwichDelete` | #818 |
 | `help.` で始まる 7 個 | 本体が整形した Markdown の文書（FR-458、基本設計 7.2「Markdown の整形」） | — | #756 |
+| `intro.version` | 起動の案内のバージョン（FR-205、基本設計 7.2「起動の案内」） | — | #1300 |
+| `intro.quit`、`intro.help` | 起動の案内の `:q` と `:help` | — | #1300 |
+| `intro.enter` | 起動の案内の `<Enter>` | — | #1300 |
+| `intro.label`、`intro.path` | 起動の案内の、設定ファイルの見出しとパス | — | #1300 |
 
 本体には、配色の iceberg を同梱している。
 同梱の iceberg の色は、特に断らない限り、iceberg.vim（コミット 23835d5ed696436f716cbfdb56a93a7850fe3b18）の dark の側の、対応するグループの色と同じである。
@@ -294,6 +298,12 @@ Campbell で 3 以上になるのは、0（4.31）、11（3.93）、15（4.06）
 
 同梱の iceberg では、`popup` の背景（`#3d425b`）で比が 4.5 以上になる iceberg.vim の色を使う。
 見出しは `Title` の `#e2a478`、語は `Special` の `#b4be82`、リンクは `String` の `#89b8c2` と下線である。
+
+`intro.` で始まる名前の既定は、24 ビットの色である。
+`intro.version`、`intro.enter`、`intro.label` は `#7a82a5`、`intro.quit` は `#ff508c`、`intro.help` は `#46e1f5`、`intro.path` は `#5f96ff` である。
+24 ビットの固定の色で描くロゴ（FR-535）と並べて出すので、端末の 16 色の番号でなく、ロゴと同じ系統の色にした（#1300）。
+同梱の iceberg には、`intro.` の名前を書かない。
+ロゴと、名前の `vi-imitation` の色には、色の名前が無い。
 
 次の例は、設定の `colors` で名前ごとの色を変える。
 
