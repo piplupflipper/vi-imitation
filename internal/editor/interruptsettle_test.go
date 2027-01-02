@@ -539,7 +539,7 @@ func TestEscapeWindowWaitClearsInterrupt(t *testing.T) {
 					t.Errorf("待ち = %v、印 = %v（どちらも残らないはず）", c.windowWait != nil, c.intr.Load())
 				}
 				bs := h.cur()
-				if err := h.e.save(bs, bs.path, false); err != nil {
+				if _, err := h.e.save(bs, bs.path, false); err != nil {
 					t.Error(err)
 				}
 			})

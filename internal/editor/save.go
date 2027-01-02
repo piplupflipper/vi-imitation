@@ -134,8 +134,10 @@ func (e *Editor) quitServer(bs *bufferState, force bool) error {
 // 止まっている拡張機能の整形を省いたことは、最後の書き込んだ知らせに 1 つにまとめる（showSkipped）。
 // 誤りか問いで終わるときは、メッセージの行を誤りと問いに使うので、:messages の履歴だけに残す。
 //
+// どれかのバッファの整形を <C-c> でやめたら、誤りか問いで終わるときも、stopInterrupted を返す。
+//
 // req: FR-08, FR-506
-func (e *Editor) writeAll(force, clientOnly bool) (first error) {
+func (e *Editor) writeAll(force, clientOnly bool) (out outcome, first error) {
 	var skipped []string // 整形を省いた拡張機能の ID
 	written, unformatted := 0, 0
 	defer func() {
@@ -165,19 +167,23 @@ func (e *Editor) writeAll(force, clientOnly bool) (first error) {
 			// :wa をやり直す。書き出し済みのバッファは変更が無いので、やり直しでは書かない）。
 			err = writeConflict(o)
 			if errors.Is(err, errChangedOnDisk) {
-				return err
+				return out, err
 			}
 		default:
-			var ids []string
-			ids, err = e.saveBuffer(o, o.path, false)
+			var r saveResult
+			r, err = e.saveBuffer(o, o.path, false)
+			if r.interrupted {
+				out.stop = stopInterrupted
+			}
 			if err != nil {
 				break
 			}
+			out.synced = append(out.synced, o)
 			written++
-			if len(ids) > 0 {
+			if len(r.skipped) > 0 {
 				unformatted++
 			}
-			for _, id := range ids {
+			for _, id := range r.skipped {
 				if !slices.Contains(skipped, id) {
 					skipped = append(skipped, id)
 				}
@@ -187,7 +193,7 @@ func (e *Editor) writeAll(force, clientOnly bool) (first error) {
 			first = err
 		}
 	}
-	return first
+	return out, first
 }
 
 // prepareAction は、行 line が求めた動作 acts の i 番目を行う直前に呼ぶ。i 番目がバッファを閉じるか本文を捨てる動作（:q、:qa、:bd、:e）で、
@@ -319,30 +325,32 @@ func (e *Editor) focusedFloatOf(bs *bufferState) *floatState {
 }
 
 // doAction は、Ex コマンドが求めるエディタの動作を 1 つ行う（:w、:q、:e）。
+// 成り立った動作が、操作した client の中で済んだか、別の所へ頼んだだけかは、動作の側が outcome で返す。別の所へ頼むだけで戻る動作を足すときは、
+// その動作の関数から handedOff を返す。
 // ファイルの引数（:w、:e、:tab.new、:diffsplit の File）の先頭の "~" と環境変数は、ex が展開している（ex.State.FileEnv。FR-200）。
-func (e *Editor) doAction(bs *bufferState, a ex.Action) error {
+func (e *Editor) doAction(bs *bufferState, a ex.Action) (outcome, error) {
 	if f := e.focusedFloatOf(bs); f != nil {
 		// フォーカスのあるポップアップの中で打った、タブに関わるコマンド（popup.go）。
 		if err := consoleFileAction(f, a); err != nil {
-			return err
+			return outcome{}, err
 		}
 		switch a.Kind {
 		case ex.ActionQuit:
 			// Vim で浮かべた窓を :q で閉じるのと同じく、ポップアップを閉じる。:popup で縮めたタブは、閉じずにタブの並びへ戻す。
 			e.closeFloat(true)
-			return nil
+			return outcome{}, nil
 		case ex.ActionBufferDelete:
 			if a.Count == 0 && a.Text == "" {
 				e.closeFloat(true)
-				return nil
+				return outcome{}, nil
 			}
 		case ex.ActionTabSend:
 			// 送るのは開いたときのタブなので、利用者が見ているポップアップのバッファ（:popup で縮めたタブなど）と違うものが動く。
 			// ポップアップの中では送らない（PR #644 のレビューの必須 2）。ペインの部品の中では、案内を替える。
 			if f == e.activePane.part {
-				return errTabSendInPane
+				return outcome{}, errTabSendInPane
 			}
-			return errTabSendInPopup
+			return outcome{}, errTabSendInPopup
 		case ex.ActionTabSplit:
 			// ポップアップとペインの部品の中では、下の tabSplit が断る（tabSplitRefused。FR-410）。
 		case ex.ActionQuitAll, ex.ActionTabMove, ex.ActionDiff, ex.ActionTabNew:
@@ -365,23 +373,23 @@ func (e *Editor) doAction(bs *bufferState, a ex.Action) error {
 	case ex.ActionWrite:
 		return e.write(bs, a)
 	case ex.ActionQuit:
-		return e.quitTab(bs, a.Force)
+		return outcome{}, e.quitTab(bs, a.Force)
 	case ex.ActionQuitAll:
-		return e.quitAll(bs, a.Force)
+		return outcome{}, e.quitAll(bs, a.Force)
 	case ex.ActionWriteAll:
 		// :wqa と :xa は、設定 quitAll.allClients が真なら、:qa と同じく server のすべてのバッファを書き出す（FR-399）。
 		return e.writeAll(a.Force, a.ClientOnly && !e.quitsServer())
 	case ex.ActionTabMove:
-		return e.tabMove(bs, a)
+		return outcome{}, e.tabMove(bs, a)
 	case ex.ActionDiff:
 		return e.diffCommand(bs, a)
 	case ex.ActionBufferDelete:
-		return e.deleteBuffer(bs, a)
+		return outcome{}, e.deleteBuffer(bs, a)
 	case ex.ActionEdit:
 		return e.edit(bs, a)
 	case ex.ActionTabNew:
 		e.newTab()
-		return nil
+		return outcome{}, nil
 	case ex.ActionTabSend:
 		return e.tabSend(bs, a)
 	case ex.ActionTabSplit:
@@ -389,26 +397,27 @@ func (e *Editor) doAction(bs *bufferState, a ex.Action) error {
 	case ex.ActionSuspend:
 		return e.suspendClient()
 	case ex.ActionCheckTime:
+		// 確かめるのは別の goroutine だが、結果はこの client に出るので、右を続ける。手で続けて打ったときも、結果を待たない。
 		e.checkTime()
-		return nil
+		return outcome{}, nil
 	case ex.ActionBuffer:
 		return e.bufferAction(bs, a)
 	case ex.ActionJumpList:
 		e.message = infoMessage(e.jumpListText())
-		return nil
+		return outcome{}, nil
 	case ex.ActionRegisterList:
-		return e.openRegisterList(bs)
+		return outcome{}, e.openRegisterList(bs)
 	case ex.ActionJump:
 		// command.State が Navigator で行うので、Result.Actions には入らない。来たら内部の誤りである。
-		return errors.New("内部の誤り: ジャンプリストの移動が本体の動作として渡された")
+		return outcome{}, errors.New("内部の誤り: ジャンプリストの移動が本体の動作として渡された")
 	case ex.ActionExtCommand:
 		// command.State が問い合わせるので、Result.Actions には入らない。来たら内部の誤りである。
-		return fmt.Errorf("内部の誤り: 拡張機能のコマンド %s が本体の動作として渡された", a.Command)
+		return outcome{}, fmt.Errorf("内部の誤り: 拡張機能のコマンド %s が本体の動作として渡された", a.Command)
 	case ex.ActionOperation:
 		// command.State が実行するので、Result.Actions には入らない。来たら内部の誤りである。
-		return fmt.Errorf("内部の誤り: 操作 %s が本体の動作として渡された", a.Operation.ID)
+		return outcome{}, fmt.Errorf("内部の誤り: 操作 %s が本体の動作として渡された", a.Operation.ID)
 	}
-	return fmt.Errorf("未知の動作 %d", a.Kind)
+	return outcome{}, fmt.Errorf("未知の動作 %d", a.Kind)
 }
 
 // write は、:w を行う。
@@ -425,31 +434,31 @@ func (e *Editor) doAction(bs *bufferState, a ex.Action) error {
 // 権限を上げる問い（askElevate）に y と答えた後は、ここを通らずに、そのときのバッファの中身を書く（startElevatedSave）。
 //
 // req: FR-08, FR-452
-func (e *Editor) write(bs *bufferState, a ex.Action) error {
+func (e *Editor) write(bs *bufferState, a ex.Action) (outcome, error) {
 	path := bs.path
 	if a.File != "" {
 		path = e.absPath(a.File)
 	}
 	if path == "" {
-		return errNoFileName
+		return outcome{}, errNoFileName
 	}
 	if path != bs.path {
 		if _, err := os.Stat(path); err == nil && !a.Force {
-			return errFileExists
+			return outcome{}, errFileExists
 		}
 		if bs.path != "" {
 			made, err := makeParentDir(path)
 			if err != nil {
-				return forBuffer(err, bs, false)
+				return outcome{}, forBuffer(err, bs, false)
 			}
 			if err := writeBuffer(bs.buf, path); err != nil {
 				if pe := asPermissionError(path, err); pe != nil {
-					return forBuffer(pe, bs, false)
+					return outcome{}, forBuffer(pe, bs, false)
 				}
-				return writeError(path, made, err)
+				return outcome{}, writeError(path, made, err)
 			}
 			e.message = infoMessage(writtenText(path, made))
-			return nil
+			return outcome{}, nil
 		}
 		bs.path = path
 		// ファイルの種類を :set filetype= などで決めてあれば、それを残す（Vim 9.1 も、'filetype' が空のときだけ判定し直す）。
@@ -461,7 +470,7 @@ func (e *Editor) write(bs *bufferState, a ex.Action) error {
 	}
 	if !a.Force {
 		if err := writeConflict(bs); err != nil {
-			return err
+			return outcome{}, err
 		}
 	}
 	return e.save(bs, path, a.SkipHooks)
@@ -478,23 +487,37 @@ func (e *Editor) write(bs *bufferState, a ex.Action) error {
 //
 // 止まっている拡張機能の整形を省いて書き出したら、書き込んだ知らせと同じ 1 行で知らせる（showSkipped）。
 //
+// 応答を待つ間に利用者が <C-c> を打ったら、整形をやめて書き出す。このときは、書き出せなくても stopInterrupted を返す。
+//
 // req: FR-506
-func (e *Editor) save(bs *bufferState, path string, skipHooks bool) error {
-	skipped, err := e.saveBuffer(bs, path, skipHooks)
-	if err == nil {
-		e.showSkipped(skipped, 0)
+func (e *Editor) save(bs *bufferState, path string, skipHooks bool) (out outcome, err error) {
+	r, err := e.saveBuffer(bs, path, skipHooks)
+	if r.interrupted {
+		out.stop = stopInterrupted
 	}
-	return err
+	if err != nil {
+		return out, err
+	}
+	out.synced = []*bufferState{bs}
+	e.showSkipped(r.skipped, 0)
+	return out, nil
 }
 
-// saveBuffer は、save の本体である。止まっていて保存の前の整形を省いた拡張機能の ID を返し、知らせは呼び出し側が出す。
-//
-// ほかの拡張機能が整形したら（didFormat）、返す ID は空にする。
-// 権限の不足で書けなかったら、ID を permissionError にも入れる（権限を上げて書けた後に知らせる。elevatedDone）。
+// saveResult は、saveBuffer の結果のうち、誤りのほかのものである。書き出せなかったときも、値が入る。
+type saveResult struct {
+	// skipped は、止まっていて保存の前の整形を省いた拡張機能の ID である。ほかの拡張機能が整形したら（didFormat）、空にする。
+	skipped []string
+	// interrupted は、操作中の client の <C-c> で、どれかの拡張機能の整形をやめたかである。
+	interrupted bool
+}
+
+// saveBuffer は、save の本体である。整形を省いた知らせは、結果を受けた呼び出し側が出す。
+// 権限の不足で書けなかったら、整形を省いた拡張機能の ID を permissionError にも入れる（権限を上げて書けた後に知らせる。elevatedDone）。
 //
 // req: FR-506
-func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) ([]string, error) {
+func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) (saveResult, error) {
 	var notes, skipped []string
+	interrupted := false
 	// 編集を禁止したバッファ（FR-85）では、保存の前の編集を適用できないので、buffer/willSave を送らない（整形のたびの警告と無駄な問い合わせを避ける）。
 	if !skipHooks && !bs.buf.ReadOnly() {
 		// 問い合わせる拡張機能の一覧より先に取る。間に稼働中になった拡張機能は一覧に入り、送れた時点で skipped から除く。
@@ -519,7 +542,8 @@ func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) ([]str
 				continue
 			}
 			skipped = slices.DeleteFunc(skipped, func(s string) bool { return s == id })
-			r := e.wait(q, tag)
+			r, stopped := e.wait(q, tag)
+			interrupted = interrupted || stopped
 			var res ext.BufferWillSaveResult
 			if err := r.Decode(&res); err != nil {
 				notes = append(notes, e.willSaveNote(id, err))
@@ -541,6 +565,7 @@ func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) ([]str
 			skipped = nil
 		}
 	}
+	result := saveResult{skipped: skipped, interrupted: interrupted}
 	// 権限の不足なら、呼び出し側（runActions）が権限を上げて書くかを問う（FR-79）。
 	denied := func(pe *permissionError) error {
 		pe.skipped = skipped
@@ -550,15 +575,15 @@ func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) ([]str
 	if err != nil {
 		var pe *permissionError
 		if errors.As(err, &pe) {
-			return skipped, denied(pe)
+			return result, denied(pe)
 		}
-		return skipped, err
+		return result, err
 	}
 	if err := writeBuffer(bs.buf, path); err != nil {
 		if pe := asPermissionError(path, err); pe != nil {
-			return skipped, denied(pe)
+			return result, denied(pe)
 		}
-		return skipped, writeError(path, made, err)
+		return result, writeError(path, made, err)
 	}
 	if st, err := statFile(path); err == nil {
 		bs.setDisk(st)
@@ -588,7 +613,7 @@ func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) ([]str
 	}
 	written := e.message
 	e.settleFailure(bs, func() ui.Message { return written }) // ほかの client に出ている bs の失敗
-	return skipped, nil
+	return result, nil
 }
 
 // formattedSince は、buffer/willSave の応答に Formatted を足した拡張機能 API のバージョンである。
@@ -755,24 +780,24 @@ func writtenText(path, made string) string {
 }
 
 // edit は、:e を行う。引数が無ければ、バッファのファイルを読み直す（未保存の変更の確認は ex が済ませている）。
-func (e *Editor) edit(bs *bufferState, a ex.Action) error {
+func (e *Editor) edit(bs *bufferState, a ex.Action) (outcome, error) {
 	if a.File != "" {
-		_, err := e.openFile(a.File, true)
-		return err
+		_, out, err := e.openPath(a.File, true)
+		return out, err
 	}
 	if bs.path == "" {
-		return errNoFileName
+		return outcome{}, errNoFileName
 	}
 	// Vim 9.1 と同じく、:e の読み直しもジャンプとして記録する。
 	e.markJumpAt(bs, bs.state.Cursor())
 	if err := e.reloadFile(bs); err != nil {
-		return err
+		return outcome{}, err
 	}
 	// ファイルを開き直したので、バッファごとの設定の項目を初めの値に戻す（Vim 9.1 の :e と :e! も 'filetype' を判定し直す）。
 	// 外での変更の読み直し（autoread と W11 の (L)oad File）では戻さない（Vim 9.1 の buf_reload も 'filetype' を残す）。
 	e.resetBufferOptions(bs, bs.buf)
 	e.notifyBufferAttrs(bs)
-	return nil
+	return outcome{synced: []*bufferState{bs}}, nil
 }
 
 // reloadFromDisk は、バッファ bs の内容を、読み直したファイル b の内容にする。バッファの番号は変えない（Vim の :e と同じ）。

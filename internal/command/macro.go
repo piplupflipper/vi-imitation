@@ -136,6 +136,8 @@ func (s *State) playKeys(keys []editcmd.Key, n int) {
 					if rest := n - iter - 1; rest > 0 {
 						s.res.Remaining = append(s.res.Remaining, ReplaySegment{Keys: keys, Count: rest, Depth: s.playDepth, undo: s.playUndo, work: s.work})
 					}
+				} else if i+1 < len(keys) || iter+1 < n {
+					s.res.Unplayed = true
 				}
 				return
 			}
@@ -303,6 +305,9 @@ func (s *State) stopSegments(segs []ReplaySegment) {
 	for _, rest := range segs {
 		if rest.Dot != nil {
 			s.finishPlayDot(rest.Dot)
+		}
+		if rest.Line != nil && rest.Line.More() || len(rest.Keys) > 0 && rest.Count > 0 {
+			s.res.Unplayed = true
 		}
 	}
 }

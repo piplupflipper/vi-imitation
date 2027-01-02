@@ -174,7 +174,7 @@ func (e *Editor) query(bs *bufferState, ref editcmd.Ref, method string, params a
 	if err != nil {
 		return errExtension(ref, err)
 	}
-	r := e.wait(q, tag)
+	r, _ := e.wait(q, tag)
 	if err := r.Decode(out); err != nil {
 		return errExtension(ref, err)
 	}
@@ -208,13 +208,15 @@ func (e *Editor) replayInterrupted() bool {
 // この結果を前提にするので、取り消すと、続く :w が違う内容を保存するか、保存しないまま client が終わる。
 // Run の ctx が終わったら、問い合わせを取り消し、結果を待たずに ctx.Err() の結果を返す。
 //
+// stopped は、操作中の client の <C-c> で問い合わせをやめたかである。取り消す前に届いた結果は使うので、そのときは偽である。
+//
 // req: FR-17, FR-58, FR-81
-func (e *Editor) wait(q *exthost.Query, tag queryTag) *exthost.QueryResult {
+func (e *Editor) wait(q *exthost.Query, tag queryTag) (r *exthost.QueryResult, stopped bool) {
 	e.waiting++
-	interrupted := false
+	notified := false
 	defer func() {
 		e.waiting--
-		if interrupted {
+		if notified {
 			signal(e.intrCh) // ここで受けた知らせを、Run に渡す
 		}
 	}()
@@ -232,16 +234,17 @@ func (e *Editor) wait(q *exthost.Query, tag queryTag) *exthost.QueryResult {
 		select {
 		case <-done:
 			q.Cancel()
-			return &exthost.QueryResult{Err: e.ctx.Err()}
+			return &exthost.QueryResult{Err: e.ctx.Err()}, false
 		case ev, ok := <-e.host.Events():
 			if !ok {
-				return &exthost.QueryResult{Err: exthost.ErrClosed}
+				return &exthost.QueryResult{Err: exthost.ErrClosed}, false
 			}
 			if r, ok := ev.(*exthost.QueryResult); ok && r.Tag == tag {
-				if cancelled && r.Err != nil {
-					e.interruptUsed = true // 取り消す前に届いた結果は使うので、<C-c> は何も止めていない
+				stopped = cancelled && r.Err != nil // 取り消す前に届いた結果は使うので、<C-c> は何も止めていない
+				if stopped {
+					e.interruptUsed = true
 				}
-				return r
+				return r, stopped
 			}
 			if e.hold(ev) {
 				// 待ちの間も、進み具合はその場で描き直す（hold の doc。FR-178）。
@@ -253,7 +256,7 @@ func (e *Editor) wait(q *exthost.Query, tag queryTag) *exthost.QueryResult {
 		case <-e.focusCh:
 			e.render() // 端末のフォーカスの状態が変わった（focus.go）
 		case <-e.intrCh:
-			interrupted = true
+			notified = true
 			e.interruptShell()
 		}
 	}
@@ -615,8 +618,7 @@ func (x *extQuery) Action(ref editcmd.Ref, b *buffer.Buffer, q command.ActionQue
 		return extManagerTx(b), x.e.extManagerAction(q.Text)
 	}
 	if ref.Extension == messagesExtension {
-		x.e.showMessages()
-		return extManagerTx(b), nil
+		return extManagerTx(b), x.e.showMessages(q.Text)
 	}
 	if ref.Extension == introExtension {
 		return extManagerTx(b), x.e.showIntro(q.Text, info.Replaying)

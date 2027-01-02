@@ -23,27 +23,26 @@ var (
 	errSuspendUnsupported = errors.New("この client は、シェルの背面へ移すことを扱えません")
 )
 
-// suspendClient は、操作中の client に、シェルの背面へ移るよう頼む。
+// suspendClient は、操作中の client に、シェルの背面へ移るよう頼む。頼めたら、止まるのを待たずに、別の所へ頼んだことを表す結果を返す。
 //
 // req: FR-453
-func (e *Editor) suspendClient() error {
+func (e *Editor) suspendClient() (outcome, error) {
 	if f := e.float; f != nil && (f.remote != nil || f == e.activePane.part) {
 		// 部品の client が開いているポップアップか、キーを処理しているペインである。
 		// 部品の client は端末多重化ソフトが起動していて、fg で続けさせるシェルが無い。
 		// 元の client を止めても、利用者が見ているのは部品なので、止めない。
-		return errSuspendInComponent
+		return outcome{}, errSuspendInComponent
 	}
 	s, ok := e.term.(TerminalSuspender)
 	if !ok || !s.SuspendsTerminal() {
-		return errSuspendUnsupported
+		return outcome{}, errSuspendUnsupported
 	}
-	if e.view.suspendID != 0 {
-		return nil // 頼んである（続けて打った <C-z>）
+	if e.view.suspendID == 0 { // 0 でなければ、頼んである（続けて打った <C-z>）
+		e.termJobs.seq++
+		e.view.suspendID = e.termJobs.seq
+		s.SuspendTerminal(e.termJobs.seq)
 	}
-	e.termJobs.seq++
-	e.view.suspendID = e.termJobs.seq
-	s.SuspendTerminal(e.termJobs.seq)
-	return nil
+	return handedOff("シェルの背面へ移るので"), nil
 }
 
 // suspendResult は、背面へ移した client c が続いたか、止まれなかった知らせを扱う。止まれなかった理由は、その client に出す。

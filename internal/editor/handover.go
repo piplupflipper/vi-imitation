@@ -642,10 +642,16 @@ func (e *Editor) startElevatedSave(bs *bufferState, a ex.Action, rest []ex.Actio
 // 別のファイルへの書き出しでは、編集がバッファのファイルへ保存済みなら、断らずに続ける。
 // :wa の続きでは、:wa をやり直して編集も書き出すので、断らない。
 //
+// 整形を <C-c> でやめた行（ex.Line の Interrupted）と、書き出しの間に行を打ったバッファが閉じた行では、残りを実行せずに知らせる。
+//
 // req: FR-79, FR-116
 func (e *Editor) elevatedDone(job *shellJob, r TerminalResult) {
 	s, bs := job.save, job.bs
-	if !slices.Contains(e.bufs, bs) || job.client.detached {
+	if job.client.detached {
+		return
+	}
+	if !slices.Contains(e.bufs, bs) {
+		e.withView(job.client, func(e session) { e.dropRest(e.whyClosed(bs), s.rest, s.line) })
 		return
 	}
 	e.useClient(job.client)
@@ -683,21 +689,27 @@ func (e *Editor) elevatedDone(job *shellJob, r TerminalResult) {
 		written := e.message
 		e.settleFailure(bs, func() ui.Message { return written })
 	}
-	if !slices.Contains(e.bufs, s.from) {
-		return
-	}
-	if s.action.Kind == ex.ActionWriteAll {
-		// :wa は、残りの未保存のバッファも書き出す（書き出し済みのバッファは変更が無いので書かない）。
-		e.resumeLine(s.from, append([]ex.Action{s.action}, s.rest...), s.line)
-		return
-	}
-	e.actionDone(s.from, s.action, s.line)
 	// 書いたのは編集の前の中身なので、書き出しの間に bs が編集されていれば、閉じるか読み直すと編集を失う。行に記録し、続きの :q と :e を
 	// prepareAction が断る。別のファイルへの書き出しでは、編集した拡張機能がバッファのファイルへの保存も終えていれば、失うものは無い。
 	// バッファのファイルへの保存では Modified を見ない。書き出しの間のアンドゥで、読み込んだときの状態へ戻ると、今書いたファイルの中身と
-	// 違うのに、未保存の変更が無いことになるためである。
-	if bs.buf.Version() != s.version && (s.own || bs.buf.Modified()) {
-		s.line.NoteEdited(bs.buf, true)
+	// 違うのに、未保存の変更が無いことになるためである。編集されていなければ、書いた中身と同じなので、前の書き出しの記録も消す。
+	edited := bs.buf.Version() != s.version
+	if s.own || edited && bs.buf.Modified() {
+		s.line.NoteEdited(bs.buf, edited)
+	}
+	if !slices.Contains(e.bufs, s.from) {
+		e.dropRest(e.whyClosed(s.from), s.rest, s.line)
+		return
+	}
+	if s.action.Kind == ex.ActionWriteAll {
+		// :wa は、残りの未保存のバッファも書き出す（書き出し済みのバッファは変更が無いので書かない）。書いたら、記録も消える（runAction）。
+		e.resumeLine(s.from, append([]ex.Action{s.action}, s.rest...), s.line)
+		return
+	}
+	s.line.Did(s.action)
+	if stop := lineStop(outcome{}, s.rest, s.line); stop != nil {
+		e.tellStopped(stop)
+		return
 	}
 	e.resumeLine(s.from, s.rest, s.line)
 }

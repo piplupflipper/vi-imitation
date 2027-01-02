@@ -468,6 +468,9 @@ func (cf *Confirm) Accept() *Line {
 	return l
 }
 
+// Refused は、確認が断られたために実行しないコマンドの文字列（確認を求めたコマンドと、その右の全部）を返す。
+func (cf *Confirm) Refused() string { return trimCommand(cf.src) }
+
 // Execute は、行 l の残りの Ex コマンドを左から 1 件ずつ解析し、バッファ b に対して実行する。
 // cursor は実行する前のカーソルの行（0 始まり）で、バッファの外を指していれば最も近い行に丸める。
 // コマンドの先頭の ":" と空白は読み飛ばす。

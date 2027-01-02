@@ -335,7 +335,13 @@ func (e *Editor) keepsHitEnterOn(v *viewFields) bool {
 // 1 件の中の改行は空白にし、1 件を 1 行に収める。
 // メッセージの行は画面の半分までしか広がらない（ui の drawMessageLines）ので、収まらなければ新しい側を残し、
 // 古い側を「（前の N 件は略）」の 1 行にする。誤りは新しい側に溜まるので、見せたいものほど新しい（#229 のレビューの推奨 3）。
-func (e *Editor) showMessages() {
+// 引数は取らず、付ければ :intro と同じく E488 にする（showIntro）。引数は行末までなので、"|" の右も引数に入る。黙って捨てずに知らせる。
+//
+// req: FR-08
+func (e *Editor) showMessages(args string) error {
+	if args = strings.TrimSpace(args); args != "" {
+		return fmt.Errorf("E488: 余分な文字があります: %s", args)
+	}
 	lines := make([]string, len(e.msgHistory))
 	for i, m := range e.msgHistory {
 		lines[i] = strings.ReplaceAll(m.Text, "\n", " ")
@@ -345,4 +351,5 @@ func (e *Editor) showMessages() {
 		lines = append([]string{fmt.Sprintf("（前の %d 件は略）", skip)}, lines[skip:]...)
 	}
 	e.message = infoMessage(strings.Join(lines, "\n"))
+	return nil
 }

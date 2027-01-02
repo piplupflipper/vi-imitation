@@ -106,23 +106,30 @@ func (e *Editor) promptKey(k editcmd.Key) {
 // 実行するバッファである。動作がカーソルのあるバッファを替えたら替えた先、替えなければ bs になる。
 // 動作が失敗したら誤りを知らせ、残りの動作と行の残りを捨てて false を返す（Vim は :w が失敗すると右のコマンドを実行しない）。
 // :w が外での変更を見つけたら、書き込むかを問い（askWrite）、残りは答えが y のときに行う。このときも false を返す。
+// 動作が、残りを続けない形で済んだ（lineStop）ら、残りを実行しなかったことを知らせて false を返す。
 // 閉じる動作の前には、待つ間に届いた編集を失わないかを確かめる（prepareAction）。
+//
+// req: FR-08
 func (e *Editor) runActions(bs *bufferState, acts []ex.Action, line *command.ExLine) (next *bufferState, ok bool) {
 	// 動作は、利用者のキーで実行したコマンド（Ex コマンド）のものである。移る理由をキーからの実行にする（switchTo。FR-154）。
 	e.keyActions++
 	defer func() { e.keyActions-- }()
 	next = bs
 	for i := 0; i < len(acts); i++ {
-		var err error
-		acts, err = e.prepareAction(bs, acts, i, line)
-		a, cur := acts[i], e.cur
-		if err == nil {
-			err = e.doAction(bs, a)
-		}
-		var pe *permissionError
+		var (
+			out outcome
+			err error
+			pe  *permissionError
+			cur = e.cur
+		)
+		acts, out, err = e.runAction(bs, acts, i, line)
+		a := acts[i]
 		switch {
 		case err == nil:
-			e.actionDone(bs, a, line)
+			if s := lineStop(out, acts[i+1:], line); s != nil && s.left {
+				e.tellStopped(s)
+				return next, false
+			}
 			if e.cur != cur {
 				next = e.cur
 			}
@@ -140,13 +147,29 @@ func (e *Editor) runActions(bs *bufferState, acts []ex.Action, line *command.ExL
 	return next, true
 }
 
-// actionDone は、バッファ bs で打った行 line の動作 a が成り立ったことを、行に記録する（ex.Line の Did）。
-// bs のファイルへ書き出したのなら、前の書き出しの間に編集された記録（ex.Line の NoteEdited）も消す。
-func (e *Editor) actionDone(bs *bufferState, a ex.Action, line *command.ExLine) {
-	line.Did(a)
-	if a.Kind == ex.ActionWrite && (a.File == "" || e.absPath(a.File) == bs.path) {
-		line.NoteEdited(bs.buf, false)
+// runAction は、バッファ bs で打った行 line が求めた動作 acts の i 番目を、待つ間に届いた編集を失わないかを確かめてから（prepareAction）行い、
+// 結果を行に記録する。返す acts は、i 番目の前に動作を足すことがある。そのときの i 番目は、足した動作である。
+//
+//   - 成り立ったら、行い終えた動作として記録する（ex.Line の Did）。ファイルと同じ中身にしたバッファ（outcome の synced）では、
+//     前の書き出しの間に編集された記録（ex.Line の NoteEdited）を消す
+//   - 利用者が <C-c> で待ちをやめたら、動作の成否によらず記録する（ex.Line の NoteInterrupted）。問いの答えの後に書けたときも、残りを止めるためである
+func (e *Editor) runAction(bs *bufferState, acts []ex.Action, i int, line *command.ExLine) ([]ex.Action, outcome, error) {
+	acts, err := e.prepareAction(bs, acts, i, line)
+	if err != nil {
+		return acts, outcome{}, err
 	}
+	out, err := e.doAction(bs, acts[i])
+	if out.stop == stopInterrupted {
+		line.NoteInterrupted()
+	}
+	if err != nil {
+		return acts, out, err
+	}
+	line.Did(acts[i])
+	for _, o := range out.synced {
+		line.NoteEdited(o.buf, false)
+	}
+	return acts, out, nil
 }
 
 // resumeLine は、問いか端末を渡した書き出しを待つために止めた行 line を続ける。残りの動作 acts をバッファ bs で行い、
@@ -158,18 +181,24 @@ func (e *Editor) resumeLine(bs *bufferState, acts []ex.Action, line *command.ExL
 }
 
 // continueLine は、行 line の残りを、バッファ bs で実行し、失敗（無ければ nil）を返す。
-// 残りが無いか、前の動作（:q など）で client が終わるか、bs が閉じられていれば、何もしない。
+// 残りが無いか、前の動作（:q など）で client が終わるなら、何もしない。
+// bs が閉じていて、カーソルが別のバッファにあれば（権限を上げた書き出しの間にタブが替わった :w|q|1d の 1d）、残りを実行せずに知らせる。
 //
 // req: FR-08
 func (e *Editor) continueLine(bs *bufferState, line *command.ExLine) error {
-	if !line.More() || e.quit || bs != e.cur && !slices.Contains(e.bufs, bs) {
+	if !line.More() || e.quit {
+		return nil
+	}
+	if bs != e.cur && !slices.Contains(e.bufs, bs) {
+		e.dropRest(e.whyClosed(bs), nil, line)
 		return nil
 	}
 	return e.handleResult(bs, bs.state.ContinueLine(line))
 }
 
 // askWrite は、Vim の「WARNING: The file has been changed since reading it!!!」と同じく、外で変わったファイルへ書き込むかを問う。
-// y なら、:w! と同じく確かめずに書き出し、続きの動作（:wq の :q など）と行の残りを続ける。n か <Esc> なら何もしない。
+// y なら、:w! と同じく確かめずに書き出し、続きの動作（:wq の :q など）と行の残りを続ける。
+// n か <Esc> なら、書き出しも続きも行わず、残りがあれば、実行しなかったことを知らせる。
 //
 // req: FR-08
 func (e *Editor) askWrite(bs *bufferState, a ex.Action, rest []ex.Action, line *command.ExLine) {
@@ -181,6 +210,7 @@ func (e *Editor) askWrite(bs *bufferState, a ex.Action, rest []ex.Action, line *
 				a.Force = true
 				e.resumeLine(bs, append([]ex.Action{a}, rest...), line)
 			case editcmd.Rune('n'), editcmd.Esc:
+				e.dropRest("書き込まなかったので", rest, line)
 			default:
 				return false
 			}

@@ -3,6 +3,7 @@ package editor
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,23 +35,24 @@ var (
 // tabSend は、:tab.send [N] と :tab.sendall [N] を行う（ex.ActionTabSend）。bs はカーソルのあるタブのバッファである。
 // 送り先は a.Count の番号の client で、0（省いた）なら、送れるほかの編集の client が 1 つだけのときにそれにする（sendTarget）。
 // 送れなければ、どのタブも送らずに誤りを返す（sendBlocked）。
+// 送れたら、別の所へ頼んだことを表す結果を返す。フォーカスは送り先のペインへ移り、この client に残るのは、利用者が指していないタブである。
 //
 // req: FR-408, FR-409
-func (e *Editor) tabSend(bs *bufferState, a ex.Action) error {
+func (e *Editor) tabSend(bs *bufferState, a ex.Action) (outcome, error) {
 	from := e.view
 	if !slices.Contains(from.tabs, bs) {
-		return fmt.Errorf("%s はこの client のタブではないので送れません", e.bufferName(bs))
+		return outcome{}, fmt.Errorf("%s はこの client のタブではないので送れません", e.bufferName(bs))
 	}
 	to, err := e.sendTarget(a.Count)
 	if err != nil {
-		return err
+		return outcome{}, err
 	}
 	tabs := []*bufferState{bs}
 	if a.All {
 		tabs = slices.Clone(from.tabs)
 	}
 	if err := e.sendBlocked(from, tabs); err != nil {
-		return err
+		return outcome{}, err
 	}
 	names := e.tabNames(tabs)
 	e.transferTabs(from, tabs, to)
@@ -61,7 +63,7 @@ func (e *Editor) tabSend(bs *bufferState, a ex.Action) error {
 	}
 	// 最後のタブを送ったら、この client は終わる（quit）ので、知らせは出す先が無い。
 	e.message = infoMessage(text)
-	return nil
+	return handedOff(fmt.Sprintf("%s を client %d へ送ったので", filepath.Base(e.bufferName(bs)), to.info.ID)), nil
 }
 
 // tabNames は、タブ tabs の名前（bufferName）を「、」でつないで返す。

@@ -28,35 +28,35 @@ func (e *Editor) restoreTab(bs *bufferState, at int) {
 // floatAction は、ポップアップの Ex コマンドとキーの動作（ex.ActionPopup）を行う。bs は、コマンドを打ったバッファである。
 //
 // req: FR-68, FR-70
-func (e *Editor) floatAction(bs *bufferState, a ex.Action) error {
+func (e *Editor) floatAction(bs *bufferState, a ex.Action) (outcome, error) {
 	switch a.Popup {
 	case ex.PopupFocus:
 		f := e.float
 		switch {
 		case f == nil:
-			return errors.New("ポップアップがありません")
+			return outcome{}, errors.New("ポップアップがありません")
 		case f.focused && f.kind == floatConsole:
 			// 書き足すテキストと入力の行の組では、出力と入力の行の間でフォーカスを移す（FR-274）。
 			e.toggleConsoleFocus(f)
-			return nil
+			return outcome{}, nil
 		case f.focused && e.previewShown(f):
 			// プレビューを出している窓では、一覧（入力の行）とプレビューの間でフォーカスを移す（FR-149）。
-			return e.togglePreviewFocus(f)
+			return outcome{}, e.togglePreviewFocus(f)
 		case f.focused && f.center:
 			// 中央のポップアップは、開いている間はそれだけを操作する（FR-68）。
-			return errors.New("中央のポップアップからは移れません（<Esc> で閉じます）")
+			return outcome{}, errors.New("中央のポップアップからは移れません（<Esc> で閉じます）")
 		case f.focused:
 			e.unfocusFloat()
 		default:
 			e.focusFloat()
 		}
-		return nil
+		return outcome{}, nil
 	case ex.PopupShrink:
-		return e.shrinkTab(bs)
+		return outcome{}, e.shrinkTab(bs)
 	case ex.PopupExpand:
 		return e.expandFloat()
 	}
-	return fmt.Errorf("未知のポップアップの操作 %d", a.Popup)
+	return outcome{}, fmt.Errorf("未知のポップアップの操作 %d", a.Popup)
 }
 
 // shrinkTab は、:popup で、カーソルのあるタブ bs をポップアップへ縮める（FR-70）。
@@ -103,32 +103,28 @@ func (e *Editor) shrinkTab(bs *bufferState) error {
 // 一覧、木、入力の行はタブにできないので断る。
 //
 // req: FR-70, FR-110
-func (e *Editor) expandFloat() error {
+func (e *Editor) expandFloat() (outcome, error) {
 	f := e.float
 	if f == nil {
-		return errors.New("ポップアップがありません")
+		return outcome{}, errors.New("ポップアップがありません")
 	}
 	if !f.kind.traits().expandable || f.sw != nil {
-		return errors.New("一覧、木、入力の行、出力と入力の行の組、切り替えの部品のポップアップはタブへ広げられません")
+		return outcome{}, errors.New("一覧、木、入力の行、出力と入力の行の組、切り替えの部品のポップアップはタブへ広げられません")
 	}
 	switch {
 	case f.peek != nil:
 		target := *f.peek
 		e.closeFloat(true)
-		if _, _, err := e.editorOpen(target); err != nil {
-			return err
-		}
-		return nil
+		_, _, out, err := e.openTarget(target)
+		return out, err
 	case f.shrunk:
 		f.shrunk = false
 		e.closeFloat(true)
 		e.restoreTab(f.bs, f.tabIndex)
-		e.enter(f.bs)
-		return nil
+		return e.enter(f.bs), nil
 	}
 	f.scratch = false
 	e.closeFloat(true)
 	f.bs.popup = false
-	e.enter(f.bs)
-	return nil
+	return e.enter(f.bs), nil
 }
