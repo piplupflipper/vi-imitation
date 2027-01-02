@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
+	"github.com/piplupflipper/vi-imitation/internal/command/target"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
@@ -23,29 +24,50 @@ type impl struct {
 	action actionFunc
 	// operator は、オペレーターの実装である。対象（ビジュアルモードでは選択）を解決した範囲を受け取る。
 	operator operatorFunc
+	// linewise は、ビジュアルモードだけのオペレーターを、ほかのオペレーターで表すときの、その ID である。選択を行単位にしてから、
+	// そのオペレーターとして働く（D は d。visualOperator）。operator の代わりに書く。
+	linewise string
+	// lines は、オペレーターが、対象の行の全体に働くこと（>、gc、J）を表す。文字単位の対象でも、閉じた範囲の全体に広げる（lineOperator）。
+	// 見るのはこのパッケージだけなので、宣言の性質（editcmd.Traits）でなく、ここに置く。
+	lines bool
+	// motion と textObject は、モーションとテキストオブジェクトを、バッファの上の位置と範囲に解決する関数である。
+	// 宣言と一緒に、internal/command/target が持つ（targetRows）。
+	motion     target.MotionFunc
+	textObject target.TextObjectFunc
 	// insert は、対象を取らない操作の、インサートモードの実装である。
 	insert insertFunc
 }
 
 // check は、実装が宣言の種類とモードに合わなければ誤りを返す。宣言そのものの誤りは editcmd.NewTable が確かめる。
 func (op operation) check() error {
-	action := op.Kind == editcmd.OpAction
+	im, action, linewise := op.impl, op.Kind == editcmd.OpAction, op.impl.linewise != ""
 	switch {
-	case op.impl.action == nil && op.impl.operator == nil && op.impl.insert == nil:
-		return fmt.Errorf("operation %q: no implementation", op.ID)
-	case (op.impl.operator != nil) != (op.Kind == editcmd.OpOperator),
-		(op.impl.action != nil) != (action && op.Modes&(editcmd.MapNormal|editcmd.MapVisual) != 0),
-		(op.impl.insert != nil) != (action && op.Modes&editcmd.MapInsert != 0):
+	case (im.motion != nil) != (op.Kind == editcmd.OpMotion),
+		(im.textObject != nil) != (op.Kind == editcmd.OpTextObject),
+		(im.operator != nil || linewise) != (op.Kind == editcmd.OpOperator),
+		linewise && (im.operator != nil || op.Modes != editcmd.MapVisual), im.lines && im.operator == nil,
+		(im.action != nil) != (action && op.Modes&(editcmd.MapNormal|editcmd.MapVisual) != 0),
+		(im.insert != nil) != (action && op.Modes&editcmd.MapInsert != 0):
 		return fmt.Errorf("operation %q: implementation does not match kind %v and modes %04b", op.ID, op.Kind, op.Modes)
 	}
 	return nil
 }
 
-// Operations は、このパッケージが実装を持つ操作の、宣言と実装の表である（#1263）。NewOperations が 1 回だけ検査して作り、作った後は変わらないので、
+// checkLinewise は、行 op が別のオペレーターで表すもの（impl.linewise）のとき、そのオペレーターが実装を持ち、性質、移るモード、文字の引数が
+// op と同じでなければ誤りを返す。編集を禁止したバッファの検査とキーの解釈は op の宣言を、ドットリピートは置き換えた後の宣言を使うためである。
+func (o *Operations) checkLinewise(op operation) error {
+	if op.impl.linewise == "" {
+		return nil
+	}
+	base, ok := o.rows[op.impl.linewise]
+	if !ok || base.impl.operator == nil || base.Traits != op.Traits || base.NextMode != op.NextMode || base.Args != op.Args {
+		return fmt.Errorf("operation %q: does not match the operator %q it runs linewise", op.ID, op.impl.linewise)
+	}
+	return nil
+}
+
+// Operations は、本体の操作の、宣言と実装の表である（#1263）。NewOperations が 1 回だけ検査して作り、作った後は変わらないので、
 // 複数の State で共有できる。呼び出し側は、同じ表を State（New）に渡し、宣言（Table）を internal/input に渡す。
-//
-// 表に移していない操作は、宣言が internal/input の表に、実装が actions、operators、insertActions に、性質が keepsTextActions にある。
-// 1 つの操作を、この表とそれらの両方には書かない。
 type Operations struct {
 	table *editcmd.Table
 	rows  map[string]operation // ID から行へ
@@ -69,6 +91,9 @@ func newOperations(rows []operation, exIDs []string) (*Operations, error) {
 	}
 	table, err := editcmd.NewTable(decls...)
 	errs = append(errs, err)
+	for _, row := range rows {
+		errs = append(errs, o.checkLinewise(row))
+	}
 	for _, id := range exIDs {
 		errs = append(errs, o.checkEx(id))
 	}
@@ -82,7 +107,7 @@ func newOperations(rows []operation, exIDs []string) (*Operations, error) {
 // Table は、操作の宣言の表を返す。キーマップと操作の ID の一覧を作るために、internal/input に渡す。
 func (o *Operations) Table() *editcmd.Table { return o.table }
 
-// lookup は、ref が指す操作の行を返す。表に移していない本体の操作と、拡張機能の操作では、ok は false である。
+// lookup は、ref が指す操作の行を返す。表に無い ID と、拡張機能の操作では、ok は false である。
 func (o *Operations) lookup(ref editcmd.Ref) (op operation, ok bool) {
 	if !ref.Builtin() {
 		return operation{}, false

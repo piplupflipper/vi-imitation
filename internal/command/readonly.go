@@ -5,22 +5,11 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
-// keepsTextActions は、操作の表に移していない操作（actions）のうち、バッファのテキストを変えず、インサートモードへも移らないものである。
-// 操作の表に移した操作は、ここでなく性質 editcmd.Traits.Edits で表す。マウスの出来事の操作は、actions と一緒に init が足す。
-// 編集を禁止したバッファ（buffer.Buffer.ReadOnly）でも実行できる（基本設計 4.6）。
-// ここに無い本体の操作は、テキストを変えうるものとして禁止中は断る。
-// 操作を足したときに入れ忘れると、禁止中に使えないだけで、テキストが変わることは無い（断る側に倒す）。
-var keepsTextActions = map[string]bool{
-	// dp はこのバッファでなく相手のバッファを変える。相手が編集を禁止していれば、呼び出し側が断る（基本設計 6.8）。
-	"diff-put": true,
-}
-
 // checkReadOnly は、編集を禁止したバッファで、cmd がテキストを変える操作かインサートモードへ移る操作なら、
 // 実行の前に buffer.ErrReadOnly を返す（FR-85）。
 //
 // 断るのは、Vim 9.1 で 'modifiable' を切ったときに E21 になる操作に当たるものである。
-// 本体のオペレーターと操作は、性質 Edits が EditsText のもの（操作の表に移していないものでは、y 以外のオペレーターと、
-// keepsTextActions に無い操作）、ほかに、対象が再生ではない変更のドットリピート（.）を断る。
+// 本体のオペレーターと操作は、性質 Edits が EditsText のもの、ほかに、対象が再生ではない変更のドットリピート（.）を断る。
 // 実行の前に断るので、d や x がレジスターを書き換えることも無い（Vim と同じ）。
 // 拡張機能のオペレーターと操作は、テキストを変えるかを本体が知らないので、インサートモードへ移るもの（宣言の mode が insert）だけを断り、
 // それ以外は問い合わせて、返ったトランザクションを buffer.Buffer.Apply が断る。
@@ -47,21 +36,22 @@ func (s *State) changesText(cmd editcmd.Command) bool {
 		if !cmd.Operator.Builtin() {
 			return cmd.Mode == editcmd.ModeInsert
 		}
-		if op, ok := s.ops.lookup(cmd.Operator); ok {
-			return op.Traits.Edits != editcmd.EditsNone
-		}
-		return !isYank(cmd.Operator)
+		return !s.leavesText(cmd.Operator)
 	case editcmd.KindAction:
 		if !cmd.Action.Builtin() {
 			return cmd.Mode == editcmd.ModeInsert
 		}
-		if op, ok := s.ops.lookup(cmd.Action); ok {
-			return op.Traits.Edits != editcmd.EditsNone
-		}
-		return !keepsTextActions[cmd.Action.ID]
+		return !s.leavesText(cmd.Action)
 	case editcmd.KindRepeat:
 		return true
 	case editcmd.KindMotion, editcmd.KindRecordStart, editcmd.KindRecordStop, editcmd.KindPlay:
 	}
 	return false
+}
+
+// leavesText は、ref が、本文を変えずインサートモードへも移らないと宣言した本体の操作（y など）であるかを返す。
+// 表に無い操作と拡張機能の操作は、変えるかが分からないので false である。
+func (s *State) leavesText(ref editcmd.Ref) bool {
+	op, ok := s.ops.lookup(ref)
+	return ok && op.Traits.Edits == editcmd.EditsNone
 }

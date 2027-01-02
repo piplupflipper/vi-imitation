@@ -50,31 +50,6 @@ type opOptions struct {
 // operatorFunc は、本体のオペレーター 1 つの実装である。
 type operatorFunc func(s *State, cmd editcmd.Command, rg region, o opOptions) error
 
-// operators は、本体のオペレーターのうち、操作の表（operatorRows）に移していないものの実装の表である。キーは input の表の ID である。
-//
-// req: FR-02
-var operators = map[string]operatorFunc{
-	"change":      opChange,
-	"yank":        opYank,
-	"indent":      opShift(1),
-	"dedent":      opShift(-1),
-	"toggle-case": opCase(toggleCase),
-	"lowercase":   opCase(unicode.ToLower),
-	"uppercase":   opCase(unicode.ToUpper),
-	// ビジュアルモードの sd と sr（FR-484。surround.go）。
-	"surround-delete-edges":  opSurroundDeleteEdges,
-	"surround-replace-edges": opSurroundReplaceEdges,
-	"comment":                opComment,
-	// ビジュアルモードの J と gJ（FR-340。action.go の opJoin）。
-	"join":             opJoin(true),
-	"join-keep-spaces": opJoin(false),
-	// ビジュアルモードの <C-a>、<C-x> と g<C-a>、g<C-x>（FR-480。increment.go）。
-	"increment-lines":    opIncrement(1, false),
-	"decrement-lines":    opIncrement(-1, false),
-	"increment-sequence": opIncrement(1, true),
-	"decrement-sequence": opIncrement(-1, true),
-}
-
 // moveMotion は、モーションだけの移動を実行する。
 func (s *State) moveMotion(cmd editcmd.Command) error {
 	if cmd.Target.Kind != editcmd.TargetMotion {
@@ -118,9 +93,6 @@ func (s *State) operator(cmd editcmd.Command) error {
 	return s.runOperator(cmd, sp, s.regionOf(sp), o)
 }
 
-// isYank は、本体の y であるかを返す。
-func isYank(ref editcmd.Ref) bool { return ref.Builtin() && ref.ID == "yank" }
-
 // operatorSpan は、オペレーターの対象を範囲に解決する。
 // モーションは、拡張機能が隠した文字（FR-367）も本文の文字として数え、隠した文字を飛ばす繰り返し（concealMotion）を使わない。
 //
@@ -140,7 +112,7 @@ func (s *State) operatorSpan(cmd editcmd.Command) (target.Span, error) {
 		}
 		end := t.Line(min(at+n-1, last))
 		start := s.cursor
-		if fnb := s.firstNonBlankPos(start.Line); n == 1 && !isYank(cmd.Operator) && fnb.Less(start) {
+		if fnb := s.firstNonBlankPos(start.Line); n == 1 && !s.leavesText(cmd.Operator) && fnb.Less(start) {
 			// Vim の nv_lineop は、回数が 1 なら y 以外でカーソルを最初の空白でない文字へ移してから働く（g~~ の後のカーソル）。
 			// 範囲の始まりは、動かす前と後のカーソルの前の方である（do_pending_operator）。0g~~ のカーソルは行頭に残る。
 			start = fnb
@@ -183,14 +155,11 @@ func (s *State) runOperator(cmd editcmd.Command, sp target.Span, rg region, o op
 	if !cmd.Operator.Builtin() {
 		return s.extOperator(cmd, sp)
 	}
-	f := operators[cmd.Operator.ID]
-	if op, ok := s.ops.lookup(cmd.Operator); ok {
-		f = op.impl.operator
-	}
-	if f == nil {
+	op, ok := s.ops.lookup(cmd.Operator)
+	if !ok || op.impl.operator == nil {
 		return failf("unknown operator %q", cmd.Operator.ID)
 	}
-	return f(s, cmd, rg, o)
+	return op.impl.operator(s, cmd, rg, o)
 }
 
 // extOperator は、拡張機能のオペレーターを問い合わせ、返った編集を適用する。

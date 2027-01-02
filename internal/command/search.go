@@ -245,6 +245,17 @@ func (s *State) CommandLineType() rune {
 	return ':'
 }
 
+// patternDelim は、対象 t が、パターンをコマンドラインで受け取るモーション（/ と ?）なら、コマンドラインの先頭の文字と true を返す。
+// 操作の表の宣言（editcmd.PatternArg）から決める。Parser も、同じ宣言で囲みの文字を待つ順を決める。
+// パターンを受け取った後の値（Pattern が空でない）でも true である。
+func (s *State) patternDelim(t editcmd.Target) (delim rune, ok bool) {
+	if t.Kind != editcmd.TargetMotion {
+		return 0, false
+	}
+	op, ok := s.ops.lookup(t.Ref)
+	return op.Args.Delim, ok && op.Args.Kind == editcmd.ArgPattern
+}
+
 // startSearch は、パターンの無い / か ? の値 cmd を取っておき、パターンを入力するコマンドラインモードへ移る。
 // オペレーターの後（d/）なら、オペレーターごと取っておく。回数とレジスターも値に残る。
 // 戻ってきたら finishSearch がパターンを埋めて実行する。

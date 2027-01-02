@@ -47,7 +47,8 @@ const (
 	MapInsert                              // インサートモード
 )
 
-// Operation は、操作の宣言である。実装を持つパッケージが、実装と同じ行に書く（internal/command の operationRows）。
+// Operation は、操作の宣言である。実装を持つパッケージが、実装と同じ行に書く（internal/command の operationRows と、
+// internal/command/target の Motions と TextObjects）。
 // 実装の関数は持たない。関数の型は、実装を持つパッケージの状態に依存するためである。
 // どのキーに割り当てるかも持たない。既定のキーは internal/input が、ID で操作を指して決める。
 type Operation struct {
@@ -58,7 +59,10 @@ type Operation struct {
 	// Modes は、キーを割り当てられるモードである。設定の keymap は、このモードのどれにでも割り当てられる。
 	// 既定のキーがこのうちの一部のモードだけで働くときは、internal/input の既定のキーの行に、そのキーのモードを書く。
 	Modes MapMode
-	// Description は、キーの一覧（FR-90）と操作の ID の一覧に出す説明文である。
+	// Internal は、利用者に見せない操作であることを表す。設定の keymap に書けず、操作の ID の一覧にも出ない。
+	// Parser が、決まったキーの読み方から直接作る操作（見比べの do と dp）に使う。そのキーの説明文は internal/input の ParserKeys にある。
+	Internal bool
+	// Description は、キーの一覧（FR-90）と操作の ID の一覧に出す説明文である。Internal の操作には書かない。
 	Description string
 	// LineDescription は、オペレーターを重ねて行を対象にするキー（dd）の説明文である（FR-456）。
 	// ノーマルモードに割り当てられるオペレーターには必ず書き、ほかの操作には書かない。
@@ -83,18 +87,23 @@ const (
 	// ArgSurround は、囲みの文字である（sa、sd、sr、is。基本設計 4.8）。テキストオブジェクトでは Target.Surround に、ほかの操作では
 	// Command.Surrounds に入る。
 	ArgSurround
+	// ArgPattern は、検索のパターンである（/、?）。Target.Pattern に入る。1 文字ずつのキーではなく、実行の側がコマンドラインで
+	// 受け取るので、Parser はパターンを待たずに、パターンの無い値を返す。
+	ArgPattern
 )
 
 // CharArgs は、操作が文字の引数をいくつ、何として取るかの宣言である。ゼロ値は、取らないことを表す。
 // 取る位置は、オペレーターでは対象の後（ビジュアルモードではキーの列の直後）、ほかの操作ではキーの列の直後である。
-// OneChar、Surrounds、SurroundsByCount で作る。
+// OneChar、Surrounds、SurroundsByCount、PatternArg で作る。
 type CharArgs struct {
 	// Kind は、文字の引数の種類である。
 	Kind CharArgKind
-	// N は、取る数である。ByCount が真なら 0 にする。
+	// N は、Parser がキーとして取る数である。ByCount が真のときと、パターンでは 0 にする。
 	N int
 	// ByCount は、キーの前の回数の数だけ取ることを表す（2saiw([。回数を省けば 1 つ）。この回数は、対象の回数に掛けない（FR-487）。
 	ByCount bool
+	// Delim は、パターンを受け取るコマンドラインの先頭に出し、パターンの終わりの区切りにもする文字である（/ か ?）。ほかの種類では 0 である。
+	Delim rune
 }
 
 // OneChar は、文字を 1 つ取る宣言を返す（r、f）。
@@ -105,6 +114,9 @@ func Surrounds(n int) CharArgs { return CharArgs{Kind: ArgSurround, N: n} }
 
 // SurroundsByCount は、囲みの文字を、キーの前の回数の数だけ取る宣言を返す（sa と、ビジュアルモードの sr）。
 func SurroundsByCount() CharArgs { return CharArgs{Kind: ArgSurround, ByCount: true} }
+
+// PatternArg は、検索のパターンを、先頭の文字が delim のコマンドラインで受け取る宣言を返す（/、?）。
+func PatternArg(delim rune) CharArgs { return CharArgs{Kind: ArgPattern, Delim: delim} }
 
 // AllowedModes は、種類が kind の操作のキーを割り当てられるモードを返す。種類が正しくなければ 0 である。
 func AllowedModes(kind OperationKind) MapMode {
@@ -152,8 +164,10 @@ func (a CharArgs) check(kind OperationKind) error {
 		case OpTextObject:
 			ok = a == Surrounds(1) // 対象の前の回数は、対象に掛ける（d2as(）
 		case OpOperator, OpAction:
-			ok = a.ByCount == (a.N == 0) && a.N >= 0
+			ok = a.ByCount == (a.N == 0) && a.N >= 0 && a.Delim == 0
 		}
+	case ArgPattern:
+		ok = kind == OpMotion && a.Delim != 0 && a == PatternArg(a.Delim)
 	}
 	if !ok {
 		return fmt.Errorf("invalid character arguments for %v: %+v", kind, a)
@@ -181,7 +195,26 @@ type Traits struct {
 	// インサートモードへ移る操作は、インサートモードを抜けた時点で記録するので、偽にする。
 	// インサートモードだけの操作も、入力の記録の一部として繰り返すので、偽にする。
 	Repeats bool
+	// Jumps は、成り立ったときに、移る前のカーソルの位置をジャンプリストに残すことを表す（Vim の jump-motions）。モーションだけが真にできる。
+	// オペレーターの対象にしたとき（dG）とビジュアルモードの移動でも、移る先が同じ位置（1 行目での gg）でも残す（Vim 9.1 で確かめた）。
+	Jumps bool
+	// Fold は、成り立った後に、カーソルのある閉じた範囲を開くかである（FR-468）。モーションと、対象を取らない操作だけが、閉じたまま
+	// （FoldKeep）以外にできる。モーションでは移動として使ったときだけに効き、オペレーターの対象にしたときは見ない。
+	Fold FoldRule
 }
+
+// FoldRule は、操作の後に、カーソルのある閉じた範囲（折りたたみ）をどう扱うかを表す。
+type FoldRule int
+
+// 閉じた範囲の扱い。
+const (
+	// FoldKeep は、閉じたままにすることを表す（j、G、スクロール）。カーソルは、範囲の残る行に置く。
+	FoldKeep FoldRule = iota
+	// FoldOpen は、カーソルの行が見えるまで開くことを表す（w、n、u）。
+	FoldOpen
+	// FoldOpenOnLineChange は、別の行へ移ったときだけ開くことを表す（%）。モーションだけに書ける。
+	FoldOpenOnLineChange
+)
 
 // check は、宣言に足りない項目か、矛盾する項目があれば誤りを返す。
 func (op Operation) check() error {
@@ -192,8 +225,10 @@ func (op Operation) check() error {
 		return fmt.Errorf("operation %q: invalid kind %v", op.ID, op.Kind)
 	case op.Modes == 0:
 		return fmt.Errorf("operation %q: no modes", op.ID)
-	case op.Description == "":
+	case op.Description == "" && !op.Internal:
 		return fmt.Errorf("operation %q: no description", op.ID)
+	case op.Description != "" && op.Internal:
+		return fmt.Errorf("operation %q: internal operation with a description", op.ID)
 	case op.Traits.Edits != EditsNone && op.Traits.Edits != EditsText:
 		return fmt.Errorf("operation %q: edits not specified", op.ID)
 	case op.Traits.Repeats && op.Traits.Edits != EditsText:
@@ -202,6 +237,13 @@ func (op Operation) check() error {
 		return fmt.Errorf("operation %q: repeats, but the input in insert mode is recorded instead", op.ID)
 	case op.NextMode == ModeInsert && op.Traits.Edits != EditsText:
 		return fmt.Errorf("operation %q: enters insert mode without edits", op.ID)
+	case (op.Kind == OpMotion || op.Kind == OpTextObject) && op.Traits.Edits != EditsNone:
+		return fmt.Errorf("operation %q: %v edits text", op.ID, op.Kind)
+	case op.Traits.Jumps && op.Kind != OpMotion:
+		return fmt.Errorf("operation %q: records a jump, but is not a motion", op.ID)
+	case op.Traits.Fold < FoldKeep || op.Traits.Fold > FoldOpenOnLineChange,
+		op.Traits.Fold != FoldKeep && op.Kind != OpMotion && (op.Kind != OpAction || op.Traits.Fold != FoldOpen):
+		return fmt.Errorf("operation %q: invalid fold rule %d for %v", op.ID, op.Traits.Fold, op.Kind)
 	case (op.Kind == OpOperator && op.Modes&MapNormal != 0) != (op.LineDescription != ""):
 		return fmt.Errorf("operation %q: line description must be given exactly for operators in normal mode", op.ID)
 	}

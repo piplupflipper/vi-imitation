@@ -111,35 +111,16 @@ type HorizontalViewport interface {
 	SetLeft(left int)
 }
 
-// mouseActions は、マウスの出来事の操作の ID から、実装への対応である（FR-181〜FR-183）。
-// ノーマルモード、ビジュアルモード、インサートモードで同じ ID を使う（internal/input の表で、3 つのモードに同じ行を置く）。
-// どれもテキストを変えないので、編集を禁止したバッファでも使え（keepsTextActions）、ドットリピートに記録しない。
-// オペレーターの後のマウスの出来事は、表に無いので誤りになる（Neovim の d<LeftMouse> はマウスの位置までを対象にするが、本体は写していない）。
-//
-// req: FR-181, FR-182, FR-183
-var mouseActions = map[string]func(s *State) error{
-	"mouse.click":        (*State).mouseClick,
-	"mouse.drag":         (*State).mouseDrag,
-	"mouse.release":      (*State).mouseRelease,
-	"mouse.select-word":  func(s *State) error { return s.mouseSelect(false) },
-	"mouse.select-line":  func(s *State) error { return s.mouseSelect(true) },
-	"mouse.scroll-down":  func(s *State) error { return s.mouseScroll(true) },
-	"mouse.scroll-up":    func(s *State) error { return s.mouseScroll(false) },
-	"mouse.scroll-right": func(s *State) error { return s.mouseScrollHorizontal(true) },
-	"mouse.scroll-left":  func(s *State) error { return s.mouseScrollHorizontal(false) },
-}
-
-// actMouse は、ノーマルモードとビジュアルモードのマウスの出来事の操作である。
-func actMouse(id string) actionFunc {
-	return func(s *State, _ editcmd.Command) error { return mouseActions[id](s) }
-}
-
-// insertMouse は、インサートモードのマウスの出来事の操作である。失敗を結果に入れる（インサートモードの操作は誤りを返さないため）。
-func insertMouse(id string) func(*State) {
-	return func(s *State) {
-		if err := mouseActions[id](s); err != nil {
-			s.fail(err)
-		}
+// mouseImpl は、マウスの出来事の操作（mouseRows）の実装を返す。どのモードでも同じ関数 f を呼び、モードごとの違いは f が持つ。
+// インサートモードの操作は誤りを返さないので、失敗を結果に入れる。
+func mouseImpl(f func(s *State) error) impl {
+	return impl{
+		action: func(s *State, _ editcmd.Command) error { return f(s) },
+		insert: func(s *State) {
+			if err := f(s); err != nil {
+				s.fail(err)
+			}
+		},
 	}
 }
 

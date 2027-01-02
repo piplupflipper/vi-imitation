@@ -61,6 +61,9 @@ var readOnlyCases = []struct {
 	{"yw", false},
 	{"vy", false},
 	{"vl<Esc>gvy", false},
+	{"vY", false},
+	{"vjY", false},
+	{"VY", false},
 	{"Y", false},
 	{"w", false},
 	{"j$", false},
@@ -104,15 +107,6 @@ func TestReadOnlyRefusesChanges(t *testing.T) {
 				t.Errorf("mode = %v", s.Mode())
 			}
 		})
-	}
-}
-
-// keepsTextActions の ID は、どれも本体の操作の表にある（綴りの誤りで、テキストを変えない操作を断らないようにする）。
-func TestKeepsTextActionsExist(t *testing.T) {
-	for id := range keepsTextActions {
-		if _, ok := actions[id]; !ok {
-			t.Errorf("keepsTextActions has unknown action %q", id)
-		}
 	}
 }
 

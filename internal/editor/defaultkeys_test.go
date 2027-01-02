@@ -118,8 +118,8 @@ func TestDefaultKeys(t *testing.T) {
 }
 
 // 操作の ID の一覧にある本体の操作は、どのモードでも、実行の側（command.State）に実装がある。
-// 実行の側と入力の側は同じ表を引くが、表に移していない操作では ID だけでつながるので、値を実行して確かめる。
-// インサートモードの操作は、TestInsertActionIDs が確かめる。
+// 実装の種類が宣言に合うことは、表を作るときの検査（command.NewOperations）が確かめる。ここでは、実行の側が、種類ごとに表の実装を引いて
+// 実行することを、値を実行して確かめる。インサートモードの操作は、internal/command の TestOperationTraitsMatch が実行する。
 //
 // req: FR-02, FR-03
 func TestDefaultKeysImplemented(t *testing.T) {

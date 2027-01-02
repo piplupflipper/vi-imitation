@@ -494,18 +494,10 @@ func (s *State) regionFromExtent(ex visualExtent) region {
 	return s.charRegion(start, end, eol || s.line(end.Line) == "")
 }
 
-// linewiseVisualOperators は、ビジュアルモードだけのオペレーターのうち、選択を行単位にして働くもの（D、C、S、Y）と、
-// その働きに当たる本体のオペレーターの対応である。キーは input の表の ID である。
-var linewiseVisualOperators = map[string]string{
-	"delete-lines": "delete",
-	"change-lines": "change",
-	"yank-lines":   "yank",
-}
-
 // visualOperator は、ビジュアルモードの選択に対してオペレーターを実行し、ノーマルモードへ戻る。
 // ただし > と < は、ビジュアルモードと選択の範囲を保つ（FR-77。Vim で >gv と打ったときと同じ）。
 // 回数は、> と < では字下げを繰り返す回数で、それ以外のオペレーターでは使わない。
-// D、C、S、Y（linewiseVisualOperators）は、選択を行単位に切り替えてから働く。
+// D、C、S、Y（impl.linewise を書いた行）は、選択を行単位に切り替えてから働く。
 //
 // y と Y は、ヤンクの後もカーソルを y を押したときの位置に残す（FR-129）。カーソルが行末の後にあれば、
 // <Esc> でノーマルモードへ戻るときと同じく最後の文字へ寄せる。Vim は範囲の始まりへ移す（docs/vim-differences.md）。
@@ -513,11 +505,11 @@ var linewiseVisualOperators = map[string]string{
 //
 // req: FR-01, FR-02, FR-77, FR-129
 func (s *State) visualOperator(cmd editcmd.Command) error {
-	if base, ok := linewiseVisualOperators[cmd.Operator.ID]; ok && cmd.Operator.Builtin() {
+	if op, ok := s.ops.lookup(cmd.Operator); ok && op.impl.linewise != "" {
 		// D、C、S、Y は、選択を行単位に切り替えてから、もとのオペレーターとして働く（Vim の nv_visop は
 		// VIsual_mode を 'V' にしてから d、c、y を実行する）。ドットリピートも、行単位の選択に対するもとのオペレーターとして繰り返す。
 		s.mode = ModeVisualLine
-		cmd.Operator.ID = base
+		cmd.Operator.ID = op.impl.linewise
 	}
 	keep := cmd.Operator.Builtin() && (cmd.Operator.ID == "indent" || cmd.Operator.ID == "dedent")
 	mode, anchor, head, cursor, want := s.mode, s.visual.anchor, s.visual.head, s.cursor, s.want
@@ -525,7 +517,7 @@ func (s *State) visualOperator(cmd editcmd.Command) error {
 	ext := s.extentOf(rg)
 	s.exitVisual()
 	err := s.change(cmd, func() error { return s.regionOperator(cmd, rg) })
-	if isYank(cmd.Operator) && err == nil {
+	if s.leavesText(cmd.Operator) && err == nil {
 		// FR-129: ヤンクはテキストを変えないので、y を押したときの位置はそのまま残っている。
 		s.setCursorNormal(cursor)
 	}
@@ -547,13 +539,15 @@ func (s *State) visualOperator(cmd editcmd.Command) error {
 	}
 	// 範囲の大きさは、. が繰り返す値（s.dot）と組で使うので、. の対象になる値のときだけ記録する。
 	// ヤンクや失敗したオペレーターで上書きすると、直前の変更の . が別の大きさの範囲に働く（Vim の vld0vllly0. は 2 文字を消す。#167）。
-	// c のようにインサートモードへ移る値は、s.dot をインサートモードを抜けるときに記録するので、範囲の大きさも入力の状態に預けて、
-	// 一緒に記録する（recordInsertDot）。
+	//
+	// c のようにインサートモードへ移った値は、操作の終わりには記録せず（repeatable は偽）、s.dot をインサートモードを抜けるときに記録する。
+	// 範囲の大きさも入力の状態に預けて、一緒に記録する（recordInsertDot）。預けるかは、性質でなく、実際にモードが移ったかで決める。
+	// 預けないと、c の後の . が、その前の変更の範囲の大きさを使う。
 	switch {
-	case err != nil || !s.repeatable(cmd):
+	case err != nil:
 	case s.mode == ModeInsert:
 		s.insert.visual = &ext
-	default:
+	case s.repeatable(cmd):
 		s.dotVisual = ext
 		s.confirm(itemChange)
 	}

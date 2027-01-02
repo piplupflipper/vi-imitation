@@ -147,12 +147,12 @@ func (s *State) resolveMotion(t editcmd.Target, cmd editcmd.Command, op target.O
 		res target.Result
 		err error
 	)
+	motion, _ := s.ops.lookup(t.Ref) // 拡張機能のモーションでは、性質の無い空の行である
 	if t.Ref.Builtin() {
-		f, ok := target.LookupMotion(t.Ref.ID)
-		if !ok {
+		if motion.impl.motion == nil {
 			return target.Result{}, failf("unknown motion %q", t.Ref.ID)
 		}
-		res, err = f(s.buf, req)
+		res, err = motion.impl.motion(s.buf, req)
 	} else {
 		if s.Extensions == nil {
 			return target.Result{}, ErrNoExtensions
@@ -170,7 +170,7 @@ func (s *State) resolveMotion(t editcmd.Target, cmd editcmd.Command, op target.O
 	case errors.Is(err, target.ErrNoTarget):
 		err = failf("%v", err)
 	}
-	if err == nil && t.Ref.Builtin() && jumpMotions[t.Ref.ID] {
+	if err == nil && motion.Traits.Jumps {
 		// 移る前のカーソルをジャンプリストに記録する（Vim 9.1 の setpcmark）。オペレーターの対象（dG）でも記録する。
 		s.markJump()
 	}
@@ -188,11 +188,11 @@ func (s *State) resolveTextObject(t editcmd.Target, cmd editcmd.Command, from bu
 		err error
 	)
 	if t.Ref.Builtin() {
-		f, ok := target.LookupTextObject(t.Ref.ID)
-		if !ok {
+		op, ok := s.ops.lookup(t.Ref)
+		if !ok || op.impl.textObject == nil {
 			return target.Span{}, failf("unknown text object %q", t.Ref.ID)
 		}
-		sp, err = f(s.buf, req)
+		sp, err = op.impl.textObject(s.buf, req)
 	} else {
 		if s.Extensions == nil {
 			return target.Span{}, ErrNoExtensions

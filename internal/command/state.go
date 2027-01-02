@@ -718,7 +718,7 @@ func (s *State) executeCommand(cmd editcmd.Command) error {
 	// 貼り付けの置き換え（FR-55）の対象は、直前の値の貼り付けだけである。
 	s.prevPut, s.lastPut = s.lastPut, nil
 	if (cmd.Kind == editcmd.KindMotion || cmd.Kind == editcmd.KindOperator) && cmd.Target.Pattern == "" {
-		if delim, ok := cmd.Target.SearchDelim(); ok {
+		if delim, ok := s.patternDelim(cmd.Target); ok {
 			// / と ? は、パターンをコマンドラインで受け取ってから実行する。
 			s.startSearch(cmd, delim)
 			return nil

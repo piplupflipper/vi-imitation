@@ -287,7 +287,7 @@ func TestParserShiftAndSurround(t *testing.T) {
 	}
 	// 対象が / なら、囲みの文字を待つ前に値を返す（続くキーはパターンである）。パターンを入れて Resume に渡すと、囲みの文字を待つ。
 	part = feed(p, "2sa3/")[0].Command
-	if part.SurroundsLeft != 2 || part.Count != 3 || part.Target.Ref != builtin("search-forward") || p.Pending() {
+	if part.SurroundsLeft != 2 || part.Count != 3 || part.Target.Ref != builtin("search") || p.Pending() {
 		t.Fatalf("2sa3/ = %+v, Pending %v", part, p.Pending())
 	}
 	part.Target.Pattern = "x"

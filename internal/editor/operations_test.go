@@ -8,24 +8,79 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/input"
 )
 
-// 実装を持つパッケージが登録した操作（internal/command の operationRows）は、どれも、internal/input の既定のキーの表に行を持ち
-// （既定のキーの無い操作も、キーの列が空の行を持つ）、用途の分類を持つ。行が無いと、設定の keymap に書けず、操作の ID の一覧にも出ない。
-// 既定のキーの表が指す操作は、どれも宣言がある（無ければ、キーマップと一覧を作るときに panic する）。
+// 本体の既定のキーの表が指す操作は、どれも宣言がある（無ければ、キーマップを作るときに panic する）。
+// 宣言された操作は、既定のキーが無くても（yank-line など）、設定の keymap に書けて、操作の ID の一覧に出る。
+// 利用者に見せない操作（見比べの do と dp）は、どちらにも出ない。
 func TestOperations(t *testing.T) {
-	if _, errs := input.DefaultKeymapLeader(Operations(), nil); len(errs) > 0 {
+	km, errs := input.DefaultKeymapLeader(Operations(), nil)
+	if len(errs) > 0 {
 		t.Errorf("既定のキーマップの誤り: %v", errs)
 	}
+	keyed := map[string]bool{}
+	for _, b := range km.Bindings() {
+		keyed[b.Ref.ID] = true
+	}
 	actions := input.Actions(Operations())
+	var unkeyed, internal []string
 	for _, op := range Operations().All() {
-		if !slices.ContainsFunc(actions, func(a input.Action) bool { return a.ID == op.ID }) {
-			t.Errorf("操作 %s の行が、internal/input の既定のキーの表に無い", op.ID)
+		listed := slices.ContainsFunc(actions, func(a input.Action) bool { return a.ID == op.ID })
+		if listed == op.Internal {
+			t.Errorf("操作 %s: 一覧にある = %v, 利用者に見せない = %v", op.ID, listed, op.Internal)
 		}
-		if _, _, ok := input.PurposeOf(op.ID); !ok {
-			t.Errorf("操作 %s に用途の分類が無い（internal/input の purposes に書く）", op.ID)
+		mode := op.Modes & -op.Modes // 割り当てられるモードの 1 つ
+		if _, err := input.UserBinding(Operations(), mode, editcmd.MustParseKeys("<F2>"), op.ID); (err == nil) == op.Internal {
+			t.Errorf("操作 %s を設定の keymap に書く: err = %v, 利用者に見せない = %v", op.ID, err, op.Internal)
 		}
+		switch {
+		case op.Internal:
+			internal = append(internal, op.ID)
+		case !keyed[op.ID]:
+			unkeyed = append(unkeyed, op.ID)
+		}
+	}
+	if want := []string{"yank-line", "insert.delete-to-line-end", "insert.delete-prev-word", "insert.delete-to-line-start"}; !slices.Equal(unkeyed, want) {
+		t.Errorf("既定のキーの無い操作 = %q, want %q", unkeyed, want)
+	}
+	if want := []string{input.DiffObtainID, input.DiffPutID}; !slices.Equal(internal, want) {
+		t.Errorf("利用者に見せない操作 = %q, want %q（Parser が作る操作）", internal, want)
+	}
+}
+
+// 本体のどの操作と、Parser が先に読むどのキーも、用途の分類（internal/input の purposes）にちょうど 1 回ある。
+// 操作を足したら、purposes にも ID を書く。操作に無い ID は、打ち間違いか、消した操作の消し忘れである。
+//
+// req: FR-463
+func TestPurposes(t *testing.T) {
+	known := map[string]bool{}
+	for _, a := range input.Actions(Operations()) {
+		known[a.ID] = true
+	}
+	for _, k := range input.ParserKeys() {
+		known[k.Keys] = true
+	}
+	for id := range known {
+		if _, _, ok := input.PurposeOf(id); !ok {
+			t.Errorf("操作 %q に用途の分類が無い（purpose.go の purposes に書く）", id)
+		}
+	}
+	seen := map[string]bool{}
+	for _, id := range input.PurposeIDs() {
+		if !known[id] {
+			t.Errorf("分類の %q は、本体の操作にも Parser が先に読むキーにも無い", id)
+		}
+		if seen[id] {
+			t.Errorf("操作 %q が、分類の 2 か所にある", id)
+		}
+		seen[id] = true
+	}
+	names := input.PurposeNames()
+	slices.Sort(names)
+	if names[0] == "" || len(slices.Compact(slices.Clone(names))) != len(names) {
+		t.Errorf("分類の名前が空か重なっている: %q", names)
 	}
 }
 
