@@ -317,7 +317,7 @@ func (c *execCtx) search(pat string, from int, forward bool, pos int) (int, erro
 			return l + 1, nil
 		}
 	}
-	return 0, errAt(pos, codeNotFound, "パターンが見つかりません: %s", c.st.LastPattern.Text)
+	return 0, errAt(pos, codeNotFound, "パターンが見つかりません: %s", c.st.last().Pattern.Text)
 }
 
 // markLine は、"'" の後のマークの名前を読み、State.Mark で行（1 始まり）に解決する。
@@ -338,7 +338,7 @@ func (c *execCtx) markLine(s *scanner, pos int) (int, error) {
 }
 
 // compile は、パターンを Go の regexp（RE2）の文法でコンパイルする（FR-09）。
-// text が空なら直前のパターン（State.LastPattern）を使う。* と # が決めたパターンなら、その扱いも引き継ぐ（FR-476）。
+// text が空なら直前のパターン（Last.Pattern）を使う。* と # が決めたパターンなら、その扱いも引き継ぐ（FR-476）。
 // 大文字と小文字を区別するかは、flag が CaseByOption なら設定の今の値で（State.IgnoresCase）、そうでなければ flag で決める。
 // コンパイルに成功したら、使ったパターンを直前のパターンとして記録し、一致の色を消した状態を解く（State.UsePattern。FR-138）。
 // 一致が無くても解く。失敗したパターンは記録しない（Vim と同じ）。flag は記録しない（Vim と同じ。:s/foo/x/i の後の n には効かない）。
@@ -347,7 +347,7 @@ func (c *execCtx) markLine(s *scanner, pos int) (int, error) {
 func (c *execCtx) compile(text string, flag CaseFlag, pos int) (*regexp.Regexp, error) {
 	pat := pattern.Pattern{Text: text}
 	if text == "" {
-		pat = c.st.LastPattern
+		pat = c.st.last().Pattern
 	}
 	if pat.Text == "" {
 		return nil, errAt(pos, codeNoPrevRegexp, "直前の正規表現がありません")
@@ -360,7 +360,11 @@ func (c *execCtx) compile(text string, flag CaseFlag, pos int) (*regexp.Regexp, 
 	if err != nil {
 		return nil, errAt(pos, codeInvalidPattern, "正規表現が正しくありません（Go の regexp の文法で書きます）: %s: %v", pat.Text, err)
 	}
-	c.st.UsePattern(pat)
+	if text == "" {
+		c.st.ShowHighlight() // 直前のパターンを読んだだけなので、記録し直さない
+	} else {
+		c.st.UsePattern(pat)
+	}
 	return re, nil
 }
 

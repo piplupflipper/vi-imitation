@@ -154,20 +154,20 @@ type shellOutcome struct {
 // :!{cmd}（req.Terminal）は startTerminalShell が、:terminal.popup（req.Popup）は端末多重化ソフトの中なら startPopupShell が動かし、
 // 外なら :!{cmd} と同じく startTerminalShell が動かす（FR-168）。
 //
+// 始めたら nil を返し、再生の残り replay を引き受ける。始められなければ、その理由を返し、replay は引き受けない。呼び出し側が終える（endReplay）。
+//
 // req: FR-81, FR-168
-func (e *Editor) startShell(bs *bufferState, req *ex.ShellRequest, replay []command.ReplaySegment) {
+func (e *Editor) startShell(bs *bufferState, req *ex.ShellRequest, replay []command.ReplaySegment) error {
 	// :terminal.popup（FR-168）は、端末多重化ソフトの中ならポップアップで動かし、外部のコマンドの実行（e.shell）として持たない。
 	// 外なら、下の :! と同じ経路で動かす。
 	if req.Popup && e.startPopupShell(bs, req, replay) {
-		return
+		return nil
 	}
 	if e.shell != nil {
-		e.showError(errShellBusy)
-		return
+		return errShellBusy
 	}
 	if req.Terminal {
-		e.startTerminalShell(bs, req, replay)
-		return
+		return e.startTerminalShell(bs, req, replay)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	job := &shellJob{bs: bs, client: e.op, waitScreen: e.waitScreen(), req: req, cancel: cancel, replay: replay}
@@ -196,6 +196,7 @@ func (e *Editor) startShell(bs *bufferState, req *ex.ShellRequest, replay []comm
 			}
 		}()
 	}
+	return nil
 }
 
 // interruptShell は、実行中の外部のコマンドがあり、それを打った client の <C-c> の印が立っていれば中断する。

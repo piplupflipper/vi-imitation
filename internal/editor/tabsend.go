@@ -275,16 +275,10 @@ func (e *Editor) showSent(from *clientView, tabs []*bufferState, bs *bufferState
 	if len(tabs) > 1 {
 		names = fmt.Sprintf("%d 個のタブ %s", len(tabs), names)
 	}
-	shared := e.shared
 	e.withView(to, func(e session) {
 		if !e.viewIdle() || e.handOverBlocked() != "" {
 			e.showLaterMessage(infoMessage(fmt.Sprintf("client %d から %s が届きました（入力の途中なのでタブは替えません）", asker, names)))
 			return
-		}
-		// 送る元の client の最後のタブを送ったときは、共有する状態（レジスターなど）の最新は bs の State にある（e.shared）。
-		// enter は to のカーソルのあるタブの State から引き継ぐので、先に最新を to のタブへ写す（useClient と同じ）。
-		if cur := e.cur; cur != nil && shared != nil && cur.state != shared {
-			cur.state.TakeOverShared(shared)
 		}
 		e.enter(bs)
 		e.showLaterMessage(infoMessage(fmt.Sprintf("client %d から %s が届きました", asker, names)))

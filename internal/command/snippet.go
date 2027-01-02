@@ -124,7 +124,7 @@ func (s *State) InsertSnippet(ed SnippetEdit) Result {
 //
 // req: FR-425, FR-496
 func (s *State) InsertSnippetUnrecorded(ed SnippetEdit) Result {
-	s.res = Result{}
+	s.begin(nil)
 	if s.mode != ModeInsert {
 		return s.take()
 	}

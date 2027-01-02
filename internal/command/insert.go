@@ -363,6 +363,7 @@ func (s *State) recordInsertDot(cmd editcmd.Command, in insertState) {
 	if in.visual != nil {
 		s.dotVisual = *in.visual
 	}
+	s.confirm(itemChange)
 }
 
 // endSites は、同時の入力（FR-141）を終え、その後の入力をカーソルの位置だけに入れる。同時の入力でなければ何もしない。

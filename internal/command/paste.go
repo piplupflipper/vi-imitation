@@ -40,7 +40,7 @@ var pasteDelete = editcmd.Command{Kind: editcmd.KindOperator, Operator: editcmd.
 // Vim は貼り付けの印ごと記録し、再生の時点で i か a を選び直すので、記録と再生でカーソルが行の先頭かどうかが違うと結果が違う。
 // 行単位の選択の c は空の行を残すので、ビジュアルモードの行単位の選択でも再生の結果が違う（docs/vim-differences.md）。
 func (s *State) Paste(text string) Result {
-	s.res = Result{}
+	s.begin(nil)
 	// 端末からの貼り付けも「別の操作」なので、p の後の <C-p> と <C-n> の対象を無くす（FR-55）。
 	s.lastPut = nil
 	if s.surround != nil {

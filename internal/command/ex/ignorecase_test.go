@@ -102,7 +102,7 @@ func TestIgnoreCaseWord(t *testing.T) {
 		{`%s/\bFoo\b/X/`, []string{"X", "foo", "FOO", "X"}, pattern.Pattern{Text: `\bFoo\b`}},
 	} {
 		b := buffer.New("Foo\nfoo\nFOO\nFoo\n")
-		st := &State{Options: caseOptions(true, true), LastPattern: word}
+		st := &State{Options: caseOptions(true, true), Last: &Last{Pattern: word}}
 		if _, err := Execute(b, st, 0, tt.cmdline); err != nil {
 			t.Errorf(":%s: %v", tt.cmdline, err)
 		}
@@ -110,16 +110,16 @@ func TestIgnoreCaseWord(t *testing.T) {
 		for i := range b.LineCount() {
 			got = append(got, b.Line(i))
 		}
-		if !slices.Equal(got, tt.want) || st.LastPattern != tt.wantLast {
-			t.Errorf(":%s = %q, 直前のパターン %+v, want %q, %+v", tt.cmdline, got, st.LastPattern, tt.want, tt.wantLast)
+		if !slices.Equal(got, tt.want) || st.Last.Pattern != tt.wantLast {
+			t.Errorf(":%s = %q, 直前のパターン %+v, want %q, %+v", tt.cmdline, got, st.Last.Pattern, tt.want, tt.wantLast)
 		}
 	}
 	// :s の記録（~ と、未実装の & が使う）も、* のパターンであることとフラグを持つ。
-	st := &State{Options: caseOptions(true, true), LastPattern: word}
+	st := &State{Options: caseOptions(true, true), Last: &Last{Pattern: word}}
 	if _, err := Execute(buffer.New("Foo\n"), st, 0, "s//X/I"); err != nil {
 		t.Fatal(err)
 	}
-	if s := st.LastSubstitute; s.Pattern != word || s.Case != CaseMatch {
+	if s := st.Last.Substitute; s.Pattern != word || s.Case != CaseMatch {
 		t.Errorf("LastSubstitute = %+v", s)
 	}
 }

@@ -250,17 +250,16 @@ func TestHistorySize(t *testing.T) {
 	}
 }
 
-// 入力している間に、別の State（別の client）が積んだ並びを TakeOverShared で引き継いでも、<Up> は今の並びの最も新しい行からたどる。
-// たどっている途中に引き継いだときは、呼び出している行の位置を中身で引き直す（PR #738 のレビューの必須 1）。
+// 入力している間に、同じ Shared を使う別の State（別の client）が積んでも、<Up> は今の並びの最も新しい行からたどる。
+// たどっている途中に積まれたときは、呼び出している行の位置を中身で引き直す（PR #738 のレビューの必須 1）。
 //
 // req: FR-447
 func TestHistoryTakeOverWhileWalking(t *testing.T) {
 	a, b := setup(t, "|abc"), setup(t, "|def")
 	addHistory(t, a, ':', "echo 1")
-	b.TakeOverShared(a)
+	b.Attach(a.Shared)
 	feedKeys(a, ":")
 	addHistory(t, b, ':', "echo 2")
-	a.TakeOverShared(b)
 	if got := lineAfter(a, "<Up>"); got != "echo 2" {
 		t.Errorf("引き継いだ後の <Up> = %q, want echo 2", got)
 	}
@@ -275,12 +274,11 @@ func TestHistoryTakeOverWhileWalking(t *testing.T) {
 	// たどっている途中（<Up> を 1 回打った後）に、別の State が新しい行と、呼び出している行より古い行の重複を積む。
 	a, b = setup(t, "|abc"), setup(t, "|def")
 	addHistory(t, a, ':', "echo 1", "echo 2", "echo 3")
-	b.TakeOverShared(a)
+	b.Attach(a.Shared)
 	if got := lineAfter(a, ":<Up><Up>"); got != "echo 2" {
 		t.Fatalf(":<Up><Up> = %q", got)
 	}
 	addHistory(t, b, ':', "echo 4", "echo 1") // 並びは echo 2、echo 3、echo 4、echo 1 になる
-	a.TakeOverShared(b)
 	if got := lineAfter(a, "<Up>"); got != "echo 2" {
 		t.Errorf("引き継いだ後の <Up> = %q, want echo 2 に留まる", got)
 	}
@@ -301,12 +299,11 @@ func TestHistoryTakeOverWhileWalking(t *testing.T) {
 func TestHistoryTakeOverShiftedPosition(t *testing.T) {
 	a, b := setup(t, "|abc"), setup(t, "|def")
 	addHistory(t, a, ':', "echo 1", "echo 2", "echo 3")
-	b.TakeOverShared(a)
+	b.Attach(a.Shared)
 	if got := lineAfter(a, ":<Up>"); got != "echo 3" {
 		t.Fatalf(":<Up> = %q", got)
 	}
 	addHistory(t, b, ':', "echo 1") // 並びは echo 2、echo 3、echo 1 になる
-	a.TakeOverShared(b)
 	if got := lineAfter(a, "<Up>"); got != "echo 2" {
 		t.Errorf("(a) 引き継いだ後の <Up> = %q, want echo 2", got)
 	}
@@ -319,12 +316,11 @@ func TestHistoryTakeOverShiftedPosition(t *testing.T) {
 		s.Ex.Options = o
 	}
 	addHistory(t, a, ':', "c1", "c2", "c3")
-	b.TakeOverShared(a)
+	b.Attach(a.Shared)
 	if got := lineAfter(a, ":<Up><Up>"); got != "c2" {
 		t.Fatalf(":<Up><Up> = %q", got)
 	}
 	addHistory(t, b, ':', "c4") // 上限 3 で c1 が捨てられ、並びは c2、c3、c4 になる
-	a.TakeOverShared(b)
 	if got := lineAfter(a, "<Down>"); got != "c3" {
 		t.Errorf("(b) 引き継いだ後の <Down> = %q, want c3", got)
 	}
@@ -393,6 +389,7 @@ func TestSetHistories(t *testing.T) {
 	s.SetHistories(
 		[]HistoryEntry{{Text: "a", Time: time.Unix(1, 0)}, {Text: "b"}, {Text: ""}, {Text: "a", Time: time.Unix(3, 0)}},
 		[]HistoryEntry{{Text: "x", Delim: '/'}, {Text: "x", Delim: '?'}, {Text: `\bw\b`}},
+		s.historySize(),
 	)
 	if got, want := histTexts(s, ':'), []string{"b", "a"}; !slices.Equal(got, want) {
 		t.Errorf("コマンドラインの履歴 = %q, want %q", got, want)
@@ -408,10 +405,7 @@ func TestSetHistories(t *testing.T) {
 	}
 	feedKeys(s, "<Esc>")
 
-	o := fakeOptions{vs: &option.Values{}}
-	s.Ex.Options = o
-	o.set(t, option.CommandLineHistorySize, option.IntValue(1))
-	cmd, search := s.Histories()
+	cmd, search := s.Histories(1)
 	// 上の :<Up><Up> の後の <Esc> が、呼び出した b を積み直したので、最も新しい行は b である。
 	if len(cmd) != 1 || cmd[0].Text != "b" || len(search) != 1 || search[0].Text != `\bw\b` {
 		t.Errorf("Histories = %+v, %+v", cmd, search)
@@ -457,11 +451,8 @@ func TestSetHistoriesUnique(t *testing.T) {
 			t.Fatalf("%d 回目: uniqueHistory = %v, want %v", round, got, want)
 		}
 		s := setup(t, "|abc")
-		o := fakeOptions{vs: &option.Values{}}
-		s.Ex.Options = o
 		limit := rng.IntN(20)
-		o.set(t, option.CommandLineHistorySize, option.IntValue(limit))
-		s.SetHistories(nil, l)
+		s.SetHistories(nil, l, limit)
 		want := uniqueHistoryRef(l)
 		trimHistory(&want, limit)
 		if !slices.Equal(s.hist.search, want) {
@@ -470,13 +461,13 @@ func TestSetHistoriesUnique(t *testing.T) {
 	}
 }
 
-// 履歴は TakeOverShared で引き継ぎ、引き継いだ後に片方で積むと、もう片方でも同じ並びになる（Shared を共有する）。
+// 同じ Shared を使う 2 つの State は、片方で積むと、もう片方でも同じ並びになる。
 //
 // req: FR-447
 func TestHistoryTakeOver(t *testing.T) {
 	a, b := setup(t, "|abc"), setup(t, "|def")
 	addHistory(t, a, ':', "one", "two")
-	b.TakeOverShared(a)
+	b.Attach(a.Shared)
 	addHistory(t, b, ':', "one")
 	if got, want := histTexts(a, ':'), []string{"two", "one"}; !slices.Equal(got, want) {
 		t.Errorf("引き継いだ元 = %q, want %q", got, want)
@@ -497,7 +488,7 @@ func TestDetachShared(t *testing.T) {
 	a, b := setup(t, "|a1 a2 a3"), setup(t, "|b1 b2 b3")
 	feedKeys(a, "ywwyw")
 	addHistory(t, a, ':', "one", "two")
-	b.TakeOverShared(a)
+	b.Attach(a.Shared)
 	regs := func(s *State) []string {
 		var out []string
 		for _, r := range s.Registers().History() {

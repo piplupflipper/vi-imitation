@@ -388,7 +388,7 @@ func TestRegisterSetOrigin(t *testing.T) {
 	h.settle()
 	b.keys(":fake.echo x<CR>")
 	h.settle()
-	// レジスターは client の間で共有するので、最後に持った State（e.shared）から読む。
+	// レジスターは client の間で共有する（e.shared）。
 	h.eventually("無名のレジスター", func() bool { r, _ := h.e.shared.Registers().Get(0); return r.Text == "yank:update" })
 	h.eventually("A のクリップボード", func() bool {
 		c := h.term.clipboard()

@@ -49,7 +49,7 @@ func (s *State) ApplyInInsert(edits []buffer.Edit) (ch buffer.Change, ok bool, e
 //
 // req: FR-425, FR-426
 func (s *State) InsertKeysUnrecorded(keys []editcmd.Key) Result {
-	s.res = Result{}
+	s.begin(nil)
 	if s.mode != ModeInsert {
 		return s.take()
 	}

@@ -23,7 +23,7 @@ func TestSetHistoriesGrowth(t *testing.T) {
 	s := setup(t, "|abc")
 	var got, ref time.Duration
 	for range 3 {
-		got = testenv.CPUTime(t, func() { s.SetHistories(big, slices.Clone(big)) })
+		got = testenv.CPUTime(t, func() { s.SetHistories(big, slices.Clone(big), s.historySize()) })
 		ref = testenv.CPUTime(t, func() { uniqueHistoryRef(big) })
 		if 4*got <= ref {
 			t.Logf("SetHistories %v、元の形 %v", got, ref)

@@ -40,16 +40,11 @@ func (e *Editor) registerSetRequest(ev *exthost.RegisterSetRequest) {
 // 知らせも y と同じで、書いたことは知らせず、履歴に積まなかったこと（FR-53）と、クリップボードへ送るには大きすぎたことだけを
 // メッセージの行に出す。使えない名前なら何も書かずに *command.InvalidRegisterError（E354）を返す（知らせは呼び出し側が出す）。
 //
-// レジスターは client の間で共有する（FR-58）ので、最後にそれを持った State（e.shared）から、読み込んでいる client のカーソルの
-// あるタブの State へ引き継いでから書く（useClient と同じ）。syncClipboard は、そのタブの State の履歴を読むためである。
+// レジスターは client の間で共有する（FR-58）ので、どの client を読み込んでいても、書く先は同じ（e.shared）である。
 // 行単位のテキストの最後の改行は 1 つだけ取り除く（command.Register は最後の行の後の改行を含めない）。
 //
 // req: FR-315
 func (e *Editor) writeRegister(p ext.RegisterSetParams) error {
-	if e.shared != nil && e.shared != e.cur.state {
-		e.cur.state.TakeOverShared(e.shared)
-	}
-	e.shared = e.cur.state
 	var name rune
 	for _, r := range p.Register {
 		name = r
@@ -58,7 +53,7 @@ func (e *Editor) writeRegister(p ext.RegisterSetParams) error {
 	if reg.Linewise {
 		reg.Text = strings.TrimSuffix(reg.Text, "\n")
 	}
-	notice, err := e.cur.state.Registers().Yank(name, reg)
+	notice, err := e.shared.Registers().Yank(name, reg)
 	if err != nil {
 		return err
 	}

@@ -105,8 +105,8 @@ func TestParseRange(t *testing.T) {
 			if s.rest() != tt.wantRest {
 				t.Errorf("rest = %q, want %q", s.rest(), tt.wantRest)
 			}
-			if tt.wantSaved != "" && c.st.LastPattern.Text != tt.wantSaved {
-				t.Errorf("LastPattern = %q, want %q", c.st.LastPattern.Text, tt.wantSaved)
+			if tt.wantSaved != "" && c.st.last().Pattern.Text != tt.wantSaved {
+				t.Errorf("LastPattern = %q, want %q", c.st.last().Pattern.Text, tt.wantSaved)
 			}
 		})
 	}
@@ -822,7 +822,7 @@ func TestCursorMove(t *testing.T) {
 // req: FR-08, FR-09
 func TestStateAcrossCalls(t *testing.T) {
 	b := buffer.New("foo bar\nfoo baz\n")
-	st := &State{LastPattern: pattern.Pattern{Text: "foo"}} // ノーマルモードの / で foo を探した後
+	st := &State{Last: &Last{Pattern: pattern.Pattern{Text: "foo"}}} // ノーマルモードの / で foo を探した後
 
 	// 空のパターンは、呼び出し側が渡した直前のパターンを使う。
 	if _, err := Execute(b, st, 0, "s//X/"); err != nil {
@@ -832,16 +832,16 @@ func TestStateAcrossCalls(t *testing.T) {
 		t.Errorf("line 0 = %q", got)
 	}
 	want := &Substitution{Pattern: pattern.Pattern{Text: "foo"}, Replacement: "X"}
-	if !reflect.DeepEqual(st.LastSubstitute, want) {
-		t.Errorf("LastSubstitute = %+v, want %+v", st.LastSubstitute, want)
+	if !reflect.DeepEqual(st.Last.Substitute, want) {
+		t.Errorf("LastSubstitute = %+v, want %+v", st.Last.Substitute, want)
 	}
 
 	// コンパイルに失敗したパターンは記録しない。
 	if _, err := Execute(b, st, 0, "s/a(/x/"); errCode(t, err) != "E383" {
 		t.Fatalf("err = %v", err)
 	}
-	if st.LastPattern.Text != "foo" {
-		t.Errorf("LastPattern = %q after invalid pattern", st.LastPattern.Text)
+	if st.last().Pattern.Text != "foo" {
+		t.Errorf("LastPattern = %q after invalid pattern", st.last().Pattern.Text)
 	}
 
 	// ~ は直前の置換の文字列、\~ は ~ そのもの。
@@ -852,21 +852,21 @@ func TestStateAcrossCalls(t *testing.T) {
 		t.Errorf("line 1 = %q", got)
 	}
 	want = &Substitution{Pattern: pattern.Pattern{Text: "b(a)z"}, Replacement: `XX\~`, Global: true, Case: CaseIgnore}
-	if !reflect.DeepEqual(st.LastSubstitute, want) {
-		t.Errorf("LastSubstitute = %+v, want %+v", st.LastSubstitute, want)
+	if !reflect.DeepEqual(st.Last.Substitute, want) {
+		t.Errorf("LastSubstitute = %+v, want %+v", st.Last.Substitute, want)
 	}
 
 	// :g と "/pat/" のアドレスのパターンも記録する（その後の n が使う）。
 	if _, err := Execute(b, st, 0, "g/bar/"); err != nil {
 		t.Fatal(err)
 	}
-	if st.LastPattern.Text != "bar" {
-		t.Errorf("LastPattern = %q after :g", st.LastPattern.Text)
+	if st.last().Pattern.Text != "bar" {
+		t.Errorf("LastPattern = %q after :g", st.last().Pattern.Text)
 	}
 	if _, err := Execute(b, st, 0, "/XX/"); err != nil {
 		t.Fatal(err)
 	}
-	if st.LastPattern.Text != "XX" {
-		t.Errorf("LastPattern = %q after address", st.LastPattern.Text)
+	if st.last().Pattern.Text != "XX" {
+		t.Errorf("LastPattern = %q after address", st.last().Pattern.Text)
 	}
 }

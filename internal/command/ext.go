@@ -129,8 +129,7 @@ func (s *State) runExtCommand(a ex.Action) {
 	switch {
 	case err == nil:
 	case errors.Is(err, ErrDeferred) && !s.Replaying() && s.res.Deferred == nil:
-		s.cursor, s.want = d.Cursor, d.want
-		s.res.Deferred = &d
+		s.deferCommand(d)
 	case errors.Is(err, ErrQueryPending):
 		s.suspendQuery(d, err)
 	default:
@@ -162,6 +161,7 @@ func (s *State) resolveMotion(t editcmd.Target, cmd editcmd.Command, op target.O
 	}
 	if res.Find.Char != 0 && t.Ref.ID != "find-repeat" && t.Ref.ID != "find-repeat-reverse" {
 		s.lastFind = res.Find
+		s.confirm(itemFind)
 	}
 	switch {
 	case t.Ref.Builtin() && searchMotionIDs[t.Ref.ID]:
@@ -207,7 +207,7 @@ func (s *State) resolveTextObject(t editcmd.Target, cmd editcmd.Command, from bu
 
 // request は、モーションとテキストオブジェクトへの入力を作る。
 func (s *State) request(cmd editcmd.Command, op target.Operator) target.Request {
-	last := s.Ex.LastPattern
+	last := s.last.Pattern
 	if t := cmd.Target; t.Pattern != "" {
 		last = pattern.Pattern{Text: t.Pattern, Word: t.WordPattern}
 	}

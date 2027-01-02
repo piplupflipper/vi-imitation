@@ -171,7 +171,7 @@ func (e *Editor) bufferFrame() *ui.Frame {
 // 描くたびに読むので、:set hlsearch、/、*、:nohlsearch の後に呼ぶ処理は無い（基本設計 7.3）。
 // 色を付けるのは、行番号の列と同じく client の画面のバッファの表示領域だけである（bufferFrame）。
 //
-// 直前の検索は client の間で共有する状態なので、最後にそれを持った State（e.shared）から読む。
+// 直前の検索は全ての State で共有する（e.shared）ので、カーソルのあるバッファの State から読む。設定もエディタ全体に 1 つの項目である。
 // 別の client で検索した直後でも、この client の画面に同じパターンの色が付く（Vim で窓をまたいで同じ色が付くのと同じ）。
 // この client で / か ? を打っている間は、直前の検索のパターンの代わりに、打つたびの検索のパターンを使う（incSearchPattern。FR-153）。
 //
@@ -183,14 +183,10 @@ func (e *Editor) uiSearch() *regexp.Regexp {
 	if !e.options.Get(option.SearchHighlight).Bool() {
 		return nil
 	}
-	st := e.shared
-	if st == nil && e.cur != nil {
-		st = e.cur.state
-	}
-	if st == nil {
+	if e.cur == nil {
 		return nil
 	}
-	sr := st.HighlightPattern(e.options.Revision(option.SearchHighlight))
+	sr := e.cur.state.HighlightPattern(e.options.Revision(option.SearchHighlight))
 	if inc, ok := e.here().incSearchPattern(); ok {
 		sr = inc
 	}

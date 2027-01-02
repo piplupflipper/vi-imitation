@@ -63,7 +63,7 @@ herdr 0.9.0 の `plugin.pane.open` は、`split` のときに大きさを受け�
 見比べのために分割したペインの client は、起動のオプション `-connect` と、環境変数で渡す待ちの印で server に接続する（#245）。
 この接続は、herdr の実物では確かめていない。
 
-マクロの記録は、記録を始めた client のキーだけを記録する（`internal/command` の `State.TakeOverShared`、#215）。
+マクロの記録は、記録を始めた client のキーだけを記録する（`internal/command` の `State.TakeOver`、#215）。
 
 マクロの再生の途中で別の client のタブのバッファへ移る操作が起きると、本体は、操作した client のタブを替えずに、別の client のペインへフォーカスを移す（#215）。
 このため、残りのキーは元のタブで続く。

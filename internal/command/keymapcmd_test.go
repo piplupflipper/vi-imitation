@@ -143,6 +143,7 @@ func TestKeymapCommandSwitchMode(t *testing.T) {
 	// 期待値は、2026-11-20 に Vim 9.1 で 3ifoo<C-x>bar<Esc>（<C-x> は <Cmd>tabnew<CR>）を abcd の行で打った結果である。
 	old := New(newBuffer("abcd"), input.NewParser(defaultKeymap()), testOperations)
 	next := New(newBuffer(""), input.NewParser(defaultKeymap()), testOperations)
+	next.Attach(old.Shared)
 	feedKeys(old, "3ifoo")
 	carry := old.SuspendMode()
 	next.TakeOver(old)

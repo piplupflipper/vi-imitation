@@ -207,18 +207,17 @@ func TestClearHighlightByKeys(t *testing.T) {
 	}
 }
 
-// 一致の色を消した状態は、直前の検索と組で、バッファと client をまたいで引き継ぐ（TakeOverShared）。
+// 一致の色を消した状態と直前の検索は、同じ Shared を使うバッファと client の間で 1 つである。
 //
-// req: FR-138
+// req: FR-58, FR-138
 func TestClearHighlightTakeOver(t *testing.T) {
 	a, b := setup(t, "|foo"), setup(t, "|bar")
+	b.Attach(a.Shared)
 	feedKeys(a, "/foo<CR>:noh<CR>")
-	b.TakeOverShared(a)
 	if got := b.HighlightPattern(0).Pattern; got != "" || b.LastSearch().Pattern != "foo" {
 		t.Errorf("引き継いだ HighlightPattern = %q, last search = %+v", got, b.LastSearch())
 	}
 	feedKeys(b, "n")
-	a.TakeOverShared(b)
 	if got := a.HighlightPattern(0).Pattern; got != "foo" {
 		t.Errorf("n の後に引き継いだ HighlightPattern = %q", got)
 	}

@@ -33,10 +33,11 @@ import (
 //
 // # client の間で共有する状態
 //
-// レジスターとその履歴、直前の検索、直前の :s、直前の f、ドットリピートの値、@@ は server に 1 つで共有する（FR-58）。
-// 段階 2 までと同じくバッファごとの command.State が持ち、キーを打つ client が替わるたびに、最後に持った State から
-// その client のカーソルのあるタブの State へ引き継ぐ（command.State.TakeOverShared）。
-// マクロの記録は引き継がない。記録は、記録を始めた client のキーだけを記録する（基本設計 10 章の仮の扱い）。
+// レジスターとその履歴、コマンドラインと検索の入力の履歴、直前の検索、直前の :s、直前の f、ドットリピートの値、@@、直前に入力した囲みは、
+// server に 1 つで共有する（FR-58）。Editor.shared（command.Shared）が持ち、全てのバッファの command.State が同じものを指す（initState）。
+// 拡張機能の応答か外部のコマンドを待つために止めた操作と再生は、止めたときの値を自分で持つ。待つ間に別の client が打ったキーの値は、
+// 止めた操作に混ざらない。止めた操作が後から書く値も、待つ間に始めた操作の値を上書きしない（command パッケージの repeat.go）。
+// マクロの記録は共有しない。記録は、記録を始めた client のキーだけを記録する（基本設計 10 章の仮の扱い）。
 // 記録したレジスターは共有するので、client A で qa で記録したマクロを、client B で @a で再生できる。
 //
 // # 問いと外部のコマンド
@@ -801,7 +802,7 @@ func (e *Editor) applySize() {
 }
 
 // switchView は、client c を読み込む（Editor の欄が c の画面の状態を指すようにする）。c が nil か、既に読み込んでいれば何もしない。
-// レジスターなどの共有する状態は引き継がない（キーを処理するときは useClient を使う）。
+// 操作中の client は変えない（キーを処理するときは useClient を使う）。
 func (e *Editor) switchView(c *clientView) {
 	if c == nil || c == e.view {
 		return
@@ -809,16 +810,10 @@ func (e *Editor) switchView(c *clientView) {
 	e.viewFields, e.view = &c.v, c
 }
 
-// useClient は、client c のキーを処理する前に、c を読み込んで操作中の client にし、共有する状態を c のカーソルのあるタブの State へ引き継ぐ。
+// useClient は、client c のキーを処理する前に、c を読み込んで操作中の client にする。
 func (e *Editor) useClient(c *clientView) {
 	e.switchView(c)
 	e.op, e.focused = c, c
-	if e.cur != nil {
-		if e.shared != nil && e.shared != e.cur.state {
-			e.cur.state.TakeOverShared(e.shared)
-		}
-		e.shared = e.cur.state
-	}
 }
 
 // eachView は、繋いでいるすべての client を順に読み込んで f を呼び、最後に元の client へ戻す。
@@ -1013,6 +1008,7 @@ func (e *Editor) removeClient(c *clientView) {
 			delete(e.extClient, owner)
 		}
 	}
+	e.abortLostReplay(c)
 	if e.shell != nil && e.shell.client == c {
 		// 外部のコマンドを打った client が終わった。出力を入れる先の画面が無いので止める（結果は shellFinished が捨てる）。
 		// 端末を渡した実行（:! と権限を上げた保存）は、その client の端末で動くので、結果はもう届かない。忘れる。

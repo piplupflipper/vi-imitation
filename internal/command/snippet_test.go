@@ -68,7 +68,7 @@ func TestSnippetEditReplay(t *testing.T) {
 		},
 	} {
 		s2 := setup(t, "\t\t|one")
-		s2.TakeOver(s)
+		s2.Attach(s.Shared)
 		play(s2)
 		if got := s2.buf.Text(); got != "\t\to"+inserted+"ne" {
 			t.Errorf("%s = %q, want %q", name, got, "\t\to"+inserted+"ne")
@@ -138,7 +138,7 @@ func TestVerbatimBackspace(t *testing.T) {
 				}
 				dot := setupIndent(t, cfg, true, tt.text)
 				at := dot.Cursor()
-				dot.TakeOver(live)
+				dot.Attach(live.Shared)
 				dot.SetCursor(at)
 				feedKeys(dot, ".")
 				if got := dot.buf.Text(); got != tt.want {

@@ -15,7 +15,7 @@ import (
 // @/ を空、v:searchforward を 1、無名のレジスターを "U" にしてから、keys を feedkeys(keys, "xt") で入力した後の、
 // バッファの内容、カーソル（行:バイト）、@/、v:searchforward、無名のレジスター、エラーの番号である。
 //
-// pattern は、この実装の直前のパターン（State.Ex.LastPattern）である。* と # は、Vim の \<foo\> の代わりに \bfoo\b になる
+// pattern は、この実装の直前のパターン（ex.Last.Pattern）である。* と # は、Vim の \<foo\> の代わりに \bfoo\b になる
 // （target.WordPattern の doc コメント）。それ以外は Vim の @/ と同じ文字列である。
 //
 // * と # はカーソルを動かさない（FR-139。Vim と違う）。* と # の行の期待値は、カーソルが元の位置のままであることと、

@@ -555,6 +555,7 @@ func (s *State) visualOperator(cmd editcmd.Command) error {
 		s.insert.visual = &ext
 	default:
 		s.dotVisual = ext
+		s.confirm(itemChange)
 	}
 	return err
 }

@@ -69,11 +69,11 @@ func (s *State) stopRecording() {
 // 再生 1 回（回数の繰り返しを含む）の変更は、Vim の `:help undo-blocks` と同じくアンドゥの 1 単位にまとめる（FR-07）。
 //
 // 再生はドットリピートの対象になる（FR-57）。@@ は、直前に再生したレジスターの名前へ読み替えた値（@a）を記録する。
-// 再生の間は、再生ではない直前の変更（lastChange）を初期値とする再生専用の置き場（State.dot をそのまま使う）を持ち、
+// 再生の間は、再生ではない直前の変更（lastChange）を初期値とする再生専用の置き場（処理の途中の値の dot。repeatWork）を持ち、
 // 再生の中の変更がそれを更新し、再生の中の . はそれを繰り返す。対象が @a のときに再生の中の . が @a を再生し直して
 // 入れ子の上限まで回ることは、この初期値で避ける（2026-11-18 のオーケストレータの裁定、PR #165）。
 // 再生が終わったら（失敗で止まった場合も）、置き場の最後の値が再生ではない変更なら lastChange をそれにし、
-// 対象を再生した値にする（finishPlayDot）。
+// 対象を再生した値にする（finishPlayDot）。いちばん外側の再生が終わるまで、ほかの State からは見えない（endReplay）。
 // 入れ子の再生（a の中の @b）も同じ規則に従うので、内側の再生が終わると外側の置き場の対象は @b になる。
 // 再生を始める前に失敗した場合（@@ で前が無い、名前が無効、入れ子の上限）は、対象を変えない。
 //
@@ -108,9 +108,14 @@ func (s *State) play(cmd editcmd.Command) error {
 	s.buf.BeginUndoGroup()
 	defer s.endPlayGroup()
 	s.lastPlayed = name
+	if cmd.Char != '@' { // @@ は、直前のレジスターを読むだけである
+		s.confirm(itemPlayed)
+	}
 	dot := cmd
 	dot.Char = name
 	keys := reg.macroKeys()
+	nested := s.work.replaying
+	s.work.replaying = true
 	s.noteChange()
 	s.dot = s.lastChange
 	// . から再生した場合も、マクロの中のキー（i など）は、ドットリピートの再実行としてではなく、ふつうの入力として解釈する。
@@ -123,11 +128,14 @@ func (s *State) play(cmd editcmd.Command) error {
 	s.replaying = replaying
 	if suspendsReplay(s.res.Err) {
 		// 再生は移った先のバッファで（外部のコマンドの後に）続くので、終わったときにドットリピートの対象を決める印を残りに積む。
-		s.res.Remaining = append(s.res.Remaining, ReplaySegment{Dot: &dot, undo: s.playUndo})
+		s.res.Remaining = append(s.res.Remaining, ReplaySegment{Dot: &dot, undo: s.playUndo, work: s.work})
 		s.noteReplayUndo()
 		return nil
 	}
 	s.finishPlayDot(&dot)
+	if !nested {
+		s.endReplay()
+	}
 	return nil
 }
 
@@ -143,6 +151,7 @@ func (s *State) noteChange() {
 func (s *State) finishPlayDot(dot *editcmd.Command) {
 	s.noteChange()
 	s.dot = dot
+	s.confirm(itemChange)
 }
 
 // playKeys は、キーの列 keys を n 回、1 個ずつ Feed と同じ解釈に渡す。失敗したら止める。
@@ -177,9 +186,9 @@ func (s *State) playKeys(keys []editcmd.Key, n int) {
 			}
 			if s.res.Err != nil {
 				if suspendsReplay(s.res.Err) {
-					s.res.Remaining = append(s.res.Remaining, ReplaySegment{Keys: keys[i+1:], Count: 1, Depth: s.playDepth, undo: s.playUndo})
+					s.res.Remaining = append(s.res.Remaining, ReplaySegment{Keys: keys[i+1:], Count: 1, Depth: s.playDepth, undo: s.playUndo, work: s.work})
 					if rest := n - iter - 1; rest > 0 {
-						s.res.Remaining = append(s.res.Remaining, ReplaySegment{Keys: keys, Count: rest, Depth: s.playDepth, undo: s.playUndo})
+						s.res.Remaining = append(s.res.Remaining, ReplaySegment{Keys: keys, Count: rest, Depth: s.playDepth, undo: s.playUndo, work: s.work})
 					}
 				}
 				return
@@ -222,6 +231,9 @@ type ReplaySegment struct {
 	Depth int
 	// undo は、この再生が部品へ移る前に作ったアンドゥの単位の控えである（replayundo.go）。State が付け、呼び出し側は触らない。
 	undo *replayUndo
+	// work は、止めた再生の途中の、ドットリピートの値、直前の検索、直前の f などである（repeat.go）。続きは、どの State でもこの値を使う。
+	// 1 回の再生の区切りは、どれも同じものを指す。State が付け、呼び出し側は触らない。
+	work *repeatWork
 }
 
 // ErrBufferSwitched は、マクロの再生の途中で、拡張機能の操作（再生中の command/execute の結果の open）が
@@ -237,10 +249,11 @@ var ErrBufferSwitched = errors.New("command: replay continues in another buffer"
 // 外部のコマンドの出力を入れた（FinishShell）直後なら、残りの変更を、出力と止める前の再生の単位へつなぐ（#235。Vim の @a と同じく
 // 再生の全体を 1 回の u で戻す）。
 // 部品（ポップアップとペイン）を経由して元のバッファへ戻った続きも、部品へ移る前の単位へつなぐ（beginContinuedGroup。#698）。
+// ドットリピートの値、直前の検索、直前の :s、直前の f、@@ のレジスター、直前に入力した囲みは、segs が運ぶ、止めたときの値を使う（repeat.go）。
 //
-// req: FR-05, FR-07, FR-57
+// req: FR-05, FR-07, FR-19, FR-57
 func (s *State) ContinueReplay(segs []ReplaySegment) Result {
-	s.res = Result{}
+	s.begin(segmentsWork(segs))
 	s.playUndo = segmentsUndo(segs)
 	j := s.shellJoin
 	s.shellJoin = nil
@@ -256,6 +269,7 @@ func (s *State) ContinueReplay(segs []ReplaySegment) Result {
 	s.playSegments(segs)
 	s.playDepth--
 	s.settle()
+	s.endReplay()
 	s.endPlayGroup()
 	s.noteReplayUndo()
 	return s.take()
@@ -263,13 +277,15 @@ func (s *State) ContinueReplay(segs []ReplaySegment) Result {
 
 // AbortReplay は、拡張機能の結果を待つために止めた再生の残り segs を、err で止める（FR-19）。
 // segs のキーは再生せず、segs の Dot の印のうち最後のものをドットリピートの対象にする（ContinueReplay の失敗と同じ。FR-57）。
-// 拡張機能のポップアップのキーの view/keySync（internal/editor の keysync.go）の結果を得られなかったときに使う。
+// 拡張機能のポップアップのキーの view/keySync（internal/editor の keysync.go）の結果を得られなかったときなどに使う。
+// . の対象は全ての State で共有するので、どのバッファの State で呼んでも、利用者が続けて打つ . の対象は同じになる。
 //
-// req: FR-19
+// req: FR-19, FR-57
 func (s *State) AbortReplay(segs []ReplaySegment, err error) Result {
-	s.res = Result{}
+	s.begin(segmentsWork(segs))
 	s.fail(err)
 	s.stopSegments(segs)
+	s.endReplay()
 	return s.take()
 }
 
@@ -343,22 +359,19 @@ func (s *State) stopSegments(segs []ReplaySegment) {
 // 止める前の再生が作ったアンドゥの単位が履歴の末尾のままなら、続きの変更をそこへつなぎ（buffer.Buffer.JoinUndoGroup）、
 // 再生の全体を 1 回の u で戻せるようにする（Vim の @a と同じ）。
 // 待つ間に別の client の操作でドットリピートの値、直前の検索、直前の :s、直前の f、@@ のレジスターが替わっていても、
-// 止めたときの値に戻してから続ける。レジスターは client の間で共有するもの（FR-58）なので戻さない。
+// 止めたときの値（Deferred.work）で続ける。続きが書いた値は、別の client の新しい値を上書きしない（State.confirm）。
+// レジスターは client の間で共有するもの（FR-58）なので、今の値を使う。
 //
-// req: FR-07, FR-19
+// req: FR-07, FR-19, FR-58
 func (s *State) ResumeReplay(d Deferred, ext Extensions, segs []ReplaySegment, err error) Result {
-	s.res = Result{}
+	s.begin(d.work)
 	s.playUndo = segmentsUndo(segs)
-	if r := d.replay; r != nil {
-		// 待つ間に別の client の操作でドットリピートの値などが替わっていても、止めたときの値で続ける（#229 のレビュー）。
-		s.setRepeatState(r.repeat)
-	}
 	// 止める前の再生が作ったアンドゥの単位が末尾のまま（待つ間に誰もこのバッファを変えていない）なら、そこへつなぐ。
 	// 待つ間に変わっていれば、バージョン番号が変わっているので deferredReady が ErrStale で止める。
-	if r := d.replay; r != nil && r.join.tip != 0 && s.buf.JoinUndoGroup(r.join.tip) {
-		s.playUndoStart = r.join.start
+	if d.join.tip != 0 && s.buf.JoinUndoGroup(d.join.tip) {
+		s.playUndoStart = d.join.start
 	} else {
-		if r == nil || r.join.tip == 0 {
+		if d.join.tip == 0 {
 			s.buf.BeginUndoGroup()
 		}
 		s.playUndoStart = s.buf.UndoSeq()
@@ -379,6 +392,7 @@ func (s *State) ResumeReplay(d Deferred, ext Extensions, segs []ReplaySegment, e
 	s.playSegments(segs)
 	s.playDepth = depth
 	s.settle()
+	s.endReplay()
 	s.endPlayGroup()
 	s.noteReplayUndo()
 	return s.take()
@@ -402,6 +416,7 @@ func (s *State) recordDot(cmd editcmd.Command) {
 	}
 	c := cmd
 	s.dot = &c
+	s.confirm(itemChange)
 }
 
 // repeatable は、ドットリピートで繰り返す値であるかを返す。
@@ -447,6 +462,7 @@ func (s *State) repeatable(cmd editcmd.Command) bool {
 // ビジュアルモードのオペレーターは、カーソルから同じ大きさの範囲に対して繰り返す。
 // 拡張機能の操作は、記録した Ref と引数で同じ拡張機能へ問い合わせ直す（FR-12）。
 // マクロの再生（@a）は、レジスターの今の中身を再生する。3@a の後の . は 3 回、2. は 2 回再生する（FR-57）。
+// 回数が無くても、利用者が新しく始めた変更なので、繰り返した値を新しい番号で確定する（recordDot、confirm）。
 //
 // req: FR-06, FR-12, FR-57
 func (s *State) repeat(cmd editcmd.Command) error {

@@ -53,16 +53,19 @@ func TestDeferredAfterOtherClientKeepsRegister(t *testing.T) {
 }
 
 // 期限 0 で保留した、直前に入力した囲みで囲む操作（saizI）は、結果を待つ間に別の囲みを入力しても、打った時点の囲みで囲む。
+// 結果が届いた後の I は、後から入力した囲みである。
 //
-// req: FR-18, FR-488
+// req: FR-18, FR-58, FR-488
 func TestDeferredKeepsLastSurround(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		// during は、結果を待つ間に別の囲み（[ と ]）を入力する。
 		during func(h *harness, b *peer)
+		// file と after は、結果が届いた後に A で saiwI を打つファイルと、打った後の中身である。
+		file, after string
 	}{
-		{"別の client が入力する", func(_ *harness, b *peer) { b.keys("saiwi[<CR>]<CR>") }},
-		{"同じ client が別のバッファで入力する", func(h *harness, _ *peer) { h.keys(":e c.txt<CR>saiwi[<CR>]<CR>") }},
+		{"別の client が入力する", func(_ *harness, b *peer) { b.keys("saiwi[<CR>]<CR>") }, "a.txt", "<[a1a1]>"},
+		{"同じ client が別のバッファで入力する", func(h *harness, _ *peer) { h.keys(":e c.txt<CR>saiwi[<CR>]<CR>") }, "c.txt", "[[c1c1]]"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			h, b := startDeferred(t, "a1a1", "b1b1")
@@ -79,7 +82,46 @@ func TestDeferredKeepsLastSurround(t *testing.T) {
 			if got, want := h.bufferText("a.txt"), "<a1a1>"; got != want {
 				t.Errorf("a.txt = %q, want %q（message %q）", got, want, h.message())
 			}
+			h.keys("0lsaiwI")
+			h.settle()
+			if got := h.bufferText(tt.file); got != tt.after {
+				t.Errorf("続く saiwI の後の %s = %q, want %q（message %q）", tt.file, got, tt.after, h.message())
+			}
 		})
+	}
+}
+
+// 期限 0 の結果を待つ間に、別の client が変更でないキーだけを打ったら、結果が届いた後の . は、どちらの client でも保留した操作を繰り返す。
+// 別の client が決めた直前の f は、その client の値のままである。
+//
+// req: FR-06, FR-18, FR-58
+func TestDeferredDotAfterOtherClientMotion(t *testing.T) {
+	h, b := startDeferred(t, "1a1\n2a2", "1c1\n2c2")
+	h.keys("fadiz")
+	h.settle()
+	b.keys("fc")
+	h.settle()
+	h.releaseDeferred()
+	h.keys("u.") // . は、期限 0 の設定でも結果を待つ（FR-19）
+	h.waitHeldReplay(0, "steps.line", "")
+	releaseSteps(t)
+	h.settle()
+	if got := h.bufferText("a.txt"); got != "\n2a2" {
+		t.Errorf("A の u と . の後の a.txt = %q, want %q（diz を繰り返す）", got, "\n2a2")
+	}
+	b.keys(".")
+	h.waitHeldReplay(1, "steps.line", "")
+	releaseSteps(t)
+	h.settle()
+	if got := h.bufferText("b.txt"); got != "\n2c2" {
+		t.Errorf("B の . の後の b.txt = %q, want %q（diz を繰り返す）", got, "\n2c2")
+	}
+	b.keys("j0;x")
+	h.settle()
+	h.keys("j.")
+	h.settle()
+	if a, b := h.bufferText("a.txt"), h.bufferText("b.txt"); a != "\na2" || b != "\n22" {
+		t.Errorf("a.txt = %q, b.txt = %q, want %q, %q（; は fc、A の . は B の x を繰り返す）", a, b, "\na2", "\n22")
 	}
 }
 
@@ -168,11 +210,10 @@ func (h *harness) moveTab(name string) {
 	h.e.do(func() {}) // 替わったことを記録する、次の周回を待つ（noteWaits）
 }
 
-// マクロの再生の待ちの間にタブが替わって再生が止まった後の . は、どちらの待ちでも、マクロの中の最後の変更（x）を繰り返す。
-// マクロの全体（@a）を繰り返すのが正しい動作だが、まだ直していない（#1230）。直すときに、この期待値を ~ が働いた "Cdef" に替える。
+// マクロの再生の待ちの間にタブが替わって再生が止まった後の . は、どちらの待ちでも、マクロの全体（@a）を繰り返す（#1230）。
 // . の対象は、止まった後にレジスター a を ~ に置き換えて見分ける。
 //
-// req: FR-19, FR-81
+// req: FR-19, FR-57, FR-81
 func TestReplayMovedDot(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	for _, tt := range []struct {
@@ -207,7 +248,7 @@ func TestReplayMovedDot(t *testing.T) {
 			h.e.do(func() { h.cur().state.Registers().Set('a', command.Register{Text: "~"}) })
 			h.keys(".")
 			h.settle()
-			if got, want := h.bufferText("c.txt"), "def"; got != want {
+			if got, want := h.bufferText("c.txt"), "Cdef"; got != want {
 				t.Errorf("c.txt = %q, want %q（message %q）", got, want, h.message())
 			}
 		})

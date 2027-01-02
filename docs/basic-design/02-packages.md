@@ -74,7 +74,7 @@ Ex コマンドの表（`internal/command/ex` の `commands`）の行は、キ�
 | `internal/editorconfig` | 土台 | 開いたファイルに当たる `.editorconfig` の探索と読み取り、EditorConfig の仕様の glob の解釈 | 項目と本体の設定との対応付け（`internal/editor`） |
 | `internal/scroll` | 土台 | 表示領域の縦の位置の数え方 | 行の高さの数え方、カーソルの列と望みの列、横の位置 |
 | `internal/fold` | 土台 | 1 つのバッファの折りたためる範囲と開閉の状態の表（`fold.Table`）と、見比べている 2 つのバッファの表の組（`fold.Pair`） | バージョン番号の扱い（`internal/editor`）、閉じた行の描き方（`internal/ui`）、カーソル（`internal/command`） |
-| `internal/pattern` | 土台 | 検索のパターンの型（`pattern.Pattern`）、大文字と小文字を区別するかの判定、コンパイル | 設定の値の読み取り（`internal/command/ex` の `State.IgnoresCase`）、直前のパターンの保持（`ex.State.LastPattern`）、一致の探し方（`internal/command/target`） |
+| `internal/pattern` | 土台 | 検索のパターンの型（`pattern.Pattern`）、大文字と小文字を区別するかの判定、コンパイル | 設定の値の読み取り（`internal/command/ex` の `State.IgnoresCase`）、直前のパターンの保持（`internal/command` の `Shared`）、一致の探し方（`internal/command/target`） |
 | `internal/snippet` | 土台 | スニペットの本文の書式の読み取りと、入れるテキストと入力位置の並びへの展開 | JSON ファイルの読み込み（`internal/config`）、バッファへの挿入と入力位置の移動（`internal/editor`）、字下げの設定（`internal/command` の `State.SnippetLayout`） |
 | `ext/expand` | 土台（`ext` と同じ層） | 拡張機能の設定の値の中の変数の収集、検査、展開 | 変数の意味（呼び出す側が `expand.Resolver` で指定）、値を利用者に聞く処理 |
 | `ext/project` | 土台（`ext` と同じ層） | ファイルのパスからの、プロジェクトの根、プロジェクトの中の実行ファイル、Python の仮想環境の探索 | 入れ方の案内（mise）、作業ディレクトリの決定、外部のコマンドの起動 |

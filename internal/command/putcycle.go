@@ -168,7 +168,7 @@ func (s *State) reput(p *putRecord, removed string) {
 //
 // req: FR-54
 func (s *State) PutFromList(e RegisterEntry, pushes uint64) Result {
-	s.res = Result{}
+	s.begin(nil)
 	switch {
 	case s.mode != ModeNormal || s.parser.Pending():
 		s.fail(failf("put from the register list outside normal mode"))

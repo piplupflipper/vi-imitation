@@ -16,7 +16,7 @@ import (
 // カーソルは、最後に置き換えた行（置換の文字列が改行を含めば、その最後の行）の最初の空白でない文字へ移る。
 // 一致が無ければ動かない（Vim 9.1 と同じ）。
 // フラグと回数の後の "|" で、次のコマンドへ続ける。
-// 置換の文字列の "~" は直前の置換の文字列に展開し、パターン、展開した置換の文字列、フラグを State.LastSubstitute に記録する。
+// 置換の文字列の "~" は直前の置換の文字列に展開し、パターン、展開した置換の文字列、フラグを Last.Substitute に記録する。
 //
 // req: FR-08, FR-09, FR-474
 func runSubstitute(c *execCtx, inv *invocation) error {
@@ -73,16 +73,18 @@ func runSubstitute(c *execCtx, inv *invocation) error {
 	if err != nil {
 		return err
 	}
+	last := c.st.last()
 	var prevRep string
-	if c.st.LastSubstitute != nil {
-		prevRep = c.st.LastSubstitute.Replacement
+	if last.Substitute != nil {
+		prevRep = last.Substitute.Replacement
 	}
 	rep = expandTilde(rep, prevRep)
 	tmpl, err := convertReplacement(rep, repPos)
 	if err != nil {
 		return err
 	}
-	c.st.LastSubstitute = &Substitution{Pattern: c.st.LastPattern, Replacement: rep, Global: all, Case: caseFlag}
+	last.Substitute = &Substitution{Pattern: last.Pattern, Replacement: rep, Global: all, Case: caseFlag}
+	c.st.recorded(LastSubstitute)
 
 	limit := 1
 	if all {
@@ -121,7 +123,7 @@ func runSubstitute(c *execCtx, inv *invocation) error {
 		if noErr || c.inGlobal {
 			return nil
 		}
-		return errAt(patPos, codeNotFound, "パターンが見つかりません: %s", c.st.LastPattern.Text)
+		return errAt(patPos, codeNotFound, "パターンが見つかりません: %s", c.st.last().Pattern.Text)
 	}
 	// 一致があれば、Vim 9.1 と同じくジャンプとして記録する（置き換えた後のテキストが同じでも記録する）。
 	c.markJump()
@@ -257,9 +259,9 @@ func execGlobal(c *execCtx, inv *invocation, invert bool) error {
 	}
 	if len(marks) == 0 {
 		if invert {
-			return &Error{Pos: patPos, Msg: "全ての行でパターンが見つかりました: " + c.st.LastPattern.Text}
+			return &Error{Pos: patPos, Msg: "全ての行でパターンが見つかりました: " + c.st.last().Pattern.Text}
 		}
-		return errAt(patPos, codeNotFound, "パターンが見つかりません: %s", c.st.LastPattern.Text)
+		return errAt(patPos, codeNotFound, "パターンが見つかりません: %s", c.st.last().Pattern.Text)
 	}
 
 	// 印を付けた行があれば、Vim 9.1 と同じくジャンプとして記録する（cmd の中のコマンドは記録しない）。

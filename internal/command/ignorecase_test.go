@@ -102,31 +102,30 @@ func TestSearchIgnoreCaseRepeat(t *testing.T) {
 	}
 }
 
-// * が決めたパターンの扱いは、バッファと client をまたいで引き継ぎ（TakeOverShared）、待ちを挟んで再生を続けるときの控え
-// （repeatState）にも入る。
+// * が決めたパターンの扱いは、同じ Shared を使うバッファと client の間で共有し、待ちを挟んで続ける処理が持つ値（repeatWork）にも入る。
 //
-// req: FR-476
+// req: FR-58, FR-476
 func TestSearchIgnoreCaseTakeOver(t *testing.T) {
 	const text = "|Foo\nfoo\nFOO\nFoo"
 	a, b := setupCase(t, text, true, true), setupCase(t, text, true, true)
+	b.Attach(a.Shared)
 	feedKeys(a, "*")
-	b.TakeOverShared(a)
 	feedKeys(b, "n")
 	if got := b.Cursor().String(); got != "1:0" {
 		t.Errorf("引き継いだ後の n = %s, want 1:0", got)
 	}
 
-	// 控えを取った後に、別の client の操作で直前のパターンが替わっても、戻せば * のパターンとして続く。
-	saved := a.repeatState()
+	// 止めた処理がある間に、別の client の操作で直前のパターンが替わっても、続きは * のパターンを使う。
+	held := a.confirmed.newWork()
 	feedKeys(b, "/FOO<CR>")
-	a.TakeOverShared(b)
 	if a.LastSearch().Word {
-		t.Error("打ったパターンを引き継いだのに Word が残った")
+		t.Error("打ったパターンを共有したのに Word が残った")
 	}
-	a.setRepeatState(saved)
-	feedKeys(a, "n")
+	if r := a.ContinueReplay([]ReplaySegment{{Keys: editcmd.MustParseKeys("n"), Count: 1, work: held}}); r.Err != nil {
+		t.Error(r.Err)
+	}
 	if got := a.Cursor().String(); got != "1:0" {
-		t.Errorf("控えを戻した後の n = %s, want 1:0", got)
+		t.Errorf("止めた処理の続きの n = %s, want 1:0", got)
 	}
 }
 
