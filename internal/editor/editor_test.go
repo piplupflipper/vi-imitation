@@ -1019,7 +1019,7 @@ func TestFinalNewlineToExtension(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(dir, "b.txt")); string(b) != "x" {
 		t.Errorf("b.txt = %q, want %q", b, "x")
 	}
-	h.e.do(func() { h.e.switchTo(h.e.bufs[0]) })
+	h.e.do(func() { h.e.switchTo(h.e.bufs[0].view) })
 	h.keys(":w<CR>")
 	h.settle()
 	if b, _ := os.ReadFile(filepath.Join(dir, "a.txt")); string(b) != "abc\n" {

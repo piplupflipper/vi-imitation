@@ -43,7 +43,7 @@ import (
 // herdr app で、打った client が生の入力を扱えれば（RawInputter）、PopupOptions.Relay を渡して窓のコマンドの前に中継を挟ませる（#517。popupRelayed）。
 //
 // req: FR-168, FR-326, FR-354, FR-356
-func (e *Editor) startPopupShell(bs *bufferState, req *ex.ShellRequest, replay []command.ReplaySegment) bool {
+func (e *Editor) startPopupShell(bs *bufView, req *ex.ShellRequest, replay []command.ReplaySegment) bool {
 	c := e.op
 	if e.cfg.RunPopup == nil || c == nil {
 		return false

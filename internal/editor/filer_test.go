@@ -248,6 +248,6 @@ func TestStandardFilerPane(t *testing.T) {
 	h.keys("kk<CR>")
 	h.eventually("外の <Space>E で選んだファイル", func() bool {
 		return h.floatInLoop() == nil && h.cur().path == p(".gitignore") &&
-			slices.ContainsFunc(h.e.view.tabs, func(b *bufferState) bool { return b.path == p(".gitignore") })
+			slices.ContainsFunc(h.e.view.tabs, func(b *bufView) bool { return b.path == p(".gitignore") })
 	})
 }

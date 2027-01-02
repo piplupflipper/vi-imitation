@@ -54,7 +54,7 @@ func diffFoldBenchEditor(b *testing.B, layout string) *Editor {
 	if err := <-done; err != nil {
 		b.Fatal(err)
 	}
-	var bs [2]*bufferState
+	var bs [2]*bufView
 	for i, c := range e.clients {
 		bs[i] = e.viewOf(c).cur
 	}

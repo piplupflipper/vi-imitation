@@ -22,8 +22,8 @@ func (h *harness) createdBuffer(title string) (readOnly bool, owner ClientID, n 
 			if bs.title == title {
 				readOnly, n = bs.buf.ReadOnly(), n+1
 				owner = 0
-				if bs.owner != nil {
-					owner = bs.owner.info.ID
+				if bs.view.owner != nil {
+					owner = bs.view.owner.info.ID
 				}
 			}
 		}
@@ -364,7 +364,7 @@ func TestCreatedBufferDisposeLastWindow(t *testing.T) {
 		bs.buf.SetReadOnly(true)
 		h.e.enter(bs)
 		c := h.e.view
-		c.tabs = slices.DeleteFunc(c.tabs, func(o *bufferState) bool { return o == a })
+		c.tabs = slices.DeleteFunc(c.tabs, func(o *bufView) bool { return o == a })
 		a.owner = nil
 		id = uint64(bs.id)
 	})
@@ -612,9 +612,9 @@ func TestDiffStartAdoptStale(t *testing.T) {
 	h.keys(":fake.headdiff base<CR>")
 	h.waitMessage("headdiff buf=")
 	call := waitSplit(t, calls)
-	var buf *bufferState
+	var buf *bufView
 	h.e.do(func() {
-		buf = h.e.diff.pending.buf
+		buf = h.e.diff.pending.buf.view
 		buf.owner = h.clients()[0]
 	})
 	term := &exitTerm{fakeTerm: newFakeTerm()}

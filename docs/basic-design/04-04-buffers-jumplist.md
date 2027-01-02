@@ -15,6 +15,16 @@
 拡張機能は、画面に出ていないタブのバッファの複製も持ち続ける。
 たとえば LSP の拡張機能は、`textDocument/didOpen` の状態を保つ。
 
+`internal/editor` は、バッファを 2 つの型の組で表す（#1292）。
+
+| 型 | 持つもの |
+|---|---|
+| `bufferState` | 本文、パス、設定の値、診断、折りたたみなど、バッファに付くもの |
+| `bufView` | カーソルとモードを持つ `command.State` と、タブに持つ client（`owner`）。1 つの client が 1 つのバッファを見せている表示を表す |
+
+バッファと表示は 1 対 1 で、`newBuffer` が組で作る。
+`Editor.bufs` はバッファの並び、client のタブの並び（`clientView.tabs`）は表示の並びである。
+
 レジスターとその履歴、直前の検索、直前の `:s`、直前の `f`、ドットリピート、`@@` は、Vim と同じくエディタ全体で 1 つとする。
 これらの値は、全てのバッファの `command.State` が共有する `command.Shared` に置く（基本設計 4.5「client の間のレジスターの共有」）。
 
@@ -216,7 +226,7 @@ N を省いたときは、送り先にできるほかの編集の client が 1 �
 数えるのは、ポップアップの中の client と、`diff/start` が分割したペインの client を除いた client である。
 コマンドラインの補完（基本設計 7.4「コマンドラインの補完」）は、`:tab.send` と `:tab.sendall` の引数に、送り先にできるほかの client の番号を繋いだ順に出す。
 
-送るのは、バッファの持ち主（`bufferState.owner`）とタブの並びである。
+送るのは、表示の持ち主（`bufView.owner`）とタブの並びである。
 アンドゥの履歴と未保存の変更は `bufferState` が持つので変わらない。
 バッファは開いたままなので、拡張機能へ `buffer/close` も `buffer/open` も送らない。
 

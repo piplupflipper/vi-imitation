@@ -288,7 +288,7 @@ func TestDecorationsShiftWithEdit(t *testing.T) {
 	h.settle()
 	var bs *bufferState
 	h.e.do(func() {
-		bs = h.cur()
+		bs = h.cur().bufferState
 		h.e.setDecorations("x", ext.DecorationSetParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Decorations: []ext.Decoration{
 			{Range: ext.Range{Start: ext.Position{Line: 1}, End: ext.Position{Line: 1, Byte: 6}}, Style: ui.StyleKeyword},
 			{Range: ext.Range{Start: ext.Position{Line: 2}, End: ext.Position{Line: 2, Byte: 1}}, Style: ui.StyleString},
@@ -358,7 +358,7 @@ func TestDecorationsShiftKeys(t *testing.T) {
 			h.settle()
 			var bs *bufferState
 			h.e.do(func() {
-				bs = h.cur()
+				bs = h.cur().bufferState
 				h.e.setDecorations("x", ext.DecorationSetParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Decorations: tt.decs})
 			})
 			h.eventually("層を受け取る", func() bool { return bs.decoView != nil && len(bs.decoBuilds) == 0 })
@@ -387,7 +387,7 @@ func TestDecorationsShiftHiddenInInsert(t *testing.T) {
 	var bs *bufferState
 	set := func(extID string, hide bool, b int, style string) {
 		h.e.do(func() {
-			bs = h.cur()
+			bs = h.cur().bufferState
 			h.e.setDecorations(extID, ext.DecorationSetParams{
 				Buffer: bs.id, Version: ext.Version(bs.buf.Version()), HideModes: hideIn(hide),
 				Decorations: []ext.Decoration{{Range: ext.Range{Start: ext.Position{Line: 1, Byte: b}, End: ext.Position{Line: 1, Byte: b + 1}}, Style: style}},
@@ -425,7 +425,7 @@ func TestDecorationsDrawnAfterBuild(t *testing.T) {
 	h.settle()
 	var bs *bufferState
 	h.e.do(func() {
-		bs = h.cur()
+		bs = h.cur().bufferState
 		h.e.setDecorations("x", ext.DecorationSetParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Decorations: decoList(1)})
 	})
 	h.eventually("層を受け取る", func() bool { return bs.decoView != nil && len(bs.decoBuilds) == 0 })

@@ -38,7 +38,7 @@ import (
 type consoleState struct {
 	// out は、出力のバッファである（編集を禁止したファイルでないバッファ）。書き足し（view/append）と末尾の追従（tailState）は、
 	// テキストの部品の bs の代わりに out に当てる（floatState.textBuf）。
-	out *bufferState
+	out *bufView
 	// wrap は、出力を折り返しているときの末尾の追従の状態である（consolewrap.go。FR-503）。
 	wrap consoleWrap
 	// outFocus は、フォーカスを出力へ移している（キーを out が受ける）ことを表す。
@@ -90,7 +90,7 @@ func (e *Editor) newConsoleFloat(c ext.ViewComponent, extID string) *floatState 
 	con.out = e.newPopupBuffer(consoleOutputName, floatBufferText(lines), "", true)
 	con.out.state.Viewport = consoleOutViewport{f: f, r: e.renderer, ct: f.floatContent}
 	if len(decs) > 0 {
-		e.setPopupDecorations(con.out, decs)
+		e.setPopupDecorations(con.out.bufferState, decs)
 	}
 	con.out.state.SetCursor(buffer.Position{Line: con.out.buf.LineCount() - 1})
 	f.textEOL = len(c.Text) > 0 && c.Text[len(c.Text)-1] == '\n'
@@ -149,7 +149,7 @@ func (e *Editor) setConsoleContent(f *floatState, c ext.ViewComponent) {
 	}
 	f.textEOL = len(c.Text) > 0 && c.Text[len(c.Text)-1] == '\n'
 	f.decsOwned, f.followHeld = false, false
-	e.setPopupDecorations(out, decs)
+	e.setPopupDecorations(out.bufferState, decs)
 	f.con.prompt = c.Prompt
 }
 
@@ -369,7 +369,7 @@ func consoleInputText(s string) string {
 // consolePaste は、キーを受けているバッファ bs が、読み込んでいる client のフォーカスのある組の入力の行なら、貼り付けるテキスト text を
 // 入力の行の中身の形にして返す（consoleInputText）。ほかのバッファなら text のまま返す。handlePaste から呼ぶ。
 // 囲みの関数名と文字列の入力欄（FR-488）を出している間も、text のまま返す。改行は command.State.Paste が扱う（末尾の改行は捨てる）。
-func (e *Editor) consolePaste(bs *bufferState, text string) string {
+func (e *Editor) consolePaste(bs *bufView, text string) string {
 	if _, ok := bs.state.InputPrompt(); ok {
 		return text
 	}
@@ -456,8 +456,8 @@ func (e *Editor) toggleConsoleFocus(f *floatState) {
 }
 
 // consoleFocusBuffer は、書き足すテキストと入力の行の組 f で、キーを受ける方のバッファ（出力か入力の行）を返す。
-func (e *Editor) consoleFocusBuffer(f *floatState) *bufferState {
-	if f.con.outFocus && slices.Contains(e.bufs, f.con.out) {
+func (e *Editor) consoleFocusBuffer(f *floatState) *bufView {
+	if f.con.outFocus && slices.Contains(e.bufs, f.con.out.bufferState) {
 		return f.con.out
 	}
 	return f.bs

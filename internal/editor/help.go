@@ -93,7 +93,7 @@ func (e session) helpAction(bs *bufferState, ref editcmd.Ref, text string) (bool
 	default:
 		return false, nil
 	}
-	if err == nil && e.keyView() != bs {
+	if err == nil && e.keyView().bufferState != bs {
 		err = command.ErrBufferSwitched
 	}
 	return true, err
@@ -427,7 +427,7 @@ func (e session) openKeyList(group string, prefix []editcmd.Key) error {
 		}
 	}
 	if len(headings) > 0 {
-		e.setPopupDecorations(f.bs, headingDecorations(lines, headings))
+		e.setPopupDecorations(f.bs.bufferState, headingDecorations(lines, headings))
 		f.bs.state.SetCursor(buffer.Position{Line: headings[0] + 1})
 		f.grouped, f.groupedLine = true, headings[0]+1
 	}

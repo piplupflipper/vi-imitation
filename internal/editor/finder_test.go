@@ -112,7 +112,7 @@ func TestFinderPopup(t *testing.T) {
 		t.Errorf("<Esc> did not close the finder")
 	}
 	var name string
-	h.e.do(func() { name, mode = h.e.bufferName(h.cur()), h.cur().state.Mode() })
+	h.e.do(func() { name, mode = h.e.bufferName(h.cur().bufferState), h.cur().state.Mode() })
 	if name != "a.txt" || mode != command.ModeNormal {
 		t.Errorf("after closing the finder: buffer %q mode %v", name, mode)
 	}
@@ -148,7 +148,7 @@ func TestStandardFinder(t *testing.T) {
 	h.eventually("絞ったファイル", func() bool { return finderText(h.e) == gop+"sub/beta.go" })
 	h.keys("<CR>")
 	h.eventually("開いたファイル", func() bool {
-		return h.floatInLoop() == nil && h.e.bufferName(h.cur()) == filepath.Join("sub", "beta.go")
+		return h.floatInLoop() == nil && h.e.bufferName(h.cur().bufferState) == filepath.Join("sub", "beta.go")
 	})
 
 	if _, err := exec.LookPath("rg"); err == nil {
@@ -158,14 +158,14 @@ func TestStandardFinder(t *testing.T) {
 		h.eventually("検索の結果", func() bool { return finderText(h.e) == gop+"sub/beta.go:3:6: func Needle() {}" })
 		h.keys("<CR>")
 		h.eventually("一致の位置", func() bool {
-			return h.floatInLoop() == nil && h.e.bufferName(h.cur()) == filepath.Join("sub", "beta.go") && h.cur().state.Cursor() == buffer.Position{Line: 2, Byte: 5}
+			return h.floatInLoop() == nil && h.e.bufferName(h.cur().bufferState) == filepath.Join("sub", "beta.go") && h.cur().state.Cursor() == buffer.Position{Line: 2, Byte: 5}
 		})
 	}
 
 	h.keys("<Space>fb")
 	h.eventually("タブの一覧", func() bool { return finderText(h.e) == txt+"a.txt\n"+gop+"sub/beta.go" })
 	h.keys("a.t<CR>")
-	h.eventually("移ったタブ", func() bool { return h.floatInLoop() == nil && h.e.bufferName(h.cur()) == "a.txt" })
+	h.eventually("移ったタブ", func() bool { return h.floatInLoop() == nil && h.e.bufferName(h.cur().bufferState) == "a.txt" })
 
 	// finder.resume は、最後のファインダーを最後の入力で開き直す。
 	h.keys("<Space>fp")
@@ -305,11 +305,11 @@ func TestFinderMacro(t *testing.T) {
 	h.keys("qc<Space>ff")
 	h.eventually("記録中のファインダー", func() bool { return finderText(h.e) == "a.txt\nb.txt" })
 	h.keys("b.t<CR>")
-	h.eventually("開いた b.txt", func() bool { return h.floatInLoop() == nil && h.e.bufferName(h.cur()) == "b.txt" })
+	h.eventually("開いた b.txt", func() bool { return h.floatInLoop() == nil && h.e.bufferName(h.cur().bufferState) == "b.txt" })
 	h.keys("q:b a.txt<CR>")
-	h.eventually("a.txt", func() bool { return h.e.bufferName(h.cur()) == "a.txt" })
+	h.eventually("a.txt", func() bool { return h.e.bufferName(h.cur().bufferState) == "a.txt" })
 	h.keys("@c")
-	h.eventually("再生で開いた b.txt", func() bool { return h.floatInLoop() == nil && h.e.bufferName(h.cur()) == "b.txt" })
+	h.eventually("再生で開いた b.txt", func() bool { return h.floatInLoop() == nil && h.e.bufferName(h.cur().bufferState) == "b.txt" })
 	h.e.do(func() { text = h.e.findPath(filepath.Join(dir, "a.txt")).buf.Text() })
 	if text != "alpha" {
 		t.Errorf("a.txt after @c: %q", text)

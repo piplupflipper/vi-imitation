@@ -786,7 +786,7 @@ func TestPaneSelectionGoesToOpener(t *testing.T) {
 					t.Logf("history: %s", m.Text)
 				}
 				for _, b := range h.e.bufs {
-					t.Logf("buf %d %q owner=%v", b.id, b.path, b.owner != nil)
+					t.Logf("buf %d %q owner=%v", b.id, b.path, b.view.owner != nil)
 				}
 			})
 		}
@@ -946,7 +946,7 @@ func TestTextFollowsTail(t *testing.T) {
 		f.bs.state.SetCursor(buffer.Position{Line: 1})
 		h.e.setFloatContent(f, text(5))
 		got = append(got, f.bs.state.Cursor().Line)
-		h.e.closeBufferState(f.bs)
+		h.e.closeBufferState(f.bs.bufferState)
 	})
 	if !slices.Equal(got, []int{2, 1}) {
 		t.Errorf("cursor lines = %v, want [2 1]", got)

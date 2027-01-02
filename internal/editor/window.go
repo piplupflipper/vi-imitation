@@ -189,7 +189,7 @@ func (e *Editor) windowSnapshots() map[ext.WindowID]ext.WindowChangeParams {
 			return
 		}
 		bs := e.tab()
-		s, _ := e.diffOf(bs)
+		s, _ := e.diffOf(bs.bufferState)
 		id := windowIDOf(c)
 		left := 0
 		if !e.lineWrap() {

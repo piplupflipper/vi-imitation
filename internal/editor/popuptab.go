@@ -15,9 +15,9 @@ import (
 // ポップアップの中では閉じた範囲もすべて見せている（stateFolds）ので、戻してカーソルの行が隠れるときは、見えるまで開く。
 //
 // req: FR-468
-func (e *Editor) restoreTab(bs *bufferState, at int) {
+func (e *Editor) restoreTab(bs *bufView, at int) {
 	c := e.view
-	if slices.Contains(c.tabs, bs) || !slices.Contains(e.bufs, bs) {
+	if slices.Contains(c.tabs, bs) || !slices.Contains(e.bufs, bs.bufferState) {
 		return
 	}
 	c.tabs = slices.Insert(c.tabs, min(max(at, 0), len(c.tabs)), bs)
@@ -28,7 +28,7 @@ func (e *Editor) restoreTab(bs *bufferState, at int) {
 // floatAction は、ポップアップの Ex コマンドとキーの動作（ex.ActionPopup）を行う。bs は、コマンドを打ったバッファである。
 //
 // req: FR-68, FR-70
-func (e *Editor) floatAction(bs *bufferState, a ex.Action) (outcome, error) {
+func (e *Editor) floatAction(bs *bufView, a ex.Action) (outcome, error) {
 	switch a.Popup {
 	case ex.PopupFocus:
 		f := e.float
@@ -69,7 +69,7 @@ func (e *Editor) floatAction(bs *bufferState, a ex.Action) (outcome, error) {
 // ポップアップを閉じたら、タブの並びへ戻す。タブが 1 つだけなら縮めない。
 //
 // req: FR-70
-func (e *Editor) shrinkTab(bs *bufferState) error {
+func (e *Editor) shrinkTab(bs *bufView) error {
 	if f := e.float; f != nil && f.focused {
 		return errors.New("ポップアップの中では :popup を使えません")
 	}
@@ -81,7 +81,7 @@ func (e *Editor) shrinkTab(bs *bufferState) error {
 	if len(c.tabs) == 1 {
 		return errors.New("タブが 1 つだけなので、ポップアップへ縮められません")
 	}
-	var next *bufferState
+	var next *bufView
 	switch {
 	case e.alt != nil && e.alt != bs && e.alt.owner == c && slices.Contains(c.tabs, e.alt):
 		next = e.alt
@@ -92,7 +92,7 @@ func (e *Editor) shrinkTab(bs *bufferState) error {
 	}
 	e.enter(next)
 	c.tabs = slices.Delete(c.tabs, i, i+1)
-	f := &floatState{floatContent: &floatContent{kind: floatText, bs: bs}, title: e.bufferName(bs), shrunk: true, tabIndex: i, center: true, focused: true}
+	f := &floatState{floatContent: &floatContent{kind: floatText, bs: bs}, title: e.bufferName(bs.bufferState), shrunk: true, tabIndex: i, center: true, focused: true}
 	e.openFloat(f)
 	return nil
 }

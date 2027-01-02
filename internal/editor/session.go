@@ -39,8 +39,8 @@ func (e *Editor) on(c *clientView) session {
 func (e *Editor) here() session { return e.on(e.view) }
 
 // tab は、対象の client が選んでいるタブを返す。フォーカスのあるポップアップかペインの部品があれば、それを開いたときのタブである。
-func (e session) tab() *bufferState { return e.viewFields.tab() }
+func (e session) tab() *bufView { return e.viewFields.tab() }
 
 // keyView は、対象の client のキーを受けるバッファを返す。フォーカスのあるポップアップかペインの部品があれば、その部品のバッファで、
 // 無ければ選んでいるタブ（tab）である。
-func (e session) keyView() *bufferState { return e.cur }
+func (e session) keyView() *bufView { return e.cur }

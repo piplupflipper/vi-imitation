@@ -59,7 +59,7 @@ func newConsoleCompletion(input string) consoleCompletion {
 }
 
 // consoleLine は、組 f の入力の行の中身とカーソル（中身の長さまでに詰めたもの）を返す。
-func consoleLine(bs *bufferState) (string, int) {
+func consoleLine(bs *bufView) (string, int) {
 	text := bs.buf.Line(0)
 	return text, min(bs.state.Cursor().Byte, len(text))
 }

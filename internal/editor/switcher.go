@@ -81,8 +81,8 @@ func (f *floatState) withContent(ct *floatContent, fn func()) {
 }
 
 // buffers は、中身 ct のバッファ（入力の行、ファインダーの一覧、組の出力。無いものは除く）を返す。
-func (ct *floatContent) buffers() []*bufferState {
-	out := []*bufferState{ct.bs}
+func (ct *floatContent) buffers() []*bufView {
+	out := []*bufView{ct.bs}
 	if ct.list != nil {
 		out = append(out, ct.list)
 	}
@@ -93,7 +93,7 @@ func (ct *floatContent) buffers() []*bufferState {
 }
 
 // hasBuffer は、部品 f のどれかの中身（切り替えの部品なら、見えていない子を含む）が bs を出しているかを返す。
-func (f *floatState) hasBuffer(bs *bufferState) bool {
+func (f *floatState) hasBuffer(bs *bufView) bool {
 	for _, ct := range f.contents() {
 		if slices.Contains(ct.buffers(), bs) {
 			return true
@@ -104,8 +104,8 @@ func (f *floatState) hasBuffer(bs *bufferState) bool {
 
 // focusBuffer は、中身 ct のうち、キーを受ける方のバッファ（書き足すテキストと入力の行の組で出力へフォーカスを移していれば出力、
 // ほかは bs）を返す。
-func (e *Editor) focusBuffer(ct *floatContent) *bufferState {
-	if ct.con != nil && ct.con.outFocus && slices.Contains(e.bufs, ct.con.out) {
+func (e *Editor) focusBuffer(ct *floatContent) *bufView {
+	if ct.con != nil && ct.con.outFocus && slices.Contains(e.bufs, ct.con.out.bufferState) {
 		return ct.con.out
 	}
 	return ct.bs
@@ -271,7 +271,7 @@ func (e *Editor) moveChild(f *floatState, how string, n int) {
 
 // switcherOf は、読み込んでいる client で、バッファ bs がキーを受けている切り替えの部品（フォーカスのあるポップアップかペイン）を返す。
 // bs がその部品の選んでいる子のバッファ（書き足すテキストと入力の行の組では、出力と入力の行のどちらも）でなければ nil である。
-func (e *Editor) switcherOf(bs *bufferState) *floatState {
+func (e *Editor) switcherOf(bs *bufView) *floatState {
 	f := e.float
 	if f == nil || !f.focused || f.sw == nil || !slices.Contains(f.buffers(), bs) {
 		return nil
@@ -285,7 +285,7 @@ func (e *Editor) switcherOf(bs *bufferState) *floatState {
 // キーを受けるバッファが替わったら command.ErrBufferSwitched を返し、マクロの再生の残りを移った先のバッファで続けさせる。
 //
 // req: FR-269
-func (e *Editor) viewChildAction(bs *bufferState, ref editcmd.Ref, n int) (bool, error) {
+func (e *Editor) viewChildAction(bs *bufView, ref editcmd.Ref, n int) (bool, error) {
 	how, ok := strings.CutPrefix(ref.ID, input.ViewChildPrefix)
 	if !ref.Provider() || !ok {
 		return false, nil
@@ -409,8 +409,8 @@ func (e *Editor) closeContent(f *floatState, ct *floatContent) {
 	}
 	f.withContent(ct, func() { e.closePreview(f) })
 	for _, bs := range ct.buffers() {
-		if slices.Contains(e.bufs, bs) {
-			e.closeBufferState(bs)
+		if slices.Contains(e.bufs, bs.bufferState) {
+			e.closeBufferState(bs.bufferState)
 		}
 	}
 }

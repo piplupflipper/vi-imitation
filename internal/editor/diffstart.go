@@ -101,20 +101,20 @@ func (e *Editor) bufferUpdateRequest(ev *exthost.BufferUpdateRequest) {
 		// 拡張機能は、続けて diff/start を送って次のファイルと見比べる。中身だけの差し替えでは終えない（今までどおり差分を計算し直す）。
 		e.endDiff(bs, "版を差し替えました")
 	}
-	cursor := bs.state.Cursor()
+	cursor := bs.view.state.Cursor()
 	if ev.Params.Title != nil {
 		// 名前を替えたら、アンドゥの履歴を捨てる（u で前のファイルの中身に戻り、名前と中身が食い違わないため。PR #450 のレビューの推奨 1）。
 		// 同じ番号のまま中身を置き換え、拡張機能へ buffer/close と buffer/open を送り直す（replaceBuffer）。
 		b := buffer.New(ev.Params.Text)
 		b.SetFixEndOfLine(e.fixEOL)
 		b.SetReadOnly(bs.buf.ReadOnly())
-		e.replaceBuffer(bs, b)
+		e.replaceBuffer(bs.view, b)
 		bs.title = *ev.Params.Title
 	} else {
-		e.reload(bs, buffer.New(ev.Params.Text))
+		e.reload(bs.view, buffer.New(ev.Params.Text))
 	}
 	line := min(cursor.Line, bs.buf.LineCount()-1)
-	bs.state.SetCursor(buffer.Position{Line: line, Byte: min(cursor.Byte, len(bs.buf.Line(line)))})
+	bs.view.state.SetCursor(buffer.Position{Line: line, Byte: min(cursor.Byte, len(bs.buf.Line(line)))})
 	if ft := ev.Params.FileType; ft != nil && *ft != bs.fileType() {
 		d, _ := option.Lookup(option.FileType)
 		if err := (optionAccess{e: e, bs: bs}).Set(d, option.StringValue(*ft)); err != nil {
@@ -139,7 +139,7 @@ func (e *Editor) bufferDisposeRequest(ev *exthost.BufferDisposeRequest) {
 		_ = ev.ReplyError(err)
 		return
 	}
-	if o := bs.owner; o != nil && len(e.clients) == 1 && e.clients[0] == o && len(o.tabs) == 1 {
+	if o := bs.view.owner; o != nil && len(e.clients) == 1 && e.clients[0] == o && len(o.tabs) == 1 {
 		e.withView(o, func(e session) { e.enter(e.newUnnamedBuffer("")) })
 	}
 	e.closeBufferState(bs)
@@ -151,7 +151,7 @@ func (e *Editor) bufferDisposeRequest(ev *exthost.BufferDisposeRequest) {
 //
 // req: FR-64
 func (e *Editor) discardCreated(bs *bufferState, extID string) {
-	if bs != nil && extID != "" && bs.creator == extID && bs.owner == nil && slices.Contains(e.bufs, bs) {
+	if bs != nil && extID != "" && bs.creator == extID && bs.view.owner == nil && slices.Contains(e.bufs, bs) {
 		e.closeBufferState(bs)
 	}
 }
@@ -206,28 +206,28 @@ func (e *Editor) diffStart(extID string, p ext.DiffStartParams, reply func(error
 		}
 	}
 	switch {
-	case a.owner != nil && b.owner != nil:
-		if a.owner == b.owner {
+	case a.view.owner != nil && b.view.owner != nil:
+		if a.view.owner == b.view.owner {
 			return ext.DiffStartResult{}, fmt.Errorf("%s と %s は同じ client のタブです（見比べるには別の client のタブにしてください）", e.bufferName(a), e.bufferName(b))
 		}
-		e.startDiff(a, b)
+		e.startDiff(a.view, b.view)
 		switch {
-		case e.isDiffPane(a.owner, b.owner, true):
-			e.showDiffTab(a)
-		case e.isDiffPane(b.owner, a.owner, false):
-			e.showDiffTab(b)
+		case e.isDiffPane(a.view.owner, b.view.owner, true):
+			e.showDiffTab(a.view)
+		case e.isDiffPane(b.view.owner, a.view.owner, false):
+			e.showDiffTab(b.view)
 		}
 		return ext.DiffStartResult{}, nil
-	case a.owner == nil && b.owner == nil:
+	case a.view.owner == nil && b.view.owner == nil:
 		return ext.DiffStartResult{}, errNoTab
 	}
 	from, other, swap := a, b, false
-	if a.owner == nil {
+	if a.view.owner == nil {
 		from, other, swap = b, a, true
 	}
-	c := from.owner
+	c := from.view.owner
 	if pane := e.reusableDiffPane(c, swap); pane != nil {
-		e.diffReuse(pane, from, other, swap)
+		e.diffReuse(pane, from.view, other.view, swap)
 		return ext.DiffStartResult{}, nil
 	}
 	if err := e.splitForDiff(c, "", &diffPending{from: from, buf: other, swap: swap, ext: extID, reply: reply}); err != nil {
@@ -252,7 +252,7 @@ func (e *Editor) isDiffPane(c, o *clientView, left bool) bool {
 //
 // req: FR-509
 func (e *Editor) reusableDiffPane(o *clientView, left bool) *clientView {
-	inDiff := func(bs *bufferState) bool { s, _ := e.diffOf(bs); return s != nil }
+	inDiff := func(bs *bufView) bool { s, _ := e.diffOf(bs.bufferState); return s != nil }
 	for _, c := range slices.Backward(e.clients) {
 		if e.isDiffPane(c, o, left) && c.suspendID == 0 && !slices.ContainsFunc(c.tabs, inDiff) {
 			return c
@@ -267,7 +267,7 @@ func (e *Editor) reusableDiffPane(o *clientView, left bool) *clientView {
 // キーを打つ前の editor/state がファイルのバッファを返すようにする。
 //
 // req: FR-509
-func (e *Editor) diffReuse(c *clientView, from, other *bufferState, swap bool) {
+func (e *Editor) diffReuse(c *clientView, from, other *bufView, swap bool) {
 	e.withView(c, func(e session) { e.addTab(other) })
 	if swap {
 		e.startDiff(other, from)
@@ -283,7 +283,7 @@ func (e *Editor) diffReuse(c *clientView, from, other *bufferState, swap bool) {
 // （showSent と同じ扱い）。届いてまだ処理していないキーがあるときも、そのキーは今のタブへ打たれたものなので替えない。
 //
 // req: FR-509
-func (e *Editor) showDiffTab(bs *bufferState) {
+func (e *Editor) showDiffTab(bs *bufView) {
 	c := bs.owner
 	e.withView(c, func(e session) {
 		switch {
@@ -291,7 +291,7 @@ func (e *Editor) showDiffTab(bs *bufferState) {
 		case e.viewIdle() && e.handOverBlocked() == "" && !e.keys.has(c):
 			e.enter(bs)
 		default:
-			e.showLaterMessage(infoMessage(fmt.Sprintf("%s の見比べを始めました（入力の途中なのでタブは替えません）", e.bufferName(bs))))
+			e.showLaterMessage(infoMessage(fmt.Sprintf("%s の見比べを始めました（入力の途中なのでタブは替えません）", e.bufferName(bs.bufferState))))
 		}
 	})
 }
@@ -306,16 +306,16 @@ func (e *Editor) showDiffTab(bs *bufferState) {
 // Vim の dp は、窓が開いているほかのバッファによらず差分を送る。
 //
 // req: FR-510
-func (e *Editor) diffPutBlocked(bs, other *bufferState) error {
+func (e *Editor) diffPutBlocked(bs, other *bufView) error {
 	c := bs.owner
 	if c == nil || !c.diffSplit {
 		return nil
 	}
-	if !slices.ContainsFunc(c.tabs, func(t *bufferState) bool { s, _ := e.diffOf(t); return s == nil && t.creator == "" }) {
+	if !slices.ContainsFunc(c.tabs, func(t *bufView) bool { s, _ := e.diffOf(t.bufferState); return s == nil && t.creator == "" }) {
 		return nil
 	}
 	// 名前は最後に置く。割ったペインは狭く、長い名前を先に書くと、代わりの操作が画面からはみ出す。
-	return fmt.Errorf("ほかのタブがあるので差分を送りません（do で取り込めます: %s のペイン）", e.bufferName(other))
+	return fmt.Errorf("ほかのタブがあるので差分を送りません（do で取り込めます: %s のペイン）", e.bufferName(other.bufferState))
 }
 
 // diffDropStale は、繋ぐ client の印 token が diff/start の待ちのもので、待っているバッファが既に閉じたか別の client のタブなら、
@@ -328,7 +328,7 @@ func (e *Editor) diffDropStale(token string) {
 	if p == nil || p.buf == nil || token == "" || token != p.token {
 		return
 	}
-	if p.buf.owner != nil || !slices.Contains(e.bufs, p.buf) {
+	if p.buf.view.owner != nil || !slices.Contains(e.bufs, p.buf) {
 		e.dropPending(p)
 	}
 }
@@ -340,9 +340,9 @@ func (e *Editor) diffAdopt(token string) {
 	if p == nil || p.buf == nil || token == "" || token != p.token {
 		return
 	}
-	if p.buf.owner != nil || !slices.Contains(e.bufs, p.buf) {
+	if p.buf.view.owner != nil || !slices.Contains(e.bufs, p.buf) {
 		e.dropPending(p)
 		return
 	}
-	e.enter(p.buf)
+	e.enter(p.buf.view)
 }

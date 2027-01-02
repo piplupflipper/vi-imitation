@@ -14,7 +14,7 @@ import (
 // 一覧は出した時点の項目の写しで、窓を出している間のキーは一覧の操作にする（regListKey）。
 type regListState struct {
 	// bs は、一覧を出したバッファである。貼り付けはこのバッファの State に渡す。
-	bs *bufferState
+	bs *bufView
 	// entries は、一覧の項目（command.Registers.List）である。
 	entries []command.RegisterEntry
 	// pushes は、一覧を作ったときの command.Registers.Pushes である。貼るときに、履歴が変わっていないかを確かめる。
@@ -46,7 +46,7 @@ func (e *Editor) regListFits() bool {
 // openRegisterList は、バッファ bs のレジスターと履歴の一覧の窓を出す（:registers）。項目が無ければ errNoRegisters を返す。
 //
 // req: FR-54
-func (e *Editor) openRegisterList(bs *bufferState) error {
+func (e *Editor) openRegisterList(bs *bufView) error {
 	regs := bs.state.Registers()
 	entries := regs.List()
 	if len(entries) == 0 {

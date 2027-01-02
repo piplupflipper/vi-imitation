@@ -140,7 +140,7 @@ func TestDiffFoldClear(t *testing.T) {
 	h.e.do(func() {
 		s := h.e.diff.sessions[0]
 		h.checkDiffMask("消す前", ".......#--........", openB)
-		h.e.clearWithheld(s.bs[0])
+		h.e.clearWithheld(s.bs[0].bufferState)
 		if got := h.e.diffMask(0); got != openA {
 			t.Errorf("消した直後 = %s, want %s", got, openA)
 		}

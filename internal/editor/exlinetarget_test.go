@@ -115,7 +115,7 @@ func TestOutcomeNext(t *testing.T) {
 	h := start(t, Config{WorkDir: dir, CheckInterval: -1}, a, d)
 	h.e.do(func() {
 		from, to := h.e.findPath(a), h.e.findPath(d)
-		h.e.enter(to)
+		h.e.enter(to.view)
 		for _, tt := range []struct {
 			act  ex.Action
 			next *bufferState
@@ -125,12 +125,12 @@ func TestOutcomeNext(t *testing.T) {
 			{ex.Action{Kind: ex.ActionWrite}, nil},
 			{ex.Action{Kind: ex.ActionQuit}, nil},
 		} {
-			out, err := h.e.doAction(from, tt.act)
-			if err != nil || out.next != tt.next {
+			out, err := h.e.doAction(from.view, tt.act)
+			if err != nil || out.next.bufferOrNil() != tt.next {
 				t.Errorf("%+v: next = %v, err = %v, want %v", tt.act, out.next, err, tt.next)
 			}
 		}
-		if h.cur() != to || h.e.findPath(a) != nil {
+		if h.cur().bufferState != to || h.e.findPath(a) != nil {
 			t.Error("a.txt だけを閉じていない")
 		}
 	})

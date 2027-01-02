@@ -49,7 +49,7 @@ func markHide(m map[string]bool, extID string, hide bool) map[string]bool {
 }
 
 // inInsert は、バッファ bs を出している窓が、インサートモードかを返す（このファイルの doc の「窓のモード」）。
-func (bs *bufferState) inInsert() bool {
+func (bs *bufView) inInsert() bool {
 	return bs.state != nil && bs.state.Mode() == command.ModeInsert
 }
 

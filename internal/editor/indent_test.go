@@ -136,7 +136,7 @@ func TestOptionLayerAddedLater(t *testing.T) {
 	want := func(what, values string) {
 		t.Helper()
 		h.e.do(func() {
-			if got := indentValues(h.cur()); got != values {
+			if got := indentValues(h.cur().bufferState); got != values {
 				t.Errorf("%s: %s, want %s", what, got, values)
 			}
 		})
@@ -147,7 +147,7 @@ func TestOptionLayerAddedLater(t *testing.T) {
 	want(":set sw=3 の後", "true 3 2")
 	h.e.do(func() {
 		extWidth = 7
-		h.e.refreshOptionLayers(h.cur())
+		h.e.refreshOptionLayers(h.cur().bufferState)
 	})
 	want("足した段の値が後から届いた後", "true 3 2")
 	h.keys(":set filetype=go<CR>")
@@ -166,7 +166,7 @@ func TestEditorConfigDisabled(t *testing.T) {
 	h := start(t, Config{WorkDir: dir, Options: map[string]option.Value{option.EditorConfigEnabled: option.BoolValue(false)}}, "a.txt")
 	h.settle()
 	h.e.do(func() {
-		if got := indentValues(h.cur()); got != "false 8 8" {
+		if got := indentValues(h.cur().bufferState); got != "false 8 8" {
 			t.Errorf("%s, want false 8 8（.editorconfig を読まない）", got)
 		}
 	})
@@ -186,14 +186,14 @@ func TestEditorConfigReadOnOpen(t *testing.T) {
 	h.keys(":set sw=5<CR>")
 	h.settle()
 	h.e.do(func() {
-		if got := indentValues(h.cur()); got != "false 5 2" {
+		if got := indentValues(h.cur().bufferState); got != "false 5 2" {
 			t.Errorf("書き換えた後: %s, want false 5 2", got)
 		}
 	})
 	h.keys(":e<CR>")
 	h.settle()
 	h.e.do(func() {
-		if got := indentValues(h.cur()); got != "true 8 3" {
+		if got := indentValues(h.cur().bufferState); got != "true 8 3" {
 			t.Errorf(":e の後: %s, want true 8 3", got)
 		}
 	})
@@ -216,14 +216,14 @@ func TestFileTypeChangeReappliesLayers(t *testing.T) {
 	h.keys(":set ts=2<CR>:set filetype=go<CR>")
 	h.settle()
 	h.e.do(func() {
-		if got := indentValues(h.cur()); got != "false 0 2" {
+		if got := indentValues(h.cur().bufferState); got != "false 0 2" {
 			t.Errorf(":set filetype=go の後: %s, want false 0 2", got)
 		}
 	})
 	h.keys(":set filetype=python<CR>")
 	h.settle()
 	h.e.do(func() {
-		if got := indentValues(h.cur()); got != "true 2 2" {
+		if got := indentValues(h.cur().bufferState); got != "true 2 2" {
 			t.Errorf(":set filetype=python の後: %s, want true 2 2", got)
 		}
 	})
@@ -232,7 +232,7 @@ func TestFileTypeChangeReappliesLayers(t *testing.T) {
 	h.keys(":tab.new<CR>:set ts=5 noet<CR>:w b.dat<CR>")
 	h.settle()
 	h.e.do(func() {
-		if got := indentValues(h.cur()); got != "false 3 5" {
+		if got := indentValues(h.cur().bufferState); got != "false 3 5" {
 			t.Errorf(":w b.dat の後: %s, want false 3 5（.editorconfig の indent_size は当たり、:set で変えた noet と ts=5 は残る）", got)
 		}
 	})
@@ -258,7 +258,7 @@ func TestFileTypeChangeKeepsOtherSetValues(t *testing.T) {
 		h.keys(":tab.new<CR>:set sw=3 et ts=5 ai<CR>:w " + tt.name + "<CR>")
 		h.settle()
 		h.e.do(func() {
-			if got := indentValues(h.cur()); got != tt.want || !h.cur().option(option.IndentAuto).Bool() {
+			if got := indentValues(h.cur().bufferState); got != tt.want || !h.cur().option(option.IndentAuto).Bool() {
 				t.Errorf(":w %s の後: %s（indent.auto %v）, want %s", tt.name, got, h.cur().option(option.IndentAuto).Bool(), tt.want)
 			}
 		})
@@ -267,14 +267,14 @@ func TestFileTypeChangeKeepsOtherSetValues(t *testing.T) {
 	h.keys(":tab.new<CR>:set sw=3 et ts=5<CR>:set filetype=go<CR>")
 	h.settle()
 	h.e.do(func() {
-		if got := indentValues(h.cur()); got != "false 0 5" {
+		if got := indentValues(h.cur().bufferState); got != "false 0 5" {
 			t.Errorf(":set ft=go の後: %s, want false 0 5", got)
 		}
 	})
 	h.keys(":set filetype=c<CR>")
 	h.settle()
 	h.e.do(func() {
-		if got := indentValues(h.cur()); got != "true 3 5" {
+		if got := indentValues(h.cur().bufferState); got != "true 3 5" {
 			t.Errorf(":set ft=c の後: %s, want true 3 5（Neovim は et=1 sw=3 ts=5）", got)
 		}
 	})
@@ -282,7 +282,7 @@ func TestFileTypeChangeKeepsOtherSetValues(t *testing.T) {
 	h.keys(":set filetype=go<CR>:set sw=6<CR>")
 	h.settle()
 	h.e.do(func() {
-		if got := indentValues(h.cur()); got != "false 6 5" {
+		if got := indentValues(h.cur().bufferState); got != "false 6 5" {
 			t.Errorf(":set ft=go の後の :set sw=6: %s, want false 6 5", got)
 		}
 	})
@@ -296,14 +296,14 @@ func TestSetIndentOptions(t *testing.T) {
 	h.keys(":set et sw=2 ts=3 ai<CR>")
 	h.settle()
 	h.e.do(func() {
-		if got := indentValues(h.cur()); got != "true 2 3" || !h.cur().option(option.IndentAuto).Bool() {
+		if got := indentValues(h.cur().bufferState); got != "true 2 3" || !h.cur().option(option.IndentAuto).Bool() {
 			t.Errorf(":set et sw=2 ts=3 ai: %s", got)
 		}
 	})
 	h.keys(":set noexpandtab shiftwidth=0 tabstop=4 noautoindent<CR>")
 	h.settle()
 	h.e.do(func() {
-		if got := indentValues(h.cur()); got != "false 0 4" || h.cur().option(option.IndentAuto).Bool() {
+		if got := indentValues(h.cur().bufferState); got != "false 0 4" || h.cur().option(option.IndentAuto).Bool() {
 			t.Errorf(":set noexpandtab shiftwidth=0 tabstop=4 noautoindent: %s", got)
 		}
 	})

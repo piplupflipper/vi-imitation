@@ -426,7 +426,7 @@ func TestNoticePerBuffer(t *testing.T) {
 	h.settle()
 	h.e.do(func() {
 		a, b := h.e.findBuffer(1), h.e.findBuffer(2)
-		if h.cur() != a || a.buf.Text() != "" || b.buf.Text() != "B" || a.notice != "" || b.notice != "" {
+		if h.cur().bufferState != a || a.buf.Text() != "" || b.buf.Text() != "B" || a.notice != "" || b.notice != "" {
 			t.Errorf("(L)oad File の後: cur=%d a=%q b=%q notice=%q,%q", h.cur().id, a.buf.Text(), b.buf.Text(), a.notice, b.notice)
 		}
 	})

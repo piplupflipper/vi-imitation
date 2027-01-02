@@ -201,7 +201,7 @@ var (
 type foldArrival struct {
 	t    *testing.T
 	e    *Editor
-	bs   *bufferState
+	bs   *bufView
 	rng  *rand.Rand
 	late int // 一覧が届くまでのキーの数の上限
 	lose int // 0 でなければ、一覧は lose 回に 1 回届かない
@@ -236,7 +236,7 @@ func (a *foldArrival) key(k editcmd.Key) {
 	}
 	for len(a.due) > 0 && a.due[0] <= a.n {
 		a.e.setFolds("x", a.sent[0])
-		a.log = append(a.log, fmt.Sprintf("[一覧 %d → %s]", a.sent[0].Version, maskOf(a.bs)))
+		a.log = append(a.log, fmt.Sprintf("[一覧 %d → %s]", a.sent[0].Version, maskOf(a.bs.bufferState)))
 		a.due, a.sent = a.due[1:], a.sent[1:]
 	}
 	st := a.bs.state
@@ -252,12 +252,12 @@ func (a *foldArrival) keys(s string) {
 }
 
 func (a *foldArrival) fail(format string, args ...any) {
-	a.t.Fatalf("%s\nキー %s\n今の行 %q %s", fmt.Sprintf(format, args...), strings.Join(a.log, " "), bufLines(a.bs.buf), maskOf(a.bs))
+	a.t.Fatalf("%s\nキー %s\n今の行 %q %s", fmt.Sprintf(format, args...), strings.Join(a.log, " "), bufLines(a.bs.buf), maskOf(a.bs.bufferState))
 }
 
 // block は、行 line から n 個の、画面に 1 行で出すまとまり（foldBlock）の、最初の行と最後の行を返す。まとまりが足りなければ ok が false である。
 func (a *foldArrival) block(line, n int) (b foldBlock, ok bool) {
-	mask := maskOf(a.bs)
+	mask := maskOf(a.bs.bufferState)
 	for line > 0 && mask[line] == '-' {
 		line--
 	}

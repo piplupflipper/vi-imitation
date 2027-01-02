@@ -258,7 +258,7 @@ func checkFoldCursor(t *testing.T, seed uint64, count int) {
 			}
 		}
 		n := 0
-		h.foldRun(c, keys.String(), func(bs *bufferState) {
+		h.foldRun(c, keys.String(), func(bs *bufView) {
 			n++
 			st := bs.state
 			s, ok := bs.folds.ClosedAt(st.Cursor().Line)

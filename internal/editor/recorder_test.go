@@ -296,7 +296,7 @@ func TestRecorderResolveMoved(t *testing.T) {
 		text  string // 補完したバッファの中身
 	}{{false, "my_slow"}, {true, "my_slo"}} {
 		h := startInsertComplete(t, "\n", Config{})
-		var from, other *bufferState
+		var from, other *bufView
 		h.e.do(func() {
 			from = h.cur()
 			other = h.e.newUnnamedBuffer("other\n")

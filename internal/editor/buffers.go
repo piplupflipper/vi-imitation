@@ -53,8 +53,8 @@ var (
 // markJumpAt は、bs の位置 p をジャンプリストの末尾に足す（Vim の setpcmark）。
 // 先に、bs の State が処理中の操作で適用した変更を、ずらす対象として取り込む（commitChange）。
 // 記録した位置は、それより後の変更でずらす。
-func (e *Editor) markJumpAt(bs *bufferState, p buffer.Position) {
-	e.syncChanges(bs, bs.state.PendingChanges())
+func (e *Editor) markJumpAt(bs *bufView, p buffer.Position) {
+	e.syncChanges(bs.bufferState, bs.state.PendingChanges())
 	e.jumps = append(e.jumps, jumpEntry{buf: bs.id, pos: p})
 	if n := len(e.jumps); n > maxJumps {
 		e.jumps = append([]jumpEntry(nil), e.jumps[n-maxJumps:]...)
@@ -110,7 +110,7 @@ func (e *Editor) jumpListText() string {
 		text := ""
 		switch {
 		case bs == nil:
-		case bs == e.cur && j.pos.Line < bs.buf.LineCount():
+		case bs == e.cur.bufferState && j.pos.Line < bs.buf.LineCount():
 			text = strings.TrimLeft(bs.buf.Line(j.pos.Line), " \t")
 		default:
 			text = e.bufferName(bs)
@@ -172,7 +172,7 @@ func shiftMarkLine(p buffer.Position, ed buffer.Edit) buffer.Position {
 // navigator は、command.Navigator の実装である。バッファごとに 1 つ持ち、そのバッファの State へ渡す。
 type navigator struct {
 	e  *Editor
-	bs *bufferState
+	bs *bufView
 	// st は、この navigator を渡した State である。:e が bs の State を作り直した（replaceBuffer）かを、bs.state と比べて知る。
 	st *command.State
 }
@@ -218,12 +218,12 @@ func (n navigator) Navigate(a ex.Action, cursor buffer.Position) (buffer.Positio
 // 動作が、残りを続けない形で済んだ（lineStop）ら、lineStoppedError を返し、行の残りとマクロの残りのキーを止める。残りのキーも、利用者が手で打てば、
 // 頼んだ先の client かシェルに入り、このバッファには届かないためである。
 //
-// 起動したときの名前の無い空のバッファで :e すると、bufferState は同じまま buf と state を作り直す（replaceBuffer）。
+// 起動したときの名前の無い空のバッファで :e すると、bufferState と bufView は同じまま buf と state を作り直す（replaceBuffer）。
 // このときも、呼んだ State は捨てた State なので ErrBufferSwitched を返し、再生の残りを作り直した State で続ける。
 // 続けるバッファは、動作の結果（outcome の next）から決め、ErrBufferSwitched を表す switchedError で返す。
 func (n navigator) RunActions(acts []ex.Action, line *command.ExLine) (err error) {
 	e, bs := n.e, n.bs
-	e.syncChanges(bs, n.st.PendingChanges())
+	e.syncChanges(bs.bufferState, n.st.PendingChanges())
 	// 動作は、再生したキーで実行したコマンドのものである。移る理由をキーからの実行にする（switchTo。FR-154）。
 	e.keyActions++
 	defer func() { e.keyActions-- }()
@@ -276,8 +276,8 @@ func (n navigator) RunActions(acts []ex.Action, line *command.ExLine) (err error
 // 項目が最後の行より後ろを指していれば E19 を返す。
 //
 // ジャンプリストは要件定義の FR のどれにも当たらないので、req: の注釈は付けない（#142 の PR #150 のレビュー）。
-func (e *Editor) jumpBy(bs *bufferState, cursor buffer.Position, count int) (buffer.Position, bool, error) {
-	e.syncChanges(bs, bs.state.PendingChanges())
+func (e *Editor) jumpBy(bs *bufView, cursor buffer.Position, count int) (buffer.Position, bool, error) {
+	e.syncChanges(bs.bufferState, bs.state.PendingChanges())
 	e.cleanupJumps()
 	if n := len(e.jumps); n > 0 && e.jumpIdx == n && e.jumps[n-1].buf == bs.id && e.jumps[n-1].pos.Line == cursor.Line {
 		// 末尾の次を指していて、末尾の項目が現在の行なら、その項目を消す（G<C-o> の後の 3<C-o> などで Vim 9.1 と同じ結果になる）。
@@ -306,22 +306,22 @@ func (e *Editor) jumpBy(bs *bufferState, cursor buffer.Position, count int) (buf
 		// 最後の行より後ろを指す項目（dG で消した行の中の項目）へは移らない。指す位置はその項目のままにする（Vim 9.1 と同じ）。
 		return buffer.Position{}, false, errInvalidMarkLine
 	}
-	if target == bs {
+	if target == bs.bufferState {
 		return j.pos, true, nil
 	}
-	if target.owner != nil && target.owner != e.view {
+	if target.view.owner != nil && target.view.owner != e.view {
 		// その client が入力の途中なら、タブもカーソルも替えない（focusOwner）。
-		if e.focusOwner(target) {
-			target.state.JumpTo(j.pos)
+		if e.focusOwner(target.view) {
+			target.view.state.JumpTo(j.pos)
 		}
 		return buffer.Position{}, false, nil
 	}
-	if target.owner == nil {
-		e.addTab(target)
+	if target.view.owner == nil {
+		e.addTab(target.view)
 	}
 	e.alt = bs
-	e.switchTo(target)
-	target.state.JumpTo(j.pos)
+	e.switchTo(target.view)
+	target.view.state.JumpTo(j.pos)
 	return buffer.Position{}, false, command.ErrBufferSwitched
 }
 
@@ -332,7 +332,7 @@ func (e *Editor) jumpBy(bs *bufferState, cursor buffer.Position, count int) (buf
 // bs がどのタブでもなければ、読み込んでいる client の新しいタブにする（FR-113）。
 //
 // req: FR-62, FR-113
-func (e *Editor) enter(bs *bufferState) outcome {
+func (e *Editor) enter(bs *bufView) outcome {
 	if e.cur == bs {
 		return movedTo(bs)
 	}
@@ -357,7 +357,7 @@ func (e *Editor) enter(bs *bufferState) outcome {
 		if bs.owner.suspendID != 0 {
 			where += "（fg で戻れます）" // suspendedNote を、知らせに収まる長さにしたものである（FR-455）
 		}
-		return handedOff(e.bufferName(bs), " は "+where+"なので")
+		return handedOff(e.bufferName(bs.bufferState), " は "+where+"なので")
 	}
 	if bs.owner == nil {
 		e.addTab(bs)
@@ -375,7 +375,7 @@ func (e *Editor) enter(bs *bufferState) outcome {
 // 返す値は、enter のものである。
 //
 // req: FR-08, FR-98
-func (e *Editor) gotoBuffer(from, target *bufferState) outcome {
+func (e *Editor) gotoBuffer(from, target *bufView) outcome {
 	if target == from {
 		return outcome{}
 	}
@@ -383,15 +383,15 @@ func (e *Editor) gotoBuffer(from, target *bufferState) outcome {
 }
 
 // alternate は、<C-^> の移り先を返す。n が 0 より大きければ番号 n のバッファ、そうでなければ裏のバッファである。
-func (e *Editor) alternate(n int) (*bufferState, error) {
+func (e *Editor) alternate(n int) (*bufView, error) {
 	if n > 0 {
 		bs := e.findBuffer(ext.BufferID(n))
 		if bs == nil {
 			return nil, fmt.Errorf("E92: バッファ %d が見つかりません", n)
 		}
-		return bs, nil
+		return bs.view, nil
 	}
-	if e.alt == nil || e.findBuffer(e.alt.id) != e.alt {
+	if e.alt == nil || e.findBuffer(e.alt.id) != e.alt.bufferState {
 		return nil, errNoAlternate
 	}
 	return e.alt, nil
@@ -400,7 +400,7 @@ func (e *Editor) alternate(n int) (*bufferState, error) {
 // bufferAction は、:ls、:b、:bn、:bp を行う。
 //
 // req: FR-08
-func (e *Editor) bufferAction(bs *bufferState, a ex.Action) (outcome, error) {
+func (e *Editor) bufferAction(bs *bufView, a ex.Action) (outcome, error) {
 	switch a.Buffer {
 	case ex.BufferList:
 		e.message = infoMessage(e.bufferList())
@@ -433,16 +433,17 @@ func (e *Editor) bufferAction(bs *bufferState, a ex.Action) (outcome, error) {
 
 // bufferArg は、:b と :bd の引数（ex.Action の Count の番号か Text の名前）に当たるバッファを返す。
 // 引数が無ければ nil を返す。番号のバッファが無ければ E86 を返す。
-func (e *Editor) bufferArg(a ex.Action) (*bufferState, error) {
+func (e *Editor) bufferArg(a ex.Action) (*bufView, error) {
 	switch {
 	case a.Count > 0:
 		target := e.findBuffer(ext.BufferID(a.Count))
 		if target == nil {
 			return nil, fmt.Errorf("E86: バッファ %d はありません", a.Count)
 		}
-		return target, nil
+		return target.view, nil
 	case a.Text != "":
-		return e.bufferByName(a.Text)
+		target, err := e.bufferByName(a.Text)
+		return target.viewOrNil(), err
 	}
 	return nil, nil
 }
@@ -461,7 +462,7 @@ func (e *Editor) bufferArg(a ex.Action) (*bufferState, error) {
 // カーソルが bs にあれば、閉じた後にカーソルのあるバッファを outcome の next に入れて返す。
 //
 // req: FR-08, FR-16, FR-64
-func (e *Editor) deleteBuffer(bs *bufferState, a ex.Action) (outcome, error) {
+func (e *Editor) deleteBuffer(bs *bufView, a ex.Action) (outcome, error) {
 	target, err := e.bufferArg(a)
 	if err != nil {
 		return outcome{}, err
@@ -477,7 +478,7 @@ func (e *Editor) deleteBuffer(bs *bufferState, a ex.Action) (outcome, error) {
 	}
 	here := e.cur == bs
 	p := e.leavePaneToClose()
-	e.closeBufferState(target)
+	e.closeBufferState(target.bufferState)
 	if p != nil {
 		e.returnToPane(p)
 	}
@@ -558,12 +559,12 @@ func (e *Editor) bufferList() string {
 		}
 		cur, active, mod := ' ', 'h', ' '
 		switch bs {
-		case e.cur:
+		case e.cur.bufferOrNil():
 			cur = '%'
-		case e.alt:
+		case e.alt.bufferOrNil():
 			cur = '#'
 		}
-		if o := bs.owner; o != nil && e.viewOf(o).cur == bs {
+		if o := bs.view.owner; o != nil && e.viewOf(o).cur.bufferOrNil() == bs {
 			active = 'a'
 		}
 		if bs.buf.Modified() {
@@ -571,12 +572,12 @@ func (e *Editor) bufferList() string {
 		}
 		head := fmt.Sprintf("%3d %c%c %c \"%s\"", bs.id, cur, active, mod, e.bufferName(bs))
 		pad := max(40-ui.StringWidth(head, 8), 1)
-		line := fmt.Sprintf("%s%sline %d", head, strings.Repeat(" ", pad), bs.state.Cursor().Line+1)
+		line := fmt.Sprintf("%s%sline %d", head, strings.Repeat(" ", pad), bs.view.state.Cursor().Line+1)
 		switch {
-		case bs.owner == nil:
+		case bs.view.owner == nil:
 			line += " [タブなし]"
-		case bs.owner != e.view:
-			line += " [" + ownerName(bs) + "]"
+		case bs.view.owner != e.view:
+			line += " [" + ownerName(bs.view) + "]"
 		}
 		lines = append(lines, line)
 	}

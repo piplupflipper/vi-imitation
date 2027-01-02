@@ -162,7 +162,7 @@ func (bs *bufferState) shiftSnippets(ch buffer.Change) {
 // 利用者のキーでない編集（applyExternal）は、カーソルと本文の両端を同じ規則でずらすので、カーソルを範囲の外へ出さない。
 //
 // req: FR-495
-func (bs *bufferState) settleSnippets() {
+func (bs *bufView) settleSnippets() {
 	if bs.snips == nil {
 		return
 	}
@@ -195,7 +195,7 @@ func (bs *bufferState) topSnippet() *snippetSession {
 // 次の入力位置があれば、移動を始める。
 //
 // req: FR-494, FR-495
-func (e *Editor) insertSnippet(bs *bufferState, body *snippet.Snippet, start, end int) {
+func (e *Editor) insertSnippet(bs *bufView, body *snippet.Snippet, start, end int) {
 	cur := bs.state.Cursor()
 	p := planSnippet(bs.state, body, bs.buf.Line(cur.Line), start, cur.Byte, end)
 	base := buffer.Position{Line: cur.Line, Byte: start}
@@ -236,7 +236,7 @@ func (p *snippetPlan) at(base buffer.Position, off int) buffer.Position {
 
 // placed は、版 before のバッファ bs へ変更 p を行った直後に、本文が base に入り、カーソルが最初の入力位置にあるかを返す。
 // 入れられなかったときの失敗は、State の結果が知らせる。
-func (p *snippetPlan) placed(bs *bufferState, base buffer.Position, before uint64) bool {
+func (p *snippetPlan) placed(bs *bufView, base buffer.Position, before uint64) bool {
 	return bs.state.Cursor() == p.at(base, p.Stops[0].Start) && (bs.buf.Version() != before || p.Text == "")
 }
 
@@ -279,7 +279,7 @@ var (
 //     文字を消すキー（<BS>、<Del>、<C-w> など）は、選んだ文字列だけを消す
 //
 // req: FR-494, FR-495
-func (e session) snippetKey(bs *bufferState, k editcmd.Key) bool {
+func (e session) snippetKey(bs *bufView, k editcmd.Key) bool {
 	st := bs.state
 	if bs.snips == nil || st.Replaying() {
 		return false
@@ -304,7 +304,7 @@ func (e session) snippetKey(bs *bufferState, k editcmd.Key) bool {
 // 最後の入力位置へ移ったら、移動を終える。
 //
 // req: FR-495
-func (bs *bufferState) jumpSnippet(dir int) bool {
+func (bs *bufView) jumpSnippet(dir int) bool {
 	st := bs.state
 	for i, s := range slices.Backward(bs.snips) {
 		to := s.next(dir)
@@ -328,7 +328,7 @@ func (bs *bufferState) jumpSnippet(dir int) bool {
 // after は、呼び出し側が続けて元のキーとして解釈させるキーで、マクロの記録の、消すキーの列の後ろに残す。
 //
 // req: FR-494
-func (bs *bufferState) clearSnippetText(after ...editcmd.Key) bool {
+func (bs *bufView) clearSnippetText(after ...editcmd.Key) bool {
 	ed, ok := bs.takeSnippetText()
 	if ok {
 		bs.state.SubstituteSnippet(ed, after...)
@@ -337,7 +337,7 @@ func (bs *bufferState) clearSnippetText(after ...editcmd.Key) bool {
 }
 
 // takeSnippetText は、いまの入力位置の文字列を選んだ状態なら、選んだ状態を解き、その文字列を消す変更を返す。
-func (bs *bufferState) takeSnippetText() (command.SnippetEdit, bool) {
+func (bs *bufView) takeSnippetText() (command.SnippetEdit, bool) {
 	s := bs.topSnippet()
 	if s == nil || !s.selected || s.lost || s.version != bs.buf.Version() || s.stops[s.cur].start != bs.state.Cursor() {
 		return command.SnippetEdit{}, false
@@ -355,7 +355,7 @@ func (bs *bufferState) takeSnippetText() (command.SnippetEdit, bool) {
 // snippetPaste は、端末からの貼り付けを入れる前に、いまの入力位置の文字列を選んだ状態なら消す（打った文字と同じく置き換える）。
 //
 // req: FR-494
-func (e session) snippetPaste(bs *bufferState) {
+func (e session) snippetPaste(bs *bufView) {
 	bs.settleSnippets()
 	if ed, ok := bs.takeSnippetText(); ok {
 		_ = e.handleResult(bs, bs.state.InsertSnippet(ed)) // 失敗は handleResult が知らせる
@@ -365,7 +365,7 @@ func (e session) snippetPaste(bs *bufferState) {
 // snippetHighlights は、バッファ bs の、選んだ状態の既定の文字列に付ける色（ビジュアルモードの選択と同じ色）を返す。無ければ nil である。
 //
 // req: FR-494
-func (bs *bufferState) snippetHighlights() []ui.Highlight {
+func (bs *bufView) snippetHighlights() []ui.Highlight {
 	s := bs.topSnippet()
 	if s == nil || !s.selected || s.lost || s.version != bs.buf.Version() || s.stops[s.cur].start != bs.state.Cursor() ||
 		bs.state.Mode() != command.ModeInsert {

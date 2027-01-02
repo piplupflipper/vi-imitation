@@ -24,7 +24,7 @@ import (
 type waitScreen struct {
 	// home は、カーソルのあるタブ（ポップアップかペインの中で始めたなら、その下のタブ）、homePath は、そのファイルのパスである。
 	// 名前の無い空のバッファは、別のファイルを開くときに使い回すので、パスも比べる（stays）。
-	home     *bufferState
+	home     *bufView
 	homePath string
 	// from は、フォーカスのあったポップアップかペインである。無ければ nil。comp は、そこで打った部品の client である（typedComp）。
 	from *floatState
@@ -47,7 +47,7 @@ type screenState struct {
 // shownScreen は、利用者に見えている画面である。cur と path は、カーソルのあるバッファと、そのファイルのパス、float は、フォーカスのある
 // ポップアップである。
 type shownScreen struct {
-	cur   *bufferState
+	cur   *bufView
 	path  string
 	float *floatState
 }
@@ -79,9 +79,9 @@ func (s *waitScreen) changed(now screenState) bool {
 }
 
 // screenOf は、バッファ bs で始めた待ち s について、client c の今の画面と、bs の状態を返す。
-func (e *Editor) screenOf(c *clientView, bs *bufferState, s *waitScreen) screenState {
+func (e *Editor) screenOf(c *clientView, bs *bufView, s *waitScreen) screenState {
 	v := e.viewOf(c)
-	now := screenState{shownScreen{cur: v.cur}, waitedBuffer{open: slices.Contains(e.bufs, bs)}}
+	now := screenState{shownScreen{cur: v.cur}, waitedBuffer{open: slices.Contains(e.bufs, bs.bufferState)}}
 	if v.cur != nil {
 		now.path = v.cur.path
 	}
@@ -101,7 +101,7 @@ func (e *Editor) screenOf(c *clientView, bs *bufferState, s *waitScreen) screenS
 type waitTarget struct {
 	// ext は拡張機能の ID、opened は、その拡張機能が editor/open で最後に移ったタブである。
 	ext    string
-	opened *bufferState
+	opened *bufView
 }
 
 // stays は、待ち s の後の残りを、client c のカーソルのある画面で続けてよいかを返す。
@@ -115,7 +115,7 @@ type waitTarget struct {
 //
 // req: FR-19, FR-81
 func (e *Editor) stays(c *clientView, s *waitScreen, to waitTarget) bool {
-	expects := func(bs *bufferState) bool {
+	expects := func(bs *bufView) bool {
 		return bs == s.home && bs.path == s.homePath || to.opened != nil && bs == to.opened
 	}
 	v := e.viewOf(c)
@@ -151,7 +151,7 @@ func (e *Editor) noteWaits() {
 // 印を付けるのは、利用者に見えているものが替わったときだけである。カーソルのある画面が別のファイルに替わった後は、裏の bs が変わっても、
 // 利用者はその画面を見て打っている。裏の変化は、残りを続けるか（moved）の判断だけに使う。
 // 続けられる替わり方（ポップアップが閉じて下のタブに戻った、待ちの相手が移った）でも、印を付けない。印を付ける替わり方なら true を返す。
-func (e *Editor) noteWait(c *clientView, bs *bufferState, s *waitScreen, moved func() bool) bool {
+func (e *Editor) noteWait(c *clientView, bs *bufView, s *waitScreen, moved func() bool) bool {
 	if c.detached {
 		return false
 	}

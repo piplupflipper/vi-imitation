@@ -115,7 +115,7 @@ type previewState struct {
 	stop func() bool
 	// bs は、出しているバッファである。owned なら、このプレビューのために作ったバッファで、替えるときと閉じるときに閉じる。
 	// owned でなければ、開いているバッファをそのまま出している。source は、bs の中身の出どころ（previewSource）である。
-	bs     *bufferState
+	bs     *bufView
 	owned  bool
 	source string
 	// line は、色を付ける行（0 から）で、負なら付けない。title は見出し、note は中身を出さない理由である。
@@ -135,7 +135,7 @@ type previewState struct {
 
 // forget は、閉じたバッファ bs をプレビューに出していれば、出していないことにする。次の描画で出し直す。
 func (p *previewState) forget(bs *bufferState) {
-	if p.bs != bs {
+	if p.bs.bufferOrNil() != bs {
 		return
 	}
 	p.bs, p.owned, p.source, p.key, p.focus = nil, false, "", "", false
@@ -354,22 +354,22 @@ func (e *Editor) loadPreview(c *clientView, f *floatState, gen uint64, pv *ext.V
 			line = *pv.Line
 		}
 		source := e.previewSource(pv)
-		if p.bs != nil && p.source == source && slices.Contains(e.bufs, p.bs) {
+		if p.bs != nil && p.source == source && slices.Contains(e.bufs, p.bs.bufferState) {
 			e.movePreviewLine(f, key, line, pv)
 			return
 		}
-		var open *bufferState
+		var open *bufView
 		if pv.Buffer != nil {
-			open = e.findBuffer(*pv.Buffer)
+			open = e.findBuffer(*pv.Buffer).viewOrNil()
 			if open == nil {
 				e.setPreview(f, key, previewContent{note: fmt.Sprintf("バッファ %d は開いていません", *pv.Buffer)}, nil, source)
 				return
 			}
 		} else if bs := e.findPath(e.absPath(pv.Path)); bs != nil && !bs.popup {
-			open = bs
+			open = bs.view
 		}
 		if open != nil {
-			e.setPreview(f, key, previewContent{line: line, title: e.previewTitle(e.bufferName(open), open.path, line)}, open, source)
+			e.setPreview(f, key, previewContent{line: line, title: e.previewTitle(e.bufferName(open.bufferState), open.path, line)}, open, source)
 			return
 		}
 		path := e.absPath(pv.Path)
@@ -420,7 +420,7 @@ func (e *Editor) movePreviewLine(f *floatState, key string, line int, pv *ext.Vi
 	p.line, p.anchored = line, false
 	name := ""
 	if p.bs.path == "" {
-		name = e.bufferName(p.bs)
+		name = e.bufferName(p.bs.bufferState)
 	}
 	path := p.bs.path
 	if p.owned && pv.Path != "" {
@@ -455,7 +455,7 @@ type previewContent struct {
 // open が nil でなければ、開いているバッファ open をそのまま出す。そうでなく content.note が空なら、content.text を中身にした
 // 編集を禁止したファイルでないバッファを作る（ファイルの種類 content.fileType で拡張機能が起動して構文の色を付ける）。
 // フォーカスがプレビューにあれば、一覧へ戻してから替える。
-func (e *Editor) setPreview(f *floatState, key string, content previewContent, open *bufferState, source string) {
+func (e *Editor) setPreview(f *floatState, key string, content previewContent, open *bufView, source string) {
 	p := &f.preview
 	e.dropPreviewBuffer(f)
 	p.key, p.pending, p.loading = key, "", false
@@ -475,7 +475,7 @@ func (e *Editor) setPreview(f *floatState, key string, content previewContent, o
 		bs := e.newPopupBuffer(previewBufferName(content.title), content.text, content.fileType, true)
 		bs.state.Viewport = previewViewport{f: f, r: e.renderer}
 		if len(content.decorations) > 0 {
-			e.setPopupDecorations(bs, content.decorations)
+			e.setPopupDecorations(bs.bufferState, content.decorations)
 		}
 		p.bs, p.owned, p.line = bs, true, content.line
 		if content.dir {
@@ -504,8 +504,8 @@ func (e *Editor) dropPreviewBuffer(f *floatState) {
 	}
 	bs, owned := p.bs, p.owned
 	p.bs, p.owned, p.source = nil, false, ""
-	if owned && bs != nil && slices.Contains(e.bufs, bs) {
-		e.closeBufferState(bs)
+	if owned && bs != nil && slices.Contains(e.bufs, bs.bufferState) {
+		e.closeBufferState(bs.bufferState)
 	}
 }
 
@@ -531,7 +531,7 @@ func (e *Editor) togglePreviewFocus(f *floatState) error {
 		e.leavePreview(f)
 		return nil
 	}
-	if p.bs == nil || !slices.Contains(e.bufs, p.bs) {
+	if p.bs == nil || !slices.Contains(e.bufs, p.bs.bufferState) {
 		return errors.New("プレビューに中身がありません")
 	}
 	if !p.owned {
@@ -566,7 +566,7 @@ func (e *Editor) uiPreview(f *floatState) *ui.Preview {
 	p := &f.preview
 	out := &ui.Preview{ID: p.id, Title: p.title, Note: p.note, Line: -1, Focused: p.focus}
 	bs := p.bs
-	if bs == nil || !slices.Contains(e.bufs, bs) {
+	if bs == nil || !slices.Contains(e.bufs, bs.bufferState) {
 		out.Focused = false
 		return out
 	}
@@ -615,7 +615,7 @@ func (e *Editor) previewScrollAction(bs *bufferState, ref editcmd.Ref, n int) bo
 		return false
 	}
 	f := e.float
-	if f == nil || !f.focused || (f.bs != bs && (!f.preview.focus || f.preview.bs != bs)) {
+	if f == nil || !f.focused || (f.bs.bufferState != bs && (!f.preview.focus || f.preview.bs.bufferOrNil() != bs)) {
 		return true
 	}
 	e.scrollPreview(f, how, max(n, 1))
@@ -632,7 +632,7 @@ func (e *Editor) previewInsertKey(f *floatState, k editcmd.Key) bool {
 	if !ok {
 		return false
 	}
-	return e.previewScrollAction(f.bs, b.Ref, 1)
+	return e.previewScrollAction(f.bs.bufferState, b.Ref, 1)
 }
 
 // scrollPreview は、部品 f のプレビューを、how（page-down、page-up、down、up）の向きと単位で n 回スクロールする（FR-159）。
@@ -651,7 +651,7 @@ func (e *Editor) previewInsertKey(f *floatState, k editcmd.Key) bool {
 // req: FR-159
 func (e *Editor) scrollPreview(f *floatState, how string, n int) {
 	p := &f.preview
-	if !e.previewShown(f) || p.bs == nil || !slices.Contains(e.bufs, p.bs) {
+	if !e.previewShown(f) || p.bs == nil || !slices.Contains(e.bufs, p.bs.bufferState) {
 		return
 	}
 	sub := previewViewport{f: f, r: e.renderer}.sub()

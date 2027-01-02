@@ -52,7 +52,7 @@ func (e *Editor) frame() *ui.Frame {
 		Text:             bs.buf,
 		LineLayout:       e.lineLayout(bs, false), // 空白の記号を描くかは bufferFrame が決め直す
 		Margins:          e.marginsFor(bs.state),
-		Name:             bufferTitle(cur),
+		Name:             bufferTitle(cur.bufferState),
 		Modified:         cur.buf.Modified(),
 		ReadOnly:         cur.buf.ReadOnly(),
 		FileType:         cur.fileType(),
@@ -60,7 +60,7 @@ func (e *Editor) frame() *ui.Frame {
 		Cursor:           bs.state.Cursor(),
 		CommandLine:      st.CommandLine(),
 		CommandLineType:  st.CommandLineType(),
-		Completion:       e.here().wildMenuFrame(cur),
+		Completion:       e.here().wildMenuFrame(cur.bufferState),
 		InsertCompletion: e.here().uiInsertMenu(),
 		CommandLinePopup: e.cmdlinePopup(),
 		Input:            stateInput(st),
@@ -71,7 +71,7 @@ func (e *Editor) frame() *ui.Frame {
 		Signs:            bs.uiSigns(),
 		Gutter:           bs.uiGutter(),
 		Tabs:             e.uiTabs(),
-		Diff:             e.uiDiff(bs),
+		Diff:             e.uiDiff(bs.bufferState),
 		ExtParts:         e.statusParts.contents,
 	}
 	f.InsertCompletionDoc = e.here().uiInsertDoc() // 補完の候補の説明の窓（FR-427）
@@ -154,14 +154,14 @@ func (e *Editor) bufferFrame() *ui.Frame {
 	f.Wrap = e.lineWrap()
 	bs := e.tab()
 	f.LineLayout = e.lineLayout(bs, true)
-	f.Virtual = e.flashGhosts(bs, f.Virtual) // 消した囲み（FR-489）
-	f.Folds = e.shownFolds(bs)
+	f.Virtual = e.flashGhosts(bs.bufferState, f.Virtual) // 消した囲み（FR-489）
+	f.Folds = e.shownFolds(bs.bufferState)
 	f.Search = e.uiSearch()
-	f.Highlights = append(bs.snippetHighlights(), e.flashHighlights(bs)...) // 選んだ状態の既定の文字列（FR-494）
+	f.Highlights = append(bs.snippetHighlights(), e.flashHighlights(bs.bufferState)...) // 選んだ状態の既定の文字列（FR-494）
 	f.Progress = e.uiProgress()
-	f.Scrollbar = e.uiScrollbar(bs, f.Search)
+	f.Scrollbar = e.uiScrollbar(bs.bufferState, f.Search)
 	f.Intro = e.uiIntro()
-	f.Band = e.uiBand(bs)
+	f.Band = e.uiBand(bs.bufferState)
 	e.here().incSearchFrame(f)
 	return f
 }
@@ -276,7 +276,7 @@ func (e *Editor) lineWrap() bool {
 // どれも、バッファの窓がインサートモードなら、インサートモードの窓で描かない一覧を除いた表を使う（hidemode.go。FR-382）。
 //
 // req: FR-161, FR-170, FR-234, FR-367, FR-382, FR-388
-func (e *Editor) lineLayout(bs *bufferState, onScreen bool) ui.LineLayout {
+func (e *Editor) lineLayout(bs *bufView, onScreen bool) ui.LineLayout {
 	l := ui.LineLayout{
 		TabStop:    bs.tabWidth(),
 		Whitespace: onScreen && e.options.Get(option.WhitespaceShow).Bool(),
@@ -312,7 +312,7 @@ func onScreen(st *command.State) bool {
 // タブ文字の幅は、どちらの数え方も、State のバッファ（bs）の設定の今の値（tab.width。FR-161）で数える。描画（Frame.TabStop）と同じ値である。
 type screenLines struct {
 	e  *Editor
-	bs *bufferState
+	bs *bufView
 	st *command.State
 }
 

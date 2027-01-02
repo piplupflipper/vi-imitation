@@ -213,7 +213,7 @@ func (h *harness) edit(start, end buffer.Position, text string) {
 		if err != nil {
 			h.t.Fatal(err)
 		}
-		h.e.commitChange(bs, ch)
+		h.e.commitChange(bs.bufferState, ch)
 	})
 }
 

@@ -400,7 +400,7 @@ func TestExLineLostBuffer(t *testing.T) {
 		during          func(h *harness, path, d string) // 書き出しの間にイベントループで行うこと
 	}{
 		{"タブが替わり、:q で閉じた", "w|q|1d|w", "a.txt を閉じたので、残りを実行していません: 1d|w", "a.txt", func(h *harness, _, d string) {
-			h.e.withView(h.e.findClient(2), func(session) { h.e.enter(h.e.findPath(d)) })
+			h.e.withView(h.e.findClient(2), func(session) { h.e.enter(h.e.findPath(d).view) })
 		}},
 		{"書き出すバッファが閉じた", "w|1d|w", "a.txt を閉じたので、残りを実行していません: 1d|w", "a.txt", func(h *harness, path, _ string) {
 			h.e.closeBufferState(h.e.findPath(path))

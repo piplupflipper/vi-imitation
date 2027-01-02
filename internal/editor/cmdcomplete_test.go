@@ -46,7 +46,7 @@ func (h *harness) cmdline() string {
 func (h *harness) menu() string {
 	var s string
 	h.e.do(func() {
-		m := h.e.here().wildMenuFrame(h.cur())
+		m := h.e.here().wildMenuFrame(h.cur().bufferState)
 		if m == nil {
 			return
 		}
@@ -64,7 +64,7 @@ func (h *harness) waitCmdline(what, line, menu string) {
 	h.t.Helper()
 	h.settle()
 	h.eventually(what, func() bool {
-		m := h.e.here().wildMenuFrame(h.cur())
+		m := h.e.here().wildMenuFrame(h.cur().bufferState)
 		got := ""
 		if m != nil {
 			items := slices.Clone(m.Items)
@@ -120,7 +120,7 @@ func TestCmdlineCompleteFull(t *testing.T) {
 	h.keys("<CR>")
 	h.settle()
 	var name string
-	h.e.do(func() { name = h.e.bufferName(h.cur()) })
+	h.e.do(func() { name = h.e.bufferName(h.cur().bufferState) })
 	if name != "sp ace.txt" {
 		t.Errorf("開いたバッファ = %q", name)
 	}
@@ -185,7 +185,7 @@ func TestCmdlineCompleteEnter(t *testing.T) {
 			h := startCompletion(t, completionFiles, map[string]option.Value{option.CommandLinePopup: option.BoolValue(popup)})
 			state := func() (mode command.Mode, name string) {
 				h.settle()
-				h.e.do(func() { mode, name = h.cur().state.Mode(), h.e.bufferName(h.cur()) })
+				h.e.do(func() { mode, name = h.cur().state.Mode(), h.e.bufferName(h.cur().bufferState) })
 				return mode, name
 			}
 			wantOpened := func(what, want string) {
@@ -277,7 +277,7 @@ func TestCmdlineCompleteEnterLongest(t *testing.T) {
 	h.keys("<Esc>:e alp<Tab><CR>")
 	h.settle()
 	var name string
-	h.e.do(func() { name = h.e.bufferName(h.cur()) })
+	h.e.do(func() { name = h.e.bufferName(h.cur().bufferState) })
 	if name != "alp" {
 		t.Errorf(":e alp<Tab><CR> のバッファ = %q", name)
 	}
@@ -303,7 +303,7 @@ func TestCmdlineCompleteMacro(t *testing.T) {
 	}
 	h.keys(":e beta.txt<CR>@a")
 	h.settle()
-	h.e.do(func() { reg = h.e.bufferName(h.cur()) })
+	h.e.do(func() { reg = h.e.bufferName(h.cur().bufferState) })
 	if reg != "alpha.txt" {
 		t.Errorf("@a の後のバッファ = %q", reg)
 	}
@@ -444,7 +444,7 @@ func TestCmdlineCompleteTypeahead(t *testing.T) {
 	h.keys(":e alpi<Tab><CR>")
 	h.settle()
 	var name string
-	h.e.do(func() { name = h.e.bufferName(h.cur()) })
+	h.e.do(func() { name = h.e.bufferName(h.cur().bufferState) })
 	if name != "alpine.md" || h.text() != "pine" {
 		t.Fatalf("まとめて送った :e alpi<Tab><CR> のバッファ = %q（%q）", name, h.text())
 	}
@@ -466,7 +466,7 @@ func TestCmdlineCompleteTypeahead(t *testing.T) {
 	})
 	h.keys("<Esc>:tab.new<CR><Space>e")
 	h.settle()
-	h.e.do(func() { name = h.e.bufferName(h.cur()) })
+	h.e.do(func() { name = h.e.bufferName(h.cur().bufferState) })
 	if name != "alpine.md" {
 		t.Errorf("キーマップの :e alpi<Tab><CR> のバッファ = %q", name)
 	}
@@ -502,7 +502,7 @@ func TestCmdlineCompleteSlowFiles(t *testing.T) {
 	h.keys("<CR>")
 	h.settle()
 	var name string
-	h.e.do(func() { name = h.e.bufferName(h.cur()) })
+	h.e.do(func() { name = h.e.bufferName(h.cur().bufferState) })
 	if name != "alpha2.go" {
 		t.Fatalf("集め終えた後に実行した <CR> のバッファ = %q", name)
 	}

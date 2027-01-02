@@ -50,7 +50,7 @@ func TestFoldOpensOnExtensionMove(t *testing.T) {
 			h.keys("/2 b<CR>ll")
 			h.settle()
 			var a *bufferState
-			h.e.do(func() { a = h.cur() })
+			h.e.do(func() { a = h.cur().bufferState })
 			b := strings.Replace(a.path, "a.txt", "b.txt", 1)
 			h.keys(":e " + b + "<CR>")
 			h.settle()
@@ -83,7 +83,7 @@ func TestFoldBackFromPopup(t *testing.T) {
 		h := startFoldMove(t)
 		h.settle()
 		var a *bufferState
-		h.e.do(func() { a = h.cur() })
+		h.e.do(func() { a = h.cur().bufferState })
 		h.keys(":e " + strings.Replace(a.path, "a.txt", "b.txt", 1) + "<CR><C-^>:popup<CR>" + tc.move + tc.back)
 		h.settle()
 		h.e.do(func() {
@@ -108,7 +108,7 @@ func TestFoldExternalEditKeepsClosed(t *testing.T) {
 		h.e.do(func() {
 			bs := h.cur()
 			r := buffer.Range{Start: buffer.Position{Line: l1, Byte: b1}, End: buffer.Position{Line: l2, Byte: b2}}
-			_, err = h.e.applyExternal(bs, buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{{Range: r, Text: text}}})
+			_, err = h.e.applyExternal(bs.bufferState, buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{{Range: r, Text: text}}})
 		})
 		if err != nil {
 			h.t.Fatal(err)

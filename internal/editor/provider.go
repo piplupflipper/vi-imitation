@@ -127,11 +127,11 @@ func (x *extQuery) providerOperator(ref editcmd.Ref, b *buffer.Buffer, q command
 func (x *extQuery) diagnosticAction(id string, b *buffer.Buffer) (done bool, err error) {
 	switch id {
 	case input.ProviderDiagnosticList:
-		x.e.showDiagnosticList([]*bufferState{x.bs})
+		x.e.showDiagnosticList([]*bufferState{x.bs.bufferState})
 	case input.ProviderDiagnosticListAll:
 		x.e.showDiagnosticList(x.e.bufs)
 	case input.ProviderDiagnosticNext, input.ProviderDiagnosticPrev:
-		pos, ok := nextDiagnostic(x.bs, x.bs.state.Cursor(), id == input.ProviderDiagnosticNext)
+		pos, ok := nextDiagnostic(x.bs.bufferState, x.bs.state.Cursor(), id == input.ProviderDiagnosticNext)
 		if !ok {
 			return true, errors.New("診断がありません")
 		}

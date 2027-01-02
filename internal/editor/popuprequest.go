@@ -197,14 +197,14 @@ func (e *Editor) viewClose(ev *exthost.ViewClose) {
 // req: FR-30, FR-19, FR-68
 func (e *Editor) showPopup(p ext.PopupShowParams) {
 	bs := e.findBuffer(p.Buffer)
-	if bs == nil || bs.owner == nil || uint64(p.Version) != bs.buf.Version() || bs.state.Cursor() != fromExtPos(p.Position) {
+	if bs == nil || bs.view.owner == nil || uint64(p.Version) != bs.buf.Version() || bs.view.state.Cursor() != fromExtPos(p.Position) {
 		return
 	}
-	e.withView(bs.owner, func(e session) {
-		if e.cur != bs {
+	e.withView(bs.view.owner, func(e session) {
+		if e.cur.bufferOrNil() != bs {
 			return
 		}
-		if m := e.popupMark; m.state == bs.state && m.keys != bs.state.KeysFed() {
+		if m := e.popupMark; m.state == bs.view.state && m.keys != bs.view.state.KeysFed() {
 			return
 		}
 		if e.inFocusedPopup() {
@@ -216,7 +216,7 @@ func (e *Editor) showPopup(p ext.PopupShowParams) {
 			text = ui.MarkdownText(text)
 		}
 		if f := e.openTextFloat("", text, false); f != nil {
-			f.keys, f.trackKeys = bs.state.KeysFed(), true
+			f.keys, f.trackKeys = bs.view.state.KeysFed(), true
 		}
 	})
 }

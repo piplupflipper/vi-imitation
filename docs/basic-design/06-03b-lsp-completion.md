@@ -625,7 +625,7 @@ blink.cmp の確定（`completion/accept/init.lua` の `accept`）も、確定�
 
 1. 入れる文字列と範囲には、一覧のときのものを使う。解決で得るのは説明と追加の編集だけである
 2. 確定のキーの `KeyHook` の中で、待つかどうかに依らず、記録だけを、一覧のときの文字列と範囲から作った列に置き換える（`SubstituteKey(record, nil)`）。このとき記録に入るのは、その時点の打ち足しで決まる `<BS>` と `<Del>` の数と、入れる文字列である
-3. 待った後に入れるキーは、`command.State` のメソッド `InsertKeysUnrecorded` で、記録せずに解釈させる。入れた後に、`syncChanges(bs, bs.state.PendingChanges())` で、まだ送っていない変更を拡張機能へ送る。追加の編集（`ApplyInInsert`）の変更も、同じ呼び出しで送る
+3. 待った後に入れるキーは、`command.State` のメソッド `InsertKeysUnrecorded` で、記録せずに解釈させる。入れた後に、`syncChanges` で、まだ送っていない変更（`State.PendingChanges`）を拡張機能へ送る。追加の編集（`ApplyInInsert`）の変更も、同じ呼び出しで送る
 4. 待つ間に届いたこの client のキーは、列に残してあり（`keyAllowed`）、候補を入れた後にふつうの `Feed` で処理する。このため、記録では、置き換えた列の後ろに並ぶ
 5. 待った後に確定をやめたとき（確定の手順 2）は、記録の置き換えを取り消し、置き換えた列を記録の末尾から取り除く（`command.State.DropRecordedTail`）
 

@@ -217,7 +217,7 @@ func (e session) listTabs() []ext.ListTab {
 		for _, bs := range c.tabs {
 			out = append(out, ext.ListTab{
 				// client の番号は、本体のほかの表示（ownerName の「client N のタブです」など）と同じ ClientInfo.ID である（PR #249 のレビューの必須 3）。
-				Buffer: bs.id, Path: bs.path, Name: e.bufferName(bs), Client: uint64(c.info.ID),
+				Buffer: bs.id, Path: bs.path, Name: e.bufferName(bs.bufferState), Client: uint64(c.info.ID),
 				Own: c == e.view, Current: bs == cur,
 				Modified: bs.buf.Modified(), ReadOnly: bs.buf.ReadOnly(),
 			})

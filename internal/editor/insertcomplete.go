@@ -79,7 +79,7 @@ type insertCompletion struct {
 	comp complete.State
 	// bs は、補完を受けているバッファである。line と lineVersion は、comp が見ているカーソルの行と、それを覚えたときの版である。
 	// ほかの編集で行がずれても、同じ行を追う（trackLine）。
-	bs          *bufferState
+	bs          *bufView
 	line        int
 	lineVersion uint64
 	// ans は、comp に当てている答えである（Apply した答え。Item.Index は ans.items の添字）。
@@ -155,7 +155,7 @@ type insertResolveTag struct {
 type resolveWait struct {
 	heldInput
 	ic    *insertCompletion
-	bs    *bufferState
+	bs    *bufView
 	plan  acceptPlan
 	timer *time.Timer
 }
@@ -182,20 +182,20 @@ func (e *Editor) completionProvider(bs *bufferState) (string, bool) {
 // その client のタブのバッファで、インサートモードで、マクロとドットリピートの再生中でなく、行ごとの同時の入力の間でなく、
 // 編集を禁止しておらず、拡張機能へ送っていて、completion.enabled が真で、補完の提供者かスニペット（FR-492）があり、
 // フォーカスのあるポップアップが無いときである。
-func (e session) insertCompleteActive(bs *bufferState) bool {
+func (e session) insertCompleteActive(bs *bufView) bool {
 	if !e.insertQueryTarget(bs) {
 		return false
 	}
-	if e.snippetTable(bs) != nil {
+	if e.snippetTable(bs.bufferState) != nil {
 		return true
 	}
-	_, ok := e.completionProvider(bs)
+	_, ok := e.completionProvider(bs.bufferState)
 	return ok
 }
 
 // insertQueryTarget は、対象の client のカーソルのあるバッファ bs が、インサートモードの補完とシグネチャ（insertsig.go）の
 // 問い合わせを受ける場面かを返す（FR-421、FR-429）。提供者の有無は見ない。insertCompleteActive の doc の条件のうち、提供者のほかの全部である。
-func (e session) insertQueryTarget(bs *bufferState) bool {
+func (e session) insertQueryTarget(bs *bufView) bool {
 	if bs == nil || bs != e.keyView() || bs.popup || bs.owner != e.view || (e.float != nil && e.float.focused) {
 		return false
 	}
@@ -207,7 +207,7 @@ func (e session) insertQueryTarget(bs *bufferState) bool {
 }
 
 // insertState は、対象の client の補完の状態を、バッファ bs のものとして返す。無いか別のバッファのものなら作り直す。
-func (e session) insertState(bs *bufferState) *insertCompletion {
+func (e session) insertState(bs *bufView) *insertCompletion {
 	ic := e.icomp
 	if ic != nil && ic.bs == bs {
 		return ic
@@ -219,7 +219,7 @@ func (e session) insertState(bs *bufferState) *insertCompletion {
 	ic = &insertCompletion{bs: bs, line: cur.Line, lineVersion: bs.buf.Version()}
 	opts, ed := insertCompleteOptions, e.Editor // opts は状態と一緒に残るので、session を持たせない
 	opts.Local = func(text string, at int, invoked bool) []complete.Item {
-		ic.snips = ed.snippetTable(bs)
+		ic.snips = ed.snippetTable(bs.bufferState)
 		if ic.snips == nil || !ic.localOn {
 			return nil
 		}
@@ -249,9 +249,9 @@ func (ic *insertCompletion) dropResolves() {
 
 // trackLine は、ic が見ている行を、覚えた版から今までの編集でずらし、カーソルの行と同じかを返す。
 // 同じなら、ずらした行と今の版を覚え直す。ずらせない（覚えている変更より古い）か、行が消されたときは false である。
-func (ic *insertCompletion) trackLine(bs *bufferState) bool {
+func (ic *insertCompletion) trackLine(bs *bufView) bool {
 	cur := bs.state.Cursor()
-	l, ok := shiftLine(bs, ic.line, ic.lineVersion)
+	l, ok := shiftLine(bs.bufferState, ic.line, ic.lineVersion)
 	if !ok || l != cur.Line {
 		return false
 	}
@@ -318,8 +318,8 @@ func (e session) insertCompleteAfterKey() {
 // 問い合わせの間で重ならないようにする（#679）。
 //
 // req: FR-420
-func (e session) requestInsertCompletion(ic *insertCompletion, bs *bufferState, trig complete.Trigger) {
-	extID, ok := e.completionProvider(bs)
+func (e session) requestInsertCompletion(ic *insertCompletion, bs *bufView, trig complete.Trigger) {
+	extID, ok := e.completionProvider(bs.bufferState)
 	if !ok {
 		ic.comp.DropPending()
 		return
@@ -388,7 +388,7 @@ func (e session) insertCompleted(t insertCompleteTag, r *exthost.QueryResult) {
 	}
 	cur := bs.state.Cursor()
 	text := bs.buf.Line(cur.Line)
-	if l, ok := shiftLine(bs, t.line, t.version); !ok || l != cur.Line || !ic.comp.Asked(text, cur.Byte) {
+	if l, ok := shiftLine(bs.bufferState, t.line, t.version); !ok || l != cur.Line || !ic.comp.Asked(text, cur.Byte) {
 		return
 	}
 	pos := ext.Position{Line: t.line, Byte: cur.Byte}
@@ -429,7 +429,7 @@ func isCancelled(err error) bool {
 const codeRequestCancelled = -32800
 
 // insertMenuShown は、対象の client で、バッファ bs の補完の一覧を出しているかを返す。
-func (e session) insertMenuShown(ic *insertCompletion, bs *bufferState) bool {
+func (e session) insertMenuShown(ic *insertCompletion, bs *bufView) bool {
 	if ic == nil || ic.bs != bs || ic.waiting || !e.insertCompleteActive(bs) {
 		return false
 	}
@@ -445,7 +445,7 @@ func (e session) insertMenuShown(ic *insertCompletion, bs *bufferState) bool {
 // 候補を選んだ後にほかの編集で行が変わり、一覧を出さなくなっていたら、確定のキーは、改行などにせずに確定をやめる（changedBeforeAccept）。
 //
 // req: FR-420, FR-423, FR-424, FR-426, FR-427
-func (e session) insertCompleteKey(bs *bufferState, k editcmd.Key) bool {
+func (e session) insertCompleteKey(bs *bufView, k editcmd.Key) bool {
 	st := bs.state
 	if st.Replaying() || !e.insertCompleteActive(bs) {
 		return false
@@ -490,7 +490,7 @@ func (e session) insertCompleteKey(bs *bufferState, k editcmd.Key) bool {
 			ic.comp.Reset(bs.buf.Line(cur.Line), cur.Byte)
 			ic.line, ic.lineVersion = cur.Line, bs.buf.Version()
 		}
-		if e.snippetTable(bs) != nil {
+		if e.snippetTable(bs.bufferState) != nil {
 			ic.localOn = true
 			ic.comp.Invoke(bs.buf.Line(cur.Line), cur.Byte)
 		}
@@ -622,7 +622,7 @@ func (e session) insertResolved(t insertResolveTag, r *exthost.QueryResult) {
 // 提供者のスニペットの候補（FR-496）は、ほかの提供者の候補と同じ経路で入れる。本文を読めなければ、何も入れずに理由を知らせる。
 //
 // req: FR-424, FR-425, FR-426, FR-494, FR-496
-func (e session) acceptInsertCompletion(ic *insertCompletion, bs *bufferState) {
+func (e session) acceptInsertCompletion(ic *insertCompletion, bs *bufView) {
 	ans := ic.ans
 	ic.doc.reset()
 	p := ic.comp.Accept()
@@ -694,7 +694,7 @@ func completionInsertText(s string) string {
 }
 
 // startResolveWait は、確定した候補の解決の答えを、resolveTimeout まで待ち始める（FR-425）。
-func (e session) startResolveWait(ic *insertCompletion, bs *bufferState, plan acceptPlan) {
+func (e session) startResolveWait(ic *insertCompletion, bs *bufView, plan acceptPlan) {
 	ed, c, stop := e.Editor, e.view, e.stop
 	w := &resolveWait{ic: ic, bs: bs, plan: plan}
 	ic.waiting = true
@@ -796,11 +796,11 @@ func completionNotice(kinds completionNoticeKind, offscreen string) string {
 //  7. スニペットの候補なら、入力位置の移動を始める（startSnippet）
 //
 // req: FR-424, FR-425, FR-426, FR-436, FR-496
-func (e session) insertCandidate(bs *bufferState, plan acceptPlan, entry *resolveEntry, inFeed, timedOut bool) {
+func (e session) insertCandidate(bs *bufView, plan acceptPlan, entry *resolveEntry, inFeed, timedOut bool) {
 	st := bs.state
 	ic := e.icomp
 	cur := st.Cursor()
-	start, end, ok := e.candidateRange(bs, plan, cur)
+	start, end, ok := e.candidateRange(bs.bufferState, plan, cur)
 	if !ok {
 		if inFeed {
 			st.SubstituteKey(nil, nil)
@@ -830,7 +830,7 @@ func (e session) insertCandidate(bs *bufferState, plan acceptPlan, entry *resolv
 		}
 	}
 	replace := buffer.Range{Start: buffer.Position{Line: cur.Line, Byte: start}, End: buffer.Position{Line: cur.Line, Byte: end}}
-	shifted, ok := shiftCompletionEdits(bs, edits, version, replace)
+	shifted, ok := shiftCompletionEdits(bs.bufferState, edits, version, replace)
 	if !ok {
 		shifted, dropped = nil, true
 	}
@@ -878,7 +878,7 @@ func (e session) insertCandidate(bs *bufferState, plan acceptPlan, entry *resolv
 				st.ShiftPositions(func(p buffer.Position) (buffer.Position, bool) { return shiftKept(p, ch.Edits) })
 			}
 			if !inFeed {
-				e.syncChanges(bs, st.PendingChanges())
+				e.syncChanges(bs.bufferState, st.PendingChanges())
 			}
 			if offscreen != "" {
 				kinds |= noticeOffscreen
@@ -987,7 +987,7 @@ func (e session) offscreenEdits(edits []buffer.Edit) string {
 		return ""
 	}
 	top, bot := e.renderer.Top(), e.renderer.Botline()
-	folds := e.shownFolds(e.tab()) // 閉じた範囲の隠した行も、見えていないものとして数える（FR-465）
+	folds := e.shownFolds(e.tab().bufferState) // 閉じた範囲の隠した行も、見えていないものとして数える（FR-465）
 	first, delta, outside := -1, 0, false
 	for _, ed := range edits {
 		l := ed.Range.Start.Line

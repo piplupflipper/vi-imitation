@@ -39,7 +39,7 @@ var errShellBusy = errors.New("E319: 外部のコマンドの実行中です")
 // shellJob は、実行中の外部のコマンドである。イベントループの goroutine だけが触る。
 type shellJob struct {
 	// bs は、コマンドを打ったバッファである。終わったら、このバッファの State の FinishShell に結果を渡す。
-	bs *bufferState
+	bs *bufView
 	// client は、コマンドを打った client である。実行中は、この client のキーだけを列に残す（keyAllowed）。
 	client *clientView
 	// waitScreen は、コマンドを打ったときのカーソルのある画面である（shellMoved）。
@@ -77,7 +77,7 @@ type shellJob struct {
 // shellReplaced は、バッファ bs の内容を別のファイルのものに置き換える前に呼ぶ（replaceBuffer）。bs で外部のコマンドを実行していれば、
 // 出力を入れず、残りのキーを続けないことを覚える（shellStop）。
 func (e *Editor) shellReplaced(bs *bufferState) {
-	if job := e.shell; job != nil && job.bs == bs {
+	if job := e.shell; job != nil && job.bs.bufferState == bs {
 		job.replaced = true
 	}
 }
@@ -157,7 +157,7 @@ type shellOutcome struct {
 // 始めたら nil を返し、再生の残り replay を引き受ける。始められなければ、その理由を返し、replay は引き受けない。呼び出し側が終える（endReplay）。
 //
 // req: FR-81, FR-168
-func (e *Editor) startShell(bs *bufferState, req *ex.ShellRequest, replay []command.ReplaySegment) error {
+func (e *Editor) startShell(bs *bufView, req *ex.ShellRequest, replay []command.ReplaySegment) error {
 	// :terminal.popup（FR-168）は、端末多重化ソフトの中ならポップアップで動かし、外部のコマンドの実行（e.shell）として持たない。
 	// 外なら、下の :! と同じ経路で動かす。
 	if req.Popup && e.startPopupShell(bs, req, replay) {
@@ -278,9 +278,9 @@ func (e *Editor) shellFinished(o shellOutcome) {
 // キーマップの展開の残り（heldInput）は続けない。外部のコマンドの実行の間に止めていたもの（shellJob.heldInput）は
 // 呼び出し側が resumeInput で続ける。:terminal.popup は外部のコマンドの実行として持たず、止めていないので、続けるものが無い。
 func (e *Editor) finishShellRequest(
-	bs *bufferState, req *ex.ShellRequest, out []byte, status int, err, stop error, replay []command.ReplaySegment,
+	bs *bufView, req *ex.ShellRequest, out []byte, status int, err, stop error, replay []command.ReplaySegment,
 ) bool {
-	if !slices.Contains(e.bufs, bs) {
+	if !slices.Contains(e.bufs, bs.bufferState) {
 		bs, stop = e.cur, cmp.Or(err, stop)
 	} else if ferr := e.handleResult(bs, bs.state.FinishShell(req, out, status, err)); ferr != nil {
 		_ = e.cur.state.AbortReplay(replay, ferr) // ferr は handleResult が知らせたので、結果は使わない

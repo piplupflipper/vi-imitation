@@ -41,7 +41,7 @@ func TestVisualInsertExternalEdit(t *testing.T) {
 			h.e.do(func() {
 				bs := h.cur()
 				tx := buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{tt.edit}}
-				if _, err := h.e.applyExternal(bs, tx); err != nil {
+				if _, err := h.e.applyExternal(bs.bufferState, tx); err != nil {
 					t.Error(err)
 				}
 			})

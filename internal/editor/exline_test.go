@@ -276,7 +276,7 @@ func TestExLineAfterElevatedSave(t *testing.T) {
 		h.eventually("権限を上げる問い", func() bool { return h.e.confirming.prompt != nil })
 		p.keys("y")
 		j := p.job()
-		h.e.do(func() { h.e.withView(h.e.findClient(2), func(session) { h.e.enter(h.e.findPath(other)) }) })
+		h.e.do(func() { h.e.withView(h.e.findClient(2), func(session) { h.e.enter(h.e.findPath(other).view) }) })
 		setMode(t, filepath.Dir(path), 0o700)
 		_ = os.Remove(path)
 		if err := os.WriteFile(path, j.Commands[0].Input, 0o600); err != nil {

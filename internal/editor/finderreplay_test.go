@@ -229,7 +229,7 @@ func TestFinderSelectReplayCloseOnSelect(t *testing.T) {
 		t.Errorf("開いた先の行 = %d（開いた後に j が働いて 2 行目のはず）", line+1)
 	}
 	h.e.do(func() {
-		if got := h.e.findPath(filepath.Join(dir, "a.txt")).state.Cursor().Line; got != 0 {
+		if got := h.e.findPath(filepath.Join(dir, "a.txt")).view.state.Cursor().Line; got != 0 {
 			t.Errorf("a.txt の行 = %d（j は開く前の a.txt で働かないはず）", got+1)
 		}
 	})

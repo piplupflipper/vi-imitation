@@ -184,8 +184,8 @@ func (h *harness) noDetachedOwner() {
 	h.t.Helper()
 	h.e.do(func() {
 		for _, bs := range h.e.bufs {
-			if bs.owner != nil && (bs.owner.detached || !slices.Contains(h.clients(), bs.owner)) {
-				h.t.Errorf("%s の持ち主が外した client %d のまま", h.e.bufferName(bs), bs.owner.info.ID)
+			if bs.view.owner != nil && (bs.view.owner.detached || !slices.Contains(h.clients(), bs.view.owner)) {
+				h.t.Errorf("%s の持ち主が外した client %d のまま", h.e.bufferName(bs), bs.view.owner.info.ID)
 			}
 		}
 	})
@@ -317,14 +317,14 @@ func checkKeptSource(t *testing.T, h *harness, moved string) {
 		}
 		a := h.clients()[0]
 		v := h.e.viewOf(a)
-		if v.quit || len(a.tabs) != 1 || v.cur != a.tabs[0] || !reusable(v.cur) {
-			t.Fatalf("元の client: quit = %v、タブ = %d、空の名前の無いタブ = %v", v.quit, len(a.tabs), len(a.tabs) == 1 && reusable(a.tabs[0]))
+		if v.quit || len(a.tabs) != 1 || v.cur != a.tabs[0] || !reusable(v.cur.bufferState) {
+			t.Fatalf("元の client: quit = %v、タブ = %d、空の名前の無いタブ = %v", v.quit, len(a.tabs), len(a.tabs) == 1 && reusable(a.tabs[0].bufferState))
 		}
 		if v.alt != nil {
-			t.Errorf("元の client の裏のタブ = %s, want なし（切り出したタブを残さない）", h.e.bufferName(v.alt))
+			t.Errorf("元の client の裏のタブ = %s, want なし（切り出したタブを残さない）", h.e.bufferName(v.alt.bufferState))
 		}
 		for _, j := range v.jumps {
-			if bs := h.e.findBuffer(j.buf); bs == nil || bs.owner != a {
+			if bs := h.e.findBuffer(j.buf); bs == nil || bs.view.owner != a {
 				t.Errorf("元の client のジャンプリストに、そのタブでないバッファ %d が残った（%s を切り出した）", j.buf, moved)
 			}
 		}
@@ -454,8 +454,8 @@ func TestTabSplitEmptyOnlyTab(t *testing.T) {
 		t.Helper()
 		h.e.do(func() {
 			c := h.clients()[i]
-			if len(c.tabs) != 1 || !reusable(c.tabs[0]) || h.e.viewOf(c).cur != c.tabs[0] {
-				t.Errorf("client %d: タブ = %d、空のタブ 1 つ = %v", c.info.ID, len(c.tabs), len(c.tabs) == 1 && reusable(c.tabs[0]))
+			if len(c.tabs) != 1 || !reusable(c.tabs[0].bufferState) || h.e.viewOf(c).cur != c.tabs[0] {
+				t.Errorf("client %d: タブ = %d、空のタブ 1 つ = %v", c.info.ID, len(c.tabs), len(c.tabs) == 1 && reusable(c.tabs[0].bufferState))
 			}
 		})
 	}
@@ -468,7 +468,7 @@ func TestTabSplitEmptyOnlyTab(t *testing.T) {
 	checkKeptSource(t, h, "[No Name]")
 	emptyOnly(1)
 	var moved *bufferState
-	h.e.do(func() { moved = h.clients()[1].tabs[0] })
+	h.e.do(func() { moved = h.clients()[1].tabs[0].bufferState })
 
 	// 分割で開いたペインの空の client から、続けて分割する。
 	b.keys(":tab.split down<CR>")
@@ -482,7 +482,7 @@ func TestTabSplitEmptyOnlyTab(t *testing.T) {
 	emptyOnly(1)
 	emptyOnly(2)
 	h.e.do(func() {
-		if h.clients()[2].tabs[0] != moved {
+		if h.clients()[2].tabs[0].bufferState != moved {
 			t.Error("2 回目に切り出したタブが、client 2 の空のタブでない")
 		}
 		if n := len(h.e.bufs); n != 3 {
@@ -687,7 +687,7 @@ func TestTabSplitStale(t *testing.T) {
 		h.e.do(func() {
 			// 未保存の b.txt は、端末が失われた client と同じく、どのタブでもないバッファとして残る（loseClient）。
 			bs := h.e.findPath(filepath.Join(dir, "b.txt"))
-			if bs == nil || bs.owner != nil || !bs.buf.Modified() {
+			if bs == nil || bs.view.owner != nil || !bs.buf.Modified() {
 				t.Errorf("b.txt = %+v, want どのタブでもない未保存のバッファ", bs)
 			}
 		})
