@@ -370,6 +370,26 @@ func TestExOperationEdits(t *testing.T) {
 	}
 }
 
+// 行の残りは、動作を待つ間に別の client の操作で直前の検索のパターンが替わっても、止めたときのパターンを使う。
+// 行をまたぐ削除は、履歴の 1 件にまとめる。
+//
+// req: FR-08, FR-58
+func TestContinueLineKeepsValues(t *testing.T) {
+	a, b := setup(t, "|foo bar\n2\n3"), setup(t, "|bar")
+	b.Attach(a.Shared)
+	res := a.ExecuteCommandLine("/foo/|w|s//X/|2d|w|2d")
+	feedKeys(b, "/bar<CR>")
+	for res.Err == nil && res.Line != nil && res.Line.More() {
+		res = a.ContinueLine(res.Line)
+	}
+	if got := a.buf.Text(); res.Err != nil || got != "X bar" {
+		t.Errorf("text = %q, err = %v, want 止めたときのパターンでの置き換え", got, res.Err)
+	}
+	if n := len(a.Registers().List()); n != 1 {
+		t.Errorf("レジスターと履歴 = %d 件, want 1", n)
+	}
+}
+
 // Ex コマンドから呼んだ操作は、キーから呼んだときと同じ実装で動き、同じ行のほかの Ex コマンドの動作と、打った順に並ぶ。
 // ドットリピートには記録しない。マクロの再生でも、その場で動作を行う。
 //

@@ -445,6 +445,7 @@ func TestElevatedSaveEditedMeanwhile(t *testing.T) {
 		{name: ":wq! の間の編集", cmd: ":wq!", file: "b.txt", edited: true, disk: "new\n"},
 		{name: ":wa|q の間の編集", cmd: ":wa|q", file: "b.txt", edited: true, disk: edit, other: true},
 		{name: ":wqa の間の編集", cmd: ":wqa", file: "b.txt", edited: true, disk: edit},
+		{name: ":w|w|q の間の編集", cmd: ":w|w|q", file: "b.txt", edited: true, disk: edit}, // 2 つ目の :w が編集を書き出す
 		{name: "編集の無い :wq", cmd: ":wq", file: "b.txt", disk: "new\n"},
 		{name: "編集の無い、別のファイルへの :wq", cmd: ":wq c.txt", file: "c.txt", disk: "bbb\n"},
 	} {

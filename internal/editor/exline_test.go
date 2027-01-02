@@ -82,6 +82,7 @@ func TestExLineSteps(t *testing.T) {
 		{"tab.new|w", "a.txt+ * b.txt d.txt", "aaa/bbb/ccc/", b, d, "E32"},
 		{"w|x", "*b.txt d.txt", a, b, d, ""},
 		{"w|qa|w", "終了", a, b, d, ""},
+		{"bd b.txt|bd d.txt|q!|w", "終了", "aaa/bbb/ccc/", b, d, ""},
 		{"w|3,1d", "*a.txt b.txt d.txt", a, b, d, ""},
 	} {
 		for _, how := range []string{"キー", "キーマップ", "マクロ"} {
@@ -256,53 +257,76 @@ func TestExLineAfterElevatedSave(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root は権限の不足にならない")
 	}
-	dir := writeFiles(t, map[string]string{"a.txt": "", "d.txt": "ddd\n", "ro/b.txt": "b1\nb2\n"})
-	path, other := filepath.Join(dir, "ro", "b.txt"), filepath.Join(dir, "d.txt")
-	setMode(t, path, 0o400)
-	setMode(t, filepath.Dir(path), 0o500)
-	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(path), 0o700) }) //nolint:gosec // 一時ディレクトリを消せるように書き込みを戻すだけである
-	h := start(t, Config{WorkDir: dir, CheckInterval: -1, ElevateCommand: []string{"/fake/doas"}}, "a.txt")
-	p := h.attachHandover(dir, path, other)
-	p.keys("ccnew<Esc>:w|q<CR>")
-	h.eventually("権限を上げる問い", func() bool { return h.e.confirming.prompt != nil })
-	p.keys("y")
-	j := p.job()
-	h.e.do(func() { h.e.withView(h.e.findClient(2), func(session) { h.e.enter(h.e.findPath(other)) }) })
-	setMode(t, filepath.Dir(path), 0o700)
-	_ = os.Remove(path)
-	if err := os.WriteFile(path, j.Commands[0].Input, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	p.reply(TerminalResult{ID: j.ID})
-	h.eventually("b.txt のタブを閉じる", func() bool { return h.e.findPath(path) == nil })
-	if got := h.clientTabs(); got != "*d.txt" {
-		t.Errorf("タブ = %q, want d.txt だけ", got)
-	}
-	if got := readFile(t, path); got != "new\nb2\n" {
-		t.Errorf("b.txt = %q", got)
+	for _, macro := range []bool{false, true} {
+		dir := writeFiles(t, map[string]string{"a.txt": "", "d.txt": "ddd\n", "ro/b.txt": "b1\nb2\n"})
+		path, other := filepath.Join(dir, "ro", "b.txt"), filepath.Join(dir, "d.txt")
+		setMode(t, path, 0o400)
+		setMode(t, filepath.Dir(path), 0o500)
+		t.Cleanup(func() { _ = os.Chmod(filepath.Dir(path), 0o700) }) //nolint:gosec // 一時ディレクトリを消せるように書き込みを戻すだけである
+		h := start(t, Config{WorkDir: dir, CheckInterval: -1, ElevateCommand: []string{"/fake/doas"}}, "a.txt")
+		p := h.attachHandover(dir, path, other)
+		p.keys("ccnew<Esc>")
+		if macro {
+			h.settle()
+			h.setMacro(":w|q\r")
+			p.keys("@a")
+		} else {
+			p.keys(":w|q<CR>")
+		}
+		h.eventually("権限を上げる問い", func() bool { return h.e.confirming.prompt != nil })
+		p.keys("y")
+		j := p.job()
+		h.e.do(func() { h.e.withView(h.e.findClient(2), func(session) { h.e.enter(h.e.findPath(other)) }) })
+		setMode(t, filepath.Dir(path), 0o700)
+		_ = os.Remove(path)
+		if err := os.WriteFile(path, j.Commands[0].Input, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		p.reply(TerminalResult{ID: j.ID})
+		h.eventually("b.txt のタブを閉じる", func() bool { return h.e.findPath(path) == nil })
+		if got := h.clientTabs(); got != "*d.txt" {
+			t.Errorf("マクロ = %v: タブ = %q, want d.txt だけ", macro, got)
+		}
+		if got := readFile(t, path); got != "new\nb2\n" {
+			t.Errorf("マクロ = %v: b.txt = %q", macro, got)
+		}
 	}
 }
 
-// 整形を待つ間に編集が届いた :w|b d.txt|q は、移った先の d.txt を閉じ、編集の残る b.txt は閉じない。元へ戻ってからの :q は断る。
+// 整形を待つ間に編集が届いた :w|b a2.txt|q は、移った先の a2.txt を閉じ、編集の残る b.txt は閉じない。元へ戻ってからの :q は断る。
+// カーソルのあるバッファが未保存の :wa|q は、編集も書き出してから閉じる。
 //
 // req: FR-08
 func TestExLineKeepsEditOfLeftBuffer(t *testing.T) {
-	for _, tt := range []struct{ line, tabs, msg string }{
-		{":w|b a2.txt|q", "*b.txt+", ""},
-		{":w|b a2.txt|b b.txt|q", "*b.txt+ a2.txt", "E37: b.txt は書き込みの間に編集されたので閉じません"},
+	for _, tt := range []struct{ line, tabs, msg, file string }{
+		{":w|b a2.txt|q", "*b.txt+", "", "new\n"},
+		{":w|b a2.txt|b b.txt|q", "*b.txt+ a2.txt", "E37: b.txt は書き込みの間に編集されたので閉じません", "new\n"},
+		{":w|e c.txt|q", "*b.txt+ a2.txt", "", "new\n"},
+		{":w|s/new/X/|q", "*b.txt+ a2.txt", "E37: 最後の変更が保存されていません", "new\n"},
+		{":w|w|q", "*b.txt+ a2.txt", "E37: b.txt は書き込みの間に編集されたので閉じません", "new\n"},
+		{":wa|q", "*a2.txt", "", "EXT\nnew\n"},
 	} {
 		dir := writeFiles(t, map[string]string{"a.txt": "aaa\n", "a2.txt": "aaa\n", "b.txt": "bbb\n"})
 		h, b := startSaveEdit(t, "edit=b.txt", dir, false)
 		b.keys("ccnew<Esc>" + tt.line + "<CR>")
 		h.settle()
-		if got := h.editReply(); got != "applied=true err=<nil>" {
-			t.Errorf("%s: buffer/edit の応答 = %q", tt.line, got)
+		reply, text := "applied=true err=<nil>", "EXT\nnew"
+		if strings.Contains(tt.line, "s/new/X/") {
+			reply, text = "applied=false err=<nil>", "X" // 行の編集が先に版を進めるので、拡張機能が編集し直す
+		}
+		if got := h.editReply(); got != reply {
+			t.Errorf("%s: buffer/edit の応答 = %q, want %q", tt.line, got, reply)
 		}
 		if got := h.clientTabs(); got != tt.tabs {
 			t.Errorf("%s: タブ = %q, want %q", tt.line, got, tt.tabs)
 		}
-		if got := h.bufferText("b.txt"); got != "EXT\nnew" {
-			t.Errorf("%s: b.txt の本文 = %q", tt.line, got)
+		if got := readFile(t, filepath.Join(dir, "b.txt")); got != tt.file {
+			t.Errorf("%s: b.txt = %q, want %q", tt.line, got, tt.file)
+		}
+		if strings.Contains(tt.tabs, "b.txt") {
+			if got := h.bufferText("b.txt"); got != text {
+				t.Errorf("%s: b.txt の本文 = %q, want %q", tt.line, got, text)
+			}
 		}
 		if got := h.clientMessage(2); !strings.Contains(got, tt.msg) {
 			t.Errorf("%s: message = %q, want %q", tt.line, got, tt.msg)
