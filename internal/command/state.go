@@ -147,7 +147,8 @@ type State struct {
 	// 処理の間は work の値を、ほかのときは確定した値（Shared.confirmed）を指す（useValues）。書いたら confirm を呼ぶ。
 	*repeatValues
 	// work は、実行中の処理の値である（repeat.go）。入口（begin）で入れ、take で nil に戻す。
-	work *repeatWork
+	// outerWork は、この処理を、ほかの State の処理の中で始めたときの、外側の処理の値である。
+	work, outerWork *repeatWork
 
 	// Columns は、望みの列の数え方である。nil なら target.CharColumns を使う。
 	// 表示幅で数える実装（internal/ui）は、呼び出し側が差し込む。
@@ -459,8 +460,7 @@ func (s *State) PendingChanges() []buffer.Change {
 func (s *State) take() Result {
 	r := s.res
 	s.res = Result{}
-	s.work = nil
-	s.useValues(&s.confirmed.repeatValues)
+	s.end()
 	return r
 }
 

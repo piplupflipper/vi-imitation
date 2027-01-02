@@ -143,8 +143,8 @@ Go のバージョンによって受け付ける名前が増えるので、名�
 
 ##### `*` と `#` の印
 
-直前のパターンは、文字列と「`*` か `#` が決めた」の印を 1 つの値（`pattern.Pattern`）にして、`ex.State.LastPattern` に持つ。
-client とバッファの間の引き継ぎ（`TakeOverShared`）と、待ちを挟む再生の控え（`repeatState`）は、この値のままコピーする。
+直前のパターンは、文字列と「`*` か `#` が決めた」の印を 1 つの値（`pattern.Pattern`）にして、`ex.Last` の `Pattern` に持つ。
+全ての client とバッファで共有する値（`command.Repeat`）と、待ちを挟む処理が持つ複製（`repeatWork`）は、この値のままコピーする。
 空のパターンで決めた `/` と `?` は、実行する値にも印を残す（`editcmd.Target.WordPattern`）。
 このため、`*` の後の `d/<CR>` の `.` でも、同じ一致になる。
 

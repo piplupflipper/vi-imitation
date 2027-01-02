@@ -1,0 +1,147 @@
+package editor
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/piplupflipper/vi-imitation/internal/command"
+	"github.com/piplupflipper/vi-imitation/internal/exthost"
+)
+
+// この節は、待つために止めた処理と、待つ間に別の client が始めた操作のうち、どちらの値を .、;、n などが後で繰り返すかを確かめる（#1269）。
+// 規則は、項目ごとに、利用者が後から始めた操作の値が残ることである（command.State の confirm）。
+// 以下の A と B は、別のファイルを開いた 2 つの編集の client である。
+
+// heldText は、heldScene の a.txt、b.txt、c.txt の中身（最後の改行を除く）である。
+const heldText = "abcabc\nabcabc\nabcabc"
+
+// heldScene は、A の再生（@a）が待つ間に B がキーを打つ場面である。
+type heldScene struct {
+	name string
+	// before は再生の前に A で打つキー、macro は A で再生するキーの列（WAIT は待ちに置き換える）、other は待つ間に B で打つキーである。
+	before, macro, other string
+	// stop は、待ちの終わり方である。空なら続きを再生する。"中断" は <C-c>、"移動" はカーソルのあるタブが c.txt に替わる、
+	// "切断" は A の端末が閉じる。
+	stop string
+	// afterA と afterB は、止まるか終わった後に、A と B でこの順に打つキーである。その前に、レジスター a を ~ に置き換える
+	// （. の対象が @a なら、1 文字の大文字と小文字が替わる）。レジスター b は dd である。
+	afterA, afterB string
+	// a、b、c は、最後の a.txt、b.txt、c.txt である。空なら heldText のままである。
+	a, b, c string
+}
+
+// run は、場面 sc を、外部のコマンドの待ち（shell）か、拡張機能の応答の待ちで動かす。
+func (sc heldScene) run(t *testing.T, shell bool) {
+	dir := writeFiles(t, map[string]string{"a.txt": heldText + "\n", "b.txt": heldText + "\n", "c.txt": heldText + "\n"})
+	h := start(t, Config{WorkDir: dir, Extensions: []exthost.Spec{fakeStepsSpec(t)}, ReplayTimeout: 30 * time.Second}, "c.txt", "a.txt")
+	b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
+	// 外部のコマンドは、行を変えずに返す。拡張機能のコマンドは、何も変えない。どちらも、続きの前に行の先頭へ移す。
+	wait := ":.!touch started; while [ ! -e go ]; do sleep 0.01; done; cat\r0"
+	if !shell {
+		wait = " r0"
+		h.keys(":steps.arm hold<CR>")
+	}
+	h.keys(sc.before)
+	h.settle()
+	set := func(name rune, keys string) {
+		h.e.do(func() { h.cur().state.Registers().Set(name, command.Register{Text: keys}) })
+	}
+	set('a', strings.ReplaceAll(sc.macro, "WAIT", wait))
+	set('b', "dd")
+	h.keys("@a")
+	if shell {
+		waitFile(t, filepath.Join(dir, "started"))
+	} else {
+		h.waitHeldReplay(0, "steps.run", "")
+	}
+	b.keys(sc.other)
+	h.waitKeysDone()
+	switch sc.stop {
+	case "中断":
+		h.keys("<C-c>")
+	case "移動":
+		h.moveTab("c.txt")
+	case "切断":
+		h.term.closeInput()
+		h.eventually("A を外す", func() bool { return len(h.clients()) == 1 })
+	}
+	release := func() {
+		releaseSteps(t)
+		if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if sc.stop != "中断" {
+		release()
+	}
+	h.waitShell()
+	h.waitReplayStopped(t)
+	release()
+	set('a', "~")
+	h.keys(sc.afterA)
+	h.settle()
+	b.keys(sc.afterB)
+	h.settle()
+	for _, f := range []struct{ name, want string }{{"a.txt", sc.a}, {"b.txt", sc.b}, {"c.txt", sc.c}} {
+		want := f.want
+		if want == "" {
+			want = heldText
+		}
+		if got := h.bufferText(f.name); got != want {
+			t.Errorf("%s = %q, want %q（message %q）", f.name, got, want, h.message())
+		}
+	}
+}
+
+// 再生の待ちが終わるか止まった後の .、;、n、囲みの I、@@、直前の :s の文字列は、待つ間に B が始めた操作があれば B の値、
+// 無ければ再生の値を使う。項目ごとに決めるので、B が f だけを打てば、. は @a のままである。
+//
+// req: FR-06, FR-19, FR-57, FR-58, FR-81
+func TestHeldReplayRepeats(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+	const (
+		x1   = "bcabc\nabcabc\nabcabc"  // 1 行目の 1 文字を消した
+		tog  = "Abcabc\nabcabc\nabcabc" // 1 行目の 1 文字を大文字にした
+		dd1  = "abcabc\nabcabc"         // 1 行を消した
+		dd2  = "abcabc"
+		xtog = "Bcabc\nabcabc\nabcabc" // x の後に ~
+	)
+	for _, sc := range []heldScene{
+		// 待つ間に、だれも何もしない。. は、どの client でも @a の全体である。
+		{name: "終わる、.", macro: "xWAIT", afterA: ".", afterB: ".", a: xtog, b: tog},
+		{name: "中断、.", macro: "xWAITx", stop: "中断", afterA: "0.", afterB: ".", a: xtog, b: tog},
+		{name: "移動、.", macro: "xWAITx", stop: "移動", afterA: ".", afterB: ".", a: x1, b: tog, c: tog},
+		{name: "切断、.", macro: "xWAITx", stop: "切断", afterB: ".", a: x1, b: tog, c: "<none>"},
+
+		// 待つ間に B が dd を打つ。. は、どの client でも dd である。
+		{name: "B の dd、終わる、.", macro: "xWAIT", other: "dd", afterA: ".", afterB: ".", a: dd1, b: dd2},
+		{name: "B の dd、中断、.", macro: "xWAITx", other: "dd", stop: "中断", afterA: ".", afterB: ".", a: dd1, b: dd2},
+		{name: "B の dd、移動、.", macro: "xWAITx", other: "dd", stop: "移動", afterA: ".", afterB: ".", a: x1, b: dd2, c: dd1},
+		{name: "B の dd、切断、.", macro: "xWAITx", other: "dd", stop: "切断", afterB: ".", a: x1, b: dd2, c: "<none>"},
+		{name: "B の @b、終わる、.", macro: "xWAIT", other: "@b", afterA: ".", a: dd1, b: dd1},
+		{name: "B の入力、終わる、.", macro: "xWAIT", other: "iZ<Esc>", afterA: "0.", a: "Zbcabc\nabcabc\nabcabc", b: "Zabcabc\nabcabc\nabcabc"},
+
+		// 待つ間の B の . は、再生の前の変更（x）を繰り返す。再生の途中の変更（~）は使わない。その . も、後から始めた変更である。
+		{name: "B の .", before: "x", macro: "~WAIT", other: ".", afterA: ".", a: "cabc\nabcabc\nabcabc", b: x1},
+		// 変更でないキーは、. の対象を替えない。
+		{name: "B の j、終わる、.", macro: "xWAIT", other: "j", afterA: ".", afterB: "0.", a: xtog, b: "abcabc\nAbcabc\nabcabc"},
+
+		// 続きは、止めたときの値を使う。終わった後は、B の値を使う。
+		{name: "B の f、;", macro: "faWAIT;x", other: "fb", afterA: "0;x", afterB: "0;x", a: "acbc\nabcabc\nabcabc", b: "acabc\nabcabc\nabcabc"},
+		{name: "B の f、.", macro: "xWAIT", other: "fb", afterA: ".", a: xtog},
+		{name: "続きの f と B の f、;", macro: "xWAITfcx", other: "fb", afterA: "0;x", a: "bac\nabcabc\nabcabc"},
+		{name: "続きの f、;", macro: "xWAITfcx", other: "j", afterA: "0;x", a: "bab\nabcabc\nabcabc"},
+		{name: "B の ?、n", macro: "/b\rWAITnx", other: "?c<CR>", afterA: "gg0nx", a: "acabc\nabcabc\nabcab"},
+		{name: "B の /、:s の空のパターン", macro: "/b\rWAIT", other: "/c<CR>", afterA: ":s//X/<CR>", a: "abXabc\nabcabc\nabcabc"},
+		{name: "B の :s、置換の ~", macro: ":s/a/Y/\rWAIT:s/b/~/\r", other: ":s/a/Q/<CR>", afterA: ":s/c/~/<CR>", a: "YYQabc\nabcabc\nabcabc", b: "Qbcabc\nabcabc\nabcabc"},
+		{name: "B の囲み、I", macro: "saiwi<\r>\rWAITsaiwI", other: "saiwi[<CR>]<CR>", afterA: "jsaiwI", a: "<<>abcabc>\n[abcabc]\nabcabc", b: "[abcabc]\nabcabc\nabcabc"},
+		{name: "B の @b、@@", macro: "xWAIT", other: "@b", afterA: "@@", a: dd1, b: dd1},
+		{name: "再生の後の @@", macro: "xWAIT", other: "j", afterA: "@@", a: xtog},
+	} {
+		t.Run(sc.name+"/外部のコマンドの待ち", func(t *testing.T) { sc.run(t, true) })
+		t.Run(sc.name+"/拡張機能の応答の待ち", func(t *testing.T) { sc.run(t, false) })
+	}
+}

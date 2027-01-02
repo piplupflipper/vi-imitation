@@ -724,8 +724,7 @@ DAP の拡張機能では、ウォッチ式の区画の `c`（FR-311、基本設
 キーを打ってから `register/set` が届くまでの間に、ほかの client がその拡張機能へ問い合わせると、送り先がその client になる（PR #433）。
 
 レジスターは client の間で共有する（FR-58）。
-本体は、最後に共有の状態を持った `State`（`Editor.shared`）から、送り先の client のカーソルのあるタブの `State` へ引き継いでから書く（`useClient` と同じ）。
-クリップボードへの送り出し（`syncClipboard`）が、そのタブの `State` の履歴を読むためである。
+本体は、どの client へ送るときも、共有するレジスター（`Editor.shared`）へ書く。
 
 書いた後に、本体は `syncClipboard` を呼ぶ。
 `registers.clipboard` が `"off"` なら送らない。

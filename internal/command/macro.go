@@ -112,6 +112,7 @@ func (s *State) play(cmd editcmd.Command) error {
 	dot := cmd
 	dot.Char = name
 	keys := reg.macroKeys()
+	nested := s.work.replaying
 	s.work.replaying = true
 	s.noteChange()
 	s.dot = s.lastChange
@@ -130,7 +131,7 @@ func (s *State) play(cmd editcmd.Command) error {
 		return nil
 	}
 	s.finishPlayDot(&dot)
-	if s.playDepth == 0 {
+	if !nested {
 		s.endReplay()
 	}
 	return nil

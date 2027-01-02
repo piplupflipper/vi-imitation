@@ -168,11 +168,10 @@ func (h *harness) moveTab(name string) {
 	h.e.do(func() {}) // 替わったことを記録する、次の周回を待つ（noteWaits）
 }
 
-// マクロの再生の待ちの間にタブが替わって再生が止まった後の . は、どちらの待ちでも、マクロの中の最後の変更（x）を繰り返す。
-// マクロの全体（@a）を繰り返すのが正しい動作だが、まだ直していない（#1230）。直すときに、この期待値を ~ が働いた "Cdef" に替える。
+// マクロの再生の待ちの間にタブが替わって再生が止まった後の . は、どちらの待ちでも、マクロの全体（@a）を繰り返す（#1230）。
 // . の対象は、止まった後にレジスター a を ~ に置き換えて見分ける。
 //
-// req: FR-19, FR-81
+// req: FR-19, FR-57, FR-81
 func TestReplayMovedDot(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	for _, tt := range []struct {
@@ -207,7 +206,7 @@ func TestReplayMovedDot(t *testing.T) {
 			h.e.do(func() { h.cur().state.Registers().Set('a', command.Register{Text: "~"}) })
 			h.keys(".")
 			h.settle()
-			if got, want := h.bufferText("c.txt"), "def"; got != want {
+			if got, want := h.bufferText("c.txt"), "Cdef"; got != want {
 				t.Errorf("c.txt = %q, want %q（message %q）", got, want, h.message())
 			}
 		})

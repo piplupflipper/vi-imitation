@@ -86,6 +86,8 @@ type Repeat struct {
 	order [repeatItems]uint64
 	// issued は、最後に付けた番号である。
 	issued uint64
+	// running は、実行中の処理の値である。処理の外では nil である（begin）。
+	running *repeatWork
 }
 
 // repeatWork は、実行中か、待つために止めた処理 1 つが持つ、直前の操作を繰り返すための値である。
@@ -111,13 +113,26 @@ func (w *repeatWork) clone() *repeatWork {
 
 // begin は、処理を始める。State の入口で呼び、take で終える。
 // w は、止めた処理を続けるときの、その処理の値である。nil なら、新しい処理として始める。
+//
+// ほかの State の処理の中で呼ばれた（キーの一覧で選んだキーを、ポップアップの State の KeyHook から元のタブの State へ渡すとき。
+// internal/editor の feedRow）なら、同じ利用者の操作の一部なので、外側の処理の値を一緒に使う。
 func (s *State) begin(w *repeatWork) {
+	r := &s.confirmed
 	if w == nil {
-		w = s.confirmed.newWork()
+		if w = r.running; w == nil {
+			w = r.newWork()
+		}
 	}
 	s.res = Result{}
-	s.work = w
+	s.work, s.outerWork, r.running = w, r.running, w
 	s.useValues(&w.repeatValues)
+}
+
+// end は、処理を終える。take が呼ぶ。
+func (s *State) end() {
+	s.confirmed.running = s.outerWork
+	s.work, s.outerWork = nil, nil
+	s.useValues(&s.confirmed.repeatValues)
 }
 
 // useValues は、この State が読み書きする値を v にする。処理の間は repeatWork、ほかのときは確定した値である。
