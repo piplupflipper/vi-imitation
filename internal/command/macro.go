@@ -450,7 +450,7 @@ func (s *State) repeatable(cmd editcmd.Command) bool {
 		if op, ok := s.ops.lookup(cmd.Action); ok {
 			return op.Traits.Repeats
 		}
-		return !cmd.Action.Builtin() // 操作の表に移していない本体の操作（actions）に、繰り返すものは無い
+		return !cmd.Action.Builtin()
 	case editcmd.KindMotion, editcmd.KindRecordStart, editcmd.KindRecordStop, editcmd.KindPlay, editcmd.KindRepeat:
 	}
 	return false

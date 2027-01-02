@@ -42,6 +42,7 @@ func TestTable(t *testing.T) {
 		{change(func(op *Operation) { op.ID, op.Kind = "c", OpAction+1 }), "invalid kind"},
 		{change(func(op *Operation) { op.ID, op.Modes = "c", 0 }), "no modes"},
 		{change(func(op *Operation) { op.ID, op.Description = "c", "" }), "no description"},
+		{change(func(op *Operation) { op.ID, op.Internal = "c", true }), "internal operation with a description"},
 		{change(func(op *Operation) { op.ID, op.Traits = "c", Traits{} }), "edits not specified"},
 		{change(func(op *Operation) { op.ID, op.Traits.Edits = "c", EditsText+1 }), "edits not specified"},
 		{change(func(op *Operation) { op.ID, op.Traits.Edits = "c", EditsNone }), "repeats without edits"},

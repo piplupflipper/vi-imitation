@@ -110,15 +110,6 @@ func TestReadOnlyRefusesChanges(t *testing.T) {
 	}
 }
 
-// keepsTextActions の ID は、どれも本体の操作の表にある（綴りの誤りで、テキストを変えない操作を断らないようにする）。
-func TestKeepsTextActionsExist(t *testing.T) {
-	for id := range keepsTextActions {
-		if _, ok := actions[id]; !ok {
-			t.Errorf("keepsTextActions has unknown action %q", id)
-		}
-	}
-}
-
 // 禁止中の端末からの貼り付けは E21 で断り、貼ったテキストを捨てる。ドットリピートとマクロの記録は変えない（PR #199 のレビューの必須 1）。
 // Vim 9.1 を tmux 3.4 の paste-buffer -p で動かした結果: abc、def で x、禁止して ZZZ を貼り、解いて j. の後は bc、ef。
 //

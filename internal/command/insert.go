@@ -1,7 +1,6 @@
 package command
 
 import (
-	"maps"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -182,19 +181,12 @@ func insertMoves(c editcmd.Code) insertFunc {
 	return func(s *State) { s.insertMove(c) }
 }
 
-// insertActions は、操作の表（insertRows）に移していない、インサートモードでも働く操作（マウスの出来事）の、ID から実装への対応である。
-var insertActions = map[string]insertFunc{}
-
 // runInsert は、インサートモードの操作 ref を実行する。インサートモードの実装の無い操作では何もしない。
 //
 // req: FR-127
 func (s *State) runInsert(ref editcmd.Ref) {
-	op, ok := s.ops.lookup(ref)
-	switch {
-	case ok && op.impl.insert != nil:
+	if op, ok := s.ops.lookup(ref); ok && op.impl.insert != nil {
 		op.impl.insert(s)
-	case !ok && ref.Builtin() && insertActions[ref.ID] != nil:
-		insertActions[ref.ID](s)
 	}
 }
 
@@ -205,18 +197,6 @@ func (s *State) RunInsertAction(id string) {
 	if s.mode == ModeInsert {
 		s.runInsert(editcmd.Ref{ID: id})
 	}
-}
-
-// InsertActionIDs は、実装のあるインサートモードの操作の ID を返す（順は決まらない）。操作の表 o にあるものと、移していないものを合わせる。
-// internal/editor のテストが、internal/input の既定のキーの表と照合する。
-func (o *Operations) InsertActionIDs() []string {
-	ids := slices.Collect(maps.Keys(insertActions))
-	for id, op := range o.rows {
-		if op.impl.insert != nil {
-			ids = append(ids, id)
-		}
-	}
-	return ids
 }
 
 // insertMove は、インサートモードのカーソルキーでカーソルを動かす（Vim 9.1 の ins_left() などに当たる）。

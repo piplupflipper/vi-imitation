@@ -58,7 +58,10 @@ type Operation struct {
 	// Modes は、キーを割り当てられるモードである。設定の keymap は、このモードのどれにでも割り当てられる。
 	// 既定のキーがこのうちの一部のモードだけで働くときは、internal/input の既定のキーの行に、そのキーのモードを書く。
 	Modes MapMode
-	// Description は、キーの一覧（FR-90）と操作の ID の一覧に出す説明文である。
+	// Internal は、利用者に見せない操作であることを表す。設定の keymap に書けず、操作の ID の一覧にも出ない。
+	// Parser が、決まったキーの読み方から直接作る操作（見比べの do と dp）に使う。そのキーの説明文は internal/input の ParserKeys にある。
+	Internal bool
+	// Description は、キーの一覧（FR-90）と操作の ID の一覧に出す説明文である。Internal の操作には書かない。
 	Description string
 	// LineDescription は、オペレーターを重ねて行を対象にするキー（dd）の説明文である（FR-456）。
 	// ノーマルモードに割り当てられるオペレーターには必ず書き、ほかの操作には書かない。
@@ -221,8 +224,10 @@ func (op Operation) check() error {
 		return fmt.Errorf("operation %q: invalid kind %v", op.ID, op.Kind)
 	case op.Modes == 0:
 		return fmt.Errorf("operation %q: no modes", op.ID)
-	case op.Description == "":
+	case op.Description == "" && !op.Internal:
 		return fmt.Errorf("operation %q: no description", op.ID)
+	case op.Description != "" && op.Internal:
+		return fmt.Errorf("operation %q: internal operation with a description", op.ID)
 	case op.Traits.Edits != EditsNone && op.Traits.Edits != EditsText:
 		return fmt.Errorf("operation %q: edits not specified", op.ID)
 	case op.Traits.Repeats && op.Traits.Edits != EditsText:

@@ -29,7 +29,7 @@ var (
 // operationRows は、このパッケージが実装を持つ操作の、宣言と実装の行を返す。NewOperations が検査して表にする。
 func operationRows() []operation {
 	motions, textObjects := targetRows()
-	return slices.Concat(motions, operatorRows(), textObjects, editRows(), enterRows(), viewRows(), insertRows())
+	return slices.Concat(motions, operatorRows(), textObjects, editRows(), enterRows(), viewRows(), mouseRows(), insertRows())
 }
 
 // targetRows は、モーションとテキストオブジェクトの行を返す。宣言と実装は、internal/command/target が持つ。
@@ -351,7 +351,10 @@ func viewRows() []operation {
 			Description: "前のタブへ移る",
 		}, impl{action: actTab(-1)}},
 
-		// 見比べ（基本設計 6.8）。do と dp は、Parser が直接作る値なので、actions にある。
+		// 見比べ（基本設計 6.8）。do と dp は、Parser が d の後の o と p から直接作るので、利用者に見せない（Internal）。
+		// dp はこのバッファでなく相手のバッファを変える。相手が編集を禁止していれば、呼び出し側が断る。
+		{editcmd.Operation{ID: "diff-obtain", Kind: kind, Modes: inNormal, Traits: editsText, Internal: true}, impl{action: actDiff(ex.DiffObtain)}},
+		{editcmd.Operation{ID: "diff-put", Kind: kind, Modes: inNormal, Traits: keepsText, Internal: true}, impl{action: actDiff(ex.DiffPut)}},
 		{editcmd.Operation{
 			ID: "diff-next", Kind: kind, Modes: inNormal, Traits: keepsText,
 			Description: "見比べで、次の差分へ",
@@ -380,6 +383,55 @@ func viewRows() []operation {
 			ID: "suspend", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
 			Description: "シェルの背面へ移す（シェルの fg で戻る）",
 		}, impl{action: actSuspend}},
+	}
+}
+
+// mouseRows は、マウスの出来事の操作の行である（FR-181〜FR-184。mouse.go）。
+// ノーマルモード、ビジュアルモード、インサートモードで同じ操作なので、ID に insert. は付けない。
+// どれもテキストを変えないので、編集を禁止したバッファでも使え、ドットリピートに記録しない。
+// オペレーターの後のマウスの出来事は、割り当てられるモードに無いので誤りになる（Neovim の d<LeftMouse> はマウスの位置までを対象にするが、
+// 本体は写していない）。
+//
+// req: FR-181, FR-182, FR-183
+func mouseRows() []operation {
+	const kind, modes = editcmd.OpAction, inNormalVisual | inInsert
+	return []operation{
+		{editcmd.Operation{
+			ID: "mouse.click", Kind: kind, Modes: modes, Traits: keepsText,
+			Description: "マウスの位置へ移る（タブの行ならそのタブへ、スクロールバーの印ならその行へ移り、つまみならドラッグを始める）",
+		}, mouseImpl((*State).mouseClick)},
+		{editcmd.Operation{
+			ID: "mouse.drag", Kind: kind, Modes: modes, Traits: keepsText,
+			Description: "ボタンを押した位置からマウスの位置までを選ぶ（スクロールバーのつまみなら表示領域を動かす）",
+		}, mouseImpl((*State).mouseDrag)},
+		{editcmd.Operation{
+			ID: "mouse.release", Kind: kind, Modes: modes, Traits: keepsText,
+			Description: "ドラッグを終える（つまみの上の印を動かさずに離したら、その行へ移る）",
+		}, mouseImpl((*State).mouseRelease)},
+		{editcmd.Operation{
+			ID: "mouse.select-word", Kind: kind, Modes: modes, Traits: keepsText,
+			Description: "マウスの位置の単語を選ぶ",
+		}, mouseImpl(func(s *State) error { return s.mouseSelect(false) })},
+		{editcmd.Operation{
+			ID: "mouse.select-line", Kind: kind, Modes: modes, Traits: keepsText,
+			Description: "マウスの位置の行を選ぶ",
+		}, mouseImpl(func(s *State) error { return s.mouseSelect(true) })},
+		{editcmd.Operation{
+			ID: "mouse.scroll-down", Kind: kind, Modes: modes, Traits: keepsText,
+			Description: "表示領域を mouse.scrollLines の行だけ下へ送る",
+		}, mouseImpl(func(s *State) error { return s.mouseScroll(true) })},
+		{editcmd.Operation{
+			ID: "mouse.scroll-up", Kind: kind, Modes: modes, Traits: keepsText,
+			Description: "表示領域を mouse.scrollLines の行だけ上へ送る",
+		}, mouseImpl(func(s *State) error { return s.mouseScroll(false) })},
+		{editcmd.Operation{
+			ID: "mouse.scroll-right", Kind: kind, Modes: modes, Traits: keepsText,
+			Description: "行を折り返さないとき、表示領域を mouse.scrollColumns の列だけ右へ送る（折り返すときは、拡張機能が指定した折り返さない塊の行の上でその塊を送る）",
+		}, mouseImpl(func(s *State) error { return s.mouseScrollHorizontal(true) })},
+		{editcmd.Operation{
+			ID: "mouse.scroll-left", Kind: kind, Modes: modes, Traits: keepsText,
+			Description: "行を折り返さないとき、表示領域を mouse.scrollColumns の列だけ左へ送る（折り返すときは、拡張機能が指定した折り返さない塊の行の上でその塊を送る）",
+		}, mouseImpl(func(s *State) error { return s.mouseScrollHorizontal(false) })},
 	}
 }
 

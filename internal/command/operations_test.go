@@ -14,15 +14,6 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/pattern"
 )
 
-// 表に移した操作は、移す前の表（actions、insertActions、keepsTextActions）に残っていない。
-func TestOperationRows(t *testing.T) {
-	for _, op := range operationRows() {
-		if actions[op.ID] != nil || insertActions[op.ID] != nil || keepsTextActions[op.ID] {
-			t.Errorf("操作 %s が、移す前の表にも残っている", op.ID)
-		}
-	}
-}
-
 // 操作の表は、宣言の誤り、ID の重なり、宣言に合わない実装、Ex コマンドの表が呼べない操作を指していることを、作るときに誤りにする。
 func TestNewOperations(t *testing.T) {
 	if ids := ex.OperationIDs(); len(ids) == 0 {
@@ -120,26 +111,27 @@ func TestOperationTraitsMatch(t *testing.T) {
 	}
 	// surrounds は、囲みの操作に渡す囲みの文字である。
 	surrounds := map[string]string{"surround-add": "(", "surround-delete": "(", "surround-replace": "([", "surround-replace-auto": "[", "surround-replace-edges": "["}
-	notRepeated := map[string]bool{"undo": true, "redo": true, "put-older": true, "put-newer": true}
-	// run は、操作 op を、先に prep を打ったバッファで実行する。
-	run := func(op operation, readOnly bool) (s *State, edited bool, err error) {
+	notRepeated := map[string]bool{"undo": true, "redo": true, "put-older": true, "put-newer": true, "diff-obtain": true}
+	// run は、操作 op を、先に prep を打ったバッファで実行する。insert なら、インサートモードで実行する。
+	run := func(op operation, insert, readOnly bool) (s *State, edited bool, err error) {
 		s = setupComment(t, "zero\n  One (t|wo) 12 three\nfour\nfive", "// %s")
 		s.Viewport = &fakeViewport{rows: 2}
+		s.Mouse = traitsMouse{}
+		s.Navigator = &traitsNav{obtain: s.buf}
 		feedKeys(s, prep[op.ID])
 		switch {
+		case insert:
+			feedKeys(s, "i")
 		case (op.Modes == inVisual || op.Kind == editcmd.OpTextObject) && !s.mode.visual():
 			feedKeys(s, "v")
-		case op.Modes == inInsert:
-			feedKeys(s, "i")
 		}
 		s.dot = &editcmd.Command{Kind: editcmd.KindAction, Action: editcmd.Ref{ID: "直前の変更"}, Count: 1}
 		s.buf.SetReadOnly(readOnly)
 		version := s.buf.Version()
 		ref := editcmd.Ref{ID: op.ID}
-		switch {
-		case op.impl.insert != nil:
+		if insert {
 			s.RunInsertAction(op.ID)
-		default:
+		} else {
 			cmd := editcmd.Command{Count: 1, Char: 'Q', Mode: op.NextMode}
 			switch op.Kind {
 			case editcmd.OpMotion:
@@ -162,13 +154,15 @@ func TestOperationTraitsMatch(t *testing.T) {
 		return s, s.buf.Version() != version, err
 	}
 	for _, op := range operationRows() {
-		s, edited, err := run(op, false)
 		if op.impl.insert != nil {
-			if edited != (op.Traits.Edits == editcmd.EditsText) {
-				t.Errorf("操作 %s: 本文を変えた = %v, 性質 = %+v", op.ID, edited, op.Traits)
+			if _, edited, _ := run(op, true, false); edited != (op.Traits.Edits == editcmd.EditsText) {
+				t.Errorf("インサートモードの操作 %s: 本文を変えた = %v, 性質 = %+v", op.ID, edited, op.Traits)
 			}
+		}
+		if op.Modes == inInsert {
 			continue
 		}
+		s, edited, err := run(op, false, false)
 		if edited && err != nil {
 			t.Errorf("操作 %s: %v", op.ID, err)
 		}
@@ -180,7 +174,7 @@ func TestOperationTraitsMatch(t *testing.T) {
 		if got, want := s.dot.Action.ID == recorded || s.dot.Operator.ID == recorded, edited && !insert && !notRepeated[op.ID]; got != want {
 			t.Errorf("操作 %s: ドットリピートの対象になった = %v, want %v", op.ID, got, want)
 		}
-		if _, _, err := run(op, true); errors.Is(err, buffer.ErrReadOnly) != (edited || insert) {
+		if _, _, err := run(op, false, true); errors.Is(err, buffer.ErrReadOnly) != (edited || insert) {
 			t.Errorf("操作 %s: 編集を禁止したバッファでの誤り = %v, 本文を変えるかインサートモードへ移る = %v", op.ID, err, edited || insert)
 		}
 	}
@@ -258,15 +252,27 @@ func TestMotionTraitsMatch(t *testing.T) {
 	}
 }
 
+// traitsMouse は、いつも本文の 3 行目を指す Mouse である。本文の上の出来事で呼ばれないメソッドは持たない。
+type traitsMouse struct{ Mouse }
+
+func (traitsMouse) Target(bool) MouseTarget { return MouseTarget{Kind: MouseText, Line: 2, Col: 1} }
+func (traitsMouse) Wheel(bool) bool         { return false }
+
 // traitsNav は、ジャンプリストへの記録を数え、<C-o> と <C-i> の移動を、カーソルの位置へ行う Navigator である。
+// obtain があれば、do で、そのバッファの先頭に文字を入れる（相手の内容での置き換えの代わり）。
 type traitsNav struct {
 	recordNav
-	jumps int
+	jumps  int
+	obtain *buffer.Buffer
 }
 
 func (n *traitsNav) MarkJump(buffer.Position) { n.jumps++ }
 
 func (n *traitsNav) Navigate(a ex.Action, cursor buffer.Position) (buffer.Position, bool, error) {
+	if a.Kind == ex.ActionDiff && a.Diff == ex.DiffObtain && n.obtain != nil {
+		_, err := n.obtain.Apply(buffer.Transaction{BaseVersion: n.obtain.Version(), Edits: []buffer.Edit{{Text: "x"}}})
+		return cursor, false, err
+	}
 	return cursor, a.Kind == ex.ActionJump, nil
 }
 

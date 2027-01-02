@@ -20,6 +20,9 @@ func TestOperations(t *testing.T) {
 	}
 	actions := input.Actions(Operations())
 	for _, op := range Operations().All() {
+		if op.Internal { // 利用者に見せない操作は、一覧にも分類にも無い
+			continue
+		}
 		if !slices.ContainsFunc(actions, func(a input.Action) bool { return a.ID == op.ID }) {
 			t.Errorf("操作 %s の行が、internal/input の既定のキーの表に無い", op.ID)
 		}

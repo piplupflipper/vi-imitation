@@ -14,26 +14,6 @@ import (
 // actionFunc は、本体の対象を取らない操作 1 つの実装である。
 type actionFunc func(s *State, cmd editcmd.Command) error
 
-// actions は、本体の対象を取らない操作のうち、操作の表（optable.go）に移していないものの実装の表である。キーは操作の ID である。
-// 残しているのは、次の 2 種類である。どちらも、ドットリピートで繰り返さない。
-//   - 見比べの do と dp: internal/input の Parser が直接作る値で、既定のキーの表に行が無く、設定の keymap にも書けない
-//   - マウスの出来事の操作: ノーマルモードとインサートモードで実装の関数が違う
-var actions map[string]actionFunc
-
-func init() {
-	// actions の関数は State のメソッドを通して actions を参照しうるので、初期化の循環を避けて init で作る。
-	actions = map[string]actionFunc{
-		"diff-obtain": actDiff(ex.DiffObtain),
-		"diff-put":    actDiff(ex.DiffPut),
-	}
-	// マウスの出来事の操作（FR-181〜FR-183。mouse.go）。インサートモードでも同じ ID で引く（insertActions）。
-	for id := range mouseActions {
-		actions[id] = actMouse(id)
-		insertActions[id] = insertMouse(id)
-		keepsTextActions[id] = true
-	}
-}
-
 // actPopupFocus は、<C-w>w で、カーソルの近くのポップアップへフォーカスを入れる（入っていれば元のタブへ戻す。FR-68）。
 // ポップアップを持つのは呼び出し側なので、Navigator に頼む。フォーカスを移すとキーを受けるバッファが替わるので、
 // マクロの再生の途中なら、残りのキーは移った先のバッファで続く（:b と同じ。command.ErrBufferSwitched）。
@@ -58,14 +38,11 @@ func (s *State) action(cmd editcmd.Command) error {
 	if !cmd.Action.Builtin() {
 		return s.extAction(cmd)
 	}
-	f := actions[cmd.Action.ID]
-	if op, ok := s.ops.lookup(cmd.Action); ok {
-		f = op.impl.action
-	}
-	if f == nil {
+	op, ok := s.ops.lookup(cmd.Action)
+	if !ok || op.impl.action == nil {
 		return failf("unknown action %q", cmd.Action.ID)
 	}
-	return f(s, cmd)
+	return op.impl.action(s, cmd)
 }
 
 // extAction は、拡張機能の操作を問い合わせ、返った編集を適用する。

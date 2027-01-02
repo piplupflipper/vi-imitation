@@ -63,11 +63,8 @@ func (o *Operations) checkLinewise(op operation) error {
 	return nil
 }
 
-// Operations は、このパッケージが実装を持つ操作の、宣言と実装の表である（#1263）。NewOperations が 1 回だけ検査して作り、作った後は変わらないので、
+// Operations は、本体の操作の、宣言と実装の表である（#1263）。NewOperations が 1 回だけ検査して作り、作った後は変わらないので、
 // 複数の State で共有できる。呼び出し側は、同じ表を State（New）に渡し、宣言（Table）を internal/input に渡す。
-//
-// 表に移していない操作は、宣言が internal/input の表に、実装が actions、insertActions に、性質が keepsTextActions にある。
-// 1 つの操作を、この表とそれらの両方には書かない。
 type Operations struct {
 	table *editcmd.Table
 	rows  map[string]operation // ID から行へ
@@ -107,7 +104,7 @@ func newOperations(rows []operation, exIDs []string) (*Operations, error) {
 // Table は、操作の宣言の表を返す。キーマップと操作の ID の一覧を作るために、internal/input に渡す。
 func (o *Operations) Table() *editcmd.Table { return o.table }
 
-// lookup は、ref が指す操作の行を返す。表に移していない本体の操作と、拡張機能の操作では、ok は false である。
+// lookup は、ref が指す操作の行を返す。表に無い ID と、拡張機能の操作では、ok は false である。
 func (o *Operations) lookup(ref editcmd.Ref) (op operation, ok bool) {
 	if !ref.Builtin() {
 		return operation{}, false
