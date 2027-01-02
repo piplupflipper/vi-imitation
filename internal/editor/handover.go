@@ -634,6 +634,10 @@ func (e *Editor) startElevatedSave(bs *bufferState, a ex.Action, rest []ex.Actio
 // ファイルの状態を取り直し（取り直さないと、次の :w で外で変更されたと問われる。PR #178 のレビューの推奨 4）、buffer/didSave を送る。
 // その後、続きの動作（:wq の :q など）を行う。失敗なら E212 を出し、バッファは未保存のまま残す。
 //
+// 書き出しの間もイベントループは拡張機能の編集を処理するので、終わったときのバッファは、書いた中身と違うことがある。
+// 違っていて、続きの動作に ! の無い :q があれば、続きの動作を行わずに E37 を出し、編集を未保存のまま残す。
+// :wa の続きでは、:wa をやり直して編集も書き出すので、断らない。
+//
 // req: FR-79, FR-116
 func (e *Editor) elevatedDone(job *shellJob, r TerminalResult) {
 	s, bs := job.save, job.bs
@@ -679,6 +683,11 @@ func (e *Editor) elevatedDone(job *shellJob, r TerminalResult) {
 	if s.action.Kind == ex.ActionWriteAll {
 		// :wa は、残りの未保存のバッファも書き出す（書き出し済みのバッファは変更が無いので書かない）。
 		next = append([]ex.Action{s.action}, s.rest...)
+	} else if bs.buf.Version() != s.version && slices.ContainsFunc(next, func(a ex.Action) bool { return a.Kind == ex.ActionQuit && !a.Force }) {
+		// 未保存の変更の確認（E37）は、ex がコマンドを実行した時点で済ませていて、quitTab は確かめない。
+		// 書いたのは編集の前の中身なので、ここで閉じると編集を失う。
+		e.showError(fmt.Errorf("E37: %s は書き込みの間に編集されたので閉じません（:w で保存）", filepath.Base(e.bufferName(bs))))
+		return
 	}
 	if len(next) > 0 && slices.Contains(e.bufs, s.from) {
 		e.runActions(s.from, next)
