@@ -19,68 +19,18 @@ type actionFunc func(s *State, cmd editcmd.Command) error
 // req: FR-02
 var actions map[string]actionFunc
 
-// repeatableActions は、actions の操作のうち、ドットリピートで繰り返すものである。
-// インサートモードへ移る操作（i、a、o など）は、インサートモードを抜けた時点で記録するので、ここには入れない。
-var repeatableActions = map[string]bool{
-	"delete-char":        true,
-	"delete-char-before": true,
-	"toggle-case-char":   true,
-	"join-lines":         true,
-	"put-after":          true,
-	"put-before":         true,
-	"delete-to-line-end": true,
-	"indent-line":        true,
-	"dedent-line":        true,
-	"surround-delete":    true,
-	"surround-replace":   true,
-	"comment-line":       true,
-
-	"surround-delete-auto":  true,
-	"surround-replace-auto": true,
-
-	"join-lines-keep-spaces": true,
-
-	"increment-at-cursor": true,
-	"decrement-at-cursor": true,
-}
-
 func init() {
 	// actions の関数は State のメソッドを通して actions を参照しうるので、初期化の循環を避けて init で作る。
 	actions = map[string]actionFunc{
-		"delete-char":        actDeleteChar,
-		"delete-char-before": actDeleteCharBefore,
-		"delete-to-line-end": actShorthand("delete", editcmd.Target{Kind: editcmd.TargetMotion, Ref: editcmd.Ref{ID: "line-end"}}),
-		"change-to-line-end": actShorthand("change", editcmd.Target{Kind: editcmd.TargetMotion, Ref: editcmd.Ref{ID: "line-end"}}),
-		"substitute-line":    actShorthand("change", editcmd.Target{Kind: editcmd.TargetLine}),
-		"indent-line":        actShorthand("indent", editcmd.Target{Kind: editcmd.TargetLine}),
-		"dedent-line":        actShorthand("dedent", editcmd.Target{Kind: editcmd.TargetLine}),
-		// gcc は gc の行単位の対象に当たる（Neovim の gcc は gc_。3gcc は 3 行）。ドットリピートには省略形の値のまま記録する。
-		// req: FR-169
-		"comment-line": actShorthand("comment", editcmd.Target{Kind: editcmd.TargetLine}),
-		// 囲みを消す、替える（surround.go）。-auto は sdb と srb である（FR-485）。
-		"surround-delete":       actSurroundDelete(false),
-		"surround-delete-auto":  actSurroundDelete(true),
-		"surround-replace":      actSurroundReplace(false),
-		"surround-replace-auto": actSurroundReplace(true),
+		"change-to-line-end": actShorthand("change", toLineEnd),
+		"substitute-line":    actShorthand("change", wholeLine),
 
-		"yank-line": actShorthand("yank", editcmd.Target{Kind: editcmd.TargetLine}),
-		// Y の y$ は、D の d$ と同じく回数を y$ の回数として渡す（3Y は 3y$）。
-		// req: FR-146
-		"yank-to-line-end":  actShorthand("yank", editcmd.Target{Kind: editcmd.TargetMotion, Ref: editcmd.Ref{ID: "line-end"}}),
-		"toggle-case-char":  actToggleCase,
-		"join-lines":        actJoin(true),
-		"put-after":         actPut(true),
-		"put-before":        actPut(false),
-		"put-older":         actPutCycle(true),
-		"put-newer":         actPutCycle(false),
 		"open-below":        actOpen(true),
 		"open-above":        actOpen(false),
 		"insert":            actInsert,
 		"append":            actInsert,
 		"insert-line-start": actInsert,
 		"append-line-end":   actInsert,
-		"undo":              actUndo(false),
-		"redo":              actUndo(true),
 		"command-line":      actCommandLine,
 		"visual":            actVisual(ModeVisual),
 		"visual-line":       actVisual(ModeVisualLine),
@@ -124,12 +74,6 @@ func init() {
 		// * と # は、移らずに検索のパターンと向きを決める（FR-139。search.go）。
 		"search-word-forward":  actSearchWord(false),
 		"search-word-backward": actSearchWord(true),
-
-		// gJ（FR-340）。J（join-lines）と違い、空白を足さず消さずにつなぐ。
-		"join-lines-keep-spaces": actJoin(false),
-		// 数値、日付、語の増減（FR-477。increment.go）。
-		"increment-at-cursor": actIncrement(1),
-		"decrement-at-cursor": actIncrement(-1),
 	}
 	// マウスの出来事の操作（FR-181〜FR-183。mouse.go）。インサートモードでも同じ ID で引く（insertActions）。
 	for id := range mouseActions {

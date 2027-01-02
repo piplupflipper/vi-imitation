@@ -11,15 +11,13 @@ import (
 // ここに無い本体の操作は、テキストを変えうるものとして禁止中は断る。
 // 操作を足したときに入れ忘れると、禁止中に使えないだけで、テキストが変わることは無い（断る側に倒す）。
 var keepsTextActions = map[string]bool{
-	"yank-line":        true,
-	"yank-to-line-end": true,
-	"command-line":     true,
-	"visual":           true,
-	"visual-line":      true,
-	"visual-swap":      true,
-	"visual-reselect":  true,
-	"select-all":       true,
-	"page-up":          true,
+	"command-line":    true,
+	"visual":          true,
+	"visual-line":     true,
+	"visual-swap":     true,
+	"visual-reselect": true,
+	"select-all":      true,
+	"page-up":         true,
 	// スクロールの操作（FR-173）は、表示領域とカーソルだけを動かす。
 	"half-page-down":                      true,
 	"half-page-up":                        true,

@@ -252,11 +252,11 @@ var (
 
 	builtinActions = []spec{
 		// ID は、オペレーターの g~（toggle-case）と分ける（#257 のレビューの必須 1。操作の ID は一意にする）。
-		{keys: "~", id: "toggle-case-char", desc: "カーソルの文字の大文字と小文字を入れ替える"},
-		{keys: "p", id: "put-after", desc: "カーソルの後に貼る"},
-		{keys: "P", id: "put-before", desc: "カーソルの前に貼る"},
-		{keys: "x", id: "delete-char", desc: "カーソルの文字を消す"},
-		{keys: "X", id: "delete-char-before", desc: "カーソルの前の文字を消す"},
+		{keys: "~", id: "toggle-case-char", inTable: true},
+		{keys: "p", id: "put-after", inTable: true},
+		{keys: "P", id: "put-before", inTable: true},
+		{keys: "x", id: "delete-char", inTable: true},
+		{keys: "X", id: "delete-char-before", inTable: true},
 		{keys: "r", id: "replace-char", inTable: true},
 		// 省略形のコマンド。D は d$、C は c$、S は cc、Y は y$ に当たり、実行の側（internal/command）が
 		// オペレーターと対象の組に置き換えて実行する。オペレーターの表ではなく操作の表に置くのは、
@@ -265,39 +265,39 @@ var (
 		// Y は、D と C にそろえて行の末尾までヤンクする（FR-146。Vim の Y は yy で、Neovim の既定は y$）。
 		// yy に当たる yank-line は既定のキーを持たず、設定の keymap で Y に割り当てれば Vim の Y に戻る。
 		// req: FR-146
-		{keys: "D", id: "delete-to-line-end", desc: "行の末尾まで消す（d$）"},
+		{keys: "D", id: "delete-to-line-end", inTable: true},
 		{keys: "C", id: "change-to-line-end", next: editcmd.ModeInsert, desc: "行の末尾まで消して入力する（c$）"},
 		{keys: "S", id: "substitute-line", next: editcmd.ModeInsert, desc: "行を消して入力する（cc）"},
-		{keys: "Y", id: "yank-to-line-end", desc: "行の末尾までヤンクする（y$）"},
-		{keys: "", id: "yank-line", desc: "行をヤンクする（yy）"},
+		{keys: "Y", id: "yank-to-line-end", inTable: true},
+		{keys: "", id: "yank-line", inTable: true},
 		// ノーマルモードの > と < は、Vim の >> と << と同じく、回数の行数だけ行をずらす（FR-76）。次のキーを待たないので、
 		// >> と打つと 2 回ずれる（#177 のコメントの決定）。
-		{keys: ">", id: "indent-line", desc: "行を右へずらす（>>。回数は行数）"},
-		{keys: "<", id: "dedent-line", desc: "行を左へずらす（<<。回数は行数）"},
+		{keys: ">", id: "indent-line", inTable: true},
+		{keys: "<", id: "dedent-line", inTable: true},
 		// 囲みを消す（sd{文字}）と替える（sr{前の文字}{後の文字}）。vim-sandwich の sd と sr に当たる（FR-74、FR-75、基本設計 4.8）。
 		// sdb と srb は、囲みの文字を指定せずに、最も近い囲みを対象にする（FR-485）。sd と sr の後の b も同じ意味にしてある
 		// （internal/command の surroundReady）ので、sd の後に時間を置いて b を打っても、設定で sd を別のキーに割り当てても、同じになる。
-		{keys: "sd", id: "surround-delete", args: editcmd.Surrounds(1), desc: "{文字} の囲みを消す（sd{文字}）"},
-		{keys: "sr", id: "surround-replace", args: editcmd.Surrounds(2), desc: "囲みを替える（sr{前の文字}{後の文字}）"},
+		{keys: "sd", id: "surround-delete", inTable: true},
+		{keys: "sr", id: "surround-replace", inTable: true},
 		// req: FR-485
-		{keys: "sdb", id: "surround-delete-auto", desc: "最も近い囲みを消す"},
-		{keys: "srb", id: "surround-replace-auto", args: editcmd.Surrounds(1), desc: "最も近い囲みを {文字} の囲みに替える（srb{文字}）"},
+		{keys: "sdb", id: "surround-delete-auto", inTable: true},
+		{keys: "srb", id: "surround-replace-auto", inTable: true},
 		// gcc は、Neovim 0.12.5 と同じく gc の後の行単位の対象（回数は行数）に当たる省略形にする（FR-169）。
 		// gc（オペレーター）と gcc の両方があるので、gc の後は次のキーを待つ（Parser の説明。Neovim の gc と gcc の割り当てと同じ）。
 		// <C-_> と <C-/> は、オーナーの nvim の割り当て（ノーマルモードでは gcc）に合わせた。
 		// req: FR-169
-		{keys: "gcc", id: "comment-line", modes: MapNormal, desc: "行のコメントを切り替える（gcc。回数は行数）"},
-		{keys: "<C-_>", id: "comment-line", modes: MapNormal, desc: "行のコメントを切り替える（gcc。回数は行数）"},
-		{keys: "<C-/>", id: "comment-line", modes: MapNormal, desc: "行のコメントを切り替える（gcc。回数は行数）"},
-		{keys: "J", id: "join-lines", desc: "行をつなげる"},
+		{keys: "gcc", id: "comment-line", inTable: true},
+		{keys: "<C-_>", id: "comment-line", inTable: true},
+		{keys: "<C-/>", id: "comment-line", inTable: true},
+		{keys: "J", id: "join-lines", inTable: true},
 		// gJ は、J と違い、空白を足さず、次の行の先頭の空白も消さずにつなぐ（Vim の gJ。FR-340）。
 		// req: FR-340
-		{keys: "gJ", id: "join-lines-keep-spaces", modes: MapNormal, desc: "空白を足さず消さずに行をつなげる（gJ）"},
+		{keys: "gJ", id: "join-lines-keep-spaces", inTable: true},
 		// カーソルの下か、行の右側で最も近い数値、日付、語を増減する（Vim の CTRL-A と CTRL-X。FR-477〜FR-479）。
 		// ID は、ビジュアルモードの increment-lines、設定の項目の increment と分ける。
 		// req: FR-477
-		{keys: "<C-a>", id: "increment-at-cursor", modes: MapNormal, desc: "カーソルか右側の数値か日付を増やす（true と false などの語は次の語にする）"},
-		{keys: "<C-x>", id: "decrement-at-cursor", modes: MapNormal, desc: "カーソルか右側の数値か日付を減らす（true と false などの語は前の語にする）"},
+		{keys: "<C-a>", id: "increment-at-cursor", inTable: true},
+		{keys: "<C-x>", id: "decrement-at-cursor", inTable: true},
 		{keys: "o", id: "open-below", next: editcmd.ModeInsert, desc: "下に行を足して入力する"},
 		{keys: "O", id: "open-above", next: editcmd.ModeInsert, desc: "上に行を足して入力する"},
 		{keys: "i", id: "insert", next: editcmd.ModeInsert, desc: "カーソルの前から入力する"},
@@ -308,9 +308,9 @@ var (
 		// U は、u の向きを逆にしたリドゥである（FR-145）。Vim の U（最後に変えた 1 行をまとめて戻す）は本体に無い。
 		// ビジュアルモードの U（選択を大文字にする）は、オペレーターの表のビジュアルモードだけの行で、変えない。
 		// req: FR-145
-		{keys: "u", id: "undo", desc: "アンドゥ"},
-		{keys: "U", id: "redo", desc: "リドゥ"},
-		{keys: "<C-r>", id: "redo", desc: "リドゥ"},
+		{keys: "u", id: "undo", inTable: true},
+		{keys: "U", id: "redo", inTable: true},
+		{keys: "<C-r>", id: "redo", inTable: true},
 		// Ex コマンド（:w など）の一覧と解釈はコマンドラインの担当で、ここでは切り替えだけを持つ。
 		// ビジュアルモードの : は、選択した行の範囲（'<,'>）を入力した状態で始める。
 		{keys: ":", id: "command-line", next: editcmd.ModeCommandLine, modes: MapNormal | MapVisual, desc: "コマンドラインに入る"},
@@ -371,8 +371,8 @@ var (
 		{keys: "<C-z>", id: "suspend", inTable: true},
 		// 貼り付けの直後に、貼ったテキストを履歴の古いほう（<C-p>）、新しいほう（<C-n>）の項目に置き換える（FR-55。キーは仮。基本設計 4.5）。
 		// Vim のノーマルモードの CTRL-P と CTRL-N は k と j と同じ移動で、ここでは移動に割り当てていない。
-		{keys: "<C-p>", id: "put-older", modes: MapNormal, desc: "貼った直後に、履歴の古い項目に貼り直す"},
-		{keys: "<C-n>", id: "put-newer", modes: MapNormal, desc: "貼った直後に、履歴の新しい項目に貼り直す"},
+		{keys: "<C-p>", id: "put-older", inTable: true},
+		{keys: "<C-n>", id: "put-newer", inTable: true},
 		// 見比べ（基本設計 6.8。FR-101）。Vim と同じキーで、次と前の差分へ移る。
 		// do と dp は、Vim と同じく d のオペレーターの後の o と p として Parser が読む（Parser.match）ので、表には置かない。
 		{keys: "]c", id: "diff-next", modes: MapNormal, desc: "見比べで、次の差分へ"},

@@ -11,10 +11,10 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
-// 表に移した操作は、移す前の表（actions、operators、insertActions、repeatableActions、keepsTextActions）に残っていない。
+// 表に移した操作は、移す前の表（actions、operators、insertActions、keepsTextActions）に残っていない。
 func TestOperationRows(t *testing.T) {
 	for _, op := range operationRows() {
-		if actions[op.ID] != nil || operators[op.ID] != nil || insertActions[op.ID] != nil || repeatableActions[op.ID] || keepsTextActions[op.ID] {
+		if actions[op.ID] != nil || operators[op.ID] != nil || insertActions[op.ID] != nil || keepsTextActions[op.ID] {
 			t.Errorf("操作 %s が、移す前の表にも残っている", op.ID)
 		}
 	}
