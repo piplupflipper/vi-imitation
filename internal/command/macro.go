@@ -462,9 +462,10 @@ func (s *State) repeatable(cmd editcmd.Command) bool {
 // ビジュアルモードのオペレーターは、カーソルから同じ大きさの範囲に対して繰り返す。
 // 拡張機能の操作は、記録した Ref と引数で同じ拡張機能へ問い合わせ直す（FR-12）。
 // マクロの再生（@a）は、レジスターの今の中身を再生する。3@a の後の . は 3 回、2. は 2 回再生する（FR-57）。
+// 回数が無くても、利用者が新しく始めた変更なので、繰り返した値を新しい番号で確定する（recordDot、confirm）。
 //
 // req: FR-06, FR-12, FR-57
-func (s *State) repeat(cmd editcmd.Command) (err error) {
+func (s *State) repeat(cmd editcmd.Command) error {
 	if s.dot == nil {
 		return failf("no previous change")
 	}
@@ -477,17 +478,6 @@ func (s *State) repeat(cmd editcmd.Command) (err error) {
 	replaying := s.replaying
 	s.replaying = true
 	defer func() { s.replaying = replaying }()
-	if !cmd.CountGiven && d.Kind != editcmd.KindPlay {
-		// 対象を読んで実行するだけなので、対象を新しく決めた操作としては確定しない（repeatWork.rereading）。
-		// 拡張機能の結果を待つために止めたら、続き（ResumeReplay）も同じ扱いにする。
-		w, outer := s.work, s.work.rereading
-		w.rereading = true
-		defer func() {
-			if !errors.Is(err, ErrQueryPending) {
-				w.rereading = outer
-			}
-		}()
-	}
 	if d.Kind == editcmd.KindOperator && d.Target.Kind == editcmd.TargetNone {
 		rg := s.regionFromExtent(s.dotVisual)
 		return s.change(d, func() error { return s.regionOperator(d, rg) })

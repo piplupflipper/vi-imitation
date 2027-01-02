@@ -6,8 +6,8 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
-// 前の値を読むだけの操作（n、@@、回数の無い . など）は、読んだ値を確定しない。先に始まって止まっていた処理が後から決める値が残る。
-// 値を新しく決めた操作（/、@d、回数を付けた .）の値は、止まっていた処理の値より優先する。
+// 前の値を読むだけの操作（n、@@ など）は、読んだ値を確定しない。先に始まって止まっていた処理が後から決める値が残る。
+// 値を新しく決めた操作（/、@d）と、新しい変更である . の値は、止まっていた処理の値より優先する。
 //
 // req: FR-58
 func TestRereadDoesNotConfirm(t *testing.T) {
@@ -23,8 +23,9 @@ func TestRereadDoesNotConfirm(t *testing.T) {
 		{";", "fb", "0;", "fc", func(s *State) string { return string(s.LastFind().Char) }, "c"},
 		{"@@", "@d", "@@", "@e", func(s *State) string { return string(s.lastPlayed) }, "e"},
 		{"@d", "@d", "@d", "@e", func(s *State) string { return string(s.lastPlayed) }, "d"},
-		{".", "x", ".", "~", func(s *State) string { return s.dot.Action.ID }, "toggle-case-char"},
-		{"入力の .", "iQ<Esc>", ".", "x", func(s *State) string { return s.dot.Action.ID }, "delete-char"},
+		{".", "x", ".", "~", func(s *State) string { return s.dot.Action.ID }, "delete-char"},
+		{"入力の .", "iQ<Esc>", ".", "x", func(s *State) string { return s.dot.Action.ID }, "insert"},
+		{"選択の .", "vld", ".", "x", func(s *State) string { return s.dot.Operator.ID }, "delete"},
 		{"2.", "x", "2.", "~", func(s *State) string { return s.dot.Action.ID }, "delete-char"},
 	} {
 		a, b := setup(t, "|abcabc abcabc"), setup(t, "|abcabc abcabc")

@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,6 +93,73 @@ func (sc heldScene) run(t *testing.T, shell bool) {
 		}
 		if got := h.bufferText(f.name); got != want {
 			t.Errorf("%s = %q, want %q（message %q）", f.name, got, want, h.message())
+		}
+	}
+}
+
+// A の再生（@a）が待つ間に B が . か @@ で変更したら、A の再生が終わるか止まった後の、B の . と @@ は、B の変更を繰り返す。
+// A のマクロは、B のファイルで動かない。レジスター a は置き換えずに、A の外部のコマンドの出力（FROM_A）で見分ける。
+//
+// req: FR-06, FR-19, FR-57, FR-58, FR-81
+func TestHeldReplayStaysOutOfOtherFile(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+	for _, tt := range []struct {
+		name string
+		// before は A の再生の前、other は待つ間、after は終わるか止まった後に、B で打つキーである。レジスター b は x である。
+		before, other, after string
+		interrupt            bool
+		want                 string // 最後の b.txt
+	}{
+		{"x の後の .", "x", ".", ".", false, "def"},
+		{"x の後の ..", "x", "..", ".", false, "ef"},
+		{"x の後の .、中断", "x", ".", ".", true, "def"},
+		{"@b の後の .", "@b", ".", ".", false, "def"},
+		{"待つ間の @b と @@、.", "", "@b@@", ".", false, "def"},
+		{"待つ間の @b と @@、@@", "", "@b@@", "@@", false, "def"},
+		{"待つ間の @b と @@、中断、@@", "", "@b@@", "@@", true, "def"},
+	} {
+		for _, shell := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/外部のコマンドの待ち=%v", tt.name, shell), func(t *testing.T) {
+				dir := writeFiles(t, map[string]string{"a.txt": "a1\na2\n", "b.txt": "abcdef\n"})
+				h := start(t, Config{WorkDir: dir, Extensions: []exthost.Spec{fakeStepsSpec(t)}, ReplayTimeout: 30 * time.Second}, "a.txt")
+				b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
+				macro := ":.!touch started; while [ ! -e go ]; do sleep 0.01; done; echo FROM_A\r"
+				if !shell {
+					macro = " r:.!echo FROM_A\r"
+					h.keys(":steps.arm hold<CR>")
+				}
+				h.e.do(func() {
+					h.e.shared.Registers().Set('a', command.Register{Text: macro})
+					h.e.shared.Registers().Set('b', command.Register{Text: "x"})
+				})
+				b.keys(tt.before)
+				h.settle()
+				h.keys("@a")
+				if shell {
+					waitFile(t, filepath.Join(dir, "started"))
+				} else {
+					h.waitHeldReplay(0, "steps.run", "")
+				}
+				b.keys(tt.other)
+				h.waitKeysDone()
+				if tt.interrupt {
+					h.keys("<C-c>")
+					h.waitShell()
+					h.waitReplayStopped(t)
+				}
+				releaseSteps(t)
+				if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				h.waitShell()
+				h.waitReplayStopped(t)
+				b.keys(tt.after)
+				h.settle()
+				h.waitShell()
+				if got := h.bufferText("b.txt"); got != tt.want {
+					t.Errorf("b.txt = %q, want %q（message %q）", got, tt.want, h.message())
+				}
+			})
 		}
 	}
 }
@@ -268,6 +336,7 @@ func TestHeldReplayRepeats(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	const (
 		x1   = "bcabc\nabcabc\nabcabc"  // 1 行目の 1 文字を消した
+		x2   = "cabc\nabcabc\nabcabc"   // 1 行目の 2 文字を消した
 		tog  = "Abcabc\nabcabc\nabcabc" // 1 行目の 1 文字を大文字にした
 		dd1  = "abcabc\nabcabc"         // 1 行を消した
 		dd2  = "abcabc"
@@ -289,8 +358,10 @@ func TestHeldReplayRepeats(t *testing.T) {
 		{name: "B の入力、終わる、.", macro: "xWAIT", other: "iZ<Esc>", afterA: "0.", a: "Zbcabc\nabcabc\nabcabc", b: "Zabcabc\nabcabc\nabcabc"},
 
 		// 待つ間の B の . は、再生の前の変更（x）を繰り返す。再生の途中の変更（~）は使わない。
-		// 前の変更を読むだけなので、後の . の対象は @a のままである。回数を付けると、新しく決めた変更になる。
-		{name: "B の .", before: "x", macro: "~WAIT", other: ".", afterA: ".", a: x1, b: x1},
+		// B の . は、後から始めた変更なので、再生が終わるか止まった後の . の対象は、その x である。再生の続きの . は、再生の途中の ~ を使う。
+		{name: "B の .、終わる、.", before: "x", macro: "~WAIT", other: ".", afterA: ".", afterB: ".", a: x2, b: x2},
+		{name: "B の .、中断、.", before: "x", macro: "~WAITx", other: ".", stop: "中断", afterA: "0.", afterB: ".", a: x2, b: x2},
+		{name: "B の .、続きの .", before: "x", macro: "~WAIT.", other: ".", afterA: "0.", a: x2, b: x1},
 		{name: "B の 2.", before: "x", macro: "~WAIT", other: "2.", afterA: ".", a: "abc\nabcabc\nabcabc", b: "cabc\nabcabc\nabcabc"},
 		// n と、:s の空のパターンも、前の検索（c）を読むだけである。再生の続きが後から決めた検索（b）が残る。
 		{name: "B の n、続きの /", before: "/c<CR>", macro: "WAIT/b\r", other: "n", afterA: "gg0nx", a: "acabc\nabcabc\nabcabc"},
