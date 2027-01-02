@@ -298,10 +298,13 @@ func TestDiffFoldKeepsNextFunction(t *testing.T) {
 }
 
 // 閉じた範囲の端にある差分で、do、dp、]c と、もう片側のカーソルの行を確かめる。keys は A で打つ。
+// 溜まったキーを処理し終えてから 1 回だけ描く場合（続けて打つ）と、キーの間でも描く場合（間を空けて打つ）で、結果は同じになる。
 //
 // req: FR-507, FR-508
 func TestDiffFoldEdges(t *testing.T) {
 	const f = "f {\n  1\n  2\n}\n"
+	// fillA の 2 行目の "f {" は、fillB では詰め物なので、開いていれば 1 行目の "y"、閉じていれば残る行の 2 行目に対応する。
+	const fillA, fillB = "n\nx\nf {\n  1\n  same\n}\n", "n\ny\n  same\n}\n"
 	for _, tc := range []struct {
 		name, a, b, keys string
 		// ends は、閉じ括弧の無い関数の、両側の範囲（0 行目から始まる）の終わりである。無ければ、括弧の範囲を使う。
@@ -333,38 +336,92 @@ func TestDiffFoldEdges(t *testing.T) {
 			maskA: ".....", line: [2]int{4, 4},
 		},
 		{
-			name: "残る行が B で詰め物なら、B のカーソルは、B の残る行へ移る", a: "n\nx\nf {\n  1\n  same\n}\n", b: "n\ny\n  same\n}\n", keys: "3Gzc",
+			name: "残る行が B で詰め物なら、B のカーソルは、B の残る行へ移る", a: fillA, b: fillB, keys: "3Gzc",
 			maskA: "..#---", line: [2]int{2, 2},
 		},
+		{name: "残る行が B で詰め物のときの za", a: fillA, b: fillB, keys: "3Gza", maskA: "..#---", line: [2]int{2, 2}},
+		{name: "残る行が B で詰め物のときの zM", a: fillA, b: fillB, keys: "3GzM", maskA: "..#---", line: [2]int{2, 2}},
+		{name: "zo で開くと、B のカーソルは、開いた対応の行へ戻る", a: fillA, b: fillB, keys: "3Gzczo", maskA: "......", line: [2]int{2, 1}},
+		{name: "za で開くと、B のカーソルは、開いた対応の行へ戻る", a: fillA, b: fillB, keys: "3Gzaza", maskA: "......", line: [2]int{2, 1}},
+		{name: "zR で開くと、B のカーソルは、開いた対応の行へ戻る", a: fillA, b: fillB, keys: "3GzMzR", maskA: "......", line: [2]int{2, 1}},
+	} {
+		keys := editcmd.MustParseKeys(tc.keys)
+		for _, pace := range []struct {
+			name string
+			draw func(i int) bool // i 番目のキーの後に描くか
+		}{
+			{"続けて打つ", func(int) bool { return false }},
+			{"間を空けて打つ", func(int) bool { return true }},
+			{"最後の操作（2 キー）の前だけ空けて打つ", func(i int) bool { return i == len(keys)-3 }},
+		} {
+			t.Run(tc.name+"（"+pace.name+"）", func(t *testing.T) {
+				h, p := diffFoldPair(t, tc.a, tc.b)
+				h.e.do(func() {
+					for i, end := range tc.ends {
+						bs := h.e.diff.sessions[0].bs[i]
+						h.e.setFolds("x", ext.FoldSetParams{Buffer: bs.id, Folds: []ext.FoldRange{{StartLine: 0, EndLine: end}}})
+					}
+					h.e.useClient(h.clients()[0])
+					for i, k := range keys {
+						h.e.handleKey(k)
+						if pace.draw(i) {
+							h.e.render()
+						}
+					}
+				})
+				want := tc.wantA
+				if want == "" {
+					want = tc.a
+				}
+				if got := h.bufferText("a.txt") + "\n"; got != want {
+					t.Errorf("A のテキスト = %q, want %q", got, want)
+				}
+				h.e.do(func() {
+					h.e.freshDiff(h.e.diff.sessions[0])
+					h.e.render()
+					if got := h.e.diffMask(0); got != tc.maskA {
+						t.Errorf("A の見え方 = %s, want %s", got, tc.maskA)
+					}
+					r := &diffFoldRun{e: h.e, terms: [2]*fakeTerm{h.term, p.term.fakeTerm}, seen: map[string]int{}}
+					if msg := r.check(); msg != "" {
+						t.Error(msg)
+					}
+				})
+				if got := [2]int{h.clientLine(0), h.clientLine(1)}; got != tc.line {
+					t.Errorf("カーソルの行 = %v, want %v", got, tc.line)
+				}
+			})
+		}
+	}
+}
+
+// もう片側のカーソルは、開閉だけでは、次のときに動かない。どちらも、A のカーソルの行に対応する行にいないときである。
+//
+//   - B で、B だけにある関数の中へ移った後に、A で開閉したとき
+//   - A の編集で行の対応が変わった後に、構文の範囲が届いたとき（Vim 9.1 の dd の後も、もう片側のカーソルは動かない）
+//
+// req: FR-507
+func TestDiffFoldKeepsOtherCursor(t *testing.T) {
+	for _, tc := range []struct {
+		name, keysB, keysA string
+		line               [2]int
+	}{
+		{name: "B で移った後の A の zM", keysB: "15G", keysA: "zM", line: [2]int{15, 13}}, // 隠れたので、残る行へは移る
+		{name: "A の dd の後に届いた範囲", keysA: "13Gdd", line: [2]int{12, 9}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, p := diffFoldPair(t, tc.a, tc.b)
+			h, _ := diffFoldPair(t, diffFoldA, diffFoldB)
 			h.e.do(func() {
-				for i, end := range tc.ends {
-					bs := h.e.diff.sessions[0].bs[i]
-					h.e.setFolds("x", ext.FoldSetParams{Buffer: bs.id, Folds: []ext.FoldRange{{StartLine: 0, EndLine: end}}})
+				for i, ks := range []string{tc.keysB, tc.keysA} {
+					h.e.useClient(h.clients()[1-i])
+					for _, k := range editcmd.MustParseKeys(ks) {
+						h.e.handleKey(k)
+						h.e.render()
+					}
 				}
 			})
-			h.keys(tc.keys)
-			h.settle()
-			want := tc.wantA
-			if want == "" {
-				want = tc.a
-			}
-			if got := h.bufferText("a.txt") + "\n"; got != want {
-				t.Errorf("A のテキスト = %q, want %q", got, want)
-			}
-			h.e.do(func() {
-				h.e.freshDiff(h.e.diff.sessions[0])
-				h.e.render()
-				if got := h.e.diffMask(0); got != tc.maskA {
-					t.Errorf("A の見え方 = %s, want %s", got, tc.maskA)
-				}
-				r := &diffFoldRun{e: h.e, terms: [2]*fakeTerm{h.term, p.term.fakeTerm}, seen: map[string]int{}}
-				if msg := r.check(); msg != "" {
-					t.Error(msg)
-				}
-			})
+			h.eventually("差分の計算", func() bool { return !h.e.diff.sessions[0].stale() })
+			h.sendBraces()
 			if got := [2]int{h.clientLine(0), h.clientLine(1)}; got != tc.line {
 				t.Errorf("カーソルの行 = %v, want %v", got, tc.line)
 			}

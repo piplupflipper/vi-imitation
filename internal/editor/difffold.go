@@ -71,9 +71,13 @@ func (e *Editor) foldUnchanged(s *diffSession) {
 
 // keepCursors は、利用者の開閉でなく範囲が変わる処理 f を行い、f が両側のカーソルの行を隠したら、範囲を開く。規則は setFolds と同じである。
 // f の前から隠れていたカーソルは、もう片側の開閉で隠れたものなので、開かない（settleDiffCursors が残る行へ移す）。
+// f による範囲の変化だけでは、もう片側のカーソルを合わせ直さない（syncSession）。
 //
 // req: FR-468, FR-507
 func (s *diffSession) keepCursors(f func()) {
+	if s.lastFold == s.folds.Gen() {
+		defer func() { s.lastFold = s.folds.Gen() }()
+	}
 	var closed, hidden [2]bool
 	for i, bs := range s.bs {
 		line := bs.state.Cursor().Line
