@@ -122,7 +122,7 @@ func (s *State) ApplyDeferred(d Deferred, ext Extensions) Result {
 }
 
 // DetachShared は、この State が指す Shared を使い捨ての複製に差し替え、元の Shared へ戻す関数を返す。
-// 戻すまでの間、この State でのレジスターやドットリピートの対象への書き込みは、ほかの State から見えず、戻すと捨てる。
+// 戻すまでの間、この State でのレジスターと入力の履歴への書き込みは、ほかの State から見えず、戻すと捨てる。
 //
 // カーソルの無いバッファに、保留した操作の結果が後から届いたときに、呼び出し側（internal/editor）が ApplyDeferred の前後で使う。
 // 利用者は別のバッファで操作を続けているので、消した文字列をレジスターの履歴の先頭に積むと、続けて打つ p が貼る文字列が替わる。

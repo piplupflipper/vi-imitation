@@ -489,7 +489,7 @@ func TestHistoryTakeOver(t *testing.T) {
 	}
 }
 
-// DetachShared の間の書き込みは、同じ Shared を指す別の State の、レジスター、入力の履歴、ドットリピートの対象を変えない。
+// DetachShared の間の書き込みは、同じ Shared を指す別の State の、レジスターと入力の履歴を変えない。
 // 元へ戻すと捨て、その間に別の State が書いた値を読む。
 //
 // req: FR-18, FR-51
@@ -518,18 +518,13 @@ func TestDetachShared(t *testing.T) {
 	if got, want := histTexts(b, ':'), []string{"one", "two"}; !slices.Equal(got, want) {
 		t.Errorf("差し替えの間の b の入力の履歴 = %q, want %q", got, want)
 	}
-	feedKeys(b, ".") // 対象が a の dw なら b1 を消す
-	if got := b.buf.Text(); got != "b1 b2 b3" {
-		t.Errorf("差し替えの間の b の . の text = %q", got)
-	}
 
 	feedKeys(b, "x")
 	restore()
 	if got, want := regs(a), []string{"b", "a2 ", "a1 "}; !slices.Equal(got, want) {
 		t.Errorf("戻した後の a のレジスターの履歴 = %q, want %q", got, want)
 	}
-	feedKeys(a, "0.") // 対象は b の x
-	if got := a.buf.Text(); got != "1 a3" {
-		t.Errorf("戻した後の a の . の text = %q", got)
+	if got, want := histTexts(a, ':'), []string{"one", "two"}; !slices.Equal(got, want) {
+		t.Errorf("戻した後の a の入力の履歴 = %q, want %q", got, want)
 	}
 }

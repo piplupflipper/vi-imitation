@@ -26,8 +26,9 @@ func (s *State) TakeOver(prev *State) {
 // @@ のレジスター、直前に入力した囲み（囲みの文字の I）、コマンドラインと検索の入力の履歴）を prev から引き継ぐ。記録の状態は、この State と prev のそれぞれに残す。
 // 入力している行の、履歴をたどる状態（walk）も引き継がない。
 //
-// 引き継いだ後は、prev と同じ Shared を指すので、どちらの State での書き込みも、もう片方で読める。
-// ex.State にある値（直前の検索のパターン、一致の色を消した状態、直前の :s）だけは代入なので、後からの書き込みは、次に呼ぶまで伝わらない。
+// レジスターと入力の履歴は、prev と同じ Shared を指すので、引き継いだ後のどちらの State での書き込みも、もう片方で読める。
+// ほかの値は複製なので、引き継いだ後の書き込みは、次に呼ぶまで伝わらない。再生と、期限 0 で保留した操作は、これらの値を途中の作業の値としても使う。
+// 共有すると、拡張機能の応答や外部のコマンドを待つ間に別の client が打ったキーの値が、止めている処理に混ざる。
 //
 // 段階 3 の server で、キーを打つ編集の client が替わるときに呼ぶ（基本設計 1.2、4.4）。
 // レジスターなどは client の間で共有し（FR-58）、マクロの記録は記録を始めた client のキーだけを記録する（基本設計 10 章の仮の扱い）。
@@ -39,6 +40,10 @@ func (s *State) TakeOverShared(prev *State) {
 	}
 	s.Shared = prev.Shared
 	// 一致の色を消した状態（FR-138）は、直前の検索と組で引き継ぐ。値は消したときに作り、後から書き換えないので共有してよい。
-	s.Ex.LastPattern, s.Ex.ClearedHighlight = prev.Ex.LastPattern, prev.Ex.ClearedHighlight
+	s.Ex.LastPattern, s.searchBackward, s.Ex.ClearedHighlight = prev.Ex.LastPattern, prev.searchBackward, prev.Ex.ClearedHighlight
 	s.Ex.LastSubstitute = prev.Ex.LastSubstitute
+	s.lastFind = prev.lastFind
+	s.dot, s.lastChange, s.dotVisual, s.dotLines = prev.dot, prev.lastChange, prev.dotVisual, prev.dotLines
+	s.lastPlayed = prev.lastPlayed
+	s.lastSurrounds = prev.lastSurrounds
 }

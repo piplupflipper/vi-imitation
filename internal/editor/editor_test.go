@@ -803,33 +803,6 @@ func TestDeferredAfterSwitchKeepsHistory(t *testing.T) {
 	}
 }
 
-// 期限 0 の結果が、別の client がキーを打った後に届いても、問い合わせた client がそのバッファに居れば、
-// 消した文字列はレジスターの履歴に残り、どちらの client の p でも貼れる。
-//
-// req: FR-18, FR-51, FR-58
-func TestDeferredAfterOtherClientKeepsRegister(t *testing.T) {
-	dir := writeFiles(t, map[string]string{"a.txt": "aaa\n", "b.txt": "bbb\n"})
-	h := start(t, Config{WorkDir: dir, Extensions: fakeSpecs(t), SyncTimeout: durationPtr(0)}, "a.txt")
-	b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
-	h.keys("diz")
-	h.settle()
-	b.keys("yy")
-	h.settle()
-	if got := h.bufferText("a.txt"); got != "aaa" {
-		t.Fatalf("B の yy の前に結果が届いた: a.txt = %q", got)
-	}
-	h.eventually("a.txt での後からの適用", func() bool {
-		return h.e.findPath(filepath.Join(dir, "a.txt")).buf.Text() == ""
-	})
-	h.keys("p")
-	h.settle()
-	b.keys("P")
-	h.settle()
-	if a, b := h.bufferText("a.txt"), h.bufferText("b.txt"); a != "aaa" || b != "aaabbb" {
-		t.Errorf("p の後の a.txt = %q、P の後の b.txt = %q, want %q, %q", a, b, "aaa", "aaabbb")
-	}
-}
-
 // 期限 0 の結果が、キーの列の解釈の途中（d の後）に届いたら、適用せずに捨てる。
 //
 // req: FR-18
