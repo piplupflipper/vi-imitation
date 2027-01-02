@@ -47,7 +47,8 @@ const (
 	MapInsert                              // インサートモード
 )
 
-// Operation は、操作の宣言である。実装を持つパッケージが、実装と同じ行に書く（internal/command の operationRows）。
+// Operation は、操作の宣言である。実装を持つパッケージが、実装と同じ行に書く（internal/command の operationRows と、
+// internal/command/target の Motions と TextObjects）。
 // 実装の関数は持たない。関数の型は、実装を持つパッケージの状態に依存するためである。
 // どのキーに割り当てるかも持たない。既定のキーは internal/input が、ID で操作を指して決める。
 type Operation struct {
@@ -211,7 +212,7 @@ const (
 	FoldKeep FoldRule = iota
 	// FoldOpen は、カーソルの行が見えるまで開くことを表す（w、n、u）。
 	FoldOpen
-	// FoldOpenOnLineChange は、別の行へ移ったときだけ開くことを表す（%）。
+	// FoldOpenOnLineChange は、別の行へ移ったときだけ開くことを表す（%）。モーションだけに書ける。
 	FoldOpenOnLineChange
 )
 
@@ -241,7 +242,7 @@ func (op Operation) check() error {
 	case op.Traits.Jumps && op.Kind != OpMotion:
 		return fmt.Errorf("operation %q: records a jump, but is not a motion", op.ID)
 	case op.Traits.Fold < FoldKeep || op.Traits.Fold > FoldOpenOnLineChange,
-		op.Traits.Fold != FoldKeep && op.Kind != OpMotion && op.Kind != OpAction:
+		op.Traits.Fold != FoldKeep && op.Kind != OpMotion && (op.Kind != OpAction || op.Traits.Fold != FoldOpen):
 		return fmt.Errorf("operation %q: invalid fold rule %d for %v", op.ID, op.Traits.Fold, op.Kind)
 	case (op.Kind == OpOperator && op.Modes&MapNormal != 0) != (op.LineDescription != ""):
 		return fmt.Errorf("operation %q: line description must be given exactly for operators in normal mode", op.ID)

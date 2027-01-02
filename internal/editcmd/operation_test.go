@@ -54,6 +54,7 @@ func TestTable(t *testing.T) {
 		{change(func(op *Operation) { op.ID, op.Traits.Jumps = "c", true }), "not a motion"},
 		{change(func(op *Operation) { op.ID, op.Traits.Fold = "c", FoldOpenOnLineChange+1 }), "invalid fold rule"},
 		{change(func(op *Operation) { op.ID, op.Kind, op.Traits.Fold = "c", OpOperator, FoldOpen }), "invalid fold rule"},
+		{change(func(op *Operation) { op.ID, op.Traits.Fold = "c", FoldOpenOnLineChange }), "invalid fold rule"},
 		{change(func(op *Operation) { op.ID, op.Kind = "c", OpOperator }), "line description"},
 		{change(func(op *Operation) { op.ID, op.LineDescription = "c", "行" }), "line description"},
 		{change(func(op *Operation) { op.ID, op.Args = "c", CharArgs{Kind: ArgChar, N: 2} }), "invalid character arguments"},

@@ -31,9 +31,7 @@ func TestOperations(t *testing.T) {
 		if listed == op.Internal {
 			t.Errorf("操作 %s: 一覧にある = %v, 利用者に見せない = %v", op.ID, listed, op.Internal)
 		}
-		mode := input.MapNormal
-		for ; op.Modes&mode == 0; mode <<= 1 {
-		}
+		mode := op.Modes & -op.Modes // 割り当てられるモードの 1 つ
 		if _, err := input.UserBinding(Operations(), mode, editcmd.MustParseKeys("<F2>"), op.ID); (err == nil) == op.Internal {
 			t.Errorf("操作 %s を設定の keymap に書く: err = %v, 利用者に見せない = %v", op.ID, err, op.Internal)
 		}

@@ -51,7 +51,7 @@ func TestNewOperations(t *testing.T) {
 		{"操作にモーションの実装", []operation{row(inNormal, impl{action: act, motion: target.Motions()[0].Func})}, nil, "does not match"},
 		{"操作にテキストオブジェクトの実装", []operation{row(inNormal, impl{action: act, textObject: target.TextObjects()[0].Func})}, nil, "does not match"},
 		{"操作に、行の全体に働くオペレーターの印", []operation{row(inNormal, impl{action: act, lines: true})}, nil, "does not match"},
-		{"実装の種類が違う",[]operation{row(inNormal, impl{operator: oper})}, nil, "does not match"},
+		{"実装の種類が違う", []operation{row(inNormal, impl{operator: oper})}, nil, "does not match"},
 		{"オペレーターに操作の実装", []operation{change(line, func(op *operation) { op.impl = impl{action: act} })}, nil, "does not match"},
 		{"インサートモードの実装が無い", []operation{row(inNormal|inInsert, impl{action: act})}, nil, "does not match"},
 		{"割り当てられないモードの実装", []operation{row(inInsert, impl{action: act, insert: ins})}, nil, "does not match"},
@@ -118,7 +118,11 @@ func TestOperationTraitsMatch(t *testing.T) {
 		s = setupComment(t, "zero\n  One (t|wo) 12 three\nfour\nfive", "// %s")
 		s.Viewport = &fakeViewport{rows: 2}
 		s.Mouse = traitsMouse{}
-		s.Navigator = &traitsNav{obtain: s.buf}
+		nav := &traitsNav{}
+		if !readOnly { // 禁止中は、バッファが断る誤りと、実行の前に断る誤りを取り違えないように、編集しない
+			nav.obtain = s.buf
+		}
+		s.Navigator = nav
 		feedKeys(s, prep[op.ID])
 		switch {
 		case insert:
@@ -195,10 +199,10 @@ func TestMotionTraitsMatch(t *testing.T) {
 		"down": true, "up": true, "display-down": true, "display-up": true, "file-start": true, "file-end": true,
 		"match-pair": true, // 下の本文では、同じ行の括弧へ移る
 	}
-	// opens は、閉じた範囲を開く、対象を取らない操作である。2 行目の操作は、性質でなく、操作の中で開く（範囲を開く操作と、
-	// 範囲の一部の文字を対象にする操作）。
-	opens := map[string]bool{
-		"undo": true, "redo": true, "jump-older": true, "jump-newer": true,
+	// opens は、性質で閉じた範囲を開く、対象を取らない操作である。
+	// opensItself は、本文を変えず、性質でなく操作の中で開くものである（範囲を開く操作と、範囲の一部の文字を対象にする操作）。
+	opens := map[string]bool{"undo": true, "redo": true, "jump-older": true, "jump-newer": true}
+	opensItself := map[string]bool{
 		"fold-toggle": true, "fold-open": true, "fold-open-recursive": true, "fold-open-all": true, "yank-to-line-end": true, "visual": true,
 	}
 	run := func(op operation, text string) (jumped int, closed bool, err error) {
@@ -231,7 +235,18 @@ func TestMotionTraitsMatch(t *testing.T) {
 	}
 	const text = "a oo (b) oo c\na oo (b) oo c\na oo (b) oo c\na oo (b) oo c\na oo| (b) oo c\na oo (b) oo c\na oo (b) oo c\na oo (b) oo c"
 	for _, op := range operationRows() {
-		motion := op.Kind == editcmd.OpMotion
+		// 性質の誤りは、実行の結果に出ないことがある（編集の前に自分で開く操作、閉じた範囲からはいつも別の行へ移る w など）ので、
+		// 宣言を直に比べてから、実行の結果も確かめる。
+		motion, rule := op.Kind == editcmd.OpMotion, editcmd.FoldKeep
+		switch {
+		case op.ID == "match-pair":
+			rule = editcmd.FoldOpenOnLineChange
+		case motion && !keepsClosed[op.ID] || opens[op.ID]:
+			rule = editcmd.FoldOpen
+		}
+		if op.Traits.Fold != rule {
+			t.Errorf("操作 %s: 性質 Fold = %d, want %d", op.ID, op.Traits.Fold, rule)
+		}
 		if !motion && (op.impl.action == nil || op.Traits.Edits != editcmd.EditsNone && !opens[op.ID]) {
 			continue
 		}
@@ -242,7 +257,7 @@ func TestMotionTraitsMatch(t *testing.T) {
 		if want := motion && jumps[op.ID]; jumped > 1 || (jumped == 1) != want {
 			t.Errorf("操作 %s: ジャンプリストへの記録 = %d 回, want %v", op.ID, jumped, want)
 		}
-		if want := motion && keepsClosed[op.ID] || !motion && !opens[op.ID]; closed != want {
+		if want := motion && keepsClosed[op.ID] || !motion && !opens[op.ID] && !opensItself[op.ID]; closed != want {
 			t.Errorf("操作 %s: 閉じたまま = %v, want %v", op.ID, closed, want)
 		}
 	}
@@ -250,6 +265,29 @@ func TestMotionTraitsMatch(t *testing.T) {
 	percent, _ := testOperations.lookup(editcmd.Ref{ID: "match-pair"})
 	if _, closed, err := run(percent, "|((\na\nb\n)"); err != nil || closed {
 		t.Errorf("別の行へ移った %%: 閉じたまま = %v, err = %v", closed, err)
+	}
+}
+
+// 行の全体に働くオペレーター（>、<、gc、J、gJ）は、閉じた範囲の一部だけが掛かる文字単位の範囲を、閉じた範囲の全体に広げる。
+// ほかのオペレーターは、範囲を広げずに、閉じた範囲を開く。
+//
+// req: FR-469
+func TestLineOperators(t *testing.T) {
+	lines := map[string]bool{"indent": true, "dedent": true, "comment": true, "join": true, "join-keep-spaces": true}
+	for _, op := range operationRows() {
+		if op.impl.operator == nil {
+			continue
+		}
+		s, tb := foldState()
+		tb.CloseAll()
+		rg := s.foldRegion(
+			editcmd.Command{Kind: editcmd.KindOperator, Operator: editcmd.Ref{ID: op.ID}},
+			region{start: pos(2, 1), r: buffer.Range{Start: pos(2, 1), End: pos(2, 3)}, endLine: 2},
+		)
+		_, closed := tb.ClosedAt(2)
+		if want := lines[op.ID]; rg.linewise != want || closed != want {
+			t.Errorf("オペレーター %s: 行単位に広げた = %v, 閉じたまま = %v, want %v", op.ID, rg.linewise, closed, want)
+		}
 	}
 }
 
