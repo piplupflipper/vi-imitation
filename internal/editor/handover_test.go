@@ -408,37 +408,54 @@ func TestElevatedSave(t *testing.T) {
 
 // 権限を上げた書き出しの間に拡張機能がバッファを編集したら、書いたのは編集の前の中身なので、続きの :q でタブを閉じずに E37 を出す。
 // 編集は未保存のまま残る。! を付けた :q は、変更を捨てる指示なので閉じる。編集が無ければ、今までどおり閉じる。
+// 別のファイルへの書き出しの間に、編集が b.txt へ保存されていれば、失うものは無いので閉じる。:wa は、やり直して編集も書き出してから閉じる。
 // 編集は、client 1 で実行した fake.write が、ACP の書き込みと同じ手順（buffer/edit と buffer/save）で行う。
+// b.txt が書けない間は、buffer/save は失敗し、編集は未保存で残る。
 //
 // req: FR-79
 func TestElevatedSaveEditedMeanwhile(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root は権限の不足にならない")
 	}
-	const refused = "E37: b.txt は書き込みの間に編集されたので閉じません（:w で保存）"
+	const (
+		refused = "E37: b.txt は書き込みの間に編集されたので閉じません（:w で保存）"
+		edit    = "written b.txt\n" // fake.write が書く中身
+	)
 	for _, tt := range []struct {
 		name   string
 		cmd    string
-		file   string // cmd が書き出すファイル
+		file   string // 権限を上げて書き出すファイル
 		edited bool
-		// open は、終わった後に b.txt のタブが残ることを表す。msg は、そのときの client 2 のメッセージの行が含む文である。
+		// open は、終わった後に、cmd を打ったタブが残ることを表す。msg は、そのときの client 2 のメッセージの行が含む文である。
 		open bool
 		msg  string
+		disk string // 終わった後の、b.txt のファイルの中身
+		// writable は、b.txt を書けるディレクトリに置くことを表す。拡張機能は、編集を b.txt へ保存できる。
+		writable bool
+		// other は、b.txt を未保存のまま裏のタブにし、変更の無い d.txt のタブで cmd を打つことを表す。
+		// カーソルのあるバッファが未保存なら、:wa|q の :q は、実行した時点で E37 になるためである。
+		other bool
 	}{
-		{":wq の間の編集", ":wq", "b.txt", true, true, refused},
-		{":x の間の編集", ":x", "b.txt", true, true, refused},
-		{":w|q の間の編集", ":w|q", "b.txt", true, true, refused},
-		{"別のファイルへの :wq の間の編集", ":wq c.txt", "c.txt", true, true, refused},
-		{":w の間の編集", ":w", "b.txt", true, true, "で書き込みました"},
-		{":wq! の間の編集", ":wq!", "b.txt", true, false, ""},
-		{"編集の無い :wq", ":wq", "b.txt", false, false, ""},
-		{"編集の無い、別のファイルへの :wq", ":wq c.txt", "c.txt", false, false, ""},
+		{name: ":wq の間の編集", cmd: ":wq", file: "b.txt", edited: true, open: true, msg: refused, disk: "new\n"},
+		{name: ":x の間の編集", cmd: ":x", file: "b.txt", edited: true, open: true, msg: refused, disk: "new\n"},
+		{name: ":w|q の間の編集", cmd: ":w|q", file: "b.txt", edited: true, open: true, msg: refused, disk: "new\n"},
+		{name: "別のファイルへの :wq の間の編集", cmd: ":wq c.txt", file: "c.txt", edited: true, open: true, msg: refused, disk: "bbb\n"},
+		{name: "別のファイルへの :wq の間の編集と保存", cmd: ":wq c.txt", file: "c.txt", edited: true, disk: edit, writable: true},
+		{name: ":w の間の編集", cmd: ":w", file: "b.txt", edited: true, open: true, msg: "で書き込みました", disk: "new\n"},
+		{name: ":wq! の間の編集", cmd: ":wq!", file: "b.txt", edited: true, disk: "new\n"},
+		{name: ":wa|q の間の編集", cmd: ":wa|q", file: "b.txt", edited: true, disk: edit, other: true},
+		{name: ":wqa の間の編集", cmd: ":wqa", file: "b.txt", edited: true, disk: edit},
+		{name: "編集の無い :wq", cmd: ":wq", file: "b.txt", disk: "new\n"},
+		{name: "編集の無い、別のファイルへの :wq", cmd: ":wq c.txt", file: "c.txt", disk: "bbb\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := writeFiles(t, map[string]string{"a.txt": "aaa\n", "ro/b.txt": "bbb\n"})
+			dir := writeFiles(t, map[string]string{"a.txt": "aaa\n", "d.txt": "ddd\n", "b.txt": "bbb\n", "ro/b.txt": "bbb\n"})
 			ro := filepath.Join(dir, "ro")
 			path, out := filepath.Join(ro, "b.txt"), filepath.Join(ro, tt.file)
 			setMode(t, path, 0o400)
+			if tt.writable {
+				path = filepath.Join(dir, "b.txt")
+			}
 			setMode(t, ro, 0o500)
 			t.Cleanup(func() { _ = os.Chmod(ro, 0o700) }) //nolint:gosec // 一時ディレクトリを消せるように書き込みを戻すだけである
 			h := start(t, Config{
@@ -447,10 +464,19 @@ func TestElevatedSaveEditedMeanwhile(t *testing.T) {
 			h.runFake()
 			b := h.attachHandover(ro, path)
 
-			b.keys("ccnew<Esc>" + strings.Replace(tt.cmd, " ", " "+ro+"/", 1) + "<CR>")
+			b.keys("ccnew<Esc>")
+			tab := path // cmd を打つタブ
+			if tt.other {
+				tab = filepath.Join(dir, "d.txt")
+				b.keys(":e " + tab + "<CR>")
+			}
+			b.keys(strings.Replace(tt.cmd, " ", " "+ro+"/", 1) + "<CR>")
 			h.eventually("権限を上げる問い", func() bool { return h.e.confirming.prompt != nil })
 			b.keys("y")
 			j := b.job()
+			if got := string(j.Commands[0].Input); got != "new\n" {
+				t.Errorf("書き出す中身 = %q, want %q", got, "new\n")
+			}
 			if tt.edited {
 				h.keys(":fake.write " + path + "<CR>")
 				h.waitWrite()
@@ -463,12 +489,12 @@ func TestElevatedSaveEditedMeanwhile(t *testing.T) {
 			}
 			b.reply(TerminalResult{ID: j.ID})
 			h.eventually("権限を上げた保存の終わり", func() bool { return h.e.shell == nil })
-			if got := readFile(t, out); got != "new\n" {
-				t.Errorf("書き出した中身 = %q, want %q", got, "new\n")
+			if got := readFile(t, path); got != tt.disk {
+				t.Errorf("b.txt = %q, want %q", got, tt.disk)
 			}
 			var open bool
 			h.e.do(func() {
-				bs := h.e.findPath(path)
+				bs := h.e.findPath(tab)
 				if open = bs != nil; !open {
 					return
 				}
@@ -480,7 +506,7 @@ func TestElevatedSaveEditedMeanwhile(t *testing.T) {
 				}
 			})
 			if open != tt.open {
-				t.Fatalf("b.txt のタブが残る = %v, want %v", open, tt.open)
+				t.Fatalf("%s のタブが残る = %v, want %v", filepath.Base(tab), open, tt.open)
 			}
 			if !open || tt.file != "b.txt" {
 				return
@@ -488,7 +514,7 @@ func TestElevatedSaveEditedMeanwhile(t *testing.T) {
 			// 残った編集は、次の :wq で書き出して閉じられる。
 			b.keys(":wq<CR>")
 			h.eventually("b.txt のタブを閉じる", func() bool { return h.e.findPath(path) == nil })
-			if got := readFile(t, path); got != "written b.txt\n" {
+			if got := readFile(t, path); got != edit {
 				t.Errorf("次の :wq の後の b.txt = %q", got)
 			}
 		})
