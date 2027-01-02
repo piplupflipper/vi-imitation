@@ -2,7 +2,7 @@
 // バッファの上の位置と範囲に解決する。
 //
 // 基本設計 2 章の internal/command の一部で、internal/buffer と、折りたたみの表（internal/fold）を読むだけの純粋な関数の集まりである。
-// 囲みの指定の型（editcmd.Surround）だけは、internal/editcmd のものを使う。
+// 操作の宣言の型（editcmd.Operation など）と、囲みの指定の型（editcmd.Surround）は、internal/editcmd のものを使う。
 // バッファを変更せず、カーソル、望みの列、直前の f の検索などの状態も持たない。
 // 状態は呼び出し側（コマンドの実行）が持ち、Request で渡して Result で受け取る。
 //
