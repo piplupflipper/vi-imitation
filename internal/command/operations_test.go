@@ -69,7 +69,7 @@ func TestOperationTraits(t *testing.T) {
 	for _, tt := range []struct {
 		keys string
 		err  error
-	}{{"rx", buffer.ErrReadOnly}, {"dd", buffer.ErrReadOnly}, {"saiw(", buffer.ErrReadOnly}, {"<C-f>", nil}, {"<C-z>", nil}} {
+	}{{"rx", buffer.ErrReadOnly}, {"dd", buffer.ErrReadOnly}, {"saiw(", buffer.ErrReadOnly}, {"<C-f>", nil}, {"<C-f><C-b>", nil}, {"<C-z>", nil}} {
 		s := setup(t, "|abc\ndef\nghi")
 		s.Viewport = &fakeViewport{rows: 2}
 		s.buf.SetReadOnly(true)

@@ -18,6 +18,13 @@ func TestDescriptions(t *testing.T) {
 			t.Errorf("%s (%s) has no description", editcmd.KeysString(b.Keys), b.Ref.ID)
 		}
 	}
+	// 同じ操作（delete）でも、ビジュアルモードだけの別名の x は、キーの行に書いた説明文を出す。
+	def := input.DefaultKeymap(Operations())
+	for keys, want := range map[string]string{"d": "消す", "x": "選択を消す"} {
+		if b, ok := def.Lookup(input.MapVisual, editcmd.MustParseKeys(keys)); !ok || b.Ref.ID != "delete" || b.Description != want {
+			t.Errorf("ビジュアルモードの %s = %+v, %v, want 説明文 %q", keys, b, ok, want)
+		}
+	}
 	for _, k := range input.ParserKeys() {
 		if k.Description == "" || k.Modes == 0 {
 			t.Errorf("parser key %s: %+v", k.Keys, k)
