@@ -102,7 +102,14 @@ func TestDeferredDotAfterOtherClientMotion(t *testing.T) {
 	b.keys("fc")
 	h.settle()
 	h.releaseDeferred()
-	b.keys(".") // . は、期限 0 の設定でも結果を待つ（FR-19）
+	h.keys("u.") // . は、期限 0 の設定でも結果を待つ（FR-19）
+	h.waitHeldReplay(0, "steps.line", "")
+	releaseSteps(t)
+	h.settle()
+	if got := h.bufferText("a.txt"); got != "\n2a2" {
+		t.Errorf("A の u と . の後の a.txt = %q, want %q（diz を繰り返す）", got, "\n2a2")
+	}
+	b.keys(".")
 	h.waitHeldReplay(1, "steps.line", "")
 	releaseSteps(t)
 	h.settle()

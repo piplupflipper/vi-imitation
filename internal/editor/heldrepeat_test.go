@@ -117,7 +117,43 @@ func TestReplayKeyListDot(t *testing.T) {
 	}
 }
 
-// 再生の待ちが終わるか止まった後の.、;、n、囲みの I、@@、直前の :s の文字列は、待つ間に B が始めた操作があれば B の値、
+// 検索の一致の色は、再生が書いた検索を、待つ間も出す。待つ間に B が検索するか :noh で色を消せば、再生が終わった後も、そのままである。
+//
+// req: FR-58, FR-137, FR-138
+func TestHeldReplayHighlight(t *testing.T) {
+	for _, tt := range []struct{ other, during, after string }{
+		{"j", "b", "b"},
+		{"/c<CR>", "c", "c"},
+		{":noh<CR>", "", ""},
+	} {
+		dir := writeFiles(t, map[string]string{"a.txt": heldText + "\n", "b.txt": heldText + "\n"})
+		h := start(t, Config{WorkDir: dir, Extensions: []exthost.Spec{fakeStepsSpec(t)}, ReplayTimeout: 30 * time.Second}, "a.txt")
+		b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
+		h.keys(":set hlsearch<CR>:steps.arm hold<CR>")
+		h.settle()
+		h.e.do(func() { h.e.shared.Registers().Set('a', command.Register{Text: "/b\r r0"}) })
+		h.keys("@a")
+		h.waitHeldReplay(0, "steps.run", "")
+		shown := func() (pat string) {
+			h.e.do(func() {
+				if re := h.e.uiSearch(); re != nil {
+					pat = re.String()
+				}
+			})
+			return pat
+		}
+		b.keys(tt.other)
+		h.waitKeysDone()
+		during := shown()
+		releaseSteps(t)
+		h.waitReplayStopped(t)
+		if after := shown(); during != tt.during || after != tt.after {
+			t.Errorf("B の %s: 待つ間の色 = %q、終わった後の色 = %q, want %q, %q", tt.other, during, after, tt.during, tt.after)
+		}
+	}
+}
+
+// 再生の待ちが終わるか止まった後の .、;、n、囲みの I、@@、直前の :s の文字列は、待つ間に B が始めた操作があれば B の値、
 // 無ければ再生の値を使う。項目ごとに決めるので、B が f だけを打てば、. は @a のままである。
 //
 // req: FR-06, FR-19, FR-57, FR-58, FR-81
