@@ -110,7 +110,7 @@ func (e *Editor) promptKey(k editcmd.Key) {
 // 閉じる動作の前には、待つ間に届いた編集を失わないかを確かめる（prepareAction）。
 //
 // req: FR-08
-func (e *Editor) runActions(bs *bufferState, acts []ex.Action, line *command.ExLine) (next *bufferState, ok bool) {
+func (e *Editor) runActions(bs *bufView, acts []ex.Action, line *command.ExLine) (next *bufView, ok bool) {
 	// 動作は、利用者のキーで実行したコマンド（Ex コマンド）のものである。移る理由をキーからの実行にする（switchTo。FR-154）。
 	e.keyActions++
 	defer func() { e.keyActions-- }()
@@ -153,7 +153,7 @@ func (e *Editor) runActions(bs *bufferState, acts []ex.Action, line *command.ExL
 //   - ファイルと同じ中身にしたバッファ（outcome の synced）では、動作の成否によらず、前の書き出しの間に編集された記録（ex.Line の NoteEdited）を
 //     消す。:wa が、書き終えた後に、ほかのバッファの問いで止まったときも、書き終えたバッファは失うものが無いためである
 //   - 利用者が <C-c> で待ちをやめたら、動作の成否によらず記録する（ex.Line の NoteInterrupted）。問いの答えの後に書けたときも、残りを止めるためである
-func (e *Editor) runAction(bs *bufferState, acts []ex.Action, i int, line *command.ExLine) ([]ex.Action, outcome, error) {
+func (e *Editor) runAction(bs *bufView, acts []ex.Action, i int, line *command.ExLine) ([]ex.Action, outcome, error) {
 	acts, err := e.prepareAction(bs, acts, i, line)
 	if err != nil {
 		return acts, outcome{}, err
@@ -193,12 +193,12 @@ func (e *Editor) resumeLine(at linePlace, acts []ex.Action, line *command.ExLine
 // bs が別のファイルに使い直されたか、次の待ちの間に画面が元へ戻ったので、:q も実行しない。
 //
 // req: FR-08
-func (e *Editor) continueLine(bs *bufferState, line *command.ExLine) error {
+func (e *Editor) continueLine(bs *bufView, line *command.ExLine) error {
 	if !line.More() || e.quit {
 		return nil
 	}
-	if bs != e.cur && !slices.Contains(e.bufs, bs) {
-		e.dropRest(e.whyClosed(bs), nil, line)
+	if bs != e.cur && !slices.Contains(e.bufs, bs.bufferState) {
+		e.dropRest(e.whyClosed(bs.bufferState), nil, line)
 		return nil
 	}
 	if why := line.Left(); why != "" && (bs == e.cur || !line.QuitNext()) {
@@ -213,7 +213,7 @@ func (e *Editor) continueLine(bs *bufferState, line *command.ExLine) error {
 // n か <Esc> なら、書き出しも続きも行わず、残りがあれば、実行しなかったことを知らせる。
 //
 // req: FR-08
-func (e *Editor) askWrite(bs *bufferState, a ex.Action, rest []ex.Action, line *command.ExLine) {
+func (e *Editor) askWrite(bs *bufView, a ex.Action, rest []ex.Action, line *command.ExLine) {
 	at := e.linePlace(bs)
 	e.confirming.prompt = &prompt{
 		text: "警告: 読み込んだ後にファイルが変更されています!!! 本当に書き込みますか (y/n)?",
@@ -388,14 +388,14 @@ func (e *Editor) checkFile(r fileResult, ask bool) {
 	bs, now := r.bs, r.now
 	bs.seen = now
 	if !now.exists {
-		e.showBoth(bs.owner, shownNotice{bs: bs}, func(e session) ui.Message {
+		e.showBoth(bs.view.owner, shownNotice{bs: bs}, func(e session) ui.Message {
 			return warnMessage(fmt.Sprintf("E211: ファイル \"%s\" はもう存在しません", e.shortName(bs)))
 		})
 		return
 	}
 	if !bs.buf.Modified() {
 		if r.readErr != nil {
-			e.showBoth(bs.owner, shownNotice{bs: bs}, func(e session) ui.Message {
+			e.showBoth(bs.view.owner, shownNotice{bs: bs}, func(e session) ui.Message {
 				return ui.Message{Text: fmt.Sprintf("%s を読めません: %v", e.shortName(bs), r.readErr), Level: ui.MessageError}
 			})
 			return
@@ -406,18 +406,18 @@ func (e *Editor) checkFile(r fileResult, ask bool) {
 		}
 		if e.autoRead() {
 			r.b.SetFixEndOfLine(bs.buf.FixEndOfLine())
-			e.reloadFromDisk(bs, r.b)
+			e.reloadFromDisk(bs.view, r.b)
 			bs.setDisk(now)
 			text := func(e session) ui.Message {
 				return infoMessage(fmt.Sprintf("\"%s\" は外で変更されたので読み直しました", e.shortName(bs)))
 			}
 			e.settleFailure(bs, func() ui.Message { return text(e.here()) }) // E211 などを出したままなら、操作中の client でも替える
-			e.tellAsker(bs.owner, text)
+			e.tellAsker(bs.view.owner, text)
 			return
 		}
 	}
 	bs.notice = e.changedText(bs)
-	owner := bs.owner
+	owner := bs.view.owner
 	if ask && owner != nil && !e.viewOf(owner).showsFailure(bs) {
 		owner = nil
 	}
@@ -464,7 +464,7 @@ func (e *Editor) askNotice() bool {
 				switch k {
 				case editcmd.Rune('l'), editcmd.Rune('L'), editcmd.Rune('a'), editcmd.Rune('A'):
 					// a（Vim の Load File (a)nd Options）は、読み直すオプションが無いので l と同じにする。
-					if err := e.reloadFile(bs); err != nil {
+					if err := e.reloadFile(bs.view); err != nil {
 						failed = true // 食い違いは残っている
 						e.showError(err)
 					}
@@ -551,7 +551,7 @@ func sameContent(a, b *buffer.Buffer) bool {
 
 // reloadFile は、バッファ bs をファイルから読み直す（:e、:e!、W11〜W13 の問いの (L)oad File）。
 // ファイルが無ければ、行の無いバッファにする。読み直したときのファイルの状態を記録する。
-func (e *Editor) reloadFile(bs *bufferState) error {
+func (e *Editor) reloadFile(bs *bufView) error {
 	st, _ := statFile(bs.path)
 	b, err := buffer.ReadFile(bs.path)
 	switch {

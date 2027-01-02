@@ -127,7 +127,7 @@ func (e *Editor) appendFloatText(f *floatState, text string, spans []ext.ViewSpa
 		e.log.Error("view/append を当てられない", "err", err)
 		return
 	}
-	e.commitChange(bs, ch)
+	e.commitChange(bs.bufferState, ch)
 	f.textEOL = eolAfter
 	if f.textLines != nil && drop > 0 {
 		// Markdown の部品の、バッファの行から元の Text の行への対応（FR-412）を、捨てた行の分だけ詰める。
@@ -158,7 +158,7 @@ func (e *Editor) appendFloatText(f *floatState, text string, spans []ext.ViewSpa
 		if len(decs) == 0 {
 			bs.removeDecorations(popupDecorationOwner)
 		} else {
-			e.putDecorations(bs, popupDecorationOwner, decorationSet{version: ext.Version(b.Version()), decorations: decs, shift: shift})
+			e.putDecorations(bs.bufferState, popupDecorationOwner, decorationSet{version: ext.Version(b.Version()), decorations: decs, shift: shift})
 		}
 	}
 
@@ -202,7 +202,7 @@ func (e *Editor) appendFloatText(f *floatState, text string, spans []ext.ViewSpa
 
 // holdingFollow は、テキストの部品のバッファ bs が、ビジュアルモードかキーの列の途中（オペレーターの後のモーションを待つ間など）で、
 // 書き足しで追従しない状態かを返す（FR-272）。
-func holdingFollow(bs *bufferState) bool {
+func holdingFollow(bs *bufView) bool {
 	mode := bs.state.Mode()
 	return mode == command.ModeVisual || mode == command.ModeVisualLine || bs.state.Pending()
 }

@@ -33,7 +33,7 @@ var (
 func (e *Editor) checkOthersSaved(bs *bufferState, bufs []*bufferState) error {
 	for _, o := range bufs {
 		if o != bs && o.buf.Modified() {
-			e.enter(o)
+			e.enter(o.view)
 			return fmt.Errorf("E162: バッファ \"%s\" の変更は保存されていません (! を付けると破棄します)", e.bufferName(o))
 		}
 	}
@@ -60,7 +60,7 @@ func (e *Editor) quitTab(bs *bufferState, force bool) (outcome, error) {
 			return outcome{}, err
 		}
 	}
-	here := e.cur == bs
+	here := e.cur.bufferState == bs
 	e.closeBufferState(bs)
 	if here {
 		return movedTo(e.cur), nil
@@ -88,16 +88,16 @@ func (e *Editor) quitAll(bs *bufferState, force bool) error {
 		if bs.buf.Modified() {
 			return errNoWrite
 		}
-		check := e.view.tabs
+		check := buffersOf(e.view.tabs)
 		if e.endsServer() {
-			check = e.bufs
+			check = slices.Clone(e.bufs)
 		}
-		if err := e.checkOthersSaved(bs, slices.Clone(check)); err != nil {
+		if err := e.checkOthersSaved(bs, check); err != nil {
 			return err
 		}
 	}
 	for _, o := range slices.Clone(e.view.tabs) {
-		e.closeBufferState(o)
+		e.closeBufferState(o.bufferState)
 	}
 	return nil
 }
@@ -124,7 +124,7 @@ func (e *Editor) quitServer(bs *bufferState, force bool) error {
 	}
 	for _, c := range slices.Clone(e.clients) {
 		for _, o := range slices.Clone(c.tabs) {
-			e.closeBufferState(o)
+			e.closeBufferState(o.bufferState)
 		}
 		// タブの無い client（閉じ終えた client を含む）も、終える印を立てる（reapClients が外す）。
 		e.viewOf(c).quit = true
@@ -156,11 +156,11 @@ func (e *Editor) writeAll(force, clientOnly bool) (out outcome, first error) {
 			e.showSkipped(skipped, 0)
 		}
 	}()
-	bufs := e.bufs
+	bufs := slices.Clone(e.bufs)
 	if clientOnly {
-		bufs = e.view.tabs
+		bufs = buffersOf(e.view.tabs)
 	}
-	for _, o := range slices.Clone(bufs) {
+	for _, o := range bufs {
 		if !o.buf.Modified() {
 			continue
 		}
@@ -177,7 +177,7 @@ func (e *Editor) writeAll(force, clientOnly bool) (out outcome, first error) {
 			}
 		default:
 			var r saveResult
-			r, err = e.saveBuffer(o, o.path, false)
+			r, err = e.saveBuffer(o.view, o.path, false)
 			if r.interrupted {
 				out.stop = stopInterrupted
 			}
@@ -217,16 +217,16 @@ func (e *Editor) writeAll(force, clientOnly bool) (out outcome, first error) {
 // 保存が自分で適用した整形の結果は、書き出した中身に入っているので、断る理由にしない。
 //
 // req: FR-08
-func (e *Editor) prepareAction(bs *bufferState, acts []ex.Action, i int, line *command.ExLine) ([]ex.Action, error) {
+func (e *Editor) prepareAction(bs *bufView, acts []ex.Action, i int, line *command.ExLine) ([]ex.Action, error) {
 	a := acts[i]
 	if discardsUnchecked(a) && line.EditedMeanwhile(bs.buf) {
-		return acts, e.editedMeanwhile(bs, a)
+		return acts, e.editedMeanwhile(bs.bufferState, a)
 	}
 	changed, own := false, false
 	for _, o := range e.discardedBy(bs, a) {
 		if e.applyHeldEdits(o) && o.buf.Modified() {
 			changed = true
-			own = own || o == bs
+			own = own || o == bs.bufferState
 		}
 	}
 	if !changed {
@@ -245,12 +245,12 @@ func (e *Editor) prepareAction(bs *bufferState, acts []ex.Action, i int, line *c
 		// 書き出しは別のコマンドだった（マクロの :w<CR>:q<CR>）ので、:q だけを打ったときと同じ文で断る。
 		return acts, errNoWrite
 	}
-	return acts, e.editedMeanwhile(bs, a)
+	return acts, e.editedMeanwhile(bs.bufferState, a)
 }
 
 // discardedBy は、動作 a が閉じるか本文を捨てるバッファのうち、! が無いので未保存の変更を確かめるものを返す。無ければ空を返す。
 // 最後の client が終わると、どのタブでもないバッファの変更も失うので、それも入れる（endsServer）。
-func (e *Editor) discardedBy(bs *bufferState, a ex.Action) []*bufferState {
+func (e *Editor) discardedBy(bs *bufView, a ex.Action) []*bufferState {
 	if a.Force {
 		return nil
 	}
@@ -260,16 +260,16 @@ func (e *Editor) discardedBy(bs *bufferState, a ex.Action) []*bufferState {
 		return slices.Clone(e.bufs)
 	case a.Kind == ex.ActionQuitAll:
 		// :popup で縮めたタブは、タブの並びに無いが、doAction が並びへ戻してから閉じるので、bs も入れる。
-		return append(slices.DeleteFunc(slices.Clone(e.view.tabs), func(o *bufferState) bool { return o == bs }), bs)
+		return append(slices.DeleteFunc(buffersOf(e.view.tabs), func(o *bufferState) bool { return o == bs.bufferState }), bs.bufferState)
 	case a.Kind == ex.ActionBufferDelete:
 		if target, err := e.bufferArg(a); err != nil {
 			return nil // deleteBuffer が同じ誤りを返す
 		} else if target != nil {
-			return []*bufferState{target}
+			return []*bufferState{target.bufferState}
 		}
-		return []*bufferState{bs}
+		return []*bufferState{bs.bufferState}
 	case discardsUnchecked(a):
-		return []*bufferState{bs}
+		return []*bufferState{bs.bufferState}
 	}
 	return nil
 }
@@ -324,7 +324,7 @@ func displayName(bs *bufferState) string {
 // 出していなければ nil を返す。
 func (e *Editor) focusedFloatOf(bs *bufferState) *floatState {
 	f := e.float
-	if f != nil && f.focused && (bs == f.bs || (bs == f.preview.bs && f.preview.focus) || (f.con != nil && bs == f.con.out)) {
+	if f != nil && f.focused && (bs == f.bs.bufferState || (bs == f.preview.bs.bufferOrNil() && f.preview.focus) || (f.con != nil && bs == f.con.out.bufferOrNil())) {
 		return f
 	}
 	return nil
@@ -334,8 +334,8 @@ func (e *Editor) focusedFloatOf(bs *bufferState) *floatState {
 // 成り立った動作が、操作した client の中で済んだか、別の所へ頼んだだけかは、動作の側が outcome で返す。別の所へ頼むだけで戻る動作を足すときは、
 // その動作の関数から handedOff を返す。カーソルを別のバッファへ移す動作を足すときは、movedTo を返す。
 // ファイルの引数（:w、:e、:tab.new、:diffsplit の File）の先頭の "~" と環境変数は、ex が展開している（ex.State.FileEnv。FR-200）。
-func (e *Editor) doAction(bs *bufferState, a ex.Action) (out outcome, err error) {
-	if f := e.focusedFloatOf(bs); f != nil {
+func (e *Editor) doAction(bs *bufView, a ex.Action) (out outcome, err error) {
+	if f := e.focusedFloatOf(bs.bufferState); f != nil {
 		typed := bs
 		defer func() {
 			if bs != typed && out.next == nil {
@@ -385,9 +385,9 @@ func (e *Editor) doAction(bs *bufferState, a ex.Action) (out outcome, err error)
 	case ex.ActionWrite:
 		return e.write(bs, a)
 	case ex.ActionQuit:
-		return e.quitTab(bs, a.Force)
+		return e.quitTab(bs.bufferState, a.Force)
 	case ex.ActionQuitAll:
-		return outcome{}, e.quitAll(bs, a.Force)
+		return outcome{}, e.quitAll(bs.bufferState, a.Force)
 	case ex.ActionWriteAll:
 		// :wqa と :xa は、設定 quitAll.allClients が真なら、:qa と同じく server のすべてのバッファを書き出す（FR-399）。
 		return e.writeAll(a.Force, a.ClientOnly && !e.quitsServer())
@@ -445,7 +445,7 @@ func (e *Editor) doAction(bs *bufferState, a ex.Action) (out outcome, err error)
 // 権限を上げる問い（askElevate）に y と答えた後は、ここを通らずに、そのときのバッファの中身を書く（startElevatedSave）。
 //
 // req: FR-08, FR-452
-func (e *Editor) write(bs *bufferState, a ex.Action) (outcome, error) {
+func (e *Editor) write(bs *bufView, a ex.Action) (outcome, error) {
 	path := bs.path
 	if a.File != "" {
 		path = e.absPath(a.File)
@@ -476,11 +476,11 @@ func (e *Editor) write(bs *bufferState, a ex.Action) (outcome, error) {
 		if bs.fileType() == "" {
 			bs.setFileType(e.detectFileType(path, bs.buf.Line(0)))
 		}
-		e.renameBufferOptions(bs)
-		e.notifyBufferAttrs(bs)
+		e.renameBufferOptions(bs.bufferState)
+		e.notifyBufferAttrs(bs.bufferState)
 	}
 	if !a.Force {
-		if err := writeConflict(bs); err != nil {
+		if err := writeConflict(bs.bufferState); err != nil {
 			return outcome{}, err
 		}
 	}
@@ -501,7 +501,7 @@ func (e *Editor) write(bs *bufferState, a ex.Action) (outcome, error) {
 // 応答を待つ間に利用者が <C-c> を打ったら、整形をやめて書き出す。このときは、書き出せなくても stopInterrupted を返す。
 //
 // req: FR-506
-func (e *Editor) save(bs *bufferState, path string, skipHooks bool) (out outcome, err error) {
+func (e *Editor) save(bs *bufView, path string, skipHooks bool) (out outcome, err error) {
 	r, err := e.saveBuffer(bs, path, skipHooks)
 	if r.interrupted {
 		out.stop = stopInterrupted
@@ -509,7 +509,7 @@ func (e *Editor) save(bs *bufferState, path string, skipHooks bool) (out outcome
 	if err != nil {
 		return out, err
 	}
-	out.synced = []*bufferState{bs}
+	out.synced = []*bufferState{bs.bufferState}
 	e.showSkipped(r.skipped, 0)
 	return out, nil
 }
@@ -526,7 +526,7 @@ type saveResult struct {
 // 権限の不足で書けなかったら、整形を省いた拡張機能の ID を permissionError にも入れる（権限を上げて書けた後に知らせる。elevatedDone）。
 //
 // req: FR-506
-func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) (saveResult, error) {
+func (e *Editor) saveBuffer(bs *bufView, path string, skipHooks bool) (saveResult, error) {
 	var notes, skipped []string
 	interrupted := false
 	// 編集を禁止したバッファ（FR-85）では、保存の前の編集を適用できないので、buffer/willSave を送らない（整形のたびの警告と無駄な問い合わせを避ける）。
@@ -535,7 +535,7 @@ func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) (saveR
 		// 稼働中だった拡張機能が、2 つの一覧の間に止まると、省いたことを知らせない（基本設計 6.7）。
 		formatters := e.host.SaveFormatters(bs.id)
 		for _, f := range formatters {
-			if f.Stopped && e.wouldFormat(bs, f) {
+			if f.Stopped && e.wouldFormat(bs.bufferState, f) {
 				skipped = append(skipped, f.ID)
 			}
 		}
@@ -547,7 +547,7 @@ func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) (saveR
 			q, err := e.host.SendWillSave(id, ext.BufferWillSaveParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version())}, exthost.SendOptions{Tag: tag})
 			if err != nil {
 				// 一覧を取った後に止まった。
-				if fi >= 0 && e.wouldFormat(bs, formatters[fi]) && !slices.Contains(skipped, id) {
+				if fi >= 0 && e.wouldFormat(bs.bufferState, formatters[fi]) && !slices.Contains(skipped, id) {
 					skipped = append(skipped, id)
 				}
 				continue
@@ -562,10 +562,10 @@ func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) (saveR
 			}
 			did := fi >= 0 && e.didFormat(id, &res)
 			if did {
-				e.recordFormat(bs, id)
+				e.recordFormat(bs.bufferState, id)
 			}
 			if res.Transaction != nil {
-				if _, err := e.applyExternal(bs, fromExtTx(*res.Transaction)); err != nil {
+				if _, err := e.applyExternal(bs.bufferState, fromExtTx(*res.Transaction)); err != nil {
 					notes = append(notes, fmt.Sprintf("拡張機能 %s の保存の前の編集を適用できません: %v", id, err))
 					continue
 				}
@@ -601,7 +601,7 @@ func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) (saveR
 	}
 	bs.buf.MarkSaved()
 	// アンドゥの履歴は、Vim の 'undofile' と同じく、バッファのファイルへ書いたときに残す（FR-165）。書けなくても保存は失敗にしない。
-	undoNote := e.saveUndo(bs)
+	undoNote := e.saveUndo(bs.bufferState)
 	if err := e.host.DidSave(ext.BufferDidSaveParams{Buffer: bs.id, Version: ext.Version(bs.buf.Version()), Path: path}); err != nil {
 		e.log.Error("buffer/didSave を送れない", "err", err)
 	}
@@ -623,7 +623,7 @@ func (e *Editor) saveBuffer(bs *bufferState, path string, skipHooks bool) (saveR
 		e.message = infoMessage(writtenText(path, made))
 	}
 	written := e.message
-	e.settleFailure(bs, func() ui.Message { return written }) // ほかの client に出ている bs の失敗
+	e.settleFailure(bs.bufferState, func() ui.Message { return written }) // ほかの client に出ている bs の失敗
 	return result, nil
 }
 
@@ -791,7 +791,7 @@ func writtenText(path, made string) string {
 }
 
 // edit は、:e を行う。引数が無ければ、バッファのファイルを読み直す（未保存の変更の確認は ex が済ませている）。
-func (e *Editor) edit(bs *bufferState, a ex.Action) (outcome, error) {
+func (e *Editor) edit(bs *bufView, a ex.Action) (outcome, error) {
 	if a.File != "" {
 		_, out, err := e.openPath(a.File, true)
 		return out, err
@@ -806,9 +806,9 @@ func (e *Editor) edit(bs *bufferState, a ex.Action) (outcome, error) {
 	}
 	// ファイルを開き直したので、バッファごとの設定の項目を初めの値に戻す（Vim 9.1 の :e と :e! も 'filetype' を判定し直す）。
 	// 外での変更の読み直し（autoread と W11 の (L)oad File）では戻さない（Vim 9.1 の buf_reload も 'filetype' を残す）。
-	e.resetBufferOptions(bs, bs.buf)
-	e.notifyBufferAttrs(bs)
-	return outcome{synced: []*bufferState{bs}}, nil
+	e.resetBufferOptions(bs.bufferState, bs.buf)
+	e.notifyBufferAttrs(bs.bufferState)
+	return outcome{synced: []*bufferState{bs.bufferState}}, nil
 }
 
 // reloadFromDisk は、バッファ bs の内容を、読み直したファイル b の内容にする。バッファの番号は変えない（Vim の :e と同じ）。
@@ -821,7 +821,7 @@ func (e *Editor) edit(bs *bufferState, a ex.Action) (outcome, error) {
 // カーソルは、Vim と同じく行の番号を保つ。
 //
 // 塊が閉じた折りたたみの最初の行を別の関数の見出しに替えるときは、先に開く（openMovedFolds）。
-func (e *Editor) reloadFromDisk(bs *bufferState, b *buffer.Buffer) {
+func (e *Editor) reloadFromDisk(bs *bufView, b *buffer.Buffer) {
 	hunks := reloadHunks(bs.buf, b)
 	bs.openMovedFolds(b, hunks)
 	e.applyReload(bs, b, hunkEdits(bs.buf, b, hunks))
@@ -883,12 +883,12 @@ func openMovedFolds(t *fold.Table, old, b *buffer.Buffer, hunks []diff.Hunk) {
 // reload は、ファイルでないバッファ（ポップアップの中身、入力の行、拡張機能の buffer/update など）bs の内容を、b の内容にする。
 // reloadFromDisk と違い、行の差分は取らず、前後の共通の行を除いた範囲を 1 つの編集（reloadEdits）で置き換える。
 // 部品の中身は打鍵のたびに替わりうるので、差分の計算の時間を足さないためである。
-func (e *Editor) reload(bs *bufferState, b *buffer.Buffer) {
+func (e *Editor) reload(bs *bufView, b *buffer.Buffer) {
 	e.applyReload(bs, b, reloadEdits(bs.buf, b))
 }
 
 // applyReload は、reloadFromDisk と reload の本体である。edits は、bs の行を b の行にする編集である。
-func (e *Editor) applyReload(bs *bufferState, b *buffer.Buffer, edits []buffer.Edit) {
+func (e *Editor) applyReload(bs *bufView, b *buffer.Buffer, edits []buffer.Edit) {
 	cur := bs.buf
 	cursor := bs.state.Cursor()
 	ch, err := cur.ApplyReload(buffer.Transaction{BaseVersion: cur.Version(), Edits: edits}, b.HasTrailingNewline())
@@ -898,7 +898,7 @@ func (e *Editor) applyReload(bs *bufferState, b *buffer.Buffer, edits []buffer.E
 	}
 	if ch.Before != ch.After {
 		cur.SetUndoCursor(cursor)
-		e.commitChange(bs, ch)
+		e.commitChange(bs.bufferState, ch)
 	}
 	// 読み直したファイルが空なら、Vim と同じく行の無いバッファにする（書き出すと空のファイルになる）。
 	// 空の行 1 つ（"\n"）なら、テキストが同じでも行の無いバッファの記録を外す。
@@ -907,7 +907,7 @@ func (e *Editor) applyReload(bs *bufferState, b *buffer.Buffer, edits []buffer.E
 	} else {
 		cur.MarkHasLines()
 	}
-	e.syncFinalNewline(bs)
+	e.syncFinalNewline(bs.bufferState)
 	cur.MarkSaved()
 	bs.state.SetCursor(cursor)
 	bs.snips = nil // カーソルを編集に合わせてずらさないので、スニペットの入力位置の移動も終える（FR-495）

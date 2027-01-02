@@ -17,7 +17,7 @@ const popupDecorationOwner = " popup"
 
 // newPopupBuffer は、ポップアップのためのファイルでないバッファを作る。text を中身にし、readOnly なら編集を禁止する（FR-88）。
 // どのタブにもしない（bufferState.popup）。
-func (e *Editor) newPopupBuffer(title, text, fileType string, readOnly bool) *bufferState {
+func (e *Editor) newPopupBuffer(title, text, fileType string, readOnly bool) *bufView {
 	b := buffer.New(text)
 	b.SetFixEndOfLine(e.fixEOL)
 	b.SetReadOnly(readOnly)
@@ -99,7 +99,7 @@ func (e *Editor) drawFloatContent(f *floatState, c ext.ViewComponent) {
 		f.textLines = textLineMap(c)
 	}
 	f.decsOwned, f.followHeld = false, false
-	e.setPopupDecorations(f.bs, decs)
+	e.setPopupDecorations(f.bs.bufferState, decs)
 }
 
 // setPopupDecorations は、ポップアップのバッファ bs の色を付ける範囲を decs にする。
@@ -143,7 +143,7 @@ func (e *Editor) newComponentFloat(c ext.ViewComponent, extID string) *floatStat
 	}
 	f.bs = e.newPopupBuffer(title, floatBufferText(lines), "", f.kind != floatInput)
 	if len(decs) > 0 {
-		e.setPopupDecorations(f.bs, decs)
+		e.setPopupDecorations(f.bs.bufferState, decs)
 	}
 	if f.kind == floatInput {
 		f.bs.state.SetCursor(buffer.Position{Byte: len(c.Text)})
@@ -203,7 +203,7 @@ func (e *Editor) setFinderList(f *floatState, items []ext.ViewItem, top bool) {
 		}
 	}
 	f.list.state.SetCursor(buffer.Position{Line: min(line, max(len(rows)-1, 0))})
-	e.setPopupDecorations(f.list, decs)
+	e.setPopupDecorations(f.list.bufferState, decs)
 }
 
 // componentKind は、部品の種類を floatKind にする。

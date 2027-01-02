@@ -25,7 +25,7 @@ type queryTag uint64
 type pendingQuery struct {
 	q      *exthost.Query
 	tag    queryTag
-	bs     *bufferState
+	bs     *bufView
 	method string
 	// ref は、問い合わせた操作である。結果を破棄したことを知らせる文言に使う。
 	ref editcmd.Ref
@@ -57,7 +57,7 @@ type editorHeld struct {
 // replay があれば、問い合わせには送らずに、再生の途中で届いた結果を問い合わせた順に返す（ResumeReplay。replayAnswered）。
 type extQuery struct {
 	e            *Editor
-	bs           *bufferState
+	bs           *bufView
 	answer       *exthost.QueryResult
 	answerMethod string
 	replay       *replayAnswers
@@ -129,9 +129,9 @@ func (x *extQuery) call(ref editcmd.Ref, method string, params any, info command
 // ときの、それまでに届いた結果である（無ければ nil）。
 //
 // req: FR-17, FR-18, FR-19
-func (e *Editor) query(bs *bufferState, ref editcmd.Ref, method string, params any, info command.QueryInfo, out any, prev *replayAnswers) error {
+func (e *Editor) query(bs *bufView, ref editcmd.Ref, method string, params any, info command.QueryInfo, out any, prev *replayAnswers) error {
 	// マクロの再生の途中なら、ここまでの変更を拡張機能の複製へ送ってから問い合わせる（FR-16）。
-	e.syncChanges(bs, bs.state.PendingChanges())
+	e.syncChanges(bs.bufferState, bs.state.PendingChanges())
 	if e.host.Withheld(bs.id) {
 		// 拡張機能はこのバッファの複製を持っていない（基本設計 5.3）。
 		// command/execute と provider/invoke は、バッファを使わないコマンド（デバッグの再開など）のために Withheld を立てて送り、
@@ -361,7 +361,7 @@ func (e *Editor) trackDeferred(bs *bufferState, d *command.Deferred) {
 	if p == nil || p.d != nil {
 		return
 	}
-	if d == nil || p.bs != bs {
+	if d == nil || p.bs.bufferState != bs {
 		p.q.Cancel()
 		e.deferred = nil
 		return
@@ -602,10 +602,10 @@ func (x *extQuery) Action(ref editcmd.Ref, b *buffer.Buffer, q command.ActionQue
 	if tx, done, err := x.helpListAction(ref, b, q, info); done {
 		return tx, err
 	}
-	if done, err := x.e.here().helpAction(x.bs, ref, q.Text); done {
+	if done, err := x.e.here().helpAction(x.bs.bufferState, ref, q.Text); done {
 		return buffer.Transaction{BaseVersion: b.Version()}, err
 	}
-	if x.e.previewScrollAction(x.bs, ref, count(q.Count, q.CountGiven)) {
+	if x.e.previewScrollAction(x.bs.bufferState, ref, count(q.Count, q.CountGiven)) {
 		return buffer.Transaction{BaseVersion: b.Version()}, nil
 	}
 	if done, err := x.e.viewChildAction(x.bs, ref, count(q.Count, q.CountGiven)); done {
@@ -660,7 +660,7 @@ func (x *extQuery) invokeResult(ref editcmd.Ref, method string, params any, b *b
 	if r.Transaction != nil {
 		tx = fromExtTx(*r.Transaction)
 	}
-	if r.Open == nil && r.Transaction == nil && info.Replaying && x.e.popupOpenedBy(ref.Extension, x.bs) {
+	if r.Open == nil && r.Transaction == nil && info.Replaying && x.e.popupOpenedBy(ref.Extension, x.bs.bufferState) {
 		// 再生中に、拡張機能が応答の前に popup/open でフォーカスを入れるポップアップを開いた（ファインダー。#246）。
 		// 再生の残りは、記録したときと同じくポップアップのバッファで続ける（PR #249 のレビューの必須 2）。
 		return buffer.Transaction{}, command.ErrBufferSwitched
@@ -676,8 +676,8 @@ func (x *extQuery) invokeResult(ref editcmd.Ref, method string, params any, b *b
 		}
 		// State を通さずに適用するので、State.applyTx の代わりに、問い合わせたときのカーソルをアンドゥの単位に記録する。
 		b.SetUndoCursor(q.Cursor)
-		x.e.syncChanges(x.bs, x.bs.state.PendingChanges())
-		x.e.commitChange(x.bs, ch)
+		x.e.syncChanges(x.bs.bufferState, x.bs.state.PendingChanges())
+		x.e.commitChange(x.bs.bufferState, ch)
 	}
 	if err := x.e.openFromCommand(ref.Extension, x.bs, *r.Open, info.Replaying); err != nil {
 		return buffer.Transaction{}, err
@@ -692,7 +692,7 @@ func (x *extQuery) invokeResult(ref editcmd.Ref, method string, params any, b *b
 // command.State は再生の残りを Result.Remaining に入れて止まり、handleResult が移った先のバッファで続ける
 // （Vim と同じく、マクロの残りのキーはカーソルのあるバッファへ入る。基本設計 6.7 の「transaction を適用した後に、open のとおりに移動する」）。
 // 再生中でなければ、Feed が戻ってから移る。
-func (e *Editor) openFromCommand(extID string, bs *bufferState, p ext.EditorOpenParams, replaying bool) error {
+func (e *Editor) openFromCommand(extID string, bs *bufView, p ext.EditorOpenParams, replaying bool) error {
 	if p.Peek {
 		// 「ポップアップで見る」（FR-110）は移らないので、再生の途中でもカーソルのあるバッファは替わらない。
 		// 写しのポップアップは、Feed が戻ってから出す（再生の途中の写しは、再生の後に出る。仮）。
@@ -725,7 +725,7 @@ func (e *Editor) openFromCommand(extID string, bs *bufferState, p ext.EditorOpen
 // 動かした先の行を隠している閉じた範囲は開く（command.State.JumpTo。Vim の 'foldopen' の tag と quickfix に当たる）。
 //
 // req: FR-468
-func (e *Editor) moveCursor(bs *bufferState, p ext.EditorOpenParams, jump bool) bool {
+func (e *Editor) moveCursor(bs *bufView, p ext.EditorOpenParams, jump bool) bool {
 	if p.Position == nil {
 		return false
 	}

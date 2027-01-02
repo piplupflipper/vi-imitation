@@ -798,13 +798,13 @@ func (e *Editor) paneAnchor(anchor ext.BufferID) (pane, keep string, split *clie
 		return pane, "", e.view, nil
 	}
 	bs := e.findBuffer(anchor)
-	if bs == nil || bs.owner == nil || !bs.owner.attached() {
+	if bs == nil || bs.view.owner == nil || !bs.view.owner.attached() {
 		return "", "", nil, invalidParams("anchor buffer %d is not a tab of any client", anchor)
 	}
-	if bs.owner == e.view {
+	if bs.view.owner == e.view {
 		return pane, "", e.view, nil
 	}
-	return bs.owner.info.layoutPane(), pane, bs.owner, nil
+	return bs.view.owner.info.layoutPane(), pane, bs.view.owner, nil
 }
 
 // paneChromeRows は、ペインの部品の client の画面のうち、部品の窓の下に描く行（ステータス行とコマンドライン）の数である
@@ -938,10 +938,10 @@ func (e *Editor) popupComponentFrame(f *floatState) *ui.Frame {
 // req: FR-149
 func (e *Editor) paneComponentFrame(p *floatState) *ui.Frame {
 	bs := p.bs
-	if pv := p.preview.bs; p.preview.focus && pv != nil && slices.Contains(e.bufs, pv) {
+	if pv := p.preview.bs; p.preview.focus && pv != nil && slices.Contains(e.bufs, pv.bufferState) {
 		bs = pv
 	}
-	if p.con != nil && p.con.outFocus && slices.Contains(e.bufs, p.con.out) {
+	if p.con != nil && p.con.outFocus && slices.Contains(e.bufs, p.con.out.bufferState) {
 		// 書き足すテキストと入力の行の組で、フォーカスを出力へ移している（FR-274）。
 		bs = p.con.out
 	}
@@ -969,14 +969,14 @@ func (e *Editor) paneComponentFrame(p *floatState) *ui.Frame {
 	return &ui.Frame{
 		Input:            input,
 		Choice:           choice,
-		Name:             bufferTitle(bs),
+		Name:             bufferTitle(bs.bufferState),
 		Modified:         bs.buf.Modified(),
 		ReadOnly:         bs.buf.ReadOnly(),
 		FileType:         bs.fileType(),
 		Mode:             uiMode(st.Mode()),
 		CommandLine:      st.CommandLine(),
 		CommandLineType:  st.CommandLineType(),
-		Completion:       e.here().wildMenuFrame(bs),
+		Completion:       e.here().wildMenuFrame(bs.bufferState),
 		CommandLinePopup: e.cmdlinePopup(),
 		Recording:        recording,
 		OperatorPending:  st.Mode() == command.ModeNormal && st.Pending(),

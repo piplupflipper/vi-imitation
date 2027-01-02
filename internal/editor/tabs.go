@@ -14,12 +14,12 @@ import (
 // タブ（基本設計 4.4 の「client ごとのタブとバッファ」）。
 //
 // 各編集の client は 1 本のタブの行を持ち（clientView.tabs）、1 つのバッファはどれか 1 つの client のタブになる（FR-62）。
-// バッファの owner は、そのバッファをタブに持つ client で、どのタブでもないバッファ（拡張機能が focus を false にして開いたもの。
+// バッファの表示の持ち主（bufView.owner）は、そのバッファをタブに持つ client で、どのタブでもないバッファ（拡張機能が focus を false にして開いたもの。
 // 端末の入力が閉じた client の未保存のバッファ）では nil である。
 // 隠れたバッファは持たない（FR-64）。タブを閉じるとバッファも閉じる。タブを移るときは、未保存の変更があっても E37 で断らない。
 
 // addTab は、どのタブでもないバッファ bs を、読み込んでいる client のタブにする。カーソルのあるタブの右に置く。
-func (e *Editor) addTab(bs *bufferState) {
+func (e *Editor) addTab(bs *bufView) {
 	c := e.view
 	i := slices.Index(c.tabs, e.tab())
 	c.tabs = slices.Insert(c.tabs, i+1, bs)
@@ -33,7 +33,7 @@ func (e *Editor) addTab(bs *bufferState) {
 //
 //   - ページ単位のスクロール（command.State.Viewport）は、c の描画の部品につなぐ
 //   - 受けたキーは、c が記録している途中のマクロ（recorder）に入れる。別の client から移ったバッファのキーは、元の client の記録に入らない
-func (c *clientView) own(bs *bufferState) {
+func (c *clientView) own(bs *bufView) {
 	bs.owner = c
 	bs.state.Viewport = viewport{r: c.v.renderer}
 	bs.state.AttachRecorder(c.recorder)
@@ -54,7 +54,7 @@ func (e *Editor) newTab() outcome {
 // 名前の無いバッファはすべてここで作る（起動したときと client を繋いだときの空のバッファ、待つだけの client の空のタブ、:tab.new、
 // 起動の引数の - で読んだ中身。FR-158）。名前の無いバッファの扱いを変えるときは、ここを変えればどの経路も同じに動く。
 // 中身は buffer.New で行に分ける（ファイルを読むときと同じ。基本設計 4.1）。種類は空で、:set filetype= で決める。
-func (e *Editor) newUnnamedBuffer(text string) *bufferState {
+func (e *Editor) newUnnamedBuffer(text string) *bufView {
 	b := buffer.New(text)
 	b.SetFixEndOfLine(e.fixEOL)
 	return e.newBuffer(b, "", "")
@@ -83,13 +83,13 @@ func (e *Editor) withView(c *clientView, f func(e session)) {
 // どちらかの client がポップアップの中の client（ClientInfo.InPopup）なら、移せないときと同じく知らせるだけにする（FR-354）。
 //
 // req: FR-63, FR-354
-func (e *Editor) focusOwner(bs *bufferState) bool {
+func (e *Editor) focusOwner(bs *bufView) bool {
 	o := bs.owner
 	// ポップアップの中の client（FR-354）は、その client からも、その client へもフォーカスを移さない。
 	// 下のペインと同じ識別子なので、移しても画面は変わらない（#325 の 2 件目）。
 	from := e.view.info.layoutPane()
 	asker := e.view.info.ID
-	name := e.bufferName(bs)
+	name := e.bufferName(bs.bufferState)
 	switched := false
 	e.withView(o, func(e session) {
 		switch {
@@ -135,14 +135,14 @@ func (e *Editor) viewIdle() bool {
 
 // removeTab は、読み込んでいる client のタブから bs を外す。bs がカーソルのあるタブなら、裏のタブ、無ければ右の（無ければ左の）タブへ移る。
 // 残るタブが無ければ、client を終える印（quit）を立てる（FR-114）。カーソルのあるタブは、閉じた bs のまま残す（reapClients が client を外す）。
-func (e *Editor) removeTab(bs *bufferState) {
+func (e *Editor) removeTab(bs *bufView) {
 	c := e.view
 	i := slices.Index(c.tabs, bs)
 	if i < 0 {
 		return
 	}
 	if bs == e.cur {
-		var next *bufferState
+		var next *bufView
 		switch {
 		case e.alt != nil && e.alt != bs && e.alt.owner == c:
 			next = e.alt
@@ -172,20 +172,20 @@ func (e *Editor) removeTab(bs *bufferState) {
 // req: FR-64, FR-16
 func (e *Editor) closeBufferState(bs *bufferState) {
 	e.keepCursor(bs)
-	e.closeFloatsOf(bs)
-	if o := bs.owner; o != nil {
-		e.withView(o, func(e session) { e.removeTab(bs) })
+	e.closeFloatsOf(bs.view)
+	if o := bs.view.owner; o != nil {
+		e.withView(o, func(e session) { e.removeTab(bs.view) })
 	}
 	if err := e.host.CloseBuffer(bs.id); err != nil {
 		e.log.Error("buffer/close を送れない", "err", err)
 	}
 	e.bufs = slices.DeleteFunc(e.bufs, func(o *bufferState) bool { return o == bs })
-	if e.deferred != nil && e.deferred.bs == bs {
+	if e.deferred != nil && e.deferred.bs.bufferState == bs {
 		e.deferred = nil
 	}
 	e.diffClosed(bs)
 	e.eachView(func(*clientView) {
-		if e.alt == bs {
+		if e.alt.bufferOrNil() == bs {
 			e.alt = nil
 		}
 		kept := e.jumps[:0]
@@ -207,7 +207,7 @@ func (e *Editor) closeBufferState(bs *bufferState) {
 
 // nextTab は、読み込んでいる client のタブの並びで、bs から step 個先（負なら前）のタブを返す。端の次は反対の端へ回る。
 // bs がタブでなければ、最初のタブから数える。
-func (e *Editor) nextTab(bs *bufferState, step int) *bufferState {
+func (e *Editor) nextTab(bs *bufView, step int) *bufView {
 	tabs := e.view.tabs
 	n := len(tabs)
 	if n == 0 {
@@ -225,7 +225,7 @@ func (e *Editor) nextTab(bs *bufferState, step int) *bufferState {
 // 位置の数え方は Vim 9.1 の :tabmove と同じで、並びの外を指せば E475 を返す。
 //
 // req: FR-65
-func (e *Editor) tabMove(bs *bufferState, a ex.Action) error {
+func (e *Editor) tabMove(bs *bufView, a ex.Action) error {
 	tabs := e.view.tabs
 	i := slices.Index(tabs, bs)
 	if i < 0 {

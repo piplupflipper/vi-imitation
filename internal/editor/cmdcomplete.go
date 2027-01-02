@@ -41,7 +41,7 @@ import (
 type wildMenu struct {
 	complete.Choice
 	// bs は、補っているコマンドラインを持つバッファである。
-	bs *bufferState
+	bs *bufView
 	// line は、最後に補った後のコマンドラインである。今のコマンドラインと違えば、外で変わったので捨てる。
 	line string
 	// start は、補う語のコマンドラインの中のバイト位置である。語は start から行末までである。
@@ -447,7 +447,7 @@ func (e *Editor) wildSetWord(w *wildMenu, text string) {
 // req: FR-197
 func (e session) wildMenuFrame(bs *bufferState) *ui.CompletionMenu {
 	w := e.wild
-	if w == nil || !w.menu || w.bs != bs || w.bs.state.Mode() != command.ModeCommandLine || w.bs.state.CommandLine() != w.line {
+	if w == nil || !w.menu || w.bs.bufferState != bs || w.bs.state.Mode() != command.ModeCommandLine || w.bs.state.CommandLine() != w.line {
 		return nil
 	}
 	return &ui.CompletionMenu{

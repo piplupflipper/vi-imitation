@@ -58,7 +58,7 @@ type tabSplitPending struct {
 	// from は、:tab.split を打った client（タブを切り出す元）である。
 	from *clientView
 	// bs は、切り出すタブのバッファである。
-	bs *bufferState
+	bs *bufView
 	// token は、新しい client を見分ける印である（EnvSplit）。
 	token string
 	// adopted は、新しい client が繋いでタブを引き取ったことを表す（tabSplitAdopt）。
@@ -97,8 +97,8 @@ func splitDirection(d ex.SplitDir) SplitDirection {
 // 断る条件を足すときは、ここに足す。
 //
 // req: FR-410, FR-521
-func (e *Editor) tabSplitRefused(bs *bufferState) error {
-	if f := e.focusedFloatOf(bs); f != nil {
+func (e *Editor) tabSplitRefused(bs *bufView) error {
+	if f := e.focusedFloatOf(bs.bufferState); f != nil {
 		if f == e.activePane.part {
 			return errTabSplitInPane
 		}
@@ -106,7 +106,7 @@ func (e *Editor) tabSplitRefused(bs *bufferState) error {
 	}
 	from := e.view
 	if !slices.Contains(from.tabs, bs) {
-		return fmt.Errorf("%s はこの client のタブではないので切り出せません", e.bufferName(bs))
+		return fmt.Errorf("%s はこの client のタブではないので切り出せません", e.bufferName(bs.bufferState))
 	}
 	if why := sendUnfit(from); why != "" {
 		return fmt.Errorf("この client は%s なので、タブを切り出せません", why)
@@ -114,7 +114,7 @@ func (e *Editor) tabSplitRefused(bs *bufferState) error {
 	if !e.canSplit(from) {
 		return errTabSplitOutsideMux
 	}
-	if err := e.sendBlocked(from, []*bufferState{bs}); err != nil {
+	if err := e.sendBlocked(from, []*bufView{bs}); err != nil {
 		return err
 	}
 	if p := e.splitTab.pending; p != nil && e.tabSplitStale(p) == "" {
@@ -132,7 +132,7 @@ func (e *Editor) tabSplitRefused(bs *bufferState) error {
 // 頼めたら、分割の結果を待たずに、別の所へ頼んだことを表す結果を返す。
 //
 // req: FR-410
-func (e *Editor) tabSplit(bs *bufferState, a ex.Action) (outcome, error) {
+func (e *Editor) tabSplit(bs *bufView, a ex.Action) (outcome, error) {
 	if err := e.tabSplitRefused(bs); err != nil {
 		return outcome{}, err
 	}
@@ -148,7 +148,7 @@ func (e *Editor) tabSplit(bs *bufferState, a ex.Action) (outcome, error) {
 	// 新しいペインは開いたまま使うので、閉じては開き直すペイン（Transient）にしない。フォーカスは、どの向きでも新しいペインへ移す。
 	opts := SplitOptions{Direction: splitDirection(a.Split), Focus: true}
 	dir := e.workDir()
-	name := e.bufferName(bs)
+	name := e.bufferName(bs.bufferState)
 	later := func(f func()) {
 		select {
 		case e.inspect <- f:
@@ -214,14 +214,14 @@ func (e *Editor) dropTabSplit(p *tabSplitPending) {
 // 元の client からタブを送れない（sendBlocked）、元の client がそのタブで入力の途中である、の場合である。
 func (e *Editor) tabSplitStale(p *tabSplitPending) string {
 	switch {
-	case !slices.Contains(e.bufs, p.bs):
+	case !slices.Contains(e.bufs, p.bs.bufferState):
 		return "タブが閉じられました"
 	case !e.sendable(p.from):
 		return "元の client が終わりました"
 	case p.bs.owner != p.from:
 		return "タブが別の client へ移りました"
 	}
-	if err := e.sendBlocked(p.from, []*bufferState{p.bs}); err != nil {
+	if err := e.sendBlocked(p.from, []*bufView{p.bs}); err != nil {
 		return err.Error()
 	}
 	busy := false
@@ -245,7 +245,7 @@ func (e *Editor) tabSplitDropStale(token string) {
 	}
 	if why := e.tabSplitStale(p); why != "" {
 		e.dropTabSplit(p)
-		e.tabSplitError(p, fmt.Errorf("%s の切り出しをやめました（%s）", e.bufferName(p.bs), why))
+		e.tabSplitError(p, fmt.Errorf("%s の切り出しをやめました（%s）", e.bufferName(p.bs.bufferState), why))
 	}
 }
 
@@ -266,8 +266,8 @@ func (e *Editor) tabSplitAdopt(c *clientView, token string) bool {
 	e.splitTab.pending = nil
 	p.adopted = true
 	from, bs := p.from, p.bs
-	name := e.bufferName(bs)
-	tabs := []*bufferState{bs}
+	name := e.bufferName(bs.bufferState)
+	tabs := []*bufView{bs}
 	if len(from.tabs) == 1 {
 		// 最後のタブを切り出すときは、元の client を終えずに、:tab.new と同じ名前の無い空のタブを先に足して移っておく（#650）。
 		// 移る前のタブ（bs）は裏のタブとジャンプリストに入るが、transferTabs が送ったバッファとして除く。

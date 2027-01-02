@@ -70,7 +70,7 @@ func (e *Editor) mouseEnabled() bool {
 // （clientView.mouse）の位置を、出来事を受けた画面で解き、その位置にある部品が bs のテキストなら、その行と列を返す。
 type mouseLocator struct {
 	e  *Editor
-	bs *bufferState
+	bs *bufView
 }
 
 // hit は、読み込んでいる client が最後に受けたマウスの出来事の位置にあるものと、それを解いた画面の描画の部品を返す。

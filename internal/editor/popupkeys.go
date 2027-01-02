@@ -16,7 +16,7 @@ import (
 // bs が読み込んでいる client のフォーカスのあるポップアップのバッファなら、キー k をポップアップの操作として扱えれば扱い（floatKey）、
 // true を返す。State がキーを解釈する前に呼ぶので、扱ったキーもマクロに記録され、再生でも同じく扱う（PR #242 のレビューの必須 1）。
 // ポップアップを閉じてキーを受けるバッファが替わったら command.ErrBufferSwitched を返し、再生の残りを移った先で続けさせる。
-func (e *Editor) popupStateKey(bs *bufferState, k editcmd.Key, insert bool) (bool, []editcmd.Key, error) {
+func (e *Editor) popupStateKey(bs *bufView, k editcmd.Key, insert bool) (bool, []editcmd.Key, error) {
 	bs.settleSnippets()
 	if insert && e.here().insertCompleteKey(bs, k) {
 		// インサートモードの補完のキー（insertcomplete.go。FR-423）。一覧を出していないときに扱うキーは、insertCompleteKey の doc にある。

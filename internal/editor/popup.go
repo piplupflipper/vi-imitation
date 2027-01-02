@@ -51,10 +51,10 @@ import (
 // 「ポップアップで見る」の写し（FR-110）を広げたときは、写しを閉じて本物のファイルを開く。
 
 // tab は、読み込んでいる client のカーソルのあるタブを返す。フォーカスのあるポップアップがあれば、それを開いたときのタブである。
-func (e *Editor) tab() *bufferState { return e.viewFields.tab() }
+func (e *Editor) tab() *bufView { return e.viewFields.tab() }
 
 // tab は、画面の状態 v の、カーソルのあるタブを返す（Editor.tab）。
-func (v *viewFields) tab() *bufferState {
+func (v *viewFields) tab() *bufView {
 	if f := v.float; f != nil && f.focused {
 		return f.base
 	}
@@ -112,11 +112,11 @@ func (e *Editor) inFocusedPopup() bool {
 // 再生中の command/execute の応答を待つ間に、拡張機能がポップアップを開いたかを見分ける（invokeResult）。
 func (e *Editor) popupOpenedBy(extID string, bs *bufferState) bool {
 	f := e.float
-	return f != nil && f.focused && f.ext == extID && f.base == bs && e.cur == f.bs
+	return f != nil && f.focused && f.ext == extID && f.base.bufferOrNil() == bs && e.cur == f.bs
 }
 
 // switchFocus は、キーを受けるバッファを to にする。タブの行とスクロールの位置は変えない。
-func (e *Editor) switchFocus(to *bufferState) { e.cur = to }
+func (e *Editor) switchFocus(to *bufView) { e.cur = to }
 
 // focusFloat は、読み込んでいる client のポップアップへフォーカスを入れる（FR-68）。
 // 以後のキーはポップアップのバッファの State へ入るので、通常のノーマルモードとインサートモードのキーが効く（FR-71）。
@@ -136,8 +136,8 @@ func (e *Editor) focusFloat() {
 // partBuffer は、部品 f にフォーカスを入れたときに、キーを受けるバッファを返す。
 // プレビューにフォーカスを入れていたペインの部品（paneInput はキーのたびにフォーカスを入れ直す。FR-149）ではプレビュー、
 // 出力へフォーカスを移していた書き足すテキストと入力の行の組（FR-274）では出力である。
-func (e *Editor) partBuffer(f *floatState) *bufferState {
-	if pv := f.preview.bs; f.con == nil && f.preview.focus && pv != nil && f.preview.owned && slices.Contains(e.bufs, pv) {
+func (e *Editor) partBuffer(f *floatState) *bufView {
+	if pv := f.preview.bs; f.con == nil && f.preview.focus && pv != nil && f.preview.owned && slices.Contains(e.bufs, pv.bufferState) {
 		return pv
 	}
 	return e.focusBuffer(f.floatContent)
@@ -220,11 +220,11 @@ func (e *Editor) closeFloatBuffers(f *floatState) {
 	switch {
 	case f.shrunk:
 		e.restoreTab(f.bs, f.tabIndex)
-	case f.scratch && slices.Contains(e.bufs, f.bs):
-		e.closeBufferState(f.bs)
+	case f.scratch && slices.Contains(e.bufs, f.bs.bufferState):
+		e.closeBufferState(f.bs.bufferState)
 	}
-	if f.list != nil && slices.Contains(e.bufs, f.list) {
-		e.closeBufferState(f.list)
+	if f.list != nil && slices.Contains(e.bufs, f.list.bufferState) {
+		e.closeBufferState(f.list.bufferState)
 	}
 	if out := f.consoleOut(); out != nil && slices.Contains(e.bufs, out) {
 		e.closeBufferState(out)
@@ -241,7 +241,7 @@ func (e *Editor) closeFloatBuffers(f *floatState) {
 }
 
 // firstTab は、読み込んでいる client の最初のタブを返す。タブが無ければ nil である。
-func (e *Editor) firstTab() *bufferState {
+func (e *Editor) firstTab() *bufView {
 	if len(e.view.tabs) == 0 {
 		return nil
 	}
@@ -250,7 +250,7 @@ func (e *Editor) firstTab() *bufferState {
 
 // closeFloatsOf は、すべての client のポップアップのうち、バッファ bs を出しているか、bs のタブの上に開いたものを閉じる。
 // バッファを閉じる前に呼ぶ（closeBufferState）。
-func (e *Editor) closeFloatsOf(bs *bufferState) {
+func (e *Editor) closeFloatsOf(bs *bufView) {
 	for _, c := range slices.Clone(e.clients) {
 		if c.detached {
 			continue
@@ -265,10 +265,10 @@ func (e *Editor) closeFloatsOf(bs *bufferState) {
 		}
 		// プレビューに出している開いたバッファを閉じたら、プレビューを空にする（次の描画で開き直す。FR-149）。
 		if f := e.viewOf(c).float; f != nil {
-			f.preview.forget(bs)
+			f.preview.forget(bs.bufferState)
 		}
 		for _, p := range e.viewOf(c).panes {
-			p.preview.forget(bs)
+			p.preview.forget(bs.bufferState)
 		}
 	}
 }

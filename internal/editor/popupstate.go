@@ -44,7 +44,7 @@ type floatContent struct {
 	// 部品の中の知らせ（view/select、view/key、view/expand、input/change）の Child に入れる（FR-271）。
 	child string
 	// bs は、ポップアップに出すバッファである（書き足すテキストと入力の行の組では入力の行、ファインダーでは入力の行）。
-	bs *bufferState
+	bs *bufView
 	// 次の埋め込みは、使う種類で分けた状態のまとまりである。どの種類が使うかは、それぞれの型の doc にある（コンパイラーは検査しない）。
 	itemState
 	treeState
@@ -87,7 +87,7 @@ type lineState struct {
 type finderState struct {
 	// list は、一覧のバッファである（編集を禁止したファイルでないバッファ。1 項目を 1 行）。
 	// listSeq は、いま出している一覧が答えた入力の番号（ext.ViewUpdateParams.Seq）である。
-	list    *bufferState
+	list    *bufView
 	listSeq uint64
 	// pendingSelect は、今の入力に答えた一覧が届く前に <CR> を打ったので、届いたら選ぶことを表す（finderKey）。
 	// pendingSeq は、その <CR> を打ったときの入力の番号（lineState.inputSeq）である。届くまでに入力が変わっていれば、選ばない（#1243）。
@@ -150,7 +150,7 @@ func (k floatKind) traits() floatTraits {
 }
 
 // itemBuf は、部品 f の項目を並べたバッファを返す。ファインダーでは一覧のバッファ、ほかの部品では bs である。
-func (f *floatContent) itemBuf() *bufferState {
+func (f *floatContent) itemBuf() *bufView {
 	if f.kind == floatFinder {
 		return f.list
 	}
@@ -166,7 +166,7 @@ type floatState struct {
 	// sw は、切り替えの部品（ext.ViewSwitcher。FR-269）の子の並びである。ほかの部品では nil である（switcher.go）。
 	sw *floatSwitcher
 	// base は開いたときのカーソルのあるタブである。
-	base *bufferState
+	base *bufView
 	// startUnfocused は、pane/open でフォーカスを移さずに開いたペインで、端末多重化ソフトが中のペインへフォーカスの通知を送る設定
 	// （Config.PaneFocusEvents）だったことを表す（#669。FR-417）。OpenPane を呼ぶ goroutine が、OpenPane の前に置く。
 	// 部品の client が繋いだら、その端末の初めの状態を「フォーカスを失った」にする（attachComponent）。
@@ -259,7 +259,7 @@ type floatState struct {
 	closedMsg ui.Message
 	// shownTab と shownPath は、分割したペインの部品で、元の client のカーソルのあるタブとして最後に知らせた（開いたときはその時点の）
 	// タブとそのパスである（view/tabChange。notifyPaneTabs）。
-	shownTab  *bufferState
+	shownTab  *bufView
 	shownPath string
 	// screen は、中央のポップアップを端末多重化ソフトのポップアップに出すときに、その幅の百分率を数えた端末の列数である
 	// （Config.PopupScreenWidth。requestPopup）。0 なら、編集の client の画面に描く窓として、その画面の幅で数える。
@@ -292,11 +292,11 @@ func (f *floatContent) consoleOut() *bufferState {
 	if f.con == nil {
 		return nil
 	}
-	return f.con.out
+	return f.con.out.bufferOrNil()
 }
 
 // textBuf は、末尾へ書き足す部品 f の、書き足す先のバッファを返す。テキストの部品なら bs、書き足すテキストと入力の行の組なら出力である。
-func (f *floatContent) textBuf() *bufferState {
+func (f *floatContent) textBuf() *bufView {
 	if f.con != nil {
 		return f.con.out
 	}

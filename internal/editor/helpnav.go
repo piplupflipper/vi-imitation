@@ -291,7 +291,7 @@ func (e session) layoutHelp(f *floatState) {
 	h.lines = h.page.layout(h.width)
 	text, decs := helpBuffer(h.lines)
 	e.reload(f.bs, buffer.New(text))
-	e.setPopupDecorations(f.bs, decs)
+	e.setPopupDecorations(f.bs.bufferState, decs)
 }
 
 // helpLineOf は、元の文書の行 source の内容が始まる、画面の行を返す。表示から外した行なら、その後の最初の行である。

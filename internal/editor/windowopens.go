@@ -72,7 +72,7 @@ func (x *extQuery) windowAction(ref editcmd.Ref, b *buffer.Buffer, q command.Act
 // 頼めなければ、理由を知らせてから、知らせない失敗（command.ErrFailed）を返す。
 func (x *extQuery) awaitWindow(ref editcmd.Ref, w *windowWait, what, method string, params any) error {
 	e, bs := x.e, x.bs
-	e.syncChanges(bs, bs.state.PendingChanges())
+	e.syncChanges(bs.bufferState, bs.state.PendingChanges())
 	w.ext, w.notice = ref.Extension, fmt.Sprintf("%s の%sを待っています（<Esc> でやめる）", ref.ID, what)
 	w.fallback = func(_ session, err error) error {
 		switch {

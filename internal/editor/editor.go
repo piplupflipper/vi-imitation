@@ -547,16 +547,15 @@ type Editor struct {
 	bands map[ext.WindowID]map[string]ext.BandSetParams
 }
 
-// bufferState は、開いているバッファ 1 つの状態である。
+// bufferState は、開いているバッファ 1 つの状態である。カーソルとモードと、見せている client は、表示（bufView）が持つ。
 type bufferState struct {
-	// owner は、このバッファをタブに持つ編集の client である（FR-62。tabs.go）。どのタブでもなければ nil。
-	owner *clientView
+	// view は、このバッファの表示である（bufview.go）。newBuffer が作り、後から替えない。
+	view *bufView
 	// offscreen は、拡張機能が editor/open（focus が false）で、どのタブにもしないまま開いた、画面に出さないバッファであることを表す
 	// （FR-109。offscreen.go）。拡張機能の buffer/save で書き出したら閉じる。タブにしたら下ろす（addTab）。
 	offscreen bool
 	id        ext.BufferID
 	buf       *buffer.Buffer
-	state     *command.State
 	path      string
 	// options は、範囲がバッファごとの設定の項目のうち、利用者が :set で変えた値と、ファイルから判定して決める項目（filetype）の値である
 	// （options.go。読むときは option、ファイルの種類は fileType で読む）。
@@ -592,7 +591,7 @@ type bufferState struct {
 	incLines lineSnapshot
 	// scrollSearch は、スクロールバーの検索の一致の印（scrollbar.go。FR-188）のために集めた、一致のある行と、集めている検索である。
 	scrollSearch scrollSearch
-	// replacedInReplay は、マクロの再生の途中の :e で、この bufferState の buf と state を作り直した（replaceBuffer）ことを表す。
+	// replacedInReplay は、マクロの再生の途中の :e で、この bufferState の buf と、表示の state を作り直した（replaceBuffer）ことを表す。
 	// 作り直す前の State が返す結果は捨てたバッファのものなので、handleResult はその変更を exthost へ送らず、
 	// 再生の残りを作り直した State で続ける（PR #173 のレビュー）。handleResult が読んで下ろす。
 	replacedInReplay bool
@@ -1197,12 +1196,12 @@ func (e *Editor) do(f func()) {
 	}
 }
 
-// newBuffer は、バッファを開いた状態に加え、exthost へ知らせる。カーソルのあるバッファがまだ無ければ、そのバッファにする。
+// newBuffer は、バッファとその表示を作り、開いた状態に加え、exthost へ知らせる。作った表示を返す。カーソルのあるバッファがまだ無ければ、そのバッファにする。
 // 他のバッファがあるときは移らない（移るのは呼び出し側が enter か switchTo で行う）。
 // exthost は、fileType の契機を宣言した未起動の拡張機能をここで初めて起動する（FR-14）。
 //
 // req: FR-14
-func (e *Editor) newBuffer(b *buffer.Buffer, path, fileType string) *bufferState {
+func (e *Editor) newBuffer(b *buffer.Buffer, path, fileType string) *bufView {
 	bs := &bufferState{
 		id:          e.nextID,
 		buf:         b,
@@ -1212,23 +1211,25 @@ func (e *Editor) newBuffer(b *buffer.Buffer, path, fileType string) *bufferState
 		diagnostics: map[string][]ext.Diagnostic{},
 		signs:       map[string][]ext.Sign{},
 	}
+	v := &bufView{bufferState: bs}
+	bs.view = v
 	bs.setFileType(fileType)
 	bs.editorConfig = e.readEditorConfig(path)
 	e.applyOptionLayers(bs)
 	e.nextID++
-	e.initState(bs)
+	e.initState(v)
 	e.bufs = append(e.bufs, bs)
 	if e.cur == nil {
-		e.addTab(bs)
-		e.cur = bs
+		e.addTab(v)
+		e.cur = v
 	}
-	return bs
+	return v
 }
 
 // initState は、bs.buf を編集する command.State を作り、exthost へ buffer/open で知らせる。
 // State のうち client に依存するもの（スクロールする描画の部品と、記録している途中のマクロ）は、読み込んでいる client のものにする。
 // 部品（ポップアップとペイン）のバッファは、部品を出す client を読み込んで作るので、このままでよい。タブのバッファは、clientView.own が替える。
-func (e *Editor) initState(bs *bufferState) {
+func (e *Editor) initState(bs *bufView) {
 	b := bs.buf
 	bs.sent = b.Version()
 	bs.state = command.New(b, input.NewParser(e.keymap), commandOperations())
@@ -1242,16 +1243,16 @@ func (e *Editor) initState(bs *bufferState) {
 	bs.state.Extensions = &extQuery{e: e, bs: bs}
 	bs.state.Navigator = navigator{e: e, bs: bs, st: bs.state}
 	bs.state.Mouse = mouseLocator{e: e, bs: bs}
-	bs.state.Conceal = concealQuery{bs: bs, st: bs.state}
-	bs.state.Folds = e.stateFolds(bs, bs.state)
+	bs.state.Conceal = concealQuery{bs: bs.bufferState, st: bs.state}
+	bs.state.Folds = e.stateFolds(bs.bufferState, bs.state)
 	bs.state.Ex.ExtCommand = e.extCommand
-	bs.state.Ex.Options = optionAccess{e: e, bs: bs}
+	bs.state.Ex.Options = optionAccess{e: e, bs: bs.bufferState}
 	bs.state.Ex.Aliases = e.aliases
 	bs.state.Ex.FileEnv = editorFileEnv{e: e}
 	bs.state.Ex.CanTabSplit = func() bool { return e.tabSplitRefused(bs) == nil }
 	bs.state.Interrupted = e.replayInterrupted
 	bs.state.KeyHook = func(k editcmd.Key, insert bool) (bool, []editcmd.Key, error) { return e.popupStateKey(bs, k, insert) }
-	bs.state.CommandLineCheck = func(text string) error { return e.commandLineProvider(bs, text) }
+	bs.state.CommandLineCheck = func(text string) error { return e.commandLineProvider(bs.bufferState, text) }
 	bs.state.Component = func() bool { return bs.popup }
 	if err := e.host.OpenBuffer(exthost.BufferSnapshot{
 		ID: bs.id, Path: bs.path, FileType: bs.fileType(), Version: b.Version(), Text: b.Text(),
@@ -1259,7 +1260,7 @@ func (e *Editor) initState(bs *bufferState) {
 	}); err != nil {
 		e.log.Error("buffer/open を送れない", "err", err)
 	}
-	e.warnTooLarge(bs)
+	e.warnTooLarge(bs.bufferState)
 }
 
 // finalNewline は、拡張機能へ送る buffer/open の finalNewline（書き出したときに最後の行の後に改行が付くか）を返す。
@@ -1289,7 +1290,7 @@ func (e *Editor) syncFinalNewline(bs *bufferState) {
 //     移った先でインサートモードを続ける（command.State.ResumeMode。Vim 9.1 の <Cmd>tabnew<CR> と同じ）
 //   - 外からの要求（待つだけの client が開いたファイルなど）で移ったときは、持ち込まず、どちらのバッファもノーマルモードにする
 //     （Vim 9.1 の --remote-wait-silent で開いたときと同じ）
-func (e *Editor) switchTo(bs *bufferState) {
+func (e *Editor) switchTo(bs *bufView) {
 	if e.cur != nil && e.cur != bs {
 		carry := e.cur.state.SuspendMode()
 		if e.keyActions > 0 {
@@ -1322,20 +1323,20 @@ func (e *Editor) absPath(path string) string {
 // focus が true ならカーソルのあるバッファにし、移る前の位置をジャンプリストに足す（enter）。
 // focus が true で、カーソルのあるバッファが起動したときの空の名前の無いバッファ（reusable）なら、
 // 新しい番号を作らずにそのバッファを開いたファイルのものにする（Vim と同じく、:ls に [No Name] を残さない）。
-func (e *Editor) openFile(path string, focus bool) (*bufferState, error) {
+func (e *Editor) openFile(path string, focus bool) (*bufView, error) {
 	bs, _, err := e.openPath(path, focus)
 	return bs, err
 }
 
 // openPath は、openFile の本体である。移る動作が別の client へ頼んだだけで戻ったか（enter の結果）も返す。
-func (e *Editor) openPath(path string, focus bool) (bs *bufferState, out outcome, err error) {
+func (e *Editor) openPath(path string, focus bool) (bs *bufView, out outcome, err error) {
 	abs := e.absPath(path)
 	for _, bs := range e.bufs {
 		if bs.path == abs {
 			if focus {
-				out = e.enter(bs)
+				out = e.enter(bs.view)
 			}
-			return bs, out, nil
+			return bs.view, out, nil
 		}
 	}
 	// 状態は読む前に得る。読む間に書き換えられても、次の確認で変更として見つかる（読んだ後に得ると、その変更を見逃す）。
@@ -1358,12 +1359,12 @@ func (e *Editor) openPath(path string, focus bool) (bs *bufferState, out outcome
 	// req: FR-120
 	b.SetReadOnly(underReadOnlyPath(abs, e.cfg.ReadOnlyPaths))
 	prev := e.cur
-	if focus && reusable(prev) {
+	if focus && reusable(prev.bufferOrNil()) {
 		// Vim 9.1 と同じく、移る前の位置（1 行目）をジャンプリストに足す。番号が同じなので、開いたファイルの 1 行目を指す。
 		e.markJumpAt(prev, prev.state.Cursor())
 		prev.path = abs
 		// 使い回す前に名前の無いバッファで決めた設定の値は、開いたファイルへ引き継がない。
-		e.resetBufferOptions(prev, b)
+		e.resetBufferOptions(prev.bufferState, b)
 		e.replaceBuffer(prev, b)
 		prev.setDisk(st)
 		if e.restoreCursor(prev) && prev.owner != nil {
@@ -1391,18 +1392,18 @@ func reusable(bs *bufferState) bool {
 // アンドゥの履歴と、診断と印と色は消す。バージョン番号は、前の内容の番号の続きから数える。数え直すと、置き換える前の番号をもとに計算した
 // 編集（拡張機能の buffer/edit と応答、外部のコマンドの出力）が、番号の比較を通って、置き換えた後の内容に入る（#1157）。
 // カーソルの位置は引き継ぐ。記録している途中のマクロは client が持つので、作り直した State で続く。bs.path とファイルの種類（setFileType）は、呼ぶ前に新しい値にしておく。
-func (e *Editor) replaceBuffer(bs *bufferState, b *buffer.Buffer) {
+func (e *Editor) replaceBuffer(bs *bufView, b *buffer.Buffer) {
 	if err := e.host.CloseBuffer(bs.id); err != nil {
 		e.log.Error("buffer/close を送れない", "err", err)
 	}
-	e.shellReplaced(bs)
+	e.shellReplaced(bs.bufferState)
 	b.FollowVersion(bs.buf)
 	old := bs.state
 	bs.buf = b
 	bs.history = nil
 	bs.snips, bs.foreignEdit = nil, 0
 	for _, k := range displayKindsEdgeFirst {
-		k.clear(bs)
+		k.clear(bs.bufferState)
 	}
 	bs.toldTooLarge = false
 	e.initState(bs)

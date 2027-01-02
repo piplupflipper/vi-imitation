@@ -173,7 +173,7 @@ func (e *Editor) afterFloatKey() {
 		e.revealHeading(f)
 		return
 	}
-	if f == nil || (f.kind != floatInput && f.kind != floatFinder && f.kind != floatConsole) || !slices.Contains(e.bufs, f.bs) {
+	if f == nil || (f.kind != floatInput && f.kind != floatFinder && f.kind != floatConsole) || !slices.Contains(e.bufs, f.bs.bufferState) {
 		return
 	}
 	if f.con != nil && f.bs.buf.LineCount() > 1 {

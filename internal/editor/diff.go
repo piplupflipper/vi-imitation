@@ -50,7 +50,7 @@ type diffState struct {
 	// sessions は、見比べている組である。
 	sessions []*diffSession
 	// this は、:diffthis を打って、相手を待っているタブのバッファである。無ければ nil。
-	this *bufferState
+	this *bufView
 	// pending は、:diffsplit で開いたペインの client が繋ぐのを待っている見比べである。無ければ nil。
 	pending *diffPending
 	// seq は、最後に分割したペインの client に渡した印（diffPending.token）の番号である。
@@ -124,7 +124,7 @@ func (d *diffState) takeCanceled(token string) bool {
 
 // diffSession は、見比べている 2 つのバッファの組である。bs[0] が diff.A の側、bs[1] が diff.B の側である。
 type diffSession struct {
-	bs [2]*bufferState
+	bs [2]*bufView
 	// res、layout、view は、最後に受け取った計算の結果と、両側の画面の行の並び、描画に渡す色と詰め物である。計算の前は nil。
 	res    *diff.Result
 	layout [2]diff.Layout
@@ -172,7 +172,7 @@ func newDiffState() *diffState {
 func (e *Editor) diffOf(bs *bufferState) (*diffSession, diff.Side) {
 	for _, s := range e.diff.sessions {
 		for i, o := range s.bs {
-			if o == bs {
+			if o.bufferState == bs {
 				return s, diff.Side(i)
 			}
 		}
@@ -322,23 +322,23 @@ func (e *Editor) uiDiff(bs *bufferState) *ui.Diff {
 
 // startDiff は、a と b のバッファの見比べを始める。どちらかが別の組に入っていれば、その組を終える。
 // 差分はその場で計算し、次の描画で両側の最初の行をそろえる。
-func (e *Editor) startDiff(a, b *bufferState) {
+func (e *Editor) startDiff(a, b *bufView) {
 	// 前の組の、a と b でない側の client には、組が終わったことを知らせる（PR #232 のレビューの推奨 4）。
 	const why = "相手のタブが別のタブと見比べ始めました"
-	e.endDiff(a, why)
-	e.endDiff(b, why)
+	e.endDiff(a.bufferState, why)
+	e.endDiff(b.bufferState, why)
 	if t := e.diff.this; t == a || t == b {
 		e.diff.this = nil
 	}
-	s := &diffSession{bs: [2]*bufferState{a, b}, lastRow: [2]int{-1, -1}, lastCur: [2]int{-1, -1}, lastSide: -1}
+	s := &diffSession{bs: [2]*bufView{a, b}, lastRow: [2]int{-1, -1}, lastCur: [2]int{-1, -1}, lastSide: -1}
 	e.diff.sessions = append(e.diff.sessions, s)
 	e.startFolds(s)
 	e.freshDiff(s)
-	text := fmt.Sprintf("%s と %s（client %d）を見比べます", e.bufferName(a), e.bufferName(b), b.owner.info.ID)
+	text := fmt.Sprintf("%s と %s（client %d）を見比べます", e.bufferName(a.bufferState), e.bufferName(b.bufferState), b.owner.info.ID)
 	// どちらの client も、利用者のキーで始めたとは限らない（diff/start で分割したペインの client が後から繋いだときなど）ので、
 	// hit-enter の問いで待っている一覧を上書きしない（showLaterMessage）。キーで始めたなら、キーでメッセージが消えているので出る。
 	e.withView(a.owner, func(e session) { e.showLaterMessage(infoMessage(text)) })
-	text = fmt.Sprintf("%s と %s（client %d）を見比べます", e.bufferName(b), e.bufferName(a), a.owner.info.ID)
+	text = fmt.Sprintf("%s と %s（client %d）を見比べます", e.bufferName(b.bufferState), e.bufferName(a.bufferState), a.owner.info.ID)
 	e.withView(b.owner, func(e session) { e.showLaterMessage(infoMessage(text)) })
 }
 
@@ -359,7 +359,7 @@ func (e *Editor) endDiff(bs *bufferState, why string) bool {
 		b.state.ShowCursorLine()
 	}
 	if o := s.bs[side.Other()]; why != "" && o.owner != nil && o.owner.attached() {
-		text := fmt.Sprintf("%s の見比べが終わりました（%s）", e.bufferName(o), why)
+		text := fmt.Sprintf("%s の見比べが終わりました（%s）", e.bufferName(o.bufferState), why)
 		e.withView(o.owner, func(e session) { e.showLaterMessage(infoMessage(text)) })
 	}
 	return true
@@ -368,7 +368,7 @@ func (e *Editor) endDiff(bs *bufferState, why string) bool {
 // diffClosed は、閉じるバッファ bs の見比べを終え、:diffthis と :diffsplit の待ちから外す（closeBufferState）。
 func (e *Editor) diffClosed(bs *bufferState) {
 	e.endDiff(bs, "相手のタブが閉じました")
-	if e.diff.this == bs {
+	if e.diff.this.bufferOrNil() == bs {
 		e.diff.this = nil
 	}
 	if p := e.diff.pending; p != nil && (p.from == bs || p.buf == bs) {
@@ -403,11 +403,11 @@ func (e *Editor) diffAttached(c *clientView, token string) {
 		return
 	}
 	e.diff.pending = nil
-	var other *bufferState
+	var other *bufView
 	if p.buf != nil {
 		// 拡張機能の diff/start のバッファは、繋ぐ前に diffAdopt がこの client のタブにしている。
-		if slices.Contains(c.tabs, p.buf) {
-			other = p.buf
+		if slices.Contains(c.tabs, p.buf.view) {
+			other = p.buf.view
 		}
 	} else {
 		for _, bs := range c.tabs {
@@ -417,21 +417,21 @@ func (e *Editor) diffAttached(c *clientView, token string) {
 			}
 		}
 	}
-	if other == nil || p.from.owner == nil || p.from.owner == c || !slices.Contains(e.bufs, p.from) {
+	if other == nil || p.from.view.owner == nil || p.from.view.owner == c || !slices.Contains(e.bufs, p.from) {
 		e.discardCreated(p.buf, p.ext)
 		p.finish(errDiffDropped)
 		return
 	}
 	if p.swap {
-		e.startDiff(other, p.from)
+		e.startDiff(other, p.from.view)
 		// 左に開いたペインの client では、フォーカスは元のペインに残る（splitForDiff）。attach がこの client を操作中にしたままだと、
 		// 利用者がキーを打つまで editor/state が左の版のバッファを返し、拡張機能がカーソルの位置を取り違える（PR #438 のレビューの推奨 1）。
 		// このため操作中の client を元のタブの client に戻す。
-		if o := p.from.owner; o.attached() {
+		if o := p.from.view.owner; o.attached() {
 			e.useClient(o)
 		}
 	} else {
-		e.startDiff(p.from, other)
+		e.startDiff(p.from.view, other)
 	}
 	if p.buf != nil {
 		e.adoptOrigin(c, p)
@@ -449,7 +449,7 @@ func (e *Editor) diffAttached(c *clientView, token string) {
 //
 // req: FR-400
 func (e *Editor) adoptOrigin(c *clientView, p *diffPending) {
-	o := p.from.owner
+	o := p.from.view.owner
 	if o == nil || o == c || !o.attached() {
 		return
 	}
@@ -459,19 +459,19 @@ func (e *Editor) adoptOrigin(c *clientView, p *diffPending) {
 // diffCommand は、見比べの Ex コマンド（:diffsplit、:diffthis、:diffoff、:diffupdate）を行う。bs はカーソルのあるタブのバッファである。
 //
 // req: FR-99
-func (e *Editor) diffCommand(bs *bufferState, a ex.Action) (outcome, error) {
+func (e *Editor) diffCommand(bs *bufView, a ex.Action) (outcome, error) {
 	switch a.Diff {
 	case ex.DiffSplit:
 		return e.diffSplit(bs, a.File)
 	case ex.DiffThis:
 		return outcome{}, e.diffThis(bs)
 	case ex.DiffOff:
-		if !e.endDiff(bs, "相手のタブで :diffoff を打ちました") && e.diff.this == bs {
+		if !e.endDiff(bs.bufferState, "相手のタブで :diffoff を打ちました") && e.diff.this == bs {
 			e.diff.this = nil
 		}
 		return outcome{}, nil
 	case ex.DiffUpdate:
-		if s, _ := e.diffOf(bs); s != nil {
+		if s, _ := e.diffOf(bs.bufferState); s != nil {
 			s.res = nil // stale にして、その場で計算し直す
 			e.freshDiff(s)
 		}
@@ -497,20 +497,20 @@ var errNotInDiff = errors.New("E99: このタブは見比べていません")
 // diffSplit は、:diffsplit を行う（基本設計 6.8）。
 // 別の client のタブとは、その場で見比べを始める。どのタブでもないファイルなら、新しいペインの client に開くよう頼んだだけで戻る。
 // フォーカスは新しいペインへ移るので、別の所へ頼んだことを表す結果を返す。
-func (e *Editor) diffSplit(bs *bufferState, file string) (outcome, error) {
+func (e *Editor) diffSplit(bs *bufView, file string) (outcome, error) {
 	abs := e.absPath(file)
 	if abs == bs.path {
 		return outcome{}, fmt.Errorf("%s はこのタブのファイルです（別のファイルを指定してください）", file)
 	}
-	if o := e.findPath(abs); o != nil && o.owner != nil {
-		if o.owner == bs.owner {
+	if o := e.findPath(abs); o != nil && o.view.owner != nil {
+		if o.view.owner == bs.owner {
 			// 同じ client の 2 つのタブは同時に画面に出ないので、見比べられない（基本設計 6.8）。
 			return outcome{}, fmt.Errorf("%s はこの client のタブです（見比べるには別の client のタブにしてください）", e.bufferName(o))
 		}
-		e.startDiff(bs, o)
+		e.startDiff(bs, o.view)
 		return outcome{}, nil
 	}
-	if err := e.splitForDiff(e.view, abs, &diffPending{from: bs, path: abs}); err != nil {
+	if err := e.splitForDiff(e.view, abs, &diffPending{from: bs.bufferState, path: abs}); err != nil {
 		return outcome{}, err
 	}
 	e.message = infoMessage(fmt.Sprintf("%s を別のペインで開いて見比べます", filepath.Base(abs)))
@@ -627,13 +627,13 @@ func (e *Editor) canSplit(c *clientView) bool {
 // ポップアップの中の client（ClientInfo.InPopup）は、相手を待っているタブが無ければ、待つ側にならずに errDiffInPopup で断る（FR-354）。
 //
 // req: FR-354
-func (e *Editor) diffThis(bs *bufferState) error {
-	if s, side := e.diffOf(bs); s != nil {
-		e.message = infoMessage(fmt.Sprintf("%s と既に見比べています（終えるには :diffoff）", e.bufferName(s.bs[side.Other()])))
+func (e *Editor) diffThis(bs *bufView) error {
+	if s, side := e.diffOf(bs.bufferState); s != nil {
+		e.message = infoMessage(fmt.Sprintf("%s と既に見比べています（終えるには :diffoff）", e.bufferName(s.bs[side.Other()].bufferState)))
 		return nil
 	}
 	t := e.diff.this
-	waiting := t != nil && slices.Contains(e.bufs, t) && t.owner != nil && t.owner != bs.owner
+	waiting := t != nil && slices.Contains(e.bufs, t.bufferState) && t.owner != nil && t.owner != bs.owner
 	if e.view.info.InPopup && !waiting {
 		// ポップアップの中の client は、相手を待たずに断る。ポップアップが開いている間は下の client にキーを打てず、
 		// ポップアップを閉じると中の client も終わるので、相手の :diffthis を打つ手段が無い（PR #514 のレビューの推奨 2。FR-354）。
@@ -661,8 +661,8 @@ func (e *Editor) diffThis(bs *bufferState) error {
 // 閉じた範囲があるときは、]c と [c は移る先の差分が見えるまで開き（showHunk）、do と dp は隠れた塊を対象にしない（hidesHunk）。
 //
 // req: FR-101, FR-508
-func (e *Editor) diffNavigate(bs *bufferState, a ex.Action, cursor buffer.Position) (buffer.Position, bool, error) {
-	s, side := e.diffOf(bs)
+func (e *Editor) diffNavigate(bs *bufView, a ex.Action, cursor buffer.Position) (buffer.Position, bool, error) {
+	s, side := e.diffOf(bs.bufferState)
 	if s == nil {
 		if a.Diff == ex.DiffObtain || a.Diff == ex.DiffPut || a.Diff == ex.DiffFoldUnchanged {
 			return buffer.Position{}, false, errNotInDiff
@@ -675,7 +675,7 @@ func (e *Editor) diffNavigate(bs *bufferState, a ex.Action, cursor buffer.Positi
 		}
 	}
 	// マクロの再生の途中なら、まだ知らせていない変更を先に送る（do と dp の変更をその後に送るため）。
-	e.syncChanges(bs, bs.state.PendingChanges())
+	e.syncChanges(bs.bufferState, bs.state.PendingChanges())
 	e.freshDiff(s)
 	res := s.res
 	switch a.Diff {
@@ -713,7 +713,7 @@ func (e *Editor) diffNavigate(bs *bufferState, a ex.Action, cursor buffer.Positi
 			p = res.Put(i, side)
 		}
 		target := s.bs[p.Side]
-		if _, err := e.applyExternal(target, buffer.Transaction{BaseVersion: target.buf.Version(), Edits: []buffer.Edit{p.Edit}}); err != nil {
+		if _, err := e.applyExternal(target.bufferState, buffer.Transaction{BaseVersion: target.buf.Version(), Edits: []buffer.Edit{p.Edit}}); err != nil {
 			return buffer.Position{}, false, err
 		}
 		e.freshDiff(s)

@@ -53,7 +53,7 @@ type editorInsertSig struct {
 type insertSignature struct {
 	// bs は、窓が見ているバッファである。line と lineVersion は、見ているカーソルの行と、それを覚えたときの版である。
 	// ほかの編集で行がずれても、同じ行を追う（shiftLine）。
-	bs          *bufferState
+	bs          *bufView
 	line        int
 	lineVersion uint64
 	// text と at は、最後に見たカーソルの行の中身とカーソル（バイトの位置）である。
@@ -98,11 +98,11 @@ func (e *Editor) signatureProvider(bs *bufferState) (string, bool) {
 // signatureActive は、対象の client のカーソルのあるバッファ bs で、シグネチャを問い合わせて出すかを返す（FR-428、FR-435）。
 // 補完の問い合わせを受ける場面（insertQueryTarget。インサートモードで、再生中でなく、completion.enabled が真、など）で、
 // completion.signature が真で、シグネチャの提供者があるときである。
-func (e session) signatureActive(bs *bufferState) bool {
+func (e session) signatureActive(bs *bufView) bool {
 	if !e.insertQueryTarget(bs) || !e.options.Get(option.CompletionSignature).Bool() {
 		return false
 	}
-	_, ok := e.signatureProvider(bs)
+	_, ok := e.signatureProvider(bs.bufferState)
 	return ok
 }
 
@@ -146,7 +146,7 @@ func (e session) insertSignatureAfterKey() {
 		return
 	}
 	moved := false
-	if l, ok := shiftLine(bs, s.line, s.lineVersion); !ok || l != cur.Line {
+	if l, ok := shiftLine(bs.bufferState, s.line, s.lineVersion); !ok || l != cur.Line {
 		// 別の行へ移った（<CR> で改行した、矢印で移った）。窓を出しているか答えを待っていれば、閉じずに下で retrigger で問い直す
 		// （引数を 1 行に 1 つずつ書く呼び出し。blink.cmp も CursorMovedI で問い直し、答えが空なら閉じる。#689 のレビューの裁定要 1 への
 		// オーケストレータの決め）。
@@ -182,9 +182,9 @@ func (e session) insertSignatureAfterKey() {
 // 問い合わせの間で重ならない）。送れなければ（拡張機能が落ちた）窓を閉じる。
 //
 // req: FR-428
-func (e session) requestSignature(s *insertSignature, bs *bufferState, trig ext.SignatureHelpTrigger) {
+func (e session) requestSignature(s *insertSignature, bs *bufView, trig ext.SignatureHelpTrigger) {
 	s.dropPending()
-	extID, ok := e.signatureProvider(bs)
+	extID, ok := e.signatureProvider(bs.bufferState)
 	if !ok {
 		s.close()
 		return
@@ -222,7 +222,7 @@ func (e session) insertSignatureAnswered(t insertSigTag, r *exthost.QueryResult)
 		return
 	}
 	cur := bs.state.Cursor()
-	if l, ok := shiftLine(bs, t.line, t.version); !ok || l != cur.Line {
+	if l, ok := shiftLine(bs.bufferState, t.line, t.version); !ok || l != cur.Line {
 		return
 	}
 	res, _ := r.Value().(*ext.SignatureHelpResult)
@@ -257,7 +257,7 @@ func (e session) uiSignature() *ui.Signature {
 	if s == nil || s.shown == nil || s.bs != bs || !e.signatureActive(bs) {
 		return nil
 	}
-	if l, ok := shiftLine(bs, s.line, s.lineVersion); !ok || l != bs.state.Cursor().Line {
+	if l, ok := shiftLine(bs.bufferState, s.line, s.lineVersion); !ok || l != bs.state.Cursor().Line {
 		return nil
 	}
 	res := s.shown

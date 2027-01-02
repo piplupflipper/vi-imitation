@@ -38,14 +38,14 @@ type outcome struct {
 	// why は、stop が stopHandedOff のときに、知らせの先頭に置く、場所と理由の文である（「z.txt は client 1 のタブなので」）。
 	why string
 	// next は、動作がカーソルを移した先で、行の残りを続けるバッファである。nil なら、動作を行ったバッファで続ける。
-	next *bufferState
+	next *bufView
 	// synced は、動作がファイルの中身と同じにしたバッファ（書き出したか、読み直したもの）である。動作が誤りか問いで終わっても、
 	// それまでに同じにしたものを入れる（ほかのバッファの問いで止まった :wa）。
 	synced []*bufferState
 }
 
 // movedTo は、同じ client の中で済み、カーソルをバッファ bs へ移した動作の結果を返す。
-func movedTo(bs *bufferState) outcome { return outcome{next: bs} }
+func movedTo(bs *bufView) outcome { return outcome{next: bs} }
 
 // handedOff は、別の所へ頼んだだけで戻った動作の結果を返す。name と reason は whyOf のものである。
 func handedOff(name, reason string) outcome {
@@ -87,7 +87,7 @@ func whyOf(name, reason string) string {
 // linePlace は、Ex の行が、問いか端末を渡した書き出しを待ち始めたときの、行を打ったバッファ（カーソルのあるバッファ）である。
 // 続きの動作は、待つ間に画面が替わっても、このバッファで行う。
 type linePlace struct {
-	bs *bufferState
+	bs *bufView
 	// path は、待ち始めたときの bs のパスである。名前の無い空のバッファは、別のファイルを開くときに使い直す（reusable）ので、パスも比べる。
 	path string
 	// name は、待ち始めたときの bs の名前である（知らせに使う）。
@@ -95,8 +95,8 @@ type linePlace struct {
 }
 
 // linePlace は、行を打ったバッファ bs で待ち始めるときの linePlace を返す。
-func (e *Editor) linePlace(bs *bufferState) linePlace {
-	return linePlace{bs: bs, path: bs.path, name: e.bufferName(bs)}
+func (e *Editor) linePlace(bs *bufView) linePlace {
+	return linePlace{bs: bs, path: bs.path, name: e.bufferName(bs.bufferState)}
 }
 
 // whyLeft は、待ち始めたときの at から、読み込んでいる client の画面が替わっていれば、行の残りを実行しない理由の文を返す。
@@ -109,7 +109,7 @@ func (e *Editor) whyLeft(at linePlace) string {
 }
 
 // switchedError は、マクロの再生の途中の動作が、カーソルをバッファ to へ移したことを表す（command.ErrBufferSwitched）。再生の残りは to で続ける。
-type switchedError struct{ to *bufferState }
+type switchedError struct{ to *bufView }
 
 func (s *switchedError) Error() string { return command.ErrBufferSwitched.Error() }
 
@@ -117,7 +117,7 @@ func (s *switchedError) Unwrap() error { return command.ErrBufferSwitched }
 
 // switchedTo は、command.ErrBufferSwitched を表す誤り err で止めた再生の残りを、続けるバッファを返す。
 // Ex コマンドの動作は、移った先を switchedError で返す。キーの操作と拡張機能のコマンドは返さないので、カーソルのあるバッファにする。
-func (e *Editor) switchedTo(err error) *bufferState {
+func (e *Editor) switchedTo(err error) *bufView {
 	var s *switchedError
 	if errors.As(err, &s) {
 		return s.to

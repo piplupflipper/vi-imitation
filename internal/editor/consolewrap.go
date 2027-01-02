@@ -45,7 +45,7 @@ func (f *floatContent) followingTail() bool {
 
 // consoleRow は、組の出力 out の位置 p の、行の中の何番目の見た目の行かと、その行の見た目の行の数を返す。
 // 折り返していないか、まだ描いていなければ、0 と 1 である。
-func (e *Editor) consoleRow(out *bufferState, p buffer.Position) (row, rows int) {
+func (e *Editor) consoleRow(out *bufView, p buffer.Position) (row, rows int) {
 	l, ok := screenLines{e: e, bs: out, st: out.state}.lines()
 	if !ok || p.Line >= out.buf.LineCount() {
 		return 0, 1

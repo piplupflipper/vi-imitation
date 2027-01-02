@@ -92,7 +92,7 @@ func (e *Editor) peekSource(p *ext.EditorOpenParams) (src *bufferState, path str
 // :tabopen で広げると、抜粋を閉じて本物のファイルを開き、移動先の位置へ移る（expandFloat）。
 //
 // req: FR-110
-func (e *Editor) peekOpen(p ext.EditorOpenParams) (*bufferState, error) {
+func (e *Editor) peekOpen(p ext.EditorOpenParams) (*bufView, error) {
 	if e.inFocusedPopup() {
 		e.showError(errFocusedPopup)
 		return nil, errFocusedPopup

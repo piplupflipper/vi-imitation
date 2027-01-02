@@ -14,8 +14,8 @@ import (
 
 // タブを別の編集の client へ送る（:tab.send、:tab.sendall。FR-408、FR-409。基本設計 4.4 の「client ごとのタブとバッファ」）。
 //
-// 送るのは、バッファの持ち主（bufferState.owner）とタブの並びだけである。バッファの中身、アンドゥの履歴、未保存の変更、カーソルの位置は
-// bufferState が持つので変わらない。バッファは開いたままなので、拡張機能へは buffer/close も buffer/open も送らない。
+// 送るのは、表示の持ち主（bufView.owner）とタブの並びだけである。バッファの中身、アンドゥの履歴、未保存の変更は bufferState が、
+// カーソルの位置は表示の State が持つので変わらない。バッファは開いたままなので、拡張機能へは buffer/close も buffer/open も送らない。
 // 送る元の client の裏のタブとジャンプリストからは、送ったバッファを除く（閉じたバッファと同じ扱い。closeBufferState）。
 // 送り先の client では、送ったタブをカーソルのあるタブの右に、送る前の並びの順に置く。
 //
@@ -37,16 +37,16 @@ var (
 // 送れたら、別の所へ頼んだことを表す結果を返す。フォーカスは送り先のペインへ移り、この client に残るのは、利用者が指していないタブである。
 //
 // req: FR-408, FR-409
-func (e *Editor) tabSend(bs *bufferState, a ex.Action) (outcome, error) {
+func (e *Editor) tabSend(bs *bufView, a ex.Action) (outcome, error) {
 	from := e.view
 	if !slices.Contains(from.tabs, bs) {
-		return outcome{}, fmt.Errorf("%s はこの client のタブではないので送れません", e.bufferName(bs))
+		return outcome{}, fmt.Errorf("%s はこの client のタブではないので送れません", e.bufferName(bs.bufferState))
 	}
 	to, err := e.sendTarget(a.Count)
 	if err != nil {
 		return outcome{}, err
 	}
-	tabs := []*bufferState{bs}
+	tabs := []*bufView{bs}
 	if a.All {
 		tabs = slices.Clone(from.tabs)
 	}
@@ -62,14 +62,14 @@ func (e *Editor) tabSend(bs *bufferState, a ex.Action) (outcome, error) {
 	}
 	// 最後のタブを送ったら、この client は終わる（quit）ので、知らせは出す先が無い。
 	e.message = infoMessage(text)
-	return handedOff(e.bufferName(bs), fmt.Sprintf(" を client %d へ送ったので", to.info.ID)), nil
+	return handedOff(e.bufferName(bs.bufferState), fmt.Sprintf(" を client %d へ送ったので", to.info.ID)), nil
 }
 
 // tabNames は、タブ tabs の名前（bufferName）を「、」でつないで返す。
-func (e *Editor) tabNames(tabs []*bufferState) string {
+func (e *Editor) tabNames(tabs []*bufView) string {
 	names := make([]string, len(tabs))
 	for i, t := range tabs {
-		names[i] = e.bufferName(t)
+		names[i] = e.bufferName(t.bufferState)
 	}
 	return strings.Join(names, "、")
 }
@@ -160,7 +160,7 @@ func sendUnfit(c *clientView) string {
 // このため、送り先の client がまだ無い時点（新しいペインを分割する前）でも呼べる。
 //
 // req: FR-408, FR-409
-func (e *Editor) sendBlocked(from *clientView, tabs []*bufferState) error {
+func (e *Editor) sendBlocked(from *clientView, tabs []*bufView) error {
 	var err error
 	e.withView(from, func(e session) {
 		if blocked := e.handOverBlocked(); blocked != "" {
@@ -176,11 +176,11 @@ func (e *Editor) sendBlocked(from *clientView, tabs []*bufferState) error {
 	}
 	for _, bs := range tabs {
 		if bs.owner != from {
-			return fmt.Errorf("%s はこの client のタブではないので送れません", e.bufferName(bs))
+			return fmt.Errorf("%s はこの client のタブではないので送れません", e.bufferName(bs.bufferState))
 		}
 		for _, w := range e.waiters.list {
 			if !w.ended && slices.Contains(w.bufs, bs) {
-				return fmt.Errorf("%s は外のコマンド（git commit など）が閉じるのを待っているタブなので、送れません", e.bufferName(bs))
+				return fmt.Errorf("%s は外のコマンド（git commit など）が閉じるのを待っているタブなので、送れません", e.bufferName(bs.bufferState))
 			}
 		}
 	}
@@ -201,7 +201,7 @@ func (e *Editor) sendBlocked(from *clientView, tabs []*bufferState) error {
 // from がマクロを記録している途中なら、記録は from の残るタブで続き、送ったタブのキーは入らない（clientView.own）。
 //
 // req: FR-408, FR-409
-func (e *Editor) transferTabs(from *clientView, tabs []*bufferState, to *clientView) {
+func (e *Editor) transferTabs(from *clientView, tabs []*bufView, to *clientView) {
 	e.withView(from, func(e session) { e.detachTabs(tabs, to) })
 	e.withView(to, func(e session) {
 		at := slices.Index(to.tabs, e.tab())
@@ -214,10 +214,10 @@ func (e *Editor) transferTabs(from *clientView, tabs []*bufferState, to *clientV
 }
 
 // detachTabs は、transferTabs の、送る元の client（読み込んでいる client）からタブ tabs を外す側である。to は送り先の client である。
-func (e *Editor) detachTabs(tabs []*bufferState, to *clientView) {
+func (e *Editor) detachTabs(tabs []*bufView, to *clientView) {
 	for _, bs := range tabs {
-		if s, side := e.diffOf(bs); s != nil && s.bs[side.Other()].owner == to {
-			e.endDiff(bs, fmt.Sprintf("%s がこの client へ送られました", e.bufferName(bs)))
+		if s, side := e.diffOf(bs.bufferState); s != nil && s.bs[side.Other()].owner == to {
+			e.endDiff(bs.bufferState, fmt.Sprintf("%s がこの client へ送られました", e.bufferName(bs.bufferState)))
 		}
 		if f := e.float; f != nil && f.base == bs {
 			e.closeFloat(true)
@@ -232,7 +232,7 @@ func (e *Editor) detachTabs(tabs []*bufferState, to *clientView) {
 		e.removeTab(bs)
 	}
 	sent := func(id ext.BufferID) bool {
-		return slices.ContainsFunc(tabs, func(bs *bufferState) bool { return bs.id == id })
+		return slices.ContainsFunc(tabs, func(bs *bufView) bool { return bs.id == id })
 	}
 	if e.alt != nil && slices.Contains(tabs, e.alt) {
 		e.alt = nil
@@ -268,7 +268,7 @@ const focusHoldMax = 3 * time.Second
 // 先に from が終わってペインが閉じると、フォーカスを移せない（PR #644 のレビューの必須 1）。
 //
 // req: FR-408, FR-409
-func (e *Editor) showSent(from *clientView, tabs []*bufferState, bs *bufferState, to *clientView) bool {
+func (e *Editor) showSent(from *clientView, tabs []*bufView, bs *bufView, to *clientView) bool {
 	fromPane := from.info.layoutPane()
 	asker := from.info.ID
 	names := e.tabNames(tabs)

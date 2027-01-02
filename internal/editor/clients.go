@@ -120,10 +120,10 @@ type viewFields struct {
 	renderer *ui.Renderer
 	// remap は、利用者のキーマップの展開と、その途中の状態である。
 	remap *remapper
-	// cur は、カーソルのあるタブのバッファである。
-	cur *bufferState
-	// alt は、裏のタブ（直前にカーソルのあったタブ。<C-^> の移り先、:ls の #）のバッファである。無ければ nil。
-	alt *bufferState
+	// cur は、カーソルのあるタブの表示である。
+	cur *bufView
+	// alt は、裏のタブ（直前にカーソルのあったタブ。<C-^> の移り先、:ls の #）の表示である。無ければ nil。
+	alt *bufView
 	// jumps と jumpIdx は、ジャンプリストと、<C-o> と <C-i> が次に読む位置である（buffers.go）。client ごとに持つ（基本設計 4.4 の「client ごとのジャンプリスト」。仮）。
 	// jumpIdx が len(jumps) なら、末尾の次（最後のジャンプの後に <C-o> をまだ打っていない）を指す。
 	jumps   []jumpEntry
@@ -167,8 +167,8 @@ type clientView struct {
 	info ClientInfo
 	// v は、この client の画面の状態である。この client を読み込んでいる間は、Editor の欄（e.cur など）も、この v を指す。
 	v viewFields
-	// tabs は、この client のタブの並びである（FR-62）。各バッファの owner はこの client である。
-	tabs []*bufferState
+	// tabs は、この client のタブの並びである（FR-62）。各タブの owner はこの client である。
+	tabs []*bufView
 	// recorder は、この client が記録している途中のマクロである。この client のタブ（own）と、この client が出すポップアップとペインの
 	// 部品（initState）の State が、受けたキーをここに記録する。client が終わると、記録の途中の列は捨て、レジスターは変えない。
 	recorder *command.Recorder
@@ -355,7 +355,7 @@ func (e *Editor) attach(req attachRequest) {
 	if err := e.openClientFiles(req.info.Stdin, req.info.Files, req.info.ReadOnly, req.info.Line); err != nil {
 		// 開けたタブも閉じて、client を繋がずに戻す。
 		for _, bs := range slices.Clone(c.tabs) {
-			e.closeBufferState(bs)
+			e.closeBufferState(bs.bufferState)
 		}
 		e.removeClient(c)
 		if prev != nil && prev.attached() {
@@ -379,7 +379,7 @@ func (e *Editor) attach(req attachRequest) {
 // stdin が nil でなければ、その中身の名前の無いバッファ（FR-158）を、files より前のタブとして開く。
 // line が 0 でなければ、最初のタブのカーソルをその行に置く（FR-344。startLine）。
 func (e *Editor) openClientFiles(stdin *string, files []string, readOnly bool, line int) error {
-	var firstTab *bufferState
+	var firstTab *bufView
 	if stdin != nil {
 		// req: FR-158
 		firstTab = e.newStdinBuffer(*stdin, readOnly)
@@ -387,8 +387,8 @@ func (e *Editor) openClientFiles(stdin *string, files []string, readOnly bool, l
 	}
 	for _, f := range files {
 		abs := e.absPath(f)
-		if o := e.findPath(abs); o != nil && o.owner != nil && o.owner != e.view {
-			e.message = infoMessage(fmt.Sprintf("%s は client %d のタブなので、このタブには開きません", e.bufferName(o), o.owner.info.ID) + suspendedNote(o.owner))
+		if o := e.findPath(abs); o != nil && o.view.owner != nil && o.view.owner != e.view {
+			e.message = infoMessage(fmt.Sprintf("%s は client %d のタブなので、このタブには開きません", e.bufferName(o), o.view.owner.info.ID) + suspendedNote(o.view.owner))
 			continue
 		}
 		bs, err := e.openFile(f, true)
@@ -418,7 +418,7 @@ func (e *Editor) openClientFiles(stdin *string, files []string, readOnly bool, l
 // 別の client が開いているタブを見せるとき（handOver）は、その行を隠している閉じた範囲を開く。
 //
 // req: FR-344
-func startLine(bs *bufferState, line int) {
+func startLine(bs *bufView, line int) {
 	if line <= 0 {
 		return
 	}
@@ -463,7 +463,7 @@ func (e *Editor) handOver(info ClientInfo) (bool, error) {
 	}
 	below := e.belowClient(info)
 	// first は最初のファイルのバッファ（誰のタブでもなければ下の client に開いた後に決める）、open は下の client に開くファイルである。
-	var first *bufferState
+	var first *bufView
 	var open []remoteTabFile
 	for i, f := range info.Files {
 		if !filepath.IsAbs(f) {
@@ -471,14 +471,14 @@ func (e *Editor) handOver(info ClientInfo) (bool, error) {
 		}
 		f = filepath.Clean(f)
 		bs := e.findResolved(f)
-		if bs == nil || bs.owner == nil {
+		if bs == nil || bs.view.owner == nil {
 			if below == nil {
 				return false, nil
 			}
-			open = append(open, remoteTabFile{path: f, bs: bs})
+			open = append(open, remoteTabFile{path: f, bs: bs.viewOrNil()})
 		}
 		if i == 0 {
-			first = bs
+			first = bs.viewOrNil()
 		}
 	}
 	o := below
@@ -487,7 +487,7 @@ func (e *Editor) handOver(info ClientInfo) (bool, error) {
 	}
 	var name string
 	if first != nil {
-		name = e.bufferName(first)
+		name = e.bufferName(first.bufferState)
 	} else {
 		name = e.bufferName(&bufferState{path: open[0].path})
 	}
@@ -563,7 +563,7 @@ type remoteTabFile struct {
 	// path は、渡されたファイルの絶対パスである。
 	path string
 	// bs は、そのファイルの、誰のタブでもないバッファ（未保存の変更を残したもの）である。無ければ nil で、openBelow が開いたものを入れる。
-	bs *bufferState
+	bs *bufView
 }
 
 // belowClient は、-remote-tab（FR-355）の編集の client info が :terminal.popup のポップアップの中（InPopup）にいるときに、
@@ -895,12 +895,12 @@ func (e *Editor) loseClient(c *clientView) {
 	var kept []string
 	for _, bs := range slices.Clone(c.tabs) {
 		if bs.buf.Modified() {
-			c.tabs = slices.DeleteFunc(c.tabs, func(o *bufferState) bool { return o == bs })
+			c.tabs = slices.DeleteFunc(c.tabs, func(o *bufView) bool { return o == bs })
 			bs.owner = nil
-			kept = append(kept, e.bufferName(bs))
+			kept = append(kept, e.bufferName(bs.bufferState))
 			continue
 		}
-		e.closeBufferState(bs)
+		e.closeBufferState(bs.bufferState)
 	}
 	e.removeClient(c)
 	if len(kept) > 0 {
@@ -916,7 +916,7 @@ func (e *Editor) loseClient(c *clientView) {
 func (e *Editor) unsavedOrphans() []string {
 	var names []string
 	for _, bs := range e.bufs {
-		if bs.owner == nil && !bs.popup && bs.buf.Modified() {
+		if bs.view.owner == nil && !bs.popup && bs.buf.Modified() {
 			names = append(names, e.bufferName(bs))
 		}
 	}
@@ -944,7 +944,7 @@ func (e *Editor) notifyAll(text string) {
 func (e *Editor) cancelQuestions() {
 	if cf, bs := e.confirming.ex, e.confirming.at.bs; cf != nil {
 		e.confirming.ex, e.confirming.at = nil, linePlace{}
-		if bs != nil && slices.Contains(e.bufs, bs) {
+		if bs != nil && slices.Contains(e.bufs, bs.bufferState) {
 			_ = e.handleResult(bs, bs.state.Confirm(cf, false)) // 失敗は handleResult が知らせる
 		}
 	}
@@ -1071,7 +1071,7 @@ func (e *Editor) closeDerived(c *clientView) {
 		var kept []string
 		for _, bs := range d.tabs {
 			if bs.buf.Modified() {
-				kept = append(kept, e.bufferName(bs))
+				kept = append(kept, e.bufferName(bs.bufferState))
 			}
 		}
 		if len(kept) > 0 {
@@ -1096,7 +1096,7 @@ func (e *Editor) closeDerived(c *clientView) {
 			continue
 		}
 		for _, bs := range slices.Clone(d.tabs) {
-			e.closeBufferState(bs)
+			e.closeBufferState(bs.bufferState)
 		}
 		e.log.Info("元の client が終わったので、見比べのペインの client を閉じる", "client", d.info.ID, "origin", c.info.ID)
 		e.detachClient(d, "")
@@ -1104,7 +1104,7 @@ func (e *Editor) closeDerived(c *clientView) {
 }
 
 // ownerName は、bs をタブに持つ client を、メッセージに出す形で返す。
-func ownerName(bs *bufferState) string {
+func ownerName(bs *bufView) string {
 	return fmt.Sprintf("client %d", bs.owner.info.ID)
 }
 

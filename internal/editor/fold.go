@@ -46,7 +46,7 @@ func (bs *bufferState) setFolds(e *Editor, extID string, p ext.FoldSetParams, ch
 		spans = append(spans, fold.Span{Start: r.StartLine, End: r.EndLine})
 	}
 	spans = fold.ShiftSpans(spans, foldEdits(chs...))
-	line := bs.state.Cursor().Line
+	line := bs.view.state.Cursor().Line
 	_, closed := bs.folds.ClosedAt(line)
 	bs.folds.Set(extID, spans, bs.buf.LineCount())
 	if !closed {
@@ -57,7 +57,7 @@ func (bs *bufferState) setFolds(e *Editor, extID string, p ext.FoldSetParams, ch
 		s.keepCursors(func() { bs.diffFolds.Set(extID, spans, bs.buf.LineCount()) })
 		return // バッファの表がカーソルの行を隠していれば、見比べを終えるときに開く（endDiff）
 	}
-	bs.state.ShowCursorLine()
+	bs.view.state.ShowCursorLine()
 }
 
 // foldTables は、バッファ bs が持つ折りたたみの表を返す。見比べの間は、バッファの表と、見比べの組の表の 2 つである。

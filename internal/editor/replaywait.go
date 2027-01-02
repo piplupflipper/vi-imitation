@@ -36,7 +36,7 @@ type replayWait struct {
 	q   *exthost.Query
 	tag queryTag
 	// bs は、問い合わせた State のバッファである。結果はこのバッファの State に渡す。
-	bs *bufferState
+	bs *bufView
 	// client は、問い合わせた client である。
 	client *clientView
 	// ref は、問い合わせた操作である。失敗を知らせる文言に使う。
@@ -81,7 +81,7 @@ type replayWait struct {
 	// waitScreen は、待ちを始めたときのカーソルのある画面である（replayStays）。
 	waitScreen
 	// opened は、待つ間に、問い合わせた拡張機能が editor/open で最後に移ったタブである。無ければ nil。
-	opened *bufferState
+	opened *bufView
 }
 
 // startReplayWait は、読み込んでいる client の待ちを w にし、今のカーソルのある画面を w に覚える。前の待ちが残っていれば取り消す。
@@ -97,7 +97,7 @@ func (e *Editor) startReplayWait(w *replayWait) {
 
 // noteReplayOpen は、拡張機能 extID の editor/open（focus は params の Focus）が bs を開いたことを、読み込んでいる client の待ちに伝える。
 // 移らなかった（入力の途中だった、別の client のタブだった）ものと、移るつもりの無いものは覚えない。
-func (e *Editor) noteReplayOpen(extID string, bs *bufferState, focus bool) {
+func (e *Editor) noteReplayOpen(extID string, bs *bufView, focus bool) {
 	if w := e.view.replay; w != nil && focus && w.ref.Extension == extID && e.cur == bs {
 		w.opened = bs
 	}
@@ -146,7 +146,7 @@ func (w *replayWait) resumesInPane() bool {
 // 分割したペインの中で始めた待ちでは、カーソルのあるタブが替わっても、続きはペインで再生するので、ペインが開いていれば偽を返す。
 // 問い合わせた拡張機能が、タブを替えずに窓だけを開いたとき（ファインダー）も、実行し直した操作が窓へ移る（invokeResult）ので偽を返す。
 func (e *Editor) replayLeft(w *replayWait) bool {
-	if !slices.Contains(e.bufs, w.bs) {
+	if !slices.Contains(e.bufs, w.bs.bufferState) {
 		return true
 	}
 	v := e.viewOf(w.client)
@@ -217,7 +217,7 @@ func (a *replayAnswers) consumed() []*exthost.QueryResult {
 // 期限は Config.ReplayTimeout である。結果は replayAnswered が受ける。
 //
 // req: FR-19
-func (e *Editor) sendReplay(bs *bufferState, ref editcmd.Ref, method string, params any, tag queryTag, prev *replayAnswers) error {
+func (e *Editor) sendReplay(bs *bufView, ref editcmd.Ref, method string, params any, tag queryTag, prev *replayAnswers) error {
 	q, err := e.host.Send(ref.Extension, method, params, exthost.SendOptions{Tag: tag, Timeout: max(e.cfg.ReplayTimeout, 0)})
 	if err != nil {
 		return errExtension(ref, err)

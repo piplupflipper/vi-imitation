@@ -59,14 +59,14 @@ func (e *Editor) showDiagnosticPopup() {
 	if bs == nil || e.float != nil {
 		return
 	}
-	ds := lineDiagnostics(bs, bs.state.Cursor().Line)
+	ds := lineDiagnostics(bs.bufferState, bs.state.Cursor().Line)
 	if len(ds) == 0 {
 		return
 	}
 	lines, decs := diagnosticPopupLines(ds, ui.PopupTextWidth(e.renderer.Width), e.scratchTabWidth())
 	if f := e.openLinesFloat(diagnosticPopupTitle, lines, false); f != nil {
 		f.diagnostic = true
-		e.setPopupDecorations(f.bs, decs)
+		e.setPopupDecorations(f.bs.bufferState, decs)
 	}
 }
 

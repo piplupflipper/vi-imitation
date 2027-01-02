@@ -940,7 +940,7 @@ func (e *Editor) countPending() bool {
 //
 // マクロの再生の途中でカーソルのあるバッファが移った（command.ErrBufferSwitched）なら、
 // 再生の残りを、移った先のバッファで続ける（Vim と同じく、マクロのキーはカーソルのあるバッファへ入る）。
-func (e *Editor) handleResult(bs *bufferState, res command.Result) error {
+func (e *Editor) handleResult(bs *bufView, res command.Result) error {
 	// State を呼んだ入り口によらず、結果を扱い終えた時点で、履歴の先頭が変わっていればホストのクリップボードへ送る（基本設計 4.5）。
 	// 動作（:e など）でバッファを切り替えても、レジスターは全ての State で 1 つなので（command.Shared）、扱い終えた後のカーソルのあるバッファのものを読む。
 	defer e.syncClipboard()
@@ -950,11 +950,11 @@ func (e *Editor) handleResult(bs *bufferState, res command.Result) error {
 	bs.replacedInReplay = false
 	if !replaced {
 		for _, ch := range res.Changes {
-			e.commitChange(bs, ch)
+			e.commitChange(bs.bufferState, ch)
 		}
 		// ヤンクした範囲に一時的な色を付ける（FR-140）。足した囲みと消した囲みも、一時的に色で示す（FR-489）。
-		e.flashYank(bs, res.Yanked)
-		e.flashSurround(bs, res.Surrounded)
+		e.flashYank(bs.bufferState, res.Yanked)
+		e.flashSurround(bs.bufferState, res.Surrounded)
 	}
 	// 再生の途中で拡張機能の結果を待つために止めた。誤りではないので知らせない（残りは replayAnswered が続ける）。
 	queryPending := errors.Is(res.Err, command.ErrQueryPending)
@@ -965,7 +965,7 @@ func (e *Editor) handleResult(bs *bufferState, res command.Result) error {
 			e.endReplay(bs, res.Remaining, err)
 		}
 	} else {
-		e.trackDeferred(bs, res.Deferred)
+		e.trackDeferred(bs.bufferState, res.Deferred)
 		e.dropOrphanReplay()
 	}
 	if res.Message.Text != "" {
@@ -1037,7 +1037,7 @@ func (e *Editor) handleResult(bs *bufferState, res command.Result) error {
 // どれかにする。捨てるだけでは、. の対象が再生の前の変更のままになる。理由は、呼び出し側が知らせる。
 //
 // req: FR-57
-func (e *Editor) endReplay(bs *bufferState, rest []command.ReplaySegment, err error) {
+func (e *Editor) endReplay(bs *bufView, rest []command.ReplaySegment, err error) {
 	if len(rest) > 0 {
 		_ = bs.state.AbortReplay(rest, err)
 	}

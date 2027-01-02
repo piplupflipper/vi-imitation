@@ -12,7 +12,7 @@ package editor
 // 未保存の変更はアンドゥの履歴に足さないので、u で読んだ中身は消えない（Vim 9.1 も "Already at oldest change"）。
 //
 // req: FR-158
-func (e *Editor) newStdinBuffer(text string, readOnly bool) *bufferState {
+func (e *Editor) newStdinBuffer(text string, readOnly bool) *bufView {
 	bs := e.newUnnamedBuffer(text)
 	switch b := bs.buf; {
 	case readOnly:

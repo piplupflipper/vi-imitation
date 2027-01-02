@@ -34,7 +34,7 @@ import (
 // incSearch は、1 つの client の、/ か ? でパターンを打っている間の打つたびの検索の状態である（viewFields.inc）。
 type incSearch struct {
 	// bs は、打っているバッファである。
-	bs *bufferState
+	bs *bufView
 	// gen は、打っている入力の番号（command.IncSearch.Gen）である。
 	gen uint64
 	// pos は、打ち始めたときの画面の位置である。見比べている間の最初の行の上の詰め物の行の数も含む（ui.ScrollPos）。
@@ -124,7 +124,7 @@ func (e session) startIncSearch(inc *incSearch, q command.IncSearch) {
 	if inc.cancel != nil {
 		inc.cancel()
 	}
-	lines := incSearchLines(inc.bs)
+	lines := incSearchLines(inc.bs.bufferState)
 	inc.q, inc.started = q, true
 	inc.seq++
 	limit := time.Duration(e.options.Get(option.SearchIncrementalTimeoutMs).Int()) * time.Millisecond
