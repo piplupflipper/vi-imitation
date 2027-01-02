@@ -935,7 +935,7 @@ func (e *Editor) countPending() bool {
 // 再生の残りを、移った先のバッファで続ける（Vim と同じく、マクロのキーはカーソルのあるバッファへ入る）。
 func (e *Editor) handleResult(bs *bufferState, res command.Result) error {
 	// State を呼んだ入り口によらず、結果を扱い終えた時点で、履歴の先頭が変わっていればホストのクリップボードへ送る（基本設計 4.5）。
-	// 動作（:e など）でバッファを切り替えても、レジスターは TakeOver で引き継ぐので、扱い終えた後のカーソルのあるバッファのものを読む。
+	// 動作（:e など）でバッファを切り替えても、レジスターは全ての State で 1 つなので（command.Shared）、扱い終えた後のカーソルのあるバッファのものを読む。
 	defer e.syncClipboard()
 	// 再生の途中の :e が bs の State を作り直したなら、res は捨てた State のもので、変更は捨てたバッファのものである。
 	// 作り直す前の変更は RunActions が送り終えているので、ここでは送らない（送ると、作り直したバッファの番号で複製がずれる）。
@@ -952,7 +952,7 @@ func (e *Editor) handleResult(bs *bufferState, res command.Result) error {
 	// 再生の途中で拡張機能の結果を待つために止めた。誤りではないので知らせない（残りは replayAnswered が続ける）。
 	queryPending := errors.Is(res.Err, command.ErrQueryPending)
 	if queryPending {
-		if err := e.holdReplay(bs, res); err != nil {
+		if err := e.holdReplay(res); err != nil {
 			res.Err = err
 			queryPending = false
 		}

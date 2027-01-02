@@ -33,16 +33,16 @@ func TestClearHighlight(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.cmdline, func(t *testing.T) {
 			opts := &fakeOptions{}
-			st := &State{LastPattern: pattern.Pattern{Text: "foo"}, Options: opts}
+			st := &State{Last: &Last{Pattern: pattern.Pattern{Text: "foo"}}, Options: opts}
 			_, err := Execute(buffer.New("a\nb\nc\n"), st, 0, tt.cmdline)
 			if code := errCode(t, err); code != tt.wantCode {
 				t.Fatalf("code = %q, want %q (err = %v)", code, tt.wantCode, err)
 			}
-			if cleared := st.ClearedHighlight != nil; cleared != (tt.wantCode == "") {
-				t.Errorf("ClearedHighlight = %+v", st.ClearedHighlight)
+			if cleared := st.Last.Cleared != nil; cleared != (tt.wantCode == "") {
+				t.Errorf("ClearedHighlight = %+v", st.Last.Cleared)
 			}
-			if st.LastPattern.Text != "foo" {
-				t.Errorf("LastPattern = %q", st.LastPattern.Text)
+			if st.Last.Pattern.Text != "foo" {
+				t.Errorf("LastPattern = %q", st.Last.Pattern.Text)
 			}
 			if got := st.HighlightPattern(0).Text; (got == "") != (tt.wantCode == "") {
 				t.Errorf("HighlightPattern = %q", got)
@@ -55,7 +55,7 @@ func TestClearHighlight(t *testing.T) {
 		})
 	}
 	// 設定の値を読み書きする口が無くても消せる（回数は 0 として覚える）。
-	st := &State{LastPattern: pattern.Pattern{Text: "foo"}}
+	st := &State{Last: &Last{Pattern: pattern.Pattern{Text: "foo"}}}
 	if _, err := Execute(buffer.New("a\n"), st, 0, "noh"); err != nil || st.HighlightPattern(0).Text != "" {
 		t.Errorf("口の無い :noh = %v, %q", err, st.HighlightPattern(0).Text)
 	}
@@ -94,7 +94,7 @@ func TestClearHighlightRestore(t *testing.T) {
 		t.Run(tt.cmdline, func(t *testing.T) {
 			opts := &fakeOptions{vals: map[string]option.Value{option.SearchHighlight: option.BoolValue(true)}}
 			d, _ := option.Lookup(option.SearchHighlight)
-			st := &State{LastPattern: pattern.Pattern{Text: "foo"}, Options: opts}
+			st := &State{Last: &Last{Pattern: pattern.Pattern{Text: "foo"}}, Options: opts}
 			b := buffer.New("foo a\nb\nc\n")
 			if _, err := Execute(b, st, 0, "noh"); err != nil {
 				t.Fatal(err)
@@ -107,8 +107,8 @@ func TestClearHighlightRestore(t *testing.T) {
 			if (got != "") != tt.shown {
 				t.Errorf("HighlightPattern = %q, want 色を付ける=%v", got, tt.shown)
 			}
-			if st.LastPattern.Text != tt.pattern {
-				t.Errorf("LastPattern = %q, want %q", st.LastPattern.Text, tt.pattern)
+			if st.Last.Pattern.Text != tt.pattern {
+				t.Errorf("LastPattern = %q, want %q", st.Last.Pattern.Text, tt.pattern)
 			}
 		})
 	}

@@ -48,9 +48,6 @@ type replayWait struct {
 	// handleResult が holdReplay で入れる。d が nil の間は、State がまだ止まったことを返していない。
 	d    *command.Deferred
 	rest []command.ReplaySegment
-	// repeat は、State が止まったときの、ドットリピートの値などの控えである。holdReplay が入れる。
-	// 残りを続けるか止める前に、待つ間に別の client が替えた値を戻す（useHeldClient。#1209）。
-	repeat command.HeldRepeat
 	// interrupted は、<C-c> で問い合わせを取り消したかである。
 	interrupted bool
 	// key は、操作の問い合わせでなく、Sync の popupKeys のキーの view/keySync の待ちであることを表す（keysync.go。FR-315）。
@@ -230,16 +227,15 @@ func (e *Editor) sendReplay(bs *bufferState, ref editcmd.Ref, method string, par
 }
 
 // holdReplay は、バッファ bs の State が再生中の問い合わせのために止めた（command.ErrQueryPending）結果 res を、待っている問い合わせに
-// 結びつける。bs は、待ちの間に閉じる部品のことがあるので、ドットリピートの値などはここで控える。
+// 結びつける。止めたときのドットリピートの値などは、res の Deferred と Remaining が運ぶ（#1209）。
 // 結びつく問い合わせが無ければ、State が止めた操作を続ける手立てが無いので、誤りを返す。
-func (e *Editor) holdReplay(bs *bufferState, res command.Result) error {
+func (e *Editor) holdReplay(res command.Result) error {
 	w := e.view.replay
 	if w == nil || w.held || (res.Deferred == nil) != w.key {
 		return errors.New("再生の続きを待てません（内部の誤り）")
 	}
 	w.d = res.Deferred
 	w.rest = res.Remaining
-	w.repeat = bs.state.HoldRepeat()
 	w.held = true
 	return nil
 }
@@ -291,18 +287,18 @@ func (e *Editor) interruptReplay() {
 	}
 }
 
-// useHeldClient は、待ち w の結果を扱う前に、待った client c を操作中の client にし（useClient）、待つ間に別の client が替えた
-// ドットリピートの値などを、再生を止めたときの値へ戻す（#1209）。
+// abortLostReplay は、終わった client c が外部のコマンドか拡張機能の結果を待っていた再生を、中断したものとして終える。
+// 続きを入れる先の画面が無いので、残りのキーは再生しない。ほかの client の . の対象は、中断した再生の全体（@a）になる
+// （command.State.AbortReplay。待つ間に別の client が変更していれば、その変更のまま）。
 //
-// 戻す先は、useClient が別の client の値を引き継いだ State、つまり c のカーソルのあるバッファの State である。待ちを始めたバッファの
-// State とは限らない（待つ間にポップアップが開いたか閉じた、別のファイルへ移った、ペインの中で始めた）。続きがほかのバッファへ移るときは、
-// 必ずこの State から値を引き継ぐ（command.State.TakeOver）ので、続きを再生する State を先に決めなくてよい。
-// 操作を実行し直す State には、command.State.ResumeReplay が別に戻す。
-//
-// req: FR-19, FR-58
-func (e *Editor) useHeldClient(c *clientView, w *replayWait) {
-	e.useClient(c)
-	e.cur.state.RestoreRepeat(w.repeat)
+// req: FR-57, FR-58
+func (e *Editor) abortLostReplay(c *clientView) {
+	if w := c.replay; w != nil && w.held {
+		_ = w.bs.state.AbortReplay(w.rest, command.ErrInterrupted) // 知らせる先の画面が無い
+	}
+	if j := e.shell; j != nil && j.client == c {
+		_ = j.bs.state.AbortReplay(j.replay, command.ErrInterrupted)
+	}
 }
 
 // replayAnswered は、client c が待っていた再生中の問い合わせの結果 r で、止めた再生を続ける（command.State.ResumeReplay）。
@@ -336,7 +332,7 @@ func (e *Editor) replayAnswered(c *clientView, r *exthost.QueryResult) {
 		e.keyReplayAnswered(c, w, r, interrupted)
 		return
 	}
-	e.useHeldClient(c, w)
+	e.useClient(c)
 	// 再生の続きが、待つ間に開いたポップアップの入力の行へ打った（ファインダー。#246）なら、キーの後と同じく input/change で知らせる。
 	defer e.afterFloatKey()
 	var err error
@@ -380,12 +376,6 @@ func (e *Editor) replayAnswered(c *clientView, r *exthost.QueryResult) {
 	}
 	if errors.Is(res.Err, command.ErrStale) {
 		res.Err = fmt.Errorf("拡張機能 %s の %s の結果を待つ間にバッファかカーソルが変わったので、再生を止めました", w.ref.Extension, w.ref.ID)
-	}
-	if res.Err != nil && len(res.Remaining) == 0 && e.cur != bs && (interrupted || e.replayStays(w)) {
-		// 再生が止まった。ResumeReplay は bs の State の . の対象を再生した値にするが、待つ間にポップアップが開いていれば、続けて打つキーは
-		// カーソルのあるバッファの State の値を使うので、そちらの対象も同じにする（FR-57、#1210）。誤りは handleResult が知らせる。
-		// ほかの拡張機能などがタブを替えて止まった（中断でない）ときは、ここでは扱わない（#1230）。
-		_ = e.cur.state.AbortReplay(w.rest, res.Err)
 	}
 	if e.handleResult(bs, res) != nil && e.suspension() == nil {
 		// 失敗は handleResult が知らせた。展開の残りは捨てる。

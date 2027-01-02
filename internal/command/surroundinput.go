@@ -237,8 +237,10 @@ func (s *State) finishSurround(text string) {
 	case sp.Char != 'i':
 	case in.add:
 		s.lastSurrounds.added = sp
+		s.confirm(itemAdded)
 	default:
 		s.lastSurrounds.searched = sp
+		s.confirm(itemSearched)
 	}
 	s.run(cmd)
 }

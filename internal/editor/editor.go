@@ -396,9 +396,9 @@ type Editor struct {
 	// 本体がフォーカスを移した先の client（focusOwner。FR-63）にする。スクロールバーの scrollbar.currentOnly（FR-186）が使う。
 	// nil なら op を使う。
 	focused *clientView
-	// shared は、レジスターなどの client の間で共有する状態（command.State.TakeOverShared）を最後に持った State である。
-	// キーを打つ client が替わったら、その client のカーソルのあるバッファの State へ引き継ぐ（useClient）。
-	shared *command.State
+	// shared は、全ての client とバッファで共有する編集の値（レジスター、直前の検索、ドットリピートの値など。FR-58）である。
+	// New が 1 つ作り、initState が全ての State に指させる。
+	shared *command.Shared
 	// searchRegexp は、検索の一致の色付け（uiSearch）が直前にコンパイルしたパターンである。
 	searchRegexp searchRegexp
 	// asker は、確認の問いか選択肢の問いを出している client である。問いが無ければ nil（syncAsker）。
@@ -731,6 +731,7 @@ func New(term Terminal, cfg Config) (*Editor, error) {
 		finished:      make(chan struct{}),
 		extAsk:        editorExtAsk{gone: make(chan struct{}, 1), gapEnd: make(chan *askGap, 1)},
 		diff:          newDiffState(),
+		shared:        command.NewShared(cfg.Registers),
 		nextID:        1,
 		statusParts:   editorStatusParts{contents: map[string]ui.ExtPart{}},
 	}
@@ -744,6 +745,7 @@ func New(term Terminal, cfg Config) (*Editor, error) {
 	e.fixEOL = cfg.FixEndOfLine == nil || *cfg.FixEndOfLine
 	e.options = editorOptions(cfg.Options)
 	e.layers = optionLayers()
+	e.loadHistory()
 	warnings := slices.Clone(cfg.Problems)
 	leader, err := leaderKeys(cfg.Leader)
 	if err != nil {
@@ -1219,11 +1221,6 @@ func (e *Editor) newBuffer(b *buffer.Buffer, path, fileType string) *bufferState
 	if e.cur == nil {
 		e.addTab(bs)
 		e.cur = bs
-		if e.shared == nil {
-			e.shared = bs.state
-			// 最初のバッファの State が、client の間で共有する状態の最初の持ち主になるので、ここで残した入力の履歴を読む（FR-449）。
-			e.loadHistory(bs.state)
-		}
 	}
 	return bs
 }
@@ -1233,8 +1230,7 @@ func (e *Editor) initState(bs *bufferState) {
 	b := bs.buf
 	bs.sent = b.Version()
 	bs.state = command.New(b, input.NewParser(e.keymap), commandOperations())
-	// レジスターはバッファを切り替えるたびに TakeOver で引き継ぐので、ここでの設定は最初のバッファのものが全体に残る。
-	bs.state.Registers().SetConfig(e.cfg.Registers)
+	bs.state.Attach(e.shared)
 	bs.state.Viewport = viewport{r: e.renderer}
 	bs.state.ScreenLines = screenLines{e: e, bs: bs, st: bs.state}
 	bs.state.Columns = wrapColumns{sl: screenLines{e: e, bs: bs, st: bs.state}}
@@ -1279,8 +1275,7 @@ func (e *Editor) syncFinalNewline(bs *bufferState) {
 	}
 }
 
-// switchTo は、カーソルのあるバッファを bs にする。レジスター、直前の検索、ドットリピート、マクロの記録などの
-// Vim でエディタ全体に 1 つの状態は引き継ぐ（command.State.TakeOver）。
+// switchTo は、カーソルのあるバッファを bs にする。記録している途中のマクロは引き継ぐ（command.State.TakeOver）。
 // 別のバッファへ移るときは、画面の位置を、bs に残したカーソルを中ほどに置く位置に決め直す（ui.Renderer.EnterBuffer。Vim 9.1 の enter_buffer）。
 // 移った後に呼び出し側がカーソルを動かせば（<C-o> の移り先、定義へ移動）、次の描画がその位置から画面に収める。
 //
@@ -1299,9 +1294,6 @@ func (e *Editor) switchTo(bs *bufferState) {
 			bs.state.ResumeMode(carry)
 		}
 		e.renderer.EnterBuffer(bs.buf.LineCount(), bs.state.Cursor().Line)
-		if e.shared == e.cur.state {
-			e.shared = bs.state
-		}
 	}
 	e.cur = bs
 }
@@ -1390,7 +1382,7 @@ func reusable(bs *bufferState) bool {
 // replaceBuffer は、バッファ bs の内容を b に置き換える。番号は変えず、拡張機能へは同じ番号で buffer/close と buffer/open を送り直す。
 // アンドゥの履歴と、診断と印と色は消す。バージョン番号は、前の内容の番号の続きから数える。数え直すと、置き換える前の番号をもとに計算した
 // 編集（拡張機能の buffer/edit と応答、外部のコマンドの出力）が、番号の比較を通って、置き換えた後の内容に入る（#1157）。
-// エディタ全体に 1 つの状態（command.State.TakeOver）とカーソルの位置は引き継ぐ。bs.path とファイルの種類（setFileType）は、呼ぶ前に新しい値にしておく。
+// 記録している途中のマクロ（command.State.TakeOver）とカーソルの位置は引き継ぐ。bs.path とファイルの種類（setFileType）は、呼ぶ前に新しい値にしておく。
 func (e *Editor) replaceBuffer(bs *bufferState, b *buffer.Buffer) {
 	if err := e.host.CloseBuffer(bs.id); err != nil {
 		e.log.Error("buffer/close を送れない", "err", err)
@@ -1408,9 +1400,6 @@ func (e *Editor) replaceBuffer(bs *bufferState, b *buffer.Buffer) {
 	e.initState(bs)
 	bs.state.TakeOver(old)
 	bs.state.SetCursor(old.Cursor())
-	if e.shared == old {
-		e.shared = bs.state
-	}
 	if bs.owner != nil {
 		bs.state.Viewport = viewport{r: e.viewOf(bs.owner).renderer}
 	}

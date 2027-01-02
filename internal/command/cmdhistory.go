@@ -42,16 +42,15 @@ var historyNow = time.Now
 //
 // 2 つの並びは、どちらも古い順に並べる（最後が最も新しい）。push と trim はその場で書き換えるので、Shared の複製を作るときは
 // 並びも複製する（Shared.clone。レジスターの履歴と同じ）。
-// エディタを終えた後も残すとき（FR-449）は、internal/editor が State.Histories と State.SetHistories で 2 つの並びを出し入れする。
+// エディタを終えた後も残すとき（FR-449）は、internal/editor が Shared.Histories と Shared.SetHistories で 2 つの並びを出し入れする。
 type histories struct {
 	cmd, search []HistoryEntry
 }
 
 // Histories は、コマンドライン（:）と検索（/、?）の入力の履歴の写しを、どちらも古い順で返す（FR-449）。
-// internal/editor が、server を終えるときに状態のファイルへ残すのに使う。返す並びは State と共有しない。
-// 上限（commandLine.historySize）を下げた後にまだ捨てていない分は、ここで捨てた並びを返す。
-func (s *State) Histories() (cmd, search []HistoryEntry) {
-	n := s.historySize()
+// internal/editor が、server を終えるときに状態のファイルへ残すのに使う。返す並びは s と共有しない。
+// n は、件数の上限（commandLine.historySize の今の値）である。上限を下げた後にまだ捨てていない分は、ここで捨てた並びを返す。
+func (s *Shared) Histories(n int) (cmd, search []HistoryEntry) {
 	cmd, search = slices.Clone(s.hist.cmd), slices.Clone(s.hist.search)
 	trimHistory(&cmd, n)
 	trimHistory(&search, n)
@@ -60,17 +59,16 @@ func (s *State) Histories() (cmd, search []HistoryEntry) {
 
 // SetHistories は、コマンドラインと検索の入力の履歴を、cmd と search（どちらも古い順）にする（FR-449）。
 // internal/editor が、server の起動のときに状態のファイルから読んだ履歴を入れるのに使う。並びは複製して持つ。
-// コマンドラインの行の区切りの文字（Delim）は ':' にそろえ、上限（commandLine.historySize）を超えた分は古いほうから捨てる。
+// コマンドラインの行の区切りの文字（Delim）は ':' にそろえ、上限 n（commandLine.historySize の今の値）を超えた分は古いほうから捨てる。
 // 同じ中身の行が複数あれば、最も新しい 1 件だけを残す（addHistory が前提にする、並びの中で中身が 1 つずつであることを保つ）。
 //
 // req: FR-449
-func (s *State) SetHistories(cmd, search []HistoryEntry) {
+func (s *Shared) SetHistories(cmd, search []HistoryEntry, n int) {
 	cmd = slices.Clone(cmd)
 	for i := range cmd {
 		cmd[i].Delim = ':'
 	}
 	s.hist = histories{cmd: uniqueHistory(cmd), search: uniqueHistory(slices.Clone(search))}
-	n := s.historySize()
 	trimHistory(&s.hist.cmd, n)
 	trimHistory(&s.hist.search, n)
 }

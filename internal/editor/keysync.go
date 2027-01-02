@@ -85,11 +85,11 @@ func (e *Editor) sendKeyReplay(f *floatState, id string, p ext.ViewKeyParams) er
 // （replayWait.rest）をカーソルのあるバッファで続ける（command.State.ContinueReplay）。
 // 結果を得られなかった（期限を超えた、拡張機能が終わった、<C-c> で取り消した）か、書けなかった（使えない名前）ら、
 // その位置で再生を止める（command.State.AbortReplay。FR-19）。
-// どちらでも、待つ間に別の client がドットリピートの値などを替えていれば、先に止めたときの値へ戻す（useHeldClient。#1209）。
+// 待つ間に別の client がドットリピートの値などを替えていても、続きは止めたときの値を使う（w.rest が運ぶ。#1209）。
 //
 // req: FR-19, FR-315
 func (e *Editor) keyReplayAnswered(c *clientView, w *replayWait, r *exthost.QueryResult, interrupted bool) {
-	e.useHeldClient(c, w)
+	e.useClient(c)
 	var err error
 	var res ext.ViewKeyResult
 	switch {

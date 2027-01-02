@@ -163,9 +163,9 @@ var searchMotionIDs = map[string]bool{
 }
 
 // LastSearch は、n と N が繰り返す直前の検索のパターンと向きを返す。
-// パターンは Ex の :s や :g と共有する（State.Ex.LastPattern）。向きは / と * の後は前向き、? と # の後は後ろ向きである。
+// パターンは Ex の :s や :g と共有する（ex.Last.Pattern）。向きは / と * の後は前向き、? と # の後は後ろ向きである。
 func (s *State) LastSearch() target.Search {
-	return s.searchFor(s.Ex.LastPattern, s.searchBackward)
+	return s.searchFor(s.last.Pattern, s.searchBackward)
 }
 
 // searchFor は、パターン pat を backward の向きに検索する値を作る。
@@ -182,8 +182,9 @@ func (s *State) searchFor(pat pattern.Pattern, backward bool) target.Search {
 //
 // req: FR-138, FR-139
 func (s *State) SetLastSearch(sr target.Search) {
-	s.Ex.UsePattern(pattern.Pattern{Text: sr.Pattern, Word: sr.Word})
+	// 向きは、パターンと一緒に確定する（itemSearch）ので、UsePattern より先に書く。
 	s.searchBackward = sr.Backward
+	s.Ex.UsePattern(pattern.Pattern{Text: sr.Pattern, Word: sr.Word})
 }
 
 // HighlightPattern は、一致の色を付けるパターンと、大文字と小文字を区別するかを返す。
@@ -287,7 +288,7 @@ func (s *State) finishSearch(text string) {
 	}
 	pat := pattern.Pattern{Text: typed}
 	if typed == "" {
-		pat = s.Ex.LastPattern
+		pat = s.last.Pattern
 	}
 	if pat.Text == "" {
 		s.fail(&ex.Error{Code: "E35", Msg: "直前の正規表現がありません"})

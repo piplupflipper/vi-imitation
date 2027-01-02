@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-// ビジュアルモードの c の入力中に、別の State（別の client）へ値を引き継いでも、. は値と範囲の大きさを組で使う。
+// ビジュアルモードの c の入力中に、同じ Shared を使う別の State（別の client）でキーを打っても、. は値と範囲の大きさを組で使う。
 //
-//   - 入力の途中に引き継いだ . は、c の前のオペレーターを、そのオペレーターの大きさの範囲に実行する
+//   - 入力の途中の、別の State の . は、c の前のオペレーターを、そのオペレーターの大きさの範囲に実行する
 //   - 入力の途中に別の State で変更しても、入力を終えた後の . は、c を、c で選んだ大きさの範囲に実行する
 //
 // req: FR-06, FR-58
@@ -16,7 +16,7 @@ func TestVisualChangeExtentTakeOver(t *testing.T) {
 	text := lines("abc", "abc", "abc", "abc", "abc")
 	for _, tt := range []struct {
 		name string
-		// first は A で打つキー、other は値を引き継いだ B で打つキー、last は値を引き継ぎ直した A で打つキーである。
+		// first は A で打つキー、other は次に B で打つキー、last はその後に A で打つキーである。
 		first, other, last string
 		a, b               string
 	}{
@@ -27,10 +27,9 @@ func TestVisualChangeExtentTakeOver(t *testing.T) {
 		{"入力の途中の B の変更", "vcX", "Vjd", "<Esc>j0.", lines("Xbc", "Xbc", "abc", "abc", "abc"), lines("abc", "abc", "abc")},
 	} {
 		a, b := setup(t, "|"+text), setup(t, "|"+text)
+		b.Attach(a.Shared)
 		feedKeys(a, tt.first)
-		b.TakeOverShared(a)
 		feedKeys(b, tt.other)
-		a.TakeOverShared(b)
 		feedKeys(a, tt.last)
 		if gotA, gotB := a.buf.Text(), b.buf.Text(); gotA != tt.a || gotB != tt.b {
 			t.Errorf("%s: A = %q, B = %q, want %q, %q", tt.name, gotA, gotB, tt.a, tt.b)
@@ -45,6 +44,7 @@ func TestVisualChangeExtentTakeOver(t *testing.T) {
 func TestVisualChangeExtentSuspend(t *testing.T) {
 	const text = "|abcdef\nabcdef\nabcdef"
 	old, next := setup(t, text), setup(t, text)
+	next.Attach(old.Shared)
 	feedKeys(old, "vlcX")
 	carry := old.SuspendMode()
 	next.TakeOver(old)

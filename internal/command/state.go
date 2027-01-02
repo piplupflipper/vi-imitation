@@ -140,9 +140,14 @@ type Yanked struct {
 // State は、1 つのバッファを編集する状態である。
 // ゼロ値は使わず、New で作る。
 type State struct {
-	// Shared は、エディタ全体に 1 つの値（レジスターと、入力の履歴）である。nil にならない。
-	// ほかの State と同じものを指す（TakeOverShared）。
+	// Shared は、エディタ全体に 1 つの値（レジスター、入力の履歴、確定したドットリピートの値など）である。nil にならない。
+	// ほかの State と同じものを指す（Attach）。
 	*Shared
+	// repeatValues は、読み書きする、直前の操作を繰り返すための値（dot、lastFind など）である。nil にならない。
+	// 処理の間は work の値を、ほかのときは確定した値（Shared.confirmed）を指す（useValues）。書いたら confirm を呼ぶ。
+	*repeatValues
+	// work は、実行中の処理の値である（repeat.go）。入口（begin）で入れ、take で nil に戻す。
+	work *repeatWork
 
 	// Columns は、望みの列の数え方である。nil なら target.CharColumns を使う。
 	// 表示幅で数える実装（internal/ui）は、呼び出し側が差し込む。
@@ -211,8 +216,7 @@ type State struct {
 	// scrollAmountRows は、決めたときの表示領域の行数で、表示領域の行数が変わったら決めていないとして扱う（halfAmount）。
 	scrollAmount, scrollAmountRows int
 
-	parser   KeyParser
-	lastFind target.Find
+	parser KeyParser
 
 	// res は、処理中の Feed などの結果を溜める。
 	res Result
@@ -224,14 +228,6 @@ type State struct {
 	undoAt    buffer.Position
 	undoAtSet bool
 
-	// ドットリピート（FR-06）。
-	dot *editcmd.Command
-	// lastChange は、再生（@a）ではない直前の変更である。マクロの再生の置き場の初期値にする（FR-57）。
-	// State.dot が再生ではない値の間は、dot より古いことがある（再生の始まりと終わりの noteChange で追いつく）。
-	lastChange *editcmd.Command
-	dotVisual  visualExtent
-	// dotLines は、インサートモードの入力の記録をドットリピートの対象にしたときの、入力の位置を置いた行の範囲の大きさである（FR-141）。
-	dotLines dotLines
 	// repeatLines は、. が行ごとに入力の位置を置く操作（I と A）を繰り返している間の、位置を置く行の範囲の大きさである（repeat）。
 	// lines が 0 なら繰り返しの中ではない。actInsertLines が読む。
 	repeatLines visualExtent
@@ -239,18 +235,13 @@ type State struct {
 	insert      insertState
 	visual      visualState
 	cmdline     []rune
-	// walk は、入力している行の、履歴をたどる状態である（cmdhistory.go。FR-447）。引き継がない。
+	// walk は、入力している行の、履歴をたどる状態である（cmdhistory.go。FR-447）。ほかの State とは共有しない。
 	walk histWalk
 	// keyMapped は、処理しているキーが、利用者のキーマップの展開から入ったキーかである（SetKeyMapped）。
 	keyMapped bool
 	// surround は、囲みの関数名か文字列を入力している間の値である（surroundinput.go。FR-488）。入力していなければ nil である。
-	surround *surroundInput
-	// lastSurrounds は、直前に入力欄で入力した囲みである（囲みの文字の I。FR-488）。TakeOverShared で引き継ぐ。
-	lastSurrounds lastSurrounds
-	// searchBackward は、直前の検索（/、?、*、#）が後ろ向きだったかである。n と N の向きを決める。
-	searchBackward bool
-	lastPlayed     rune // @@ が再生するレジスター
-	playDepth      int
+	surround  *surroundInput
+	playDepth int
 	// playUndoStart は、いちばん外側の再生（play、ContinueReplay、ResumeReplay）を始めたときの、アンドゥの単位に最後に付けた識別子である
 	// （buffer.Buffer.UndoSeq）。止めたときの末尾（UndoTip）がこれより大きければ、末尾は再生が作った単位である（replayUnit）。
 	playUndoStart uint64
@@ -306,11 +297,13 @@ type KeyParser interface {
 // p は、キーを解釈する口である（ふつうは input.NewParser に、拡張機能の操作を足したキーマップを渡したもの）。
 // マクロの再生も p を通すので、p は State 専用のものを渡す。
 // ops は、操作の実装と性質を引く表である。p のキーマップを作った宣言（Operations.Table）と同じ表を渡す。
-// エディタ全体に 1 つの値（Shared）は、空の専用のものを持つ。ほかの State と同じものにするには、TakeOver か TakeOverShared を呼ぶ。
+// エディタ全体に 1 つの値（Shared）は、空の専用のものを持つ。ほかの State と同じものにするには、Attach を呼ぶ。
 func New(b *buffer.Buffer, p KeyParser, ops *Operations) *State {
-	s := &State{Shared: &Shared{}, buf: b, parser: p, ops: ops}
+	s := &State{buf: b, parser: p, ops: ops}
+	s.Attach(&Shared{})
 	s.Ex.Mark = s.mark
 	s.Ex.ClosedFold = s.closedFoldInEx
+	s.Ex.Recorded = s.confirmLast
 	return s
 }
 
@@ -396,9 +389,6 @@ func (s *State) Want() int { return s.want }
 // Mode は、現在のモードを返す。
 func (s *State) Mode() Mode { return s.mode }
 
-// Registers は、レジスターを返す。呼び出し側が読み書きしてよい。
-func (s *State) Registers() *Registers { return &s.registers }
-
 // LastFind は、; と , が繰り返す直前の f、F、t、T の検索を返す。
 func (s *State) LastFind() target.Find { return s.lastFind }
 
@@ -426,7 +416,7 @@ func (s *State) DropPending() { s.parser.Drop() }
 // Flush は、時間切れで、待っている曖昧なキーの列を確定させて実行する（settle）。
 // イベントループは、キーが一定の時間来なかったときに呼ぶ。
 func (s *State) Flush() Result {
-	s.res = Result{}
+	s.begin(nil)
 	s.settle()
 	return s.take()
 }
@@ -465,10 +455,12 @@ func (s *State) PendingChanges() []buffer.Change {
 	return slices.Concat(s.res.Changes, s.exChanges)
 }
 
-// take は、溜めた結果を返し、溜める場所を空にする。
+// take は、処理を終え（begin と組）、溜めた結果を返し、溜める場所を空にする。
 func (s *State) take() Result {
 	r := s.res
 	s.res = Result{}
+	s.work = nil
+	s.useValues(&s.confirmed.repeatValues)
 	return r
 }
 
@@ -477,7 +469,7 @@ func (s *State) take() Result {
 //
 // req: FR-01, FR-05
 func (s *State) Feed(k editcmd.Key) Result {
-	s.res = Result{}
+	s.begin(nil)
 	s.shellJoin = nil
 	if s.macroRecord.recording != 0 {
 		s.macroRecord.recorded = append(s.macroRecord.recorded, k)
@@ -507,7 +499,7 @@ func (s *State) SubstituteKey(record, keys []editcmd.Key) {
 // FeedUnrecorded は、Feed と同じくキーを 1 個解釈するが、記録中のマクロに記録しない。
 // 呼び出し側が、記録済みのキーから作ったキーを渡すとき（キーの一覧で選んだキーの実行。internal/editor）に使う。
 func (s *State) FeedUnrecorded(k editcmd.Key) Result {
-	s.res = Result{}
+	s.begin(nil)
 	s.feed(k)
 	return s.take()
 }
@@ -660,7 +652,7 @@ func (s *State) fail(err error) {
 // Execute は、編集コマンドの値 cmd を実行する。
 // キーを通さずに値を実行したいとき（拡張機能の操作をコマンドから呼ぶなど）に使う。Feed も内部でこれと同じ処理を通る。
 func (s *State) Execute(cmd editcmd.Command) Result {
-	s.res = Result{}
+	s.begin(nil)
 	s.run(cmd)
 	return s.take()
 }
@@ -676,13 +668,20 @@ func (s *State) run(cmd editcmd.Command) {
 	case errors.Is(err, ErrDeferred) && !s.Replaying() && s.res.Deferred == nil &&
 		cmd.Kind != editcmd.KindRepeat && cmd.Kind != editcmd.KindPlay:
 		// 保留した操作は、まだ行っていないものとして扱う。ビジュアルモードのオペレーターが動かしたカーソルを戻す。
-		s.cursor, s.want = d.Cursor, d.want
-		s.res.Deferred = &d
+		s.deferCommand(d)
 	case errors.Is(err, ErrQueryPending):
 		s.suspendQuery(d, err)
 	default:
 		s.fail(err)
 	}
+}
+
+// deferCommand は、拡張機能が結果を保留した（ErrDeferred）操作 d を Result.Deferred に入れ、操作の前のカーソルに戻す。
+// 同じキーの列の続きの操作が値を書き換えても、d は保留したときの値で実行し直すので、途中の値は複製を持たせる。
+func (s *State) deferCommand(d Deferred) {
+	s.cursor, s.want = d.Cursor, d.want
+	d.work = s.work.clone()
+	s.res.Deferred = &d
 }
 
 // suspendQuery は、再生中の問い合わせの結果を待つために、操作 d を Result.Deferred に入れて再生を止める（ErrQueryPending）。
@@ -691,10 +690,11 @@ func (s *State) run(cmd editcmd.Command) {
 func (s *State) suspendQuery(d Deferred, err error) {
 	if s.res.Deferred == nil {
 		s.cursor, s.want = d.Cursor, d.want
-		// 続けるときに、止める前の再生の単位へつなぎ、ドットリピートの値などを止めたときのものに戻す（ResumeReplay）。
-		d.replay = &replaySnapshot{repeat: s.repeatState()}
+		// 続けるときに、止める前の再生の単位へつなぎ、ドットリピートの値などは止めたときのものを使う（ResumeReplay）。
+		// 再生の残り（ReplaySegment.work）と同じものを指させる。
+		d.work = s.work
 		if s.playDepth > 0 {
-			d.replay.join = s.replayUnit()
+			d.join = s.replayUnit()
 		}
 		s.res.Deferred = &d
 	}

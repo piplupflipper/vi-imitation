@@ -7,7 +7,7 @@ import (
 
 // 検索の一致の色付け（FR-137、FR-138。基本設計 6.7 の「検索の一致の色付け」）。
 //
-// 色を付けるかは設定の search.highlight で決まり、色を付けるパターンは直前の検索のパターン（State.LastPattern）である。
+// 色を付けるかは設定の search.highlight で決まり、色を付けるパターンは直前の検索のパターン（Last.Pattern）である。
 // どちらも描画（internal/editor）が描くたびに読む。このファイルは、その間に挟まる「一致の色を消した状態」を持つ。
 // 消した状態は、次にパターンを使う操作か、search.highlight を設定し直したときに効かなくなる（Vim 9.1 の :nohlsearch と同じ）。
 
@@ -15,7 +15,7 @@ import (
 // Vim の名前 :nohlsearch は、名前を付け替えるだけの別名（aliases）にする。
 const clearHighlightName = "search.clearHighlight"
 
-// ClearedHighlight は、一致の色を消した状態（State.ClearedHighlight）である。
+// ClearedHighlight は、一致の色を消した状態（Last.Cleared）である。
 type ClearedHighlight struct {
 	// Revision は、消したときの、設定の search.highlight を設定した回数（Options.Revision）である。
 	// 設定の値を読み書きする口が無ければ 0 にする。
@@ -29,8 +29,10 @@ type ClearedHighlight struct {
 //
 // req: FR-138
 func (st *State) UsePattern(pat pattern.Pattern) {
-	st.LastPattern = pat
-	st.ClearedHighlight = nil
+	l := st.last()
+	l.Pattern, l.Cleared = pat, nil
+	st.recorded(LastPattern)
+	st.recorded(LastCleared)
 }
 
 // IgnoresCase は、パターン pat の一致で大文字と小文字を区別しないかを、設定の search.ignoreCase と search.smartCase の今の値で返す
@@ -53,10 +55,11 @@ func (st *State) IgnoresCase(pat pattern.Pattern) bool {
 //
 // req: FR-137, FR-138
 func (st *State) HighlightPattern(rev uint64) pattern.Pattern {
-	if c := st.ClearedHighlight; c != nil && c.Revision == rev {
+	l := st.last()
+	if c := l.Cleared; c != nil && c.Revision == rev {
 		return pattern.Pattern{}
 	}
-	return st.LastPattern
+	return l.Pattern
 }
 
 // runClearHighlight は :search.clearHighlight（別名 :noh[lsearch]）を実行する（FR-138）。
@@ -74,6 +77,7 @@ func runClearHighlight(c *execCtx, inv *invocation) error {
 			rev = opts.Revision(d)
 		}
 	}
-	c.st.ClearedHighlight = &ClearedHighlight{Revision: rev}
+	c.st.last().Cleared = &ClearedHighlight{Revision: rev}
+	c.st.recorded(LastCleared)
 	return nil
 }

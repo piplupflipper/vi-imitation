@@ -413,7 +413,7 @@ func TestSurroundInputField(t *testing.T) {
 	if s.dot != dot || s.buf.Version() != version || s.Mode() != ModeNormal || s.Cursor() != pos(0, 0) {
 		t.Errorf("取り消しの後: dot が変わった = %v, version %d → %d, mode %v, cursor %v", s.dot != dot, version, s.buf.Version(), s.Mode(), s.Cursor())
 	}
-	if cmd, search := s.Histories(); len(cmd)+len(search) != 0 {
+	if cmd, search := s.Histories(s.historySize()); len(cmd)+len(search) != 0 {
 		t.Errorf("履歴 = %v %v", cmd, search)
 	}
 
@@ -553,14 +553,14 @@ func TestSurroundReadOnly(t *testing.T) {
 	}
 }
 
-// 直前に i で入力した囲み（I）は、カーソルのあるバッファが移っても、キーを打つ client が替わっても引き継ぐ。
+// 直前に i で入力した囲み（I）は、同じ Shared を使うバッファと client の間で 1 つである。
 //
-// req: FR-488
+// req: FR-58, FR-488
 func TestSurroundLastInputTakeOver(t *testing.T) {
 	a := setup(t, "|foo")
 	feedKeys(a, "saiwi1<CR>2<CR>")
 	b := setup(t, "|bar")
-	b.TakeOver(a)
+	b.Attach(a.Shared)
 	feedKeys(b, "saiwI")
 	if got := b.buf.Text(); got != "1bar2" {
 		t.Errorf("移った先の saiwI = %q", got)
@@ -597,8 +597,8 @@ func TestSurroundLastInputResume(t *testing.T) {
 			t.Fatalf("%q: 再生が gD で止まらない: err = %v", macro, r.Err)
 		}
 		other := setup(t, "|x")
+		other.Attach(s.Shared)
 		feedKeys(other, "saiwi5<CR>6<CR>sdi5<CR>6<CR>")
-		s.TakeOverShared(other)
 		if r, _ = resumeAll(t, s, inner, r); r.Err != nil {
 			t.Errorf("%q: 続きの err = %v", macro, r.Err)
 		}

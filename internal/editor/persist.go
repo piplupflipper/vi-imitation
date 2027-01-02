@@ -89,13 +89,13 @@ func (e *Editor) historyPersist() bool {
 	return e.cfg.StateDir != "" && e.options.Get(option.CommandLineHistoryPersist).Bool()
 }
 
-// loadHistory は、状態のファイルに残したコマンドラインと検索の入力の履歴を、st へ入れる（FR-449）。
-// server の起動のあと、最初のバッファの State（client の間で共有する状態の最初の持ち主。e.shared）を作ったときに 1 回だけ呼ぶ。
+// loadHistory は、状態のファイルに残したコマンドラインと検索の入力の履歴を、e.shared へ入れる（FR-449）。
+// server の起動のときに、New が 1 回だけ呼ぶ。
 // Vim 9.1 と Neovim 0.12.5 と同じく、起動のときだけ読み、動いている間にほかの server が残した履歴は読み直さない。
 // 読めなくても起動は止めず、空の履歴で始める（ログに記録する）。
 //
 // req: FR-449
-func (e *Editor) loadHistory(st *command.State) {
+func (e *Editor) loadHistory() {
 	if !e.historyPersist() {
 		return
 	}
@@ -103,10 +103,10 @@ func (e *Editor) loadHistory(st *command.State) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		e.log.Info("入力の履歴を読めない", "err", err)
 	}
-	st.SetHistories(fromPersistHistory(h.Cmd), fromPersistHistory(h.Search))
+	e.shared.SetHistories(fromPersistHistory(h.Cmd), fromPersistHistory(h.Search), e.options.Get(option.CommandLineHistorySize).Int())
 }
 
-// saveHistory は、server の入力の履歴（e.shared が持つ最新のもの）を、状態のファイルへ、ほかの server が残した履歴と合わせて残す
+// saveHistory は、server の入力の履歴（e.shared が持つもの）を、状態のファイルへ、ほかの server が残した履歴と合わせて残す
 // （FR-449）。server を終えるとき（SaveState）に呼ぶ。
 // Vim 9.1 と Neovim 0.12.5 と同じく、終えるときだけ書く（積むたびには書かない）。
 // 書けなくても終えることは止めず、ログに記録する（端末を戻した後なので、メッセージの行には出せない）。
@@ -114,12 +114,13 @@ func (e *Editor) loadHistory(st *command.State) {
 //
 // req: FR-449
 func (e *Editor) saveHistory() {
-	if !e.historyPersist() || e.shared == nil {
+	if !e.historyPersist() {
 		return
 	}
-	cmd, search := e.shared.Histories()
+	n := e.options.Get(option.CommandLineHistorySize).Int()
+	cmd, search := e.shared.Histories(n)
 	h := persist.Histories{Cmd: toPersistHistory(cmd), Search: toPersistHistory(search)}
-	err := persist.SaveHistory(e.cfg.StateDir, h, e.options.Get(option.CommandLineHistorySize).Int())
+	err := persist.SaveHistory(e.cfg.StateDir, h, n)
 	switch {
 	case err == nil:
 	case errors.Is(err, persist.ErrNewerItem):

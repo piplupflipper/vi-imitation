@@ -75,7 +75,7 @@ func (s *State) cmdlineKey(k editcmd.Key) {
 	case k.Code == editcmd.CodeEnter:
 		line := string(s.cmdline)
 		s.cmdline = s.cmdline[:0]
-		// 実行する前に積む（Vim と同じ）。:e のように別のバッファへ移るコマンドでも、移った先の State へ引き継ぐ（TakeOver）。
+		// 実行する前に積む（Vim と同じ）。:e のように別のバッファへ移るコマンドでも、履歴は移った先の State と共有する（Shared）。
 		s.pushHistory(s.CommandLineType(), line)
 		if s.search.pending != nil {
 			s.finishSearch(line)
@@ -124,7 +124,7 @@ func (s *State) truncateCmdline(n int) {
 //
 // req: FR-01
 func (s *State) ExecuteCommandLine(line string) Result {
-	s.res = Result{}
+	s.begin(nil)
 	if s.search.pending != nil {
 		// 検索のパターンの入力の途中に Ex コマンドの実行を求められたら、検索を取り消してから実行する。
 		s.cancelSearch()
@@ -183,8 +183,8 @@ func (s *State) applyExResult(res ex.Result, err error) {
 		if s.playDepth > 0 {
 			// 再生の途中なら、ErrBufferSwitched と同じく残りのキーを Result.Remaining に積んで止める。
 			// 呼び出し側は、外部のコマンドが終わって出力を入れた後に ContinueReplay で続ける。
-			// 出力と続きの変更を、止める前の再生の単位へつなぎ、ドットリピートの値などを止めたときのものに戻すために控える（FinishShell）。
-			s.shellWait = &shellSuspend{repeat: s.repeatState(), join: s.replayUnit()}
+			// 出力と続きの変更を、止める前の再生の単位へつなぎ、ドットリピートの値などは止めたときのものを使うために控える（FinishShell）。
+			s.shellWait = &shellSuspend{work: s.work, join: s.replayUnit()}
 			s.fail(ErrShellPending)
 		}
 	}
@@ -254,16 +254,17 @@ func (s *State) applyExResult(res ex.Result, err error) {
 // 止める前の再生が作ったアンドゥの単位が履歴の末尾のままであれば、出力をそこへつなぐ（buffer.Buffer.JoinUndoGroup。ResumeReplay と同じ）。
 // 続く ContinueReplay は、再生の残りの変更を同じ単位へつなぐ。
 // 実行中に別の client の操作でドットリピートの値、直前の検索、直前の :s、直前の f、@@ のレジスターが替わっていても、
-// 止めたときの値に戻す（ResumeReplay と同じ）。
+// 止めたときの値を使う（ResumeReplay と同じ）。
 // 実行中にバッファが変わっていれば、ex.ShellRequest.Finish が出力を捨てて誤りを返すので、再生も止まる（ResumeReplay の ErrStale に当たる）。
 //
 // req: FR-07, FR-81
 func (s *State) FinishShell(req *ex.ShellRequest, out []byte, status int, err error) Result {
-	s.res = Result{}
 	w := s.shellWait
 	s.shellWait, s.shellJoin = nil, nil
 	if w != nil {
-		s.setRepeatState(w.repeat)
+		s.begin(w.work)
+	} else {
+		s.begin(nil)
 	}
 	if err != nil {
 		s.fail(err)
@@ -297,8 +298,8 @@ type undoJoin struct {
 type shellSuspend struct {
 	// join は、止める前の再生が作ったアンドゥの単位である。単位を作っていなければ tip が 0 で、つながない。
 	join undoJoin
-	// repeat は、止めたときのドットリピートの値などである。
-	repeat repeatState
+	// work は、止めたときのドットリピートの値などである。再生の残り（ReplaySegment.work）と同じものを指す。
+	work *repeatWork
 }
 
 // Confirm は、Result.Confirm で求められた確認への利用者の答えを受け取り、yes なら Ex コマンドの続きを実行する。
@@ -308,7 +309,7 @@ type shellSuspend struct {
 //
 // req: FR-08
 func (s *State) Confirm(cf *ex.Confirm, yes bool) Result {
-	s.res = Result{}
+	s.begin(nil)
 	if cf == nil || !yes {
 		return s.take()
 	}

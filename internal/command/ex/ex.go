@@ -128,7 +128,7 @@
 // 1 回以上は "+"、グループは "(...)"、選択は "|"、単語の境界は "\b" と書く。
 // パターンの中の "\" と区切り文字の組は、区切り文字そのものとして扱う。
 // 照合は行ごとに行い、パターンが行をまたいで一致することは無い。
-// パターンを空にすると、State.LastPattern（直前に使ったパターン）を使う（:g/pat/s//rep/ など）。
+// パターンを空にすると、Last.Pattern（直前に使ったパターン）を使う（:g/pat/s//rep/ など）。
 // 大文字と小文字を区別するかは、設定の search.ignoreCase と search.smartCase で決める（State.IgnoresCase。FR-474）。
 //
 // # 誤り
@@ -360,20 +360,11 @@ const (
 // State は、Execute の呼び出しをまたいで保つ状態である。呼び出し側（internal/editor）が 1 つ持ち、毎回同じものを渡す。
 // Execute は、この中身を Vim と同じ時機に更新する。
 type State struct {
-	// LastPattern は、直前に使った検索のパターン（Go の regexp の文法）である。
-	// :s、:g、"/pat/" のアドレスで使ったものを記録し、空のパターン（:s//x/）はこれを使う。
-	// ノーマルモードの / と n と共有する前提で、呼び出し側が書き換えてもよい。
-	// コンパイルに失敗したパターンは記録しない。
-	// * と # が決めたパターンであること（pattern.Pattern.Word）も一緒に持つので、写すときは値のまま写す（FR-476）。
-	LastPattern pattern.Pattern
-	// ClearedHighlight は、:search.clearHighlight（別名 :nohlsearch）で一致の色を消した状態である（FR-138）。
-	// nil なら消していない。パターンを使う操作（UsePattern）が nil に戻す。
-	// 値は、消したときの設定の search.highlight の回数で、設定し直せば回数が変わって消した状態が効かなくなる（HighlightPattern）。
-	// 設定の値ではないので、消しても search.highlight の値は変わらない。
-	ClearedHighlight *ClearedHighlight
-	// LastSubstitute は、直前の :s のパターン、置換の文字列、フラグである。:s を一度も実行していなければ nil である。
-	// 置換の文字列の ~ はこの Replacement に置き換わる。& と :&& は未実装だが、この値を使う想定である。
-	LastSubstitute *Substitution
+	// Last は、直前に使ったパターンと直前の :s である。エディタ全体に 1 つの値なので、呼び出し側が持つものを指させる。
+	// nil なら、初めて使うときに空の値を作る。
+	Last *Last
+	// Recorded は、Last の項目を書き換えた直後に、その項目を渡して呼ぶ関数である。nil なら呼ばない。
+	Recorded func(item LastItem)
 	// Mark は、マークの名前（'a の a、'< の <）を行（0 始まり）に解決する。
 	// nil か、ok が false を返したときは、そのマークのアドレスを E20 にする。
 	Mark func(name rune) (line int, ok bool)

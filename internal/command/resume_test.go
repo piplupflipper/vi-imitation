@@ -145,16 +145,18 @@ func TestResumeReplay(t *testing.T) {
 }
 
 // 結果を得られなかったか、待つ間にバッファが変わったら、ResumeReplay は操作を実行せずに再生を止める。
-// 再生の残りの Dot の印は、ドットリピートの対象を再生した値にする（FR-57）。
+// 再生の残りの Dot の印は、ドットリピートの対象を再生した値にする（FR-57）。ただし、待つ間に打った変更（x）は再生より後に始めたものなので、
+// 対象はその変更のままである（FR-58）。
 func TestResumeReplayStops(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
 		between string
 		err     error
 		want    error
+		dot     string
 	}{
-		{"失敗", "", errors.New("timeout"), nil},
-		{"バッファが変わった", "x", nil, ErrStale},
+		{"失敗", "", errors.New("timeout"), nil, "@a"},
+		{"バッファが変わった", "x", nil, ErrStale, "-"}, // - は再生でない変更（x）
 	} {
 		inner := &fakeExt{}
 		s := New(newBuffer("ab\ncd"), input.NewParser(extKeymap(t)), testOperations)
@@ -180,8 +182,8 @@ func TestResumeReplayStops(t *testing.T) {
 		if got := s.buf.Text(); got != before {
 			t.Errorf("%s: text = %q, want %q（続きを行わない）", tt.name, got, before)
 		}
-		if s.dot == nil || s.dot.Kind != editcmd.KindPlay || s.dot.Char != 'a' {
-			t.Errorf("%s: dot = %+v, want @a", tt.name, s.dot)
+		if got := dotString(s.dot); got != tt.dot {
+			t.Errorf("%s: dot = %s, want %s", tt.name, got, tt.dot)
 		}
 	}
 }
