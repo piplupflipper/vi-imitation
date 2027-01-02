@@ -83,8 +83,9 @@ Vim でも、窓をまたいで同じ色が付く。
 
 パターンを記録する処理は、`UsePattern` の 1 つである。
 ノーマルモードの操作は、`command.State.SetLastSearch` が `UsePattern` を呼ぶ。
-`n` と `N` は、直前の検索をそのまま記録し直す。
+`n` と `N` は、直前の検索を読むだけで記録せず、消した色だけを戻す（`ex.State.ShowHighlight`）。
 Ex コマンドは、パターンのコンパイル（`execCtx.compile`）が `UsePattern` を呼ぶ。
+パターンを省いたとき（`:s//x/`）は、`n` と同じく `ShowHighlight` を呼ぶ。
 
 設定の値の入れ物は、項目の名前によらず、項目ごとに値を入れた回数を数える。
 消した状態は、消したときの `search.highlight` の回数を持ち、回数が違えば無視される。

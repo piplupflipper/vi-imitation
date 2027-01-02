@@ -97,6 +97,9 @@ type repeatWork struct {
 	order uint64
 	// replaying は、マクロの再生の途中であることを表す。itemChange を確定しない。
 	replaying bool
+	// rereading は、回数の無い . が、再生でない変更を繰り返している途中であることを表す。対象を読んで同じ変更を行うだけで、
+	// 新しく決めてはいないので、itemChange を確定しない。
+	rereading bool
 }
 
 // newWork は、確定した値の複製から、新しい番号の処理の値を作る。
@@ -142,6 +145,8 @@ func (s *State) useValues(v *repeatValues) {
 }
 
 // confirm は、書いたばかりの項目 item を、ほかの処理が書いた値より新しければ確定する。再生の途中の変更（itemChange）は確定しない。
+// 呼ぶのは、値を新しく決めた項目だけである。前の値を読むだけの操作（n、N、;、,、回数の無い .、@@）が、読んだ項目を確定すると、
+// 止まっている処理が後から決める値を、読んだだけの古い値が退ける。
 //
 // req: FR-58
 func (s *State) confirm(item repeatItem) {
@@ -150,7 +155,7 @@ func (s *State) confirm(item repeatItem) {
 	case w == nil: // 入口の外から書いた（SetLastSearch）。確定した値に直に書いてある。
 		r.issued++
 		r.order[item] = r.issued
-	case item == itemChange && w.replaying:
+	case item == itemChange && (w.replaying || w.rereading):
 	case w.order >= r.order[item]:
 		r.order[item] = w.order
 		r.copyItem(item, &w.repeatValues)
@@ -177,7 +182,7 @@ func (s *State) endReplay() {
 	if !s.work.replaying || suspendsReplay(s.res.Err) {
 		return
 	}
-	s.work.replaying = false
+	s.work.replaying, s.work.rereading = false, false
 	s.confirm(itemChange)
 }
 

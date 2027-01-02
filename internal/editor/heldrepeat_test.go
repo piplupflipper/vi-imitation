@@ -117,6 +117,113 @@ func TestReplayKeyListDot(t *testing.T) {
 	}
 }
 
+// 再生の途中の外部のコマンドを始められなければ、再生はそこで止まり、. の対象は、その再生（@e）になる。再生の前の dd ではない。
+// 始められないのは、ほかの外部のコマンドの実行中（E319）と、端末を子プロセスへ渡せない client の :! である。
+//
+// req: FR-57, FR-58, FR-80, FR-81
+func TestRefusedShellReplayDot(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+	const dd1 = "abcabc\nabcabc"
+	set := func(h *harness, name rune, keys string) {
+		h.e.do(func() { h.e.shared.Registers().Set(name, command.Register{Text: keys}) })
+	}
+	for _, during := range []bool{true, false} { // . を、A が待つ間に打つか、A の再生が終わった後に打つか
+		dir := writeFiles(t, map[string]string{"a.txt": heldText + "\n", "b.txt": heldText + "\n"})
+		h := start(t, Config{WorkDir: dir}, "a.txt")
+		b := h.attach(ClientInfo{ID: 2, Files: []string{filepath.Join(dir, "b.txt")}})
+		set(h, 'a', "x:.!touch started; while [ ! -e go ]; do sleep 0.01; done; cat\rj")
+		set(h, 'e', "x:.!cat\rj")
+		h.keys("@a")
+		waitFile(t, filepath.Join(dir, "started"))
+		b.keys("dd@e")
+		h.waitKeysDone()
+		set(h, 'e', "~")
+		if during {
+			b.keys(".")
+			h.waitKeysDone()
+		}
+		if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h.waitShell()
+		if !during {
+			b.keys(".")
+			h.settle()
+		}
+		if got, want := h.bufferText("b.txt"), "Bcabc\nabcabc"; got != want {
+			t.Errorf("待つ間 %v: b.txt = %q, want %q（. は @e を繰り返す）", during, got, want)
+		}
+	}
+
+	h := start(t, Config{WorkDir: writeFiles(t, map[string]string{"a.txt": heldText + "\n"})}, "a.txt")
+	set(h, 'e', "x:!true\rj")
+	h.keys("dd@e")
+	h.settle()
+	if got, want := h.bufferText("a.txt"), strings.TrimPrefix(dd1, "a"); got != want || !strings.Contains(h.message(), "E319") {
+		t.Fatalf("断られた後の a.txt = %q, message = %q", got, h.message())
+	}
+	set(h, 'e', "~")
+	h.keys(".")
+	h.settle()
+	if got, want := h.bufferText("a.txt"), "Bcabc\nabcabc"; got != want {
+		t.Errorf(":! を断られた後の . の後の a.txt = %q, want %q（. は @e を繰り返す）", got, want)
+	}
+}
+
+// 分割したペインの中で始めた再生が、拡張機能の応答を待ってから終わるか <C-c> で止まった後、元のタブの .、;、@@ は、再生が決めた値を使う
+// （#1235）。待つ間に別の client が変更していれば、. はその変更である。
+//
+// req: FR-19, FR-57, FR-58
+func TestPaneReplayRepeatsInTab(t *testing.T) {
+	for _, tt := range []struct {
+		name, macro, other string
+		interrupt          bool
+		after, want        string // 元のタブで打つキーと、その後の a.txt
+	}{
+		{"待ちの無い再生、.", "j", "", false, ".", "Brabr"},
+		{"待つ再生、.", ":steps.do hold\rj", "", false, ".", "Brabr"},
+		{"中断した再生、.", ":steps.do hold\rj", "", true, ".", "Brabr"},
+		{"待つ再生、@@", ":steps.do hold\rj", "", false, "@@", "Brabr"},
+		{"待つ前の f、;", "fr:steps.do hold\rj", "", false, "0;x", "babr"},
+		{"待った後の f、;", ":steps.do hold\rgg0fr", "", false, "0;x", "babr"},
+		{"B の dd、.", ":steps.do hold\rj", "dd", false, ".", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{"a.txt": "abrabr\n", "b.txt": heldText + "\n"})
+			var calls muxCalls
+			cfg := Config{WorkDir: dir, Extensions: []exthost.Spec{fakeStepsSpec(t)}, ReplayTimeout: 30 * time.Second}
+			calls.config(&cfg)
+			h := start(t, cfg)
+			a := h.attach(ClientInfo{ID: 2, Pane: "%9", Files: []string{filepath.Join(dir, "a.txt")}})
+			b := h.attach(ClientInfo{ID: 3, Files: []string{filepath.Join(dir, "b.txt")}})
+			a.keys("x:steps.do pane=list<CR>")
+			h.eventually("OpenPane", func() bool { _, ok := calls.last(true); return ok })
+			call, _ := calls.last(true)
+			comp := h.attachComponent(call.view, true)
+			comp.waitScreen("first")
+			h.e.do(func() { h.e.shared.Registers().Set('a', command.Register{Text: tt.macro}) })
+			comp.keys("@a")
+			if strings.Contains(tt.macro, "hold") {
+				h.waitHeldReplay(1, "steps.do", "")
+				b.keys(tt.other)
+				h.waitKeysDone()
+			}
+			if tt.interrupt {
+				comp.keys("<C-c>")
+				h.waitReplayStopped(t)
+			}
+			releaseSteps(t)
+			h.waitReplayStopped(t)
+			h.e.do(func() { h.e.shared.Registers().Set('a', command.Register{Text: "~"}) })
+			a.keys(tt.after)
+			h.settle()
+			if got := h.bufferText("a.txt"); got != tt.want {
+				t.Errorf("a.txt = %q, want %q（message %q）", got, tt.want, h.message())
+			}
+		})
+	}
+}
+
 // 検索の一致の色は、再生が書いた検索を、待つ間も出す。待つ間に B が検索するか :noh で色を消せば、再生が終わった後も、そのままである。
 //
 // req: FR-58, FR-137, FR-138
@@ -181,8 +288,14 @@ func TestHeldReplayRepeats(t *testing.T) {
 		{name: "B の @b、終わる、.", macro: "xWAIT", other: "@b", afterA: ".", a: dd1, b: dd1},
 		{name: "B の入力、終わる、.", macro: "xWAIT", other: "iZ<Esc>", afterA: "0.", a: "Zbcabc\nabcabc\nabcabc", b: "Zabcabc\nabcabc\nabcabc"},
 
-		// 待つ間の B の . は、再生の前の変更（x）を繰り返す。再生の途中の変更（~）は使わない。その . も、後から始めた変更である。
-		{name: "B の .", before: "x", macro: "~WAIT", other: ".", afterA: ".", a: "cabc\nabcabc\nabcabc", b: x1},
+		// 待つ間の B の . は、再生の前の変更（x）を繰り返す。再生の途中の変更（~）は使わない。
+		// 前の変更を読むだけなので、後の . の対象は @a のままである。回数を付けると、新しく決めた変更になる。
+		{name: "B の .", before: "x", macro: "~WAIT", other: ".", afterA: ".", a: x1, b: x1},
+		{name: "B の 2.", before: "x", macro: "~WAIT", other: "2.", afterA: ".", a: "abc\nabcabc\nabcabc", b: "cabc\nabcabc\nabcabc"},
+		// n と、:s の空のパターンも、前の検索（c）を読むだけである。再生の続きが後から決めた検索（b）が残る。
+		{name: "B の n、続きの /", before: "/c<CR>", macro: "WAIT/b\r", other: "n", afterA: "gg0nx", a: "acabc\nabcabc\nabcabc"},
+		{name: "B の N、続きの ?", before: "/c<CR>", macro: "WAIT?b\r", other: "N", afterA: "gg0nx", a: "abcabc\nabcabc\nabcac"},
+		{name: "B の :s の空のパターン、続きの /", before: "/c<CR>", macro: "WAIT/b\r", other: ":s//X/<CR>", afterA: "gg0nx", a: "acabc\nabcabc\nabcabc", b: "abXabc\nabcabc\nabcabc"},
 		// 変更でないキーは、. の対象を替えない。
 		{name: "B の j、終わる、.", macro: "xWAIT", other: "j", afterA: ".", afterB: "0.", a: xtog, b: "abcabc\nAbcabc\nabcabc"},
 

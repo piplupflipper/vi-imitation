@@ -360,7 +360,11 @@ func (c *execCtx) compile(text string, flag CaseFlag, pos int) (*regexp.Regexp, 
 	if err != nil {
 		return nil, errAt(pos, codeInvalidPattern, "正規表現が正しくありません（Go の regexp の文法で書きます）: %s: %v", pat.Text, err)
 	}
-	c.st.UsePattern(pat)
+	if text == "" {
+		c.st.ShowHighlight() // 直前のパターンを読んだだけなので、記録し直さない
+	} else {
+		c.st.UsePattern(pat)
+	}
 	return re, nil
 }
 

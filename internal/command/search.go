@@ -178,7 +178,7 @@ func (s *State) searchFor(pat pattern.Pattern, backward bool) target.Search {
 
 // SetLastSearch は、n と N が繰り返す直前の検索を sr にする。検索のパターンと向きを決める操作（/、?、*、#）は、どれもこれで記録する。
 // 記録すると、:search.clearHighlight で消した一致の色を戻す（ex.State.UsePattern。FR-138）。
-// n と N は、直前の検索をそのまま記録し直す（パターンと向きは変わらず、色だけが戻る）。
+// パターンと向きを新しく決めない n と N は、これを呼ばず、色だけを戻す（ex.State.ShowHighlight）。
 //
 // req: FR-138, FR-139
 func (s *State) SetLastSearch(sr target.Search) {
@@ -323,7 +323,7 @@ func vimStyle(pat string) bool {
 // searchResult は、検索のモーション t の結果 res と誤り err を、State に反映する。
 //   - / と ? は、見つからなかった場合も含めて、検索したパターンと向きを直前の検索として記録する（Vim と同じ）。
 //     パターンは Ex と共有するので、/foo の後の :s//x/ は foo を置き換える
-//   - n と N は、パターンを検索したら（見つからなかった場合も含めて）直前の検索をそのまま記録し直し、消した一致の色を戻す（FR-138）
+//   - n と N は、パターンを検索したら（見つからなかった場合も含めて）消した一致の色を戻す（FR-138）。直前の検索は読むだけで、記録しない
 //   - 見つけたら、Vim と同じく検索したパターンを通知に出す（/foo、n の後も /foo）。バッファの端で折り返したら、代わりに警告を出す
 //   - 設定の search.showCount が真なら、見つけた一致が何件目かと件数を、パターンと同じ行の右に出す（FR-167）。
 //     このときは、折り返しの警告の文を出さず、件数の前に W を付けて、パターンを出す（Neovim 0.12.5 と同じ）。
@@ -339,7 +339,7 @@ func (s *State) searchResult(t editcmd.Target, res target.Result, err error) err
 	case searchRecordMotions[t.Ref.ID]:
 		s.SetLastSearch(res.Search)
 	default:
-		s.SetLastSearch(s.LastSearch())
+		s.Ex.ShowHighlight() // n と N は、パターンと向きを新しく決めない
 	}
 	var pe *target.PatternError
 	switch {

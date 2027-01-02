@@ -23,15 +23,23 @@ type ClearedHighlight struct {
 }
 
 // UsePattern は、パターン pat を直前の検索のパターンにし、一致の色を消した状態を解く（FR-138）。
-// パターンを使う操作（/、?、n、N、*、#、:s、:g、パターンのアドレス）は、どれもこれを通る。
+// パターンを使う操作（/、?、n、N、*、#、:s、:g、パターンのアドレス）は、どれもこれか ShowHighlight を通る。
 // Vim 9.1 と同じく、パターンが見つからなかった場合も解く（2026-11-20 に :nohlsearch の後の /zzz、n、:s/qqq/、:g/qqq/ の後の
-// v:hlsearch が 1 になることを確かめた）。n と N は、パターンを変えずにこれを通る。
+// v:hlsearch が 1 になることを確かめた）。
 //
 // req: FR-138
 func (st *State) UsePattern(pat pattern.Pattern) {
-	l := st.last()
-	l.Pattern, l.Cleared = pat, nil
+	st.last().Pattern = pat
 	st.recorded(LastPattern)
+	st.ShowHighlight()
+}
+
+// ShowHighlight は、一致の色を消した状態だけを解く（FR-138）。直前のパターンをそのまま使う操作（n、N、:s//x/）が呼ぶ。
+// パターンは新しく決めていないので、書き換えたとも知らせない（State.Recorded）。
+//
+// req: FR-138
+func (st *State) ShowHighlight() {
+	st.last().Cleared = nil
 	st.recorded(LastCleared)
 }
 

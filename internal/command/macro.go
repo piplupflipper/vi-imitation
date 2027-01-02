@@ -108,7 +108,9 @@ func (s *State) play(cmd editcmd.Command) error {
 	s.buf.BeginUndoGroup()
 	defer s.endPlayGroup()
 	s.lastPlayed = name
-	s.confirm(itemPlayed)
+	if cmd.Char != '@' { // @@ は、直前のレジスターを読むだけである
+		s.confirm(itemPlayed)
+	}
 	dot := cmd
 	dot.Char = name
 	keys := reg.macroKeys()
@@ -462,7 +464,7 @@ func (s *State) repeatable(cmd editcmd.Command) bool {
 // マクロの再生（@a）は、レジスターの今の中身を再生する。3@a の後の . は 3 回、2. は 2 回再生する（FR-57）。
 //
 // req: FR-06, FR-12, FR-57
-func (s *State) repeat(cmd editcmd.Command) error {
+func (s *State) repeat(cmd editcmd.Command) (err error) {
 	if s.dot == nil {
 		return failf("no previous change")
 	}
@@ -475,6 +477,17 @@ func (s *State) repeat(cmd editcmd.Command) error {
 	replaying := s.replaying
 	s.replaying = true
 	defer func() { s.replaying = replaying }()
+	if !cmd.CountGiven && d.Kind != editcmd.KindPlay {
+		// 対象を読んで実行するだけなので、対象を新しく決めた操作としては確定しない（repeatWork.rereading）。
+		// 拡張機能の結果を待つために止めたら、続き（ResumeReplay）も同じ扱いにする。
+		w, outer := s.work, s.work.rereading
+		w.rereading = true
+		defer func() {
+			if !errors.Is(err, ErrQueryPending) {
+				w.rereading = outer
+			}
+		}()
+	}
 	if d.Kind == editcmd.KindOperator && d.Target.Kind == editcmd.TargetNone {
 		rg := s.regionFromExtent(s.dotVisual)
 		return s.change(d, func() error { return s.regionOperator(d, rg) })

@@ -138,15 +138,14 @@ func (e *Editor) handover() (TerminalHandover, bool) {
 }
 
 // startTerminalShell は、:!{cmd} を、操作中の client の端末を子プロセスへ渡して動かし始める（FR-80。基本設計 4.9）。
-// 端末を渡せない client（server を通さずにつないだ端末）では誤りを出す。
+// 端末を渡せない client（server を通さずにつないだ端末）では、始めずに誤りを返す（startShell と同じ）。
 // 終わったら terminalResult が shellFinished へ渡し、止めていた再生とキーマップの展開の残りを続ける。
 //
 // req: FR-80, FR-82
-func (e *Editor) startTerminalShell(bs *bufferState, req *ex.ShellRequest, replay []command.ReplaySegment) {
+func (e *Editor) startTerminalShell(bs *bufferState, req *ex.ShellRequest, replay []command.ReplaySegment) error {
 	h, ok := e.handover()
 	if !ok {
-		e.showError(errors.New("E319: この client の端末は子プロセスへ渡せないので、:! を使えません"))
-		return
+		return errors.New("E319: この client の端末は子プロセスへ渡せないので、:! を使えません")
 	}
 	e.termJobs.seq++
 	job := &shellJob{bs: bs, client: e.op, waitScreen: e.waitScreen(), req: req, cancel: func() {}, replay: replay, terminal: true, id: e.termJobs.seq}
@@ -157,6 +156,7 @@ func (e *Editor) startTerminalShell(bs *bufferState, req *ex.ShellRequest, repla
 		Env:      e.terminalEnv(e.op),
 		Prompt:   true,
 	})
+	return nil
 }
 
 // terminalResult は、client の端末から届いた、端末を渡した実行の結果を扱う。

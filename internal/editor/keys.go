@@ -955,6 +955,7 @@ func (e *Editor) handleResult(bs *bufferState, res command.Result) error {
 		if err := e.holdReplay(res); err != nil {
 			res.Err = err
 			queryPending = false
+			e.endReplay(bs, res.Remaining, err)
 		}
 	} else {
 		e.trackDeferred(bs, res.Deferred)
@@ -986,24 +987,45 @@ func (e *Editor) handleResult(bs *bufferState, res command.Result) error {
 	case res.Err != nil && !switched && !shellPending && !queryPending && !actionFailed:
 		e.reportError(res.Err)
 	}
-	if res.Shell != nil && !actionFailed {
+	// 再生の途中なら、外部のコマンドに再生の残りを持たせ、終わった後に続ける。
+	var shellRest []command.ReplaySegment
+	if shellPending {
+		shellRest = res.Remaining
+	}
+	switch {
+	case res.Shell != nil && !actionFailed:
 		// :{range}! と :r ! の外部のコマンドを、イベントループを止めずに動かす（FR-81。shell.go）。
-		// 再生の途中なら、再生の残りを持たせ、終わった後に続ける。
-		var rest []command.ReplaySegment
-		if shellPending {
-			rest = res.Remaining
+		if err := e.startShell(bs, res.Shell, shellRest); err != nil {
+			e.showError(err)
+			e.endReplay(bs, shellRest, err)
 		}
-		e.startShell(bs, res.Shell, rest)
+	case shellPending:
+		e.endReplay(bs, shellRest, command.ErrFailed) // 左の動作の失敗は、runActions が知らせた
 	}
 	e.doPendingOpens()
 	if switched {
-		if len(res.Remaining) == 0 || (e.cur == bs && !replaced) {
+		if len(res.Remaining) == 0 {
+			return nil
+		}
+		if e.cur == bs && !replaced {
+			e.endReplay(bs, res.Remaining, command.ErrFailed) // 移った先が無いので、続けられない
 			return nil
 		}
 		next := e.cur
 		return e.handleResult(next, next.state.ContinueReplay(res.Remaining))
 	}
 	return res.Err
+}
+
+// endReplay は、バッファ bs の State が止めた再生の残り rest を、続けられない理由 err でその場で終える（command.State.AbortReplay）。
+// 続きのキーは捨て、. の対象を再生した値（@a）にする（FR-57）。止めた再生の残りは、待ちに持たせるか、続けるか、これで終えるかの
+// どれかにする。捨てるだけでは、. の対象が再生の前の変更のままになる。理由は、呼び出し側が知らせる。
+//
+// req: FR-57
+func (e *Editor) endReplay(bs *bufferState, rest []command.ReplaySegment, err error) {
+	if len(rest) > 0 {
+		_ = bs.state.AbortReplay(rest, err)
+	}
 }
 
 // MaxClipboardEncoded は、ホストのクリップボードへ送るテキストを base64 にした後の大きさの上限（バイト）である（仮。基本設計 4.5）。
