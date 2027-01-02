@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -260,6 +261,61 @@ func TestServerPortLeftChildren(t *testing.T) {
 			h.mustExec(cmdStart, 0)
 			checkLeft(t, pids, false)
 			h.waitSigns(bp2, exec2)
+		})
+	}
+}
+
+// TestReleaseProcAtomic は、セッションがアダプターの使い手から抜けたことの記録（session.released）と、使い手の数（adapterProc.users）の
+// 減少の間の状態を、ほかの goroutine に見せないことを、同じセッションを終える 2 つの goroutine（disconnect と run）を重ねて確かめる
+// （#1267）。見えたときに起きる誤りは、2 つのどちらを先に行うかで違う。
+//
+//   - 記録が先: 後の側が、自分のほかに使い手が残っていると誤り、アダプターの終わりを待たずに戻る。run が先に戻ると、アダプターが終わる前に
+//     後始末が終わり、デバッグ対象が置いていった子孫を、次のデバッグの開始で止められない
+//   - 減少が先: 2 つの goroutine がどちらも、まだ抜けていないと見て、1 つのセッションの分を 2 回減らす。同じアダプターを使うほかの
+//     セッションが残っていても、アダプターを止める
+//
+// 使い手の数を読み書きする排他制御をテストが持っておき、数を減らせない間に、2 つの goroutine を進めるだけ進める。その間に記録だけが
+// 見えれば前の誤り、放した後に、ほかの使い手の分まで減っていれば後の誤りである。見えるか減りすぎたときだけ失敗にするので、遅い環境で
+// 2 つが重ならなくても、正しいコードを失敗にはしない。
+// アダプターには、シグナルを送っても何も起きないように、終わったプロセスを使う。
+func TestReleaseProcAtomic(t *testing.T) {
+	cmd := exec.Command("true")
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	for name, stop := range map[string]func(s *session){
+		"stopServerPortAdapter": func(s *session) { s.stopServerPortAdapter(testTimeout) },
+		"killWithin":            func(s *session) { s.killWithin(testTimeout) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSession(newDebugger(), &runSpec{})
+			p := newAdapterProc(cmd)
+			s.proc = p
+			p.acquire() // 同じアダプターを使う、ほかのセッションの分
+			p.mu.Lock()
+			var stops sync.WaitGroup
+			for range 2 {
+				stops.Go(func() { stop(s) })
+			}
+			for range 100 {
+				if s.procMu.TryLock() {
+					recorded := s.released == p
+					s.procMu.Unlock()
+					if recorded {
+						t.Error("the session is recorded as released while it is still counted as a user of the adapter")
+						break
+					}
+				}
+				time.Sleep(time.Millisecond)
+			}
+			p.mu.Unlock()
+			p.markDone()
+			stops.Wait()
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if p.users != 1 {
+				t.Errorf("users of the adapter = %d after one of the two sessions stopped, want 1", p.users)
+			}
 		})
 	}
 }
