@@ -180,7 +180,7 @@ func (e *Editor) loadSnippets() {
 		files, problems, skipped := config.LoadSnippets(srcs)
 		tables := buildSnippetTables(files)
 		select {
-		case e.inspect <- func() { e.snippetsLoaded(tables, problems, skipped) }:
+		case e.inspect <- func() { e.here().snippetsLoaded(tables, problems, skipped) }:
 		case <-stop:
 		}
 	}()
@@ -190,7 +190,7 @@ func (e *Editor) loadSnippets() {
 // skipped（変数を使うなど、候補に出せないスニペット）はログにだけ書く。
 //
 // req: FR-492
-func (e *Editor) snippetsLoaded(tables map[string]*snippetTable, problems, skipped []error) {
+func (e session) snippetsLoaded(tables map[string]*snippetTable, problems, skipped []error) {
 	e.insertComplete.snippets = tables
 	for _, s := range skipped {
 		e.log.Info("スニペットを候補に出さない", "reason", s)

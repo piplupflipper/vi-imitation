@@ -90,7 +90,7 @@ func docResolve(ctx context.Context, p *ext.CompletionResolveParams, reply func(
 // idoc は、読み込んでいる client の説明の窓の描画の入力を返す（出していなければ nil）。
 func (h *harness) idoc() (d *ui.CompletionDoc) {
 	h.settleInsert()
-	h.e.do(func() { d = h.e.uiInsertDoc() })
+	h.e.do(func() { d = h.e.here().uiInsertDoc() })
 	return d
 }
 
@@ -107,7 +107,7 @@ func (h *harness) waitIDoc(text string) {
 	h.t.Helper()
 	h.settleInsert()
 	h.eventually("説明の窓 "+text, func() bool {
-		d := h.e.uiInsertDoc()
+		d := h.e.here().uiInsertDoc()
 		return (d == nil && text == "") || (d != nil && d.Text == text)
 	})
 }
@@ -288,7 +288,7 @@ func TestInsertDocKeys(t *testing.T) {
 			t.Fatalf("%s の後に窓を閉じた", tt.keys)
 		}
 		var height, total int
-		h.e.do(func() { height, total, _ = h.e.insertDocShown(h.e.icomp) })
+		h.e.do(func() { height, total, _ = h.e.here().insertDocShown(h.e.icomp) })
 		want := tt.want
 		if want < 0 {
 			want = total - height

@@ -180,8 +180,8 @@ func TestReplayAfterTabSwitchedFromPane(t *testing.T) {
 		if other {
 			wantC = "xyz"
 			h.e.do(func() {
-				h.e.withView(h.clientOf(peer.term), func() {
-					if _, _, err := h.e.editorOpen(ext.EditorOpenParams{Path: p("b.txt"), Focus: true}); err != nil {
+				h.e.withView(h.clientOf(peer.term), func(e session) {
+					if _, _, err := e.editorOpen(ext.EditorOpenParams{Path: p("b.txt"), Focus: true}); err != nil {
 						t.Error(err)
 					}
 				})

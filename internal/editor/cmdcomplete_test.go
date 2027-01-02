@@ -46,7 +46,7 @@ func (h *harness) cmdline() string {
 func (h *harness) menu() string {
 	var s string
 	h.e.do(func() {
-		m := h.e.wildMenuFrame(h.cur())
+		m := h.e.here().wildMenuFrame(h.cur())
 		if m == nil {
 			return
 		}
@@ -64,7 +64,7 @@ func (h *harness) waitCmdline(what, line, menu string) {
 	h.t.Helper()
 	h.settle()
 	h.eventually(what, func() bool {
-		m := h.e.wildMenuFrame(h.cur())
+		m := h.e.here().wildMenuFrame(h.cur())
 		got := ""
 		if m != nil {
 			items := slices.Clone(m.Items)

@@ -86,7 +86,7 @@ func TestShellScreenChanged(t *testing.T) {
 					dir := writeFiles(t, map[string]string{"a.txt": waitTextA + "\n", "b.txt": waitTextB + "\n"})
 					h := start(t, Config{WorkDir: dir, Keymap: map[string]map[string]string{"normal": {"Q": cmd + "<CR>x"}}})
 					p := h.attachHandover(dir, filepath.Join(dir, "a.txt"), filepath.Join(dir, "b.txt"))
-					inClient := func(f func()) { h.e.do(func() { h.e.withView(h.e.findClient(2), f) }) }
+					inClient := func(f func()) { h.e.do(func() { h.e.withView(h.e.findClient(2), func(session) { f() }) }) }
 					switch by {
 					case "マクロ":
 						h.e.do(func() { h.e.shared.Registers().Set('a', command.Register{Text: cmd + "\rx"}) })
@@ -246,7 +246,7 @@ func TestWaitScreenChangeOrder(t *testing.T) {
 						h.arrived()
 						continue
 					}
-					h.e.do(func() { h.e.withView(h.e.findClient(2), func() { h.change(t, step, dir) }) })
+					h.e.do(func() { h.e.withView(h.e.findClient(2), func(session) { h.change(t, step, dir) }) })
 					h.e.do(func() {})
 				}
 				switch kind {
@@ -290,7 +290,7 @@ func TestShellScreenChangedWithoutKeys(t *testing.T) {
 		p := h.attachHandover(dir, filepath.Join(dir, "a.txt"), filepath.Join(dir, "b.txt"))
 		p.keys(":!true<CR>")
 		id := p.job().ID
-		h.e.do(func() { h.e.withView(h.e.findClient(2), func() { h.change(t, how, dir) }) })
+		h.e.do(func() { h.e.withView(h.e.findClient(2), func(session) { h.change(t, how, dir) }) })
 		p.reply(TerminalResult{ID: id})
 		h.waitShell()
 		if msg := h.clientMessage(2); msg != "" {
@@ -303,7 +303,7 @@ func TestShellScreenChangedWithoutKeys(t *testing.T) {
 	p := h.attachHandover(dir, filepath.Join(dir, "a.txt"), filepath.Join(dir, "b.txt"))
 	p.keys(":r !touch started; while [ ! -e go ]; do sleep 0.01; done; echo OUT<CR>")
 	waitFile(t, filepath.Join(dir, "started"))
-	h.e.do(func() { h.e.withView(h.e.findClient(2), func() { h.change(t, "閉じる", dir) }) })
+	h.e.do(func() { h.e.withView(h.e.findClient(2), func(session) { h.change(t, "閉じる", dir) }) })
 	if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +323,7 @@ func TestShellPopupClosed(t *testing.T) {
 				dir := writeFiles(t, map[string]string{"a.txt": waitTextA + "\n", "b.txt": waitTextB + "\n"})
 				h := start(t, Config{WorkDir: dir, Keymap: map[string]map[string]string{"normal": {"Q": ":!true<CR>x"}}})
 				p := h.attachHandover(dir, filepath.Join(dir, "a.txt"), filepath.Join(dir, "b.txt"))
-				inClient := func(f func()) { h.e.do(func() { h.e.withView(h.e.findClient(2), f) }) }
+				inClient := func(f func()) { h.e.do(func() { h.e.withView(h.e.findClient(2), func(session) { f() }) }) }
 				inClient(func() { h.e.openTextFloat("窓", "w1\nw2", true) })
 				h.e.do(func() { h.e.shared.Registers().Set('a', command.Register{Text: ":!true\rx"}) })
 				p.keys(map[string]string{"先に打ったキー": ":!true<CR>x", "マクロ": "@a", "キーマップ": "Q"}[by])
@@ -376,9 +376,9 @@ func TestShellInPane(t *testing.T) {
 				id := p.job().ID
 				h.arrived()
 				h.e.do(func() {
-					h.e.withView(h.e.findClient(2), func() {
+					h.e.withView(h.e.findClient(2), func(e session) {
 						if how == "ペインが閉じる" {
-							h.e.closeAnyFloat(h.e.panes[0], true)
+							e.closeAnyFloat(e.panes[0], true)
 							return
 						}
 						h.change(t, how, dir)
@@ -493,7 +493,7 @@ func TestShellWaiterScreenChanged(t *testing.T) {
 				if when != tt.when {
 					return
 				}
-				h.e.do(func() { h.e.withView(h.e.findClient(2), func() { h.change(t, "タブ", dir) }) })
+				h.e.do(func() { h.e.withView(h.e.findClient(2), func(session) { h.change(t, "タブ", dir) }) })
 				h.e.do(func() {})
 			}
 			p.keys(":!git commit<CR>")
@@ -580,7 +580,7 @@ func TestReplayScreenChangedTypedAhead(t *testing.T) {
 			})
 			p.keys(tt.before)
 			h.arrived()
-			h.e.do(func() { h.e.withView(h.e.findClient(2), func() { h.change(t, tt.how, dir) }) })
+			h.e.do(func() { h.e.withView(h.e.findClient(2), func(session) { h.change(t, tt.how, dir) }) })
 			h.e.do(func() {})
 			p.keys(tt.after)
 			h.arrived()

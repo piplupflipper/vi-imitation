@@ -501,10 +501,10 @@ func TestFoldOffscreenEdits(t *testing.T) {
 			p := buffer.Position{Line: l}
 			return []buffer.Edit{{Range: buffer.Range{Start: p, End: p}, Text: "x\n"}}
 		}
-		if got := h.e.offscreenEdits(at(1)); got != "候補の追加の編集: 2 行目に 1 行足した" {
+		if got := h.e.here().offscreenEdits(at(1)); got != "候補の追加の編集: 2 行目に 1 行足した" {
 			t.Errorf("隠した行 = %q", got)
 		}
-		if got := h.e.offscreenEdits(at(0)) + h.e.offscreenEdits(at(3)); got != "" {
+		if got := h.e.here().offscreenEdits(at(0)) + h.e.here().offscreenEdits(at(3)); got != "" {
 			t.Errorf("見えている行 = %q", got)
 		}
 	})

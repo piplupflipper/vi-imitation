@@ -45,7 +45,7 @@ func (e *Editor) windowMoved(w *windowWait, res *ext.CommandExecuteResult) {
 	if w.refuse || c.detached {
 		return
 	}
-	move := func() error {
+	move := func(e session) error {
 		err := exthost.ValidateCommandResult(res)
 		if err == nil {
 			_, _, err = e.editorOpen(*res.Open)
@@ -53,8 +53,8 @@ func (e *Editor) windowMoved(w *windowWait, res *ext.CommandExecuteResult) {
 		return err
 	}
 	if c.windowWait != w {
-		e.withView(c, func() { // 利用者は操作を続けている。拡張機能の editor/open と同じ扱いにする
-			if err := move(); err != nil {
+		e.withView(c, func(e session) { // 利用者は操作を続けている。拡張機能の editor/open と同じ扱いにする
+			if err := move(e); err != nil {
 				e.showError(w.fallback(err))
 			}
 		})
@@ -63,7 +63,7 @@ func (e *Editor) windowMoved(w *windowWait, res *ext.CommandExecuteResult) {
 	e.clearWindowWait(w)
 	e.useClient(c)
 	e.keyActions++ // 利用者のキーで頼んだ移動である（doPendingOpens と同じ）
-	err := move()
+	err := move(e.here())
 	e.keyActions--
 	if err != nil {
 		e.dropForWindow(w, w.ext, w.fallback(err), true)
@@ -118,7 +118,7 @@ func (e *Editor) questionOpened(w *windowWait, q *extQuestion) {
 		if e.asksClient(c) {
 			err = errors.New("本体の問いに答えているので、入力の行はその後に出ます")
 		}
-		e.withView(c, func() { e.dropForWindow(w, "", err, true) })
+		e.withView(c, func(e session) { e.dropForWindow(w, "", err, true) })
 		return
 	}
 	e.keys.dropMouse(w)

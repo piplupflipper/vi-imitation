@@ -79,14 +79,14 @@ func startHold(t *testing.T, place string, n int) *holdRun {
 	case "pane":
 		peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
 		h.e.do(func() {
-			h.e.withView(h.clientOf(peer.term), func() {
-				p := h.e.newComponentFloat(ext.ViewComponent{Kind: ext.ViewTree, Title: "tree", Items: items}, "")
+			h.e.withView(h.clientOf(peer.term), func(e session) {
+				p := e.newComponentFloat(ext.ViewComponent{Kind: ext.ViewTree, Title: "tree", Items: items}, "")
 				// pane/open の分割したペインと同じに置く（paneOpenRequest）。
-				h.e.floatSeq++
-				p.id, p.pane, p.base = h.e.floatSeq, true, h.cur()
-				p.shownTab = h.e.tab()
-				p.bs.state.Viewport = floatViewport{f: p, r: h.e.renderer}
-				h.e.panes = append(h.e.panes, p)
+				e.floatSeq++
+				p.id, p.pane, p.base = e.floatSeq, true, e.keyView()
+				p.shownTab = e.tab()
+				p.bs.state.Viewport = floatViewport{f: p, r: e.renderer}
+				e.panes = append(e.panes, p)
 				r.f = p
 			})
 		})

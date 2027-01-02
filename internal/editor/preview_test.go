@@ -584,10 +584,10 @@ func TestPreviewMuxPopupWidth(t *testing.T) {
 		}
 		var f *floatState
 		h.e.do(func() {
-			h.e.withView(h.clientOf(term), func() {
-				f = h.e.newComponentFloat(ext.ViewComponent{Kind: ext.ViewList, Items: items}, "")
+			h.e.withView(h.clientOf(term), func(e session) {
+				f = e.newComponentFloat(ext.ViewComponent{Kind: ext.ViewList, Items: items}, "")
 				f.center, f.focused = true, true
-				h.e.openFloat(f)
+				e.openFloat(f)
 			})
 		})
 		h.eventually("OpenPopup", func() bool { c, ok := calls.last(false); return ok && c.view == f.id })
@@ -690,10 +690,10 @@ func TestPreviewHerdrAppPopupWindow(t *testing.T) {
 		}
 		var f *floatState
 		h.e.do(func() {
-			h.e.withView(h.clientOf(term), func() {
-				f = h.e.newComponentFloat(ext.ViewComponent{Kind: ext.ViewList, Items: items}, "")
+			h.e.withView(h.clientOf(term), func(e session) {
+				f = e.newComponentFloat(ext.ViewComponent{Kind: ext.ViewList, Items: items}, "")
 				f.center, f.focused = true, true
-				h.e.openFloat(f)
+				e.openFloat(f)
 			})
 		})
 		h.eventually("OpenPopup", func() bool { c, ok := calls.last(false); return ok && c.view == f.id })
@@ -716,7 +716,7 @@ func TestPreviewHerdrAppPopupWindow(t *testing.T) {
 	}
 	// close は、元の client term の中央のポップアップを閉じる（次の元の client で開くため）。
 	closeIn := func(term *exitTerm) {
-		h.e.do(func() { h.e.withView(h.clientOf(term), func() { h.e.closeFloat(false) }) })
+		h.e.do(func() { h.e.withView(h.clientOf(term), func(e session) { e.closeFloat(false) }) })
 		h.settle()
 	}
 
@@ -784,16 +784,16 @@ func TestPreviewFocusInPane(t *testing.T) {
 	peer := h.attach(ClientInfo{ID: 2, Pane: "%9"})
 	var p *floatState
 	h.e.do(func() {
-		h.e.withView(h.clientOf(peer.term), func() {
-			p = h.e.newComponentFloat(ext.ViewComponent{Kind: ext.ViewTree, Title: "tree", Items: []ext.ViewItem{
+		h.e.withView(h.clientOf(peer.term), func(e session) {
+			p = e.newComponentFloat(ext.ViewComponent{Kind: ext.ViewTree, Title: "tree", Items: []ext.ViewItem{
 				{ID: "a", Label: "a.go", Preview: pvOf(filepath.Join(dir, "a.go"), 20)},
 			}}, "")
 			// pane/open の分割したペインと同じに置く（paneOpenRequest）。
-			h.e.floatSeq++
-			p.id, p.pane, p.base = h.e.floatSeq, true, h.cur()
-			p.shownTab = h.e.tab()
-			p.bs.state.Viewport = floatViewport{f: p, r: h.e.renderer}
-			h.e.panes = append(h.e.panes, p)
+			e.floatSeq++
+			p.id, p.pane, p.base = e.floatSeq, true, e.keyView()
+			p.shownTab = e.tab()
+			p.bs.state.Viewport = floatViewport{f: p, r: e.renderer}
+			e.panes = append(e.panes, p)
 		})
 	})
 	term := &exitTerm{fakeTerm: newFakeTerm()}

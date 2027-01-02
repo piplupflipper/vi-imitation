@@ -148,9 +148,9 @@ func (e *Editor) viewUpdate(ev *exthost.ViewUpdate) {
 		switch {
 		case f.sw == nil:
 		case ev.Params.Child != "":
-			e.withView(c, func() { e.childUpdate(f, ev.Params.Child, ev.Params.Component, ev.Params.Seq) })
+			e.withView(c, func(e session) { e.childUpdate(f, ev.Params.Child, ev.Params.Component, ev.Params.Seq) })
 		case ev.Params.Component.Kind == ext.ViewSwitcher:
-			e.withView(c, func() { e.switcherUpdate(f, ev.Params.Component, ev.Params.Seq) })
+			e.withView(c, func(e session) { e.switcherUpdate(f, ev.Params.Component, ev.Params.Seq) })
 		}
 		return
 	}
@@ -158,10 +158,10 @@ func (e *Editor) viewUpdate(ev *exthost.ViewUpdate) {
 		return
 	}
 	if f.kind == floatFinder {
-		e.withView(c, func() { e.finderUpdate(f, ev.Params) })
+		e.withView(c, func(e session) { e.finderUpdate(f, ev.Params) })
 		return
 	}
-	e.withView(c, func() {
+	e.withView(c, func(e session) {
 		if ev.Params.Component.Title != "" {
 			f.title = ev.Params.Component.Title
 		}
@@ -177,7 +177,7 @@ func (e *Editor) viewClose(ev *exthost.ViewClose) {
 		return
 	}
 	e.windowClosing(f, c)
-	e.withView(c, func() { e.closeAnyFloat(f, false) })
+	e.withView(c, func(e session) { e.closeAnyFloat(f, false) })
 	e.paneClosed(f, c)
 }
 
@@ -200,7 +200,7 @@ func (e *Editor) showPopup(p ext.PopupShowParams) {
 	if bs == nil || bs.owner == nil || uint64(p.Version) != bs.buf.Version() || bs.state.Cursor() != fromExtPos(p.Position) {
 		return
 	}
-	e.withView(bs.owner, func() {
+	e.withView(bs.owner, func(e session) {
 		if e.cur != bs {
 			return
 		}

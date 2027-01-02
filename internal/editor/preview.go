@@ -337,7 +337,7 @@ func (e *Editor) loadPreview(c *clientView, f *floatState, gen uint64, pv *ext.V
 	if !e.previewAlive(c, f) || f.preview.gen != gen {
 		return
 	}
-	e.withView(c, func() {
+	e.withView(c, func(e session) {
 		p := &f.preview
 		p.stop = nil
 		key := e.floatPreviewKey(f, pv)
@@ -374,18 +374,19 @@ func (e *Editor) loadPreview(c *clientView, f *floatState, gen uint64, pv *ext.V
 		}
 		path := e.absPath(pv.Path)
 		title := e.previewTitle(path, path, line)
+		ed := e.Editor // 別の goroutine には session を持たせない（session の doc）
 		go func() {
-			defer e.recoverPanic()
+			defer ed.recoverPanic()
 			content := readPreview(path)
 			content.line, content.title = line, title
 			if content.dir {
 				content.title = strings.TrimSuffix(title, string(filepath.Separator)) + string(filepath.Separator)
 			}
-			e.later(func() {
-				if !e.previewAlive(c, f) || f.preview.gen != gen {
+			ed.later(func() {
+				if !ed.previewAlive(c, f) || f.preview.gen != gen {
 					return
 				}
-				e.withView(c, func() {
+				ed.withView(c, func(e session) {
 					if !content.dir && content.note == "" {
 						first, _, _ := strings.Cut(content.text, "\n")
 						content.fileType = e.detectFileType(path, first)

@@ -500,7 +500,7 @@ func TestPendingKeyPlace(t *testing.T) {
 					switch {
 					case act != nil:
 						g.ran()
-						g.e.do(func() { g.e.withView(g.a, func() { act(g.e, f) }) })
+						g.e.do(func() { g.e.withView(g.a, func(e session) { act(e.Editor, f) }) })
 					case strings.HasPrefix(s, "p:"):
 						part(s[2:])
 					case strings.HasPrefix(s, "t:"):
@@ -643,7 +643,7 @@ func TestPendingKeyMovedPart(t *testing.T) {
 			g, f, part, _ := openPart(t, kind, "switcher", keys)
 			part("j")
 			g.ran()
-			g.e.do(func() { g.e.withView(g.a, func() { g.e.selectChild(f, 1, false) }) })
+			g.e.do(func() { g.e.withView(g.a, func(e session) { e.selectChild(f, 1, false) }) })
 			g.step("~")
 			g.e.do(func() {
 				if n := f.bs.state.Cursor().Line; n != 0 {
@@ -661,8 +661,8 @@ func TestPendingKeyMovedPart(t *testing.T) {
 			g.ran()
 			var other *floatState
 			g.e.do(func() {
-				g.e.withView(g.a, func() {
-					other = openOther(g.e)
+				g.e.withView(g.a, func(e session) {
+					other = openOther(e.Editor)
 					f.next = other
 				})
 			})
@@ -678,7 +678,7 @@ func TestPendingKeyMovedPart(t *testing.T) {
 			g, f, part, _ := openPart(t, kind, "list", keys)
 			part("k") // k か kl かを、State が待つ
 			g.ran()
-			g.e.do(func() { g.e.withView(g.a, g.e.unfocusFloat) })
+			g.e.do(func() { g.e.withView(g.a, func(e session) { e.unfocusFloat() }) })
 			g.step("~")
 			g.e.do(func() {
 				if f.bs.state.Pending() {

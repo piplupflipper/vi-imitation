@@ -136,7 +136,7 @@ func (e *Editor) opensAnswered(w *windowWait, res *ext.CommandExecuteResult, err
 		held := w.heldInput
 		e.clearWindowWait(w)
 		if !e.asksClient(w.c) && (e.dropTyped(w) || held.any()) {
-			e.withView(w.c, func() {
+			e.withView(w.c, func(e session) {
 				e.message = warnMessage("出ている窓が頼んだものか分からないので、窓が出る前に打ったキーを捨てました")
 			})
 		}

@@ -189,7 +189,7 @@ func (e *Editor) tabSplit(bs *bufferState, a ex.Action) error {
 // tabSplitError は、切り出しの待ち p をやめた理由 err を、元の client が繋いでいればそのメッセージの行に出す。
 func (e *Editor) tabSplitError(p *tabSplitPending, err error) {
 	if p.from.attached() {
-		e.withView(p.from, func() { e.showError(err) })
+		e.withView(p.from, func(e session) { e.showError(err) })
 	}
 }
 
@@ -224,7 +224,7 @@ func (e *Editor) tabSplitStale(p *tabSplitPending) string {
 		return err.Error()
 	}
 	busy := false
-	e.withView(p.from, func() { busy = e.cur == p.bs && !e.viewIdle() })
+	e.withView(p.from, func(e session) { busy = e.cur == p.bs && !e.viewIdle() })
 	if busy {
 		// インサートモードやコマンドラインの途中のタブを動かすと、元の client に残る入力の状態（打ちかけのキー、インクリメンタルな検索）が
 		// 別のタブに掛かるので、引き取らせない。
@@ -270,15 +270,15 @@ func (e *Editor) tabSplitAdopt(c *clientView, token string) bool {
 	if len(from.tabs) == 1 {
 		// 最後のタブを切り出すときは、元の client を終えずに、:tab.new と同じ名前の無い空のタブを先に足して移っておく（#650）。
 		// 移る前のタブ（bs）は裏のタブとジャンプリストに入るが、transferTabs が送ったバッファとして除く。
-		e.withView(from, e.newTab)
+		e.withView(from, func(e session) { e.newTab() })
 	}
 	e.transferTabs(from, tabs, c)
-	e.withView(c, func() {
+	e.withView(c, func(e session) {
 		e.enter(bs)
 		e.message = infoMessage(fmt.Sprintf("client %d から %s を切り出しました", from.info.ID, name))
 	})
 	if !e.viewOf(from).quit {
-		e.withView(from, func() {
+		e.withView(from, func(e session) {
 			// フォーカスは新しいペインへ移った。診断のポップアップを閉じ、カーソルが止まった契機を知らせない（showSent と同じ）。
 			e.leaveFocus()
 			e.showLaterMessage(infoMessage(fmt.Sprintf("%s を新しいペインの client %d へ切り出しました", name, c.info.ID)))
@@ -291,7 +291,7 @@ func (e *Editor) tabSplitAdopt(c *clientView, token string) bool {
 // カーソルの行を画面の中ほどに置く（別のタブへ移ったときと同じ。switchTo の ui.Renderer.EnterBuffer）。
 // 引き取る時点では c の画面の大きさが分からないので、ここで置き直す。
 func (e *Editor) tabSplitStarted(c *clientView) {
-	e.withView(c, func() {
+	e.withView(c, func(e session) {
 		if bs := e.cur; bs != nil {
 			e.renderer.EnterBuffer(bs.buf.LineCount(), bs.state.Cursor().Line)
 		}

@@ -119,11 +119,11 @@ func (e *Editor) sendTarget(n int) (*clientView, error) {
 	return to, nil
 }
 
-// sendTargets は、:tab.send と :tab.sendall の引数の補完の候補（FR-195）として、読み込んでいる client からタブを送れる
+// sendTargets は、:tab.send と :tab.sendall の引数の補完の候補（FR-195）として、対象の client からタブを送れる
 // ほかの編集の client の番号を、繋いだ順に返す（sendTarget が送り先にできるもの）。
 //
 // req: FR-408
-func (e *Editor) sendTargets() []string {
+func (e session) sendTargets() []string {
 	var ids []string
 	for _, c := range e.clients {
 		if c != e.view && e.sendable(c) && sendUnfit(c) == "" {
@@ -161,7 +161,7 @@ func sendUnfit(c *clientView) string {
 // req: FR-408, FR-409
 func (e *Editor) sendBlocked(from *clientView, tabs []*bufferState) error {
 	var err error
-	e.withView(from, func() {
+	e.withView(from, func(e session) {
 		if blocked := e.handOverBlocked(); blocked != "" {
 			err = fmt.Errorf("この client が%sなので、タブを送れません", blocked)
 			return
@@ -200,8 +200,8 @@ func (e *Editor) sendBlocked(from *clientView, tabs []*bufferState) error {
 //
 // req: FR-408, FR-409
 func (e *Editor) transferTabs(from *clientView, tabs []*bufferState, to *clientView) {
-	e.withView(from, func() { e.detachTabs(tabs, to) })
-	e.withView(to, func() {
+	e.withView(from, func(e session) { e.detachTabs(tabs, to) })
+	e.withView(to, func(e session) {
 		at := slices.Index(to.tabs, e.tab())
 		for _, bs := range tabs {
 			at++
@@ -276,7 +276,7 @@ func (e *Editor) showSent(from *clientView, tabs []*bufferState, bs *bufferState
 		names = fmt.Sprintf("%d 個のタブ %s", len(tabs), names)
 	}
 	shared := e.shared
-	e.withView(to, func() {
+	e.withView(to, func(e session) {
 		if !e.viewIdle() || e.handOverBlocked() != "" {
 			e.showLaterMessage(infoMessage(fmt.Sprintf("client %d から %s が届きました（入力の途中なのでタブは替えません）", asker, names)))
 			return
@@ -294,7 +294,7 @@ func (e *Editor) showSent(from *clientView, tabs []*bufferState, bs *bufferState
 		return false
 	}
 	// フォーカスは送る元のペインから離れるので、診断のポップアップを閉じ、カーソルが止まった契機を知らせない（focusOwner と同じ）。
-	e.withView(from, e.leaveFocus)
+	e.withView(from, func(e session) { e.leaveFocus() })
 	e.focused = to
 	release := func() {}
 	if e.viewOf(from).quit {

@@ -25,6 +25,7 @@ import (
 // レジスターの一覧の窓、キーマップの途中の状態）は client ごとに持つ。置き場所は、client ごとの clientView.v だけである。
 // Editor は、扱う client の clientView.v を指すポインターを埋め込む。ポインターを client のものに替えることを「読み込む」と呼ぶ
 // （switchView）。e.cur のような Editor の欄の参照は、読み込んでいる client の状態を読み書きする。
+// 1 つの client を対象にする処理は、対象を後から替えない受け手（session.go の session）へ移していて、今は両方がある。
 //
 // キーを処理するときは、そのキーの client を読み込み（useClient）、操作中の client（op）にする。
 // 拡張機能のイベント（editor/open など）は、操作中の client の状態で処理する。
@@ -967,7 +968,7 @@ func (e *Editor) removeClient(c *clientView) {
 	if v := e.viewOf(c); v.float != nil || len(v.panes) > 0 {
 		// ポップアップを出す画面が無くなるので閉じ、拡張機能のポップアップなら持ち主へ知らせる。
 		// この client を元の client にしたペインの部品も閉じる（部品の client を終わらせる。FR-61）。
-		e.withView(c, func() {
+		e.withView(c, func(e session) {
 			e.closeFloat(true)
 			for _, p := range slices.Clone(e.panes) {
 				e.closePane(p, true)
@@ -1108,22 +1109,34 @@ func ownerName(bs *bufferState) string {
 	return fmt.Sprintf("client %d", bs.owner.info.ID)
 }
 
-// workDir は、読み込んでいる client（キーを処理する間は操作中の client）の作業ディレクトリを返す。知らせていなければ Config.WorkDir である。
-func (e *Editor) workDir() string {
-	if c := e.view; c != nil && c.info.WorkDir != "" {
+// workDirOf は、client c の作業ディレクトリを返す。知らせていないか、c が nil なら Config.WorkDir である。
+func (e *Editor) workDirOf(c *clientView) string {
+	if c != nil && c.info.WorkDir != "" {
 		return c.info.WorkDir
 	}
 	return e.cfg.WorkDir
 }
 
-// childEnv は、読み込んでいる client の外部のコマンドに足す環境変数を返す（ClientInfo.Env の後に Config.ChildEnv）。
-func (e *Editor) childEnv() []string {
+// workDir は、読み込んでいる client（キーを処理する間は操作中の client）の作業ディレクトリを返す（workDirOf）。
+func (e *Editor) workDir() string { return e.workDirOf(e.view) }
+
+// workDir は、対象の client の作業ディレクトリを返す（workDirOf）。
+func (e session) workDir() string { return e.workDirOf(e.view) }
+
+// childEnvOf は、client c の外部のコマンドに足す環境変数を返す（ClientInfo.Env の後に Config.ChildEnv）。c が nil なら Config.ChildEnv だけである。
+func (e *Editor) childEnvOf(c *clientView) []string {
 	var env []string
-	if c := e.view; c != nil {
+	if c != nil {
 		env = append(env, c.info.Env...)
 	}
 	return append(env, e.cfg.ChildEnv...)
 }
+
+// childEnv は、読み込んでいる client の外部のコマンドに足す環境変数を返す（childEnvOf）。
+func (e *Editor) childEnv() []string { return e.childEnvOf(e.view) }
+
+// childEnv は、対象の client の外部のコマンドに足す環境変数を返す（childEnvOf）。
+func (e session) childEnv() []string { return e.childEnvOf(e.view) }
 
 // syncAsker は、問い（確認の問いと選択肢の問い）を出している client を決め直す。
 // 問いがあり、まだ決めていなければ操作中の client にし、問いが無ければ nil にする。

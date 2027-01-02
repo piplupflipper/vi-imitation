@@ -18,11 +18,11 @@ import (
 // ポップアップを閉じてキーを受けるバッファが替わったら command.ErrBufferSwitched を返し、再生の残りを移った先で続けさせる。
 func (e *Editor) popupStateKey(bs *bufferState, k editcmd.Key, insert bool) (bool, []editcmd.Key, error) {
 	bs.settleSnippets()
-	if insert && e.insertCompleteKey(bs, k) {
+	if insert && e.here().insertCompleteKey(bs, k) {
 		// インサートモードの補完のキー（insertcomplete.go。FR-423）。一覧を出していないときに扱うキーは、insertCompleteKey の doc にある。
 		return true, nil, nil
 	}
-	if insert && e.snippetKey(bs, k) {
+	if insert && e.here().snippetKey(bs, k) {
 		// スニペットの入力位置を移る <Tab> と <S-Tab> など（snippetsession.go。FR-495）。入力位置が残っていなければ扱わない。
 		return true, nil, nil
 	}

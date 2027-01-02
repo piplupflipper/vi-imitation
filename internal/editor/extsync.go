@@ -249,7 +249,7 @@ func (e *Editor) startExtSync(update bool) error {
 // 履歴に残すと、拡張機能の数が多いときに、ほかの誤りが履歴の上限から押し出される。結果は後で必ず知らせる。
 func (e *Editor) showSyncProgress(asker *clientView, m ui.Message) {
 	if c := e.otherAsker(asker); c != nil {
-		e.withView(c, func() { e.showAsked(shownNotice{msg: m}) })
+		e.withView(c, func(e session) { e.showAsked(shownNotice{msg: m}) })
 		return
 	}
 	e.message = m
@@ -436,7 +436,7 @@ func (e *Editor) extSyncFinished(res extSyncResult) {
 // 内訳のポップアップは asker に出す。asker が操作中の client でなく、今は知らせが見えないか、フォーカスのあるポップアップを
 // 出していれば、asker の入力の途中のものを壊さないように、ポップアップを出さずに、内訳を履歴に残す。
 func (e *Editor) showSyncResult(asker *clientView, m ui.Message, report []string) {
-	show := func() ui.Message { return m }
+	show := func(session) ui.Message { return m }
 	if m.Level == ui.MessageError {
 		e.showBoth(asker, shownNotice{}, show)
 	} else {
@@ -458,16 +458,16 @@ func (e *Editor) showSyncResult(asker *clientView, m ui.Message, report []string
 	// #179 の裁定の ACP と DAP の出力と同じ扱い（オーケストレータの仮の決定）で、端末多重化ソフトの中ではペインに出すが、
 	// ペインを開く口がまだ無いので、中でも外の規則（client の画面の中央）で出す。
 	// 段階 3 のポップアップの部品（#236）では、中央のポップアップにフォーカスを入れて出し、<Esc> で閉じる。
-	open := func() { e.openTextFloat(":ext sync", m.Text+"\n\n"+strings.Join(report, "\n"), true) }
+	open := func(e session) { e.openTextFloat(":ext sync", m.Text+"\n\n"+strings.Join(report, "\n"), true) }
 	c := e.otherAsker(asker)
 	if c == nil {
-		open()
+		open(e.here())
 		return
 	}
-	e.withView(c, func() {
+	e.withView(c, func(e session) {
 		switch {
 		case !e.hidesNotice() && !e.inFocusedPopup():
-			open()
+			open(e)
 		case m.Level != ui.MessageError:
 			note()
 		}

@@ -443,9 +443,9 @@ func (e *Editor) afterKey() {
 	// スニペットの入力位置の移動は、インサートモードを抜けたか、本文の外へ動くか編集したら終える（snippetsession.go。FR-495）。
 	e.cur.settleSnippets()
 	// インサートモードの補完は、カーソルの行の中身が変わっていれば候補を問い合わせる（insertcomplete.go。FR-420）。
-	e.insertCompleteAfterKey()
+	e.here().insertCompleteAfterKey()
 	// シグネチャの窓も、カーソルの行の中身かカーソルが変わっていれば問い合わせるか閉じる（insertsig.go。FR-428）。
-	e.insertSignatureAfterKey()
+	e.here().insertSignatureAfterKey()
 	e.noteConsoleMove(e.float) // 折り返した出力の最後の行の中を読んでいるかを決め直す（consolewrap.go。FR-503）
 	e.resumeFollow(e.float)    // ビジュアルモードかキーの列を抜けたら、末尾への追従に戻す（viewappend.go。FR-272）
 	e.settleInterrupt(e.op)
@@ -727,7 +727,7 @@ func (e *Editor) handlePaste(text string) {
 	bs := e.cur
 	// 書き足すテキストと入力の行の組の入力の行へは、改行を空白にして入れる（console.go の consoleInputText。FR-274）。
 	text = e.consolePaste(bs, text)
-	e.snippetPaste(bs)
+	e.here().snippetPaste(bs)
 	_ = e.handleResult(bs, bs.state.Paste(text)) // 失敗は handleResult が知らせる
 }
 
@@ -881,7 +881,7 @@ func (e *Editor) flushKeys() {
 // コマンドラインの補完のキー（<Tab> など。wildKey）は State へ渡さず、補った文字を記録に入れる（cmdcomplete.go の wildSetWord）。
 func (e *Editor) feedKey(k editcmd.Key) bool {
 	e.dropGhosts()
-	if e.wildKey(k) {
+	if e.here().wildKey(k) {
 		// コマンドラインの補完のキー（cmdcomplete.go。FR-195）。State へは渡さない。
 		return true
 	}

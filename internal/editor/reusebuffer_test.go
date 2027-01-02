@@ -44,7 +44,7 @@ func TestShellBufferReused(t *testing.T) {
 				dir := writeFiles(t, map[string]string{"b.txt": text + "\n"})
 				h := start(t, Config{WorkDir: dir, Keymap: map[string]map[string]string{"normal": {"Q": cmd.keys + "<CR>x"}}})
 				p := h.attachHandover(dir)
-				inClient := func(f func()) { h.e.do(func() { h.e.withView(h.e.findClient(2), f) }) }
+				inClient := func(f func()) { h.e.do(func() { h.e.withView(h.e.findClient(2), func(session) { f() }) }) }
 				terminal := cmd.keys == ":!true"
 				switch by {
 				case "先に打ったキー":
@@ -127,7 +127,7 @@ func TestShellBufferReusedOtherPane(t *testing.T) {
 	comp.keys("j")
 	h.arrived()
 	h.e.do(func() {
-		h.e.withView(h.e.findClient(2), func() { h.reuseFor(t, filepath.Join(dir, "b.txt")) })
+		h.e.withView(h.e.findClient(2), func(session) { h.reuseFor(t, filepath.Join(dir, "b.txt")) })
 		if got := line(); got != 0 {
 			t.Errorf("実行中のペインのカーソル = %d 行目, want 0", got)
 		}

@@ -120,13 +120,13 @@ func (e *Editor) fireHold(c *clientView, gen uint64) {
 		return
 	}
 	c.holdStop = nil
-	e.withView(c, func() {
+	e.withView(c, func(e session) {
 		if !e.holdReady() {
 			return
 		}
 		for _, l := range e.holdListeners {
-			if l.wants(e) && (l.ready == nil || l.ready(e)) {
-				l.held(e)
+			if l.wants(e.Editor) && (l.ready == nil || l.ready(e.Editor)) {
+				l.held(e.Editor)
 			}
 		}
 	})

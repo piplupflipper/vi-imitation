@@ -261,7 +261,7 @@ func (e *Editor) componentGone(c *clientView, comp *component) {
 	if !c.attached() || f.remote != comp {
 		return
 	}
-	e.withView(c, func() {
+	e.withView(c, func(e session) {
 		f.remote = nil
 		e.closeAnyFloat(f, true)
 	})
@@ -621,7 +621,7 @@ func (e *Editor) requestPopup(f *floatState) {
 					}
 					f.awaitRemote = false
 					e.log.Warn("端末多重化ソフトのポップアップの部品の client が繋がない", "view", id)
-					e.withView(c, func() {
+					e.withView(c, func(e session) {
 						e.showPopupNotice(f, errors.New("端末多重化ソフトのポップアップに部品が出ないので、この画面の中に出します"))
 					})
 				})
@@ -640,7 +640,7 @@ func (e *Editor) requestPopup(f *floatState) {
 				e.cancelReplay(c, w)
 			}
 			if c.attached() && e.viewOf(c).float == f && f.remote == nil {
-				e.withView(c, func() {
+				e.withView(c, func(e session) {
 					e.showPopupNotice(f, fmt.Errorf("端末多重化ソフトのポップアップを開けないので、この画面の中に出します: %w", err))
 				})
 			}
@@ -769,7 +769,7 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest, w *windowWait) {
 			if !c.attached() || !slices.Contains(e.viewOf(c).panes, f) || f.remote != nil {
 				return
 			}
-			e.withView(c, func() {
+			e.withView(c, func(e session) {
 				e.panes = slices.DeleteFunc(e.panes, func(o *floatState) bool { return o == f })
 				f.pane = false
 				// 中央のポップアップは利用者が打つ所なので、フォーカスなしで始める印を下ろす（#669。PR #675 の再レビューの必須 1）。
@@ -971,7 +971,7 @@ func (e *Editor) paneComponentFrame(p *floatState) *ui.Frame {
 		Mode:             uiMode(st.Mode()),
 		CommandLine:      st.CommandLine(),
 		CommandLineType:  st.CommandLineType(),
-		Completion:       e.wildMenuFrame(bs),
+		Completion:       e.here().wildMenuFrame(bs),
 		CommandLinePopup: e.cmdlinePopup(),
 		Recording:        st.Recording(),
 		OperatorPending:  st.Mode() == command.ModeNormal && st.Pending(),

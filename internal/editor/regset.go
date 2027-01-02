@@ -21,7 +21,7 @@ func (e *Editor) registerSetRequest(ev *exthost.RegisterSetRequest) {
 		_ = ev.ReplyError(invalidParams("register/set: no client"))
 		return
 	}
-	e.withView(c, func() {
+	e.withView(c, func(e session) {
 		if e.cur == nil {
 			_ = ev.ReplyError(invalidParams("register/set: no buffer"))
 			return

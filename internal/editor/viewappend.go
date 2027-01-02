@@ -27,7 +27,7 @@ func (e *Editor) viewAppend(ev *exthost.ViewAppend) {
 	if ct == nil {
 		return
 	}
-	e.withView(c, func() {
+	e.withView(c, func(e session) {
 		f.withContent(ct, func() { e.appendFloatText(f, ev.Params.Text, ev.Params.Highlights) })
 	})
 }

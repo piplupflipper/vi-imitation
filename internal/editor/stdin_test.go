@@ -140,7 +140,7 @@ func TestStdinOfAttachedClients(t *testing.T) {
 	h.e.do(func() {
 		c := h.e.findClient(2)
 		tabs = len(c.tabs)
-		h.e.withView(c, func() { got = stdinState{text: h.cur().buf.Text(), modified: h.cur().buf.Modified()} })
+		h.e.withView(c, func(e session) { got = stdinState{text: e.tab().buf.Text(), modified: e.tab().buf.Modified()} })
 	})
 	if want := (stdinState{text: "from wait", modified: true}); got != want || tabs != 2 {
 		t.Errorf("Wait の - のタブ = %+v（タブ %d 個）, want %+v のタブが足される", got, tabs, want)

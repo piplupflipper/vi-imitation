@@ -279,7 +279,7 @@ var (
 //     文字を消すキー（<BS>、<Del>、<C-w> など）は、選んだ文字列だけを消す
 //
 // req: FR-494, FR-495
-func (e *Editor) snippetKey(bs *bufferState, k editcmd.Key) bool {
+func (e session) snippetKey(bs *bufferState, k editcmd.Key) bool {
 	st := bs.state
 	if bs.snips == nil || st.Replaying() {
 		return false
@@ -355,7 +355,7 @@ func (bs *bufferState) takeSnippetText() (command.SnippetEdit, bool) {
 // snippetPaste は、端末からの貼り付けを入れる前に、いまの入力位置の文字列を選んだ状態なら消す（打った文字と同じく置き換える）。
 //
 // req: FR-494
-func (e *Editor) snippetPaste(bs *bufferState) {
+func (e session) snippetPaste(bs *bufferState) {
 	bs.settleSnippets()
 	if ed, ok := bs.takeSnippetText(); ok {
 		_ = e.handleResult(bs, bs.state.InsertSnippet(ed)) // 失敗は handleResult が知らせる

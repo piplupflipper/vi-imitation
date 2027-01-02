@@ -66,24 +66,25 @@ func incSearchLines(bs *bufferState) target.LineSnapshot {
 	return c.lines
 }
 
-// incSearchQuery は、読み込んでいる client の、打つたびの検索の問いを返す。
+// incSearchQuery は、対象の client の、打つたびの検索の問いを返す。
 // 打てるのは、カーソルのあるバッファがタブのバッファのときだけである。ポップアップの中のバッファで打った / は、打つたびの検索をしない
 // （ポップアップの中の画面の位置は、窓の部品が決めるため）。
-func (e *Editor) incSearchQuery() (command.IncSearch, bool) {
-	if e.cur == nil || e.cur != e.tab() {
+func (e session) incSearchQuery() (command.IncSearch, bool) {
+	bs := e.keyView()
+	if bs == nil || bs != e.tab() {
 		return command.IncSearch{}, false
 	}
-	return e.cur.state.IncSearch()
+	return bs.state.IncSearch()
 }
 
-// syncIncSearch は、読み込んでいる client の打つたびの検索を、State の今の問いに合わせる。描く前に呼ぶ（render）。
+// syncIncSearch は、対象の client の打つたびの検索を、State の今の問いに合わせる。描く前に呼ぶ（render）。
 // 打ち終えていれば、取り消して画面の位置を戻す。打っていれば、画面の位置を打ち始めたときに戻し、問いが変わっていれば検索し直す。
 //
 // req: FR-153
-func (e *Editor) syncIncSearch() {
+func (e session) syncIncSearch() {
 	q, ok := e.incSearchQuery()
 	inc := e.inc
-	if inc != nil && (!ok || inc.gen != q.Gen || inc.bs != e.cur) {
+	if inc != nil && (!ok || inc.gen != q.Gen || inc.bs != e.keyView()) {
 		e.endIncSearch()
 		inc = nil
 	}
@@ -91,7 +92,7 @@ func (e *Editor) syncIncSearch() {
 		return
 	}
 	if inc == nil {
-		inc = &incSearch{bs: e.cur, gen: q.Gen, pos: e.renderer.ScrollPos()}
+		inc = &incSearch{bs: e.keyView(), gen: q.Gen, pos: e.renderer.ScrollPos()}
 		e.inc = inc
 	}
 	e.renderer.SetScrollPos(inc.pos)
@@ -101,14 +102,15 @@ func (e *Editor) syncIncSearch() {
 	e.startIncSearch(inc, q)
 }
 
-// endIncSearch は、打つたびの検索を終える。走っている検索を取り消し、打っていたバッファを出したままなら、画面の位置を打ち始めたときに戻す。
-func (e *Editor) endIncSearch() {
+// endIncSearch は、打つたびの検索を終える。走っている検索を取り消し、打っていたバッファがキーを受けるままなら、画面の位置を打ち始めたときに戻す。
+// 打っている間にポップアップへフォーカスが移ったときは、打っていたタブを出したままでも、画面の位置を戻さない。
+func (e session) endIncSearch() {
 	inc := e.inc
 	e.inc = nil
 	if inc.cancel != nil {
 		inc.cancel()
 	}
-	if inc.bs == e.cur {
+	if inc.bs == e.keyView() {
 		e.renderer.SetScrollPos(inc.pos)
 	}
 }
@@ -118,7 +120,7 @@ func (e *Editor) endIncSearch() {
 // テキストは、写しが今のバッファのものでなければ写し直す（incSearchLines）。写すのはイベントループの goroutine で、量は行の数に比例する。
 //
 // req: FR-153
-func (e *Editor) startIncSearch(inc *incSearch, q command.IncSearch) {
+func (e session) startIncSearch(inc *incSearch, q command.IncSearch) {
 	if inc.cancel != nil {
 		inc.cancel()
 	}
@@ -128,13 +130,13 @@ func (e *Editor) startIncSearch(inc *incSearch, q command.IncSearch) {
 	limit := time.Duration(e.options.Get(option.SearchIncrementalTimeoutMs).Int()) * time.Millisecond
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	inc.cancel = cancel
-	c, seq, find, stop := e.view, inc.seq, e.findMatch, e.stop
+	ed, c, seq, find, stop := e.Editor, e.view, inc.seq, e.findMatch, e.stop
 	go func() {
-		defer e.recoverPanic()
+		defer ed.recoverPanic()
 		defer cancel()
 		m, err := find(ctx, lines, q.From, q.Search, q.Count, q.Steps)
 		select {
-		case e.inspect <- func() { e.incSearchDone(c, inc, seq, q, m, err) }:
+		case ed.inspect <- func() { ed.incSearchDone(c, inc, seq, q, m, err) }:
 		case <-stop:
 		}
 	}()
@@ -159,11 +161,12 @@ func (e *Editor) incSearchDone(c *clientView, inc *incSearch, seq uint64, q comm
 // :nohlsearch の後でも打っている間はほかの一致に色が付くことを確かめた）。ok が false なら打っていない。
 //
 // req: FR-153
-func (e *Editor) incSearchPattern() (sr target.Search, ok bool) {
-	if e.inc == nil || e.inc.bs != e.cur {
+func (e session) incSearchPattern() (sr target.Search, ok bool) {
+	bs := e.tab()
+	if e.inc == nil || e.inc.bs != bs {
 		return target.Search{}, false
 	}
-	sr, _, found := e.cur.state.IncSearchMatch()
+	sr, _, found := bs.state.IncSearchMatch()
 	if !found {
 		return target.Search{}, true
 	}
@@ -176,11 +179,12 @@ func (e *Editor) incSearchPattern() (sr target.Search, ok bool) {
 // 空の一致（^ など）は、その位置の 1 文字に付ける。行末の位置の空の一致（$ など）は、範囲の色が行末のセルに付かないので出ない。
 //
 // req: FR-153
-func (e *Editor) incSearchFrame(f *ui.Frame) {
-	if e.inc == nil || e.inc.bs != e.cur {
+func (e session) incSearchFrame(f *ui.Frame) {
+	bs := e.tab()
+	if e.inc == nil || e.inc.bs != bs {
 		return
 	}
-	_, m, found := e.cur.state.IncSearchMatch()
+	_, m, found := bs.state.IncSearchMatch()
 	if !found {
 		return
 	}
@@ -193,7 +197,7 @@ func (e *Editor) incSearchFrame(f *ui.Frame) {
 	}
 	r := m.Range
 	if r.Start == r.End {
-		if b := e.cur.buf; r.Start.Line < b.LineCount() {
+		if b := bs.buf; r.Start.Line < b.LineCount() {
 			line := b.Line(r.Start.Line)
 			if r.Start.Byte < len(line) {
 				_, size := utf8.DecodeRuneInString(line[r.Start.Byte:])

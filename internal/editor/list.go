@@ -100,14 +100,14 @@ func (e *Editor) editorExecuteRequest(ev *exthost.EditorExecuteRequest) {
 	g, ok := e.execGrants.byExt[ev.Extension]
 	if !ok || p.Selection == 0 || g.selection != p.Selection || g.client == nil || g.client.detached {
 		// 利用者が選んでいないのに実行を頼まれた。拡張機能の不具合か、選択と関係の無い実行なので、利用者にも知らせる。
-		e.withView(e.extView(ev.Extension), func() { e.showError(fmt.Errorf("拡張機能 %s: %w", ev.Extension, errExecuteNotSelected)) })
+		e.withView(e.extView(ev.Extension), func(e session) { e.showError(fmt.Errorf("拡張機能 %s: %w", ev.Extension, errExecuteNotSelected)) })
 		_ = ev.ReplyError(errExecuteNotSelected)
 		return
 	}
 	delete(e.execGrants.byExt, ev.Extension)
 	var refuse error
 	var held bool
-	e.withView(g.client, func() {
+	e.withView(g.client, func(e session) {
 		// 再生中にファインダーで選んだ項目の実行は、その応答（view/selectSync）を待つ間に届くので受け付ける（finderreplay.go。#676）。
 		held = e.selectWaitFor(ev.Extension)
 		switch {

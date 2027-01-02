@@ -164,7 +164,7 @@ func TestDiffStartShowsTab(t *testing.T) {
 	user := h.attach(ClientInfo{ID: 3, Pane: "%3", WorkDir: dir, Files: []string{filepath.Join(dir, "c.txt")}})
 	other := h.newVersion("HEAD:y")
 	h.e.do(func() {
-		h.e.withView(h.clientOf(user.term), func() { h.e.addTab(h.e.findBuffer(other)) })
+		h.e.withView(h.clientOf(user.term), func(e session) { e.addTab(e.findBuffer(other)) })
 	})
 	h.startDiffOf(other, "b.txt")
 	if got, want := h.tabsOf(user), "*c.txt HEAD:y"; got != want {

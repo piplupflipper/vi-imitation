@@ -266,11 +266,11 @@ func (e *Editor) closeFloatsOf(bs *bufferState) {
 			continue
 		}
 		if f := e.viewOf(c).float; f != nil && (f.base == bs || f.hasBuffer(bs)) {
-			e.withView(c, func() { e.closeFloat(true) })
+			e.withView(c, func(e session) { e.closeFloat(true) })
 		}
 		for _, p := range slices.Clone(e.viewOf(c).panes) {
 			if p.hasBuffer(bs) {
-				e.withView(c, func() { e.closePane(p, true) })
+				e.withView(c, func(e session) { e.closePane(p, true) })
 			}
 		}
 		// プレビューに出している開いたバッファを閉じたら、プレビューを空にする（次の描画で開き直す。FR-149）。
@@ -290,11 +290,11 @@ func (e *Editor) closeExtensionFloats(extID string) {
 			continue
 		}
 		if f := e.viewOf(c).float; f != nil && f.ext == extID {
-			e.withView(c, func() { e.closeFloat(false) })
+			e.withView(c, func(e session) { e.closeFloat(false) })
 		}
 		for _, p := range slices.Clone(e.viewOf(c).panes) {
 			if p.ext == extID {
-				e.withView(c, func() { e.closePane(p, false) })
+				e.withView(c, func(e session) { e.closePane(p, false) })
 			}
 		}
 	}

@@ -176,7 +176,7 @@ func (e *Editor) insertDocDue(c *clientView, ic *insertCompletion, gen uint64) {
 }
 
 // insertDocShown は、client の補完 ic の説明の窓を、直前の描画で置いたかを返す。置いたなら、窓の本文の行数と折り返した行の数も返す。
-func (e *Editor) insertDocShown(ic *insertCompletion) (height, total int, ok bool) {
+func (e session) insertDocShown(ic *insertCompletion) (height, total int, ok bool) {
 	d := &ic.doc
 	if !d.on || d.shown == nil || e.renderer == nil {
 		return 0, 0, false
@@ -192,7 +192,7 @@ func (e *Editor) insertDocShown(ic *insertCompletion) (height, total int, ok boo
 // docScrollLines 行送って true を返す（FR-427）。窓を出していなければ false を返し、キーは元のキーとして働く。
 //
 // req: FR-427
-func (e *Editor) insertDocKey(ic *insertCompletion, k editcmd.Key) bool {
+func (e session) insertDocKey(ic *insertCompletion, k editcmd.Key) bool {
 	step := 0
 	switch k {
 	case docScrollKeys[0]:
@@ -215,7 +215,7 @@ func (e *Editor) insertDocKey(ic *insertCompletion, k editcmd.Key) bool {
 // completion.documentation が偽でも出せる。
 //
 // req: FR-427
-func (e *Editor) toggleInsertDoc(ic *insertCompletion) {
+func (e session) toggleInsertDoc(ic *insertCompletion) {
 	d := &ic.doc
 	if _, _, shown := e.insertDocShown(ic); shown {
 		d.stopTimer()
@@ -229,10 +229,10 @@ func (e *Editor) toggleInsertDoc(ic *insertCompletion) {
 	d.on, d.scroll = true, 0 // 出し直した窓は、説明の先頭から出す
 }
 
-// uiInsertDoc は、読み込んでいる client の、補完の候補の説明の窓の描画の入力を作る。出さなければ nil である。
-func (e *Editor) uiInsertDoc() *ui.CompletionDoc {
+// uiInsertDoc は、対象の client の、補完の候補の説明の窓の描画の入力を作る。出さなければ nil である。
+func (e session) uiInsertDoc() *ui.CompletionDoc {
 	ic := e.icomp
-	if ic == nil || !ic.doc.on || ic.doc.shown == nil || !e.insertMenuShown(ic, e.cur) {
+	if ic == nil || !ic.doc.on || ic.doc.shown == nil || !e.insertMenuShown(ic, e.keyView()) {
 		return nil
 	}
 	doc := *ic.doc.shown

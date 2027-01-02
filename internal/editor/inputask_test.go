@@ -430,9 +430,9 @@ func TestInputAskWithdrawnWhileChecking(t *testing.T) {
 				q := closingQuestion(closeAt)
 				q.typed = typed
 				h.e.asker, h.e.extAsk.choices = ca, []*extQuestion{q}
-				h.e.withView(cb, func() {
+				h.e.withView(cb, func(e session) {
 					for i := range closeAt + 1 {
-						if got := h.e.activeChoice(); (got == nil) != (i == closeAt) {
+						if got := e.activeChoice(); (got == nil) != (i == closeAt) {
 							t.Errorf("%d 回目の後に取り下げ: %d 回目の activeChoice = %v", closeAt, i+1, got)
 						}
 					}

@@ -331,9 +331,9 @@ func (e *Editor) startDiff(a, b *bufferState) {
 	text := fmt.Sprintf("%s と %s（client %d）を見比べます", e.bufferName(a), e.bufferName(b), b.owner.info.ID)
 	// どちらの client も、利用者のキーで始めたとは限らない（diff/start で分割したペインの client が後から繋いだときなど）ので、
 	// hit-enter の問いで待っている一覧を上書きしない（showLaterMessage）。キーで始めたなら、キーでメッセージが消えているので出る。
-	e.withView(a.owner, func() { e.showLaterMessage(infoMessage(text)) })
+	e.withView(a.owner, func(e session) { e.showLaterMessage(infoMessage(text)) })
 	text = fmt.Sprintf("%s と %s（client %d）を見比べます", e.bufferName(b), e.bufferName(a), a.owner.info.ID)
-	e.withView(b.owner, func() { e.showLaterMessage(infoMessage(text)) })
+	e.withView(b.owner, func(e session) { e.showLaterMessage(infoMessage(text)) })
 }
 
 // endDiff は、bs が入っている組を終える。入っていなければ何もしない。終えたかを返す。
@@ -354,7 +354,7 @@ func (e *Editor) endDiff(bs *bufferState, why string) bool {
 	}
 	if o := s.bs[side.Other()]; why != "" && o.owner != nil && o.owner.attached() {
 		text := fmt.Sprintf("%s の見比べが終わりました（%s）", e.bufferName(o), why)
-		e.withView(o.owner, func() { e.showLaterMessage(infoMessage(text)) })
+		e.withView(o.owner, func(e session) { e.showLaterMessage(infoMessage(text)) })
 	}
 	return true
 }
@@ -539,7 +539,7 @@ func (e *Editor) splitForDiff(c *clientView, file string, p *diffPending) error 
 		opts.Direction, opts.Focus = SplitLeft, false
 	}
 	var dir string
-	e.withView(c, func() { dir = e.workDir() })
+	e.withView(c, func(e session) { dir = e.workDir() })
 	// later は、f をイベントループで動かす。
 	later := func(f func()) {
 		select {
@@ -575,7 +575,7 @@ func (e *Editor) splitForDiff(c *clientView, file string, p *diffPending) error 
 				e.dropPending(p)
 			}
 			if c.attached() {
-				e.withView(c, func() { e.showError(fmt.Errorf("見比べのペインを開けません: %w", err)) })
+				e.withView(c, func(e session) { e.showError(fmt.Errorf("見比べのペインを開けません: %w", err)) })
 			}
 		})
 	}()
@@ -771,7 +771,7 @@ func (e *Editor) syncSession(s *diffSession) {
 	}
 	ob := s.bs[o]
 	moved := false
-	e.withView(ob.owner, func() {
+	e.withView(ob.owner, func(e session) {
 		if !e.viewIdle() || e.cur != ob {
 			return
 		}

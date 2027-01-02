@@ -97,7 +97,7 @@ func (e *Editor) startPopupShell(bs *bufferState, req *ex.ShellRequest, replay [
 		e.log.Warn("端末多重化ソフトのポップアップでコマンドを動かせない", "cmd", req.Cmd, "err", err)
 		e.later(func() {
 			if c.attached() {
-				e.withView(c, func() {
+				e.withView(c, func(e session) {
 					e.showError(fmt.Errorf("端末多重化ソフトのポップアップを開けません: %w", err))
 				})
 			}
@@ -162,7 +162,7 @@ func (e *Editor) showPopupGuide(c *clientView, hold uint64, m ui.Message) {
 	if hold <= c.popupRemoted {
 		return
 	}
-	e.withView(c, func() { e.message = m })
+	e.withView(c, func(e session) { e.message = m })
 }
 
 // stopPopupRelay は、client c の中継への送り先を外し、c の端末の入力を解読したキーに戻す（#517）。
@@ -228,7 +228,7 @@ func (e *Editor) releasePopupHold(c *clientView, hold uint64) {
 	}
 	c.popupHold = 0
 	if c.attached() {
-		e.withView(c, func() {
+		e.withView(c, func(e session) {
 			if e.message.Text == popupHoldMessage || e.message.Text == popupRelayMessage {
 				e.message = ui.Message{}
 			}

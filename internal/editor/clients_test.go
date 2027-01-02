@@ -328,7 +328,7 @@ func TestViewOfAndEditorShareState(t *testing.T) {
 		va, vb := h.e.viewOf(a), h.e.viewOf(b)
 		h.setMessageInLoop(infoMessage("A"))
 		vb.message = infoMessage("viewOf で書いた")
-		h.e.withView(b, func() {
+		h.e.withView(b, func(session) {
 			if got := h.messageInLoop().Text; got != "viewOf で書いた" {
 				t.Errorf("B を読み込んだ後の Editor の欄 = %q", got)
 			}

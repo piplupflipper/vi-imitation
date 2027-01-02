@@ -209,14 +209,14 @@ func (e *Editor) showAsked(n shownNotice) bool {
 }
 
 // tellAsker は、ふつうの知らせを、頼んだ client c に出す。出せなければ履歴に残す。c が otherAsker でなければ、読み込んでいる client に出す。
-// m は、出す client を読み込んで呼ぶ。ファイルの名前を、その client の作業ディレクトリからの相対パスにするためである（shortName）。
-func (e *Editor) tellAsker(c *clientView, m func() ui.Message) {
+// m は、出す client を対象にして呼ぶ。ファイルの名前を、その client の作業ディレクトリからの相対パスにするためである（shortName）。
+func (e *Editor) tellAsker(c *clientView, m func(e session) ui.Message) {
 	if c = e.otherAsker(c); c == nil {
-		e.message = m()
+		e.message = m(e.here())
 		return
 	}
-	e.withView(c, func() {
-		if n := m(); !e.showAsked(shownNotice{msg: n}) {
+	e.withView(c, func(e session) {
+		if n := m(e); !e.showAsked(shownNotice{msg: n}) {
 			e.noteMessage(n)
 		}
 	})
@@ -225,24 +225,24 @@ func (e *Editor) tellAsker(c *clientView, m func() ui.Message) {
 // showBoth は、誤りか警告を、読み込んでいる client のメッセージの行に出し、頼んだ client c が otherAsker なら、c にも足して出す。
 // 誤りと、c があるときの警告を、履歴に 1 回だけ残す。c で上書きする前の警告が履歴に無ければ、先に残す（noteShown）。
 // n は、どのバッファの失敗かなどの記録で、bs と changed だけを入れて渡す。m は tellAsker と同じである。
-func (e *Editor) showBoth(c *clientView, n shownNotice, m func() ui.Message) {
+func (e *Editor) showBoth(c *clientView, n shownNotice, m func(e session) ui.Message) {
 	c = e.otherAsker(c)
 	if c != nil {
-		e.withView(c, func() {
+		e.withView(c, func(e session) {
 			if e.canShow(true) {
 				e.noteShown()
 			}
 		})
 	}
-	n.msg, n.failed = m(), true
+	n.msg, n.failed = m(e.here()), true
 	n.noted = n.msg.Level == ui.MessageError || c != nil
 	e.message, e.notice = n.msg, n
 	if n.noted {
 		e.noteMessage(n.msg)
 	}
 	if c != nil {
-		e.withView(c, func() {
-			n.msg = m()
+		e.withView(c, func(e session) {
+			n.msg = m(e)
 			e.showAsked(n)
 		})
 	}
@@ -316,12 +316,18 @@ func singleLine(text string) string {
 	return strings.ReplaceAll(strings.TrimRight(text, "\n"), "\n", " ")
 }
 
-// keepsHitEnter は、読み込んでいる client が、hit-enter の問いで本体の複数行のメッセージ（拡張機能のメッセージでないもの）を出して
+// keepsHitEnter は、読み込んでいる client が、上書きしない hit-enter の問いを出しているかを返す（keepsHitEnterOn）。
+func (e *Editor) keepsHitEnter() bool { return e.keepsHitEnterOn(e.viewFields) }
+
+// keepsHitEnter は、対象の client が、上書きしない hit-enter の問いを出しているかを返す（keepsHitEnterOn）。
+func (e session) keepsHitEnter() bool { return e.keepsHitEnterOn(e.viewFields) }
+
+// keepsHitEnterOn は、画面の状態が v の client が、hit-enter の問いで本体の複数行のメッセージ（拡張機能のメッセージでないもの）を出して
 // 待っているかを返す。そのメッセージは、利用者が次のキーを打つまで、後から届いた知らせで上書きしない。
 // 利用者が打った :ls の一覧が、続けて届いた知らせ（diff/start の「見比べます」）で、読む前に消えたため
 // （#381 の続き。main の CI の TestChangesLastClientInTmux が揺れた。Vim の hit-enter の問いも、キーを打つまで一覧を残す）。
-func (e *Editor) keepsHitEnter() bool {
-	return e.hitEnter() && e.message != e.extMessage
+func (e *Editor) keepsHitEnterOn(v *viewFields) bool {
+	return e.hitEnterOn(v) && v.message != v.extMessage
 }
 
 // showMessages は、:messages で、メッセージの履歴を古い順に 1 件 1 行で出す（Vim の :messages）。
