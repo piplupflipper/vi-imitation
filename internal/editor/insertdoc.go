@@ -229,10 +229,10 @@ func (e session) toggleInsertDoc(ic *insertCompletion) {
 	d.on, d.scroll = true, 0 // 出し直した窓は、説明の先頭から出す
 }
 
-// uiInsertDoc は、読み込んでいる client の、補完の候補の説明の窓の描画の入力を作る。出さなければ nil である。
+// uiInsertDoc は、対象の client の、補完の候補の説明の窓の描画の入力を作る。出さなければ nil である。
 func (e session) uiInsertDoc() *ui.CompletionDoc {
 	ic := e.icomp
-	if ic == nil || !ic.doc.on || ic.doc.shown == nil || !e.insertMenuShown(ic, e.cur) {
+	if ic == nil || !ic.doc.on || ic.doc.shown == nil || !e.insertMenuShown(ic, e.keyView()) {
 		return nil
 	}
 	doc := *ic.doc.shown

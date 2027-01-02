@@ -266,7 +266,7 @@ func (h *harness) imenu() (mi imenuInfo) {
 func imenuOf(e *Editor) imenuInfo {
 	cur := e.cur.state.Cursor()
 	mi := imenuInfo{line: e.cur.buf.Line(cur.Line), cursor: cur.Byte, mode: e.cur.state.Mode(), selected: -1}
-	if m := e.uiInsertMenu(); m != nil {
+	if m := e.here().uiInsertMenu(); m != nil {
 		mi.items, mi.selected = strings.Join(m.Items, ","), m.Selected
 		mi.details = strings.Join(m.Details, ",")
 	}

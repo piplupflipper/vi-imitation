@@ -105,7 +105,7 @@ var (
 	wildEnterKey    = editcmd.Special(editcmd.CodeEnter)
 )
 
-// currentWild は、読み込んでいる client の補う状態を、今のコマンドラインのものであれば返す。
+// currentWild は、対象の client の補う状態を、今のコマンドラインのものであれば返す。
 // 状態を作ったバッファがカーソルのあるバッファでない、Ex コマンドのコマンドラインモードでない、コマンドラインが最後に補った後と違う
 // ときは、状態を捨てて nil を返す。
 func (e session) currentWild() *wildMenu {
@@ -114,14 +114,14 @@ func (e session) currentWild() *wildMenu {
 		return nil
 	}
 	st := w.bs.state
-	if w.bs != e.cur || st.Mode() != command.ModeCommandLine || st.CommandLineType() != ':' || st.CommandLine() != w.line {
+	if w.bs != e.keyView() || st.Mode() != command.ModeCommandLine || st.CommandLineType() != ':' || st.CommandLine() != w.line {
 		e.endWild()
 		return nil
 	}
 	return w
 }
 
-// endWild は、読み込んでいる client の補う状態を捨てる。候補を集めている途中なら取り消す
+// endWild は、対象の client の補う状態を捨てる。候補を集めている途中なら取り消す
 // （仕事は取り消しの後に終わり、止めていた入力をそこで続ける。completionJobDone）。
 func (e session) endWild() {
 	if w := e.wild; w != nil && w.pending {
@@ -152,7 +152,7 @@ func (e session) endWild() {
 //
 // req: FR-195, FR-198
 func (e session) wildKey(k editcmd.Key) bool {
-	st := e.cur.state
+	st := e.keyView().state
 	if st.Mode() != command.ModeCommandLine || st.CommandLineType() != ':' {
 		if e.wild != nil {
 			e.endWild()
@@ -205,7 +205,7 @@ func (e session) wildKey(k editcmd.Key) bool {
 //
 // req: FR-198
 func (e session) wildDirectoryArg(line string) bool {
-	c := ex.Complete(&e.cur.state.Ex, line)
+	c := ex.Complete(&e.keyView().state.Ex, line)
 	return c.Kind == ex.CompleteFile && strings.HasSuffix(line[c.Start:], "/")
 }
 
@@ -233,7 +233,7 @@ func (e session) wildTab(w *wildMenu) bool {
 // wildStart は、行末の語を補い始める。reverse は <S-Tab> で始めたかである。補うものが無ければ false を返す。
 // ファイルの候補はイベントループの外で集め、集め終えてから補う（startWildFiles）。それ以外はその場で集めて補う。
 func (e session) wildStart(reverse bool) bool {
-	bs := e.cur
+	bs := e.keyView()
 	line := bs.state.CommandLine()
 	c := ex.Complete(&bs.state.Ex, line)
 	w := &wildMenu{bs: bs, line: line, start: c.Start}
@@ -284,7 +284,7 @@ func (e session) startWildFiles(w *wildMenu, reverse bool) {
 	}
 	e.startCompletionJob(
 		func(ctx context.Context) ([]string, []string, error) { return collect(ctx, q) },
-		func(items, shown []string, err error) {
+		func(e session, items, shown []string, err error) {
 			w.pending = false
 			if e.currentWild() != w {
 				return
@@ -441,7 +441,7 @@ func (e *Editor) wildSetWord(w *wildMenu, text string) {
 	w.line = st.CommandLine()
 }
 
-// wildMenuFrame は、読み込んでいる client の、バッファ bs のコマンドラインの候補の一覧の描画の入力を返す。
+// wildMenuFrame は、対象の client の、バッファ bs のコマンドラインの候補の一覧の描画の入力を返す。
 // 一覧を出していなければ nil を返す。一覧の高さの上限は、描くたびに設定の completionMenu.height の今の値を読む（FR-197）。
 //
 // req: FR-197

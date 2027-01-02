@@ -43,44 +43,45 @@ type completionJob struct {
 	heldInput
 	cancel context.CancelFunc
 	// done は、集めた候補（取り消したか集められなければ err）を受け取って補う。集め終えた client を読み込んでから、
-	// イベントループの goroutine で呼ぶ。
-	done func(items, shown []string, err error)
+	// その client の session を渡して、イベントループの goroutine で呼ぶ。
+	done func(e session, items, shown []string, err error)
 }
 
-// startCompletionJob は、読み込んでいる client に、collect をイベントループの外の goroutine で動かす仕事を始める。
+// startCompletionJob は、対象の client に、collect をイベントループの外の goroutine で動かす仕事を始める。
 // collect が終わったら、イベントループへ戻して done を呼び、止めていた入力を続ける（completionJobDone）。
 // 拡張機能に引数を補わせる口を足すときは、collect で問い合わせの応答を待つ。
 //
 // req: FR-199
-func (e session) startCompletionJob(collect func(ctx context.Context) (items, shown []string, err error), done func(items, shown []string, err error)) *completionJob {
+func (e session) startCompletionJob(collect func(ctx context.Context) (items, shown []string, err error), done func(e session, items, shown []string, err error)) *completionJob {
 	ctx, cancel := context.WithCancel(context.Background())
-	c, stop := e.view, e.stop
+	ed, c, stop := e.Editor, e.view, e.stop
 	job := &completionJob{cancel: cancel, done: done}
 	c.completionJob = job
 	go func() {
-		defer e.recoverPanic()
+		defer ed.recoverPanic()
 		defer cancel()
 		items, shown, err := collect(ctx)
 		select {
-		case e.inspect <- func() { e.completionJobDone(c, job, items, shown, err) }:
+		case ed.inspect <- func() { ed.on(c).completionJobDone(job, items, shown, err) }:
 		case <-stop:
 		}
 	}()
 	return job
 }
 
-// completionJobDone は、client c の仕事 job が集めた候補を受け取る。イベントループの goroutine で呼ぶ。
+// completionJobDone は、対象の client の仕事 job が集めた候補を受け取る。イベントループの goroutine で呼ぶ。
 // 仕事をもう終えていれば（<C-c> で打ち切った。interruptCompletion）、届いた候補を捨てる。
 // 集めている間に <C-c> を打っていれば（印を見る前に候補が届いた）、打ち切ったときと同じに終える。
-// そうでなければ、列に残していた c のキーを処理できるようにし、補ってから、止めていた入力を続ける。
+// そうでなければ、列に残していたその client のキーを処理できるようにし、補ってから、止めていた入力を続ける。
 //
 // req: FR-199
-func (e session) completionJobDone(c *clientView, job *completionJob, items, shown []string, err error) {
+func (e session) completionJobDone(job *completionJob, items, shown []string, err error) {
+	c := e.view
 	if c.completionJob != job {
 		return
 	}
 	if e.keys.interrupted(c) {
-		e.abortCompletion(c, job)
+		e.abortCompletion(job)
 		return
 	}
 	c.completionJob = nil
@@ -91,7 +92,7 @@ func (e session) completionJobDone(c *clientView, job *completionJob, items, sho
 		return
 	}
 	e.useClient(c)
-	job.done(items, shown, err)
+	job.done(e, items, shown, err)
 	e.resumeInput(job.heldInput)
 }
 
@@ -103,15 +104,16 @@ func (e session) completionJobDone(c *clientView, job *completionJob, items, sho
 func (e *Editor) interruptCompletion() {
 	for _, c := range e.clients {
 		if j := c.completionJob; j != nil && e.keys.interrupted(c) {
-			e.abortCompletion(c, j)
+			e.on(c).abortCompletion(j)
 		}
 	}
 }
 
-// abortCompletion は、client c の仕事 job を、補わずに終える。集める関数を取り消し、<C-c> までに打った c のキーを捨て、
-// 止めていたキーマップの展開の残りも捨てて、列に残した c のキーを処理できるようにする
+// abortCompletion は、対象の client の仕事 job を、補わずに終える。集める関数を取り消し、<C-c> までに打ったその client のキーを捨て、
+// 止めていたキーマップの展開の残りも捨てて、列に残したキーを処理できるようにする
 // （Neovim 0.12.5 の補完の途中の <C-c> と同じく、コマンドラインは抜けず、補う前の語のまま残る）。
-func (e session) abortCompletion(c *clientView, job *completionJob) {
+func (e session) abortCompletion(job *completionJob) {
+	c := e.view
 	job.cancel()
 	c.completionJob = nil
 	e.takeInterrupt(c)
@@ -122,6 +124,6 @@ func (e session) abortCompletion(c *clientView, job *completionJob) {
 		return
 	}
 	e.useClient(c)
-	job.done(nil, nil, context.Canceled)
+	job.done(e, nil, nil, context.Canceled)
 	e.remap.reset()
 }

@@ -60,8 +60,8 @@ func (e *Editor) frame() *ui.Frame {
 		Cursor:           bs.state.Cursor(),
 		CommandLine:      st.CommandLine(),
 		CommandLineType:  st.CommandLineType(),
-		Completion:       e.wildMenuFrame(cur),
-		InsertCompletion: e.uiInsertMenu(),
+		Completion:       e.here().wildMenuFrame(cur),
+		InsertCompletion: e.here().uiInsertMenu(),
 		CommandLinePopup: e.cmdlinePopup(),
 		Input:            stateInput(st),
 		Recording:        st.Recording(),
@@ -74,8 +74,8 @@ func (e *Editor) frame() *ui.Frame {
 		Diff:             e.uiDiff(bs),
 		ExtParts:         e.statusParts.contents,
 	}
-	f.InsertCompletionDoc = e.uiInsertDoc() // 補完の候補の説明の窓（FR-427）
-	f.Signature = e.uiSignature()           // シグネチャの窓（FR-428）
+	f.InsertCompletionDoc = e.here().uiInsertDoc() // 補完の候補の説明の窓（FR-427）
+	f.Signature = e.here().uiSignature()           // シグネチャの窓（FR-428）
 	f.HitEnter = e.hitEnter()
 	f.OperatorPending = st.Mode() == command.ModeNormal && st.Pending()
 	// ビジュアルモードから / か ? で打っている間も選択を出し、打つたびの検索の一致まで広げる（command.State.ShownSelection。FR-153）。
@@ -162,7 +162,7 @@ func (e *Editor) bufferFrame() *ui.Frame {
 	f.Scrollbar = e.uiScrollbar(bs, f.Search)
 	f.Intro = e.uiIntro()
 	f.Band = e.uiBand(bs)
-	e.incSearchFrame(f)
+	e.here().incSearchFrame(f)
 	return f
 }
 
@@ -191,7 +191,7 @@ func (e *Editor) uiSearch() *regexp.Regexp {
 		return nil
 	}
 	sr := st.HighlightPattern(e.options.Revision(option.SearchHighlight))
-	if inc, ok := e.incSearchPattern(); ok {
+	if inc, ok := e.here().incSearchPattern(); ok {
 		sr = inc
 	}
 	if sr.Pattern == "" {
@@ -474,7 +474,7 @@ func (e *Editor) render() {
 		e.syncPreviews()
 		e.syncHelp()
 		// 打つたびの検索（FR-153）は、描く前に問いを読んで検索を始め、画面の位置を決め直す。
-		e.syncIncSearch()
+		e.here().syncIncSearch()
 		e.renderView()
 		e.renderComponents()
 		if e.settleConsoleTails() {

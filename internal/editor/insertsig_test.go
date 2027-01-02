@@ -185,7 +185,7 @@ type sigInfo struct {
 
 // sigOf は、イベントループの goroutine で、シグネチャの窓を返す。
 func sigOf(e *Editor) sigInfo {
-	s := e.uiSignature()
+	s := e.here().uiSignature()
 	if s == nil {
 		return sigInfo{}
 	}

@@ -38,7 +38,7 @@ func (f editorFileEnv) Home() string {
 
 func (f editorFileEnv) LookupEnv(name string) (string, bool) { return envLookup(f.e.childEnv())(name) }
 
-// fileEnvSnapshot は、読み込んでいる client の、ファイルの引数を展開する口の写しを返す（イベントループの外で読むため）。
+// fileEnvSnapshot は、対象の client の、ファイルの引数を展開する口の写しを返す（イベントループの外で読むため）。
 func (e session) fileEnvSnapshot() ex.FileEnv {
 	home, _ := os.UserHomeDir()
 	return fileEnvCopy{home: home, env: slices.Clone(e.childEnv())}

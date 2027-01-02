@@ -154,7 +154,6 @@ type insertResolveTag struct {
 // 答えが届くか期限が過ぎたら、候補を入れてから、止めていた入力を続ける（finishResolveWait）。
 type resolveWait struct {
 	heldInput
-	c     *clientView
 	ic    *insertCompletion
 	bs    *bufferState
 	plan  acceptPlan
@@ -179,7 +178,7 @@ func (e *Editor) completionProvider(bs *bufferState) (string, bool) {
 	return e.host.Provider(ext.OpCompletion, bs.fileType())
 }
 
-// insertCompleteActive は、読み込んでいる client のカーソルのあるバッファ bs で、インサートモードの補完を受けるかを返す（FR-420、FR-421、FR-429）。
+// insertCompleteActive は、対象の client のカーソルのあるバッファ bs で、インサートモードの補完を受けるかを返す（FR-420、FR-421、FR-429）。
 // その client のタブのバッファで、インサートモードで、マクロとドットリピートの再生中でなく、行ごとの同時の入力の間でなく、
 // 編集を禁止しておらず、拡張機能へ送っていて、completion.enabled が真で、補完の提供者かスニペット（FR-492）があり、
 // フォーカスのあるポップアップが無いときである。
@@ -194,10 +193,10 @@ func (e session) insertCompleteActive(bs *bufferState) bool {
 	return ok
 }
 
-// insertQueryTarget は、読み込んでいる client のカーソルのあるバッファ bs が、インサートモードの補完とシグネチャ（insertsig.go）の
+// insertQueryTarget は、対象の client のカーソルのあるバッファ bs が、インサートモードの補完とシグネチャ（insertsig.go）の
 // 問い合わせを受ける場面かを返す（FR-421、FR-429）。提供者の有無は見ない。insertCompleteActive の doc の条件のうち、提供者のほかの全部である。
 func (e session) insertQueryTarget(bs *bufferState) bool {
-	if bs == nil || bs != e.cur || bs.popup || bs.owner != e.view || (e.float != nil && e.float.focused) {
+	if bs == nil || bs != e.keyView() || bs.popup || bs.owner != e.view || (e.float != nil && e.float.focused) {
 		return false
 	}
 	st := bs.state
@@ -207,7 +206,7 @@ func (e session) insertQueryTarget(bs *bufferState) bool {
 	return bs.option(option.CompletionEnabled).Bool()
 }
 
-// insertState は、読み込んでいる client の補完の状態を、バッファ bs のものとして返す。無いか別のバッファのものなら作り直す。
+// insertState は、対象の client の補完の状態を、バッファ bs のものとして返す。無いか別のバッファのものなら作り直す。
 func (e session) insertState(bs *bufferState) *insertCompletion {
 	ic := e.icomp
 	if ic != nil && ic.bs == bs {
@@ -218,9 +217,9 @@ func (e session) insertState(bs *bufferState) *insertCompletion {
 	}
 	cur := bs.state.Cursor()
 	ic = &insertCompletion{bs: bs, line: cur.Line, lineVersion: bs.buf.Version()}
-	opts := insertCompleteOptions
+	opts, ed := insertCompleteOptions, e.Editor // opts は状態と一緒に残るので、session を持たせない
 	opts.Local = func(text string, at int, invoked bool) []complete.Item {
-		ic.snips = e.snippetTable(bs)
+		ic.snips = ed.snippetTable(bs)
 		if ic.snips == nil || !ic.localOn {
 			return nil
 		}
@@ -271,14 +270,14 @@ func shiftLine(bs *bufferState, line int, version uint64) (int, bool) {
 	return p.Line, !inside
 }
 
-// insertCompleteAfterKey は、読み込んでいる client のキーの処理の後に、カーソルの行の中身かカーソルが変わっていれば補完を決め直す
+// insertCompleteAfterKey は、対象の client のキーの処理の後に、カーソルの行の中身かカーソルが変わっていれば補完を決め直す
 // （FR-420、FR-422）。補完を受けていなければ一覧を閉じる。カーソルが別の行へ移ったら、一覧を閉じて、その行の中身を最後に見た中身として
 // 覚える（その行では次のキーまで問い合わせない。PR #681 のレビューの推奨 3）。
 // completion.auto が偽なら、<C-@> で始めた補完の続き（一覧を出しているか、答えを待っている）のときだけ問い合わせ直す。
 //
 // req: FR-420, FR-421, FR-422, FR-429
 func (e session) insertCompleteAfterKey() {
-	bs := e.cur
+	bs := e.keyView()
 	active := e.insertCompleteActive(bs)
 	ic := e.icomp
 	if ic == nil && !active {
@@ -362,7 +361,7 @@ func extTrigger(t complete.Trigger) ext.CompletionTrigger {
 // その client の補完がもう別のものか、最後に送った問い合わせの答えでなければ捨てる。失敗した答え（誤り、OK が false）なら一覧を閉じる。
 // 送った後にカーソルの行の中身かカーソルが変わっていれば捨てる（変わるたびに次を送っているので、その答えを待つ）。
 // ext.CompletionItem.Validate を通らない候補はログに残して捨てる。ext.MaxCompletionItems 個を超える答えは先頭だけを使い、
-// 「候補は途中まで」として扱う。読み込んでいる client で呼ぶ（withView）。
+// 「候補は途中まで」として扱う。
 //
 // req: FR-420, FR-422
 func (e session) insertCompleted(t insertCompleteTag, r *exthost.QueryResult) {
@@ -429,7 +428,7 @@ func isCancelled(err error) bool {
 // codeRequestCancelled は、取り消した問い合わせへの拡張機能の応答の誤りの番号（LSP と同じ -32800）である（ext/server の completion.go）。
 const codeRequestCancelled = -32800
 
-// insertMenuShown は、読み込んでいる client で、バッファ bs の補完の一覧を出しているかを返す。
+// insertMenuShown は、対象の client で、バッファ bs の補完の一覧を出しているかを返す。
 func (e session) insertMenuShown(ic *insertCompletion, bs *bufferState) bool {
 	if ic == nil || ic.bs != bs || ic.waiting || !e.insertCompleteActive(bs) {
 		return false
@@ -530,7 +529,7 @@ func (ic *insertCompletion) changedBeforeAccept(k editcmd.Key) bool {
 // （基本設計 6.3 の 2/2 の「説明の表示」。答えは説明の窓と、確定のときの追加の編集に使う。FR-425、FR-427）。
 // 選んでいる候補のほかの、答えを待っている解決は取り消して忘れる。選ぶ候補を替え続けても（<Tab> を押し続ける）答えを待つ解決は
 // 1 つまでで、取り消した解決の答えが後から届いても使わない（insertResolved）。答えの届いた解決は、一覧を閉じるか答えが替わるまで覚え、
-// 同じ候補を選び直しても送り直さない。最後に、説明の窓を決め直す（syncInsertDoc）。読み込んでいる client で呼ぶ。
+// 同じ候補を選び直しても送り直さない。最後に、説明の窓を決め直す（syncInsertDoc）。
 //
 // req: FR-425, FR-427
 func (e session) resolveSelected(ic *insertCompletion) {
@@ -582,6 +581,7 @@ func (e session) sendResolve(ic *insertCompletion, key resolveKey) *resolveEntry
 }
 
 // insertResolved は、completion/resolve の答え r を、問い合わせた候補に覚える（FR-425）。覚えた解決がもう捨てたものなら捨てる。
+// 問い合わせた client（t.c）の session で呼ぶ。client が外れた後に届いた答えでも呼ぶ。
 // 確定した候補の答えを待っていれば、候補を入れる（finishResolveWait）。答えが ext.CompletionResolveResult.Validate を通らなければ、
 // OK が偽の答えと同じに扱い、その候補の確定では「追加の編集を当てられなかった」を知らせる（#679）。
 // 確定を待っていなければ、説明の窓を決め直す（選んでいる候補の答えなら出す。syncInsertDoc）。
@@ -606,12 +606,12 @@ func (e session) insertResolved(t insertResolveTag, r *exthost.QueryResult) {
 			e.log.Warn("completion/resolve が失敗した", "extension", r.Extension, "err", r.Err)
 		}
 	}
-	if w := t.c.resolveWait; w != nil && w.ic == t.ic && w.plan.ans.seq == t.key.seq && w.plan.item.ID == t.key.id {
+	if w := e.view.resolveWait; w != nil && w.ic == t.ic && w.plan.ans.seq == t.key.seq && w.plan.item.ID == t.key.id {
 		e.finishResolveWait(w, false)
 		return
 	}
-	if t.c.attached() {
-		e.syncInsertDoc(t.c, t.ic) // 選んでいる候補の答えなら、説明の窓に出す（FR-427）
+	if e.view.attached() {
+		e.syncInsertDoc(e.view, t.ic) // 選んでいる候補の答えなら、説明の窓に出す（FR-427）
 	}
 }
 
@@ -695,26 +695,26 @@ func completionInsertText(s string) string {
 
 // startResolveWait は、確定した候補の解決の答えを、resolveTimeout まで待ち始める（FR-425）。
 func (e session) startResolveWait(ic *insertCompletion, bs *bufferState, plan acceptPlan) {
-	c, stop := e.view, e.stop
-	w := &resolveWait{c: c, ic: ic, bs: bs, plan: plan}
+	ed, c, stop := e.Editor, e.view, e.stop
+	w := &resolveWait{ic: ic, bs: bs, plan: plan}
 	ic.waiting = true
 	c.resolveWait = w
 	w.timer = time.AfterFunc(resolveTimeout, func() {
-		defer e.recoverPanic()
+		defer ed.recoverPanic()
 		select {
-		case e.inspect <- func() { e.finishResolveWait(w, true) }:
+		case ed.inspect <- func() { ed.on(c).finishResolveWait(w, true) }:
 		case <-stop:
 		}
 	})
 }
 
-// finishResolveWait は、解決の待ち w を終え、候補を入れてから、列に残していたキーと止めていた入力を続ける（FR-425）。
+// finishResolveWait は、対象の client の、解決の待ち w を終え、候補を入れてから、列に残していたキーと止めていた入力を続ける（FR-425）。
 // timedOut なら、期限を過ぎたので、解決の答えを待たずに一覧の候補のまま入れ、後から届く答えは捨てる。
 // 待つ間に client が外れたか、バッファかモードが替わっていれば、確定をやめる。
 //
 // req: FR-425, FR-426
 func (e session) finishResolveWait(w *resolveWait, timedOut bool) {
-	c := w.c
+	c := e.view
 	if c.resolveWait != w {
 		return
 	}
@@ -736,7 +736,7 @@ func (e session) finishResolveWait(w *resolveWait, timedOut bool) {
 	w.ic.dropResolves()
 	bs := w.bs
 	switch {
-	case e.icomp != w.ic || e.cur != bs || bs.state.Mode() != command.ModeInsert:
+	case e.icomp != w.ic || e.keyView() != bs || bs.state.Mode() != command.ModeInsert:
 		bs.state.DropRecordedTail(w.plan.record)
 		e.setCompletionNotice(noticeAborted, "")
 	default:
@@ -974,7 +974,7 @@ func inBuffer(b *buffer.Buffer, p buffer.Position) bool {
 	return p.Line >= 0 && p.Line < b.LineCount() && p.Byte >= 0 && p.Byte <= len(b.Line(p.Line))
 }
 
-// offscreenEdits は、当てる追加の編集 edits（降順に並んだもの）のうち、読み込んでいる client の表示領域（直前に描いた、見えている
+// offscreenEdits は、当てる追加の編集 edits（降順に並んだもの）のうち、対象の client の表示領域（直前に描いた、見えている
 // 最初の行から最後の行まで）の外に当たったものがあれば、知らせの本文（「3 行目に 1 行足した」の形。複数なら最初の行と、足し引きした
 // 行の数の合計）を返す。表示領域の中だけなら空である（FR-436）。
 //
@@ -1014,10 +1014,10 @@ func (e session) offscreenEdits(edits []buffer.Edit) string {
 // 補足の欄（label_description）が 30 列までだが、100 列の画面に種類の欄まで収めるため、名前の欄を狭くした。
 const insertMenuMaxItemWidth = 40
 
-// uiInsertMenu は、読み込んでいる client のインサートモードの補完の一覧の描画の入力を作る。出していなければ nil である。
+// uiInsertMenu は、対象の client のインサートモードの補完の一覧の描画の入力を作る。出していなければ nil である。
 func (e session) uiInsertMenu() *ui.CompletionMenu {
 	ic := e.icomp
-	bs := e.cur
+	bs := e.keyView()
 	if !e.insertMenuShown(ic, bs) {
 		return nil
 	}

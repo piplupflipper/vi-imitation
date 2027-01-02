@@ -25,6 +25,7 @@ import (
 // レジスターの一覧の窓、キーマップの途中の状態）は client ごとに持つ。置き場所は、client ごとの clientView.v だけである。
 // Editor は、扱う client の clientView.v を指すポインターを埋め込む。ポインターを client のものに替えることを「読み込む」と呼ぶ
 // （switchView）。e.cur のような Editor の欄の参照は、読み込んでいる client の状態を読み書きする。
+// 1 つの client を対象にする処理は、対象を後から替えない受け手（session.go の session）へ移していて、今は両方がある。
 //
 // キーを処理するときは、そのキーの client を読み込み（useClient）、操作中の client（op）にする。
 // 拡張機能のイベント（editor/open など）は、操作中の client の状態で処理する。

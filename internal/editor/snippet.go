@@ -180,7 +180,7 @@ func (e *Editor) loadSnippets() {
 		files, problems, skipped := config.LoadSnippets(srcs)
 		tables := buildSnippetTables(files)
 		select {
-		case e.inspect <- func() { e.snippetsLoaded(tables, problems, skipped) }:
+		case e.inspect <- func() { e.here().snippetsLoaded(tables, problems, skipped) }:
 		case <-stop:
 		}
 	}()

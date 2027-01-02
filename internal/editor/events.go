@@ -71,7 +71,7 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 				e.withView(t.c, func(e session) { e.insertCompleted(t, ev) })
 			}
 		} else if t, ok := ev.Tag.(insertResolveTag); ok {
-			e.insertResolved(t, ev) // インサートモードの補完の候補の解決（insertcomplete.go。FR-425）
+			e.on(t.c).insertResolved(t, ev) // インサートモードの補完の候補の解決（insertcomplete.go。FR-425）
 		} else if t, ok := ev.Tag.(breakpointTag); ok {
 			e.breakpointApplied(t, ev) // ブレークポイントを足し、消す口の中継（breakpoint.go。FR-443）
 		} else if t, ok := ev.Tag.(debugRunTag); ok {

@@ -95,7 +95,7 @@ func (e *Editor) signatureProvider(bs *bufferState) (string, bool) {
 	return e.host.Provider(ext.OpSignatureHelp, bs.fileType())
 }
 
-// signatureActive は、読み込んでいる client のカーソルのあるバッファ bs で、シグネチャを問い合わせて出すかを返す（FR-428、FR-435）。
+// signatureActive は、対象の client のカーソルのあるバッファ bs で、シグネチャを問い合わせて出すかを返す（FR-428、FR-435）。
 // 補完の問い合わせを受ける場面（insertQueryTarget。インサートモードで、再生中でなく、completion.enabled が真、など）で、
 // completion.signature が真で、シグネチャの提供者があるときである。
 func (e session) signatureActive(bs *bufferState) bool {
@@ -106,14 +106,14 @@ func (e session) signatureActive(bs *bufferState) bool {
 	return ok
 }
 
-// insertSignatureAfterKey は、読み込んでいる client のキーの処理の後に、カーソルの行の中身かカーソルが変わっていれば、シグネチャを
+// insertSignatureAfterKey は、対象の client のキーの処理の後に、カーソルの行の中身かカーソルが変わっていれば、シグネチャを
 // 問い合わせるか閉じる（FR-428。パッケージの上の節）。問い合わせを受けない場面なら、窓を閉じて状態を捨てる。
 // インサートモードに入ったキーの後は、カーソルの前が語の文字でも空白でもない文字なら character で問い合わせる。別のバッファへ移った
 // キーの後は、そのときの中身を最後に見た中身として覚えるだけで問い合わせない。
 //
 // req: FR-428, FR-435
 func (e session) insertSignatureAfterKey() {
-	bs := e.cur
+	bs := e.keyView()
 	s := e.isig
 	if !e.signatureActive(bs) {
 		if s != nil {
@@ -207,7 +207,7 @@ func (e session) requestSignature(s *insertSignature, bs *bufferState, trig ext.
 
 // insertSignatureAnswered は、signatureHelp/request の答え r を、問い合わせた client の窓（t.s）に当てる（FR-428）。
 // その client の窓がもう別のものか、最後に送った問い合わせの答えでなければ捨てる（取り消した問い合わせの答えが後から届いても出さない）。
-// カーソルの行が替わった後に届いた答えも捨てる。答えが空、誤り、検査を通らない答えなら窓を閉じる。読み込んでいる client で呼ぶ（withView）。
+// カーソルの行が替わった後に届いた答えも捨てる。答えが空、誤り、検査を通らない答えなら窓を閉じる。
 //
 // req: FR-428
 func (e session) insertSignatureAnswered(t insertSigTag, r *exthost.QueryResult) {
@@ -250,10 +250,10 @@ func (e session) insertSignatureAnswered(t insertSigTag, r *exthost.QueryResult)
 	}
 }
 
-// uiSignature は、読み込んでいる client のシグネチャの窓の描画の入力を作る。出さなければ nil である。
+// uiSignature は、対象の client のシグネチャの窓の描画の入力を作る。出さなければ nil である。
 func (e session) uiSignature() *ui.Signature {
 	s := e.isig
-	bs := e.cur
+	bs := e.keyView()
 	if s == nil || s.shown == nil || s.bs != bs || !e.signatureActive(bs) {
 		return nil
 	}
