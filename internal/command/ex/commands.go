@@ -1,6 +1,7 @@
 package ex
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -43,10 +44,25 @@ type command struct {
 	bar    barKind
 	// complete は、コマンドラインの補完（Complete。FR-195）で、引数の位置に何を補うかである。
 	complete argKind
-	run      func(c *execCtx, inv *invocation) error
-	// operation は、キーからも呼べる操作を呼ぶだけのコマンドの、操作の ID である。run の代わりに書く（run は init が runOperation で埋める）。
+	// run は、コマンドの実装である。operation を書く行では省く。
+	run func(c *execCtx, inv *invocation) error
+	// operation は、キーからも呼べる操作を呼ぶだけのコマンドの、操作の ID である。run の代わりに書き、exec が操作を呼ぶ。
+	// Ex コマンドから操作を指す書き方は、これだけである。internal/command は、ここに書いた ID（OperationIDs）が呼べる操作かを、表を作るときに確かめる。
 	// 書けるのは、本文もカーソルも変えず、失敗しない操作だけである（理由は ActionOperation）。
 	operation string
+}
+
+// exec は、コマンドを実行する。operation を書いた行では、引数を取らずに、操作を実行する動作を返す。
+// 構文（名前、省略形、"!"、範囲）はこのパッケージの表が持ち、操作の実装と性質は、操作を登録したパッケージ（internal/command の operationRows）が持つ。
+func (cmd *command) exec(c *execCtx, inv *invocation) error {
+	if cmd.operation == "" {
+		return cmd.run(c, inv)
+	}
+	if err := noArg(inv); err != nil {
+		return err
+	}
+	c.actions = append(c.actions, Action{Kind: ActionOperation, Operation: editcmd.Ref{ID: cmd.operation}})
+	return nil
 }
 
 // invocation は、解析したコマンドの呼び出しである。
@@ -136,9 +152,9 @@ func init() {
 		// コマンドは :! と同じく "|" を含めて行末までなので barNone にする。:! と同じく :g の中では使えない。
 		{name: terminalPopupName, min: len(terminalPopupName), rng: rangeNone, bar: barNone, run: runTerminalPopup},
 	}
-	for i := range commands {
-		if c := &commands[i]; c.operation != "" {
-			c.run = runOperation(c.operation)
+	for _, c := range commands {
+		if (c.run == nil) == (c.operation == "") {
+			panic(fmt.Sprintf("Ex コマンドの表の %s に、run と operation のどちらか 1 つだけを書いていない", c.name))
 		}
 	}
 }
@@ -348,18 +364,6 @@ func runRegisters(c *execCtx, inv *invocation) error {
 	}
 	c.actions = append(c.actions, Action{Kind: ActionRegisterList})
 	return nil
-}
-
-// runOperation は、キーからも呼べる操作 id を、引数を取らずに実行するコマンドの関数を返す。
-// 構文（名前、省略形、"!"、範囲）はこのパッケージの表が持ち、操作の実装と性質は、操作を登録したパッケージ（internal/command の operations）が持つ。
-func runOperation(id string) func(c *execCtx, inv *invocation) error {
-	return func(c *execCtx, inv *invocation) error {
-		if err := noArg(inv); err != nil {
-			return err
-		}
-		c.actions = append(c.actions, Action{Kind: ActionOperation, Operation: editcmd.Ref{ID: id}})
-		return nil
-	}
 }
 
 // runBufferList は :ls と :buffers を実行する。一覧は、バッファを持つ呼び出し側が作る。

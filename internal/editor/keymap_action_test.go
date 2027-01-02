@@ -42,7 +42,7 @@ func runInsertCases(t *testing.T, km *input.Keymap, cases []insertCase) {
 			}
 		}
 		buf := buffer.New(strings.Join(lines, "\n") + "\n")
-		st := command.New(buf, input.NewParser(km))
+		st := command.New(buf, input.NewParser(km), commandOperations())
 		st.SetCursor(at)
 		for _, k := range editcmd.MustParseKeys(tc.keys) {
 			st.Feed(k)
@@ -209,7 +209,7 @@ func TestInsertDeleteWordFromRegisterText(t *testing.T) {
 		{"A\x15x\x1b", `"ay$j@au`, "abc def", "1:6"},
 	} {
 		buf := buffer.New(tc.line + "\nabc def\n")
-		st := command.New(buf, input.NewParser(emacsKeymap(t)))
+		st := command.New(buf, input.NewParser(emacsKeymap(t)), commandOperations())
 		for _, k := range editcmd.MustParseKeys(tc.keys) {
 			st.Feed(k)
 		}
@@ -322,7 +322,7 @@ func TestInsertActionIDs(t *testing.T) {
 			table = append(table, a.ID)
 		}
 	}
-	impl := command.InsertActionIDs()
+	impl := commandOperations().InsertActionIDs()
 	slices.Sort(table)
 	slices.Sort(impl)
 	if !slices.Equal(table, impl) {

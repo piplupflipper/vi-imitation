@@ -386,7 +386,7 @@ func setupKeymap(t *testing.T, text string, km *input.Keymap) *State {
 		after, before = before, ""
 	}
 	lines := strings.Split(before, "\n")
-	s := New(newBuffer(before+after), input.NewParser(km))
+	s := New(newBuffer(before+after), input.NewParser(km), testOperations)
 	s.SetCursor(pos(len(lines)-1, len(lines[len(lines)-1])))
 	return s
 }

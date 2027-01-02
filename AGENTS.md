@@ -43,7 +43,7 @@
 | すべての変更（PR を作る前） | `make check` |
 | `req:` の注釈、注釈のあるファイルの行数、要件の表の文 | `make progress` |
 | 設定、操作、Ex コマンド、拡張機能 API | `make docs` |
-| 操作（`internal/command` の `operations` と、`internal/input` の `Actions`） | `go test ./internal/editor -run TestActionIDDoc` |
+| 操作（`internal/command` の `operationRows` と、`internal/input` の `Actions`） | `go test ./internal/editor -run TestActionIDDoc` |
 | 使い方の文書（`docs/usage/` と、目次の `docs/usage.md`）の見出しと説明の文 | `go test ./docs ./internal/editor ./internal/ui` |
 | 文書（`docs/`、`.claude/skills/`、ルートの Markdown）の文章 | `make docs-lint` |
 

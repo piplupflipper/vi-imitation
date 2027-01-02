@@ -200,7 +200,7 @@ func TestSnippetMoveWant(t *testing.T) {
 //
 // req: FR-495
 func TestCharsBetween(t *testing.T) {
-	s := New(newBuffer("aé\n\nあい"), nil)
+	s := New(newBuffer("aé\n\nあい"), nil, testOperations)
 	a, b := buffer.Position{Line: 0, Byte: 1}, buffer.Position{Line: 2, Byte: 3}
 	if got := s.CharsBetween(a, b); got != 4 {
 		t.Errorf("CharsBetween = %d", got)

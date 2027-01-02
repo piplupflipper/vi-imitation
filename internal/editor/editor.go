@@ -1232,7 +1232,7 @@ func (e *Editor) newBuffer(b *buffer.Buffer, path, fileType string) *bufferState
 func (e *Editor) initState(bs *bufferState) {
 	b := bs.buf
 	bs.sent = b.Version()
-	bs.state = command.New(b, input.NewParser(e.keymap))
+	bs.state = command.New(b, input.NewParser(e.keymap), commandOperations())
 	// レジスターはバッファを切り替えるたびに TakeOver で引き継ぐので、ここでの設定は最初のバッファのものが全体に残る。
 	bs.state.Registers().SetConfig(e.cfg.Registers)
 	bs.state.Viewport = viewport{r: e.renderer}

@@ -116,7 +116,7 @@ func extKeymap(t *testing.T) *input.Keymap {
 	t.Helper()
 	km := defaultKeymap()
 	for _, b := range []input.Binding{
-		{Kind: input.BindOperator, Keys: editcmd.MustParseKeys("ys"), Ref: editcmd.Ref{Extension: "surround", ID: "add"}, TakesChar: true},
+		{Kind: input.BindOperator, Keys: editcmd.MustParseKeys("ys"), Ref: editcmd.Ref{Extension: "surround", ID: "add"}, Args: editcmd.OneChar()},
 		{Kind: input.BindMotion, Keys: editcmd.MustParseKeys("gx"), Ref: editcmd.Ref{Extension: "jump", ID: "x"}},
 		{Kind: input.BindTextObject, Keys: editcmd.MustParseKeys("il"), Ref: editcmd.Ref{Extension: "line", ID: "inner"}},
 		{Kind: input.BindTextObject, Keys: editcmd.MustParseKeys("an"), Ref: editcmd.Ref{Extension: "grow", ID: "lines"}},
@@ -148,7 +148,7 @@ func TestExtensionRepeat(t *testing.T) {
 	}
 	for _, tt := range tests {
 		ext := &fakeExt{}
-		s := New(newBuffer("ab cd ex f"), input.NewParser(extKeymap(t)))
+		s := New(newBuffer("ab cd ex f"), input.NewParser(extKeymap(t)), testOperations)
 		s.Extensions = ext
 		if err := errOf(feedKeys(s, tt.keys)); err != nil {
 			t.Errorf("%s: err = %v", tt.keys, err)
@@ -175,7 +175,7 @@ func TestExtensionFailure(t *testing.T) {
 		{"古いバージョン番号", &fakeExt{stale: true}, buffer.ErrVersionMismatch},
 		{"問い合わせ先が無い", nil, ErrNoExtensions},
 	} {
-		s := New(newBuffer("ab cd"), input.NewParser(extKeymap(t)))
+		s := New(newBuffer("ab cd"), input.NewParser(extKeymap(t)), testOperations)
 		s.Extensions = tt.ext
 		err := errOf(feedKeys(s, "ysiw)"))
 		if err == nil || tt.want != nil && !errors.Is(err, tt.want) {
@@ -202,7 +202,7 @@ func TestExtensionReplaying(t *testing.T) {
 		{"ysiw)Wqa.q@a", []bool{false, true, true}},
 	} {
 		ext := &fakeExt{}
-		s := New(newBuffer("ab cd ex f"), input.NewParser(extKeymap(t)))
+		s := New(newBuffer("ab cd ex f"), input.NewParser(extKeymap(t)), testOperations)
 		s.Extensions = ext
 		feedKeys(s, tt.keys)
 		if fmt.Sprint(ext.replays) != fmt.Sprint(tt.want) {
@@ -246,7 +246,7 @@ func TestVisualTextObjectReplaceSelection(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ext := &fakeExt{}
-			s := New(newBuffer(tt.text), input.NewParser(extKeymap(t)))
+			s := New(newBuffer(tt.text), input.NewParser(extKeymap(t)), testOperations)
 			s.Extensions = ext
 			err := errOf(feedKeys(s, tt.keys))
 			if (err != nil) != tt.err {
@@ -306,7 +306,7 @@ func TestApplyDeferred(t *testing.T) {
 	}
 	for _, tt := range tests {
 		ext := &fakeExt{deferring: true}
-		s := New(newBuffer(strings.Replace(tt.text, "|", "", 1)), input.NewParser(extKeymap(t)))
+		s := New(newBuffer(strings.Replace(tt.text, "|", "", 1)), input.NewParser(extKeymap(t)), testOperations)
 		s.Extensions = ext
 		var d *Deferred
 		for _, r := range feedKeys(s, tt.keys) {
@@ -337,7 +337,7 @@ func TestApplyDeferred(t *testing.T) {
 
 // 再生中に ErrDeferred が返った場合は、保留せずに失敗として扱い、再生を止める（FR-19）。
 func TestDeferredWhileReplaying(t *testing.T) {
-	s := New(newBuffer("ab cd"), input.NewParser(extKeymap(t)))
+	s := New(newBuffer("ab cd"), input.NewParser(extKeymap(t)), testOperations)
 	s.Extensions = &fakeExt{}
 	feedKeys(s, "ysiw)")
 	s.Extensions = alwaysDefer{}

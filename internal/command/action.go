@@ -14,122 +14,17 @@ import (
 // actionFunc は、本体の対象を取らない操作 1 つの実装である。
 type actionFunc func(s *State, cmd editcmd.Command) error
 
-// actions は、本体の対象を取らない操作のうち、操作の表（operations）に移していないものの実装の表である。キーは input の表の ID である。
-//
-// req: FR-02
+// actions は、本体の対象を取らない操作のうち、操作の表（optable.go）に移していないものの実装の表である。キーは操作の ID である。
+// 残しているのは、次の 2 種類である。どちらも、ドットリピートで繰り返さない。
+//   - 見比べの do と dp: internal/input の Parser が直接作る値で、既定のキーの表に行が無く、設定の keymap にも書けない
+//   - マウスの出来事の操作: ノーマルモードとインサートモードで実装の関数が違う
 var actions map[string]actionFunc
-
-// repeatableActions は、actions の操作のうち、ドットリピートで繰り返すものである。
-// インサートモードへ移る操作（i、a、o など）は、インサートモードを抜けた時点で記録するので、ここには入れない。
-var repeatableActions = map[string]bool{
-	"delete-char":        true,
-	"delete-char-before": true,
-	"toggle-case-char":   true,
-	"join-lines":         true,
-	"put-after":          true,
-	"put-before":         true,
-	"delete-to-line-end": true,
-	"indent-line":        true,
-	"dedent-line":        true,
-	"surround-delete":    true,
-	"surround-replace":   true,
-	"comment-line":       true,
-
-	"surround-delete-auto":  true,
-	"surround-replace-auto": true,
-
-	"join-lines-keep-spaces": true,
-
-	"increment-at-cursor": true,
-	"decrement-at-cursor": true,
-}
 
 func init() {
 	// actions の関数は State のメソッドを通して actions を参照しうるので、初期化の循環を避けて init で作る。
 	actions = map[string]actionFunc{
-		"delete-char":        actDeleteChar,
-		"delete-char-before": actDeleteCharBefore,
-		"delete-to-line-end": actShorthand("delete", editcmd.Target{Kind: editcmd.TargetMotion, Ref: editcmd.Ref{ID: "line-end"}}),
-		"change-to-line-end": actShorthand("change", editcmd.Target{Kind: editcmd.TargetMotion, Ref: editcmd.Ref{ID: "line-end"}}),
-		"substitute-line":    actShorthand("change", editcmd.Target{Kind: editcmd.TargetLine}),
-		"indent-line":        actShorthand("indent", editcmd.Target{Kind: editcmd.TargetLine}),
-		"dedent-line":        actShorthand("dedent", editcmd.Target{Kind: editcmd.TargetLine}),
-		// gcc は gc の行単位の対象に当たる（Neovim の gcc は gc_。3gcc は 3 行）。ドットリピートには省略形の値のまま記録する。
-		// req: FR-169
-		"comment-line": actShorthand("comment", editcmd.Target{Kind: editcmd.TargetLine}),
-		// 囲みを消す、替える（surround.go）。-auto は sdb と srb である（FR-485）。
-		"surround-delete":       actSurroundDelete(false),
-		"surround-delete-auto":  actSurroundDelete(true),
-		"surround-replace":      actSurroundReplace(false),
-		"surround-replace-auto": actSurroundReplace(true),
-
-		"yank-line": actShorthand("yank", editcmd.Target{Kind: editcmd.TargetLine}),
-		// Y の y$ は、D の d$ と同じく回数を y$ の回数として渡す（3Y は 3y$）。
-		// req: FR-146
-		"yank-to-line-end":  actShorthand("yank", editcmd.Target{Kind: editcmd.TargetMotion, Ref: editcmd.Ref{ID: "line-end"}}),
-		"toggle-case-char":  actToggleCase,
-		"join-lines":        actJoin(true),
-		"put-after":         actPut(true),
-		"put-before":        actPut(false),
-		"put-older":         actPutCycle(true),
-		"put-newer":         actPutCycle(false),
-		"open-below":        actOpen(true),
-		"open-above":        actOpen(false),
-		"insert":            actInsert,
-		"append":            actInsert,
-		"insert-line-start": actInsert,
-		"append-line-end":   actInsert,
-		"undo":              actUndo(false),
-		"redo":              actUndo(true),
-		"command-line":      actCommandLine,
-		"visual":            actVisual(ModeVisual),
-		"visual-line":       actVisual(ModeVisualLine),
-		"visual-swap":       actVisualSwap,
-		"visual-reselect":   actVisualReselect,
-		"select-all":        actSelectAll,
-		"page-up":           actPage(false),
-		// スクロールの操作（FR-173。scroll.go）。
-		"half-page-down":                      actHalfPage(true),
-		"half-page-up":                        actHalfPage(false),
-		"scroll-line-down":                    actScrollLine(true),
-		"scroll-line-up":                      actScrollLine(false),
-		"scroll-cursor-top":                   actScrollCursor(scrollCursorTop, false),
-		"scroll-cursor-top-first-nonblank":    actScrollCursor(scrollCursorTop, true),
-		"scroll-cursor-center":                actScrollCursor(scrollCursorCenter, false),
-		"scroll-cursor-center-first-nonblank": actScrollCursor(scrollCursorCenter, true),
-		"scroll-cursor-bottom":                actScrollCursor(scrollCursorBottom, false),
-		"scroll-cursor-bottom-first-nonblank": actScrollCursor(scrollCursorBottom, true),
-		// 折りたたみの開閉（FR-467。fold.go）。
-		"fold-toggle":          actFold(foldToggle),
-		"fold-close":           actFold(foldClose),
-		"fold-open":            actFold(foldOpen),
-		"fold-close-recursive": actFold(foldCloseRecurse),
-		"fold-open-recursive":  actFold(foldOpenRecurse),
-		"fold-close-all":       actFoldAll(true),
-		"fold-open-all":        actFoldAll(false),
-
-		"jump-older":       actJump(-1),
-		"jump-newer":       actJump(1),
-		"alternate-buffer": actAlternate,
-		"tab-next":         actTab(1),
-		"tab-prev":         actTab(-1),
-		"diff-next":        actDiff(ex.DiffNext),
-		"diff-prev":        actDiff(ex.DiffPrev),
-		"diff-obtain":      actDiff(ex.DiffObtain),
-		"diff-put":         actDiff(ex.DiffPut),
-
-		"diff-fold-unchanged": actDiff(ex.DiffFoldUnchanged),
-
-		"popup-focus": actPopupFocus,
-		// * と # は、移らずに検索のパターンと向きを決める（FR-139。search.go）。
-		"search-word-forward":  actSearchWord(false),
-		"search-word-backward": actSearchWord(true),
-
-		// gJ（FR-340）。J（join-lines）と違い、空白を足さず消さずにつなぐ。
-		"join-lines-keep-spaces": actJoin(false),
-		// 数値、日付、語の増減（FR-477。increment.go）。
-		"increment-at-cursor": actIncrement(1),
-		"decrement-at-cursor": actIncrement(-1),
+		"diff-obtain": actDiff(ex.DiffObtain),
+		"diff-put":    actDiff(ex.DiffPut),
 	}
 	// マウスの出来事の操作（FR-181〜FR-183。mouse.go）。インサートモードでも同じ ID で引く（insertActions）。
 	for id := range mouseActions {
@@ -163,11 +58,11 @@ func (s *State) action(cmd editcmd.Command) error {
 	if !cmd.Action.Builtin() {
 		return s.extAction(cmd)
 	}
-	if op, ok := lookupOperation(cmd.Action); ok {
-		return op.run(s, cmd)
+	f := actions[cmd.Action.ID]
+	if op, ok := s.ops.lookup(cmd.Action); ok {
+		f = op.impl.action
 	}
-	f, ok := actions[cmd.Action.ID]
-	if !ok {
+	if f == nil {
 		return failf("unknown action %q", cmd.Action.ID)
 	}
 	return f(s, cmd)
@@ -586,37 +481,43 @@ func actOpen(below bool) actionFunc {
 	}
 }
 
-// linePlacements は、行ごとに入力の位置を置く操作（I と A）の、行の中の位置の決め方である（FR-141）。
-// キーは input の表の ID、値は行のテキストから入力を始めるバイトの位置を返す関数である。
-// I は行の最初の空白でない文字の前（空白だけの行と空の行では行末）、A は行末である。
-var linePlacements = map[string]func(line string) int{
-	"insert-line-start": func(line string) int { return len(line) - len(strings.TrimLeft(line, " \t")) },
-	"append-line-end":   func(line string) int { return len(line) },
-}
-
-// actInsert は、i、a、I、A である。入力の位置を置いてインサートモードへ移る。
-// i と a は、カーソルの前と後の 1 つの位置である。
-//
-// I と A は、行の範囲（insertLines）の各行に、linePlacements の決め方で位置を 1 つずつ置き（lineSites）、
-// すべての位置に同時に入力する（startInsertAt）。ノーマルモードでは範囲がカーソルの行だけなので、位置は 1 つで普段のインサートモードになる。
-// ビジュアルモードでは選んだ行のすべてに置く。文字単位と行単位で同じ規則で、モードでは分けない。
-//
-// req: FR-141
-func actInsert(s *State, cmd editcmd.Command) error {
-	first, last, size := s.insertLines()
-	place, perLine := linePlacements[cmd.Action.ID]
-	if !perLine {
-		if cmd.Action.ID == "append" {
+// actInsert は、i と a（after が true）である。カーソルの前か後の 1 つの位置から入力するインサートモードへ移る。
+func actInsert(after bool) actionFunc {
+	return func(s *State, cmd editcmd.Command) error {
+		if after {
 			s.cursor.Byte = nextChar(s.line(s.cursor.Line), s.cursor.Byte)
 		}
 		s.startInsert(cmd, max(cmd.Count, 1))
 		return nil
 	}
-	s.startInsertAt(cmd, max(cmd.Count, 1), s.lineSites(first, last, place))
-	if s.repeatLines.lines == 0 { // . の中では、もう入力を終えて、繰り返した大きさを記録している
-		s.insert.lines = size
+}
+
+// linePlacement は、行ごとに入力の位置を置く操作（I と A）の、行の中の位置の決め方である（FR-141）。
+// 行のテキストから、入力を始めるバイトの位置を返す。
+type linePlacement func(line string) int
+
+// atFirstNonBlank は、行の最初の空白でない文字の前（空白だけの行と空の行では行末）である（I）。
+func atFirstNonBlank(line string) int { return len(line) - len(strings.TrimLeft(line, " \t")) }
+
+// atLineEnd は、行末である（A）。
+func atLineEnd(line string) int { return len(line) }
+
+// actInsertLines は、I と A である。入力の位置を置いてインサートモードへ移る。
+//
+// 行の範囲（insertLines）の各行に、place の決め方で位置を 1 つずつ置き（lineSites）、
+// すべての位置に同時に入力する（startInsertAt）。ノーマルモードでは範囲がカーソルの行だけなので、位置は 1 つで普段のインサートモードになる。
+// ビジュアルモードでは選んだ行のすべてに置く。文字単位と行単位で同じ規則で、モードでは分けない。
+//
+// req: FR-141
+func actInsertLines(place linePlacement) actionFunc {
+	return func(s *State, cmd editcmd.Command) error {
+		first, last, size := s.insertLines()
+		s.startInsertAt(cmd, max(cmd.Count, 1), s.lineSites(first, last, place))
+		if s.repeatLines.lines == 0 { // . の中では、もう入力を終えて、繰り返した大きさを記録している
+			s.insert.lines = size
+		}
+		return nil
 	}
-	return nil
 }
 
 // insertLines は、インサートモードへ移る操作が入力の位置を置く行の範囲と、. のために記録するその大きさを返す（FR-141）。

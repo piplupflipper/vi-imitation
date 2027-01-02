@@ -99,7 +99,7 @@ Vim 9.1 は、`/\(` の E54 の後も解く（[`vim-differences.md`](../vim-diff
 `*` と `#`（FR-139）は、カーソルの単語に全体で一致するパターン（`target.WordPattern`）と向きを、直前の検索にする操作である。
 記録には、`/` と同じ `command.State.SetLastSearch` を使い、ID で分岐して特別に扱うことはしない。
 
-`*` と `#` は、対象を取らない操作の表（`internal/input` の `builtinActions`）にある。
+`*` と `#` は、対象を取らない操作である（既定のキーは `internal/input` の `builtinActions`、宣言と実装は `internal/command` の `operationRows`）。
 カーソルを動かさないので、モーションの表には無い。
 ID は `search-word-forward` と `search-word-backward` である。
 利用者の設定が壊れないように、この ID は変更しない。

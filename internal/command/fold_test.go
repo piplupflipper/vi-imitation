@@ -18,7 +18,7 @@ func foldState() (*State, *fold.Table) {
 	for i := 1; i <= 18; i++ {
 		lines = append(lines, fmt.Sprintf("l%02d abcdefghij", i))
 	}
-	s := New(newBuffer(strings.Join(lines, "\n")), input.NewParser(defaultKeymap()))
+	s := New(newBuffer(strings.Join(lines, "\n")), input.NewParser(defaultKeymap()), testOperations)
 	t := &fold.Table{}
 	t.Set("x", []fold.Span{{Start: 2, End: 12}, {Start: 3, End: 6}, {Start: 7, End: 10}, {Start: 13, End: 16}}, 18)
 	s.Folds = func() *fold.Table { return t }
@@ -100,7 +100,7 @@ func TestFoldKeysNoFold(t *testing.T) {
 			t.Errorf("%s の後のモード = %v", keys, s.mode)
 		}
 	}
-	s := New(newBuffer("a\nb"), input.NewParser(defaultKeymap()))
+	s := New(newBuffer("a\nb"), input.NewParser(defaultKeymap()), testOperations)
 	for _, r := range feedKeys(s, "zMzR") {
 		if r.Err != nil {
 			t.Errorf("範囲の無いバッファの zM と zR = %v", r.Err)
@@ -174,7 +174,7 @@ func TestFoldVertical(t *testing.T) {
 		}
 	}
 	// 最後の行が閉じた範囲の中にあれば、残る行が一番下である。
-	s := New(newBuffer("a\nb\nc\nd"), input.NewParser(defaultKeymap()))
+	s := New(newBuffer("a\nb\nc\nd"), input.NewParser(defaultKeymap()), testOperations)
 	tb := &fold.Table{}
 	tb.Set("x", []fold.Span{{Start: 1, End: 4}}, 4)
 	tb.CloseAll()
@@ -235,7 +235,7 @@ func BenchmarkFoldDown(b *testing.B) {
 	text := strings.Repeat("\tfunc example() string { return \"abc\" } // comment\n", 10000)
 	for _, name := range []string{"none", "open", "closed"} {
 		b.Run(name, func(b *testing.B) {
-			s := New(buffer.New(text), input.NewParser(defaultKeymap()))
+			s := New(buffer.New(text), input.NewParser(defaultKeymap()), testOperations)
 			if name != "none" {
 				t := &fold.Table{}
 				t.Set("x", spans, 10000)

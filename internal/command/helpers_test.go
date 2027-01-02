@@ -6,14 +6,17 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/input"
 )
 
-// operationTable は、このパッケージが登録した操作の表を返す。
-func operationTable() *editcmd.Table {
-	t, err := editcmd.NewTable(Operations()...)
+// testOperations は、このパッケージの操作の表である。すべてのテストの State で共有する。
+var testOperations = func() *Operations {
+	ops, err := NewOperations()
 	if err != nil {
 		panic(err)
 	}
-	return t
-}
+	return ops
+}()
+
+// operationTable は、このパッケージが登録した操作の宣言の表を返す。
+func operationTable() *editcmd.Table { return testOperations.Table() }
 
 // defaultKeymap は、本体の既定のキーマップを返す。
 func defaultKeymap() *input.Keymap { return input.DefaultKeymap(operationTable()) }

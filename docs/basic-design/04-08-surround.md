@@ -36,7 +36,7 @@
 vim-sandwich は、`sd` の後に時間切れ（`'timeoutlen'`）になると、続く `b` を文字の `b` の囲みとして読む。
 文字の `b` の囲みを消すには、`sdib<CR>b<CR>` と打つ。
 
-`sa` の前の回数は、対象の回数に掛けずに、囲みの文字を聞く数にする（FR-487、`internal/input` の `SurroundsByCount`）。
+`sa` の前の回数は、対象の回数に掛けずに、囲みの文字を聞く数にする（FR-487、`internal/editcmd` の `SurroundsByCount`）。
 `2saiw([` は `[(foo)]` で、先に打った文字が内側になる。
 囲みの文字の途中の `<Esc>` は、それまでの文字を含めて全体を取り消す。
 

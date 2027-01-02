@@ -238,7 +238,7 @@ func (f *switchExt) Action(editcmd.Ref, *buffer.Buffer, ActionQuery, QueryInfo) 
 //
 // req: FR-05, FR-57
 func TestReplayHandoff(t *testing.T) {
-	s := New(newBuffer("ab\ncd"), input.NewParser(extKeymap(t)))
+	s := New(newBuffer("ab\ncd"), input.NewParser(extKeymap(t)), testOperations)
 	s.Extensions = &switchExt{}
 	s.registers.Set('a', Register{Text: "xgDx"})
 	s.registers.Set('b', Register{Text: "@aj"})
@@ -250,7 +250,7 @@ func TestReplayHandoff(t *testing.T) {
 	if got := s.buf.Text(); got != "b\ncd" {
 		t.Errorf("移る前: text = %q", got)
 	}
-	o := New(newBuffer("123\n456\n789"), input.NewParser(extKeymap(t)))
+	o := New(newBuffer("123\n456\n789"), input.NewParser(extKeymap(t)), testOperations)
 	o.registers = s.registers
 	o.Extensions = &switchExt{}
 	// 残りは @a の x、@a の終わりの印、@b の j、@b の 2 回目、@b の終わりの印。
@@ -487,7 +487,7 @@ func TestMacroDotRepeatInsert(t *testing.T) {
 // req: FR-57
 func TestReplayHandoffDot(t *testing.T) {
 	segs := func() []ReplaySegment {
-		s := New(newBuffer("ab\ncd"), input.NewParser(extKeymap(t)))
+		s := New(newBuffer("ab\ncd"), input.NewParser(extKeymap(t)), testOperations)
 		s.Extensions = &switchExt{}
 		s.registers.Set('a', Register{Text: "xgDx"})
 		s.registers.Set('b', Register{Text: "@aj"})
@@ -505,7 +505,7 @@ func TestReplayHandoffDot(t *testing.T) {
 		{"失敗", "123", segs(), "2@b"},
 	}
 	for _, tt := range tests {
-		o := New(newBuffer(tt.text), input.NewParser(extKeymap(t)))
+		o := New(newBuffer(tt.text), input.NewParser(extKeymap(t)), testOperations)
 		o.registers.Set('a', Register{Text: "xgDx"})
 		o.registers.Set('b', Register{Text: "@aj"})
 		o.Extensions = &fakeExt{}

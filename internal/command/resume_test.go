@@ -100,13 +100,13 @@ func TestResumeReplay(t *testing.T) {
 	}
 	for _, tt := range tests {
 		// 問い合わせのたびに待つ実装での結果を、期待値にする。
-		sync := New(newBuffer(tt.text), input.NewParser(extKeymap(t)))
+		sync := New(newBuffer(tt.text), input.NewParser(extKeymap(t)), testOperations)
 		sync.Extensions = &fakeExt{}
 		syncRes := feedKeys(sync, tt.record+tt.play)
 		wantErr := syncRes[len(syncRes)-1].Err
 
 		inner := &fakeExt{}
-		s := New(newBuffer(tt.text), input.NewParser(extKeymap(t)))
+		s := New(newBuffer(tt.text), input.NewParser(extKeymap(t)), testOperations)
 		s.Extensions = inner
 		for _, r := range feedKeys(s, tt.record) {
 			if r.Err != nil {
@@ -157,7 +157,7 @@ func TestResumeReplayStops(t *testing.T) {
 		{"バッファが変わった", "x", nil, ErrStale},
 	} {
 		inner := &fakeExt{}
-		s := New(newBuffer("ab\ncd"), input.NewParser(extKeymap(t)))
+		s := New(newBuffer("ab\ncd"), input.NewParser(extKeymap(t)), testOperations)
 		s.Extensions = inner
 		feedKeys(s, "qagDjxq")
 		s.Extensions = &pendingExt{inner: inner}

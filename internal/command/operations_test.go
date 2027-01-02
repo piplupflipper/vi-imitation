@@ -8,38 +8,55 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
+	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
-// 操作の表の行は、実装を持ち、宣言に誤りが無い。表に移した操作は、移す前の表（actions、repeatableActions、keepsTextActions）に残っていない。
+// 表に移した操作は、移す前の表（actions、operators、insertActions、keepsTextActions）に残っていない。
 func TestOperationRows(t *testing.T) {
-	operationTable() // 宣言の誤りと ID の重なりでは panic する
-	for _, op := range operations {
-		if op.run == nil {
-			t.Errorf("操作 %s の実装が無い", op.ID)
-		}
-		_, old := actions[op.ID]
-		if old || repeatableActions[op.ID] || keepsTextActions[op.ID] {
+	for _, op := range operationRows() {
+		if actions[op.ID] != nil || operators[op.ID] != nil || insertActions[op.ID] != nil || keepsTextActions[op.ID] {
 			t.Errorf("操作 %s が、移す前の表にも残っている", op.ID)
 		}
 	}
 }
 
-// Ex コマンドの表が指せるのは、操作の表にあり、本文を変えない操作だけである。違反は、表を作るときに panic する。
-func TestCheckExOperations(t *testing.T) {
+// 操作の表は、宣言の誤り、ID の重なり、宣言に合わない実装、Ex コマンドの表が呼べない操作を指していることを、作るときに誤りにする。
+func TestNewOperations(t *testing.T) {
 	if ids := ex.OperationIDs(); len(ids) == 0 {
 		t.Error("Ex コマンドから呼ぶ操作が 1 つも無い")
 	}
+	act := func(*State, editcmd.Command) error { return nil }
+	oper := func(*State, editcmd.Command, region, opOptions) error { return nil }
+	ins := func(*State) {}
+	row := func(modes editcmd.MapMode, im impl) operation {
+		return operation{editcmd.Operation{ID: "a", Kind: editcmd.OpAction, Modes: modes, Description: "A", Traits: keepsText}, im}
+	}
+	change := func(op operation, f func(op *operation)) operation { f(&op); return op }
+	view := row(inNormal, impl{action: act})
+	line := change(row(inNormal, impl{operator: oper}), func(op *operation) { op.Kind, op.LineDescription = editcmd.OpOperator, "行" })
 	for _, tt := range []struct {
+		name string
+		rows []operation
 		ids  []string
 		want string // 誤りの文の一部。空なら誤りでない
 	}{
-		{[]string{"suspend", "suspend"}, ""},
-		{[]string{"suspend", "replace-char"}, "edits text"},
-		{[]string{"no-such-operation"}, "unknown operation"},
+		{"操作", []operation{view}, []string{"a", "a"}, ""},
+		{"ノーマルモードとインサートモード", []operation{row(inNormalVisual|inInsert, impl{action: act, insert: ins})}, nil, ""},
+		{"オペレーター", []operation{line}, nil, ""},
+		{"宣言の誤り", []operation{change(view, func(op *operation) { op.Description = "" })}, nil, "no description"},
+		{"ID の重なり", []operation{view, view}, nil, "duplicate ID"},
+		{"実装が無い", []operation{row(inNormal, impl{})}, nil, "no implementation"},
+		{"実装の種類が違う", []operation{row(inNormal, impl{operator: oper})}, nil, "does not match"},
+		{"オペレーターに操作の実装", []operation{change(line, func(op *operation) { op.impl = impl{action: act} })}, nil, "does not match"},
+		{"インサートモードの実装が無い", []operation{row(inNormal|inInsert, impl{action: act})}, nil, "does not match"},
+		{"割り当てられないモードの実装", []operation{row(inInsert, impl{action: act, insert: ins})}, nil, "does not match"},
+		{"Ex から、表に無い操作", []operation{view}, []string{"b"}, "unknown operation"},
+		{"Ex から、本文を変える操作", []operation{change(view, func(op *operation) { op.Traits = editsText })}, []string{"a"}, "edits text"},
+		{"Ex から、オペレーター", []operation{line}, []string{"a"}, "without a key"},
 	} {
-		err := checkExOperations(tt.ids)
-		if (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) {
-			t.Errorf("checkExOperations(%q) = %v, want %q", tt.ids, err, tt.want)
+		ops, err := newOperations(tt.rows, tt.ids)
+		if (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) || (ops == nil) != (err != nil) {
+			t.Errorf("%s: %v, %v, want %q", tt.name, ops, err, tt.want)
 		}
 	}
 }
@@ -52,7 +69,7 @@ func TestOperationTraits(t *testing.T) {
 	for _, tt := range []struct {
 		keys string
 		err  error
-	}{{"rx", buffer.ErrReadOnly}, {"<C-f>", nil}, {"<C-z>", nil}} {
+	}{{"rx", buffer.ErrReadOnly}, {"dd", buffer.ErrReadOnly}, {"saiw(", buffer.ErrReadOnly}, {"<C-f>", nil}, {"<C-f><C-b>", nil}, {"<C-z>", nil}} {
 		s := setup(t, "|abc\ndef\nghi")
 		s.Viewport = &fakeViewport{rows: 2}
 		s.buf.SetReadOnly(true)
@@ -68,6 +85,69 @@ func TestOperationTraits(t *testing.T) {
 		feedKeys(s, keys)
 		if got, want := s.buf.Text(), "xxc\ndef\nghi"; got != want {
 			t.Errorf("%s: text = %q, want %q", keys, got, want)
+		}
+	}
+}
+
+// 操作の性質は、実装の働きと合う。表のすべての操作を実行し、宣言した性質でなく、実行の結果から期待する動作を決めて確かめる。
+//
+//   - 本文を変えたかインサートモードへ移った操作は、編集を禁止したバッファで断られる。ほかの操作は断られない
+//   - 本文を変えてノーマルモードに残った操作は、ドットリピートの対象になる。アンドゥ、リドゥと、貼り付けの置き換えは対象にならない
+//
+// インサートモードの操作は、編集を禁止したバッファでは実行できず、ドットリピートには入力の記録として入るので、宣言した性質と、
+// 本文を変えたかを直に比べる。
+//
+// req: FR-06, FR-85
+func TestOperationTraitsMatch(t *testing.T) {
+	// prep は、操作が働く状態にするために、先に打つキーである。
+	prep := map[string]string{
+		"undo": "x", "redo": "xu", "put-after": "yiw", "put-before": "yiw", "put-older": "xyiwp", "put-newer": "xyiwp<C-p>",
+		"visual-swap": "v", "insert.delete-char": "i", "insert.delete-to-line-end": "i",
+	}
+	// surrounds は、囲みの操作に渡す囲みの文字である。
+	surrounds := map[string]string{"surround-add": "(", "surround-delete": "(", "surround-replace": "([", "surround-replace-auto": "["}
+	notRepeated := map[string]bool{"undo": true, "redo": true, "put-older": true, "put-newer": true}
+	// run は、操作 op を、先に prep を打ったバッファで実行する。
+	run := func(op operation, readOnly bool) (s *State, edited bool, err error) {
+		s = setupComment(t, "zero\n  one (t|wo) 12 three\nfour\nfive", "// %s")
+		s.Viewport = &fakeViewport{rows: 2}
+		feedKeys(s, prep[op.ID])
+		s.dot = &editcmd.Command{Kind: editcmd.KindAction, Action: editcmd.Ref{ID: "直前の変更"}, Count: 1}
+		s.buf.SetReadOnly(readOnly)
+		version := s.buf.Version()
+		ref := editcmd.Ref{ID: op.ID}
+		switch {
+		case op.impl.insert != nil:
+			s.RunInsertAction(op.ID)
+		default:
+			cmd := editcmd.Command{Kind: editcmd.KindAction, Action: ref, Count: 1, Char: 'Q', Mode: op.NextMode}
+			if op.Kind == editcmd.OpOperator {
+				cmd.Kind, cmd.Action, cmd.Operator, cmd.Target = editcmd.KindOperator, editcmd.Ref{}, ref, editcmd.Target{Kind: editcmd.TargetLine}
+			}
+			for _, c := range surrounds[op.ID] {
+				cmd.Surrounds = append(cmd.Surrounds, editcmd.Surround{Char: c})
+			}
+			err = s.Execute(cmd).Err
+		}
+		return s, s.buf.Version() != version, err
+	}
+	for _, op := range operationRows() {
+		s, edited, err := run(op, false)
+		if op.impl.insert != nil {
+			if edited != (op.Traits.Edits == editcmd.EditsText) {
+				t.Errorf("操作 %s: 本文を変えた = %v, 性質 = %+v", op.ID, edited, op.Traits)
+			}
+			continue
+		}
+		if edited && err != nil {
+			t.Errorf("操作 %s: %v", op.ID, err)
+		}
+		insert := s.Mode() == ModeInsert
+		if got, want := s.dot.Action.ID == op.ID || s.dot.Operator.ID == op.ID, edited && !insert && !notRepeated[op.ID]; got != want {
+			t.Errorf("操作 %s: ドットリピートの対象になった = %v, want %v", op.ID, got, want)
+		}
+		if _, _, err := run(op, true); errors.Is(err, buffer.ErrReadOnly) != (edited || insert) {
+			t.Errorf("操作 %s: 編集を禁止したバッファでの誤り = %v, 本文を変えるかインサートモードへ移る = %v", op.ID, err, edited || insert)
 		}
 	}
 }
@@ -113,10 +193,12 @@ func TestExOperation(t *testing.T) {
 		t.Errorf("再生の中の :w|suspend: actions = %+v, err = %v, RunActions = %+v", last.Actions, last.Err, nav.got)
 	}
 
-	// 表に無い操作を指すのはプログラムの誤りで、失敗として返す。
-	s = setup(t, "|abc")
-	s.applyExResult(ex.Result{Actions: []ex.Action{{Kind: ex.ActionOperation}}}, nil)
-	if res := s.take(); !errors.Is(res.Err, ErrFailed) || len(res.Actions) != 0 {
-		t.Errorf("表に無い操作: actions = %+v, err = %v", res.Actions, res.Err)
+	// 表に無い操作と本文を変える操作を指すのはプログラムの誤りで、実行せずに失敗として返す。
+	for _, id := range []string{"", "no-such-operation", "replace-char", "delete"} {
+		s = setup(t, "|abc")
+		s.applyExResult(ex.Result{Actions: []ex.Action{{Kind: ex.ActionOperation, Operation: editcmd.Ref{ID: id}}}}, nil)
+		if res := s.take(); !errors.Is(res.Err, ErrFailed) || len(res.Actions) != 0 || s.buf.Text() != "abc" {
+			t.Errorf("呼べない操作 %q: actions = %+v, err = %v, text = %q", id, res.Actions, res.Err, s.buf.Text())
+		}
 	}
 }

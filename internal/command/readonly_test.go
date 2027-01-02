@@ -322,7 +322,7 @@ func TestReadOnlyCommand(t *testing.T) {
 // req: FR-85
 func TestReadOnlyExtension(t *testing.T) {
 	ext := &fakeExt{}
-	s := New(newBuffer("ab cd"), input.NewParser(extKeymap(t)))
+	s := New(newBuffer("ab cd"), input.NewParser(extKeymap(t)), testOperations)
 	s.Extensions = ext
 	s.buf.SetReadOnly(true)
 	for _, keys := range []string{"ysiw)", "gD"} {
