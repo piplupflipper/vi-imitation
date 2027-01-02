@@ -248,7 +248,7 @@ func (r *Registers) Promote(i int) bool {
 
 // Pushes は、履歴の先頭が変わった回数（積んだ、置き換えた、Promote で移した回数）を返す。
 // 呼び出し側（internal/editor）は、結果を扱い終えるたびに、前に判定したときの値と比べて、履歴の先頭が変わったかを判定する（基本設計 4.5 の FR-56）。
-// 値は TakeOver で引き継ぐので、バッファの切り替えをまたいでも単調に増える。
+// レジスターは全ての State で 1 つなので（Shared）、バッファの切り替えをまたいでも単調に増える。
 func (r *Registers) Pushes() uint64 { return r.pushes }
 
 // Head は、履歴の先頭（最も新しい項目）を返す。履歴が空なら false を返す。

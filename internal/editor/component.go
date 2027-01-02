@@ -353,7 +353,7 @@ func (e *Editor) feedInput(in keyInput) {
 // paneInput は、ペインの部品 p の client で受けたキーか貼り付け in を処理する（基本設計 1.2）。
 // 処理する間だけ、p を元の client のフォーカスのあるポップアップにし（元の client のポップアップは退避する）、キーをペインのバッファへ渡す。
 // このため、ポップアップと同じく、一覧と木の <CR> で選び、popupKeys のキーが効き、:q でペインを閉じる。<Esc> では閉じない（floatKey）。
-// マクロの記録とレジスターは、元の client のタブとの間で :b と同じく引き継ぐ（switchFocus）。
+// マクロの記録は、元の client のタブとの間で :b と同じく引き継ぐ（switchFocus）。
 // 処理し終えたら、元のタブ（とフォーカスのあったポップアップ）へ戻す（leavePane）。
 //
 // req: FR-115
