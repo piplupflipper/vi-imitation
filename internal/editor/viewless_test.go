@@ -7,10 +7,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/command"
+	"github.com/piplupflipper/vi-imitation/internal/exthost"
 	"github.com/piplupflipper/vi-imitation/internal/option"
 )
 
@@ -66,7 +68,8 @@ func eachViewless(t *testing.T, f func(t *testing.T, h *harness, dir string, bs 
 		t.Run(k.name, func(t *testing.T) {
 			dir := writeFiles(t, map[string]string{"a.txt": "a\n", "b.txt": "b1\nb2\nb3\n"})
 			h := start(t, Config{WorkDir: dir, CheckInterval: -1, Extensions: fakeSpecs(t)}, "a.txt")
-			h.keys("iA<Esc>")
+			h.runFake() // buffer/open と buffer/close を、初めから記録させる
+			h.keys("<Esc>iA<Esc>")
 			h.settle()
 			k.make(h, dir)
 			h.settle()
@@ -302,6 +305,52 @@ func TestLostClientKeepsOnlyCursor(t *testing.T) {
 			h.settle()
 			if got := h.text(); got != tt.undone {
 				t.Errorf("1 回アンドゥした本文 = %q, want %q（拡張機能の編集だけを戻す）", got, tt.undone)
+			}
+		})
+	}
+}
+
+// 拡張機能の結果を待つ間に接続が切れると、待ちを終えてから表示を終える。後から届く結果は、残ったバッファに働かない。
+// 切れた後の編集は、切れる前の編集と別のアンドゥの単位になる。
+//
+// req: FR-18, FR-19
+func TestLostClientWhileWaiting(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		timeout time.Duration // SyncTimeout
+		keys    string
+		macro   string
+	}{
+		{"期限 0 の結果", 0, "iX<Esc>diz", ""},
+		{"マクロの再生", 5 * time.Second, "@a", "iX\x1bdizoY\x1b"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{"a.txt": "aaa\n", "b.txt": "bbb\n"})
+			h := start(t, Config{
+				WorkDir: dir, CheckInterval: -1, Extensions: []exthost.Spec{fakeStepsSpec(t)}, SyncTimeout: &tt.timeout, ReplayTimeout: 20 * time.Second,
+			}, "a.txt")
+			b := h.attach(ClientInfo{ID: 2, WorkDir: dir, Files: []string{filepath.Join(dir, "b.txt")}})
+			h.e.do(func() { h.e.shared.Registers().Set('a', command.Register{Text: tt.macro}) })
+			b.keys(tt.keys)
+			h.eventually("結果の待ち", func() bool { return h.e.deferred != nil || h.e.replayPending() })
+			b.term.closeInput()
+			h.eventually("client 2 を外す", func() bool { return len(h.clients()) == 1 })
+			h.e.do(func() {
+				if h.e.deferred != nil || h.e.replayPending() {
+					t.Errorf("待ちが残る: 期限 0=%v、再生=%v", h.e.deferred != nil, h.e.replayPending())
+				}
+			})
+			releaseSteps(t)
+			h.keys("<Esc>diz") // 同じ拡張機能の次の結果が届くまで待てば、前の結果も届いている
+			h.eventually("次の結果", func() bool { return h.e.findPath(filepath.Join(dir, "a.txt")).buf.Text() == "" })
+			if got := h.bufferText("b.txt"); got != "Xbbb" {
+				t.Errorf("切れた後に届いた結果の後の b.txt = %q, want Xbbb", got)
+			}
+			h.e.do(func() { h.insertExternal(h.e.findPath(filepath.Join(dir, "b.txt")), buffer.Position{}, "E") })
+			h.keys(":b b.txt<CR>u")
+			h.settle()
+			if got := h.text(); got != "Xbbb" {
+				t.Errorf("1 回アンドゥした本文 = %q, want Xbbb", got)
 			}
 		})
 	}
