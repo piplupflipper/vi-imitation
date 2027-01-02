@@ -43,16 +43,17 @@ func TestExtCommandLine(t *testing.T) {
 		t.Errorf("知らない ID: message = %q", msg)
 	}
 
-	// :w の後には置けない（E319）。置けば :w が拡張機能の編集の後の内容を書き出すためである。
-	// Vim の :w|<誤りのコマンド> と同じく、誤りの前の :w は行う。拡張機能のコマンドは呼ばないので、書き出すのは元の内容である。
+	// :w の後に置けば、書き出した後に呼ぶ。:w が書き出すのは、拡張機能の編集の前の内容である。
 	h.keys(":w|fake.upper<CR>")
 	h.settle()
-	if got := h.text(); got != "abc\ndef" {
+	if got := h.text(); got != "ABC\ndef" {
 		t.Errorf(":w|fake.upper: text = %q", got)
 	}
 	if disk, err := os.ReadFile(filepath.Join(dir, "a.txt")); err != nil || string(disk) != "abc\ndef\n" {
 		t.Errorf(":w|fake.upper: disk = %q, %v", disk, err)
 	}
+	h.keys("u")
+	h.settle()
 	// :s のようにバッファの中で済むコマンドの後には置け、両方の編集が u 1 回で戻る（Vim 9.1 の :s/a/X/|Dup y と同じ）。
 	h.keys(":s/b/X/|fake.upper<CR>")
 	h.settle()

@@ -1005,7 +1005,7 @@ func (e *Editor) handleResult(bs *bufferState, res command.Result) error {
 			e.endReplay(bs, res.Remaining, command.ErrFailed) // 移った先が無いので、続けられない
 			return nil
 		}
-		next := e.cur
+		next = e.cur
 		return e.handleResult(next, next.state.ContinueReplay(res.Remaining))
 	}
 	if switched {

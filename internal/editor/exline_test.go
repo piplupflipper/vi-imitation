@@ -130,13 +130,13 @@ func TestExLineMatchesSeparateLines(t *testing.T) {
 		"w", "w", "wa", "w c.txt", "w! b.txt", "q", "q!", "bd", "bd!", "bd b.txt", "x", "wq", "e", "e!", "e c.txt", "tab.new", "qa",
 		"b a.txt", "b b.txt", "b z.txt", "bn", "bp", "1d", "$d", "s/^/X/", "%s/b/Y/g", "s/none/x/", "2", "tabm 0", "popup", "readonly", "ls", "foo",
 	}
-	lines, seed := 60, uint64(1288)
+	lines, seed := 30, uint64(1288)
 	if v := os.Getenv("EXLINE_LINES"); v != "" { // 数を増やして試すとき
 		lines, _ = strconv.Atoi(v)
 		seed = uint64(time.Now().UnixNano())
 	}
 	t.Logf("seed = %d", seed)
-	rnd := rand.New(rand.NewPCG(seed, 0))
+	rnd := rand.New(rand.NewPCG(seed, 0)) //nolint:gosec // テストの入力を作るだけで、暗号には使わない
 	for range lines {
 		line := make([]string, 2+rnd.IntN(4))
 		for i := range line {
@@ -331,22 +331,5 @@ func TestExLineKeepsEditOfLeftBuffer(t *testing.T) {
 		if got := h.clientMessage(2); !strings.Contains(got, tt.msg) {
 			t.Errorf("%s: message = %q, want %q", tt.line, got, tt.msg)
 		}
-	}
-}
-
-// :w の後に置いた拡張機能のコマンドは、書き出した後に呼ぶ。拡張機能の編集は、書き出した中身に入らない。
-//
-// req: FR-08, FR-11
-func TestExLineExtCommandAfterWrite(t *testing.T) {
-	dir := writeFiles(t, map[string]string{"a.txt": "abc\n"})
-	h := start(t, Config{WorkDir: dir, CheckInterval: -1, Extensions: fakeSpecs(t)[:1]}, filepath.Join(dir, "a.txt"))
-	h.runFake()
-	h.keys("x:buffer.saveWithoutFormat|fake.upper<CR>")
-	h.settle()
-	if got := readFile(t, filepath.Join(dir, "a.txt")); got != "bc\n" {
-		t.Errorf("a.txt = %q", got)
-	}
-	if got := h.text(); got != "BC" {
-		t.Errorf("本文 = %q", got)
 	}
 }

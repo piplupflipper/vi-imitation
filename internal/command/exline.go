@@ -90,7 +90,7 @@ func (s *State) runLine(l *ExLine) {
 			return
 		case s.res.Err != nil:
 			return
-		case len(s.res.Actions) > 0 && !(s.playDepth > 0 && s.Navigator == nil):
+		case len(s.res.Actions) > 0 && (s.playDepth == 0 || s.Navigator != nil):
 			s.res.Line = l
 			return
 		case !l.More():
