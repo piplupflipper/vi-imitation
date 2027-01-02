@@ -55,7 +55,8 @@ type session struct {
 	// spec は、このセッションの構成とアダプターの起動の方法である。書き換えない。
 	spec *runSpec
 	// procMu は、proc と released を守る。serverPort でポートを選び直すとき（transport.go の respawn）に、proc を替えるためである。
-	// 持っている間は、ほかの mutex を取らず、待たない。
+	// 持っている間に取ってよい mutex は、adapterProc.mu だけである（releaseProc）。取る順序は procMu が先で、adapterProc.mu を
+	// 持っている間に procMu を取らない。プロセスや接続の終わりなどは、持っている間に待たない。
 	procMu sync.Mutex
 	// proc は、アダプターの子プロセス（拡張機能が起動したもの）か、既に動いているアダプターへの接続の終わりである。nil にしない。
 	// serverPort の子のセッションは、親と同じ proc を使う（adapterProc の users）。
