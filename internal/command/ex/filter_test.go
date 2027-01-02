@@ -13,7 +13,7 @@ import (
 func TestTerminalShell(t *testing.T) {
 	b := buffer.New("a\nb\n")
 	b.SetReadOnly(true)
-	res, err := Execute(b, nil, 0, "! git commit | cat ")
+	res, err := execute(b, nil, 0, "! git commit | cat ")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,10 +34,10 @@ func TestTerminalShell(t *testing.T) {
 	}
 
 	// コマンドが空なら何もしない。範囲のある :{range}! は、編集を禁止したバッファでは E21 で断る。
-	if res, err := Execute(b, nil, 0, "!"); err != nil || res.Shell != nil {
+	if res, err := execute(b, nil, 0, "!"); err != nil || res.Shell != nil {
 		t.Errorf(":! = %+v, %v; want nothing", res.Shell, err)
 	}
-	if _, err := Execute(b, nil, 0, "%!sort"); errCode(t, err) != "E21" {
+	if _, err := execute(b, nil, 0, "%!sort"); errCode(t, err) != "E21" {
 		t.Errorf(":%%!sort on a read-only buffer = %v, want E21", err)
 	}
 }
@@ -50,7 +50,7 @@ func TestTerminalShell(t *testing.T) {
 func TestTerminalPopup(t *testing.T) {
 	b := buffer.New("a\nb\n")
 	b.SetReadOnly(true)
-	res, err := Execute(b, nil, 0, "terminal.popup   git log --oneline % | cat ")
+	res, err := execute(b, nil, 0, "terminal.popup   git log --oneline % | cat ")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestTerminalPopup(t *testing.T) {
 		t.Errorf("Finish がバッファを変えたか知らせた: version %d -> %d, %+v", v, b.Version(), fin.Notice)
 	}
 	// :! の求めには Popup が付かない。
-	if res, err := Execute(b, nil, 0, "!ls"); err != nil || res.Shell == nil || res.Shell.Popup {
+	if res, err := execute(b, nil, 0, "!ls"); err != nil || res.Shell == nil || res.Shell.Popup {
 		t.Errorf(":!ls = %+v, %v; want a request without Popup", res.Shell, err)
 	}
 	for _, tc := range []struct{ cmdline, code string }{
@@ -79,7 +79,7 @@ func TestTerminalPopup(t *testing.T) {
 		{"terminal ls", "E492"},
 		{"g/a/terminal.popup ls", "E319"},
 	} {
-		if res, err := Execute(b, nil, 0, tc.cmdline); errCode(t, err) != tc.code || res.Shell != nil {
+		if res, err := execute(b, nil, 0, tc.cmdline); errCode(t, err) != tc.code || res.Shell != nil {
 			t.Errorf(":%s = %+v, %v; want %s", tc.cmdline, res.Shell, err, tc.code)
 		}
 	}

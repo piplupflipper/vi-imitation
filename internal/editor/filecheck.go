@@ -102,50 +102,84 @@ func (e *Editor) promptKey(k editcmd.Key) {
 	}
 }
 
-// runActions は、Ex コマンドの動作（:w、:q、:e など）を順に行う。すべて行えたら true を返す。
-// 動作が失敗したら誤りを知らせ、残りを捨てて false を返す（Vim は :w が失敗すると右のコマンドを実行しない）。
-// :w が外での変更を見つけたら、書き込むかを問い（askWrite）、残りの動作は答えが y のときに行う。このときも false を返す。
+// runActions は、行 line の Ex コマンドが求めた動作（:w、:q、:e など）を順に行う。すべて行えたら ok は true で、next は、行の残りを
+// 実行するバッファである。動作がカーソルのあるバッファを替えたら替えた先、替えなければ bs になる。
+// 動作が失敗したら誤りを知らせ、残りの動作と行の残りを捨てて false を返す（Vim は :w が失敗すると右のコマンドを実行しない）。
+// :w が外での変更を見つけたら、書き込むかを問い（askWrite）、残りは答えが y のときに行う。このときも false を返す。
 // 閉じる動作の前には、待つ間に届いた編集を失わないかを確かめる（prepareAction）。
-func (e *Editor) runActions(bs *bufferState, acts []ex.Action) bool {
+func (e *Editor) runActions(bs *bufferState, acts []ex.Action, line *command.ExLine) (next *bufferState, ok bool) {
 	// 動作は、利用者のキーで実行したコマンド（Ex コマンド）のものである。移る理由をキーからの実行にする（switchTo。FR-154）。
 	e.keyActions++
 	defer func() { e.keyActions-- }()
+	next = bs
 	for i := 0; i < len(acts); i++ {
 		var err error
-		acts, err = e.prepareAction(bs, acts, i)
-		a := acts[i]
+		acts, err = e.prepareAction(bs, acts, i, line)
+		a, cur := acts[i], e.cur
 		if err == nil {
 			err = e.doAction(bs, a)
 		}
 		var pe *permissionError
 		switch {
 		case err == nil:
+			e.actionDone(bs, a, line)
+			if e.cur != cur {
+				next = e.cur
+			}
 			continue
 		case errors.Is(err, errChangedOnDisk):
-			e.askWrite(bs, a, acts[i+1:])
+			e.askWrite(bs, a, acts[i+1:], line)
 		case errors.As(err, &pe):
 			// 権限の不足で書けなかった。権限を上げて書くかを問い、続きの動作は書けた後に行う（FR-79、FR-116）。
-			e.askElevate(bs, a, acts[i+1:], pe)
+			e.askElevate(bs, a, acts[i+1:], pe, line)
 		default:
 			e.showError(err)
 		}
-		return false
+		return next, false
 	}
-	return true
+	return next, true
+}
+
+// actionDone は、バッファ bs で打った行 line の動作 a が成り立ったことを、行に記録する（ex.Line の Did）。
+// bs のファイルへ書き出したのなら、前の書き出しの間に編集された記録（ex.Line の NoteEdited）も消す。
+func (e *Editor) actionDone(bs *bufferState, a ex.Action, line *command.ExLine) {
+	line.Did(a)
+	if a.Kind == ex.ActionWrite && (a.File == "" || e.absPath(a.File) == bs.path) {
+		line.NoteEdited(bs.buf, false)
+	}
+}
+
+// resumeLine は、問いか端末を渡した書き出しを待つために止めた行 line を続ける。残りの動作 acts をバッファ bs で行い、
+// すべて成り立ったら、行の残りを実行する。
+func (e *Editor) resumeLine(bs *bufferState, acts []ex.Action, line *command.ExLine) {
+	if next, ok := e.runActions(bs, acts, line); ok {
+		_ = e.continueLine(next, line) // 失敗は handleResult が知らせる
+	}
+}
+
+// continueLine は、行 line の残りを、バッファ bs で実行し、失敗（無ければ nil）を返す。
+// 残りが無いか、前の動作（:q など）で client が終わるか、bs が閉じられていれば、何もしない。
+//
+// req: FR-08
+func (e *Editor) continueLine(bs *bufferState, line *command.ExLine) error {
+	if !line.More() || e.quit || bs != e.cur && !slices.Contains(e.bufs, bs) {
+		return nil
+	}
+	return e.handleResult(bs, bs.state.ContinueLine(line))
 }
 
 // askWrite は、Vim の「WARNING: The file has been changed since reading it!!!」と同じく、外で変わったファイルへ書き込むかを問う。
-// y なら、:w! と同じく確かめずに書き出し、続きの動作（:wq の :q など）を行う。n か <Esc> なら何もしない。
+// y なら、:w! と同じく確かめずに書き出し、続きの動作（:wq の :q など）と行の残りを続ける。n か <Esc> なら何もしない。
 //
 // req: FR-08
-func (e *Editor) askWrite(bs *bufferState, a ex.Action, rest []ex.Action) {
+func (e *Editor) askWrite(bs *bufferState, a ex.Action, rest []ex.Action, line *command.ExLine) {
 	e.confirming.prompt = &prompt{
 		text: "警告: 読み込んだ後にファイルが変更されています!!! 本当に書き込みますか (y/n)?",
 		answer: func(k editcmd.Key) bool {
 			switch k {
 			case editcmd.Rune('y'):
 				a.Force = true
-				e.runActions(bs, append([]ex.Action{a}, rest...))
+				e.resumeLine(bs, append([]ex.Action{a}, rest...), line)
 			case editcmd.Rune('n'), editcmd.Esc:
 			default:
 				return false

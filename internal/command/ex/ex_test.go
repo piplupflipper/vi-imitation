@@ -205,7 +205,7 @@ func TestExecuteEdit(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			b := buffer.New(tt.text)
-			res, err := Execute(b, nil, tt.cursor, tt.cmdline)
+			res, err := execute(b, nil, tt.cursor, tt.cmdline)
 			if code := errCode(t, err); code != tt.wantCode || (err != nil) != (tt.wantCode != "" || tt.wantErr) {
 				t.Fatalf("code = %q, want %q (err = %v)", code, tt.wantCode, err)
 			}
@@ -286,7 +286,7 @@ func TestLineOverflowVim(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.cmdline, func(t *testing.T) {
 			b := buffer.New("a1\na2\na3\n")
-			res, err := Execute(b, nil, 1, tt.cmdline)
+			res, err := execute(b, nil, 1, tt.cmdline)
 			if code := errCode(t, err); code != tt.wantCode {
 				t.Fatalf("code = %q, want %q (err = %v)", code, tt.wantCode, err)
 			}
@@ -370,7 +370,7 @@ func TestRangeErrorsVim(t *testing.T) {
 			if _, err := b.Apply(buffer.Transaction{BaseVersion: b.Version(), Edits: []buffer.Edit{{Range: buffer.Range{Start: buffer.Position{Line: 4}, End: buffer.Position{Line: 4, Byte: 1}}, Text: "e"}}}); err != nil {
 				t.Fatal(err)
 			}
-			res, err := Execute(b, nil, 2, tt.cmdline)
+			res, err := execute(b, nil, 2, tt.cmdline)
 			if code := errCode(t, err); code != tt.wantCode {
 				t.Fatalf("code = %q, want %q (err = %v)", code, tt.wantCode, err)
 			}
@@ -421,14 +421,14 @@ func TestBackwardsRangeConfirm(t *testing.T) {
 		t.Run(tt.cmdline, func(t *testing.T) {
 			b := buffer.New("a\nb\nc\nd\ne\n")
 			st := &State{}
-			res, err := Execute(b, st, tt.cursor, tt.cmdline)
+			res, err := execute(b, st, tt.cursor, tt.cmdline)
 			if code := errCode(t, err); code != CodeBackwardsRange {
 				t.Fatalf("code = %q, want %q (err = %v)", code, CodeBackwardsRange, err)
 			}
 			if res.Confirm == nil || res.Confirm.Prompt == "" {
 				t.Fatalf("Confirm = %+v, want a prompt", res.Confirm)
 			}
-			res, err = res.Confirm.Resume(b, st)
+			res, err = executeLine(b, st, 0, res.Confirm.Accept())
 			if code := errCode(t, err); code != tt.wantCode {
 				t.Fatalf("Resume code = %q, want %q (err = %v)", code, tt.wantCode, err)
 			}
@@ -446,18 +446,18 @@ func TestBackwardsRangeConfirm(t *testing.T) {
 
 	t.Run("続くコマンドがまた確認を求める", func(t *testing.T) {
 		b := buffer.New("a\nb\nc\nd\ne\n")
-		res, err := Execute(b, nil, 0, "2,1d|3,2d")
+		res, err := execute(b, nil, 0, "2,1d|3,2d")
 		if errCode(t, err) != CodeBackwardsRange || res.Confirm == nil {
 			t.Fatalf("err = %v, Confirm = %v", err, res.Confirm)
 		}
-		res, err = res.Confirm.Resume(b, nil)
+		res, err = executeLine(b, nil, 0, res.Confirm.Accept())
 		if errCode(t, err) != CodeBackwardsRange || res.Confirm == nil {
 			t.Fatalf("err = %v, Confirm = %v", err, res.Confirm)
 		}
 		if got := b.Text(); got != "c\nd\ne" {
 			t.Errorf("text = %q", got)
 		}
-		if _, err := res.Confirm.Resume(b, nil); err != nil {
+		if _, err := executeLine(b, nil, 0, res.Confirm.Accept()); err != nil {
 			t.Fatal(err)
 		}
 		if got := b.Text(); got != "c" {
@@ -467,7 +467,7 @@ func TestBackwardsRangeConfirm(t *testing.T) {
 
 	t.Run(":g の中は確認を求めない", func(t *testing.T) {
 		b := buffer.New("a\nb\nc\n")
-		res, err := Execute(b, nil, 0, "g/a/3,2d")
+		res, err := execute(b, nil, 0, "g/a/3,2d")
 		if errCode(t, err) != "E16" || res.Confirm != nil {
 			t.Fatalf("err = %v, Confirm = %v", err, res.Confirm)
 		}
@@ -478,7 +478,7 @@ func TestBackwardsRangeConfirm(t *testing.T) {
 //
 // req: FR-08
 func TestGlobalInvertAllMatch(t *testing.T) {
-	_, err := Execute(buffer.New("a\n"), nil, 0, "v/a/d")
+	_, err := execute(buffer.New("a\n"), nil, 0, "v/a/d")
 	var e *Error
 	if !errors.As(err, &e) || e.Code != "" || !strings.Contains(e.Msg, "全ての行") {
 		t.Fatalf("err = %v, want notice without code", err)
@@ -491,7 +491,7 @@ func TestGlobalInvertAllMatch(t *testing.T) {
 func TestGlobalUndoOnce(t *testing.T) {
 	text := "a\nb\na\nb\na\n"
 	b := buffer.New(text)
-	res, err := Execute(b, nil, 0, "g/a/d")
+	res, err := execute(b, nil, 0, "g/a/d")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -518,7 +518,7 @@ func TestGlobalUndoOnce(t *testing.T) {
 func TestChangesReplay(t *testing.T) {
 	text := "a,b\nc\na,d\n"
 	b := buffer.New(text)
-	res, err := Execute(b, nil, 0, `g/,/s/,/\r/`)
+	res, err := execute(b, nil, 0, `g/,/s/,/\r/`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -536,7 +536,7 @@ func TestChangesReplay(t *testing.T) {
 // req: FR-08
 func TestDeleteRegister(t *testing.T) {
 	b := buffer.New("a\nb\nc\n")
-	res, err := Execute(b, nil, 0, "2,3d x")
+	res, err := execute(b, nil, 0, "2,3d x")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -675,7 +675,7 @@ func TestExecuteActions(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			res, err := Execute(b, nil, 0, tt.cmdline)
+			res, err := execute(b, nil, 0, tt.cmdline)
 			if code := errCode(t, err); code != tt.wantCode {
 				t.Fatalf("code = %q, want %q (err = %v)", code, tt.wantCode, err)
 			}
@@ -708,7 +708,7 @@ func TestExecuteJumped(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.cmdline, func(t *testing.T) {
-			res, _ := Execute(buffer.New("a\nb\nc\n"), nil, 0, tt.cmdline)
+			res, _ := execute(buffer.New("a\nb\nc\n"), nil, 0, tt.cmdline)
 			if res.Jumped != tt.want {
 				t.Errorf("Jumped = %v, want %v", res.Jumped, tt.want)
 			}
@@ -741,7 +741,7 @@ func TestErrorPosition(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.cmdline, func(t *testing.T) {
-			_, err := Execute(buffer.New("a\n"), nil, 0, tt.cmdline)
+			_, err := execute(buffer.New("a\n"), nil, 0, tt.cmdline)
 			var e *Error
 			if !errors.As(err, &e) {
 				t.Fatalf("err = %v", err)
@@ -806,7 +806,7 @@ func TestCursorMove(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.cmdline, func(t *testing.T) {
-			res, err := Execute(buffer.New(tt.text), nil, tt.cursor, tt.cmdline)
+			res, err := execute(buffer.New(tt.text), nil, tt.cursor, tt.cmdline)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -825,7 +825,7 @@ func TestStateAcrossCalls(t *testing.T) {
 	st := &State{Last: &Last{Pattern: pattern.Pattern{Text: "foo"}}} // ノーマルモードの / で foo を探した後
 
 	// 空のパターンは、呼び出し側が渡した直前のパターンを使う。
-	if _, err := Execute(b, st, 0, "s//X/"); err != nil {
+	if _, err := execute(b, st, 0, "s//X/"); err != nil {
 		t.Fatal(err)
 	}
 	if got := b.Line(0); got != "X bar" {
@@ -837,7 +837,7 @@ func TestStateAcrossCalls(t *testing.T) {
 	}
 
 	// コンパイルに失敗したパターンは記録しない。
-	if _, err := Execute(b, st, 0, "s/a(/x/"); errCode(t, err) != "E383" {
+	if _, err := execute(b, st, 0, "s/a(/x/"); errCode(t, err) != "E383" {
 		t.Fatalf("err = %v", err)
 	}
 	if st.last().Pattern.Text != "foo" {
@@ -845,7 +845,7 @@ func TestStateAcrossCalls(t *testing.T) {
 	}
 
 	// ~ は直前の置換の文字列、\~ は ~ そのもの。
-	if _, err := Execute(b, st, 1, `s/b(a)z/~~\~/gi`); err != nil {
+	if _, err := execute(b, st, 1, `s/b(a)z/~~\~/gi`); err != nil {
 		t.Fatal(err)
 	}
 	if got := b.Line(1); got != "foo XX~" {
@@ -857,13 +857,13 @@ func TestStateAcrossCalls(t *testing.T) {
 	}
 
 	// :g と "/pat/" のアドレスのパターンも記録する（その後の n が使う）。
-	if _, err := Execute(b, st, 0, "g/bar/"); err != nil {
+	if _, err := execute(b, st, 0, "g/bar/"); err != nil {
 		t.Fatal(err)
 	}
 	if st.last().Pattern.Text != "bar" {
 		t.Errorf("LastPattern = %q after :g", st.last().Pattern.Text)
 	}
-	if _, err := Execute(b, st, 0, "/XX/"); err != nil {
+	if _, err := execute(b, st, 0, "/XX/"); err != nil {
 		t.Fatal(err)
 	}
 	if st.last().Pattern.Text != "XX" {

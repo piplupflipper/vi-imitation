@@ -45,7 +45,7 @@ func TestClosedFoldRange(t *testing.T) {
 			pending = len(chs)
 			return 2, 4, line >= 2 && line <= 4
 		}}
-		res, err := Execute(b, st, tc.line-1, tc.cmd)
+		res, err := execute(b, st, tc.line-1, tc.cmd)
 		if err != nil {
 			t.Errorf(":%s = %v", tc.cmd, err)
 			continue
@@ -70,7 +70,7 @@ func TestClosedFoldRange(t *testing.T) {
 	// 1 行目からの範囲を閉じていても、:0r は範囲の前に入れ、アンドゥの後のカーソルを 1 行目にする。
 	b := buffer.New("1\n2\n3\n")
 	st := &State{ClosedFold: func(line int, _ []buffer.Change) (int, int, bool) { return 0, 1, line <= 1 }}
-	res, err := Execute(b, st, 0, "0r !x")
+	res, err := execute(b, st, 0, "0r !x")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestClosedFoldRange(t *testing.T) {
 		}
 		return line, line, false
 	}}
-	if _, err := Execute(b, st, 0, "g/[1-4]/.,/[56]/+1-1s/$/x/"); err != nil {
+	if _, err := execute(b, st, 0, "g/[1-4]/.,/[56]/+1-1s/$/x/"); err != nil {
 		t.Fatal(err)
 	}
 	if asked != 0 {
@@ -110,7 +110,7 @@ func TestClosedFoldRange(t *testing.T) {
 		seen = append(seen, len(chs))
 		return line, line, false
 	}}
-	if _, err := Execute(b, st, 0, "d|d"); err != nil {
+	if _, err := execute(b, st, 0, "d|d"); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(seen); n == 0 || seen[0] != 0 || seen[n-1] != 1 {

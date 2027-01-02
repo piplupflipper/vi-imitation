@@ -549,7 +549,7 @@ func (e *Editor) elevateCommand() []string {
 // n か <Esc> なら、E212 を出して何もしない。
 //
 // req: FR-79, FR-116
-func (e *Editor) askElevate(bs *bufferState, a ex.Action, rest []ex.Action, pe *permissionError) {
+func (e *Editor) askElevate(bs *bufferState, a ex.Action, rest []ex.Action, pe *permissionError, line *command.ExLine) {
 	what := fmt.Sprintf("\"%s\" を書けません", pe.path)
 	if pe.dir != "" {
 		what = fmt.Sprintf("ディレクトリ \"%s\" を作れません", pe.dir)
@@ -560,7 +560,7 @@ func (e *Editor) askElevate(bs *bufferState, a ex.Action, rest []ex.Action, pe *
 		answer: func(k editcmd.Key) bool {
 			switch k {
 			case editcmd.Rune('y'):
-				e.startElevatedSave(bs, a, rest, pe)
+				e.startElevatedSave(bs, a, rest, pe, line)
 			case editcmd.Rune('n'), editcmd.Esc:
 				e.showError(pe)
 			default:
@@ -582,9 +582,11 @@ type elevatedSave struct {
 	version uint64
 	// skipped は、permissionError の skipped である。
 	skipped []string
-	// action と rest は、書けなかった動作と、その後の動作である。from は、それらを行うバッファ（コマンドを打ったときのカーソルのあるバッファ）である。
+	// action と rest は、書けなかった動作と、その後の動作である。from は、それらと行 line の残りを行うバッファ（動作を行ったときの
+	// カーソルのあるバッファ）である。書き出しの間に、カーソルが別のタブへ移っていても、from で続ける。
 	action ex.Action
 	rest   []ex.Action
+	line   *command.ExLine
 	from   *bufferState
 }
 
@@ -594,7 +596,7 @@ type elevatedSave struct {
 // 終わったら elevatedDone が、外での変更の確認の記録を取り直し、buffer/didSave を送る。
 //
 // req: FR-79, FR-116
-func (e *Editor) startElevatedSave(bs *bufferState, a ex.Action, rest []ex.Action, pe *permissionError) {
+func (e *Editor) startElevatedSave(bs *bufferState, a ex.Action, rest []ex.Action, pe *permissionError, line *command.ExLine) {
 	target := pe.buf
 	if target == nil || !slices.Contains(e.bufs, target) {
 		target = bs
@@ -624,7 +626,7 @@ func (e *Editor) startElevatedSave(bs *bufferState, a ex.Action, rest []ex.Actio
 	e.termJobs.seq++
 	job := &shellJob{
 		bs: target, client: e.op, waitScreen: e.waitScreen(), cancel: func() {}, terminal: true, id: e.termJobs.seq,
-		save: &elevatedSave{path: pe.path, own: pe.own, made: pe.dir, version: target.buf.Version(), skipped: pe.skipped, action: a, rest: rest, from: bs},
+		save: &elevatedSave{path: pe.path, own: pe.own, made: pe.dir, version: target.buf.Version(), skipped: pe.skipped, action: a, rest: rest, line: line, from: bs},
 	}
 	e.shell = job
 	h.RunInTerminal(TerminalJob{ID: job.id, Commands: cmds, Env: e.terminalEnv(e.op)})
@@ -632,10 +634,11 @@ func (e *Editor) startElevatedSave(bs *bufferState, a ex.Action, rest []ex.Actio
 
 // elevatedDone は、権限を上げた保存の結果を扱う。成功なら、バッファのファイルへの保存では、保存済みにし、外での変更の確認に使う
 // ファイルの状態を取り直し（取り直さないと、次の :w で外で変更されたと問われる。PR #178 のレビューの推奨 4）、buffer/didSave を送る。
-// その後、続きの動作（:wq の :q など）を行う。失敗なら E212 を出し、バッファは未保存のまま残す。
+// その後、続きの動作（:wq の :q など）と行の残りを行う。失敗なら E212 を出し、バッファは未保存のまま残す。
 //
 // 書き出しの間もイベントループは拡張機能の編集を処理するので、終わったときのバッファは、書いた中身と違うことがある。
-// 違っていて、続きの動作に ! の無い :q か、読み直しの :e があれば、続きの動作を行わずに E37 を出し、編集を未保存のまま残す。
+// 違っていれば、そのことを行に記録し（ex.Line の NoteEdited）、そのバッファを捨てる ! の無い :q と、読み直しの :e を、prepareAction が
+// E37 で断る。編集は未保存のまま残る。
 // 別のファイルへの書き出しでは、編集がバッファのファイルへ保存済みなら、断らずに続ける。
 // :wa の続きでは、:wa をやり直して編集も書き出すので、断らない。
 //
@@ -680,21 +683,21 @@ func (e *Editor) elevatedDone(job *shellJob, r TerminalResult) {
 		written := e.message
 		e.settleFailure(bs, func() ui.Message { return written })
 	}
-	next := s.rest
-	// edited は、閉じると失う編集が、書き出しの間に入ったことを表す。別のファイルへの書き出しでは、編集した拡張機能がバッファのファイルへの
-	// 保存も終えていれば、失うものは無い。バッファのファイルへの保存では Modified を見ない。書き出しの間のアンドゥで、読み込んだときの状態へ
-	// 戻ると、今書いたファイルの中身と違うのに、未保存の変更が無いことになるためである。
-	edited := bs.buf.Version() != s.version && (s.own || bs.buf.Modified())
-	if s.action.Kind == ex.ActionWriteAll {
-		// :wa は、残りの未保存のバッファも書き出す（書き出し済みのバッファは変更が無いので書かない）。
-		next = append([]ex.Action{s.action}, s.rest...)
-	} else if i := slices.IndexFunc(next, discardsUnchecked); edited && i >= 0 {
-		// 未保存の変更の確認（E37）は、ex がコマンドを実行した時点で済ませていて、quitTab と edit は確かめない。
-		// 書いたのは編集の前の中身なので、ここで閉じるか読み直すと編集を失う。
-		e.showError(e.editedMeanwhile(bs, next[i]))
+	if !slices.Contains(e.bufs, s.from) {
 		return
 	}
-	if len(next) > 0 && slices.Contains(e.bufs, s.from) {
-		e.runActions(s.from, next)
+	if s.action.Kind == ex.ActionWriteAll {
+		// :wa は、残りの未保存のバッファも書き出す（書き出し済みのバッファは変更が無いので書かない）。
+		e.resumeLine(s.from, append([]ex.Action{s.action}, s.rest...), s.line)
+		return
 	}
+	e.actionDone(s.from, s.action, s.line)
+	// 書いたのは編集の前の中身なので、書き出しの間に bs が編集されていれば、閉じるか読み直すと編集を失う。行に記録し、続きの :q と :e を
+	// prepareAction が断る。別のファイルへの書き出しでは、編集した拡張機能がバッファのファイルへの保存も終えていれば、失うものは無い。
+	// バッファのファイルへの保存では Modified を見ない。書き出しの間のアンドゥで、読み込んだときの状態へ戻ると、今書いたファイルの中身と
+	// 違うのに、未保存の変更が無いことになるためである。
+	if bs.buf.Version() != s.version && (s.own || bs.buf.Modified()) {
+		s.line.NoteEdited(bs.buf, true)
+	}
+	e.resumeLine(s.from, s.rest, s.line)
 }

@@ -72,7 +72,7 @@ func TestIgnoreCase(t *testing.T) {
 			off: caseOptions(false, false), smart: caseOptions(true, true), ic: caseOptions(true, false), scs: caseOptions(false, true),
 		}[tt.opts]
 		b := buffer.New("Foo\nfoo\nFOO\nFoo\n")
-		_, _ = Execute(b, &State{Options: opts}, 0, tt.cmdline)
+		_, _ = execute(b, &State{Options: opts}, 0, tt.cmdline)
 		var got []string
 		for i := range b.LineCount() {
 			got = append(got, b.Line(i))
@@ -103,7 +103,7 @@ func TestIgnoreCaseWord(t *testing.T) {
 	} {
 		b := buffer.New("Foo\nfoo\nFOO\nFoo\n")
 		st := &State{Options: caseOptions(true, true), Last: &Last{Pattern: word}}
-		if _, err := Execute(b, st, 0, tt.cmdline); err != nil {
+		if _, err := execute(b, st, 0, tt.cmdline); err != nil {
 			t.Errorf(":%s: %v", tt.cmdline, err)
 		}
 		var got []string
@@ -116,7 +116,7 @@ func TestIgnoreCaseWord(t *testing.T) {
 	}
 	// :s の記録（~ と、未実装の & が使う）も、* のパターンであることとフラグを持つ。
 	st := &State{Options: caseOptions(true, true), Last: &Last{Pattern: word}}
-	if _, err := Execute(buffer.New("Foo\n"), st, 0, "s//X/I"); err != nil {
+	if _, err := execute(buffer.New("Foo\n"), st, 0, "s//X/I"); err != nil {
 		t.Fatal(err)
 	}
 	if s := st.Last.Substitute; s.Pattern != word || s.Case != CaseMatch {
@@ -139,7 +139,7 @@ func TestIgnoreCaseErrorText(t *testing.T) {
 		{"v/foo/d", ""},
 	} {
 		st := &State{Options: caseOptions(true, true)}
-		_, err := Execute(buffer.New("foo\nbar\n"), st, 0, tt.cmdline)
+		_, err := execute(buffer.New("foo\nbar\n"), st, 0, tt.cmdline)
 		if code := errCode(t, err); code != tt.code {
 			t.Errorf(":%s の誤り = %v, want %s", tt.cmdline, err, tt.code)
 		}
@@ -164,7 +164,7 @@ func TestIgnoreCaseOption(t *testing.T) {
 		{"set ic!", []string{"search.ignoreCase=true"}},
 	} {
 		opts := &fakeOptions{}
-		if _, err := Execute(buffer.New("a\n"), &State{Options: opts}, 0, tt.cmdline); err != nil || !slices.Equal(opts.sets, tt.want) {
+		if _, err := execute(buffer.New("a\n"), &State{Options: opts}, 0, tt.cmdline); err != nil || !slices.Equal(opts.sets, tt.want) {
 			t.Errorf(":%s: sets = %q, err = %v, want %q", tt.cmdline, opts.sets, err, tt.want)
 		}
 	}

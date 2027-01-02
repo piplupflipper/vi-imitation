@@ -141,10 +141,10 @@ func TestMessageOrderAfterWrite(t *testing.T) {
 	if disk, err := os.ReadFile(filepath.Join(dir, "a.txt")); err != nil || string(disk) != "bc\ndef\n" {
 		t.Errorf(":w|foo: disk = %q, %v（:w は行う）", disk, err)
 	}
-	h.keys(":w|fake.upper<CR>")
+	h.keys(":w|g/b/fake.upper<CR>")
 	h.settle()
 	if msg := h.message(); !strings.HasPrefix(msg, "E319") {
-		t.Errorf(":w|fake.upper: message = %q, want E319", msg)
+		t.Errorf(":w|g/b/fake.upper: message = %q, want E319", msg)
 	}
 	// 書けないファイル（ディレクトリ）への :w は E212 で止まり、右の誤りは知らせない。
 	h.keys(":w! " + dir + "|foo<CR>")

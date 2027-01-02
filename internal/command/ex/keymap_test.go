@@ -41,7 +41,7 @@ func TestOptionToggle(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			opts := &fakeOptions{vals: maps.Clone(tt.init)}
-			_, err := Execute(buffer.New("a\n"), &State{Options: opts}, 0, tt.cmdline)
+			_, err := execute(buffer.New("a\n"), &State{Options: opts}, 0, tt.cmdline)
 			if code := errCode(t, err); code != tt.wantCode {
 				t.Fatalf("code = %q, want %q (err = %v)", code, tt.wantCode, err)
 			}
@@ -53,7 +53,7 @@ func TestOptionToggle(t *testing.T) {
 			}
 		})
 	}
-	if _, err := Execute(buffer.New("a\n"), &State{}, 0, "option.toggle test.flag"); errCode(t, err) != "E319" {
+	if _, err := execute(buffer.New("a\n"), &State{}, 0, "option.toggle test.flag"); errCode(t, err) != "E319" {
 		t.Errorf("読み書きの口が無い: err = %v, want E319", err)
 	}
 }
@@ -73,7 +73,7 @@ func TestSetBangCallsToggle(t *testing.T) {
 			t.Errorf("setCall(%q) = %q, %v, want %q", arg, got, err, want)
 		}
 	}
-	_, err := Execute(buffer.New("a\n"), &State{Options: &fakeOptions{}}, 0, "set filetype!")
+	_, err := execute(buffer.New("a\n"), &State{Options: &fakeOptions{}}, 0, "set filetype!")
 	if e := (*Error)(nil); !errors.As(err, &e) || e.Code != "E488" || e.Pos != 4 || !strings.Contains(e.Msg, "真偽の設定ではないので反転できません") {
 		t.Errorf(":set filetype!: err = %#v", err)
 	}

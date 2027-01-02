@@ -534,7 +534,7 @@ Linux の `os.Executable` は symlink をたどった後のパスを返すので
 引数は、`restart`、空白、拡張機能の ID の順に書く。
 ID は、宣言ファイルの `id`（`lsp`、`treesitter` など）である。
 引数は、`:ext sync` と同じ `internal/editor` の `Editor.extManagerAction` が読み、`Editor.restartExtension` へ渡す。
-範囲と `!` を取らないことと、`:g` の中と `:w` などの後に置けないことも、`:ext sync` と同じである（`internal/command/ex` の `runExtCommand`）。
+範囲と `!` を取らないことと、`:g` の中に置けないことも、`:ext sync` と同じである（`internal/command/ex` の `runExtCommand`）。
 キーに割り当てるときは、`keymap` にキーの列 `":ext restart lsp<CR>"` を書く。
 `ext` は正規の名前ではないので、`keymap` の `command` には書けない（`internal/editor` の `keymapExtCommands`）。
 

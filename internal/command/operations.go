@@ -116,28 +116,34 @@ func (o *Operations) lookup(ref editcmd.Ref) (op operation, ok bool) {
 	return op, ok
 }
 
-// checkEx は、操作 id が、Ex コマンドから呼べるもの（表にあり、対象を取らず、本文を変えない）でなければ誤りを返す。
-// 本文を変える操作を呼べない理由は、ex.ActionOperation の doc にある。
+// checkEx は、操作 id が、Ex コマンドから呼べるもの（表にあり、キーの後に対象も文字も取らず、インサートモードへ移らない）でなければ誤りを返す。
+// 本文を変える操作は呼べる。"|" の右のコマンドは、操作が成り立った後の本文とカーソルで実行する（runLine）。
+// インサートモードへ移る操作を断るのは、行の右のコマンドを、入力を終える前に実行することになるためである。
 func (o *Operations) checkEx(id string) error {
 	op, ok := o.rows[id]
 	switch {
 	case !ok:
 		return fmt.Errorf("ex command refers to unknown operation %q", id)
-	case op.impl.action == nil:
+	case op.impl.action == nil || op.Args != (editcmd.CharArgs{}):
 		return fmt.Errorf("ex command refers to operation %q, which cannot run without a key", id)
-	case op.Traits.Edits != editcmd.EditsNone:
-		return fmt.Errorf("ex command refers to operation %q, which edits text", id)
+	case op.NextMode == editcmd.ModeInsert:
+		return fmt.Errorf("ex command refers to operation %q, which enters insert mode", id)
 	}
 	return nil
 }
 
 // exOperation は、Ex コマンドが求めた操作（ex.ActionOperation）を実行する。
-// キーから呼んだときと同じ実装を実行する。Vim の Ex コマンドと同じく、ドットリピートには記録しない。
+// キーから呼んだときと同じ実装を実行し、編集を禁止したバッファでは、本文を変える操作を断る。
+// Vim の Ex コマンドと同じく、ドットリピートには記録しない。編集は、行のほかの編集とアンドゥの 1 単位にまとめる（runLine）。
 // 呼べない操作（checkEx）は、実行せずに失敗にする。Ex コマンドの表の行は NewOperations が確かめているので、失敗するのは、
-// 行を通さずに作った動作だけである。本文を変えない操作だけなので、編集を禁止したバッファかを確かめず、アンドゥの単位も作らない。
+// 行を通さずに作った動作だけである。
 func (s *State) exOperation(ref editcmd.Ref) error {
 	if err := s.ops.checkEx(ref.ID); err != nil {
 		return failf("%v", err)
 	}
-	return s.action(editcmd.Command{Kind: editcmd.KindAction, Action: ref, Count: 1})
+	cmd := editcmd.Command{Kind: editcmd.KindAction, Action: ref, Count: 1}
+	if err := s.checkReadOnly(cmd); err != nil {
+		return err
+	}
+	return s.action(cmd)
 }

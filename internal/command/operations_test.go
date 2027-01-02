@@ -56,7 +56,9 @@ func TestNewOperations(t *testing.T) {
 		{"インサートモードの実装が無い", []operation{row(inNormal|inInsert, impl{action: act})}, nil, "does not match"},
 		{"割り当てられないモードの実装", []operation{row(inInsert, impl{action: act, insert: ins})}, nil, "does not match"},
 		{"Ex から、表に無い操作", []operation{view}, []string{"b"}, "unknown operation"},
-		{"Ex から、本文を変える操作", []operation{change(view, func(op *operation) { op.Traits = editsText })}, []string{"a"}, "edits text"},
+		{"Ex から、本文を変える操作", []operation{change(view, func(op *operation) { op.Traits = editsText })}, []string{"a"}, ""},
+		{"Ex から、キーの後に文字を取る操作", []operation{change(view, func(op *operation) { op.Args = editcmd.OneChar() })}, []string{"a"}, "without a key"},
+		{"Ex から、インサートモードへ移る操作", []operation{change(view, func(op *operation) { op.Traits, op.NextMode = editsText, editcmd.ModeInsert })}, []string{"a"}, "insert mode"},
 		{"Ex から、オペレーター", []operation{line}, []string{"a"}, "without a key"},
 	} {
 		ops, err := newOperations(tt.rows, tt.ids)
@@ -315,6 +317,79 @@ func (n *traitsNav) Navigate(a ex.Action, cursor buffer.Position) (buffer.Positi
 	return cursor, a.Kind == ex.ActionJump, nil
 }
 
+// runWholeLine は、Ex の行 line を、呼び出し側の動作がすべて成り立つものとして終わりまで実行し、最後の結果と、求められた動作を返す。
+func runWholeLine(s *State, line string) (Result, []ex.Action) {
+	res := s.ExecuteCommandLine(line)
+	acts := res.Actions
+	for res.Err == nil && res.Line != nil && res.Line.More() {
+		res = s.ContinueLine(res.Line)
+		acts = append(acts, res.Actions...)
+	}
+	return res, acts
+}
+
+// Ex コマンドから呼ぶ操作は、本文を変えるものでも、左のコマンドの後に実行し、右のコマンドは、操作の後の本文とカーソルで実行する。
+// 操作が失敗したら、右のコマンドは実行しない。編集は行の 1 単位で戻り、編集を禁止したバッファでは断る。
+//
+// req: FR-07, FR-08, FR-85
+func TestExOperationEdits(t *testing.T) {
+	write := ex.Action{Kind: ex.ActionWrite}
+	op := func(id string) ex.Result {
+		return ex.Result{Actions: []ex.Action{{Kind: ex.ActionOperation, Operation: editcmd.Ref{ID: id}}}}
+	}
+	s := setup(t, "|abc\ndef")
+	s.begin(nil)
+	s.applyExResult(newExLine(""), op("delete-char"), nil)
+	if res := s.take(); res.Err != nil || s.buf.Text() != "bc\ndef" || s.dot != nil {
+		t.Errorf("x に当たる操作: err = %v, text = %q, dot = %+v", res.Err, s.buf.Text(), s.dot)
+	}
+	s.buf.SetReadOnly(true)
+	s.begin(nil)
+	s.applyExResult(newExLine(""), op("delete-char"), nil)
+	if res := s.take(); !errors.Is(res.Err, buffer.ErrReadOnly) {
+		t.Errorf("編集を禁止したバッファ: err = %v", res.Err)
+	}
+
+	// 動作を挟んだ行の編集は、1 回の u で戻る。間にほかの編集が入れば、別の単位になる。
+	s = setup(t, "|abc\ndef")
+	if res, acts := runWholeLine(s, "s/a/X/|w|2s/d/Y/"); res.Err != nil || !reflect.DeepEqual(acts, []ex.Action{write}) || s.buf.Text() != "Xbc\nYef" {
+		t.Fatalf("行: err = %v, actions = %+v, text = %q", res.Err, acts, s.buf.Text())
+	}
+	feedKeys(s, "u")
+	if got := s.buf.Text(); got != "abc\ndef" {
+		t.Errorf("u の後: text = %q", got)
+	}
+	res := s.ExecuteCommandLine("s/a/X/|w|2s/d/Y/")
+	if _, err := s.buf.Apply(buffer.Transaction{BaseVersion: s.buf.Version(), Edits: []buffer.Edit{{Text: "-"}}}); err != nil {
+		t.Fatal(err)
+	}
+	s.ContinueLine(res.Line)
+	feedKeys(s, "u")
+	if got := s.buf.Text(); got != "-Xbc\ndef" {
+		t.Errorf("間に編集が入った行の u の後: text = %q", got)
+	}
+}
+
+// 行の残りは、動作を待つ間に別の client の操作で直前の検索のパターンが替わっても、止めたときのパターンを使う。
+// 行をまたぐ削除は、履歴の 1 件にまとめる。
+//
+// req: FR-08, FR-58
+func TestContinueLineKeepsValues(t *testing.T) {
+	a, b := setup(t, "|foo bar\n2\n3"), setup(t, "|bar")
+	b.Attach(a.Shared)
+	res := a.ExecuteCommandLine("/foo/|w|s//X/|2d|w|2d")
+	feedKeys(b, "/bar<CR>")
+	for res.Err == nil && res.Line != nil && res.Line.More() {
+		res = a.ContinueLine(res.Line)
+	}
+	if got := a.buf.Text(); res.Err != nil || got != "X bar" {
+		t.Errorf("text = %q, err = %v, want 止めたときのパターンでの置き換え", got, res.Err)
+	}
+	if n := len(a.Registers().List()); n != 1 {
+		t.Errorf("レジスターと履歴 = %d 件, want 1", n)
+	}
+}
+
 // Ex コマンドから呼んだ操作は、キーから呼んだときと同じ実装で動き、同じ行のほかの Ex コマンドの動作と、打った順に並ぶ。
 // ドットリピートには記録しない。マクロの再生でも、その場で動作を行う。
 //
@@ -335,9 +410,8 @@ func TestExOperation(t *testing.T) {
 	} {
 		s := setup(t, "|abc")
 		s.buf.SetReadOnly(true)
-		res := s.ExecuteCommandLine(tt.line)
-		if res.Err != nil || !reflect.DeepEqual(res.Actions, tt.want) {
-			t.Errorf(":%s: actions = %+v, err = %v, want %+v", tt.line, res.Actions, res.Err, tt.want)
+		if res, acts := runWholeLine(s, tt.line); res.Err != nil || !reflect.DeepEqual(acts, tt.want) {
+			t.Errorf(":%s: actions = %+v, err = %v, want %+v", tt.line, acts, res.Err, tt.want)
 		}
 	}
 
@@ -352,14 +426,14 @@ func TestExOperation(t *testing.T) {
 	s.Navigator = nav
 	s.registers.Set('a', Register{Text: ":w|suspend\rx"})
 	res := feedKeys(s, "@a")
-	if last := res[len(res)-1]; last.Err != nil || len(last.Actions) != 0 || !reflect.DeepEqual(nav.got, [][]ex.Action{{write, suspend}}) {
+	if last := res[len(res)-1]; last.Err != nil || len(last.Actions) != 0 || !reflect.DeepEqual(nav.got, [][]ex.Action{{write}, {suspend}}) {
 		t.Errorf("再生の中の :w|suspend: actions = %+v, err = %v, RunActions = %+v", last.Actions, last.Err, nav.got)
 	}
 
-	// 表に無い操作と本文を変える操作を指すのはプログラムの誤りで、実行せずに失敗として返す。
-	for _, id := range []string{"", "no-such-operation", "replace-char", "delete"} {
+	// 表に無い操作と、文字か対象を取る操作を指すのはプログラムの誤りで、実行せずに失敗として返す。
+	for _, id := range []string{"", "no-such-operation", "replace-char", "delete", "insert"} {
 		s = setup(t, "|abc")
-		s.applyExResult(ex.Result{Actions: []ex.Action{{Kind: ex.ActionOperation, Operation: editcmd.Ref{ID: id}}}}, nil)
+		s.applyExResult(newExLine(""), ex.Result{Actions: []ex.Action{{Kind: ex.ActionOperation, Operation: editcmd.Ref{ID: id}}}}, nil)
 		if res := s.take(); !errors.Is(res.Err, ErrFailed) || len(res.Actions) != 0 || s.buf.Text() != "abc" {
 			t.Errorf("呼べない操作 %q: actions = %+v, err = %v, text = %q", id, res.Actions, res.Err, s.buf.Text())
 		}

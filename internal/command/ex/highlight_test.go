@@ -34,7 +34,7 @@ func TestClearHighlight(t *testing.T) {
 		t.Run(tt.cmdline, func(t *testing.T) {
 			opts := &fakeOptions{}
 			st := &State{Last: &Last{Pattern: pattern.Pattern{Text: "foo"}}, Options: opts}
-			_, err := Execute(buffer.New("a\nb\nc\n"), st, 0, tt.cmdline)
+			_, err := execute(buffer.New("a\nb\nc\n"), st, 0, tt.cmdline)
 			if code := errCode(t, err); code != tt.wantCode {
 				t.Fatalf("code = %q, want %q (err = %v)", code, tt.wantCode, err)
 			}
@@ -56,7 +56,7 @@ func TestClearHighlight(t *testing.T) {
 	}
 	// 設定の値を読み書きする口が無くても消せる（回数は 0 として覚える）。
 	st := &State{Last: &Last{Pattern: pattern.Pattern{Text: "foo"}}}
-	if _, err := Execute(buffer.New("a\n"), st, 0, "noh"); err != nil || st.HighlightPattern(0).Text != "" {
+	if _, err := execute(buffer.New("a\n"), st, 0, "noh"); err != nil || st.HighlightPattern(0).Text != "" {
 		t.Errorf("口の無い :noh = %v, %q", err, st.HighlightPattern(0).Text)
 	}
 }
@@ -96,13 +96,13 @@ func TestClearHighlightRestore(t *testing.T) {
 			d, _ := option.Lookup(option.SearchHighlight)
 			st := &State{Last: &Last{Pattern: pattern.Pattern{Text: "foo"}}, Options: opts}
 			b := buffer.New("foo a\nb\nc\n")
-			if _, err := Execute(b, st, 0, "noh"); err != nil {
+			if _, err := execute(b, st, 0, "noh"); err != nil {
 				t.Fatal(err)
 			}
 			if got := st.HighlightPattern(opts.Revision(d)).Text; got != "" {
 				t.Fatalf(":noh の後の HighlightPattern = %q", got)
 			}
-			_, _ = Execute(b, st, 0, tt.cmdline) // 見つからない :s と :g は誤りを返す
+			_, _ = execute(b, st, 0, tt.cmdline) // 見つからない :s と :g は誤りを返す
 			got := st.HighlightPattern(opts.Revision(d)).Text
 			if (got != "") != tt.shown {
 				t.Errorf("HighlightPattern = %q, want 色を付ける=%v", got, tt.shown)
@@ -136,7 +136,7 @@ func TestHighlightOption(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.cmdline, func(t *testing.T) {
 			opts := &fakeOptions{vals: map[string]option.Value{option.SearchHighlight: option.BoolValue(tt.init)}}
-			res, err := Execute(buffer.New("a\n"), &State{Options: opts}, 0, tt.cmdline)
+			res, err := execute(buffer.New("a\n"), &State{Options: opts}, 0, tt.cmdline)
 			if code := errCode(t, err); code != tt.wantCode {
 				t.Fatalf("code = %q, want %q (err = %v)", code, tt.wantCode, err)
 			}
