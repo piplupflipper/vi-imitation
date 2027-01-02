@@ -311,7 +311,7 @@ func TestTabSendRefused(t *testing.T) {
 	h.e.do(func() {
 		h.e.withView(h.clients()[0], func(e session) {
 			e.confirming.prompt = &prompt{text: "?", answer: func(editcmd.Key) bool { return true }}
-			err := e.tabSend(e.tab(), ex.Action{Kind: ex.ActionTabSend, Count: 2})
+			_, err := e.tabSend(e.tab(), ex.Action{Kind: ex.ActionTabSend, Count: 2})
 			e.confirming.prompt = nil
 			if err == nil || !strings.Contains(err.Error(), "問いに答えている途中なので") {
 				t.Errorf("問いの途中の :tab.send 2: err = %v", err)
@@ -544,7 +544,7 @@ func TestTabSendClosesSourcePopup(t *testing.T) {
 		if f := h.e.viewOf(a).float; f == nil || f.base != bs {
 			t.Fatalf("ホバーが出ない: %+v", f)
 		}
-		if err := h.e.tabSend(bs, ex.Action{Kind: ex.ActionTabSend, Count: 2}); err != nil {
+		if _, err := h.e.tabSend(bs, ex.Action{Kind: ex.ActionTabSend, Count: 2}); err != nil {
 			t.Fatal(err)
 		}
 		if f := h.e.viewOf(a).float; f != nil {

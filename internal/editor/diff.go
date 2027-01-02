@@ -459,28 +459,28 @@ func (e *Editor) adoptOrigin(c *clientView, p *diffPending) {
 // diffCommand は、見比べの Ex コマンド（:diffsplit、:diffthis、:diffoff、:diffupdate）を行う。bs はカーソルのあるタブのバッファである。
 //
 // req: FR-99
-func (e *Editor) diffCommand(bs *bufferState, a ex.Action) error {
+func (e *Editor) diffCommand(bs *bufferState, a ex.Action) (outcome, error) {
 	switch a.Diff {
 	case ex.DiffSplit:
 		return e.diffSplit(bs, a.File)
 	case ex.DiffThis:
-		return e.diffThis(bs)
+		return outcome{}, e.diffThis(bs)
 	case ex.DiffOff:
 		if !e.endDiff(bs, "相手のタブで :diffoff を打ちました") && e.diff.this == bs {
 			e.diff.this = nil
 		}
-		return nil
+		return outcome{}, nil
 	case ex.DiffUpdate:
 		if s, _ := e.diffOf(bs); s != nil {
 			s.res = nil // stale にして、その場で計算し直す
 			e.freshDiff(s)
 		}
-		return nil
+		return outcome{}, nil
 	case ex.DiffNext, ex.DiffPrev, ex.DiffObtain, ex.DiffPut, ex.DiffFoldUnchanged:
 		// command.State が Navigator で行うので、Result.Actions には入らない。来たら内部の誤りである。
-		return errors.New("内部の誤り: 差分への移動と取り込みが本体の動作として渡された")
+		return outcome{}, errors.New("内部の誤り: 差分への移動と取り込みが本体の動作として渡された")
 	}
-	return fmt.Errorf("未知の見比べの操作 %d", a.Diff)
+	return outcome{}, fmt.Errorf("未知の見比べの操作 %d", a.Diff)
 }
 
 // errOutsideMux は、端末多重化ソフトの外で見比べを始めようとしたことを表す（基本設計 6.8）。
@@ -495,24 +495,26 @@ var errDiffInPopup = errors.New("ポップアップの中では見比べのペ�
 var errNotInDiff = errors.New("E99: このタブは見比べていません")
 
 // diffSplit は、:diffsplit を行う（基本設計 6.8）。
-func (e *Editor) diffSplit(bs *bufferState, file string) error {
+// 別の client のタブとは、その場で見比べを始める。どのタブでもないファイルなら、新しいペインの client に開くよう頼んだだけで戻る。
+// フォーカスは新しいペインへ移るので、別の所へ頼んだことを表す結果を返す。
+func (e *Editor) diffSplit(bs *bufferState, file string) (outcome, error) {
 	abs := e.absPath(file)
 	if abs == bs.path {
-		return fmt.Errorf("%s はこのタブのファイルです（別のファイルを指定してください）", file)
+		return outcome{}, fmt.Errorf("%s はこのタブのファイルです（別のファイルを指定してください）", file)
 	}
 	if o := e.findPath(abs); o != nil && o.owner != nil {
 		if o.owner == bs.owner {
 			// 同じ client の 2 つのタブは同時に画面に出ないので、見比べられない（基本設計 6.8）。
-			return fmt.Errorf("%s はこの client のタブです（見比べるには別の client のタブにしてください）", e.bufferName(o))
+			return outcome{}, fmt.Errorf("%s はこの client のタブです（見比べるには別の client のタブにしてください）", e.bufferName(o))
 		}
 		e.startDiff(bs, o)
-		return nil
+		return outcome{}, nil
 	}
 	if err := e.splitForDiff(e.view, abs, &diffPending{from: bs, path: abs}); err != nil {
-		return err
+		return outcome{}, err
 	}
 	e.message = infoMessage(fmt.Sprintf("%s を別のペインで開いて見比べます", filepath.Base(abs)))
-	return nil
+	return handedOff(filepath.Base(abs) + " を別のペインで開くので"), nil
 }
 
 // splitForDiff は、client c のペインを端末多重化ソフトの層（Config.SplitPane）で分割し、そこでこの server に繋ぐ編集の client を

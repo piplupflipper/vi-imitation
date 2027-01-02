@@ -533,6 +533,9 @@ func (e *Editor) handleKey(k editcmd.Key) {
 		e.message = noMessage
 		yes := k == editcmd.Rune('y')
 		_ = e.handleResult(bs, bs.state.Confirm(cf, yes)) // 失敗は handleResult が知らせる
+		if !yes {
+			e.message = warnMessage("範囲を入れ替えなかったので、実行していません: " + cf.Refused())
+		}
 		return
 	}
 	if e.confirming.prompt != nil {
@@ -970,6 +973,12 @@ func (e *Editor) handleResult(bs *bufferState, res command.Result) error {
 		}
 		e.message = ui.Message{Text: res.Message.Text, Level: level, Right: res.Message.Count}
 	}
+	// 再生の途中の動作が、行とマクロの残りを続けない形で済んだ（lineStop）。動作は成り立ったので、実行しなかった残りがあるときだけ知らせ、
+	// 残りが無ければ成功として扱う。
+	var stopped *lineStoppedError
+	if errors.As(res.Err, &stopped) && !stopped.left && !res.Unplayed {
+		res.Err = nil
+	}
 	switched := errors.Is(res.Err, command.ErrBufferSwitched)
 	// 再生の途中の外部のコマンドで再生を止めた。誤りではないので知らせない（残りは shellFinished が続ける）。
 	shellPending := errors.Is(res.Err, command.ErrShellPending)
@@ -1082,7 +1091,10 @@ func (e *Editor) syncClipboard() {
 // Vim がビープを鳴らすだけの失敗（command.ErrFailed）は知らせない。
 // 期限 0 の結果の破棄（command.ErrStale）は、どの操作の結果かを知る applyDeferred が showDiscarded で知らせるので、ここでは知らせない。
 func (e *Editor) reportError(err error) {
+	var stopped *lineStoppedError
 	switch {
+	case errors.As(err, &stopped):
+		e.tellStopped(stopped) // 動作は成り立ったので、誤りではなく警告として出す
 	case errors.Is(err, command.ErrFailed), errors.Is(err, command.ErrStale):
 		e.log.Debug("操作の失敗", "err", err)
 	case errors.Is(err, command.ErrInterrupted):

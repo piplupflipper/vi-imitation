@@ -3,6 +3,7 @@ package editor
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"time"
@@ -129,11 +130,12 @@ func (e *Editor) tabSplitRefused(bs *bufferState) error {
 // tabSplitRefused が断る場合は、分割せずにその誤りを返す。
 // 名前の無い空のタブ 1 つだけの client でも分割する（Vim の <C-w>v が空のバッファの窓も割るのと同じ。#650）。
 // 空のタブが新しいペインへ移り、元の client には新しい空のタブが残る（tabSplitAdopt）。
+// 頼めたら、分割の結果を待たずに、別の所へ頼んだことを表す結果を返す。
 //
 // req: FR-410
-func (e *Editor) tabSplit(bs *bufferState, a ex.Action) error {
+func (e *Editor) tabSplit(bs *bufferState, a ex.Action) (outcome, error) {
 	if err := e.tabSplitRefused(bs); err != nil {
-		return err
+		return outcome{}, err
 	}
 	from := e.view
 	if p := e.splitTab.pending; p != nil {
@@ -183,7 +185,7 @@ func (e *Editor) tabSplit(bs *bufferState, a ex.Action) error {
 		})
 	}()
 	e.message = infoMessage(fmt.Sprintf("%s を新しいペインへ切り出します", name))
-	return nil
+	return handedOff(filepath.Base(name) + " を新しいペインへ切り出すので"), nil
 }
 
 // tabSplitError は、切り出しの待ち p をやめた理由 err を、元の client が繋いでいればそのメッセージの行に出す。

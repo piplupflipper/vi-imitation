@@ -1323,13 +1323,19 @@ func (e *Editor) absPath(path string) string {
 // focus が true で、カーソルのあるバッファが起動したときの空の名前の無いバッファ（reusable）なら、
 // 新しい番号を作らずにそのバッファを開いたファイルのものにする（Vim と同じく、:ls に [No Name] を残さない）。
 func (e *Editor) openFile(path string, focus bool) (*bufferState, error) {
+	bs, _, err := e.openPath(path, focus)
+	return bs, err
+}
+
+// openPath は、openFile の本体である。移る動作が別の client へ頼んだだけで戻ったか（enter の結果）も返す。
+func (e *Editor) openPath(path string, focus bool) (bs *bufferState, out outcome, err error) {
 	abs := e.absPath(path)
 	for _, bs := range e.bufs {
 		if bs.path == abs {
 			if focus {
-				e.enter(bs)
+				out = e.enter(bs)
 			}
-			return bs, nil
+			return bs, out, nil
 		}
 	}
 	// 状態は読む前に得る。読む間に書き換えられても、次の確認で変更として見つかる（読んだ後に得ると、その変更を見逃す）。
@@ -1342,7 +1348,7 @@ func (e *Editor) openFile(path string, focus bool) (*bufferState, error) {
 		// 新しいファイルは、Vim と同じく行の無いバッファにする。編集せずに書き出すと空のファイルに、編集すれば末尾に改行を付けて書き出す（基本設計 4.1）。
 		b = buffer.New("")
 	case err != nil:
-		return nil, fmt.Errorf("%s を開けない: %w", path, err)
+		return nil, outcome{}, fmt.Errorf("%s を開けない: %w", path, err)
 	default:
 		b = buffer.New(string(data))
 		e.restoreUndo(b, abs, data)
@@ -1364,15 +1370,15 @@ func (e *Editor) openFile(path string, focus bool) (*bufferState, error) {
 			// 新しいバッファは enter が画面の位置を決め直すが、使い回したバッファは移らないので、ここで戻した位置を中ほどに置く。
 			e.viewOf(prev.owner).renderer.EnterBuffer(b.LineCount(), prev.state.Cursor().Line)
 		}
-		return prev, nil
+		return prev, outcome{}, nil
 	}
-	bs := e.newBuffer(b, abs, e.detectFileType(abs, b.Line(0)))
+	bs = e.newBuffer(b, abs, e.detectFileType(abs, b.Line(0)))
 	bs.setDisk(st)
 	e.restoreCursor(bs)
 	if focus {
-		e.enter(bs)
+		out = e.enter(bs)
 	}
-	return bs, nil
+	return bs, out, nil
 }
 
 // reusable は、bs が、別のファイルを開くときにそのファイルのバッファとして使い直せる、名前の無い空のバッファかを返す。

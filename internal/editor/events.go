@@ -417,29 +417,33 @@ func (e *Editor) editorOpenRequest(ev *exthost.EditorOpenRequest) {
 //
 // req: FR-394
 func (e *Editor) editorOpen(p ext.EditorOpenParams) (*bufferState, bool, error) {
-	if err := p.Validate(); err != nil {
-		return nil, false, invalidParams("%v", err)
+	bs, moved, _, err := e.openTarget(p)
+	return bs, moved, err
+}
+
+// openTarget は、editorOpen の本体である。移る動作が別の client へ頼んだだけで戻ったか（enter の結果）も返す。
+func (e *Editor) openTarget(p ext.EditorOpenParams) (bs *bufferState, moved bool, out outcome, err error) {
+	if err = p.Validate(); err != nil {
+		return nil, false, outcome{}, invalidParams("%v", err)
 	}
 	if p.Peek {
-		bs, err := e.peekOpen(p)
-		return bs, false, err
+		bs, err = e.peekOpen(p)
+		return bs, false, outcome{}, err
 	}
-	var bs *bufferState
 	prev, reused := e.cur, false
 	if p.Buffer != nil {
 		bs = e.findBuffer(*p.Buffer)
 		if bs == nil {
-			return nil, false, invalidParams("unknown buffer %d", *p.Buffer)
+			return nil, false, outcome{}, invalidParams("unknown buffer %d", *p.Buffer)
 		}
 	} else {
 		// 起動したときの名前の無い空のバッファから移るなら、:e と同じくその番号を使い直す（openFile の focus）。
 		// 入力の途中のバッファからは移さないので、使い直さない。
 		mode := e.cur.state.Mode()
 		reuse := p.Focus && reusable(e.cur) && mode != command.ModeInsert && mode != command.ModeCommandLine
-		var err error
 		bs, err = e.openFile(p.Path, reuse)
 		if err != nil {
-			return nil, false, err
+			return nil, false, outcome{}, err
 		}
 		reused = reuse && bs == prev
 	}
@@ -459,10 +463,10 @@ func (e *Editor) editorOpen(p ext.EditorOpenParams) (*bufferState, bool, error) 
 			// :tab.new と同じく移り、インサートモードを移った先で続ける（switchTo。Vim 9.1 の <Cmd>buffer b.txt<CR> と同じ）。
 			e.message = infoMessage(fmt.Sprintf("%s を開きました", displayName(bs)))
 		} else {
-			e.enter(bs)
+			out = e.enter(bs)
 		}
 	}
-	return bs, e.moveCursor(bs, p, jump), nil
+	return bs, e.moveCursor(bs, p, jump), out, nil
 }
 
 // bufferSaveRequest は、buffer/save を処理する。利用者の保存と同じ保存の流れを通る（基本設計 6.7）。
@@ -508,7 +512,9 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 	}
 	var skipped []string
 	if err == nil {
-		skipped, err = e.saveBuffer(bs, bs.path, ev.Params.SkipHooks)
+		var r saveResult
+		r, err = e.saveBuffer(bs, bs.path, ev.Params.SkipHooks)
+		skipped = r.skipped
 	}
 	asker := e.extClient[ev.Extension]
 	if err != nil {

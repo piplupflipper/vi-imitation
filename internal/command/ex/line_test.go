@@ -72,6 +72,33 @@ func TestExecuteStepsLine(t *testing.T) {
 	}
 }
 
+// Rest は、動作を求めるコマンドの右の、まだ実行していないコマンドを返す。空のコマンドと注釈だけなら、残りは無い。
+//
+// req: FR-08
+func TestLineRest(t *testing.T) {
+	for _, tt := range []struct {
+		line, rest string
+		ok         bool
+	}{
+		{"w|1d|w", "1d|w", true},
+		{"w | : 1d | w ", "1d | w", true},
+		{"w||:| q", "q", true},
+		{`w|1d "注釈`, `1d "注釈`, true},
+		{"w", "", false},
+		{"w|", "", false},
+		{"w| |:", "", false},
+		{`w| "注釈|q`, "", false},
+	} {
+		l := NewLine(tt.line)
+		if _, err := Execute(buffer.New("a\n"), nil, 0, l); err != nil {
+			t.Fatalf(":%s: %v", tt.line, err)
+		}
+		if rest, ok := l.Rest(); rest != tt.rest || ok != tt.ok {
+			t.Errorf(":%s: Rest = %q, %v, want %q, %v", tt.line, rest, ok, tt.rest, tt.ok)
+		}
+	}
+}
+
 // 書き出しの間に編集されたと記録したバッファでは、! の無い :q と読み直しの :e を E37 にせず、断るのを呼び出し側に任せる。
 // 記録を消すか、別のバッファなら、未保存の変更で E37 にする。
 //

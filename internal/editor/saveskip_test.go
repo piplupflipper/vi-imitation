@@ -628,7 +628,7 @@ func TestSaveSkippedStandardFormatter(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if err := h.e.save(bs, bs.path, false); err != nil {
+		if _, err := h.e.save(bs, bs.path, false); err != nil {
 			t.Error(err)
 		}
 		m = h.messageInLoop() // 整形ツールの失敗の知らせは、この後に出る

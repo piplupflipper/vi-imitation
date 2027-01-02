@@ -114,6 +114,9 @@ type Result struct {
 	// Remaining は、Err が ErrBufferSwitched か ErrShellPending か ErrQueryPending のときの、マクロの再生の残りである。
 	// 呼び出し側は、カーソルのあるバッファの State の ContinueReplay（ErrQueryPending なら ResumeReplay）に渡して再生を続ける。
 	Remaining []ReplaySegment
+	// Unplayed は、マクロの再生が失敗（Err）で止まったときに、まだ再生していないキーか行が残っていたかである。
+	// 呼び出し側が、残りを実行しなかったことを知らせるかを決めるのに使う。
+	Unplayed bool
 	// Message は、操作が利用者に知らせる通知である（検索したパターンと、検索の折り返しの警告）。無ければ Text が空である。
 	// 呼び出し側は、Err が nil でなければ Err を優先して知らせる。
 	Message Message

@@ -189,7 +189,7 @@ func (n navigator) Navigate(a ex.Action, cursor buffer.Position) (buffer.Positio
 	case a.Kind == ex.ActionDiff:
 		return e.diffNavigate(n.bs, a, cursor)
 	case a.Kind == ex.ActionPopup:
-		if err := e.floatAction(n.bs, a); err != nil {
+		if _, err := e.floatAction(n.bs, a); err != nil {
 			return buffer.Position{}, false, err
 		}
 		if e.cur != n.bs {
@@ -197,7 +197,7 @@ func (n navigator) Navigate(a ex.Action, cursor buffer.Position) (buffer.Positio
 		}
 		return buffer.Position{}, false, nil
 	case a.Kind == ex.ActionBuffer && (a.Buffer == ex.BufferAlternate || a.Buffer == ex.BufferNext || a.Buffer == ex.BufferPrev):
-		if err := e.bufferAction(n.bs, a); err != nil {
+		if _, err := e.bufferAction(n.bs, a); err != nil {
 			return buffer.Position{}, false, err
 		}
 		if e.cur != n.bs {
@@ -214,6 +214,9 @@ func (n navigator) Navigate(a ex.Action, cursor buffer.Position) (buffer.Positio
 // :w が外での変更を見つけたら、再生の外と同じく書き込むかを問い（askWrite）、再生はそこで止める。
 // Vim 9.1 も問いでは利用者の答えを待つが、y か n の答えの後にマクロの残りを続ける。ここでは、答えの後に行の残り（:w|q の q）だけを続け、
 // マクロの残りのキーは捨てる（#174）。
+//
+// 動作が、残りを続けない形で済んだ（lineStop）ら、lineStoppedError を返し、行の残りとマクロの残りのキーを止める。残りのキーも、利用者が手で打てば、
+// 頼んだ先の client かシェルに入り、このバッファには届かないためである。
 //
 // 起動したときの名前の無い空のバッファで :e すると、bufferState は同じまま buf と state を作り直す（replaceBuffer）。
 // このときも、呼んだ State は捨てた State なので ErrBufferSwitched を返し、再生の残りを作り直した State で続ける。
@@ -232,12 +235,10 @@ func (n navigator) RunActions(acts []ex.Action, line *command.ExLine) (err error
 		}
 	}()
 	for i := 0; i < len(acts); i++ {
+		var out outcome
 		var err error
-		acts, err = e.prepareAction(bs, acts, i, line) // 待つ間に届いた編集を失わないかを確かめる
+		acts, out, err = e.runAction(bs, acts, i, line)
 		a := acts[i]
-		if err == nil {
-			err = e.doAction(bs, a)
-		}
 		if errors.Is(err, errChangedOnDisk) {
 			e.askWrite(bs, a, acts[i+1:], line)
 			return fmt.Errorf("%w: replay stopped at a write prompt", command.ErrFailed)
@@ -251,10 +252,12 @@ func (n navigator) RunActions(acts []ex.Action, line *command.ExLine) (err error
 		if err != nil {
 			return err
 		}
-		e.actionDone(bs, a, line)
 		if e.quit {
 			// 最後のタブを閉じた client は終わるので、再生の残りは捨てる。
 			return fmt.Errorf("%w: replay stopped because the client quit", command.ErrFailed)
+		}
+		if s := lineStop(out, acts[i+1:], line); s != nil {
+			return s // 行とマクロの残りを実行しなかったことは、handleResult が知らせる
 		}
 	}
 	if e.cur != bs {
@@ -322,18 +325,19 @@ func (e *Editor) jumpBy(bs *bufferState, cursor buffer.Position, count int) (buf
 // enter は、カーソルのあるタブを bs にする。別のタブから移るときは、移る前の位置をジャンプリストに足し、
 // 移る前のタブを裏のタブ（<C-^> の移り先）にする。
 // bs が別の client のタブなら、移らずにその client のペインへフォーカスを移す（FR-63。focusOwner）。
+// このときだけ、別の所へ頼んだことを表す結果（stopHandedOff）を返す。
 // bs がどのタブでもなければ、読み込んでいる client の新しいタブにする（FR-113）。
 //
 // req: FR-62, FR-113
-func (e *Editor) enter(bs *bufferState) {
+func (e *Editor) enter(bs *bufferState) outcome {
 	if e.cur == bs {
-		return
+		return outcome{}
 	}
 	if e.activePane.part != nil && e.float == e.activePane.part {
 		// ペインの部品の中で打ったコマンドで移る（:e など）。ペインは閉じずに元の client のタブへ戻ってから移る（component.go）。
 		e.leavePane()
 		if e.cur == bs {
-			return
+			return outcome{}
 		}
 	}
 	if f := e.float; f != nil && f.focused {
@@ -341,12 +345,16 @@ func (e *Editor) enter(bs *bufferState) {
 		f.landed = true
 		e.closeFloat(true)
 		if e.cur == bs {
-			return
+			return outcome{}
 		}
 	}
 	if bs.owner != nil && bs.owner != e.view {
 		e.focusOwner(bs)
-		return
+		where := ownerName(bs) + " のタブ"
+		if bs.owner.suspendID != 0 {
+			where += "（fg で戻れます）" // suspendedNote を、知らせに収まる長さにしたものである（FR-455）
+		}
+		return handedOff(fmt.Sprintf("%s は %sなので", filepath.Base(e.bufferName(bs)), where))
 	}
 	if bs.owner == nil {
 		e.addTab(bs)
@@ -356,16 +364,19 @@ func (e *Editor) enter(bs *bufferState) {
 		e.alt = e.cur
 	}
 	e.switchTo(bs)
+	return outcome{}
 }
 
 // gotoBuffer は、from（カーソルのあるタブ）から target へ移る（:b、:bn、:bp、<C-^>、<Tab>）。target が from なら何もしない。
 // 段階 3 では隠れたバッファが無いので、未保存の変更があっても移る（基本設計 4.4 の「client ごとのタブとバッファ」）。
+// 返す値は、enter のものである。
 //
 // req: FR-08, FR-98
-func (e *Editor) gotoBuffer(from, target *bufferState) {
-	if target != from {
-		e.enter(target)
+func (e *Editor) gotoBuffer(from, target *bufferState) outcome {
+	if target == from {
+		return outcome{}
 	}
+	return e.enter(target)
 }
 
 // alternate は、<C-^> の移り先を返す。n が 0 より大きければ番号 n のバッファ、そうでなければ裏のバッファである。
@@ -386,18 +397,17 @@ func (e *Editor) alternate(n int) (*bufferState, error) {
 // bufferAction は、:ls、:b、:bn、:bp を行う。
 //
 // req: FR-08
-func (e *Editor) bufferAction(bs *bufferState, a ex.Action) error {
+func (e *Editor) bufferAction(bs *bufferState, a ex.Action) (outcome, error) {
 	switch a.Buffer {
 	case ex.BufferList:
 		e.message = infoMessage(e.bufferList())
-		return nil
+		return outcome{}, nil
 	case ex.BufferGo:
 		target, err := e.bufferArg(a)
 		if err != nil || target == nil {
-			return err
+			return outcome{}, err
 		}
-		e.gotoBuffer(bs, target)
-		return nil
+		return e.gotoBuffer(bs, target), nil
 	case ex.BufferNext, ex.BufferPrev:
 		// req: FR-98
 		step := a.Count
@@ -405,18 +415,17 @@ func (e *Editor) bufferAction(bs *bufferState, a ex.Action) error {
 			step = -step
 		}
 		if next := e.nextTab(bs, step); next != nil {
-			e.gotoBuffer(bs, next)
+			return e.gotoBuffer(bs, next), nil
 		}
-		return nil
+		return outcome{}, nil
 	case ex.BufferAlternate:
 		target, err := e.alternate(a.Count)
 		if err != nil {
-			return err
+			return outcome{}, err
 		}
-		e.gotoBuffer(bs, target)
-		return nil
+		return e.gotoBuffer(bs, target), nil
 	}
-	return fmt.Errorf("未知のバッファの操作 %d", a.Buffer)
+	return outcome{}, fmt.Errorf("未知のバッファの操作 %d", a.Buffer)
 }
 
 // bufferArg は、:b と :bd の引数（ex.Action の Count の番号か Text の名前）に当たるバッファを返す。

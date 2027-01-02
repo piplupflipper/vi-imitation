@@ -2,6 +2,7 @@ package ex
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 )
@@ -26,6 +27,8 @@ type Line struct {
 	done []Action
 	// edited は、この行の書き出しの間に編集され、書いた中身と違っているバッファである（NoteEdited）。
 	edited []*buffer.Buffer
+	// interrupted は、この行の動作の途中で、利用者が待ちをやめたかである（NoteInterrupted）。
+	interrupted bool
 }
 
 // NewLine は、コマンドラインの文字列 cmdline を、先頭のコマンドから実行する Line を返す。
@@ -33,6 +36,33 @@ func NewLine(cmdline string) *Line { return &Line{src: cmdline, more: true} }
 
 // More は、まだ実行していないコマンドがあるかを返す。
 func (l *Line) More() bool { return l.more }
+
+// Rest は、まだ実行していないコマンドの文字列を、先頭と末尾の空白と、先頭の ":" と空のコマンドを除いて返す。
+// 実行するコマンドが残っていなければ（行が終わった、"|" の後が空か注釈だけである）、ok が false である。
+// 呼び出し側が、残りを実行しなかったことを利用者に知らせるために使う。
+func (l *Line) Rest() (rest string, ok bool) {
+	if !l.more {
+		return "", false
+	}
+	rest = trimCommand(l.src)
+	return rest, rest != ""
+}
+
+// trimCommand は、コマンドの列 src から、先頭と末尾の空白と、先頭の ":" と空のコマンドを除く。注釈だけなら空を返す。
+func trimCommand(src string) string {
+	src = strings.TrimSpace(strings.TrimLeft(src, " \t:|"))
+	if strings.HasPrefix(src, `"`) {
+		return ""
+	}
+	return src
+}
+
+// NoteInterrupted は、この行の動作の途中で、利用者が <C-c> で待ち（保存の前の整形）をやめたことを記録する。
+// 呼び出し側は、その動作が成り立っても、行の残りを実行しない。動作が問いか端末を渡した書き出しを待った後も判定できるように、行が持つ。
+func (l *Line) NoteInterrupted() { l.interrupted = true }
+
+// Interrupted は、この行の動作の途中で、利用者が待ちをやめたか（NoteInterrupted）を返す。
+func (l *Line) Interrupted() bool { return l.interrupted }
 
 // Did は、呼び出し側が、この行の動作 a を行い終えたことを記録する。
 func (l *Line) Did(a Action) { l.done = append(l.done, a) }
