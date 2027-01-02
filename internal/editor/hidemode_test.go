@@ -165,7 +165,7 @@ func TestHideInInsertDecorations(t *testing.T) {
 	var bs *bufferState
 	set := func(extID string, hide bool, b int) {
 		h.e.do(func() {
-			bs = h.cur()
+			bs = h.cur().bufferState
 			h.e.setDecorations(extID, ext.DecorationSetParams{
 				Buffer: bs.id, Version: ext.Version(bs.buf.Version()),
 				Decorations: []ext.Decoration{{Range: ext.Range{Start: ext.Position{Byte: b}, End: ext.Position{Byte: b + 1}}, Style: "keyword"}},

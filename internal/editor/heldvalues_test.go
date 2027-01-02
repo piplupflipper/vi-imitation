@@ -202,7 +202,7 @@ func (h *harness) moveTab(name string) {
 		h.e.withView(h.clients()[0], func(e session) {
 			for _, bs := range e.bufs {
 				if filepath.Base(bs.path) == name {
-					e.enter(bs)
+					e.enter(bs.view)
 				}
 			}
 		})

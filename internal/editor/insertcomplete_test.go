@@ -527,7 +527,7 @@ func TestInsertCompleteChangedBeforeAccept(t *testing.T) {
 					return
 				}
 				bs := h.cur()
-				if _, err := h.e.applyExternal(bs, buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{tt.edit}}); err != nil {
+				if _, err := h.e.applyExternal(bs.bufferState, buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{tt.edit}}); err != nil {
 					t.Error(err)
 				}
 			})

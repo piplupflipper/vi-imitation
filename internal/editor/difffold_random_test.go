@@ -193,7 +193,7 @@ func (r *diffFoldRun) check() string {
 	for i, bs := range s.bs {
 		want[i] = wantRows(s.res, s.folds.Groups(), diff.Side(i))
 		t := s.folds.Table(i)
-		view := r.e.uiDiff(bs)
+		view := r.e.uiDiff(bs.bufferState)
 		var got []shownEntry
 		seen := 0
 		for line := 0; ; line = t.Next(line) {

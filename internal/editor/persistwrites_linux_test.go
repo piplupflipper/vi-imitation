@@ -283,7 +283,7 @@ func TestClosedCursorsOrder(t *testing.T) {
 	h := start(t, persistConfig(dir, t.TempDir(), false, true), paths...)
 	h.e.do(func() {
 		for _, bs := range slices.Clone(h.clients()[0].tabs[:3]) {
-			h.e.closeBufferState(bs)
+			h.e.closeBufferState(bs.bufferState)
 		}
 		var got []string
 		for _, c := range h.e.closed.list {

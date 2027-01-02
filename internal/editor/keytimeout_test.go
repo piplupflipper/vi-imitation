@@ -566,7 +566,7 @@ func TestPendingKeyMovedTab(t *testing.T) {
 		}, after: "~", a: "NE\ntwo\nthree\nfour"},
 		{name: "拡張機能の編集", file: "a.txt", before: "j", act: func(g *gapHarness) {
 			bs := g.e.cur
-			if _, err := g.e.applyExternal(bs, buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{{
+			if _, err := g.e.applyExternal(bs.bufferState, buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{{
 				Range: buffer.Range{Start: buffer.Position{Line: 2}, End: buffer.Position{Line: 2}}, Text: "  ",
 			}}}); err != nil {
 				g.t.Error(err)
@@ -620,8 +620,8 @@ func TestPendingKeyMovedTab(t *testing.T) {
 }
 
 // file は、作業ディレクトリのファイル name のバッファを返す。無ければ nil である。イベントループの goroutine で呼ぶ。
-func (g *gapHarness) file(name string) *bufferState {
-	return g.e.findPath(filepath.Join(g.e.cfg.WorkDir, name))
+func (g *gapHarness) file(name string) *bufView {
+	return g.e.findPath(filepath.Join(g.e.cfg.WorkDir, name)).viewOrNil()
 }
 
 // openOther は、読み込んでいる client に、フォーカスのある 2 行のポップアップを出す。

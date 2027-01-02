@@ -678,7 +678,7 @@ func TestInterruptPaneWithOtherWait(t *testing.T) {
 				g.settleOther()
 				g.setMacro(tt.macro)
 				var fired bool
-				var pane, tab *bufferState
+				var pane, tab *bufView
 				g.e.do(func() {
 					f := g.e.viewOf(ac).panes[0]
 					tab, pane = g.cur(), f.bs

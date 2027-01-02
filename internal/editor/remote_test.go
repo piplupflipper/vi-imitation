@@ -19,7 +19,7 @@ func (h *harness) cursorOf(name string) buffer.Position {
 	h.e.do(func() {
 		for _, bs := range h.e.bufs {
 			if filepath.Base(bs.path) == name {
-				pos = bs.state.Cursor()
+				pos = bs.view.state.Cursor()
 			}
 		}
 	})
@@ -137,7 +137,7 @@ func TestRemoteHandOver(t *testing.T) {
 	}
 	h.e.do(func() {
 		for _, name := range []string{"a.txt", "b.txt"} {
-			if m := h.e.findPath(filepath.Join(dir, name)).state.Mode(); m != command.ModeNormal {
+			if m := h.e.findPath(filepath.Join(dir, name)).view.state.Mode(); m != command.ModeNormal {
 				t.Errorf("%s のモード = %v, want ノーマルモード", name, m)
 			}
 		}
@@ -228,7 +228,7 @@ func (h *harness) modeOf(name string) (command.Mode, bool) {
 	h.e.do(func() {
 		for _, bs := range h.e.bufs {
 			if filepath.Base(bs.path) == name {
-				m, pending = bs.state.Mode(), bs.state.Pending()
+				m, pending = bs.view.state.Mode(), bs.view.state.Pending()
 			}
 		}
 	})

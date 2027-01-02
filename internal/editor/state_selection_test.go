@@ -5,9 +5,7 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
-	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
-	"github.com/piplupflipper/vi-imitation/internal/input"
 )
 
 // editor/state の選択は、文字単位の選択の終わりが行末の後（Vim の NUL の位置）なら、その行の改行まで含み、
@@ -26,8 +24,8 @@ func TestEditorStateSelectionEOL(t *testing.T) {
 	} {
 		t.Run(tc.keys+"/"+tc.text, func(t *testing.T) {
 			buf := buffer.New(tc.text)
-			bs := &bufferState{id: 1, buf: buf, state: command.New(buf, input.NewParser(input.DefaultKeymap(Operations())), commandOperations())}
-			e := &Editor{bufs: []*bufferState{bs}, viewFields: &viewFields{cur: bs}}
+			bs := addTestView(&bufferState{id: 1, buf: buf})
+			e := &Editor{bufs: []*bufferState{bs.bufferState}, viewFields: &viewFields{cur: bs}}
 			for _, k := range editcmd.MustParseKeys(tc.keys) {
 				bs.state.Feed(k)
 			}

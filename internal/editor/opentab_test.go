@@ -25,7 +25,7 @@ func (h *harness) waitOutputDone(name string, n int) string {
 
 // tabState は、バッファ bs がどの client のタブか（client 0 なら 0、どのタブでもなければ -1）と、画面に出さないバッファかを、
 // 失敗の表示に使う短い文字列にする。bs が nil なら "nil" を返す。
-func (h *harness) tabState(bs *bufferState) string {
+func (h *harness) tabState(bs *bufView) string {
 	if bs == nil {
 		return "nil"
 	}
@@ -88,8 +88,8 @@ func TestEditorOpenTabOrder(t *testing.T) {
 	h.e.do(func() {
 		for _, p := range paths {
 			bs := h.e.findPath(p)
-			if bs == nil || bs.owner != h.clients()[0] || bs.offscreen {
-				t.Errorf("%s のバッファ = %s, want client 0 のタブ", filepath.Base(p), h.tabState(bs))
+			if bs == nil || bs.view.owner != h.clients()[0] || bs.offscreen {
+				t.Errorf("%s のバッファ = %s, want client 0 のタブ", filepath.Base(p), h.tabState(bs.viewOrNil()))
 			}
 		}
 		if m := h.cur().state.Mode(); m != command.ModeNormal {
@@ -120,7 +120,7 @@ func TestEditorOpenTabKeepsCursor(t *testing.T) {
 	h.e.do(func() {
 		bs := h.e.findPath(x)
 		xid = fmt.Sprintf("buffer=%d ", bs.id)
-		if c := bs.state.Cursor(); c.Line != 1 {
+		if c := bs.view.state.Cursor(); c.Line != 1 {
 			t.Errorf("x.txt のカーソル = %+v, want 2 行目", c)
 		}
 	})
@@ -183,8 +183,8 @@ func TestEditorOpenTabOffscreen(t *testing.T) {
 		t.Fatalf("tab を付けずに開いた後のタブ = %q, want a.txt", got)
 	}
 	h.e.do(func() {
-		if bs := h.e.findPath(w); bs == nil || !bs.offscreen || bs.owner != nil {
-			t.Fatalf("w.txt のバッファ = %s, want 画面に出さないバッファ", h.tabState(bs))
+		if bs := h.e.findPath(w); bs == nil || !bs.offscreen || bs.view.owner != nil {
+			t.Fatalf("w.txt のバッファ = %s, want 画面に出さないバッファ", h.tabState(bs.viewOrNil()))
 		}
 	})
 	second := h.openp(2, fmt.Sprintf(`{"path":%q,"tab":true}`, w))
@@ -198,8 +198,8 @@ func TestEditorOpenTabOffscreen(t *testing.T) {
 		t.Errorf("カーソルのあるタブ = %q, want a.txt", got)
 	}
 	h.e.do(func() {
-		if bs := h.e.findPath(w); bs == nil || bs.offscreen || bs.owner != h.clients()[0] {
-			t.Errorf("w.txt のバッファ = %s, want client 0 のふつうのタブ", h.tabState(bs))
+		if bs := h.e.findPath(w); bs == nil || bs.offscreen || bs.view.owner != h.clients()[0] {
+			t.Errorf("w.txt のバッファ = %s, want client 0 のふつうのタブ", h.tabState(bs.viewOrNil()))
 		}
 	})
 }

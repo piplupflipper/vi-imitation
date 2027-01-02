@@ -196,7 +196,7 @@ func TestYankHighlightClearedByChange(t *testing.T) {
 	h.e.do(func() {
 		bs := h.cur()
 		tx := buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{{Range: buffer.Range{Start: buffer.Position{Line: 1}, End: buffer.Position{Line: 1}}, Text: "x"}}}
-		if _, err := h.e.applyExternal(bs, tx); err != nil {
+		if _, err := h.e.applyExternal(bs.bufferState, tx); err != nil {
 			t.Error(err)
 		}
 	})

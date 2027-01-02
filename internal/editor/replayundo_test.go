@@ -147,7 +147,7 @@ func TestReplayUndoExternalEdit(t *testing.T) {
 		tx := buffer.Transaction{BaseVersion: f.base.buf.Version(), Edits: []buffer.Edit{{Range: buffer.Range{
 			Start: buffer.Position{Byte: 7}, End: buffer.Position{Byte: 7},
 		}, Text: "!"}}}
-		if _, err := h.e.applyExternal(f.base, tx); err != nil {
+		if _, err := h.e.applyExternal(f.base.bufferState, tx); err != nil {
 			t.Error(err)
 		}
 		h.e.viewUpdate(&exthost.ViewUpdate{Extension: "fake", Params: ext.ViewUpdateParams{

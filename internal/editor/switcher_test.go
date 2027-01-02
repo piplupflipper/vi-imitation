@@ -275,7 +275,7 @@ func TestSwitcherHiddenUpdates(t *testing.T) {
 
 	// 部品の全体を置き換える（木の子を捨て、out を先頭へ並べ直し、out を選ぶ）。一覧の子は状態を保つ。
 	var treeBufs []*bufferState
-	h.e.do(func() { treeBufs = h.floatInLoop().sw.children[0].content.buffers() })
+	h.e.do(func() { treeBufs = buffersOf(h.floatInLoop().sw.children[0].content.buffers()) })
 	h.keys("zs")
 	h.eventually("部品の全体の置き換え", func() bool {
 		f := h.floatInLoop()
@@ -326,7 +326,7 @@ func TestSwitcherOneChildAndClose(t *testing.T) {
 	var bufs []*bufferState
 	h.e.do(func() {
 		for _, ct := range h.floatInLoop().contents() {
-			bufs = append(bufs, ct.buffers()...)
+			bufs = append(bufs, buffersOf(ct.buffers())...)
 		}
 	})
 	h.keys("<Esc>")
@@ -545,7 +545,7 @@ func TestSwitcherSelectOnly(t *testing.T) {
 		h.e.viewUpdate(&exthost.ViewUpdate{Extension: "fake", Params: ext.ViewUpdateParams{View: ext.ViewID(view), Component: c}})
 	})
 	var name string
-	h.e.do(func() { name = bufferTitle(h.floatInLoop().bs) })
+	h.e.do(func() { name = bufferTitle(h.floatInLoop().bs.bufferState) })
 	if name != "出力" {
 		t.Errorf("名前を替えた子のバッファの名前 = %q", name)
 	}

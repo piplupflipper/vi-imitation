@@ -106,7 +106,7 @@ func TestPreviewContents(t *testing.T) {
 	}
 	h, ft := startPreview(t, dir, 200, 20, nil, "b.txt")
 	var bufB *bufferState
-	h.e.do(func() { bufB = h.cur() })
+	h.e.do(func() { bufB = h.cur().bufferState })
 	bid := bufB.id
 	p := func(rel string) string { return filepath.Join(dir, rel) }
 	items := []ext.ViewItem{
@@ -137,7 +137,7 @@ func TestPreviewContents(t *testing.T) {
 	pv := show(0)
 	var first *bufferState
 	h.e.do(func() {
-		first = pv.bs
+		first = pv.bs.bufferState
 		if pv.bs == nil || !pv.owned || pv.bs.buf.Line(0) != "package main" || pv.bs.fileType() != "go" || !pv.bs.buf.ReadOnly() || pv.line != -1 || pv.title != "a.go" {
 			t.Errorf("file preview: %+v", pv)
 		}
@@ -147,8 +147,8 @@ func TestPreviewContents(t *testing.T) {
 	// 同じファイルの別の行へ移ると、読み直さずに、その行を真ん中に置いて色を付ける。
 	pv = show(1)
 	h.e.do(func() {
-		if pv.bs != first || pv.line != 20 || pv.title != "a.go:21" {
-			t.Errorf("same file, another line: %+v (buffer changed: %v)", pv, pv.bs != first)
+		if pv.bs.bufferState != first || pv.line != 20 || pv.title != "a.go:21" {
+			t.Errorf("same file, another line: %+v (buffer changed: %v)", pv, pv.bs.bufferState != first)
 		}
 	})
 	h.eventually("行のプレビュー", func() bool {
@@ -185,7 +185,7 @@ func TestPreviewContents(t *testing.T) {
 	for _, row := range []int{7, 8} {
 		pv = show(row)
 		h.e.do(func() {
-			if pv.bs != bufB || pv.owned {
+			if pv.bs.bufferState != bufB || pv.owned {
 				t.Errorf("row %d: open buffer preview: %+v", row, pv)
 			}
 		})
@@ -253,7 +253,7 @@ func TestPreviewWidthRule(t *testing.T) {
 		return strings.Contains(s, "│") && strings.Contains(s, "package main")
 	})
 	var bs *bufferState
-	h.e.do(func() { bs = f.preview.bs })
+	h.e.do(func() { bs = f.preview.bs.bufferState })
 
 	// 狭くしたら、プレビューを閉じる。
 	setOpt(option.PreviewWindowWidthPercent, 80)
@@ -320,7 +320,7 @@ func TestPreviewDelayAndClose(t *testing.T) {
 	ft.fire(2)
 	waitPreview(h, f, key("x3.txt"))
 	var bs *bufferState
-	h.e.do(func() { bs = f.preview.bs })
+	h.e.do(func() { bs = f.preview.bs.bufferState })
 
 	// 閉じたら、掛けたタイマーを止め、プレビューのバッファを閉じる。
 	h.keys("k")
@@ -356,7 +356,7 @@ func TestPreviewFocus(t *testing.T) {
 	dir := previewDir(t)
 	h, ft := startPreview(t, dir, 200, 20, nil, "b.txt")
 	var bufB *bufferState
-	h.e.do(func() { bufB = h.cur() })
+	h.e.do(func() { bufB = h.cur().bufferState })
 	f := openPreviewFloat(h, ext.ViewList, []ext.ViewItem{
 		{ID: "a", Label: "a.go", Preview: pvOf(filepath.Join(dir, "a.go"), 20)},
 		{ID: "b", Label: "b.txt", Preview: pvOf(filepath.Join(dir, "b.txt"))},
@@ -400,8 +400,8 @@ func TestPreviewFocus(t *testing.T) {
 	h.keys("x")
 	h.settle()
 	h.e.do(func() {
-		if f.preview.bs == bufB || !f.preview.owned || h.cur() != f.preview.bs || !f.preview.bs.buf.ReadOnly() {
-			t.Errorf("focus into an open buffer: copy %v, owned %v", f.preview.bs != bufB, f.preview.owned)
+		if f.preview.bs.bufferState == bufB || !f.preview.owned || h.cur() != f.preview.bs || !f.preview.bs.buf.ReadOnly() {
+			t.Errorf("focus into an open buffer: copy %v, owned %v", f.preview.bs.bufferState != bufB, f.preview.owned)
 		}
 		if bufB.buf.Text() != "open b" || f.preview.bs.buf.Text() != "open b" {
 			t.Errorf("edits in the preview: tab %q, preview %q", bufB.buf.Text(), f.preview.bs.buf.Text())
@@ -410,8 +410,8 @@ func TestPreviewFocus(t *testing.T) {
 	h.keys(":q<CR>")
 	h.settle()
 	h.e.do(func() {
-		if h.floatInLoop() != nil || h.cur() != bufB {
-			t.Errorf(":q in the preview: float %v, cur is the tab %v", h.floatInLoop() != nil, h.cur() == bufB)
+		if h.floatInLoop() != nil || h.cur().bufferState != bufB {
+			t.Errorf(":q in the preview: float %v, cur is the tab %v", h.floatInLoop() != nil, h.cur().bufferState == bufB)
 		}
 	})
 }
@@ -504,7 +504,7 @@ func TestPreviewScroll(t *testing.T) {
 	// 開いているバッファ（タブの a.go）を出しているときは、タブのカーソルを動かさず、プレビューの側の行を動かす。
 	h.keys(":e a.go<CR>5G")
 	h.settle()
-	var tab *bufferState
+	var tab *bufView
 	h.e.do(func() { tab = h.cur() })
 	g := openPreviewFloat(h, ext.ViewList, []ext.ViewItem{{ID: "a", Label: "a.go", Preview: pvOf(filepath.Join(dir, "a.go"), 1)}})
 	fireLast(h, ft, 2)

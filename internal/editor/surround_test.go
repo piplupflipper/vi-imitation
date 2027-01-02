@@ -290,7 +290,7 @@ func TestSurroundInputWhileEdited(t *testing.T) {
 		h.e.do(func() {
 			bs := h.cur()
 			tx := buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{{Text: "new\n"}}}
-			if _, err := h.e.applyExternal(bs, tx); err != nil {
+			if _, err := h.e.applyExternal(bs.bufferState, tx); err != nil {
 				t.Error(err)
 			}
 			if bs.state.Mode() != command.ModeCommandLine {

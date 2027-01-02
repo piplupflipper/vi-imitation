@@ -292,7 +292,7 @@ func TestReloadKeepsUnchangedFolds(t *testing.T) {
 // braceFolds は、"{" で終わる行から、対応する "}" の行までの範囲を、今の版の一覧にして送る（入れ子を含む）。
 func (h *harness) braceFolds() {
 	h.settle()
-	h.e.do(func() { sendBraceFolds(h.e, h.cur()) })
+	h.e.do(func() { sendBraceFolds(h.e, h.cur().bufferState) })
 }
 
 func sendBraceFolds(e *Editor, bs *bufferState) {
@@ -410,7 +410,7 @@ func TestReloadMovesNoClosedMarkRandom(t *testing.T) {
 			}
 			file := func() string { return "package p\n\n" + strings.Join(fs, "") + "end\n" }
 			e.replaceBuffer(bs, buffer.New(file()))
-			sendBraceFolds(e, bs)
+			sendBraceFolds(e, bs.bufferState)
 			closed := map[string]bool{}
 			for l := range bs.buf.LineCount() {
 				if s := bs.buf.Line(l); strings.HasPrefix(s, "func ") && r.IntN(2) == 0 {
@@ -421,7 +421,7 @@ func TestReloadMovesNoClosedMarkRandom(t *testing.T) {
 			i := r.IntN(len(fs) - 1)
 			fs[i], fs[i+1] = fs[i+1], fs[i]
 			e.reloadFromDisk(bs, buffer.New(file()))
-			sendBraceFolds(e, bs)
+			sendBraceFolds(e, bs.bufferState)
 			for _, l := range bs.folds.ClosedStarts() {
 				if s := bs.buf.Line(l); strings.HasPrefix(s, "func ") && !closed[s] {
 					wrong++

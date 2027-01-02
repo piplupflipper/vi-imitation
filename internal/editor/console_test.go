@@ -240,7 +240,7 @@ func TestConsoleOutputFocus(t *testing.T) {
 	h.keys("<C-w>w<Esc>")
 	h.waitSeen("kind=0 item= key=")
 	var cur string
-	h.e.do(func() { cur = h.e.bufferName(h.cur()) })
+	h.e.do(func() { cur = h.e.bufferName(h.cur().bufferState) })
 	if _, ok := h.console(); ok || cur == consoleOutputName {
 		t.Errorf("出力の <Esc> の後: open=%v cur=%q", ok, cur)
 	}
@@ -605,7 +605,7 @@ func TestConsoleSubmitFollowsAndRefusesFiles(t *testing.T) {
 	h.keys(":e x.txt<CR>")
 	h.settle()
 	var name string
-	h.e.do(func() { name = h.e.bufferName(h.cur()) })
+	h.e.do(func() { name = h.e.bufferName(h.cur().bufferState) })
 	if msg := h.message(); msg != errConsoleEdit.Error() || name != consoleInputName {
 		t.Errorf(":e {ファイル}: message %q, buffer %q", msg, name)
 	}
@@ -652,7 +652,7 @@ func TestConsoleUpdate(t *testing.T) {
 			t.Errorf("種類の違う view/update を当てた: %q", got)
 		}
 		e.closeFloat(false)
-		if e.float != nil || slices.Contains(e.bufs, f.con.out) || slices.Contains(e.bufs, f.bs) {
+		if e.float != nil || slices.Contains(e.bufs, f.con.out.bufferState) || slices.Contains(e.bufs, f.bs.bufferState) {
 			t.Errorf("閉じた後にバッファが残った")
 		}
 	})

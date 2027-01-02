@@ -444,14 +444,14 @@ func TestTabSendOpenDuringFocusWait(t *testing.T) {
 	h.eventually("送る元の終わり", func() bool { return len(h.clients()) == 1 })
 	h.e.do(func() {
 		for _, bs := range h.e.bufs {
-			if bs.owner != nil && bs.owner.detached {
-				t.Errorf("%s の持ち主が外した client %d のまま残った", filepath.Base(bs.path), bs.owner.info.ID)
+			if bs.view.owner != nil && bs.view.owner.detached {
+				t.Errorf("%s の持ち主が外した client %d のまま残った", filepath.Base(bs.path), bs.view.owner.info.ID)
 			}
 			if filepath.Base(bs.path) == "slow.txt" {
-				t.Errorf("未保存の変更の無い slow.txt が閉じずに残った（タブである: %v）", bs.owner != nil)
+				t.Errorf("未保存の変更の無い slow.txt が閉じずに残った（タブである: %v）", bs.view.owner != nil)
 			}
-			if filepath.Base(bs.path) == "mod.txt" && bs.owner != nil {
-				t.Errorf("未保存の mod.txt がどのタブでもないバッファにならない（owner = client %d）", bs.owner.info.ID)
+			if filepath.Base(bs.path) == "mod.txt" && bs.view.owner != nil {
+				t.Errorf("未保存の mod.txt がどのタブでもないバッファにならない（owner = client %d）", bs.view.owner.info.ID)
 			}
 		}
 	})

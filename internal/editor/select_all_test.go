@@ -105,7 +105,7 @@ func TestSelectAllExternalEdit(t *testing.T) {
 			h.e.do(func() {
 				bs := h.cur()
 				tx := buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{tt.edit}}
-				if _, err := h.e.applyExternal(bs, tx); err != nil {
+				if _, err := h.e.applyExternal(bs.bufferState, tx); err != nil {
 					t.Error(err)
 				}
 				// editor/state（MCP の list_buffers が呼ぶ）が、選択の端でバッファの外の行を読まない。

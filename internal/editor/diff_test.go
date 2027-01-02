@@ -83,7 +83,7 @@ func (h *harness) clientLine(c int) int {
 // イベントループの中（eventually の cond）で呼ぶ。
 func (h *harness) topRow(c int) int {
 	v := h.e.viewOf(h.clients()[c])
-	s, side := h.e.diffOf(v.cur)
+	s, side := h.e.diffOf(v.cur.bufferState)
 	if s == nil {
 		return -1
 	}

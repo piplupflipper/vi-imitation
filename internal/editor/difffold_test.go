@@ -204,7 +204,7 @@ func TestDiffFoldRestoresState(t *testing.T) {
 	h.setFold(h.version(), ext.FoldRange{StartLine: 1, EndLine: 4})
 	h.keys("zc")
 	h.screenHas("見比べの前", "a\nf { ⋯ 2 行 }\nb\n~")
-	var a, b *bufferState
+	var a, b *bufView
 	h.e.do(func() {
 		a, b = h.e.viewOf(h.clients()[0]).cur, h.e.viewOf(h.clients()[1]).cur
 		h.e.startDiff(a, b)
@@ -226,7 +226,7 @@ func TestDiffFoldRestoresState(t *testing.T) {
 		t.Helper()
 		h.settle()
 		h.e.do(func() {
-			if got := maskOf(a); len(h.e.diff.sessions) != 0 || got != mask || a.state.Cursor().Line != line {
+			if got := maskOf(a.bufferState); len(h.e.diff.sessions) != 0 || got != mask || a.state.Cursor().Line != line {
 				t.Errorf("%s = %s %+v（組は %d）, want %s と %d 行目", what, got, a.state.Cursor(), len(h.e.diff.sessions), mask, line)
 			}
 		})
@@ -251,7 +251,7 @@ func TestDiffFoldRestoresState(t *testing.T) {
 	p.keys(":diffoff<CR>")
 	h.settle()
 	h.e.do(func() {
-		if got := maskOf(a); got != "....." || a.state.Cursor().Line != 2 {
+		if got := maskOf(a.bufferState); got != "....." || a.state.Cursor().Line != 2 {
 			t.Errorf("相手が見比べを終えた後 = %s %+v, want 開いた範囲の 2 行目", got, a.state.Cursor())
 		}
 		if a.diffFolds != nil || b.diffFolds != nil {

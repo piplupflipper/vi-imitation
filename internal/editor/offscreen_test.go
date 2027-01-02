@@ -282,7 +282,7 @@ func TestOffscreenBufferOpenedByUser(t *testing.T) {
 	h.keys(":e " + x + "<CR>:b1<CR>")
 	h.settle()
 	h.e.do(func() {
-		if bs := h.e.findPath(x); bs == nil || bs.offscreen || bs.owner == nil {
+		if bs := h.e.findPath(x); bs == nil || bs.offscreen || bs.view.owner == nil {
 			t.Errorf("x.txt のバッファ = %+v, want タブにして offscreen を下ろす", bs)
 		}
 	})

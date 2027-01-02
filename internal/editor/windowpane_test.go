@@ -113,8 +113,8 @@ func (m *splitMux) checkOrigin(line int) {
 	m.h.checkText()
 	m.h.e.do(func() {
 		for _, bs := range m.h.e.bufs {
-			if filepath.Base(bs.path) == "a.txt" && (bs.state.Cursor().Line != line || bs.state.Pending()) {
-				m.h.t.Errorf("元のカーソル = %d 行目、打ちかけ = %v, want %d 行目", bs.state.Cursor().Line, bs.state.Pending(), line)
+			if filepath.Base(bs.path) == "a.txt" && (bs.view.state.Cursor().Line != line || bs.view.state.Pending()) {
+				m.h.t.Errorf("元のカーソル = %d 行目、打ちかけ = %v, want %d 行目", bs.view.state.Cursor().Line, bs.view.state.Pending(), line)
 			}
 		}
 	})

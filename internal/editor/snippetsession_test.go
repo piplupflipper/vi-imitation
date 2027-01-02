@@ -242,7 +242,7 @@ func TestSnippetExternalEdits(t *testing.T) {
 		h.settle()
 		h.e.do(func() {
 			bs := h.cur()
-			if _, err := h.e.applyExternal(bs, buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{ed}}); err != nil {
+			if _, err := h.e.applyExternal(bs.bufferState, buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: []buffer.Edit{ed}}); err != nil {
 				h.t.Fatal(err)
 			}
 		})

@@ -32,7 +32,7 @@ type foldResult struct {
 
 // foldRun は、カーソルのあるバッファを c の状態に作り直し、キーの列 keys を打った後の状態を返す。レジスターは空から始める。
 // 端末を通さずにイベントループの中で打つので、多くの組を短い時間で試せる。check が nil でなければ、キーを 1 つ打つたびに呼ぶ。
-func (h *harness) foldRun(c foldCase, keys string, check func(bs *bufferState)) (r foldResult) {
+func (h *harness) foldRun(c foldCase, keys string, check func(bs *bufView)) (r foldResult) {
 	h.t.Helper()
 	h.e.do(func() {
 		e, bs := h.e, h.cur()
@@ -68,7 +68,7 @@ func (h *harness) foldRun(c foldCase, keys string, check func(bs *bufferState)) 
 		for l := range lines {
 			lines[l] = bs.buf.Line(l)
 		}
-		r.text, r.mask = strings.Join(lines, "\n"), maskOf(bs)
+		r.text, r.mask = strings.Join(lines, "\n"), maskOf(bs.bufferState)
 		r.cursor, r.mode = bs.state.Cursor(), bs.state.Mode()
 		if reg, _ := bs.state.Registers().Get(0); reg.Text != before.Text || reg.Linewise != before.Linewise {
 			r.reg = reg

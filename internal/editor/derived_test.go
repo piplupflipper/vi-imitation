@@ -41,7 +41,7 @@ func (h *harness) splitVersion(calls <-chan diffCall, dir string, id ClientID, p
 			return false
 		}
 		version = c.tabs[0].id
-		s, _ := h.e.diffOf(c.tabs[0])
+		s, _ := h.e.diffOf(c.tabs[0].bufferState)
 		return s != nil
 	})
 	return b, version

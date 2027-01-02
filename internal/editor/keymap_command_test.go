@@ -144,12 +144,12 @@ func TestKeymapCommandModes(t *testing.T) {
 	if msg := h.message(); !strings.Contains(msg, "args に、コマンドの区切りになる | を書けない") {
 		t.Errorf("起動の message = %q", msg)
 	}
-	modeOf := func(bs *bufferState) command.Mode {
+	modeOf := func(bs *bufView) command.Mode {
 		var m command.Mode
 		h.e.do(func() { m = bs.state.Mode() })
 		return m
 	}
-	var first *bufferState
+	var first *bufView
 	h.e.do(func() { first = h.cur() })
 
 	// ビジュアルモードの <C-n> は選択を残す。
@@ -163,7 +163,7 @@ func TestKeymapCommandModes(t *testing.T) {
 	// ビジュアルモードのまま :tab.new で移ると、元のバッファの選択を抜ける。
 	h.keys("<C-t>")
 	h.settle()
-	var second *bufferState
+	var second *bufView
 	h.e.do(func() { second = h.cur() })
 	if second == first || modeOf(first) != command.ModeNormal || modeOf(second) != command.ModeNormal {
 		t.Errorf("visual <C-t>: mode %v → %v", modeOf(first), modeOf(second))
@@ -172,7 +172,7 @@ func TestKeymapCommandModes(t *testing.T) {
 	// インサートモードのまま :tab.new で移ると、移った先でインサートモードが続き、元のバッファはノーマルモードに戻る。
 	h.keys(":b a.txt<CR>ggAfoo<C-t>")
 	h.settle()
-	var third *bufferState
+	var third *bufView
 	h.e.do(func() { third = h.cur() })
 	if third == first || third == second || modeOf(third) != command.ModeInsert || modeOf(first) != command.ModeNormal {
 		t.Fatalf("insert <C-t>: mode %v → %v", modeOf(first), modeOf(third))
@@ -210,7 +210,7 @@ func TestExternalSwitchKeepsNormal(t *testing.T) {
 			h := start(t, Config{WorkDir: dir}, "a.txt")
 			h.keys(tc.keys)
 			h.settle()
-			var first *bufferState
+			var first *bufView
 			h.e.do(func() { first = h.cur() })
 			done := make(chan string, 1)
 			if _, err := h.e.Wait(context.Background(), WaitInfo{Files: []string{filepath.Join(dir, "x.txt")}, Done: func(r string) { done <- r }}); err != nil {
@@ -221,10 +221,10 @@ func TestExternalSwitchKeepsNormal(t *testing.T) {
 			var curMode, firstMode command.Mode
 			var firstText string
 			h.e.do(func() {
-				cur, curMode, firstMode = h.cur(), h.cur().state.Mode(), first.state.Mode()
+				cur, curMode, firstMode = h.cur().bufferState, h.cur().state.Mode(), first.state.Mode()
 				firstText = strings.TrimSuffix(first.buf.Text(), "\n")
 			})
-			if cur == first || filepath.Base(cur.path) != "x.txt" {
+			if cur == first.bufferState || filepath.Base(cur.path) != "x.txt" {
 				t.Fatalf("移った先 = %q", cur.path)
 			}
 			if curMode != command.ModeNormal || firstMode != command.ModeNormal || firstText != tc.want {
@@ -259,7 +259,7 @@ func TestKeymapCommandPopupFromInsert(t *testing.T) {
 			"insert": {"<C-p>": {Name: "fake.popup", Args: "files"}},
 		},
 	}, "a.txt")
-	var first *bufferState
+	var first *bufView
 	h.e.do(func() { first = h.cur() })
 	h.keys("Afoo<C-p>")
 	h.eventually("ポップアップ", func() bool { return h.floatInLoop() != nil && h.floatInLoop().focused })
@@ -331,7 +331,7 @@ func TestKeymapCommandOpenFromInsert(t *testing.T) {
 			"insert": {"<C-g>": {Name: "fake.goto"}},
 		},
 	}, "a.txt", "b.txt")
-	var first *bufferState
+	var first *bufView
 	h.e.do(func() { first = h.cur() })
 	h.keys("ggAfoo<C-g>")
 	h.eventually("a.txt へ移る", func() bool { return h.cur().path == filepath.Join(dir, "a.txt") })

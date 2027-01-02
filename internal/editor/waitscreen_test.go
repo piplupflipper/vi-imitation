@@ -22,7 +22,7 @@ const waitTextA, waitTextB = "a1\na2\na3", "b1\nb2\nb3"
 func (h *harness) change(t *testing.T, how, dir string) {
 	t.Helper()
 	e := h.e
-	open := func(name string) *bufferState { return e.findPath(filepath.Join(dir, name)) }
+	open := func(name string) *bufView { return e.findPath(filepath.Join(dir, name)).view }
 	switch how {
 	case "":
 	case "タブ":
@@ -34,13 +34,13 @@ func (h *harness) change(t *testing.T, how, dir string) {
 	case "窓":
 		e.openTextFloat("ほかの窓", "w1\nw2", true)
 	case "編集":
-		if _, err := e.applyExternal(open("a.txt"), buffer.Transaction{
+		if _, err := e.applyExternal(open("a.txt").bufferState, buffer.Transaction{
 			BaseVersion: open("a.txt").buf.Version(), Edits: []buffer.Edit{{Text: "new\n"}},
 		}); err != nil {
 			t.Error(err)
 		}
 	case "閉じる":
-		e.closeBufferState(open("a.txt"))
+		e.closeBufferState(open("a.txt").bufferState)
 	case "カーソル":
 		open("a.txt").state.SetCursor(buffer.Position{Line: 2})
 	default:

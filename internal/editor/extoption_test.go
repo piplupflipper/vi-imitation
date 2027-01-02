@@ -159,7 +159,7 @@ func TestExtensionOptionSet(t *testing.T) {
 	indent := func(what, want string) {
 		t.Helper()
 		h.e.do(func() {
-			if got := indentValues(h.cur()); got != want {
+			if got := indentValues(h.cur().bufferState); got != want {
 				t.Errorf("%s: %s, want %s", what, got, want)
 			}
 		})
@@ -216,7 +216,7 @@ func TestExtensionOptionSet(t *testing.T) {
 	run(`op.set cur {"tab.width":4,"comment.string":"# %s"}`, "set ok")
 	h.keys(":op.crash<CR>")
 	h.eventually("異常で終わった後に拡張機能の値を取り下げる", func() bool {
-		return indentValues(h.cur()) == "true 5 2" && h.e.options.Get(option.ScrollMargin).Int() == 3
+		return indentValues(h.cur().bufferState) == "true 5 2" && h.e.options.Get(option.ScrollMargin).Int() == 3
 	})
 	h.e.do(func() {
 		if got := h.cur().option(option.CommentString).String(); got != "" {
@@ -250,7 +250,7 @@ func TestExtensionOptionMask(t *testing.T) {
 		t.Helper()
 		h.settle()
 		h.e.do(func() {
-			if got := indentValues(h.cur()); got != want {
+			if got := indentValues(h.cur().bufferState); got != want {
 				t.Errorf("%s: %s, want %s", what, got, want)
 			}
 		})
@@ -292,7 +292,7 @@ func TestExtensionOptionMask(t *testing.T) {
 	run(`op.setft cur sh {"tab.width":2}`)
 	indent("sh の最初の値で隠す", "true 7 2")
 	h.keys(":op.crash<CR>")
-	h.eventually("異常で終わった後に値を取り下げる", func() bool { return indentValues(h.cur()) == "true 7 9" })
+	h.eventually("異常で終わった後に値を取り下げる", func() bool { return indentValues(h.cur().bufferState) == "true 7 9" })
 	h.eventually("起動し直す", func() bool {
 		st, _ := h.e.host.State("op")
 		return st == exthost.StateRunning || st == exthost.StateNotStarted
@@ -341,13 +341,13 @@ func TestFormatterIndentRetype(t *testing.T) {
 	]}`, "python", "javascript")
 	dir := writeFiles(t, map[string]string{"pyproject.toml": "[tool.ruff]\nindent-width = 2\n", "a.py": "x = 1\n"})
 	h := start(t, Config{WorkDir: dir, Extensions: []exthost.Spec{spec}}, "a.py")
-	h.eventually("ruff の幅", func() bool { return indentValues(h.cur()) == "false 2 2" })
+	h.eventually("ruff の幅", func() bool { return indentValues(h.cur().bufferState) == "false 2 2" })
 	for i := range 20 {
 		h.keys(":set sw=3<CR>")
 		h.eventually("sw=3", func() bool { return h.cur().option(option.IndentWidth).Int() == 3 })
 		h.keys(":set filetype=javascript | set filetype=python<CR>")
 		h.eventually(fmt.Sprintf("%d 回目: python に戻った後に ruff の幅が :set を隠す", i+1), func() bool {
-			return h.cur().fileType() == "python" && indentValues(h.cur()) == "false 2 2"
+			return h.cur().fileType() == "python" && indentValues(h.cur().bufferState) == "false 2 2"
 		})
 	}
 }
@@ -365,18 +365,18 @@ func TestExtensionOptionOrder(t *testing.T) {
 		bs := h.cur()
 		bs.extOptions = mergeExtValues(bs.extOptions, "ftx", map[string]option.Value{option.IndentWidth: option.IntValue(3), option.TabWidth: option.IntValue(5)}, nil)
 		bs.extOptions = mergeExtValues(bs.extOptions, "fake", map[string]option.Value{option.IndentWidth: option.IntValue(4)}, nil)
-		h.e.refreshOptionLayers(bs)
-		if got := indentValues(bs); got != "false 4 5" {
+		h.e.refreshOptionLayers(bs.bufferState)
+		if got := indentValues(bs.bufferState); got != "false 4 5" {
 			t.Errorf("先に読んだ fake の値が勝たない: %s, want false 4 5", got)
 		}
 		bs.extOptions = mergeExtValues(bs.extOptions, "ftx", map[string]option.Value{option.IndentWidth: option.IntValue(6)}, nil)
-		h.e.refreshOptionLayers(bs)
-		if got := indentValues(bs); got != "false 4 5" {
+		h.e.refreshOptionLayers(bs.bufferState)
+		if got := indentValues(bs.bufferState); got != "false 4 5" {
 			t.Errorf("後から届いた ftx の値が勝った: %s, want false 4 5", got)
 		}
 		bs.extOptions = mergeExtValues(bs.extOptions, "fake", nil, []string{option.IndentWidth})
-		h.e.refreshOptionLayers(bs)
-		if got := indentValues(bs); got != "false 6 5" {
+		h.e.refreshOptionLayers(bs.bufferState)
+		if got := indentValues(bs.bufferState); got != "false 6 5" {
 			t.Errorf("fake が取り下げた後: %s, want false 6 5", got)
 		}
 		if _, ok := bs.extOptions["fake"]; ok {
@@ -387,7 +387,7 @@ func TestExtensionOptionOrder(t *testing.T) {
 	h.settle()
 	// go の本体の既定（indent.useSpaces false、indent.width 0）の後に拡張機能の段を当てる。tab.width の :set の値は隠さない。
 	h.e.do(func() {
-		if got := indentValues(h.cur()); got != "false 6 2" {
+		if got := indentValues(h.cur().bufferState); got != "false 6 2" {
 			t.Errorf(":set filetype=go の後: %s, want false 6 2", got)
 		}
 	})

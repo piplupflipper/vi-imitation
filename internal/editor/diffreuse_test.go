@@ -164,7 +164,7 @@ func TestDiffStartShowsTab(t *testing.T) {
 	user := h.attach(ClientInfo{ID: 3, Pane: "%3", WorkDir: dir, Files: []string{filepath.Join(dir, "c.txt")}})
 	other := h.newVersion("HEAD:y")
 	h.e.do(func() {
-		h.e.withView(h.clientOf(user.term), func(e session) { e.addTab(e.findBuffer(other)) })
+		h.e.withView(h.clientOf(user.term), func(e session) { e.addTab(e.findBuffer(other).view) })
 	})
 	h.startDiffOf(other, "b.txt")
 	if got, want := h.tabsOf(user), "*c.txt HEAD:y"; got != want {
@@ -234,7 +234,7 @@ func TestDiffStartKeepsTabWhileTyping(t *testing.T) {
 				h.startDiffOf(version, "a.txt")
 				h.e.do(func() {
 					if cur := h.e.viewOf(h.clientOf(left.term)).cur; cur.id != version {
-						t.Errorf("入力を終えた後の左のタブ = %q, want 版", h.e.bufferName(cur))
+						t.Errorf("入力を終えた後の左のタブ = %q, want 版", h.e.bufferName(cur.bufferState))
 					}
 				})
 			})
@@ -309,7 +309,7 @@ func TestDiffStartReusesRightPane(t *testing.T) {
 	h.e.do(func() {
 		s := h.e.diff.sessions[0]
 		if filepath.Base(s.bs[0].path) != "a.txt" || s.bs[1].title != "HEAD:x" {
-			t.Errorf("組 = %q と %q, want a.txt と HEAD:x", h.e.bufferName(s.bs[0]), h.e.bufferName(s.bs[1]))
+			t.Errorf("組 = %q と %q, want a.txt と HEAD:x", h.e.bufferName(s.bs[0].bufferState), h.e.bufferName(s.bs[1].bufferState))
 		}
 		if got := h.e.editorState().Buffer; got != s.bs[0].id {
 			t.Errorf("editor/state の buffer = %d, want a.txt の %d", got, s.bs[0].id)

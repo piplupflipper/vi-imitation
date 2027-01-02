@@ -354,7 +354,7 @@ func TestBandFromExtension(t *testing.T) {
 	// 最初の行が見える位置へ戻ると、拡張機能が帯を消す。
 	h.keys("gg")
 	h.settle()
-	h.eventually("帯を消す", func() bool { return h.e.uiBand(h.e.tab()) == nil })
+	h.eventually("帯を消す", func() bool { return h.e.uiBand(h.e.tab().bufferState) == nil })
 	if row := h.screenRow(2); !strings.HasPrefix(row, "\tx0()") && !strings.HasPrefix(row, "        x0()") {
 		t.Errorf("帯を消した後の 2 行目 = %q", row)
 	}

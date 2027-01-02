@@ -9,9 +9,7 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
-	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/fold"
-	"github.com/piplupflipper/vi-imitation/internal/input"
 )
 
 // naiveFoldSpan は、範囲 [start, end) に、変更 chs の編集を 1 つずつ当ててずらす。#778 で速くする前の本体の実装で、
@@ -48,7 +46,7 @@ type foldRace struct {
 	t     *testing.T
 	rng   *rand.Rand
 	e     *Editor
-	bs    *bufferState
+	bs    *bufView
 	naive *fold.Table
 	log   []string
 }
@@ -58,9 +56,8 @@ func newFoldRace(t *testing.T, rng *rand.Rand) *foldRace {
 	for range 5 + rng.IntN(40) {
 		text.WriteString(strings.Repeat("x", rng.IntN(4)) + "\n")
 	}
-	bs := &bufferState{id: 1, buf: buffer.New(text.String())}
-	bs.state = command.New(bs.buf, input.NewParser(input.DefaultKeymap(Operations())), commandOperations())
-	r := &foldRace{t: t, rng: rng, e: &Editor{bufs: []*bufferState{bs}}, bs: bs, naive: &fold.Table{}}
+	bs := addTestView(&bufferState{id: 1, buf: buffer.New(text.String())})
+	r := &foldRace{t: t, rng: rng, e: &Editor{bufs: []*bufferState{bs.bufferState}}, bs: bs, naive: &fold.Table{}}
 	r.set("a", 0)
 	return r
 }

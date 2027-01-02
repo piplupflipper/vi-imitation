@@ -11,7 +11,6 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/config"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
-	"github.com/piplupflipper/vi-imitation/internal/input"
 	"github.com/piplupflipper/vi-imitation/internal/option"
 	"github.com/piplupflipper/vi-imitation/internal/snippet"
 )
@@ -22,7 +21,7 @@ func (h *harness) foreign(eds ...buffer.Edit) {
 	h.settle()
 	h.e.do(func() {
 		bs := h.cur()
-		if _, err := h.e.applyExternal(bs, buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: eds}); err != nil {
+		if _, err := h.e.applyExternal(bs.bufferState, buffer.Transaction{BaseVersion: bs.buf.Version(), Edits: eds}); err != nil {
 			h.t.Fatal(err)
 		}
 	})
@@ -77,7 +76,7 @@ func TestSnippetSelectedRandom(t *testing.T) {
 			t.Fatal(err)
 		}
 		b := buffer.New("top\n12  34\nend\n")
-		bs := &bufferState{buf: b, state: command.New(b, input.NewParser(input.DefaultKeymap(Operations())), commandOperations())}
+		bs := addTestView(&bufferState{buf: b})
 		bs.state.SetCursor(buffer.Position{Line: 1, Byte: 3})
 		bs.state.Feed(editcmd.Rune('i'))
 		(&Editor{}).insertSnippet(bs, sn, 3, 3)
@@ -430,7 +429,7 @@ func TestInsertSnippetRange(t *testing.T) {
 		{"　é ab", 3, 8, "　[]"},
 	} {
 		b := buffer.New("top\n" + tt.line + "\nend\n")
-		bs := &bufferState{buf: b, state: command.New(b, input.NewParser(input.DefaultKeymap(Operations())), commandOperations())}
+		bs := addTestView(&bufferState{buf: b})
 		bs.state.SetCursor(buffer.Position{Line: 1})
 		bs.state.Feed(editcmd.Rune('A'))
 		(&Editor{}).insertSnippet(bs, sn, tt.start, tt.end)

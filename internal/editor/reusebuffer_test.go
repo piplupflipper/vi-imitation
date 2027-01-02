@@ -167,7 +167,7 @@ func TestReusedBufferVersion(t *testing.T) {
 		}
 		for v := range old + 1 {
 			tx := buffer.Transaction{BaseVersion: v, Edits: []buffer.Edit{{Text: "OLD"}}}
-			if _, err := h.e.applyExternal(bs, tx); !errors.Is(err, buffer.ErrVersionMismatch) {
+			if _, err := h.e.applyExternal(bs.bufferState, tx); !errors.Is(err, buffer.ErrVersionMismatch) {
 				t.Errorf("前の番号 %d の編集 = %v, want ErrVersionMismatch", v, err)
 			}
 			if h.e.setDiagnostics("x", ext.DiagnosticSetParams{Buffer: bs.id, Version: ext.Version(v), Diagnostics: []ext.Diagnostic{{Message: "m"}}}) {

@@ -36,7 +36,7 @@ func (e *Editor) jumpList() (list string, idx int, cur string) {
 	for _, j := range e.jumps {
 		items = append(items, pos(e.findBuffer(j.buf), j.pos))
 	}
-	return strings.Join(items, " "), e.jumpIdx, pos(e.cur, e.cur.state.Cursor())
+	return strings.Join(items, " "), e.jumpIdx, pos(e.cur.bufferState, e.cur.state.Cursor())
 }
 
 // 1 つのバッファの中のジャンプリスト。期待値は、手元の Vim 9.1 で、30 行のファイルの 1 行目の先頭から
@@ -199,7 +199,7 @@ func TestBufferSwitchVim(t *testing.T) {
 			}
 			alt := ""
 			if h.e.alt != nil {
-				alt = h.e.bufferName(h.e.alt)
+				alt = h.e.bufferName(h.e.alt.bufferState)
 			}
 			if alt != st.alt {
 				t.Errorf("%s: alt = %s, want %s", st.keys, alt, st.alt)
@@ -576,7 +576,7 @@ func TestEditorWideStateAcrossBuffers(t *testing.T) {
 				t.Errorf(`"a = %q, want ":bn\rj"`, got)
 			}
 			for _, bs := range e.bufs {
-				if r := bs.state.Recording(); r != 0 {
+				if r := bs.view.state.Recording(); r != 0 {
 					t.Errorf("%s: recording %c", e.bufferName(bs), r)
 				}
 			}
