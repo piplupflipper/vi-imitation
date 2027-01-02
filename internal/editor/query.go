@@ -260,6 +260,7 @@ func (e *Editor) wait(q *exthost.Query, tag queryTag) *exthost.QueryResult {
 }
 
 // hold は、入れ子の待ちの間と確認の問いの間に届いたイベントを、後で届いた順に処理するために取っておく。
+// バッファを閉じる動作の前だけは、そのバッファへの編集を先に処理する（applyHeldEdits）。
 //
 // 取っておく数の上限は exthost の Config.MaxQueuedEvents（既定 1024）である。
 // 待ちの間は exthost の列からここへ移すので、exthost の上限（NFR-03）が効かない。その代わりにここで抑える。

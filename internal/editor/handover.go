@@ -635,7 +635,7 @@ func (e *Editor) startElevatedSave(bs *bufferState, a ex.Action, rest []ex.Actio
 // その後、続きの動作（:wq の :q など）を行う。失敗なら E212 を出し、バッファは未保存のまま残す。
 //
 // 書き出しの間もイベントループは拡張機能の編集を処理するので、終わったときのバッファは、書いた中身と違うことがある。
-// 違っていて、続きの動作に ! の無い :q があれば、続きの動作を行わずに E37 を出し、編集を未保存のまま残す。
+// 違っていて、続きの動作に ! の無い :q か、読み直しの :e があれば、続きの動作を行わずに E37 を出し、編集を未保存のまま残す。
 // 別のファイルへの書き出しでは、編集がバッファのファイルへ保存済みなら、断らずに続ける。
 // :wa の続きでは、:wa をやり直して編集も書き出すので、断らない。
 //
@@ -688,10 +688,10 @@ func (e *Editor) elevatedDone(job *shellJob, r TerminalResult) {
 	if s.action.Kind == ex.ActionWriteAll {
 		// :wa は、残りの未保存のバッファも書き出す（書き出し済みのバッファは変更が無いので書かない）。
 		next = append([]ex.Action{s.action}, s.rest...)
-	} else if edited && slices.ContainsFunc(next, func(a ex.Action) bool { return a.Kind == ex.ActionQuit && !a.Force }) {
-		// 未保存の変更の確認（E37）は、ex がコマンドを実行した時点で済ませていて、quitTab は確かめない。
-		// 書いたのは編集の前の中身なので、ここで閉じると編集を失う。
-		e.showError(fmt.Errorf("E37: %s は書き込みの間に編集されたので閉じません（:w で保存）", filepath.Base(e.bufferName(bs))))
+	} else if i := slices.IndexFunc(next, discardsUnchecked); edited && i >= 0 {
+		// 未保存の変更の確認（E37）は、ex がコマンドを実行した時点で済ませていて、quitTab と edit は確かめない。
+		// 書いたのは編集の前の中身なので、ここで閉じるか読み直すと編集を失う。
+		e.showError(e.editedMeanwhile(bs, next[i]))
 		return
 	}
 	if len(next) > 0 && slices.Contains(e.bufs, s.from) {
