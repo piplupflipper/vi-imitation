@@ -30,7 +30,7 @@ const usagePath = "usage.md"
 // 語がどれも引けるものであることは、テスト（TestHelpWordMarks）が確かめる。
 const helpWordsMark = "<!-- help-words: " //nolint:gosec // G101 は名前の "pW" を pw と読む。文書の印で、資格情報ではない
 
-// 操作の ID の一覧の印（docs/usage.md。internal/input の TestActionIDDoc が同じ印で表を照合する）。
+// 操作の ID の一覧の印（docs/usage.md。TestActionIDDoc が同じ印で表を照合する）。
 // 一覧の行は操作の表から作れるので、文書から語を引くときの候補にしない（helpDoc.find）。
 const (
 	actionIDsBegin = "<!-- action-ids:begin -->"

@@ -14,7 +14,8 @@ type Action struct {
 	ID string
 	// Kind は、操作の種類である。
 	Kind BindingKind
-	// Modes は、操作を割り当てられるモードの集合である。本体の操作の表で、その ID の行が有効なモードを合わせたものである。
+	// Modes は、操作を割り当てられるモードの集合である。操作の表（editcmd.Table）にある操作では、宣言のモードである。
+	// ほかの操作では、既定のキーの表で、その ID の行が有効なモードを合わせたものである。
 	Modes MapMode
 	// Provider は、提供者（LSP と DAP の拡張機能）へ振り分ける操作であるかを表す（ProviderExtension）。
 	Provider bool
@@ -50,8 +51,8 @@ func Actions(ops *editcmd.Table) []Action {
 	}
 	for _, t := range builtinTables {
 		for _, row := range t.specs {
-			kind, s := row.resolve(t.kind, ops)
-			add(Action{ID: s.id, Kind: kind, Modes: s.modes, Description: s.desc, takesChar: s.takesChar, surrounds: s.surrounds, next: s.next, line: s.line})
+			s := row.resolve(t.kind, ops)
+			add(Action{ID: s.id, Kind: s.kind, Modes: s.assignable, Description: s.desc, takesChar: s.takesChar, surrounds: s.surrounds, next: s.next, line: s.line})
 		}
 	}
 	for _, ss := range [][]providerSpec{providerKeys, previewKeys, viewChildKeys} {

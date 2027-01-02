@@ -55,7 +55,8 @@ type Operation struct {
 	ID string
 	// Kind は、操作の種類である。
 	Kind OperationKind
-	// Modes は、キーを割り当てられるモードである。
+	// Modes は、キーを割り当てられるモードである。設定の keymap は、このモードのどれにでも割り当てられる。
+	// 既定のキーがこのうちの一部のモードだけで働くときは、internal/input の既定のキーの行に、そのキーのモードを書く。
 	Modes MapMode
 	// Description は、キーの一覧（FR-90）と操作の ID の一覧に出す説明文である。
 	Description string
@@ -65,11 +66,23 @@ type Operation struct {
 	Traits Traits
 }
 
-// Traits は、操作の性質である。ゼロ値は「本文を変えず、ドットリピートで繰り返さない」を表す。
+// EditKind は、操作が、カーソルのあるバッファの本文を変えるかを表す。
+// ゼロ値は「指定していない」で、NewTable が断る。指定を忘れた操作が、編集を禁止したバッファで断られずに動くことを防ぐためである。
+type EditKind int
+
+// 本文を変えるか。
+const (
+	// EditsNone は、本文を変えず、インサートモードへも移らないことを表す。編集を禁止したバッファでも実行する。
+	EditsNone EditKind = iota + 1
+	// EditsText は、本文を変えうるか、インサートモードへ移ることを表す。編集を禁止したバッファでは、実行の前に断る（FR-85）。
+	EditsText
+)
+
+// Traits は、操作の性質である。
 type Traits struct {
-	// Edits は、カーソルのあるバッファの本文を変えうるか、インサートモードへ移ることを表す。編集を禁止したバッファでは、実行の前に断る（FR-85）。
-	Edits bool
-	// Repeats は、ドットリピート（.）で繰り返すことを表す（FR-06）。Edits が真の操作だけが真にできる。
+	// Edits は、本文を変えるかである。省略できない。
+	Edits EditKind
+	// Repeats は、ドットリピート（.）で繰り返すことを表す（FR-06）。Edits が EditsText の操作だけが真にできる。
 	// インサートモードへ移る操作は、インサートモードを抜けた時点で記録するので、偽にする。
 	Repeats bool
 }
@@ -85,7 +98,9 @@ func (op Operation) check() error {
 		return fmt.Errorf("operation %q: no modes", op.ID)
 	case op.Description == "":
 		return fmt.Errorf("operation %q: no description", op.ID)
-	case op.Traits.Repeats && !op.Traits.Edits:
+	case op.Traits.Edits != EditsNone && op.Traits.Edits != EditsText:
+		return fmt.Errorf("operation %q: edits not specified", op.ID)
+	case op.Traits.Repeats && op.Traits.Edits != EditsText:
 		return fmt.Errorf("operation %q: repeats without edits", op.ID)
 	}
 	return nil

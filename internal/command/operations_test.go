@@ -3,6 +3,7 @@ package command
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
@@ -19,6 +20,26 @@ func TestOperationRows(t *testing.T) {
 		_, old := actions[op.ID]
 		if old || repeatableActions[op.ID] || keepsTextActions[op.ID] {
 			t.Errorf("操作 %s が、移す前の表にも残っている", op.ID)
+		}
+	}
+}
+
+// Ex コマンドの表が指せるのは、操作の表にあり、本文を変えない操作だけである。違反は、表を作るときに panic する。
+func TestCheckExOperations(t *testing.T) {
+	if ids := ex.OperationIDs(); len(ids) == 0 {
+		t.Error("Ex コマンドから呼ぶ操作が 1 つも無い")
+	}
+	for _, tt := range []struct {
+		ids  []string
+		want string // 誤りの文の一部。空なら誤りでない
+	}{
+		{[]string{"suspend", "suspend"}, ""},
+		{[]string{"suspend", "replace-char"}, "edits text"},
+		{[]string{"no-such-operation"}, "unknown operation"},
+	} {
+		err := checkExOperations(tt.ids)
+		if (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("checkExOperations(%q) = %v, want %q", tt.ids, err, tt.want)
 		}
 	}
 }

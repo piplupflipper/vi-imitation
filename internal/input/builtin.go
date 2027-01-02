@@ -10,16 +10,20 @@ import (
 
 // spec は、本体の操作の表の 1 行で、既定のキーと操作の対応を表す。
 //
-// 操作の宣言（種類、モード、説明文など）が操作の表（editcmd.Table）にある操作では、keys と id だけを書く（参照だけの行）。
-// まだ操作の表に移していない操作では、残りの項目に宣言を書く。どちらの行も resolve で読む。
+// inTable が真の行は、宣言（種類、割り当てられるモード、説明文など）が操作の表（editcmd.Table）にある操作を指す。keys と id と、要れば modes だけを書く。
+// 偽の行は、まだ操作の表に移していない操作で、残りの項目に宣言を書く。どちらの行も resolve で読む。
 type spec struct {
-	keys      string // editcmd.ParseKeysLeader の表記。<Leader> を含んでよい（builtinKeymap）
-	id        string
+	keys string // editcmd.ParseKeysLeader の表記。<Leader> を含んでよい（builtinKeymap）
+	id   string
+	// inTable は、操作の宣言が操作の表にあることを表す。
+	inTable   bool
 	takesChar bool
 	// surrounds は、囲みの文字を取る数である（Binding.Surrounds）。
 	surrounds int
 	next      editcmd.Mode // 実行の後のモード
-	modes     MapMode      // 有効なモード。0 なら種類ごとの既定（defaultModes）
+	// modes は、このキーが働くモードである。0 なら、inTable の行では操作の宣言のモード、ほかの行では種類ごとの既定（defaultModes）である。
+	// 操作を割り当てられるモードの一部だけで働くキー（ノーマルモードでは別の操作のキーである、ビジュアルモードの x など）に書く。
+	modes MapMode
 	// desc は、キーの一覧（FR-90）に出す説明文である（Binding.Description）。
 	desc string
 	// line は、オペレーターを重ねて行を対象にするキー（dd）の説明文である（Binding.LineDescription）。
@@ -27,36 +31,53 @@ type spec struct {
 	line string
 }
 
-// resolve は、行 s の操作の種類と、宣言の項目を埋めた行を返す。
-// 操作の表 ops にある操作なら ops の宣言を、無い操作なら行に書いた宣言と、行のある表の種類 kind を使う。
-// 宣言がどちらにも無いか、両方にあるのは、表を書いたプログラムの誤りなので panic する。
-func (s spec) resolve(kind BindingKind, ops *editcmd.Table) (BindingKind, spec) {
-	refOnly := s == spec{keys: s.keys, id: s.id}
+// resolvedSpec は、宣言の項目を埋めた行である（spec.resolve）。modes は、このキーが働くモードである。
+type resolvedSpec struct {
+	spec
+	kind BindingKind
+	// assignable は、この行から分かる、操作を割り当てられるモードである。
+	// 操作の表に移していない操作では、行のモードと同じで、操作の全部のモードは同じ ID の行を合わせたものになる（Actions）。
+	assignable MapMode
+}
+
+// resolve は、行 s の宣言の項目を埋める。inTable の行では操作の表 ops の宣言を、ほかの行では行に書いた宣言と、行のある表の種類 kind を使う。
+// 次の行は、表を書いたプログラムの誤りなので panic する。
+//   - inTable の行で、宣言が ops に無いか、行にも宣言が書いてあるか、modes が宣言のモードに含まれない
+//   - inTable でない行で、宣言が ops にもある
+func (s spec) resolve(kind BindingKind, ops *editcmd.Table) resolvedSpec {
 	op, ok := ops.Get(s.id)
-	switch {
-	case !ok && refOnly:
-		panic(fmt.Sprintf("既定のキー %q の操作 %s の宣言が無い", s.keys, s.id))
-	case !ok:
+	if !s.inTable {
+		if ok {
+			panic(fmt.Sprintf("操作 %s の宣言が、操作の表と既定のキーの表の両方にある", s.id))
+		}
 		if s.modes == 0 {
 			s.modes = defaultModes[kind]
 		}
-		return kind, s
-	case !refOnly:
-		panic(fmt.Sprintf("操作 %s の宣言が、操作の表と既定のキーの表の両方にある", s.id))
+		return resolvedSpec{spec: s, kind: kind, assignable: s.modes}
 	}
-	s.takesChar, s.modes, s.desc = op.TakesChar, op.Modes, op.Description
-	return op.Kind, s
+	switch {
+	case !ok:
+		panic(fmt.Sprintf("既定のキー %q の操作 %s の宣言が、操作の表に無い", s.keys, s.id))
+	case s != spec{keys: s.keys, id: s.id, inTable: true, modes: s.modes}:
+		panic(fmt.Sprintf("操作 %s の宣言が、操作の表と既定のキーの表の両方にある", s.id))
+	case s.modes&^op.Modes != 0:
+		panic(fmt.Sprintf("既定のキー %q のモード（%04b）が、操作 %s を割り当てられるモード（%04b）に含まれない", s.keys, s.modes, s.id, op.Modes))
+	case s.modes == 0:
+		s.modes = op.Modes
+	}
+	s.takesChar, s.desc = op.TakesChar, op.Description
+	return resolvedSpec{spec: s, kind: op.Kind, assignable: op.Modes}
 }
 
 // 本体の操作の一覧。
 // 一覧は issue #9 の「3.」の案（段階 1）で、裁定待ちである。
 // 追加・削除はこの表の行の変更だけで済み、Parser には手を入れなくてよい。
 // 実行の側（internal/command）がこの ID で実装を引く。
-// 操作の宣言は、実装を持つパッケージの操作の表（internal/command の operations）へ移していく（#1257）。移した操作の行は、keys と id だけを持つ。
+// 操作の宣言は、実装を持つパッケージの操作の表（internal/command の operations）へ移していく（#1257）。移した操作の行には inTable を書く。
 // ID は公開のインターフェイスである。利用者は設定の keymap の右辺に { "action": "<ID>" } と書いて、キーに操作を割り当てる
 // （FR-126。UserBinding）。ID の名前を変えると利用者の設定が壊れるので、変えない。消すときは要件定義の ID と同じく欠番にする。
 // ID の一覧は docs/usage.md の「操作の ID の一覧」にあり、テスト（TestActionIDDoc）が表と照合する。
-// desc はキーの一覧（FR-90。基本設計 7.2）に出す説明文で、keys と id だけの行のほかは、どの行にも書く（テストが確かめる）。
+// desc はキーの一覧（FR-90。基本設計 7.2）に出す説明文で、inTable の行のほかは、どの行にも書く（テストが確かめる）。
 // キーの一覧を分ける用途の分類（FR-463）は、purpose.go の表に ID で書く。ID を足したら、そちらにも足す（テストが確かめる）。
 //
 // ~ は Vim の既定（tildeop が off）に合わせ、対象を取らない操作にした。大文字と小文字のオペレーターは g~、gu、gU である。
@@ -215,7 +236,7 @@ var (
 		{keys: "P", id: "put-before", desc: "カーソルの前に貼る"},
 		{keys: "x", id: "delete-char", desc: "カーソルの文字を消す"},
 		{keys: "X", id: "delete-char-before", desc: "カーソルの前の文字を消す"},
-		{keys: "r", id: "replace-char"},
+		{keys: "r", id: "replace-char", inTable: true},
 		// 省略形のコマンド。D は d$、C は c$、S は cc、Y は y$ に当たり、実行の側（internal/command）が
 		// オペレーターと対象の組に置き換えて実行する。オペレーターの表ではなく操作の表に置くのは、
 		// 対象を待たずに 1 キーで完結するからである。ビジュアルモードの D、C、S、Y は、オペレーターの表のビジュアルモードだけの行である。
@@ -289,8 +310,8 @@ var (
 		// Vim と同じく、オペレーターの後では使えない（d<PageDown>、d<C-d>、dzt は誤りになる）。
 		// <PageDown> と <C-f>、<PageUp> と <C-b> は、Vim 9.1 と Neovim 0.12.5 と同じく同じ操作である（Neovim の nv_page。#337）。
 		// req: FR-173
-		{keys: "<PageDown>", id: "page-down"},
-		{keys: "<C-f>", id: "page-down"},
+		{keys: "<PageDown>", id: "page-down", inTable: true},
+		{keys: "<C-f>", id: "page-down", inTable: true},
 		{keys: "<PageUp>", id: "page-up", modes: MapNormal | MapVisual, desc: "1 画面上へスクロールする"},
 		{keys: "<C-b>", id: "page-up", modes: MapNormal | MapVisual, desc: "1 画面上へスクロールする"},
 		{keys: "<C-d>", id: "half-page-down", modes: MapNormal | MapVisual, desc: "半画面（回数があれば回数の行）下へスクロールし、カーソルも同じ行数動かす"},
@@ -326,7 +347,7 @@ var (
 		{keys: "<Tab>", id: "tab-next", modes: MapNormal, desc: "次のタブへ移る"},
 		{keys: "<S-Tab>", id: "tab-prev", modes: MapNormal, desc: "前のタブへ移る"},
 		// シェルの背面へ移す（FR-453）。インサートモードでは Vim と同じく文字の入力なので置かない。
-		{keys: "<C-z>", id: "suspend"},
+		{keys: "<C-z>", id: "suspend", inTable: true},
 		// 貼り付けの直後に、貼ったテキストを履歴の古いほう（<C-p>）、新しいほう（<C-n>）の項目に置き換える（FR-55。キーは仮。基本設計 4.5）。
 		// Vim のノーマルモードの CTRL-P と CTRL-N は k と j と同じ移動で、ここでは移動に割り当てていない。
 		{keys: "<C-p>", id: "put-older", modes: MapNormal, desc: "貼った直後に、履歴の古い項目に貼り直す"},
@@ -750,11 +771,11 @@ func builtinKeymap(ops *editcmd.Table, leader []editcmd.Key) (m *Keymap, errs []
 			if row.keys == "" {
 				continue
 			}
-			kind, s := row.resolve(t.kind, ops)
+			s := row.resolve(t.kind, ops)
 			keys, err := editcmd.ParseKeysLeader(s.keys, leader)
 			if err == nil {
 				err = m.Bind(Binding{
-					Kind:            kind,
+					Kind:            s.kind,
 					Modes:           s.modes,
 					Keys:            keys,
 					Ref:             editcmd.Ref{ID: s.id},

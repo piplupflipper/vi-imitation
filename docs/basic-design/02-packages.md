@@ -31,10 +31,17 @@
 
 操作の宣言（`editcmd.Operation`）は、操作の ID、種類、キーを割り当てられるモード、説明文、文字の引数を取るか、性質（`editcmd.Traits`）を持つ（#1257）。
 性質は、本文を変えるか（`Edits`）と、ドットリピートで繰り返すか（`Repeats`）である。
+`Edits` を書かない宣言は、表を作るときに誤りにする。
+書き忘れた操作が、編集を禁止したバッファで断られずに動くことを防ぐためである。
 宣言は、実装を持つパッケージが、実装の関数と同じ行に書く（`internal/command` の `operations`）。
 `internal/editor` の関数 `Operations` が、宣言を 1 つの表（`editcmd.Table`）に集め、`internal/input` の関数に引数で渡す。
-宣言のある操作では、`internal/input` の既定のキーの表は、キーの列と操作の ID だけを持つ。
+宣言のある操作では、`internal/input` の既定のキーの表は、キーの列、操作の ID、そのキーが働くモードだけを持つ。
+キーが働くモードは、操作を割り当てられるモードの一部だけにできる。省くと、割り当てられるモードの全部になる。
+
 Ex コマンドの表（`internal/command/ex` の `commands`）の行は、キーからも呼べる操作を ID で指し、`internal/command` が、キーで呼んだときと同じ実装を実行する。
+指せるのは、本文もカーソルも変えず、失敗しない操作だけである。
+`internal/command` が操作を実行するのは、`ex.Execute` が `|` の後ろを含む行の全体を処理した後で、操作が失敗しても後ろの動作を続けるためである。
+本文を変える操作を指すと、`internal/command` が表を作るときに panic する。
 
 `operations` に行の無い本体の操作は、宣言を `internal/input` の既定のキーの表に、実装と性質を `internal/command` の別々の表に持つ。
 

@@ -60,7 +60,7 @@ var keepsTextActions = map[string]bool{
 // 実行の前に buffer.ErrReadOnly を返す（FR-85）。
 //
 // 断るのは、Vim 9.1 で 'modifiable' を切ったときに E21 になる操作に当たるものである。
-// 本体のオペレーターは y 以外、本体の操作は性質 Edits が真のもの（操作の表に移していない操作は keepsTextActions に無いもの）、
+// 本体のオペレーターは y 以外、本体の操作は性質 Edits が EditsText のもの（操作の表に移していない操作は keepsTextActions に無いもの）、
 // 対象が再生ではない変更のドットリピート（.）を断る。
 // 実行の前に断るので、d や x がレジスターを書き換えることも無い（Vim と同じ）。
 // 拡張機能のオペレーターと操作は、テキストを変えるかを本体が知らないので、インサートモードへ移るもの（宣言の mode が insert）だけを断り、
@@ -94,7 +94,7 @@ func changesText(cmd editcmd.Command) bool {
 			return cmd.Mode == editcmd.ModeInsert
 		}
 		if op, ok := lookupOperation(cmd.Action); ok {
-			return op.Traits.Edits
+			return op.Traits.Edits != editcmd.EditsNone
 		}
 		return !keepsTextActions[cmd.Action.ID]
 	case editcmd.KindRepeat:
