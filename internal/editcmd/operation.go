@@ -47,7 +47,7 @@ const (
 	MapInsert                              // インサートモード
 )
 
-// Operation は、操作の宣言である。実装を持つパッケージが、実装と同じ行に書く（internal/command の operations）。
+// Operation は、操作の宣言である。実装を持つパッケージが、実装と同じ行に書く（internal/command の operationRows）。
 // 実装の関数は持たない。関数の型は、実装を持つパッケージの状態に依存するためである。
 // どのキーに割り当てるかも持たない。既定のキーは internal/input が、ID で操作を指して決める。
 type Operation struct {

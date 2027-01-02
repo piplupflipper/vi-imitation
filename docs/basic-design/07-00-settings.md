@@ -62,7 +62,7 @@
 回数、レジスター、マクロ、ドットリピートのように、入力の解釈が操作の表を使わずに読むキーには ID が無い。
 これらのキーを別のキーに割り当てるときは、右辺にキーの列を書く。
 
-操作の ID は一意で、`internal/input` のテスト（`TestActionIDUnique`）が確かめる。
+操作の ID は一意で、`internal/editor` のテスト（`TestActionIDUnique`）が確かめる。
 同じ ID を持つ行は、`0` と `<Home>` のように、同じ操作を複数のキーに登録した行だけである。
 このため、操作の `~` の ID は `toggle-case-char` で、オペレーターの `g~` の ID は `toggle-case` である。
 

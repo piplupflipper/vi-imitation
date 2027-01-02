@@ -29,21 +29,32 @@
 `internal/editcmd` の型は、`internal/input` と `internal/command` が共有する。
 編集コマンドの値の種類は、基本設計 3「キー入力の処理」の表にある。
 
-操作の宣言（`editcmd.Operation`）は、操作の ID、種類、キーを割り当てられるモード、説明文、文字の引数を取るか、性質（`editcmd.Traits`）を持つ（#1257）。
+操作の宣言（`editcmd.Operation`）は、操作の ID、種類、キーを割り当てられるモード、説明文、文字の引数の取り方、実行の後に移るモード、性質（`editcmd.Traits`）を持つ（#1257）。
+文字の引数の取り方（`editcmd.CharArgs`）は、取らない、決まった数だけ取る（`r`、`sr`）、キーの前の回数の数だけ取る（`sa`）のどれかである。
 性質は、本文を変えるか（`Edits`）と、ドットリピートで繰り返すか（`Repeats`）である。
 `Edits` を書かない宣言は、表を作るときに誤りにする。
 書き忘れた操作が、編集を禁止したバッファで断られずに動くことを防ぐためである。
-宣言は、実装を持つパッケージが、実装の関数と同じ行に書く（`internal/command` の `operations`）。
-`internal/editor` の関数 `Operations` が、宣言を 1 つの表（`editcmd.Table`）に集め、`internal/input` の関数に引数で渡す。
-宣言のある操作では、`internal/input` の既定のキーの表は、キーの列、操作の ID、そのキーが働くモードだけを持つ。
+宣言は、実装を持つパッケージが、実装の関数と同じ行に書く（`internal/command` の `operationRows`）。
+実装の関数の型は、対象を取らない操作、オペレーター、インサートモードの操作で違う。
+宣言の種類とモードに合わない実装を書くと、表を作るときに誤りになる。
+
+`command.NewOperations` は、行を検査して、宣言と実装の表（`command.Operations`）を作る。
+表を作るのは `internal/editor` で、1 つの表を、実行の側（`command.New`）と入力の側（`internal/input` の関数）の両方に渡す（#1263）。
+入力の側に渡すのは、表のうちの宣言（`editcmd.Table`）である。
+
+宣言のある操作では、`internal/input` の既定のキーの表は、キーの列、操作の ID、そのキーが働くモード、そのキーの説明文だけを持つ。
 キーが働くモードは、操作を割り当てられるモードの一部だけにできる。省くと、割り当てられるモードの全部になる。
+説明文は、宣言と違う文を出すキーだけに書く。
+
+本体の既定のキーと、宣言と、実装がつながることは、`internal/editor` のテストが確かめる。
+`internal/input` のテストは、架空の操作で、キーの列を解釈する規則を確かめる。
 
 Ex コマンドの表（`internal/command/ex` の `commands`）の行は、キーからも呼べる操作を ID で指し、`internal/command` が、キーで呼んだときと同じ実装を実行する。
 指せるのは、本文もカーソルも変えず、失敗しない操作だけである。
 `internal/command` が操作を実行するのは、`ex.Execute` が `|` の後ろを含む行の全体を処理した後で、操作が失敗しても後ろの動作を続けるためである。
-本文を変える操作を指すと、`internal/command` が表を作るときに panic する。
+本文を変える操作を指すと、`command.NewOperations` が誤りを返し、`internal/editor` が panic する。
 
-`operations` に行の無い本体の操作は、宣言を `internal/input` の既定のキーの表に、実装と性質を `internal/command` の別々の表に持つ。
+`operationRows` に行の無い本体の操作は、宣言を `internal/input` の既定のキーの表に、実装と性質を `internal/command` の別々の表に持つ。
 
 `internal/ui` が描くのは、バッファの表示領域、印の列、行番号の列、ステータス行、コマンドラインの行、浮かべた窓などである。
 拡張機能が渡す表示のデータの描き方は基本設計 6.7「表示のデータ」、Markdown の整形は基本設計 7.2「Markdown の整形」にある。

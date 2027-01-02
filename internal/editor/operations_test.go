@@ -11,7 +11,7 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/input"
 )
 
-// 実装を持つパッケージが登録した操作（internal/command の operations）は、どれも、internal/input の既定のキーの表に行を持ち
+// 実装を持つパッケージが登録した操作（internal/command の operationRows）は、どれも、internal/input の既定のキーの表に行を持ち
 // （既定のキーの無い操作も、キーの列が空の行を持つ）、用途の分類を持つ。行が無いと、設定の keymap に書けず、操作の ID の一覧にも出ない。
 // 既定のキーの表が指す操作は、どれも宣言がある（無ければ、キーマップと一覧を作るときに panic する）。
 func TestOperations(t *testing.T) {

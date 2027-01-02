@@ -17,8 +17,9 @@
 `Apply` だけで断ると、`d` や `x` がレジスターを書き換えた後に断ることになるためである。
 `State.checkReadOnly` が実行の前に断る操作は、次のとおりである。
 
-- 本体のオペレーターのうち、`y` 以外のもの
-- 本体の操作のうち、宣言の性質 `Edits`（`editcmd.Traits`）が `editcmd.EditsText` のもの。操作の表（`operations`）に宣言の無い操作では、テキストを変えないものの表（`keepsTextActions`）に無いもの
+- 本体のオペレーターと操作のうち、宣言の性質 `Edits`（`editcmd.Traits`）が `editcmd.EditsText` のもの
+- 操作の表（`command.Operations`）に宣言の無い本体のオペレーターのうち、`y` 以外のもの
+- 操作の表に宣言の無い本体の操作のうち、テキストを変えないものの表（`keepsTextActions`）に無いもの
 - 対象がマクロの再生ではない、変更のドットリピート
 - 拡張機能のオペレーターと操作のうち、インサートモードへ移るもの
 

@@ -18,8 +18,8 @@ type spec struct {
 	id   string
 	// inTable は、操作の宣言が操作の表にあることを表す。
 	inTable bool
-	args    editcmd.CharArgs
-	next    editcmd.Mode // 実行の後のモード
+	args    editcmd.CharArgs // 文字の引数の取り方
+	next    editcmd.Mode     // 実行の後のモード
 	// modes は、このキーが働くモードである。0 なら、inTable の行では操作の宣言のモード、ほかの行では種類ごとの既定（defaultModes）である。
 	// 操作を割り当てられるモードの一部だけで働くキー（ノーマルモードでは別の操作のキーである、ビジュアルモードの x など）に書く。
 	modes MapMode
@@ -94,7 +94,7 @@ func (r resolvedSpec) binding(keys []editcmd.Key) Binding {
 // 一覧は issue #9 の「3.」の案（段階 1）で、裁定待ちである。
 // 追加・削除はこの表の行の変更だけで済み、Parser には手を入れなくてよい。
 // 実行の側（internal/command）がこの ID で実装を引く。
-// 操作の宣言は、実装を持つパッケージの操作の表（internal/command の operations）へ移していく（#1257）。移した操作の行には inTable を書く。
+// 操作の宣言は、実装を持つパッケージの操作の表（internal/command の operationRows）へ移していく（#1257）。移した操作の行には inTable を書く。
 // ID は公開のインターフェイスである。利用者は設定の keymap の右辺に { "action": "<ID>" } と書いて、キーに操作を割り当てる
 // （FR-126。UserBinding）。ID の名前を変えると利用者の設定が壊れるので、変えない。消すときは要件定義の ID と同じく欠番にする。
 // ID の一覧は docs/usage.md の「操作の ID の一覧」にあり、テスト（TestActionIDDoc）が表と照合する。
@@ -104,7 +104,7 @@ func (r resolvedSpec) binding(keys []editcmd.Key) Binding {
 // ~ は Vim の既定（tildeop が off）に合わせ、対象を取らない操作にした。大文字と小文字のオペレーターは g~、gu、gU である。
 // マクロ（q、@）とドットリピート（.）は、Parser が記録中かどうかで読み方を変えるので、表ではなく Parser が持つ。
 // その説明文は parserKeys にある。
-// 有効なモードは、modes を書かない行では種類ごとの既定（defaultModes）である。
+// 有効なモードは、modes を書かない行では、inTable の行なら宣言のモード、ほかの行なら種類ごとの既定（defaultModes）である。
 // ビジュアルモードでは、オペレーター（d、c、y など）は選択を対象にする。ビジュアルモードだけの登録は modes に MapVisual を書く。
 //
 // 英字 1 文字の大文字のキーは、同じモードの小文字のキーの操作の、向きを逆にしたもの（n と N）、単位を大きくしたもの（w と W）、
