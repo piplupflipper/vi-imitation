@@ -23,17 +23,22 @@ type impl struct {
 	action actionFunc
 	// operator は、オペレーターの実装である。対象（ビジュアルモードでは選択）を解決した範囲を受け取る。
 	operator operatorFunc
+	// linewise は、ビジュアルモードだけのオペレーターを、ほかのオペレーターで表すときの、その ID である。選択を行単位にしてから、
+	// そのオペレーターとして働く（D は d。visualOperator）。operator の代わりに書く。
+	linewise string
 	// insert は、対象を取らない操作の、インサートモードの実装である。
 	insert insertFunc
 }
 
 // check は、実装が宣言の種類とモードに合わなければ誤りを返す。宣言そのものの誤りは editcmd.NewTable が確かめる。
 func (op operation) check() error {
-	action := op.Kind == editcmd.OpAction
+	action, operator := op.Kind == editcmd.OpAction, op.Kind == editcmd.OpOperator
+	linewise := op.impl.linewise != ""
 	switch {
-	case op.impl.action == nil && op.impl.operator == nil && op.impl.insert == nil:
+	case op.impl.action == nil && op.impl.operator == nil && !linewise && op.impl.insert == nil:
 		return fmt.Errorf("operation %q: no implementation", op.ID)
-	case (op.impl.operator != nil) != (op.Kind == editcmd.OpOperator),
+	case (op.impl.operator != nil) != (operator && !linewise),
+		linewise && (!operator || op.Modes != editcmd.MapVisual),
 		(op.impl.action != nil) != (action && op.Modes&(editcmd.MapNormal|editcmd.MapVisual) != 0),
 		(op.impl.insert != nil) != (action && op.Modes&editcmd.MapInsert != 0):
 		return fmt.Errorf("operation %q: implementation does not match kind %v and modes %04b", op.ID, op.Kind, op.Modes)
@@ -41,10 +46,23 @@ func (op operation) check() error {
 	return nil
 }
 
+// checkLinewise は、行 op が別のオペレーターで表すもの（impl.linewise）のとき、そのオペレーターが実装を持ち、性質、移るモード、文字の引数が
+// op と同じでなければ誤りを返す。編集を禁止したバッファの検査とキーの解釈は op の宣言を、ドットリピートは置き換えた後の宣言を使うためである。
+func (o *Operations) checkLinewise(op operation) error {
+	if op.impl.linewise == "" {
+		return nil
+	}
+	base, ok := o.rows[op.impl.linewise]
+	if !ok || base.impl.operator == nil || base.Traits != op.Traits || base.NextMode != op.NextMode || base.Args != op.Args {
+		return fmt.Errorf("operation %q: does not match the operator %q it runs linewise", op.ID, op.impl.linewise)
+	}
+	return nil
+}
+
 // Operations は、このパッケージが実装を持つ操作の、宣言と実装の表である（#1263）。NewOperations が 1 回だけ検査して作り、作った後は変わらないので、
 // 複数の State で共有できる。呼び出し側は、同じ表を State（New）に渡し、宣言（Table）を internal/input に渡す。
 //
-// 表に移していない操作は、宣言が internal/input の表に、実装が actions、operators、insertActions に、性質が keepsTextActions にある。
+// 表に移していない操作は、宣言が internal/input の表に、実装が actions、insertActions に、性質が keepsTextActions にある。
 // 1 つの操作を、この表とそれらの両方には書かない。
 type Operations struct {
 	table *editcmd.Table
@@ -69,6 +87,9 @@ func newOperations(rows []operation, exIDs []string) (*Operations, error) {
 	}
 	table, err := editcmd.NewTable(decls...)
 	errs = append(errs, err)
+	for _, row := range rows {
+		errs = append(errs, o.checkLinewise(row))
+	}
 	for _, id := range exIDs {
 		errs = append(errs, o.checkEx(id))
 	}

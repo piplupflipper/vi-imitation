@@ -158,55 +158,55 @@ var (
 
 	builtinOperators = []spec{
 		{keys: "d", id: "delete", inTable: true},
-		{keys: "c", id: "change", next: editcmd.ModeInsert, desc: "消して入力する", line: "行を消して入力する"},
-		{keys: "y", id: "yank", desc: "ヤンクする", line: "行をヤンクする"},
-		{keys: "g~", id: "toggle-case", desc: "大文字と小文字を入れ替える", line: "行の大文字と小文字を入れ替える"},
-		{keys: "gu", id: "lowercase", desc: "小文字にする", line: "行を小文字にする"},
-		{keys: "gU", id: "uppercase", desc: "大文字にする", line: "行を大文字にする"},
+		{keys: "c", id: "change", inTable: true},
+		{keys: "y", id: "yank", inTable: true},
+		{keys: "g~", id: "toggle-case", inTable: true},
+		{keys: "gu", id: "lowercase", inTable: true},
+		{keys: "gU", id: "uppercase", inTable: true},
 		// 行のコメントを切り替える（Neovim 0.12.5 の gc。FR-169）。ビジュアルモードでは選んだ行を切り替える。
 		// ビジュアルモードの <C-_> と <C-/> は、オーナーの nvim の割り当て（ビジュアルモードでは gc）に合わせた。
 		// 端末は Ctrl-/ を多くの場合 0x1f で送り、internal/term は <C-_> と読む。<C-/> は CSI u で区別して送る端末のための登録である。
 		// req: FR-169
-		{keys: "gc", id: "comment", desc: "行のコメントを切り替える", line: "行のコメントを切り替える"},
-		{keys: "<C-_>", id: "comment", modes: MapVisual, desc: "選んだ行のコメントを切り替える（gc）"},
-		{keys: "<C-/>", id: "comment", modes: MapVisual, desc: "選んだ行のコメントを切り替える（gc）"},
+		{keys: "gc", id: "comment", inTable: true},
+		{keys: "<C-_>", id: "comment", inTable: true, modes: MapVisual, desc: "選んだ行のコメントを切り替える（gc）"},
+		{keys: "<C-/>", id: "comment", inTable: true, modes: MapVisual, desc: "選んだ行のコメントを切り替える（gc）"},
 		// 囲みを足す（vim-sandwich の sa。FR-73、FR-484、基本設計 4.8）。対象の後に囲みの文字を、sa の前の回数の数だけ取る（FR-487）。
 		// ビジュアルモードの s は、囲みの操作の接頭辞にした（要件定義 1.1）。選択を消して入力する操作は c にある。
 		// req: FR-484, FR-487
 		{keys: "sa", id: "surround-add", inTable: true},
 		// ビジュアルモードの sd と sr は、選択の両端にある囲みを対象にする（FR-484）。カーソルを含む囲みを探すノーマルモードの sd と sr
-		// （操作の表）とは対象の決め方と取る文字の数が違うので、ID を分ける。
+		// （surround-delete と surround-replace）とは対象の決め方と取る文字の数が違うので、ID を分ける。
 		// req: FR-484
-		{keys: "sd", id: "surround-delete-edges", modes: MapVisual, desc: "選択の両端の囲みを消す"},
-		{keys: "sr", id: "surround-replace-edges", args: editcmd.SurroundsByCount(), modes: MapVisual, desc: "選択の両端の囲みを {文字} の囲みに替える（sr{文字}）"},
+		{keys: "sd", id: "surround-delete-edges", inTable: true},
+		{keys: "sr", id: "surround-replace-edges", inTable: true},
 		// > と < は、ビジュアルモードだけのオペレーターである。ノーマルモードの > と < は、モーションを待たずに
-		// 行をずらす操作（操作の表の indent-line と dedent-line。FR-76、要件定義 1.1）にする。
-		{keys: ">", id: "indent", modes: MapVisual, desc: "選んだ行を右へずらす（選択は残す）"},
-		{keys: "<", id: "dedent", modes: MapVisual, desc: "選んだ行を左へずらす（選択は残す）"},
+		// 行をずらす操作（indent-line と dedent-line。FR-76、要件定義 1.1）にする。
+		{keys: ">", id: "indent", inTable: true},
+		{keys: "<", id: "dedent", inTable: true},
 		// ビジュアルモードだけの別名。x は d に当たる。~、u、U は選択の大文字と小文字を変える。
 		// Vim の v_s（c と同じ）は、囲みの操作の接頭辞にしたので無い。
 		{keys: "x", id: "delete", inTable: true, modes: MapVisual, desc: "選択を消す"},
-		{keys: "~", id: "toggle-case", modes: MapVisual, desc: "選択の大文字と小文字を入れ替える"},
-		{keys: "u", id: "lowercase", modes: MapVisual, desc: "選択を小文字にする"},
-		{keys: "U", id: "uppercase", modes: MapVisual, desc: "選択を大文字にする"},
+		{keys: "~", id: "toggle-case", inTable: true, modes: MapVisual, desc: "選択の大文字と小文字を入れ替える"},
+		{keys: "u", id: "lowercase", inTable: true, modes: MapVisual, desc: "選択を小文字にする"},
+		{keys: "U", id: "uppercase", inTable: true, modes: MapVisual, desc: "選択を大文字にする"},
 		// ビジュアルモードの D、C、S、Y は、選択を行単位にしてから d、c、c、y を働かせる（Vim の v_D、v_C、v_S、v_Y）。
 		// 文字単位の選択でも、選択した行の全体を対象にする。
-		{keys: "D", id: "delete-lines", modes: MapVisual, desc: "選んだ行を消す"},
-		{keys: "C", id: "change-lines", next: editcmd.ModeInsert, modes: MapVisual, desc: "選んだ行を消して入力する"},
-		{keys: "S", id: "change-lines", next: editcmd.ModeInsert, modes: MapVisual, desc: "選んだ行を消して入力する"},
-		{keys: "Y", id: "yank-lines", modes: MapVisual, desc: "選んだ行をヤンクする"},
+		{keys: "D", id: "delete-lines", inTable: true},
+		{keys: "C", id: "change-lines", inTable: true},
+		{keys: "S", id: "change-lines", inTable: true},
+		{keys: "Y", id: "yank-lines", inTable: true},
 		// ビジュアルモードの J と gJ は、選んだ行をつなぐ（Vim の v_J と v_gJ。1 行だけなら次の行とつなぐ。FR-340）。
-		// ノーマルモードの J と gJ（操作の表の join-lines と join-lines-keep-spaces）と同じ規則でつなぐ。回数は使わない。
+		// ノーマルモードの J と gJ（join-lines と join-lines-keep-spaces）と同じ規則でつなぐ。回数は使わない。
 		// req: FR-340
-		{keys: "J", id: "join", modes: MapVisual, desc: "選んだ行をつなげる（1 行なら次の行と）"},
-		{keys: "gJ", id: "join-keep-spaces", modes: MapVisual, desc: "選んだ行を、空白を足さず消さずにつなげる（1 行なら次の行と）"},
+		{keys: "J", id: "join", inTable: true},
+		{keys: "gJ", id: "join-keep-spaces", inTable: true},
 		// ビジュアルモードの <C-a> と <C-x> は、選んだ各行の最初の数値、日付、語を増減する（Vim の v_CTRL-A。FR-480）。
 		// g を付けると、行ごとに増減の量を増やして連番を作る（Vim の v_g_CTRL-A）。
 		// req: FR-480
-		{keys: "<C-a>", id: "increment-lines", modes: MapVisual, desc: "選んだ各行の最初の数値か日付を増やす（true と false などの語は次の語にする）"},
-		{keys: "<C-x>", id: "decrement-lines", modes: MapVisual, desc: "選んだ各行の最初の数値か日付を減らす（true と false などの語は前の語にする）"},
-		{keys: "g<C-a>", id: "increment-sequence", modes: MapVisual, desc: "選んだ各行の最初の数値か日付を、行ごとに量を増やしながら増やす（連番を作る）"},
-		{keys: "g<C-x>", id: "decrement-sequence", modes: MapVisual, desc: "選んだ各行の最初の数値か日付を、行ごとに量を増やしながら減らす（逆順の連番を作る）"},
+		{keys: "<C-a>", id: "increment-lines", inTable: true},
+		{keys: "<C-x>", id: "decrement-lines", inTable: true},
+		{keys: "g<C-a>", id: "increment-sequence", inTable: true},
+		{keys: "g<C-x>", id: "decrement-sequence", inTable: true},
 	}
 
 	builtinTextObjects = []spec{

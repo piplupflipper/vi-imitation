@@ -442,7 +442,7 @@ func (s *State) repeatable(cmd editcmd.Command) bool {
 		if op, ok := s.ops.lookup(cmd.Operator); ok {
 			return op.Traits.Repeats
 		}
-		return !isYank(cmd.Operator)
+		return !cmd.Operator.Builtin()
 	case editcmd.KindAction:
 		if cmd.Action.Provider() {
 			return false

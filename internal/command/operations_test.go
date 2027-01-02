@@ -11,10 +11,10 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
-// 表に移した操作は、移す前の表（actions、operators、insertActions、keepsTextActions）に残っていない。
+// 表に移した操作は、移す前の表（actions、insertActions、keepsTextActions）に残っていない。
 func TestOperationRows(t *testing.T) {
 	for _, op := range operationRows() {
-		if actions[op.ID] != nil || operators[op.ID] != nil || insertActions[op.ID] != nil || keepsTextActions[op.ID] {
+		if actions[op.ID] != nil || insertActions[op.ID] != nil || keepsTextActions[op.ID] {
 			t.Errorf("操作 %s が、移す前の表にも残っている", op.ID)
 		}
 	}
@@ -34,6 +34,7 @@ func TestNewOperations(t *testing.T) {
 	change := func(op operation, f func(op *operation)) operation { f(&op); return op }
 	view := row(inNormal, impl{action: act})
 	line := change(row(inNormal, impl{operator: oper}), func(op *operation) { op.Kind, op.LineDescription = editcmd.OpOperator, "行" })
+	lines := change(row(inVisual, impl{linewise: "a"}), func(op *operation) { op.ID, op.Kind = "b", editcmd.OpOperator })
 	for _, tt := range []struct {
 		name string
 		rows []operation
@@ -43,6 +44,12 @@ func TestNewOperations(t *testing.T) {
 		{"操作", []operation{view}, []string{"a", "a"}, ""},
 		{"ノーマルモードとインサートモード", []operation{row(inNormalVisual|inInsert, impl{action: act, insert: ins})}, nil, ""},
 		{"オペレーター", []operation{line}, nil, ""},
+		{"選択を行単位にするオペレーター", []operation{lines, line}, nil, ""},
+		{"行単位にした後のオペレーターが無い", []operation{lines}, nil, "runs linewise"},
+		{"行単位にした後の操作がオペレーターでない", []operation{lines, view}, nil, "runs linewise"},
+		{"行単位にした後のオペレーターと性質が違う", []operation{change(lines, func(op *operation) { op.Traits = editsText }), line}, nil, "runs linewise"},
+		{"ノーマルモードで選択を行単位にする", []operation{change(lines, func(op *operation) { op.Modes, op.LineDescription = inNormalVisual, "行" }), line}, nil, "does not match"},
+		{"オペレーターの実装が 2 つある", []operation{change(lines, func(op *operation) { op.impl.operator = oper }), line}, nil, "does not match"},
 		{"宣言の誤り", []operation{change(view, func(op *operation) { op.Description = "" })}, nil, "no description"},
 		{"ID の重なり", []operation{view, view}, nil, "duplicate ID"},
 		{"実装が無い", []operation{row(inNormal, impl{})}, nil, "no implementation"},
@@ -102,16 +109,21 @@ func TestOperationTraitsMatch(t *testing.T) {
 	// prep は、操作が働く状態にするために、先に打つキーである。
 	prep := map[string]string{
 		"undo": "x", "redo": "xu", "put-after": "yiw", "put-before": "yiw", "put-older": "xyiwp", "put-newer": "xyiwp<C-p>",
-		"visual-swap": "v", "insert.delete-char": "i", "insert.delete-to-line-end": "i",
+		"insert.delete-char": "i", "insert.delete-to-line-end": "i",
+		"surround-delete-edges": "va(", "surround-replace-edges": "va(",
+		"increment-lines": "V", "decrement-lines": "V", "increment-sequence": "V", "decrement-sequence": "V",
 	}
 	// surrounds は、囲みの操作に渡す囲みの文字である。
-	surrounds := map[string]string{"surround-add": "(", "surround-delete": "(", "surround-replace": "([", "surround-replace-auto": "["}
+	surrounds := map[string]string{"surround-add": "(", "surround-delete": "(", "surround-replace": "([", "surround-replace-auto": "[", "surround-replace-edges": "["}
 	notRepeated := map[string]bool{"undo": true, "redo": true, "put-older": true, "put-newer": true}
 	// run は、操作 op を、先に prep を打ったバッファで実行する。
 	run := func(op operation, readOnly bool) (s *State, edited bool, err error) {
-		s = setupComment(t, "zero\n  one (t|wo) 12 three\nfour\nfive", "// %s")
+		s = setupComment(t, "zero\n  One (t|wo) 12 three\nfour\nfive", "// %s")
 		s.Viewport = &fakeViewport{rows: 2}
 		feedKeys(s, prep[op.ID])
+		if op.Modes == inVisual && !s.mode.visual() {
+			feedKeys(s, "v")
+		}
 		s.dot = &editcmd.Command{Kind: editcmd.KindAction, Action: editcmd.Ref{ID: "直前の変更"}, Count: 1}
 		s.buf.SetReadOnly(readOnly)
 		version := s.buf.Version()
@@ -122,7 +134,10 @@ func TestOperationTraitsMatch(t *testing.T) {
 		default:
 			cmd := editcmd.Command{Kind: editcmd.KindAction, Action: ref, Count: 1, Char: 'Q', Mode: op.NextMode}
 			if op.Kind == editcmd.OpOperator {
-				cmd.Kind, cmd.Action, cmd.Operator, cmd.Target = editcmd.KindOperator, editcmd.Ref{}, ref, editcmd.Target{Kind: editcmd.TargetLine}
+				cmd.Kind, cmd.Action, cmd.Operator = editcmd.KindOperator, editcmd.Ref{}, ref
+				if op.Modes != inVisual {
+					cmd.Target = editcmd.Target{Kind: editcmd.TargetLine}
+				}
 			}
 			for _, c := range surrounds[op.ID] {
 				cmd.Surrounds = append(cmd.Surrounds, editcmd.Surround{Char: c})
@@ -143,7 +158,11 @@ func TestOperationTraitsMatch(t *testing.T) {
 			t.Errorf("操作 %s: %v", op.ID, err)
 		}
 		insert := s.Mode() == ModeInsert
-		if got, want := s.dot.Action.ID == op.ID || s.dot.Operator.ID == op.ID, edited && !insert && !notRepeated[op.ID]; got != want {
+		recorded := op.ID
+		if op.impl.linewise != "" {
+			recorded = op.impl.linewise // D は d として記録する
+		}
+		if got, want := s.dot.Action.ID == recorded || s.dot.Operator.ID == recorded, edited && !insert && !notRepeated[op.ID]; got != want {
 			t.Errorf("操作 %s: ドットリピートの対象になった = %v, want %v", op.ID, got, want)
 		}
 		if _, _, err := run(op, true); errors.Is(err, buffer.ErrReadOnly) != (edited || insert) {

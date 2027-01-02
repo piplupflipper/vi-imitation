@@ -2,6 +2,7 @@ package command
 
 import (
 	"slices"
+	"unicode"
 
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
@@ -367,7 +368,7 @@ func viewRows() []operation {
 	}
 }
 
-// operatorRows は、オペレーターの行である。表に移していないオペレーターは operators にある。
+// operatorRows は、オペレーターの行である。Modes が inVisual の行は、ビジュアルモードの選択だけに働く。
 //
 // req: FR-02
 func operatorRows() []operation {
@@ -378,9 +379,94 @@ func operatorRows() []operation {
 			Description: "消す", LineDescription: "行を消す",
 		}, impl{operator: opDelete}},
 		{editcmd.Operation{
+			ID: "change", Kind: kind, Modes: inNormalVisual, NextMode: editcmd.ModeInsert, Traits: editsText,
+			Description: "消して入力する", LineDescription: "行を消して入力する",
+		}, impl{operator: opChange}},
+		{editcmd.Operation{
+			ID: "yank", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "ヤンクする", LineDescription: "行をヤンクする",
+		}, impl{operator: opYank}},
+		{editcmd.Operation{
+			ID: "toggle-case", Kind: kind, Modes: inNormalVisual, Traits: editsRepeats,
+			Description: "大文字と小文字を入れ替える", LineDescription: "行の大文字と小文字を入れ替える",
+		}, impl{operator: opCase(toggleCase)}},
+		{editcmd.Operation{
+			ID: "lowercase", Kind: kind, Modes: inNormalVisual, Traits: editsRepeats,
+			Description: "小文字にする", LineDescription: "行を小文字にする",
+		}, impl{operator: opCase(unicode.ToLower)}},
+		{editcmd.Operation{
+			ID: "uppercase", Kind: kind, Modes: inNormalVisual, Traits: editsRepeats,
+			Description: "大文字にする", LineDescription: "行を大文字にする",
+		}, impl{operator: opCase(unicode.ToUpper)}},
+		{editcmd.Operation{
+			ID: "comment", Kind: kind, Modes: inNormalVisual, Traits: editsRepeats,
+			Description: "行のコメントを切り替える", LineDescription: "行のコメントを切り替える",
+		}, impl{operator: opComment}},
+
+		// 囲みの操作（surround.go）。-edges は、選択の両端にある囲みを対象にする（FR-484）。
+		{editcmd.Operation{
 			ID: "surround-add", Kind: kind, Modes: inNormalVisual, Args: editcmd.SurroundsByCount(), Traits: editsRepeats,
 			Description: "対象を {文字} で囲む（sa{対象}{文字}）", LineDescription: "行を、続けて打つ {文字} で囲む",
 		}, impl{operator: opSurroundAdd}},
+		{editcmd.Operation{
+			ID: "surround-delete-edges", Kind: kind, Modes: inVisual, Traits: editsRepeats,
+			Description: "選択の両端の囲みを消す",
+		}, impl{operator: opSurroundDeleteEdges}},
+		{editcmd.Operation{
+			ID: "surround-replace-edges", Kind: kind, Modes: inVisual, Args: editcmd.SurroundsByCount(), Traits: editsRepeats,
+			Description: "選択の両端の囲みを {文字} の囲みに替える（sr{文字}）",
+		}, impl{operator: opSurroundReplaceEdges}},
+
+		{editcmd.Operation{
+			ID: "indent", Kind: kind, Modes: inVisual, Traits: editsRepeats,
+			Description: "選んだ行を右へずらす（選択は残す）",
+		}, impl{operator: opShift(1)}},
+		{editcmd.Operation{
+			ID: "dedent", Kind: kind, Modes: inVisual, Traits: editsRepeats,
+			Description: "選んだ行を左へずらす（選択は残す）",
+		}, impl{operator: opShift(-1)}},
+
+		// D、C（S）、Y は、選択を行単位にしてから d、c、y として働く（visualOperator）。
+		{editcmd.Operation{
+			ID: "delete-lines", Kind: kind, Modes: inVisual, Traits: editsRepeats,
+			Description: "選んだ行を消す",
+		}, impl{linewise: "delete"}},
+		{editcmd.Operation{
+			ID: "change-lines", Kind: kind, Modes: inVisual, NextMode: editcmd.ModeInsert, Traits: editsText,
+			Description: "選んだ行を消して入力する",
+		}, impl{linewise: "change"}},
+		{editcmd.Operation{
+			ID: "yank-lines", Kind: kind, Modes: inVisual, Traits: keepsText,
+			Description: "選んだ行をヤンクする",
+		}, impl{linewise: "yank"}},
+
+		// J と gJ（FR-340。action.go の opJoin）。
+		{editcmd.Operation{
+			ID: "join", Kind: kind, Modes: inVisual, Traits: editsRepeats,
+			Description: "選んだ行をつなげる（1 行なら次の行と）",
+		}, impl{operator: opJoin(true)}},
+		{editcmd.Operation{
+			ID: "join-keep-spaces", Kind: kind, Modes: inVisual, Traits: editsRepeats,
+			Description: "選んだ行を、空白を足さず消さずにつなげる（1 行なら次の行と）",
+		}, impl{operator: opJoin(false)}},
+
+		// <C-a>、<C-x> と g<C-a>、g<C-x>（FR-480。increment.go）。
+		{editcmd.Operation{
+			ID: "increment-lines", Kind: kind, Modes: inVisual, Traits: editsRepeats,
+			Description: "選んだ各行の最初の数値か日付を増やす（true と false などの語は次の語にする）",
+		}, impl{operator: opIncrement(1, false)}},
+		{editcmd.Operation{
+			ID: "decrement-lines", Kind: kind, Modes: inVisual, Traits: editsRepeats,
+			Description: "選んだ各行の最初の数値か日付を減らす（true と false などの語は前の語にする）",
+		}, impl{operator: opIncrement(-1, false)}},
+		{editcmd.Operation{
+			ID: "increment-sequence", Kind: kind, Modes: inVisual, Traits: editsRepeats,
+			Description: "選んだ各行の最初の数値か日付を、行ごとに量を増やしながら増やす（連番を作る）",
+		}, impl{operator: opIncrement(1, true)}},
+		{editcmd.Operation{
+			ID: "decrement-sequence", Kind: kind, Modes: inVisual, Traits: editsRepeats,
+			Description: "選んだ各行の最初の数値か日付を、行ごとに量を増やしながら減らす（逆順の連番を作る）",
+		}, impl{operator: opIncrement(-1, true)}},
 	}
 }
 
