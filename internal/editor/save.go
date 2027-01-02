@@ -244,7 +244,8 @@ func (e *Editor) doAction(bs *bufferState, a ex.Action) error {
 				bs = e.cur
 			}
 		case ex.ActionWrite, ex.ActionWriteAll, ex.ActionCheckTime, ex.ActionBuffer,
-			ex.ActionJump, ex.ActionJumpList, ex.ActionRegisterList, ex.ActionExtCommand, ex.ActionPopup, ex.ActionSuspend:
+			ex.ActionJump, ex.ActionJumpList, ex.ActionRegisterList, ex.ActionExtCommand, ex.ActionPopup, ex.ActionSuspend,
+			ex.ActionOperation:
 		}
 	}
 	switch a.Kind {
@@ -292,6 +293,9 @@ func (e *Editor) doAction(bs *bufferState, a ex.Action) error {
 	case ex.ActionExtCommand:
 		// command.State が問い合わせるので、Result.Actions には入らない。来たら内部の誤りである。
 		return fmt.Errorf("内部の誤り: 拡張機能のコマンド %s が本体の動作として渡された", a.Command)
+	case ex.ActionOperation:
+		// command.State が実行するので、Result.Actions には入らない。来たら内部の誤りである。
+		return fmt.Errorf("内部の誤り: 操作 %s が本体の動作として渡された", a.Operation.ID)
 	}
 	return fmt.Errorf("未知の動作 %d", a.Kind)
 }

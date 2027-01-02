@@ -84,7 +84,7 @@ var uppercaseKeys = []uppercaseKey{
 //
 // req: FR-144
 func TestUppercaseKeys(t *testing.T) {
-	km := DefaultKeymap()
+	km := DefaultKeymap(testOps)
 	type key struct {
 		mode  MapMode
 		upper rune

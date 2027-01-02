@@ -29,7 +29,7 @@ func TestProviderKeys(t *testing.T) {
 	}
 	for _, leader := range []string{"<Space>", ","} {
 		lk := editcmd.MustParseKeys(leader)
-		km, errs := DefaultKeymapLeader(lk)
+		km, errs := DefaultKeymapLeader(testOps, lk)
 		if len(errs) != 0 {
 			t.Fatalf("leader %s: %v", leader, errs)
 		}
@@ -75,11 +75,11 @@ func TestProviderKeys(t *testing.T) {
 		}
 	}
 	// <Space> は既定の leader なので、DefaultKeymap でも同じに引ける。
-	if b, ok := DefaultKeymap().Lookup(MapNormal, editcmd.MustParseKeys("<Space>dc")); !ok || b.Ref.ID != "debug.continue" {
+	if b, ok := DefaultKeymap(testOps).Lookup(MapNormal, editcmd.MustParseKeys("<Space>dc")); !ok || b.Ref.ID != "debug.continue" {
 		t.Errorf("DefaultKeymap <Space>dc = %+v, %v", b, ok)
 	}
 	// 本体の操作と接頭辞を共有する leader でも、本体の操作は残る。
-	km, errs := DefaultKeymapLeader(editcmd.MustParseKeys("g"))
+	km, errs := DefaultKeymapLeader(testOps, editcmd.MustParseKeys("g"))
 	if len(errs) != 0 {
 		t.Errorf("leader g: %v", errs)
 	}
@@ -95,7 +95,7 @@ func TestProviderKeys(t *testing.T) {
 func TestLeaderSelectAll(t *testing.T) {
 	for _, leader := range []string{"<Space>", ",", "g", "<C-x>"} {
 		lk := editcmd.MustParseKeys(leader)
-		km, errs := DefaultKeymapLeader(lk)
+		km, errs := DefaultKeymapLeader(testOps, lk)
 		if len(errs) != 0 {
 			t.Fatalf("leader %s: %v", leader, errs)
 		}
@@ -111,11 +111,11 @@ func TestLeaderSelectAll(t *testing.T) {
 		}
 	}
 	for _, mode := range []MapMode{MapNormal, MapVisual} {
-		if b, ok := DefaultKeymap().Lookup(mode, editcmd.MustParseKeys("<Space>a")); !ok || b.Ref.ID != "select-all" {
+		if b, ok := DefaultKeymap(testOps).Lookup(mode, editcmd.MustParseKeys("<Space>a")); !ok || b.Ref.ID != "select-all" {
 			t.Errorf("DefaultKeymap %s <Space>a = %+v, %v", ModeName(mode), b, ok)
 		}
 	}
-	km, errs := DefaultKeymapLeader(editcmd.MustParseKeys("s"))
+	km, errs := DefaultKeymapLeader(testOps, editcmd.MustParseKeys("s"))
 	// <Leader>db（ブレークポイントの切り替え）も、sdb（最も近い囲みを消す。FR-485）と同じ列になる。
 	if len(errs) != 2 || !strings.Contains(errs[0].Error(), "select-all") || !strings.Contains(errs[1].Error(), "breakpoint.toggle") {
 		t.Errorf("leader s: errs = %v", errs)

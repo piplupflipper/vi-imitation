@@ -59,7 +59,11 @@ func typeRename(t *testing.T, km *input.Keymap, line string, at int) (name strin
 //
 // req: FR-520
 func TestRenameUnchangedName(t *testing.T) {
-	km := input.DefaultKeymap()
+	ops, err := editcmd.NewTable(editorcmd.Operations()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	km := input.DefaultKeymap(ops)
 	check := func(line string) {
 		t.Helper()
 		for at, r := range line {

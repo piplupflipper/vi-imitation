@@ -3,7 +3,6 @@ package input
 import (
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
@@ -15,7 +14,8 @@ type Action struct {
 	ID string
 	// Kind は、操作の種類である。
 	Kind BindingKind
-	// Modes は、操作を割り当てられるモードの集合である。本体の操作の表で、その ID の行が有効なモードを合わせたものである。
+	// Modes は、操作を割り当てられるモードの集合である。操作の表（editcmd.Table）にある操作では、宣言のモードである。
+	// ほかの操作では、既定のキーの表で、その ID の行が有効なモードを合わせたものである。
 	Modes MapMode
 	// Provider は、提供者（LSP と DAP の拡張機能）へ振り分ける操作であるかを表す（ProviderExtension）。
 	Provider bool
@@ -34,9 +34,10 @@ type Action struct {
 // ID は種類をまたいで一意である（TestActionIDUnique。#257 のレビューの必須 1 で、操作の ~ を toggle-case-char に分けた）。
 // ただし debug.evaluate と debug.watch は、ノーマルモードの操作とビジュアルモードのオペレーターの 2 件になる（モードは重ならない。#814）。
 // キーの一覧の操作（KeyListPrefix で始まる ID）は、接頭辞ごとに作るので含めない。
+// ops は操作の表で、DefaultKeymap に渡すものと同じである。
 //
 // req: FR-126
-func Actions() []Action {
+func Actions(ops *editcmd.Table) []Action {
 	var out []Action
 	index := map[string]int{} // ID と種類から out の添字へ
 	add := func(a Action) {
@@ -49,12 +50,9 @@ func Actions() []Action {
 		out = append(out, a)
 	}
 	for _, t := range builtinTables {
-		for _, s := range t.specs {
-			modes := s.modes
-			if modes == 0 {
-				modes = defaultModes[t.kind]
-			}
-			add(Action{ID: s.id, Kind: t.kind, Modes: modes, Description: s.desc, takesChar: s.takesChar, surrounds: s.surrounds, next: s.next, line: s.line})
+		for _, row := range t.specs {
+			s := row.resolve(t.kind, ops)
+			add(Action{ID: s.id, Kind: s.kind, Modes: s.assignable, Description: s.desc, takesChar: s.takesChar, surrounds: s.surrounds, next: s.next, line: s.line})
 		}
 	}
 	for _, ss := range [][]providerSpec{providerKeys, previewKeys, viewChildKeys} {
@@ -72,7 +70,7 @@ func Actions() []Action {
 // UserBinding は、設定の keymap のモード mode（MapNormal、MapVisual、MapInsert のどれか 1 つ）の、左辺が keys で右辺が
 // { "action": id } の割り当てを、操作の表への登録（Keymap.Override に渡す値）にする（FR-126）。
 //
-// id は Actions の ID である。
+// id は、操作の表 ops で引いた Actions の ID である。
 // 次の場合はエラーを返す。
 //   - id が本体の操作の ID でない（拡張機能が宣言したコマンドの ID は書けない。キーマップは拡張機能の起動を待たずに効くため。FR-41）
 //   - id の操作が mode で使えない（ノーマルモードのモーションをインサートモードに、インサートモードの操作をノーマルモードに割り当てたなど）
@@ -84,11 +82,11 @@ func Actions() []Action {
 // 新しい名前を受け取る rename は、既定のキー <leader>ln と同じく、コマンドラインに :rename と現在の名前を入れて止まる操作にする（FR-520）。
 //
 // req: FR-126, FR-520
-func UserBinding(mode MapMode, keys []editcmd.Key, id string) (Binding, error) {
+func UserBinding(ops *editcmd.Table, mode MapMode, keys []editcmd.Key, id string) (Binding, error) {
 	if mode != MapNormal && mode != MapVisual && mode != MapInsert {
 		return Binding{}, fmt.Errorf("操作を割り当てられないモードである: %04b", mode)
 	}
-	actions := Actions()
+	actions := Actions(ops)
 	found := false
 	for _, a := range actions {
 		if a.ID != id {
@@ -133,25 +131,6 @@ func ModeName(mode MapMode) string {
 		return "operatorPending"
 	}
 	return fmt.Sprintf("MapMode(%04b)", mode)
-}
-
-// actionIDTable は、docs/usage.md の「操作の ID の一覧」の表（Markdown）を、Actions から作って返す。
-// テスト（TestActionIDDoc）が文書の表と照合する。
-func actionIDTable() string {
-	kinds := map[BindingKind]string{BindMotion: "モーション", BindOperator: "オペレーター", BindTextObject: "テキストオブジェクト", BindAction: "操作"}
-	var sb strings.Builder
-	sb.WriteString("| ID | 種類 | モード | 説明 |\n|---|---|---|---|\n")
-	for _, a := range Actions() {
-		var modes []string
-		for _, m := range []MapMode{MapNormal, MapVisual, MapInsert} {
-			if a.Modes&m != 0 {
-				modes = append(modes, "`"+ModeName(m)+"`")
-			}
-		}
-		fmt.Fprintf(&sb, "| `%s` | %s | %s | %s |\n", a.ID, kinds[a.Kind], strings.Join(modes, "、"),
-			strings.ReplaceAll(a.Description, "|", `\|`))
-	}
-	return sb.String()
 }
 
 // InsertAction は、インサートモードのキー k に割り当てた操作を返す（FR-127）。割り当てが無ければ ok は false である。

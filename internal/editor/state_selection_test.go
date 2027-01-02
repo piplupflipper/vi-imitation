@@ -26,7 +26,7 @@ func TestEditorStateSelectionEOL(t *testing.T) {
 	} {
 		t.Run(tc.keys+"/"+tc.text, func(t *testing.T) {
 			buf := buffer.New(tc.text)
-			bs := &bufferState{id: 1, buf: buf, state: command.New(buf, input.NewParser(input.DefaultKeymap()))}
+			bs := &bufferState{id: 1, buf: buf, state: command.New(buf, input.NewParser(input.DefaultKeymap(Operations())))}
 			e := &Editor{bufs: []*bufferState{bs}, viewFields: &viewFields{cur: bs}}
 			for _, k := range editcmd.MustParseKeys(tc.keys) {
 				bs.state.Feed(k)

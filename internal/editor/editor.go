@@ -823,7 +823,7 @@ func (e *Editor) newRenderer() *ui.Renderer {
 // 宣言の keys の <Leader> は leader に置き換える（FR-97）。
 func buildKeymap(specs []exthost.Spec, leader []editcmd.Key) (*input.Keymap, []error) {
 	// LSP と DAP の操作の既定のキー（FR-95、FR-96）も leader で登録する。
-	km, errs := input.DefaultKeymapLeader(leader)
+	km, errs := input.DefaultKeymapLeader(Operations(), leader)
 	for _, s := range specs {
 		m := s.Manifest
 		groups := []struct {

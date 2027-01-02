@@ -75,11 +75,12 @@ const leaderProbe = "<C-g>"
 // <Leader> で始まるキーは <Leader> と書く。既定の leader と leaderProbe で作った 2 つのキーマップの、同じ位置の登録のキーが
 // 違えば、違う所が leader である（2 つのキーマップは同じ順に登録する）。
 func writeActions(w *bytes.Buffer) error {
-	def, errs := input.DefaultKeymapLeader(nil)
+	ops := editor.Operations()
+	def, errs := input.DefaultKeymapLeader(ops, nil)
 	if len(errs) > 0 {
 		return fmt.Errorf("既定のキーマップを作れない: %v", errs)
 	}
-	probe, errs := input.DefaultKeymapLeader(editcmd.MustParseKeys(leaderProbe))
+	probe, errs := input.DefaultKeymapLeader(ops, editcmd.MustParseKeys(leaderProbe))
 	if len(errs) > 0 {
 		return fmt.Errorf("%s を leader にした既定のキーマップを作れない: %v", leaderProbe, errs)
 	}
@@ -132,7 +133,7 @@ func writeActions(w *bytes.Buffer) error {
 	kinds := map[input.BindingKind]string{input.BindMotion: "モーション", input.BindOperator: "オペレーター", input.BindTextObject: "テキストオブジェクト", input.BindAction: "操作"}
 	fmt.Fprintln(w, "| ID | 種類 | モード | 既定のキー | 説明 |")
 	fmt.Fprintln(w, "|---|---|---|---|---|")
-	for _, act := range input.Actions() {
+	for _, act := range input.Actions(ops) {
 		rowModes := act.Modes & keymapModes
 		var ks []string
 		for _, k := range keys[actionKey(act.ID, act.Kind)] {

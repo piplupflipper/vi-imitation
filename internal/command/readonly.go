@@ -5,7 +5,8 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
-// keepsTextActions は、バッファのテキストを変えず、インサートモードへも移らない本体の操作である。
+// keepsTextActions は、actions の操作のうち、バッファのテキストを変えず、インサートモードへも移らないものである。
+// 操作の表（operations）に移した操作は、ここでなく性質 editcmd.Traits.Edits で表す。
 // 編集を禁止したバッファ（buffer.Buffer.ReadOnly）でも実行できる（基本設計 4.6）。
 // ここに無い本体の操作は、テキストを変えうるものとして禁止中は断る。
 // 操作を足したときに入れ忘れると、禁止中に使えないだけで、テキストが変わることは無い（断る側に倒す）。
@@ -18,7 +19,6 @@ var keepsTextActions = map[string]bool{
 	"visual-swap":      true,
 	"visual-reselect":  true,
 	"select-all":       true,
-	"page-down":        true,
 	"page-up":          true,
 	// スクロールの操作（FR-173）は、表示領域とカーソルだけを動かす。
 	"half-page-down":                      true,
@@ -45,7 +45,6 @@ var keepsTextActions = map[string]bool{
 	"tab-next":             true,
 	"tab-prev":             true,
 	"popup-focus":          true,
-	"suspend":              true,
 	// * と # は、検索のパターンを決めるだけである（FR-139）。
 	"search-word-forward":  true,
 	"search-word-backward": true,
@@ -61,7 +60,8 @@ var keepsTextActions = map[string]bool{
 // 実行の前に buffer.ErrReadOnly を返す（FR-85）。
 //
 // 断るのは、Vim 9.1 で 'modifiable' を切ったときに E21 になる操作に当たるものである。
-// 本体のオペレーターは y 以外、本体の操作は keepsTextActions に無いもの、対象が再生ではない変更のドットリピート（.）を断る。
+// 本体のオペレーターは y 以外、本体の操作は性質 Edits が EditsText のもの（操作の表に移していない操作は keepsTextActions に無いもの）、
+// 対象が再生ではない変更のドットリピート（.）を断る。
 // 実行の前に断るので、d や x がレジスターを書き換えることも無い（Vim と同じ）。
 // 拡張機能のオペレーターと操作は、テキストを変えるかを本体が知らないので、インサートモードへ移るもの（宣言の mode が insert）だけを断り、
 // それ以外は問い合わせて、返ったトランザクションを buffer.Buffer.Apply が断る。
@@ -92,6 +92,9 @@ func changesText(cmd editcmd.Command) bool {
 	case editcmd.KindAction:
 		if !cmd.Action.Builtin() {
 			return cmd.Mode == editcmd.ModeInsert
+		}
+		if op, ok := lookupOperation(cmd.Action); ok {
+			return op.Traits.Edits != editcmd.EditsNone
 		}
 		return !keepsTextActions[cmd.Action.ID]
 	case editcmd.KindRepeat:

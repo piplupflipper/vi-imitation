@@ -17,7 +17,7 @@ func scrollState(t *testing.T, margin int) (*State, *fakeViewport) {
 	for i := range lines {
 		lines[i] = fmt.Sprintf("line %d", i+1)
 	}
-	s := New(newBuffer(strings.Join(lines, "\n")), input.NewParser(input.DefaultKeymap()))
+	s := New(newBuffer(strings.Join(lines, "\n")), input.NewParser(defaultKeymap()))
 	vp := &fakeViewport{rows: rows, hold: -1}
 	s.Viewport = vp
 	o := fakeOptions{vs: &option.Values{}}

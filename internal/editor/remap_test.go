@@ -32,7 +32,7 @@ func TestRemapperLeader(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r, errs := newRemapper(keymap, leader, input.DefaultKeymap())
+		r, errs := newRemapper(keymap, leader, input.DefaultKeymap(Operations()))
 		if len(errs) != 0 {
 			t.Fatalf("leader %q: errs = %v", c.leader, errs)
 		}
@@ -142,7 +142,7 @@ func TestRemapperDuplicateLHS(t *testing.T) {
 		"normal": {"<leader>w": "yy", "<Space>w": "x", "<Leader>w": "dd", "<space>w": "p"},
 	}
 	for range 50 {
-		r, errs := newRemapper(keymap, nil, input.DefaultKeymap())
+		r, errs := newRemapper(keymap, nil, input.DefaultKeymap(Operations()))
 		if len(errs) != 3 {
 			t.Fatalf("errs = %v", errs)
 		}
@@ -168,7 +168,7 @@ func TestRemapper(t *testing.T) {
 	r, errs := newRemapper(map[string]map[string]string{
 		"normal": {"ab": "X", "abc": "Y", "Q": "ab", "<Foo>": "x", "<F5>": "dd", "<Insert>": "i"},
 		"nomode": {"a": "b"},
-	}, nil, input.DefaultKeymap())
+	}, nil, input.DefaultKeymap(Operations()))
 	if len(errs) != 2 {
 		t.Errorf("errs = %v", errs)
 	}
@@ -207,12 +207,12 @@ func TestRemapper(t *testing.T) {
 
 // 割り当てが 1 つも無ければ、どのモードでも、打ったキーを溜めずに 1 個ずつそのまま渡し、State が待っている操作も先に確定させない。
 func TestRemapperEmpty(t *testing.T) {
-	r, errs := newRemapper(map[string]map[string]string{}, nil, input.DefaultKeymap())
+	r, errs := newRemapper(map[string]map[string]string{}, nil, input.DefaultKeymap(Operations()))
 	if len(errs) != 0 {
 		t.Fatalf("errs = %v", errs)
 	}
 	for _, mode := range []mapMode{mapNone, mapNormal, mapVisual, mapInsert, mapCommandLine} {
-		p := input.NewParser(input.DefaultKeymap())
+		p := input.NewParser(input.DefaultKeymap(Operations()))
 		for _, k := range editcmd.MustParseKeys(`3"adwgccgc<C-w>w<Esc>`) {
 			r.push(keyInput{key: k})
 			if r.settles(p, nil, true) {
@@ -235,7 +235,7 @@ func TestRemapperEmpty(t *testing.T) {
 // req: FR-41
 func TestRemapperCtrlW(t *testing.T) {
 	keymap := map[string]string{"<C-w>v": "X", "<C-w>ab": "Y", "<C-w>pb": "Y", "w": "b", "c": "x", "gz": "Z"}
-	km := input.DefaultKeymap()
+	km := input.DefaultKeymap(Operations())
 	if err := km.Bind(input.Binding{
 		Keys: editcmd.MustParseKeys("<C-w>pc"), Modes: input.MapNormal, Kind: input.BindAction, Ref: editcmd.Ref{ID: "popup-focus"},
 	}); err != nil {

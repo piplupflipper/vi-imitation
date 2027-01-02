@@ -184,7 +184,7 @@ func TestParserBuiltin(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewParser(DefaultKeymap())
+			p := NewParser(DefaultKeymap(testOps))
 			got := feed(p, tt.keys)
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("%s:\n got  %+v\n want %+v", tt.keys, got, tt.want)
@@ -271,7 +271,7 @@ func TestParserShiftAndSurround(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewParser(DefaultKeymap())
+			p := NewParser(DefaultKeymap(testOps))
 			got := feed(p, tt.keys)
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("%s:\n got  %+v\n want %+v", tt.keys, got, tt.want)
@@ -282,7 +282,7 @@ func TestParserShiftAndSurround(t *testing.T) {
 		})
 	}
 	// 途中で返した値は、Resume で残りの文字を足して完成する。回数、レジスター、受け取った文字は残る。Esc は値ごと捨てる。
-	p := NewParser(DefaultKeymap())
+	p := NewParser(DefaultKeymap(testOps))
 	part := feed(p, `"a3sa2wi`)[0].Command
 	if part.SurroundsLeft != 2 || p.Pending() {
 		t.Fatalf("3sa2wi = %+v, Pending %v", part, p.Pending())
@@ -336,7 +336,7 @@ func TestParserShiftAndSurround(t *testing.T) {
 		t.Errorf("ビジュアルモードの sx = %+v", got)
 	}
 	// sa の対象の後と、sr の 1 つ目の文字の後は、解釈の途中である。
-	p = NewParser(DefaultKeymap())
+	p = NewParser(DefaultKeymap(testOps))
 	for _, keys := range []string{"saiw", "sr(", "s", "2saiw(", "dis"} {
 		if rs := feed(p, keys); len(rs) != 0 || !p.Pending() {
 			t.Errorf("%s: got %+v, Pending %v", keys, rs, p.Pending())
@@ -347,7 +347,7 @@ func TestParserShiftAndSurround(t *testing.T) {
 
 // req: FR-02
 func TestParserPending(t *testing.T) {
-	p := NewParser(DefaultKeymap())
+	p := NewParser(DefaultKeymap(testOps))
 	for _, s := range []string{"2", "d", "3", "i"} {
 		if rs := feed(p, s); len(rs) != 0 {
 			t.Fatalf("%q の時点で結果 %+v を返した", s, rs)
@@ -381,7 +381,7 @@ func TestParserAwaitsCommand(t *testing.T) {
 		{"<C-w>", false, false},
 		{"dw", true, false},
 	} {
-		p := NewParser(DefaultKeymap())
+		p := NewParser(DefaultKeymap(testOps))
 		feed(p, tt.keys)
 		if ok, counting := p.AwaitsCommand(); ok != tt.ok || counting != tt.counting {
 			t.Errorf("%q の後の AwaitsCommand = %v, %v, want %v, %v", tt.keys, ok, counting, tt.ok, tt.counting)
@@ -391,7 +391,7 @@ func TestParserAwaitsCommand(t *testing.T) {
 
 // req: FR-02
 func TestParserCountClamp(t *testing.T) {
-	p := NewParser(DefaultKeymap())
+	p := NewParser(DefaultKeymap(testOps))
 	rs := feed(p, "99999999999d99999999999w")
 	if len(rs) != 1 || rs[0].Command.Count != MaxCount {
 		t.Errorf("got %+v, want Count %d", rs, MaxCount)
@@ -400,7 +400,7 @@ func TestParserCountClamp(t *testing.T) {
 
 // 記録中は q だけで記録の停止になり、記録中でなければレジスターの名前を待つ。
 func TestParserRecording(t *testing.T) {
-	p := NewParser(DefaultKeymap())
+	p := NewParser(DefaultKeymap(testOps))
 	p.SetRecording(true)
 	if got, want := feed(p, "q"), []editcmd.Result{done(editcmd.Command{Kind: editcmd.KindRecordStop, Count: 1})}; !reflect.DeepEqual(got, want) {
 		t.Errorf("記録中の q:\n got  %+v\n want %+v", got, want)
@@ -425,7 +425,7 @@ func TestParserRecording(t *testing.T) {
 //
 // req: FR-01
 func TestParserVisual(t *testing.T) {
-	p := NewParser(DefaultKeymap())
+	p := NewParser(DefaultKeymap(testOps))
 	p.SetVisual(true)
 	tests := []struct {
 		keys string
@@ -503,7 +503,7 @@ func TestParserFlushKeepsBuiltinPrefix(t *testing.T) {
 		{"d", "w", editcmd.Command{Kind: editcmd.KindOperator, Count: 1, Operator: builtin("delete"), Target: editcmd.Target{Kind: editcmd.TargetMotion, Ref: builtin("word-next")}}},
 	}
 	for _, tt := range tests {
-		p := NewParser(DefaultKeymap())
+		p := NewParser(DefaultKeymap(testOps))
 		feed(p, tt.before)
 		if rs := p.Flush(); rs != nil {
 			t.Errorf("%s の後の Flush が %+v を返した", tt.before, rs)
@@ -519,7 +519,7 @@ func TestParserFlushKeepsBuiltinPrefix(t *testing.T) {
 //
 // req: FR-11, FR-12
 func TestParserExtension(t *testing.T) {
-	km := DefaultKeymap()
+	km := DefaultKeymap(testOps)
 	add := editcmd.Ref{ID: "surround.add", Extension: "surround"}
 	inner := editcmd.Ref{ID: "surround.inner", Extension: "surround"}
 	if err := km.Bind(Binding{Kind: BindOperator, Keys: editcmd.MustParseKeys("ys"), Ref: add, TakesChar: true}); err != nil {
@@ -571,7 +571,7 @@ func TestParserExtension(t *testing.T) {
 
 // Settles は、完成した操作（x）と長い登録（xyz）の両方を待っていて、続くキーで長い方に進めないときだけ true を返し、状態を変えない。
 func TestParserSettles(t *testing.T) {
-	km := DefaultKeymap()
+	km := DefaultKeymap(testOps)
 	if err := km.Bind(Binding{Kind: BindAction, Keys: editcmd.MustParseKeys("xyz"), Ref: editcmd.Ref{ID: "x.y", Extension: "ext"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -610,7 +610,7 @@ func TestParserSettles(t *testing.T) {
 //
 // req: FR-02, FR-11
 func TestParserShorterMatchAndFlush(t *testing.T) {
-	km := DefaultKeymap()
+	km := DefaultKeymap(testOps)
 	xyz := editcmd.Ref{ID: "x.y", Extension: "ext"}
 	if err := km.Bind(Binding{Kind: BindAction, Keys: editcmd.MustParseKeys("xyz"), Ref: xyz}); err != nil {
 		t.Fatal(err)
@@ -662,7 +662,7 @@ func TestParserShorterMatchAndFlush(t *testing.T) {
 
 // req: FR-11
 func TestKeymapBind(t *testing.T) {
-	km := DefaultKeymap()
+	km := DefaultKeymap(testOps)
 	ext := editcmd.Ref{ID: "e", Extension: "ext"}
 	keys := editcmd.MustParseKeys
 
@@ -746,7 +746,7 @@ func TestKeymapBind(t *testing.T) {
 //
 // req: FR-03
 func TestDefaultKeymap(t *testing.T) {
-	km := DefaultKeymap()
+	km := DefaultKeymap(testOps)
 	tables := []struct {
 		mode  MapMode
 		kind  BindingKind
@@ -781,7 +781,7 @@ func TestDefaultKeymap(t *testing.T) {
 	if err := km.Bind(Binding{Kind: BindMotion, Keys: editcmd.MustParseKeys("Q"), Ref: editcmd.Ref{ID: "q"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := DefaultKeymap().Lookup(MapNormal, editcmd.MustParseKeys("Q")); ok {
+	if _, ok := DefaultKeymap(testOps).Lookup(MapNormal, editcmd.MustParseKeys("Q")); ok {
 		t.Error("DefaultKeymap が登録を共有している")
 	}
 }

@@ -97,7 +97,7 @@ var navCases = []navCase{
 func TestNavigationKeysVim(t *testing.T) {
 	for _, tc := range navCases {
 		t.Run(tc.keys, func(t *testing.T) {
-			s := New(newBuffer(navText), input.NewParser(input.DefaultKeymap()))
+			s := New(newBuffer(navText), input.NewParser(defaultKeymap()))
 			s.Viewport = &fakeViewport{rows: 22} // Vim の 24 行の端末の表示領域。テキストが全部入る
 			feedKeys(s, tc.keys)
 			if got := bufText(s); got != tc.text {
@@ -225,7 +225,7 @@ var pageCases = []pageCase{
 func TestPageVim(t *testing.T) {
 	for _, tc := range pageCases {
 		t.Run(fmt.Sprintf("rows%d_top%d_%d,%d_%s", tc.rows, tc.top, tc.line, tc.col, tc.keys), func(t *testing.T) {
-			s := New(newBuffer(pageText()), input.NewParser(input.DefaultKeymap()))
+			s := New(newBuffer(pageText()), input.NewParser(defaultKeymap()))
 			vp := &fakeViewport{top: tc.top - 1, rows: tc.rows}
 			s.Viewport = vp
 			s.SetCursor(pos(tc.line-1, tc.col-1))
@@ -249,7 +249,7 @@ func TestPageVim(t *testing.T) {
 // 表示領域が無ければ失敗することを確かめる。
 func TestPageModes(t *testing.T) {
 	t.Run("ビジュアルモード", func(t *testing.T) {
-		s := New(newBuffer(pageText()), input.NewParser(input.DefaultKeymap()))
+		s := New(newBuffer(pageText()), input.NewParser(defaultKeymap()))
 		s.Viewport = &fakeViewport{rows: 10}
 		feedKeys(s, "v<PageDown>d")
 		// Neovim 0.12.5 と同じ（'nostartofline' なので、カーソルは 9 行目の先頭の空白に着く。Vim 9.1 の既定では "ine 9 abcdef"）。
@@ -258,7 +258,7 @@ func TestPageModes(t *testing.T) {
 		}
 	})
 	t.Run("オペレーターの後", func(t *testing.T) {
-		s := New(newBuffer(pageText()), input.NewParser(input.DefaultKeymap()))
+		s := New(newBuffer(pageText()), input.NewParser(defaultKeymap()))
 		vp := &fakeViewport{rows: 10}
 		s.Viewport = vp
 		rs := feedKeys(s, "d<PageDown>")
@@ -267,14 +267,14 @@ func TestPageModes(t *testing.T) {
 		}
 	})
 	t.Run("表示領域が無い", func(t *testing.T) {
-		s := New(newBuffer(pageText()), input.NewParser(input.DefaultKeymap()))
+		s := New(newBuffer(pageText()), input.NewParser(defaultKeymap()))
 		if r := s.Feed(editcmd.Special(editcmd.CodePageDown)); r.Err == nil || s.Cursor().Line != 0 {
 			t.Errorf("err=%v カーソル=%v", r.Err, s.Cursor())
 		}
 	})
 	t.Run("カーソルが表示領域の外", func(t *testing.T) {
 		// 描画の前に続けて動いた場合。カーソルを下の端に寄せた表示領域（21〜30 行）から動かす。
-		s := New(newBuffer(pageText()), input.NewParser(input.DefaultKeymap()))
+		s := New(newBuffer(pageText()), input.NewParser(defaultKeymap()))
 		vp := &fakeViewport{rows: 10}
 		s.Viewport = vp
 		s.SetCursor(pos(29, 0))

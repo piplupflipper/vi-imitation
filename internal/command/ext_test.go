@@ -114,7 +114,7 @@ func (f *fakeExt) Action(ref editcmd.Ref, b *buffer.Buffer, q ActionQuery, info 
 // extKeymap は、fakeExt の操作を登録したキーマップを返す。
 func extKeymap(t *testing.T) *input.Keymap {
 	t.Helper()
-	km := input.DefaultKeymap()
+	km := defaultKeymap()
 	for _, b := range []input.Binding{
 		{Kind: input.BindOperator, Keys: editcmd.MustParseKeys("ys"), Ref: editcmd.Ref{Extension: "surround", ID: "add"}, TakesChar: true},
 		{Kind: input.BindMotion, Keys: editcmd.MustParseKeys("gx"), Ref: editcmd.Ref{Extension: "jump", ID: "x"}},

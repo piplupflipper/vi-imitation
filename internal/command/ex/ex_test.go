@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/pattern"
 )
 
@@ -658,10 +659,10 @@ func TestExecuteActions(t *testing.T) {
 		{name: ":2reg は範囲を取らない", cmdline: "2reg", wantCode: "E481"},
 		// 省略形、範囲、余分な文字の扱いは、2026-12-22 に vim -Nu NONE -n -es で確かめた Vim 9.1 と同じ。
 		// req: FR-453
-		{name: ":suspend", cmdline: "suspend", want: []Action{{Kind: ActionSuspend}}},
-		{name: ":sus!", modified: true, cmdline: "sus!", want: []Action{{Kind: ActionSuspend}}},
-		{name: ":stop", cmdline: "stop", want: []Action{{Kind: ActionSuspend}}},
-		{name: ":st!", cmdline: "st!", want: []Action{{Kind: ActionSuspend}}},
+		{name: ":suspend", cmdline: "suspend", want: []Action{{Kind: ActionOperation, Operation: editcmd.Ref{ID: "suspend"}}}},
+		{name: ":sus!", modified: true, cmdline: "sus!", want: []Action{{Kind: ActionOperation, Operation: editcmd.Ref{ID: "suspend"}}}},
+		{name: ":stop", cmdline: "stop", want: []Action{{Kind: ActionOperation, Operation: editcmd.Ref{ID: "suspend"}}}},
+		{name: ":st!", cmdline: "st!", want: []Action{{Kind: ActionOperation, Operation: editcmd.Ref{ID: "suspend"}}}},
 		{name: ":suspend の余分な文字", cmdline: "suspend 3", wantCode: "E488"},
 		{name: ":3suspend は範囲を取らない", cmdline: "3suspend", wantCode: "E481"},
 		{name: ":1,2stop は範囲を取らない", cmdline: "1,2stop", wantCode: "E481"},

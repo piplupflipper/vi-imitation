@@ -12,7 +12,7 @@ import (
 //
 // req: FR-90
 func TestDescriptions(t *testing.T) {
-	for _, b := range DefaultKeymap().Bindings() {
+	for _, b := range DefaultKeymap(testOps).Bindings() {
 		if b.Description == "" {
 			t.Errorf("%s (%s) has no description", editcmd.KeysString(b.Keys), b.Ref.ID)
 		}
@@ -23,7 +23,7 @@ func TestDescriptions(t *testing.T) {
 		}
 	}
 
-	km, errs := DefaultKeymapLeader(editcmd.MustParseKeys(","))
+	km, errs := DefaultKeymapLeader(testOps, editcmd.MustParseKeys(","))
 	if len(errs) > 0 {
 		t.Fatal(errs)
 	}

@@ -141,8 +141,8 @@ func TestKeymapCommandVisual(t *testing.T) {
 // req: FR-154
 func TestKeymapCommandSwitchMode(t *testing.T) {
 	// 期待値は、2026-11-20 に Vim 9.1 で 3ifoo<C-x>bar<Esc>（<C-x> は <Cmd>tabnew<CR>）を abcd の行で打った結果である。
-	old := New(newBuffer("abcd"), input.NewParser(input.DefaultKeymap()))
-	next := New(newBuffer(""), input.NewParser(input.DefaultKeymap()))
+	old := New(newBuffer("abcd"), input.NewParser(defaultKeymap()))
+	next := New(newBuffer(""), input.NewParser(defaultKeymap()))
 	feedKeys(old, "3ifoo")
 	carry := old.SuspendMode()
 	next.TakeOver(old)
@@ -171,10 +171,10 @@ func TestKeymapCommandSwitchMode(t *testing.T) {
 	}
 
 	// ビジュアルモードのまま移ると、選択を抜けて '< と '> を記録する。移った先はノーマルモードのままである。
-	v := New(newBuffer("ab\ncd"), input.NewParser(input.DefaultKeymap()))
+	v := New(newBuffer("ab\ncd"), input.NewParser(defaultKeymap()))
 	feedKeys(v, "vj")
 	carry = v.SuspendMode()
-	other := New(newBuffer("x"), input.NewParser(input.DefaultKeymap()))
+	other := New(newBuffer("x"), input.NewParser(defaultKeymap()))
 	other.ResumeMode(carry)
 	if v.Mode() != ModeNormal || other.Mode() != ModeNormal {
 		t.Errorf("visual: mode %v, other %v", v.Mode(), other.Mode())

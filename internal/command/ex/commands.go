@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
 // rangeKind は、コマンドが範囲を取るかと、省略したときの範囲を表す。
@@ -43,6 +44,9 @@ type command struct {
 	// complete は、コマンドラインの補完（Complete。FR-195）で、引数の位置に何を補うかである。
 	complete argKind
 	run      func(c *execCtx, inv *invocation) error
+	// operation は、キーからも呼べる操作を呼ぶだけのコマンドの、操作の ID である。run の代わりに書く（run は init が runOperation で埋める）。
+	// 書けるのは、本文もカーソルも変えず、失敗しない操作だけである（理由は ActionOperation）。
+	operation string
 }
 
 // invocation は、解析したコマンドの呼び出しである。
@@ -108,8 +112,10 @@ func init() {
 		// いまのペインを分割し、新しい client にタブを引き取らせる（FR-410）。点を含む正規の名前で、省略できない。
 		{name: tabSplitName, min: len(tabSplitName), rng: rangeNone, complete: argSplitDir, run: runTabSplit},
 		// シェルの背面へ移す（FR-453）。省略形は Vim 9.1 と同じ。
-		{name: "suspend", min: 3, bang: true, rng: rangeNone, run: runSuspend},
-		{name: "stop", min: 2, bang: true, rng: rangeNone, run: runSuspend},
+		// ! は、書き出しの有無を変える 'autowrite' が無いので、有無で動作を変えない。
+		// req: FR-453
+		{name: "suspend", min: 3, bang: true, rng: rangeNone, operation: "suspend"},
+		{name: "stop", min: 2, bang: true, rng: rangeNone, operation: "suspend"},
 		// ポップアップとタブの間でバッファを移す（基本設計 1.4。FR-70。名前は仮）。
 		{name: "popup", min: 4, rng: rangeNone, run: runPopup(PopupShrink)},
 		{name: "tabopen", min: 5, rng: rangeNone, run: runPopup(PopupExpand)},
@@ -130,6 +136,23 @@ func init() {
 		// コマンドは :! と同じく "|" を含めて行末までなので barNone にする。:! と同じく :g の中では使えない。
 		{name: terminalPopupName, min: len(terminalPopupName), rng: rangeNone, bar: barNone, run: runTerminalPopup},
 	}
+	for i := range commands {
+		if c := &commands[i]; c.operation != "" {
+			c.run = runOperation(c.operation)
+		}
+	}
+}
+
+// OperationIDs は、Ex コマンドの表が指す操作の ID を、表の順に返す。同じ操作を指す行が複数あれば、その数だけ並ぶ。
+// 操作の表を持つ internal/command が、呼べる操作であることを確かめるのに使う（ActionOperation）。
+func OperationIDs() []string {
+	var ids []string
+	for _, c := range commands {
+		if c.operation != "" {
+			ids = append(ids, c.operation)
+		}
+	}
+	return ids
 }
 
 // Name は、Ex コマンドの表の 1 行の名前である（Names）。
@@ -327,15 +350,16 @@ func runRegisters(c *execCtx, inv *invocation) error {
 	return nil
 }
 
-// runSuspend は :suspend と :stop を実行する。! は、書き出しの有無を変える 'autowrite' が無いので、有無で動作を変えない。
-//
-// req: FR-453
-func runSuspend(c *execCtx, inv *invocation) error {
-	if err := noArg(inv); err != nil {
-		return err
+// runOperation は、キーからも呼べる操作 id を、引数を取らずに実行するコマンドの関数を返す。
+// 構文（名前、省略形、"!"、範囲）はこのパッケージの表が持ち、操作の実装と性質は、操作を登録したパッケージ（internal/command の operations）が持つ。
+func runOperation(id string) func(c *execCtx, inv *invocation) error {
+	return func(c *execCtx, inv *invocation) error {
+		if err := noArg(inv); err != nil {
+			return err
+		}
+		c.actions = append(c.actions, Action{Kind: ActionOperation, Operation: editcmd.Ref{ID: id}})
+		return nil
 	}
-	c.actions = append(c.actions, Action{Kind: ActionSuspend})
-	return nil
 }
 
 // runBufferList は :ls と :buffers を実行する。一覧は、バッファを持つ呼び出し側が作る。

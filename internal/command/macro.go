@@ -429,6 +429,9 @@ func repeatable(cmd editcmd.Command) bool {
 		if cmd.Action.Provider() {
 			return false
 		}
+		if op, ok := lookupOperation(cmd.Action); ok {
+			return op.Traits.Repeats
+		}
 		return !cmd.Action.Builtin() || repeatableActions[cmd.Action.ID]
 	case editcmd.KindMotion, editcmd.KindRecordStart, editcmd.KindRecordStop, editcmd.KindPlay, editcmd.KindRepeat:
 	}

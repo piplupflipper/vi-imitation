@@ -8,55 +8,34 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
-// BindingKind は、キーマップに登録する操作の種類を表す。
-type BindingKind int
+// BindingKind は、キーマップに登録する操作の種類を表す。操作の宣言（editcmd.Operation）の種類と同じ型である。
+type BindingKind = editcmd.OperationKind
 
 // 操作の種類。
 const (
-	// BindMotion は、モーションである。ノーマルモードでは移動、オペレーターの後では対象になる。
-	BindMotion BindingKind = iota + 1
-	// BindOperator は、対象を取るオペレーターである（d、c、y など）。
-	BindOperator
-	// BindTextObject は、オペレーターの後（とビジュアルモード）で使うテキストオブジェクトである。
-	BindTextObject
-	// BindAction は、対象を取らずに完結する操作である（x、p、i など）。
-	BindAction
+	BindMotion     = editcmd.OpMotion
+	BindOperator   = editcmd.OpOperator
+	BindTextObject = editcmd.OpTextObject
+	BindAction     = editcmd.OpAction
 
 	// bindLine は、オペレーターの重ね押し（dd）を表す、Parser の内部だけで使う種類である。
-	bindLine
+	bindLine = editcmd.OpAction + 1
 )
 
-func (k BindingKind) String() string {
-	switch k {
-	case BindMotion:
-		return "motion"
-	case BindOperator:
-		return "operator"
-	case BindTextObject:
-		return "text object"
-	case BindAction:
-		return "action"
-	case bindLine:
-		return "line"
-	}
-	return fmt.Sprintf("BindingKind(%d)", int(k))
-}
-
-// MapMode は、登録が有効なモードの集合を表すビットの集合である。
-// 基本設計 7 章の設定の keymap がモードごとであることに合わせた軸である。
+// MapMode は、登録が有効なモードの集合である。操作の宣言（editcmd.Operation）のモードと同じ型である。
 //
 // Parser.Feed が引くのは MapNormal、MapVisual（Parser.SetVisual の後）、MapOperatorPending である。
 // MapInsert は、インサートモードのカーソルの移動と削除のキー（1 つのキー）を引く Parser.InsertAction が使う（FR-127）。
 // インサートモードの文字、<CR>、<Tab>、<Esc> は、1 文字の入力の速さに触れないために表を通さないので（要件定義 8.1 の計測の対象）、
 // MapInsert には登録できない（Bind）。
-type MapMode uint8
+type MapMode = editcmd.MapMode
 
 // 登録が有効なモード。
 const (
-	MapNormal          MapMode = 1 << iota // ノーマルモード
-	MapVisual                              // ビジュアルモード
-	MapOperatorPending                     // オペレーターの後（対象を待つ間）
-	MapInsert                              // インサートモード
+	MapNormal          = editcmd.MapNormal
+	MapVisual          = editcmd.MapVisual
+	MapOperatorPending = editcmd.MapOperatorPending
+	MapInsert          = editcmd.MapInsert
 )
 
 // allowedModes は、操作の種類ごとに登録できるモードである。

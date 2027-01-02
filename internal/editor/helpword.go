@@ -258,7 +258,7 @@ func (s *helpSource) addOps(manifests []ext.Manifest) {
 			keys[ref] = append(keys[ref], label)
 		}
 	}
-	for _, a := range input.Actions() {
+	for _, a := range input.Actions(Operations()) {
 		ref := editcmd.Ref{ID: a.ID}
 		if a.Provider {
 			ref.Extension = input.ProviderExtension

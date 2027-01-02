@@ -61,7 +61,7 @@ func runInsertCases(t *testing.T, km *input.Keymap, cases []insertCase) {
 // emacsKeymap は、本体の操作の表に emacsInsertKeys を割り当てた表を返す。
 func emacsKeymap(t *testing.T) *input.Keymap {
 	t.Helper()
-	km := input.DefaultKeymap()
+	km := input.DefaultKeymap(Operations())
 	if errs := applyKeymapActions(km, userKeymap{actions: map[string]map[string]string{"insert": emacsInsertKeys}}, editcmd.MustParseKeys("<Space>"), nil); len(errs) != 0 {
 		t.Fatal(errs)
 	}
@@ -76,7 +76,7 @@ func emacsKeymap(t *testing.T) *input.Keymap {
 //
 // req: FR-127
 func TestInsertDeleteCharVim(t *testing.T) {
-	runInsertCases(t, input.DefaultKeymap(), []insertCase{
+	runInsertCases(t, input.DefaultKeymap(Operations()), []insertCase{
 		{"a|bc", "i<Del><Esc>", "ac", "0:0"},
 		{"a|bc", "i<Del><Del><Del><Esc>", "a", "0:0"},
 		{"a|bc", "A<Del><Esc>", "abc", "0:2"},
@@ -306,7 +306,7 @@ func TestInsertControlChars(t *testing.T) {
 //
 // req: FR-127
 func TestInsertUnmappedKeys(t *testing.T) {
-	runInsertCases(t, input.DefaultKeymap(), []insertCase{
+	runInsertCases(t, input.DefaultKeymap(Operations()), []insertCase{
 		{"a|bc", "i<C-a><C-e><C-k><C-d><C-h><S-Left><Insert>X<Esc>", "aXbc", "0:1"},
 	})
 }
@@ -317,7 +317,7 @@ func TestInsertUnmappedKeys(t *testing.T) {
 // req: FR-127
 func TestInsertActionIDs(t *testing.T) {
 	var table []string
-	for _, a := range input.Actions() {
+	for _, a := range input.Actions(Operations()) {
 		if a.Modes&input.MapInsert != 0 && !a.Provider {
 			table = append(table, a.ID)
 		}

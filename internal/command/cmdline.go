@@ -194,6 +194,13 @@ func (s *State) applyExResult(res ex.Result, err error) {
 			extCmds = append(extCmds, a)
 			continue
 		}
+		if a.Kind == ex.ActionOperation {
+			// 操作が Result.Actions に積む動作を、前後の Ex コマンドの動作と打った順に並べるため（:w|suspend）、ここで実行する。
+			if opErr := s.exOperation(a.Operation); opErr != nil {
+				s.fail(opErr)
+			}
+			continue
+		}
 		s.res.Actions = append(s.res.Actions, a)
 	}
 	// 1 回の Ex コマンドの行の中の削除（:g/pat/d、:d|d）は、履歴の 1 件として扱う（基本設計 4.5）。

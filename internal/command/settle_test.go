@@ -45,7 +45,7 @@ func TestLongerBindingInsertRest(t *testing.T) {
 		{"Sab", "Sax<Esc>", "ax" + rest, "0:1"},
 		{"Sab", "qqSax<Esc>q@q", "ax" + rest, "0:1"},
 	} {
-		km := input.DefaultKeymap()
+		km := defaultKeymap()
 		if err := km.Bind(input.Binding{Kind: input.BindAction, Keys: editcmd.MustParseKeys(tt.lhs), Ref: editcmd.Ref{ID: "undo"}}); err != nil {
 			t.Fatal(err)
 		}
@@ -57,7 +57,7 @@ func TestLongerBindingInsertRest(t *testing.T) {
 	}
 
 	// 時間切れ（Flush）でも、残りの a は append でなく文字になる。
-	km := input.DefaultKeymap()
+	km := defaultKeymap()
 	if err := km.Bind(input.Binding{Kind: input.BindAction, Keys: editcmd.MustParseKeys("iab"), Ref: editcmd.Ref{ID: "undo"}}); err != nil {
 		t.Fatal(err)
 	}
