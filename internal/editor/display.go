@@ -250,9 +250,18 @@ func (e *Editor) clearExtension(extID string) {
 	e.clearStatusParts(extID)
 	e.clearBands(extID)
 	for _, bs := range e.bufs {
-		for _, k := range displayKindsEdgeLast {
-			k.remove(bs, extID)
+		remove := func() {
+			for _, k := range displayKindsEdgeLast {
+				k.remove(bs, extID)
+			}
 		}
+		if bs.diffFolds == nil {
+			remove()
+			continue
+		}
+		s, _ := e.diffOf(bs)
+		// 範囲が消えて開いても、利用者の開閉ではない。消えたことで、カーソルの行が別の拡張機能の閉じた範囲に隠れるなら、その範囲を開く。
+		s.keepCursors(remove)
 	}
 }
 

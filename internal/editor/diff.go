@@ -138,6 +138,12 @@ type diffSession struct {
 	// lastRow と lastCur は、最後にそろえたときの両側の表示の最初の画面の行と、カーソルの行である。-1 はまだそろえていない。
 	lastRow [2]int
 	lastCur [2]int
+	// lastSide は、最後にもう片側のカーソルを合わせた側（その側のカーソルの行に、もう片側が対応する）である。まだ合わせていないか、
+	// その後にもう片側のカーソルが別の理由で動いていれば -1 である（settleSide）。
+	// lastGroups は、toggled が開閉を見つけるために比べる、前の閉じた範囲の並びで、lastFold は、そのときの folds の世代の番号である。
+	lastSide   int
+	lastFold   uint64
+	lastGroups []fold.Span
 	// folds は、見比べの間の折りたたみの表の組である（difffold.go）。folded と foldedView は、閉じた範囲を 1 行に詰めた画面の行の並びと、
 	// 描画に渡す色と詰め物で、foldedGen は、それを作ったときの folds の世代の番号である（shown）。
 	folds      *fold.Pair
@@ -324,7 +330,7 @@ func (e *Editor) startDiff(a, b *bufferState) {
 	if t := e.diff.this; t == a || t == b {
 		e.diff.this = nil
 	}
-	s := &diffSession{bs: [2]*bufferState{a, b}, lastRow: [2]int{-1, -1}, lastCur: [2]int{-1, -1}}
+	s := &diffSession{bs: [2]*bufferState{a, b}, lastRow: [2]int{-1, -1}, lastCur: [2]int{-1, -1}, lastSide: -1}
 	e.diff.sessions = append(e.diff.sessions, s)
 	e.startFolds(s)
 	e.freshDiff(s)
@@ -765,7 +771,11 @@ func (e *Editor) syncSession(s *diffSession) {
 		return
 	}
 	o := 1 - d
-	if row[o] == row[d] && cur[d] == s.lastCur[d] && s.lastRow[d] >= 0 {
+	// follow は、もう片側のカーソルも合わせるかである。合わせる側のカーソルの行が変わったときと、前に合わせた後に利用者がその側で
+	// 開閉したとき（対応する行が変わることがある）に合わせる。開閉の前に描いたかどうかで、もう片側のカーソルの行が変わらないように
+	// するためである。ほかの開閉は、settleSide と keepCursors が toggled から除いてある。
+	follow := cur[d] != s.lastCur[d] || s.toggled()
+	if row[o] == row[d] && !follow {
 		s.lastRow, s.lastCur = row, cur
 		return
 	}
@@ -780,7 +790,7 @@ func (e *Editor) syncSession(s *diffSession) {
 		// カーソルを、合わせる側のカーソルの行に対応する行へ動かし（Vim の diff の 'cursorbind'）、表示の範囲に収める。
 		// 対応する行が隠れていれば、範囲を開かずに残る行へ動かす（mapCursor）。
 		want := ob.state.Cursor().Line
-		if cur[d] != s.lastCur[d] || s.lastCur[d] < 0 {
+		if follow {
 			want = s.mapCursor(diff.Side(d), cur[d])
 		}
 		last, lf := s.shownLine(o, row[d]+max(e.renderer.TextRows(), 1)-1)
@@ -801,4 +811,8 @@ func (e *Editor) syncSession(s *diffSession) {
 	row[o] = s.shownRow(o, top, fill)
 	cur[o] = ob.state.Cursor().Line
 	s.lastRow, s.lastCur = row, cur
+	if follow {
+		s.lastSide = d
+		s.noteFolds()
+	}
 }
