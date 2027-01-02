@@ -1317,7 +1317,7 @@ func (e *Editor) openFile(path string, focus bool) (*bufferState, error) {
 // openPath は、openFile の本体である。移る動作が別の client へ頼んだだけで戻ったか（enter の結果）も返す。
 func (e *Editor) openPath(path string, focus bool) (bs *bufferState, out outcome, err error) {
 	abs := e.absPath(path)
-	if bs := e.findPath(abs); bs != nil {
+	if bs = e.findPath(abs); bs != nil {
 		if focus {
 			out = e.enter(bs)
 		}
