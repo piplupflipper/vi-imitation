@@ -230,8 +230,13 @@ func (n navigator) RunActions(acts []ex.Action) (err error) {
 			}
 		}
 	}()
-	for i, a := range acts {
-		err := e.doAction(bs, a)
+	for i := 0; i < len(acts); i++ {
+		var err error
+		acts, err = e.prepareAction(bs, acts, i) // 待つ間に届いた編集を失わないかを確かめる
+		a := acts[i]
+		if err == nil {
+			err = e.doAction(bs, a)
+		}
 		if errors.Is(err, errChangedOnDisk) {
 			e.askWrite(bs, a, acts[i+1:])
 			return fmt.Errorf("%w: replay stopped at a write prompt", command.ErrFailed)

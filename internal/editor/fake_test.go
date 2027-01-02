@@ -61,6 +61,8 @@ const (
 	fakeHelpFinder = "helpfinder-"
 	// fakeSteps は、引数の操作（窓を閉じる、ファイルを開くなど）を順に行ってから応答する拡張機能である（replayclose_test.go）。
 	fakeSteps = "steps"
+	// fakeSaveEdit は、buffer/willSave を受けている間に buffer/edit を送る拡張機能の動き方の名前の始まりである。後に、送り方を続ける（savewait_test.go）。
+	fakeSaveEdit = "saveedit-"
 )
 
 const (
@@ -181,6 +183,9 @@ func runFakeExt(mode string, results fakeResults) int {
 	}
 	if how, ok := strings.CutPrefix(mode, fakeHelpFinder); ok {
 		return runHelpFinder(how)
+	}
+	if plan, ok := strings.CutPrefix(mode, fakeSaveEdit); ok {
+		return runSaveEdit(plan, results)
 	}
 	if mode == fakeSteps {
 		return runFakeSteps()
