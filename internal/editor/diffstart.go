@@ -140,7 +140,7 @@ func (e *Editor) bufferDisposeRequest(ev *exthost.BufferDisposeRequest) {
 		return
 	}
 	if o := bs.owner; o != nil && len(e.clients) == 1 && e.clients[0] == o && len(o.tabs) == 1 {
-		e.withView(o, func() { e.enter(e.newUnnamedBuffer("")) })
+		e.withView(o, func(e session) { e.enter(e.newUnnamedBuffer("")) })
 	}
 	e.closeBufferState(bs)
 	_ = ev.Reply()
@@ -234,7 +234,7 @@ func (e *Editor) diffStart(extID string, p ext.DiffStartParams, reply func(error
 		return ext.DiffStartResult{}, err
 	}
 	text := fmt.Sprintf("%s を別のペインで開いて見比べます", e.bufferName(other))
-	e.withView(c, func() { e.showLaterMessage(infoMessage(text)) })
+	e.withView(c, func(e session) { e.showLaterMessage(infoMessage(text)) })
 	return ext.DiffStartResult{Split: true}, nil
 }
 
@@ -268,7 +268,7 @@ func (e *Editor) reusableDiffPane(o *clientView, left bool) *clientView {
 //
 // req: FR-509
 func (e *Editor) diffReuse(c *clientView, from, other *bufferState, swap bool) {
-	e.withView(c, func() { e.addTab(other) })
+	e.withView(c, func(e session) { e.addTab(other) })
 	if swap {
 		e.startDiff(other, from)
 	} else {
@@ -285,7 +285,7 @@ func (e *Editor) diffReuse(c *clientView, from, other *bufferState, swap bool) {
 // req: FR-509
 func (e *Editor) showDiffTab(bs *bufferState) {
 	c := bs.owner
-	e.withView(c, func() {
+	e.withView(c, func(e session) {
 		switch {
 		case e.tab() == bs:
 		case e.viewIdle() && e.handOverBlocked() == "" && !e.keys.has(c):

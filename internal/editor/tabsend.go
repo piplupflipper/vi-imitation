@@ -161,7 +161,7 @@ func sendUnfit(c *clientView) string {
 // req: FR-408, FR-409
 func (e *Editor) sendBlocked(from *clientView, tabs []*bufferState) error {
 	var err error
-	e.withView(from, func() {
+	e.withView(from, func(e session) {
 		if blocked := e.handOverBlocked(); blocked != "" {
 			err = fmt.Errorf("この client が%sなので、タブを送れません", blocked)
 			return
@@ -200,8 +200,8 @@ func (e *Editor) sendBlocked(from *clientView, tabs []*bufferState) error {
 //
 // req: FR-408, FR-409
 func (e *Editor) transferTabs(from *clientView, tabs []*bufferState, to *clientView) {
-	e.withView(from, func() { e.detachTabs(tabs, to) })
-	e.withView(to, func() {
+	e.withView(from, func(e session) { e.detachTabs(tabs, to) })
+	e.withView(to, func(e session) {
 		at := slices.Index(to.tabs, e.tab())
 		for _, bs := range tabs {
 			at++
@@ -276,7 +276,7 @@ func (e *Editor) showSent(from *clientView, tabs []*bufferState, bs *bufferState
 		names = fmt.Sprintf("%d 個のタブ %s", len(tabs), names)
 	}
 	shared := e.shared
-	e.withView(to, func() {
+	e.withView(to, func(e session) {
 		if !e.viewIdle() || e.handOverBlocked() != "" {
 			e.showLaterMessage(infoMessage(fmt.Sprintf("client %d から %s が届きました（入力の途中なのでタブは替えません）", asker, names)))
 			return
@@ -294,7 +294,7 @@ func (e *Editor) showSent(from *clientView, tabs []*bufferState, bs *bufferState
 		return false
 	}
 	// フォーカスは送る元のペインから離れるので、診断のポップアップを閉じ、カーソルが止まった契機を知らせない（focusOwner と同じ）。
-	e.withView(from, e.leaveFocus)
+	e.withView(from, func(e session) { e.leaveFocus() })
 	e.focused = to
 	release := func() {}
 	if e.viewOf(from).quit {

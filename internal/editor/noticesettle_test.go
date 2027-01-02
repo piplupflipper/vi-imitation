@@ -280,9 +280,9 @@ func TestSaveRetriedOffscreen(t *testing.T) {
 	s.ask("-quiet ")
 	s.e.do(func() {
 		// 頼んだ後に、c.txt を画面に出さないバッファにする。
-		s.e.withView(s.second, func() {
-			bs := s.e.cur
-			s.e.removeTab(bs)
+		s.e.withView(s.second, func(e session) {
+			bs := e.cur
+			e.removeTab(bs)
 			bs.offscreen = true
 		})
 	})

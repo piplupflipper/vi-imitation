@@ -18,9 +18,9 @@ func (p *noticePair) deliver(ms ...ui.Message) {
 	p.e.do(func() {
 		for _, m := range ms {
 			if m.Level == ui.MessageInfo {
-				p.e.tellAsker(p.second, func() ui.Message { return m })
+				p.e.tellAsker(p.second, func(session) ui.Message { return m })
 			} else {
-				p.e.showBoth(p.second, shownNotice{}, func() ui.Message { return m })
+				p.e.showBoth(p.second, shownNotice{}, func(session) ui.Message { return m })
 			}
 		}
 	})

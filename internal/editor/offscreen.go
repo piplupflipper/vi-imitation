@@ -54,7 +54,7 @@ func sameAsFile(bs *bufferState) bool {
 func (e *Editor) closeOffscreen(extID string, bs *bufferState, made string, skipped bool) {
 	name := filepath.Base(bs.path)
 	e.closeBufferState(bs)
-	e.withView(e.extView(extID), func() {
+	e.withView(e.extView(extID), func(e session) {
 		if made != "" {
 			// 作業ディレクトリの下なら、相対のパスで出す（shortName と同じ）。
 			if rel, err := filepath.Rel(e.workDir(), made); err == nil && filepath.IsLocal(rel) {

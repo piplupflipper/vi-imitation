@@ -315,7 +315,7 @@ func (e *Editor) addWaiter(req waitRequest) {
 	}
 	w := &waiter{target: target, done: req.info.Done}
 	var err error
-	e.withView(target, func() { err = e.openWaiterFiles(w, req.info) })
+	e.withView(target, func(e session) { err = e.openWaiterFiles(w, req.info) })
 	if err != nil {
 		for _, bs := range w.bufs {
 			if bs.owner == target && !bs.buf.Modified() {

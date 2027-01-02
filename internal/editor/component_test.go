@@ -273,8 +273,8 @@ func TestComponentPopupWithoutLineNumbers(t *testing.T) {
 	})
 	h.e.do(func() {
 		c := h.clientOf(peer.term)
-		h.e.withView(c, func() {
-			fr := h.e.popupComponentFrame(h.floatInLoop())
+		h.e.withView(c, func(e session) {
+			fr := e.popupComponentFrame(h.floatInLoop())
 			if fr.LineNumbers != (ui.LineNumbers{}) {
 				t.Errorf("部品の client の画面の LineNumbers = %+v, want ゼロ値", fr.LineNumbers)
 			}
@@ -285,7 +285,7 @@ func TestComponentPopupWithoutLineNumbers(t *testing.T) {
 			if row := s.Grid.RowText(0); strings.TrimSpace(row) != "q" {
 				t.Errorf("部品の client の画面の 0 行目 = %q, want 一覧の見出しだけ", row)
 			}
-			if fb := h.e.bufferFrame(); !fb.LineNumbers.Show {
+			if fb := e.bufferFrame(); !fb.LineNumbers.Show {
 				t.Errorf("client の画面の LineNumbers = %+v, want 出す", fb.LineNumbers)
 			}
 		})

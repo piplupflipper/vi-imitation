@@ -311,8 +311,8 @@ func TestClosingPopupKeptScreenChanged(t *testing.T) {
 			typed("dd")
 			m.h.arrived()
 			m.h.e.do(func() {
-				m.h.e.withView(m.c, func() {
-					if _, _, err := m.h.e.editorOpen(ext.EditorOpenParams{Path: filepath.Join(dir, "b.txt"), Focus: true}); err != nil {
+				m.h.e.withView(m.c, func(e session) {
+					if _, _, err := e.editorOpen(ext.EditorOpenParams{Path: filepath.Join(dir, "b.txt"), Focus: true}); err != nil {
 						t.Error(err)
 					}
 				})

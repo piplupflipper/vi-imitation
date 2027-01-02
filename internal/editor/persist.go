@@ -235,7 +235,7 @@ func (e *Editor) flushCursors() {
 	}
 	e.closed = closedCursors{}
 	if err := e.writeCursors(p.list); err != nil && p.c != nil && p.c.attached() {
-		e.withView(p.c, func() {
+		e.withView(p.c, func(e session) {
 			e.showLaterMessage(ui.Message{Text: "カーソルの位置を残せません: " + err.Error(), Level: ui.MessageWarning})
 		})
 	}

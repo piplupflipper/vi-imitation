@@ -106,7 +106,7 @@ func (e *Editor) settleDiffCursors() {
 		for _, bs := range s.bs {
 			idle := true
 			if c := bs.owner; c != nil && c.attached() {
-				e.withView(c, func() { idle = e.cur != bs || e.viewIdle() })
+				e.withView(c, func(e session) { idle = e.cur != bs || e.viewIdle() })
 			}
 			if idle {
 				bs.state.LeaveHidden()

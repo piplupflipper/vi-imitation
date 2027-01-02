@@ -164,7 +164,7 @@ func TestFinderPendingSelectNotice(t *testing.T) {
 				return slices.ContainsFunc(n.e.msgHistory, func(m ui.Message) bool { return strings.Contains(m.Text, "item=f:hol key= seq=5") })
 			})
 			// fake の知らせが行に残っていると、開けない知らせは行に出ない（showPopupNotice）ので、行を空にしてから始める。
-			n.e.do(func() { n.e.withView(n.clientOf(n.peer.term), func() { n.setMessageInLoop(ui.Message{}) }) })
+			n.e.do(func() { n.e.withView(n.clientOf(n.peer.term), func(e session) { e.message = ui.Message{} }) })
 			text := func(s string) string {
 				if s == "開けない" {
 					return n.notice

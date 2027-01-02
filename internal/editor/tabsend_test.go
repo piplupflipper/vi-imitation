@@ -135,7 +135,7 @@ func TestTabSendMovesTab(t *testing.T) {
 	// A の :ls では、b.txt は client 2 のタブとして出る。
 	h.e.do(func() {
 		var list string
-		h.e.withView(h.clients()[0], func() { list = h.e.bufferList() })
+		h.e.withView(h.clients()[0], func(e session) { list = e.bufferList() })
 		if !strings.Contains(list, `"b.txt"                        line 2 [client 2]`) {
 			t.Errorf("A の :ls:\n%s", list)
 		}
@@ -309,10 +309,10 @@ func TestTabSendRefused(t *testing.T) {
 
 	// 送る元の client が問いに答えている途中なら送らない（キーでは打てないので、問いを出した状態で直に呼ぶ）。
 	h.e.do(func() {
-		h.e.withView(h.clients()[0], func() {
-			h.e.confirming.prompt = &prompt{text: "?", answer: func(editcmd.Key) bool { return true }}
-			err := h.e.tabSend(h.cur(), ex.Action{Kind: ex.ActionTabSend, Count: 2})
-			h.e.confirming.prompt = nil
+		h.e.withView(h.clients()[0], func(e session) {
+			e.confirming.prompt = &prompt{text: "?", answer: func(editcmd.Key) bool { return true }}
+			err := e.tabSend(e.tab(), ex.Action{Kind: ex.ActionTabSend, Count: 2})
+			e.confirming.prompt = nil
 			if err == nil || !strings.Contains(err.Error(), "問いに答えている途中なので") {
 				t.Errorf("問いの途中の :tab.send 2: err = %v", err)
 			}
@@ -427,11 +427,11 @@ func TestTabSendOpenDuringFocusWait(t *testing.T) {
 		if src.focusHold != 1 {
 			t.Fatalf("フォーカスの移動を待っていない: focusHold = %d", src.focusHold)
 		}
-		h.e.withView(src, func() {
-			if _, err := h.e.openFile(filepath.Join(dir, "slow.txt"), true); err != nil {
+		h.e.withView(src, func(e session) {
+			if _, err := e.openFile(filepath.Join(dir, "slow.txt"), true); err != nil {
 				t.Fatal(err)
 			}
-			bs, err := h.e.openFile(filepath.Join(dir, "mod.txt"), true)
+			bs, err := e.openFile(filepath.Join(dir, "mod.txt"), true)
 			if err != nil {
 				t.Fatal(err)
 			}

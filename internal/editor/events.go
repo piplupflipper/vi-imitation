@@ -58,7 +58,7 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 			if c == nil || c.detached {
 				c = e.op
 			}
-			e.withView(c, func() { e.applyDeferred(p, ev) })
+			e.withView(c, func(e session) { e.applyDeferred(p, ev) })
 		} else if c := e.replayFor(ev.Tag); c != nil {
 			e.replayAnswered(c, ev)
 		} else if t, ok := ev.Tag.(windowWaitTag); ok {
@@ -68,7 +68,7 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 		} else if t, ok := ev.Tag.(insertCompleteTag); ok {
 			// インサートモードの補完（insertcomplete.go。FR-420）。問い合わせた client で当てる。
 			if t.c.attached() {
-				e.withView(t.c, func() { e.insertCompleted(t, ev) })
+				e.withView(t.c, func(e session) { e.insertCompleted(t, ev) })
 			}
 		} else if t, ok := ev.Tag.(insertResolveTag); ok {
 			e.insertResolved(t, ev) // インサートモードの補完の候補の解決（insertcomplete.go。FR-425）
@@ -79,7 +79,7 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 		} else if t, ok := ev.Tag.(insertSigTag); ok {
 			// インサートモードのシグネチャ（insertsig.go。FR-428）。問い合わせた client で当てる。
 			if t.c.attached() {
-				e.withView(t.c, func() { e.insertSignatureAnswered(t, ev) })
+				e.withView(t.c, func(e session) { e.insertSignatureAnswered(t, ev) })
 			}
 		}
 		// それ以外は、期限を超えたか取り消した問い合わせの結果なので捨てる（FR-17）。
@@ -90,7 +90,7 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 	case *exthost.EditRequest:
 		e.editRequest(ev)
 	case *exthost.MessageShow:
-		e.withView(e.extView(ev.Extension), func() {
+		e.withView(e.extView(ev.Extension), func(e session) {
 			e.yieldPopupNotice(ev.Extension)
 			e.showExtMessage(ui.Message{Text: ev.Params.Text, Level: messageLevel(ev.Params.Level)})
 		})
@@ -108,7 +108,7 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 		// 窓を待っている client があれば、そこに出し、残したキーを渡す（windowwait.go）。
 		w := e.askedWindow(ev.Extension, ev.Params.WindowToken, &ev.Params.Component)
 		c := e.windowClient(ev.Extension, w)
-		e.withView(c, func() { e.popupOpenRequest(ev, w) })
+		e.withView(c, func(e session) { e.popupOpenRequest(ev, w) })
 		e.settleWindow(c.windowWait)
 	case *exthost.BufferCreateRequest:
 		e.bufferCreateRequest(ev)
@@ -122,10 +122,10 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 		e.extOpened(ev.Extension) // 選んだ後に取っておいたキーは、開いたペインか元の画面へ（inputask.go の startAskGap）
 		w := e.askedWindow(ev.Extension, ev.Params.WindowToken, &ev.Params.Component)
 		c := e.windowClient(ev.Extension, w)
-		e.withView(c, func() { e.paneOpenRequest(ev, w) })
+		e.withView(c, func(e session) { e.paneOpenRequest(ev, w) })
 		e.settleWindow(c.windowWait)
 	case *exthost.EditorListRequest:
-		e.withView(e.extView(ev.Extension), func() { _ = ev.Reply(e.editorList(ev.Params.List)) })
+		e.withView(e.extView(ev.Extension), func(e session) { _ = ev.Reply(e.editorList(ev.Params.List)) })
 	case *exthost.EditorExecuteRequest:
 		e.editorExecuteRequest(ev)
 	case *exthost.OptionSetRequest:
@@ -150,7 +150,7 @@ func (e *Editor) handleEvent(ev exthost.Event) {
 		_ = ev.Reply(e.editorState())
 	case *exthost.EditorOpenRequest:
 		e.extOpened(ev.Extension) // 選んだ後に取っておいたキーは、開いたファイルへ（inputask.go の startAskGap）
-		e.withView(e.extView(ev.Extension), func() { e.editorOpenRequest(ev) })
+		e.withView(e.extView(ev.Extension), func(e session) { e.editorOpenRequest(ev) })
 	case *exthost.BufferSaveRequest:
 		e.bufferSaveRequest(ev)
 	case *exthost.DiagnosticListRequest:
@@ -212,7 +212,7 @@ func (e *Editor) stateChange(ev *exthost.StateChange) {
 			break
 		}
 		text := e.stoppedText(ev)
-		e.withView(asker, func() { e.showError(errors.New(text)) })
+		e.withView(asker, func(e session) { e.showError(errors.New(text)) })
 	case exthost.StateNotStarted:
 		// 起動した後に未起動へ戻るのは、:ext sync が入れ替えの後に止めたとき（exthost.Host.Reload）と、
 		// :ext restart で起動し直すとき（exthost.Host.Restart）である。
@@ -224,7 +224,7 @@ func (e *Editor) stateChange(ev *exthost.StateChange) {
 		e.closeExtensionFloats(ev.Extension)
 	case exthost.StateRunning:
 		if ev.ByRestart {
-			e.withView(asker, func() { e.showRestarted(ev.Extension) })
+			e.withView(asker, func(e session) { e.showRestarted(ev.Extension) })
 		}
 		return
 	case exthost.StateStarting, exthost.StateStopping:
@@ -512,7 +512,7 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 	}
 	asker := e.extClient[ev.Extension]
 	if err != nil {
-		text := func(hint bool) ui.Message {
+		text := func(e session, hint bool) ui.Message {
 			t := err.Error()
 			if conflict != nil {
 				t = e.refusedSave(bs, conflict, hint)
@@ -523,10 +523,10 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 			}
 			return ui.Message{Text: t, Level: ui.MessageError}
 		}
-		e.showBoth(asker, shownNotice{bs: bs}, func() ui.Message { return text(false) })
+		e.showBoth(asker, shownNotice{bs: bs}, func(e session) ui.Message { return text(e, false) })
 		if conflict != nil && e.writesCurrent(bs) {
 			// 上書きの案内は、操作中の client のメッセージの行だけに付ける。頼んだ client の行と、後から読む履歴には付けない。
-			e.notice.msg, e.notice.plain = text(true), e.message
+			e.notice.msg, e.notice.plain = text(e.here(), true), e.message
 			e.message = e.notice.msg
 		}
 	}
@@ -550,7 +550,7 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 		m := withSkipped(e.message, skipped, 0)
 		if e.message.Level != ui.MessageInfo {
 			// 保存の前の処理の失敗などの警告は、両方の client に出す。
-			e.showBoth(asker, shownNotice{bs: bs}, func() ui.Message { return m })
+			e.showBoth(asker, shownNotice{bs: bs}, func(session) ui.Message { return m })
 			if len(skipped) > 0 {
 				e.skipNotice = skipNotice{msg: e.message, ids: skipped}
 			}
@@ -558,19 +558,19 @@ func (e *Editor) bufferSaveRequest(ev *exthost.BufferSaveRequest) {
 		}
 		// 書き込んだ知らせは、頼んだ client だけに出す。操作中の client に bs の失敗が出ていれば、そこも書き込んだ知らせに替える。
 		e.message = prev
-		shown := func() {
+		shown := func(e session) {
 			if len(skipped) > 0 {
 				e.skipNotice = skipNotice{msg: e.message, ids: skipped}
 			}
 		}
 		if e.showsFailure(bs) {
 			e.settleFailure(bs, func() ui.Message { return m })
-			shown()
+			shown(e.here())
 		}
-		e.withView(asker, func() {
+		e.withView(asker, func(e session) {
 			ok := e.showAsked(shownNotice{msg: m})
 			if ok {
-				shown()
+				shown(e)
 			}
 			if !ok || len(skipped) > 0 {
 				e.noteMessage(m)

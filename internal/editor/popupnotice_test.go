@@ -94,7 +94,7 @@ func (n *noticeHarness) step(s string) {
 		n.release()
 		n.waitShown(n.notice)
 	case "本体の誤り":
-		n.e.do(func() { n.e.withView(n.clientOf(n.peer.term), func() { n.e.showError(errors.New(s)) }) })
+		n.e.do(func() { n.e.withView(n.clientOf(n.peer.term), func(e session) { e.showError(errors.New(s)) }) })
 	case "ほか":
 		show("other", s)
 	default:
@@ -274,10 +274,10 @@ func TestPopupNoticeKeepsFilerAnswer(t *testing.T) {
 func TestPopupNoticeSameTextAnswer(t *testing.T) {
 	n := startNotice(t, "quiet", false)
 	n.e.do(func() {
-		n.e.withView(n.clientOf(n.peer.term), func() {
+		n.e.withView(n.clientOf(n.peer.term), func(e session) {
 			// 再生中の操作は、キーを打ったときと違って、前の知らせを消さない。その形を直に作る。
-			n.e.message, n.e.extMessage = ui.Message{Text: "答え", Level: ui.MessageWarning}, ui.Message{Text: "答え", Level: ui.MessageWarning}
-			n.e.noteActed(n.e.float)
+			e.message, e.extMessage = ui.Message{Text: "答え", Level: ui.MessageWarning}, ui.Message{Text: "答え", Level: ui.MessageWarning}
+			e.noteActed(e.float)
 		})
 	})
 	n.step("答え")

@@ -967,7 +967,7 @@ func (e *Editor) removeClient(c *clientView) {
 	if v := e.viewOf(c); v.float != nil || len(v.panes) > 0 {
 		// ポップアップを出す画面が無くなるので閉じ、拡張機能のポップアップなら持ち主へ知らせる。
 		// この client を元の client にしたペインの部品も閉じる（部品の client を終わらせる。FR-61）。
-		e.withView(c, func() {
+		e.withView(c, func(e session) {
 			e.closeFloat(true)
 			for _, p := range slices.Clone(e.panes) {
 				e.closePane(p, true)

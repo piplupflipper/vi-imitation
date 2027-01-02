@@ -157,10 +157,10 @@ func TestShellMovedKeepsOtherClientValues(t *testing.T) {
 func (h *harness) moveTab(name string) {
 	h.t.Helper()
 	h.e.do(func() {
-		h.e.withView(h.clients()[0], func() {
-			for _, bs := range h.e.bufs {
+		h.e.withView(h.clients()[0], func(e session) {
+			for _, bs := range e.bufs {
 				if filepath.Base(bs.path) == name {
-					h.e.enter(bs)
+					e.enter(bs)
 				}
 			}
 		})

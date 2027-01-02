@@ -50,11 +50,12 @@ func (e *Editor) newUnnamedBuffer(text string) *bufferState {
 	return e.newBuffer(b, "", "")
 }
 
-// withView は、client c を読み込んで f を呼び、元の client へ戻す。
-func (e *Editor) withView(c *clientView, f func()) {
+// withView は、client c を読み込んで、c を対象にする session で f を呼び、元の client へ戻す。c が nil なら、読み込んでいる client のまま呼ぶ。
+// f の引数の名前は e にする。呼び出し側の受け手の e が隠れるので、f の中の処理は、どれも c に働く。
+func (e *Editor) withView(c *clientView, f func(e session)) {
 	prev := e.view
 	e.switchView(c)
-	f()
+	f(e.here())
 	if prev != nil && prev.attached() {
 		e.switchView(prev)
 	}
@@ -80,7 +81,7 @@ func (e *Editor) focusOwner(bs *bufferState) bool {
 	asker := e.view.info.ID
 	name := e.bufferName(bs)
 	switched := false
-	e.withView(o, func() {
+	e.withView(o, func(e session) {
 		switch {
 		case e.cur == bs:
 			switched = true
@@ -163,7 +164,7 @@ func (e *Editor) closeBufferState(bs *bufferState) {
 	e.keepCursor(bs)
 	e.closeFloatsOf(bs)
 	if o := bs.owner; o != nil {
-		e.withView(o, func() { e.removeTab(bs) })
+		e.withView(o, func(e session) { e.removeTab(bs) })
 	}
 	if err := e.host.CloseBuffer(bs.id); err != nil {
 		e.log.Error("buffer/close を送れない", "err", err)

@@ -127,7 +127,7 @@ func (e *Editor) restartRefused(ev *exthost.RestartRefused) {
 	c := e.restartAsker(e.extManage.restarts[ev.Extension])
 	delete(e.extManage.restarts, ev.Extension)
 	text := fmt.Sprintf("拡張機能 %s は、%s", ev.Extension, manifestRefusal(ev.Err, "起動し直しませんでした", "反映するには"))
-	e.withView(c, func() { e.showError(errors.New(text)) })
+	e.withView(c, func(e session) { e.showError(errors.New(text)) })
 }
 
 // manifestRefusal は、宣言ファイルを確かめた誤り err（checkManifest）のために拡張機能を起動しなかったか、止めなかったことの、理由と直し方の文を返す。

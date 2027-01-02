@@ -162,7 +162,7 @@ func (e *Editor) noteWindowWait(w *windowWait, on bool) {
 	if !w.c.attached() || on && w.c.windowWait != w {
 		return
 	}
-	e.withView(w.c, func() {
+	e.withView(w.c, func(e session) {
 		switch {
 		case on:
 			e.message = infoMessage(w.notice)
@@ -467,7 +467,7 @@ func (e *Editor) dropKeysForQuestion(c *clientView) {
 	typed := e.dropTyped(w) || w.any()
 	w.heldInput = heldInput{}
 	if typed {
-		e.withView(c, func() {
+		e.withView(c, func(e session) {
 			e.message = warnMessage("問いが出たので、窓が出る前に打ったキーを捨てました")
 		})
 	}
@@ -528,7 +528,7 @@ func (e *Editor) windowExtensionStopped(extID string) {
 			continue
 		}
 		// 応答の誤りが先に届いて待ちを終えていた。止まった知らせが、キーを捨てている知らせを上書きしていれば、合わせて出し直す。
-		e.withView(c, func() {
+		e.withView(c, func(e session) {
 			if t := e.message.Text; t != "" && !strings.HasSuffix(t, windowDiscards) {
 				d.notice = t + windowDiscards
 				e.message = warnMessage(d.notice)

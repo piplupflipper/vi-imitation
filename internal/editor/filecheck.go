@@ -305,14 +305,14 @@ func (e *Editor) checkFile(r fileResult, ask bool) {
 	bs, now := r.bs, r.now
 	bs.seen = now
 	if !now.exists {
-		e.showBoth(bs.owner, shownNotice{bs: bs}, func() ui.Message {
+		e.showBoth(bs.owner, shownNotice{bs: bs}, func(e session) ui.Message {
 			return warnMessage(fmt.Sprintf("E211: ファイル \"%s\" はもう存在しません", e.shortName(bs)))
 		})
 		return
 	}
 	if !bs.buf.Modified() {
 		if r.readErr != nil {
-			e.showBoth(bs.owner, shownNotice{bs: bs}, func() ui.Message {
+			e.showBoth(bs.owner, shownNotice{bs: bs}, func(e session) ui.Message {
 				return ui.Message{Text: fmt.Sprintf("%s を読めません: %v", e.shortName(bs), r.readErr), Level: ui.MessageError}
 			})
 			return
@@ -325,10 +325,10 @@ func (e *Editor) checkFile(r fileResult, ask bool) {
 			r.b.SetFixEndOfLine(bs.buf.FixEndOfLine())
 			e.reloadFromDisk(bs, r.b)
 			bs.setDisk(now)
-			text := func() ui.Message {
+			text := func(e session) ui.Message {
 				return infoMessage(fmt.Sprintf("\"%s\" は外で変更されたので読み直しました", e.shortName(bs)))
 			}
-			e.settleFailure(bs, text) // E211 などを出したままなら、操作中の client でも替える
+			e.settleFailure(bs, func() ui.Message { return text(e.here()) }) // E211 などを出したままなら、操作中の client でも替える
 			e.tellAsker(bs.owner, text)
 			return
 		}
@@ -338,7 +338,7 @@ func (e *Editor) checkFile(r fileResult, ask bool) {
 	if ask && owner != nil && !e.viewOf(owner).showsFailure(bs) {
 		owner = nil
 	}
-	e.showBoth(owner, shownNotice{bs: bs, changed: &now}, func() ui.Message { return warnMessage(e.changedText(bs) + " (:checktime で確かめる)") })
+	e.showBoth(owner, shownNotice{bs: bs, changed: &now}, func(e session) ui.Message { return warnMessage(e.changedText(bs) + " (:checktime で確かめる)") })
 }
 
 // changedText は、外で変わったファイルのバッファ bs の、W11〜W13 の警告の文を、読み込んでいる client に出す形で返す。

@@ -336,7 +336,7 @@ func TestExtSyncClientKeepsPopup(t *testing.T) {
 	s := startHeldSync(t)
 	s.begin()
 	var f *floatState
-	s.e.do(func() { s.e.withView(s.second, func() { f = s.e.openTextFloat("mine", "text", true) }) })
+	s.e.do(func() { s.e.withView(s.second, func(e session) { f = e.openTextFloat("mine", "text", true) }) })
 	s.operateFirst()
 	s.readConfig(oneInstall)
 	s.failGit()

@@ -55,7 +55,7 @@ func (e *Editor) suspendResult(c *clientView, r TerminalResult) {
 	}
 	c.suspendID = 0
 	if r.Err != "" {
-		e.withView(c, func() { e.showError(errors.New(r.Err)) })
+		e.withView(c, func(e session) { e.showError(errors.New(r.Err)) })
 	}
 }
 
