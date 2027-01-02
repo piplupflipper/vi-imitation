@@ -77,7 +77,7 @@ make check   # 整形の検査、型チェック、リント、テストをま�
 
 ### 検査とテスト
 
-`make check` は、`make fmt-check`、`make typecheck`、`make lint`、`make test`、`make tidy-check`、`make progress-check`、`make docs-check`、`make docs-lint` をまとめて実行する。
+`make check` は、`make fmt-check`、`make typecheck`、`make lint`、`make test`、`make tidy-check`、`make session-check`、`make progress-check`、`make docs-check`、`make docs-lint` をまとめて実行する。
 
 | コマンド | 内容 |
 |---|---|
@@ -87,10 +87,13 @@ make check   # 整形の検査、型チェック、リント、テストをま�
 | `make lint` | golangci-lint の実行。設定は [.golangci.yml](../.golangci.yml) |
 | `make test` | テストの実行（データ競合の検出つき） |
 | `make tidy-check` | `go.mod` と `go.sum` の検査。整理済みでなければ失敗 |
+| `make session-check` | `internal/editor` の、受け手が `session` のメソッドの検査。読み込んでいる client に依存する処理を新しく使えば失敗 |
 | `make vuln` | 依存ライブラリの既知の脆弱性の検査 |
 
 Go はコンパイル言語なので、型チェックはコンパイルの一部として行われる。
 `make typecheck` は、実行ファイルを残さずにコンパイルだけを行い、続けて `go vet` を実行する。
+
+`make session-check` が検出するもの、直し方、許すものの足し方は、`go doc ./cmd/sessioncheck` で読む。
 
 ### 文書の生成と検査
 
@@ -166,6 +169,7 @@ CI が `make check` の後に実行するターゲットは、[`.github/workflow
 | `cmd/reqtrace/` | 要件ごとの進捗を生成するツール（`make progress`） |
 | `cmd/docgen/` | 本体に埋め込む文書（`docs/agent/*.md`）の一覧の部分を生成するツール（`make docs`） |
 | `cmd/docslint/` | 文書が文章の規約に従っているかを検査するツール（`make docs-lint`） |
+| `cmd/sessioncheck/` | `internal/editor` の `session` のメソッドが使う処理を検査するツール（`make session-check`） |
 
 標準の拡張機能のディレクトリには、実行ファイルのソースと宣言ファイル（`manifest.json`）がある。
 `cmd/vi-imitation-ext-script/` だけは、宣言ファイルを利用者がスクリプトごとに書くので、宣言ファイルが無い。

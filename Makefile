@@ -191,8 +191,13 @@ docs-check: ## docs/agent/*.md の一覧がコードの表とずれていれば�
 docs-lint: ## 文章の規約に反する語と行番号の参照が文書にあれば失敗する
 	go run ./cmd/docslint
 
+# internal/editor の受け手を *Editor から session へ移す間（#1251）の検査である。許すものは cmd/sessioncheck の allowed に並べる。
+.PHONY: session-check
+session-check: ## internal/editor の session のメソッドが、読み込んでいる client に依存する処理を新しく使えば失敗する
+	go run ./cmd/sessioncheck
+
 .PHONY: check
-check: fmt-check typecheck lint test tidy-check progress-check docs-check docs-lint ## コミット前の検査を全て実行する（CI と同じ内容）
+check: fmt-check typecheck lint test tidy-check session-check progress-check docs-check docs-lint ##コミット前の検査を全て実行する（CI と同じ内容）
 
 # 生成物を作るターゲットは、実行するコマンドの代わりに、段階の名前を表示する。dist は、できたもののパスも表示する（#1048）。
 # 失敗したコマンドのエラーは、そのまま表示される。実行するコマンドも見るときは、V=1 を渡す（例: `make dist V=1`）。
