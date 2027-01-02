@@ -98,7 +98,7 @@ func (e *Editor) signatureProvider(bs *bufferState) (string, bool) {
 // signatureActive は、読み込んでいる client のカーソルのあるバッファ bs で、シグネチャを問い合わせて出すかを返す（FR-428、FR-435）。
 // 補完の問い合わせを受ける場面（insertQueryTarget。インサートモードで、再生中でなく、completion.enabled が真、など）で、
 // completion.signature が真で、シグネチャの提供者があるときである。
-func (e *Editor) signatureActive(bs *bufferState) bool {
+func (e session) signatureActive(bs *bufferState) bool {
 	if !e.insertQueryTarget(bs) || !e.options.Get(option.CompletionSignature).Bool() {
 		return false
 	}
@@ -112,7 +112,7 @@ func (e *Editor) signatureActive(bs *bufferState) bool {
 // キーの後は、そのときの中身を最後に見た中身として覚えるだけで問い合わせない。
 //
 // req: FR-428, FR-435
-func (e *Editor) insertSignatureAfterKey() {
+func (e session) insertSignatureAfterKey() {
 	bs := e.cur
 	s := e.isig
 	if !e.signatureActive(bs) {
@@ -182,7 +182,7 @@ func (e *Editor) insertSignatureAfterKey() {
 // 問い合わせの間で重ならない）。送れなければ（拡張機能が落ちた）窓を閉じる。
 //
 // req: FR-428
-func (e *Editor) requestSignature(s *insertSignature, bs *bufferState, trig ext.SignatureHelpTrigger) {
+func (e session) requestSignature(s *insertSignature, bs *bufferState, trig ext.SignatureHelpTrigger) {
 	s.dropPending()
 	extID, ok := e.signatureProvider(bs)
 	if !ok {
@@ -210,7 +210,7 @@ func (e *Editor) requestSignature(s *insertSignature, bs *bufferState, trig ext.
 // カーソルの行が替わった後に届いた答えも捨てる。答えが空、誤り、検査を通らない答えなら窓を閉じる。読み込んでいる client で呼ぶ（withView）。
 //
 // req: FR-428
-func (e *Editor) insertSignatureAnswered(t insertSigTag, r *exthost.QueryResult) {
+func (e session) insertSignatureAnswered(t insertSigTag, r *exthost.QueryResult) {
 	s := e.isig
 	if s != t.s || s.pending != t.seq {
 		return
@@ -251,7 +251,7 @@ func (e *Editor) insertSignatureAnswered(t insertSigTag, r *exthost.QueryResult)
 }
 
 // uiSignature は、読み込んでいる client のシグネチャの窓の描画の入力を作る。出さなければ nil である。
-func (e *Editor) uiSignature() *ui.Signature {
+func (e session) uiSignature() *ui.Signature {
 	s := e.isig
 	bs := e.cur
 	if s == nil || s.shown == nil || s.bs != bs || !e.signatureActive(bs) {

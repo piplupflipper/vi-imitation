@@ -52,7 +52,7 @@ type completionJob struct {
 // 拡張機能に引数を補わせる口を足すときは、collect で問い合わせの応答を待つ。
 //
 // req: FR-199
-func (e *Editor) startCompletionJob(collect func(ctx context.Context) (items, shown []string, err error), done func(items, shown []string, err error)) *completionJob {
+func (e session) startCompletionJob(collect func(ctx context.Context) (items, shown []string, err error), done func(items, shown []string, err error)) *completionJob {
 	ctx, cancel := context.WithCancel(context.Background())
 	c, stop := e.view, e.stop
 	job := &completionJob{cancel: cancel, done: done}
@@ -75,7 +75,7 @@ func (e *Editor) startCompletionJob(collect func(ctx context.Context) (items, sh
 // そうでなければ、列に残していた c のキーを処理できるようにし、補ってから、止めていた入力を続ける。
 //
 // req: FR-199
-func (e *Editor) completionJobDone(c *clientView, job *completionJob, items, shown []string, err error) {
+func (e session) completionJobDone(c *clientView, job *completionJob, items, shown []string, err error) {
 	if c.completionJob != job {
 		return
 	}
@@ -111,7 +111,7 @@ func (e *Editor) interruptCompletion() {
 // abortCompletion は、client c の仕事 job を、補わずに終える。集める関数を取り消し、<C-c> までに打った c のキーを捨て、
 // 止めていたキーマップの展開の残りも捨てて、列に残した c のキーを処理できるようにする
 // （Neovim 0.12.5 の補完の途中の <C-c> と同じく、コマンドラインは抜けず、補う前の語のまま残る）。
-func (e *Editor) abortCompletion(c *clientView, job *completionJob) {
+func (e session) abortCompletion(c *clientView, job *completionJob) {
 	job.cancel()
 	c.completionJob = nil
 	e.takeInterrupt(c)

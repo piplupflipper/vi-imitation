@@ -108,7 +108,7 @@ var (
 // currentWild は、読み込んでいる client の補う状態を、今のコマンドラインのものであれば返す。
 // 状態を作ったバッファがカーソルのあるバッファでない、Ex コマンドのコマンドラインモードでない、コマンドラインが最後に補った後と違う
 // ときは、状態を捨てて nil を返す。
-func (e *Editor) currentWild() *wildMenu {
+func (e session) currentWild() *wildMenu {
 	w := e.wild
 	if w == nil {
 		return nil
@@ -123,7 +123,7 @@ func (e *Editor) currentWild() *wildMenu {
 
 // endWild は、読み込んでいる client の補う状態を捨てる。候補を集めている途中なら取り消す
 // （仕事は取り消しの後に終わり、止めていた入力をそこで続ける。completionJobDone）。
-func (e *Editor) endWild() {
+func (e session) endWild() {
 	if w := e.wild; w != nil && w.pending {
 		if j := e.view.completionJob; j != nil {
 			j.cancel()
@@ -151,7 +151,7 @@ func (e *Editor) endWild() {
 // 集め終えて補った後に処理するので、まとめて届いた <Tab><CR> の <CR> も、補った後の一覧の状態で上のとおりに働く。
 //
 // req: FR-195, FR-198
-func (e *Editor) wildKey(k editcmd.Key) bool {
+func (e session) wildKey(k editcmd.Key) bool {
 	st := e.cur.state
 	if st.Mode() != command.ModeCommandLine || st.CommandLineType() != ':' {
 		if e.wild != nil {
@@ -204,7 +204,7 @@ func (e *Editor) wildKey(k editcmd.Key) bool {
 // 補完で入れた語に限らず、打った語でも同じにする。Vim と Neovim は実行する（docs/vim-differences.md）。
 //
 // req: FR-198
-func (e *Editor) wildDirectoryArg(line string) bool {
+func (e session) wildDirectoryArg(line string) bool {
 	c := ex.Complete(&e.cur.state.Ex, line)
 	return c.Kind == ex.CompleteFile && strings.HasSuffix(line[c.Start:], "/")
 }
@@ -213,7 +213,7 @@ func (e *Editor) wildDirectoryArg(line string) bool {
 // 集めていなければ補い始める（wildStart）。Neovim の command_line_wildchar_complete の、xp_numfiles > 0 の側である。
 //
 // req: FR-195, FR-196
-func (e *Editor) wildTab(w *wildMenu) bool {
+func (e session) wildTab(w *wildMenu) bool {
 	if w == nil || len(w.Items) == 0 {
 		return e.wildStart(false)
 	}
@@ -232,7 +232,7 @@ func (e *Editor) wildTab(w *wildMenu) bool {
 
 // wildStart は、行末の語を補い始める。reverse は <S-Tab> で始めたかである。補うものが無ければ false を返す。
 // ファイルの候補はイベントループの外で集め、集め終えてから補う（startWildFiles）。それ以外はその場で集めて補う。
-func (e *Editor) wildStart(reverse bool) bool {
+func (e session) wildStart(reverse bool) bool {
 	bs := e.cur
 	line := bs.state.CommandLine()
 	c := ex.Complete(&bs.state.Ex, line)
@@ -271,7 +271,7 @@ func (e *Editor) wildStart(reverse bool) bool {
 }
 
 // startWildFiles は、ファイルの候補を集める仕事を始める（FR-199）。集め終えたら補う（completionJob の done）。
-func (e *Editor) startWildFiles(w *wildMenu, reverse bool) {
+func (e session) startWildFiles(w *wildMenu, reverse bool) {
 	w.tail = strings.Contains(w.Orig, "/")
 	w.pending = true
 	q := fileQuery{
@@ -309,7 +309,7 @@ func (e *Editor) startWildFiles(w *wildMenu, reverse bool) {
 //   - 候補が 2 つ以上なら、部分の full か noselect で一覧を出す。longest で語が伸びなかったときは、次の部分の full で最初の候補を入れる
 //
 // req: FR-195, FR-196
-func (e *Editor) wildBegin(w *wildMenu, reverse bool) {
+func (e session) wildBegin(w *wildMenu, reverse bool) {
 	n := len(w.Items)
 	if n == 0 {
 		// 候補が無い（Neovim は音を鳴らす）。打った語のまま、補う状態を終える。
@@ -445,7 +445,7 @@ func (e *Editor) wildSetWord(w *wildMenu, text string) {
 // 一覧を出していなければ nil を返す。一覧の高さの上限は、描くたびに設定の completionMenu.height の今の値を読む（FR-197）。
 //
 // req: FR-197
-func (e *Editor) wildMenuFrame(bs *bufferState) *ui.CompletionMenu {
+func (e session) wildMenuFrame(bs *bufferState) *ui.CompletionMenu {
 	w := e.wild
 	if w == nil || !w.menu || w.bs != bs || w.bs.state.Mode() != command.ModeCommandLine || w.bs.state.CommandLine() != w.line {
 		return nil
@@ -524,7 +524,7 @@ func (e *Editor) completionCommandNames() []string {
 // （:b の名前の引き方 bufferByName と同じ段の順）。
 //
 // req: FR-195
-func (e *Editor) completionBuffers(pat string) []string {
+func (e session) completionBuffers(pat string) []string {
 	var head, rest []string
 	for _, bs := range e.bufs {
 		if bs.popup || bs.path == "" {
@@ -551,7 +551,7 @@ const helpCompletionLimit = 300
 // skip は、word のうち、候補で置き換えない先頭のバイト数である。
 //
 // req: FR-195
-func (e *Editor) completionExtArgs(id, word string) (items []string, skip int, ok bool) {
+func (e session) completionExtArgs(id, word string) (items []string, skip int, ok bool) {
 	switch e.exCommands[id] {
 	case helpExtension:
 		if !slices.Contains(helpCommandNames, id) {

@@ -183,7 +183,7 @@ func (e *Editor) completionProvider(bs *bufferState) (string, bool) {
 // その client のタブのバッファで、インサートモードで、マクロとドットリピートの再生中でなく、行ごとの同時の入力の間でなく、
 // 編集を禁止しておらず、拡張機能へ送っていて、completion.enabled が真で、補完の提供者かスニペット（FR-492）があり、
 // フォーカスのあるポップアップが無いときである。
-func (e *Editor) insertCompleteActive(bs *bufferState) bool {
+func (e session) insertCompleteActive(bs *bufferState) bool {
 	if !e.insertQueryTarget(bs) {
 		return false
 	}
@@ -196,7 +196,7 @@ func (e *Editor) insertCompleteActive(bs *bufferState) bool {
 
 // insertQueryTarget は、読み込んでいる client のカーソルのあるバッファ bs が、インサートモードの補完とシグネチャ（insertsig.go）の
 // 問い合わせを受ける場面かを返す（FR-421、FR-429）。提供者の有無は見ない。insertCompleteActive の doc の条件のうち、提供者のほかの全部である。
-func (e *Editor) insertQueryTarget(bs *bufferState) bool {
+func (e session) insertQueryTarget(bs *bufferState) bool {
 	if bs == nil || bs != e.cur || bs.popup || bs.owner != e.view || (e.float != nil && e.float.focused) {
 		return false
 	}
@@ -208,7 +208,7 @@ func (e *Editor) insertQueryTarget(bs *bufferState) bool {
 }
 
 // insertState は、読み込んでいる client の補完の状態を、バッファ bs のものとして返す。無いか別のバッファのものなら作り直す。
-func (e *Editor) insertState(bs *bufferState) *insertCompletion {
+func (e session) insertState(bs *bufferState) *insertCompletion {
 	ic := e.icomp
 	if ic != nil && ic.bs == bs {
 		return ic
@@ -277,7 +277,7 @@ func shiftLine(bs *bufferState, line int, version uint64) (int, bool) {
 // completion.auto が偽なら、<C-@> で始めた補完の続き（一覧を出しているか、答えを待っている）のときだけ問い合わせ直す。
 //
 // req: FR-420, FR-421, FR-422, FR-429
-func (e *Editor) insertCompleteAfterKey() {
+func (e session) insertCompleteAfterKey() {
 	bs := e.cur
 	active := e.insertCompleteActive(bs)
 	ic := e.icomp
@@ -319,7 +319,7 @@ func (e *Editor) insertCompleteAfterKey() {
 // 問い合わせの間で重ならないようにする（#679）。
 //
 // req: FR-420
-func (e *Editor) requestInsertCompletion(ic *insertCompletion, bs *bufferState, trig complete.Trigger) {
+func (e session) requestInsertCompletion(ic *insertCompletion, bs *bufferState, trig complete.Trigger) {
 	extID, ok := e.completionProvider(bs)
 	if !ok {
 		ic.comp.DropPending()
@@ -365,7 +365,7 @@ func extTrigger(t complete.Trigger) ext.CompletionTrigger {
 // 「候補は途中まで」として扱う。読み込んでいる client で呼ぶ（withView）。
 //
 // req: FR-420, FR-422
-func (e *Editor) insertCompleted(t insertCompleteTag, r *exthost.QueryResult) {
+func (e session) insertCompleted(t insertCompleteTag, r *exthost.QueryResult) {
 	ic := e.icomp
 	if ic != t.ic || ic.waiting || !ic.comp.Settle(t.local) {
 		return
@@ -430,7 +430,7 @@ func isCancelled(err error) bool {
 const codeRequestCancelled = -32800
 
 // insertMenuShown は、読み込んでいる client で、バッファ bs の補完の一覧を出しているかを返す。
-func (e *Editor) insertMenuShown(ic *insertCompletion, bs *bufferState) bool {
+func (e session) insertMenuShown(ic *insertCompletion, bs *bufferState) bool {
 	if ic == nil || ic.bs != bs || ic.waiting || !e.insertCompleteActive(bs) {
 		return false
 	}
@@ -446,7 +446,7 @@ func (e *Editor) insertMenuShown(ic *insertCompletion, bs *bufferState) bool {
 // 候補を選んだ後にほかの編集で行が変わり、一覧を出さなくなっていたら、確定のキーは、改行などにせずに確定をやめる（changedBeforeAccept）。
 //
 // req: FR-420, FR-423, FR-424, FR-426, FR-427
-func (e *Editor) insertCompleteKey(bs *bufferState, k editcmd.Key) bool {
+func (e session) insertCompleteKey(bs *bufferState, k editcmd.Key) bool {
 	st := bs.state
 	if st.Replaying() || !e.insertCompleteActive(bs) {
 		return false
@@ -533,7 +533,7 @@ func (ic *insertCompletion) changedBeforeAccept(k editcmd.Key) bool {
 // 同じ候補を選び直しても送り直さない。最後に、説明の窓を決め直す（syncInsertDoc）。読み込んでいる client で呼ぶ。
 //
 // req: FR-425, FR-427
-func (e *Editor) resolveSelected(ic *insertCompletion) {
+func (e session) resolveSelected(ic *insertCompletion) {
 	defer e.syncInsertDoc(e.view, ic)
 	var key resolveKey
 	want := false
@@ -561,7 +561,7 @@ func (e *Editor) resolveSelected(ic *insertCompletion) {
 }
 
 // sendResolve は、候補 key の completion/resolve を送り、問い合わせを覚える。送れなければ、答えを使えないものとして覚える。
-func (e *Editor) sendResolve(ic *insertCompletion, key resolveKey) *resolveEntry {
+func (e session) sendResolve(ic *insertCompletion, key resolveKey) *resolveEntry {
 	bs := ic.bs
 	entry := &resolveEntry{version: bs.buf.Version()}
 	if ic.resolves == nil {
@@ -587,7 +587,7 @@ func (e *Editor) sendResolve(ic *insertCompletion, key resolveKey) *resolveEntry
 // 確定を待っていなければ、説明の窓を決め直す（選んでいる候補の答えなら出す。syncInsertDoc）。
 //
 // req: FR-425, FR-427
-func (e *Editor) insertResolved(t insertResolveTag, r *exthost.QueryResult) {
+func (e session) insertResolved(t insertResolveTag, r *exthost.QueryResult) {
 	if t.ic.resolves[t.key] != t.entry || t.entry.done {
 		return
 	}
@@ -622,7 +622,7 @@ func (e *Editor) insertResolved(t insertResolveTag, r *exthost.QueryResult) {
 // 提供者のスニペットの候補（FR-496）は、ほかの提供者の候補と同じ経路で入れる。本文を読めなければ、何も入れずに理由を知らせる。
 //
 // req: FR-424, FR-425, FR-426, FR-494, FR-496
-func (e *Editor) acceptInsertCompletion(ic *insertCompletion, bs *bufferState) {
+func (e session) acceptInsertCompletion(ic *insertCompletion, bs *bufferState) {
 	ans := ic.ans
 	ic.doc.reset()
 	p := ic.comp.Accept()
@@ -694,7 +694,7 @@ func completionInsertText(s string) string {
 }
 
 // startResolveWait は、確定した候補の解決の答えを、resolveTimeout まで待ち始める（FR-425）。
-func (e *Editor) startResolveWait(ic *insertCompletion, bs *bufferState, plan acceptPlan) {
+func (e session) startResolveWait(ic *insertCompletion, bs *bufferState, plan acceptPlan) {
 	c, stop := e.view, e.stop
 	w := &resolveWait{c: c, ic: ic, bs: bs, plan: plan}
 	ic.waiting = true
@@ -713,7 +713,7 @@ func (e *Editor) startResolveWait(ic *insertCompletion, bs *bufferState, plan ac
 // 待つ間に client が外れたか、バッファかモードが替わっていれば、確定をやめる。
 //
 // req: FR-425, FR-426
-func (e *Editor) finishResolveWait(w *resolveWait, timedOut bool) {
+func (e session) finishResolveWait(w *resolveWait, timedOut bool) {
 	c := w.c
 	if c.resolveWait != w {
 		return
@@ -793,7 +793,7 @@ func completionNotice(kinds completionNoticeKind, offscreen string) string {
 //  7. スニペットの候補なら、入力位置の移動を始める（startSnippet）
 //
 // req: FR-424, FR-425, FR-426, FR-436, FR-496
-func (e *Editor) insertCandidate(bs *bufferState, plan acceptPlan, entry *resolveEntry, inFeed, timedOut bool) {
+func (e session) insertCandidate(bs *bufferState, plan acceptPlan, entry *resolveEntry, inFeed, timedOut bool) {
 	st := bs.state
 	ic := e.icomp
 	cur := st.Cursor()
@@ -892,7 +892,7 @@ func (e *Editor) insertCandidate(bs *bufferState, plan acceptPlan, entry *resolv
 }
 
 // setCompletionNotice は、知らせの組 kinds をメッセージの行に出す。順 1〜3 を含むなら注意の、順 4 だけなら情報の重要度で出す。
-func (e *Editor) setCompletionNotice(kinds completionNoticeKind, offscreen string) {
+func (e session) setCompletionNotice(kinds completionNoticeKind, offscreen string) {
 	text := completionNotice(kinds, offscreen)
 	switch {
 	case text == "":
@@ -979,7 +979,7 @@ func inBuffer(b *buffer.Buffer, p buffer.Position) bool {
 // 行の数の合計）を返す。表示領域の中だけなら空である（FR-436）。
 //
 // req: FR-436
-func (e *Editor) offscreenEdits(edits []buffer.Edit) string {
+func (e session) offscreenEdits(edits []buffer.Edit) string {
 	if e.renderer == nil {
 		return ""
 	}
@@ -1015,7 +1015,7 @@ func (e *Editor) offscreenEdits(edits []buffer.Edit) string {
 const insertMenuMaxItemWidth = 40
 
 // uiInsertMenu は、読み込んでいる client のインサートモードの補完の一覧の描画の入力を作る。出していなければ nil である。
-func (e *Editor) uiInsertMenu() *ui.CompletionMenu {
+func (e session) uiInsertMenu() *ui.CompletionMenu {
 	ic := e.icomp
 	bs := e.cur
 	if !e.insertMenuShown(ic, bs) {
