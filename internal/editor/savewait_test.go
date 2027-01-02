@@ -16,6 +16,7 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
+	"github.com/piplupflipper/vi-imitation/internal/option"
 	"github.com/piplupflipper/vi-imitation/internal/rpc"
 )
 
@@ -158,12 +159,13 @@ func saveEditSpec(t *testing.T, plan string) exthost.Spec {
 }
 
 // startSaveEdit は、client 1 で a.txt を、client 2 で a2.txt と b.txt を開き、拡張機能 fakeSaveEdit を動き方 plan で稼働中にする。
-// client 2 のカーソルは b.txt にある。
-func startSaveEdit(t *testing.T, plan, dir string) (*harness, *handoverPeer) {
+// client 2 のカーソルは b.txt にある。allClients は、設定 quitAll.allClients の値である。
+func startSaveEdit(t *testing.T, plan, dir string, allClients bool) (*harness, *handoverPeer) {
 	t.Helper()
 	h := start(t, Config{
 		WorkDir: dir, CheckInterval: -1, Extensions: []exthost.Spec{saveEditSpec(t, plan)}, ElevateCommand: []string{"/fake/doas"},
-		Host: exthost.Config{WillSaveTimeout: 30 * time.Second, InitTimeout: 30 * time.Second},
+		Options: map[string]option.Value{option.QuitAllAllClients: option.BoolValue(allClients)},
+		Host:    exthost.Config{WillSaveTimeout: 30 * time.Second, InitTimeout: 30 * time.Second},
 	}, filepath.Join(dir, "a.txt"))
 	h.waitState("fake", exthost.StateRunning)
 	return h, h.attachHandover(dir, "b.txt", "a2.txt")
@@ -204,6 +206,8 @@ func TestSaveWaitKeepsEdit(t *testing.T) {
 		saved      bool   // 残った b.txt に、未保存の変更が無い
 		reply      string // 拡張機能が受け取った、1 回目の buffer/edit の応答
 		files      map[string]string
+		allClients bool   // 設定 quitAll.allClients
+		gone       string // タブが閉じたはずの、b.txt でないファイル
 	}{
 		// 断る。
 		{name: ":wq", plan: edit, cmd: ":wq<CR>", open: true, msg: kept, text: "EXT\nnew", reply: applied, files: map[string]string{"b.txt": "new\n"}},
@@ -220,8 +224,11 @@ func TestSaveWaitKeepsEdit(t *testing.T) {
 		{name: "保存のたびに編集する :wqa", plan: edit + ",always", cmd: ":wqa<CR>", open: true, msg: noWrite, text: "EXT\nEXT\nnew", reply: applied, files: map[string]string{"b.txt": "EXT\nnew\n"}},
 		{name: "裏のタブの編集と :w|qa", plan: "edit=a2.txt", cmd: ":w|qa<CR>", open: true, msg: "E162: ", text: "new", saved: true, reply: applied, files: map[string]string{"b.txt": "new\n", "a2.txt": "aaa\n"}},
 		{name: "裏のタブの編集と :w|bd a2.txt", plan: "edit=a2.txt", cmd: ":w|bd a2.txt<CR>", open: true, msg: "E89: ", text: "new", saved: true, reply: applied, files: map[string]string{"b.txt": "new\n", "a2.txt": "aaa\n"}},
+		{name: ":popup の中の :w|qa", plan: edit, cmd: ":popup<CR>:w|qa<CR>", open: true, msg: "E162: ", text: "EXT\nnew", reply: applied, files: map[string]string{"b.txt": "new\n"}},
+		{name: "ほかの client のタブの編集と、allClients の :w|qa", plan: "edit=a.txt", cmd: ":w|qa<CR>", allClients: true, open: true, msg: "E162: ", text: "new", saved: true, reply: applied, files: map[string]string{"b.txt": "new\n", "a.txt": "aaa\n"}},
 
-		// 編集も書き出してから閉じる。
+		// 編集も書き出してから閉じる。:wa|q は、カーソルのあるバッファが未保存なら、前から E37 で閉じないので、変更の無い a2.txt で打つ。
+		{name: ":wa|q", plan: "edit=a2.txt", cmd: ":b a2.txt<CR>:wa|q<CR>", open: true, text: "new", saved: true, gone: "a2.txt", reply: applied, files: map[string]string{"b.txt": "new\n", "a2.txt": "EXT\naaa\n"}},
 		{name: ":wqa", plan: edit, cmd: ":wqa<CR>", reply: applied, files: map[string]string{"b.txt": "EXT\nnew\n"}},
 		{name: "マクロの :wqa", plan: edit, cmd: ":wqa\r", macro: true, reply: applied, files: map[string]string{"b.txt": "EXT\nnew\n"}},
 		{name: "裏のタブの編集と :wqa", plan: "edit=a2.txt", cmd: ":wqa<CR>", reply: applied, files: map[string]string{"b.txt": "new\n", "a2.txt": "EXT\naaa\n"}},
@@ -241,7 +248,7 @@ func TestSaveWaitKeepsEdit(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := writeFiles(t, map[string]string{"a.txt": "aaa\n", "a2.txt": "aaa\n", "b.txt": "bbb\n"})
-			h, b := startSaveEdit(t, tt.plan, dir)
+			h, b := startSaveEdit(t, tt.plan, dir, tt.allClients)
 			b.keys("ccnew<Esc>")
 			if tt.macro {
 				h.settle()
@@ -262,6 +269,9 @@ func TestSaveWaitKeepsEdit(t *testing.T) {
 				}
 			}
 			h.e.do(func() {
+				if tt.gone != "" && h.e.findPath(filepath.Join(dir, tt.gone)) != nil {
+					t.Errorf("%s のタブが残る", tt.gone)
+				}
 				bs := h.e.findPath(filepath.Join(dir, "b.txt"))
 				if (bs != nil) != tt.open {
 					t.Errorf("b.txt のタブが残る = %v, want %v", bs != nil, tt.open)
@@ -286,7 +296,7 @@ func TestSaveWaitKeepsEdit(t *testing.T) {
 func TestSaveWaitWriteFails(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "aaa\n", "a2.txt": "aaa\n", "b.txt": "bbb\n"})
 	path := filepath.Join(dir, "b.txt")
-	h, b := startSaveEdit(t, "edit=b.txt", dir)
+	h, b := startSaveEdit(t, "edit=b.txt", dir, false)
 	// ファイルをディレクトリに替えて、権限の不足のほかの理由で失敗させる。
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
@@ -313,7 +323,7 @@ func TestSaveWaitWriteFails(t *testing.T) {
 func TestSaveWaitThenSaveAgain(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "aaa\n", "a2.txt": "aaa\n", "b.txt": "bbb\n"})
 	path := filepath.Join(dir, "b.txt")
-	h, b := startSaveEdit(t, "edit=b.txt", dir)
+	h, b := startSaveEdit(t, "edit=b.txt", dir, false)
 	b.keys("ccnew<Esc>:wq<CR>")
 	h.settle()
 	h.editReply()
@@ -358,7 +368,7 @@ func TestSaveWaitLastTab(t *testing.T) {
 func TestSavePromptKeepsEdit(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"a.txt": "aaa\n", "a2.txt": "aaa\n", "b.txt": "bbb\n"})
 	path := filepath.Join(dir, "b.txt")
-	h, b := startSaveEdit(t, "edit=b.txt,late", dir)
+	h, b := startSaveEdit(t, "edit=b.txt,late", dir, false)
 	b.keys("cc1<Esc>:w<CR>") // 拡張機能に、編集の用意をさせる
 	h.settle()
 	writeExternal(t, path, "X\n")
@@ -413,7 +423,7 @@ func TestElevatedSaveKeepsEdit(t *testing.T) {
 			setMode(t, filepath.Join(ro, "r.txt"), 0o400)
 			setMode(t, ro, 0o500)
 			t.Cleanup(func() { _ = os.Chmod(ro, 0o700) }) //nolint:gosec // 一時ディレクトリを消せるように書き込みを戻すだけである
-			h, b := startSaveEdit(t, "late,edit="+filepath.Base(tt.file), dir)
+			h, b := startSaveEdit(t, "late,edit="+filepath.Base(tt.file), dir, false)
 			if tt.file != "b.txt" {
 				b.keys(":e " + tt.file + "<CR>")
 			}

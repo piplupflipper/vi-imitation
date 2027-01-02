@@ -275,6 +275,8 @@ func (e *Editor) editedMeanwhile(bs *bufferState, a ex.Action) error {
 // 本文のバージョン番号が変わったかを返す。
 //
 // ほかのイベントを追い越すが、編集は元にした版が今の版と同じときだけ適用する（editRequest）ので、違う本文には当たらない。
+// 先に届いた保存の頼み（buffer/save）も追い越すが、版を付けた頼みは、編集で版が進むと saved=false で断る（bufferSaveRequest）ので、
+// 頼んだ拡張機能が知らない本文を書き出すことは無い。
 // ほかのイベントは、窓を開くなど続きの動作の途中で行えないものがあるので、列に残す。
 func (e *Editor) applyHeldEdits(bs *bufferState) bool {
 	before := bs.buf.Version()
