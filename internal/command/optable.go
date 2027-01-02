@@ -3,6 +3,7 @@ package command
 import (
 	"slices"
 
+	"github.com/piplupflipper/vi-imitation/internal/command/ex"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
@@ -233,6 +234,130 @@ func viewRows() []operation {
 			ID: "page-down", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
 			Description: "1 画面下へスクロールする",
 		}, impl{action: actPage(true)}},
+		{editcmd.Operation{
+			ID: "page-up", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "1 画面上へスクロールする",
+		}, impl{action: actPage(false)}},
+		{editcmd.Operation{
+			ID: "half-page-down", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "半画面（回数があれば回数の行）下へスクロールし、カーソルも同じ行数動かす",
+		}, impl{action: actHalfPage(true)}},
+		{editcmd.Operation{
+			ID: "half-page-up", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "半画面（回数があれば回数の行）上へスクロールし、カーソルも同じ行数動かす",
+		}, impl{action: actHalfPage(false)}},
+		{editcmd.Operation{
+			ID: "scroll-line-down", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "表示領域を 1 行（回数の行）下へスクロールする",
+		}, impl{action: actScrollLine(true)}},
+		{editcmd.Operation{
+			ID: "scroll-line-up", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "表示領域を 1 行（回数の行）上へスクロールする",
+		}, impl{action: actScrollLine(false)}},
+		{editcmd.Operation{
+			ID: "scroll-cursor-top", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "カーソルの行（回数があればその行）を画面の上の端に置く",
+		}, impl{action: actScrollCursor(scrollCursorTop, false)}},
+		{editcmd.Operation{
+			ID: "scroll-cursor-top-first-nonblank", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "zt の後に、行の最初の空白でない文字へ移る",
+		}, impl{action: actScrollCursor(scrollCursorTop, true)}},
+		{editcmd.Operation{
+			ID: "scroll-cursor-center", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "カーソルの行（回数があればその行）を画面の中ほどに置く",
+		}, impl{action: actScrollCursor(scrollCursorCenter, false)}},
+		{editcmd.Operation{
+			ID: "scroll-cursor-center-first-nonblank", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "zz の後に、行の最初の空白でない文字へ移る",
+		}, impl{action: actScrollCursor(scrollCursorCenter, true)}},
+		{editcmd.Operation{
+			ID: "scroll-cursor-bottom", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "カーソルの行（回数があればその行）を画面の下の端に置く",
+		}, impl{action: actScrollCursor(scrollCursorBottom, false)}},
+		{editcmd.Operation{
+			ID: "scroll-cursor-bottom-first-nonblank", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "zb の後に、行の最初の空白でない文字へ移る",
+		}, impl{action: actScrollCursor(scrollCursorBottom, true)}},
+
+		// 折りたたみの開閉（FR-467。fold.go）。見え方とカーソルだけを変える。
+		{editcmd.Operation{
+			ID: "fold-toggle", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "折りたたみを開閉する（閉じていれば zo、開いていれば zc）",
+		}, impl{action: actFold(foldToggle)}},
+		{editcmd.Operation{
+			ID: "fold-close", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "折りたたみを 1 段（回数の段）閉じる",
+		}, impl{action: actFold(foldClose)}},
+		{editcmd.Operation{
+			ID: "fold-open", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "折りたたみを 1 段（回数の段）開く",
+		}, impl{action: actFold(foldOpen)}},
+		{editcmd.Operation{
+			ID: "fold-close-recursive", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "カーソルの行を含む折りたたみをすべて閉じる",
+		}, impl{action: actFold(foldCloseRecurse)}},
+		{editcmd.Operation{
+			ID: "fold-open-recursive", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "カーソルの行の折りたたみを、中のものも含めてすべて開く",
+		}, impl{action: actFold(foldOpenRecurse)}},
+		{editcmd.Operation{
+			ID: "fold-close-all", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "バッファの折りたたみをすべて閉じる",
+		}, impl{action: actFoldAll(true)}},
+		{editcmd.Operation{
+			ID: "fold-open-all", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "バッファの折りたたみをすべて開く",
+		}, impl{action: actFoldAll(false)}},
+
+		// タブ、バッファ、ポップアップ、ジャンプリスト。
+		{editcmd.Operation{
+			ID: "popup-focus", Kind: kind, Modes: inNormal, Traits: keepsText,
+			Description: "ポップアップへフォーカスを入れる、元のタブへ戻る",
+		}, impl{action: actPopupFocus}},
+		{editcmd.Operation{
+			ID: "jump-older", Kind: kind, Modes: inNormal, Traits: keepsText,
+			Description: "ジャンプリストを戻る",
+		}, impl{action: actJump(-1)}},
+		{editcmd.Operation{
+			ID: "jump-newer", Kind: kind, Modes: inNormal, Traits: keepsText,
+			Description: "ジャンプリストを進む",
+		}, impl{action: actJump(1)}},
+		{editcmd.Operation{
+			ID: "alternate-buffer", Kind: kind, Modes: inNormal, Traits: keepsText,
+			Description: "裏のタブへ移る",
+		}, impl{action: actAlternate}},
+		{editcmd.Operation{
+			ID: "tab-next", Kind: kind, Modes: inNormal, Traits: keepsText,
+			Description: "次のタブへ移る",
+		}, impl{action: actTab(1)}},
+		{editcmd.Operation{
+			ID: "tab-prev", Kind: kind, Modes: inNormal, Traits: keepsText,
+			Description: "前のタブへ移る",
+		}, impl{action: actTab(-1)}},
+
+		// 見比べ（基本設計 6.8）。do と dp は、Parser が直接作る値なので、actions にある。
+		{editcmd.Operation{
+			ID: "diff-next", Kind: kind, Modes: inNormal, Traits: keepsText,
+			Description: "見比べで、次の差分へ",
+		}, impl{action: actDiff(ex.DiffNext)}},
+		{editcmd.Operation{
+			ID: "diff-prev", Kind: kind, Modes: inNormal, Traits: keepsText,
+			Description: "見比べで、前の差分へ",
+		}, impl{action: actDiff(ex.DiffPrev)}},
+		{editcmd.Operation{
+			ID: "diff-fold-unchanged", Kind: kind, Modes: inNormal, Traits: keepsText,
+			Description: "見比べで、変更の無い行をまとめて閉じる、開く",
+		}, impl{action: actDiff(ex.DiffFoldUnchanged)}},
+
+		// * と # は、移らずに検索のパターンと向きを決める（FR-139。search.go）。
+		{editcmd.Operation{
+			ID: "search-word-forward", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "カーソルの単語を前方への検索のパターンにする（移らない）",
+		}, impl{action: actSearchWord(false)}},
+		{editcmd.Operation{
+			ID: "search-word-backward", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "カーソルの単語を後方への検索のパターンにする（移らない）",
+		}, impl{action: actSearchWord(true)}},
 
 		// Ex コマンドの :suspend と :stop も、この操作を呼ぶ（ex.ActionOperation）。
 		{editcmd.Operation{

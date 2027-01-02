@@ -5,47 +5,14 @@ import (
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
-// keepsTextActions は、actions の操作のうち、バッファのテキストを変えず、インサートモードへも移らないものである。
-// 操作の表（operations）に移した操作は、ここでなく性質 editcmd.Traits.Edits で表す。
+// keepsTextActions は、操作の表に移していない操作（actions）のうち、バッファのテキストを変えず、インサートモードへも移らないものである。
+// 操作の表に移した操作は、ここでなく性質 editcmd.Traits.Edits で表す。マウスの出来事の操作は、actions と一緒に init が足す。
 // 編集を禁止したバッファ（buffer.Buffer.ReadOnly）でも実行できる（基本設計 4.6）。
 // ここに無い本体の操作は、テキストを変えうるものとして禁止中は断る。
 // 操作を足したときに入れ忘れると、禁止中に使えないだけで、テキストが変わることは無い（断る側に倒す）。
 var keepsTextActions = map[string]bool{
-	"page-up": true,
-	// スクロールの操作（FR-173）は、表示領域とカーソルだけを動かす。
-	"half-page-down":                      true,
-	"half-page-up":                        true,
-	"scroll-line-down":                    true,
-	"scroll-line-up":                      true,
-	"scroll-cursor-top":                   true,
-	"scroll-cursor-top-first-nonblank":    true,
-	"scroll-cursor-center":                true,
-	"scroll-cursor-center-first-nonblank": true,
-	"scroll-cursor-bottom":                true,
-	"scroll-cursor-bottom-first-nonblank": true,
-	// 折りたたみの開閉（FR-467）は、見え方とカーソルだけを変える。
-	"fold-toggle":          true,
-	"fold-close":           true,
-	"fold-open":            true,
-	"fold-close-recursive": true,
-	"fold-open-recursive":  true,
-	"fold-close-all":       true,
-	"fold-open-all":        true,
-	"jump-older":           true,
-	"jump-newer":           true,
-	"alternate-buffer":     true,
-	"tab-next":             true,
-	"tab-prev":             true,
-	"popup-focus":          true,
-	// * と # は、検索のパターンを決めるだけである（FR-139）。
-	"search-word-forward":  true,
-	"search-word-backward": true,
 	// dp はこのバッファでなく相手のバッファを変える。相手が編集を禁止していれば、呼び出し側が断る（基本設計 6.8）。
-	"diff-next": true,
-	"diff-prev": true,
-	"diff-put":  true,
-	// 変更の無い行の開閉（FR-533）は、見え方とカーソルだけを変える。
-	"diff-fold-unchanged": true,
+	"diff-put": true,
 }
 
 // checkReadOnly は、編集を禁止したバッファで、cmd がテキストを変える操作かインサートモードへ移る操作なら、

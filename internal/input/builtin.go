@@ -333,40 +333,40 @@ var (
 		// req: FR-173
 		{keys: "<PageDown>", id: "page-down", inTable: true},
 		{keys: "<C-f>", id: "page-down", inTable: true},
-		{keys: "<PageUp>", id: "page-up", modes: MapNormal | MapVisual, desc: "1 画面上へスクロールする"},
-		{keys: "<C-b>", id: "page-up", modes: MapNormal | MapVisual, desc: "1 画面上へスクロールする"},
-		{keys: "<C-d>", id: "half-page-down", modes: MapNormal | MapVisual, desc: "半画面（回数があれば回数の行）下へスクロールし、カーソルも同じ行数動かす"},
-		{keys: "<C-u>", id: "half-page-up", modes: MapNormal | MapVisual, desc: "半画面（回数があれば回数の行）上へスクロールし、カーソルも同じ行数動かす"},
-		{keys: "<C-e>", id: "scroll-line-down", modes: MapNormal | MapVisual, desc: "表示領域を 1 行（回数の行）下へスクロールする"},
-		{keys: "<C-y>", id: "scroll-line-up", modes: MapNormal | MapVisual, desc: "表示領域を 1 行（回数の行）上へスクロールする"},
-		{keys: "zt", id: "scroll-cursor-top", modes: MapNormal | MapVisual, desc: "カーソルの行（回数があればその行）を画面の上の端に置く"},
-		{keys: "z<CR>", id: "scroll-cursor-top-first-nonblank", modes: MapNormal | MapVisual, desc: "zt の後に、行の最初の空白でない文字へ移る"},
-		{keys: "zz", id: "scroll-cursor-center", modes: MapNormal | MapVisual, desc: "カーソルの行（回数があればその行）を画面の中ほどに置く"},
-		{keys: "z.", id: "scroll-cursor-center-first-nonblank", modes: MapNormal | MapVisual, desc: "zz の後に、行の最初の空白でない文字へ移る"},
-		{keys: "zb", id: "scroll-cursor-bottom", modes: MapNormal | MapVisual, desc: "カーソルの行（回数があればその行）を画面の下の端に置く"},
-		{keys: "z-", id: "scroll-cursor-bottom-first-nonblank", modes: MapNormal | MapVisual, desc: "zb の後に、行の最初の空白でない文字へ移る"},
+		{keys: "<PageUp>", id: "page-up", inTable: true},
+		{keys: "<C-b>", id: "page-up", inTable: true},
+		{keys: "<C-d>", id: "half-page-down", inTable: true},
+		{keys: "<C-u>", id: "half-page-up", inTable: true},
+		{keys: "<C-e>", id: "scroll-line-down", inTable: true},
+		{keys: "<C-y>", id: "scroll-line-up", inTable: true},
+		{keys: "zt", id: "scroll-cursor-top", inTable: true},
+		{keys: "z<CR>", id: "scroll-cursor-top-first-nonblank", inTable: true},
+		{keys: "zz", id: "scroll-cursor-center", inTable: true},
+		{keys: "z.", id: "scroll-cursor-center-first-nonblank", inTable: true},
+		{keys: "zb", id: "scroll-cursor-bottom", inTable: true},
+		{keys: "z-", id: "scroll-cursor-bottom-first-nonblank", inTable: true},
 		// 折りたたみの開閉（FR-467。基本設計 6.7 の「折りたたみ」）。範囲は拡張機能が fold/set で渡す。キーと動きは Vim と同じである。
 		// req: FR-467
-		{keys: "za", id: "fold-toggle", modes: MapNormal | MapVisual, desc: "折りたたみを開閉する（閉じていれば zo、開いていれば zc）"},
-		{keys: "zc", id: "fold-close", modes: MapNormal | MapVisual, desc: "折りたたみを 1 段（回数の段）閉じる"},
-		{keys: "zo", id: "fold-open", modes: MapNormal | MapVisual, desc: "折りたたみを 1 段（回数の段）開く"},
-		{keys: "zC", id: "fold-close-recursive", modes: MapNormal | MapVisual, desc: "カーソルの行を含む折りたたみをすべて閉じる"},
-		{keys: "zO", id: "fold-open-recursive", modes: MapNormal | MapVisual, desc: "カーソルの行の折りたたみを、中のものも含めてすべて開く"},
-		{keys: "zM", id: "fold-close-all", modes: MapNormal | MapVisual, desc: "バッファの折りたたみをすべて閉じる"},
-		{keys: "zR", id: "fold-open-all", modes: MapNormal | MapVisual, desc: "バッファの折りたたみをすべて開く"},
+		{keys: "za", id: "fold-toggle", inTable: true},
+		{keys: "zc", id: "fold-close", inTable: true},
+		{keys: "zo", id: "fold-open", inTable: true},
+		{keys: "zC", id: "fold-close-recursive", inTable: true},
+		{keys: "zO", id: "fold-open-recursive", inTable: true},
+		{keys: "zM", id: "fold-close-all", inTable: true},
+		{keys: "zR", id: "fold-open-all", inTable: true},
 		// カーソルの近くのポップアップ（ホバーなど）へフォーカスを入れ、入っていれば元のタブへ戻す（FR-68。基本設計 1.4。キーは仮）。
 		// Vim で次のウィンドウへ移るキーである。
-		{keys: "<C-w>w", id: "popup-focus", modes: MapNormal, desc: "ポップアップへフォーカスを入れる、元のタブへ戻る"},
+		{keys: "<C-w>w", id: "popup-focus", inTable: true},
 		// ジャンプリスト（Vim の CTRL-O と CTRL-I）と、裏のバッファへの切り替え（CTRL-^）。
 		// 端末は CTRL-I を Tab と同じ 0x09 で送り、internal/term は <Tab> に読む。<Tab> はタブの移動に使うので（FR-98）、
 		// 既定では端末から CTRL-I でジャンプリストを進められない（要件定義 1.1）。
 		// <C-i> は、CTRL-I を区別して送る端末（CSI u）と、設定の keymap で別のキーを <C-i> に展開したときのための登録である。
-		{keys: "<C-o>", id: "jump-older", modes: MapNormal, desc: "ジャンプリストを戻る"},
-		{keys: "<C-i>", id: "jump-newer", modes: MapNormal, desc: "ジャンプリストを進む"},
-		{keys: "<C-^>", id: "alternate-buffer", modes: MapNormal, desc: "裏のタブへ移る"},
+		{keys: "<C-o>", id: "jump-older", inTable: true},
+		{keys: "<C-i>", id: "jump-newer", inTable: true},
+		{keys: "<C-^>", id: "alternate-buffer", inTable: true},
 		// client の中の次と前のタブへ移る（FR-98。基本設計 4.4 の「client ごとのタブとバッファ」）。
-		{keys: "<Tab>", id: "tab-next", modes: MapNormal, desc: "次のタブへ移る"},
-		{keys: "<S-Tab>", id: "tab-prev", modes: MapNormal, desc: "前のタブへ移る"},
+		{keys: "<Tab>", id: "tab-next", inTable: true},
+		{keys: "<S-Tab>", id: "tab-prev", inTable: true},
 		// シェルの背面へ移す（FR-453）。インサートモードでは Vim と同じく文字の入力なので置かない。
 		{keys: "<C-z>", id: "suspend", inTable: true},
 		// 貼り付けの直後に、貼ったテキストを履歴の古いほう（<C-p>）、新しいほう（<C-n>）の項目に置き換える（FR-55。キーは仮。基本設計 4.5）。
@@ -375,14 +375,14 @@ var (
 		{keys: "<C-n>", id: "put-newer", inTable: true},
 		// 見比べ（基本設計 6.8。FR-101）。Vim と同じキーで、次と前の差分へ移る。
 		// do と dp は、Vim と同じく d のオペレーターの後の o と p として Parser が読む（Parser.match）ので、表には置かない。
-		{keys: "]c", id: "diff-next", modes: MapNormal, desc: "見比べで、次の差分へ"},
-		{keys: "[c", id: "diff-prev", modes: MapNormal, desc: "見比べで、前の差分へ"},
+		{keys: "]c", id: "diff-next", inTable: true},
+		{keys: "[c", id: "diff-prev", inTable: true},
 		// 既定のキーは、mrreview.nvim の未変更行の開閉と同じである（#1056）。
-		{keys: "<Leader>z", id: "diff-fold-unchanged", modes: MapNormal, desc: "見比べで、変更の無い行をまとめて閉じる、開く"},
+		{keys: "<Leader>z", id: "diff-fold-unchanged", inTable: true},
 		// * と # は、カーソルの単語を検索のパターンと向きにするだけで、カーソルを動かさない（FR-139）。次の一致へは n で移る。
 		// 移らないのでモーションでなく操作にし、オペレーターの後には使えない（d* は誤りになる）。ID はモーションだったときのまま変えない。
-		{keys: "*", id: "search-word-forward", modes: MapNormal | MapVisual, desc: "カーソルの単語を前方への検索のパターンにする（移らない）"},
-		{keys: "#", id: "search-word-backward", modes: MapNormal | MapVisual, desc: "カーソルの単語を後方への検索のパターンにする（移らない）"},
+		{keys: "*", id: "search-word-forward", inTable: true},
+		{keys: "#", id: "search-word-backward", inTable: true},
 		// マウスの出来事（FR-181〜FR-184）。設定の mouse.enabled が真の間だけ端末から届く。Neovim 0.12.5 の mouse=a の既定の働きに合わせ、
 		// ノーマルモード、ビジュアルモード、インサートモードに同じ操作の ID で置く（インサートモードの操作の ID の insert. は付けない。
 		// どのモードでも「マウスの位置へ移る」などの同じ操作で、モードごとの違いは実装の側が持つ。internal/command の mouse.go）。

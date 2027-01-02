@@ -14,51 +14,17 @@ import (
 // actionFunc は、本体の対象を取らない操作 1 つの実装である。
 type actionFunc func(s *State, cmd editcmd.Command) error
 
-// actions は、本体の対象を取らない操作のうち、操作の表（operations）に移していないものの実装の表である。キーは input の表の ID である。
-//
-// req: FR-02
+// actions は、本体の対象を取らない操作のうち、操作の表（optable.go）に移していないものの実装の表である。キーは操作の ID である。
+// 残しているのは、次の 2 種類である。どちらも、ドットリピートで繰り返さない。
+//   - 見比べの do と dp: internal/input の Parser が直接作る値で、既定のキーの表に行が無く、設定の keymap にも書けない
+//   - マウスの出来事の操作: ノーマルモードとインサートモードで実装の関数が違う
 var actions map[string]actionFunc
 
 func init() {
 	// actions の関数は State のメソッドを通して actions を参照しうるので、初期化の循環を避けて init で作る。
 	actions = map[string]actionFunc{
-		"page-up": actPage(false),
-		// スクロールの操作（FR-173。scroll.go）。
-		"half-page-down":                      actHalfPage(true),
-		"half-page-up":                        actHalfPage(false),
-		"scroll-line-down":                    actScrollLine(true),
-		"scroll-line-up":                      actScrollLine(false),
-		"scroll-cursor-top":                   actScrollCursor(scrollCursorTop, false),
-		"scroll-cursor-top-first-nonblank":    actScrollCursor(scrollCursorTop, true),
-		"scroll-cursor-center":                actScrollCursor(scrollCursorCenter, false),
-		"scroll-cursor-center-first-nonblank": actScrollCursor(scrollCursorCenter, true),
-		"scroll-cursor-bottom":                actScrollCursor(scrollCursorBottom, false),
-		"scroll-cursor-bottom-first-nonblank": actScrollCursor(scrollCursorBottom, true),
-		// 折りたたみの開閉（FR-467。fold.go）。
-		"fold-toggle":          actFold(foldToggle),
-		"fold-close":           actFold(foldClose),
-		"fold-open":            actFold(foldOpen),
-		"fold-close-recursive": actFold(foldCloseRecurse),
-		"fold-open-recursive":  actFold(foldOpenRecurse),
-		"fold-close-all":       actFoldAll(true),
-		"fold-open-all":        actFoldAll(false),
-
-		"jump-older":       actJump(-1),
-		"jump-newer":       actJump(1),
-		"alternate-buffer": actAlternate,
-		"tab-next":         actTab(1),
-		"tab-prev":         actTab(-1),
-		"diff-next":        actDiff(ex.DiffNext),
-		"diff-prev":        actDiff(ex.DiffPrev),
-		"diff-obtain":      actDiff(ex.DiffObtain),
-		"diff-put":         actDiff(ex.DiffPut),
-
-		"diff-fold-unchanged": actDiff(ex.DiffFoldUnchanged),
-
-		"popup-focus": actPopupFocus,
-		// * と # は、移らずに検索のパターンと向きを決める（FR-139。search.go）。
-		"search-word-forward":  actSearchWord(false),
-		"search-word-backward": actSearchWord(true),
+		"diff-obtain": actDiff(ex.DiffObtain),
+		"diff-put":    actDiff(ex.DiffPut),
 	}
 	// マウスの出来事の操作（FR-181〜FR-183。mouse.go）。インサートモードでも同じ ID で引く（insertActions）。
 	for id := range mouseActions {
