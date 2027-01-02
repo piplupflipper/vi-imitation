@@ -233,7 +233,7 @@ type State struct {
 	// dotLines は、インサートモードの入力の記録をドットリピートの対象にしたときの、入力の位置を置いた行の範囲の大きさである（FR-141）。
 	dotLines dotLines
 	// repeatLines は、. が行ごとに入力の位置を置く操作（I と A）を繰り返している間の、位置を置く行の範囲の大きさである（repeat）。
-	// lines が 0 なら繰り返しの中ではない。actInsert が読む。
+	// lines が 0 なら繰り返しの中ではない。actInsertLines が読む。
 	repeatLines visualExtent
 	replaying   bool // ドットリピートの再実行中
 	insert      insertState

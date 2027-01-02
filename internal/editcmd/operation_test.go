@@ -51,6 +51,8 @@ func TestTable(t *testing.T) {
 		{change(func(op *Operation) { op.ID, op.Kind = "c", OpOperator }), "line description"},
 		{change(func(op *Operation) { op.ID, op.LineDescription = "c", "行" }), "line description"},
 		{change(func(op *Operation) { op.ID, op.Args = "c", CharArgs{Kind: ArgChar, N: 2} }), "invalid character arguments"},
+		{change(func(op *Operation) { op.ID, op.Modes = "c", MapOperatorPending }), "invalid modes"},
+		{change(func(op *Operation) { op.ID, op.Modes, op.Args = "c", MapNormal|MapInsert, OneChar() }), "arguments in insert mode"},
 	} {
 		if _, err := NewTable(a, tt.op); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("NewTable(a, %+v): err = %v, want %q", tt.op, err, tt.want)
@@ -79,9 +81,43 @@ func TestCharArgsCheck(t *testing.T) {
 		{CharArgs{Kind: ArgSurround + 1, N: 1}, nil},
 	} {
 		for _, kind := range all {
-			if err := tt.args.Check(kind); (err == nil) != slices.Contains(tt.ok, kind) {
-				t.Errorf("%+v.Check(%v) = %v", tt.args, kind, err)
+			if err := CheckCall(kind, MapVisual&AllowedModes(kind), tt.args); (err == nil) != slices.Contains(tt.ok, kind) {
+				t.Errorf("CheckCall(%v, visual, %+v) = %v", kind, tt.args, err)
 			}
+		}
+	}
+}
+
+// モードは、操作の種類ごとに割り当てられるものだけを使える。インサートモードを含む操作は、文字の引数を取れない。
+//
+// req: FR-127
+func TestCheckCallModes(t *testing.T) {
+	for _, tt := range []struct {
+		kind  OperationKind
+		modes MapMode
+		args  CharArgs
+		ok    bool
+	}{
+		{OpMotion, MapNormal | MapVisual | MapOperatorPending, OneChar(), true},
+		{OpMotion, MapInsert, CharArgs{}, false},
+		{OpOperator, MapNormal | MapVisual, SurroundsByCount(), true},
+		{OpOperator, MapOperatorPending, CharArgs{}, false},
+		{OpOperator, MapInsert, CharArgs{}, false},
+		{OpTextObject, MapVisual | MapOperatorPending, Surrounds(1), true},
+		{OpTextObject, MapNormal, CharArgs{}, false},
+		{OpAction, MapNormal | MapVisual | MapInsert, CharArgs{}, true},
+		{OpAction, MapOperatorPending, CharArgs{}, false},
+		{OpAction, MapInsert, CharArgs{}, true},
+		{OpAction, MapInsert, OneChar(), false},
+		{OpAction, MapInsert, Surrounds(1), false},
+		{OpAction, MapInsert, SurroundsByCount(), false},
+		{OpAction, MapNormal | MapInsert, OneChar(), false},
+		{OpAction, 0, CharArgs{}, false},
+		{OpAction, MapInsert << 1, CharArgs{}, false},
+		{OpAction + 1, MapNormal, CharArgs{}, false},
+	} {
+		if err := CheckCall(tt.kind, tt.modes, tt.args); (err == nil) != tt.ok {
+			t.Errorf("CheckCall(%v, %04b, %+v) = %v", tt.kind, tt.modes, tt.args, err)
 		}
 	}
 }

@@ -669,6 +669,10 @@ func TestKeymapBind(t *testing.T) {
 		{Kind: BindTextObject, Modes: MapNormal, Keys: keys("Q"), Ref: ext},
 		{Kind: BindOperator, Modes: MapOperatorPending, Keys: keys("Q"), Ref: ext},
 		{Kind: bindLine, Keys: keys("Q"), Ref: ext},
+		// 種類とモードに合わない文字の引数（editcmd.CheckCall）。
+		{Kind: BindMotion, Keys: keys("Q"), Ref: ext, Args: editcmd.Surrounds(1)},
+		{Kind: BindAction, Modes: MapInsert, Keys: keys("<C-q>"), Ref: ext, Args: editcmd.OneChar()},
+		{Kind: BindAction, Modes: MapNormal | MapInsert, Keys: keys("<C-q>"), Ref: ext, Args: editcmd.Surrounds(1)},
 	} {
 		if err := km.Bind(b); err == nil || errors.Is(err, ErrConflict) {
 			t.Errorf("Bind(%+v): err = %v, want 衝突以外のエラー", b, err)

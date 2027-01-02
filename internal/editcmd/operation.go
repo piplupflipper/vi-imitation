@@ -106,8 +106,40 @@ func Surrounds(n int) CharArgs { return CharArgs{Kind: ArgSurround, N: n} }
 // SurroundsByCount は、囲みの文字を、キーの前の回数の数だけ取る宣言を返す（sa と、ビジュアルモードの sr）。
 func SurroundsByCount() CharArgs { return CharArgs{Kind: ArgSurround, ByCount: true} }
 
-// Check は、種類が kind の操作に使えない取り方なら誤りを返す。
-func (a CharArgs) Check(kind OperationKind) error {
+// AllowedModes は、種類が kind の操作のキーを割り当てられるモードを返す。種類が正しくなければ 0 である。
+func AllowedModes(kind OperationKind) MapMode {
+	switch kind {
+	case OpMotion:
+		return MapNormal | MapVisual | MapOperatorPending
+	case OpOperator:
+		return MapNormal | MapVisual
+	case OpTextObject:
+		return MapVisual | MapOperatorPending
+	case OpAction:
+		return MapNormal | MapVisual | MapInsert
+	}
+	return 0
+}
+
+// CheckCall は、操作の種類 kind、キーを割り当てるモード modes、文字の引数の取り方 args の組が、キーの解釈と実行で扱えるものでなければ
+// 誤りを返す。操作の表を作るとき（NewTable）と、キーを登録するとき（internal/input の Keymap.Bind）の両方が、この規則で確かめる。
+//
+//   - modes は、kind のキーを割り当てられるモード（AllowedModes）に含まれる
+//   - args は、kind の操作が値に入れる場所を持つ取り方である
+//   - modes にインサートモードが含まれるなら、args は取らないことを表すゼロ値である。インサートモードは 1 つのキーで操作を呼び、
+//     続く文字を待たないためである
+func CheckCall(kind OperationKind, modes MapMode, args CharArgs) error {
+	if modes == 0 || modes&^AllowedModes(kind) != 0 {
+		return fmt.Errorf("invalid modes for %v: %04b", kind, modes)
+	}
+	if modes&MapInsert != 0 && args != (CharArgs{}) {
+		return fmt.Errorf("character arguments in insert mode: %+v", args)
+	}
+	return args.check(kind)
+}
+
+// check は、種類が kind の操作に使えない取り方なら誤りを返す（CheckCall）。
+func (a CharArgs) check(kind OperationKind) error {
 	ok := false
 	switch a.Kind {
 	case ArgNone:
@@ -173,7 +205,7 @@ func (op Operation) check() error {
 	case (op.Kind == OpOperator && op.Modes&MapNormal != 0) != (op.LineDescription != ""):
 		return fmt.Errorf("operation %q: line description must be given exactly for operators in normal mode", op.ID)
 	}
-	if err := op.Args.Check(op.Kind); err != nil {
+	if err := CheckCall(op.Kind, op.Modes, op.Args); err != nil {
 		return fmt.Errorf("operation %q: %w", op.ID, err)
 	}
 	return nil

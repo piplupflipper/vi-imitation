@@ -38,14 +38,6 @@ const (
 	MapInsert          = editcmd.MapInsert
 )
 
-// allowedModes は、操作の種類ごとに登録できるモードである。
-var allowedModes = map[BindingKind]MapMode{
-	BindMotion:     MapNormal | MapVisual | MapOperatorPending,
-	BindOperator:   MapNormal | MapVisual,
-	BindTextObject: MapVisual | MapOperatorPending,
-	BindAction:     MapNormal | MapVisual | MapInsert,
-}
-
 // defaultModes は、Binding.Modes を省略したときのモードである。
 var defaultModes = map[BindingKind]MapMode{
 	BindMotion:     MapNormal | MapVisual | MapOperatorPending,
@@ -62,7 +54,7 @@ type Binding struct {
 	Keys  []editcmd.Key
 	Ref   editcmd.Ref
 	// Args は、文字の引数の取り方である（f、t、r、sa、is。拡張機能の surround の ysiw) の ')'）。操作の宣言（editcmd.Operation）の Args と同じである。
-	// 種類に合わない取り方は Bind が拒む（editcmd.CharArgs.Check）。
+	// 種類とモードに合わない取り方は Bind が拒む（editcmd.CheckCall）。インサートモードの操作は、文字の引数を取れない。
 	Args editcmd.CharArgs
 	// NextMode は、実行の後に移るモードである（i や c ならインサートモード）。
 	NextMode editcmd.Mode
@@ -170,8 +162,8 @@ func (m *Keymap) Overridden() []Binding {
 
 // normalizeBinding は、b の Modes を既定で埋め、Bind の規則（衝突を除く）に反していればエラーを返す。
 func normalizeBinding(b *Binding) error {
-	allowed, ok := allowedModes[b.Kind]
-	if !ok {
+	allowed := editcmd.AllowedModes(b.Kind)
+	if allowed == 0 {
 		return fmt.Errorf("登録できない操作の種類である: %v", b.Kind)
 	}
 	if b.Modes == 0 {
@@ -183,7 +175,7 @@ func normalizeBinding(b *Binding) error {
 	if len(b.Keys) == 0 || b.Ref.ID == "" {
 		return fmt.Errorf("キーの列と ID は空にできない: %q %q", editcmd.KeysString(b.Keys), b.Ref.ID)
 	}
-	if err := b.Args.Check(b.Kind); err != nil {
+	if err := editcmd.CheckCall(b.Kind, b.Modes, b.Args); err != nil {
 		return fmt.Errorf("%q の文字の引数の取り方を使えない: %w", editcmd.KeysString(b.Keys), err)
 	}
 	if reservedFirstKey(b.Keys[0], b.Modes) {

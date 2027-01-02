@@ -89,6 +89,69 @@ func TestOperationTraits(t *testing.T) {
 	}
 }
 
+// 操作の性質は、実装の働きと合う。表のすべての操作を実行し、宣言した性質でなく、実行の結果から期待する動作を決めて確かめる。
+//
+//   - 本文を変えたかインサートモードへ移った操作は、編集を禁止したバッファで断られる。ほかの操作は断られない
+//   - 本文を変えてノーマルモードに残った操作は、ドットリピートの対象になる。アンドゥ、リドゥと、貼り付けの置き換えは対象にならない
+//
+// インサートモードの操作は、編集を禁止したバッファでは実行できず、ドットリピートには入力の記録として入るので、宣言した性質と、
+// 本文を変えたかを直に比べる。
+//
+// req: FR-06, FR-85
+func TestOperationTraitsMatch(t *testing.T) {
+	// prep は、操作が働く状態にするために、先に打つキーである。
+	prep := map[string]string{
+		"undo": "x", "redo": "xu", "put-after": "yiw", "put-before": "yiw", "put-older": "xyiwp", "put-newer": "xyiwp<C-p>",
+		"visual-swap": "v", "insert.delete-char": "i", "insert.delete-to-line-end": "i",
+	}
+	// surrounds は、囲みの操作に渡す囲みの文字である。
+	surrounds := map[string]string{"surround-add": "(", "surround-delete": "(", "surround-replace": "([", "surround-replace-auto": "["}
+	notRepeated := map[string]bool{"undo": true, "redo": true, "put-older": true, "put-newer": true}
+	// run は、操作 op を、先に prep を打ったバッファで実行する。
+	run := func(op operation, readOnly bool) (s *State, edited bool, err error) {
+		s = setupComment(t, "zero\n  one (t|wo) 12 three\nfour\nfive", "// %s")
+		s.Viewport = &fakeViewport{rows: 2}
+		feedKeys(s, prep[op.ID])
+		s.dot = &editcmd.Command{Kind: editcmd.KindAction, Action: editcmd.Ref{ID: "直前の変更"}, Count: 1}
+		s.buf.SetReadOnly(readOnly)
+		version := s.buf.Version()
+		ref := editcmd.Ref{ID: op.ID}
+		switch {
+		case op.impl.insert != nil:
+			s.RunInsertAction(op.ID)
+		default:
+			cmd := editcmd.Command{Kind: editcmd.KindAction, Action: ref, Count: 1, Char: 'Q', Mode: op.NextMode}
+			if op.Kind == editcmd.OpOperator {
+				cmd.Kind, cmd.Action, cmd.Operator, cmd.Target = editcmd.KindOperator, editcmd.Ref{}, ref, editcmd.Target{Kind: editcmd.TargetLine}
+			}
+			for _, c := range surrounds[op.ID] {
+				cmd.Surrounds = append(cmd.Surrounds, editcmd.Surround{Char: c})
+			}
+			err = s.Execute(cmd).Err
+		}
+		return s, s.buf.Version() != version, err
+	}
+	for _, op := range operationRows() {
+		s, edited, err := run(op, false)
+		if op.impl.insert != nil {
+			if edited != (op.Traits.Edits == editcmd.EditsText) {
+				t.Errorf("操作 %s: 本文を変えた = %v, 性質 = %+v", op.ID, edited, op.Traits)
+			}
+			continue
+		}
+		if edited && err != nil {
+			t.Errorf("操作 %s: %v", op.ID, err)
+		}
+		insert := s.Mode() == ModeInsert
+		if got, want := s.dot.Action.ID == op.ID || s.dot.Operator.ID == op.ID, edited && !insert && !notRepeated[op.ID]; got != want {
+			t.Errorf("操作 %s: ドットリピートの対象になった = %v, want %v", op.ID, got, want)
+		}
+		if _, _, err := run(op, true); errors.Is(err, buffer.ErrReadOnly) != (edited || insert) {
+			t.Errorf("操作 %s: 編集を禁止したバッファでの誤り = %v, 本文を変えるかインサートモードへ移る = %v", op.ID, err, edited || insert)
+		}
+	}
+}
+
 // Ex コマンドから呼んだ操作は、キーから呼んだときと同じ実装で動き、同じ行のほかの Ex コマンドの動作と、打った順に並ぶ。
 // ドットリピートには記録しない。マクロの再生でも、その場で動作を行う。
 //
