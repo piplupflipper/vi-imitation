@@ -2,6 +2,7 @@ package editor
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -32,6 +33,62 @@ func TestSessionKeepsItsClient(t *testing.T) {
 		kept.message = infoMessage("B")
 		if h.e.view != a || h.messageInLoop().Text == "B" || b.v.message.Text != "B" {
 			t.Errorf("withView の後: A のメッセージ = %q, B のメッセージ = %q", h.messageInLoop().Text, b.v.message.Text)
+		}
+	})
+}
+
+// A を読み込んだまま、B を対象にしてファイルの引数を補い始めても、候補は B の作業ディレクトリと環境変数で集める。
+//
+// req: FR-195, FR-199, FR-200
+func TestSessionCompletesFilesOfItsClient(t *testing.T) {
+	dirA := writeFiles(t, map[string]string{"a.txt": "A\n", "ina/x-in-a": "", "inb/x-wrong-env": ""})
+	dirB := writeFiles(t, map[string]string{"b.txt": "B\n", "ina/x-wrong-dir": "", "inb/x-in-b": ""})
+	h := start(t, Config{WorkDir: dirA}, "a.txt")
+	p := h.attach(ClientInfo{ID: 2, WorkDir: dirB, Env: []string{"SESSION_TEST_SUB=inb"}, Files: []string{filepath.Join(dirB, "b.txt")}})
+	p.keys(":e $SESSION_TEST_SUB/x-")
+	h.settle()
+	h.e.do(func() {
+		a, b := h.clients()[0], h.clients()[1]
+		a.info.Env = []string{"SESSION_TEST_SUB=ina"}
+		h.e.useClient(a)
+		if !h.e.on(b).wildStart(false) {
+			t.Error("補い始めない")
+		}
+		if h.e.view != a {
+			t.Error("読み込んでいる client が替わった")
+		}
+	})
+	line := func() (s string) {
+		b := h.clients()[1]
+		if b.completionJob != nil {
+			return "集めている途中"
+		}
+		return b.v.cur.state.CommandLine()
+	}
+	h.eventually("B の候補", func() bool { return line() != "集めている途中" })
+	h.e.do(func() {
+		if got := line(); got != "e inb/x-in-b" {
+			t.Errorf("B のコマンドライン = %q", got)
+		}
+	})
+}
+
+// A を読み込んだまま、B を対象にして補うと、バッファの名前は B の作業ディレクトリからの相対パスになり、タブの送り先は B のほかの client になる。
+//
+// req: FR-195
+func TestSessionCompletesNamesOfItsClient(t *testing.T) {
+	dirA, dirB := writeFiles(t, map[string]string{"a.txt": "A\n"}), writeFiles(t, map[string]string{"b.txt": "B\n"})
+	h := start(t, Config{WorkDir: dirA}, "a.txt")
+	h.attach(ClientInfo{ID: 2, WorkDir: dirB, Files: []string{filepath.Join(dirB, "b.txt")}})
+	h.e.do(func() {
+		a, b := h.clients()[0], h.clients()[1]
+		a.info.ID = 1
+		h.e.useClient(a)
+		if got := h.e.on(b).completionBuffers("b"); !slices.Equal(got, []string{"b.txt"}) {
+			t.Errorf("バッファの名前 = %q", got)
+		}
+		if got := h.e.on(b).sendTargets(); !slices.Equal(got, []string{"1"}) {
+			t.Errorf("タブの送り先 = %q", got)
 		}
 	})
 }

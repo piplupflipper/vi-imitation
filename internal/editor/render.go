@@ -403,13 +403,16 @@ func (c wrapColumns) ByteAt(n int, line string, col int) int {
 	return c.plain().ByteAt(n, line, col)
 }
 
-// hitEnter は、改行を含むメッセージを出していて、Vim の hit-enter の問いと同じくキーを待っているかを返す。
+// hitEnter は、読み込んでいる client が、hit-enter の問いを出しているかを返す（hitEnterOn）。
+func (e *Editor) hitEnter() bool { return e.hitEnterOn(e.viewFields) }
+
+// hitEnterOn は、画面の状態が v の client が、改行を含むメッセージを出していて、Vim の hit-enter の問いと同じくキーを待っているかを返す。
 // 待っている間は、メッセージの下に問いを出してカーソルをその末尾に置き（ui.Frame.HitEnter）、<CR> と <Space> はメッセージを消すだけにする（handleKey）。
 // 確認の問いと選択肢の問いを出している間と、コマンドラインモード（コマンドラインの行にメッセージを出さない）では待たない。
 // モードは問わない。インサートモードの間に拡張機能のメッセージが届いても待つ（Vim も、インサートモードの間に出た複数行のメッセージで hit-enter の問いを出す）。
-func (e *Editor) hitEnter() bool {
-	return !e.asking() && e.activeChoice() == nil && e.cur.state.Mode() != command.ModeCommandLine &&
-		strings.Contains(strings.TrimRight(e.message.Text, "\n"), "\n")
+func (e *Editor) hitEnterOn(v *viewFields) bool {
+	return !e.asking() && e.activeChoice() == nil && v.cur.state.Mode() != command.ModeCommandLine &&
+		strings.Contains(strings.TrimRight(v.message.Text, "\n"), "\n")
 }
 
 // viewport は、描画の表示領域（ui.Renderer の縦のスクロールの位置）を、command.State のスクロールの操作

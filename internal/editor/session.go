@@ -6,8 +6,17 @@ package editor
 // session は、イベントループの 1 回の処理の中だけで使う。goroutine とタイマーには *Editor と *clientView を持たせ、
 // イベントループに戻ってから Editor.on で作る。client が外れた後に、古い session で続けないためである。
 //
-// 受け手が *Editor のメソッドは、読み込んでいる client（Editor.view）を対象にする。session のメソッドからも呼ぶので、
-// 両者の対象がそろっている必要がある。そろえるのは withView と here で、on はそろえない。
+// # 読み込んでいる client との混在
+//
+// 受け手が *Editor のメソッドには、読み込んでいる client（Editor.view）を読むものがある。session のメソッドからも呼べるので、
+// session の対象と読み込んでいる client が違うと、1 つの処理が 2 つの client の状態を読み書きする。型の誤りにはならない。
+// 受け手の移行の間は、次のとおりにする。
+//
+//   - 両者は、withView か here でそろえる。on はそろえない
+//   - session のメソッドで使う、client に依存する値（作業ディレクトリ、バッファの名前など）は、client を引数で受ける関数
+//     （workDirOf など）と、同じ名前の session のメソッドで求める
+//   - session のメソッドから、読み込んでいる client を読む *Editor のメソッドを新しく呼ばない。make session-check が検出する。
+//     残すときは、両者がそろう理由を、cmd/sessioncheck の allowed に書く
 type session struct {
 	*Editor
 	*viewFields
@@ -15,8 +24,11 @@ type session struct {
 }
 
 // on は、client c を対象にする session を返す。読み込んでいる client は替えない。
-// 受け手が *Editor のメソッドが残っている間に直に使うのは、useClient で始まるメソッド（finishResolveWait など）を呼ぶときに限る。
-// ほかは withView を通す。
+// 受け手の移行の間に直に使うのは、次のどちらかのメソッドを呼ぶときに限る。ほかは withView を通す。
+//
+//   - 読み込んでいる client を読む前に、useClient で対象を読み込む（completionJobDone、finishResolveWait など）
+//   - 読み込んでいる client を使わない（確定を待っていない候補の答えを受ける insertResolved など）。make session-check の許す一覧にある
+//     メソッドは、これに当たらない
 func (e *Editor) on(c *clientView) session {
 	return session{Editor: e, viewFields: &c.v, view: c}
 }

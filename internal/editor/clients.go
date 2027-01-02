@@ -1109,22 +1109,34 @@ func ownerName(bs *bufferState) string {
 	return fmt.Sprintf("client %d", bs.owner.info.ID)
 }
 
-// workDir は、読み込んでいる client（キーを処理する間は操作中の client）の作業ディレクトリを返す。知らせていなければ Config.WorkDir である。
-func (e *Editor) workDir() string {
-	if c := e.view; c != nil && c.info.WorkDir != "" {
+// workDirOf は、client c の作業ディレクトリを返す。知らせていないか、c が nil なら Config.WorkDir である。
+func (e *Editor) workDirOf(c *clientView) string {
+	if c != nil && c.info.WorkDir != "" {
 		return c.info.WorkDir
 	}
 	return e.cfg.WorkDir
 }
 
-// childEnv は、読み込んでいる client の外部のコマンドに足す環境変数を返す（ClientInfo.Env の後に Config.ChildEnv）。
-func (e *Editor) childEnv() []string {
+// workDir は、読み込んでいる client（キーを処理する間は操作中の client）の作業ディレクトリを返す（workDirOf）。
+func (e *Editor) workDir() string { return e.workDirOf(e.view) }
+
+// workDir は、対象の client の作業ディレクトリを返す（workDirOf）。
+func (e session) workDir() string { return e.workDirOf(e.view) }
+
+// childEnvOf は、client c の外部のコマンドに足す環境変数を返す（ClientInfo.Env の後に Config.ChildEnv）。c が nil なら Config.ChildEnv だけである。
+func (e *Editor) childEnvOf(c *clientView) []string {
 	var env []string
-	if c := e.view; c != nil {
+	if c != nil {
 		env = append(env, c.info.Env...)
 	}
 	return append(env, e.cfg.ChildEnv...)
 }
+
+// childEnv は、読み込んでいる client の外部のコマンドに足す環境変数を返す（childEnvOf）。
+func (e *Editor) childEnv() []string { return e.childEnvOf(e.view) }
+
+// childEnv は、対象の client の外部のコマンドに足す環境変数を返す（childEnvOf）。
+func (e session) childEnv() []string { return e.childEnvOf(e.view) }
 
 // syncAsker は、問い（確認の問いと選択肢の問い）を出している client を決め直す。
 // 問いがあり、まだ決めていなければ操作中の client にし、問いが無ければ nil にする。

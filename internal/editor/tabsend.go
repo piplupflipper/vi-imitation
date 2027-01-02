@@ -119,11 +119,11 @@ func (e *Editor) sendTarget(n int) (*clientView, error) {
 	return to, nil
 }
 
-// sendTargets は、:tab.send と :tab.sendall の引数の補完の候補（FR-195）として、読み込んでいる client からタブを送れる
+// sendTargets は、:tab.send と :tab.sendall の引数の補完の候補（FR-195）として、対象の client からタブを送れる
 // ほかの編集の client の番号を、繋いだ順に返す（sendTarget が送り先にできるもの）。
 //
 // req: FR-408
-func (e *Editor) sendTargets() []string {
+func (e session) sendTargets() []string {
 	var ids []string
 	for _, c := range e.clients {
 		if c != e.view && e.sendable(c) && sendUnfit(c) == "" {

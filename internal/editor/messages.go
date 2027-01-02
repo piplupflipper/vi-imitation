@@ -316,12 +316,18 @@ func singleLine(text string) string {
 	return strings.ReplaceAll(strings.TrimRight(text, "\n"), "\n", " ")
 }
 
-// keepsHitEnter は、読み込んでいる client が、hit-enter の問いで本体の複数行のメッセージ（拡張機能のメッセージでないもの）を出して
+// keepsHitEnter は、読み込んでいる client が、上書きしない hit-enter の問いを出しているかを返す（keepsHitEnterOn）。
+func (e *Editor) keepsHitEnter() bool { return e.keepsHitEnterOn(e.viewFields) }
+
+// keepsHitEnter は、対象の client が、上書きしない hit-enter の問いを出しているかを返す（keepsHitEnterOn）。
+func (e session) keepsHitEnter() bool { return e.keepsHitEnterOn(e.viewFields) }
+
+// keepsHitEnterOn は、画面の状態が v の client が、hit-enter の問いで本体の複数行のメッセージ（拡張機能のメッセージでないもの）を出して
 // 待っているかを返す。そのメッセージは、利用者が次のキーを打つまで、後から届いた知らせで上書きしない。
 // 利用者が打った :ls の一覧が、続けて届いた知らせ（diff/start の「見比べます」）で、読む前に消えたため
 // （#381 の続き。main の CI の TestChangesLastClientInTmux が揺れた。Vim の hit-enter の問いも、キーを打つまで一覧を残す）。
-func (e *Editor) keepsHitEnter() bool {
-	return e.hitEnter() && e.message != e.extMessage
+func (e *Editor) keepsHitEnterOn(v *viewFields) bool {
+	return e.hitEnterOn(v) && v.message != v.extMessage
 }
 
 // showMessages は、:messages で、メッセージの履歴を古い順に 1 件 1 行で出す（Vim の :messages）。
