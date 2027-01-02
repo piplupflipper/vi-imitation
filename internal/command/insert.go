@@ -175,22 +175,15 @@ func insertTyped(op editcmd.InsertOp) insertFunc {
 	return func(s *State) { s.insertInput(editcmd.InsertInput{Op: op}) }
 }
 
-// insertActions は、インサートモードの操作のうち、操作の表（insertRows）に移していないものの、ID から実装への対応である（FR-127）。
+// insertMoves は、インサートモードのカーソルの移動の操作の実装を返す。c は、その操作の既定のキーである（insertMove）。
 //
-// req: FR-127, FR-128
-var insertActions = map[string]insertFunc{
-	"insert.left":                 func(s *State) { s.insertMove(editcmd.CodeLeft) },
-	"insert.right":                func(s *State) { s.insertMove(editcmd.CodeRight) },
-	"insert.up":                   func(s *State) { s.insertMove(editcmd.CodeUp) },
-	"insert.down":                 func(s *State) { s.insertMove(editcmd.CodeDown) },
-	"insert.line-start":           func(s *State) { s.insertMove(editcmd.CodeHome) },
-	"insert.line-end":             func(s *State) { s.insertMove(editcmd.CodeEnd) },
-	"insert.page-up":              func(s *State) { s.insertMove(editcmd.CodePageUp) },
-	"insert.page-down":            func(s *State) { s.insertMove(editcmd.CodePageDown) },
-	"insert.delete-prev-char":     insertTyped(editcmd.InsertDeletePrev),
-	"insert.delete-prev-word":     insertTyped(editcmd.InsertDeletePrevWord),
-	"insert.delete-to-line-start": insertTyped(editcmd.InsertDeleteToLineStart),
+// req: FR-127
+func insertMoves(c editcmd.Code) insertFunc {
+	return func(s *State) { s.insertMove(c) }
 }
+
+// insertActions は、操作の表（insertRows）に移していない、インサートモードでも働く操作（マウスの出来事）の、ID から実装への対応である。
+var insertActions = map[string]insertFunc{}
 
 // runInsert は、インサートモードの操作 ref を実行する。インサートモードの実装の無い操作では何もしない。
 //
@@ -227,7 +220,7 @@ func (o *Operations) InsertActionIDs() []string {
 }
 
 // insertMove は、インサートモードのカーソルキーでカーソルを動かす（Vim 9.1 の ins_left() などに当たる）。
-// c は既定のキー（<Left> など）で、操作の ID（insert.left など）から insertActions が渡す。設定で別のキーに割り当てても同じく動く。
+// c は既定のキー（<Left> など）で、操作の表の行（insertRows の insert.left など）が渡す。設定で別のキーに割り当てても同じく動く。
 //
 //   - <Left> と <Right> は 1 文字動く。行の先頭と行末の位置を越えない（'whichwrap' の既定）
 //   - <Up> と <Down> は、望みの列を保って 1 行動く。行の幅が望みの列に届かなければ行末の位置へ移る。

@@ -411,19 +411,19 @@ var (
 	//
 	// req: FR-127, FR-128
 	builtinInsert = []spec{
-		{keys: "<Left>", id: "insert.left", modes: MapInsert, desc: "左へ"},
-		{keys: "<Right>", id: "insert.right", modes: MapInsert, desc: "右へ"},
-		{keys: "<Up>", id: "insert.up", modes: MapInsert, desc: "上の行へ"},
-		{keys: "<Down>", id: "insert.down", modes: MapInsert, desc: "下の行へ"},
-		{keys: "<Home>", id: "insert.line-start", modes: MapInsert, desc: "行の先頭へ"},
-		{keys: "<End>", id: "insert.line-end", modes: MapInsert, desc: "行末の位置へ"},
-		{keys: "<PageUp>", id: "insert.page-up", modes: MapInsert, desc: "1 画面上へスクロールする"},
-		{keys: "<PageDown>", id: "insert.page-down", modes: MapInsert, desc: "1 画面下へスクロールする"},
-		{keys: "<BS>", id: "insert.delete-prev-char", modes: MapInsert, desc: "前の文字を消す"},
+		{keys: "<Left>", id: "insert.left", inTable: true},
+		{keys: "<Right>", id: "insert.right", inTable: true},
+		{keys: "<Up>", id: "insert.up", inTable: true},
+		{keys: "<Down>", id: "insert.down", inTable: true},
+		{keys: "<Home>", id: "insert.line-start", inTable: true},
+		{keys: "<End>", id: "insert.line-end", inTable: true},
+		{keys: "<PageUp>", id: "insert.page-up", inTable: true},
+		{keys: "<PageDown>", id: "insert.page-down", inTable: true},
+		{keys: "<BS>", id: "insert.delete-prev-char", inTable: true},
 		{keys: "<Del>", id: "insert.delete-char", inTable: true},
 		{keys: "", id: "insert.delete-to-line-end", inTable: true},
-		{keys: "", id: "insert.delete-prev-word", modes: MapInsert, desc: "前の単語を消す（行の先頭では前の行とつなげる）"},
-		{keys: "", id: "insert.delete-to-line-start", modes: MapInsert, desc: "カーソルから行の先頭まで消す"},
+		{keys: "", id: "insert.delete-prev-word", inTable: true},
+		{keys: "", id: "insert.delete-to-line-start", inTable: true},
 	}
 )
 

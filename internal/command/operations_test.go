@@ -109,7 +109,6 @@ func TestOperationTraitsMatch(t *testing.T) {
 	// prep は、操作が働く状態にするために、先に打つキーである。
 	prep := map[string]string{
 		"undo": "x", "redo": "xu", "put-after": "yiw", "put-before": "yiw", "put-older": "xyiwp", "put-newer": "xyiwp<C-p>",
-		"insert.delete-char": "i", "insert.delete-to-line-end": "i",
 		"surround-delete-edges": "va(", "surround-replace-edges": "va(",
 		"increment-lines": "V", "decrement-lines": "V", "increment-sequence": "V", "decrement-sequence": "V",
 	}
@@ -121,8 +120,11 @@ func TestOperationTraitsMatch(t *testing.T) {
 		s = setupComment(t, "zero\n  One (t|wo) 12 three\nfour\nfive", "// %s")
 		s.Viewport = &fakeViewport{rows: 2}
 		feedKeys(s, prep[op.ID])
-		if op.Modes == inVisual && !s.mode.visual() {
+		switch {
+		case op.Modes == inVisual && !s.mode.visual():
 			feedKeys(s, "v")
+		case op.Modes == inInsert:
+			feedKeys(s, "i")
 		}
 		s.dot = &editcmd.Command{Kind: editcmd.KindAction, Action: editcmd.Ref{ID: "直前の変更"}, Count: 1}
 		s.buf.SetReadOnly(readOnly)

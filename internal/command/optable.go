@@ -470,12 +470,50 @@ func operatorRows() []operation {
 	}
 }
 
-// insertRows は、インサートモードの操作の行である。表に移していない操作は insertActions にある。
+// insertRows は、インサートモードのカーソルの移動と削除の操作の行である（FR-127）。
+// ID には接頭辞 insert. を付け、ノーマルモードのモーションの ID と分ける（$ と <End> は止まる位置が違うため。#257 の決定）。
+// 文字の入力、<CR>、<Tab>、<Esc> は、1 文字の入力の速さに触れないために、操作にしない（要件定義 8.1。State.insertKey）。
 //
-// req: FR-127
+// req: FR-127, FR-128
 func insertRows() []operation {
 	const kind = editcmd.OpAction
 	return []operation{
+		{editcmd.Operation{
+			ID: "insert.left", Kind: kind, Modes: inInsert, Traits: keepsText,
+			Description: "左へ",
+		}, impl{insert: insertMoves(editcmd.CodeLeft)}},
+		{editcmd.Operation{
+			ID: "insert.right", Kind: kind, Modes: inInsert, Traits: keepsText,
+			Description: "右へ",
+		}, impl{insert: insertMoves(editcmd.CodeRight)}},
+		{editcmd.Operation{
+			ID: "insert.up", Kind: kind, Modes: inInsert, Traits: keepsText,
+			Description: "上の行へ",
+		}, impl{insert: insertMoves(editcmd.CodeUp)}},
+		{editcmd.Operation{
+			ID: "insert.down", Kind: kind, Modes: inInsert, Traits: keepsText,
+			Description: "下の行へ",
+		}, impl{insert: insertMoves(editcmd.CodeDown)}},
+		{editcmd.Operation{
+			ID: "insert.line-start", Kind: kind, Modes: inInsert, Traits: keepsText,
+			Description: "行の先頭へ",
+		}, impl{insert: insertMoves(editcmd.CodeHome)}},
+		{editcmd.Operation{
+			ID: "insert.line-end", Kind: kind, Modes: inInsert, Traits: keepsText,
+			Description: "行末の位置へ",
+		}, impl{insert: insertMoves(editcmd.CodeEnd)}},
+		{editcmd.Operation{
+			ID: "insert.page-up", Kind: kind, Modes: inInsert, Traits: keepsText,
+			Description: "1 画面上へスクロールする",
+		}, impl{insert: insertMoves(editcmd.CodePageUp)}},
+		{editcmd.Operation{
+			ID: "insert.page-down", Kind: kind, Modes: inInsert, Traits: keepsText,
+			Description: "1 画面下へスクロールする",
+		}, impl{insert: insertMoves(editcmd.CodePageDown)}},
+		{editcmd.Operation{
+			ID: "insert.delete-prev-char", Kind: kind, Modes: inInsert, Traits: editsText,
+			Description: "前の文字を消す",
+		}, impl{insert: insertTyped(editcmd.InsertDeletePrev)}},
 		{editcmd.Operation{
 			ID: "insert.delete-char", Kind: kind, Modes: inInsert, Traits: editsText,
 			Description: "カーソルの文字を消す",
@@ -484,5 +522,13 @@ func insertRows() []operation {
 			ID: "insert.delete-to-line-end", Kind: kind, Modes: inInsert, Traits: editsText,
 			Description: "カーソルから行末まで消す（行末では次の行をつなげる）",
 		}, impl{insert: insertTyped(editcmd.InsertDeleteToLineEnd)}},
+		{editcmd.Operation{
+			ID: "insert.delete-prev-word", Kind: kind, Modes: inInsert, Traits: editsText,
+			Description: "前の単語を消す（行の先頭では前の行とつなげる）",
+		}, impl{insert: insertTyped(editcmd.InsertDeletePrevWord)}},
+		{editcmd.Operation{
+			ID: "insert.delete-to-line-start", Kind: kind, Modes: inInsert, Traits: editsText,
+			Description: "カーソルから行の先頭まで消す",
+		}, impl{insert: insertTyped(editcmd.InsertDeleteToLineStart)}},
 	}
 }
